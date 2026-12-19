@@ -15,3 +15,8 @@ models/
 # IDE
 .idea/
 *.iml
+
+# 릴리스 서명 키
+.signing/
+*.keystore
+*.jks

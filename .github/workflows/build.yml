@@ -1,0 +1,83 @@
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 빌드할 commit이나 tag. 비우면 workflow를 시작한 commit을 빌드함
+        type: string
+        default: ''
+      release-signing:
+        description: 릴리스 서명 키로 서명할지 여부. false면 debug 키로 서명함
+        type: boolean
+        default: false
+    secrets:
+      SIGNING_KEYSTORE_BASE64:
+        required: false
+      SIGNING_PROPERTIES:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # scripts/setup.ps1과 같은 버전을 쓴다.
+  TRANSCRIBE_CPP_TAG: v0.6.0
+  TRANSCRIBE_CPP_COMMIT: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+  BUILD_TOOLS: 36.0.0
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: transcribe.cpp 소스
+        run: |
+          git clone --depth 1 --branch "$TRANSCRIBE_CPP_TAG" https://github.com/handy-computer/transcribe.cpp third_party/transcribe.cpp
+          test "$(git -C third_party/transcribe.cpp rev-parse HEAD)" = "$TRANSCRIBE_CPP_COMMIT"
+
+      - name: Android SDK 패키지
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;28.2.13676358" "cmake;3.31.6"
+
+      - name: 릴리스 서명 키
+        if: inputs.release-signing
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PROPERTIES: ${{ secrets.SIGNING_PROPERTIES }}
+        run: |
+          mkdir -p .signing
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > .signing/verbatim.keystore
+          printf '%s\n' "$SIGNING_PROPERTIES" > .signing/signing.properties
+          test -s .signing/verbatim.keystore
+          test -s .signing/signing.properties
+
+      - name: 단위 테스트와 release APK 빌드
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --console=plain
+
+      - name: APK 이름과 서명 확인
+        run: |
+          mkdir dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/verbatim-$(cat version.txt)-release.apk"
+          sha256sum dist/*.apk
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs dist/*.apk | grep "certificate SHA-256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
