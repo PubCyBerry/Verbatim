@@ -42,10 +42,13 @@ class MainActivity : ComponentActivity() {
      * adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s \
      *     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
      *     [--ez clean true] [--ez partials true] [--ez realtime true] \
-     *     [--ef gainDb -30] [--ef noiseDb -75] [--ez autoGain true] [--ef vadThreshold 0.4]
+     *     [--ef gainDb -30] [--ef noiseDb -75] [--ez autoGain true] [--ef vadThreshold 0.4] \
+     *     [--ei stereoDelay 5] [--es device cpu|vulkan] [--ez words true] [--ez keep true]
      * ```
      *
      * gainDb는 샘플의 크기를 바꾸고 noiseDb는 그 크기의 백색 잡음을 더한다. 작게 말한 상황을 시험할 때 쓴다.
+     * stereoDelay는 한 채널이 그 샘플 수만큼 늦은 스테레오 입력을 흉내 낸다. device는 모델을 올릴 장치를 고른다.
+     * keep을 주면 화면에 있던 메시지 뒤에 이어 붙인다.
      */
     private fun handleAutotest(intent: Intent) {
         val sample = intent.getStringExtra("autotest") ?: return
@@ -58,6 +61,9 @@ class MainActivity : ComponentActivity() {
             realtime = intent.getBooleanExtra("realtime", true),
             gainDb = intent.getFloatExtra("gainDb", 0f),
             noiseDb = intent.getFloatExtra("noiseDb", Float.NaN).takeUnless { it.isNaN() },
+            stereoDelay = intent.getIntExtra("stereoDelay", Int.MIN_VALUE).takeUnless { it == Int.MIN_VALUE },
+            device = intent.getStringExtra("device"),
+            keep = intent.getBooleanExtra("keep", false),
         ) { s ->
             s.copy(
                 modelId = model ?: s.modelId,
@@ -70,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 clean = intent.getBooleanExtra("clean", s.clean),
                 partials = intent.getBooleanExtra("partials", s.partials),
                 autoGain = intent.getBooleanExtra("autoGain", s.autoGain),
+                wordTimestamps = intent.getBooleanExtra("words", s.wordTimestamps),
                 vadThreshold = if (vadThreshold.isNaN()) s.vadThreshold else vadThreshold.coerceIn(0.05f, 0.95f),
             )
         }

@@ -30,6 +30,7 @@ struct AsrHandle {
     std::atomic<bool>    abort{ false };
     int                  n_threads      = 0;
     bool                 supports_style = false;
+    bool                 supports_words = false;
 };
 
 struct VadHandle {
@@ -108,18 +109,78 @@ JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_statusString(JNIE
 }
 
 // ---------------------------------------------------------------------------
+// Compute devices
+// ---------------------------------------------------------------------------
+
+// Fixes which backends may register, then registers them. Registering a GPU
+// backend runs driver code, so the caller passes allow_gpu = false after a run
+// that died while doing it. Must be the first call into the library; the mask
+// cannot change later in the same process.
+JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_initBackends(JNIEnv *, jobject, jboolean allow_gpu) {
+    transcribe_backend_init_params p;
+    transcribe_backend_init_params_init(&p);
+    p.allowed_backends = allow_gpu == JNI_TRUE ? TRANSCRIBE_BACKEND_MASK_ALL : TRANSCRIBE_BACKEND_MASK_CPU;
+    return transcribe_init_backends_ex(&p);
+}
+
+// One string per registered device: "index\tkind\tname\tdescription\ttype\tmemory_total".
+// type is the transcribe_device_type value (0 CPU, 1 GPU, 2 IGPU, 3 ACCEL).
+JNIEXPORT jobjectArray JNICALL Java_dev_verbatim_demo_engine_Native_devices(JNIEnv * env, jobject) {
+    const int    n      = transcribe_device_count();
+    jclass       string = env->FindClass("java/lang/String");
+    jobjectArray out    = env->NewObjectArray(n > 0 ? n : 0, string, nullptr);
+    if (out == nullptr) {
+        return nullptr;
+    }
+    for (int i = 0; i < n; ++i) {
+        transcribe_device_info info;
+        transcribe_device_info_init(&info);
+        if (transcribe_device_get_info(transcribe_device_get(i), &info) != TRANSCRIBE_OK) {
+            continue;
+        }
+        std::string row = std::to_string(i);
+        row += '\t';
+        row += info.kind != nullptr ? info.kind : "";
+        row += '\t';
+        row += info.name != nullptr ? info.name : "";
+        row += '\t';
+        row += info.description != nullptr ? info.description : "";
+        row += '\t';
+        row += std::to_string(static_cast<int>(info.device_type));
+        row += '\t';
+        row += std::to_string(static_cast<unsigned long long>(info.memory_total));
+        jstring js = env->NewStringUTF(row.c_str());
+        env->SetObjectArrayElement(out, i, js);
+        env->DeleteLocalRef(js);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // ASR
 // ---------------------------------------------------------------------------
 
 JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * env,
                                                                      jobject,
                                                                      jstring jpath,
-                                                                     jint    n_threads) {
+                                                                     jint    n_threads,
+                                                                     jint    device_index) {
     const std::string path = to_string(env, jpath);
 
+    // device_index < 0 is strict CPU. Otherwise the model goes on that exact
+    // device, with the CPU as the fallback for ops the device does not run.
     transcribe_model_load_params lp;
     transcribe_model_load_params_init(&lp);
-    lp.backend = TRANSCRIBE_BACKEND_CPU;
+    if (device_index < 0) {
+        lp.backend = TRANSCRIBE_BACKEND_CPU;
+    } else {
+        lp.backend = TRANSCRIBE_BACKEND_AUTO;
+        lp.device  = transcribe_device_get(device_index);
+        if (lp.device == nullptr) {
+            throw_state(env, "compute device " + std::to_string(device_index) + " is not registered");
+            return 0;
+        }
+    }
 
     transcribe_session_params sp;
     transcribe_session_params_init(&sp);
@@ -132,9 +193,15 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
         throw_state(env, std::string("transcribe_open failed: ") + transcribe_status_string(st));
         return 0;
     }
-    h->n_threads      = sp.n_threads;
-    h->supports_style =
-        transcribe_model_supports(transcribe_get_model(h->session), TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE);
+    const transcribe_model * model = transcribe_get_model(h->session);
+    h->n_threads                   = sp.n_threads;
+    h->supports_style              = transcribe_model_supports(model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE);
+    transcribe_capabilities caps;
+    transcribe_capabilities_init(&caps);
+    if (transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK) {
+        h->supports_words = caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_WORD ||
+                            caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN;
+    }
     transcribe_set_abort_callback(h->session, abort_cb, h);
     return reinterpret_cast<jlong>(h);
 }
@@ -153,6 +220,12 @@ JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_asrDescribe(JNIEn
     return env->NewStringUTF(s.c_str());
 }
 
+// The backend the model actually landed on: "cpu", "vulkan", ...
+JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_asrBackend(JNIEnv * env, jobject, jlong handle) {
+    auto * h = reinterpret_cast<AsrHandle *>(handle);
+    return env->NewStringUTF(h != nullptr ? transcribe_model_backend(transcribe_get_model(h->session)) : "");
+}
+
 JNIEXPORT jboolean JNICALL Java_dev_verbatim_demo_engine_Native_asrSupportsStyle(JNIEnv *, jobject, jlong handle) {
     auto * h = reinterpret_cast<AsrHandle *>(handle);
     if (h == nullptr) {
@@ -161,15 +234,23 @@ JNIEXPORT jboolean JNICALL Java_dev_verbatim_demo_engine_Native_asrSupportsStyle
     return h->supports_style ? JNI_TRUE : JNI_FALSE;
 }
 
-// Returns the transcribe_status of the run. Text and timings stay on the
-// session until the next run and are read with asrText / asrTimings.
+JNIEXPORT jboolean JNICALL Java_dev_verbatim_demo_engine_Native_asrSupportsWords(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<AsrHandle *>(handle);
+    return h != nullptr && h->supports_words ? JNI_TRUE : JNI_FALSE;
+}
+
+// Returns the transcribe_status of the run. Text, word times and timings stay
+// on the session until the next run and are read with asrText / asrWord* /
+// asrTimings. `words` asks for word timestamps; it is ignored for a model
+// that has none.
 JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrRun(JNIEnv *    env,
                                                                    jobject,
                                                                    jlong       handle,
                                                                    jfloatArray jpcm,
                                                                    jint        n_samples,
                                                                    jstring     jlanguage,
-                                                                   jboolean    clean) {
+                                                                   jboolean    clean,
+                                                                   jboolean    words) {
     auto * h = reinterpret_cast<AsrHandle *>(handle);
     if (h == nullptr || jpcm == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
@@ -182,7 +263,7 @@ JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrRun(JNIEnv *    e
     transcribe_run_params rp;
     transcribe_run_params_init(&rp);
     rp.task       = TRANSCRIBE_TASK_TRANSCRIBE;
-    rp.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
+    rp.timestamps = words == JNI_TRUE && h->supports_words ? TRANSCRIBE_TIMESTAMPS_WORD : TRANSCRIBE_TIMESTAMPS_NONE;
     rp.language   = language.empty() ? nullptr : language.c_str();
     // Only Cohere Transcribe 2 has transcript styles. Other families keep the
     // default so the library does not warn on every run.
@@ -203,6 +284,47 @@ JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrRun(JNIEnv *    e
 JNIEXPORT jbyteArray JNICALL Java_dev_verbatim_demo_engine_Native_asrText(JNIEnv * env, jobject, jlong handle) {
     auto * h = reinterpret_cast<AsrHandle *>(handle);
     return to_bytes(env, h != nullptr ? transcribe_full_text(h->session) : "");
+}
+
+// [t0_ms, t1_ms] per word of the last run, relative to the start of its audio.
+JNIEXPORT jlongArray JNICALL Java_dev_verbatim_demo_engine_Native_asrWordTimes(JNIEnv * env, jobject, jlong handle) {
+    auto *             h = reinterpret_cast<AsrHandle *>(handle);
+    const int          n = h != nullptr ? transcribe_n_words(h->session) : 0;
+    std::vector<jlong> times;
+    times.reserve(static_cast<size_t>(n > 0 ? n : 0) * 2);
+    for (int i = 0; i < n; ++i) {
+        transcribe_word w;
+        transcribe_word_init(&w);
+        if (transcribe_get_word(h->session, i, &w) != TRANSCRIBE_OK || w.text == nullptr) {
+            continue;
+        }
+        times.push_back(w.t0_ms);
+        times.push_back(w.t1_ms);
+    }
+    jlongArray arr = env->NewLongArray(static_cast<jsize>(times.size()));
+    if (arr != nullptr && !times.empty()) {
+        env->SetLongArrayRegion(arr, 0, static_cast<jsize>(times.size()), times.data());
+    }
+    return arr;
+}
+
+// The words of the last run as UTF-8, one per line, in the order of asrWordTimes.
+JNIEXPORT jbyteArray JNICALL Java_dev_verbatim_demo_engine_Native_asrWordTexts(JNIEnv * env, jobject, jlong handle) {
+    auto *      h = reinterpret_cast<AsrHandle *>(handle);
+    const int   n = h != nullptr ? transcribe_n_words(h->session) : 0;
+    std::string joined;
+    for (int i = 0; i < n; ++i) {
+        transcribe_word w;
+        transcribe_word_init(&w);
+        if (transcribe_get_word(h->session, i, &w) != TRANSCRIBE_OK || w.text == nullptr) {
+            continue;
+        }
+        for (const char * c = w.text; *c != '\0'; ++c) {
+            joined += *c == '\n' ? ' ' : *c;
+        }
+        joined += '\n';
+    }
+    return to_bytes(env, joined.c_str());
 }
 
 // [load_ms, mel_ms, encode_ms, decode_ms]
@@ -250,8 +372,14 @@ JNIEXPORT void JNICALL Java_dev_verbatim_demo_engine_Native_asrClose(JNIEnv *, j
 JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_vadOpen(JNIEnv * env, jobject, jstring jpath) {
     const std::string path = to_string(env, jpath);
 
+    // The VAD runs on every 32 ms frame, so it stays on the CPU whatever the
+    // ASR model uses. The default request (AUTO) would pick a GPU.
+    transcribe_model_load_params lp;
+    transcribe_model_load_params_init(&lp);
+    lp.backend = TRANSCRIBE_BACKEND_CPU;
+
     auto *            h  = new VadHandle();
-    transcribe_status st = transcribe_model_load_file(path.c_str(), nullptr, &h->model);
+    transcribe_status st = transcribe_model_load_file(path.c_str(), &lp, &h->model);
     if (st != TRANSCRIBE_OK) {
         delete h;
         throw_state(env, std::string("VAD model load failed: ") + transcribe_status_string(st));

@@ -1,5 +1,6 @@
 package dev.verbatim.demo.ui
 
+import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.model.ModelSpec
 
 enum class SegmentState {
@@ -13,6 +14,10 @@ enum class SegmentState {
     FAILED,
 }
 
+/** 단어 하나와 그 단어가 발화된 시각. 시각은 구간의 시작을 0으로 센다. */
+data class WordUi(val text: String, val startMs: Long, val endMs: Long)
+
+/** VAD가 나눈 구간 하나. 화면에서는 메시지 하나가 된다. */
 data class SegmentUi(
     val id: Int,
     val state: SegmentState,
@@ -20,6 +25,10 @@ data class SegmentUi(
     val audioMs: Long = 0,
     val wallMs: Long = 0,
     val note: String? = null,
+    /** 구간이 열린 시각 (epoch ms). */
+    val startedAt: Long = 0,
+    /** 단어 타임스탬프. 모델이 제공하지 않으면 비어 있다. */
+    val words: List<WordUi> = emptyList(),
 ) {
     val pending: Boolean get() = state == SegmentState.LISTENING || state == SegmentState.QUEUED
     val rtf: Float get() = if (audioMs > 0) wallMs.toFloat() / audioMs else 0f
@@ -33,6 +42,10 @@ sealed interface EngineUi {
         val spec: ModelSpec,
         /** 런타임이 보고한 모델 구조, 이름, 연산 장치. */
         val description: String,
+        /** 모델이 실제로 올라간 백엔드의 이름. "CPU", "Vulkan" 등. */
+        val backend: String,
+        /** 모델이 GPU에 올라갔는지 여부. */
+        val gpu: Boolean,
         val loadMs: Long,
         val threads: Int,
         /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. */
@@ -69,6 +82,8 @@ class MeterUi(
     val inputDb: Float = MIN_DB,
     /** 자동 증폭이 적용한 증폭량 (dB). */
     val gainDb: Float = 0f,
+    /** 스테레오 입력일 때 왼쪽, 오른쪽 채널의 peak (dBFS). mono 입력이면 null. */
+    val channelDb: FloatArray? = null,
     val levels: FloatArray = FloatArray(0),
     val speech: BooleanArray = BooleanArray(0),
 ) {
@@ -88,10 +103,13 @@ data class UiState(
     val engine: EngineUi = EngineUi.NoModel,
     val models: List<ModelUi> = emptyList(),
     val modelsDir: String = "",
+    /** 모델을 올릴 수 있는 GPU 장치. */
+    val devices: List<ComputeDevice> = emptyList(),
+    /** GPU 장치를 확인하던 중 앱이 종료된 적이 있어 GPU를 쓰지 않는 상태. */
+    val gpuBlocked: Boolean = false,
     val recording: Boolean = false,
     /** 재생 중인 샘플 이름. 마이크 입력이면 null. */
     val sampleTitle: String? = null,
-    val transcript: String = "",
     val segments: List<SegmentUi> = emptyList(),
     /** 전사를 기다리거나 전사 중인 구간 수. */
     val pendingFinals: Int = 0,

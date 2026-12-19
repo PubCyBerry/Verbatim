@@ -2,6 +2,7 @@ package dev.verbatim.demo.ui
 
 import android.content.Context
 import androidx.core.content.edit
+import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.model.ModelCatalog
 import dev.verbatim.demo.vad.VadConfig
 
@@ -15,6 +16,12 @@ data class Settings(
     val partials: Boolean = true,
     /** 작은 입력을 자동으로 키울지 여부. */
     val autoGain: Boolean = true,
+    /** 마이크 두 개로 녹음해 합칠지 여부. */
+    val stereo: Boolean = false,
+    /** 확정된 구간에서 단어 타임스탬프도 구할지 여부. */
+    val wordTimestamps: Boolean = true,
+    /** 모델을 올릴 장치. [ComputeDevice.CPU_ID] 또는 [ComputeDevice.id]. */
+    val device: String = ComputeDevice.CPU_ID,
     val threads: Int = defaultThreads(),
     /** VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다. */
     val vadThreshold: Float = DEFAULT_VAD_THRESHOLD,
@@ -58,6 +65,9 @@ class SettingsStore(context: Context) {
             clean = prefs.getBoolean(KEY_CLEAN, d.clean),
             partials = prefs.getBoolean(KEY_PARTIALS, d.partials),
             autoGain = prefs.getBoolean(KEY_AUTO_GAIN, d.autoGain),
+            stereo = prefs.getBoolean(KEY_STEREO, d.stereo),
+            wordTimestamps = prefs.getBoolean(KEY_WORD_TIMESTAMPS, d.wordTimestamps),
+            device = prefs.getString(KEY_DEVICE, null) ?: d.device,
             threads = prefs.getInt(KEY_THREADS, d.threads).coerceIn(1, Settings.maxThreads),
             vadThreshold = threshold,
             minSilenceMs = prefs.getInt(KEY_MIN_SILENCE, d.minSilenceMs),
@@ -71,6 +81,9 @@ class SettingsStore(context: Context) {
         putBoolean(KEY_CLEAN, s.clean)
         putBoolean(KEY_PARTIALS, s.partials)
         putBoolean(KEY_AUTO_GAIN, s.autoGain)
+        putBoolean(KEY_STEREO, s.stereo)
+        putBoolean(KEY_WORD_TIMESTAMPS, s.wordTimestamps)
+        putString(KEY_DEVICE, s.device)
         putInt(KEY_THREADS, s.threads)
         putFloat(KEY_VAD_THRESHOLD, s.vadThreshold)
         putInt(KEY_MIN_SILENCE, s.minSilenceMs)
@@ -86,6 +99,9 @@ class SettingsStore(context: Context) {
         const val KEY_CLEAN = "clean"
         const val KEY_PARTIALS = "partials"
         const val KEY_AUTO_GAIN = "auto_gain"
+        const val KEY_STEREO = "stereo"
+        const val KEY_WORD_TIMESTAMPS = "word_timestamps"
+        const val KEY_DEVICE = "device"
         const val KEY_THREADS = "threads"
         const val KEY_VAD_THRESHOLD = "vad_threshold"
         const val KEY_MIN_SILENCE = "min_silence_ms"

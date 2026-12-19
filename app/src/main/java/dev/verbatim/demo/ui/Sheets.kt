@@ -1,26 +1,35 @@
 package dev.verbatim.demo.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -30,164 +39,220 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.verbatim.demo.R
 import dev.verbatim.demo.audio.AutoGain
 import dev.verbatim.demo.engine.AsrEngine
+import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.model.ModelSpec
 import dev.verbatim.demo.pipeline.DictationOptions
 import dev.verbatim.demo.vad.VadConfig
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * 아래에서 올라오는 패널.
+ *
+ * Material3의 기본 설정은 sheet가 상태 표시줄 영역에 들어가면 content에 위쪽 여백을 넣는다. 그러면 sheet의 높이가
+ * 위치에 따라 달라지고, 높이가 달라질 때마다 sheet를 제자리로 보내는 애니메이션이 처음에 던진 속도로 다시 시작한다.
+ * 그 결과 sheet를 위로 던지면 계속 떨린다. sheet가 상태 표시줄 아래에서 멈추게 하고 content에는 아래쪽 여백만 넣어
+ * 높이가 위치와 무관하게 한다.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.statusBarsPadding(),
+        contentWindowInsets = { BottomSheetDefaults.windowInsets.only(WindowInsetsSides.Bottom) },
+        content = content,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 모델 목록
 // ---------------------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    var deleting by remember { mutableStateOf<ModelSpec?>(null) }
+    AppSheet(onDismiss) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 16.dp),
         ) {
-            Text("모델", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(4.dp))
+            Text("모델", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 4.dp))
+            val wordModels = remember(state.models) {
+                state.models.filter { it.spec.wordTimestamps }.map { it.spec.name }.distinct().joinToString(", ")
+            }
             Text(
-                "모델 저장 위치: ${state.modelsDir}",
+                "모델 저장 위치: ${state.modelsDir}" +
+                    if (wordModels.isNotEmpty()) "\n단어 타임스탬프를 내는 모델: $wordModels" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
             for (model in state.models) {
-                Spacer(Modifier.height(12.dp))
-                ModelCatalogCard(
+                Spacer(Modifier.height(8.dp))
+                ModelRow(
                     model = model,
-                    active = model.installed && (state.engine as? EngineUi.Ready)?.spec?.id == model.spec.id,
+                    selected = model.installed && state.settings.modelId == model.spec.id,
                     viewModel = viewModel,
+                    onDelete = { deleting = model.spec },
                 )
             }
         }
-    }
-}
 
-/** 모델 하나의 사양과 받기, 사용, 삭제 동작. */
-@Composable
-private fun ModelCatalogCard(model: ModelUi, active: Boolean, viewModel: MainViewModel) {
-    val spec = model.spec
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        color = scheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(16.dp),
-        border = if (active) BorderStroke(1.dp, scheme.primary) else null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(spec.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                when {
-                    active -> Tag("사용 중", highlighted = true)
-                    model.installed -> Tag("받음")
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Row {
-                Metric("모델 크기", formatParams(spec.params), Modifier.weight(1f))
-                Metric("모델 용량", MainViewModel.formatBytes(spec.sizeBytes), Modifier.weight(1f))
-                Metric("메모리 사용량", MainViewModel.formatBytes(spec.memoryBytes), Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(10.dp))
-            Row {
-                Metric("파일 포맷", spec.format, Modifier.weight(1f))
-                Metric("양자화 수준", spec.quant, Modifier.weight(1f))
-                ModelCardLink(spec, Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(12.dp))
-            ModelActions(model, active, viewModel)
-        }
-    }
-}
-
-/** 원본 모델의 모델 카드를 브라우저로 여는 링크. */
-@Composable
-private fun ModelCardLink(spec: ModelSpec, modifier: Modifier = Modifier) {
-    val uriHandler = LocalUriHandler.current
-    val scheme = MaterialTheme.colorScheme
-    Column(modifier) {
-        Text("모델 정보", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-        Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "${spec.name} 모델 카드 열기") {
-                runCatching { uriHandler.openUri(spec.cardUrl) }
-            },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "모델 카드",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.primary,
-                textDecoration = TextDecoration.Underline,
-            )
-            Spacer(Modifier.width(2.dp))
-            Icon(
-                painterResource(R.drawable.ic_open_in_new),
-                contentDescription = null,
-                tint = scheme.primary,
-                modifier = Modifier.size(14.dp),
+        deleting?.let { spec ->
+            AlertDialog(
+                onDismissRequest = { deleting = null },
+                title = { Text("모델 삭제") },
+                text = { Text("${spec.title} 파일(${MainViewModel.formatBytes(spec.sizeBytes)})을 기기에서 삭제합니다.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteModel(spec)
+                            deleting = null
+                        },
+                    ) { Text("삭제") }
+                },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("취소") } },
             )
         }
     }
 }
 
+private val ModelRowShape = RoundedCornerShape(14.dp)
+
+/** 왼쪽 끝 조작 칸의 너비. 둘째 줄은 이만큼 들여 써서 모델 이름과 줄을 맞춘다. */
+private val LeadingWidth = 44.dp
+
+/**
+ * 모델 하나. 첫 줄에 조작(받기, 선택, 취소)과 이름, 둘째 줄에 사양과 모델 카드 링크, 삭제를 둔다.
+ * 받은 모델은 줄 전체를 눌러 선택한다.
+ */
 @Composable
-private fun ModelActions(model: ModelUi, active: Boolean, viewModel: MainViewModel) {
+private fun ModelRow(model: ModelUi, selected: Boolean, viewModel: MainViewModel, onDelete: () -> Unit) {
     val spec = model.spec
     val transfer = model.transfer
-    when {
-        transfer != null -> {
-            val fraction = if (transfer.totalBytes > 0) transfer.doneBytes.toFloat() / transfer.totalBytes else 0f
-            if (transfer.verifying) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            } else {
-                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-            }
+    val scheme = MaterialTheme.colorScheme
+    val uriHandler = LocalUriHandler.current
+    val selectable = model.installed && transfer == null
+    Surface(
+        color = scheme.surfaceContainerHigh,
+        shape = ModelRowShape,
+        border = if (selected) BorderStroke(1.dp, scheme.primary) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ModelRowShape)
+            .selectable(
+                selected = selected,
+                enabled = selectable,
+                role = Role.RadioButton,
+                onClick = { if (!selected) viewModel.selectModel(spec) },
+            ),
+    ) {
+        Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(LeadingWidth), contentAlignment = Alignment.Center) {
+                    when {
+                        transfer != null -> IconButton(onClick = { viewModel.cancelTransfer(spec) }, enabled = !transfer.verifying) {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = "${spec.title} 받기 취소")
+                        }
+                        model.installed -> RadioButton(selected = selected, onClick = null)
+                        else -> FilledTonalIconButton(onClick = { viewModel.download(spec) }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                painterResource(R.drawable.ic_download),
+                                contentDescription = if (model.partialBytes > 0) "${spec.title} 이어 받기" else "${spec.title} 받기",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
                 Text(
-                    if (transfer.verifying) {
-                        "파일 검증 중 (SHA-256)"
-                    } else {
-                        "${MainViewModel.formatBytes(transfer.doneBytes)} / ${MainViewModel.formatBytes(transfer.totalBytes)}" +
-                            if (transfer.bytesPerSec > 0) ", ${MainViewModel.formatBytes(transfer.bytesPerSec)}/s" else ""
-                    },
-                    style = MaterialTheme.typography.bodySmall,
+                    spec.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { viewModel.cancelTransfer(spec) }, enabled = !transfer.verifying) { Text("취소") }
+                Spacer(Modifier.width(8.dp))
+                Tag(spec.quant)
+                Spacer(Modifier.width(4.dp))
+                Tag(spec.format)
+                Spacer(Modifier.width(8.dp))
+            }
+            Row(Modifier.padding(start = LeadingWidth), verticalAlignment = Alignment.CenterVertically) {
+                Metric("모델 크기", formatParams(spec.params), Modifier.width(62.dp))
+                Metric("모델 용량", MainViewModel.formatBytes(spec.sizeBytes), Modifier.width(68.dp))
+                Metric("메모리 사용량", MainViewModel.formatBytes(spec.memoryBytes), Modifier.weight(1f))
+                IconButton(onClick = { runCatching { uriHandler.openUri(spec.cardUrl) } }, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        painterResource(R.drawable.ic_open_in_new),
+                        contentDescription = "${spec.name} 모델 카드 열기",
+                        tint = scheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (selectable) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            painterResource(R.drawable.ic_delete),
+                            contentDescription = "${spec.title} 삭제",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(40.dp))
+                }
+            }
+            when {
+                transfer != null -> TransferProgress(transfer)
+                !model.installed && model.partialBytes > 0 -> Text(
+                    "받다 만 파일이 있습니다. ${MainViewModel.formatBytes(spec.sizeBytes - model.partialBytes)} 남음",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = LeadingWidth, top = 4.dp),
+                )
             }
         }
-        model.installed -> Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!active) Button(onClick = { viewModel.selectModel(spec) }) { Text("사용") }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { viewModel.deleteModel(spec) }) { Text("삭제") }
+    }
+}
+
+@Composable
+private fun TransferProgress(transfer: TransferUi) {
+    Column(Modifier.padding(start = LeadingWidth, end = 8.dp, top = 6.dp)) {
+        if (transfer.verifying) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else {
+            val fraction = if (transfer.totalBytes > 0) transfer.doneBytes.toFloat() / transfer.totalBytes else 0f
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
         }
-        else -> Button(onClick = { viewModel.download(spec) }, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                if (model.partialBytes > 0) {
-                    "이어 받기 (${MainViewModel.formatBytes(spec.sizeBytes - model.partialBytes)} 남음)"
-                } else {
-                    "받기"
-                },
-            )
-        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (transfer.verifying) {
+                "파일 검증 중 (SHA-256)"
+            } else {
+                "${MainViewModel.formatBytes(transfer.doneBytes)} / ${MainViewModel.formatBytes(transfer.totalBytes)}" +
+                    if (transfer.bytesPerSec > 0) ", ${MainViewModel.formatBytes(transfer.bytesPerSec)}/s" else ""
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -201,12 +266,11 @@ private fun formatParams(params: Long): String = when {
 // 설정
 // ---------------------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) {
     val settings = state.settings
     val frameMs = remember { VadConfig().let { it.frameSamples * 1000 / it.sampleRate } }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismiss) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
@@ -237,6 +301,19 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
                 checked = settings.autoGain,
                 onChange = { on -> viewModel.updateSettings { it.copy(autoGain = on) } },
             )
+            SwitchRow(
+                title = "스테레오 마이크 입력",
+                description = "마이크 두 개로 녹음하고, 두 마이크에 소리가 닿는 시간차를 맞춰 더한 뒤 음성 판정과 전사에 넣습니다.",
+                checked = settings.stereo,
+                onChange = { on -> viewModel.updateSettings { it.copy(stereo = on) } },
+            )
+            SwitchRow(
+                title = "단어 타임스탬프",
+                description = "확정된 구간의 단어마다 발화가 시작한 시각과 끝난 시각을 구합니다. " +
+                    "메시지를 누르면 펼쳐집니다. Cohere Transcribe 2 계열 모델만 제공합니다.",
+                checked = settings.wordTimestamps,
+                onChange = { on -> viewModel.updateSettings { it.copy(wordTimestamps = on) } },
+            )
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("VAD 구간 분할", style = MaterialTheme.typography.titleMedium)
@@ -260,10 +337,10 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("추론", style = MaterialTheme.typography.titleMedium)
+            DeviceChooser(state, viewModel)
             SliderRow(
                 title = "CPU 스레드 수",
-                description = "전사 연산을 나눠 맡는 CPU 코어 수입니다. 늘리면 전사가 빨라지지만 " +
-                    "코어를 모두 쓰면 오디오 입력과 화면 처리가 밀릴 수 있습니다.",
+                description = "전사 연산을 나눠 맡는 CPU 코어 수입니다. 늘리면 전사가 빨라집니다.",
                 value = settings.threads.toFloat(),
                 range = 1f..Settings.maxThreads.toFloat(),
                 steps = (Settings.maxThreads - 2).coerceAtLeast(0),
@@ -282,14 +359,82 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
     }
 }
 
+/** 모델을 올릴 장치를 고른다. CPU는 항상 있고, GPU는 런타임이 찾은 장치만 보인다. */
+@Composable
+private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
+    val selected = state.settings.device
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.padding(top = 8.dp)) {
+        Text("실행 장치", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "모델의 연산을 실행할 장치입니다. GPU로 모델을 열지 못하면 CPU로 엽니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        DeviceOption("CPU", detail = null, selected = selected == ComputeDevice.CPU_ID) {
+            viewModel.updateSettings { it.copy(device = ComputeDevice.CPU_ID) }
+        }
+        for (device in state.devices) {
+            val memory = if (device.memoryBytes > 0) ", 메모리 ${MainViewModel.formatBytes(device.memoryBytes)}" else ""
+            DeviceOption("GPU (${device.backendLabel})", detail = device.description + memory, selected = selected == device.id) {
+                viewModel.updateSettings { it.copy(device = device.id) }
+            }
+        }
+        when {
+            state.gpuBlocked -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "GPU 장치를 확인하던 중 앱이 종료된 적이 있어 GPU를 쓰지 않습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = viewModel::retryGpuProbe) { Text("다시 확인") }
+            }
+            state.devices.isEmpty() -> Text(
+                "이 기기에서 쓸 수 있는 GPU 장치를 찾지 못했습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceOption(title: String, detail: String?, selected: Boolean, onSelect: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun SwitchRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // 스위치만이 아니라 줄 전체를 눌러 켜고 끈다.
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.padding(start = 12.dp))
+        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
     }
 }
 

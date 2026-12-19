@@ -22,6 +22,8 @@ data class ModelSpec(
     val memoryBytes: Long,
     /** 원본 모델의 모델 카드. */
     val cardUrl: String,
+    /** 단어마다 발화 시각을 내는 모델인지 여부. */
+    val wordTimestamps: Boolean = false,
 ) {
     val title: String get() = "$name $quant"
 }
@@ -50,6 +52,7 @@ object ModelCatalog {
         sha256 = "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
         memoryBytes = 2502 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
+        wordTimestamps = true,
     )
 
     val Q4_K_M = ModelSpec(
@@ -64,6 +67,7 @@ object ModelCatalog {
         sha256 = "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
         memoryBytes = 1596 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
+        wordTimestamps = true,
     )
 
     val NANO_Q8_0 = ModelSpec(
@@ -78,6 +82,7 @@ object ModelCatalog {
         sha256 = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
         memoryBytes = 772 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0-nano",
+        wordTimestamps = true,
     )
 
     val QWEN3_ASR_1_7B = ModelSpec(

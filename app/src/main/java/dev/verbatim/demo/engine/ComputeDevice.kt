@@ -1,0 +1,62 @@
+package dev.verbatim.demo.engine
+
+/** 모델을 올릴 수 있는 GPU 장치 하나. CPU는 항상 쓸 수 있으므로 목록에 넣지 않는다. */
+data class ComputeDevice(
+    /** 런타임에 등록된 순서. 이 프로세스 안에서만 유효하다. */
+    val index: Int,
+    /** 런타임이 분류한 백엔드 종류. 예: "vulkan" */
+    val kind: String,
+    /** 백엔드가 붙인 장치 이름. 예: "Vulkan0" */
+    val name: String,
+    /** 드라이버가 알려 준 GPU 이름. 예: "Adreno (TM) 830" */
+    val description: String,
+    val memoryBytes: Long,
+) {
+    /** 설정에 저장하는 식별자. 순서가 바뀌어도 같은 장치를 가리킨다. */
+    val id: String get() = "$kind:$name"
+
+    /** 화면에 적는 백엔드 이름. */
+    val backendLabel: String get() = backendLabel(kind)
+
+    companion object {
+        const val CPU_ID = "cpu"
+
+        fun backendLabel(kind: String): String = when (kind) {
+            "cpu" -> "CPU"
+            "vulkan" -> "Vulkan"
+            else -> kind.uppercase()
+        }
+
+        /** [Native.devices]가 돌려준 한 줄("index\tkind\tname\tdescription\ttype\tmemory")을 푼다. GPU가 아니면 null. */
+        internal fun parse(row: String?): ComputeDevice? {
+            val f = row?.split('\t') ?: return null
+            if (f.size < 6) return null
+            val type = f[4].toIntOrNull() ?: return null
+            if (type != TYPE_GPU && type != TYPE_IGPU) return null
+            return ComputeDevice(
+                index = f[0].toIntOrNull() ?: return null,
+                kind = f[1],
+                name = f[2],
+                description = f[3],
+                memoryBytes = f[5].toLongOrNull() ?: 0L,
+            )
+        }
+
+        private const val TYPE_GPU = 1
+        private const val TYPE_IGPU = 2
+    }
+}
+
+object ComputeDevices {
+    /**
+     * 연산 백엔드를 등록하고 GPU 장치 목록을 돌려준다. 다른 네이티브 호출보다 먼저, 프로세스에서 한 번만 부른다.
+     *
+     * @param allowGpu false면 GPU 백엔드를 등록하지 않는다. GPU 백엔드를 등록할 때 드라이버 코드가 실행되므로,
+     *   지난 실행이 그 도중에 끝났다면 false를 준다.
+     */
+    fun init(allowGpu: Boolean): List<ComputeDevice> {
+        val status = Native.initBackends(allowGpu)
+        check(status == Status.OK) { "backend init failed: ${Native.statusString(status)}" }
+        return if (allowGpu) Native.devices().mapNotNull(ComputeDevice::parse) else emptyList()
+    }
+}
