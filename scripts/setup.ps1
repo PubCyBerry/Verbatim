@@ -3,7 +3,8 @@
     Verbatim 빌드에 필요한 것을 준비한다.
 
 .DESCRIPTION
-    1. transcribe.cpp v0.6.0 소스를 third_party/transcribe.cpp에 받는다.
+    1. transcribe.cpp v0.6.0 소스를 third_party/transcribe.cpp에 받고 patches/transcribe.cpp의 수정을 적용한다.
+       GPU(Vulkan) 백엔드를 컴파일하는 데 쓰는 Vulkan-Headers와 SPIRV-Headers도 third_party에 받는다.
     2. -InstallSdk를 주면 Android SDK, NDK, CMake를 .toolchain/android-sdk에 설치한다.
        라이선스 동의는 sdkmanager가 묻는 화면에서 직접 한다.
     3. local.properties에 SDK 경로를 적는다.
@@ -28,6 +29,12 @@ $root = Split-Path -Parent $PSScriptRoot
 
 $TranscribeTag = 'v0.6.0'
 $TranscribeCommit = 'fcdf11ce393741db1bf7a84c9d3b6d74c6684866'
+# NDK에는 Vulkan C header만 있다. ggml의 Vulkan 백엔드는 vulkan.hpp와 SPIRV-Headers도 쓴다.
+$VulkanSdkTag = 'vulkan-sdk-1.4.370.0'
+$KhronosHeaders = @(
+    @{ Name = 'Vulkan-Headers'; Commit = 'ca4ece43971296ea761ab4d80425b2bdc142db71' },
+    @{ Name = 'SPIRV-Headers'; Commit = 'fb1379425b16e58dcbdda7be0f8604a7f5cdce78' }
+)
 $CmdlineToolsZip = 'commandlinetools-win-17093898_latest.zip'
 $SdkPackages = @(
     'platform-tools',
@@ -56,6 +63,32 @@ if (Test-Path (Join-Path $tcpp 'include/transcribe.h')) {
 $head = (& git -C $tcpp rev-parse HEAD).Trim()
 if ($head -ne $TranscribeCommit) {
     Write-Warning "transcribe.cpp가 검증한 commit과 다릅니다: $head (검증한 commit: $TranscribeCommit)"
+}
+foreach ($patch in Get-ChildItem (Join-Path $root 'patches/transcribe.cpp') -Filter *.patch | Sort-Object Name) {
+    # 거꾸로 적용할 수 있으면 이미 적용된 것이다.
+    & git -C $tcpp apply --reverse --check $patch.FullName 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "patch: 이미 적용됨 ($($patch.Name))"
+        continue
+    }
+    & git -C $tcpp apply $patch.FullName
+    if ($LASTEXITCODE -ne 0) { throw "patch 적용 실패: $($patch.Name)" }
+    Write-Host "patch: 적용함 ($($patch.Name))"
+}
+
+foreach ($headers in $KhronosHeaders) {
+    $dir = Join-Path $root "third_party/$($headers.Name)"
+    if (Test-Path (Join-Path $dir 'include')) {
+        Write-Host "$($headers.Name): 이미 있음 ($dir)"
+    } else {
+        Write-Host "$($headers.Name) $VulkanSdkTag 받는 중"
+        & git clone --depth 1 --branch $VulkanSdkTag "https://github.com/KhronosGroup/$($headers.Name)" $dir
+        if ($LASTEXITCODE -ne 0) { throw 'git clone 실패' }
+    }
+    $head = (& git -C $dir rev-parse HEAD).Trim()
+    if ($head -ne $headers.Commit) {
+        Write-Warning "$($headers.Name)가 검증한 commit과 다릅니다: $head (검증한 commit: $($headers.Commit))"
+    }
 }
 
 # 2. Android SDK ------------------------------------------------------------

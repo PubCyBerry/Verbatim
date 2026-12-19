@@ -1,6 +1,7 @@
 package dev.verbatim.demo.pipeline
 
 import dev.verbatim.demo.audio.AudioBuffer
+import dev.verbatim.demo.audio.AudioChunk
 import dev.verbatim.demo.audio.AudioLevel
 import dev.verbatim.demo.audio.AutoGain
 import dev.verbatim.demo.engine.VadEngine
@@ -16,6 +17,8 @@ data class AsrOptions(
     val clean: Boolean,
     /** 말하는 도중에 중간 결과를 보여 줄지 여부. */
     val partials: Boolean,
+    /** 확정된 구간에서 단어 타임스탬프도 구할지 여부. */
+    val words: Boolean,
 )
 
 data class DictationOptions(
@@ -42,6 +45,8 @@ data class AudioFrame(
     /** VAD가 마지막으로 낸 음성 확률. */
     val prob: Float,
     val inSpeech: Boolean,
+    /** 스테레오 입력일 때 왼쪽, 오른쪽 채널의 peak (dBFS). mono 입력이면 null. */
+    val channelDb: FloatArray? = null,
 )
 
 /**
@@ -87,17 +92,23 @@ class DictationSession(
         vad.reset()
     }
 
-    fun onAudio(chunk: FloatArray) {
-        val inputDb = AudioLevel.toDb(AudioLevel.peak(chunk))
+    fun onAudio(chunk: AudioChunk) {
+        val inputDb = AudioLevel.toDb(AudioLevel.peak(chunk.samples))
         // VAD와 전사 모델에는 같은 (증폭한) 오디오가 들어간다.
-        val audio = autoGain?.process(chunk) ?: chunk
+        val audio = autoGain?.process(chunk.samples) ?: chunk.samples
         buffer.append(audio)
         for (prob in vad.feed(audio)) {
             segmenter.accept(prob)
             lastProb = prob
         }
         listener.onAudioFrame(
-            AudioFrame(inputDb, AudioLevel.toDb(autoGain?.gain ?: 1f), lastProb, segmenter.inSpeech),
+            AudioFrame(
+                inputDb = inputDb,
+                gainDb = AudioLevel.toDb(autoGain?.gain ?: 1f),
+                prob = lastProb,
+                inSpeech = segmenter.inSpeech,
+                channelDb = chunk.channelPeaks?.let { peaks -> FloatArray(peaks.size) { AudioLevel.toDb(peaks[it]) } },
+            ),
         )
         if (segmenter.inSpeech) {
             maybeOfferPartial()
@@ -126,7 +137,7 @@ class DictationSession(
                 val id = globalId(event.segmentId)
                 val asr = options.asr()
                 listener.onSegmentClosed(id, pcm.size * 1000L / config.sampleRate)
-                worker.submitFinal(id, pcm, asr.language, asr.clean)
+                worker.submitFinal(id, pcm, asr.language, asr.clean, asr.words)
             }
             is VadEvent.SpeechDiscard -> listener.onSegmentDiscarded(globalId(event.segmentId))
         }

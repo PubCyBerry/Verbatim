@@ -2,6 +2,9 @@ package dev.verbatim.demo.engine
 
 import android.os.SystemClock
 
+/** 단어 하나와 그 단어가 발화된 시각. 시각은 전사한 오디오의 시작을 0으로 센다. */
+data class Word(val text: String, val startMs: Long, val endMs: Long)
+
 data class AsrResult(
     val text: String,
     /** transcribe_status 값. [Status.OK]가 아니어도 text가 채워져 있을 수 있다. */
@@ -11,6 +14,8 @@ data class AsrResult(
     val melMs: Float,
     val encodeMs: Float,
     val decodeMs: Float,
+    /** 단어 타임스탬프. 요청하지 않았거나 모델이 제공하지 않으면 비어 있다. */
+    val words: List<Word> = emptyList(),
 ) {
     val aborted: Boolean get() = status == Status.ABORTED
     val ok: Boolean get() = status == Status.OK
@@ -30,18 +35,38 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
 
     val description: String = Native.asrDescribe(handle)
 
+    /** 모델이 실제로 올라간 백엔드. "cpu", "vulkan" 등. */
+    val backend: String = Native.asrBackend(handle)
+
     /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다. */
     val supportsStyle: Boolean = Native.asrSupportsStyle(handle)
+
+    /** 단어 타임스탬프를 내는 모델인지 여부. */
+    val supportsWords: Boolean = Native.asrSupportsWords(handle)
+
+    /**
+     * 첫 전사의 앞뒤에 호출된다. GPU에서는 첫 전사 때 shader가 컴파일되므로, 그 도중에 앱이 종료되는 경우를
+     * 다음 실행에서 알아낼 수 있도록 기록하는 데 쓴다.
+     */
+    var firstRunGuard: RunGuard? = null
 
     /**
      * @param language 언어 코드, null이면 자동 감지
      * @param clean true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. [supportsStyle]이 false면 무시된다.
+     * @param words true면 단어 타임스탬프도 구한다. [supportsWords]가 false면 무시된다.
      */
-    fun transcribe(pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean): AsrResult {
+    fun transcribe(pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean, words: Boolean = false): AsrResult {
         check(handle != 0L) { "AsrEngine is closed" }
+        val guard = firstRunGuard
+        guard?.enter()
         val t0 = SystemClock.elapsedRealtime()
-        val status = Native.asrRun(handle, pcm, nSamples, language, clean)
+        val status = Native.asrRun(handle, pcm, nSamples, language, clean, words)
         val wall = SystemClock.elapsedRealtime() - t0
+        if (guard != null) {
+            guard.exit()
+            // 중단된 전사는 모델을 끝까지 실행하지 않았으므로 다음 전사에서 다시 기록한다.
+            if (status != Status.ABORTED) firstRunGuard = null
+        }
         val text = String(Native.asrText(handle), Charsets.UTF_8).trim()
         val t = Native.asrTimings(handle)
         return AsrResult(
@@ -52,7 +77,15 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
             melMs = t[1],
             encodeMs = t[2],
             decodeMs = t[3],
+            words = if (words && supportsWords) readWords() else emptyList(),
         )
+    }
+
+    private fun readWords(): List<Word> {
+        val times = Native.asrWordTimes(handle)
+        val texts = String(Native.asrWordTexts(handle), Charsets.UTF_8).split('\n')
+        val n = minOf(times.size / 2, texts.size)
+        return List(n) { i -> Word(texts[i], times[2 * i], times[2 * i + 1]) }
     }
 
     /** 진행 중인 [transcribe]를 중단시키거나(true) 중단 요청을 해제한다(false). */
@@ -67,11 +100,20 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
         if (h != 0L) Native.asrClose(h)
     }
 
+    interface RunGuard {
+        fun enter()
+        fun exit()
+    }
+
     companion object {
         const val SAMPLE_RATE = 16_000
 
-        /** @throws IllegalStateException 모델 파일을 열 수 없을 때 */
-        fun open(modelPath: String, threads: Int): AsrEngine = AsrEngine(Native.asrOpen(modelPath, threads), threads)
+        /**
+         * @param device 모델을 올릴 GPU. null이면 CPU만 쓴다.
+         * @throws IllegalStateException 모델 파일을 열 수 없거나 장치를 초기화하지 못했을 때
+         */
+        fun open(modelPath: String, threads: Int, device: ComputeDevice? = null): AsrEngine =
+            AsrEngine(Native.asrOpen(modelPath, threads, device?.index ?: -1), threads)
 
         fun statusString(status: Int): String = Native.statusString(status)
 

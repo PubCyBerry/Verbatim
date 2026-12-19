@@ -24,6 +24,9 @@ env:
   # scripts/setup.ps1과 같은 버전을 쓴다.
   TRANSCRIBE_CPP_TAG: v0.6.0
   TRANSCRIBE_CPP_COMMIT: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+  VULKAN_SDK_TAG: vulkan-sdk-1.4.370.0
+  VULKAN_HEADERS_COMMIT: ca4ece43971296ea761ab4d80425b2bdc142db71
+  SPIRV_HEADERS_COMMIT: fb1379425b16e58dcbdda7be0f8604a7f5cdce78
   BUILD_TOOLS: 36.0.0
 
 jobs:
@@ -46,6 +49,16 @@ jobs:
         run: |
           git clone --depth 1 --branch "$TRANSCRIBE_CPP_TAG" https://github.com/handy-computer/transcribe.cpp third_party/transcribe.cpp
           test "$(git -C third_party/transcribe.cpp rev-parse HEAD)" = "$TRANSCRIBE_CPP_COMMIT"
+          for patch in "$PWD"/patches/transcribe.cpp/*.patch; do
+            git -C third_party/transcribe.cpp apply "$patch"
+          done
+
+      - name: Vulkan 백엔드를 컴파일하는 데 쓰는 header
+        run: |
+          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/Vulkan-Headers third_party/Vulkan-Headers
+          test "$(git -C third_party/Vulkan-Headers rev-parse HEAD)" = "$VULKAN_HEADERS_COMMIT"
+          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/SPIRV-Headers third_party/SPIRV-Headers
+          test "$(git -C third_party/SPIRV-Headers rev-parse HEAD)" = "$SPIRV_HEADERS_COMMIT"
 
       - name: Android SDK 패키지
         run: |

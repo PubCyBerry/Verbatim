@@ -28,6 +28,8 @@ class AsrWorker(private val asr: AsrEngine, private val listener: Listener) : Au
         val pcm: FloatArray,
         val language: String?,
         val clean: Boolean,
+        /** 단어 타임스탬프도 구할지 여부. */
+        val words: Boolean,
         val isPartial: Boolean,
     )
 
@@ -47,10 +49,10 @@ class AsrWorker(private val asr: AsrEngine, private val listener: Listener) : Au
     val pendingFinals: Int
         get() = synchronized(lock) { finals.size + if (running?.isPartial == false) 1 else 0 }
 
-    fun submitFinal(segmentId: Int, pcm: FloatArray, language: String?, clean: Boolean) {
+    fun submitFinal(segmentId: Int, pcm: FloatArray, language: String?, clean: Boolean, words: Boolean) {
         synchronized(lock) {
             if (closed) return
-            finals.addLast(Job(segmentId, pcm, language, clean, isPartial = false))
+            finals.addLast(Job(segmentId, pcm, language, clean, words, isPartial = false))
             partial = null
             if (running?.isPartial == true) asr.abort(true)
             ensureDrainingLocked()
@@ -62,7 +64,8 @@ class AsrWorker(private val asr: AsrEngine, private val listener: Listener) : Au
     fun offerPartial(segmentId: Int, pcm: FloatArray, language: String?, clean: Boolean): Boolean {
         synchronized(lock) {
             if (closed || running != null || finals.isNotEmpty()) return false
-            partial = Job(segmentId, pcm, language, clean, isPartial = true)
+            // 중간 결과에서는 단어 타임스탬프를 구하지 않는다.
+            partial = Job(segmentId, pcm, language, clean, words = false, isPartial = true)
             ensureDrainingLocked()
             return true
         }
@@ -105,7 +108,7 @@ class AsrWorker(private val asr: AsrEngine, private val listener: Listener) : Au
             }
 
             val result = try {
-                asr.transcribe(job.pcm, job.pcm.size, job.language, job.clean)
+                asr.transcribe(job.pcm, job.pcm.size, job.language, job.clean, job.words)
             } catch (t: Throwable) {
                 Log.e(TAG, "transcribe failed", t)
                 AsrResult("", STATUS_EXCEPTION, job.pcm.size * 1000L / AsrEngine.SAMPLE_RATE, 0, 0f, 0f, 0f)

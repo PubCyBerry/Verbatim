@@ -1,40 +1,44 @@
 package dev.verbatim.demo.ui
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -43,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,19 +58,23 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -75,16 +84,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.verbatim.demo.R
 import dev.verbatim.demo.model.Languages
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /** 이보다 오래 누르고 있으면 push-to-talk로 보고 손을 떼는 순간 멈춘다. */
 private const val HOLD_MS = 400L
@@ -149,24 +160,8 @@ fun MainScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(8.dp))
             OptionsRow(state, viewModel)
             Spacer(Modifier.height(8.dp))
-            TranscriptCard(state, Modifier.weight(1f))
-            Spacer(Modifier.height(8.dp))
-            SegmentList(state)
-            BottomPanel(
-                state = state,
-                viewModel = viewModel,
-                onStartMic = ::startMic,
-                onCopy = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("받아쓰기", state.transcript))
-                },
-                onShare = {
-                    val send = Intent(Intent.ACTION_SEND)
-                        .setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, state.transcript)
-                    context.startActivity(Intent.createChooser(send, null))
-                },
-            )
+            MessageList(state.segments, Modifier.weight(1f))
+            BottomPanel(state = state, viewModel = viewModel, onStartMic = ::startMic)
         }
     }
 
@@ -201,6 +196,8 @@ private fun ModelCard(state: UiState, onOpenModels: () -> Unit) {
                         )
                         Spacer(Modifier.width(8.dp))
                         Tag(engine.spec.quant)
+                        Spacer(Modifier.width(4.dp))
+                        Tag(engine.backend, highlighted = engine.gpu)
                     }
                     Chevron()
                 }
@@ -309,86 +306,206 @@ private fun OptionsRow(state: UiState, viewModel: MainViewModel) {
     }
 }
 
+/** 구간 하나를 메시지 하나로 보여 주는 목록. 가장 새 메시지가 아래에 온다. */
 @Composable
-private fun TranscriptCard(state: UiState, modifier: Modifier = Modifier) {
-    val pendingColor = MaterialTheme.colorScheme.primary
-    val text = remember(state.transcript, state.segments, pendingColor) {
-        buildAnnotatedString {
-            append(state.transcript)
-            var empty = state.transcript.isEmpty()
-            // 아직 확정되지 않은 구간의 중간 결과는 색을 달리해 본문 뒤에 붙인다.
-            for (segment in state.segments) {
-                if (!segment.pending || segment.text.isEmpty()) continue
-                if (!empty) append(' ')
-                withStyle(SpanStyle(color = pendingColor)) { append(segment.text) }
-                empty = false
+private fun MessageList(segments: List<SegmentUi>, modifier: Modifier = Modifier) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var expandedId by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    // 목록은 맨 앞 항목의 key를 기준으로 위치를 지키므로 새 메시지가 화면 밖에 붙는다.
+    // 맨 아래를 보고 있었을 때만 새 메시지로 따라가고, 지난 메시지를 읽는 중이면 그대로 둔다.
+    val newestId = segments.lastOrNull()?.id
+    val followed = remember { object { var id: Int? = newestId } }
+    SideEffect {
+        if (followed.id != newestId) {
+            followed.id = newestId
+            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
             }
         }
     }
-    val scroll = rememberScrollState()
-    LaunchedEffect(text.length) { scroll.animateScrollTo(scroll.maxValue) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        SelectionContainer {
+        LazyColumn(
+            state = listState,
+            reverseLayout = true,
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            itemsIndexed(segments.asReversed(), key = { _, segment -> segment.id }) { index, segment ->
+                when (segment.state) {
+                    SegmentState.EMPTY -> NoticeLine(
+                        listOfNotNull(clock(segment.startedAt), "음성 ${seconds(segment.audioMs)}", "인식된 말 없음").joinToString(", "),
+                    )
+                    SegmentState.FAILED -> NoticeLine("전사 실패" + (segment.note?.let { ": $it" } ?: ""), error = true)
+                    else -> MessageBubble(
+                        segment = segment,
+                        expanded = expandedId == segment.id,
+                        onToggle = {
+                            val expand = expandedId != segment.id
+                            expandedId = if (expand) segment.id else null
+                            // 펼친 메시지는 위쪽으로 길어지므로, 메시지의 아래 끝을 목록의 아래 끝에 맞춰 화면에 들어오게 한다.
+                            if (expand) scope.launch { listState.animateScrollToItem(index) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val BubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
+
+/** 전사 한 번의 결과. 단어 타임스탬프가 있으면 누를 때 단어별 시각을 펼친다. */
+@Composable
+private fun MessageBubble(segment: SegmentUi, expanded: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val pending = segment.pending
+    val hasWords = segment.words.isNotEmpty()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 40.dp),
+        horizontalAlignment = Alignment.End,
+    ) {
+        Surface(
+            // 확정되지 않은 중간 결과는 색을 달리한다.
+            color = if (pending) scheme.surfaceContainerHighest else scheme.primaryContainer,
+            contentColor = if (pending) scheme.onSurfaceVariant else scheme.onPrimaryContainer,
+            shape = BubbleShape,
+            modifier = Modifier
+                .clip(BubbleShape)
+                .clickable(enabled = hasWords, onClickLabel = "단어별 시각 보기", onClick = onToggle),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                when {
+                    segment.text.isEmpty() -> TypingDots()
+                    pending -> Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+                    else -> SelectionContainer { Text(segment.text, style = MaterialTheme.typography.bodyLarge) }
+                }
+                if (expanded && hasWords) WordTimes(segment.words)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (hasWords) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("단어 ${segment.words.size}개", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+                    Icon(
+                        painterResource(R.drawable.ic_expand_more),
+                        contentDescription = if (expanded) "단어별 시각 접기" else "단어별 시각 펼치기",
+                        tint = scheme.primary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(if (expanded) 180f else 0f),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
-                text,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scroll)
-                    .padding(16.dp),
+                messageMeta(segment),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
 }
 
+private fun messageMeta(segment: SegmentUi): String = buildList {
+    clock(segment.startedAt)?.let(::add)
+    when (segment.state) {
+        SegmentState.LISTENING -> add("말하는 중")
+        SegmentState.QUEUED -> {
+            add("음성 ${seconds(segment.audioMs)}")
+            add("전사 중")
+        }
+        else -> {
+            add("음성 ${seconds(segment.audioMs)}")
+            add("RTF ${rtf(segment.wallMs, segment.audioMs)}")
+            segment.note?.let(::add)
+        }
+    }
+}.joinToString(", ")
+
+/** 단어마다 발화가 시작한 시각과 끝난 시각. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SegmentList(state: UiState) {
-    val segments = state.segments.asReversed()
-    if (segments.isEmpty()) return
-    LazyColumn(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 96.dp),
-    ) {
-        items(segments, key = { it.id }) { segment -> SegmentRow(segment) }
+private fun WordTimes(words: List<WordUi>) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.padding(top = 10.dp)) {
+        Text(
+            "단어가 발화된 시각 (구간의 시작부터 센 초)",
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalContentColor.current.copy(alpha = 0.75f),
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (word in words) {
+                Surface(color = scheme.surface, contentColor = scheme.onSurface, shape = RoundedCornerShape(8.dp)) {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Text(word.text, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            String.format(Locale.US, "%.2f~%.2f", word.startMs / 1000f, word.endMs / 1000f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
+/** 아직 글자가 없는 메시지 자리에 두는 점 세 개. */
 @Composable
-private fun SegmentRow(segment: SegmentUi) {
-    val status = when (segment.state) {
-        SegmentState.LISTENING -> "말하는 중"
-        SegmentState.QUEUED -> "음성 ${seconds(segment.audioMs)}, 전사 중"
-        SegmentState.DONE, SegmentState.EMPTY ->
-            "음성 ${seconds(segment.audioMs)}, 처리 ${seconds(segment.wallMs)}, RTF ${rtf(segment.wallMs, segment.audioMs)}"
-        SegmentState.FAILED -> "실패"
+private fun TypingDots() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    val color = LocalContentColor.current
+    Row(
+        Modifier.height(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 0 until 3) {
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse, StartOffset(i * 200)),
+                label = "dot$i",
+            )
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .graphicsLayer { this.alpha = alpha }
+                    .background(color, CircleShape),
+            )
+        }
     }
-    val detail = when (segment.state) {
-        SegmentState.EMPTY -> "(빈 결과)"
-        SegmentState.FAILED -> segment.note ?: ""
-        else -> segment.note ?: segment.text
-    }
-    Row(Modifier.padding(vertical = 2.dp)) {
-        Text(
-            "#${segment.id + 1}  $status",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (segment.state == SegmentState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            detail,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
+}
+
+/** 글자가 없는 결과나 실패를 알리는 가운데 정렬 줄. */
+@Composable
+private fun NoticeLine(text: String, error: Boolean = false) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 /** 입력 크기 표시와 조작 버튼. 입력 크기는 오디오 조각마다 바뀌므로 여기서만 구독한다. */
@@ -397,11 +514,8 @@ private fun BottomPanel(
     state: UiState,
     viewModel: MainViewModel,
     onStartMic: () -> Boolean,
-    onCopy: () -> Unit,
-    onShare: () -> Unit,
 ) {
     val meter by viewModel.meter.collectAsStateWithLifecycle()
-    var sampleMenu by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -411,30 +525,12 @@ private fun BottomPanel(
     ) {
         InputMeter(state, meter)
         Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box {
-                IconButton(onClick = { sampleMenu = true }, enabled = state.ready && !state.recording) {
-                    Icon(painterResource(R.drawable.ic_play), contentDescription = "샘플 음성으로 시험")
+        // 마이크 버튼은 가운데에, 지우기 버튼은 그 왼쪽 칸의 가운데에 둔다.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                IconButton(onClick = { viewModel.clear() }, enabled = state.segments.isNotEmpty()) {
+                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "지우기")
                 }
-                DropdownMenu(expanded = sampleMenu, onDismissRequest = { sampleMenu = false }) {
-                    for (sample in Samples.all) {
-                        DropdownMenuItem(
-                            text = { Text("샘플: ${sample.title}") },
-                            onClick = {
-                                sampleMenu = false
-                                viewModel.updateSettings { it.copy(language = sample.language) }
-                                viewModel.playSample(sample)
-                            },
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = { viewModel.clear() }, enabled = state.transcript.isNotEmpty() || state.segments.isNotEmpty()) {
-                Icon(painterResource(R.drawable.ic_delete), contentDescription = "지우기")
             }
             MicButton(
                 recording = state.recording,
@@ -443,12 +539,7 @@ private fun BottomPanel(
                 onStart = onStartMic,
                 onStop = viewModel::stop,
             )
-            IconButton(onClick = onCopy, enabled = state.transcript.isNotEmpty()) {
-                Icon(painterResource(R.drawable.ic_copy), contentDescription = "복사")
-            }
-            IconButton(onClick = onShare, enabled = state.transcript.isNotEmpty()) {
-                Icon(painterResource(R.drawable.ic_share), contentDescription = "다른 앱으로 보내기")
-            }
+            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -470,18 +561,27 @@ private fun InputMeter(state: UiState, meter: MeterUi) {
                 style = MaterialTheme.typography.labelMedium,
                 color = if (state.recording && meter.inSpeech) scheme.primary else scheme.onSurfaceVariant,
                 maxLines = 1,
-                modifier = Modifier.weight(1f),
             )
             if (state.recording) {
                 Text(
                     buildString {
-                        append(String.format(Locale.US, "입력 %.0f dB", meter.inputDb))
+                        val channels = meter.channelDb
+                        if (channels != null && channels.size >= 2) {
+                            append(String.format(Locale.US, "L %.0f, R %.0f dB", channels[0], channels[1]))
+                        } else {
+                            append(String.format(Locale.US, "입력 %.0f dB", meter.inputDb))
+                        }
                         if (meter.gainDb >= 0.5f) append(String.format(Locale.US, ", 증폭 +%.0f dB", meter.gainDb))
                         append(String.format(Locale.US, ", 음성 확률 %.2f", meter.prob))
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp),
                 )
             }
         }
@@ -610,6 +710,11 @@ private fun MicButton(
         )
     }
 }
+
+private val ClockFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+
+/** epoch ms를 시:분:초로 적는다. 시각을 모르면(0 이하) null. */
+private fun clock(epochMs: Long): String? = if (epochMs > 0) ClockFormat.format(Instant.ofEpochMilli(epochMs)) else null
 
 internal fun seconds(ms: Long): String = String.format(Locale.US, "%.1f초", ms / 1000f)
 

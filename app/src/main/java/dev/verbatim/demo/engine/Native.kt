@@ -9,11 +9,18 @@ internal object Native {
     external fun version(): String
     external fun statusString(status: Int): String
 
-    external fun asrOpen(path: String, threads: Int): Long
+    external fun initBackends(allowGpu: Boolean): Int
+    external fun devices(): Array<String?>
+
+    external fun asrOpen(path: String, threads: Int, deviceIndex: Int): Long
     external fun asrDescribe(handle: Long): String
+    external fun asrBackend(handle: Long): String
     external fun asrSupportsStyle(handle: Long): Boolean
-    external fun asrRun(handle: Long, pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean): Int
+    external fun asrSupportsWords(handle: Long): Boolean
+    external fun asrRun(handle: Long, pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean, words: Boolean): Int
     external fun asrText(handle: Long): ByteArray
+    external fun asrWordTimes(handle: Long): LongArray
+    external fun asrWordTexts(handle: Long): ByteArray
     external fun asrTimings(handle: Long): FloatArray
     external fun asrSetAbort(handle: Long, abort: Boolean)
     external fun asrClose(handle: Long)
