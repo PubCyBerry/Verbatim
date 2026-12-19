@@ -13,12 +13,13 @@
     pwsh scripts/setup.ps1
     pwsh scripts/setup.ps1 -InstallSdk
     pwsh scripts/setup.ps1 -Model Q8_0
+    pwsh scripts/setup.ps1 -Model whisper-large-v3-turbo-Q8_0
 #>
 [CmdletBinding()]
 param(
     [switch]$InstallSdk,
     [string]$SdkRoot,
-    [ValidateSet('', 'Q8_0', 'Q4_K_M', 'nano-Q8_0')]
+    [ValidateSet('', 'Q8_0', 'Q4_K_M', 'nano-Q8_0', 'qwen3-asr-1.7b-Q8_0', 'qwen3-asr-0.6b-Q8_0', 'whisper-large-v3-turbo-Q8_0')]
     [string]$Model = ''
 )
 
@@ -97,6 +98,9 @@ if ($Model) {
         'Q8_0'      { 'cohere-transcribe-2.0-gguf', 'cohere-transcribe-2.0-Q8_0.gguf', 2352361856, '5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca' }
         'Q4_K_M'    { 'cohere-transcribe-2.0-gguf', 'cohere-transcribe-2.0-Q4_K_M.gguf', 1404711296, '27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890' }
         'nano-Q8_0' { 'cohere-transcribe-2.0-nano-gguf', 'cohere-transcribe-2.0-nano-Q8_0.gguf', 527797280, '2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89' }
+        'qwen3-asr-1.7b-Q8_0' { 'Qwen3-ASR-1.7B-gguf', 'Qwen3-ASR-1.7B-Q8_0.gguf', 2185030624, '9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7' }
+        'qwen3-asr-0.6b-Q8_0' { 'Qwen3-ASR-0.6B-gguf', 'Qwen3-ASR-0.6B-Q8_0.gguf', 850423456, 'f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8' }
+        'whisper-large-v3-turbo-Q8_0' { 'whisper-large-v3-turbo-gguf', 'whisper-large-v3-turbo-Q8_0.gguf', 886381728, '257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220' }
     }
     $target = Join-Path $root "models/$file"
     if ((Test-Path $target) -and (Get-Item $target).Length -eq $size) {

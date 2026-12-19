@@ -1,62 +1,134 @@
 package dev.verbatim.demo.model
 
-/** 내려받을 수 있는 GGUF 모델 하나. */
+/** 내려받을 수 있는 모델 파일 하나. */
 data class ModelSpec(
     val id: String,
-    val title: String,
-    val note: String,
+    /** 모델 이름. 양자화 수준은 [quant]에 따로 둔다. */
+    val name: String,
+    /** 파라미터 수. */
+    val params: Long,
+    /** 양자화 수준. */
+    val quant: String,
+    /** 파일 포맷. */
+    val format: String,
     val fileName: String,
     val url: String,
     val sizeBytes: Long,
     val sha256: String,
-)
+    /**
+     * 모델을 열고 내장 샘플(한국어 26초)을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS).
+     * Android 15 x86_64 에뮬레이터에서 잰 값이다.
+     */
+    val memoryBytes: Long,
+    /** 원본 모델의 모델 카드. */
+    val cardUrl: String,
+) {
+    val title: String get() = "$name $quant"
+}
 
 /**
- * transcribe.cpp용 Cohere Transcribe 2 GGUF 목록.
- * 출처: https://huggingface.co/handy-computer (Apache-2.0, CohereLabs/cohere-transcribe-2.0 변환본)
+ * transcribe.cpp로 실행할 수 있는 GGUF 모델 목록.
+ * 파일 출처: https://huggingface.co/handy-computer (각 원본 모델의 변환본)
  */
 object ModelCatalog {
 
-    private const val REPO_2B = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main"
-    private const val REPO_NANO = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main"
+    private const val HF = "https://huggingface.co"
+    private const val GGUF = "GGUF"
+    private const val MIB = 1_048_576L
+
+    private fun file(repo: String, name: String) = "$HF/handy-computer/$repo/resolve/main/$name"
 
     val Q8_0 = ModelSpec(
         id = "2b-q8_0",
-        title = "Cohere Transcribe 2 Q8_0",
-        note = "2B 모델, 2.35 GB. ARM CPU에서 가장 빨라 Galaxy S25에 권장",
+        name = "Cohere Transcribe 2",
+        params = 2_147_302_279,
+        quant = "Q8_0",
+        format = GGUF,
         fileName = "cohere-transcribe-2.0-Q8_0.gguf",
-        url = "$REPO_2B/cohere-transcribe-2.0-Q8_0.gguf",
+        url = file("cohere-transcribe-2.0-gguf", "cohere-transcribe-2.0-Q8_0.gguf"),
         sizeBytes = 2_352_361_856,
         sha256 = "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        memoryBytes = 2502 * MIB,
+        cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
     )
 
     val Q4_K_M = ModelSpec(
         id = "2b-q4_k_m",
-        title = "Cohere Transcribe 2 Q4_K_M",
-        note = "2B 모델, 1.40 GB. 저장 공간과 메모리가 적게 들지만 ARM CPU에서는 Q8_0보다 느림",
+        name = "Cohere Transcribe 2",
+        params = 2_147_302_279,
+        quant = "Q4_K_M",
+        format = GGUF,
         fileName = "cohere-transcribe-2.0-Q4_K_M.gguf",
-        url = "$REPO_2B/cohere-transcribe-2.0-Q4_K_M.gguf",
+        url = file("cohere-transcribe-2.0-gguf", "cohere-transcribe-2.0-Q4_K_M.gguf"),
         sizeBytes = 1_404_711_296,
         sha256 = "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+        memoryBytes = 1596 * MIB,
+        cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
     )
 
     val NANO_Q8_0 = ModelSpec(
         id = "nano-q8_0",
-        title = "Cohere Transcribe 2 Nano Q8_0",
-        note = "450M 모델, 528 MB. 2B 모델과 속도와 정확도를 비교하는 용도",
+        name = "Cohere Transcribe 2 Nano",
+        params = 456_018_823,
+        quant = "Q8_0",
+        format = GGUF,
         fileName = "cohere-transcribe-2.0-nano-Q8_0.gguf",
-        url = "$REPO_NANO/cohere-transcribe-2.0-nano-Q8_0.gguf",
+        url = file("cohere-transcribe-2.0-nano-gguf", "cohere-transcribe-2.0-nano-Q8_0.gguf"),
         sizeBytes = 527_797_280,
         sha256 = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        memoryBytes = 772 * MIB,
+        cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0-nano",
     )
 
-    val all: List<ModelSpec> = listOf(Q8_0, Q4_K_M, NANO_Q8_0)
+    val QWEN3_ASR_1_7B = ModelSpec(
+        id = "qwen3-asr-1.7b-q8_0",
+        name = "Qwen3-ASR 1.7B",
+        params = 2_038_078_608,
+        quant = "Q8_0",
+        format = GGUF,
+        fileName = "Qwen3-ASR-1.7B-Q8_0.gguf",
+        url = file("Qwen3-ASR-1.7B-gguf", "Qwen3-ASR-1.7B-Q8_0.gguf"),
+        sizeBytes = 2_185_030_624,
+        sha256 = "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
+        memoryBytes = 2819 * MIB,
+        cardUrl = "$HF/Qwen/Qwen3-ASR-1.7B",
+    )
+
+    val QWEN3_ASR_0_6B = ModelSpec(
+        id = "qwen3-asr-0.6b-q8_0",
+        name = "Qwen3-ASR 0.6B",
+        params = 782_452_240,
+        quant = "Q8_0",
+        format = GGUF,
+        fileName = "Qwen3-ASR-0.6B-Q8_0.gguf",
+        url = file("Qwen3-ASR-0.6B-gguf", "Qwen3-ASR-0.6B-Q8_0.gguf"),
+        sizeBytes = 850_423_456,
+        sha256 = "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
+        memoryBytes = 1543 * MIB,
+        cardUrl = "$HF/Qwen/Qwen3-ASR-0.6B",
+    )
+
+    val WHISPER_LARGE_V3_TURBO = ModelSpec(
+        id = "whisper-large-v3-turbo-q8_0",
+        name = "Whisper large-v3-turbo",
+        params = 808_904_208,
+        quant = "Q8_0",
+        format = GGUF,
+        fileName = "whisper-large-v3-turbo-Q8_0.gguf",
+        url = file("whisper-large-v3-turbo-gguf", "whisper-large-v3-turbo-Q8_0.gguf"),
+        sizeBytes = 886_381_728,
+        sha256 = "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
+        memoryBytes = 1151 * MIB,
+        cardUrl = "$HF/openai/whisper-large-v3-turbo",
+    )
+
+    val all: List<ModelSpec> = listOf(Q8_0, Q4_K_M, NANO_Q8_0, QWEN3_ASR_1_7B, QWEN3_ASR_0_6B, WHISPER_LARGE_V3_TURBO)
     val default: ModelSpec = Q8_0
 
     fun byId(id: String?): ModelSpec? = all.firstOrNull { it.id == id }
 }
 
-/** Cohere Transcribe 2가 지원하는 언어. code가 null이면 자동 감지. */
+/** 받아쓰기 언어. 목록에 있는 모델이 모두 지원하는 언어만 둔다. code가 null이면 자동 감지. */
 data class Language(val code: String?, val label: String)
 
 object Languages {

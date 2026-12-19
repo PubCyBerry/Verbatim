@@ -9,14 +9,15 @@ data class Settings(
     val modelId: String = ModelCatalog.default.id,
     /** 언어 코드. null이면 자동 감지. */
     val language: String? = "ko",
-    /** true면 clean 모드(간투어와 반복 제거), false면 verbatim 모드. */
+    /** true면 clean 모드(간투어와 반복 제거), false면 verbatim 모드. 이 모드를 지원하는 모델에만 적용된다. */
     val clean: Boolean = true,
     /** 말하는 도중에 중간 결과를 보여 줄지 여부. */
     val partials: Boolean = true,
-    /** "줄바꿈" 같은 음성 명령을 편집 동작으로 처리할지 여부. */
-    val voiceCommands: Boolean = true,
+    /** 작은 입력을 자동으로 키울지 여부. */
+    val autoGain: Boolean = true,
     val threads: Int = defaultThreads(),
-    val vadThreshold: Float = 0.5f,
+    /** VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다. */
+    val vadThreshold: Float = DEFAULT_VAD_THRESHOLD,
     /** 이만큼 침묵이 이어지면 구간을 닫는다. */
     val minSilenceMs: Int = 600,
 ) {
@@ -27,6 +28,8 @@ data class Settings(
     )
 
     companion object {
+        const val DEFAULT_VAD_THRESHOLD = 0.4f
+
         val maxThreads: Int get() = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
         /**
@@ -46,36 +49,43 @@ class SettingsStore(context: Context) {
 
     fun load(): Settings {
         val d = Settings()
+        var threshold = prefs.getFloat(KEY_VAD_THRESHOLD, d.vadThreshold)
+        // 0.1.0의 기본값 0.5가 그대로 저장돼 있으면 새 기본값으로 바꾼다. 직접 고른 다른 값은 그대로 둔다.
+        if (prefs.getInt(KEY_VERSION, 1) < 2 && threshold == LEGACY_VAD_THRESHOLD) threshold = d.vadThreshold
         return Settings(
             modelId = prefs.getString(KEY_MODEL, null) ?: d.modelId,
             language = if (prefs.contains(KEY_LANGUAGE)) prefs.getString(KEY_LANGUAGE, null)?.takeIf { it != AUTO } else d.language,
             clean = prefs.getBoolean(KEY_CLEAN, d.clean),
             partials = prefs.getBoolean(KEY_PARTIALS, d.partials),
-            voiceCommands = prefs.getBoolean(KEY_COMMANDS, d.voiceCommands),
+            autoGain = prefs.getBoolean(KEY_AUTO_GAIN, d.autoGain),
             threads = prefs.getInt(KEY_THREADS, d.threads).coerceIn(1, Settings.maxThreads),
-            vadThreshold = prefs.getFloat(KEY_VAD_THRESHOLD, d.vadThreshold),
+            vadThreshold = threshold,
             minSilenceMs = prefs.getInt(KEY_MIN_SILENCE, d.minSilenceMs),
         )
     }
 
     fun save(s: Settings) = prefs.edit {
+        putInt(KEY_VERSION, VERSION)
         putString(KEY_MODEL, s.modelId)
         putString(KEY_LANGUAGE, s.language ?: AUTO)
         putBoolean(KEY_CLEAN, s.clean)
         putBoolean(KEY_PARTIALS, s.partials)
-        putBoolean(KEY_COMMANDS, s.voiceCommands)
+        putBoolean(KEY_AUTO_GAIN, s.autoGain)
         putInt(KEY_THREADS, s.threads)
         putFloat(KEY_VAD_THRESHOLD, s.vadThreshold)
         putInt(KEY_MIN_SILENCE, s.minSilenceMs)
     }
 
     private companion object {
+        const val VERSION = 2
+        const val LEGACY_VAD_THRESHOLD = 0.5f
         const val AUTO = "auto"
+        const val KEY_VERSION = "version"
         const val KEY_MODEL = "model"
         const val KEY_LANGUAGE = "language"
         const val KEY_CLEAN = "clean"
         const val KEY_PARTIALS = "partials"
-        const val KEY_COMMANDS = "voice_commands"
+        const val KEY_AUTO_GAIN = "auto_gain"
         const val KEY_THREADS = "threads"
         const val KEY_VAD_THRESHOLD = "vad_threshold"
         const val KEY_MIN_SILENCE = "min_silence_ms"

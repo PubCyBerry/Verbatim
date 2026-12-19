@@ -1,6 +1,8 @@
 package dev.verbatim.demo.pipeline
 
 import dev.verbatim.demo.audio.AudioBuffer
+import dev.verbatim.demo.audio.AudioLevel
+import dev.verbatim.demo.audio.AutoGain
 import dev.verbatim.demo.engine.VadEngine
 import dev.verbatim.demo.vad.VadConfig
 import dev.verbatim.demo.vad.VadEvent
@@ -19,18 +21,35 @@ data class AsrOptions(
 data class DictationOptions(
     val vad: VadConfig,
     val asr: () -> AsrOptions,
+    /** 작은 입력을 [AutoGain]으로 키울지 여부. */
+    val autoGain: Boolean = true,
     /** 중간 결과를 다시 뽑는 최소 간격. */
-    val partialIntervalMs: Int = 600,
+    val partialIntervalMs: Int = DEFAULT_PARTIAL_INTERVAL_MS,
     /** 구간이 이만큼 쌓인 뒤부터 중간 결과를 뽑는다. */
     val partialMinAudioMs: Int = 800,
+) {
+    companion object {
+        const val DEFAULT_PARTIAL_INTERVAL_MS = 600
+    }
+}
+
+/** 입력 조각 하나를 처리한 뒤의 상태. 화면의 입력 크기 표시에 쓴다. */
+data class AudioFrame(
+    /** 증폭하기 전 입력의 peak (dBFS). */
+    val inputDb: Float,
+    /** 이 조각에 적용한 증폭량 (dB). 증폭하지 않으면 0. */
+    val gainDb: Float,
+    /** VAD가 마지막으로 낸 음성 확률. */
+    val prob: Float,
+    val inSpeech: Boolean,
 )
 
 /**
  * 녹음 한 번(시작부터 정지까지)의 스트리밍 처리.
  *
  * 오디오 조각을 받을 때마다 VAD로 프레임 확률을 구하고, [VadSegmenter]가 구간을 닫으면
- * 그 구간을 [AsrWorker]에 final로 넘긴다. 구간이 열려 있는 동안에는 지금까지 쌓인 오디오를
- * partial로 넘겨 중간 결과를 얻는다.
+ * 그 구간을 [AsrWorker]에 final로 넘긴다. 구간이 열려 있는 동안에는 그 구간의 시작부터
+ * 현재까지 쌓인 오디오를 partial로 넘겨 중간 결과를 얻는다. 이미 닫힌 구간은 다시 넘기지 않는다.
  *
  * 모든 메서드는 같은 스레드(또는 직렬 dispatcher)에서 호출한다.
  */
@@ -43,7 +62,7 @@ class DictationSession(
     private val listener: Listener,
 ) {
     interface Listener {
-        fun onVadFrame(prob: Float, inSpeech: Boolean)
+        fun onAudioFrame(frame: AudioFrame)
         fun onSegmentStart(segmentId: Int)
         /** VAD가 구간을 닫아 전사 대기열에 넣었다. */
         fun onSegmentClosed(segmentId: Int, audioMs: Long)
@@ -53,10 +72,12 @@ class DictationSession(
     private val config = options.vad.copy(frameSamples = vad.frameSamples)
     private val buffer = AudioBuffer()
     private val segmenter = VadSegmenter(config, ::onVadEvent)
+    private val autoGain = if (options.autoGain) AutoGain(config.sampleRate) else null
     private val idleKeep = config.msToSamples(config.preRollMs) + 2L * config.frameSamples
     private val partialInterval = config.msToSamples(options.partialIntervalMs)
     private val partialMinAudio = config.msToSamples(options.partialMinAudioMs)
     private var lastPartialAt = 0L
+    private var lastProb = 0f
 
     /** 이 세션이 지금까지 연 구간 수. 다음 세션의 [firstSegmentId]를 정할 때 쓴다. */
     var segmentsOpened = 0
@@ -67,11 +88,17 @@ class DictationSession(
     }
 
     fun onAudio(chunk: FloatArray) {
-        buffer.append(chunk)
-        for (prob in vad.feed(chunk)) {
+        val inputDb = AudioLevel.toDb(AudioLevel.peak(chunk))
+        // VAD와 전사 모델에는 같은 (증폭한) 오디오가 들어간다.
+        val audio = autoGain?.process(chunk) ?: chunk
+        buffer.append(audio)
+        for (prob in vad.feed(audio)) {
             segmenter.accept(prob)
-            listener.onVadFrame(prob, segmenter.inSpeech)
+            lastProb = prob
         }
+        listener.onAudioFrame(
+            AudioFrame(inputDb, AudioLevel.toDb(autoGain?.gain ?: 1f), lastProb, segmenter.inSpeech),
+        )
         if (segmenter.inSpeech) {
             maybeOfferPartial()
         } else {

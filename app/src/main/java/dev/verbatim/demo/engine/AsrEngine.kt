@@ -22,18 +22,20 @@ data class AsrResult(
 }
 
 /**
- * Cohere Transcribe 2 GGUF 모델 하나와 세션 하나.
+ * transcribe.cpp로 연 음성 인식 GGUF 모델 하나와 세션 하나.
  *
  * [transcribe]는 한 번에 한 스레드에서만 호출한다. [abort]만 다른 스레드에서 호출할 수 있다.
  */
 class AsrEngine private constructor(private var handle: Long, val threads: Int) : AutoCloseable {
 
     val description: String = Native.asrDescribe(handle)
+
+    /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다. */
     val supportsStyle: Boolean = Native.asrSupportsStyle(handle)
 
     /**
-     * @param language 14개 언어 코드 중 하나, null이면 자동 감지
-     * @param clean true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드
+     * @param language 언어 코드, null이면 자동 감지
+     * @param clean true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. [supportsStyle]이 false면 무시된다.
      */
     fun transcribe(pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean): AsrResult {
         check(handle != 0L) { "AsrEngine is closed" }

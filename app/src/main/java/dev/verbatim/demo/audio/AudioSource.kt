@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.flowOn
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Random
 
 const val SAMPLE_RATE = 16_000
 
@@ -68,23 +69,39 @@ class MicSource(private val chunkSamples: Int = 512) : AudioSource {
  * assets의 WAV 파일을 마이크처럼 흘려보내는 입력.
  *
  * @param realtime true면 실제 시간에 맞춰 조각을 내보내 마이크 입력과 같은 조건으로 만든다.
+ * @param gainDb 음성 크기를 바꾸는 값. 작게 말한 상황을 시험할 때 음수를 준다.
+ * @param noiseDb 이 크기(RMS, dBFS)의 백색 잡음을 더한다. 마이크의 바닥 잡음을 흉내 낸다. null이면 더하지 않는다.
  */
 class WavAssetSource(
     private val context: Context,
     private val assetName: String,
     private val realtime: Boolean,
+    private val gainDb: Float = 0f,
+    private val noiseDb: Float? = null,
     private val chunkSamples: Int = 512,
 ) : AudioSource {
 
     override fun chunks(): Flow<FloatArray> = flow {
         val pcm = context.assets.open(assetName).use { decodeWav(it.readBytes()) }
+        // 마지막 발화가 VAD에서 닫히도록 끝에 침묵 1초를 덧붙인다.
+        val total = pcm.size + SAMPLE_RATE
+        val audio = pcm.copyOf(total)
+        if (gainDb != 0f) {
+            val gain = AudioLevel.fromDb(gainDb)
+            for (i in pcm.indices) audio[i] *= gain
+        }
+        if (noiseDb != null) {
+            val sigma = AudioLevel.fromDb(noiseDb)
+            val random = Random(0)
+            for (i in audio.indices) audio[i] = (audio[i] + random.nextGaussian().toFloat() * sigma).coerceIn(-1f, 1f)
+        }
         val chunkMs = chunkSamples * 1000L / SAMPLE_RATE
         var pos = 0
         val startNs = System.nanoTime()
         var emitted = 0L
-        while (pos < pcm.size) {
-            val n = minOf(chunkSamples, pcm.size - pos)
-            emit(pcm.copyOfRange(pos, pos + n))
+        while (pos < audio.size) {
+            val n = minOf(chunkSamples, audio.size - pos)
+            emit(audio.copyOfRange(pos, pos + n))
             pos += n
             emitted++
             if (realtime) {
@@ -92,12 +109,6 @@ class WavAssetSource(
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
                 if (dueMs > elapsedMs) delay(dueMs - elapsedMs)
             }
-        }
-        // 마지막 발화가 VAD에서 닫히도록 침묵을 덧붙인다.
-        val silence = FloatArray(chunkSamples)
-        repeat(SAMPLE_RATE / chunkSamples) {
-            emit(silence)
-            if (realtime) delay(chunkMs)
         }
     }.flowOn(Dispatchers.IO)
 }

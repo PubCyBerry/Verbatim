@@ -1,7 +1,7 @@
 // JNI bridge between dev.verbatim.demo.engine.Native and transcribe.cpp.
 //
 // Two handle types cross the boundary as jlong:
-//   AsrHandle  one loaded ASR model + one session (Cohere Transcribe 2 GGUF)
+//   AsrHandle  one loaded ASR model + one session (any transcribe.cpp ASR GGUF)
 //   VadHandle  one loaded VAD model + one streaming session (Silero VAD GGUF)
 //
 // Each handle is used by one thread at a time. The only call that may arrive
@@ -28,7 +28,8 @@ namespace {
 struct AsrHandle {
     transcribe_session * session = nullptr;
     std::atomic<bool>    abort{ false };
-    int                  n_threads = 0;
+    int                  n_threads      = 0;
+    bool                 supports_style = false;
 };
 
 struct VadHandle {
@@ -131,7 +132,9 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
         throw_state(env, std::string("transcribe_open failed: ") + transcribe_status_string(st));
         return 0;
     }
-    h->n_threads = sp.n_threads;
+    h->n_threads      = sp.n_threads;
+    h->supports_style =
+        transcribe_model_supports(transcribe_get_model(h->session), TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE);
     transcribe_set_abort_callback(h->session, abort_cb, h);
     return reinterpret_cast<jlong>(h);
 }
@@ -155,9 +158,7 @@ JNIEXPORT jboolean JNICALL Java_dev_verbatim_demo_engine_Native_asrSupportsStyle
     if (h == nullptr) {
         return JNI_FALSE;
     }
-    return transcribe_model_supports(transcribe_get_model(h->session), TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE)
-               ? JNI_TRUE
-               : JNI_FALSE;
+    return h->supports_style ? JNI_TRUE : JNI_FALSE;
 }
 
 // Returns the transcribe_status of the run. Text and timings stay on the
@@ -180,10 +181,15 @@ JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrRun(JNIEnv *    e
 
     transcribe_run_params rp;
     transcribe_run_params_init(&rp);
-    rp.task             = TRANSCRIBE_TASK_TRANSCRIBE;
-    rp.timestamps       = TRANSCRIBE_TIMESTAMPS_NONE;
-    rp.language         = language.empty() ? nullptr : language.c_str();
-    rp.transcript_style = clean == JNI_TRUE ? TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN : TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM;
+    rp.task       = TRANSCRIBE_TASK_TRANSCRIBE;
+    rp.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
+    rp.language   = language.empty() ? nullptr : language.c_str();
+    // Only Cohere Transcribe 2 has transcript styles. Other families keep the
+    // default so the library does not warn on every run.
+    if (h->supports_style) {
+        rp.transcript_style =
+            clean == JNI_TRUE ? TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN : TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM;
+    }
 
     jfloat * pcm = env->GetFloatArrayElements(jpcm, nullptr);
     if (pcm == nullptr) {

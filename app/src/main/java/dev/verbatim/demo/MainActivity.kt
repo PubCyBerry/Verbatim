@@ -41,15 +41,24 @@ class MainActivity : ComponentActivity() {
      * ```
      * adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s \
      *     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
-     *     [--ez clean true] [--ez partials true] [--ez realtime true]
+     *     [--ez clean true] [--ez partials true] [--ez realtime true] \
+     *     [--ef gainDb -30] [--ef noiseDb -75] [--ez autoGain true] [--ef vadThreshold 0.4]
      * ```
+     *
+     * gainDb는 샘플의 크기를 바꾸고 noiseDb는 그 크기의 백색 잡음을 더한다. 작게 말한 상황을 시험할 때 쓴다.
      */
     private fun handleAutotest(intent: Intent) {
         val sample = intent.getStringExtra("autotest") ?: return
         val model = intent.getStringExtra("model")?.takeIf { ModelCatalog.byId(it) != null }
         val language = intent.getStringExtra("language")
         val threads = intent.getIntExtra("threads", 0)
-        viewModel.runAutotest(sample, realtime = intent.getBooleanExtra("realtime", true)) { s ->
+        val vadThreshold = intent.getFloatExtra("vadThreshold", Float.NaN)
+        viewModel.runAutotest(
+            sampleKey = sample,
+            realtime = intent.getBooleanExtra("realtime", true),
+            gainDb = intent.getFloatExtra("gainDb", 0f),
+            noiseDb = intent.getFloatExtra("noiseDb", Float.NaN).takeUnless { it.isNaN() },
+        ) { s ->
             s.copy(
                 modelId = model ?: s.modelId,
                 language = when (language) {
@@ -60,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 threads = if (threads > 0) threads.coerceIn(1, Settings.maxThreads) else s.threads,
                 clean = intent.getBooleanExtra("clean", s.clean),
                 partials = intent.getBooleanExtra("partials", s.partials),
+                autoGain = intent.getBooleanExtra("autoGain", s.autoGain),
+                vadThreshold = if (vadThreshold.isNaN()) s.vadThreshold else vadThreshold.coerceIn(0.05f, 0.95f),
             )
         }
     }
