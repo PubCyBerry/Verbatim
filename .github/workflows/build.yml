@@ -27,6 +27,8 @@ env:
   VULKAN_SDK_TAG: vulkan-sdk-1.4.370.0
   VULKAN_HEADERS_COMMIT: ca4ece43971296ea761ab4d80425b2bdc142db71
   SPIRV_HEADERS_COMMIT: fb1379425b16e58dcbdda7be0f8604a7f5cdce78
+  OPENCL_HEADERS_TAG: v2026.05.29
+  OPENCL_HEADERS_COMMIT: 6fe718c31a45fe25151362a72ef041c3a1047cbd
   BUILD_TOOLS: 36.0.0
 
 jobs:
@@ -53,12 +55,19 @@ jobs:
             git -C third_party/transcribe.cpp apply "$patch"
           done
 
-      - name: Vulkan 백엔드를 컴파일하는 데 쓰는 header
+      - name: GPU 백엔드를 컴파일하는 데 쓰는 header
         run: |
           git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/Vulkan-Headers third_party/Vulkan-Headers
           test "$(git -C third_party/Vulkan-Headers rev-parse HEAD)" = "$VULKAN_HEADERS_COMMIT"
           git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/SPIRV-Headers third_party/SPIRV-Headers
           test "$(git -C third_party/SPIRV-Headers rev-parse HEAD)" = "$SPIRV_HEADERS_COMMIT"
+          git clone --depth 1 --branch "$OPENCL_HEADERS_TAG" https://github.com/KhronosGroup/OpenCL-Headers third_party/OpenCL-Headers
+          test "$(git -C third_party/OpenCL-Headers rev-parse HEAD)" = "$OPENCL_HEADERS_COMMIT"
+
+      - name: OpenCL loader가 header와 맞는지 확인
+        run: |
+          python3 scripts/gen_opencl_loader.py
+          git diff --exit-code -- app/src/main/cpp/opencl_loader.c
 
       - name: Android SDK 패키지
         run: |

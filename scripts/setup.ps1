@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     1. transcribe.cpp v0.6.0 소스를 third_party/transcribe.cpp에 받고 patches/transcribe.cpp의 수정을 적용한다.
-       GPU(Vulkan) 백엔드를 컴파일하는 데 쓰는 Vulkan-Headers와 SPIRV-Headers도 third_party에 받는다.
+       GPU 백엔드를 컴파일하는 데 쓰는 Vulkan-Headers, SPIRV-Headers, OpenCL-Headers도 third_party에 받는다.
     2. -InstallSdk를 주면 Android SDK, NDK, CMake를 .toolchain/android-sdk에 설치한다.
        라이선스 동의는 sdkmanager가 묻는 화면에서 직접 한다.
     3. local.properties에 SDK 경로를 적는다.
@@ -31,9 +31,12 @@ $TranscribeTag = 'v0.6.0'
 $TranscribeCommit = 'fcdf11ce393741db1bf7a84c9d3b6d74c6684866'
 # NDK에는 Vulkan C header만 있다. ggml의 Vulkan 백엔드는 vulkan.hpp와 SPIRV-Headers도 쓴다.
 $VulkanSdkTag = 'vulkan-sdk-1.4.370.0'
+# Android에는 OpenCL header가 없다. ggml의 OpenCL 백엔드를 컴파일할 때만 쓴다.
+$OpenClHeadersTag = 'v2026.05.29'
 $KhronosHeaders = @(
-    @{ Name = 'Vulkan-Headers'; Commit = 'ca4ece43971296ea761ab4d80425b2bdc142db71' },
-    @{ Name = 'SPIRV-Headers'; Commit = 'fb1379425b16e58dcbdda7be0f8604a7f5cdce78' }
+    @{ Name = 'Vulkan-Headers'; Tag = $VulkanSdkTag; Commit = 'ca4ece43971296ea761ab4d80425b2bdc142db71'; Probe = 'include' },
+    @{ Name = 'SPIRV-Headers'; Tag = $VulkanSdkTag; Commit = 'fb1379425b16e58dcbdda7be0f8604a7f5cdce78'; Probe = 'include' },
+    @{ Name = 'OpenCL-Headers'; Tag = $OpenClHeadersTag; Commit = '6fe718c31a45fe25151362a72ef041c3a1047cbd'; Probe = 'CL' }
 )
 $CmdlineToolsZip = 'commandlinetools-win-17093898_latest.zip'
 $SdkPackages = @(
@@ -78,11 +81,11 @@ foreach ($patch in Get-ChildItem (Join-Path $root 'patches/transcribe.cpp') -Fil
 
 foreach ($headers in $KhronosHeaders) {
     $dir = Join-Path $root "third_party/$($headers.Name)"
-    if (Test-Path (Join-Path $dir 'include')) {
+    if (Test-Path (Join-Path $dir $headers.Probe)) {
         Write-Host "$($headers.Name): 이미 있음 ($dir)"
     } else {
-        Write-Host "$($headers.Name) $VulkanSdkTag 받는 중"
-        & git clone --depth 1 --branch $VulkanSdkTag "https://github.com/KhronosGroup/$($headers.Name)" $dir
+        Write-Host "$($headers.Name) $($headers.Tag) 받는 중"
+        & git clone --depth 1 --branch $headers.Tag "https://github.com/KhronosGroup/$($headers.Name)" $dir
         if ($LASTEXITCODE -ne 0) { throw 'git clone 실패' }
     }
     $head = (& git -C $dir rev-parse HEAD).Trim()
@@ -147,4 +150,4 @@ if ($Model) {
     Write-Host "기기로 복사: adb push `"$target`" /sdcard/Android/data/dev.verbatim.demo/files/models/"
 }
 
-Write-Host '준비 완료. 빌드: .\gradlew.bat :app:assembleRelease'
+Write-Host '준비 완료. 빌드: pwsh scripts/build.ps1'
