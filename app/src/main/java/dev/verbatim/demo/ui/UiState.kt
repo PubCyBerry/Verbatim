@@ -1,6 +1,7 @@
 package dev.verbatim.demo.ui
 
 import dev.verbatim.demo.engine.ComputeDevice
+import dev.verbatim.demo.engine.DeviceCheck
 import dev.verbatim.demo.model.ModelSpec
 
 enum class SegmentState {
@@ -27,8 +28,10 @@ data class SegmentUi(
     val note: String? = null,
     /** 구간이 열린 시각 (epoch ms). */
     val startedAt: Long = 0,
-    /** 단어 타임스탬프. 모델이 제공하지 않으면 비어 있다. */
+    /** 단어 타임스탬프. 구하지 않았거나 구하지 못했으면 비어 있다. */
     val words: List<WordUi> = emptyList(),
+    /** 정렬 모델이 단어 타임스탬프를 구하는 중. */
+    val aligning: Boolean = false,
 ) {
     val pending: Boolean get() = state == SegmentState.LISTENING || state == SegmentState.QUEUED
     val rtf: Float get() = if (audioMs > 0) wallMs.toFloat() / audioMs else 0f
@@ -37,7 +40,8 @@ data class SegmentUi(
 sealed interface EngineUi {
     /** 기기에 받은 모델이 없음. */
     data object NoModel : EngineUi
-    data class Loading(val title: String) : EngineUi
+    /** @param checking GPU가 올바른 결과를 내는지 확인하는 중 */
+    data class Loading(val title: String, val checking: Boolean = false) : EngineUi
     data class Ready(
         val spec: ModelSpec,
         /** 런타임이 보고한 모델 구조, 이름, 연산 장치. */
@@ -50,8 +54,22 @@ sealed interface EngineUi {
         val threads: Int,
         /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. */
         val supportsStyle: Boolean,
+        /** 단어 타임스탬프를 구하는 방법. */
+        val words: WordSource,
     ) : EngineUi
     data class Failed(val message: String) : EngineUi
+}
+
+/** 지금 연 모델에서 단어 타임스탬프를 구하는 방법. */
+enum class WordSource {
+    /** 설정에서 꺼 둠. */
+    OFF,
+    /** 전사 모델이 직접 낸다. */
+    MODEL,
+    /** 정렬 모델이 전사 결과를 음성에 맞춰 정렬한다. */
+    ALIGNER,
+    /** 정렬 모델이 필요한데 기기에 없다. */
+    ALIGNER_MISSING,
 }
 
 data class TransferUi(
@@ -105,8 +123,10 @@ data class UiState(
     val modelsDir: String = "",
     /** 모델을 올릴 수 있는 GPU 장치. */
     val devices: List<ComputeDevice> = emptyList(),
-    /** GPU 장치를 확인하던 중 앱이 종료된 적이 있어 GPU를 쓰지 않는 상태. */
-    val gpuBlocked: Boolean = false,
+    /** GPU 장치를 확인하던 중 앱이 종료된 적이 있어 등록하지 않은 백엔드. */
+    val blockedBackends: Set<String> = emptySet(),
+    /** 지금 고른 모델을 각 GPU 장치가 올바르게 실행하는지 확인한 결과. key는 [ComputeDevice.id]. */
+    val deviceChecks: Map<String, DeviceCheck> = emptyMap(),
     val recording: Boolean = false,
     /** 재생 중인 샘플 이름. 마이크 입력이면 null. */
     val sampleTitle: String? = null,

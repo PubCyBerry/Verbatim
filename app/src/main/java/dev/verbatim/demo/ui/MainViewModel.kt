@@ -2,16 +2,20 @@ package dev.verbatim.demo.ui
 
 import android.app.Application
 import android.os.SystemClock
+import android.system.Os
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.verbatim.demo.audio.AudioSource
 import dev.verbatim.demo.audio.MicSource
 import dev.verbatim.demo.audio.WavAssetSource
+import dev.verbatim.demo.audio.decodeWav
 import dev.verbatim.demo.engine.AsrEngine
 import dev.verbatim.demo.engine.AsrResult
 import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.engine.ComputeDevices
+import dev.verbatim.demo.engine.DeviceCheck
+import dev.verbatim.demo.engine.DeviceCheckStore
 import dev.verbatim.demo.engine.NativeGuard
 import dev.verbatim.demo.engine.VadEngine
 import dev.verbatim.demo.model.DownloadState
@@ -23,6 +27,7 @@ import dev.verbatim.demo.pipeline.AsrWorker
 import dev.verbatim.demo.pipeline.AudioFrame
 import dev.verbatim.demo.pipeline.DictationOptions
 import dev.verbatim.demo.pipeline.DictationSession
+import dev.verbatim.demo.pipeline.WordAligner
 import dev.verbatim.demo.text.TranscriptBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,15 +45,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
-    private class Engine(val asr: AsrEngine, val vad: VadEngine, val worker: AsrWorker) {
+    /** @param aligner 전사 모델이 단어 타임스탬프를 내지 못할 때 대신 구하는 정렬 모델. 쓰지 않으면 null. */
+    private class Engine(val asr: AsrEngine, val vad: VadEngine, val worker: AsrWorker, val aligner: WordAligner?) {
         fun close() {
             worker.close()
+            aligner?.close()
             asr.close()
             vad.close()
         }
@@ -57,6 +65,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ModelStore(app)
     private val settingsStore = SettingsStore(app)
     private val guard = NativeGuard(app)
+    private val checks = DeviceCheckStore(app, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt())
+
+    /** GPU가 올바른 결과를 내는지 확인할 때 전사하는 음성. 내용은 [DeviceCheck.REFERENCE]. */
+    private val checkClip: FloatArray by lazy {
+        val audio = decodeWav(app.assets.open(CHECK_ASSET).use { it.readBytes() })
+        val perMs = AsrEngine.SAMPLE_RATE / 1000
+        audio.copyOfRange(DeviceCheck.CLIP_START_MS * perMs, minOf(audio.size, DeviceCheck.CLIP_END_MS * perMs))
+    }
 
     /** VAD와 구간 분할을 순서대로 처리하는 직렬 dispatcher. */
     private val pipeline = Dispatchers.Default.limitedParallelism(1)
@@ -93,28 +109,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- 연산 장치
 
     private fun initBackends() {
+        // OpenCL 백엔드는 컴파일한 kernel을 이 폴더에 두고 다음 실행에서 다시 쓴다.
+        val kernelCache = File(getApplication<Application>().cacheDir, "opencl-kernels").apply { mkdirs() }
+        runCatching { Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", kernelCache.path, true) }
+
         // 지난 실행이 GPU 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않는다.
         val unfinished = guard.takeUnfinished()
-        if (unfinished != null) Log.w(TAG, "previous run ended during native phase '$unfinished'")
-        when (unfinished) {
+        if (unfinished != null) Log.w(TAG, "previous run ended during native phase $unfinished")
+        when (unfinished?.phase) {
             null -> Unit
             NativeGuard.PROBE -> {
-                guard.gpuBlocked = true
-                showMessage("GPU 장치를 확인하던 중 앱이 종료되어 GPU를 끕니다")
+                val blocked = guard.blockNext().joinToString(", ") { ComputeDevice.backendLabel(it) }
+                showMessage("GPU 장치를 확인하던 중 앱이 종료되어 $blocked 백엔드를 끕니다")
             }
             else -> {
+                if (unfinished.modelId != null && unfinished.deviceId != null) {
+                    checks.putFailure(unfinished.modelId, unfinished.deviceId, "실행 중 앱이 종료됨")
+                }
                 useCpu()
                 showMessage("GPU로 실행하던 중 앱이 종료되어 실행 장치를 CPU로 되돌렸습니다")
             }
         }
-        val blocked = guard.gpuBlocked
+        val blocked = guard.blockedBackends
         val found = runCatching {
-            if (blocked) {
-                ComputeDevices.init(allowGpu = false)
+            if (blocked.containsAll(NativeGuard.ALL_BACKENDS)) {
+                ComputeDevices.init(blocked)
             } else {
                 guard.enter(NativeGuard.PROBE)
                 try {
-                    ComputeDevices.init(allowGpu = true)
+                    ComputeDevices.init(blocked)
                 } finally {
                     guard.exit()
                 }
@@ -122,7 +145,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { Log.e(TAG, "backend init failed", it) }.getOrDefault(emptyList())
         for (device in found) Log.i(TAG, "compute device: ${device.id} (${device.description}), ${device.memoryBytes shr 20} MB")
         devices = found
-        _state.update { it.copy(devices = found, gpuBlocked = blocked) }
+        _state.update { it.copy(devices = found, blockedBackends = blocked) }
     }
 
     /** 실행 장치 설정을 CPU로 바꿔 저장한다. 엔진은 다시 열지 않는다. */
@@ -133,9 +156,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** GPU 장치 확인을 막아 둔 상태를 푼다. 백엔드는 프로세스에서 한 번만 등록되므로 앱을 다시 시작해야 적용된다. */
     fun retryGpuProbe() {
-        guard.gpuBlocked = false
-        _state.update { it.copy(gpuBlocked = false) }
+        guard.blockedBackends = emptySet()
+        _state.update { it.copy(blockedBackends = emptySet()) }
         showMessage("앱을 다시 시작하면 GPU 장치를 다시 확인합니다")
+    }
+
+    /** 저장해 둔 확인 결과를 지운다. 그 장치를 쓰도록 설정돼 있으면 모델을 다시 열면서 다시 확인한다. */
+    fun recheckDevice(device: ComputeDevice) {
+        val settings = _state.value.settings
+        checks.remove(settings.modelId, device)
+        _state.update { it.copy(deviceChecks = it.deviceChecks - device.id) }
+        if (settings.device == device.id) reloadEngine()
+    }
+
+    private fun deviceChecks(spec: ModelSpec): Map<String, DeviceCheck> =
+        devices.mapNotNull { device -> checks.get(spec.id, device)?.let { device.id to it } }.toMap()
+
+    /** GPU에 올린 모델로 내용을 아는 음성을 전사해 보고 결과를 저장한다. */
+    private fun checkDevice(asr: AsrEngine, spec: ModelSpec, device: ComputeDevice): DeviceCheck {
+        val check = runCatching { DeviceCheck.run(asr, checkClip) }
+            .getOrElse { DeviceCheck(passed = false, reason = "실행 오류 (${it.message})", audioMs = 0, wallMs = 0) }
+        checks.put(spec.id, device, check)
+        Log.i(TAG, String.format(Locale.US, "device check: model=%s device=%s passed=%b audio=%.2fs wall=%.2fs %s",
+            spec.id, device.id, check.passed, check.audioMs / 1000f, check.wallMs / 1000f, check.reason))
+        return check
     }
 
     // ---------------------------------------------------------------- 엔진
@@ -164,50 +208,71 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(settings = selected) }
                 settingsStore.save(selected)
             }
-            _state.update { it.copy(engine = EngineUi.Loading(spec.title)) }
+            val loadedSpec = spec
+            _state.update { it.copy(engine = EngineUi.Loading(loadedSpec.title), deviceChecks = deviceChecks(loadedSpec)) }
 
             // 목록에 없는 장치(GPU를 꺼 둔 상태 등)가 설정에 남아 있으면 CPU로 연다.
             val device = devices.firstOrNull { it.id == settings.device }
             if (device == null && settings.device != ComputeDevice.CPU_ID) useCpu()
-            var gpuFailure: String? = null
+            // 이 모델을 올바르게 실행하지 못한 것으로 확인된 장치에는 올리지 않는다.
+            val knownBad = device != null && checks.get(spec.id, device)?.passed == false
+            var notice: String? = device?.takeIf { knownBad }?.let { "${it.backendLabel} 검증에 실패한 모델이라 CPU로 열었습니다" }
+            var gpuFailure = false
             var loadMs = 0L
             // 네이티브 로드는 중간에 멈출 수 없으므로 끝까지 실행한 뒤 취소 여부를 확인한다.
             val loaded = withContext(Dispatchers.IO + NonCancellable) {
                 runCatching {
                     val vadFile = store.installAsset(VAD_ASSET)
                     val modelFile = store.fileFor(spec)
-                    val t0 = SystemClock.elapsedRealtime()
+                    var t0 = SystemClock.elapsedRealtime()
                     // 가중치는 mmap으로 열려서 처음 쓰이는 순간에 저장소에서 읽힌다. 첫 발화가 느려지지 않도록
                     // 파일을 한 번 끝까지 읽어 page cache에 올려 둔다.
                     store.preload(modelFile)
-                    val asr = if (device == null) {
+                    var asr = if (device == null || knownBad) {
                         AsrEngine.open(modelFile.path, settings.threads)
                     } else {
-                        openOnGpu(modelFile.path, settings.threads, device) { gpuFailure = it }
+                        openOnGpu(spec, modelFile.path, settings.threads, device) { gpuFailure = true }
                     }
-                    val vad = try {
-                        VadEngine.open(vadFile.path)
+                    loadMs = SystemClock.elapsedRealtime() - t0
+                    try {
+                        if (device != null && asr.onGpu && checks.get(spec.id, device) == null) {
+                            _state.update { it.copy(engine = EngineUi.Loading(loadedSpec.title, checking = true)) }
+                            if (!checkDevice(asr, spec, device).passed) {
+                                asr.close()
+                                t0 = SystemClock.elapsedRealtime()
+                                asr = AsrEngine.open(modelFile.path, settings.threads)
+                                loadMs = SystemClock.elapsedRealtime() - t0
+                                notice = "${device.backendLabel}가 올바른 결과를 내지 못해 CPU로 열었습니다"
+                            }
+                        }
+                        val vad = VadEngine.open(vadFile.path)
+                        val worker = AsrWorker(asr, workerListener, spec.fixedCost)
+                        // 걸리는 시간이 고정된 모델은 GPU 결과 검증에서 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
+                        if (spec.fixedCost && device != null && asr.onGpu) {
+                            checks.get(spec.id, device)?.takeIf { it.passed }?.let { worker.seed(it.audioMs, it.wallMs) }
+                        }
+                        Engine(asr, vad, worker, openAligner(asr, settings))
                     } catch (t: Throwable) {
                         asr.close()
                         throw t
                     }
-                    loadMs = SystemClock.elapsedRealtime() - t0
-                    Engine(asr, vad, AsrWorker(asr, workerListener))
                 }
             }
             if (!isActive) {
                 loaded.getOrNull()?.close()
                 return@launch
             }
-            if (gpuFailure != null && device != null) {
+            if (gpuFailure && device != null) {
                 useCpu()
                 showMessage("${device.backendLabel}로 모델을 열지 못해 CPU로 열었습니다")
+            } else {
+                notice?.let(::showMessage)
             }
             loaded.onSuccess { e ->
                 engine = e
                 Log.i(TAG, "engine ready: ${e.asr.description}, threads=${settings.threads}, load=${loadMs}ms, rss=${ProcessMemory.rssBytes() shr 20}MB")
                 // 런타임은 백엔드를 장치 이름("CPU", "Vulkan0")으로 알려 준다.
-                val gpu = !e.asr.backend.equals(ComputeDevice.CPU_ID, ignoreCase = true)
+                val gpu = e.asr.onGpu
                 val backend = when {
                     !gpu -> ComputeDevice.backendLabel(ComputeDevice.CPU_ID)
                     else -> devices.firstOrNull { it.name == e.asr.backend }?.backendLabel ?: e.asr.backend
@@ -216,7 +281,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         engine = EngineUi.Ready(
                             spec, e.asr.description, backend, gpu, loadMs, settings.threads, e.asr.supportsStyle,
+                            wordSource(settings, e),
                         ),
+                        deviceChecks = deviceChecks(loadedSpec),
                         // 가중치는 처음 전사할 때 메모리에 올라오므로 그 전의 값은 보여 주지 않는다.
                         memoryBytes = 0,
                         totalAudioMs = 0,
@@ -231,25 +298,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 모델을 GPU에 올린다. GPU가 초기화되지 않으면 [onFailure]에 이유를 넘기고 CPU로 연다.
+     * 모델을 GPU에 올린다. GPU가 초기화되지 않으면 [onFailure]를 부르고 CPU로 연다.
      * 드라이버 안에서 앱이 죽는 경우는 [NativeGuard]가 다음 실행에서 처리한다.
      */
-    private fun openOnGpu(path: String, threads: Int, device: ComputeDevice, onFailure: (String) -> Unit): AsrEngine {
-        guard.enter(NativeGuard.LOAD)
+    private fun openOnGpu(spec: ModelSpec, path: String, threads: Int, device: ComputeDevice, onFailure: () -> Unit): AsrEngine {
+        guard.enter(NativeGuard.LOAD, spec.id, device.id)
         try {
             val asr = AsrEngine.open(path, threads, device)
             asr.firstRunGuard = object : AsrEngine.RunGuard {
-                override fun enter() = guard.enter(NativeGuard.RUN)
+                override fun enter() = guard.enter(NativeGuard.RUN, spec.id, device.id)
                 override fun exit() = guard.exit()
             }
             return asr
         } catch (e: IllegalStateException) {
             Log.w(TAG, "could not load on ${device.id}, falling back to CPU", e)
-            onFailure(e.message ?: "unknown")
+            onFailure()
         } finally {
             guard.exit()
         }
         return AsrEngine.open(path, threads)
+    }
+
+    /**
+     * 전사 모델이 단어 타임스탬프를 내지 못하면 정렬 모델을 연다. 정렬은 전사 뒤에 따로 실행하므로 CPU에 올린다.
+     * 필요하지 않거나 정렬 모델 파일이 기기에 없으면 null.
+     */
+    private fun openAligner(asr: AsrEngine, settings: Settings): WordAligner? {
+        if (!settings.wordTimestamps || asr.supportsWords || !store.isInstalled(ModelCatalog.ALIGNER)) return null
+        return runCatching {
+            WordAligner(AsrEngine.open(store.fileFor(ModelCatalog.ALIGNER).path, settings.threads), alignListener)
+        }.onFailure { Log.e(TAG, "could not open the aligner", it) }.getOrNull()
+    }
+
+    private fun wordSource(settings: Settings, e: Engine): WordSource = when {
+        !settings.wordTimestamps -> WordSource.OFF
+        e.asr.supportsWords -> WordSource.MODEL
+        e.aligner != null -> WordSource.ALIGNER
+        else -> WordSource.ALIGNER_MISSING
     }
 
     private suspend fun closeEngine() {
@@ -400,7 +485,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        override fun onFinal(segmentId: Int, result: AsrResult) {
+        override fun onFinal(segmentId: Int, result: AsrResult, pcm: FloatArray) {
             Log.i(
                 TAG,
                 String.format(
@@ -423,13 +508,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val words = result.words.map { WordUi(it.text, it.startMs, it.endMs) }
+            // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
+            val settings = _state.value.settings
+            val aligner = engine?.aligner?.takeIf { state == SegmentState.DONE && settings.wordTimestamps && words.isEmpty() }
             val memory = ProcessMemory.rssBytes()
             _state.update { s ->
                 s.copy(
                     segments = s.segments.upsert(segmentId) {
                         it.copy(
                             state = state, text = result.text, audioMs = result.audioMs, wallMs = result.wallMs,
-                            note = note, words = words,
+                            note = note, words = words, aligning = aligner != null,
                         )
                     },
                     totalAudioMs = s.totalAudioMs + result.audioMs,
@@ -437,11 +525,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     memoryBytes = memory,
                 )
             }
+            aligner?.submit(segmentId, pcm, settings.language, result.text)
         }
 
         override fun onQueueChanged() {
             // 두 스레드가 동시에 갱신해도 마지막 값이 맞도록 update 블록 안에서 개수를 읽는다.
             _state.update { it.copy(pendingFinals = engine?.worker?.pendingFinals ?: 0) }
+        }
+    }
+
+    private val alignListener = WordAligner.Listener { segmentId, words ->
+        Log.i(TAG, "aligned #$segmentId words=${words.size}")
+        val aligned = words.map { WordUi(it.text, it.startMs, it.endMs) }
+        _state.update { s ->
+            s.copy(segments = s.segments.map { if (it.id == segmentId) it.copy(words = aligned, aligning = false) else it })
         }
     }
 
@@ -462,6 +559,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 메시지를 모두 지운다. 전사를 기다리던 구간도 버린다. */
     fun clear() {
         engine?.worker?.cancelAll()
+        engine?.aligner?.cancelAll()
         _state.update {
             it.copy(segments = it.segments.filter { seg -> seg.state == SegmentState.LISTENING }, totalAudioMs = 0, totalWallMs = 0)
         }
@@ -476,7 +574,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (after == before) return
         _state.update { it.copy(settings = after) }
         settingsStore.save(after)
-        if (after.modelId != before.modelId || after.threads != before.threads || after.device != before.device) reloadEngine()
+        val e = engine
+        when {
+            after.modelId != before.modelId || after.threads != before.threads || after.device != before.device -> reloadEngine()
+            after.wordTimestamps == before.wordTimestamps || e == null -> Unit
+            // 정렬 모델을 열거나 닫아야 한다.
+            !e.asr.supportsWords -> reloadEngine()
+            else -> _state.update { s ->
+                val ready = s.engine as? EngineUi.Ready ?: return@update s
+                s.copy(engine = ready.copy(words = wordSource(after, e)))
+            }
+        }
     }
 
     fun messageShown() {
@@ -542,9 +650,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshModels()
             }
             if (installed) {
-                val current = _state.value
-                // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
-                if (current.engine !is EngineUi.Ready && current.engine !is EngineUi.Loading) selectModel(spec)
+                val current = _state.value.engine
+                when {
+                    // 정렬 모델을 기다리던 상태였다면 모델을 다시 열면서 정렬 모델도 연다.
+                    spec.id == ModelCatalog.ALIGNER.id && (current as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING -> reloadEngine()
+                    // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
+                    current !is EngineUi.Ready && current !is EngineUi.Loading -> selectModel(spec)
+                }
             }
         }
     }
@@ -561,7 +673,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteModel(spec: ModelSpec) {
         viewModelScope.launch {
-            val active = _state.value.settings.modelId == spec.id
+            // 정렬 모델로 열려 있는 파일도 닫은 뒤에 지운다.
+            val active = _state.value.settings.modelId == spec.id || (spec.id == ModelCatalog.ALIGNER.id && engine?.aligner != null)
             if (active) {
                 engineJob?.join()
                 recordJob?.cancelAndJoin()
@@ -585,6 +698,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * @param stereoDelay null이 아니면 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 흉내 낸다.
      * @param device 실행 장치. "cpu", 장치 id, 또는 백엔드 종류("vulkan"). null이면 설정을 그대로 쓴다.
      * @param keep true면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙인다. 결과 줄에는 앞선 메시지도 함께 집계된다.
+     * @param partialBudget false면 느린 중간 결과를 건너뛰는 규칙([AsrWorker.partialFits])을 끈다.
      */
     fun runAutotest(
         sampleKey: String,
@@ -594,6 +708,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stereoDelay: Int?,
         device: String?,
         keep: Boolean,
+        partialBudget: Boolean,
         overrides: (Settings) -> Settings,
     ) {
         viewModelScope.launch {
@@ -607,7 +722,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val deviceId = when (device) {
                 null -> null
                 ComputeDevice.CPU_ID -> ComputeDevice.CPU_ID
-                else -> devices.firstOrNull { it.id == device || it.kind == device }?.id
+                else -> devices.firstOrNull { it.id == device || it.backend == device }?.id
             }
             if (device != null && deviceId == null) {
                 Log.e(TAG, "AUTOTEST_FAIL unknown device '$device' (${devices.joinToString { it.id }})")
@@ -621,18 +736,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             if (!keep) clear()
+            val worker = engine?.worker
+            worker?.skipSlowPartials = partialBudget
             val settings = _state.value.settings
+            _state.value.deviceChecks[settings.device]?.let { check ->
+                Log.i(TAG, String.format(Locale.US, "AUTOTEST_DEVICE_CHECK device=%s passed=%b rtf=%.2f %s",
+                    settings.device, check.passed, check.rtf, check.reason))
+            }
             Log.i(TAG, "AUTOTEST_BEGIN sample=${sample.key} realtime=$realtime model=${ready.spec.title} backend=${ready.backend} " +
                 "threads=${ready.threads} language=${settings.language ?: "auto"} clean=${settings.clean} partials=${settings.partials} " +
                 "loadMs=${ready.loadMs} gainDb=$gainDb noiseDb=$noiseDb stereoDelay=$stereoDelay autoGain=${settings.autoGain} " +
-                "vadThreshold=${settings.vadThreshold} words=${settings.wordTimestamps}")
+                "vadThreshold=${settings.vadThreshold} words=${ready.words} partialBudget=$partialBudget")
             val t0 = SystemClock.elapsedRealtime()
             if (!playSample(sample, realtime, gainDb, noiseDb, stereoDelay)) {
                 Log.e(TAG, "AUTOTEST_FAIL could not start")
                 return@launch
             }
             recordJob?.join()
-            _state.first { it.pendingFinals == 0 }
+            _state.first { it.pendingFinals == 0 && it.segments.none { seg -> seg.aligning } }
             val s = _state.value
             val rtf = if (s.totalAudioMs > 0) s.totalWallMs.toFloat() / s.totalAudioMs else 0f
             for (seg in s.segments) {
@@ -647,9 +768,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val transcript = TranscriptBuilder()
             for (seg in s.segments) if (seg.state == SegmentState.DONE) transcript.appendText(seg.text)
-            Log.i(TAG, String.format(Locale.US, "AUTOTEST_RESULT segments=%d audio=%.2fs wall=%.2fs rtf=%.2f elapsed=%.2fs rss=%dMB peakRss=%dMB",
+            Log.i(TAG, String.format(Locale.US, "AUTOTEST_RESULT segments=%d audio=%.2fs wall=%.2fs rtf=%.2f elapsed=%.2fs rss=%dMB peakRss=%dMB " +
+                "partialRuns=%d maxFinalLatency=%.2fs",
                 s.segments.size, s.totalAudioMs / 1000f, s.totalWallMs / 1000f, rtf, (SystemClock.elapsedRealtime() - t0) / 1000f,
-                ProcessMemory.rssBytes() shr 20, ProcessMemory.peakRssBytes() shr 20))
+                ProcessMemory.rssBytes() shr 20, ProcessMemory.peakRssBytes() shr 20,
+                worker?.partialRuns ?: 0, (worker?.maxFinalLatencyMs ?: 0) / 1000f))
             Log.i(TAG, "AUTOTEST_TEXT ${transcript.text().replace("\n", "\\n")}")
         }
     }
@@ -657,6 +780,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val TAG = "Verbatim"
         private const val VAD_ASSET = "silero-vad-v6.2-F32.gguf"
+        private const val CHECK_ASSET = "samples/ko_10s.wav"
         private const val MAX_SEGMENTS = 200
         private const val FREE_SPACE_MARGIN = 64L shl 20
 

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "transcribe.h"
+#include "transcribe/cohere_v2.h"
 #include "transcribe/vad.h"
 
 #define LOG_TAG "verbatim-native"
@@ -31,6 +32,7 @@ struct AsrHandle {
     int                  n_threads      = 0;
     bool                 supports_style = false;
     bool                 supports_words = false;
+    bool                 can_align      = false;
 };
 
 struct VadHandle {
@@ -113,13 +115,23 @@ JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_statusString(JNIE
 // ---------------------------------------------------------------------------
 
 // Fixes which backends may register, then registers them. Registering a GPU
-// backend runs driver code, so the caller passes allow_gpu = false after a run
+// backend runs driver code, so the caller leaves out a backend after a run
 // that died while doing it. Must be the first call into the library; the mask
-// cannot change later in the same process.
-JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_initBackends(JNIEnv *, jobject, jboolean allow_gpu) {
+// cannot change later in the same process. OpenCL is the one backend the
+// library files under "other".
+JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_initBackends(JNIEnv *,
+                                                                          jobject,
+                                                                          jboolean allow_vulkan,
+                                                                          jboolean allow_opencl) {
     transcribe_backend_init_params p;
     transcribe_backend_init_params_init(&p);
-    p.allowed_backends = allow_gpu == JNI_TRUE ? TRANSCRIBE_BACKEND_MASK_ALL : TRANSCRIBE_BACKEND_MASK_CPU;
+    p.allowed_backends = TRANSCRIBE_BACKEND_MASK_CPU;
+    if (allow_vulkan == JNI_TRUE) {
+        p.allowed_backends |= TRANSCRIBE_BACKEND_MASK_VULKAN;
+    }
+    if (allow_opencl == JNI_TRUE) {
+        p.allowed_backends |= TRANSCRIBE_BACKEND_MASK_OTHER;
+    }
     return transcribe_init_backends_ex(&p);
 }
 
@@ -202,6 +214,8 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
         h->supports_words = caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_WORD ||
                             caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN;
     }
+    // Forced alignment of someone else's transcript is a Cohere Transcribe 2 feature.
+    h->can_align = std::strcmp(transcribe_model_arch_string(model), "cohere_v2") == 0 && h->supports_words;
     transcribe_set_abort_callback(h->session, abort_cb, h);
     return reinterpret_cast<jlong>(h);
 }
@@ -277,6 +291,53 @@ JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrRun(JNIEnv *    e
         return TRANSCRIBE_ERR_OOM;
     }
     const transcribe_status st = transcribe_run(h->session, pcm, n_samples, &rp);
+    env->ReleaseFloatArrayElements(jpcm, pcm, JNI_ABORT);
+    return st;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_verbatim_demo_engine_Native_asrCanAlign(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<AsrHandle *>(handle);
+    return h != nullptr && h->can_align ? JNI_TRUE : JNI_FALSE;
+}
+
+// Word timestamps for a transcript another model wrote: runs the encoder on
+// the audio and aligns `text` (UTF-8) to it without decoding. The words are
+// read with asrWordTimes / asrWordTexts, like after asrRun.
+JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_asrAlign(JNIEnv *    env,
+                                                                     jobject,
+                                                                     jlong       handle,
+                                                                     jfloatArray jpcm,
+                                                                     jint        n_samples,
+                                                                     jstring     jlanguage,
+                                                                     jbyteArray  jtext) {
+    auto * h = reinterpret_cast<AsrHandle *>(handle);
+    if (h == nullptr || !h->can_align || jpcm == nullptr || jtext == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (n_samples <= 0 || n_samples > env->GetArrayLength(jpcm)) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    const std::string language = to_string(env, jlanguage);
+    std::string       text(static_cast<size_t>(env->GetArrayLength(jtext)), '\0');
+    if (!text.empty()) {
+        env->GetByteArrayRegion(jtext, 0, static_cast<jsize>(text.size()), reinterpret_cast<jbyte *>(&text[0]));
+    }
+
+    transcribe_status st = transcribe_cohere_v2_set_align_text(h->session, text.c_str());
+    if (st != TRANSCRIBE_OK) {
+        return st;
+    }
+    transcribe_run_params rp;
+    transcribe_run_params_init(&rp);
+    rp.task       = TRANSCRIBE_TASK_TRANSCRIBE;
+    rp.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
+    rp.language   = language.empty() ? nullptr : language.c_str();
+
+    jfloat * pcm = env->GetFloatArrayElements(jpcm, nullptr);
+    if (pcm == nullptr) {
+        return TRANSCRIBE_ERR_OOM;
+    }
+    st = transcribe_run(h->session, pcm, n_samples, &rp);
     env->ReleaseFloatArrayElements(jpcm, pcm, JNI_ABORT);
     return st;
 }

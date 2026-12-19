@@ -149,6 +149,7 @@ class DictationSession(
         if (now - start < partialMinAudio || now - lastPartialAt < partialInterval) return
         val asr = options.asr()
         if (!asr.partials || !worker.isIdle) return
+        if (!worker.partialFits((now - start) * 1000L / config.sampleRate)) return
         val pcm = buffer.copyRange(start, now)
         if (worker.offerPartial(globalId(segmenter.segmentId), pcm, asr.language, asr.clean)) {
             lastPartialAt = now
