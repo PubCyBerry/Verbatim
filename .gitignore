@@ -1,0 +1,17 @@
+# 빌드 산출물
+.gradle/
+build/
+app/build/
+app/.cxx/
+.kotlin/
+local.properties
+*.apk
+
+# scripts/setup.ps1이 내려받는 것
+.toolchain/
+third_party/
+models/
+
+# IDE
+.idea/
+*.iml

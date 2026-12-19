@@ -1,0 +1,34 @@
+package dev.verbatim.demo.engine
+
+/** libverbatim_jni.so(transcribe.cpp)에 대한 JNI 선언. 구현은 app/src/main/cpp/verbatim_jni.cpp. */
+internal object Native {
+    init {
+        System.loadLibrary("verbatim_jni")
+    }
+
+    external fun version(): String
+    external fun statusString(status: Int): String
+
+    external fun asrOpen(path: String, threads: Int): Long
+    external fun asrDescribe(handle: Long): String
+    external fun asrSupportsStyle(handle: Long): Boolean
+    external fun asrRun(handle: Long, pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean): Int
+    external fun asrText(handle: Long): ByteArray
+    external fun asrTimings(handle: Long): FloatArray
+    external fun asrSetAbort(handle: Long, abort: Boolean)
+    external fun asrClose(handle: Long)
+
+    external fun vadOpen(path: String): Long
+    external fun vadFrameSamples(handle: Long): Int
+    external fun vadFeed(handle: Long, pcm: FloatArray, nSamples: Int): FloatArray
+    external fun vadReset(handle: Long)
+    external fun vadClose(handle: Long)
+}
+
+/** transcribe.h의 transcribe_status 중 앱이 구분해서 처리하는 값. */
+internal object Status {
+    const val OK = 0
+    const val ABORTED = 13
+    const val OUTPUT_TRUNCATED = 18
+    const val OUTPUT_REPETITION = 19
+}

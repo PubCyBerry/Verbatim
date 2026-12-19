@@ -1,0 +1,493 @@
+package dev.verbatim.demo.ui
+
+import android.app.Application
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.verbatim.demo.audio.AudioSource
+import dev.verbatim.demo.audio.MicSource
+import dev.verbatim.demo.audio.WavAssetSource
+import dev.verbatim.demo.engine.AsrEngine
+import dev.verbatim.demo.engine.AsrResult
+import dev.verbatim.demo.engine.VadEngine
+import dev.verbatim.demo.model.DownloadState
+import dev.verbatim.demo.model.ModelCatalog
+import dev.verbatim.demo.model.ModelSpec
+import dev.verbatim.demo.model.ModelStore
+import dev.verbatim.demo.pipeline.AsrOptions
+import dev.verbatim.demo.pipeline.AsrWorker
+import dev.verbatim.demo.pipeline.DictationOptions
+import dev.verbatim.demo.pipeline.DictationSession
+import dev.verbatim.demo.text.TranscriptBuilder
+import dev.verbatim.demo.text.VoiceCommand
+import dev.verbatim.demo.text.VoiceCommands
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private class Engine(val asr: AsrEngine, val vad: VadEngine, val worker: AsrWorker) {
+        fun close() {
+            worker.close()
+            asr.close()
+            vad.close()
+        }
+    }
+
+    private val store = ModelStore(app)
+    private val settingsStore = SettingsStore(app)
+
+    /** VAD와 구간 분할을 순서대로 처리하는 직렬 dispatcher. */
+    private val pipeline = Dispatchers.Default.limitedParallelism(1)
+
+    private val _state = MutableStateFlow(UiState(settings = settingsStore.load(), modelsDir = store.modelsDir.path))
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private val _vad = MutableStateFlow(VadUi())
+    val vad: StateFlow<VadUi> = _vad.asStateFlow()
+
+    /** 확정된 본문. 전사 스레드와 main 스레드가 함께 쓰므로 이 객체를 lock으로 잡고 접근한다. */
+    private val transcript = TranscriptBuilder()
+    private val segmentIds = AtomicInteger(0)
+
+    @Volatile
+    private var engine: Engine? = null
+
+    // 아래 세 개는 main 스레드에서만 접근한다.
+    private var engineJob: Job? = null
+    private var recordJob: Job? = null
+    private val transfers = HashMap<String, Job>()
+
+    init {
+        refreshModels()
+        reloadEngine()
+    }
+
+    // ---------------------------------------------------------------- 엔진
+
+    /** 현재 설정의 모델과 스레드 수로 엔진을 다시 연다. 녹음 중이면 먼저 멈춘다. */
+    private fun reloadEngine() {
+        val previous = engineJob
+        engineJob = viewModelScope.launch {
+            previous?.join()
+            recordJob?.cancelAndJoin()
+            closeEngine()
+
+            var settings = _state.value.settings
+            var spec = ModelCatalog.byId(settings.modelId) ?: ModelCatalog.default
+            if (!store.isInstalled(spec)) {
+                // 선택한 모델 파일이 없으면 기기에 있는 다른 모델로 바꾼다.
+                val installed = ModelCatalog.all.firstOrNull { store.isInstalled(it) }
+                if (installed == null) {
+                    _state.update { it.copy(engine = EngineUi.NoModel) }
+                    return@launch
+                }
+                spec = installed
+                settings = settings.copy(modelId = installed.id)
+                val selected = settings
+                _state.update { it.copy(settings = selected) }
+                settingsStore.save(selected)
+            }
+            _state.update { it.copy(engine = EngineUi.Loading(spec.title)) }
+
+            var loadMs = 0L
+            // 네이티브 로드는 중간에 멈출 수 없으므로 끝까지 실행한 뒤 취소 여부를 확인한다.
+            val loaded = withContext(Dispatchers.IO + NonCancellable) {
+                runCatching {
+                    val vadFile = store.installAsset(VAD_ASSET)
+                    val t0 = SystemClock.elapsedRealtime()
+                    val asr = AsrEngine.open(store.fileFor(spec).path, settings.threads)
+                    val vad = try {
+                        VadEngine.open(vadFile.path)
+                    } catch (t: Throwable) {
+                        asr.close()
+                        throw t
+                    }
+                    // 가중치는 mmap으로 열려서 처음 쓸 때 저장소에서 읽힌다. 첫 발화가 느려지지 않도록
+                    // 짧은 무음을 한 번 전사해 미리 읽어 둔다.
+                    asr.transcribe(FloatArray(AsrEngine.SAMPLE_RATE), AsrEngine.SAMPLE_RATE, settings.language, settings.clean)
+                    loadMs = SystemClock.elapsedRealtime() - t0
+                    Engine(asr, vad, AsrWorker(asr, workerListener))
+                }
+            }
+            if (!isActive) {
+                loaded.getOrNull()?.close()
+                return@launch
+            }
+            loaded.onSuccess { e ->
+                engine = e
+                Log.i(TAG, "engine ready: ${e.asr.description}, threads=${settings.threads}, load=${loadMs}ms")
+                _state.update {
+                    it.copy(engine = EngineUi.Ready(spec.title, e.asr.description, loadMs, settings.threads))
+                }
+            }.onFailure { t ->
+                Log.e(TAG, "engine load failed", t)
+                _state.update { it.copy(engine = EngineUi.Failed(t.message ?: "모델을 열지 못했습니다")) }
+            }
+        }
+    }
+
+    private suspend fun closeEngine() {
+        val e = engine ?: return
+        engine = null
+        withContext(Dispatchers.IO + NonCancellable) { e.close() }
+    }
+
+    override fun onCleared() {
+        val e = engine ?: return
+        engine = null
+        val recording = recordJob
+        // viewModelScope는 이미 취소됐으므로 별도 스레드에서 닫는다. VAD를 쓰는 녹음 코루틴이 끝난 뒤에 닫아야 한다.
+        thread(name = "verbatim-close") {
+            runBlocking { recording?.join() }
+            e.close()
+        }
+    }
+
+    // ---------------------------------------------------------------- 녹음
+
+    /** 마이크 받아쓰기를 시작한다. RECORD_AUDIO 권한은 호출하는 쪽에서 확인한다. 시작했으면 true. */
+    fun startMic(): Boolean = start(MicSource(), sampleTitle = null)
+
+    fun playSample(sample: Sample, realtime: Boolean = true): Boolean =
+        start(WavAssetSource(getApplication(), sample.asset, realtime), sampleTitle = sample.title)
+
+    fun stop() {
+        recordJob?.cancel()
+    }
+
+    /** 화면이 가려졌을 때 호출한다. 마이크 입력만 멈춘다. */
+    fun onBackground() {
+        if (_state.value.recording && _state.value.sampleTitle == null) stop()
+    }
+
+    private fun start(source: AudioSource, sampleTitle: String?): Boolean {
+        val e = engine
+        if (e == null) {
+            showMessage("모델이 준비되지 않았습니다")
+            return false
+        }
+        if (recordJob?.isActive == true) return false
+
+        val settings = _state.value.settings
+        val options = DictationOptions(
+            vad = settings.vadConfig(),
+            asr = { _state.value.settings.let { AsrOptions(it.language, it.clean, it.partials) } },
+        )
+        _state.update { it.copy(recording = true, sampleTitle = sampleTitle) }
+        val job = viewModelScope.launch(pipeline) {
+            val session = DictationSession(e.vad, e.worker, options, segmentIds.get(), sessionListener)
+            try {
+                source.chunks().collect { session.onAudio(it) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Log.e(TAG, "audio input failed", t)
+                showMessage(t.message ?: "오디오 입력 오류")
+            } finally {
+                // 말하는 중에 멈췄다면 그때까지의 음성을 마지막 구간으로 전사한다.
+                session.finish()
+                segmentIds.addAndGet(session.segmentsOpened)
+            }
+        }
+        // 코루틴이 시작되기 전에 취소돼도 화면 상태가 녹음 중으로 남지 않게 한다.
+        job.invokeOnCompletion {
+            _vad.value = VadUi()
+            _state.update { it.copy(recording = false, sampleTitle = null) }
+        }
+        recordJob = job
+        return true
+    }
+
+    private val sessionListener = object : DictationSession.Listener {
+        override fun onVadFrame(prob: Float, inSpeech: Boolean) {
+            _vad.value = VadUi(prob, inSpeech)
+        }
+
+        override fun onSegmentStart(segmentId: Int) = updateSegment(segmentId) { it }
+
+        override fun onSegmentClosed(segmentId: Int, audioMs: Long) =
+            updateSegment(segmentId) { it.copy(state = SegmentState.QUEUED, audioMs = audioMs) }
+
+        override fun onSegmentDiscarded(segmentId: Int) {
+            _state.update { s -> s.copy(segments = s.segments.filterNot { it.id == segmentId }) }
+        }
+    }
+
+    private val workerListener = object : AsrWorker.Listener {
+        override fun onPartial(segmentId: Int, result: AsrResult) {
+            Log.d(
+                TAG,
+                String.format(
+                    Locale.US, "partial #%d audio=%.2fs wall=%.2fs text=%s",
+                    segmentId, result.audioMs / 1000f, result.wallMs / 1000f, result.text,
+                ),
+            )
+            // 말이 끝나지 않은 음성에도 모델이 마침표를 붙이므로 중간 결과에서는 뗀다.
+            val text = result.text.trimEnd('.', '。')
+            _state.update { s ->
+                // 이미 확정된 구간의 늦은 중간 결과는 버린다.
+                s.copy(segments = s.segments.map { if (it.id == segmentId && it.pending) it.copy(text = text) else it })
+            }
+        }
+
+        override fun onFinal(segmentId: Int, result: AsrResult) {
+            val voiceCommands = _state.value.settings.voiceCommands
+            Log.i(
+                TAG,
+                String.format(
+                    Locale.US, "segment #%d status=%d audio=%.2fs wall=%.2fs rtf=%.2f (mel %.0f, enc %.0f, dec %.0f ms) text=%s",
+                    segmentId, result.status, result.audioMs / 1000f, result.wallMs / 1000f, result.rtf,
+                    result.melMs, result.encodeMs, result.decodeMs, result.text,
+                ),
+            )
+            synchronized(transcript) {
+                val state: SegmentState
+                var note: String? = null
+                when {
+                    !result.usable -> {
+                        state = SegmentState.FAILED
+                        note = if (result.status == AsrWorker.STATUS_EXCEPTION) "전사 오류" else AsrEngine.statusString(result.status)
+                    }
+                    result.text.isEmpty() -> state = SegmentState.EMPTY
+                    else -> {
+                        val command = if (voiceCommands) VoiceCommands.parse(result.text) else null
+                        when (command) {
+                            VoiceCommand.NEW_LINE -> transcript.newLine()
+                            VoiceCommand.NEW_PARAGRAPH -> transcript.newParagraph()
+                            VoiceCommand.DELETE_LAST -> transcript.deleteLast()
+                            null -> transcript.appendText(result.text)
+                        }
+                        state = if (command != null) SegmentState.COMMAND else SegmentState.DONE
+                        if (result.truncated) note = "출력이 중간에 끊김"
+                    }
+                }
+                val text = transcript.text()
+                _state.update { s ->
+                    s.copy(
+                        transcript = text,
+                        segments = s.segments.upsert(segmentId) {
+                            it.copy(state = state, text = result.text, audioMs = result.audioMs, wallMs = result.wallMs, note = note)
+                        },
+                        totalAudioMs = s.totalAudioMs + result.audioMs,
+                        totalWallMs = s.totalWallMs + result.wallMs,
+                    )
+                }
+            }
+        }
+
+        override fun onQueueChanged() {
+            // 두 스레드가 동시에 갱신해도 마지막 값이 맞도록 update 블록 안에서 개수를 읽는다.
+            _state.update { it.copy(pendingFinals = engine?.worker?.pendingFinals ?: 0) }
+        }
+    }
+
+    private fun updateSegment(id: Int, transform: (SegmentUi) -> SegmentUi) {
+        _state.update { s -> s.copy(segments = s.segments.upsert(id, transform)) }
+    }
+
+    private fun List<SegmentUi>.upsert(id: Int, transform: (SegmentUi) -> SegmentUi): List<SegmentUi> {
+        val index = indexOfFirst { it.id == id }
+        val updated = if (index >= 0) {
+            toMutableList().also { it[index] = transform(it[index]) }
+        } else {
+            this + transform(SegmentUi(id, SegmentState.LISTENING))
+        }
+        return if (updated.size > MAX_SEGMENTS) updated.takeLast(MAX_SEGMENTS) else updated
+    }
+
+    /** 본문과 구간 기록을 지운다. 전사를 기다리던 구간도 버린다. */
+    fun clear() {
+        engine?.worker?.cancelAll()
+        synchronized(transcript) {
+            transcript.clear()
+            _state.update {
+                it.copy(transcript = "", segments = it.segments.filter { seg -> seg.state == SegmentState.LISTENING }, totalAudioMs = 0, totalWallMs = 0)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 설정
+
+    /** 바로 적용되는 설정(언어, 모드, 중간 결과, 음성 명령)과 다음 녹음부터 적용되는 VAD 설정을 바꾼다. */
+    fun updateSettings(transform: (Settings) -> Settings) {
+        val before = _state.value.settings
+        val after = transform(before)
+        if (after == before) return
+        _state.update { it.copy(settings = after) }
+        settingsStore.save(after)
+        if (after.modelId != before.modelId || after.threads != before.threads) reloadEngine()
+    }
+
+    fun messageShown() {
+        _state.update { it.copy(message = null) }
+    }
+
+    fun showMessage(text: String) {
+        _state.update { it.copy(message = text) }
+    }
+
+    // ---------------------------------------------------------------- 모델 파일
+
+    private fun refreshModels() {
+        _state.update { s ->
+            s.copy(
+                models = ModelCatalog.all.map { spec ->
+                    ModelUi(
+                        spec = spec,
+                        installed = store.isInstalled(spec),
+                        partialBytes = store.partialBytes(spec),
+                        transfer = s.models.firstOrNull { it.spec.id == spec.id }?.transfer,
+                    )
+                },
+            )
+        }
+    }
+
+    fun download(spec: ModelSpec) {
+        val missing = spec.sizeBytes - store.partialBytes(spec)
+        if (store.modelsDir.usableSpace < missing + FREE_SPACE_MARGIN) {
+            showMessage("저장 공간이 부족합니다. ${formatBytes(missing)}가 더 필요합니다")
+            return
+        }
+        transfer(spec, store.download(spec))
+    }
+
+    fun importModel(spec: ModelSpec, uri: Uri) = transfer(spec, store.import(spec, uri))
+
+    fun cancelTransfer(spec: ModelSpec) {
+        transfers[spec.id]?.cancel()
+    }
+
+    private fun transfer(spec: ModelSpec, flow: Flow<DownloadState>) {
+        if (transfers[spec.id]?.isActive == true) return
+        setTransfer(spec, TransferUi(store.partialBytes(spec), spec.sizeBytes, 0, verifying = false))
+        transfers[spec.id] = viewModelScope.launch {
+            var installed = false
+            try {
+                flow.collect { st ->
+                    when (st) {
+                        is DownloadState.Progress ->
+                            setTransfer(spec, TransferUi(st.doneBytes, st.totalBytes, st.bytesPerSec, verifying = false))
+                        DownloadState.Verifying ->
+                            setTransfer(spec, TransferUi(spec.sizeBytes, spec.sizeBytes, 0, verifying = true))
+                        DownloadState.Done -> installed = true
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Log.e(TAG, "model transfer failed", t)
+                showMessage(t.message ?: "모델을 받지 못했습니다")
+            } finally {
+                setTransfer(spec, null)
+                refreshModels()
+            }
+            if (installed) {
+                val current = _state.value
+                // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
+                if (current.engine !is EngineUi.Ready && current.engine !is EngineUi.Loading) selectModel(spec)
+            }
+        }
+    }
+
+    private fun setTransfer(spec: ModelSpec, transfer: TransferUi?) {
+        _state.update { s ->
+            s.copy(models = s.models.map { if (it.spec.id == spec.id) it.copy(transfer = transfer) else it })
+        }
+    }
+
+    fun selectModel(spec: ModelSpec) {
+        if (_state.value.settings.modelId == spec.id) reloadEngine() else updateSettings { it.copy(modelId = spec.id) }
+    }
+
+    fun deleteModel(spec: ModelSpec) {
+        viewModelScope.launch {
+            val active = _state.value.settings.modelId == spec.id
+            if (active) {
+                engineJob?.join()
+                recordJob?.cancelAndJoin()
+                closeEngine()
+            }
+            withContext(Dispatchers.IO) { store.delete(spec) }
+            refreshModels()
+            if (active) reloadEngine()
+        }
+    }
+
+    // ---------------------------------------------------------------- 자동 시험
+
+    /**
+     * adb로 실행하는 시험. 샘플 음성을 받아쓰기 파이프라인에 넣고 결과를 logcat(tag Verbatim)에 남긴다.
+     *
+     * `adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s`
+     */
+    fun runAutotest(sampleKey: String, realtime: Boolean, overrides: (Settings) -> Settings) {
+        viewModelScope.launch {
+            val sample = Samples.byKey(sampleKey)
+            if (sample == null) {
+                Log.e(TAG, "AUTOTEST_FAIL unknown sample '$sampleKey' (${Samples.all.joinToString { it.key }})")
+                return@launch
+            }
+            recordJob?.cancelAndJoin()
+            updateSettings(overrides)
+            engineJob?.join()
+            val ready = _state.value.engine as? EngineUi.Ready
+            if (ready == null) {
+                Log.e(TAG, "AUTOTEST_FAIL engine not ready: ${_state.value.engine}")
+                return@launch
+            }
+            clear()
+            val settings = _state.value.settings
+            Log.i(TAG, "AUTOTEST_BEGIN sample=${sample.key} realtime=$realtime model=${ready.title} threads=${ready.threads} " +
+                "language=${settings.language ?: "auto"} clean=${settings.clean} partials=${settings.partials} loadMs=${ready.loadMs}")
+            val t0 = SystemClock.elapsedRealtime()
+            if (!playSample(sample, realtime)) {
+                Log.e(TAG, "AUTOTEST_FAIL could not start")
+                return@launch
+            }
+            recordJob?.join()
+            _state.first { it.pendingFinals == 0 }
+            val s = _state.value
+            val rtf = if (s.totalAudioMs > 0) s.totalWallMs.toFloat() / s.totalAudioMs else 0f
+            for (seg in s.segments) {
+                Log.i(TAG, String.format(Locale.US, "AUTOTEST_SEGMENT #%d %s audio=%.2fs wall=%.2fs rtf=%.2f text=%s",
+                    seg.id, seg.state, seg.audioMs / 1000f, seg.wallMs / 1000f, seg.rtf, seg.text))
+            }
+            Log.i(TAG, String.format(Locale.US, "AUTOTEST_RESULT segments=%d audio=%.2fs wall=%.2fs rtf=%.2f elapsed=%.2fs",
+                s.segments.size, s.totalAudioMs / 1000f, s.totalWallMs / 1000f, rtf, (SystemClock.elapsedRealtime() - t0) / 1000f))
+            Log.i(TAG, "AUTOTEST_TEXT ${s.transcript.replace("\n", "\\n")}")
+        }
+    }
+
+    companion object {
+        const val TAG = "Verbatim"
+        private const val VAD_ASSET = "silero-vad-v6.2-F32.gguf"
+        private const val MAX_SEGMENTS = 200
+        private const val FREE_SPACE_MARGIN = 64L shl 20
+
+        /** Hugging Face의 표기와 같게 10진 단위로 적는다. */
+        fun formatBytes(bytes: Long): String = when {
+            bytes >= 1_000_000_000L -> String.format(Locale.US, "%.2f GB", bytes / 1e9)
+            else -> String.format(Locale.US, "%.0f MB", bytes / 1e6)
+        }
+    }
+}

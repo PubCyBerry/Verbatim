@@ -1,0 +1,9 @@
+# 작업 폴더의 줄바꿈을 OS와 무관하게 LF로 둔다. gradlew는 Linux CI에서 LF여야 실행된다.
+* text=auto eol=lf
+*.bat text eol=crlf
+
+*.gguf binary
+*.wav binary
+*.png binary
+*.jar binary
+*.keystore binary

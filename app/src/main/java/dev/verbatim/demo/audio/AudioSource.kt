@@ -1,0 +1,152 @@
+package dev.verbatim.demo.audio
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+const val SAMPLE_RATE = 16_000
+
+/** 16 kHz mono float 샘플을 조각 단위로 내보내는 입력. */
+fun interface AudioSource {
+    fun chunks(): Flow<FloatArray>
+}
+
+/** 마이크 입력. 호출 전에 RECORD_AUDIO 권한이 있어야 한다. */
+class MicSource(private val chunkSamples: Int = 512) : AudioSource {
+
+    @SuppressLint("MissingPermission")
+    override fun chunks(): Flow<FloatArray> = flow {
+        val minBytes = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT,
+        )
+        if (minBytes <= 0) throw IOException("이 기기는 16 kHz float 녹음을 지원하지 않습니다")
+        // 추론이 CPU를 점유해 읽기가 밀려도 샘플이 유실되지 않도록 2초 분량을 잡는다.
+        val bufferBytes = maxOf(minBytes, SAMPLE_RATE * Float.SIZE_BYTES * 2)
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_FLOAT,
+            bufferBytes,
+        )
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            throw IOException("마이크를 열 수 없습니다")
+        }
+        try {
+            record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                throw IOException("녹음을 시작할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다")
+            }
+            val buf = FloatArray(chunkSamples)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = record.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
+                if (n < 0) throw IOException("마이크 읽기 오류 ($n)")
+                if (n > 0) emit(buf.copyOf(n))
+            }
+        } finally {
+            runCatching { record.stop() }
+            record.release()
+        }
+    }.flowOn(Dispatchers.IO)
+}
+
+/**
+ * assets의 WAV 파일을 마이크처럼 흘려보내는 입력.
+ *
+ * @param realtime true면 실제 시간에 맞춰 조각을 내보내 마이크 입력과 같은 조건으로 만든다.
+ */
+class WavAssetSource(
+    private val context: Context,
+    private val assetName: String,
+    private val realtime: Boolean,
+    private val chunkSamples: Int = 512,
+) : AudioSource {
+
+    override fun chunks(): Flow<FloatArray> = flow {
+        val pcm = context.assets.open(assetName).use { decodeWav(it.readBytes()) }
+        val chunkMs = chunkSamples * 1000L / SAMPLE_RATE
+        var pos = 0
+        val startNs = System.nanoTime()
+        var emitted = 0L
+        while (pos < pcm.size) {
+            val n = minOf(chunkSamples, pcm.size - pos)
+            emit(pcm.copyOfRange(pos, pos + n))
+            pos += n
+            emitted++
+            if (realtime) {
+                val dueMs = emitted * chunkMs
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+                if (dueMs > elapsedMs) delay(dueMs - elapsedMs)
+            }
+        }
+        // 마지막 발화가 VAD에서 닫히도록 침묵을 덧붙인다.
+        val silence = FloatArray(chunkSamples)
+        repeat(SAMPLE_RATE / chunkSamples) {
+            emit(silence)
+            if (realtime) delay(chunkMs)
+        }
+    }.flowOn(Dispatchers.IO)
+}
+
+/** 16 kHz PCM 16-bit WAV를 mono float 샘플로 푼다. 다채널은 평균해서 mono로 만든다. */
+fun decodeWav(bytes: ByteArray): FloatArray {
+    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    if (bytes.size < 12 || tag(buf, 0) != "RIFF" || tag(buf, 8) != "WAVE") throw IOException("WAV 파일이 아닙니다")
+
+    var channels = 0
+    var sampleRate = 0
+    var bits = 0
+    var format = 0
+    var pos = 12
+    while (pos + 8 <= bytes.size) {
+        val id = tag(buf, pos)
+        val len = buf.getInt(pos + 4)
+        val body = pos + 8
+        if (len < 0 || body > bytes.size) break
+        when (id) {
+            "fmt " -> {
+                format = buf.getShort(body).toInt() and 0xFFFF
+                channels = buf.getShort(body + 2).toInt()
+                sampleRate = buf.getInt(body + 4)
+                bits = buf.getShort(body + 14).toInt()
+            }
+            "data" -> {
+                if (format != 1 || bits != 16) throw IOException("PCM 16-bit WAV만 지원합니다 (format=$format, bits=$bits)")
+                if (sampleRate != SAMPLE_RATE) throw IOException("16 kHz WAV만 지원합니다 (입력 $sampleRate Hz)")
+                if (channels < 1) throw IOException("채널 정보가 없습니다")
+                val dataLen = minOf(len, bytes.size - body)
+                val frames = dataLen / (2 * channels)
+                val out = FloatArray(frames)
+                var p = body
+                for (i in 0 until frames) {
+                    var acc = 0
+                    repeat(channels) {
+                        acc += buf.getShort(p)
+                        p += 2
+                    }
+                    out[i] = acc / (32768f * channels)
+                }
+                return out
+            }
+        }
+        pos = body + len + (len and 1)
+    }
+    throw IOException("WAV data chunk를 찾지 못했습니다")
+}
+
+private fun tag(buf: ByteBuffer, pos: Int): String =
+    String(byteArrayOf(buf.get(pos), buf.get(pos + 1), buf.get(pos + 2), buf.get(pos + 3)), Charsets.US_ASCII)
