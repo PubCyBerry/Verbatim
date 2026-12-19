@@ -1,8 +1,6 @@
 package dev.verbatim.demo.model
 
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -26,7 +24,7 @@ sealed interface DownloadState {
 /** 기기 안의 모델 파일 위치를 관리하고 내려받는다. */
 class ModelStore(private val context: Context) {
 
-    /** `/sdcard/Android/data/dev.verbatim.demo/files/models`. adb push로 직접 넣을 수도 있다. */
+    /** `/sdcard/Android/data/dev.verbatim.demo/files/models` */
     val modelsDir: File by lazy {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         File(base, "models").apply { mkdirs() }
@@ -45,6 +43,14 @@ class ModelStore(private val context: Context) {
     }
 
     private fun partFile(spec: ModelSpec) = File(modelsDir, spec.fileName + ".part")
+
+    /** [file]을 처음부터 끝까지 읽어 운영체제의 page cache에 올린다. 읽은 내용은 버린다. */
+    fun preload(file: File) {
+        file.inputStream().use { input ->
+            val buf = ByteArray(1 shl 20)
+            while (input.read(buf) >= 0) Unit
+        }
+    }
 
     /** APK에 들어 있는 asset을 mmap할 수 있도록 앱 내부 저장소로 복사한다. 이미 있으면 그대로 쓴다. */
     suspend fun installAsset(assetName: String): File = withContext(Dispatchers.IO) {
@@ -123,52 +129,6 @@ class ModelStore(private val context: Context) {
             part.delete()
             throw IOException("파일 검증(SHA-256)에 실패해 받은 파일을 지웠습니다")
         }
-        target.delete()
-        if (!part.renameTo(target)) throw IOException("모델 파일을 저장하지 못했습니다")
-        emit(DownloadState.Done)
-    }.flowOn(Dispatchers.IO)
-
-    /**
-     * 사용자가 고른 GGUF 파일을 [spec]의 자리로 복사한다. PC에서 받은 파일을 옮겨 넣을 때 쓴다.
-     * 크기와 SHA-256이 [spec]과 같아야 한다.
-     */
-    fun import(spec: ModelSpec, uri: Uri): Flow<DownloadState> = flow {
-        val size = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
-        } ?: -1L
-        if (size >= 0 && size != spec.sizeBytes) {
-            throw IOException("${spec.fileName}과 크기가 다른 파일입니다")
-        }
-        val part = partFile(spec)
-        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("파일을 열 수 없습니다")
-        input.use { src ->
-            part.outputStream().use { dst ->
-                val buf = ByteArray(1 shl 20)
-                var done = 0L
-                var lastEmit = 0L
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = src.read(buf)
-                    if (n < 0) break
-                    dst.write(buf, 0, n)
-                    done += n
-                    if (done - lastEmit >= 32L shl 20) {
-                        lastEmit = done
-                        emit(DownloadState.Progress(done, spec.sizeBytes, 0))
-                    }
-                }
-            }
-        }
-        if (part.length() != spec.sizeBytes) {
-            part.delete()
-            throw IOException("${spec.fileName}과 크기가 다른 파일입니다")
-        }
-        emit(DownloadState.Verifying)
-        if (!sha256(part).equals(spec.sha256, ignoreCase = true)) {
-            part.delete()
-            throw IOException("파일 검증(SHA-256)에 실패했습니다. ${spec.fileName}이 맞는지 확인하세요")
-        }
-        val target = fileFor(spec)
         target.delete()
         if (!part.renameTo(target)) throw IOException("모델 파일을 저장하지 못했습니다")
         emit(DownloadState.Done)

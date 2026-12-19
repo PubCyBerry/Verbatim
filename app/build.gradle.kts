@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,17 @@ plugins {
 }
 
 val nativeJobs: String? = providers.gradleProperty("verbatim.nativeJobs").orNull
+
+// 버전은 저장소 루트의 version.txt 한 곳에만 적는다. release-please가 릴리스할 때 이 파일을 고친다.
+val appVersion: String = providers.fileContents(rootProject.layout.projectDirectory.file("version.txt")).asText.get().trim()
+val appVersionCode: Int = appVersion.substringBefore('-').split('.').map(String::toInt)
+    .let { (major, minor, patch) -> major * 10_000 + minor * 100 + patch }
+
+// 릴리스 서명 키. .signing/signing.properties(저장소에 올리지 않음)가 있으면 그 키로, 없으면 debug 키로 서명한다.
+val signingDir = rootProject.file(".signing")
+val signingProperties: Properties? = signingDir.resolve("signing.properties").takeIf { it.isFile }?.let { file ->
+    Properties().apply { file.inputStream().use(::load) }
+}
 
 android {
     namespace = "dev.verbatim.demo"
@@ -15,8 +28,8 @@ android {
         applicationId = "dev.verbatim.demo"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         ndk {
             // arm64-v8a: Galaxy S25 실기기용, x86_64: 에뮬레이터 검증용. 두 ABI를 APK 하나에 담는다.
@@ -43,11 +56,21 @@ android {
         }
     }
 
+    signingConfigs {
+        signingProperties?.let { properties ->
+            create("release") {
+                storeFile = signingDir.resolve(properties.getProperty("storeFile"))
+                storePassword = properties.getProperty("storePassword")
+                keyAlias = properties.getProperty("keyAlias")
+                keyPassword = properties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 데모 앱이므로 release도 debug 키로 서명해 바로 설치할 수 있게 한다.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

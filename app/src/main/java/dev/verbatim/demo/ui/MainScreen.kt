@@ -10,6 +10,7 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -35,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,7 +43,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -63,6 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -128,9 +131,6 @@ fun MainScreen(viewModel: MainViewModel) {
             TopAppBar(
                 title = { Text("Verbatim") },
                 actions = {
-                    IconButton(onClick = { showModels = true }) {
-                        Icon(painterResource(R.drawable.ic_storage), contentDescription = "모델 관리")
-                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(painterResource(R.drawable.ic_tune), contentDescription = "설정")
                     }
@@ -145,14 +145,14 @@ fun MainScreen(viewModel: MainViewModel) {
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
         ) {
-            EngineBanner(state, onOpenModels = { showModels = true })
+            ModelCard(state, onOpenModels = { showModels = true })
             Spacer(Modifier.height(8.dp))
             OptionsRow(state, viewModel)
             Spacer(Modifier.height(8.dp))
             TranscriptCard(state, Modifier.weight(1f))
             Spacer(Modifier.height(8.dp))
             SegmentList(state)
-            ControlBar(
+            BottomPanel(
                 state = state,
                 viewModel = viewModel,
                 onStartMic = ::startMic,
@@ -174,50 +174,100 @@ fun MainScreen(viewModel: MainViewModel) {
     if (showSettings) SettingsSheet(state, viewModel, onDismiss = { showSettings = false })
 }
 
+/** 사용 중인 모델과 그 모델의 측정값. 누르면 모델 목록이 열린다. */
 @Composable
-private fun EngineBanner(state: UiState, onOpenModels: () -> Unit) {
+private fun ModelCard(state: UiState, onOpenModels: () -> Unit) {
     Surface(
+        onClick = onOpenModels,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            when (val engine = state.engine) {
-                EngineUi.NoModel -> {
-                    Text(
-                        "받아쓰기 모델이 없습니다. 모델을 받으면 이후에는 네트워크 없이 동작합니다.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = onOpenModels) { Text("모델 받기") }
+        when (val engine = state.engine) {
+            EngineUi.NoModel -> ModelCardMessage("받은 모델이 없습니다") { Text("모델 받기", color = MaterialTheme.colorScheme.primary) }
+            is EngineUi.Loading -> ModelCardMessage("${engine.title} 여는 중") {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
+            is EngineUi.Failed -> ModelCardMessage("모델을 열지 못했습니다: ${engine.message}", error = true) { Chevron() }
+            is EngineUi.Ready -> Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            engine.spec.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Tag(engine.spec.quant)
+                    }
+                    Chevron()
                 }
-                is EngineUi.Loading -> {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text("${engine.title} 여는 중", style = MaterialTheme.typography.bodyMedium)
-                }
-                is EngineUi.Ready -> Column(Modifier.weight(1f)) {
-                    Text(engine.title, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "온디바이스 CPU ${engine.threads}스레드, 로드 ${seconds(engine.loadMs)}" +
-                            if (state.totalAudioMs > 0) ", 평균 RTF ${rtf(state.totalWallMs, state.totalAudioMs)}" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Spacer(Modifier.height(10.dp))
+                Row {
+                    Metric("로드", seconds(engine.loadMs), Modifier.weight(1f))
+                    Metric(
+                        "평균 RTF",
+                        if (state.totalAudioMs > 0) rtf(state.totalWallMs, state.totalAudioMs) else "측정 전",
+                        Modifier.weight(1f),
                     )
-                }
-                is EngineUi.Failed -> {
-                    Text(
-                        "모델을 열지 못했습니다: ${engine.message}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
+                    Metric(
+                        "메모리",
+                        if (state.memoryBytes > 0) MainViewModel.formatBytes(state.memoryBytes) else "측정 전",
+                        Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = onOpenModels) { Text("모델 관리") }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModelCardMessage(text: String, error: Boolean = false, trailing: @Composable () -> Unit) {
+    Row(
+        Modifier.padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        trailing()
+    }
+}
+
+@Composable
+private fun Chevron() {
+    Icon(
+        painterResource(R.drawable.ic_chevron_right),
+        contentDescription = "모델 목록",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** 이름표 위에 값을 두는 측정값 한 칸. */
+@Composable
+internal fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+    }
+}
+
+/** 양자화 수준이나 상태를 적는 작은 표지. */
+@Composable
+internal fun Tag(text: String, highlighted: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        color = if (highlighted) scheme.primaryContainer else scheme.surfaceContainerHighest,
+        contentColor = if (highlighted) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+        shape = RoundedCornerShape(6.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 
@@ -243,16 +293,19 @@ private fun OptionsRow(state: UiState, viewModel: MainViewModel) {
                 }
             }
         }
-        FilterChip(
-            selected = settings.clean,
-            onClick = { viewModel.updateSettings { it.copy(clean = true) } },
-            label = { Text("clean") },
-        )
-        FilterChip(
-            selected = !settings.clean,
-            onClick = { viewModel.updateSettings { it.copy(clean = false) } },
-            label = { Text("verbatim") },
-        )
+        // 전사 모드는 Cohere Transcribe 2에만 있다.
+        if ((state.engine as? EngineUi.Ready)?.supportsStyle == true) {
+            FilterChip(
+                selected = settings.clean,
+                onClick = { viewModel.updateSettings { it.copy(clean = true) } },
+                label = { Text("clean") },
+            )
+            FilterChip(
+                selected = !settings.clean,
+                onClick = { viewModel.updateSettings { it.copy(clean = false) } },
+                label = { Text("verbatim") },
+            )
+        }
     }
 }
 
@@ -262,13 +315,13 @@ private fun TranscriptCard(state: UiState, modifier: Modifier = Modifier) {
     val text = remember(state.transcript, state.segments, pendingColor) {
         buildAnnotatedString {
             append(state.transcript)
-            var last = state.transcript.lastOrNull()
+            var empty = state.transcript.isEmpty()
             // 아직 확정되지 않은 구간의 중간 결과는 색을 달리해 본문 뒤에 붙인다.
             for (segment in state.segments) {
                 if (!segment.pending || segment.text.isEmpty()) continue
-                if (last != null && last != '\n') append(' ')
+                if (!empty) append(' ')
                 withStyle(SpanStyle(color = pendingColor)) { append(segment.text) }
-                last = segment.text.last()
+                empty = false
             }
         }
     }
@@ -280,25 +333,15 @@ private fun TranscriptCard(state: UiState, modifier: Modifier = Modifier) {
         shape = RoundedCornerShape(16.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        if (text.isEmpty()) {
-            Box(Modifier.padding(16.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (state.recording) "듣고 있습니다" else "마이크 버튼을 누르고 말하면 여기에 받아 적습니다.\n짧게 누르면 계속 듣고, 길게 누르면 누르는 동안만 듣습니다.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            SelectionContainer {
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scroll)
-                        .padding(16.dp),
-                )
-            }
+        SelectionContainer {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+            )
         }
     }
 }
@@ -321,12 +364,11 @@ private fun SegmentRow(segment: SegmentUi) {
     val status = when (segment.state) {
         SegmentState.LISTENING -> "말하는 중"
         SegmentState.QUEUED -> "음성 ${seconds(segment.audioMs)}, 전사 중"
-        SegmentState.DONE, SegmentState.COMMAND, SegmentState.EMPTY ->
+        SegmentState.DONE, SegmentState.EMPTY ->
             "음성 ${seconds(segment.audioMs)}, 처리 ${seconds(segment.wallMs)}, RTF ${rtf(segment.wallMs, segment.audioMs)}"
         SegmentState.FAILED -> "실패"
     }
     val detail = when (segment.state) {
-        SegmentState.COMMAND -> "명령: ${segment.text}"
         SegmentState.EMPTY -> "(빈 결과)"
         SegmentState.FAILED -> segment.note ?: ""
         else -> segment.note ?: segment.text
@@ -349,15 +391,16 @@ private fun SegmentRow(segment: SegmentUi) {
     }
 }
 
+/** 입력 크기 표시와 조작 버튼. 입력 크기는 오디오 조각마다 바뀌므로 여기서만 구독한다. */
 @Composable
-private fun ControlBar(
+private fun BottomPanel(
     state: UiState,
     viewModel: MainViewModel,
     onStartMic: () -> Boolean,
     onCopy: () -> Unit,
     onShare: () -> Unit,
 ) {
-    val vad by viewModel.vad.collectAsStateWithLifecycle()
+    val meter by viewModel.meter.collectAsStateWithLifecycle()
     var sampleMenu by remember { mutableStateOf(false) }
 
     Column(
@@ -366,32 +409,7 @@ private fun ControlBar(
             .padding(top = 8.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when {
-                    state.sampleTitle != null -> "샘플 재생 중"
-                    state.recording && vad.inSpeech -> "음성 감지"
-                    state.recording -> "듣는 중"
-                    state.pendingFinals > 0 -> "전사 중 (${state.pendingFinals})"
-                    else -> "대기"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.width(96.dp),
-            )
-            // VAD가 내는 음성 확률
-            LinearProgressIndicator(
-                progress = { if (state.recording) vad.prob else 0f },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(6.dp),
-                color = if (vad.inSpeech) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                gapSize = 0.dp,
-                drawStopIndicator = {},
-            )
-        }
+        InputMeter(state, meter)
         Spacer(Modifier.height(12.dp))
         Row(
             Modifier.fillMaxWidth(),
@@ -421,7 +439,7 @@ private fun ControlBar(
             MicButton(
                 recording = state.recording,
                 enabled = state.ready,
-                inSpeech = vad.inSpeech,
+                inSpeech = meter.inSpeech,
                 onStart = onStartMic,
                 onStop = viewModel::stop,
             )
@@ -431,6 +449,85 @@ private fun ControlBar(
             IconButton(onClick = onShare, enabled = state.transcript.isNotEmpty()) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = "다른 앱으로 보내기")
             }
+        }
+    }
+}
+
+/** 듣는 동안 입력 크기를 수치와 막대로 보여 준다. */
+@Composable
+private fun InputMeter(state: UiState, meter: MeterUi) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    state.sampleTitle != null -> "샘플 재생 중"
+                    state.recording && meter.inSpeech -> "음성 감지"
+                    state.recording -> "듣는 중"
+                    state.pendingFinals > 0 -> "전사 중 (${state.pendingFinals})"
+                    else -> "대기"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (state.recording && meter.inSpeech) scheme.primary else scheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.recording) {
+                Text(
+                    buildString {
+                        append(String.format(Locale.US, "입력 %.0f dB", meter.inputDb))
+                        if (meter.gainDb >= 0.5f) append(String.format(Locale.US, ", 증폭 +%.0f dB", meter.gainDb))
+                        append(String.format(Locale.US, ", 음성 확률 %.2f", meter.prob))
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        LevelBars(
+            meter = meter,
+            speechColor = scheme.primary,
+            idleColor = scheme.outline,
+            trackColor = scheme.surfaceContainerHighest,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .semantics { contentDescription = "입력 크기" },
+        )
+    }
+}
+
+/**
+ * 최근 입력 크기를 시간 순서대로 그린 막대. 오른쪽 끝이 지금이다.
+ * 막대 높이는 -70 dB에서 0, 0 dB에서 전체 높이이고, VAD가 음성으로 본 구간은 [speechColor]로 칠한다.
+ */
+@Composable
+private fun LevelBars(meter: MeterUi, speechColor: Color, idleColor: Color, trackColor: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val slots = MeterUi.HISTORY
+        val pitch = size.width / slots
+        val barWidth = pitch * 0.6f
+        val minHeight = 2.dp.toPx()
+        val center = size.height / 2
+        val corner = CornerRadius(barWidth / 2)
+        val offset = slots - meter.levels.size
+        for (slot in 0 until slots) {
+            val index = slot - offset
+            val level = if (index >= 0) meter.levels[index] else 0f
+            val height = maxOf(minHeight, level * size.height)
+            val color = when {
+                index < 0 -> trackColor
+                meter.speech[index] -> speechColor
+                else -> idleColor
+            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(slot * pitch + (pitch - barWidth) / 2, center - height / 2),
+                size = Size(barWidth, height),
+                cornerRadius = corner,
+            )
         }
     }
 }

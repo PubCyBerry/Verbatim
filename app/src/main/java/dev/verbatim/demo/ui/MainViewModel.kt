@@ -1,7 +1,6 @@
 package dev.verbatim.demo.ui
 
 import android.app.Application
-import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -18,11 +17,10 @@ import dev.verbatim.demo.model.ModelSpec
 import dev.verbatim.demo.model.ModelStore
 import dev.verbatim.demo.pipeline.AsrOptions
 import dev.verbatim.demo.pipeline.AsrWorker
+import dev.verbatim.demo.pipeline.AudioFrame
 import dev.verbatim.demo.pipeline.DictationOptions
 import dev.verbatim.demo.pipeline.DictationSession
 import dev.verbatim.demo.text.TranscriptBuilder
-import dev.verbatim.demo.text.VoiceCommand
-import dev.verbatim.demo.text.VoiceCommands
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,8 +59,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState(settings = settingsStore.load(), modelsDir = store.modelsDir.path))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private val _vad = MutableStateFlow(VadUi())
-    val vad: StateFlow<VadUi> = _vad.asStateFlow()
+    private val _meter = MutableStateFlow(MeterUi())
+    /** 입력 크기와 VAD 상태. 오디오 조각마다 바뀌므로 [state]와 따로 둔다. */
+    val meter: StateFlow<MeterUi> = _meter.asStateFlow()
 
     /** 확정된 본문. 전사 스레드와 main 스레드가 함께 쓰므로 이 객체를 lock으로 잡고 접근한다. */
     private val transcript = TranscriptBuilder()
@@ -113,17 +112,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val loaded = withContext(Dispatchers.IO + NonCancellable) {
                 runCatching {
                     val vadFile = store.installAsset(VAD_ASSET)
+                    val modelFile = store.fileFor(spec)
                     val t0 = SystemClock.elapsedRealtime()
-                    val asr = AsrEngine.open(store.fileFor(spec).path, settings.threads)
+                    // 가중치는 mmap으로 열려서 처음 쓰이는 순간에 저장소에서 읽힌다. 첫 발화가 느려지지 않도록
+                    // 파일을 한 번 끝까지 읽어 page cache에 올려 둔다.
+                    store.preload(modelFile)
+                    val asr = AsrEngine.open(modelFile.path, settings.threads)
                     val vad = try {
                         VadEngine.open(vadFile.path)
                     } catch (t: Throwable) {
                         asr.close()
                         throw t
                     }
-                    // 가중치는 mmap으로 열려서 처음 쓸 때 저장소에서 읽힌다. 첫 발화가 느려지지 않도록
-                    // 짧은 무음을 한 번 전사해 미리 읽어 둔다.
-                    asr.transcribe(FloatArray(AsrEngine.SAMPLE_RATE), AsrEngine.SAMPLE_RATE, settings.language, settings.clean)
                     loadMs = SystemClock.elapsedRealtime() - t0
                     Engine(asr, vad, AsrWorker(asr, workerListener))
                 }
@@ -134,9 +134,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             loaded.onSuccess { e ->
                 engine = e
-                Log.i(TAG, "engine ready: ${e.asr.description}, threads=${settings.threads}, load=${loadMs}ms")
+                Log.i(TAG, "engine ready: ${e.asr.description}, threads=${settings.threads}, load=${loadMs}ms, rss=${ProcessMemory.rssBytes() shr 20}MB")
                 _state.update {
-                    it.copy(engine = EngineUi.Ready(spec.title, e.asr.description, loadMs, settings.threads))
+                    it.copy(
+                        engine = EngineUi.Ready(spec, e.asr.description, loadMs, settings.threads, e.asr.supportsStyle),
+                        // 가중치는 처음 전사할 때 메모리에 올라오므로 그 전의 값은 보여 주지 않는다.
+                        memoryBytes = 0,
+                        totalAudioMs = 0,
+                        totalWallMs = 0,
+                    )
                 }
             }.onFailure { t ->
                 Log.e(TAG, "engine load failed", t)
@@ -167,8 +173,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 마이크 받아쓰기를 시작한다. RECORD_AUDIO 권한은 호출하는 쪽에서 확인한다. 시작했으면 true. */
     fun startMic(): Boolean = start(MicSource(), sampleTitle = null)
 
-    fun playSample(sample: Sample, realtime: Boolean = true): Boolean =
-        start(WavAssetSource(getApplication(), sample.asset, realtime), sampleTitle = sample.title)
+    /**
+     * 내장 샘플 음성을 마이크 입력 대신 흘려보낸다.
+     *
+     * @param gainDb 샘플의 크기를 바꾸는 값. 작게 말한 상황을 시험할 때 음수를 준다.
+     * @param noiseDb 더할 백색 잡음의 크기(dBFS). null이면 더하지 않는다.
+     */
+    fun playSample(sample: Sample, realtime: Boolean = true, gainDb: Float = 0f, noiseDb: Float? = null): Boolean =
+        start(WavAssetSource(getApplication(), sample.asset, realtime, gainDb, noiseDb), sampleTitle = sample.title)
 
     fun stop() {
         recordJob?.cancel()
@@ -191,10 +203,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val options = DictationOptions(
             vad = settings.vadConfig(),
             asr = { _state.value.settings.let { AsrOptions(it.language, it.clean, it.partials) } },
+            autoGain = settings.autoGain,
         )
         _state.update { it.copy(recording = true, sampleTitle = sampleTitle) }
         val job = viewModelScope.launch(pipeline) {
-            val session = DictationSession(e.vad, e.worker, options, segmentIds.get(), sessionListener)
+            val session = DictationSession(e.vad, e.worker, options, segmentIds.get(), sessionListener(LevelHistory()))
             try {
                 source.chunks().collect { session.onAudio(it) }
             } catch (c: CancellationException) {
@@ -210,16 +223,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // 코루틴이 시작되기 전에 취소돼도 화면 상태가 녹음 중으로 남지 않게 한다.
         job.invokeOnCompletion {
-            _vad.value = VadUi()
+            _meter.value = MeterUi()
             _state.update { it.copy(recording = false, sampleTitle = null) }
         }
         recordJob = job
         return true
     }
 
-    private val sessionListener = object : DictationSession.Listener {
-        override fun onVadFrame(prob: Float, inSpeech: Boolean) {
-            _vad.value = VadUi(prob, inSpeech)
+    /** 최근 입력 크기를 [MeterUi.HISTORY]개까지 기억한다. 녹음 코루틴에서만 쓴다. */
+    private class LevelHistory {
+        private val levels = FloatArray(MeterUi.HISTORY)
+        private val speech = BooleanArray(MeterUi.HISTORY)
+        private var count = 0
+
+        fun add(level: Float, inSpeech: Boolean) {
+            if (count == levels.size) {
+                levels.copyInto(levels, 0, 1, count)
+                speech.copyInto(speech, 0, 1, count)
+                count--
+            }
+            levels[count] = level
+            speech[count] = inSpeech
+            count++
+        }
+
+        fun levels(): FloatArray = levels.copyOf(count)
+        fun speech(): BooleanArray = speech.copyOf(count)
+    }
+
+    private fun sessionListener(history: LevelHistory) = object : DictationSession.Listener {
+        override fun onAudioFrame(frame: AudioFrame) {
+            history.add(MeterUi.normalize(frame.inputDb), frame.inSpeech)
+            _meter.value = MeterUi(frame.prob, frame.inSpeech, frame.inputDb, frame.gainDb, history.levels(), history.speech())
         }
 
         override fun onSegmentStart(segmentId: Int) = updateSegment(segmentId) { it }
@@ -250,7 +285,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         override fun onFinal(segmentId: Int, result: AsrResult) {
-            val voiceCommands = _state.value.settings.voiceCommands
             Log.i(
                 TAG,
                 String.format(
@@ -269,18 +303,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     result.text.isEmpty() -> state = SegmentState.EMPTY
                     else -> {
-                        val command = if (voiceCommands) VoiceCommands.parse(result.text) else null
-                        when (command) {
-                            VoiceCommand.NEW_LINE -> transcript.newLine()
-                            VoiceCommand.NEW_PARAGRAPH -> transcript.newParagraph()
-                            VoiceCommand.DELETE_LAST -> transcript.deleteLast()
-                            null -> transcript.appendText(result.text)
-                        }
-                        state = if (command != null) SegmentState.COMMAND else SegmentState.DONE
+                        transcript.appendText(result.text)
+                        state = SegmentState.DONE
                         if (result.truncated) note = "출력이 중간에 끊김"
                     }
                 }
                 val text = transcript.text()
+                val memory = ProcessMemory.rssBytes()
                 _state.update { s ->
                     s.copy(
                         transcript = text,
@@ -289,6 +318,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         },
                         totalAudioMs = s.totalAudioMs + result.audioMs,
                         totalWallMs = s.totalWallMs + result.wallMs,
+                        memoryBytes = memory,
                     )
                 }
             }
@@ -327,7 +357,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- 설정
 
-    /** 바로 적용되는 설정(언어, 모드, 중간 결과, 음성 명령)과 다음 녹음부터 적용되는 VAD 설정을 바꾼다. */
+    /** 바로 적용되는 설정(언어, 모드, 중간 결과)과 다음 녹음부터 적용되는 입력 설정(VAD, 증폭)을 바꾼다. */
     fun updateSettings(transform: (Settings) -> Settings) {
         val before = _state.value.settings
         val after = transform(before)
@@ -370,8 +400,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         transfer(spec, store.download(spec))
     }
-
-    fun importModel(spec: ModelSpec, uri: Uri) = transfer(spec, store.import(spec, uri))
 
     fun cancelTransfer(spec: ModelSpec) {
         transfers[spec.id]?.cancel()
@@ -439,8 +467,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * adb로 실행하는 시험. 샘플 음성을 받아쓰기 파이프라인에 넣고 결과를 logcat(tag Verbatim)에 남긴다.
      *
      * `adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s`
+     *
+     * @param gainDb 샘플의 크기를 바꾸는 값(dB)
+     * @param noiseDb 더할 백색 잡음의 크기(dBFS). null이면 더하지 않는다.
      */
-    fun runAutotest(sampleKey: String, realtime: Boolean, overrides: (Settings) -> Settings) {
+    fun runAutotest(
+        sampleKey: String,
+        realtime: Boolean,
+        gainDb: Float,
+        noiseDb: Float?,
+        overrides: (Settings) -> Settings,
+    ) {
         viewModelScope.launch {
             val sample = Samples.byKey(sampleKey)
             if (sample == null) {
@@ -457,10 +494,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             clear()
             val settings = _state.value.settings
-            Log.i(TAG, "AUTOTEST_BEGIN sample=${sample.key} realtime=$realtime model=${ready.title} threads=${ready.threads} " +
-                "language=${settings.language ?: "auto"} clean=${settings.clean} partials=${settings.partials} loadMs=${ready.loadMs}")
+            Log.i(TAG, "AUTOTEST_BEGIN sample=${sample.key} realtime=$realtime model=${ready.spec.title} threads=${ready.threads} " +
+                "language=${settings.language ?: "auto"} clean=${settings.clean} partials=${settings.partials} loadMs=${ready.loadMs} " +
+                "gainDb=$gainDb noiseDb=$noiseDb autoGain=${settings.autoGain} vadThreshold=${settings.vadThreshold}")
             val t0 = SystemClock.elapsedRealtime()
-            if (!playSample(sample, realtime)) {
+            if (!playSample(sample, realtime, gainDb, noiseDb)) {
                 Log.e(TAG, "AUTOTEST_FAIL could not start")
                 return@launch
             }
@@ -472,8 +510,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.i(TAG, String.format(Locale.US, "AUTOTEST_SEGMENT #%d %s audio=%.2fs wall=%.2fs rtf=%.2f text=%s",
                     seg.id, seg.state, seg.audioMs / 1000f, seg.wallMs / 1000f, seg.rtf, seg.text))
             }
-            Log.i(TAG, String.format(Locale.US, "AUTOTEST_RESULT segments=%d audio=%.2fs wall=%.2fs rtf=%.2f elapsed=%.2fs",
-                s.segments.size, s.totalAudioMs / 1000f, s.totalWallMs / 1000f, rtf, (SystemClock.elapsedRealtime() - t0) / 1000f))
+            Log.i(TAG, String.format(Locale.US, "AUTOTEST_RESULT segments=%d audio=%.2fs wall=%.2fs rtf=%.2f elapsed=%.2fs rss=%dMB peakRss=%dMB",
+                s.segments.size, s.totalAudioMs / 1000f, s.totalWallMs / 1000f, rtf, (SystemClock.elapsedRealtime() - t0) / 1000f,
+                ProcessMemory.rssBytes() shr 20, ProcessMemory.peakRssBytes() shr 20))
             Log.i(TAG, "AUTOTEST_TEXT ${s.transcript.replace("\n", "\\n")}")
         }
     }

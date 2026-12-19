@@ -8,8 +8,6 @@ enum class SegmentState {
     /** VAD가 구간을 닫았고 전사를 기다리거나 전사하는 중. */
     QUEUED,
     DONE,
-    /** 음성 명령으로 처리됨. */
-    COMMAND,
     /** 전사 결과가 비어 있음. */
     EMPTY,
     FAILED,
@@ -28,10 +26,18 @@ data class SegmentUi(
 }
 
 sealed interface EngineUi {
-    /** 선택한 모델 파일이 기기에 없음. */
+    /** 기기에 받은 모델이 없음. */
     data object NoModel : EngineUi
     data class Loading(val title: String) : EngineUi
-    data class Ready(val title: String, val description: String, val loadMs: Long, val threads: Int) : EngineUi
+    data class Ready(
+        val spec: ModelSpec,
+        /** 런타임이 보고한 모델 구조, 이름, 연산 장치. */
+        val description: String,
+        val loadMs: Long,
+        val threads: Int,
+        /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. */
+        val supportsStyle: Boolean,
+    ) : EngineUi
     data class Failed(val message: String) : EngineUi
 }
 
@@ -50,7 +56,32 @@ data class ModelUi(
     val transfer: TransferUi? = null,
 )
 
-data class VadUi(val prob: Float = 0f, val inSpeech: Boolean = false)
+/**
+ * 입력 크기 표시에 쓰는 값. 오디오 조각(32 ms)마다 새로 만든다.
+ *
+ * @param levels 최근 조각들의 입력 크기. 오래된 것부터 차례로 0(조용함)에서 1(최대) 사이 값.
+ * @param speech [levels]의 각 조각이 VAD가 음성으로 본 구간에 속했는지 여부.
+ */
+class MeterUi(
+    val prob: Float = 0f,
+    val inSpeech: Boolean = false,
+    /** 증폭하기 전 입력의 peak (dBFS). */
+    val inputDb: Float = MIN_DB,
+    /** 자동 증폭이 적용한 증폭량 (dB). */
+    val gainDb: Float = 0f,
+    val levels: FloatArray = FloatArray(0),
+    val speech: BooleanArray = BooleanArray(0),
+) {
+    companion object {
+        /** 막대 높이 0에 해당하는 입력 크기. */
+        const val MIN_DB = -70f
+
+        /** 화면에 남기는 조각 수. 조각 하나가 32 ms이므로 약 3.8초. */
+        const val HISTORY = 120
+
+        fun normalize(db: Float): Float = ((db - MIN_DB) / -MIN_DB).coerceIn(0f, 1f)
+    }
+}
 
 data class UiState(
     val settings: Settings,
@@ -66,6 +97,8 @@ data class UiState(
     val pendingFinals: Int = 0,
     val totalAudioMs: Long = 0,
     val totalWallMs: Long = 0,
+    /** 앱 프로세스가 지금 쓰는 메모리(RSS). 모델을 열거나 구간을 전사한 뒤에 다시 잰다. */
+    val memoryBytes: Long = 0,
     val message: String? = null,
 ) {
     val ready: Boolean get() = engine is EngineUi.Ready
