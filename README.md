@@ -24,12 +24,14 @@ flowchart LR
     vad --> seg["VadSegmenter<br/>구간 분할"]
     seg -- "구간이 열려 있는 동안<br/>600 ms 간격" --> partial["중간 결과 요청<br/>열린 구간의 시작부터 현재까지"]
     seg -- "침묵 600 ms" --> final["최종 결과 요청<br/>닫힌 구간 전체"]
-    partial --> asr["AsrWorker (스레드 1개)<br/>transcribe.cpp + GGUF 모델<br/>CPU 또는 GPU(Vulkan)"]
+    partial --> asr["AsrWorker (스레드 1개)<br/>transcribe.cpp + GGUF 모델<br/>CPU 또는 GPU(Vulkan, OpenCL)"]
     final --> asr
     asr --> ui["Compose 화면<br/>구간 하나가 메시지 하나"]
 ```
 
 앱에 넣은 모델은 native streaming을 지원하지 않습니다. 그래서 구간이 열려 있는 동안에는 그 구간 하나를 시작부터 현재까지 반복해서 전사해 중간 결과를 보여 주고, VAD가 구간을 닫으면 그 구간 전체를 전사해 최종 결과로 확정합니다. 확정된 구간은 다시 전사하지 않습니다. 최종 결과 요청이 들어오면 실행 중이던 중간 결과 전사는 중단됩니다.
+
+중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다립니다. 그래서 마지막 전사에 걸린 시간으로 다음 중간 결과에 걸릴 시간을 예측하고, 예측한 시간이 1.5초와 음성 길이의 절반을 모두 넘으면 그 중간 결과를 건너뜁니다(`AsrWorker.partialFits`). Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시간이 음성 길이와 무관하므로, 전사 한 번이 1.5초를 넘는 장치에서는 짧은 구간의 중간 결과가 모두 건너뛰어집니다. 첫 전사를 실행하기 전에는 GPU 결과 검증에서 잰 시간을 쓰고, CPU에서는 잰 시간이 없으므로 첫 구간의 중간 결과를 건너뜁니다.
 
 | 단계 | 구현 | 기본값 |
 |---|---|---|
@@ -40,7 +42,7 @@ flowchart LR
 | 구간 분할 | `VadSegmenter.kt` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
 | 긴 발화 | `VadSegmenter.kt` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
 | 전사 | transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Q8_0, CPU 6스레드(8코어 기기), clean 모드, 한국어 |
-| 단어 타임스탬프 | transcribe.cpp의 CTC 정렬 | 켜짐. 확정된 구간에서만 구함 |
+| 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`WordAligner.kt`) | 켜짐. 확정된 구간에서만 구함 |
 | 모델 준비 | `ModelStore.kt` | 이어 받기, SHA-256 검증, 모델을 열 때 파일을 미리 읽어 첫 전사 지연 방지 |
 
 ## 작은 소리 처리
@@ -74,7 +76,26 @@ flowchart LR
 
 ## 단어 타임스탬프
 
-Cohere Transcribe 2와 Cohere Transcribe 2 Nano는 단어마다 발화가 시작한 시각과 끝난 시각을 냅니다(10 ms 단위, 모델에 포함된 CTC head로 정렬). 확정된 메시지 아래의 "단어 N개"나 메시지를 누르면 단어별 시각이 펼쳐집니다. 시각은 그 구간의 시작을 0으로 센 초입니다. Qwen3-ASR과 Whisper large-v3-turbo는 transcribe.cpp에서 단어 타임스탬프를 내지 않으므로 이 표시가 없습니다.
+Cohere Transcribe 2와 Cohere Transcribe 2 Nano는 단어마다 발화가 시작한 시각과 끝난 시각을 직접 냅니다(10 ms 단위, 모델에 포함된 CTC head로 정렬). 확정된 메시지 아래의 "단어 N개"나 메시지를 누르면 단어별 시각이 펼쳐집니다. 시각은 그 구간의 시작을 0으로 센 초입니다.
+
+Qwen3-ASR과 Whisper large-v3-turbo는 transcribe.cpp에서 단어 타임스탬프를 내지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
+
+```mermaid
+flowchart LR
+    pcm["확정된 구간의 음성"] --> asr["전사 모델<br/>Qwen3-ASR, Whisper"]
+    pcm --> align["정렬 모델<br/>Cohere Transcribe 2 Nano<br/>encoder와 CTC head"]
+    asr -- "글" --> msg["메시지"]
+    asr -- "글" --> align
+    align -- "단어별 시각" --> msg
+```
+
+| 항목 | 내용 |
+|---|---|
+| 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. transcribe.cpp에 추가한 `transcribe_cohere_v2_set_align_text`(`patches/transcribe.cpp/0004`) |
+| 실행 위치 | 전사와 다른 스레드, CPU. 메시지는 정렬을 기다리지 않고 먼저 표시되고, 정렬하는 동안 메시지 아래에 "단어 정렬 중" 표시 |
+| 정렬 모델 파일 | 기기에 없으면 설정 패널의 "단어 타임스탬프" 아래에 받기 안내 표시(528 MB) |
+| 추가 메모리 | 에뮬레이터의 peak RSS 기준으로 Whisper large-v3-turbo는 1.19 GB에서 1.72 GB, Qwen3-ASR 1.7B Q4_K_M은 2.03 GB에서 2.32 GB |
+| 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 16 ms 차이 |
 
 중간 결과에서는 단어 타임스탬프를 구하지 않습니다. 에뮬레이터에서 한국어 26초 샘플(음성 21.5초)을 Cohere Transcribe 2 Q8_0으로 전사한 시간은 단어 타임스탬프를 끄면 7.3초, 켜면 7.8초였습니다.
 
@@ -102,20 +123,73 @@ arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm�
 
 ## GPU 실행
 
-설정의 "실행 장치"에서 CPU와 GPU(Vulkan) 가운데 모델을 올릴 장치를 고릅니다. 기본값은 CPU입니다. GPU 경로는 transcribe.cpp에 들어 있는 ggml의 Vulkan 백엔드이고, 모델의 가중치를 GPU 메모리에 올려 실행합니다. 양자화된 가중치를 쓰는 depthwise convolution 같은 일부 연산과 VAD는 CPU에서 실행합니다.
+설정의 "실행 장치"에서 모델을 올릴 장치를 고릅니다. 기본값은 CPU입니다. GPU 경로는 transcribe.cpp에 들어 있는 ggml의 백엔드 두 개이고, 기기에서 찾은 것만 목록에 나옵니다. 모델의 가중치를 GPU 메모리에 올려 실행하고, 백엔드가 지원하지 않는 일부 연산과 VAD는 CPU에서 실행합니다.
+
+| 실행 장치 | 백엔드 | 대상 |
+|---|---|---|
+| GPU (Vulkan) | ggml Vulkan | Vulkan 1.2 이상의 GPU |
+| GPU (OpenCL) | ggml OpenCL | Qualcomm Adreno GPU. 기기 제조사의 `libOpenCL.so`를 실행 중에 찾아 씀 |
+
+### GPU 결과 검증
+
+GPU driver에 따라 연산 결과가 틀리게 나올 수 있습니다. v0.3.0을 Galaxy S25의 Vulkan으로 실행하면 전사 결과가 `=== === ===`로 채워졌습니다. 그래서 GPU에 모델을 처음 올릴 때 내용을 아는 음성(내장 한국어 샘플의 5.4초 구간)을 전사해 기준 글과 비교합니다(`DeviceCheck.kt`).
+
+```mermaid
+flowchart TD
+    open["GPU에 모델 올리기"] --> known{"이 모델과 장치의<br/>검증 결과"}
+    known -- "통과로 저장됨" --> gpu["GPU로 실행"]
+    known -- "실패로 저장됨" --> cpu["CPU로 열기"]
+    known -- "없음" --> run["내장 음성 5.4초 전사"]
+    run --> sim{"기준 글과의 유사도<br/>0.8 이상"}
+    sim -- "예" --> gpu
+    sim -- "아니오" --> cpu
+```
+
+유사도는 글자와 숫자만 남긴 두 글의 편집 거리로 계산합니다. 검증 결과는 앱 버전, 모델, 장치별로 저장하고 설정 패널의 실행 장치 아래에 표시합니다. 실패한 조합은 "다시 검증"으로 다시 시험합니다.
 
 | 상황 | 동작 |
 |---|---|
-| 기기에 Vulkan 1.2 이상의 GPU가 없음 | 실행 장치에 CPU만 표시 |
+| 기기에서 GPU 장치를 찾지 못함 | 실행 장치에 CPU만 표시 |
 | GPU로 모델을 열지 못함 | CPU로 열고 실행 장치 설정을 CPU로 되돌림 |
-| GPU 장치를 확인하던 중 앱이 종료됨 | 다음 실행부터 GPU 백엔드를 등록하지 않음. 설정의 "다시 확인"으로 해제 |
-| GPU에 모델을 올리거나 GPU에서 처음 전사하던 중 앱이 종료됨 | 다음 실행에서 실행 장치 설정을 CPU로 되돌리고 알림 |
+| 검증에서 틀린 결과가 나옴 | 그 모델만 CPU로 열고 이유를 설정 패널에 표시. 실행 장치 설정은 유지 |
+| GPU 장치를 확인하던 중 앱이 종료됨 | 다음 실행부터 OpenCL 백엔드를 등록하지 않음. 한 번 더 일어나면 Vulkan 백엔드도 등록하지 않음. 설정의 "다시 확인"으로 해제 |
+| GPU에 모델을 올리거나 GPU에서 처음 전사하던 중 앱이 종료됨 | 그 모델과 장치의 검증 결과를 실패로 저장하고, 다음 실행에서 실행 장치 설정을 CPU로 되돌림 |
 
 GPU driver 안에서 앱이 죽으면 예외로 잡을 수 없습니다. 그래서 GPU driver 코드를 실행하는 호출의 앞뒤를 저장소에 기록해 두고(`NativeGuard.kt`), 다음 실행에서 끝나지 않은 기록이 있으면 위 표와 같이 처리합니다.
 
-NPU는 지원하지 않습니다. S25의 NPU를 쓰려면 모델을 Qualcomm QNN용 고정 크기 그래프로 변환해야 하는데 Cohere Transcribe 2의 SM8750용 변환본이 공개되어 있지 않습니다. ggml의 Hexagon 백엔드는 Hexagon SDK가 있어야 빌드됩니다. ggml의 OpenCL(Adreno) 백엔드는 이 버전에 넣지 않았습니다.
+### Galaxy S25의 GPU
 
-ggml의 Vulkan 백엔드에는 수정 하나를 적용합니다(`patches/transcribe.cpp/`). Android 에뮬레이터의 Vulkan은 16-bit storage 기능을 지원한다고 알리면서 `VK_KHR_16bit_storage` extension은 목록에 넣지 않아, 그 extension을 무조건 요청하는 원래 코드로는 장치 생성이 실패합니다. 목록에 있을 때만 요청하게 바꿨습니다.
+v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과는 다음과 같습니다.
+
+| 모델 | 결과 |
+|---|---|
+| Cohere Transcribe 2 Q8_0 | 전사 결과가 `=== === ===`로 채워짐, 평균 RTF 2.44, 전사할 때마다 화면이 1~3초 멈춤 |
+| Whisper large-v3-turbo Q8_0 | 오류 표시와 함께 앱 종료 |
+
+이 버전에는 아래 수정을 넣었습니다. S25가 PC에 연결되어 있지 않아 **S25에서 이 수정으로 문제가 없어지는지는 확인하지 못했습니다.** 결과가 여전히 틀리면 위 검증에서 걸러져 CPU로 열립니다.
+
+| 증상 | 수정 | 근거 |
+|---|---|---|
+| 깨진 전사 결과 | Vulkan shader의 8-bit vector 연산(`unpack8`, `pack32`)을 정수 연산으로 대체 | llama.cpp PR #30821. Qualcomm driver가 8-bit vector 연산을 잘못 컴파일한다는 보고 |
+| 깨진 전사 결과 | Qualcomm driver에서 flash attention shader의 block을 4행으로 축소 | llama.cpp PR #34727 |
+| 화면 멈춤 | Vulkan queue를 낮은 global priority로 생성(`VK_KHR_global_priority`), 한 번에 제출하는 연산량의 상한 축소 | 전사 연산이 화면 그리기와 같은 우선순위로 GPU를 차지한 것으로 추정 |
+| 화면 멈춤 | OpenCL context를 낮은 priority hint로 생성(`cl_qcom_priority_hint`), 연산 8개마다 `clFlush` | 위와 같음 |
+| Vulkan 오류 종료 | OpenCL 백엔드를 두 번째 GPU 경로로 추가 | llama.cpp는 Adreno에 OpenCL 백엔드를 권장 |
+
+### NPU
+
+NPU는 지원하지 않습니다. S25의 NPU(Hexagon)는 Qualcomm의 QNN runtime으로만 쓸 수 있고, 모델을 QNN용 고정 크기 그래프로 변환해야 합니다. Qualcomm AI Hub에 S25용 변환본이 공개된 모델은 Whisper large-v3-turbo뿐이고 Cohere Transcribe 2와 Qwen3-ASR은 없습니다. QNN runtime은 Qualcomm의 별도 license를 따르는 비공개 라이브러리입니다.
+
+### transcribe.cpp에 적용하는 수정
+
+`scripts/setup.ps1`과 CI가 `patches/transcribe.cpp/`의 patch를 번호순으로 적용합니다.
+
+| patch | 내용 |
+|---|---|
+| `0001` | Vulkan의 16-bit storage extension을 목록에 있을 때만 요청. Android 에뮬레이터는 이 기능을 지원한다고 알리면서 extension은 목록에 넣지 않아 원래 코드로는 장치 생성이 실패함 |
+| `0002` | 위 표의 Vulkan 수정 |
+| `0003` | 위 표의 OpenCL 수정. kernel 소스를 header로 바꾸는 스크립트가 파일을 UTF-8로 읽게 함(한국어 Windows에서 빌드 실패) |
+| `0004` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
 
 ## 모델
 
@@ -125,6 +199,7 @@ ggml의 Vulkan 백엔드에는 수정 하나를 적용합니다(`patches/transcr
 | Cohere Transcribe 2 | 2.15B | Q4_K_M | 1.40 GB | 1.67 GB | | | 위와 같음 |
 | Cohere Transcribe 2 Nano | 456M | Q8_0 | 528 MB | 810 MB | 4.05% | 4.77% | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
 | Qwen3-ASR 1.7B | 2.04B | Q8_0 | 2.19 GB | 2.96 GB | 3.23% | 4.60% | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) |
+| Qwen3-ASR 1.7B | 2.04B | Q4_K_M | 1.32 GB | 2.13 GB | | | 위와 같음 |
 | Qwen3-ASR 0.6B | 782M | Q8_0 | 850 MB | 1.62 GB | 4.23% | 5.82% | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
 | Whisper large-v3-turbo | 809M | Q8_0 | 886 MB | 1.21 GB | 4.38% | 5.24% | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) |
 
@@ -132,24 +207,28 @@ ggml의 Vulkan 백엔드에는 수정 하나를 적용합니다(`patches/transcr
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
 - 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS)
 - clean과 verbatim 전사 모드는 Cohere Transcribe 2에만 있어서 다른 모델을 쓸 때는 선택 칩이 표시되지 않음
-- 단어 타임스탬프는 Cohere Transcribe 2와 Cohere Transcribe 2 Nano만 제공
-- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함
+- 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
+- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTF 7.24(사용자 측정, 6스레드)
 
 ## 빌드
 
-필요한 것: JDK 17, Android SDK Platform 36, NDK 28.2.13676358, CMake 3.31.6, 빌드하는 PC용 C++ 컴파일러(Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang).
+필요한 것: JDK 17, Android SDK Platform 36, NDK 28.2.13676358, CMake 3.31.6, Python 3, 빌드하는 PC용 C++ 컴파일러(Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang).
 
 ```powershell
-pwsh scripts/setup.ps1              # transcribe.cpp와 Vulkan header 받기, patch 적용, local.properties 작성
+pwsh scripts/setup.ps1              # transcribe.cpp와 GPU 백엔드용 header 받기, patch 적용, local.properties 작성
 pwsh scripts/setup.ps1 -InstallSdk  # Android SDK가 없을 때. .toolchain/android-sdk에 설치
 pwsh scripts/build.ps1              # app\build\outputs\apk\release\app-release.apk
 ```
 
 ggml의 Vulkan 백엔드는 빌드 도중 shader를 C++ 코드로 바꾸는 도구(`vulkan-shaders-gen`)를 PC에서 실행합니다. 그래서 PC용 C++ 컴파일러가 필요합니다. `scripts/build.ps1`은 Visual Studio의 컴파일러 환경 변수를 불러온 뒤 Gradle을 실행하고, 인자를 주면 Gradle에 그대로 넘깁니다(예: `pwsh scripts/build.ps1 :app:testDebugUnitTest`). shader 컴파일러(`glslc`)는 NDK에 들어 있는 것을 쓰고, NDK에 없는 `vulkan.hpp`와 SPIRV-Headers는 `scripts/setup.ps1`이 `third_party/`에 받습니다.
 
+ggml의 OpenCL 백엔드는 빌드 도중 Python으로 kernel 소스를 C++ 문자열로 바꿉니다. `scripts/build.ps1`은 PATH에 `python`이 없으면 `uv python find`로 찾은 Python을 씁니다. Android NDK에는 OpenCL header와 link할 라이브러리가 없습니다. header는 `scripts/setup.ps1`이 `third_party/OpenCL-Headers`에 받고, 라이브러리 자리에는 기기의 `libOpenCL.so`를 실행 중에 `dlopen`으로 여는 loader(`opencl_loader.c`)를 link합니다. loader는 `scripts/gen_opencl_loader.py`가 header에서 만든 파일이고, CI가 다시 만들어 저장소의 파일과 같은지 확인합니다.
+
 | Gradle 옵션 | 의미 |
 |---|---|
 | `-Pverbatim.vulkan=false` | GPU(Vulkan) 백엔드 없이 빌드. PC용 C++ 컴파일러와 Vulkan header가 필요 없고 `.\gradlew.bat`으로 바로 빌드할 수 있음 |
+| `-Pverbatim.opencl=false` | GPU(OpenCL) 백엔드 없이 빌드. Python과 OpenCL header가 필요 없음 |
+| `-Pverbatim.python=<경로>` | 빌드에 쓸 Python 실행 파일. 환경 변수 `VERBATIM_PYTHON`으로도 지정 |
 | `-Pverbatim.nativeJobs=6` | 네이티브 컴파일의 동시 작업 수 제한 |
 
 버전은 저장소 루트의 `version.txt`에서 읽습니다.
@@ -202,13 +281,13 @@ flowchart LR
 
 | 설정 | 의미 |
 |---|---|
-| 중간 결과 표시 | 말하는 중인 구간 하나를 0.6초마다 다시 전사해 미리 보여 줌. 끄면 구간이 닫힌 뒤의 최종 결과만 표시 |
+| 중간 결과 표시 | 말하는 중인 구간 하나를 0.6초마다 다시 전사해 미리 보여 줌. 끄면 구간이 닫힌 뒤의 최종 결과만 표시. 전사가 느려 최종 결과를 늦출 것으로 예측되면 건너뜀(위 "처리 과정") |
 | 작은 소리 증폭 | 위 "작은 소리 처리"의 자동 증폭 |
 | 스테레오 마이크 입력 | 위 "스테레오 마이크 입력". 다음 녹음부터 적용 |
-| 단어 타임스탬프 | 위 "단어 타임스탬프". 끄면 확정된 구간에서도 구하지 않음 |
+| 단어 타임스탬프 | 위 "단어 타임스탬프". 끄면 확정된 구간에서도 구하지 않고 정렬 모델도 열지 않음 |
 | 음성 판정 임계값 | VAD가 32 ms마다 계산하는 음성 확률(0~1, 단위 없음)의 기준값. 낮추면 작은 소리도 음성으로 잡지만 잡음을 음성으로 잡는 일도 늘어남 |
 | 구간을 닫는 침묵 길이 | 이 길이만큼 침묵이 이어지면 구간을 닫고 최종 결과를 냄 |
-| 실행 장치 | 모델을 올릴 장치. CPU 또는 GPU(Vulkan). 위 "GPU 실행" |
+| 실행 장치 | 모델을 올릴 장치. CPU, GPU(Vulkan), GPU(OpenCL) 가운데 기기에 있는 것. 위 "GPU 실행" |
 | CPU 스레드 수 | 전사 연산을 나눠 맡는 CPU 코어 수. 기본값은 코어 수에서 2를 뺀 값. S25에서는 8까지 늘릴수록 빨라짐(사용자 측정: 2스레드 RTF 약 0.45, 8스레드 약 0.15) |
 
 ## 자동 시험
@@ -224,30 +303,31 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | extra | 값 |
 |---|---|
 | `--es autotest` | `ko-10s`, `ko-26s`, `en-26s` |
-| `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0` |
+| `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-1.7b-q4_k_m`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0` |
 | `--es language` | 언어 코드 또는 `auto` |
 | `--ei threads` | CPU 스레드 수 |
 | `--ez clean`, `--ez partials`, `--ez autoGain` | clean 모드, 중간 결과 표시, 작은 소리 증폭 |
 | `--ef vadThreshold` | 음성 판정 임계값 |
 | `--ef gainDb`, `--ef noiseDb` | 샘플 음성의 크기를 바꾸는 값(dB)과 더할 잡음의 크기(dBFS). 작은 입력 시험용 |
 | `--ez realtime` | `false`면 음성을 실제 속도로 기다리지 않고 한꺼번에 넣음(속도 측정용) |
-| `--es device` | `cpu` 또는 `vulkan`. 모델을 올릴 장치 |
+| `--es device` | `cpu`, `vulkan`, `opencl`. 모델을 올릴 장치 |
 | `--ez words` | 단어 타임스탬프 |
 | `--ei stereoDelay` | 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 만들어 `StereoDownmix`를 거치게 함. 양수면 오른쪽, 음수면 왼쪽 채널이 늦음 |
 | `--ez keep` | `true`면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙임 |
+| `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 
-`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
+`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
 
 ## 검증 결과
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 자동 증폭 9, 오디오 8, 스테레오 합치기 7, 본문 4) | 42개 통과 |
+| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 자동 증폭 9, 오디오 8, 스테레오 합치기 7, GPU 결과 검증 5, 중간 결과 규칙 5, 본문 4, 장치 목록 3) | 55개 통과 |
 | lint | `pwsh scripts/build.ps1 :app:lintDebug` | 오류 0, 경고 13(대부분 더 새 버전 안내) |
 | arm64-v8a, x86_64 빌드 | NDK 28.2로 release APK 생성 | 성공 |
 | 앱 전체 동작 | Android 15 x86_64 에뮬레이터에 release APK 설치 후 자동 시험 | 아래 표 |
 | 모델 받기 | 에뮬레이터에서 Whisper large-v3-turbo 받기 | SHA-256 검증까지 통과 |
-| 다운로드 주소 | 모델 목록의 주소 6개에 HEAD 요청 | 모두 응답, 크기 일치 |
+| 다운로드 주소 | 모델 목록의 주소 7개에 HEAD 요청 | 모두 응답, 크기 일치 |
 | 모델 카드 링크 | 에뮬레이터에서 모델 목록의 "모델 카드" 누르기 | 브라우저에서 해당 주소 열림 |
 | 화면 | 에뮬레이터에서 메인, 모델 목록, 설정 화면 캡처 | 맨 위 그림 |
 | arm64 코드 경로 | 앱과 같은 NDK와 컴파일 플래그로 만든 `transcribe-cli`를 Docker arm64 에뮬레이션에서 실행(v0.1.0 때 확인, Cohere Transcribe 2 Q8_0, 한국어 10초) | PC와 같은 전사 결과 |
@@ -267,6 +347,25 @@ v0.3.0에서 추가한 기능을 에뮬레이터(Android 15 x86_64, `-gpu host`,
 | 설정 패널, 모델 목록 | 위로 빠르게 던진 뒤 화면을 10번 연속 캡처 | 첫 장을 빼고 모두 같음(v0.2.0에서는 6가지 다른 화면) |
 
 에뮬레이터의 Vulkan은 호스트 PC의 GPU를 쓰므로 위 처리 시간은 S25의 GPU 속도를 나타내지 않습니다. 또 에뮬레이터에서는 16-bit float shader를 쓰지 않는 경로로 실행됩니다.
+
+v0.4.0에서 바꾼 부분을 같은 에뮬레이터에서 확인한 결과입니다.
+
+| 항목 | 방법 | 결과 |
+|---|---|---|
+| Vulkan shader 수정 | Cohere Transcribe 2 Q8_0과 Q4_K_M은 한국어 26초, Nano Q8_0은 한국어 10초 샘플을 CPU와 Vulkan으로 전사 | 세 모델 모두 전사 결과와 단어 타임스탬프가 CPU와 같음 |
+| GPU 결과 검증 통과 | Cohere Transcribe 2 Q8_0, Q4_K_M, Nano Q8_0, Whisper large-v3-turbo, Qwen3-ASR 1.7B Q4_K_M, Qwen3-ASR 0.6B Q8_0을 Vulkan에 처음 올림 | 모두 통과하고 Vulkan으로 실행 |
+| release 빌드의 Vulkan 결과 | release APK로 Cohere Transcribe 2 Q8_0과 Qwen3-ASR 0.6B Q8_0의 한국어 26초 샘플을 CPU와 Vulkan으로 전사 | 전사 결과와 단어 타임스탬프가 CPU와 같음 |
+| v0.3.0에서 올리기 | v0.3.0 release APK 위에 덮어 설치, v0.3.0이 저장한 GPU 차단 값을 넣고 시작 | 모델과 설정 유지, GPU 백엔드를 등록하지 않고 "다시 확인"으로 해제 |
+| GPU 결과 검증 실패 | 기준 글을 다른 글로 바꾼 빌드에서 Vulkan 선택 | 이유를 기록하고 CPU로 열림 |
+| GPU 실행 중 앱 종료 | 끝나지 않은 실행 기록을 넣고 시작 | 그 모델이 CPU로 열리고 설정 패널에 "검증 실패" 표시. "다시 검증"을 누르면 통과하고 Vulkan으로 열림 |
+| GPU 장치 확인 중 앱 종료 | 끝나지 않은 확인 기록을 넣고 두 번 시작 | 첫 번째에 OpenCL, 두 번째에 Vulkan까지 등록하지 않음. "다시 확인"으로 해제 |
+| OpenCL 라이브러리가 없는 기기 | `libOpenCL.so`가 없는 에뮬레이터에서 시작 | OpenCL 장치 없이 시작하고 Vulkan 장치만 표시 |
+| 정렬 모델로 구한 단어 타임스탬프 | Whisper large-v3-turbo와 Qwen3-ASR 1.7B Q4_K_M으로 한국어 26초 샘플 전사 | 단어 29개와 28개. Cohere Transcribe 2 Q8_0이 직접 낸 시각과 같은 단어끼리 최대 80 ms 차이 |
+| 정렬 모델 받기 | Nano 파일을 지우고 Qwen3-ASR 0.6B 선택, 설정 패널의 "받기" 누르기 | 받은 뒤 모델이 다시 열리고 받기 안내가 사라짐 |
+| Whisper의 최종 결과 지연 | Whisper large-v3-turbo, CPU, 한국어 10초 샘플(음성 4.7초)을 `--ez partialBudget false`와 `true`로 실행 | 구간이 닫힌 때부터 최종 결과까지 28.8초에서 16.7초. 중간 결과 실행은 1번에서 0번 |
+| 빠른 모델의 중간 결과 | Cohere Transcribe 2 Nano Q8_0, CPU, 같은 샘플 | 중간 결과 8번 실행, 최종 결과까지 0.8초 |
+| Whisper를 GPU로 실행할 때의 중간 결과 | Whisper large-v3-turbo, Vulkan, 같은 샘플 | 첫 구간부터 중간 결과 8번 실행, 최종 결과까지 0.8초 |
+| Qwen3-ASR 1.7B Q4_K_M | CPU로 한국어 26초, 영어 26초 샘플 전사 | RTF 0.48, 0.43. 한국어는 "플래그스태프"를 "플래그스테이프"로 적고 나머지는 아래 표의 첫 행과 같음 |
 
 아래는 v0.2.0에서 잰 모델별 에뮬레이터 자동 시험 결과입니다(Xeon W-2245 호스트, 에뮬레이터 6코어, 4스레드, AVX2, CPU 실행, 단어 타임스탬프 없음). 샘플은 한국어 26초(음성 21.5초), 설정은 기본값입니다.
 
@@ -294,7 +393,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 ### 검증하지 못한 것
 
 - Galaxy S25 실기기 측정. PC에 기기가 연결되어 있지 않아 이 버전의 속도, 발열, 메모리 사용량은 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
-- S25의 GPU(Adreno 830)에서 하는 Vulkan 실행. 동작 여부, 속도, 전사 결과를 확인하지 못했습니다. S25에서는 에뮬레이터와 달리 16-bit float shader 경로로 실행될 수 있습니다.
+- S25의 GPU(Adreno 830) 실행. 위 "Galaxy S25의 GPU"의 수정이 S25에서 올바른 결과를 내는지, 화면 멈춤이 없어졌는지 확인하지 못했습니다. OpenCL 백엔드는 Adreno와 Intel GPU만 받아들여서 PC와 에뮬레이터에서는 한 번도 실행하지 못했고, 에뮬레이터에서는 Qualcomm driver에만 적용되는 Vulkan 수정(flash attention, global priority)도 실행되지 않습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
 - `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.
@@ -307,24 +406,25 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 자동 증폭은 주변 잡음도 함께 키웁니다. 조용한 곳에서 잡음이 음성으로 잡히면 음성 판정 임계값을 올리거나 작은 소리 증폭을 끕니다.
 - 화면이 가려지면 마이크 받아쓰기를 멈춥니다. 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
 - 모델 받기에 foreground service를 쓰지 않으므로 앱을 화면에 둔 채로 받아야 합니다.
-- NPU는 쓰지 않습니다. GPU는 Vulkan 백엔드만 있습니다.
-- GPU(Vulkan) 백엔드의 shader가 들어가 APK가 v0.2.0의 35 MB에서 79 MB로 커졌습니다.
-- 단어 타임스탬프는 Cohere Transcribe 2 계열 모델에서만 나옵니다.
+- NPU는 쓰지 않습니다.
+- GPU 백엔드의 shader와 kernel이 들어가 APK가 v0.2.0의 35 MB, v0.3.0의 79 MB에서 88 MB로 커졌습니다.
+- Cohere Transcribe 2 계열이 아닌 모델의 단어 타임스탬프는 정렬 모델을 함께 열어 구하므로 메모리를 더 쓰고, 메시지가 표시된 뒤에 나옵니다.
+- Whisper large-v3-turbo는 CPU에서 구간 하나에 걸리는 시간이 음성 길이와 무관하게 길고, 짧은 구간에서는 중간 결과가 나오지 않습니다.
 - 화면에는 최근 메시지 200개만 남습니다. 메시지를 복사하거나 다른 앱으로 보내는 버튼은 없고, 확정된 메시지의 글자를 길게 눌러 선택할 수 있습니다.
 
 ## 프로젝트 구조
 
 | 경로 | 내용 |
 |---|---|
-| `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정과 JNI 래퍼 |
-| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine` (JNI 호출), `ComputeDevice`(GPU 장치 목록), `NativeGuard` |
+| `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정, JNI 래퍼, OpenCL loader |
+| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine` (JNI 호출), `ComputeDevice`(GPU 장치 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
 | `.../vad/`, `.../audio/` | 구간 분할, 자동 증폭, 스테레오 합치기, 오디오 버퍼, 마이크와 WAV 입력 |
-| `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열) |
+| `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프) |
 | `.../text/` | 구간 결과를 한 문단으로 잇는 `TranscriptBuilder`(자동 시험의 결과 줄에 사용) |
 | `.../model/` | 모델 목록, 받기, 검증 |
 | `.../ui/` | Compose 화면, ViewModel, 설정 |
 | `app/src/main/assets/` | Silero VAD GGUF, 샘플 음성 |
-| `scripts/setup.ps1`, `scripts/build.ps1` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트 |
+| `scripts/setup.ps1`, `scripts/build.ps1`, `scripts/gen_opencl_loader.py` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트, OpenCL loader 생성기 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `.github/workflows/` | PR 검사, 릴리스 |
 | `third_party/`, `.toolchain/`, `models/`, `.signing/` | 내려받은 소스, SDK, 모델, 서명 키(git 제외) |
@@ -340,4 +440,5 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, GGUF 변환 handy-computer |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | Vulkan-Headers, SPIRV-Headers | Apache-2.0 또는 MIT, MIT | KhronosGroup, `vulkan-sdk-1.4.370.0` (빌드에 사용) |
+| OpenCL-Headers | Apache-2.0 | KhronosGroup, `v2026.05.29` (빌드에 사용) |
 | 아이콘 | Apache-2.0 | Material Icons |
