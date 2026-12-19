@@ -9,7 +9,7 @@ internal object Native {
     external fun version(): String
     external fun statusString(status: Int): String
 
-    external fun initBackends(allowGpu: Boolean): Int
+    external fun initBackends(allowVulkan: Boolean, allowOpenCl: Boolean): Int
     external fun devices(): Array<String?>
 
     external fun asrOpen(path: String, threads: Int, deviceIndex: Int): Long
@@ -18,6 +18,8 @@ internal object Native {
     external fun asrSupportsStyle(handle: Long): Boolean
     external fun asrSupportsWords(handle: Long): Boolean
     external fun asrRun(handle: Long, pcm: FloatArray, nSamples: Int, language: String?, clean: Boolean, words: Boolean): Int
+    external fun asrCanAlign(handle: Long): Boolean
+    external fun asrAlign(handle: Long, pcm: FloatArray, nSamples: Int, language: String?, text: ByteArray): Int
     external fun asrText(handle: Long): ByteArray
     external fun asrWordTimes(handle: Long): LongArray
     external fun asrWordTexts(handle: Long): ByteArray

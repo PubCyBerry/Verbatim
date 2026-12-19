@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
             stereoDelay = intent.getIntExtra("stereoDelay", Int.MIN_VALUE).takeUnless { it == Int.MIN_VALUE },
             device = intent.getStringExtra("device"),
             keep = intent.getBooleanExtra("keep", false),
+            partialBudget = intent.getBooleanExtra("partialBudget", true),
         ) { s ->
             s.copy(
                 modelId = model ?: s.modelId,

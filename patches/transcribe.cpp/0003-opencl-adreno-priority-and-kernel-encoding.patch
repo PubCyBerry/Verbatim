@@ -1,0 +1,90 @@
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index 18d8b9c..acac520 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -9543,11 +9543,45 @@ static std::vector<ggml_backend_device> ggml_opencl_probe_devices(ggml_backend_r
+     }
+ 
+     cl_int                err;
+-    cl_context            shared_context;
++    cl_context            shared_context = NULL;
+     cl_context_properties properties[] = { (intptr_t) CL_CONTEXT_PLATFORM, (intptr_t) default_device->platform->id, 0 };
+ 
+-    CL_CHECK(
+-        (shared_context = clCreateContext(properties, device_ids.size(), device_ids.data(), NULL, NULL, &err), err));
++    // On Adreno a context with the low priority hint yields the GPU to the screen, so the UI
++    // keeps drawing while a graph runs. cl_qcom_priority_hint; values from Qualcomm's
++    // cl_ext_qcom.h. GGML_OPENCL_PRIORITY_HINT=0 keeps the default priority.
++    {
++        const char * hint_env = getenv("GGML_OPENCL_PRIORITY_HINT");
++        size_t       ext_size = 0;
++        std::string  exts;
++        if ((hint_env == NULL || strcmp(hint_env, "0") != 0) &&
++            clGetDeviceInfo(default_device->id, CL_DEVICE_EXTENSIONS, 0, NULL, &ext_size) == CL_SUCCESS && ext_size > 0) {
++            exts.resize(ext_size);
++            if (clGetDeviceInfo(default_device->id, CL_DEVICE_EXTENSIONS, ext_size, &exts[0], NULL) != CL_SUCCESS) {
++                exts.clear();
++            }
++        }
++        if (exts.find("cl_qcom_priority_hint") != std::string::npos) {
++            const cl_context_properties CL_CONTEXT_PRIORITY_HINT_QCOM_ = 0x40C9;
++            const cl_context_properties CL_PRIORITY_HINT_LOW_QCOM_     = 0x40CC;
++            cl_context_properties       hinted[]                       = { (intptr_t) CL_CONTEXT_PLATFORM,
++                                                                           (intptr_t) default_device->platform->id,
++                                                                           CL_CONTEXT_PRIORITY_HINT_QCOM_,
++                                                                           CL_PRIORITY_HINT_LOW_QCOM_,
++                                                                           0 };
++            shared_context = clCreateContext(hinted, device_ids.size(), device_ids.data(), NULL, NULL, &err);
++            if (err != CL_SUCCESS) {
++                GGML_LOG_WARN("ggml_opencl: low priority hint refused (%d), using the default\n", err);
++                shared_context = NULL;
++            } else {
++                GGML_LOG_INFO("ggml_opencl: context priority hint: low\n");
++            }
++        }
++    }
++
++    if (shared_context == NULL) {
++        CL_CHECK(
++            (shared_context = clCreateContext(properties, device_ids.size(), device_ids.data(), NULL, NULL, &err), err));
++    }
+ 
+     for (auto dev = candidate_devices, dev_end = candidate_devices + n_candidate_devices; dev != dev_end; dev++) {
+         GGML_LOG_INFO("\nggml_opencl: device: '%s (%s)'\n", dev->name, dev->version);
+@@ -11808,9 +11842,21 @@ static void ggml_opencl_op_rms_norm_mul_add_fused(ggml_backend_t backend, ggml_t
+ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;
+ 
++    // The driver may hold enqueued kernels until the queue is flushed and then run them in
++    // one stretch, which stalls the screen. Hand them over every few nodes instead.
++    // GGML_OPENCL_FLUSH_EVERY=0 turns this off.
++    static const int flush_every = []() {
++        const char * env = getenv("GGML_OPENCL_FLUSH_EVERY");
++        return env != NULL ? atoi(env) : 8;
++    }();
++
+     for (int i = 0; i < cgraph->n_nodes; i++) {
+         ggml_tensor * node = cgraph->nodes[i];
+ 
++        if (flush_every > 0 && i > 0 && i % flush_every == 0) {
++            clFlush(backend_ctx->queue);
++        }
++
+         // NOTE: this may oversynchronize by synchronizing with
+         //       backends/devices which don't compute 'cgraph's
+         //       dependencies.
+diff --git a/ggml/src/ggml-opencl/kernels/embed_kernel.py b/ggml/src/ggml-opencl/kernels/embed_kernel.py
+index b5d1d72..2435720 100644
+--- a/ggml/src/ggml-opencl/kernels/embed_kernel.py
++++ b/ggml/src/ggml-opencl/kernels/embed_kernel.py
+@@ -12,8 +12,8 @@ def main():
+         logger.info("Usage: python embed_kernel.py <input_file> <output_file>")
+         sys.exit(1)
+ 
+-    ifile = open(sys.argv[1], "r")
+-    ofile = open(sys.argv[2], "w")
++    ifile = open(sys.argv[1], "r", encoding="utf-8")
++    ofile = open(sys.argv[2], "w", encoding="utf-8")
+ 
+     for i in ifile:
+         ofile.write('R"({})"\n'.format(i))

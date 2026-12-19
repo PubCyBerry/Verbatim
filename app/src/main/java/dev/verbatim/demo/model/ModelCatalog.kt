@@ -22,8 +22,13 @@ data class ModelSpec(
     val memoryBytes: Long,
     /** 원본 모델의 모델 카드. */
     val cardUrl: String,
-    /** 단어마다 발화 시각을 내는 모델인지 여부. */
+    /** 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [ModelCatalog.ALIGNER]로 단어 시각을 구한다. */
     val wordTimestamps: Boolean = false,
+    /**
+     * 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
+     * Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
+     */
+    val fixedCost: Boolean = false,
 ) {
     val title: String get() = "$name $quant"
 }
@@ -99,6 +104,20 @@ object ModelCatalog {
         cardUrl = "$HF/Qwen/Qwen3-ASR-1.7B",
     )
 
+    val QWEN3_ASR_1_7B_Q4_K_M = ModelSpec(
+        id = "qwen3-asr-1.7b-q4_k_m",
+        name = "Qwen3-ASR 1.7B",
+        params = 2_038_078_608,
+        quant = "Q4_K_M",
+        format = GGUF,
+        fileName = "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+        url = file("Qwen3-ASR-1.7B-gguf", "Qwen3-ASR-1.7B-Q4_K_M.gguf"),
+        sizeBytes = 1_319_830_496,
+        sha256 = "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
+        memoryBytes = 2027 * MIB,
+        cardUrl = "$HF/Qwen/Qwen3-ASR-1.7B",
+    )
+
     val QWEN3_ASR_0_6B = ModelSpec(
         id = "qwen3-asr-0.6b-q8_0",
         name = "Qwen3-ASR 0.6B",
@@ -125,10 +144,19 @@ object ModelCatalog {
         sha256 = "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
         memoryBytes = 1151 * MIB,
         cardUrl = "$HF/openai/whisper-large-v3-turbo",
+        fixedCost = true,
     )
 
-    val all: List<ModelSpec> = listOf(Q8_0, Q4_K_M, NANO_Q8_0, QWEN3_ASR_1_7B, QWEN3_ASR_0_6B, WHISPER_LARGE_V3_TURBO)
+    val all: List<ModelSpec> = listOf(
+        Q8_0, Q4_K_M, NANO_Q8_0, QWEN3_ASR_1_7B, QWEN3_ASR_1_7B_Q4_K_M, QWEN3_ASR_0_6B, WHISPER_LARGE_V3_TURBO,
+    )
     val default: ModelSpec = Q8_0
+
+    /**
+     * 단어 타임스탬프를 직접 내지 못하는 모델의 전사 결과를 음성에 맞춰 정렬하는 모델.
+     * Cohere Transcribe 2 계열 가운데 가장 작은 것을 쓴다.
+     */
+    val ALIGNER: ModelSpec = NANO_Q8_0
 
     fun byId(id: String?): ModelSpec? = all.firstOrNull { it.id == id }
 }

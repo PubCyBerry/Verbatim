@@ -35,14 +35,20 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
 
     val description: String = Native.asrDescribe(handle)
 
-    /** 모델이 실제로 올라간 백엔드. "cpu", "vulkan" 등. */
+    /** 모델이 실제로 올라간 장치의 이름. "CPU", "Vulkan0", "GPUOpenCL" 등. */
     val backend: String = Native.asrBackend(handle)
+
+    /** 모델이 GPU에 올라갔는지 여부. */
+    val onGpu: Boolean get() = !backend.equals(ComputeDevice.CPU_ID, ignoreCase = true)
 
     /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다. */
     val supportsStyle: Boolean = Native.asrSupportsStyle(handle)
 
     /** 단어 타임스탬프를 내는 모델인지 여부. */
     val supportsWords: Boolean = Native.asrSupportsWords(handle)
+
+    /** 다른 모델이 쓴 글에 단어 타임스탬프를 붙일 수 있는 모델인지 여부. Cohere Transcribe 2 계열만 해당한다. */
+    val canAlign: Boolean = Native.asrCanAlign(handle)
 
     /**
      * 첫 전사의 앞뒤에 호출된다. GPU에서는 첫 전사 때 shader가 컴파일되므로, 그 도중에 앱이 종료되는 경우를
@@ -79,6 +85,19 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
             decodeMs = t[3],
             words = if (words && supportsWords) readWords() else emptyList(),
         )
+    }
+
+    /**
+     * [text]를 [pcm]에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않고 encoder만 실행한다.
+     *
+     * @param language 언어 코드, null이면 글자 종류를 보고 정한다
+     * @return 정렬하지 못하면 빈 목록. [canAlign]이 false이거나 오디오가 encoder 한 번에 들어가지 않는 경우다.
+     */
+    fun align(pcm: FloatArray, nSamples: Int, language: String?, text: String): List<Word> {
+        check(handle != 0L) { "AsrEngine is closed" }
+        if (!canAlign || text.isBlank()) return emptyList()
+        val status = Native.asrAlign(handle, pcm, nSamples, language, text.toByteArray(Charsets.UTF_8))
+        return if (status == Status.OK) readWords() else emptyList()
     }
 
     private fun readWords(): List<Word> {

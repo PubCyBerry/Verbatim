@@ -180,7 +180,7 @@ private fun ModelCard(state: UiState, onOpenModels: () -> Unit) {
     ) {
         when (val engine = state.engine) {
             EngineUi.NoModel -> ModelCardMessage("받은 모델이 없습니다") { Text("모델 받기", color = MaterialTheme.colorScheme.primary) }
-            is EngineUi.Loading -> ModelCardMessage("${engine.title} 여는 중") {
+            is EngineUi.Loading -> ModelCardMessage(if (engine.checking) "${engine.title} GPU 검증 중" else "${engine.title} 여는 중") {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             }
             is EngineUi.Failed -> ModelCardMessage("모델을 열지 못했습니다: ${engine.message}", error = true) { Chevron() }
@@ -435,6 +435,7 @@ private fun messageMeta(segment: SegmentUi): String = buildList {
         else -> {
             add("음성 ${seconds(segment.audioMs)}")
             add("RTF ${rtf(segment.wallMs, segment.audioMs)}")
+            if (segment.aligning) add("단어 정렬 중")
             segment.note?.let(::add)
         }
     }

@@ -54,7 +54,10 @@ import dev.verbatim.demo.R
 import dev.verbatim.demo.audio.AutoGain
 import dev.verbatim.demo.engine.AsrEngine
 import dev.verbatim.demo.engine.ComputeDevice
+import dev.verbatim.demo.engine.DeviceCheck
+import dev.verbatim.demo.model.ModelCatalog
 import dev.verbatim.demo.model.ModelSpec
+import dev.verbatim.demo.pipeline.AsrWorker
 import dev.verbatim.demo.pipeline.DictationOptions
 import dev.verbatim.demo.vad.VadConfig
 import java.util.Locale
@@ -100,7 +103,11 @@ fun ModelSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) 
             }
             Text(
                 "모델 저장 위치: ${state.modelsDir}" +
-                    if (wordModels.isNotEmpty()) "\n단어 타임스탬프를 내는 모델: $wordModels" else "",
+                    if (wordModels.isNotEmpty()) {
+                        "\n단어 타임스탬프를 직접 내는 모델: $wordModels. 다른 모델은 ${ModelCatalog.ALIGNER.name}를 정렬 모델로 씁니다."
+                    } else {
+                        ""
+                    },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -285,8 +292,10 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
                 description = String.format(
                     Locale.US,
                     "말하는 중인 구간 하나를 그 구간의 처음부터 지금까지 약 %.1f초마다 다시 전사해 미리 보여 줍니다. " +
-                        "침묵으로 닫혀 확정된 앞 구간들은 다시 전사하지 않습니다.",
+                        "침묵으로 닫혀 확정된 앞 구간들은 다시 전사하지 않습니다. " +
+                        "전사 한 번이 %.1f초보다 오래 걸리고 음성 길이의 절반도 넘으면 최종 결과가 늦어지므로 건너뜁니다.",
                     DictationOptions.DEFAULT_PARTIAL_INTERVAL_MS / 1000f,
+                    AsrWorker.PARTIAL_BUDGET_MS / 1000f,
                 ),
                 checked = settings.partials,
                 onChange = { on -> viewModel.updateSettings { it.copy(partials = on) } },
@@ -310,10 +319,12 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
             SwitchRow(
                 title = "단어 타임스탬프",
                 description = "확정된 구간의 단어마다 발화가 시작한 시각과 끝난 시각을 구합니다. " +
-                    "메시지를 누르면 펼쳐집니다. Cohere Transcribe 2 계열 모델만 제공합니다.",
+                    "메시지를 누르면 펼쳐집니다. Cohere Transcribe 2 계열이 아닌 모델에서는 정렬 모델" +
+                    "(${ModelCatalog.ALIGNER.name})이 전사 결과를 음성에 맞춰 단어 시각을 구합니다.",
                 checked = settings.wordTimestamps,
                 onChange = { on -> viewModel.updateSettings { it.copy(wordTimestamps = on) } },
             )
+            if ((state.engine as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING) AlignerMissing(state, viewModel)
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("VAD 구간 분할", style = MaterialTheme.typography.titleMedium)
@@ -359,6 +370,27 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
     }
 }
 
+/** 정렬 모델이 기기에 없을 때 받도록 안내한다. */
+@Composable
+private fun AlignerMissing(state: UiState, viewModel: MainViewModel) {
+    val aligner = ModelCatalog.ALIGNER
+    val transfer = state.models.firstOrNull { it.spec.id == aligner.id }?.transfer
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when {
+                transfer == null -> "지금 고른 모델은 정렬 모델이 있어야 단어 타임스탬프를 구합니다. " +
+                    "${aligner.title} (${MainViewModel.formatBytes(aligner.sizeBytes)})"
+                transfer.verifying -> "정렬 모델 파일 검증 중"
+                else -> "정렬 모델 받는 중: ${MainViewModel.formatBytes(transfer.doneBytes)} / ${MainViewModel.formatBytes(transfer.totalBytes)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        if (transfer == null) TextButton(onClick = { viewModel.download(aligner) }) { Text("받기") }
+    }
+}
+
 /** 모델을 올릴 장치를 고른다. CPU는 항상 있고, GPU는 런타임이 찾은 장치만 보인다. */
 @Composable
 private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
@@ -367,23 +399,31 @@ private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
     Column(Modifier.padding(top = 8.dp)) {
         Text("실행 장치", style = MaterialTheme.typography.bodyLarge)
         Text(
-            "모델의 연산을 실행할 장치입니다. GPU로 모델을 열지 못하면 CPU로 엽니다.",
+            "모델의 연산을 실행할 장치입니다. GPU에 모델을 처음 올릴 때 내용을 아는 음성을 전사해 결과가 맞는지 검증하고, " +
+                "틀리거나 모델을 열지 못하면 CPU로 엽니다.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
-        DeviceOption("CPU", detail = null, selected = selected == ComputeDevice.CPU_ID) {
+        DeviceOption("CPU", detail = null, check = null, selected = selected == ComputeDevice.CPU_ID, onRecheck = {}) {
             viewModel.updateSettings { it.copy(device = ComputeDevice.CPU_ID) }
         }
         for (device in state.devices) {
             val memory = if (device.memoryBytes > 0) ", 메모리 ${MainViewModel.formatBytes(device.memoryBytes)}" else ""
-            DeviceOption("GPU (${device.backendLabel})", detail = device.description + memory, selected = selected == device.id) {
+            DeviceOption(
+                title = "GPU (${device.backendLabel})",
+                detail = device.description + memory,
+                check = state.deviceChecks[device.id],
+                selected = selected == device.id,
+                onRecheck = { viewModel.recheckDevice(device) },
+            ) {
                 viewModel.updateSettings { it.copy(device = device.id) }
             }
         }
         when {
-            state.gpuBlocked -> Row(verticalAlignment = Alignment.CenterVertically) {
+            state.blockedBackends.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                val blocked = state.blockedBackends.sorted().joinToString(", ") { ComputeDevice.backendLabel(it) }
                 Text(
-                    "GPU 장치를 확인하던 중 앱이 종료된 적이 있어 GPU를 쓰지 않습니다.",
+                    "GPU 장치를 확인하던 중 앱이 종료된 적이 있어 $blocked 백엔드를 쓰지 않습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.error,
                     modifier = Modifier.weight(1f),
@@ -399,8 +439,17 @@ private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
     }
 }
 
+/** @param check 지금 고른 모델을 이 장치가 올바르게 실행하는지 검증한 결과. 아직 검증하지 않았으면 null. */
 @Composable
-private fun DeviceOption(title: String, detail: String?, selected: Boolean, onSelect: () -> Unit) {
+private fun DeviceOption(
+    title: String,
+    detail: String?,
+    check: DeviceCheck?,
+    selected: Boolean,
+    onRecheck: () -> Unit,
+    onSelect: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
@@ -411,12 +460,30 @@ private fun DeviceOption(title: String, detail: String?, selected: Boolean, onSe
     ) {
         RadioButton(selected = selected, onClick = null)
         Spacer(Modifier.width(12.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+            when {
+                check == null -> Unit
+                // 처음 실행한 시간이라 shader나 kernel을 준비하는 시간이 들어 있다. 평소 속도는 화면 위의 RTF로 본다.
+                check.passed -> Text(
+                    String.format(
+                        Locale.US, "검증 통과: 음성 %.1f초를 첫 실행에서 %.1f초에 전사",
+                        check.audioMs / 1000f, check.wallMs / 1000f,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.primary,
+                )
+                else -> Text(
+                    "검증 실패: ${check.reason}. 이 모델은 CPU로 엽니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                )
             }
         }
+        if (check != null && !check.passed) TextButton(onClick = onRecheck) { Text("다시 검증") }
     }
 }
 

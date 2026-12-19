@@ -9,6 +9,10 @@ plugins {
 val nativeJobs: String? = providers.gradleProperty("verbatim.nativeJobs").orNull
 // GPU(Vulkan) 백엔드 없이 빌드: ./gradlew assembleDebug -Pverbatim.vulkan=false
 val vulkan: Boolean = providers.gradleProperty("verbatim.vulkan").orNull?.toBoolean() ?: true
+// GPU(OpenCL) 백엔드 없이 빌드: -Pverbatim.opencl=false
+val opencl: Boolean = providers.gradleProperty("verbatim.opencl").orNull?.toBoolean() ?: true
+// OpenCL 백엔드의 kernel 소스를 넣는 데 쓰는 Python. PATH에 없으면 -Pverbatim.python=<경로>나 환경 변수로 준다.
+val python: String? = providers.gradleProperty("verbatim.python").orElse(providers.environmentVariable("VERBATIM_PYTHON")).orNull
 
 // 버전은 저장소 루트의 version.txt 한 곳에만 적는다. release-please가 릴리스할 때 이 파일을 고친다.
 val appVersion: String = providers.fileContents(rootProject.layout.projectDirectory.file("version.txt")).asText.get().trim()
@@ -43,6 +47,8 @@ android {
                 // debug variant에서도 추론 코드는 최적화 빌드로 컴파일한다.
                 arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_static")
                 arguments += "-DVERBATIM_VULKAN=${if (vulkan) "ON" else "OFF"}"
+                arguments += "-DVERBATIM_OPENCL=${if (opencl) "ON" else "OFF"}"
+                if (python != null) arguments += "-DPython3_EXECUTABLE=${python.replace('\\', '/')}"
                 // 네이티브 컴파일의 동시 작업 수 제한: ./gradlew assembleDebug -Pverbatim.nativeJobs=6
                 if (nativeJobs != null) {
                     arguments += listOf("-DCMAKE_JOB_POOLS=compile=$nativeJobs", "-DCMAKE_JOB_POOL_COMPILE=compile")

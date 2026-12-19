@@ -30,6 +30,11 @@ option(VERBATIM_VULKAN "Build ggml's Vulkan backend" ON)
 set(VERBATIM_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party")
 
 if(VERBATIM_VULKAN)
+    # Qualcomm's driver miscompiles 8-bit vector pack/unpack, which every
+    # quantized weight goes through. The shaders are compiled here, so the
+    # workaround is on for every device (patches/transcribe.cpp/0002).
+    set(GGML_VULKAN_AVOID_8BIT_VECTORS ON CACHE BOOL "" FORCE)
+
     set(_vulkan_headers "${VERBATIM_THIRD_PARTY}/Vulkan-Headers/include")
     set(VERBATIM_SPIRV_HEADERS_INCLUDE "${VERBATIM_THIRD_PARTY}/SPIRV-Headers/include")
     if(NOT EXISTS "${_vulkan_headers}/vulkan/vulkan.hpp" OR
@@ -69,6 +74,36 @@ if(VERBATIM_VULKAN)
     set(TRANSCRIBE_VULKAN ON CACHE BOOL "" FORCE)
 else()
     set(TRANSCRIBE_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
+
+# ---------------------------------------------------------------------------
+# GPU backend (ggml OpenCL, for Adreno)
+# ---------------------------------------------------------------------------
+#
+# ggml's OpenCL backend only accepts Adreno and Intel GPUs. It needs the Khronos
+# OpenCL headers (third_party, scripts/setup.ps1) and Python to embed its kernel
+# sources. -DVERBATIM_OPENCL=OFF leaves it out.
+option(VERBATIM_OPENCL "Build ggml's OpenCL backend" ON)
+
+if(VERBATIM_OPENCL)
+    set(VERBATIM_OPENCL_HEADERS "${VERBATIM_THIRD_PARTY}/OpenCL-Headers")
+    if(NOT EXISTS "${VERBATIM_OPENCL_HEADERS}/CL/cl.h")
+        message(FATAL_ERROR
+            "OpenCL-Headers not found in ${VERBATIM_THIRD_PARTY}. "
+            "Run scripts/setup.ps1, or configure with -DVERBATIM_OPENCL=OFF.")
+    endif()
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+    add_library(verbatim_opencl_loader STATIC opencl_loader.c)
+    target_include_directories(verbatim_opencl_loader PRIVATE "${VERBATIM_OPENCL_HEADERS}")
+    target_compile_definitions(verbatim_opencl_loader PRIVATE CL_TARGET_OPENCL_VERSION=300)
+    target_link_libraries(verbatim_opencl_loader PRIVATE dl log)
+
+    set(GGML_OPENCL ON CACHE BOOL "" FORCE)
+    # The precompiled Adreno kernel library is only published for Windows.
+    set(GGML_OPENCL_USE_ADRENO_BIN_KERNELS OFF CACHE BOOL "" FORCE)
+else()
+    set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
 endif()
 
 if(ANDROID_ABI STREQUAL "arm64-v8a")
