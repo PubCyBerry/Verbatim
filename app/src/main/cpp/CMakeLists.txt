@@ -14,7 +14,62 @@ endif()
 set(TRANSCRIBE_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
-set(TRANSCRIBE_VULKAN         OFF CACHE BOOL "" FORCE)
+
+# ---------------------------------------------------------------------------
+# GPU backend (ggml Vulkan)
+# ---------------------------------------------------------------------------
+#
+# The NDK has the Vulkan C headers and glslc, but not vulkan.hpp or the SPIR-V
+# headers that ggml's Vulkan backend includes; those come from the Khronos
+# checkouts scripts/setup.ps1 puts in third_party. Compiling the shaders needs
+# a small generator program that runs on the build machine, so the build also
+# needs a host C++ compiler (MSVC on Windows, gcc or clang elsewhere).
+# -DVERBATIM_VULKAN=OFF builds a CPU-only library without either.
+option(VERBATIM_VULKAN "Build ggml's Vulkan backend" ON)
+
+set(VERBATIM_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party")
+
+if(VERBATIM_VULKAN)
+    set(_vulkan_headers "${VERBATIM_THIRD_PARTY}/Vulkan-Headers/include")
+    set(VERBATIM_SPIRV_HEADERS_INCLUDE "${VERBATIM_THIRD_PARTY}/SPIRV-Headers/include")
+    if(NOT EXISTS "${_vulkan_headers}/vulkan/vulkan.hpp" OR
+       NOT EXISTS "${VERBATIM_SPIRV_HEADERS_INCLUDE}/spirv/unified1/spirv.hpp")
+        message(FATAL_ERROR
+            "Vulkan-Headers or SPIRV-Headers not found in ${VERBATIM_THIRD_PARTY}. "
+            "Run scripts/setup.ps1, or configure with -DVERBATIM_VULKAN=OFF.")
+    endif()
+
+    if(CMAKE_HOST_WIN32)
+        set(_host_exe ".exe")
+        set(_host_cc_names cl clang-cl clang gcc)
+        set(_host_cxx_names cl clang-cl clang++ g++)
+    else()
+        set(_host_exe "")
+        set(_host_cc_names cc gcc clang)
+        set(_host_cxx_names c++ g++ clang++)
+    endif()
+    find_program(VERBATIM_HOST_CC NAMES ${_host_cc_names} NO_CMAKE_FIND_ROOT_PATH)
+    find_program(VERBATIM_HOST_CXX NAMES ${_host_cxx_names} NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT VERBATIM_HOST_CC OR NOT VERBATIM_HOST_CXX)
+        message(FATAL_ERROR
+            "No host C++ compiler on PATH for the Vulkan shader generator. On Windows "
+            "build with scripts/build.ps1 (it loads the Visual Studio environment), "
+            "or configure with -DVERBATIM_VULKAN=OFF.")
+    endif()
+    file(TO_CMAKE_PATH "${CMAKE_MAKE_PROGRAM}" VERBATIM_HOST_MAKE_PROGRAM)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/host-toolchain.cmake.in"
+                   "${CMAKE_BINARY_DIR}/verbatim-host-toolchain.cmake" @ONLY)
+
+    set(Vulkan_INCLUDE_DIR "${_vulkan_headers}" CACHE PATH "" FORCE)
+    set(Vulkan_GLSLC_EXECUTABLE "${ANDROID_NDK}/shader-tools/${ANDROID_HOST_TAG}/glslc${_host_exe}"
+        CACHE FILEPATH "" FORCE)
+    set(SPIRV-Headers_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmake" CACHE PATH "" FORCE)
+    set(GGML_VULKAN_SHADERS_GEN_TOOLCHAIN "${CMAKE_BINARY_DIR}/verbatim-host-toolchain.cmake"
+        CACHE FILEPATH "" FORCE)
+    set(TRANSCRIBE_VULKAN ON CACHE BOOL "" FORCE)
+else()
+    set(TRANSCRIBE_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
 
 if(ANDROID_ABI STREQUAL "arm64-v8a")
     # Snapdragon 8 Elite (Galaxy S25) supports dotprod and fp16. i8mm is left
