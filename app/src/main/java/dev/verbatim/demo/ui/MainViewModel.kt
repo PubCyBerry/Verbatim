@@ -325,8 +325,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun openAligner(asr: AsrEngine, settings: Settings): WordAligner? {
         if (!settings.wordTimestamps || asr.supportsWords || !store.isInstalled(ModelCatalog.ALIGNER)) return null
+        // 정렬은 다음 구간의 전사와 겹쳐 실행될 수 있으므로 스레드를 절반만 쓴다.
+        val threads = (settings.threads / 2).coerceAtLeast(1)
         return runCatching {
-            WordAligner(AsrEngine.open(store.fileFor(ModelCatalog.ALIGNER).path, settings.threads), alignListener)
+            WordAligner(AsrEngine.open(store.fileFor(ModelCatalog.ALIGNER).path, threads), alignListener)
         }.onFailure { Log.e(TAG, "could not open the aligner", it) }.getOrNull()
     }
 
@@ -341,6 +343,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return
         engine = null
         withContext(Dispatchers.IO + NonCancellable) { e.close() }
+        // 닫힌 정렬 모델은 기다리던 결과를 전달하지 않는다.
+        _state.update { s ->
+            if (s.segments.none { it.aligning }) s else s.copy(segments = s.segments.map { it.copy(aligning = false) })
+        }
     }
 
     override fun onCleared() {
