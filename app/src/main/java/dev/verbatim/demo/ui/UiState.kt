@@ -2,7 +2,10 @@ package dev.verbatim.demo.ui
 
 import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.engine.DeviceCheck
+import dev.verbatim.demo.engine.SpeakerTurn
+import dev.verbatim.demo.model.ModelCatalog
 import dev.verbatim.demo.model.ModelSpec
+import java.io.File
 
 enum class SegmentState {
     /** VAD가 구간을 열었고 아직 말하는 중. */
@@ -32,6 +35,12 @@ data class SegmentUi(
     val words: List<WordUi> = emptyList(),
     /** 정렬 모델이 단어 타임스탬프를 구하는 중. */
     val aligning: Boolean = false,
+    /** 이 구간에서 누가 언제 말했는지. 화자 구분을 쓰지 않았거나 구하지 못했으면 비어 있다. */
+    val turns: List<SpeakerTurn> = emptyList(),
+    /** 화자 구분 모델이 화자를 구하는 중. */
+    val labeling: Boolean = false,
+    /** 화자 구분 모델을 실행했지만 화자를 정하지 못함. */
+    val speakerUnknown: Boolean = false,
 ) {
     val pending: Boolean get() = state == SegmentState.LISTENING || state == SegmentState.QUEUED
     val rtf: Float get() = if (audioMs > 0) wallMs.toFloat() / audioMs else 0f
@@ -130,6 +139,8 @@ data class UiState(
     val settings: Settings,
     val engine: EngineUi = EngineUi.NoModel,
     val models: List<ModelUi> = emptyList(),
+    /** 화자 구분 모델 파일의 상태. */
+    val diarizer: ModelUi = ModelUi(ModelCatalog.DIARIZER, installed = false, partialBytes = 0),
     val modelsDir: String = "",
     /** 모델을 실행할 수 있는 GPU 장치와 NPU. */
     val devices: List<ComputeDevice> = emptyList(),
@@ -150,11 +161,12 @@ data class UiState(
     val message: String? = null,
 ) {
     val ready: Boolean get() = engine is EngineUi.Ready
-    val transferring: Boolean get() = models.any { it.transfer != null }
+    val transferring: Boolean get() = models.any { it.transfer != null } || diarizer.transfer != null
 }
 
 /** APK에 들어 있는 시험용 음성. FLEURS test split (CC BY 4.0). */
-data class Sample(val key: String, val title: String, val asset: String, val language: String)
+/** @param file null이 아니면 [asset] 대신 읽는 기기의 파일. 자동 시험에서만 쓴다. */
+data class Sample(val key: String, val title: String, val asset: String, val language: String, val file: File? = null)
 
 object Samples {
     val all: List<Sample> = listOf(

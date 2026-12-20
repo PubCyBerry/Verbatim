@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
                 partials = intent.getBooleanExtra("partials", s.partials),
                 autoGain = intent.getBooleanExtra("autoGain", s.autoGain),
                 wordTimestamps = intent.getBooleanExtra("words", s.wordTimestamps),
+                diarize = intent.getBooleanExtra("diarize", s.diarize),
                 vadThreshold = if (vadThreshold.isNaN()) s.vadThreshold else vadThreshold.coerceIn(0.05f, 0.95f),
             )
         }

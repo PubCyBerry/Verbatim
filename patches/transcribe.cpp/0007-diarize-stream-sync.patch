@@ -1,0 +1,128 @@
+diff --git a/include/transcribe/diarize.h b/include/transcribe/diarize.h
+index 8d38be8..dcd32ea 100644
+--- a/include/transcribe/diarize.h
++++ b/include/transcribe/diarize.h
+@@ -105,6 +105,16 @@ TRANSCRIBE_API transcribe_status transcribe_diarize_stream_feed(struct transcrib
+                                                                 const float *                       pcm,
+                                                                 int                                 n_samples);
+ 
++/*
++ * Run the audio fed so far now, as one chunk shorter than the preset's, and
++ * keep the stream open: for a caller that knows an utterance just ended and
++ * does not want to wait for the preset's window to fill. The chunk ends on a
++ * whole encoder frame, so up to one frame of audio waits for the next step.
++ * Costs one model step however little audio is pending. NOT_IMPLEMENTED for
++ * models without it; INVALID_ARG without a live stream.
++ */
++TRANSCRIBE_API transcribe_status transcribe_diarize_stream_sync(struct transcribe_diarize_session * session);
++
+ /* Process the rest, close open turns and end the stream: the segments then
+  * equal transcribe_diarize_run on all fed audio (under 160 samples flushes to
+  * none; run rejects that). INVALID_ARG without a live stream. */
+diff --git a/src/arch/nemotron3_diar/model.cpp b/src/arch/nemotron3_diar/model.cpp
+index 1984551..e4b839f 100644
+--- a/src/arch/nemotron3_diar/model.cpp
++++ b/src/arch/nemotron3_diar/model.cpp
+@@ -924,6 +924,33 @@ transcribe_status diarize_stream_flush(transcribe_diarize_session * session, Dia
+     return TRANSCRIBE_OK;
+ }
+ 
++// The fed audio as one chunk now, ending on a whole encoder frame (run_step
++// emits whole frames, so a ragged end would shift every later frame). The mel
++// past it stays for the next step.
++transcribe_status diarize_stream_sync(transcribe_diarize_session * session, DiarizeProbs & delta) {
++    auto * pc = static_cast<Nemotron3DiarSession *>(session);
++    auto * pm = static_cast<Nemotron3DiarModel *>(session->model);
++    if (pc->poll_abort()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++    const Nemotron3DiarHParams & hp = pm->hparams;
++    Utterance &                  u  = pc->utt;
++    const int64_t                t0 = ggml_time_us();
++    if (const transcribe_status st = stream_mel(pc, pm, /*final_=*/false); st != TRANSCRIBE_OK) {
++        return st;
++    }
++    const int64_t t1    = ggml_time_us();
++    const int64_t sub   = hp.enc_subsampling_factor;
++    const int64_t whole = u.stt + (u.mel_frames - u.stt) / sub * sub;
++    if (const transcribe_status st = advance_chunks(pc, pm, u, whole); st != TRANSCRIBE_OK) {
++        return st;
++    }
++    pc->t_mel_us    = t1 - t0;
++    pc->t_encode_us = ggml_time_us() - t1;
++    take_probs(u, hp.max_speakers, ms_per_output_frame(hp), u.mel_frames, delta);
++    return TRANSCRIBE_OK;
++}
++
+ void diarize_stream_reset(transcribe_diarize_session * session) {
+     stream_clear(static_cast<Nemotron3DiarSession *>(session));
+ }
+@@ -943,6 +970,7 @@ const DiarizeOps k_diarize_ops = {
+     /* .stream_feed  = */ diarize_stream_feed,
+     /* .stream_flush = */ diarize_stream_flush,
+     /* .stream_reset = */ diarize_stream_reset,
++    /* .stream_sync  = */ diarize_stream_sync,
+ };
+ 
+ }  // namespace
+diff --git a/src/transcribe-diarize.cpp b/src/transcribe-diarize.cpp
+index bce45f6..362a754 100644
+--- a/src/transcribe-diarize.cpp
++++ b/src/transcribe-diarize.cpp
+@@ -349,6 +349,31 @@ static transcribe_status diarize_stream_feed_impl(transcribe_diarize_session * s
+     return TRANSCRIBE_OK;
+ }
+ 
++static transcribe_status diarize_stream_sync_impl(transcribe_diarize_session * session) {
++    if (session == nullptr) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    const transcribe::DiarizeOps * ops = diarize_ops(session->model);
++    if (!supports_streaming(ops) || ops->stream_sync == nullptr) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    if (!session->stream_live) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    StreamFailureGuard failure{ session, ops };
++    session->t_mel_us    = 0;
++    session->t_encode_us = 0;
++    session->t_decode_us = 0;
++    transcribe::DiarizeProbs delta;
++    if (const auto st = ops->stream_sync(session, delta); st != TRANSCRIBE_OK) {
++        return st;
++    }
++    publish_delta(session, delta);
++    failure.complete = true;
++    return TRANSCRIBE_OK;
++}
++
+ static transcribe_status diarize_stream_flush_impl(transcribe_diarize_session * session) {
+     if (session == nullptr) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+@@ -469,6 +494,10 @@ extern "C" transcribe_status transcribe_diarize_stream_feed(struct transcribe_di
+                             [&] { return diarize_stream_feed_impl(session, pcm, n_samples); });
+ }
+ 
++extern "C" transcribe_status transcribe_diarize_stream_sync(struct transcribe_diarize_session * session) {
++    return api_guard_status("transcribe_diarize_stream_sync", [&] { return diarize_stream_sync_impl(session); });
++}
++
+ extern "C" transcribe_status transcribe_diarize_stream_flush(struct transcribe_diarize_session * session) {
+     return api_guard_status("transcribe_diarize_stream_flush", [&] { return diarize_stream_flush_impl(session); });
+ }
+diff --git a/src/transcribe-diarize.h b/src/transcribe-diarize.h
+index 05879ad..acde44b 100644
+--- a/src/transcribe-diarize.h
++++ b/src/transcribe-diarize.h
+@@ -76,6 +76,9 @@ struct DiarizeOps {
+                                      DiarizeProbs &               delta);
+     transcribe_status (*stream_flush)(transcribe_diarize_session * session, DiarizeProbs & delta);
+     void (*stream_reset)(transcribe_diarize_session * session);
++    // Optional: run the audio fed so far as one short chunk now and keep the
++    // stream open. NULL = transcribe_diarize_stream_sync is NOT_IMPLEMENTED.
++    transcribe_status (*stream_sync)(transcribe_diarize_session * session, DiarizeProbs & delta);
+ };
+ 
+ // Append one segment per contiguous run of probs > 0.5 per speaker,

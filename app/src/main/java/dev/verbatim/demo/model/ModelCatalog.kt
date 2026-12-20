@@ -209,6 +209,27 @@ object ModelCatalog {
      */
     val ALIGNER: ModelSpec = NANO_Q8_0
 
+    /**
+     * 화자 구분 모델. 전사 모델이 아니므로 [all]에는 넣지 않는다.
+     * NVIDIA Nemotron 3 Diarization(OpenMDW License 1.1)의 변환본으로 화자를 8명까지 구분한다.
+     */
+    val DIARIZER = ModelSpec(
+        id = "nemotron-3-diarization-q8_0",
+        name = "Nemotron 3 Diarization",
+        params = 99_259_800,
+        quant = "Q8_0",
+        format = GGUF,
+        fileName = "Nemotron-3-Diarization-Q8_0.gguf",
+        url = file("Nemotron-3-Diarization-gguf", "Nemotron-3-Diarization-Q8_0.gguf"),
+        sizeBytes = 108_664_384,
+        sha256 = "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
+        memoryBytes = 0,
+        cardUrl = "$HF/nvidia/Nemotron-3-Diarization",
+    )
+
+    /** [DIARIZER]가 구분할 수 있는 화자 수. */
+    const val DIARIZER_MAX_SPEAKERS = 8
+
     fun byId(id: String?): ModelSpec? = all.firstOrNull { it.id == id }
 }
 

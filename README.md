@@ -1,12 +1,12 @@
 # Verbatim
 
-Galaxy S25에서 음성 인식 모델을 온디바이스로 실행하는 받아쓰기 데모 앱입니다. 마이크 입력을 Silero VAD로 구간 분할하고, 구간마다 transcribe.cpp로 전사해 메시지 하나로 보여 줍니다. 기본 모델은 Cohere Transcribe 2이고, 비교용으로 Qwen3-ASR과 Whisper large-v3-turbo를 받아 쓸 수 있습니다. 음성은 기기 밖으로 나가지 않으며, 네트워크는 모델 파일을 받을 때만 씁니다.
+Galaxy S25에서 음성 인식 모델을 온디바이스로 실행하는 받아쓰기 데모 앱입니다. 마이크 입력을 Silero VAD로 구간 분할하고, 구간마다 transcribe.cpp로 전사해 메시지 하나로 보여 줍니다. 기본 모델은 Cohere Transcribe 2이고, 비교용으로 Qwen3-ASR과 Whisper large-v3-turbo를 받아 쓸 수 있습니다. 설정에서 화자 구분을 켜면 메시지마다 누가 말했는지 화자 번호로 표시합니다. 음성은 기기 밖으로 나가지 않으며, 네트워크는 모델 파일을 받을 때만 씁니다.
 
-| 말하는 중 | 구간 확정 후 | 단어 타임스탬프 | 모델 목록 | 설정 |
-|---|---|---|---|---|
-| <img src="docs/screen-speaking.png" width="170"> | <img src="docs/screen-done.png" width="170"> | <img src="docs/screen-words.png" width="170"> | <img src="docs/screen-models.png" width="170"> | <img src="docs/screen-settings.png" width="170"> |
+| 말하는 중 | 구간 확정 후 | 단어 타임스탬프 | 화자 구분 | 모델 목록 | 설정 |
+|---|---|---|---|---|---|
+| <img src="docs/screen-speaking.png" width="140"> | <img src="docs/screen-done.png" width="140"> | <img src="docs/screen-words.png" width="140"> | <img src="docs/screen-speakers.png" width="140"> | <img src="docs/screen-models.png" width="140"> | <img src="docs/screen-settings.png" width="140"> |
 
-화면은 x86_64 에뮬레이터에서 내장 샘플 음성을 재생해 얻은 것입니다.
+화면은 x86_64 에뮬레이터에서 샘플 음성을 재생해 얻은 것입니다.
 
 ## 설치
 
@@ -43,6 +43,7 @@ flowchart LR
 | 긴 발화 | `VadSegmenter.kt` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
 | 전사 | transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Q8_0, CPU 6스레드(8코어 기기), clean 모드, 한국어 |
 | 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`WordAligner.kt`) | 켜짐. 확정된 구간에서만 구함 |
+| 화자 구분 | Nemotron 3 Diarization GGUF(`SpeakerLabeler.kt`) | 꺼짐. 켜면 확정된 구간마다 실행 |
 | 모델 준비 | `ModelStore.kt` | 이어 받기, SHA-256 검증, 모델을 열 때 파일을 미리 읽어 첫 전사 지연 방지 |
 
 ## 작은 소리 처리
@@ -98,6 +99,46 @@ flowchart LR
 | 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 16 ms 차이 |
 
 중간 결과에서는 단어 타임스탬프를 구하지 않습니다. 에뮬레이터에서 한국어 26초 샘플(음성 21.5초)을 Cohere Transcribe 2 Q8_0으로 전사한 시간은 단어 타임스탬프를 끄면 7.3초, 켜면 7.8초였습니다.
+
+## 화자 구분
+
+설정에서 "화자 구분"을 켜면 확정된 메시지마다 누가 말했는지 구해 "화자 1", "화자 2"처럼 번호와 색 점으로 표시합니다. 화자 구분 모델은 NVIDIA의 Nemotron 3 Diarization(Q8_0 GGUF, 109 MB)이고 transcribe.cpp로 CPU에서 실행합니다.
+
+```mermaid
+flowchart LR
+    pcm["확정된 구간의 음성"] --> asr["전사 모델"]
+    asr -- "글, 단어 타임스탬프" --> split["SpeakerRuns<br/>단어마다 겹치는 화자 선택"]
+    pcm -- "전사가 끝난 순서대로" --> diar["화자 구분 모델<br/>앞선 구간의 화자를 기억"]
+    diar -- "화자별 발화 시간" --> split
+    split --> msg["화자 번호가 붙은 메시지"]
+```
+
+| 항목 | 내용 |
+|---|---|
+| 실행 단위 | 구간마다 한 번. 확정된 구간의 음성을 화자 구분 모델의 스트림에 이어 넣고, transcribe.cpp에 추가한 `transcribe_diarize_stream_sync`로 그 자리에서 실행. 모델의 스트리밍 설정은 0.7초마다 실행하므로 쓰지 않음(아래 표) |
+| 화자 번호 | 처음 말한 순서대로 1번부터 8번까지. 모델이 앞선 구간의 화자를 기억하므로 녹음을 멈췄다 다시 시작해도 같은 사람은 같은 번호. 메시지를 모두 지우면 1번부터 다시 시작 |
+| 실행 위치 | 전사와 다른 스레드, CPU, 스레드 수는 설정값의 절반. 메시지는 화자를 기다리지 않고 먼저 표시되고, 구하는 동안 메시지 아래에 "화자 구분 중" 표시 |
+| 메시지 안의 화자 전환 | 단어 타임스탬프가 있으면 단어마다 발화 시간이 가장 많이 겹치는 화자를 골라 화자가 바뀌는 곳에서 글을 나눔(`SpeakerRuns.kt`). 없으면 구간에서 가장 오래 말한 화자 한 명으로 표시 |
+| 화자를 정하지 못한 구간 | 모델이 낸 발화 시간이 200 ms보다 짧은 것뿐이면 메시지 아래에 "화자 미확인" 표시. 처음 나온 화자의 짧은 발화에서 나타남 |
+| 넣는 음성 | 글이 나온 구간만. 구간 사이의 침묵은 넣지 않고 구간 뒤에 무음 200 ms를 덧붙임 |
+| 모델 파일 | 설정 패널의 "화자 구분" 아래에서 받기와 삭제. SHA-256 검증 |
+
+화자 구분 모델을 실행하는 방법에 따른 계산량입니다. PC(Xeon W-2245, 4스레드)에서 화자 8명이 나오는 92초 샘플로 쟀고, 값은 음성 길이에 대한 계산 시간의 비율입니다.
+
+| 실행 방법 | 계산 시간 / 음성 길이 | 비고 |
+|---|---|---|
+| 모델의 스트리밍 설정(지연 1.04초) | 0.92 | 0.72초마다 실행. 화자 기억이 차면 한 번에 1초까지 걸림 |
+| 구간마다 한 번(앱의 방법) | 0.10 | 4, 7, 3, 9, 5초씩 끊어 넣음. 파일 전체를 한 번에 실행한 결과와 100 ms 단위로 94.7% 일치하고 화자 8명의 번호가 같음 |
+| 파일 전체를 한 번에 | 0.05 | 녹음이 끝난 뒤에만 가능 |
+
+S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 구분 4스레드)으로 실행한 결과입니다(구간 10개, 음성 88.4초).
+
+| 항목 | 결과 |
+|---|---|
+| 화자 | 화자 1~8이 모두 나오고, 끝에 다시 나온 화자가 처음과 같은 번호 |
+| 화자 구분 시간 | 구간마다 0.06~2.0초, 합계 9.6초(음성 길이의 0.11배). 화자 기억이 차기 전의 처음 두 구간만 0.15초 미만 |
+| 전사 시간 합계 | 화자 구분 끔 14.9초, 켬 15.2~15.6초 |
+| 겹칠 때의 전사 | 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려짐. 음성 2.2초 구간이 0.59초에서 1.0~1.5초 |
 
 ## 링크 분석과 반영 내용
 
@@ -202,6 +243,7 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | `0004` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
 | `0005` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
 | `0006` | 위 표의 OpenCL 가중치 기록 수정 |
+| `0007` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 
 ## NPU 실행
 
@@ -272,9 +314,9 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Whisper large-v3-turbo Q8_0 | NPU | 0.89초 (419 ms) | 2.33초 (451 ms) | 40도 |
 
 ```mermaid
-xychart-beta
+xychart-beta horizontal
     title "음성 21.5초 구간의 처리 시간 (초)"
-    x-axis ["Nano CPU", "Nano NPU", "2B CPU", "2B NPU", "Whisper NPU"]
+    x-axis ["Cohere Transcribe 2 Nano, CPU", "Cohere Transcribe 2 Nano, NPU", "Cohere Transcribe 2, CPU", "Cohere Transcribe 2, NPU", "Whisper large-v3-turbo, NPU"]
     y-axis "초" 0 --> 12
     bar [1.40, 0.87, 11.56, 3.33, 2.33]
 ```
@@ -299,6 +341,7 @@ xychart-beta
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
 - 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS)
 - clean과 verbatim 전사 모드는 Cohere Transcribe 2에만 있어서 다른 모델을 쓸 때는 선택 칩이 표시되지 않음
+- 화자 구분 모델은 전사 모델과 따로 받음. [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
 - Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTF 7.24(사용자 측정, 6스레드)
 
@@ -368,7 +411,7 @@ flowchart LR
 | 모델 카드 | 모델 목록 열기. 카드에는 사용 중인 모델의 로드 시간, 평균 RTF, 메모리 사용량 표시 |
 | 언어 칩 | 14개 언어 또는 자동 감지 |
 | clean / verbatim 칩 | 간투어와 반복을 뺀 문장 / 들리는 그대로 (Cohere Transcribe 2를 쓸 때만 표시) |
-| 메시지 | 구간 하나의 전사 결과. 말하는 중인 구간의 중간 결과는 회색, 확정된 결과는 색이 있는 말풍선. 누르면 단어별 시각을 펼침 |
+| 메시지 | 구간 하나의 전사 결과. 말하는 중인 구간의 중간 결과는 회색, 확정된 결과는 색이 있는 말풍선. 누르면 단어별 시각을 펼침. 화자 구분을 켜면 글 위에 화자 번호 표시 |
 | 휴지통 아이콘 | 메시지 모두 지우기 |
 | 설정 아이콘 | 아래 표의 설정 |
 
@@ -380,6 +423,7 @@ flowchart LR
 | 작은 소리 증폭 | 위 "작은 소리 처리"의 자동 증폭 |
 | 스테레오 마이크 입력 | 위 "스테레오 마이크 입력". 다음 녹음부터 적용 |
 | 단어 타임스탬프 | 위 "단어 타임스탬프". 끄면 확정된 구간에서도 구하지 않고 정렬 모델도 열지 않음 |
+| 화자 구분 | 위 "화자 구분". 화자 구분 모델을 받아야 동작. 끄면 모델을 닫음 |
 | 음성 판정 임계값 | VAD가 32 ms마다 계산하는 음성 확률(0~1, 단위 없음)의 기준값. 낮추면 작은 소리도 음성으로 잡지만 잡음을 음성으로 잡는 일도 늘어남 |
 | 구간을 닫는 침묵 길이 | 이 길이만큼 침묵이 이어지면 구간을 닫고 최종 결과를 냄 |
 | 실행 장치 | 모델을 올릴 장치. CPU, GPU(Vulkan), GPU(OpenCL) 가운데 기기에 있는 것. 위 "GPU 실행" |
@@ -397,7 +441,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 | extra | 값 |
 |---|---|
-| `--es autotest` | `ko-10s`, `ko-26s`, `en-26s` |
+| `--es autotest` | `ko-10s`, `ko-26s`, `en-26s`. `file:<이름>`이면 기기의 `Android/data/dev.verbatim.demo/files/autotest/`에 넣어 둔 16 kHz 16-bit WAV 파일 |
 | `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-1.7b-q4_k_m`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0` |
 | `--es language` | 언어 코드 또는 `auto` |
 | `--ei threads` | CPU 스레드 수 |
@@ -407,18 +451,19 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez realtime` | `false`면 음성을 실제 속도로 기다리지 않고 한꺼번에 넣음(속도 측정용) |
 | `--es device` | `cpu`, `vulkan`, `opencl`, `npu`. 모델을 실행할 장치 |
 | `--ez words` | 단어 타임스탬프 |
+| `--ez diarize` | 화자 구분. `--ez keep true`로 이어 실행하면 화자 번호가 유지됨 |
 | `--ei stereoDelay` | 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 만들어 `StereoDownmix`를 거치게 함. 양수면 오른쪽, 음수면 왼쪽 채널이 늦음 |
 | `--ez keep` | `true`면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙임 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델과 실행 장치에 저장해 둔 "GPU 결과 검증" 결과를 지우고 다시 검증 |
 
-`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
+`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
 
 ## 검증 결과
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 자동 증폭 9, 오디오 8, 스테레오 합치기 7, GPU 결과 검증 5, 중간 결과 규칙 5, 본문 4, 장치 목록 3) | 55개 통과 |
+| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, 스테레오 합치기 7, GPU 결과 검증 5, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 본문 4, 화자 발화 시간 정리 4) | 76개 통과 |
 | lint | `pwsh scripts/build.ps1 :app:lintDebug` | 오류 0, 경고 13(대부분 더 새 버전 안내) |
 | arm64-v8a, x86_64 빌드 | NDK 28.2로 release APK 생성 | 성공 |
 | 앱 전체 동작 | Android 15 x86_64 에뮬레이터에 release APK 설치 후 자동 시험 | 아래 표 |
@@ -463,6 +508,17 @@ v0.4.0에서 바꾼 부분을 같은 에뮬레이터에서 확인한 결과입�
 | Whisper를 GPU로 실행할 때의 중간 결과 | Whisper large-v3-turbo, Vulkan, 같은 샘플 | 첫 구간부터 중간 결과 8번 실행, 최종 결과까지 0.8초 |
 | Qwen3-ASR 1.7B Q4_K_M | CPU로 한국어 26초, 영어 26초 샘플 전사 | RTF 0.48, 0.43. 한국어는 "플래그스태프"를 "플래그스테이프"로 적고 나머지는 아래 표의 첫 행과 같음 |
 
+화자 구분을 확인한 결과입니다. 2명 샘플과 8명 샘플은 transcribe.cpp 저장소의 `samples/sortformer-2spk-mix.wav`와 `samples/nemotron3-diar-8spk-mix.wav`이고 APK에는 들어 있지 않습니다.
+
+| 항목 | 방법 | 결과 |
+|---|---|---|
+| 화자 번호 유지 | S25에서 한국어 10초, 영어 26초, 한국어 10초, 한국어 26초, 영어 26초 샘플을 `--ez keep true`로 이어 실행 | 한국어 샘플은 모두 화자 1, 영어 샘플은 모두 화자 2. 한국어 26초 샘플의 화자가 10초 샘플과 같은 사람인지는 확인하지 못함 |
+| 한 구간 안의 화자 전환 | S25에서 2명 샘플을 `file:`로 실행 | 두 사람이 이어 말한 구간이 화자 1과 화자 2로 나뉨 |
+| 화자 8명 | S25에서 8명 샘플 실행 | 위 "화자 구분"의 표 |
+| 화자를 정하지 못한 구간 | 에뮬레이터에서 한국어 10초, 영어 26초, 한국어 10초 샘플 뒤에 2명 샘플 실행 | 새 화자의 첫 구간(2.4초)이 "화자 미확인", 같은 화자가 다시 말한 구간은 화자 3 |
+| 이미 나온 화자의 짧은 발화 | PC에서 두 화자의 음성을 넣은 뒤 0.6~2.0초 조각 8개를 번갈아 넣음 | 모두 맞는 화자, 그 화자의 평균 확률 0.79 이상 |
+| 화자 구분 모델 받기 | 에뮬레이터의 설정 패널에서 "화자 구분"을 켜고 "받기" 누르기 | SHA-256 검증 뒤 모델이 열리고 조작이 "삭제"로 바뀜 |
+
 아래는 v0.2.0에서 잰 모델별 에뮬레이터 자동 시험 결과입니다(Xeon W-2245 호스트, 에뮬레이터 6코어, 4스레드, AVX2, CPU 실행, 단어 타임스탬프 없음). 샘플은 한국어 26초(음성 21.5초), 설정은 기본값입니다.
 
 | 모델 | 구간 수 | 처리 시간 | RTF | 전사 결과 |
@@ -493,6 +549,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - S25에서 실행하지 않은 GPU 조합. 위 "Galaxy S25의 GPU" 표에서 "실행하지 않음"으로 적은 칸과 Cohere Transcribe 2 Q8_0입니다. Cohere Transcribe 2 Q4_K_M이 Vulkan에서 pipeline 생성에 실패하는 원인도 찾지 못했습니다.
 - NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 세 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
+- 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
 - `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.
 
@@ -506,6 +563,9 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 모델 받기에 foreground service를 쓰지 않으므로 앱을 화면에 둔 채로 받아야 합니다.
 - NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
 - NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. APK는 v0.4.0의 88 MB에서 54 MB가 됐고, 설치하면 압축이 풀린 라이브러리(arm64 기준 61 MB)가 따로 저장됩니다.
+- 화자 구분을 켜면 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자 번호는 메시지가 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
+- 처음 나온 화자의 짧은 발화는 "화자 미확인"으로 남을 수 있고, 한 번 붙은 화자 번호는 나중에 고쳐지지 않습니다. 화자 번호는 앱을 다시 시작하거나 화자 구분 설정, CPU 스레드 수를 바꾸면 1번부터 다시 시작합니다.
+- 띄어쓰기가 없는 언어는 단어 타임스탬프의 단어 하나가 길어서, 메시지 안에서 화자가 바뀌는 곳이 그만큼 부정확합니다.
 - Cohere Transcribe 2 계열이 아닌 모델의 단어 타임스탬프는 정렬 모델을 함께 열어 구하므로 메모리를 더 쓰고, 메시지가 표시된 뒤에 나옵니다.
 - Whisper large-v3-turbo는 CPU에서 구간 하나에 걸리는 시간이 음성 길이와 무관하게 길고, 짧은 구간에서는 중간 결과가 나오지 않습니다.
 - 화면에는 최근 메시지 200개만 남습니다. 메시지를 복사하거나 다른 앱으로 보내는 버튼은 없고, 확정된 메시지의 글자를 길게 눌러 선택할 수 있습니다.
@@ -516,10 +576,10 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 |---|---|
 | `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정, JNI 래퍼, OpenCL loader |
 | `app/src/main/cpp/npu/` | QNN context binary를 실행하는 코드, Whisper와 Cohere Transcribe 2의 encoder를 NPU로 연결하는 코드 |
-| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine` (JNI 호출), `ComputeDevice`(GPU 장치와 NPU 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
+| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine`, `DiarEngine` (JNI 호출), `ComputeDevice`(GPU 장치와 NPU 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
 | `.../vad/`, `.../audio/` | 구간 분할, 자동 증폭, 스테레오 합치기, 오디오 버퍼, 마이크와 WAV 입력 |
-| `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프) |
-| `.../text/` | 구간 결과를 한 문단으로 잇는 `TranscriptBuilder`(자동 시험의 결과 줄에 사용) |
+| `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프), `SpeakerLabeler`(화자 구분) |
+| `.../text/` | 구간 결과를 한 문단으로 잇는 `TranscriptBuilder`(자동 시험의 결과 줄에 사용), 글을 화자별로 나누는 `SpeakerRuns` |
 | `.../model/` | 모델 목록, 받기, 검증 |
 | `.../ui/` | Compose 화면, ViewModel, 설정 |
 | `app/src/main/assets/` | Silero VAD GGUF, 샘플 음성 |
@@ -539,6 +599,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Whisper large-v3-turbo 가중치 | MIT | openai/whisper-large-v3-turbo, GGUF 변환 handy-computer |
 | transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, GGUF 변환 handy-computer |
+| Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | Vulkan-Headers, SPIRV-Headers | Apache-2.0 또는 MIT, MIT | KhronosGroup, `vulkan-sdk-1.4.370.0` (빌드에 사용) |
 | OpenCL-Headers | Apache-2.0 | KhronosGroup, `v2026.05.29` (빌드에 사용) |

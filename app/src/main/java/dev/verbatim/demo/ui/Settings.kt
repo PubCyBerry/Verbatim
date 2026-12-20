@@ -20,6 +20,8 @@ data class Settings(
     val stereo: Boolean = false,
     /** 확정된 구간에서 단어 타임스탬프도 구할지 여부. */
     val wordTimestamps: Boolean = true,
+    /** 확정된 구간에서 누가 말했는지도 구할지 여부. 화자 구분 모델이 기기에 있어야 동작한다. */
+    val diarize: Boolean = false,
     /** 모델을 올릴 장치. [ComputeDevice.CPU_ID] 또는 [ComputeDevice.id]. */
     val device: String = ComputeDevice.CPU_ID,
     val threads: Int = defaultThreads(),
@@ -67,6 +69,7 @@ class SettingsStore(context: Context) {
             autoGain = prefs.getBoolean(KEY_AUTO_GAIN, d.autoGain),
             stereo = prefs.getBoolean(KEY_STEREO, d.stereo),
             wordTimestamps = prefs.getBoolean(KEY_WORD_TIMESTAMPS, d.wordTimestamps),
+            diarize = prefs.getBoolean(KEY_DIARIZE, d.diarize),
             device = prefs.getString(KEY_DEVICE, null) ?: d.device,
             threads = prefs.getInt(KEY_THREADS, d.threads).coerceIn(1, Settings.maxThreads),
             vadThreshold = threshold,
@@ -83,6 +86,7 @@ class SettingsStore(context: Context) {
         putBoolean(KEY_AUTO_GAIN, s.autoGain)
         putBoolean(KEY_STEREO, s.stereo)
         putBoolean(KEY_WORD_TIMESTAMPS, s.wordTimestamps)
+        putBoolean(KEY_DIARIZE, s.diarize)
         putString(KEY_DEVICE, s.device)
         putInt(KEY_THREADS, s.threads)
         putFloat(KEY_VAD_THRESHOLD, s.vadThreshold)
@@ -101,6 +105,7 @@ class SettingsStore(context: Context) {
         const val KEY_AUTO_GAIN = "auto_gain"
         const val KEY_STEREO = "stereo"
         const val KEY_WORD_TIMESTAMPS = "word_timestamps"
+        const val KEY_DIARIZE = "diarize"
         const val KEY_DEVICE = "device"
         const val KEY_THREADS = "threads"
         const val KEY_VAD_THRESHOLD = "vad_threshold"
