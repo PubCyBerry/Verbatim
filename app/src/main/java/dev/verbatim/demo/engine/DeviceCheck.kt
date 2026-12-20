@@ -13,33 +13,51 @@ data class DeviceCheck(
     val passed: Boolean,
     /** 실패한 이유. 통과했으면 빈 문자열. */
     val reason: String,
-    /** 확인에 쓴 음성의 길이와 그 음성을 전사하는 데 걸린 시간. 실행하지 못했으면 0. */
+    /** 확인에 쓴 음성의 길이와 그 음성을 전사하는 데 걸린 시간(음성 여러 개의 합). 실행하지 못했으면 0. */
     val audioMs: Long,
     val wallMs: Long,
 ) {
     val rtf: Float get() = if (audioMs > 0) wallMs.toFloat() / audioMs else 0f
 
     companion object {
-        /** 확인에 쓰는 음성(assets의 한국어 10초 샘플에서 말소리가 있는 부분)의 내용. */
+        /** 첫 번째 음성(한국어 10초 샘플에서 말소리가 있는 부분)의 내용. */
         const val REFERENCE = "에어로스미스는 투어 콘서트에 남아 있는 공연들을 취소했다"
+
+        /** 두 번째 음성(한국어 26초 샘플의 마지막 절)의 내용. */
+        const val SECOND_REFERENCE = "안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다"
 
         /** 기준 글과 이만큼 이상 같으면 통과. 모델마다 띄어쓰기와 표기가 조금씩 달라서 1로 두지 않는다. */
         const val PASS_SIMILARITY = 0.8f
 
-        /** 확인에 쓰는 구간. 샘플의 앞뒤 침묵을 뺀다. */
-        const val CLIP_START_MS = 2000
-        const val CLIP_END_MS = 7400
+        /**
+         * 확인에 쓰는 음성. 내용이 다른 음성 두 개를 이어서 전사한다. 첫 실행은 맞고 그 뒤로는 첫 실행의
+         * 결과를 다시 내는 장치(Galaxy S25의 Vulkan으로 연 Whisper)가 있어서 음성 하나로는 걸러지지 않는다.
+         */
+        val CLIPS = listOf(
+            Clip("samples/ko_10s.wav", startMs = 2000, endMs = 7400, reference = REFERENCE),
+            Clip("samples/ko_26s.wav", startMs = 16900, endMs = 23300, reference = SECOND_REFERENCE),
+        )
 
-        /** [asr]로 [pcm]을 전사하고 기준 글과 비교한다. [pcm]은 [REFERENCE]를 말한 음성이어야 한다. */
-        fun run(asr: AsrEngine, pcm: FloatArray): DeviceCheck {
-            val result = asr.transcribe(pcm, pcm.size, language = "ko", clean = true)
-            val similarity = similarity(result.text, REFERENCE)
-            return when {
-                !result.usable -> DeviceCheck(false, "실행 오류 (${AsrEngine.statusString(result.status)})", result.audioMs, result.wallMs)
-                similarity < PASS_SIMILARITY ->
-                    DeviceCheck(false, "결과가 기준과 다름: \"${result.text.take(40)}\"", result.audioMs, result.wallMs)
-                else -> DeviceCheck(true, "", result.audioMs, result.wallMs)
+        /** [asr]로 [clips]의 음성을 차례로 전사하고 각각의 기준 글과 비교한다. 하나라도 다르면 거기서 멈춘다. */
+        fun run(asr: AsrEngine, clips: List<Pair<FloatArray, String>>): DeviceCheck {
+            var audioMs = 0L
+            var wallMs = 0L
+            clips.forEachIndexed { index, (pcm, reference) ->
+                val result = asr.transcribe(pcm, pcm.size, language = "ko", clean = true)
+                audioMs += result.audioMs
+                wallMs += result.wallMs
+                val failure =
+                    if (!result.usable) "실행 오류 (${AsrEngine.statusString(result.status)})" else mismatch(index, result.text, reference)
+                if (failure != null) return DeviceCheck(false, failure, audioMs, wallMs)
             }
+            return DeviceCheck(true, "", audioMs, wallMs)
+        }
+
+        /** [index]번째 음성을 전사한 [text]가 [reference]와 다르면 실패한 이유, 같으면 null. */
+        fun mismatch(index: Int, text: String, reference: String): String? = when {
+            similarity(text, reference) >= PASS_SIMILARITY -> null
+            index == 0 -> "결과가 기준과 다름: \"${text.take(40)}\""
+            else -> "${index + 1}번째 전사 결과가 기준과 다름: \"${text.take(40)}\""
         }
 
         /** 글자와 숫자만 남겨 비교한 유사도. 같으면 1, 전혀 다르면 0. */
@@ -66,6 +84,9 @@ data class DeviceCheck(
         }
     }
 }
+
+/** 확인에 쓰는 음성 하나. assets의 [asset]에서 [startMs]부터 [endMs]까지이고 내용은 [reference]. */
+data class Clip(val asset: String, val startMs: Int, val endMs: Int, val reference: String)
 
 /** [DeviceCheck]를 기기에 저장한다. 같은 모델과 장치는 앱 버전이 바뀔 때까지 다시 확인하지 않는다. */
 class DeviceCheckStore(context: Context, private val appVersion: Int) {

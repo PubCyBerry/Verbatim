@@ -1,6 +1,8 @@
 package dev.verbatim.demo.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +31,28 @@ class DeviceCheckTest {
     fun `a repeated phrase fails`() {
         val repeated = "에어로스미스는 ".repeat(12)
         assertTrue(DeviceCheck.similarity(repeated, DeviceCheck.REFERENCE) < DeviceCheck.PASS_SIMILARITY)
+    }
+
+    @Test
+    fun `the first result repeated for the second clip fails`() {
+        // Galaxy S25의 Vulkan으로 연 Whisper가 두 번째 음성에 낸 결과
+        val stale = "에어로 스미스는 투어 콘서트에 남아있는 공연들을 취소했다."
+        assertNull(DeviceCheck.mismatch(0, stale, DeviceCheck.REFERENCE))
+        assertNotNull(DeviceCheck.mismatch(1, stale, DeviceCheck.SECOND_REFERENCE))
+    }
+
+    @Test
+    fun `the second clip passes with one misheard word`() {
+        // Cohere Transcribe 2 Nano가 CPU에서 낸 결과
+        assertNull(DeviceCheck.mismatch(1, "안정적이지는 않지만 깊이면의 깊은 구멍에 일치한다고 말했습니다.", DeviceCheck.SECOND_REFERENCE))
+    }
+
+    @Test
+    fun `the clips say different things`() {
+        val references = DeviceCheck.CLIPS.map { it.reference }
+        assertEquals(listOf(DeviceCheck.REFERENCE, DeviceCheck.SECOND_REFERENCE), references)
+        assertTrue(DeviceCheck.similarity(references[0], references[1]) < 0.3f)
+        assertTrue(DeviceCheck.CLIPS.all { it.endMs > it.startMs })
     }
 
     @Test
