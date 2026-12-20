@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
      *
      * gainDb는 샘플의 크기를 바꾸고 noiseDb는 그 크기의 백색 잡음을 더한다. 작게 말한 상황을 시험할 때 쓴다.
      * stereoDelay는 한 채널이 그 샘플 수만큼 늦은 스테레오 입력을 흉내 낸다. device는 모델을 올릴 장치를 고른다.
-     * keep을 주면 화면에 있던 메시지 뒤에 이어 붙인다.
+     * keep을 주면 화면에 있던 메시지 뒤에 이어 붙인다. recheck를 주면 저장해 둔 장치 확인 결과를 지우고 다시 확인한다.
      */
     private fun handleAutotest(intent: Intent) {
         val sample = intent.getStringExtra("autotest") ?: return
@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
             device = intent.getStringExtra("device"),
             keep = intent.getBooleanExtra("keep", false),
             partialBudget = intent.getBooleanExtra("partialBudget", true),
+            recheck = intent.getBooleanExtra("recheck", false),
         ) { s ->
             s.copy(
                 modelId = model ?: s.modelId,

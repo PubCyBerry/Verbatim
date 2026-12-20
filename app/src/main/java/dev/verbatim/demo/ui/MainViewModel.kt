@@ -803,6 +803,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * @param device 실행 장치. "cpu", 장치 id, 또는 백엔드 종류("vulkan", "opencl", "npu"). null이면 설정을 그대로 쓴다.
      * @param keep true면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙인다. 결과 줄에는 앞선 메시지도 함께 집계된다.
      * @param partialBudget false면 느린 중간 결과를 건너뛰는 규칙([AsrWorker.partialFits])을 끈다.
+     * @param recheck true면 이 모델과 실행 장치에 저장해 둔 확인 결과를 지우고 다시 확인한다.
      */
     fun runAutotest(
         sampleKey: String,
@@ -813,6 +814,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         device: String?,
         keep: Boolean,
         partialBudget: Boolean,
+        recheck: Boolean,
         overrides: (Settings) -> Settings,
     ) {
         viewModelScope.launch {
@@ -831,6 +833,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (device != null && deviceId == null) {
                 Log.e(TAG, "AUTOTEST_FAIL unknown device '$device' (${devices.joinToString { it.id }})")
                 return@launch
+            }
+            if (recheck) {
+                devices.firstOrNull { it.id == deviceId }?.let { checks.remove(overrides(_state.value.settings).modelId, it) }
             }
             updateSettings { overrides(it).copy(device = deviceId ?: it.device) }
             engineJob?.join()
