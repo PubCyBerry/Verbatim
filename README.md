@@ -245,6 +245,7 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | `0005` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
 | `0006` | 위 표의 OpenCL 가중치 기록 수정 |
 | `0007` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
+| `0008` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder` |
 
 ## NPU 실행
 
@@ -265,7 +266,8 @@ flowchart LR
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
 | Cohere Transcribe 2 Nano | F16 GGUF를 `tools/npu/convert.ps1`로 변환한 `encoder_0.bin`, 755 MB | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
 | Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 위와 같음 |
-| Qwen3-ASR | 없음 | NPU를 골라도 CPU로 실행 |
+| Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | 위와 같음 |
+| Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | 위와 같음 |
 
 | 항목 | 내용 |
 |---|---|
@@ -274,7 +276,8 @@ flowchart LR
 | 실행 코드 | `app/src/main/cpp/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0005`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
 | Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
-| 길이 제한 | Cohere Transcribe 2의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
+| Qwen3-ASR 연결 | encoder 출력을 patch `0008`의 callback으로 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
+| 길이 제한 | Cohere Transcribe 2와 Qwen3-ASR의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
 | 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
 | 결과 검증과 종료 대비 | "GPU 결과 검증"과 같은 절차를 NPU에도 적용. NPU를 확인하던 중 앱이 종료되면 다음 실행부터 NPU를 쓰지 않음 |
 | NPU가 없는 기기 | 실행 장치 목록과 모델 목록에 NPU 항목이 나오지 않음 |
@@ -292,16 +295,24 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2: 그래프 중간값의 크기 | tensor 5,280개 모두 fp16 범위 안 |
 | Cohere Transcribe 2: context binary 세 개를 HTP 시뮬레이터에서 하나씩 실행해 이음 | 출력의 cosine 유사도 0.998 이상. 글이 CPU와 같고 단어 타임스탬프 7개 가운데 하나가 10 ms 다름 |
 | Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음 |
+| Qwen3-ASR 0.6B, 1.7B: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 3.1e-4, 5.8e-5. transcribe.cpp에 맞춰 convolution을 F16으로 계산하고, encoder 가중치를 F32로 푼 GGUF를 기준으로 삼은 값 |
+| Qwen3-ASR 0.6B, 1.7B: 그래프 중간값의 크기 | fp16 범위를 넘는 tensor 없음. 가장 큰 값은 mask 값(30,000)이 들어간 tensor |
+| Qwen3-ASR 0.6B, 1.7B: context binary를 앱의 `qwen_npu.cpp`로 HTP 시뮬레이터(fp16)에서 실행 (한국어 10초, 26초 샘플) | 출력의 cosine 유사도 0.6B 0.99994 이상, 1.7B 0.99990 이상. 그 출력으로 decoder를 실행하면 1.7B는 글이 CPU와 같고, 0.6B는 26초 샘플에서 띄어쓰기 한 곳이 다름 |
+| Qwen3-ASR 0.6B: GELU 입력을 자르지 않은 그래프를 같은 방법으로 실행 | 26초 샘플에서 cosine 유사도 0.9974. block 14의 GELU 입력이 58까지 커지고 HTP의 fp16 GELU가 그 값에서 틀린 결과를 냄. 그래서 입력을 -5와 5 사이로 자른 값에 GELU를 적용 |
 
 ### Galaxy S25의 NPU
 
-2026-12-20에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 자동 시험으로 확인한 결과입니다. 기기는 NPU를 `Hexagon HTP v79`로 알렸고, 세 모델 모두 "GPU 결과 검증"과 같은 절차를 통과했습니다.
+2026-12-20과 21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 자동 시험으로 확인한 결과입니다. 기기는 NPU를 `Hexagon HTP v79`로 알렸고, 다섯 모델 모두 "GPU 결과 검증"과 같은 절차를 통과했습니다.
 
 | 모델 | context binary를 올리는 시간 | 전사 결과 |
 |---|---|---|
 | Cohere Transcribe 2 Nano | 720 MB, 0.4~0.9초 | 글과 단어 타임스탬프 8개가 CPU와 같음 |
 | Cohere Transcribe 2 | 1.3 GB 세 개, 하나에 1.6~2.7초 | 글과 단어 타임스탬프가 CPU와 같음(한국어 10초, 26초 샘플) |
 | Whisper large-v3-turbo | 1.67 GB, 1.5초 | 글이 CPU와 같음 |
+| Qwen3-ASR 0.6B | 372 MB, 0.2~0.4초 | 한국어 10초 샘플은 글이 CPU와 같음. 26초 샘플은 띄어쓰기 한 곳이 다름("플래그 스테프의") |
+| Qwen3-ASR 1.7B | 630 MB, 0.3~0.8초 | 한국어 10초 샘플은 글이 CPU와 같음. 26초 샘플은 띄어쓰기 한 곳이 다름("천문지질학 팀") |
+
+Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하고 NPU는 같은 가중치를 fp16으로 계산하므로, 두 encoder의 출력은 같은 값이 아닙니다.
 
 속도와 전력은 아래 "Galaxy S25의 속도와 전성비"에 있습니다.
 
@@ -342,15 +353,16 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Whisper large-v3-turbo Q8_0 | GPU (Vulkan) | 결과가 틀려 쓰지 않음 | | | | | | |
 | Whisper large-v3-turbo Q8_0 | GPU (OpenCL) | 44.3초 | 1.4배 | 6.64 W | 0.76 W | 260.5 J | 294.0 J | 1,830 ms, 12,812 ms |
 | Qwen3-ASR 0.6B Q8_0 | CPU | 14.5초 | 4.1배 | 9.95 W | 0.86 W | 131.7 J | 144.2 J | 1,696 ms, 3,615 ms |
-| Qwen3-ASR 0.6B Q8_0 | NPU | 지원하지 않음 | | | | | | |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 측정하지 않음 | | | | | | |
 | Qwen3-ASR 0.6B Q8_0 | GPU (Vulkan) | 24.9초 | 2.4배 | 7.71 W | 0.79 W | 172.2 J | 191.9 J | 2,500 ms, 5,731 ms |
 | Qwen3-ASR 0.6B Q8_0 | GPU (OpenCL) | 93.1초 | 0.6배 | 4.17 W | 0.73 W | 320.3 J | 388.3 J | 1,328 ms, 33,524 ms |
 | Qwen3-ASR 1.7B Q8_0 | CPU | 25.8초 | 2.3배 | 10.38 W | 0.76 W | 247.9 J | 267.5 J | 2,094 ms, 7,594 ms |
-| Qwen3-ASR 1.7B Q8_0 | NPU | 지원하지 않음 | | | | | | |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 측정하지 않음 | | | | | | |
 | Qwen3-ASR 1.7B Q8_0 | GPU (Vulkan) | 55.8초 | 1.1배 | 8.08 W | 0.67 W | 413.1 J | 450.6 J | 3,620 ms, 15,448 ms |
 | Qwen3-ASR 1.7B Q8_0 | GPU (OpenCL) | 142.4초 | 0.4배 | 6.13 W | 0.83 W | 754.3 J | 872.6 J | 635 ms, 48,400 ms |
 
-- 모든 모델에서 가장 빠른 실행 장치가 에너지도 가장 적게 씀. NPU용 encoder가 있는 네 모델은 NPU, Qwen3-ASR 두 모델은 CPU
+- 모든 모델에서 가장 빠른 실행 장치가 에너지도 가장 적게 씀. NPU를 잰 네 모델은 NPU, Qwen3-ASR 두 모델은 CPU
+- Qwen3-ASR의 NPU 실행은 이 측정 뒤에 추가해서 값이 없음. encoder만 NPU로 옮기므로 줄어드는 시간은 위 표의 CPU 행에 있는 encoder 시간을 넘지 못함
 - NPU의 encoder는 정해진 길이의 입력을 받으므로 음성 길이와 무관하게 시간이 일정함. 5.4초 음성과 21.5초 음성의 encoder 시간이 Nano 132 ms와 131 ms, Cohere Transcribe 2 Q8_0 989 ms와 995 ms, Whisper 404 ms와 433 ms
 - Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 5.4초 음성에 10.1초가 걸림
 - GPU (OpenCL)은 encoder가 CPU보다 빠르지만 토큰마다 실행하는 decoder가 느림. Cohere Transcribe 2 Q4_K_M과 Whisper에서만 CPU보다 빠르고, Cohere Transcribe 2 Q8_0까지 세 모델에서 CPU보다 에너지를 적게 씀
@@ -612,7 +624,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - S25의 Vulkan에서 검증에 실패하는 두 조합의 원인. Cohere Transcribe 2 Q4_K_M은 첫 전사에서 backend error를 내고, Whisper large-v3-turbo는 두 번째 전사부터 첫 전사의 글을 다시 냅니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "Galaxy S25의 속도와 전성비"의 정확도는 모델 카드와 transcribe.cpp의 측정값입니다.
 - 성능 측정의 반복. 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 세 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
+- Qwen3-ASR의 NPU 속도와 전력. S25에서 "GPU 결과 검증"과 같은 절차와 전사 결과만 확인했습니다.
+- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
@@ -626,7 +639,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 자동 증폭은 주변 잡음도 함께 키웁니다. 조용한 곳에서 잡음이 음성으로 잡히면 음성 판정 임계값을 올리거나 작은 소리 증폭을 끕니다.
 - 화면이 가려지면 마이크 받아쓰기를 멈춥니다. 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
 - 모델 받기에 foreground service를 쓰지 않으므로 앱을 화면에 둔 채로 받아야 합니다.
-- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
+- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열과 Qwen3-ASR의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
 - NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. APK는 v0.4.0의 88 MB에서 54 MB가 됐고, 설치하면 압축이 풀린 라이브러리(arm64 기준 61 MB)가 따로 저장됩니다.
 - 화자 구분을 켜면 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자 번호는 메시지가 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 "화자 미확인"으로 남을 수 있고, 한 번 붙은 화자 번호는 나중에 고쳐지지 않습니다. 화자 번호는 앱을 다시 시작하거나 화자 구분 설정, CPU 스레드 수를 바꾸면 1번부터 다시 시작합니다.
@@ -640,7 +653,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정, JNI 래퍼, OpenCL loader |
-| `app/src/main/cpp/npu/` | QNN context binary를 실행하는 코드, Whisper와 Cohere Transcribe 2의 encoder를 NPU로 연결하는 코드 |
+| `app/src/main/cpp/npu/` | QNN context binary를 실행하는 코드, Whisper와 Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU로 연결하는 코드 |
 | `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine`, `DiarEngine` (JNI 호출), `ComputeDevice`(GPU 장치와 NPU 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
 | `.../vad/`, `.../audio/` | 구간 분할, 자동 증폭, 스테레오 합치기, 오디오 버퍼, 마이크와 WAV 입력 |
 | `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프), `SpeakerLabeler`(화자 구분) |
@@ -650,7 +663,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `app/src/main/assets/` | Silero VAD GGUF, 샘플 음성 |
 | `scripts/setup.ps1`, `scripts/build.ps1`, `scripts/gen_opencl_loader.py` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트, OpenCL loader 생성기 |
 | `scripts/fetch_qnn_headers.py` | Qualcomm AI Runtime SDK에서 QNN header만 받는 스크립트 |
-| `tools/npu/` | Cohere Transcribe 2의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
+| `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 스크립트 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `.github/workflows/` | PR 검사, 릴리스 |

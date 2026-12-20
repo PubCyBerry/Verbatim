@@ -213,6 +213,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     name = "encoder_0"
     # 가중치는 2 GB(protobuf 한도)를 넘을 수 있으므로 별도 파일에 둔다.
+    # onnx는 이미 있는 가중치 파일의 끝에 이어 쓰므로, 같은 폴더에 다시 내보낼 때는 먼저 지운다.
+    (out / f"{name}.data").unlink(missing_ok=True)
     onnx.save(enc.build(args.seconds), str(out / f"{name}.onnx"), save_as_external_data=True,
               all_tensors_to_one_file=True, location=f"{name}.data", size_threshold=1024)
     n_chunks = enc.n_chunks(args.seconds)

@@ -18,7 +18,7 @@ flowchart LR
 | Cohere Transcribe 2의 GGUF | [cohere-transcribe-2.0-nano-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), [cohere-transcribe-2.0-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf)의 `-F16.gguf` |
 | Qwen3-ASR의 GGUF | 앱이 쓰는 `-Q8_0.gguf`. [Qwen3-ASR-1.7B-gguf](https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf), [Qwen3-ASR-0.6B-gguf](https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf) |
 | QAIRT SDK 2.53.0 | `convert.ps1`이 없으면 `.toolchain/qnn`에 내려받음(약 3.1 GB). 내려받으면 Qualcomm의 SDK license에 동의하는 것임 |
-| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 16 GB (중간 파일 포함) |
+| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 16 GB, Qwen3-ASR 0.6B 약 1.5 GB, 1.7B 약 2.6 GB (중간 파일 포함) |
 
 ## 변환
 
@@ -49,6 +49,8 @@ pwsh tools/npu/convert.ps1 `
 |---|---|---|---|
 | Cohere Transcribe 2 Nano | 기본값 | `encoder_0.bin` 755 MB | 5분 22초 |
 | Cohere Transcribe 2 | `-Parts 3` | `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 25분 41초 |
+| Qwen3-ASR 0.6B | 기본값 | `encoder_0.bin` 390 MB | 2분 33초 |
+| Qwen3-ASR 1.7B | 기본값 | `encoder_0.bin` 660 MB | 4분 36초 |
 
 Qwen3-ASR은 encoder가 작아 context binary 하나에 담습니다. decoder(언어 모델)는 변환하지 않고 CPU에 둡니다.
 
@@ -151,7 +153,7 @@ python3 /tools/check_encoder.py --graphs /work/f16conv --ref /ref32
 | 변환에 쓰는 그래프와 F32 사본의 dump | 5.5e-2 | 4.6e-3 |
 | `--f16-conv` 그래프와 F32 사본의 dump | 3.1e-4 | 5.8e-5 |
 
-시뮬레이터는 실제 NPU보다 매우 느립니다. Nano는 11초 그래프 한 번에 약 100초, 30초 그래프 한 번에 약 4분이 걸립니다.
+시뮬레이터는 실제 NPU보다 매우 느립니다. Nano는 11초 그래프 한 번에 약 100초, 30초 그래프 한 번에 약 4분이 걸립니다. Qwen3-ASR은 30초 그래프 한 번에 11~13분이 걸립니다.
 
 시뮬레이터는 session이 하나라서 합계가 3.75 GB를 넘는 Cohere Transcribe 2의 context binary 세 개를 한 번에 올리지 못합니다. 이때는 `run_graph`로 하나씩 실행하고 `hidden_out`을 다음 구간의 `hidden_in`으로 넘깁니다.
 

@@ -48,7 +48,7 @@ def valid(c):
 def reason(m, did):
     c = next((c for c in m["combos"] if c["device"] == did), None)
     if c is None:
-        return "지원하지 않음" if did == "npu" else "측정하지 않음"
+        return "측정하지 않음"
     if "rtf" not in c:
         if "opened on CPU" not in c["result"]:
             return "실행하지 못함"
@@ -100,9 +100,7 @@ for m in models:
     for did, dname in DEVICES:
         r = next((r for r in rows if r["model"] == m["id"] and r["device"] == did), None)
         if r is None:
-            why = reason(m, did)
-            if why != "측정하지 않음":
-                print(f"| {m['name']} | {dname} | {why} | | | | | | |")
+            print(f"| {m['name']} | {dname} | {reason(m, did)} | | | | | | |")
             continue
         print(f"| {r['name']} | {dname} | {r['sec']:.1f}초 | {1 / r['rtf']:.1f}배 | {r['workW']:.2f} W | {r['idleW']:.2f} W | "
               f"{r['joule']:.1f} J | {r['gross']:.1f} J | {r['enc']:,} ms, {r['dec']:,} ms |")
