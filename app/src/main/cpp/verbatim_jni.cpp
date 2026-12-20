@@ -1,8 +1,9 @@
 // JNI bridge between dev.verbatim.demo.engine.Native and transcribe.cpp.
 //
-// Two handle types cross the boundary as jlong:
-//   AsrHandle  one loaded ASR model + one session (any transcribe.cpp ASR GGUF)
-//   VadHandle  one loaded VAD model + one streaming session (Silero VAD GGUF)
+// Three handle types cross the boundary as jlong:
+//   AsrHandle   one loaded ASR model + one session (any transcribe.cpp ASR GGUF)
+//   VadHandle   one loaded VAD model + one streaming session (Silero VAD GGUF)
+//   DiarHandle  one loaded diarization model + one stream (Nemotron 3 Diarization GGUF)
 //
 // Each handle is used by one thread at a time. The only call that may arrive
 // from another thread is asrSetAbort, which flips an atomic the run thread polls.
@@ -22,6 +23,8 @@
 #include "npu/whisper_npu.h"
 #include "transcribe.h"
 #include "transcribe/cohere_v2.h"
+#include "transcribe/diarize.h"
+#include "transcribe/nemotron3_diar.h"
 #include "transcribe/vad.h"
 #include "transcribe/whisper.h"
 
@@ -50,6 +53,36 @@ struct VadHandle {
     int                      frame_samples = 0;
     std::vector<float>       scratch;
 };
+
+struct DiarHandle {
+    transcribe_model *           model        = nullptr;
+    transcribe_diarize_session * session      = nullptr;
+    int                          max_speakers = 0;
+    // Samples fed since the stream began: where the next segment starts on the
+    // stream's timeline.
+    int64_t            fed = 0;
+    std::vector<float> scratch;
+};
+
+// Silence fed after each segment. stream_sync runs whole encoder frames and
+// the mel frontend holds back half a window, so without it the last 100 ms of
+// a segment would be labelled together with the next one.
+constexpr int k_diar_pad_samples = 16000 / 5;
+
+// Starts the stream over: no speakers known, the next one is number 1.
+transcribe_status diar_begin(DiarHandle * h) {
+    // Every segment is run with stream_sync, so the preset's chunk length does
+    // not matter. This one keeps the least context next to the speaker cache,
+    // which makes a step the cheapest.
+    transcribe_nemotron3_diar_diarize_ext ext;
+    transcribe_nemotron3_diar_diarize_ext_init(&ext);
+    ext.preset = TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY;
+    transcribe_diarize_params dp;
+    transcribe_diarize_params_init(&dp);
+    dp.family = &ext.ext;
+    h->fed    = 0;
+    return transcribe_diarize_stream_begin(h->session, &dp);
+}
 
 bool abort_cb(void * user_data) {
     return static_cast<AsrHandle *>(user_data)->abort.load(std::memory_order_relaxed);
@@ -584,6 +617,132 @@ JNIEXPORT void JNICALL Java_dev_verbatim_demo_engine_Native_vadClose(JNIEnv *, j
         return;
     }
     transcribe_vad_session_free(h->session);
+    transcribe_model_free(h->model);
+    delete h;
+}
+
+// ---------------------------------------------------------------------------
+// Speaker diarization
+// ---------------------------------------------------------------------------
+
+JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_diarOpen(JNIEnv * env, jobject, jstring jpath, jint threads) {
+    const std::string path = to_string(env, jpath);
+
+    // Runs next to the ASR model and after it, one step per segment: the CPU.
+    transcribe_model_load_params lp;
+    transcribe_model_load_params_init(&lp);
+    lp.backend = TRANSCRIBE_BACKEND_CPU;
+
+    auto *            h  = new DiarHandle();
+    transcribe_status st = transcribe_model_load_file(path.c_str(), &lp, &h->model);
+    if (st != TRANSCRIBE_OK) {
+        delete h;
+        throw_state(env, std::string("diarization model load failed: ") + transcribe_status_string(st));
+        return 0;
+    }
+
+    transcribe_diarize_info info;
+    transcribe_diarize_info_init(&info);
+    st = transcribe_diarize_get_info(h->model, &info);
+    if (st == TRANSCRIBE_OK) {
+        transcribe_diarize_session_params sp;
+        transcribe_diarize_session_params_init(&sp);
+        sp.n_threads = threads;
+        st           = transcribe_diarize_session_init(h->model, &sp, &h->session);
+    }
+    if (st == TRANSCRIBE_OK) {
+        st = diar_begin(h);
+    }
+    if (st != TRANSCRIBE_OK) {
+        transcribe_diarize_session_free(h->session);
+        transcribe_model_free(h->model);
+        delete h;
+        throw_state(env, std::string("diarization session init failed: ") + transcribe_status_string(st));
+        return 0;
+    }
+    h->max_speakers = info.max_speakers;
+    return reinterpret_cast<jlong>(h);
+}
+
+JNIEXPORT jint JNICALL Java_dev_verbatim_demo_engine_Native_diarMaxSpeakers(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<DiarHandle *>(handle);
+    return h != nullptr ? h->max_speakers : 0;
+}
+
+// Adds one segment to the stream, runs the model on it and returns who spoke
+// in it as [t0_ms, t1_ms, speaker] triples, times counted from the start of
+// the segment. Segments go in the order they were spoken: the model
+// remembers the speakers of the earlier ones.
+JNIEXPORT jlongArray JNICALL Java_dev_verbatim_demo_engine_Native_diarSegment(JNIEnv *    env,
+                                                                              jobject,
+                                                                              jlong       handle,
+                                                                              jfloatArray jpcm,
+                                                                              jint        n_samples) {
+    auto * h = reinterpret_cast<DiarHandle *>(handle);
+    if (h == nullptr || jpcm == nullptr || n_samples <= 0 || n_samples > env->GetArrayLength(jpcm)) {
+        throw_state(env, "diarSegment: invalid argument");
+        return nullptr;
+    }
+    h->scratch.assign(static_cast<size_t>(n_samples) + k_diar_pad_samples, 0.0f);
+    env->GetFloatArrayRegion(jpcm, 0, n_samples, h->scratch.data());
+
+    transcribe_status st = transcribe_diarize_stream_feed(h->session, h->scratch.data(), static_cast<int>(h->scratch.size()));
+    if (st == TRANSCRIBE_OK) {
+        st = transcribe_diarize_stream_sync(h->session);
+    }
+    if (st != TRANSCRIBE_OK) {
+        // A failed step ends the stream. Begin a new one so later segments
+        // still get speakers; their numbers start over.
+        diar_begin(h);
+        throw_state(env, std::string("diarization failed: ") + transcribe_status_string(st));
+        return nullptr;
+    }
+
+    const int64_t t0 = h->fed * 1000 / 16000;
+    const int64_t t1 = (h->fed + n_samples) * 1000 / 16000;
+    h->fed += static_cast<int64_t>(h->scratch.size());
+
+    std::vector<jlong> out;
+    const int          n = transcribe_diarize_n_segments(h->session);
+    for (int i = 0; i < n; ++i) {
+        transcribe_speaker_segment s;
+        transcribe_speaker_segment_init(&s);
+        if (transcribe_diarize_get_segment(h->session, i, &s) != TRANSCRIBE_OK || s.speaker_id <= 0) {
+            continue;
+        }
+        const int64_t a = s.t0_ms > t0 ? s.t0_ms : t0;
+        const int64_t b = s.t1_ms < t1 ? s.t1_ms : t1;
+        if (b > a) {
+            out.push_back(a - t0);
+            out.push_back(b - t0);
+            out.push_back(s.speaker_id);
+        }
+    }
+    jlongArray arr = env->NewLongArray(static_cast<jsize>(out.size()));
+    if (arr != nullptr && !out.empty()) {
+        env->SetLongArrayRegion(arr, 0, static_cast<jsize>(out.size()), out.data());
+    }
+    return arr;
+}
+
+// Forgets the speakers: the next segment's first speaker is number 1 again.
+JNIEXPORT void JNICALL Java_dev_verbatim_demo_engine_Native_diarReset(JNIEnv * env, jobject, jlong handle) {
+    auto * h = reinterpret_cast<DiarHandle *>(handle);
+    if (h == nullptr) {
+        return;
+    }
+    const transcribe_status st = diar_begin(h);
+    if (st != TRANSCRIBE_OK) {
+        throw_state(env, std::string("diarization reset failed: ") + transcribe_status_string(st));
+    }
+}
+
+JNIEXPORT void JNICALL Java_dev_verbatim_demo_engine_Native_diarClose(JNIEnv *, jobject, jlong handle) {
+    auto * h = reinterpret_cast<DiarHandle *>(handle);
+    if (h == nullptr) {
+        return;
+    }
+    transcribe_diarize_session_free(h->session);
     transcribe_model_free(h->model);
     delete h;
 }
