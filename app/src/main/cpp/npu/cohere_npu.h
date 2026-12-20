@@ -1,6 +1,6 @@
 // Cohere Transcribe 2 encoder on the NPU.
 //
-// Runs the context binaries tools/npu/convert_cohere.sh makes from the model's
+// Runs the context binaries tools/npu/convert.ps1 makes from the model's
 // GGUF: encoder_0.bin, and encoder_1.bin .. when the encoder is split into
 // parts. Each graph takes audio up to a fixed length; shorter audio is padded
 // and masked. The decoder and the word-timestamp heads stay in transcribe.cpp,

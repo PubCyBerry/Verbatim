@@ -1,0 +1,273 @@
+diff --git a/include/transcribe/qwen3_asr.h b/include/transcribe/qwen3_asr.h
+new file mode 100644
+index 0000000..ce1ef07
+--- /dev/null
++++ b/include/transcribe/qwen3_asr.h
+@@ -0,0 +1,52 @@
++/*
++ * include/transcribe/qwen3_asr.h - Qwen3-ASR public extension surface.
++ *
++ * Includes transcribe.h; safe to include in C or C++ TUs. Holds the external
++ * audio encoder entry point.
++ */
++#ifndef TRANSCRIBE_QWEN3_ASR_H
++#define TRANSCRIBE_QWEN3_ASR_H
++
++#include "transcribe.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * External audio encoder. When one is set, transcribe_run() asks it for the
++ * audio encoder's output instead of running the session's own conv subsampler
++ * and encoder graph, for example to run the encoder on an NPU. The language
++ * model stays in the library.
++ *
++ * The callback gets the normalized log-mel of the whole input,
++ * mel[bin * n_mel_frames + frame], and fills enc_out[frame * d_out + c] for
++ * the n_frames audio tokens the library's own encoder would produce.
++ *
++ * It returns 0 on success, a positive value to decline the input (the library
++ * then runs its own encoder, e.g. for audio longer than the external one
++ * takes) and a negative value on failure (the run fails with
++ * TRANSCRIBE_ERR_BACKEND). transcribe_run_batch() does not use the callback.
++ */
++typedef int (*transcribe_qwen3_asr_encoder_fn)(void *        user_data,
++                                               const float * mel,
++                                               int           n_mels,
++                                               int           n_mel_frames,
++                                               int           n_frames,
++                                               float *       enc_out,
++                                               int           d_out);
++
++/*
++ * Sets or, with fn == NULL, removes the external audio encoder of a qwen3_asr
++ * session. Returns TRANSCRIBE_ERR_INVALID_ARG for a NULL session or a session
++ * of another family.
++ */
++TRANSCRIBE_API transcribe_status transcribe_qwen3_asr_set_encoder(struct transcribe_session *     session,
++                                                                 transcribe_qwen3_asr_encoder_fn fn,
++                                                                 void *                          user_data);
++
++#ifdef __cplusplus
++} /* extern "C" */
++#endif
++
++#endif /* TRANSCRIBE_QWEN3_ASR_H */
+diff --git a/src/arch/qwen3_asr/model.cpp b/src/arch/qwen3_asr/model.cpp
+index e3fdb65..758f19a 100644
+--- a/src/arch/qwen3_asr/model.cpp
++++ b/src/arch/qwen3_asr/model.cpp
+@@ -750,79 +750,106 @@ transcribe_status run(transcribe_session *          session,
+         }
+     }
+ 
+-    // Conv subsampler, in passes of up to kConvPassChunks chunks.
+-    std::vector<float> subsample_host;
+-    int64_t            t_subsample_us = 0;
+-    {
+-        std::vector<float> mel_batched;
+-        pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
+-        const int64_t t_sub0 = ggml_time_us();
+-        if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
+-            st != TRANSCRIBE_OK) {
+-            return st;
++    // Audio encoder output cc->enc_host = [d_enc, T_enc]: from the session's
++    // external encoder (transcribe_qwen3_asr_set_encoder) when one is set and
++    // takes this input, from the built-in graphs otherwise.
++    const int d_enc    = cm->hparams.enc_output_dim;
++    const int T_enc    = timing.T_enc;
++    bool      enc_done = false;
++    cc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
++    if (cc->ext_enc_fn != nullptr) {
++        const int64_t t_ext_start = ggml_time_us();
++        const int     rc = cc->ext_enc_fn(cc->ext_enc_user, cc->mel_buf.data(), mel_n_mels, mel_n_frames, T_enc,
++                                          cc->enc_host.data(), d_enc);
++        if (rc < 0) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: external encoder failed (%d)", rc);
++            return TRANSCRIBE_ERR_BACKEND;
++        }
++        if (rc == 0) {
++            t_enc_build_us  = t_ext_start - t_enc_build_start;
++            cc->t_encode_us = ggml_time_us() - t_ext_start;
++            enc_done        = true;
+         }
+-        t_subsample_us = ggml_time_us() - t_sub0;
+     }
+ 
+-    // Build encoder graph.
+-    EncoderBuild eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, timing, cc->encoder_use_flash);
+-    if (eb.graph == nullptr || eb.out == nullptr) {
+-        return TRANSCRIBE_ERR_GGUF;
+-    }
++    auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
++        if (t != nullptr) {
++            transcribe::debug::dump_tensor(name, t, stage);
++        }
++    };
+ 
+-    // Allocate + compute encoder graph.
+-    ggml_backend_sched_reset(cc->sched);
+-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
+-        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+-                            "qwen3_asr run: encoder graph allocation failed — out of memory.");
+-        return TRANSCRIBE_ERR_OOM;
+-    }
++    if (!enc_done) {
++        // Conv subsampler, in passes of up to kConvPassChunks chunks.
++        std::vector<float> subsample_host;
++        int64_t            t_subsample_us = 0;
++        {
++            std::vector<float> mel_batched;
++            pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
++            const int64_t t_sub0 = ggml_time_us();
++            if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
++                st != TRANSCRIBE_OK) {
++                return st;
++            }
++            t_subsample_us = ggml_time_us() - t_sub0;
++        }
+ 
+-    ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
++        // Build encoder graph.
++        EncoderBuild eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, timing, cc->encoder_use_flash);
++        if (eb.graph == nullptr || eb.out == nullptr) {
++            return TRANSCRIBE_ERR_GGUF;
++        }
+ 
+-    // Positional embedding.
+-    {
+-        std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, timing.per_chunk_aftercnn);
+-        ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
+-    }
++        // Allocate + compute encoder graph.
++        ggml_backend_sched_reset(cc->sched);
++        if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
++            transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
++                                "qwen3_asr run: encoder graph allocation failed — out of memory.");
++            return TRANSCRIBE_ERR_OOM;
++        }
+ 
+-    transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
++        ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
+ 
+-    const int64_t t_enc_start = ggml_time_us();
+-    t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
+-    if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
+-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
+-        return TRANSCRIBE_ERR_BACKEND;
+-    }
+-    cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
++        // Positional embedding.
++        {
++            std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, timing.per_chunk_aftercnn);
++            ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
++        }
+ 
+-    // Dump encoder intermediates.
+-    auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
+-        if (t != nullptr) {
+-            transcribe::debug::dump_tensor(name, t, stage);
++        transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
++
++        const int64_t t_enc_start = ggml_time_us();
++        t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
++        if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
++            return TRANSCRIBE_ERR_BACKEND;
+         }
+-    };
+-    try_dump("enc.subsample.out", eb.dumps.subsample_out, "enc.subsample");
+-    try_dump("enc.pos_add.out", eb.dumps.pos_add_out, "enc.pos_add");
+-    try_dump("enc.block.0.out", eb.dumps.block_0_out, "enc.block.0");
+-    {
+-        char bname[64];
+-        std::snprintf(bname, sizeof(bname), "enc.block.%d.out", cm->hparams.enc_n_layers - 1);
+-        try_dump(bname, eb.dumps.block_last_out, "enc.block.last");
+-    }
+-    try_dump("enc.ln_post.out", eb.dumps.ln_post_out, "enc.ln_post");
+-    try_dump("enc.proj.out", eb.dumps.proj_out, "enc.proj");
+-
+-    // Read encoder output to host for the LM prefill. The graph already
+-    // dropped the aftercnn pad rows (see encoder.cpp), so eb.out is exactly
+-    // [d_enc, T_enc] — the reference's `padded_embed[padded_mask_after_cnn]`
+-    // shape.
+-    const int d_enc = static_cast<int>(eb.out->ne[0]);
+-    const int T_enc = static_cast<int>(eb.out->ne[1]);
+-    cc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
+-    const int64_t t_d2h_start = ggml_time_us();
+-    ggml_backend_tensor_get(eb.out, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+-    t_enc_d2h_us = ggml_time_us() - t_d2h_start;
++        cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
++
++        // Dump encoder intermediates.
++        try_dump("enc.subsample.out", eb.dumps.subsample_out, "enc.subsample");
++        try_dump("enc.pos_add.out", eb.dumps.pos_add_out, "enc.pos_add");
++        try_dump("enc.block.0.out", eb.dumps.block_0_out, "enc.block.0");
++        {
++            char bname[64];
++            std::snprintf(bname, sizeof(bname), "enc.block.%d.out", cm->hparams.enc_n_layers - 1);
++            try_dump(bname, eb.dumps.block_last_out, "enc.block.last");
++        }
++        try_dump("enc.ln_post.out", eb.dumps.ln_post_out, "enc.ln_post");
++        try_dump("enc.proj.out", eb.dumps.proj_out, "enc.proj");
++
++        // Read encoder output to host for the LM prefill. The graph already
++        // dropped the aftercnn pad rows (see encoder.cpp), so eb.out is exactly
++        // [d_enc, T_enc] — the reference's `padded_embed[padded_mask_after_cnn]`
++        // shape.
++        if (eb.out->ne[0] != d_enc || eb.out->ne[1] != T_enc) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder output is [%lld, %lld], expected [%d, %d]",
++                    static_cast<long long>(eb.out->ne[0]), static_cast<long long>(eb.out->ne[1]), d_enc, T_enc);
++            return TRANSCRIBE_ERR_GGUF;
++        }
++        const int64_t t_d2h_start = ggml_time_us();
++        ggml_backend_tensor_get(eb.out, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
++        t_enc_d2h_us = ggml_time_us() - t_d2h_start;
++    }
+ 
+     // Decode phase begins. t_dec_start covers prompt + KV init + prefill
+     // build/compute + step loop (prefill is part of "decode" to users).
+@@ -1886,3 +1913,16 @@ extern const Arch arch = {
+ };
+ 
+ }  // namespace transcribe::qwen3_asr
++
++extern "C" transcribe_status transcribe_qwen3_asr_set_encoder(struct transcribe_session *     session,
++                                                             transcribe_qwen3_asr_encoder_fn fn,
++                                                             void *                          user_data) {
++    if (session == nullptr || session->model == nullptr || session->model->arch == nullptr ||
++        session->model->arch->name == nullptr || std::strcmp(session->model->arch->name, "qwen3_asr") != 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    auto * s        = static_cast<transcribe::qwen3_asr::QwenAsrSession *>(session);
++    s->ext_enc_fn   = fn;
++    s->ext_enc_user = fn != nullptr ? user_data : nullptr;
++    return TRANSCRIBE_OK;
++}
+diff --git a/src/arch/qwen3_asr/qwen3_asr.h b/src/arch/qwen3_asr/qwen3_asr.h
+index 73b5634..d5d59da 100644
+--- a/src/arch/qwen3_asr/qwen3_asr.h
++++ b/src/arch/qwen3_asr/qwen3_asr.h
+@@ -15,6 +15,7 @@
+ #include "transcribe-model.h"
+ #include "transcribe-session.h"
+ #include "transcribe-tokenizer.h"
++#include "transcribe/qwen3_asr.h"
+ #include "weights.h"
+ 
+ #include <cstdint>
+@@ -110,6 +111,11 @@ struct QwenAsrSession final : public transcribe_session {
+     bool encoder_use_flash = true;
+     bool decoder_use_flash = true;
+ 
++    // transcribe_qwen3_asr_set_encoder: runs the audio encoder in place of
++    // the session's own conv subsampler and encoder graph.
++    transcribe_qwen3_asr_encoder_fn ext_enc_fn   = nullptr;
++    void *                          ext_enc_user = nullptr;
++
+     QwenAsrSession() = default;
+     ~QwenAsrSession() override;
+ };
