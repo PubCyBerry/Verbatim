@@ -314,9 +314,9 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Whisper large-v3-turbo Q8_0 | NPU | 0.89초 (419 ms) | 2.33초 (451 ms) | 40도 |
 
 ```mermaid
-xychart-beta
+xychart-beta horizontal
     title "음성 21.5초 구간의 처리 시간 (초)"
-    x-axis ["Nano CPU", "Nano NPU", "2B CPU", "2B NPU", "Whisper NPU"]
+    x-axis ["Cohere Transcribe 2 Nano, CPU", "Cohere Transcribe 2 Nano, NPU", "Cohere Transcribe 2, CPU", "Cohere Transcribe 2, NPU", "Whisper large-v3-turbo, NPU"]
     y-axis "초" 0 --> 12
     bar [1.40, 0.87, 11.56, 3.33, 2.33]
 ```
