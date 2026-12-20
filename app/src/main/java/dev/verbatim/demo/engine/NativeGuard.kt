@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 
 /**
- * GPU 드라이버 코드를 실행하는 호출의 앞뒤를 저장소에 기록한다.
+ * GPU나 NPU의 드라이버 코드를 실행하는 호출의 앞뒤를 저장소에 기록한다.
  *
  * 드라이버 안에서 프로세스가 죽으면 예외로 잡을 수 없고, 같은 설정으로 다시 시작하면 또 죽는다.
  * 호출 전에 [enter]로 단계를 적고 끝나면 [exit]로 지우면, 다음 실행에서 [takeUnfinished]로
@@ -18,13 +18,13 @@ class NativeGuard(context: Context) {
     data class Unfinished(val phase: String, val modelId: String?, val deviceId: String?)
 
     /**
-     * GPU 장치를 확인하던 중 앱이 종료된 적이 있어 등록하지 않는 백엔드.
-     * [ComputeDevice.VULKAN], [ComputeDevice.OPENCL]
+     * 장치를 확인하던 중 앱이 종료된 적이 있어 쓰지 않는 백엔드.
+     * [ComputeDevice.VULKAN], [ComputeDevice.OPENCL], [ComputeDevice.NPU]
      */
     var blockedBackends: Set<String>
         get() {
             // 0.3.0은 GPU 전체를 막는 값 하나만 저장했다.
-            if (prefs.getBoolean(KEY_BLOCKED_LEGACY, false)) return ALL_BACKENDS
+            if (prefs.getBoolean(KEY_BLOCKED_LEGACY, false)) return GPU_BACKENDS
             return prefs.getStringSet(KEY_BLOCKED, emptySet()).orEmpty().toSet()
         }
         set(value) = prefs.edit(commit = true) {
@@ -33,20 +33,27 @@ class NativeGuard(context: Context) {
         }
 
     /**
-     * 장치를 확인하던 중 앱이 종료됐을 때 다음으로 막을 백엔드를 [blockedBackends]에 더한다.
+     * GPU 장치를 확인하던 중 앱이 종료됐을 때 다음으로 막을 GPU 백엔드를 [blockedBackends]에 더한다.
      * 어느 백엔드에서 종료됐는지는 알 수 없으므로 나중에 추가한 OpenCL부터 막는다.
+     *
+     * @return 막혀 있는 GPU 백엔드
      */
     fun blockNext(): Set<String> {
         val blocked = blockedBackends
         val next = when {
             ComputeDevice.OPENCL !in blocked -> blocked + ComputeDevice.OPENCL
-            else -> ALL_BACKENDS
+            else -> blocked + GPU_BACKENDS
         }
         blockedBackends = next
-        return next
+        return next intersect GPU_BACKENDS
     }
 
-    /** 지난 실행이 끝내지 못한 단계([PROBE], [LOAD], [RUN]). 읽으면서 지운다. 정상적으로 끝났으면 null. */
+    /** NPU를 확인하던 중 앱이 종료됐을 때 NPU를 [blockedBackends]에 더한다. */
+    fun blockNpu() {
+        blockedBackends = blockedBackends + ComputeDevice.NPU
+    }
+
+    /** 지난 실행이 끝내지 못한 단계([PROBE], [PROBE_NPU], [LOAD], [RUN]). 읽으면서 지운다. 정상적으로 끝났으면 null. */
     fun takeUnfinished(): Unfinished? {
         val phase = prefs.getString(KEY_PHASE, null) ?: return null
         val unfinished = Unfinished(phase, prefs.getString(KEY_MODEL, null), prefs.getString(KEY_DEVICE, null))
@@ -70,12 +77,14 @@ class NativeGuard(context: Context) {
     companion object {
         /** GPU 백엔드를 등록하고 장치 목록을 읽는 단계. */
         const val PROBE = "probe"
-        /** 모델을 GPU에 올리는 단계. */
+        /** QNN 라이브러리를 열고 NPU 드라이버에 연결하는 단계. */
+        const val PROBE_NPU = "probe_npu"
+        /** 모델을 GPU에 올리거나 NPU에서 실행할 encoder를 여는 단계. */
         const val LOAD = "load"
-        /** GPU에서 전사를 실행하는 단계. */
+        /** GPU나 NPU로 전사를 실행하는 단계. */
         const val RUN = "run"
 
-        val ALL_BACKENDS: Set<String> = setOf(ComputeDevice.VULKAN, ComputeDevice.OPENCL)
+        val GPU_BACKENDS: Set<String> = setOf(ComputeDevice.VULKAN, ComputeDevice.OPENCL)
 
         private const val KEY_PHASE = "phase"
         private const val KEY_MODEL = "model"

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -90,6 +91,9 @@ private fun AppSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() 
 @Composable
 fun ModelSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) {
     var deleting by remember { mutableStateOf<ModelSpec?>(null) }
+    var deletingNpu by remember { mutableStateOf<ModelSpec?>(null) }
+    // NPU가 없는 기기에서는 NPU용 encoder 파일을 보여 주지 않는다.
+    val npuAvailable = state.devices.any { it.isNpu }
     AppSheet(onDismiss) {
         Column(
             Modifier
@@ -117,8 +121,10 @@ fun ModelSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) 
                 ModelRow(
                     model = model,
                     selected = model.installed && state.settings.modelId == model.spec.id,
+                    npuAvailable = npuAvailable,
                     viewModel = viewModel,
                     onDelete = { deleting = model.spec },
+                    onDeleteNpu = { deletingNpu = model.spec },
                 )
             }
         }
@@ -139,6 +145,22 @@ fun ModelSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Unit) 
                 dismissButton = { TextButton(onClick = { deleting = null }) { Text("취소") } },
             )
         }
+        deletingNpu?.let { spec ->
+            AlertDialog(
+                onDismissRequest = { deletingNpu = null },
+                title = { Text("NPU용 encoder 삭제") },
+                text = { Text("${spec.name}의 NPU용 encoder 파일을 기기에서 삭제합니다.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteNpu(spec)
+                            deletingNpu = null
+                        },
+                    ) { Text("삭제") }
+                },
+                dismissButton = { TextButton(onClick = { deletingNpu = null }) { Text("취소") } },
+            )
+        }
     }
 }
 
@@ -149,10 +171,17 @@ private val LeadingWidth = 44.dp
 
 /**
  * 모델 하나. 첫 줄에 조작(받기, 선택, 취소)과 이름, 둘째 줄에 사양과 모델 카드 링크, 삭제를 둔다.
- * 받은 모델은 줄 전체를 눌러 선택한다.
+ * 받은 모델은 줄 전체를 눌러 선택한다. NPU가 있는 기기에서는 NPU용 encoder 파일의 상태를 셋째 줄에 둔다.
  */
 @Composable
-private fun ModelRow(model: ModelUi, selected: Boolean, viewModel: MainViewModel, onDelete: () -> Unit) {
+private fun ModelRow(
+    model: ModelUi,
+    selected: Boolean,
+    npuAvailable: Boolean,
+    viewModel: MainViewModel,
+    onDelete: () -> Unit,
+    onDeleteNpu: () -> Unit,
+) {
     val spec = model.spec
     val transfer = model.transfer
     val scheme = MaterialTheme.colorScheme
@@ -236,12 +265,68 @@ private fun ModelRow(model: ModelUi, selected: Boolean, viewModel: MainViewModel
                     modifier = Modifier.padding(start = LeadingWidth, top = 4.dp),
                 )
             }
+            val npu = model.npu
+            if (npu != null && npuAvailable) NpuRow(spec, npu, viewModel, onDeleteNpu)
         }
     }
 }
 
+/** 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작(받기, 취소, 삭제). */
 @Composable
-private fun TransferProgress(transfer: TransferUi) {
+private fun NpuRow(spec: ModelSpec, npu: NpuUi, viewModel: MainViewModel, onDelete: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val uriHandler = LocalUriHandler.current
+    val source = spec.npu?.download
+    val transfer = npu.transfer
+    Row(Modifier.padding(start = LeadingWidth).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Tag("NPU", highlighted = npu.installed)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            when {
+                npu.installed -> "NPU용 encoder 있음"
+                transfer != null -> "NPU용 encoder 받는 중"
+                source == null -> "NPU용 encoder 없음"
+                npu.partialBytes > 0 -> "NPU용 encoder ${MainViewModel.formatBytes(source.compressedBytes - npu.partialBytes)} 남음"
+                else -> "NPU용 encoder ${MainViewModel.formatBytes(source.compressedBytes)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        when {
+            transfer != null -> IconButton(
+                onClick = { viewModel.cancelNpuTransfer(spec) },
+                enabled = !transfer.verifying,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_close),
+                    contentDescription = "${spec.name} NPU용 encoder 받기 취소",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            npu.installed -> IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    painterResource(R.drawable.ic_delete),
+                    contentDescription = "${spec.name} NPU용 encoder 삭제",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            source != null -> TextButton(onClick = { viewModel.downloadNpu(spec) }) {
+                Text(if (npu.partialBytes > 0) "이어 받기" else "받기")
+            }
+            else -> TextButton(onClick = { runCatching { uriHandler.openUri(NPU_GUIDE_URL) } }) { Text("변환 방법") }
+        }
+    }
+    if (transfer != null) TransferProgress(transfer, verifyingText = "압축을 풀고 파일 검증 중 (SHA-256)")
+}
+
+/** PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서. */
+private const val NPU_GUIDE_URL = "https://github.com/PubCyBerry/Verbatim/blob/main/tools/npu/README.md"
+
+@Composable
+private fun TransferProgress(transfer: TransferUi, verifyingText: String = "파일 검증 중 (SHA-256)") {
     Column(Modifier.padding(start = LeadingWidth, end = 8.dp, top = 6.dp)) {
         if (transfer.verifying) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -252,7 +337,7 @@ private fun TransferProgress(transfer: TransferUi) {
         Spacer(Modifier.height(4.dp))
         Text(
             if (transfer.verifying) {
-                "파일 검증 중 (SHA-256)"
+                verifyingText
             } else {
                 "${MainViewModel.formatBytes(transfer.doneBytes)} / ${MainViewModel.formatBytes(transfer.totalBytes)}" +
                     if (transfer.bytesPerSec > 0) ", ${MainViewModel.formatBytes(transfer.bytesPerSec)}/s" else ""
@@ -391,7 +476,7 @@ private fun AlignerMissing(state: UiState, viewModel: MainViewModel) {
     }
 }
 
-/** 모델을 올릴 장치를 고른다. CPU는 항상 있고, GPU는 런타임이 찾은 장치만 보인다. */
+/** 모델을 실행할 장치를 고른다. CPU는 항상 있고, GPU와 NPU는 이 기기에서 찾은 것만 보인다. */
 @Composable
 private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
     val selected = state.settings.device
@@ -399,19 +484,30 @@ private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
     Column(Modifier.padding(top = 8.dp)) {
         Text("실행 장치", style = MaterialTheme.typography.bodyLarge)
         Text(
-            "모델의 연산을 실행할 장치입니다. GPU에 모델을 처음 올릴 때 내용을 아는 음성을 전사해 결과가 맞는지 검증하고, " +
+            "모델의 연산을 실행할 장치입니다. GPU나 NPU로 모델을 처음 열 때 내용을 아는 음성을 전사해 결과가 맞는지 검증하고, " +
                 "틀리거나 모델을 열지 못하면 CPU로 엽니다.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
-        DeviceOption("CPU", detail = null, check = null, selected = selected == ComputeDevice.CPU_ID, onRecheck = {}) {
+        DeviceOption("CPU", detail = null, warning = null, check = null, selected = selected == ComputeDevice.CPU_ID, onRecheck = {}) {
             viewModel.updateSettings { it.copy(device = ComputeDevice.CPU_ID) }
         }
+        val model = state.models.firstOrNull { it.spec.id == state.settings.modelId }
         for (device in state.devices) {
             val memory = if (device.memoryBytes > 0) ", 메모리 ${MainViewModel.formatBytes(device.memoryBytes)}" else ""
             DeviceOption(
-                title = "GPU (${device.backendLabel})",
-                detail = device.description + memory,
+                title = device.title,
+                detail = if (device.isNpu) {
+                    "${device.description}. 모델의 encoder를 NPU가 실행하고 나머지 연산은 CPU가 실행합니다."
+                } else {
+                    device.description + memory
+                },
+                warning = when {
+                    !device.isNpu || model == null -> null
+                    model.npu == null -> "지금 고른 모델은 NPU 실행을 지원하지 않아 CPU로 엽니다."
+                    !model.npu.installed -> "지금 고른 모델의 NPU용 encoder 파일이 없어 CPU로 엽니다. 모델 목록에서 준비합니다."
+                    else -> null
+                },
                 check = state.deviceChecks[device.id],
                 selected = selected == device.id,
                 onRecheck = { viewModel.recheckDevice(device) },
@@ -423,15 +519,15 @@ private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
             state.blockedBackends.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
                 val blocked = state.blockedBackends.sorted().joinToString(", ") { ComputeDevice.backendLabel(it) }
                 Text(
-                    "GPU 장치를 확인하던 중 앱이 종료된 적이 있어 $blocked 백엔드를 쓰지 않습니다.",
+                    "실행 장치를 확인하던 중 앱이 종료된 적이 있어 $blocked 백엔드를 쓰지 않습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.error,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = viewModel::retryGpuProbe) { Text("다시 확인") }
+                TextButton(onClick = viewModel::retryDeviceProbe) { Text("다시 확인") }
             }
             state.devices.isEmpty() -> Text(
-                "이 기기에서 쓸 수 있는 GPU 장치를 찾지 못했습니다.",
+                "이 기기에서 쓸 수 있는 GPU 장치와 NPU를 찾지 못했습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -439,11 +535,15 @@ private fun DeviceChooser(state: UiState, viewModel: MainViewModel) {
     }
 }
 
-/** @param check 지금 고른 모델을 이 장치가 올바르게 실행하는지 검증한 결과. 아직 검증하지 않았으면 null. */
+/**
+ * @param warning 지금 고른 모델로는 이 장치를 쓰지 못하는 이유. 쓸 수 있으면 null.
+ * @param check 지금 고른 모델을 이 장치가 올바르게 실행하는지 검증한 결과. 아직 검증하지 않았으면 null.
+ */
 @Composable
 private fun DeviceOption(
     title: String,
     detail: String?,
+    warning: String?,
     check: DeviceCheck?,
     selected: Boolean,
     onRecheck: () -> Unit,
@@ -464,6 +564,9 @@ private fun DeviceOption(
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) {
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+            if (warning != null) {
+                Text(warning, style = MaterialTheme.typography.bodySmall, color = scheme.error)
             }
             when {
                 check == null -> Unit

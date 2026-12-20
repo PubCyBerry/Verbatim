@@ -12,7 +12,11 @@ internal object Native {
     external fun initBackends(allowVulkan: Boolean, allowOpenCl: Boolean): Int
     external fun devices(): Array<String?>
 
-    external fun asrOpen(path: String, threads: Int, deviceIndex: Int): Long
+    /** NPU를 쓸 수 있으면 그 설명을 돌려주고, 쓸 수 없으면 이유를 담은 IllegalStateException을 던진다. */
+    external fun npuProbe(libraryDir: String): String
+
+    /** @param npuDir 모델의 encoder를 NPU에서 실행하는 파일이 있는 폴더. null이면 [deviceIndex]의 장치에 모델 전체를 올린다. */
+    external fun asrOpen(path: String, threads: Int, deviceIndex: Int, npuDir: String?): Long
     external fun asrDescribe(handle: Long): String
     external fun asrBackend(handle: Long): String
     external fun asrSupportsStyle(handle: Long): Boolean

@@ -20,3 +20,6 @@ models/
 .signing/
 *.keystore
 *.jks
+
+# Python
+__pycache__/

@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
      *     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
      *     [--ez clean true] [--ez partials true] [--ez realtime true] \
      *     [--ef gainDb -30] [--ef noiseDb -75] [--ez autoGain true] [--ef vadThreshold 0.4] \
-     *     [--ei stereoDelay 5] [--es device cpu|vulkan] [--ez words true] [--ez keep true]
+     *     [--ei stereoDelay 5] [--es device cpu|vulkan|opencl|npu] [--ez words true] [--ez keep true]
      * ```
      *
      * gainDb는 샘플의 크기를 바꾸고 noiseDb는 그 크기의 백색 잡음을 더한다. 작게 말한 상황을 시험할 때 쓴다.

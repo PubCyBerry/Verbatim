@@ -40,16 +40,16 @@ data class SegmentUi(
 sealed interface EngineUi {
     /** 기기에 받은 모델이 없음. */
     data object NoModel : EngineUi
-    /** @param checking GPU가 올바른 결과를 내는지 확인하는 중 */
+    /** @param checking GPU나 NPU가 올바른 결과를 내는지 확인하는 중 */
     data class Loading(val title: String, val checking: Boolean = false) : EngineUi
     data class Ready(
         val spec: ModelSpec,
         /** 런타임이 보고한 모델 구조, 이름, 연산 장치. */
         val description: String,
-        /** 모델이 실제로 올라간 백엔드의 이름. "CPU", "Vulkan" 등. */
+        /** 모델을 실행하는 백엔드의 이름. "CPU", "Vulkan", "NPU" 등. */
         val backend: String,
-        /** 모델이 GPU에 올라갔는지 여부. */
-        val gpu: Boolean,
+        /** GPU나 NPU를 쓰는지 여부. */
+        val accelerated: Boolean,
         val loadMs: Long,
         val threads: Int,
         /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. */
@@ -83,6 +83,16 @@ data class ModelUi(
     val spec: ModelSpec,
     val installed: Boolean,
     /** 받다 만 파일의 크기. */
+    val partialBytes: Long,
+    val transfer: TransferUi? = null,
+    /** encoder를 NPU에서 실행할 수 있는 모델이면 그 파일의 상태. */
+    val npu: NpuUi? = null,
+)
+
+/** 모델의 encoder를 NPU에서 실행하는 파일의 상태. */
+data class NpuUi(
+    val installed: Boolean,
+    /** 받다 만 압축 파일의 크기. */
     val partialBytes: Long,
     val transfer: TransferUi? = null,
 )
@@ -121,11 +131,11 @@ data class UiState(
     val engine: EngineUi = EngineUi.NoModel,
     val models: List<ModelUi> = emptyList(),
     val modelsDir: String = "",
-    /** 모델을 올릴 수 있는 GPU 장치. */
+    /** 모델을 실행할 수 있는 GPU 장치와 NPU. */
     val devices: List<ComputeDevice> = emptyList(),
-    /** GPU 장치를 확인하던 중 앱이 종료된 적이 있어 등록하지 않은 백엔드. */
+    /** 장치를 확인하던 중 앱이 종료된 적이 있어 쓰지 않는 백엔드. */
     val blockedBackends: Set<String> = emptySet(),
-    /** 지금 고른 모델을 각 GPU 장치가 올바르게 실행하는지 확인한 결과. key는 [ComputeDevice.id]. */
+    /** 지금 고른 모델을 각 장치가 올바르게 실행하는지 확인한 결과. key는 [ComputeDevice.id]. */
     val deviceChecks: Map<String, DeviceCheck> = emptyMap(),
     val recording: Boolean = false,
     /** 재생 중인 샘플 이름. 마이크 입력이면 null. */

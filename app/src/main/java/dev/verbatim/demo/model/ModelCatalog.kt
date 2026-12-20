@@ -1,5 +1,29 @@
 package dev.verbatim.demo.model
 
+/**
+ * 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. Snapdragon 8 Elite(Galaxy S25)의 NPU에 맞춰 컴파일된 QNN context binary다.
+ */
+data class NpuSpec(
+    /** 모델 폴더 아래에서 이 파일을 두는 폴더의 이름. 양자화 수준만 다른 모델은 같은 폴더를 쓴다. */
+    val dirName: String,
+    /** 폴더에 있어야 하는 파일. encoder를 여러 구간으로 나눴으면 첫 구간의 파일. */
+    val fileName: String,
+    /** 앱이 받을 수 있는 파일이면 그 위치. null이면 PC에서 변환해 기기로 복사한다. */
+    val download: ZipEntrySource? = null,
+)
+
+/** zip 안에 deflate로 압축돼 들어 있는 파일 하나. zip 전체가 아니라 그 파일의 범위만 받는다. */
+data class ZipEntrySource(
+    val url: String,
+    /** zip 안에서 압축된 데이터가 시작하는 위치. */
+    val offset: Long,
+    val compressedBytes: Long,
+    /** 압축을 푼 파일의 크기. */
+    val sizeBytes: Long,
+    /** 압축을 푼 파일의 SHA-256. */
+    val sha256: String,
+)
+
 /** 내려받을 수 있는 모델 파일 하나. */
 data class ModelSpec(
     val id: String,
@@ -29,6 +53,8 @@ data class ModelSpec(
      * Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
      */
     val fixedCost: Boolean = false,
+    /** encoder를 NPU에서 실행할 수 있는 모델이면 그 파일. */
+    val npu: NpuSpec? = null,
 ) {
     val title: String get() = "$name $quant"
 }
@@ -45,6 +71,27 @@ object ModelCatalog {
 
     private fun file(repo: String, name: String) = "$HF/handy-computer/$repo/resolve/main/$name"
 
+    /** tools/npu/convert.ps1이 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다. */
+    private val COHERE_NPU = NpuSpec(dirName = "cohere-transcribe-2.0-npu", fileName = "encoder_0.bin")
+    private val COHERE_NANO_NPU = NpuSpec(dirName = "cohere-transcribe-2.0-nano-npu", fileName = "encoder_0.bin")
+
+    /**
+     * Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
+     * zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
+     */
+    private val WHISPER_NPU = NpuSpec(
+        dirName = "whisper-large-v3-turbo-npu",
+        fileName = "encoder.bin",
+        download = ZipEntrySource(
+            url = "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/whisper_large_v3_turbo/" +
+                "releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
+            offset = 245,
+            compressedBytes = 1_603_810_851,
+            sizeBytes = 1_752_711_168,
+            sha256 = "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
+        ),
+    )
+
     val Q8_0 = ModelSpec(
         id = "2b-q8_0",
         name = "Cohere Transcribe 2",
@@ -58,6 +105,7 @@ object ModelCatalog {
         memoryBytes = 2502 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
         wordTimestamps = true,
+        npu = COHERE_NPU,
     )
 
     val Q4_K_M = ModelSpec(
@@ -73,6 +121,7 @@ object ModelCatalog {
         memoryBytes = 1596 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0",
         wordTimestamps = true,
+        npu = COHERE_NPU,
     )
 
     val NANO_Q8_0 = ModelSpec(
@@ -88,6 +137,7 @@ object ModelCatalog {
         memoryBytes = 772 * MIB,
         cardUrl = "$HF/CohereLabs/cohere-transcribe-2.0-nano",
         wordTimestamps = true,
+        npu = COHERE_NANO_NPU,
     )
 
     val QWEN3_ASR_1_7B = ModelSpec(
@@ -145,6 +195,7 @@ object ModelCatalog {
         memoryBytes = 1151 * MIB,
         cardUrl = "$HF/openai/whisper-large-v3-turbo",
         fixedCost = true,
+        npu = WHISPER_NPU,
     )
 
     val all: List<ModelSpec> = listOf(

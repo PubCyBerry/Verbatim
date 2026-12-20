@@ -4,10 +4,10 @@ import android.content.Context
 import androidx.core.content.edit
 
 /**
- * GPU 장치가 어떤 모델을 올바르게 실행하는지 확인한 결과.
+ * GPU 장치나 NPU가 어떤 모델을 올바르게 실행하는지 확인한 결과.
  *
- * GPU 드라이버에 따라 연산 결과가 틀리거나 실행 도중 오류가 날 수 있다. 그런 장치에서는 전사 결과가
- * 깨진 글로 나오므로, 모델을 GPU에 올린 직후 내용을 아는 음성을 전사해 보고 기준 글과 비교한다.
+ * 드라이버에 따라 연산 결과가 틀리거나 실행 도중 오류가 날 수 있다. 그런 장치에서는 전사 결과가
+ * 깨진 글로 나오므로, 모델을 그 장치로 연 직후 내용을 아는 음성을 전사해 보고 기준 글과 비교한다.
  */
 data class DeviceCheck(
     val passed: Boolean,
@@ -30,7 +30,7 @@ data class DeviceCheck(
         const val CLIP_START_MS = 2000
         const val CLIP_END_MS = 7400
 
-        /** GPU에서 [pcm]을 전사하고 기준 글과 비교한다. [pcm]은 [REFERENCE]를 말한 음성이어야 한다. */
+        /** [asr]로 [pcm]을 전사하고 기준 글과 비교한다. [pcm]은 [REFERENCE]를 말한 음성이어야 한다. */
         fun run(asr: AsrEngine, pcm: FloatArray): DeviceCheck {
             val result = asr.transcribe(pcm, pcm.size, language = "ko", clean = true)
             val similarity = similarity(result.text, REFERENCE)
