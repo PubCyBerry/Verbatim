@@ -123,7 +123,7 @@ fun MainScreen(viewModel: MainViewModel) {
 
     // 녹음하거나 모델을 받는 동안에는 화면이 꺼지지 않게 한다.
     val view = LocalView.current
-    val keepScreenOn = state.recording || state.pendingFinals > 0 || state.transferring
+    val keepScreenOn = state.recording || state.pendingFinals > 0 || state.transferring || state.benchmarking
     DisposableEffect(view, keepScreenOn) {
         view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }

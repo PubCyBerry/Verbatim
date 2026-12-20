@@ -219,19 +219,18 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | Vulkan 오류 종료 | OpenCL 백엔드를 두 번째 GPU 경로로 추가 | llama.cpp는 Adreno에 OpenCL 백엔드를 권장 |
 | OpenCL로 모델을 올리다 앱 종료 | OpenCL에 올리는 양자화된 가중치를 tensor마다 한 번에 기록 | ggml의 OpenCL 백엔드는 양자화된 tensor를 받을 때 offset과 크기를 무시하고 tensor 전체를 읽음. transcribe.cpp는 가중치를 16 MiB씩 나눠 올리므로 버퍼 밖을 읽음. S25에서 backtrace로 확인 |
 
-2026-12-20에 S25(SM-S931N, Android 17)를 무선 ADB로 연결해 자동 시험으로 확인한 결과입니다. 샘플은 한국어 10초(음성 4.7초)이고 표의 값은 RTF입니다.
+2026-12-21에 S25(SM-S931N, Android 17)를 무선 ADB로 연결해 모델 6개를 두 GPU 백엔드로 실행한 결과입니다. 속도와 전력은 아래 "Galaxy S25의 속도와 전성비"에 있습니다.
 
-| 모델 | Vulkan | OpenCL | CPU |
-|---|---|---|---|
-| Cohere Transcribe 2 Nano Q8_0 | 검증 통과, 0.22 | 검증 통과, 0.24 | 0.08 |
-| Whisper large-v3-turbo Q8_0 | 음성 하나로 검증하던 v0.5.0까지 통과, 3.91 | 검증 통과, 2.01 | 5.59 |
-| Qwen3-ASR 0.6B Q8_0 | 실행하지 않음 | 검증 통과, 2.08 | 0.54 |
-| Qwen3-ASR 1.7B Q8_0 | 실행하지 않음 | 검증 통과, 6.00 | 1.07 |
-| Cohere Transcribe 2 Q4_K_M | pipeline 생성 실패(`createComputePipeline: ErrorUnknown`)로 CPU 전환 | 실행하지 않음 | 실행하지 않음 |
+| 모델 | Vulkan | OpenCL |
+|---|---|---|
+| Cohere Transcribe 2 Nano Q8_0 | 검증 통과 | 검증 통과 |
+| Cohere Transcribe 2 Q8_0 | 검증 통과 | 검증 통과 |
+| Cohere Transcribe 2 Q4_K_M | 검증 실패. 첫 전사에서 backend error | 검증 통과 |
+| Whisper large-v3-turbo Q8_0 | 검증 실패. 두 번째 전사부터 첫 전사의 글을 다시 냄 | 검증 통과 |
+| Qwen3-ASR 0.6B Q8_0 | 검증 통과 | 검증 통과 |
+| Qwen3-ASR 1.7B Q8_0 | 검증 통과 | 검증 통과 |
 
-검증을 통과한 조합은 앱이 종료되지 않고 전사를 마쳤고, Qwen3-ASR 두 모델은 CPU와 같은 글을 냈습니다. 속도는 Whisper를 빼면 CPU보다 느리고, Whisper도 아래 "NPU 실행"의 값보다 느립니다. CPU 값은 Nano를 30도에서, 나머지를 40도에서 쟀습니다(배터리 온도). 기기가 잠금 화면인 채로 실행했으므로 화면 멈춤이 없어졌는지는 보지 못했습니다.
-
-Whisper large-v3-turbo의 Vulkan은 두 번째 전사부터 첫 전사의 글을 다시 냈습니다. 음성 두 개로 검증하도록 바꾼 뒤로는 검증에서 걸려 CPU로 열립니다. 원인은 찾지 못했습니다.
+검증을 통과한 조합은 앱이 종료되지 않고 전사를 마쳤고, 두 음성의 전사 결과가 기준 글과 유사도 0.98 이상이었습니다. 실패한 두 조합은 CPU로 열립니다. 두 조합 모두 원인은 찾지 못했습니다. 화면은 보지 않았으므로 화면 멈춤이 없어졌는지는 확인하지 못했습니다.
 
 ### transcribe.cpp에 적용하는 수정
 
@@ -304,28 +303,86 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2 | 1.3 GB 세 개, 하나에 1.6~2.7초 | 글과 단어 타임스탬프가 CPU와 같음(한국어 10초, 26초 샘플) |
 | Whisper large-v3-turbo | 1.67 GB, 1.5초 | 글이 CPU와 같음 |
 
-아래는 구간 하나를 전사하는 데 걸린 시간입니다(CPU 스레드 8개, 중간 결과 끔, 괄호 안은 encoder 시간). 온도는 측정을 시작할 때의 배터리 온도입니다.
+속도와 전력은 아래 "Galaxy S25의 속도와 전성비"에 있습니다.
 
-| 모델 | 실행 장치 | 음성 4.7초 | 음성 21.5초 | 온도 |
-|---|---|---|---|---|
-| Cohere Transcribe 2 Nano Q8_0 | CPU | 0.39초 (232 ms) | 1.40초 (980 ms) | 30도 |
-| Cohere Transcribe 2 Nano Q8_0 | NPU | 0.33초 (166 ms) | 0.87초 (266 ms) | 30도 |
-| Cohere Transcribe 2 Q8_0 | CPU | 2.78초 (2,331 ms) | 11.56초 (9,698 ms) | 39도 |
-| Cohere Transcribe 2 Q8_0 | NPU | 1.63초 (1,140 ms) | 3.33초 (1,651 ms) | 37도 |
-| Whisper large-v3-turbo Q8_0 | CPU | 26.50초 (24,826 ms) | 재지 않음 | 40도 |
-| Whisper large-v3-turbo Q8_0 | NPU | 0.89초 (419 ms) | 2.33초 (451 ms) | 40도 |
+## Galaxy S25의 속도와 전성비
 
-```mermaid
-xychart-beta horizontal
-    title "음성 21.5초 구간의 처리 시간 (초)"
-    x-axis ["Cohere Transcribe 2 Nano, CPU", "Cohere Transcribe 2 Nano, NPU", "Cohere Transcribe 2, CPU", "Cohere Transcribe 2, NPU", "Whisper large-v3-turbo, NPU"]
-    y-axis "초" 0 --> 12
-    bar [1.40, 0.87, 11.56, 3.33, 2.33]
-```
+2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 모델 6개와 실행 장치의 조합 22개를 앱의 성능 측정(`--ei bench`)으로 잰 결과입니다. 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
-- NPU의 encoder는 정해진 길이의 입력을 받으므로 음성이 4.5배 길어져도 encoder 시간은 1.1~1.6배. 긴 구간일수록 CPU와 차이가 큼
-- Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 구간마다 25초가 걸리고, NPU에서는 0.4초
-- CPU 시간은 기기 온도에 따라 크게 달라짐. Nano의 음성 4.7초 구간이 30도에서 0.39초, 41도에서 0.89초. Cohere Transcribe 2와 Whisper는 37~40도에서만 측정
+| 항목 | 값 |
+|---|---|
+| 기기 상태 | 충전기 분리, 화면 켬, 잠금 해제 |
+| 설정 | CPU 스레드 8개, 언어 ko, 단어 타임스탬프와 화자 구분과 중간 결과 끔 |
+| 음성 | 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 45초 이상 번갈아 전사 |
+| 온도 | 조합마다 기기 표면 온도(SKIN) 36.1~36.5도에서 시작, 40.3~44.1도에서 종료 |
+| 전력 | 배터리 전류와 전압의 곱. 쉴 때의 전력은 전사 직전 10초의 평균(0.67~1.24 W) |
+| 음성 1분당 에너지 | (전사 중 전력 - 쉴 때의 전력) × 전사 시간 ÷ 음성 길이 × 60 |
+| 횟수 | 조합마다 한 번 |
+
+<img src="docs/bench-speed.png" width="900" alt="모델과 실행 장치별 음성 1분 전사 시간">
+
+<img src="docs/bench-energy.png" width="900" alt="모델과 실행 장치별 음성 1분당 에너지">
+
+| 모델 | 실행 장치 | 음성 1분 전사 시간 | 실시간 대비 | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4배 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1배 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
+| Cohere Transcribe 2 Nano Q8_0 | GPU (Vulkan) | 10.4초 | 5.8배 | 7.92 W | 0.83 W | 73.6 J | 82.2 J | 2,660 ms, 473 ms |
+| Cohere Transcribe 2 Nano Q8_0 | GPU (OpenCL) | 12.7초 | 4.7배 | 5.64 W | 0.83 W | 61.2 J | 71.7 J | 410 ms, 4,144 ms |
+| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3배 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
+| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4배 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
+| Cohere Transcribe 2 Q8_0 | GPU (Vulkan) | 51.6초 | 1.2배 | 7.79 W | 0.73 W | 364.5 J | 402.2 J | 14,673 ms, 861 ms |
+| Cohere Transcribe 2 Q8_0 | GPU (OpenCL) | 16.6초 | 3.6배 | 6.40 W | 0.92 W | 90.8 J | 106.1 J | 1,110 ms, 4,579 ms |
+| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5배 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
+| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7배 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
+| Cohere Transcribe 2 Q4_K_M | GPU (Vulkan) | 실행 오류 | | | | | | |
+| Cohere Transcribe 2 Q4_K_M | GPU (OpenCL) | 14.4초 | 4.2배 | 7.62 W | 0.94 W | 96.2 J | 109.8 J | 1,294 ms, 3,551 ms |
+| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3배 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
+| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8배 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
+| Whisper large-v3-turbo Q8_0 | GPU (Vulkan) | 결과가 틀려 쓰지 않음 | | | | | | |
+| Whisper large-v3-turbo Q8_0 | GPU (OpenCL) | 44.3초 | 1.4배 | 6.64 W | 0.76 W | 260.5 J | 294.0 J | 1,830 ms, 12,812 ms |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 14.5초 | 4.1배 | 9.95 W | 0.86 W | 131.7 J | 144.2 J | 1,696 ms, 3,615 ms |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 지원하지 않음 | | | | | | |
+| Qwen3-ASR 0.6B Q8_0 | GPU (Vulkan) | 24.9초 | 2.4배 | 7.71 W | 0.79 W | 172.2 J | 191.9 J | 2,500 ms, 5,731 ms |
+| Qwen3-ASR 0.6B Q8_0 | GPU (OpenCL) | 93.1초 | 0.6배 | 4.17 W | 0.73 W | 320.3 J | 388.3 J | 1,328 ms, 33,524 ms |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 25.8초 | 2.3배 | 10.38 W | 0.76 W | 247.9 J | 267.5 J | 2,094 ms, 7,594 ms |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 지원하지 않음 | | | | | | |
+| Qwen3-ASR 1.7B Q8_0 | GPU (Vulkan) | 55.8초 | 1.1배 | 8.08 W | 0.67 W | 413.1 J | 450.6 J | 3,620 ms, 15,448 ms |
+| Qwen3-ASR 1.7B Q8_0 | GPU (OpenCL) | 142.4초 | 0.4배 | 6.13 W | 0.83 W | 754.3 J | 872.6 J | 635 ms, 48,400 ms |
+
+- 모든 모델에서 가장 빠른 실행 장치가 에너지도 가장 적게 씀. NPU용 encoder가 있는 네 모델은 NPU, Qwen3-ASR 두 모델은 CPU
+- NPU의 encoder는 정해진 길이의 입력을 받으므로 음성 길이와 무관하게 시간이 일정함. 5.4초 음성과 21.5초 음성의 encoder 시간이 Nano 132 ms와 131 ms, Cohere Transcribe 2 Q8_0 989 ms와 995 ms, Whisper 404 ms와 433 ms
+- Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 5.4초 음성에 10.1초가 걸림
+- GPU (OpenCL)은 encoder가 CPU보다 빠르지만 토큰마다 실행하는 decoder가 느림. Cohere Transcribe 2 Q4_K_M과 Whisper에서만 CPU보다 빠르고, Cohere Transcribe 2 Q8_0까지 세 모델에서 CPU보다 에너지를 적게 씀
+- GPU (Vulkan)은 통과한 네 모델 모두에서 CPU보다 느리고 에너지도 많이 씀
+- Qwen3-ASR은 처리 시간의 대부분이 decoder(언어 모델)에 있음. 21.5초 음성에서 1.7B는 9.7초 가운데 7.6초, 0.6B는 5.4초 가운데 3.6초
+- 시작 온도의 영향이 큼. Nano를 CPU로 33.2도에서 시작하면 음성 1분 전사 시간이 3.4초, 36.4도에서 시작하면 4.2초
+
+### Pareto frontier
+
+속도(음성 1분 전사 시간), 전성비(음성 1분당 에너지), 전사 정확도(한국어 글자 오류율) 세 축에서 다른 조합보다 모두 나쁘지는 않은 조합을 골랐습니다. 정확도는 이 측정에서 재지 않고 두 자료의 값을 옮겨 적었습니다.
+
+| 정확도 자료 | 내용 |
+|---|---|
+| 모델 카드 | Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율. 양자화하지 않은 원본 모델의 값이고, Whisper large-v3-turbo는 값이 없어 whisper-large-v3의 값을 씀 |
+| catalog | transcribe.cpp의 `catalog/`가 Q8_0 GGUF로 FLEURS 한국어 382문장을 잰 값. 위 "모델" 표의 값과 같음 |
+
+<img src="docs/bench-pareto.png" width="820" alt="속도, 전성비, 전사 정확도의 Pareto frontier">
+
+| 모델 | 가장 빠른 실행 장치 | 음성 1분 전사 시간 | 음성 1분당 에너지 | 글자 오류율(모델 카드) | 글자 오류율(catalog) | frontier |
+|---|---|---:|---:|---:|---:|---|
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 14.7 J | 2.67% | 4.77% | O |
+| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 34.8 J | 2.69% | 5.24% |  |
+| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 35.7 J | 2.28% | 값 없음 | O |
+| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 40.5 J | 2.28% | 4.05% |  |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 14.5초 | 131.7 J | 3.28% | 5.82% |  |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 25.8초 | 247.9 J | 2.67% | 4.60% |  |
+
+- 모델마다 가장 빠른 조합끼리 비교하면 시간과 에너지의 순서가 같음. 그래서 frontier는 자기보다 비용이 낮은 모든 모델보다 정확한 모델로 정해짐
+- 모델 카드 기준의 frontier는 Nano / NPU와 Cohere Transcribe 2 Q4_K_M / NPU. catalog 기준으로는 Q4_K_M의 값이 없어 Nano / NPU와 Cohere Transcribe 2 Q8_0 / NPU
+- Cohere Transcribe 2의 Q4_K_M과 Q8_0은 NPU에서 같은 encoder를 쓰고, 둘의 차이는 한 번 잰 값의 오차 범위 안
+- 두 자료 모두 양자화와 NPU 변환(fp16)이 정확도에 주는 영향을 담지 않음. catalog 값의 95% 신뢰 구간은 모델끼리 서로 겹침
+- 사용자가 S25에서 쓴 체감으로는 Qwen3-ASR 1.7B가 한국어를 가장 잘 받아씀. 이 순서를 따르면 Qwen3-ASR 1.7B / CPU가 frontier에 추가됨
 
 ## 모델
 
@@ -458,14 +515,18 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez keep` | `true`면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙임 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델과 실행 장치에 저장해 둔 "GPU 결과 검증" 결과를 지우고 다시 검증 |
+| `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |
+| `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 
-`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
+`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다.
+
+성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 스크립트는 [tools/bench/](tools/bench/README.md)에 있습니다.
 
 ## 검증 결과
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, GPU 결과 검증 8, 스테레오 합치기 7, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 본문 4, 화자 발화 시간 정리 4) | 79개 통과 |
+| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, GPU 결과 검증 8, 스테레오 합치기 7, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 전력 기록 5, 본문 4, 화자 발화 시간 정리 4) | 84개 통과 |
 | lint | `pwsh scripts/build.ps1 :app:lintDebug` | 오류 0, 경고 13(대부분 더 새 버전 안내) |
 | arm64-v8a, x86_64 빌드 | NDK 28.2로 release APK 생성 | 성공 |
 | 앱 전체 동작 | Android 15 x86_64 에뮬레이터에 release APK 설치 후 자동 시험 | 아래 표 |
@@ -546,9 +607,11 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 ### 검증하지 못한 것
 
-- S25의 화면 동작. S25는 잠금 화면인 채로 자동 시험만 실행했습니다. GPU로 실행할 때 화면 멈춤이 없어졌는지, 화면 구성이 S25에서 어떻게 보이는지는 확인하지 못했습니다.
-- S25의 발열과 장시간 사용. 위 측정은 구간 한두 개를 전사한 값입니다. 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
-- S25에서 실행하지 않은 GPU 조합. 위 "Galaxy S25의 GPU" 표에서 "실행하지 않음"으로 적은 칸과 Cohere Transcribe 2 Q8_0입니다. Cohere Transcribe 2 Q4_K_M이 Vulkan에서 pipeline 생성에 실패하는 원인도 찾지 못했습니다.
+- S25의 화면 동작. 자동 시험과 성능 측정만 실행했고 화면은 보지 않았습니다. GPU로 실행할 때 화면 멈춤이 없어졌는지, 화면 구성이 S25에서 어떻게 보이는지는 확인하지 못했습니다.
+- S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
+- S25의 Vulkan에서 검증에 실패하는 두 조합의 원인. Cohere Transcribe 2 Q4_K_M은 첫 전사에서 backend error를 내고, Whisper large-v3-turbo는 두 번째 전사부터 첫 전사의 글을 다시 냅니다.
+- 전사 정확도. 오류율을 직접 재지 않았습니다. "Galaxy S25의 속도와 전성비"의 정확도는 모델 카드와 transcribe.cpp의 측정값입니다.
+- 성능 측정의 반복. 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
 - NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 세 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
@@ -588,6 +651,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `scripts/setup.ps1`, `scripts/build.ps1`, `scripts/gen_opencl_loader.py` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트, OpenCL loader 생성기 |
 | `scripts/fetch_qnn_headers.py` | Qualcomm AI Runtime SDK에서 QNN header만 받는 스크립트 |
 | `tools/npu/` | Cohere Transcribe 2의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
+| `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 스크립트 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `.github/workflows/` | PR 검사, 릴리스 |
 | `third_party/`, `.toolchain/`, `models/`, `.signing/` | 내려받은 소스, SDK, 모델, 서명 키(git 제외) |

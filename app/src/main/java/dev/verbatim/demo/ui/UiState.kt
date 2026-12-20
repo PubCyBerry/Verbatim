@@ -149,6 +149,8 @@ data class UiState(
     /** 지금 고른 모델을 각 장치가 올바르게 실행하는지 확인한 결과. key는 [ComputeDevice.id]. */
     val deviceChecks: Map<String, DeviceCheck> = emptyMap(),
     val recording: Boolean = false,
+    /** adb로 실행한 성능 측정이 진행 중인지 여부. */
+    val benchmarking: Boolean = false,
     /** 재생 중인 샘플 이름. 마이크 입력이면 null. */
     val sampleTitle: String? = null,
     val segments: List<SegmentUi> = emptyList(),

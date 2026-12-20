@@ -1,6 +1,8 @@
 package dev.verbatim.demo.ui
 
 import android.app.Application
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.system.Os
 import android.util.Log
@@ -12,12 +14,14 @@ import dev.verbatim.demo.audio.WavAssetSource
 import dev.verbatim.demo.audio.decodeWav
 import dev.verbatim.demo.engine.AsrEngine
 import dev.verbatim.demo.engine.AsrResult
+import dev.verbatim.demo.engine.Clip
 import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.engine.ComputeDevices
 import dev.verbatim.demo.engine.DeviceCheck
 import dev.verbatim.demo.engine.DeviceCheckStore
 import dev.verbatim.demo.engine.DiarEngine
 import dev.verbatim.demo.engine.NativeGuard
+import dev.verbatim.demo.engine.PowerSampler
 import dev.verbatim.demo.engine.VadEngine
 import dev.verbatim.demo.model.DownloadState
 import dev.verbatim.demo.model.ModelCatalog
@@ -38,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,12 +77,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val checks = DeviceCheckStore(app, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt())
 
     /** GPU나 NPU가 올바른 결과를 내는지 확인할 때 전사하는 음성과 그 내용. */
-    private val checkClips: List<Pair<FloatArray, String>> by lazy {
+    private val checkClips: List<Pair<FloatArray, String>> by lazy { DeviceCheck.CLIPS.map { cut(it) to it.reference } }
+
+    /** 성능 측정에서 되풀이해 전사하는 음성. */
+    private val benchClips: List<FloatArray> by lazy { BENCH_CLIPS.map(::cut) }
+
+    private fun cut(clip: Clip): FloatArray {
+        val audio = decodeWav(getApplication<Application>().assets.open(clip.asset).use { it.readBytes() })
         val perMs = AsrEngine.SAMPLE_RATE / 1000
-        DeviceCheck.CLIPS.map { clip ->
-            val audio = decodeWav(app.assets.open(clip.asset).use { it.readBytes() })
-            audio.copyOfRange(clip.startMs * perMs, minOf(audio.size, clip.endMs * perMs)) to clip.reference
-        }
+        return audio.copyOfRange(clip.startMs * perMs, minOf(audio.size, clip.endMs * perMs))
     }
 
     /** VAD와 구간 분할을 순서대로 처리하는 직렬 dispatcher. */
@@ -920,28 +928,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.e(TAG, "AUTOTEST_FAIL unknown sample '$sampleKey' (${Samples.all.joinToString { it.key }})")
                 return@launch
             }
-            recordJob?.cancelAndJoin()
-            backendsJob.join()
-            val deviceId = when (device) {
-                null -> null
-                ComputeDevice.CPU_ID -> ComputeDevice.CPU_ID
-                else -> devices.firstOrNull { it.id == device || it.backend == device }?.id
-            }
-            if (device != null && deviceId == null) {
-                Log.e(TAG, "AUTOTEST_FAIL unknown device '$device' (${devices.joinToString { it.id }})")
-                return@launch
-            }
-            if (recheck) {
-                devices.firstOrNull { it.id == deviceId }?.let { checks.remove(overrides(_state.value.settings).modelId, it) }
-            }
-            updateSettings { overrides(it).copy(device = deviceId ?: it.device) }
-            engineJob?.join()
-            labelerJob?.join()
-            val ready = _state.value.engine as? EngineUi.Ready
-            if (ready == null) {
-                Log.e(TAG, "AUTOTEST_FAIL engine not ready: ${_state.value.engine}")
-                return@launch
-            }
+            val ready = autotestEngine(device, recheck, overrides) ?: return@launch
             if (!keep) clear()
             val worker = engine?.worker
             worker?.skipSlowPartials = partialBudget
@@ -989,6 +976,126 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 자동 시험에 쓸 모델을 [device]에 연다. 열지 못하면 이유를 logcat에 남기고 null을 돌려준다. */
+    private suspend fun autotestEngine(device: String?, recheck: Boolean, overrides: (Settings) -> Settings): EngineUi.Ready? {
+        recordJob?.cancelAndJoin()
+        backendsJob.join()
+        val deviceId = when (device) {
+            null -> null
+            ComputeDevice.CPU_ID -> ComputeDevice.CPU_ID
+            else -> devices.firstOrNull { it.id == device || it.backend == device }?.id
+        }
+        if (device != null && deviceId == null) {
+            Log.e(TAG, "AUTOTEST_FAIL unknown device '$device' (${devices.joinToString { it.id }})")
+            return null
+        }
+        if (recheck) {
+            devices.firstOrNull { it.id == deviceId }?.let { checks.remove(overrides(_state.value.settings).modelId, it) }
+        }
+        updateSettings { overrides(it).copy(device = deviceId ?: it.device) }
+        engineJob?.join()
+        labelerJob?.join()
+        val ready = _state.value.engine as? EngineUi.Ready
+        if (ready == null) Log.e(TAG, "AUTOTEST_FAIL engine not ready: ${_state.value.engine}")
+        return ready
+    }
+
+    /**
+     * adb로 실행하는 성능 측정. 내장 샘플에서 잘라 낸 짧은 음성과 긴 음성을 쉬지 않고 번갈아 전사하면서
+     * 걸린 시간과 배터리 전력을 잰다. VAD와 화면 갱신은 거치지 않는다. 결과는 logcat(tag Verbatim)과
+     * 앱 전용 외부 저장소의 `bench/last.txt`에 남긴다.
+     *
+     * `adb shell am start -n dev.verbatim.demo/.MainActivity --ei bench 60 --es model nano-q8_0 --es device npu`
+     *
+     * @param minSec 전사를 되풀이하는 최소 시간(초). 이 시간이 지난 뒤 음성 묶음을 끝까지 전사하면 멈춘다.
+     * @param idleSec 전사를 시작하기 전에 아무것도 하지 않으면서 전력을 재는 시간(초)
+     * @param device [runAutotest]와 같다. 모델이 그 장치에 올라가지 않으면 측정하지 않는다.
+     */
+    fun runBench(minSec: Int, idleSec: Int, device: String?, recheck: Boolean, overrides: (Settings) -> Settings) {
+        viewModelScope.launch {
+            // 모델을 여는 동안 화면이 꺼지면 화면이 꺼진 채로 전력을 재게 되므로 처음부터 화면을 켜 둔다.
+            _state.update { it.copy(benchmarking = true) }
+            try {
+                bench(minSec, idleSec, device, recheck, overrides)
+            } finally {
+                _state.update { it.copy(benchmarking = false) }
+            }
+        }
+    }
+
+    private suspend fun bench(minSec: Int, idleSec: Int, device: String?, recheck: Boolean, overrides: (Settings) -> Settings) {
+        val ready = autotestEngine(device, recheck, overrides) ?: return
+        val asr = engine?.asr ?: return
+        val settings = _state.value.settings
+        if (device != null && device != ComputeDevice.CPU_ID && !asr.accelerated) {
+            Log.e(TAG, "AUTOTEST_FAIL model=${ready.spec.id} opened on CPU instead of $device " +
+                _state.value.deviceChecks.values.firstOrNull { !it.passed }?.reason.orEmpty())
+            return
+        }
+        val app = getApplication<Application>()
+        val power = app.getSystemService(PowerManager::class.java)
+        // 기기가 발열 때문에 성능을 낮춘 정도. 0이면 낮추지 않은 상태다.
+        fun thermal(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+        val report = StringBuilder()
+        fun out(line: String) {
+            Log.i(TAG, line)
+            report.appendLine(line)
+        }
+        val clips = benchClips
+        val sampler = PowerSampler(app)
+        out("BENCH_BEGIN model=${ready.spec.id} backend=${ready.backend} threads=${ready.threads} loadMs=${ready.loadMs} " +
+            "language=${settings.language ?: "auto"} clean=${settings.clean} minSec=$minSec idleSec=$idleSec " +
+            "plugged=${sampler.plugged} thermal=${thermal()} " +
+            "clips=" + clips.joinToString(",") { String.format(Locale.US, "%.2f", it.size.toFloat() / AsrEngine.SAMPLE_RATE) })
+        try {
+            sampler.start()
+            val idleStart = SystemClock.elapsedRealtime()
+            delay(idleSec * 1000L)
+            val workStart = SystemClock.elapsedRealtime()
+            var rounds = 0
+            var audioMs = 0L
+            var wallMs = 0L
+            val completed = withContext(Dispatchers.Default) {
+                while (true) {
+                    for ((index, pcm) in clips.withIndex()) {
+                        val r = asr.transcribe(pcm, pcm.size, settings.language, settings.clean)
+                        out(String.format(Locale.US, "BENCH_RUN round=%d clip=%d status=%d audio=%.2fs wall=%.3fs mel=%.0f enc=%.0f dec=%.0f text=%s",
+                            rounds, index, r.status, r.audioMs / 1000f, r.wallMs / 1000f, r.melMs, r.encodeMs, r.decodeMs, r.text))
+                        if (!r.usable) return@withContext false
+                        audioMs += r.audioMs
+                        wallMs += r.wallMs
+                    }
+                    rounds++
+                    if (SystemClock.elapsedRealtime() - workStart >= minSec * 1000L || rounds >= BENCH_MAX_ROUNDS) break
+                }
+                true
+            }
+            val workEnd = SystemClock.elapsedRealtime()
+            val samples = sampler.stop()
+            if (!completed) {
+                Log.e(TAG, "AUTOTEST_FAIL transcription failed")
+                return
+            }
+            // 시각은 측정을 시작한 때부터 센 ms로 적는다.
+            PowerSampler.changes(samples).chunked(80).forEach { chunk ->
+                out("BENCH_SAMPLES " + chunk.joinToString(";") { "${it.timeMs - idleStart},${it.microAmps},${it.milliVolts},${it.microAmpHours}" })
+            }
+            out(String.format(Locale.US, "BENCH_END rounds=%d audio=%.2fs wall=%.2fs rtf=%.3f idleMs=%d workMs=%d bootMs=%d " +
+                "samples=%d idleMw=%.0f workMw=%.0f plugged=%b thermal=%d peakRss=%dMB",
+                rounds, audioMs / 1000f, wallMs / 1000f, if (audioMs > 0) wallMs.toFloat() / audioMs else 0f,
+                workStart - idleStart, workEnd - workStart, idleStart, samples.size,
+                PowerSampler.meanMilliWatts(samples, idleStart, workStart), PowerSampler.meanMilliWatts(samples, workStart, workEnd),
+                sampler.plugged, thermal(), ProcessMemory.peakRssBytes() shr 20))
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    File(app.getExternalFilesDir(null), "bench").apply { mkdirs() }.resolve("last.txt").writeText(report.toString())
+                }.onFailure { Log.w(TAG, "could not write the bench report", it) }
+            }
+        } finally {
+            sampler.stop()
+        }
+    }
+
     /** `file:<이름>` 형식의 key가 가리키는 WAV 파일. 형식이 다르거나 파일이 없으면 null. */
     private fun autotestFile(key: String): Sample? {
         val name = key.removePrefix(AUTOTEST_FILE_PREFIX)
@@ -1000,6 +1107,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val TAG = "Verbatim"
         private const val AUTOTEST_FILE_PREFIX = "file:"
+        private const val BENCH_MAX_ROUNDS = 500
+
+        /** 성능 측정에 쓰는 음성. 한국어 10초 샘플과 26초 샘플에서 말소리가 있는 부분이다. */
+        private val BENCH_CLIPS = listOf(
+            DeviceCheck.CLIPS[0],
+            Clip(
+                "samples/ko_26s.wav", startMs = 1800, endMs = 23300,
+                reference = "미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 " +
+                    "이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다",
+            ),
+        )
         private const val VAD_ASSET = "silero-vad-v6.2-F32.gguf"
         private const val MAX_SEGMENTS = 200
         private const val FREE_SPACE_MARGIN = 64L shl 20
