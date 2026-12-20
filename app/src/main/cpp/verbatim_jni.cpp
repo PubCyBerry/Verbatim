@@ -269,6 +269,9 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
         } else {
             err = std::string("no NPU encoder for the ") + arch + " family";
         }
+        if (err.empty() && h->npu_whisper == nullptr && h->npu_cohere == nullptr) {
+            err = "could not load " + npu_dir;
+        }
         if (!err.empty()) {
             transcribe_session_free(h->session);
             delete h;

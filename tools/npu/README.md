@@ -75,6 +75,7 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 | `check_encoder.py` | ONNX를 ONNX Runtime(fp32)으로 실행해 transcribe.cpp의 dump와 비교. `--outputs`를 주면 다른 곳에서 실행한 출력을 비교 |
 | `fp16_ranges.py` | 실제 음성의 mel로 모든 중간값의 최댓값을 구해 fp16 범위를 넘는 tensor가 있는지 확인 |
 | `sim/run_graph.cpp` | 앱의 실행 코드(`app/src/main/cpp/npu/qnn_runner.cpp`)로 context binary를 PC의 HTP 시뮬레이터에서 실행 |
+| `sim/run_encoder.cpp` | 앱의 연결 코드(`whisper_npu.cpp`, `cohere_npu.cpp`)까지 같은 시뮬레이터에서 실행해 transcribe.cpp에 넘기는 값을 파일로 저장 |
 | `gguf_reader.py` | numpy만 쓰는 GGUF reader |
 
 기준값은 transcribe.cpp를 PC에서 빌드해 `TRANSCRIBE_DUMP_DIR=<폴더>`, `TRANSCRIBE_COHERE_V2_DUMP_LEVEL=light`로 실행하면 나옵니다. 아래는 컨테이너 안에서 실행하는 순서입니다(`/tools`는 이 폴더, `/npu`는 `app/src/main/cpp/npu`, `/ref`는 dump 폴더).
