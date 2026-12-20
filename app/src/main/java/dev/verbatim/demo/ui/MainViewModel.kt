@@ -71,11 +71,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val guard = NativeGuard(app)
     private val checks = DeviceCheckStore(app, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt())
 
-    /** GPU나 NPU가 올바른 결과를 내는지 확인할 때 전사하는 음성. 내용은 [DeviceCheck.REFERENCE]. */
-    private val checkClip: FloatArray by lazy {
-        val audio = decodeWav(app.assets.open(CHECK_ASSET).use { it.readBytes() })
+    /** GPU나 NPU가 올바른 결과를 내는지 확인할 때 전사하는 음성과 그 내용. */
+    private val checkClips: List<Pair<FloatArray, String>> by lazy {
         val perMs = AsrEngine.SAMPLE_RATE / 1000
-        audio.copyOfRange(DeviceCheck.CLIP_START_MS * perMs, minOf(audio.size, DeviceCheck.CLIP_END_MS * perMs))
+        DeviceCheck.CLIPS.map { clip ->
+            val audio = decodeWav(app.assets.open(clip.asset).use { it.readBytes() })
+            audio.copyOfRange(clip.startMs * perMs, minOf(audio.size, clip.endMs * perMs)) to clip.reference
+        }
     }
 
     /** VAD와 구간 분할을 순서대로 처리하는 직렬 dispatcher. */
@@ -206,7 +208,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** GPU나 NPU로 연 모델로 내용을 아는 음성을 전사해 보고 결과를 저장한다. */
     private fun checkDevice(asr: AsrEngine, spec: ModelSpec, device: ComputeDevice): DeviceCheck {
-        val check = runCatching { DeviceCheck.run(asr, checkClip) }
+        val check = runCatching { DeviceCheck.run(asr, checkClips) }
             .getOrElse { DeviceCheck(passed = false, reason = "실행 오류 (${it.message})", audioMs = 0, wallMs = 0) }
         checks.put(spec.id, device, check)
         Log.i(TAG, String.format(Locale.US, "device check: model=%s device=%s passed=%b audio=%.2fs wall=%.2fs %s",
@@ -999,7 +1001,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val TAG = "Verbatim"
         private const val AUTOTEST_FILE_PREFIX = "file:"
         private const val VAD_ASSET = "silero-vad-v6.2-F32.gguf"
-        private const val CHECK_ASSET = "samples/ko_10s.wav"
         private const val MAX_SEGMENTS = 200
         private const val FREE_SPACE_MARGIN = 64L shl 20
 

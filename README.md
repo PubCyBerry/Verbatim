@@ -174,15 +174,15 @@ arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm�
 
 ### GPU 결과 검증
 
-GPU driver에 따라 연산 결과가 틀리게 나올 수 있습니다. v0.3.0을 Galaxy S25의 Vulkan으로 실행하면 전사 결과가 `=== === ===`로 채워졌습니다. 그래서 GPU에 모델을 처음 올릴 때 내용을 아는 음성(내장 한국어 샘플의 5.4초 구간)을 전사해 기준 글과 비교합니다(`DeviceCheck.kt`).
+GPU driver에 따라 연산 결과가 틀리게 나올 수 있습니다. v0.3.0을 Galaxy S25의 Vulkan으로 실행하면 전사 결과가 `=== === ===`로 채워졌습니다. 그래서 GPU에 모델을 처음 올릴 때 내용을 아는 음성 두 개(내장 한국어 샘플의 5.4초 구간과 6.4초 구간)를 이어서 전사해 각각 기준 글과 비교합니다(`DeviceCheck.kt`). 음성 하나로는 두 번째 전사부터 첫 전사의 글을 다시 내는 조합을 찾지 못합니다.
 
 ```mermaid
 flowchart TD
     open["GPU에 모델 올리기"] --> known{"이 모델과 장치의<br/>검증 결과"}
     known -- "통과로 저장됨" --> gpu["GPU로 실행"]
     known -- "실패로 저장됨" --> cpu["CPU로 열기"]
-    known -- "없음" --> run["내장 음성 5.4초 전사"]
-    run --> sim{"기준 글과의 유사도<br/>0.8 이상"}
+    known -- "없음" --> run["내장 음성 두 개를<br/>이어서 전사"]
+    run --> sim{"두 결과 모두 기준 글과의<br/>유사도 0.8 이상"}
     sim -- "예" --> gpu
     sim -- "아니오" --> cpu
 ```
@@ -224,12 +224,14 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | 모델 | Vulkan | OpenCL | CPU |
 |---|---|---|---|
 | Cohere Transcribe 2 Nano Q8_0 | 검증 통과, 0.22 | 검증 통과, 0.24 | 0.08 |
-| Whisper large-v3-turbo Q8_0 | 검증 통과, 3.91 | 검증 통과, 2.01 | 5.59 |
+| Whisper large-v3-turbo Q8_0 | 음성 하나로 검증하던 v0.5.0까지 통과, 3.91 | 검증 통과, 2.01 | 5.59 |
 | Qwen3-ASR 0.6B Q8_0 | 실행하지 않음 | 검증 통과, 2.08 | 0.54 |
 | Qwen3-ASR 1.7B Q8_0 | 실행하지 않음 | 검증 통과, 6.00 | 1.07 |
 | Cohere Transcribe 2 Q4_K_M | pipeline 생성 실패(`createComputePipeline: ErrorUnknown`)로 CPU 전환 | 실행하지 않음 | 실행하지 않음 |
 
 검증을 통과한 조합은 앱이 종료되지 않고 전사를 마쳤고, Qwen3-ASR 두 모델은 CPU와 같은 글을 냈습니다. 속도는 Whisper를 빼면 CPU보다 느리고, Whisper도 아래 "NPU 실행"의 값보다 느립니다. CPU 값은 Nano를 30도에서, 나머지를 40도에서 쟀습니다(배터리 온도). 기기가 잠금 화면인 채로 실행했으므로 화면 멈춤이 없어졌는지는 보지 못했습니다.
+
+Whisper large-v3-turbo의 Vulkan은 두 번째 전사부터 첫 전사의 글을 다시 냈습니다. 음성 두 개로 검증하도록 바꾼 뒤로는 검증에서 걸려 CPU로 열립니다. 원인은 찾지 못했습니다.
 
 ### transcribe.cpp에 적용하는 수정
 
@@ -463,7 +465,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, 스테레오 합치기 7, GPU 결과 검증 5, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 본문 4, 화자 발화 시간 정리 4) | 76개 통과 |
+| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, GPU 결과 검증 8, 스테레오 합치기 7, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 본문 4, 화자 발화 시간 정리 4) | 79개 통과 |
 | lint | `pwsh scripts/build.ps1 :app:lintDebug` | 오류 0, 경고 13(대부분 더 새 버전 안내) |
 | arm64-v8a, x86_64 빌드 | NDK 28.2로 release APK 생성 | 성공 |
 | 앱 전체 동작 | Android 15 x86_64 에뮬레이터에 release APK 설치 후 자동 시험 | 아래 표 |
