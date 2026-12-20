@@ -1,17 +1,20 @@
-// Runs the app's NPU encoders (app/src/main/cpp/npu/whisper_npu, cohere_npu)
+// Runs the app's NPU encoders (app/src/main/cpp/npu/whisper_npu, cohere_npu, qwen_npu)
 // outside the app, on the PC's HTP simulator, and writes what they hand to
 // transcribe.cpp. The app's own code does the layout conversions, so this
 // checks them without a phone.
 //
 //   run_encoder whisper <encoder.bin> <mel.raw> <out_dir> [n_layers n_enc_frames d_model]
 //   run_encoder cohere  <dir>         <mel.raw> <out_dir> <d_enc> <d_dec>
+//   run_encoder qwen    <dir>         <mel.raw> <out_dir> <d_out>
 //
 // mel.raw is float32 [n_mels][frames], n_mels = 128.
 //   whisper writes k.raw and v.raw, [layer][frame][d_model].
 //   cohere  writes enc_dec.raw [frame][d_dec], ctc_hidden.raw and wbh_hidden.raw [frame][d_enc].
+//   qwen    writes enc_out.raw [token][d_out], the tokens the audio has.
 
 #include "cohere_npu.h"
 #include "layout.h"
+#include "qwen_npu.h"
 #include "whisper_npu.h"
 
 #include <cstdio>
@@ -79,11 +82,30 @@ int run_cohere(const std::string & dir, const std::vector<float> & mel, const st
            !write_file(out + "/wbh_hidden.raw", wbh);
 }
 
+int run_qwen(const std::string & dir, const std::vector<float> & mel, const std::string & out, int d_out) {
+    std::string err;
+    auto        enc = QwenEncoder::load(dir, err);
+    if (enc == nullptr) {
+        std::fprintf(stderr, "load: %s\n", err.c_str());
+        return 1;
+    }
+    // transcribe.cpp's compute_encoder_timing: 100 mel frames a chunk, three stride-2 convolutions on each.
+    constexpr int k_chunk      = 100;
+    const auto    after_cnn    = [](int n) { return (((n + 1) / 2 + 1) / 2 + 1) / 2; };
+    const int     n_mel_frames = static_cast<int>(mel.size()) / k_n_mels;
+    const int     n_chunks     = (n_mel_frames + k_chunk - 1) / k_chunk;
+    const int     n_frames     = (n_chunks - 1) * after_cnn(k_chunk) + after_cnn(n_mel_frames - (n_chunks - 1) * k_chunk);
+    std::vector<float> enc_out(static_cast<size_t>(n_frames) * d_out);
+    const int          rc = QwenEncoder::encode(enc.get(), mel.data(), k_n_mels, n_mel_frames, n_frames, enc_out.data(), d_out);
+    std::printf("encode: %d (%d mel frames of at most %d, %d tokens)\n", rc, n_mel_frames, enc->max_mel_frames(), n_frames);
+    return rc != 0 || !write_file(out + "/enc_out.raw", enc_out);
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
     if (argc < 5) {
-        std::fprintf(stderr, "usage: run_encoder whisper|cohere <encoder> <mel.raw> <out_dir> ...\n");
+        std::fprintf(stderr, "usage: run_encoder whisper|cohere|qwen <encoder> <mel.raw> <out_dir> ...\n");
         return 2;
     }
     const std::string  kind = argv[1];
@@ -104,6 +126,9 @@ int main(int argc, char ** argv) {
     }
     if (kind == "cohere" && argc >= 7) {
         return run_cohere(argv[2], mel, argv[4], std::atoi(argv[5]), std::atoi(argv[6]));
+    }
+    if (kind == "qwen" && argc >= 6) {
+        return run_qwen(argv[2], mel, argv[4], std::atoi(argv[5]));
     }
     std::fprintf(stderr, "unknown arguments\n");
     return 2;
