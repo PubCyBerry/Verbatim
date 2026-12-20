@@ -1,0 +1,53 @@
+diff --git a/src/causal_lm/causal_lm.cpp b/src/causal_lm/causal_lm.cpp
+index 08744f2..025a526 100644
+--- a/src/causal_lm/causal_lm.cpp
++++ b/src/causal_lm/causal_lm.cpp
+@@ -1068,18 +1068,19 @@ transcribe_status pack_gate_up(ggml_backend_t                   backend,
+     ggml_backend_buffer_set_usage(out_handles.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+ 
+     // Fill: concat-along-dim-1 is gate's bytes followed by up's bytes
+-    // (one CPU round-trip per block at load time).
++    // (one CPU round-trip per block at load time). The fused tensor goes up
++    // in a single write: ggml's OpenCL buffers read a whole quantized tensor
++    // from the pointer they are handed, whatever offset and size say.
+     std::vector<uint8_t> buf;
+     for (const size_t i : copied) {
+         const GateUpEntry & e          = entries[i];
+         ggml_tensor *       gate_up    = *e.gate_up_w_out;
+         const size_t        gate_bytes = ggml_nbytes(e.gate_w);
+         const size_t        up_bytes   = ggml_nbytes(e.up_w);
+-        buf.resize(std::max(gate_bytes, up_bytes));
++        buf.resize(gate_bytes + up_bytes);
+         ggml_backend_tensor_get(e.gate_w, buf.data(), 0, gate_bytes);
+-        ggml_backend_tensor_set(gate_up, buf.data(), 0, gate_bytes);
+-        ggml_backend_tensor_get(e.up_w, buf.data(), 0, up_bytes);
+-        ggml_backend_tensor_set(gate_up, buf.data(), gate_bytes, up_bytes);
++        ggml_backend_tensor_get(e.up_w, buf.data() + gate_bytes, 0, up_bytes);
++        ggml_backend_tensor_set(gate_up, buf.data(), 0, gate_bytes + up_bytes);
+     }
+ 
+     log_alias_summary(error_tag, n_aliased, entries.size(), aliased_bytes, skipped);
+diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
+index d6330d4..fc0bbe0 100644
+--- a/src/transcribe-load-common.cpp
++++ b/src/transcribe-load-common.cpp
+@@ -811,12 +811,17 @@ transcribe_status stream_tensor_data(const std::string &   path,
+             continue;
+         }
+ 
+-        const size_t chunk = std::min(nbytes, k_stage_chunk);
++        // ggml's OpenCL buffers convert a quantized tensor as it is uploaded
++        // and read the whole tensor from the pointer they are handed, whatever
++        // offset and size say: a partial write runs off the staging buffer.
++        const bool whole = ggml_is_quantized(t->type) && t->buffer != nullptr &&
++                           std::strcmp(ggml_backend_buft_name(ggml_backend_buffer_get_type(t->buffer)), "OpenCL") == 0;
++        const size_t chunk = whole ? nbytes : std::min(nbytes, k_stage_chunk);
+         if (staging.size() < chunk) {
+             staging.resize(chunk);
+         }
+         for (size_t done = 0; done < nbytes;) {
+-            const size_t n = std::min(nbytes - done, staging.size());
++            const size_t n = std::min(nbytes - done, chunk);
+             fin.read(reinterpret_cast<char *>(staging.data()), static_cast<std::streamsize>(n));
+             if (!fin) {
+                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
