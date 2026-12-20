@@ -116,7 +116,8 @@ Voxa의 command mode, styles, dictionary, snippets는 LLM이 필요해 넣지 �
 | **transcribe.cpp v0.6.0** (ggml, C API) | 채택. Cohere Transcribe 2 모델 카드에 등재된 런타임, clean 모드와 언어 자동 감지 지원, Whisper와 Qwen3-ASR도 같은 API로 실행, Silero VAD 포함, mmap 로드. Android 바인딩이 없어 NDK 빌드와 JNI 래퍼(`verbatim_jni.cpp`)를 직접 작성 |
 | sherpa-onnx + 비공식 ONNX int8 변환 | 변환본이 비공식이고 언어 지정이 필수 |
 | LiteRT-LM 패키지 | 영어 전용 패키징 |
-| ONNX + QNN(NPU) | 공개된 변환본이 Snapdragon X Elite와 SM8650용이라 S25(SM8750)와 맞지 않음 |
+| QNN(NPU)으로 모델 전체 실행 | 공개된 Cohere Transcribe 2 변환본이 Snapdragon X Elite와 SM8650용이라 S25(SM8750)와 맞지 않음. encoder만 QNN으로 실행하는 방식을 "NPU 실행"에 채택 |
+| LiteRT (CompiledModel API) | Snapdragon에서는 LiteRT도 같은 QNN HTP backend와 QAIRT 라이브러리를 호출하고, 모델을 TFLite로 한 번 더 변환해야 해서 NPU 경로에는 채택하지 않음. 모델 파일 하나로 NPU, GPU, CPU를 오가는 기능이 있어 GPU용 encoder 런타임 후보로 남김 |
 | 직접 만든 추론 엔진 | GPU에서 실행하려면 ggml의 Vulkan, OpenCL 연산 코드에 해당하는 것을 다시 써야 하고, NPU는 직접 만든 엔진으로도 Qualcomm의 QNN runtime을 거쳐야 해서 채택하지 않음 |
 
 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
@@ -176,10 +177,6 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | 화면 멈춤 | OpenCL context를 낮은 priority hint로 생성(`cl_qcom_priority_hint`), 연산 8개마다 `clFlush` | 위와 같음 |
 | Vulkan 오류 종료 | OpenCL 백엔드를 두 번째 GPU 경로로 추가 | llama.cpp는 Adreno에 OpenCL 백엔드를 권장 |
 
-### NPU
-
-NPU는 지원하지 않습니다. S25의 NPU(Hexagon)는 Qualcomm의 QNN runtime으로만 쓸 수 있고, 모델을 QNN용 고정 크기 그래프로 변환해야 합니다. Qualcomm AI Hub에 S25용 변환본이 공개된 모델은 Whisper large-v3-turbo뿐이고 Cohere Transcribe 2와 Qwen3-ASR은 없습니다. QNN runtime은 Qualcomm의 별도 license를 따르는 비공개 라이브러리입니다.
-
 ### transcribe.cpp에 적용하는 수정
 
 `scripts/setup.ps1`과 CI가 `patches/transcribe.cpp/`의 patch를 번호순으로 적용합니다.
@@ -190,6 +187,47 @@ NPU는 지원하지 않습니다. S25의 NPU(Hexagon)는 Qualcomm의 QNN runtime
 | `0002` | 위 표의 Vulkan 수정 |
 | `0003` | 위 표의 OpenCL 수정. kernel 소스를 header로 바꾸는 스크립트가 파일을 UTF-8로 읽게 함(한국어 Windows에서 빌드 실패) |
 | `0004` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
+| `0005` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
+
+## NPU 실행
+
+설정의 "실행 장치"에서 NPU를 고르면 모델의 encoder를 Snapdragon의 NPU(Hexagon HTP)에서 실행합니다. NPU는 입력 크기가 고정된 그래프를 Qualcomm의 QNN runtime으로 실행하므로, 입력 길이가 정해져 있는 encoder만 NPU용 파일로 바꿔 쓰고 토큰마다 반복 실행하는 decoder는 CPU에 둡니다.
+
+```mermaid
+flowchart LR
+    A["음성 구간"] --> M["mel<br>CPU"]
+    M --> E["encoder<br>NPU (QNN context binary)"]
+    E --> D["decoder<br>CPU (transcribe.cpp)"]
+    E --> H["단어 타임스탬프 head<br>CPU"]
+    D --> T["글"]
+    H --> W["단어 타임스탬프"]
+```
+
+| 모델 | NPU용 encoder | 준비 방법 |
+|---|---|---|
+| Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
+| Cohere Transcribe 2, Cohere Transcribe 2 Nano | F16 GGUF를 `tools/npu/convert.ps1`로 변환한 파일 | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
+| Qwen3-ASR | 없음 | NPU를 골라도 CPU로 실행 |
+
+| 항목 | 내용 |
+|---|---|
+| 대상 기기 | Snapdragon 8 Elite(Hexagon v79). APK에 이 세대의 라이브러리만 넣었고 NPU용 encoder도 이 SoC에 맞춰 컴파일된 파일 |
+| QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
+| 실행 코드 | `app/src/main/cpp/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
+| Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0005`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
+| Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
+| 길이 제한 | Cohere Transcribe 2의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
+| 결과 검증과 종료 대비 | "GPU 결과 검증"과 같은 절차를 NPU에도 적용. NPU를 확인하던 중 앱이 종료되면 다음 실행부터 NPU를 쓰지 않음 |
+| NPU가 없는 기기 | 실행 장치 목록과 모델 목록에 NPU 항목이 나오지 않음 |
+
+PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코드와 NPU용 encoder를 확인했습니다. S25의 NPU에서는 아직 실행하지 못했습니다.
+
+| 확인한 것 | 결과 |
+|---|---|
+| Whisper: AI Hub의 `encoder.bin`을 HTP 시뮬레이터로 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
+| Cohere Transcribe 2 Nano: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 8.8e-5 |
+| Cohere Transcribe 2 Nano: 변환한 context binary를 HTP 시뮬레이터(fp16)로 실행 | 출력의 cosine 유사도 0.9996 이상, 글과 단어 타임스탬프 8개가 CPU와 같음 |
+| Cohere Transcribe 2 Nano: 그래프 중간값의 크기 | mask 값(30,000)을 빼면 최댓값 2,628로 fp16 범위(65,504) 안 |
 
 ## 모델
 
@@ -215,7 +253,7 @@ NPU는 지원하지 않습니다. S25의 NPU(Hexagon)는 Qualcomm의 QNN runtime
 필요한 것: JDK 17, Android SDK Platform 36, NDK 28.2.13676358, CMake 3.31.6, Python 3, 빌드하는 PC용 C++ 컴파일러(Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang).
 
 ```powershell
-pwsh scripts/setup.ps1              # transcribe.cpp와 GPU 백엔드용 header 받기, patch 적용, local.properties 작성
+pwsh scripts/setup.ps1              # transcribe.cpp와 GPU 백엔드용 header, QNN header 받기, patch 적용, local.properties 작성
 pwsh scripts/setup.ps1 -InstallSdk  # Android SDK가 없을 때. .toolchain/android-sdk에 설치
 pwsh scripts/build.ps1              # app\build\outputs\apk\release\app-release.apk
 ```
@@ -224,10 +262,13 @@ ggml의 Vulkan 백엔드는 빌드 도중 shader를 C++ 코드로 바꾸는 도�
 
 ggml의 OpenCL 백엔드는 빌드 도중 Python으로 kernel 소스를 C++ 문자열로 바꿉니다. `scripts/build.ps1`은 PATH에 `python`이 없으면 `uv python find`로 찾은 Python을 씁니다. Android NDK에는 OpenCL header와 link할 라이브러리가 없습니다. header는 `scripts/setup.ps1`이 `third_party/OpenCL-Headers`에 받고, 라이브러리 자리에는 기기의 `libOpenCL.so`를 실행 중에 `dlopen`으로 여는 loader(`opencl_loader.c`)를 link합니다. loader는 `scripts/gen_opencl_loader.py`가 header에서 만든 파일이고, CI가 다시 만들어 저장소의 파일과 같은지 확인합니다.
 
+NPU 실행 코드는 Qualcomm의 QNN C API header로 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `scripts/fetch_qnn_headers.py`가 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. `scripts/setup.ps1`과 CI가 이 스크립트를 실행합니다. 실행 중에 쓰는 QNN 라이브러리는 Gradle이 Maven에서 받습니다.
+
 | Gradle 옵션 | 의미 |
 |---|---|
 | `-Pverbatim.vulkan=false` | GPU(Vulkan) 백엔드 없이 빌드. PC용 C++ 컴파일러와 Vulkan header가 필요 없고 `.\gradlew.bat`으로 바로 빌드할 수 있음 |
 | `-Pverbatim.opencl=false` | GPU(OpenCL) 백엔드 없이 빌드. Python과 OpenCL header가 필요 없음 |
+| `-Pverbatim.qnn=false` | NPU 없이 빌드. QNN header가 필요 없고 QNN 라이브러리를 APK에 넣지 않음 |
 | `-Pverbatim.python=<경로>` | 빌드에 쓸 Python 실행 파일. 환경 변수 `VERBATIM_PYTHON`으로도 지정 |
 | `-Pverbatim.nativeJobs=6` | 네이티브 컴파일의 동시 작업 수 제한 |
 
@@ -310,7 +351,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ef vadThreshold` | 음성 판정 임계값 |
 | `--ef gainDb`, `--ef noiseDb` | 샘플 음성의 크기를 바꾸는 값(dB)과 더할 잡음의 크기(dBFS). 작은 입력 시험용 |
 | `--ez realtime` | `false`면 음성을 실제 속도로 기다리지 않고 한꺼번에 넣음(속도 측정용) |
-| `--es device` | `cpu`, `vulkan`, `opencl`. 모델을 올릴 장치 |
+| `--es device` | `cpu`, `vulkan`, `opencl`, `npu`. 모델을 실행할 장치 |
 | `--ez words` | 단어 타임스탬프 |
 | `--ei stereoDelay` | 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 만들어 `StereoDownmix`를 거치게 함. 양수면 오른쪽, 음수면 왼쪽 채널이 늦음 |
 | `--ez keep` | `true`면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙임 |
@@ -394,6 +435,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 - Galaxy S25 실기기 측정. PC에 기기가 연결되어 있지 않아 이 버전의 속도, 발열, 메모리 사용량은 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - S25의 GPU(Adreno 830) 실행. 위 "Galaxy S25의 GPU"의 수정이 S25에서 올바른 결과를 내는지, 화면 멈춤이 없어졌는지 확인하지 못했습니다. OpenCL 백엔드는 Adreno와 Intel GPU만 받아들여서 PC와 에뮬레이터에서는 한 번도 실행하지 못했고, 에뮬레이터에서는 Qualcomm driver에만 적용되는 Vulkan 수정(flash attention, global priority)도 실행되지 않습니다.
+- S25의 NPU 실행. NPU 실행 코드와 NPU용 encoder는 PC의 HTP 시뮬레이터로만 실행했습니다. 실제 NPU에서 올바른 결과를 내는지, 속도와 메모리 사용량이 얼마인지는 측정값이 없습니다. Cohere Transcribe 2(2B)는 변환과 시뮬레이터 실행도 하지 않았습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
 - `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.
@@ -406,8 +448,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 자동 증폭은 주변 잡음도 함께 키웁니다. 조용한 곳에서 잡음이 음성으로 잡히면 음성 판정 임계값을 올리거나 작은 소리 증폭을 끕니다.
 - 화면이 가려지면 마이크 받아쓰기를 멈춥니다. 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
 - 모델 받기에 foreground service를 쓰지 않으므로 앱을 화면에 둔 채로 받아야 합니다.
-- NPU는 쓰지 않습니다.
-- GPU 백엔드의 shader와 kernel이 들어가 APK가 v0.2.0의 35 MB, v0.3.0의 79 MB에서 88 MB로 커졌습니다.
+- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
+- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. APK는 v0.4.0의 88 MB에서 54 MB가 됐고, 설치하면 압축이 풀린 라이브러리(arm64 기준 61 MB)가 따로 저장됩니다.
 - Cohere Transcribe 2 계열이 아닌 모델의 단어 타임스탬프는 정렬 모델을 함께 열어 구하므로 메모리를 더 쓰고, 메시지가 표시된 뒤에 나옵니다.
 - Whisper large-v3-turbo는 CPU에서 구간 하나에 걸리는 시간이 음성 길이와 무관하게 길고, 짧은 구간에서는 중간 결과가 나오지 않습니다.
 - 화면에는 최근 메시지 200개만 남습니다. 메시지를 복사하거나 다른 앱으로 보내는 버튼은 없고, 확정된 메시지의 글자를 길게 눌러 선택할 수 있습니다.
@@ -417,7 +459,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정, JNI 래퍼, OpenCL loader |
-| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine` (JNI 호출), `ComputeDevice`(GPU 장치 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
+| `app/src/main/cpp/npu/` | QNN context binary를 실행하는 코드, Whisper와 Cohere Transcribe 2의 encoder를 NPU로 연결하는 코드 |
+| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine` (JNI 호출), `ComputeDevice`(GPU 장치와 NPU 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
 | `.../vad/`, `.../audio/` | 구간 분할, 자동 증폭, 스테레오 합치기, 오디오 버퍼, 마이크와 WAV 입력 |
 | `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프) |
 | `.../text/` | 구간 결과를 한 문단으로 잇는 `TranscriptBuilder`(자동 시험의 결과 줄에 사용) |
@@ -425,6 +468,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `.../ui/` | Compose 화면, ViewModel, 설정 |
 | `app/src/main/assets/` | Silero VAD GGUF, 샘플 음성 |
 | `scripts/setup.ps1`, `scripts/build.ps1`, `scripts/gen_opencl_loader.py` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트, OpenCL loader 생성기 |
+| `scripts/fetch_qnn_headers.py` | Qualcomm AI Runtime SDK에서 QNN header만 받는 스크립트 |
+| `tools/npu/` | Cohere Transcribe 2의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `.github/workflows/` | PR 검사, 릴리스 |
 | `third_party/`, `.toolchain/`, `models/`, `.signing/` | 내려받은 소스, SDK, 모델, 서명 키(git 제외) |
@@ -441,4 +486,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | Vulkan-Headers, SPIRV-Headers | Apache-2.0 또는 MIT, MIT | KhronosGroup, `vulkan-sdk-1.4.370.0` (빌드에 사용) |
 | OpenCL-Headers | Apache-2.0 | KhronosGroup, `v2026.05.29` (빌드에 사용) |
+| QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
+| QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |
+| Whisper large-v3-turbo의 NPU용 encoder | 원본 가중치 MIT, 변환본은 Qualcomm AI Hub Models의 배포 조건 | Qualcomm AI Hub Models `whisper_large_v3_turbo` release v0.70.0 |
 | 아이콘 | Apache-2.0 | Material Icons |
