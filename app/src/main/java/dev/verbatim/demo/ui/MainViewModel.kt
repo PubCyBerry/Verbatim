@@ -16,6 +16,7 @@ import dev.verbatim.demo.engine.ComputeDevice
 import dev.verbatim.demo.engine.ComputeDevices
 import dev.verbatim.demo.engine.DeviceCheck
 import dev.verbatim.demo.engine.DeviceCheckStore
+import dev.verbatim.demo.engine.DiarEngine
 import dev.verbatim.demo.engine.NativeGuard
 import dev.verbatim.demo.engine.VadEngine
 import dev.verbatim.demo.model.DownloadState
@@ -28,7 +29,9 @@ import dev.verbatim.demo.pipeline.AsrWorker
 import dev.verbatim.demo.pipeline.AudioFrame
 import dev.verbatim.demo.pipeline.DictationOptions
 import dev.verbatim.demo.pipeline.DictationSession
+import dev.verbatim.demo.pipeline.SpeakerLabeler
 import dev.verbatim.demo.pipeline.WordAligner
+import dev.verbatim.demo.text.SpeakerRuns
 import dev.verbatim.demo.text.TranscriptBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +100,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // 아래 세 개는 main 스레드에서만 접근한다.
     private var engineJob: Job? = null
     private var recordJob: Job? = null
+
+    /**
+     * 화자 구분 모델. 전사 모델을 바꿔도 화자 번호가 이어지도록 [engine]과 따로 열고 닫는다.
+     * 전사 스레드가 읽는다.
+     */
+    @Volatile
+    private var labeler: SpeakerLabeler? = null
+    private var labelerJob: Job? = null
     private val transfers = HashMap<String, Job>()
 
     /** 연산 백엔드 등록. 다른 네이티브 호출보다 먼저 끝나야 하므로 엔진을 열기 전에 기다린다. */
@@ -105,6 +116,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshModels()
         reloadEngine()
+        syncLabeler()
     }
 
     // ---------------------------------------------------------------- 연산 장치
@@ -387,13 +399,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        val e = engine ?: return
+        val e = engine
+        val l = labeler
         engine = null
+        labeler = null
+        if (e == null && l == null) return
         val recording = recordJob
         // viewModelScope는 이미 취소됐으므로 별도 스레드에서 닫는다. VAD를 쓰는 녹음 코루틴이 끝난 뒤에 닫아야 한다.
         thread(name = "verbatim-close") {
             runBlocking { recording?.join() }
-            e.close()
+            e?.close()
+            l?.close()
+        }
+    }
+
+    // ---------------------------------------------------------------- 화자 구분
+
+    /**
+     * 설정과 모델 파일에 맞춰 화자 구분 모델을 열거나 닫는다.
+     *
+     * @param reopen true면 열려 있어도 닫았다가 다시 연다. 이때 화자 번호는 처음부터 다시 매겨진다.
+     */
+    private fun syncLabeler(reopen: Boolean = false) {
+        val previous = labelerJob
+        labelerJob = viewModelScope.launch {
+            previous?.join()
+            backendsJob.join()
+            val settings = _state.value.settings
+            val wanted = settings.diarize && store.isInstalled(ModelCatalog.DIARIZER)
+            if (!wanted || reopen) closeLabeler()
+            if (!wanted || labeler != null) return@launch
+            // 화자 구분은 다음 구간의 전사와 겹쳐 실행될 수 있으므로 스레드를 절반만 쓴다.
+            val threads = (settings.threads / 2).coerceAtLeast(1)
+            val t0 = SystemClock.elapsedRealtime()
+            withContext(Dispatchers.IO) {
+                runCatching { SpeakerLabeler(DiarEngine.open(store.fileFor(ModelCatalog.DIARIZER).path, threads), speakerListener) }
+            }.onSuccess {
+                labeler = it
+                Log.i(TAG, "diarizer ready: threads=$threads maxSpeakers=${it.maxSpeakers} loadMs=${SystemClock.elapsedRealtime() - t0}")
+            }.onFailure {
+                Log.e(TAG, "could not open the diarizer", it)
+                showMessage("화자 구분 모델을 열지 못했습니다")
+            }
+        }
+    }
+
+    private suspend fun closeLabeler() {
+        val l = labeler ?: return
+        labeler = null
+        withContext(Dispatchers.IO + NonCancellable) { l.close() }
+        // 닫힌 화자 구분 모델은 기다리던 결과를 전달하지 않는다.
+        _state.update { s ->
+            if (s.segments.none { it.labeling }) s else s.copy(segments = s.segments.map { it.copy(labeling = false) })
+        }
+    }
+
+    private val speakerListener = SpeakerLabeler.Listener { segmentId, turns, wallMs ->
+        Log.i(
+            TAG,
+            "speakers #$segmentId wall=${wallMs}ms " +
+                turns.joinToString(" ") { String.format(Locale.US, "S%d@%.2f-%.2f", it.speaker, it.startMs / 1000f, it.endMs / 1000f) },
+        )
+        _state.update { s ->
+            s.copy(
+                segments = s.segments.map {
+                    if (it.id == segmentId) it.copy(turns = turns, labeling = false, speakerUnknown = turns.isEmpty()) else it
+                },
+            )
         }
     }
 
@@ -417,7 +489,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         noiseDb: Float? = null,
         stereoDelay: Int? = null,
     ): Boolean = start(
-        WavAssetSource(getApplication(), sample.asset, realtime, gainDb, noiseDb, stereoDelay),
+        WavAssetSource(getApplication(), sample.asset, realtime, sample.file, gainDb, noiseDb, stereoDelay),
         sampleTitle = sample.title,
     )
 
@@ -554,13 +626,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
             val settings = _state.value.settings
             val aligner = engine?.aligner?.takeIf { state == SegmentState.DONE && settings.wordTimestamps && words.isEmpty() }
+            // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
+            val labeler = labeler?.takeIf { state == SegmentState.DONE && settings.diarize }
             val memory = ProcessMemory.rssBytes()
             _state.update { s ->
                 s.copy(
                     segments = s.segments.upsert(segmentId) {
                         it.copy(
                             state = state, text = result.text, audioMs = result.audioMs, wallMs = result.wallMs,
-                            note = note, words = words, aligning = aligner != null,
+                            note = note, words = words, aligning = aligner != null, labeling = labeler != null,
                         )
                     },
                     totalAudioMs = s.totalAudioMs + result.audioMs,
@@ -569,6 +643,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             aligner?.submit(segmentId, pcm, settings.language, result.text)
+            labeler?.submit(segmentId, pcm)
         }
 
         override fun onQueueChanged() {
@@ -599,10 +674,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return if (updated.size > MAX_SEGMENTS) updated.takeLast(MAX_SEGMENTS) else updated
     }
 
-    /** 메시지를 모두 지운다. 전사를 기다리던 구간도 버린다. */
+    /** 메시지를 모두 지운다. 전사를 기다리던 구간도 버리고 화자 번호도 처음부터 다시 매긴다. */
     fun clear() {
         engine?.worker?.cancelAll()
         engine?.aligner?.cancelAll()
+        labeler?.reset()
         _state.update {
             it.copy(segments = it.segments.filter { seg -> seg.state == SegmentState.LISTENING }, totalAudioMs = 0, totalWallMs = 0)
         }
@@ -617,6 +693,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (after == before) return
         _state.update { it.copy(settings = after) }
         settingsStore.save(after)
+        if (after.diarize != before.diarize || after.threads != before.threads) syncLabeler(reopen = after.threads != before.threads)
         val e = engine
         when {
             after.modelId != before.modelId || after.threads != before.threads || after.device != before.device -> reloadEngine()
@@ -653,6 +730,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         npu = spec.npu?.let { NpuUi(store.isNpuInstalled(it), store.npuPartialBytes(it), previous?.npu?.transfer) },
                     )
                 },
+                diarizer = s.diarizer.copy(
+                    installed = store.isInstalled(ModelCatalog.DIARIZER),
+                    partialBytes = store.partialBytes(ModelCatalog.DIARIZER),
+                ),
             )
         }
     }
@@ -663,6 +744,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         transfer(spec.id, spec.sizeBytes, partial, store.download(spec), { setTransfer(spec, it) }) {
             val current = _state.value.engine
             when {
+                spec.id == ModelCatalog.DIARIZER.id -> syncLabeler()
                 // 정렬 모델을 기다리던 상태였다면 모델을 다시 열면서 정렬 모델도 연다.
                 spec.id == ModelCatalog.ALIGNER.id && (current as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING -> reloadEngine()
                 // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
@@ -760,7 +842,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setTransfer(spec: ModelSpec, transfer: TransferUi?) {
         _state.update { s ->
-            s.copy(models = s.models.map { if (it.spec.id == spec.id) it.copy(transfer = transfer) else it })
+            if (spec.id == s.diarizer.spec.id) {
+                s.copy(diarizer = s.diarizer.copy(transfer = transfer))
+            } else {
+                s.copy(models = s.models.map { if (it.spec.id == spec.id) it.copy(transfer = transfer) else it })
+            }
         }
     }
 
@@ -777,6 +863,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteModel(spec: ModelSpec) {
         viewModelScope.launch {
+            if (spec.id == ModelCatalog.DIARIZER.id) {
+                // 열려 있는 파일을 닫은 뒤에 지운다.
+                labelerJob?.join()
+                closeLabeler()
+                withContext(Dispatchers.IO) { store.delete(spec) }
+                refreshModels()
+                return@launch
+            }
             // 정렬 모델로 열려 있는 파일도 닫은 뒤에 지운다.
             val active = _state.value.settings.modelId == spec.id || (spec.id == ModelCatalog.ALIGNER.id && engine?.aligner != null)
             if (active) {
@@ -797,6 +891,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *
      * `adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s`
      *
+     * @param sampleKey [Samples]의 key. `file:<이름>`이면 앱 전용 외부 저장소의 `autotest` 폴더에 넣어 둔 WAV 파일을 읽는다.
      * @param gainDb 샘플의 크기를 바꾸는 값(dB)
      * @param noiseDb 더할 백색 잡음의 크기(dBFS). null이면 더하지 않는다.
      * @param stereoDelay null이 아니면 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 흉내 낸다.
@@ -818,7 +913,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         overrides: (Settings) -> Settings,
     ) {
         viewModelScope.launch {
-            val sample = Samples.byKey(sampleKey)
+            val sample = Samples.byKey(sampleKey) ?: autotestFile(sampleKey)
             if (sample == null) {
                 Log.e(TAG, "AUTOTEST_FAIL unknown sample '$sampleKey' (${Samples.all.joinToString { it.key }})")
                 return@launch
@@ -839,6 +934,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             updateSettings { overrides(it).copy(device = deviceId ?: it.device) }
             engineJob?.join()
+            labelerJob?.join()
             val ready = _state.value.engine as? EngineUi.Ready
             if (ready == null) {
                 Log.e(TAG, "AUTOTEST_FAIL engine not ready: ${_state.value.engine}")
@@ -855,14 +951,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Log.i(TAG, "AUTOTEST_BEGIN sample=${sample.key} realtime=$realtime model=${ready.spec.title} backend=${ready.backend} " +
                 "threads=${ready.threads} language=${settings.language ?: "auto"} clean=${settings.clean} partials=${settings.partials} " +
                 "loadMs=${ready.loadMs} gainDb=$gainDb noiseDb=$noiseDb stereoDelay=$stereoDelay autoGain=${settings.autoGain} " +
-                "vadThreshold=${settings.vadThreshold} words=${ready.words} partialBudget=$partialBudget")
+                "vadThreshold=${settings.vadThreshold} words=${ready.words} partialBudget=$partialBudget " +
+                "diarize=${labeler != null}")
             val t0 = SystemClock.elapsedRealtime()
             if (!playSample(sample, realtime, gainDb, noiseDb, stereoDelay)) {
                 Log.e(TAG, "AUTOTEST_FAIL could not start")
                 return@launch
             }
             recordJob?.join()
-            _state.first { it.pendingFinals == 0 && it.segments.none { seg -> seg.aligning } }
+            _state.first { it.pendingFinals == 0 && it.segments.none { seg -> seg.aligning || seg.labeling } }
             val s = _state.value
             val rtf = if (s.totalAudioMs > 0) s.totalWallMs.toFloat() / s.totalAudioMs else 0f
             for (seg in s.segments) {
@@ -873,6 +970,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         String.format(Locale.US, "%s@%.2f-%.2f", it.text, it.startMs / 1000f, it.endMs / 1000f)
                     }
                     Log.i(TAG, "AUTOTEST_WORDS #${seg.id} n=${seg.words.size} $words")
+                }
+                if (seg.turns.isNotEmpty()) {
+                    val runs = SpeakerRuns.split(seg.text, seg.words.map { SpeakerRuns.Word(it.text, it.startMs, it.endMs) }, seg.turns)
+                    Log.i(TAG, "AUTOTEST_SPEAKERS #${seg.id} " + runs.joinToString(" | ") { "[화자 ${it.speaker}] ${it.text}" })
                 }
             }
             val transcript = TranscriptBuilder()
@@ -886,8 +987,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** `file:<이름>` 형식의 key가 가리키는 WAV 파일. 형식이 다르거나 파일이 없으면 null. */
+    private fun autotestFile(key: String): Sample? {
+        val name = key.removePrefix(AUTOTEST_FILE_PREFIX)
+        if (name == key || name.isEmpty() || name.any { it == '/' || it == '\\' }) return null
+        val file = File(getApplication<Application>().getExternalFilesDir(null), "autotest/$name")
+        return if (file.isFile) Sample(key, name, asset = "", language = "", file = file) else null
+    }
+
     companion object {
         const val TAG = "Verbatim"
+        private const val AUTOTEST_FILE_PREFIX = "file:"
         private const val VAD_ASSET = "silero-vad-v6.2-F32.gguf"
         private const val CHECK_ASSET = "samples/ko_10s.wav"
         private const val MAX_SEGMENTS = 200

@@ -410,6 +410,16 @@ fun SettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () -> Uni
                 onChange = { on -> viewModel.updateSettings { it.copy(wordTimestamps = on) } },
             )
             if ((state.engine as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING) AlignerMissing(state, viewModel)
+            SwitchRow(
+                title = "화자 구분",
+                description = "확정된 구간마다 누가 말했는지 구해 메시지에 화자 번호를 붙입니다. " +
+                    "번호는 처음 말한 순서대로 붙고, 메시지를 모두 지우면 1번부터 다시 시작합니다. " +
+                    "단어 타임스탬프가 있으면 메시지 안에서 화자가 바뀌는 곳도 나눕니다. " +
+                    "화자 구분 모델(${ModelCatalog.DIARIZER.name})은 ${ModelCatalog.DIARIZER_MAX_SPEAKERS}명까지 구분합니다.",
+                checked = settings.diarize,
+                onChange = { on -> viewModel.updateSettings { it.copy(diarize = on) } },
+            )
+            if (settings.diarize || state.diarizer.installed || state.diarizer.transfer != null) DiarizerFile(state.diarizer, viewModel)
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("VAD 구간 분할", style = MaterialTheme.typography.titleMedium)
@@ -473,6 +483,51 @@ private fun AlignerMissing(state: UiState, viewModel: MainViewModel) {
             modifier = Modifier.weight(1f),
         )
         if (transfer == null) TextButton(onClick = { viewModel.download(aligner) }) { Text("받기") }
+    }
+}
+
+/** 화자 구분 모델 파일의 상태와 조작(받기, 취소, 삭제). */
+@Composable
+private fun DiarizerFile(model: ModelUi, viewModel: MainViewModel) {
+    val spec = model.spec
+    val transfer = model.transfer
+    val size = MainViewModel.formatBytes(spec.sizeBytes)
+    var deleting by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when {
+                transfer == null && model.installed -> "화자 구분 모델: ${spec.title} ($size)"
+                transfer == null && model.partialBytes > 0 ->
+                    "화자 구분 모델을 받다 만 파일이 있습니다. ${MainViewModel.formatBytes(spec.sizeBytes - model.partialBytes)} 남음"
+                transfer == null -> "화자 구분 모델을 받아야 화자를 구분합니다. ${spec.title} ($size)"
+                transfer.verifying -> "화자 구분 모델 파일 검증 중"
+                else -> "화자 구분 모델 받는 중: ${MainViewModel.formatBytes(transfer.doneBytes)} / ${MainViewModel.formatBytes(transfer.totalBytes)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (model.installed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        when {
+            transfer != null -> TextButton(onClick = { viewModel.cancelTransfer(spec) }, enabled = !transfer.verifying) { Text("취소") }
+            model.installed -> TextButton(onClick = { deleting = true }) { Text("삭제") }
+            else -> TextButton(onClick = { viewModel.download(spec) }) { Text(if (model.partialBytes > 0) "이어 받기" else "받기") }
+        }
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("화자 구분 모델 삭제") },
+            text = { Text("${spec.title} 파일($size)을 기기에서 삭제합니다.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteModel(spec)
+                        deleting = false
+                    },
+                ) { Text("삭제") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("취소") } },
+        )
     }
 }
 

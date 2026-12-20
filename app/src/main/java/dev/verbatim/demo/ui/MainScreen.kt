@@ -91,6 +91,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.verbatim.demo.R
 import dev.verbatim.demo.model.Languages
+import dev.verbatim.demo.text.SpeakerRun
+import dev.verbatim.demo.text.SpeakerRuns
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -362,12 +364,15 @@ private fun MessageList(segments: List<SegmentUi>, modifier: Modifier = Modifier
 
 private val BubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
 
-/** 전사 한 번의 결과. 단어 타임스탬프가 있으면 누를 때 단어별 시각을 펼친다. */
+/** 전사 한 번의 결과. 단어 타임스탬프가 있으면 누를 때 단어별 시각을 펼치고, 화자를 구했으면 화자별로 글을 나눈다. */
 @Composable
 private fun MessageBubble(segment: SegmentUi, expanded: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val pending = segment.pending
     val hasWords = segment.words.isNotEmpty()
+    val runs = remember(segment.text, segment.words, segment.turns) {
+        SpeakerRuns.split(segment.text, segment.words.map { SpeakerRuns.Word(it.text, it.startMs, it.endMs) }, segment.turns)
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -387,6 +392,7 @@ private fun MessageBubble(segment: SegmentUi, expanded: Boolean, onToggle: () ->
                 when {
                     segment.text.isEmpty() -> TypingDots()
                     pending -> Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+                    runs.isNotEmpty() -> SelectionContainer { SpeakerText(runs) }
                     else -> SelectionContainer { Text(segment.text, style = MaterialTheme.typography.bodyLarge) }
                 }
                 if (expanded && hasWords) WordTimes(segment.words)
@@ -436,10 +442,42 @@ private fun messageMeta(segment: SegmentUi): String = buildList {
             add("음성 ${seconds(segment.audioMs)}")
             add("RTF ${rtf(segment.wallMs, segment.audioMs)}")
             if (segment.aligning) add("단어 정렬 중")
+            if (segment.labeling) add("화자 구분 중")
+            if (segment.speakerUnknown) add("화자 미확인")
             segment.note?.let(::add)
         }
     }
 }.joinToString(", ")
+
+/** 화자 번호를 구별하는 색. 번호가 색의 수를 넘으면 처음 색부터 다시 쓴다. 색각 이상에서도 구별되는 Okabe-Ito 색이다. */
+private val SpeakerColors = listOf(
+    Color(0xFFE69F00), Color(0xFF56B4E9), Color(0xFF009E73), Color(0xFFF0E442),
+    Color(0xFF0072B2), Color(0xFFD55E00), Color(0xFFCC79A7), Color(0xFF999999),
+)
+
+/** 화자가 바뀔 때마다 화자 번호를 붙여 나눈 글. */
+@Composable
+private fun SpeakerText(runs: List<SpeakerRun>) {
+    val content = LocalContentColor.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (run in runs) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .background(SpeakerColors[(run.speaker - 1).mod(SpeakerColors.size)], CircleShape)
+                            // 배경과 밝기가 비슷한 색도 보이도록 테두리를 두른다.
+                            .border(1.dp, content.copy(alpha = 0.35f), CircleShape),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("화자 ${run.speaker}", style = MaterialTheme.typography.labelMedium, color = content.copy(alpha = 0.75f))
+                }
+                Text(run.text, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
 
 /** 단어마다 발화가 시작한 시각과 끝난 시각. */
 @OptIn(ExperimentalLayoutApi::class)

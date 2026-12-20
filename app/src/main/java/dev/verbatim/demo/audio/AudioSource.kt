@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -121,6 +122,8 @@ class WavAssetSource(
     private val context: Context,
     private val assetName: String,
     private val realtime: Boolean,
+    /** null이 아니면 asset 대신 이 파일을 읽는다. 자동 시험에서 APK에 없는 음성을 넣을 때 쓴다. */
+    private val file: File? = null,
     private val gainDb: Float = 0f,
     private val noiseDb: Float? = null,
     private val stereoDelay: Int? = null,
@@ -128,7 +131,7 @@ class WavAssetSource(
 ) : AudioSource {
 
     override fun chunks(): Flow<AudioChunk> = flow {
-        val pcm = context.assets.open(assetName).use { decodeWav(it.readBytes()) }
+        val pcm = decodeWav(file?.readBytes() ?: context.assets.open(assetName).use { it.readBytes() })
         // 마지막 발화가 VAD에서 닫히도록 끝에 침묵 1초를 덧붙인다.
         val total = pcm.size + SAMPLE_RATE
         val audio = pcm.copyOf(total)
