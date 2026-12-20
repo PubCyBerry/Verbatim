@@ -28,6 +28,7 @@ class GGUF:
             key = self._string()
             (kind,) = self._unpack("<I")
             self.kv[key] = self._value(kind)
+        self._info = self._pos  # tensor 정보가 시작하는 위치
         self.tensors = {}
         for _ in range(n_tensors):
             name = self._string()
@@ -79,3 +80,10 @@ class GGUF:
         else:
             raise ValueError(f"{name}: 지원하지 않는 tensor 형식 {kind} (F32, F16, Q8_0 GGUF를 쓸 것)")
         return flat.reshape(tuple(reversed(dims)))
+
+
+if __name__ == "__main__":
+    # python gguf_reader.py model.gguf general.architecture  ->  설정값 하나를 출력
+    import sys
+
+    print(GGUF(sys.argv[1]).kv[sys.argv[2]])

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Cohere Transcribe 2 GGUF의 encoder를 Snapdragon NPU가 실행하는 QNN context binary로 변환한다.
+# Cohere Transcribe 2나 Qwen3-ASR GGUF의 encoder를 Snapdragon NPU가 실행하는 QNN context binary로 변환한다.
 # tools/npu/convert.ps1이 Docker 컨테이너 안에서 실행한다.
 #
-#   convert_cohere.sh <F16 GGUF> <출력 디렉터리> [초] [구간 수] [soc_model] [dsp_arch]
+#   convert_encoder.sh <GGUF> <출력 디렉터리> [초] [구간 수] [soc_model] [dsp_arch]
 #
 # 결과: <출력 디렉터리>/encoder_0.bin .. 와 encoder.json. 중간 파일은 <출력 디렉터리>/work에 남는다.
 set -euo pipefail
@@ -20,8 +20,24 @@ lib=$QAIRT_SDK_ROOT/lib/x86_64-linux-clang
 work=$out/work
 mkdir -p "$work"
 
-echo "[1/3] GGUF -> ONNX (${seconds}초, 구간 ${parts}개)"
-python3 "$tools/cohere_encoder_onnx.py" --gguf "$gguf" --seconds "$seconds" --parts "$parts" --out "$work/onnx"
+arch=$(python3 "$tools/gguf_reader.py" "$gguf" general.architecture)
+echo "[1/3] $arch GGUF -> ONNX (${seconds}초, 구간 ${parts}개)"
+case $arch in
+    cohere_v2)
+        python3 "$tools/cohere_encoder_onnx.py" --gguf "$gguf" --seconds "$seconds" --parts "$parts" --out "$work/onnx"
+        ;;
+    qwen3_asr)
+        if [ "$parts" != 1 ]; then
+            echo "Qwen3-ASR의 encoder는 구간을 나누지 않음 (-Parts 1)" >&2
+            exit 2
+        fi
+        python3 "$tools/qwen_encoder_onnx.py" --gguf "$gguf" --seconds "$seconds" --out "$work/onnx"
+        ;;
+    *)
+        echo "encoder를 변환할 수 없는 모델: $arch" >&2
+        exit 2
+        ;;
+esac
 
 for onnx in "$work"/onnx/encoder_*.onnx; do
     name=$(basename "$onnx" .onnx)

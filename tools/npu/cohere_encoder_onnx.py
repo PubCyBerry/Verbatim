@@ -301,6 +301,8 @@ def main():
         name = f"encoder_{index}"
         model = enc.build(args.seconds, first, last)
         # 가중치는 2 GB(protobuf 한도)를 넘을 수 있으므로 별도 파일에 둔다.
+        # onnx는 이미 있는 가중치 파일의 끝에 이어 쓰므로, 같은 폴더에 다시 내보낼 때는 먼저 지운다.
+        (out / f"{name}.data").unlink(missing_ok=True)
         onnx.save(model, str(out / f"{name}.onnx"), save_as_external_data=True, all_tensors_to_one_file=True,
                   location=f"{name}.data", size_threshold=1024)
         names.append(name)

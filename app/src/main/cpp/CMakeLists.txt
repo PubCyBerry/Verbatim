@@ -144,7 +144,7 @@ option(VERBATIM_QNN "Build the NPU runner (Qualcomm QNN)" ON)
 set(VERBATIM_QNN_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.toolchain/qnn/include"
     CACHE PATH "directory that holds QNN/QnnInterface.h")
 
-add_library(verbatim_npu STATIC npu/qnn_runner.cpp npu/whisper_npu.cpp npu/cohere_npu.cpp)
+add_library(verbatim_npu STATIC npu/qnn_runner.cpp npu/whisper_npu.cpp npu/cohere_npu.cpp npu/qwen_npu.cpp)
 target_compile_options(verbatim_npu PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_include_directories(verbatim_npu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 if(VERBATIM_QNN)

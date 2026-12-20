@@ -74,6 +74,8 @@ object ModelCatalog {
     /** tools/npu/convert.ps1이 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다. */
     private val COHERE_NPU = NpuSpec(dirName = "cohere-transcribe-2.0-npu", fileName = "encoder_0.bin")
     private val COHERE_NANO_NPU = NpuSpec(dirName = "cohere-transcribe-2.0-nano-npu", fileName = "encoder_0.bin")
+    private val QWEN3_ASR_1_7B_NPU = NpuSpec(dirName = "qwen3-asr-1.7b-npu", fileName = "encoder_0.bin")
+    private val QWEN3_ASR_0_6B_NPU = NpuSpec(dirName = "qwen3-asr-0.6b-npu", fileName = "encoder_0.bin")
 
     /**
      * Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
@@ -152,6 +154,7 @@ object ModelCatalog {
         sha256 = "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
         memoryBytes = 2819 * MIB,
         cardUrl = "$HF/Qwen/Qwen3-ASR-1.7B",
+        npu = QWEN3_ASR_1_7B_NPU,
     )
 
     val QWEN3_ASR_1_7B_Q4_K_M = ModelSpec(
@@ -166,6 +169,7 @@ object ModelCatalog {
         sha256 = "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
         memoryBytes = 2027 * MIB,
         cardUrl = "$HF/Qwen/Qwen3-ASR-1.7B",
+        npu = QWEN3_ASR_1_7B_NPU,
     )
 
     val QWEN3_ASR_0_6B = ModelSpec(
@@ -180,6 +184,7 @@ object ModelCatalog {
         sha256 = "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
         memoryBytes = 1543 * MIB,
         cardUrl = "$HF/Qwen/Qwen3-ASR-0.6B",
+        npu = QWEN3_ASR_0_6B_NPU,
     )
 
     val WHISPER_LARGE_V3_TURBO = ModelSpec(

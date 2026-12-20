@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Cohere Transcribe 2 GGUF의 encoder를 Snapdragon NPU용 파일로 변환한다.
+    Cohere Transcribe 2나 Qwen3-ASR GGUF의 encoder를 Snapdragon NPU용 파일로 변환한다.
 
 .DESCRIPTION
     Qualcomm AI Runtime(QAIRT) SDK의 변환 도구를 Docker 컨테이너(Linux)에서 실행한다. Docker만 있으면 된다.
@@ -13,16 +13,20 @@
     이 파일들을 기기의 모델 폴더 아래 NPU 폴더로 복사한다. 폴더 이름은 tools/npu/README.md에 있다.
 
 .PARAMETER Gguf
-    변환할 모델의 F16 GGUF. 양자화한 GGUF(Q8_0 등)도 읽지만 가중치의 양자화 오차가 그대로 들어간다.
+    변환할 모델의 GGUF. F16이나 Q8_0 파일을 읽는다. Q8_0 파일로 변환하면 가중치의 양자화 오차가 그대로 들어간다.
 
 .PARAMETER Seconds
     그래프가 한 번에 받는 음성의 최대 길이(초). 이보다 긴 구간은 앱이 CPU로 실행한다.
 
 .PARAMETER Parts
     encoder의 block을 나눠 담을 context binary의 수. context binary 하나가 NPU의 메모리 한도를 넘을 때 늘린다.
+    Cohere Transcribe 2에만 쓴다.
 
 .EXAMPLE
     pwsh tools/npu/convert.ps1 -Gguf models/cohere-transcribe-2.0-nano-F16.gguf -Out models/npu/cohere-transcribe-2.0-nano-npu
+
+.EXAMPLE
+    pwsh tools/npu/convert.ps1 -Gguf models/Qwen3-ASR-1.7B-Q8_0.gguf -Out models/npu/qwen3-asr-1.7b-npu
 #>
 [CmdletBinding()]
 param(
@@ -63,6 +67,6 @@ Invoke-Docker run --rm "--memory=${MemoryGb}g" `
     -v "$(Get-MountPath (Join-Path $qnn "sdk/qairt/$sdkVersion")):/qairt:ro" `
     -v "$(Get-MountPath $ggufFile.DirectoryName):/gguf:ro" `
     -v "$(Get-MountPath $Out):/out" `
-    $image bash /tools/convert_cohere.sh "/gguf/$($ggufFile.Name)" /out $Seconds $Parts $SocModel $DspArch
+    $image bash /tools/convert_encoder.sh "/gguf/$($ggufFile.Name)" /out $Seconds $Parts $SocModel $DspArch
 
 Write-Host "변환 완료: $((Resolve-Path $Out).Path)"

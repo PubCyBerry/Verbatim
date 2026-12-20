@@ -20,11 +20,13 @@
 
 #include "npu/cohere_npu.h"
 #include "npu/qnn_runner.h"
+#include "npu/qwen_npu.h"
 #include "npu/whisper_npu.h"
 #include "transcribe.h"
 #include "transcribe/cohere_v2.h"
 #include "transcribe/diarize.h"
 #include "transcribe/nemotron3_diar.h"
+#include "transcribe/qwen3_asr.h"
 #include "transcribe/vad.h"
 #include "transcribe/whisper.h"
 
@@ -45,6 +47,7 @@ struct AsrHandle {
     // into it, so it outlives the session.
     std::unique_ptr<verbatim::npu::WhisperEncoder> npu_whisper;
     std::unique_ptr<verbatim::npu::CohereEncoder>  npu_cohere;
+    std::unique_ptr<verbatim::npu::QwenEncoder>    npu_qwen;
 };
 
 struct VadHandle {
@@ -232,7 +235,8 @@ JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_npuProbe(JNIEnv *
 // ---------------------------------------------------------------------------
 
 // `jnpu_dir` (may be null) is a directory with the model's encoder compiled for
-// the NPU: encoder.bin for Whisper, encoder_0.bin .. for Cohere Transcribe 2.
+// the NPU: encoder.bin for Whisper, encoder_0.bin .. for Cohere Transcribe 2,
+// encoder_0.bin for Qwen3-ASR.
 // With it the model itself loads on the CPU and runs everything but the encoder.
 JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * env,
                                                                      jobject,
@@ -299,10 +303,17 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
                                                  h->npu_cohere.get()) != TRANSCRIBE_OK) {
                 err = "the session does not take an external Cohere Transcribe 2 encoder";
             }
+        } else if (std::strcmp(arch, "qwen3_asr") == 0) {
+            h->npu_qwen = verbatim::npu::QwenEncoder::load(npu_dir, err);
+            if (h->npu_qwen != nullptr &&
+                transcribe_qwen3_asr_set_encoder(h->session, verbatim::npu::QwenEncoder::encode, h->npu_qwen.get()) !=
+                        TRANSCRIBE_OK) {
+                err = "the session does not take an external Qwen3-ASR encoder";
+            }
         } else {
             err = std::string("no NPU encoder for the ") + arch + " family";
         }
-        if (err.empty() && h->npu_whisper == nullptr && h->npu_cohere == nullptr) {
+        if (err.empty() && h->npu_whisper == nullptr && h->npu_cohere == nullptr && h->npu_qwen == nullptr) {
             err = "could not load " + npu_dir;
         }
         if (!err.empty()) {
