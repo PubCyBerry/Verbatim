@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Cohere Transcribe 2 GGUF의 encoder를 Snapdragon NPU가 실행하는 QNN context binary로 변환한다.
+# tools/npu/convert.ps1이 Docker 컨테이너 안에서 실행한다.
+#
+#   convert_cohere.sh <F16 GGUF> <출력 디렉터리> [초] [구간 수] [soc_model] [dsp_arch]
+#
+# 결과: <출력 디렉터리>/encoder_0.bin .. 와 encoder.json. 중간 파일은 <출력 디렉터리>/work에 남는다.
+set -euo pipefail
+
+gguf=$1
+out=$2
+seconds=${3:-30}
+parts=${4:-1}
+# Galaxy S25의 Snapdragon 8 Elite(SM8750). 다른 SoC의 값은 QAIRT 문서의 "Supported Snapdragon Devices"에 있다.
+soc_model=${5:-69}
+dsp_arch=${6:-v79}
+
+tools=$(cd "$(dirname "$0")" && pwd)
+lib=$QAIRT_SDK_ROOT/lib/x86_64-linux-clang
+work=$out/work
+mkdir -p "$work"
+
+echo "[1/3] GGUF -> ONNX (${seconds}초, 구간 ${parts}개)"
+python3 "$tools/cohere_encoder_onnx.py" --gguf "$gguf" --seconds "$seconds" --parts "$parts" --out "$work/onnx"
+
+for onnx in "$work"/onnx/encoder_*.onnx; do
+    name=$(basename "$onnx" .onnx)
+    echo "[2/3] $name: ONNX -> DLC (fp16)"
+    qairt-converter -i "$onnx" --output_path "$work/$name.dlc" --float_bitwidth 16
+
+    echo "[3/3] $name: DLC -> context binary (soc_model $soc_model, $dsp_arch)"
+    cat > "$work/$name.htp.json" <<JSON
+{
+  "graphs": [{"graph_names": ["$name"], "vtcm_mb": 0, "O": 3}],
+  "devices": [{"soc_model": $soc_model, "dsp_arch": "$dsp_arch"}]
+}
+JSON
+    cat > "$work/$name.ext.json" <<JSON
+{
+  "backend_extensions": {
+    "shared_library_path": "$lib/libQnnHtpNetRunExtensions.so",
+    "config_file_path": "$work/$name.htp.json"
+  }
+}
+JSON
+    qnn-context-binary-generator \
+        --backend "$lib/libQnnHtp.so" \
+        --model "$lib/libQnnModelDlc.so" \
+        --dlc_path "$work/$name.dlc" \
+        --binary_file "$name" \
+        --output_dir "$out" \
+        --config_file "$work/$name.ext.json"
+done
+
+cp "$work/onnx/encoder.json" "$out/encoder.json"
+echo "완료:"
+ls -l "$out"/encoder_*.bin "$out/encoder.json"
