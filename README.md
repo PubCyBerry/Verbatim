@@ -206,7 +206,8 @@ flowchart LR
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
-| Cohere Transcribe 2, Cohere Transcribe 2 Nano | F16 GGUF를 `tools/npu/convert.ps1`로 변환한 파일 | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
+| Cohere Transcribe 2 Nano | F16 GGUF를 `tools/npu/convert.ps1`로 변환한 `encoder_0.bin`, 755 MB | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
+| Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 위와 같음 |
 | Qwen3-ASR | 없음 | NPU를 골라도 CPU로 실행 |
 
 | 항목 | 내용 |
@@ -217,6 +218,7 @@ flowchart LR
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0005`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
 | Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
 | 길이 제한 | Cohere Transcribe 2의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
+| 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행 |
 | 결과 검증과 종료 대비 | "GPU 결과 검증"과 같은 절차를 NPU에도 적용. NPU를 확인하던 중 앱이 종료되면 다음 실행부터 NPU를 쓰지 않음 |
 | NPU가 없는 기기 | 실행 장치 목록과 모델 목록에 NPU 항목이 나오지 않음 |
 
@@ -224,10 +226,15 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 
 | 확인한 것 | 결과 |
 |---|---|
-| Whisper: AI Hub의 `encoder.bin`을 HTP 시뮬레이터로 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
+| Whisper: AI Hub의 `encoder.bin`을 앱의 `whisper_npu.cpp`로 HTP 시뮬레이터에서 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
 | Cohere Transcribe 2 Nano: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 8.8e-5 |
-| Cohere Transcribe 2 Nano: 변환한 context binary를 HTP 시뮬레이터(fp16)로 실행 | 출력의 cosine 유사도 0.9996 이상, 글과 단어 타임스탬프 8개가 CPU와 같음 |
+| Cohere Transcribe 2 Nano: 30초 context binary를 앱의 `cohere_npu.cpp`로 HTP 시뮬레이터(fp16)에서 실행 | 글과 단어 타임스탬프 8개가 CPU와 같음. 11초 그래프로 잰 출력의 cosine 유사도 0.9996 이상 |
+| Cohere Transcribe 2 Nano: 두 구간으로 나눈 context binary를 같은 방법으로 실행 | 글과 단어 타임스탬프가 CPU와 같음 |
 | Cohere Transcribe 2 Nano: 그래프 중간값의 크기 | mask 값(30,000)을 빼면 최댓값 2,628로 fp16 범위(65,504) 안 |
+| Cohere Transcribe 2: 변환한 ONNX(fp32, 세 구간)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 4.2e-4 |
+| Cohere Transcribe 2: 그래프 중간값의 크기 | tensor 5,280개 모두 fp16 범위 안 |
+| Cohere Transcribe 2: context binary 세 개를 HTP 시뮬레이터에서 하나씩 실행해 이음 | 출력의 cosine 유사도 0.998 이상. 글이 CPU와 같고 단어 타임스탬프 7개 가운데 하나가 10 ms 다름 |
+| Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음. S25에서 확인해야 함 |
 
 ## 모델
 
@@ -435,7 +442,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 - Galaxy S25 실기기 측정. PC에 기기가 연결되어 있지 않아 이 버전의 속도, 발열, 메모리 사용량은 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - S25의 GPU(Adreno 830) 실행. 위 "Galaxy S25의 GPU"의 수정이 S25에서 올바른 결과를 내는지, 화면 멈춤이 없어졌는지 확인하지 못했습니다. OpenCL 백엔드는 Adreno와 Intel GPU만 받아들여서 PC와 에뮬레이터에서는 한 번도 실행하지 못했고, 에뮬레이터에서는 Qualcomm driver에만 적용되는 Vulkan 수정(flash attention, global priority)도 실행되지 않습니다.
-- S25의 NPU 실행. NPU 실행 코드와 NPU용 encoder는 PC의 HTP 시뮬레이터로만 실행했습니다. 실제 NPU에서 올바른 결과를 내는지, 속도와 메모리 사용량이 얼마인지는 측정값이 없습니다. Cohere Transcribe 2(2B)는 변환과 시뮬레이터 실행도 하지 않았습니다.
+- S25의 NPU 실행. NPU 실행 코드와 NPU용 encoder는 PC의 HTP 시뮬레이터로만 실행했습니다. 실제 NPU에서 올바른 결과를 내는지, 속도와 메모리 사용량이 얼마인지는 측정값이 없습니다. Cohere Transcribe 2의 context binary 세 개가 S25의 NPU에 한 번에 올라가는지도 확인하지 못했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
 - `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.

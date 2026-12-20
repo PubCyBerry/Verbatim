@@ -17,7 +17,7 @@ flowchart LR
 | Docker | 변환 도구가 Linux용이라 컨테이너에서 실행. 메모리 20 GB 이상 할당 권장 |
 | F16 GGUF | [cohere-transcribe-2.0-nano-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), [cohere-transcribe-2.0-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf)의 `-F16.gguf` |
 | QAIRT SDK 2.53.0 | `convert.ps1`이 없으면 `.toolchain/qnn`에 내려받음(약 3.1 GB). 내려받으면 Qualcomm의 SDK license에 동의하는 것임 |
-| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 12 GB (중간 파일 포함) |
+| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 16 GB (중간 파일 포함) |
 
 ## 변환
 
@@ -36,6 +36,19 @@ pwsh tools/npu/convert.ps1 `
 
 결과는 `-Out` 폴더의 `encoder_0.bin`(구간을 나누면 `encoder_1.bin` ..)과 `encoder.json`입니다. `work/` 아래의 ONNX와 DLC는 검증이 끝나면 지워도 됩니다.
 
+Cohere Transcribe 2는 fp16 가중치가 4.1 GB라서 context binary 세 개로 나눕니다. NPU 쪽 프로세서(cDSP)는 32-bit라서 session 하나에 3.75 GB까지 올리고, context binary 하나는 여러 session에 걸칠 수 없습니다. 합계가 3.75 GB를 넘으면 QNN이 두 번째 session을 열어 남은 context를 올리는데, 이 동작은 기기가 지원해야 합니다.
+
+```powershell
+pwsh tools/npu/convert.ps1 `
+    -Gguf models/cohere-transcribe-2.0-F16.gguf `
+    -Out models/npu/cohere-transcribe-2.0-npu -Parts 3
+```
+
+| 모델 | 옵션 | 결과 | 걸린 시간 (Xeon W-2245) |
+|---|---|---|---|
+| Cohere Transcribe 2 Nano | 기본값 | `encoder_0.bin` 755 MB | 5분 22초 |
+| Cohere Transcribe 2 | `-Parts 3` | `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 25분 41초 |
+
 ## 기기로 복사
 
 `encoder_*.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
@@ -50,7 +63,7 @@ pwsh tools/npu/convert.ps1 `
 $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 $dir = "/sdcard/Android/data/dev.verbatim.demo/files/models/cohere-transcribe-2.0-nano-npu"
 & $adb shell mkdir -p $dir
-& $adb push models/npu/cohere-transcribe-2.0-nano-npu/encoder_0.bin "$dir/"
+Get-ChildItem models/npu/cohere-transcribe-2.0-nano-npu/encoder_*.bin | ForEach-Object { & $adb push $_.FullName "$dir/" }
 ```
 
 복사한 뒤 앱의 모델 목록을 다시 열면 그 모델에 "NPU용 encoder 있음"이 표시됩니다. 설정 패널의 실행 장치에서 NPU를 고르면 encoder를 NPU에서 실행합니다.
@@ -91,6 +104,20 @@ clang++ -std=c++17 -O2 -DVERBATIM_HAVE_QNN=1 -I/qairt/include/QNN -I/npu \
 python3 /tools/check_encoder.py --graphs /out/work/onnx --ref /ref --write-inputs in
 ./run_graph /out/encoder_0.bin htp mel=in/mel.raw mask0=in/mask0.raw mask1=in/mask1.raw mask2=in/mask2.raw
 python3 /tools/check_encoder.py --graphs /out/work/onnx --ref /ref --outputs htp
+# 4. 앱의 연결 코드로 실행. app/ 아래에 enc_dec.raw, ctc_hidden.raw, wbh_hidden.raw가 생김
+clang++ -std=c++17 -O2 -DVERBATIM_HAVE_QNN=1 -I/qairt/include/QNN -I/npu /tools/sim/run_encoder.cpp \
+    /npu/qnn_runner.cpp /npu/whisper_npu.cpp /npu/cohere_npu.cpp -ldl -lpthread -o run_encoder
+mkdir -p app && ./run_encoder cohere /out /ref/enc.mel.in.f32 app 768 1024
 ```
 
-시뮬레이터는 실제 NPU보다 매우 느립니다. 11초 길이의 Nano 그래프 한 번에 약 100초가 걸리므로 짧은 그래프(`-Seconds 11`)로 확인합니다.
+`run_encoder`의 마지막 두 인자는 `encoder.json`의 `d_enc`와 `d_dec`입니다.
+
+시뮬레이터는 실제 NPU보다 매우 느립니다. Nano는 11초 그래프 한 번에 약 100초, 30초 그래프 한 번에 약 4분이 걸립니다.
+
+시뮬레이터는 session이 하나라서 합계가 3.75 GB를 넘는 Cohere Transcribe 2의 context binary 세 개를 한 번에 올리지 못합니다. 이때는 `run_graph`로 하나씩 실행하고 `hidden_out`을 다음 구간의 `hidden_in`으로 넘깁니다.
+
+```bash
+./run_graph /out/encoder_0.bin p0 mel=in/mel.raw mask0=in/mask0.raw mask1=in/mask1.raw mask2=in/mask2.raw
+./run_graph /out/encoder_1.bin p1 hidden_in=p0/hidden_out.raw mask2=in/mask2.raw
+./run_graph /out/encoder_2.bin p2 hidden_in=p1/hidden_out.raw mask2=in/mask2.raw
+```

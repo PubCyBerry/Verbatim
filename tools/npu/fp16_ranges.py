@@ -6,7 +6,8 @@ NPU는 fp16으로 계산하므로 중간값의 크기가 65504를 넘으면 결�
 
     python fp16_ranges.py --graphs out/nano-10s --mel mel.raw
 
-그래프의 모든 중간값을 메모리에 올리므로 짧은 그래프(--seconds 10)로 실행한다.
+구간을 나눈 그래프는 앞 구간의 hidden_out을 다음 구간에 넣어 차례로 실행한다. 한 구간의 모든 중간값을
+메모리에 올리므로 메모리가 모자라면 짧은 그래프(--seconds 10)나 더 잘게 나눈 그래프로 실행한다.
 """
 
 import argparse
@@ -31,34 +32,40 @@ def main():
 
     graphs = pathlib.Path(args.graphs)
     meta = json.loads((graphs / "encoder.json").read_text())
-    if len(meta["graphs"]) != 1:
-        raise SystemExit("구간을 나누지 않은 그래프(--parts 1)로 실행할 것")
     mel = np.fromfile(args.mel, np.float32).reshape(meta["n_mels"], -1)
     inputs, n_valid = make_inputs(meta, mel)
 
-    model = onnx.load(str(graphs / f"{meta['graphs'][0]}.onnx"), load_external_data=False)
-    produced_by = {}
-    existing = {o.name for o in model.graph.output}
-    for node in model.graph.node:
-        for name in node.output:
-            produced_by[name] = node.op_type
-            if name not in existing:
-                model.graph.output.append(onnx.helper.make_empty_tensor_value_info(name))
-    probe = graphs / "ranges_probe.onnx"
-    onnx.save(model, str(probe))
-    try:
-        session = ort.InferenceSession(str(probe), providers=["CPUExecutionProvider"])
-        names = [o.name for o in session.get_outputs()]
-        values = session.run(names, inputs)
-    finally:
-        probe.unlink()
-
     rows = []
-    for name, value in zip(names, values):
-        if value.dtype != np.float32:
-            continue
-        finite = np.isfinite(value)
-        rows.append((float(np.abs(value[finite]).max()) if finite.any() else 0.0, int((~finite).sum()), produced_by.get(name, "?"), name))
+    hidden = None
+    for graph in meta["graphs"]:
+        model = onnx.load(str(graphs / f"{graph}.onnx"), load_external_data=False)
+        produced_by = {}
+        existing = {o.name for o in model.graph.output}
+        for node in model.graph.node:
+            for name in node.output:
+                produced_by[name] = node.op_type
+                if name not in existing:
+                    model.graph.output.append(onnx.helper.make_empty_tensor_value_info(name))
+        # 가중치 파일(<graph>.data)을 찾도록 같은 폴더에 둔다.
+        probe = graphs / "ranges_probe.onnx"
+        onnx.save(model, str(probe))
+        try:
+            session = ort.InferenceSession(str(probe), providers=["CPUExecutionProvider"])
+            feed = {i.name: (hidden if i.name == "hidden_in" else inputs[i.name]) for i in session.get_inputs()}
+            names = [o.name for o in session.get_outputs()]
+            values = session.run(names, feed)
+            del session
+        finally:
+            probe.unlink()
+        for name, value in zip(names, values):
+            if name == "hidden_out":
+                hidden = value
+            if value.dtype != np.float32:
+                continue
+            finite = np.isfinite(value)
+            peak = float(np.abs(value[finite]).max()) if finite.any() else 0.0
+            rows.append((peak, int((~finite).sum()), produced_by.get(name, "?"), f"{graph}/{name}"))
+        del values
     rows.sort(reverse=True)
     print(f"encoder {n_valid} frame, tensor {len(rows)}개")
     for peak, bad, kind, name in rows[: args.top]:
