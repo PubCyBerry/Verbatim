@@ -1,0 +1,653 @@
+diff --git a/include/transcribe/cohere_v2.h b/include/transcribe/cohere_v2.h
+index dad3772..8e3d5a5 100644
+--- a/include/transcribe/cohere_v2.h
++++ b/include/transcribe/cohere_v2.h
+@@ -38,6 +38,47 @@ extern "C" {
+ TRANSCRIBE_API transcribe_status transcribe_cohere_v2_set_align_text(struct transcribe_session * session,
+                                                                     const char *                text);
+ 
++/*
++ * External encoder. When one is set, the session asks it for the encoder's
++ * output instead of running its own encoder graph, for example to run the
++ * encoder on an NPU. The decoder and the word-timestamp heads stay in the
++ * library.
++ *
++ * The callback gets the normalized log-mel of one piece of audio,
++ * mel[bin * n_mel_frames + frame], with n_mel_frames = n_mel_valid + 1 (the
++ * last frame is zero), and fills these for the n_frames encoder frames the
++ * library's own encoder would produce:
++ *   enc_dec[frame * d_dec + c]     the encoder output after the decoder's projection
++ *   ctc_hidden[frame * d_enc + c]  the output of the encoder block the CTC head reads
++ *   wbh_hidden[frame * d_enc + c]  the output of the block the word boundary head reads
++ * ctc_hidden and wbh_hidden are NULL when the run needs no word timestamps.
++ *
++ * It returns 0 on success, a positive value to decline the piece (the library
++ * then runs its own encoder, e.g. for audio longer than the external one
++ * takes) and a negative value on failure (the run fails with
++ * TRANSCRIBE_ERR_BACKEND).
++ */
++typedef int (*transcribe_cohere_v2_encoder_fn)(void *        user_data,
++                                               const float * mel,
++                                               int           n_mels,
++                                               int           n_mel_frames,
++                                               int           n_mel_valid,
++                                               int           n_frames,
++                                               float *       enc_dec,
++                                               int           d_dec,
++                                               float *       ctc_hidden,
++                                               float *       wbh_hidden,
++                                               int           d_enc);
++
++/*
++ * Sets or, with fn == NULL, removes the external encoder of a cohere_v2
++ * session. Returns TRANSCRIBE_ERR_INVALID_ARG for a NULL session or a session
++ * of another family.
++ */
++TRANSCRIBE_API transcribe_status transcribe_cohere_v2_set_encoder(struct transcribe_session *     session,
++                                                                 transcribe_cohere_v2_encoder_fn fn,
++                                                                 void *                          user_data);
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+diff --git a/include/transcribe/whisper.h b/include/transcribe/whisper.h
+index f40d0d6..81f7144 100644
+--- a/include/transcribe/whisper.h
++++ b/include/transcribe/whisper.h
+@@ -210,6 +210,47 @@ TRANSCRIBE_API transcribe_status transcribe_get_whisper_chunk_trace(const struct
+                                                                     int                                     i,
+                                                                     struct transcribe_whisper_chunk_trace * out_trace);
+ 
++/*
++ * External encoder. Whisper's decoder reads the audio only through its
++ * cross-attention keys and values, so an encoder that runs somewhere else (an
++ * NPU, for example) can stand in for the built-in one by producing those.
++ *
++ * The callback runs once per 30 s window, on the thread that called
++ * transcribe_run(). `mel` is the window's log-mel input, frame-major:
++ * mel[frame * n_mels + bin], n_frames frames, zero-padded after the audio.
++ * It fills, for every decoder layer l, frame t and channel c,
++ *
++ *     k[(l * n_enc_frames + t) * d_model + c] = (W_k[l] * h[t])[c]
++ *     v[(l * n_enc_frames + t) * d_model + c] = (W_v[l] * h[t] + b_v[l])[c]
++ *
++ * where h is the encoder output and W_k / W_v / b_v are layer l's
++ * cross-attention key and value projections. A head's channels are
++ * contiguous: channel = head * head_dim + i. Returns 0 on success; any other
++ * value fails the run with TRANSCRIBE_ERR_BACKEND.
++ */
++typedef int (*transcribe_whisper_cross_kv_fn)(void *        user_data,
++                                              const float * mel,
++                                              int           n_mels,
++                                              int           n_frames,
++                                              float *       k,
++                                              float *       v,
++                                              int           n_layers,
++                                              int           n_enc_frames,
++                                              int           d_model);
++
++/*
++ * Makes every later transcribe_run() on this session take its
++ * cross-attention keys and values from `fn` instead of running the encoder.
++ * Passing NULL restores the built-in encoder. transcribe_run_batch() does not
++ * use the callback.
++ *
++ * Returns TRANSCRIBE_ERR_INVALID_ARG for a NULL session or a session of
++ * another family.
++ */
++TRANSCRIBE_API transcribe_status transcribe_whisper_set_cross_kv_source(struct transcribe_session *    session,
++                                                                        transcribe_whisper_cross_kv_fn fn,
++                                                                        void *                         user_data);
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+diff --git a/src/arch/cohere_v2/cohere_v2.h b/src/arch/cohere_v2/cohere_v2.h
+index b484098..e3fffe0 100644
+--- a/src/arch/cohere_v2/cohere_v2.h
++++ b/src/arch/cohere_v2/cohere_v2.h
+@@ -27,6 +27,7 @@
+ #include "transcribe-mel.h"
+ #include "transcribe-model.h"
+ #include "transcribe-session.h"
++#include "transcribe/cohere_v2.h"
+ #include "weights.h"
+ 
+ #include <memory>
+@@ -104,6 +105,13 @@ struct CohereV2Session final : public transcribe_session {
+     // instead of decoding. Consumed by that run.
+     std::string                           align_text;
+     bool                                  align_armed = false;
++    // transcribe_cohere_v2_set_encoder: runs the encoder in place of the
++    // session's own graph, and the buffers it fills.
++    transcribe_cohere_v2_encoder_fn       ext_enc_fn   = nullptr;
++    void *                                ext_enc_user = nullptr;
++    std::vector<float>                    ext_enc_dec;
++    std::vector<float>                    ext_ctc;
++    std::vector<float>                    ext_wbh;
+     // Decoder caches, reused across runs / chunks (index = batch stream).
+     std::vector<std::unique_ptr<KvCache>> caches;
+ 
+diff --git a/src/arch/cohere_v2/encoder.cpp b/src/arch/cohere_v2/encoder.cpp
+index d5db1f3..9888c22 100644
+--- a/src/arch/cohere_v2/encoder.cpp
++++ b/src/arch/cohere_v2/encoder.cpp
+@@ -197,6 +197,8 @@ struct Builder {
+     }
+ };
+ 
++void build_heads(Builder & bd, const Weights & w, ggml_tensor * ctc_src, ggml_tensor * wbh_src);
++
+ }  // namespace
+ 
+ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HParams & hp, const EncoderConfig & cfg) {
+@@ -431,6 +433,50 @@ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HP
+     ggml_build_forward_expand(eg.graph, eg.enc_dec_out);
+ 
+     if (cfg.heads) {
++        build_heads(bd, w, ctc_src, wbh_src);
++    }
++    for (auto & kv : eg.dumps) {
++        ggml_build_forward_expand(eg.graph, kv.second);
++    }
++    return eg;
++}
++
++EncoderGraph build_heads_graph(ggml_context * ctx, const Weights & w, const HParams & hp, const EncoderConfig & cfg) {
++    EncoderGraph eg;
++    Builder      bd{ ctx, hp, cfg, eg };
++
++    eg.graph  = ggml_new_graph_custom(ctx, 4096, false);
++    eg.mel_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cfg.n_mel_frames, hp.n_mels);
++    ggml_set_name(eg.mel_in, "enc.mel.in");
++    ggml_set_input(eg.mel_in);
++    eg.T_full     = subsample_length(cfg.n_mel_frames, hp);
++    eg.T_valid    = subsample_length(cfg.n_mel_valid, hp);
++    eg.ctc_src_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.enc_d_model, eg.T_full);
++    eg.wbh_src_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.enc_d_model, eg.T_full);
++    ggml_set_name(eg.ctc_src_in, "enc.ctc_src.in");
++    ggml_set_name(eg.wbh_src_in, "enc.wbh_src.in");
++    ggml_set_input(eg.ctc_src_in);
++    ggml_set_input(eg.wbh_src_in);
++    build_heads(bd, w, eg.ctc_src_in, eg.wbh_src_in);
++    for (auto & kv : eg.dumps) {
++        ggml_build_forward_expand(eg.graph, kv.second);
++    }
++    return eg;
++}
++
++namespace {
++
++// The CTC head and the word boundary head on the outputs of blocks ctc_layer
++// and wbh_layer ([d, T_full] each). Needs eg.mel_in, eg.T_valid and eg.graph.
++void build_heads(Builder & bd, const Weights & w, ggml_tensor * ctc_src, ggml_tensor * wbh_src) {
++    ggml_context *        ctx     = bd.ctx;
++    const HParams &       hp      = bd.hp;
++    const EncoderConfig & cfg     = bd.cfg;
++    EncoderGraph &        eg      = bd.eg;
++    const int             L       = cfg.n_mel_valid;
++    const int             d       = hp.enc_d_model;
++    const int             t_valid = eg.T_valid;
++    {
+         const bool lf_dump = cfg.long_form && cfg.dump_level != DumpLevel::None;
+         // CTC head (M _word_timestamp_logits, CohereAsrV2EncoderCTCHead: a
+         // kernel-1 Conv1d) on block ctc_layer's output, all T_full frames.
+@@ -532,13 +578,10 @@ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HP
+         ggml_set_output(eg.wbh_logits);
+         ggml_build_forward_expand(eg.graph, eg.wbh_logits);
+     }
+-
+-    for (auto & kv : eg.dumps) {
+-        ggml_build_forward_expand(eg.graph, kv.second);
+-    }
+-    return eg;
+ }
+ 
++}  // namespace
++
+ void fill_encoder_inputs(const EncoderGraph & eg,
+                          const HParams &      hp,
+                          std::vector<float> * cos_keep,
+diff --git a/src/arch/cohere_v2/encoder.h b/src/arch/cohere_v2/encoder.h
+index 5c62c9f..553cd17 100644
+--- a/src/arch/cohere_v2/encoder.h
++++ b/src/arch/cohere_v2/encoder.h
+@@ -62,6 +62,9 @@ struct EncoderGraph {
+     // padded frame) with the stage's valid length.
+     std::vector<ggml_tensor *> sub_masks;
+     std::vector<int>           sub_valid;
++    // build_heads_graph only: the block outputs the heads read, [d, T_full].
++    ggml_tensor *              ctc_src_in = nullptr;
++    ggml_tensor *              wbh_src_in = nullptr;
+ 
+     // Outputs.
+     ggml_tensor * enc_dec_out = nullptr;  // [D, T_full]
+@@ -77,6 +80,11 @@ struct EncoderGraph {
+ 
+ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HParams & hp, const EncoderConfig & cfg);
+ 
++// The two word-timestamp heads alone, for an encoder that ran outside the
++// library (transcribe_cohere_v2_set_encoder). Inputs: mel_in and the outputs
++// of blocks ctc_layer and wbh_layer (ctc_src_in, wbh_src_in).
++EncoderGraph build_heads_graph(ggml_context * ctx, const Weights & w, const HParams & hp, const EncoderConfig & cfg);
++
+ // RoPE tables with torch's f32 semantics (CohereAsrV2*RotaryEmbedding):
+ // inv_freq = 1 / theta ** (arange(0, d, 2) / d), freqs = pos * inv_freq,
+ // emb = cat(freqs, freqs), cos / sin. Row-major [n_pos, d] for positions
+diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+index 77cf0e8..0224e1d 100644
+--- a/src/arch/cohere_v2/model.cpp
++++ b/src/arch/cohere_v2/model.cpp
+@@ -670,6 +670,83 @@ struct EncodeOptions {
+     const char * parity_suffix = nullptr;
+ };
+ 
++// Encoder pass through the session's external encoder
++// (transcribe_cohere_v2_set_encoder) on the mel in s->mel_buf. `handled` stays
++// false when the callback declines the piece. The word-timestamp heads run
++// here, on the two block outputs the callback hands back.
++transcribe_status encode_piece_external(CohereV2Session *     s,
++                                        CohereV2Model *       m,
++                                        int                   T_mel,
++                                        const EncodeOptions & opt,
++                                        Encoded &             out,
++                                        bool &                handled) {
++    const HParams & hp = m->hparams;
++    handled            = false;
++    out.T_full         = subsample_length(T_mel, hp);
++    out.T_valid        = subsample_length(out.n_mel_valid, hp);
++    if (out.T_valid < 1) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: audio too short for the encoder", kTag);
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    const int     d      = hp.enc_d_model;
++    const int     D      = hp.dec_d_model;
++    const size_t  n      = static_cast<size_t>(out.T_full);
++    const int64_t t_enc0 = ggml_time_us();
++    s->ext_enc_dec.resize(n * static_cast<size_t>(D));
++    if (opt.heads) {
++        s->ext_ctc.resize(n * static_cast<size_t>(d));
++        s->ext_wbh.resize(n * static_cast<size_t>(d));
++    }
++    const int rc =
++        s->ext_enc_fn(s->ext_enc_user, s->mel_buf.data(), hp.n_mels, T_mel, out.n_mel_valid, out.T_full,
++                      s->ext_enc_dec.data(), D, opt.heads ? s->ext_ctc.data() : nullptr,
++                      opt.heads ? s->ext_wbh.data() : nullptr, d);
++    if (rc > 0) {
++        return TRANSCRIBE_OK;
++    }
++    if (rc < 0) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: external encoder failed (%d)", kTag, rc);
++        return TRANSCRIBE_ERR_BACKEND;
++    }
++    out.enc_dec.assign(s->ext_enc_dec.begin(),
++                       s->ext_enc_dec.begin() + static_cast<std::ptrdiff_t>(out.T_valid) * D);
++    out.ctc.clear();
++    out.wbh.clear();
++    if (opt.heads) {
++        if (const auto st = new_compute_ctx(s, 4096, 4096); st != TRANSCRIBE_OK) {
++            return st;
++        }
++        EncoderConfig cfg;
++        cfg.n_mel_frames = T_mel;
++        cfg.n_mel_valid  = out.n_mel_valid;
++        cfg.heads        = true;
++        cfg.long_form    = opt.long_form;
++        cfg.metal        = m->plan.primary_kind == transcribe::BackendKind::Metal;
++        EncoderGraph eg  = build_heads_graph(s->compute_ctx, m->weights, hp, cfg);
++        if (const auto st = ensure_sched(s, m); st != TRANSCRIBE_OK) {
++            return st;
++        }
++        if (const auto st = alloc_and_compute(
++                s, eg.graph,
++                [&]() {
++                    ggml_backend_tensor_set(eg.mel_in, s->mel_buf.data(), 0, s->mel_buf.size() * sizeof(float));
++                    ggml_backend_tensor_set(eg.ctc_src_in, s->ext_ctc.data(), 0, s->ext_ctc.size() * sizeof(float));
++                    ggml_backend_tensor_set(eg.wbh_src_in, s->ext_wbh.data(), 0, s->ext_wbh.size() * sizeof(float));
++                },
++                "word-timestamp heads");
++            st != TRANSCRIBE_OK) {
++            return st;
++        }
++        out.ctc.resize(static_cast<size_t>(hp.ctc_n_classes) * out.T_full);
++        ggml_backend_tensor_get(eg.ctc_logits, out.ctc.data(), 0, out.ctc.size() * sizeof(float));
++        out.wbh.resize(static_cast<size_t>(2) * out.n_mel_valid);
++        ggml_backend_tensor_get(eg.wbh_logits, out.wbh.data(), 0, out.wbh.size() * sizeof(float));
++    }
++    out.enc_us = ggml_time_us() - t_enc0;
++    handled    = true;
++    return TRANSCRIBE_OK;
++}
++
+ transcribe_status encode_piece(CohereV2Session *     s,
+                                CohereV2Model *       m,
+                                const float *         pcm,
+@@ -729,6 +806,13 @@ transcribe_status encode_piece(CohereV2Session *     s,
+                                          shape, 2, kTag);
+     }
+ 
++    if (s->ext_enc_fn != nullptr) {
++        bool handled = false;
++        if (const auto st = encode_piece_external(s, m, T_mel, opt, out, handled); st != TRANSCRIBE_OK || handled) {
++            return st;
++        }
++    }
++
+     if (const auto st = new_compute_ctx(s, 65536, 32768); st != TRANSCRIBE_OK) {
+         return st;
+     }
+@@ -1629,3 +1713,16 @@ extern "C" transcribe_status transcribe_cohere_v2_set_align_text(struct transcri
+     s->align_text  = s->align_armed ? text : "";
+     return TRANSCRIBE_OK;
+ }
++
++extern "C" transcribe_status transcribe_cohere_v2_set_encoder(struct transcribe_session *     session,
++                                                             transcribe_cohere_v2_encoder_fn fn,
++                                                             void *                          user_data) {
++    if (session == nullptr || session->model == nullptr || session->model->arch == nullptr ||
++        session->model->arch->name == nullptr || std::strcmp(session->model->arch->name, "cohere_v2") != 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    auto * s        = static_cast<transcribe::cohere_v2::CohereV2Session *>(session);
++    s->ext_enc_fn   = fn;
++    s->ext_enc_user = fn != nullptr ? user_data : nullptr;
++    return TRANSCRIBE_OK;
++}
+diff --git a/src/arch/whisper/model.cpp b/src/arch/whisper/model.cpp
+index bed60de..9268bf8 100644
+--- a/src/arch/whisper/model.cpp
++++ b/src/arch/whisper/model.cpp
+@@ -572,6 +572,26 @@ transcribe_status whisper_init_context(transcribe_model *                model,
+ 
+ namespace {
+ 
++// The session's scheduler is created on first use and reused by every graph.
++bool ensure_sched(WhisperSession * cc, WhisperModel * cm) {
++    if (cc->sched != nullptr) {
++        return true;
++    }
++    cc->sched = ggml_backend_sched_new(cm->plan.scheduler_list.data(), nullptr,
++                                       static_cast<int>(cm->plan.scheduler_list.size()), 16384, false, true);
++    if (cc->sched == nullptr) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: ggml_backend_sched_new failed");
++        return false;
++    }
++
++    // Apply the caller's CPU thread count once at sched creation; it
++    // persists across the reused encoder/decoder graphs. GPU backends
++    // ignore it, CPU/BLAS use it. Without this, compute ran at ggml's
++    // default count regardless of params.n_threads.
++    transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
++    return true;
++}
++
+ // Run the encoder on one mel window, leaving the output in the backend-resident
+ // cc->enc_out.tensor (F32 [d_enc, T_enc]) that downstream graphs read via views
+ // (no host roundtrip). cc->enc_host is populated on demand only for language
+@@ -624,19 +644,8 @@ transcribe_status run_whisper_encoder_on_window(WhisperSession * cc,
+ 
+     // Allocate + compute encoder graph.
+     const int64_t t_enc_alloc_start = ggml_time_us();
+-    if (cc->sched == nullptr) {
+-        cc->sched = ggml_backend_sched_new(cm->plan.scheduler_list.data(), nullptr,
+-                                           static_cast<int>(cm->plan.scheduler_list.size()), 16384, false, true);
+-        if (cc->sched == nullptr) {
+-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: ggml_backend_sched_new failed");
+-            return TRANSCRIBE_ERR_BACKEND;
+-        }
+-
+-        // Apply the caller's CPU thread count once at sched creation; it
+-        // persists across the reused encoder/decoder graphs. GPU backends
+-        // ignore it, CPU/BLAS use it. Without this, compute ran at ggml's
+-        // default count regardless of params.n_threads.
+-        transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
++    if (!ensure_sched(cc, cm)) {
++        return TRANSCRIBE_ERR_BACKEND;
+     }
+     ggml_backend_sched_reset(cc->sched);
+     if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "whisper")) {
+@@ -1497,6 +1506,115 @@ transcribe_status whisper_run(transcribe_session *          session,
+     all_raw_ids.reserve(256);
+ 
+     std::vector<float> last_logits(static_cast<size_t>(vocab_size));
++
++    // KV cache allocation. Tier-independent, and with an external encoder it
++    // has to exist before the callback's cross K/V can be stored.
++    auto ensure_kv_cache = [&](int T_enc) -> transcribe_status {
++        const int  n_layers  = cm->hparams.dec_n_layers;
++        const bool need_init = cc->kv_cache.ctx == nullptr || cc->kv_cache.n_batch != 1 ||
++                               cc->kv_cache.n_ctx != n_ctx_decoder || cc->kv_cache.T_enc != T_enc;
++        if (!need_init) {
++            return TRANSCRIBE_OK;
++        }
++        cc->kv_cache.free();
++        // AUTO: match cache dtype to the weight dtype (F32 GGUF -> F32
++        // zero-loss cache; F16 and quants -> F16). Explicit --kv-type wins.
++        ggml_type kv_type_g;
++        if (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) {
++            kv_type_g = GGML_TYPE_F32;
++        } else if (cc->kv_type == TRANSCRIBE_KV_TYPE_F16) {
++            kv_type_g = GGML_TYPE_F16;
++        } else {
++            const ggml_tensor * probe = !cm->weights.dec_blocks.empty() ? cm->weights.dec_blocks[0].self_q_w : nullptr;
++            kv_type_g = (probe != nullptr && probe->type == GGML_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
++        }
++        if (!kv_cache_init(cc->kv_cache, cm->plan.primary, static_cast<int>(n_ctx_decoder), T_enc,
++                           cm->hparams.dec_d_model, n_layers, kv_type_g)) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: KV cache init failed");
++            return TRANSCRIBE_ERR_OOM;
++        }
++        return TRANSCRIBE_OK;
++    };
++
++    // External encoder: the callback's cross K/V go straight into the cache,
++    // in the layout build_cross_kv_graph writes.
++    auto fill_cross_kv_external = [&](const float * mel, int T_enc) -> transcribe_status {
++        const int    n_layers  = cm->hparams.dec_n_layers;
++        const int    d_model   = cm->hparams.dec_d_model;
++        const size_t per_layer = static_cast<size_t>(T_enc) * static_cast<size_t>(d_model);
++        cc->ext_k.resize(per_layer * static_cast<size_t>(n_layers));
++        cc->ext_v.resize(per_layer * static_cast<size_t>(n_layers));
++        if (cc->ext_kv_fn(cc->ext_kv_user, mel, n_mels, n_mel_frames_per_chunk, cc->ext_k.data(), cc->ext_v.data(),
++                          n_layers, T_enc, d_model) != 0) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: external encoder failed");
++            return TRANSCRIBE_ERR_BACKEND;
++        }
++        const int  T_enc_pad = cc->kv_cache.T_enc_pad > 0 ? cc->kv_cache.T_enc_pad : T_enc;
++        const bool f16       = cc->kv_cache.cross_k->type == GGML_TYPE_F16;
++        std::vector<ggml_fp16_t> half(f16 ? per_layer : 0);
++        for (int il = 0; il < n_layers; ++il) {
++            const size_t  slot   = static_cast<size_t>(il) * static_cast<size_t>(T_enc_pad) * static_cast<size_t>(d_model);
++            const float * src[2] = { cc->ext_k.data() + static_cast<size_t>(il) * per_layer,
++                                     cc->ext_v.data() + static_cast<size_t>(il) * per_layer };
++            ggml_tensor * dst[2] = { cc->kv_cache.cross_k, cc->kv_cache.cross_v };
++            for (int j = 0; j < 2; ++j) {
++                if (f16) {
++                    ggml_fp32_to_fp16_row(src[j], half.data(), static_cast<int64_t>(per_layer));
++                    ggml_backend_tensor_set(dst[j], half.data(), slot * sizeof(ggml_fp16_t),
++                                            per_layer * sizeof(ggml_fp16_t));
++                } else {
++                    ggml_backend_tensor_set(dst[j], src[j], slot * sizeof(float), per_layer * sizeof(float));
++                }
++            }
++        }
++        cc->kv_cache.cross_populated = true;
++        return TRANSCRIBE_OK;
++    };
++
++    // External encoder: language detection has no encoder output to give the
++    // prefill graph. A one-token pass over the KV graph reads the same
++    // <|startoftranscript|> logits from the cross K/V instead.
++    auto sot_logits_from_kv = [&](int T_enc) -> transcribe_status {
++        if (!new_compute_ctx(16 * 1024 * 1024)) {
++            return TRANSCRIBE_ERR_OOM;
++        }
++        cc->kv_cache.n      = 0;
++        cc->kv_cache.head   = 0;
++        const int    kv_pad = kv_pad_self_attn(cm->plan.primary_kind, cc->decoder_use_flash);
++        DecoderBuild db     = build_decoder_graph_kv(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache,
++                                                     /*n_tokens=*/1, /*n_past=*/0, T_enc, kv_pad,
++                                                     /*skip_log_softmax=*/false, cc->decoder_use_flash);
++        if (db.out == nullptr || db.graph == nullptr || db.dumps.logits_raw == nullptr) {
++            return TRANSCRIBE_ERR_GGUF;
++        }
++        ggml_backend_sched_reset(cc->sched);
++        if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, db.graph, "whisper")) {
++            return TRANSCRIBE_ERR_OOM;
++        }
++        const int32_t sot = cm->hparams.decoder_start_token_id;
++        const int32_t pos = 0;
++        ggml_backend_tensor_set(db.token_ids_in, &sot, 0, sizeof(int32_t));
++        ggml_backend_tensor_set(ggml_graph_get_tensor(db.graph, "dec.pos_ids"), &pos, 0, sizeof(int32_t));
++        if (db.causal_mask_in != nullptr) {
++            std::vector<float> mask(static_cast<size_t>(db.causal_mask_in->ne[0]), -1e9f);
++            mask[0] = 0.0f;
++            ggml_backend_tensor_set(db.causal_mask_in, mask.data(), 0, mask.size() * sizeof(float));
++        }
++        if (db.cross_mask_in != nullptr) {
++            std::vector<float> mask(static_cast<size_t>(db.cross_mask_in->ne[0]), -1e9f);
++            std::fill(mask.begin(), mask.begin() + std::min<size_t>(mask.size(), static_cast<size_t>(T_enc)), 0.0f);
++            ggml_backend_tensor_set(db.cross_mask_in, mask.data(), 0, mask.size() * sizeof(float));
++        }
++        if (ggml_backend_sched_graph_compute(cc->sched, db.graph) != GGML_STATUS_SUCCESS) {
++            return TRANSCRIBE_ERR_BACKEND;
++        }
++        ggml_backend_tensor_get(db.dumps.logits_raw, last_logits.data(), 0,
++                                static_cast<size_t>(vocab_size) * sizeof(float));
++        cc->kv_cache.n    = 0;
++        cc->kv_cache.head = 0;
++        return TRANSCRIBE_OK;
++    };
++
+     int64_t            t_decode_start   = 0;
+     bool               t_decode_started = false;
+ 
+@@ -1754,10 +1872,24 @@ transcribe_status whisper_run(transcribe_session *          session,
+         // Encoder (per chunk). enc_host is rewritten per call.
+         int           T_enc_local = 0;
+         const int64_t t_enc_start = ggml_time_us();
+-        if (const transcribe_status st =
+-                run_whisper_encoder_on_window(cc, cm, chunk_mel.data(), n_mels, n_mel_frames_per_chunk,
+-                                              /*allow_dumps=*/is_first_chunk, T_enc_local);
+-            st != TRANSCRIBE_OK) {
++        if (cc->ext_kv_fn != nullptr) {
++            // The conv stem's second conv has stride 2.
++            T_enc_local = n_mel_frames_per_chunk / 2;
++            cc->enc_T   = T_enc_local;
++            if (!ensure_sched(cc, cm)) {
++                return TRANSCRIBE_ERR_BACKEND;
++            }
++            if (const transcribe_status st = ensure_kv_cache(T_enc_local); st != TRANSCRIBE_OK) {
++                return st;
++            }
++            if (const transcribe_status st = fill_cross_kv_external(chunk_mel.data(), T_enc_local);
++                st != TRANSCRIBE_OK) {
++                return st;
++            }
++        } else if (const transcribe_status st =
++                       run_whisper_encoder_on_window(cc, cm, chunk_mel.data(), n_mels, n_mel_frames_per_chunk,
++                                                     /*allow_dumps=*/is_first_chunk, T_enc_local);
++                   st != TRANSCRIBE_OK) {
+             return st;
+         }
+         if (is_first_chunk) {
+@@ -1769,6 +1901,11 @@ transcribe_status whisper_run(transcribe_session *          session,
+         // Language detection: once, first chunk, only if no hint and the model
+         // has language tokens (.en has none, so it's skipped automatically).
+         if (is_first_chunk && is_multilingual && lang_token < 0 && !cm->lang_token_ids.empty()) {
++            if (cc->ext_kv_fn != nullptr) {
++                if (const transcribe_status st = sot_logits_from_kv(T_enc_local); st != TRANSCRIBE_OK) {
++                    return st;
++                }
++            } else {
+             // Lazily materialize encoder output to host for the prefill
+             // graph's encoder_out_in input (one-shot per run; the hot path
+             // reads cc->enc_out.tensor directly).
+@@ -1801,6 +1938,7 @@ transcribe_status whisper_run(transcribe_session *          session,
+             }
+             const size_t row_bytes = static_cast<size_t>(vocab_size) * sizeof(float);
+             ggml_backend_tensor_get(det_db.dumps.logits_raw, last_logits.data(), 0, row_bytes);
++            }
+ 
+             float best       = -INFINITY;
+             int   best_index = -1;
+@@ -1985,35 +2123,15 @@ transcribe_status whisper_run(transcribe_session *          session,
+         // KV cache allocation is tier-independent — done once per chunk
+         // out here, then self-attention state (n, head) is reset per
+         // tier below.
+-        const int  n_layers  = cm->hparams.dec_n_layers;
+-        const bool need_init = cc->kv_cache.ctx == nullptr || cc->kv_cache.n_batch != 1 ||
+-                               cc->kv_cache.n_ctx != n_ctx_decoder || cc->kv_cache.T_enc != T_enc_local;
+-        if (need_init) {
+-            cc->kv_cache.free();
+-            // AUTO: match cache dtype to the weight dtype (F32 GGUF -> F32
+-            // zero-loss cache; F16 and quants -> F16). Explicit --kv-type wins.
+-            ggml_type kv_type_g;
+-            if (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) {
+-                kv_type_g = GGML_TYPE_F32;
+-            } else if (cc->kv_type == TRANSCRIBE_KV_TYPE_F16) {
+-                kv_type_g = GGML_TYPE_F16;
+-            } else {
+-                const ggml_tensor * probe =
+-                    !cm->weights.dec_blocks.empty() ? cm->weights.dec_blocks[0].self_q_w : nullptr;
+-                kv_type_g = (probe != nullptr && probe->type == GGML_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
+-            }
+-            if (!kv_cache_init(cc->kv_cache, cm->plan.primary, static_cast<int>(n_ctx_decoder), T_enc_local,
+-                               cm->hparams.dec_d_model, n_layers, kv_type_g)) {
+-                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: KV cache init failed");
+-                return TRANSCRIBE_ERR_OOM;
+-            }
++        if (const transcribe_status st = ensure_kv_cache(T_enc_local); st != TRANSCRIBE_OK) {
++            return st;
+         }
+ 
+         // ---- Cross-attention K/V precompute (chunk-scoped) ----
+         // Cross-K/V depends only on the encoder output and cross-attn weights
+         // (both tier-invariant), so compute once per chunk and reuse across
+-        // fallback tiers.
+-        {
++        // fallback tiers. An external encoder has filled the cache already.
++        if (cc->ext_kv_fn == nullptr) {
+             const int64_t t_cross_build_start = ggml_time_us();
+             if (!new_compute_ctx(8 * 1024 * 1024)) {
+                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: ggml_init for cross_kv failed");
+diff --git a/src/arch/whisper/public.cpp b/src/arch/whisper/public.cpp
+index 505fd03..044232c 100644
+--- a/src/arch/whisper/public.cpp
++++ b/src/arch/whisper/public.cpp
+@@ -109,3 +109,16 @@ extern "C" transcribe_status transcribe_get_whisper_chunk_trace(const struct tra
+     copy_out_prefix(out_trace, &staged, caller_size, sizeof(staged));
+     return TRANSCRIBE_OK;
+ }
++
++extern "C" transcribe_status transcribe_whisper_set_cross_kv_source(struct transcribe_session *    session,
++                                                                    transcribe_whisper_cross_kv_fn fn,
++                                                                    void *                         user_data) {
++    const auto * wc = maybe_whisper_context(session);
++    if (wc == nullptr) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    auto * w        = const_cast<transcribe::whisper::WhisperSession *>(wc);
++    w->ext_kv_fn    = fn;
++    w->ext_kv_user  = fn != nullptr ? user_data : nullptr;
++    return TRANSCRIBE_OK;
++}
+diff --git a/src/arch/whisper/whisper.h b/src/arch/whisper/whisper.h
+index 1b667d8..564c4de 100644
+--- a/src/arch/whisper/whisper.h
++++ b/src/arch/whisper/whisper.h
+@@ -313,6 +313,14 @@ struct WhisperSession final : public transcribe_session {
+     // Host buffer for mel + positional inputs.
+     std::vector<float> mel_buf;
+ 
++    // External encoder (transcribe_whisper_set_cross_kv_source). When set, the
++    // encoder graph and the cross-KV graph are skipped and the callback fills
++    // the cross K/V cache of each window.
++    transcribe_whisper_cross_kv_fn ext_kv_fn   = nullptr;
++    void *                         ext_kv_user = nullptr;
++    std::vector<float>             ext_k;
++    std::vector<float>             ext_v;
++
+     // KV cache for the autoregressive decoder.
+     WhisperKvCache kv_cache;
+ 

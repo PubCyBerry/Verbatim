@@ -31,7 +31,12 @@ data class AsrResult(
  *
  * [transcribe]는 한 번에 한 스레드에서만 호출한다. [abort]만 다른 스레드에서 호출할 수 있다.
  */
-class AsrEngine private constructor(private var handle: Long, val threads: Int) : AutoCloseable {
+class AsrEngine private constructor(
+    private var handle: Long,
+    val threads: Int,
+    /** encoder를 NPU에서 실행하는지 여부. 나머지 연산은 [backend]가 실행한다. */
+    val onNpu: Boolean,
+) : AutoCloseable {
 
     val description: String = Native.asrDescribe(handle)
 
@@ -40,6 +45,9 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
 
     /** 모델이 GPU에 올라갔는지 여부. */
     val onGpu: Boolean get() = !backend.equals(ComputeDevice.CPU_ID, ignoreCase = true)
+
+    /** GPU나 NPU를 쓰는지 여부. */
+    val accelerated: Boolean get() = onGpu || onNpu
 
     /** clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다. */
     val supportsStyle: Boolean = Native.asrSupportsStyle(handle)
@@ -51,8 +59,8 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
     val canAlign: Boolean = Native.asrCanAlign(handle)
 
     /**
-     * 첫 전사의 앞뒤에 호출된다. GPU에서는 첫 전사 때 shader가 컴파일되므로, 그 도중에 앱이 종료되는 경우를
-     * 다음 실행에서 알아낼 수 있도록 기록하는 데 쓴다.
+     * 첫 전사의 앞뒤에 호출된다. GPU에서는 첫 전사 때 shader가 컴파일되고 NPU에서는 그래프가 처음 실행되므로,
+     * 그 도중에 앱이 종료되는 경우를 다음 실행에서 알아낼 수 있도록 기록하는 데 쓴다.
      */
     var firstRunGuard: RunGuard? = null
 
@@ -129,10 +137,13 @@ class AsrEngine private constructor(private var handle: Long, val threads: Int) 
 
         /**
          * @param device 모델을 올릴 GPU. null이면 CPU만 쓴다.
+         * @param npuDir 모델의 encoder를 NPU에서 실행하는 파일이 있는 폴더. 주면 [device]는 무시하고 나머지 연산을 CPU에서 실행한다.
          * @throws IllegalStateException 모델 파일을 열 수 없거나 장치를 초기화하지 못했을 때
          */
-        fun open(modelPath: String, threads: Int, device: ComputeDevice? = null): AsrEngine =
-            AsrEngine(Native.asrOpen(modelPath, threads, device?.index ?: -1), threads)
+        fun open(modelPath: String, threads: Int, device: ComputeDevice? = null, npuDir: String? = null): AsrEngine {
+            val index = if (npuDir != null) -1 else device?.index ?: -1
+            return AsrEngine(Native.asrOpen(modelPath, threads, index, npuDir), threads, onNpu = npuDir != null)
+        }
 
         fun statusString(status: Int): String = Native.statusString(status)
 

@@ -22,6 +22,7 @@ import dev.verbatim.demo.model.DownloadState
 import dev.verbatim.demo.model.ModelCatalog
 import dev.verbatim.demo.model.ModelSpec
 import dev.verbatim.demo.model.ModelStore
+import dev.verbatim.demo.model.NpuSpec
 import dev.verbatim.demo.pipeline.AsrOptions
 import dev.verbatim.demo.pipeline.AsrWorker
 import dev.verbatim.demo.pipeline.AudioFrame
@@ -67,7 +68,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val guard = NativeGuard(app)
     private val checks = DeviceCheckStore(app, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt())
 
-    /** GPU가 올바른 결과를 내는지 확인할 때 전사하는 음성. 내용은 [DeviceCheck.REFERENCE]. */
+    /** GPU나 NPU가 올바른 결과를 내는지 확인할 때 전사하는 음성. 내용은 [DeviceCheck.REFERENCE]. */
     private val checkClip: FloatArray by lazy {
         val audio = decodeWav(app.assets.open(CHECK_ASSET).use { it.readBytes() })
         val perMs = AsrEngine.SAMPLE_RATE / 1000
@@ -86,7 +87,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val segmentIds = AtomicInteger(0)
 
-    /** 모델을 올릴 수 있는 GPU 장치. [backendsJob]이 끝난 뒤에 읽는다. */
+    /** 모델을 실행할 수 있는 GPU 장치와 NPU. [backendsJob]이 끝난 뒤에 읽는다. */
     @Volatile
     private var devices: List<ComputeDevice> = emptyList()
 
@@ -113,7 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val kernelCache = File(getApplication<Application>().cacheDir, "opencl-kernels").apply { mkdirs() }
         runCatching { Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", kernelCache.path, true) }
 
-        // 지난 실행이 GPU 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않는다.
+        // 지난 실행이 GPU나 NPU의 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않는다.
         val unfinished = guard.takeUnfinished()
         if (unfinished != null) Log.w(TAG, "previous run ended during native phase $unfinished")
         when (unfinished?.phase) {
@@ -122,17 +123,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val blocked = guard.blockNext().joinToString(", ") { ComputeDevice.backendLabel(it) }
                 showMessage("GPU 장치를 확인하던 중 앱이 종료되어 $blocked 백엔드를 끕니다")
             }
+            NativeGuard.PROBE_NPU -> {
+                guard.blockNpu()
+                showMessage("NPU를 확인하던 중 앱이 종료되어 NPU를 끕니다")
+            }
             else -> {
                 if (unfinished.modelId != null && unfinished.deviceId != null) {
                     checks.putFailure(unfinished.modelId, unfinished.deviceId, "실행 중 앱이 종료됨")
                 }
                 useCpu()
-                showMessage("GPU로 실행하던 중 앱이 종료되어 실행 장치를 CPU로 되돌렸습니다")
+                val label = if (unfinished.deviceId?.startsWith(ComputeDevice.NPU) == true) "NPU" else "GPU"
+                showMessage("${label}로 실행하던 중 앱이 종료되어 실행 장치를 CPU로 되돌렸습니다")
             }
         }
         val blocked = guard.blockedBackends
-        val found = runCatching {
-            if (blocked.containsAll(NativeGuard.ALL_BACKENDS)) {
+        val gpus = runCatching {
+            if (blocked.containsAll(NativeGuard.GPU_BACKENDS)) {
                 ComputeDevices.init(blocked)
             } else {
                 guard.enter(NativeGuard.PROBE)
@@ -143,9 +149,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }.onFailure { Log.e(TAG, "backend init failed", it) }.getOrDefault(emptyList())
+        val found = gpus + listOfNotNull(if (ComputeDevice.NPU in blocked) null else probeNpu())
         for (device in found) Log.i(TAG, "compute device: ${device.id} (${device.description}), ${device.memoryBytes shr 20} MB")
         devices = found
         _state.update { it.copy(devices = found, blockedBackends = blocked) }
+    }
+
+    /** NPU를 쓸 수 있는 기기면 그 장치를 돌려준다. QNN 라이브러리가 없는 ABI이거나 Snapdragon이 아니면 null. */
+    private fun probeNpu(): ComputeDevice? {
+        guard.enter(NativeGuard.PROBE_NPU)
+        return try {
+            ComputeDevices.probeNpu(getApplication<Application>().applicationInfo.nativeLibraryDir)
+        } catch (e: IllegalStateException) {
+            Log.i(TAG, "no NPU: ${e.message}")
+            null
+        } finally {
+            guard.exit()
+        }
     }
 
     /** 실행 장치 설정을 CPU로 바꿔 저장한다. 엔진은 다시 열지 않는다. */
@@ -154,11 +174,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.save(reverted)
     }
 
-    /** GPU 장치 확인을 막아 둔 상태를 푼다. 백엔드는 프로세스에서 한 번만 등록되므로 앱을 다시 시작해야 적용된다. */
-    fun retryGpuProbe() {
+    /** 장치 확인을 막아 둔 상태를 푼다. 백엔드는 프로세스에서 한 번만 등록되므로 앱을 다시 시작해야 적용된다. */
+    fun retryDeviceProbe() {
         guard.blockedBackends = emptySet()
         _state.update { it.copy(blockedBackends = emptySet()) }
-        showMessage("앱을 다시 시작하면 GPU 장치를 다시 확인합니다")
+        showMessage("앱을 다시 시작하면 실행 장치를 다시 확인합니다")
     }
 
     /** 저장해 둔 확인 결과를 지운다. 그 장치를 쓰도록 설정돼 있으면 모델을 다시 열면서 다시 확인한다. */
@@ -172,7 +192,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun deviceChecks(spec: ModelSpec): Map<String, DeviceCheck> =
         devices.mapNotNull { device -> checks.get(spec.id, device)?.let { device.id to it } }.toMap()
 
-    /** GPU에 올린 모델로 내용을 아는 음성을 전사해 보고 결과를 저장한다. */
+    /** GPU나 NPU로 연 모델로 내용을 아는 음성을 전사해 보고 결과를 저장한다. */
     private fun checkDevice(asr: AsrEngine, spec: ModelSpec, device: ComputeDevice): DeviceCheck {
         val check = runCatching { DeviceCheck.run(asr, checkClip) }
             .getOrElse { DeviceCheck(passed = false, reason = "실행 오류 (${it.message})", audioMs = 0, wallMs = 0) }
@@ -216,7 +236,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (device == null && settings.device != ComputeDevice.CPU_ID) useCpu()
             // 이 모델을 올바르게 실행하지 못한 것으로 확인된 장치에는 올리지 않는다.
             val knownBad = device != null && checks.get(spec.id, device)?.passed == false
-            var notice: String? = device?.takeIf { knownBad }?.let { "${it.backendLabel} 검증에 실패한 모델이라 CPU로 열었습니다" }
+            // NPU는 모델마다 encoder를 변환한 파일이 있어야 쓴다. 장치 설정은 그대로 두고 이 모델만 CPU로 연다.
+            val npuDir = spec.npu?.takeIf { device?.isNpu == true && store.isNpuInstalled(it) }?.let { store.npuDir(it).path }
+            val npuMissing = device?.isNpu == true && npuDir == null
+            var notice: String? = when {
+                device == null -> null
+                knownBad -> "${device.backendLabel} 검증에 실패한 모델이라 CPU로 열었습니다"
+                npuMissing && spec.npu == null -> "NPU 실행을 지원하지 않는 모델이라 CPU로 열었습니다"
+                npuMissing -> "NPU용 encoder 파일이 없어 CPU로 열었습니다"
+                else -> null
+            }
             var gpuFailure = false
             var loadMs = 0L
             // 네이티브 로드는 중간에 멈출 수 없으므로 끝까지 실행한 뒤 취소 여부를 확인한다.
@@ -228,14 +257,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // 가중치는 mmap으로 열려서 처음 쓰이는 순간에 저장소에서 읽힌다. 첫 발화가 느려지지 않도록
                     // 파일을 한 번 끝까지 읽어 page cache에 올려 둔다.
                     store.preload(modelFile)
-                    var asr = if (device == null || knownBad) {
+                    var asr = if (device == null || knownBad || npuMissing) {
                         AsrEngine.open(modelFile.path, settings.threads)
                     } else {
-                        openOnGpu(spec, modelFile.path, settings.threads, device) { gpuFailure = true }
+                        openOnDevice(spec, modelFile.path, settings.threads, device, npuDir) { gpuFailure = true }
                     }
                     loadMs = SystemClock.elapsedRealtime() - t0
                     try {
-                        if (device != null && asr.onGpu && checks.get(spec.id, device) == null) {
+                        if (device != null && asr.accelerated && checks.get(spec.id, device) == null) {
                             _state.update { it.copy(engine = EngineUi.Loading(loadedSpec.title, checking = true)) }
                             if (!checkDevice(asr, spec, device).passed) {
                                 asr.close()
@@ -248,7 +277,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val vad = VadEngine.open(vadFile.path)
                         val worker = AsrWorker(asr, workerListener, spec.fixedCost)
                         // 걸리는 시간이 고정된 모델은 GPU 결과 검증에서 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
-                        if (spec.fixedCost && device != null && asr.onGpu) {
+                        if (spec.fixedCost && device != null && asr.accelerated) {
                             checks.get(spec.id, device)?.takeIf { it.passed }?.let { worker.seed(it.audioMs, it.wallMs) }
                         }
                         Engine(asr, vad, worker, openAligner(asr, settings))
@@ -272,15 +301,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 engine = e
                 Log.i(TAG, "engine ready: ${e.asr.description}, threads=${settings.threads}, load=${loadMs}ms, rss=${ProcessMemory.rssBytes() shr 20}MB")
                 // 런타임은 백엔드를 장치 이름("CPU", "Vulkan0")으로 알려 준다.
-                val gpu = e.asr.onGpu
                 val backend = when {
-                    !gpu -> ComputeDevice.backendLabel(ComputeDevice.CPU_ID)
+                    e.asr.onNpu -> ComputeDevice.backendLabel(ComputeDevice.NPU)
+                    !e.asr.onGpu -> ComputeDevice.backendLabel(ComputeDevice.CPU_ID)
                     else -> devices.firstOrNull { it.name == e.asr.backend }?.backendLabel ?: e.asr.backend
                 }
                 _state.update {
                     it.copy(
                         engine = EngineUi.Ready(
-                            spec, e.asr.description, backend, gpu, loadMs, settings.threads, e.asr.supportsStyle,
+                            spec, e.asr.description, backend, e.asr.accelerated, loadMs, settings.threads, e.asr.supportsStyle,
                             wordSource(settings, e),
                         ),
                         deviceChecks = deviceChecks(loadedSpec),
@@ -298,13 +327,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 모델을 GPU에 올린다. GPU가 초기화되지 않으면 [onFailure]를 부르고 CPU로 연다.
+     * 모델을 GPU에 올리거나, [npuDir]을 주면 encoder를 NPU에서 실행하도록 연다.
+     * 장치가 초기화되지 않으면 [onFailure]를 부르고 CPU로 연다.
      * 드라이버 안에서 앱이 죽는 경우는 [NativeGuard]가 다음 실행에서 처리한다.
      */
-    private fun openOnGpu(spec: ModelSpec, path: String, threads: Int, device: ComputeDevice, onFailure: () -> Unit): AsrEngine {
+    private fun openOnDevice(
+        spec: ModelSpec,
+        path: String,
+        threads: Int,
+        device: ComputeDevice,
+        npuDir: String?,
+        onFailure: () -> Unit,
+    ): AsrEngine {
         guard.enter(NativeGuard.LOAD, spec.id, device.id)
         try {
-            val asr = AsrEngine.open(path, threads, device)
+            val asr = AsrEngine.open(path, threads, device, npuDir)
             asr.firstRunGuard = object : AsrEngine.RunGuard {
                 override fun enter() = guard.enter(NativeGuard.RUN, spec.id, device.id)
                 override fun exit() = guard.exit()
@@ -607,11 +644,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { s ->
             s.copy(
                 models = ModelCatalog.all.map { spec ->
+                    val previous = s.models.firstOrNull { it.spec.id == spec.id }
                     ModelUi(
                         spec = spec,
                         installed = store.isInstalled(spec),
                         partialBytes = store.partialBytes(spec),
-                        transfer = s.models.firstOrNull { it.spec.id == spec.id }?.transfer,
+                        transfer = previous?.transfer,
+                        npu = spec.npu?.let { NpuUi(store.isNpuInstalled(it), store.npuPartialBytes(it), previous?.npu?.transfer) },
                     )
                 },
             )
@@ -619,30 +658,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun download(spec: ModelSpec) {
-        val missing = spec.sizeBytes - store.partialBytes(spec)
-        if (store.modelsDir.usableSpace < missing + FREE_SPACE_MARGIN) {
-            showMessage("저장 공간이 부족합니다. ${formatBytes(missing)}가 더 필요합니다")
-            return
+        val partial = store.partialBytes(spec)
+        if (!hasSpace(spec.sizeBytes - partial)) return
+        transfer(spec.id, spec.sizeBytes, partial, store.download(spec), { setTransfer(spec, it) }) {
+            val current = _state.value.engine
+            when {
+                // 정렬 모델을 기다리던 상태였다면 모델을 다시 열면서 정렬 모델도 연다.
+                spec.id == ModelCatalog.ALIGNER.id && (current as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING -> reloadEngine()
+                // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
+                current !is EngineUi.Ready && current !is EngineUi.Loading -> selectModel(spec)
+            }
         }
-        transfer(spec, store.download(spec))
     }
 
     fun cancelTransfer(spec: ModelSpec) {
         transfers[spec.id]?.cancel()
     }
 
-    private fun transfer(spec: ModelSpec, flow: Flow<DownloadState>) {
-        if (transfers[spec.id]?.isActive == true) return
-        setTransfer(spec, TransferUi(store.partialBytes(spec), spec.sizeBytes, 0, verifying = false))
-        transfers[spec.id] = viewModelScope.launch {
+    /** [spec]의 encoder를 NPU에서 실행하는 파일을 받는다. */
+    fun downloadNpu(spec: ModelSpec) {
+        val npu = spec.npu ?: return
+        val source = npu.download ?: return
+        val partial = store.npuPartialBytes(npu)
+        // 압축된 파일을 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
+        if (!hasSpace(source.compressedBytes - partial + source.sizeBytes)) return
+        transfer(npuKey(npu), source.compressedBytes, partial, store.downloadNpu(npu), { setNpuTransfer(npu, it) }) {
+            if (usesNpu(npu)) reloadEngine()
+        }
+    }
+
+    fun cancelNpuTransfer(spec: ModelSpec) {
+        spec.npu?.let { transfers[npuKey(it)]?.cancel() }
+    }
+
+    fun deleteNpu(spec: ModelSpec) {
+        val npu = spec.npu ?: return
+        viewModelScope.launch {
+            val active = engine?.asr?.onNpu == true && usesNpu(npu)
+            if (active) {
+                engineJob?.join()
+                recordJob?.cancelAndJoin()
+                closeEngine()
+            }
+            withContext(Dispatchers.IO) { store.deleteNpu(npu) }
+            refreshModels()
+            if (active) reloadEngine()
+        }
+    }
+
+    /** 지금 설정이 [npu]의 파일로 NPU를 쓰는 구성인지 여부. */
+    private fun usesNpu(npu: NpuSpec): Boolean {
+        val settings = _state.value.settings
+        return ModelCatalog.byId(settings.modelId)?.npu == npu && devices.any { it.isNpu && it.id == settings.device }
+    }
+
+    private fun npuKey(npu: NpuSpec) = "npu:${npu.dirName}"
+
+    private fun hasSpace(bytes: Long): Boolean {
+        if (store.modelsDir.usableSpace >= bytes + FREE_SPACE_MARGIN) return true
+        showMessage("저장 공간이 부족합니다. ${formatBytes(bytes)}가 더 필요합니다")
+        return false
+    }
+
+    /**
+     * [flow]로 파일을 받으면서 진행 상황을 [show]로 화면에 알린다. 다 받으면 [onInstalled]를 부른다.
+     *
+     * @param key 같은 파일을 두 번 받지 않도록 구분하는 이름
+     */
+    private fun transfer(
+        key: String,
+        totalBytes: Long,
+        partialBytes: Long,
+        flow: Flow<DownloadState>,
+        show: (TransferUi?) -> Unit,
+        onInstalled: () -> Unit,
+    ) {
+        if (transfers[key]?.isActive == true) return
+        show(TransferUi(partialBytes, totalBytes, 0, verifying = false))
+        transfers[key] = viewModelScope.launch {
             var installed = false
             try {
                 flow.collect { st ->
                     when (st) {
-                        is DownloadState.Progress ->
-                            setTransfer(spec, TransferUi(st.doneBytes, st.totalBytes, st.bytesPerSec, verifying = false))
-                        DownloadState.Verifying ->
-                            setTransfer(spec, TransferUi(spec.sizeBytes, spec.sizeBytes, 0, verifying = true))
+                        is DownloadState.Progress -> show(TransferUi(st.doneBytes, st.totalBytes, st.bytesPerSec, verifying = false))
+                        DownloadState.Verifying -> show(TransferUi(totalBytes, totalBytes, 0, verifying = true))
                         DownloadState.Done -> installed = true
                     }
                 }
@@ -652,24 +751,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.e(TAG, "model transfer failed", t)
                 showMessage(t.message ?: "모델을 받지 못했습니다")
             } finally {
-                setTransfer(spec, null)
+                show(null)
                 refreshModels()
             }
-            if (installed) {
-                val current = _state.value.engine
-                when {
-                    // 정렬 모델을 기다리던 상태였다면 모델을 다시 열면서 정렬 모델도 연다.
-                    spec.id == ModelCatalog.ALIGNER.id && (current as? EngineUi.Ready)?.words == WordSource.ALIGNER_MISSING -> reloadEngine()
-                    // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
-                    current !is EngineUi.Ready && current !is EngineUi.Loading -> selectModel(spec)
-                }
-            }
+            if (installed) onInstalled()
         }
     }
 
     private fun setTransfer(spec: ModelSpec, transfer: TransferUi?) {
         _state.update { s ->
             s.copy(models = s.models.map { if (it.spec.id == spec.id) it.copy(transfer = transfer) else it })
+        }
+    }
+
+    /** 같은 NPU 파일을 쓰는 모델에 모두 표시한다. */
+    private fun setNpuTransfer(npu: NpuSpec, transfer: TransferUi?) {
+        _state.update { s ->
+            s.copy(models = s.models.map { if (it.spec.npu == npu) it.copy(npu = it.npu?.copy(transfer = transfer)) else it })
         }
     }
 
@@ -702,9 +800,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * @param gainDb 샘플의 크기를 바꾸는 값(dB)
      * @param noiseDb 더할 백색 잡음의 크기(dBFS). null이면 더하지 않는다.
      * @param stereoDelay null이 아니면 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 흉내 낸다.
-     * @param device 실행 장치. "cpu", 장치 id, 또는 백엔드 종류("vulkan"). null이면 설정을 그대로 쓴다.
+     * @param device 실행 장치. "cpu", 장치 id, 또는 백엔드 종류("vulkan", "opencl", "npu"). null이면 설정을 그대로 쓴다.
      * @param keep true면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙인다. 결과 줄에는 앞선 메시지도 함께 집계된다.
      * @param partialBudget false면 느린 중간 결과를 건너뛰는 규칙([AsrWorker.partialFits])을 끈다.
+     * @param recheck true면 이 모델과 실행 장치에 저장해 둔 확인 결과를 지우고 다시 확인한다.
      */
     fun runAutotest(
         sampleKey: String,
@@ -715,6 +814,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         device: String?,
         keep: Boolean,
         partialBudget: Boolean,
+        recheck: Boolean,
         overrides: (Settings) -> Settings,
     ) {
         viewModelScope.launch {
@@ -733,6 +833,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (device != null && deviceId == null) {
                 Log.e(TAG, "AUTOTEST_FAIL unknown device '$device' (${devices.joinToString { it.id }})")
                 return@launch
+            }
+            if (recheck) {
+                devices.firstOrNull { it.id == deviceId }?.let { checks.remove(overrides(_state.value.settings).modelId, it) }
             }
             updateSettings { overrides(it).copy(device = deviceId ?: it.device) }
             engineJob?.join()

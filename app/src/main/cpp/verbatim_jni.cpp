@@ -13,12 +13,17 @@
 
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "npu/cohere_npu.h"
+#include "npu/qnn_runner.h"
+#include "npu/whisper_npu.h"
 #include "transcribe.h"
 #include "transcribe/cohere_v2.h"
 #include "transcribe/vad.h"
+#include "transcribe/whisper.h"
 
 #define LOG_TAG "verbatim-native"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -33,6 +38,10 @@ struct AsrHandle {
     bool                 supports_style = false;
     bool                 supports_words = false;
     bool                 can_align      = false;
+    // The model's encoder on the NPU, when asrOpen got one. The session calls
+    // into it, so it outlives the session.
+    std::unique_ptr<verbatim::npu::WhisperEncoder> npu_whisper;
+    std::unique_ptr<verbatim::npu::CohereEncoder>  npu_cohere;
 };
 
 struct VadHandle {
@@ -169,21 +178,43 @@ JNIEXPORT jobjectArray JNICALL Java_dev_verbatim_demo_engine_Native_devices(JNIE
 }
 
 // ---------------------------------------------------------------------------
+// NPU
+// ---------------------------------------------------------------------------
+
+// Loads the QNN libraries from `library_dir` (the app's native library
+// directory) and creates the HTP backend. Returns a one-line description of
+// the NPU; throws with the reason on a device that has none QNN can use.
+JNIEXPORT jstring JNICALL Java_dev_verbatim_demo_engine_Native_npuProbe(JNIEnv * env, jobject, jstring jlibrary_dir) {
+    verbatim::npu::set_library_dir(to_string(env, jlibrary_dir));
+    std::string why;
+    if (!verbatim::npu::available(why)) {
+        throw_state(env, why);
+        return nullptr;
+    }
+    return env->NewStringUTF(verbatim::npu::describe().c_str());
+}
+
+// ---------------------------------------------------------------------------
 // ASR
 // ---------------------------------------------------------------------------
 
+// `jnpu_dir` (may be null) is a directory with the model's encoder compiled for
+// the NPU: encoder.bin for Whisper, encoder_0.bin .. for Cohere Transcribe 2.
+// With it the model itself loads on the CPU and runs everything but the encoder.
 JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * env,
                                                                      jobject,
                                                                      jstring jpath,
                                                                      jint    n_threads,
-                                                                     jint    device_index) {
-    const std::string path = to_string(env, jpath);
+                                                                     jint    device_index,
+                                                                     jstring jnpu_dir) {
+    const std::string path    = to_string(env, jpath);
+    const std::string npu_dir = to_string(env, jnpu_dir);
 
     // device_index < 0 is strict CPU. Otherwise the model goes on that exact
     // device, with the CPU as the fallback for ops the device does not run.
     transcribe_model_load_params lp;
     transcribe_model_load_params_init(&lp);
-    if (device_index < 0) {
+    if (device_index < 0 || !npu_dir.empty()) {
         lp.backend = TRANSCRIBE_BACKEND_CPU;
     } else {
         lp.backend = TRANSCRIBE_BACKEND_AUTO;
@@ -215,8 +246,40 @@ JNIEXPORT jlong JNICALL Java_dev_verbatim_demo_engine_Native_asrOpen(JNIEnv * en
                             caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN;
     }
     // Forced alignment of someone else's transcript is a Cohere Transcribe 2 feature.
-    h->can_align = std::strcmp(transcribe_model_arch_string(model), "cohere_v2") == 0 && h->supports_words;
+    const char * arch = transcribe_model_arch_string(model);
+    h->can_align      = std::strcmp(arch, "cohere_v2") == 0 && h->supports_words;
     transcribe_set_abort_callback(h->session, abort_cb, h);
+
+    if (!npu_dir.empty()) {
+        std::string err;
+        if (std::strcmp(arch, "whisper") == 0) {
+            h->npu_whisper = verbatim::npu::WhisperEncoder::load(npu_dir + "/encoder.bin", err);
+            if (h->npu_whisper != nullptr &&
+                transcribe_whisper_set_cross_kv_source(h->session, verbatim::npu::WhisperEncoder::cross_kv,
+                                                       h->npu_whisper.get()) != TRANSCRIBE_OK) {
+                err = "the session does not take an external Whisper encoder";
+            }
+        } else if (std::strcmp(arch, "cohere_v2") == 0) {
+            h->npu_cohere = verbatim::npu::CohereEncoder::load(npu_dir, err);
+            if (h->npu_cohere != nullptr &&
+                transcribe_cohere_v2_set_encoder(h->session, verbatim::npu::CohereEncoder::encode,
+                                                 h->npu_cohere.get()) != TRANSCRIBE_OK) {
+                err = "the session does not take an external Cohere Transcribe 2 encoder";
+            }
+        } else {
+            err = std::string("no NPU encoder for the ") + arch + " family";
+        }
+        if (err.empty() && h->npu_whisper == nullptr && h->npu_cohere == nullptr) {
+            err = "could not load " + npu_dir;
+        }
+        if (!err.empty()) {
+            transcribe_session_free(h->session);
+            delete h;
+            throw_state(env, "NPU encoder: " + err);
+            return 0;
+        }
+        LOGI("NPU encoder loaded from %s (%s)", npu_dir.c_str(), verbatim::npu::describe().c_str());
+    }
     return reinterpret_cast<jlong>(h);
 }
 

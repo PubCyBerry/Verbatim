@@ -64,6 +64,10 @@ jobs:
           git clone --depth 1 --branch "$OPENCL_HEADERS_TAG" https://github.com/KhronosGroup/OpenCL-Headers third_party/OpenCL-Headers
           test "$(git -C third_party/OpenCL-Headers rev-parse HEAD)" = "$OPENCL_HEADERS_COMMIT"
 
+      # Qualcomm의 license를 따르는 header라 저장소에 두지 않는다. 스크립트가 받은 파일의 해시를 확인한다.
+      - name: NPU 실행 코드를 컴파일하는 데 쓰는 QNN header
+        run: python3 scripts/fetch_qnn_headers.py .toolchain/qnn/include
+
       - name: OpenCL loader가 header와 맞는지 확인
         run: |
           python3 scripts/gen_opencl_loader.py

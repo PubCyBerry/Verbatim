@@ -197,7 +197,7 @@ private fun ModelCard(state: UiState, onOpenModels: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Tag(engine.spec.quant)
                         Spacer(Modifier.width(4.dp))
-                        Tag(engine.backend, highlighted = engine.gpu)
+                        Tag(engine.backend, highlighted = engine.accelerated)
                     }
                     Chevron()
                 }

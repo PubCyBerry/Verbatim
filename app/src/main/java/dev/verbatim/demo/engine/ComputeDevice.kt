@@ -1,30 +1,40 @@
 package dev.verbatim.demo.engine
 
-/** 모델을 올릴 수 있는 GPU 장치 하나. CPU는 항상 쓸 수 있으므로 목록에 넣지 않는다. */
+/**
+ * 모델을 실행할 수 있는 GPU 장치나 NPU 하나. CPU는 항상 쓸 수 있으므로 목록에 넣지 않는다.
+ *
+ * GPU에는 모델 전체를 올린다. NPU는 모델의 encoder만 실행하고 나머지는 CPU가 실행한다.
+ */
 data class ComputeDevice(
-    /** 런타임에 등록된 순서. 이 프로세스 안에서만 유효하다. */
+    /** 런타임에 등록된 순서. 이 프로세스 안에서만 유효하다. NPU는 런타임의 장치가 아니므로 -1. */
     val index: Int,
-    /** 런타임이 분류한 종류. Vulkan은 "vulkan", OpenCL은 "gpu". */
+    /** 런타임이 분류한 종류. Vulkan은 "vulkan", OpenCL은 "gpu". NPU는 [NPU]. */
     val kind: String,
-    /** 백엔드가 붙인 장치 이름. 예: "Vulkan0", "GPUOpenCL" */
+    /** 백엔드가 붙인 장치 이름. 예: "Vulkan0", "GPUOpenCL", "QNN" */
     val name: String,
-    /** 드라이버가 알려 준 GPU 이름. 예: "Adreno (TM) 830" */
+    /** 드라이버가 알려 준 장치 이름. 예: "Adreno (TM) 830", "Hexagon HTP v79" */
     val description: String,
     val memoryBytes: Long,
 ) {
     /** 설정에 저장하는 식별자. 순서가 바뀌어도 같은 장치를 가리킨다. */
     val id: String get() = "$kind:$name"
 
-    /** 이 장치를 실행하는 백엔드. [VULKAN] 또는 [OPENCL]. */
+    val isNpu: Boolean get() = kind == NPU
+
+    /** 이 장치를 실행하는 백엔드. [VULKAN], [OPENCL] 또는 [NPU]. */
     val backend: String get() = if (name.contains("OpenCL", ignoreCase = true)) OPENCL else kind
 
     /** 화면에 적는 백엔드 이름. */
     val backendLabel: String get() = backendLabel(backend)
 
+    /** 화면에 적는 장치 이름. 예: "GPU (Vulkan)", "NPU (QNN)" */
+    val title: String get() = if (isNpu) "NPU ($name)" else "GPU ($backendLabel)"
+
     companion object {
         const val CPU_ID = "cpu"
         const val VULKAN = "vulkan"
         const val OPENCL = "opencl"
+        const val NPU = "npu"
 
         fun backendLabel(backend: String): String = when (backend) {
             CPU_ID -> "CPU"
@@ -32,6 +42,9 @@ data class ComputeDevice(
             OPENCL -> "OpenCL"
             else -> backend.uppercase()
         }
+
+        /** Qualcomm QNN으로 쓰는 NPU. [description]은 QNN이 알려 준 NPU 이름. */
+        fun npu(description: String) = ComputeDevice(index = -1, kind = NPU, name = "QNN", description = description, memoryBytes = 0)
 
         /** [Native.devices]가 돌려준 한 줄("index\tkind\tname\tdescription\ttype\tmemory")을 푼다. GPU가 아니면 null. */
         internal fun parse(row: String?): ComputeDevice? {
@@ -69,4 +82,12 @@ object ComputeDevices {
         check(status == Status.OK) { "backend init failed: ${Native.statusString(status)}" }
         return Native.devices().mapNotNull(ComputeDevice::parse)
     }
+
+    /**
+     * NPU를 쓸 수 있는지 확인한다. QNN 라이브러리를 열고 NPU 드라이버에 연결해 본다.
+     *
+     * @param libraryDir 앱의 네이티브 라이브러리 폴더. QNN 라이브러리가 여기에 풀려 있다.
+     * @throws IllegalStateException 이 기기에서 NPU를 쓸 수 없을 때. message에 이유가 있다.
+     */
+    fun probeNpu(libraryDir: String): ComputeDevice = ComputeDevice.npu(Native.npuProbe(libraryDir))
 }

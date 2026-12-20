@@ -11,6 +11,8 @@ val nativeJobs: String? = providers.gradleProperty("verbatim.nativeJobs").orNull
 val vulkan: Boolean = providers.gradleProperty("verbatim.vulkan").orNull?.toBoolean() ?: true
 // GPU(OpenCL) 백엔드 없이 빌드: -Pverbatim.opencl=false
 val opencl: Boolean = providers.gradleProperty("verbatim.opencl").orNull?.toBoolean() ?: true
+// NPU(Qualcomm QNN) 없이 빌드: -Pverbatim.qnn=false
+val qnn: Boolean = providers.gradleProperty("verbatim.qnn").orNull?.toBoolean() ?: true
 // OpenCL 백엔드의 kernel 소스를 넣는 데 쓰는 Python. PATH에 없으면 -Pverbatim.python=<경로>나 환경 변수로 준다.
 val python: String? = providers.gradleProperty("verbatim.python").orElse(providers.environmentVariable("VERBATIM_PYTHON")).orNull
 
@@ -48,6 +50,7 @@ android {
                 arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_static")
                 arguments += "-DVERBATIM_VULKAN=${if (vulkan) "ON" else "OFF"}"
                 arguments += "-DVERBATIM_OPENCL=${if (opencl) "ON" else "OFF"}"
+                arguments += "-DVERBATIM_QNN=${if (qnn) "ON" else "OFF"}"
                 if (python != null) arguments += "-DPython3_EXECUTABLE=${python.replace('\\', '/')}"
                 // 네이티브 컴파일의 동시 작업 수 제한: ./gradlew assembleDebug -Pverbatim.nativeJobs=6
                 if (nativeJobs != null) {
@@ -96,6 +99,21 @@ android {
         // GGUF와 WAV는 앱이 파일로 복사해 mmap으로 읽으므로 APK 안에서 압축하지 않는다.
         noCompress += listOf("gguf", "wav")
     }
+
+    packaging {
+        jniLibs {
+            // NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다.
+            useLegacyPackaging = true
+            // QNN runtime에서 Snapdragon 8 Elite(Hexagon v79)의 NPU에 필요한 네 개만 남긴다.
+            // 남기는 것: libQnnHtp.so, libQnnSystem.so, libQnnHtpV79Stub.so, libQnnHtpV79Skel.so
+            excludes += listOf(
+                "**/libQnnDsp*.so", "**/libQnnGpu.so", "**/libQnnHtpPrepare.so",
+                "**/libQnnHtpV6*.so", "**/libQnnHtpV73*.so", "**/libQnnHtpV75*.so", "**/libQnnHtpV8*.so",
+            )
+            // Skel은 Hexagon용 바이너리라 NDK의 strip이 처리하지 못한다.
+            keepDebugSymbols += "**/libQnn*.so"
+        }
+    }
 }
 
 kotlin {
@@ -112,6 +130,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    // Qualcomm AI Runtime의 QNN 라이브러리. arm64-v8a에만 있고, 코드는 실행 중에 dlopen으로 연다.
+    if (qnn) implementation(libs.qnn.runtime)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

@@ -130,6 +130,34 @@ add_subdirectory("${TRANSCRIBE_CPP_DIR}" transcribe.cpp EXCLUDE_FROM_ALL)
 # points at this directory when it is built as a subproject. Add the real one.
 target_include_directories(transcribe PUBLIC "${TRANSCRIBE_CPP_DIR}/include")
 
+# ---------------------------------------------------------------------------
+# NPU (Qualcomm QNN, Hexagon HTP)
+# ---------------------------------------------------------------------------
+#
+# The NPU runs a model's encoder from a QNN context binary (npu/). The code
+# compiles against the QNN C headers and loads the QNN libraries at run time,
+# so it builds for every ABI and reports "no NPU" where they are missing. The
+# headers are Qualcomm's and stay out of the repository:
+# scripts/fetch_qnn_headers.py puts them in .toolchain/qnn/include.
+# -DVERBATIM_QNN=OFF builds without the NPU.
+option(VERBATIM_QNN "Build the NPU runner (Qualcomm QNN)" ON)
+set(VERBATIM_QNN_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.toolchain/qnn/include"
+    CACHE PATH "directory that holds QNN/QnnInterface.h")
+
+add_library(verbatim_npu STATIC npu/qnn_runner.cpp npu/whisper_npu.cpp npu/cohere_npu.cpp)
+target_compile_options(verbatim_npu PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_include_directories(verbatim_npu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+if(VERBATIM_QNN)
+    if(NOT EXISTS "${VERBATIM_QNN_INCLUDE}/QNN/QnnInterface.h")
+        message(FATAL_ERROR
+            "QNN headers not found in ${VERBATIM_QNN_INCLUDE}. "
+            "Run scripts/setup.ps1, or configure with -DVERBATIM_QNN=OFF.")
+    endif()
+    target_include_directories(verbatim_npu PRIVATE "${VERBATIM_QNN_INCLUDE}/QNN")
+    target_compile_definitions(verbatim_npu PRIVATE VERBATIM_HAVE_QNN=1)
+endif()
+target_link_libraries(verbatim_npu PRIVATE dl log)
+
 add_library(verbatim_jni SHARED verbatim_jni.cpp)
 target_compile_options(verbatim_jni PRIVATE -Wall -Wextra -fvisibility=hidden)
-target_link_libraries(verbatim_jni PRIVATE transcribe android log)
+target_link_libraries(verbatim_jni PRIVATE transcribe verbatim_npu android log)

@@ -5,6 +5,7 @@
 .DESCRIPTION
     1. transcribe.cpp v0.6.0 소스를 third_party/transcribe.cpp에 받고 patches/transcribe.cpp의 수정을 적용한다.
        GPU 백엔드를 컴파일하는 데 쓰는 Vulkan-Headers, SPIRV-Headers, OpenCL-Headers도 third_party에 받는다.
+       NPU 실행 코드를 컴파일하는 데 쓰는 Qualcomm QNN header는 .toolchain/qnn/include에 받는다(Python 3 필요).
     2. -InstallSdk를 주면 Android SDK, NDK, CMake를 .toolchain/android-sdk에 설치한다.
        라이선스 동의는 sdkmanager가 묻는 화면에서 직접 한다.
     3. local.properties에 SDK 경로를 적는다.
@@ -92,6 +93,16 @@ foreach ($headers in $KhronosHeaders) {
     if ($head -ne $headers.Commit) {
         Write-Warning "$($headers.Name)가 검증한 commit과 다릅니다: $head (검증한 commit: $($headers.Commit))"
     }
+}
+
+# QNN header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고 Qualcomm AI Runtime SDK에서 받는다.
+$python = if ($env:VERBATIM_PYTHON) { $env:VERBATIM_PYTHON }
+          else { (Get-Command python, python3 -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+if ($python) {
+    & $python (Join-Path $PSScriptRoot 'fetch_qnn_headers.py') (Join-Path $root '.toolchain/qnn/include')
+    if ($LASTEXITCODE -ne 0) { throw 'QNN header를 받지 못했습니다' }
+} else {
+    Write-Warning 'Python 3을 찾지 못해 QNN header를 받지 못했습니다. Python을 설치하거나 VERBATIM_PYTHON에 경로를 준 뒤 다시 실행하세요. NPU 없이 빌드하려면 -Pverbatim.qnn=false를 줍니다.'
 }
 
 # 2. Android SDK ------------------------------------------------------------
