@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/PubCyBerry/Verbatim/compare/v0.5.0...v0.6.0) (2026-12-20)
+
+
+### Features
+
+* **app:** runBench와 tools/bench로 Galaxy S25의 속도와 전성비 측정 ([#12](https://github.com/PubCyBerry/Verbatim/issues/12)) ([01998ff](https://github.com/PubCyBerry/Verbatim/commit/01998ff25db5f68713c35ad5bc1811e8f5d027f4))
+* **npu:** QwenEncoder로 Qwen3-ASR encoder를 NPU에서 실행 ([#13](https://github.com/PubCyBerry/Verbatim/issues/13)) ([68c1a0b](https://github.com/PubCyBerry/Verbatim/commit/68c1a0bf160b76a67e60eec4407cc76fcc5c6bdf))
+
+
+### Bug Fixes
+
+* **gpu:** DeviceCheck가 내용이 다른 음성 두 개를 이어서 전사해 확인 ([#10](https://github.com/PubCyBerry/Verbatim/issues/10)) ([b0ddece](https://github.com/PubCyBerry/Verbatim/commit/b0ddecef2b8228cd0fb2bd2367bec03b94c8fae2))
+
 ## [0.5.0](https://github.com/PubCyBerry/Verbatim/compare/v0.4.0...v0.5.0) (2026-12-20)
 
 
