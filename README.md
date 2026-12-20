@@ -167,7 +167,7 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | Cohere Transcribe 2 Q8_0 | 전사 결과가 `=== === ===`로 채워짐, 평균 RTF 2.44, 전사할 때마다 화면이 1~3초 멈춤 |
 | Whisper large-v3-turbo Q8_0 | 오류 표시와 함께 앱 종료 |
 
-이 버전에는 아래 수정을 넣었습니다. S25가 PC에 연결되어 있지 않아 **S25에서 이 수정으로 문제가 없어지는지는 확인하지 못했습니다.** 결과가 여전히 틀리면 위 검증에서 걸러져 CPU로 열립니다.
+그 뒤로 아래 수정을 넣었습니다. 결과가 여전히 틀리면 위 검증에서 걸러져 CPU로 열립니다.
 
 | 증상 | 수정 | 근거 |
 |---|---|---|
@@ -176,6 +176,19 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | 화면 멈춤 | Vulkan queue를 낮은 global priority로 생성(`VK_KHR_global_priority`), 한 번에 제출하는 연산량의 상한 축소 | 전사 연산이 화면 그리기와 같은 우선순위로 GPU를 차지한 것으로 추정 |
 | 화면 멈춤 | OpenCL context를 낮은 priority hint로 생성(`cl_qcom_priority_hint`), 연산 8개마다 `clFlush` | 위와 같음 |
 | Vulkan 오류 종료 | OpenCL 백엔드를 두 번째 GPU 경로로 추가 | llama.cpp는 Adreno에 OpenCL 백엔드를 권장 |
+| OpenCL로 모델을 올리다 앱 종료 | OpenCL에 올리는 양자화된 가중치를 tensor마다 한 번에 기록 | ggml의 OpenCL 백엔드는 양자화된 tensor를 받을 때 offset과 크기를 무시하고 tensor 전체를 읽음. transcribe.cpp는 가중치를 16 MiB씩 나눠 올리므로 버퍼 밖을 읽음. S25에서 backtrace로 확인 |
+
+2026-12-20에 S25(SM-S931N, Android 17)를 무선 ADB로 연결해 자동 시험으로 확인한 결과입니다. 샘플은 한국어 10초(음성 4.7초)이고 표의 값은 RTF입니다.
+
+| 모델 | Vulkan | OpenCL | CPU |
+|---|---|---|---|
+| Cohere Transcribe 2 Nano Q8_0 | 검증 통과, 0.22 | 검증 통과, 0.24 | 0.08 |
+| Whisper large-v3-turbo Q8_0 | 검증 통과, 3.91 | 검증 통과, 2.01 | 5.59 |
+| Qwen3-ASR 0.6B Q8_0 | 실행하지 않음 | 검증 통과, 2.08 | 0.54 |
+| Qwen3-ASR 1.7B Q8_0 | 실행하지 않음 | 검증 통과, 6.00 | 1.07 |
+| Cohere Transcribe 2 Q4_K_M | pipeline 생성 실패(`createComputePipeline: ErrorUnknown`)로 CPU 전환 | 실행하지 않음 | 실행하지 않음 |
+
+검증을 통과한 조합은 앱이 종료되지 않고 전사를 마쳤고, Qwen3-ASR 두 모델은 CPU와 같은 글을 냈습니다. 속도는 Whisper를 빼면 CPU보다 느리고, Whisper도 아래 "NPU 실행"의 값보다 느립니다. CPU 값은 Nano를 30도에서, 나머지를 40도에서 쟀습니다(배터리 온도). 기기가 잠금 화면인 채로 실행했으므로 화면 멈춤이 없어졌는지는 보지 못했습니다.
 
 ### transcribe.cpp에 적용하는 수정
 
@@ -188,6 +201,7 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 | `0003` | 위 표의 OpenCL 수정. kernel 소스를 header로 바꾸는 스크립트가 파일을 UTF-8로 읽게 함(한국어 Windows에서 빌드 실패) |
 | `0004` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
 | `0005` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
+| `0006` | 위 표의 OpenCL 가중치 기록 수정 |
 
 ## NPU 실행
 
@@ -218,11 +232,11 @@ flowchart LR
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0005`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
 | Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
 | 길이 제한 | Cohere Transcribe 2의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
-| 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행 |
+| 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
 | 결과 검증과 종료 대비 | "GPU 결과 검증"과 같은 절차를 NPU에도 적용. NPU를 확인하던 중 앱이 종료되면 다음 실행부터 NPU를 쓰지 않음 |
 | NPU가 없는 기기 | 실행 장치 목록과 모델 목록에 NPU 항목이 나오지 않음 |
 
-PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코드와 NPU용 encoder를 확인했습니다. S25의 NPU에서는 아직 실행하지 못했습니다.
+PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코드와 NPU용 encoder를 확인했습니다.
 
 | 확인한 것 | 결과 |
 |---|---|
@@ -234,7 +248,40 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2: 변환한 ONNX(fp32, 세 구간)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 4.2e-4 |
 | Cohere Transcribe 2: 그래프 중간값의 크기 | tensor 5,280개 모두 fp16 범위 안 |
 | Cohere Transcribe 2: context binary 세 개를 HTP 시뮬레이터에서 하나씩 실행해 이음 | 출력의 cosine 유사도 0.998 이상. 글이 CPU와 같고 단어 타임스탬프 7개 가운데 하나가 10 ms 다름 |
-| Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음. S25에서 확인해야 함 |
+| Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음 |
+
+### Galaxy S25의 NPU
+
+2026-12-20에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 자동 시험으로 확인한 결과입니다. 기기는 NPU를 `Hexagon HTP v79`로 알렸고, 세 모델 모두 "GPU 결과 검증"과 같은 절차를 통과했습니다.
+
+| 모델 | context binary를 올리는 시간 | 전사 결과 |
+|---|---|---|
+| Cohere Transcribe 2 Nano | 720 MB, 0.4~0.9초 | 글과 단어 타임스탬프 8개가 CPU와 같음 |
+| Cohere Transcribe 2 | 1.3 GB 세 개, 하나에 1.6~2.7초 | 글과 단어 타임스탬프가 CPU와 같음(한국어 10초, 26초 샘플) |
+| Whisper large-v3-turbo | 1.67 GB, 1.5초 | 글이 CPU와 같음 |
+
+아래는 구간 하나를 전사하는 데 걸린 시간입니다(CPU 스레드 8개, 중간 결과 끔, 괄호 안은 encoder 시간). 온도는 측정을 시작할 때의 배터리 온도입니다.
+
+| 모델 | 실행 장치 | 음성 4.7초 | 음성 21.5초 | 온도 |
+|---|---|---|---|---|
+| Cohere Transcribe 2 Nano Q8_0 | CPU | 0.39초 (232 ms) | 1.40초 (980 ms) | 30도 |
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 0.33초 (166 ms) | 0.87초 (266 ms) | 30도 |
+| Cohere Transcribe 2 Q8_0 | CPU | 2.78초 (2,331 ms) | 11.56초 (9,698 ms) | 39도 |
+| Cohere Transcribe 2 Q8_0 | NPU | 1.63초 (1,140 ms) | 3.33초 (1,651 ms) | 37도 |
+| Whisper large-v3-turbo Q8_0 | CPU | 26.50초 (24,826 ms) | 재지 않음 | 40도 |
+| Whisper large-v3-turbo Q8_0 | NPU | 0.89초 (419 ms) | 2.33초 (451 ms) | 40도 |
+
+```mermaid
+xychart-beta
+    title "음성 21.5초 구간의 처리 시간 (초)"
+    x-axis ["Nano CPU", "Nano NPU", "2B CPU", "2B NPU", "Whisper NPU"]
+    y-axis "초" 0 --> 12
+    bar [1.40, 0.87, 11.56, 3.33, 2.33]
+```
+
+- NPU의 encoder는 정해진 길이의 입력을 받으므로 음성이 4.5배 길어져도 encoder 시간은 1.1~1.6배. 긴 구간일수록 CPU와 차이가 큼
+- Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 구간마다 25초가 걸리고, NPU에서는 0.4초
+- CPU 시간은 기기 온도에 따라 크게 달라짐. Nano의 음성 4.7초 구간이 30도에서 0.39초, 41도에서 0.89초. Cohere Transcribe 2와 Whisper는 37~40도에서만 측정
 
 ## 모델
 
@@ -363,6 +410,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ei stereoDelay` | 한 채널이 이 샘플 수만큼 늦은 스테레오 입력을 만들어 `StereoDownmix`를 거치게 함. 양수면 오른쪽, 음수면 왼쪽 채널이 늦음 |
 | `--ez keep` | `true`면 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙임 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
+| `--ez recheck` | `true`면 이 모델과 실행 장치에 저장해 둔 "GPU 결과 검증" 결과를 지우고 다시 검증 |
 
 `AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다. S25의 실제 속도는 이 명령으로 잴 수 있습니다.
 
@@ -440,9 +488,10 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 ### 검증하지 못한 것
 
-- Galaxy S25 실기기 측정. PC에 기기가 연결되어 있지 않아 이 버전의 속도, 발열, 메모리 사용량은 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
-- S25의 GPU(Adreno 830) 실행. 위 "Galaxy S25의 GPU"의 수정이 S25에서 올바른 결과를 내는지, 화면 멈춤이 없어졌는지 확인하지 못했습니다. OpenCL 백엔드는 Adreno와 Intel GPU만 받아들여서 PC와 에뮬레이터에서는 한 번도 실행하지 못했고, 에뮬레이터에서는 Qualcomm driver에만 적용되는 Vulkan 수정(flash attention, global priority)도 실행되지 않습니다.
-- S25의 NPU 실행. NPU 실행 코드와 NPU용 encoder는 PC의 HTP 시뮬레이터로만 실행했습니다. 실제 NPU에서 올바른 결과를 내는지, 속도와 메모리 사용량이 얼마인지는 측정값이 없습니다. Cohere Transcribe 2의 context binary 세 개가 S25의 NPU에 한 번에 올라가는지도 확인하지 못했습니다.
+- S25의 화면 동작. S25는 잠금 화면인 채로 자동 시험만 실행했습니다. GPU로 실행할 때 화면 멈춤이 없어졌는지, 화면 구성이 S25에서 어떻게 보이는지는 확인하지 못했습니다.
+- S25의 발열과 장시간 사용. 위 측정은 구간 한두 개를 전사한 값입니다. 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
+- S25에서 실행하지 않은 GPU 조합. 위 "Galaxy S25의 GPU" 표에서 "실행하지 않음"으로 적은 칸과 Cohere Transcribe 2 Q8_0입니다. Cohere Transcribe 2 Q4_K_M이 Vulkan에서 pipeline 생성에 실패하는 원인도 찾지 못했습니다.
+- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 세 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
 - `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.
