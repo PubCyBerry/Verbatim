@@ -201,11 +201,13 @@ fn generate_qnn_bindings(root: &Path, os: &str) {
         .layout_tests(false);
     if os == "android" {
         let llvm = PathBuf::from(var("NDK_HOME")).join("toolchains/llvm/prebuilt").join(HOST_TAG);
-        let builtin = fs::read_dir(llvm.join("lib/clang")).unwrap().next().unwrap().unwrap().path().join("include");
+        // stdint.h 같은 clang의 header를 NDK에서만 읽게 한다. PC에 clang이 설치돼 있으면 bindgen이 그 clang의 header 폴더도
+        // 넣는데, 두 폴더의 stdint.h가 같은 include guard를 써서 uint32_t 같은 형식이 정의되지 않는다.
+        let resources = fs::read_dir(llvm.join("lib/clang")).unwrap().next().unwrap().unwrap().path();
         builder = builder
             .clang_arg(format!("--target={}-linux-android{ANDROID_API}", var("CARGO_CFG_TARGET_ARCH")))
             .clang_arg(format!("--sysroot={}", slashes(&llvm.join("sysroot"))))
-            .clang_arg(format!("-isystem{}", slashes(&builtin)));
+            .clang_arg(format!("-resource-dir={}", slashes(&resources)));
     }
     let bindings = builder.generate().expect("cannot parse the QNN headers");
     bindings.write_to_file(PathBuf::from(var("OUT_DIR")).join("qnn.rs")).unwrap();
