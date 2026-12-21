@@ -1,0 +1,82 @@
+//! 실제 모델 파일로 하는 시험. 모델이 크고 느려서 따로 실행한다.
+//!
+//! 저장소의 models 폴더에 카탈로그의 파일 이름으로 모델을 두고 실행한다. 없는 모델은 건너뛴다.
+//!
+//! ```text
+//! cargo test -p verbatim-engine --release --test models -- --ignored --nocapture --test-threads 1
+//! ```
+
+use std::{path::PathBuf, sync::Once};
+
+use verbatim_core::{
+    catalog::{ALIGNER, ALL, DIARIZER, Model},
+    check::CLIPS,
+    sample::Sample,
+};
+use verbatim_engine::{
+    asr::{Asr, AsrOptions, Placement},
+    check,
+    diarizer::Diarizer,
+    runtime, samples,
+};
+
+const THREADS: usize = 8;
+
+fn installed(model: Model) -> Option<PathBuf> {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| runtime::init(&[]).unwrap());
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name);
+    path.is_file().then_some(path)
+}
+
+#[test]
+#[ignore = "needs model files"]
+fn every_model_transcribes_the_reference_clips() {
+    let mut tested = 0;
+    for model in ALL {
+        let Some(path) = installed(model) else { continue };
+        let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
+        assert_eq!(asr.supports_words, model.word_timestamps, "{}", model.id);
+        assert!(!asr.accelerated());
+        let check = check::run(&mut asr);
+        println!("{} [{}] rtf={:.2} {:?}", model.id, asr.description, check.rtf(), check.failure);
+        assert!(check.passed(), "{}: {:?}", model.id, check.failure);
+        tested += 1;
+    }
+    println!("{tested} models tested");
+}
+
+#[test]
+#[ignore = "needs model files"]
+fn the_aligner_times_a_text_written_by_another_model() {
+    let Some(path) = installed(ALIGNER) else { return };
+    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
+    assert!(asr.can_align);
+    let pcm = samples::clip(&CLIPS[0]);
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true };
+    let transcript = asr.transcribe(&pcm, &options);
+    // 전사하면서 구한 시각을 기준으로 삼아, 같은 글을 정렬한 시각과 비교한다.
+    let aligned = asr.align(&pcm, Some("ko"), &transcript.text);
+    println!("{aligned:?}");
+    assert_eq!(aligned.len(), transcript.text.split_whitespace().count());
+    assert_eq!(aligned.len(), transcript.words.len());
+    for (word, own) in aligned.iter().zip(&transcript.words) {
+        assert!((word.start_ms - own.start_ms).abs() <= 200, "{word:?} {own:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs model files"]
+fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
+    let Some(path) = installed(DIARIZER) else { return };
+    let mut diarizer = Diarizer::open(&path, THREADS).unwrap();
+    let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
+    let mut speaker_of = |pcm: &[f32]| {
+        let turns = diarizer.label(pcm).unwrap();
+        println!("{turns:?}");
+        verbatim_core::speaker::dominant(&turns)
+    };
+    assert_eq!(speaker_of(&korean[16_000 * 2..16_000 * 10]), Some(1));
+    assert_eq!(speaker_of(&english[16_000 * 2..16_000 * 10]), Some(2));
+    assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
+}

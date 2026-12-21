@@ -1,0 +1,20 @@
+[package]
+name = "verbatim-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+verbatim-core.workspace = true
+
+# NPU와 GPU 라이브러리는 실행 중에 연다.
+[target.'cfg(unix)'.dependencies]
+half = "2"
+libloading = "0.9"
+memmap2 = "0.9"
+
+[build-dependencies]
+bindgen = "0.73"
+cc = "1"
+cmake = "0.1"

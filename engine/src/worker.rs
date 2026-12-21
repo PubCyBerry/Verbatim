@@ -1,0 +1,419 @@
+//! 전사 작업을 스레드 하나에서 순서대로 실행한다.
+//!
+//! 작업은 두 종류다.
+//! - final: VAD가 닫은 구간. 들어온 순서대로 빠짐없이 실행한다.
+//! - partial: 말하는 중인 구간의 중간 결과. 하나만 두고, final이 들어오면 실행 중이던 partial을 중단한다.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Instant,
+};
+
+use verbatim_core::partial::{self, Measured};
+
+use crate::asr::{Abort, AsrOptions, Transcript};
+
+/// 작업의 결과. 전사 스레드에서 전달한다.
+pub enum AsrEvent {
+    Partial {
+        id: i32,
+        result: Transcript,
+    },
+    /// `pcm`은 전사한 음성. 단어 타임스탬프나 화자를 따로 구할 때 쓴다.
+    Final {
+        id: i32,
+        result: Transcript,
+        pcm: Vec<f32>,
+    },
+    /// 대기 중인 final과 실행 중인 final의 수가 바뀌었다. 작업을 넣은 스레드에서도 전달하고, worker의 lock을 잡은
+    /// 채로 전달하므로 받는 쪽에서 worker의 함수를 부르면 안 된다.
+    Pending(usize),
+}
+
+struct Job {
+    id: i32,
+    pcm: Vec<f32>,
+    options: AsrOptions,
+    kind: Kind,
+    submitted: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Partial,
+    Final,
+}
+
+#[derive(Default)]
+struct Queue {
+    finals: VecDeque<Job>,
+    partial: Option<Job>,
+    running: Option<Kind>,
+    /// 실행 중인 작업의 결과를 버릴지 여부.
+    discard: bool,
+    closed: bool,
+    /// 끝까지 실행한 마지막 전사.
+    last: Option<Measured>,
+    partial_runs: usize,
+    max_final_latency_ms: u64,
+}
+
+impl Queue {
+    fn pending(&self) -> usize {
+        self.finals.len() + usize::from(self.running == Some(Kind::Final))
+    }
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    abort: Abort,
+    listener: Box<dyn Fn(AsrEvent) + Send + Sync>,
+    /// 모델이 음성 길이와 무관하게 같은 시간을 쓰는지 여부.
+    fixed_cost: bool,
+    skip_slow_partials: AtomicBool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap()
+    }
+
+    /// lock을 잡은 채로 전달해야 마지막에 전달한 값이 항상 최신 값이 된다.
+    fn notify_pending(&self, queue: &Queue) {
+        (self.listener)(AsrEvent::Pending(queue.pending()));
+    }
+}
+
+pub struct AsrWorker {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AsrWorker {
+    /// `transcribe`는 전사 스레드에서만 부르고, `abort`가 켜지면 일찍 끝나야 한다.
+    pub fn new(
+        mut transcribe: impl FnMut(&[f32], &AsrOptions) -> Transcript + Send + 'static,
+        abort: Abort,
+        fixed_cost: bool,
+        listener: impl Fn(AsrEvent) + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            abort,
+            listener: Box::new(listener),
+            fixed_cost,
+            skip_slow_partials: AtomicBool::new(true),
+        });
+        let worker = shared.clone();
+        let thread = thread::Builder::new()
+            .name("verbatim-asr".to_owned())
+            .spawn(move || {
+                while let Some(job) = worker.next() {
+                    let result = transcribe(&job.pcm, &job.options);
+                    worker.finish(job, result);
+                }
+            })
+            .expect("a thread can be started");
+        Self { shared, thread: Some(thread) }
+    }
+
+    pub fn submit_final(&self, id: i32, pcm: Vec<f32>, options: AsrOptions) {
+        let mut queue = self.shared.lock();
+        queue.finals.push_back(Job { id, pcm, options, kind: Kind::Final, submitted: Instant::now() });
+        queue.partial = None;
+        if queue.running == Some(Kind::Partial) {
+            self.shared.abort.set(true);
+        }
+        self.shared.wake.notify_one();
+        self.shared.notify_pending(&queue);
+    }
+
+    /// 엔진이 쉬고 있을 때만 받아들인다. 받아들였으면 true.
+    ///
+    /// 중간 결과에서는 단어 타임스탬프를 구하지 않는다.
+    pub fn offer_partial(&self, id: i32, pcm: Vec<f32>, options: AsrOptions) -> bool {
+        let mut queue = self.shared.lock();
+        if queue.running.is_some() || !queue.finals.is_empty() {
+            return false;
+        }
+        let options = AsrOptions { words: false, ..options };
+        queue.partial = Some(Job { id, pcm, options, kind: Kind::Partial, submitted: Instant::now() });
+        self.shared.wake.notify_one();
+        true
+    }
+
+    pub fn is_idle(&self) -> bool {
+        let queue = self.shared.lock();
+        queue.running.is_none() && queue.finals.is_empty() && queue.partial.is_none()
+    }
+
+    /// 길이가 `audio_ms`인 중간 결과가 제때 끝날 것으로 보이는지 여부.
+    ///
+    /// 중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다린다.
+    pub fn partial_fits(&self, audio_ms: u64) -> bool {
+        !self.shared.skip_slow_partials.load(Ordering::Relaxed)
+            || partial::fits(self.shared.fixed_cost, self.shared.lock().last, audio_ms)
+    }
+
+    /// false로 두면 [`partial_fits`](Self::partial_fits)가 항상 true다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
+    pub fn set_skip_slow_partials(&self, skip: bool) {
+        self.shared.skip_slow_partials.store(skip, Ordering::Relaxed);
+    }
+
+    /// 아직 전사를 실행하지 않았을 때 [`partial_fits`](Self::partial_fits)가 쓸 측정값을 넣는다.
+    ///
+    /// 걸리는 시간이 고정된 모델은 측정값이 없으면 첫 구간의 중간 결과를 모두 건너뛰므로, 이미 잰 시간이 있으면 넘긴다.
+    pub fn seed(&self, measured: Measured) {
+        self.shared.lock().last.get_or_insert(measured);
+    }
+
+    /// 실행한 중간 결과의 수.
+    pub fn partial_runs(&self) -> usize {
+        self.shared.lock().partial_runs
+    }
+
+    /// final을 넣은 때부터 결과를 전달한 때까지 걸린 시간 가운데 가장 긴 것.
+    pub fn max_final_latency_ms(&self) -> u64 {
+        self.shared.lock().max_final_latency_ms
+    }
+
+    /// 대기 중인 작업을 모두 버리고 실행 중인 작업을 중단한다. 버려진 작업의 결과는 전달하지 않는다.
+    pub fn cancel_all(&self) {
+        let mut queue = self.shared.lock();
+        self.shared.clear(&mut queue);
+        self.shared.notify_pending(&queue);
+    }
+}
+
+impl Shared {
+    fn clear(&self, queue: &mut Queue) {
+        queue.finals.clear();
+        queue.partial = None;
+        if queue.running.is_some() {
+            queue.discard = true;
+            self.abort.set(true);
+        }
+    }
+
+    /// 다음에 실행할 작업이 생길 때까지 기다린다. worker를 닫으면 `None`.
+    fn next(&self) -> Option<Job> {
+        let mut queue = self.lock();
+        loop {
+            if queue.closed {
+                return None;
+            }
+            if let Some(job) = queue.finals.pop_front().or_else(|| queue.partial.take()) {
+                queue.running = Some(job.kind);
+                queue.discard = false;
+                // running을 바꾸는 lock 안에서 신호를 꺼야, 그 직전에 partial을 중단하려던 신호가 final을 중단시키지 않는다.
+                self.abort.set(false);
+                return Some(job);
+            }
+            queue = self.wake.wait(queue).unwrap();
+        }
+    }
+
+    fn finish(&self, job: Job, result: Transcript) {
+        let mut queue = self.lock();
+        if result.usable() && result.audio_ms > 0 {
+            queue.last = Some(Measured { audio_ms: result.audio_ms, wall_ms: result.wall_ms });
+        }
+        let deliver = !queue.discard;
+        match job.kind {
+            Kind::Partial => queue.partial_runs += 1,
+            Kind::Final if deliver => {
+                let latency = job.submitted.elapsed().as_millis() as u64;
+                queue.max_final_latency_ms = queue.max_final_latency_ms.max(latency);
+            }
+            Kind::Final => {}
+        }
+        drop(queue);
+
+        if deliver {
+            match job.kind {
+                Kind::Partial if result.usable() => (self.listener)(AsrEvent::Partial { id: job.id, result }),
+                Kind::Partial => {}
+                Kind::Final => (self.listener)(AsrEvent::Final { id: job.id, result, pcm: job.pcm }),
+            }
+        }
+
+        // 결과를 전달한 뒤에 running을 비워야, 남은 수가 0이면 모든 결과가 전달된 상태가 된다.
+        let mut queue = self.lock();
+        queue.running = None;
+        if job.kind == Kind::Final {
+            self.notify_pending(&queue);
+        }
+    }
+}
+
+impl Drop for AsrWorker {
+    /// 실행 중인 작업이 끝날 때까지 기다린다.
+    fn drop(&mut self) {
+        {
+            let mut queue = self.shared.lock();
+            queue.closed = true;
+            self.shared.clear(&mut queue);
+            self.shared.wake.notify_one();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc::{self, Receiver, Sender},
+        time::Duration,
+    };
+
+    use super::*;
+
+    /// 시험하는 쪽이 끝낼 때까지 멈춰 있는 가짜 엔진과 그 엔진을 쓰는 worker.
+    struct Fixture {
+        worker: AsrWorker,
+        started: Receiver<Vec<f32>>,
+        finish: Sender<()>,
+        events: Receiver<AsrEvent>,
+    }
+
+    impl Fixture {
+        fn new(fixed_cost: bool) -> Self {
+            let (start, started) = mpsc::channel();
+            let (finish, finished) = mpsc::channel();
+            let (event, events) = mpsc::channel();
+            let abort = Abort::default();
+            let signal = abort.clone();
+            let transcribe = move |pcm: &[f32], options: &AsrOptions| {
+                start.send(pcm.to_vec()).unwrap();
+                // 끝내라는 신호나 중단 신호를 기다린다.
+                while !signal.is_set() && finished.recv_timeout(Duration::from_millis(1)).is_err() {}
+                let text = if options.words { "words" } else { "text" };
+                Transcript::fake(text, pcm.len() as u64, 10, signal.is_set())
+            };
+            let worker = AsrWorker::new(transcribe, abort, fixed_cost, move |e| event.send(e).unwrap());
+            Self { worker, started, finish, events }
+        }
+
+        fn wait_started(&self) -> usize {
+            self.started.recv_timeout(Duration::from_secs(5)).expect("a job starts").len()
+        }
+
+        fn finish(&self) {
+            self.finish.send(()).unwrap();
+        }
+
+        /// 다음 이벤트를 짧은 글로 적은 것.
+        fn event(&self) -> String {
+            match self.events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+                AsrEvent::Partial { id, result } => format!("partial {id} {}", result.text),
+                AsrEvent::Final { id, result, pcm } => {
+                    let state = if result.aborted() { "aborted" } else { &result.text };
+                    format!("final {id} {state} {}", pcm.len())
+                }
+                AsrEvent::Pending(n) => format!("pending {n}"),
+            }
+        }
+    }
+
+    fn pcm(len: usize) -> Vec<f32> {
+        vec![0.0; len]
+    }
+
+    #[test]
+    fn finals_run_in_order_and_the_result_arrives_before_the_count_drops() {
+        let f = Fixture::new(false);
+        f.worker.submit_final(1, pcm(100), AsrOptions { words: true, ..Default::default() });
+        assert_eq!(f.event(), "pending 1");
+        assert_eq!(f.wait_started(), 100);
+        f.worker.submit_final(2, pcm(200), AsrOptions::default());
+        assert_eq!(f.event(), "pending 2");
+        f.finish();
+        assert_eq!(f.event(), "final 1 words 100");
+        assert_eq!(f.event(), "pending 1");
+        assert_eq!(f.wait_started(), 200);
+        f.finish();
+        assert_eq!(f.event(), "final 2 text 200");
+        assert_eq!(f.event(), "pending 0");
+    }
+
+    #[test]
+    fn a_partial_is_taken_only_while_idle_and_has_no_words() {
+        let f = Fixture::new(false);
+        assert!(f.worker.is_idle());
+        assert!(f.worker.offer_partial(1, pcm(10), AsrOptions { words: true, ..Default::default() }));
+        assert!(!f.worker.is_idle());
+        assert_eq!(f.wait_started(), 10);
+        assert!(!f.worker.offer_partial(1, pcm(20), AsrOptions::default()));
+        f.finish();
+        assert_eq!(f.event(), "partial 1 text");
+        while !f.worker.is_idle() {
+            thread::yield_now();
+        }
+        assert_eq!(f.worker.partial_runs(), 1);
+    }
+
+    #[test]
+    fn a_final_stops_the_running_partial_without_being_stopped_itself() {
+        let f = Fixture::new(false);
+        assert!(f.worker.offer_partial(1, pcm(10), AsrOptions::default()));
+        assert_eq!(f.wait_started(), 10);
+        f.worker.submit_final(1, pcm(30), AsrOptions::default());
+        assert_eq!(f.event(), "pending 1");
+        // 중단된 partial의 결과는 전달하지 않고 바로 final을 실행한다.
+        assert_eq!(f.wait_started(), 30);
+        f.finish();
+        assert_eq!(f.event(), "final 1 text 30");
+        assert_eq!(f.event(), "pending 0");
+    }
+
+    #[test]
+    fn cancelling_discards_the_running_and_waiting_jobs() {
+        let f = Fixture::new(false);
+        f.worker.submit_final(1, pcm(10), AsrOptions::default());
+        f.worker.submit_final(2, pcm(20), AsrOptions::default());
+        assert_eq!(f.wait_started(), 10);
+        f.worker.cancel_all();
+        assert_eq!([f.event(), f.event(), f.event()], ["pending 1", "pending 2", "pending 1"]);
+        assert_eq!(f.event(), "pending 0");
+        // 취소한 뒤에 넣은 작업은 정상적으로 실행된다.
+        f.worker.submit_final(3, pcm(30), AsrOptions::default());
+        assert_eq!(f.event(), "pending 1");
+        assert_eq!(f.wait_started(), 30);
+        f.finish();
+        assert_eq!(f.event(), "final 3 text 30");
+    }
+
+    #[test]
+    fn closing_stops_the_running_job_and_waits_for_it() {
+        let Fixture { worker, started, events, finish: _finish } = Fixture::new(false);
+        worker.submit_final(1, pcm(10), AsrOptions::default());
+        started.recv().unwrap();
+        drop(worker);
+        // 스레드가 끝났으므로 보내는 쪽이 모두 사라졌다. 남은 이벤트에 결과는 없다.
+        assert!(started.recv().is_err());
+        assert!(events.iter().all(|e| matches!(e, AsrEvent::Pending(_))));
+    }
+
+    #[test]
+    fn a_fixed_cost_model_needs_a_measurement_before_partials() {
+        let f = Fixture::new(true);
+        assert!(!f.worker.partial_fits(5_000));
+        f.worker.set_skip_slow_partials(false);
+        assert!(f.worker.partial_fits(5_000));
+        f.worker.set_skip_slow_partials(true);
+        f.worker.seed(Measured { audio_ms: 5_400, wall_ms: 900 });
+        assert!(f.worker.partial_fits(5_000));
+        // 이미 잰 값이 있으면 바꾸지 않는다.
+        f.worker.seed(Measured { audio_ms: 5_400, wall_ms: 90_000 });
+        assert!(f.worker.partial_fits(5_000));
+    }
+}
