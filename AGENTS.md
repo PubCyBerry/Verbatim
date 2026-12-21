@@ -12,7 +12,7 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 <!-- DOC-INDEX:START -->
 
 ```text
-[Docs Index]|root: ./docs|IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for any tasks.|.:{index.md}|decisions:{0001-use-transcribe-cpp.md,0002-run-only-encoder-on-npu.md,0003-bundle-qnn-runtime.md,index.md}|standards:{decisions.md,documentation.md,index.md,issues-and-pull-requests.md,troubleshooting.md,writing-style.md}
+[Docs Index]|root: ./docs|IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for any tasks.|.:{index.md}|decisions:{0001-use-transcribe-cpp.md,0002-run-only-encoder-on-npu.md,0003-bundle-qnn-runtime.md,0004-rewrite-in-rust-with-tauri.md,index.md}|standards:{decisions.md,documentation.md,index.md,issues-and-pull-requests.md,troubleshooting.md,writing-style.md}
 ```
 
 <!-- DOC-INDEX:END -->
@@ -29,4 +29,11 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 ## 검증
 
 작업을 끝내기 전에 `bash scripts/doc-index.sh --check`를 실행한다.
-앱 코드나 `patches/`를 바꿨으면 `pwsh scripts/build.ps1 testReleaseUnitTest assembleRelease`도 실행한다. 준비물은 [빌드](README.md#빌드)에 있다.
+코드나 `patches/`를 바꿨으면 아래 명령도 실행한다. 준비물은 [빌드](README.md#빌드)에 있다.
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- --deny warnings
+cargo test --locked --workspace
+cargo xtask apk
+```

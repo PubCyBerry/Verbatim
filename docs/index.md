@@ -12,6 +12,8 @@ okf_version: "0.2"
 
 * [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](decisions/0003-bundle-qnn-runtime.md) - Qualcomm의 비공개 라이브러리인 QNN runtime을 GitHub Release의 APK에 넣어 배포하기로 한 결정과 license 조건 (accepted)
 
+* [앱과 개발 도구를 Rust와 Tauri 2로 작성](decisions/0004-rewrite-in-rust-with-tauri.md) - Kotlin 앱과 C++ JNI, Python과 PowerShell 도구를 Rust 하나로 바꾸고 Android에서는 Tauri 2로 실행하기로 한 결정과 그 범위 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법

@@ -7,3 +7,5 @@
 * [NPU 실행에서 encoder만 QNN으로 옮기고 decoder는 CPU에 둠](0002-run-only-encoder-on-npu.md) - Snapdragon NPU로 옮길 범위를 모델의 encoder로 정하고 LiteRT 대신 QNN을 직접 호출하기로 한 이유 (accepted)
 
 * [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](0003-bundle-qnn-runtime.md) - Qualcomm의 비공개 라이브러리인 QNN runtime을 GitHub Release의 APK에 넣어 배포하기로 한 결정과 license 조건 (accepted)
+
+* [앱과 개발 도구를 Rust와 Tauri 2로 작성](0004-rewrite-in-rust-with-tauri.md) - Kotlin 앱과 C++ JNI, Python과 PowerShell 도구를 Rust 하나로 바꾸고 Android에서는 Tauri 2로 실행하기로 한 결정과 그 범위 (accepted)
