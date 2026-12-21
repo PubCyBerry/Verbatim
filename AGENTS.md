@@ -12,7 +12,7 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 <!-- DOC-INDEX:START -->
 
 ```text
-[Docs Index]|root: ./docs|IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for any tasks.|.:{index.md}|decisions:{index.md}|standards:{decisions.md,documentation.md,index.md,issues-and-pull-requests.md,troubleshooting.md,writing-style.md}
+[Docs Index]|root: ./docs|IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for any tasks.|.:{index.md}|decisions:{0001-use-transcribe-cpp.md,0002-run-only-encoder-on-npu.md,0003-bundle-qnn-runtime.md,index.md}|standards:{decisions.md,documentation.md,index.md,issues-and-pull-requests.md,troubleshooting.md,writing-style.md}
 ```
 
 <!-- DOC-INDEX:END -->

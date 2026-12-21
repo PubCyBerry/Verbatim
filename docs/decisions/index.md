@@ -2,4 +2,8 @@
 
 # docs/decisions
 
-아직 문서가 없다.
+* [전사 런타임으로 transcribe.cpp 채택](0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (accepted)
+
+* [NPU 실행에서 encoder만 QNN으로 옮기고 decoder는 CPU에 둠](0002-run-only-encoder-on-npu.md) - Snapdragon NPU로 옮길 범위를 모델의 encoder로 정하고 LiteRT 대신 QNN을 직접 호출하기로 한 이유 (accepted)
+
+* [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](0003-bundle-qnn-runtime.md) - Qualcomm의 비공개 라이브러리인 QNN runtime을 GitHub Release의 APK에 넣어 배포하기로 한 결정과 license 조건 (accepted)
