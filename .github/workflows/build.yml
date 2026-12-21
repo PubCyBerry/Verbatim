@@ -8,7 +8,7 @@ on:
         type: string
         default: ''
       release-signing:
-        description: 릴리스 서명 키로 서명할지 여부. false면 debug 키로 서명함
+        description: 릴리스 서명 키로 서명할지 여부. false면 시험용 키로 서명함
         type: boolean
         default: false
     secrets:
@@ -21,20 +21,12 @@ permissions:
   contents: read
 
 env:
-  # scripts/setup.ps1과 같은 버전을 쓴다.
-  TRANSCRIBE_CPP_TAG: v0.6.0
-  TRANSCRIBE_CPP_COMMIT: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
-  VULKAN_SDK_TAG: vulkan-sdk-1.4.370.0
-  VULKAN_HEADERS_COMMIT: ca4ece43971296ea761ab4d80425b2bdc142db71
-  SPIRV_HEADERS_COMMIT: fb1379425b16e58dcbdda7be0f8604a7f5cdce78
-  OPENCL_HEADERS_TAG: v2026.05.29
-  OPENCL_HEADERS_COMMIT: 6fe718c31a45fe25151362a72ef041c3a1047cbd
-  BUILD_TOOLS: 36.0.0
+  CARGO_TERM_COLOR: always
 
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,39 +37,39 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      - name: transcribe.cpp 소스
-        run: |
-          git clone --depth 1 --branch "$TRANSCRIBE_CPP_TAG" https://github.com/handy-computer/transcribe.cpp third_party/transcribe.cpp
-          test "$(git -C third_party/transcribe.cpp rev-parse HEAD)" = "$TRANSCRIBE_CPP_COMMIT"
-          for patch in "$PWD"/patches/transcribe.cpp/*.patch; do
-            git -C third_party/transcribe.cpp apply "$patch"
-          done
-
-      - name: GPU 백엔드를 컴파일하는 데 쓰는 header
-        run: |
-          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/Vulkan-Headers third_party/Vulkan-Headers
-          test "$(git -C third_party/Vulkan-Headers rev-parse HEAD)" = "$VULKAN_HEADERS_COMMIT"
-          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/SPIRV-Headers third_party/SPIRV-Headers
-          test "$(git -C third_party/SPIRV-Headers rev-parse HEAD)" = "$SPIRV_HEADERS_COMMIT"
-          git clone --depth 1 --branch "$OPENCL_HEADERS_TAG" https://github.com/KhronosGroup/OpenCL-Headers third_party/OpenCL-Headers
-          test "$(git -C third_party/OpenCL-Headers rev-parse HEAD)" = "$OPENCL_HEADERS_COMMIT"
-
-      # Qualcomm의 license를 따르는 header라 저장소에 두지 않는다. 스크립트가 받은 파일의 해시를 확인한다.
-      - name: NPU 실행 코드를 컴파일하는 데 쓰는 QNN header
-        run: python3 scripts/fetch_qnn_headers.py .toolchain/qnn/include
-
-      - name: OpenCL loader가 header와 맞는지 확인
-        run: |
-          python3 scripts/gen_opencl_loader.py
-          git diff --exit-code -- app/src/main/cpp/opencl_loader.c
+      # 내려받은 crate와 Gradle 라이브러리, setup이 빌드한 tauri-cli를 다음 실행에서 다시 쓴다.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            .toolchain/cargo
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/setup.rs', 'xtask/src/android.rs') }}
+          restore-keys: ${{ runner.os }}-
 
       - name: Android SDK 패키지
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
-          "$sdkmanager" --install "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;28.2.13676358" "cmake;3.31.6"
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.31.6"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      # app을 PC용으로 빌드해 시험할 때 Tauri가 링크하는 라이브러리.
+      - name: WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev
+
+      - name: 소스와 도구
+        run: cargo xtask setup
+
+      - name: 형식, lint, 시험
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- --deny warnings
+          cargo test --locked --workspace
 
       - name: 릴리스 서명 키
         if: inputs.release-signing
@@ -91,19 +83,13 @@ jobs:
           test -s .signing/verbatim.keystore
           test -s .signing/signing.properties
 
-      - name: 단위 테스트와 release APK 빌드
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --console=plain
-
-      - name: APK 이름과 서명 확인
-        run: |
-          mkdir dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/verbatim-$(cat version.txt)-release.apk"
-          sha256sum dist/*.apk
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs dist/*.apk | grep "certificate SHA-256"
+      # 빌드한 APK의 서명과 SHA-256도 출력한다.
+      - name: release APK
+        run: cargo xtask apk
 
       - uses: actions/upload-artifact@v7
         with:
           name: apk
-          path: dist/*.apk
+          path: target/apk/*.apk
           if-no-files-found: error
           retention-days: 14
