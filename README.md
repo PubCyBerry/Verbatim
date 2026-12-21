@@ -448,7 +448,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Linux에서 더 필요한 것 | libclang, 앱을 PC에서 실행하거나 시험할 때는 WebKitGTK 4.1 |
 
 ```bash
-cargo xtask setup         # 소스와 도구를 받고 patch 적용
+cargo xtask setup         # 소스와 도구를 받아 patch를 적용하고 화면을 빌드
 cargo xtask setup --sdk   # 위의 일에 더해 Android SDK도 .toolchain/android-sdk에 설치(Windows). 설치하면 SDK의 license에 동의하는 것
 cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 ```
@@ -457,6 +457,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 |---|---|
 | `cargo xtask apk arm64-v8a` | 한 ABI만 넣은 APK 빌드 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
+| `cargo xtask ui` | 화면을 `ui/dist`에 빌드. 앱은 이 폴더의 파일을 넣어 컴파일하므로, `ui/`를 고친 뒤 PC에서 앱을 실행하기 전에 필요함 |
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |

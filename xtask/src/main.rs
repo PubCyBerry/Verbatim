@@ -15,7 +15,8 @@ use anyhow::{Result, bail};
 const USAGE: &str = "\
 Usage: cargo xtask <command>
 
-  setup [--sdk]    Download the sources and tools needed to build. --sdk also installs the Android SDK in .toolchain
+  setup [--sdk]    Download the sources and tools needed to build, and build the UI.
+                   --sdk also installs the Android SDK in .toolchain
   model <id>...    Download models to models/, for tests on the PC or for copying to a device
   qairt            Download the QAIRT SDK, which converts encoders for the NPU (about 3.1 GB)
   ui               Build the UI as WASM in ui/dist

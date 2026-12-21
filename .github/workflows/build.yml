@@ -62,7 +62,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev
 
-      - name: 소스와 도구
+      - name: 빌드 준비
         run: cargo xtask setup
 
       - name: 형식, lint, 시험

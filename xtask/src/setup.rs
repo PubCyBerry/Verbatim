@@ -10,6 +10,7 @@ use crate::{
     net::{download, unzip},
     qairt,
     tool::{files, output, root, run},
+    ui,
 };
 
 /// C++ 라이브러리와 header의 저장소. `third_party`의 같은 이름의 폴더에 받는다.
@@ -62,6 +63,8 @@ pub fn setup(with_sdk: bool) -> Result<()> {
     qairt::headers()?;
     libclang()?;
     tauri_cli()?;
+    // 빌드한 화면이 없으면 app이 컴파일되지 않는다.
+    ui::build()?;
     if with_sdk { android_sdk() } else { Ok(()) }
 }
 
