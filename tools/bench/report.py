@@ -1,4 +1,6 @@
-"""run.sh의 결과를 모델과 실행 장치 조합별로 요약한다. usage: report.py <benchdir> <out.json>
+"""run.sh의 결과를 모델과 실행 장치 조합별로 요약한다. usage: report.py <benchdir> [<benchdir> ...] <out.json>
+
+같은 조합이 여러 폴더에 있으면 속도와 전력은 측정별 값의 평균을, 음성별 시간은 전사를 모두 모은 중앙값을 쓴다.
 
 전력은 앱이 읽은 배터리 전류(약 0.3초마다 갱신)에 스크립트가 읽은 전압(3초 간격)을 곱해 시간에 대해 적분한다.
 쉬는 구간의 전력은 앞부분의 여파를 빼려고 마지막 IDLE_TAIL초만 쓴다."""
@@ -109,6 +111,13 @@ def load(d, tag):
                audio=round(audio, 2), wall=round(wall, 3), rtf=round(wall / audio, 4) if audio else None,
                idleSec=idle_s, workSec=round(work_s, 2), idleW=idle_w, workW=work_w, workA=step_mean(amps, t_work0, t_work1),
                voltage="script" if ext else "app", samples=len(cur), peakRss=field(e, "peakRss", int))
+    out.update(clips(runs))
+    return out, runs
+
+
+def clips(runs):
+    """음성별로 전사 시간이 중앙값인 전사의 시간과, 가장 낮은 유사도."""
+    out = {}
     for k in (0, 1):
         ks = [r for r in runs if r["clip"] == k]
         if ks:
@@ -138,31 +147,55 @@ def temps(index_path):
     return out
 
 
+def measure(d, T, mid, did, dname):
+    """폴더 하나에 있는 조합의 측정값과 전사 목록. 재지 않은 조합이면 None."""
+    t = T.get((mid, did))
+    if t is None:
+        return None
+    c = dict(device=did, name=dname, temps=t, result=t.get("end", {}).get("result", "running"))
+    data = load(d, f"{mid}__{did}")
+    log_path = os.path.join(d, f"{mid}__{did}.log")
+    if not data and os.path.isfile(log_path):
+        # 측정 스크립트가 실패 기록을 놓쳐 시간 초과로 적은 경우 로그에서 실패 이유를 찾는다.
+        fail = [l for l in open(log_path, encoding="utf-8", errors="replace") if "AUTOTEST_FAIL" in l]
+        if fail:
+            c["result"] = "fail " + fail[-1][fail[-1].index("AUTOTEST_FAIL"):].strip()
+    if not data:
+        return c, []
+    c.update(data[0])
+    if c.get("idleW") is not None and c.get("workW") is not None and c["audio"]:
+        c["netW"] = c["workW"] - c["idleW"]
+        c["jPerAudioMin"] = c["workW"] * c["workSec"] / c["audio"] * 60      # 화면 등 기본 소비 포함
+        c["netJPerAudioMin"] = c["netW"] * c["workSec"] / c["audio"] * 60    # 쉴 때의 전력을 뺀 값
+    return c, data[1]
+
+
+def average(found):
+    """같은 조합을 여러 번 잰 값을 하나로 합친다. 실패한 측정은 성공한 측정이 있으면 뺀다."""
+    found = [f for f in found if "rtf" in f[0]] or found[:1]
+    cs = [c for c, _ in found]
+    out = dict(cs[0])
+    if "rtf" in out:
+        for k in ("rtf", "idleW", "workW", "netW", "jPerAudioMin", "netJPerAudioMin"):
+            values = [c.get(k) for c in cs]
+            out[k] = None if None in values else sum(values) / len(values)
+        out.update(clips([r for _, runs in found for r in runs]))
+        out.update(times=len(cs), rounds=sum(c["rounds"] for c in cs), runs=sum(c["runs"] for c in cs),
+                   plugged=any(c["plugged"] for c in cs), peakRss=max(c["peakRss"] for c in cs),
+                   skinStart=[c["temps"]["start"]["skin"] for c in cs], skinEnd=[c["temps"]["end"]["skin"] for c in cs])
+    return out
+
+
 def main():
-    d, out_path = sys.argv[1], sys.argv[2]
-    T = temps(os.path.join(d, "index.txt"))
+    dirs, out_path = sys.argv[1:-1], sys.argv[-1]
+    T = {d: temps(os.path.join(d, "index.txt")) for d in dirs}
     result = []
     for mid, mname in MODELS:
         combos = []
         for did, dname in DEVICES:
-            t = T.get((mid, did))
-            if t is None:
-                continue
-            c = dict(device=did, name=dname, temps=t, result=t.get("end", {}).get("result", "running"))
-            data = load(d, f"{mid}__{did}")
-            log_path = os.path.join(d, f"{mid}__{did}.log")
-            if not data and os.path.isfile(log_path):
-                # 측정 스크립트가 실패 기록을 놓쳐 시간 초과로 적은 경우 로그에서 실패 이유를 찾는다.
-                fail = [l for l in open(log_path, encoding="utf-8", errors="replace") if "AUTOTEST_FAIL" in l]
-                if fail:
-                    c["result"] = "fail " + fail[-1][fail[-1].index("AUTOTEST_FAIL"):].strip()
-            if data:
-                c.update(data)
-                if c.get("idleW") is not None and c.get("workW") is not None and c["audio"]:
-                    c["netW"] = c["workW"] - c["idleW"]
-                    c["jPerAudioMin"] = c["workW"] * c["workSec"] / c["audio"] * 60      # 화면 등 기본 소비 포함
-                    c["netJPerAudioMin"] = c["netW"] * c["workSec"] / c["audio"] * 60    # 쉴 때의 전력을 뺀 값
-            combos.append(c)
+            found = [m for m in (measure(d, T[d], mid, did, dname) for d in dirs) if m]
+            if found:
+                combos.append(average(found))
         if combos:
             result.append(dict(id=mid, name=mname, combos=combos))
     json.dump(result, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)

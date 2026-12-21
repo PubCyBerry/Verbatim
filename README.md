@@ -309,26 +309,26 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2 Nano | 720 MB, 0.4~0.9초 | 글과 단어 타임스탬프 8개가 CPU와 같음 |
 | Cohere Transcribe 2 | 1.3 GB 세 개, 하나에 1.6~2.7초 | 글과 단어 타임스탬프가 CPU와 같음(한국어 10초, 26초 샘플) |
 | Whisper large-v3-turbo | 1.67 GB, 1.5초 | 글이 CPU와 같음 |
-| Qwen3-ASR 0.6B | 372 MB, 0.2~0.4초 | 한국어 10초 샘플은 글이 CPU와 같음. 26초 샘플은 띄어쓰기 한 곳이 다름("플래그 스테프의") |
-| Qwen3-ASR 1.7B | 630 MB, 0.3~0.8초 | 한국어 10초 샘플은 글이 CPU와 같음. 26초 샘플은 띄어쓰기 한 곳이 다름("천문지질학 팀") |
+| Qwen3-ASR 0.6B | 372 MB, 0.2~0.4초 | 글이 CPU와 같음(한국어 10초, 26초 샘플) |
+| Qwen3-ASR 1.7B | 630 MB, 0.3~0.8초 | 글이 CPU와 같음(한국어 10초, 26초 샘플) |
 
-Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하고 NPU는 같은 가중치를 fp16으로 계산하므로, 두 encoder의 출력은 같은 값이 아닙니다.
+Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하고 NPU는 같은 가중치를 fp16으로 계산하므로, 두 encoder의 출력은 같은 값이 아닙니다. 다른 음성에서는 글이 달라질 수 있습니다.
 
 속도와 전력은 아래 "Galaxy S25의 속도와 전성비"에 있습니다.
 
 ## Galaxy S25의 속도와 전성비
 
-2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 모델 6개와 실행 장치의 조합 22개를 앱의 성능 측정(`--ei bench`)으로 잰 결과입니다. 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
+2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)를 무선 ADB로 연결해 모델 6개와 실행 장치의 조합 24개를 앱의 성능 측정(`--ei bench`)으로 잰 결과입니다. 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
 | 항목 | 값 |
 |---|---|
 | 기기 상태 | 충전기 분리, 화면 켬, 잠금 해제 |
 | 설정 | CPU 스레드 8개, 언어 ko, 단어 타임스탬프와 화자 구분과 중간 결과 끔 |
 | 음성 | 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 45초 이상 번갈아 전사 |
-| 온도 | 조합마다 기기 표면 온도(SKIN) 36.1~36.5도에서 시작, 40.3~44.1도에서 종료 |
+| 온도 | 조합마다 기기 표면 온도(SKIN) 33.9~36.5도에서 시작, 40.3~44.1도에서 종료 |
 | 전력 | 배터리 전류와 전압의 곱. 쉴 때의 전력은 전사 직전 10초의 평균(0.67~1.24 W) |
 | 음성 1분당 에너지 | (전사 중 전력 - 쉴 때의 전력) × 전사 시간 ÷ 음성 길이 × 60 |
-| 횟수 | 조합마다 한 번 |
+| 횟수 | Qwen3-ASR의 CPU와 NPU는 순서를 바꿔 두 번 재고 평균. 나머지 조합은 한 번 |
 
 <img src="docs/bench-speed.png" width="900" alt="모델과 실행 장치별 음성 1분 전사 시간">
 
@@ -352,22 +352,23 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8배 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
 | Whisper large-v3-turbo Q8_0 | GPU (Vulkan) | 결과가 틀려 쓰지 않음 | | | | | | |
 | Whisper large-v3-turbo Q8_0 | GPU (OpenCL) | 44.3초 | 1.4배 | 6.64 W | 0.76 W | 260.5 J | 294.0 J | 1,830 ms, 12,812 ms |
-| Qwen3-ASR 0.6B Q8_0 | CPU | 14.5초 | 4.1배 | 9.95 W | 0.86 W | 131.7 J | 144.2 J | 1,696 ms, 3,615 ms |
-| Qwen3-ASR 0.6B Q8_0 | NPU | 측정하지 않음 | | | | | | |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4배 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3배 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
 | Qwen3-ASR 0.6B Q8_0 | GPU (Vulkan) | 24.9초 | 2.4배 | 7.71 W | 0.79 W | 172.2 J | 191.9 J | 2,500 ms, 5,731 ms |
 | Qwen3-ASR 0.6B Q8_0 | GPU (OpenCL) | 93.1초 | 0.6배 | 4.17 W | 0.73 W | 320.3 J | 388.3 J | 1,328 ms, 33,524 ms |
-| Qwen3-ASR 1.7B Q8_0 | CPU | 25.8초 | 2.3배 | 10.38 W | 0.76 W | 247.9 J | 267.5 J | 2,094 ms, 7,594 ms |
-| Qwen3-ASR 1.7B Q8_0 | NPU | 측정하지 않음 | | | | | | |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4배 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8배 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
 | Qwen3-ASR 1.7B Q8_0 | GPU (Vulkan) | 55.8초 | 1.1배 | 8.08 W | 0.67 W | 413.1 J | 450.6 J | 3,620 ms, 15,448 ms |
 | Qwen3-ASR 1.7B Q8_0 | GPU (OpenCL) | 142.4초 | 0.4배 | 6.13 W | 0.83 W | 754.3 J | 872.6 J | 635 ms, 48,400 ms |
 
-- 모든 모델에서 가장 빠른 실행 장치가 에너지도 가장 적게 씀. NPU를 잰 네 모델은 NPU, Qwen3-ASR 두 모델은 CPU
-- Qwen3-ASR의 NPU 실행은 이 측정 뒤에 추가해서 값이 없음. encoder만 NPU로 옮기므로 줄어드는 시간은 위 표의 CPU 행에 있는 encoder 시간을 넘지 못함
+- 모든 모델에서 NPU가 가장 빠르고 에너지도 가장 적게 씀
+- Qwen3-ASR은 encoder만 NPU로 옮기므로 줄어드는 폭이 다른 모델보다 작음. CPU와 비교해 0.6B는 시간이 30%, 에너지가 22% 줄고 1.7B는 시간이 16%, 에너지가 19% 줄어듦
+- Qwen3-ASR을 두 번 잰 값의 차이. 음성 1분 전사 시간이 0.6B는 CPU 12.9초와 14.2초, NPU 9.4초와 9.5초, 1.7B는 CPU 25.4초와 25.6초, NPU 20.2초와 22.6초
 - NPU의 encoder는 정해진 길이의 입력을 받으므로 음성 길이와 무관하게 시간이 일정함. 5.4초 음성과 21.5초 음성의 encoder 시간이 Nano 132 ms와 131 ms, Cohere Transcribe 2 Q8_0 989 ms와 995 ms, Whisper 404 ms와 433 ms
 - Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 5.4초 음성에 10.1초가 걸림
 - GPU (OpenCL)은 encoder가 CPU보다 빠르지만 토큰마다 실행하는 decoder가 느림. Cohere Transcribe 2 Q4_K_M과 Whisper에서만 CPU보다 빠르고, Cohere Transcribe 2 Q8_0까지 세 모델에서 CPU보다 에너지를 적게 씀
 - GPU (Vulkan)은 통과한 네 모델 모두에서 CPU보다 느리고 에너지도 많이 씀
-- Qwen3-ASR은 처리 시간의 대부분이 decoder(언어 모델)에 있음. 21.5초 음성에서 1.7B는 9.7초 가운데 7.6초, 0.6B는 5.4초 가운데 3.6초
+- Qwen3-ASR은 처리 시간의 대부분이 decoder(언어 모델)에 있음. CPU로 21.5초 음성을 전사할 때 1.7B는 9.2초 가운데 7.1초, 0.6B는 5.1초 가운데 3.4초
 - 시작 온도의 영향이 큼. Nano를 CPU로 33.2도에서 시작하면 음성 1분 전사 시간이 3.4초, 36.4도에서 시작하면 4.2초
 
 ### Pareto frontier
@@ -387,14 +388,14 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 34.8 J | 2.69% | 5.24% |  |
 | Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 35.7 J | 2.28% | 값 없음 | O |
 | Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 40.5 J | 2.28% | 4.05% |  |
-| Qwen3-ASR 0.6B Q8_0 | CPU | 14.5초 | 131.7 J | 3.28% | 5.82% |  |
-| Qwen3-ASR 1.7B Q8_0 | CPU | 25.8초 | 247.9 J | 2.67% | 4.60% |  |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 101.2 J | 3.28% | 5.82% |  |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 211.5 J | 2.67% | 4.60% |  |
 
 - 모델마다 가장 빠른 조합끼리 비교하면 시간과 에너지의 순서가 같음. 그래서 frontier는 자기보다 비용이 낮은 모든 모델보다 정확한 모델로 정해짐
 - 모델 카드 기준의 frontier는 Nano / NPU와 Cohere Transcribe 2 Q4_K_M / NPU. catalog 기준으로는 Q4_K_M의 값이 없어 Nano / NPU와 Cohere Transcribe 2 Q8_0 / NPU
 - Cohere Transcribe 2의 Q4_K_M과 Q8_0은 NPU에서 같은 encoder를 쓰고, 둘의 차이는 한 번 잰 값의 오차 범위 안
 - 두 자료 모두 양자화와 NPU 변환(fp16)이 정확도에 주는 영향을 담지 않음. catalog 값의 95% 신뢰 구간은 모델끼리 서로 겹침
-- 사용자가 S25에서 쓴 체감으로는 Qwen3-ASR 1.7B가 한국어를 가장 잘 받아씀. 이 순서를 따르면 Qwen3-ASR 1.7B / CPU가 frontier에 추가됨
+- 사용자가 S25에서 쓴 체감으로는 Qwen3-ASR 1.7B가 한국어를 가장 잘 받아씀. 이 순서를 따르면 Qwen3-ASR 1.7B / NPU가 frontier에 추가됨
 
 ## 모델
 
@@ -623,8 +624,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - S25의 Vulkan에서 검증에 실패하는 두 조합의 원인. Cohere Transcribe 2 Q4_K_M은 첫 전사에서 backend error를 내고, Whisper large-v3-turbo는 두 번째 전사부터 첫 전사의 글을 다시 냅니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "Galaxy S25의 속도와 전성비"의 정확도는 모델 카드와 transcribe.cpp의 측정값입니다.
-- 성능 측정의 반복. 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- Qwen3-ASR의 NPU 속도와 전력. S25에서 "GPU 결과 검증"과 같은 절차와 전사 결과만 확인했습니다.
+- 성능 측정의 반복. Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
 - NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.

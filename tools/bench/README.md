@@ -26,13 +26,14 @@ uv run --no-project python tools/bench/report.py out out/summary.json
 uv run --no-project --with matplotlib python tools/bench/pareto.py out/summary.json out/fig
 ```
 
-`run.sh`의 인자는 ADB 기기 이름, 결과 폴더, 모델, 실행 장치 목록입니다. 모델을 바꿔 같은 결과 폴더로 여러 번 실행하면 `report.py`가 한 표로 모읍니다.
+`run.sh`의 인자는 ADB 기기 이름, 결과 폴더, 모델, 실행 장치 목록입니다. 모델을 바꿔 같은 결과 폴더로 여러 번 실행하면 `report.py`가 한 표로 모읍니다. 같은 조합을 다시 잴 때는 결과 폴더를 나누고 `report.py out1 out2 out/summary.json`처럼 폴더를 모두 적습니다. 속도와 전력은 측정별 값의 평균으로 계산합니다.
 
 | 환경 변수 | 기본값 | 뜻 |
 |---|---|---|
 | `MINSEC` | 60 | 전사를 이어 가는 최소 시간(초) |
 | `IDLESEC` | 15 | 전사하기 전에 쉴 때의 전력을 재는 시간(초) |
 | `GATE` | 36.5 | 기기 표면 온도(SKIN)가 이 값 이하로 내려간 뒤 시작 |
+| `MINWAIT` | 0 | 온도와 상관없이 식히는 최소 시간(초). 실행 장치끼리 비교할 때는 180을 쓰고 순서를 바꿔 두 번 잼 |
 | `MAXWAIT` | 480 | 식기를 기다리는 최대 시간(초) |
 | `MINLEVEL` | 20 | 배터리 잔량(%)이 이보다 낮으면 중단 |
 | `RECHECK` | 0 | 1이면 GPU 결과 검증을 다시 실행 |
