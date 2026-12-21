@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/PubCyBerry/Verbatim/compare/v0.6.0...v0.6.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **npu:** Qwen3-ASR의 외부 encoder 경로에서 configure_sched_n_threads 호출 ([#14](https://github.com/PubCyBerry/Verbatim/issues/14)) ([62ae2f3](https://github.com/PubCyBerry/Verbatim/commit/62ae2f3847439d62aac9852c39ff36a0e7978457))
+
 ## [0.6.0](https://github.com/PubCyBerry/Verbatim/compare/v0.5.0...v0.6.0) (2026-12-20)
 
 
