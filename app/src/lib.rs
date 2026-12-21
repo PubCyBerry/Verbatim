@@ -1,0 +1,87 @@
+//! Verbatim 앱. 화면(WebView)과 받아쓰기 엔진을 잇는다.
+
+// PC용 빌드에는 Android에서만 부르는 함수가 있다. 쓰지 않는 코드는 Android용 빌드가 찾는다.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+
+mod audio;
+mod autotest;
+mod controller;
+mod files;
+mod platform;
+mod prefs;
+mod view;
+
+use std::sync::OnceLock;
+
+#[cfg(target_os = "android")]
+use tauri::{AppHandle, RunEvent, WebviewWindowBuilder};
+use tauri::{Manager, Window, WindowEvent, ipc::Channel};
+use verbatim_core::ipc::{Command, Event};
+
+use controller::Controller;
+
+static CONTROLLER: OnceLock<&'static Controller> = OnceLock::new();
+
+/// 앱의 제어부. [`run`]이 만든다.
+fn controller() -> &'static Controller {
+    CONTROLLER.get().expect("the app has started")
+}
+
+/// 화면이 열렸다. 지금까지의 상태와 앞으로 바뀌는 것을 `screen`으로 보낸다.
+#[tauri::command]
+fn subscribe(screen: Channel<Event>) {
+    controller().view.attach(screen);
+}
+
+#[tauri::command]
+fn act(command: Command) {
+    controller().act(command);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let context = tauri::generate_context!();
+    // 창과 WebView를 만드는 동안 모델을 연다.
+    let _ = CONTROLLER.set(Controller::start(platform::dirs(), &context.package_info().version.to_string()));
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![subscribe, act])
+        .on_window_event(on_window_event)
+        .setup(|app| {
+            platform::attach(app.get_webview_window("main").expect("the window is in tauri.conf.json"));
+            Ok(())
+        })
+        .build(context)
+        .expect("the app can be started")
+        .run(|_app, _event| {
+            #[cfg(target_os = "android")]
+            on_run_event(_app, _event);
+        });
+}
+
+/// 하던 일이 남아 있으면 activity가 없어져도 앱을 끝내지 않고, 앱을 다시 열면 화면을 새로 만든다.
+#[cfg(target_os = "android")]
+fn on_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        RunEvent::ExitRequested { api, .. } if !controller().view.work().idle() => api.prevent_exit(),
+        RunEvent::ActivityRequested { activity_id, .. } => {
+            let config = &app.config().app.windows[0];
+            let window =
+                WebviewWindowBuilder::from_config(app, config).and_then(|w| w.activity_id(activity_id).build());
+            platform::attach(window.expect("the window can be created again"));
+        }
+        _ => {}
+    }
+}
+
+fn on_window_event(_: &Window, event: &WindowEvent) {
+    match event {
+        #[cfg(mobile)]
+        WindowEvent::Resumed => controller().on_resumed(),
+        WindowEvent::Focused(true) | WindowEvent::Resized(_) => platform::refresh_look(),
+        WindowEvent::Destroyed => {
+            platform::detach();
+            controller().view.detach();
+        }
+        _ => {}
+    }
+}

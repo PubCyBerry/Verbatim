@@ -1,0 +1,69 @@
+//! 운영체제의 기능.
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_os = "android"))]
+mod desktop;
+
+use std::{fs, path::PathBuf};
+
+#[cfg(target_os = "android")]
+pub use android::*;
+#[cfg(not(target_os = "android"))]
+pub use desktop::*;
+
+/// 사용자가 허용해야 쓸 수 있는 기능.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Microphone,
+    /// 앱이 가려진 동안의 상태와 멈춤 버튼을 보여 주는 알림.
+    Notifications,
+}
+
+/// 앱이 쓰는 폴더.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// 앱 내부 저장소. 설정과 VAD 모델을 둔다.
+    pub files: PathBuf,
+    pub cache: PathBuf,
+    /// 앱 전용 외부 저장소. 자동 시험의 입력과 결과를 두며 adb로 읽고 쓸 수 있다.
+    pub external: PathBuf,
+    /// 모델 파일. 외부 저장소의 `models` 폴더.
+    pub models: PathBuf,
+    /// APK에서 풀린 네이티브 라이브러리의 폴더.
+    pub native_libs: PathBuf,
+}
+
+/// 배터리에서 읽은 값.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    /// 배터리 전류(µA). 방전일 때의 부호는 기기마다 다르다.
+    pub micro_amps: i32,
+    /// 배터리에 남은 전하량(µAh).
+    pub micro_amp_hours: i32,
+}
+
+/// 시스템이 배터리 상태가 바뀔 때 알리는 값.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatteryStatus {
+    /// 충전기에 연결돼 있는지 여부. 연결돼 있으면 읽은 전류에 충전 전류가 섞인다.
+    pub plugged: bool,
+    pub milli_volts: i32,
+}
+
+/// 앱 프로세스가 지금 물리 메모리에 올려 둔 크기(RSS). mmap으로 연 모델 가중치 중 읽힌 부분도 포함된다. 읽지 못하면 0.
+pub fn rss_bytes() -> u64 {
+    process_status("VmRSS:")
+}
+
+/// 프로세스가 시작된 뒤 RSS의 최댓값. 읽지 못하면 0.
+pub fn peak_rss_bytes() -> u64 {
+    process_status("VmHWM:")
+}
+
+fn process_status(key: &str) -> u64 {
+    // "VmRSS:    123456 kB"
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let value = status.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
+    value.unwrap_or(0) * 1024
+}

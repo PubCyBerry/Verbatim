@@ -1,0 +1,109 @@
+//! PC에서 화면과 제어부를 시험할 때 쓰는 대체 구현. 마이크와 배터리는 없다.
+//!
+//! intent extra 대신 명령줄 인자로 자동 시험을 실행한다. 모델은 저장소의 `models` 폴더에서 읽는다.
+//!
+//! ```text
+//! cargo run -p verbatim-app -- autotest=ko-10s model=nano-q8_0
+//! ```
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    thread,
+    time::Instant,
+};
+
+use tauri::WebviewWindow;
+use verbatim_core::{
+    audio::AudioChunk,
+    autotest::{Extra, Extras},
+    work::Work,
+};
+
+use super::{Battery, BatteryStatus, Dirs, Permission};
+use crate::{audio::AudioSource, controller};
+
+pub fn dirs() -> Dirs {
+    let root = PathBuf::from("target/app-data");
+    let files = root.join("files");
+    fs::create_dir_all(&files).expect("the target folder is writable");
+    Dirs { files, cache: root.join("cache"), external: root.clone(), models: "models".into(), native_libs: root }
+}
+
+pub fn cores() -> usize {
+    thread::available_parallelism().map_or(1, usize::from)
+}
+
+pub fn attach(_window: WebviewWindow) {
+    controller().run_autotest(&extras(env::args().skip(1)));
+}
+
+pub fn detach() {}
+
+/// `이름=값` 형식의 인자.
+fn extras(arguments: impl Iterator<Item = String>) -> Extras {
+    let value = |text: &str| match text.parse() {
+        Ok(v) => Extra::Bool(v),
+        Err(_) => match (text.parse(), text.parse()) {
+            (Ok(v), _) => Extra::Int(v),
+            (_, Ok(v)) => Extra::Float(v),
+            _ => Extra::Text(text.to_owned()),
+        },
+    };
+    arguments.filter_map(|a| a.split_once('=').map(|(key, text)| (key.to_owned(), value(text)))).collect()
+}
+
+pub fn refresh_look() {}
+
+pub fn report_drawn() {}
+
+pub fn keep_screen_on(_on: bool) {}
+
+pub fn open_url(_url: String) {}
+
+pub fn leave() {}
+
+pub fn set_work(_work: Work) {}
+
+pub fn allowed(_permission: Permission) -> bool {
+    true
+}
+
+pub fn ask_for(_permissions: Vec<Permission>) {}
+
+pub fn free_bytes(_path: &Path) -> u64 {
+    u64::MAX
+}
+
+/// 처음 부른 때부터 흐른 시간(ms).
+pub fn uptime_ms() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as i64
+}
+
+pub fn battery() -> Battery {
+    Battery::default()
+}
+
+pub fn battery_status() -> BatteryStatus {
+    BatteryStatus::default()
+}
+
+pub fn thermal_status() -> i32 {
+    -1
+}
+
+pub struct Microphone;
+
+impl Microphone {
+    pub fn open(_stereo: bool, _notice: &dyn Fn(String)) -> Result<Self, String> {
+        Err("PC에서는 마이크를 쓰지 않습니다".to_owned())
+    }
+}
+
+impl AudioSource for Microphone {
+    fn next(&mut self) -> Result<Option<AudioChunk>, String> {
+        Ok(None)
+    }
+}

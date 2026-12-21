@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- cargo xtask apk이 Tauri가 만든 Android 프로젝트(app/gen/android)에 이 폴더의 파일을 덮어쓴다. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 모델 파일을 처음 한 번 내려받을 때만 쓴다. 음성은 기기 밖으로 나가지 않는다. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 화면이 꺼지거나 다른 앱으로 넘어가도 받아쓰기와 모델 받기를 이어 간다. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 이어 가는 동안의 상태와 멈춤 버튼을 알림으로 보여 준다. 거부해도 이어 간다. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.verbatim_app">
+        <!-- GPU(OpenCL) 백엔드가 기기 제조사의 OpenCL 라이브러리를 실행 중에 찾아 쓴다. 없는 기기에서는 OpenCL 장치가 보이지 않는다. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <!-- NPU(Qualcomm QNN)가 기기의 DSP 통신 라이브러리를 쓴다. 없는 기기에서는 NPU가 보이지 않는다. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <!-- 설정이 바뀔 때 activity를 다시 만들면 Tauri가 앱을 끝내므로, 바뀔 수 있는 설정을 모두 적어 다시 만들지 않게 한다. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- 클래스 파일은 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
+        <service
+            android:name=".WorkService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|dataSync"
+            android:icon="@drawable/ic_notification" />
+    </application>
+
+</manifest>
