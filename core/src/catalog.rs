@@ -1,0 +1,383 @@
+//! transcribe.cpp로 실행할 수 있는 GGUF 모델 목록.
+//!
+//! 파일 출처는 <https://huggingface.co/handy-computer>이고 각 원본 모델의 변환본이다.
+
+use std::ops::Deref;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+const HF: &str = "https://huggingface.co";
+const MIB: u64 = 1 << 20;
+
+/// 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. Snapdragon 8 Elite(Galaxy S25)의 NPU에 맞춰 컴파일된 QNN context binary다.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NpuSpec {
+    /// 모델 폴더 아래에서 이 파일을 두는 폴더의 이름. 양자화 수준만 다른 모델은 같은 폴더를 쓴다.
+    pub dir_name: &'static str,
+    /// 폴더에 있어야 하는 파일. encoder를 여러 구간으로 나눴으면 첫 구간의 파일.
+    pub file_name: &'static str,
+    /// 앱이 받을 수 있는 파일이면 그 위치. `None`이면 PC에서 변환해 기기로 복사한다.
+    pub download: Option<ZipEntry>,
+}
+
+/// zip 안에 deflate로 압축돼 들어 있는 파일 하나. zip 전체가 아니라 그 파일의 범위만 받는다.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ZipEntry {
+    pub url: &'static str,
+    /// zip 안에서 압축된 데이터가 시작하는 위치.
+    pub offset: u64,
+    pub compressed_bytes: u64,
+    /// 압축을 푼 파일의 크기.
+    pub size_bytes: u64,
+    /// 압축을 푼 파일의 SHA-256.
+    pub sha256: &'static str,
+}
+
+/// 내려받을 수 있는 모델 파일 하나.
+#[derive(Debug)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    /// 모델 이름. 양자화 수준은 `quant`에 따로 둔다.
+    pub name: &'static str,
+    /// 파라미터 수.
+    pub params: u64,
+    /// 양자화 수준.
+    pub quant: &'static str,
+    /// GGUF 파일이 있는 저장소의 이름.
+    repo: &'static str,
+    pub file_name: &'static str,
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+    /// 모델을 열고 내장 샘플(한국어 26초)을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS).
+    /// Android 15 x86_64 에뮬레이터에서 잰 값이다. 재지 않았으면 0.
+    pub memory_bytes: u64,
+    /// 원본 모델의 저장소.
+    card: &'static str,
+    /// 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [`ALIGNER`]로 단어 시각을 구한다.
+    pub word_timestamps: bool,
+    /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
+    /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
+    pub fixed_cost: bool,
+    /// encoder를 NPU에서 실행할 수 있는 모델이면 그 파일.
+    pub npu: Option<&'static NpuSpec>,
+}
+
+impl ModelSpec {
+    pub const FORMAT: &str = "GGUF";
+
+    pub fn title(&self) -> String {
+        format!("{} {}", self.name, self.quant)
+    }
+
+    pub fn url(&self) -> String {
+        format!("{HF}/handy-computer/{}/resolve/main/{}", self.repo, self.file_name)
+    }
+
+    /// 원본 모델의 모델 카드.
+    pub fn card_url(&self) -> String {
+        format!("{HF}/{}", self.card)
+    }
+}
+
+/// 목록에 있는 모델 하나를 가리킨다. 직렬화하면 id가 된다.
+#[derive(Clone, Copy, Debug)]
+pub struct Model(&'static ModelSpec);
+
+impl Model {
+    /// 전사 모델이나 화자 구분 모델을 id로 찾는다.
+    pub fn by_id(id: &str) -> Option<Self> {
+        ALL.iter().chain([&DIARIZER]).copied().find(|model| model.id == id)
+    }
+
+    pub fn is_diarizer(self) -> bool {
+        self == DIARIZER
+    }
+}
+
+impl Deref for Model {
+    type Target = ModelSpec;
+
+    fn deref(&self) -> &ModelSpec {
+        self.0
+    }
+}
+
+impl PartialEq for Model {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Model {}
+
+impl Serialize for Model {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id)
+    }
+}
+
+impl<'de> Deserialize<'de> for Model {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::by_id(&id).ok_or_else(|| D::Error::custom(format!("unknown model '{id}'")))
+    }
+}
+
+/// tools/npu가 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다.
+static COHERE_NPU: NpuSpec =
+    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: None };
+static COHERE_NANO_NPU: NpuSpec =
+    NpuSpec { dir_name: "cohere-transcribe-2.0-nano-npu", file_name: "encoder_0.bin", download: None };
+static QWEN3_ASR_1_7B_NPU: NpuSpec =
+    NpuSpec { dir_name: "qwen3-asr-1.7b-npu", file_name: "encoder_0.bin", download: None };
+static QWEN3_ASR_0_6B_NPU: NpuSpec =
+    NpuSpec { dir_name: "qwen3-asr-0.6b-npu", file_name: "encoder_0.bin", download: None };
+
+/// Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
+/// zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
+static WHISPER_NPU: NpuSpec = NpuSpec {
+    dir_name: "whisper-large-v3-turbo-npu",
+    file_name: "encoder.bin",
+    download: Some(ZipEntry {
+        url: "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/whisper_large_v3_turbo/\
+              releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
+        offset: 245,
+        compressed_bytes: 1_603_810_851,
+        size_bytes: 1_752_711_168,
+        sha256: "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
+    }),
+};
+
+static COHERE_Q8_0: ModelSpec = ModelSpec {
+    id: "2b-q8_0",
+    name: "Cohere Transcribe 2",
+    params: 2_147_302_279,
+    quant: "Q8_0",
+    repo: "cohere-transcribe-2.0-gguf",
+    file_name: "cohere-transcribe-2.0-Q8_0.gguf",
+    size_bytes: 2_352_361_856,
+    sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+    memory_bytes: 2502 * MIB,
+    card: "CohereLabs/cohere-transcribe-2.0",
+    word_timestamps: true,
+    fixed_cost: false,
+    npu: Some(&COHERE_NPU),
+};
+
+static COHERE_Q4_K_M: ModelSpec = ModelSpec {
+    id: "2b-q4_k_m",
+    name: "Cohere Transcribe 2",
+    params: 2_147_302_279,
+    quant: "Q4_K_M",
+    repo: "cohere-transcribe-2.0-gguf",
+    file_name: "cohere-transcribe-2.0-Q4_K_M.gguf",
+    size_bytes: 1_404_711_296,
+    sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+    memory_bytes: 1596 * MIB,
+    card: "CohereLabs/cohere-transcribe-2.0",
+    word_timestamps: true,
+    fixed_cost: false,
+    npu: Some(&COHERE_NPU),
+};
+
+static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
+    id: "nano-q8_0",
+    name: "Cohere Transcribe 2 Nano",
+    params: 456_018_823,
+    quant: "Q8_0",
+    repo: "cohere-transcribe-2.0-nano-gguf",
+    file_name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    size_bytes: 527_797_280,
+    sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+    memory_bytes: 772 * MIB,
+    card: "CohereLabs/cohere-transcribe-2.0-nano",
+    word_timestamps: true,
+    fixed_cost: false,
+    npu: Some(&COHERE_NANO_NPU),
+};
+
+static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
+    id: "qwen3-asr-1.7b-q8_0",
+    name: "Qwen3-ASR 1.7B",
+    params: 2_038_078_608,
+    quant: "Q8_0",
+    repo: "Qwen3-ASR-1.7B-gguf",
+    file_name: "Qwen3-ASR-1.7B-Q8_0.gguf",
+    size_bytes: 2_185_030_624,
+    sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
+    memory_bytes: 2819 * MIB,
+    card: "Qwen/Qwen3-ASR-1.7B",
+    word_timestamps: false,
+    fixed_cost: false,
+    npu: Some(&QWEN3_ASR_1_7B_NPU),
+};
+
+static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
+    id: "qwen3-asr-1.7b-q4_k_m",
+    name: "Qwen3-ASR 1.7B",
+    params: 2_038_078_608,
+    quant: "Q4_K_M",
+    repo: "Qwen3-ASR-1.7B-gguf",
+    file_name: "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+    size_bytes: 1_319_830_496,
+    sha256: "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
+    memory_bytes: 2027 * MIB,
+    card: "Qwen/Qwen3-ASR-1.7B",
+    word_timestamps: false,
+    fixed_cost: false,
+    npu: Some(&QWEN3_ASR_1_7B_NPU),
+};
+
+static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
+    id: "qwen3-asr-0.6b-q8_0",
+    name: "Qwen3-ASR 0.6B",
+    params: 782_452_240,
+    quant: "Q8_0",
+    repo: "Qwen3-ASR-0.6B-gguf",
+    file_name: "Qwen3-ASR-0.6B-Q8_0.gguf",
+    size_bytes: 850_423_456,
+    sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
+    memory_bytes: 1543 * MIB,
+    card: "Qwen/Qwen3-ASR-0.6B",
+    word_timestamps: false,
+    fixed_cost: false,
+    npu: Some(&QWEN3_ASR_0_6B_NPU),
+};
+
+static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
+    id: "whisper-large-v3-turbo-q8_0",
+    name: "Whisper large-v3-turbo",
+    params: 808_904_208,
+    quant: "Q8_0",
+    repo: "whisper-large-v3-turbo-gguf",
+    file_name: "whisper-large-v3-turbo-Q8_0.gguf",
+    size_bytes: 886_381_728,
+    sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
+    memory_bytes: 1151 * MIB,
+    card: "openai/whisper-large-v3-turbo",
+    word_timestamps: false,
+    fixed_cost: true,
+    npu: Some(&WHISPER_NPU),
+};
+
+static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
+    id: "nemotron-3-diarization-q8_0",
+    name: "Nemotron 3 Diarization",
+    params: 99_259_800,
+    quant: "Q8_0",
+    repo: "Nemotron-3-Diarization-gguf",
+    file_name: "Nemotron-3-Diarization-Q8_0.gguf",
+    size_bytes: 108_664_384,
+    sha256: "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
+    memory_bytes: 0,
+    card: "nvidia/Nemotron-3-Diarization",
+    word_timestamps: false,
+    fixed_cost: false,
+    npu: None,
+};
+
+/// 전사 모델.
+pub static ALL: [Model; 7] = [
+    Model(&COHERE_Q8_0),
+    Model(&COHERE_Q4_K_M),
+    Model(&COHERE_NANO_Q8_0),
+    Model(&QWEN3_ASR_1_7B_Q8_0),
+    Model(&QWEN3_ASR_1_7B_Q4_K_M),
+    Model(&QWEN3_ASR_0_6B_Q8_0),
+    Model(&WHISPER_LARGE_V3_TURBO_Q8_0),
+];
+
+pub const DEFAULT: Model = Model(&COHERE_Q8_0);
+
+/// 단어 타임스탬프를 직접 내지 못하는 모델의 전사 결과를 음성에 맞춰 정렬하는 모델.
+/// Cohere Transcribe 2 계열 가운데 가장 작은 것을 쓴다.
+pub const ALIGNER: Model = Model(&COHERE_NANO_Q8_0);
+
+/// 화자 구분 모델. 전사 모델이 아니므로 [`ALL`]에는 넣지 않는다.
+/// NVIDIA Nemotron 3 Diarization(OpenMDW License 1.1)의 변환본이다.
+pub const DIARIZER: Model = Model(&NEMOTRON_3_DIARIZATION_Q8_0);
+
+/// [`DIARIZER`]가 구분할 수 있는 화자 수.
+pub const DIARIZER_MAX_SPEAKERS: usize = 8;
+
+/// 받아쓰기 언어. `code`가 `None`이면 자동 감지.
+#[derive(Clone, Copy, Debug)]
+pub struct Language {
+    pub code: Option<&'static str>,
+    pub label: &'static str,
+}
+
+const fn language(code: &'static str, label: &'static str) -> Language {
+    Language { code: Some(code), label }
+}
+
+/// 목록에 있는 모델이 모두 지원하는 언어만 둔다.
+pub static LANGUAGES: [Language; 15] = [
+    Language { code: None, label: "자동 감지" },
+    language("ko", "한국어"),
+    language("en", "English"),
+    language("ja", "日本語"),
+    language("zh", "中文"),
+    language("es", "Español"),
+    language("fr", "Français"),
+    language("de", "Deutsch"),
+    language("it", "Italiano"),
+    language("pt", "Português"),
+    language("nl", "Nederlands"),
+    language("pl", "Polski"),
+    language("el", "Ελληνικά"),
+    language("vi", "Tiếng Việt"),
+    language("ar", "العربية"),
+];
+
+pub fn language_label(code: Option<&str>) -> &'static str {
+    LANGUAGES.iter().find(|language| language.code == code).unwrap_or(&LANGUAGES[1]).label
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn ids_and_files_are_unique() {
+        let models: Vec<Model> = ALL.iter().copied().chain([DIARIZER]).collect();
+        let ids: HashSet<&str> = models.iter().map(|m| m.id).collect();
+        let files: HashSet<&str> = models.iter().map(|m| m.file_name).collect();
+        assert_eq!((ids.len(), files.len()), (8, 8));
+        assert!(models.iter().all(|m| m.sha256.len() == 64 && m.size_bytes > 0));
+    }
+
+    #[test]
+    fn a_model_is_serialized_as_its_id() {
+        let json = serde_json::to_string(&ALIGNER).unwrap();
+        assert_eq!(json, "\"nano-q8_0\"");
+        assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), ALIGNER);
+        assert!(serde_json::from_str::<Model>("\"nope\"").is_err());
+    }
+
+    #[test]
+    fn urls_point_to_the_converted_file_and_the_original_card() {
+        assert_eq!(
+            DEFAULT.url(),
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
+        );
+        assert_eq!(DEFAULT.card_url(), "https://huggingface.co/CohereLabs/cohere-transcribe-2.0");
+    }
+
+    #[test]
+    fn models_that_differ_only_in_quantization_share_the_npu_encoder() {
+        let npu = |id| Model::by_id(id).unwrap().npu.unwrap();
+        assert_eq!(npu("2b-q8_0"), npu("2b-q4_k_m"));
+        assert_eq!(npu("qwen3-asr-1.7b-q8_0"), npu("qwen3-asr-1.7b-q4_k_m"));
+        assert_ne!(npu("2b-q8_0"), npu("nano-q8_0"));
+    }
+
+    #[test]
+    fn an_unknown_language_shows_the_default() {
+        assert_eq!(language_label(None), "자동 감지");
+        assert_eq!(language_label(Some("en")), "English");
+        assert_eq!(language_label(Some("xx")), "한국어");
+    }
+}

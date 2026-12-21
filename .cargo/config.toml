@@ -1,0 +1,8 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+npu = "run --quiet --profile tool --package verbatim-npu --"
+
+# cargo xtask setup이 설치하는 위치. 같은 이름의 환경 변수가 이미 있으면 그 값을 쓴다.
+[env]
+ANDROID_HOME = { value = ".toolchain/android-sdk", relative = true }
+NDK_HOME = { value = ".toolchain/android-sdk/ndk/28.2.13676358", relative = true }

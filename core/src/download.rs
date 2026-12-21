@@ -1,0 +1,194 @@
+//! 파일 내려받기. 앱은 모델을, xtask는 빌드에 쓰는 파일을 받는다.
+
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use ureq::Agent;
+
+use crate::state::Transfer;
+
+pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+/// 진행 상황을 알리는 간격.
+const REPORT_EVERY: Duration = Duration::from_millis(500);
+
+/// 내려받는 동안 진행 상황을 받고 도중에 멈추는 쪽.
+pub struct Watch<'a> {
+    pub cancel: &'a AtomicBool,
+    pub report: &'a dyn Fn(Transfer),
+}
+
+impl Watch<'_> {
+    /// 멈추라고 했으면 오류를 돌려준다.
+    pub fn keep_going(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) { Err(io::Error::other("canceled")) } else { Ok(()) }
+    }
+
+    /// 다 받은 파일을 검증하기 시작했음을 알린다.
+    pub fn verifying(&self, total_bytes: u64) {
+        (self.report)(Transfer { done_bytes: total_bytes, total_bytes, bytes_per_sec: 0, verifying: true });
+    }
+}
+
+/// 파일의 크기. 파일이 없으면 0.
+pub fn size(path: &Path) -> u64 {
+    fs::metadata(path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len())
+}
+
+/// `url`의 `start`번째 바이트부터 `total`바이트를 `part`에 받는다. `part`에 이미 받은 만큼은 건너뛴다.
+pub fn fetch(url: &str, start: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
+    let mut done = size(part);
+    if done > total {
+        fs::remove_file(part)?;
+        done = 0;
+    }
+    if done < total {
+        let agent: Agent = Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        // 파일 전체를 받을 때는 서버가 Range를 무시해도 처음부터 받으면 된다. 파일의 일부를 받을 때는 그럴 수 없다.
+        let whole_file = start == 0;
+        let mut request = agent.get(url);
+        if !whole_file || done > 0 {
+            request = request.header("Range", format!("bytes={}-{}", start + done, start + total - 1));
+        }
+        let response = request.call()?;
+        match response.status().as_u16() {
+            206 => {}
+            200 if whole_file => done = 0,
+            200 => return Err("다운로드 서버가 파일의 일부만 받는 요청을 지원하지 않습니다".into()),
+            code => return Err(format!("다운로드 서버 응답 오류 (HTTP {code})").into()),
+        }
+        receive(response.into_body().into_reader(), done, total, part, watch)?;
+    }
+    match size(part) {
+        size if size == total => Ok(()),
+        size => Err(format!("받은 크기가 다릅니다 ({size} / {total}바이트). 다시 시도하면 이어 받습니다").into()),
+    }
+}
+
+/// `input`을 `part`의 `done`번째 바이트부터 적는다.
+fn receive(mut input: impl Read, mut done: u64, total: u64, part: &Path, watch: &Watch) -> io::Result<()> {
+    let mut file = File::options().create(true).write(true).truncate(false).open(part)?;
+    file.set_len(done)?;
+    file.seek(SeekFrom::Start(done))?;
+    let report = |done_bytes, bytes_per_sec| {
+        (watch.report)(Transfer { done_bytes, total_bytes: total, bytes_per_sec, verifying: false });
+    };
+    report(done, 0);
+    let mut buffer = vec![0; 1 << 16];
+    let (mut since, mut received) = (Instant::now(), 0);
+    loop {
+        watch.keep_going()?;
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(());
+        }
+        file.write_all(&buffer[..n])?;
+        done += n as u64;
+        received += n as u64;
+        let elapsed = since.elapsed();
+        if elapsed >= REPORT_EVERY {
+            report(done, (received as f64 / elapsed.as_secs_f64()) as u64);
+            (since, received) = (Instant::now(), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::RefCell,
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread::{self, JoinHandle},
+    };
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    /// 요청 하나에 답하는 HTTP 서버. 받은 Range header를 돌려준다.
+    fn serve(status: &'static str, body: Vec<u8>) -> (String, JoinHandle<Option<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(io::Result::ok);
+            let head: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+            head.iter().find_map(|line| line.to_lowercase().strip_prefix("range: ").map(str::to_owned))
+        });
+        (url, server)
+    }
+
+    fn quiet(cancel: &AtomicBool) -> Watch<'_> {
+        Watch { cancel, report: &|_| {} }
+    }
+
+    #[test]
+    fn an_interrupted_file_is_continued() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        fs::write(&part, b"hello ").unwrap();
+        let (url, server) = serve("206 Partial Content", b"world".to_vec());
+        let reports = RefCell::new(Vec::new());
+        let report = |t: Transfer| reports.borrow_mut().push(t.done_bytes);
+        fetch(&url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report }).unwrap();
+        assert_eq!(server.join().unwrap().as_deref(), Some("bytes=6-10"));
+        assert_eq!(fs::read(&part).unwrap(), b"hello world");
+        assert_eq!(*reports.borrow(), [6]);
+    }
+
+    #[test]
+    fn a_server_without_ranges_sends_the_whole_file_again() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        fs::write(&part, b"old").unwrap();
+        let (url, server) = serve("200 OK", b"whole".to_vec());
+        fetch(&url, 0, 5, &part, &quiet(&AtomicBool::new(false))).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(&part).unwrap(), b"whole");
+    }
+
+    #[test]
+    fn a_range_of_an_archive_cannot_come_from_such_a_server() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        let (url, server) = serve("200 OK", b"everything".to_vec());
+        assert!(fetch(&url, 100, 5, &part, &quiet(&AtomicBool::new(false))).is_err());
+        assert_eq!(server.join().unwrap().as_deref(), Some("bytes=100-104"));
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_short_answer_keeps_what_arrived() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        let (url, server) = serve("200 OK", b"abc".to_vec());
+        let error = fetch(&url, 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err().to_string();
+        server.join().unwrap();
+        assert!(error.contains("3 / 9"), "{error}");
+        assert_eq!(size(&part), 3);
+    }
+
+    #[test]
+    fn a_canceled_download_stops() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        let (url, server) = serve("200 OK", vec![0; 1000]);
+        assert!(fetch(&url, 0, 1000, &part, &quiet(&AtomicBool::new(true))).is_err());
+        server.join().unwrap();
+        assert_eq!(size(&part), 0);
+    }
+}

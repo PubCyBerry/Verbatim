@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["app", "core", "engine", "tools/bench", "tools/npu", "ui", "xtask"]
+
+[workspace.package]
+# 앱의 버전은 version.txt에 있고 xtask가 빌드할 때 넘긴다. crate의 버전은 쓰지 않는다.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace.dependencies]
+verbatim-core = { path = "core" }
+verbatim-engine = { path = "engine" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+# thread 하나가 panic으로 끝나면 앱이 멈춘 채 남는다. 앱을 끝내면 다음 실행에서 되돌리는 기록이 동작한다.
+panic = "abort"
+
+# 계산이 많은 개발용 도구. 앱과 달리 빌드 시간을 줄인다.
+[profile.tool]
+inherits = "release"
+codegen-units = 16
+lto = false
+
+# 화면(ui)을 WASM으로 빌드할 때 쓴다.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+strip = "debuginfo"
+lto = true
