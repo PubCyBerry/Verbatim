@@ -1,6 +1,8 @@
 # Verbatim
 
-Galaxy S25에서 음성 인식 모델을 온디바이스로 실행하는 받아쓰기 데모 앱입니다. 마이크 입력을 Silero VAD로 구간 분할하고, 구간마다 transcribe.cpp로 전사해 메시지 하나로 보여 줍니다. 기본 모델은 Cohere Transcribe 2이고, 비교용으로 Qwen3-ASR과 Whisper large-v3-turbo를 받아 쓸 수 있습니다. 설정에서 화자 구분을 켜면 메시지마다 누가 말했는지 화자 번호로 표시합니다. 음성은 기기 밖으로 나가지 않으며, 네트워크는 모델 파일을 받을 때만 씁니다.
+Galaxy S25에서 음성 인식 모델을 온디바이스로 실행하는 받아쓰기 데모 앱입니다. 마이크 입력을 Silero VAD로 구간 분할하고, 구간마다 transcribe.cpp로 전사해 메시지 하나로 보여 줍니다. 기본 모델은 Cohere Transcribe 2이고, 비교용으로 Qwen3-ASR과 Whisper large-v3-turbo를 받아 쓸 수 있습니다. 설정에서 화자 구분을 켜면 메시지마다 누가 말했는지 화자 번호로 표시합니다. 화면을 잠그거나 다른 앱으로 넘어가도 받아쓰기가 이어집니다. 음성은 기기 밖으로 나가지 않으며, 네트워크는 모델 파일을 받을 때만 씁니다.
+
+앱과 개발 도구는 Rust로 작성했고, 앱은 Tauri 2로 Android에서 실행합니다. 이 구성을 고른 이유는 [앱과 개발 도구를 Rust와 Tauri 2로 작성](docs/decisions/0004-rewrite-in-rust-with-tauri.md)에 있습니다.
 
 | 말하는 중 | 구간 확정 후 | 단어 타임스탬프 | 화자 구분 | 모델 목록 | 설정 |
 |---|---|---|---|---|---|
@@ -26,25 +28,42 @@ flowchart LR
     seg -- "침묵 600 ms" --> final["최종 결과 요청<br/>닫힌 구간 전체"]
     partial --> asr["AsrWorker (스레드 1개)<br/>transcribe.cpp + GGUF 모델<br/>CPU 또는 GPU(Vulkan, OpenCL)"]
     final --> asr
-    asr --> ui["Compose 화면<br/>구간 하나가 메시지 하나"]
+    asr --> ui["화면<br/>구간 하나가 메시지 하나"]
 ```
 
 앱에 넣은 모델은 native streaming을 지원하지 않습니다. 그래서 구간이 열려 있는 동안에는 그 구간 하나를 시작부터 현재까지 반복해서 전사해 중간 결과를 보여 주고, VAD가 구간을 닫으면 그 구간 전체를 전사해 최종 결과로 확정합니다. 확정된 구간은 다시 전사하지 않습니다. 최종 결과 요청이 들어오면 실행 중이던 중간 결과 전사는 중단됩니다.
 
-중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다립니다. 그래서 마지막 전사에 걸린 시간으로 다음 중간 결과에 걸릴 시간을 예측하고, 예측한 시간이 1.5초와 음성 길이의 절반을 모두 넘으면 그 중간 결과를 건너뜁니다(`AsrWorker.partialFits`). Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시간이 음성 길이와 무관하므로, 전사 한 번이 1.5초를 넘는 장치에서는 짧은 구간의 중간 결과가 모두 건너뛰어집니다. 첫 전사를 실행하기 전에는 GPU 결과 검증에서 잰 시간을 쓰고, CPU에서는 잰 시간이 없으므로 첫 구간의 중간 결과를 건너뜁니다.
+중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다립니다. 그래서 마지막 전사에 걸린 시간으로 다음 중간 결과에 걸릴 시간을 예측하고, 예측한 시간이 1.5초와 음성 길이의 절반을 모두 넘으면 그 중간 결과를 건너뜁니다(`core/src/partial.rs`). Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시간이 음성 길이와 무관하므로, 전사 한 번이 1.5초를 넘는 장치에서는 짧은 구간의 중간 결과가 모두 건너뛰어집니다. 첫 전사를 실행하기 전에는 GPU 결과 검증에서 잰 시간을 쓰고, CPU에서는 잰 시간이 없으므로 첫 구간의 중간 결과를 건너뜁니다.
 
 | 단계 | 구현 | 기본값 |
 |---|---|---|
 | 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위 |
-| 스테레오 입력 | `StereoDownmix.kt` | 꺼짐. 켜면 2채널로 녹음해 두 채널의 시간차를 맞춘 뒤 평균 |
-| 자동 증폭 | `AutoGain.kt` | 최근 peak가 0.5가 되도록 1배에서 31.6배(+30 dB) 사이로 증폭, peak 추적 반감기 3초 |
+| 스테레오 입력 | `core/src/audio/downmix.rs` | 꺼짐. 켜면 2채널로 녹음해 두 채널의 시간차를 맞춘 뒤 평균 |
+| 자동 증폭 | `core/src/audio/gain.rs` | 최근 peak가 0.5가 되도록 1배에서 31.6배(+30 dB) 사이로 증폭, peak 추적 반감기 3초 |
 | VAD | Silero VAD v6.2 GGUF (APK 내장, 1.2 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
-| 구간 분할 | `VadSegmenter.kt` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
-| 긴 발화 | `VadSegmenter.kt` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
+| 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
+| 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
 | 전사 | transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Q8_0, CPU 6스레드(8코어 기기), clean 모드, 한국어 |
-| 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`WordAligner.kt`) | 켜짐. 확정된 구간에서만 구함 |
-| 화자 구분 | Nemotron 3 Diarization GGUF(`SpeakerLabeler.kt`) | 꺼짐. 켜면 확정된 구간마다 실행 |
-| 모델 준비 | `ModelStore.kt` | 이어 받기, SHA-256 검증, 모델을 열 때 파일을 미리 읽어 첫 전사 지연 방지 |
+| 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
+| 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 꺼짐. 켜면 확정된 구간마다 실행 |
+| 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 파일을 미리 읽어 첫 전사 지연 방지 |
+
+## 백그라운드 동작
+
+Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세스를 멈춥니다. 그래서 하던 일이 있는 동안 foreground service를 실행해, 화면을 잠그거나 다른 앱으로 넘어가도 그 일을 끝까지 이어 갑니다. 이어 가는 일과 진행 상태는 알림에 나옵니다.
+
+| 이어 가는 일 | 알림의 제목 | 알림의 버튼 |
+|---|---|---|
+| 마이크 받아쓰기 | 듣는 중(경과 시간 표시) | 받아쓰기 멈춤 |
+| 녹음을 멈춘 뒤 남은 구간의 전사, 단어 타임스탬프, 화자 구분 | 전사 중 | |
+| 모델과 NPU용 encoder 받기 | 모델 받는 중(진행률 표시) | 받기 취소 |
+
+| 상황 | 동작 |
+|---|---|
+| 화면이 가려진 동안 | 중간 결과를 전사하지 않음. 앱을 다시 열면 그동안 확정된 메시지가 모두 표시됨 |
+| 최근 앱 목록에서 앱을 지움 | 하던 일이 끝날 때까지 이어 감. 그동안 앱을 다시 열면 메시지가 남아 있음 |
+| 알림 권한을 거부함 | 알림만 나오지 않고 하던 일은 이어 감 |
+| 모델 받기가 24시간에 6시간을 넘김(Android 15 이상의 제한) | 받기를 멈춤. 나중에 받던 곳부터 이어 받음 |
 
 ## 작은 소리 처리
 
@@ -95,10 +114,10 @@ flowchart LR
 | 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. transcribe.cpp에 추가한 `transcribe_cohere_v2_set_align_text`(`patches/transcribe.cpp/0004`) |
 | 실행 위치 | 전사와 다른 스레드, CPU. 메시지는 정렬을 기다리지 않고 먼저 표시되고, 정렬하는 동안 메시지 아래에 "단어 정렬 중" 표시 |
 | 정렬 모델 파일 | 기기에 없으면 설정 패널의 "단어 타임스탬프" 아래에 받기 안내 표시(528 MB) |
-| 추가 메모리 | 에뮬레이터의 peak RSS 기준으로 Whisper large-v3-turbo는 1.19 GB에서 1.72 GB, Qwen3-ASR 1.7B Q4_K_M은 2.03 GB에서 2.32 GB |
-| 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 16 ms 차이 |
+| 추가 메모리 | 에뮬레이터의 peak RSS 기준으로 Whisper large-v3-turbo는 1.19 GB에서 1.72 GB, Qwen3-ASR 1.7B Q4_K_M은 2.04 GB에서 2.33 GB |
+| 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 8 ms 차이 |
 
-중간 결과에서는 단어 타임스탬프를 구하지 않습니다. 에뮬레이터에서 한국어 26초 샘플(음성 21.5초)을 Cohere Transcribe 2 Q8_0으로 전사한 시간은 단어 타임스탬프를 끄면 7.3초, 켜면 7.8초였습니다.
+중간 결과에서는 단어 타임스탬프를 구하지 않습니다. 에뮬레이터에서 한국어 26초 샘플(음성 21.5초)을 Cohere Transcribe 2 Q8_0으로 전사한 시간은 단어 타임스탬프를 끄면 9.9초, 켜면 10.2초였습니다.
 
 ## 화자 구분
 
@@ -107,7 +126,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     pcm["확정된 구간의 음성"] --> asr["전사 모델"]
-    asr -- "글, 단어 타임스탬프" --> split["SpeakerRuns<br/>단어마다 겹치는 화자 선택"]
+    asr -- "글, 단어 타임스탬프" --> split["화자별로 글 나누기<br/>단어마다 겹치는 화자 선택"]
     pcm -- "전사가 끝난 순서대로" --> diar["화자 구분 모델<br/>앞선 구간의 화자를 기억"]
     diar -- "화자별 발화 시간" --> split
     split --> msg["화자 번호가 붙은 메시지"]
@@ -118,7 +137,7 @@ flowchart LR
 | 실행 단위 | 구간마다 한 번. 확정된 구간의 음성을 화자 구분 모델의 스트림에 이어 넣고, transcribe.cpp에 추가한 `transcribe_diarize_stream_sync`로 그 자리에서 실행. 모델의 스트리밍 설정은 0.7초마다 실행하므로 쓰지 않음(아래 표) |
 | 화자 번호 | 처음 말한 순서대로 1번부터 8번까지. 모델이 앞선 구간의 화자를 기억하므로 녹음을 멈췄다 다시 시작해도 같은 사람은 같은 번호. 메시지를 모두 지우면 1번부터 다시 시작 |
 | 실행 위치 | 전사와 다른 스레드, CPU, 스레드 수는 설정값의 절반. 메시지는 화자를 기다리지 않고 먼저 표시되고, 구하는 동안 메시지 아래에 "화자 구분 중" 표시 |
-| 메시지 안의 화자 전환 | 단어 타임스탬프가 있으면 단어마다 발화 시간이 가장 많이 겹치는 화자를 골라 화자가 바뀌는 곳에서 글을 나눔(`SpeakerRuns.kt`). 없으면 구간에서 가장 오래 말한 화자 한 명으로 표시 |
+| 메시지 안의 화자 전환 | 단어 타임스탬프가 있으면 단어마다 발화 시간이 가장 많이 겹치는 화자를 골라 화자가 바뀌는 곳에서 글을 나눔(`core/src/speaker.rs`). 없으면 구간에서 가장 오래 말한 화자 한 명으로 표시 |
 | 화자를 정하지 못한 구간 | 모델이 낸 발화 시간이 200 ms보다 짧은 것뿐이면 메시지 아래에 "화자 미확인" 표시. 처음 나온 화자의 짧은 발화에서 나타남 |
 | 넣는 음성 | 글이 나온 구간만. 구간 사이의 침묵은 넣지 않고 구간 뒤에 무음 200 ms를 덧붙임 |
 | 모델 파일 | 설정 패널의 "화자 구분" 아래에서 받기와 삭제. SHA-256 검증 |
@@ -167,7 +186,7 @@ arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm�
 
 ### GPU 결과 검증
 
-GPU driver에 따라 연산 결과가 틀리게 나올 수 있습니다. v0.3.0을 Galaxy S25의 Vulkan으로 실행하면 전사 결과가 `=== === ===`로 채워졌습니다. 그래서 GPU에 모델을 처음 올릴 때 내용을 아는 음성 두 개(내장 한국어 샘플의 5.4초 구간과 6.4초 구간)를 이어서 전사해 각각 기준 글과 비교합니다(`DeviceCheck.kt`). 음성 하나로는 두 번째 전사부터 첫 전사의 글을 다시 내는 조합을 찾지 못합니다.
+GPU driver에 따라 연산 결과가 틀리게 나올 수 있습니다. v0.3.0을 Galaxy S25의 Vulkan으로 실행하면 전사 결과가 `=== === ===`로 채워졌습니다. 그래서 GPU에 모델을 처음 올릴 때 내용을 아는 음성 두 개(내장 한국어 샘플의 5.4초 구간과 6.4초 구간)를 이어서 전사해 각각 기준 글과 비교합니다(`core/src/check.rs`). 음성 하나로는 두 번째 전사부터 첫 전사의 글을 다시 내는 조합을 찾지 못합니다.
 
 ```mermaid
 flowchart TD
@@ -190,7 +209,7 @@ flowchart TD
 | GPU 장치를 확인하던 중 앱이 종료됨 | 다음 실행부터 OpenCL 백엔드를 등록하지 않음. 한 번 더 일어나면 Vulkan 백엔드도 등록하지 않음. 설정의 "다시 확인"으로 해제 |
 | GPU에 모델을 올리거나 GPU에서 처음 전사하던 중 앱이 종료됨 | 그 모델과 장치의 검증 결과를 실패로 저장하고, 다음 실행에서 실행 장치 설정을 CPU로 되돌림 |
 
-GPU driver 안에서 앱이 죽으면 예외로 잡을 수 없습니다. 그래서 GPU driver 코드를 실행하는 호출의 앞뒤를 저장소에 기록해 두고(`NativeGuard.kt`), 다음 실행에서 끝나지 않은 기록이 있으면 위 표와 같이 처리합니다.
+GPU driver 안에서 앱이 죽으면 예외로 잡을 수 없습니다. 그래서 GPU driver 코드를 실행하는 호출의 앞뒤를 파일에 기록해 두고(`app/src/prefs.rs`), 다음 실행에서 끝나지 않은 기록이 있으면 위 표와 같이 처리합니다.
 
 ### Galaxy S25의 GPU
 
@@ -227,18 +246,19 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 
 ### transcribe.cpp에 적용하는 수정
 
-`scripts/setup.ps1`과 CI가 `patches/transcribe.cpp/`의 patch를 번호순으로 적용합니다.
+`cargo xtask setup`이 `patches/transcribe.cpp/`의 patch를 번호순으로 적용합니다.
 
 | patch | 내용 |
 |---|---|
 | `0001` | Vulkan의 16-bit storage extension을 목록에 있을 때만 요청. Android 에뮬레이터는 이 기능을 지원한다고 알리면서 extension은 목록에 넣지 않아 원래 코드로는 장치 생성이 실패함 |
 | `0002` | 위 표의 Vulkan 수정 |
-| `0003` | 위 표의 OpenCL 수정. kernel 소스를 header로 바꾸는 스크립트가 파일을 UTF-8로 읽게 함(한국어 Windows에서 빌드 실패) |
+| `0003` | 위 표의 OpenCL 수정 |
 | `0004` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
 | `0005` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
 | `0006` | 위 표의 OpenCL 가중치 기록 수정 |
 | `0007` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 | `0008` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder` |
+| `0009` | OpenCL kernel 소스를 C++ 문자열로 바꾸는 일을 Python 대신 CMake로 실행 |
 
 ## NPU 실행
 
@@ -261,7 +281,7 @@ flowchart LR
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
-| Cohere Transcribe 2 Nano | F16 GGUF를 `tools/npu/convert.ps1`로 변환한 `encoder_0.bin`, 755 MB | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
+| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`, 755 MB | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
 | Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 위와 같음 |
 | Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | 위와 같음 |
 | Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | 위와 같음 |
@@ -270,7 +290,7 @@ flowchart LR
 |---|---|
 | 대상 기기 | Snapdragon 8 Elite(Hexagon v79). APK에 이 세대의 라이브러리만 넣었고 NPU용 encoder도 이 SoC에 맞춰 컴파일된 파일 |
 | QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
-| 실행 코드 | `app/src/main/cpp/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
+| 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0005`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
 | Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
 | Qwen3-ASR 연결 | encoder 출력을 patch `0008`의 callback으로 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
@@ -279,13 +299,13 @@ flowchart LR
 | 결과 검증과 종료 대비 | "GPU 결과 검증"과 같은 절차를 NPU에도 적용. NPU를 확인하던 중 앱이 종료되면 다음 실행부터 NPU를 쓰지 않음 |
 | NPU가 없는 기기 | 실행 장치 목록과 모델 목록에 NPU 항목이 나오지 않음 |
 
-PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코드와 NPU용 encoder를 확인했습니다.
+PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코드(`engine/src/npu/`)와 NPU용 encoder를 확인했습니다. 실행 방법은 [tools/npu/README.md](tools/npu/README.md#검증)에 있습니다.
 
 | 확인한 것 | 결과 |
 |---|---|
-| Whisper: AI Hub의 `encoder.bin`을 앱의 `whisper_npu.cpp`로 HTP 시뮬레이터에서 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
+| Whisper: AI Hub의 `encoder.bin`을 앱의 실행 코드로 HTP 시뮬레이터에서 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
 | Cohere Transcribe 2 Nano: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 8.8e-5 |
-| Cohere Transcribe 2 Nano: 30초 context binary를 앱의 `cohere_npu.cpp`로 HTP 시뮬레이터(fp16)에서 실행 | 글과 단어 타임스탬프 8개가 CPU와 같음. 11초 그래프로 잰 출력의 cosine 유사도 0.9996 이상 |
+| Cohere Transcribe 2 Nano: 30초 context binary를 앱의 실행 코드로 HTP 시뮬레이터(fp16)에서 실행 | 글과 단어 타임스탬프 8개가 CPU와 같음. 11초 그래프로 잰 출력의 cosine 유사도 0.9996 이상 |
 | Cohere Transcribe 2 Nano: 두 구간으로 나눈 context binary를 같은 방법으로 실행 | 글과 단어 타임스탬프가 CPU와 같음 |
 | Cohere Transcribe 2 Nano: 그래프 중간값의 크기 | mask 값(30,000)을 빼면 최댓값 2,628로 fp16 범위(65,504) 안 |
 | Cohere Transcribe 2: 변환한 ONNX(fp32, 세 구간)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 4.2e-4 |
@@ -294,7 +314,7 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음 |
 | Qwen3-ASR 0.6B, 1.7B: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 3.1e-4, 5.8e-5. transcribe.cpp에 맞춰 convolution을 F16으로 계산하고, encoder 가중치를 F32로 푼 GGUF를 기준으로 삼은 값 |
 | Qwen3-ASR 0.6B, 1.7B: 그래프 중간값의 크기 | fp16 범위를 넘는 tensor 없음. 가장 큰 값은 mask 값(30,000)이 들어간 tensor |
-| Qwen3-ASR 0.6B, 1.7B: context binary를 앱의 `qwen_npu.cpp`로 HTP 시뮬레이터(fp16)에서 실행 (한국어 10초, 26초 샘플) | 출력의 cosine 유사도 0.6B 0.99994 이상, 1.7B 0.99990 이상. 그 출력으로 decoder를 실행하면 두 모델 모두 글이 CPU와 같음 |
+| Qwen3-ASR 0.6B, 1.7B: context binary를 앱의 실행 코드로 HTP 시뮬레이터(fp16)에서 실행 (한국어 10초, 26초 샘플) | 출력의 cosine 유사도 0.6B 0.99994 이상, 1.7B 0.99990 이상. 그 출력으로 decoder를 실행하면 두 모델 모두 글이 CPU와 같음 |
 | Qwen3-ASR 0.6B: GELU 입력을 자르지 않은 그래프를 같은 방법으로 실행 | 26초 샘플에서 cosine 유사도 0.9974. block 14의 GELU 입력이 58까지 커지고 HTP의 fp16 GELU가 그 값에서 틀린 결과를 냄. 그래서 입력을 -5와 5 사이로 자른 값에 GELU를 적용 |
 
 ### Galaxy S25의 NPU
@@ -416,31 +436,51 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 ## 빌드
 
-필요한 것: JDK 17, Android SDK Platform 36, NDK 28.2.13676358, CMake 3.31.6, Python 3, 빌드하는 PC용 C++ 컴파일러(Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang).
+필요한 것은 다음과 같습니다.
 
-```powershell
-pwsh scripts/setup.ps1              # transcribe.cpp와 GPU 백엔드용 header, QNN header 받기, patch 적용, local.properties 작성
-pwsh scripts/setup.ps1 -InstallSdk  # Android SDK가 없을 때. .toolchain/android-sdk에 설치
-pwsh scripts/build.ps1              # app\build\outputs\apk\release\app-release.apk
+| 항목 | 내용 |
+|---|---|
+| Rust | [rustup](https://rustup.rs). 버전과 target은 `rust-toolchain.toml`에 있고 `cargo`를 처음 실행할 때 설치됨 |
+| JDK | 17. `JAVA_HOME`에 경로 지정 |
+| Android SDK | Platform 36, Build-Tools 36.0.0, NDK 28.2.13676358, CMake 3.31.6. `ANDROID_HOME`과 `NDK_HOME`에 경로 지정. 지정하지 않으면 `.toolchain/android-sdk`에서 찾음 |
+| PC용 C++ 컴파일러 | Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang |
+| Windows의 저장소 위치 | 루트의 경로가 38자 이내인 폴더. 더 길면 transcribe.cpp를 빌드하는 폴더의 경로가 C++ 컴파일러의 제한(260자)을 넘어 빌드가 실패할 수 있음 |
+| Linux에서 더 필요한 것 | libclang, 앱을 PC에서 실행하거나 시험할 때는 WebKitGTK 4.1 |
+
+```bash
+cargo xtask setup         # 소스와 도구를 받고 patch 적용
+cargo xtask setup --sdk   # 위의 일에 더해 Android SDK도 .toolchain/android-sdk에 설치(Windows). 설치하면 SDK의 license에 동의하는 것
+cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 ```
 
-ggml의 Vulkan 백엔드는 빌드 도중 shader를 C++ 코드로 바꾸는 도구(`vulkan-shaders-gen`)를 PC에서 실행합니다. 그래서 PC용 C++ 컴파일러가 필요합니다. `scripts/build.ps1`은 Visual Studio의 컴파일러 환경 변수를 불러온 뒤 Gradle을 실행하고, 인자를 주면 Gradle에 그대로 넘깁니다(예: `pwsh scripts/build.ps1 :app:testDebugUnitTest`). shader 컴파일러(`glslc`)는 NDK에 들어 있는 것을 쓰고, NDK에 없는 `vulkan.hpp`와 SPIRV-Headers는 `scripts/setup.ps1`이 `third_party/`에 받습니다.
-
-ggml의 OpenCL 백엔드는 빌드 도중 Python으로 kernel 소스를 C++ 문자열로 바꿉니다. `scripts/build.ps1`은 PATH에 `python`이 없으면 `uv python find`로 찾은 Python을 씁니다. Android NDK에는 OpenCL header와 link할 라이브러리가 없습니다. header는 `scripts/setup.ps1`이 `third_party/OpenCL-Headers`에 받고, 라이브러리 자리에는 기기의 `libOpenCL.so`를 실행 중에 `dlopen`으로 여는 loader(`opencl_loader.c`)를 link합니다. loader는 `scripts/gen_opencl_loader.py`가 header에서 만든 파일이고, CI가 다시 만들어 저장소의 파일과 같은지 확인합니다.
-
-NPU 실행 코드는 Qualcomm의 QNN C API header로 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `scripts/fetch_qnn_headers.py`가 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. `scripts/setup.ps1`과 CI가 이 스크립트를 실행합니다. 실행 중에 쓰는 QNN 라이브러리는 Gradle이 Maven에서 받습니다.
-
-| Gradle 옵션 | 의미 |
+| 명령 | 역할 |
 |---|---|
-| `-Pverbatim.vulkan=false` | GPU(Vulkan) 백엔드 없이 빌드. PC용 C++ 컴파일러와 Vulkan header가 필요 없고 `.\gradlew.bat`으로 바로 빌드할 수 있음 |
-| `-Pverbatim.opencl=false` | GPU(OpenCL) 백엔드 없이 빌드. Python과 OpenCL header가 필요 없음 |
-| `-Pverbatim.qnn=false` | NPU 없이 빌드. QNN header가 필요 없고 QNN 라이브러리를 APK에 넣지 않음 |
-| `-Pverbatim.python=<경로>` | 빌드에 쓸 Python 실행 파일. 환경 변수 `VERBATIM_PYTHON`으로도 지정 |
-| `-Pverbatim.nativeJobs=6` | 네이티브 컴파일의 동시 작업 수 제한 |
+| `cargo xtask apk arm64-v8a` | 한 ABI만 넣은 APK 빌드 |
+| `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
+| `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
+| `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
+| `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
+
+`cargo xtask apk`은 다음 순서로 빌드합니다.
+
+```mermaid
+flowchart LR
+    ui["ui<br/>Rust -> WASM"] --> tauri["cargo tauri android build"]
+    cpp["transcribe.cpp<br/>C++ -> 정적 라이브러리"] --> engine["engine, app<br/>Rust -> libverbatim.so"]
+    engine --> tauri
+    gen["Android 프로젝트<br/>app/gen/android"] --> tauri
+    tauri --> sign["서명<br/>target/apk"]
+```
+
+저장소에는 Java와 Kotlin 코드가 없습니다. Android의 activity와 WebView를 다루는 Kotlin 코드는 Tauri의 라이브러리에 있고, 이 코드를 쓰는 Android 프로젝트는 `cargo tauri android init`이 `app/gen/android`에 만듭니다. xtask가 여기에 `app/android/`의 manifest와 리소스를 더합니다. foreground service처럼 Android가 이름으로 찾아 실행하는 클래스는 `xtask/src/class.rs`가 클래스 파일로 직접 만들고, 메서드의 내용은 Rust 함수(`app/src/platform/android/service.rs`)입니다.
+
+transcribe.cpp는 `engine/build.rs`가 CMake로 빌드합니다. ggml의 Vulkan 백엔드는 빌드 도중 shader를 C++ 코드로 바꾸는 도구(`vulkan-shaders-gen`)를 PC에서 실행하므로 PC용 C++ 컴파일러가 필요합니다. shader 컴파일러(`glslc`)는 NDK에 들어 있는 것을 쓰고, NDK에 없는 `vulkan.hpp`, SPIRV-Headers, OpenCL header는 `setup`이 `third_party/`에 받습니다. OpenCL 백엔드가 호출하는 함수는 `engine/src/opencl.rs`에 있고, 기기의 `libOpenCL.so`를 실행 중에 찾아 호출을 넘깁니다.
+
+NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 Gradle이 Maven에서 받습니다.
 
 버전은 저장소 루트의 `version.txt`에서 읽습니다.
 
-release APK의 서명 키는 `.signing/signing.properties`로 지정합니다. 이 파일이 없으면 debug 키로 서명합니다. `.signing/`은 저장소에 올리지 않습니다.
+release APK의 서명 키는 `.signing/signing.properties`로 지정합니다. 이 파일이 없으면 시험용 키로 서명합니다. `.signing/`은 저장소에 올리지 않습니다.
 
 ```properties
 storeFile=verbatim.keystore
@@ -465,7 +505,7 @@ flowchart LR
 | 파일 | 역할 |
 |---|---|
 | `.github/workflows/release-please.yml` | main에 push될 때 실행. 릴리스 PR 관리, 릴리스가 만들어지면 APK를 빌드해 첨부 |
-| `.github/workflows/build.yml` | 단위 테스트와 release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
+| `.github/workflows/build.yml` | 형식과 lint 검사, 시험, release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
 | `release-please-config.json`, `.release-please-manifest.json` | release-please 설정과 현재 버전 |
 | `version.txt` | 앱 버전. release-please가 고침 |
 
@@ -495,7 +535,7 @@ flowchart LR
 | 화자 구분 | 위 "화자 구분". 화자 구분 모델을 받아야 동작. 끄면 모델을 닫음 |
 | 음성 판정 임계값 | VAD가 32 ms마다 계산하는 음성 확률(0~1, 단위 없음)의 기준값. 낮추면 작은 소리도 음성으로 잡지만 잡음을 음성으로 잡는 일도 늘어남 |
 | 구간을 닫는 침묵 길이 | 이 길이만큼 침묵이 이어지면 구간을 닫고 최종 결과를 냄 |
-| 실행 장치 | 모델을 올릴 장치. CPU, GPU(Vulkan), GPU(OpenCL) 가운데 기기에 있는 것. 위 "GPU 실행" |
+| 실행 장치 | 모델을 올릴 장치. CPU, GPU(Vulkan), GPU(OpenCL), NPU 가운데 기기에 있는 것. 위 "GPU 실행"과 "NPU 실행" |
 | CPU 스레드 수 | 전사 연산을 나눠 맡는 CPU 코어 수. 기본값은 코어 수에서 2를 뺀 값. S25에서는 8까지 늘릴수록 빨라짐(사용자 측정: 2스레드 RTF 약 0.45, 8스레드 약 0.15) |
 
 ## 자동 시험
@@ -530,103 +570,80 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 `AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 GPU 결과 검증의 통과 여부가 찍힙니다. 지정한 값은 앱 설정에 저장됩니다.
 
-성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 스크립트는 [tools/bench/](tools/bench/README.md)에 있습니다.
+성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 도구는 [tools/bench/](tools/bench/README.md)에 있습니다.
 
 ## 검증 결과
 
-| 항목 | 방법 | 결과 |
+### PC에서 실행하는 검사
+
+| 검사 | 명령 | 확인하는 것 |
 |---|---|---|
-| 단위 테스트 | `pwsh scripts/build.ps1 :app:testDebugUnitTest` (구간 분할 14, 화자별 글 나누기 10, 자동 증폭 9, 오디오 8, GPU 결과 검증 8, 스테레오 합치기 7, 장치 목록 5, zip 압축 풀기 5, 중간 결과 규칙 5, 전력 기록 5, 본문 4, 화자 발화 시간 정리 4) | 84개 통과 |
-| lint | `pwsh scripts/build.ps1 :app:lintDebug` | 오류 0, 경고 13(대부분 더 새 버전 안내) |
-| arm64-v8a, x86_64 빌드 | NDK 28.2로 release APK 생성 | 성공 |
-| 앱 전체 동작 | Android 15 x86_64 에뮬레이터에 release APK 설치 후 자동 시험 | 아래 표 |
-| 모델 받기 | 에뮬레이터에서 Whisper large-v3-turbo 받기 | SHA-256 검증까지 통과 |
-| 다운로드 주소 | 모델 목록의 주소 7개에 HEAD 요청 | 모두 응답, 크기 일치 |
-| 모델 카드 링크 | 에뮬레이터에서 모델 목록의 "모델 카드" 누르기 | 브라우저에서 해당 주소 열림 |
-| 화면 | 에뮬레이터에서 메인, 모델 목록, 설정 화면 캡처 | 맨 위 그림 |
-| arm64 코드 경로 | 앱과 같은 NDK와 컴파일 플래그로 만든 `transcribe-cli`를 Docker arm64 에뮬레이션에서 실행(v0.1.0 때 확인, Cohere Transcribe 2 Q8_0, 한국어 10초) | PC와 같은 전사 결과 |
+| 형식과 lint | `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- --deny warnings` | 경고 없음 |
+| 단위 시험 | `cargo test --locked --workspace` | 구간 분할, 자동 증폭, 스테레오 합치기, 중간 결과의 규칙, 화자별 글 나누기, GPU 결과 검증의 기준, 설정과 검증 결과의 저장, 파일 받기, 측정과 변환 도구 |
+| 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
+| NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | 위 "NPU 실행"의 시뮬레이터 표 |
 
-v0.3.0에서 추가한 기능을 에뮬레이터(Android 15 x86_64, `-gpu host`, 호스트 GPU NVIDIA RTX A6000, 4스레드)에서 확인한 결과입니다.
+모델 파일이 필요 없는 두 검사와 APK 빌드는 PR마다 CI가 실행합니다.
 
-| 항목 | 방법 | 결과 |
-|---|---|---|
-| GPU(Vulkan) 실행 | Cohere Transcribe 2 Q8_0, 영어 26초 샘플을 `--es device cpu`와 `--es device vulkan`으로 전사 | 전사 결과와 단어 타임스탬프가 같음. 처리 시간 CPU 8.2초, Vulkan 0.8초(Vulkan으로 처음 실행한 때는 3.5초). 프로세스 메모리(RSS) CPU 2,459 MiB, Vulkan 215 MiB(가중치가 GPU 메모리에 있음) |
-| GPU(Vulkan) 실행, 작은 모델 | Cohere Transcribe 2 Nano Q8_0, 한국어 10초 샘플 | 전사 결과와 단어 타임스탬프가 CPU와 같음 |
-| GPU로 열지 못할 때 | patch를 적용하기 전의 빌드에서 Vulkan 선택 | CPU로 열리고 전사 성공 |
-| GPU 로드 중 앱 종료 | Vulkan으로 모델을 여는 도중 `am force-stop` | 다음 실행에서 CPU로 열리고 알림 표시 |
-| 단어 타임스탬프 | 한국어 10초 샘플 | 단어 8개(Nano) 또는 7개(Q8_0), 시각이 단어 순서대로 늘어남 |
-| 스테레오 합치기 | `--ei stereoDelay 5`, `--ei stereoDelay -7`로 한국어 10초 샘플 전사 | mono 입력과 같은 전사 결과 |
-| 스테레오 녹음 | 설정을 켜고 마이크 버튼 누르기 | 2채널로 녹음되고 L, R 입력 크기 표시(에뮬레이터에 마이크 입력이 없어 무음) |
-| 메시지 목록 | `--ez keep true`로 샘플을 8번 이어 재생 | 맨 아래에 있으면 새 메시지를 따라가고, 위로 올리면 위치 유지 |
-| 설정 패널, 모델 목록 | 위로 빠르게 던진 뒤 화면을 10번 연속 캡처 | 첫 장을 빼고 모두 같음(v0.2.0에서는 6가지 다른 화면) |
+### 에뮬레이터에서 확인한 동작
 
-에뮬레이터의 Vulkan은 호스트 PC의 GPU를 쓰므로 위 처리 시간은 S25의 GPU 속도를 나타내지 않습니다. 또 에뮬레이터에서는 16-bit float shader를 쓰지 않는 경로로 실행됩니다.
+Android 15 x86_64 에뮬레이터(6코어, `-gpu host`, 호스트 Xeon W-2245와 NVIDIA RTX A6000)에 release APK를 설치하고 4스레드로 확인한 결과입니다. 전사는 "자동 시험"의 샘플로 실행했습니다.
 
-v0.4.0에서 바꾼 부분을 같은 에뮬레이터에서 확인한 결과입니다.
+아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 일곱 모델 모두 GPU 결과 검증을 통과했습니다. 에뮬레이터의 CPU는 x86이고 Vulkan은 호스트 PC의 GPU를 쓰므로 RTF는 S25의 속도를 나타내지 않습니다.
 
-| 항목 | 방법 | 결과 |
-|---|---|---|
-| Vulkan shader 수정 | Cohere Transcribe 2 Q8_0과 Q4_K_M은 한국어 26초, Nano Q8_0은 한국어 10초 샘플을 CPU와 Vulkan으로 전사 | 세 모델 모두 전사 결과와 단어 타임스탬프가 CPU와 같음 |
-| GPU 결과 검증 통과 | Cohere Transcribe 2 Q8_0, Q4_K_M, Nano Q8_0, Whisper large-v3-turbo, Qwen3-ASR 1.7B Q4_K_M, Qwen3-ASR 0.6B Q8_0을 Vulkan에 처음 올림 | 모두 통과하고 Vulkan으로 실행 |
-| release 빌드의 Vulkan 결과 | release APK로 Cohere Transcribe 2 Q8_0과 Qwen3-ASR 0.6B Q8_0의 한국어 26초 샘플을 CPU와 Vulkan으로 전사 | 전사 결과와 단어 타임스탬프가 CPU와 같음 |
-| v0.3.0에서 올리기 | v0.3.0 release APK 위에 덮어 설치, v0.3.0이 저장한 GPU 차단 값을 넣고 시작 | 모델과 설정 유지, GPU 백엔드를 등록하지 않고 "다시 확인"으로 해제 |
-| GPU 결과 검증 실패 | 기준 글을 다른 글로 바꾼 빌드에서 Vulkan 선택 | 이유를 기록하고 CPU로 열림 |
-| GPU 실행 중 앱 종료 | 끝나지 않은 실행 기록을 넣고 시작 | 그 모델이 CPU로 열리고 설정 패널에 "검증 실패" 표시. "다시 검증"을 누르면 통과하고 Vulkan으로 열림 |
-| GPU 장치 확인 중 앱 종료 | 끝나지 않은 확인 기록을 넣고 두 번 시작 | 첫 번째에 OpenCL, 두 번째에 Vulkan까지 등록하지 않음. "다시 확인"으로 해제 |
-| OpenCL 라이브러리가 없는 기기 | `libOpenCL.so`가 없는 에뮬레이터에서 시작 | OpenCL 장치 없이 시작하고 Vulkan 장치만 표시 |
-| 정렬 모델로 구한 단어 타임스탬프 | Whisper large-v3-turbo와 Qwen3-ASR 1.7B Q4_K_M으로 한국어 26초 샘플 전사 | 단어 29개와 28개. Cohere Transcribe 2 Q8_0이 직접 낸 시각과 같은 단어끼리 최대 80 ms 차이 |
-| 정렬 모델 받기 | Nano 파일을 지우고 Qwen3-ASR 0.6B 선택, 설정 패널의 "받기" 누르기 | 받은 뒤 모델이 다시 열리고 받기 안내가 사라짐 |
-| Whisper의 최종 결과 지연 | Whisper large-v3-turbo, CPU, 한국어 10초 샘플(음성 4.7초)을 `--ez partialBudget false`와 `true`로 실행 | 구간이 닫힌 때부터 최종 결과까지 28.8초에서 16.7초. 중간 결과 실행은 1번에서 0번 |
-| 빠른 모델의 중간 결과 | Cohere Transcribe 2 Nano Q8_0, CPU, 같은 샘플 | 중간 결과 8번 실행, 최종 결과까지 0.8초 |
-| Whisper를 GPU로 실행할 때의 중간 결과 | Whisper large-v3-turbo, Vulkan, 같은 샘플 | 첫 구간부터 중간 결과 8번 실행, 최종 결과까지 0.8초 |
-| Qwen3-ASR 1.7B Q4_K_M | CPU로 한국어 26초, 영어 26초 샘플 전사 | RTF 0.48, 0.43. 한국어는 "플래그스태프"를 "플래그스테이프"로 적고 나머지는 아래 표의 첫 행과 같음 |
-
-화자 구분을 확인한 결과입니다. 2명 샘플과 8명 샘플은 transcribe.cpp 저장소의 `samples/sortformer-2spk-mix.wav`와 `samples/nemotron3-diar-8spk-mix.wav`이고 APK에는 들어 있지 않습니다.
-
-| 항목 | 방법 | 결과 |
-|---|---|---|
-| 화자 번호 유지 | S25에서 한국어 10초, 영어 26초, 한국어 10초, 한국어 26초, 영어 26초 샘플을 `--ez keep true`로 이어 실행 | 한국어 샘플은 모두 화자 1, 영어 샘플은 모두 화자 2. 한국어 26초 샘플의 화자가 10초 샘플과 같은 사람인지는 확인하지 못함 |
-| 한 구간 안의 화자 전환 | S25에서 2명 샘플을 `file:`로 실행 | 두 사람이 이어 말한 구간이 화자 1과 화자 2로 나뉨 |
-| 화자 8명 | S25에서 8명 샘플 실행 | 위 "화자 구분"의 표 |
-| 화자를 정하지 못한 구간 | 에뮬레이터에서 한국어 10초, 영어 26초, 한국어 10초 샘플 뒤에 2명 샘플 실행 | 새 화자의 첫 구간(2.4초)이 "화자 미확인", 같은 화자가 다시 말한 구간은 화자 3 |
-| 이미 나온 화자의 짧은 발화 | PC에서 두 화자의 음성을 넣은 뒤 0.6~2.0초 조각 8개를 번갈아 넣음 | 모두 맞는 화자, 그 화자의 평균 확률 0.79 이상 |
-| 화자 구분 모델 받기 | 에뮬레이터의 설정 패널에서 "화자 구분"을 켜고 "받기" 누르기 | SHA-256 검증 뒤 모델이 열리고 조작이 "삭제"로 바뀜 |
-
-아래는 v0.2.0에서 잰 모델별 에뮬레이터 자동 시험 결과입니다(Xeon W-2245 호스트, 에뮬레이터 6코어, 4스레드, AVX2, CPU 실행, 단어 타임스탬프 없음). 샘플은 한국어 26초(음성 21.5초), 설정은 기본값입니다.
-
-| 모델 | 구간 수 | 처리 시간 | RTF | 전사 결과 |
-|---|---|---|---|---|
-| Cohere Transcribe 2 Q8_0 | 1 | 6.6초 | 0.31 | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
-| Cohere Transcribe 2 Q4_K_M | 1 | 5.7초 | 0.27 | 위와 같음 |
-| Cohere Transcribe 2 Nano Q8_0 | 1 | 2.4초 | 0.11 | 위와 같음 |
-| Qwen3-ASR 1.7B Q8_0 | 1 | 13.8초 | 0.64 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
-| Qwen3-ASR 0.6B Q8_0 | 1 | 6.2초 | 0.29 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
-| Whisper large-v3-turbo Q8_0 | 1 | 16.0초 | 0.74 | "플래그 스태프", "글랜 쿠싱", "지표면에"로 적음. 나머지는 첫 행과 같음 |
+| 모델 | CPU RTF | Vulkan RTF | 전사 결과 |
+|---|---:|---:|---|
+| Cohere Transcribe 2 Q8_0 | 0.47 | 0.13 | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
+| Cohere Transcribe 2 Q4_K_M | 0.32 | 0.16 | 위와 같음 |
+| Cohere Transcribe 2 Nano Q8_0 | 0.17 | 0.08 | 위와 같음 |
+| Qwen3-ASR 1.7B Q8_0 | 0.65 | 0.06 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
+| Qwen3-ASR 1.7B Q4_K_M | 0.48 | 0.06 | "플래그스태프"를 CPU에서는 "플래그스테이프"로, Vulkan에서는 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
+| Qwen3-ASR 0.6B Q8_0 | 0.32 | 0.05 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
+| Whisper large-v3-turbo Q8_0 | 1.12 | 0.09 | "플래그 스태프", "글랜 쿠싱", "지표면에"로 적음. 나머지는 첫 행과 같음 |
 
 FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(united states geological survey, glen cushing)를 빼면 띄어쓰기만 다릅니다.
 
-에뮬레이터의 RTF는 x86 가상 CPU 기준이므로 S25의 속도를 나타내지 않습니다.
+기능별로 확인한 결과입니다.
 
-같은 샘플의 크기를 줄여 작은 소리 증폭을 확인한 결과입니다(Cohere Transcribe 2 Q8_0, 음성 판정 임계값 0.4).
+| 항목 | 방법 | 결과 |
+|---|---|---|
+| CPU와 GPU의 결과 | 위 표의 전사 결과와 단어 타임스탬프 비교 | Qwen3-ASR 1.7B Q4_K_M의 한 단어를 빼고 모두 같음 |
+| GPU 결과 검증 도중 앱 종료 | 검증하는 동안 `am force-stop`으로 앱을 끝내고 다시 시작 | 그 모델이 CPU로 열리고 설정 패널에 "검증 실패" 표시. "다시 검증"을 누르고 GPU를 고르면 통과하고 Vulkan으로 열림 |
+| GPU 장치 확인 중 앱 종료 | 끝나지 않은 확인 기록을 넣고 두 번 시작 | 첫 번째에 OpenCL, 두 번째에 Vulkan까지 등록하지 않음 |
+| OpenCL 라이브러리가 없는 기기 | `libOpenCL.so`가 없는 에뮬레이터에서 시작 | OpenCL 장치 없이 시작하고 Vulkan 장치만 표시 |
+| 정렬 모델로 구한 단어 타임스탬프 | Qwen3-ASR과 Whisper의 결과를 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 비교 | 같은 단어끼리 최대 80 ms 차이 |
+| 스테레오 합치기 | `--ei stereoDelay 5`, `--ei stereoDelay -7`로 한국어 10초 샘플 전사 | mono 입력과 같은 전사 결과 |
+| 스테레오 녹음 | 설정을 켜고 마이크 버튼 누르기 | 2채널로 녹음되고 L, R 입력 크기 표시(에뮬레이터에 마이크 입력이 없어 무음) |
+| 화자 구분 | transcribe.cpp 저장소의 `samples/sortformer-2spk-mix.wav`를 `file:`로 실행 | 두 사람의 구간에 서로 다른 번호가 붙고, 이어 말한 구간은 화자별로 나뉨 |
+| 느린 모델의 중간 결과 | Whisper large-v3-turbo, CPU, 한국어 10초 샘플(음성 4.7초)을 `--ez partialBudget false`와 `true`로 실행 | 중간 결과 실행은 1번에서 0번, 구간이 닫힌 때부터 최종 결과까지는 39.2초에서 20.1초 |
+| 빠른 모델의 중간 결과 | Cohere Transcribe 2 Nano Q8_0, CPU, 같은 샘플 | 중간 결과 7번 실행, 최종 결과까지 0.9초 |
+| 백그라운드 받아쓰기 | 받아쓰는 도중 홈으로 나가기, 화면 끄기, 최근 앱에서 지우기 | 녹음과 전사가 이어지고, 앱을 다시 열면 그동안의 메시지 표시 |
+| 알림 | 받아쓰는 도중 알림의 "받아쓰기 멈춤" 누르기 | 녹음을 멈추고 남은 구간을 전사한 뒤 알림이 사라짐 |
+| 모델 받기 | 받다 만 파일이 있는 모델을 화면을 끈 채 이어 받기 | SHA-256 검증까지 통과 |
+| 메시지 목록 | `--ez keep true`로 샘플을 이어 재생하면서 손으로 스크롤 | 맨 아래를 보고 있으면 새 메시지를 따라가고, 위로 올리면 위치 유지 |
+| 모델 카드 링크 | 모델 목록에서 모델 카드 아이콘 누르기 | 브라우저에서 해당 주소 열림 |
+| 뒤로 가기 | 모델 목록을 연 상태와 받아쓰는 상태에서 누르기 | 모델 목록은 닫힘. 받아쓰는 도중에는 홈으로 나가고 받아쓰기는 이어짐 |
+| 이전 버전에서 올리기 | v0.6.1 위에 덮어 설치 | 받아 둔 모델과 설정 유지 |
+
+같은 한국어 26초 샘플의 크기를 줄여 작은 소리 증폭을 확인한 결과입니다(Cohere Transcribe 2 Q8_0, 음성 판정 임계값 0.4).
 
 | 입력 크기 | 작은 소리 증폭 끔 | 작은 소리 증폭 켬 |
 |---|---|---|
 | 원본 (peak -33 dBFS) | 구간 1개, 음성 21.5초, 문장 전체 전사 | 구간 1개, 음성 21.5초, 문장 전체 전사 |
-| 20 dB 줄임 (peak -53 dBFS) | 구간 2개, 음성 20.8초, 문장 전체 전사 | 구간 1개, 음성 21.5초, 문장 전체 전사 |
-| 30 dB 줄임 (peak -63 dBFS) | 구간 2개, 음성 6.5초, "아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은. 물적 거동은."만 전사 | 구간 2개, 음성 21.4초, 문장 전체 전사 |
+| 20 dB 줄임 (peak -53 dBFS) | 구간 2개, 음성 21.0초, 문장 전체 전사 | 구간 1개, 음성 21.5초, 문장 전체 전사 |
+| 30 dB 줄임 (peak -63 dBFS) | 구간 2개, 음성 6.6초, "아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은. 결적 거동은."만 전사 | 구간 1개, 음성 21.5초, 문장 전체 전사 |
 
 ### 검증하지 못한 것
 
-- S25의 화면 동작. 자동 시험과 성능 측정만 실행했고 화면은 보지 않았습니다. GPU로 실행할 때 화면 멈춤이 없어졌는지, 화면 구성이 S25에서 어떻게 보이는지는 확인하지 못했습니다.
+- S25에서 하는 실행. 이 문서의 S25 측정값은 v0.6.1로 쟀습니다. 그 뒤에 바뀐 화면, NPU와 OpenCL 실행 코드, 백그라운드 동작은 에뮬레이터와 PC에서만 확인했습니다. v0.6.1에서도 자동 시험과 성능 측정만 실행하고 화면은 보지 않았으므로, GPU로 실행할 때 화면 멈춤이 없어졌는지 확인하지 못했습니다.
 - S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - S25의 Vulkan에서 검증에 실패하는 두 조합의 원인. Cohere Transcribe 2 Q4_K_M은 첫 전사에서 backend error를 내고, Whisper large-v3-turbo는 두 번째 전사부터 첫 전사의 글을 다시 냅니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "Galaxy S25의 속도와 전성비"의 정확도는 모델 카드와 transcribe.cpp의 측정값입니다.
 - 성능 측정의 반복. Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 모델 목록에서 받는 과정은 에뮬레이터에서만 실행했습니다.
+- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 받아 압축을 풀고 검증하는 코드는 PC에서 실행해 확인했습니다.
 - 실제 마이크 두 개로 하는 스테레오 녹음. S25가 `VOICE_RECOGNITION` 입력에서 두 채널에 서로 다른 마이크를 주는지, 시간차 보정이 인식률을 높이는지 확인하지 못했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기. 작은 소리 증폭은 크기를 줄인 샘플 음성으로만 확인했습니다.
-- `scripts/setup.ps1 -InstallSdk`의 최초 설치. 같은 명령을 손으로 실행해 SDK를 설치했고, 스크립트는 이미 설치된 상태에서만 실행해 봤습니다.
 
 ## 제한 사항
 
@@ -634,10 +651,10 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 쉬지 않고 30초 넘게 말하면 구간이 강제로 나뉘고, 나뉜 자리에 문장 부호가 잘못 들어갈 수 있습니다.
 - 짧은 구간은 정확도가 떨어집니다. 언어 자동 감지는 4초 미만에서 오류가 늘어나므로 언어를 지정해 쓰는 것을 권장합니다.
 - 자동 증폭은 주변 잡음도 함께 키웁니다. 조용한 곳에서 잡음이 음성으로 잡히면 음성 판정 임계값을 올리거나 작은 소리 증폭을 끕니다.
-- 화면이 가려지면 마이크 받아쓰기를 멈춥니다. 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
-- 모델 받기에 foreground service를 쓰지 않으므로 앱을 화면에 둔 채로 받아야 합니다.
+- 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
+- 받아쓰기는 앱이 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열과 Qwen3-ASR의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
-- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. APK는 v0.4.0의 88 MB에서 54 MB가 됐고, 설치하면 압축이 풀린 라이브러리(arm64 기준 61 MB)가 따로 저장됩니다.
+- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(41 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 73 MB)가 저장됩니다.
 - 화자 구분을 켜면 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자 번호는 메시지가 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 "화자 미확인"으로 남을 수 있고, 한 번 붙은 화자 번호는 나중에 고쳐지지 않습니다. 화자 번호는 앱을 다시 시작하거나 화자 구분 설정, CPU 스레드 수를 바꾸면 1번부터 다시 시작합니다.
 - 띄어쓰기가 없는 언어는 단어 타임스탬프의 단어 하나가 길어서, 메시지 안에서 화자가 바뀌는 곳이 그만큼 부정확합니다.
@@ -649,24 +666,18 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 | 경로 | 내용 |
 |---|---|
-| `app/src/main/cpp/` | transcribe.cpp를 빌드하는 CMake 설정, JNI 래퍼, OpenCL loader |
-| `app/src/main/cpp/npu/` | QNN context binary를 실행하는 코드, Whisper와 Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU로 연결하는 코드 |
-| `app/src/main/java/dev/verbatim/demo/engine/` | `AsrEngine`, `VadEngine`, `DiarEngine` (JNI 호출), `ComputeDevice`(GPU 장치와 NPU 목록), `DeviceCheck`(GPU 결과 검증), `NativeGuard` |
-| `.../vad/`, `.../audio/` | 구간 분할, 자동 증폭, 스테레오 합치기, 오디오 버퍼, 마이크와 WAV 입력 |
-| `.../pipeline/` | `DictationSession`(증폭, VAD, 구간 처리), `AsrWorker`(전사 대기열), `WordAligner`(정렬 모델로 단어 타임스탬프), `SpeakerLabeler`(화자 구분) |
-| `.../text/` | 구간 결과를 한 문단으로 잇는 `TranscriptBuilder`(자동 시험의 결과 줄에 사용), 글을 화자별로 나누는 `SpeakerRuns` |
-| `.../model/` | 모델 목록, 받기, 검증 |
-| `.../ui/` | Compose 화면, ViewModel, 설정 |
-| `app/src/main/assets/` | Silero VAD GGUF, 샘플 음성 |
-| `scripts/setup.ps1`, `scripts/build.ps1`, `scripts/gen_opencl_loader.py` | 빌드 준비 스크립트, Visual Studio 컴파일러 환경에서 Gradle을 실행하는 스크립트, OpenCL loader 생성기 |
-| `scripts/fetch_qnn_headers.py` | Qualcomm AI Runtime SDK에서 QNN header만 받는 스크립트 |
-| `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
-| `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 스크립트 |
+| `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 자동 증폭, 스테레오 합치기, 모델 목록, 설정, 중간 결과의 규칙, 화자별 글 나누기, GPU 결과 검증의 기준, 파일 받기 |
+| `engine/` | transcribe.cpp와 QNN을 감싼 받아쓰기 엔진. 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), Silero VAD GGUF와 샘플 음성(`assets/`) |
+| `app/` | Tauri 앱. 제어부(`controller/`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
+| `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행 |
+| `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
+| `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
+| `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
 | `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
-| `third_party/`, `.toolchain/`, `models/`, `.signing/` | 내려받은 소스, SDK, 모델, 서명 키(git 제외) |
+| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `app/gen/`, `target/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
 
 ## 라이선스와 출처
 
@@ -675,6 +686,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Cohere Transcribe 2 가중치 | Apache-2.0 | CohereLabs/cohere-transcribe-2.0, cohere-transcribe-2.0-nano, GGUF 변환 handy-computer |
 | Qwen3-ASR 가중치 | Apache-2.0 | Qwen/Qwen3-ASR-1.7B, Qwen3-ASR-0.6B, GGUF 변환 handy-computer |
 | Whisper large-v3-turbo 가중치 | MIT | openai/whisper-large-v3-turbo, GGUF 변환 handy-computer |
+| Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
+| Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
 | transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, GGUF 변환 handy-computer |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
