@@ -12,14 +12,25 @@ local.properties
 third_party/
 models/
 
-# IDE
+# 운영체제와 편집기가 만드는 파일
+.DS_Store
+Thumbs.db
 .idea/
+.vscode/
 *.iml
+*.swp
 
-# 릴리스 서명 키
+# 에이전트의 로컬 설정과 실행 상태
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# 릴리스 서명 키와 비밀값. 예시 파일은 커밋한다.
 .signing/
 *.keystore
 *.jks
+.env
+.env.*
+!.env.example
 
 # Python
 __pycache__/
