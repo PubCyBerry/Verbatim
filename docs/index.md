@@ -4,6 +4,14 @@ okf_version: "0.2"
 
 <!-- scripts/doc-index.sh가 만든다. 손으로 고치지 않는다. -->
 
+# docs/decisions
+
+* [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (accepted)
+
+* [NPU 실행에서 encoder만 QNN으로 옮기고 decoder는 CPU에 둠](decisions/0002-run-only-encoder-on-npu.md) - Snapdragon NPU로 옮길 범위를 모델의 encoder로 정하고 LiteRT 대신 QNN을 직접 호출하기로 한 이유 (accepted)
+
+* [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](decisions/0003-bundle-qnn-runtime.md) - Qualcomm의 비공개 라이브러리인 QNN runtime을 GitHub Release의 APK에 넣어 배포하기로 한 결정과 license 조건 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법

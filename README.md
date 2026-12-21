@@ -152,14 +152,7 @@ Voxa의 command mode, styles, dictionary, snippets는 LLM이 필요해 넣지 �
 
 ## 런타임 선택
 
-| 후보 | 판단 |
-|---|---|
-| **transcribe.cpp v0.6.0** (ggml, C API) | 채택. Cohere Transcribe 2 모델 카드에 등재된 런타임, clean 모드와 언어 자동 감지 지원, Whisper와 Qwen3-ASR도 같은 API로 실행, Silero VAD 포함, mmap 로드. Android 바인딩이 없어 NDK 빌드와 JNI 래퍼(`verbatim_jni.cpp`)를 직접 작성 |
-| sherpa-onnx + 비공식 ONNX int8 변환 | 변환본이 비공식이고 언어 지정이 필수 |
-| LiteRT-LM 패키지 | 영어 전용 패키징 |
-| QNN(NPU)으로 모델 전체 실행 | 공개된 Cohere Transcribe 2 변환본이 Snapdragon X Elite와 SM8650용이라 S25(SM8750)와 맞지 않음. encoder만 QNN으로 실행하는 방식을 "NPU 실행"에 채택 |
-| LiteRT (CompiledModel API) | Snapdragon에서는 LiteRT도 같은 QNN HTP backend와 QAIRT 라이브러리를 호출하고, 모델을 TFLite로 한 번 더 변환해야 해서 NPU 경로에는 채택하지 않음. 모델 파일 하나로 NPU, GPU, CPU를 오가는 기능이 있어 GPU용 encoder 런타임 후보로 남김 |
-| 직접 만든 추론 엔진 | GPU에서 실행하려면 ggml의 Vulkan, OpenCL 연산 코드에 해당하는 것을 다시 써야 하고, NPU는 직접 만든 엔진으로도 Qualcomm의 QNN runtime을 거쳐야 해서 채택하지 않음 |
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 모델을 실행합니다. 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -250,6 +243,10 @@ v0.3.0의 Vulkan 실행을 S25(Adreno 830)에서 사용자가 확인한 결과�
 ## NPU 실행
 
 설정의 "실행 장치"에서 NPU를 고르면 모델의 encoder를 Snapdragon의 NPU(Hexagon HTP)에서 실행합니다. NPU는 입력 크기가 고정된 그래프를 Qualcomm의 QNN runtime으로 실행하므로, 입력 길이가 정해져 있는 encoder만 NPU용 파일로 바꿔 쓰고 토큰마다 반복 실행하는 decoder는 CPU에 둡니다.
+
+NPU용 encoder는 모델의 encoder를 특정 SoC의 NPU에 맞춰 미리 컴파일한 파일(QNN context binary)입니다. CPU와 GPU가 쓰는 모델 파일(GGUF)은 NPU에서 실행할 수 없으므로, NPU를 쓰려면 GGUF와 함께 이 파일이 있어야 합니다.
+
+encoder만 옮긴 이유는 [NPU 실행에서 encoder만 QNN으로 옮기고 decoder는 CPU에 둠](docs/decisions/0002-run-only-encoder-on-npu.md)에, QNN runtime을 APK에 넣은 이유는 [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](docs/decisions/0003-bundle-qnn-runtime.md)에 있습니다.
 
 ```mermaid
 flowchart LR
