@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 기기에서 모델과 실행 장치 조합마다 전사 시간과 전력을 잰다.
 # usage: run.sh <adb serial> <outdir> <model> <device> [<device> ...]
-# 조합마다 앱을 끝내고 SKIN 온도가 GATE 이하로 내려가기를 기다린 뒤(최대 MAXWAIT초) 앱의 성능 측정을 실행한다.
+# 조합마다 앱을 끝내고 SKIN 온도가 GATE 이하로 내려가기를 기다린 뒤(MINWAIT초 이상, 최대 MAXWAIT초) 앱의 성능 측정을 실행한다.
 # 앱은 IDLESEC초 동안 쉬면서 전력을 재고, 내장 음성 두 개를 MINSEC초 이상 쉬지 않고 번갈아 전사한다.
 # 충전 중이면 전력을 잴 수 없으므로 멈춘다(ALLOW_CHARGING=1이면 계속한다).
 ADB="${ADB:-$(dirname "$0")/../../.toolchain/android-sdk/platform-tools/adb.exe}"
 [ $# -ge 4 ] || { sed -n 2,7p "$0"; exit 2; }
 D="$1"; shift
 export MSYS_NO_PATHCONV=1
-GATE="${GATE:-36.5}"; MAXWAIT="${MAXWAIT:-480}"; MINLEVEL="${MINLEVEL:-20}"; MINSEC="${MINSEC:-60}"; IDLESEC="${IDLESEC:-15}"
+GATE="${GATE:-36.5}"; MINWAIT="${MINWAIT:-0}"; MAXWAIT="${MAXWAIT:-480}"; MINLEVEL="${MINLEVEL:-20}"; MINSEC="${MINSEC:-60}"; IDLESEC="${IDLESEC:-15}"
 REPORT="/sdcard/Android/data/dev.verbatim.demo/files/bench/last.txt"
 out="$1"; model="$2"; shift 2; mkdir -p "$out"
 a() { "$ADB" -s "$D" "$@"; }
@@ -30,7 +30,7 @@ cool() {
     n=$((n + 1)); [ $((n % 5)) -eq 0 ] && a shell cmd input keyevent 224
     s=$(temps | grep -o 'SKIN=[0-9.]*' | cut -d= -f2)
     if [ -z "$s" ]; then miss=$((miss + 1)); [ $miss -ge 6 ] && break; sleep 10; continue; fi
-    awk -v s="$s" -v g="$GATE" 'BEGIN{exit !(s <= g)}' && break
+    awk -v s="$s" -v g="$GATE" 'BEGIN{exit !(s <= g)}' && [ $(( $(date +%s) - t0 )) -ge "$MINWAIT" ] && break
     [ $(( $(date +%s) - t0 )) -ge "$MAXWAIT" ] && break
     sleep 20
   done

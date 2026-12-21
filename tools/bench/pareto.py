@@ -65,7 +65,7 @@ for m in models:
             rows.append(dict(model=m["id"], name=m["name"], device=c["device"], label=f"{SHORT_MODEL[m['id']]} / {SHORT_DEVICE[c['device']]}",
                              sec=c["rtf"] * 60, joule=c["netJPerAudioMin"], gross=c["jPerAudioMin"], cer=CER[m["id"]],
                              cerCatalog=CER_CATALOG.get(m["id"]),
-                             enc=c["clip1"]["enc"], dec=c["clip1"]["dec"], skin=c["temps"]["start"]["skin"], skinEnd=c["temps"]["end"]["skin"],
+                             enc=c["clip1"]["enc"], dec=c["clip1"]["dec"], skin=c["skinStart"], skinEnd=c["skinEnd"],
                              workW=c["workW"], idleW=c["idleW"], rtf=c["rtf"], rss=c["peakRss"]))
 
 
@@ -107,7 +107,8 @@ for m in models:
 print("\nfrontier:", ", ".join(r["label"] for r in front))
 print("frontier(전체 에너지 기준):", ", ".join(r["label"] for r in front_gross))
 print("frontier(catalog의 글자 오류율 기준, Q4_K_M 제외):", ", ".join(r["label"] for r in front_catalog))
-print(f"시작 온도 {min(r['skin'] for r in rows)}~{max(r['skin'] for r in rows)}도, 끝 온도 {min(r['skinEnd'] for r in rows)}~{max(r['skinEnd'] for r in rows)}도, "
+start, end = [t for r in rows for t in r["skin"]], [t for r in rows for t in r["skinEnd"]]
+print(f"시작 온도 {min(start)}~{max(start)}도, 끝 온도 {min(end)}~{max(end)}도, "
       f"쉴 때 전력 {min(r['idleW'] for r in rows):.2f}~{max(r['idleW'] for r in rows):.2f} W")
 print("\n| 모델 | 가장 빠른 실행 장치 | 음성 1분 전사 시간 | 음성 1분당 에너지 | 글자 오류율(모델 카드) | 글자 오류율(catalog) | frontier |")
 print("|---|---|---:|---:|---:|---:|---|")
