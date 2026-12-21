@@ -1,13 +1,10 @@
 # 빌드 산출물
-.gradle/
-build/
-app/build/
-app/.cxx/
-.kotlin/
-local.properties
+target/
+ui/dist/
+app/gen/
 *.apk
 
-# scripts/setup.ps1이 내려받는 것
+# cargo xtask가 내려받는 것
 .toolchain/
 third_party/
 models/
@@ -31,6 +28,3 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-
-# Python
-__pycache__/
