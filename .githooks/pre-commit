@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 커밋 전에 문서의 front matter와 색인을 검사한다. 색인만 낡았으면 고쳐 놓고 커밋을 멈춘다.
+# 검사는 작업 트리가 아니라 스테이징된 내용 기준이다. 고쳐진 색인을 스테이징하지
+# 않고 다시 커밋하면 낡은 색인이 그대로 커밋되는 것을 막기 위해서다.
+# 켜는 방법: git config core.hooksPath .githooks (클론마다 한 번)
+
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+git checkout-index -a -f --prefix="$tmp/" || exit 1
+
+if [ -f "$tmp/scripts/doc-index.sh" ]; then
+    (cd "$tmp" && bash scripts/doc-index.sh --check) > /dev/null 2>&1 && exit 0
+else
+    bash scripts/doc-index.sh --check > /dev/null 2>&1 && exit 0
+fi
+
+bash scripts/doc-index.sh || exit 1
+echo "pre-commit: regenerated the docs index. Review the changes, git add them, and commit again." >&2
+exit 1

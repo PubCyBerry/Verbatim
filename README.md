@@ -666,7 +666,9 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하는 도구와 검증 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 스크립트 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
-| `.github/workflows/` | PR 검사, 릴리스 |
+| `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 README의 그림 |
+| `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
+| `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
 | `third_party/`, `.toolchain/`, `models/`, `.signing/` | 내려받은 소스, SDK, 모델, 서명 키(git 제외) |
 
 ## 라이선스와 출처
