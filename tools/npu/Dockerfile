@@ -1,6 +1,6 @@
-# Qualcomm AI Runtime(QAIRT) SDK의 Linux용 도구를 실행하는 환경.
+# Qualcomm AI Runtime(QAIRT) SDK의 Linux용 도구를 실행하는 환경. cargo npu가 이미지를 만들고 실행한다.
 # SDK 자체는 이미지에 넣지 않고 실행할 때 /qairt로 마운트한다.
-FROM ubuntu:22.04
+FROM ubuntu:22.04 AS convert
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -24,3 +24,20 @@ ENV QAIRT_SDK_ROOT=/qairt \
     LD_LIBRARY_PATH=/qairt/lib/x86_64-linux-clang \
     PYTHONPATH=/qairt/lib/python
 WORKDIR /work
+
+# HTP 시뮬레이터로 앱의 NPU 실행 코드(engine)를 시험하는 환경. 저장소를 /repo로 마운트한다.
+FROM convert AS simulate
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake ninja-build g++ libclang-dev pkg-config git curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain stable
+
+# rust-toolchain.toml의 Android와 WASM target은 여기서 쓰지 않으므로 받지 않는다.
+# 저장소의 .toolchain에 있는 Android SDK는 다른 OS의 것일 수 있어 쓰지 않게 한다.
+ENV PATH=/root/.cargo/bin:$PATH \
+    RUSTUP_TOOLCHAIN=stable \
+    ANDROID_HOME=/none \
+    LIBCLANG_PATH=/usr/lib/llvm-14/lib
+WORKDIR /repo
