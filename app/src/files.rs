@@ -68,12 +68,25 @@ impl ModelFiles {
     }
 
     pub fn state(&self, model: Model) -> FileState {
-        FileState { installed: self.installed(model), partial_bytes: size(&self.part(model)), transfer: None }
+        FileState {
+            installed: self.installed(model),
+            partial_bytes: size(&self.part(model)),
+            packed_bytes: self.packed_bytes(model),
+            transfer: None,
+        }
+    }
+
+    fn packed_bytes(&self, model: Model) -> u64 {
+        fs::read_dir(self.packed_dir(model)).into_iter().flatten().flatten().map(|entry| size(&entry.path())).sum()
     }
 
     pub fn delete(&self, model: Model) {
         let _ = fs::remove_file(self.path(model));
         let _ = fs::remove_file(self.part(model));
+        self.delete_packed(model);
+    }
+
+    pub fn delete_packed(&self, model: Model) {
         let _ = fs::remove_dir_all(self.packed_dir(model));
     }
 
@@ -95,7 +108,11 @@ impl ModelFiles {
     }
 
     pub fn npu_state(&self, npu: &NpuSpec) -> FileState {
-        FileState { installed: self.npu_installed(npu), partial_bytes: size(&self.npu_part(npu)), transfer: None }
+        FileState {
+            installed: self.npu_installed(npu),
+            partial_bytes: size(&self.npu_part(npu)),
+            ..FileState::default()
+        }
     }
 
     /// NPU용 파일을 구별하는 값. 앱이 받지 않고 직접 복사해 바꾼 것도 알아낸다.
@@ -198,6 +215,7 @@ mod tests {
             fs::create_dir(files.packed_dir(model)).unwrap();
             fs::write(files.packed_dir(model).join("decoder.bin"), "old format").unwrap();
         }
+        assert_eq!(files.state(outdated).packed_bytes, "old format".len() as u64);
         files.delete(deleted);
         assert!(!files.packed_dir(deleted).exists() && files.packed_dir(orphan).exists());
 

@@ -89,6 +89,7 @@ enum Job {
         reopen: bool,
     },
     Delete(Model),
+    DeletePacked(Model),
     DeleteNpu(Model),
     /// 화면과 음성 키보드가 모두 닫혔다.
     Hidden,
@@ -177,6 +178,7 @@ impl Controller {
                 }
                 Job::Labeler { reopen } => self.sync_labeler(reopen),
                 Job::Delete(model) => self.delete(model),
+                Job::DeletePacked(model) => self.delete_packed(model),
                 Job::DeleteNpu(model) => self.delete_npu(model),
                 Job::Hidden => self.trim(),
                 Job::Barrier(done) => {
@@ -356,6 +358,7 @@ impl Controller {
             }
             Command::CancelDownload(model) => self.cancel_transfer(model.id),
             Command::Delete(model) => self.send(Job::Delete(model)),
+            Command::DeletePacked(model) => self.send(Job::DeletePacked(model)),
             Command::DownloadNpu(model) => self.download_npu(model),
             Command::CancelNpuDownload(model) => {
                 if let Some(npu) = model.npu {

@@ -299,6 +299,9 @@ pub struct FileState {
     pub installed: bool,
     /// 받다 만 파일의 크기.
     pub partial_bytes: u64,
+    /// 모델을 빨리 열려고 다시 놓아 저장한 가중치의 크기.
+    #[serde(default)]
+    pub packed_bytes: u64,
     pub transfer: Option<Transfer>,
 }
 
@@ -434,6 +437,22 @@ impl State {
         Some(self.settings.writer).filter(|&model| self.model(model).file.installed)
     }
 
+    /// 이 모델이 쓰는 저장 공간. 받지 않은 모델이면 받을 파일의 크기다.
+    pub fn stored_bytes(&self, model: Model) -> u64 {
+        model.size_bytes + self.model(model).file.packed_bytes
+    }
+
+    /// 모델은 두고 지울 수 있는, 빨리 열기 위한 파일의 크기. 없거나 지금 전사에 쓰는 모델이면 `None`이다. 열려 있는 전사 모델은
+    /// 지우면 다시 열면서 바로 다시 만든다. 언어 모델은 쓸 때만 여니 고른 모델이어도 지울 수 있다.
+    pub fn spare_bytes(&self, model: Model) -> Option<u64> {
+        let aligning = || self.ready().is_some_and(|ready| ready.words == WordSource::Aligner);
+        let open = self.settings.model == model
+            || model.is_diarizer() && self.settings.diarize
+            || model == catalog::ALIGNER && aligning();
+        let file = &self.model(model).file;
+        Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !open)
+    }
+
     /// 앱의 화면에서 받아쓰고 있는지 여부.
     pub fn dictating(&self) -> bool {
         self.recording && !self.typing()
@@ -471,6 +490,34 @@ mod tests {
         state.engine = Engine::Loading { model: catalog::ALIGNER, checking: true };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
+    }
+
+    #[test]
+    fn only_files_that_are_not_made_again_at_once_are_spare() {
+        let mut state = State::new(Settings::default());
+        let (used, other, writer) = (catalog::ALIGNER, catalog::ALL[3], state.settings.writer);
+        for model in [used, other, writer, catalog::DIARIZER] {
+            assert_eq!((state.stored_bytes(model), state.spare_bytes(model)), (model.size_bytes, None));
+            let file = &mut state.model_mut(model).file;
+            (file.installed, file.packed_bytes) = (true, 5);
+            assert_eq!(state.stored_bytes(model), model.size_bytes + 5);
+        }
+        let spare = |state: &State| [used, other, writer, catalog::DIARIZER].map(|model| state.spare_bytes(model));
+        assert_eq!(spare(&state), [None, Some(5), Some(5), None]);
+        state.settings.diarize = false;
+        state.settings.model = other;
+        assert_eq!(spare(&state), [Some(5), None, Some(5), Some(5)]);
+        // 고른 모델 대신 단어 타임스탬프를 구하느라 열려 있다.
+        state.engine = Engine::Ready(Ready {
+            model: other,
+            description: String::new(),
+            device: Device::Cpu,
+            load_ms: 0,
+            threads: 1,
+            supports_style: false,
+            words: WordSource::Aligner,
+        });
+        assert_eq!(state.spare_bytes(used), None);
     }
 
     fn done(id: i32, text: &str, speaker: i32) -> Segment {

@@ -183,9 +183,24 @@ impl Controller {
             self.files.delete(model);
             return self.view.update(|s| self.refresh_models(s));
         }
+        self.delete_and_reopen(self.transcribes_with(model), || self.files.delete(model));
+    }
+
+    /// 다시 놓아 저장한 가중치만 지운다. 열려 있는 전사 모델은 다시 열면서 바로 다시 만들게 되므로 지우지 않는다.
+    pub(super) fn delete_packed(&self, model: Model) {
+        if model.writer.is_some() {
+            self.close_writer();
+        } else if self.transcribes_with(model) {
+            return self.view.notice("쓰고 있는 모델의 파일은 지울 수 없습니다");
+        }
+        self.files.delete_packed(model);
+        self.view.update(|s| self.refresh_models(s));
+    }
+
+    /// 전사나 정렬에 이 모델을 쓰고 있는지 여부.
+    fn transcribes_with(&self, model: Model) -> bool {
         let aligning = self.engine.read().unwrap().as_ref().is_some_and(|e| e.aligner.is_some());
-        let in_use = self.view.settings().model == model || (model == catalog::ALIGNER && aligning);
-        self.delete_and_reopen(in_use, || self.files.delete(model));
+        self.view.settings().model == model || (model == catalog::ALIGNER && aligning)
     }
 
     pub(super) fn delete_npu(&'static self, model: Model) {

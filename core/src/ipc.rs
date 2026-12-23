@@ -57,6 +57,8 @@ pub enum Command {
     Download(Model),
     CancelDownload(Model),
     Delete(Model),
+    /// 다시 놓아 저장한 가중치만 지운다. 다음에 모델을 열 때 다시 만든다.
+    DeletePacked(Model),
     DownloadNpu(Model),
     CancelNpuDownload(Model),
     DeleteNpu(Model),

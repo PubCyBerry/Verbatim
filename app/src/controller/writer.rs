@@ -137,12 +137,17 @@ impl Controller {
         self.writer.send(Job::Close(None));
     }
 
-    /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
-    pub(super) fn delete_writer(&self, model: Model) {
+    /// 답하던 것을 멈추고 모델이 닫힐 때까지 기다린다.
+    pub(super) fn close_writer(&self) {
         let (done, closed) = mpsc::channel();
         self.writer.stop(|_| true);
         self.writer.send(Job::Close(Some(done)));
         let _ = closed.recv();
+    }
+
+    /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
+    pub(super) fn delete_writer(&self, model: Model) {
+        self.close_writer();
         self.files.delete(model);
         self.view.update(|s| self.refresh_models(s));
         if self.view.settings().writer == model
@@ -411,6 +416,13 @@ mod tests {
         assert_eq!(controller.view.read(|s| s.writer), Status::Busy);
         controller.stop_writer(second);
         assert_eq!(replies.iter().collect::<Vec<_>>(), [Reply::Failed(Failure::Stopped)]);
+
+        let packed = |controller: &Controller| controller.view.read(|s| s.model(model).file.packed_bytes);
+        assert!(controller.view.wait_within(Duration::from_secs(60), |s| s.model(model).file.packed_bytes > 0));
+        controller.act(verbatim_core::ipc::Command::DeletePacked(model));
+        controller.settle();
+        assert_eq!(packed(controller), 0);
+        assert!(controller.files.installed(model) && !controller.files.packed_dir(model).exists());
 
         controller.prepare_writer();
         controller.act(verbatim_core::ipc::Command::Delete(model));

@@ -308,6 +308,7 @@ impl Controller {
                 Ok(()) => {
                     let saved = millis(started);
                     then();
+                    self.view.update(|s| self.refresh_models(s));
                     info!(
                         "Verbatim",
                         "weights saved: {}MB in {saved}ms, rss={}MB",

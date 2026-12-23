@@ -112,11 +112,13 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
 /// 고를 때 비교하는 값.
 #[component]
 fn Specs(model: Model, device: Memo<Device>) -> impl IntoView {
+    let stored = store().watch(move |s| s.stored_bytes(model));
+    let stored = Signal::derive(move || fmt::bytes(stored.get()));
     if let Some(writer) = model.writer {
         return view! {
             <span class="facts">
                 <Fact label="라이선스" value=writer.license.name.to_owned() />
-                <Fact label="용량" value=fmt::bytes(model.size_bytes) />
+                <Fact label="용량" value=stored />
             </span>
         }
         .into_any();
@@ -126,7 +128,7 @@ fn Specs(model: Model, device: Memo<Device>) -> impl IntoView {
         return view! {
             <span class="facts">
                 <Fact label="구분하는 화자" value=people />
-                <Fact label="용량" value=fmt::bytes(model.size_bytes) />
+                <Fact label="용량" value=stored />
             </span>
         }
         .into_any();
@@ -138,7 +140,7 @@ fn Specs(model: Model, device: Memo<Device>) -> impl IntoView {
         <span class="facts">
             <Fact label=Signal::derive(move || format!("{} 전사 시간", device.get().label())) value=Signal::derive(seconds) />
             <Fact label="글자 오류율" value=format!("{:.2}%", model.error_rate) />
-            <Fact label="용량" value=fmt::bytes(model.size_bytes) />
+            <Fact label="용량" value=stored />
         </span>
     }
     .into_any()
@@ -214,6 +216,7 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             </div>
         </div>
         {npu}
+        <SpareFile model />
         {model.writer.map(|writer| view! { <WriterDetail model writer /> })}
         <div class="stack">{actions}</div>
         <Confirm
@@ -223,6 +226,30 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             action="지우기"
             on_confirm=move || bridge::send(Command::Delete(model))
         />
+    }
+}
+
+/// 모델은 두고 따로 지울 수 있는 파일.
+#[component]
+fn SpareFile(model: Model) -> impl IntoView {
+    let spare = store().watch(move |s| s.spare_bytes(model));
+    move || {
+        spare.get().map(|bytes| {
+            view! {
+                <div class="group">
+                    <div class="row">
+                        <span class="grow">
+                            {catalog::PACKED_NAME}<span class="detail t-caption ink-2">{catalog::PACKED_NOTE}</span>
+                        </span>
+                        <Button
+                            text=format!("지우기 {}", fmt::bytes(bytes))
+                            class="small"
+                            on_press=move || bridge::send(Command::DeletePacked(model))
+                        />
+                    </div>
+                </div>
+            }
+        })
     }
 }
 
