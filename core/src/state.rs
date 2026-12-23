@@ -462,6 +462,12 @@ impl State {
         if self.settings.model.language_scores { &self.candidates } else { language::usual(&self.candidates) }
     }
 
+    /// "자동 감지" 아래에 적는, 알아보는 언어의 이름. 모델이 정하면 비어 있다.
+    pub fn heard_names(&self) -> String {
+        let names: Vec<_> = self.heard_languages().iter().map(|code| catalog::language_label(Some(code))).collect();
+        names.join(", ")
+    }
+
     /// 앱의 화면에서 받아쓰고 있는지 여부.
     pub fn dictating(&self) -> bool {
         self.recording && !self.typing()
@@ -487,6 +493,17 @@ impl State {
 mod tests {
     use super::*;
     use crate::refine::Kind;
+
+    #[test]
+    fn a_model_without_scores_hears_two_languages() {
+        let mut state = State::new(Settings::default());
+        assert_eq!(state.heard_names(), "");
+        state.candidates = ["ko", "en", "ja"].map(str::to_owned).to_vec();
+        state.settings.model = catalog::ALL.into_iter().find(|model| model.language_scores).unwrap();
+        assert_eq!(state.heard_names(), "한국어, English, 日本語");
+        state.settings.model = catalog::ALL.into_iter().find(|model| !model.language_scores).unwrap();
+        assert_eq!(state.heard_names(), "한국어, English");
+    }
 
     #[test]
     fn the_state_lists_every_model_and_survives_a_round_trip() {
