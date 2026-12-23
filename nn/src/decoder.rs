@@ -516,7 +516,7 @@ impl Pass<'_> {
         let start = worker.index * stride;
         // SAFETY: 스레드마다 자기 부분만 쓴다.
         let weights = unsafe { self.weights.get_mut(start..start + keys.len() / query.len()) };
-        attend(query, keys, values, weights, out);
+        attend(query, keys, values, 1.0 / (query.len() as f32).sqrt(), weights, out);
     }
 }
 

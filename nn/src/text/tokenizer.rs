@@ -37,6 +37,36 @@ impl Vocabulary {
         self.ids.get(piece).copied()
     }
 
+    /// 바이트마다 그 바이트를 나타내는 토큰.
+    pub fn bytes(&self) -> Vec<Option<u32>> {
+        (0..=255u8).map(|byte| self.id(&format!("<0x{byte:02X}>"))).collect()
+    }
+
+    /// 글자마다의 토큰. 공백은 [`Tokenizer::WORD_START`]로 읽고, 어휘에 없는 글자는 UTF-8 바이트로 나눈다.
+    pub fn symbols(&self, chars: impl Iterator<Item = char>, bytes: &[Option<u32>], unknown: u32) -> Vec<u32> {
+        let mut symbols = Vec::new();
+        let mut was_unknown = false;
+        let mut buffer = [0; 4];
+        for c in chars {
+            let c = if c == ' ' { Tokenizer::WORD_START } else { c };
+            let piece = &*c.encode_utf8(&mut buffer);
+            let is_known = if let Some(id) = self.id(piece) {
+                symbols.push(id);
+                true
+            } else if let Some(bytes) = piece.bytes().map(|byte| bytes[usize::from(byte)]).collect::<Option<Vec<_>>>() {
+                symbols.extend(bytes);
+                true
+            } else {
+                false
+            };
+            if !is_known && !was_unknown {
+                symbols.push(unknown);
+            }
+            was_unknown = !is_known;
+        }
+        symbols
+    }
+
     /// 순위가 앞선 쌍부터 합친다. 순위가 같으면 앞에 있는 쌍이 먼저다.
     pub fn merge(&self, mut symbols: Vec<u32>, ids: &mut Vec<u32>) {
         const GONE: u32 = u32::MAX;
@@ -88,7 +118,7 @@ impl Tokenizer {
         }
         Ok(Self {
             special: kinds.iter().map(|kind| matches!(kind, 2 | 3)).collect(),
-            bytes: (0..=255u8).map(|byte| vocabulary.id(&format!("<0x{byte:02X}>"))).collect(),
+            bytes: vocabulary.bytes(),
             unknown: gguf.id("tokenizer.ggml.unknown_token_id")?,
             charsmap: Charsmap::new(gguf.bytes("tokenizer.ggml.precompiled_charsmap")?)?,
             vocabulary,
@@ -177,31 +207,13 @@ impl Tokenizer {
         if normalized.is_empty() {
             return;
         }
-        let mut symbols = Vec::new();
-        let mut unknown = false;
-        let mut buffer = [0; 4];
-        for c in std::iter::once(Self::WORD_START)
-            .chain(normalized.chars().map(|c| if c == ' ' { Self::WORD_START } else { c }))
-        {
-            let piece = &*c.encode_utf8(&mut buffer);
-            if let Some(id) = self.id(piece) {
-                symbols.push(id);
-                unknown = false;
-            } else if let Some(bytes) = piece.bytes().map(|byte| self.bytes[byte as usize]).collect::<Option<Vec<_>>>()
-            {
-                symbols.extend(bytes);
-                unknown = false;
-            } else if !unknown {
-                symbols.push(self.unknown);
-                unknown = true;
-            }
-        }
-        self.vocabulary.merge(symbols, ids);
+        let chars = std::iter::once(' ').chain(normalized.chars());
+        self.vocabulary.merge(self.vocabulary.symbols(chars, &self.bytes, self.unknown), ids);
     }
 }
 
 /// `<0x41>` 모양의 토큰이 나타내는 바이트.
-fn byte_piece(piece: &str) -> Option<u8> {
+pub(super) fn byte_piece(piece: &str) -> Option<u8> {
     let digits = piece.strip_prefix("<0x")?.strip_suffix('>')?;
     (digits.len() == 2).then(|| u8::from_str_radix(digits, 16).ok()).flatten()
 }

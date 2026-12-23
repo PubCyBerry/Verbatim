@@ -15,7 +15,7 @@ use std::{
 pub use sampler::Sampling;
 
 use crate::{
-    Result,
+    Result, gemma4,
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
@@ -172,6 +172,7 @@ impl Chat {
     pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
         let gguf = Gguf::open_stored(path, store)?.save_while_loading();
         let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
+            gemma4::ARCHITECTURE => gemma4::open,
             lfm3::ARCHITECTURE => lfm3::open,
             qwen3::ARCHITECTURE => qwen3::open,
             raon1::ARCHITECTURE => raon1::open,

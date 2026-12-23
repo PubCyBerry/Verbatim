@@ -3,7 +3,6 @@
 mod chat;
 mod config;
 mod model;
-mod state;
 
 pub use chat::open;
 pub use config::{ARCHITECTURE, Config, Kind};

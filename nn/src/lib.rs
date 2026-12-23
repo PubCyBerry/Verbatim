@@ -14,6 +14,7 @@
 //! - [`qwen3`]: Qwen3 언어 모델
 //! - [`lfm3`]: LFM3 계열의 언어 모델
 //! - [`raon1`]: Raon-1 nano 언어 모델
+//! - [`gemma4`]: Gemma 4 언어 모델
 //! - [`refine`]: 글 다듬기 모델
 
 pub mod attention;
@@ -22,6 +23,7 @@ pub mod chat;
 pub mod cohere;
 pub mod decoder;
 pub mod draft;
+pub mod gemma4;
 pub mod generate;
 pub mod gguf;
 pub mod history;
@@ -31,6 +33,7 @@ pub mod qwen;
 pub mod qwen3;
 pub mod raon1;
 pub mod refine;
+mod state;
 mod store;
 pub mod text;
 pub mod transcript;

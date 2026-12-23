@@ -83,7 +83,7 @@ impl Gguf {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         // SAFETY: 앱은 받은 모델 파일을 고치지 않는다.
-        let map = unsafe { Mmap::map(&file)? };
+        let map = Arc::new(unsafe { Mmap::map(&file)? });
         let mut reader = Reader { bytes: &map, at: 0 };
         if reader.take(4)? != b"GGUF" || reader.u32()? != 3 {
             return Err("not a GGUF v3 file".into());
@@ -125,7 +125,7 @@ impl Gguf {
             let end = end.ok_or_else(|| format!("{name}: the tensor does not fit in the file"))?;
             tensors.insert(name, Tensor { kind, shape, data: start..end });
         }
-        Ok(Self { map: Arc::new(map), values, tensors, store: None })
+        Ok(Self { map, values, tensors, store: None })
     }
 
     /// `store`가 있으면 [`with_store`](Self::with_store)처럼 연다.
@@ -265,6 +265,9 @@ impl Gguf {
         if kind.block().0 > 32 && !cols.is_multiple_of(kind.block().0) {
             return Err(format!("{name}: a row does not end at a block").into());
         }
+        // 띄엄띄엄 읽으므로 운영체제가 뒤를 미리 읽지 않게 한다.
+        #[cfg(unix)]
+        let _ = self.map.advise_range(memmap2::Advice::Random, data.start, data.len());
         Ok(Table { map: self.map.clone(), kind: *kind, data: data.clone(), cols })
     }
 

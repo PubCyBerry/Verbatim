@@ -3,12 +3,13 @@
 use crate::kernels::vec;
 
 /// head 하나의 크기의 한도.
-pub(crate) const MAX_HEAD_WIDTH: usize = 256;
+pub(crate) const MAX_HEAD_WIDTH: usize = 512;
 
-/// query 하나로 key마다의 비율을 구하고 value를 그 비율로 더한다. `keys`와 `values`는 `[위치][head_width]`다.
-pub(crate) fn attend(query: &[f32], keys: &[u16], values: &[u16], weights: &mut [f32], out: &mut [f32]) {
+/// query 하나로 key마다의 비율을 구하고 value를 그 비율로 더한다. `keys`와 `values`는 `[위치][head_width]`고, 비율을 구하기 전에
+/// 점수에 `scale`을 곱한다.
+pub(crate) fn attend(query: &[f32], keys: &[u16], values: &[u16], scale: f32, weights: &mut [f32], out: &mut [f32]) {
     vec::dots_f16(query, keys, weights);
-    vec::softmax(weights, 1.0 / (query.len() as f32).sqrt());
+    vec::softmax(weights, scale);
     vec::weighted_sum_f16(weights, values, out);
 }
 

@@ -1,15 +1,13 @@
-//! 앞의 토큰에서 남겨 두는 것: attention의 key와 value, 합성곱의 입력.
+//! 언어 모델이 앞의 토큰에서 남겨 두는 것: attention의 key와 value, 합성곱의 입력.
 //!
-//! `Full` 층의 key와 value는 모두 남긴다. `Window` 층의 key와 value, 합성곱의 입력은 마지막 몇 토큰만 읽으므로 그만큼만
+//! 모든 토큰을 읽는 층의 key와 value는 모두 남긴다. 창만 읽는 층의 key와 value, 합성곱의 입력은 마지막 몇 토큰만 읽으므로 그만큼만
 //! 남긴다. 남긴 것보다 멀리 되돌릴 때는 [`State::mark`]로 저장해 둔 자리나 처음으로 간다.
-
-use super::config::{Config, Kind};
 
 /// 언제나 되돌릴 수 있는 토큰의 수.
 pub const REWIND: usize = 32;
 /// 한 번에 계산하는 토큰의 수.
 pub const BATCH: usize = 64;
-/// `Full` 층의 key와 value를 늘리는 단위.
+/// 모두 남기는 key와 value를 늘리는 단위.
 const ROOM: usize = 256;
 
 /// 마지막 토큰들의 값만 남기는 배열. `[part][rows][width]`이고 줄은 토큰의 차례다.
@@ -66,12 +64,19 @@ impl<T: Copy + Default> Recent<T> {
     }
 }
 
+/// 남기는 값의 모양. attention에서 `count`는 (층, kv_head)의 수, `width`는 head의 크기다.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub count: usize,
+    pub width: usize,
+}
+
 pub struct State {
-    /// `Full` 층의 key와 value. `[층][kv_head][room][head_width]`. 메모리를 줄이려고 half로 둔다.
+    /// 모든 토큰을 읽는 층의 key와 value. `[층][kv_head][room][head_width]`. 메모리를 줄이려고 half로 둔다.
     pub keys: Vec<u16>,
     pub values: Vec<u16>,
     pub room: usize,
-    /// `Window` 층의 key와 value. part는 (층, kv_head)다.
+    /// 창만 읽는 층의 key와 value. part는 (층, kv_head)다.
     pub recent_keys: Recent<u16>,
     pub recent_values: Recent<u16>,
     /// 합성곱의 입력. part는 층이다.
@@ -80,8 +85,7 @@ pub struct State {
     pub extra: usize,
     pub len: usize,
     mark: Option<Mark>,
-    head_width: usize,
-    full_parts: usize,
+    full: Part,
     max_tokens: usize,
 }
 
@@ -96,7 +100,7 @@ pub struct Cache {
     pub reach: usize,
 }
 
-/// 저장해 둔 자리. `Full` 층의 key와 value는 그 뒤의 토큰이 덮어쓰지 않으므로 저장하지 않는다.
+/// 저장해 둔 자리. 모두 남기는 key와 value는 그 뒤의 토큰이 덮어쓰지 않으므로 저장하지 않는다.
 struct Mark {
     len: usize,
     keys: Vec<u16>,
@@ -105,22 +109,22 @@ struct Mark {
 }
 
 impl State {
-    pub fn new(c: &Config) -> Self {
-        let count = |kind: Kind| c.layers.iter().filter(|&&layer| layer == kind).count();
-        let recent = || Recent::new(count(Kind::Window) * c.kv_heads, c.head_width, c.window - 1);
+    /// `full`은 모든 토큰을 읽는 층, `window`는 지금 토큰까지 `reach`개를 읽는 층의 key와 value다. `inputs`는 지금 토큰까지 `taps`개를
+    /// 읽는 합성곱의 입력이고, 합성곱이 없으면 `count`가 0이다.
+    pub fn new(full: Part, window: Part, reach: usize, inputs: Part, taps: usize, max_tokens: usize) -> Self {
+        let recent = || Recent::new(window.count, window.width, reach - 1);
         Self {
             keys: Vec::new(),
             values: Vec::new(),
             room: 0,
             recent_keys: recent(),
             recent_values: recent(),
-            inputs: Recent::new(count(Kind::Conv), c.width, c.taps - 1),
+            inputs: Recent::new(inputs.count, inputs.width, taps - 1),
             extra: 0,
             len: 0,
             mark: None,
-            head_width: c.head_width,
-            full_parts: count(Kind::Full) * c.kv_heads,
-            max_tokens: c.max_tokens,
+            full,
+            max_tokens,
         }
     }
 
@@ -147,10 +151,10 @@ impl State {
             return;
         }
         let room = len.next_multiple_of(ROOM).min(self.max_tokens);
-        let [old, new, used] = [self.room, room, self.len].map(|tokens| tokens * self.head_width);
+        let [old, new, used] = [self.room, room, self.len].map(|tokens| tokens * self.full.width);
         for values in [&mut self.keys, &mut self.values] {
-            let mut moved = vec![0; self.full_parts * new];
-            for part in 0..self.full_parts {
+            let mut moved = vec![0; self.full.count * new];
+            for part in 0..self.full.count {
                 moved[part * new..][..used].copy_from_slice(&values[part * old..][..used]);
             }
             *values = moved;
@@ -158,12 +162,18 @@ impl State {
         self.room = room;
     }
 
-    pub fn cache(&self, kind: Kind) -> Cache {
+    /// 모든 토큰을 읽는 층과 창만 읽는 층의 key와 value.
+    pub fn caches(&self) -> [Cache; 2] {
         let recent = &self.recent_keys;
-        match kind {
-            Kind::Window => Cache { rows: recent.rows(), next: recent.row(0, self.extra), reach: recent.keep + 1 },
-            _ => Cache { rows: self.room, next: self.len, reach: usize::MAX },
-        }
+        [
+            Cache { rows: self.room, next: self.len, reach: usize::MAX },
+            Cache { rows: recent.rows(), next: recent.row(0, self.extra), reach: recent.keep + 1 },
+        ]
+    }
+
+    /// 한 번에 읽는 key의 수의 한도.
+    pub fn most_keys(&self) -> usize {
+        self.room.max(self.recent_keys.keep + 1)
     }
 
     /// 토큰 `count`개의 값을 모두 썼다.
@@ -229,8 +239,7 @@ mod tests {
             extra: 0,
             len: 0,
             mark: None,
-            head_width: 1,
-            full_parts: 1,
+            full: Part { count: 1, width: 1 },
             max_tokens: 1000,
         }
     }

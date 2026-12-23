@@ -1,9 +1,6 @@
 //! LFM3의 가중치와 계산.
 
-use super::{
-    config::{Config, Kind},
-    state::{BATCH, Cache, REWIND, State},
-};
+use super::config::{Config, Kind};
 use crate::{
     Result,
     attention::{MAX_HEAD_WIDTH, Rope, attend, turn},
@@ -11,6 +8,7 @@ use crate::{
     generate::{Insert, Model},
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, depthwise_conv1d, vec},
+    state::{BATCH, Cache, Part, REWIND, State},
 };
 
 struct Layer {
@@ -128,7 +126,7 @@ impl Lfm3 {
             turns: Default::default(),
             // 파일의 값은 `Full` 층에만 쓴다. 뒤의 절반이 아주 커서 앞의 절반만 회전한다.
             ropes: [Rope::new(c.full_theta, c.head_width).slowed(factors), Rope::new(c.window_theta, c.head_width)],
-            state: State::new(&c),
+            state: state(&c),
             buffers: Buffers::default(),
             config: c,
         })
@@ -179,7 +177,7 @@ impl Lfm3 {
             inner: Shared::new(&mut b.inner),
             weights: Shared::new(&mut b.weights),
             scratch: Shared::new(&mut b.scratch),
-            caches: [Kind::Full, Kind::Window].map(|kind| self.state.cache(kind)),
+            caches: self.state.caches(),
             keys: [Shared::new(&mut self.state.keys), Shared::new(&mut self.state.recent_keys.data)],
             values: [Shared::new(&mut self.state.values), Shared::new(&mut self.state.recent_values.data)],
             conv: self.state.inputs.row(0, self.state.extra),
@@ -269,6 +267,19 @@ impl Model for Lfm3 {
             ("language model: buffers", floats.iter().sum::<usize>() + b.scratch.len()),
         ]
     }
+}
+
+/// 층의 종류마다 남길 값의 모양.
+fn state(c: &Config) -> State {
+    let parts = |kind: Kind| c.layers.iter().filter(|&&layer| layer == kind).count();
+    State::new(
+        Part { count: parts(Kind::Full) * c.kv_heads, width: c.head_width },
+        Part { count: parts(Kind::Window) * c.kv_heads, width: c.head_width },
+        c.window,
+        Part { count: parts(Kind::Conv), width: c.width },
+        c.taps,
+        c.max_tokens,
+    )
 }
 
 fn row(index: usize, width: usize) -> std::ops::Range<usize> {
@@ -426,6 +437,7 @@ impl Pass<'_> {
                     &values[row(head, hd)],
                     all_keys.get(seen.clone()),
                     all_values.get(seen),
+                    1.0 / (hd as f32).sqrt(),
                     self.weights.get_mut(weights..weights + count),
                     out,
                 );

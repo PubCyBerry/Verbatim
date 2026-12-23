@@ -93,7 +93,7 @@ pub struct Session {
     history: History,
     features: Vec<f32>,
     output: Output,
-    /// `output`과 `features`가 `previous`의 어느 부분에서 나왔는지와, 중간 출력도 있는지 여부. 같은 음성을 언어만 바꿔 다시
+    /// `output`과 `features`가 앞에서 전사한 음성의 어느 부분에서 나왔는지와, 중간 출력도 있는지 여부. 같은 음성을 언어만 바꿔 다시
     /// 전사할 때 encoder를 다시 실행하지 않는다.
     encoded: Option<(Range<usize>, bool)>,
     /// 단어 경계 점수.
