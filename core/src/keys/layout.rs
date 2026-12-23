@@ -19,7 +19,7 @@ pub enum Language {
 pub enum Layer {
     /// 두벌식이나 QWERTY.
     Letters(Language),
-    /// 숫자와 자주 쓰는 기호.
+    /// 숫자와 자주 쓰는 기호. 줄의 수와 키의 자리가 글자 판과 같다.
     Symbols,
     /// 나머지 기호.
     More,
@@ -50,6 +50,8 @@ pub enum Code {
     /// 한/영을 바꾼다. 길게 누르면 다른 키보드를 고른다.
     Language,
     Voice,
+    /// 주소의 끝인 `.com`을 적는다.
+    Domain,
 }
 
 /// 한글을 적는 글자 판의 배열.
@@ -115,19 +117,23 @@ const COLUMNS: f32 = 10.0;
 const DIGITS: &str = "1234567890";
 const HANGUL: [&str; 3] = ["ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ", "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ", "ㅋㅌㅊㅍㅠㅜㅡ"];
 const LATIN: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-const SYMBOLS: [&str; 3] = [DIGITS, "@#₩%&-+()/", "*\"':;!?"];
-const MORE: [&str; 3] = ["~`|•√π÷×§°", "$€¥£_^={}\\", "[]<>©®™"];
+/// 기호 판의 숫자 줄 아래. 숫자 줄이 없으면 숫자가 첫 줄을 쓰고, 여기의 첫 줄은 둘째 기호 판으로 간다.
+const SYMBOLS: [&str; 3] = ["+×÷=/_<>[]", "!@#₩%^&*()", "-'\":;,?"];
+/// 둘째 기호 판. 숫자 줄이 있을 때와 없을 때다. 두 기호 판을 합치면 어느 때나 같은 기호가 모두 있다.
+const MORE: [&str; 3] = ["`~\\|{}€£¥$", "°•§○●□■♥★※", "√π©®™…\u{b7}"];
+const MORE_LOW: [&str; 3] = [SYMBOLS[0], "~`\\|{}€£¥$", "°•§√π©®"];
 
 impl Board {
-    /// `number_row`면 글자 판의 맨 위에 숫자 줄을 둔다.
+    /// `number_row`면 글자 판과 기호 판의 맨 위에 숫자 줄을 둔다.
     pub fn new(layer: Layer, kind: Kind, number_row: bool) -> Self {
-        let extra = usize::from(number_row && matches!(layer, Layer::Letters(_)));
+        let extra = usize::from(number_row && matches!(layer, Layer::Letters(_) | Layer::Symbols | Layer::More));
         let mut board = Self { layer, rows: 4 + extra, keys: [BLANK; MOST], len: 0 };
         let (lines, side) = match layer {
             Layer::Letters(Language::Hangul) => (HANGUL, Code::Shift),
             Layer::Letters(Language::Latin) => (LATIN, Code::Shift),
-            Layer::Symbols => (SYMBOLS, Code::Layer(Layer::More)),
-            Layer::More => (MORE, Code::Layer(Layer::Symbols)),
+            Layer::Symbols if number_row => (SYMBOLS, Code::Layer(Layer::More)),
+            Layer::Symbols => ([DIGITS, SYMBOLS[1], SYMBOLS[2]], Code::Layer(Layer::More)),
+            Layer::More => (if number_row { MORE } else { MORE_LOW }, Code::Layer(Layer::Symbols)),
             Layer::Pad => {
                 board.pad(kind);
                 return board;
@@ -149,6 +155,15 @@ impl Board {
         board.chars(extra, lines[0], None);
         board.chars(extra + 1, lines[1], None);
         board.chars(extra + 2, lines[2], Some(side));
+        if extra == 1 && matches!(layer, Layer::Letters(_)) {
+            for key in &mut board.keys[..board.len] {
+                if let Code::Char(c) = key.code
+                    && !hold_top(c).is_empty()
+                {
+                    key.hold = hold_top(c);
+                }
+            }
+        }
         board.bottom(extra + 3, kind);
         board
     }
@@ -191,6 +206,19 @@ impl Board {
         board.put(extra + 3, 2.0 * WIDTH, WIDTH, Code::Space, &[]);
         board.put(extra + 3, SIDE, REST, Code::Skip, &[]);
         board
+    }
+
+    /// 영문 자판을 쓸 때의 기호 판. `₩`와 `$`의 자리를 바꾼다.
+    pub fn with_dollar(mut self) -> Self {
+        for key in &mut self.keys[..self.len] {
+            let swapped = match key.code {
+                Code::Char('₩') => '$',
+                Code::Char('$') => '₩',
+                _ => continue,
+            };
+            (key.code, key.hold) = (Code::Char(swapped), hold(swapped));
+        }
+        self
     }
 
     pub fn keys(&self) -> &[Key] {
@@ -243,18 +271,21 @@ impl Board {
             false => Code::Letters,
         };
         let extra = match kind {
-            Kind::Email if letters => '@',
-            Kind::Url if letters => '/',
+            Kind::Email => '@',
+            Kind::Url => '/',
             _ => ',',
         };
         let stops = if matches!(kind, Kind::Email | Kind::Url) { DOMAINS } else { STOPS };
-        self.put(row, 0.0, if letters { 1.25 } else { 2.25 }, first, &[]);
-        if letters {
-            self.put(row, 1.25, 1.0, Code::Language, &[]);
-        }
+        self.put(row, 0.0, 1.25, first, &[]);
+        self.put(row, 1.25, 1.0, Code::Language, &[]);
         self.put(row, 2.25, 1.0, Code::Voice, &[]);
         self.put(row, 3.25, 1.0, Code::Char(extra), &[]);
-        self.put(row, 4.25, 3.5, Code::Space, &[]);
+        // 주소를 적는 칸의 기호 판에서만 띄어쓰기의 오른쪽을 나눠 쓴다.
+        let domain = if kind == Kind::Url && !letters { 1.25 } else { 0.0 };
+        self.put(row, 4.25, 3.5 - domain, Code::Space, &[]);
+        if domain > 0.0 {
+            self.put(row, 7.75 - domain, domain, Code::Domain, &[]);
+        }
         self.put(row, 7.75, 1.0, Code::Char('.'), stops);
         self.put(row, 8.75, 1.25, Code::Enter, &[]);
     }
@@ -302,7 +333,34 @@ pub fn shifted(c: char) -> char {
     }
 }
 
-/// 글자를 길게 누르면 고를 수 있는 글. 두벌식과 QWERTY에서 같은 자리에는 같은 숫자와 기호를 둔다.
+/// 숫자 줄이 있을 때, 맨 위의 글자를 길게 누르면 고를 수 있는 글. 기호 판의 같은 자리에 있는 기호가 먼저다.
+fn hold_top(c: char) -> &'static [&'static str] {
+    match c {
+        'q' => &["+"],
+        'w' => &["×"],
+        'e' => &["÷", "é", "è", "ê", "ë", "ē"],
+        'r' => &["="],
+        't' => &["/"],
+        'y' => &["_", "ý", "ÿ"],
+        'u' => &["<", "ú", "ù", "û", "ü"],
+        'i' => &[">", "í", "ì", "î", "ï"],
+        'o' => &["[", "ó", "ò", "ô", "ö", "õ", "ø", "œ"],
+        'p' => &["]"],
+        'ㅂ' => &["+", "ㅃ"],
+        'ㅈ' => &["×", "ㅉ"],
+        'ㄷ' => &["÷", "ㄸ"],
+        'ㄱ' => &["=", "ㄲ"],
+        'ㅅ' => &["/", "ㅆ"],
+        'ㅛ' => &["_"],
+        'ㅕ' => &["<"],
+        'ㅑ' => &[">"],
+        'ㅐ' => &["[", "ㅒ"],
+        'ㅔ' => &["]", "ㅖ"],
+        _ => &[],
+    }
+}
+
+/// 글자를 길게 누르면 고를 수 있는 글. 두벌식과 QWERTY에서 같은 자리에는 같은 숫자와 기호를, 기호 판의 같은 자리에 있는 것으로 둔다.
 fn hold(c: char) -> &'static [&'static str] {
     match c {
         'q' => &["1"],
@@ -315,21 +373,21 @@ fn hold(c: char) -> &'static [&'static str] {
         'i' => &["8", "í", "ì", "î", "ï"],
         'o' => &["9", "ó", "ò", "ô", "ö", "õ", "ø", "œ"],
         'p' => &["0"],
-        'a' => &["@", "á", "à", "â", "ä", "ã", "å", "æ"],
-        's' => &["#", "ß", "ś", "š"],
-        'd' => &["$"],
-        'f' => &["_"],
-        'g' => &["&"],
-        'h' => &["-"],
-        'j' => &["+"],
+        'a' => &["!", "á", "à", "â", "ä", "ã", "å", "æ"],
+        's' => &["@", "ß", "ś", "š"],
+        'd' => &["#"],
+        'f' => &["$"],
+        'g' => &["%"],
+        'h' => &["&"],
+        'j' => &["*"],
         'k' => &["("],
         'l' => &[")", "ł"],
-        'z' => &["*", "ž", "ź", "ż"],
-        'x' => &["\""],
-        'c' => &["'", "ç", "ć", "č"],
+        'z' => &["-", "ž", "ź", "ż"],
+        'x' => &["'"],
+        'c' => &["\"", "ç", "ć", "č"],
         'v' => &[":"],
         'b' => &[";"],
-        'n' => &["!", "ñ", "ń"],
+        'n' => &[",", "ñ", "ń"],
         'm' => &["?"],
         'ㅂ' => &["1", "ㅃ"],
         'ㅈ' => &["2", "ㅉ"],
@@ -341,21 +399,21 @@ fn hold(c: char) -> &'static [&'static str] {
         'ㅑ' => &["8"],
         'ㅐ' => &["9", "ㅒ"],
         'ㅔ' => &["0", "ㅖ"],
-        'ㅁ' => &["@"],
-        'ㄴ' => &["#"],
-        'ㅇ' => &["₩"],
-        'ㄹ' => &["_"],
-        'ㅎ' => &["&"],
-        'ㅗ' => &["-"],
-        'ㅓ' => &["+"],
+        'ㅁ' => &["!"],
+        'ㄴ' => &["@"],
+        'ㅇ' => &["#"],
+        'ㄹ' => &["₩"],
+        'ㅎ' => &["%"],
+        'ㅗ' => &["&"],
+        'ㅓ' => &["*"],
         'ㅏ' => &["("],
         'ㅣ' => &[")"],
-        'ㅋ' => &["*"],
-        'ㅌ' => &["\""],
-        'ㅊ' => &["'"],
+        'ㅋ' => &["-"],
+        'ㅌ' => &["'"],
+        'ㅊ' => &["\""],
         'ㅍ' => &[":"],
         'ㅠ' => &[";"],
-        'ㅜ' => &["!"],
+        'ㅜ' => &[","],
         'ㅡ' => &["?"],
         '-' => &["_", "~"],
         '+' => &["="],
@@ -363,9 +421,12 @@ fn hold(c: char) -> &'static [&'static str] {
         '(' => &["[", "{", "<"],
         ')' => &["]", "}", ">"],
         '₩' => &["$", "€", "¥", "£"],
+        '$' => &["₩", "€", "¥", "£"],
         '"' => &["“", "”"],
         '\'' => &["‘", "’"],
         '*' => &["※", "★"],
+        // 숫자 줄이 없으면 둘째 기호 판에 ™의 자리가 없다.
+        '®' => &["™"],
         _ => &[],
     }
 }
@@ -406,7 +467,9 @@ mod tests {
                     let o = other.rect;
                     let apart = x + w <= o.x + 1e-4 || o.x + o.w <= x + 1e-4 || y + h <= o.y + 1e-4;
                     assert!(apart || o.y + o.h <= y + 1e-4, "{key:?} {other:?}");
-                    assert_ne!(key.code, other.code, "{:?}", board.layer);
+                    // 아랫줄의 쉼표, `/`, `@`는 글자 판과 같은 자리에 두므로 기호 판의 위의 줄에도 있을 수 있다.
+                    let bottom = (key.rect.y - (board.rows - 1) as f32 / board.rows as f32).abs() < 1e-4;
+                    assert!(key.code != other.code || bottom && matches!(key.code, Code::Char(_)), "{key:?}");
                 }
             }
         }
@@ -462,6 +525,81 @@ mod tests {
         assert!(has(Layer::Pad, Kind::Number, '.'));
         let numbers = Board::new(latin, Kind::Password, true);
         assert_eq!((numbers.rows, numbers.find(Code::Char('7')).unwrap().rect.y), (5, 0.0));
+    }
+
+    #[test]
+    fn symbols_stay_where_the_letters_are() {
+        let latin = Layer::Letters(Language::Latin);
+        for kind in KINDS {
+            for numbers in [false, true] {
+                let letters =
+                    [Board::new(latin, kind, numbers), Board::new(Layer::Letters(Language::Hangul), kind, numbers)];
+                for symbols in [Layer::Symbols, Layer::More].map(|layer| Board::new(layer, kind, numbers)) {
+                    assert_eq!(symbols.rows, letters[0].rows);
+                    // 아랫줄의 키는 하는 일이 달라도 같은 자리에 있다.
+                    for code in [Code::Language, Code::Voice, Code::Enter, Code::Char('.'), Code::Delete] {
+                        assert_eq!(symbols.find(code).unwrap().rect, letters[0].find(code).unwrap().rect, "{code:?}");
+                    }
+                    // 글을 적는 것은 같은 글자다.
+                    let bottom = |board: &Board| {
+                        let y = (board.rows - 1) as f32 / board.rows as f32;
+                        let keys = board.keys().iter().filter(|key| (key.rect.y - y).abs() < 1e-4);
+                        keys.filter(|key| matches!(key.code, Code::Char(_))).copied().collect::<Vec<_>>()
+                    };
+                    assert_eq!(bottom(&symbols), bottom(&letters[0]));
+                    let space = symbols.find(Code::Space).unwrap().rect;
+                    assert_eq!(space.x, letters[0].find(Code::Space).unwrap().rect.x);
+                    assert_eq!(symbols.find(Code::Domain).is_some(), kind == Kind::Url);
+                }
+                // 글자 키에 작게 적힌 것은 기호 판의 같은 줄에 같은 순서로 있다. 가운데 줄은 글자가 하나 적어 `^`가 없다.
+                for letters in &letters {
+                    let symbols = Board::new(Layer::Symbols, kind, numbers);
+                    let symbols = if letters.layer == latin { symbols.with_dollar() } else { symbols };
+                    let row = |board: &Board, at: usize| {
+                        let y = at as f32 / board.rows as f32;
+                        let keys = board.keys().iter().filter(|key| (key.rect.y - y).abs() < 1e-4);
+                        keys.filter(|key| matches!(key.code, Code::Char(_))).copied().collect::<Vec<_>>()
+                    };
+                    for at in 0..letters.rows - 1 {
+                        let hints: String =
+                            row(letters, at).iter().filter_map(|key| key.hold.first().copied()).collect();
+                        let faces: String = row(&symbols, at)
+                            .iter()
+                            .filter_map(|key| if let Code::Char(c) = key.code { Some(c) } else { None })
+                            .collect();
+                        if hints.is_empty() {
+                            assert_eq!(faces, DIGITS);
+                        } else {
+                            let middle = at == letters.rows - 3;
+                            assert_eq!(hints, if middle { faces.replace('^', "") } else { faces }, "{at} {numbers}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_symbol_is_lost() {
+        // ™는 숫자 줄이 없을 때 ®에 작게 적힌다. 나머지는 모두 키가 있다.
+        const BEFORE: &str = "1234567890@#₩%&-+()/*\"':;!?~`|•√π÷×§°$€¥£_^={}\\[]<>©®™,.";
+        for kind in KINDS {
+            for numbers in [false, true] {
+                for dollar in [false, true] {
+                    let boards = [Layer::Symbols, Layer::More].map(|layer| Board::new(layer, kind, numbers));
+                    let boards = boards.map(|board| if dollar { board.with_dollar() } else { board });
+                    for c in BEFORE.chars() {
+                        let shown = |key: &Key| {
+                            key.code == Code::Char(c) || key.hold.first().is_some_and(|hint| *hint == c.to_string())
+                        };
+                        let found = boards.iter().any(|board| board.keys().iter().any(shown));
+                        assert!(found, "{c} {kind:?} {numbers}");
+                    }
+                    let first = if dollar { '$' } else { '₩' };
+                    assert!(boards[0].find(Code::Char(first)).is_some());
+                }
+            }
+        }
     }
 
     #[test]

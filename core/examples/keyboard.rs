@@ -216,9 +216,29 @@ impl Show {
             scene.down(0, 20.0, 230.0, 990);
             scene.up(0, 20.0, 230.0, 1000);
         });
-        self.add("기호", 0x1, false, late, |scene| {
-            let at = scene.keys().board().keys().iter().position(|key| key.code == Code::Layer(Layer::Symbols));
-            scene.press(Target::Key(at.expect("the key is on the board")), 0);
+        let open = |scene: &mut Scene, codes: &[Code]| {
+            for code in codes {
+                let at = scene.keys().board().keys().iter().position(|key| key.code == *code);
+                scene.press(Target::Key(at.expect("the key is on the board")), 0);
+            }
+        };
+        const SYMBOLS: Code = Code::Layer(Layer::Symbols);
+        const MORE: Code = Code::Layer(Layer::More);
+        self.add("기호", 0x1, false, late, |scene| open(scene, &[SYMBOLS]));
+        self.add("둘째 기호", 0x1, false, late, |scene| open(scene, &[SYMBOLS, MORE]));
+        self.add("숫자 줄", 0x1, false, late, |scene| scene.set_number_row(true));
+        self.add("숫자 줄과 기호", 0x1, false, late, |scene| {
+            scene.set_number_row(true);
+            open(scene, &[SYMBOLS]);
+        });
+        self.add("숫자 줄과 둘째 기호", 0x1, false, late, |scene| {
+            scene.set_number_row(true);
+            open(scene, &[SYMBOLS, MORE]);
+        });
+        self.add("주소의 영문", 0x11, false, late, |scene| scene.set_number_row(true));
+        self.add("주소의 기호", 0x11, false, late, |scene| {
+            scene.set_number_row(true);
+            open(scene, &[SYMBOLS]);
         });
         self.add("이모지", 0x1, false, late, |scene| {
             scene.press(Target::Emojis, 0);
