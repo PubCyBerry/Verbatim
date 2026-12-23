@@ -306,6 +306,7 @@ impl Controller {
             Command::UnblockNpu => self.unblock_npu(),
             Command::SetUpKeyboard => platform::set_up_keyboard(),
             Command::OpenUrl(url) => platform::open_url(url),
+            Command::Feel(haptic) => platform::feel(haptic),
             Command::Leave => platform::leave(),
             Command::ThemeChanged => platform::match_theme(),
             Command::Drawn => platform::report_drawn(),

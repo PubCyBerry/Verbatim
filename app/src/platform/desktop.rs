@@ -19,6 +19,7 @@ use tauri::WebviewWindow;
 pub use verbatim_core::download::get;
 use verbatim_core::{
     autotest::{Extra, Extras},
+    haptic::Haptic,
     keyboard::Setup,
     work::Work,
 };
@@ -75,6 +76,8 @@ pub fn report_drawn() {}
 pub fn keep_screen_on(_on: bool) {}
 
 pub fn open_url(_url: String) {}
+
+pub fn feel(_haptic: Haptic) {}
 
 pub fn leave() {}
 

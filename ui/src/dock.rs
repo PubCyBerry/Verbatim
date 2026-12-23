@@ -5,27 +5,33 @@ use std::time::Duration;
 use js_sys::Date;
 use leptos::{
     ev::{MouseEvent, PointerEvent},
+    html::Div,
     prelude::*,
 };
 use verbatim_core::{
     fmt,
+    haptic::Haptic,
     ipc::Command,
     state::{Engine, State},
 };
 use wasm_bindgen::JsCast;
-use web_sys::Element;
+use web_sys::{Element, HtmlElement};
 
 use crate::{
     bridge, calendar,
     meter::Wave,
+    motion::{on_mount, watch_size},
     nav::{Page, nav},
     overlay::Confirm,
     store::{Toast, store},
-    widgets::{Icon, icon},
+    widgets::{Capsule, Icon, icon},
 };
 
 /// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다.
 const HOLD_MS: f64 = 400.0;
+
+/// 누른 뒤 듣기 시작했다는 답을 기다리는 시간. 그동안 마이크 아이콘을 그대로 둔다.
+const STARTING: Duration = Duration::from_millis(700);
 
 const TABS: [(Page, &str, &str); 4] = [
     (Page::Home, icon::HOME, "홈"),
@@ -53,12 +59,32 @@ pub fn Dock() -> impl IntoView {
         }
     };
     let [home, history, dictionary, settings] = TABS.map(tab);
+    let at = Memo::new(move |_| nav.page().index());
+    // 마이크 버튼의 오른쪽에 있는 탭.
+    let beyond = move || at.get() > 1;
+    let place = move || format!("--at:{}", at.get());
     view! {
         <footer class="dock" class:wide=wide hidden=move || look.get().typing>
-            <nav class="tabs" inert=wide>{home} {history} <span /> {dictionary} {settings}</nav>
+            <nav class="tabs" inert=wide>
+                <i class="here" class:right=beyond style=place />
+                {home} {history} <span /> {dictionary} {settings}
+            </nav>
             <Pill wide />
         </footer>
     }
+}
+
+/// 마이크 버튼의 모습. 모두 만들어 두고 하나만 보여 주므로, 도중에 바뀌어도 겹치며 이어진다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    /// 탭 사이의 마이크 버튼.
+    Mic,
+    /// 다른 화면을 보는 동안 듣고 있음.
+    Away,
+    /// 듣는 동안의 막대.
+    Live,
+    Transcribing,
+    Resume,
 }
 
 /// 마이크 버튼이면서 듣는 동안의 막대.
@@ -70,12 +96,22 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let recording = store.watch(State::dictating);
     let transcribing = store.watch(|s| s.pending_finals > 0);
     let engine = store.watch(|s| s.engine.clone());
+    let loading = Memo::new(move |_| engine.with(|engine| matches!(engine, Engine::Loading { .. })));
 
+    let starting = RwSignal::new(false);
+    Effect::new(move || {
+        if recording.get() {
+            starting.set(false);
+        }
+    });
     // 모델이 준비되지 않았으면 이유를 알리고 받아쓰지 않는다.
     let start = move || match engine.get_untracked() {
         Engine::Ready(_) => {
             // 받아쓰는 화면에서 누르면 방금 받아쓴 글에 잇는다.
             bridge::send(Command::Start { resume: wide.get_untracked() });
+            bridge::feel(Haptic::Start);
+            starting.set(true);
+            set_timeout(move || starting.set(false), STARTING);
             nav.open(Page::Dictation);
             true
         }
@@ -87,6 +123,10 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             nav.open(Page::Models);
             false
         }
+    };
+    let stop = move || {
+        bridge::send(Command::Stop);
+        bridge::feel(Haptic::Done);
     };
 
     // 누르는 사이에 버튼의 모양이 바뀌므로, 바뀌지 않는 바깥 요소가 손가락을 따라간다.
@@ -105,7 +145,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let up = move |canceled: bool| {
         let Some(at) = pressed_at.try_update_value(Option::take).flatten() else { return };
         if canceled || Date::now() - at >= HOLD_MS {
-            bridge::send(Command::Stop);
+            stop();
         }
     };
     // 화면 낭독기나 키보드로 누르면 pointer 이벤트 없이 click만 온다.
@@ -118,7 +158,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let discarding = RwSignal::new(false);
     let discard = move || {
         bridge::send(Command::Discard);
-        nav.back();
+        nav.drop_back();
     };
     let cancel = move |_| {
         let said = store
@@ -126,57 +166,99 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             .with_untracked(|pieces| pieces.iter().any(|p| p.segment.with_untracked(|s| !s.text.is_empty())));
         if said { discarding.set(true) } else { discard() }
     };
-    let content = move || {
-        match (recording.get(), wide.get()) {
-        (true, true) => view! {
-            <button class="round press" aria-label="버리기" on:click=cancel><Icon path=icon::CLOSE /></button>
-            <Wave />
-            <Elapsed />
-            <button class="round done press" aria-label="완료" on:click=|_| bridge::send(Command::Stop)>
-                <Icon path=icon::CHECK />
-            </button>
-        }
-        .into_any(),
-        (true, false) => view! {
-            <button class="mic" aria-label="받아쓰는 화면 열기" on:click=move |_| nav.open(Page::Dictation)><Wave /></button>
-        }
-        .into_any(),
-        (false, true) if transcribing.get() => {
-            view! { <span class="mic t-head"><i class="spinner" />"전사 중"</span> }.into_any()
-        }
-        (false, true) => {
-            view! { <button class="mic t-head" on:click=click><Icon path=icon::MIC />"이어서 말하기"</button> }.into_any()
-        }
-        (false, false) => {
-            view! { <button class="mic" aria-label="받아쓰기 시작" on:click=click><Icon path=icon::MIC /></button> }.into_any()
-        }
-    }
+
+    let face = Memo::new(move |_| match (recording.get(), wide.get()) {
+        (true, true) => Face::Live,
+        (true, false) => Face::Away,
+        (false, false) => Face::Mic,
+        (false, true) if starting.get() => Face::Mic,
+        (false, true) if transcribing.get() => Face::Transcribing,
+        (false, true) => Face::Resume,
+    });
+    let on = move |this: Face| Signal::derive(move || face.get() == this);
+    // 듣기가 끝나도 막대가 사라지는 동안에는 파형을 그대로 둔다. 멈춘 파형은 다시 그리지 않는다.
+    let wave = Memo::new(move |last: Option<&Face>| match face.get() {
+        this @ (Face::Live | Face::Away) => this,
+        _ => last.copied().unwrap_or(Face::Mic),
+    });
+    // 파형이 없는 동안에도 자리는 그대로 둔다.
+    let wave_in = move |this: Face| {
+        view! { <span class="grow"><Show when=move || wave.get() == this><Wave /></Show></span> }
     };
+
+    // 막대의 폭에 대한 비율은 CSS만으로 구할 수 없다.
+    let pill = NodeRef::<Div>::new();
+    on_mount(pill, |pill| {
+        let measured = pill.clone();
+        watch_size(&pill, move || {
+            let width = f64::from(measured.offset_width());
+            let set = |name, value: String| drop(HtmlElement::style(&measured).set_property(name, &value));
+            // 좁을 때 양 끝의 원의 중심은 가운데에서 10px, 넓을 때는 끝에서 36px 떨어져 있다.
+            set("--narrow", format!("{:.4}", 20.0 / (width - 72.0).max(20.0)));
+            set("--reach", format!("{:.1}px", (width / 2.0 - 46.0).max(0.0)));
+        });
+    });
     view! {
         <div
             class="pill"
+            node_ref=pill
             class:live=recording
+            class:loading=loading
             on:pointerdown=down
             on:pointerup=move |_| up(false)
             on:pointercancel=move |_| up(true)
             on:contextmenu=|event| event.prevent_default()
         >
-            {content}
+            <Capsule />
+            <FaceBox on=on(Face::Mic) narrow=true>
+                <button class="mic" aria-label="받아쓰기 시작" on:click=click><Icon path=icon::MIC /></button>
+            </FaceBox>
+            <FaceBox on=on(Face::Away) narrow=true>
+                <button class="mic" aria-label="받아쓰는 화면 열기" on:click=move |_| nav.open(Page::Dictation)>
+                    {wave_in(Face::Away)}
+                </button>
+            </FaceBox>
+            <FaceBox on=on(Face::Live)>
+                <button class="round press" aria-label="버리기" on:click=cancel><Icon path=icon::CLOSE /></button>
+                {wave_in(Face::Live)}
+                <Elapsed />
+                <button class="round done press" aria-label="완료" on:click=move |_| stop()>
+                    <Icon path=icon::CHECK />
+                </button>
+            </FaceBox>
+            <FaceBox on=on(Face::Transcribing)>
+                <span class="mic t-head"><i class="spinner" />"전사 중"</span>
+            </FaceBox>
+            <FaceBox on=on(Face::Resume)>
+                <button class="mic t-head" on:click=click><Icon path=icon::MIC />"이어서 말하기"</button>
+            </FaceBox>
         </div>
         <Confirm open=discarding title="받아쓴 글을 버릴까요?" action="버리기" on_confirm=discard />
     }
 }
 
-/// 듣기 시작한 뒤 흐른 시간.
+#[component]
+fn FaceBox(on: Signal<bool>, #[prop(optional)] narrow: bool, children: Children) -> impl IntoView {
+    view! { <div class="face" class:on=on class:narrow=narrow inert=move || !on.get()>{children()}</div> }
+}
+
+/// 듣기 시작한 뒤 흐른 시간. 듣기를 마치면 마지막 값에 멈춘다.
 #[component]
 fn Elapsed() -> impl IntoView {
-    let since = store().watch(|s| s.recording_since);
-    let now = RwSignal::new(calendar::now());
-    let timer = set_interval_with_handle(move || now.set(calendar::now()), Duration::from_secs(1)).ok();
-    on_cleanup(move || {
-        if let Some(timer) = timer {
+    let store = store();
+    let since = store.watch(|s| s.recording_since);
+    let recording = store.watch(State::dictating);
+    let text = RwSignal::new(fmt::clock(0));
+    Effect::new(move |timer: Option<Option<IntervalHandle>>| {
+        if let Some(timer) = timer.flatten() {
             timer.clear();
         }
+        let since = since.get();
+        let tick = move || text.set(fmt::clock(calendar::now().saturating_sub(since)));
+        recording.get().then(|| {
+            tick();
+            set_interval_with_handle(tick, Duration::from_secs(1)).ok()
+        })?
     });
-    view! { <span class="elapsed t-caption num">{move || fmt::clock(now.get().saturating_sub(since.get()))}</span> }
+    view! { <span class="elapsed t-caption num">{text}</span> }
 }

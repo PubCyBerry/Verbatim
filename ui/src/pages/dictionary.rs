@@ -1,12 +1,14 @@
 //! 사전. 받아쓴 글에 다르게 적힌 말을 사전의 단어로 고친다.
 
-use leptos::prelude::*;
+use leptos::{html::Div, prelude::*};
 use verbatim_core::{dictionary::Entry, ipc::Command};
 
 use crate::{
     bridge,
+    motion::on_mount,
     overlay::Sheet,
     reading::follow,
+    rows::watch_rows,
     store::store,
     widgets::{Button, IconButton, icon},
 };
@@ -23,6 +25,8 @@ pub fn DictionaryPage() -> impl IntoView {
             <button on:click=move |_| editing.set(Some(entry.clone()))><p class="t-head">{word}</p>{heard}</button>
         }
     };
+    let list = NodeRef::<Div>::new();
+    on_mount(list, |list| watch_rows(&list));
     view! {
         <section class="page">
             <header class="bar">
@@ -33,7 +37,7 @@ pub fn DictionaryPage() -> impl IntoView {
                 when=move || entries.with(|entries| !entries.is_empty())
                 fallback=|| view! { <p class="empty">"이름이나 전문 용어를 넣으면"<br />"받아쓴 글에서 바르게 고칩니다"</p> }
             >
-                <div class="list words"><For each=move || entries.get() key=|entry| entry.clone() children=row /></div>
+                <div class="list words" node_ref=list><For each=move || entries.get() key=|entry| entry.clone() children=row /></div>
             </Show>
             <EntrySheet editing />
         </section>

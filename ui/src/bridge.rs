@@ -3,6 +3,7 @@
 use leptos::prelude::window;
 use serde::Serialize;
 use verbatim_core::{
+    haptic::Haptic,
     ipc::{Command, Event},
     settings::Change,
 };
@@ -54,6 +55,10 @@ pub fn send(command: Command) {
 
 pub fn change(change: Change) {
     send(Command::Change(change));
+}
+
+pub fn feel(haptic: Haptic) {
+    send(Command::Feel(haptic));
 }
 
 /// 뒤로 가기를 누를 때마다 `on_back`을 부른다. 앱을 끝내는 기본 동작은 하지 않게 된다.

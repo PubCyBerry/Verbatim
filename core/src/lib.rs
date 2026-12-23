@@ -9,6 +9,7 @@ pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 pub mod fmt;
+pub mod haptic;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inflate;
 pub mod ipc;
@@ -21,6 +22,7 @@ pub mod record;
 pub mod sample;
 pub mod settings;
 pub mod speaker;
+pub mod spring;
 pub mod state;
 pub mod text;
 pub mod vad;

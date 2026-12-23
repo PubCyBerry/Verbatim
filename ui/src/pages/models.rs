@@ -7,7 +7,7 @@ use verbatim_core::{
     fmt,
     ipc::Command,
     settings::Change,
-    state::{FileState, NpuState},
+    state::{FileState, NpuState, Transfer},
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     overlay::{Confirm, Sheet},
     reading::follow,
     store::{Store, store},
-    widgets::{Button, Fact, Icon, IconButton, Progress, Tag, download_label, icon},
+    widgets::{Button, Fact, Icon, IconButton, Phase, Progress, Tag, download_label, icon, phase_of, verifying},
 };
 
 /// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
@@ -63,17 +63,18 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
     let file = store.watch(move |s| s.model(model).file);
     let device = device_of(store, model);
     let used = in_use(store, model);
-    let trailing = move || match file.get() {
-        FileState { transfer: Some(_), .. } => ().into_any(),
-        FileState { installed: true, .. } => {
-            view! { <Show when=move || used.get()><span class="accent"><Icon path=icon::CHECK /></span></Show> }
+    let phase = phase_of(file);
+    let trailing = move || match phase.get() {
+        Phase::Moving => ().into_any(),
+        Phase::Installed => {
+            view! { <Show when=move || used.get()><span class="accent pop"><Icon path=icon::CHECK /></span></Show> }
                 .into_any()
         }
-        _ => view! { <span class="ink-3"><Icon path=icon::DOWNLOAD /></span> }.into_any(),
+        Phase::Missing => view! { <span class="ink-3"><Icon path=icon::DOWNLOAD /></span> }.into_any(),
     };
-    let details = move || match file.get().transfer {
-        Some(transfer) => view! { <Progress transfer /> }.into_any(),
-        None => view! { <Specs model device /> }.into_any(),
+    let details = move || match phase.get() {
+        Phase::Moving => view! { <Progress transfer=Signal::derive(move || file.get().transfer) /> }.into_any(),
+        _ => view! { <Specs model device /> }.into_any(),
     };
     view! {
         <button on:click=move |_| opened.set(Some(model))>
@@ -136,17 +137,18 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
         bridge::change(if model.is_diarizer() { Change::Diarize(true) } else { Change::Model(model) });
         open.set(false);
     };
-    let actions = move || match file.get() {
-        FileState { transfer: Some(transfer), .. } => view! {
-            <Progress transfer />
+    let phase = phase_of(file);
+    let actions = move || match phase.get() {
+        Phase::Moving => view! {
+            <Progress transfer=Signal::derive(move || file.get().transfer) />
             <Button
                 text="받기 취소"
-                disabled=transfer.verifying
+                disabled=Signal::derive(move || verifying(file.get()))
                 on_press=move || bridge::send(Command::CancelDownload(model))
             />
         }
         .into_any(),
-        FileState { installed: true, .. } => view! {
+        Phase::Installed => view! {
             <Button
                 text=Signal::derive(move || if used.get() { "사용 중" } else { "사용하기" }.to_owned())
                 class="primary"
@@ -156,9 +158,9 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             <Button text="지우기" class="plain" on_press=move || deleting.set(true) />
         }
         .into_any(),
-        file => view! {
+        Phase::Missing => view! {
             <Button
-                text=download_label(file, model.size_bytes)
+                text=Signal::derive(move || download_label(file.get(), model.size_bytes))
                 class="primary"
                 on_press=move || bridge::send(Command::Download(model))
             />
@@ -195,32 +197,38 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
 #[component]
 fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
     let state = store().watch(move |s| s.model(model).npu.clone().unwrap_or_default());
-    let content = move || {
+    let file = Memo::new(move |_| state.with(|npu| npu.file));
+    // 받는 동안에는 진행 상황만 바뀌므로 줄을 새로 만들지 않는다.
+    let settled = Memo::new(move |_| {
         let NpuState { file, check } = state.get();
+        NpuState { file: FileState { transfer: file.transfer.map(|_| Transfer::default()), ..file }, check }
+    });
+    let content = move || {
+        let NpuState { file: settled, check } = settled.get();
         let failure = check.and_then(|check| check.failure);
-        if let Some(transfer) = file.transfer {
+        if settled.transfer.is_some() {
             let cancel = move || bridge::send(Command::CancelNpuDownload(model));
             return view! {
-                <span class="grow">"NPU용 encoder"<Progress transfer /></span>
-                <Button text="취소" class="small" disabled=transfer.verifying on_press=cancel />
+                <span class="grow">"NPU용 encoder"<Progress transfer=Signal::derive(move || file.get().transfer) /></span>
+                <Button text="취소" class="small" disabled=Signal::derive(move || verifying(file.get())) on_press=cancel />
             }
             .into_any();
         }
-        if let Some(reason) = failure.filter(|_| file.installed) {
+        if let Some(reason) = failure.filter(|_| settled.installed) {
             return view! {
                 <span class="grow">"NPU 결과 검증 실패"<span class="detail t-caption danger">{reason}</span></span>
                 <Button text="다시 검증" class="small" on_press=move || bridge::send(Command::RecheckNpu(model)) />
             }
             .into_any();
         }
-        let status = if file.installed { "NPU로 실행합니다" } else { "없어서 CPU로 실행합니다" };
+        let status = if settled.installed { "NPU로 실행합니다" } else { "없어서 CPU로 실행합니다" };
         let action = match &npu.download {
-            _ if file.installed => {
+            _ if settled.installed => {
                 view! { <Button text="지우기" class="small" on_press=move || bridge::send(Command::DeleteNpu(model)) /> }.into_any()
             }
             Some(source) => view! {
                 <Button
-                    text=download_label(file, source.compressed_bytes)
+                    text=Signal::derive(move || download_label(file.get(), source.compressed_bytes))
                     class="small"
                     on_press=move || bridge::send(Command::DownloadNpu(model))
                 />

@@ -3,8 +3,11 @@
 use leptos::{ev::MouseEvent, prelude::*};
 use verbatim_core::{
     fmt,
+    haptic::Haptic,
     state::{FileState, Transfer},
 };
+
+use crate::bridge;
 
 /// 24 x 24 크기의 선 아이콘. 굵기와 끝 모양은 style.css의 `.icon`이 정한다.
 pub mod icon {
@@ -65,6 +68,15 @@ pub fn Button(
     view! { <button class=format!("button press {class}") disabled=disabled on:click=press>{text}</button> }
 }
 
+/// 폭과 높이가 바뀌는 알약 모양의 면.
+///
+/// 상자의 크기를 바꾸면 프레임마다 다시 배치하고 그리게 된다. 양 끝의 원을 옮기고 가운데를 늘이면 어느 순간에도 모서리가
+/// 찌그러지지 않으면서 transform만 바뀐다.
+#[component]
+pub fn Capsule() -> impl IntoView {
+    view! { <span class="capsule"><i class="middle" /><i class="left" /><i class="right" /></span> }
+}
+
 /// 양자화 수준이나 상태를 적는 작은 표지.
 #[component]
 pub fn Tag(#[prop(into)] text: String, #[prop(optional, into)] on: Signal<bool>) -> impl IntoView {
@@ -114,7 +126,11 @@ pub fn SwitchRow(
             class="row"
             role="switch"
             aria-checked=move || checked.get().to_string()
-            on:click=move |_| on_change(!checked.get_untracked())
+            on:click=move |_| {
+                let on = !checked.get_untracked();
+                bridge::feel(if on { Haptic::On } else { Haptic::Off });
+                on_change(on);
+            }
         >
             <span class="grow">{title}{detail}</span>
             <i class="switch" />
@@ -128,25 +144,56 @@ pub fn Fact(#[prop(into)] label: Signal<String>, #[prop(into)] value: Signal<Str
     view! { <div><p class="t-label num">{value}</p><p class="t-caption ink-3">{label}</p></div> }
 }
 
-/// 파일을 받거나 검증하는 진행 상황.
+/// 파일을 받거나 검증하는 진행 상황. 받고 있지 않으면 마지막 상황을 그대로 보여 준다.
 #[component]
-pub fn Progress(transfer: Transfer) -> impl IntoView {
-    let Transfer { done_bytes, total_bytes, bytes_per_sec, verifying } = transfer;
-    let done = done_bytes as f64 / total_bytes.max(1) as f64;
-    let speed = (bytes_per_sec > 0).then(|| view! { <span>{fmt::bytes(bytes_per_sec)}"/초"</span> });
-    let text = if verifying {
-        view! { <span>"파일 검증 중"</span> }.into_any()
-    } else {
-        view! { <span>{fmt::bytes(done_bytes)}" / "{fmt::bytes(total_bytes)}</span>{speed} }.into_any()
+pub fn Progress(#[prop(into)] transfer: Signal<Option<Transfer>>) -> impl IntoView {
+    let transfer = Memo::new(move |last: Option<&Transfer>| transfer.get().or(last.copied()).unwrap_or_default());
+    let verifying = Memo::new(move |_| transfer.with(|t| t.verifying));
+    let done = move || {
+        let Transfer { done_bytes, total_bytes, .. } = transfer.get();
+        format!("--done:{:.3}", done_bytes as f64 / total_bytes.max(1) as f64)
+    };
+    let text = move || {
+        if verifying.get() {
+            return view! { <span>"파일 검증 중"</span> }.into_any();
+        }
+        let text = move || {
+            let Transfer { done_bytes, total_bytes, .. } = transfer.get();
+            format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes))
+        };
+        let speed = move || {
+            let speed = transfer.with(|t| t.bytes_per_sec);
+            (speed > 0).then(|| view! { <span>{fmt::bytes(speed)}"/초"</span> })
+        };
+        view! { <span>{text}</span> {speed} }.into_any()
     };
     view! {
         <div class="progress">
-            <div class="track" class:unknown=verifying>
-                <i style:transform=(!verifying).then(|| format!("scaleX({done:.3})")) />
-            </div>
+            <div class="track" class:unknown=verifying><i style=done /></div>
             <p class="meta t-caption ink-2 num">{text}</p>
         </div>
     }
+}
+
+/// 파일이 기기에 있는지 여부. 받는 동안 진행 상황이 바뀔 때마다 부품을 새로 만들지 않도록 진행 상황과 나눠 읽는다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Missing,
+    /// 받거나 검증하는 중.
+    Moving,
+    Installed,
+}
+
+pub fn phase_of(file: Memo<FileState>) -> Memo<Phase> {
+    Memo::new(move |_| match file.get() {
+        FileState { transfer: Some(_), .. } => Phase::Moving,
+        FileState { installed: true, .. } => Phase::Installed,
+        _ => Phase::Missing,
+    })
+}
+
+pub fn verifying(file: FileState) -> bool {
+    file.transfer.is_some_and(|transfer| transfer.verifying)
 }
 
 /// 파일을 받는 버튼에 적는 글. 받다 만 파일이 있으면 남은 크기를 적는다.

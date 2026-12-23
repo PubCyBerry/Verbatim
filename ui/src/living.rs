@@ -6,24 +6,36 @@
 use std::time::Duration;
 
 use leptos::{html::Span, prelude::*};
-use verbatim_core::text::unspaced;
+use verbatim_core::{
+    spring::{GLIDE, SNAP},
+    text::unspaced,
+};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, Node, Text};
 
-use crate::motion::{self, Curve, MOVE_MS, Motion, animate, slide};
+use crate::motion::{self, Motion, animate, fade_in, slide};
 
 /// 새 낱말들이 모두 나타나기 시작할 때까지의 시간. 다음 중간 결과가 오기 전에 끝난다.
-const FLOW_MS: usize = 420;
+const FLOW_MS: usize = 360;
+
+/// 확정된 글이 앞에서부터 모두 진해지기 시작할 때까지의 시간과, 낱말 하나에 쓰는 시간의 한계.
+const INK_MS: usize = 260;
+const INK_STEP_MS: usize = 14;
 
 /// 낱말 하나가 앞 낱말보다 늦게 나타나는 시간의 범위.
-const STEP_MS: (usize, usize) = (22, 80);
+const STEP_MS: (usize, usize) = (6, 60);
 
 /// 확정된 글을 글 하나로 되돌릴 때까지 기다리는 시간.
 const SETTLE: Duration = Duration::from_millis(1600);
 
 /// 구간의 글 한 조각. `pending`이면 아직 확정되지 않은 글이다.
 #[component]
-pub fn LivingText(#[prop(into)] text: Signal<String>, #[prop(into)] pending: Signal<bool>) -> impl IntoView {
+pub fn LivingText(
+    #[prop(into)] text: Signal<String>,
+    #[prop(into)] pending: Signal<bool>,
+    /// 방금 말한 글인지 여부. 아니면 처음 보여 줄 때 움직이지 않는다.
+    fresh: bool,
+) -> impl IntoView {
     let node = NodeRef::<Span>::new();
     let shown = StoredValue::new(None::<Vec<String>>);
     let settling = StoredValue::new(None::<TimeoutHandle>);
@@ -33,7 +45,7 @@ pub fn LivingText(#[prop(into)] text: Signal<String>, #[prop(into)] pending: Sig
         let new = tokens(&text);
         let part: &Element = node.unchecked_ref();
         match shown.get_value() {
-            // 이미 받아쓴 글을 여는 것이므로 움직이지 않는다.
+            None if fresh => replace(part, &[], &new),
             None => part.set_text_content(Some(&text)),
             Some(old) if old == new => {}
             Some(old) => replace(part, &old, &new),
@@ -43,6 +55,8 @@ pub fn LivingText(#[prop(into)] text: Signal<String>, #[prop(into)] pending: Sig
             timer.clear();
         }
         if !pending {
+            let step = (INK_MS / tokens(&text).len().max(1)).min(INK_STEP_MS);
+            let _ = node.style(("--step", format!("{step}ms")));
             let settle = move || {
                 if let Some(part) = node_of(node) {
                     part.set_text_content(Some(&text));
@@ -194,7 +208,7 @@ fn replace(part: &Element, old: &[String], new: &[String]) {
             sharpen(&word);
             replaced = replaced.saturating_sub(1);
         } else {
-            enter(&word, (entered * step) as i32);
+            enter(&word, Duration::from_millis((entered * step) as u64));
             entered += 1;
         }
     }
@@ -202,10 +216,10 @@ fn replace(part: &Element, old: &[String], new: &[String]) {
     for (element, (left, top)) in movable.into_iter().zip(before) {
         let (new_left, new_top) = place(element);
         if top == new_top {
-            slide(element, left - new_left, 0, Curve::Spring);
+            slide(element, left - new_left, 0, SNAP);
         } else {
             // 다른 줄로 넘어가면 가로질러 옮기지 않고 새 자리에서 나타난다.
-            enter(element, 0);
+            enter(element, Duration::ZERO);
         }
     }
 }
@@ -214,7 +228,7 @@ fn replace(part: &Element, old: &[String], new: &[String]) {
 fn rewrite(part: &Element, word: &Element, old: &str, new: &str, index: usize) {
     let (old, text) = (old.trim_end(), new.trim_end());
     if let Some(grown) = text.strip_prefix(old).filter(|grown| !grown.is_empty()) {
-        enter(&insert(word, grown, index, None), 0);
+        enter(&insert(word, grown, index, None), Duration::ZERO);
     } else if old != text {
         word.set_text_content(Some(text));
     }
@@ -224,30 +238,33 @@ fn rewrite(part: &Element, word: &Element, old: &str, new: &str, index: usize) {
     }
 }
 
-/// 살짝 아래에서 튀어 올라오며 나타난다.
-fn enter(element: &Element, delay_ms: i32) {
-    let from = [("opacity", "0".to_owned()), ("transform", "translateY(0.45em) scale(0.86)".to_owned())];
-    animate(element, &from, Motion { delay_ms, ..Motion::default() });
+/// 살짝 아래에서 커지며 올라와 자리를 잡는다.
+fn enter(element: &Element, delay: Duration) {
+    fade_in(element, delay);
+    animate(element, "transform", "translateY(0.4em) scale(0.84)", "none", Motion::spring(SNAP).after(delay));
 }
 
-/// 제자리에서 흐릿한 상태에서 또렷해진다.
+/// 고친 낱말. 읽던 자리에서 눈을 옮기지 않도록 거의 제자리에서 나타난다.
 fn sharpen(element: &Element) {
-    let from = [("opacity", "0".to_owned()), ("filter", "blur(5px)".to_owned())];
-    animate(element, &from, Motion { curve: Curve::Glide, duration_ms: MOVE_MS * 2 / 3, ..Motion::default() });
+    fade_in(element, Duration::ZERO);
+    animate(element, "transform", "scale(0.92)", "none", Motion::spring(SNAP));
 }
 
 /// 글이 길어져 위로 밀려 올라간 만큼 아래에서 미끄러져 올라오게 한다. `node`는 글 전체, `scroller`는 그 글을 스크롤하는 요소.
 pub fn follow_growth(node: &HtmlElement, scroller: &HtmlElement) {
     let hidden = |scroller: &HtmlElement| (scroller.scroll_height() - scroller.client_height()).max(0);
     let before = StoredValue::new(hidden(scroller));
-    let (text, scroller) = (node.clone(), scroller.clone());
+    let (text, resized) = (node.clone(), scroller.clone());
+    // 글이 아니라 글을 보여 주는 자리가 줄어든 만큼은 글이 길어진 것으로 보지 않는다.
+    motion::watch_size(scroller, move || before.set_value(hidden(&resized)));
+    let scroller = scroller.clone();
     motion::watch_size(node, move || {
         let now = hidden(&scroller);
         let grown = now - before.get_value();
         before.set_value(now);
         // 지난 글을 읽고 있으면 움직이지 않는다.
         if grown > 0 && scroller.scroll_top().abs() <= 1 {
-            slide(&text, 0, grown, Curve::Glide);
+            slide(&text, 0, grown, GLIDE);
         }
     });
 }

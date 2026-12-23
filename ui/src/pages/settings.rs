@@ -1,7 +1,9 @@
 //! 설정과, 그 안의 "고급".
 
 use leptos::prelude::*;
-use verbatim_core::{catalog, ipc::Command, keyboard::Setup, record::Keep, settings::Change, state::WordSource};
+use verbatim_core::{
+    catalog, haptic::Haptic, ipc::Command, keyboard::Setup, record::Keep, settings::Change, state::WordSource,
+};
 
 use crate::{
     bridge,
@@ -175,29 +177,34 @@ fn Slider(
     let (min, max, step) = range;
     let draft = RwSignal::new(value.get_untracked());
     Effect::new(move || draft.set(value.get()));
-    let filled = move || f64::from(draft.get().saturating_sub(min)) / f64::from((max - min).max(1)) * 100.0;
+    let done =
+        move || format!("--done:{:.3}", f64::from(draft.get().saturating_sub(min)) / f64::from((max - min).max(1)));
     let read = |event: &leptos::ev::Event| event_target_value(event).parse().ok();
     view! {
         <label class="slider">
             <span class="line"><span class="grow">{title}</span><span class="ink-2 num">{move || show(draft.get())}</span></span>
-            <input
-                type="range"
-                min=min
-                max=max
-                step=step
-                prop:value=move || draft.get().to_string()
-                style=move || format!("--filled: {:.1}%", filled())
-                on:input=move |event| {
-                    if let Some(value) = read(&event) {
-                        draft.set(value);
+            <span class="rail" style=done>
+                <input
+                    type="range"
+                    min=min
+                    max=max
+                    step=step
+                    prop:value=move || draft.get().to_string()
+                    on:input=move |event| {
+                        if let Some(value) = read(&event).filter(|&v| v != draft.get_untracked()) {
+                            draft.set(value);
+                            bridge::feel(Haptic::Tick);
+                        }
                     }
-                }
-                on:change=move |event| {
-                    if let Some(value) = read(&event).filter(|&v| v != value.get_untracked()) {
-                        bridge::change(change(value));
+                    on:change=move |event| {
+                        if let Some(value) = read(&event).filter(|&v| v != value.get_untracked()) {
+                            bridge::change(change(value));
+                        }
                     }
-                }
-            />
+                />
+                <i class="track"><i /></i>
+                <i class="knob" />
+            </span>
         </label>
     }
 }

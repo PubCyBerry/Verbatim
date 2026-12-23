@@ -4,6 +4,7 @@ use leptos::prelude::*;
 use verbatim_core::{
     catalog::{self, LANGUAGES},
     fmt,
+    haptic::Haptic,
     ipc::Command,
     record::{Source, Summary},
     settings::Change,
@@ -127,7 +128,8 @@ fn DeleteRecord(record: Memo<u64>) -> impl IntoView {
     let delete = move || {
         bridge::send(Command::DeleteRecord(record.get_untracked()));
         store.toast.set(Some(Toast { text: "기록을 지웠습니다".to_owned(), undo: true }));
-        nav.back();
+        bridge::feel(Haptic::Discard);
+        nav.drop_back();
     };
     view! { <IconButton icon=icon::TRASH label="기록 지우기" on_press=delete /> }
 }
@@ -161,15 +163,15 @@ pub fn RecordRow(summary: Summary) -> impl IntoView {
     let current = store.watch(move |s| s.session.as_ref().is_some_and(|session| session.record == id));
     let open = move |_| {
         if current.get_untracked() {
-            nav.open(Page::Dictation);
+            nav.unfold(Page::Dictation, id);
         } else {
             store.record.set(None);
             bridge::send(Command::OpenRecord(id));
-            nav.open(Page::Record);
+            nav.unfold(Page::Record, id);
         }
     };
     view! {
-        <button on:click=open>
+        <button data-record=id.to_string() on:click=open>
             <p class="clamp">{preview}</p>
             <p class="meta t-caption ink-3 num">
                 <span>{calendar::time(id)}</span>

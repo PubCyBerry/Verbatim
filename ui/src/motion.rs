@@ -1,12 +1,15 @@
-//! 움직임. 스프링의 모양은 style.css의 토큰(`--spring`, `--glide`)에 있다.
+//! 움직임. 스프링과 지속 시간은 [`verbatim_core::spring`]에서 정하고, 여기서는 그 값을 CSS와 Web Animations API로 옮긴다.
 //!
 //! 자리가 바뀐 것은 이미 새 자리에 놓은 뒤, 있던 자리에서 새 자리로 옮겨 오는 것처럼 보이게 한다. transform과 opacity만 바꾸므로
 //! 움직이는 동안 글을 다시 배치하지 않는다.
 
+use std::{cell::RefCell, time::Duration};
+
 use js_sys::{Array, Object, Reflect};
-use leptos::prelude::*;
+use leptos::{html::ElementType, prelude::*};
+use verbatim_core::spring::{FADE_IN, FADE_OUT, GLIDE, MORPH, PRESSED, PRESSED_WIDE, SNAP, Spring, TOUCH};
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{Element, HtmlElement, ResizeObserver};
+use web_sys::{Animation, Element, HtmlElement, ResizeObserver};
 
 #[wasm_bindgen]
 extern "C" {
@@ -15,90 +18,164 @@ extern "C" {
     type Animated;
 
     #[wasm_bindgen(method)]
-    fn animate(this: &Animated, keyframes: &Array, options: &Object);
-}
+    fn animate(this: &Animated, keyframes: &Array, options: &Object) -> Animation;
 
-/// 움직임 하나가 끝까지 걸리는 시간. style.css의 `--t-move`와 같다.
-pub const MOVE_MS: i32 = 520;
-
-#[derive(Clone, Copy)]
-pub enum Curve {
-    /// 목표를 살짝 지나쳤다가 돌아온다.
-    Spring,
-    /// 지나치지 않고 멈춘다.
-    Glide,
+    #[wasm_bindgen(js_namespace = CSS, js_name = supports)]
+    fn css_supports(property: &str, value: &str) -> bool;
 }
 
 /// 움직임을 줄이도록 설정한 기기인지 여부.
-fn reduced() -> bool {
+pub fn reduced() -> bool {
     let query = window().match_media("(prefers-reduced-motion: reduce)").ok().flatten();
     query.is_some_and(|query| query.matches())
 }
 
-fn easing(curve: Curve) -> String {
+/// 스프링을 CSS의 easing으로 적은 것. `linear()`를 모르는 WebView에서는 지나치지 않는 곡선으로 대신한다.
+fn easing(spring: Spring) -> String {
     thread_local! {
-        static SPRING: String = token("--spring");
-        static GLIDE: String = token("--glide");
+        static KNOWN: RefCell<Vec<(Spring, String)>> = const { RefCell::new(Vec::new()) };
     }
-    match curve {
-        Curve::Spring => SPRING.with(String::clone),
-        Curve::Glide => GLIDE.with(String::clone),
-    }
+    KNOWN.with_borrow_mut(|known| {
+        if let Some((_, easing)) = known.iter().find(|(s, _)| *s == spring) {
+            return easing.clone();
+        }
+        let easing = if css_supports("transition-timing-function", "linear(0, 1)") {
+            spring.easing()
+        } else {
+            "cubic-bezier(0.2, 0.9, 0.3, 1)".to_owned()
+        };
+        known.push((spring, easing.clone()));
+        easing
+    })
 }
 
-/// style.css에 있는 토큰의 값.
-fn token(name: &str) -> String {
-    let style = document().document_element().and_then(|root| window().get_computed_style(&root).ok().flatten());
-    let value = style.and_then(|style| style.get_property_value(name).ok()).unwrap_or_default();
-    if value.is_empty() { "ease-out".to_owned() } else { value.trim().to_owned() }
+/// 움직임의 토큰을 정의하는 CSS. 이름은 `verbatim_core::spring`의 이름과 같다.
+pub fn tokens() -> String {
+    let springs = [("touch", TOUCH), ("snap", SNAP), ("glide", GLIDE), ("morph", MORPH)];
+    let springs =
+        springs.map(|(name, spring)| format!("--{name}:{}ms {};", spring.duration().as_millis(), easing(spring)));
+    let fades = [("fade-in", FADE_IN), ("fade-out", FADE_OUT)];
+    let fades = fades.map(|(name, time)| format!("--{name}:{}ms ease;", time.as_millis()));
+    let pressed = format!("--pressed:{PRESSED};--pressed-wide:{PRESSED_WIDE};");
+    format!(":root{{{}{}{pressed}}}", springs.concat(), fades.concat())
+}
+
+/// 움직임 하나의 빠르기.
+#[derive(Clone, Copy)]
+pub enum Curve {
+    Spring(Spring),
+    /// 일정한 시간 동안 바뀐다. 투명도에 쓴다.
+    Fade(Duration),
 }
 
 /// 요소가 움직이는 방법.
+#[derive(Clone, Copy)]
 pub struct Motion {
     pub curve: Curve,
-    pub duration_ms: i32,
-    pub delay_ms: i32,
+    pub delay: Duration,
     /// 진행 중인 움직임에 더할지 여부. 더하면 움직이는 도중에 다시 움직여도 끊기지 않는다.
     pub add: bool,
+    /// 끝난 뒤에도 끝의 모양으로 둘지 여부. 곧 없앨 요소에 쓴다.
+    pub hold: bool,
 }
 
-impl Default for Motion {
-    fn default() -> Self {
-        Self { curve: Curve::Spring, duration_ms: MOVE_MS, delay_ms: 0, add: false }
+impl Motion {
+    pub const fn spring(spring: Spring) -> Self {
+        Self { curve: Curve::Spring(spring), delay: Duration::ZERO, add: false, hold: false }
+    }
+
+    pub const fn fade(time: Duration) -> Self {
+        Self { curve: Curve::Fade(time), ..Self::spring(GLIDE) }
+    }
+
+    pub const fn after(self, delay: Duration) -> Self {
+        Self { delay, ..self }
+    }
+
+    pub const fn added(self) -> Self {
+        Self { add: true, ..self }
+    }
+
+    pub const fn held(self) -> Self {
+        Self { hold: true, ..self }
     }
 }
 
-/// `from`의 모양에서 지금의 모양으로 움직인다. `from`은 CSS 속성의 이름과 값.
-pub fn animate(element: &Element, from: &[(&str, String)], motion: Motion) {
+fn object(pairs: &[(&str, JsValue)]) -> Object {
+    let object = Object::new();
+    for (name, value) in pairs {
+        Reflect::set(&object, &(*name).into(), value).expect("a new object accepts any key");
+    }
+    object
+}
+
+/// CSS 속성 하나를 `from`에서 `to`로 움직인다. 움직임을 줄이도록 설정한 기기에서는 움직이지 않고 `None`을 돌려준다.
+pub fn animate(element: &Element, property: &str, from: &str, to: &str, motion: Motion) -> Option<Animation> {
     if reduced() {
-        return;
+        return None;
     }
-    let object = |pairs: &[(&str, JsValue)]| {
-        let object = Object::new();
-        for (name, value) in pairs {
-            Reflect::set(&object, &(*name).into(), value).expect("a new object accepts any key");
-        }
-        object
+    let (time, easing) = match motion.curve {
+        Curve::Spring(spring) => (spring.duration(), easing(spring)),
+        Curve::Fade(time) => (time, "ease".to_owned()),
     };
-    let start: Vec<_> = from.iter().map(|(name, value)| (*name, value.into())).collect();
-    let rest = |name| if name == "opacity" { "1" } else { "none" };
-    let end: Vec<_> = from.iter().map(|&(name, _)| (name, rest(name).into())).collect();
     let options = object(&[
-        ("duration", motion.duration_ms.into()),
-        ("delay", motion.delay_ms.into()),
-        ("easing", easing(motion.curve).into()),
-        ("fill", "backwards".into()),
+        ("duration", (time.as_millis() as f64).into()),
+        ("delay", (motion.delay.as_millis() as f64).into()),
+        ("easing", easing.into()),
+        ("fill", if motion.hold { "both" } else { "backwards" }.into()),
         ("composite", if motion.add { "add" } else { "replace" }.into()),
     ]);
-    element.unchecked_ref::<Animated>().animate(&Array::of2(&object(&start), &object(&end)), &options);
+    let keyframes = Array::of2(&object(&[(property, from.into())]), &object(&[(property, to.into())]));
+    Some(element.unchecked_ref::<Animated>().animate(&keyframes, &options))
+}
+
+/// CSS 속성 하나를 같은 간격으로 나눈 값들을 따라 움직인다.
+pub fn follow_path(element: &Element, property: &str, values: &[String], time: Duration) -> Animation {
+    let keyframes: Array = values.iter().map(|value| object(&[(property, value.into())])).collect();
+    let options = object(&[("duration", (time.as_millis() as f64).into())]);
+    element.unchecked_ref::<Animated>().animate(&keyframes, &options)
+}
+
+/// 움직임이 끝나면 `then`을 부른다. 도중에 취소하면 부르지 않는다. 움직이지 않으면 바로 부른다.
+pub fn when_done(animation: Option<&Animation>, then: impl FnOnce() + 'static) {
+    match animation {
+        Some(animation) => animation.set_onfinish(Some(Closure::once_into_js(then).unchecked_ref())),
+        None => then(),
+    }
 }
 
 /// `dx`, `dy`만큼 떨어진 곳에서 지금 자리로 옮겨 온다.
-pub fn slide(element: &Element, dx: i32, dy: i32, curve: Curve) {
+pub fn slide(element: &Element, dx: i32, dy: i32, spring: Spring) {
     if (dx, dy) != (0, 0) {
         let from = format!("translate({dx}px, {dy}px)");
-        animate(element, &[("transform", from)], Motion { curve, add: true, ..Motion::default() });
+        animate(element, "transform", &from, "none", Motion::spring(spring).added());
     }
+}
+
+/// 투명한 상태에서 나타난다.
+pub fn fade_in(element: &Element, delay: Duration) {
+    animate(element, "opacity", "0", "1", Motion::fade(FADE_IN).after(delay));
+}
+
+/// 화면에서 뺀 요소를 `host`의 맨 앞에 그림으로만 다시 넣는다. 누르거나 읽을 수 없다. 움직임이 끝나면 부른 쪽에서 없앤다.
+pub fn haunt(host: &Element, gone: &Element) {
+    let _ = gone.set_attribute("inert", "");
+    let _ = gone.set_attribute("aria-hidden", "true");
+    let _ = gone.class_list().add_1("gone");
+    let _ = host.insert_before(gone, host.first_child().as_ref());
+}
+
+/// 요소가 화면에 붙을 때마다 `f`를 부른다. `NodeRef::on_load`는 없어졌던 요소를 다시 만들면 패닉을 일으킨다.
+pub fn on_mount<E>(node: NodeRef<E>, f: impl Fn(E::Output) + 'static)
+where
+    E: ElementType,
+    E::Output: JsCast + Clone + 'static,
+{
+    Effect::new(move || {
+        if let Some(element) = node.get() {
+            untrack(|| f(element));
+        }
+    });
 }
 
 /// 요소의 크기가 바뀔 때마다 `on_change`를 부른다. 화면에 그리기 전에 부르므로 여기서 시작한 움직임은 깜빡이지 않는다.

@@ -51,17 +51,10 @@
   --r-l: 28px;
   --r-full: 999px;
 
-  /* 움직임. spring은 목표를 살짝 지나쳤다가 돌아오고, glide는 지나치지 않고 멈춘다. */
-  --spring: cubic-bezier(0.3, 1.4, 0.5, 1);
-  --glide: cubic-bezier(0.2, 0.9, 0.3, 1);
-  --fade: cubic-bezier(0.3, 0, 0.3, 1);
-  --t-fast: 140ms;
-  --t-base: 260ms;
-  --t-move: 520ms;
-  /* 창이 닫히는 시간. overlay.rs의 CLOSING과 같아야 한다. */
-  --t-close: 200ms;
+  /* 움직임의 토큰(--touch, --snap, --glide, --morph, --fade-in, --fade-out, --pressed, --pressed-wide)은 motion.rs가
+     정의한다. 음성 키보드와 같은 값을 쓰도록 core/src/spring.rs에서 정한다. */
 
-  /* 운영체제가 화면의 가장자리를 가리는 폭. 앱이 알려 준다(app.rs의 style_of). */
+  /* 운영체제가 화면의 가장자리를 가리는 폭. 앱이 알려 준다(app.rs의 insets). */
   --inset-top: 0px;
   --inset-right: 0px;
   --inset-bottom: 0px;
@@ -69,20 +62,6 @@
 
   /* 화면 아래의 막대가 차지하는 높이. */
   --dock: 64px;
-}
-
-@supports (transition-timing-function: linear(0, 1)) {
-  :root {
-    /* 감쇠비 0.62와 0.82인 스프링의 위치. */
-    --spring: linear(
-      0, 0.068, 0.228, 0.422, 0.612, 0.777, 0.905, 0.995, 1.05, 1.077, 1.083, 1.077, 1.063, 1.047, 1.031, 1.018, 1.007,
-      1, 0.996, 0.993, 0.993, 0.994, 0.995, 0.996, 0.997, 0.999, 1
-    );
-    --glide: linear(
-      0, 0.039, 0.133, 0.253, 0.38, 0.502, 0.612, 0.707, 0.786, 0.849, 0.899, 0.936, 0.963, 0.982, 0.995, 1.004, 1.008,
-      1.01, 1.011, 1.011, 1.01, 1.008, 1.007, 1.006, 1.004, 1.003, 1
-    );
-  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -163,6 +142,12 @@ button:disabled {
   opacity: 0.4;
 }
 
+[inert] { pointer-events: none; }
+
+/* 사라지는 모습만 보여 주는 요소. 다시 화면에 넣을 때 나타나는 움직임이 처음부터 되풀이되지 않게 한다. */
+.gone,
+.gone * { animation: none !important; }
+
 ul {
   padding: 0;
   list-style: none;
@@ -208,16 +193,82 @@ ul {
 
 .icon.small { width: 18px; height: 18px; stroke-width: 2; }
 
-/* 누르면 살짝 작아졌다가 튀어 돌아온다. */
-.press {
-  transition: transform var(--t-move) var(--spring), background-color var(--t-fast) var(--fade), opacity var(--t-fast);
+/* 누르면 바로 작아지고, 손을 떼면 살짝 지나쳤다가 돌아온다. */
+.press { transition: transform var(--snap), opacity var(--fade-in); }
+.press:active { transform: scale(var(--pressed)); transition: transform var(--touch), opacity var(--fade-in); }
+
+/* 폭이 화면만 한 줄은 조금만 작아지고, 눌린 면이 드러난다. */
+.group > button,
+.list > button {
+  position: relative;
+  isolation: isolate;
 }
 
-.press:active {
-  transform: scale(0.96);
-  transition-duration: 90ms, var(--t-fast), var(--t-fast);
-  transition-timing-function: var(--fade);
+.group > button::after,
+.list > button::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--fill);
+  content: "";
+  opacity: 0;
+  transition: opacity 320ms ease;
 }
+
+.list > button::after { inset: 2px calc(-1 * var(--s3)); border-radius: var(--r-s); }
+
+.group > button:active::after,
+.list > button:active::after { opacity: 1; transition-duration: 60ms; }
+
+.list > button > *,
+.group > button > * { transition: transform var(--snap); }
+
+.list > button:active > *,
+.group > button:active > * { transform: scale(var(--pressed-wide)); transition: transform var(--touch); }
+
+/* 다른 것으로 바뀌며 나타나는 것. */
+.appear { animation: appear var(--fade-in) backwards; }
+.pop { animation: appear var(--fade-in), pop var(--snap); }
+
+@keyframes appear {
+  from { opacity: 0; }
+}
+
+@keyframes pop {
+  from { transform: scale(0.6); }
+}
+
+/* 양 끝의 원과 그 사이를 채우는 면. --size는 가장 클 때의 높이다. */
+.capsule {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.capsule > i {
+  position: absolute;
+  inset: 0;
+  transition: transform var(--morph);
+}
+
+.capsule > .middle { right: calc(var(--size) / 2); left: calc(var(--size) / 2); }
+
+.capsule > .left::before,
+.capsule > .right::before {
+  position: absolute;
+  left: 0;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  content: "";
+  transition: transform var(--morph), background-color var(--fade-in);
+}
+
+.capsule > .right::before { right: 0; left: auto; }
+
+.capsule > .middle,
+.capsule > .left::before,
+.capsule > .right::before { background: var(--back); }
 
 .icon-button {
   display: grid;
@@ -295,9 +346,10 @@ ul {
   padding: 3px;
   border-radius: var(--r-full);
   background: var(--fill);
-  transition: background-color var(--t-base) var(--fade);
+  transition: background-color var(--fade-in);
 }
 
+/* 누르고 있으면 손잡이가 커지고, 떼면 건너간다. */
 .switch::after {
   display: block;
   width: 22px;
@@ -306,11 +358,15 @@ ul {
   background: #ffffff;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.24);
   content: "";
-  transition: transform var(--t-move) var(--spring);
+  transition: transform var(--snap), background-color var(--fade-in);
 }
 
+.group > button > .switch { transition: background-color var(--fade-in); }
 [aria-checked="true"] > .switch { background: var(--ink); }
 [aria-checked="true"] > .switch::after { background: var(--on-ink); transform: translateX(18px); }
+.group > button:active > .switch { transform: none; transition: background-color var(--fade-in); }
+.group > button:active > .switch::after { transform: scale(1.12); transition: transform var(--touch); }
+.group > [aria-checked="true"]:active > .switch::after { transform: translateX(18px) scale(1.12); }
 
 .track {
   height: 4px;
@@ -319,16 +375,18 @@ ul {
   background: var(--fill);
 }
 
+/* 받은 크기는 0.5초마다 온다. 다음 값이 올 때까지 이어서 늘어난다. */
 .track > i {
   display: block;
   height: 100%;
   border-radius: 2px;
   background: var(--ink);
+  transform: scaleX(var(--done));
   transform-origin: left;
-  transition: transform var(--t-move) var(--glide);
+  transition: transform 500ms linear;
 }
 
-.track.unknown > i { width: 40%; animation: sweep 1.2s var(--fade) infinite; }
+.track.unknown > i { width: 40%; animation: sweep 1.2s ease-in-out infinite; }
 
 .progress { margin-top: var(--s2); }
 .progress > .meta { margin-top: var(--s1); }
@@ -346,7 +404,7 @@ ul {
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
-  animation: turn 0.9s linear infinite;
+  animation: turn 0.9s linear infinite, appear var(--fade-in);
 }
 
 @keyframes turn {
@@ -388,15 +446,23 @@ ul {
   content: "";
 }
 
-.group > button.row:active { background: var(--fill); }
-
 .section { margin-top: var(--s8); }
 .section > h2 { margin-bottom: var(--s2); }
 
-/* 바탕 위에 바로 놓는 목록. 줄 사이에 선만 긋는다. */
+/* 바탕 위에 바로 놓는 목록. 줄 사이에 선만 긋는다. 줄이 바뀔 때의 움직임은 rows.rs가 만든다. */
+.list { position: relative; }
+
+.bar + .list.section { margin-top: var(--s8); }
+/* 자리(top)에는 바깥 여백이 이미 들어 있다. */
+.list > .gone { position: absolute; right: 0; left: 0; margin: 0 !important; }
+
+.list > h2 { padding: 0; border: 0; }
+.list > h2:not(:first-child) { margin-top: var(--s8); }
+.list > :has(+ h2) { border-bottom: 0; }
+
 .bar + .list { margin-top: var(--s3); }
 
-.list > * {
+.list > :where(:not(h2)) {
   display: block;
   width: 100%;
   padding: var(--s4) 0;
@@ -404,8 +470,6 @@ ul {
 }
 
 .list > :last-child { border-bottom: 0; }
-.list > button { transition: opacity var(--t-fast); }
-.list > button:active { opacity: 0.5; }
 .list > * > .meta { margin-top: var(--s1); }
 .list .facts { margin-top: var(--s3); }
 
@@ -416,7 +480,10 @@ ul {
   min-height: 56px;
 }
 
+.choice > .icon { opacity: 0; transition: transform var(--snap), opacity var(--fade-out); }
+.list > .choice:not([aria-checked="true"]) > .icon { transform: scale(0.6); }
 .choice[aria-checked="true"] { font-weight: 600; }
+.choice[aria-checked="true"] > .icon { opacity: 1; transition: transform var(--snap), opacity var(--fade-in); }
 
 .field {
   display: flex;
@@ -443,6 +510,7 @@ input::-webkit-search-cancel-button { display: none; }
   padding: 28vh var(--s5) 0;
   color: var(--ink-2);
   text-align: center;
+  animation: appear var(--fade-in) 80ms backwards;
 }
 
 .form,
@@ -461,33 +529,54 @@ input::-webkit-search-cancel-button { display: none; }
   padding: var(--s3) var(--s4) var(--s2);
 }
 
-input[type="range"] {
+/* 손잡이는 단계 사이를 이어서 따라간다. 입력란은 손가락만 받고 보이지 않는다. */
+.rail {
+  position: relative;
   display: block;
-  width: 100%;
   height: 32px;
-  appearance: none;
 }
 
-input[type="range"]::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(to right, var(--ink) var(--filled), var(--fill) var(--filled));
+.rail > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
 }
 
-input[type="range"]::-webkit-slider-thumb {
+.rail > :not(input) { pointer-events: none; }
+.rail > .track { position: absolute; top: 14px; right: 0; left: 0; }
+.rail > .track > i { transition: transform var(--touch); }
+
+.knob {
+  position: absolute;
+  top: 5px;
+  right: 22px;
+  left: 0;
+  transform: translateX(calc(var(--done) * 100%));
+  transition: transform var(--touch);
+}
+
+.knob::before {
+  display: block;
   width: 22px;
   height: 22px;
-  margin-top: -9px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.32);
-  appearance: none;
-  transition: transform var(--t-base) var(--spring);
+  content: "";
+  transition: transform var(--snap);
 }
 
-input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
+.rail > input:active ~ .knob::before { transform: scale(1.2); transition: transform var(--touch); }
+.rail > input:focus-visible ~ .knob::before { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 화면의 틀 --------------------------------------------------------------- */
+
+/* 화면이 바뀔 때의 움직임은 stage.rs가 만든다. */
+main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
+
+.page.over { z-index: 1; }
 
 .page {
   position: absolute;
@@ -496,11 +585,6 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
     calc(var(--inset-bottom) + var(--dock) + var(--s10)) calc(var(--inset-left) + var(--s5));
   overflow-y: auto;
   overscroll-behavior: contain;
-  animation: page-in var(--t-base) var(--fade);
-}
-
-@keyframes page-in {
-  from { opacity: 0; transform: translateY(6px); }
 }
 
 .bar {
@@ -516,6 +600,34 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
 .page > .about { margin: var(--s6) var(--s1) 0; }
 .page > .list + .section { margin-top: var(--s6); }
 .page > p.t-caption { margin-top: var(--s4); }
+
+/* 찾기. 오른쪽 버튼에서 입력란이 왼쪽으로 펼쳐진다. */
+.bar.search { position: relative; }
+.search > h1 { transition: opacity var(--fade-in), transform var(--glide); }
+
+.search > .field {
+  --size: 48px;
+  --back: var(--surface);
+  position: absolute;
+  inset: 0 52px 0 0;
+  background: none;
+  opacity: 0;
+  transition: opacity var(--fade-out);
+}
+
+.search > .field > :not(.capsule) { position: relative; opacity: 0; transform: translateX(32px); transition: opacity var(--fade-out), transform var(--morph); }
+.search > .field > .capsule > .left { transform: translateX(calc(100% - var(--size))); }
+.search > .field > .capsule > .middle { transform: scaleX(0); transform-origin: right; }
+
+.search.open > h1 { opacity: 0; transform: translateX(-16px); transition: opacity var(--fade-out), transform var(--glide); }
+.search.open > .field { opacity: 1; transition: opacity var(--fade-in); }
+.search.open > .field > :not(.capsule) { opacity: 1; transform: none; transition: opacity var(--fade-in) 110ms, transform var(--morph); }
+.search.open > .field > .capsule > i { transform: none; }
+
+/* 같은 자리에서 서로 바뀌는 두 아이콘. */
+.swap { display: grid; }
+.swap > * { grid-area: 1 / 1; transition: opacity var(--fade-in), transform var(--snap); }
+.swap > .off { opacity: 0; transform: rotate(-45deg) scale(0.6); }
 
 /* 홈 ---------------------------------------------------------------------- */
 
@@ -537,21 +649,24 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   margin-top: var(--s6);
 }
 
-.days > i {
+/* 막대는 요일과 같은 칸에 놓는다. 높이는 rolling.rs의 BAR, NO_BAR와 같다. */
+.bars { display: contents; }
+
+.bars > i {
   height: calc(var(--h) * 72px + 4px);
   border-radius: 4px;
   background: var(--fill);
   transform-origin: bottom;
-  animation: grow var(--t-move) var(--spring) backwards;
-  animation-delay: calc(var(--i) * 18ms);
 }
 
-.days > i.now { background: var(--ink); }
+.bars > i.now { background: var(--ink); }
 .days > span { margin-top: var(--s2); color: var(--ink-3); text-align: center; }
 
-@keyframes grow {
-  from { transform: scaleY(0); }
-}
+/* 수가 바뀌면 바뀐 숫자만 굴러 들어온다. */
+.rolling { white-space: pre; }
+.rolling > span { position: relative; display: inline-block; }
+.rolling > span > i { position: absolute; right: 0; font-style: normal; }
+.rolling b { display: inline-block; font-weight: inherit; }
 
 .facts {
   display: grid;
@@ -623,7 +738,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
 .flow > .prose { margin-bottom: auto; padding-bottom: var(--s4); }
 
 .para + .para { margin-top: var(--s5); }
-.para > .speaker { height: 24px; animation: unfold var(--t-move) var(--glide), pop var(--t-move) var(--spring); }
+.para > .speaker { height: 24px; }
 
 .para > p {
   font-size: 20px;
@@ -634,11 +749,11 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   -webkit-user-select: text;
 }
 
-/* 확정되지 않은 글. 확정되면 앞의 낱말부터 차례로 진해진다. */
+/* 확정되지 않은 글. 확정되면 앞의 낱말부터 차례로 진해진다. 차례의 간격(--step)은 living.rs가 정한다. */
 .part.pending { color: var(--ink-3); }
 
 /* 낱말마다 따로 움직인다. 움직임은 motion.rs가 만든다. */
-.word { display: inline-block; transform-origin: left bottom; transition: color 420ms var(--fade) calc(var(--i) * 12ms); }
+.word { display: inline-block; transform-origin: left bottom; transition: color 280ms ease calc(var(--i) * var(--step, 0ms)); }
 .word .word { transition: none; }
 
 .caret {
@@ -649,6 +764,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   border-radius: 50%;
   background: var(--accent);
   vertical-align: 3px;
+  animation: pop var(--snap);
 }
 
 .caret::after {
@@ -669,7 +785,6 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   gap: var(--s2);
   width: fit-content;
   color: var(--ink-2);
-  animation: pop var(--t-move) var(--spring) backwards;
   transform-origin: left;
 }
 
@@ -680,16 +795,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   background: var(--color);
 }
 
-@keyframes pop {
-  from { opacity: 0; transform: scale(0.8); }
-}
-
-.cast { flex: none; height: 52px; padding-top: var(--s3); animation: unfold var(--t-move) var(--glide), pop var(--t-move) var(--glide); }
-
-/* 자리를 벌리면서 나타난다. */
-@keyframes unfold {
-  from { height: 0; padding-top: 0; }
-}
+.cast { position: relative; z-index: 1; flex: none; height: 52px; padding-top: var(--s3); }
 
 .speakers {
   display: flex;
@@ -699,18 +805,22 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
 
 .speakers > .speaker { flex: none; min-height: 32px; }
 
+/* 막대는 모두 전체의 폭이고, 말한 비율만큼 줄여 옆으로 민다. */
 .shares {
-  display: flex;
-  gap: 2px;
+  position: relative;
   height: 4px;
   margin-top: var(--s1);
+  overflow: hidden;
+  border-radius: 2px;
 }
 
 .shares > i {
-  flex: var(--share) 0 0;
-  border-radius: 2px;
+  position: absolute;
+  inset: 0;
   background: var(--color);
-  transition: flex-grow var(--t-move) var(--glide);
+  transform: translateX(calc(var(--from) * 100%)) scaleX(var(--share));
+  transform-origin: left;
+  transition: transform var(--glide);
 }
 
 /* 아래 막대 --------------------------------------------------------------- */
@@ -745,50 +855,80 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   border-radius: var(--r-full);
   background: var(--raised);
   box-shadow: var(--shadow);
-  transition: opacity var(--t-base) var(--fade), transform var(--t-move) var(--glide);
+  transition: opacity var(--fade-in) 60ms, transform var(--glide);
 }
+
+/* 고른 탭의 바탕. 마이크 버튼의 뒤를 지나 옆 탭으로 옮겨 간다. */
+.here {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: var(--s2);
+  width: calc((100% - 2 * var(--s2) - 76px) / 4);
+  border-radius: var(--r-full);
+  background: var(--fill);
+  opacity: 0.6;
+  transform: translateX(calc(var(--at) * 100%));
+  transition: transform var(--glide);
+}
+
+.here.right { transform: translateX(calc(var(--at) * 100% + 76px)); }
 
 .tab {
   display: grid;
   place-items: center;
   align-content: center;
   gap: 2px;
+  position: relative;
   height: 100%;
   color: var(--ink-3);
 }
 
+.tab { transition: transform var(--snap), color var(--fade-in); }
+.tab:active { transition: transform var(--touch), color var(--fade-in); }
 .tab[aria-current] { color: var(--ink); }
-.tab[aria-current] .icon { stroke-width: 2.2; }
 
-.dock.wide .tabs { opacity: 0; pointer-events: none; transform: scale(0.94); }
+.dock.wide .tabs { opacity: 0; transform: scale(0.94); transition: opacity var(--fade-out), transform var(--glide); }
 
-/* 마이크 버튼이면서 듣는 동안의 막대. 가운데에서 양쪽으로 늘어난다. */
+/* 마이크 버튼이면서 듣는 동안의 막대. 상자는 늘 막대의 크기이고, 면(.capsule)이 가운데에서 양쪽으로 늘어난다. */
 .pill {
-  position: absolute;
-  inset: 8px calc(50% - 34px);
-  display: flex;
-  align-items: center;
-  overflow: hidden;
-  border-radius: var(--r-full);
+  --size: 72px;
   --back: var(--ink);
-  background: var(--back);
+  position: absolute;
+  inset: -4px 0;
   color: var(--on-ink);
+  pointer-events: none;
   touch-action: none;
-  transition: inset var(--t-move) var(--spring), background-color var(--t-base) var(--fade),
-    color var(--t-base) var(--fade), transform var(--t-move) var(--spring);
+  transition: transform var(--snap), color var(--fade-in);
 }
 
-.pill:active:not(.live) { transform: scale(0.94); }
-.dock.wide .pill { inset: -4px 0; }
+.dock:not(.wide) .pill:active { transform: scale(var(--pressed)); transition: transform var(--touch), color var(--fade-in); }
 .dock.wide .pill.live { --back: var(--pill); color: var(--on-pill); }
 
-.pill > button {
-  display: grid;
-  flex: none;
-  place-items: center;
+.pill .middle { transition: transform var(--morph), background-color var(--fade-in); }
+
+/* 탭 사이에 있을 때는 폭 68px, 높이 48px. */
+.dock:not(.wide) .pill .left { transform: translateX(calc(50% - 46px)); }
+.dock:not(.wide) .pill .right { transform: translateX(calc(-50% + 46px)); }
+.dock:not(.wide) .pill .middle { transform: scale(var(--narrow), calc(2 / 3)); }
+.dock:not(.wide) .pill .left::before,
+.dock:not(.wide) .pill .right::before { transform: scale(calc(2 / 3)); }
+
+.face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--fade-out), visibility 0s 110ms;
 }
 
-.pill > .mic {
+.face.narrow { inset: 12px calc(50% - 34px); }
+.face.on { visibility: visible; opacity: 1; transition: opacity var(--fade-in) 40ms, visibility 0s; }
+.face.on > :is(button, .mic) { pointer-events: auto; }
+
+.face > .mic {
   display: flex;
   flex: 1;
   min-width: 0;
@@ -798,21 +938,32 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   height: 100%;
 }
 
-.pill > .round {
+/* 모델을 여는 동안에는 아직 누를 수 없음을 흐리게 나타내고, 다 열면 또렷해진다. */
+.narrow .icon { transition: transform var(--snap), opacity var(--fade-in); }
+.pill.loading .narrow .icon { opacity: 0.4; transform: scale(0.88); }
+
+.face > .round {
+  display: grid;
+  flex: none;
+  place-items: center;
   width: 48px;
   height: 48px;
   margin: 0 12px;
   border-radius: 50%;
   background: var(--pill-fill);
-  animation: pop var(--t-move) var(--spring) backwards;
 }
 
-.pill > .round.done { background: var(--on-pill); color: var(--pill); }
+.face > .round.done { background: var(--on-pill); color: var(--pill); }
+
+/* 양쪽 버튼은 면의 양 끝에 있는 원과 중심을 맞춰, 마이크가 있던 가운데에서 함께 나오고 들어간다. */
+.dock:not(.wide) .face > .round { transform: translateX(var(--reach)) scale(calc(2 / 3)); }
+.dock:not(.wide) .face > .round.done { transform: translateX(calc(-1 * var(--reach))) scale(calc(2 / 3)); }
+.face > .round:not(:active) { transition: transform var(--morph); }
 
 .elapsed { min-width: 32px; margin-left: var(--s2); color: var(--on-pill-2); text-align: right; }
 
 /* 탭 사이에 있는 동안에는 좁은 폭에 맞춘다. */
-.mic > .wave { margin: 0 16px; }
+.narrow .wave { margin: 0 16px; }
 
 .wave {
   position: relative;
@@ -829,7 +980,11 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
   width: 24px;
   background: linear-gradient(to right, var(--back), transparent);
   content: "";
+  opacity: 0;
 }
+
+/* 막대의 색이 다 바뀐 뒤에 흐려야 경계가 보이지 않는다. */
+.on .wave::after { opacity: 1; transition: opacity var(--fade-in) 180ms; }
 
 .strip {
   display: flex;
@@ -856,56 +1011,48 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
 .window { display: contents; }
 
 dialog {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
   padding: 0;
+  overflow: hidden;
   border: 0;
   outline: 0;
+  background: none;
   color: var(--ink);
 }
 
-dialog::backdrop {
+dialog[open] { display: flex; }
+
+dialog::backdrop { background: none; }
+
+.scrim {
+  position: absolute;
+  inset: 0;
   background: var(--scrim);
-  animation: fade-in var(--t-close) var(--fade);
 }
 
-.closing dialog::backdrop { animation: fade-in var(--t-close) var(--fade) reverse forwards; }
-
-@keyframes fade-in {
-  from { opacity: 0; }
-}
-
+/* 위로 당겨도 바닥이 드러나지 않도록 spring.rs의 STRETCH만큼 화면 아래에 더 둔다. */
 .sheet {
-  --dragged: 0px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 560px;
-  max-height: calc(100% - var(--inset-top) - var(--s4));
-  margin: auto auto 0;
+  max-height: calc(100% - var(--inset-top) - var(--s4) + 28px);
+  margin: auto auto -28px;
+  padding-bottom: 28px;
   overflow: hidden;
   border-radius: var(--r-l) var(--r-l) 0 0;
   background: var(--raised);
-  animation: slide-in var(--t-move) var(--glide);
-  transform: translateY(var(--dragged));
-  transition: transform var(--t-base) var(--glide);
-}
-
-.sheet[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.closing .sheet { animation: slide-out var(--t-close) ease-in forwards; }
-
-@keyframes slide-in {
-  from { transform: translateY(100%); }
-}
-
-@keyframes slide-out {
-  to { transform: translateY(100%); }
+  touch-action: none;
 }
 
 .handle {
   flex: none;
+  display: block;
   height: 28px;
-  touch-action: none;
 }
 
 .handle::after {
@@ -924,18 +1071,21 @@ dialog::backdrop {
     calc(var(--inset-left) + var(--s5));
   overflow-y: auto;
   overscroll-behavior: contain;
+  touch-action: pan-y;
 }
+
+/* 맨 위에서 아래로 끄는 것은 글을 스크롤하지 않고 패널을 내린다. */
+.sheet > .content.at-top { touch-action: pan-down; }
 
 .confirm {
+  position: relative;
   width: min(400px, 100% - 48px);
   margin: auto;
+  padding: var(--s6) var(--s6) var(--s5);
   border-radius: var(--r-l);
   background: var(--raised);
-  animation: pop var(--t-move) var(--spring);
 }
 
-.closing .confirm { animation: fade-in var(--t-close) reverse forwards; }
-.confirm > .content { padding: var(--s6) var(--s6) var(--s5); }
 .confirm p { margin-top: var(--s2); }
 .confirm .actions { margin-top: var(--s6); }
 
@@ -952,38 +1102,42 @@ dialog::backdrop {
   right: var(--s5);
   bottom: calc(var(--inset-bottom) + var(--dock) + var(--s8));
   left: var(--s5);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s4);
   max-width: 440px;
-  min-height: 48px;
   margin: 0 auto;
-  padding: var(--s3) var(--s4) var(--s3) var(--s5);
-  border-radius: var(--r-l);
-  background: var(--ink);
-  color: var(--on-ink);
   opacity: 0;
   pointer-events: none;
-  transform: translateY(12px) scale(0.96);
-  transition: opacity var(--t-base) var(--fade), transform var(--t-move) var(--spring);
+  transform: translateY(20px) scale(0.94);
+  transition: opacity var(--fade-out), transform var(--glide);
 }
-
-.toast .undo { margin: -6px calc(-1 * var(--s1)) -6px 0; background: none; color: inherit; text-decoration: underline; text-underline-offset: 4px; }
 
 .toast.shown {
   opacity: 1;
   pointer-events: auto;
   transform: none;
+  transition: opacity var(--fade-in), transform var(--snap);
 }
+
+.toast > .card {
+  min-height: 48px;
+  padding: var(--s3) var(--s4) var(--s3) var(--s5);
+  border-radius: var(--r-l);
+  background: var(--ink);
+  color: var(--on-ink);
+  touch-action: pan-y;
+}
+
+.toast .line { min-height: 24px; gap: var(--s4); }
+.toast .undo { margin: -6px calc(-1 * var(--s1)) -6px 0; background: none; color: inherit; text-decoration: underline; text-underline-offset: 4px; }
 
 /* 움직임을 줄이도록 설정한 기기에서는 자리만 바꾼다. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
+    animation-delay: 0s !important;
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
     transition-duration: 1ms !important;
   }
 }

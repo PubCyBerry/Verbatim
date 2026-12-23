@@ -1,5 +1,7 @@
 //! 앱이 보낸 상태. 값이 바뀌면 그 값을 쓰는 부분만 다시 그린다.
 
+use std::collections::HashMap;
+
 use leptos::prelude::*;
 use verbatim_core::{
     dictionary::Entry,
@@ -26,6 +28,15 @@ pub struct Store {
     pub found: RwSignal<Option<Vec<u64>>>,
     pub toast: RwSignal<Option<Toast>>,
     pub look: RwSignal<Look>,
+    /// 홈에서 마지막으로 보여 준 값. 다시 열었을 때 달라진 값만 움직인다.
+    pub shown: StoredValue<Shown>,
+}
+
+#[derive(Clone, Default)]
+pub struct Shown {
+    pub texts: HashMap<&'static str, String>,
+    /// 날마다 받아쓴 시간을 나타내는 막대의 높이. 0~1.
+    pub bars: Vec<f64>,
 }
 
 /// 구간 하나와 그 내용이 바뀌는 것을 알리는 signal.
@@ -62,13 +73,15 @@ impl Store {
             found: RwSignal::default(),
             toast: RwSignal::default(),
             look: RwSignal::default(),
+            shown: StoredValue::default(),
         }
     }
 
     pub fn apply(self, event: Event) {
         match event {
             Event::State(state) => {
-                if !state.recording {
+                // 듣기가 끝난 뒤에도 막대가 사라지는 동안에는 파형을 보여 준다.
+                if state.recording && !self.state.with_untracked(|before| before.recording) {
                     self.meter.clear();
                 }
                 self.state.set(*state);

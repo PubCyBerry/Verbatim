@@ -1,5 +1,7 @@
 //! 받아쓴 글을 이어 읽는 문단으로 보여 준다. 받아쓰는 화면과 기록이 함께 쓴다.
 
+use std::collections::HashSet;
+
 use leptos::{html, prelude::*};
 use verbatim_core::{
     fmt,
@@ -7,13 +9,17 @@ use verbatim_core::{
     prose,
     record::speaker_name,
     speaker::{Cast, Word},
+    spring::{FADE_OUT, GLIDE, SNAP},
     state::{Segment, SegmentState},
 };
+
+use web_sys::Element;
 
 use crate::{
     bridge, calendar,
     living::{LivingText, follow_growth},
     meter::Caret,
+    motion::{Motion, animate, fade_in, on_mount, slide},
     overlay::Sheet,
     store::Piece,
     widgets::{Button, Fact},
@@ -31,6 +37,10 @@ struct Text {
     record: Signal<u64>,
     /// 자세히 보고 있는 구간의 번호.
     inspected: RwSignal<Option<i32>>,
+    /// 새로 생긴 것이 자리를 벌리며 나타나는지 여부. 이미 있던 글을 열 때는 움직이지 않는다.
+    moving: Signal<bool>,
+    /// 한 번이라도 보여 준 구간. 화자를 알게 되어 문단을 다시 나눠도 읽은 글이 다시 나타나지 않게 한다.
+    seen: StoredValue<HashSet<i32>>,
 }
 
 impl Text {
@@ -52,7 +62,13 @@ pub fn Reading(
     follow_end: bool,
 ) -> impl IntoView {
     let cast = Memo::new(move |_| read(pieces, |segments| Cast::of(segments)));
-    let text = Text { pieces, cast, names, record, inspected: RwSignal::new(None) };
+    let opened = RwSignal::new(false);
+    request_animation_frame(move || {
+        opened.try_set(true);
+    });
+    let moving = Signal::derive(move || opened.get() && live.get());
+    let text =
+        Text { pieces, cast, names, record, inspected: RwSignal::new(None), moving, seen: StoredValue::default() };
     let (flow, body) = (NodeRef::<html::Div>::new(), NodeRef::<html::Div>::new());
     let at_end = RwSignal::new(true);
     let scrolled = move |_| {
@@ -87,7 +103,7 @@ pub fn Reading(
         let last = Memo::new(move |_| live.get() && outline.with(|all| all.last().is_some_and(|o| o.key == key)));
         view! {
             <div class="para">
-                {move || speaker.get().map(|speaker| view! { <Speaker speaker names /> })}
+                {move || speaker.get().map(|speaker| view! { <Speaker speaker text /> })}
                 <p>
                     <For each=parts key=|part| *part children=move |part| view! { <Part text part /> " " } />
                     <Show when=move || last.get()><Caret /></Show>
@@ -103,7 +119,7 @@ pub fn Reading(
                 <div class="prose" node_ref=body>
                     <For each=move || outline.get() key=|o| o.key children=paragraph />
                     <Show when=silent>
-                        <div class="para"><p><span class="part pending">"듣고 있습니다"</span><Caret /></p></div>
+                        <div class="para appear"><p><span class="part pending">"듣고 있습니다"</span><Caret /></p></div>
                     </Show>
                 </div>
             </div>
@@ -144,12 +160,14 @@ fn Part(text: Text, part: (i32, usize)) -> impl IntoView {
         let mut runs = segment.with(|segment| text.cast.with(|cast| prose::runs(segment, cast)));
         if run < runs.len() { runs.swap_remove(run).1 } else { String::new() }
     });
+    let first = text.seen.try_update_value(|seen| seen.insert(id)).unwrap_or_default();
+    let fresh = first && text.moving.get_untracked();
     let press = move |_| {
         if !pending.get_untracked() {
             text.inspected.set(Some(id));
         }
     };
-    view! { <span on:click=press><LivingText text=content pending /></span> }
+    view! { <span on:click=press><LivingText text=content pending fresh /></span> }
 }
 
 fn color(speaker: i32) -> String {
@@ -157,12 +175,33 @@ fn color(speaker: i32) -> String {
 }
 
 #[component]
-fn Speaker(speaker: i32, names: Signal<Vec<(i32, String)>>) -> impl IntoView {
+fn Speaker(speaker: i32, text: Text) -> impl IntoView {
+    let node = NodeRef::<html::Span>::new();
+    on_mount(node, move |name| {
+        if text.moving.get_untracked() {
+            show_up(&name);
+            // 이름이 차지한 자리만큼 그 아래의 글이 밀려 내려간다.
+            let height = name.offset_height();
+            let mut below = name.next_element_sibling();
+            let mut paragraph = name.parent_element();
+            while let Some(element) = below {
+                slide(&element, 0, -height, GLIDE);
+                below = paragraph.and_then(|p| p.next_element_sibling());
+                paragraph = below.clone();
+            }
+        }
+    });
     view! {
-        <span class="speaker t-label" style=color(speaker)>
-            <i />{move || names.with(|names| speaker_name(names, speaker))}
+        <span class="speaker t-label" style=color(speaker) node_ref=node>
+            <i />{move || text.names.with(|names| speaker_name(names, speaker))}
         </span>
     }
+}
+
+fn show_up(element: &Element) {
+    // 있던 글이 비켜난 자리에 나타나야 글과 겹치지 않는다.
+    fade_in(element, FADE_OUT);
+    animate(element, "transform", "scale(0.9)", "none", Motion::spring(SNAP).after(FADE_OUT));
 }
 
 /// 대화에 참여한 화자와 각자 말한 비율. 화자가 한 명이면 보여 주지 않는다. 화자를 누르면 이름을 붙인다.
@@ -184,12 +223,34 @@ fn Speakers(text: Text) -> impl IntoView {
             </button>
         }
     };
-    let bar = move |speaker: i32| {
-        view! { <i style=move || format!("--share: {}; {}", share(speaker).max(1), color(speaker)) /> }
+    // 앞의 화자들이 말한 비율의 합에서 시작한다. 막대 사이에는 0.6%를 비운다.
+    let from = move |speaker: i32| {
+        text.cast
+            .with(|cast| cast.shares().iter().take_while(|(s, _)| *s != speaker).map(|(_, share)| *share).sum::<u32>())
     };
+    let bar = move |speaker: i32| {
+        let style = move || {
+            let (from, share) = (f64::from(from(speaker)) / 100.0, f64::from(share(speaker)) / 100.0);
+            format!("--from:{from:.2};--share:{:.3};{}", (share - 0.006).max(0.004), color(speaker))
+        };
+        view! { <i style=style /> }
+    };
+    let node = NodeRef::<html::Div>::new();
+    on_mount(node, move |cast| {
+        if text.moving.get_untracked() {
+            show_up(&cast);
+            // 글이 화면보다 길면 아래 끝에 맞춰져 있어 밀려 내려가지 않는다.
+            let paper = cast.next_element_sibling();
+            let flow = paper.as_ref().and_then(|paper| paper.query_selector(".flow").ok().flatten());
+            let hidden = flow.map_or(0, |flow| flow.scroll_height() - flow.client_height());
+            if let Some(paper) = paper {
+                slide(&paper, 0, -(cast.offset_height() - hidden).max(0), GLIDE);
+            }
+        }
+    });
     view! {
         <Show when=move || several.get()>
-            <div class="cast">
+            <div class="cast" node_ref=node>
                 <div class="speakers"><For each=move || speakers.get() key=|s| *s children=legend /></div>
                 <div class="shares"><For each=move || speakers.get() key=|s| *s children=bar /></div>
             </div>

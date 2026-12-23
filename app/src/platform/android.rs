@@ -27,6 +27,7 @@ use tauri::WebviewWindow;
 use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
+    haptic::Haptic,
 };
 use verbatim_engine::error;
 
@@ -319,6 +320,25 @@ pub fn open_url(url: String) {
         let signature = "(Ljava/lang/String;Landroid/net/Uri;)V";
         let intent = env.new_object("android/content/Intent", signature, &[(&action).into(), (&uri).into()])?;
         env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?;
+        Ok(())
+    });
+}
+
+/// 기기의 API level.
+fn api_level() -> i32 {
+    unsafe extern "C" {
+        safe fn android_get_device_api_level() -> i32;
+    }
+    android_get_device_api_level()
+}
+
+/// 진동을 낸다. 시스템에서 터치 진동을 껐으면 시스템이 울리지 않는다.
+pub fn feel(haptic: Haptic) {
+    on_ui_thread(move |env, activity| {
+        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let code = JValue::Int(haptic.code(api_level()));
+        env.call_method(&decor, "performHapticFeedback", "(I)Z", &[code])?;
         Ok(())
     });
 }

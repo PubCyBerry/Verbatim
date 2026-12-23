@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     catalog::Model,
     dictionary::Entry,
+    haptic::Haptic,
     record::{Record, Summary, Usage},
     settings::Change,
     state::{Segment, State},
@@ -56,6 +57,8 @@ pub enum Command {
     /// 음성 키보드를 켜거나 고르는 시스템의 창을 연다.
     SetUpKeyboard,
     OpenUrl(String),
+    /// 진동을 낸다.
+    Feel(Haptic),
     /// 앱을 끝내지 않고 홈 화면으로 나간다.
     Leave,
     /// 시스템의 화면 모드(밝게, 어둡게)가 바뀌었다. 상태 표시줄의 글자색도 바꿔야 한다.

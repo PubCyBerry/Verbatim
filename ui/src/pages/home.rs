@@ -1,6 +1,6 @@
 //! 홈. 지난 7일의 사용량, 사용 중인 모델, 최근 기록을 보여 준다.
 
-use leptos::prelude::*;
+use leptos::{html::Div, prelude::*};
 use verbatim_core::{
     catalog::{self, Model},
     device::Device,
@@ -12,10 +12,13 @@ use verbatim_core::{
 
 use crate::{
     bridge, calendar,
+    motion::on_mount,
     nav::{Page, nav},
     pages::dictation::RecordRow,
+    rolling::{Bars, Rolling},
+    rows::watch_rows,
     store::store,
-    widgets::{Button, Fact, Icon, Progress, Tag, download_label, icon},
+    widgets::{Button, Icon, Phase, Progress, Tag, download_label, icon, phase_of},
 };
 
 /// 홈에 보여 주는 최근 기록의 수.
@@ -28,6 +31,8 @@ pub fn HomePage() -> impl IntoView {
     let recent = move || store.records.with(|records| records.iter().take(RECENT).cloned().collect::<Vec<_>>());
     let has_recent = Memo::new(move |_| store.records.with(|records| !records.is_empty()));
     let used = Memo::new(move |_| store.usage.with(|usage| !usage.is_empty()));
+    let list = NodeRef::<Div>::new();
+    on_mount(list, |list| watch_rows(&list));
     view! {
         <section class="page">
             <header class="bar"><h1 class="t-head">"Verbatim"</h1></header>
@@ -43,7 +48,7 @@ pub fn HomePage() -> impl IntoView {
                 <Show when=move || has_recent.get()>
                     <section class="section">
                         <h2 class="t-head">"최근 기록"</h2>
-                        <div class="list">
+                        <div class="list" node_ref=list>
                             <For each=recent key=|summary| summary.clone() children=|summary| view! { <RecordRow summary /> } />
                         </div>
                     </section>
@@ -59,31 +64,32 @@ fn WeekUsage() -> impl IntoView {
     let store = store();
     let today = calendar::day(calendar::now());
     let week = Memo::new(move |_| store.usage.with(|usage| Week::of(usage, today, calendar::day)));
-    let bars = move || {
+    let heights = Memo::new(move |_| {
         let days = week.with(|week| week.days);
         let most = days.iter().copied().max().unwrap_or(0).max(1);
-        let bar = move |(i, ms): (usize, u64)| {
-            let style = format!("--h: {:.3}; --i: {i}", ms as f64 / most as f64);
-            let this_week = i >= DAYS - 7;
-            view! { <i class:now=this_week style=style /> }
-        };
-        days.into_iter().enumerate().map(bar).collect_view()
-    };
+        days.map(|ms| ms as f64 / most as f64)
+    });
     let names = (0..DAYS as i64).map(|i| {
         let day = today - (DAYS as i64 - 1) + i;
         view! { <span class="t-caption">{calendar::weekday(day)}</span> }
     });
     let value = move |read: fn(&Week) -> String| Signal::derive(move || week.with(read));
+    let fact = |label: &'static str, value: Signal<String>| {
+        view! { <div><p class="t-label num"><Rolling name=label value /></p><p class="t-caption ink-3">{label}</p></div> }
+    };
     view! {
         <div class="total">
-            <p class="t-display num">{value(|w| fmt::duration(w.audio_ms))}</p>
+            <p class="t-display num"><Rolling name="week" value=value(|w| fmt::duration(w.audio_ms)) /></p>
             <p class="t-label ink-2">"지난 7일 동안 받아쓴 시간"</p>
         </div>
-        <div class="days" role="img" aria-label="지난 14일 동안 하루에 받아쓴 시간">{bars} {names.collect_view()}</div>
+        <div class="days" role="img" aria-label="지난 14일 동안 하루에 받아쓴 시간">
+            <Bars heights strong=DAYS - 7 />
+            {names.collect_view()}
+        </div>
         <div class="facts">
-            <Fact label="받아쓴 글자" value=value(|w| fmt::count(w.chars)) />
-            <Fact label="1분에 말한 글자" value=value(|w| fmt::count(w.chars_per_minute())) />
-            <Fact label="평균 RTFx" value=value(|w| fmt::speed(w.audio_ms, w.wall_ms)) />
+            {fact("받아쓴 글자", value(|w| fmt::count(w.chars)))}
+            {fact("1분에 말한 글자", value(|w| fmt::count(w.chars_per_minute())))}
+            {fact("평균 RTFx", value(|w| fmt::speed(w.audio_ms, w.wall_ms)))}
         </div>
     }
 }
@@ -98,7 +104,7 @@ fn ModelRow() -> impl IntoView {
         Engine::Loading { model, checking } => {
             let text = if checking { "NPU 검증 중" } else { "여는 중" };
             view! {
-                <span class="grow"><Name model /><span class="meta t-caption ink-2">{text}</span></span>
+                <span class="grow appear"><Name model /><span class="meta t-caption ink-2">{text}</span></span>
                 <i class="spinner" />
             }
             .into_any()
@@ -133,7 +139,7 @@ fn ReadyModel(ready: Ready) -> impl IntoView {
         (bytes > 0).then(|| view! { <span>{format!("메모리 {}", fmt::bytes(bytes))}</span> })
     };
     view! {
-        <span class="grow">
+        <span class="grow appear">
             <Name model=ready.model device=ready.device />
             <span class="meta t-caption ink-2 num"><span>{format!("로드 {}", fmt::seconds(ready.load_ms))}</span>{rtfx}{memory}</span>
         </span>
@@ -148,11 +154,12 @@ fn Welcome() -> impl IntoView {
     let model = catalog::DEFAULT;
     let file = store.watch(move |s| s.model(model).file);
     let bytes = store.settings(move |s| model.size_bytes + if s.diarize { catalog::DIARIZER.size_bytes } else { 0 });
-    let action = move || match file.get().transfer {
-        Some(transfer) => view! { <Progress transfer /> }.into_any(),
-        None => view! {
+    let phase = phase_of(file);
+    let action = move || match phase.get() {
+        Phase::Moving => view! { <Progress transfer=Signal::derive(move || file.get().transfer) /> }.into_any(),
+        _ => view! {
             <Button
-                text=download_label(file.get(), bytes.get())
+                text=Signal::derive(move || download_label(file.get(), bytes.get()))
                 class="primary"
                 on_press=move || bridge::send(Command::Download(model))
             />
@@ -176,11 +183,12 @@ fn DiarizerNeeded() -> impl IntoView {
     let model = catalog::DIARIZER;
     let file = store.watch(move |s| s.model(model).file);
     let needed = store.watch(move |s| s.settings.diarize && !s.model(model).file.installed);
-    let action = move || match file.get().transfer {
-        Some(transfer) => view! { <Progress transfer /> }.into_any(),
-        None => view! {
+    let phase = phase_of(file);
+    let action = move || match phase.get() {
+        Phase::Moving => view! { <Progress transfer=Signal::derive(move || file.get().transfer) /> }.into_any(),
+        _ => view! {
             <Button
-                text=download_label(file.get(), model.size_bytes)
+                text=Signal::derive(move || download_label(file.get(), model.size_bytes))
                 class="small"
                 on_press=move || bridge::send(Command::Download(model))
             />
