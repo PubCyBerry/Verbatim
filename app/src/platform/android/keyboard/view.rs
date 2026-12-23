@@ -131,6 +131,11 @@ impl View {
         call(env, &self.view, "requestLayout", "()V", &[])
     }
 
+    /// 시스템이 가리는 폭을 다시 받는다. 이미 있는 창에 새로 넣은 View에는 시스템이 스스로 알리지 않는다.
+    pub fn request_insets(&self, env: &mut JNIEnv) -> JniResult<()> {
+        call(env, &self.view, "requestApplyInsets", "()V", &[])
+    }
+
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
     pub fn changed(&mut self, scene: &Scene) {
         // 시스템도 초점을 기억하므로, 초점이 있던 키가 없어졌을 때만 지운다.

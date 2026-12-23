@@ -905,6 +905,7 @@ extern "system" fn on_evaluate_fullscreen_mode(_: JNIEnv, _: JObject) -> jboolea
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onStartInputView")]
 extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObject, restarting: jboolean) {
+    with_keyboard(&mut env, |keyboard, env| keyboard.view.request_insets(env));
     with_keyboard(&mut env, |keyboard, env| {
         // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
         keyboard.open_field(env, &editor, restarting != 0).inspect_err(|_| {
