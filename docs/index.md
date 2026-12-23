@@ -34,6 +34,8 @@ okf_version: "0.2"
 
 * [다시 놓은 가중치를 파일로 저장해 mmap으로 사용](decisions/0010-keep-packed-weights-in-files.md) - 엔진이 커널에 맞춰 다시 놓은 가중치를 원본 모델 옆에 파일로 저장하고 메모리 대신 그 파일을 읽기로 한 결정, 파일을 버리는 기준과 저장 공간의 비용 (accepted)
 
+* [앱의 화면을 WebView 없이 Android의 RenderNode에 직접 그림](decisions/0011-draw-screens-without-webview.md) - 화면의 배치와 움직임을 Rust로 정해 층마다 RenderNode에 그리고 WebView, Leptos, Tauri 2를 빼기로 한 결정, 견준 방법과 S25와 에뮬레이터에서 잰 값 (accepted)
+
 * [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](decisions/0012-choose-language-model-from-list.md) - 언어 모델에 맡길 일과 맡기지 않을 일, 앱의 목록에 둘 모델과 처음 권하는 모델, 생각의 한도, 답을 넣기 전의 확인을 정한 결정 (accepted)
 
 # docs/standards
