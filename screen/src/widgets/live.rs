@@ -445,9 +445,7 @@ fn labels(transfer: Transfer) -> Vec<String> {
     if bytes_per_sec > 0 {
         labels.push(format!("{}/초", fmt::bytes(bytes_per_sec)));
     }
-    if waiting {
-        labels.push("연결을 기다리는 중".to_owned());
-    }
+    labels.extend(waiting.map(|wait| wait.text().to_owned()));
     labels
 }
 

@@ -35,7 +35,7 @@ pub fn download(url: &str, size_bytes: u64, expected: &str, path: &Path) -> Resu
         print!("\r{name}: {} / {}", bytes(t.done_bytes), bytes(t.total_bytes));
         let _ = io::stdout().flush();
     };
-    let watch = Watch { cancel: &AtomicBool::new(false), report: &report };
+    let watch = Watch { cancel: &AtomicBool::new(false), report: &report, free_only: false };
     // 끊기면 받은 자리부터 이어 받는다.
     retry(|| fetch(get, url, 0, size_bytes, &part, &watch).map_err(|e| anyhow!(e)))?;
     println!("\r{name}: {}", bytes(size_bytes));

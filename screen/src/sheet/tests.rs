@@ -338,7 +338,7 @@ fn a_model_offers_what_can_be_done_with_its_file() {
     assert!(rig.screen.perform(key, Gesture::Click, rig.now));
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Download(model))]);
 
-    let transfer = Transfer { done_bytes: 10, total_bytes: 100, bytes_per_sec: 5, verifying: true, waiting: false };
+    let transfer = Transfer { done_bytes: 10, total_bytes: 100, bytes_per_sec: 5, verifying: true, waiting: None };
     state.model_mut(model).file.transfer = Some(transfer);
     rig.screen.apply(Event::State(Box::new(state.clone())), rig.now);
     rig.frame();

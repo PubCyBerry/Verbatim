@@ -164,7 +164,7 @@ pub fn Progress(#[prop(into)] transfer: Signal<Option<Transfer>>) -> impl IntoVi
         if verifying.get() {
             return view! { <span>"파일 검증 중"</span> }.into_any();
         }
-        let waiting = move || transfer.with(|t| t.waiting).then(|| view! { <span>"연결을 기다리는 중"</span> });
+        let waiting = move || transfer.with(|t| t.waiting).map(|wait| view! { <span>{wait.text()}</span> });
         let text = move || {
             let Transfer { done_bytes, total_bytes, .. } = transfer.get();
             format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes))

@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 모델 파일을 처음 한 번 내려받을 때만 쓴다. 음성은 기기 밖으로 나가지 않는다. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Wi-Fi에서 받기 시작한 모델을 모바일 데이터로 이어 받지 않게 한다. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 화면이 꺼지거나 다른 앱으로 넘어가도 받아쓰기와 모델 받기를 이어 간다. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
