@@ -167,7 +167,7 @@ impl Board {
     }
 
     fn bottom(&mut self, row: usize, kind: Kind) {
-        const STOPS: &[&str] = &[",", "?", "!", "…", "~", ":"];
+        const STOPS: &[&str] = &["?", "!", "…", "~", ":"];
         const DOMAINS: &[&str] = &[".com", ".co.kr", ".net", ".org", ",", "_"];
         let letters = matches!(self.layer, Layer::Letters(_));
         let first = match letters {
@@ -176,23 +176,18 @@ impl Board {
             false => Code::Letters,
         };
         let extra = match kind {
-            Kind::Email if letters => Some('@'),
-            Kind::Url if letters => Some('/'),
-            _ => None,
+            Kind::Email if letters => '@',
+            Kind::Url if letters => '/',
+            _ => ',',
         };
         let stops = if matches!(kind, Kind::Email | Kind::Url) { DOMAINS } else { STOPS };
-        self.put(row, 0.0, 1.5, first, &[]);
-        self.put(row, 1.5, 1.0, if letters { Code::Language } else { Code::Layer(Layer::Emoji) }, &[]);
-        self.put(row, 2.5, 1.0, Code::Voice, &[]);
-        match extra {
-            Some(c) => {
-                self.put(row, 3.5, 1.0, Code::Char(c), &[]);
-                self.put(row, 4.5, 3.0, Code::Space, &[]);
-            }
-            None => self.put(row, 3.5, 4.0, Code::Space, &[]),
-        }
-        self.put(row, 7.5, 1.0, Code::Char('.'), stops);
-        self.put(row, 8.5, 1.5, Code::Enter, &[]);
+        self.put(row, 0.0, 1.25, first, &[]);
+        self.put(row, 1.25, 1.0, if letters { Code::Language } else { Code::Layer(Layer::Emoji) }, &[]);
+        self.put(row, 2.25, 1.0, Code::Voice, &[]);
+        self.put(row, 3.25, 1.0, Code::Char(extra), &[]);
+        self.put(row, 4.25, 3.5, Code::Space, &[]);
+        self.put(row, 7.75, 1.0, Code::Char('.'), stops);
+        self.put(row, 8.75, 1.25, Code::Enter, &[]);
     }
 
     fn voice(&mut self, kind: Kind) {

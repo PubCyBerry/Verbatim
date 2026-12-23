@@ -724,6 +724,22 @@ fn a_field_without_text_gets_whole_syllables() {
 }
 
 #[test]
+fn a_comma_takes_one_press() {
+    for layer in [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More] {
+        let mut phone = Phone::open(PLAIN, 0, "네");
+        phone.keys.show(layer);
+        phone.press(Code::Char(','));
+        assert_eq!(phone.text(), "네,", "{layer:?}");
+    }
+    // 이메일과 주소를 적는 칸에서는 같은 자리에 더 자주 쓰는 글자가 있다.
+    for (kind, c) in [(Kind::Email, '@'), (Kind::Url, '/'), (Kind::Text, ',')] {
+        let board = Board::new(Layer::Letters(Language::Latin), kind, false);
+        let (key, space) = (board.find(Code::Char(c)).unwrap().rect, board.find(Code::Space).unwrap().rect);
+        assert!((key.x + key.w - space.x).abs() < 1e-6 && (space.w - 0.35).abs() < 1e-6, "{kind:?}");
+    }
+}
+
+#[test]
 fn the_voice_board_edits_by_hand() {
     let mut phone = Phone::open(PLAIN, 0, "네");
     phone.keys.show(Layer::Voice);
