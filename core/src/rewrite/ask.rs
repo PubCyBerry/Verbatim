@@ -270,8 +270,8 @@ fn only_shortens(said: &str) -> bool {
     ];
     // "이사님"과 "한국어"는 아니므로 그대로일 때만 본다.
     #[rustfmt::skip]
-    const WHOLE: [&str; 16] = [
-        "더", "좀", "이", "글", "글을", "한", "두", "세", "네", "개로", "두개로", "만", "해", "해줘", "줘", "주세요",
+    const WHOLE: [&str; 18] = [
+        "더", "좀", "반으로", "절반으로", "이", "글", "글을", "한", "두", "세", "네", "개로", "두개로", "만", "해", "해줘", "줘", "주세요",
     ];
     let words: Vec<&str> = said.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()).collect();
     let starts = |word: &&str, list: &[&str]| list.iter().any(|start| word.starts_with(start));
@@ -474,6 +474,7 @@ mod tests {
         for said in [
             "짧게",
             "좀 더 짧게 해 줘",
+            "반으로 줄여 줘",
             "너무 길어. 줄여 줘",
             "이거 한 문장으로 줄여 줘",
             "핵심만 남겨 줘",
