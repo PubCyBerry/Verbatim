@@ -27,20 +27,3 @@ fn path_text(path: &Path) -> Result<CString> {
     let text = path.to_str().ok_or_else(|| format!("the path is not UTF-8: {}", path.display()))?;
     CString::new(text).map_err(|e| e.to_string())
 }
-
-#[cfg(test)]
-mod testing {
-    use std::{env, fs, path::PathBuf, sync::LazyLock};
-
-    use crate::vad;
-
-    /// VAD 모델을 풀어 놓은 임시 파일.
-    pub fn vad_model() -> PathBuf {
-        static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
-            let path = env::temp_dir().join(format!("verbatim-test-{}-{}", std::process::id(), vad::MODEL_FILE));
-            fs::write(&path, vad::MODEL).unwrap();
-            path
-        });
-        PATH.clone()
-    }
-}

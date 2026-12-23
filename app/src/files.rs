@@ -12,7 +12,7 @@ use verbatim_core::{
     inflate::{inflate_raw, sha256},
     state::FileState,
 };
-use verbatim_engine::{error, vad};
+use verbatim_engine::error;
 
 use crate::platform;
 
@@ -122,15 +122,9 @@ impl ModelFiles {
     }
 }
 
-/// VAD 모델을 mmap할 수 있도록 앱 내부 저장소에 풀어 둔다. 이미 있으면 그대로 쓴다.
-pub fn install_vad(dir: &Path) -> io::Result<PathBuf> {
-    let path = dir.join(vad::MODEL_FILE);
-    if size(&path) != vad::MODEL.len() as u64 {
-        let new = path.with_extension("tmp");
-        fs::write(&new, vad::MODEL)?;
-        fs::rename(&new, &path)?;
-    }
-    Ok(path)
+/// 0.6.1까지의 앱이 내부 저장소에 풀어 둔 VAD 모델을 지운다.
+pub fn remove_old_vad(dir: &Path) {
+    let _ = fs::remove_file(dir.join("silero-vad-v6.2-F32.gguf"));
 }
 
 /// 파일을 운영체제의 page cache에 올린다. 이미 올라와 있는 부분은 읽지 않는다.
@@ -156,16 +150,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-
-    #[test]
-    fn the_vad_model_is_unpacked_once() {
-        let dir = tempdir().unwrap();
-        let path = install_vad(dir.path()).unwrap();
-        assert_eq!(size(&path), vad::MODEL.len() as u64);
-        let written = fs::metadata(&path).unwrap().modified().unwrap();
-        install_vad(dir.path()).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
-    }
 
     #[test]
     fn a_file_of_any_length_can_be_preloaded() {

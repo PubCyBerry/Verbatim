@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     use crate::{
         asr::{Abort, Transcript},
-        samples, testing,
+        samples,
         worker::AsrEvent,
     };
 
@@ -160,7 +160,7 @@ mod tests {
                 results.lock().unwrap().push(format!("final {id} {} {}", result.text, result.audio_ms));
             }
         });
-        let mut vad = Vad::open(&testing::vad_model()).unwrap();
+        let mut vad = Vad::new();
         let (config, mut levels) = (Settings::default().vad_config(), 0);
         let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, first_id, |event| match event {
             SessionEvent::Audio(level) => {
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn silence_opens_no_segment() {
-        let mut vad = Vad::open(&testing::vad_model()).unwrap();
+        let mut vad = Vad::new();
         let transcribe = |_: &[f32], _: &AsrOptions| Transcript::fake("", 0, 0, false);
         let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
         let config = Settings::default().vad_config();

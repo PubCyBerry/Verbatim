@@ -44,7 +44,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 단계 | 구현 | 기본값 |
 |---|---|---|
 | 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위. 앱과 음성 키보드가 모두 보이지 않으면 네 단위(128 ms)를 한 번에 읽음 |
-| VAD | Silero VAD v6.2 GGUF (APK 내장, 1.2 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
+| VAD | Silero VAD v6.2 (APK 내장, 1.0 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
 | 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
 | 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
 | 전사 | Cohere Transcribe 2 계열은 `nn/`, 나머지는 transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
@@ -634,7 +634,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
-| `engine/` | 받아쓰기 엔진. Cohere Transcribe 2는 `nn/`으로, 나머지 모델은 transcribe.cpp로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), Silero VAD GGUF와 샘플 음성(`assets/`) |
+| `engine/` | 받아쓰기 엔진. Cohere Transcribe 2는 `nn/`으로, 나머지 모델은 transcribe.cpp로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
@@ -657,7 +657,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
 | Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
 | transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |
-| Silero VAD v6.2 | MIT | snakers4/silero-vad, GGUF 변환 handy-computer |
+| Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`) |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |

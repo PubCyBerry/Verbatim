@@ -1,7 +1,7 @@
 //! 음성 신호 처리의 결과를 파일로 내고 걸리는 시간을 잰다. `pcm`은 f32 샘플만 있는 파일이다.
 //!
 //! ```text
-//! audio run <model.gguf> <pcm> <out>       VAD 모델이면 음성 확률, 아니면 log-mel([프레임][n_mels])
+//! audio run <model.gguf> <pcm> <out>       VAD 모델이면 앱에 넣은 가중치로 구한 음성 확률, 아니면 log-mel([프레임][n_mels])
 //! audio bench <model.gguf> <pcm>           쉬지 않고 계산할 때 걸리는 시간
 //! audio pace <vad.gguf> <pcm> <frames>     마이크처럼 시간에 맞춰 넣을 때 VAD에 걸리는 시간
 //! ```
@@ -30,7 +30,7 @@ fn open(path: &str) -> Result<Model> {
     let gguf = Gguf::open(Path::new(path))?;
     let architecture = gguf.text("general.architecture")?;
     if architecture == "silero_vad" {
-        return Ok(Model::Vad(Box::new(Vad::new(&gguf)?)));
+        return Ok(Model::Vad(Box::new(Vad::new())));
     }
     let length = if architecture == "whisper" { gguf.size("stt.frontend.n_samples")? } else { 0 };
     Ok(Model::Mel(Box::new(Mel::new(MelConfig::read(&gguf)?)?), length))

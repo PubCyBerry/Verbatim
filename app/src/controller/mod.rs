@@ -32,7 +32,7 @@ use verbatim_engine::{error, followup::SpeakerLabeler, info};
 
 use self::{engine::Engine, recording::Recording, session::Sessions};
 use crate::{
-    files::ModelFiles,
+    files::{ModelFiles, remove_old_vad},
     learned::Learned,
     platform::{self, Dirs},
     prefs::Prefs,
@@ -100,6 +100,7 @@ impl Controller {
         let records = Mutex::new(Records::open(&dirs.files));
         let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());
+        remove_old_vad(&dirs.files);
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
         state.settings.fit_threads(state.max_threads);

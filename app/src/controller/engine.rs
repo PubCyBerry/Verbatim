@@ -283,8 +283,7 @@ impl Controller {
     /// 연 모델에 VAD, 전사 스레드, 정렬 모델을 붙인다.
     fn equip(&'static self, asr: Asr, load_ms: u64, settings: &Settings) -> Result<(Engine, Ready), String> {
         let model = settings.model;
-        let vad = files::install_vad(&self.dirs.files).map_err(|e| e.to_string())?;
-        let vad = Mutex::new(Vad::open(&vad)?);
+        let vad = Mutex::new(Vad::new());
         let aligner = self.open_aligner(settings, asr.supports_words);
         let device = if asr.on_npu() { Device::Npu } else { Device::Cpu };
         let words = match &aligner {

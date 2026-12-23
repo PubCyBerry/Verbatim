@@ -7,7 +7,11 @@ use super::{
     fft::{Complex, RealFft},
     simd::{F32x4, LANES, transpose},
 };
-use crate::{Result, gguf::Gguf};
+use crate::Result;
+
+/// `examples/pack_vad.rs`가 GGUF 파일에서 만든 가중치. f32 값을 [`Vad::new`]가 읽는 순서로 늘어놓고, 값마다 첫째 바이트를
+/// 모두 적은 뒤 둘째, 셋째, 넷째 바이트를 적었다. 비슷한 바이트가 모여 있어 APK에서 더 작게 압축된다.
+const WEIGHTS: &[u8] = include_bytes!("../../assets/silero-vad-v6.2.bin");
 
 /// 프레임 하나의 샘플 수.
 pub const FRAME: usize = 512;
@@ -76,11 +80,11 @@ struct Conv<const R: usize> {
 }
 
 impl<const R: usize> Conv<R> {
-    fn new(gguf: &Gguf, layer: usize, inputs: usize, outputs: usize, stride: usize) -> Result<Self> {
-        let weight = gguf.floats(&format!("enc.{layer}.conv.weight"), &[3, inputs, outputs])?;
-        let bias = gguf.floats(&format!("enc.{layer}.conv.bias"), &[outputs])?.to_vec();
+    fn new(stored: &mut Stored, inputs: usize, outputs: usize, stride: usize) -> Self {
+        let weight = stored.take(3 * inputs * outputs);
+        let bias = stored.take(outputs);
         let taps = [0, 1, 2].map(|k| Weights::new(inputs, bias.len(), |o, i| weight[(o * inputs + i) * 3 + k]));
-        Ok(Self { inputs, stride, taps, bias })
+        Self { inputs, stride, taps, bias }
     }
 
     /// `x`는 `[steps][inputs]`, `y`는 `[steps.div_ceil(stride)][outputs]`. `steps`는 4 이하여야 한다.
@@ -105,6 +109,21 @@ impl<const R: usize> Conv<R> {
         }
         let (y, _) = y.as_chunks_mut::<4>();
         y.iter_mut().for_each(|y| F32x4::load(y).max(F32x4::ZERO).store(y));
+    }
+}
+
+/// 앱에 넣은 가중치를 앞에서부터 읽는다.
+struct Stored {
+    at: usize,
+}
+
+impl Stored {
+    fn take(&mut self, count: usize) -> Vec<f32> {
+        let planes = WEIGHTS.len() / 4;
+        let value = |i| f32::from_le_bytes([0, 1, 2, 3].map(|byte| WEIGHTS[byte * planes + i]));
+        let values = (self.at..self.at + count).map(value).collect();
+        self.at += count;
+        values
     }
 }
 
@@ -134,26 +153,31 @@ pub struct Vad {
 }
 
 impl Vad {
-    pub fn new(gguf: &Gguf) -> Result<Self> {
-        let gates = |name: &str| -> Result<Weights<16>> {
-            let weight = gguf.floats(name, &[HIDDEN, GATES])?;
-            Ok(Weights::new(HIDDEN, GATES, |o, i| weight[o * HIDDEN + i]))
-        };
-        let [bias, other] = ["lstm.bias_ih", "lstm.bias_hh"].map(|name| gguf.floats(name, &[GATES]));
-        // basis는 창을 곱한 cos과 sin이다. 주파수 0의 cos은 1이므로 첫 줄이 창이다.
-        let basis = gguf.floats("frontend.stft_basis", &[N_FFT, 2 * BINS])?;
-        Ok(Self {
-            window: basis[..N_FFT].iter().map(|w| w / 2.0).collect(),
+    #[expect(clippy::new_without_default, reason = "가중치를 읽는 일이라 기본값이 아니다")]
+    pub fn new() -> Self {
+        let mut stored = Stored { at: 0 };
+        let window = stored.take(N_FFT).iter().map(|w| w / 2.0).collect();
+        let conv0 = Conv::new(&mut stored, BINS, 128, 1);
+        let conv1 = Conv::new(&mut stored, 128, 64, 2);
+        let conv2 = Conv::new(&mut stored, 64, 64, 2);
+        let conv3 = Conv::new(&mut stored, 64, HIDDEN, 1);
+        let [input, recurrent] = [(); 2].map(|()| {
+            let weight = stored.take(HIDDEN * GATES);
+            Weights::new(HIDDEN, GATES, |o, i| weight[o * HIDDEN + i])
+        });
+        let [bias, other] = [(); 2].map(|()| stored.take(GATES));
+        let vad = Self {
+            window,
             fft: RealFft::new(N_FFT),
-            conv0: Conv::new(gguf, 0, BINS, 128, 1)?,
-            conv1: Conv::new(gguf, 1, 128, 64, 2)?,
-            conv2: Conv::new(gguf, 2, 64, 64, 2)?,
-            conv3: Conv::new(gguf, 3, 64, HIDDEN, 1)?,
-            input: gates("lstm.weight_ih")?,
-            recurrent: gates("lstm.weight_hh")?,
-            gate_bias: bias?.iter().zip(other?).map(|(a, b)| a + b).collect(),
-            head: gguf.floats("head.weight", &[HIDDEN])?.to_vec(),
-            head_bias: gguf.floats("head.bias", &[1])?[0],
+            conv0,
+            conv1,
+            conv2,
+            conv3,
+            input,
+            recurrent,
+            gate_bias: bias.iter().zip(other).map(|(a, b)| a + b).collect(),
+            head: stored.take(HIDDEN),
+            head_bias: stored.take(1)[0],
             hidden: [0.0; HIDDEN],
             cell: [0.0; HIDDEN],
             context: [0.0; CONTEXT],
@@ -161,7 +185,9 @@ impl Vad {
             power: vec![F32x4::ZERO; BINS],
             layers: [4 * BINS, 4 * 128, 2 * 64, 64, HIDDEN].map(|len| vec![0.0; len]),
             gates: vec![0.0; GATES],
-        })
+        };
+        debug_assert_eq!(4 * stored.at, WEIGHTS.len());
+        vad
     }
 
     /// 앞서 넣은 음성을 잊는다.
