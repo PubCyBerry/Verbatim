@@ -97,6 +97,7 @@ impl Controller {
             self.listen(resume);
         } else {
             self.view.notice("마이크 권한이 없어 받아쓰기를 시작할 수 없습니다");
+            platform::on_denied(Permission::Microphone);
         }
     }
 
@@ -134,6 +135,8 @@ impl Controller {
         }
         self.begin(take.resume, take.source, take.saved, self.next_segment.load(Ordering::Relaxed));
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
+        // 자동 시험의 글은 기록하지 않아도 화면에 보여 준다.
+        self.view.set_private(!take.saved && !take.replaying);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {

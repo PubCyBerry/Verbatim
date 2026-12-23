@@ -8,7 +8,10 @@ use std::{
     ffi::{CString, c_void},
     mem::MaybeUninit,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use jni::{
@@ -32,6 +35,9 @@ use crate::{audio::AudioSource, controller};
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
 static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
+
+/// 자동 시험을 실행할 때 쓰는 activity의 이름. adb와 시스템만 열 수 있다(app/android/AndroidManifest.xml).
+const AUTOTEST: &str = "dev.verbatim.demo.Autotest";
 
 /// 프로세스가 끝날 때까지 바뀌지 않는 JavaVM과 application context.
 struct App {
@@ -163,6 +169,8 @@ extern "system" fn on_stop<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JOb
 /// 이 파일의 함수로 바꾸고, 원래 함수는 그 안에서 이어 부른다.
 pub fn attach(window: WebviewWindow) {
     *WINDOW.lock().unwrap() = Some(window);
+    // 아래에서 바꾸는 함수는 이미 지나간 onStart를 받지 못한다.
+    controller().set_visible(true);
     on_ui_thread(|env, activity| {
         let class = load_class(env, activity, "dev.verbatim.demo.Rust")?;
         let method = |name: &str, signature: &str, function: *mut c_void| NativeMethod {
@@ -217,10 +225,19 @@ pub fn detach() {
     *WINDOW.lock().unwrap() = None;
 }
 
+/// 자동 시험의 값. 다른 앱도 [`MainActivity`](service::ACTIVITY)는 열 수 있으므로 [`AUTOTEST`]로 연 것만 읽는다.
 fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
     // Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY. 최근 앱 목록에서 열면 지난 실행의 extra가 다시 온다.
     const FROM_HISTORY: i32 = 0x0010_0000;
     let mut extras = Extras::new();
+    let component = env.call_method(intent, "getComponent", "()Landroid/content/ComponentName;", &[])?.l()?;
+    if component.is_null() {
+        return Ok(extras);
+    }
+    let class = env.call_method(&component, "getClassName", "()Ljava/lang/String;", &[])?.l()?;
+    if to_text(env, &class)? != AUTOTEST {
+        return Ok(extras);
+    }
     let flags = env.call_method(intent, "getFlags", "()I", &[])?.i()?;
     let bundle = env.call_method(intent, "getExtras", "()Landroid/os/Bundle;", &[])?.l()?;
     if bundle.is_null() || flags & FROM_HISTORY != 0 {
@@ -351,6 +368,33 @@ pub fn ask_for(permissions: Vec<Permission>) {
         let arguments = [(&list).into(), JValue::Int(0)];
         env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &arguments)?;
         Ok(())
+    });
+}
+
+/// 요청한 권한을 사용자가 허용하지 않았다. 시스템이 더는 묻지 않으면 앱의 시스템 설정을 연다.
+///
+/// 시스템은 묻지 않고 거부했는지 알려 주지 않는다. 방금 마지막으로 거부한 사용자에게 바로 설정을 열지 않도록, 이유를
+/// 설명하라고 하지 않는 거부가 두 번 이어졌을 때 연다.
+pub fn on_denied(permission: Permission) {
+    static SILENT: AtomicBool = AtomicBool::new(false);
+    on_ui_thread(move |env, activity| {
+        let name = env.new_string(permission_name(permission))?;
+        let signature = "(Ljava/lang/String;)Z";
+        let method = "shouldShowRequestPermissionRationale";
+        let silent = !env.call_method(activity, method, signature, &[(&name).into()])?.z()?;
+        if !SILENT.swap(silent, Ordering::Relaxed) || !silent {
+            return Ok(());
+        }
+        let package = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+        let scheme = env.new_string("package")?;
+        let none = JObject::null();
+        let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
+        let arguments = [(&scheme).into(), (&package).into(), (&none).into()];
+        let uri = env.call_static_method("android/net/Uri", "fromParts", signature, &arguments)?.l()?;
+        let action = env.new_string("android.settings.APPLICATION_DETAILS_SETTINGS")?;
+        let signature = "(Ljava/lang/String;Landroid/net/Uri;)V";
+        let intent = env.new_object("android/content/Intent", signature, &[(&action).into(), (&uri).into()])?;
+        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?.v()
     });
 }
 

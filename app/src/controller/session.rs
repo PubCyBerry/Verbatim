@@ -123,6 +123,15 @@ impl Controller {
             !finished
         });
         let recording = self.view.read(|s| s.recording);
+        // 남기면 안 되는 글은 입력란에 다 적은 뒤 메모리에서도 지운다.
+        if !recording && self.view.private() {
+            let segments = self.view.segments();
+            if !segments.is_empty() && finished(&segments) {
+                sessions.live = None;
+                self.view.set_segments(Vec::new());
+                self.view.update(|s| s.session = None);
+            }
+        }
         if let Some(live) = sessions.live.as_ref().filter(|live| live.saved && !recording) {
             let segments = self.view.segments();
             if finished(&segments) {
@@ -342,6 +351,21 @@ mod tests {
         finish(controller, 1, "남기지 않는 글");
         assert!(saved(controller).is_empty());
         assert_eq!(controller.records.lock().unwrap().usage.len(), 1);
+    }
+
+    #[test]
+    fn private_words_are_forgotten_when_they_have_been_typed() {
+        let (controller, _dir) = controller();
+        controller.begin(false, Source::Keyboard, false, 0);
+        record(controller, true);
+        controller.view.set_private(true);
+        controller.start_segment(0);
+        controller.edit(0, |s| s.state = SegmentState::Queued);
+        record(controller, false);
+        assert_eq!(controller.view.segments().len(), 1);
+        finish(controller, 0, "비밀");
+        assert!(controller.view.segments().is_empty() && controller.view.read(|s| s.session.is_none()));
+        assert!(saved(controller).is_empty());
     }
 
     #[test]

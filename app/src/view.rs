@@ -38,6 +38,8 @@ struct Data {
     keyboard: Option<Listener>,
     /// 화면이 보이는지 여부. 가려진 동안에는 보내지 않고, 다시 보이면 모두 보낸다.
     visible: bool,
+    /// 구간이 비밀번호처럼 남기면 안 되는 입력란의 글인지 여부. 음성 키보드에만 보내고 화면에는 보내지 않는다.
+    private: bool,
     /// 운영체제에 알린, 화면이 가려져도 이어 가는 일.
     work: Work,
 }
@@ -54,6 +56,11 @@ impl Data {
         if let Some(keyboard) = &self.keyboard {
             keyboard(event.clone());
         }
+        let event = match event {
+            Event::Segments(_) if self.private => Event::Segments(Vec::new()),
+            Event::Segment(_) if self.private => return,
+            event => event,
+        };
         if let Some(screen) = self.shown() {
             // 화면이 사라졌으면 다시 열릴 때 전체 상태를 받는다.
             let _ = screen.send(event);
@@ -87,7 +94,8 @@ impl View {
     pub fn new(state: State) -> Self {
         let (segments, levels, lists, look, notices, work) = Default::default();
         let (screen, keyboard) = (None, None);
-        let data = Data { state, segments, levels, lists, look, notices, screen, keyboard, visible: true, work };
+        let (visible, private) = (false, false);
+        let data = Data { state, segments, levels, lists, look, notices, screen, keyboard, visible, private, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -216,6 +224,15 @@ impl View {
         self.changed.notify_all();
     }
 
+    /// 앞으로 만드는 구간을 화면에 보내지 않을지 정한다. 구간이 없을 때 부른다.
+    pub fn set_private(&self, private: bool) {
+        self.lock().private = private;
+    }
+
+    pub fn private(&self) -> bool {
+        self.lock().private
+    }
+
     /// 구간을 모두 이 목록으로 바꾼다.
     pub fn set_segments(&self, segments: Vec<Segment>) {
         let mut data = self.lock();
@@ -300,9 +317,15 @@ mod tests {
         (channel, events)
     }
 
+    fn visible_view() -> View {
+        let view = View::new(State::new(Settings::default()));
+        view.set_visible(true);
+        view
+    }
+
     #[test]
     fn a_new_screen_receives_everything_once() {
-        let view = View::new(State::new(Settings::default()));
+        let view = visible_view();
         view.notice("early");
         view.add_segment(Segment { id: 3, ..Segment::default() });
         let (channel, events) = screen();
@@ -314,7 +337,7 @@ mod tests {
 
     #[test]
     fn only_the_latest_lists_are_kept_for_a_new_screen() {
-        let view = View::new(State::new(Settings::default()));
+        let view = visible_view();
         view.set_list(Event::Records(Vec::new()));
         view.set_list(Event::Usage(Vec::new()));
         view.set_list(Event::Records(vec![Summary { id: 5, ..Summary::default() }]));
@@ -327,7 +350,7 @@ mod tests {
 
     #[test]
     fn only_changes_are_sent() {
-        let view = View::new(State::new(Settings::default()));
+        let view = visible_view();
         view.add_segment(Segment { id: 1, ..Segment::default() });
         view.add_segment(Segment { id: 2, aligning: true, ..Segment::default() });
         let (channel, events) = screen();
@@ -347,7 +370,7 @@ mod tests {
 
     #[test]
     fn the_loudest_of_several_chunks_is_sent() {
-        let view = View::new(State::new(Settings::default()));
+        let view = visible_view();
         let (channel, events) = screen();
         view.attach(channel);
         events.lock().unwrap().clear();
@@ -359,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_hidden_screen_catches_up_when_it_is_visible_again() {
-        let view = View::new(State::new(Settings::default()));
+        let view = visible_view();
         let (channel, events) = screen();
         view.attach(channel);
         events.lock().unwrap().clear();
@@ -375,6 +398,39 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(matches!(&events[..], [Event::Look(_), Event::State(s), Event::Segments(all), Event::Notice(n)]
             if s.pending_finals == 1 && all.len() == 1 && n == "while hidden"));
+    }
+
+    #[test]
+    fn nobody_is_watching_until_a_screen_or_the_keyboard_opens() {
+        let view = View::new(State::new(Settings::default()));
+        assert!(!view.visible());
+        view.set_keyboard(Some(Box::new(|_| {})));
+        assert!(view.visible());
+        view.set_keyboard(None);
+        assert!(!view.visible());
+    }
+
+    #[test]
+    fn private_words_reach_only_the_keyboard() {
+        let view = visible_view();
+        let (channel, events) = screen();
+        view.attach(channel);
+        let typed = Arc::new(Mutex::new(0));
+        let count = typed.clone();
+        view.set_keyboard(Some(Box::new(move |event| {
+            *count.lock().unwrap() += usize::from(matches!(event, Event::Segment(_)));
+        })));
+        view.set_private(true);
+        view.add_segment(Segment { id: 1, ..Segment::default() });
+        view.edit_segment(1, |s| s.text = "secret".to_owned());
+        view.set_visible(false);
+        view.set_visible(true);
+        assert_eq!(*typed.lock().unwrap(), 2);
+        let shown = |event: &Event| match event {
+            Event::Segments(all) => !all.is_empty(),
+            event => matches!(event, Event::Segment(_)),
+        };
+        assert!(!events.lock().unwrap().iter().any(shown));
     }
 
     #[test]

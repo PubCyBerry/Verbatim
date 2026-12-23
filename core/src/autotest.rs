@@ -1,12 +1,12 @@
 //! adb로 넘긴 intent extra로 실행하는 자동 시험과 성능 측정.
 //!
 //! ```text
-//! adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s \
+//! adb shell am start -n dev.verbatim.demo/.Autotest --es autotest ko-26s \
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
 //!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true]
-//! adb shell am start -n dev.verbatim.demo/.MainActivity --ei bench 60 [--ei benchIdle 15] \
+//! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
 //! ```
 
@@ -49,7 +49,7 @@ pub struct Dictation {
     pub sample: String,
     /// 음성을 실제 시간에 맞춰 내보내 마이크 입력과 같은 조건으로 만든다.
     pub realtime: bool,
-    /// 앞선 시험의 글에 이어 붙인다. 결과 줄에는 앞선 글도 함께 집계된다.
+    /// 방금 받아쓴 글에 이어 붙인다. 결과에는 이번 시험이 만든 구간만 적는다.
     pub keep: bool,
     /// 기록으로 남긴다.
     pub save: bool,

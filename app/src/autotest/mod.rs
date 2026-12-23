@@ -84,10 +84,11 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         controller.labels_speakers()
     );
     let playback = Playback::new(pcm, run.realtime);
+    let last = last_segment(controller);
     if run.keyboard {
         controller.view.wait_for_keyboard(KEYBOARD_WAIT).ok_or("the voice keyboard did not open")?;
         platform::play_on_keyboard(playback);
-        controller.view.wait(|s, _| s.recording && s.typing());
+        controller.view.wait(|s, _| s.replaying && s.typing());
     } else if !controller.play(playback, run.keep, run.save) {
         return Err("could not start".to_owned());
     }
@@ -95,9 +96,12 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     controller.view.wait(|s, segments| {
         !s.recording && s.pending_finals == 0 && !segments.iter().any(|s| s.aligning || s.labeling)
     });
-    let segments = controller.view.segments();
+    // 이어 붙인 기록에는 사용자가 말한 글이 있을 수 있고, 그 글은 로그에 적으면 안 된다.
+    let mut segments = controller.view.segments();
+    segments.retain(|s| Some(s.id) > last);
     segments.iter().for_each(report);
-    let (audio_ms, wall_ms) = controller.view.read(|s| (s.total_audio_ms, s.total_wall_ms));
+    let total = |value: fn(&Segment) -> u64| segments.iter().map(value).sum::<u64>();
+    let (audio_ms, wall_ms) = (total(|s| s.audio_ms), total(|s| s.wall_ms));
     let (partial_runs, latency_ms) =
         controller.with_worker(|w| (w.partial_runs(), w.max_final_latency_ms())).unwrap_or_default();
     info!(
@@ -116,6 +120,11 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
     Ok(())
+}
+
+/// 화면에 있는 마지막 구간의 번호.
+fn last_segment(controller: &Controller) -> Option<i32> {
+    controller.view.segments().iter().map(|s| s.id).max()
 }
 
 /// 구간 하나의 결과.
@@ -147,10 +156,10 @@ fn report(segment: &Segment) {
     }
 }
 
-/// 시험에 쓸 모델을 연다. 녹음 중이면 먼저 멈춘다.
+/// 시험에 쓸 모델을 연다. 녹음 중이면 먼저 멈추고, 그 글이 시험의 글로 로그에 적히지 않도록 전사가 끝날 때까지 기다린다.
 fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, String> {
     controller.stop();
-    controller.view.wait(|s, _| !s.recording);
+    controller.view.wait(|s, _| !s.recording && s.pending_finals == 0);
     // NPU를 찾을 때까지 기다린다.
     controller.settle();
     let device = match request.device.as_deref() {

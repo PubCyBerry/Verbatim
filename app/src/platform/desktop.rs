@@ -39,6 +39,7 @@ pub fn cores() -> usize {
 }
 
 pub fn attach(_window: WebviewWindow) {
+    controller().set_visible(true);
     controller().run_autotest(&extras(env::args().skip(1)));
 }
 
@@ -82,6 +83,8 @@ pub fn allowed(_permission: Permission) -> bool {
 }
 
 pub fn ask_for(_permissions: Vec<Permission>) {}
+
+pub fn on_denied(_permission: Permission) {}
 
 pub fn free_bytes(_path: &Path) -> u64 {
     u64::MAX

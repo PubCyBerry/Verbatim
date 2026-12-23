@@ -18,6 +18,8 @@ use std::sync::OnceLock;
 use tauri::{AppHandle, RunEvent, WebviewWindowBuilder};
 use tauri::{Manager, Window, WindowEvent, ipc::Channel};
 use verbatim_core::ipc::{Command, Event};
+#[cfg(target_os = "android")]
+use verbatim_core::keyboard::Setup;
 
 use controller::Controller;
 
@@ -62,11 +64,17 @@ pub fn run() {
         });
 }
 
-/// 하던 일이 남아 있으면 activity가 없어져도 앱을 끝내지 않고, 앱을 다시 열면 화면을 새로 만든다.
+/// 하던 일이 남아 있거나 음성 키보드를 쓰고 있으면 activity가 없어져도 앱을 끝내지 않고, 앱을 다시 열면 화면을 새로 만든다.
+///
+/// 음성 키보드는 앱과 같은 프로세스에서 실행된다. 앱을 끝내면 키보드도 끝나, 다음에 입력란을 누를 때 모델을 처음부터 연다.
 #[cfg(target_os = "android")]
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
-        RunEvent::ExitRequested { api, .. } if !controller().view.work().idle() => api.prevent_exit(),
+        RunEvent::ExitRequested { api, .. } => {
+            if !controller().view.work().idle() || platform::keyboard_setup() == Setup::Chosen {
+                api.prevent_exit();
+            }
+        }
         RunEvent::ActivityRequested { activity_id, .. } => {
             let config = &app.config().app.windows[0];
             let window =

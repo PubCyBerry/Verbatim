@@ -67,7 +67,8 @@ Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세�
 | 상황 | 동작 |
 |---|---|
 | 화면이 가려진 동안 | 중간 결과를 전사하지 않음. 앱을 다시 열면 그동안 확정된 글이 모두 표시됨 |
-| 최근 앱 목록에서 앱을 지움 | 하던 일이 끝날 때까지 이어 감. 그동안 앱을 다시 열면 받아쓴 글이 남아 있음 |
+| 최근 앱 목록에서 앱을 지움 | 하던 일이 끝날 때까지 이어 감. 그동안 앱을 다시 열면 받아쓴 글이 남아 있음. 음성 키보드를 쓰고 있으면 하던 일이 없어도 앱을 끝내지 않음 |
+| 마이크 권한을 두 번 거부해 시스템이 더는 묻지 않음 | 마이크를 다시 누르면 앱의 시스템 설정을 엶 |
 | 알림 권한을 거부함 | 알림만 나오지 않고 하던 일은 이어 감 |
 | 모델 받기가 24시간에 6시간을 넘김(Android 15 이상의 제한) | 받기를 멈춤. 나중에 받던 곳부터 이어 받음 |
 
@@ -466,9 +467,11 @@ flowchart LR
 
 ```powershell
 $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
-& $adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s
+& $adb shell am start -n dev.verbatim.demo/.Autotest --es autotest ko-26s
 & $adb logcat -s Verbatim:*
 ```
+
+`.Autotest`는 `android.permission.DUMP` 권한이 있어야 열리므로 adb로는 실행할 수 있고 다른 앱은 실행할 수 없습니다.
 
 | extra | 값 |
 |---|---|
@@ -482,7 +485,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--es device` | `cpu`면 NPU가 있어도 CPU로 실행. `npu`면 NPU가 없는 기기에서 실패로 끝남. 저장하지 않음 |
 | `--ez words` | 단어 타임스탬프 |
 | `--ez diarize` | 화자 구분. `--ez keep true`로 이어 실행하면 화자 번호가 유지됨 |
-| `--ez keep` | `true`면 방금 받아쓴 기록에 이어 붙임 |
+| `--ez keep` | `true`면 방금 받아쓴 기록에 이어 붙임. 결과에는 이번 시험의 구간만 적음 |
 | `--ez save` | `true`면 결과를 기록에 저장. 기본값은 저장하지 않음 |
 | `--ez keyboard` | `true`면 음성 키보드에 넣음. 음성 키보드가 열릴 때까지 60초 기다리므로, 그 사이에 다른 앱의 입력란을 누름 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |

@@ -15,6 +15,7 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
@@ -25,7 +26,7 @@
         <!-- 설정이 바뀔 때 activity를 다시 만들면 Tauri가 앱을 끝내므로, 바뀔 수 있는 설정을 모두 적어 다시 만들지 않게 한다. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:configChanges="assetsPaths|colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -34,6 +35,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 자동 시험을 실행하는 이름. extra로 설정을 바꾸고 다른 앱의 입력란에 글을 넣을 수 있으므로 adb와 시스템만 가진 권한을 요구한다. -->
+        <activity-alias
+            android:name=".Autotest"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:targetActivity=".MainActivity" />
         <!-- 클래스 파일은 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
         <service
             android:name=".WorkService"

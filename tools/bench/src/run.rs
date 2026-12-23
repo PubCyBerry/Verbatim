@@ -122,7 +122,7 @@ impl Device {
         let threads: u32 = setting("THREADS", 8);
         self.shell(&format!("rm -f {REPORT}; logcat -c"));
         self.shell(&format!(
-            "am start -n dev.verbatim.demo/.MainActivity --ei bench {min_sec} --ei benchIdle {idle_sec} \
+            "am start -n dev.verbatim.demo/.Autotest --ei bench {min_sec} --ei benchIdle {idle_sec} \
              --es model {model} --es device {backend} --ei threads {threads} --ez recheck {recheck} {SETTINGS}"
         ));
 
