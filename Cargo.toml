@@ -21,23 +21,28 @@ tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [profile.release]
+# 앱에 들어가는 crate는 대부분 화면과 운영체제를 잇는 코드라 크기를 줄이고, 계산을 하는 것만 아래에서 속도를 우선한다.
+# package."*"로 정하면 빌드하는 PC에서만 실행되는 build script와 proc-macro까지 최적화하느라 빌드가 느려진다.
+opt-level = "s"
 codegen-units = 1
 lto = "thin"
 strip = true
 # thread 하나가 panic으로 끝나면 앱이 멈춘 채 남는다. 앱을 끝내면 다음 실행에서 되돌리는 기록이 동작한다.
 panic = "abort"
 
-# 계산을 하는 crate는 크기보다 속도가 먼저다.
+# 계산을 하는 crate를 더하면 여기에도 적는다.
 [profile.release.package]
 half.opt-level = 3
 miniz_oxide.opt-level = 3
 sha2.opt-level = 3
 verbatim-core.opt-level = 3
 verbatim-engine.opt-level = 3
+verbatim-nn.opt-level = 3
 
 # 계산이 많은 개발용 도구. 앱과 달리 빌드 시간을 줄인다.
 [profile.tool]
 inherits = "release"
+opt-level = 3
 codegen-units = 16
 lto = false
 
@@ -47,3 +52,7 @@ inherits = "release"
 opt-level = "z"
 strip = "debuginfo"
 lto = true
+
+# release에서 물려받는 3을 되돌린다.
+[profile.wasm.package]
+verbatim-core.opt-level = "z"
