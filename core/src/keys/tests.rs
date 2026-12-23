@@ -98,7 +98,8 @@ impl Phone {
 
     fn deliver_one(&mut self, cursor: Cursor) {
         if self.keys.selected(cursor) {
-            let before = String::from_utf16_lossy(&self.text[..self.cursor.0]);
+            let start = self.cursor.0.saturating_sub(crate::keyboard::BEFORE);
+            let before = String::from_utf16_lossy(&self.text[start..self.cursor.0]);
             let prompt = std::mem::replace(&mut self.prompt, false);
             self.run(|keys| keys.sync(&before));
             self.prompt = prompt;
@@ -224,6 +225,49 @@ fn late_cursor_updates_do_not_break_a_syllable() {
     phone.type_keys("ㅇㅛ<ㅓ");
     phone.deliver();
     assert_eq!((phone.text().as_str(), phone.composing), ("앞 받아 쓰기어", Some((7, 8))));
+}
+
+/// 받아쓴 글이 커서 자리에 들어갔다. 자판은 모른다.
+fn dictate(phone: &mut Phone, text: &str) {
+    phone.replace(phone.cursor.0, phone.cursor.1, text);
+    phone.notify();
+}
+
+#[test]
+fn a_syllable_begun_before_the_speech_is_told_stays_whole() {
+    // 읽는 길이보다 앞에 글이 더 있을 때도 같다.
+    for before in ["", "네. ", &"가 ".repeat(100)] {
+        let mut phone = Phone::open(PLAIN, 0, before);
+        phone.prompt = false;
+        dictate(&mut phone, "내일 봐요.");
+        phone.press(Code::Char('ㅎ'));
+        phone.deliver();
+        phone.press(Code::Char('ㅏ'));
+        phone.deliver();
+        phone.type_keys("ㄴㅏ");
+        assert_eq!(phone.text(), format!("{before}내일 봐요.하나"));
+        // 커서를 옮기면 조합을 끝낸다. 앞의 글자가 조합하던 글자와 같아도 그 자리가 아니면 이어 가지 않는다.
+        phone.type_keys("<<ㄴ");
+        phone.deliver();
+        let at = phone.text.len() - 3;
+        phone.composing = None;
+        phone.touch(at, at);
+        phone.type_keys("ㅏ");
+        assert!(phone.text().ends_with("봐요ㅏ.하ㄴ"), "{}", phone.text());
+    }
+}
+
+#[test]
+fn touching_behind_the_same_syllable_ends_the_composition() {
+    for middle in [" 나 ", &" 나".repeat(60)] {
+        let mut phone = Phone::open(PLAIN, 0, &format!("{}가{middle}", "다 ".repeat(40)));
+        phone.type_keys("ㄱㅏ");
+        // 앱이 조합을 끝내고 커서를 알린다.
+        phone.composing = None;
+        phone.touch(81, 81);
+        phone.type_keys("ㅇ");
+        assert_eq!(phone.text(), format!("{}가ㅇ{middle}가", "다 ".repeat(40)));
+    }
 }
 
 #[test]

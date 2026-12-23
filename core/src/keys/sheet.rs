@@ -3,6 +3,7 @@
 //! 입력란의 글은 다른 프로세스에 있어 읽는 데 시간이 걸린다. 키를 누를 때마다 읽지 않도록 넣고 지운 것을 여기에도 적용한다.
 
 use super::{Action, Caps, Cursor, Text, cheonjiin::Composer};
+use crate::keyboard::BEFORE;
 
 /// 글이 이보다 길어지면(UTF-8 길이) 앞을 버리고 `KEPT`만큼 남긴다.
 const LONGEST: usize = 512;
@@ -243,15 +244,37 @@ impl Sheet {
         self.at != Some(cursor.start) || self.selected
     }
 
+    /// `rest`가 알고 있던 커서 앞의 글에 `added`(UTF-16 길이)만큼 더 들어간 글인지 여부. 견줄 글이 남지 않으면 거짓이다.
+    fn has_grown(&self, rest: &str, added: i32) -> bool {
+        let mut left = added;
+        let mut known = rest.chars();
+        while left > 0 {
+            let Some(c) = known.next_back() else { return false };
+            left -= c.len_utf16() as i32;
+        }
+        let known = known.as_str().trim_start_matches('\u{fffd}');
+        added > 0 && left == 0 && !known.is_empty() && self.before.ends_with(known)
+    }
+
     /// 커서 앞의 글을 다시 읽는다. 조합을 이어 가면 `true`.
     pub fn sync(&mut self, before: &str) -> bool {
         let Cursor { start, end, composed } = self.seen;
         // 앱이 글의 다른 곳을 고쳤거나 비웠어도, 커서가 조합 중인 글의 바로 뒤에 있으면 이어서 조합할 수 있다.
         let composed_text = self.composed();
         let rest = before.strip_suffix(&*composed_text).filter(|_| !composed_text.is_empty());
-        let rest = rest.filter(|_| start == end && composed == end);
+        // 말한 글이 들어간 자리를 조합을 시작한 뒤에 알리기도 한다. 그때 알린 커서는 조합 중인 글의 바로 앞이다.
+        let shown = units(&composed_text) as i32;
+        let late = composed == -1
+            && if units(before) < BEFORE {
+                start + shown == units(before) as i32
+            } else {
+                rest.is_some_and(|rest| self.has_grown(rest, start - self.at.map_or(start, |at| at - shown)))
+            };
+        let rest = rest.filter(|_| start == end && (composed == end || late));
         if rest.is_none() {
             self.finish();
+        } else if late {
+            self.seen = Cursor { start: start + shown, end: end + shown, composed: end + shown };
         }
         self.read(rest.unwrap_or(before));
         rest.is_some()
