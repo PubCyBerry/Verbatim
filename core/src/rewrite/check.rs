@@ -32,6 +32,8 @@ pub enum Refusal {
     Dropped(String),
     /// 지시한 문장의 수와 다르다. 값은 답의 문장 수다. `Ask`가 알리기만 할 때 쓴다.
     Sentences(usize),
+    /// 지시에 없는데 오전과 오후가 바뀌었다. [`judge`]가 알리기만 할 때 쓴다.
+    HalfDay(String),
     /// 빼라고 한 말이 그대로 있다. [`judge`]가 알리기만 할 때 쓴다.
     Left(String),
     /// 이모지가 빠졌다. [`judge`]가 알리기만 할 때 쓴다.
@@ -64,7 +66,7 @@ impl Refusal {
             Self::TooLong => "고친 글이 지나치게 깁니다".to_owned(),
             Self::Chatter(_) => "글이 아닌 말이 섞인 것 같습니다".to_owned(),
             Self::Language(word) => format!("원래 글에 없던 글자가 있습니다: {word}"),
-            Self::Value(word) => format!("숫자나 때가 달라졌는지 확인해 주세요: {word}"),
+            Self::Value(word) | Self::HalfDay(word) => format!("숫자나 때가 달라졌는지 확인해 주세요: {word}"),
             Self::Address(word) => format!("주소가 달라졌는지 확인해 주세요: {word}"),
             Self::Dropped(word) => format!("줄이면서 빠진 것이 있습니다: {word}"),
             Self::Sentences(1) => "한 문장입니다".to_owned(),
@@ -106,6 +108,7 @@ impl Refusal {
             | Self::Name(_) => true,
             Self::Negation | Self::Asked | Self::Rewritten | Self::Value(_) | Self::Condition => true,
             Self::Dropped(_)
+            | Self::HalfDay(_)
             | Self::Left(_)
             | Self::Emoji
             | Self::Sentences(_)
@@ -159,6 +162,9 @@ pub fn judge(order: &str, source: &str, answer: &str, dictionary: &[String]) -> 
         && let Refusal::Name(name) = found.remove(at)
     {
         found.insert(0, Refusal::Dropped(name));
+    }
+    if let Some(word) = half_turned(order, source, answer) {
+        found.insert(0, Refusal::HalfDay(word));
     }
     if let Some(word) = left_in(order, &words(source), &words(answer)) {
         found.push(Refusal::Left(word));
@@ -1770,6 +1776,45 @@ fn vanishes(order: &str, source: &str, answer: &str) -> bool {
     !less && !allowed.shortens && !allowed.translates && letters(source) >= 8 && letters(answer) * 4 < letters(source)
 }
 
+/// "10시로"라고만 했는데 "오전 8시"가 "오후 10시"가 되었으면 바뀐 시각. "오전 11시"를 "2시로"는 오후 2시가 맞을 수 있어 막지 않는다.
+fn half_turned(order: &str, source: &str, answer: &str) -> Option<String> {
+    const HALVES: [&str; 10] = ["오전", "오후", "아침", "새벽", "점심", "저녁", "낮", "밤", "am", "pm"];
+    // "낮춰 줘"의 "낮"은 때가 아니다.
+    let is_half =
+        |word: &Word| HALVES.contains(&word.stem()) || word.core.starts_with("오전") || word.core.starts_with("오후");
+    let told = words(order);
+    if told.iter().any(is_half) {
+        return None;
+    }
+    let (old, new) = (words(source), words(answer));
+    let (before, after) = (facts(&old), facts(&new));
+    let clock = |fact: &Fact| match fact.value {
+        Value::Time { minutes, half: true } => Some(minutes),
+        _ => None,
+    };
+    let changed = |list: &[Fact], others: &[Fact]| -> Vec<(i64, usize)> {
+        let gone = list.iter().enumerate().filter(|(_, fact)| !others.iter().any(|other| other.value == fact.value));
+        gone.filter_map(|(at, fact)| Some((clock(fact)?, at))).collect()
+    };
+    let (lost, made) = (changed(&before, &after), changed(&after, &before));
+    // "두 시간 미뤄 줘"는 오후가 되는 것까지 계산할 수 있다.
+    let allowed = Allowed::by(order, source);
+    let moved = |was: i64, now: i64| {
+        let mut spans = allowed.named.iter().filter_map(|value| match value {
+            Value::Number { value, unit } if unit == "초" => Some(value / 60_000 * allowed.shift),
+            _ => None,
+        });
+        allowed.shift != 0 && spans.any(|by| was + by == now)
+    };
+    let turned = made.iter().find(|(now, _)| {
+        !lost.is_empty() && !lost.iter().any(|(was, _)| (*was < 720) == (*now < 720) || moved(*was, *now))
+    })?;
+    let fact = &after[turned.1];
+    let half = fact.from.checked_sub(1).map(|at| &new[at]).filter(|word| is_half(word));
+    let text = fact.text.trim_end_matches(['.', ',', '!', '?']);
+    Some(half.map_or(text.to_owned(), |half| format!("{} {text}", half.raw)))
+}
+
 /// 답에서 없어진 이모지가 있는지 여부. 피부색과 모양을 고르는 글자는 보지 않는다.
 fn loses_emoji(source: &str, answer: &str) -> bool {
     let is = |c: &char| {
@@ -3085,6 +3130,24 @@ mod tests {
                 blocked(Refusal::Vanished),
                 "{order}"
             );
+        }
+        // 지시에 없는데 오전과 오후가 바뀌면 알린다.
+        let library = "도서관은 오전 8시부터 엽니다.";
+        let half = |text: &str| noted(Refusal::HalfDay(text.to_owned()));
+        assert_eq!(judge("10시로 바꿔 줘", library, "도서관은 오후 10시부터 엽니다."), half("오후 10시부터"));
+        assert_eq!(judge("10시에 연다고 고쳐 줘", library, "도서관은 밤 10시부터 엽니다."), half("밤 10시부터"));
+        assert_eq!(judge("3시로 바꿔 줘", "회의는 오후 2시예요.", "회의는 오전 3시예요."), half("오전 3시예요"));
+        assert_eq!(judge("2시로 바꿔 줘", "면담은 오전 11시예요.", "면담은 오후 2시예요."), half("오후 2시예요"));
+        for (order, source, answer) in [
+            ("10시로 바꿔 줘", library, "도서관은 오전 10시부터 엽니다."),
+            ("오후 2시로 바꿔 줘", "면담은 오전 11시예요.", "면담은 오후 2시예요."),
+            ("두 시간 미뤄 줘", "면담은 오전 11시예요.", "면담은 오후 1시예요."),
+            ("10시로 바꿔 줘", "약속은 저녁 9시야.", "약속은 밤 10시야."),
+            ("5시로 바꿔 줘", "약속은 2시야.", "약속은 5시야."),
+            ("오후로 넘겨서 2시로 바꿔 줘", "면담은 오전 11시예요.", "면담은 오후 2시예요."),
+            ("더 공손하게", "면담은 오전 11시야.", "면담은 오전 11시입니다."),
+        ] {
+            assert_eq!(judge(order, source, answer), Verdict::default(), "{order}: {answer}");
         }
         // 이모지가 빠지면 알린다.
         assert_eq!(judge("존댓말로", "생일 축하해 🎂🎉", "생일 축하해요."), noted(Refusal::Emoji));
