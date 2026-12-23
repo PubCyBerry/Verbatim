@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::state::Transfer;
+use crate::state::{Transfer, Wait};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -19,6 +19,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Network,
+    /// 데이터 요금이 드는 연결만 있어 받지 않았다. [`Watch::free_only`]일 때만 생긴다.
+    Metered,
     Space,
     Server,
     /// 받은 파일이 원본과 다르다.
@@ -41,6 +43,7 @@ impl Reason {
     pub fn text(self) -> &'static str {
         match self {
             Self::Network => "인터넷 연결이 끊겨 받기를 멈췄습니다",
+            Self::Metered => "Wi-Fi가 끊겨 받기를 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
             Self::Space => "저장 공간이 부족해 받기를 멈췄습니다",
             Self::Server => "서버에 문제가 있어 받지 못했습니다",
             Self::Damaged => "받은 파일이 손상되어 지웠습니다",
@@ -77,8 +80,15 @@ pub struct Answer {
     pub body: Box<dyn Read>,
 }
 
-/// `url`을 요청한다. 두 번째 인자는 `Range` header의 값.
-pub type Get = fn(&str, Option<&str>) -> Result<Answer>;
+pub struct Request<'a> {
+    pub url: &'a str,
+    /// `Range` header의 값.
+    pub range: Option<&'a str>,
+    /// 데이터 요금이 들지 않는 연결로만 요청할지 여부. 그런 연결이 없으면 [`Reason::Metered`]로 실패한다.
+    pub free_only: bool,
+}
+
+pub type Get = fn(&Request) -> Result<Answer>;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +110,8 @@ const REPORT_EVERY: Duration = Duration::from_millis(500);
 pub struct Watch<'a> {
     pub cancel: &'a AtomicBool,
     pub report: &'a dyn Fn(Transfer),
+    /// [`Request::free_only`]
+    pub free_only: bool,
 }
 
 impl Watch<'_> {
@@ -130,7 +142,11 @@ pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &W
         // 파일 전체를 받을 때는 서버가 Range를 무시해도 처음부터 받으면 된다. 파일의 일부를 받을 때는 그럴 수 없다.
         let whole_file = start == 0;
         let range = (!whole_file || done > 0).then(|| format!("bytes={}-{}", start + done, start + total - 1));
-        let Answer { status, body } = get(url, range.as_deref()).map_err(|e| Failure::new(Reason::Network, e))?;
+        let request = Request { url, range: range.as_deref(), free_only: watch.free_only };
+        let Answer { status, body } = get(&request).map_err(|e| match Reason::of(&*e) {
+            Reason::Metered => e,
+            _ => Failure::new(Reason::Network, e).into(),
+        })?;
         match status {
             206 => {}
             200 if whole_file => done = 0,
@@ -146,7 +162,7 @@ pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &W
     }
 }
 
-/// [`fetch`]와 같고, 연결이 끊기면 받은 부분을 두고 다시 이어지기를 기다린다. 다른 까닭으로 실패하면 바로 오류를 돌려준다.
+/// [`fetch`]와 같고, 연결이 끊기거나 요금이 드는 연결만 남으면 받은 부분을 두고 쓸 수 있는 연결을 기다린다. 다른 까닭으로 실패하면 바로 오류를 돌려준다.
 pub fn fetch_patiently(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
     let began = Instant::now();
     let clock = Clock { now: &|| began.elapsed(), sleep: &thread::sleep };
@@ -170,9 +186,11 @@ fn keep_fetching(
     let mut wait = FIRST_WAIT;
     let mut lost = None;
     loop {
-        let error = match attempt() {
-            Err(error) if Reason::of(&*error) == Reason::Network => error,
-            done => return done,
+        let Err(error) = attempt() else { return Ok(()) };
+        let waiting = match Reason::of(&*error) {
+            Reason::Network => Wait::Connection,
+            Reason::Metered => Wait::Free,
+            _ => return Err(error),
         };
         let done = size(part);
         // 서버가 처음부터 다시 보내면 받은 크기가 줄어든다. 전보다 더 받았을 때만 이어진 것으로 본다.
@@ -183,7 +201,12 @@ fn keep_fetching(
         if (clock.now)() - since >= GIVE_UP_AFTER {
             return Err(error);
         }
-        (watch.report)(Transfer { done_bytes: done, total_bytes: total, waiting: true, ..Transfer::default() });
+        (watch.report)(Transfer {
+            done_bytes: done,
+            total_bytes: total,
+            waiting: Some(waiting),
+            ..Transfer::default()
+        });
         let until = (clock.now)() + wait;
         while let Some(left) = until.checked_sub((clock.now)()).filter(|left| !left.is_zero()) {
             watch.keep_going()?;
@@ -194,9 +217,10 @@ fn keep_fetching(
     }
 }
 
-/// Android에서는 앱이 시스템의 HTTP 구현을 쓴다. TLS 구현을 앱에 넣지 않아도 된다.
+/// Android에서는 앱이 시스템의 HTTP 구현을 쓴다. TLS 구현을 앱에 넣지 않아도 된다. PC의 연결은 모두 요금이 들지 않는 것으로 본다.
 #[cfg(not(target_os = "android"))]
-pub fn get(url: &str, range: Option<&str>) -> Result<Answer> {
+pub fn get(request: &Request) -> Result<Answer> {
+    let &Request { url, range, .. } = request;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_per_read(Some(READ_TIMEOUT))
@@ -268,7 +292,7 @@ mod tests {
     }
 
     fn quiet(cancel: &AtomicBool) -> Watch<'_> {
-        Watch { cancel, report: &|_| {} }
+        Watch { cancel, report: &|_| {}, free_only: false }
     }
 
     #[test]
@@ -279,7 +303,8 @@ mod tests {
         let (url, server) = serve("206 Partial Content", b"world".to_vec());
         let reports = RefCell::new(Vec::new());
         let report = |t: Transfer| reports.borrow_mut().push(t.done_bytes);
-        fetch(get, &url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report }).unwrap();
+        fetch(get, &url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report, free_only: false })
+            .unwrap();
         assert_eq!(server.join().unwrap().as_deref(), Some("bytes=6-10"));
         assert_eq!(fs::read(&part).unwrap(), b"hello world");
         assert_eq!(*reports.borrow(), [6]);
@@ -325,10 +350,10 @@ mod tests {
                 Err(io::Error::other("java.net.SocketException"))
             }
         }
-        let offline: Get = |_, _| Err("java.net.UnknownHostException".into());
-        let broken: Get = |_, _| Ok(Answer { status: 200, body: Box::new(Broken) });
-        let missing: Get = |_, _| Ok(Answer { status: 404, body: Box::new(io::empty()) });
-        let short: Get = |_, _| Ok(Answer { status: 200, body: Box::new(&b"abc"[..]) });
+        let offline: Get = |_| Err("java.net.UnknownHostException".into());
+        let broken: Get = |_| Ok(Answer { status: 200, body: Box::new(Broken) });
+        let missing: Get = |_| Ok(Answer { status: 404, body: Box::new(io::empty()) });
+        let short: Get = |_| Ok(Answer { status: 200, body: Box::new(&b"abc"[..]) });
         let dir = tempdir().unwrap();
         let expected = [
             (offline, Reason::Network),
@@ -363,7 +388,7 @@ mod tests {
         };
         let clock = Clock { now: &|| now.get(), sleep: &sleep };
         let report = |transfer| reports.borrow_mut().push(transfer);
-        let watch = Watch { cancel: &cancel, report: &report };
+        let watch = Watch { cancel: &cancel, report: &report, free_only: false };
         let attempt = || {
             tries.borrow_mut().push(now.get().as_secs_f64());
             let count = tries.borrow().len();
@@ -386,7 +411,9 @@ mod tests {
         assert!((600.0..630.0).contains(&last), "{last}");
         // 마지막으로 실패한 뒤에는 기다린다고 알리지 않는다.
         assert_eq!(reports.len(), tries.len() - 1);
-        assert!(reports.iter().all(|transfer| transfer.waiting && transfer.total_bytes == 100));
+        assert!(
+            reports.iter().all(|transfer| transfer.waiting == Some(Wait::Connection) && transfer.total_bytes == 100)
+        );
     }
 
     #[test]
@@ -424,6 +451,40 @@ mod tests {
     }
 
     #[test]
+    fn a_free_connection_is_waited_for_instead_of_paying() {
+        let metered = || Err(Failure::new(Reason::Metered, "only mobile data").into());
+        // Wi-Fi가 끊긴 뒤 모바일 데이터로 바뀌었다가 Wi-Fi가 돌아온다.
+        let attempt = |count, _: &Path| match count {
+            1 => lost(),
+            2 | 3 => metered(),
+            _ => Ok(()),
+        };
+        let (result, tries, reports, _) = patiently(attempt, None);
+        assert!(result.is_ok());
+        assert_eq!(tries, [0.0, 1.0, 3.0, 7.0]);
+        let waits: Vec<_> = reports.iter().map(|transfer| transfer.waiting).collect();
+        assert_eq!(waits, [Some(Wait::Connection), Some(Wait::Free), Some(Wait::Free)]);
+        let (result, tries, ..) = patiently(|_, _| metered(), None);
+        assert_eq!(Reason::of(&*result.unwrap_err()), Reason::Metered);
+        assert!(*tries.last().unwrap() >= 600.0);
+    }
+
+    #[test]
+    fn a_request_says_whether_it_may_cost() {
+        let get: Get = |request| {
+            let reason = if request.free_only { Reason::Metered } else { Reason::Other };
+            Err(Failure::new(reason, "refused").into())
+        };
+        let dir = tempdir().unwrap();
+        for (free_only, expected) in [(true, Reason::Metered), (false, Reason::Network)] {
+            let cancel = AtomicBool::new(false);
+            let watch = Watch { free_only, ..quiet(&cancel) };
+            let error = fetch(get, "", 0, 9, &dir.path().join("file.part"), &watch).unwrap_err();
+            assert_eq!(Reason::of(&*error), expected);
+        }
+    }
+
+    #[test]
     fn waiting_can_be_canceled_at_once() {
         // 15초부터 31초까지 기다리는 도중에 멈춘다.
         let (result, tries, _, ended) = patiently(|_, _| lost(), Some(20));
@@ -435,9 +496,9 @@ mod tests {
     #[test]
     fn a_file_cut_off_by_the_server_is_finished_with_another_request() {
         static REQUESTS: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
-        let get: Get = |_, range| {
+        let get: Get = |request| {
             let mut requests = REQUESTS.lock().unwrap();
-            requests.push(range.map(str::to_owned));
+            requests.push(request.range.map(str::to_owned));
             let (status, body): (_, &[u8]) = if requests.len() == 1 { (200, b"hello ") } else { (206, b"world") };
             Ok(Answer { status, body: Box::new(body) })
         };

@@ -18,6 +18,10 @@ use std::{
 
 use tauri::WebviewWindow;
 pub use verbatim_core::download::get;
+
+pub fn is_metered() -> bool {
+    false
+}
 use verbatim_core::{
     autotest::{Extra, Extras},
     haptic::Haptic,

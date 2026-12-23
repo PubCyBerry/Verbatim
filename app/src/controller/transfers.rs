@@ -111,11 +111,13 @@ impl Controller {
         if self.wants_notifications() {
             platform::ask_for(vec![Permission::Notifications]);
         }
+        // 받기를 누를 때의 연결을 따른다. 요금이 드는 연결에서 눌렀으면 그것을 쓰겠다는 뜻이다.
+        let free_only = !platform::is_metered();
         let started = Transfer { done_bytes, total_bytes, ..Transfer::default() };
         self.view.update(|s| item.show(s, Some(started)));
         spawn("verbatim-download", move || {
             let report = |transfer| self.view.update(|s| item.show(s, Some(transfer)));
-            let watch = Watch { cancel: &cancel, report: &report };
+            let watch = Watch { cancel: &cancel, report: &report, free_only };
             let result = match item {
                 Item::Model(model) => self.files.download(model, &watch),
                 Item::Npu(npu) => self.files.download_npu(npu, &watch),

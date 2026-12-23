@@ -3,22 +3,75 @@
 use std::io::{self, Read};
 
 use jni::{
-    objects::{GlobalRef, JByteArray, JValue},
+    JNIEnv,
+    errors::Result as JniResult,
+    objects::{GlobalRef, JByteArray, JObject, JValue},
     sys::jbyte,
 };
-use verbatim_core::download::{Answer, CONNECT_TIMEOUT, READ_TIMEOUT, Result};
+use verbatim_core::download::{Answer, CONNECT_TIMEOUT, Failure, READ_TIMEOUT, Reason, Request, Result};
+use verbatim_engine::error;
 
-use super::with_env;
+use super::{system_service, with_env};
 
 /// 한 번에 읽는 크기.
 const BUFFER: usize = 1 << 16;
 
-/// `url`을 요청한다. `range`는 `Range` header의 값.
-pub fn get(url: &str, range: Option<&str>) -> Result<Answer> {
-    let connection = with_env(|env, _| {
+/// 앱이 지금 쓰는 연결.
+enum Active<'a> {
+    None,
+    /// 데이터 요금이 드는 연결. 모바일 데이터와, 사용자나 상대 기기가 그렇게 정한 Wi-Fi다.
+    Metered,
+    /// `android.net.Network`
+    Free(JObject<'a>),
+}
+
+fn active<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Active<'a>> {
+    // NetworkCapabilities.NET_CAPABILITY_NOT_METERED, NET_CAPABILITY_TEMPORARILY_NOT_METERED
+    const FREE: [i32; 2] = [11, 25];
+    let manager = system_service(env, context, "connectivity")?;
+    let network = env.call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])?.l()?;
+    if network.is_null() {
+        return Ok(Active::None);
+    }
+    let signature = "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;";
+    let abilities = env.call_method(&manager, "getNetworkCapabilities", signature, &[(&network).into()])?.l()?;
+    // 그사이에 끊겼다.
+    if abilities.is_null() {
+        return Ok(Active::None);
+    }
+    for ability in FREE {
+        if env.call_method(&abilities, "hasCapability", "(I)Z", &[JValue::Int(ability)])?.z()? {
+            return Ok(Active::Free(network));
+        }
+    }
+    Ok(Active::Metered)
+}
+
+/// 지금 데이터 요금이 드는 연결을 쓰는지 여부. 연결이 없으면 false.
+pub fn is_metered() -> bool {
+    with_env(|env, context| Ok(matches!(active(env, context)?, Active::Metered))).unwrap_or_else(|e| {
+        error!("Verbatim", "could not read the network state: {e}");
+        false
+    })
+}
+
+pub fn get(request: &Request) -> Result<Answer> {
+    let &Request { url, range, free_only } = request;
+    let connection = with_env(|env, context| {
         let url = env.new_string(url)?;
         let url = env.new_object("java/net/URL", "(Ljava/lang/String;)V", &[(&url).into()])?;
-        let connection = env.call_method(&url, "openConnection", "()Ljava/net/URLConnection;", &[])?.l()?;
+        let connection = if free_only {
+            // 확인한 연결로만 주고받는다. 도중에 끊겨도 모바일 데이터로 넘어가지 않고 오류가 난다.
+            let network = match active(env, context)? {
+                Active::None => return Ok(Err(Reason::Network)),
+                Active::Metered => return Ok(Err(Reason::Metered)),
+                Active::Free(network) => network,
+            };
+            let signature = "(Ljava/net/URL;)Ljava/net/URLConnection;";
+            env.call_method(&network, "openConnection", signature, &[(&url).into()])?.l()?
+        } else {
+            env.call_method(&url, "openConnection", "()Ljava/net/URLConnection;", &[])?.l()?
+        };
         for (method, limit) in [("setConnectTimeout", CONNECT_TIMEOUT), ("setReadTimeout", READ_TIMEOUT)] {
             env.call_method(&connection, method, "(I)V", &[JValue::Int(limit.as_millis() as i32)])?;
         }
@@ -29,8 +82,9 @@ pub fn get(url: &str, range: Option<&str>) -> Result<Answer> {
             let signature = "(Ljava/lang/String;Ljava/lang/String;)V";
             env.call_method(&connection, "setRequestProperty", signature, &[(&name).into(), (&value).into()])?;
         }
-        env.new_global_ref(connection)
+        env.new_global_ref(connection).map(Ok)
     })?;
+    let connection = connection.map_err(|reason| Failure::new(reason, "no connection to use"))?;
     let connection = Connection(connection);
     let status = with_env(|env, _| env.call_method(&connection.0, "getResponseCode", "()I", &[])?.i())?;
     // 요청이 실패했으면 getInputStream은 예외를 낸다.

@@ -289,9 +289,29 @@ pub struct Transfer {
     pub total_bytes: u64,
     pub bytes_per_sec: u64,
     pub verifying: bool,
-    /// 연결이 끊겨 다시 이어지기를 기다리는 중인지 여부.
+    /// 받지 못하고 기다리는 중이면 그 까닭.
     #[serde(default)]
-    pub waiting: bool,
+    pub waiting: Option<Wait>,
+}
+
+/// 파일을 받다가 기다리는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Wait {
+    /// 연결이 끊겼다.
+    Connection,
+    /// 데이터 요금이 들지 않는 연결에서 시작했는데 지금은 요금이 드는 연결만 있다.
+    Free,
+}
+
+impl Wait {
+    /// 진행 상황에 적는 글.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Connection => "연결을 기다리는 중",
+            Self::Free => "Wi-Fi를 기다리는 중",
+        }
+    }
 }
 
 /// 기기에 받는 파일 하나의 상태.

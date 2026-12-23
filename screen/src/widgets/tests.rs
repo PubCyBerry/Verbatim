@@ -3,7 +3,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::{Colors, Rect},
     settings::{Change, Settings},
-    state::{State, Transfer},
+    state::{State, Transfer, Wait},
 };
 
 use super::*;
@@ -251,7 +251,7 @@ fn a_progress_bar_grows_and_then_rests() {
         assert_eq!(node.role, Role::Progress);
         let (same, _) = bar(transfer, room);
         assert_eq!(same.version(), second.version());
-        transfer.waiting = true;
+        transfer.waiting = Some(Wait::Connection);
         let (_, node) = bar(transfer, room);
         assert!(node.name.ends_with(", 연결을 기다리는 중"), "{}", node.name);
         transfer.verifying = true;

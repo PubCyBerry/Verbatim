@@ -180,7 +180,7 @@ impl App {
                     total_bytes: 2_345_678_901,
                     bytes_per_sec: 12_345_678,
                     verifying,
-                    waiting: false,
+                    waiting: None,
                 };
                 let others = app.state.models.iter_mut().filter(|other| !other.file.installed);
                 for (i, other) in others.enumerate() {
