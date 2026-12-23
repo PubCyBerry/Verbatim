@@ -43,6 +43,8 @@ const NOTICE: u64 = 4000;
 
 /// 듣기가 끝난 뒤, 듣는 동안의 버튼을 누르려던 손가락을 받지 않는 시간(ms). 같은 자리에 다른 버튼이 나온다.
 const SETTLE: u64 = 500;
+/// 판의 양 끝에서 이만큼 벗어난 곳까지는 끝의 키를 누른 것으로 본다. 판의 폭을 1로 본 값이고, 글자 키의 반이다.
+const REACH: f32 = 0.05;
 
 /// 전사를 기다리는 점이 한 단계 움직이는 간격(ms).
 const BUSY: u64 = 120;
@@ -303,6 +305,8 @@ pub struct Scene {
     ordered: bool,
     /// 듣기가 끝난 직후라 버튼을 받지 않는 시각의 끝.
     settling: Option<u64>,
+    /// 듣기 시작한 시각.
+    started: Option<u64>,
     /// 듣는 막대의 버튼을 마지막으로 누른 시각.
     ended: Option<u64>,
     /// 알림과 그것을 치울 시각.
@@ -376,6 +380,7 @@ impl Scene {
             quiet: None,
             ordered: false,
             settling: None,
+            started: None,
             ended: None,
             notice: None,
             bar: [none; 4],
@@ -878,6 +883,9 @@ impl Scene {
         } else {
             self.quiet = None;
         }
+        if !self.listening() {
+            self.started = matches!(face, Face::Listening { .. }).then_some(now);
+        }
         let heard = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
         if face != Face::Transcribing {
             self.settling = (heard && face == Face::Ready).then_some(now + SETTLE);
@@ -1021,7 +1029,8 @@ impl Scene {
     /// 음성 판이 열려 있는지 여부. 비밀번호와 숫자를 적는 곳이면 `None`이다.
     pub fn choice(&self) -> Option<bool> {
         let by_hand = self.kind == Kind::Password || self.kind.numeric();
-        (!by_hand).then(|| self.voice())
+        // 이모지 판은 잠깐 연 것이므로 그 앞의 판으로 답한다.
+        (!by_hand).then(|| self.voice() || self.emojis_open() && self.behind == Some(Layer::Voice))
     }
 
     // 움직임 ------------------------------------------------------------------
@@ -1273,14 +1282,20 @@ impl Scene {
             }
             if on(bar) {
                 return match self.face {
-                    Face::Ready if self.thinks() => Some(Target::Cease),
+                    // 시작하는 버튼을 두 번 눌렀다. 말하기 전에 버리거나 끝내지 않는다.
+                    Face::Listening { .. }
+                        if self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE) =>
+                    {
+                        None
+                    }
                     Face::Listening { .. } if on(discard) => Some(Target::Discard),
                     // 음성 판에서는 막대의 나머지를 어디든 누르면 완료다.
                     Face::Listening { .. } if self.voice() || on(done) => Some(Target::Done),
-                    // 지시는 스스로 끝나므로, 막대를 누르려던 손가락이 마이크 버튼에 닿을 수 있다.
+                    // 지시는 스스로 끝나므로, 막대를 누르려던 손가락이 마이크 버튼이나 "멈추기"에 닿을 수 있다.
                     Face::Ready if self.ordered && self.settling.is_some() => None,
-                    // 완료나 버리기를 두 번 눌렀다. 다시 듣기 시작하지 않는다.
+                    // 완료나 버리기를 두 번 눌렀다. 다시 듣기 시작하거나 방금 말한 지시를 멈추지 않는다.
                     Face::Ready if self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE) => None,
+                    Face::Ready if self.thinks() => Some(Target::Cease),
                     Face::Ready | Face::Blocked { fix: true, .. } => Some(Target::Mic),
                     _ => None,
                 };
@@ -1353,9 +1368,13 @@ impl Scene {
         if slides || self.picking || y < self.strip().h || self.voice() && y < self.stage().y + self.stage().h {
             return;
         }
+        let (x, y) = self.on_board(x, y);
+        // 넓은 화면에서는 판의 양옆이 비어 있다. 기기를 쥔 손가락이 닿아도 키를 누른 것이 아니다.
+        if !(-REACH..=1.0 + REACH).contains(&x) {
+            return;
+        }
         self.fingers.last_mut().expect("just pushed").target = Some(Target::Key(0));
         // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
-        let (x, y) = self.on_board(x, y);
         let code = self.keys.board().at(x, y).map(|key| key.code);
         self.orders.push(Order::Tap(code.map_or(Tap::Letter, Tap::key)));
         self.with_keys(now, |keys| keys.down(id, x, y, now));

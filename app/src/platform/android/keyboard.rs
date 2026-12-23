@@ -588,8 +588,13 @@ impl Keyboard {
 
     /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
     fn compare(&mut self, before: Option<String>) {
-        if let (Some(before), Some(typing)) = (before, &self.typing) {
-            self.stale |= !typing.is_at(&before);
+        if let (Some(before), Some(typing)) = (before, &self.typing)
+            && !self.stale
+            && !typing.is_at(&before)
+        {
+            self.stale = true;
+            // 커서가 옮겨져 더는 지울 수 없다.
+            self.show_undo();
         }
     }
 
