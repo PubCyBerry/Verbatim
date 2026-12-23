@@ -120,7 +120,7 @@ struct Heard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Fixed(Box<Fixed>),
-    /// 글자를 찾아 바꾸는 지시가 아니거나, 찾는 말이 글에 없다. 언어 모델이 있으면 맡긴다.
+    /// 글자를 찾아 바꾸는 지시가 아니거나, 찾는 말이 글에 없다. 언어 모델이 있으면 맡긴다. 글에 없는 때나 수는 맡기지 않는다.
     Unread(Box<Unread>),
     /// 마지막으로 고친 것을 되돌린다.
     Undo,
@@ -340,11 +340,17 @@ impl Fixing {
             Instruction::Each(_) => &said,
         };
         let Some(change) = rewrite::apply(&self.target, &instruction) else {
+            if rewrite::is_absent(&self.target, &instruction) {
+                return Err(Miss::Missing(what.clone()));
+            }
             // "비밀번호 얘기는 빼 줘"처럼 뜻으로 가리킨 말일 수 있다.
             let missing = Some(what.clone());
             return Ok(Outcome::Unread(Box::new(self.unread(said, missing))));
         };
-        let summary = summary(&instruction, change.parts.len());
+        // 목록에서 한 줄을 빼면 당긴 번호도 바뀐 곳에 들어 있다.
+        let removes = matches!(instruction, Instruction::Remove(_));
+        let counted = change.parts.iter().filter(|part| !removes || part.now.is_empty()).count();
+        let summary = summary(&instruction, counted);
         Ok(Outcome::Fixed(Box::new(self.unread(said, None).fixed(change, summary))))
     }
 
@@ -498,6 +504,33 @@ mod tests {
         assert_eq!(Miss::Unread.text(), "'목요일을 금요일로'처럼 말해 주세요");
         assert_eq!(miss(&["수요일을 금요일로 바꿔"]), "'수요일'을 찾지 못했습니다");
         assert_eq!(miss(&["회의는 빼"]), "'회의'를 찾지 못했습니다");
+        // 글에 없는 때나 수는 언어 모델에 맡기지 않는다. 낱말은 뜻으로 가리킨 것일 수 있다.
+        let on = |target: &str, said: &str| say(Fixing::behind(target, target), &[said]);
+        let missing = |what: &str| Err(Miss::Missing(what.to_owned()));
+        const CLUB: &str = "이번 모임은 금요일 7시입니다.";
+        for (said, what) in [
+            ("토요일을 일요일로 바꿔 줘", "토요일"),
+            ("토요일은 일요일로 바꿔 줘", "토요일"),
+            ("토요일 말고 일요일로 바꿔 줘", "토요일"),
+            ("8시가 아니라 9시야", "8시"),
+            ("토요일은 빼 줘", "토요일"),
+            ("금요일을 일요일로, 8시를 9시로 바꿔 줘", "8시"),
+            ("두 개를 세 개로 바꿔 줘", "두 개"),
+        ] {
+            assert_eq!(on(CLUB, said), missing(what), "{said}");
+        }
+        for (target, said) in [
+            (CLUB, "회식을 산행으로 바꿔 줘"),
+            ("내일 오후 3시에 봐요.", "내일 세 시를 네 시로 바꿔 줘"),
+            ("내일 오후 3시 30분에 봐요.", "내일 세 시 반을 네 시로 바꿔 줘"),
+            ("1. 청소\n2. 빨래", "2번은 빼 줘"),
+            ("사과, 배, 포도", "두 번째는 빼 줘"),
+            (CLUB, "두 줄을 한 줄로 바꿔 줘"),
+        ] {
+            assert!(matches!(on(target, said), Ok(Outcome::Unread(_))), "{said}");
+        }
+        let done = fixed(on("1. 청소\n2. 빨래\n3. 장보기", "빨래는 빼 줘"));
+        assert_eq!((done.swap.to.as_str(), done.summary.as_str()), ("1. 청소\n2. 장보기", "빨래 뺌"));
         let twice = say(Fixing::behind("월요일과 월요일", "월요일과 월요일"), &["월요일은 빼"]);
         assert_eq!(twice.unwrap_err().text(), "두 곳에 있어 바꾸지 않았습니다");
         let undo = say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), &["되돌려 줘."]);

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use super::{
     find::{Tail, find, written},
+    list,
     read::Instruction,
 };
 use crate::refine::{
@@ -134,6 +135,12 @@ pub fn last_of_list(target: &str, place: &Range<usize>, tail: &str) -> Option<(u
 fn remove(target: &str, what: &str) -> Change {
     let mut change = Change::default();
     let mut at = 0;
+    if let [place] = &find(target, what, Tail::Josa)[..]
+        && list::is_whole(target, place)
+        && let Some(change) = list::without(target, place)
+    {
+        return change;
+    }
     if let [place] = &find(target, what, Tail::Any)[..] {
         let rest = &target[place.end..];
         let tail = &rest[..rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len())];

@@ -5,6 +5,7 @@ use std::ops::Range;
 use super::{
     change::last_of_list,
     find::{Tail, find},
+    is_absent, list,
 };
 use crate::refine::{
     value::{Rank, counted, native, values},
@@ -88,10 +89,10 @@ const KINDS: [&str; 17] = [
 
 /// 뒤에 값이 오는 항목의 이름. "장소를 강남역으로"는 "장소"라는 글자가 아니라 그 값을 바꾸라는 말이다.
 #[rustfmt::skip]
-const LABELS: [&str; 34] = [
+const LABELS: [&str; 40] = [
     "장소", "위치", "담당", "담당자", "책임자", "제목", "성함", "일정", "기간", "마감", "마감일", "회비", "참가비", "교재비",
     "수량", "개수", "인원", "비밀번호", "비번", "계좌번호", "메뉴", "색", "색깔", "크기", "사이즈", "준비물", "목적지", "출발지",
-    "도착지", "주제", "내용", "대상", "방법", "이유",
+    "도착지", "주제", "내용", "대상", "방법", "이유", "발표자", "사회자", "진행자", "배송지", "숙소", "선물",
 ];
 
 /// 두 가지를 견주는 말. 바꿀 말에 남아 있으면 지시를 잘못 나눈 것이다.
@@ -154,7 +155,12 @@ pub fn read(said: &str, target: &str) -> Option<Instruction> {
     let alike = |from: &str, to: &str| kind(from).is_some() && named(to).is_some_and(|to| kind(to) == kind(from));
     let bare = splits().rev().filter(|(from, to)| alike(from, to) && clear(to));
     let known = |(from, to): (&str, &str)| replaced(from, to, target).filter(|found| found.is_in(target));
-    topics.chain(bare).find_map(known)
+    // "토요일은 일요일로"의 토요일이 글에 없다.
+    let absent = |(from, to): (&str, &str)| {
+        let one = replaced(from, to, target).filter(|_| alike(split_josa(from).0, to))?;
+        is_absent(target, &one).then_some(one)
+    };
+    topics.clone().chain(bare).find_map(known).or_else(|| topics.clone().find_map(absent))
 }
 
 impl Instruction {
@@ -203,14 +209,20 @@ fn each(rest: &str, target: &str) -> Option<Instruction> {
         let clause = &words[start..=at];
         let from = clause.iter().position(|word| marked(word))?;
         let (from, to) = (clause[..=from].join(" "), clause[from + 1..].join(" "));
-        all.push(replaced(&from, &to, target).filter(|one| one.is_in(target))?);
+        all.push(replaced(&from, &to, target).filter(|one| one.is_in(target) || is_absent(target, one))?);
         start = at + 1 + usize::from(linked);
     }
     let clashes = |(i, one): (usize, &Instruction)| {
         let Instruction::Replace { to, .. } = one else { return true };
         all[i + 1..].iter().any(|next| next.is_in(to))
     };
-    let clear = start == words.len() && all.len() > 1 && !all.iter().enumerate().any(clashes);
+    if start != words.len() {
+        return None;
+    }
+    if let Some(absent) = all.iter().find(|one| is_absent(target, one)) {
+        return Some(absent.clone());
+    }
+    let clear = all.len() > 1 && !all.iter().enumerate().any(clashes);
     clear.then_some(Instruction::Each(all))
 }
 
@@ -269,12 +281,19 @@ fn kind(text: &str) -> Option<Rank> {
 ///
 /// "케이크는 네가 사"에서 "케이크는"을 빼면 "네가 사"가 앞의 말에 붙고, "달걀 한 판"에서 "달걀"을 빼면 "한 판"이 남는다.
 fn stands_alone(target: &str, place: &Range<usize>) -> bool {
-    let what = &target[place.clone()];
-    if kind(what).is_some_and(|rank| rank.order().is_some()) {
-        return true;
+    if list::is_whole(target, place) {
+        return list::without(target, place).is_some();
     }
+    let what = &target[place.clone()];
     let rest = &target[place.end..];
+    if heads(rest) {
+        return false;
+    }
     let tail = &rest[..rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len())];
+    if let Some(rank) = kind(what).filter(|rank| rank.order().is_some()) {
+        // "월요일은 부산, 화요일은 대전"에서 "화요일은"만 빼면 대전이 월요일의 것이 된다.
+        return !tail.ends_with(['은', '는']) || !has_other(target, std::slice::from_ref(place), rank);
+    }
     // 쉼표로 이은 것의 끝이면 조사를 앞의 말에 붙인다.
     if last_of_list(target, place, tail).is_some() {
         return true;
@@ -283,6 +302,33 @@ fn stands_alone(target: &str, place: &Range<usize>) -> bool {
     let next = [next.next(), next.next()].into_iter().flatten().collect::<Vec<_>>().join(" ");
     let counted = values(&next).first().is_some_and(|(rank, value)| value.start == 0 && rank.order().is_none());
     tail.is_empty() && !counted && !is_count(&next)
+}
+
+/// 바로 앞의 말이 항목의 이름인지 여부. "준비: 도현"
+fn heads(rest: &str) -> bool {
+    rest.trim_start_matches(' ').starts_with([':', '：'])
+}
+
+/// `places`가 아닌 자리에 종류가 `rank`인 값이 있는지 여부.
+fn has_other(target: &str, places: &[Range<usize>], rank: Rank) -> bool {
+    let apart = |value: &Range<usize>| places.iter().all(|place| value.end <= place.start || place.end <= value.start);
+    values(target).iter().any(|(other, value)| *other == rank && apart(value))
+}
+
+/// `what`이 때나 수이고, 그 가운데 글에 없는 값이 있는지 여부.
+///
+/// "내일 오후 3시"를 "내일 세 시"라고 말했으면 두 값이 모두 글에 있다. "3번은 빼 줘"와 "세 번째"는 항목을 센 말이고,
+/// "두 줄을 한 줄로"는 글의 길이를 말한 것이다.
+pub fn lacks(target: &str, what: &str) -> bool {
+    let counts_items =
+        what.ends_with("번째") || what.ends_with('줄') || what.ends_with('번') && list::is_numbered(target);
+    if !is_amount(what) || counts_items || !find(target, what, Tail::Any).is_empty() {
+        return false;
+    }
+    let values = values(what);
+    // "세 시 반"의 "반"은 글에 "30분"으로 적혀 있을 수 있다.
+    let missing = |value: &str| value != "반" && find(target, value, Tail::Any).is_empty();
+    values.is_empty() || values.into_iter().any(|(_, value)| missing(&what[value]))
 }
 
 /// 표에 없는 단위로 센 수로 시작하는지 여부. "한 판"
@@ -299,7 +345,10 @@ fn removed(what: &str, target: &str) -> Option<String> {
     // "포도"의 "도"는 조사가 아니다. 온전한 말이 있으면 그것을 뺀다.
     let whole = split_josa(what).1 == "도" && !find(target, what, Tail::Josa).is_empty();
     let what = choose(readings(what, if whole { &[] } else { &["은", "는", "을", "를", "도"] }), target, Tail::Josa)?;
-    find(target, &what, Tail::Josa).iter().all(|place| stands_alone(target, place)).then_some(what)
+    let places = find(target, &what, Tail::Josa);
+    // 목록의 한 줄이면서 다른 곳에도 있으면 어느 것을 뺄지 알 수 없다.
+    let mixed = places.len() > 1 && places.iter().any(|place| list::is_whole(target, place));
+    (!mixed && places.iter().all(|place| stands_alone(target, place))).then_some(what)
 }
 
 /// "목요일 말고 금요일로"
@@ -307,7 +356,7 @@ fn contrast(from: &str, word: &str, to: &str, target: &str, asked: bool) -> Opti
     // "떡볶이 말고"의 "이"는 조사가 아니다. "목요일이 아니라"에는 조사가 온다.
     let josa: &[&str] = if matches!(word, "아니고" | "아니라") { &["이", "가"] } else { &[] };
     let from = choose(readings(from, josa), target, Tail::Any)?;
-    if find(target, &from, Tail::Any).is_empty() {
+    if find(target, &from, Tail::Any).is_empty() && !lacks(target, &from) {
         return None;
     }
     let to = match named(to) {
@@ -377,15 +426,19 @@ fn is_other_value(from: &str, to: &str, target: &str) -> bool {
     let meal = ["아침", "점심", "저녁"].contains(&to);
     let (old, new) = (times(from), if meal { Vec::new() } else { times(to) });
     let apart = !old.is_empty() && !new.is_empty() && !new.iter().any(|rank| old.contains(rank));
+    let places = find(target, from, Tail::Any);
+    // "목요일 3시에"의 목요일을 "금요일 4시"로 바꾸면 시각이 둘이 된다.
+    let doubled =
+        !places.is_empty() && new.iter().any(|&rank| !old.contains(&rank) && has_other(target, &places, rank));
     let label = |text: &str| LABELS.contains(&text) || KINDS.contains(&text);
     let named = label(from) && !label(to);
-    // "회의는 3시예요", "장소: 을지로"처럼 뒤에 설명이 오는 말이다.
-    let explained = find(target, from, Tail::Any).iter().any(|place| {
-        let rest = &target[place.end..];
-        rest.starts_with(':') || rest.starts_with("은 ") || rest.starts_with("는 ")
-    });
+    // "다과 준비: 도현"은 이름이 아니라 뒤의 값을 바꾸라는 말이다.
+    let headed = places.iter().any(|place| heads(&target[place.end..]));
+    // "회의는 3시예요"처럼 뒤에 설명이 오는 말이다.
+    let explained =
+        places.iter().any(|place| target[place.end..].starts_with("은 ") || target[place.end..].starts_with("는 "));
     let digits = |text: &str| text.contains(|c: char| c.is_ascii_digit());
-    apart || named || explained && (kind(from) != kind(to) || digits(from) != digits(to))
+    apart || doubled || named || headed || explained && (kind(from) != kind(to) || digits(from) != digits(to))
 }
 
 fn josa_topic(josa: &str) -> bool {
