@@ -6,6 +6,8 @@ use std::ops::Deref;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
+use crate::device::Device;
+
 const HF: &str = "https://huggingface.co";
 const MIB: u64 = 1 << 20;
 
@@ -51,6 +53,11 @@ pub struct ModelSpec {
     /// 모델을 열고 내장 샘플(한국어 26초)을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS).
     /// Android 15 x86_64 에뮬레이터에서 잰 값이다. 재지 않았으면 0.
     pub memory_bytes: u64,
+    /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다.
+    /// 전사 모델이 아니면 0.
+    pub error_rate: f32,
+    /// Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간(초). 잰 기록은 docs/benchmarks에 있다. 재지 않았으면 `None`.
+    pub seconds_per_minute: Option<Seconds>,
     /// 원본 모델의 저장소.
     card: &'static str,
     /// 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [`ALIGNER`]로 단어 시각을 구한다.
@@ -62,9 +69,23 @@ pub struct ModelSpec {
     pub npu: Option<&'static NpuSpec>,
 }
 
-impl ModelSpec {
-    pub const FORMAT: &str = "GGUF";
+/// 실행 장치마다 걸린 시간(초).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seconds {
+    pub cpu: f32,
+    pub npu: f32,
+}
 
+impl Seconds {
+    pub fn on(self, device: Device) -> f32 {
+        match device {
+            Device::Cpu => self.cpu,
+            Device::Npu => self.npu,
+        }
+    }
+}
+
+impl ModelSpec {
     pub fn title(&self) -> String {
         format!("{} {}", self.name, self.quant)
     }
@@ -158,6 +179,8 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 2_352_361_856,
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
     memory_bytes: 2502 * MIB,
+    error_rate: 2.28,
+    seconds_per_minute: Some(Seconds { cpu: 13.8, npu: 7.2 }),
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     fixed_cost: false,
@@ -174,6 +197,8 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     size_bytes: 1_404_711_296,
     sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
     memory_bytes: 1596 * MIB,
+    error_rate: 2.28,
+    seconds_per_minute: Some(Seconds { cpu: 17.4, npu: 6.9 }),
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     fixed_cost: false,
@@ -190,6 +215,8 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 527_797_280,
     sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
     memory_bytes: 772 * MIB,
+    error_rate: 2.67,
+    seconds_per_minute: Some(Seconds { cpu: 4.2, npu: 1.9 }),
     card: "CohereLabs/cohere-transcribe-2.0-nano",
     word_timestamps: true,
     fixed_cost: false,
@@ -206,6 +233,8 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 2_185_030_624,
     sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
     memory_bytes: 2819 * MIB,
+    error_rate: 2.67,
+    seconds_per_minute: Some(Seconds { cpu: 25.5, npu: 21.4 }),
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
     fixed_cost: false,
@@ -222,6 +251,8 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     size_bytes: 1_319_830_496,
     sha256: "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
     memory_bytes: 2027 * MIB,
+    error_rate: 2.67,
+    seconds_per_minute: None,
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
     fixed_cost: false,
@@ -238,6 +269,8 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 850_423_456,
     sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
     memory_bytes: 1543 * MIB,
+    error_rate: 3.28,
+    seconds_per_minute: Some(Seconds { cpu: 13.6, npu: 9.5 }),
     card: "Qwen/Qwen3-ASR-0.6B",
     word_timestamps: false,
     fixed_cost: false,
@@ -254,6 +287,9 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 886_381_728,
     sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
     memory_bytes: 1151 * MIB,
+    // 모델 카드에 없어 whisper-large-v3의 값을 쓴다.
+    error_rate: 2.69,
+    seconds_per_minute: Some(Seconds { cpu: 45.1, npu: 4.4 }),
     card: "openai/whisper-large-v3-turbo",
     word_timestamps: false,
     fixed_cost: true,
@@ -270,6 +306,8 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     size_bytes: 108_664_384,
     sha256: "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
     memory_bytes: 0,
+    error_rate: 0.0,
+    seconds_per_minute: None,
     card: "nvidia/Nemotron-3-Diarization",
     word_timestamps: false,
     fixed_cost: false,
@@ -278,16 +316,17 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
 
 /// 전사 모델.
 pub static ALL: [Model; 7] = [
+    Model(&COHERE_NANO_Q8_0),
     Model(&COHERE_Q8_0),
     Model(&COHERE_Q4_K_M),
-    Model(&COHERE_NANO_Q8_0),
     Model(&QWEN3_ASR_1_7B_Q8_0),
     Model(&QWEN3_ASR_1_7B_Q4_K_M),
     Model(&QWEN3_ASR_0_6B_Q8_0),
     Model(&WHISPER_LARGE_V3_TURBO_Q8_0),
 ];
 
-pub const DEFAULT: Model = Model(&COHERE_Q8_0);
+/// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 정렬 모델로도 쓰는 가장 작은 모델이다.
+pub const DEFAULT: Model = Model(&COHERE_NANO_Q8_0);
 
 /// 단어 타임스탬프를 직접 내지 못하는 모델의 전사 결과를 음성에 맞춰 정렬하는 모델.
 /// Cohere Transcribe 2 계열 가운데 가장 작은 것을 쓴다.
@@ -359,11 +398,12 @@ mod tests {
 
     #[test]
     fn urls_point_to_the_converted_file_and_the_original_card() {
+        let model = Model::by_id("2b-q8_0").unwrap();
         assert_eq!(
-            DEFAULT.url(),
+            model.url(),
             "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
         );
-        assert_eq!(DEFAULT.card_url(), "https://huggingface.co/CohereLabs/cohere-transcribe-2.0");
+        assert_eq!(model.card_url(), "https://huggingface.co/CohereLabs/cohere-transcribe-2.0");
     }
 
     #[test]

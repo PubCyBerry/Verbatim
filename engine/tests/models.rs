@@ -52,7 +52,7 @@ fn the_aligner_times_a_text_written_by_another_model() {
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     assert!(asr.can_align);
     let pcm = samples::clip(&CLIPS[0]);
-    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true };
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true, ..AsrOptions::default() };
     let transcript = asr.transcribe(&pcm, &options);
     // 전사하면서 구한 시각을 기준으로 삼아, 같은 글을 정렬한 시각과 비교한다.
     let aligned = asr.align(&pcm, Some("ko"), &transcript.text);

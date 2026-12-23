@@ -4,6 +4,7 @@
 
 mod engine;
 mod recording;
+mod session;
 mod transfers;
 
 use std::{
@@ -17,18 +18,19 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::Model,
-    ipc::Command,
+    catalog::{self, Model},
+    ipc::{Command, Event},
     settings::Change,
     state::{self, State, WordSource},
 };
 use verbatim_engine::followup::SpeakerLabeler;
 
-use self::{engine::Engine, recording::Recording};
+use self::{engine::Engine, recording::Recording, session::Sessions};
 use crate::{
     files::ModelFiles,
     platform::{self, Dirs},
     prefs::Prefs,
+    records::Records,
     view::View,
 };
 
@@ -36,6 +38,9 @@ pub struct Controller {
     pub view: View,
     pub dirs: Dirs,
     prefs: Prefs,
+    records: Mutex<Records>,
+    /// `records`보다 먼저 잡는다.
+    sessions: Mutex<Sessions>,
     files: ModelFiles,
     jobs: Sender<Job>,
     /// [`Job::Reload`]가 기다리고 있는지 여부.
@@ -47,8 +52,8 @@ pub struct Controller {
     recording: Mutex<Option<Recording>>,
     /// 다음 구간의 번호.
     next_segment: AtomicI32,
-    /// 녹음 권한을 요청하고 답을 기다리는지 여부.
-    asking: AtomicBool,
+    /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
+    asking: Mutex<Option<bool>>,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
     cpu_only: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
@@ -73,6 +78,7 @@ impl Controller {
     /// 제어부를 만들고 모델을 열기 시작한다. 제어부는 프로세스가 끝날 때까지 없어지지 않는다.
     pub fn start(dirs: Dirs, app_version: &str) -> &'static Self {
         let prefs = Prefs::open(&dirs.files, app_version);
+        let records = Mutex::new(Records::open(&dirs.files));
         let files = ModelFiles::open(dirs.models.clone());
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
@@ -83,6 +89,8 @@ impl Controller {
             view: View::new(state),
             dirs,
             prefs,
+            records,
+            sessions: Mutex::default(),
             files,
             jobs,
             reload_queued: AtomicBool::new(false),
@@ -90,11 +98,14 @@ impl Controller {
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
-            asking: AtomicBool::new(false),
+            asking: Mutex::default(),
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
         }));
         controller.view.update(|s| controller.refresh_models(s));
+        controller.show_records();
+        controller.show_dictionary();
+        controller.expire_records();
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
@@ -141,11 +152,41 @@ impl Controller {
     /// 화면의 요청을 처리한다.
     pub fn act(&'static self, command: Command) {
         match command {
-            Command::Start => self.start_microphone(),
+            Command::Start { resume } => self.start_microphone(resume),
             Command::Stop => self.stop(),
-            Command::Clear => self.clear(),
+            Command::Discard => self.discard(),
             Command::Change(change) => self.change([change]),
-            Command::Download(model) => self.download(model),
+            Command::OpenRecord(id) => {
+                if let Some(record) = self.records.lock().unwrap().load(id) {
+                    self.view.answer(Event::Record(Box::new(record)));
+                }
+            }
+            Command::DeleteRecord(id) => self.delete_record(id),
+            Command::RestoreRecord => {
+                self.records.lock().unwrap().restore();
+                self.show_records();
+            }
+            Command::ClearRecords => self.clear_records(),
+            Command::Search(query) => {
+                let found = self.records.lock().unwrap().search(&query);
+                self.view.answer(Event::Found(found));
+            }
+            Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
+            Command::SaveWord { word, entry } => {
+                self.records.lock().unwrap().save_word(word.as_deref(), entry);
+                self.show_dictionary();
+            }
+            Command::DeleteWord(word) => {
+                self.records.lock().unwrap().delete_word(&word);
+                self.show_dictionary();
+            }
+            Command::Download(model) => {
+                self.download(model);
+                // 화자 구분은 처음부터 켜져 있으므로 거기에 필요한 모델을 함께 받는다.
+                if self.view.settings().diarize && !self.files.installed(catalog::DIARIZER) {
+                    self.download(catalog::DIARIZER);
+                }
+            }
             Command::CancelDownload(model) => self.cancel_transfer(model.id),
             Command::Delete(model) => self.send(Job::Delete(model)),
             Command::DownloadNpu(model) => self.download_npu(model),
@@ -159,7 +200,7 @@ impl Controller {
             Command::UnblockNpu => self.unblock_npu(),
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Leave => platform::leave(),
-            Command::ThemeChanged => platform::refresh_look(),
+            Command::ThemeChanged => platform::match_theme(),
             Command::Drawn => platform::report_drawn(),
         }
     }
@@ -187,6 +228,9 @@ impl Controller {
         if after != before {
             self.prefs.save_settings(&after);
         }
+        if after.keep != before.keep {
+            self.expire_records();
+        }
         let threads_changed = after.threads != before.threads;
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
@@ -206,21 +250,6 @@ impl Controller {
                 self.reload();
             }
         }
-    }
-
-    /// 메시지를 모두 지운다. 전사를 기다리던 구간도 버리고 화자 번호도 처음부터 다시 매긴다.
-    pub fn clear(&self) {
-        if let Some(engine) = &*self.engine.read().unwrap() {
-            engine.worker.cancel_all();
-            if let Some(aligner) = &engine.aligner {
-                aligner.cancel_all();
-            }
-        }
-        if let Some(labeler) = &*self.labeler.read().unwrap() {
-            labeler.reset();
-        }
-        self.view.clear_segments();
-        self.view.update(|s| (s.total_audio_ms, s.total_wall_ms) = (0, 0));
     }
 }
 

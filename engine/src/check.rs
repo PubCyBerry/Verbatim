@@ -9,7 +9,7 @@ use crate::{
 
 /// 내용을 아는 음성을 차례로 전사해 기준 글과 비교한다. 하나라도 다르면 거기서 멈춘다.
 pub fn run(asr: &mut Asr) -> DeviceCheck {
-    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: false };
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
     let mut check = DeviceCheck::default();
     for (index, clip) in CLIPS.iter().enumerate() {
         let result = asr.transcribe(&samples::clip(clip), &options);

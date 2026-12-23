@@ -4,16 +4,16 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 
 use tauri::ipc::Channel;
 use verbatim_core::{
-    ipc::{Event, Look, Meter},
+    ipc::{Event, Level, Look},
     settings::Settings,
-    state::{MAX_SEGMENTS, Segment, SegmentState, State},
+    state::{Segment, State},
     work::Work,
 };
 
 use crate::platform;
 
-/// 입력 크기를 한 번에 보내는 조각의 수. 보낼 때마다 화면을 다시 그리므로 조각마다 보내면 전력을 더 쓴다.
-const METERS: usize = 2;
+/// 입력 크기 하나로 묶어 보내는 조각의 수(128 ms). 보낼 때마다 화면을 다시 그리므로 조각마다 보내면 전력을 더 쓴다.
+const CHUNKS_PER_LEVEL: usize = 4;
 
 pub struct View {
     data: Mutex<Data>,
@@ -23,8 +23,10 @@ pub struct View {
 struct Data {
     state: State,
     segments: Vec<Segment>,
-    /// 아직 보내지 않은 입력 크기.
-    meters: Vec<Meter>,
+    /// 아직 보내지 않은 조각들의 입력 크기.
+    levels: Vec<Level>,
+    /// 상태에 넣지 않은 목록(기록, 사용량, 사전)을 보내는 이벤트. 바뀔 때마다 목록 전체를 보낸다.
+    lists: Vec<Event>,
     look: Look,
     /// 보여 줄 화면이 없는 동안 생긴 알림.
     notices: Vec<String>,
@@ -51,9 +53,10 @@ impl Data {
         if self.shown().is_none() {
             return;
         }
-        self.send(Event::Look(self.look.clone()));
+        self.send(Event::Look(self.look));
         self.send(Event::State(Box::new(self.state.clone())));
         self.send(Event::Segments(self.segments.clone()));
+        self.lists.iter().for_each(|list| self.send(list.clone()));
         for text in std::mem::take(&mut self.notices) {
             self.send(Event::Notice(text));
         }
@@ -71,8 +74,8 @@ impl Data {
 
 impl View {
     pub fn new(state: State) -> Self {
-        let (segments, meters, look, notices, work) = Default::default();
-        let data = Data { state, segments, meters, look, notices, screen: None, visible: true, work };
+        let (segments, levels, lists, look, notices, work) = Default::default();
+        let data = Data { state, segments, levels, lists, look, notices, screen: None, visible: true, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -128,7 +131,7 @@ impl View {
                 platform::keep_screen_on(data.state.needs_screen());
             }
             if !data.state.recording {
-                data.meters.clear();
+                data.levels.clear();
             }
             data.send(Event::State(Box::new(data.state.clone())));
             data.follow_work();
@@ -137,27 +140,23 @@ impl View {
         result
     }
 
-    /// 구간을 새로 만든다. 구간이 너무 많으면 가장 오래된 것을 지운다.
     pub fn add_segment(&self, segment: Segment) {
         let mut data = self.lock();
         data.send(Event::Segment(Box::new(segment.clone())));
         data.segments.push(segment);
-        if data.segments.len() > MAX_SEGMENTS {
-            let oldest = data.segments.remove(0);
-            data.send(Event::Dropped(oldest.id));
-        }
         self.changed.notify_all();
     }
 
-    /// 구간을 바꾼다. 이미 지운 구간이면 아무것도 하지 않는다.
-    pub fn edit_segment(&self, id: i32, edit: impl FnOnce(&mut Segment)) {
+    /// 구간을 바꾸고 바뀐 구간을 돌려준다. 이미 지운 구간이면 아무것도 하지 않는다.
+    pub fn edit_segment(&self, id: i32, edit: impl FnOnce(&mut Segment)) -> Option<Segment> {
         let mut data = self.lock();
-        let Some(segment) = data.segments.iter_mut().rfind(|s| s.id == id) else { return };
+        let segment = data.segments.iter_mut().rfind(|s| s.id == id)?;
         edit(segment);
         let segment = segment.clone();
-        data.send(Event::Segment(Box::new(segment)));
+        data.send(Event::Segment(Box::new(segment.clone())));
         data.follow_work();
         self.changed.notify_all();
+        Some(segment)
     }
 
     /// 모든 구간을 바꾸고 달라진 구간만 화면에 보낸다.
@@ -185,13 +184,26 @@ impl View {
         self.changed.notify_all();
     }
 
-    /// 말하는 중인 구간만 남기고 모두 지운다.
-    pub fn clear_segments(&self) {
+    /// 구간을 모두 이 목록으로 바꾼다.
+    pub fn set_segments(&self, segments: Vec<Segment>) {
         let mut data = self.lock();
-        data.segments.retain(|s| s.state == SegmentState::Listening);
+        data.segments = segments;
         data.send(Event::Segments(data.segments.clone()));
         data.follow_work();
         self.changed.notify_all();
+    }
+
+    /// 바뀐 목록을 보내고, 새로 열리는 화면에도 보낼 수 있게 갖고 있는다.
+    pub fn set_list(&self, list: Event) {
+        let mut data = self.lock();
+        data.send(list.clone());
+        data.lists.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&list));
+        data.lists.push(list);
+    }
+
+    /// 화면의 요청에 답한다. 화면이 보이지 않으면 버린다.
+    pub fn answer(&self, event: Event) {
+        self.lock().send(event);
     }
 
     pub fn segments(&self) -> Vec<Segment> {
@@ -204,13 +216,14 @@ impl View {
         drop(self.changed.wait_while(data, |data| !done(&data.state, &data.segments)).unwrap());
     }
 
-    /// 입력 크기와 VAD 상태. 오디오 조각마다 바뀌므로 상태에 두지 않고 보내기만 한다.
-    pub fn meter(&self, meter: Meter) {
+    /// 입력의 크기. 오디오 조각마다 바뀌므로 상태에 두지 않고, 여러 조각에서 가장 큰 것을 보낸다.
+    pub fn level(&self, level: Level) {
         let mut data = self.lock();
-        data.meters.push(meter);
-        if data.meters.len() == METERS {
-            let meters = std::mem::take(&mut data.meters);
-            data.send(Event::Meters(meters));
+        data.levels.push(level);
+        if data.levels.len() == CHUNKS_PER_LEVEL {
+            let levels = std::mem::take(&mut data.levels);
+            let loudest = levels.iter().fold(level, |a, b| Level { db: a.db.max(b.db), voice: a.voice || b.voice });
+            data.send(Event::Level(loudest));
         }
     }
 
@@ -228,7 +241,7 @@ impl View {
         let mut data = self.lock();
         if data.look != look {
             data.look = look;
-            data.send(Event::Look(data.look.clone()));
+            data.send(Event::Look(look));
         }
     }
 }
@@ -238,6 +251,7 @@ mod tests {
     use std::sync::Arc;
 
     use tauri::ipc::InvokeResponseBody;
+    use verbatim_core::record::Summary;
 
     use super::*;
 
@@ -266,15 +280,16 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_segment_makes_room_for_a_new_one() {
+    fn only_the_latest_lists_are_kept_for_a_new_screen() {
         let view = View::new(State::new(Settings::default()));
+        view.set_list(Event::Records(Vec::new()));
+        view.set_list(Event::Usage(Vec::new()));
+        view.set_list(Event::Records(vec![Summary { id: 5, ..Summary::default() }]));
+        view.answer(Event::Found(vec![5]));
         let (channel, events) = screen();
         view.attach(channel);
-        for id in 0..=MAX_SEGMENTS as i32 {
-            view.add_segment(Segment { id, ..Segment::default() });
-        }
-        assert_eq!((view.segments().len(), view.segments()[0].id), (MAX_SEGMENTS, 1));
-        assert_eq!(events.lock().unwrap().last(), Some(&Event::Dropped(0)));
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[3..], [Event::Usage(_), Event::Records(r)] if r[0].id == 5));
     }
 
     #[test]
@@ -287,7 +302,7 @@ mod tests {
         events.lock().unwrap().clear();
 
         view.update(|s| s.pending_finals = 0);
-        view.edit_segment(9, |s| s.text = "gone".to_owned());
+        assert_eq!(view.edit_segment(9, |s| s.text = "gone".to_owned()), None);
         assert!(events.lock().unwrap().is_empty());
 
         view.update(|s| s.pending_finals = 1);
@@ -298,18 +313,15 @@ mod tests {
     }
 
     #[test]
-    fn input_levels_are_sent_together() {
+    fn the_loudest_of_several_chunks_is_sent() {
         let view = View::new(State::new(Settings::default()));
         let (channel, events) = screen();
         view.attach(channel);
         events.lock().unwrap().clear();
-
-        let level = |input_db| Meter { input_db, ..Meter::default() };
-        for i in 0..=METERS {
-            view.meter(level(i as f32));
+        for i in 0..=CHUNKS_PER_LEVEL {
+            view.level(Level { db: -(i as f32), voice: i == 1 });
         }
-        let sent = events.lock().unwrap().clone();
-        assert_eq!(sent, [Event::Meters((0..METERS).map(|i| level(i as f32)).collect())]);
+        assert_eq!(*events.lock().unwrap(), [Event::Level(Level { db: 0.0, voice: true })]);
     }
 
     #[test]
@@ -343,16 +355,5 @@ mod tests {
         assert!(view.work().transcribing);
         view.edit_segments(|s| s.labeling = false);
         assert!(view.work().idle());
-    }
-
-    #[test]
-    fn clearing_keeps_the_segment_being_spoken() {
-        let view = View::new(State::new(Settings::default()));
-        view.add_segment(Segment { id: 1, state: SegmentState::Done, ..Segment::default() });
-        view.add_segment(Segment { id: 2, ..Segment::default() });
-        view.clear_segments();
-        assert_eq!(view.segments().iter().map(|s| s.id).collect::<Vec<_>>(), [2]);
-        view.drop_segment(2);
-        assert!(view.segments().is_empty());
     }
 }

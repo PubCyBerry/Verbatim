@@ -53,7 +53,7 @@ fn extras(arguments: impl Iterator<Item = String>) -> Extras {
     arguments.filter_map(|a| a.split_once('=').map(|(key, text)| (key.to_owned(), value(text)))).collect()
 }
 
-pub fn refresh_look() {}
+pub fn match_theme() {}
 
 pub fn report_drawn() {}
 

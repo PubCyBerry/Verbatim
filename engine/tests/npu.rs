@@ -23,7 +23,7 @@ fn compare(id: &str) {
     println!("{}", npu::init(Path::new(".")).unwrap());
 
     let pcm = samples::clip(&CLIPS[0]);
-    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true };
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true, ..AsrOptions::default() };
     let transcribe = |placement| {
         let mut asr = Asr::open(&path, 4, placement).unwrap();
         assert_eq!(asr.on_npu(), matches!(placement, Placement::Npu(_)));

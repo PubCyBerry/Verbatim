@@ -1,0 +1,223 @@
+//! 받아쓰기의 기록과 사용량.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    prose,
+    speaker::Cast,
+    state::{Segment, SegmentState},
+};
+
+/// 목록에 보여 주는 글의 길이.
+const PREVIEW_CHARS: usize = 160;
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// 사용량을 보여 주는 날의 수.
+pub const DAYS: usize = 14;
+
+/// 어디에서 받아썼는지.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    #[default]
+    App,
+    Keyboard,
+}
+
+/// 받아쓰기 한 번. 이어서 말한 글은 같은 기록에 붙는다.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// 시작한 시각(epoch ms). 기록을 가리키는 번호로도 쓴다.
+    pub id: u64,
+    pub source: Source,
+    /// 화자 번호와 사용자가 붙인 이름.
+    pub names: Vec<(i32, String)>,
+    pub segments: Vec<Segment>,
+}
+
+impl Record {
+    pub fn summary(&self) -> Summary {
+        let cast = Cast::of(&self.segments);
+        let text = prose::paragraphs(&self.segments, &cast).iter().map(|p| p.text()).collect::<Vec<_>>().join(" ");
+        Summary {
+            id: self.id,
+            source: self.source,
+            preview: text.chars().take(PREVIEW_CHARS).collect(),
+            chars: text.chars().filter(|c| !c.is_whitespace()).count(),
+            audio_ms: total(&self.segments, |s| s.audio_ms),
+            wall_ms: total(&self.segments, |s| s.wall_ms),
+            speakers: cast.len(),
+        }
+    }
+}
+
+fn total(segments: &[Segment], value: fn(&Segment) -> u64) -> u64 {
+    segments.iter().filter(|s| s.state == SegmentState::Done).map(value).sum()
+}
+
+/// 화자의 이름. 사용자가 붙이지 않았으면 번호로 부른다.
+pub fn speaker_name(names: &[(i32, String)], speaker: i32) -> String {
+    let given = names.iter().find(|(number, _)| *number == speaker).map(|(_, name)| name.clone());
+    given.unwrap_or_else(|| format!("화자 {speaker}"))
+}
+
+/// 목록에 보여 주는 기록.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Summary {
+    pub id: u64,
+    pub source: Source,
+    pub preview: String,
+    /// 공백을 뺀 글자의 수.
+    pub chars: usize,
+    pub audio_ms: u64,
+    pub wall_ms: u64,
+    /// 구분한 화자의 수. 한 명이면 0.
+    pub speakers: usize,
+}
+
+/// 기록을 이 기기에 두는 기간.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Keep {
+    #[default]
+    Forever,
+    Month,
+    Week,
+    Day,
+    Never,
+}
+
+impl Keep {
+    pub const ALL: [Self; 5] = [Self::Forever, Self::Month, Self::Week, Self::Day, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Forever => "계속",
+            Self::Month => "30일",
+            Self::Week => "7일",
+            Self::Day => "24시간",
+            Self::Never => "남기지 않음",
+        }
+    }
+
+    /// `at`에 시작한 기록을 `now`에 지워야 하는지 여부(epoch ms).
+    pub fn expired(self, at: u64, now: u64) -> bool {
+        let days = match self {
+            Self::Forever => return false,
+            Self::Month => 30,
+            Self::Week => 7,
+            Self::Day => 1,
+            Self::Never => 0,
+        };
+        now.saturating_sub(at) >= days * DAY_MS
+    }
+}
+
+/// 받아쓰기 한 번의 사용량. 기록을 지워도 남고 글은 들어 있지 않다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// 시작한 시각(epoch ms).
+    pub at: u64,
+    pub audio_ms: u64,
+    pub wall_ms: u64,
+    pub chars: usize,
+}
+
+impl From<&Summary> for Usage {
+    fn from(summary: &Summary) -> Self {
+        let &Summary { id: at, audio_ms, wall_ms, chars, .. } = summary;
+        Self { at, audio_ms, wall_ms, chars }
+    }
+}
+
+/// 화면에 보여 줄 필요가 없는 오래된 사용량인지 여부.
+pub fn outdated(usage: &Usage, now: u64) -> bool {
+    now.saturating_sub(usage.at) > (DAYS as u64 + 1) * DAY_MS
+}
+
+/// 지난 7일의 사용량과 하루씩 나눈 받아쓴 시간.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Week {
+    /// 하루에 받아쓴 시간(ms). 끝이 오늘이다.
+    pub days: [u64; DAYS],
+    pub audio_ms: u64,
+    pub wall_ms: u64,
+    pub chars: usize,
+}
+
+impl Week {
+    /// `day`는 epoch ms를 이 기기의 시간대에서 센 날의 번호로 바꾸고, `today`는 오늘의 번호다.
+    pub fn of(usages: &[Usage], today: i64, day: impl Fn(u64) -> i64) -> Self {
+        let mut week = Self::default();
+        for usage in usages {
+            let Some(ago) = usize::try_from(today - day(usage.at)).ok().filter(|&ago| ago < DAYS) else { continue };
+            week.days[DAYS - 1 - ago] += usage.audio_ms;
+            if ago < 7 {
+                week.audio_ms += usage.audio_ms;
+                week.wall_ms += usage.wall_ms;
+                week.chars += usage.chars;
+            }
+        }
+        week
+    }
+
+    /// 1분에 말한 글자의 수.
+    pub fn chars_per_minute(&self) -> usize {
+        (self.chars as u64 * 60_000).checked_div(self.audio_ms).unwrap_or(0) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
+        Segment { id, state, text: text.to_owned(), audio_ms: 2000, wall_ms: 100, ..Segment::default() }
+    }
+
+    #[test]
+    fn a_summary_counts_only_what_was_transcribed() {
+        let segments = vec![
+            segment(0, SegmentState::Done, "안녕 하세요."),
+            segment(1, SegmentState::Empty, ""),
+            segment(2, SegmentState::Failed, ""),
+            segment(3, SegmentState::Done, "네."),
+        ];
+        let summary = Record { id: 7, segments, ..Record::default() }.summary();
+        assert_eq!((summary.preview.as_str(), summary.chars), ("안녕 하세요. 네.", 8));
+        assert_eq!((summary.audio_ms, summary.wall_ms, summary.speakers), (4000, 200, 0));
+        let long = vec![segment(0, SegmentState::Done, &"가 ".repeat(200))];
+        assert_eq!(Record { segments: long, ..Record::default() }.summary().preview.chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn a_speaker_has_a_number_until_it_is_named() {
+        let names = [(2, "민지".to_owned())];
+        assert_eq!([1, 2].map(|speaker| speaker_name(&names, speaker)), ["화자 1", "민지"]);
+    }
+
+    #[test]
+    fn records_expire_after_their_period() {
+        let now = 40 * DAY_MS;
+        let kept = |keep: Keep| [0, 9, 35, 39].map(|day| !keep.expired(day * DAY_MS + 1, now));
+        assert_eq!(kept(Keep::Forever), [true; 4]);
+        assert_eq!(kept(Keep::Month), [false, false, true, true]);
+        assert_eq!(kept(Keep::Week), [false, false, true, true]);
+        assert_eq!(kept(Keep::Day), [false, false, false, true]);
+        assert_eq!(kept(Keep::Never), [false; 4]);
+    }
+
+    #[test]
+    fn a_week_adds_up_the_last_seven_days() {
+        let usage = |day: u64, audio_ms| Usage { at: day * DAY_MS, audio_ms, wall_ms: 10, chars: 100 };
+        let usages =
+            [usage(100, 60_000), usage(100, 60_000), usage(94, 30_000), usage(93, 5), usage(87, 7), usage(86, 9)];
+        let week = Week::of(&usages, 100, |at| (at / DAY_MS) as i64);
+        assert_eq!((week.days[13], week.days[7], week.days[6], week.days[0]), (120_000, 30_000, 5, 7));
+        assert_eq!((week.audio_ms, week.wall_ms, week.chars), (150_000, 30, 300));
+        assert_eq!(week.chars_per_minute(), 120);
+        assert_eq!(Week::default().chars_per_minute(), 0);
+        assert!(outdated(&usage(84, 1), 100 * DAY_MS) && !outdated(&usage(87, 1), 100 * DAY_MS));
+    }
+}

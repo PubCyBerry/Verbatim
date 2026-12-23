@@ -6,24 +6,19 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-use verbatim_core::{
-    fmt,
-    speaker::Word,
-    state::{Segment, SegmentState},
-};
+use verbatim_core::{dictionary, fmt, polish, record::Source, settings::Settings, speaker::Word, state::SegmentState};
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
     error,
     followup::Speakers,
     info,
-    session::{DictationSession, SessionEvent},
+    session::{DictationSession, SessionEvent, Wishes},
     worker::{AsrEvent, AsrWorker},
 };
 
-use super::{Controller, spawn};
+use super::{Controller, session::now, spawn};
 use crate::{
     audio::{AudioSource, Playback},
     platform::{self, Microphone, Permission},
@@ -43,9 +38,20 @@ impl Recording {
     }
 }
 
+/// 녹음 한 번을 시작하는 방법.
+struct Take {
+    /// 방금 끝난 기록에 이어 쓸지 여부.
+    resume: bool,
+    source: Source,
+    /// 마이크 대신 음성 파일을 넣는지 여부.
+    replaying: bool,
+    /// 기록으로 남길지 여부.
+    saved: bool,
+}
+
 impl Controller {
-    /// 마이크 받아쓰기를 시작한다. 필요한 권한이 없으면 먼저 요청한다.
-    pub(super) fn start_microphone(&'static self) {
+    /// 마이크 받아쓰기를 시작한다. 필요한 권한이 없으면 먼저 요청한다. `resume`이면 방금 끝난 기록에 이어 쓴다.
+    pub(super) fn start_microphone(&'static self, resume: bool) {
         let mut missing = Vec::new();
         if !platform::allowed(Permission::Microphone) {
             missing.push(Permission::Microphone);
@@ -54,9 +60,9 @@ impl Controller {
             missing.push(Permission::Notifications);
         }
         if missing.is_empty() {
-            return self.listen();
+            return self.listen(resume);
         }
-        self.asking.store(true, Ordering::Relaxed);
+        *self.asking.lock().unwrap() = Some(resume);
         platform::ask_for(missing);
     }
 
@@ -65,25 +71,23 @@ impl Controller {
         !platform::allowed(Permission::Notifications) && self.prefs.first_notification_request()
     }
 
-    fn listen(&'static self) {
-        self.record(false, Microphone::open);
+    fn listen(&'static self, resume: bool) {
+        self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
     }
 
     /// 앱이 다시 앞으로 나왔을 때 부른다. 녹음 권한을 요청한 뒤라면 사용자가 답한 것이다.
     pub fn on_resumed(&'static self) {
-        if !self.asking.swap(false, Ordering::Relaxed) {
-            return;
-        }
+        let Some(resume) = self.asking.lock().unwrap().take() else { return };
         if platform::allowed(Permission::Microphone) {
-            self.listen();
+            self.listen(resume);
         } else {
             self.view.notice("마이크 권한이 없어 받아쓰기를 시작할 수 없습니다");
         }
     }
 
-    /// 음성 파일을 마이크 입력 대신 흘려보낸다. 시작했으면 true.
-    pub fn play(&'static self, playback: Playback) -> bool {
-        self.record(true, move || Ok(playback))
+    /// 음성 파일을 마이크 입력 대신 흘려보낸다. 시작했으면 true. `saved`면 기록으로 남긴다.
+    pub fn play(&'static self, playback: Playback, resume: bool, saved: bool) -> bool {
+        self.record(Take { resume, source: Source::App, replaying: true, saved }, move || Ok(playback))
     }
 
     pub fn stop(&self) {
@@ -92,9 +96,17 @@ impl Controller {
         }
     }
 
+    /// 녹음을 멈추고 마지막 구간을 전사 대기열에 넣을 때까지 기다린다.
+    pub(super) fn finish_recording(&self) {
+        let recording = self.recording.lock().unwrap().take();
+        if let Some(recording) = recording {
+            recording.finish();
+        }
+    }
+
     fn record<S: AudioSource>(
         &'static self,
-        replaying: bool,
+        take: Take,
         open: impl FnOnce() -> Result<S, String> + Send + 'static,
     ) -> bool {
         let mut current = self.recording.lock().unwrap();
@@ -105,7 +117,8 @@ impl Controller {
         if current.as_ref().is_some_and(|recording| !recording.thread.is_finished()) {
             return false;
         }
-        self.view.update(|s| (s.recording, s.replaying) = (true, replaying));
+        self.begin(take.resume, take.source, take.saved, self.next_segment.load(Ordering::Relaxed));
+        self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {
@@ -114,6 +127,7 @@ impl Controller {
                 self.view.notice(e);
             }
             self.view.update(|s| (s.recording, s.replaying) = (false, false));
+            self.save_finished();
         });
         *current = Some(Recording { stop, thread });
         true
@@ -129,15 +143,17 @@ impl Controller {
         let engine = self.engine.read().unwrap();
         let engine = engine.as_ref().ok_or("모델이 준비되지 않았습니다")?;
         let mut vad = engine.vad.lock().unwrap();
-        let settings = || {
-            let mut settings = self.view.settings();
+        let wishes = || {
+            let settings = self.view.settings();
             // 화면이 가려져 있으면 중간 결과를 볼 사람이 없다.
-            settings.partials &= self.view.visible();
-            settings
+            let partials = settings.partials && self.view.visible();
+            Wishes { partials, options: self.options(settings) }
         };
+        let vad_config = self.view.settings().vad_config();
         let first_id = self.next_segment.load(Ordering::Relaxed);
-        let mut session =
-            DictationSession::new(&mut vad, &engine.worker, &settings, first_id, |event| self.on_session(event));
+        let mut session = DictationSession::new(&mut vad, &vad_config, &engine.worker, &wishes, first_id, |event| {
+            self.on_session(event);
+        });
         let mut listen = || {
             while !stop.load(Ordering::Relaxed) {
                 match source.next()? {
@@ -155,12 +171,9 @@ impl Controller {
 
     fn on_session(&self, event: SessionEvent) {
         match event {
-            SessionEvent::Audio(meter) => self.view.meter(meter),
-            SessionEvent::Started(id) => {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-                self.view.add_segment(Segment { id, started_at: now.as_millis() as u64, ..Segment::default() });
-            }
-            SessionEvent::Closed { id, audio_ms } => self.view.edit_segment(id, |s| {
+            SessionEvent::Audio(level) => self.view.level(level),
+            SessionEvent::Started(id) => self.start_segment(id),
+            SessionEvent::Closed { id, audio_ms } => self.edit(id, |s| {
                 s.state = SegmentState::Queued;
                 s.audio_ms = audio_ms;
             }),
@@ -179,11 +192,12 @@ impl Controller {
                     fmt::secs(result.wall_ms),
                     result.text
                 );
+                let (text, _) = self.refine(result.text, Vec::new());
                 self.view.edit_segment(id, |s| {
                     // 이미 확정된 구간의 늦은 중간 결과는 버린다.
                     if s.pending() {
                         // 말이 끝나지 않은 음성에도 모델이 마침표를 붙이므로 중간 결과에서는 뗀다.
-                        s.text = result.text.trim_end_matches(['.', '。']).to_owned();
+                        s.text = text.trim_end_matches(['.', '。']).to_owned();
                     }
                 });
             }
@@ -211,39 +225,45 @@ impl Controller {
         } else {
             (SegmentState::Done, result.truncated().then_some("출력이 중간에 끊김"))
         };
+        if state == SegmentState::Failed {
+            self.view.notice(format!("전사하지 못한 구간이 있습니다: {}", note.unwrap_or_default()));
+        }
         let done = state == SegmentState::Done;
+        let has_words = !result.words.is_empty();
+        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let (text, words) = self.refine(result.text, result.words);
         let settings = self.view.settings();
         let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
         // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
-        let wants_words = done && settings.word_timestamps && result.words.is_empty();
+        let wants_words = done && settings.word_timestamps && !has_words;
         let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
         let labeler = labeler.as_ref().filter(|_| done && settings.diarize);
-        self.view.edit_segment(id, |s| {
+        self.edit(id, |s| {
             s.state = state;
             s.note = note.map(str::to_owned);
-            s.text = result.text.clone();
-            s.words = result.words;
-            (s.audio_ms, s.wall_ms) = (result.audio_ms, result.wall_ms);
+            s.text = text.clone();
+            s.words = words;
+            (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
             (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
         });
         let memory_bytes = platform::rss_bytes();
         self.view.update(|s| {
-            s.total_audio_ms += result.audio_ms;
-            s.total_wall_ms += result.wall_ms;
+            s.total_audio_ms += audio_ms;
+            s.total_wall_ms += wall_ms;
             s.memory_bytes = memory_bytes;
         });
         if let Some(labeler) = labeler {
             labeler.submit(id, pcm.clone());
         }
         if let Some(aligner) = aligner {
-            aligner.submit(id, pcm, settings.language, result.text);
+            aligner.submit(id, pcm, settings.language, text);
         }
     }
 
     pub(super) fn on_words(&self, id: i32, words: Vec<Word>) {
         info!("Verbatim", "aligned #{id} words={}", words.len());
-        self.view.edit_segment(id, |s| {
+        self.edit(id, |s| {
             s.words = words;
             s.aligning = false;
         });
@@ -256,11 +276,27 @@ impl Controller {
             .map(|t| format!("S{}@{:.2}-{:.2}", t.speaker, t.start_ms as f64 / 1e3, t.end_ms as f64 / 1e3))
             .collect();
         info!("Verbatim", "speakers #{id} wall={wall_ms}ms {}", described.join(" "));
-        self.view.edit_segment(id, |s| {
-            s.speaker_unknown = turns.is_empty();
+        self.edit(id, |s| {
             s.turns = turns;
             s.labeling = false;
         });
+    }
+
+    /// 지금 설정과 사전으로 전사를 요청하는 값.
+    fn options(&self, settings: Settings) -> AsrOptions {
+        let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
+        let Settings { language, clean, word_timestamps: words, .. } = settings;
+        AsrOptions { language, clean, words, vocabulary }
+    }
+
+    /// 전사 결과를 다듬고 사전의 단어로 고친다. 모델이 직접 다듬은 글은 다시 다듬지 않는다.
+    fn refine(&self, mut text: String, mut words: Vec<Word>) -> (String, Vec<Word>) {
+        let polishes = self.view.read(|s| s.settings.clean && !s.ready().is_some_and(|ready| ready.supports_style));
+        if polishes && let Some(polished) = polish::polish(&text, &words) {
+            (text, words) = polished;
+        }
+        let records = self.records.lock().unwrap();
+        dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
     }
 
     /// 열려 있는 모델의 전사 스레드로 `run`을 실행한다. 모델이 없으면 `None`.

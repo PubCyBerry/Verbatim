@@ -1,0 +1,185 @@
+//! 설정과, 그 안의 "고급".
+
+use leptos::prelude::*;
+use verbatim_core::{catalog, ipc::Command, record::Keep, settings::Change, state::WordSource};
+
+use crate::{
+    bridge,
+    nav::{Page, nav},
+    overlay::{Choices, Confirm},
+    pages::dictation::LanguageSheet,
+    store::store,
+    widgets::{Button, IconButton, Row, Section, SwitchRow, icon},
+};
+
+#[component]
+pub fn SettingsPage() -> impl IntoView {
+    let (store, nav) = (store(), nav());
+    let model = store.settings(|s| s.model.name.to_owned());
+    let language = store.settings(|s| catalog::language_label(s.language.as_deref()).to_owned());
+    let keep = store.settings(|s| s.keep);
+    let (choosing_language, choosing_keep, clearing) =
+        (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
+    view! {
+        <section class="page">
+            <header class="bar"><h1 class="t-title">"설정"</h1></header>
+            <Section title="받아쓰기">
+                <Row title="모델" value=model on_press=move || nav.open(Page::Models) />
+                <Row title="언어" value=language on_press=move || choosing_language.set(true) />
+                <SwitchRow
+                    title="글 다듬기"
+                    detail="간투어와 되풀이한 말을 뺍니다"
+                    checked=store.settings(|s| s.clean)
+                    on_change=|on| bridge::change(Change::Clean(on))
+                />
+                <SwitchRow
+                    title="화자 구분"
+                    detail="두 명 이상 말하면 화자를 표시합니다"
+                    checked=store.settings(|s| s.diarize)
+                    on_change=|on| bridge::change(Change::Diarize(on))
+                />
+            </Section>
+            <Section title="기록">
+                <Row
+                    title="이 기기에 두는 기간"
+                    value=Signal::derive(move || keep.get().label().to_owned())
+                    on_press=move || choosing_keep.set(true)
+                />
+                <Row title="모두 지우기" on_press=move || clearing.set(true) />
+            </Section>
+            <Section><Row title="고급" on_press=move || nav.open(Page::Tuning) /></Section>
+        </section>
+        <LanguageSheet open=choosing_language />
+        <Choices
+            open=choosing_keep
+            title="기록을 두는 기간"
+            options=keeps
+            chosen=keep
+            on_choose=|keep| bridge::change(Change::Keep(keep))
+        />
+        <Confirm
+            open=clearing
+            title="기록을 모두 지울까요?"
+            text="받아쓴 글과 사용량을 모두 지웁니다. 되돌릴 수 없습니다."
+            action="모두 지우기"
+            on_confirm=|| bridge::send(Command::ClearRecords)
+        />
+    }
+}
+
+#[component]
+pub fn TuningPage() -> impl IntoView {
+    let (store, nav) = (store(), nav());
+    let aligner = catalog::ALIGNER;
+    let aligner_missing = store.watch(|s| s.ready().is_some_and(|ready| ready.words == WordSource::AlignerMissing));
+    let threads = store.watch(|s| s.max_threads as u32);
+    let blocked = store.watch(|s| s.npu_blocked);
+    let runtime = store.watch(|s| s.runtime_version.clone());
+    let npu = store.watch(|s| s.npu.clone());
+    view! {
+        <section class="page">
+            <header class="bar back">
+                <IconButton icon=icon::LEFT label="뒤로" plain=true on_press=move || nav.back() />
+                <h1 class="t-head">"고급"</h1>
+            </header>
+            <Section title="글">
+                <SwitchRow
+                    title="말하는 동안 보여 주기"
+                    detail="끄면 말이 끊길 때마다 한 번에 보여 줍니다"
+                    checked=store.settings(|s| s.partials)
+                    on_change=|on| bridge::change(Change::Partials(on))
+                />
+                <SwitchRow
+                    title="단어 타임스탬프"
+                    detail="글을 누르면 단어마다 말한 시각이 보입니다"
+                    checked=store.settings(|s| s.word_timestamps)
+                    on_change=|on| bridge::change(Change::WordTimestamps(on))
+                />
+                <Show when=move || aligner_missing.get()>
+                    <div class="row">
+                        <span class="grow">"지금 모델은 정렬 모델이 필요합니다"<span class="detail t-caption ink-2">{aligner.title()}</span></span>
+                        <Button text="받기" class="small" on_press=move || bridge::send(Command::Download(aligner)) />
+                    </div>
+                </Show>
+            </Section>
+            <Section title="음성 판정">
+                <Slider
+                    title="음성 판정 임계값"
+                    // 0.05 단위로 고른다.
+                    value=store.settings(|s| (s.vad_threshold * 20.0).round() as u32)
+                    range=(2, 18, 1)
+                    show=|steps| format!("{:.2}", steps as f32 / 20.0)
+                    change=|steps| Change::VadThreshold(steps as f32 / 20.0)
+                />
+                <Slider
+                    title="구간을 닫는 침묵 길이"
+                    value=store.settings(|s| s.min_silence_ms)
+                    range=(200, 1500, 100)
+                    show=|ms| format!("{:.1}초", f64::from(ms) / 1000.0)
+                    change=Change::MinSilenceMs
+                />
+            </Section>
+            <Section title="실행">
+                {move || view! {
+                    <Slider
+                        title="CPU 스레드 수"
+                        value=store.settings(|s| s.threads as u32)
+                        range=(1, threads.get().max(2), 1)
+                        show=|threads| threads.to_string()
+                        change=|threads| Change::Threads(threads as usize)
+                    />
+                }}
+                <Show when=move || blocked.get()>
+                    <div class="row">
+                        <span class="grow">"NPU를 쓰지 않는 중"<span class="detail t-caption ink-2">"NPU를 찾던 중 앱이 종료된 적이 있습니다"</span></span>
+                        <Button text="다시 찾기" class="small" on_press=|| bridge::send(Command::UnblockNpu) />
+                    </div>
+                </Show>
+            </Section>
+            <p class="about t-caption ink-3">
+                {move || format!("transcribe.cpp {}", runtime.get())}<br />
+                {move || npu.get().unwrap_or_else(|| "이 기기에서 쓸 수 있는 NPU가 없습니다".to_owned())}
+            </p>
+        </section>
+    }
+}
+
+/// 손을 뗄 때 한 번만 적용하는 슬라이더. `range`는 최솟값, 최댓값, 단위.
+#[component]
+fn Slider(
+    title: &'static str,
+    value: Memo<u32>,
+    range: (u32, u32, u32),
+    show: fn(u32) -> String,
+    change: fn(u32) -> Change,
+) -> impl IntoView {
+    let (min, max, step) = range;
+    let draft = RwSignal::new(value.get_untracked());
+    Effect::new(move || draft.set(value.get()));
+    let filled = move || f64::from(draft.get().saturating_sub(min)) / f64::from((max - min).max(1)) * 100.0;
+    let read = |event: &leptos::ev::Event| event_target_value(event).parse().ok();
+    view! {
+        <label class="slider">
+            <span class="line"><span class="grow">{title}</span><span class="ink-2 num">{move || show(draft.get())}</span></span>
+            <input
+                type="range"
+                min=min
+                max=max
+                step=step
+                prop:value=move || draft.get().to_string()
+                style=move || format!("--filled: {:.1}%", filled())
+                on:input=move |event| {
+                    if let Some(value) = read(&event) {
+                        draft.set(value);
+                    }
+                }
+                on:change=move |event| {
+                    if let Some(value) = read(&event).filter(|&v| v != value.get_untracked()) {
+                        bridge::change(change(value));
+                    }
+                }
+            />
+        </label>
+    }
+}

@@ -2,9 +2,7 @@
 
 use verbatim_core::{
     audio::{AudioBuffer, level, samples_to_ms},
-    ipc::Meter,
-    partial::{INTERVAL_MS, MIN_AUDIO_MS},
-    settings::Settings,
+    ipc::Level,
     vad::{VadConfig, VadEvent, VadSegmenter, ms_to_samples},
 };
 
@@ -14,7 +12,7 @@ use crate::{Result, asr::AsrOptions, vad::Vad, worker::AsrWorker};
 #[derive(Debug)]
 pub enum SessionEvent {
     /// 입력 조각 하나를 처리했다.
-    Audio(Meter),
+    Audio(Level),
     /// 말소리가 시작됐다.
     Started(i32),
     /// VAD가 구간을 닫아 전사 대기열에 넣었다.
@@ -23,13 +21,20 @@ pub enum SessionEvent {
     Discarded(i32),
 }
 
+/// 전사를 요청할 때마다 읽는 값.
+pub struct Wishes {
+    pub options: AsrOptions,
+    /// 중간 결과를 뽑을지 여부.
+    pub partials: bool,
+}
+
 /// 오디오 조각을 받을 때마다 VAD로 음성 확률을 구하고, [`VadSegmenter`]가 구간을 닫으면 그 구간을 [`AsrWorker`]에
 /// final로 넘긴다. 구간이 열려 있는 동안에는 구간의 시작부터 지금까지의 오디오를 partial로 넘긴다.
 pub struct DictationSession<'a, E> {
     vad: &'a mut Vad,
     worker: &'a AsrWorker,
-    /// 전사를 요청할 때마다 읽는다. 녹음 도중에 바꾼 설정은 다음 요청부터 적용된다.
-    settings: &'a dyn Fn() -> Settings,
+    /// 녹음 도중에 바꾼 설정은 다음 요청부터 적용된다.
+    wishes: &'a dyn Fn() -> Wishes,
     on_event: E,
     buffer: AudioBuffer,
     segmenter: VadSegmenter,
@@ -39,48 +44,43 @@ pub struct DictationSession<'a, E> {
     /// 침묵하는 동안 남겨 두는 샘플 수. 말이 시작되면 그 앞부분까지 구간에 넣는다.
     idle_keep: u64,
     last_partial_at: u64,
-    last_prob: f32,
 }
 
 impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
-    /// `first_id`는 이 녹음의 첫 구간에 붙일 번호다. 음성 판정 설정은 지금 설정으로 고정된다.
+    /// `first_id`는 이 녹음의 첫 구간에 붙일 번호다.
     pub fn new(
         vad: &'a mut Vad,
+        config: &VadConfig,
         worker: &'a AsrWorker,
-        settings: &'a dyn Fn() -> Settings,
+        wishes: &'a dyn Fn() -> Wishes,
         first_id: i32,
         on_event: E,
     ) -> Self {
         vad.reset();
-        let config = VadConfig { frame_samples: vad.frame_samples(), ..settings().vad_config() };
+        let config = VadConfig { frame_samples: vad.frame_samples(), ..*config };
         Self {
             idle_keep: ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64,
             segmenter: VadSegmenter::new(&config),
             buffer: AudioBuffer::default(),
             vad,
             worker,
-            settings,
+            wishes,
             on_event,
             first_id,
             next_id: first_id,
             last_partial_at: 0,
-            last_prob: 0.0,
         }
     }
 
     pub fn feed(&mut self, chunk: &[f32]) -> Result<()> {
         self.buffer.append(chunk);
         for prob in self.vad.feed(chunk)? {
-            self.last_prob = prob;
             for event in self.segmenter.accept(prob) {
                 self.on_vad(event);
             }
         }
-        (self.on_event)(SessionEvent::Audio(Meter {
-            prob: self.last_prob,
-            in_speech: self.segmenter.in_speech(),
-            input_db: level::to_db(level::peak(chunk)),
-        }));
+        let db = level::to_db(level::peak(chunk));
+        (self.on_event)(SessionEvent::Audio(Level { db, voice: self.segmenter.in_speech() }));
         match self.segmenter.current() {
             Some((id, start)) => self.offer_partial(id, start),
             None => self.buffer.drop_before(self.buffer.end_sample().saturating_sub(self.idle_keep)),
@@ -108,9 +108,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 let id = self.first_id + id;
                 let pcm = self.buffer.copy_range(start, end);
                 self.buffer.drop_before(end);
-                let settings = (self.settings)();
                 (self.on_event)(SessionEvent::Closed { id, audio_ms: samples_to_ms(pcm.len()) });
-                self.worker.submit_final(id, pcm, options(settings));
+                self.worker.submit_final(id, pcm, (self.wishes)().options);
             }
             VadEvent::Discard { id } => (self.on_event)(SessionEvent::Discarded(self.first_id + id)),
         }
@@ -118,30 +117,22 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
 
     fn offer_partial(&mut self, id: i32, start: u64) {
         let now = self.buffer.end_sample();
-        let audio = now.saturating_sub(start);
-        let since_last = now.saturating_sub(self.last_partial_at);
-        if audio < ms_to_samples(MIN_AUDIO_MS) || since_last < ms_to_samples(INTERVAL_MS) {
+        let since = |at: u64| samples_to_ms(now.saturating_sub(at) as usize);
+        if !self.worker.is_idle() || !self.worker.pace().due(since(start), since(self.last_partial_at)) {
             return;
         }
-        let settings = (self.settings)();
-        if !settings.partials || !self.worker.is_idle() || !self.worker.partial_fits(samples_to_ms(audio as usize)) {
-            return;
-        }
-        if self.worker.offer_partial(self.first_id + id, self.buffer.copy_range(start, now), options(settings)) {
+        let Wishes { options, partials } = (self.wishes)();
+        if partials && self.worker.offer_partial(self.first_id + id, self.buffer.copy_range(start, now), options) {
             self.last_partial_at = now;
         }
     }
-}
-
-fn options(settings: Settings) -> AsrOptions {
-    AsrOptions { language: settings.language, clean: settings.clean, words: settings.word_timestamps }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use verbatim_core::{audio::CHUNK_SAMPLES, sample::Sample};
+    use verbatim_core::{audio::CHUNK_SAMPLES, sample::Sample, settings::Settings};
 
     use super::*;
     use crate::{
@@ -150,8 +141,12 @@ mod tests {
         worker::AsrEvent,
     };
 
+    fn wishes() -> Wishes {
+        Wishes { options: AsrOptions { language: Some("ko".to_owned()), ..AsrOptions::default() }, partials: true }
+    }
+
     /// 전사한 음성의 길이를 글로 적는 가짜 엔진으로 샘플 하나를 처리하고, 생긴 일을 순서대로 적는다.
-    fn run(sample: Sample, settings: Settings, first_id: i32) -> (Vec<String>, i32) {
+    fn run(sample: Sample, first_id: i32) -> (Vec<String>, i32) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let results = log.clone();
         let transcribe = |pcm: &[f32], options: &AsrOptions| {
@@ -164,12 +159,11 @@ mod tests {
             }
         });
         let mut vad = Vad::open(&testing::vad_model()).unwrap();
-        let read = move || settings.clone();
-        let mut meters = 0;
-        let mut session = DictationSession::new(&mut vad, &worker, &read, first_id, |event| match event {
-            SessionEvent::Audio(meter) => {
-                assert!((0.0..=1.0).contains(&meter.prob));
-                meters += 1;
+        let (config, mut levels) = (Settings::default().vad_config(), 0);
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, first_id, |event| match event {
+            SessionEvent::Audio(level) => {
+                assert!((level::FLOOR_DB..=0.0).contains(&level.db));
+                levels += 1;
             }
             SessionEvent::Started(id) => log.lock().unwrap().push(format!("start {id}")),
             SessionEvent::Closed { id, audio_ms } => log.lock().unwrap().push(format!("close {id} {audio_ms}")),
@@ -180,7 +174,7 @@ mod tests {
             session.feed(chunk).unwrap();
         }
         let next_id = session.finish();
-        assert_eq!(meters, pcm.len().div_ceil(CHUNK_SAMPLES));
+        assert_eq!(levels, pcm.len().div_ceil(CHUNK_SAMPLES));
         while !worker.is_idle() {
             std::thread::yield_now();
         }
@@ -191,8 +185,7 @@ mod tests {
 
     #[test]
     fn speech_is_split_into_numbered_segments() {
-        let settings = Settings { language: Some("ko".to_owned()), ..Settings::default() };
-        let (log, next_id) = run(Sample::Ko10, settings, 7);
+        let (log, next_id) = run(Sample::Ko10, 7);
         let of = |kind: &str| log.iter().filter(|l| l.starts_with(kind)).cloned().collect::<Vec<_>>();
         assert_eq!(of("start"), ["start 7"]);
         assert_eq!(next_id, 8);
@@ -207,8 +200,8 @@ mod tests {
         let mut vad = Vad::open(&testing::vad_model()).unwrap();
         let transcribe = |_: &[f32], _: &AsrOptions| Transcript::fake("", 0, 0, false);
         let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
-        let settings = Settings::default;
-        let mut session = DictationSession::new(&mut vad, &worker, &settings, 3, |event| {
+        let config = Settings::default().vad_config();
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| {
             assert!(matches!(event, SessionEvent::Audio(_)), "{event:?}");
         });
         for _ in 0..100 {

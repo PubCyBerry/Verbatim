@@ -1,5 +1,6 @@
 //! JNI로 부르는 Android API.
 
+mod insets;
 mod service;
 
 use std::{
@@ -18,7 +19,6 @@ use tauri::WebviewWindow;
 use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
-    ipc::Look,
 };
 use verbatim_engine::error;
 
@@ -143,29 +143,34 @@ extern "system" fn on_stop<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JOb
 pub fn attach(window: WebviewWindow) {
     *WINDOW.lock().unwrap() = Some(window);
     on_ui_thread(|env, activity| {
-        let name = env.new_string("dev.verbatim.demo.Rust")?;
-        let class = env
-            .call_method(activity, "getAppClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?
-            .l()?;
+        let class = load_class(env, activity, "dev.verbatim.demo.Rust")?;
         let method = |name: &str, signature: &str, function: *mut c_void| NativeMethod {
             name: name.into(),
             sig: signature.into(),
             fn_ptr: function,
         };
         env.register_native_methods(
-            JClass::from(class),
+            class,
             &[
                 method("onNewIntent", "(Landroid/content/Intent;)V", on_new_intent as *mut c_void),
                 method("onStart", "(Ldev/verbatim/demo/WryActivity;)V", on_start as *mut c_void),
                 method("onStop", "(Ldev/verbatim/demo/WryActivity;)V", on_stop as *mut c_void),
             ],
         )?;
+        insets::listen(env, activity)?;
         let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
         let extras = read_extras(env, &intent)?;
         controller().run_autotest(&extras);
         Ok(())
     });
-    refresh_look();
+    match_theme();
+}
+
+/// 앱의 클래스. 네이티브 코드에서 시작한 호출은 시스템의 클래스만 찾으므로 activity를 거쳐 찾는다.
+fn load_class<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> JniResult<JClass<'a>> {
+    let name = env.new_string(name)?;
+    let signature = "(Ljava/lang/String;)Ljava/lang/Class;";
+    Ok(env.call_method(activity, "getAppClass", signature, &[(&name).into()])?.l()?.into())
 }
 
 /// 화면의 내용이 처음 그려졌음을 시스템에 알린다. 시스템은 앱을 연 때부터 걸린 시간을 logcat에 남긴다.
@@ -212,41 +217,13 @@ fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
     Ok(extras)
 }
 
-/// 화면이 쓰는 색의 이름과 그 색에 해당하는 시스템 색의 이름. 배경화면에서 뽑은 색이고 Android 14부터 있다.
-const COLORS: [(&str, &str); 17] = [
-    ("primary", "primary"),
-    ("on-primary", "on_primary"),
-    ("primary-container", "primary_container"),
-    ("on-primary-container", "on_primary_container"),
-    ("secondary-container", "secondary_container"),
-    ("on-secondary-container", "on_secondary_container"),
-    ("surface", "surface"),
-    ("on-surface", "on_surface"),
-    ("surface-variant", "surface_variant"),
-    ("on-surface-variant", "on_surface_variant"),
-    ("surface-container-low", "surface_container_low"),
-    ("surface-container", "surface_container"),
-    ("surface-container-high", "surface_container_high"),
-    ("surface-container-highest", "surface_container_highest"),
-    ("outline", "outline"),
-    ("outline-variant", "outline_variant"),
-    ("background", "background"),
-];
-
-/// 기기의 색과 화면 여백을 다시 읽고 상태 표시줄의 글자색을 맞춘다.
-pub fn refresh_look() {
-    on_ui_thread(|env, activity| {
-        match_system_bars(env, activity)?;
-        if let Some(insets) = read_insets(env, activity)? {
-            controller().view.set_look(Look { colors: read_colors(env, activity)?, insets });
-        }
-        Ok(())
-    });
-}
-
 /// 상태 표시줄과 내비게이션 막대의 글자를 밝은 화면에서는 어둡게, 어두운 화면에서는 밝게 한다.
 ///
 /// 시스템의 화면 모드가 바뀌어도 activity를 다시 만들지 않으므로 처음 정해진 색이 남는다.
+pub fn match_theme() {
+    on_ui_thread(match_system_bars);
+}
+
 fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES
     const NIGHT_MASK: i32 = 0x30;
@@ -275,62 +252,6 @@ fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
         env.call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(flags)])?;
     }
     Ok(())
-}
-
-/// 시스템에 없는 색은 뺀다.
-fn read_colors(env: &mut JNIEnv, activity: &JObject) -> JniResult<Vec<(String, u32, u32)>> {
-    let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let mut color = |role: &str, theme: &str| -> JniResult<Option<u32>> {
-        env.with_local_frame(8, |env| {
-            let name = env.new_string(format!("system_{role}_{theme}"))?;
-            let (kind, package) = (env.new_string("color")?, env.new_string("android")?);
-            let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
-            let arguments = [(&name).into(), (&kind).into(), (&package).into()];
-            let id = env.call_method(&resources, "getIdentifier", signature, &arguments)?.i()?;
-            if id == 0 {
-                return Ok(None);
-            }
-            let argb = env.call_method(activity, "getColor", "(I)I", &[JValue::Int(id)])?.i()?;
-            Ok(Some(argb as u32 & 0x00ff_ffff))
-        })
-    };
-    let mut colors = Vec::new();
-    for (name, role) in COLORS {
-        if let (Some(light), Some(dark)) = (color(role, "light")?, color(role, "dark")?) {
-            colors.push((name.to_owned(), light, dark));
-        }
-    }
-    Ok(colors)
-}
-
-/// 화면이 아직 배치되지 않았으면 `None`.
-fn read_insets(env: &mut JNIEnv, activity: &JObject) -> JniResult<Option<[f32; 4]>> {
-    let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-    let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
-    let insets = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
-    if insets.is_null() {
-        return Ok(None);
-    }
-    let mut edges = [0; 4];
-    if sdk(env)? >= 30 {
-        let mut kinds = 0;
-        for kind in ["systemBars", "displayCutout"] {
-            kinds |= env.call_static_method("android/view/WindowInsets$Type", kind, "()I", &[])?.i()?;
-        }
-        let covered =
-            env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(kinds)])?.l()?;
-        for (edge, name) in edges.iter_mut().zip(["top", "right", "bottom", "left"]) {
-            *edge = env.get_field(&covered, name, "I")?.i()?;
-        }
-    } else {
-        for (edge, name) in edges.iter_mut().zip(["Top", "Right", "Bottom", "Left"]) {
-            *edge = env.call_method(&insets, format!("getSystemWindowInset{name}"), "()I", &[])?.i()?;
-        }
-    }
-    let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
-    let density = env.get_field(&metrics, "density", "F")?.f()?;
-    Ok(Some(edges.map(|px| px as f32 / density)))
 }
 
 pub fn keep_screen_on(on: bool) {

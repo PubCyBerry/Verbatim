@@ -1,0 +1,182 @@
+//! 구간의 글을 이어 읽는 문단으로 묶는다.
+
+use crate::{
+    speaker::{self, Cast},
+    state::{Segment, SegmentState},
+    text,
+};
+
+/// 말이 이만큼 끊기면 다음 구간부터 새 문단이다. VAD는 이보다 짧은 쉼에서도 구간을 나눈다.
+const BREAK_MS: u64 = 3_000;
+
+/// 문단이 이보다 길면 문장이 끝나는 곳에서 새 문단을 시작한다.
+const LONG_CHARS: usize = 240;
+
+/// 이어 읽는 글 한 덩어리.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paragraph {
+    /// 화자가 한 명이면 `None`.
+    pub speaker: Option<i32>,
+    pub parts: Vec<Part>,
+}
+
+/// 문단에 들어가는 글 조각. 구간 안에서 화자가 바뀌면 구간 하나가 여러 조각이 된다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub segment: i32,
+    /// 구간 안에서 몇 번째 조각인지.
+    pub run: usize,
+    pub text: String,
+}
+
+impl Paragraph {
+    pub fn text(&self) -> String {
+        text::join(self.parts.iter().map(|part| part.text.as_str()))
+    }
+}
+
+/// 비어 있거나 전사에 실패한 구간은 뺀다. 아직 말하는 중인 구간은 글이 없어도 자리를 만든다.
+pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Cast) -> Vec<Paragraph> {
+    let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut spoken_until = 0;
+    for segment in segments {
+        if matches!(segment.state, SegmentState::Empty | SegmentState::Failed) {
+            continue;
+        }
+        let paused = segment.started_at.saturating_sub(spoken_until) >= BREAK_MS;
+        spoken_until = segment.started_at + segment.audio_ms;
+        for (run, (speaker, text)) in runs(segment, cast).into_iter().enumerate() {
+            let last = paragraphs.last();
+            // 끝내 화자를 정하지 못한 글은 앞 문단의 화자가 이어 말한 것으로 본다. 아직 구하는 중이면 문단을 나눠 둔다.
+            let waiting = segment.pending() || segment.labeling;
+            let speaker = speaker.or_else(|| last.filter(|_| !waiting).and_then(|p| p.speaker));
+            let part = Part { segment: segment.id, run, text };
+            let joined = |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !ended(p);
+            match paragraphs.last_mut().filter(joined) {
+                Some(paragraph) => paragraph.parts.push(part),
+                None => paragraphs.push(Paragraph { speaker, parts: vec![part] }),
+            }
+        }
+    }
+    paragraphs
+}
+
+/// 화자가 바뀌는 곳에서 나눈 글. 화자를 보여 주지 않으면 하나로 둔다.
+pub fn runs(segment: &Segment, cast: &Cast) -> Vec<(Option<i32>, String)> {
+    let turns = cast.turns(&segment.turns);
+    if turns.is_empty() {
+        return vec![(None, segment.text.clone())];
+    }
+    let runs = speaker::split(&segment.text, &segment.words, &turns);
+    runs.into_iter().map(|run| (Some(run.speaker), run.text)).collect()
+}
+
+fn ended(paragraph: &Paragraph) -> bool {
+    let text = paragraph.text();
+    text.chars().count() >= LONG_CHARS && text.ends_with(['.', '?', '!', '。', '？', '！'])
+}
+
+/// 구간을 모두 이은 글. 문단은 줄을 바꿔 나누고, 화자가 여러 명이면 문단 앞에 이름을 적는다.
+pub fn full_text(segments: &[Segment], cast: &Cast, name: impl Fn(i32) -> String) -> String {
+    let line = |p: &Paragraph| match p.speaker {
+        Some(speaker) => format!("{}: {}", name(speaker), p.text()),
+        None => p.text(),
+    };
+    let lines: Vec<String> = paragraphs(segments, cast).iter().map(line).filter(|l| !l.is_empty()).collect();
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speaker::SpeakerTurn;
+
+    /// (시작 시각, 길이, 글, 말한 화자)
+    fn segments(list: &[(u64, u64, &str, &[i32])]) -> Vec<Segment> {
+        let segment = |(id, &(started_at, audio_ms, text, speakers)): (usize, &(u64, u64, &str, &[i32]))| Segment {
+            id: id as i32,
+            state: SegmentState::Done,
+            text: text.to_owned(),
+            started_at,
+            audio_ms,
+            turns: speakers
+                .iter()
+                .map(|&speaker| SpeakerTurn { speaker, start_ms: 0, end_ms: audio_ms as i64 })
+                .collect(),
+            ..Segment::default()
+        };
+        list.iter().enumerate().map(segment).collect()
+    }
+
+    fn texts(list: &[(u64, u64, &str, &[i32])]) -> Vec<(Option<i32>, String)> {
+        let segments = segments(list);
+        paragraphs(&segments, &Cast::of(&segments)).iter().map(|p| (p.speaker, p.text())).collect()
+    }
+
+    #[test]
+    fn one_person_talking_reads_as_one_paragraph_without_a_name() {
+        let got = texts(&[(0, 4000, "안녕하세요.", &[1]), (4800, 3000, "반갑습니다.", &[1])]);
+        assert_eq!(got, [(None, "안녕하세요. 반갑습니다.".to_owned())]);
+    }
+
+    #[test]
+    fn a_long_pause_starts_a_new_paragraph() {
+        let got = texts(&[(0, 4000, "하나.", &[]), (7000, 3000, "둘.", &[]), (10_900, 1000, "셋.", &[])]);
+        assert_eq!(got, [(None, "하나.".to_owned()), (None, "둘. 셋.".to_owned())]);
+    }
+
+    #[test]
+    fn every_change_of_speaker_starts_a_new_paragraph() {
+        let got = texts(&[
+            (0, 4000, "회의는 세 시입니다.", &[1]),
+            (4200, 3000, "네.", &[2]),
+            (7400, 3000, "감사합니다.", &[2]),
+            (10_600, 3000, "아직 모름", &[]),
+        ]);
+        assert_eq!(
+            got,
+            [(Some(1), "회의는 세 시입니다.".to_owned()), (Some(2), "네. 감사합니다. 아직 모름".to_owned())]
+        );
+    }
+
+    #[test]
+    fn text_stands_apart_until_its_speaker_is_known() {
+        let mut list = segments(&[(0, 4000, "하나.", &[1]), (4000, 4000, "둘.", &[2]), (8000, 1000, "셋", &[])]);
+        list[2].state = SegmentState::Listening;
+        let speakers =
+            |list: &[Segment]| paragraphs(list, &Cast::of(list)).iter().map(|p| p.speaker).collect::<Vec<_>>();
+        assert_eq!(speakers(&list), [Some(1), Some(2), None]);
+        list[2].state = SegmentState::Done;
+        assert_eq!(speakers(&list), [Some(1), Some(2)]);
+        // 화자가 한 명이면 나누지 않는다.
+        (list[1].turns, list[2].state) = (list[0].turns.clone(), SegmentState::Listening);
+        assert_eq!(speakers(&list), [None]);
+    }
+
+    #[test]
+    fn a_long_paragraph_ends_with_its_sentence() {
+        let long = format!("{}.", "가".repeat(LONG_CHARS));
+        assert_eq!(texts(&[(0, 4000, &long, &[]), (4000, 1000, "다음", &[])]).len(), 2);
+        assert_eq!(texts(&[(0, 4000, long.trim_end_matches('.'), &[]), (4000, 1000, "다음", &[])]).len(), 1);
+    }
+
+    #[test]
+    fn empty_and_failed_segments_leave_no_trace() {
+        let mut list = segments(&[(0, 1000, "", &[]), (1000, 1000, "", &[]), (2000, 1000, "글", &[])]);
+        (list[0].state, list[1].state) = (SegmentState::Empty, SegmentState::Failed);
+        let paragraphs = paragraphs(&list, &Cast::of(&list));
+        assert_eq!(
+            paragraphs,
+            [Paragraph { speaker: None, parts: vec![Part { segment: 2, run: 0, text: "글".to_owned() }] }]
+        );
+    }
+
+    #[test]
+    fn the_full_text_names_the_speakers_only_when_there_are_several() {
+        let name = |speaker| format!("화자 {speaker}");
+        let one = segments(&[(0, 4000, "하나.", &[1])]);
+        assert_eq!(full_text(&one, &Cast::of(&one), name), "하나.");
+        let two = segments(&[(0, 4000, "하나.", &[1]), (4000, 4000, "둘.", &[2])]);
+        assert_eq!(full_text(&two, &Cast::of(&two), name), "화자 1: 하나.\n화자 2: 둘.");
+    }
+}

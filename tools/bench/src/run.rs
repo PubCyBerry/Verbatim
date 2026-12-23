@@ -28,8 +28,7 @@ const POLL: Duration = Duration::from_secs(3);
 const POLLS: usize = 170;
 
 /// 측정에 영향을 주는 설정을 모든 조합에서 같게 둔다.
-const SETTINGS: &str =
-    "--ei threads 8 --ez words false --ez diarize false --ez partials false --es language ko --ez clean true";
+const SETTINGS: &str = "--ez words false --ez diarize false --ez partials false --es language ko --ez clean true";
 
 pub fn run(serial: &str, out: &Path, model: &str, backends: &[&str]) -> Result<()> {
     let device = Device::new(serial);
@@ -120,10 +119,11 @@ impl Device {
     fn measure(&self, path: &Path, model: &str, backend: &str) -> Result<String> {
         let (min_sec, idle_sec) = (setting("MINSEC", 60), setting("IDLESEC", 15));
         let recheck = setting("RECHECK", 0) == 1 && backend != "cpu";
+        let threads: u32 = setting("THREADS", 8);
         self.shell(&format!("rm -f {REPORT}; logcat -c"));
         self.shell(&format!(
             "am start -n dev.verbatim.demo/.MainActivity --ei bench {min_sec} --ei benchIdle {idle_sec} \
-             --es model {model} --es device {backend} --ez recheck {recheck} {SETTINGS}"
+             --es model {model} --es device {backend} --ei threads {threads} --ez recheck {recheck} {SETTINGS}"
         ));
 
         // 앱이 받는 전압은 늦게 바뀌므로 여기서 함께 읽는다. 시각은 부팅 뒤 흐른 초다.

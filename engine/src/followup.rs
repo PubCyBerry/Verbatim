@@ -89,9 +89,8 @@ impl SpeakerLabeler {
         self.jobs.submit(LabelJob::Label { id, pcm });
     }
 
-    /// 기다리는 구간을 버리고 화자 번호를 처음부터 다시 매긴다.
-    pub fn reset(&self) {
-        self.jobs.cancel_all();
+    /// 다음에 넣는 구간부터 화자 번호를 처음부터 다시 매긴다. 먼저 넣은 구간은 그대로 처리한다.
+    pub fn restart(&self) {
         self.jobs.submit(LabelJob::Reset);
     }
 }

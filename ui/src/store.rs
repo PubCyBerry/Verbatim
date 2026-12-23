@@ -1,53 +1,66 @@
 //! 앱이 보낸 상태. 값이 바뀌면 그 값을 쓰는 부분만 다시 그린다.
 
-use std::collections::VecDeque;
-
 use leptos::prelude::*;
 use verbatim_core::{
-    ipc::{Event, Look, Meter},
+    dictionary::Entry,
+    ipc::{Event, Look},
+    record::{Record, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
 };
 
-/// 입력 크기 막대의 수. 막대 하나가 입력 조각 하나(32 ms)이다.
-pub const LEVELS: usize = 120;
-
-/// 입력 크기 막대의 높이가 0이 되는 크기(dB). 0 dB이면 높이가 1이다.
-const QUIET_DB: f32 = 70.0;
+use crate::meter::Meter;
 
 #[derive(Clone, Copy)]
 pub struct Store {
     state: RwSignal<State>,
-    /// 오래된 것부터 차례로.
-    pub messages: RwSignal<Vec<Message>>,
-    pub meter: RwSignal<Meter>,
-    /// 최근 입력 조각의 크기(0~1)와 VAD가 음성으로 보았는지 여부. 끝이 가장 새것이다.
-    pub levels: RwSignal<VecDeque<(f32, bool)>>,
-    pub notice: RwSignal<Option<String>>,
+    /// 지금 받아쓰고 있거나 방금 받아쓴 기록의 구간. 오래된 것부터 차례로.
+    pub pieces: RwSignal<Vec<Piece>>,
+    pub meter: Meter,
+    pub records: RwSignal<Vec<Summary>>,
+    pub usage: RwSignal<Vec<Usage>>,
+    pub dictionary: RwSignal<Vec<Entry>>,
+    /// 목록에서 연 기록.
+    pub record: RwSignal<Option<Record>>,
+    /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
+    pub found: RwSignal<Option<Vec<u64>>>,
+    pub toast: RwSignal<Option<Toast>>,
     pub look: RwSignal<Look>,
 }
 
-/// 구간 하나를 보여 주는 메시지.
+/// 구간 하나와 그 내용이 바뀌는 것을 알리는 signal.
 #[derive(Clone)]
-pub struct Message {
+pub struct Piece {
     pub id: i32,
     pub segment: ArcRwSignal<Segment>,
 }
 
-impl Message {
-    fn new(segment: Segment) -> Self {
+impl From<Segment> for Piece {
+    fn from(segment: Segment) -> Self {
         Self { id: segment.id, segment: ArcRwSignal::new(segment) }
     }
+}
+
+/// 화면 아래에 잠깐 보이는 알림.
+#[derive(Clone, PartialEq)]
+pub struct Toast {
+    pub text: String,
+    /// 지운 기록을 되돌리는 버튼을 함께 보여 줄지 여부.
+    pub undo: bool,
 }
 
 impl Store {
     pub fn new() -> Self {
         Self {
             state: RwSignal::new(State::new(Settings::default())),
-            messages: RwSignal::default(),
-            meter: RwSignal::default(),
-            levels: RwSignal::default(),
-            notice: RwSignal::default(),
+            pieces: RwSignal::default(),
+            meter: Meter::new(),
+            records: RwSignal::default(),
+            usage: RwSignal::default(),
+            dictionary: RwSignal::default(),
+            record: RwSignal::default(),
+            found: RwSignal::default(),
+            toast: RwSignal::default(),
             look: RwSignal::default(),
         }
     }
@@ -55,41 +68,37 @@ impl Store {
     pub fn apply(self, event: Event) {
         match event {
             Event::State(state) => {
-                if !state.recording && self.levels.with_untracked(|levels| !levels.is_empty()) {
-                    self.levels.update(VecDeque::clear);
-                    self.meter.set(Meter::default());
+                if !state.recording {
+                    self.meter.clear();
                 }
                 self.state.set(*state);
             }
             Event::Segments(segments) => {
-                let messages = segments.into_iter().map(|segment| {
+                let pieces = segments.into_iter().map(|segment| {
                     let known = self.known(segment.id);
-                    known.inspect(|m| m.segment.set(segment.clone())).unwrap_or_else(|| Message::new(segment))
+                    known.inspect(|p| p.segment.set(segment.clone())).unwrap_or_else(|| segment.into())
                 });
-                self.messages.set(messages.collect());
+                self.pieces.set(pieces.collect());
             }
             Event::Segment(segment) => match self.known(segment.id) {
-                Some(message) => message.segment.set(*segment),
-                None => self.messages.update(|m| m.push(Message::new(*segment))),
+                Some(piece) => piece.segment.set(*segment),
+                None => self.pieces.update(|pieces| pieces.push((*segment).into())),
             },
-            Event::Dropped(id) => self.messages.update(|m| m.retain(|m| m.id != id)),
-            Event::Meters(meters) => {
-                self.levels.update(|levels| {
-                    levels.extend(meters.iter().map(|m| ((m.input_db / QUIET_DB + 1.0).clamp(0.0, 1.0), m.in_speech)));
-                    levels.drain(..levels.len().saturating_sub(LEVELS));
-                });
-                if let Some(last) = meters.last() {
-                    self.meter.set(*last);
-                }
-            }
-            Event::Notice(text) => self.notice.set(Some(text)),
+            Event::Dropped(id) => self.pieces.update(|pieces| pieces.retain(|p| p.id != id)),
+            Event::Level(level) => self.meter.push(level),
+            Event::Records(records) => self.records.set(records),
+            Event::Usage(usage) => self.usage.set(usage),
+            Event::Record(record) => self.record.set(Some(*record)),
+            Event::Found(found) => self.found.set(Some(found)),
+            Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
+            Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
             Event::Look(look) => self.look.set(look),
         }
     }
 
-    /// 이미 보여 주고 있는 메시지. 화면은 처음 받은 signal을 계속 보므로 내용이 바뀌면 이 메시지의 signal을 고쳐야 한다.
-    fn known(self, id: i32) -> Option<Message> {
-        self.messages.with_untracked(|messages| messages.iter().rfind(|m| m.id == id).cloned())
+    /// 이미 보여 주고 있는 구간. 화면은 처음 받은 signal을 계속 보므로 내용이 바뀌면 이 구간의 signal을 고쳐야 한다.
+    fn known(self, id: i32) -> Option<Piece> {
+        self.pieces.with_untracked(|pieces| pieces.iter().rfind(|p| p.id == id).cloned())
     }
 
     /// 상태에서 `read`로 읽은 값. 이 값이 달라질 때만 다시 그린다.

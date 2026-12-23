@@ -7,10 +7,9 @@ use std::{
 
 use verbatim_core::{
     catalog::{self, Model},
-    check::DeviceCheck,
+    check::{CLIPS, DeviceCheck},
     device::Device,
     fmt,
-    partial::Measured,
     settings::{Change, Settings},
     state::{self, Ready, SegmentState, WordSource},
 };
@@ -271,7 +270,9 @@ impl Controller {
             && device == Device::Npu
             && let Some(check) = self.prefs.check(model)
         {
-            worker.seed(Measured { audio_ms: check.audio_ms, wall_ms: check.wall_ms });
+            // 음성 두 개를 전사한 시간의 합이므로 하나에 걸린 시간으로 나눈다.
+            let clips = CLIPS.len() as u64;
+            worker.seed(check.audio_ms / clips, check.wall_ms / clips);
         }
         Ok((Engine { worker, aligner, asr, vad, supports_words }, ready))
     }
@@ -304,7 +305,7 @@ impl Controller {
         }
         drop(engine);
         // 닫힌 모델은 기다리던 결과를 전달하지 않는다.
-        self.view.edit_segments(|s| {
+        self.edit_all(|s| {
             s.aligning = false;
             if s.state == SegmentState::Queued {
                 s.state = SegmentState::Failed;
@@ -348,7 +349,7 @@ impl Controller {
         // 쓰기 lock을 놓은 뒤에 정리해야 한다. 정리하는 동안 끝난 구간의 결과가 이 lock을 읽을 수 있다.
         let labeler = self.labeler.write().unwrap().take();
         drop(labeler);
-        self.view.edit_segments(|s| s.labeling = false);
+        self.edit_all(|s| s.labeling = false);
     }
 }
 

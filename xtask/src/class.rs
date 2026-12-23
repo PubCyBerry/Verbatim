@@ -1,7 +1,8 @@
 //! Android가 이름으로 찾아 실행하는 클래스.
 //!
-//! manifest에 적는 구성 요소(서비스 등)는 JVM 클래스여야 한다. Java나 Kotlin으로 컴파일하지 않고 클래스 파일을 직접 쓴다.
-//! 클래스 파일에는 부모 클래스와 `native` 메서드의 이름만 있고, 메서드의 내용은 앱의 Rust 함수다.
+//! manifest에 적는 구성 요소(서비스 등)와 시스템에 넘기는 listener는 JVM 클래스여야 한다. Java나 Kotlin으로 컴파일하지 않고
+//! 클래스 파일을 직접 쓴다. 클래스 파일에는 부모 클래스와 인터페이스, `native` 메서드의 이름만 있고, 메서드의 내용은 앱의 Rust
+//! 함수다.
 
 use std::{
     fs::{self, File},
@@ -15,21 +16,34 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 struct Class {
     name: &'static str,
     parent: &'static str,
+    interfaces: &'static [&'static str],
     /// Rust로 작성한 메서드의 이름과 형식.
     methods: &'static [(&'static str, &'static str)],
 }
 
-/// 메서드의 내용은 app/src/platform/android/service.rs에 있다.
-const CLASSES: [Class; 1] = [Class {
-    name: "dev/verbatim/demo/WorkService",
-    parent: "android/app/Service",
-    methods: &[
-        ("onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;"),
-        ("onStartCommand", "(Landroid/content/Intent;II)I"),
-        ("onTimeout", "(II)V"),
-        ("onDestroy", "()V"),
-    ],
-}];
+/// 메서드의 내용은 app/src/platform/android/에 있다.
+const CLASSES: [Class; 2] = [
+    Class {
+        name: "dev/verbatim/demo/WorkService",
+        parent: "android/app/Service",
+        interfaces: &[],
+        methods: &[
+            ("onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;"),
+            ("onStartCommand", "(Landroid/content/Intent;II)I"),
+            ("onTimeout", "(II)V"),
+            ("onDestroy", "()V"),
+        ],
+    },
+    Class {
+        name: "dev/verbatim/demo/InsetsListener",
+        parent: "java/lang/Object",
+        interfaces: &["android/view/View$OnApplyWindowInsetsListener"],
+        methods: &[(
+            "onApplyWindowInsets",
+            "(Landroid/view/View;Landroid/view/WindowInsets;)Landroid/view/WindowInsets;",
+        )],
+    },
+];
 
 /// 앱의 네이티브 라이브러리. 클래스가 처음 쓰일 때 연다.
 const LIBRARY: &str = "verbatim";
@@ -56,13 +70,14 @@ impl Class {
 
         let mut pool = Pool::default();
         let (this, parent) = (pool.class(self.name), pool.class(self.parent));
+        let interfaces: Vec<u16> = self.interfaces.iter().map(|name| pool.class(name)).collect();
 
         // static { System.loadLibrary("verbatim"); }
         let library = pool.string(LIBRARY).to_be_bytes();
         let load = pool.method("java/lang/System", "loadLibrary", "(Ljava/lang/String;)V").to_be_bytes();
         let mut methods =
             pool.code(STATIC, "<clinit>", &[LDC_W, library[0], library[1], INVOKESTATIC, load[0], load[1]]);
-        // public WorkService() { super(); }
+        // 인자를 받지 않고 부모의 생성자만 부르는 생성자.
         let init = pool.method(self.parent, "<init>", "()V").to_be_bytes();
         methods.extend(pool.code(PUBLIC, "<init>", &[ALOAD_0, INVOKESPECIAL, init[0], init[1]]));
         for (name, form) in self.methods {
@@ -73,8 +88,10 @@ impl Class {
         let mut file = 0xcafe_babe_u32.to_be_bytes().to_vec();
         file.extend(words(&[0, JAVA_8, pool.0.len() as u16 + 1]));
         file.extend(pool.0.concat());
-        // 인터페이스와 필드는 없다.
-        file.extend(words(&[PUBLIC | SUPER, this, parent, 0, 0, self.methods.len() as u16 + 2]));
+        file.extend(words(&[PUBLIC | SUPER, this, parent, interfaces.len() as u16]));
+        file.extend(words(&interfaces));
+        // 필드는 없다.
+        file.extend(words(&[0, self.methods.len() as u16 + 2]));
         file.extend(methods);
         file.extend(words(&[0]));
         file

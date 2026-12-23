@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::partial::{self, Measured};
+use verbatim_core::partial::{Cost, Pace};
 
 use crate::asr::{Abort, AsrOptions, Transcript};
 
@@ -57,8 +57,8 @@ struct Queue {
     /// 실행 중인 작업의 결과를 버릴지 여부.
     discard: bool,
     closed: bool,
-    /// 끝까지 실행한 마지막 전사.
-    last: Option<Measured>,
+    /// 끝까지 실행한 전사에서 잰 시간.
+    cost: Cost,
     partial_runs: usize,
     max_final_latency_ms: u64,
 }
@@ -154,24 +154,25 @@ impl AsrWorker {
         queue.running.is_none() && queue.finals.is_empty() && queue.partial.is_none()
     }
 
-    /// 길이가 `audio_ms`인 중간 결과가 제때 끝날 것으로 보이는지 여부.
-    ///
-    /// 중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다린다.
-    pub fn partial_fits(&self, audio_ms: u64) -> bool {
-        !self.shared.skip_slow_partials.load(Ordering::Relaxed)
-            || partial::fits(self.shared.fixed_cost, self.shared.lock().last, audio_ms)
+    /// 중간 결과를 뽑을 때를 정하는 값.
+    pub fn pace(&self) -> Pace {
+        let unlimited = !self.shared.skip_slow_partials.load(Ordering::Relaxed);
+        Pace { fixed_cost: self.shared.fixed_cost, cost: self.shared.lock().cost, unlimited }
     }
 
-    /// false로 두면 [`partial_fits`](Self::partial_fits)가 항상 true다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
+    /// false로 두면 처리 시간을 따지지 않는다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
     pub fn set_skip_slow_partials(&self, skip: bool) {
         self.shared.skip_slow_partials.store(skip, Ordering::Relaxed);
     }
 
-    /// 아직 전사를 실행하지 않았을 때 [`partial_fits`](Self::partial_fits)가 쓸 측정값을 넣는다.
+    /// 아직 전사를 실행하지 않았을 때 [`pace`](Self::pace)가 쓸 측정값을 넣는다.
     ///
     /// 걸리는 시간이 고정된 모델은 측정값이 없으면 첫 구간의 중간 결과를 모두 건너뛰므로, 이미 잰 시간이 있으면 넘긴다.
-    pub fn seed(&self, measured: Measured) {
-        self.shared.lock().last.get_or_insert(measured);
+    pub fn seed(&self, audio_ms: u64, wall_ms: u64) {
+        let cost = &mut self.shared.lock().cost;
+        if cost.is_unknown() {
+            cost.learn(audio_ms, wall_ms);
+        }
     }
 
     /// 실행한 중간 결과의 수.
@@ -223,7 +224,7 @@ impl Shared {
     fn finish(&self, job: Job, result: Transcript) {
         let mut queue = self.lock();
         if result.usable() && result.audio_ms > 0 {
-            queue.last = Some(Measured { audio_ms: result.audio_ms, wall_ms: result.wall_ms });
+            queue.cost.learn(result.audio_ms, result.wall_ms);
         }
         let deliver = !queue.discard;
         match job.kind {
@@ -406,14 +407,14 @@ mod tests {
     #[test]
     fn a_fixed_cost_model_needs_a_measurement_before_partials() {
         let f = Fixture::new(true);
-        assert!(!f.worker.partial_fits(5_000));
+        assert!(!f.worker.pace().due(5_000, 5_000));
         f.worker.set_skip_slow_partials(false);
-        assert!(f.worker.partial_fits(5_000));
+        assert!(f.worker.pace().due(5_000, 5_000));
         f.worker.set_skip_slow_partials(true);
-        f.worker.seed(Measured { audio_ms: 5_400, wall_ms: 900 });
-        assert!(f.worker.partial_fits(5_000));
+        f.worker.seed(5_400, 900);
+        assert!(f.worker.pace().due(5_000, 5_000));
         // 이미 잰 값이 있으면 바꾸지 않는다.
-        f.worker.seed(Measured { audio_ms: 5_400, wall_ms: 90_000 });
-        assert!(f.worker.partial_fits(5_000));
+        f.worker.seed(5_400, 90_000);
+        assert!(f.worker.pace().due(5_000, 5_000));
     }
 }

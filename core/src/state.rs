@@ -11,9 +11,6 @@ use crate::{
     speaker::{SpeakerTurn, Word},
 };
 
-/// 화면에 남기는 구간 수. 넘으면 오래된 것부터 지운다.
-pub const MAX_SEGMENTS: usize = 200;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SegmentState {
@@ -28,7 +25,7 @@ pub enum SegmentState {
     Failed,
 }
 
-/// VAD가 나눈 구간 하나. 화면에서는 메시지 하나가 된다.
+/// VAD가 나눈 구간 하나.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     pub id: i32,
@@ -47,8 +44,6 @@ pub struct Segment {
     pub turns: Vec<SpeakerTurn>,
     /// 화자 구분 모델이 화자를 구하는 중.
     pub labeling: bool,
-    /// 화자 구분 모델을 실행했지만 화자를 정하지 못함.
-    pub speaker_unknown: bool,
 }
 
 impl Segment {
@@ -151,6 +146,15 @@ impl ModelState {
     }
 }
 
+/// 화면에 구간을 보여 주고 있는 기록.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// [`Record::id`](crate::record::Record::id).
+    pub record: u64,
+    /// 화자 번호와 사용자가 붙인 이름.
+    pub names: Vec<(i32, String)>,
+}
+
 /// 구간을 뺀 화면 상태.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -165,7 +169,11 @@ pub struct State {
     pub npu: Option<String>,
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
     pub npu_blocked: bool,
+    /// 지금 받아쓰고 있거나 방금 받아쓴 기록. 앱을 연 뒤 받아쓴 적이 없으면 `None`.
+    pub session: Option<Session>,
     pub recording: bool,
+    /// 듣기 시작한 시각(epoch ms).
+    pub recording_since: u64,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
     /// adb로 실행한 성능 측정이 진행 중인지 여부.
@@ -190,7 +198,9 @@ impl State {
             models_dir: String::new(),
             npu: None,
             npu_blocked: false,
+            session: None,
             recording: false,
+            recording_since: 0,
             replaying: false,
             benchmarking: false,
             pending_finals: 0,

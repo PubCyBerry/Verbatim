@@ -42,9 +42,6 @@ impl Controller {
 fn dictation(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
     let pcm = load_sample(&controller.dirs.external, &run.sample)?;
     let ready = prepare(controller, request)?;
-    if !run.keep {
-        controller.clear();
-    }
     controller.with_worker(|worker| worker.set_skip_slow_partials(run.partial_budget));
     let state = controller.view.read(Clone::clone);
     let settings = &state.settings;
@@ -78,7 +75,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         controller.labels_speakers()
     );
     let started = Instant::now();
-    if !controller.play(Playback::new(pcm, run.realtime)) {
+    if !controller.play(Playback::new(pcm, run.realtime), run.keep, run.save) {
         return Err("could not start".to_owned());
     }
     controller.view.wait(|s, segments| {
@@ -198,8 +195,10 @@ mod tests {
     }
 
     fn test(controller: &'static Controller, sample: &str, changes: Vec<Change>) -> Vec<Segment> {
-        let run = Dictation { sample: sample.to_owned(), realtime: false, keep: false, partial_budget: true };
-        let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: false, changes };
+        let run =
+            Dictation { sample: sample.to_owned(), realtime: false, keep: false, save: false, partial_budget: true };
+        // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
+        let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: true, changes };
         dictation(controller, &request, &run).unwrap();
         controller.view.segments()
     }
@@ -221,11 +220,11 @@ mod tests {
         let controller = Controller::start(dirs.clone(), "1.0.0");
         controller.settle();
         assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
-        assert!(!controller.play(Playback::new(Vec::new(), false)));
+        assert!(!controller.play(Playback::new(Vec::new(), false), false, false));
 
         // 단어 타임스탬프를 직접 내는 모델.
         link(&dirs, catalog::ALIGNER);
-        let segments = test(controller, "ko-10s", vec![Change::Model(catalog::ALIGNER)]);
+        let segments = test(controller, "ko-10s", vec![Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
         assert_eq!(segments.len(), 1);
         assert!(segments[0].text.contains("콘서트에"), "{}", segments[0].text);
         assert_eq!(segments[0].words.len(), segments[0].text.split_whitespace().count());

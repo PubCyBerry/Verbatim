@@ -115,13 +115,13 @@ impl Prefs {
     }
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read(path).ok()?;
     serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {e}", path.display())).ok()
 }
 
 /// 쓰는 도중에 프로세스가 죽어도 앞의 내용이 남도록 다른 파일에 쓴 뒤 이름을 바꾼다.
-fn write(path: &Path, value: &impl Serialize) {
+pub fn write(path: &Path, value: &impl Serialize) {
     let text = serde_json::to_vec(value).expect("the value has only string keys");
     let new = path.with_extension("tmp");
     if let Err(e) = fs::write(&new, text).and_then(|()| fs::rename(&new, path)) {
@@ -144,7 +144,7 @@ mod tests {
         prefs.save_settings(&settings);
         assert!(!prefs.npu_blocked());
         prefs.block_npu(true);
-        prefs.save_check("2b-q8_0", DeviceCheck::failed("wrong"));
+        prefs.save_check(catalog::DEFAULT.id, DeviceCheck::failed("wrong"));
         prefs.enter(&DriverCall::Probe);
         assert!(prefs.first_notification_request());
 
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn checks_belong_to_one_app_version() {
         let dir = tempdir().unwrap();
-        Prefs::open(dir.path(), "1.0.0").save_check("2b-q8_0", DeviceCheck::default());
+        Prefs::open(dir.path(), "1.0.0").save_check(catalog::DEFAULT.id, DeviceCheck::default());
         assert!(Prefs::open(dir.path(), "1.0.0").check(catalog::DEFAULT).is_some());
         assert!(Prefs::open(dir.path(), "1.0.1").check(catalog::DEFAULT).is_none());
     }

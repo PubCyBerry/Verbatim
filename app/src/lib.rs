@@ -9,6 +9,7 @@ mod controller;
 mod files;
 mod platform;
 mod prefs;
+mod records;
 mod view;
 
 use std::sync::OnceLock;
@@ -77,7 +78,7 @@ fn on_window_event(_: &Window, event: &WindowEvent) {
     match event {
         #[cfg(mobile)]
         WindowEvent::Resumed => controller().on_resumed(),
-        WindowEvent::Focused(true) | WindowEvent::Resized(_) => platform::refresh_look(),
+        WindowEvent::Focused(true) => platform::match_theme(),
         WindowEvent::Destroyed => {
             platform::detach();
             controller().view.detach();

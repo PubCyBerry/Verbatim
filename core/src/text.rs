@@ -18,7 +18,7 @@ pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// 띄어 쓰지 않는 중국어와 일본어의 글자인지 여부. 두 언어가 쓰는 전각 문장 부호도 포함한다.
-fn unspaced(ch: char) -> bool {
+pub fn unspaced(ch: char) -> bool {
     matches!(ch.script(), Script::Han | Script::Hiragana | Script::Katakana)
         || ('\u{3000}'..='\u{303F}').contains(&ch)
         || ('\u{FF00}'..='\u{FFEF}').contains(&ch)

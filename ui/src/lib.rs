@@ -1,14 +1,19 @@
 //! Verbatim의 화면. Leptos로 만들고 WebView에서 실행한다.
 //!
-//! 화면은 상태를 갖지 않는다. 앱이 보낸 [`Event`]를 그리고, 누른 것을 [`Command`](verbatim_core::ipc::Command)로 보낸다.
+//! 화면은 받아쓴 글이나 설정을 갖지 않는다. 앱이 보낸 [`Event`]를 그리고, 누른 것을 [`Command`](verbatim_core::ipc::Command)로
+//! 보낸다.
 
+mod app;
 mod bridge;
-mod messages;
-mod models;
+mod calendar;
+mod dock;
+mod living;
+mod meter;
+mod motion;
+mod nav;
 mod overlay;
-mod recorder;
-mod screen;
-mod settings;
+mod pages;
+mod reading;
 mod store;
 mod widgets;
 
@@ -16,7 +21,7 @@ use leptos::prelude::*;
 use verbatim_core::ipc::Event;
 use wasm_bindgen::prelude::*;
 
-use screen::Screen;
+use app::App;
 use store::Store;
 
 #[wasm_bindgen(start)]
@@ -30,7 +35,7 @@ pub fn start() {
         if show {
             shown = true;
             bridge::report_first_paint();
-            mount_to_body(move || view! { <Screen store /> });
+            mount_to_body(move || view! { <App store /> });
             bridge::report_theme_changes();
         }
     });

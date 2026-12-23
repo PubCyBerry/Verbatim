@@ -12,17 +12,14 @@ use crate::{
     measurement::{Measurement, Run},
 };
 
-/// 모델의 id와 이름표에 쓰는 이름, FLEURS 한국어 글자 오류율(%) 두 가지.
-///
-/// 앞의 값은 Cohere Transcribe 2 모델 카드의 언어별 표에서 옮겼다. Whisper large-v3-turbo는 표에 없어 whisper-large-v3의
-/// 값을 쓴다. 뒤의 값은 transcribe.cpp의 `catalog/`에 실린 Q8_0 GGUF의 값이고 Q4_K_M은 값이 없다.
-const MODELS: [(&str, &str, f64, Option<f64>); 6] = [
-    ("nano-q8_0", "Nano", 2.67, Some(4.77)),
-    ("2b-q8_0", "Cohere Transcribe 2 Q8_0", 2.28, Some(4.05)),
-    ("2b-q4_k_m", "Cohere Transcribe 2 Q4_K_M", 2.28, None),
-    ("whisper-large-v3-turbo-q8_0", "Whisper", 2.69, Some(5.24)),
-    ("qwen3-asr-0.6b-q8_0", "Qwen3-ASR 0.6B", 3.28, Some(5.82)),
-    ("qwen3-asr-1.7b-q8_0", "Qwen3-ASR 1.7B", 2.67, Some(4.60)),
+/// 모델의 id와 이름표에 쓰는 이름, transcribe.cpp의 `catalog/`에 실린 Q8_0 GGUF의 FLEURS 한국어 글자 오류율(%).
+const MODELS: [(&str, &str, Option<f64>); 6] = [
+    ("nano-q8_0", "Nano", Some(4.77)),
+    ("2b-q8_0", "Cohere Transcribe 2 Q8_0", Some(4.05)),
+    ("2b-q4_k_m", "Cohere Transcribe 2 Q4_K_M", None),
+    ("whisper-large-v3-turbo-q8_0", "Whisper", Some(5.24)),
+    ("qwen3-asr-0.6b-q8_0", "Qwen3-ASR 0.6B", Some(5.82)),
+    ("qwen3-asr-1.7b-q8_0", "Qwen3-ASR 1.7B", Some(4.60)),
 ];
 
 /// 조합 하나의 측정값. 여러 번 쟀으면 속도와 전력은 측정별 값의 평균이다.
@@ -56,7 +53,7 @@ pub fn report(results: &[&str], figures: &Path) -> Result<()> {
     let folders = results.iter().map(|dir| Folder::open(Path::new(dir))).collect::<Result<Vec<_>>>()?;
     let mut rows = Vec::new();
     let mut missing: Vec<Missing> = Vec::new();
-    for (id, name, error_rate, catalog_error_rate) in MODELS {
+    for (id, name, catalog_error_rate) in MODELS {
         let model = Model::by_id(id).context("the model is not in the catalog")?;
         let found: [(Device, Vec<Combination>); 2] = Device::ALL
             .map(|device| (device, folders.iter().filter_map(|folder| folder.combination(id, device)).collect()));
@@ -66,7 +63,7 @@ pub fn report(results: &[&str], figures: &Path) -> Result<()> {
         for (device, combinations) in found {
             let label = format!("{name} / {}", device.label());
             match Row::new(model, device, label, &combinations) {
-                Ok(row) => rows.push(Row { error_rate, catalog_error_rate, ..row }),
+                Ok(row) => rows.push(Row { catalog_error_rate, ..row }),
                 Err(reason) => missing.push((model, device, reason)),
             }
         }
@@ -164,7 +161,7 @@ impl Row {
             peak_rss_mb: measured.iter().map(|m| m.peak_rss_mb).fold(0.0, f64::max),
             clips: (0..).map_while(|clip| median(&runs, clip)).collect(),
             skin: used.iter().map(|(_, skin)| *skin).collect(),
-            error_rate: 0.0,
+            error_rate: model.error_rate.into(),
             catalog_error_rate: None,
         })
     }

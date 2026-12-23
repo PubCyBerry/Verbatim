@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::Model,
+    dictionary::Entry,
+    record::{Record, Summary, Usage},
     settings::Change,
     state::{Segment, State},
 };
@@ -12,12 +14,35 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Command {
-    /// 마이크 받아쓰기를 시작한다. 권한이 없으면 먼저 요청한다.
-    Start,
+    /// 마이크 받아쓰기를 시작한다. 권한이 없으면 먼저 요청한다. `resume`이면 방금 끝난 기록에 이어 쓴다.
+    Start {
+        resume: bool,
+    },
     Stop,
-    /// 메시지를 모두 지운다.
-    Clear,
+    /// 듣기를 멈추고 이번에 받아쓴 글을 버린다.
+    Discard,
     Change(Change),
+    /// 기록 하나의 내용을 요청한다. [`Event::Record`]로 답한다.
+    OpenRecord(u64),
+    DeleteRecord(u64),
+    /// 마지막에 지운 기록을 되돌린다.
+    RestoreRecord,
+    /// 기록과 사용량을 모두 지운다.
+    ClearRecords,
+    /// 글에 이 말이 들어 있는 기록을 찾는다. [`Event::Found`]로 답한다.
+    Search(String),
+    /// 화자에게 이름을 붙인다. 이름이 비어 있으면 붙인 이름을 지운다.
+    NameSpeaker {
+        record: u64,
+        speaker: i32,
+        name: String,
+    },
+    /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
+    SaveWord {
+        word: Option<String>,
+        entry: Entry,
+    },
+    DeleteWord(String),
     Download(Model),
     CancelDownload(Model),
     Delete(Model),
@@ -48,30 +73,35 @@ pub enum Event {
     Segment(Box<Segment>),
     /// 이 번호의 구간이 없어졌다.
     Dropped(i32),
-    /// 지난번에 보낸 뒤로 처리한 입력 조각들. 오래된 것부터 차례로.
-    Meters(Vec<Meter>),
+    Level(Level),
+    /// 기록의 목록. 새것부터 차례로.
+    Records(Vec<Summary>),
+    Usage(Vec<Usage>),
+    Record(Box<Record>),
+    /// 찾은 기록의 번호.
+    Found(Vec<u64>),
+    Dictionary(Vec<Entry>),
     /// 잠깐 보여 주는 알림.
     Notice(String),
     Look(Look),
 }
 
-/// 입력 조각 하나를 처리한 뒤의 입력 크기와 VAD 상태.
+/// 입력의 크기. 입력 조각 하나를 처리할 때마다 구한다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Meter {
-    /// VAD가 마지막으로 낸 음성 확률.
-    pub prob: f32,
-    pub in_speech: bool,
+pub struct Level {
     /// 입력의 peak (dBFS).
-    pub input_db: f32,
+    pub db: f32,
+    /// VAD가 음성으로 보았는지 여부.
+    pub voice: bool,
 }
 
-/// 기기의 색과 화면 여백.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// 기기가 정하는 화면의 모양.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Look {
-    /// CSS 변수의 이름과 밝은 화면, 어두운 화면에서 쓰는 색(0xRRGGBB). 기기의 색을 읽을 수 없으면 비어 있다.
-    pub colors: Vec<(String, u32, u32)>,
-    /// 상태 표시줄, 화면 모서리, 내비게이션 표시줄이 가리는 폭(CSS px). 위, 오른쪽, 아래, 왼쪽 순서.
+    /// 상태 표시줄, 화면 모서리, 내비게이션 막대가 가리는 폭(CSS px). 위, 오른쪽, 아래, 왼쪽 순서.
     pub insets: [f32; 4],
+    /// 화면 키보드가 열려 있는지 여부. 화면은 키보드의 위까지로 줄어들어 있다.
+    pub typing: bool,
 }
 
 #[cfg(test)]
@@ -82,7 +112,8 @@ mod tests {
     #[test]
     fn commands_have_a_readable_form() {
         let json = |command: Command| serde_json::to_string(&command).unwrap();
-        assert_eq!(json(Command::Start), r#""start""#);
+        assert_eq!(json(Command::Stop), r#""stop""#);
+        assert_eq!(json(Command::Start { resume: true }), r#"{"start":{"resume":true}}"#);
         assert_eq!(json(Command::Change(Change::Clean(false))), r#"{"change":{"clean":false}}"#);
         assert_eq!(json(Command::Download(catalog::ALIGNER)), r#"{"download":"nano-q8_0"}"#);
     }

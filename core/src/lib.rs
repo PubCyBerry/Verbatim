@@ -5,6 +5,7 @@ pub mod autotest;
 pub mod catalog;
 pub mod check;
 pub mod device;
+pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 pub mod fmt;
@@ -12,7 +13,10 @@ pub mod fmt;
 pub mod inflate;
 pub mod ipc;
 pub mod partial;
+pub mod polish;
 pub mod power;
+pub mod prose;
+pub mod record;
 pub mod sample;
 pub mod settings;
 pub mod speaker;

@@ -1,78 +1,159 @@
-//! 말하는 도중에 보여 주는 중간 결과의 규칙.
+//! 말하는 도중에 보여 주는 중간 결과를 뽑을 때를 정한다.
 
 /// 중간 결과를 다시 뽑는 최소 간격.
-pub const INTERVAL_MS: u32 = 600;
+const INTERVAL_MS: u64 = 600;
 
 /// 구간이 이만큼 쌓인 뒤부터 중간 결과를 뽑는다.
-pub const MIN_AUDIO_MS: u32 = 800;
+const MIN_AUDIO_MS: u64 = 800;
 
-/// 중간 결과 하나에 쓸 수 있는 처리 시간. [`fits`] 참고.
-pub const BUDGET_MS: u64 = 1500;
+/// 중간 결과 하나에 쓸 수 있는 처리 시간.
+const BUDGET_MS: u64 = 1500;
 
-/// 끝까지 실행한 전사 한 번의 음성 길이와 처리 시간.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Measured {
-    pub audio_ms: u64,
-    pub wall_ms: u64,
+/// 듣는 시간 가운데 중간 결과를 전사하는 데 쓰는 시간의 한도(%).
+const BUSY_PERCENT: u64 = 45;
+
+/// 전사 한 번에 걸리는 시간. 음성 길이와 상관없이 드는 시간에, 길이에 비례해 드는 시간을 더한 것으로 본다.
+///
+/// 전사할 때마다 잰 값에 직선을 맞춘다. 지난 값의 비중은 점점 줄여, 발열로 느려진 속도를 따라간다.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cost {
+    weight: f64,
+    audio: f64,
+    wall: f64,
+    audio_audio: f64,
+    audio_wall: f64,
 }
 
-/// 길이가 `audio_ms`인 중간 결과가 제때 끝날 것으로 보이는지 여부.
+/// 새 값을 더할 때 지난 값들에 곱하는 비중.
+const REMEMBER: f64 = 0.75;
+
+/// 한 가지 길이만 재 보았을 때, 음성 길이와 상관없이 드는 시간을 이 길이의 음성만큼으로 본다.
+const FIXED_MS: f64 = 3000.0;
+
+impl Cost {
+    pub fn is_unknown(&self) -> bool {
+        self.weight == 0.0
+    }
+
+    pub fn learn(&mut self, audio_ms: u64, wall_ms: u64) {
+        let (audio, wall) = (audio_ms as f64, wall_ms as f64);
+        let add = |sum: &mut f64, value: f64| *sum = *sum * REMEMBER + value;
+        add(&mut self.weight, 1.0);
+        add(&mut self.audio, audio);
+        add(&mut self.wall, wall);
+        add(&mut self.audio_audio, audio * audio);
+        add(&mut self.audio_wall, audio * wall);
+    }
+
+    /// 길이가 `audio_ms`인 음성을 전사하는 데 걸릴 시간(ms). 잰 적이 없으면 `None`.
+    pub fn predict(&self, audio_ms: u64) -> Option<u64> {
+        if self.is_unknown() {
+            return None;
+        }
+        let (audio, wall) = (self.audio / self.weight, self.wall / self.weight);
+        let spread = self.audio_audio / self.weight - audio * audio;
+        let guess = wall / (audio + FIXED_MS);
+        // 잰 길이가 모두 비슷하면 기울기를 알 수 없다.
+        let slope = if spread > 250_000.0 { (self.audio_wall / self.weight - audio * wall) / spread } else { guess };
+        let slope = slope.clamp(0.0, wall / audio.max(1.0));
+        Some((wall + slope * (audio_ms as f64 - audio)).max(0.0) as u64)
+    }
+}
+
+/// 중간 결과를 지금 뽑을지 정하는 값.
 ///
-/// 중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다린다.
-/// 마지막 전사의 처리 시간으로 다음 중간 결과의 처리 시간을 예측해, [`BUDGET_MS`]와 음성 길이의 절반을
-/// 모두 넘으면 건너뛴다. 음성 길이와 무관하게 같은 시간을 쓰는 모델(`fixed_cost`)은 한 번 재기 전에는
-/// 예측할 수 없으므로 건너뛴다.
-pub fn fits(fixed_cost: bool, last: Option<Measured>, audio_ms: u64) -> bool {
-    let Some(last) = last.filter(|last| last.audio_ms > 0) else {
-        return !fixed_cost;
-    };
-    let predicted = if fixed_cost { last.wall_ms } else { last.wall_ms * audio_ms / last.audio_ms };
-    predicted <= BUDGET_MS.max(audio_ms / 2)
+/// 중간 결과는 구간의 처음부터 다시 전사하므로 구간이 길어질수록 오래 걸린다. 전사하는 시간이 듣는 시간의
+/// [`BUSY_PERCENT`]%를 넘지 않도록 간격을 늘린다.
+///
+/// 중간 결과의 encoder 실행은 도중에 멈출 수 없어서, 그동안 구간이 닫히면 최종 결과가 그 뒤에서 기다린다. 그래서 예측한 시간이
+/// [`BUDGET_MS`]와 음성 길이의 절반을 모두 넘으면 뽑지 않는다.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// 음성 길이와 무관하게 오래 걸리는 모델인지 여부. 한 번 재기 전에는 뽑지 않는다.
+    pub fixed_cost: bool,
+    pub cost: Cost,
+    /// 처리 시간을 따지지 않고 최소 간격으로 뽑는다.
+    pub unlimited: bool,
+}
+
+impl Pace {
+    /// `audio_ms`는 구간에 쌓인 음성의 길이, `since_ms`는 그 가운데 지난 중간 결과를 요청한 뒤에 들어온 길이.
+    pub fn due(self, audio_ms: u64, since_ms: u64) -> bool {
+        if audio_ms < MIN_AUDIO_MS || since_ms < INTERVAL_MS {
+            return false;
+        }
+        match self.cost.predict(audio_ms) {
+            _ if self.unlimited => true,
+            None => !self.fixed_cost,
+            Some(wall_ms) => wall_ms <= BUDGET_MS.max(audio_ms / 2) && wall_ms * 100 <= since_ms * BUSY_PERCENT,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn measured(audio_ms: u64, wall_ms: u64) -> Option<Measured> {
-        Some(Measured { audio_ms, wall_ms })
+    fn cost(measured: &[(u64, u64)]) -> Cost {
+        let mut cost = Cost::default();
+        measured.iter().for_each(|&(audio_ms, wall_ms)| cost.learn(audio_ms, wall_ms));
+        cost
+    }
+
+    fn pace(fixed_cost: bool, measured: &[(u64, u64)]) -> Pace {
+        Pace { fixed_cost, cost: cost(measured), unlimited: false }
     }
 
     #[test]
-    fn before_any_measurement_only_a_model_whose_cost_follows_the_audio_length_runs() {
-        assert!(fits(false, None, 1000));
-        assert!(!fits(true, None, 1000));
+    fn the_cost_is_a_fixed_part_and_a_part_that_follows_the_length() {
+        // 고정 150 ms에 1초마다 20 ms.
+        let line = [800, 1500, 3000, 6000].map(|audio| (audio, 150 + audio / 50));
+        let predicted = cost(&line).predict(20_000).unwrap();
+        assert!((545..=555).contains(&predicted), "{predicted}");
+        // 짧은 음성 하나만 쟀을 때 길이에 비례한다고 보면 4,400 ms가 된다.
+        let guessed = cost(&[(800, 170)]).predict(20_000).unwrap();
+        assert!((900..1200).contains(&guessed), "{guessed}");
+        assert_eq!(Cost::default().predict(1000), None);
     }
 
     #[test]
-    fn a_fast_model_keeps_its_partial_results_at_any_length() {
-        // Galaxy S25, Cohere Transcribe 2 Q8_0, CPU 8스레드: RTF 약 0.15
-        for audio_ms in [800, 3000, 10_000, 28_000] {
-            assert!(fits(false, measured(5000, 750), audio_ms), "audio={audio_ms}");
-        }
+    fn the_cost_follows_a_device_that_slows_down() {
+        let slow = [(3000, 200); 3].into_iter().chain([(3000, 600); 8]).collect::<Vec<_>>();
+        assert!(cost(&slow).predict(3000).unwrap() > 540);
+    }
+
+    #[test]
+    fn a_segment_needs_some_new_audio() {
+        let unknown = pace(false, &[]);
+        assert!(!unknown.due(700, 700));
+        assert!(!unknown.due(5000, 500));
+        assert!(unknown.due(800, 800));
+        assert!(!pace(true, &[]).due(1000, 1000));
+    }
+
+    #[test]
+    fn longer_segments_are_transcribed_less_often() {
+        // Galaxy S25, Cohere Transcribe 2 Nano, NPU
+        let fast = pace(false, &[(5400, 260), (21_500, 560)]);
+        assert!(fast.due(5000, 600));
+        assert!(!fast.due(20_000, 1000));
+        assert!(fast.due(20_000, 1300));
     }
 
     #[test]
     fn a_slow_model_skips_them() {
-        // RTF 2.2
-        assert!(!fits(false, measured(3300, 7300), 2000));
+        let slow = pace(false, &[(3300, 7300)]);
+        assert!(!slow.due(2000, 2000));
+        assert!(Pace { unlimited: true, ..slow }.due(2000, 600));
     }
 
     #[test]
     fn a_fixed_cost_model_skips_short_audio_and_keeps_long_audio() {
-        // Whisper large-v3-turbo, CPU: 음성 길이와 무관하게 약 6초
-        assert!(!fits(true, measured(2400, 6000), 3000));
-        assert!(fits(true, measured(2400, 6000), 12_000));
-        // 같은 모델이 0.5초에 끝나는 장치에서는 짧은 음성에도 중간 결과를 낸다.
-        assert!(fits(true, measured(2400, 500), 1000));
-    }
-
-    #[test]
-    fn a_fixed_cost_model_seeded_with_the_npu_check_time_runs_from_the_first_segment() {
-        // NPU 결과 검증: 음성 5.4초를 0.5초에 전사
-        assert!(fits(true, measured(5400, 500), 800));
-        // 검증이 3초 걸린 장치에서는 음성이 6초를 넘은 뒤부터 낸다.
-        assert!(!fits(true, measured(5400, 3000), 4000));
-        assert!(fits(true, measured(5400, 3000), 6000));
+        // Whisper large-v3-turbo, CPU: 음성 길이와 무관하게 약 4초
+        let slow = pace(true, &[(2400, 4000), (5400, 4000)]);
+        assert!(!slow.due(3000, 3000));
+        assert!(slow.due(12_000, 12_000));
+        // 같은 모델이 NPU에서는 0.5초에 끝나 짧은 음성에도 중간 결과를 낸다.
+        assert!(pace(true, &[(5400, 500), (6400, 500)]).due(1300, 1300));
     }
 }

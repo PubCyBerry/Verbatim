@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     catalog::{self, Model},
+    record::Keep,
     vad::VadConfig,
 };
 
@@ -16,13 +17,13 @@ pub struct Settings {
     pub model: Model,
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
-    /// true면 clean 모드(간투어와 반복 제거), false면 verbatim 모드. 이 모드를 지원하는 모델에만 적용된다.
+    /// 간투어와 되풀이한 말을 뺄지 여부. Cohere Transcribe 2는 모델의 clean 모드로, 다른 모델은 [`polish`](crate::polish)로 뺀다.
     pub clean: bool,
     /// 말하는 도중에 중간 결과를 보여 줄지 여부.
     pub partials: bool,
     /// 확정된 구간에서 단어 타임스탬프도 구할지 여부.
     pub word_timestamps: bool,
-    /// 확정된 구간에서 누가 말했는지도 구할지 여부. 화자 구분 모델이 기기에 있어야 동작한다.
+    /// 누가 말했는지 구할지 여부. 화자 구분 모델이 기기에 있어야 동작하고, 화자가 한 명이면 화면에 표시하지 않는다.
     pub diarize: bool,
     /// CPU 스레드 수. 아직 정하지 않았으면 0이고 [`fit_threads`](Self::fit_threads)가 채운다.
     pub threads: usize,
@@ -30,6 +31,8 @@ pub struct Settings {
     pub vad_threshold: f32,
     /// 이만큼 침묵이 이어지면 구간을 닫는다.
     pub min_silence_ms: u32,
+    /// 기록을 이 기기에 두는 기간.
+    pub keep: Keep,
 }
 
 impl Default for Settings {
@@ -40,10 +43,11 @@ impl Default for Settings {
             clean: true,
             partials: true,
             word_timestamps: true,
-            diarize: false,
+            diarize: true,
             threads: 0,
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             min_silence_ms: 600,
+            keep: Keep::default(),
         }
     }
 }
@@ -61,6 +65,7 @@ pub enum Change {
     Threads(usize),
     VadThreshold(f32),
     MinSilenceMs(u32),
+    Keep(Keep),
 }
 
 impl Settings {
@@ -75,6 +80,7 @@ impl Settings {
             Change::Threads(v) => self.threads = v,
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
+            Change::Keep(v) => self.keep = v,
         }
     }
 
@@ -117,10 +123,12 @@ impl Settings {
             clean: flag("clean", d.clean),
             partials: flag("partials", d.partials),
             word_timestamps: flag("word_timestamps", d.word_timestamps),
-            diarize: flag("diarize", d.diarize),
+            // 꺼짐이 기본값이던 앱은 다른 설정을 바꿀 때도 이 값을 함께 저장했으므로, 저장된 값으로는 사용자가 껐는지 알 수 없다.
+            diarize: d.diarize,
             threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
+            keep: d.keep,
         }
     }
 }
@@ -191,7 +199,7 @@ mod tests {
     <string name="device">npu:QNN</string>
     <int name="version" value="2" />
     <int name="threads" value="8" />
-    <boolean name="diarize" value="true" />
+    <boolean name="diarize" value="false" />
     <int name="min_silence_ms" value="900" />
 </map>"#;
         assert_eq!(

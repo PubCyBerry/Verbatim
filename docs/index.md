@@ -20,9 +20,13 @@ okf_version: "0.2"
 
 * [GPU 실행을 빼고 NPU를 우선으로 사용](decisions/0005-drop-gpu-prefer-npu.md) - 모델을 실행하는 장치에서 GPU(Vulkan, OpenCL)를 빼고, NPU가 있으면 NPU를, 없으면 CPU를 앱이 스스로 고르기로 한 결정과 근거가 된 측정값 (accepted)
 
+* [받아쓴 글을 기록마다 JSON Lines 파일 하나로 저장](decisions/0006-store-records-as-json-lines.md) - 받아쓰기의 기록, 사용량, 사전을 데이터베이스 없이 앱 내부 저장소의 JSON 파일로 저장하기로 한 결정과 파일의 형식 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
+
+* [디자인](standards/design.md) - 앱 화면에 쓰는 디자인 토큰(색, 글자, 간격, 모서리, 움직임)의 쓰임새와 부품, 화자 표시, 화면에 쓰는 글의 규칙
 
 * [문서 관리](standards/documentation.md) - docs/를 OKF 번들로 관리하고 색인을 최신으로 유지하는 방법
 

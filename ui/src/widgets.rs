@@ -1,29 +1,38 @@
-//! 여러 화면에서 쓰는 작은 부품.
+//! 여러 화면에서 쓰는 부품.
 
-use leptos::prelude::*;
-use verbatim_core::{fmt, state::Transfer};
+use leptos::{ev::MouseEvent, prelude::*};
+use verbatim_core::{
+    fmt,
+    state::{FileState, Transfer},
+};
 
-/// Material Icons의 경로(24 x 24).
+/// 24 x 24 크기의 선 아이콘. 굵기와 끝 모양은 style.css의 `.icon`이 정한다.
 pub mod icon {
-    pub const CHEVRON_RIGHT: &str = "M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z";
-    pub const CLOSE: &str =
-        "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z";
-    pub const DELETE: &str = "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z";
-    pub const DOWNLOAD: &str = "M5,20h14v-2H5v2zM19,9h-4V3H9v6H5l7,7 7,-7z";
-    pub const EXPAND_MORE: &str = "M16.59,8.59L12,13.17 7.41,8.59 6,10l6,6 6,-6z";
-    pub const MIC: &str = "M12,14c1.66,0 2.99,-1.34 2.99,-3L15,5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 \
-         3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11L5,11c0,3.41 2.72,6.23 6,6.72L11,21h2v-3.28c3.28,-0.48 \
-         6,-3.3 6,-6.72h-1.7z";
-    pub const OPEN_IN_NEW: &str = "M19,19H5V5h7V3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 \
-         2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z";
-    pub const STOP: &str = "M6,6h12v12H6z";
-    pub const TUNE: &str = "M3,17v2h6v-2L3,17zM3,5v2h10L13,5L3,5zM13,21v-2h8v-2h-8v-2h-2v6h2zM7,9v2L3,11v2h4v2h2L9,\
-         9L7,9zM21,13v-2L11,11v2h10zM15,9h2L17,7h4L21,5h-4L17,3h-2v6z";
+    pub const HOME: &str =
+        "M4.5 10.6 12 4.6l7.5 6v7.6a1.6 1.6 0 0 1-1.6 1.6H6.1a1.6 1.6 0 0 1-1.6-1.6zM9.6 19.6v-5.2h4.8v5.2";
+    pub const CLOCK: &str = "M12 7.6V12l3 1.9M12 20.2a8.2 8.2 0 1 0 0-16.4 8.2 8.2 0 0 0 0 16.4z";
+    pub const BOOK: &str = "M6 5.8A1.8 1.8 0 0 1 7.8 4H18v16H7.8A1.8 1.8 0 0 1 6 18.2zM6 18.2a1.8 1.8 0 0 1 \
+                            1.8-1.8H18M9.6 8h4.8";
+    pub const TUNE: &str = "M4 8h8.6M17.4 8H20M4 16h2.6M11.4 16H20M15 10.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 \
+                            4.8zM9 18.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8z";
+    pub const MIC: &str = "M12 14.6a3.1 3.1 0 0 0 3.1-3.1V6.6a3.1 3.1 0 0 0-6.2 0v4.9a3.1 3.1 0 0 0 3.1 3.1zM5.8 \
+                           11.6a6.2 6.2 0 0 0 12.4 0M12 17.8v3";
+    pub const CLOSE: &str = "M6.8 6.8l10.4 10.4M17.2 6.8 6.8 17.2";
+    pub const CHECK: &str = "M5.6 12.5l4.2 4.2 8.6-9.2";
+    pub const RIGHT: &str = "M9.5 6l6 6-6 6";
+    pub const DOWN: &str = "M6 9.5l6 6 6-6";
+    pub const LEFT: &str = "M14.5 6l-6 6 6 6";
+    pub const SEARCH: &str = "M11 17.2a6.2 6.2 0 1 0 0-12.4 6.2 6.2 0 0 0 0 12.4zM15.5 15.5 20 20";
+    pub const PLUS: &str = "M12 5.5v13M5.5 12h13";
+    pub const TRASH: &str = "M5 7h14M9.5 7V5.4A1.4 1.4 0 0 1 10.9 4h2.2a1.4 1.4 0 0 1 1.4 1.4V7M7 7l.8 11.4A1.7 1.7 0 \
+                             0 0 9.5 20h5a1.7 1.7 0 0 0 1.7-1.6L17 7";
+    pub const DOWNLOAD: &str = "M12 4.8v10M7.6 10.6 12 15l4.4-4.4M5.4 19.2h13.2";
 }
 
 #[component]
-pub fn Icon(#[prop(into)] path: Signal<&'static str>) -> impl IntoView {
-    view! { <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d=path /></svg> }
+pub fn Icon(path: &'static str, #[prop(optional)] small: bool) -> impl IntoView {
+    let class = if small { "icon small" } else { "icon" };
+    view! { <svg class=class viewBox="0 0 24 24" aria-hidden="true"><path d=path /></svg> }
 }
 
 /// 아이콘만 있는 버튼. `label`은 화면 낭독기가 읽는 이름이다.
@@ -31,68 +40,113 @@ pub fn Icon(#[prop(into)] path: Signal<&'static str>) -> impl IntoView {
 pub fn IconButton(
     icon: &'static str,
     #[prop(into)] label: Signal<String>,
+    /// 바탕을 칠하지 않는다.
+    #[prop(optional)]
+    plain: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoView {
+    let class = if plain { "icon-button press" } else { "icon-button filled press" };
+    view! { <button class=class aria-label=label on:click=move |_| on_press()><Icon path=icon /></button> }
+}
+
+/// 글자가 있는 버튼. `class`는 style.css의 `.button`에 더하는 모양.
+#[component]
+pub fn Button(
+    #[prop(into)] text: Signal<String>,
     #[prop(optional)] class: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoView {
-    let press = move |event: leptos::ev::MouseEvent| {
-        // 줄 전체를 눌러 고르는 목록 안에서도 쓴다.
+    let press = move |event: MouseEvent| {
+        // 줄 전체를 누르는 목록 안에서도 쓴다.
         event.stop_propagation();
         on_press();
     };
-    view! {
-        <button class=format!("icon-button {class}") aria-label=label disabled=disabled on:click=press>
-            <Icon path=icon />
-        </button>
-    }
-}
-
-/// 글자만 있는 버튼.
-#[component]
-pub fn TextButton(
-    #[prop(into)] text: Signal<String>,
-    #[prop(optional, into)] disabled: Signal<bool>,
-    on_press: impl Fn() + 'static,
-) -> impl IntoView {
-    let press = move |event: leptos::ev::MouseEvent| {
-        event.stop_propagation();
-        on_press();
-    };
-    view! { <button class="text-button" disabled=disabled on:click=press>{text}</button> }
+    view! { <button class=format!("button press {class}") disabled=disabled on:click=press>{text}</button> }
 }
 
 /// 양자화 수준이나 상태를 적는 작은 표지.
 #[component]
-pub fn Tag(#[prop(into)] text: String, #[prop(optional, into)] highlighted: Signal<bool>) -> impl IntoView {
-    view! { <span class="tag" class:highlighted=highlighted>{text}</span> }
+pub fn Tag(#[prop(into)] text: String, #[prop(optional, into)] on: Signal<bool>) -> impl IntoView {
+    view! { <span class="tag t-caption" class:on=on>{text}</span> }
 }
 
-/// 이름표 아래에 값을 두는 측정값 한 칸.
+/// 제목이 있는 묶음.
 #[component]
-pub fn Metric(label: &'static str, #[prop(into)] value: Signal<String>) -> impl IntoView {
+pub fn Section(#[prop(optional)] title: &'static str, children: Children) -> impl IntoView {
+    let title = (!title.is_empty()).then(|| view! { <h2 class="t-caption ink-2">{title}</h2> });
+    view! { <section class="section">{title}<div class="group">{children()}</div></section> }
+}
+
+/// 누르면 다른 화면이나 창이 열리는 줄.
+#[component]
+pub fn Row(
+    title: &'static str,
+    #[prop(optional, into)] value: Signal<String>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoView {
     view! {
-        <div class="metric">
-            <span class="label-small muted">{label}</span>
-            <span class="body-medium">{value}</span>
-        </div>
+        <button class="row" on:click=move |_| on_press()>
+            <span class="grow">{title}</span>
+            <span class="value">{value}</span>
+            <Icon path=icon::RIGHT small=true />
+        </button>
     }
+}
+
+/// 줄 전체를 눌러 켜고 끄는 스위치.
+#[component]
+pub fn SwitchRow(
+    title: &'static str,
+    #[prop(optional)] detail: &'static str,
+    checked: Memo<bool>,
+    on_change: impl Fn(bool) + 'static,
+) -> impl IntoView {
+    let detail = (!detail.is_empty()).then(|| view! { <span class="detail t-caption ink-2">{detail}</span> });
+    view! {
+        <button
+            class="row"
+            role="switch"
+            aria-checked=move || checked.get().to_string()
+            on:click=move |_| on_change(!checked.get_untracked())
+        >
+            <span class="grow">{title}{detail}</span>
+            <i class="switch" />
+        </button>
+    }
+}
+
+/// 이름표와 값 한 칸.
+#[component]
+pub fn Fact(#[prop(into)] label: Signal<String>, #[prop(into)] value: Signal<String>) -> impl IntoView {
+    view! { <div><p class="t-label num">{value}</p><p class="t-caption ink-3">{label}</p></div> }
 }
 
 /// 파일을 받거나 검증하는 진행 상황.
 #[component]
-pub fn Progress(transfer: Transfer, verifying: &'static str) -> impl IntoView {
-    let Transfer { done_bytes, total_bytes, bytes_per_sec, verifying: is_verifying } = transfer;
-    let mut text = format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes));
-    if bytes_per_sec > 0 {
-        text += &format!(", {}/s", fmt::bytes(bytes_per_sec));
-    }
-    let percent = done_bytes as f64 / total_bytes.max(1) as f64 * 100.0;
+pub fn Progress(transfer: Transfer) -> impl IntoView {
+    let Transfer { done_bytes, total_bytes, bytes_per_sec, verifying } = transfer;
+    let done = done_bytes as f64 / total_bytes.max(1) as f64;
+    let speed = (bytes_per_sec > 0).then(|| view! { <span>{fmt::bytes(bytes_per_sec)}"/초"</span> });
+    let text = if verifying {
+        view! { <span>"파일 검증 중"</span> }.into_any()
+    } else {
+        view! { <span>{fmt::bytes(done_bytes)}" / "{fmt::bytes(total_bytes)}</span>{speed} }.into_any()
+    };
     view! {
         <div class="progress">
-            <div class="track" class:moving=is_verifying>
-                <div class="bar" style:width=(!is_verifying).then(|| format!("{percent:.1}%")) />
+            <div class="track" class:unknown=verifying>
+                <i style:transform=(!verifying).then(|| format!("scaleX({done:.3})")) />
             </div>
-            <p class="body-small muted">{if is_verifying { verifying.to_owned() } else { text }}</p>
+            <p class="meta t-caption ink-2 num">{text}</p>
         </div>
+    }
+}
+
+/// 파일을 받는 버튼에 적는 글. 받다 만 파일이 있으면 남은 크기를 적는다.
+pub fn download_label(file: FileState, bytes: u64) -> String {
+    match file.partial_bytes {
+        0 => format!("받기 {}", fmt::bytes(bytes)),
+        done => format!("이어 받기 {}", fmt::bytes(bytes.saturating_sub(done))),
     }
 }

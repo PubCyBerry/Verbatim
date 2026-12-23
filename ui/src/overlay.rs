@@ -1,42 +1,34 @@
-//! 화면 위에 여는 창과 뒤로 가기.
+//! 화면 위에 여는 창.
 //!
 //! 창은 모두 `<dialog>`로 만든다. 열려 있는 동안 뒤의 화면은 눌리지 않고 화면 낭독기도 읽지 않는다.
 
 use std::time::Duration;
 
-use leptos::{ev::PointerEvent, html::Dialog, prelude::*};
-use verbatim_core::ipc::Command;
+use leptos::{
+    ev::{Event, MouseEvent, PointerEvent},
+    html::Dialog,
+    prelude::*,
+};
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlDialogElement};
+use web_sys::{Element, HtmlDialogElement, HtmlElement};
 
-use crate::{bridge, widgets::TextButton};
+use crate::{
+    nav::nav,
+    widgets::{Button, Icon, icon},
+};
 
-/// 닫히는 동작을 보여 주는 시간. style.css의 `--closing`과 같아야 한다.
+/// 닫히는 동작을 보여 주는 시간. style.css의 `--t-close`와 같아야 한다.
 const CLOSING: Duration = Duration::from_millis(200);
 
 /// 이만큼 끌어내린 뒤 손을 떼면 창을 닫는다(CSS px).
 const DRAG_TO_CLOSE: f64 = 96.0;
-
-/// 열려 있는 창. 끝이 가장 나중에 연 것이다.
-#[derive(Clone, Copy)]
-struct Opened(StoredValue<Vec<RwSignal<bool>>>);
-
-/// 뒤로 가기를 누르면 가장 나중에 연 창을 닫고, 열린 창이 없으면 홈 화면으로 나가게 한다.
-pub fn handle_back() {
-    let opened = Opened(StoredValue::default());
-    provide_context(opened);
-    bridge::listen_for_back(move || match opened.0.with_value(|windows| windows.last().copied()) {
-        Some(open) => open.set(false),
-        None => bridge::send(Command::Leave),
-    });
-}
 
 /// `open`이 켜져 있는 동안 화면 위에 여는 창. 창의 바깥을 누르거나 뒤로 가기를 누르면 닫힌다.
 #[component]
 fn Window(
     open: RwSignal<bool>,
     class: &'static str,
-    label: &'static str,
+    #[prop(into)] label: Signal<String>,
     #[prop(optional, into)] style: Signal<String>,
     children: ChildrenFn,
 ) -> impl IntoView {
@@ -52,33 +44,34 @@ fn Window(
 fn OpenWindow(
     open: RwSignal<bool>,
     class: &'static str,
-    label: &'static str,
+    label: Signal<String>,
     style: Signal<String>,
     children: Children,
 ) -> impl IntoView {
-    let Opened(windows) = expect_context();
-    windows.update_value(|windows| windows.push(open));
-    on_cleanup(move || windows.update_value(|windows| windows.retain(|&window| window != open)));
-
+    nav().close_first(open);
     let node = NodeRef::<Dialog>::new();
     node.on_load(|dialog| {
         // 화면에 붙은 뒤에 열어야 한다.
         request_animation_frame(move || {
             let _ = dialog.show_modal();
+            // 적을 것이 있는 창은 바로 적을 수 있게 하고, 나머지는 키보드가 열리지 않게 창 자신에 초점을 둔다.
+            let field = dialog.query_selector("[autofocus]").ok().flatten();
+            let focused = field.and_then(|field| field.dyn_into::<HtmlElement>().ok()).unwrap_or(dialog.into());
+            let _ = focused.focus();
         });
     });
     // 창의 안쪽은 모두 자식 요소가 덮고 있으므로 dialog 자신이 눌렸으면 바깥을 누른 것이다.
-    let press = move |event: leptos::ev::MouseEvent| {
+    let press = move |event: MouseEvent| {
         if event.target().is_some_and(|target| target.is_instance_of::<HtmlDialogElement>()) {
             open.set(false);
         }
     };
-    let cancel = move |event: leptos::ev::Event| {
+    let cancel = move |event: Event| {
         event.prevent_default();
         open.set(false);
     };
     view! {
-        <dialog node_ref=node class=class aria-label=label style=style autofocus on:click=press on:cancel=cancel>
+        <dialog node_ref=node class=class aria-label=label style=style tabindex="-1" on:click=press on:cancel=cancel>
             {children()}
         </dialog>
     }
@@ -86,7 +79,7 @@ fn OpenWindow(
 
 /// 아래에서 올라오는 패널. 위쪽 손잡이를 끌어내려도 닫힌다.
 #[component]
-pub fn Sheet(open: RwSignal<bool>, title: &'static str, children: ChildrenFn) -> impl IntoView {
+pub fn Sheet(open: RwSignal<bool>, #[prop(into)] title: Signal<String>, children: ChildrenFn) -> impl IntoView {
     let drag = Drag::new(open);
     let children = StoredValue::new(children);
     view! {
@@ -99,7 +92,7 @@ pub fn Sheet(open: RwSignal<bool>, title: &'static str, children: ChildrenFn) ->
                 on:pointercancel=move |_| drag.release()
             />
             <div class="content">
-                <h2 class="title-large">{title}</h2>
+                <h2 class="t-head">{title}</h2>
                 {children.with_value(|children| children())}
             </div>
         </Window>
@@ -157,25 +150,28 @@ impl Drag {
 #[component]
 pub fn Confirm(
     open: RwSignal<bool>,
-    title: &'static str,
-    #[prop(into)] text: String,
+    #[prop(into)] title: String,
+    #[prop(optional, into)] text: String,
     action: &'static str,
     on_confirm: impl Fn() + Clone + Send + Sync + 'static,
 ) -> impl IntoView {
+    let label = title.clone();
+    let text = move || (!text.is_empty()).then(|| view! { <p class="t-label ink-2">{text.clone()}</p> });
     view! {
-        <Window open class="confirm" label=title>
+        <Window open class="confirm" label=label>
             <div class="content">
-                <h2 class="headline-small">{title}</h2>
-                <p class="body-medium muted">{text.clone()}</p>
+                <h2 class="t-head">{title.clone()}</h2>
+                {text.clone()}
                 <div class="actions">
-                    <TextButton text="취소" on_press=move || open.set(false) />
-                    <TextButton
+                    <Button text="취소" on_press=move || open.set(false) />
+                    <Button
                         text=action
+                        class="primary"
                         on_press={
                             let on_confirm = on_confirm.clone();
                             move || {
-                                on_confirm();
                                 open.set(false);
+                                on_confirm();
                             }
                         }
                     />
@@ -185,22 +181,44 @@ pub fn Confirm(
     }
 }
 
-/// 누른 버튼 아래에 여는 목록. `place`는 버튼의 왼쪽 끝과 아래 끝의 위치(CSS px).
+/// 여러 값 가운데 하나를 고르는 패널. `options`는 값과 이름.
 #[component]
-pub fn Menu(
+pub fn Choices<T>(
     open: RwSignal<bool>,
-    label: &'static str,
-    place: RwSignal<(f64, f64)>,
-    children: ChildrenFn,
-) -> impl IntoView {
-    let style = move || {
-        let (left, top) = place.get();
-        format!("--left: {left}px; --top: {top}px")
-    };
-    let children = StoredValue::new(children);
+    title: &'static str,
+    options: Vec<(T, &'static str)>,
+    chosen: Memo<T>,
+    on_choose: impl Fn(T) + Clone + Send + Sync + 'static,
+) -> impl IntoView
+where
+    T: Clone + PartialEq + Send + Sync + 'static,
+{
+    let options = StoredValue::new(options);
     view! {
-        <Window open class="menu" label style=Signal::derive(style)>
-            <div class="content" role="listbox">{children.with_value(|children| children())}</div>
-        </Window>
+        <Sheet open title>
+            <div class="list" role="radiogroup" aria-label=title>
+                {
+                    let on_choose = on_choose.clone();
+                    options.get_value().into_iter().map(move |(value, label)| {
+                        let on_choose = on_choose.clone();
+                        let selected = { let value = value.clone(); Memo::new(move |_| chosen.with(|c| *c == value)) };
+                        view! {
+                            <button
+                                class="choice"
+                                role="radio"
+                                aria-checked=move || selected.get().to_string()
+                                on:click=move |_| {
+                                    open.set(false);
+                                    on_choose(value.clone());
+                                }
+                            >
+                                {label}
+                                <Show when=move || selected.get()><Icon path=icon::CHECK /></Show>
+                            </button>
+                        }
+                    }).collect_view()
+                }
+            </div>
+        </Sheet>
     }
 }

@@ -49,7 +49,7 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
         return Err(format!("model={model} opened on CPU instead of the NPU {}", failure.unwrap_or_default()));
     }
     let settings = controller.view.settings();
-    let options = AsrOptions { language: settings.language.clone(), clean: settings.clean, words: false };
+    let options = AsrOptions { language: settings.language.clone(), clean: settings.clean, ..AsrOptions::default() };
     let clips: Vec<Vec<f32>> = BENCH_CLIPS.iter().map(samples::clip).collect();
     let lengths: Vec<String> = clips.iter().map(|c| format!("{:.2}", c.len() as f64 / SAMPLE_RATE as f64)).collect();
     let mut report = Report::default();

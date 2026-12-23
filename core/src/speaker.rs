@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::Segment;
+
 /// 이보다 짧은 발화는 버린다. 단어 하나를 말하기에도 짧은 시간이다.
 ///
 /// 처음 나온 화자의 짧은 발화처럼 모델이 화자를 확신하지 못하는 구간에서는 확률이 기준값을 수십 ms만 넘기도 한다.
@@ -12,6 +14,9 @@ pub const MIN_TURN_MS: i64 = 200;
 
 /// 단어가 어느 화자의 발화 시간과도 겹치지 않을 때, 이 거리 안에 있는 가장 가까운 발화의 화자를 쓴다.
 pub const NEAREST_MS: i64 = 300;
+
+/// 말한 시간의 합이 이보다 짧은 화자는 잘못 잡힌 것으로 본다.
+const MIN_SPEAKER_MS: i64 = 600;
 
 /// 단어 하나와 그 단어가 발화된 시각. 시각은 구간의 시작을 0으로 센다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +39,41 @@ pub struct SpeakerTurn {
 pub struct SpeakerRun {
     pub speaker: i32,
     pub text: String,
+}
+
+/// 대화에 참여한 화자들과 각자 말한 시간의 합(ms). 화자가 한 명이면 비어 있다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cast(Vec<(i32, i64)>);
+
+impl Cast {
+    pub fn of<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
+        let mut totals: BTreeMap<i32, i64> = BTreeMap::new();
+        for turn in segments.into_iter().flat_map(|s| &s.turns) {
+            *totals.entry(turn.speaker).or_default() += turn.end_ms - turn.start_ms;
+        }
+        totals.retain(|_, total| *total >= MIN_SPEAKER_MS);
+        if totals.len() < 2 { Self::default() } else { Self(totals.into_iter().collect()) }
+    }
+
+    /// 화자의 수. 한 명이면 0.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 화자 번호와 전체에서 그 화자가 말한 비율(%).
+    pub fn shares(&self) -> Vec<(i32, u32)> {
+        let all: i64 = self.0.iter().map(|(_, total)| total).sum();
+        self.0.iter().map(|&(speaker, total)| (speaker, (total as f64 / all as f64 * 100.0).round() as u32)).collect()
+    }
+
+    /// 발화 시간 가운데 대화에 참여한 화자의 것.
+    pub fn turns(&self, turns: &[SpeakerTurn]) -> Vec<SpeakerTurn> {
+        turns.iter().filter(|turn| self.0.iter().any(|(speaker, _)| *speaker == turn.speaker)).copied().collect()
+    }
 }
 
 /// [`MIN_TURN_MS`] 이상인 발화 시간만 남겨 시작 시각 순서로 돌려준다.
@@ -105,7 +145,7 @@ pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRu
 }
 
 /// 단어마다 글에서 시작하는 위치. 순서대로 찾지 못하는 단어가 있으면 `None`.
-fn locate(text: &str, words: &[Word]) -> Option<Vec<usize>> {
+pub(crate) fn locate(text: &str, words: &[Word]) -> Option<Vec<usize>> {
     let mut cursor = 0;
     words
         .iter()

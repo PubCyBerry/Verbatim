@@ -4,7 +4,7 @@
 //! adb shell am start -n dev.verbatim.demo/.MainActivity --es autotest ko-26s \
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
-//!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] \
+//!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
 //!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true]
 //! adb shell am start -n dev.verbatim.demo/.MainActivity --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
@@ -49,8 +49,10 @@ pub struct Dictation {
     pub sample: String,
     /// 음성을 실제 시간에 맞춰 내보내 마이크 입력과 같은 조건으로 만든다.
     pub realtime: bool,
-    /// 화면에 있던 메시지를 지우지 않고 그 뒤에 이어 붙인다. 결과 줄에는 앞선 메시지도 함께 집계된다.
+    /// 앞선 시험의 글에 이어 붙인다. 결과 줄에는 앞선 글도 함께 집계된다.
     pub keep: bool,
+    /// 기록으로 남긴다.
+    pub save: bool,
     /// false면 느린 중간 결과를 건너뛰는 규칙([`partial::fits`](crate::partial::fits))을 끈다.
     pub partial_budget: bool,
 }
@@ -88,6 +90,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             sample: sample.to_owned(),
             realtime: flag("realtime").unwrap_or(true),
             keep: flag("keep").unwrap_or(false),
+            save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
         })
     } else {
@@ -144,6 +147,7 @@ mod tests {
                     sample: "ko-26s".to_owned(),
                     realtime: true,
                     keep: false,
+                    save: false,
                     partial_budget: true
                 }),
                 device: None,

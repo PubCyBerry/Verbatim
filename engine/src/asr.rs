@@ -36,6 +36,8 @@ pub struct AsrOptions {
     pub clean: bool,
     /// 단어 타임스탬프도 구할지 여부. 모델이 지원하지 않으면 무시된다.
     pub words: bool,
+    /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
+    pub vocabulary: Vec<String>,
 }
 
 /// 전사 결과.
@@ -123,6 +125,8 @@ pub struct Asr {
     pub supports_style: bool,
     /// 단어 타임스탬프를 내는 모델인지 여부.
     pub supports_words: bool,
+    /// 음성에 나올 수 있는 단어를 미리 알려 줄 수 있는 모델인지 여부.
+    supports_vocabulary: bool,
     /// 다른 모델이 쓴 글에 단어 타임스탬프를 붙일 수 있는 모델인지 여부. Cohere Transcribe 2 계열만 해당한다.
     pub can_align: bool,
     pub first_run: Option<Box<dyn FirstRun>>,
@@ -165,6 +169,7 @@ impl Asr {
                         | sys::transcribe_timestamp_kind::TRANSCRIBE_TIMESTAMPS_TOKEN
                 );
             let style = sys::transcribe_feature::TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE;
+            let vocabulary = sys::transcribe_feature::TRANSCRIBE_FEATURE_VOCABULARY;
             Self {
                 session,
                 abort,
@@ -172,6 +177,7 @@ impl Asr {
                 description: format!("{arch} / {variant}"),
                 supports_style: sys::transcribe_model_supports(model, style),
                 supports_words,
+                supports_vocabulary: sys::transcribe_model_supports(model, vocabulary),
                 can_align: arch == "cohere_v2" && supports_words,
                 first_run: None,
             }
@@ -210,6 +216,13 @@ impl Asr {
             } else {
                 sys::transcribe_transcript_style::TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM
             };
+        }
+
+        let terms = if self.supports_vocabulary { &options.vocabulary[..] } else { &[] };
+        let terms: Vec<CString> = terms.iter().filter_map(|term| CString::new(term.as_str()).ok()).collect();
+        let pointers: Vec<_> = terms.iter().map(|term| term.as_ptr()).collect();
+        if !pointers.is_empty() {
+            (params.vocabulary, params.n_vocabulary) = (pointers.as_ptr(), pointers.len() as i32);
         }
 
         if let Some(guard) = &self.first_run {

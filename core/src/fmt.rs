@@ -22,6 +22,40 @@ pub fn seconds(ms: u64) -> String {
     format!("{:.1}초", secs(ms))
 }
 
+/// 사람이 읽는 시간의 길이. 1분이 넘으면 초를, 1시간이 넘으면 분을 함께 적는다.
+pub fn duration(ms: u64) -> String {
+    let seconds = (ms + 500) / 1000;
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, seconds) => format!("{seconds}초"),
+        (0, minutes, 0) => format!("{minutes}분"),
+        (0, minutes, seconds) => format!("{minutes}분 {seconds}초"),
+        (hours, 0, _) => format!("{hours}시간"),
+        (hours, minutes, _) => format!("{hours}시간 {minutes}분"),
+    }
+}
+
+/// 시계처럼 적은 시간의 길이. 예: "0:24", "1:02:03"
+pub fn clock(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds / 3600 {
+        0 => format!("{}:{:02}", seconds / 60, seconds % 60),
+        hours => format!("{hours}:{:02}:{:02}", seconds / 60 % 60, seconds % 60),
+    }
+}
+
+/// 세 자리마다 쉼표를 넣은 수.
+pub fn count(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// ms를 초로 바꾼다.
 pub fn secs(ms: u64) -> f64 {
     ms as f64 / 1000.0
@@ -42,6 +76,14 @@ mod tests {
         assert_eq!(bytes(108_664_384), "109 MB");
         assert_eq!(params(2_147_302_279), "2.15B");
         assert_eq!(params(99_259_800), "99M");
+    }
+
+    #[test]
+    fn lengths_of_time_are_written_for_people() {
+        let written = [400, 4_400, 60_000, 72_000, 3_600_000, 3_780_000].map(duration);
+        assert_eq!(written, ["0초", "4초", "1분", "1분 12초", "1시간", "1시간 3분"]);
+        assert_eq!([24_900, 3_723_000].map(clock), ["0:24", "1:02:03"]);
+        assert_eq!([0, 999, 1_000, 11_240, 1_234_567].map(count), ["0", "999", "1,000", "11,240", "1,234,567"]);
     }
 
     #[test]

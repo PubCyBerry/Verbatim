@@ -4,6 +4,8 @@
 
 * [결정 기록](decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
 
+* [디자인](design.md) - 앱 화면에 쓰는 디자인 토큰(색, 글자, 간격, 모서리, 움직임)의 쓰임새와 부품, 화자 표시, 화면에 쓰는 글의 규칙
+
 * [문서 관리](documentation.md) - docs/를 OKF 번들로 관리하고 색인을 최신으로 유지하는 방법
 
 * [이슈와 PR](issues-and-pull-requests.md) - 이슈와 PR에 담을 내용과 사용할 템플릿
