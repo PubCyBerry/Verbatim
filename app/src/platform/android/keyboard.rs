@@ -172,6 +172,11 @@ pub(super) fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()>
     let signature = "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V";
     let handler = env.new_object("android/os/Handler", signature, &[(&looper).into(), (&callback).into()])?;
     let _ = MAIN.set(Main { handler: env.new_global_ref(handler)? });
+    // 키보드가 닫힌 뒤에도 프로세스가 끝날 때까지 듣는다. 키보드의 context로 들으면 없어진 키보드가 메모리에 남는다.
+    let app = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
+    let clipboard = system_service(env, &app, "clipboard")?;
+    let signature = "(Landroid/content/ClipboardManager$OnPrimaryClipChangedListener;)V";
+    call(env, &clipboard, "addPrimaryClipChangedListener", signature, &[(&callback).into()])?;
     Ok(())
 }
 
@@ -501,7 +506,7 @@ impl Keyboard {
         // 여기부터는 자판이 입력란을 직접 고친다.
         self.typing.iter_mut().for_each(|typing| typing.moved(""));
         self.stale = true;
-        self.scene.set_undo(false);
+        self.scene.set_undo(false, uptime());
         let Some(connection) = self.connection(env)? else { return Ok(()) };
         // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL
         const LEFT: i32 = 21;
@@ -547,12 +552,7 @@ impl Keyboard {
 
     /// 커서가 옮겨졌다.
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
-        let chosen = self.selected.is_some();
         self.selected = length(cursor);
-        if chosen && self.selected.is_none() {
-            // 고른 글을 복사하면 고른 것이 풀린다.
-            self.look_for_copied(env);
-        }
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             let composed = typing.composed().to_owned();
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
@@ -1033,7 +1033,7 @@ impl Keyboard {
         self.scene.show_card(None, None, uptime());
         if self.fixed.is_empty() {
             // 같은 자리를 거듭 눌러 받아쓴 글을 지우지 않게, 지우기는 다른 일을 한 뒤에 보여 준다.
-            self.scene.set_undo(false);
+            self.scene.set_undo(false, uptime());
         }
         if !sure {
             return self.miss(env, &Miss::Unsure);
@@ -1056,7 +1056,7 @@ impl Keyboard {
     /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
     fn keep(&mut self) {
         self.fixed.clear();
-        self.scene.set_fixed(None);
+        self.scene.set_fixed(None, uptime());
         if self.proposal.is_none() && self.asking.is_none() && self.fixing.is_none() {
             self.scene.show_card(None, None, uptime());
         }
@@ -1064,9 +1064,9 @@ impl Keyboard {
 
     /// 고친 글을 되돌리거나 받아쓴 글을 지우는 버튼을 상태에 맞춘다.
     fn show_undo(&mut self) {
-        self.scene.set_fixed(self.fixed.last().map(|fixed| fixed.summary.clone()));
+        self.scene.set_fixed(self.fixed.last().map(|fixed| fixed.summary.clone()), uptime());
         let typed = self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty());
-        self.scene.set_undo(typed && !self.stale && !self.ours);
+        self.scene.set_undo(typed && !self.stale && !self.ours, uptime());
     }
 
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
@@ -1139,7 +1139,7 @@ impl Keyboard {
 
     /// 이번에 말한 글을 입력란에서 없앤다.
     fn take_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        self.scene.set_undo(false);
+        self.scene.set_undo(false, uptime());
         let Some(typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
         self.write(env, typing.retract()).map(drop)
@@ -1766,6 +1766,18 @@ fn run_parent(env: &mut JNIEnv, service: &JObject, name: &str, form: &str, argum
     if let Err(e) = call_parent(env, service, SERVICE, name, form, arguments) {
         error!("Verbatim", "keyboard: {}", describe(env, e));
     }
+}
+
+/// 글을 복사했거나 복사한 것이 없어졌다. 닫혀 있을 때 바뀐 것은 입력란을 열 때 본다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_KeyTasks_onPrimaryClipChanged")]
+extern "system" fn on_primary_clip_changed(mut env: JNIEnv, _: JObject) {
+    with_keyboard(&mut env, |keyboard, env| {
+        if keyboard.closed {
+            return Ok(());
+        }
+        keyboard.look_for_copied(env);
+        keyboard.follow(env)
+    });
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyTasks_handleMessage")]

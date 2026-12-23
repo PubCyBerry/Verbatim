@@ -964,7 +964,10 @@ impl Scene {
         self.copied = copied;
     }
 
-    pub fn set_undo(&mut self, undo: bool) {
+    pub fn set_undo(&mut self, undo: bool, now: u64) {
+        if self.undo && !undo {
+            self.keep_clear(now);
+        }
         self.dirty |= self.undo != undo;
         self.renamed |= self.undo != undo;
         self.undo = undo;
@@ -1001,7 +1004,7 @@ impl Scene {
     /// 붙여넣기 버튼을 지금부터 잠시 내놓지 않는다.
     fn keep_clear(&mut self, now: u64) {
         if self.copied && self.pastes {
-            self.clear = Some(now + CLEAR);
+            self.clear = self.clear.max(Some(now + CLEAR));
             (self.dirty, self.renamed) = (true, true);
         }
     }
@@ -1046,7 +1049,10 @@ impl Scene {
     }
 
     /// 방금 고친 것을 짧게 적은 글을 정한다. 되돌릴 수 없게 되면 `None`이다.
-    pub fn set_fixed(&mut self, fixed: Option<String>) {
+    pub fn set_fixed(&mut self, fixed: Option<String>, now: u64) {
+        if self.fixed.is_some() && fixed.is_none() {
+            self.keep_clear(now);
+        }
         self.dirty |= self.fixed != fixed;
         self.renamed |= self.fixed != fixed;
         self.fixed = fixed;

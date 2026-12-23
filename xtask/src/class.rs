@@ -83,8 +83,8 @@ pub const CLASSES: [Class; 18] = [
     },
     Class {
         name: "dev/verbatim/demo/KeyTasks",
-        interfaces: &["android/os/Handler$Callback"],
-        methods: &[("handleMessage", "(Landroid/os/Message;)Z")],
+        interfaces: &["android/os/Handler$Callback", "android/content/ClipboardManager$OnPrimaryClipChangedListener"],
+        methods: &[("handleMessage", "(Landroid/os/Message;)Z"), ("onPrimaryClipChanged", "()V")],
         ..Class::PLAIN
     },
     Class {
