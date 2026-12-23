@@ -54,6 +54,8 @@ pub enum Window {
     ClearRecords,
     ForgetWords,
     DeleteModel(Model),
+    /// 모델의 NPU용 encoder를 지울지 묻는다.
+    DeleteNpu(Model),
 }
 
 /// 페이지나 창 하나. 화면은 하나를 연 동안 같은 값을 계속 쓰므로, 고른 것이나 적던 글은 여기에 둔다.

@@ -640,7 +640,7 @@ fn every_page_and_window_is_listed() {
         Window::Discard => 7,
         Window::ClearRecords => 8,
         Window::ForgetWords => 9,
-        Window::DeleteModel(_) => 10,
+        Window::DeleteModel(_) | Window::DeleteNpu(_) => 10,
         Window::Hangul => 11,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();

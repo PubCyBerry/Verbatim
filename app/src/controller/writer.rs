@@ -221,6 +221,8 @@ impl Controller {
             open.writer.prepare(&opening, think, &|| false).map_err(Failure::Broken)?;
             open.used = Instant::now();
             info!("Verbatim", "writer prepared in {}ms", started.elapsed().as_millis());
+            // 읽어 둔 지시문을 저장해 크기가 늘었을 수 있다.
+            self.view.update(|s| self.refresh_models(s));
             Ok(())
         });
         if let Err(e) = prepared {
@@ -294,7 +296,7 @@ impl Controller {
             let started = Instant::now();
             let (path, packed) = (self.files.path(model), self.files.packed_dir(model));
             // 공간이 모자라면 다시 놓은 가중치를 저장하지 않고 메모리에만 둔다.
-            let room = platform::free_bytes(self.files.dir()) >= needed + ROOM_AFTER_SAVING;
+            let room = self.spare_space() >= needed + ROOM_AFTER_SAVING;
             let store = (room || Writer::is_saved(&path, &packed)).then_some(&*packed);
             let threads = settings.threads.min(MAX_THREADS);
             let writer = Writer::open(&path, threads, store).map_err(Failure::Broken)?;

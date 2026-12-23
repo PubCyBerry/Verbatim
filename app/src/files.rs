@@ -7,7 +7,7 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::{Model, NpuSpec},
+    catalog::{Model, NpuSpec, ZipEntry},
     download::{Failure, Reason, Result, Watch, fetch_patiently, size},
     inflate::{inflate_raw, sha256},
     state::FileState,
@@ -77,13 +77,25 @@ impl ModelFiles {
     }
 
     fn packed_bytes(&self, model: Model) -> u64 {
-        fs::read_dir(self.packed_dir(model)).into_iter().flatten().flatten().map(|entry| size(&entry.path())).sum()
+        folder_size(&self.packed_dir(model))
+    }
+
+    pub fn npu_bytes(&self, npu: &NpuSpec) -> u64 {
+        folder_size(&self.npu_dir(npu))
     }
 
     pub fn delete(&self, model: Model) {
         let _ = fs::remove_file(self.path(model));
         let _ = fs::remove_file(self.part(model));
         self.delete_packed(model);
+    }
+
+    /// 받다 만 파일을 지운다.
+    pub fn delete_part(&self, model: Model) {
+        let _ = fs::remove_file(self.part(model));
+        if let Some(npu) = model.npu {
+            let _ = fs::remove_file(self.npu_part(npu));
+        }
     }
 
     pub fn delete_packed(&self, model: Model) {
@@ -144,7 +156,7 @@ impl ModelFiles {
             fs::remove_file(&part)?;
             return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
         }
-        fs::rename(&part, self.path(model))?;
+        settle(&part, &self.path(model))?;
         Ok(())
     }
 
@@ -157,22 +169,45 @@ impl ModelFiles {
         let part = self.npu_part(npu);
         fetch_patiently(platform::get, source.url, source.offset, source.compressed_bytes, &part, watch)?;
         watch.verifying(source.compressed_bytes);
-        let unpacked = dir.join(format!("{}.tmp", npu.file_name));
-        let unpack = || -> Result<()> {
-            let output = File::create(&unpacked)?;
-            let actual = inflate_raw(File::open(&part)?, output, source.size_bytes, || watch.keep_going())?;
-            if actual != source.sha256 || size(&unpacked) != source.size_bytes {
-                fs::remove_file(&part)?;
-                return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
-            }
-            fs::rename(&unpacked, dir.join(npu.file_name))?;
-            fs::remove_file(&part)?;
-            Ok(())
-        };
-        unpack().inspect_err(|_| {
-            let _ = fs::remove_file(&unpacked);
-        })
+        unpack(source, &part, &dir.join(npu.file_name), watch)
     }
+}
+
+/// 폴더 바로 아래에 있는 파일의 크기를 더한 값.
+fn folder_size(dir: &Path) -> u64 {
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| size(&entry.path())).sum()
+}
+
+/// 받은 파일 `part`를 풀어 `path`에 두고 지운다. 내용이 잘못되었으면 다음에 처음부터 받도록 `part`를 지운다.
+fn unpack(source: &ZipEntry, part: &Path, path: &Path, watch: &Watch) -> Result<()> {
+    let unpacked = path.with_added_extension("tmp");
+    let run = || -> Result<()> {
+        let output = File::create(&unpacked)?;
+        let digest = inflate_raw(File::open(part)?, output, source.size_bytes, || watch.keep_going());
+        let fault = match digest {
+            Ok(digest) if digest == source.sha256 && size(&unpacked) == source.size_bytes => None,
+            Ok(_) => Some(BAD_CHECKSUM.to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Some(e.to_string()),
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(fault) = fault {
+            fs::remove_file(part)?;
+            return Err(Failure::new(Reason::Damaged, fault).into());
+        }
+        settle(&unpacked, path)?;
+        fs::remove_file(part)?;
+        Ok(())
+    };
+    run().inspect_err(|_| {
+        let _ = fs::remove_file(&unpacked);
+    })
+}
+
+/// 다 만든 파일 `from`을 `to`로 바꾼다. 앱은 이름과 크기만 보고 받은 파일로 알기 때문에, 바꾼 직후에 전원이 꺼져도 내용이 빠지지
+/// 않도록 저장 장치에 먼저 다 쓴다.
+fn settle(from: &Path, to: &Path) -> io::Result<()> {
+    File::options().write(true).open(from)?.sync_all()?;
+    fs::rename(from, to)
 }
 
 /// 0.6.1까지의 앱이 내부 저장소에 풀어 둔 VAD 모델을 지운다.
@@ -200,6 +235,8 @@ pub fn preload(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use tempfile::tempdir;
     use verbatim_core::catalog;
 
@@ -224,6 +261,46 @@ mod tests {
         let files = ModelFiles::open(dir.path().to_owned());
         assert!(!files.packed_dir(orphan).exists() && !files.packed_dir(outdated).exists());
         assert!(files.path(outdated).exists());
+    }
+
+    #[test]
+    fn a_broken_archive_is_deleted_so_that_it_is_received_again() {
+        // 압축하지 않은 deflate 블록 하나.
+        let content = b"encoder";
+        let mut whole = vec![1, 7, 0, 248, 255];
+        whole.extend(content);
+        let sha256: &'static str = String::leak(sha256(&content[..], || Ok(())).unwrap());
+        let source = |sha256| ZipEntry {
+            url: "",
+            offset: 0,
+            compressed_bytes: whole.len() as u64,
+            size_bytes: content.len() as u64,
+            sha256,
+        };
+        let dir = tempdir().unwrap();
+        let (part, path) = (dir.path().join("encoder.bin.part"), dir.path().join("encoder.bin"));
+        let run = |bytes: &[u8], sha256, cancel| {
+            fs::write(&part, bytes).unwrap();
+            let watch = Watch { cancel: &AtomicBool::new(cancel), report: &|_| {}, free_only: false };
+            let result = unpack(&source(sha256), &part, &path, &watch);
+            // 풀다 만 파일은 언제나 남기지 않는다.
+            assert_eq!(
+                fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(part.exists()) + usize::from(path.exists())
+            );
+            result.map_err(|e| Reason::of(&*e))
+        };
+        // 블록의 길이가 맞지 않음, 도중에 끝남, 내용이 다름.
+        for (bytes, sha256) in [(&[1, 7, 0, 0, 0][..], sha256), (&whole[..8], sha256), (&whole[..], "other")] {
+            assert_eq!(run(bytes, sha256, false), Err(Reason::Damaged));
+            assert!(!part.exists() && !path.exists());
+        }
+        // 취소했으면 받은 것을 남긴다.
+        assert_eq!(run(&whole, sha256, true), Err(Reason::Other));
+        assert!(part.exists() && !path.exists());
+        assert_eq!(run(&whole, sha256, false), Ok(()));
+        assert!(!part.exists());
+        assert_eq!(fs::read(&path).unwrap(), content);
     }
 
     #[test]

@@ -10,7 +10,7 @@ const BUFFER: usize = 1 << 16;
 /// 압축된 데이터를 `input`에서 읽어 풀어서 `output`에 쓰고, 푼 데이터의 SHA-256(소문자 16진수)을 돌려준다.
 ///
 /// 푼 데이터가 `max_bytes`를 넘으면 중단한다. `keep_going`은 버퍼 하나를 처리할 때마다 부르며, 오류를 돌려주면
-/// 거기서 멈추고 그 오류를 돌려준다.
+/// 거기서 멈추고 그 오류를 돌려준다. 압축된 데이터가 잘못되었으면 [`io::ErrorKind::InvalidData`]로 실패한다.
 pub fn inflate_raw(
     input: impl Read,
     mut output: impl Write,
@@ -24,19 +24,20 @@ pub fn inflate_raw(
     let mut written = 0;
     loop {
         let n = decoder.read(&mut buffer).map_err(|e| {
-            let what = if e.kind() == io::ErrorKind::UnexpectedEof {
-                "중간에 끝났습니다"
-            } else {
-                "손상됐습니다"
+            let what = match e.kind() {
+                io::ErrorKind::UnexpectedEof => "중간에 끝났습니다",
+                io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => "손상됐습니다",
+                // 파일을 읽지 못했다.
+                _ => return e,
             };
-            io::Error::new(e.kind(), format!("압축된 데이터가 {what}"))
+            io::Error::new(io::ErrorKind::InvalidData, format!("압축된 데이터가 {what}"))
         })?;
         if n == 0 {
             return Ok(hex(&digest.finalize()));
         }
         written += n as u64;
         if written > max_bytes {
-            return Err(io::Error::other("압축을 푼 크기가 예상보다 큽니다"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "압축을 푼 크기가 예상보다 큽니다"));
         }
         output.write_all(&buffer[..n])?;
         digest.update(&buffer[..n]);

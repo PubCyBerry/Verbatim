@@ -296,7 +296,7 @@ impl Controller {
     pub(super) fn save(&'static self, unsaved: Unsaved, then: impl FnOnce() + Send + 'static) {
         let bytes = unsaved.bytes();
         // 여는 동안 다 썼으면 이름만 바꾸면 된다.
-        if bytes > 0 && platform::free_bytes(self.files.dir()) < bytes + ROOM_AFTER_SAVING {
+        if bytes > 0 && self.spare_space() < bytes + ROOM_AFTER_SAVING {
             return info!("Verbatim", "no room to save {}MB of weights", bytes >> 20);
         }
         spawn("verbatim-store", move || {

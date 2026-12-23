@@ -285,17 +285,19 @@ impl Drag {
 pub fn Confirm(
     open: RwSignal<bool>,
     #[prop(into)] title: String,
-    #[prop(optional, into)] text: String,
+    #[prop(optional, into)] text: Signal<String>,
     action: &'static str,
     on_confirm: impl Fn() + Clone + Send + Sync + 'static,
 ) -> impl IntoView {
     let label = title.clone();
-    let text = move || (!text.is_empty()).then(|| view! { <p class="t-label ink-2">{text.clone()}</p> });
+    let text = move || {
+        Some(text.get()).filter(|text| !text.is_empty()).map(|text| view! { <p class="t-label ink-2">{text}</p> })
+    };
     view! {
         <Window open frame=Frame::Card label=label>
             <div class="confirm panel">
                 <h2 class="t-head">{title.clone()}</h2>
-                {text.clone()}
+                {text}
                 <div class="actions">
                     <Button text="취소" on_press=move || open.set(false) />
                     <Button

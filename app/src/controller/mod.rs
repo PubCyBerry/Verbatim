@@ -350,16 +350,18 @@ impl Controller {
                 self.show_dictionary();
             }
             Command::Download(model) => {
-                self.download(model);
+                let mut models = vec![model];
                 // 화자 구분은 처음부터 켜져 있으므로 거기에 필요한 모델을 함께 받는다.
-                let transcribes = model.writer.is_none();
+                let transcribes = model.writer.is_none() && !model.is_diarizer();
                 if transcribes && self.view.settings().diarize && !self.files.installed(catalog::DIARIZER) {
-                    self.download(catalog::DIARIZER);
+                    models.push(catalog::DIARIZER);
                 }
+                self.download(&models);
             }
             Command::CancelDownload(model) => self.cancel_transfer(model.id),
             Command::Delete(model) => self.send(Job::Delete(model)),
             Command::DeletePacked(model) => self.send(Job::DeletePacked(model)),
+            Command::DeletePart(model) => self.delete_part(model),
             Command::DownloadNpu(model) => self.download_npu(model),
             Command::CancelNpuDownload(model) => {
                 if let Some(npu) = model.npu {

@@ -59,6 +59,8 @@ pub enum Command {
     Delete(Model),
     /// 다시 놓아 저장한 가중치만 지운다. 다음에 모델을 열 때 다시 만든다.
     DeletePacked(Model),
+    /// 받다 만 파일을 지운다. NPU용 encoder를 받다 만 것도 지운다.
+    DeletePart(Model),
     DownloadNpu(Model),
     CancelNpuDownload(Model),
     DeleteNpu(Model),

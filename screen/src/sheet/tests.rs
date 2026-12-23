@@ -143,6 +143,7 @@ fn windows() -> Vec<Window> {
         Window::ClearRecords,
         Window::ForgetWords,
         Window::DeleteModel(catalog::DEFAULT),
+        Window::DeleteNpu(catalog::DEFAULT),
     ]
 }
 
@@ -260,6 +261,37 @@ fn weights_kept_for_opening_are_counted_and_can_be_deleted_alone() {
     (file.installed, file.packed_bytes) = (true, 400_000_000);
     let rig = Rig::new(Window::Model(catalog::DEFAULT), state, SHAPE, 1.0);
     assert!(!rig.screen.nodes().iter().any(|placed| placed.node.name.starts_with("지우기 ")));
+}
+
+#[test]
+fn deleting_asks_first_and_tells_the_real_sizes() {
+    let model = catalog::WRITERS[1];
+    let mut state = state();
+    let file = &mut state.model_mut(model).file;
+    (file.installed, file.packed_bytes) = (true, 1_200_000_000);
+    assert_eq!(state.delete_note(model), "파일 2.25 GB를 기기에서 지웁니다. 다시 쓰려면 1.05 GB를 새로 받아야 합니다.");
+    let model = catalog::DEFAULT;
+    let npu = state.model_mut(model).npu.as_mut().unwrap();
+    (npu.file.installed, npu.stored_bytes) = (true, 500_000_000);
+    let mut rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
+    rig.tap("지우기");
+    rig.settle();
+    let deletes = Order::Ask(Command::DeleteNpu(model));
+    assert!(!rig.screen.take_orders().contains(&deletes));
+    assert_eq!(rig.screen.title(), "NPU용 encoder를 지울까요?");
+    rig.tap("지우기");
+    assert!(rig.screen.take_orders().contains(&deletes));
+}
+
+#[test]
+fn a_file_left_halfway_can_be_deleted() {
+    let model = catalog::WRITERS[1];
+    let mut state = state();
+    state.model_mut(model).file.partial_bytes = 88_000_000;
+    let mut rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
+    assert!(rig.screen.nodes().iter().any(|placed| placed.node.name == "용량 88 MB / 1.05 GB"));
+    rig.tap("지우기 88 MB");
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::DeletePart(model))));
 }
 
 #[test]
