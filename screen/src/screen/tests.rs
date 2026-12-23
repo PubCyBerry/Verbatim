@@ -477,6 +477,26 @@ fn lifting_from_the_microphone_is_told_even_after_the_page_changed() {
 }
 
 #[test]
+fn a_finger_left_on_the_last_window_does_not_reach_the_next_one() {
+    let mut rig = Rig::new(4);
+    rig.touch(TouchKind::Down, 50.0, 130.0);
+    rig.now = 100;
+    rig.screen.cancel_touch(ms(rig.now));
+    rig.now = 500;
+    rig.tap(50.0, 190.0);
+    assert_eq!(rig.seen(), ["at 50,30", "row 1"]);
+
+    // 마이크를 누르던 중이면 손을 뗀 것으로 알린다.
+    rig.touch(TouchKind::Down, 320.0, 720.0);
+    rig.now += 100;
+    rig.screen.cancel_touch(ms(rig.now));
+    assert_eq!(rig.seen()[2], "released mic after 100 ms, canceled: true");
+    // 누르던 것이 없으면 아무 일도 하지 않는다.
+    rig.screen.cancel_touch(ms(rig.now));
+    assert!(rig.seen().is_empty());
+}
+
+#[test]
 fn a_page_wakes_when_it_asked_to() {
     let mut rig = Rig::new(4);
     rig.script.borrow_mut().wake = Some(ms(700));

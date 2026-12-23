@@ -359,15 +359,19 @@ impl Screen {
             TouchKind::Down => {}
             TouchKind::Move => self.drag((x, y), at),
             TouchKind::Up => self.lift((x, y), at),
-            TouchKind::Cancel => {
-                let Some(finger) = self.finger.take() else { return };
-                self.release(&finger, at);
-                if let Doing::Dragging(place, id) = finger.doing {
-                    self.dragged(place, id, &finger, (0.0, 0.0), true, at);
-                }
-                self.let_go(&finger, true, at);
-            }
+            TouchKind::Cancel => self.cancel_touch(at),
         }
+    }
+
+    /// 누르던 것을 없던 일로 한다. 화면을 다른 창으로 옮기면 앞 창에서 손가락을 뗀 것이 오지 않으므로, 옮길 때 부른다. 부르지 않으면
+    /// 새 창의 첫 누름이 앞에서 누르던 것으로 이어진다.
+    pub fn cancel_touch(&mut self, now: Time) {
+        let Some(finger) = self.finger.take() else { return };
+        self.release(&finger, now);
+        if let Doing::Dragging(place, id) = finger.doing {
+            self.dragged(place, id, &finger, (0.0, 0.0), true, now);
+        }
+        self.let_go(&finger, true, now);
     }
 
     /// 닿는 순간 동작한 항목이면 손을 뗀 것을 알린다.

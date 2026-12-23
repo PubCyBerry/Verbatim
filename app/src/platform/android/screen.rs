@@ -365,6 +365,9 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
     UI.set(Some(ui));
     configure(env, activity)?;
     if !first {
+        // 앞 View에서 손가락을 뗀 것은 받지 않으므로 여기서 끝낸다. 마이크를 누르고 있었으면 듣기를 멈추는 일이 나온다.
+        with_ui(|ui| ui.screen.cancel_touch(clock()));
+        follow(env)?;
         // 새 View는 막대가 가리는 폭과 크기를 다시 받는다.
         wait_vsync(env)?;
     }
@@ -675,18 +678,31 @@ fn configure(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     match_system_bars(env, activity)
 }
 
+/// `object`가 지금 화면의 `part`인지 여부. 앱을 잇따라 열면 새 activity가 보인 뒤에도 앞 activity의 View와 vsync가 잠깐 불린다. 그것을
+/// 받으면 새 화면의 크기가 바뀌거나 한 프레임을 두 번 그린다.
+fn is_current(env: &mut JNIEnv, object: &JObject, part: impl FnOnce(&Ui) -> GlobalRef) -> bool {
+    with_ui(|ui| part(ui)).is_some_and(|part| env.is_same_object(object, &part).unwrap_or(false))
+}
+
+fn is_shown(env: &mut JNIEnv, view: &JObject) -> bool {
+    is_current(env, view, |ui| ui.view.clone())
+}
+
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onConfigurationChanged")]
 extern "system" fn on_configuration(mut env: JNIEnv, view: JObject, new: JObject) {
     let form = "(Landroid/content/res/Configuration;)V";
     let done = call_parent(&mut env, &view, VIEW, "onConfigurationChanged", form, &[(&new).into()]).map(drop);
-    let activity = ACTIVITY.lock().unwrap().clone();
+    let activity = if is_shown(&mut env, &view) { ACTIVITY.lock().unwrap().clone() } else { None };
     let done = done.and_then(|()| activity.map_or(Ok(()), |activity| configure(&mut env, activity.as_obj())));
     let done = done.and_then(|()| wait_vsync(&mut env));
     check(&mut env, "onConfigurationChanged", done);
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onSizeChanged")]
-extern "system" fn on_size(mut env: JNIEnv, _: JObject, width: jint, height: jint, _: jint, _: jint) {
+extern "system" fn on_size(mut env: JNIEnv, view: JObject, width: jint, height: jint, _: jint, _: jint) {
+    if !is_shown(&mut env, &view) {
+        return;
+    }
     let done = reshape(&mut env, |shape| Shape { width: width as f32, height: height as f32, ..shape });
     check(&mut env, "onSizeChanged", done);
 }
@@ -706,7 +722,10 @@ fn reshape(env: &mut JNIEnv, change: impl FnOnce(Shape) -> Shape) -> JniResult<(
 
 /// 막대와 화면 키보드가 가리는 폭. 남은 것이 없다고 돌려준다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onApplyWindowInsets")]
-extern "system" fn on_insets(mut env: JNIEnv, _: JObject, insets: JObject) -> jobject {
+extern "system" fn on_insets(mut env: JNIEnv, view: JObject, insets: JObject) -> jobject {
+    if !is_shown(&mut env, &view) {
+        return insets.into_raw();
+    }
     let consumed = insets::edges(&mut env, &insets).and_then(|(edges, keyboard)| {
         reshape(&mut env, |shape| {
             let mut edges = edges.map(|px| px as f32);
@@ -730,7 +749,10 @@ extern "system" fn on_insets(mut env: JNIEnv, _: JObject, insets: JObject) -> jo
 
 /// 시스템이 View를 새로 그린다. 가려진 동안 층의 내용이 지워졌으면 여기서 다시 그린다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onDraw")]
-extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
+extern "system" fn on_draw(mut env: JNIEnv, view: JObject, canvas: JObject) {
+    if !is_shown(&mut env, &view) {
+        return;
+    }
     let done = show_on(&mut env, &canvas);
     check(&mut env, "onDraw", done);
 }
@@ -751,7 +773,10 @@ fn show_on(env: &mut JNIEnv, canvas: &JObject) -> JniResult<()> {
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onTouchEvent")]
-extern "system" fn on_touch(mut env: JNIEnv, _: JObject, event: JObject) -> jboolean {
+extern "system" fn on_touch(mut env: JNIEnv, view: JObject, event: JObject) -> jboolean {
+    if !is_shown(&mut env, &view) {
+        return 1;
+    }
     let done = touch(&mut env, &event);
     check(&mut env, "onTouchEvent", done);
     1
@@ -790,7 +815,10 @@ extern "system" fn on_time(mut env: JNIEnv, _: JObject) {
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenTick_onVsync")]
-extern "system" fn on_vsync(mut env: JNIEnv, _: JObject, data: JObject) {
+extern "system" fn on_vsync(mut env: JNIEnv, tick: JObject, data: JObject) {
+    if !is_current(&mut env, &tick, |ui| ui.tick.clone()) {
+        return;
+    }
     with_ui(|ui| ui.waiting = false);
     let done = shown_at(&mut env, &data).and_then(|now| step(&mut env, now));
     check(&mut env, "onVsync", done);
