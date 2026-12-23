@@ -25,27 +25,11 @@ const BETWEEN_COMMAS: [&str; 8] = ["알죠", "그죠", "그치", "있잖아", "�
 const SEARCHING: [&str; 6] = ["뭐지", "뭐야", "뭐더라", "뭐였지", "뭐였더라", "뭐라더라"];
 
 /// "음" 앞에 있으면 간투어가 아니라 소리의 높이임을 알려 주는 말인지 여부.
+#[rustfmt::skip]
 fn modifies_note(key: &str) -> bool {
-    const BEFORE: [&str; 19] = [
-        "첫",
-        "한",
-        "이",
-        "그",
-        "저",
-        "마지막",
-        "끝",
-        "두",
-        "다음",
-        "높은",
-        "낮은",
-        "같은",
-        "다른",
-        "짧은",
-        "긴",
-        "맑은",
-        "고운",
-        "양과",
-        "도",
+    const BEFORE: [&str; 33] = [
+        "첫", "한", "이", "그", "저", "마지막", "끝", "두", "세", "네", "몇", "온", "여러", "모든", "어떤", "각", "이런", "그런", "저런",
+        "다음", "높은", "낮은", "같은", "다른", "짧은", "긴", "맑은", "고운", "정확한", "틀린", "나쁜", "양과", "도",
     ];
     BEFORE.contains(&key)
 }
@@ -99,6 +83,7 @@ fn sound(doc: &Doc, first: usize, at: usize) -> Option<usize> {
     let previous = first.checked_sub(1).map(|i| &tokens[i]);
     let next = tokens.get(at + 1);
     let fresh = after_filler || previous.is_none_or(|t| t.paused);
+    let starts = |words: &[&str]| next.is_some_and(|t| words.iter().any(|word| t.key.starts_with(word)));
     let kept = match token.key.as_str() {
         // "음, 맛있다!"는 감탄이다.
         "음" if !after_filler && doc.starts_sentence(at) && exclaims(doc, at) => true,
@@ -106,13 +91,46 @@ fn sound(doc: &Doc, first: usize, at: usize) -> Option<usize> {
         "um" | "uh" if next.is_some_and(|t| t.among(&["is", "was", "as", "isn't", "단위", "단위로"])) => true,
         // "높은 음 낮은 음"의 "음"은 소리의 높이다.
         "음" if !after_filler && previous.is_some_and(|t| t.tail.is_empty() && modifies_note(&t.key)) => true,
-        // "반 음 내려서"
-        "음" if previous.is_some_and(|t| t.tail.is_empty() && t.among(&["반", "온", "한", "두", "세", "몇"]))
-            && next.is_some_and(|t| {
-                ["내리", "내려", "내릴", "올", "낮", "높"].iter().any(|word| t.key.starts_with(word))
-            }) =>
+        // "반 음 내려서". "세 시 반 음 그때"의 "반"은 시각이다.
+        "음" if previous.is_some_and(|t| t.tail.is_empty() && t.is("반"))
+            && !(first > 1 && tokens[first - 2].key.ends_with('시')) =>
         {
             true
+        }
+        // "음 낮춰서 불러 주세요", "음 맞춰 볼게요"
+        "음" if token.tail.is_empty()
+            && starts(&[
+                "낮", "높", "올리", "올려", "내리", "내려", "맞추", "맞춰", "간격", "길이", "이탈", "소거",
+            ]) =>
+        {
+            true
+        }
+        // "어 자로 끝나는 말", "모음 어 발음"
+        "어" if token.tail.is_empty()
+            && (starts(&["자로", "자를", "자가", "발음", "소리"])
+                || previous.is_some_and(|t| t.among(&["모음", "글자", "발음", "받침"]))) =>
+        {
+            true
+        }
+        // "어 어 하다가 놓쳤어요"
+        "어" if previous.is_some_and(|t| t.is("다르고")) && starts(&["달라"]) => true,
+        "어" if next.is_some_and(|t| t.is("어")) && tokens.get(at + 2).is_some_and(|t| t.key.starts_with('하')) => {
+            true
+        }
+        // "어어, 조심해!"
+        "어어" if exclaims(doc, at) => true,
+        // "흠"은 흉이라는 명사이기도 하다. 끊어 말했고 앞의 말과 이어지지 않을 때만 간투어다. "흠 없는 제품", "얼룩, 흠, 긁힘"
+        "흠" | "흐음" => {
+            let ended = |t: &Token| {
+                !split_josa(&t.key).1.is_empty()
+                    || may_end_clause(&t.key)
+                    || t.among(&["그건", "이건", "저건", "그게", "이게", "저게", "난", "전"])
+            };
+            let opens = after_filler || doc.starts_sentence(at);
+            let apart = opens || previous.is_some_and(|t| t.paused && ended(t));
+            // "흠 그건"의 뒤의 말은 명사 "흠"에 이어질 수 없다.
+            let thinks = opens && starts(&["그건", "그게", "그거", "이건", "글쎄", "그럼", "그러"]);
+            !(token.paused && apart || thinks)
         }
         // "맛없다 하고", "이래요"로 옮긴 남의 말에 있는 "어"는 그 사람의 말이다.
         "어" | "음" if !doc.starts_sentence(at) && retells(doc, at) => true,
@@ -144,8 +162,9 @@ fn sound(doc: &Doc, first: usize, at: usize) -> Option<usize> {
                     t.key.starts_with("다르") || t.key.starts_with('하') || t.among(&["이탈", "소거", "높이"])
                 })
         }
-        // "5 mm", "uh huh"
-        "mm" | "um" if previous.is_some_and(|t| t.key.ends_with(|c: char| c.is_ascii_digit())) => true,
+        // "5 mm", "몇 mm", "5 um"은 단위다.
+        "mm" | "um" if previous.is_some_and(|t| t.key.ends_with(|c: char| c.is_ascii_digit()) || t.is("몇")) => true,
+        "mm" => !(fresh && token.paused),
         "uh" | "um" => next.is_some_and(|t| t.among(&["huh", "oh", "hum"])) || token.core.ends_with('M'),
         _ => false,
     };
@@ -179,6 +198,10 @@ fn phrase(doc: &Doc, first: usize, at: usize) -> Option<usize> {
         "뭐랄까" => return (sentence_goes_on && !quoted(next)).then_some(1),
         // "범인은 그, 아니면 그의 형이에요"의 "그"는 사람이다.
         "그" if next.is_some_and(|t| t.among(&["아니면", "또는", "혹은", "그리고", "하고"])) => {
+            return None;
+        }
+        // "우승자는 그, 준우승자는 저예요"의 "그"도 사람이다.
+        "그" if [previous, next].iter().all(|t| t.is_some_and(|t| matches!(split_josa(&t.key).1, "은" | "는"))) => {
             return None;
         }
         // 말을 찾느라 끊긴 "그"

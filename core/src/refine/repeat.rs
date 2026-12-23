@@ -82,7 +82,18 @@ fn repeated(tokens: &[Token], at: usize) -> Option<usize> {
         let pointed = len > 1
             && first[0].among(&["이", "그", "저"])
             && next.is_some_and(|t| t.among(&["다", "모두", "전부", "둘", "둘이", "같이"]));
-        !denied && !pointed && same && if len == 1 { word(&first[0], &second[0]) } else { phrase(first, second, next) }
+        // "저 저 사람 알아요"는 내가 저 사람을 안다는 말이다.
+        let myself = len == 1
+            && first[0].is("저")
+            && next.is_some_and(|t| {
+                ["사람", "분", "아이", "애", "여자", "남자", "집", "차", "가게", "건물", "쪽", "옷"]
+                    .contains(&split_josa(&t.key).0)
+            });
+        !denied
+            && !pointed
+            && !myself
+            && same
+            && if len == 1 { word(&first[0], &second[0]) } else { phrase(first, second, next) }
     })
 }
 

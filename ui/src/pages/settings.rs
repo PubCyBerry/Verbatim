@@ -33,7 +33,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <Row title="언어" value=language on_press=move || choosing_language.set(true) />
                 <SwitchRow
                     title="글 다듬기"
-                    detail="간투어와 되풀이한 말을 뺍니다"
+                    detail="간투어와 되풀이를 빼고 고친 말, 숫자, 목록을 정리합니다"
                     checked=store.settings(|s| s.clean)
                     on_change=|on| bridge::change(Change::Clean(on))
                 />

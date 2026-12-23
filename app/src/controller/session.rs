@@ -29,9 +29,16 @@ use crate::records::set_name;
 enum Refining {
     /// 마지막으로 다듬은 뒤에 글이 바뀌었다.
     Needed,
-    /// 어느 스레드가 `sessions`를 놓고 다듬고 있다. 그 사이에 글이 바뀌면 `Needed`가 되고 결과를 버린다.
-    Running,
+    /// 어느 스레드가 `sessions`를 놓고 이 번호로 다듬고 있다. 그 사이에 글이 바뀌면 `Needed`가 되고, 다른 스레드가 새 번호로
+    /// 다시 다듬을 수 있다. 번호가 다른 결과는 버린다.
+    Running(u64),
     Done,
+}
+
+/// 다듬을 기록의 사본과 [`Refining::Running`]의 번호.
+struct Unrefined {
+    record: Record,
+    number: u64,
 }
 
 /// 받아쓰기 한 번.
@@ -107,6 +114,8 @@ pub struct Sessions {
     closing: Vec<Dictation>,
     /// 마지막으로 만든 기록의 번호.
     last_id: u64,
+    /// 마지막으로 글 전체를 다듬기 시작한 것의 번호.
+    last_refining: u64,
 }
 
 impl Sessions {
@@ -127,21 +136,24 @@ impl Sessions {
     }
 
     /// 전체를 다듬어야 하는 기록의 사본. 다듬은 뒤 [`put_refined`](Self::put_refined)에 넣는다. `clean`이 false이면 다듬지 않는다.
-    fn take_unrefined(&mut self, clean: bool) -> Option<Record> {
+    fn take_unrefined(&mut self, clean: bool) -> Option<Unrefined> {
+        self.last_refining += 1;
+        let number = self.last_refining;
         let mut unrefined = self.all_mut().filter(|d| d.refining == Refining::Needed && !d.waiting());
         if clean {
             let dictation = unrefined.next()?;
-            dictation.refining = Refining::Running;
-            return Some(dictation.record.clone());
+            dictation.refining = Refining::Running(number);
+            return Some(Unrefined { record: dictation.record.clone(), number });
         }
         unrefined.for_each(|d| d.refining = Refining::Done);
         None
     }
 
     /// 다듬은 글을 넣고 달라진 구간을 돌려준다. 그 사이에 글이 바뀌었거나 지운 기록이면 버린다.
-    fn put_refined(&mut self, record: Record) -> Vec<Segment> {
-        let same = |d: &&mut Dictation| d.record.id == record.id && d.refining == Refining::Running;
-        let Some(dictation) = self.all_mut().find(same) else { return Vec::new() };
+    fn put_refined(&mut self, Unrefined { record, number }: Unrefined) -> Vec<Segment> {
+        let Some(dictation) = self.all_mut().find(|d| d.refining == Refining::Running(number)) else {
+            return Vec::new();
+        };
         dictation.refining = Refining::Done;
         // 이어서 말하기 시작했으면 뒤에 구간이 더 있다.
         let mut changed = Vec::new();
@@ -315,12 +327,12 @@ impl Controller {
     fn finish<'a>(&'a self, mut sessions: MutexGuard<'a, Sessions>) {
         loop {
             let settings = self.view.settings();
-            let Some(mut record) = sessions.take_unrefined(settings.clean) else { break };
+            let Some(mut unrefined) = sessions.take_unrefined(settings.clean) else { break };
             drop(sessions);
-            refine(&mut record, &settings);
+            refine(&mut unrefined.record, &settings);
             sessions = self.sessions.lock().unwrap();
-            let live = sessions.live.as_ref().is_some_and(|live| live.record.id == record.id);
-            for segment in sessions.put_refined(record) {
+            let live = sessions.live.as_ref().is_some_and(|live| live.record.id == unrefined.record.id);
+            for segment in sessions.put_refined(unrefined) {
                 if live {
                     self.view.edit_segment(segment.id, |s| *s = segment);
                 }
@@ -526,7 +538,7 @@ impl Controller {
         let same = |d: &&mut Dictation| d.record.id == before.id && d.record.segments == before.segments;
         let Some(dictation) = sessions.all_mut().find(same) else { return false };
         dictation.changed = true;
-        if dictation.refining == Refining::Running {
+        if matches!(dictation.refining, Refining::Running(_)) {
             // 다듬고 있는 사본에는 이 변경이 없다.
             dictation.refining = Refining::Needed;
         }
@@ -824,6 +836,29 @@ mod tests {
         while_refining(controller, last, || controller.delete_record(id));
         assert!(saved(controller).is_empty() && after_restart(&dir).is_empty() && !controller.in_use());
         assert!(controller.view.segments().is_empty());
+    }
+
+    #[test]
+    fn an_older_result_does_not_undo_what_was_put_back_meanwhile() {
+        let (controller, _dir) = controller();
+        dictate(controller, Source::App, 0, "음, 네.");
+        let mut sessions = controller.sessions.lock().unwrap();
+        fn live(sessions: &mut Sessions) -> &mut Dictation {
+            sessions.live.as_mut().unwrap()
+        }
+        // 한 스레드가 다듬는 사이에 사용자가 구간을 되돌리고, 다른 스레드가 다시 다듬기 시작한다.
+        live(&mut sessions).refining = Refining::Needed;
+        let older = sessions.take_unrefined(true).unwrap();
+        live(&mut sessions).record.segments[0].use_said(true);
+        live(&mut sessions).refining = Refining::Needed;
+        let newer = sessions.take_unrefined(true).unwrap();
+        // 먼저 시작한 스레드가 먼저 끝난다.
+        assert!(sessions.put_refined(older).is_empty());
+        assert_eq!(live(&mut sessions).record.segments[0].text, "음, 네.");
+        assert!(live(&mut sessions).busy());
+        sessions.put_refined(newer);
+        assert_eq!(live(&mut sessions).record.segments[0].text, "음, 네.");
+        assert!(!live(&mut sessions).busy());
     }
 
     #[test]
