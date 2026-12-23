@@ -19,6 +19,20 @@ pub type CrossKvFn = unsafe extern "C" fn(
     d_model: c_int,
 ) -> c_int;
 
+pub type CohereEncoderFn = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    mel: *const f32,
+    n_mels: c_int,
+    n_mel_frames: c_int,
+    n_mel_valid: c_int,
+    n_frames: c_int,
+    enc_dec: *mut f32,
+    d_dec: c_int,
+    ctc_hidden: *mut f32,
+    wbh_hidden: *mut f32,
+    d_enc: c_int,
+) -> c_int;
+
 pub type QwenEncoderFn = unsafe extern "C" fn(
     user_data: *mut c_void,
     mel: *const f32,
@@ -35,6 +49,11 @@ unsafe extern "C" {
     pub fn transcribe_whisper_set_cross_kv_source(
         session: *mut transcribe_session,
         f: Option<CrossKvFn>,
+        user_data: *mut c_void,
+    ) -> transcribe_status;
+    pub fn transcribe_cohere_v2_set_encoder(
+        session: *mut transcribe_session,
+        f: Option<CohereEncoderFn>,
         user_data: *mut c_void,
     ) -> transcribe_status;
     pub fn transcribe_qwen3_asr_set_encoder(

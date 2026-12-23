@@ -5,9 +5,11 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
-//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true]
+//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true] \
+//!     [--ez oldEngine true]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
-//!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
+//!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true] \
+//!     [--ez oldEngine true]
 //! ```
 
 use std::collections::HashMap;
@@ -33,6 +35,8 @@ pub struct Request {
     pub device: Option<String>,
     /// NPU가 이 모델을 올바르게 실행하는지 저장해 둔 확인 결과를 지우고 다시 확인한다.
     pub recheck: bool,
+    /// Cohere Transcribe 2도 transcribe.cpp로 실행한다. 두 엔진을 비교할 때 쓴다.
+    pub old_engine: bool,
     pub changes: Vec<Change>,
 }
 
@@ -117,6 +121,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
         run,
         device: text("device").map(str::to_owned),
         recheck: flag("recheck").unwrap_or(false),
+        old_engine: flag("oldEngine").unwrap_or(false),
         changes: changes.into_iter().flatten().collect(),
     })
 }
@@ -156,6 +161,7 @@ mod tests {
                 }),
                 device: None,
                 recheck: false,
+                old_engine: false,
                 changes: Vec::new(),
             },
         );
@@ -171,6 +177,7 @@ mod tests {
             ("clean", Extra::Bool(false)),
             ("vadThreshold", Extra::Float(2.0)),
             ("device", text("npu")),
+            ("oldEngine", Extra::Bool(true)),
         ]))
         .unwrap();
         assert_eq!(
@@ -184,6 +191,7 @@ mod tests {
             ],
         );
         assert_eq!(request.device.as_deref(), Some("npu"));
+        assert!(request.old_engine);
     }
 
     #[test]

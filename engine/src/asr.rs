@@ -124,7 +124,6 @@ pub struct Asr {
     // 정리하는 순서가 선언한 순서다. backend가 abort를 읽으므로 먼저 정리한다.
     backend: Backend,
     abort: Abort,
-    on_npu: bool,
     /// 모델 구조와 이름.
     pub description: String,
     /// clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다.
@@ -153,7 +152,6 @@ impl Asr {
         let session = Session::open(path, threads, external).map_err(|e| format!("model load failed: {e}"))?;
         Ok(Self {
             abort: Abort::default(),
-            on_npu: matches!(placement, Placement::Npu(_)),
             description: format!("{} / {}", cohere::ARCHITECTURE, session.variant()),
             supports_style: true,
             supports_words: true,
@@ -169,7 +167,6 @@ impl Asr {
         let model = CppModel::open(path, threads, placement, &abort)?;
         Ok(Self {
             abort,
-            on_npu: model.on_npu(),
             description: model.description.clone(),
             supports_style: model.supports_style,
             supports_words: model.supports_words,
@@ -179,14 +176,24 @@ impl Asr {
         })
     }
 
-    /// encoder를 NPU에서 실행하는지 여부.
+    /// encoder를 NPU에서 실행하는지 여부. NPU로 열었어도 실행하다가 실패하면 CPU로 바꾸고 false가 된다.
     pub fn on_npu(&self) -> bool {
-        self.on_npu
+        match &self.backend {
+            Backend::Cpp(model) => model.on_npu(),
+            Backend::Nn(session) => session.has_external(),
+        }
     }
 
     /// 실행 중인 [`transcribe`](Self::transcribe)를 다른 스레드에서 중단시키는 신호.
     pub fn abort(&self) -> Abort {
         self.abort.clone()
+    }
+
+    /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.
+    pub fn trim(&mut self) {
+        if let Backend::Nn(session) = &mut self.backend {
+            session.trim();
+        }
     }
 
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
@@ -241,6 +248,7 @@ fn run_nn(session: &mut Session, pcm: &[f32], options: &AsrOptions, abort: &Abor
     };
     match session.transcribe(pcm, &options, &abort.0) {
         Ok(result) => {
+            result.failures.iter().for_each(|e| error!("verbatim-native", "continued without a failed part: {e}"));
             let ms = |time: std::time::Duration| time.as_secs_f32() * 1000.0;
             out.status = match result.stop {
                 Stop::End => Status::TRANSCRIBE_OK,

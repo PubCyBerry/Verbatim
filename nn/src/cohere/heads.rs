@@ -165,6 +165,13 @@ impl Boundary {
         })
     }
 
+    /// 다시 놓은 가중치의 바이트 수.
+    pub fn weights(&self) -> usize {
+        let blocks = self.blocks.iter().flat_map(|block| [&block.conv, &block.point]);
+        let all = blocks.chain([&self.encoder, &self.mel, &self.out]);
+        all.map(|dense| dense.weight.bytes().len()).sum()
+    }
+
     /// encoder 중간 출력(`[프레임][encoder width]`)과 mel(`[mel][stride]`)의 앞 `frames` 프레임으로 점수를 계산한다.
     pub fn run(&self, pool: &mut Pool, hidden: &mut [f32], mel: &[f32], scores: &mut [[f32; 2]]) {
         let (width, mels, frames) = (self.width, self.mels, mel.len() / self.mels);

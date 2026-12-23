@@ -71,6 +71,8 @@ pub struct Controller {
     resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
     cpu_only: AtomicBool,
+    /// 자동 시험이 전사 모델을 모두 transcribe.cpp로 실행하도록 했는지 여부. 이것도 저장하지 않는다.
+    old_engine: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
 }
@@ -122,6 +124,7 @@ impl Controller {
             field: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
+            old_engine: AtomicBool::new(false),
             transfers: Mutex::default(),
         }));
         controller.view.update(|s| controller.refresh_models(s));
@@ -163,7 +166,7 @@ impl Controller {
                 Job::Labeler { reopen } => self.sync_labeler(reopen),
                 Job::Delete(model) => self.delete(model),
                 Job::DeleteNpu(model) => self.delete_npu(model),
-                Job::Hidden => {}
+                Job::Hidden => self.trim(),
                 Job::Barrier(done) => {
                     let _ = done.send(());
                 }
@@ -229,6 +232,16 @@ impl Controller {
         } else if self.resting.swap(false, Ordering::SeqCst) {
             self.reload();
             self.send(Job::Labeler { reopen: false });
+        }
+    }
+
+    /// 하는 일이 없으면 모델은 열어 둔 채 계산에 쓰는 메모리만 돌려준다.
+    fn trim(&self) {
+        let _recording = self.recording.lock().unwrap();
+        if !self.in_use()
+            && let Some(engine) = &*self.engine.read().unwrap()
+        {
+            engine.asr.lock().unwrap().trim();
         }
     }
 
@@ -337,10 +350,11 @@ impl Controller {
         self.apply(changes, false);
     }
 
-    /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로 연다.
-    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool) {
-        let changed = self.cpu_only.swap(cpu_only, Ordering::SeqCst) != cpu_only;
-        self.apply(changes, changed);
+    /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로, `old_engine`이면 transcribe.cpp로 연다.
+    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool, old_engine: bool) {
+        let device_changed = self.cpu_only.swap(cpu_only, Ordering::SeqCst) != cpu_only;
+        let engine_changed = self.old_engine.swap(old_engine, Ordering::SeqCst) != old_engine;
+        self.apply(changes, device_changed || engine_changed);
     }
 
     fn apply(&self, changes: impl IntoIterator<Item = Change>, reopen: bool) {

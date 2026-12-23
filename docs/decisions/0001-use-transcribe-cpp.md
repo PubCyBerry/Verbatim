@@ -2,7 +2,7 @@
 type: Decision
 title: 전사 런타임으로 transcribe.cpp 채택
 description: Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지
-status: accepted
+status: superseded by ADR-0008
 date: 2026-12-20
 tags: [runtime, transcribe-cpp]
 ---
@@ -64,3 +64,7 @@ tags: [runtime, transcribe-cpp]
 ## 추가 정보
 
 NPU에서 실행하는 방식은 [ADR-0002](0002-run-only-encoder-on-npu.md)에서 따로 정한다.
+
+## 같이 보기
+
+- [ADR-0008](0008-write-own-inference-engine.md): 이 기록을 대체한 결정. 바꾸지 않은 모델은 그때까지 transcribe.cpp로 실행한다

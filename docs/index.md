@@ -12,7 +12,7 @@ okf_version: "0.2"
 
 # docs/decisions
 
-* [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (accepted)
+* [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (superseded by ADR-0008)
 
 * [NPU 실행에서 encoder만 QNN으로 옮기고 decoder는 CPU에 둠](decisions/0002-run-only-encoder-on-npu.md) - Snapdragon NPU로 옮길 범위를 모델의 encoder로 정하고 LiteRT 대신 QNN을 직접 호출하기로 한 이유 (accepted)
 
@@ -25,6 +25,8 @@ okf_version: "0.2"
 * [받아쓴 글을 기록마다 JSON Lines 파일 하나로 저장](decisions/0006-store-records-as-json-lines.md) - 받아쓰기의 기록, 사용량, 사전을 데이터베이스 없이 앱 내부 저장소의 JSON 파일로 저장하기로 한 결정과 파일의 형식 (accepted)
 
 * [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](decisions/0007-replace-tauri-kotlin-and-gradle.md) - wry와 tauri가 이름으로 찾는 Kotlin 클래스를 native 메서드만 있는 클래스로 대신하고 APK를 xtask가 직접 묶기로 한 결정과 그 범위 (accepted)
+
+* [transcribe.cpp를 Rust와 arm64 어셈블리로 직접 만든 추론 엔진으로 대체](decisions/0008-write-own-inference-engine.md) - 모델을 실행하는 transcribe.cpp(C++)를 직접 만든 엔진 nn으로 모델마다 차례로 바꾸기로 한 결정, 근거가 된 S25 측정값과 가중치를 저장하는 방식 (accepted)
 
 * [Android 13 이상의 arm64-v8a 기기에만 배포](decisions/0009-ship-android-13-arm64-only.md) - 배포하는 APK의 최소 버전을 Android 13(API 33)으로 올리고 arm64-v8a 라이브러리만 넣기로 한 결정과 그 영향 (accepted)
 

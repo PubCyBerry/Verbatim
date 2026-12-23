@@ -516,6 +516,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez keyboard` | `true`면 음성 키보드에 넣음. 음성 키보드가 열릴 때까지 60초 기다리므로, 그 사이에 다른 앱의 입력란을 누름 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
+| `--ez oldEngine` | `true`면 Cohere Transcribe 2도 transcribe.cpp로 실행. 두 엔진의 속도를 비교하는 용도이고 저장하지 않음 |
 | `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |
 | `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 

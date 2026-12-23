@@ -10,7 +10,7 @@ use std::{
 use super::config::{Config, EncoderConfig, SUBSAMPLING, encoder_frames};
 use crate::{
     Result,
-    decoder::{grow, rope, turn},
+    decoder::{grow, rope, size, turn},
     gguf::Gguf,
     kernels::{Matrix, Pool, Rhs, Rows, Shape, Shared, Worker, depthwise_conv1d, gemm, gemm_scratch, vec},
 };
@@ -293,6 +293,24 @@ impl Encoder {
             ctc: &mut ctc[..count * width],
             boundary: &mut boundary[..count * width],
         })
+    }
+}
+
+impl Encoder {
+    /// 계산에 쓰는 메모리를 돌려준다.
+    pub fn trim(&mut self) {
+        self.buffers = Buffers::default();
+    }
+
+    /// 다시 놓은 가중치의 바이트 수.
+    pub fn weights(&self) -> usize {
+        let feed_forward = |layer: &FeedForward| size(&layer.input) + size(&layer.output);
+        let layer = |layer: &Layer| {
+            let own = [&layer.attention_in, &layer.attention_out, &layer.conv_in, &layer.conv_out].map(size);
+            own.iter().sum::<usize>() + feed_forward(&layer.before) + feed_forward(&layer.after)
+        };
+        let stages = self.subsampling.stages.iter().map(|stage| size(&stage.point)).sum::<usize>();
+        self.layers.iter().map(layer).sum::<usize>() + stages + size(&self.subsampling.out) + size(&self.out)
     }
 }
 

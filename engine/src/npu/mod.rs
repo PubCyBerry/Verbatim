@@ -52,6 +52,9 @@ pub(crate) unsafe fn attach(session: *mut sys::transcribe_session, arch: &str, d
             "whisper" => connect(whisper::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_whisper_set_cross_kv_source(session, Some(whisper::cross_kv), encoder)
             }),
+            "cohere_v2" => connect(cohere::Encoder::open(dir)?, |encoder| {
+                sys::transcribe_cohere_v2_set_encoder(session, Some(cohere::encode), encoder)
+            }),
             "qwen3_asr" => connect(qwen::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_qwen3_asr_set_encoder(session, Some(qwen::encode), encoder)
             }),

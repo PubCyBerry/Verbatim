@@ -5,6 +5,8 @@
 //!   --range <start_ms> <end_ms>   transcribe a part of the file
 //!   --runs <n>                    repeat and report the median (default 5)
 //!   --partials <step_ms>          transcribe growing prefixes first, like the app does while listening
+//!   --encoded                     read the encoder output from dec.enc_out.f32 instead of running the encoder
+//!   --memory                      print the size of each part and the memory of the process
 //!   --words                       also print the word timestamps
 //! ```
 
@@ -12,7 +14,7 @@ use std::{env, fs, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 use verbatim_nn::{
     Result,
-    cohere::{Options, Session, Style, Transcript},
+    cohere::{ExternalEncoder, Options, Output, Session, Style, Transcript},
     kernels::cpu,
 };
 
@@ -26,14 +28,26 @@ fn main() -> Result<()> {
         Ok(Some(options.get(at + index).ok_or("missing value")?.parse()?))
     };
     let words = options.iter().any(|option| option == "--words");
+    let memory = options.iter().any(|option| option == "--memory");
     let mut pcm = read_wav(&fs::read(wav)?)?;
     if let (Some(start), Some(end)) = (value("--range", 1)?, value("--range", 2)?) {
         pcm = pcm[start * 16..(end * 16).min(pcm.len())].to_vec();
     }
 
+    let recorded = match options.iter().any(|option| option == "--encoded") {
+        true => {
+            let bytes = fs::read("dec.enc_out.f32")?;
+            let values = bytes.as_chunks().0.iter().copied().map(f32::from_le_bytes).collect();
+            Some(Box::new(Recorded(values)) as Box<dyn ExternalEncoder>)
+        }
+        false => None,
+    };
     let started = Instant::now();
-    let mut session = Session::open(Path::new(model), threads.parse()?, None)?;
+    let mut session = Session::open(Path::new(model), threads.parse()?, recorded)?;
     println!("opened in {:.0} ms, {} kernels", ms(started), cpu().name);
+    if memory {
+        println!("process after opening: {}", process_memory());
+    }
     let language = (language != "auto").then_some(language.as_str());
     let options = Options { language, style: if style == "clean" { Style::Clean } else { Style::Verbatim }, words };
     let stop = AtomicBool::new(false);
@@ -49,6 +63,9 @@ fn main() -> Result<()> {
         let result = session.transcribe(&pcm, &options, &stop)?;
         println!(" final     {}", report(&result, ms(started)));
         println!("{}", result.text);
+        if memory {
+            show_memory(&mut session);
+        }
         return Ok(());
     }
 
@@ -68,6 +85,33 @@ fn main() -> Result<()> {
         println!("{} {} {}", word.start_ms, word.end_ms, word.text);
     }
     Ok(())
+}
+
+/// 저장해 둔 encoder의 출력. NPU가 encoder를 맡을 때처럼 CPU용 encoder를 열지 않는다. 단어 타임스탬프는 맞지 않는다.
+struct Recorded(Vec<f32>);
+
+impl ExternalEncoder for Recorded {
+    fn encode(&mut self, _mel: &[f32], _heads: bool, out: &mut Output) -> Result<bool> {
+        let values = self.0.get(..out.encoded.len()).ok_or("the recording is too short")?;
+        out.encoded.copy_from_slice(values);
+        Ok(true)
+    }
+}
+
+fn show_memory(session: &mut Session) {
+    let mb = |bytes: usize| bytes as f64 / f64::from(1 << 20);
+    session.memory().iter().for_each(|(name, bytes)| println!("{:8.1} MB  {name}", mb(*bytes)));
+    println!("process after transcribing: {}", process_memory());
+    session.trim();
+    println!("process after trimming: {}", process_memory());
+}
+
+/// Linux와 Android에서만 읽을 수 있다.
+fn process_memory() -> String {
+    let rollup = fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+    let wanted = ["Pss:", "Private_Clean:", "Private_Dirty:"];
+    let lines = rollup.lines().filter(|line| wanted.iter().any(|name| line.starts_with(name)));
+    lines.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(", ")
 }
 
 fn ms(started: Instant) -> f64 {

@@ -123,6 +123,15 @@ impl Gguf {
         Ok(Self { map, values, tensors })
     }
 
+    /// 읽은 부분을 프로세스의 메모리에서 뺀다. 다시 읽으면 운영체제가 파일에서 가져온다.
+    ///
+    /// 가중치를 다시 놓은 뒤에는 원본이 필요 없는데, 그대로 두면 앱이 쓰는 메모리로 잡힌다.
+    pub fn release(&self) {
+        // SAFETY: 파일을 읽기 전용으로 연결했으므로 버린 page는 다음에 읽을 때 같은 내용으로 돌아온다.
+        #[cfg(unix)]
+        let _ = unsafe { self.map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+    }
+
     fn value(&self, key: &str) -> Result<&Value> {
         self.values.get(key).ok_or_else(|| format!("missing metadata: {key}").into())
     }

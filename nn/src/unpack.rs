@@ -1,4 +1,4 @@
-//! 블록마다 배율을 다시 양자화한 GGUF 형식(Q4_K, Q5_K, Q6_K)을 f32로 푼다. 한 블록은 값 256개다.
+//! 블록마다 배율을 다시 양자화한 GGUF 형식(Q5_K, Q6_K)을 f32로 푼다. Q4_K는 커널이 그대로 곱한다. 한 블록은 값 256개다.
 
 use crate::kernels::{Pool, Shared, Source, vec::f16_to_f32};
 
@@ -20,16 +20,16 @@ fn half(bytes: &[u8]) -> f32 {
     f16_to_f32(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
-/// 값 64개마다 32바이트에 나뉘어 있는 4비트 값을 푼다. `high`가 있으면 다섯째 비트를 더한다.
-fn four_bits(block: &[u8], values: &[u8], high: Option<&[u8]>, out: &mut [f32]) {
+/// 아래 4비트는 값 64개마다 32바이트에 나뉘어 있고, 다섯째 비트는 따로 모여 있다.
+fn five_bits(block: &[u8], out: &mut [f32]) {
     let (scale, min) = (half(block), half(&block[2..]));
+    let (high, values) = (&block[16..48], &block[48..]);
     let groups = values.as_chunks::<32>().0.iter().flat_map(|values| [(0, values), (4, values)]);
     for ((index, (shift, values)), out) in groups.enumerate().zip(out.as_chunks_mut::<32>().0) {
         let (own_scale, own_min) = scale_and_min(&block[4..16], index);
         let (scale, min) = (scale * own_scale, min * own_min);
-        for (at, (out, value)) in out.iter_mut().zip(values).enumerate() {
-            let high = high.map_or(0, |high| (high[at] >> index & 1) << 4);
-            *out = scale * f32::from(value >> shift & 15 | high) - min;
+        for ((out, value), high) in out.iter_mut().zip(values).zip(high) {
+            *out = scale * f32::from(value >> shift & 15 | (high >> index & 1) << 4) - min;
         }
     }
 }
@@ -50,7 +50,6 @@ fn six_bits(block: &[u8], out: &mut [f32]) {
 /// 다른 형식이면 `None`.
 pub fn unpack(pool: &mut Pool, source: Source) -> Option<Vec<f32>> {
     let (bytes, size) = match source {
-        Source::Q4K(bytes) => (bytes, 144),
         Source::Q5K(bytes) => (bytes, 176),
         Source::Q6K(bytes) => (bytes, 210),
         _ => return None,
@@ -64,8 +63,7 @@ pub fn unpack(pool: &mut Pool, source: Source) -> Option<Vec<f32>> {
             // SAFETY: 블록마다 쓰는 범위가 겹치지 않는다.
             let out = unsafe { shared.get_mut(index * BLOCK..(index + 1) * BLOCK) };
             match source {
-                Source::Q4K(_) => four_bits(block, &block[16..], None, out),
-                Source::Q5K(_) => four_bits(block, &block[48..], Some(&block[16..48]), out),
+                Source::Q5K(_) => five_bits(block, out),
                 _ => six_bits(block, out),
             }
         }

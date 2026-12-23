@@ -56,6 +56,9 @@ struct Inner {
     work: Line<AtomicU64>,
     /// 지금 단계에서 끝난 양.
     done: Line<AtomicUsize>,
+    /// 단계가 넘어가거나 일하는 스레드가 줄 때마다 늘어난다. 기다리는 스레드가 `work`를 지켜보면, 조각을 가져갈 때마다 그
+    /// cache line을 서로 빼앗는다.
+    signal: Line<AtomicU64>,
     /// 다른 스레드를 기다리다가 잠든 스레드의 수.
     sleepers: AtomicUsize,
     lock: Mutex<()>,
@@ -90,6 +93,7 @@ impl Pool {
             stop: AtomicBool::new(false),
             work: Line::default(),
             done: Line::default(),
+            signal: Line::default(),
             sleepers: AtomicUsize::new(0),
             lock: Mutex::new(()),
             changed: Condvar::new(),
@@ -140,7 +144,7 @@ impl Pool {
         }
         execute(inner, 0, phase, job);
         inner.gate.0.fetch_and(!OPEN, SeqCst);
-        wait_until(inner, &inner.gate.0, |gate| gate & ACTIVE == 0);
+        wait_until(inner, || inner.gate.0.load(SeqCst) & ACTIVE == 0);
     }
 }
 
@@ -186,7 +190,7 @@ fn serve(inner: &Inner, index: usize) {
             execute(inner, index, job.phase, &*job.task);
         }
         inner.gate.0.fetch_sub(1, SeqCst);
-        wake_sleepers(inner);
+        announce(inner);
     }
 }
 
@@ -224,31 +228,38 @@ fn wait_for_job(inner: &Inner, index: usize, seen: u64) -> u64 {
     now >> 32
 }
 
-/// `value`가 조건에 맞을 때까지 기다린다. 처음에는 지켜보고, 오래 걸리면 잠든다.
-fn wait_until(inner: &Inner, value: &AtomicU64, ready: impl Fn(u64) -> bool) {
-    let mut now = value.load(Acquire);
-    if ready(now) {
+/// `ready`가 참이 될 때까지 기다린다. 처음에는 지켜보고, 오래 걸리면 잠든다. `ready`가 읽는 값을 바꾼 스레드는
+/// [`announce`]를 부른다.
+fn wait_until(inner: &Inner, ready: impl Fn() -> bool) {
+    // `signal`을 먼저 읽는다. 그 뒤에 `ready`가 거짓이면 값이 바뀔 때 `signal`도 이 값에서 바뀐다.
+    let mut signal = inner.signal.0.load(SeqCst);
+    if ready() {
         return;
     }
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
-        now = watch(value, now);
-        if ready(now) {
-            return;
+        let now = watch(&inner.signal.0, signal);
+        if now != signal {
+            signal = now;
+            if ready() {
+                return;
+            }
         }
     }
     // 값을 바꾸는 스레드는 값을 쓴 뒤 `sleepers`를 읽고, 여기서는 반대로 한다. 모두 SeqCst라서 적어도 한쪽은 상대가 쓴 값을
     // 본다.
     inner.sleepers.fetch_add(1, SeqCst);
     let mut guard = inner.lock.lock().unwrap();
-    while !ready(value.load(SeqCst)) {
+    while !ready() {
         guard = inner.changed.wait(guard).unwrap();
     }
     drop(guard);
     inner.sleepers.fetch_sub(1, Relaxed);
 }
 
-fn wake_sleepers(inner: &Inner) {
+/// 기다리는 스레드에 값이 바뀌었음을 알린다.
+fn announce(inner: &Inner) {
+    inner.signal.0.fetch_add(1, SeqCst);
     if inner.sleepers.load(SeqCst) > 0 {
         // lock을 얻으면, 바뀌기 전의 값을 읽은 스레드는 이미 `wait`에 들어가 있다.
         drop(inner.lock.lock().unwrap());
@@ -341,11 +352,11 @@ impl Worker<'_> {
             // 나눈 일이 없으면 먼저 온 스레드가 넘긴다. 실패하면 이미 넘어간 것이다.
             let word = u64::from(phase) << 32;
             if self.inner.work.0.compare_exchange(word, next_phase(phase), SeqCst, Relaxed).is_ok() {
-                wake_sleepers(self.inner);
+                announce(self.inner);
             }
             return;
         }
-        wait_until(self.inner, &self.inner.work.0, |word| (word >> 32) as u32 != phase);
+        wait_until(self.inner, || (self.inner.work.0.load(SeqCst) >> 32) as u32 != phase);
     }
 
     /// `0..total`을 `step`씩 나눈 조각을 먼저 끝난 스레드가 더 가져간다. 코어마다 속도가 달라도 함께 끝난다.
@@ -370,13 +381,13 @@ const fn next_phase(phase: u32) -> u64 {
     (phase.wrapping_add(1) as u64) << 32
 }
 
-/// [`Worker::chunks`]가 나눠 주는 조각. 다음 조각을 달라고 하거나 버려지면 앞의 조각이 끝난 것으로 본다.
+/// [`Worker::chunks`]가 나눠 주는 조각. 남은 조각이 없거나 이 값이 버려지면 가져간 조각이 모두 끝난 것으로 본다.
 pub struct Chunks<'a> {
     inner: &'a Inner,
     phase: u32,
     total: usize,
     step: usize,
-    /// 가져가서 아직 끝내지 않은 조각의 크기.
+    /// 가져간 조각의 크기를 더한 것. 조각마다 `Inner::done`에 더하면 짧은 조각에서는 그 비용이 드러나므로 끝에서 한 번 더한다.
     taken: usize,
 }
 
@@ -386,10 +397,10 @@ impl Chunks<'_> {
         if taken == 0 || self.inner.done.0.fetch_add(taken, AcqRel) + taken < self.total {
             return;
         }
-        // 마지막 조각을 끝낸 스레드가 다음 단계를 연다. 이 단계의 조각이 남아 있지 않으므로 `done`을 쓰는 스레드가 없다.
+        // 마지막으로 끝낸 스레드가 다음 단계를 연다. 이 단계의 조각이 남아 있지 않으므로 `done`을 쓰는 스레드가 없다.
         self.inner.done.0.store(0, Relaxed);
         self.inner.work.0.store(next_phase(self.phase), SeqCst);
-        wake_sleepers(self.inner);
+        announce(self.inner);
     }
 }
 
@@ -397,18 +408,18 @@ impl Iterator for Chunks<'_> {
     type Item = Range<usize>;
 
     fn next(&mut self) -> Option<Range<usize>> {
-        self.finish();
         let work = &self.inner.work.0;
         let mut word = work.load(Acquire);
         loop {
             let start = word as u32 as usize;
             if (word >> 32) as u32 != self.phase || start >= self.total {
+                self.finish();
                 return None;
             }
             let taken = self.step.min(self.total - start);
             match work.compare_exchange_weak(word, word + taken as u64, AcqRel, Acquire) {
                 Ok(_) => {
-                    self.taken = taken;
+                    self.taken += taken;
                     return Some(start..start + taken);
                 }
                 Err(now) => word = now,

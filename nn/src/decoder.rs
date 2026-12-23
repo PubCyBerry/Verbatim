@@ -94,6 +94,9 @@ struct Buffers {
     best: Vec<u32>,
 }
 
+/// 다음 토큰의 점수를 한 번에 계산하는 자리의 수. 점수는 자리마다 어휘의 크기만큼 커서 모두 남기지 않는다.
+const SCORED: usize = 16;
+
 /// decoder의 가중치와 전사 한 번의 상태.
 pub struct Decoder {
     config: DecoderConfig,
@@ -248,7 +251,7 @@ impl Decoder {
         grow(&mut b.hidden, count * c.width);
         grow(&mut b.wide, count * wide_width.unwrap_or(0));
         grow(&mut b.inner, count * inner_width);
-        grow(&mut b.logits, wanted * c.vocab);
+        grow(&mut b.logits, wanted.min(SCORED) * c.vocab);
         grow(&mut b.weights, pool.threads() * c.max_tokens.max(self.frames));
         grow(&mut b.best, wanted);
         let matrices = self.layers.iter().flat_map(|layer| [&layer.self_in, &layer.self_out, &layer.ff_out]);
@@ -284,15 +287,19 @@ impl Decoder {
                 for (index, layer) in layers.iter().enumerate() {
                     pass.layer(worker, index, layer);
                 }
-                for index in worker.chunks(wanted, 1).map(|range| range.start) {
-                    let state = pass.state.get(pass.row(from + index, c.width));
-                    vec::rms_norm(state, norm, c.eps, pass.hidden.get_mut(pass.row(index, c.width)));
-                }
-                worker.barrier();
-                embedding.mul(worker, pass.hidden, wanted, logits, pass.scratch);
-                for index in worker.chunks(wanted, 1).map(|range| range.start) {
-                    let row = vec::argmax(logits.get(pass.row(index, c.vocab)));
-                    best.get_mut(index..index + 1)[0] = row as u32;
+                for start in (0..wanted).step_by(SCORED) {
+                    let count = SCORED.min(wanted - start);
+                    for index in worker.chunks(count, 1).map(|range| range.start) {
+                        let state = pass.state.get(pass.row(from + start + index, c.width));
+                        vec::rms_norm(state, norm, c.eps, pass.hidden.get_mut(pass.row(index, c.width)));
+                    }
+                    worker.barrier();
+                    embedding.mul(worker, pass.hidden, count, logits, pass.scratch);
+                    for index in worker.chunks(count, 1).map(|range| range.start) {
+                        let row = vec::argmax(logits.get(pass.row(index, c.vocab)));
+                        best.get_mut(start + index..start + index + 1)[0] = row as u32;
+                    }
+                    worker.barrier();
                 }
             }
         });
@@ -300,9 +307,37 @@ impl Decoder {
         &self.buffers.best[..wanted]
     }
 
-    /// 마지막 [`advance`](Self::advance)가 `index`번째 결과를 고른 점수.
+    /// 마지막 [`advance`](Self::advance)가 결과를 `count`개 냈을 때 그 가운데 `index`번째를 고른 점수. 마지막 묶음의 점수만
+    /// 남아 있으므로 `count`가 16 이하일 때 쓴다.
     pub fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
+    }
+
+    /// 계산에 쓰는 메모리를 돌려준다. 상태도 비운다.
+    pub fn trim(&mut self) {
+        self.buffers = Buffers::default();
+        // 0으로 채운 큰 배열은 처음 쓸 때까지 메모리를 차지하지 않는다.
+        self.self_keys = vec![0.0; self.self_keys.len()];
+        self.self_values = vec![0.0; self.self_values.len()];
+        (self.cross_keys, self.cross_values) = (Vec::new(), Vec::new());
+        (self.frames, self.len) = (0, 0);
+    }
+
+    /// 항목마다 차지하는 바이트. self-attention의 상태는 가장 길 때의 크기다.
+    pub fn memory(&self) -> Vec<(&'static str, usize)> {
+        let layer = |layer: &Layer| {
+            let cross = layer.cross.as_ref().map_or(0, |c| [&c.query, &c.input, &c.out].map(size).iter().sum());
+            cross + [&layer.self_in, &layer.self_out, &layer.ff_in, &layer.ff_out].map(size).iter().sum::<usize>()
+        };
+        let b = &self.buffers;
+        let floats = [&b.state, &b.hidden, &b.wide, &b.inner, &b.logits, &b.weights].map(|v| size_of_val(&v[..]));
+        vec![
+            ("decoder: layers", self.layers.iter().map(layer).sum()),
+            ("decoder: embedding", size(&self.embedding)),
+            ("decoder: self-attention state", 2 * size_of_val(&self.self_keys[..])),
+            ("decoder: cross-attention state", 2 * size_of_val(&self.cross_keys[..])),
+            ("decoder: buffers", floats.iter().sum::<usize>() + b.scratch.len()),
+        ]
     }
 }
 
@@ -454,6 +489,11 @@ impl Pass<'_> {
 
 /// head 하나의 크기의 한도.
 const MAX_HEAD_WIDTH: usize = 256;
+
+/// 다시 놓은 가중치의 바이트 수.
+pub(crate) fn size(matrix: &Matrix) -> usize {
+    matrix.bytes().len()
+}
 
 pub(crate) fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
     if buffer.len() < len {

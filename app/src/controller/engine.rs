@@ -197,8 +197,13 @@ impl Controller {
             }
             started = Instant::now();
         }
-        let asr = Asr::open(&self.files.path(model), settings.threads, Placement::Cpu)?;
+        let asr = self.open_asr(model, settings.threads, Placement::Cpu)?;
         Ok((asr, millis(started)))
+    }
+
+    fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
+        let open = if self.old_engine.load(Ordering::Relaxed) { Asr::open_cpp } else { Asr::open };
+        open(&self.files.path(model), threads, placement)
     }
 
     /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
@@ -206,7 +211,7 @@ impl Controller {
         let npu = model.npu.ok_or("no NPU encoder for this model")?;
         let recorded = Recorded { prefs: &self.prefs, call: DriverCall::Model(model.id.to_owned()) };
         recorded.enter();
-        let opened = Asr::open(&self.files.path(model), threads, Placement::Npu(&self.files.npu_dir(npu)));
+        let opened = self.open_asr(model, threads, Placement::Npu(&self.files.npu_dir(npu)));
         recorded.exit();
         let mut asr = opened?;
         asr.first_run = Some(Box::new(recorded));

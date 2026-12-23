@@ -13,7 +13,11 @@ use std::{
 };
 
 use verbatim_nn::{
-    cohere::{Boundary, Config, Ctc, DECODER, Encoder, Labels, Options, Previous, Scores, Session, Style, Word},
+    audio::{Mel, MelConfig},
+    cohere::{
+        Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Previous, Scores, Session,
+        Style, Word,
+    },
     decoder::Decoder,
     generate::{Pools, Stop, generate},
     gguf::Gguf,
@@ -122,11 +126,16 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         assert_eq!(tokens.pop(), Some(config.decoder.end));
         assert_eq!(tokenizer.decode(&tokens), case.text(), "{}", case.name());
         let sequence = [&prompt[..], &tokens].concat();
-        let batch = decoder.advance(&mut pool, &sequence, 0).to_vec();
+        // 점수는 한 번에 16자리까지 남으므로 나눠 넣는다.
+        let (mut batch, mut together) = (Vec::new(), Vec::new());
+        for tokens in sequence.chunks(16) {
+            batch.extend(decoder.advance(&mut pool, tokens, 0));
+            together.extend((0..tokens.len()).map(|index| decoder.logits(index).to_vec()));
+        }
         assert_eq!(batch.len(), rows.len());
         let (mut worst, mut sum) = (0.0f32, 0.0);
-        for (index, row) in rows.iter().enumerate() {
-            for (own, reference) in decoder.logits(index).iter().zip(*row) {
+        for (own, row) in together.iter().zip(&rows) {
+            for (own, reference) in own.iter().zip(*row) {
                 worst = worst.max((own - reference).abs());
                 sum += f64::from((own - reference).powi(2));
             }
@@ -136,7 +145,8 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         assert_eq!(batch[prompt.len() - 1..], [&tokens[..], &[config.decoder.end]].concat(), "{}", case.name());
 
         // 하나씩 넣어도 비트까지 같다.
-        let together: Vec<_> = (0..batch.len()).map(|index| decoder.logits(index).to_vec()).collect();
+        decoder.truncate(0);
+        assert_eq!(decoder.advance(&mut pool, &sequence, 0), batch);
         decoder.truncate(0);
         for (token, together) in sequence.iter().zip(&together) {
             decoder.advance(&mut pool, &[*token], 0);
@@ -314,11 +324,76 @@ fn the_session_gives_the_same_transcripts() {
         assert_eq!(again.passes, 1);
         let stopped = session.transcribe(&pcm, &options, &AtomicBool::new(true)).unwrap();
         assert_eq!((stopped.stop, stopped.text.as_str()), (Stop::Aborted, ""));
+        // 메모리를 돌려준 뒤에도 결과가 같다.
+        session.trim();
+        assert_eq!(session.transcribe(&pcm, &options, &go).unwrap().text, result.text);
         println!(
             "{}: {} passes, then 1; {own} and {aligned} of {} words moved",
             case.name(),
             result.passes,
             result.words.len()
         );
+    }
+}
+
+/// 정한 일에서 실패하는, crate 밖의 encoder. 그 전까지는 기준값을 돌려준다.
+struct Failing {
+    /// decoder의 입력, CTC head의 입력, 단어 경계 head의 입력. 비어 있으면 encoder부터 실패한다.
+    outputs: Option<[Vec<f32>; 3]>,
+}
+
+impl ExternalEncoder for Failing {
+    fn encode(&mut self, _mel: &[f32], heads: bool, out: &mut Output) -> verbatim_nn::Result<bool> {
+        let fill = |out: &mut [f32], from: &[f32]| out.copy_from_slice(&from[..out.len()]);
+        let [encoded, ctc, boundary] = self.outputs.as_ref().ok_or("the device is gone")?;
+        fill(&mut out.encoded, encoded);
+        if heads {
+            fill(&mut out.ctc, ctc);
+            fill(&mut out.boundary, boundary);
+        }
+        Ok(true)
+    }
+
+    fn boundary(&mut self, _scores: &mut [[f32; 2]]) -> verbatim_nn::Result<bool> {
+        Err("the device is gone".into())
+    }
+}
+
+#[test]
+#[ignore = "needs model files"]
+fn the_cpu_takes_over_when_the_external_encoder_fails() {
+    let Some(case) = Case::all().into_iter().find(|case| case.name().contains("ko10")) else { return };
+    let gguf = Gguf::open(&case.model).unwrap();
+    let layer = |index: usize| case.floats(&format!("enc.block.{index}.out"));
+    let recorded =
+        [case.floats("dec.enc_out"), layer(Ctc::layer(&gguf).unwrap()), layer(Boundary::layer(&gguf).unwrap())];
+    let options = Options { language: Some(&case.language), style: case.style, words: true };
+    for outputs in [None, Some(recorded)] {
+        let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs }))).unwrap();
+        assert!(session.has_external());
+        for failures in [1, 0] {
+            let result = session.transcribe(&case.pcm(), &options, &AtomicBool::new(false)).unwrap();
+            assert_eq!(result.text, case.text());
+            assert_eq!(result.words.len(), case.words().len());
+            assert_eq!(result.failures.len(), failures, "{:?}", result.failures);
+            assert!(!session.has_external());
+        }
+    }
+}
+
+/// 이 crate가 계산한 mel과 기준값의 차이.
+#[test]
+#[ignore = "needs model files"]
+fn the_mel_is_the_same() {
+    for case in Case::all() {
+        let gguf = Gguf::open(&case.model).unwrap();
+        let config = MelConfig::read(&gguf).unwrap();
+        let expected = case.mel(config.n_mels);
+        let mut own = Vec::new();
+        Mel::new(config).unwrap().compute(&case.pcm(), 0, &mut own).unwrap();
+        assert_eq!(own.len(), expected.len(), "{}", case.name());
+        let error = own.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        println!("{}: mel max error {error:.6}", case.name());
+        assert!(error < 0.01);
     }
 }
