@@ -1,0 +1,28 @@
+//! 페이지마다 파일 하나.
+
+mod dictation;
+pub mod dictionary;
+pub mod history;
+mod home;
+mod models;
+mod record;
+mod settings;
+mod tuning;
+
+use crate::{
+    data::Data,
+    page::{Page, PageName},
+};
+
+pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
+    match name {
+        PageName::Home => Box::<home::Home>::default(),
+        PageName::History => Box::<history::History>::default(),
+        PageName::Dictionary => Box::new(dictionary::Dictionary),
+        PageName::Settings => Box::<settings::Settings>::default(),
+        PageName::Models => Box::<models::Models>::default(),
+        PageName::Tuning => Box::<tuning::Tuning>::default(),
+        PageName::Dictation => Box::new(dictation::Dictation::new(data)),
+        PageName::Record(id) => Box::new(record::Record::new(id)),
+    }
+}

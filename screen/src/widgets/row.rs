@@ -1,0 +1,276 @@
+//! 묶음 안의 줄.
+
+use verbatim_core::{
+    haptic::Haptic,
+    ipc::Command,
+    paint::{Face, Icon, Rect},
+    state::Transfer,
+};
+
+use super::{BODY, Button, CAPTION, Living, Side, Slider, Words, live, narrowest};
+use crate::{
+    item::{Act, Id, Item, Look, Order, Press, Role},
+    page::Room,
+};
+
+/// 줄의 가장 작은 높이, 안쪽의 여백, 놓인 것 사이의 폭(dp).
+const HEIGHT: f32 = 56.0;
+const PAD_X: f32 = 16.0;
+const PAD_Y: f32 = 12.0;
+const GAP: f32 = 12.0;
+
+/// 줄 끝의 작은 아이콘과, 그 아이콘이 여백 쪽으로 나가는 폭(dp).
+const CHEVRON: f32 = 18.0;
+const CHEVRON_OUT: f32 = 4.0;
+
+/// 스위치를 눌러 `on`이 되었을 때 하는 일.
+pub fn flip(on: bool, command: Command) -> Vec<Act> {
+    let feel = Order::Feel(if on { Haptic::On } else { Haptic::Off });
+    vec![Act::Do(feel), Act::Do(Order::Ask(command))]
+}
+
+/// 묶음 안의 한 줄. `number`는 페이지 안에서 겹치지 않아야 한다.
+#[derive(Clone, Debug)]
+pub struct Row {
+    number: u64,
+    title: String,
+    detail: String,
+    /// 설명이 실패한 이유인지 여부.
+    failed: bool,
+    /// 제목 아래에 놓는 진행 막대.
+    below: Option<Transfer>,
+    value: String,
+    tail: Tail,
+    act: Option<Act>,
+}
+
+/// 줄의 오른쪽 끝에 놓는 것.
+#[derive(Clone, Debug)]
+enum Tail {
+    None,
+    /// 누르면 열린다는 표시.
+    Open,
+    Switch(bool),
+    Button(Button),
+    Progress(Transfer),
+    /// 제목의 아래에 놓는다.
+    Slider(Slider),
+}
+
+impl Row {
+    /// 읽기만 하는 줄.
+    pub fn new(number: u64, title: impl Into<String>) -> Self {
+        let (detail, value) = (String::new(), String::new());
+        Self { number, title: title.into(), detail, failed: false, below: None, value, tail: Tail::None, act: None }
+    }
+
+    /// 제목 아래에 적는 설명.
+    pub fn detail(self, detail: impl Into<String>) -> Self {
+        Self { detail: detail.into(), ..self }
+    }
+
+    /// 제목 아래에 적는 실패한 이유.
+    pub fn failed(self, reason: impl Into<String>) -> Self {
+        Self { detail: reason.into(), failed: true, ..self }
+    }
+
+    /// 제목 아래에 놓는 진행 상황. 오른쪽에 버튼을 함께 둘 때 쓴다.
+    pub fn below(self, transfer: Transfer) -> Self {
+        Self { below: Some(transfer), ..self }
+    }
+
+    /// 오른쪽에 적는 지금 값.
+    pub fn value(self, value: impl Into<String>) -> Self {
+        Self { value: value.into(), ..self }
+    }
+
+    /// 누르면 다른 화면이나 창이 열린다.
+    pub fn opens(self, act: Act) -> Self {
+        Self { tail: Tail::Open, act: Some(act), ..self }
+    }
+
+    /// 줄 전체를 눌러 켜고 끈다. 누르면 페이지가 `Act::Own("switch", number)`를 받는다.
+    pub fn switch(self, on: bool) -> Self {
+        let act = Some(Act::Own("switch", self.number));
+        Self { tail: Tail::Switch(on), act, ..self }
+    }
+
+    /// 끌어서 값을 고른다. 페이지는 [`crate::Page::dragged`]에서 받은 것을 [`Living::drag`]에, [`crate::Page::adjusted`]에서 받은 것을
+    /// [`Living::adjust`]에 넘긴다.
+    pub fn slider(self, slider: Slider) -> Self {
+        Self { tail: Tail::Slider(slider), ..self }
+    }
+
+    /// 줄 안의 작은 버튼. 줄은 눌리지 않는다.
+    pub fn button(self, text: impl Into<String>, act: Act) -> Self {
+        let button = Button::new(Id("button", self.number), text, act).small();
+        Self { tail: Tail::Button(button), ..self }
+    }
+
+    /// 줄 안의 버튼을 누를 수 있는지 여부.
+    pub fn enabled(self, enabled: bool) -> Self {
+        let tail = match self.tail {
+            Tail::Button(button) => Tail::Button(button.enabled(enabled)),
+            tail => tail,
+        };
+        Self { tail, ..self }
+    }
+
+    /// 오른쪽에 놓는 진행 상황.
+    pub fn progress(self, transfer: Transfer) -> Self {
+        Self { tail: Tail::Progress(transfer), ..self }
+    }
+
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// `at`에 놓고 높이를 돌려준다.
+    pub(super) fn place(
+        mut self,
+        at: (f32, f32),
+        width: f32,
+        living: &mut Living,
+        room: &mut Room,
+        items: &mut Vec<Item>,
+    ) -> f32 {
+        if let Tail::Slider(slider) = self.tail {
+            return self.place_slider(slider, at, width, living, room, items);
+        }
+        let (pad_x, pad_y, gap, colors) = (room.dp(PAD_X), room.dp(PAD_Y), room.dp(GAP), room.colors);
+        let inner = width - pad_x * 2.0;
+        if let Tail::Button(button) = &self.tail {
+            let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
+            let size = button.size(room);
+            if inner - gap - size.0 < least {
+                // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다.
+                let button = button.clone();
+                self.tail = Tail::None;
+                let height = self.place(at, width, living, room, items) - pad_y + room.dp(8.0);
+                items.push(button.place((at.0 + pad_x, at.1 + height), None, room));
+                return height + size.1 + pad_y;
+            }
+        }
+        // 오른쪽 끝에 놓는 것과, 그 앞에 비우는 폭.
+        let bar = (inner * 0.45).round();
+        let tail = match &self.tail {
+            Tail::None | Tail::Slider(_) => 0.0,
+            Tail::Open => room.dp(CHEVRON - CHEVRON_OUT) + gap,
+            Tail::Switch(_) => room.dp(live::SWITCH.0) + gap,
+            Tail::Button(button) => button.size(room).0 + gap,
+            Tail::Progress(_) => bar + gap,
+        };
+        let space = inner - tail;
+        // 값이 길면 제목은 가장 긴 낱말의 폭까지 줄고, 그다음에는 값이 줄을 나눈다.
+        let own = if self.value.is_empty() { 0.0 } else { room.line(&self.value, BODY).width };
+        let (value_width, title_width) = if own > 0.0 {
+            let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
+            let value = own.min((space - gap - least).max(space / 4.0)).ceil();
+            (value, space - gap - value)
+        } else {
+            (0.0, space)
+        };
+        let title = Words::new(&self.title, BODY, title_width, room);
+        let detail = (!self.detail.is_empty()).then(|| Words::new(&self.detail, CAPTION, title_width, room));
+        let value = (own > 0.0).then(|| Words::new(&self.value, BODY, value_width, room));
+        let under = self.below.map(|below| (below, room.dp(8.0), Living::progress_height(below, title_width, room)));
+        let left_height = title.height()
+            + detail.as_ref().map_or(0.0, Words::height)
+            + under.map_or(0.0, |(_, gap, tall)| gap + tall);
+        let mut tallest = left_height.max(value.as_ref().map_or(0.0, Words::height));
+        if let Tail::Progress(transfer) = &self.tail {
+            tallest = tallest.max(Living::progress_height(*transfer, bar, room));
+        }
+        let height = (tallest + pad_y * 2.0).max(room.dp(HEIGHT));
+
+        let (chevron, out) = (room.dp(CHEVRON), room.dp(CHEVRON_OUT));
+        let opens = matches!(self.tail, Tail::Open);
+        let look = Look::paint(|painter| {
+            let top = (height - left_height) / 2.0;
+            title.draw(painter, (pad_x, top), title_width, Side::Start, colors.ink);
+            if let Some(detail) = &detail {
+                let color = if self.failed { colors.danger } else { colors.ink_2 };
+                detail.draw(painter, (pad_x, top + title.height()), title_width, Side::Start, color);
+            }
+            if let Some(value) = &value {
+                let at = (pad_x + title_width + gap, (height - value.height()) / 2.0);
+                value.draw(painter, at, value_width, Side::End, colors.ink_2);
+            }
+            if opens {
+                // 왼쪽을 가리키는 아이콘을 반 바퀴 돌린다.
+                let center = (width - pad_x + out - chevron / 2.0, height / 2.0);
+                painter.icon(Icon::Left, center, chevron, 180.0, colors.ink_3);
+            }
+        });
+        let role = match (&self.tail, &self.act) {
+            (Tail::Switch(_), _) => Role::Switch,
+            (_, Some(_)) => Role::Button,
+            _ => Role::Text,
+        };
+        let name = if self.detail.is_empty() { self.title } else { format!("{}, {}", self.title, self.detail) };
+        let mut item = Item::new(Id("row", self.number), Rect::new(at.0, at.1, width, height), look).node(role, name);
+        if let Some(node) = &mut item.node {
+            node.value = (!self.value.is_empty()).then_some(self.value);
+            node.on = if let Tail::Switch(on) = self.tail { Some(on) } else { None };
+        }
+        if let Some(act) = self.act {
+            item = item.act(act, Press::Wide);
+        }
+        let index = items.len();
+        items.push(item);
+
+        if let Some((transfer, _, tall)) = under {
+            let bottom = at.1 + ((height + left_height) / 2.0).round();
+            items.extend(living.progress(self.number, transfer, (at.0 + pad_x, bottom - tall), title_width, room));
+        }
+        let right = at.0 + width - pad_x;
+        let middle = |tall: f32| at.1 + ((height - tall) / 2.0).round();
+        match self.tail {
+            Tail::Switch(on) => {
+                let at = (right - room.dp(live::SWITCH.0), middle(room.dp(live::SWITCH.1)));
+                let Look::Marks(marks) = std::mem::replace(&mut items[index].look, Look::none()) else { return height };
+                let (item, look) = living.switch(self.number, on, marks, at, room);
+                items[index].look = look;
+                items.push(item);
+            }
+            Tail::Button(button) => {
+                let size = button.size(room);
+                items.push(button.place((right - size.0, middle(size.1)), None, room));
+            }
+            Tail::Progress(transfer) => {
+                let at = (right - bar, middle(Living::progress_height(transfer, bar, room)));
+                items.extend(living.progress(self.number, transfer, at, bar, room));
+            }
+            Tail::None | Tail::Open | Tail::Slider(_) => {}
+        }
+        height
+    }
+
+    fn place_slider(
+        &self,
+        slider: Slider,
+        at: (f32, f32),
+        width: f32,
+        living: &mut Living,
+        room: &mut Room,
+        items: &mut Vec<Item>,
+    ) -> f32 {
+        let (pad_x, pad_y, gap, colors) = (room.dp(PAD_X), room.dp(PAD_Y), room.dp(GAP), room.colors);
+        let inner = width - pad_x * 2.0;
+        let shown = living.shown(self.number, slider);
+        let value = Words::single(&shown, Face { even_digits: true, ..BODY }, room);
+        let title = Words::new(&self.title, BODY, inner - gap - value.width(), room);
+        let line = title.height().max(value.height());
+        let head = pad_y + line;
+        let middle = |words: &Words| pad_y + (line - words.height()) / 2.0;
+        let look = Look::paint(|painter| {
+            title.draw(painter, (pad_x, middle(&title)), inner, Side::Start, colors.ink);
+            value.draw(painter, (pad_x, middle(&value)), inner, Side::End, colors.ink_2);
+        });
+        // 이름과 값은 슬라이더가 읽는다.
+        items.push(Item::new(Id("row", self.number), Rect::new(at.0, at.1, width, head), look));
+        let rail = Rect::new(at.0 + pad_x, at.1 + head, inner, room.dp(live::RAIL));
+        items.push(living.slider(self.number, slider, &self.title, rail, room));
+        head + rail.h + room.dp(8.0)
+    }
+}

@@ -1,0 +1,364 @@
+use verbatim_core::{
+    paint::{Bounds, LayerId, Letter, Pose, Ruler, Spot},
+    record::Record,
+    settings::Settings,
+    state::{Session, State},
+};
+
+use super::*;
+use crate::{
+    Calendar, Screen, Shape, Stage, Touch, TouchKind,
+    fake::{FakeCalendar, FakeStage},
+    mark::Mark,
+};
+
+const SHAPE: Shape = Shape {
+    width: 360.0,
+    height: 800.0,
+    density: 1.0,
+    insets: [24.0, 0.0, 16.0, 0.0],
+    typing: false,
+    dark: false,
+    reduced: false,
+};
+
+const HOUR: u64 = 3_600_000;
+
+fn ms(ms: u64) -> Time {
+    Time::from_millis(ms)
+}
+
+fn summary(id: u64, preview: &str) -> Summary {
+    Summary { id, preview: preview.to_owned(), audio_ms: 65_000, ..Summary::default() }
+}
+
+/// 한 시간마다 하나씩, 새것부터. 글은 한 줄인 것과 두 줄인 것이 섞여 있다.
+fn records(count: u64) -> Vec<Summary> {
+    let long = "다음 주 발표 자료는 목요일까지 만들고 그다음에 같이 보기로 해요.";
+    let record = |i: u64| {
+        summary(FakeCalendar.now() - i * HOUR, &format!("{i}번 {}", if i.is_multiple_of(3) { long } else { "네" }))
+    };
+    (0..count).map(record).collect()
+}
+
+struct Rig {
+    screen: Screen,
+    stage: FakeStage,
+    now: u64,
+}
+
+impl Rig {
+    fn new(records: Vec<Summary>) -> Self {
+        let mut rig = Self { screen: Screen::new(Box::new(FakeCalendar), SHAPE), stage: FakeStage::new(), now: 0 };
+        rig.send(Event::Records(records));
+        rig.screen.go(Act::Open(PageName::History), ms(0));
+        rig.settle();
+        rig.screen.take_orders();
+        rig
+    }
+
+    fn send(&mut self, event: Event) {
+        self.screen.apply(event, ms(self.now));
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3_000 {
+            match self.screen.frame(ms(self.now), &mut self.stage) {
+                Next::Vsync => self.now += 8,
+                Next::At(at) => self.now = (at.as_millis() as u64).max(self.now + 1),
+                Next::Rest => return,
+            }
+        }
+        panic!("it never rests");
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect()
+    }
+
+    /// `name`으로 시작하는 것의 가운데를 누른다.
+    fn tap(&mut self, name: &str) {
+        let found = self.screen.nodes().iter().find(|placed| placed.node.name.starts_with(name));
+        let (x, y) = found.unwrap_or_else(|| panic!("no {name}: {:?}", self.names())).rect.center();
+        for kind in [TouchKind::Down, TouchKind::Up] {
+            self.screen.touch(Touch { kind, pointer: 0, x, y, at: ms(self.now) });
+            self.now += 20;
+        }
+    }
+
+    /// 화면에 보이는 글.
+    fn texts(&self) -> Vec<String> {
+        fn walk(marks: Vec<Mark>, found: &mut Vec<String>) {
+            for mark in marks {
+                match mark {
+                    Mark::Glyphs { text, range, .. } => found.push(String::from_utf16_lossy(&text.units()[range])),
+                    Mark::Posed { marks, .. } => walk(marks, found),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let shown = self.stage.placed().into_iter().filter(|(pose, _)| pose.alpha > 0.0);
+        shown.for_each(|(_, marks)| walk(marks, &mut found));
+        found
+    }
+}
+
+#[test]
+fn records_are_grouped_by_day() {
+    let rig = Rig::new(records(12));
+    let names = rig.names();
+    assert_eq!(&names[..4], ["기록", "찾기", "오늘", &names[3]]);
+    assert!(names[3].starts_with("0번 다음 주 발표 자료는") && names[3].ends_with(", 9:00, 1분 5초"), "{}", names[3]);
+    // 지금은 9시이므로 열 번째 기록까지가 오늘이다.
+    let yesterday = names.iter().position(|name| name == "어제").unwrap();
+    assert!(names[yesterday - 1].starts_with("9번") && names[yesterday + 1].starts_with("10번"));
+}
+
+#[test]
+fn a_long_list_makes_only_the_rows_near_the_screen() {
+    let mut rig = Rig::new(records(3_000));
+    let near = rig.names().len();
+    assert!(near < 30, "{near} items");
+    // 끝까지 던져도 층은 늘지 않는다.
+    let layers = rig.stage.layers.len();
+    for _ in 0..12 {
+        for (kind, y) in
+            [(TouchKind::Down, 700.0), (TouchKind::Move, 500.0), (TouchKind::Move, 100.0), (TouchKind::Up, 100.0)]
+        {
+            rig.now += 8;
+            rig.screen.touch(Touch { kind, pointer: 0, x: 100.0, y, at: ms(rig.now) });
+        }
+        for _ in 0..20 {
+            rig.now += 16;
+            rig.screen.frame(ms(rig.now), &mut rig.stage);
+            assert!(rig.stage.layers.len() < layers + 20);
+        }
+    }
+    rig.settle();
+    assert!(!rig.names().iter().any(|name| name.starts_with("0번")));
+}
+
+/// 글의 폭을 잰 횟수를 세는 [`Stage`].
+struct Counting {
+    stage: FakeStage,
+    measured: usize,
+}
+
+impl Ruler for Counting {
+    fn metrics(&mut self, face: Face) -> Metrics {
+        self.stage.metrics(face)
+    }
+
+    fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) {
+        self.measured += 1;
+        self.stage.widths(text, face, out);
+    }
+
+    fn block(&mut self, text: &Letters, width: f32, face: Face) -> Bounds {
+        self.stage.block(text, width, face)
+    }
+
+    fn block_letter(&mut self, text: &Letters, width: f32, face: Face, at: (f32, f32)) -> Letter {
+        self.stage.block_letter(text, width, face, at)
+    }
+
+    fn block_spots(&mut self, text: &Letters, width: f32, face: Face, range: Range<usize>, out: &mut Vec<Spot>) {
+        self.stage.block_spots(text, width, face, range, out);
+    }
+}
+
+impl Stage for Counting {
+    fn draw(&mut self, id: LayerId, size: (f32, f32), bleed: f32, draw: &mut dyn FnMut(&mut dyn Painter)) {
+        self.stage.draw(id, size, bleed, draw);
+    }
+
+    fn place(&mut self, id: LayerId, pose: Pose) {
+        self.stage.place(id, pose);
+    }
+
+    fn flatten(&mut self, id: LayerId, on: bool) {
+        self.stage.flatten(id, on);
+    }
+
+    fn holds(&mut self, id: LayerId) -> bool {
+        self.stage.holds(id)
+    }
+
+    fn remove(&mut self, id: LayerId) {
+        self.stage.remove(id);
+    }
+}
+
+#[test]
+fn most_rows_need_no_measuring() {
+    let mut screen = Screen::new(Box::new(FakeCalendar), SHAPE);
+    let mut stage = Counting { stage: FakeStage::new(), measured: 0 };
+    // 폭 320에는 16 px 글자가 스무 자 들어간다. 스무 자 안팎인 글만 재어 봐야 안다.
+    let long = |i: u64| "가".repeat(if i.is_multiple_of(100) { 20 } else { 5 + (i % 2) as usize * 60 });
+    screen.apply(Event::Records((0..3_000).map(|i| summary(FakeCalendar.now() - i * HOUR, &long(i))).collect()), ms(0));
+    screen.go(Act::Open(PageName::History), ms(0));
+    screen.frame(ms(0), &mut stage);
+    // 경계에 있는 줄 서른 개와, 보이는 줄의 글과 측정값.
+    assert!((30..150).contains(&stage.measured), "{} texts were measured", stage.measured);
+    let before = stage.measured;
+    screen.apply(Event::Records((1..3_000).map(|i| summary(FakeCalendar.now() - i * HOUR, &long(i))).collect()), ms(0));
+    screen.frame(ms(0), &mut stage);
+    assert!(stage.measured - before < 40, "{} texts were measured again", stage.measured - before);
+}
+
+#[test]
+fn the_number_of_lines_is_the_same_whether_it_was_measured() {
+    let texts = ["네", "a b c", "안녕하세요 반갑습니다", "The quick brown fox jumps over the lazy dog", "สวัสดี"];
+    let rows = texts.iter().map(|text| text.to_string()).chain((1..60).map(|n| "가 ".repeat(n)));
+    let all: Vec<_> = rows.enumerate().map(|(i, text)| summary(FakeCalendar.now() - i as u64, &text)).collect();
+    let mut rig = Rig::new(all.clone());
+    let one = 32.0 + 24.0 + 4.0 + 16.0;
+    for (i, summary) in all.iter().enumerate() {
+        let mut widths = Vec::new();
+        let text = summary.preview.trim();
+        rig.stage.widths(&Letters::from(text), BODY, &mut widths);
+        let lines = wrap(text, &widths, 320.0).len().min(MOST);
+        rig.send(Event::Records(vec![summary.clone()]));
+        rig.settle();
+        let row = rig.screen.nodes().iter().find(|placed| placed.clicks && placed.rect.w > 300.0).unwrap();
+        assert_eq!(row.rect.h, one + 24.0 * (lines - 1) as f32, "{i}: {text}");
+    }
+}
+
+#[test]
+fn a_long_preview_ends_with_dots_inside_its_width() {
+    let rig = Rig::new(vec![summary(FakeCalendar.now(), &"아주 긴 글이 여기에 이어집니다. ".repeat(9))]);
+    let texts = rig.texts();
+    let dots = texts.iter().position(|text| text == "…").unwrap();
+    let mut stage = FakeStage::new();
+    let mut widths = Vec::new();
+    stage.widths(&Letters::from(texts[dots - 1].as_str()), BODY, &mut widths);
+    stage.widths(&Letters::from("…"), BODY, &mut widths);
+    let wide: f32 = widths.iter().sum();
+    assert!((280.0..=320.0).contains(&wide), "{wide}: {texts:?}");
+}
+
+#[test]
+fn a_record_unfolds_and_the_current_one_can_be_continued() {
+    let all = records(4);
+    let (current, other) = (all[0].id, all[1].id);
+    let mut rig = Rig::new(all);
+    let session = Session { record: current, ..Session::default() };
+    let state = State { session: Some(session), ..State::new(Settings::default()) };
+    rig.send(Event::State(Box::new(state)));
+    rig.settle();
+    rig.tap("0번");
+    assert_eq!((rig.screen.page_name(), rig.screen.take_orders()), (PageName::Dictation, vec![]));
+    rig.settle();
+    rig.screen.back(ms(rig.now));
+    rig.settle();
+    rig.tap("1번");
+    assert_eq!(rig.screen.page_name(), PageName::Record(other));
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::OpenRecord(other))]);
+    // 내용이 오기 전에는 지우지 못한다.
+    rig.settle();
+    let delete =
+        |rig: &Rig| rig.screen.nodes().iter().find(|placed| placed.node.name == "기록 지우기").unwrap().clone();
+    assert!(!delete(&rig).clicks && !delete(&rig).node.enabled);
+    rig.send(Event::Record(Box::new(Record { id: other, ..Record::default() })));
+    rig.settle();
+    assert!(delete(&rig).clicks && delete(&rig).node.enabled);
+}
+
+#[test]
+fn searching_shows_what_was_found_and_back_only_closes_it() {
+    let all = records(30);
+    let found = all[7].id;
+    let mut rig = Rig::new(all);
+    rig.tap("찾기");
+    rig.settle();
+    let orders = rig.screen.take_orders();
+    let Some(Order::Edit(Some(field))) = orders.last() else { panic!("{orders:?}") };
+    assert_eq!((field.text.as_str(), field.opens), ("", true));
+    assert!(rig.names().contains(&"찾기 닫기".to_owned()) && rig.texts().contains(&"기록 찾기".to_owned()));
+
+    rig.screen.typed("발표", ms(rig.now));
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Search("발표".to_owned()))]);
+    rig.settle();
+    assert!(rig.names().iter().any(|name| name.starts_with("0번")), "the list stays until the answer comes");
+    assert!(!rig.texts().contains(&"기록 찾기".to_owned()));
+    rig.send(Event::Found(vec![found]));
+    rig.settle();
+    let records = |rig: &Rig| rig.names().into_iter().filter(|name| name.contains("번 ")).count();
+    assert_eq!(records(&rig), 1);
+    rig.send(Event::Found(Vec::new()));
+    rig.settle();
+    assert!(rig.names().contains(&"찾은 기록이 없습니다".to_owned()));
+
+    // 뒤로 가기는 찾기만 닫는다.
+    assert!(rig.screen.back(ms(rig.now)));
+    rig.settle();
+    assert_eq!(rig.screen.page_name(), PageName::History);
+    assert!(records(&rig) > 5);
+    assert_eq!(rig.screen.take_orders().last(), Some(&Order::Edit(None)));
+    // 닫은 뒤에 늦게 온 답은 쓰지 않는다.
+    rig.send(Event::Found(vec![found]));
+    rig.settle();
+    assert!(records(&rig) > 5);
+    assert!(rig.screen.back(ms(rig.now)));
+    assert_eq!(rig.screen.page_name(), PageName::Home);
+}
+
+#[test]
+fn a_deleted_record_leaves_and_the_rows_below_come_up() {
+    let mut all = records(9);
+    let mut rig = Rig::new(all.clone());
+    let place = |rig: &Rig, name: &str| {
+        rig.screen.nodes().iter().find(|placed| placed.node.name.starts_with(name)).map(|placed| placed.rect.y)
+    };
+    let (second, third) = (place(&rig, "1번").unwrap(), place(&rig, "2번").unwrap());
+    all.remove(1);
+    rig.send(Event::Records(all));
+    rig.settle();
+    assert_eq!((place(&rig, "1번"), place(&rig, "2번")), (None, Some(second)));
+    assert!(third > second);
+}
+
+#[test]
+fn an_empty_list_says_so() {
+    let rig = Rig::new(Vec::new());
+    assert!(rig.names().contains(&"아직 기록이 없습니다".to_owned()));
+}
+
+#[test]
+#[ignore = "measures the speed"]
+fn speed() {
+    let all = records(3_000);
+    let mut rig = Rig::new(all.clone());
+    let mut time = |name: &str, run: &mut dyn FnMut(&mut Rig)| {
+        let mut times: Vec<_> = (0..31)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run(&mut rig);
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("{name}: {:?}, longest {:?}", times[15], times[30]);
+    };
+    time("open", &mut |rig| {
+        rig.screen.go(Act::Open(PageName::Home), ms(rig.now));
+        rig.screen.go(Act::Open(PageName::History), ms(rig.now));
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+    });
+    time("records changed", &mut |rig| {
+        rig.send(Event::Records(all.clone()));
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+    });
+    let mut at = 0;
+    time("scroll one screen", &mut |rig| {
+        at += 600;
+        let y = 700.0 - (at % 600) as f32;
+        rig.screen.touch(Touch { kind: TouchKind::Down, pointer: 0, x: 9.0, y, at: ms(rig.now) });
+        rig.screen.touch(Touch { kind: TouchKind::Move, pointer: 0, x: 9.0, y: y - 20.0, at: ms(rig.now) });
+        rig.screen.touch(Touch { kind: TouchKind::Move, pointer: 0, x: 9.0, y: y - 620.0, at: ms(rig.now) });
+        rig.screen.touch(Touch { kind: TouchKind::Cancel, pointer: 0, x: 9.0, y, at: ms(rig.now) });
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+    });
+}

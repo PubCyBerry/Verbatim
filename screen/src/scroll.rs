@@ -1,0 +1,237 @@
+//! 손가락으로 미는 내용. 손을 떼면 시스템의 목록(`OverScroller`)과 같은 식으로 느려진다.
+
+use std::{collections::VecDeque, time::Duration};
+
+use crate::stage::Time;
+
+/// 손을 뗄 때의 속도를 구하는 데 쓰는 시간. 길면 멈췄다가 뗀 것을 던진 것으로 본다.
+const RECENT: Duration = Duration::from_millis(70);
+
+/// 이보다 느리면 던진 것으로 보지 않고, 이보다 빠르면 이 속도로 본다(dp/s). `ViewConfiguration`의 값이다.
+const SLOWEST: f32 = 50.0;
+const FASTEST: f32 = 8_000.0;
+
+/// 최근에 손가락이 있던 곳.
+#[derive(Clone, Debug, Default)]
+pub struct Trail(VecDeque<(Time, (f32, f32))>);
+
+impl Trail {
+    pub fn start(at: Time, place: (f32, f32)) -> Self {
+        Self(VecDeque::from([(at, place)]))
+    }
+
+    pub fn push(&mut self, at: Time, place: (f32, f32)) {
+        self.0.push_back((at, place));
+        while self.0.len() > 2 && at.saturating_sub(self.0[0].0) > RECENT {
+            self.0.pop_front();
+        }
+    }
+
+    /// `at`의 속도(px/s). 멈춘 채로 있다가 뗐으면 0이다.
+    pub fn velocity(&self, at: Time) -> (f32, f32) {
+        let (Some(first), Some(last)) = (self.0.front(), self.0.back()) else { return (0.0, 0.0) };
+        let seconds = last.0.saturating_sub(first.0).as_secs_f32();
+        if seconds == 0.0 || at.saturating_sub(last.0) > RECENT {
+            return (0.0, 0.0);
+        }
+        ((last.1.0 - first.1.0) / seconds, (last.1.1 - first.1.1) / seconds)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Fling {
+    from: f32,
+    far: f32,
+    start: Time,
+    length: Duration,
+}
+
+/// 내용의 맨 위에서 화면의 맨 위까지의 거리.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scroll {
+    at: f32,
+    /// 끝까지 밀었을 때의 자리.
+    last: f32,
+    fling: Option<Fling>,
+}
+
+impl Scroll {
+    pub fn set_last(&mut self, last: f32) {
+        self.last = last.max(0.0);
+        self.at = self.at.clamp(0.0, self.last);
+    }
+
+    pub fn at(&self, now: Time) -> f32 {
+        let at = self.fling.map_or(self.at, |fling| {
+            let part = now.saturating_sub(fling.start).as_secs_f32() / fling.length.as_secs_f32();
+            fling.from + fling.far * slide(part)
+        });
+        at.clamp(0.0, self.last)
+    }
+
+    pub fn at_end(&self, now: Time) -> bool {
+        self.at(now) >= self.last - 1.0
+    }
+
+    pub fn moves(&self, now: Time) -> bool {
+        self.fling.is_some_and(|fling| {
+            let inside = if fling.far > 0.0 { self.at(now) < self.last } else { self.at(now) > 0.0 };
+            now < fling.start + fling.length && inside
+        })
+    }
+
+    /// 미끄러지던 것을 그 자리에 세운다. 움직이고 있었으면 `true`.
+    pub fn stop(&mut self, now: Time) -> bool {
+        let moved = self.moves(now);
+        (self.at, self.fling) = (self.at(now), None);
+        moved
+    }
+
+    /// 손가락을 따라간다. 끝을 넘지 않는다.
+    pub fn pull(&mut self, by: f32, now: Time) {
+        self.stop(now);
+        self.at = (self.at + by).clamp(0.0, self.last);
+    }
+
+    /// 내용이 바뀌어 보던 것이 옮겨 간 만큼 따라간다. 미끄러지는 중이면 이어서 미끄러진다.
+    pub fn follow(&mut self, by: f32) {
+        self.at += by;
+        if let Some(fling) = &mut self.fling {
+            fling.from += by;
+        }
+    }
+
+    /// `by`만큼 더 갈 수 있는지 여부.
+    pub fn goes(&self, by: f32, now: Time) -> bool {
+        let at = self.at(now);
+        if by > 0.0 { at < self.last - 1.0 } else { at > 1.0 }
+    }
+
+    /// `by`만큼 부드럽게 옮긴다.
+    pub fn glide(&mut self, by: f32, now: Time) -> bool {
+        self.stop(now);
+        self.fling = Some(Fling { from: self.at, far: by, start: now, length: Duration::from_millis(400) });
+        true
+    }
+
+    pub fn jump(&mut self, to: f32) {
+        (self.at, self.fling) = (to.clamp(0.0, self.last), None);
+    }
+
+    /// `velocity`(px/s)로 던진다.
+    pub fn throw(&mut self, velocity: f32, density: f32, now: Time) {
+        self.stop(now);
+        let velocity = velocity.clamp(-FASTEST * density, FASTEST * density);
+        if velocity.abs() < SLOWEST * density {
+            return;
+        }
+        // 마찰이 있는 면에서 미끄러지는 물체로 본다. 값은 `OverScroller`의 것이고 단위는 m/s²를 px로 바꾼 것이다.
+        const FRICTION: f32 = 0.015;
+        const GRAVITY: f32 = 9.80665;
+        const INCHES: f32 = 39.37;
+        const DP_PER_INCH: f32 = 160.0;
+        const TUNING: f32 = 0.84;
+        let slow = FRICTION * GRAVITY * INCHES * DP_PER_INCH * density * TUNING;
+        let rate = 0.78_f32.ln() / 0.9_f32.ln();
+        let push = (INFLEXION * velocity.abs() / slow).ln();
+        let length = Duration::from_secs_f32((push / (rate - 1.0)).exp());
+        let far = (slow * (rate / (rate - 1.0) * push).exp()).copysign(velocity);
+        self.fling = Some(Fling { from: self.at, far, start: now, length });
+    }
+}
+
+/// 느려지기 시작하는 곳. 전체 거리에 대한 비율이다.
+const INFLEXION: f32 = 0.35;
+
+/// 미끄러지는 시간의 `part`(0~1)가 지났을 때 간 거리의 비율.
+fn slide(part: f32) -> f32 {
+    if part >= 1.0 {
+        return 1.0;
+    }
+    const START: f32 = 0.5;
+    const END: f32 = 1.0;
+    let (a, b) = (START * INFLEXION, 1.0 - END * (1.0 - INFLEXION));
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..20 {
+        let x = (low + high) / 2.0;
+        let time = 3.0 * x * (1.0 - x) * ((1.0 - x) * a + x * b) + x * x * x;
+        if time < part { low = x } else { high = x }
+    }
+    let x = (low + high) / 2.0;
+    3.0 * x * (1.0 - x) * ((1.0 - x) * START + x * END) + x * x * x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(ms: u64) -> Time {
+        Time::from_millis(ms)
+    }
+
+    fn list() -> Scroll {
+        let mut list = Scroll::default();
+        list.set_last(100_000.0);
+        list.jump(1_000.0);
+        list
+    }
+
+    #[test]
+    fn a_throw_starts_at_the_speed_of_the_finger_and_slows_down() {
+        let mut list = list();
+        list.throw(3_000.0, 1.0, ms(0));
+        // 느려지는 곡선의 첫 기울기가 손가락의 속도와 같다. 표를 쓰는 시스템과 달리 바로 계산하므로 조금만 다르다.
+        let first = (list.at(ms(10)) - 1_000.0) / 0.01;
+        assert!((2_400.0..3_300.0).contains(&first), "{first}");
+        let mut last = f32::MAX;
+        for at in (0..3_000).step_by(16) {
+            let step = list.at(ms(at + 16)) - list.at(ms(at));
+            assert!((0.0..=last + 0.5).contains(&step), "{step} after {last} at {at} ms");
+            last = step;
+        }
+        assert!(!list.moves(ms(5_000)));
+    }
+
+    #[test]
+    fn a_throw_goes_as_far_as_the_system_does() {
+        // 배율 1에서 초당 2,000 px로 던지면 `OverScroller`의 식으로 0.93초 동안 647 px을 간다.
+        for velocity in [2_000.0, -2_000.0] {
+            let mut list = list();
+            list.throw(velocity, 1.0, ms(0));
+            let far = list.at(ms(9_000)) - 1_000.0;
+            assert!((far.abs() - 647.0).abs() < 1.0 && far * velocity > 0.0, "{far}");
+            assert!(list.moves(ms(920)) && !list.moves(ms(935)));
+        }
+    }
+
+    #[test]
+    fn it_stops_at_the_ends_and_under_a_finger() {
+        let mut list = list();
+        list.pull(-5_000.0, ms(0));
+        assert_eq!(list.at(ms(0)), 0.0);
+        list.throw(4_000.0, 1.0, ms(0));
+        assert!(list.stop(ms(100)));
+        assert_eq!(list.at(ms(100)), list.at(ms(900)));
+        assert!(!list.stop(ms(900)));
+        list.jump(99_990.0);
+        list.throw(4_000.0, 1.0, ms(1_000));
+        assert!(!list.moves(ms(1_100)) && list.at(ms(1_100)) == 100_000.0);
+    }
+
+    #[test]
+    fn a_change_above_does_not_disturb_a_throw() {
+        let mut list = list();
+        list.throw(3_000.0, 1.0, ms(0));
+        let before = list.at(ms(200));
+        list.follow(-300.0);
+        assert!((list.at(ms(200)) - (before - 300.0)).abs() < 0.01 && list.moves(ms(200)));
+    }
+
+    #[test]
+    fn speed_comes_from_the_last_moments() {
+        let mut trail = Trail::start(ms(0), (0.0, 0.0));
+        (1..=10).for_each(|i| trail.push(ms(i * 10), (0.0, i as f32 * 10.0)));
+        assert!((trail.velocity(ms(100)).1 - 1_000.0).abs() < 1.0);
+        assert_eq!(trail.velocity(ms(300)), (0.0, 0.0));
+    }
+}

@@ -1,0 +1,571 @@
+use verbatim_core::{
+    record::Record,
+    refine::{Rules, refine},
+    settings::Settings,
+    speaker::SpeakerTurn,
+    state::{SegmentState, Session, State},
+};
+
+use super::*;
+use crate::{
+    Gesture, Next, PageName, Screen, Shape, Touch, TouchKind, Widths,
+    fake::{FakeCalendar, FakeStage},
+    mark::Mark,
+    page::MARGIN,
+};
+
+const SHAPE: Shape = Shape {
+    width: 360.0,
+    height: 800.0,
+    density: 1.0,
+    insets: [24.0, 0.0, 16.0, 0.0],
+    typing: false,
+    dark: false,
+    reduced: false,
+};
+
+/// 글이 시작하는 화면에서의 자리. 위에서부터 상태 표시줄, 머리, 빈 곳이다.
+const TOP: f32 = 24.0 + 60.0 + ABOVE;
+
+fn ms(ms: u64) -> Time {
+    Time::from_millis(ms)
+}
+
+fn segment(id: i32, text: &str) -> Segment {
+    let started_at = id as u64 * 3_000;
+    Segment {
+        id,
+        state: SegmentState::Done,
+        text: text.to_owned(),
+        started_at,
+        audio_ms: 2_500,
+        wall_ms: 250,
+        ..Segment::default()
+    }
+}
+
+fn listening(id: i32, text: &str) -> Segment {
+    Segment { state: SegmentState::Listening, ..segment(id, text) }
+}
+
+fn refined(id: i32, said: &str) -> Segment {
+    let mut segment = segment(id, said);
+    segment.set_refined(refine(said, &[], Some("ko"), Rules::ALL));
+    segment
+}
+
+struct Rig {
+    screen: Screen,
+    stage: FakeStage,
+    now: u64,
+}
+
+impl Rig {
+    /// 받아쓰는 화면. `recording`이면 듣는 중이다.
+    fn dictating(segments: Vec<Segment>, recording: bool) -> Self {
+        let mut rig = Self { screen: Screen::new(Box::new(FakeCalendar), SHAPE), stage: FakeStage::new(), now: 0 };
+        rig.record(recording);
+        rig.send(Event::Segments(segments));
+        rig.screen.go(Act::Open(PageName::Dictation), ms(0));
+        rig.settle();
+        rig
+    }
+
+    fn record(&mut self, recording: bool) {
+        let session = Session { record: 1_798_016_400_000, ..Session::default() };
+        let state = State { recording, session: Some(session), ..State::new(Settings::default()) };
+        self.send(Event::State(Box::new(state)));
+    }
+
+    fn send(&mut self, event: Event) {
+        self.screen.apply(event, ms(self.now));
+    }
+
+    fn frame(&mut self) -> Next {
+        self.screen.frame(ms(self.now), &mut self.stage)
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3_000 {
+            match self.frame() {
+                Next::Vsync => self.now += 8,
+                // 듣는 동안 막대에 적는 시간은 1초마다 바뀐다.
+                Next::At(at) if at > ms(self.now + 500) => return,
+                Next::At(at) => self.now = (at.as_millis() as u64).max(self.now + 1),
+                Next::Rest => return,
+            }
+        }
+        panic!("it never rests");
+    }
+
+    /// 화면에 보이는 글과 자리. 투명한 것은 뺀다.
+    fn texts(&self) -> Vec<(String, f32, f32)> {
+        fn collect(marks: &[Mark], at: (f32, f32), all: &mut Vec<(String, f32, f32)>) {
+            for mark in marks {
+                match mark {
+                    Mark::Glyphs { text, range, left, baseline, color, .. } if color.0 >> 24 > 0 => {
+                        all.push((
+                            String::from_utf16_lossy(&text.units()[range.clone()]),
+                            at.0 + left,
+                            at.1 + baseline,
+                        ));
+                    }
+                    Mark::Posed { marks, .. } => collect(marks, at, all),
+                    _ => {}
+                }
+            }
+        }
+        let mut all = Vec::new();
+        for (pose, marks) in self.stage.placed().into_iter().filter(|(pose, _)| pose.alpha > 0.0) {
+            collect(&marks, (pose.x, pose.y), &mut all);
+        }
+        all
+    }
+
+    /// `word`가 든 글의 왼쪽과 줄의 위.
+    fn find(&self, word: &str) -> Option<(f32, f32)> {
+        let baseline = 23.0;
+        self.texts().into_iter().rev().find(|(text, ..)| text.contains(word)).map(|(_, x, y)| (x, y - baseline))
+    }
+
+    fn touch(&mut self, kind: TouchKind, x: f32, y: f32) {
+        self.screen.touch(Touch { kind, pointer: 0, x, y, at: ms(self.now) });
+    }
+
+    fn tap(&mut self, x: f32, y: f32) {
+        self.touch(TouchKind::Down, x, y);
+        self.now += 20;
+        self.touch(TouchKind::Up, x, y);
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect()
+    }
+}
+
+#[test]
+fn text_is_laid_under_the_head() {
+    let rig = Rig::dictating(vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요.")], false);
+    assert_eq!(rig.find("내일 봐요."), Some((MARGIN, TOP)));
+    assert!(rig.find("오늘 9:00").is_some(), "{:?}", rig.texts());
+    assert_eq!(
+        rig.names(),
+        ["내일 봐요.", "네, 좋아요.", "뒤로", "기록 지우기", "모두 복사", "오늘 9:00, 5초, RTFx 10", "이어서 말하기"]
+    );
+}
+
+#[test]
+fn a_tap_on_a_segment_opens_it() {
+    let mut rig = Rig::dictating(vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요.")], false);
+    rig.tap(MARGIN + 200.0, TOP + 100.0);
+    assert!(rig.names().len() > 2, "a tap beside the text does nothing");
+    rig.tap(MARGIN + 150.0, TOP + 10.0);
+    rig.settle();
+    // 창이 열리면 뒤에 있는 것은 읽지 않는다.
+    let facts = ["닫기", "0:00", "음성 2.5초", "전사 0.25초", "RTFx 10"];
+    assert_eq!(rig.names(), facts);
+    assert!(rig.screen.back(ms(rig.now)));
+    rig.settle();
+    assert_eq!(rig.names()[0], "내일 봐요.");
+}
+
+#[test]
+fn words_move_and_only_their_paragraph_is_drawn() {
+    let far = Segment { started_at: 60_000, ..segment(9, "다른 문단이에요.") };
+    let mut rig = Rig::dictating(vec![segment(1, "음, 내일 봐요."), far.clone()], true);
+    rig.send(Event::Level(Level::default()));
+    rig.settle();
+    let below = rig.find("다른 문단").unwrap();
+    rig.send(Event::Segment(Box::new(refined(1, "음, 내일 봐요."))));
+    rig.frame();
+    let drawn = rig.stage.drawn;
+    rig.now += 100;
+    rig.frame();
+    // 줄을 긋는 문단만 다시 그린다.
+    assert_eq!(rig.stage.drawn - drawn, 1);
+    assert!(rig.find("음,").is_some());
+    rig.settle();
+    assert_eq!((rig.find("음,"), rig.find("내일 봐요.")), (None, Some((MARGIN, TOP))));
+    assert_eq!(rig.find("다른 문단"), Some(below));
+}
+
+#[test]
+fn a_paragraph_that_is_pushed_down_is_not_drawn_again() {
+    let far = Segment { started_at: 60_000, ..segment(9, "다른 문단이에요.") };
+    let mut rig = Rig::dictating(vec![segment(1, "내일 봐요."), far], false);
+    let below = rig.find("다른 문단").unwrap();
+    rig.send(Event::Segment(Box::new(segment(1, "내일 봐요. 그리고 다음 주 회의는 목요일 세 시에 해요."))));
+    rig.frame();
+    assert_eq!(rig.find("다른 문단"), Some(below));
+    let drawn = rig.stage.drawn;
+    rig.now += 60;
+    rig.frame();
+    assert!((below.1 + 1.0..below.1 + 31.0).contains(&rig.find("다른 문단").unwrap().1));
+    assert_eq!(rig.stage.drawn - drawn, 1);
+    rig.settle();
+    assert_eq!(rig.find("다른 문단").unwrap().1, below.1 + 32.0);
+}
+
+#[test]
+fn listening_follows_the_end_and_shows_the_dot() {
+    let mut rig = Rig::dictating(Vec::new(), true);
+    assert_eq!(rig.find("듣고 있습니다"), Some((MARGIN, TOP)));
+    let mut all = Vec::new();
+    for i in 1..=40 {
+        let started_at = i as u64 * 10_000;
+        all.push(Segment { started_at, ..segment(i, &format!("{i}번 문단이에요.")) });
+        rig.send(Event::Segment(Box::new(all.last().unwrap().clone())));
+        rig.now += 100;
+        rig.frame();
+    }
+    rig.settle();
+    assert_eq!(rig.find("듣고 있습니다"), None);
+    // 마지막 문단의 아래에 빈 곳(32)과 막대의 자리(120)를 둔다.
+    let last = rig.find("40번 문단").unwrap().1;
+    assert_eq!(last + 32.0, 800.0 - 120.0 - BELOW);
+    // 위로 올려 지난 글을 읽는 동안에는 새 글이 와도 움직이지 않는다.
+    rig.touch(TouchKind::Down, 100.0, 300.0);
+    for y in [340.0, 400.0, 460.0] {
+        rig.now += 100;
+        rig.touch(TouchKind::Move, 100.0, y);
+    }
+    rig.now += 200;
+    rig.touch(TouchKind::Up, 100.0, 460.0);
+    rig.settle();
+    let before = rig.find("35번 문단").unwrap();
+    rig.send(Event::Segment(Box::new(listening(41, "그리고"))));
+    for _ in 0..60 {
+        rig.now += 10;
+        rig.frame();
+        assert_eq!(rig.find("35번 문단"), Some(before));
+    }
+}
+
+#[test]
+fn the_dot_appears_anew_on_another_line() {
+    let mut rig = Rig::dictating(vec![listening(1, "내일은")], true);
+    let accent = Colors::LIGHT.accent.0 & 0xff_ffff;
+    let dot = |rig: &Rig| {
+        let mut dots = rig.stage.placed().into_iter().filter_map(|(pose, marks)| match marks.last() {
+            Some(Mark::Fill { color, .. }) if color.0 & 0xff_ffff == accent => Some((pose.x, pose.y, color.0 >> 24)),
+            _ => None,
+        });
+        dots.next_back().unwrap()
+    };
+    let (x, y, _) = dot(&rig);
+    assert_eq!((x, y), (MARGIN + 60.0 + 11.0, TOP + 11.0));
+    rig.send(Event::Segment(Box::new(listening(1, "내일은 다음 주 회의에서 쓸 자료를 만들게요"))));
+    rig.frame();
+    assert_eq!(dot(&rig).2, 0);
+    rig.now += 90;
+    rig.frame();
+    assert!((1..255).contains(&dot(&rig).2));
+    rig.settle();
+    assert_eq!((dot(&rig).1, dot(&rig).2), (y + 32.0, 255));
+}
+
+#[test]
+fn the_dot_is_drawn_three_times_for_each_level() {
+    let mut rig = Rig::dictating(vec![listening(1, "내일")], true);
+    let drawn = rig.stage.drawn;
+    rig.send(Event::Level(Level { db: -20.0, voice: true }));
+    rig.settle();
+    // 글의 끝에 있는 점과 막대의 파형.
+    assert_eq!(rig.stage.drawn - drawn, 2 * 3);
+}
+
+#[test]
+fn the_dot_never_blinks_when_the_words_go_to_a_new_line() {
+    let mut rig = Rig::dictating(vec![listening(1, "가나다라 마바사아 자차카타")], true);
+    // 화면에 보이는 듣는 점의 자리와 불투명도.
+    let dots = |rig: &Rig| {
+        let accent = verbatim_core::paint::Colors::LIGHT.accent;
+        let mut found = Vec::new();
+        for (pose, marks) in rig.stage.placed() {
+            let core = marks.iter().rev().find_map(|mark| match mark {
+                Mark::Fill { color, .. } if color.0 << 8 == accent.0 << 8 => Some((color.0 >> 24) as f32 / 255.0),
+                _ => None,
+            });
+            found.extend(core.map(|alpha| (pose.x, pose.y, alpha * pose.alpha)));
+        }
+        found
+    };
+    let (x, y, alpha) = dots(&rig)[0];
+    assert_eq!((dots(&rig).len(), alpha), (1, 1.0));
+    assert!(x < SHAPE.width);
+    rig.send(Event::Segment(Box::new(listening(1, "가나다라 마바사아 자차카타 파하가나다"))));
+    let mut last = 1.0;
+    for _ in 0..60 {
+        rig.now += 8;
+        rig.frame();
+        let shown: f32 = dots(&rig).iter().map(|(.., alpha)| alpha).sum();
+        assert!(shown > 0.3 && (shown - last).abs() < 0.25, "{last} -> {shown}: {:?}", dots(&rig));
+        last = shown;
+    }
+    rig.settle();
+    assert_eq!(dots(&rig).len(), 1);
+    assert!(dots(&rig)[0].1 > y, "it has gone to the new line");
+}
+
+#[test]
+fn what_was_said_can_be_seen() {
+    let mut rig = Rig::dictating(vec![refined(1, "음, 내일 제가 제가 갈게요.")], false);
+    assert_eq!((rig.find("음,"), rig.find("말한 그대로 보기").is_some()), (None, true));
+    let button = rig.screen.nodes().iter().find(|placed| placed.node.name.contains("다듬음 2")).unwrap().clone();
+    assert!(rig.screen.perform(button.key, Gesture::Click, ms(rig.now)));
+    rig.settle();
+    assert!(rig.find("음,").is_some() && rig.find("다듬은 글 보기").is_some());
+    // 보이는 글을 복사하고, 무엇을 복사했는지 알린다.
+    rig.screen.take_orders();
+    let copy = rig.screen.nodes().iter().find(|placed| placed.node.name == "모두 복사").unwrap().key;
+    assert!(rig.screen.perform(copy, Gesture::Click, ms(rig.now)));
+    let said = Order::Copy("음, 내일 제가 제가 갈게요.".to_owned());
+    assert_eq!(rig.screen.take_orders()[0], said);
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("말한 그대로 복사했습니다"));
+    assert!(rig.screen.copy_all());
+    assert_eq!(rig.screen.take_orders(), [said]);
+    // 받아쓰기를 다시 시작하면 다듬은 글로 돌아간다.
+    rig.record(true);
+    rig.settle();
+    assert_eq!(rig.find("음,"), None);
+}
+
+#[test]
+fn nothing_heard_goes_back() {
+    let mut rig = Rig::dictating(vec![listening(1, "")], true);
+    rig.send(Event::Segments(vec![segment(1, " ")]));
+    rig.record(false);
+    rig.settle();
+    assert_eq!(rig.screen.page_name(), PageName::Home);
+}
+
+#[test]
+fn speakers_get_a_list_and_the_text_makes_room_for_it() {
+    let turn = |speaker| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 60_000 }];
+    let minute = |id: i32, speaker| Segment {
+        started_at: id as u64 * 61_000,
+        audio_ms: 60_000,
+        wall_ms: 6_000,
+        turns: turn(speaker),
+        ..segment(id, &format!("{id}번 말이에요."))
+    };
+    let mut rig = Rig::dictating(vec![minute(1, 1), Segment { turns: Vec::new(), ..minute(2, 2) }], false);
+    assert_eq!(rig.find("1번 말이에요."), Some((MARGIN, TOP)));
+    rig.send(Event::Segment(Box::new(minute(2, 2))));
+    rig.frame();
+    // 글은 있던 자리에서 출발한다.
+    assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP);
+    rig.settle();
+    assert_eq!(rig.find("1번 말이에요."), Some((MARGIN, TOP + PEOPLE + NAME)));
+    assert!(rig.find("50%").is_some());
+    let names = rig.names();
+    assert_eq!(names.iter().filter(|name| *name == "화자 2").count(), 2, "{names:?}");
+}
+
+#[test]
+fn a_long_press_selects_the_word_and_holds_the_text() {
+    let mut rig = Rig::dictating(vec![segment(1, "내일 봐요. 네, 좋아요.")], false);
+    rig.screen.take_orders();
+    rig.touch(TouchKind::Down, MARGIN + 60.0, TOP + 10.0);
+    rig.now += 450;
+    rig.frame();
+    let orders = rig.screen.take_orders();
+    let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
+    assert_eq!((selection.from, selection.to), ((0, 3), (0, 6)));
+    assert_eq!((selection.blocks[0].spots[0].rect.x, selection.blocks[0].spots[0].rect.y), (MARGIN, TOP));
+    rig.touch(TouchKind::Up, MARGIN + 60.0, TOP + 10.0);
+    // 고르는 동안 온 글은 고르기가 끝나면 보여 준다.
+    rig.send(Event::Segment(Box::new(segment(1, "내일 만나요."))));
+    rig.settle();
+    assert!(rig.find("봐요.").is_some());
+    // 짧게 누르면 고르기만 끝나고 그동안 온 글이 보인다.
+    rig.tap(MARGIN + 60.0, TOP + 10.0);
+    assert_eq!(rig.screen.take_orders(), [Order::Select(None)]);
+    rig.settle();
+    assert!(rig.find("만나요.").is_some() && rig.names().len() > 2);
+    assert!(rig.screen.copy_all());
+    assert_eq!(rig.screen.take_orders(), [Order::Copy("내일 만나요.".to_owned())]);
+}
+
+#[test]
+fn long_text_is_measured_elsewhere_and_shown_at_once() {
+    let segments: Vec<_> = (0..200)
+        .map(|i| Segment {
+            started_at: i as u64 * 10_000,
+            ..segment(i, &format!("{i}번 문단에는 글이 꽤 길게 들어 있어요. 그래서 재는 데 오래 걸려요."))
+        })
+        .collect();
+    let mut rig = Rig { screen: Screen::new(Box::new(FakeCalendar), SHAPE), stage: FakeStage::new(), now: 0 };
+    rig.send(Event::Record(Box::new(Record { id: 7, segments, ..Record::default() })));
+    rig.screen.go(Act::Open(PageName::Record(7)), ms(0));
+    rig.settle();
+    let orders = rig.screen.take_orders();
+    let [Order::Measure(texts)] = &orders[..] else { panic!("{} orders", orders.len()) };
+    assert_eq!((texts.len(), rig.find("0번 문단")), (200, None));
+    let widths = texts.iter().map(|(letters, face)| {
+        let mut widths = Vec::new();
+        rig.stage.widths(letters, *face, &mut widths);
+        Widths { letters: letters.clone(), face: *face, widths }
+    });
+    let widths = widths.collect();
+    rig.screen.measured(widths, ms(rig.now));
+    rig.settle();
+    // 측정값이 길어 버튼 아래에 놓이므로 글도 한 줄만큼 내려간다.
+    assert_eq!(rig.find("0번 문단"), Some((MARGIN, TOP + 16.0)));
+    assert!(rig.screen.take_orders().is_empty());
+}
+
+#[test]
+fn a_word_is_found_from_any_of_its_letters() {
+    let units: Vec<u16> = "내일 봐요. 今日は".encode_utf16().collect();
+    let word = |at| word_at(&units, at);
+    assert_eq!((word(0), word(1), word(3), word(5)), (0..2, 0..2, 3..6, 3..6));
+    assert_eq!((word(7), word(8)), (7..8, 8..9));
+    assert_eq!(word_at(&[], 0), 0..0);
+}
+
+/// 다른 앱에 다녀온다. 시스템이 층의 내용을 지운다.
+fn away(rig: &mut Rig) {
+    rig.now += 60_000;
+    rig.stage = FakeStage::new();
+}
+
+#[test]
+fn coming_back_shows_everything_at_once() {
+    for live in [false, true] {
+        let all = vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요."), segment(3, "그럼 세 시에 만나요.")];
+        let mut rig = Rig::dictating(all.clone(), live);
+        let before = rig.stage.picture();
+        away(&mut rig);
+        rig.record(live);
+        rig.send(Event::Segments(all));
+        let next = rig.frame();
+        assert_eq!(rig.stage.picture(), before, "live={live}");
+        // 듣는 동안에는 막대에 적는 시간만 1초 뒤에 바뀐다.
+        assert!(next == Next::Rest || live && next == Next::At(ms(rig.now + 1_000)), "live={live}: {next:?}");
+    }
+}
+
+#[test]
+fn old_text_stays_while_new_text_arrives_after_coming_back() {
+    let mut rig = Rig::dictating(vec![segment(1, "내일 봐요.")], true);
+    away(&mut rig);
+    rig.record(true);
+    rig.send(Event::Segments(vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요."), listening(3, "그럼")]));
+    rig.frame();
+    assert_eq!(rig.find("내일"), Some((MARGIN, TOP)));
+}
+
+#[test]
+fn a_failed_segment_keeps_its_reason() {
+    let mut rig = Rig::dictating(vec![listening(1, "")], true);
+    rig.send(Event::Notice("전사하지 못한 구간이 있습니다".to_owned()));
+    rig.send(Event::Segments(vec![Segment { state: SegmentState::Failed, ..segment(1, "") }]));
+    rig.record(false);
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("전사하지 못한 구간이 있습니다"));
+}
+
+#[test]
+fn a_busy_microphone_keeps_its_reason() {
+    let mut rig = Rig::dictating(vec![], true);
+    rig.send(Event::Notice("녹음을 시작할 수 없습니다".to_owned()));
+    rig.record(false);
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("녹음을 시작할 수 없습니다"));
+}
+
+#[test]
+fn silence_with_the_language_window_open_leaves_the_page() {
+    let mut rig = Rig::dictating(vec![], true);
+    rig.screen.go(Act::Show(Window::Language), ms(rig.now));
+    rig.settle();
+    rig.record(false);
+    rig.settle();
+    assert_eq!(rig.screen.page_name(), PageName::Home);
+}
+
+#[test]
+fn the_line_at_the_top_stays_when_the_width_changes() {
+    let text = |i| format!("표{i:03} 오늘 회의는 세 시에 시작하고 네 시에 끝납니다. 모두 와 주세요.");
+    let all: Vec<_> = (1..70).map(|i| Segment { started_at: i as u64 * 10_000, ..segment(i, &text(i)) }).collect();
+    let mut rig = Rig::dictating(all, false);
+    rig.touch(TouchKind::Down, 100.0, 300.0);
+    for i in 1..40 {
+        rig.now += 8;
+        rig.touch(TouchKind::Move, 100.0, 300.0 + i as f32 * 40.0);
+    }
+    rig.now += 200;
+    rig.touch(TouchKind::Up, 100.0, 1_900.0);
+    rig.settle();
+    // 화면에서 글이 보이는 곳의 맨 위에 있는 줄의 글자와 높이.
+    let first = |rig: &Rig| {
+        let mut all: Vec<_> =
+            rig.texts().into_iter().filter(|(text, _, y)| text.len() > 12 && *y - 23.0 >= 84.0).collect();
+        all.sort_by(|a, b| a.2.total_cmp(&b.2));
+        (all[0].0.clone(), all[0].2)
+    };
+    let before = first(&rig);
+    for shape in [Shape { width: 800.0, height: 360.0, ..SHAPE }, SHAPE] {
+        rig.screen.resize(shape, ms(rig.now));
+        rig.settle();
+        let start: String = before.0.chars().take(4).collect();
+        let (_, y) = rig.find(&start).unwrap_or_else(|| panic!("{start} left the screen: {:?}", rig.texts()));
+        assert!((y + 23.0 - before.1).abs() < 33.0, "{y} was {}", before.1);
+    }
+}
+
+#[test]
+fn text_behind_the_head_is_not_read() {
+    let all: Vec<_> =
+        (1..30).map(|i| Segment { started_at: i as u64 * 10_000, ..segment(i, &format!("{i}번 말")) }).collect();
+    let rig = Rig::dictating(all, false);
+    // 맨 끝을 보고 있으므로 앞의 글은 머리에 가려지거나 화면의 위에 있다.
+    for placed in rig.screen.nodes().iter().filter(|placed| placed.node.name.ends_with("번 말")) {
+        let Rect { y, h, .. } = placed.rect;
+        assert!(!(y >= 0.0 && y + h <= 84.0) && !(y >= 680.0 && y + h <= 800.0), "{placed:?}");
+    }
+}
+
+#[test]
+fn everything_can_be_copied_at_once() {
+    let mut rig = Rig::dictating(vec![segment(1, "내일 봐요."), segment(2, "네.")], false);
+    let button = rig.screen.nodes().iter().find(|placed| placed.node.name == "모두 복사").unwrap().clone();
+    rig.screen.take_orders();
+    assert!(rig.screen.perform(button.key, Gesture::Click, ms(rig.now)));
+    assert_eq!(rig.screen.take_orders()[0], Order::Copy("내일 봐요. 네.".to_owned()));
+    rig.record(true);
+    rig.settle();
+    assert!(!rig.names().contains(&"모두 복사".to_owned()));
+}
+
+#[test]
+fn the_head_grows_with_the_letters() {
+    let turn = |speaker| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 60_000 }];
+    let minute = |id: i32| Segment {
+        started_at: id as u64 * 61_000,
+        audio_ms: 60_000,
+        turns: turn(id),
+        ..refined(id, "음, 내일 제가 제가 갈게요.")
+    };
+    for scale in [1.0, 1.3, 2.0] {
+        let mut rig = Rig {
+            screen: Screen::new(Box::new(FakeCalendar), SHAPE),
+            stage: FakeStage { scale, ..FakeStage::new() },
+            now: 0,
+        };
+        rig.record(false);
+        rig.send(Event::Segments(vec![minute(1), minute(2)]));
+        rig.screen.go(Act::Open(PageName::Dictation), ms(0));
+        rig.settle();
+        let nodes: Vec<_> = rig.screen.nodes().iter().map(|placed| (placed.node.name.clone(), placed.rect)).collect();
+        for (i, (name, a)) in nodes.iter().enumerate() {
+            assert!(a.x >= 0.0 && a.x + a.w <= 360.0 || name.starts_with("화자"), "{scale}: {name} {a:?}");
+            for (other, b) in &nodes[i + 1..] {
+                let apart = a.x + a.w <= b.x + 1.0
+                    || b.x + b.w <= a.x + 1.0
+                    || a.y + a.h <= b.y + 1.0
+                    || b.y + b.h <= a.y + 1.0;
+                assert!(apart, "{scale}: {name} {a:?} is over {other} {b:?}");
+            }
+        }
+    }
+}

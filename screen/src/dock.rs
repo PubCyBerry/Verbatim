@@ -1,0 +1,333 @@
+//! 화면 아래의 막대. 탭 사이에 마이크 버튼이 있고, 받아쓰는 페이지에서는 마이크 버튼이 막대 전체로 늘어난다.
+//!
+//! 마이크를 짧게 누르면 다시 누를 때까지, 길게 누르면 누르는 동안만 받아쓴다.
+
+mod bar;
+#[cfg(test)]
+mod tests;
+
+use std::{rc::Rc, time::Duration};
+
+use verbatim_core::{
+    fmt,
+    haptic::Haptic,
+    ipc::{Command, Event},
+    paint::{Face as Type, Icon, Rect, Style},
+    state::Engine,
+};
+
+pub use self::bar::TALL;
+use self::bar::{Aim, Bar, EDGE, Face, Frame, NARROW, OVER, Part, Piece, ROUND, Texts};
+use crate::{
+    data::Data,
+    item::{Act, Enter, Id, Item, Look, Node, Order, Press, Role},
+    page::{Page, PageName, Plan, Room, Window},
+    stage::Time,
+    widgets::{CAPTION, Words},
+};
+
+/// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다.
+const HOLD: Duration = Duration::from_millis(400);
+
+/// 누른 뒤 듣기 시작했다는 상태를 기다리는 시간. 그동안 마이크 아이콘을 그대로 둔다.
+const STARTING: Duration = Duration::from_millis(700);
+
+/// 완료나 버리기를 누르거나 듣기가 끝난 뒤 이 안에 마이크를 누르면 끝내려고 두 번 누른 것으로 본다. 같은 자리에 "이어서 말하기"가 나타난다.
+const TWICE: Duration = Duration::from_millis(500);
+
+const TABS: [(PageName, Icon, &str); 4] = [
+    (PageName::Home, Icon::Home, "홈"),
+    (PageName::History, Icon::Recent, "기록"),
+    (PageName::Dictionary, Icon::Book, "사전"),
+    (PageName::Settings, Icon::App, "설정"),
+];
+
+/// 막대의 양옆과 아래에 비워 두는 폭과, 막대의 가장 큰 폭(dp).
+const BESIDE: f32 = 16.0;
+const BELOW: f32 = 12.0;
+const WIDEST: f32 = 480.0;
+
+/// 막대 위로 지나가는 글을 흐리는 높이(dp)와, 그 가운데 색이 다 찰 때까지의 비율.
+const VEIL: f32 = 32.0;
+const FILLED: f32 = 0.45;
+
+/// 상태 표시줄 아래에서 글을 흐리는 높이(dp). 페이지의 맨 위에 비워 두는 높이와 같아, 스크롤하지 않은 글은 흐려지지 않는다.
+const BRIM: f32 = 12.0;
+
+const HEAD: Type = Type::new(Style::Head);
+const DIGITS: Type = Type { even_digits: true, ..CAPTION };
+
+const MIC: Id = Id::one("mic");
+
+/// 막대도 페이지처럼 배치한다. 항목은 모두 [`crate::Item::pinned`]여야 한다.
+pub struct Dock {
+    /// 지금 보고 있는 페이지. 화면이 채운다.
+    pub page: PageName,
+    /// 처음 배치할 때 만든다.
+    bar: Option<Rc<Bar>>,
+    /// 마지막으로 받은 상태에서 듣고 있었는지 여부.
+    listening: bool,
+    /// 손가락으로 누르고 있는지 여부. 화면 낭독기로 누르면 떼는 때가 없다.
+    touched: bool,
+    /// 지금 누르고 있는 것이 받아쓰기를 시작했는지 여부.
+    began: bool,
+    /// 듣기 시작했다는 상태를 이때까지 기다린다.
+    starting: Option<Time>,
+    /// 완료나 버리기를 누르거나 듣기가 끝난 때.
+    ended: Option<Time>,
+    elapsed: String,
+}
+
+fn ask(command: Command) -> Act {
+    Act::Do(Order::Ask(command))
+}
+
+fn feel(haptic: Haptic) -> Act {
+    Act::Do(Order::Feel(haptic))
+}
+
+impl Dock {
+    pub fn new() -> Self {
+        Self {
+            page: PageName::Home,
+            bar: None,
+            listening: false,
+            touched: false,
+            began: false,
+            starting: None,
+            ended: None,
+            elapsed: fmt::clock(0),
+        }
+    }
+
+    /// 받아쓰는 페이지라 마이크 버튼이 막대 전체로 늘어나 있는지 여부.
+    fn wide(&self) -> bool {
+        self.page == PageName::Dictation
+    }
+
+    fn face(&self, data: &Data) -> Face {
+        match (data.state.dictating(), self.wide()) {
+            (true, true) => Face::Live,
+            (true, false) => Face::Away,
+            (false, false) => Face::Mic,
+            (false, true) if self.starting.is_some() => Face::Mic,
+            (false, true) if data.state.transcribing() => Face::Transcribing,
+            (false, true) => Face::Resume,
+        }
+    }
+
+    /// 마이크를 눌렀다. 모델이 준비되지 않았으면 까닭을 알리고 받아쓰지 않는다.
+    fn start(&mut self, data: &Data, now: Time) -> Vec<Act> {
+        if self.ended.is_some_and(|ended| now.saturating_sub(ended) < TWICE) {
+            return Vec::new();
+        }
+        match &data.state.engine {
+            Engine::Ready(_) => {
+                (self.began, self.starting) = (self.touched, Some(now + STARTING));
+                // 받아쓰는 페이지에서 누르면 방금 받아쓴 글에 잇는다. 받아쓰는 페이지는 듣기 시작했다는 상태가 오면 연다. 마이크
+                // 권한이 없으면 시작하지 못한다.
+                vec![ask(Command::Start { resume: self.wide() }), feel(Haptic::Start)]
+            }
+            Engine::Loading { .. } => {
+                vec![Act::Notice { text: "모델을 여는 중입니다".to_owned(), undo: false }]
+            }
+            Engine::NoModel | Engine::Failed(_) => vec![Act::Open(PageName::Models)],
+        }
+    }
+
+    fn change_bar(&mut self, change: impl FnOnce(&mut Bar)) {
+        if let Some(bar) = &mut self.bar {
+            change(Rc::make_mut(bar));
+        }
+    }
+
+    /// 듣기 시작한 뒤 흐른 시간을 고쳐 적고 다음에 고칠 때를 돌려준다. 듣기를 마치면 마지막 값에 멈춘다.
+    fn tick(&mut self, data: &Data, now: Time) -> Option<Time> {
+        if !data.state.dictating() {
+            return None;
+        }
+        let past = data.calendar.now().saturating_sub(data.state.recording_since);
+        self.elapsed = fmt::clock(past);
+        Some(now + Duration::from_millis(1000 - past % 1000))
+    }
+
+    /// 상태 표시줄의 자리를 바탕색으로 덮어, 스크롤한 글이 시계와 겹치지 않게 한다.
+    fn brim(room: &Room) -> Item {
+        let (width, top, height) = (room.width, room.insets[0], room.dp(BRIM));
+        let canvas = room.colors.canvas;
+        let look = Look::paint(|painter| {
+            painter.fill(Rect::new(0.0, 0.0, width, top), 0.0, canvas);
+            painter.shade(Rect::new(0.0, top, width, height), false, canvas, canvas.fade(0.0));
+        });
+        fixed(Item::new(Id::one("brim"), Rect::new(0.0, 0.0, width, top + height), look))
+    }
+
+    fn lay_bar(&mut self, data: &Data, room: &mut Room, items: &mut Vec<Item>) {
+        let (wide, face) = (self.wide(), self.face(data));
+        let [_, right, bottom, left] = room.insets;
+        let between = room.width - left - right;
+        let width = (between - 2.0 * room.dp(BESIDE)).min(room.dp(WIDEST));
+        let (x, tall) = (left + ((between - width) / 2.0).round(), room.dp(TALL));
+        let y = room.height - bottom - room.dp(BELOW) - tall;
+
+        let top = y - room.dp(VEIL);
+        let (veil, below, canvas) = (room.width, room.height - top, room.colors.canvas);
+        let look = Look::paint(|painter| {
+            let filled = (below * FILLED).round();
+            painter.shade(Rect::new(0.0, 0.0, veil, filled), false, canvas.fade(0.0), canvas);
+            painter.fill(Rect::new(0.0, filled, veil, below - filled), 0.0, canvas);
+        });
+        items.push(fixed(Item::new(Id::one("veil"), Rect::new(0.0, top, veil, below), look)));
+
+        let aim = Aim {
+            face,
+            wide,
+            tab: self.page.index(),
+            loading: matches!(data.state.engine, Engine::Loading { .. }),
+            pressed: self.touched,
+        };
+        let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
+        let texts = Texts {
+            tabs: TABS.map(|(_, _, name)| Words::single(name, CAPTION, room)),
+            transcribing: Words::single("전사 중", HEAD, room),
+            resume: Words::single("이어서 말하기", HEAD, room),
+            elapsed: Words::single(&self.elapsed, DIGITS, room),
+        };
+        let bar = match &mut self.bar {
+            Some(bar) => {
+                Rc::make_mut(bar).go(aim, frame, texts, room.now);
+                Rc::clone(bar)
+            }
+            None => Rc::clone(self.bar.insert(Rc::new(Bar::new(aim, frame, texts)))),
+        };
+        let live = |part| Look::Live(Rc::new(Piece { bar: Rc::clone(&bar), part }));
+
+        let mut tabs = fixed(Item::new(Id::one("tabs"), Rect::new(x, y, width, tall), live(Part::Tabs)));
+        (tabs.solid, tabs.bleed) = (true, room.dp(48.0));
+        items.push(tabs);
+        for (i, (page, icon, name)) in TABS.into_iter().enumerate() {
+            let (each, at) = frame.tab(i);
+            let rect = Rect::new(x + at * room.density, y, each * room.density, tall);
+            let mut tab = fixed(Item::new(Id("tab", i as u64), rect, live(Part::Tab(i, icon))));
+            if !wide {
+                tab = tab.act(Act::Open(page), Press::Small);
+                tab.node = Some(Node { on: Some(i == aim.tab), ..Node::new(Role::Tab, name) });
+            }
+            items.push(tab);
+        }
+
+        let whole = Rect::new(x, y - room.dp(OVER), width, tall + 2.0 * room.dp(OVER));
+        let mut pill = fixed(Item::new(Id::one("pill"), whole, live(Part::Pill)));
+        pill.solid = wide;
+        if face == Face::Transcribing {
+            pill = pill.node(Role::Text, "전사 중");
+        }
+        items.push(pill);
+        let round = room.dp(ROUND);
+        let (inside, middle) = (room.dp(EDGE), whole.y + (whole.h - round) / 2.0);
+        for (part, name, own, at) in [
+            (Part::Discard, "버리기", "discard", whole.x + inside),
+            (Part::Done, "완료", "done", whole.x + whole.w - inside - round),
+        ] {
+            let mut button = fixed(Item::new(Id::one(own), Rect::new(at, middle, round, round), live(part)));
+            if face == Face::Live {
+                button = button.act(Act::Own(own, 0), Press::Small).node(Role::Button, name);
+            }
+            items.push(button);
+        }
+
+        let (w, h) = (room.dp(NARROW.0), room.dp(NARROW.1));
+        let narrow = Rect::new(x + (width - w) / 2.0, y + (tall - h) / 2.0, w, h);
+        let (id, name, rect) = match face {
+            Face::Mic if !wide => (MIC, "받아쓰기 시작", narrow),
+            Face::Resume => (MIC, "이어서 말하기", whole),
+            Face::Away => (Id::one("away"), "받아쓰는 화면 열기", narrow),
+            _ => return,
+        };
+        let act = if face == Face::Away { Act::Open(PageName::Dictation) } else { Act::Own("mic", 0) };
+        let mut button = fixed(Item::new(id, rect, Look::none())).act(act, Press::None).node(Role::Button, name);
+        // 말을 놓치지 않게 닿는 순간 듣기 시작한다.
+        button.at_once = face != Face::Away;
+        items.push(button);
+    }
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 스스로 움직이는 것. 나타나고 옮겨 가는 것을 화면에 맡기지 않는다.
+fn fixed(item: Item) -> Item {
+    Item { glides: false, enter: Enter::None, ..item.pinned() }
+}
+
+impl Page for Dock {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        if self.starting.is_some_and(|until| room.now >= until) {
+            self.starting = None;
+        }
+        let second = self.tick(data, room.now);
+        let mut items = vec![Self::brim(room)];
+        // 화면 키보드가 열려 있으면 글을 적는 칸을 가리지 않게 비켜 준다.
+        if !room.typing {
+            self.lay_bar(data, room, &mut items);
+        }
+        let wake = [second.filter(|_| !room.typing), self.starting].into_iter().flatten().min();
+        Plan { items, wake, ..Plan::default() }
+    }
+
+    fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
+        self.touched = id == MIC && at.is_some();
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, data: &Data, now: Time) -> Vec<Act> {
+        match name {
+            "mic" => self.start(data, now),
+            "done" => {
+                self.ended = Some(now);
+                vec![ask(Command::Stop), feel(Haptic::Done)]
+            }
+            // 보이는 글이 있으면 먼저 묻는다. 묻는 동안 듣기가 끝나면 창이 스스로 닫힌다.
+            "discard" if data.segments.iter().any(|segment| !segment.text.is_empty()) => {
+                vec![Act::Show(Window::Discard)]
+            }
+            "discard" => {
+                self.ended = Some(now);
+                vec![ask(Command::Discard), feel(Haptic::Discard), Act::Drop]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn released(&mut self, _: Id, held: Time, canceled: bool, _: &Data, now: Time) -> Vec<Act> {
+        self.touched = false;
+        if !std::mem::take(&mut self.began) || !canceled && held < HOLD {
+            return Vec::new();
+        }
+        self.ended = Some(now);
+        vec![ask(Command::Stop), feel(Haptic::Done)]
+    }
+
+    fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
+        match event {
+            Event::Level(level) if data.state.dictating() => self.change_bar(|bar| bar.hear(*level, now)),
+            Event::State(state) => {
+                let before = std::mem::replace(&mut self.listening, state.dictating());
+                if before && !self.listening {
+                    // 버릴지 묻는 창에서 버렸으면 막대는 누른 때를 모른다.
+                    self.ended = Some(now);
+                }
+                if self.listening && !before {
+                    self.starting = None;
+                    self.change_bar(Bar::restart);
+                    // 마이크 버튼으로 시작했든 자동 시험처럼 화면 밖에서 시작했든 받아쓰는 페이지를 연다.
+                    return vec![Act::Open(PageName::Dictation)];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+}

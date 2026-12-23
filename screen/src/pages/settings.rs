@@ -1,0 +1,90 @@
+//! 설정.
+
+use verbatim_core::{catalog, ipc::Command, keyboard::Setup, settings::Change};
+
+use crate::{
+    data::Data,
+    item::{Act, Order},
+    page::{Page, PageName, Plan, Room, Window},
+    stage::Time,
+    widgets::{Living, Row, Stack, flip},
+};
+
+const MODEL: u64 = 1;
+const LANGUAGE: u64 = 2;
+const CLEAN: u64 = 3;
+const DIARIZE: u64 = 4;
+const KEYBOARD: u64 = 5;
+const NUMBER_ROW: u64 = 6;
+const DROP_STOP: u64 = 7;
+const LEARNED: u64 = 8;
+const KEEP: u64 = 9;
+const CLEAR: u64 = 10;
+const TUNING: u64 = 11;
+const HANGUL: u64 = 12;
+
+#[derive(Default)]
+pub struct Settings {
+    living: Living,
+}
+
+impl Page for Settings {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        let (state, settings, living) = (&data.state, &data.state.settings, &mut self.living);
+        let mut stack = Stack::new(room);
+        stack.title("설정", room);
+
+        let language = catalog::language_label(settings.language.as_deref());
+        let rows = vec![
+            Row::new(MODEL, "모델").value(settings.model.name).opens(Act::Open(PageName::Models)),
+            Row::new(LANGUAGE, "언어").value(language).opens(Act::Show(Window::Language)),
+            Row::new(CLEAN, "글 다듬기")
+                .detail("간투어와 되풀이를 빼고 고친 말, 숫자, 목록을 정리합니다")
+                .switch(settings.clean),
+            Row::new(DIARIZE, "화자 구분").detail("두 명 이상 말하면 화자를 표시합니다").switch(settings.diarize),
+        ];
+        stack.group("받아쓰기", rows, living, room);
+
+        let setup = match state.keyboard {
+            Setup::Chosen => Some("사용 중"),
+            Setup::On => Some("켜짐"),
+            Setup::Off => Some("꺼짐"),
+            Setup::Unsupported => None,
+        };
+        if let Some(setup) = setup {
+            let set_up = Act::Do(Order::Ask(Command::SetUpKeyboard));
+            let mut rows = vec![
+                Row::new(KEYBOARD, "음성 키보드").detail("입력란에 말로 적습니다").value(setup).opens(set_up),
+                Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
+                Row::new(NUMBER_ROW, "숫자 줄").detail("자판의 맨 위에 숫자를 둡니다").switch(settings.number_row),
+                Row::new(DROP_STOP, "끝 마침표 빼기")
+                    .detail("대화 앱에서 마지막 마침표를 뺍니다")
+                    .switch(settings.drop_stop),
+            ];
+            if state.learned {
+                rows.push(Row::new(LEARNED, "배운 낱말 지우기").opens(Act::Show(Window::ForgetWords)));
+            }
+            stack.group("다른 앱", rows, living, room);
+        }
+
+        let rows = vec![
+            Row::new(KEEP, "이 기기에 두는 기간").value(settings.keep.label()).opens(Act::Show(Window::Keep)),
+            Row::new(CLEAR, "모두 지우기").opens(Act::Show(Window::ClearRecords)),
+        ];
+        stack.group("기록", rows, living, room);
+        stack.group("", vec![Row::new(TUNING, "고급").opens(Act::Open(PageName::Tuning))], living, room);
+        stack.finish(room)
+    }
+
+    fn act(&mut self, _: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        let settings = &data.state.settings;
+        let (on, change): (bool, fn(bool) -> Change) = match number {
+            CLEAN => (settings.clean, Change::Clean),
+            DIARIZE => (settings.diarize, Change::Diarize),
+            NUMBER_ROW => (settings.number_row, Change::NumberRow),
+            DROP_STOP => (settings.drop_stop, Change::DropStop),
+            _ => return Vec::new(),
+        };
+        flip(!on, Command::Change(change(!on)))
+    }
+}

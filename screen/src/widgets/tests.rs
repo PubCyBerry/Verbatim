@@ -1,0 +1,300 @@
+use verbatim_core::{
+    haptic::Haptic,
+    ipc::{Command, Event},
+    paint::{Colors, Rect},
+    settings::{Change, Settings},
+    state::{State, Transfer},
+};
+
+use super::*;
+use crate::{
+    fake::{FakeCalendar, FakeStage},
+    item::{Drag, Order},
+    mark::Mark,
+    page::{Lines, Measured, PageName},
+    screen::{Gesture, Placed, Screen, Shape, Touch, TouchKind},
+    stage::{Next, Time},
+};
+
+const SHAPE: Shape = Shape {
+    width: 360.0,
+    height: 780.0,
+    density: 1.0,
+    insets: [24.0, 0.0, 16.0, 0.0],
+    typing: false,
+    dark: false,
+    reduced: false,
+};
+
+struct Rig {
+    screen: Screen,
+    stage: FakeStage,
+    now: Time,
+}
+
+impl Rig {
+    fn new(page: PageName, state: State, shape: Shape, scale: f32) -> Self {
+        let (calendar, stage) = (Box::new(FakeCalendar), FakeStage { scale, ..FakeStage::new() });
+        let mut rig = Self { screen: Screen::new(calendar, shape), stage, now: Time::ZERO };
+        rig.screen.apply(Event::State(Box::new(state)), rig.now);
+        rig.screen.go(Act::Open(page), rig.now);
+        rig.settle();
+        rig.screen.take_orders();
+        rig
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..1_000 {
+            match self.screen.frame(self.now, &mut self.stage) {
+                Next::Vsync => self.now += Time::from_millis(8),
+                Next::At(at) => self.now = at.max(self.now + Time::from_millis(1)),
+                Next::Rest => return,
+            }
+        }
+        panic!("it never rests");
+    }
+
+    fn touch(&mut self, kind: TouchKind, (x, y): (f32, f32)) {
+        self.screen.touch(Touch { pointer: 0, kind, x, y, at: self.now });
+        self.now += Time::from_millis(16);
+        self.screen.frame(self.now, &mut self.stage);
+    }
+
+    fn named(&self, name: &str) -> &Placed {
+        let found = self.screen.nodes().iter().find(|placed| placed.node.name.starts_with(name));
+        found.unwrap_or_else(|| panic!("there is no {name}"))
+    }
+}
+
+/// 부품만 배치해 볼 자리.
+fn with_room(lay: impl FnOnce(&mut Room)) {
+    with_room_of(SHAPE, 1.0, lay);
+}
+
+/// `text`는 글자 크기 설정이다.
+fn with_room_of(shape: Shape, text: f32, lay: impl FnOnce(&mut Room)) {
+    lay(&mut Room {
+        width: shape.width,
+        height: shape.height,
+        top: 0.0,
+        at_end: false,
+        insets: shape.insets,
+        typing: false,
+        editing: None,
+        density: shape.density,
+        colors: Colors::LIGHT,
+        reduced: false,
+        now: Time::ZERO,
+        ruler: &mut FakeStage { scale: shape.density * text, ..FakeStage::new() },
+        measured: &Measured::new(),
+        lines: &mut Lines::default(),
+        orders: &mut Vec::new(),
+    });
+}
+
+/// 설정과 고급의 모든 줄이 나오는 상태.
+fn full() -> State {
+    let mut state = State::new(Settings { threads: 4, ..Settings::default() });
+    (state.max_threads, state.learned, state.npu_blocked) = (8, true, true);
+    state.keyboard = verbatim_core::keyboard::Setup::On;
+    state
+}
+
+#[test]
+fn everything_that_can_be_pressed_has_a_name_and_is_tall_enough() {
+    for page in [PageName::Settings, PageName::Tuning] {
+        for scale in [1.0, 2.0] {
+            let rig = Rig::new(page, full(), Shape { height: 3_000.0, ..SHAPE }, scale);
+            for Placed { rect, node, clicks, .. } in rig.screen.nodes() {
+                assert!(!node.name.is_empty());
+                assert!(rect.x >= 0.0 && rect.x + rect.w <= SHAPE.width, "{} is outside: {rect:?}", node.name);
+                if *clicks || node.role == Role::Slider {
+                    assert!(rect.h >= REACH && rect.w >= REACH, "{} is too small: {rect:?}", node.name);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_asks_for_the_change_and_moves_when_the_state_comes() {
+    let mut rig = Rig::new(PageName::Settings, full(), SHAPE, 1.0);
+    let clean = rig.named("글 다듬기");
+    assert_eq!((clean.node.role, clean.node.on), (Role::Switch, Some(true)));
+    let at = clean.rect.center();
+    rig.touch(TouchKind::Down, at);
+    rig.touch(TouchKind::Up, at);
+    let change = Order::Ask(Command::Change(Change::Clean(false)));
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Off), change]);
+    rig.settle();
+
+    let mut state = full();
+    state.settings.clean = false;
+    rig.screen.apply(Event::State(Box::new(state)), rig.now);
+    assert_eq!(rig.screen.frame(rig.now, &mut rig.stage), Next::Vsync);
+    assert_eq!(rig.named("글 다듬기").node.on, Some(false));
+    rig.settle();
+}
+
+#[test]
+fn the_knob_grows_while_its_row_is_pressed() {
+    let mut rig = Rig::new(PageName::Settings, full(), SHAPE, 1.0);
+    let knob = |rig: &Rig| {
+        let marks = rig.stage.picture().into_iter().flat_map(|(_, marks)| marks);
+        let wide = marks.filter_map(|mark| if let Mark::Raised { rect, .. } = mark { Some(rect.w) } else { None });
+        wide.fold(0.0, f32::max)
+    };
+    assert_eq!(knob(&rig), 22.0);
+    let at = rig.named("글 다듬기").rect.center();
+    rig.touch(TouchKind::Down, at);
+    let drawn = rig.stage.drawn;
+    // 길게 눌러도 하는 일이 없는 줄이라 누르고 있는 동안에도 멈춘다.
+    rig.settle();
+    assert!((knob(&rig) - 22.0 * 1.12).abs() < 0.01, "{}", knob(&rig));
+    assert!(rig.stage.drawn > drawn);
+    rig.touch(TouchKind::Up, at);
+    rig.settle();
+    assert_eq!(knob(&rig), 22.0);
+}
+
+#[test]
+fn a_slider_is_applied_once_when_the_finger_leaves() {
+    let mut rig = Rig::new(PageName::Tuning, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
+    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named("CPU 스레드 수");
+    let y = rig.named("CPU 스레드 수").rect.center().1;
+    rig.touch(TouchKind::Down, (x + w - 1.0, y));
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
+    assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("8"));
+    rig.touch(TouchKind::Move, (x + 1.0, y));
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
+    // 끄는 동안 앱이 상태를 보내도 손가락이 고른 값이 남는다.
+    rig.screen.apply(Event::State(Box::new(full())), rig.now);
+    rig.touch(TouchKind::Up, (x + 1.0, y));
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Change(Change::Threads(1)))]);
+    rig.settle();
+    assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("1"));
+}
+
+#[test]
+fn a_screen_reader_moves_a_slider_one_step_at_a_time() {
+    let mut rig = Rig::new(PageName::Tuning, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
+    let change = |ms| Order::Ask(Command::Change(Change::MinSilenceMs(ms)));
+    let key = rig.named("구간을 닫는").key;
+    assert!(rig.screen.perform(key, Gesture::More, rig.now));
+    // 앱이 답하기 전에 또 올려도 이어서 올라간다.
+    assert!(rig.screen.perform(key, Gesture::More, rig.now));
+    assert_eq!(rig.screen.take_orders(), [change(700), change(800)]);
+    rig.settle();
+    assert_eq!(rig.named("구간을 닫는").node.range, Some((200.0, 1_500.0, 800.0)));
+    for _ in 0..20 {
+        rig.screen.perform(key, Gesture::Less, rig.now);
+    }
+    // 가장 작은 값에서는 더 내려가지 않는다.
+    assert_eq!(rig.screen.take_orders(), [700, 600, 500, 400, 300, 200].map(change));
+}
+
+#[test]
+fn a_slider_stops_only_at_its_steps() {
+    let slider = Slider { value: 600, min: 200, max: 1_500, step: 100, show: |ms| ms.to_string() };
+    let mut living = Living::default();
+    with_room(|room| {
+        let rail = Rect::new(0.0, 0.0, 300.0, 32.0);
+        living.slider(7, slider, "침묵", rail, room);
+        let mut drag = Drag { at: (0.0, 0.0), by: (0.0, 0.0), velocity: (0.0, 0.0), ended: true };
+        for x in 0..300 {
+            drag.at.0 = x as f32;
+            let (number, slid) = living.drag(Id("slider", 7), drag, Time::ZERO).unwrap();
+            assert_eq!(number, 7);
+            if let Slid::Done(value) = slid {
+                assert!((200..=1_500).contains(&value) && value % 100 == 0 && value != 600);
+            }
+        }
+        assert_eq!(living.drag(Id("row", 7), drag, Time::ZERO), None);
+    });
+}
+
+#[test]
+fn a_long_value_leaves_room_for_the_title() {
+    with_room(|room| {
+        let (mut stack, mut living) = (Stack::new(room), Living::default());
+        let row = Row::new(1, "모델").value("아주 긴 이름을 가진 모델 ".repeat(4).trim()).opens(Act::Back);
+        stack.group("", vec![row], &mut living, room);
+        let row = stack.items.iter().find(|item| item.id == Id("row", 1)).unwrap();
+        assert!(row.rect.h > 56.0);
+        let Look::Marks(marks) = &row.look else { panic!() };
+        let lefts = marks.iter().filter_map(|mark| match mark {
+            crate::Mark::Glyphs { left, .. } => Some(*left),
+            _ => None,
+        });
+        let lefts: Vec<_> = lefts.collect();
+        // 제목이 차지한 폭(두 글자)과 사이의 폭 뒤에서 값이 시작한다.
+        assert!(lefts.len() > 2 && lefts[1..].iter().all(|&left| left >= 16.0 + 32.0 + 12.0), "{lefts:?}");
+    });
+}
+
+#[test]
+fn a_progress_bar_grows_and_then_rests() {
+    with_room(|room| {
+        let mut living = Living::default();
+        let mut transfer = Transfer { total_bytes: 100, ..Transfer::default() };
+        let mut bar = |transfer, room: &mut Room| {
+            let [bar, text] = living.progress(1, transfer, (0.0, 0.0), 200.0, room);
+            let Look::Live(live) = bar.look else { panic!() };
+            (live, text.node.unwrap())
+        };
+        let (first, _) = bar(transfer, room);
+        assert_eq!(first.next(room.now), Next::Rest);
+        transfer.done_bytes = 50;
+        let (second, node) = bar(transfer, room);
+        assert_ne!(first.version(), second.version());
+        assert_eq!((second.next(room.now), second.next(Time::from_secs(1))), (Next::Vsync, Next::Rest));
+        assert_eq!(node.role, Role::Progress);
+        let (same, _) = bar(transfer, room);
+        assert_eq!(same.version(), second.version());
+        transfer.waiting = true;
+        let (_, node) = bar(transfer, room);
+        assert!(node.name.ends_with(", 연결을 기다리는 중"), "{}", node.name);
+        transfer.verifying = true;
+        let (sweeps, node) = bar(transfer, room);
+        assert_eq!((sweeps.next(Time::from_secs(9)), node.name.as_str()), (Next::Vsync, "파일 검증 중"));
+    });
+}
+
+#[test]
+fn a_button_goes_under_the_text_when_a_word_would_be_split() {
+    for (width, under) in [(320.0, false), (190.0, true)] {
+        with_room(|room| {
+            let (mut stack, mut living) = (Stack::within(width), Living::default());
+            stack.block(vec![Row::new(1, "아주긴낱말이다 필요").button("받기 109 MB", Act::Back)], &mut living, room);
+            let find = |id| stack.items.iter().find(|item| item.id == id).unwrap().rect;
+            let (row, button, back) = (find(Id("row", 1)), find(Id("button", 1)), find(Id("group", 1)));
+            assert_eq!(button.y > row.y + 24.0, under);
+            assert!(button.x >= 16.0 && button.x + button.w <= width - 16.0, "{button:?}");
+            assert!(button.y + button.h <= back.y + back.h, "{button:?} {back:?}");
+        });
+    }
+}
+
+#[test]
+fn only_large_screens_narrow_the_column() {
+    let column = |width: f32, height: f32, text: f32| {
+        let shape = Shape { width: width * 3.0, height: height * 3.0, density: 3.0, insets: [0.0; 4], ..SHAPE };
+        let mut found = (0.0, 0.0);
+        with_room_of(shape, text, |room| found = room.column());
+        (found.0 / 3.0, found.1 / 3.0)
+    };
+    // 전화기는 어느 방향으로 들어도 화면의 폭을 다 쓴다.
+    for (width, height) in [(320.0, 640.0), (360.0, 780.0), (412.0, 915.0), (480.0, 1040.0)] {
+        for text in [0.85, 1.0, 1.3, 2.0] {
+            assert_eq!(column(width, height, text), (20.0, width - 40.0));
+            assert_eq!(column(height, width, text), (20.0, height - 40.0));
+        }
+    }
+    assert_eq!(column(824.0, 1318.0, 1.0), (102.0, 620.0));
+    assert_eq!(column(1318.0, 824.0, 1.0), (349.0, 620.0));
+    // 글자를 키우면 한 줄에 들어가는 글자 수를 지키도록 폭도 넓어진다.
+    assert_eq!(column(1318.0, 824.0, 1.3), (256.0, 806.0));
+    assert_eq!(column(824.0, 1318.0, 2.0), (20.0, 784.0));
+    // 나눈 화면은 좁아서 그대로다.
+    assert_eq!(column(653.0, 824.0, 1.0), (20.0, 613.0));
+}

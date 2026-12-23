@@ -183,6 +183,57 @@ tags: [design, ui]
 - 설명은 켜고 끄는 것만으로 무엇이 달라지는지 알 수 없을 때만 한 줄로 쓴다.
 - 떨어진 값은 문장 부호로 잇지 않고 `.meta`의 간격으로 나눈다.
 
+## 새 화면의 구조
+
+`screen/`은 WebView 없이 그리는 새 화면이다. 색, 글자, 간격, 움직임의 규칙은 지금 화면과 같다.
+페이지는 보이는 것을 적기만 하고, 그리기, 누르기, 움직이기, 화면 낭독기는 `Screen`이 같은 목록을 읽어 한다.
+
+```text
+제어부(app)      Event를 보내고 Order를 받는다
+Screen           페이지와 창을 배치하고 손가락과 시각을 나눠 준다        screen/src/screen.rs
+Page -> Item     보이는 것의 자리, 모습, 누르면 하는 일, 읽을 이름       screen/src/page.rs, item.rs, pages/
+Surface          항목마다 층 하나. 달라진 것만 다시 그린다               screen/src/layers.rs
+Stage, Painter   층을 갖고 있고 그리는 곳. Android나 PC의 미리 보기      screen/src/stage.rs, core/src/paint.rs
+```
+
+| 하려는 일 | 방법 |
+| --- | --- |
+| 페이지나 창 더하기 | `Page`를 구현하고 `pages/mod.rs`나 `sheet.rs`에서 엶. 고른 것과 적던 글은 그 값에 둠 |
+| 보이는 것 놓기 | `Page::lay`에서 `Item`을 뒤에 있는 것부터 적음. 길이는 `Room::dp`로 바꿈 |
+| 바뀌지 않는 그림 | `Look::paint`. 앞의 그림과 다를 때만 다시 그림 |
+| 스스로 움직이는 것 | `Live`를 구현하고 값은 `flow::Track`으로 움직임. 자리만 바뀌면 `Live::shift`로 알려 다시 그리지 않게 함 |
+| 누르면 하는 일 | `Item::act`. 페이지가 정할 일은 `Act::Own`, 앱에 시킬 일은 `Act::Do(Order)` |
+| 긴 목록 | 높이는 모두 구하되 `Room::is_near`인 줄만 항목으로 만듦 |
+| 시간이 지난 뒤 할 일 | `Plan::wake`와 `Page::woke` |
+
+- `Id`에는 몇 번째인지가 아니라 기록이나 구간의 번호를 쓴다. 목록이 늘고 줄어도 움직임과 초점이 다른 항목으로 옮겨 가지 않는다.
+- 새로 생긴 항목은 `Item::enter`대로 나타나고 없어지면 거꾸로 사라진다. 스크롤해서 보이게 된 것과 처음 여는 페이지의 것은 움직이지 않는다.
+- 사라지는 항목은 있던 차례에 남아 흐려진다. 듣는 점처럼 멀리 옮겨 가는 것은 있던 자리에서 흐려지는 것과 새 자리에서 나타나는 것을 겹친다.
+- 창과 막대의 바탕에는 `Item::solid`를 켠다. 켜지 않으면 빈 곳을 눌렀을 때 뒤에 있는 것이 눌린다.
+- 알림은 창보다 위에 있는 판(`screen/src/toast.rs`)에 놓는다. 창이 열려 있으면 창의 버튼을 가리지 않게 화면의 위쪽에 보여 준다.
+- 수와 막대는 `widgets/rolling.rs`로 놓는다. 지난번에 보여 준 값을 페이지가 갖고 있어 달라진 것만 움직인다.
+- 글의 배치와 움직임은 `core/src/flow/`가 정한다. 글이 바뀌면 움직이는 문단만 다시 그리고, 밀려나기만 하는 문단은 자리만 옮긴다.
+- `Screen`의 함수를 부른 뒤에는 `take_orders`로 할 일을 가져가고, `frame`이 돌려준 `Next`에 맞춰 다음 프레임을 요청한다.
+- 약속이 바뀌면 `screen/src/screen/tests.rs`의 무작위 시험을 돌린다. 바뀐 것만 반영한 층과 처음부터 그린 층이 같은지 견준다.
+- 모습은 `cargo xtask preview`로 PC의 Chrome에서 본다. 움직임을 만들거나 고치면 "빠르기"를 4배나 10배 느리게로 바꿔 튀거나 끊기는 곳이 없는지 본다. 사용법은 [미리 보기](../../tools/preview/README.md)에 있다.
+
+### 넓은 화면
+
+짧은 변이 600 dp 이상인 화면에서는 내용의 폭을 받아쓴 글의 글자 크기의 31배(보통 크기에서 620 dp)로 제한하고 가운데에 둔다.
+한 줄에 한글이 40자쯤 들어가는 폭이다. 글자를 키우면 폭도 함께 넓어진다.
+
+| 놓는 것 | 가장 넓은 폭 |
+| --- | --- |
+| 페이지의 머리, 글, 목록, 묶음 | 글자 크기의 31배 |
+| 패널 | 560 dp |
+| 아래 막대 | 480 dp |
+| 알림 | 440 dp |
+| 대화 상자 | 400 dp |
+
+- 페이지의 내용은 `Room::column`이 돌려주는 자리에 놓는다. 화면의 폭에서 직접 구하지 않는다.
+- 전화기는 가로로 들어도 짧은 변이 600 dp보다 짧아 화면의 폭을 다 쓴다. 높이가 낮아 한 줄이라도 더 보이는 편이 낫다.
+- 배치 시험(`screen/tests/layout.rs`)이 전화기와 태블릿, 태블릿을 나눈 화면을 모두 본다. 미리 보기에서는 "기기"로 고른다.
+
 ## 함께 고칠 곳
 
 | 파일 | 설명 |
@@ -191,9 +242,11 @@ tags: [design, ui]
 | `core/src/spring.rs` | 움직임의 값. `STRETCH`는 `.sheet`의 `margin`, `padding-bottom`, `max-height`에 더한 값과 같음 |
 | `core/src/download.rs` | 받은 크기를 알리는 간격(`REPORT_EVERY`). `.track > i`의 지속 시간과 같음 |
 | `ui/src/shuffle.rs` | `.para > p`의 줄 높이와 같은 값(`LINE`) |
-| `ui/src/rolling.rs` | `.bars`의 높이와 같은 값(`BAR`, `NO_BAR`) |
+| `ui/src/rolling.rs`, `screen/src/widgets/rolling.rs` | `.bars`의 높이와 같은 값(`BAR`, `NO_BAR`) |
 | `ui/src/dock.rs` | `.pill`의 폭과 높이로 구하는 비율(`--narrow`, `--reach`) |
 | `core/src/keyboard/paint.rs` | 음성 키보드의 색. 토큰의 값을 바꾸면 함께 바꾼다 |
+| `core/src/paint.rs` | 앱의 색과 글자 모양. 색이 `ui/style.css`와 다르면 시험이 실패한다. 글자 모양은 `.t-*`와 `.para > p`의 값과 같음 |
+| `core/src/flow/mod.rs` | 받아쓴 글이 바뀌는 움직임의 거리와 시간. `ui/src/shuffle.rs`와 `ui/src/living.rs`의 값과 같음 |
 
 ## 검사
 

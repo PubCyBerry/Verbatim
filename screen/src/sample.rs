@@ -1,0 +1,450 @@
+//! 앱을 대신하는 것. 예시 자료를 보내고, 화면이 시키는 일을 기기 없이 흉내 낸다. 미리 보기와 시험이 쓰고, 앱에서는 쓰지 않으므로 빌드할 때
+//! 빠진다.
+
+use verbatim_core::{
+    catalog,
+    check::DeviceCheck,
+    device::Device,
+    dictionary::Entry,
+    ipc::{Command, Event, Level},
+    keyboard::Setup,
+    record::{Record, Source, Usage},
+    refine,
+    settings::Settings,
+    speaker::{SpeakerTurn, Word},
+    state::{Engine, FileState, Ready, Segment, SegmentState, Session, State, Transfer, WordSource},
+};
+
+use crate::page::{PageName, Window};
+
+const DAY: u64 = 86_400_000;
+
+/// 구간의 화자와 글. 화자를 구분하지 않았으면 0이다.
+type Lines<'a> = &'a [(i32, &'a str)];
+
+/// 며칠 전의 기록인지, 어디에서 받아썼는지와 그 글.
+const RECORDS: [(f64, Source, Lines<'static>); 7] = [
+    (
+        0.05,
+        Source::App,
+        &[
+            (1, "음 오늘 회의는 다음 주에 나갈 버전 얘기부터 할게요."),
+            (2, "네, 앱을 켜고 첫 화면이 나올 때까지 걸리는 시간을 먼저 줄였으면 좋겠어요."),
+            (1, "좋아요. 그건 이번 주 금요일까지 확인하고, 측정값은 문서에 적어 둘게요."),
+            (3, "배터리도 같이 재면 어떨까요? 한 시간 받아쓸 때 얼마나 쓰는지 다들 궁금해해요."),
+            (2, "그럼 제가 맡을게요."),
+        ],
+    ),
+    (0.3, Source::Keyboard, &[(0, "지금 출발했어. 여섯 시 반쯤 도착할 것 같아.")]),
+    (1.1, Source::App, &[(0, "장 볼 것. 우유 두 개, 달걀 한 판, 두부, 그리고 세탁 세제.")]),
+    (
+        2.2,
+        Source::App,
+        &[
+            (0, "Let's move the review to Thursday at 3 p.m., and please send me the draft by Wednesday."),
+            (0, "本日はお集まりいただきありがとうございます。今天的会议到此结束。"),
+        ],
+    ),
+    (3.4, Source::App, &[(0, "مرحبا بكم في الاجتماع، سنبدأ بعد خمس دقائق.")]),
+    (
+        8.0,
+        Source::App,
+        &[
+            (0, "발표는 세 부분으로 나눌게요. 첫째, 지금까지 한 일. 둘째, 잰 결과. 셋째, 다음에 할 일입니다."),
+            (0, "받아쓴 글은 기기 안에만 저장하고 서버로 보내지 않습니다. 그래서 비행기 안에서도 쓸 수 있습니다."),
+            (0, "모델은 처음 한 번만 받으면 됩니다. 와이파이에 연결한 뒤에 받는 것을 권합니다."),
+        ],
+    ),
+    (400.0, Source::App, &[(0, "작년에 남긴 기록입니다.")]),
+];
+
+/// 받아쓰기를 시작하면 차례로 나오는 글.
+const SPOKEN: [&str; 4] = [
+    "음 안녕하세요, 지금 말하는 글이 화면에 바로 나옵니다.",
+    "말을 이어서 하면 다음 구간이 되고, 앞에 받아쓴 글은 그 자리에 남아 있어요.",
+    "약속은 내일 오후 세 시 아니 네 시로 할게요.",
+    "여기까지 말하고 잠깐 쉬었다가 처음부터 다시 나옵니다.",
+];
+
+/// 말하는 동안 낱말 하나가 나오는 간격.
+const WORD_MS: u64 = 280;
+
+/// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 8] {
+    [
+        ("home", "홈", PageName::Home),
+        ("history", "기록", PageName::History),
+        ("dictionary", "사전", PageName::Dictionary),
+        ("settings", "설정", PageName::Settings),
+        ("models", "모델", PageName::Models),
+        ("tuning", "고급", PageName::Tuning),
+        ("dictation", "받아쓰기", PageName::Dictation),
+        ("record", "기록 하나", PageName::Record(record)),
+    ]
+}
+
+/// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 13] {
+    [
+        ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
+        ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
+        ("new-word", "새 단어", Window::Word(None)),
+        ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
+        ("language", "언어", Window::Language),
+        ("keep", "기록을 남겨 둘 기간", Window::Keep),
+        ("hangul", "한글 자판", Window::Hangul),
+        ("model", "모델 자세히", Window::Model(catalog::DEFAULT)),
+        ("writer", "언어 모델 자세히", Window::Model(catalog::DEFAULT_WRITER)),
+        ("discard", "받아쓴 글 버리기", Window::Discard),
+        ("clear", "기록 모두 지우기", Window::ClearRecords),
+        ("forget", "배운 낱말 지우기", Window::ForgetWords),
+        ("delete-model", "모델 지우기", Window::DeleteModel(catalog::DEFAULT)),
+    ]
+}
+
+/// 앱이 놓인 상황. 화면은 어느 것에서도 읽고 누를 수 있어야 한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    /// 모델을 열어 두었고 기록이 몇 개 있다.
+    Usual,
+    /// 기록, 화자, 사전의 단어가 많고 이름이 길다.
+    Crowded,
+    /// 앱을 처음 열어 받은 모델과 기록이 없다.
+    Fresh,
+    /// 모델을 열어 NPU를 확인하는 중이고, 다른 모델을 받는 중이다.
+    Opening,
+    /// 모델을 열지 못했고 NPU를 막아 두었다. 화자 구분 모델은 받지 않았다.
+    Failed,
+}
+
+impl Case {
+    /// 이름과 제목.
+    pub const ALL: [(&'static str, &'static str, Self); 5] = [
+        ("usual", "보통", Self::Usual),
+        ("crowded", "기록과 화자가 많음", Self::Crowded),
+        ("fresh", "처음 엶", Self::Fresh),
+        ("opening", "모델을 여는 중", Self::Opening),
+        ("failed", "모델을 열지 못함", Self::Failed),
+    ];
+}
+
+pub struct App {
+    state: State,
+    /// 새것부터 차례로.
+    records: Vec<Record>,
+    deleted: Option<Record>,
+    dictionary: Vec<Entry>,
+    /// 지금 받아쓰고 있거나 방금 받아쓴 기록.
+    current: Record,
+}
+
+impl App {
+    pub fn new(case: Case, now: u64) -> Self {
+        let mut state = State::new(Settings::default());
+        (state.max_threads, state.keyboard, state.learned) = (8, Setup::On, true);
+        state.npu = Some("Hexagon HTP v79".to_owned());
+        state.runtime_version = "0.0.0".to_owned();
+        state.settings.fit_threads(state.max_threads);
+        state.engine = Engine::Ready(Ready {
+            model: catalog::DEFAULT,
+            description: "예시".to_owned(),
+            device: Device::Npu,
+            load_ms: 1_200,
+            threads: state.settings.threads,
+            supports_style: true,
+            words: WordSource::Model,
+        });
+        let records = RECORDS.map(|(days, source, lines)| record(now - (days * DAY as f64) as u64, source, lines));
+        let entry = |word: &str, heard: &[&str]| Entry {
+            word: word.to_owned(),
+            heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
+        };
+        let dictionary = vec![entry("Hexagon", &["헥사곤"]), entry("Verbatim", &["버버팀"]), entry("받아쓰기", &[])];
+        for model in [catalog::DEFAULT, catalog::DIARIZER] {
+            state.model_mut(model).file.installed = true;
+        }
+        let mut app = Self { state, records: records.into(), deleted: None, dictionary, current: Record::default() };
+        match case {
+            Case::Usual => {}
+            Case::Crowded => app.crowd(now),
+            Case::Fresh => {
+                let mut state = State::new(app.state.settings.clone());
+                (state.max_threads, state.keyboard) = (app.state.max_threads, Setup::Off);
+                app = Self { state, records: Vec::new(), dictionary: Vec::new(), ..app };
+            }
+            Case::Opening => {
+                app.state.engine = Engine::Loading { model: catalog::DEFAULT, checking: true };
+                let transfer = |verifying| Transfer {
+                    done_bytes: 1_234_567_890,
+                    total_bytes: 2_345_678_901,
+                    bytes_per_sec: 12_345_678,
+                    verifying,
+                    waiting: false,
+                };
+                let others = app.state.models.iter_mut().filter(|other| !other.file.installed);
+                for (i, other) in others.enumerate() {
+                    let file = FileState { transfer: (i < 2).then(|| transfer(i == 1)), ..FileState::default() };
+                    other.file = FileState { partial_bytes: 1_234_567_890, ..file };
+                    if let Some(npu) = &mut other.npu {
+                        npu.file = file;
+                    }
+                }
+            }
+            Case::Failed => {
+                let reason =
+                    "모델 파일을 읽을 수 없습니다: tensor 'encoder.layers.31.self_attn.k_proj.weight' not found";
+                app.state.engine = Engine::Failed(reason.to_owned());
+                (app.state.npu, app.state.npu_blocked, app.state.keyboard) = (None, true, Setup::Off);
+                for model in &mut app.state.models {
+                    // 화자 구분은 켰는데 그 모델은 받지 않았다.
+                    model.file.installed = model.model != catalog::DIARIZER;
+                    if let Some(npu) = &mut model.npu {
+                        npu.file.installed = true;
+                        npu.check = Some(DeviceCheck::failed("실행 중 앱이 종료됨"));
+                    }
+                }
+            }
+        }
+        app
+    }
+
+    /// 기록과 단어를 늘리고, 가장 새로운 기록을 화자 여덟 명이 말한 긴 글로 바꾼다.
+    fn crowd(&mut self, now: u64) {
+        const NAMES: [&str; 4] = [
+            "김수한무 거북이와 두루미",
+            "Christopher Montgomery-Featherstonehaugh",
+            "이",
+            "마케팅본부 신규사업팀 박 책임",
+        ];
+        let said = RECORDS.iter().flat_map(|(_, _, lines)| lines.iter().map(|(_, text)| *text));
+        let lines: Vec<(i32, &str)> =
+            said.cycle().take(60).enumerate().map(|(i, text)| (i as i32 % 8 + 1, text)).collect();
+        let mut first = record(now - 60_000, Source::App, &lines);
+        first.names = NAMES.iter().enumerate().map(|(i, name)| (i as i32 + 1, (*name).to_owned())).collect();
+        // 띄어쓰기가 없어 줄을 나눌 곳이 없는 글.
+        let unbroken = "가나다라마바사아자차카타파하".repeat(8);
+        let more = (1..60).map(|i| {
+            let text = if i % 7 == 0 { &*unbroken } else { lines[i % lines.len()].1 };
+            record(now - i as u64 * DAY / 3, if i % 3 == 0 { Source::Keyboard } else { Source::App }, &[(0, text)])
+        });
+        self.records = [first].into_iter().chain(more).collect();
+        let entry = |i: usize| Entry {
+            word: match i % 3 {
+                0 => format!("단어{i}"),
+                1 => format!("{}{i}", "아주긴고유명사".repeat(5)),
+                _ => format!("Pneumonoultramicroscopicsilicovolcanoconiosis {i}"),
+            },
+            heard: (0..i % 6).map(|n| format!("다르게 적히는 말 {n}")).collect(),
+        };
+        self.dictionary = (0..60).map(entry).collect();
+        self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.name.chars().count()).unwrap();
+        self.state.memory_bytes = 3_456_789_012;
+    }
+
+    /// 화면이 열렸을 때 앱이 보내는 것.
+    pub fn start(&self) -> Vec<Event> {
+        vec![
+            self.state(),
+            Event::Segments(self.current.segments.clone()),
+            self.summaries(),
+            self.usage(),
+            Event::Dictionary(self.dictionary.clone()),
+        ]
+    }
+
+    /// 가장 새로운 기록의 번호. 기록이 없으면 0.
+    pub fn newest(&self) -> u64 {
+        self.records.first().map_or(0, |record| record.id)
+    }
+
+    pub fn listening(&self) -> bool {
+        self.state.recording
+    }
+
+    /// 화면이 시킨 일을 하고 앱이 보낼 것을 돌려준다. 흉내 내지 않는 일이면 비어 있다.
+    pub fn ask(&mut self, command: Command, now: u64) -> Vec<Event> {
+        match command {
+            Command::Start { resume } => self.listen(resume, now),
+            Command::Stop => self.stop(true),
+            Command::Discard => self.stop(false),
+            Command::Change(change) => {
+                self.state.settings.apply(change);
+                vec![self.state()]
+            }
+            Command::OpenRecord(id) => {
+                self.records.iter().find(|record| record.id == id).map(opened).into_iter().collect()
+            }
+            Command::DeleteRecord(id) => {
+                if let Some(at) = self.records.iter().position(|record| record.id == id) {
+                    self.deleted = Some(self.records.remove(at));
+                }
+                vec![self.summaries()]
+            }
+            Command::RestoreRecord => {
+                self.records.extend(self.deleted.take());
+                self.records.sort_by_key(|record| std::cmp::Reverse(record.id));
+                vec![self.summaries()]
+            }
+            Command::ClearRecords => {
+                self.records.clear();
+                self.state.learned = false;
+                vec![self.state(), self.summaries(), self.usage()]
+            }
+            Command::ForgetWords => {
+                self.state.learned = false;
+                vec![self.state()]
+            }
+            Command::Search(text) => {
+                let has = |record: &&Record| record.segments.iter().any(|segment| segment.text.contains(&text));
+                vec![Event::Found(self.records.iter().filter(has).map(|record| record.id).collect())]
+            }
+            Command::NameSpeaker { record, speaker, name } => {
+                let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
+                record.names.retain(|(known, _)| *known != speaker);
+                if !name.is_empty() {
+                    record.names.push((speaker, name));
+                }
+                vec![opened(record)]
+            }
+            Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
+            Command::SaveWord { word, entry } => {
+                self.dictionary.retain(|known| Some(&known.word) != word.as_ref() && known.word != entry.word);
+                self.dictionary.push(entry);
+                self.dictionary.sort_by(|a, b| a.word.cmp(&b.word));
+                vec![Event::Dictionary(self.dictionary.clone())]
+            }
+            Command::DeleteWord(word) => {
+                self.dictionary.retain(|known| known.word != word);
+                vec![Event::Dictionary(self.dictionary.clone())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// 듣는 동안 입력의 크기와 받아쓴 글을 보낸다.
+    pub fn tick(&mut self, now: u64) -> Vec<Event> {
+        if !self.state.recording {
+            return Vec::new();
+        }
+        let wave = (now as f64 / 90.0).sin() * (now as f64 / 370.0).cos();
+        let mut events = vec![Event::Level(Level { db: -26.0 + 18.0 * wave as f32, voice: true })];
+        let Some(segment) = self.current.segments.last_mut() else { return events };
+        let line = SPOKEN[segment.id as usize % SPOKEN.len()];
+        let spoken = (now.saturating_sub(segment.started_at) / WORD_MS) as usize;
+        if spoken > line.split(' ').count() + 2 {
+            let id = segment.id + 1;
+            *segment = finished(segment.id, segment.started_at, 0, line);
+            events.push(Event::Segment(Box::new(segment.clone())));
+            self.current.segments.push(heard(id, now));
+        } else {
+            let text = line.split(' ').take(spoken).collect::<Vec<_>>().join(" ");
+            if text != segment.text {
+                segment.text = text;
+                events.push(Event::Segment(Box::new(segment.clone())));
+            }
+        }
+        events
+    }
+
+    fn listen(&mut self, resume: bool, now: u64) -> Vec<Event> {
+        if !resume || self.current.id == 0 {
+            self.current = Record { id: now, ..Record::default() };
+        }
+        self.records.retain(|record| record.id != self.current.id);
+        let id = self.current.segments.last().map_or(0, |segment| segment.id + 1);
+        self.current.segments.push(heard(id, now));
+        self.state.session =
+            Some(Session { record: self.current.id, source: Source::App, names: self.current.names.clone() });
+        (self.state.recording, self.state.recording_since) = (true, now);
+        vec![self.state(), Event::Segments(self.current.segments.clone())]
+    }
+
+    fn stop(&mut self, keep: bool) -> Vec<Event> {
+        self.state.recording = false;
+        // 말하다 만 구간은 그때까지의 글로 끝낸다.
+        if let Some(last) = self.current.segments.pop()
+            && !last.text.is_empty()
+        {
+            self.current.segments.push(finished(last.id, last.started_at, 0, &last.text));
+        }
+        if !keep {
+            self.current = Record::default();
+            self.state.session = None;
+        } else if !self.current.segments.is_empty() {
+            self.records.insert(0, self.current.clone());
+        }
+        vec![self.state(), Event::Segments(self.current.segments.clone()), self.summaries(), self.usage()]
+    }
+
+    fn use_said(&mut self, record: u64, segment: i32, said: bool) -> Vec<Event> {
+        if record == self.current.id {
+            let Some(found) = self.current.segments.iter_mut().find(|known| known.id == segment) else {
+                return Vec::new();
+            };
+            found.use_said(said);
+            return vec![Event::Segment(Box::new(found.clone()))];
+        }
+        let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
+        record.segments.iter_mut().filter(|known| known.id == segment).for_each(|known| known.use_said(said));
+        vec![opened(record)]
+    }
+
+    fn state(&self) -> Event {
+        Event::State(Box::new(self.state.clone()))
+    }
+
+    fn summaries(&self) -> Event {
+        Event::Records(self.records.iter().map(Record::summary).collect())
+    }
+
+    fn usage(&self) -> Event {
+        let usage = self.records.iter().map(Record::summary);
+        Event::Usage(
+            usage.map(|s| Usage { at: s.id, audio_ms: s.audio_ms, wall_ms: s.wall_ms, chars: s.chars }).collect(),
+        )
+    }
+}
+
+fn opened(record: &Record) -> Event {
+    Event::Record(Box::new(record.clone()))
+}
+
+fn record(id: u64, source: Source, lines: Lines) -> Record {
+    let mut at = id;
+    let segments = lines.iter().enumerate().map(|(i, (speaker, text))| {
+        let segment = finished(i as i32, at, *speaker, text);
+        at += segment.audio_ms + 800;
+        segment
+    });
+    Record { id, source, segments: segments.collect(), ..Record::default() }
+}
+
+/// 말하기 시작한 구간.
+fn heard(id: i32, at: u64) -> Segment {
+    Segment { id, started_at: at, state: SegmentState::Listening, ..Segment::default() }
+}
+
+/// 전사가 끝나 다듬은 구간.
+fn finished(id: i32, at: u64, speaker: i32, text: &str) -> Segment {
+    let word = |(i, word): (usize, &str)| {
+        let start_ms = i as i64 * WORD_MS as i64;
+        Word { text: word.to_owned(), start_ms, end_ms: start_ms + WORD_MS as i64 }
+    };
+    let words: Vec<Word> = text.split(' ').enumerate().map(word).collect();
+    let audio_ms = words.len() as u64 * WORD_MS;
+    let refined = refine::refine(text, &words, None, Settings::default().refine);
+    let turn = SpeakerTurn { speaker, start_ms: 0, end_ms: audio_ms as i64 };
+    let mut segment = Segment {
+        id,
+        started_at: at,
+        state: SegmentState::Done,
+        text: text.to_owned(),
+        words,
+        audio_ms,
+        wall_ms: audio_ms / 12,
+        turns: if speaker > 0 { vec![turn] } else { Vec::new() },
+        ..Segment::default()
+    };
+    segment.set_refined(refined);
+    segment
+}

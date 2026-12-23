@@ -1,0 +1,363 @@
+//! 받아쓰고 있거나 방금 받아쓴 글.
+
+use std::rc::Rc;
+
+use verbatim_core::{
+    catalog::language_label,
+    flow::{Track, Way},
+    fmt,
+    haptic::Haptic,
+    ipc::{Command, Event},
+    paint::{Color, Face, Icon, Painter, Pose, Rect, Style},
+    shown::{edit_count, totals},
+    spring::MORPH,
+    state::SegmentState,
+};
+
+use crate::{
+    data::Data,
+    item::{Act, Drag, Enter, Id, Item, Live, Look, Order, Press, Role},
+    page::{Page, Plan, Room, Window},
+    reading::{Area, Reading, Source},
+    stage::{Next, Time},
+    widgets::icon_button,
+};
+
+const LABEL: Face = Face::new(Style::Label);
+const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
+
+/// 머리의 버튼(dp).
+const BUTTON: f32 = 44.0;
+
+/// 머리의 높이와 그 위에 비워 두는 높이(dp).
+const BAR: f32 = 48.0;
+const ABOVE_BAR: f32 = 12.0;
+
+pub struct Dictation {
+    paper: Paper,
+    /// 듣거나 전사하는 중이었는지 여부.
+    working: bool,
+    /// 이번에 받아쓰는 동안 앱이 알림을 보냈는지 여부. 받아쓰지 못한 까닭일 수 있다.
+    told: bool,
+}
+
+impl Dictation {
+    pub fn new(data: &Data) -> Self {
+        Self { paper: Paper::new(true), working: is_working(data), told: false }
+    }
+
+    fn source(data: &Data) -> Source<'_> {
+        let names = data.state.session.as_ref().map_or(&[][..], |session| &session.names);
+        Source { record: Self::record(data), segments: &data.segments, names, live: data.state.dictating() }
+    }
+
+    fn record(data: &Data) -> u64 {
+        data.state.session.as_ref().map_or(0, |session| session.record)
+    }
+}
+
+fn is_working(data: &Data) -> bool {
+    data.state.dictating() || data.state.transcribing()
+}
+
+impl Page for Dictation {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        // 아래의 막대가 듣는 동안 커지므로 자리를 더 비워 둔다.
+        let foot = room.insets[2] + room.dp(72.0 + 32.0);
+        let plan = self.paper.lay(Self::source(data), foot, data, room);
+        Plan { name: "받아쓰기".to_owned(), ..plan }
+    }
+
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        self.paper.act(name, number, Self::source(data))
+    }
+
+    fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
+        self.paper.reading.touched(id, at);
+    }
+
+    fn whole_text(&self, data: &Data) -> Option<String> {
+        Some(Self::source(data).whole_text(self.paper.reading.as_it_was()))
+    }
+
+    fn deselected(&mut self) {
+        self.paper.reading.deselected();
+    }
+
+    fn dragged(&mut self, id: Id, drag: Drag, _: &Data, _: Time) -> Vec<Act> {
+        self.paper.reading.dragged(id, drag);
+        Vec::new()
+    }
+
+    fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
+        self.paper.changed(event, Self::source(data), now);
+        let was = std::mem::replace(&mut self.working, is_working(data));
+        self.told = matches!(event, Event::Notice(_)) || self.told && was;
+        let silent = data.segments.iter().all(|segment| segment.text.trim().is_empty());
+        if was && !self.working && silent {
+            // 간투어만 말해 다듬은 글이 비었을 때도 보여 줄 것이 없다.
+            let failed = data.segments.iter().any(|segment| segment.state == SegmentState::Failed);
+            // 받아쓰지 못한 까닭을 이미 알렸으면 덮지 않는다.
+            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: false };
+            return (!failed && !self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
+        }
+        Vec::new()
+    }
+}
+
+/// 머리와 글. 받아쓰는 화면과 기록이 함께 쓴다.
+pub(super) struct Paper {
+    pub reading: Reading,
+    /// 기록의 내용을 받았는지 여부. 받기 전에는 무엇을 지우는지 볼 수 없으므로 지우지 못하게 한다.
+    pub ready: bool,
+    /// 뒤로 가는 화살표가 돌아간 각도. 듣는 동안에는 아래를 가리킨다.
+    turn: Option<Track>,
+}
+
+impl Paper {
+    pub fn new(follow_end: bool) -> Self {
+        Self { reading: Reading::new(follow_end), ready: true, turn: None }
+    }
+
+    pub fn changed(&mut self, event: &Event, source: Source, now: Time) {
+        self.reading.changed(event, now);
+        // 바꾸는 버튼이 사라지면 다듬은 글로 돌아간다. 받아쓰는 동안에도 다듬은 글만 보여 준다.
+        if source.live || edit_count(source.segments) == 0 {
+            self.reading.show_as_it_was(false);
+        }
+    }
+
+    pub fn act(&mut self, name: &'static str, number: u64, source: Source) -> Vec<Act> {
+        let record = source.record;
+        match name {
+            "versions" => {
+                self.reading.show_as_it_was(!self.reading.as_it_was());
+                vec![Act::Do(Order::Feel(Haptic::Tick))]
+            }
+            "copy" => {
+                // 보이는 글을 복사한다.
+                let as_it_was = self.reading.as_it_was();
+                let done = if as_it_was { "말한 그대로 복사했습니다" } else { "모두 복사했습니다" };
+                vec![
+                    Act::Do(Order::Copy(source.whole_text(as_it_was))),
+                    Act::Notice { text: done.to_owned(), undo: false },
+                    Act::Do(Order::Feel(Haptic::Tick)),
+                ]
+            }
+            "delete" => vec![
+                Act::Do(Order::Ask(Command::DeleteRecord(record))),
+                Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: true },
+                Act::Do(Order::Feel(Haptic::Discard)),
+                Act::Drop,
+            ],
+            _ => self.reading.act(name, number, record).unwrap_or_default(),
+        }
+    }
+
+    pub fn lay(&mut self, source: Source, foot: f32, data: &Data, room: &mut Room) -> Plan {
+        let mut buttons = Vec::new();
+        let head = self.head(source, data, room, &mut buttons);
+        let people = self.reading.people_height(source, room);
+        let area = Area { top: head + people, bottom: foot };
+        let mut items = Vec::new();
+        let (height, scrolled) = self.reading.lay(source, area, room, &mut items);
+        Reading::edges(area, room, &mut items);
+        self.reading.people(source, head, room, &mut items);
+        items.append(&mut buttons);
+        Plan { items, height, scrolled, ..Plan::default() }
+    }
+
+    /// 머리의 버튼과 측정값을 놓고, 머리가 끝나는 높이를 돌려준다.
+    fn head(&mut self, source: Source, data: &Data, room: &mut Room, items: &mut Vec<Item>) -> f32 {
+        let size = room.dp(BUTTON);
+        let top = room.insets[0] + room.dp(ABOVE_BAR + (BAR - BUTTON) / 2.0);
+        let (left, width) = room.column();
+        let right = left + width;
+        let (angle, name) = if source.live { (DOWN, "접기") } else { (0.0, "뒤로") };
+        let turn = self.turn.get_or_insert(Track::rest(angle));
+        if room.reduced {
+            *turn = Track::rest(angle);
+        } else {
+            turn.go(angle, Way::Spring(MORPH), room.now, room.now);
+        }
+        let mut back = icon_button(Id::one("back"), Icon::Left, name, (left, top), true, Act::Back, room).pinned();
+        let (fill, ink, icon) = (room.colors.surface, room.colors.ink, room.dp(24.0));
+        back.look = Look::Live(Rc::new(Arrow { turn: *turn, size, icon, fill, ink }));
+        items.push(back);
+        let end = if source.live {
+            let label = language_label(data.state.settings.language.as_deref());
+            let chip = chip(label, right, top, room);
+            let end = chip.rect.x;
+            items.push(chip);
+            end
+        } else {
+            let (at, act) = ((right - size, top), Act::Own("delete", 0));
+            let mut delete = icon_button(Id::one("delete"), Icon::Trash, "기록 지우기", at, true, act, room).pinned();
+            if !self.ready {
+                delete.look = faded(delete.look);
+                delete.act = None;
+                delete.node.iter_mut().for_each(|node| node.enabled = false);
+            }
+            items.push(delete);
+            let left = right - size * 2.0 - room.dp(8.0);
+            if self.ready && !source.segments.is_empty() {
+                let copy =
+                    icon_button(Id::one("copy"), Icon::Copy, "모두 복사", (left, top), true, Act::Own("copy", 0), room);
+                items.push(copy.pinned());
+            }
+            left
+        };
+        self.measured(source, (left + size, end), (left, right), data, room, items)
+    }
+
+    /// 듣는 동안에는 실행 장치를, 그 뒤에는 받아쓴 시각과 길이를 평균 RTFx와 함께 보여 준다. 고친 곳이 있으면 눌러서 말한 그대로의
+    /// 글과 오간다. 버튼 사이(`middle`)의 폭이 모자라면 그 아래에 화면의 폭(`whole`)으로 놓는다. 머리가 끝나는 높이를 돌려준다.
+    fn measured(
+        &self,
+        source: Source,
+        middle: (f32, f32),
+        whole: (f32, f32),
+        data: &Data,
+        room: &mut Room,
+        items: &mut Vec<Item>,
+    ) -> f32 {
+        let (audio_ms, wall_ms) = totals(source.segments);
+        let mut facts = Vec::new();
+        if source.live {
+            facts.extend(data.state.ready().map(|ready| ready.device.label().to_owned()));
+        } else {
+            facts.extend(
+                (source.record > 0).then(|| format!("{} {}", data.day_name(source.record), data.clock(source.record))),
+            );
+            facts.push(fmt::duration(audio_ms));
+        }
+        facts.extend((audio_ms > 0).then(|| format!("RTFx {}", fmt::speed(audio_ms, wall_ms))));
+        let edits = if source.live { 0 } else { edit_count(source.segments) };
+
+        let (ink, link) = (room.colors.ink_2, room.colors.accent);
+        let mut lines = vec![facts.into_iter().map(|fact| (fact, ink)).collect::<Vec<_>>()];
+        let switch = if self.reading.as_it_was() { "다듬은 글 보기" } else { "말한 그대로 보기" };
+        if edits > 0 {
+            lines.push(vec![(format!("다듬음 {edits}"), ink), (switch.to_owned(), link)]);
+        }
+        let name = lines.iter().flatten().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
+        let gap = room.dp(8.0);
+        let lines: Vec<Vec<_>> = lines
+            .into_iter()
+            .map(|line| line.into_iter().map(|(text, color)| (room.line(&text, CAPTION), color)).collect())
+            .collect();
+        let fit = |space: f32| {
+            let mut rows: Vec<Vec<(crate::page::Line, _)>> = Vec::new();
+            for line in &lines {
+                let mut used = f32::INFINITY;
+                for (text, color) in line {
+                    if used + gap + text.width > space {
+                        rows.push(Vec::new());
+                        used = -gap;
+                    }
+                    used += gap + text.width;
+                    rows.last_mut().expect("a row was just added").push((text.clone(), *color));
+                }
+            }
+            rows
+        };
+        let bar = room.insets[0] + room.dp(ABOVE_BAR);
+        let mut rows = fit(middle.1 - middle.0 - gap * 2.0);
+        let below = rows.len() > lines.len();
+        let (from, to) = if below { whole } else { middle };
+        if below {
+            rows = fit(to - from);
+        }
+        let lines = rows;
+        let width = |line: &Vec<(crate::page::Line, _)>| {
+            line.iter().map(|(text, _)| text.width).sum::<f32>() + gap * line.len().saturating_sub(1) as f32
+        };
+        let metrics = room.metrics(CAPTION);
+        let wide = lines.iter().map(width).fold(0.0, f32::max);
+        let all = metrics.line * lines.len() as f32;
+        // 아래에 놓은 글은 누를 수 없으면 높이를 넓히지 않는다.
+        let tall = if below && edits == 0 { all } else { room.dp(BUTTON).max(all) };
+        // 줄마다 높이를 똑같이 나눠 가진다.
+        let each = tall / lines.len().max(1) as f32;
+        let look = Look::paint(|painter| {
+            for (i, line) in lines.iter().enumerate() {
+                let mut x = (wide - width(line)) / 2.0;
+                let baseline = each * i as f32 + (each - metrics.line) / 2.0 + metrics.baseline;
+                for (text, color) in line {
+                    let range = 0..text.letters.units().len();
+                    painter.glyphs(&text.letters, range, x, baseline, CAPTION, *color);
+                    x += text.width + gap;
+                }
+            }
+        });
+        let top = if below { bar + room.dp(BAR) } else { bar + room.dp((BAR - BUTTON) / 2.0) };
+        let rect = Rect::new(((from + to - wide) / 2.0).max(from), top, wide, tall);
+        // 듣기가 끝나면 다른 항목이 되어 서로 겹치며 바뀐다.
+        let mut item = Item::new(Id("measured", u64::from(source.live)), rect, look).pinned();
+        (item.glides, item.enter) = (false, Enter::Fade);
+        let role = if edits > 0 { Role::Button } else { Role::Text };
+        if edits > 0 {
+            item = item.act(Act::Own("versions", 0), Press::Small);
+        }
+        items.push(item.node(role, name));
+        // 글자가 커서 두 줄이 버튼보다 높으면 머리가 그만큼 늘어난다.
+        (bar + room.dp(BAR)).max(top + tall)
+    }
+}
+
+/// 왼쪽을 가리키는 화살표를 아래로 돌리는 각도.
+const DOWN: f32 = -90.0;
+
+/// 돌아가는 화살표가 있는 버튼.
+struct Arrow {
+    turn: Track,
+    size: f32,
+    icon: f32,
+    fill: Color,
+    ink: Color,
+}
+
+impl Live for Arrow {
+    fn version(&self) -> u64 {
+        // 각도는 갈 곳과 멈추는 때가 같으면 같은 움직임이다.
+        let turn = self.turn.end().as_millis() as u64 * 2 + u64::from(self.turn.target() == DOWN);
+        turn << 32 | u64::from(self.ink.0 ^ self.fill.0.rotate_left(16))
+    }
+
+    fn next(&self, now: Time) -> Next {
+        if now < self.turn.end() { Next::Vsync } else { Next::Rest }
+    }
+
+    fn draw(&self, now: Time, painter: &mut dyn Painter) {
+        let center = (self.size / 2.0, self.size / 2.0);
+        painter.fill(Rect::new(0.0, 0.0, self.size, self.size), self.size / 2.0, self.fill);
+        painter.icon(Icon::Left, center, self.icon, self.turn.at(now).at, self.ink);
+    }
+}
+
+/// 누를 수 없는 것의 모습.
+fn faded(look: Look) -> Look {
+    let pose = Pose { alpha: 0.4, ..Pose::default() };
+    Look::paint(|painter| painter.posed(pose, None, &mut |painter| look.draw(Time::ZERO, painter)))
+}
+
+/// 받아쓰는 언어를 고르는 버튼. `right`는 오른쪽 끝의 자리다.
+fn chip(label: &str, right: f32, top: f32, room: &mut Room) -> Item {
+    let (line, metrics) = (room.line(label, LABEL), room.metrics(LABEL));
+    let (size, icon, colors) = (room.dp(BUTTON), room.dp(18.0), room.colors);
+    let (start, gap, end) = (room.dp(16.0), room.dp(4.0), room.dp(12.0));
+    let width = start + line.width + gap + icon + end;
+    let look = Look::paint(|painter| {
+        painter.fill(Rect::new(0.0, 0.0, width, size), size / 2.0, colors.surface);
+        let baseline = (size - metrics.line) / 2.0 + metrics.baseline;
+        painter.glyphs(&line.letters, 0..line.letters.units().len(), start, baseline, LABEL, colors.ink);
+        painter.icon(Icon::Down, (width - end - icon / 2.0, size / 2.0), icon, 0.0, colors.ink);
+    });
+    let item = Item::new(Id::one("language"), Rect::new(right - width, top, width, size), look).pinned();
+    let mut item = item.act(Act::Show(Window::Language), Press::Small).node(Role::Button, "언어");
+    item.glides = false;
+    if let Some(node) = &mut item.node {
+        node.value = Some(label.to_owned());
+    }
+    item
+}

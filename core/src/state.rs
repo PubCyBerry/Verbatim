@@ -385,6 +385,8 @@ pub struct State {
     pub memory_bytes: u64,
     /// transcribe.cpp의 버전.
     pub runtime_version: String,
+    /// WebView 없이 그리는 화면을 쓰기로 했는지 여부.
+    pub new_screen: bool,
     /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 모델에 따라 이 가운데 앞의 것만 쓴다([`State::heard_languages`]). 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     pub candidates: Vec<String>,
 }
@@ -414,6 +416,7 @@ impl State {
             total_wall_ms: 0,
             memory_bytes: 0,
             runtime_version: String::new(),
+            new_screen: false,
             candidates: Vec::new(),
         }
     }

@@ -1,0 +1,170 @@
+//! 사전. 받아쓴 글에 다르게 적힌 말을 사전의 단어로 고친다.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use verbatim_core::{
+    dictionary::Entry,
+    ipc::Command,
+    paint::{Face, Icon, Rect, Style},
+};
+
+use crate::{
+    data::Data,
+    item::{Act, Id, Item, Keys, Look, Order, Press, Role},
+    page::{Page, Plan, Room, Window},
+    widgets::{Button, CAPTION, Input, Kind, LABEL, OUT, Side, Stack, Words, icon_button, text},
+};
+
+const HEAD: Face = Face::new(Style::Head);
+
+/// 줄의 위아래에 비우는 폭(dp).
+const PAD: f32 = 16.0;
+
+#[derive(Default)]
+pub struct Dictionary;
+
+impl Page for Dictionary {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        let mut stack = Stack::new(room);
+        let (top, button) = (stack.y, room.dp(44.0));
+        stack.title("사전", room);
+        let at = (stack.left + stack.width - button, top + ((stack.y - top - button) / 2.0).round());
+        let add = Act::Show(Window::Word(None));
+        stack.items.push(icon_button(Id::one("add"), Icon::Plus, "단어 넣기", at, true, add, room));
+        if data.dictionary.is_empty() {
+            stack.empty("이름이나 전문 용어를 넣으면\n받아쓴 글에서 바르게 고칩니다", room);
+        } else {
+            stack.space(12.0, room);
+        }
+        let last = data.dictionary.len().saturating_sub(1);
+        for (i, entry) in data.dictionary.iter().enumerate() {
+            let height = place(entry, i < last, &mut stack, room);
+            stack.y += height;
+        }
+        Plan { name: "사전".to_owned(), ..stack.finish(room) }
+    }
+}
+
+/// 단어 하나의 줄을 놓고 그 높이를 돌려준다. 보이지 않으면 높이만 돌려준다.
+fn place(entry: &Entry, lined: bool, stack: &mut Stack, room: &mut Room) -> f32 {
+    let word = Words::new(&entry.word, HEAD, stack.width, room);
+    let heard = (!entry.heard.is_empty()).then(|| Words::new(&entry.heard.join(", "), LABEL, stack.width, room));
+    let (pad, out, thin) = (room.dp(PAD), room.dp(OUT), room.dp(1.0).max(1.0));
+    let line = if lined { thin } else { 0.0 };
+    let height = pad * 2.0 + word.height() + heard.as_ref().map_or(0.0, Words::height) + line;
+    if !room.is_near(stack.y, height) {
+        return height;
+    }
+    let (width, colors) = (stack.width, room.colors);
+    let look = Look::paint(|painter| {
+        word.draw(painter, (out, pad), width, Side::Start, colors.ink);
+        if let Some(heard) = &heard {
+            heard.draw(painter, (out, pad + word.height()), width, Side::Start, colors.ink_2);
+        }
+        if lined {
+            painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
+        }
+    });
+    let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
+    let mut hash = DefaultHasher::new();
+    entry.word.hash(&mut hash);
+    let mut item = Item::new(Id("word", hash.finish()), rect, look);
+    item = item.act(Act::Show(Window::Word(Some(entry.word.clone()))), Press::Wide).node(Role::Button, &*entry.word);
+    if let Some(node) = item.node.as_mut().filter(|_| !entry.heard.is_empty()) {
+        node.value = Some(entry.heard.join(", "));
+    }
+    stack.items.push(item);
+    height
+}
+
+/// 단어를 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
+pub struct WordForm {
+    /// 원래 단어. 새로 넣는 단어면 `None`.
+    original: Option<String>,
+    word: String,
+    heard: String,
+}
+
+const WORD: Id = Id::one("word-field");
+const HEARD: Id = Id::one("heard-field");
+
+impl WordForm {
+    pub fn new(word: Option<String>, data: &Data) -> Self {
+        let entry = word.as_ref().and_then(|word| data.dictionary.iter().find(|entry| entry.word == *word));
+        let entry = entry.cloned().unwrap_or_default();
+        Self { original: word.filter(|_| !entry.word.is_empty()), word: entry.word, heard: entry.heard.join(", ") }
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.original.is_some() { "단어 고치기" } else { "단어 넣기" }
+    }
+
+    fn entry(&self) -> Option<Entry> {
+        let word = self.word.trim().to_owned();
+        let heard = self.heard.split(',').map(str::trim).filter(|form| !form.is_empty()).map(str::to_owned).collect();
+        (!word.is_empty()).then_some(Entry { word, heard })
+    }
+
+    /// 항목과 전체의 높이.
+    pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        let mut stack = Stack::within(width);
+        let new = self.original.is_none();
+        self.input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new), &mut stack, room);
+        stack.space(16.0, room);
+        let hint = ("다르게 적히는 말", "예: 헥사곤, 핵사곤");
+        self.input(HEARD, hint, &self.heard, (Keys::Done, false), &mut stack, room);
+        stack.space(16.0, room);
+
+        let save = Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary);
+        let save = save.enabled(self.entry().is_some());
+        let gap = room.dp(8.0);
+        let half = if new { width } else { (width - gap) / 2.0 };
+        if !new {
+            let delete = Button::new(Id::one("delete"), "빼기", Act::Own("delete", 0));
+            stack.items.push(delete.place((0.0, stack.y), Some(half), room));
+        }
+        let height = save.size(room).1;
+        stack.items.push(save.place((width - half, stack.y), Some(half), room));
+        (stack.items, stack.y + height)
+    }
+
+    fn input(
+        &self,
+        id: Id,
+        (name, hint): (&str, &str),
+        value: &str,
+        (keys, opens): (Keys, bool),
+        stack: &mut Stack,
+        room: &mut Room,
+    ) {
+        let (number, color) = (stack.items.len() as u64, room.colors.ink_2);
+        let label = text(Id("label", number), name, (room.dp(4.0), stack.y), CAPTION, color, room);
+        stack.y += label.rect.h + room.dp(8.0);
+        stack.items.push(label);
+        let input = Input { name, hint, value, keys, opens }.place(id, number, (0.0, stack.y, stack.width), room);
+        stack.y += input[0].rect.h;
+        stack.items.extend(input);
+    }
+
+    pub fn typed(&mut self, field: Id, text: &str) {
+        let value = if field == WORD { &mut self.word } else { &mut self.heard };
+        text.clone_into(value);
+    }
+
+    /// 키보드의 완료 버튼. 단어를 적었으면 다음 칸으로 간다.
+    pub fn submitted(&self, field: Id) -> Vec<Act> {
+        if field == WORD { vec![Act::Focus(HEARD)] } else { self.act("save") }
+    }
+
+    pub fn act(&self, name: &str) -> Vec<Act> {
+        let command = match (name, self.entry(), &self.original) {
+            ("save", Some(entry), word) => Command::SaveWord { word: word.clone(), entry },
+            ("delete", _, Some(word)) => Command::DeleteWord(word.clone()),
+            _ => return Vec::new(),
+        };
+        vec![Act::Do(Order::Ask(command)), Act::Back]
+    }
+}
+
+#[cfg(test)]
+mod tests;

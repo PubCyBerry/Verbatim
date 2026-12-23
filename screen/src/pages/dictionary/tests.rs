@@ -1,0 +1,82 @@
+use verbatim_core::ipc::Event;
+
+use super::*;
+use crate::{
+    Next, PageName, Screen, Shape, Time,
+    fake::{FakeCalendar, FakeStage},
+};
+
+const SHAPE: Shape = Shape {
+    width: 360.0,
+    height: 800.0,
+    density: 1.0,
+    insets: [24.0, 0.0, 16.0, 0.0],
+    typing: false,
+    dark: false,
+    reduced: true,
+};
+
+fn entry(word: &str, heard: &[&str]) -> Entry {
+    Entry { word: word.to_owned(), heard: heard.iter().map(|&heard| heard.to_owned()).collect() }
+}
+
+fn data(entries: Vec<Entry>) -> Data {
+    let mut data = Data::new(Box::new(FakeCalendar));
+    data.apply(&Event::Dictionary(entries));
+    data
+}
+
+fn shown(entries: Vec<Entry>) -> (Screen, FakeStage) {
+    let (mut screen, mut stage) = (Screen::new(Box::new(FakeCalendar), SHAPE), FakeStage::new());
+    screen.apply(Event::Dictionary(entries), Time::ZERO);
+    screen.go(Act::Open(PageName::Dictionary), Time::ZERO);
+    assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
+    (screen, stage)
+}
+
+#[test]
+fn words_are_listed_with_what_they_were_heard_as() {
+    let (screen, _) = shown(vec![entry("Hexagon", &["헥사곤", "핵사곤"]), entry("받아쓰기", &[])]);
+    // 그 뒤는 아래의 막대다.
+    let nodes: Vec<_> =
+        screen.nodes()[..4].iter().map(|placed| (placed.node.name.as_str(), placed.node.value.as_deref())).collect();
+    assert_eq!(nodes, [("사전", None), ("단어 넣기", None), ("Hexagon", Some("헥사곤, 핵사곤")), ("받아쓰기", None)]);
+    let heights: Vec<_> = screen.nodes()[2..4].iter().map(|placed| placed.rect.h).collect();
+    // 줄의 아래에 긋는 선은 줄의 높이에 더한다.
+    assert_eq!(heights, [32.0 + 24.0 + 20.0 + 1.0, 32.0 + 24.0]);
+}
+
+#[test]
+fn an_empty_dictionary_says_what_it_is_for() {
+    let (screen, _) = shown(Vec::new());
+    assert!(screen.nodes().iter().any(|placed| placed.node.name.starts_with("이름이나 전문 용어를")));
+}
+
+#[test]
+fn a_long_dictionary_makes_only_the_rows_near_the_screen() {
+    let (screen, _) = shown((0..2_000).map(|i| entry(&format!("단어 {i}"), &[])).collect());
+    assert!(screen.nodes().len() < 30);
+}
+
+#[test]
+fn a_new_word_is_saved_only_when_it_is_written() {
+    let mut form = WordForm::new(None, &data(Vec::new()));
+    assert_eq!((form.title(), form.act("save")), ("단어 넣기", vec![]));
+    form.typed(WORD, " Hexagon ");
+    form.typed(HEARD, "헥사곤, , 핵사곤 ");
+    assert_eq!(form.submitted(WORD), [Act::Focus(HEARD)]);
+    let saved = Command::SaveWord { word: None, entry: entry("Hexagon", &["헥사곤", "핵사곤"]) };
+    assert_eq!(form.submitted(HEARD), [Act::Do(Order::Ask(saved)), Act::Back]);
+    assert_eq!(form.act("delete"), []);
+}
+
+#[test]
+fn a_known_word_can_be_changed_or_removed() {
+    let mut form = WordForm::new(Some("Hexagon".to_owned()), &data(vec![entry("Hexagon", &["헥사곤"])]));
+    assert_eq!((form.title(), form.word.as_str(), form.heard.as_str()), ("단어 고치기", "Hexagon", "헥사곤"));
+    form.typed(WORD, "Hexagon NPU");
+    let word = Some("Hexagon".to_owned());
+    let saved = Command::SaveWord { word: word.clone(), entry: entry("Hexagon NPU", &["헥사곤"]) };
+    assert_eq!(form.act("save")[0], Act::Do(Order::Ask(saved)));
+    assert_eq!(form.act("delete"), [Act::Do(Order::Ask(Command::DeleteWord("Hexagon".to_owned()))), Act::Back]);
+}

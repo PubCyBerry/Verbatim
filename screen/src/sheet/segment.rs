@@ -1,0 +1,269 @@
+//! 구간 하나의 측정값과 단어 타임스탬프, 다듬기 전에 말한 그대로의 글.
+
+use std::{iter, ops::Range};
+
+use verbatim_core::{
+    fmt,
+    ipc::Command,
+    paint::{Face, Letters, Metrics, Rect, Spot},
+    shown::is_removed,
+    state::{Said, Segment},
+    wrap::wrap,
+};
+
+use super::Body;
+use crate::{
+    data::Data,
+    item::{Act, Id, Item, Look, Order, Role, Selection, TextBlock},
+    page::Room,
+    reading::word_at,
+    stage::Time,
+    widgets::{BODY, Button, CAPTION, Fact, LABEL, REACH, Side, Stack, Words},
+};
+
+const SAID: Id = Id::one("said");
+
+pub struct Detail {
+    record: u64,
+    id: i32,
+    /// 마지막으로 본 구간. 구간이 없어져도 닫힐 때까지 보여 준다.
+    last: Option<Segment>,
+    /// 말한 그대로의 글에서 마지막으로 누른 자리와, 그 자리의 낱말부터 고르기 시작하는지 여부.
+    touched: (f32, f32),
+    picking: bool,
+    selection: Option<Selection>,
+}
+
+impl Detail {
+    pub fn new(record: u64, id: i32) -> Self {
+        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None }
+    }
+
+    fn segment<'a>(&'a self, data: &'a Data) -> Option<&'a Segment> {
+        data.source(self.record).0.iter().find(|segment| segment.id == self.id).or(self.last.as_ref())
+    }
+}
+
+impl Body for Detail {
+    fn title(&self, data: &Data) -> String {
+        self.segment(data).map(|segment| data.clock(segment.started_at)).unwrap_or_default()
+    }
+
+    fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        self.last = self.segment(data).cloned();
+        let Some(segment) = &self.last else { return (Vec::new(), 0.0) };
+        let mut stack = Stack::within(width);
+        stack.space(16.0, room);
+        if let Some(said) = &segment.said {
+            let text = SaidText::new(said, width, room);
+            if std::mem::take(&mut self.picking) {
+                self.selection = text.select(self.touched, stack.y, room);
+            }
+            let item = text.item(said, stack.y, room);
+            stack.y += text.height();
+            stack.items.push(item);
+            stack.space(16.0, room);
+            let name = if said.kept { "다듬은 글 쓰기" } else { "말한 그대로 쓰기" };
+            let button = Button::new(Id::one("switch"), name, Act::Own("switch", 0)).small();
+            let height = button.size(room).1;
+            stack.items.push(button.place((0.0, stack.y), None, room));
+            stack.y += height;
+            stack.space(16.0, room);
+        }
+        let facts = vec![
+            Fact::new("음성", fmt::seconds(segment.audio_ms)),
+            Fact::new("전사", format!("{:.2}초", fmt::secs(segment.wall_ms))),
+            Fact::new("RTFx", fmt::speed(segment.audio_ms, segment.wall_ms)),
+        ];
+        stack.facts(0, facts, room);
+        stack.space(16.0, room);
+        if !segment.words.is_empty() {
+            stack.space(8.0, room);
+            place_words(segment, &mut stack, room);
+            stack.space(8.0, room);
+        }
+        (stack.items, stack.y)
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
+        if name == "select" {
+            // 자리를 아는 배치할 때 고른다.
+            self.picking = true;
+            return Vec::new();
+        }
+        let Some(said) = self.segment(data).and_then(|segment| segment.said.as_ref()) else { return Vec::new() };
+        let command = Command::UseSaid { record: self.record, segment: self.id, said: !said.kept };
+        // 바뀌는 글이 보이도록 패널을 닫는다.
+        vec![Act::Do(Order::Ask(command)), Act::Back]
+    }
+
+    fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
+        if id == SAID {
+            self.touched = at.unwrap_or_default();
+        }
+    }
+
+    fn selection(&mut self) -> Option<Selection> {
+        self.selection.take()
+    }
+
+    fn whole_text(&self, data: &Data) -> Option<String> {
+        self.segment(data).map(|segment| segment.said.as_ref().map_or(&segment.text, |said| &said.text).clone())
+    }
+}
+
+/// 단어와 그 단어를 말한 시각. 폭이 모자라면 다음 줄에 놓는다.
+fn place_words(segment: &Segment, stack: &mut Stack, room: &mut Room) {
+    let (across, down) = (room.dp(16.0), room.dp(12.0));
+    let (ink, faint) = (room.colors.ink, room.colors.ink_3);
+    let (mut x, mut tall) = (0.0, 0.0);
+    for (i, word) in segment.words.iter().enumerate() {
+        let seconds = format!("{:.2}", word.start_ms as f64 / 1e3);
+        let text = Words::new(&word.text, LABEL, stack.width, room);
+        let time = Words::single(&seconds, Face { even_digits: true, ..CAPTION }, room);
+        let (width, height) = (text.width().max(time.width()), text.height() + time.height());
+        if x > 0.0 && x + width > stack.width {
+            (x, stack.y, tall) = (0.0, stack.y + tall + down, 0.0);
+        }
+        let look = Look::paint(|painter| {
+            text.draw(painter, (0.0, 0.0), width, Side::Start, ink);
+            time.draw(painter, (0.0, text.height()), width, Side::Start, faint);
+        });
+        let item = Item::new(Id("word", i as u64), Rect::new(x, stack.y, width, height), look);
+        stack.items.push(item.node(Role::Text, format!("{}, {seconds}초", word.text)));
+        (x, tall) = (x + width + across, f32::max(tall, height));
+    }
+    stack.y += tall;
+}
+
+/// 한 줄에서 줄을 그었는지가 같은 글.
+struct Piece {
+    range: Range<usize>,
+    left: f32,
+    /// 끝의 공백을 뺀 폭. 줄을 다음 낱말까지 긋지 않는다.
+    width: f32,
+    struck: bool,
+}
+
+/// 말한 그대로의 글의 문단 하나.
+struct Paragraph {
+    letters: Letters,
+    widths: Vec<f32>,
+    /// 줄마다의 범위와, 줄을 그었는지에 따라 나눈 글.
+    lines: Vec<(Range<usize>, Vec<Piece>)>,
+}
+
+/// 말한 그대로의 글. 글 다듬기가 뺀 말은 흐리게 적고 줄을 긋는다.
+struct SaidText {
+    paragraphs: Vec<Paragraph>,
+    width: f32,
+    metrics: Metrics,
+}
+
+impl SaidText {
+    fn new(said: &Said, width: f32, room: &mut Room) -> Self {
+        let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
+        let removed: Vec<_> = removed.map(|edit| edit.start..edit.end).collect();
+        let mut paragraphs = Vec::new();
+        let mut start = 0;
+        for text in said.text.split('\n') {
+            let letters = Letters::from(text);
+            let mut widths = Vec::new();
+            room.ruler.widths(&letters, BODY, &mut widths);
+            let struck = |(at, letter): (usize, char)| {
+                let within = removed.iter().any(|range| range.contains(&(start + at)));
+                iter::repeat_n(within, letter.len_utf16())
+            };
+            let struck: Vec<bool> = text.char_indices().flat_map(struck).collect();
+            let mut lines: Vec<_> = wrap(text, &widths, width + 0.5)
+                .into_iter()
+                .map(|line| (line.start..line.end, pieces(line.start..line.end, &struck, &letters, &widths)))
+                .collect();
+            if lines.is_empty() {
+                // 빈 줄도 한 줄의 높이를 차지한다.
+                lines.push((0..0, Vec::new()));
+            }
+            paragraphs.push(Paragraph { letters, widths, lines });
+            start += text.len() + 1;
+        }
+        Self { paragraphs, width, metrics: room.metrics(BODY) }
+    }
+
+    fn height(&self) -> f32 {
+        self.metrics.line * self.paragraphs.iter().map(|paragraph| paragraph.lines.len()).sum::<usize>() as f32
+    }
+
+    /// 글이 한 줄이어도 누르기 쉽게 위아래로 넓히는 폭.
+    fn out(&self, room: &Room) -> f32 {
+        ((room.dp(REACH) - self.height()) / 2.0).max(0.0).ceil()
+    }
+
+    fn item(&self, said: &Said, top: f32, room: &Room) -> Item {
+        let (metrics, colors) = (self.metrics, room.colors);
+        let (over, thick) = (metrics.em * 0.12, metrics.em * 0.075);
+        let out = self.out(room);
+        let mut y = out;
+        let look = Look::paint(|painter| {
+            for paragraph in &self.paragraphs {
+                for (_, pieces) in &paragraph.lines {
+                    for Piece { range, left, width, struck } in pieces {
+                        let color = if *struck { colors.ink_3 } else { colors.ink };
+                        painter.glyphs(&paragraph.letters, range.clone(), *left, y + metrics.baseline, BODY, color);
+                        if *struck {
+                            let rect = Rect::new(left - over, y + metrics.line * 0.53, width + 2.0 * over, thick);
+                            painter.fill(rect, thick / 2.0, color);
+                        }
+                    }
+                    y += metrics.line;
+                }
+            }
+        });
+        let rect = Rect::new(0.0, top - out, self.width, self.height() + out * 2.0);
+        let mut item = Item::new(SAID, rect, look).node(Role::Text, said.text.replace('\n', " "));
+        item.hold = Some(Act::Own("select", 0));
+        item
+    }
+
+    /// `at`에 있는 낱말부터 고른다. `at`은 항목의 왼쪽 위에서, 돌려주는 자리는 내용의 왼쪽 위에서 잰다.
+    fn select(&self, (x, y): (f32, f32), top: f32, room: &Room) -> Option<Selection> {
+        let high = self.metrics.line;
+        // 글의 위아래에 넓힌 곳을 누르면 가까운 줄을 누른 것이다.
+        let at = (x, (y - self.out(room)).clamp(0.0, self.height() - 1.0));
+        let (mut blocks, mut first, mut y) = (Vec::new(), None, 0.0);
+        for Paragraph { letters, widths, lines } in &self.paragraphs {
+            let mut spots = Vec::new();
+            for (line, (range, _)) in lines.iter().enumerate() {
+                if (y..y + high).contains(&at.1) {
+                    let mut right = 0.0;
+                    let past = |&index: &usize| {
+                        right += widths[index];
+                        right > at.0
+                    };
+                    let hit = range.clone().find(past).unwrap_or(range.end);
+                    first = Some((blocks.len(), word_at(letters.units(), hit)));
+                }
+                let width = widths[range.clone()].iter().sum();
+                spots.push(Spot { range: range.clone(), line, rect: Rect::new(0.0, top + y, width, high) });
+                y += high;
+            }
+            blocks.push(TextBlock { letters: letters.clone(), face: BODY, spots });
+        }
+        let (block, word) = first.filter(|(_, word)| !word.is_empty())?;
+        Some(Selection { blocks, from: (block, word.start), to: (block, word.end) })
+    }
+}
+
+fn pieces(line: Range<usize>, struck: &[bool], letters: &Letters, widths: &[f32]) -> Vec<Piece> {
+    let (mut start, mut left) = (line.start, 0.0);
+    let mut pieces = Vec::new();
+    for part in struck[line].chunk_by(|a, b| a == b) {
+        let range = start..start + part.len();
+        start = range.end;
+        let whole: f32 = widths[range.clone()].iter().sum();
+        let spaces = range.clone().rev().take_while(|&at| letters.units()[at] == u16::from(b' '));
+        let width = whole - spaces.map(|at| widths[at]).sum::<f32>();
+        pieces.push(Piece { range, left, width, struck: part[0] });
+        left += whole;
+    }
+    pieces
+}

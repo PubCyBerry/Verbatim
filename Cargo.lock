@@ -5529,6 +5529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-screen"
+version = "0.0.0"
+dependencies = [
+ "verbatim-core",
+]
+
+[[package]]
 name = "verbatim-ui"
 version = "0.0.0"
 dependencies = [

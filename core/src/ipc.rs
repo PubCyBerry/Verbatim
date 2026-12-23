@@ -73,6 +73,8 @@ pub enum Command {
     Feel(Haptic),
     /// 앱을 끝내지 않고 홈 화면으로 나간다.
     Leave,
+    /// WebView 없이 그리는 화면을 쓸지 정하고 앱을 끝낸다. 다음에 열 때부터 적용된다.
+    UseNewScreen(bool),
     /// 시스템의 화면 모드(밝게, 어둡게)가 바뀌었다. 상태 표시줄의 글자색도 바꿔야 한다.
     ThemeChanged,
     /// 화면의 내용을 처음 그렸다.

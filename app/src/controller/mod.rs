@@ -374,6 +374,8 @@ impl Controller {
             Command::Leave => platform::leave(),
             Command::ThemeChanged => platform::match_theme(),
             Command::Drawn => platform::report_drawn(),
+            // 새 화면을 앱에 그리는 코드가 아직 없다.
+            Command::UseNewScreen(_) => {}
         }
     }
 

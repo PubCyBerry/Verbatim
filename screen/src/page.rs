@@ -1,0 +1,259 @@
+//! 페이지와 창이 지킬 약속.
+
+use std::collections::HashMap;
+
+use verbatim_core::{
+    catalog::Model,
+    ipc::Event,
+    paint::{Colors, Face, Letters, Metrics, Rect, Ruler, Style},
+};
+
+use crate::{
+    data::Data,
+    item::{Act, Drag, Id, Item, Order},
+    stage::Time,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageName {
+    Home,
+    History,
+    Dictionary,
+    Settings,
+    Models,
+    /// 설정의 "고급".
+    Tuning,
+    /// 받아쓰고 있거나 방금 받아쓴 글.
+    Dictation,
+    /// 목록에서 연 기록.
+    Record(u64),
+}
+
+/// 페이지 위에 여는 창.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Window {
+    /// 구간과 화자의 번호는 기록마다 따로 세므로 기록의 번호와 함께 쓴다.
+    Segment {
+        record: u64,
+        segment: i32,
+    },
+    SpeakerName {
+        record: u64,
+        speaker: i32,
+    },
+    /// 사전의 단어. `None`이면 새 단어.
+    Word(Option<String>),
+    Language,
+    /// 기록을 남겨 둘 기간.
+    Keep,
+    /// 음성 키보드의 한글 자판.
+    Hangul,
+    Model(Model),
+    /// 받아쓴 글을 버릴지 묻는다.
+    Discard,
+    ClearRecords,
+    ForgetWords,
+    DeleteModel(Model),
+}
+
+/// 페이지나 창 하나. 화면은 하나를 연 동안 같은 값을 계속 쓰므로, 고른 것이나 적던 글은 여기에 둔다.
+pub trait Page {
+    /// 보이는 곳과 그 가까이에 놓일 항목을 뒤에 있는 것부터 적는다. 내용, 크기, 보이는 범위가 바뀔 때마다 불린다.
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan;
+
+    /// [`Act::Own`]인 항목을 눌렀다. 돌려준 것은 화면이 차례로 한다.
+    fn act(&mut self, _name: &'static str, _number: u64, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// `id`를 누르거나 길게 누르려고 한다. `at`은 항목의 왼쪽 위에서 잰 자리이고, 화면 낭독기로 눌렀으면 `None`이다. 이어서 그
+    /// 일을 한다.
+    fn touched(&mut self, _id: Id, _at: Option<(f32, f32)>) {}
+
+    /// 닿는 순간 동작한 항목([`Item::at_once`])에서 손을 떼었다. `held`는 누르고 있던 시간이고, `canceled`면 시스템이 손가락을
+    /// 가져갔다. 그사이에 항목이 없어졌거나 페이지가 바뀌었어도 부른다.
+    fn released(&mut self, _id: Id, _held: Time, _canceled: bool, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// [`Plan::wake`]에 적은 때가 되었다.
+    fn woke(&mut self, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// 기기의 뒤로 가기를 눌렀다. 찾기를 닫는 것처럼 여기에서 처리했으면 `true`.
+    fn back(&mut self) -> bool {
+        false
+    }
+
+    /// 화면 낭독기로 막대의 값을 한 단계 올리거나(`up`) 내린다.
+    fn adjusted(&mut self, _id: Id, _up: bool, _data: &Data) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// 전체를 복사할 때의 글. 복사할 것이 없는 페이지면 `None`.
+    fn whole_text(&self, _data: &Data) -> Option<String> {
+        None
+    }
+
+    /// 글 고르기가 끝났다.
+    fn deselected(&mut self) {}
+
+    /// `event`가 `data`에 반영되었다. 듣기가 끝나면 돌아가는 것처럼 내용이 바뀌면 하는 일을 돌려준다.
+    fn changed(&mut self, _event: &Event, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// `field`의 글이 바뀌었다.
+    fn typed(&mut self, _field: Id, _text: &str, _data: &Data) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// 화면 키보드의 완료 버튼을 눌렀다.
+    fn submitted(&mut self, _field: Id, _data: &Data) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// `id`를 끌고 있다.
+    fn dragged(&mut self, _id: Id, _drag: Drag, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+}
+
+/// 배치한 결과.
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    pub items: Vec<Item>,
+    /// 스크롤되는 내용 전체의 높이. 화면보다 길면 스크롤된다. 패널의 내용이 길 때도 패널의 위에 있는 빈 곳부터 센다.
+    pub height: f32,
+    /// 보던 글이 제자리에 남도록 바로 스크롤할 거리. `flow::Story::show`가 돌려준 값이다.
+    pub scrolled: f32,
+    /// 스크롤되는 내용이 보이는 화면의 자리. 이 밖은 그리지도 누르지도 않는다. 패널의 위로 글이 넘치지 않게 할 때 쓴다.
+    pub clip: Option<Rect>,
+    /// 이때가 되면 [`Page::woke`]를 부른다. 배치할 때마다 다시 적는다.
+    pub wake: Option<Time>,
+    /// 화면 낭독기가 읽는 페이지나 창의 이름.
+    pub name: String,
+}
+
+/// 페이지를 배치할 자리와 재는 도구.
+pub struct Room<'a> {
+    pub width: f32,
+    pub height: f32,
+    /// 내용에서 화면의 맨 위에 보이는 자리.
+    pub top: f32,
+    /// 맨 끝을 보고 있는지 여부.
+    pub at_end: bool,
+    /// 상태 표시줄, 화면 모서리, 내비게이션 막대나 화면 키보드가 가리는 폭. 위, 오른쪽, 아래, 왼쪽 순서.
+    pub insets: [f32; 4],
+    /// 화면 키보드가 열려 있는지 여부.
+    pub typing: bool,
+    /// 이 페이지나 창에서 글을 적고 있는 칸. 그 칸의 글은 시스템의 입력란이 그린다.
+    pub editing: Option<Id>,
+    /// 1 dp의 px.
+    pub density: f32,
+    pub colors: Colors,
+    /// 움직임을 줄이는 설정인지 여부.
+    pub reduced: bool,
+    pub now: Time,
+    pub ruler: &'a mut dyn Ruler,
+    /// [`Order::Measure`]로 맡겨 받은 폭.
+    pub measured: &'a Measured,
+    pub(crate) lines: &'a mut Lines,
+    pub(crate) orders: &'a mut Vec<Order>,
+}
+
+/// 화면의 양옆에 비워 두는 폭(dp).
+pub const MARGIN: f32 = 20.0;
+
+/// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
+const LARGE: f32 = 600.0;
+
+/// 큰 화면에서 내용의 가장 넓은 폭. 받아쓴 글의 글자 크기에 대한 비율이고, 한 줄에 한글이 40자쯤 들어간다.
+const MEASURE: f32 = 31.0;
+
+const PROSE: Face = Face::new(Style::Prose);
+
+/// 다른 스레드에서 잰 글과 그 폭.
+pub type Measured = HashMap<(Letters, Face), Vec<f32>>;
+
+impl Room<'_> {
+    /// 보이는 곳의 위아래로 더 적을 폭. 화면의 높이에 대한 비율이다.
+    pub const NEAR: f32 = 0.5;
+
+    /// `top`에서 시작하고 높이가 `height`인 것을 적어야 하는지 여부. 자리는 내용의 맨 위에서 잰다.
+    pub fn is_near(&self, top: f32, height: f32) -> bool {
+        let more = self.height * Self::NEAR;
+        top + height >= self.top - more && top <= self.top + self.height + more
+    }
+
+    /// 디자인의 길이(dp)를 px로. 가장자리가 흐려지지 않게 정수로 맞춘다.
+    pub fn dp(&self, dp: f32) -> f32 {
+        (dp * self.density).round()
+    }
+
+    /// 페이지의 내용이 놓이는 왼쪽 끝과 폭. 태블릿처럼 큰 화면에서는 읽기 좋은 폭으로 줄여 가운데에 둔다.
+    pub fn column(&mut self) -> (f32, f32) {
+        let (left, margin) = (self.insets[3], self.dp(MARGIN));
+        let whole = self.width - left - self.insets[1] - margin * 2.0;
+        // 전화기를 가로로 들었을 때는 줄이지 않는다. 높이가 낮아 한 줄이라도 더 보이는 편이 낫다.
+        if self.width.min(self.height) < self.dp(LARGE) {
+            return (left + margin, whole);
+        }
+        let width = whole.min((self.metrics(PROSE).em * MEASURE).round());
+        (left + margin + ((whole - width) / 2.0).round(), width)
+    }
+
+    /// 배치하다가 앱에 시킬 일이 생겼다.
+    pub fn order(&mut self, order: Order) {
+        self.orders.push(order);
+    }
+
+    pub fn metrics(&mut self, face: Face) -> Metrics {
+        self.ruler.metrics(face)
+    }
+
+    /// 한 줄로 그릴 글. 같은 글은 다시 재지 않는다.
+    pub fn line(&mut self, text: &str, face: Face) -> Line {
+        self.lines.get(text, face, self.ruler)
+    }
+}
+
+/// 잰 글 한 줄.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub letters: Letters,
+    pub width: f32,
+}
+
+/// 잰 글을 기억해 둔 것.
+#[derive(Default)]
+pub(crate) struct Lines {
+    fonts: Option<(u32, f32)>,
+    known: HashMap<Face, HashMap<String, Line>>,
+    count: usize,
+}
+
+impl Lines {
+    /// 이보다 많으면 모두 잊는다. 한 화면에 보이는 글은 이보다 훨씬 적다.
+    const MOST: usize = 2_000;
+
+    fn get(&mut self, text: &str, face: Face, ruler: &mut dyn Ruler) -> Line {
+        let Metrics { fonts, em, .. } = ruler.metrics(Face::new(verbatim_core::paint::Style::Body));
+        if self.fonts != Some((fonts, em)) || self.count >= Self::MOST {
+            (self.fonts, self.count) = (Some((fonts, em)), 0);
+            self.known.clear();
+        }
+        let known = self.known.entry(face).or_default();
+        if let Some(line) = known.get(text) {
+            return line.clone();
+        }
+        let letters = Letters::from(text);
+        let mut widths = Vec::new();
+        ruler.widths(&letters, face, &mut widths);
+        let line = Line { letters, width: widths.iter().sum() };
+        known.insert(text.to_owned(), line.clone());
+        self.count += 1;
+        line
+    }
+}

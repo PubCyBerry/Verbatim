@@ -1,0 +1,32 @@
+//! WebView 없이 그리는 앱의 화면. 무엇을 어디에 놓고 어떻게 움직일지 정하며, 운영체제와 그리는 방법은 모른다.
+//!
+//! 페이지([`Page`])는 보이는 것([`Item`])을 적기만 한다. 그리기, 누르기, 움직이기, 화면 낭독기는 [`Screen`]이 같은 목록을 읽어 한다.
+//! 그리는 곳은 [`Stage`]를, 앱은 [`Screen`]의 함수와 [`Order`]를 쓴다. 자리와 크기의 단위는 px이고, 디자인의 값은 [`Room::dp`]로
+//! 바꾼다.
+
+pub mod data;
+pub mod dock;
+pub mod fake;
+pub mod item;
+mod layers;
+pub mod mark;
+pub mod nav;
+pub mod page;
+pub mod pages;
+pub mod reading;
+pub mod sample;
+pub mod screen;
+pub mod scroll;
+pub mod sheet;
+pub mod stage;
+pub mod toast;
+pub mod widgets;
+
+pub use data::{Calendar, Data, Local};
+pub use item::{
+    Act, Drag, Enter, Field, Grab, Id, Item, Keys, Live, Look, Node, Order, Press, Role, Selection, TextBlock,
+};
+pub use mark::{Mark, record};
+pub use page::{Line, Page, PageName, Plan, Room, Window};
+pub use screen::{Gesture, Laid, Placed, Screen, Shape, Touch, TouchKind, Widths};
+pub use stage::{Next, ROOT, Stage, Time};

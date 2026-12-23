@@ -1,0 +1,250 @@
+//! 페이지 위에 여는 창. 아래에서 올라오는 패널과, 되돌릴 수 없는 일을 묻는 대화 상자가 있다.
+
+mod choices;
+mod confirm;
+pub mod model;
+mod name;
+mod segment;
+#[cfg(test)]
+mod tests;
+
+use verbatim_core::{
+    haptic::Haptic,
+    paint::{Face, Rect, Style},
+    spring::{Place, STRETCH, stretch, throw},
+};
+
+use crate::{
+    data::Data,
+    item::{Act, Drag, Enter, Grab, Id, Item, Look, Order, Role, Selection},
+    page::{MARGIN, Page, Plan, Room, Window},
+    pages::dictionary::WordForm,
+    stage::Time,
+    widgets::{Side, Words},
+};
+
+const HEAD: Face = Face::new(Style::Head);
+
+/// 손을 뗀 뒤 멈출 자리가 패널 높이의 이 비율보다 아래면 닫는다.
+const CLOSE_AT: f32 = 0.33;
+
+/// 패널의 가장 넓은 폭과 위 모서리의 반지름(dp).
+const WIDEST: f32 = 560.0;
+const RADIUS: f32 = 28.0;
+
+/// 손잡이가 놓이는 높이, 제목의 위와 내용의 아래에 비우는 높이, 화면의 위에 남기는 높이(dp).
+const HANDLE: f32 = 28.0;
+const ABOVE: f32 = 8.0;
+const BELOW: f32 = 24.0;
+const LEFT_OVER: f32 = 16.0;
+
+const PANEL: Id = Id::one("panel");
+
+/// `window`를 연다. 창은 페이지처럼 화면 전체에 배치하고, 뒤를 어둡게 하는 면도 항목으로 적는다.
+pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
+    let body: Box<dyn Body> = match window {
+        Window::Segment { record, segment } => Box::new(segment::Detail::new(record, segment)),
+        Window::SpeakerName { record, speaker } => Box::new(name::Naming::new(record, speaker, data)),
+        Window::Word(word) => Box::new(WordForm::new(word, data)),
+        Window::Language => Box::new(choices::language()),
+        Window::Keep => Box::new(choices::keep()),
+        Window::Hangul => Box::new(choices::hangul()),
+        Window::Model(model) => Box::new(model::Detail::new(model)),
+        Window::Discard | Window::ClearRecords | Window::ForgetWords | Window::DeleteModel(_) => {
+            return Box::new(confirm::Confirm::new(window, data));
+        }
+    };
+    Box::new(Panel { body, risen: false, pulled: 0.0, past: false, height: 0.0, density: 1.0, selecting: None })
+}
+
+/// 패널의 내용.
+trait Body {
+    fn title(&self, data: &Data) -> String;
+
+    /// 폭이 `width`인 자리의 (0, 0)에서 배치한 항목과 전체의 높이. 제목 바로 아래에서 시작한다.
+    fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32);
+
+    fn act(&mut self, _name: &'static str, _number: u64, _data: &Data, _now: Time) -> Vec<Act> {
+        Vec::new()
+    }
+
+    fn typed(&mut self, _field: Id, _text: &str) {}
+
+    fn submitted(&mut self, _field: Id) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// `id`를 누르거나 길게 누르려고 한다. [`Page::touched`]와 같다.
+    fn touched(&mut self, _id: Id, _at: Option<(f32, f32)>) {}
+
+    /// 길게 눌러 고르기 시작한 글. 자리는 내용의 (0, 0)에서 잰다. 한 번 돌려주면 비운다.
+    fn selection(&mut self) -> Option<Selection> {
+        None
+    }
+
+    /// 전체를 복사할 때의 글.
+    fn whole_text(&self, _data: &Data) -> Option<String> {
+        None
+    }
+
+    /// 창을 저절로 닫을 때.
+    fn closes(&self) -> Option<Time> {
+        None
+    }
+}
+
+/// 아래에서 올라오는 패널. 끌어내려도 닫힌다.
+struct Panel {
+    body: Box<dyn Body>,
+    /// 한 번 배치했는지 여부. 처음의 항목은 패널과 함께 올라오고, 나중에 생긴 것은 제자리에서 나타난다.
+    risen: bool,
+    /// 손가락이 끌어내린 거리(px). 위로 당기면 음수다.
+    pulled: f32,
+    /// 여기서 손을 떼면 닫히는지 여부.
+    past: bool,
+    /// 마지막으로 배치한 패널의 높이와 1 dp의 px.
+    height: f32,
+    density: f32,
+    /// 글을 고르는 동안, 고르기 시작한 때의 패널의 폭과 높이.
+    selecting: Option<(f32, f32)>,
+}
+
+/// 화면을 덮어 뒤를 어둡게 하는 면. 누르면 창을 닫는다.
+fn scrim(room: &Room, alpha: f32) -> Item {
+    let (rect, color) = (Rect::new(0.0, 0.0, room.width, room.height), room.colors.scrim.fade(alpha));
+    let mut item = Item::new(Id::one("scrim"), rect, Look::paint(|painter| painter.fill(rect, 0.0, color))).pinned();
+    item = item.node(Role::Button, "닫기");
+    (item.enter, item.act, item.solid) = (Enter::Fade, Some(Act::Back), true);
+    item
+}
+
+impl Page for Panel {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        let width = room.width.min(room.dp(WIDEST));
+        let left = ((room.width - width) / 2.0).round();
+        let (inner_left, right) = (room.insets[3] + room.dp(MARGIN), room.insets[1] + room.dp(MARGIN));
+        let inner = width - inner_left - right;
+
+        let name = self.body.title(data);
+        let (title, ink) = (Words::new(&name, HEAD, inner, room), room.colors.ink);
+        let (body, body_height) = self.body.lay(data, inner, room);
+        let (handle, above) = (room.dp(HANDLE), room.dp(ABOVE));
+        let content = handle + above + title.height() + body_height + room.dp(BELOW) + room.insets[2];
+        let most = room.height - room.insets[0] - room.dp(LEFT_OVER);
+        let height = content.min(most);
+        (self.height, self.density) = (height, room.density);
+        let top = room.height - height + self.pulled;
+
+        let alpha = 1.0 - (self.pulled / height.max(1.0)).clamp(0.0, 1.0);
+        let (radius, colors) = (room.dp(RADIUS), room.colors);
+        // 높이가 줄어드는 동안에도, 위로 당겨도 바닥이 드러나지 않게 화면의 아래까지 넉넉히 칠한다.
+        let tall = most + room.dp(STRETCH) + radius;
+        let bar = Rect::new((width - room.dp(36.0)) / 2.0, room.dp(12.0), room.dp(36.0), room.dp(4.0));
+        let look = Look::paint(|painter| {
+            painter.fill(Rect::new(0.0, 0.0, width, tall), radius, colors.raised);
+            painter.fill(bar, bar.h / 2.0, colors.fill);
+        });
+        let mut panel = Item::new(PANEL, Rect::new(left, top, width, height), look).pinned();
+        panel.bleed = tall - height;
+        (panel.enter, panel.grab, panel.solid) = (Enter::Slide(0.0, height), Grab::Down, true);
+        let mut items = vec![scrim(room, alpha), panel];
+
+        let (x, y) = (left + inner_left, top + handle + above);
+        let look = Look::paint(|painter| title.draw(painter, (0.0, 0.0), inner, Side::Start, ink));
+        let rect = Rect::new(x, y, inner, title.height());
+        items.push(Item::new(Id::one("title"), rect, look).node(Role::Heading, &*name));
+        let below = y + title.height();
+        items.extend(body.into_iter().map(|item| Item { rect: item.rect.shifted(x, below), ..item }));
+        if let Some(mut selection) = self.body.selection() {
+            let spots = selection.blocks.iter_mut().flat_map(|block| &mut block.spots);
+            spots.for_each(|spot| spot.rect = spot.rect.shifted(x, below - room.top));
+            self.selecting = Some((width, height));
+            room.order(Order::Select(Some(selection)));
+        } else if self.selecting.take_if(|size| *size != (width, height)).is_some() {
+            // 글이 옮겨 가면 시스템이 표시한 자리와 어긋난다.
+            room.order(Order::Select(None));
+        }
+        if !std::mem::replace(&mut self.risen, true) {
+            items[2..].iter_mut().for_each(|item| item.enter = Enter::Slide(0.0, height));
+        }
+
+        // 다 보이지 않으면 손잡이 아래에서 내용만 스크롤한다.
+        let clip = (content > most).then(|| Rect::new(left, top + handle, width, room.height - top - handle));
+        let height = room.height - height + content;
+        Plan { items, height, clip, wake: self.body.closes(), name, ..Plan::default() }
+    }
+
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, now: Time) -> Vec<Act> {
+        self.body.act(name, number, data, now)
+    }
+
+    fn typed(&mut self, field: Id, text: &str, _: &Data) -> Vec<Act> {
+        self.body.typed(field, text);
+        Vec::new()
+    }
+
+    fn submitted(&mut self, field: Id, _: &Data) -> Vec<Act> {
+        self.body.submitted(field)
+    }
+
+    fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
+        self.body.touched(id, at);
+    }
+
+    fn deselected(&mut self) {
+        self.selecting = None;
+    }
+
+    fn whole_text(&self, data: &Data) -> Option<String> {
+        self.body.whole_text(data)
+    }
+
+    fn woke(&mut self, _: &Data, _: Time) -> Vec<Act> {
+        vec![Act::Back]
+    }
+
+    fn dragged(&mut self, id: Id, drag: Drag, _: &Data, _: Time) -> Vec<Act> {
+        if id != PANEL {
+            return Vec::new();
+        }
+        let (by, line) = (drag.by.1, self.height * CLOSE_AT);
+        if drag.ended {
+            self.past = false;
+            if throw(Place { at: by, velocity: drag.velocity.1 }) > line {
+                return vec![Act::Back];
+            }
+            self.pulled = 0.0;
+            return Vec::new();
+        }
+        self.pulled = if by < 0.0 { -stretch(-by, STRETCH * self.density) } else { by };
+        let past = by > line;
+        if past == std::mem::replace(&mut self.past, past) {
+            return Vec::new();
+        }
+        vec![Act::Do(Order::Feel(Haptic::Threshold))]
+    }
+}
+
+impl Body for WordForm {
+    fn title(&self, _: &Data) -> String {
+        Self::title(self).to_owned()
+    }
+
+    fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        let (items, height) = Self::lay(self, width, room);
+        let above = room.dp(16.0);
+        (items.into_iter().map(|item| Item { rect: item.rect.shifted(0.0, above), ..item }).collect(), above + height)
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
+        Self::act(self, name)
+    }
+
+    fn typed(&mut self, field: Id, text: &str) {
+        Self::typed(self, field, text);
+    }
+
+    fn submitted(&mut self, field: Id) -> Vec<Act> {
+        Self::submitted(self, field)
+    }
+}
