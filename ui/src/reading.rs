@@ -24,7 +24,7 @@ use crate::{
     overlay::Sheet,
     shuffle::follow_text,
     store::Piece,
-    widgets::{Button, Fact},
+    widgets::{Button, Fact, Submit},
     words::{Token, concat, stem, tokens},
 };
 
@@ -353,7 +353,7 @@ fn NameSheet(text: Text, naming: RwSignal<Option<i32>>) -> impl IntoView {
                         on:input=move |event| draft.set(event_target_value(&event))
                     />
                 </label>
-                <Button text="저장" class="primary" on_press=save />
+                <Submit text="저장" />
             </form>
         </Sheet>
     }

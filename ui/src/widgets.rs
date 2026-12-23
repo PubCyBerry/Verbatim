@@ -65,7 +65,14 @@ pub fn Button(
         event.stop_propagation();
         on_press();
     };
-    view! { <button class=format!("button press {class}") disabled=disabled on:click=press>{text}</button> }
+    // type이 없으면 form 안에서는 누를 때마다 form도 제출된다.
+    view! { <button type="button" class=format!("button press {class}") disabled=disabled on:click=press>{text}</button> }
+}
+
+/// form을 제출하는 버튼. 입력란에서 Enter를 눌러도 이 버튼을 누른 것과 같다.
+#[component]
+pub fn Submit(text: &'static str, #[prop(optional, into)] disabled: Signal<bool>) -> impl IntoView {
+    view! { <button type="submit" class="button press primary" disabled=disabled>{text}</button> }
 }
 
 /// 폭과 높이가 바뀌는 알약 모양의 면.

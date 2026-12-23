@@ -10,7 +10,7 @@ use crate::{
     reading::follow,
     rows::watch_rows,
     store::store,
-    widgets::{Button, IconButton, icon},
+    widgets::{Button, IconButton, Submit, icon},
 };
 
 #[component]
@@ -104,7 +104,7 @@ fn EntrySheet(editing: RwSignal<Option<Entry>>) -> impl IntoView {
                 {input("다르게 적히는 말", "예: 헥사곤, 핵사곤", heard, false.into())}
                 <div class="actions">
                     <Show when=move || !is_new.get()><Button text="빼기" on_press=delete /></Show>
-                    <Button text="저장" class="primary" disabled=blank on_press=save />
+                    <Submit text="저장" disabled=blank />
                 </div>
             </form>
         </Sheet>
