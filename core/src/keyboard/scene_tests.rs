@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     haptic::Haptic,
-    keys::{Action, Code, Cursor, Editor, Layer, Memory},
+    keys::{Action, Code, Cursor, Editor, Layer, Memory, Shared},
 };
 
 const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
@@ -169,6 +169,9 @@ fn copied_text_is_pasted_with_one_press() {
         assert!(!shown(&scene));
         scene.set_copied(true);
         assert!(has(&press(&mut scene, Target::Paste, 0, 30), &Order::Type(Action::Paste)));
+        // 거듭 눌러도 한 번만 붙여넣고, 잠시 뒤에 다시 나온다.
+        assert!(!shown(&scene));
+        scene.tick(1030);
         // 버튼은 같은 줄의 다른 것과 겹치지 않는다.
         let paste = rect(&scene, Target::Paste, 0);
         for node in scene.nodes(0).iter().filter(|node| node.target != Target::Paste) {
@@ -201,6 +204,115 @@ fn copied_text_is_pasted_with_one_press() {
     scene.set_undo(false);
     scene.set_face(LISTENING, 0);
     assert!(!shown(&scene));
+}
+
+/// 누른 자리를 `gap`(ms)마다 거듭 누르고, 그동안 한 일을 모은다. 앱이 할 일은 `answer`가 한다.
+fn tap_on(scene: &mut Scene, target: Target, times: u64, answer: impl Fn(&mut Scene, u64)) -> (Vec<Order>, u64) {
+    const GAP: u64 = 400;
+    let (x, y) = rect(scene, target, 1000).center();
+    let mut orders = Vec::new();
+    for now in (0..times).map(|i| 1000 + i * GAP) {
+        scene.tick(now);
+        scene.down(0, x, y, now);
+        scene.up(0, x, y, now + 40);
+        orders.extend(scene.take_orders());
+        answer(scene, now + 60);
+    }
+    (orders, 1000 + (times - 1) * GAP + 60)
+}
+
+#[test]
+fn tapping_on_does_not_paste() {
+    let pastes = |orders: &[Order]| has(orders, &Order::Type(Action::Paste));
+    let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
+    let check = |mut scene: Scene, target, answer: &dyn Fn(&mut Scene, u64)| {
+        scene.set_copied(true);
+        let place = rect(&scene, target, 1000);
+        let (orders, last) = tap_on(&mut scene, target, 5, answer);
+        assert!(!pastes(&orders), "{target:?}: {orders:?}");
+        // 그만 누르고 1초가 지나면 같은 자리에서 붙여넣을 수 있다.
+        assert!(!shown(&scene), "{target:?}");
+        scene.tick(last + 900);
+        assert!(!shown(&scene), "{target:?}");
+        assert!(scene.wake().is_some());
+        scene.tick(last + 1100);
+        assert!(shown(&scene), "{target:?}");
+        let paste = rect(&scene, Target::Paste, 0);
+        assert!(paste.x < place.x + place.w && place.x < paste.x + paste.w, "the button takes the place of {target:?}");
+        assert!(pastes(&press(&mut scene, Target::Paste, last + 1200, 30)));
+    };
+    // 지우기.
+    let mut scene = open(TEXT, true);
+    scene.set_undo(true);
+    check(scene, Target::Undo, &|scene, _| scene.set_undo(false));
+    // 되돌리기.
+    let mut scene = open(TEXT, true);
+    scene.set_undo(true);
+    scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+    check(scene, Target::Undo, &|scene, _| {
+        scene.set_fixed(None);
+        scene.set_undo(false);
+    });
+    // 낱말의 제안.
+    let memory = Shared::default();
+    memory.learn("회의록 회의록");
+    let mut scene = Scene::new(memory);
+    scene.resize(SHAPE);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    check(scene, Target::Suggestion(0), &|_, _| {});
+    // 글자 판의 멈추기.
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, true);
+    scene.think("공손하게 바꿔 줘".to_owned(), 0);
+    check(scene, Target::Cease, &|scene, now| scene.rest(now));
+}
+
+#[test]
+fn an_answer_that_comes_while_stopping_does_not_paste() {
+    let mut scene = open(TEXT, false);
+    scene.set_copied(true);
+    scene.think("공손하게 바꿔 줘".to_owned(), 0);
+    let (x, y) = rect(&scene, Target::Cease, 1000).center();
+    // 누르기 직전에 답이 왔다.
+    scene.rest(1000);
+    scene.down(0, x, y, 1050);
+    scene.up(0, x, y, 1090);
+    assert!(!has(&scene.take_orders(), &Order::Type(Action::Paste)));
+}
+
+#[test]
+fn a_double_tap_on_discard_does_not_open_the_app() {
+    let mut scene = open(TEXT, false);
+    scene.set_face(LISTENING, 0);
+    let (x, y) = rect(&scene, Target::Discard, 1000).center();
+    assert!(has(&press(&mut scene, Target::Discard, 1000, 30), &Order::Discard));
+    scene.set_face(Face::Ready, 1050);
+    scene.down(0, x, y, 1200);
+    scene.up(0, x, y, 1230);
+    assert!(!has(&scene.take_orders(), &Order::OpenApp));
+    assert!(has(&press(&mut scene, Target::App, 1700, 30), &Order::OpenApp));
+}
+
+#[test]
+fn the_paste_button_leaves_room_on_narrow_screens_and_ignores_hidden_words() {
+    for width in [280.0, 320.0, 360.0] {
+        let mut scene = open(TEXT, true);
+        scene.resize(Shape { width, ..SHAPE });
+        scene.set_copied(true);
+        let (paste, speech) = (rect(&scene, Target::Paste, 0), rect(&scene, Target::Speech, 0));
+        assert!(paste.x + paste.w <= speech.x + 0.1 && paste.w >= 44.0, "{width}: {paste:?} {speech:?}");
+    }
+    // 음성 판에는 제안이 보이지 않으므로 낱말을 적다가 옮겨 와도 버튼이 있다.
+    let mut scene = open(TEXT, false);
+    scene.set_copied(true);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    let voice = key(&mut scene, Code::Voice);
+    press(&mut scene, voice, 100, 30);
+    scene.tick(2000);
+    assert!(rect(&scene, Target::Paste, 2000).w > 0.0);
 }
 
 #[test]
@@ -498,34 +610,39 @@ fn the_fix_button_listens_for_an_order() {
 
 #[test]
 fn a_fixed_text_can_be_restored() {
-    let mut scene = open(TEXT, true);
-    scene.set_undo(true);
-    assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
-    scene.set_fixed(Some("금요일로 바꿈".to_owned()));
-    // 말하는 언어의 자리에 고친 것이 보인다.
-    assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Speech));
-    let orders = press(&mut scene, Target::Undo, 0, 30);
-    assert!(has(&orders, &Order::Unfix) && !has(&orders, &Order::Undo));
-    // 다 되돌리면 그 자리가 빈다. 거듭 누른 손가락이 받아쓴 글을 지우지 않는다.
-    scene.set_fixed(None);
-    scene.set_undo(false);
-    let (x, y) = scene.undo_button().center();
-    scene.down(0, x, y, 1100);
-    scene.up(0, x, y, 1150);
-    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Undo | Order::Unfix)));
-    scene.set_undo(true);
-    assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
-    // 알림은 위의 줄을 혼자 쓴다.
-    scene.notify("'회의'를 찾지 못했습니다".to_owned(), 0);
-    let covered = [Target::Undo, Target::Speech];
-    assert!(!scene.nodes(0).iter().any(|node| covered.contains(&node.target)));
-    scene.tick(scene.wake().expect("the notice goes away"));
-    assert!(covered.map(|target| rect(&scene, target, 5000).w > 0.0) == [true; 2]);
-    // 다시 받아쓰면 되돌릴 수 없다.
-    scene.set_fixed(Some("금요일로 바꿈".to_owned()));
-    scene.set_face(LISTENING, 0);
-    scene.set_face(Face::Ready, 1000);
-    assert!(!scene.nodes(2000).iter().any(|node| node.target == Target::Undo));
+    for copied in [false, true] {
+        let mut scene = open(TEXT, true);
+        scene.set_copied(copied);
+        scene.set_undo(true);
+        assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
+        scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+        // 말하는 언어의 자리에 고친 것이 보인다.
+        assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Speech));
+        let orders = press(&mut scene, Target::Undo, 0, 30);
+        assert!(has(&orders, &Order::Unfix) && !has(&orders, &Order::Undo));
+        // 다 되돌리면 그 자리가 빈다. 거듭 누른 손가락이 받아쓴 글을 지우지 않는다.
+        scene.set_fixed(None);
+        scene.set_undo(false);
+        let (x, y) = scene.undo_button().center();
+        scene.down(0, x, y, 1100);
+        scene.up(0, x, y, 1150);
+        let orders = scene.take_orders();
+        assert!(!orders.iter().any(|order| matches!(order, Order::Undo | Order::Unfix | Order::Type(_))), "{orders:?}");
+        scene.set_undo(true);
+        assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
+        // 알림은 위의 줄을 혼자 쓴다.
+        scene.notify("'회의'를 찾지 못했습니다".to_owned(), 0);
+        let covered = [Target::Undo, Target::Speech];
+        assert!(!scene.nodes(0).iter().any(|node| covered.contains(&node.target)));
+        assert!(scene.wake().is_some());
+        scene.tick(5000);
+        assert!(covered.map(|target| rect(&scene, target, 5000).w > 0.0) == [true; 2]);
+        // 다시 받아쓰면 되돌릴 수 없다.
+        scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+        scene.set_face(LISTENING, 0);
+        scene.set_face(Face::Ready, 1000);
+        assert!(!scene.nodes(2000).iter().any(|node| node.target == Target::Undo));
+    }
 }
 
 #[test]
