@@ -65,3 +65,7 @@ Android가 요구하는 Java 클래스와 이미 쓰고 있는 C++ 라이브러�
 
 - 좋은 점: Android의 API와 화면 구성 요소를 그대로 사용
 - 나쁜 점: 앱과 도구가 함께 쓰는 내용을 언어마다 따로 작성
+
+## 같이 보기
+
+- [ADR-0007](0007-replace-tauri-kotlin-and-gradle.md): 이 기록에서 Android 프로젝트를 만드는 방법과 APK에 Kotlin 코드가 들어가는 것을 바꾼 결정

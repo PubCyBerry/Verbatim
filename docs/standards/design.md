@@ -63,7 +63,7 @@ tags: [design, ui]
 
 움직임은 누른 것이 받아들여졌음과, 새로 나타난 것이 어디에서 왔는지를 알려 준다. 둘 다 아니면 움직이지 않는다.
 
-값은 `core/src/spring.rs`에서만 정한다. 앱의 화면은 `ui/src/motion.rs`가 그 값을 CSS 토큰으로 옮겨 쓰고, 음성 키보드는 같은 스프링으로 위치를 계산한다.
+아래 토큰의 값은 `core/src/spring.rs`에서만 정한다. `ui/style.css`에 직접 적는 시간은 되풀이하는 움직임의 주기, 시작을 늦추는 시간, 색이나 진행률이 바뀌는 시간처럼 한 곳에서만 쓰는 것뿐이다. 앱의 화면은 `ui/src/motion.rs`가 그 값을 CSS 토큰으로 옮겨 쓰고, 음성 키보드는 같은 스프링으로 위치를 계산한다.
 
 | 토큰 | 쓰임새 |
 | --- | --- |
@@ -108,7 +108,7 @@ tags: [design, ui]
 | `On`, `Off` | 스위치 |
 | `Tick` | 슬라이더의 한 단계, 여러 값 가운데 하나를 고름 |
 | `Threshold` | 끌다가 손을 떼면 닫히거나 치워지는 선을 넘음 |
-| `Discard` | 기록을 지우거나 글을 버림 |
+| `Discard` | 기록, 모델, 배운 낱말을 지우거나 글을 버림 |
 
 탭, 하위 화면 열기, 일반 버튼에는 진동을 내지 않는다.
 
@@ -143,7 +143,7 @@ tags: [design, ui]
 
 | 파일 | 설명 |
 | --- | --- |
-| `ui/style.css` | 토큰의 값과 부품의 모양 |
+| `ui/style.css` | 토큰의 값과 부품의 모양. `.face`의 `visibility`가 바뀌는 시간은 `core/src/spring.rs`의 `FADE_OUT`과 같음 |
 | `core/src/spring.rs` | 움직임의 값. `STRETCH`는 `.sheet`의 `margin`, `padding-bottom`, `max-height`에 더한 값과 같음 |
 | `ui/src/rolling.rs` | `.bars`의 높이와 같은 값(`BAR`, `NO_BAR`) |
 | `ui/src/dock.rs` | `.pill`의 폭과 높이로 구하는 비율(`--narrow`, `--reach`) |

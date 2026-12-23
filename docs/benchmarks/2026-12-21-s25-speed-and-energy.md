@@ -20,6 +20,7 @@ GPU로 실행하는 기능은 이 결과를 근거로 앱에서 뺐다([ADR-0005
 | 음성 | 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 45초 이상 번갈아 전사 |
 | 온도 | 조합마다 기기 표면 온도(SKIN) 33.9~36.5도에서 시작, 40.3~44.1도에서 종료 |
 | 전력 | 배터리 전류와 전압의 곱. 쉴 때의 전력은 전사 직전 10초의 평균(0.67~1.24 W) |
+| RTFx | 음성 길이 ÷ 전사 시간. 클수록 빠름 |
 | 음성 1분당 에너지 | (전사 중 전력 - 쉴 때의 전력) × 전사 시간 ÷ 음성 길이 × 60 |
 | 횟수 | Qwen3-ASR의 CPU와 NPU는 순서를 바꿔 두 번 재고 평균. 나머지 조합은 한 번 |
 
@@ -29,32 +30,32 @@ GPU로 실행하는 기능은 이 결과를 근거로 앱에서 뺐다([ADR-0005
 
 ![모델과 실행 장치별 음성 1분당 에너지](2026-12-21-s25-energy.png)
 
-| 모델 | 실행 장치 | 음성 1분 전사 시간 | 실시간 대비 | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
+| 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4배 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
-| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1배 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
-| Cohere Transcribe 2 Nano Q8_0 | GPU (Vulkan) | 10.4초 | 5.8배 | 7.92 W | 0.83 W | 73.6 J | 82.2 J | 2,660 ms, 473 ms |
-| Cohere Transcribe 2 Nano Q8_0 | GPU (OpenCL) | 12.7초 | 4.7배 | 5.64 W | 0.83 W | 61.2 J | 71.7 J | 410 ms, 4,144 ms |
-| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3배 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
-| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4배 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
-| Cohere Transcribe 2 Q8_0 | GPU (Vulkan) | 51.6초 | 1.2배 | 7.79 W | 0.73 W | 364.5 J | 402.2 J | 14,673 ms, 861 ms |
-| Cohere Transcribe 2 Q8_0 | GPU (OpenCL) | 16.6초 | 3.6배 | 6.40 W | 0.92 W | 90.8 J | 106.1 J | 1,110 ms, 4,579 ms |
-| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5배 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
-| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7배 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
+| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
+| Cohere Transcribe 2 Nano Q8_0 | GPU (Vulkan) | 10.4초 | 5.8 | 7.92 W | 0.83 W | 73.6 J | 82.2 J | 2,660 ms, 473 ms |
+| Cohere Transcribe 2 Nano Q8_0 | GPU (OpenCL) | 12.7초 | 4.7 | 5.64 W | 0.83 W | 61.2 J | 71.7 J | 410 ms, 4,144 ms |
+| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
+| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
+| Cohere Transcribe 2 Q8_0 | GPU (Vulkan) | 51.6초 | 1.2 | 7.79 W | 0.73 W | 364.5 J | 402.2 J | 14,673 ms, 861 ms |
+| Cohere Transcribe 2 Q8_0 | GPU (OpenCL) | 16.6초 | 3.6 | 6.40 W | 0.92 W | 90.8 J | 106.1 J | 1,110 ms, 4,579 ms |
+| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
+| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
 | Cohere Transcribe 2 Q4_K_M | GPU (Vulkan) | 실행 오류 | | | | | | |
-| Cohere Transcribe 2 Q4_K_M | GPU (OpenCL) | 14.4초 | 4.2배 | 7.62 W | 0.94 W | 96.2 J | 109.8 J | 1,294 ms, 3,551 ms |
-| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3배 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
-| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8배 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
+| Cohere Transcribe 2 Q4_K_M | GPU (OpenCL) | 14.4초 | 4.2 | 7.62 W | 0.94 W | 96.2 J | 109.8 J | 1,294 ms, 3,551 ms |
+| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
+| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
 | Whisper large-v3-turbo Q8_0 | GPU (Vulkan) | 결과가 틀려 쓰지 않음 | | | | | | |
-| Whisper large-v3-turbo Q8_0 | GPU (OpenCL) | 44.3초 | 1.4배 | 6.64 W | 0.76 W | 260.5 J | 294.0 J | 1,830 ms, 12,812 ms |
-| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4배 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
-| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3배 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
-| Qwen3-ASR 0.6B Q8_0 | GPU (Vulkan) | 24.9초 | 2.4배 | 7.71 W | 0.79 W | 172.2 J | 191.9 J | 2,500 ms, 5,731 ms |
-| Qwen3-ASR 0.6B Q8_0 | GPU (OpenCL) | 93.1초 | 0.6배 | 4.17 W | 0.73 W | 320.3 J | 388.3 J | 1,328 ms, 33,524 ms |
-| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4배 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
-| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8배 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
-| Qwen3-ASR 1.7B Q8_0 | GPU (Vulkan) | 55.8초 | 1.1배 | 8.08 W | 0.67 W | 413.1 J | 450.6 J | 3,620 ms, 15,448 ms |
-| Qwen3-ASR 1.7B Q8_0 | GPU (OpenCL) | 142.4초 | 0.4배 | 6.13 W | 0.83 W | 754.3 J | 872.6 J | 635 ms, 48,400 ms |
+| Whisper large-v3-turbo Q8_0 | GPU (OpenCL) | 44.3초 | 1.4 | 6.64 W | 0.76 W | 260.5 J | 294.0 J | 1,830 ms, 12,812 ms |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
+| Qwen3-ASR 0.6B Q8_0 | GPU (Vulkan) | 24.9초 | 2.4 | 7.71 W | 0.79 W | 172.2 J | 191.9 J | 2,500 ms, 5,731 ms |
+| Qwen3-ASR 0.6B Q8_0 | GPU (OpenCL) | 93.1초 | 0.6 | 4.17 W | 0.73 W | 320.3 J | 388.3 J | 1,328 ms, 33,524 ms |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
+| Qwen3-ASR 1.7B Q8_0 | GPU (Vulkan) | 55.8초 | 1.1 | 8.08 W | 0.67 W | 413.1 J | 450.6 J | 3,620 ms, 15,448 ms |
+| Qwen3-ASR 1.7B Q8_0 | GPU (OpenCL) | 142.4초 | 0.4 | 6.13 W | 0.83 W | 754.3 J | 872.6 J | 635 ms, 48,400 ms |
 
 - 모든 모델에서 NPU가 가장 빠르고 에너지도 가장 적게 씀
 - Qwen3-ASR은 encoder만 NPU로 옮기므로 줄어드는 폭이 다른 모델보다 작음. CPU와 비교해 0.6B는 시간이 30%, 에너지가 22% 줄고 1.7B는 시간이 16%, 에너지가 19% 줄어듦

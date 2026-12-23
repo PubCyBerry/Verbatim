@@ -14,7 +14,7 @@
 
 ## 설치
 
-[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. Android 13 이상의 arm64-v8a 기기에서 실행하며, CPU가 dotprod와 fp16 명령어를 지원해야 합니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
+[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. Android 13 이상의 arm64-v8a 기기에서 실행하며, CPU가 dotprod와 fp16 명령어를 지원해야 합니다. 설치할 때는 이 명령어를 확인하지 않으므로, 지원하지 않는 기기에서는 앱이 실행 중에 종료될 수 있습니다. 배포 범위를 정한 기록은 [Android 13 이상의 arm64-v8a 기기에만 배포](docs/decisions/0009-ship-android-13-arm64-only.md)입니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
 
 앱을 처음 열면 기본 모델과 화자 구분 모델을 받는 버튼이 나옵니다. 다른 모델은 홈의 모델 줄이나 설정의 "모델"에서 받고 고릅니다. 받기가 중단되면 받던 곳부터 이어 받습니다.
 
@@ -43,13 +43,13 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 
 | 단계 | 구현 | 기본값 |
 |---|---|---|
-| 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위 |
+| 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위. 앱과 음성 키보드가 모두 보이지 않으면 네 단위(128 ms)를 한 번에 읽음 |
 | VAD | Silero VAD v6.2 GGUF (APK 내장, 1.2 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
 | 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
 | 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
-| 전사 | transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기), 한국어 |
+| 전사 | Cohere Transcribe 2 계열은 `nn/`, 나머지는 transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
 | 글 다듬기 | `core/src/refine/`. clean 모드가 있는 모델은 전사할 때 함께 사용 | 켜짐 |
-| 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
+| 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
 | 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 켜짐. 확정된 구간마다 실행 |
 | 화면의 문단 | `core/src/prose.rs` | 3초 이상 쉬거나 화자가 바뀌면 새 문단 |
 | 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 메모리에 없는 부분을 미리 읽어 첫 전사 지연 방지. 통신은 시스템의 HTTP 구현(`HttpURLConnection`) 사용 |
@@ -68,7 +68,8 @@ Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세�
 |---|---|
 | 화면이 가려진 동안 | 중간 결과를 전사하지 않음. 앱을 다시 열면 그동안 확정된 글이 모두 표시됨 |
 | 최근 앱 목록에서 앱을 지움 | 하던 일이 끝날 때까지 이어 감. 그동안 앱을 다시 열면 받아쓴 글이 남아 있음. 음성 키보드를 쓰고 있으면 하던 일이 없어도 앱을 끝내지 않음 |
-| 마이크 권한을 두 번 거부해 시스템이 더는 묻지 않음 | 마이크를 다시 누르면 앱의 시스템 설정을 엶 |
+| 마이크 권한을 두 번 거부해 시스템이 더는 묻지 않음 | 마이크를 누르면 처음에는 알림만 나오고, 다시 누르면 앱의 시스템 설정을 엶. 앱을 다시 시작하면 처음부터 셈 |
+| 앱과 음성 키보드가 모두 닫혀 있고 하던 일도 없는 채로 3분이 지남 | 모델을 닫아 메모리를 돌려줌. 앱이나 음성 키보드를 열면 모델을 다시 엶 |
 | 받아쓰는 동안 설정에서 모델을 바꾸거나 모델 받기가 끝남 | 하던 받아쓰기와 남은 전사를 마친 뒤 모델을 다시 엶 |
 | 알림 권한을 거부함 | 알림만 나오지 않고 하던 일은 이어 감 |
 | 모델 받기가 24시간에 6시간을 넘김(Android 15 이상의 제한) | 받기를 멈춤. 나중에 받던 곳부터 이어 받음 |
@@ -105,9 +106,11 @@ Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세�
 
 | 고치는 말 | 예 | 고치지 않는 때 |
 |---|---|---|
-| "다르게 적히는 말"에 적은 표기 | "헥사곤" → "Hexagon" | 두 글자 이하의 한글 표기 뒤에 조사가 아닌 글자가 이어질 때("깃"과 "깃발") |
+| "다르게 적히는 말"에 적은 표기 | "헥사곤" → "Hexagon" | 두 글자 이하의 한글 표기 뒤에 아래의 조사가 아닌 글자가 이어질 때("깃"과 "깃발") |
 | 대소문자만 다른 말 | "tauri" → "Tauri" | 바로 옆 단어가 소문자로 적은 외국어일 때("IT"와 "it works") |
-| 띄어쓰기만 다른 말 | "플래그 스태프" → "플래그스태프" | 붙일 말이 다섯 글자보다 짧거나, 한 글자로 떨어진 조각이 있거나, 뒤에 조사가 아닌 글자가 이어질 때("시리"와 "세 시 리허설") |
+| 띄어쓰기만 다른 말 | "플래그 스태프" → "플래그스태프" | 붙일 말이 다섯 글자보다 짧거나, 한 글자로 떨어진 조각이 있거나, 소문자 로마자로 이어지거나("login"과 "log in"), 뒤에 아래의 조사가 아닌 글자가 이어질 때("시리"와 "세 시 리허설") |
+
+단어 뒤에 올 수 있는 조사는 `core/src/dictionary.rs`의 `PARTICLES`에 있습니다. "에서의", "나"처럼 이 목록에 없는 조사가 붙으면 두 글자 이하의 한글 표기와 띄어쓰기만 다른 말은 고치지 않습니다.
 
 글자가 다른 말은 비슷해도 고치지 않습니다. "김민정"과 "김민성", "S24"와 "S25", "전자결재"와 "전자결제"처럼 둘 다 맞는 말을 글자만 보고 구별할 수 없기 때문입니다. 자주 틀리게 적히는 표기는 "다르게 적히는 말"에 넣습니다.
 
@@ -121,10 +124,11 @@ Whisper와 Qwen3-ASR은 전사할 때 참고할 단어를 받을 수 있어서 �
 
 | 항목 | 내용 |
 |---|---|
-| 저장하는 것 | 글, 다듬기 전의 글, 단어 타임스탬프, 화자, 측정값. 음성은 저장하지 않음 |
-| 두는 기간 | 계속, 30일, 7일, 24시간, 남기지 않음 가운데 선택. 기본값은 계속 |
-| 지우기 | 지운 직후의 알림에서 되돌릴 수 있음. "모두 지우기"는 되돌릴 수 없음 |
-| 홈의 사용량 | 받아쓴 시간과 글자 수. 기록을 지우거나 남기지 않아도 숫자는 남음 |
+| 저장하는 것 | 글, 다듬기 전의 글, 단어 타임스탬프, 화자, 측정값, 음성 키보드의 자판이 제안할 배운 낱말(`learned.json`). 음성은 저장하지 않음 |
+| 두는 기간 | 계속, 30일, 7일, 24시간, 남기지 않음 가운데 선택. 기본값은 계속. 기간이 지나 기록을 지워도 배운 낱말은 남음 |
+| 지우기 | 지운 직후의 알림에서 되돌릴 수 있음. "모두 지우기"는 사용량과 배운 낱말까지 지우고 되돌릴 수 없음 |
+| 배운 낱말 | 받아쓴 글을 기록으로 저장할 때 그 글의 낱말을 배움. 버린 글과 기록하지 않는 입력란의 글에서는 배우지 않음. 기록 하나를 지워도 남고, 설정의 "배운 낱말 지우기"로 따로 지움. 두는 기간을 "남기지 않음"으로 바꾸면 배운 낱말을 지우고 더 배우지 않음 |
+| 홈의 사용량 | 받아쓴 시간과 글자 수. 기록을 하나씩 지우거나 남기지 않아도 숫자는 남음 |
 
 ## 단어 타임스탬프
 
@@ -146,10 +150,9 @@ flowchart LR
 | 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. `nn/src/cohere/align.rs` |
 | 실행 위치 | 전사와 다른 스레드, CPU. 글은 정렬을 기다리지 않고 먼저 표시됨 |
 | 정렬 모델 파일 | 기기에 없으면 설정의 "고급"에 받기 버튼 표시(528 MB) |
-| 추가 메모리 | 에뮬레이터의 peak RSS 기준으로 Whisper large-v3-turbo는 1.19 GB에서 1.72 GB, Qwen3-ASR 1.7B Q4_K_M은 2.04 GB에서 2.33 GB |
 | 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 8 ms 차이 |
 
-중간 결과에서는 단어 타임스탬프를 구하지 않습니다. 에뮬레이터에서 한국어 26초 샘플(음성 21.5초)을 Cohere Transcribe 2 Q8_0으로 전사한 시간은 단어 타임스탬프를 끄면 9.9초, 켜면 10.2초였습니다.
+중간 결과에서는 단어 타임스탬프를 구하지 않습니다.
 
 ## 화자 구분
 
@@ -160,7 +163,7 @@ flowchart LR
     pcm["확정된 구간의 음성"] --> asr["전사 모델"]
     asr -- "글, 단어 타임스탬프" --> split["화자별로 글 나누기<br/>단어마다 겹치는 화자 선택"]
     pcm -- "전사가 끝난 순서대로" --> diar["화자 구분 모델<br/>앞선 구간의 화자를 기억"]
-    diar -- "화자별 발화 시간" --> count{"0.6초 이상 말한<br/>화자가 두 명 이상"}
+    diar -- "화자별 발화 시간" --> count{"아래 기준에 맞는<br/>화자가 두 명 이상"}
     count -- "예" --> split
     count -- "아니오" --> plain["화자 표시 없음"]
     split --> shown["화자의 이름이 붙은 문단"]
@@ -191,8 +194,6 @@ S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 
 |---|---|
 | 화자 | 화자 1~8이 모두 나오고, 끝에 다시 나온 화자가 처음과 같은 번호 |
 | 화자 구분 시간 | 구간마다 0.06~2.0초, 합계 9.6초(음성 길이의 0.11배). 화자 기억이 차기 전의 처음 두 구간만 0.15초 미만 |
-| 전사 시간 합계 | 화자 구분 끔 14.9초, 켬 15.2~15.6초 |
-| 겹칠 때의 전사 | 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려짐. 음성 2.2초 구간이 0.59초에서 1.0~1.5초 |
 
 한 명이 말하는 음성에서 다른 화자가 잡히는지는 transcribe.cpp의 샘플로 PC에서 확인했습니다. 5분 길이의 연설을 포함한 샘플 가운데 두 번째 화자가 0.6초 넘게 잡힌 것은 23초 길이의 연설 하나였고, 그 시간은 1.0초였습니다.
 
@@ -208,9 +209,9 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 모델을 실행합니다. 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+Cohere Transcribe 2 계열과 Silero VAD는 직접 만든 추론 엔진 `nn/`으로, Whisper와 Qwen3-ASR과 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
-arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
+`nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
 ## 실행 장치
 
@@ -249,8 +250,8 @@ NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그�
 
 | patch | 내용 |
 |---|---|
-| `0001` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text` |
-| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder` |
+| `0001` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text`. 앱은 부르지 않음 |
+| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 뒤의 것은 앱이 부르지 않음 |
 | `0003` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 | `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder` |
 
@@ -328,7 +329,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 ## Galaxy S25의 속도와 전성비
 
-2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 잰 결과입니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
+2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 v0.6.1로 잰 결과입니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하므로, 아래의 Cohere Transcribe 2 계열 값은 `nn/`의 속도가 아닙니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
 | 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -354,9 +355,9 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 | 모델 | 모델 크기 | 양자화 수준 | 모델 용량 | 메모리 사용량 | FLEURS en WER | FLEURS ko CER | 모델 카드 |
 |---|---|---|---|---|---|---|---|
-| Cohere Transcribe 2 Nano (기본값) | 456M | Q8_0 | 528 MB | 810 MB | 4.05% | 4.77% | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
-| Cohere Transcribe 2 | 2.15B | Q8_0 | 2.35 GB | 2.62 GB | 3.27% | 4.05% | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) |
-| Cohere Transcribe 2 | 2.15B | Q4_K_M | 1.40 GB | 1.67 GB | | | 위와 같음 |
+| Cohere Transcribe 2 Nano (기본값) | 456M | Q8_0 | 528 MB | | 4.05% | 4.77% | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
+| Cohere Transcribe 2 | 2.15B | Q8_0 | 2.35 GB | | 3.27% | 4.05% | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) |
+| Cohere Transcribe 2 | 2.15B | Q4_K_M | 1.40 GB | | | | 위와 같음 |
 | Qwen3-ASR 1.7B | 2.04B | Q8_0 | 2.19 GB | 2.96 GB | 3.23% | 4.60% | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) |
 | Qwen3-ASR 1.7B | 2.04B | Q4_K_M | 1.32 GB | 2.13 GB | | | 위와 같음 |
 | Qwen3-ASR 0.6B | 782M | Q8_0 | 850 MB | 1.62 GB | 4.23% | 5.82% | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
@@ -365,7 +366,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 - 기본값은 S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 다른 모델의 정렬 모델로도 쓰이는 모델
 - 파일은 모두 [handy-computer](https://huggingface.co/handy-computer)가 공개한 GGUF 변환본
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
-- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS)
+- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). Cohere Transcribe 2 계열은 `nn/`으로 실행해 잰 값이 없어 비워 둠
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
@@ -398,6 +399,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
+| `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`의 계산을 transcribe.cpp의 결과와 비교하는 시험. 먼저 `nn/tests/reference.sh`로 `models/nn-ref/`에 기준값을 만듦. 기준값이 없으면 비교하지 않고 통과함. 스크립트의 클립 가운데 `models/`의 WAV 파일 세 개는 저장소에 없음 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
 
@@ -458,7 +460,7 @@ flowchart LR
 | 홈 | 지난 7일의 사용량, 쓰고 있는 모델과 측정값(여는 데 걸린 시간, RTFx, 메모리), 최근 기록 |
 | 기록 | 날짜별 목록과 찾기. 누르면 글이 열림 |
 | 사전 | 이름이나 전문 용어를 넣고 고침 |
-| 설정 | 모델, 언어, 글 다듬기, 화자 구분, 기록을 두는 기간, 고급 |
+| 설정 | 모델, 언어, 글 다듬기, 화자 구분, 음성 키보드, 배운 낱말 지우기, 기록을 두는 기간, 모두 지우기, 고급 |
 
 | 조작 | 동작 |
 |---|---|
@@ -477,6 +479,8 @@ flowchart LR
 |---|---|
 | 글 다듬기 | 위 "글 다듬기와 사전" |
 | 화자 구분 | 위 "화자 구분". 끄면 모델을 닫음 |
+| 배운 낱말 지우기 | 위 "기록". 배운 낱말이 있을 때만 나옴 |
+| 이 기기에 두는 기간 | 위 "기록" |
 | 말하는 동안 보여 주기 | 말하는 중인 구간의 중간 결과를 보여 줌. 끄면 구간이 닫힌 뒤의 최종 결과만 표시하고 전력을 덜 씀 |
 | 단어 타임스탬프 | 위 "단어 타임스탬프". 끄면 확정된 구간에서도 구하지 않고 정렬 모델도 열지 않음 |
 | 음성 판정 임계값 | VAD가 32 ms마다 계산하는 음성 확률(0~1, 단위 없음)의 기준값. 낮추면 작은 소리도 음성으로 잡지만 잡음을 음성으로 잡는 일도 늘어남 |
@@ -500,7 +504,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--es autotest` | `ko-10s`, `ko-26s`, `en-26s`(PC에서만). `file:<이름>`이면 기기의 `Android/data/dev.verbatim.demo/files/autotest/`에 넣어 둔 16 kHz 16-bit WAV 파일 |
 | `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-1.7b-q4_k_m`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0` |
 | `--es language` | 언어 코드 또는 `auto` |
-| `--ei threads` | CPU 스레드 수 |
+| `--ei threads` | CPU 스레드 수. NPU로 실행하면 "CPU 스레드 수" 설정과 같은 한도를 적용함 |
 | `--ez clean`, `--ez partials` | 글 다듬기, 중간 결과 표시 |
 | `--ef vadThreshold` | 음성 판정 임계값 |
 | `--ez realtime` | `false`면 음성을 실제 속도로 기다리지 않고 한꺼번에 넣음(속도 측정용) |
@@ -536,13 +540,13 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 Android 15 x86_64 에뮬레이터(6코어, 호스트 Xeon W-2245)에 release APK를 설치하고 4스레드로 확인한 결과입니다. 전사는 "자동 시험"의 샘플로 실행했습니다.
 
-아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTFx는 S25의 속도를 나타내지 않습니다.
+아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTFx는 S25의 속도를 나타내지 않습니다. Cohere Transcribe 2 계열의 RTFx는 `nn/`으로 실행해 잰 값이 없어 비워 두었습니다.
 
 | 모델 | RTFx | 전사 결과 |
 |---|---:|---|
-| Cohere Transcribe 2 Q8_0 | 2.1 | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
-| Cohere Transcribe 2 Q4_K_M | 3.1 | 위와 같음 |
-| Cohere Transcribe 2 Nano Q8_0 | 5.9 | 위와 같음 |
+| Cohere Transcribe 2 Q8_0 | | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
+| Cohere Transcribe 2 Q4_K_M | | 위와 같음 |
+| Cohere Transcribe 2 Nano Q8_0 | | 위와 같음 |
 | Qwen3-ASR 1.7B Q8_0 | 1.5 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
 | Qwen3-ASR 1.7B Q4_K_M | 2.1 | "플래그스태프"를 "플래그스테이프"로 적음. 나머지는 첫 행과 같음 |
 | Qwen3-ASR 0.6B Q8_0 | 3.1 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
@@ -557,7 +561,6 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 정렬 모델로 구한 단어 타임스탬프 | Qwen3-ASR과 Whisper의 결과를 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 비교 | 같은 단어끼리 최대 80 ms 차이 |
 | 화자 구분 | 두 명이 말하는 샘플(transcribe.cpp 저장소의 `samples/sortformer-2spk-mix.wav`)과 한 명이 말하는 한국어 샘플을 실행 | 두 명이면 화자가 바뀌는 곳마다 이름이 나오고, 이어 말한 구간은 화자별로 나뉨. 한 명이면 화자 표시 없음 |
 | 느린 모델의 중간 결과 | Whisper large-v3-turbo, CPU, 한국어 10초 샘플(음성 4.7초)을 `--ez partialBudget false`와 `true`로 실행 | 중간 결과 실행은 1번에서 0번, 구간이 닫힌 때부터 최종 결과까지는 39.2초에서 20.1초 |
-| 빠른 모델의 중간 결과 | Cohere Transcribe 2 Nano Q8_0, CPU, 같은 샘플 | 중간 결과 4번 실행, 최종 결과까지 0.9초 |
 | 백그라운드 받아쓰기 | 받아쓰는 도중 홈으로 나가기, 화면 끄기, 최근 앱에서 지우기 | 녹음과 전사가 이어지고, 앱을 다시 열면 그동안의 글 표시 |
 | 알림 | 받아쓰는 도중 알림의 "받아쓰기 멈춤" 누르기 | 녹음을 멈추고 남은 구간을 전사한 뒤 알림이 사라짐 |
 | 기록 | 받아쓴 뒤 앱을 종료하고 다시 열기, 지우고 되돌리기, 이어서 말하기, 말하는 도중 버리기 | 글과 화자의 이름이 남고, 되돌린 기록이 같은 자리에 돌아옴. 버린 글은 기록에 없음 |
@@ -565,15 +568,15 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 모델 받기 | 받다 만 파일이 있는 모델을 화면을 끈 채 이어 받기 | SHA-256 검증까지 통과 |
 | 글 읽기 | `--ez keep true`로 샘플을 이어 재생하면서 손으로 스크롤 | 맨 아래를 보고 있으면 새 글을 따라가고, 위로 올리면 위치 유지 |
 | 뒤로 가기 | 패널을 연 상태, 찾는 상태, 받아쓰는 상태에서 누르기 | 패널과 찾기만 닫힘. 받아쓰는 도중에는 홈이 열리고 받아쓰기는 이어짐 |
-| 이전 버전에서 올리기 | v0.6.1 위에 덮어 설치 | 받아 둔 모델과 설정 유지 |
+| 이전 버전에서 올리기 | v0.6.1 위에 덮어 설치 | 받아 둔 모델과 설정 유지. 화자 구분은 저장된 값과 상관없이 켜짐 |
 
 ### 검증하지 못한 것
 
-- S25에서 하는 실행. 이 문서의 S25 측정값은 v0.6.1로 쟀습니다. 그 뒤에 바뀐 화면, NPU 실행 코드, 백그라운드 동작은 에뮬레이터와 PC에서만 확인했습니다. v0.6.1에서도 자동 시험과 성능 측정만 실행하고 화면은 보지 않았습니다.
+- S25의 화면과 실제 마이크. S25에서는 자동 시험과 성능 측정만 실행했습니다. v0.6.1 뒤의 개발 빌드로는 Cohere Transcribe 2 Nano의 encoder를 NPU에서 실행해 64.5초 음성을 실시간으로 받아쓰는 것까지 확인했고, 그때 단어 타임스탬프와 화자 구분은 껐습니다. 화면을 잠근 채 마이크로 받아쓰는 것은 확인하지 않았습니다.
 - S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "모델"의 오류율은 transcribe.cpp의 측정값입니다.
 - 성능 측정의 반복. Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 받아 압축을 풀고 검증하는 코드는 PC에서 실행해 확인했습니다.
+- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 받아 압축을 풀고 검증하는 코드는 PC에서 실행해 확인했습니다. Android에서는 PC와 다른 HTTP 구현으로 받으므로 통신은 기기에서 따로 확인해야 합니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기의 정확도.
 
@@ -582,12 +585,11 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 중간 결과는 구간 시작부터 다시 전사하므로 말이 길어질수록 갱신이 늦어지고, 말하는 동안 CPU를 계속 씁니다. 발열이 문제가 되면 설정의 "고급"에서 "말하는 동안 보여 주기"를 끕니다.
 - 쉬지 않고 30초 넘게 말하면 구간이 강제로 나뉘고, 나뉜 자리에 문장 부호가 잘못 들어갈 수 있습니다.
 - 짧은 구간은 정확도가 떨어집니다. 언어 자동 감지는 4초 미만에서 오류가 늘어나므로 언어를 지정해 쓰는 것을 권장합니다.
-- 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
-- 받아쓰기는 앱이 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
+- 받아쓰기는 앱이나 음성 키보드가 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열과 Qwen3-ASR의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
 - NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(14 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 43 MB)가 저장됩니다.
 - 화자 구분은 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자의 이름은 글이 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
-- 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 받아쓰는 도중 화자 구분이나 CPU 스레드 수를 바꾸거나 앱을 다시 시작하면 화자 번호가 1번부터 다시 시작합니다.
+- 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 화자 구분이나 CPU 스레드 수를 바꿔 화자 구분 모델을 다시 열면 모델이 앞의 화자를 잊으므로, 두 명 이상이 말한 기록에 이어 말하면 같은 사람에게도 새 번호가 붙습니다.
 - 띄어쓰기가 없는 언어는 단어 타임스탬프의 단어 하나가 길어서, 구간 안에서 화자가 바뀌는 곳이 그만큼 부정확합니다.
 - Cohere Transcribe 2 계열이 아닌 모델의 단어 타임스탬프는 정렬 모델을 함께 열어 구하므로 메모리를 더 쓰고, 글이 표시된 뒤에 나옵니다.
 - 사전은 글자를 비교해 고치므로, "다르게 적히는 말"에 적은 표기가 다른 뜻으로 쓰인 곳도 고칩니다. 사전의 단어와 비슷하게 틀린 말은 그 표기를 적어 두어야 고칩니다.
@@ -609,7 +611,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
 | `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
-| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `target/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
+| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `target/`, `ui/dist/`, `app/gen/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
 
 ## 라이선스와 출처
 

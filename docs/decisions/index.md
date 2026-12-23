@@ -15,3 +15,5 @@
 * [받아쓴 글을 기록마다 JSON Lines 파일 하나로 저장](0006-store-records-as-json-lines.md) - 받아쓰기의 기록, 사용량, 사전을 데이터베이스 없이 앱 내부 저장소의 JSON 파일로 저장하기로 한 결정과 파일의 형식 (accepted)
 
 * [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](0007-replace-tauri-kotlin-and-gradle.md) - wry와 tauri가 이름으로 찾는 Kotlin 클래스를 native 메서드만 있는 클래스로 대신하고 APK를 xtask가 직접 묶기로 한 결정과 그 범위 (accepted)
+
+* [Android 13 이상의 arm64-v8a 기기에만 배포](0009-ship-android-13-arm64-only.md) - 배포하는 APK의 최소 버전을 Android 13(API 33)으로 올리고 arm64-v8a 라이브러리만 넣기로 한 결정과 그 영향 (accepted)

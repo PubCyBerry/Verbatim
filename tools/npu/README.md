@@ -88,7 +88,7 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 | RMSNorm | 축의 최댓값으로 나눈 뒤 제곱해 fp16 범위(65504)를 넘지 않게 함 |
 | attention mask | 가려진 frame의 점수에 -30000을 더함 |
 | RoPE | 길이가 고정이라 회전 값을 상수로 넣음 |
-| 출력 | `enc_dec`(decoder 입력), `ctc_hidden`과 `wbh_hidden`(단어 타임스탬프 head의 입력). head 자체는 transcribe.cpp가 CPU로 계산 |
+| 출력 | `enc_dec`(decoder 입력), `ctc_hidden`과 `wbh_hidden`(단어 타임스탬프 head의 입력). head 자체는 `nn/`이 CPU로 계산 |
 
 `src/qwen.rs`는 Qwen3-ASR의 encoder(`src/arch/qwen3_asr/encoder.cpp`)를 옮깁니다. 입력은 `mel`과 유효한 token을 표시한 `mask`, 출력은 decoder에 넣는 `enc_out`입니다.
 

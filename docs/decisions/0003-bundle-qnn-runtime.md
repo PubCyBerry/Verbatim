@@ -58,3 +58,7 @@ QNN runtime은 소스가 공개되지 않은 라이브러리이고 [AI Model Hub
 ## 추가 정보
 
 QNN runtime을 빼고 빌드하려면 Gradle 옵션 `-Pverbatim.qnn=false`를 쓴다.
+
+## 같이 보기
+
+- [ADR-0007](0007-replace-tauri-kotlin-and-gradle.md): Gradle을 없애 이 기록의 Gradle 옵션을 쓸 수 없게 한 결정
