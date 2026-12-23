@@ -21,6 +21,7 @@ use verbatim_core::{
     autotest::{Extra, Extras},
     haptic::Haptic,
     keyboard::Setup,
+    language,
     work::Work,
 };
 
@@ -36,6 +37,10 @@ pub fn dirs() -> Dirs {
     let files = root.join("files");
     fs::create_dir_all(&files).expect("the target folder is writable");
     Dirs { files, external: root.clone(), models: "models".into(), native_libs: root }
+}
+
+pub fn languages() -> Vec<String> {
+    language::candidates(["ko-KR"])
 }
 
 pub fn cores() -> usize {

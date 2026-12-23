@@ -439,7 +439,8 @@ button.link { --reach-out: 12px; }
    한 글자 폭까지 줄인다. */
 .row > .grow { min-width: min-content; overflow-wrap: break-word; }
 .row > .value { color: var(--ink-2); text-align: right; }
-.row > .grow > .detail { display: block; }
+.row > .grow > .detail, .choice > .grow > .detail { display: block; }
+.choice > .grow > .detail { font-weight: 400; }
 .row > .grow > .meta + .meta { margin-top: 2px; }
 .row > .spinner { color: var(--ink-3); }
 .row > .progress { width: 45%; }

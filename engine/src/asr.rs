@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::samples_to_ms, fmt, speaker::Word};
+use verbatim_core::{audio::samples_to_ms, fmt, language, speaker::Word};
 use verbatim_nn::{
     cohere::{self, Session, Style},
     generate::Stop,
@@ -31,6 +31,8 @@ pub enum Placement<'a> {
 pub struct AsrOptions {
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
+    /// `language`가 `None`일 때의 후보. 글이 후보에 없는 언어로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 다시 하지 않는다.
+    pub candidates: Vec<String>,
     /// true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. 모델이 지원하지 않으면 무시된다.
     pub clean: bool,
     /// 단어 타임스탬프도 구할지 여부. 모델이 지원하지 않으면 무시된다.
@@ -51,6 +53,8 @@ pub struct Transcript {
     pub decode_ms: f32,
     /// 단어 타임스탬프. 요청하지 않았거나 모델이 지원하지 않으면 비어 있다.
     pub words: Vec<Word>,
+    /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
+    pub language: Option<String>,
 }
 
 impl Transcript {
@@ -86,7 +90,8 @@ impl Transcript {
     pub(crate) fn fake(text: &str, audio_ms: u64, wall_ms: u64, aborted: bool) -> Self {
         let status = if aborted { Status::TRANSCRIBE_ERR_ABORTED } else { Status::TRANSCRIBE_OK };
         let (mel_ms, encode_ms, decode_ms) = (0.0, 0.0, 0.0);
-        Self { text: text.to_owned(), status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words: Vec::new() }
+        let (text, words, language) = (text.to_owned(), Vec::new(), None);
+        Self { text, status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
     }
 }
 
@@ -208,15 +213,22 @@ impl Asr {
             guard.enter();
         }
         let started = Instant::now();
-        let mut transcript = match &mut self.backend {
-            Backend::Cpp(model) => {
-                let status = model.transcribe(pcm, options);
-                let (text, [mel_ms, encode_ms, decode_ms]) = model.result();
-                let words = if options.words && self.supports_words { model.words() } else { Vec::new() };
-                Transcript { text, status, audio_ms: 0, wall_ms: 0, mel_ms, encode_ms, decode_ms, words }
+        let mut transcript = self.run(pcm, options);
+        // 모델은 지원하는 모든 언어 가운데서 고르므로, 한국어로 말해도 일본어로 받아쓰는 일이 있다.
+        if options.language.is_none()
+            && transcript.usable()
+            && let Some(usual) = options.candidates.first()
+            && language::is_foreign(&transcript.text, &options.candidates)
+        {
+            info!("verbatim-native", "transcribing again in {usual}: the text is in another language");
+            let again = self.run(pcm, &AsrOptions { language: Some(usual.clone()), ..options.clone() });
+            if again.usable() || again.aborted() {
+                let first = std::mem::replace(&mut transcript, again);
+                transcript.mel_ms += first.mel_ms;
+                transcript.encode_ms += first.encode_ms;
+                transcript.decode_ms += first.decode_ms;
             }
-            Backend::Nn(session) => run_nn(session, pcm, options, &self.abort),
-        };
+        }
         transcript.audio_ms = samples_to_ms(pcm.len());
         transcript.wall_ms = started.elapsed().as_millis() as u64;
         if let Some(guard) = &self.first_run {
@@ -226,6 +238,22 @@ impl Asr {
                 self.first_run = None;
             }
         }
+        transcript
+    }
+
+    /// 정한 언어로 한 번 전사한다.
+    fn run(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
+        let mut transcript = match &mut self.backend {
+            Backend::Cpp(model) => {
+                let status = model.transcribe(pcm, options);
+                let (text, [mel_ms, encode_ms, decode_ms]) = model.result();
+                let words = if options.words && self.supports_words { model.words() } else { Vec::new() };
+                let (audio_ms, wall_ms, language) = (0, 0, None);
+                Transcript { text, status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
+            }
+            Backend::Nn(session) => run_nn(session, pcm, options, &self.abort),
+        };
+        transcript.language.clone_from(&options.language);
         transcript
     }
 
@@ -252,6 +280,7 @@ fn run_nn(session: &mut Session, pcm: &[f32], options: &AsrOptions, abort: &Abor
         encode_ms: 0.0,
         decode_ms: 0.0,
         words: Vec::new(),
+        language: None,
     };
     match session.transcribe(pcm, &options, &abort.0) {
         Ok(result) => {

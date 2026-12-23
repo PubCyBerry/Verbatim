@@ -316,13 +316,14 @@ pub fn Confirm(
     }
 }
 
-/// 여러 값 가운데 하나를 고르는 패널. `options`는 값과 이름.
+/// 여러 값 가운데 하나를 고르는 패널. `options`는 값과 이름이고, `detail`은 첫째 값의 설명이다.
 #[component]
 pub fn Choices<T>(
     open: RwSignal<bool>,
     title: &'static str,
     options: Vec<(T, &'static str)>,
     chosen: Memo<T>,
+    #[prop(optional, into)] detail: Signal<String>,
     on_choose: impl Fn(T) + Clone + Send + Sync + 'static,
 ) -> impl IntoView
 where
@@ -337,7 +338,7 @@ where
             <div class="list" role="radiogroup" aria-label=title>
                 {
                     let on_choose = on_choose.clone();
-                    options.get_value().into_iter().map(move |(value, label)| {
+                    options.get_value().into_iter().enumerate().map(move |(index, (value, label))| {
                         let on_choose = on_choose.clone();
                         let selected = { let value = value.clone(); Memo::new(move |_| picked.with(|c| *c == value)) };
                         view! {
@@ -354,7 +355,12 @@ where
                                     set_timeout(move || { open.try_set(false); }, CHOSEN);
                                 }
                             >
-                                {label}
+                                <span class="grow">
+                                    {label}
+                                    <Show when=move || index == 0 && !detail.read().is_empty()>
+                                        <span class="detail t-caption ink-2">{detail}</span>
+                                    </Show>
+                                </span>
                                 <Icon path=icon::CHECK />
                             </button>
                         }

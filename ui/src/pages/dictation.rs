@@ -191,7 +191,13 @@ fn LanguageChip() -> impl IntoView {
 pub fn LanguageSheet(open: RwSignal<bool>) -> impl IntoView {
     let chosen = store().settings(|s| s.language.clone());
     let options = LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect();
-    view! { <Choices open title="언어" options chosen on_choose=|code| bridge::change(Change::Language(code)) /> }
+    let detail = store().watch(|s| {
+        let names: Vec<_> = s.candidates.iter().map(|code| catalog::language_label(Some(code))).collect();
+        names.join(", ")
+    });
+    view! {
+        <Choices open title="언어" options chosen detail on_choose=|code| bridge::change(Change::Language(code)) />
+    }
 }
 
 /// 목록의 기록 하나. 방금 받아쓴 기록을 누르면 이어서 말할 수 있는 화면으로 연다.

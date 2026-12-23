@@ -79,3 +79,29 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     assert_eq!(speaker_of(&english[16_000 * 2..16_000 * 10]), Some(2));
     assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
 }
+
+/// 후보에 없는 언어로 받아쓰면 첫째 언어로 다시 전사하고, encoder는 다시 실행하지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn text_in_another_language_is_transcribed_again() {
+    let Some(path) = installed(ALIGNER) else { return };
+    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
+    let pcm = samples::clip(&CLIPS[0]);
+    let mut run = |language: Option<&str>, candidates: &[&str]| {
+        let candidates = candidates.iter().map(|&code| code.to_owned()).collect();
+        let options = AsrOptions { language: language.map(str::to_owned), candidates, ..AsrOptions::default() };
+        let result = asr.transcribe(&pcm, &options);
+        println!("{language:?} {:?} enc={:.0} ms {}", result.language, result.encode_ms, result.text);
+        asr.trim();
+        result
+    };
+    let auto = run(None, &[]);
+    let kept = run(None, &["ko", "en"]);
+    assert_eq!((&kept.text, &kept.language), (&auto.text, &None));
+    let japanese = run(Some("ja"), &[]);
+    let again = run(None, &["ja", "en"]);
+    assert_eq!((&again.text, again.language.as_deref()), (&japanese.text, Some("ja")));
+    assert!(again.encode_ms < 1.5 * japanese.encode_ms.max(auto.encode_ms));
+    // 고른 언어는 바꾸지 않는다.
+    assert_eq!(run(Some("ko"), &["ja", "en"]).language.as_deref(), Some("ko"));
+}

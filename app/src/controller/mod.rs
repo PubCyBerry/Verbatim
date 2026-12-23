@@ -104,6 +104,7 @@ impl Controller {
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
         state.settings.fit_threads(state.max_threads);
+        state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
         let (jobs, queue) = mpsc::channel();
         let controller: &'static Self = Box::leak(Box::new(Self {
@@ -188,6 +189,9 @@ impl Controller {
 
     /// 화면이 보이거나 가려졌다.
     pub fn set_visible(&self, visible: bool) {
+        if visible {
+            self.follow_languages();
+        }
         self.view.set_visible(visible);
         self.follow_user();
         if visible {
@@ -195,9 +199,18 @@ impl Controller {
         }
     }
 
+    /// 앱을 보지 않는 동안 시스템의 설정에서 언어를 바꿨을 수 있다.
+    fn follow_languages(&self) {
+        let candidates = platform::languages();
+        self.view.update(|s| s.candidates = candidates);
+    }
+
     /// 음성 키보드가 열렸거나 닫혔다.
     pub fn set_keyboard(&self, listener: Option<Listener>) {
         let open = listener.is_some();
+        if open {
+            self.follow_languages();
+        }
         self.view.set_keyboard(listener);
         self.follow_user();
         if open {

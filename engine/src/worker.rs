@@ -116,8 +116,17 @@ impl AsrWorker {
         let thread = thread::Builder::new()
             .name("verbatim-asr".to_owned())
             .spawn(move || {
-                while let Some(job) = worker.next() {
+                // 언어를 자동으로 정하다가 바꾼 구간과 그 언어. 중간 결과마다 두 번씩 전사하거나 글의 언어가 오가지 않게 한다.
+                let mut settled: Option<(i32, String)> = None;
+                while let Some(mut job) = worker.next() {
+                    let auto = job.options.language.is_none();
+                    if auto && let Some((_, language)) = settled.as_ref().filter(|(id, _)| *id == job.id) {
+                        job.options.language = Some(language.clone());
+                    }
                     let result = transcribe(&job.pcm, &job.options);
+                    if auto && let Some(language) = &result.language {
+                        settled = Some((job.id, language.clone()));
+                    }
                     worker.finish(job, result);
                 }
             })
@@ -375,6 +384,38 @@ mod tests {
         f.finish();
         assert_eq!(f.event(), "final 1 text 30");
         assert_eq!(f.event(), "pending 0");
+    }
+
+    #[test]
+    fn a_segment_keeps_the_language_it_was_changed_to() {
+        let (event, events) = mpsc::channel();
+        // 언어를 정하지 않으면 한국어로 다시 전사한 엔진.
+        let transcribe = |pcm: &[f32], options: &AsrOptions| {
+            let asked = options.language.as_deref().unwrap_or("auto");
+            let mut result = Transcript::fake(asked, pcm.len() as u64, 1, false);
+            result.language = Some(options.language.clone().unwrap_or("ko".to_owned()));
+            result
+        };
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+                AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
+                AsrEvent::Pending(_) => {}
+            }
+        };
+        let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
+        assert!(worker.offer_partial(1, pcm(10), AsrOptions::default()));
+        assert_eq!(next(), "auto");
+        for (id, options, asked) in [
+            (1, AsrOptions::default(), "ko"),
+            (2, english.clone(), "en"),
+            (2, AsrOptions::default(), "auto"),
+            (2, english, "en"),
+            (3, AsrOptions::default(), "auto"),
+        ] {
+            worker.submit_final(id, pcm(20), options);
+            assert_eq!(next(), asked, "{id}");
+        }
     }
 
     #[test]

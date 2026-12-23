@@ -1,6 +1,7 @@
 //! 모델 파일 하나를 열어 음성을 글로 바꾼다.
 
 use std::{
+    ops::Range,
     path::Path,
     sync::{
         Arc,
@@ -123,6 +124,9 @@ pub struct Session {
     drafted_for: Vec<u32>,
     features: Vec<f32>,
     output: Output,
+    /// `output`과 `features`가 `previous`의 어느 부분에서 나왔는지와, 중간 출력도 있는지 여부. 같은 음성을 언어만 바꿔 다시
+    /// 전사할 때 encoder를 다시 실행하지 않는다.
+    encoded: Option<(Range<usize>, bool)>,
     /// 단어 경계 점수.
     scores: Vec<[f32; 2]>,
 }
@@ -152,6 +156,7 @@ impl Session {
             drafted_for: Vec::new(),
             features: Vec::new(),
             output: Output::default(),
+            encoded: None,
             scores: Vec::new(),
             gguf,
             config,
@@ -188,6 +193,7 @@ impl Session {
         self.mel.reset();
         self.features = Vec::new();
         self.output = Output::default();
+        self.encoded = None;
         self.scores = Vec::new();
         self.decoder.trim();
         if let Some(encoder) = &mut self.encoder {
@@ -233,7 +239,7 @@ impl Session {
             if index > 0 && part.len() < 2 * FRAME_MS * 16 {
                 continue;
             }
-            if !self.encode(&pcm[part.clone()], index == 0, options.words, &mut out.times, stop)? {
+            if !self.encode(pcm, part.clone(), options.words, &mut out.times, stop)? {
                 out.stop = Stop::Aborted;
                 break;
             }
@@ -291,7 +297,7 @@ impl Session {
         }
         self.continue_from(pcm);
         let mut times = Times::default();
-        if !self.encode(pcm, true, true, &mut times, stop)? {
+        if !self.encode(pcm, 0..pcm.len(), true, &mut times, stop)? {
             return Ok(Vec::new());
         }
         Ok(self.place(text, language, true, &mut times)?.into_iter().map(|word| shift(word, 0)).collect())
@@ -299,6 +305,9 @@ impl Session {
 
     /// 앞에서 전사한 음성과 이어지지 않으면 남겨 둔 것을 버린다.
     fn continue_from(&mut self, pcm: &[f32]) {
+        if self.previous != pcm {
+            self.encoded = None;
+        }
         let shared = self.previous.len().min(pcm.len());
         if shared == 0 || self.previous[..shared] != pcm[..shared] {
             self.previous.clear();
@@ -309,11 +318,23 @@ impl Session {
         self.previous.extend_from_slice(&pcm[self.previous.len()..]);
     }
 
-    /// 음성 한 조각의 mel과 encoder를 계산한다. 도중에 멈췄으면 false.
-    fn encode(&mut self, pcm: &[f32], first: bool, heads: bool, times: &mut Times, stop: &AtomicBool) -> Result<bool> {
+    /// `pcm`에서 `part`의 mel과 encoder를 계산한다. 바로 앞에서 계산한 것이면 그대로 쓴다. 도중에 멈췄으면 false.
+    fn encode(
+        &mut self,
+        pcm: &[f32],
+        part: Range<usize>,
+        heads: bool,
+        times: &mut Times,
+        stop: &AtomicBool,
+    ) -> Result<bool> {
         if stop.load(Ordering::Relaxed) {
             return Ok(false);
         }
+        if self.encoded.as_ref().is_some_and(|(known, had)| *known == part && (*had || !heads)) {
+            return Ok(true);
+        }
+        self.encoded = None;
+        let (first, pcm) = (part.start == 0, &pcm[part.clone()]);
         let started = Instant::now();
         if !first {
             self.mel.reset();
@@ -348,6 +369,7 @@ impl Session {
             }
         }
         times.encoder += started.elapsed();
+        self.encoded = done.then_some((part, heads));
         Ok(done)
     }
 

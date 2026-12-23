@@ -322,6 +322,8 @@ fn the_session_gives_the_same_transcripts() {
         let again = session.transcribe(&pcm, &options, &go).unwrap();
         assert_eq!((&again.text, &again.words), (&result.text, &result.words));
         assert_eq!(again.passes, 1);
+        // 한 번에 들어가는 음성이면 encoder도 다시 실행하지 않는다.
+        assert_eq!(again.times.encoder.is_zero(), pcm.len() <= 30 * 16_000, "{}", case.name());
         let stopped = session.transcribe(&pcm, &options, &AtomicBool::new(true)).unwrap();
         assert_eq!((stopped.stop, stopped.text.as_str()), (Stop::Aborted, ""));
         // 메모리를 돌려준 뒤에도 결과가 같다.

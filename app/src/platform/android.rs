@@ -29,6 +29,7 @@ use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
     haptic::Haptic,
+    language,
 };
 use verbatim_engine::{error, info};
 
@@ -137,6 +138,25 @@ pub fn dirs() -> Dirs {
         Ok(Dirs { files, models: external.join("models"), external, native_libs })
     })
     .expect("the application context has its folders")
+}
+
+/// 언어를 자동으로 정할 때의 후보.
+///
+/// 앱의 `Configuration`에 있는 목록은 시스템이 앱의 자원에 맞춰 차례를 바꿀 수 있어 쓰지 않는다.
+pub fn languages() -> Vec<String> {
+    let tags = with_env(|env, context| {
+        let manager = system_service(env, context, "locale")?;
+        let list = env.call_method(&manager, "getSystemLocales", "()Landroid/os/LocaleList;", &[])?.l()?;
+        let tags = env.call_method(&list, "toLanguageTags", "()Ljava/lang/String;", &[])?.l()?;
+        to_text(env, &tags)
+    });
+    match tags {
+        Ok(tags) => language::candidates(tags.split(',').filter(|tag| !tag.is_empty())),
+        Err(e) => {
+            error!("Verbatim", "getSystemLocales: {e}");
+            Vec::new()
+        }
+    }
 }
 
 /// 기기의 CPU 코어 수. 앱에 지금 허용된 코어의 수는 앱이 가려져 있는 동안 줄어들 수 있어 쓰지 않는다.

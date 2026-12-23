@@ -280,7 +280,10 @@ impl Controller {
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
-        let Some(owner) = self.owner(id) else { return };
+        let Some(mut owner) = self.owner(id) else { return };
+        if result.language.is_some() {
+            owner.language = result.language;
+        }
         let refined = self.refine(&said, &words, &owner);
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if !usable {
@@ -309,6 +312,7 @@ impl Controller {
             (s.text, s.words) = (said.clone(), words);
             s.set_refined(refined);
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
+            s.language.clone_from(&owner.language);
             (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
         });
         let memory_bytes = platform::rss_bytes();
@@ -345,8 +349,9 @@ impl Controller {
     /// 지금 설정과 사전으로 전사를 요청하는 값.
     fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
+        let candidates = self.view.read(|s| s.candidates.clone());
         let Settings { language, clean, word_timestamps, .. } = settings;
-        AsrOptions { language, clean, words: word_timestamps && !typing, vocabulary }
+        AsrOptions { language, candidates, clean, words: word_timestamps && !typing, vocabulary }
     }
 
     /// 로그에 적을 글. 사용자가 말한 글은 적지 않고 시험용 음성의 글만 적는다.

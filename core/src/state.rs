@@ -68,7 +68,7 @@ pub struct Segment {
     /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<Said>,
-    /// 이 구간을 전사할 때 정해 둔 언어의 코드. 자동 감지였거나 알 수 없으면 `None`.
+    /// 이 구간을 전사한 언어의 코드. 모델이 언어를 정했거나 알 수 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// 정렬 모델이 단어 타임스탬프를 구하는 중.
@@ -375,6 +375,8 @@ pub struct State {
     pub memory_bytes: u64,
     /// transcribe.cpp의 버전.
     pub runtime_version: String,
+    /// 언어를 자동으로 정할 때의 후보. 첫째가 기본 언어다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
+    pub candidates: Vec<String>,
 }
 
 impl State {
@@ -401,6 +403,7 @@ impl State {
             total_wall_ms: 0,
             memory_bytes: 0,
             runtime_version: String::new(),
+            candidates: Vec::new(),
         }
     }
 
