@@ -347,7 +347,10 @@ fn sample(pcm: &[f32], length: usize, pad: Pad, pre_emphasis: f32, at: isize) ->
         Pad::Reflect => at.abs(),
     };
     let get = |at: isize| usize::try_from(at).ok().and_then(|at| pcm.get(at)).copied().unwrap_or(0.0);
-    get(at) - pre_emphasis * get(at - 1)
+    // 창 전체가 음성 안에 있을 때와 같은 명령으로 계산한다. 반올림이 다르면 같은 프레임의 값이 구간의 길이에 따라 달라진다.
+    let mut lanes = [0.0; LANES];
+    F32x4::splat(get(at)).minus(F32x4::splat(pre_emphasis), F32x4::splat(get(at - 1))).store(&mut lanes);
+    lanes[0]
 }
 
 #[cfg(test)]
@@ -478,9 +481,7 @@ mod tests {
                 growing.compute(&pcm[..end], end, &mut a).unwrap();
                 new.reset();
                 new.compute(&pcm[..end], end, &mut b).unwrap();
-                assert_eq!(a.len(), b.len());
-                let worst = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                assert!(worst < 1e-6, "{normalize:?}, {end}: {worst}");
+                assert!(a == b, "{normalize:?}, {end}");
             }
         }
     }
