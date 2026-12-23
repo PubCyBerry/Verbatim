@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::change::{Change, Part};
-use crate::refine::words::is_josas;
+use crate::refine::{value::native, words::is_josas};
 
 const BULLETS: [char; 5] = ['-', '*', '•', '\u{b7}', '◦'];
 
@@ -47,6 +47,35 @@ fn item(line: &str) -> Option<Item<'_>> {
 /// 번호를 매긴 목록이 있는지 여부.
 pub fn is_numbered(text: &str) -> bool {
     text.lines().any(|line| item(line).is_some_and(|item| item.number.is_some()))
+}
+
+/// "2번", "두 번째", "마지막 줄"처럼 차례로 가리킨 항목의 글. 목록이 하나이고 번호가 1부터 이어질 때만 안다.
+pub fn pointed<'a>(target: &'a str, what: &str) -> Option<&'a str> {
+    let what = [" 항목", " 줄", " 거", " 것"].iter().find_map(|end| what.strip_suffix(end)).unwrap_or(what);
+    let items: Vec<_> = target.lines().filter_map(|line| Some((item(line)?, line))).collect();
+    let (first, _) = items.first()?;
+    let whole = |(at, (item, _)): (usize, &(Item, &str))| {
+        item.is_beside(first) && item.number.is_none_or(|number| number == at as u64 + 1)
+    };
+    if !items.iter().enumerate().all(whole) {
+        return None;
+    }
+    let count = |text: &str| {
+        let spoken = || native(text).filter(|(_, rest)| rest.is_empty()).map(|(count, _)| count as usize);
+        if text == "첫" { Some(1) } else { text.parse().ok().or_else(spoken) }
+    };
+    let order = if what == "마지막" {
+        // 목록 뒤에 다른 글이 있으면 "마지막 줄"은 그 글일 수 있다.
+        target.trim_end().lines().last().and_then(item)?;
+        items.len()
+    } else if let Some(number) = what.strip_suffix("번째") {
+        count(number.trim_end())?
+    } else {
+        first.number?;
+        what.strip_suffix('번')?.parse().ok()?
+    };
+    let (item, line) = items.get(order.checked_sub(1)?)?;
+    Some(line[item.body..].trim_end())
 }
 
 /// `place`가 목록에서 한 줄의 전부인지 여부. 조사와 문장 부호가 뒤에 있어도 된다.
