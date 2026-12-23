@@ -99,7 +99,12 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         run.partial_budget,
         controller.labels_speakers()
     );
-    let playback = Playback::new(pcm, run.realtime);
+    if !run.keyboard
+        && let Some(order) = &run.fix
+    {
+        return fix(controller, &pcm, run.realtime, order);
+    }
+    let playback = Playback::new(pcm.clone(), run.realtime);
     let words = || if run.keyboard { controller.view.typed() } else { controller.view.segments() };
     let last = words().iter().map(|s| s.id).max();
     if run.keyboard {
@@ -134,6 +139,21 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     );
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
+    run.fix.as_ref().map_or(Ok(()), |order| fix(controller, &pcm, run.realtime, order))
+}
+
+/// 음성 키보드의 고치기 버튼으로 음성을 넣고, 들은 말 대신 `order`로 글을 고친다. 고친 글은 입력란에서 확인한다.
+fn fix(controller: &'static Controller, pcm: &[f32], realtime: bool, order: &str) -> Result<(), String> {
+    let mut playback = Some(Playback::new(pcm.to_vec(), realtime));
+    let started = Instant::now();
+    while !platform::fix_on_keyboard(&mut playback, order) {
+        if started.elapsed() > KEYBOARD_WAIT {
+            return Err("there was no text to fix".to_owned());
+        }
+    }
+    let started = Instant::now();
+    controller.view.wait(|s, _| !s.recording && s.pending_finals == 0);
+    info!("Verbatim", "AUTOTEST_FIX order={order} elapsed={:.2}s", started.elapsed().as_secs_f64());
     Ok(())
 }
 
@@ -236,6 +256,7 @@ mod tests {
             save: false,
             partial_budget: true,
             keyboard: false,
+            fix: None,
         };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
         let request =

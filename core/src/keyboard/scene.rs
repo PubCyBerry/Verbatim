@@ -25,6 +25,9 @@ const FORGET: u64 = 600;
 /// 알림을 보여 주는 시간(ms).
 const NOTICE: u64 = 4000;
 
+/// 듣기가 끝난 뒤, 듣는 동안의 버튼을 누르려던 손가락을 받지 않는 시간(ms). 같은 자리에 다른 버튼이 나온다.
+const SETTLE: u64 = 500;
+
 /// 전사를 기다리는 점이 한 단계 움직이는 간격(ms).
 const BUSY: u64 = 120;
 
@@ -64,8 +67,10 @@ pub enum Target {
     Emojis,
     /// 말하는 언어.
     Speech,
-    /// 방금 받아쓴 글을 지운다.
+    /// 방금 받아쓴 글을 지운다. 글을 고친 뒤에는 고친 것을 되돌린다.
     Undo,
+    /// 말로 시켜 글을 고친다.
+    Fix,
     /// 언어 목록의 칸. [`LANGUAGES`]의 순서다.
     Language(usize),
     Suggestion(usize),
@@ -89,6 +94,7 @@ impl Target {
             Self::App => (0, 3),
             Self::Speech => (0, 4),
             Self::Undo => (0, 5),
+            Self::Fix => (0, 7),
             Self::Emojis => (0, 12),
             Self::Language(index) => (1, index),
             Self::Suggestion(index) => (2, index),
@@ -172,12 +178,25 @@ pub enum Order {
     Stop,
     Discard,
     Undo,
+    /// 글을 고치는 지시를 듣기 시작한다.
+    Fix,
+    /// 고친 글을 되돌린다.
+    Unfix,
     OpenApp,
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
     /// 키를 눌렀을 때의 진동.
     Tap(Tap),
     Feel(Haptic),
+}
+
+/// 글을 고치는 지시를 듣는 동안 위의 줄에 보여 주는 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caption {
+    /// 고칠 글.
+    Target(String),
+    /// 들은 지시.
+    Said(String),
 }
 
 /// 화면 낭독기가 읽고 누르는 것.
@@ -230,6 +249,22 @@ pub struct Scene {
     behind: Option<Layer>,
     /// 방금 받아쓴 글을 지울 수 있는지 여부.
     pub(super) undo: bool,
+    /// 말로 시켜 고칠 글이 있는지 여부.
+    fixable: bool,
+    /// 그 글이 선택한 글인지 여부. 글자 판에서는 선택했을 때만 고치기 버튼을 둔다.
+    chosen: bool,
+    /// 글을 고치는 지시를 듣고 있으면 보여 줄 글.
+    pub(super) fixing: Option<Caption>,
+    /// 방금 고친 것을 짧게 적은 글. 되돌릴 수 있는 동안만 있다.
+    fixed: Option<String>,
+    /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
+    quiet: Option<u64>,
+    /// 마지막으로 들은 것이 글을 고치는 지시인지 여부.
+    ordered: bool,
+    /// 듣기가 끝난 직후라 버튼을 받지 않는 시각의 끝.
+    settling: Option<u64>,
+    /// 듣는 막대의 버튼을 마지막으로 누른 시각.
+    ended: Option<u64>,
     /// 알림과 그것을 치울 시각.
     pub(super) notice: Option<(String, u64)>,
 
@@ -293,6 +328,14 @@ impl Scene {
             picking: false,
             behind: None,
             undo: false,
+            fixable: false,
+            chosen: false,
+            fixing: None,
+            fixed: None,
+            quiet: None,
+            ordered: false,
+            settling: None,
+            ended: None,
             notice: None,
             bar: [none; 4],
             shown: none,
@@ -499,6 +542,42 @@ impl Scene {
         Rect { x: self.lead() + self.dp(4.0), w: self.dp(92.0), ..strip }
     }
 
+    /// 고치기 버튼. 음성 판에서는 마이크 버튼의 왼쪽에, 자판에서는 위의 줄의 오른쪽 끝에 있다.
+    pub(super) fn fix_button(&self) -> Rect {
+        let strip = self.strip();
+        if !self.voice() {
+            let w = self.dp(44.0);
+            return Rect { x: strip.x + strip.w - w, w, ..strip };
+        }
+        let (stage, bar) = (self.stage(), self.bar_home());
+        let room = bar.x - stage.x;
+        let size = self.dp(56.0).min(room - self.dp(8.0)).min(stage.h - self.dp(12.0));
+        Rect::new(stage.x + (room - size) / 2.0, stage.center().1 - size / 2.0, size, size)
+    }
+
+    pub(super) fn fix_shown(&self) -> bool {
+        self.fixable
+            && (self.voice() || self.chosen)
+            && self.face == Face::Ready
+            && self.settling.is_none()
+            && !self.picking
+            && !self.emojis_open()
+    }
+
+    /// 위의 줄에 보이는, 방금 고친 것을 짧게 적은 글. 말하는 언어의 자리에 보인다.
+    pub(super) fn fixed(&self) -> Option<&str> {
+        self.fixed.as_deref().filter(|_| self.voice() && self.notice.is_none())
+    }
+
+    /// 말하는 언어의 버튼이 보이는지 여부. 알림이 있으면 자리를 내어 준다.
+    pub(super) fn speech_shown(&self) -> bool {
+        self.voice() && self.fixed.is_none() && self.notice.is_none()
+    }
+
+    pub(super) fn undo_shown(&self) -> bool {
+        (self.undo || self.fixed.is_some()) && self.notice.is_none()
+    }
+
     /// 언어 목록의 칸.
     pub(super) fn language(&self, index: usize) -> Rect {
         let columns = if self.low() { 5 } else { 3 };
@@ -510,7 +589,8 @@ impl Scene {
 
     pub(super) fn suggestion(&self, index: usize) -> Rect {
         let (strip, left) = (self.strip(), self.lead());
-        let w = (strip.x + strip.w - left) / self.suggested.len().max(1) as f32;
+        let end = if self.fix_shown() { self.fix_button().x } else { strip.x + strip.w };
+        let w = (end - left) / self.suggested.len().max(1) as f32;
         Rect { x: left + index as f32 * w, w, ..strip }
     }
 
@@ -664,6 +744,8 @@ impl Scene {
         self.touched.clear();
         self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
+        (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
+        (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
         self.turn.jump(1.0);
         for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.pulse] {
@@ -682,7 +764,13 @@ impl Scene {
         }
         if matches!(face, Face::Listening { .. }) {
             self.wave.clear();
-            self.undo = false;
+            (self.undo, self.fixed) = (false, None);
+        } else {
+            self.quiet = None;
+        }
+        let heard = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
+        if face != Face::Transcribing {
+            self.settling = (heard && face == Face::Ready).then_some(now + SETTLE);
         }
         self.busy_next = (face == Face::Transcribing).then_some(now + BUSY);
         if face != Face::Ready && self.picking {
@@ -709,9 +797,44 @@ impl Scene {
         self.undo = undo;
     }
 
+    /// 고칠 글이 있는지, 그것이 선택한 글인지 알린다.
+    pub fn set_fixable(&mut self, fixable: bool, chosen: bool) {
+        let changed = (self.fixable, self.chosen) != (fixable, chosen);
+        self.dirty |= changed;
+        self.renamed |= changed;
+        (self.fixable, self.chosen) = (fixable, chosen);
+    }
+
+    /// 글을 고치는 지시를 듣는 동안 보여 줄 글을 정한다. 듣지 않으면 `None`이다.
+    pub fn set_fixing(&mut self, fixing: Option<Caption>) {
+        self.dirty |= self.fixing != fixing;
+        self.renamed |= self.fixing.is_some() != fixing.is_some();
+        self.ordered |= fixing.is_some();
+        self.fixing = fixing;
+    }
+
+    /// 방금 고친 것을 짧게 적은 글을 정한다. 되돌릴 수 없게 되면 `None`이다.
+    pub fn set_fixed(&mut self, fixed: Option<String>) {
+        self.dirty |= self.fixed != fixed;
+        self.renamed |= self.fixed != fixed;
+        self.fixed = fixed;
+    }
+
+    /// 이 시각까지 말이 없으면 듣기를 끝낸다. 누르고 있으면 손을 뗄 때 끝낸다.
+    pub fn set_quiet(&mut self, quiet: Option<u64>) {
+        self.quiet = quiet;
+    }
+
+    /// 앞의 알림을 치운다.
+    pub fn clear_notice(&mut self) {
+        self.dirty |= self.notice.is_some();
+        self.renamed |= self.notice.is_some();
+        self.notice = None;
+    }
+
     pub fn notify(&mut self, text: String, now: u64) {
         self.notice = Some((text, now + NOTICE));
-        self.dirty = true;
+        (self.dirty, self.renamed) = (true, true);
     }
 
     pub fn level(&mut self, level: Level, now: u64) {
@@ -882,7 +1005,10 @@ impl Scene {
         let words = self.fingers.iter().filter(|finger| matches!(finger.target, Some(Target::Suggestion(_))));
         let forget = words.map(|finger| finger.since + FORGET).min();
         let notice = self.notice.as_ref().map(|(_, until)| *until);
-        [self.keys.wake(), self.wave.wake(), self.busy_next, forget, notice].into_iter().flatten().min()
+        [self.keys.wake(), self.wave.wake(), self.busy_next, self.quiet, self.settling, forget, notice]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn tick(&mut self, now: u64) {
@@ -898,7 +1024,14 @@ impl Scene {
         }
         if due(self.notice.as_ref().map(|(_, until)| *until)) {
             self.notice = None;
-            self.dirty = true;
+            (self.dirty, self.renamed) = (true, true);
+        }
+        if due(self.settling) {
+            (self.settling, self.ordered) = (None, false);
+            (self.dirty, self.renamed) = (true, true);
+        }
+        if due(self.quiet.take_if(|at| *at <= now)) && !self.fingers.iter().any(|f| f.target == Some(Target::Fix)) {
+            self.orders.push(Order::Stop);
         }
         let held = self.fingers.iter_mut().find_map(|finger| match finger.target {
             Some(Target::Suggestion(index)) if finger.since + FORGET <= now => {
@@ -952,6 +1085,19 @@ impl Scene {
         }
     }
 
+    /// 고치기 버튼을 눌렀다. 음성 판을 열고 지시를 듣기 시작한다.
+    fn fix(&mut self, now: u64) {
+        if !self.fix_shown() {
+            return;
+        }
+        self.orders.extend([Order::Feel(Haptic::Start), Order::Fix]);
+        if !self.voice() {
+            let before = self.keys.board().clone();
+            self.keys.show(Layer::Voice);
+            self.follow(before, now);
+        }
+    }
+
     /// 점에 있는 것. 판의 키는 자판의 로직이 찾으므로 여기에 들지 않는다.
     fn hit(&self, x: f32, y: f32, now: u64) -> Option<Target> {
         let on = |rect: Rect| rect.contains(x, y);
@@ -964,13 +1110,20 @@ impl Scene {
                     Face::Listening { .. } if on(discard) => Some(Target::Discard),
                     // 음성 판에서는 막대의 나머지를 어디든 누르면 완료다.
                     Face::Listening { .. } if self.voice() || on(done) => Some(Target::Done),
+                    // 지시는 스스로 끝나므로, 막대를 누르려던 손가락이 마이크 버튼에 닿을 수 있다.
+                    Face::Ready if self.ordered && self.settling.is_some() => None,
+                    // 완료나 버리기를 두 번 눌렀다. 다시 듣기 시작하지 않는다.
+                    Face::Ready if self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE) => None,
                     Face::Ready | Face::Blocked { fix: true, .. } => Some(Target::Mic),
                     _ => None,
                 };
             }
         }
+        if self.fix_shown() && on(self.fix_button()) {
+            return Some(Target::Fix);
+        }
         if y < strip.h {
-            if self.docked() {
+            if self.docked() || self.fixing.is_some() {
                 return None;
             }
             if self.emojis_shown() && on(self.emojis_button()) {
@@ -983,8 +1136,8 @@ impl Scene {
                 return Some(Target::App);
             }
             if self.voice() {
-                let undo = self.undo && self.notice.is_none() && on(self.undo_button());
-                let speech = || on(self.speech_button()).then_some(Target::Speech);
+                let undo = self.undo_shown() && on(self.undo_button());
+                let speech = || (self.speech_shown() && on(self.speech_button())).then_some(Target::Speech);
                 return if undo { Some(Target::Undo) } else { speech() };
             }
             return (0..self.suggested.len()).find(|&i| on(self.suggestion(i))).map(Target::Suggestion);
@@ -1022,6 +1175,8 @@ impl Scene {
             self.touch(target, true, now);
             if target == Target::Mic && self.face == Face::Ready {
                 self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
+            } else if target == Target::Fix {
+                self.fix(now);
             } else if !slides {
                 self.orders.push(Order::Tap(Tap::of(target)));
             }
@@ -1068,9 +1223,9 @@ impl Scene {
             }
             return;
         }
-        // 버튼의 밖으로 나가면 누르지 않은 것으로 한다. 마이크 버튼은 누르는 순간에 이미 듣기 시작했다.
+        // 버튼의 밖으로 나가면 누르지 않은 것으로 한다. 마이크와 고치기 버튼은 누르는 순간에 이미 듣기 시작했다.
         if let Some(target) = finger.target
-            && target != Target::Mic
+            && !matches!(target, Target::Mic | Target::Fix)
             && self.hit(x, y, now) != Some(target)
         {
             self.fingers[index].target = None;
@@ -1094,7 +1249,8 @@ impl Scene {
         }
         let Some(target) = finger.target else { return };
         self.touch(target, false, now);
-        if target != Target::Mic || matches!(self.face, Face::Blocked { .. }) {
+        let listens = target == Target::Fix || target == Target::Mic && !matches!(self.face, Face::Blocked { .. });
+        if !listens {
             self.fire(target, now);
         } else if now.saturating_sub(finger.since) >= HOLD {
             self.orders.push(Order::Stop);
@@ -1125,13 +1281,17 @@ impl Scene {
         let Some(target) = finger.target else { return };
         self.touch(target, false, now);
         // 누르는 동안만 듣던 것이므로 손을 뗀 것과 같이 멈춘다.
-        if target == Target::Mic && self.listening() && now.saturating_sub(finger.since) >= HOLD {
+        let listens = matches!(target, Target::Mic | Target::Fix) && self.listening();
+        if listens && now.saturating_sub(finger.since) >= HOLD {
             self.orders.push(Order::Stop);
         }
     }
 
     /// 누른 것이 할 일을 한다.
     fn fire(&mut self, target: Target, now: u64) {
+        if matches!(target, Target::Discard | Target::Done) {
+            self.ended = Some(now);
+        }
         match target {
             Target::Mic => match self.face {
                 Face::Ready => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
@@ -1143,7 +1303,11 @@ impl Scene {
             Target::App => self.orders.push(Order::OpenApp),
             Target::Emojis => self.toggle_emojis(now),
             Target::Speech => self.pick_language(!self.picking, now),
-            Target::Undo => self.orders.extend([Order::Feel(Haptic::Discard), Order::Undo]),
+            Target::Undo => {
+                let order = if self.fixed.is_some() { Order::Unfix } else { Order::Undo };
+                self.orders.extend([Order::Feel(Haptic::Discard), order]);
+            }
+            Target::Fix => self.fix(now),
             Target::Language(index) => {
                 self.orders.push(Order::Language(index));
                 self.pick_language(false, now);
@@ -1206,16 +1370,19 @@ impl Scene {
             for (i, group) in emoji::GROUPS.iter().enumerate() {
                 nodes.add(Target::Group(i + 1), self.group(i + 1), group.name);
             }
-        } else {
+        } else if self.fixing.is_none() {
             nodes.add(Target::App, self.app(), "Verbatim 열기");
             if self.emojis_shown() {
                 nodes.add(Target::Emojis, self.emojis_button(), "이모지");
             }
             if self.voice() {
-                if self.undo {
-                    nodes.add(Target::Undo, self.undo_button(), "받아쓴 글 지우기");
+                if self.undo_shown() {
+                    let name = if self.fixed.is_some() { "고친 글 되돌리기" } else { "받아쓴 글 지우기" };
+                    nodes.add(Target::Undo, self.undo_button(), name);
                 }
-                nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
+                if self.speech_shown() {
+                    nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
+                }
             }
             for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice()) {
                 nodes.add(Target::Suggestion(i), self.suggestion(i), word);
@@ -1226,6 +1393,9 @@ impl Scene {
                 nodes.add(Target::Language(i), self.language(i), language.label);
             }
             return nodes.0;
+        }
+        if self.fix_shown() {
+            nodes.add(Target::Fix, self.fix_button(), "말로 글 고치기");
         }
         if self.voice() {
             self.add_bar(&mut nodes);
@@ -1248,7 +1418,8 @@ impl Scene {
             Face::Listening { .. } => {
                 let [discard, done] = self.end_zones();
                 nodes.add(Target::Discard, discard, "버리기");
-                nodes.add(Target::Done, done, "받아쓰기 완료");
+                let name = if self.fixing.is_some() { "지시 완료" } else { "받아쓰기 완료" };
+                nodes.add(Target::Done, done, name);
             }
             Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
             Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),

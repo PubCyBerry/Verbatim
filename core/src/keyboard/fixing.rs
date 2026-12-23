@@ -1,0 +1,465 @@
+//! 말로 시켜 입력란의 글을 고치는 일 한 번과, 그것을 되돌리는 방법.
+
+use super::{
+    BEFORE,
+    swap::{Place, Swap, follows},
+};
+use crate::{
+    refine::words::fit_josa,
+    rewrite::{self, Change, Instruction},
+    state::{Segment, SegmentState},
+};
+
+/// 말을 마친 뒤 듣기를 끝낼 때까지의 시간(ms).
+const PAUSE: u64 = 1000;
+
+/// 말이 전혀 없으면 듣기를 끝낼 때까지의 시간(ms).
+const IDLE: u64 = 10_000;
+
+/// 앱이 그림을 넣은 자리에 두는 글자. 글로 바꾸면 그림이 없어진다.
+const OBJECT: char = '\u{fffc}';
+
+/// 글을 고치지 못한 까닭.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// 들은 말이 없다.
+    Silent,
+    /// 글자를 찾아 바꾸는 지시가 아니다.
+    Unread,
+    /// 고칠 글에 이 말이 없다.
+    Missing(String),
+    /// 때나 수가 글에 이만큼 여러 번 나와 어느 것인지 알 수 없다.
+    Repeated(usize),
+    /// 듣는 사이에 입력란의 글이 바뀌었다.
+    Moved,
+    /// 앱이 글을 알려 주지 않았거나, 글이 아닌 것이 섞여 있다.
+    Unreadable,
+    /// 입력란이 새 글을 받지 않아 원래의 글로 되돌렸다.
+    Refused,
+    /// 앱이 답하지 않았다.
+    Unanswered,
+    /// 바꾼 글이 들어갔는지 확인하지 못했다.
+    Unsure,
+    /// 화면이 새로 만들어져 지시를 버렸다.
+    Turned,
+    /// 되돌릴 것이 없다.
+    Nothing,
+    /// 까닭을 이미 알렸다.
+    Told,
+}
+
+impl Miss {
+    /// 사용자에게 알리는 글.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Silent => "들은 말이 없습니다".to_owned(),
+            Self::Unread => "'목요일을 금요일로'처럼 말해 주세요".to_owned(),
+            Self::Missing(what) => {
+                format!("'{what}'{} 찾지 못했습니다", fit_josa(what, "을").unwrap_or("을(를)".to_owned()))
+            }
+            Self::Repeated(2) => "두 곳에 있어 바꾸지 않았습니다".to_owned(),
+            Self::Repeated(count) => format!("{count}곳에 있어 바꾸지 않았습니다"),
+            Self::Moved => "글이 바뀌어 그대로 두었습니다".to_owned(),
+            Self::Unreadable => "이 글은 고칠 수 없습니다".to_owned(),
+            Self::Refused => "입력란이 새 글을 받지 않아 그대로 두었습니다".to_owned(),
+            Self::Unanswered => "앱이 답하지 않습니다. 다시 눌러 주세요".to_owned(),
+            Self::Unsure => "글이 바뀌었는지 확인하지 못했습니다".to_owned(),
+            Self::Turned => "화면이 바뀌어 지시를 버렸습니다".to_owned(),
+            Self::Nothing => "되돌릴 것이 없습니다".to_owned(),
+            Self::Told => String::new(),
+        }
+    }
+}
+
+/// 지시를 듣고 글을 고치는 일 한 번. 지시는 입력란에 넣지 않는다.
+#[derive(Debug)]
+pub struct Fixing {
+    place: Place,
+    target: String,
+    /// 고칠 글의 앞에 있는 글.
+    before: String,
+    /// 지시를 말한 첫 구간의 번호.
+    first: i32,
+    /// 구간이 닫힌 뒤 더 기다리는 시간(ms). 구간은 조용한 채로 얼마가 지나야 닫힌다.
+    rest: u64,
+    heard: Vec<Heard>,
+    /// 마지막 구간이 닫힌 시각.
+    closed: u64,
+    quiet: Option<u64>,
+    /// 듣는 동안 마이크나 전사의 오류를 알렸는지 여부.
+    told: bool,
+    /// 자동 시험에서 들은 말 대신 읽는 지시.
+    script: Option<String>,
+}
+
+#[derive(Debug)]
+struct Heard {
+    id: i32,
+    text: String,
+    open: bool,
+    /// 전사가 실패했는지 여부.
+    failed: bool,
+}
+
+/// 읽은 지시로 할 일.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Fixed(Box<Fixed>),
+    /// 마지막으로 고친 것을 되돌린다.
+    Undo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub change: Change,
+    pub swap: Swap,
+    pub undo: Undo,
+    /// 바꾼 것을 짧게 적은 글.
+    pub summary: String,
+}
+
+impl Fixed {
+    /// 넣을 글을 바꾼다. 대화 앱에서 끝의 마침표를 뺄 때 쓴다.
+    pub fn with_text(mut self, text: &str) -> Self {
+        text.clone_into(&mut self.swap.to);
+        text.clone_into(&mut self.undo.now);
+        self
+    }
+}
+
+impl Fixing {
+    /// 커서 바로 앞의 `target`을 고친다. `before`는 [`Self::reach`]만큼 읽은, 커서 앞의 글이다.
+    pub fn behind(target: &str, before: &str) -> Result<Self, Miss> {
+        let before = before.strip_suffix(target).ok_or(Miss::Moved)?;
+        Self::new(Place::Behind, target, before)
+    }
+
+    /// 선택한 `target`을 고친다. `units`는 선택한 범위의 길이(UTF-16)다. 앱은 긴 글을 잘라서 알려 줄 수 있다.
+    pub fn selected(target: &str, units: usize, before: &str) -> Result<Self, Miss> {
+        if target.encode_utf16().count() != units {
+            return Err(Miss::Unreadable);
+        }
+        Self::new(Place::Selected, target, before)
+    }
+
+    fn new(place: Place, target: &str, before: &str) -> Result<Self, Miss> {
+        if target.trim().is_empty() || target.contains(OBJECT) {
+            return Err(Miss::Unreadable);
+        }
+        let (target, before) = (target.to_owned(), before.to_owned());
+        Ok(Self {
+            place,
+            target,
+            before,
+            first: 0,
+            rest: PAUSE,
+            heard: Vec::new(),
+            closed: 0,
+            quiet: None,
+            told: false,
+            script: None,
+        })
+    }
+
+    /// 듣기 시작했다. `first`는 첫 구간이 받을 번호, `silence`는 구간이 닫힐 때까지 조용해야 하는 시간(ms)이다.
+    pub fn listen(self, first: i32, silence: u32, now: u64) -> Self {
+        Self { first, rest: PAUSE.saturating_sub(silence.into()), quiet: Some(now + IDLE), ..self }
+    }
+
+    /// 말이 들리면 들은 말 대신 이 지시로 읽는다. 자동 시험에서 쓴다.
+    pub fn scripted(self, script: Option<String>) -> Self {
+        Self { script, ..self }
+    }
+
+    /// [`Self::behind`]에 넘길 글의 길이(UTF-16).
+    pub fn reach(target: &str) -> usize {
+        target.encode_utf16().count() + BEFORE
+    }
+
+    /// 커서 앞의 글 `before`에 고칠 글이 그대로 있는지 여부. `before`는 [`Self::reach`]만큼 읽는다.
+    pub fn stands(&self, before: &str) -> bool {
+        before.strip_suffix(self.target.as_str()).is_some_and(|rest| follows(rest, &self.before))
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// 지시를 말한 구간인지 여부.
+    pub fn owns(&self, id: i32) -> bool {
+        id >= self.first
+    }
+
+    pub fn update(&mut self, segment: &Segment, now: u64) {
+        if segment.state == SegmentState::Empty {
+            // 기침처럼 말이 아닌 소리였다.
+            return self.drop(segment.id, now);
+        }
+        let failed = segment.state == SegmentState::Failed;
+        let text = if failed { String::new() } else { segment.text.trim().to_owned() };
+        let next = Heard { id: segment.id, text, open: segment.state == SegmentState::Listening, failed };
+        let known = self.heard.iter().position(|heard| heard.id == next.id);
+        if !next.open && known.is_none_or(|at| self.heard[at].open) {
+            self.closed = now;
+        }
+        match known {
+            Some(at) => self.heard[at] = next,
+            None => self.heard.push(next),
+        }
+        self.settle(now);
+    }
+
+    /// 말소리가 아니어서 구간이 없어졌다.
+    pub fn drop(&mut self, id: i32, now: u64) {
+        self.heard.retain(|heard| heard.id != id);
+        self.settle(now);
+    }
+
+    fn settle(&mut self, now: u64) {
+        let heard = &self.heard;
+        self.quiet = if heard.is_empty() {
+            Some(now + IDLE)
+        } else if heard.iter().any(|heard| heard.open)
+            || heard.iter().all(|heard| heard.text.is_empty() && !heard.failed)
+        {
+            // 말하는 중이거나, 말인지 소음인지 아직 모른다.
+            None
+        } else {
+            Some(now.max(self.closed + self.rest))
+        };
+    }
+
+    /// 마이크나 전사의 오류를 이미 알렸다. 들은 말이 없다는 알림으로 덮지 않는다.
+    pub fn tell(&mut self) {
+        self.told = true;
+    }
+
+    /// 말이 끝난 것으로 보고 듣기를 끝낼 시각.
+    pub fn quiet(&self) -> Option<u64> {
+        self.quiet
+    }
+
+    /// 지금까지 들은 지시.
+    pub fn said(&self) -> String {
+        let texts = self.heard.iter().map(|heard| heard.text.as_str()).filter(|text| !text.is_empty());
+        let said = texts.collect::<Vec<_>>().join(" ");
+        self.script.clone().filter(|_| !said.is_empty()).unwrap_or(said)
+    }
+
+    /// 듣기와 전사가 끝났다. 읽은 지시로 할 일을 돌려준다.
+    pub fn finish(self) -> Result<Outcome, Miss> {
+        let said = self.said();
+        if said.is_empty() {
+            return Err(if self.told { Miss::Told } else { Miss::Silent });
+        }
+        let instruction = rewrite::read(&said, &self.target).ok_or(Miss::Unread)?;
+        if let Some(count) = rewrite::repeated(&self.target, &instruction) {
+            return Err(Miss::Repeated(count));
+        }
+        let what = match &instruction {
+            Instruction::Undo => return Ok(Outcome::Undo),
+            Instruction::Replace { from, .. } => from,
+            Instruction::Remove(what) => what,
+            Instruction::Each(_) => &said,
+        };
+        let change = rewrite::apply(&self.target, &instruction).ok_or_else(|| Miss::Missing(what.clone()))?;
+        let summary = summary(&instruction, change.parts.len());
+        Ok(Outcome::Fixed(Box::new(self.fixed(change, summary))))
+    }
+
+    fn fixed(self, change: Change, summary: String) -> Fixed {
+        let (was, now) = (self.target, change.text.clone());
+        let swap = Swap {
+            place: self.place,
+            from: was.clone(),
+            to: now.clone(),
+            end: None,
+            before: Some(self.before.clone()),
+        };
+        Fixed { change, swap, undo: Undo { was, now, before: self.before, end: None }, summary }
+    }
+}
+
+fn summary(instruction: &Instruction, count: usize) -> String {
+    let places = if count > 1 { format!(" {count}곳") } else { String::new() };
+    match instruction {
+        Instruction::Replace { to, .. } => {
+            format!("{to}{}{places} 바꿈", fit_josa(to, "로").unwrap_or("로".to_owned()))
+        }
+        Instruction::Remove(what) => format!("{what}{places} 뺌"),
+        Instruction::Each(_) => format!("{count}곳 바꿈"),
+        Instruction::Undo => "되돌림".to_owned(),
+    }
+}
+
+/// 고친 글을 되돌리는 방법. 고친 글이 커서의 바로 앞에 있는 동안만 쓸 수 있다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undo {
+    was: String,
+    now: String,
+    before: String,
+    /// 고친 글이 끝나는 자리(UTF-16).
+    end: Option<i32>,
+}
+
+impl Undo {
+    /// 고친 글을 넣은 뒤 커서가 있는 자리를 기억한다.
+    pub fn ends_at(self, end: i32) -> Self {
+        Self { end: Some(end), ..self }
+    }
+
+    /// 고친 글.
+    pub fn now(&self) -> &str {
+        &self.now
+    }
+
+    /// 고치기 전의 글.
+    pub fn was(&self) -> &str {
+        &self.was
+    }
+
+    /// 커서 앞의 글 `before`가 고친 뒤의 글 그대로인지 여부. `before`는 [`Fixing::reach`]만큼 읽는다.
+    pub fn fits(&self, before: &str) -> bool {
+        let Some(rest) = before.strip_suffix(self.now.as_str()) else { return false };
+        follows(rest, &self.before)
+    }
+
+    pub fn swap(&self) -> Swap {
+        Swap {
+            place: Place::Behind,
+            from: self.now.clone(),
+            to: self.was.clone(),
+            end: self.end,
+            before: Some(self.before.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SegmentState::{Done, Empty, Listening, Queued};
+
+    fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
+        Segment { id, state, text: text.to_owned(), ..Segment::default() }
+    }
+
+    fn say(fixing: Result<Fixing, Miss>, said: &[&str]) -> Result<Outcome, Miss> {
+        let mut fixing = fixing?.listen(5, 600, 0);
+        for (id, text) in (5..).zip(said) {
+            fixing.update(&segment(id, Done, text), 0);
+        }
+        fixing.finish()
+    }
+
+    fn fixed(outcome: Result<Outcome, Miss>) -> Fixed {
+        let Ok(Outcome::Fixed(fixed)) = outcome else { panic!("{outcome:?}") };
+        *fixed
+    }
+
+    #[test]
+    fn text_behind_the_cursor_is_swapped_and_restored() {
+        let read = "네. 목요일에 봐요.";
+        let done = fixed(say(Fixing::behind("목요일에 봐요.", read), &["목요일을.", "금요일로 바꿔."]));
+        let (was, now) = ("목요일에 봐요.".to_owned(), "금요일에 봐요.".to_owned());
+        assert_eq!((done.swap.place, &done.swap.from, &done.swap.to), (Place::Behind, &was, &now));
+        assert_eq!(done.summary, "금요일로 바꿈");
+        assert!(done.undo.fits("네. 금요일에 봐요."));
+        for moved in [
+            "",
+            "금요일에 봐요.",
+            "또 네. 금요일에 봐요.",
+            "네. 금요일에 봐요. ",
+            "네. 목요일에 봐요.",
+            "아. 금요일에 봐요.",
+        ] {
+            assert!(!done.undo.fits(moved), "{moved}");
+        }
+        let undo = done.undo.swap();
+        assert_eq!((undo.place, undo.from, undo.to), (Place::Behind, now, was));
+        let fixing = Fixing::behind("목요일", "목요일 휴가, 목요일").unwrap();
+        assert!(fixing.stands("목요일 휴가, 목요일") && !fixing.stands("목요일") && !fixing.stands("목요일 휴가, "));
+        // 그 사이에 글이 바뀌었으면 듣지 않는다.
+        assert_eq!(Fixing::behind("목요일에 봐요.", "네. 목요일에").unwrap_err(), Miss::Moved);
+    }
+
+    #[test]
+    fn selected_text_is_replaced_where_it_is() {
+        let done = fixed(say(Fixing::selected("내일 봐요", 5, "네. "), &["내일은 빼"]));
+        assert_eq!(
+            (done.swap.place, done.swap.from.as_str(), done.swap.to.as_str()),
+            (Place::Selected, "내일 봐요", "봐요")
+        );
+        // 맨 앞에 같은 낱말이 있어도 그 자리로 보지 않는다.
+        let done = fixed(say(Fixing::selected("목요일", 3, "금요일 휴가, "), &["목요일을 금요일로 바꿔"]));
+        assert!(done.undo.fits("금요일 휴가, 금요일") && !done.undo.fits("금요일"));
+        // 읽는 길이보다 앞에 글이 더 있다.
+        let long = "가".repeat(BEFORE);
+        let done = fixed(say(Fixing::selected("목요일", 3, &long), &["목요일을 금요일로 바꿔"]));
+        assert!(done.undo.fits(&format!("{long}금요일")) && done.undo.fits(&format!("나{long}금요일")));
+        assert!(!done.undo.fits("가가금요일"));
+        let done = fixed(say(Fixing::selected("내일 봐요", 5, "네. "), &["내일은 빼"]));
+        assert_eq!(done.summary, "내일 뺌");
+        // 앱이 글을 잘라서 알려 줬거나 그림이 섞여 있다.
+        assert_eq!(Fixing::selected("내일", 5, "").unwrap_err(), Miss::Unreadable);
+        assert_eq!(Fixing::selected("내일\u{fffc}", 3, "").unwrap_err(), Miss::Unreadable);
+    }
+
+    #[test]
+    fn removed_text_comes_back_only_to_its_place() {
+        let done = fixed(say(Fixing::behind("내일", "네. 내일"), &["내일 빼 줘"]));
+        assert_eq!(done.swap.to, "");
+        assert!(done.undo.fits("네. "));
+        assert!(!done.undo.fits("") && !done.undo.fits("아니. 네. "));
+        assert_eq!(done.undo.swap().edits(), [(0..0, "내일".to_owned())]);
+    }
+
+    #[test]
+    fn a_miss_says_why() {
+        let miss = |said: &[&str]| say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), said).unwrap_err().text();
+        assert_eq!(miss(&[]), "들은 말이 없습니다");
+        assert_eq!(miss(&["더 공손하게"]), "'목요일을 금요일로'처럼 말해 주세요");
+        assert_eq!(miss(&["수요일을 금요일로 바꿔"]), "'수요일'을 찾지 못했습니다");
+        assert_eq!(miss(&["회의는 빼"]), "'회의'를 찾지 못했습니다");
+        let twice = say(Fixing::behind("월요일과 월요일", "월요일과 월요일"), &["월요일은 빼"]);
+        assert_eq!(twice.unwrap_err().text(), "두 곳에 있어 바꾸지 않았습니다");
+        let undo = say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), &["되돌려 줘."]);
+        assert_eq!(undo, Ok(Outcome::Undo));
+    }
+
+    #[test]
+    fn listening_ends_a_second_after_the_last_word() {
+        let mut fixing = Fixing::behind("목요일", "목요일").unwrap().listen(5, 600, 0);
+        assert!(!fixing.owns(4) && fixing.owns(5));
+        assert_eq!(fixing.quiet(), Some(10_000));
+        fixing.update(&segment(5, Listening, ""), 100);
+        assert_eq!(fixing.quiet(), None);
+        // 말인지 소음인지는 전사해야 안다. 전사가 늦게 끝나도 더 기다리지 않는다.
+        fixing.update(&segment(5, Queued, ""), 1000);
+        assert_eq!(fixing.quiet(), None);
+        fixing.update(&segment(5, Done, "목요일을."), 1300);
+        assert_eq!(fixing.quiet(), Some(1400));
+        // 다시 말하면 끝까지 듣는다.
+        fixing.update(&segment(6, Listening, ""), 1350);
+        assert_eq!(fixing.quiet(), None);
+        fixing.drop(6, 2000);
+        assert_eq!((fixing.quiet(), fixing.said()), (Some(2000), "목요일을.".to_owned()));
+        let scripted = fixing.scripted(Some("되돌려".to_owned()));
+        assert_eq!(scripted.finish(), Ok(Outcome::Undo));
+        // 기침은 지시를 끝내지 않는다. 말이 없으면 언젠가는 끝낸다.
+        let mut fixing = Fixing::behind("목요일", "목요일").unwrap().listen(5, 600, 0);
+        fixing.update(&segment(5, Listening, ""), 0);
+        fixing.update(&segment(5, Queued, ""), 700);
+        fixing.update(&segment(5, Empty, ""), 1000);
+        assert_eq!((fixing.quiet(), fixing.said()), (Some(11_000), String::new()));
+        // 전사하지 못했으면 그 까닭을 이미 알렸다.
+        fixing.update(&segment(6, SegmentState::Failed, ""), 2000);
+        assert_eq!(fixing.quiet(), Some(2400));
+        fixing.tell();
+        assert_eq!(fixing.finish(), Err(Miss::Told));
+    }
+}

@@ -35,7 +35,10 @@ use verbatim_engine::{error, info};
 
 pub use self::{
     http::get,
-    keyboard::{after_main, play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup},
+    keyboard::{
+        after_main, fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard,
+        setup as keyboard_setup,
+    },
     service::set_work,
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};

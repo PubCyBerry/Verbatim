@@ -64,6 +64,11 @@ impl<'a> Token<'a> {
         }
     }
 
+    /// 부호를 뺀 글자의 원래 글에서의 자리. 고치지 않은 토큰에만 쓴다.
+    pub fn span(&self) -> Range<usize> {
+        self.start + self.head.len()..self.end - self.tail.len()
+    }
+
     fn text(&self) -> String {
         [&*self.head, &*self.core, &*self.tail].concat()
     }

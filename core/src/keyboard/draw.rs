@@ -5,7 +5,7 @@
 use super::{
     Face,
     paint::{Align, Canvas, Color, Icon, Rect, Type},
-    scene::{Enter, Inside, Scene, Target},
+    scene::{Caption, Enter, Inside, Scene, Target},
 };
 use crate::{
     catalog::LANGUAGES,
@@ -38,6 +38,7 @@ impl Scene {
         self.draw_strip(canvas, now);
         self.draw_board(canvas, now);
         self.draw_emojis(canvas, now);
+        self.draw_fix(canvas, now);
         self.draw_bar(canvas, now, clock);
         self.draw_languages(canvas, now);
         self.draw_previews(canvas, now);
@@ -61,6 +62,9 @@ impl Scene {
             self.draw_groups(canvas, room, now);
             return self.draw_emojis_button(canvas, room, now);
         }
+        if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
+            return self.draw_caption(canvas, caption);
+        }
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
         self.draw_emojis_button(canvas, room, now);
@@ -68,24 +72,29 @@ impl Scene {
         if let Some((text, _)) = &self.notice {
             let area = self.strip();
             let left = self.lead() + self.dp(4.0);
-            let end = if self.voice() { self.speech_button().x } else { area.x + area.w };
-            let room_for = Rect { x: left, w: end - left, ..area };
+            let room_for = Rect { x: left, w: area.x + area.w - left, ..area };
             let at = (left, area.center().1);
             canvas.clipped(room_for, &mut |canvas| {
                 canvas.text(text, at, Align::Start, self.label(), self.theme.ink_2.fade(room));
             });
-            if !self.voice() {
-                return;
-            }
+            return;
         }
         if self.voice() {
-            self.draw_speech(canvas, now);
-            if self.undo && self.notice.is_none() {
+            if let Some(fixed) = self.fixed() {
+                let (strip, left) = (self.strip(), self.undo_button());
+                let left = left.x + left.w + self.dp(4.0);
+                let room = Rect { x: left, w: strip.x + strip.w - self.dp(12.0) - left, ..strip };
+                self.draw_end(canvas, fixed, room, self.theme.ink);
+            } else {
+                self.draw_speech(canvas, now);
+            }
+            if self.undo_shown() {
                 let button = self.undo_button();
                 self.draw_touch(canvas, button, Target::Undo, now);
                 let (x, y) = (button.x + self.dp(20.0), button.center().1);
                 canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
-                canvas.text("지우기", (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
+                let name = if self.fixed().is_some() { "되돌리기" } else { "지우기" };
+                canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
             }
         } else {
             self.draw_suggestions(canvas, room, now);
@@ -100,6 +109,49 @@ impl Scene {
         let icon = if self.emojis_open() { Icon::Keyboard } else { Icon::Smile };
         self.draw_touch(canvas, button, Target::Emojis, now);
         canvas.icon(icon, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
+    }
+
+    /// 지시를 듣는 동안의 위의 줄. 고칠 글의 끝부분과 글자 수를 보여 주다가, 말하면 들은 지시를 보여 준다.
+    fn draw_caption(&self, canvas: &mut dyn Canvas, caption: &Caption) {
+        let strip = self.strip().inset(self.dp(2.0));
+        let mut room = Rect { x: strip.x + self.dp(10.0), w: strip.w - self.dp(20.0), ..strip };
+        let text = match caption {
+            Caption::Said(text) => text.clone(),
+            Caption::Target(text) => {
+                let count = format!("{}자", text.chars().count());
+                let at = (room.x + room.w, room.center().1);
+                canvas.text(&count, at, Align::End, self.caption(), self.theme.ink_3);
+                room.w -= canvas.width(&count, self.caption()) + self.dp(12.0);
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
+        };
+        let ink = if matches!(caption, Caption::Said(_)) { self.theme.ink } else { self.theme.ink_2 };
+        let wide = canvas.width(&text, self.label()) > room.w;
+        let (x, align) = if wide { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
+        canvas.clipped(room, &mut |canvas| canvas.text(&text, (x, room.center().1), align, self.label(), ink));
+    }
+
+    /// `room`의 오른쪽 끝에 맞춘 글. 길면 앞부분을 보여 준다.
+    fn draw_end(&self, canvas: &mut dyn Canvas, text: &str, room: Rect, ink: Color) {
+        let wide = canvas.width(text, self.label()) > room.w;
+        let (x, align) = if wide { (room.x, Align::Start) } else { (room.x + room.w, Align::End) };
+        canvas.clipped(room, &mut |canvas| canvas.text(text, (x, room.center().1), align, self.label(), ink));
+    }
+
+    fn draw_fix(&self, canvas: &mut dyn Canvas, now: u64) {
+        if !self.fix_shown() {
+            return;
+        }
+        let button = self.fix_button();
+        if !self.voice() {
+            self.draw_touch(canvas, button, Target::Fix, now);
+            return canvas.icon(Icon::Fix, button.center(), self.dp(22.0), self.theme.ink_2);
+        }
+        let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
+        let pressed = self.touched(Target::Fix, now);
+        let rect = button.scaled(mix(1.0, PRESSED, pressed));
+        canvas.round_rect(rect, rect.h / 2.0, self.theme.fill.mix(self.theme.press, pressed).fade(fade));
+        canvas.icon(Icon::Fix, rect.center(), self.dp(24.0), self.theme.ink.fade(fade));
     }
 
     /// 누른 자리를 나타내는 면.

@@ -9,12 +9,16 @@ use verbatim_core::{
     keyboard::{
         Face,
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
-        scene::{Enter, Scene, Shape, Target},
+        scene::{Caption, Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Shared},
 };
 
-struct Svg(String);
+struct Svg {
+    text: String,
+    /// 파일 하나에 모은 그림들이 서로 다른 이름을 쓰게 하는 번호.
+    clips: usize,
+}
 
 fn fill(color: Color) -> String {
     format!("#{:06x}{:02x}", color.0 & 0xff_ffff, color.0 >> 24)
@@ -25,7 +29,7 @@ impl Canvas for Svg {
         let (w, h) = (w.max(0.0), h.max(0.0));
         let radius = radius.min(w / 2.0).min(h / 2.0);
         let fill = fill(color);
-        let _ = write!(self.0, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
+        let _ = write!(self.text, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
     }
 
     fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
@@ -40,7 +44,7 @@ impl Canvas for Svg {
         }
         let (scale, half, width, stroke) = (size / Icon::BOX, Icon::BOX / 2.0, Icon::STROKE, fill(color));
         let _ = write!(
-            self.0,
+            self.text,
             r#"<path transform="translate({x} {y}) scale({scale}) translate(-{half} -{half})" d="{path}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#,
         );
     }
@@ -55,7 +59,7 @@ impl Canvas for Svg {
         let text = text.replace('&', "&amp;").replace('<', "&lt;");
         let fill = fill(color);
         let _ = write!(
-            self.0,
+            self.text,
             r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" fill="{fill}">{text}</text>"#,
         );
     }
@@ -66,13 +70,14 @@ impl Canvas for Svg {
     }
 
     fn clipped(&mut self, Rect { x, y, w, h }: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        let id = self.0.len();
+        self.clips += 1;
+        let id = self.clips;
         let _ = write!(
-            self.0,
+            self.text,
             r#"<clipPath id="c{id}"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></clipPath><g clip-path="url(#c{id})">"#
         );
         draw(self);
-        self.0 += "</g>";
+        self.text += "</g>";
     }
 }
 
@@ -96,13 +101,13 @@ impl Show {
         scene.open(Editor::from_editor(input_type, 4), "", NONE, Enter::Send, voice);
         run(&mut scene);
         for &now in at {
-            let mut svg = Svg(String::new());
+            let mut svg = Svg { text: String::new(), clips: self.html.len() };
             scene.draw(&mut svg, now, now);
             let (w, h) = (self.shape.width, scene.height());
             let _ = write!(
                 self.html,
                 r#"<figure><figcaption>{name} {now} ms</figcaption><svg width="{w}" height="{h}">{}</svg></figure>"#,
-                svg.0
+                svg.text
             );
         }
     }
@@ -116,6 +121,28 @@ impl Show {
         self.add("막힘", 0x1, true, late, blocked("받아쓰기 모델이 필요합니다", true));
         self.add("언어", 0x1, true, late, |scene| scene.press(Target::Speech, 0));
         self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true));
+        self.add("고칠 글 있음", 0x1, true, late, |scene| {
+            scene.set_undo(true);
+            scene.set_fixable(true, true);
+        });
+        self.add("지시를 기다림", 0x1, true, late, |scene| {
+            let text = "네, 확인했습니다. 회의는 다음 주 목요일 오후 세 시에 본관 2층 회의실에서 하겠습니다.";
+            scene.set_fixing(Some(Caption::Target(text.to_owned())));
+            listen(scene, 1000);
+        });
+        self.add("지시를 들음", 0x1, true, late, |scene| {
+            scene.set_fixing(Some(Caption::Said("목요일을 금요일로 바꿔".to_owned())));
+            listen(scene, 1000);
+        });
+        self.add("고친 뒤", 0x1, true, late, |scene| {
+            scene.set_fixable(true, true);
+            scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+        });
+        self.add("고치지 못함", 0x1, true, late, |scene| {
+            scene.set_fixable(true, true);
+            scene.notify("'목요일을 금요일로'처럼 말해 주세요".to_owned(), 8000);
+        });
+        self.add("자판에서 선택", 0x1, false, late, |scene| scene.set_fixable(true, true));
         self.add("한글", 0x1, false, late, |scene| {
             for c in "ㅎㅗㅣ".chars() {
                 let key = *scene.keys().board().find(Code::Char(c)).expect("the letter is on the board");

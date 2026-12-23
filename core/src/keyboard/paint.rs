@@ -180,10 +180,12 @@ pub enum Icon {
     App,
     /// 최근에 쓴 것.
     Recent,
+    /// 글을 고친다.
+    Fix,
 }
 
 impl Icon {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -201,6 +203,7 @@ impl Icon {
         Self::Smile,
         Self::App,
         Self::Recent,
+        Self::Fix,
     ];
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
@@ -371,6 +374,16 @@ impl Icon {
                 Curve([16.34, 9.4, 18.4, 11.46, 18.4, 14.0]),
                 Curve([18.4, 16.54, 16.34, 18.6, 13.8, 18.6]),
                 Line(10.4, 18.6),
+            ],
+            Self::Fix => &[
+                Move(5.0, 19.0),
+                Line(6.0, 14.8),
+                Line(15.4, 5.4),
+                Line(18.6, 8.6),
+                Line(9.2, 18.0),
+                Line(5.0, 19.0),
+                Move(13.0, 7.8),
+                Line(16.2, 11.0),
             ],
         }
     }

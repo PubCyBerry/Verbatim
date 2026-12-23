@@ -3,7 +3,7 @@
 use super::{
     Face,
     paint::Rect,
-    scene::{Enter, Order, Scene, Shape, Tap, Target},
+    scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
 };
 use crate::{
     haptic::Haptic,
@@ -302,6 +302,7 @@ fn everything_stays_inside_and_can_be_reached() {
             for face in &faces {
                 let mut scene = open(input_type, voice);
                 scene.resize(shape);
+                scene.set_fixable(true, true);
                 scene.set_face(face.clone(), 0);
                 let height = scene.height();
                 assert!(height < shape.screen * 0.62, "{height} of {}", shape.screen);
@@ -355,4 +356,129 @@ fn choosing_from_a_held_key_is_felt() {
     assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Threshold)));
     scene.up(0, x, y, wake + 50);
     assert_eq!(typed(&scene.take_orders()), "1");
+}
+
+#[test]
+fn the_fix_button_listens_for_an_order() {
+    let shown = |scene: &Scene| scene.nodes(5000).iter().any(|node| node.target == Target::Fix);
+    let mut scene = open(TEXT, true);
+    assert!(!shown(&scene));
+    scene.set_fixable(true, true);
+    let (fix, mic) = (rect(&scene, Target::Fix, 0), rect(&scene, Target::Mic, 0));
+    assert!(fix.w >= 48.0 && fix.x + fix.w < mic.x);
+    let orders = press(&mut scene, Target::Fix, 0, 80);
+    assert!(has(&orders, &Order::Fix) && !has(&orders, &Order::Stop) && !has(&orders, &Order::Listen));
+    // 듣는 동안에는 위의 줄이 고칠 글과 들은 지시를 보여 준다.
+    scene.set_fixing(Some(Caption::Target("목요일에 봐요".to_owned())));
+    scene.set_face(LISTENING, 100);
+    assert!(!shown(&scene) && scene.nodes(1000).iter().all(|node| node.rect.y > 44.0));
+    assert!(has(&press(&mut scene, Target::Done, 1000, 30), &Order::Stop));
+
+    // 누르고 있으면 말이 끝나도 손을 뗄 때까지 듣는다.
+    for held in [false, true] {
+        let mut scene = open(TEXT, true);
+        scene.set_fixable(true, true);
+        let (x, y) = rect(&scene, Target::Fix, 0).center();
+        scene.down(0, x, y, 0);
+        scene.set_face(LISTENING, 50);
+        if !held {
+            scene.up(0, x, y, 80);
+        }
+        scene.take_orders();
+        scene.set_quiet(Some(3000));
+        assert_eq!(scene.wake(), Some(3000));
+        scene.tick(3000);
+        assert_eq!((has(&scene.take_orders(), &Order::Stop), scene.wake()), (!held, None));
+        scene.up(0, x, y, 3500);
+        assert_eq!(has(&scene.take_orders(), &Order::Stop), held);
+    }
+
+    // 받아쓴 글만 있으면 글자 판의 제안을 가리지 않는다.
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, false);
+    assert!(!shown(&scene));
+    // 자판에서는 음성 판을 열고 듣는다. 받아쓸 수 없으면 버튼이 없다.
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, true);
+    assert!(rect(&scene, Target::Fix, 0).y < 44.0);
+    assert!(has(&press(&mut scene, Target::Fix, 0, 30), &Order::Fix));
+    assert_eq!(scene.keys().board().layer, Layer::Voice);
+    scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
+    assert!(!shown(&scene));
+}
+
+#[test]
+fn a_fixed_text_can_be_restored() {
+    let mut scene = open(TEXT, true);
+    scene.set_undo(true);
+    assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
+    scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+    // 말하는 언어의 자리에 고친 것이 보인다.
+    assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Speech));
+    let orders = press(&mut scene, Target::Undo, 0, 30);
+    assert!(has(&orders, &Order::Unfix) && !has(&orders, &Order::Undo));
+    // 다 되돌리면 그 자리가 빈다. 거듭 누른 손가락이 받아쓴 글을 지우지 않는다.
+    scene.set_fixed(None);
+    scene.set_undo(false);
+    let (x, y) = scene.undo_button().center();
+    scene.down(0, x, y, 1100);
+    scene.up(0, x, y, 1150);
+    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Undo | Order::Unfix)));
+    scene.set_undo(true);
+    assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
+    // 알림은 위의 줄을 혼자 쓴다.
+    scene.notify("'회의'를 찾지 못했습니다".to_owned(), 0);
+    let covered = [Target::Undo, Target::Speech];
+    assert!(!scene.nodes(0).iter().any(|node| covered.contains(&node.target)));
+    scene.tick(scene.wake().expect("the notice goes away"));
+    assert!(covered.map(|target| rect(&scene, target, 5000).w > 0.0) == [true; 2]);
+    // 다시 받아쓰면 되돌릴 수 없다.
+    scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+    scene.set_face(LISTENING, 0);
+    scene.set_face(Face::Ready, 1000);
+    assert!(!scene.nodes(2000).iter().any(|node| node.target == Target::Undo));
+}
+
+#[test]
+fn a_finger_meant_for_the_bar_starts_nothing() {
+    for ordered in [true, false] {
+        let mut scene = open(TEXT, true);
+        scene.set_fixable(true, true);
+        if ordered {
+            scene.set_fixing(Some(Caption::Target("목요일".to_owned())));
+        }
+        scene.set_face(LISTENING, 0);
+        let [discard, middle] = [rect(&scene, Target::Discard, 1000).center(), (180.0, 88.0)];
+        scene.set_fixing(None);
+        scene.set_face(Face::Ready, 1000);
+        // 버리기를 두 번 눌렀거나, 스스로 끝난 직후에 눌렀다.
+        let mut touch = |(x, y): (f32, f32), now| {
+            scene.down(0, x, y, now);
+            scene.up(0, x, y, now + 30);
+            scene.take_orders()
+        };
+        assert!(!has(&touch(discard, 1100), &Order::Fix));
+        // 보통 받아쓰기는 멈추자마자 이어서 말할 수 있다.
+        assert_eq!(has(&touch(middle, 1200), &Order::Listen), !ordered);
+        scene.tick(1500);
+        assert!(has(&press(&mut scene, Target::Fix, 1600, 30), &Order::Fix));
+        assert!(has(&press(&mut scene, Target::Mic, 1700, 30), &Order::Listen));
+    }
+}
+
+#[test]
+fn a_double_tap_on_the_bar_does_not_listen_again() {
+    let mut scene = open(TEXT, true);
+    scene.set_face(LISTENING, 0);
+    let (x, y) = (180.0, 88.0);
+    let tap = |scene: &mut Scene, now| {
+        scene.down(0, x, y, now);
+        scene.up(0, x, y, now + 40);
+        scene.take_orders()
+    };
+    assert!(has(&tap(&mut scene, 1000), &Order::Stop));
+    // 말한 것이 없으면 전사할 것도 없어 바로 처음으로 돌아온다.
+    scene.set_face(Face::Ready, 1080);
+    assert!(!has(&tap(&mut scene, 1200), &Order::Listen));
+    assert!(has(&tap(&mut scene, 1700), &Order::Listen));
 }

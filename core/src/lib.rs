@@ -21,6 +21,7 @@ pub mod power;
 pub mod prose;
 pub mod record;
 pub mod refine;
+pub mod rewrite;
 pub mod sample;
 pub mod settings;
 pub mod speaker;

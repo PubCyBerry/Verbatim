@@ -1,12 +1,14 @@
 //! 다른 앱의 입력란에 말로 적는 음성 키보드.
 
 mod draw;
+pub mod fixing;
 mod moving;
 pub mod paint;
 pub mod scene;
 #[cfg(test)]
 mod scene_tests;
 pub mod spacing;
+pub mod swap;
 
 use serde::{Deserialize, Serialize};
 
@@ -416,6 +418,31 @@ impl Typing {
         Some(self.reopen(field, reading, next))
     }
 
+    /// 다른 일로 듣기 시작했다. 그 구간은 입력란에 넣지 않는다.
+    pub fn end(&mut self) {
+        self.last = Some(i32::MAX);
+    }
+
+    /// [`Self::end`]를 불렀는지 여부. 그 뒤에 버리는 것은 이 글이 아니다.
+    pub fn has_ended(&self) -> bool {
+        self.last == Some(i32::MAX)
+    }
+
+    /// 고친 글 `text`에서 대화 앱이라 넣지 않을 끝 마침표를 뺀 글과, 그 뒤에 넣지 않은 마침표.
+    pub fn trimmed<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
+        let stop = final_stop(text).filter(|_| self.chat && self.around.after.trim().is_empty());
+        match stop {
+            Some(stop) => (&text[..text.len() - stop.len_utf8()], Some(stop)),
+            // 끝의 글이 없어졌으면 그 뒤에 넣지 않은 마침표도 없다.
+            None => (text, self.held.filter(|_| !text.is_empty() && !text.ends_with(STOPS))),
+        }
+    }
+
+    /// 넣지 않은 끝 마침표.
+    pub fn unsaid(&self) -> Option<char> {
+        self.held
+    }
+
     /// 구간이 생겼거나 바뀌었다.
     pub fn update(&mut self, segment: &Segment) -> Vec<Edit> {
         if !self.expects(segment.id) {
@@ -557,6 +584,25 @@ impl Typing {
         self.around.push(&text);
         self.typed += &text;
         if loose { Vec::new() } else { vec![Edit::Commit(text)] }
+    }
+
+    /// [`Edit::Retake`]가 지울 글을 찾지 못했다. 앱이 그 글을 바꿨으므로, 보이고 있던 구간의 결과는 더 넣지 않는다.
+    ///
+    /// 다음에 말한 글은 커서의 앞뒤를 [`Self::follow`]로 다시 읽고 넣는다.
+    pub fn lose(&mut self) {
+        let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
+        self.last = self.last.max(shown);
+        self.moved("");
+    }
+
+    /// 말해서 넣은 글 전체를 `text`로 바꿨다. 다음에 말한 글은 그 뒤에 이어진다. `held`는 그 뒤에 넣지 않은 마침표다.
+    pub fn rewrite(&mut self, text: &str, held: Option<char>) {
+        // 길게 말했으면 앞의 글은 그 끝부분만 남아 있다.
+        let rest = self.around.before.strip_suffix(self.typed.as_str()).unwrap_or_default().len();
+        self.around.before.truncate(rest);
+        self.around.push(text);
+        text.clone_into(&mut self.typed);
+        self.held = held;
     }
 
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
@@ -859,6 +905,64 @@ mod tests {
         typing.update(&segment(0, Queued, "오후에"));
         typing.hand("도", true);
         assert_eq!(typing.update(&segment(0, Done, "오후에.")), [commit("오후에"), commit("도")]);
+    }
+
+    #[test]
+    fn a_text_the_app_changed_is_not_typed_twice() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, "천"));
+        typing.reopen(SENTENCE, Reading::Text("천"), 1);
+        assert_eq!(typing.update(&segment(0, Queued, "천 원")), [Edit::Retake("천".to_owned()), compose("천 원")]);
+        // 앱이 "천"을 "1,000"으로 바꿔 두어 지우지 못했다.
+        typing.lose();
+        assert_eq!(typing.update(&segment(0, Done, "천 원.")), []);
+        typing.follow("1,000");
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+    }
+
+    #[test]
+    fn speech_goes_on_after_a_rewritten_text() {
+        let mut typing = Typing::new("네.", SENTENCE, 0);
+        typing.update(&segment(0, Done, "목요일에 봐요."));
+        typing.rewrite(" 금요일에 봐요.", None);
+        assert_eq!(typing.typed(), " 금요일에 봐요.");
+        assert!(typing.is_at("네. 금요일에 봐요."));
+        assert_eq!(typing.update(&segment(1, Done, "좋아요.")), [commit(" 좋아요.")]);
+        assert_eq!(typing.retract(), [Edit::Remove(" 금요일에 봐요. 좋아요.".to_owned())]);
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, &"가".repeat(100)));
+        typing.rewrite("나", None);
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+        // 지시로 한 말은 넣지 않는다.
+        typing.end();
+        assert_eq!(typing.update(&segment(2, Done, "네를 아니요로 바꿔.")), []);
+        // 대화 앱에서 넣지 않은 마침표는 고친 글의 뒤에도 이어진다. 글을 모두 뺐으면 없어진다.
+        for (text, next) in [("금요일에 봐요", ". 좋아요"), ("", "좋아요")] {
+            let mut typing = Typing::new("", CHAT, 0);
+            typing.update(&segment(0, Done, "목요일에 봐요."));
+            let (text, held) = typing.trimmed(text);
+            typing.rewrite(text, held);
+            assert_eq!(typing.update(&segment(1, Done, "좋아요.")), [commit(next)]);
+        }
+    }
+
+    #[test]
+    fn a_fixed_chat_ends_without_a_full_stop() {
+        let mut typing = Typing::new("", CHAT, 0);
+        typing.update(&segment(0, Done, "오늘 못 가요."));
+        typing.update(&segment(1, Done, "내일 봐요."));
+        let (typed, before) = (typing.typed().to_owned(), typing.unsaid());
+        assert_eq!((typed.as_str(), before), ("오늘 못 가요. 내일 봐요", Some('.')));
+        // "내일 봐요 빼"
+        assert_eq!(typing.trimmed("오늘 못 가요."), ("오늘 못 가요", Some('.')));
+        typing.rewrite("오늘 못 가요", Some('.'));
+        typing.rewrite(&typed, before);
+        assert!(!typing.has_ended());
+        assert_eq!(typing.update(&segment(2, Done, "좋아요.")), [commit(". 좋아요")]);
+        typing.end();
+        assert!(typing.has_ended());
+        // 대화 앱이 아니면 그대로 둔다.
+        assert_eq!(Typing::new("", SENTENCE, 0).trimmed("네."), ("네.", None));
     }
 
     #[test]

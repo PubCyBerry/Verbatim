@@ -12,8 +12,8 @@ mod layout;
 mod notation;
 mod repair;
 mod repeat;
-mod value;
-mod words;
+pub(crate) mod value;
+pub(crate) mod words;
 
 use serde::{Deserialize, Serialize};
 

@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use super::{
-    doc::Token,
+    Piece,
+    doc::{Doc, Token},
     words::{has_hangul, is_value_tail, may_end_clause, split_josa},
 };
 
@@ -887,6 +888,49 @@ pub fn ordinal(key: &str) -> Option<u64> {
     let digits = key.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let fits = ["st", "nd", "rd", "th"].contains(&&key[digits.len()..]);
     digits.parse().ok().filter(|n| fits && (1..=31).contains(n))
+}
+
+/// 글에 있는 값의 종류와 자리(UTF-8 바이트). 뒤에 붙은 조사는 넣지 않는다.
+pub fn values(text: &str) -> Vec<(Rank, Range<usize>)> {
+    let doc = Doc::new(&[Piece { text, words: &[], language: None }]);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < doc.tokens.len() {
+        let Some(part) = part(&doc.tokens, at) else {
+            at += 1;
+            continue;
+        };
+        let end = doc.tokens[part.range.end - 1].span().end - part.josa.len();
+        let mut start = doc.tokens[at].span().start;
+        // "1만 5천 원"은 값 하나다. "1만"의 "만"은 조사로 읽혀 앞의 값에 들어 있지 않다.
+        let joined = |number: &Range<usize>| {
+            text[number.end..start].trim_start_matches(['만', '억', '조', '천']).trim().is_empty()
+        };
+        if matches!(part.rank, Rank::Of(_))
+            && let Some((_, number)) = found.pop_if(|(rank, number)| *rank == Rank::Number && joined(number))
+        {
+            start = number.start;
+        }
+        found.push((part.rank, start..end));
+        at = part.range.end;
+    }
+    found
+}
+
+/// 앞뒤의 말 없이도 읽을 수 있는 수와 단위를 숫자로 적은 것. "네 개"는 "4개"다. 단위가 없거나 다른 말이 섞여 있으면 `None`.
+pub fn counted(text: &str) -> Option<String> {
+    let text: String = text.split_whitespace().collect();
+    match text.as_str() {
+        "유월" => return Some("6월".to_owned()),
+        "시월" => return Some("10월".to_owned()),
+        _ => {}
+    }
+    let ends = text.char_indices().skip(1).map(|(at, _)| at).collect::<Vec<_>>();
+    ends.into_iter().rev().find_map(|at| {
+        let (number, unit) = text.split_at(at);
+        let value = sino(number).or_else(|| native(number).filter(|(_, rest)| rest.is_empty()).map(|(n, _)| n))?;
+        split_unit(unit).filter(|(_, josa)| josa.is_empty()).map(|(unit, _)| format!("{value}{}", unit.written))
+    })
 }
 
 /// `start`부터 이어진 값들. 때는 큰 단위와 작은 단위가 이어지면 함께 읽는다.

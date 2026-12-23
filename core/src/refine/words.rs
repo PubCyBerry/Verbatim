@@ -110,6 +110,72 @@ pub fn same_josa(josa: &str) -> &str {
     PAIRED.iter().find(|(closed, _)| *closed == josa).map_or(if josa == "으로" { "로" } else { josa }, |(_, open)| open)
 }
 
+/// 명사 뒤에 붙는 조사인지 여부.
+pub fn is_josa(rest: &str) -> bool {
+    JOSA.contains(&rest) || PAIRED.iter().any(|(closed, open)| [*closed, *open].contains(&rest))
+}
+
+/// 조사이거나, 조사 둘이 겹친 말인지 여부. "에게도", "와의"
+pub fn is_josas(rest: &str) -> bool {
+    let splits = rest.char_indices().skip(1).map(|(at, _)| rest.split_at(at));
+    is_josa(rest) || splits.into_iter().any(|(first, second)| is_josa(first) && is_josa(second))
+}
+
+/// 앞말의 받침에 따라 모양이 바뀌는, [`PAIRED`]가 아닌 말의 시작. 받침이 있을 때와 없을 때의 순서다.
+#[rustfmt::skip]
+const LINKED: [(&str, &str); 18] = [
+    ("이에요", "예요"), ("이니까", "니까"), ("이거든", "거든"), ("이구나", "구나"), ("이랑", "랑"), ("이나", "나"),
+    ("이라", "라"), ("이었", "였"), ("이야", "야"), ("이고", "고"), ("이며", "며"), ("이다", "다"), ("이지", "지"),
+    ("이네", "네"), ("이면", "면"), ("이죠", "죠"), ("이잖", "잖"), ("이래", "래"),
+];
+
+/// 마지막 글자의 종성 번호. 숫자와 약어는 읽는 소리로 안다. 알 수 없으면 `None`.
+fn sounded_final(word: &str) -> Option<u32> {
+    // 영, 일, 이, 삼, 사, 오, 육, 칠, 팔, 구
+    const DIGITS: [u32; 10] = [21, 8, 0, 16, 0, 0, 1, 8, 8, 0];
+    let last = word.chars().last()?;
+    if let Some(digit) = last.to_digit(10) {
+        return Some(DIGITS[digit as usize]);
+    }
+    if word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        // 엘, 엠, 엔, 알
+        return Some(match last {
+            'L' | 'R' => 8,
+            'M' => 16,
+            'N' => 4,
+            _ => 0,
+        });
+    }
+    last_final(word)
+}
+
+/// `word` 뒤에 `tail`을 붙일 때의 모양. "금요일" 뒤의 "를"은 "을"이 된다. 받침을 알 수 없거나 모양이 바뀌지 않는 말이면 `None`.
+pub fn fit_josa(word: &str, tail: &str) -> Option<String> {
+    const RIEUL: u32 = 8;
+    let last = sounded_final(word)?;
+    let start = |(closed, open): (&str, &str), wants: bool| {
+        let rest = tail.strip_prefix(closed).or_else(|| tail.strip_prefix(open))?;
+        Some((format!("{}{rest}", if wants { closed } else { open }), rest))
+    };
+    // "이나", "이랑"의 "이"는 짝이 있는 조사가 아니다. 뒤에 조사가 겹치는 것은 "과의", "와는"뿐이다.
+    let paired = PAIRED.iter().filter_map(|&pair| start(pair, last > 0).map(|(tail, rest)| (pair.0, tail, rest)));
+    let whole = |closed: &str, rest: &str| rest.is_empty() || closed == "과" && is_josa(rest);
+    let paired = paired.into_iter().find(|(closed, _, rest)| whole(closed, rest)).map(|(_, tail, rest)| (tail, rest));
+    let linked = || LINKED.iter().find_map(|&pair| start(pair, last > 0));
+    paired.or_else(|| start(("으로", "로"), last > 0 && last != RIEUL)).or_else(linked).map(|(tail, _)| tail)
+}
+
+/// 명사 `word`의 바로 뒤에 `rest`가 이어 쓰일 수 있는지 여부. 비어 있어도 된다. 받침에 맞지 않으면 다른 낱말의 일부다.
+///
+/// `measured`는 `word`가 수나 때인지 여부다. "정도", "이상" 같은 말은 그 뒤에만 붙는다.
+pub fn attaches(word: &str, rest: &str, measured: bool) -> bool {
+    let shaped = fit_josa(word, rest).is_none_or(|fitted| fitted == rest) || rest.starts_with('이') && is_copula(rest);
+    let about = if measured { is_value_tail(rest) } else { rest.strip_prefix('쯤').is_some_and(is_noun_tail) };
+    // "수진아"
+    let calls = rest == "아" && last_final(word).is_some_and(|last| last > 0);
+    calls || shaped && (is_noun_tail(rest) || is_josas(rest) || about)
+}
+
 /// 문장을 맺거나 잇는 말인지 여부.
 fn is_copula(rest: &str) -> bool {
     // "원래"의 "래"처럼 다른 낱말이 되는 것은 "이"가 있을 때만 본다.
@@ -118,16 +184,16 @@ fn is_copula(rest: &str) -> bool {
     whole || COPULA_STARTS.iter().any(|start| rest.starts_with(start) && (linked || *start != "었"))
 }
 
+/// 명사의 뒤에 붙을 수 있는 말인지 여부. 비어 있어도 된다.
+fn is_noun_tail(rest: &str) -> bool {
+    // "열 시까지래"
+    let ended = |josa: &str| rest.strip_prefix(josa).is_some_and(|rest| is_copula(rest) || rest == "래");
+    rest.is_empty() || is_josa(rest) || is_copula(rest) || ["까지", "부터", "에"].into_iter().any(ended)
+}
+
 /// 수나 때, 장소의 뒤에 붙을 수 있는 말인지 여부. 비어 있어도 된다.
 pub fn is_value_tail(rest: &str) -> bool {
-    let josa =
-        |rest: &str| JOSA.contains(&rest) || PAIRED.iter().any(|(closed, open)| [*closed, *open].contains(&rest));
-    let plain = |rest: &str| {
-        // "열 시까지래"
-        let ended = |josa: &str| rest.strip_prefix(josa).is_some_and(|rest| is_copula(rest) || rest == "래");
-        rest.is_empty() || josa(rest) || is_copula(rest) || ["까지", "부터", "에"].into_iter().any(ended)
-    };
-    plain(rest) || ABOUT.iter().any(|about| rest.strip_prefix(about).is_some_and(plain))
+    is_noun_tail(rest) || ABOUT.iter().any(|about| rest.strip_prefix(about).is_some_and(is_noun_tail))
 }
 
 /// 절이나 문장이 여기에서 끝났을 수 있는지 여부.
