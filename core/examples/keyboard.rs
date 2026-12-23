@@ -122,6 +122,11 @@ impl Show {
         let blocked = |reason, fix| move |scene: &mut Scene| scene.set_face(Face::Blocked { reason, fix }, 0);
         self.add("막힘", 0x1, true, late, blocked("받아쓰기 모델이 필요합니다", true));
         self.add("언어", 0x1, true, late, |scene| scene.press(Target::Speech, 0));
+        self.add("붙여넣기", 0x1, true, late, |scene| scene.set_copied(true));
+        self.add("자판에서 붙여넣기", 0x1, false, late, |scene| {
+            scene.set_copied(true);
+            scene.set_fixable(true, true);
+        });
         self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true));
         self.add("고칠 글 있음", 0x1, true, late, |scene| {
             scene.set_undo(true);

@@ -531,6 +531,11 @@ impl Keyboard {
                 if done { Ok(()) } else { self.put(env, &connection, "commitText", "\n") }
             }
             Action::Keyboards => pick(env, &self.service),
+            Action::Paste => {
+                // android.R.id.paste
+                const PASTE: i32 = 0x0102_0022;
+                call(env, &connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])
+            }
             // Scene이 받아 처리한다.
             Action::Voice | Action::VoiceEnd => Ok(()),
         }
@@ -542,7 +547,12 @@ impl Keyboard {
 
     /// 커서가 옮겨졌다.
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
+        let chosen = self.selected.is_some();
         self.selected = length(cursor);
+        if chosen && self.selected.is_none() {
+            // 고른 글을 복사하면 고른 것이 풀린다.
+            self.look_for_copied(env);
+        }
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             let composed = typing.composed().to_owned();
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
@@ -584,6 +594,15 @@ impl Keyboard {
         self.check_fixed(env)?;
         self.check_target(env)?;
         self.follow(env)
+    }
+
+    /// 복사한 글이 있는지 본다. 종류만 읽고 내용은 읽지 않는다. 내용을 읽으면 시스템이 사용자에게 알린다.
+    fn look_for_copied(&mut self, env: &mut JNIEnv) {
+        let copied = has_copied_text(env, &self.service).unwrap_or_else(|e| {
+            error!("Verbatim", "keyboard clipboard: {}", describe(env, e));
+            false
+        });
+        self.scene.set_copied(copied);
     }
 
     /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
@@ -1418,6 +1437,7 @@ impl Keyboard {
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());
         }
+        self.look_for_copied(env);
         if let Some(fixing) = &self.fixing {
             self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
             self.scene.set_quiet(fixing.quiet());
@@ -1482,6 +1502,23 @@ impl Keyboard {
         }
         controller().save_learned();
     }
+}
+
+/// 복사한 것이 글인지 여부. 종류만 본다.
+fn has_copied_text(env: &mut JNIEnv, context: &JObject) -> JniResult<bool> {
+    let clipboard = system_service(env, context, "clipboard")?;
+    let form = "()Landroid/content/ClipDescription;";
+    let description = env.call_method(&clipboard, "getPrimaryClipDescription", form, &[])?.l()?;
+    if description.is_null() {
+        return Ok(false);
+    }
+    for kind in ["text/plain", "text/html"] {
+        let kind = env.new_string(kind)?;
+        if env.call_method(&description, "hasMimeType", "(Ljava/lang/String;)Z", &[(&kind).into()])?.z()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 키보드를 고르는 시스템 창을 연다.

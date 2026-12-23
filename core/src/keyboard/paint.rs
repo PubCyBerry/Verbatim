@@ -186,6 +186,7 @@ pub enum Icon {
     Left,
     Trash,
     Copy,
+    Paste,
     Home,
     /// 사전.
     Book,
@@ -196,7 +197,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -218,6 +219,7 @@ impl Icon {
         Self::Left,
         Self::Trash,
         Self::Copy,
+        Self::Paste,
         Self::Home,
         Self::Book,
         Self::Plus,
@@ -428,6 +430,28 @@ impl Icon {
                 Curve([15.37, 23.71, 8.63, 23.71, 4.46, 19.54]),
                 Curve([0.29, 15.37, 0.29, 8.63, 4.46, 4.46]),
                 Curve([8.63, 0.29, 15.37, 0.29, 19.54, 4.46]),
+            ],
+            Self::Paste => &[
+                Move(9.0, 5.2),
+                Line(7.2, 5.2),
+                Curve([6.2, 5.2, 5.4, 6.0, 5.4, 7.0]),
+                Line(5.4, 18.6),
+                Curve([5.4, 19.6, 6.2, 20.4, 7.2, 20.4]),
+                Line(16.8, 20.4),
+                Curve([17.8, 20.4, 18.6, 19.6, 18.6, 18.6]),
+                Line(18.6, 7.0),
+                Curve([18.6, 6.0, 17.8, 5.2, 16.8, 5.2]),
+                Line(15.0, 5.2),
+                Move(10.0, 3.6),
+                Line(14.0, 3.6),
+                Curve([14.6, 3.6, 15.0, 4.0, 15.0, 4.6]),
+                Line(15.0, 6.0),
+                Curve([15.0, 6.6, 14.6, 7.0, 14.0, 7.0]),
+                Line(10.0, 7.0),
+                Curve([9.4, 7.0, 9.0, 6.6, 9.0, 6.0]),
+                Line(9.0, 4.6),
+                Curve([9.0, 4.0, 9.4, 3.6, 10.0, 3.6]),
+                Close,
             ],
             Self::Copy => &[
                 Move(10.4, 8.4),

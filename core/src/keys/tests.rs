@@ -724,6 +724,26 @@ fn a_field_without_text_gets_whole_syllables() {
 }
 
 #[test]
+fn pasted_text_is_not_learned() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..3 {
+        phone.type_keys("ㄱㅏ");
+        phone.run(|keys| keys.paste());
+        assert_eq!(phone.others.pop(), Some(Action::Paste));
+        assert!(phone.composing.is_none() && !phone.keys.in_word());
+        // 앱이 붙여넣고 시스템이 커서를 알려 준다.
+        let at = phone.cursor.0;
+        phone.replace(at, at, " hunter2word");
+        phone.notify();
+        phone.deliver();
+        phone.type_keys(" ");
+        phone.keys.leave();
+    }
+    phone.latin().type_keys("hunt");
+    assert!(phone.suggestions().is_empty(), "{:?}", phone.suggestions());
+}
+
+#[test]
 fn a_comma_takes_one_press() {
     for layer in [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More] {
         let mut phone = Phone::open(PLAIN, 0, "네");

@@ -511,6 +511,23 @@ impl Keys {
         &self.sheet.out
     }
 
+    /// 복사한 글을 붙여넣는다. 무엇이 들어갔는지는 시스템이 커서를 알려 준 뒤에 입력란을 다시 읽어 안다.
+    pub fn paste(&mut self) -> &[Action] {
+        self.sheet.out.clear();
+        self.flush();
+        self.end_word();
+        (self.just, self.sample) = (Just::default(), None);
+        self.sheet.out.push(Action::Paste);
+        self.sheet.lose();
+        self.settle();
+        &self.sheet.out
+    }
+
+    /// 이 키보드로 낱말을 적는 중인지 여부.
+    pub fn in_word(&self) -> bool {
+        self.fresh || self.sheet.glyph().is_some()
+    }
+
     /// 최근에 쓴 이모지. 마지막에 쓴 것이 처음이다.
     pub fn recent(&self) -> &[String] {
         &self.recent

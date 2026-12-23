@@ -162,6 +162,48 @@ fn a_large_screen_keeps_the_board_narrow_and_low() {
 }
 
 #[test]
+fn copied_text_is_pasted_with_one_press() {
+    let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
+    for voice in [false, true] {
+        let mut scene = open(TEXT, voice);
+        assert!(!shown(&scene));
+        scene.set_copied(true);
+        assert!(has(&press(&mut scene, Target::Paste, 0, 30), &Order::Type(Action::Paste)));
+        // 버튼은 같은 줄의 다른 것과 겹치지 않는다.
+        let paste = rect(&scene, Target::Paste, 0);
+        for node in scene.nodes(0).iter().filter(|node| node.target != Target::Paste) {
+            let Rect { x, y, w, .. } = node.rect;
+            assert!(y >= 44.0 || x + w <= paste.x || x >= paste.x + paste.w, "{node:?}");
+        }
+        scene.set_copied(false);
+        assert!(!shown(&scene));
+    }
+    // 비밀번호 관리자에서 복사해 넣을 수 있게 비밀번호를 적는 칸에도 있다. 키 입력만 받는 칸에는 없다.
+    for (kind, expected) in [(0x81, true), (0x91, true), (0x12, true), (0x2, true), (0x21, true), (0x0, false)] {
+        let mut scene = open(kind, false);
+        scene.set_copied(true);
+        assert_eq!(shown(&scene), expected, "{kind:#x}");
+    }
+    // 낱말을 적는 동안에는 제안이 나올 자리를 비워 둔다.
+    let mut scene = open(TEXT, false);
+    scene.set_copied(true);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    assert!(!shown(&scene));
+    let space = key(&mut scene, Code::Space);
+    press(&mut scene, space, 100, 30);
+    assert!(shown(&scene));
+    // 듣는 동안과 받아쓴 글을 지울 수 있는 동안에는 자리를 내어 준다.
+    let mut scene = open(TEXT, true);
+    scene.set_copied(true);
+    scene.set_undo(true);
+    assert!(!shown(&scene));
+    scene.set_undo(false);
+    scene.set_face(LISTENING, 0);
+    assert!(!shown(&scene));
+}
+
+#[test]
 fn listening_goes_on_while_typing() {
     let mut scene = open(TEXT, true);
     scene.set_face(LISTENING, 0);

@@ -85,6 +85,8 @@ pub enum Target {
     Speech,
     /// 방금 받아쓴 글을 지운다. 글을 고친 뒤에는 고친 것을 되돌린다.
     Undo,
+    /// 복사한 글을 붙여넣는다.
+    Paste,
     /// 말로 시켜 글을 고친다.
     Fix,
     /// 언어 모델의 답을 기다리지 않는다.
@@ -120,6 +122,7 @@ impl Target {
             Self::Undo => (0, 5),
             Self::Fix => (0, 7),
             Self::Emojis => (0, 12),
+            Self::Paste => (0, 13),
             Self::Cease => (0, 8),
             Self::Card => (0, 9),
             Self::Put => (0, 10),
@@ -287,6 +290,11 @@ pub struct Scene {
     behind: Option<Layer>,
     /// 방금 받아쓴 글을 지울 수 있는지 여부.
     pub(super) undo: bool,
+    /// 복사한 글이 있는지 여부와, 이 입력란에 붙여넣을 수 있는지 여부.
+    copied: bool,
+    pastes: bool,
+    /// 붙여넣기 버튼이 보였는지 여부.
+    offered: bool,
     /// 말로 시켜 고칠 글이 있는지 여부.
     fixable: bool,
     /// 그 글이 선택한 글인지 여부. 글자 판에서는 선택했을 때만 고치기 버튼을 둔다.
@@ -368,6 +376,9 @@ impl Scene {
             picking: false,
             behind: None,
             undo: false,
+            copied: false,
+            pastes: false,
+            offered: false,
             fixable: false,
             chosen: false,
             fixing: None,
@@ -599,6 +610,25 @@ impl Scene {
     pub(super) fn undo_button(&self) -> Rect {
         let strip = self.strip();
         Rect { x: self.lead() + self.dp(4.0), w: self.dp(92.0), ..strip }
+    }
+
+    /// 붙여넣기 버튼. 음성 판에서는 받아쓴 글을 지우는 버튼과 같은 자리이고, 둘은 함께 나오지 않는다.
+    pub(super) fn paste_button(&self) -> Rect {
+        Rect { w: self.dp(112.0), ..self.undo_button() }
+    }
+
+    /// 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다.
+    pub(super) fn paste_shown(&self) -> bool {
+        self.copied
+            && self.pastes
+            && self.suggested.is_empty()
+            && !self.keys.in_word()
+            && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
+            && self.fixing.is_none()
+            && self.notice.is_none()
+            && !(self.voice() && (self.undo_shown() || self.card_shown().is_some()))
+            && !self.picking
+            && !self.emojis_open()
     }
 
     /// 고치기 버튼. 음성 판에서는 마이크 버튼의 왼쪽에, 자판에서는 위의 줄의 오른쪽 끝에 있다.
@@ -843,6 +873,7 @@ impl Scene {
     pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor, enter: Enter, voice: bool) {
         let height = self.board_height();
         (self.kind, self.enter) = (editor.kind, enter);
+        self.pastes = !editor.raw;
         self.keys.open(editor, before, cursor);
         let by_hand = editor.kind == Kind::Password || editor.kind.numeric();
         if voice && !by_hand {
@@ -899,6 +930,13 @@ impl Scene {
         self.dirty |= self.speech != label;
         self.renamed |= self.speech != label;
         self.speech = label;
+    }
+
+    /// 복사한 글이 있는지 알린다. 무엇을 복사했는지는 받지 않는다.
+    pub fn set_copied(&mut self, copied: bool) {
+        self.dirty |= self.copied != copied;
+        self.renamed |= self.copied != copied;
+        self.copied = copied;
     }
 
     pub fn set_undo(&mut self, undo: bool) {
@@ -1102,6 +1140,10 @@ impl Scene {
         self.shift = self.keys.shift();
         self.suggested.clear();
         self.suggested.extend(words);
+        let offered = self.paste_shown();
+        if self.offered != offered {
+            (self.offered, self.renamed, self.dirty) = (offered, true, true);
+        }
     }
 
     fn pick_language(&mut self, open: bool, now: u64) {
@@ -1303,6 +1345,9 @@ impl Scene {
             if on(self.app()) {
                 return Some(Target::App);
             }
+            if self.paste_shown() && on(self.paste_button()) {
+                return Some(Target::Paste);
+            }
             if self.voice() {
                 let undo = self.undo_shown() && on(self.undo_button());
                 let speech = || (self.speech_shown() && on(self.speech_button())).then_some(Target::Speech);
@@ -1475,6 +1520,7 @@ impl Scene {
                 let order = if self.fixed.is_some() { Order::Unfix } else { Order::Undo };
                 self.orders.extend([Order::Feel(Haptic::Discard), order]);
             }
+            Target::Paste => self.with_keys(now, |keys| keys.paste()),
             Target::Fix => self.fix(now),
             Target::Card => {}
             Target::Cease => self.orders.extend([Order::Feel(Haptic::Discard), Order::Cease]),
@@ -1546,6 +1592,9 @@ impl Scene {
             nodes.add(Target::App, self.app(), "Verbatim 열기");
             if self.emojis_shown() {
                 nodes.add(Target::Emojis, self.emojis_button(), "이모지");
+            }
+            if self.paste_shown() {
+                nodes.add(Target::Paste, self.paste_button(), "복사한 글 붙여넣기");
             }
             if self.voice() {
                 if self.undo_shown() {
