@@ -1,7 +1,7 @@
 //! 앱의 화면 전체. 지금 화면과 아래 막대, 알림을 둔다.
 
 use leptos::prelude::*;
-use verbatim_core::state::State;
+use verbatim_core::{ipc::Look, state::State};
 
 use crate::{
     bridge,
@@ -29,8 +29,10 @@ pub fn App(store: Store) -> impl IntoView {
         recording
     });
     let insets = move || {
-        let [top, right, bottom, left] = store.look.get().insets;
-        format!(":root{{--inset-top:{top}px;--inset-right:{right}px;--inset-bottom:{bottom}px;--inset-left:{left}px}}")
+        let Look { insets: [top, right, bottom, left], text, .. } = store.look.get();
+        format!(
+            ":root{{--inset-top:{top}px;--inset-right:{right}px;--inset-bottom:{bottom}px;--inset-left:{left}px;--text:{text}}}"
+        )
     };
     view! {
         <style>{motion::tokens()}</style>

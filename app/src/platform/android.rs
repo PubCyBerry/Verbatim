@@ -313,7 +313,9 @@ pub fn match_text_size() {
         let scale = env.get_field(&configuration, "fontScale", "F")?.f()?;
         let settings = env.call_method(webview, "getSettings", "()Landroid/webkit/WebSettings;", &[])?.l()?;
         let percent = JValue::Int((scale * 100.0).round() as i32);
-        env.call_method(&settings, "setTextZoom", "(I)V", &[percent])?.v()
+        env.call_method(&settings, "setTextZoom", "(I)V", &[percent])?.v()?;
+        controller().view.change_look(|look| look.text = scale);
+        Ok(())
     });
 }
 

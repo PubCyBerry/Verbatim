@@ -54,7 +54,8 @@ fn apply<'a>(env: &mut JNIEnv<'a>, content: &JObject, insets: &JObject) -> JniRe
     let resources = env.call_method(content, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
     let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
     let density = env.get_field(&metrics, "density", "F")?.f()?;
-    controller().view.set_look(Look { insets: edges.map(|px| px as f32 / density), typing });
+    let insets = edges.map(|px| px as f32 / density);
+    controller().view.change_look(|look| *look = Look { insets, typing, ..*look });
     consumed(env)
 }
 
