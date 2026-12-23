@@ -1,5 +1,7 @@
 //! 다른 앱의 입력란에 말로 적는 음성 키보드.
 
+pub mod asking;
+pub mod card;
 mod draw;
 pub mod fixing;
 mod moving;
@@ -434,8 +436,13 @@ impl Typing {
         match stop {
             Some(stop) => (&text[..text.len() - stop.len_utf8()], Some(stop)),
             // 끝의 글이 없어졌으면 그 뒤에 넣지 않은 마침표도 없다.
-            None => (text, self.held.filter(|_| !text.is_empty() && !text.ends_with(STOPS))),
+            None => (text, self.left(text)),
         }
+    }
+
+    /// 고친 글 `text`를 그대로 넣었을 때, 그 뒤에 넣지 않은 마침표. 언어 모델의 글은 끝 마침표를 이미 가려 넣었다.
+    pub fn left(&self, text: &str) -> Option<char> {
+        self.held.filter(|_| !text.is_empty() && !text.ends_with(STOPS))
     }
 
     /// 넣지 않은 끝 마침표.
@@ -961,6 +968,7 @@ mod tests {
         assert_eq!(typing.update(&segment(2, Done, "좋아요.")), [commit(". 좋아요")]);
         typing.end();
         assert!(typing.has_ended());
+        assert_eq!((typing.left("네"), typing.left("네."), typing.left("")), (Some('.'), None, None));
         // 대화 앱이 아니면 그대로 둔다.
         assert_eq!(Typing::new("", SENTENCE, 0).trimmed("네."), ("네.", None));
     }

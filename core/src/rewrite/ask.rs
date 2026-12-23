@@ -4,10 +4,11 @@
 
 use super::{
     change::Change,
-    check::{Refusal, Verdict, judge},
+    check::{Refusal, Verdict, judge, translates},
     diff::diff,
     mask::{Masked, Shape, mask},
     prompt::Writer,
+    tongue::tongue,
 };
 
 /// 모델과 생각의 설정이 같으면 늘 같은 앞부분. 묻기 전에 미리 읽어 둘 수 있다.
@@ -80,6 +81,7 @@ pub struct Message {
 /// 모델에 넘길 것. 답을 받을 때까지 갖고 있는다.
 #[derive(Clone, Debug)]
 pub struct Ask {
+    writer: Writer,
     /// 시스템의 말, 예시, 앞의 지시, 이번 지시의 순서다. 마지막은 언제나 [`Role::User`]다.
     pub messages: Vec<Message>,
     /// 앞에서부터 이만큼은 모델과 생각의 설정이 같으면 늘 같다. 모델이 미리 읽어 둘 수 있다.
@@ -90,6 +92,8 @@ pub struct Ask {
     said: String,
     dictionary: Vec<String>,
     masked: Option<Masked>,
+    /// 고칠 글의 뒤에 넣지 않은 마침표.
+    stop: Option<char>,
 }
 
 /// 모델에 맡길 수 없는 까닭.
@@ -114,7 +118,7 @@ pub struct Answer {
 
 pub fn ask(order: Order) -> Result<Ask, Unfit> {
     let Order { target, said, before, dictionary, writer, think, masks } = order;
-    let (text, said) = (target.trim(), said.trim());
+    let (text, said) = (bare(target).1, said.trim());
     let length = text.chars().count();
     if text.is_empty() || said.is_empty() {
         return Err(Unfit::Empty);
@@ -129,12 +133,13 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
     // 표시의 번호는 이번 글에서만 뜻이 있어 앞의 글과 섞어 쓸 수 없다.
     if masked.is_none() {
         let before =
-            turns.iter().flat_map(|turn| exchange(turn.target.trim(), turn.said.trim(), "", turn.result.trim()));
+            turns.iter().flat_map(|turn| exchange(bare(&turn.target).1, turn.said.trim(), "", bare(&turn.result).1));
         messages.extend(before);
     }
     let hidden = masked.as_ref().map_or(text, |masked| &masked.text);
-    messages.push(Message { role: Role::User, thought: "", text: shape(hidden, &told(writer, text, said)) });
+    messages.push(Message { role: Role::User, thought: "", text: shape(hidden, &told(writer, text, said, None)) });
     Ok(Ask {
+        writer,
         messages,
         fixed,
         thought: think.then_some(THOUGHT),
@@ -142,10 +147,16 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
         said: said.to_owned(),
         dictionary: dictionary.to_vec(),
         masked,
+        stop: None,
     })
 }
 
 impl Ask {
+    /// 대화 앱이라 고칠 글의 뒤에 넣지 않은 마침표가 있다. 그것이 없으면 말한 것이 물음으로 바뀌었는지 알 수 없다.
+    pub fn with_stop(self, stop: Option<char>) -> Self {
+        Self { stop, ..self }
+    }
+
     /// 앞의 지시를 뺀 것. 넘긴 앞의 지시가 없으면 `None`.
     pub fn alone(&self) -> Option<Self> {
         let last = self.messages.len() - 1;
@@ -158,13 +169,43 @@ impl Ask {
 
     /// 모델에 넘긴 고칠 글. 모델의 답은 대개 이 글과 비슷하다.
     pub fn source(&self) -> &str {
-        self.masked.as_ref().map_or(self.target.trim(), |masked| &masked.text)
+        self.masked.as_ref().map_or(bare(&self.target).1, |masked| &masked.text)
+    }
+
+    /// 답 `first`의 문장이 시킨 것보다 많으면 한 번 더 물을 것. 두 답 가운데 쓸 것은 [`better`](Self::better)가 고른다.
+    ///
+    /// 처음부터 덧붙이면 마침표만 지우거나 말투가 바뀌는 답이 있어, 처음에 틀렸을 때만 덧붙인다.
+    pub fn again(&self, first: &str) -> Option<Self> {
+        let wanted = wanted_sentences(&self.said).filter(|_| self.writer.asks_again())?;
+        if sentences(first) <= wanted {
+            return None;
+        }
+        let more = match wanted {
+            1 => "문장을 나누지 말고 '~고', '~는데'로 이어서 하나로 써 줘".to_owned(),
+            2 => "앞의 문장들을 '~고', '~는데'로 이어서 문장이 두 개만 남게 해 줘".to_owned(),
+            _ => format!("앞의 문장들을 '~고', '~는데'로 이어서 문장이 {wanted}개만 남게 해 줘"),
+        };
+        let mut ask = self.clone();
+        ask.messages.pop();
+        ask.messages.push(Message {
+            role: Role::User,
+            thought: "",
+            text: shape(self.source(), &told(self.writer, bare(&self.target).1, &self.said, Some(&more))),
+        });
+        Some(ask)
+    }
+
+    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 막히지 않고 문장의 수가 맞을 때만 다시 물은 답을 쓴다.
+    pub fn better<'a>(&self, first: &'a str, second: &'a str) -> &'a str {
+        let Answer { refused, change, .. } = self.answer(second);
+        let right = Some(sentences(&change.text)) == wanted_sentences(&self.said);
+        if right && refused.is_none() { second } else { first }
     }
 
     /// 모델의 답을 확인한다. `text`는 생각을 뺀 답이다.
     pub fn answer(&self, text: &str) -> Answer {
-        let source = self.target.trim();
-        let answer = unstopped(tidy(text, source), source, &self.said);
+        let (head, source, tail) = bare(&self.target);
+        let answer = unstopped(tidy(text, source, &self.said), source, &self.said);
         let (answer, broken) = match self.masked.as_ref().map(|masked| masked.restore(answer)) {
             Some(Ok(restored)) => (restored, None),
             // 되돌리지 못한 답은 표시가 남은 채로 보여 준다.
@@ -173,29 +214,99 @@ impl Ask {
         };
         let Verdict { refused, noted } = match broken {
             Some(refusal) => Verdict { refused: Some(refusal), noted: None },
-            None => judge(&self.said, source, &answer, &self.dictionary),
+            None => {
+                let ended = self.stop.map_or(source.to_owned(), |stop| format!("{source}{stop}"));
+                judge(&self.said, &ended, &answer, &self.dictionary)
+            }
         };
-        // 글의 앞뒤에 있던 공백과 줄바꿈은 모델에 넘기지 않았으므로 되돌려 놓는다.
-        let start = self.target.len() - self.target.trim_start().len();
-        let (head, tail) = (&self.target[..start], &self.target[start + source.len()..]);
+        let count = sentences(&answer);
+        let wrong = wanted_sentences(&self.said).is_some_and(|wanted| wanted != count);
+        let noted = noted.or_else(|| (wrong && refused.is_none()).then_some(Refusal::Sentences(count)));
+        // 모델에 넘기지 않은 앞뒤를 되돌려 놓는다. 없으면 앞 문장과 붙는다.
         Answer { change: diff(&self.target, format!("{head}{answer}{tail}")), refused, noted }
     }
 }
 
 /// 모델에 넘길 지시. 확인할 때는 사용자가 말한 지시를 그대로 쓴다.
-fn told(writer: Writer, target: &str, said: &str) -> String {
-    let has = |list: &[&str]| list.iter().any(|word| said.contains(word));
-    let shortens = has(&["짧", "줄여", "줄이", "핵심", "요약", "간단", "간결"]);
-    // 말투나 형식을 말한 지시는 그대로 둔다.
-    #[rustfmt::skip]
-    let styled = has(&[
-        "말투", "공손", "존댓", "반말", "높임", "정중", "격식", "친근", "친구", "부드럽", "단호", "메모", "보고", "목록", "표로", "제목", "영어", "번역",
-        "님", "한테", "에게", "처럼",
-    ]);
-    if !writer.needs_tone() || !shortens || styled || !is_casual(target) {
+fn told(writer: Writer, target: &str, said: &str, more: Option<&str>) -> String {
+    let tail = if let Some(language) = tongue(target).filter(|_| !translates(said, target)) {
+        // 지시문이 우리말 글을 고치라고 하므로, 말하지 않으면 다른 언어의 글을 우리말로 바꾼다. 언어의 이름을 말해야 듣는다.
+        Some(format!("Keep it in {language}"))
+    } else if !writer.needs_tone() {
+        None
+    } else if target.contains('\n') && only_tone(said) {
+        // 말투를 바꾸면서 여러 줄을 한 줄로 잇는다.
+        Some("줄바꿈은 그대로 둬".to_owned())
+    } else {
+        (only_shortens(said) && is_casual(target)).then(|| "반말로 써 줘".to_owned())
+    };
+    if more.is_none() && tail.is_none() {
         return said.to_owned();
     }
-    format!("{}. 반말로 써 줘", said.trim_end_matches(['.', '!', ' ']))
+    let parts = [Some(said.trim_end_matches(['.', '!', ' '])), more, tail.as_deref()];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(". ")
+}
+
+/// 말투를 바꾸라고만 한 지시인지 여부. 줄이거나 빼라는 말도 있으면 줄바꿈이 달라져도 된다.
+fn only_tone(said: &str) -> bool {
+    let has = |list: &[&str]| list.iter().any(|word| said.contains(word));
+    #[rustfmt::skip]
+    let tone = has(&[
+        "말투", "공손", "존댓", "반말", "높임", "정중", "격식", "친근", "친구", "부드럽", "단호", "다정", "차분", "예의", "상냥", "따뜻", "겸손", "편하게", "말하듯",
+    ]);
+    #[rustfmt::skip]
+    let shape = has(&[
+        "짧", "줄", "핵심", "요약", "간단", "간결", "문장", "목록", "표로", "빼", "지워", "없애", "삭제", "넣", "추가", "붙", "합쳐", "이어", "나눠", "정리", "번역",
+    ]);
+    tone && !shape
+}
+
+/// 줄이라는 말뿐인 지시인지 여부. 받을 사람이나 말투, 형식을 말했으면 아니다.
+fn only_shortens(said: &str) -> bool {
+    const SHORTEN: [&str; 8] = ["짧", "줄여", "줄이", "핵심", "요약", "간단", "간결", "문장"];
+    #[rustfmt::skip]
+    const STARTS: [&str; 20] = [
+        "길", "조금", "아주", "훨씬", "최대한", "너무", "이거", "이걸", "내용", "전체", "하나", "남겨", "남기", "정리", "고쳐", "다시", "바꿔", "만들", "써", "적어",
+    ];
+    // "이사님"과 "한국어"는 아니므로 그대로일 때만 본다.
+    #[rustfmt::skip]
+    const WHOLE: [&str; 16] = [
+        "더", "좀", "이", "글", "글을", "한", "두", "세", "네", "개로", "두개로", "만", "해", "해줘", "줘", "주세요",
+    ];
+    let words: Vec<&str> = said.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()).collect();
+    let starts = |word: &&str, list: &[&str]| list.iter().any(|start| word.starts_with(start));
+    words.iter().any(|word| starts(word, &SHORTEN))
+        && words.iter().all(|word| starts(word, &SHORTEN) || starts(word, &STARTS) || WHOLE.contains(word))
+}
+
+/// 지시가 말한 문장의 수. "한 문장으로 줄여 줘"
+fn wanted_sentences(said: &str) -> Option<usize> {
+    let said: String = said.split_whitespace().collect();
+    let counts = [("한", "하나"), ("두", "두개"), ("세", "세개"), ("네", "네개")];
+    (1..).zip(counts).find_map(|(count, (word, whole))| {
+        let says = [
+            format!("{word}문장으로"),
+            format!("{count}문장으로"),
+            format!("문장{whole}로"),
+            format!("문장{count}개로"),
+        ];
+        says.iter().any(|text| said.contains(text)).then_some(count)
+    })
+}
+
+/// 문장의 수. "3.5"의 점은 문장의 끝이 아니다.
+fn sentences(text: &str) -> usize {
+    let mut count = 0;
+    let mut open = false;
+    let mut letters = text.chars().peekable();
+    while let Some(c) = letters.next() {
+        open |= c.is_alphanumeric();
+        let ends = matches!(c, '.' | '!' | '?') && letters.peek().is_none_or(|next| next.is_whitespace()) || c == '\n';
+        if ends && open {
+            (count, open) = (count + 1, false);
+        }
+    }
+    count + usize::from(open)
 }
 
 /// 반말로만 쓴 글인지 여부. "했다"처럼 누구에게 하는 말인지 알 수 없는 글은 아니다.
@@ -213,6 +324,22 @@ fn is_casual(text: &str) -> bool {
     !ends.iter().any(polite) && ends.iter().any(|end| end.ends_with(CASUAL))
 }
 
+/// 고칠 글을 앞, 모델에 넘길 글, 뒤로 나눈 것. 앞뒤에는 공백과 줄바꿈이 있다.
+///
+/// 끝 마침표를 빼는 입력란에서 이어 말하면 앞 문장의 마침표가 뒤의 글과 함께 들어간다. ". 내일 봐요"의 ". "도 앞이다.
+fn bare(target: &str) -> (&str, &str, &str) {
+    let mut text = target.trim_start();
+    // ".env"의 점은 글의 일부다.
+    while let Some(rest) =
+        text.strip_prefix('。').or_else(|| text.strip_prefix('.').filter(|rest| rest.starts_with(char::is_whitespace)))
+    {
+        text = rest.trim_start();
+    }
+    let (head, rest) = target.split_at(target.len() - text.len());
+    let (text, tail) = rest.split_at(rest.trim_end().len());
+    (head, text, tail)
+}
+
 fn shape(target: &str, said: &str) -> String {
     format!("글: {target}\n지시: {said}")
 }
@@ -221,9 +348,9 @@ fn shape(target: &str, said: &str) -> String {
 fn linked<'a>(before: &'a [Turn], target: &str) -> &'a [Turn] {
     let mut from = before.len();
     let mut next = target;
-    while from > 0 && before.len() - from < TURNS && before[from - 1].result.trim() == next {
+    while from > 0 && before.len() - from < TURNS && bare(&before[from - 1].result).1 == next {
         from -= 1;
-        next = before[from].target.trim();
+        next = bare(&before[from].target).1;
     }
     &before[from..]
 }
@@ -237,12 +364,16 @@ fn unstopped<'a>(answer: &'a str, source: &str, said: &str) -> &'a str {
 }
 
 /// 답을 감싼 따옴표와, 글 앞에 붙인 이름을 뺀 것. 고칠 글에도 있던 것은 두며, 나머지 군말은 [`judge`]가 막는다.
-fn tidy<'a>(answer: &'a str, source: &str) -> &'a str {
+fn tidy<'a>(answer: &'a str, source: &str, said: &str) -> &'a str {
     let mut answer = answer.trim();
     for label in ["고친 글:", "글:", "답:", "Text:"] {
         if !source.starts_with(label) {
             answer = answer.strip_prefix(label).map_or(answer, str::trim_start);
         }
+    }
+    // 따옴표로 감싸라고 했다.
+    if said.contains("따옴표") {
+        return answer;
     }
     for (open, close) in [('"', '"'), ('“', '”'), ('\'', '\''), ('‘', '’')] {
         let inner = answer.strip_prefix(open).and_then(|rest| rest.strip_suffix(close));
@@ -340,6 +471,17 @@ mod tests {
         let gemma = |target: &str, said: &str| told(Writer::Gemma4, target, said);
         assert_eq!(gemma("오늘 좀 늦어. 먼저 먹고 있어.", "짧게 줄여 줘."), "짧게 줄여 줘. 반말로 써 줘");
         assert_eq!(gemma("내일 와 줄래?", "핵심만"), "핵심만. 반말로 써 줘");
+        for said in [
+            "짧게",
+            "좀 더 짧게 해 줘",
+            "너무 길어. 줄여 줘",
+            "이거 한 문장으로 줄여 줘",
+            "핵심만 남겨 줘",
+            "간단하게 정리해 줘",
+            "2문장으로 요약해 줘",
+        ] {
+            assert!(gemma("오늘 좀 늦어.", said).ends_with("반말로 써 줘"), "{said}");
+        }
         for (target, said) in [
             ("오늘 좀 늦어요. 먼저 드세요.", "짧게 줄여 줘"),
             ("오늘 좀 늦어. 먼저 드세요.", "짧게 줄여 줘"),
@@ -347,6 +489,11 @@ mod tests {
             ("오늘 좀 늦어.", "짧고 공손하게"),
             ("오늘 좀 늦어.", "메모로 짧게"),
             ("오늘 좀 늦어.", "맞춤법 고쳐 줘"),
+            ("오늘 좀 늦어.", "거래처에 보낼 거니까 짧고 예의 있게"),
+            ("오늘 좀 늦어.", "카톡으로 보내게 짧게"),
+            ("오늘 좀 늦어.", "이사님께 보내게 짧게"),
+            ("오늘 좀 늦어.", "이사님 보시게 짧게"),
+            ("오늘 좀 늦어.", "뉴스 말투로 짧게"),
         ] {
             assert_eq!(gemma(target, said), said);
         }
@@ -354,6 +501,111 @@ mod tests {
         // 확인은 사용자가 말한 지시로 한다.
         let ask = ask(Order { writer: Writer::Gemma4, ..order("어제 3만 원 썼어. 내일 봐.", "짧게") }).unwrap();
         assert_eq!(ask.answer("내일 봐.").noted, Some(Refusal::Dropped("3만 원".to_owned())));
+    }
+
+    #[test]
+    fn a_wrong_number_of_sentences_is_asked_once_more_and_told() {
+        let text = "오늘 회의는 네 시야. 장소는 5층이야. 늦으면 문자 줘.";
+        let gemma = |said| ask(Order { writer: Writer::Gemma4, think: false, ..order(text, said) }).unwrap();
+        let one = gemma("한 문장으로 줄여 줘");
+        let joined = "오늘 회의는 네 시고 장소는 5층이니 늦으면 문자 줘.";
+        assert!(one.again(joined).is_none());
+        let again = one.again(text).unwrap();
+        assert_eq!(again.messages[..again.fixed], one.messages[..one.fixed]);
+        assert_eq!(
+            last(&again),
+            format!(
+                "글: {text}\n지시: 한 문장으로 줄여 줘. 문장을 나누지 말고 '~고', '~는데'로 이어서 하나로 써 줘. 반말로 써 줘"
+            )
+        );
+        assert_eq!(one.better(text, joined), joined);
+        // 다시 물어도 틀렸거나 막히면 처음의 답을 쓴다.
+        assert_eq!(one.better(text, "오늘 회의는 네 시야. 장소는 5층이니 늦으면 문자 줘."), text);
+        assert_eq!(one.better(text, "오늘 회의는 다섯 시고 장소는 5층이니 늦으면 문자 줘."), text);
+        assert_eq!(one.answer(text).noted, Some(Refusal::Sentences(3)));
+        assert_eq!(one.answer(joined).noted, None);
+        assert_eq!(gemma("두 문장으로").answer(joined).noted, Some(Refusal::Sentences(1)));
+        assert!(gemma("두 문장으로").again(joined).is_none());
+        assert!(gemma("더 공손하게").again(text).is_none());
+        assert!(ask(order(text, "한 문장으로")).unwrap().again(text).is_none());
+        let counts = ["1문장으로", "문장 두 개로", "세 문장으로 나눠", "문장으로"].map(wanted_sentences);
+        assert_eq!(counts, [Some(1), Some(2), Some(3), None]);
+        assert_eq!(["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(sentences), [2, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_statement_whose_stop_was_left_out_is_not_turned_into_a_question() {
+        let answer =
+            |target: &str, said: &str, stop, text: &str| ask(order(target, said)).unwrap().with_stop(stop).answer(text);
+        // 부호가 없으면 물음일 수도 있다.
+        assert_eq!(answer("내일 회의가 있어요", "더 공손하게", None, "내일 회의가 있나요?").refused, None);
+        let asked = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있나요?");
+        assert_eq!(asked.refused, Some(Refusal::Asked));
+        let right = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있습니다.");
+        assert_eq!((right.refused, right.noted, right.change.text.as_str()), (None, None, "내일 회의가 있습니다"));
+    }
+
+    #[test]
+    fn lines_stay_when_only_the_tone_changes() {
+        let told = |writer, target: &str, said: &str| {
+            let ask = ask(Order { writer, ..order(target, said) }).unwrap();
+            last(&ask).rsplit_once("지시: ").unwrap().1.to_owned()
+        };
+        let lines = "나 도착했어\n저녁은 친구랑 먹을게";
+        assert_eq!(told(Writer::Gemma4, lines, "존댓말로 바꿔 줘."), "존댓말로 바꿔 줘. 줄바꿈은 그대로 둬");
+        for said in ["존댓말로 짧게", "한 줄로 공손하게", "저녁 얘기는 빼고 공손하게", "저녁을 점심으로"]
+        {
+            assert_eq!(told(Writer::Gemma4, lines, said), said);
+        }
+        assert_eq!(told(Writer::Gemma4, "나 도착했어", "존댓말로"), "존댓말로");
+        // 앞뒤의 줄바꿈은 모델에 넘기지 않는다.
+        assert_eq!(told(Writer::Gemma4, "\n나 도착했어\n", "존댓말로"), "존댓말로");
+        assert_eq!(told(Writer::Lfm3, lines, "존댓말로"), "존댓말로");
+    }
+
+    #[test]
+    fn quotes_asked_for_stay() {
+        let answer = ask(order("내일 봐", "따옴표로 감싸 줘")).unwrap().answer("\"내일 봐\"");
+        assert_eq!((answer.refused, answer.change.text.as_str()), (None, "\"내일 봐\""));
+        assert!(!answer.change.parts.is_empty());
+    }
+
+    #[test]
+    fn what_joins_the_text_to_the_one_before_it_stays() {
+        for (target, given, answer, result) in [
+            // 대화 앱에서 이어 말한 글은 앞 문장의 마침표로 시작한다.
+            (". 내일 봐요", "내일 봐요", "내일 뵙겠습니다.", ". 내일 뵙겠습니다"),
+            ("\n둘째, 우유", "둘째, 우유", "둘째, 우유입니다.", "\n둘째, 우유입니다"),
+            (".\n내일 봐요 \n", "내일 봐요", "내일 뵙겠습니다", ".\n내일 뵙겠습니다 \n"),
+            ("。明日会おう", "明日会おう", "明日お会いしましょう", "。明日お会いしましょう"),
+            (".env 파일 봐 줘", ".env 파일 봐 줘", ".env 파일 봐 주세요", ".env 파일 봐 주세요"),
+        ] {
+            let ask = ask(order(target, "더 공손하게")).unwrap();
+            assert!(last(&ask).starts_with(&format!("글: {given}\n지시: 더 공손하게")), "{}", last(&ask));
+            assert_eq!(ask.source(), given);
+            assert_eq!(ask.answer(answer).change.text, result);
+        }
+        // 그런 글을 이어서 다시 고친다.
+        let turns = [turn(". 내일 봐요", "더 공손하게", ". 내일 뵙겠습니다")];
+        let ask = super::ask(Order { before: &turns, ..order(". 내일 뵙겠습니다", "짧게") }).unwrap();
+        assert_eq!(ask.messages.len(), ask.fixed + 3);
+        assert_eq!(super::ask(order(". \n", "짧게")).err(), Some(Unfit::Empty));
+    }
+
+    #[test]
+    fn a_text_in_another_language_stays_in_it() {
+        let told = |target: &str, said: &str| {
+            let ask = ask(order(target, said)).unwrap();
+            last(&ask).rsplit_once("지시: ").unwrap().1.to_owned()
+        };
+        let text = "Send me the report by Friday.";
+        assert_eq!(told(text, "더 공손하게."), "더 공손하게. Keep it in English");
+        assert_eq!(told("明日行きます。", "짧게"), "짧게. Keep it in Japanese");
+        assert_eq!(told(text, "한국어로 바꿔 줘"), "한국어로 바꿔 줘");
+        assert_eq!(told(text, "일본어로 번역해 줘"), "일본어로 번역해 줘");
+        assert_eq!(told("내일 meeting이 있어.", "더 공손하게"), "더 공손하게");
+        let answer = ask(order(text, "더 공손하게")).unwrap().answer("금요일까지 보고서를 보내 주세요.");
+        assert!(matches!(answer.refused, Some(Refusal::Language(_))), "{:?}", answer.refused);
     }
 
     #[test]
@@ -402,8 +654,8 @@ mod tests {
             let answer = ask.answer(answer);
             assert_eq!((answer.change.text.as_str(), answer.refused), ("\n내일 뵙겠습니다. ", None));
         }
-        assert_eq!(tidy("\"네\"와 \"아니요\"", "네와 아니요"), "\"네\"와 \"아니요\"");
-        assert_eq!(tidy("\"네\"", "\"응\""), "\"네\"");
+        assert_eq!(tidy("\"네\"와 \"아니요\"", "네와 아니요", "짧게"), "\"네\"와 \"아니요\"");
+        assert_eq!(tidy("\"네\"", "\"응\"", "짧게"), "\"네\"");
         assert!(ask.answer("내일 봐.").change.parts.is_empty());
     }
 

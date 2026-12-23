@@ -83,7 +83,7 @@ pub fn set_up_keyboard() {}
 
 pub fn play_on_keyboard(_playback: Playback) {}
 
-pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str) -> bool {
+pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str, _answer: Option<&str>) -> bool {
     true
 }
 

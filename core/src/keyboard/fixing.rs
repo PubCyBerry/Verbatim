@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     refine::words::fit_josa,
-    rewrite::{self, Change, Instruction},
+    rewrite::{self, Change, Instruction, Turn},
     state::{Segment, SegmentState},
 };
 
@@ -42,6 +42,16 @@ pub enum Miss {
     Unsure,
     /// 화면이 새로 만들어져 지시를 버렸다.
     Turned,
+    /// 규칙이 읽지 못했고, 맡길 언어 모델도 없다.
+    NoWriter,
+    /// 언어 모델이 고치기에는 글이 길다.
+    TooLong,
+    /// 언어 모델이 글을 그대로 두었다.
+    Unchanged,
+    /// 언어 모델의 답을 너무 오래 기다렸다.
+    Late,
+    /// 언어 모델을 실행하지 못했다.
+    Failed(String),
     /// 되돌릴 것이 없다.
     Nothing,
     /// 까닭을 이미 알렸다.
@@ -65,6 +75,11 @@ impl Miss {
             Self::Unanswered => "앱이 답하지 않습니다. 다시 눌러 주세요".to_owned(),
             Self::Unsure => "글이 바뀌었는지 확인하지 못했습니다".to_owned(),
             Self::Turned => "화면이 바뀌어 지시를 버렸습니다".to_owned(),
+            Self::NoWriter => "이런 지시는 앱에서 모델을 받으면 됩니다".to_owned(),
+            Self::TooLong => format!("{}자까지 고칠 수 있습니다", rewrite::LONGEST),
+            Self::Unchanged => "모델이 바꿀 것이 없다고 답했습니다".to_owned(),
+            Self::Late => "오래 걸려서 멈췄습니다".to_owned(),
+            Self::Failed(why) => why.clone(),
             Self::Nothing => "되돌릴 것이 없습니다".to_owned(),
             Self::Told => String::new(),
         }
@@ -105,8 +120,21 @@ struct Heard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Fixed(Box<Fixed>),
+    /// 글자를 찾아 바꾸는 지시가 아니거나, 찾는 말이 글에 없다. 언어 모델이 있으면 맡긴다.
+    Unread(Box<Unread>),
     /// 마지막으로 고친 것을 되돌린다.
     Undo,
+}
+
+/// 규칙이 읽지 못한 지시와, 그 지시로 고칠 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    place: Place,
+    target: String,
+    before: String,
+    said: String,
+    /// 규칙이 찾았지만 글에 없던 말.
+    missing: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,14 +144,57 @@ pub struct Fixed {
     pub undo: Undo,
     /// 바꾼 것을 짧게 적은 글.
     pub summary: String,
+    /// 말한 지시.
+    said: String,
+}
+
+impl Unread {
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn said(&self) -> &str {
+        &self.said
+    }
+
+    /// 맡길 언어 모델이 없을 때 고치지 못한 까닭.
+    pub fn miss(&self) -> Miss {
+        self.missing.clone().map_or(Miss::NoWriter, Miss::Missing)
+    }
+
+    /// 커서 앞의 글 `before`에 고칠 글이 그대로 있는지 여부. `before`는 [`Fixing::reach`]만큼 읽는다.
+    pub fn stands(&self, before: &str) -> bool {
+        before.strip_suffix(self.target.as_str()).is_some_and(|rest| follows(rest, &self.before))
+    }
+
+    pub(super) fn fixed(self, change: Change, summary: String) -> Fixed {
+        let (was, now) = (self.target, change.text.clone());
+        let before = Some(self.before.clone());
+        let swap = Swap { place: self.place, from: was.clone(), to: now.clone(), end: None, before };
+        Fixed { change, swap, undo: Undo { was, now, before: self.before, end: None }, summary, said: self.said }
+    }
 }
 
 impl Fixed {
-    /// 넣을 글을 바꾼다. 대화 앱에서 끝의 마침표를 뺄 때 쓴다.
+    /// 넣을 글에서 끝의 마침표를 뺀다. `text`는 뺀 글이다. 대화 앱에서 쓴다.
     pub fn with_text(mut self, text: &str) -> Self {
         text.clone_into(&mut self.swap.to);
         text.clone_into(&mut self.undo.now);
+        text.clone_into(&mut self.change.text);
+        for part in &mut self.change.parts {
+            part.now = part.now.start.min(text.len())..part.now.end.min(text.len());
+        }
+        self.change.parts.retain(|part| !part.was.is_empty() || !part.now.is_empty());
         self
+    }
+
+    /// 다음 지시에 이어서 넘길 것.
+    pub fn turn(&self) -> Turn {
+        Turn { target: self.swap.from.clone(), said: self.said.clone(), result: self.swap.to.clone() }
     }
 }
 
@@ -256,7 +327,9 @@ impl Fixing {
         if said.is_empty() {
             return Err(if self.told { Miss::Told } else { Miss::Silent });
         }
-        let instruction = rewrite::read(&said, &self.target).ok_or(Miss::Unread)?;
+        let Some(instruction) = rewrite::read(&said, &self.target) else {
+            return Ok(Outcome::Unread(Box::new(self.unread(said, None))));
+        };
         if let Some(count) = rewrite::repeated(&self.target, &instruction) {
             return Err(Miss::Repeated(count));
         }
@@ -266,21 +339,17 @@ impl Fixing {
             Instruction::Remove(what) => what,
             Instruction::Each(_) => &said,
         };
-        let change = rewrite::apply(&self.target, &instruction).ok_or_else(|| Miss::Missing(what.clone()))?;
+        let Some(change) = rewrite::apply(&self.target, &instruction) else {
+            // "비밀번호 얘기는 빼 줘"처럼 뜻으로 가리킨 말일 수 있다.
+            let missing = Some(what.clone());
+            return Ok(Outcome::Unread(Box::new(self.unread(said, missing))));
+        };
         let summary = summary(&instruction, change.parts.len());
-        Ok(Outcome::Fixed(Box::new(self.fixed(change, summary))))
+        Ok(Outcome::Fixed(Box::new(self.unread(said, None).fixed(change, summary))))
     }
 
-    fn fixed(self, change: Change, summary: String) -> Fixed {
-        let (was, now) = (self.target, change.text.clone());
-        let swap = Swap {
-            place: self.place,
-            from: was.clone(),
-            to: now.clone(),
-            end: None,
-            before: Some(self.before.clone()),
-        };
-        Fixed { change, swap, undo: Undo { was, now, before: self.before, end: None }, summary }
+    fn unread(self, said: String, missing: Option<String>) -> Unread {
+        Unread { place: self.place, target: self.target, before: self.before, said, missing }
     }
 }
 
@@ -420,9 +489,13 @@ mod tests {
 
     #[test]
     fn a_miss_says_why() {
-        let miss = |said: &[&str]| say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), said).unwrap_err().text();
+        let miss = |said: &[&str]| match say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), said) {
+            Ok(Outcome::Unread(unread)) => unread.miss().text(),
+            outcome => outcome.unwrap_err().text(),
+        };
+        assert_eq!(miss(&["더 공손하게"]), Miss::NoWriter.text());
         assert_eq!(miss(&[]), "들은 말이 없습니다");
-        assert_eq!(miss(&["더 공손하게"]), "'목요일을 금요일로'처럼 말해 주세요");
+        assert_eq!(Miss::Unread.text(), "'목요일을 금요일로'처럼 말해 주세요");
         assert_eq!(miss(&["수요일을 금요일로 바꿔"]), "'수요일'을 찾지 못했습니다");
         assert_eq!(miss(&["회의는 빼"]), "'회의'를 찾지 못했습니다");
         let twice = say(Fixing::behind("월요일과 월요일", "월요일과 월요일"), &["월요일은 빼"]);

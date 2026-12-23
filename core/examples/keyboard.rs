@@ -8,10 +8,12 @@ use verbatim_core::{
     ipc::Level,
     keyboard::{
         Face,
+        card::Card,
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
         scene::{Caption, Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Shared},
+    rewrite::Part,
 };
 
 struct Svg {
@@ -127,11 +129,11 @@ impl Show {
         });
         self.add("지시를 기다림", 0x1, true, late, |scene| {
             let text = "네, 확인했습니다. 회의는 다음 주 목요일 오후 세 시에 본관 2층 회의실에서 하겠습니다.";
-            scene.set_fixing(Some(Caption::Target(text.to_owned())));
+            scene.set_fixing(Some(Caption::Target(text.to_owned())), 0);
             listen(scene, 1000);
         });
         self.add("지시를 들음", 0x1, true, late, |scene| {
-            scene.set_fixing(Some(Caption::Said("목요일을 금요일로 바꿔".to_owned())));
+            scene.set_fixing(Some(Caption::Said("목요일을 금요일로 바꿔".to_owned())), 0);
             listen(scene, 1000);
         });
         self.add("고친 뒤", 0x1, true, late, |scene| {
@@ -141,6 +143,42 @@ impl Show {
         self.add("고치지 못함", 0x1, true, late, |scene| {
             scene.set_fixable(true, true);
             scene.notify("'목요일을 금요일로'처럼 말해 주세요".to_owned(), 8000);
+        });
+        self.add("생각하는 중", 0x1, true, &[3400], |scene| scene.think("조금 더 공손하게 바꿔 줘".to_owned(), 0));
+        self.add("모델이 고친 뒤", 0x1, true, late, |scene| {
+            scene.set_fixable(true, false);
+            scene.set_fixed(Some("LFM3-1.7B 4.2초".to_owned()));
+            scene.show_card(
+                Some(card(
+                    "내일 회의에 조금 늦을 것 같습니다. 먼저 시작해 주세요.",
+                    &["것 같습니다", "시작해 주세요"],
+                    false,
+                )),
+                None,
+                0,
+            );
+        });
+        self.add("긴 글", 0x1, true, late, |scene| {
+            let text = "안녕하세요. 지난주에 보내 주신 자료는 잘 받았습니다. 검토하는 데 시간이 걸려서 답이 늦었습니다. \
+                        내일 오후까지 의견을 정리해서 보내 드리겠습니다. 더 필요한 것이 있으면 말씀해 주세요. 고맙습니다.";
+            scene.set_fixable(true, false);
+            scene.set_fixed(Some("LFM3-1.7B 12초".to_owned()));
+            scene.show_card(Some(card(text, &["보내 드리겠습니다"], false)), None, 0);
+        });
+        self.add("까닭이 있는 답", 0x1, true, late, |scene| {
+            let note = "이름이 달라졌는지 확인해 주세요: 민수";
+            let card = card("민주 씨, 내일 회의에 조금 늦을 것 같습니다.", &["민주", "것 같습니다"], false);
+            scene.set_fixable(true, false);
+            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()));
+            scene.show_card(Some(card.with_note(Some(note.to_owned()))), None, 0);
+        });
+        self.add("막힌 답", 0x1, true, late, |scene| {
+            let reason = "숫자나 때가 달라졌는지 확인해 주세요: 네 시";
+            scene.show_card(
+                Some(card("내일 네 시에 회의실에서 봬요.", &["네 시", "봬요"], true)),
+                Some(reason.to_owned()),
+                0,
+            );
         });
         self.add("자판에서 선택", 0x1, false, late, |scene| scene.set_fixable(true, true));
         self.add("한글", 0x1, false, late, |scene| {
@@ -175,6 +213,15 @@ impl Show {
         self.add("비밀번호", 0x81, true, late, |_| {});
         self.add("숫자", 0x2, true, late, |_| {});
     }
+}
+
+/// `new`가 새로 넣은 말인 카드.
+fn card(text: &str, new: &[&str], asks: bool) -> Card {
+    let part = |new: &&str| {
+        let start = text.find(*new).expect("the text has it");
+        Part { was: "말".to_owned(), now: start..start + new.len() }
+    };
+    Card { text: text.to_owned(), parts: new.iter().map(part).collect(), asks, note: None }
 }
 
 fn listen(scene: &mut Scene, now: u64) {

@@ -4,6 +4,7 @@
 
 use super::{
     Face,
+    card::{Ink, window},
     paint::{Align, Canvas, Color, Icon, Rect, Type},
     scene::{Caption, Enter, Inside, Scene, Target},
 };
@@ -38,6 +39,7 @@ impl Scene {
         self.draw_strip(canvas, now);
         self.draw_board(canvas, now);
         self.draw_emojis(canvas, now);
+        self.draw_card(canvas, now);
         self.draw_fix(canvas, now);
         self.draw_bar(canvas, now, clock);
         self.draw_languages(canvas, now);
@@ -63,7 +65,7 @@ impl Scene {
             return self.draw_emojis_button(canvas, room, now);
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
-            return self.draw_caption(canvas, caption);
+            return self.draw_caption(canvas, caption, now);
         }
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
@@ -111,23 +113,33 @@ impl Scene {
         canvas.icon(icon, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
     }
 
-    /// 지시를 듣는 동안의 위의 줄. 고칠 글의 끝부분과 글자 수를 보여 주다가, 말하면 들은 지시를 보여 준다.
-    fn draw_caption(&self, canvas: &mut dyn Canvas, caption: &Caption) {
+    /// 글을 고치는 동안의 위의 줄. 고칠 글의 끝부분과 글자 수를 보여 주다가, 말하면 들은 지시를 보여 준다. 언어 모델에 맡기면 지난
+    /// 시간을 함께 보여 준다.
+    fn draw_caption(&self, canvas: &mut dyn Canvas, caption: &Caption, now: u64) {
         let strip = self.strip().inset(self.dp(2.0));
         let mut room = Rect { x: strip.x + self.dp(10.0), w: strip.w - self.dp(20.0), ..strip };
-        let text = match caption {
-            Caption::Said(text) => text.clone(),
+        let (text, note, ink) = match caption {
+            Caption::Said(text) => (text.clone(), None, self.theme.ink),
+            Caption::Reason(text) => (text.clone(), None, self.theme.ink),
             Caption::Target(text) => {
-                let count = format!("{}자", text.chars().count());
-                let at = (room.x + room.w, room.center().1);
-                canvas.text(&count, at, Align::End, self.caption(), self.theme.ink_3);
-                room.w -= canvas.width(&count, self.caption()) + self.dp(12.0);
-                text.split_whitespace().collect::<Vec<_>>().join(" ")
+                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                (line, Some(format!("{}자", text.chars().count())), self.theme.ink_2)
+            }
+            Caption::Thinking { said, since, opening } => {
+                let passed = now.saturating_sub(*since) / 1000;
+                let doing = if *opening { "모델 여는 중" } else { "생각하는 중" };
+                (said.clone(), Some(format!("{doing} {passed}초")), self.theme.ink_2)
             }
         };
-        let ink = if matches!(caption, Caption::Said(_)) { self.theme.ink } else { self.theme.ink_2 };
+        if let Some(note) = note {
+            let at = (room.x + room.w, room.center().1);
+            canvas.text(&note, at, Align::End, self.caption(), self.theme.ink_3);
+            room.w -= canvas.width(&note, self.caption()) + self.dp(12.0);
+        }
         let wide = canvas.width(&text, self.label()) > room.w;
-        let (x, align) = if wide { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
+        // 까닭은 앞부분이, 고칠 글과 지시는 끝부분이 중요하다.
+        let ends = wide && !matches!(caption, Caption::Reason(_));
+        let (x, align) = if ends { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
         canvas.clipped(room, &mut |canvas| canvas.text(&text, (x, room.center().1), align, self.label(), ink));
     }
 
@@ -136,6 +148,68 @@ impl Scene {
         let wide = canvas.width(text, self.label()) > room.w;
         let (x, align) = if wide { (room.x, Align::Start) } else { (room.x + room.w, Align::End) };
         canvas.clipped(room, &mut |canvas| canvas.text(text, (x, room.center().1), align, self.label(), ink));
+    }
+
+    /// 언어 모델이 고친 글. 새로 넣은 말은 바탕을 칠하고, 뺀 말은 줄을 긋는다. 길면 바뀐 곳의 둘레만 보여 준다.
+    fn draw_card(&self, canvas: &mut dyn Canvas, now: u64) {
+        let Some(card) = self.card_shown() else { return };
+        let theme = &self.theme;
+        let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
+        let area = self.card_area();
+        canvas.round_rect(area, self.radius(), theme.key.fade(fade));
+        let kind = Type { size: self.sp(15.0), medium: false };
+        let (side, step) = (self.dp(14.0), kind.size * 1.45);
+        let foot = if card.note.is_some() { self.dp(24.0) } else { 0.0 };
+        let room = Rect { x: area.x + side, w: area.w - 2.0 * side, h: area.h - foot, ..area };
+        let lines = card.lines(room.w, &mut |text| canvas.width(text, kind));
+        let count = (((room.h - self.dp(8.0)) / step) as usize).max(1);
+        let shown = window(&lines, count);
+        let top = room.center().1 - step * (shown.len() as f32 - 1.0) / 2.0;
+        let row = |i: usize| top + step * i as f32;
+        for (i, line) in lines[shown.clone()].iter().enumerate() {
+            for piece in line {
+                let x = room.x + piece.x;
+                let wide = canvas.width(piece.text.trim_end(), kind);
+                let ink = match piece.ink {
+                    Ink::Gone => theme.ink_3,
+                    _ => theme.ink,
+                };
+                if piece.ink == Ink::New {
+                    let back = Rect::new(x - self.dp(1.5), row(i) - step * 0.44, wide + self.dp(3.0), step * 0.88);
+                    canvas.round_rect(back, self.dp(4.0), theme.accent.fade(0.22 * fade));
+                }
+                canvas.text(&piece.text, (x, row(i)), Align::Start, kind, ink.fade(fade));
+                if piece.ink == Ink::Gone {
+                    let line = Rect::new(x, row(i), wide, self.dp(1.0));
+                    canvas.round_rect(line, 0.0, theme.ink_3.fade(fade));
+                }
+            }
+        }
+        if let Some(note) = &card.note {
+            let y = area.y + area.h - foot / 2.0 - self.dp(2.0);
+            let clip = Rect { x: room.x, w: room.w, ..area };
+            canvas.clipped(clip, &mut |canvas| {
+                canvas.text(note, (room.x, y), Align::Start, self.caption(), theme.accent.fade(fade));
+            });
+        }
+        // 앞이나 뒤에 글이 더 있다.
+        let more = [
+            (shown.start > 0, 0, area.x + side / 2.0),
+            (shown.end < lines.len(), shown.len() - 1, area.x + area.w - side / 2.0),
+        ];
+        for (_, i, x) in more.into_iter().filter(|(more, ..)| *more) {
+            canvas.text("…", (x, row(i)), Align::Center, kind, theme.ink_3.fade(fade));
+        }
+        let Some([put, dismiss]) = self.choices() else { return };
+        let buttons = [
+            (put, Icon::Check, Target::Put, theme.ink, theme.on_ink),
+            (dismiss, Icon::Close, Target::Dismiss, theme.fill, theme.ink),
+        ];
+        for (rect, icon, target, back, ink) in buttons {
+            let rect = rect.scaled(mix(1.0, PRESSED, self.touched(target, now)));
+            canvas.round_rect(rect, rect.h / 2.0, back.fade(fade));
+            canvas.icon(icon, rect.center(), self.dp(24.0), ink.fade(fade));
+        }
     }
 
     fn draw_fix(&self, canvas: &mut dyn Canvas, now: u64) {
@@ -344,7 +418,7 @@ impl Scene {
             return;
         }
         let theme = &self.theme;
-        let pressed = self.touched(Target::Mic, now);
+        let pressed = self.touched(Target::Mic, now).max(self.touched(Target::Cease, now));
         let grown = 1.0 + 0.06 * self.pulse.at(now);
         let bar = self.bar(now).scaled(grown * mix(1.0, PRESSED, pressed));
         // 두 색은 동시에 바뀌므로, 누를 수 있는 색에서 듣는 중의 색으로 갈 때 중간의 흐린 색을 거치지 않는다.
@@ -360,7 +434,12 @@ impl Scene {
         canvas.icon(Icon::Mic, (x, y), self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(0.6), theme.on_ink.fade(mic));
 
         let busy = self.inside(Inside::Busy, now) * shown;
-        if busy > 0.0 {
+        if busy > 0.0 && self.thinks() {
+            // 눌러서 멈출 수 있는 것은 이 막대뿐이므로 이름을 적는다.
+            self.draw_busy(canvas, (x - self.dp(34.0), y), busy);
+            let at = (x + self.dp(6.0), y);
+            canvas.text("멈추기", at, Align::Start, self.label(), theme.ink.fade(busy));
+        } else if busy > 0.0 {
             self.draw_busy(canvas, (x, y), busy);
         }
         let message = self.inside(Inside::Message, now) * shown;

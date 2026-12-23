@@ -123,7 +123,7 @@ fn narrowed(target: &str, place: Range<usize>, to: &str) -> Range<usize> {
 /// "박민재, 이서연, 최도윤입니다"에서 `place`에 있는 끝의 이름을 빼는 방법. 뺄 범위가 시작하는 자리와, 앞의 이름에 맞춘 뒷말이다.
 ///
 /// 앞에 이름 둘이 쉼표로 이어져 있지 않으면 `None`이다. "지금, 회의가"의 "지금"처럼 하나만으로는 이름인지 알 수 없다.
-fn last_of_list(target: &str, place: &Range<usize>, tail: &str) -> Option<(usize, String)> {
+pub fn last_of_list(target: &str, place: &Range<usize>, tail: &str) -> Option<(usize, String)> {
     let before = target[..place.start].trim_end().strip_suffix(',')?;
     let name = before.rsplit(|c: char| c.is_whitespace() || c == ',').next().filter(|name| !name.is_empty())?;
     let more = before.strip_suffix(name)?.trim_end().ends_with(',');

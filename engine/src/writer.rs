@@ -38,21 +38,38 @@ impl Writer {
         self.0.prepare(&turns(opening), thinking, aborted).map(|_| ()).map_err(|e| e.to_string())
     }
 
-    /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 도중에 멈추면 `None`. `Done::total_ms`는 이 함수에서 걸린 시간이다.
+    /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 시킨 문장의 수를 지키지 않았으면 한 번 더 묻는다.
+    /// 도중에 멈추면 `None`. `Done::total_ms`는 이 함수에서 걸린 시간이다.
     pub fn answer(
         &mut self,
         ask: &Ask,
         aborted: &dyn Fn() -> bool,
         on_step: &mut dyn FnMut(Step),
     ) -> std::result::Result<Option<Done>, Failure> {
-        let too_long = |e: &verbatim_nn::Error| e.is::<TooLong>();
-        let failure =
-            |e: verbatim_nn::Error| if too_long(&e) { Failure::TooLong } else { Failure::Broken(e.to_string()) };
         let mut shorter = None;
-        if self.0.room(&question(ask, &turns(&ask.messages))).is_err_and(|e| too_long(&e)) {
+        if self.0.room(&question(ask, &turns(&ask.messages))).is_err_and(|e| e.is::<TooLong>()) {
             shorter = ask.alone();
         }
         let ask = shorter.as_ref().unwrap_or(ask);
+        let Some(first) = self.answer_once(ask, aborted, on_step)? else { return Ok(None) };
+        let Some(again) = ask.again(&first.text) else { return Ok(Some(first)) };
+        let second = match self.answer_once(&again, aborted, on_step) {
+            Ok(Some(second)) => second,
+            Ok(None) => return Ok(None),
+            // 두 번째가 실패해도 처음의 답은 쓸 수 있다.
+            Err(_) => return Ok(Some(first)),
+        };
+        let (thinking_ms, total_ms) = (first.thinking_ms + second.thinking_ms, first.total_ms + second.total_ms);
+        let chosen = if ask.better(&first.text, &second.text) == second.text { second } else { first };
+        Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
+    }
+
+    fn answer_once(
+        &mut self,
+        ask: &Ask,
+        aborted: &dyn Fn() -> bool,
+        on_step: &mut dyn FnMut(Step),
+    ) -> std::result::Result<Option<Done>, Failure> {
         let turns = turns(&ask.messages);
         let question = question(ask, &turns);
         let mut last = Step::Reading;
@@ -79,6 +96,10 @@ impl Writer {
             total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,
         }))
     }
+}
+
+fn failure(e: verbatim_nn::Error) -> Failure {
+    if e.is::<TooLong>() { Failure::TooLong } else { Failure::Broken(e.to_string()) }
 }
 
 fn question<'a>(ask: &'a Ask, turns: &'a [Turn<'a>]) -> Question<'a> {

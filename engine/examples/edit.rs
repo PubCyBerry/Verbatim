@@ -114,21 +114,30 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
             return Ok(json!({ "by": "none", "miss": format!("too long: {length}"), "final": target }));
         }
     };
-    let turns = turns(&ask);
     if options.tokens {
-        return Ok(json!({ "tokens": chat.prompt(&turns, ask.thought.is_some()) }));
+        return Ok(json!({ "tokens": chat.prompt(&turns(&ask), ask.thought.is_some()) }));
     }
-    let question = Question {
-        turns: &turns,
-        fixed: ask.fixed,
-        thinking: options.think.unwrap_or(ask.thought),
-        source: target,
-        limit: None,
-        sampling: Some(Sampling::GREEDY),
-        seed: options.seed,
-    };
     let started = Instant::now();
-    let made = chat.answer(&question, &mut Listener { aborted: &|| false, piece: &mut |_| {} })?;
+    let mut answer = |ask: &Ask| {
+        let question = Question {
+            turns: &turns(ask),
+            fixed: ask.fixed,
+            thinking: options.think.unwrap_or(ask.thought),
+            source: target,
+            limit: None,
+            sampling: Some(Sampling::GREEDY),
+            seed: options.seed,
+        };
+        chat.answer(&question, &mut Listener { aborted: &|| false, piece: &mut |_| {} })
+    };
+    let mut made = answer(&ask)?;
+    let mut first = None;
+    if let Some(again) = ask.again(&made.text) {
+        let second = answer(&again)?;
+        if ask.better(&made.text, &second.text) == second.text {
+            first = Some(std::mem::replace(&mut made, second).text);
+        }
+    }
     let seconds = started.elapsed().as_secs_f64();
     let answer = ask.answer(&made.text);
     let changed = !answer.change.parts.is_empty();
@@ -136,6 +145,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
     Ok(json!({
         "by": "model",
         "miss": missing.then_some("missing"),
+        "first": first,
         "answer": made.text,
         "thought": made.thought,
         "thought_tokens": made.tokens.thinking,
