@@ -150,7 +150,8 @@ impl Controller {
         self.view.update(|s| item.show(s, Some(started)));
         spawn("verbatim-download", move || {
             let report = |transfer| self.view.update(|s| item.show(s, Some(transfer)));
-            let watch = Watch { cancel: &cancel, report: &report, free_only };
+            let metered: Option<&dyn Fn() -> bool> = if free_only { Some(&platform::is_metered) } else { None };
+            let watch = Watch { cancel: &cancel, report: &report, metered };
             let result = match item {
                 Item::Model(model) => self.files.download(model, &watch),
                 Item::Npu(npu) => self.files.download_npu(npu, &watch),

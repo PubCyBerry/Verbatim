@@ -61,7 +61,7 @@ pub fn get(request: &Request) -> Result<Answer> {
         let url = env.new_string(url)?;
         let url = env.new_object("java/net/URL", "(Ljava/lang/String;)V", &[(&url).into()])?;
         let connection = if free_only {
-            // 확인한 연결로만 주고받는다. 도중에 끊겨도 모바일 데이터로 넘어가지 않고 오류가 난다.
+            // 확인한 연결로만 주고받는다. 그 연결이 끊기면 모바일 데이터로 넘어가지 않고 오류가 난다. VPN은 아래의 연결이 바뀌어도 끊기지 않으므로 받는 쪽이 `is_metered`로 다시 확인한다.
             let network = match active(env, context)? {
                 Active::None => return Ok(Err(Reason::Network)),
                 Active::Metered => return Ok(Err(Reason::Metered)),

@@ -281,7 +281,7 @@ mod tests {
         let (part, path) = (dir.path().join("encoder.bin.part"), dir.path().join("encoder.bin"));
         let run = |bytes: &[u8], sha256, cancel| {
             fs::write(&part, bytes).unwrap();
-            let watch = Watch { cancel: &AtomicBool::new(cancel), report: &|_| {}, free_only: false };
+            let watch = Watch { cancel: &AtomicBool::new(cancel), report: &|_| {}, metered: None };
             let result = unpack(&source(sha256), &part, &path, &watch);
             // 풀다 만 파일은 언제나 남기지 않는다.
             assert_eq!(

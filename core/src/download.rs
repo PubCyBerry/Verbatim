@@ -1,6 +1,7 @@
 //! 파일 내려받기. 앱은 모델을, xtask는 빌드에 쓰는 파일을 받는다.
 
 use std::{
+    cell::Cell,
     error::Error,
     fmt::{self, Display, Formatter},
     fs::{self, File},
@@ -22,7 +23,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Network,
-    /// 데이터 요금이 드는 연결만 있어 받지 않았다. [`Watch::free_only`]일 때만 생긴다.
+    /// 데이터 요금이 드는 연결만 있어 받지 않았다. [`Watch::metered`]가 있을 때만 생긴다.
     Metered,
     Space,
     Server,
@@ -121,6 +122,9 @@ const GIVE_UP_AFTER: Duration = Duration::from_secs(600);
 /// 기다리는 동안 멈추라고 했는지 확인하는 간격.
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 
+/// 받는 동안 요금이 드는 연결로 바뀌었는지 확인하는 간격.
+const CHECK_COST_EVERY: Duration = Duration::from_secs(1);
+
 /// 진행 상황을 알리는 간격.
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
@@ -128,8 +132,8 @@ const REPORT_EVERY: Duration = Duration::from_millis(500);
 pub struct Watch<'a> {
     pub cancel: &'a AtomicBool,
     pub report: &'a dyn Fn(Transfer),
-    /// [`Request::free_only`]
-    pub free_only: bool,
+    /// 지금 데이터 요금이 드는 연결을 쓰는지 알려 주는 함수. 있으면 요금이 들지 않는 연결로만 받고, 없으면 어느 연결로든 받는다.
+    pub metered: Option<&'a dyn Fn() -> bool>,
 }
 
 impl Watch<'_> {
@@ -160,7 +164,7 @@ pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &W
         // 파일 전체를 받을 때는 서버가 Range를 무시해도 처음부터 받으면 된다. 파일의 일부를 받을 때는 그럴 수 없다.
         let whole_file = start == 0;
         let range = (!whole_file || done > 0).then(|| format!("bytes={}-{}", start + done, start + total - 1));
-        let incoming = Incoming::request(get, url.to_owned(), range, watch.free_only);
+        let incoming = Incoming::request(get, url.to_owned(), range, watch.metered.is_some());
         let Piece::Answer { status, whole } = incoming.next(watch)? else {
             return Err("the download thread skipped the answer".into());
         };
@@ -264,7 +268,11 @@ pub fn get(request: &Request) -> Result<Answer> {
 ///
 /// 연결하거나 읽는 동안에는 제한 시간까지 멈출 수 없다. 받는 일을 따로 맡겨 두면 취소했을 때 기다리지 않고 돌아올 수 있다. 맡은
 /// 스레드는 받을 쪽이 없어진 것을 알거나 제한 시간이 지나면 연결을 닫고 끝난다.
-struct Incoming(Receiver<Result<Piece>>);
+struct Incoming {
+    pieces: Receiver<Result<Piece>>,
+    /// 연결에 요금이 드는지 마지막으로 확인한 때.
+    cost_checked: Cell<Instant>,
+}
 
 enum Piece {
     /// 맨 처음에 한 번 온다. 내용은 [`Answer`]와 같다.
@@ -307,14 +315,15 @@ impl Incoming {
                 }
             }
         });
-        Self(pieces)
+        Self { pieces, cost_checked: Cell::new(Instant::now()) }
     }
 
-    /// 다음 조각을 기다린다. 멈추라고 했으면 바로 오류를 돌려준다.
+    /// 다음 조각을 기다린다. 멈추라고 했거나 요금이 드는 연결로 바뀌었으면 오류를 돌려준다.
     fn next(&self, watch: &Watch) -> Result<Piece> {
         loop {
             watch.keep_going()?;
-            match self.0.recv_timeout(CHECK_EVERY) {
+            self.check_cost(watch)?;
+            match self.pieces.recv_timeout(CHECK_EVERY) {
                 Ok(Ok(piece)) => return Ok(piece),
                 Ok(Err(e)) if Reason::of(&*e) == Reason::Metered => return Err(e),
                 Ok(Err(e)) => return Err(Failure::new(Reason::Network, e).into()),
@@ -322,6 +331,16 @@ impl Incoming {
                 Err(RecvTimeoutError::Disconnected) => return Err("the download thread stopped".into()),
             }
         }
+    }
+
+    /// VPN의 연결은 그 아래의 Wi-Fi가 모바일 데이터로 바뀌어도 끊기지 않으므로 받는 도중에도 확인한다.
+    fn check_cost(&self, watch: &Watch) -> Result<()> {
+        let Some(metered) = watch.metered else { return Ok(()) };
+        if self.cost_checked.get().elapsed() < CHECK_COST_EVERY {
+            return Ok(());
+        }
+        self.cost_checked.set(Instant::now());
+        if metered() { Err(Failure::new(Reason::Metered, "the connection became metered").into()) } else { Ok(()) }
     }
 }
 
@@ -384,7 +403,7 @@ mod tests {
     }
 
     fn quiet(cancel: &AtomicBool) -> Watch<'_> {
-        Watch { cancel, report: &|_| {}, free_only: false }
+        Watch { cancel, report: &|_| {}, metered: None }
     }
 
     #[test]
@@ -395,7 +414,7 @@ mod tests {
         let (url, server) = serve("206 Partial Content", b"world".to_vec());
         let reports = RefCell::new(Vec::new());
         let report = |t: Transfer| reports.borrow_mut().push(t.done_bytes);
-        fetch(get, &url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report, free_only: false })
+        fetch(get, &url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report, metered: None })
             .unwrap();
         assert_eq!(server.join().unwrap().as_deref(), Some("bytes=6-10"));
         assert_eq!(fs::read(&part).unwrap(), b"hello world");
@@ -538,7 +557,7 @@ mod tests {
         };
         let clock = Clock { now: &|| now.get(), sleep: &sleep };
         let report = |transfer| reports.borrow_mut().push(transfer);
-        let watch = Watch { cancel: &cancel, report: &report, free_only: false };
+        let watch = Watch { cancel: &cancel, report: &report, metered: None };
         let attempt = || {
             tries.borrow_mut().push(now.get().as_secs_f64());
             let count = tries.borrow().len();
@@ -626,12 +645,81 @@ mod tests {
             Err(Failure::new(reason, "refused").into())
         };
         let dir = tempdir().unwrap();
-        for (free_only, expected) in [(true, Reason::Metered), (false, Reason::Network)] {
+        let free: &dyn Fn() -> bool = &|| false;
+        for (metered, expected) in [(Some(free), Reason::Metered), (None, Reason::Network)] {
             let cancel = AtomicBool::new(false);
-            let watch = Watch { free_only, ..quiet(&cancel) };
+            let watch = Watch { metered, ..quiet(&cancel) };
             let error = fetch(get, "", 0, 9, &dir.path().join("file.part"), &watch).unwrap_err();
             assert_eq!(Reason::of(&*error), expected);
         }
+    }
+
+    /// 조금씩 끝없이 보내거나, 앞부분만 보내고 멈춘 서버.
+    struct Slow {
+        endless: bool,
+        sent: bool,
+    }
+
+    impl Read for Slow {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.sent {
+                thread::sleep(if self.endless { Duration::from_millis(50) } else { Duration::from_secs(20) });
+            }
+            self.sent = true;
+            buffer[0] = b'a';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_connection_that_starts_to_cost_is_left_midway() {
+        let flowing: Get =
+            |_| Ok(Answer { status: 200, whole: Some(900), body: Box::new(Slow { endless: true, sent: false }) });
+        let stalled: Get =
+            |_| Ok(Answer { status: 200, whole: Some(900), body: Box::new(Slow { endless: false, sent: false }) });
+        for get in [flowing, stalled] {
+            let dir = tempdir().unwrap();
+            let part = dir.path().join("file.part");
+            let cancel = AtomicBool::new(false);
+            let checks = Cell::new(0);
+            // 두 번째로 확인할 때 바뀌어 있다.
+            let metered = || {
+                checks.set(checks.get() + 1);
+                checks.get() == 2
+            };
+            let started = Instant::now();
+            let watch = Watch { metered: Some(&metered), ..quiet(&cancel) };
+            let error = fetch(get, "", 0, 900, &part, &watch).unwrap_err();
+            assert_eq!(Reason::of(&*error), Reason::Metered);
+            assert_eq!(checks.get(), 2);
+            assert!(started.elapsed() >= CHECK_COST_EVERY * 2);
+            assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+            assert!(size(&part) > 0);
+        }
+    }
+
+    #[test]
+    fn a_download_left_midway_goes_on_when_the_connection_is_free_again() {
+        static REQUESTS: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
+        let get: Get = |request| {
+            let mut requests = REQUESTS.lock().unwrap();
+            requests.push(request.range.map(str::to_owned));
+            Ok(if requests.len() == 1 {
+                Answer { status: 200, whole: Some(3), body: Box::new(Slow { endless: false, sent: false }) }
+            } else {
+                Answer { status: 206, whole: Some(3), body: Box::new(&b"bc"[..]) }
+            })
+        };
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        let cancel = AtomicBool::new(false);
+        let waits = RefCell::new(Vec::new());
+        let report = |transfer: Transfer| waits.borrow_mut().extend(transfer.waiting);
+        let watch = Watch { cancel: &cancel, report: &report, metered: Some(&|| true) };
+        fetch_patiently(get, "", 0, 3, &part, &watch).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), b"abc");
+        assert_eq!(*waits.borrow(), [Wait::Free]);
+        assert_eq!(*REQUESTS.lock().unwrap(), [None, Some("bytes=1-2".to_owned())]);
     }
 
     #[test]
