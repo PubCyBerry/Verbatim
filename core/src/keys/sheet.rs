@@ -73,6 +73,11 @@ impl Sheet {
         self.composer.text()
     }
 
+    /// 커서가 입력란의 맨 앞에 있어 지울 글이 없는지 여부. 알 수 없으면 거짓이다.
+    pub fn is_empty(&self) -> bool {
+        self.at == Some(0) && !self.selected
+    }
+
     /// 입력란의 첫머리까지 알고 있는지 여부.
     fn whole(&self) -> bool {
         let composed = units(&self.composed());

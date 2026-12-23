@@ -13,7 +13,7 @@ use crate::{
     catalog::LANGUAGES,
     haptic::Haptic,
     ipc::Level,
-    keys::{self, Action, Board, Code, Cursor, Editor, Key, Keys, Kind, Layer, Shared, emoji},
+    keys::{self, Action, Board, Code, Cursor, Editor, Erasing, Key, Keys, Kind, Layer, Shared, emoji},
     spring::{GLIDE, MORPH, SNAP, STRETCH, Spring, TOUCH},
 };
 
@@ -206,6 +206,9 @@ impl Tap {
     }
 }
 
+/// 지우기를 누르고 있는 동안 글자를 지울 때의 진동 간격(ms). 글자는 이보다 자주 지워지기도 하지만, 진동이 이어지면 뭉개진다.
+const RUMBLE: u64 = 80;
+
 /// 화면 밖에서 할 일.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
@@ -315,6 +318,8 @@ pub struct Scene {
     pub(super) card: Option<Card>,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
     quiet: Option<u64>,
+    /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
+    rumble: Option<u64>,
     /// 마지막으로 들은 것이 글을 고치는 지시인지 여부.
     ordered: bool,
     /// 듣기가 끝난 직후라 버튼을 받지 않는 시각의 끝.
@@ -407,6 +412,7 @@ impl Scene {
             ready: none,
             live: none,
             pulse: none,
+            rumble: None,
             wave: Wave::default(),
             busy: 0,
             busy_next: None,
@@ -1246,16 +1252,41 @@ impl Scene {
         let words = self.fingers.iter().filter(|finger| matches!(finger.target, Some(Target::Suggestion(_))));
         let forget = words.map(|finger| finger.since + FORGET).min();
         let notice = self.notice.as_ref().map(|(_, until)| *until);
-        [self.keys.wake(), self.wave.wake(), self.busy_next, self.quiet, self.settling, self.clear, forget, notice]
-            .into_iter()
-            .flatten()
-            .min()
+        let rumble = self.rumble;
+        [
+            self.keys.wake(),
+            rumble,
+            self.wave.wake(),
+            self.busy_next,
+            self.quiet,
+            self.settling,
+            self.clear,
+            forget,
+            notice,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub fn tick(&mut self, now: u64) {
         let due = |at: Option<u64>| at.is_some_and(|at| at <= now);
         if due(self.keys.wake()) {
+            let erased = self.keys.erases(now);
             self.with_keys(now, |keys| keys.tick(now));
+            match erased {
+                Some(Erasing::Letter) => self.rumble = self.rumble.or(Some(now)),
+                // 낱말은 천천히 지워지므로 지울 때마다 울린다. 글자를 지우며 울릴 차례가 남았으면 그때 한 번만 울린다.
+                Some(Erasing::Word) if self.rumble.is_none() => self.orders.push(Order::Tap(Tap::Delete)),
+                _ => {}
+            }
+        }
+        if due(self.rumble) {
+            let erasing = self.keys.erasing();
+            self.rumble = (erasing == Some(Erasing::Letter)).then_some(now + RUMBLE);
+            if erasing.is_some() {
+                self.orders.push(Order::Tap(Tap::Delete));
+            }
         }
         self.dirty |= self.wave.tick(now);
         if due(self.busy_next) {
@@ -1732,7 +1763,6 @@ impl Scene {
             Code::Delete => "지우기",
             Code::Space => "띄어쓰기",
             Code::Enter => self.enter.name(),
-            Code::Layer(Layer::Emoji) => "이모지",
             Code::Layer(Layer::Pad) => "숫자판",
             Code::Layer(Layer::More) => "기호 더 보기",
             Code::Layer(Layer::Voice) => "음성 판",

@@ -110,6 +110,13 @@ impl Popup {
     }
 }
 
+/// 지우기를 누르고 있어 되풀이해 지우는 것.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Erasing {
+    Letter,
+    Word,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Touch {
     finger: i32,
@@ -431,6 +438,27 @@ impl Keys {
             _ => None,
         };
         self.touches.iter().filter_map(due).min()
+    }
+
+    /// 지우기를 누르고 있으면 다음에 지울 것과 그 시각. 더 지울 글이 없으면 `None`.
+    fn next_erase(&self) -> Option<(Erasing, u64)> {
+        let next = |touch: &Touch| match touch.state {
+            Press::Erase { count, next } => {
+                Some((if count >= LETTERS { Erasing::Word } else { Erasing::Letter }, next))
+            }
+            _ => None,
+        };
+        self.touches.iter().find_map(next).filter(|_| !self.sheet.is_empty())
+    }
+
+    /// `now`에 [`Self::tick`]을 부르면 지울 것. 아직 지울 차례가 아니면 `None`.
+    pub fn erases(&self, now: u64) -> Option<Erasing> {
+        self.next_erase().filter(|(_, next)| *next <= now).map(|(erasing, _)| erasing)
+    }
+
+    /// 지우기를 누르고 있으면 다음에 지울 것.
+    pub fn erasing(&self) -> Option<Erasing> {
+        self.next_erase().map(|(erasing, _)| erasing)
     }
 
     /// 길게 누른 키와 되풀이하는 지우기를 처리한다. 시각이 되기 전에 부르면 아무 일도 하지 않는다.
