@@ -22,6 +22,9 @@ use crate::{
     transcript::Transcript,
 };
 
+/// 앞 창에 이어지는 음성이 이보다 짧으면 버린다(16 kHz 샘플 수). 나머지가 침묵인 창에서는 말하지 않은 글이 나온다.
+const TAIL: usize = 8_000;
+
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options<'a> {
@@ -144,11 +147,12 @@ impl Session {
         self.history.use_prompt(&[&vocabulary[..], language.as_slice()].concat());
         let started = Instant::now();
         // 30초가 안 되는 음성은 뒤를 침묵으로 채운다.
-        let frames = self.mel.compute(pcm, self.config.samples, &mut self.features)?;
+        self.mel.compute(pcm, self.config.samples, &mut self.features)?;
         out.times.mel = started.elapsed();
 
         let mut tokens = Vec::new();
-        for (index, start) in (0..frames).step_by(self.config.window).enumerate() {
+        for index in 0..windows(pcm.len(), self.config.samples) {
+            let start = index * self.config.window;
             let started = Instant::now();
             let encoded = self.encode(start, stop, &mut out.failures)?;
             out.times.encoder += started.elapsed();
@@ -253,10 +257,32 @@ impl Session {
     }
 }
 
+/// 음성 `samples`개를 `window`개씩 나눠 전사할 때의 창의 수.
+fn windows(samples: usize, window: usize) -> usize {
+    (samples / window + usize::from(samples % window >= TAIL)).max(1)
+}
+
 fn load_decoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Decoder> {
     gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, config, pool))
 }
 
 fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {
     gguf.part(store::ENCODER, pool, |pool| Encoder::load(gguf, config, pool))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TAIL, windows};
+
+    #[test]
+    fn a_short_tail_has_no_window() {
+        const WINDOW: usize = 480_000;
+        // VAD는 512샘플마다 보므로 30초에서 나눈 구간은 160샘플이나 256샘플이 더 길다.
+        for samples in [0, 1, WINDOW, WINDOW + 160, WINDOW + 256, WINDOW + TAIL - 1] {
+            assert_eq!(windows(samples, WINDOW), 1, "{samples}");
+        }
+        assert_eq!(windows(WINDOW + TAIL, WINDOW), 2);
+        assert_eq!(windows(2 * WINDOW + 256, WINDOW), 2);
+        assert_eq!(windows(3 * WINDOW - 1, WINDOW), 3);
+    }
 }
