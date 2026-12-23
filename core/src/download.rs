@@ -6,7 +6,10 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +26,8 @@ pub enum Reason {
     Metered,
     Space,
     Server,
+    /// 서버의 파일이 받으려던 것과 크기가 다르다.
+    Changed,
     /// 받은 파일이 원본과 다르다.
     Damaged,
     Other,
@@ -46,6 +51,7 @@ impl Reason {
             Self::Metered => "Wi-Fi가 끊겨 받기를 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
             Self::Space => "저장 공간이 부족해 받기를 멈췄습니다",
             Self::Server => "서버에 문제가 있어 받지 못했습니다",
+            Self::Changed => "서버의 파일이 바뀌어 받지 못했습니다. 앱을 업데이트해 주세요",
             Self::Damaged => "받은 파일이 손상되어 지웠습니다",
             Self::Other => "파일을 받지 못했습니다",
         }
@@ -77,7 +83,19 @@ impl Error for Failure {}
 pub struct Answer {
     /// HTTP 상태 코드.
     pub status: u16,
+    /// 서버에 있는 파일 전체의 크기. 서버가 알려 주지 않으면 `None`.
+    pub whole: Option<u64>,
     pub body: Box<dyn Read>,
+}
+
+/// 답의 header에서 파일 전체의 크기를 읽는다. 일부만 보낸 답의 `Content-Length`는 그 일부의 크기다.
+pub fn whole_size(status: u16, content_range: Option<&str>, content_length: Option<&str>) -> Option<u64> {
+    let size = match status {
+        200 => content_length?,
+        206 => content_range?.rsplit_once('/')?.1,
+        _ => return None,
+    };
+    size.trim().parse().ok()
 }
 
 pub struct Request<'a> {
@@ -142,18 +160,22 @@ pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &W
         // 파일 전체를 받을 때는 서버가 Range를 무시해도 처음부터 받으면 된다. 파일의 일부를 받을 때는 그럴 수 없다.
         let whole_file = start == 0;
         let range = (!whole_file || done > 0).then(|| format!("bytes={}-{}", start + done, start + total - 1));
-        let request = Request { url, range: range.as_deref(), free_only: watch.free_only };
-        let Answer { status, body } = get(&request).map_err(|e| match Reason::of(&*e) {
-            Reason::Metered => e,
-            _ => Failure::new(Reason::Network, e).into(),
-        })?;
+        let incoming = Incoming::request(get, url.to_owned(), range, watch.free_only);
+        let Piece::Answer { status, whole } = incoming.next(watch)? else {
+            return Err("the download thread skipped the answer".into());
+        };
+        if let Some(whole) = whole.filter(|&whole| whole_file && whole != total) {
+            return Err(Failure::new(Reason::Changed, format!("the file has {whole} bytes, not {total}")).into());
+        }
         match status {
             206 => {}
             200 if whole_file => done = 0,
             200 => return Err(Failure::new(Reason::Server, "the server ignores ranges").into()),
+            // 받은 만큼보다 짧은 파일로 바뀌었다.
+            416 => return Err(Failure::new(Reason::Changed, "the range is out of the file").into()),
             code => return Err(Failure::new(Reason::Server, format!("HTTP {code}")).into()),
         }
-        receive(body, done, total, part, watch)?;
+        receive(&incoming, done, total, part, watch)?;
     }
     match size(part) {
         size if size == total => Ok(()),
@@ -232,11 +254,79 @@ pub fn get(request: &Request) -> Result<Answer> {
         request = request.header("Range", range);
     }
     let response = request.call()?;
-    Ok(Answer { status: response.status().as_u16(), body: Box::new(response.into_body().into_reader()) })
+    let status = response.status().as_u16();
+    let header = |name| response.headers().get(name).and_then(|value| value.to_str().ok());
+    let whole = whole_size(status, header("Content-Range"), header("Content-Length"));
+    Ok(Answer { status, whole, body: Box::new(response.into_body().into_reader()) })
 }
 
-/// `input`을 `part`의 `done`번째 바이트부터 적는다.
-fn receive(mut input: impl Read, mut done: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
+/// 다른 스레드가 요청하고 받은 것.
+///
+/// 연결하거나 읽는 동안에는 제한 시간까지 멈출 수 없다. 받는 일을 따로 맡겨 두면 취소했을 때 기다리지 않고 돌아올 수 있다. 맡은
+/// 스레드는 받을 쪽이 없어진 것을 알거나 제한 시간이 지나면 연결을 닫고 끝난다.
+struct Incoming(Receiver<Result<Piece>>);
+
+enum Piece {
+    /// 맨 처음에 한 번 온다. 내용은 [`Answer`]와 같다.
+    Answer {
+        status: u16,
+        whole: Option<u64>,
+    },
+    Data(Vec<u8>),
+    End,
+}
+
+impl Incoming {
+    fn request(get: Get, url: String, range: Option<String>, free_only: bool) -> Self {
+        /// 파일에 쓰는 것이 늦어질 때 미리 받아 두는 조각의 수.
+        const AHEAD: usize = 8;
+        let (sender, pieces) = sync_channel(AHEAD);
+        thread::spawn(move || {
+            let mut body = match get(&Request { url: &url, range: range.as_deref(), free_only }) {
+                Ok(Answer { status, whole, body }) => {
+                    if sender.send(Ok(Piece::Answer { status, whole })).is_err() {
+                        return;
+                    }
+                    body
+                }
+                Err(e) => return drop(sender.send(Err(e))),
+            };
+            loop {
+                let mut buffer = vec![0; 1 << 16];
+                let piece = match body.read(&mut buffer) {
+                    Ok(0) => return drop(sender.send(Ok(Piece::End))),
+                    Ok(n) => {
+                        buffer.truncate(n);
+                        Ok(Piece::Data(buffer))
+                    }
+                    Err(e) => Err(e.into()),
+                };
+                let failed = piece.is_err();
+                if sender.send(piece).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Self(pieces)
+    }
+
+    /// 다음 조각을 기다린다. 멈추라고 했으면 바로 오류를 돌려준다.
+    fn next(&self, watch: &Watch) -> Result<Piece> {
+        loop {
+            watch.keep_going()?;
+            match self.0.recv_timeout(CHECK_EVERY) {
+                Ok(Ok(piece)) => return Ok(piece),
+                Ok(Err(e)) if Reason::of(&*e) == Reason::Metered => return Err(e),
+                Ok(Err(e)) => return Err(Failure::new(Reason::Network, e).into()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err("the download thread stopped".into()),
+            }
+        }
+    }
+}
+
+/// 받은 것을 `part`의 `done`번째 바이트부터 적는다.
+fn receive(incoming: &Incoming, mut done: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
     let mut file = File::options().create(true).write(true).truncate(false).open(part)?;
     file.set_len(done)?;
     file.seek(SeekFrom::Start(done))?;
@@ -244,17 +334,19 @@ fn receive(mut input: impl Read, mut done: u64, total: u64, part: &Path, watch: 
         (watch.report)(Transfer { done_bytes, total_bytes: total, bytes_per_sec, ..Transfer::default() });
     };
     report(done, 0);
-    let mut buffer = vec![0; 1 << 16];
     let (mut since, mut received) = (Instant::now(), 0);
     loop {
-        watch.keep_going()?;
-        let n = input.read(&mut buffer).map_err(|e| Failure::new(Reason::Network, e))?;
-        if n == 0 {
-            return Ok(());
+        let Piece::Data(data) = incoming.next(watch)? else { return Ok(()) };
+        let n = data.len() as u64;
+        if done + n > total {
+            // 크기를 알려 주지 않는 서버다. 받은 것은 다른 파일이므로 남기지 않는다.
+            drop(file);
+            fs::remove_file(part)?;
+            return Err(Failure::new(Reason::Changed, format!("the file is longer than {total} bytes")).into());
         }
-        file.write_all(&buffer[..n])?;
-        done += n as u64;
-        received += n as u64;
+        file.write_all(&data)?;
+        done += n;
+        received += n;
         let elapsed = since.elapsed();
         if elapsed >= REPORT_EVERY {
             report(done, (received as f64 / elapsed.as_secs_f64()) as u64);
@@ -335,11 +427,69 @@ mod tests {
     fn a_short_answer_keeps_what_arrived() {
         let dir = tempdir().unwrap();
         let part = dir.path().join("file.part");
-        let (url, server) = serve("200 OK", b"abc".to_vec());
-        let error = fetch(get, &url, 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err().to_string();
-        server.join().unwrap();
+        let get: Get = |_| Ok(Answer { status: 200, whole: Some(9), body: Box::new(&b"abc"[..]) });
+        let error = fetch(get, "", 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err().to_string();
         assert!(error.contains("3 / 9"), "{error}");
         assert_eq!(size(&part), 3);
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_can_be_canceled_at_once() {
+        struct Silent;
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                thread::sleep(Duration::from_secs(20));
+                Ok(0)
+            }
+        }
+        // 연결할 때와 읽을 때 응답이 없다.
+        let connecting: Get = |_| {
+            thread::sleep(Duration::from_secs(20));
+            Err("timeout".into())
+        };
+        let reading: Get = |_| Ok(Answer { status: 200, whole: Some(9), body: Box::new(Silent) });
+        for get in [connecting, reading] {
+            let dir = tempdir().unwrap();
+            let cancel = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(200));
+                    cancel.store(true, Ordering::Relaxed);
+                });
+                let started = Instant::now();
+                assert!(fetch_patiently(get, "", 0, 9, &dir.path().join("file.part"), &quiet(&cancel)).is_err());
+                assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+            });
+        }
+    }
+
+    #[test]
+    fn a_file_of_another_size_is_not_received_again_and_again() {
+        assert_eq!(whole_size(200, None, Some("12")), Some(12));
+        assert_eq!(whole_size(206, Some("bytes 5-8/12"), Some("4")), Some(12));
+        assert_eq!(whole_size(206, Some("bytes 5-8/*"), Some("4")), None);
+        assert_eq!(whole_size(206, None, Some("4")), None);
+        // 처음부터 받을 때와 이어 받을 때, 크기를 알려 줄 때와 알려 주지 않을 때.
+        let longer: Get = |_| Ok(Answer { status: 200, whole: Some(12), body: Box::new(&b"longer file."[..]) });
+        let silent: Get = |_| Ok(Answer { status: 200, whole: None, body: Box::new(&b"longer file."[..]) });
+        let resumed: Get = |_| Ok(Answer { status: 206, whole: Some(12), body: Box::new(&b"file"[..]) });
+        let shorter: Get = |_| Ok(Answer { status: 416, whole: None, body: Box::new(io::empty()) });
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        for (get, before, after) in
+            [(longer, "", ""), (silent, "", ""), (resumed, "abc", "abc"), (shorter, "abc", "abc")]
+        {
+            fs::write(&part, before).unwrap();
+            // 기다리지 않고 바로 끝난다.
+            let error = fetch_patiently(get, "", 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err();
+            assert_eq!(Reason::of(&*error), Reason::Changed, "{error}");
+            assert_eq!(fs::read_to_string(&part).unwrap_or_default(), after);
+        }
+        // zip의 일부를 받을 때는 전체의 크기가 그 일부보다 크다.
+        fs::remove_file(&part).ok();
+        let piece: Get = |_| Ok(Answer { status: 206, whole: Some(500), body: Box::new(&b"piece"[..]) });
+        fetch(piece, "", 100, 5, &part, &quiet(&AtomicBool::new(false))).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), b"piece");
     }
 
     #[test]
@@ -351,9 +501,9 @@ mod tests {
             }
         }
         let offline: Get = |_| Err("java.net.UnknownHostException".into());
-        let broken: Get = |_| Ok(Answer { status: 200, body: Box::new(Broken) });
-        let missing: Get = |_| Ok(Answer { status: 404, body: Box::new(io::empty()) });
-        let short: Get = |_| Ok(Answer { status: 200, body: Box::new(&b"abc"[..]) });
+        let broken: Get = |_| Ok(Answer { status: 200, whole: None, body: Box::new(Broken) });
+        let missing: Get = |_| Ok(Answer { status: 404, whole: None, body: Box::new(io::empty()) });
+        let short: Get = |_| Ok(Answer { status: 200, whole: None, body: Box::new(&b"abc"[..]) });
         let dir = tempdir().unwrap();
         let expected = [
             (offline, Reason::Network),
@@ -443,7 +593,7 @@ mod tests {
 
     #[test]
     fn only_a_lost_connection_is_worth_waiting_for() {
-        for reason in [Reason::Server, Reason::Space, Reason::Damaged, Reason::Other] {
+        for reason in [Reason::Server, Reason::Changed, Reason::Space, Reason::Damaged, Reason::Other] {
             let (result, tries, reports, _) = patiently(|_, _| Err(Failure::new(reason, "no").into()), None);
             assert_eq!(Reason::of(&*result.unwrap_err()), reason);
             assert_eq!((tries.len(), reports.len()), (1, 0));
@@ -500,7 +650,7 @@ mod tests {
             let mut requests = REQUESTS.lock().unwrap();
             requests.push(request.range.map(str::to_owned));
             let (status, body): (_, &[u8]) = if requests.len() == 1 { (200, b"hello ") } else { (206, b"world") };
-            Ok(Answer { status, body: Box::new(body) })
+            Ok(Answer { status, whole: Some(11), body: Box::new(body) })
         };
         let dir = tempdir().unwrap();
         let part = dir.path().join("file.part");

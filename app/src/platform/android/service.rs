@@ -36,7 +36,7 @@ const DATA_SYNC: i32 = 1;
 const MICROPHONE: i32 = 128;
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
-    work: Work { listening: false, transcribing: false, receiving: None },
+    work: Work { listening: false, transcribing: false, receiving: None, waiting: None },
     listening_since: 0,
     running: None,
 });
@@ -262,7 +262,7 @@ extern "system" fn on_timeout(_: JNIEnv, _: JObject, _: jint, _: jint) {
         controller.cancel_transfers();
     }
     let work = KEEPER.lock().unwrap().work;
-    set_work(Work { receiving: None, ..work });
+    set_work(Work { receiving: None, waiting: None, ..work });
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_WorkService_onDestroy")]

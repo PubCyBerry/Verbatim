@@ -443,7 +443,7 @@ fn labels(transfer: Transfer) -> Vec<String> {
     }
     let mut labels = vec![format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes))];
     if bytes_per_sec > 0 {
-        labels.push(format!("{}/초", fmt::bytes(bytes_per_sec)));
+        labels.push(fmt::transfer_speed(bytes_per_sec));
     }
     labels.extend(waiting.map(|wait| wait.text().to_owned()));
     labels

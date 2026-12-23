@@ -9,6 +9,15 @@ pub fn bytes(bytes: u64) -> String {
     }
 }
 
+/// 받는 속도. 느려도 0으로 보이지 않게 1 MB/초보다 느리면 KB로 적는다.
+pub fn transfer_speed(bytes_per_sec: u64) -> String {
+    if bytes_per_sec < 1_000_000 {
+        format!("{} KB/초", bytes_per_sec.div_ceil(1000))
+    } else {
+        format!("{}/초", bytes(bytes_per_sec))
+    }
+}
+
 /// 파라미터 수. B(10억) 또는 M(100만) 단위로 적는다.
 pub fn params(params: u64) -> String {
     if params >= 1_000_000_000 {
@@ -84,6 +93,8 @@ mod tests {
     fn sizes_use_decimal_units() {
         assert_eq!(bytes(2_352_361_856), "2.35 GB");
         assert_eq!(bytes(108_664_384), "109 MB");
+        let speeds = [1, 120_400, 999_001, 1_400_000, 12_345_678].map(transfer_speed);
+        assert_eq!(speeds, ["1 KB/초", "121 KB/초", "1000 KB/초", "1 MB/초", "12 MB/초"]);
         assert_eq!(params(2_147_302_279), "2.15B");
         assert_eq!(params(99_259_800), "99M");
     }
