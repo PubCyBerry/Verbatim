@@ -29,6 +29,9 @@ use crate::{
 /// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다.
 const HOLD_MS: f64 = 400.0;
 
+/// 완료나 버리기를 누른 뒤 이 시간 안에 마이크를 누르면 끝내려고 두 번 누른 것으로 본다. 같은 자리에 "이어서 말하기"가 나타난다.
+const TWICE_MS: f64 = 500.0;
+
 /// 누른 뒤 듣기 시작했다는 답을 기다리는 시간. 그동안 마이크 아이콘을 그대로 둔다.
 const STARTING: Duration = Duration::from_millis(700);
 
@@ -134,9 +137,11 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let pressed_at = StoredValue::new(None::<f64>);
     // 받아쓰기를 시작한 누름의 click이 아직 오지 않았는지 여부.
     let opening = StoredValue::new(false);
+    let ended = StoredValue::new(f64::NEG_INFINITY);
     let down = move |event: PointerEvent| {
         opening.set_value(false);
-        if recording.get_untracked() || (wide.get_untracked() && transcribing.get_untracked()) {
+        let twice = event.time_stamp() - ended.get_value() < TWICE_MS;
+        if twice || recording.get_untracked() || (wide.get_untracked() && transcribing.get_untracked()) {
             return;
         }
         if let Some(pill) = event.current_target().and_then(|target| target.dyn_into::<Element>().ok()) {
@@ -150,6 +155,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let up = move |event: PointerEvent, canceled: bool| {
         let Some(at) = pressed_at.try_update_value(Option::take).flatten() else { return };
         if canceled || event.time_stamp() - at >= HOLD_MS {
+            ended.set_value(event.time_stamp());
             stop();
         }
     };
@@ -179,7 +185,12 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
         bridge::send(Command::Discard);
         nav.drop_back();
     };
-    let cancel = move |_| {
+    let finish = move |event: MouseEvent| {
+        ended.set_value(event.time_stamp());
+        stop();
+    };
+    let cancel = move |event: MouseEvent| {
+        ended.set_value(event.time_stamp());
         let said = store
             .pieces
             .with_untracked(|pieces| pieces.iter().any(|p| p.segment.with_untracked(|s| !s.text.is_empty())));
@@ -242,7 +253,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
                 <button class="round press" aria-label="버리기" on:click=cancel><Icon path=icon::CLOSE /></button>
                 {wave_in(Face::Live)}
                 <Elapsed />
-                <button class="round done press" aria-label="완료" on:click=move |_| stop()>
+                <button class="round done press" aria-label="완료" on:click=finish>
                     <Icon path=icon::CHECK />
                 </button>
             </FaceBox>
