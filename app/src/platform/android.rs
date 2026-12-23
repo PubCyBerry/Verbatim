@@ -1,12 +1,13 @@
 //! JNI로 부르는 Android API.
 
+mod activity;
 mod http;
 mod insets;
 mod keyboard;
 mod service;
 
 use std::{
-    ffi::{CString, c_void},
+    ffi::CString,
     fs::File,
     mem::MaybeUninit,
     os::fd::AsRawFd,
@@ -19,9 +20,9 @@ use std::{
 };
 
 use jni::{
-    JNIEnv, JavaVM, NativeMethod,
+    JNIEnv, JavaVM,
     errors::{Error, Result as JniResult},
-    objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue, JValueOwned},
 };
 use tauri::WebviewWindow;
 use verbatim_core::{
@@ -139,58 +140,12 @@ pub fn cores() -> usize {
     usize::try_from(count).unwrap_or(1).max(1)
 }
 
-unsafe extern "C" {
-    fn Java_dev_verbatim_demo_Rust_onNewIntent(env: JNIEnv, class: JClass, intent: JObject);
-    fn Java_dev_verbatim_demo_Rust_onStart(env: JNIEnv, class: JClass, activity: JObject);
-    fn Java_dev_verbatim_demo_Rust_onStop(env: JNIEnv, class: JClass, activity: JObject);
-}
-
-extern "system" fn on_new_intent<'a>(mut env: JNIEnv<'a>, class: JClass<'a>, intent: JObject<'a>) {
-    match read_extras(&mut env, &intent) {
-        Ok(extras) => controller().run_autotest(&extras),
-        Err(e) => error!("Verbatim", "{}", describe(&mut env, e)),
-    }
-    // SAFETY: 이 함수가 대신한 원래 함수에 받은 값을 그대로 넘긴다.
-    unsafe { Java_dev_verbatim_demo_Rust_onNewIntent(env, class, intent) }
-}
-
-/// 화면이 다시 보인다.
-extern "system" fn on_start<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JObject<'a>) {
-    controller().set_visible(true);
-    // SAFETY: 위와 같다.
-    unsafe { Java_dev_verbatim_demo_Rust_onStart(env, class, activity) }
-}
-
-/// 다른 앱으로 넘어갔거나 화면이 꺼졌다.
-extern "system" fn on_stop<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JObject<'a>) {
-    controller().set_visible(false);
-    // SAFETY: 위와 같다.
-    unsafe { Java_dev_verbatim_demo_Rust_onStop(env, class, activity) }
-}
-
-/// activity의 이벤트를 받기 시작한다. 앱을 자동 시험으로 실행했으면 그 시험을 시작한다.
-///
-/// Tauri는 새 intent의 extra와 `onStart`, `onStop`을 앱에 전달하지 않는다. Tauri의 activity가 부르는 네이티브 함수를
-/// 이 파일의 함수로 바꾸고, 원래 함수는 그 안에서 이어 부른다.
+/// activity의 창을 쓰기 시작한다. 앱을 자동 시험으로 실행했으면 그 시험을 시작한다.
 pub fn attach(window: WebviewWindow) {
     *WINDOW.lock().unwrap() = Some(window);
-    // 아래에서 바꾸는 함수는 이미 지나간 onStart를 받지 못한다.
+    // activity의 첫 onStart는 제어부가 만들어지기 전에 올 수 있다.
     controller().set_visible(true);
     on_ui_thread(|env, activity| {
-        let class = load_class(env, activity, "dev.verbatim.demo.Rust")?;
-        let method = |name: &str, signature: &str, function: *mut c_void| NativeMethod {
-            name: name.into(),
-            sig: signature.into(),
-            fn_ptr: function,
-        };
-        env.register_native_methods(
-            class,
-            &[
-                method("onNewIntent", "(Landroid/content/Intent;)V", on_new_intent as *mut c_void),
-                method("onStart", "(Ldev/verbatim/demo/WryActivity;)V", on_start as *mut c_void),
-                method("onStop", "(Ldev/verbatim/demo/WryActivity;)V", on_stop as *mut c_void),
-            ],
-        )?;
         insets::listen(env, activity)?;
         let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
         let extras = read_extras(env, &intent)?;
@@ -206,6 +161,35 @@ fn load_class<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> JniRes
     let loader = env.call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
     let signature = "(Ljava/lang/String;)Ljava/lang/Class;";
     Ok(env.call_method(&loader, "loadClass", signature, &[(&name).into()])?.l()?.into())
+}
+
+/// `native` 메서드로 바꾼 메서드의 원래 동작. `class`는 부모 클래스의 이름(`android/view/View`)이고, 반환값은
+/// 없거나 `boolean`이어야 한다.
+fn call_parent<'a>(
+    env: &mut JNIEnv<'a>,
+    object: &JObject,
+    class: &str,
+    name: &str,
+    form: &str,
+    arguments: &[JValue],
+) -> JniResult<JValueOwned<'a>> {
+    let class = env.find_class(class)?;
+    let method = env.get_method_id(&class, name, form)?.into_raw();
+    let arguments: Vec<_> = arguments.iter().map(JValue::as_jni).collect();
+    let (raw, object, class) = (env.get_raw(), object.as_raw(), class.as_raw());
+    // SAFETY: method는 object가 상속한 class의 메서드이고, form에 적은 형식대로 인자를 넘기고 반환값을 받는다.
+    let result = unsafe {
+        if form.ends_with('Z') {
+            let call = (**raw).CallNonvirtualBooleanMethodA.expect("every JVM has this function");
+            JValueOwned::Bool(call(raw, object, class, method, arguments.as_ptr()))
+        } else {
+            assert!(form.ends_with('V'), "unsupported return type: {form}");
+            let call = (**raw).CallNonvirtualVoidMethodA.expect("every JVM has this function");
+            call(raw, object, class, method, arguments.as_ptr());
+            JValueOwned::Void
+        }
+    };
+    if env.exception_check()? { Err(Error::JavaException) } else { Ok(result) }
 }
 
 /// `res`에 있는 것의 번호. `kind`는 `layout`이나 `id` 같은 종류.

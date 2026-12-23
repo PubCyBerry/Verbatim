@@ -1,85 +1,63 @@
 //! APK 빌드.
 //!
-//! Tauri의 Android 프로젝트는 `cargo tauri android init`이 `app/gen/android`에 만든다. 이 폴더는 저장소에 두지 않고
-//! 빌드할 때마다 필요하면 다시 만들어 `app/android`의 파일과 아래의 Gradle 설정을 더한다.
+//! Gradle과 `cargo tauri android`를 쓰지 않고, cargo로 만든 라이브러리와 Android SDK의 aapt2가 만든 리소스, dex.rs가 만든 클래스를
+//! 바로 묶는다.
 
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     process::Command,
+    thread,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use verbatim_core::inflate;
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    class,
-    tool::{copy_dir, files, output, root, run, sha256},
+    class::CLASSES,
+    dex, qairt,
+    tool::{output, root, run, sha256},
     ui,
 };
 
-/// 앱이 맞춰 동작하는 Android 버전. Tauri의 template은 더 높은 값을 쓴다.
+/// 앱이 맞춰 동작하는 Android 버전과 설치할 수 있는 가장 낮은 버전. 가장 낮은 버전은 engine/build.rs에도 있다.
 const SDK: &str = "36";
+const MIN_SDK: &str = "33";
 pub const BUILD_TOOLS: &str = "36.0.0";
 
-/// Tauri가 만든 `app/build.gradle.kts`에 붙이는 설정.
-const GRADLE: &str = r#"
-android {
-    packaging {
-        jniLibs {
-            // NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다.
-            useLegacyPackaging = true
-            // QNN runtime에서 Snapdragon 8 Elite(Hexagon v79)의 NPU에 필요한 네 개만 남긴다.
-            // 남기는 것: libQnnHtp.so, libQnnSystem.so, libQnnHtpV79Stub.so, libQnnHtpV79Skel.so
-            excludes += listOf(
-                "**/libQnnDsp*.so", "**/libQnnGpu.so", "**/libQnnHtpPrepare.so",
-                "**/libQnnHtpV6*.so", "**/libQnnHtpV73*.so", "**/libQnnHtpV75*.so", "**/libQnnHtpV8*.so",
-            )
-            // Skel은 Hexagon용 바이너리라 NDK의 strip이 처리하지 못한다.
-            keepDebugSymbols += "**/libQnn*.so"
-        }
-    }
-}
-
-dependencies {
-    // Qualcomm AI Runtime의 QNN 라이브러리. arm64-v8a에만 있고, 앱은 실행 중에 dlopen으로 연다.
-    implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
-    // xtask/src/class.rs가 만드는 클래스.
-    implementation(files("libs/verbatim.jar"))
-}
-"#;
-
-/// 빌드할 수 있는 ABI와 Tauri가 부르는 이름. 첫 번째만 배포하고, x86_64는 에뮬레이터 시험에 쓴다.
+/// 빌드할 수 있는 ABI와 Rust가 부르는 이름. 첫 번째만 배포하고, x86_64는 에뮬레이터 시험에 쓴다.
 const ABIS: [(&str, &str); 2] = [("arm64-v8a", "aarch64"), ("x86_64", "x86_64")];
 
 /// release APK를 빌드하고 서명해 `target/apk`에 둔다. `abis`가 비어 있으면 배포하는 ABI를 넣는다.
 pub fn apk(abis: &[&str]) -> Result<()> {
-    let mut targets = Vec::new();
-    let wanted = if abis.is_empty() { &[ABIS[0].0] } else { abis };
-    for (abi, target) in ABIS {
-        if wanted.contains(&abi) {
-            targets.extend(["--target", target]);
-        }
-    }
     if let Some(unknown) = abis.iter().find(|abi| !ABIS.iter().any(|(known, _)| known == *abi)) {
         bail!("unsupported ABI: {unknown}");
     }
+    let wanted = if abis.is_empty() { &[ABIS[0].0] } else { abis };
 
     let version = fs::read_to_string(root().join("version.txt"))?.trim().to_owned();
-    let config = serde_json::json!({
-        "version": version,
-        "bundle": { "android": { "versionCode": version_code(&version)? } },
-    });
     ui::build()?;
-    let project = project()?;
-    run(tauri().args(["android", "build", "--ci", "--apk", "--config", &config.to_string()]).args(&targets))?;
+    let mut parts = vec![("classes.dex".to_owned(), Source::Bytes(dex::write(&CLASSES)))];
+    for (abi, arch) in ABIS.iter().filter(|(abi, _)| wanted.contains(abi)) {
+        parts.push((format!("lib/{abi}/libverbatim.so"), Source::File(library(arch)?)));
+        if *abi == qairt::RUNTIME_ABI {
+            for path in qairt::runtime()? {
+                let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
+                parts.push((format!("lib/{abi}/{name}"), Source::File(path)));
+            }
+        }
+    }
+    let resources = resources(&version)?;
+    let unsigned = root().join("target/android/unsigned.apk");
+    pack(&resources, parts, &unsigned)?;
 
-    let built = project.join("app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk");
     let out = root().join("target/apk");
     fs::create_dir_all(&out)?;
     let suffix = if abis.is_empty() { String::new() } else { format!("-{}", abis.join("-")) };
     let apk = out.join(format!("verbatim-{version}-release{suffix}.apk"));
-    sign(&built, &apk)?;
+    sign(&unsigned, &apk)?;
     println!("{}\nSHA-256 {}", apk.display(), sha256(&apk)?);
     Ok(())
 }
@@ -92,64 +70,99 @@ fn version_code(version: &str) -> Result<u32> {
     Ok(major * 10_000 + minor * 100 + patch)
 }
 
-/// 환경 변수를 갖춘 `cargo tauri`.
-fn tauri() -> Command {
-    let mut command = Command::new(env!("CARGO"));
-    let bin = root().join(".toolchain/cargo/bin");
-    let path = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path))).expect("PATH can be extended");
-    command.arg("tauri").env("PATH", path).current_dir(root().join("app"));
-    command
+/// 앱을 `arch`용 라이브러리로 빌드한다.
+fn library(arch: &str) -> Result<PathBuf> {
+    let target = format!("{arch}-linux-android");
+    let host = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64" };
+    let bin = variable("NDK_HOME")?.join("toolchains/llvm/prebuilt").join(host).join("bin");
+    let (script, program) = if cfg!(windows) { (".cmd", ".exe") } else { ("", "") };
+    let compiler = bin.join(format!("{target}{MIN_SDK}-clang{script}"));
+    ensure!(compiler.exists(), "not found: {}", compiler.display());
+    let name = target.replace('-', "_");
+    run(Command::new(env!("CARGO"))
+        // custom-protocol이 없으면 Tauri는 개발용 서버에서 화면을 읽는다.
+        .args(["build", "--locked", "--release", "--package", "verbatim-app", "--lib"])
+        .args(["--features", "tauri/custom-protocol", "--target", &target])
+        .env(format!("CARGO_TARGET_{}_LINKER", name.to_uppercase()), &compiler)
+        .env(format!("CC_{name}"), &compiler)
+        .env(format!("CXX_{name}"), bin.join(format!("{target}{MIN_SDK}-clang++{script}")))
+        .env(format!("AR_{name}"), bin.join(format!("llvm-ar{program}")))
+        .current_dir(root()))?;
+    Ok(root().join("target").join(target).join("release/libverbatim.so"))
 }
 
-/// Android 프로젝트를 준비한다. 만드는 데 쓰는 것이 바뀌었으면 처음부터 다시 만든다.
-fn project() -> Result<PathBuf> {
-    let project = root().join("app/gen/android");
-    let ours = root().join("app/android");
-    let stamp = project.join(".verbatim");
-    let wanted = fingerprint(&ours)?;
-    if fs::read_to_string(&stamp).is_ok_and(|made| made == wanted) {
-        return Ok(project);
-    }
-    if project.exists() {
-        fs::remove_dir_all(&project).context("cannot remove the previous Android project")?;
-    }
-    run(tauri().args(["android", "init", "--ci", "--skip-targets-install"]))?;
+/// `app/android`의 manifest와 리소스를 Android가 읽는 형식으로 바꿔 담은 APK.
+fn resources(version: &str) -> Result<PathBuf> {
+    let (ours, out) = (root().join("app/android"), root().join("target/android"));
+    fs::create_dir_all(&out)?;
+    let (compiled, linked) = (out.join("resources.zip"), out.join("resources.apk"));
+    run(build_tool("aapt2")?.arg("compile").arg("--dir").arg(ours.join("res")).arg("-o").arg(&compiled))?;
+    run(build_tool("aapt2")?
+        .args(["link", "--min-sdk-version", MIN_SDK, "--target-sdk-version", SDK])
+        .args(["--version-name", version, "--version-code", &version_code(version)?.to_string()])
+        .arg("-I")
+        .arg(variable("ANDROID_HOME")?.join(format!("platforms/android-{SDK}/android.jar")))
+        .arg("--manifest")
+        .arg(ours.join("AndroidManifest.xml"))
+        .arg("-o")
+        .arg(&linked)
+        .arg(&compiled))?;
+    Ok(linked)
+}
 
-    let main = project.join("app/src/main");
-    for file in files(&main.join("res"))? {
-        // Tauri의 아이콘. 우리 아이콘은 벡터 하나로 모든 해상도에 쓴다.
-        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with("ic_launcher")) {
-            fs::remove_file(file)?;
+/// APK에 넣을 파일의 내용.
+enum Source {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
+/// `resources`의 파일과 `parts`를 APK 하나로 묶는다.
+fn pack(resources: &Path, parts: Vec<(String, Source)>, apk: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    let mut zip = ZipArchive::new(File::open(resources)?)?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content)?;
+        files.push((entry.name()?.into_owned(), Source::Bytes(content)));
+    }
+    files.extend(parts);
+    // 큰 라이브러리를 압축하는 데 가장 오래 걸리므로 파일마다 따로 압축해 이어 붙인다.
+    let compressed: Vec<Vec<u8>> = thread::scope(|scope| {
+        let running: Vec<_> = files.iter().map(|(name, source)| scope.spawn(|| compress(name, source))).collect();
+        running.into_iter().map(|thread| thread.join().expect("the thread does not panic")).collect::<Result<_>>()
+    })?;
+    let mut out = ZipWriter::new(File::create(apk)?);
+    for (part, (name, _)) in compressed.into_iter().zip(&files) {
+        let mut part = ZipArchive::new(Cursor::new(part))?;
+        if name == TABLE {
+            // 시스템이 메모리에 바로 연결해 읽으므로 압축하지 않고 4바이트 경계에 두어야 한다.
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            out.start_file(name.as_str(), options.with_alignment(4))?;
+            std::io::copy(&mut part.by_index(0)?, &mut out)?;
+        } else {
+            out.raw_copy_file(part.by_index_raw(0)?)?;
         }
     }
-    copy_dir(&ours, &main)?;
-    class::jar(&project.join("app/libs/verbatim.jar"))?;
-
-    let gradle = project.join("app/build.gradle.kts");
-    let mut text = fs::read_to_string(&gradle)?;
-    for name in ["compileSdk", "targetSdk"] {
-        let start = text.find(&format!("{name} = ")).with_context(|| format!("no {name} in build.gradle.kts"))?
-            + name.len()
-            + 3;
-        let end = start + text[start..].find('\n').context("unterminated line in build.gradle.kts")?;
-        text.replace_range(start..end, SDK);
-    }
-    fs::write(&gradle, text + GRADLE)?;
-    fs::write(stamp, wanted)?;
-    Ok(project)
+    out.finish()?;
+    Ok(())
 }
 
-/// Android 프로젝트를 만드는 데 쓰는 파일과 도구의 해시.
-fn fingerprint(ours: &Path) -> Result<String> {
-    let mut all = output(tauri().arg("--version"))?.into_bytes();
-    all.extend_from_slice(include_bytes!("android.rs"));
-    all.extend_from_slice(include_bytes!("class.rs"));
-    for file in files(ours)?.iter().chain([&root().join("app/tauri.conf.json")]) {
-        all.extend_from_slice(file.to_string_lossy().as_bytes());
-        all.extend(fs::read(file)?);
+/// 리소스의 표.
+const TABLE: &str = "resources.arsc";
+
+/// 파일 하나를 압축해 담은 zip.
+fn compress(name: &str, source: &Source) -> Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file(name, options.compression_level(Some(9)))?;
+    match source {
+        Source::Bytes(content) => zip.write_all(content)?,
+        Source::File(path) => {
+            zip.write_all(&fs::read(path).with_context(|| path.display().to_string())?)?;
+        }
     }
-    Ok(inflate::sha256(&all[..], || Ok(()))?)
+    Ok(zip.finish()?.into_inner())
 }
 
 /// `.signing`의 키로 서명한다. 키가 없으면(저장소를 내려받아 빌드하는 경우) 시험용 키로 서명한다.
@@ -213,14 +226,25 @@ impl Key {
     }
 }
 
+fn variable(name: &str) -> Result<PathBuf> {
+    env::var_os(name).map(PathBuf::from).with_context(|| format!("{name} is not set"))
+}
+
 fn java_home() -> Result<PathBuf> {
-    env::var_os("JAVA_HOME").map(PathBuf::from).context("JAVA_HOME is not set. Point it at a JDK 17")
+    variable("JAVA_HOME").context("Point JAVA_HOME at a JDK 17")
+}
+
+/// Android SDK build-tools의 프로그램.
+fn build_tool(name: &str) -> Result<Command> {
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let path = variable("ANDROID_HOME")?.join("build-tools").join(BUILD_TOOLS).join(format!("{name}{exe}"));
+    ensure!(path.exists(), "not found: {}", path.display());
+    Ok(Command::new(path))
 }
 
 /// Android SDK build-tools의 Java 프로그램.
 fn java_tool(name: &str) -> Result<Command> {
-    let sdk = env::var_os("ANDROID_HOME").map(PathBuf::from).context("ANDROID_HOME is not set")?;
-    let jar = sdk.join("build-tools").join(BUILD_TOOLS).join("lib").join(format!("{name}.jar"));
+    let jar = variable("ANDROID_HOME")?.join("build-tools").join(BUILD_TOOLS).join("lib").join(format!("{name}.jar"));
     ensure!(jar.exists(), "not found: {}", jar.display());
     let mut command = Command::new(java_home()?.join("bin/java"));
     command.arg("-jar").arg(jar);

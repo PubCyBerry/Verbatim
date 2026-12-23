@@ -1,5 +1,7 @@
-<!-- 음성 키보드의 색은 ui/style.css의 토큰과 같다. -->
+<!-- 색은 ui/style.css의 토큰과 같다. -->
 <resources>
+    <color name="canvas">#FFFFFFFF</color>
+    <color name="accent">#FF3556F2</color>
     <color name="launcher_background">#FF3A4FD6</color>
     <color name="keyboard_canvas">#FFEDEEF2</color>
     <color name="keyboard_key">#FFFFFFFF</color>

@@ -1,0 +1,11 @@
+<resources>
+    <style name="Base" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 화면은 시스템 막대의 뒤까지 WebView가 그린다. 여기서는 WebView가 그리기 전의 바탕만 정한다. -->
+    <style name="App" parent="Base">
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+</resources>

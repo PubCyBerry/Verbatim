@@ -255,6 +255,11 @@ impl View {
         self.lock().send(event);
     }
 
+    /// 뒤로 가기를 화면에 넘긴다. 넘길 화면이 없으면 `false`.
+    pub fn back(&self) -> bool {
+        self.lock().shown().is_some_and(|screen| screen.send(Event::Back).is_ok())
+    }
+
     pub fn segments(&self) -> Vec<Segment> {
         self.lock().segments.clone()
     }

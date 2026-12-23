@@ -1,5 +1,7 @@
 //! Tauri가 WebView에 넣어 주는 함수로 앱과 메시지를 주고받는다.
 
+use std::cell::RefCell;
+
 use leptos::prelude::window;
 use serde::Serialize;
 use verbatim_core::{
@@ -24,9 +26,11 @@ extern "C" {
 
     #[wasm_bindgen(method, setter)]
     fn set_onmessage(this: &Channel, handler: JsValue);
+}
 
-    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "app"], js_name = onBackButtonPress, catch)]
-    async fn on_back_button_press(handler: JsValue) -> Result<JsValue, JsValue>;
+thread_local! {
+    /// 뒤로 가기를 누를 때마다 부르는 함수.
+    static ON_BACK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 /// 앱이 보내는 변경 사항을 받기 시작한다.
@@ -61,12 +65,17 @@ pub fn feel(haptic: Haptic) {
     send(Command::Feel(haptic));
 }
 
-/// 뒤로 가기를 누를 때마다 `on_back`을 부른다. 앱을 끝내는 기본 동작은 하지 않게 된다.
-pub fn listen_for_back(mut on_back: impl FnMut() + 'static) {
-    let handler = handler(move |_| on_back());
-    spawn_local(async move {
-        // PC에는 뒤로 가기가 없어 등록되지 않는다.
-        let _ = on_back_button_press(handler).await;
+/// 뒤로 가기를 누를 때마다 `on_back`을 부른다.
+pub fn listen_for_back(on_back: impl FnMut() + 'static) {
+    ON_BACK.set(Some(Box::new(on_back)));
+}
+
+/// 기기의 뒤로 가기를 눌렀다.
+pub fn press_back() {
+    ON_BACK.with_borrow_mut(|on_back| {
+        if let Some(on_back) = on_back {
+            on_back();
+        }
     });
 }
 

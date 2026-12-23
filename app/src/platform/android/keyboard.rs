@@ -27,7 +27,9 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use super::{APP, App, Permission, allowed, describe, load_class, resource, service, system_service, to_text};
+use super::{
+    APP, App, Permission, allowed, call_parent, describe, load_class, resource, service, system_service, to_text,
+};
 use crate::{audio::Playback, controller};
 
 const SERVICE: &str = "android/inputmethodservice/InputMethodService";
@@ -755,7 +757,7 @@ extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finis
         Ok(())
     });
     let arguments = [JValue::Bool(finishing)];
-    call_parent(&mut env, &service, "onFinishInputView", "(Z)V", &arguments);
+    run_parent(&mut env, &service, "onFinishInputView", "(Z)V", &arguments);
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onDestroy")]
@@ -764,24 +766,12 @@ extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     // 듣는 중에 다른 키보드로 바꾸면 onFinishInputView보다 먼저 올 수 있다.
     controller().stop_typing();
     KEYBOARD.set(None);
-    call_parent(&mut env, &service, "onDestroy", "()V", &[]);
+    run_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }
 
-/// 이 파일의 함수로 바꾼 메서드의 원래 동작. 반환값이 없는 메서드만 부를 수 있다.
-fn call_parent(env: &mut JNIEnv, service: &JObject, name: &str, form: &str, arguments: &[JValue]) {
-    let mut run = || {
-        let class = env.find_class(SERVICE)?;
-        let method = env.get_method_id(&class, name, form)?.into_raw();
-        let arguments: Vec<_> = arguments.iter().map(JValue::as_jni).collect();
-        let raw = env.get_raw();
-        // SAFETY: method는 service가 상속한 class의 메서드이고, form에 적은 형식대로 인자를 넘긴다.
-        unsafe {
-            let call = (**raw).CallNonvirtualVoidMethodA.expect("every JVM has this function");
-            call(raw, service.as_raw(), class.as_raw(), method, arguments.as_ptr());
-        }
-        if env.exception_check()? { Err(Error::JavaException) } else { Ok(()) }
-    };
-    if let Err(e) = run() {
+/// 이 파일의 함수로 바꾼 메서드의 원래 동작.
+fn run_parent(env: &mut JNIEnv, service: &JObject, name: &str, form: &str, arguments: &[JValue]) {
+    if let Err(e) = call_parent(env, service, SERVICE, name, form, arguments) {
         error!("Verbatim", "keyboard: {}", describe(env, e));
     }
 }

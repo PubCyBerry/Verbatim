@@ -359,7 +359,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | 항목 | 내용 |
 |---|---|
 | Rust | [rustup](https://rustup.rs). 버전과 target은 `rust-toolchain.toml`에 있고 `cargo`를 처음 실행할 때 설치됨 |
-| JDK | 17. `JAVA_HOME`에 경로 지정 |
+| JDK | 17. APK에 서명하는 데 필요. `JAVA_HOME`에 경로 지정 |
 | Android SDK | Platform 36, Build-Tools 36.0.0, NDK 28.2.13676358, CMake 3.31.6. `ANDROID_HOME`과 `NDK_HOME`에 경로 지정. 지정하지 않으면 `.toolchain/android-sdk`에서 찾음 |
 | PC용 C++ 컴파일러 | xtask와 시험을 빌드하는 데 필요. Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang |
 | Windows의 저장소 위치 | 루트의 경로가 38자 이내인 폴더. 더 길면 transcribe.cpp를 빌드하는 폴더의 경로가 C++ 컴파일러의 제한(260자)을 넘어 빌드가 실패할 수 있음 |
@@ -384,18 +384,20 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 
 ```mermaid
 flowchart LR
-    ui["ui<br/>Rust -> WASM"] --> tauri["cargo tauri android build"]
-    cpp["transcribe.cpp<br/>C++ -> 정적 라이브러리"] --> engine["engine, app<br/>Rust -> libverbatim.so"]
-    engine --> tauri
-    gen["Android 프로젝트<br/>app/gen/android"] --> tauri
-    tauri --> sign["서명<br/>target/apk"]
+    ui["ui<br/>Rust -> WASM"] --> app["engine, app<br/>Rust -> libverbatim.so"]
+    cpp["transcribe.cpp<br/>C++ -> 정적 라이브러리"] --> app
+    app --> zip["묶기"]
+    class["xtask/src/class.rs<br/>-> classes.dex"] --> zip
+    res["app/android<br/>aapt2 -> 리소스"] --> zip
+    qnn["QNN 라이브러리<br/>Maven"] --> zip
+    zip --> sign["서명<br/>target/apk"]
 ```
 
-저장소에는 Java와 Kotlin 코드가 없습니다. Android의 activity와 WebView를 다루는 Kotlin 코드는 Tauri의 라이브러리에 있고, 이 코드를 쓰는 Android 프로젝트는 `cargo tauri android init`이 `app/gen/android`에 만듭니다. xtask가 여기에 `app/android/`의 manifest와 리소스를 더합니다. foreground service처럼 Android가 이름으로 찾아 실행하는 클래스는 `xtask/src/class.rs`가 클래스 파일로 직접 만들고, 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다.
+저장소와 APK에는 Java와 Kotlin 코드가 없습니다. activity와 서비스처럼 Android나 Tauri가 이름으로 찾아 쓰는 클래스는 `xtask/src/class.rs`의 표에 있고, xtask가 이 표로 DEX를 직접 만듭니다. 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다. 이유와 범위는 [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](docs/decisions/0007-replace-tauri-kotlin-and-gradle.md)에 있습니다.
 
 transcribe.cpp는 `engine/build.rs`가 CMake로 빌드합니다.
 
-NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 Gradle이 Maven에서 받습니다.
+NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 `cargo xtask apk`이 Maven에서 받습니다.
 
 버전은 저장소 루트의 `version.txt`에서 읽습니다.
 
@@ -564,7 +566,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 다른 앱의 입력란에 직접 입력하는 기능(키보드, 접근성 서비스)은 없습니다.
 - 받아쓰기는 앱이 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열과 Qwen3-ASR의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
-- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(41 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 73 MB)가 저장됩니다.
+- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(14 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 43 MB)가 저장됩니다.
 - 화자 구분은 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자의 이름은 글이 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 받아쓰는 도중 화자 구분이나 CPU 스레드 수를 바꾸거나 앱을 다시 시작하면 화자 번호가 1번부터 다시 시작합니다.
 - 띄어쓰기가 없는 언어는 단어 타임스탬프의 단어 하나가 길어서, 구간 안에서 화자가 바뀌는 곳이 그만큼 부정확합니다.
@@ -588,7 +590,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
 | `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
-| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `app/gen/`, `target/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
+| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `target/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
 
 ## 라이선스와 출처
 

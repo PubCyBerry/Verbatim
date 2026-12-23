@@ -13,3 +13,5 @@
 * [GPU 실행을 빼고 NPU를 우선으로 사용](0005-drop-gpu-prefer-npu.md) - 모델을 실행하는 장치에서 GPU(Vulkan, OpenCL)를 빼고, NPU가 있으면 NPU를, 없으면 CPU를 앱이 스스로 고르기로 한 결정과 근거가 된 측정값 (accepted)
 
 * [받아쓴 글을 기록마다 JSON Lines 파일 하나로 저장](0006-store-records-as-json-lines.md) - 받아쓰기의 기록, 사용량, 사전을 데이터베이스 없이 앱 내부 저장소의 JSON 파일로 저장하기로 한 결정과 파일의 형식 (accepted)
+
+* [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](0007-replace-tauri-kotlin-and-gradle.md) - wry와 tauri가 이름으로 찾는 Kotlin 클래스를 native 메서드만 있는 클래스로 대신하고 APK를 xtask가 직접 묶기로 한 결정과 그 범위 (accepted)

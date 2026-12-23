@@ -91,6 +91,8 @@ pub enum Event {
     /// 잠깐 보여 주는 알림.
     Notice(String),
     Look(Look),
+    /// 사용자가 기기의 뒤로 가기를 눌렀다.
+    Back,
 }
 
 /// 입력의 크기. 입력 조각 하나를 처리할 때마다 구한다.

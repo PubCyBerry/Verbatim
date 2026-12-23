@@ -6319,7 +6319,6 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "serde_json",
  "ureq",
  "verbatim-core",
  "wasm-bindgen-cli-support",

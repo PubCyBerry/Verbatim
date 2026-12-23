@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-serde_json.workspace = true
 ureq.workspace = true
 verbatim-core.workspace = true
 # 화면(ui)이 쓰는 wasm-bindgen과 같은 버전이어야 한다. Cargo.lock이 둘을 함께 고정한다.

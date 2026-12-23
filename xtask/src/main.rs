@@ -2,6 +2,7 @@
 
 mod android;
 mod class;
+mod dex;
 mod net;
 mod qairt;
 mod setup;

@@ -24,6 +24,8 @@ okf_version: "0.2"
 
 * [받아쓴 글을 기록마다 JSON Lines 파일 하나로 저장](decisions/0006-store-records-as-json-lines.md) - 받아쓰기의 기록, 사용량, 사전을 데이터베이스 없이 앱 내부 저장소의 JSON 파일로 저장하기로 한 결정과 파일의 형식 (accepted)
 
+* [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](decisions/0007-replace-tauri-kotlin-and-gradle.md) - wry와 tauri가 이름으로 찾는 Kotlin 클래스를 native 메서드만 있는 클래스로 대신하고 APK를 xtask가 직접 묶기로 한 결정과 그 범위 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법

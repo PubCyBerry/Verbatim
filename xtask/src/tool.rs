@@ -41,16 +41,6 @@ pub fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// 폴더의 파일을 다른 폴더에 같은 구조로 덮어쓴다.
-pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    for file in files(from)? {
-        let target = to.join(file.strip_prefix(from)?);
-        fs::create_dir_all(target.parent().expect("the file is in a folder"))?;
-        fs::copy(&file, &target).with_context(|| target.display().to_string())?;
-    }
-    Ok(())
-}
-
 /// 파일의 SHA-256.
 pub fn sha256(path: &Path) -> Result<String> {
     let file = File::open(path).with_context(|| path.display().to_string())?;

@@ -38,15 +38,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 내려받은 crate와 Gradle 라이브러리, setup이 빌드한 tauri-cli를 다음 실행에서 다시 쓴다.
+      # 내려받은 crate와 QNN 라이브러리를 다음 실행에서 다시 쓴다.
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            .toolchain/cargo
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/setup.rs', 'xtask/src/android.rs') }}
+            .toolchain/dl
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/qairt.rs') }}
           restore-keys: ${{ runner.os }}-
 
       - name: Android SDK 패키지

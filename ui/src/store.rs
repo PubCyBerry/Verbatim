@@ -11,7 +11,7 @@ use verbatim_core::{
     state::{Segment, State},
 };
 
-use crate::meter::Meter;
+use crate::{bridge, meter::Meter};
 
 #[derive(Clone, Copy)]
 pub struct Store {
@@ -106,6 +106,7 @@ impl Store {
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
             Event::Look(look) => self.look.set(look),
+            Event::Back => bridge::press_back(),
         }
     }
 

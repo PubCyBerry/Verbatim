@@ -20,14 +20,11 @@ const TRANSCRIBE_TAG: &str = "v0.6.0";
 /// 검증한 commit. tag가 다른 commit으로 옮겨졌으면 빌드하지 않는다.
 const TRANSCRIBE_COMMIT: &str = "fcdf11ce393741db1bf7a84c9d3b6d74c6684866";
 
-const TAURI_CLI: &str = "2.13.1";
-
 /// `with_sdk`면 Android SDK도 `.toolchain/android-sdk`에 설치한다.
 pub fn setup(with_sdk: bool) -> Result<()> {
     transcribe()?;
     qairt::headers()?;
     libclang()?;
-    tauri_cli()?;
     // 빌드한 화면이 없으면 app이 컴파일되지 않는다.
     ui::build()?;
     if with_sdk { android_sdk() } else { Ok(()) }
@@ -88,17 +85,6 @@ fn libclang() -> Result<()> {
     )?;
     let inside = Path::new("runtimes/win-x64/native/libclang.dll");
     ensure!(unzip(&package, |name| (name == inside).then(|| dll.clone()))? == 1, "no libclang.dll in the package");
-    Ok(())
-}
-
-fn tauri_cli() -> Result<()> {
-    let root = root().join(".toolchain/cargo");
-    let installed = output(Command::new(root.join("bin/cargo-tauri")).args(["tauri", "--version"]));
-    if !installed.is_ok_and(|version| version.trim().ends_with(&format!(" {TAURI_CLI}"))) {
-        let install = ["install", "tauri-cli", "--locked", "--version", TAURI_CLI, "--root"];
-        run(Command::new(env!("CARGO")).args(install).arg(&root))?;
-    }
-    println!("tauri-cli {TAURI_CLI}: ready");
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- cargo xtask apk이 Tauri가 만든 Android 프로젝트(app/gen/android)에 이 폴더의 파일을 덮어쓴다. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<!-- 버전과 지원하는 Android 버전은 cargo xtask apk이 넣는다. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.verbatim.demo">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 모델 파일을 처음 한 번 내려받을 때만 쓴다. 음성은 기기 밖으로 나가지 않는다. -->
@@ -13,17 +14,20 @@
     <!-- 이어 가는 동안의 상태와 멈춤 버튼을 알림으로 보여 준다. 거부해도 이어 간다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction"
+        android:enableOnBackInvokedCallback="true"
+        android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.verbatim_app">
+        android:theme="@style/App">
         <!-- NPU(Qualcomm QNN)가 기기의 DSP 통신 라이브러리를 쓴다. 없는 기기에서는 NPU를 쓰지 않는다. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
-        <!-- 설정이 바뀔 때 activity를 다시 만들면 Tauri가 앱을 끝내므로, 바뀔 수 있는 설정을 모두 적어 다시 만들지 않게 한다. -->
+        <!-- 설정이 바뀔 때 activity를 다시 만들면 화면의 상태가 사라지므로, 바뀔 수 있는 설정을 모두 적어 다시 만들지 않게 한다. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="assetsPaths|colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
@@ -41,7 +45,7 @@
             android:exported="true"
             android:permission="android.permission.DUMP"
             android:targetActivity=".MainActivity" />
-        <!-- 클래스 파일은 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
+        <!-- 클래스는 모두 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
         <service
             android:name=".WorkService"
             android:exported="false"

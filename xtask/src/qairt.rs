@@ -2,7 +2,7 @@
 //!
 //! SDK는 Qualcomm의 license를 따르는 비공개 소프트웨어라 저장소에 넣지 않는다. 내려받으면 그 license에 동의하는 것이다.
 
-use std::{collections::BTreeMap, fs, io::Read};
+use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use verbatim_core::inflate::sha256;
@@ -13,12 +13,21 @@ use crate::{
     tool::root,
 };
 
-/// 앱에 넣는 `com.qualcomm.qti:qnn-runtime`(android.rs)과 같은 판이어야 한다.
+/// 앱에 넣는 [`RUNTIME`]과 같은 판이어야 한다.
 const VERSION: &str = "2.53.0.261127";
 const ARCHIVE_BYTES: u64 = 3_122_799_471;
 const ARCHIVE_SHA256: &str = "8984f54e1404afc04678dabb6cf4ee04d983143753061889da831f7ebadba580";
 /// 정렬한 `상대 경로\0파일의 SHA-256\n` 줄 전체의 SHA-256.
 const HEADERS_SHA256: &str = "fc90b12c41147fae16a97cd33407366110dd9191008f12149a32f7091b02ef9f";
+
+/// 앱에 넣는 QNN 라이브러리. 앱은 실행 중에 dlopen으로 연다.
+const RUNTIME: &str = "2.53.0";
+const RUNTIME_BYTES: u64 = 84_395_958;
+const RUNTIME_SHA256: &str = "19145be81c2a0d9d067a8b9570dbda29686946757f482337cff25fd8126bccb7";
+/// QNN 라이브러리가 있는 ABI.
+pub const RUNTIME_ABI: &str = "arm64-v8a";
+/// Snapdragon 8 Elite(Hexagon v79)의 NPU에 필요한 것.
+const RUNTIME_PARTS: [&str; 4] = ["libQnnHtp.so", "libQnnHtpV79Skel.so", "libQnnHtpV79Stub.so", "libQnnSystem.so"];
 
 fn url() -> String {
     let base = "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All";
@@ -89,4 +98,23 @@ pub fn headers() -> Result<()> {
     fs::write(stamp, wanted)?;
     println!("QNN headers {VERSION}: {} files", files.len());
     Ok(())
+}
+
+/// 앱에 넣을 QNN 라이브러리를 Maven에서 받아 풀고 그 경로를 돌려준다.
+pub fn runtime() -> Result<Vec<PathBuf>> {
+    let name = format!("qnn-runtime-{RUNTIME}.aar");
+    let archive = root().join(".toolchain/dl").join(&name);
+    let url = format!("https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/{RUNTIME}/{name}");
+    download(&url, RUNTIME_BYTES, RUNTIME_SHA256, &archive)?;
+    let dir = root().join("target/android/qnn").join(RUNTIME);
+    let paths = RUNTIME_PARTS.map(|part| dir.join(part));
+    if !paths.iter().all(|path| path.exists()) {
+        let folder = format!("jni/{RUNTIME_ABI}");
+        let count = unzip(&archive, |name| {
+            let part = name.strip_prefix(&folder).ok()?;
+            RUNTIME_PARTS.iter().any(|wanted| part.as_os_str() == *wanted).then(|| dir.join(part))
+        })?;
+        ensure!(count == RUNTIME_PARTS.len(), "{name} does not have the expected libraries");
+    }
+    Ok(paths.into())
 }
