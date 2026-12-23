@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    change::last_of_list,
+    change::{LINKS, last_of_list},
     find::{Tail, find, noted},
     is_absent, list,
 };
@@ -318,18 +318,30 @@ fn stands_alone(target: &str, place: &Range<usize>, places: &[Range<usize>]) -> 
     let tail = word(rest);
     let after = &rest[tail.len()..];
     let head = target[..place.start].trim_end_matches([' ', '\t']);
+    let joined = LINKS.contains(&tail)
+        || after.starts_with(',')
+        || head.ends_with(',')
+        || LINKS.contains(&split_josa(head.rsplit(char::is_whitespace).next().unwrap_or_default()).1);
+    if joined && counts_together(after) {
+        return false;
+    }
     // 쉼표로 이은 것에는 딸린 말이 없다. 끝의 것이면 조사를 앞의 말에 붙인다.
     let ends = head.ends_with(',') && !after.contains(char::is_alphanumeric);
     if tail.is_empty() && ends || last_of_list(target, place, tail).is_some() {
         return true;
     }
     let first = head.is_empty() || head.ends_with([',', ':', '\n']);
+    // "우유랑 빵"의 "우유랑"은 이은 조사와 함께 빼면 나머지가 그대로 읽힌다. "이거랑 달라요"는 아니다.
+    let next_word = after.split_whitespace().next().unwrap_or_default();
+    let compared =
+        ["같", "다르", "다른", "달라", "비슷", "비교", "상관", "맞", "어울"].iter().any(|w| next_word.starts_with(w));
+    let linked = LINKS.contains(&tail) && after.starts_with(' ') && !next_word.is_empty() && !compared;
     if let Some(rank) = kind(what).filter(|rank| rank.order().is_some()) {
-        if tail.is_empty() && after.starts_with(',') {
+        let next = values(after).into_iter().find(|(_, value)| after[..value.start].trim().is_empty());
+        if tail.is_empty() && after.starts_with(',') || linked && next.as_ref().is_some_and(|(next, _)| *next == rank) {
             return true;
         }
         // "3시 30분"의 "3시", "3월 5일"의 "3월"
-        let next = values(after).into_iter().find(|(_, value)| after[..value.start].trim().is_empty());
         let split = next
             .as_ref()
             .is_some_and(|(next, _)| matches!((rank, *next), (Rank::Hour, Rank::Minute) | (Rank::Month, Rank::Day)));
@@ -347,7 +359,34 @@ fn stands_alone(target: &str, place: &Range<usize>, places: &[Range<usize>]) -> 
     }
     let sentence = (head.is_empty() || head.ends_with(['.', '?', '!', '\n']))
         && (after.trim().is_empty() || after.starts_with(['.', '?', '!', '\n']));
-    tail.is_empty() && (LOOSE.contains(&what) || sentence || first && after.starts_with(','))
+    linked || tail.is_empty() && (LOOSE.contains(&what) || sentence || first && after.starts_with(','))
+}
+
+/// 이은 것의 뒤 `rest`에 그 수나 사이를 말하는 말이 있는지 여부. "월요일과 화요일 둘 다", "3시와 5시 사이에"
+///
+/// 하나를 빼면 그 말이 맞지 않게 된다.
+fn counts_together(rest: &str) -> bool {
+    #[rustfmt::skip]
+    const TOGETHER: [&str; 17] = [
+        "둘", "둘다", "셋", "넷", "모두", "전부", "다", "중", "중간", "가운데", "사이", "각각", "각자", "하나", "하나만", "서로",
+        "번갈아",
+    ];
+    // "둘이서", "겹쳐요", "섞어 주세요"
+    #[rustfmt::skip]
+    const STARTS: [&str; 24] = [
+        "둘이", "셋이", "넷이", "겹치", "겹쳐", "겹친", "겹칠", "겹쳤", "섞", "오가", "오갔", "오간", "바꾸", "바꿔", "바꿀", "만나",
+        "만났", "만날", "합치", "합쳐", "합칠", "나누", "나눠", "비교",
+    ];
+    let clause = &rest[..rest.find(['.', '?', '!', '\n']).unwrap_or(rest.len())];
+    let mut words = clause.split_whitespace().map(|word| word.trim_end_matches(','));
+    words.any(|word| {
+        let stem = split_josa(word).0;
+        let counts = native(word).is_some_and(|(_, unit)| {
+            ["", "명", "명이", "명은", "명만", "사람", "분", "개", "가지", "곳", "군데"].contains(&unit)
+        });
+        let starts = STARTS.iter().any(|start| word.starts_with(start));
+        [word, stem].iter().any(|word| TOGETHER.contains(word)) || starts || counts
+    })
 }
 
 /// 앞에서부터 이어진 글자.

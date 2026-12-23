@@ -12,6 +12,9 @@ use crate::refine::{
     words::{fit_josa, is_josas, may_end_clause, split_josa},
 };
 
+/// 앞뒤의 말을 잇는 조사. "하고"는 "공부하고"처럼 어미일 수 있어 넣지 않는다.
+pub const LINKS: [&str; 4] = ["랑", "이랑", "와", "과"];
+
 /// 고친 글과 바뀐 곳.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
@@ -124,12 +127,27 @@ fn narrowed(target: &str, place: Range<usize>, to: &str) -> Range<usize> {
 /// "박민재, 이서연, 최도윤입니다"에서 `place`에 있는 끝의 이름을 빼는 방법. 뺄 범위가 시작하는 자리와, 앞의 이름에 맞춘 뒷말이다.
 ///
 /// 앞에 이름 둘이 쉼표로 이어져 있지 않으면 `None`이다. "지금, 회의가"의 "지금"처럼 하나만으로는 이름인지 알 수 없다.
+/// "월요일과 수요일에"처럼 종류가 같은 값이면 하나만 이어져 있어도 안다. "민수랑 밥 먹자"의 "민수"와 "밥"은 이은 것이 아니다.
 pub fn last_of_list(target: &str, place: &Range<usize>, tail: &str) -> Option<(usize, String)> {
+    let fitted = |name: &str| fit_josa(name, tail).unwrap_or_else(|| tail.to_owned());
+    let head = target[..place.start].trim_end_matches(' ');
+    let stem = head.strip_suffix(',').unwrap_or_else(|| {
+        let word = head.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let (stem, josa) = split_josa(word);
+        &head[..head.len() - if LINKS.contains(&josa) { word.len() - stem.len() } else { 0 }]
+    });
+    if stem.len() < head.len()
+        && let Some((rank, value)) = values(stem).pop()
+        && value.end == stem.len()
+        && matches!(&values(&target[place.clone()])[..], [(other, whole)] if *other == rank && whole.len() == place.len())
+    {
+        return Some((stem.len(), fitted(&stem[value])));
+    }
     let before = target[..place.start].trim_end().strip_suffix(',')?;
     let name = before.rsplit(|c: char| c.is_whitespace() || c == ',').next().filter(|name| !name.is_empty())?;
     let more = before.strip_suffix(name)?.trim_end().ends_with(',');
     let listed = more && split_josa(name).1.is_empty() && !may_end_clause(name);
-    (listed && !tail.is_empty()).then(|| (before.len(), fit_josa(name, tail).unwrap_or_else(|| tail.to_owned())))
+    (listed && !tail.is_empty()).then(|| (before.len(), fitted(name)))
 }
 
 fn remove(target: &str, what: &str) -> Change {
