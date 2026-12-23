@@ -291,6 +291,12 @@ extern "system" fn on_insets<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, insets: JO
             keyboard.shape.insets = sides;
             keyboard.scene.resize(keyboard.shape);
             keyboard.view.request_layout(env)?;
+            // 창을 처음 배치하는 도중에 오면 위의 요청은 View의 크기만 바꾸고 창의 크기는 그대로 둔다. 그러면 창의 아래로 넘친
+            // 만큼 키보드가 내려가므로, 배치가 끝난 뒤에 창의 크기도 다시 정하게 한다.
+            super::post(0, |env| {
+                with_keyboard(env, |keyboard, env| keyboard.view.request_layout(env));
+                Ok(())
+            });
         }
         Ok(())
     });
