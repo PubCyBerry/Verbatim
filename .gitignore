@@ -4,10 +4,13 @@ ui/dist/
 app/gen/
 *.apk
 
-# cargo xtask가 내려받는 것
-.toolchain/
-third_party/
-models/
+# cargo xtask가 내려받는 것. worktree에서는 링크일 수 있고, /로 끝나는 규칙은 symlink를 무시하지 않는다.
+.toolchain
+third_party
+models
+
+# worktree를 두는 곳
+/.wt/
 
 # 운영체제와 편집기가 만드는 파일
 .DS_Store
@@ -22,7 +25,7 @@ Thumbs.db
 .claude/scheduled_tasks.lock
 
 # 릴리스 서명 키와 비밀값. 예시 파일은 커밋한다.
-.signing/
+.signing
 *.keystore
 *.jks
 .env

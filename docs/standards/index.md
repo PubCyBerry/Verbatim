@@ -8,7 +8,7 @@
 
 * [문서 관리](documentation.md) - docs/를 OKF 번들로 관리하고 색인을 최신으로 유지하는 방법
 
-* [이슈와 PR](issues-and-pull-requests.md) - 이슈와 PR에 담을 내용과 사용할 템플릿
+* [이슈와 PR](issues-and-pull-requests.md) - 이슈와 PR에 담을 내용과 템플릿, 라벨과 마일스톤, 이슈마다 두는 브랜치와 worktree, 쌓은 PR의 병합 순서
 
 * [트러블슈팅](troubleshooting.md) - 트러블슈팅 기록을 원격 저장소의 이슈로 남기고 검색하고 닫는 방법
 

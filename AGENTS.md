@@ -23,7 +23,7 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
   문서 형식은 [문서 관리](docs/standards/documentation.md)를 따른다.
 - 되돌리기 어려운 결정은 [결정 기록](docs/standards/decisions.md)을 따라 `docs/decisions/`에 남긴다.
 - 오류가 나면 원격 저장소의 이슈부터 검색하고, 해결한 문제는 이슈로 남긴다. 방법은 [트러블슈팅](docs/standards/troubleshooting.md)에 있다.
-- 이슈와 PR은 [이슈와 PR](docs/standards/issues-and-pull-requests.md)을 따른다.
+- 작업은 이슈부터 만들고, 이슈마다 브랜치와 worktree를 하나씩 두고, PR로 이슈를 닫는다. 방법은 [이슈와 PR](docs/standards/issues-and-pull-requests.md)에 있다.
 - 글은 [글쓰기 규칙](docs/standards/writing-style.md)을 따른다.
 
 ## 검증
