@@ -12,6 +12,7 @@ use crate::{
     refine::{self, Edit, Piece, Refined, Rules},
     settings::Settings,
     speaker::{Cast, SpeakerTurn, Word},
+    writer,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,9 +344,11 @@ pub struct State {
     /// CPU 스레드 수로 고를 수 있는 최댓값.
     pub max_threads: usize,
     pub engine: Engine,
-    /// 전사 모델과 화자 구분 모델의 파일 상태.
+    /// 목록에 있는 모든 모델의 파일 상태.
     pub models: Vec<ModelState>,
     pub models_dir: String,
+    /// 언어 모델의 상태.
+    pub writer: writer::Status,
     pub keyboard: Setup,
     /// 음성 키보드의 자판이 배운 낱말이 있는지 여부.
     pub learned: bool,
@@ -385,8 +388,9 @@ impl State {
             settings,
             max_threads: 1,
             engine: Engine::NoModel,
-            models: catalog::ALL.iter().chain([&catalog::DIARIZER]).map(|&model| ModelState::new(model)).collect(),
+            models: catalog::every().map(ModelState::new).collect(),
             models_dir: String::new(),
+            writer: writer::Status::default(),
             keyboard: Setup::default(),
             learned: false,
             npu: None,
@@ -422,6 +426,11 @@ impl State {
         self.models.iter_mut().find(|m| m.model == model).expect("the list holds every model")
     }
 
+    /// 고른 언어 모델. 기기에 없으면 `None`.
+    pub fn writer_model(&self) -> Option<Model> {
+        Some(self.settings.writer).filter(|&model| self.model(model).file.installed)
+    }
+
     /// 앱의 화면에서 받아쓰고 있는지 여부.
     pub fn dictating(&self) -> bool {
         self.recording && !self.typing()
@@ -451,7 +460,10 @@ mod tests {
     #[test]
     fn the_state_lists_every_model_and_survives_a_round_trip() {
         let mut state = State::new(Settings::default());
-        assert_eq!(state.models.len(), 8);
+        assert_eq!(state.models.len(), catalog::every().count());
+        assert_eq!(state.writer_model(), None);
+        state.model_mut(catalog::DEFAULT_WRITER).file.installed = true;
+        assert_eq!(state.writer_model(), Some(catalog::DEFAULT_WRITER));
         state.models[6].npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
         state.engine = Engine::Loading { model: catalog::ALIGNER, checking: true };
         let json = serde_json::to_string(&state).unwrap();

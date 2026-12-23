@@ -6,6 +6,7 @@
 mod sampler;
 
 use std::{
+    fmt,
     num::NonZero,
     path::Path,
     thread::available_parallelism,
@@ -28,6 +29,8 @@ use sampler::Sampler;
 
 /// 지시문, 글, 생각, 답을 합한 토큰 수의 한도.
 pub const MAX_TOKENS: usize = 2560;
+/// 생각할 자리가 이보다 적으면 생각을 끈다. 조금 하다가 끊긴 생각은 답에 도움이 되지 않는다.
+const LEAST_THOUGHT: usize = 128;
 /// 앞부분을 읽을 때 한 번에 넣는 토큰의 수. 넣을 때마다 멈출지 확인한다.
 const READ: usize = 128;
 /// 토큰을 하나씩 만들 때 쓰는 스레드의 수. Galaxy S25에서 한 번씩 재니 처음에는 2개부터 8개까지 비슷했고, 뜨거워진 뒤에는 6개가
@@ -55,6 +58,7 @@ pub struct Question<'a> {
     /// `turns`의 앞에서 다음 질문에도 바뀌지 않는 부분의 수(지시문과 보기). 이 부분은 한 번만 읽는다.
     pub fixed: usize,
     /// 답하기 전에 생각할 수 있는 토큰의 수. 넘으면 거기서 끝내고 답한다. `None`이면 생각을 끈다.
+    /// 글이 길어 자리가 모자라면 줄이거나 끈다.
     pub thinking: Option<usize>,
     /// 답과 비슷할 글. 초안으로 써서 빨라지고, 결과는 바뀌지 않는다. 없으면 비운다.
     pub source: &'a str,
@@ -65,6 +69,21 @@ pub struct Question<'a> {
     /// 뽑을 때 쓰는 씨앗. 나머지가 모두 같으면 같은 답이 나온다.
     pub seed: u64,
 }
+
+/// 생각을 꺼도 글과 답이 [`MAX_TOKENS`]에 들어가지 않는다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    /// 글과 답에 필요한 토큰의 수.
+    pub needed: usize,
+}
+
+impl fmt::Display for TooLong {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "the question and its answer need {} tokens", self.needed)
+    }
+}
+
+impl std::error::Error for TooLong {}
 
 /// 만드는 동안 알려 주는 글의 조각. 이어 붙이면 전체가 된다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,23 +230,41 @@ impl Chat {
         prompt
     }
 
-    pub fn answer(&mut self, question: &Question, listener: &mut Listener) -> Result<Answer> {
+    /// 이 질문에서 실제로 생각할 수 있는 토큰의 수. 생각하지 않으면 `None`이고, 들어가지 않으면 오류는 [`TooLong`]이다.
+    pub fn room(&self, question: &Question) -> Result<Option<usize>> {
+        self.plan(question).map(|plan| plan.budget)
+    }
+
+    fn plan(&self, question: &Question) -> Result<Plan> {
         let (fixed, rest) = question.turns.split_at_checked(question.fixed).ok_or("too many fixed turns")?;
-        let budget = question.thinking.filter(|&tokens| tokens > 0);
-        let thinking = budget.is_some();
-        let source = self.format.encode(question.source);
-        let limit = question.limit.unwrap_or(source.len() * 2 + 32);
-        let mut prompt = Vec::new();
-        self.format.write(fixed, true, thinking, &mut prompt);
-        let prefix = prompt.clone();
-        self.format.write(rest, false, thinking, &mut prompt);
-        self.format.open(thinking, &mut prompt);
+        let limit = question.limit.unwrap_or_else(|| self.format.encode(question.source).len() * 2 + 32);
         let mut closing = Vec::new();
         self.format.close(true, &mut closing);
-        let needed = prompt.len() + budget.map_or(0, |tokens| tokens + closing.len()) + limit;
-        if needed > self.model.max_tokens() {
-            return Err(format!("the question is too long: {needed} tokens").into());
+        let plan = |budget: Option<usize>| {
+            let (thinking, mut prompt) = (budget.is_some(), Vec::new());
+            self.format.write(fixed, true, thinking, &mut prompt);
+            let prefix = prompt.clone();
+            self.format.write(rest, false, thinking, &mut prompt);
+            self.format.open(thinking, &mut prompt);
+            Plan { prompt, prefix, budget, limit }
+        };
+        let most = self.model.max_tokens();
+        if let Some(wanted) = question.thinking.filter(|&tokens| tokens > 0) {
+            let mut plan = plan(Some(wanted));
+            plan.budget = thought_room(wanted, plan.prompt.len() + limit + closing.len(), most);
+            if plan.budget.is_some() {
+                return Ok(plan);
+            }
         }
+        let plan = plan(None);
+        let needed = plan.prompt.len() + limit;
+        if needed <= most { Ok(plan) } else { Err(TooLong { needed }.into()) }
+    }
+
+    pub fn answer(&mut self, question: &Question, listener: &mut Listener) -> Result<Answer> {
+        let source = self.format.encode(question.source);
+        let Plan { mut prompt, prefix, budget, limit } = self.plan(question)?;
+        let thinking = budget.is_some();
 
         let mut out = Answer::default();
         out.tokens.prompt = prompt.len();
@@ -378,6 +415,24 @@ impl Chat {
     }
 }
 
+/// 질문 하나를 모델에 넣는 방법.
+struct Plan {
+    /// 모델이 말할 차례를 여는 것까지의 토큰.
+    prompt: Vec<u32>,
+    /// `prompt`에서 바뀌지 않는 앞부분.
+    prefix: Vec<u32>,
+    /// 생각할 수 있는 토큰의 수.
+    budget: Option<usize>,
+    /// 답의 토큰 수의 한도.
+    limit: usize,
+}
+
+/// 토큰 `most`개에서 `used`개를 쓰고 남은 자리에 맞춘 생각의 한도. 너무 적으면 `None`.
+fn thought_room(wanted: usize, used: usize, most: usize) -> Option<usize> {
+    let room = wanted.min(most.saturating_sub(used));
+    (room >= wanted.min(LEAST_THOUGHT)).then_some(room)
+}
+
 /// 생각하는 동안에는 초안이 없다.
 struct Nothing;
 
@@ -465,6 +520,18 @@ mod tests {
         fn vocab(&self) -> usize {
             self.0.len()
         }
+    }
+
+    #[test]
+    fn a_long_question_leaves_less_room_to_think() {
+        assert_eq!(thought_room(1024, 1000, 2560), Some(1024));
+        assert_eq!(thought_room(1024, 1600, 2560), Some(960));
+        assert_eq!(thought_room(1024, 2432, 2560), Some(128));
+        assert_eq!(thought_room(1024, 2433, 2560), None);
+        assert_eq!(thought_room(1024, 3000, 2560), None);
+        // 처음부터 짧게 생각하라고 했으면 그만큼만 있으면 된다.
+        assert_eq!(thought_room(24, 2530, 2560), Some(24));
+        assert_eq!(thought_room(24, 2540, 2560), None);
     }
 
     #[test]

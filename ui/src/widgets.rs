@@ -98,7 +98,7 @@ pub fn Section(#[prop(optional)] title: &'static str, children: Children) -> imp
 }
 
 /// 줄의 제목 아래에 적는 설명.
-fn describe(detail: &'static str) -> impl IntoView {
+fn describe(detail: String) -> impl IntoView {
     (!detail.is_empty()).then(|| view! { <span class="detail t-caption ink-2">{detail}</span> })
 }
 
@@ -106,7 +106,7 @@ fn describe(detail: &'static str) -> impl IntoView {
 #[component]
 pub fn Row(
     title: &'static str,
-    #[prop(optional)] detail: &'static str,
+    #[prop(optional, into)] detail: String,
     #[prop(optional, into)] value: Signal<String>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoView {
@@ -123,7 +123,7 @@ pub fn Row(
 #[component]
 pub fn SwitchRow(
     title: &'static str,
-    #[prop(optional)] detail: &'static str,
+    #[prop(optional, into)] detail: String,
     checked: Memo<bool>,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoView {

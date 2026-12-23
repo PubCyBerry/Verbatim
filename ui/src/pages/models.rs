@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use verbatim_core::{
-    catalog::{self, Model, NpuSpec},
+    catalog::{self, Model, NpuSpec, WriterSpec},
     device::Device,
     fmt,
     ipc::Command,
@@ -16,7 +16,9 @@ use crate::{
     overlay::{Confirm, Sheet},
     reading::follow,
     store::{Store, store},
-    widgets::{Button, Fact, Icon, IconButton, Phase, Progress, Tag, download_label, icon, phase_of, verifying},
+    widgets::{
+        Button, Fact, Icon, IconButton, Phase, Progress, SwitchRow, Tag, download_label, icon, phase_of, verifying,
+    },
 };
 
 /// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
@@ -33,10 +35,17 @@ pub fn ModelsPage() -> impl IntoView {
                 <IconButton icon=icon::LEFT label="뒤로" plain=true on_press=move || nav.back() />
                 <h1 class="t-head">"모델"</h1>
             </header>
-            <div class="list">{catalog::ALL.map(row).collect_view()}</div>
+            <section class="section">
+                <h2 class="t-caption ink-2">"음성 인식"</h2>
+                <div class="list">{catalog::ALL.map(row).collect_view()}</div>
+            </section>
             <section class="section">
                 <h2 class="t-caption ink-2">"화자 구분"</h2>
                 <div class="list">{row(catalog::DIARIZER)}</div>
+            </section>
+            <section class="section">
+                <h2 class="t-caption ink-2">"글 고치기"</h2>
+                <div class="list">{catalog::WRITERS.map(row).collect_view()}</div>
             </section>
             <p class="t-caption ink-3">"전사 시간은 Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간입니다."</p>
         </section>
@@ -57,7 +66,11 @@ fn device_of(store: Store, model: Model) -> Memo<Device> {
 /// 지금 쓰는 모델인지 여부.
 fn in_use(store: Store, model: Model) -> Memo<bool> {
     store.watch(move |s| {
-        let chosen = if model.is_diarizer() { s.settings.diarize } else { s.settings.model == model };
+        let chosen = match model.writer {
+            Some(_) => s.settings.writer == model,
+            None if model.is_diarizer() => s.settings.diarize,
+            None => s.settings.model == model,
+        };
         chosen && s.model(model).file.installed
     })
 }
@@ -87,6 +100,7 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
                 <span class="meta grow">
                     <span class="t-head">{model.name}</span>
                     <Tag text=model.quant />
+                    {(model == catalog::DEFAULT_WRITER).then(|| view! { <Tag text="추천" on=true /> })}
                 </span>
                 {trailing}
             </span>
@@ -98,6 +112,15 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
 /// 고를 때 비교하는 값.
 #[component]
 fn Specs(model: Model, device: Memo<Device>) -> impl IntoView {
+    if let Some(writer) = model.writer {
+        return view! {
+            <span class="facts">
+                <Fact label="라이선스" value=writer.license.name.to_owned() />
+                <Fact label="용량" value=fmt::bytes(model.size_bytes) />
+            </span>
+        }
+        .into_any();
+    }
     if model.is_diarizer() {
         let people = format!("{}명까지", catalog::DIARIZER_MAX_SPEAKERS);
         return view! {
@@ -139,7 +162,11 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
     let used = in_use(store, model);
     let deleting = RwSignal::new(false);
     let choose = move || {
-        bridge::change(if model.is_diarizer() { Change::Diarize(true) } else { Change::Model(model) });
+        bridge::change(match model.writer {
+            Some(_) => Change::Writer(model),
+            None if model.is_diarizer() => Change::Diarize(true),
+            None => Change::Model(model),
+        });
         open.set(false);
     };
     let phase = phase_of(file);
@@ -187,6 +214,7 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             </div>
         </div>
         {npu}
+        {model.writer.map(|writer| view! { <WriterDetail model writer /> })}
         <div class="stack">{actions}</div>
         <Confirm
             open=deleting
@@ -195,6 +223,29 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             action="지우기"
             on_confirm=move || bridge::send(Command::Delete(model))
         />
+    }
+}
+
+/// 언어 모델에만 있는 설정과, 받기 전에 알아야 할 라이선스의 조건.
+#[component]
+fn WriterDetail(model: Model, writer: &'static WriterSpec) -> impl IntoView {
+    let thinks = store().settings(move |s| s.thinks(model));
+    let license = &writer.license;
+    view! {
+        <div class="group">
+            <SwitchRow
+                title="답하기 전에 생각하기"
+                detail=writer.thinking_note()
+                checked=thinks
+                on_change=move |on| bridge::change(Change::Thinks(model, on))
+            />
+        </div>
+        <p class="terms t-caption ink-2">
+            {license.terms}" "
+            <button class="link t-caption" on:click=move |_| bridge::send(Command::OpenUrl(license.url.to_owned()))>
+                "라이선스 전문"
+            </button>
+        </p>
     }
 }
 

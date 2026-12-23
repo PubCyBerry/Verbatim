@@ -32,7 +32,7 @@ pub fn setup(with_sdk: bool) -> Result<()> {
 
 /// PC에서 시험하거나 기기로 복사할 모델을 `models`에 받는다.
 pub fn model(id: &str) -> Result<()> {
-    let known = || catalog::ALL.iter().chain([&catalog::DIARIZER]).map(|m| m.id).collect::<Vec<_>>().join(", ");
+    let known = || catalog::every().map(|m| m.id).collect::<Vec<_>>().join(", ");
     let model = Model::by_id(id).with_context(|| format!("unknown model: {id}. Known models: {}", known()))?;
     let path = root().join("models").join(model.file_name);
     download(&model.url(), model.size_bytes, model.sha256, &path)?;

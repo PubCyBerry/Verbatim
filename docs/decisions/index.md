@@ -21,3 +21,5 @@
 * [Android 13 이상의 arm64-v8a 기기에만 배포](0009-ship-android-13-arm64-only.md) - 배포하는 APK의 최소 버전을 Android 13(API 33)으로 올리고 arm64-v8a 라이브러리만 넣기로 한 결정과 그 영향 (accepted)
 
 * [다시 놓은 가중치를 파일로 저장해 mmap으로 사용](0010-keep-packed-weights-in-files.md) - 엔진이 커널에 맞춰 다시 놓은 가중치를 원본 모델 옆에 파일로 저장하고 메모리 대신 그 파일을 읽기로 한 결정, 파일을 버리는 기준과 저장 공간의 비용 (accepted)
+
+* [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](0012-choose-language-model-from-list.md) - 언어 모델에 맡길 일과 맡기지 않을 일, 앱의 목록에 둘 모델과 처음 권하는 모델, 생각의 한도, 답을 넣기 전의 확인을 정한 결정 (accepted)

@@ -81,7 +81,7 @@ struct Loading {
     broken: bool,
 }
 
-/// 아직 파일에 없는 가중치. 모델을 쓰는 동안 다른 스레드에서 저장할 수 있다.
+/// 아직 파일에 없는 가중치. 모델을 쓰는 동안 다른 스레드에서 저장할 수 있다. 저장하지 않고 버리면 여는 동안 쓴 파일도 지워진다.
 pub struct Unsaved {
     store: Arc<Store>,
     parts: Vec<Loading>,
@@ -133,10 +133,7 @@ impl Store {
 
     pub(crate) fn end(&self, loaded: bool) {
         let mut state = self.state();
-        let Some(mut loading) = state.loading.take() else { return };
-        if let Some(out) = loading.out.take_if(|_| !loaded) {
-            out.discard();
-        }
+        let Some(loading) = state.loading.take() else { return };
         if !loaded {
             return;
         }
@@ -173,7 +170,7 @@ impl Store {
                 }
                 // 저장 공간이 모자라는 때다. 앞서 쓴 행렬은 파일을 지워도 닫을 때까지 읽을 수 있고, 나머지는 메모리에 놓는다.
                 Err(_) => {
-                    loading.out.take().into_iter().for_each(Writer::discard);
+                    loading.out = None;
                     loading.broken = true;
                 }
             }
@@ -389,7 +386,7 @@ fn release(map: &Mmap) {
     let _ = map;
 }
 
-/// 행렬을 차례로 쓰고 내용의 값을 함께 구한다.
+/// 행렬을 차례로 쓰고 내용의 값을 함께 구한다. [`finish`](Self::finish)로 마치지 않고 버리면 쓰던 파일을 지운다.
 struct Writer {
     path: PathBuf,
     file: File,
@@ -398,13 +395,22 @@ struct Writer {
     /// 아직 값을 구하지 않은 내용. [`PART`]보다 짧다.
     rest: Vec<u8>,
     digest: u64,
+    finished: bool,
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl Writer {
     fn create(path: PathBuf) -> io::Result<Self> {
         let mut file = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
         file.write_all(&[0; COVERED])?;
-        Ok(Self { path, file, entries: Vec::new(), at: COVERED, rest: Vec::new(), digest: SEED })
+        Ok(Self { path, file, entries: Vec::new(), at: COVERED, rest: Vec::new(), digest: SEED, finished: false })
     }
 
     /// 행렬을 쓰고 파일에서의 위치를 돌려준다.
@@ -470,12 +476,9 @@ impl Writer {
         self.file.write_all(&join(self.digest, table).to_le_bytes())?;
         self.file.write_all(&table.to_le_bytes())?;
         // 이름을 바꾼 뒤에 전원이 꺼져도 내용이 빈 파일이 남지 않게 한다.
-        self.file.sync_all()
-    }
-
-    fn discard(self) {
-        drop(self.file);
-        let _ = fs::remove_file(&self.path);
+        self.file.sync_all()?;
+        self.finished = true;
+        Ok(())
     }
 }
 
@@ -746,6 +749,32 @@ mod tests {
         assert!(saved(&folder) && gguf.unsaved().is_none() && gguf.take_saved().is_empty());
         assert_eq!(fs::read(&file).unwrap(), expected);
         assert_eq!(load(&folder.gguf().save_while_loading(), &NAMES), weights);
+    }
+
+    #[test]
+    fn weights_that_are_never_saved_leave_no_file() {
+        let folder = Folder::new();
+        let new = new_path(&folder.packed(), "decoder");
+        let open = || {
+            let gguf = folder.gguf().save_while_loading();
+            let weights = load(&gguf, &NAMES);
+            assert!(new.exists());
+            (gguf, weights)
+        };
+        // 저장하지 않기로 한 때. 모델은 그 뒤에도 쓸 수 있다.
+        let (gguf, _) = open();
+        drop(gguf.unsaved());
+        assert!(!new.exists() && !saved(&folder));
+        drop(gguf);
+        // 저장할지 정하기 전에 모델을 닫은 때.
+        let (gguf, weights) = open();
+        drop(gguf);
+        assert!(!new.exists() && !saved(&folder));
+
+        let (gguf, _) = open();
+        gguf.unsaved().unwrap().save().unwrap();
+        assert!(saved(&folder));
+        assert_eq!(load(&folder.gguf(), &NAMES), weights);
     }
 
     #[test]

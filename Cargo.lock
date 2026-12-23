@@ -5499,6 +5499,7 @@ dependencies = [
  "half",
  "libloading 0.9.1",
  "memmap2",
+ "serde_json",
  "verbatim-core",
  "verbatim-nn",
 ]

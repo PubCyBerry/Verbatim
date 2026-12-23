@@ -10,6 +10,8 @@
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true] \
 //!     [--ez oldEngine true]
+//! adb shell am start -n dev.verbatim.demo/.Autotest --es rewrite <지시> --es text <글> \
+//!     [--es writer lfm3-1.7b-q4_0] [--ez think true] [--ez prepare true] [--ei stopAfter 5]
 //! ```
 
 use std::collections::HashMap;
@@ -44,6 +46,20 @@ pub struct Request {
 pub enum Run {
     Dictation(Dictation),
     Bench(Bench),
+    Rewrite(Rewrite),
+}
+
+/// 글과 지시를 언어 모델에 넘기고 답을 logcat에 남긴다. 음성과 전사 모델은 쓰지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewrite {
+    pub text: String,
+    pub said: String,
+    /// 이 모델이 답하기 전에 생각할지 여부. 설정에 저장한다. `None`이면 설정을 그대로 쓴다.
+    pub think: Option<bool>,
+    /// 묻기 전에 모델을 열고 지시문을 읽어 둔다. 지시를 말하는 동안 준비해 둔 것과 같은 조건이다.
+    pub prepare: bool,
+    /// 물은 뒤 이만큼 지나면 멈춘다.
+    pub stop_after_sec: Option<u64>,
 }
 
 /// 음성 파일을 받아쓰기에 넣고 결과를 logcat에 남긴다.
@@ -105,6 +121,14 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             keyboard: flag("keyboard").unwrap_or(false),
             fix: text("fix").map(str::to_owned),
         })
+    } else if let (Some(said), Some(target)) = (text("rewrite"), text("text")) {
+        Run::Rewrite(Rewrite {
+            text: target.to_owned(),
+            said: said.to_owned(),
+            think: flag("think"),
+            prepare: flag("prepare").unwrap_or(false),
+            stop_after_sec: int("stopAfter").and_then(|v| u64::try_from(v).ok()),
+        })
     } else {
         let min_sec = int("bench").and_then(|v| u64::try_from(v).ok()).filter(|&v| v > 0)?;
         let idle_sec = int("benchIdle").map_or(15, |v| u64::try_from(v).unwrap_or(0));
@@ -113,7 +137,8 @@ pub fn parse(extras: &Extras) -> Option<Request> {
 
     let language = text("language").map(|code| (code != "auto").then(|| code.to_owned()));
     let changes = [
-        text("model").and_then(Model::by_id).map(Change::Model),
+        text("model").and_then(Model::transcriber_by_id).map(Change::Model),
+        text("writer").and_then(Model::writer_by_id).map(Change::Writer),
         language.map(Change::Language),
         int("threads").and_then(|v| usize::try_from(v).ok()).filter(|&v| v > 0).map(Change::Threads),
         flag("clean").map(Change::Clean),
@@ -204,6 +229,22 @@ mod tests {
     fn an_unknown_model_is_ignored() {
         let request = parse(&extras(&[("autotest", text("ko-10s")), ("model", text("nope"))])).unwrap();
         assert!(request.changes.is_empty());
+    }
+
+    #[test]
+    fn a_rewrite_needs_both_the_text_and_the_order() {
+        let order = [("rewrite", text("더 짧게")), ("text", text("내일 봐요.")), ("writer", text("qwen3-1.7b-q4_k_m"))];
+        let request = parse(&extras(&order)).unwrap();
+        let run = Rewrite {
+            text: "내일 봐요.".to_owned(),
+            said: "더 짧게".to_owned(),
+            think: None,
+            prepare: false,
+            stop_after_sec: None,
+        };
+        assert_eq!(request.run, Run::Rewrite(run));
+        assert_eq!(request.changes, [Change::Writer(Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap())]);
+        assert_eq!(parse(&extras(&order[..1])), None);
     }
 
     #[test]

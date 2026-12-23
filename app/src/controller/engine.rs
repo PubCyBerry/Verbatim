@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// 가중치를 저장한 뒤에도 남아 있어야 하는 공간. 여는 시간을 줄이려고 저장하는 것이므로 사용자가 쓸 공간을 넉넉히 남긴다.
-const ROOM_AFTER_SAVING: u64 = 1 << 30;
+pub(super) const ROOM_AFTER_SAVING: u64 = 1 << 30;
 
 /// 열려 있는 전사 모델과 그 모델로 받아쓰는 데 필요한 것.
 ///
@@ -296,9 +296,10 @@ impl Controller {
         });
     }
 
-    fn save(&'static self, unsaved: Unsaved, then: impl FnOnce() + Send + 'static) {
+    pub(super) fn save(&'static self, unsaved: Unsaved, then: impl FnOnce() + Send + 'static) {
         let bytes = unsaved.bytes();
-        if platform::free_bytes(self.files.dir()) < bytes + ROOM_AFTER_SAVING {
+        // 여는 동안 다 썼으면 이름만 바꾸면 된다.
+        if bytes > 0 && platform::free_bytes(self.files.dir()) < bytes + ROOM_AFTER_SAVING {
             return info!("Verbatim", "no room to save {}MB of weights", bytes >> 20);
         }
         spawn("verbatim-store", move || {

@@ -148,6 +148,12 @@ impl Controller {
                 }
             }
             Item::Model(model) if model.is_diarizer() => self.send(Job::Labeler { reopen: false }),
+            Item::Model(model) if model.writer.is_some() => {
+                // 고른 언어 모델이 기기에 없었다면 방금 받은 것을 쓴다.
+                if self.view.read(|s| s.writer_model().is_none()) {
+                    self.change([Change::Writer(model)]);
+                }
+            }
             Item::Model(model) => match self.view.read(|s| s.engine.clone()) {
                 Engine::Ready(ready) => {
                     if model == catalog::ALIGNER && ready.words == WordSource::AlignerMissing {
@@ -169,6 +175,9 @@ impl Controller {
 
     /// 열려 있는 파일은 닫은 뒤에 지운다.
     pub(super) fn delete(&'static self, model: Model) {
+        if model.writer.is_some() {
+            return self.delete_writer(model);
+        }
         if model.is_diarizer() {
             self.close_labeler();
             self.files.delete(model);

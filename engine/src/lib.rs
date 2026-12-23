@@ -17,6 +17,7 @@ pub mod session;
 mod sys;
 pub mod vad;
 pub mod worker;
+pub mod writer;
 
 use std::{ffi::CString, path::Path};
 

@@ -694,6 +694,7 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
 
 .facts > div + div { padding-left: var(--s4); border-left: 1px solid var(--line); }
 .sheet .facts { margin: var(--s4) 0; }
+.sheet .terms { margin-top: var(--s3); }
 
 .word-times {
   display: flex;

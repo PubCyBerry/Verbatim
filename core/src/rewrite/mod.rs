@@ -1,15 +1,20 @@
 //! 말로 시킨 대로 글을 고친다.
 
+mod ask;
 mod change;
 mod check;
+mod diff;
 mod facts;
 mod find;
 mod mask;
+mod prompt;
 mod read;
 
+pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};
 pub use check::{Refusal, Verdict, check, faults, judge};
 pub use mask::{Masked, Shape, mask};
+pub use prompt::Writer;
 pub use read::{Instruction, read};
 
 use find::{Tail, find};

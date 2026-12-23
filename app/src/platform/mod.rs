@@ -62,7 +62,17 @@ pub fn peak_rss_bytes() -> u64 {
 
 fn process_status(key: &str) -> u64 {
     // "VmRSS:    123456 kB"
-    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let value = status.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
-    value.unwrap_or(0) * 1024
+    kilobytes("/proc/self/status", key).unwrap_or(0)
+}
+
+/// 다른 앱을 끝내지 않고 더 쓸 수 있는 메모리. 알 수 없으면 모자라지 않은 것으로 본다.
+pub fn available_memory() -> u64 {
+    kilobytes("/proc/meminfo", "MemAvailable:").unwrap_or(u64::MAX)
+}
+
+/// kB로 적힌 값을 바이트로 읽는다.
+fn kilobytes(file: &str, key: &str) -> Option<u64> {
+    let text = fs::read_to_string(file).ok()?;
+    let value = text.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
+    value.map(|value| value * 1024)
 }

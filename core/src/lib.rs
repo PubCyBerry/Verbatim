@@ -31,3 +31,4 @@ pub mod state;
 pub mod text;
 pub mod vad;
 pub mod work;
+pub mod writer;

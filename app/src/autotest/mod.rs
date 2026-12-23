@@ -2,6 +2,7 @@
 
 mod bench;
 mod power;
+mod rewrite;
 
 use std::{
     fs,
@@ -42,6 +43,7 @@ impl Controller {
             let result = match &request.run {
                 Run::Dictation(run) => dictation(self, &request, run),
                 Run::Bench(run) => bench::run(self, &request, run),
+                Run::Rewrite(run) => rewrite::run(self, &request, run),
             };
             if let Err(e) = result {
                 error!("Verbatim", "AUTOTEST_FAIL {e}");

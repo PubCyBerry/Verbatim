@@ -118,6 +118,8 @@ Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세�
 | 최근 앱 목록에서 앱을 지움 | 하던 일이 끝날 때까지 이어 감. 그동안 앱을 다시 열면 받아쓴 글이 남아 있음. 음성 키보드를 쓰고 있으면 하던 일이 없어도 앱을 끝내지 않음 |
 | 마이크 권한을 두 번 거부해 시스템이 더는 묻지 않음 | 마이크를 누르면 처음에는 알림만 나오고, 다시 누르면 앱의 시스템 설정을 엶. 앱을 다시 시작하면 처음부터 셈 |
 | 앱과 음성 키보드가 모두 닫혀 있고 하던 일도 없는 채로 3분이 지남 | 모델을 닫아 메모리를 돌려줌. 앱이나 음성 키보드를 열면 모델을 다시 엶 |
+| 언어 모델을 60초 동안 쓰지 않거나 남은 메모리가 512 MB보다 적음 | 언어 모델을 닫음. 다음에 쓸 때 다시 엶 |
+| 언어 모델이 답하는 동안 받아쓰기를 시작함 | 답하던 것을 멈춤. 언어 모델은 열어 둠 |
 | 받아쓰는 동안 설정에서 모델을 바꾸거나 모델 받기가 끝남 | 하던 받아쓰기와 남은 전사를 마친 뒤 모델을 다시 엶 |
 | 알림 권한을 거부함 | 알림만 나오지 않고 하던 일은 이어 감 |
 | 모델 받기가 24시간에 6시간을 넘김(Android 15 이상의 제한) | 받기를 멈춤. 나중에 받던 곳부터 이어 받음 |
@@ -255,7 +257,7 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-전사 모델과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+전사 모델과 언어 모델, Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 `nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -423,6 +425,21 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
 - Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(transcribe.cpp로 실행한 사용자 측정, 6스레드)
 
+### 언어 모델
+
+말로 시킨 대로 글을 고치는 데 쓸 언어 모델을 모델 목록의 "글 고치기"에서 받고 고릅니다. 음성 키보드의 고치기 버튼에는 아직 연결하지 않았고, 고른 모델은 [자동 시험](#자동-시험)의 `--es rewrite`로 실행합니다. 네 개를 둔 이유와 시험한 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](docs/decisions/0012-choose-language-model-from-list.md)에 있습니다.
+
+| 모델 | 모델 크기 | 양자화 수준 | 모델 용량 | 답하기 전에 생각하기의 기본값 | 모델 카드 |
+|---|---|---|---|---|---|
+| Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 꺼짐 | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
+| LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 켜짐 | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
+| Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 켜짐 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
+| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
+
+- 모델을 누르면 받기 전에 라이선스의 이름과 조건, 전문의 링크가 나옴
+- "답하기 전에 생각하기"는 모델마다 따로 저장함. 켜면 까다로운 지시를 더 잘 따르지만 답이 늦어짐
+- 모델은 쓸 때만 열고, 쓰지 않거나 메모리가 모자라면 닫음([백그라운드 동작](#백그라운드-동작))
+
 ## 빌드
 
 필요한 것은 다음과 같습니다.
@@ -579,10 +596,15 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
 | `--ez oldEngine` | `true`면 전사 모델도 transcribe.cpp로 실행. 두 엔진의 속도를 비교하는 용도이고 저장하지 않음 |
+| `--es rewrite`, `--es text` | 언어 모델에 지시(`rewrite`)와 고칠 글(`text`)을 넘김. 둘을 함께 쓰고, `--es autotest` 없이 씀 |
+| `--es writer`, `--ez think` | `--es rewrite`에 쓰는 언어 모델(`gemma-4-e2b-q4_0`, `lfm3-1.7b-q4_0`, `qwen3-1.7b-q4_k_m`, `raon-1-nano-q4_k_m`)과 답하기 전에 생각할지 여부. 앱 설정에 저장됨 |
+| `--ez prepare`, `--ei stopAfter` | `--es rewrite`에서 묻기 전에 모델을 열고 지시문을 읽어 둘지 여부와, 물은 뒤 멈출 때까지의 초 수 |
 | `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |
 | `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 
 `AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTFx, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
+
+`--es rewrite`는 단계가 바뀔 때마다 `AUTOTEST_REWRITE_STEP` 줄을, 끝나면 `AUTOTEST_REWRITE` 줄에 생각한 시간, 전체 시간, 답을 막은 까닭(`refused`), 막지 않고 알릴 것(`noted`), 고친 글을 찍습니다.
 
 성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 도구는 [tools/bench/](tools/bench/README.md)에 있습니다.
 
@@ -668,7 +690,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
 | `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
-| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), Gemma 4(`gemma4/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
+| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
@@ -687,6 +709,10 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Cohere Transcribe 2 가중치 | Apache-2.0 | CohereLabs/cohere-transcribe-2.0, cohere-transcribe-2.0-nano, GGUF 변환 handy-computer |
 | Qwen3-ASR 가중치 | Apache-2.0 | Qwen/Qwen3-ASR-1.7B, Qwen3-ASR-0.6B, GGUF 변환 handy-computer |
 | Whisper large-v3-turbo 가중치 | MIT | openai/whisper-large-v3-turbo, GGUF 변환 handy-computer |
+| Gemma 4 E2B 가중치 | Apache-2.0 | GGUF google/gemma-4-E2B-it-qat-q4_0-gguf. APK에 넣지 않고 앱에서 받음 |
+| Raon-1 nano 가중치 | Apache-2.0 | KRAFTON/Raon-1-nano, GGUF KRAFTON/Raon-1-nano-gguf. APK에 넣지 않고 앱에서 받음 |
+| LFM3 1.7B 가중치 | LFM Open License v1.0. 연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없음 | LiquidAI/LFM3-1.7B, GGUF LiquidAI/LFM3-1.7B-GGUF. APK에 넣지 않고 앱에서 받음 |
+| Qwen3 1.7B 가중치 | Apache-2.0 | Qwen/Qwen3-1.7B, GGUF 변환 unsloth. APK에 넣지 않고 앱에서 받음 |
 | Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
 | Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
 | transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |

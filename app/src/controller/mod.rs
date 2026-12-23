@@ -6,6 +6,7 @@ mod engine;
 mod recording;
 mod session;
 mod transfers;
+mod writer;
 
 use std::{
     collections::HashMap,
@@ -30,7 +31,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{error, followup::SpeakerLabeler, info};
 
-use self::{engine::Engine, recording::Recording, session::Sessions};
+use self::{engine::Engine, recording::Recording, session::Sessions, writer::Desk};
 use crate::{
     files::{ModelFiles, remove_old_vad},
     learned::Learned,
@@ -75,6 +76,8 @@ pub struct Controller {
     old_engine: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
+    /// 언어 모델.
+    writer: Desk,
 }
 
 /// 모델을 맡은 스레드가 순서대로 하는 일.
@@ -111,6 +114,7 @@ impl Controller {
         state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
         let (jobs, queue) = mpsc::channel();
+        let (writer, questions) = Desk::new();
         let controller: &'static Self = Box::leak(Box::new(Self {
             view: View::new(state),
             dirs,
@@ -132,6 +136,7 @@ impl Controller {
             cpu_only: AtomicBool::new(false),
             old_engine: AtomicBool::new(false),
             transfers: Mutex::default(),
+            writer,
         }));
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
@@ -142,6 +147,7 @@ impl Controller {
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
+        spawn("verbatim-writer", move || controller.run_writer(questions));
         controller
     }
 
@@ -224,7 +230,11 @@ impl Controller {
 
     /// 화면이 없어져도 프로세스가 남아 있어야 하는지 여부. 음성 키보드는 앱과 같은 프로세스에서 실행된다.
     pub fn in_use(&self) -> bool {
-        self.view.visible() || !self.view.work().idle() || self.view.read(|s| s.benchmarking) || self.busy()
+        self.view.visible()
+            || !self.view.work().idle()
+            || self.view.read(|s| s.benchmarking)
+            || self.busy()
+            || self.writer.busy()
     }
 
     /// 듣고 있거나 전사, 정렬, 화자 구분이 남은 받아쓰기가 있는지 여부.
@@ -339,7 +349,8 @@ impl Controller {
             Command::Download(model) => {
                 self.download(model);
                 // 화자 구분은 처음부터 켜져 있으므로 거기에 필요한 모델을 함께 받는다.
-                if self.view.settings().diarize && !self.files.installed(catalog::DIARIZER) {
+                let transcribes = model.writer.is_none();
+                if transcribes && self.view.settings().diarize && !self.files.installed(catalog::DIARIZER) {
                     self.download(catalog::DIARIZER);
                 }
             }
@@ -395,6 +406,9 @@ impl Controller {
             }
         }
         let threads_changed = after.threads != before.threads;
+        if after.writer != before.writer || threads_changed {
+            self.retire_writer();
+        }
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
         }

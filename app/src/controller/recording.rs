@@ -194,6 +194,7 @@ impl Controller {
         stop: &AtomicBool,
     ) -> Result<(), String> {
         let mut source = open()?;
+        self.yield_writer();
         let engine = self.engine.read().unwrap();
         let engine = engine.as_ref().ok_or("모델이 준비되지 않았습니다")?;
         let mut vad = engine.vad.lock().unwrap();

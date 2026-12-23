@@ -1,5 +1,7 @@
 //! 사용자가 바꾸는 설정.
 
+use std::collections::BTreeMap;
+
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{IntoDeserializer, value::Error},
@@ -50,6 +52,11 @@ pub struct Settings {
     pub number_row: bool,
     /// 대화 앱에 말한 글의 마지막 마침표를 넣지 않을지 여부.
     pub drop_stop: bool,
+    /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
+    #[serde(deserialize_with = "writer_or_default")]
+    pub writer: Model,
+    /// 답하기 전에 생각할지 사용자가 정한 언어 모델. key는 모델의 id.
+    pub thinks: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -69,6 +76,8 @@ impl Default for Settings {
             keep: Keep::default(),
             number_row: false,
             drop_stop: true,
+            writer: catalog::DEFAULT_WRITER,
+            thinks: BTreeMap::new(),
         }
     }
 }
@@ -90,6 +99,9 @@ pub enum Change {
     Keep(Keep),
     NumberRow(bool),
     DropStop(bool),
+    Writer(Model),
+    /// 이 언어 모델이 답하기 전에 생각할지 여부.
+    Thinks(Model, bool),
 }
 
 impl Settings {
@@ -108,7 +120,17 @@ impl Settings {
             Change::Keep(v) => self.keep = v,
             Change::NumberRow(v) => self.number_row = v,
             Change::DropStop(v) => self.drop_stop = v,
+            Change::Writer(v) => self.writer = v,
+            Change::Thinks(model, v) => {
+                self.thinks.insert(model.id.to_owned(), v);
+            }
         }
+    }
+
+    /// 이 언어 모델이 답하기 전에 생각하는지 여부. 사용자가 정하지 않았으면 모델이 권하는 값이다.
+    pub fn thinks(&self, model: Model) -> bool {
+        let chosen = self.thinks.get(model.id).copied();
+        chosen.unwrap_or_else(|| model.writer.is_some_and(|writer| writer.kind.thinks()))
     }
 
     /// 예전에 저장한 설정을 지금의 기본값에 맞춘다.
@@ -162,7 +184,7 @@ impl Settings {
         let threshold = get("vad_threshold").and_then(|v| v.parse().ok()).filter(|&v: &f32| version >= 2 || v != 0.5);
         Self {
             version: d.version,
-            model: get("model").and_then(Model::by_id).unwrap_or(d.model),
+            model: get("model").and_then(Model::transcriber_by_id).unwrap_or(d.model),
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
             clean: flag("clean", d.clean),
             refine: d.refine,
@@ -176,6 +198,8 @@ impl Settings {
             keep: d.keep,
             number_row: d.number_row,
             drop_stop: d.drop_stop,
+            writer: d.writer,
+            thinks: d.thinks,
         }
     }
 }
@@ -183,7 +207,13 @@ impl Settings {
 /// 목록에서 빠진 모델이 저장돼 있어도 나머지 설정은 읽는다.
 fn model_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
     let id = String::deserialize(deserializer)?;
-    Ok(Model::by_id(&id).unwrap_or(catalog::DEFAULT))
+    Ok(Model::transcriber_by_id(&id).unwrap_or(catalog::DEFAULT))
+}
+
+/// 목록에서 빠진 언어 모델이 저장돼 있어도 나머지 설정은 읽는다.
+fn writer_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    Ok(Model::writer_by_id(&id).unwrap_or(catalog::DEFAULT_WRITER))
 }
 
 /// 모르는 기간이 저장돼 있어도 나머지 설정은 읽는다.
@@ -224,6 +254,20 @@ mod tests {
     }
 
     #[test]
+    fn a_writer_thinks_as_its_maker_suggests_until_the_user_decides() {
+        let model = Model::writer_by_id("lfm3-1.7b-q4_0").unwrap();
+        let mut settings = Settings::default();
+        assert!(settings.thinks(model) && !settings.thinks(catalog::DEFAULT_WRITER));
+        settings.apply(Change::Thinks(model, false));
+        assert!(!settings.thinks(model));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+        // 언어 모델과 전사 모델의 자리를 바꿔 적은 설정은 처음 값으로 읽는다.
+        let read: Settings = serde_json::from_str(r#"{"writer":"nano-q8_0","model":"lfm3-1.7b-q4_0"}"#).unwrap();
+        assert_eq!((read.writer, read.model), (catalog::DEFAULT_WRITER, catalog::DEFAULT));
+    }
+
+    #[test]
     fn the_silence_threshold_follows_the_speech_threshold() {
         let config = |vad_threshold| Settings { vad_threshold, ..Settings::default() }.vad_config();
         assert!((config(0.4).neg_threshold - 0.25).abs() < 1e-6);
@@ -260,6 +304,8 @@ mod tests {
             keep: Keep::Week,
             number_row: false,
             drop_stop: true,
+            writer: catalog::DEFAULT_WRITER,
+            thinks: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");
