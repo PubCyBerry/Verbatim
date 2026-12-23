@@ -1,6 +1,7 @@
 //! 커널의 속도를 잰다. 값은 되풀이해 잰 것의 중앙값이다.
 //!
 //! `kernels [스레드 수,...] [코어 지정: free | cluster | core]`
+//! `kernels busy [스레드 수]`: 다른 일이 모든 코어를 차지할 때 이어지는 행렬곱의 시간을 본다.
 //! `kernels idle`: 스레드 8개로 20 ms마다 짧은 일을 2초 동안 한다. `time`으로 쉬는 동안 쓴 CPU 시간을 본다.
 
 use std::{hint::black_box, time::Instant};
@@ -56,9 +57,47 @@ fn cores(how: &str) -> Vec<u64> {
     }
 }
 
+/// 코어 수의 0배, 1배, 2배의 바쁜 스레드가 있을 때 1024x1024 행렬곱 1000번의 시간을 잰다.
+fn busy(threads: usize) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let cores = std::thread::available_parallelism().map_or(8, usize::from);
+    let mut pool = Pool::new(threads);
+    let matrix = Matrix::pack(&mut pool, 1024, &[(1024, Source::F32(&wave(1024 * 1024)))]).unwrap();
+    let (mut x, mut out, mut scratch) = (wave(1024), vec![0f32; 1024], vec![0u8; matrix.scratch(1)]);
+    let (x, out, scratch) = (Shared::new(&mut x), Shared::new(&mut out), Shared::new(&mut scratch));
+    for others in [0, cores, cores * 2] {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..others {
+                scope.spawn(|| {
+                    let mut value = 1u64;
+                    while !stop.load(Relaxed) {
+                        value = black_box(value.wrapping_mul(3));
+                    }
+                });
+            }
+            let mut times: Vec<_> = (0..5)
+                .map(|_| {
+                    let start = Instant::now();
+                    // SAFETY: 배열은 이 함수에서만 쓴다.
+                    pool.run(&|worker| (0..1000).for_each(|_| unsafe { matrix.mul(worker, x, 1, out, scratch) }));
+                    start.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            stop.store(true, Relaxed);
+            times.sort_by(f64::total_cmp);
+            println!("{threads} threads, {others} busy: median {:.0} ms, longest {:.0} ms", times[2], times[4]);
+        });
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let threads = args.next().unwrap_or_else(|| "1,2,4,6,8".into());
+    if threads == "busy" {
+        let count = args.next().map_or(4, |n| n.parse().expect("thread count"));
+        return busy(count);
+    }
     if threads == "idle" {
         let mut pool = Pool::new(8);
         let mut times: Vec<_> = (0..100)

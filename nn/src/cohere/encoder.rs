@@ -261,16 +261,12 @@ impl Encoder {
         let taken = [Shared::new(taken_ctc), Shared::new(taken_boundary)];
         let out = Shared::new(&mut b.out);
         let (layers, norm, last) = (&self.layers, &self.norm, &self.out);
-        // 모든 스레드가 같은 곳에서 멈추도록 한 스레드가 읽은 값을 함께 쓴다.
+        // 모든 스레드가 같은 곳에서 멈추도록 한 스레드가 읽은 값을 함께 쓴다. 한 번 참이 되면 바뀌지 않는다.
         let stopped = AtomicBool::new(false);
         let check = |worker: &Worker| {
-            if worker.index == 0 {
-                stopped.store(stop.load(Ordering::Relaxed), Ordering::Relaxed);
-            }
+            worker.chunks(1, 1).for_each(|_| stopped.store(stop.load(Ordering::Relaxed), Ordering::Relaxed));
             worker.barrier();
-            let stopped = stopped.load(Ordering::Relaxed);
-            worker.barrier();
-            stopped
+            stopped.load(Ordering::Relaxed)
         };
         // SAFETY: 배열은 모두 이 함수에서만 쓰고, 단계는 barrier로 나뉜다. 프레임마다 쓰는 범위는 겹치지 않는다.
         pool.run(&|worker| unsafe {

@@ -174,7 +174,8 @@ impl Boundary {
         let mut state = vec![0.0; frames * width];
         let mut hidden_out = vec![0.0; frames * width];
         let mut taps = vec![0.0; frames * KERNEL * width.max(mels)];
-        let mut sums = vec![[0.0f64; 2]; frames];
+        // 프레임마다의 합. 마지막 자리에는 모든 프레임에서 구한 평균과 배율을 둔다.
+        let mut sums = vec![[0.0f64; 2]; frames + 1];
         let scratch = [&self.encoder, &self.mel].map(|dense| dense.weight.scratch(frames));
         let mut scratch = vec![0; scratch[0].max(scratch[1]).max(self.blocks[0].conv.weight.scratch(frames))];
 
@@ -218,14 +219,17 @@ impl Boundary {
                     sums.get_mut(frame..frame + 1)[0] = [values.clone().sum(), values.map(|value| value * value).sum()];
                 }
                 worker.barrier();
-                let [sum, squares] =
-                    sums.get(0..frames).iter().fold([0.0; 2], |[a, b], [sum, squares]| [a + sum, b + squares]);
+                for _ in worker.chunks(1, 1) {
+                    let [sum, squares] =
+                        sums.get(0..frames).iter().fold([0.0; 2], |[a, b], [sum, squares]| [a + sum, b + squares]);
+                    let count = (frames * width) as f64;
+                    let mean = sum / count;
+                    let scale = 1.0 / (squares / count - mean * mean + f64::from(head.eps)).sqrt();
+                    sums.get_mut(frames..frames + 1)[0] = [mean, scale];
+                }
                 worker.barrier();
-                let count = (frames * width) as f64;
-                let mean = sum / count;
-                let scale = (1.0 / (squares / count - mean * mean + f64::from(head.eps)).sqrt()) as f32;
-                let mean = mean as f32;
                 for frame in each() {
+                    let [mean, scale] = sums.get(frames..frames + 1)[0].map(|value| value as f32);
                     let values = state.get(row(frame)).iter().zip(&block.scale).zip(&block.shift);
                     let to = out.get_mut(row(frame)).iter_mut();
                     to.zip(values).for_each(|(to, ((value, a), b))| *to = (value - mean) * scale * a + b);
