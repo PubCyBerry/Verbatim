@@ -27,8 +27,9 @@ pub enum SegmentState {
     Failed,
 }
 
-/// VAD가 나눈 구간 하나.
+/// VAD가 나눈 구간 하나. 기록 파일에도 저장하므로, 없는 필드는 기본값으로 읽는다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Segment {
     pub id: i32,
     pub state: SegmentState,

@@ -29,7 +29,13 @@ const DICTIONARY: &str = "dictionary.json";
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Line<'a> {
-    Head { id: u64, source: Source, names: Vec<(i32, String)> },
+    Head {
+        id: u64,
+        #[serde(default)]
+        source: Source,
+        #[serde(default)]
+        names: Vec<(i32, String)>,
+    },
     Segment(std::borrow::Cow<'a, Segment>),
 }
 
@@ -292,6 +298,27 @@ mod tests {
         let records = Records::open(dir.path());
         assert_eq!(records.summaries()[0].preview, "하나 둘");
         assert_eq!((records.summaries()[0].source, records.load(100).unwrap().segments.len()), (Source::Keyboard, 2));
+    }
+
+    #[test]
+    fn a_saved_file_is_read_even_if_its_fields_differ() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("records");
+        fs::create_dir_all(&folder).unwrap();
+        let saved = r#"{"head":{"id":100,"source":"keyboard","names":[[2,"민지"]]}}
+{"segment":{"id":0,"state":"done","text":"하나","audio_ms":900,"wall_ms":40,"note":null,"started_at":100,"words":[{"text":"하나","start_ms":0,"end_ms":300}],"aligning":false,"turns":[{"speaker":1,"start_ms":0,"end_ms":800}],"labeling":false}}
+"#;
+        fs::write(folder.join("100.jsonl"), saved).unwrap();
+        let other = r#"{"head":{"id":200,"new":1}}
+{"segment":{"id":0,"state":"done","text":"둘","new":1}}
+"#;
+        fs::write(folder.join("200.jsonl"), other).unwrap();
+
+        let records = Records::open(dir.path());
+        let previews: Vec<_> = records.summaries().into_iter().map(|s| (s.preview, s.source)).collect();
+        assert_eq!(previews, [("둘".to_owned(), Source::App), ("하나".to_owned(), Source::Keyboard)]);
+        let record = records.load(100).unwrap();
+        assert_eq!((record.names.len(), record.segments[0].words.len(), record.segments[0].turns.len()), (1, 1, 1));
     }
 
     #[test]

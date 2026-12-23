@@ -233,20 +233,22 @@ impl Controller {
             result.decode_ms,
             self.loggable(&result.text)
         );
-        let (state, note) = if !result.usable() {
-            (SegmentState::Failed, Some(result.status_text()))
-        } else if result.text.is_empty() {
+        let (usable, failure, truncated) = (result.usable(), result.status_text(), result.truncated());
+        let has_words = !result.words.is_empty();
+        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let (text, words) = self.refine(result.text, result.words);
+        // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
+        let (state, note) = if !usable {
+            (SegmentState::Failed, Some(failure))
+        } else if text.is_empty() {
             (SegmentState::Empty, None)
         } else {
-            (SegmentState::Done, result.truncated().then_some("출력이 중간에 끊김"))
+            (SegmentState::Done, truncated.then_some("출력이 중간에 끊김"))
         };
         if state == SegmentState::Failed {
             self.view.notice(format!("전사하지 못한 구간이 있습니다: {}", note.unwrap_or_default()));
         }
         let done = state == SegmentState::Done;
-        let has_words = !result.words.is_empty();
-        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (text, words) = self.refine(result.text, result.words);
         let (settings, typing) = self.view.read(|s| (s.settings.clone(), s.typing()));
         let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
         // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.

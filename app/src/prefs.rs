@@ -53,8 +53,8 @@ impl Prefs {
 
     /// 저장한 설정이 없으면 0.6.1까지의 앱이 저장한 설정을 읽는다.
     pub fn settings(&self) -> Settings {
-        if let Some(settings) = read(&self.dir.join(SETTINGS)) {
-            return settings;
+        if let Some(settings) = read::<Settings>(&self.dir.join(SETTINGS)) {
+            return settings.upgrade();
         }
         let old = self.dir.with_file_name("shared_prefs").join("settings.xml");
         fs::read_to_string(old).map(|xml| Settings::from_shared_prefs(&xml)).unwrap_or_default()

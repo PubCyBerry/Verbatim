@@ -17,7 +17,14 @@ pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
 /// `before`로 끝나는 글 뒤에 `text`를 이을 때 띄어야 하는지 여부.
 pub fn needs_space(before: char, text: &str) -> bool {
     let opened = matches!(before, '(' | '[' | '{' | '<' | '“' | '‘');
-    let joined = |first| unspaced(before) && unspaced(first);
+    // 중국어도 쓰지만 다른 언어의 글에도 나오는 문장 부호. 이웃한 글자를 보고 어느 언어인지 정한다.
+    let shared = |c| matches!(c, '“' | '”' | '‘' | '’' | '…');
+    let joined = |first| match (unspaced(before), unspaced(first)) {
+        (true, true) => true,
+        (true, false) => shared(first),
+        (false, true) => shared(before),
+        (false, false) => false,
+    };
     text.chars().next().is_some_and(|first| !(before.is_whitespace() || opened || joined(first)))
 }
 
@@ -25,6 +32,8 @@ pub fn needs_space(before: char, text: &str) -> bool {
 pub fn unspaced(ch: char) -> bool {
     matches!(ch.script(), Script::Han | Script::Hiragana | Script::Katakana)
         || ('\u{3000}'..='\u{303F}').contains(&ch)
+        // 가타카나와 함께 쓰는 가운뎃점과 장음 부호는 script가 Common이다.
+        || matches!(ch, '\u{30FB}' | '\u{30FC}')
         || ('\u{FF00}'..='\u{FFEF}').contains(&ch)
 }
 
@@ -40,6 +49,15 @@ mod tests {
     #[test]
     fn chinese_and_japanese_are_joined_without_a_space() {
         assert_eq!(join(["今天天气很好。", "我们去公园吧。"]), "今天天气很好。我们去公园吧。");
+    }
+
+    #[test]
+    fn marks_shared_with_other_languages_follow_their_neighbours() {
+        assert_eq!(join(["コーヒー", "をください"]), "コーヒーをください");
+        assert_eq!(join(["他说“好。”", "我们走吧。"]), "他说“好。”我们走吧。");
+        assert_eq!(join(["等一下……", "我们走吧。"]), "等一下……我们走吧。");
+        assert_eq!(join(["他说", "“好。”"]), "他说“好。”");
+        assert_eq!(join(["그는 “네”", "라고…", "말했다."]), "그는 “네” 라고… 말했다.");
     }
 
     #[test]

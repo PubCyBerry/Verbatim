@@ -1,28 +1,68 @@
 //! 사용자가 사전에 넣은 단어. 받아쓴 글에 다르게 적힌 말을 이 단어로 고친다.
+//!
+//! 맞게 적힌 글을 틀리게 바꾸지 않도록 비슷한 말은 고치지 않는다. 한두 글자만 다른 말은 "김민정"과 "김민성", "S24"와
+//! "S25", "전자결재"와 "전자결제"처럼 둘 다 맞는 말일 때가 많고, 글자만 보아서는 구별할 수 없다.
 
 use serde::{Deserialize, Serialize};
 
-use crate::speaker::{Word, locate};
+use crate::{
+    speaker::{Word, locate},
+    text::unspaced,
+};
 
-/// 비슷하게 적힌 말로 볼 수 있는 차이. 자모 이만큼에 하나까지 달라도 된다.
-///
-/// 이보다 짧은 단어는 자모 하나로 다른 말이 되므로 표기가 같을 때만 고친다.
-const JAMO_PER_MISTAKE: usize = 9;
+/// 띄어 쓴 말을 붙여도 되는 가장 짧은 길이. "시리"와 "세 시 리허설", "우리은행"과 "우리 은행"처럼 짧은 말은 띄어 쓰면
+/// 다른 말일 때가 많다.
+const MIN_JOINED: usize = 5;
+
+/// 붙일 말의 조각마다 있어야 하는 글자의 수. 한 글자는 "한 국가"의 "한"처럼 따로 쓰는 말일 때가 많다.
+const MIN_PIECE: usize = 2;
+
+/// 이보다 짧은 한글 표기는 "깃"과 "깃발"처럼 더 긴 말의 앞부분일 때가 많아, 뒤가 단어의 끝이나 조사일 때만 고친다.
+const MIN_PREFIX: usize = 3;
+
+/// 단어 뒤에 붙는 조사와 서술어. 단어 뒤의 한글이 이 가운데 하나가 아니면 더 긴 다른 말의 앞부분으로 본다.
+const PARTICLES: &str = "은 는 이 가 을 를 의 에 에는 에도 에만 에서 에서는 에서도 에서만 에게 에게는 에게도 에게서 \
+    께 께서 께서는 한테 한테는 한테서 와 와는 와의 과 과는 과의 랑 이랑 하고 로 로는 로도 로서 로써 으로 으로는 으로도 \
+    으로서 으로써 도 만 만은 만을 만의 뿐 까지 까지는 까지도 부터 부터는 마저 조차 마다 보다 보다는 보다도 처럼 같이 밖에 \
+    이나 라고 이라고 라는 이라는 란 이란 라도 이라도 들 들이 들은 들을 들의 \
+    이다 이고 이며 입니다 이에요 예요 이었다 였다";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Entry {
     pub word: String,
     /// 이 단어로 고칠 다른 표기. 발음은 같지만 글자가 많이 다른 말("헥사곤"과 "Hexagon")에 쓴다.
     pub heard: Vec<String>,
 }
 
+/// 이 글자에서 단어가 시작될 수 있는지 여부.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Word,
+    /// 띄어 쓰지 않는 글의 안쪽이라 단어의 경계를 알 수 없다.
+    Unclear,
+    Inside,
+}
+
 /// 글에서 공백을 뺀 글자 하나.
 struct Letter {
+    char: char,
     folded: char,
     start: usize,
     end: usize,
-    /// 앞에 이어진 글자가 없어 단어가 시작될 수 있는지 여부.
-    starts_word: bool,
+    start_of: Start,
+    /// 앞을 띄어 썼는지 여부.
+    spaced: bool,
+    /// 줄의 첫 글자인지 여부.
+    starts_line: bool,
+}
+
+/// 글에서 찾을 표기와 그 표기를 바꿀 단어.
+struct Pattern<'a> {
+    form: Vec<Letter>,
+    word: &'a str,
+    /// 사용자가 "다르게 적히는 말"에 적은 표기인지 여부.
+    listed: bool,
 }
 
 /// 글의 `start`부터 `end` 앞까지를 `word`로 바꾼다.
@@ -52,28 +92,21 @@ pub fn correct(text: &str, words: &[Word], entries: &[Entry]) -> Option<(String,
 
 fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     let letters = letters(text);
-    // (찾을 글자, 바꿀 단어, 달라도 되는 자모의 수). 긴 표기를 먼저 찾는다.
-    let mut patterns: Vec<(Vec<char>, &str, usize)> = Vec::new();
-    for entry in entries {
-        let fold = |form: &str| self::letters(form).iter().map(|l| l.folded).collect::<Vec<_>>();
-        let word = fold(&entry.word);
-        let allowed = word.iter().map(|&c| jamo(c).iter().flatten().count()).sum::<usize>() / JAMO_PER_MISTAKE;
-        patterns.push((word, &entry.word, allowed));
-        patterns.extend(entry.heard.iter().map(|form| (fold(form), entry.word.as_str(), 0)));
+    let mut patterns: Vec<Pattern> = Vec::new();
+    for Entry { word, heard } in entries {
+        let pattern = |form: &str, listed| Pattern { form: self::letters(form), word, listed };
+        patterns.push(pattern(word, false));
+        patterns.extend(heard.iter().map(|form| pattern(form, true)));
     }
-    patterns.retain(|(form, ..)| !form.is_empty());
-    patterns.sort_by_key(|(form, _, allowed)| (std::cmp::Reverse(form.len()), *allowed));
+    patterns.retain(|pattern| !pattern.form.is_empty());
+    // 긴 표기를 먼저 찾는다. 길이가 같으면 사전의 단어를 먼저 찾아, 바르게 적힌 단어를 다른 단어로 바꾸지 않는다.
+    patterns.sort_by_key(|pattern| (std::cmp::Reverse(pattern.form.len()), pattern.listed));
 
     let mut fixes = Vec::new();
     let mut at = 0;
     while at < letters.len() {
-        let matched = patterns.iter().filter(|_| letters[at].starts_word).find(|(form, _, allowed)| {
-            let Some(window) = letters.get(at..at + form.len()) else { return false };
-            let whole = !form[form.len() - 1].is_ascii_alphanumeric()
-                || text[window[form.len() - 1].end..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
-            whole && window.iter().zip(form).map(|(l, &c)| distance(l.folded, c)).sum::<usize>() <= *allowed
-        });
-        let Some((form, word, _)) = matched else {
+        let Some(Pattern { form, word, .. }) = patterns.iter().find(|pattern| pattern.fits(text, &letters[at..]))
+        else {
             at += 1;
             continue;
         };
@@ -86,31 +119,127 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     fixes
 }
 
+impl Pattern<'_> {
+    /// `letters`의 맨 앞에 이 표기가 있고 그 말을 고쳐도 되는지 여부.
+    fn fits(&self, text: &str, letters: &[Letter]) -> bool {
+        let Some(found) = letters.get(..self.form.len()) else { return false };
+        let (first, last) = (&found[0], &found[found.len() - 1]);
+        let starts = match first.start_of {
+            Start::Word => true,
+            Start::Unclear => self.stands_out(),
+            Start::Inside => false,
+        };
+        if !starts || found.iter().zip(&self.form).any(|(l, f)| l.folded != f.folded) {
+            return false;
+        }
+        let (before, after) = (&text[..first.start], &text[last.end..]);
+        if spelled(last.char) && after.chars().next().is_some_and(spelled) {
+            return false;
+        }
+        if katakana(last.char) && after.starts_with(katakana) {
+            return false;
+        }
+        if hangul(last.char) && found.len() < MIN_PREFIX && !ends_word(after) {
+            return false;
+        }
+        if !self.spaced_alike(found, after) {
+            return false;
+        }
+        // "it works"의 it은 사전에 IT가 있어도 고치지 않는다. 소문자로 적은 외국어 문장에서는 다른 말일 수 있다.
+        let recased = found.iter().zip(&self.form).any(|(l, f)| l.char != f.char);
+        self.listed || !recased || !(lowercase(before.chars().rev()) || lowercase(after.chars()))
+    }
+
+    /// 띄어 쓰지 않는 글의 안쪽에 있어도 단어로 볼 수 있는 표기인지 여부. 히라가나 두세 글자는 다른 말의 일부일 때가 많다.
+    fn stands_out(&self) -> bool {
+        let han = self.form.iter().any(|l| unspaced(l.char) && !kana(l.char));
+        self.form.len() >= if han { 2 } else { 4 }
+    }
+
+    /// 띄어쓰기가 표기와 같거나, 달라도 같은 말로 볼 수 있는지 여부. `after`는 찾은 말의 뒤에 있는 글.
+    fn spaced_alike(&self, found: &[Letter], after: &str) -> bool {
+        let inside = || found.iter().zip(&self.form).skip(1);
+        if inside().any(|(l, _)| l.starts_line) {
+            return false;
+        }
+        if inside().all(|(l, f)| l.spaced == f.spaced) {
+            return true;
+        }
+        // "every day"와 "everyday"처럼 소문자로 이어지는 외국어는 띄어 쓴 것이 맞을 수 있다.
+        let joins = inside().any(|(l, f)| l.spaced && !f.spaced);
+        let joinable = || {
+            let starts =
+                (0..found.len()).filter(|&i| i == 0 || found[i].spaced).chain([found.len()]).collect::<Vec<_>>();
+            found.len() >= MIN_JOINED
+                && starts.windows(2).all(|piece| piece[1] - piece[0] >= MIN_PIECE)
+                && !inside().any(|(l, _)| l.spaced && l.char.is_lowercase())
+        };
+        ends_word(after) && (!joins || joinable())
+    }
+}
+
+/// `after`의 앞에서 단어가 끝나는지 여부. 조사는 단어에 넣지 않는다.
+fn ends_word(after: &str) -> bool {
+    if !after.starts_with(char::is_alphanumeric) {
+        return true;
+    }
+    let rest = after.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+    PARTICLES.split_whitespace().any(|particle| particle == rest)
+}
+
 fn letters(text: &str) -> Vec<Letter> {
     let mut previous = None;
+    let (mut spaced, mut starts_line) = (false, false);
     let mut letters = Vec::new();
-    for (start, c) in text.char_indices() {
-        if !c.is_whitespace() {
-            let folded = c.to_lowercase().next().unwrap_or(c);
-            let starts_word = previous.is_none_or(|p: char| !p.is_alphanumeric());
-            letters.push(Letter { folded, start, end: start + c.len_utf8(), starts_word });
+    for (start, char) in text.char_indices() {
+        if char.is_whitespace() {
+            (spaced, starts_line) = (true, starts_line || char == '\n');
+        } else {
+            let folded = char.to_lowercase().next().unwrap_or(char);
+            let start_of = previous.map_or(Start::Word, |previous| start_of(previous, char));
+            letters.push(Letter { char, folded, start, end: start + char.len_utf8(), start_of, spaced, starts_line });
+            (spaced, starts_line) = (false, false);
         }
-        previous = Some(c);
+        previous = Some(char);
     }
     letters
 }
 
-/// 한글 음절의 초성, 중성, 종성. 한글이 아니면 글자 하나로 본다.
-fn jamo(c: char) -> [Option<u32>; 3] {
-    match (c as u32).checked_sub(0xac00).filter(|&i| i < 11_172) {
-        Some(i) => [Some(i / 588), Some(i / 28 % 21), Some(i % 28).filter(|&last| last > 0)],
-        None => [Some(c as u32), None, None],
+/// `previous`의 바로 뒤에 있는 `char`에서 단어가 시작될 수 있는지 여부.
+fn start_of(previous: char, char: char) -> Start {
+    if !previous.is_alphanumeric() {
+        return Start::Word;
+    }
+    match (unspaced(previous), unspaced(char)) {
+        (false, false) => Start::Inside,
+        (true, true) if katakana(previous) && katakana(char) => Start::Inside,
+        // 가타카나는 다른 글자와 만나는 곳에서 단어가 나뉜다.
+        (true, true) if !katakana(char) => Start::Unclear,
+        _ => Start::Word,
     }
 }
 
-/// 두 글자에서 서로 다른 자모의 수.
-fn distance(a: char, b: char) -> usize {
-    jamo(a).iter().zip(jamo(b)).filter(|(a, b)| **a != *b).count()
+fn katakana(c: char) -> bool {
+    ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー'
+}
+
+fn kana(c: char) -> bool {
+    katakana(c) || ('\u{3041}'..='\u{3096}').contains(&c)
+}
+
+fn hangul(c: char) -> bool {
+    ('가'..='힣').contains(&c)
+}
+
+/// 로마자나 숫자처럼 조사 없이 띄어 쓰는 글자인지 여부.
+fn spelled(c: char) -> bool {
+    c.is_alphanumeric() && !hangul(c) && !unspaced(c)
+}
+
+/// 처음 나오는 단어가 소문자로만 적혀 있는지 여부.
+fn lowercase(text: impl Iterator<Item = char>) -> bool {
+    let mut word = text.skip_while(|c| !c.is_alphanumeric()).take_while(|&c| spelled(c)).peekable();
+    word.peek().is_some() && word.all(char::is_lowercase)
 }
 
 /// 단어 타임스탬프의 글을 고친 글에 맞춘다. 단어 여러 개에 걸쳐 고친 말은 단어 하나로 합친다.
@@ -158,19 +287,83 @@ mod tests {
         correct(text, &[], entries).map_or_else(|| text.to_owned(), |(text, _)| text)
     }
 
-    #[test]
-    fn a_word_spelled_almost_right_is_corrected_with_its_particle_kept() {
-        let entries = [entry("플래그스태프", &[]), entry("글렌 쿠싱", &[])];
-        assert_eq!(fixed("플래그스테프의 글랜 쿠싱은 말했다.", &entries), "플래그스태프의 글렌 쿠싱은 말했다.");
-        assert_eq!(fixed("아리조나주 플래그 스태프에서", &entries), "아리조나주 플래그스태프에서");
-        assert_eq!(correct("플래그스태프의 글렌 쿠싱은", &[], &entries), None);
+    /// 사전에 단어가 있어도 그대로 두어야 하는 글.
+    fn kept(cases: &[(&str, &str)]) {
+        for (word, text) in cases {
+            assert_eq!(fixed(text, &[entry(word, &[])]), *text, "{word}");
+        }
     }
 
     #[test]
-    fn a_short_word_is_not_guessed() {
-        // 자모 하나만 달라도 다른 말이다.
-        assert_eq!(fixed("전선비가 좋다", &[entry("전성비", &[])]), "전선비가 좋다");
-        assert_eq!(fixed("전 성비가 좋다", &[entry("전성비", &[])]), "전성비가 좋다");
+    fn a_word_that_only_looks_alike_is_kept() {
+        kept(&[
+            // 이름
+            ("김민정", "오늘 김민성 씨를 만났다"),
+            ("김재민", "김제민 씨가 왔다"),
+            ("글렌 쿠싱", "글랜 쿠싱은 말했다"),
+            // 숫자와 모델 이름
+            ("Galaxy S25", "Galaxy S24를 샀다"),
+            ("아이폰 16", "아이폰 15를 샀다"),
+            ("Qwen3-ASR-1.7B", "Qwen3-ASR-0.6B를 받았다"),
+            ("010-1234-5678", "010-1234-5679로 전화하세요"),
+            // 뜻이 다른 말
+            ("전성비", "전선비가 좋다"),
+            ("삼성전자", "삼성전지 주가"),
+            ("전자결재", "전자결제로 냈다"),
+            ("developer", "developed 제품"),
+            ("Tauri", "Taurine이 든 음료"),
+            ("Иван", "иванович пришёл"),
+        ]);
+    }
+
+    #[test]
+    fn a_word_in_the_dictionary_is_not_changed_to_another() {
+        for entries in [
+            [entry("김민정", &[]), entry("김민성", &[])],
+            [entry("김민성", &[]), entry("김민정", &[])],
+            [entry("김민정", &["김민성"]), entry("김민성", &[])],
+        ] {
+            assert_eq!(correct("김민성 씨와 김민정 씨", &[], &entries), None);
+        }
+    }
+
+    #[test]
+    fn letter_case_follows_the_dictionary_outside_of_foreign_sentences() {
+        let entries = ["IT", "US", "Apple", "Tauri", "NPU"].map(|word| entry(word, &[]));
+        assert_eq!(fixed("it 업계에서 tauri로, Hexagon npu와", &entries), "IT 업계에서 Tauri로, Hexagon NPU와");
+        for text in ["I think it works.", "그가 tell us라고 했다", "an apple", "it's 좋다"] {
+            assert_eq!(fixed(text, &entries), text);
+        }
+        assert_eq!(fixed("it works", &[entry("IT", &["it"])]), "IT works");
+    }
+
+    #[test]
+    fn a_word_written_with_another_spacing_is_corrected() {
+        let entries = [entry("플래그스태프", &[])];
+        assert_eq!(fixed("아리조나주 플래그 스태프에서", &entries), "아리조나주 플래그스태프에서");
+        assert_eq!(correct("플래그스태프의", &[], &entries), None);
+        assert_eq!(fixed("플래그\n스태프", &entries), "플래그\n스태프");
+        assert_eq!(fixed("글렌쿠싱은", &[entry("글렌 쿠싱", &[])]), "글렌 쿠싱은");
+        assert_eq!(fixed("Open AI의 GPT5.5", &[entry("OpenAI", &[]), entry("GPT 5", &[])]), "OpenAI의 GPT 5.5");
+        assert_eq!(fixed("전 성비가 좋다", &[entry("전성비", &["전 성비"])]), "전성비가 좋다");
+    }
+
+    #[test]
+    fn words_that_only_line_up_across_a_space_are_kept() {
+        kept(&[
+            ("시리", "세 시 리허설입니다"),
+            ("정아", "정 아니면 말고"),
+            ("정아", "정 아는 사람이 없으면"),
+            ("이유", "이 유리는 깨졌다"),
+            ("한국", "한 국가 안에서"),
+            ("나이", "나 이 말 처음 들어"),
+            ("수도", "그럴 수 도 있다"),
+            ("우리은행", "우리 은행에는 돈이 없다"),
+            ("서울시장", "서울 시장에서 만나요"),
+            ("강남대로변", "강남 대로변두리"),
+            ("everyday", "every day 운동"),
+            ("Login", "log in 버튼"),
+        ]);
     }
 
     #[test]
@@ -178,6 +371,44 @@ mod tests {
         let entries = [entry("Hexagon", &["헥사곤", "핵사곤"]), entry("Tauri", &["타우리"])];
         assert_eq!(fixed("헥사곤 NPU와 타우리로", &entries), "Hexagon NPU와 Tauri로");
         assert_eq!(fixed("스타우리, tauri, Taurine", &entries), "스타우리, Tauri, Taurine");
+    }
+
+    #[test]
+    fn a_short_listed_spelling_is_replaced_only_as_a_whole_word() {
+        let entries = [entry("Git", &["깃"]), entry("Jira", &["지라"])];
+        assert_eq!(
+            fixed("깃으로 관리하고 지라에 적는다. 깃, 지라", &entries),
+            "Git으로 관리하고 Jira에 적는다. Git, Jira"
+        );
+        for text in ["깃발을 들고", "지라시를 돌렸다"] {
+            assert_eq!(fixed(text, &entries), text);
+        }
+        assert_eq!(fixed("헥사곤용 코드", &[entry("Hexagon", &["헥사곤"])]), "Hexagon용 코드");
+    }
+
+    #[test]
+    fn a_word_is_found_inside_text_without_spaces() {
+        let entries = [
+            entry("Hexagon", &["ヘキサゴン"]),
+            entry("Snapdragon", &["骁龙"]),
+            entry("Tauri", &[]),
+            entry("AI", &["アイ"]),
+            entry("Kana", &["かな"]),
+        ];
+        assert_eq!(fixed("私はヘキサゴンを使う", &entries), "私はHexagonを使う");
+        assert_eq!(fixed("我们使用骁龙芯片", &entries), "我们使用Snapdragon芯片");
+        assert_eq!(fixed("私はtauriを使う", &entries), "私はTauriを使う");
+        for text in ["冷たいアイスを食べる", "静かな部屋", "ミヘキサゴン", "ヘキサゴンズ"] {
+            assert_eq!(fixed(text, &entries), text);
+        }
+    }
+
+    #[test]
+    fn a_saved_dictionary_is_read_even_if_its_fields_differ() {
+        let saved = r#"[{"word":"Hexagon","heard":["헥사곤"]}]"#;
+        assert_eq!(serde_json::from_str::<Vec<Entry>>(saved).unwrap(), [entry("Hexagon", &["헥사곤"])]);
+        let other = r#"[{"word":"Hexagon","new":1}]"#;
+        assert_eq!(serde_json::from_str::<Vec<Entry>>(other).unwrap(), [entry("Hexagon", &[])]);
     }
 
     #[test]
@@ -194,6 +425,25 @@ mod tests {
         assert_eq!(text, "그 플래그스태프의 대학");
         let got: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.start_ms, w.end_ms)).collect();
         assert_eq!(got, [("그", 0, 100), ("플래그스태프의", 100, 300), ("대학", 300, 400)]);
+    }
+
+    #[test]
+    fn a_word_time_covers_the_corrected_part_of_its_text() {
+        let words = [Word { text: "使用骁龙芯片".to_owned(), start_ms: 0, end_ms: 900 }];
+        let (_, words) = correct("使用骁龙芯片。", &words, &[entry("Snapdragon", &["骁龙"])]).unwrap();
+        assert_eq!(words[0].text, "使用Snapdragon芯片");
+    }
+
+    #[test]
+    fn any_text_is_accepted() {
+        let entries = [entry("Hexagon", &["헥사곤", "👍", "…"]), entry("각", &[]), entry("مرحبا", &[])];
+        for text in
+            ["", " \n ", "...!?", "👨\u{200d}👩\u{200d}👧", "\u{1112}\u{1166}\u{11a8}", "العربية مرحبا", "İ ß ﬀ"]
+        {
+            assert_eq!(fixed(text, &entries), text);
+        }
+        let long = "헥사곤 ".repeat(20_000);
+        assert_eq!(fixed(&long, &entries), "Hexagon ".repeat(20_000));
     }
 
     #[test]

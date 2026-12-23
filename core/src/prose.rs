@@ -35,12 +35,13 @@ impl Paragraph {
     }
 }
 
-/// 비어 있거나 전사에 실패한 구간은 뺀다. 아직 말하는 중인 구간은 글이 없어도 자리를 만든다.
+/// 글이 없거나 전사에 실패한 구간은 뺀다. 아직 말하는 중인 구간은 글이 없어도 자리를 만든다.
 pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Cast) -> Vec<Paragraph> {
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut spoken_until = 0;
     for segment in segments {
-        if matches!(segment.state, SegmentState::Empty | SegmentState::Failed) {
+        let blank = !segment.pending() && segment.text.trim().is_empty();
+        if blank || matches!(segment.state, SegmentState::Empty | SegmentState::Failed) {
             continue;
         }
         let paused = segment.started_at.saturating_sub(spoken_until) >= BREAK_MS;
@@ -169,6 +170,12 @@ mod tests {
             paragraphs,
             [Paragraph { speaker: None, parts: vec![Part { segment: 2, run: 0, text: "글".to_owned() }] }]
         );
+    }
+
+    #[test]
+    fn a_segment_left_without_text_does_not_name_its_speaker() {
+        let list = segments(&[(0, 4000, "하나.", &[1]), (4000, 900, "", &[2])]);
+        assert_eq!(full_text(&list, &Cast::of(&list), |speaker| format!("화자 {speaker}")), "화자 1: 하나.");
     }
 
     #[test]

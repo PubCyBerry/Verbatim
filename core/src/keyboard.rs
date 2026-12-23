@@ -189,8 +189,10 @@ impl Typing {
     /// 앞의 글과 이어지도록 띄운 글.
     fn spaced(&self, text: &str) -> String {
         let text = if self.phrase { text.trim_end_matches(['.', '。']) } else { text };
+        // 해시태그, 사용자 이름, 주소는 붙여 쓴다.
+        let attached = |before| matches!(before, '#' | '@' | '/');
         match self.before {
-            Some(before) if text::needs_space(before, text) => format!(" {text}"),
+            Some(before) if !attached(before) && text::needs_space(before, text) => format!(" {text}"),
             _ => text.to_owned(),
         }
     }
@@ -256,6 +258,7 @@ mod tests {
         assert_eq!(typed(' ', "네."), [commit("네.")]);
         assert_eq!(typed('\n', "네."), [commit("네.")]);
         assert_eq!(typed('(', "네."), [commit("네.")]);
+        assert_eq!(['#', '@', '/'].map(|before| typed(before, "여행")), std::array::from_fn(|_| [commit("여행")]));
         assert_eq!(typed('。', "はい。"), [commit("はい。")]);
     }
 

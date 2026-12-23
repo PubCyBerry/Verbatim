@@ -27,6 +27,7 @@ pub enum Source {
 
 /// 받아쓰기 한 번. 이어서 말한 글은 같은 기록에 붙는다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Record {
     /// 시작한 시각(epoch ms). 기록을 가리키는 번호로도 쓴다.
     pub id: u64,
@@ -116,6 +117,7 @@ impl Keep {
 
 /// 받아쓰기 한 번의 사용량. 기록을 지워도 남고 글은 들어 있지 않다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usage {
     /// 시작한 시각(epoch ms).
     pub at: u64,
@@ -171,6 +173,7 @@ impl Week {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::speaker::{SpeakerTurn, Word};
 
     fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
         Segment { id, state, text: text.to_owned(), audio_ms: 2000, wall_ms: 100, ..Segment::default() }
@@ -189,6 +192,42 @@ mod tests {
         assert_eq!((summary.audio_ms, summary.wall_ms, summary.speakers), (4000, 200, 0));
         let long = vec![segment(0, SegmentState::Done, &"가 ".repeat(200))];
         assert_eq!(Record { segments: long, ..Record::default() }.summary().preview.chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn saved_values_are_read_even_if_their_fields_differ() {
+        let saved = r#"{"id":7,"source":"keyboard","names":[[2,"민지"]],"segments":[{"id":3,"state":"done",
+            "text":"네.","audio_ms":900,"wall_ms":40,"note":null,"started_at":8,
+            "words":[{"text":"네.","start_ms":10,"end_ms":300}],"aligning":false,
+            "turns":[{"speaker":2,"start_ms":0,"end_ms":800}],"labeling":false}]}"#;
+        let expected = Record {
+            id: 7,
+            source: Source::Keyboard,
+            names: vec![(2, "민지".to_owned())],
+            segments: vec![Segment {
+                id: 3,
+                state: SegmentState::Done,
+                text: "네.".to_owned(),
+                audio_ms: 900,
+                wall_ms: 40,
+                started_at: 8,
+                words: vec![Word { text: "네.".to_owned(), start_ms: 10, end_ms: 300 }],
+                turns: vec![SpeakerTurn { speaker: 2, start_ms: 0, end_ms: 800 }],
+                ..Segment::default()
+            }],
+        };
+        assert_eq!(serde_json::from_str::<Record>(saved).unwrap(), expected);
+        let usage = r#"{"at":7,"audio_ms":900,"wall_ms":40,"chars":2}"#;
+        assert_eq!(
+            serde_json::from_str::<Usage>(usage).unwrap(),
+            Usage { at: 7, audio_ms: 900, wall_ms: 40, chars: 2 }
+        );
+
+        let other = r#"{"id":7,"new":1,"segments":[{"id":3,"state":"done","text":"네.","new":1,
+            "words":[{"text":"네.","new":1}],"turns":[{"speaker":2,"new":1}]}]}"#;
+        let read = serde_json::from_str::<Record>(other).unwrap();
+        assert_eq!((read.id, read.segments[0].text.as_str(), read.segments[0].turns[0].speaker), (7, "네.", 2));
+        assert_eq!(serde_json::from_str::<Usage>(r#"{"at":7,"new":1}"#).unwrap(), Usage { at: 7, ..Usage::default() });
     }
 
     #[test]

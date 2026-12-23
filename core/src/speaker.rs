@@ -18,8 +18,14 @@ pub const NEAREST_MS: i64 = 300;
 /// 말한 시간의 합이 이보다 짧은 화자는 잘못 잡힌 것으로 본다.
 const MIN_SPEAKER_MS: i64 = 600;
 
+/// 한 번에 [`MIN_SPEAKER_MS`]만큼 말한 적이 없으면, 말한 시간의 합이 전체에서 이 비율(%)은 되어야 화자로 본다.
+///
+/// 오래 받아쓰면 잘못 잡힌 짧은 발화의 합도 [`MIN_SPEAKER_MS`]를 넘는다.
+const MIN_SPEAKER_PERCENT: i64 = 1;
+
 /// 단어 하나와 그 단어가 발화된 시각. 시각은 구간의 시작을 0으로 센다.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Word {
     pub text: String,
     pub start_ms: i64,
@@ -27,7 +33,8 @@ pub struct Word {
 }
 
 /// 화자 한 명이 이어서 말한 시간. 화자 번호는 1부터 센다. 시각은 구간의 시작을 0으로 센다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpeakerTurn {
     pub speaker: i32,
     pub start_ms: i64,
@@ -47,12 +54,21 @@ pub struct Cast(Vec<(i32, i64)>);
 
 impl Cast {
     pub fn of<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
-        let mut totals: BTreeMap<i32, i64> = BTreeMap::new();
+        // 화자마다 말한 시간의 합과 가장 길게 이어 말한 시간.
+        let mut spoken: BTreeMap<i32, (i64, i64)> = BTreeMap::new();
         for turn in segments.into_iter().flat_map(|s| &s.turns) {
-            *totals.entry(turn.speaker).or_default() += turn.end_ms - turn.start_ms;
+            let length = turn.end_ms - turn.start_ms;
+            let (total, longest) = spoken.entry(turn.speaker).or_default();
+            (*total, *longest) = (*total + length, length.max(*longest));
         }
-        totals.retain(|_, total| *total >= MIN_SPEAKER_MS);
-        if totals.len() < 2 { Self::default() } else { Self(totals.into_iter().collect()) }
+        let all: i64 = spoken.values().map(|(total, _)| total).sum();
+        spoken.retain(|_, (total, longest)| {
+            *total >= MIN_SPEAKER_MS && (*longest >= MIN_SPEAKER_MS || *total * 100 >= all * MIN_SPEAKER_PERCENT)
+        });
+        if spoken.len() < 2 {
+            return Self::default();
+        }
+        Self(spoken.into_iter().map(|(speaker, (total, _))| (speaker, total)).collect())
     }
 
     /// 화자의 수. 한 명이면 0.
@@ -64,10 +80,16 @@ impl Cast {
         self.0.is_empty()
     }
 
-    /// 화자 번호와 전체에서 그 화자가 말한 비율(%).
+    /// 화자 번호와 전체에서 그 화자가 말한 비율(%). 비율의 합은 100이다.
     pub fn shares(&self) -> Vec<(i32, u32)> {
         let all: i64 = self.0.iter().map(|(_, total)| total).sum();
-        self.0.iter().map(|&(speaker, total)| (speaker, (total as f64 / all as f64 * 100.0).round() as u32)).collect()
+        let mut shares: Vec<_> = self.0.iter().map(|&(speaker, total)| (speaker, (total * 100 / all) as u32)).collect();
+        // 버린 소수 부분이 큰 화자부터 1씩 더한다.
+        let left = 100 - shares.iter().map(|(_, share)| share).sum::<u32>();
+        let mut order: Vec<usize> = (0..shares.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.0[i].1 * 100 % all));
+        order.into_iter().take(left as usize).for_each(|i| shares[i].1 += 1);
+        shares
     }
 
     /// 발화 시간 가운데 대화에 참여한 화자의 것.
@@ -198,6 +220,30 @@ mod tests {
 
     fn expect(pairs: &[(i32, &str)]) -> Vec<(i32, String)> {
         pairs.iter().map(|&(speaker, text)| (speaker, text.to_owned())).collect()
+    }
+
+    /// 구간마다 화자 한 명이 이어서 말한 대화. (화자, 말한 시간)
+    fn cast(turns: impl IntoIterator<Item = (i32, i64)>) -> Cast {
+        let segment = |(speaker, length)| Segment { turns: vec![turn(speaker, 0, length)], ..Segment::default() };
+        Cast::of(&turns.into_iter().map(segment).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn misheard_turns_do_not_add_up_to_a_speaker() {
+        let hour = || std::iter::repeat_n((1, 5000), 720);
+        assert!(cast(hour().chain([(2, 200); 3])).is_empty());
+        // 짧은 대답만 하는 사람과, 오래 듣다가 한마디 하는 사람은 화자다.
+        assert_eq!(cast([(1, 5000), (2, 300), (1, 5000), (2, 300)]).len(), 2);
+        assert_eq!(cast(hour().chain([(2, 700)])).len(), 2);
+        assert!(cast([(1, 5000), (2, 400)]).is_empty());
+    }
+
+    #[test]
+    fn shares_add_up_to_a_hundred() {
+        assert_eq!(cast([(1, 7000), (2, 1000)]).shares(), [(1, 88), (2, 12)]);
+        assert_eq!(cast([(1, 1000), (2, 1000), (3, 1000)]).shares(), [(1, 34), (2, 33), (3, 33)]);
+        assert_eq!(cast([(1, 3000), (2, 1000)]).shares(), [(1, 75), (2, 25)]);
+        assert!(Cast::default().shares().is_empty());
     }
 
     #[test]

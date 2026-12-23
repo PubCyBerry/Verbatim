@@ -1,6 +1,9 @@
 //! 사용자가 바꾸는 설정.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IntoDeserializer, value::Error},
+};
 
 use crate::{
     catalog::{self, Model},
@@ -8,11 +11,17 @@ use crate::{
     vad::VadConfig,
 };
 
+/// [`Settings::version`]의 지금 값.
+const VERSION: u32 = 1;
+
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// 저장한 형식의 번호. 번호가 없던 때에 저장한 설정은 0으로 읽는다.
+    #[serde(default)]
+    pub version: u32,
     #[serde(deserialize_with = "model_or_default")]
     pub model: Model,
     /// 언어 코드. `None`이면 자동 감지.
@@ -32,12 +41,14 @@ pub struct Settings {
     /// 이만큼 침묵이 이어지면 구간을 닫는다.
     pub min_silence_ms: u32,
     /// 기록을 이 기기에 두는 기간.
+    #[serde(deserialize_with = "keep_or_default")]
     pub keep: Keep,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: VERSION,
             model: catalog::DEFAULT,
             language: Some("ko".to_owned()),
             clean: true,
@@ -84,6 +95,17 @@ impl Settings {
         }
     }
 
+    /// 예전에 저장한 설정을 지금의 기본값에 맞춘다.
+    pub fn upgrade(mut self) -> Self {
+        // 화자 구분이 꺼짐이 기본값이던 앱은 다른 설정을 바꿀 때도 이 값을 함께 저장했으므로, 저장된 값으로는 사용자가 껐는지
+        // 알 수 없다.
+        if self.version < 1 {
+            self.diarize = Self::default().diarize;
+        }
+        self.version = VERSION;
+        self
+    }
+
     /// 스레드 수를 코어 수에 맞춘다. 정하지 않았으면 코어 두 개를 오디오 입력과 화면 몫으로 남긴 값을 쓴다.
     /// Galaxy S25(Snapdragon 8 Elite, 8코어)에서는 6이 된다.
     pub fn fit_threads(&mut self, cores: usize) {
@@ -118,12 +140,13 @@ impl Settings {
         // 0.1.0의 기본값 0.5가 그대로 저장돼 있으면 새 기본값으로 바꾼다. 직접 고른 다른 값은 그대로 둔다.
         let threshold = get("vad_threshold").and_then(|v| v.parse().ok()).filter(|&v: &f32| version >= 2 || v != 0.5);
         Self {
+            version: d.version,
             model: get("model").and_then(Model::by_id).unwrap_or(d.model),
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
             clean: flag("clean", d.clean),
             partials: flag("partials", d.partials),
             word_timestamps: flag("word_timestamps", d.word_timestamps),
-            // 꺼짐이 기본값이던 앱은 다른 설정을 바꿀 때도 이 값을 함께 저장했으므로, 저장된 값으로는 사용자가 껐는지 알 수 없다.
+            // 이유는 [`upgrade`](Self::upgrade)에 있다.
             diarize: d.diarize,
             threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
@@ -137,6 +160,12 @@ impl Settings {
 fn model_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
     let id = String::deserialize(deserializer)?;
     Ok(Model::by_id(&id).unwrap_or(catalog::DEFAULT))
+}
+
+/// 모르는 기간이 저장돼 있어도 나머지 설정은 읽는다.
+fn keep_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(Keep::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
 /// `<string name="key">값</string>` 또는 `<int name="key" value="값" />`에서 값을 찾는다.
@@ -185,7 +214,34 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
 
         let partial: Settings = serde_json::from_str(r#"{"model":"removed-model","clean":false,"new":1}"#).unwrap();
-        assert_eq!(partial, Settings { clean: false, ..Settings::default() });
+        assert_eq!(partial, Settings { version: 0, clean: false, ..Settings::default() });
+
+        let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
+            "diarize":true,"threads":4,"vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
+        let expected = Settings {
+            version: 0,
+            model: catalog::ALIGNER,
+            language: Some("en".to_owned()),
+            clean: false,
+            partials: false,
+            word_timestamps: false,
+            diarize: true,
+            threads: 4,
+            vad_threshold: 0.5,
+            min_silence_ms: 900,
+            keep: Keep::Week,
+        };
+        assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
+        let unknown = saved.replace("week", "year");
+        assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings { keep: Keep::Forever, ..expected });
+    }
+
+    #[test]
+    fn diarization_saved_by_an_older_app_is_turned_on_once() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
+        assert_eq!(read(r#"{"diarize":false,"clean":false}"#), Settings { clean: false, ..Settings::default() });
+        let off = Settings { diarize: false, ..Settings::default() };
+        assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
     }
 
     #[test]
