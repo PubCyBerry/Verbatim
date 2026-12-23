@@ -12,7 +12,7 @@ mod prefs;
 mod records;
 mod view;
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, thread};
 
 #[cfg(target_os = "android")]
 use tauri::{AppHandle, RunEvent, WebviewWindowBuilder};
@@ -46,8 +46,8 @@ fn act(command: Command) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 창과 WebView를 만드는 동안 모델을 연다.
-    controller();
+    // 창과 WebView를 만드는 동안 모델을 열고 기록을 읽는다.
+    thread::spawn(controller);
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![subscribe, act])
         .on_window_event(on_window_event)

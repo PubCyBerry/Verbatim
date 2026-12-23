@@ -7,7 +7,8 @@
 //! ```
 
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
@@ -15,6 +16,7 @@ use std::{
 };
 
 use tauri::WebviewWindow;
+pub use verbatim_core::download::get;
 use verbatim_core::{
     autotest::{Extra, Extras},
     keyboard::Setup,
@@ -90,6 +92,11 @@ pub fn free_bytes(_path: &Path) -> u64 {
     u64::MAX
 }
 
+/// 파일을 `part`바이트씩 나눈 부분마다 page cache에 올라와 있는지 여부. PC에서는 알아보지 않고 모두 읽게 한다.
+pub fn cached_parts(_file: &File, len: usize, part: usize) -> Vec<bool> {
+    vec![false; len.div_ceil(part)]
+}
+
 /// 처음 부른 때부터 흐른 시간(ms).
 pub fn uptime_ms() -> i64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -117,7 +124,7 @@ impl Microphone {
 }
 
 impl AudioSource for Microphone {
-    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+    fn next(&mut self, _chunks: usize) -> Result<Option<Vec<f32>>, String> {
         Ok(None)
     }
 }

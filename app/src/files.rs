@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -13,6 +13,8 @@ use verbatim_core::{
     state::FileState,
 };
 use verbatim_engine::{error, vad};
+
+use crate::platform;
 
 const BAD_CHECKSUM: &str = "파일 검증(SHA-256)에 실패해 받은 파일을 지웠습니다";
 
@@ -83,7 +85,7 @@ impl ModelFiles {
     /// 끝나면 SHA-256을 확인하고, 다르면 받은 파일을 지운다.
     pub fn download(&self, model: Model, watch: &Watch) -> Result<()> {
         let part = self.part(model);
-        fetch(&model.url(), 0, model.size_bytes, &part, watch)?;
+        fetch(platform::get, &model.url(), 0, model.size_bytes, &part, watch)?;
         watch.verifying(model.size_bytes);
         if sha256(File::open(&part)?, || watch.keep_going())? != model.sha256 {
             fs::remove_file(&part)?;
@@ -100,7 +102,7 @@ impl ModelFiles {
         let dir = self.npu_dir(npu);
         fs::create_dir_all(&dir)?;
         let part = self.npu_part(npu);
-        fetch(source.url, source.offset, source.compressed_bytes, &part, watch)?;
+        fetch(platform::get, source.url, source.offset, source.compressed_bytes, &part, watch)?;
         watch.verifying(source.compressed_bytes);
         let unpacked = dir.join(format!("{}.tmp", npu.file_name));
         let unpack = || -> Result<()> {
@@ -131,13 +133,21 @@ pub fn install_vad(dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// 파일을 처음부터 끝까지 읽어 운영체제의 page cache에 올린다.
+/// 파일을 운영체제의 page cache에 올린다. 이미 올라와 있는 부분은 읽지 않는다.
 ///
 /// 가중치는 mmap으로 열려서 처음 쓰이는 순간에 저장소에서 읽힌다. 미리 읽어 두면 첫 발화가 느려지지 않는다.
 pub fn preload(path: &Path) -> io::Result<()> {
+    const PART: usize = 1 << 20;
     let mut file = File::open(path)?;
-    let mut buffer = vec![0; 1 << 20];
-    while file.read(&mut buffer)? > 0 {}
+    let len = file.metadata()?.len();
+    let mut buffer = vec![0; PART];
+    for (i, cached) in platform::cached_parts(&file, len as usize, PART).into_iter().enumerate() {
+        if !cached {
+            let start = (i * PART) as u64;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut buffer[..(len - start).min(PART as u64) as usize])?;
+        }
+    }
     Ok(())
 }
 
@@ -155,5 +165,15 @@ mod tests {
         let written = fs::metadata(&path).unwrap().modified().unwrap();
         install_vad(dir.path()).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+    }
+
+    #[test]
+    fn a_file_of_any_length_can_be_preloaded() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("model");
+        for len in [0, 10, 1 << 20, (1 << 20) + 1] {
+            fs::write(&path, vec![1; len]).unwrap();
+            preload(&path).unwrap();
+        }
     }
 }

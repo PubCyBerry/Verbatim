@@ -26,6 +26,14 @@ strip = true
 # thread 하나가 panic으로 끝나면 앱이 멈춘 채 남는다. 앱을 끝내면 다음 실행에서 되돌리는 기록이 동작한다.
 panic = "abort"
 
+# 계산을 하는 crate는 크기보다 속도가 먼저다.
+[profile.release.package]
+half.opt-level = 3
+miniz_oxide.opt-level = 3
+sha2.opt-level = 3
+verbatim-core.opt-level = 3
+verbatim-engine.opt-level = 3
+
 # 계산이 많은 개발용 도구. 앱과 달리 빌드 시간을 줄인다.
 [profile.tool]
 inherits = "release"

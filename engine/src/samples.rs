@@ -11,6 +11,7 @@ pub fn pcm(sample: Sample) -> Vec<f32> {
     let wav: &[u8] = match sample {
         Sample::Ko10 => include_bytes!("../assets/samples/ko_10s.wav"),
         Sample::Ko26 => include_bytes!("../assets/samples/ko_26s.wav"),
+        #[cfg(not(target_os = "android"))]
         Sample::En26 => include_bytes!("../assets/samples/en_26s.wav"),
     };
     decode_wav(wav).expect("the bundled samples are 16 kHz WAV files")

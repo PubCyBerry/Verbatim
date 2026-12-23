@@ -20,7 +20,8 @@ Usage: cargo xtask <command>
   model <id>...    Download models to models/, for tests on the PC or for copying to a device
   qairt            Download the QAIRT SDK, which converts encoders for the NPU (about 3.1 GB)
   ui               Build the UI as WASM in ui/dist
-  apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a, x86_64 (default: both)
+  apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a (default),
+                   x86_64 (for the emulator)
 ";
 
 fn main() -> Result<()> {

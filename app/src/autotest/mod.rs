@@ -182,7 +182,7 @@ fn load_sample(external: &Path, key: &str) -> Result<Vec<f32>, String> {
     if let Some(sample) = Sample::from_key(key) {
         return Ok(samples::pcm(sample));
     }
-    let known = Sample::ALL.map(Sample::key).join(", ");
+    let known = Sample::ALL.iter().copied().map(Sample::key).collect::<Vec<_>>().join(", ");
     let name = key.strip_prefix("file:").filter(|name| !name.is_empty() && !name.contains(['/', '\\']));
     let name = name.ok_or_else(|| format!("unknown sample '{key}' ({known})"))?;
     let file = external.join("autotest").join(name);

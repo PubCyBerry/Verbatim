@@ -27,7 +27,7 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use super::{APP, App, Permission, allowed, describe, load_class, resource, sdk, service, system_service, to_text};
+use super::{APP, App, Permission, allowed, describe, load_class, resource, service, system_service, to_text};
 use crate::{audio::Playback, controller};
 
 const SERVICE: &str = "android/inputmethodservice/InputMethodService";
@@ -819,13 +819,9 @@ extern "system" fn handle_message(mut env: JNIEnv, _: JObject, message: JObject)
 
 /// 시스템의 내비게이션 막대가 키보드의 버튼을 가리지 않게 한다.
 pub(super) fn avoid_bars(env: &mut JNIEnv, root: &JObject, insets: &JObject) -> JniResult<()> {
-    let bottom = if sdk(env)? >= 30 {
-        let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
-        let signature = "(I)Landroid/graphics/Insets;";
-        let covered = env.call_method(insets, "getInsets", signature, &[JValue::Int(kinds)])?.l()?;
-        env.get_field(&covered, "bottom", "I")?.i()?
-    } else {
-        env.call_method(insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?
-    };
+    let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
+    let signature = "(I)Landroid/graphics/Insets;";
+    let covered = env.call_method(insets, "getInsets", signature, &[JValue::Int(kinds)])?.l()?;
+    let bottom = env.get_field(&covered, "bottom", "I")?.i()?;
     call(env, root, "setPadding", "(IIII)V", &[JValue::Int(0), JValue::Int(0), JValue::Int(0), JValue::Int(bottom)])
 }

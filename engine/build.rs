@@ -7,7 +7,7 @@ use std::{
 };
 
 /// 앱이 지원하는 가장 낮은 Android API. app/tauri.conf.json의 minSdkVersion과 같다.
-const ANDROID_API: &str = "28";
+const ANDROID_API: &str = "33";
 
 const HOST_TAG: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64" };
 

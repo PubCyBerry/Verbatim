@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use ureq::{Agent, ResponseExt};
 use verbatim_core::{
-    download::{Watch, fetch, size},
+    download::{Watch, fetch, get, size},
     fmt::bytes,
     state::Transfer,
 };
@@ -37,7 +37,7 @@ pub fn download(url: &str, size_bytes: u64, expected: &str, path: &Path) -> Resu
     };
     let watch = Watch { cancel: &AtomicBool::new(false), report: &report };
     // 끊기면 받은 자리부터 이어 받는다.
-    retry(|| fetch(url, 0, size_bytes, &part, &watch).map_err(|e| anyhow!(e)))?;
+    retry(|| fetch(get, url, 0, size_bytes, &part, &watch).map_err(|e| anyhow!(e)))?;
     println!("\r{name}: {}", bytes(size_bytes));
     let actual = sha256(&part)?;
     if actual != expected {

@@ -49,14 +49,15 @@ dependencies {
 }
 "#;
 
-/// 지원하는 ABI와 Tauri가 부르는 이름.
+/// 빌드할 수 있는 ABI와 Tauri가 부르는 이름. 첫 번째만 배포하고, x86_64는 에뮬레이터 시험에 쓴다.
 const ABIS: [(&str, &str); 2] = [("arm64-v8a", "aarch64"), ("x86_64", "x86_64")];
 
-/// release APK를 빌드하고 서명해 `target/apk`에 둔다. `abis`가 비어 있으면 모든 ABI를 넣는다.
+/// release APK를 빌드하고 서명해 `target/apk`에 둔다. `abis`가 비어 있으면 배포하는 ABI를 넣는다.
 pub fn apk(abis: &[&str]) -> Result<()> {
     let mut targets = Vec::new();
+    let wanted = if abis.is_empty() { &[ABIS[0].0] } else { abis };
     for (abi, target) in ABIS {
-        if abis.is_empty() || abis.contains(&abi) {
+        if wanted.contains(&abi) {
             targets.extend(["--target", target]);
         }
     }

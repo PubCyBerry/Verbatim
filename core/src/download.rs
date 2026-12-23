@@ -9,11 +9,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ureq::Agent;
-
 use crate::state::Transfer;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+/// 서버의 답.
+pub struct Answer {
+    /// HTTP 상태 코드.
+    pub status: u16,
+    pub body: Box<dyn Read>,
+}
+
+/// `url`을 요청한다. 두 번째 인자는 `Range` header의 값.
+pub type Get = fn(&str, Option<&str>) -> Result<Answer>;
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 진행 상황을 알리는 간격.
 const REPORT_EVERY: Duration = Duration::from_millis(500);
@@ -42,38 +53,46 @@ pub fn size(path: &Path) -> u64 {
 }
 
 /// `url`의 `start`번째 바이트부터 `total`바이트를 `part`에 받는다. `part`에 이미 받은 만큼은 건너뛴다.
-pub fn fetch(url: &str, start: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
+pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
     let mut done = size(part);
     if done > total {
         fs::remove_file(part)?;
         done = 0;
     }
     if done < total {
-        let agent: Agent = Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .build()
-            .into();
         // 파일 전체를 받을 때는 서버가 Range를 무시해도 처음부터 받으면 된다. 파일의 일부를 받을 때는 그럴 수 없다.
         let whole_file = start == 0;
-        let mut request = agent.get(url);
-        if !whole_file || done > 0 {
-            request = request.header("Range", format!("bytes={}-{}", start + done, start + total - 1));
-        }
-        let response = request.call()?;
-        match response.status().as_u16() {
+        let range = (!whole_file || done > 0).then(|| format!("bytes={}-{}", start + done, start + total - 1));
+        let Answer { status, body } = get(url, range.as_deref())?;
+        match status {
             206 => {}
             200 if whole_file => done = 0,
             200 => return Err("다운로드 서버가 파일의 일부만 받는 요청을 지원하지 않습니다".into()),
             code => return Err(format!("다운로드 서버 응답 오류 (HTTP {code})").into()),
         }
-        receive(response.into_body().into_reader(), done, total, part, watch)?;
+        receive(body, done, total, part, watch)?;
     }
     match size(part) {
         size if size == total => Ok(()),
         size => Err(format!("받은 크기가 다릅니다 ({size} / {total}바이트). 다시 시도하면 이어 받습니다").into()),
     }
+}
+
+/// Android에서는 앱이 시스템의 HTTP 구현을 쓴다. TLS 구현을 앱에 넣지 않아도 된다.
+#[cfg(not(target_os = "android"))]
+pub fn get(url: &str, range: Option<&str>) -> Result<Answer> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut request = agent.get(url);
+    if let Some(range) = range {
+        request = request.header("Range", range);
+    }
+    let response = request.call()?;
+    Ok(Answer { status: response.status().as_u16(), body: Box::new(response.into_body().into_reader()) })
 }
 
 /// `input`을 `part`의 `done`번째 바이트부터 적는다.
@@ -144,7 +163,7 @@ mod tests {
         let (url, server) = serve("206 Partial Content", b"world".to_vec());
         let reports = RefCell::new(Vec::new());
         let report = |t: Transfer| reports.borrow_mut().push(t.done_bytes);
-        fetch(&url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report }).unwrap();
+        fetch(get, &url, 0, 11, &part, &Watch { cancel: &AtomicBool::new(false), report: &report }).unwrap();
         assert_eq!(server.join().unwrap().as_deref(), Some("bytes=6-10"));
         assert_eq!(fs::read(&part).unwrap(), b"hello world");
         assert_eq!(*reports.borrow(), [6]);
@@ -156,7 +175,7 @@ mod tests {
         let part = dir.path().join("file.part");
         fs::write(&part, b"old").unwrap();
         let (url, server) = serve("200 OK", b"whole".to_vec());
-        fetch(&url, 0, 5, &part, &quiet(&AtomicBool::new(false))).unwrap();
+        fetch(get, &url, 0, 5, &part, &quiet(&AtomicBool::new(false))).unwrap();
         server.join().unwrap();
         assert_eq!(fs::read(&part).unwrap(), b"whole");
     }
@@ -166,7 +185,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let part = dir.path().join("file.part");
         let (url, server) = serve("200 OK", b"everything".to_vec());
-        assert!(fetch(&url, 100, 5, &part, &quiet(&AtomicBool::new(false))).is_err());
+        assert!(fetch(get, &url, 100, 5, &part, &quiet(&AtomicBool::new(false))).is_err());
         assert_eq!(server.join().unwrap().as_deref(), Some("bytes=100-104"));
         assert!(!part.exists());
     }
@@ -176,7 +195,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let part = dir.path().join("file.part");
         let (url, server) = serve("200 OK", b"abc".to_vec());
-        let error = fetch(&url, 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err().to_string();
+        let error = fetch(get, &url, 0, 9, &part, &quiet(&AtomicBool::new(false))).unwrap_err().to_string();
         server.join().unwrap();
         assert!(error.contains("3 / 9"), "{error}");
         assert_eq!(size(&part), 3);
@@ -187,7 +206,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let part = dir.path().join("file.part");
         let (url, server) = serve("200 OK", vec![0; 1000]);
-        assert!(fetch(&url, 0, 1000, &part, &quiet(&AtomicBool::new(true))).is_err());
+        assert!(fetch(get, &url, 0, 1000, &part, &quiet(&AtomicBool::new(true))).is_err());
         server.join().unwrap();
         assert_eq!(size(&part), 0);
     }

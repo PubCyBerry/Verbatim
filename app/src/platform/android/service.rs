@@ -18,7 +18,7 @@ use jni::{
 use verbatim_core::work::Work;
 use verbatim_engine::error;
 
-use super::{describe, resource, sdk, system_service, to_text, with_env};
+use super::{describe, resource, system_service, to_text, with_env};
 use crate::CONTROLLER;
 
 pub(super) const ACTIVITY: &str = "dev.verbatim.demo.MainActivity";
@@ -97,9 +97,8 @@ impl Keeper {
             return env.call_method(&manager, "notify", "(ILandroid/app/Notification;)V", &arguments)?.v();
         }
         let arguments = [JValue::Int(NOTIFICATION_ID), (&notification).into(), JValue::Int(types)];
-        let (signature, count) =
-            if sdk(env)? < 29 { ("(ILandroid/app/Notification;)V", 2) } else { ("(ILandroid/app/Notification;I)V", 3) };
-        env.call_method(&running.service, "startForeground", signature, &arguments[..count])?;
+        let signature = "(ILandroid/app/Notification;I)V";
+        env.call_method(&running.service, "startForeground", signature, &arguments)?;
         running.types = types;
         Ok(())
     }
@@ -120,7 +119,6 @@ impl Keeper {
         if self.work.receiving.is_some() {
             buttons.push(button(env, context, "받기 취소", CANCEL)?);
         }
-        let immediate = sdk(env)? >= 31;
 
         let channel = env.new_string(CHANNEL)?;
         let signature = "(Landroid/content/Context;Ljava/lang/String;)V";
@@ -145,9 +143,7 @@ impl Keeper {
         for button in &buttons {
             set("addAction", "Landroid/app/Notification$Action;", &[button.into()])?;
         }
-        if immediate {
-            set("setForegroundServiceBehavior", "I", &[JValue::Int(IMMEDIATE)])?;
-        }
+        set("setForegroundServiceBehavior", "I", &[JValue::Int(IMMEDIATE)])?;
         env.call_method(&builder, "build", "()Landroid/app/Notification;", &[])?.l()
     }
 }

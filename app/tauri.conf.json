@@ -15,6 +15,6 @@
   "bundle": {
     "active": true,
     "icon": ["icons/icon.png"],
-    "android": { "minSdkVersion": 28 }
+    "android": { "minSdkVersion": 33 }
   }
 }

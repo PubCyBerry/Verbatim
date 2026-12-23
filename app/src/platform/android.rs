@@ -1,13 +1,17 @@
 //! JNI로 부르는 Android API.
 
+mod http;
 mod insets;
 mod keyboard;
 mod service;
 
 use std::{
     ffi::{CString, c_void},
+    fs::File,
     mem::MaybeUninit,
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
+    ptr,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +21,7 @@ use std::{
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
     errors::{Error, Result as JniResult},
-    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue},
 };
 use tauri::WebviewWindow;
 use verbatim_core::{
@@ -27,11 +31,15 @@ use verbatim_core::{
 use verbatim_engine::error;
 
 pub use self::{
+    http::get,
     keyboard::{play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup},
     service::set_work,
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
-use crate::{audio::AudioSource, controller};
+use crate::{
+    audio::{AudioSource, HIDDEN_CHUNKS},
+    controller,
+};
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
 static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
@@ -97,10 +105,6 @@ fn describe(env: &mut JNIEnv, error: Error) -> String {
 fn to_text(env: &mut JNIEnv, object: &JObject) -> JniResult<String> {
     let text = env.call_method(object, "toString", "()Ljava/lang/String;", &[])?.l()?;
     Ok(env.get_string(&JString::from(text))?.into())
-}
-
-fn sdk(env: &mut JNIEnv) -> JniResult<i32> {
-    env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()
 }
 
 fn system_service<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> JniResult<JObject<'a>> {
@@ -283,22 +287,12 @@ fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     let light = env.get_field(&configuration, "uiMode", "I")?.i()? & NIGHT_MASK != NIGHT;
 
     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-    if sdk(env)? >= 30 {
-        // WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS
-        const LIGHT_BARS: i32 = 8 | 16;
-        let signature = "()Landroid/view/WindowInsetsController;";
-        let bars = env.call_method(&window, "getInsetsController", signature, &[])?.l()?;
-        if !bars.is_null() {
-            let arguments = [JValue::Int(if light { LIGHT_BARS } else { 0 }), JValue::Int(LIGHT_BARS)];
-            env.call_method(&bars, "setSystemBarsAppearance", "(II)V", &arguments)?;
-        }
-    } else {
-        // View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR, SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        const LIGHT_BARS: i32 = 0x2000 | 0x10;
-        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
-        let flags = env.call_method(&decor, "getSystemUiVisibility", "()I", &[])?.i()? & !LIGHT_BARS;
-        let flags = if light { flags | LIGHT_BARS } else { flags };
-        env.call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(flags)])?;
+    // WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS
+    const LIGHT_BARS: i32 = 8 | 16;
+    let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
+    if !bars.is_null() {
+        let arguments = [JValue::Int(if light { LIGHT_BARS } else { 0 }), JValue::Int(LIGHT_BARS)];
+        env.call_method(&bars, "setSystemBarsAppearance", "(II)V", &arguments)?;
     }
     Ok(())
 }
@@ -346,10 +340,6 @@ fn permission_name(permission: Permission) -> &'static str {
 
 pub fn allowed(permission: Permission) -> bool {
     let granted = with_env(|env, context| {
-        // Android 13부터 있는 권한이다. 그 전에는 허용을 받지 않아도 알림이 보인다.
-        if permission == Permission::Notifications && sdk(env)? < 33 {
-            return Ok(true);
-        }
         let name = env.new_string(permission_name(permission))?;
         // PackageManager.PERMISSION_GRANTED는 0이다.
         Ok(env.call_method(context, "checkSelfPermission", "(Ljava/lang/String;)I", &[(&name).into()])?.i()? == 0)
@@ -412,6 +402,36 @@ pub fn free_bytes(path: &Path) -> u64 {
     }
 }
 
+/// 파일을 `part`바이트씩 나눈 부분마다 page cache에 모두 올라와 있는지 여부. 알 수 없으면 올라와 있지 않은 것으로 본다.
+pub fn cached_parts(file: &File, len: usize, part: usize) -> Vec<bool> {
+    let missing = vec![false; len.div_ceil(part)];
+    // 쓸 수 없는 파일은 kernel이 모두 올라와 있다고 답한다.
+    // SAFETY: 경로는 0으로 끝나는 문자열이다.
+    let writable = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0);
+    if !writable {
+        return missing;
+    }
+    // SAFETY: 포인터를 받지 않는다.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let mut pages = vec![0u8; len.div_ceil(page)];
+    // SAFETY: 읽기 전용으로 새로 mmap한 범위를 이 안에서만 쓰고 푼다. pages에는 그 범위의 page마다 한 자리가 있다.
+    let known = unsafe {
+        let map = libc::mmap(ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0);
+        if map == libc::MAP_FAILED {
+            return missing;
+        }
+        let known = libc::mincore(map, len, pages.as_mut_ptr().cast()) == 0;
+        libc::munmap(map, len);
+        known
+    };
+    if !known {
+        return missing;
+    }
+    // 값의 마지막 bit만 정해져 있다.
+    pages.chunks(part / page).map(|pages| pages.iter().all(|page| page & 1 == 1)).collect()
+}
+
 /// 기기를 켠 뒤 흐른 시간(ms). 절전 상태에서 보낸 시간도 포함한다.
 pub fn uptime_ms() -> i64 {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -456,9 +476,6 @@ pub fn battery_status() -> BatteryStatus {
 /// 기기가 발열 때문에 성능을 낮춘 정도. 0이면 낮추지 않은 상태이고, 알 수 없으면 -1.
 pub fn thermal_status() -> i32 {
     let read = with_env(|env, context| {
-        if sdk(env)? < 29 {
-            return Ok(-1);
-        }
         let manager = system_service(env, context, "power")?;
         env.call_method(&manager, "getCurrentThermalStatus", "()I", &[])?.i()
     });
@@ -468,6 +485,8 @@ pub fn thermal_status() -> i32 {
 /// 마이크 입력. 열기 전에 녹음 권한이 있어야 한다.
 pub struct Microphone {
     record: GlobalRef,
+    /// 조각을 받는 Java 배열. 조각마다 만들면 garbage collection이 자주 일어난다.
+    buffer: GlobalRef,
 }
 
 impl Microphone {
@@ -490,12 +509,13 @@ impl Microphone {
         }
         // 추론이 CPU를 점유해 읽기가 밀려도 샘플이 유실되지 않도록 4초 분량을 잡는다.
         let bytes = smallest.max(4 * rate * size_of::<f32>() as i32);
-        let record = with_env(|env, _| {
+        let (record, buffer) = with_env(|env, _| {
             let arguments = [JValue::Int(VOICE_RECOGNITION), format[0], format[1], format[2], JValue::Int(bytes)];
             let record = env.new_object("android/media/AudioRecord", "(IIIII)V", &arguments)?;
-            env.new_global_ref(record)
+            let buffer = env.new_float_array((HIDDEN_CHUNKS * CHUNK_SAMPLES) as i32)?;
+            Ok((env.new_global_ref(record)?, env.new_global_ref(buffer)?))
         })?;
-        let microphone = Self { record };
+        let microphone = Self { record, buffer };
         if microphone.state("getState")? != INITIALIZED {
             return Err("마이크를 열 수 없습니다".to_owned());
         }
@@ -516,16 +536,16 @@ impl Microphone {
 }
 
 impl AudioSource for Microphone {
-    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+    fn next(&mut self, chunks: usize) -> Result<Option<Vec<f32>>, String> {
         // AudioRecord.READ_BLOCKING
         const READ_BLOCKING: i32 = 0;
-        let len = CHUNK_SAMPLES as i32;
+        let len = (chunks * CHUNK_SAMPLES) as i32;
         let samples = with_env(|env, _| {
-            let buffer = env.new_float_array(len)?;
-            let arguments = [(&buffer).into(), JValue::Int(0), JValue::Int(len), JValue::Int(READ_BLOCKING)];
+            let buffer: &JFloatArray = self.buffer.as_obj().into();
+            let arguments = [buffer.into(), JValue::Int(0), JValue::Int(len), JValue::Int(READ_BLOCKING)];
             let read = env.call_method(&self.record, "read", "([FIII)I", &arguments)?.i()?;
             let mut samples = vec![0.0; read.max(0) as usize];
-            env.get_float_array_region(&buffer, 0, &mut samples)?;
+            env.get_float_array_region(buffer, 0, &mut samples)?;
             Ok(if read < 0 { Err(read) } else { Ok(samples) })
         })?;
         samples.map(Some).map_err(|code| format!("마이크 읽기 오류 ({code})"))

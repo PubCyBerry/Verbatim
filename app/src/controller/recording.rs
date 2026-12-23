@@ -20,7 +20,7 @@ use verbatim_engine::{
 
 use super::{Controller, session::now, spawn};
 use crate::{
-    audio::{AudioSource, Playback},
+    audio::{AudioSource, HIDDEN_CHUNKS, Playback},
     platform::{self, Microphone, Permission},
 };
 
@@ -174,7 +174,8 @@ impl Controller {
         });
         let mut listen = || {
             while !stop.load(Ordering::Relaxed) {
-                match source.next()? {
+                let chunks = if self.view.visible() { 1 } else { HIDDEN_CHUNKS };
+                match source.next(chunks)? {
                     Some(chunk) => session.feed(&chunk)?,
                     None => break,
                 }

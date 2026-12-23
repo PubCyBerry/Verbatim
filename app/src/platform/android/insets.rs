@@ -11,7 +11,7 @@ use jni::{
 use verbatim_core::ipc::Look;
 use verbatim_engine::error;
 
-use super::{describe, keyboard, load_class, sdk};
+use super::{describe, keyboard, load_class};
 use crate::controller;
 
 /// android.R.id.content. activity에서 WebView를 담은 view다.
@@ -55,18 +55,10 @@ extern "system" fn on_apply<'a>(
 
 /// 가려진 곳을 모두 처리하고, WebView가 다시 처리하지 않도록 남은 것이 없음을 돌려준다.
 fn apply<'a>(env: &mut JNIEnv<'a>, content: &JObject, insets: &JObject) -> JniResult<JObject<'a>> {
-    let modern = sdk(env)? >= 30;
-    let (mut edges, keyboard) = if modern {
-        let bars = kind(env, "systemBars")? | kind(env, "displayCutout")?;
-        let keyboard = kind(env, "ime")?;
-        (covered(env, insets, bars)?, covered(env, insets, keyboard)?[BOTTOM])
-    } else {
-        let mut edges = [0; 4];
-        for (edge, name) in edges.iter_mut().zip(["Top", "Right", "Bottom", "Left"]) {
-            *edge = env.call_method(insets, format!("getStableInset{name}"), "()I", &[])?.i()?;
-        }
-        (edges, env.call_method(insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?)
-    };
+    let bars = kind(env, "systemBars")? | kind(env, "displayCutout")?;
+    let mut edges = covered(env, insets, bars)?;
+    let keyboard = kind(env, "ime")?;
+    let keyboard = covered(env, insets, keyboard)?[BOTTOM];
     // 키보드의 높이에는 그 아래에 있는 내비게이션 막대가 들어 있다.
     let typing = keyboard > edges[BOTTOM];
     if typing {
@@ -79,11 +71,7 @@ fn apply<'a>(env: &mut JNIEnv<'a>, content: &JObject, insets: &JObject) -> JniRe
     let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
     let density = env.get_field(&metrics, "density", "F")?.f()?;
     controller().view.set_look(Look { insets: edges.map(|px| px as f32 / density), typing });
-    if modern {
-        env.get_static_field("android/view/WindowInsets", "CONSUMED", "Landroid/view/WindowInsets;")?.l()
-    } else {
-        env.call_method(insets, "consumeSystemWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()
-    }
+    env.get_static_field("android/view/WindowInsets", "CONSUMED", "Landroid/view/WindowInsets;")?.l()
 }
 
 /// [`covered`]가 돌려주는 순서.

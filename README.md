@@ -14,7 +14,7 @@
 
 ## 설치
 
-[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. APK 하나에 arm64-v8a(S25)와 x86_64(에뮬레이터) 라이브러리가 함께 들어 있습니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
+[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. Android 13 이상의 arm64-v8a 기기에서 실행하며, CPU가 dotprod와 fp16 명령어를 지원해야 합니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
 
 앱을 처음 열면 기본 모델과 화자 구분 모델을 받는 버튼이 나옵니다. 다른 모델은 홈의 모델 줄이나 설정의 "모델"에서 받고 고릅니다. 받기가 중단되면 받던 곳부터 이어 받습니다.
 
@@ -52,7 +52,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 단어 타임스탬프 | transcribe.cpp의 CTC 정렬. 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
 | 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 켜짐. 확정된 구간마다 실행 |
 | 화면의 문단 | `core/src/prose.rs` | 3초 이상 쉬거나 화자가 바뀌면 새 문단 |
-| 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 파일을 미리 읽어 첫 전사 지연 방지 |
+| 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 메모리에 없는 부분을 미리 읽어 첫 전사 지연 방지. 통신은 시스템의 HTTP 구현(`HttpURLConnection`) 사용 |
 
 ## 백그라운드 동작
 
@@ -373,7 +373,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 
 | 명령 | 역할 |
 |---|---|
-| `cargo xtask apk arm64-v8a` | 한 ABI만 넣은 APK 빌드 |
+| `cargo xtask apk x86_64` | 에뮬레이터에서 시험할 APK 빌드. 배포하는 APK에는 arm64-v8a만 넣음 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
 | `cargo xtask ui` | 화면을 `ui/dist`에 빌드. 앱은 이 폴더의 파일을 넣어 컴파일하므로, `ui/`를 고친 뒤 PC에서 앱을 실행하기 전에 필요함 |
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
@@ -476,7 +476,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 | extra | 값 |
 |---|---|
-| `--es autotest` | `ko-10s`, `ko-26s`, `en-26s`. `file:<이름>`이면 기기의 `Android/data/dev.verbatim.demo/files/autotest/`에 넣어 둔 16 kHz 16-bit WAV 파일 |
+| `--es autotest` | `ko-10s`, `ko-26s`, `en-26s`(PC에서만). `file:<이름>`이면 기기의 `Android/data/dev.verbatim.demo/files/autotest/`에 넣어 둔 16 kHz 16-bit WAV 파일 |
 | `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-1.7b-q4_k_m`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0` |
 | `--es language` | 언어 코드 또는 `auto` |
 | `--ei threads` | CPU 스레드 수 |
