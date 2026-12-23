@@ -60,6 +60,8 @@ pub enum Target {
     Discard,
     Done,
     App,
+    /// 이모지 판을 열고, 다시 누르면 앞의 판으로 돌아간다.
+    Emojis,
     /// 말하는 언어.
     Speech,
     /// 방금 받아쓴 글을 지운다.
@@ -87,6 +89,7 @@ impl Target {
             Self::App => (0, 3),
             Self::Speech => (0, 4),
             Self::Undo => (0, 5),
+            Self::Emojis => (0, 12),
             Self::Language(index) => (1, index),
             Self::Suggestion(index) => (2, index),
             Self::Group(index) => (3, index),
@@ -223,6 +226,8 @@ pub struct Scene {
     pub(super) suggested: Vec<keys::Text>,
     /// 말하는 언어의 목록이 열려 있는지 여부.
     picking: bool,
+    /// 위쪽 줄의 버튼으로 이모지 판을 열기 전의 판.
+    behind: Option<Layer>,
     /// 방금 받아쓴 글을 지울 수 있는지 여부.
     pub(super) undo: bool,
     /// 알림과 그것을 치울 시각.
@@ -286,6 +291,7 @@ impl Scene {
             speech: LANGUAGES[1].label,
             suggested: Vec::new(),
             picking: false,
+            behind: None,
             undo: false,
             notice: None,
             bar: [none; 4],
@@ -468,8 +474,18 @@ impl Scene {
 
     /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
     pub(super) fn lead(&self) -> f32 {
+        let last = if self.emojis_shown() { self.emojis_button() } else { self.app() };
+        last.x + last.w
+    }
+
+    pub(super) fn emojis_button(&self) -> Rect {
         let app = self.app();
-        app.x + app.w
+        Rect { x: app.x + app.w, ..app }
+    }
+
+    /// 이모지 버튼이 있는지 여부. 비밀번호와 숫자를 적는 칸에는 두지 않는다.
+    pub(super) fn emojis_shown(&self) -> bool {
+        self.kind != Kind::Password && !self.kind.numeric()
     }
 
     pub(super) fn speech_button(&self) -> Rect {
@@ -500,8 +516,17 @@ impl Scene {
 
     pub(super) fn group(&self, index: usize) -> Rect {
         let strip = self.strip();
-        let w = strip.w / (emoji::GROUPS.len() + 1) as f32;
-        Rect { x: strip.x + index as f32 * w, w, ..strip }
+        if !self.emojis_shown() {
+            let w = strip.w / (emoji::GROUPS.len() + 1) as f32;
+            return Rect { x: strip.x + index as f32 * w, w, ..strip };
+        }
+        // 이모지 버튼은 다시 누를 수 있게 그 자리에 두고, 최근에 쓴 것을 앱 버튼의 자리에 놓는다.
+        let left = self.lead();
+        let w = (strip.x + strip.w - left) / emoji::GROUPS.len() as f32;
+        match index {
+            0 => self.app(),
+            _ => Rect { x: left + (index - 1) as f32 * w, w, ..strip },
+        }
     }
 
     // 이모지 목록 --------------------------------------------------------------
@@ -637,6 +662,7 @@ impl Scene {
         }
         self.fingers.clear();
         self.touched.clear();
+        self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
         self.turn.jump(1.0);
@@ -743,6 +769,9 @@ impl Scene {
     /// 자판의 로직이 판을 바꿨으면 새 판을 보여 준다. `before`는 바뀌기 전의 판이다.
     fn follow(&mut self, before: Board, now: u64) {
         if *self.keys.board() != before {
+            if !self.emojis_open() {
+                self.behind = None;
+            }
             self.renamed = true;
             self.old = (!self.still).then_some(before);
             self.pressed = [Moving::rest(0.0); KEYS];
@@ -944,6 +973,9 @@ impl Scene {
             if self.docked() {
                 return None;
             }
+            if self.emojis_shown() && on(self.emojis_button()) {
+                return Some(Target::Emojis);
+            }
             if self.emojis_open() {
                 return (0..=emoji::GROUPS.len()).find(|&i| on(self.group(i))).map(Target::Group);
             }
@@ -1109,6 +1141,7 @@ impl Scene {
             Target::Discard => self.orders.extend([Order::Feel(Haptic::Discard), Order::Discard]),
             Target::Done => self.orders.extend([Order::Feel(Haptic::Done), Order::Stop]),
             Target::App => self.orders.push(Order::OpenApp),
+            Target::Emojis => self.toggle_emojis(now),
             Target::Speech => self.pick_language(!self.picking, now),
             Target::Undo => self.orders.extend([Order::Feel(Haptic::Discard), Order::Undo]),
             Target::Language(index) => {
@@ -1141,6 +1174,18 @@ impl Scene {
         }
     }
 
+    fn toggle_emojis(&mut self, now: u64) {
+        let before = self.keys.board().clone();
+        let behind = self.behind.take();
+        if self.emojis_open() {
+            self.keys.show(behind.unwrap_or(Layer::Letters(self.keys.language())));
+        } else {
+            self.behind = Some(before.layer);
+            self.keys.show(Layer::Emoji);
+        }
+        self.follow(before, now);
+    }
+
     // 화면 낭독기 --------------------------------------------------------------
 
     /// 화면 낭독기로 눌렀다.
@@ -1155,11 +1200,17 @@ impl Scene {
             self.add_bar(&mut nodes);
         } else if self.emojis_open() {
             nodes.add(Target::Group(0), self.group(0), "최근에 쓴 이모지");
+            if self.emojis_shown() {
+                nodes.add(Target::Emojis, self.emojis_button(), "이모지 닫기");
+            }
             for (i, group) in emoji::GROUPS.iter().enumerate() {
                 nodes.add(Target::Group(i + 1), self.group(i + 1), group.name);
             }
         } else {
             nodes.add(Target::App, self.app(), "Verbatim 열기");
+            if self.emojis_shown() {
+                nodes.add(Target::Emojis, self.emojis_button(), "이모지");
+            }
             if self.voice() {
                 if self.undo {
                     nodes.add(Target::Undo, self.undo_button(), "받아쓴 글 지우기");

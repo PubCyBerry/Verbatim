@@ -58,10 +58,12 @@ impl Scene {
         // 막대가 위의 줄에 올라와 있으면 나머지는 비켜 준다.
         let room = if self.docked() { 1.0 - part(self.shown.at(now), 0.0, 0.6) } else { 1.0 };
         if self.emojis_open() {
-            return self.draw_groups(canvas, room, now);
+            self.draw_groups(canvas, room, now);
+            return self.draw_emojis_button(canvas, room, now);
         }
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
+        self.draw_emojis_button(canvas, room, now);
 
         if let Some((text, _)) = &self.notice {
             let area = self.strip();
@@ -88,6 +90,16 @@ impl Scene {
         } else {
             self.draw_suggestions(canvas, room, now);
         }
+    }
+
+    fn draw_emojis_button(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+        if !self.emojis_shown() {
+            return;
+        }
+        let button = self.emojis_button();
+        let icon = if self.emojis_open() { Icon::Keyboard } else { Icon::Smile };
+        self.draw_touch(canvas, button, Target::Emojis, now);
+        canvas.icon(icon, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
     }
 
     /// 누른 자리를 나타내는 면.

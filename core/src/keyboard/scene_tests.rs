@@ -220,6 +220,51 @@ fn the_language_list_covers_the_board() {
 }
 
 #[test]
+fn emojis_open_with_one_press_and_the_same_place_goes_back() {
+    let layer = |scene: &mut Scene| scene.keys().board().layer;
+    for voice in [false, true] {
+        let mut scene = open(TEXT, voice);
+        let before = layer(&mut scene);
+        let place = rect(&scene, Target::Emojis, 0);
+        press(&mut scene, Target::Emojis, 0, 30);
+        assert_eq!(layer(&mut scene), Layer::Emoji);
+        assert_eq!(rect(&scene, Target::Emojis, 1000), place);
+        // 묶음은 버튼과 겹치지 않고 누를 만큼 넓다.
+        for node in scene.nodes(1000).iter().filter(|node| matches!(node.target, Target::Group(_))) {
+            let Rect { x, w, .. } = node.rect;
+            assert!(w >= 36.0 && (x + w <= place.x || x >= place.x + place.w), "{node:?}");
+            let group = scene.nodes(1000).into_iter().filter(|other| other.rect.contains(x + w / 2.0, 20.0)).count();
+            assert_eq!(group, 1);
+        }
+        press(&mut scene, Target::Emojis, 1000, 30);
+        assert_eq!(layer(&mut scene), before);
+    }
+    // 기호 판의 이모지 키로 열었으면 글자 판으로 돌아간다. 앞서 음성 판에서 열었던 것은 잊는다.
+    let mut scene = open(TEXT, true);
+    press(&mut scene, Target::Emojis, 0, 30);
+    let back = key(&mut scene, Code::Letters);
+    press(&mut scene, back, 100, 30);
+    let letters = layer(&mut scene);
+    assert!(matches!(letters, Layer::Letters(_)));
+    for (code, now) in [(Code::Layer(Layer::Symbols), 500), (Code::Layer(Layer::Emoji), 700)] {
+        let target = key(&mut scene, code);
+        press(&mut scene, target, now, 30);
+    }
+    press(&mut scene, Target::Emojis, 1000, 30);
+    assert_eq!(layer(&mut scene), letters);
+    // 듣는 동안 열어도 듣기가 이어진다.
+    let mut scene = open(TEXT, true);
+    scene.set_face(LISTENING, 0);
+    let orders = press(&mut scene, Target::Emojis, 1000, 30);
+    assert!(!has(&orders, &Order::Stop) && layer(&mut scene) == Layer::Emoji);
+    // 비밀번호와 숫자를 적는 칸에는 없다.
+    for kind in [0x81, 0x2, 0x3] {
+        let scene = open(kind, false);
+        assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Emojis), "{kind:#x}");
+    }
+}
+
+#[test]
 fn a_dragged_emoji_list_types_nothing() {
     let mut scene = open(TEXT, false);
     let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
