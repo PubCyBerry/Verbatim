@@ -493,6 +493,10 @@ impl Screen {
     }
 
     fn lift(&mut self, at: (f32, f32), now: Time) {
+        // 빠르게 밀면 움직인 것을 알리는 이벤트가 오지 않을 수 있다. 멀리서 뗐으면 누른 것이 아니다.
+        if self.finger.as_ref().is_some_and(|finger| finger.doing == Doing::Pressing) {
+            self.drag(at, now);
+        }
         // 누르고 있던 시간은 이벤트의 시각으로 잰다. 프레임이 늦어 길게 누른 것을 아직 처리하지 못했을 수 있다.
         self.hold(now);
         let Some(mut finger) = self.finger.take() else { return };
