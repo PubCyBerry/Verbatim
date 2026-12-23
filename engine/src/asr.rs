@@ -66,6 +66,8 @@ pub struct Transcript {
     pub words: Vec<Word>,
     /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
     pub language: Option<String>,
+    /// 같은 구간의 다음 전사도 `language`로 해야 하는지 여부. 언어를 바꿔 다시 전사했을 때만 true다.
+    pub keep_language: bool,
 }
 
 impl Transcript {
@@ -112,8 +114,8 @@ impl Transcript {
     pub(crate) fn fake(text: &str, audio_ms: u64, wall_ms: u64, aborted: bool) -> Self {
         let stop = Some(if aborted { Stop::Aborted } else { Stop::End });
         let (mel_ms, encode_ms, decode_ms) = (0.0, 0.0, 0.0);
-        let (text, words, language) = (text.to_owned(), Vec::new(), None);
-        Self { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
+        let (text, words, language, keep_language) = (text.to_owned(), Vec::new(), None, false);
+        Self { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language, keep_language }
     }
 }
 
@@ -156,8 +158,19 @@ impl Backend {
                 let stop = model.transcribe(pcm, options);
                 let (text, [mel_ms, encode_ms, decode_ms]) = model.result();
                 let words = if options.words && words { model.words() } else { Vec::new() };
-                let (audio_ms, wall_ms, language) = (0, 0, None);
-                Transcript { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
+                let (audio_ms, wall_ms, language, keep_language) = (0, 0, None, false);
+                Transcript {
+                    text,
+                    stop,
+                    audio_ms,
+                    wall_ms,
+                    mel_ms,
+                    encode_ms,
+                    decode_ms,
+                    words,
+                    language,
+                    keep_language,
+                }
             }
             Self::Cohere(session) => {
                 let style = if options.clean { Style::Clean } else { Style::Verbatim };
@@ -357,6 +370,7 @@ impl Asr {
                 transcript.mel_ms += first.mel_ms;
                 transcript.encode_ms += first.encode_ms;
                 transcript.decode_ms += first.decode_ms;
+                transcript.keep_language = true;
             }
         }
         transcript.audio_ms = samples_to_ms(pcm.len());
@@ -401,6 +415,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
         decode_ms: 0.0,
         words: Vec::new(),
         language: None,
+        keep_language: false,
     };
     match result {
         Ok(result) => {

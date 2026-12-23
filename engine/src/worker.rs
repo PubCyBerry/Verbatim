@@ -117,6 +117,7 @@ impl AsrWorker {
             .name("verbatim-asr".to_owned())
             .spawn(move || {
                 // 언어를 자동으로 정하다가 바꾼 구간과 그 언어. 중간 결과마다 두 번씩 전사하거나 글의 언어가 오가지 않게 한다.
+                // 점수로 고른 언어는 말이 길어질수록 정확하므로 여기에 두지 않고 전사할 때마다 다시 고른다.
                 let mut settled: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
                     let auto = job.options.language.is_none();
@@ -124,7 +125,10 @@ impl AsrWorker {
                         job.options.language = Some(language.clone());
                     }
                     let result = transcribe(&job.pcm, &job.options);
-                    if auto && let Some(language) = &result.language {
+                    if auto
+                        && result.keep_language
+                        && let Some(language) = &result.language
+                    {
                         settled = Some((job.id, language.clone()));
                     }
                     worker.finish(job, result);
@@ -394,6 +398,7 @@ mod tests {
             let asked = options.language.as_deref().unwrap_or("auto");
             let mut result = Transcript::fake(asked, pcm.len() as u64, 1, false);
             result.language = Some(options.language.clone().unwrap_or("ko".to_owned()));
+            result.keep_language = options.language.is_none();
             result
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
@@ -415,6 +420,30 @@ mod tests {
         ] {
             worker.submit_final(id, pcm(20), options);
             assert_eq!(next(), asked, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_language_heard_in_a_short_sound_is_heard_again() {
+        let (event, events) = mpsc::channel();
+        // 짧은 소리는 영어로, 길어지면 한국어로 고르는 엔진.
+        let transcribe = |pcm: &[f32], options: &AsrOptions| {
+            let heard = if pcm.len() < 100 { "en" } else { "ko" };
+            let language = options.language.as_deref().unwrap_or(heard);
+            let mut result = Transcript::fake(language, pcm.len() as u64, 1, false);
+            result.language = Some(language.to_owned());
+            result
+        };
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+                AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
+                AsrEvent::Pending(_) => {}
+            }
+        };
+        for (len, heard) in [(10, "en"), (200, "ko")] {
+            worker.submit_final(1, pcm(len), AsrOptions::default());
+            assert_eq!(next(), heard);
         }
     }
 

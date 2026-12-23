@@ -9,12 +9,18 @@ pub(super) const LONG: usize = 3 * 16_000;
 /// 늘 쓰는 언어보다 점수(log 확률)가 이만큼 넘게 높아야 다른 언어로 본다. 3초가 넘는 영어와 일본어는 한국어보다 7 넘게 높고,
 /// 소음이 섞여도 대부분 5 넘게 높다. 외국 이름으로 시작하는 한국어는 2쯤까지 다른 언어가 높게 나온다.
 const LEAD: f32 = 4.0;
-/// 짧은 음성에서 영어로 보는 데 필요한 차이.
-const SHORT_LEAD: f32 = 3.0;
+/// 이보다 짧은 음성은 늘 쓰는 언어로 본다. 말을 시작한 지 1초가 안 되면 한국어와 일본어도 영어의 점수가 8 넘게 높게 나와서,
+/// 점수 차로는 가릴 수 없다.
+const SHORT: usize = 16_000 * 3 / 2;
+/// [`LONG`]보다 짧은 음성을 영어로 보는 데 필요한 차이.
+const SHORT_LEAD: f32 = 6.0;
 
-/// 고른 언어의 자리와, 나머지 가운데 가장 높은 것과의 점수 차. `languages`는 (코드, 점수)이고 첫째가 늘 쓰는 언어다. 하나뿐이면
-/// 차이는 없다.
+/// 고른 언어의 자리와, 나머지 가운데 가장 높은 것과의 점수 차. `languages`는 (코드, 점수)이고 첫째가 늘 쓰는 언어다. 하나뿐이거나
+/// 음성이 너무 짧으면 차이는 없다.
 pub(super) fn choose(languages: &[(&str, f32)], samples: usize) -> (usize, Option<f32>) {
+    if samples < SHORT {
+        return (0, None);
+    }
     let long = samples >= LONG;
     let others = languages.iter().enumerate().skip(1).filter(|(_, (code, _))| long || *code == "en");
     let Some((best, (_, score))) = others.max_by(|a, b| a.1.1.total_cmp(&b.1.1)) else { return (0, None) };
@@ -40,7 +46,9 @@ mod tests {
         let phone = |ko, en, ja| [("ko", ko), ("ja", ja), ("en", en)];
         assert_eq!(choose(&phone(-9.0, -11.0, -0.5), LONG - 1), (0, Some(2.0)));
         assert_eq!(choose(&phone(-5.0, -2.5, -0.5), LONG - 1), (0, Some(-2.5)));
-        assert_eq!(choose(&phone(-6.0, -2.5, -0.5), LONG - 1), (2, Some(3.5)));
+        assert_eq!(choose(&phone(-9.0, -2.5, -0.5), LONG - 1), (2, Some(6.5)));
+        assert_eq!(choose(&phone(-9.0, -2.5, -0.5), SHORT), (2, Some(6.5)));
+        assert_eq!(choose(&phone(-12.0, -0.1, -9.0), SHORT - 1), (0, None));
     }
 
     #[test]
