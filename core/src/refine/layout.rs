@@ -198,6 +198,11 @@ fn marker(tokens: &[Token], at: usize, order: usize) -> Option<Marker> {
 }
 
 fn list(doc: &mut Doc) -> bool {
+    clauses(doc) || nouns(doc)
+}
+
+/// 순서말 뒤를 끊어 말했거나, 앞에서 무엇을 나열하는지 말했거나, "마지막으로"까지 말한 것을 목록으로 바꾼다.
+fn clauses(doc: &mut Doc) -> bool {
     let tokens = &doc.tokens;
     let mut markers: Vec<Marker> = Vec::new();
     let mut at = 0;
@@ -240,6 +245,135 @@ fn list(doc: &mut Doc) -> bool {
     true
 }
 
+/// 순서말 뒤를 끊어 적지 않았어도 항목이 모두 짧은 명사구이면 목록으로 바꾼다. "첫째 우유, 둘째 빵, 셋째 달걀"
+///
+/// 전사 모델은 쉬지 않고 말한 순서말의 뒤에 쉼표를 적지 않는다. 순서말이 뒤의 명사를 꾸미는 말과 모양이 같으므로 애매하면 그대로
+/// 둔다.
+fn nouns(doc: &mut Doc) -> bool {
+    let tokens = &doc.tokens;
+    let opens = |at: usize| at == 0 || tokens[at - 1].paused;
+    let Some(first) = (0..tokens.len()).find(|&at| opens(at) && order_word(tokens, at, 1).is_some()) else {
+        return false;
+    };
+    let mut markers = Vec::new();
+    let mut at = first;
+    while let Some(len) = order_word(tokens, at, markers.len() + 1) {
+        markers.push(Marker { at, len, topic: false, adverb: false });
+        let start = at + len;
+        let next = (start..tokens.len().min(start + PHRASE + 1))
+            .find(|&at| order_word(tokens, at, markers.len() + 1).is_some());
+        let Some(next) = next else { break };
+        at = next;
+    }
+    let Some(last) = markers.last().filter(|m| m.at + m.len < tokens.len()) else { return false };
+    let end = doc.sentence_end(last.at + last.len);
+    let ends = markers.iter().skip(1).map(|m| m.at).chain([end]);
+    let items: Vec<&[Token]> = markers.iter().zip(ends).map(|(m, end)| &tokens[m.at + m.len..end]).collect();
+    let same = items.windows(2).any(|pair| pair[0].first().map(|t| &t.key) == pair[1].first().map(|t| &t.key));
+    // 순서말이 셋이 되지 않으면 "첫째 학교, 둘째 유치원"처럼 아이들의 이야기일 수 있다.
+    let enough = markers.len() >= 3
+        || markers.len() == 2
+            && (markers.iter().all(|m| m.len == 2)
+                || items.iter().all(|item| item.last().is_some_and(|t| t.key.ends_with('기')))
+                || introduced(tokens, first));
+    let family = tokens[first.saturating_sub(10)..first].iter().any(|t| FAMILY.iter().any(|w| t.key.starts_with(w)));
+    // 순서말을 더 말했으면 어디까지가 목록인지 알 수 없다.
+    let goes_on = is_ordinal(tokens, end);
+    if !enough || same || family || goes_on || !items.iter().all(|item| is_phrase(item)) {
+        return false;
+    }
+    number(doc, &markers, 1, end);
+    true
+}
+
+/// `at`에 조사 없이 적힌 `order`번째 순서말의 토큰 수. "첫째"는 1, "첫 번째"는 2다.
+fn order_word(tokens: &[Token], at: usize, order: usize) -> Option<usize> {
+    let [whole, short] = KOREAN_ORDER.get(order - 1)?;
+    let token = &tokens[at];
+    if token.is(whole) {
+        return Some(1);
+    }
+    (token.is(short) && token.tail.is_empty() && tokens.get(at + 1)?.is("번째")).then_some(2)
+}
+
+/// `at`이 조사가 붙은 것까지 순서말인지 여부. "세 번째는"
+fn is_ordinal(tokens: &[Token], at: usize) -> bool {
+    let counts = |t: &Token| KOREAN_ORDER.iter().any(|[_, short]| t.is(short));
+    let split = |t: &Token| counts(t) && tokens.get(at + 1).is_some_and(|next| next.key.starts_with("번째"));
+    tokens.get(at).is_some_and(|t| names_order(t) || split(t))
+}
+
+/// 항목이 될 수 있는 가장 긴 명사구의 토큰 수.
+const PHRASE: usize = 4;
+
+/// 순서말이 꾸미면 순서가 아니라 사람을 가리키는 말.
+#[rustfmt::skip]
+const FAMILY: &[&str] = &[
+    "누나", "누님", "형", "오빠", "언니", "동생", "아들", "딸", "아이", "애", "손자", "손녀", "조카", "사위", "며느리",
+    "남편", "아내", "친구", "남자친구", "여자친구", "손님", "남매", "형제", "자매", "자식", "자녀", "식구", "가족", "우리",
+];
+
+/// 순서말이 꾸미면 몇 번째 것인지를 가리키는 말. "첫째 날", "첫 번째 방"
+#[rustfmt::skip]
+const COUNTED: &[&str] = &[
+    "날", "주", "달", "해", "줄", "칸", "층", "집", "방", "장", "판", "곡", "번", "때", "것", "거", "게", "사람", "시간",
+    "문제", "단계", "페이지", "시도", "도전", "경기", "시험", "문장", "이유", "항목", "질문", "목표", "과제", "학기", "분기",
+    "시즌", "차례",
+];
+
+/// 사람이 하는 일이나 다니는 곳, 일의 결과를 가리키는 말. 이런 말로 끝나면 "첫째"가 사람이나 앞에 말한 것이다.
+#[rustfmt::skip]
+const STATES: &[&str] = &[
+    "의사", "교사", "선생님", "변호사", "간호사", "회사원", "공무원", "학생", "대학생", "고등학생", "중학생", "초등학생",
+    "학교", "초등학교", "중학교", "고등학교", "대학교", "대학", "유치원", "어린이집", "학원", "회사", "군대", "실패", "성공",
+    "통과", "탈락", "합격", "불합격", "승리", "패배", "무승부", "정답", "오답", "당첨", "완료", "진행", "대기", "중", "끝", "순", "순서",
+];
+
+/// 어미처럼 보이는 글자로 끝나는 명사.
+#[rustfmt::skip]
+const NOUNS: &[&str] = &[
+    "설거지", "라면", "냉면", "짜장면", "쫄면", "화면", "국어", "영어", "일본어", "중국어", "단어", "용어", "언어", "연어", "문어",
+    "장어", "고등어", "과자", "감자", "피자", "모자", "의자", "상자", "숫자", "글자", "문자", "휴지", "편지", "바지", "반지",
+    "잡지", "소시지", "돼지고기", "공지", "먼지", "오렌지", "메시지", "이미지", "봉지", "표지", "빨래", "노래", "모래",
+    "거래", "창고", "광고", "냉장고", "재고", "침대", "무대", "콜라", "카메라", "사이다", "소다", "바다", "가게", "꽃게",
+    "얼음", "명함", "배려", "떡볶이", "놀이", "고양이", "복숭아", "건전지", "순대", "제주도", "근면", "측면", "비빔면",
+];
+
+/// 조사도 서술어도 없는 짧은 명사구이거나 "하기"로 끝난 말인지 여부.
+fn is_phrase(item: &[Token]) -> bool {
+    let Some((last, rest)) = item.split_last() else { return false };
+    let first = &item[0];
+    item.len() <= PHRASE
+        && !rest.iter().any(|t| t.paused)
+        && item.iter().enumerate().all(|(at, t)| has_hangul(&t.key) && is_noun(&t.key) && !is_ordinal(item, at))
+        && !FAMILY.iter().any(|word| first.is(word) || last.is(word))
+        && !first.among(COUNTED)
+        && !last.among(STATES)
+        && !["살", "학년", "등", "점"].iter().any(|unit| last.key.ends_with(unit))
+}
+
+/// 조사나 어미가 붙지 않은 명사로 보이는지 여부. 확실하지 않으면 아니라고 본다.
+fn is_noun(key: &str) -> bool {
+    // 반말로 끝난 말. "사 와", "보내 줘", "나가"
+    const CASUAL: [&str; 23] = [
+        "줘", "봐", "써", "둬", "돼", "져", "워", "와", "켜", "셔", "춰", "놔", "쳐", "꿔", "러가", "라가", "려가",
+        "나가", "아가", "어가", "들러", "골라", "불러",
+    ];
+    if NOUNS.iter().any(|noun| key.ends_with(noun)) {
+        return true;
+    }
+    // "보고서", "독서"는 명사이고 "가서", "먹어서"는 아니다.
+    let written = key.strip_suffix('서').is_some_and(|stem| {
+        !stem.is_empty()
+            && !stem.ends_with(['아', '어', '여', '해', '가', '와', '워', '려', '져', '러', '라', '돼', '봐', '면'])
+    });
+    let (stem, josa) = split_josa(key);
+    let bare = josa.is_empty() || stem.chars().count() == 1 || matches!(josa, "의" | "나");
+    bare && (written || !may_end_clause(key))
+        && !["사", "타", "가"].contains(&key)
+        && !CASUAL.iter().any(|end| key.ends_with(end))
+}
+
 /// 번호로 시작하는 줄의 번호. "3. 달걀"은 3이다.
 pub fn item_number(line: &str) -> Option<usize> {
     line.split_once(". ").and_then(|(order, _)| order.parse().ok())
@@ -255,7 +389,7 @@ pub fn list_end(text: &str) -> Option<usize> {
 
 /// 목록의 `last`번째 항목 뒤에 이어 말한 글 `next`를 새 줄에 놓을 모양.
 ///
-/// `next`가 다음 순서의 표지로 시작하고 표지 뒤를 끊어 말했으면 항목으로 바꾼다. "넷째, 운동."은 "4. 운동"이 된다. 아니면 그대로
+/// `next`가 다음 순서의 표지로 시작하고, 표지 뒤를 끊어 말했거나 짧은 명사구만 말했으면 항목으로 바꾼다. "넷째, 운동."은 "4. 운동"이 된다. 아니면 그대로
 /// 둔다. "마지막으로"는 목록과 관계없는 말도 이끌므로 항목으로 보지 않는다. 표지만 말한 중간 결과도 그대로다.
 pub fn after_item(last: usize, next: &str) -> String {
     let piece = Piece { text: next, words: &[], language: None };
@@ -266,7 +400,8 @@ pub fn after_item(last: usize, next: &str) -> String {
     while at < tokens.len() {
         let found = marker(tokens, at, last + 1 + markers.len()).filter(|m| {
             let item = &tokens[m.at + m.len];
-            tokens[m.at + m.len - 1].paused && !m.topic && !m.adverb_only(tokens) && !names_order(item)
+            let set_off = tokens[m.at + m.len - 1].paused || is_bare(tokens, m, last + 1 + markers.len());
+            set_off && !m.topic && !m.adverb_only(tokens) && !names_order(item)
         });
         match found {
             Some(found) => {
@@ -280,6 +415,13 @@ pub fn after_item(last: usize, next: &str) -> String {
     let Some(end) = markers.last().map(|m| doc.sentence_end(m.at)) else { return next.to_owned() };
     number(&mut doc, &markers, last + 1, end);
     doc.finish(&[piece]).pop().map_or_else(|| next.to_owned(), |refined| refined.text)
+}
+
+/// 표지 뒤에 짧은 명사구만 있는지 여부. "넷째 운동."
+fn is_bare(tokens: &[Token], marker: &Marker, order: usize) -> bool {
+    let start = marker.at + marker.len;
+    let end = (start..tokens.len()).find(|&i| tokens[i].paused).map_or(tokens.len(), |i| i + 1);
+    order_word(tokens, marker.at, order) == Some(marker.len) && is_phrase(&tokens[start..end])
 }
 
 /// 순서를 가리키는 말인지 여부. "4번, 5번은 빼 주세요"는 두 항목을 부른 말이다.
@@ -383,6 +525,72 @@ mod tests {
     }
 
     #[test]
+    fn short_items_make_a_list_without_commas_after_the_ordinals() {
+        let refined = |text: &str| {
+            let piece = Piece { text, words: &[], language: None };
+            let mut doc = Doc::new(&[piece]);
+            run(&mut doc);
+            doc.finish(&[piece]).pop().map_or_else(|| text.to_owned(), |refined| refined.text)
+        };
+        for (spoken, wanted) in [
+            ("첫째 우유, 둘째 빵, 셋째 달걀.", "1. 우유\n2. 빵\n3. 달걀"),
+            ("첫째 우유 둘째 빵 셋째 달걀", "1. 우유\n2. 빵\n3. 달걀"),
+            (
+                "할 일은 세 가지야. 첫째 청소. 둘째 설거지, 셋째 장보기.",
+                "할 일은 세 가지야.\n1. 청소\n2. 설거지\n3. 장보기",
+            ),
+            ("첫째 빨래하기 둘째 청소하기 셋째 장보기", "1. 빨래하기\n2. 청소하기\n3. 장보기"),
+            ("첫 번째 회의 준비, 두 번째 자료 정리.", "1. 회의 준비\n2. 자료 정리"),
+            ("첫 번째 회의 준비, 두 번째 자료 정리, 세 번째 점심 예약.", "1. 회의 준비\n2. 자료 정리\n3. 점심 예약"),
+            ("첫째 라면, 둘째 과자, 셋째 콜라, 넷째 휴지.", "1. 라면\n2. 과자\n3. 콜라\n4. 휴지"),
+            ("첫째 국어, 둘째 영어, 셋째 수학.", "1. 국어\n2. 영어\n3. 수학"),
+            ("첫째 청소하기, 둘째 빨래하기.", "1. 청소하기\n2. 빨래하기"),
+            ("안건은 두 가지예요. 첫째 예산 확정, 둘째 일정 조율.", "안건은 두 가지예요.\n1. 예산 확정\n2. 일정 조율"),
+            ("첫째 계약서 검토, 둘째 견적서 발송, 셋째 고객 전화.", "1. 계약서 검토\n2. 견적서 발송\n3. 고객 전화"),
+            (
+                "첫째 포도, 둘째 사과, 셋째 바나나. 그리고 약국도 들러야 해.",
+                "1. 포도\n2. 사과\n3. 바나나\n\n그리고 약국도 들러야 해.",
+            ),
+            ("첫째 운동, 둘째 독서, 셋째 영어 공부.", "1. 운동\n2. 독서\n3. 영어 공부"),
+            (
+                "내일 할 것, 첫째 은행 방문, 둘째 우체국 방문, 셋째 세탁소.",
+                "내일 할 것\n1. 은행 방문\n2. 우체국 방문\n3. 세탁소",
+            ),
+            ("첫째 서버 점검, 둘째 로그 확인, 셋째 보고서 작성.", "1. 서버 점검\n2. 로그 확인\n3. 보고서 작성"),
+            ("첫 번째 창고 정리, 두 번째 재고 확인.", "1. 창고 정리\n2. 재고 확인"),
+            ("첫째 옷 정리 둘째 신발 정리 셋째 가방 정리", "1. 옷 정리\n2. 신발 정리\n3. 가방 정리"),
+            ("첫째 복숭아, 둘째 건전지, 셋째 순대.", "1. 복숭아\n2. 건전지\n3. 순대"),
+            ("첫째 정직, 둘째 근면, 셋째 배려.", "1. 정직\n2. 근면\n3. 배려"),
+        ] {
+            assert_eq!(refined(spoken), wanted, "{spoken}");
+        }
+        // 순서말이 사람이나 날을 꾸미거나 문장이 이어지거나 애매하면 그대로 둔다.
+        for spoken in [
+            "첫째 누나는 서울에 살고 둘째 누나는 부산에 살아.",
+            "첫째 날은 쉬고 둘째 날은 등산해.",
+            "첫째 아이가 둘째를 업었어.",
+            "첫째 누나, 둘째 형, 셋째 나.",
+            "첫째 학교, 둘째 유치원.",
+            "첫째 학교, 둘째 유치원, 셋째 어린이집.",
+            "첫째 의사, 둘째 교사, 셋째 변호사.",
+            "첫째 날 서울, 둘째 날 부산, 셋째 날 제주.",
+            "첫째 우유, 둘째 빵.",
+            "첫째 우유, 둘째 빵, 셋째 달걀 사 와.",
+            "첫째 우유, 둘째 빵, 셋째 달걀을 사야 해요.",
+            "첫째 울어, 둘째 웃어, 셋째 자.",
+            "첫 번째 실패, 두 번째 성공, 세 번째 실패.",
+            "첫 번째 문제 정답, 두 번째 문제 오답.",
+            "우리 아이들 간식이에요. 첫째 우유, 둘째 빵, 셋째 달걀.",
+            "우리 첫째 우유 둘째 빵 셋째 달걀.",
+            "첫 번째 회의 준비, 두 번째 자료 정리. 세 번째는 아직 몰라.",
+            "첫 번째 손님, 두 번째 친구.",
+            "첫째 우유, 둘째 빵, 셋째 달걀 순서로 줘.",
+        ] {
+            assert_eq!(refined(spoken), spoken);
+        }
+    }
+
+    #[test]
     fn what_is_said_after_a_list_goes_on_from_its_number() {
         let list = "할 일은 세 가지예요.\n1. 청소\n2. 빨래\n3. 장보기";
         for (next, wanted) in [
@@ -391,6 +599,11 @@ mod tests {
             ("네 번째, 운동하고 쉬기.", "4. 운동하고 쉬기"),
             ("4번, 운동을 해요.", "4. 운동을 해요."),
             ("넷째, 운동. 다섯째, 독서.", "4. 운동\n5. 독서"),
+            // 순서말 뒤에 쉼표가 없어도 짧은 명사구만 말했다.
+            ("넷째 운동.", "4. 운동"),
+            ("넷째 운동하기", "4. 운동하기"),
+            ("네 번째 회의 준비.", "4. 회의 준비"),
+            ("넷째 운동. 다섯째 독서.", "4. 운동\n5. 독서"),
             ("넷째, 운동을 해요. 그리고 내일 봐요.", "4. 운동을 해요.\n\n그리고 내일 봐요."),
             // 순서가 다르거나 표지가 뒤의 말을 꾸미거나 아직 표지만 말했다.
             ("그리고 내일 봐요.", "그리고 내일 봐요."),
@@ -414,6 +627,13 @@ mod tests {
             "4시에 봐요.",
             "4명이 해요.",
             "넷째 주에 봐요.",
+            "넷째 주 월요일.",
+            "넷째 딸.",
+            "넷째 울어.",
+            "넷째 학교.",
+            "네 번째 실패.",
+            "네 번째 방.",
+            "넷째 달걀 사 와.",
             "네 번째로 큰 방부터 해요.",
             "네 번째 방부터 해요.",
             "4번, 5번은 빼 주세요.",
