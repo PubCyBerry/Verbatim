@@ -1,0 +1,357 @@
+//! 입력란에서 커서 앞에 있는 글의 사본.
+//!
+//! 입력란의 글은 다른 프로세스에 있어 읽는 데 시간이 걸린다. 키를 누를 때마다 읽지 않도록 넣고 지운 것을 여기에도 적용한다.
+
+use super::{Action, Caps, Cursor, Text, hangul::Hangul};
+
+/// 글이 이보다 길어지면(UTF-8 길이) 앞을 버리고 `KEPT`만큼 남긴다.
+const LONGEST: usize = 512;
+const KEPT: usize = 256;
+
+/// 시스템이 아직 알려 주지 않은 커서 위치의 수.
+const PENDING: usize = 32;
+
+#[derive(Debug)]
+pub struct Sheet {
+    /// 커서 앞의 확정된 글.
+    before: String,
+    hangul: Hangul,
+    /// 커서의 위치. 고른 글이 있으면 그 시작이다. 알 수 없으면 `None`.
+    at: Option<i32>,
+    /// 글을 골랐는지 여부.
+    selected: bool,
+    /// 글을 읽을 수 없는 입력란인지 여부.
+    raw: bool,
+    /// 이 키보드가 글을 바꿔 지나온 커서 위치. 시스템은 나중에, 일부를 건너뛰며 알려 준다.
+    pending: Vec<i32>,
+    seen: Cursor,
+    pub out: Vec<Action>,
+}
+
+impl Sheet {
+    pub fn new() -> Self {
+        Self {
+            before: String::with_capacity(LONGEST + Text::MAX),
+            hangul: Hangul::default(),
+            at: None,
+            selected: false,
+            raw: false,
+            pending: Vec::with_capacity(PENDING),
+            seen: Cursor { start: -1, end: -1, composed: -1 },
+            out: Vec::with_capacity(64),
+        }
+    }
+
+    pub fn open(&mut self, before: &str, cursor: Cursor, raw: bool) {
+        self.hangul = Hangul::default();
+        self.raw = raw;
+        self.seen = cursor;
+        self.read(before);
+    }
+
+    fn read(&mut self, before: &str) {
+        self.before.clear();
+        self.before.push_str(tail(before, KEPT));
+        self.at = Some(self.seen.start).filter(|&at| at >= 0);
+        self.selected = self.seen.start != self.seen.end;
+        self.pending.clear();
+    }
+
+    /// 커서 앞의 확정된 글.
+    pub fn before(&self) -> &str {
+        &self.before
+    }
+
+    /// 조합 중인 글자.
+    pub fn glyph(&self) -> Option<char> {
+        self.hangul.glyph()
+    }
+
+    /// 입력란의 첫머리까지 알고 있는지 여부.
+    fn whole(&self) -> bool {
+        let composed = self.glyph().map_or(0, char::len_utf16);
+        self.at.is_none_or(|at| at as usize <= units(&self.before) + composed)
+    }
+
+    /// 이 자리에 적는 영어 글자를 대문자로 시작할지 여부.
+    pub fn starts_capital(&self, caps: Caps) -> bool {
+        self.glyph().is_none() && capital(&self.before, caps, self.whole())
+    }
+
+    /// 자모 하나를 조합한다.
+    pub fn jamo(&mut self, jamo: char) {
+        let had = self.glyph().is_some();
+        let done = self.hangul.push(jamo);
+        self.selected = false;
+        if let Some(done) = done {
+            self.push(&Text::from(done));
+            self.out.push(Action::Commit(done.into()));
+            self.reach(0);
+        }
+        // 한글과 자모는 모두 UTF-16 한 단위다.
+        self.compose();
+        self.reach(i32::from(!had || done.is_some()));
+    }
+
+    /// 조합 중인 글을 보여 준다. 키 입력만 받는 입력란은 조합을 다루지 못하므로, 글자가 끝나면 한 번에 넣는다.
+    fn compose(&mut self) {
+        if !self.raw {
+            self.out.push(Action::Compose(self.glyph().map_or(Text::EMPTY, Text::from)));
+        }
+    }
+
+    /// 확정된 글을 넣는다. 조합 중이던 글은 앞에 그대로 둔다.
+    pub fn put(&mut self, text: &str) {
+        self.finish();
+        self.commit(text);
+    }
+
+    /// 조합 중이던 글을 없애고 확정된 글을 넣는다.
+    pub fn swap(&mut self, text: &str) {
+        let composed = self.glyph().map_or(0, char::len_utf16);
+        self.hangul = Hangul::default();
+        self.at = self.at.map(|at| at - composed as i32);
+        self.commit(text);
+    }
+
+    fn commit(&mut self, text: &str) {
+        let Some(short) = Text::new(text) else { return };
+        self.out.push(Action::Commit(short));
+        self.push(text);
+        self.reach(units(text) as i32);
+    }
+
+    fn push(&mut self, text: &str) {
+        self.before.push_str(text);
+        self.selected = false;
+        if self.before.len() > LONGEST {
+            let cut = self.before.len() - tail(&self.before, KEPT).len();
+            self.before.drain(..cut);
+        }
+    }
+
+    /// 조합 중인 글을 확정한다.
+    pub fn finish(&mut self) {
+        if let Some(glyph) = std::mem::take(&mut self.hangul).glyph() {
+            self.push(&Text::from(glyph));
+            self.out.push(if self.raw { Action::Commit(glyph.into()) } else { Action::Finish });
+        }
+    }
+
+    /// 글쇠 하나나 글자 하나를 지운다.
+    pub fn delete(&mut self) {
+        if self.hangul.pop() {
+            let glyph = self.glyph();
+            self.compose();
+            self.reach(if glyph.is_some() { 0 } else { -1 });
+        } else if self.selected || self.raw || self.before.is_empty() {
+            self.out.push(Action::Erase);
+            // 고른 글을 지우면 커서는 그 시작에 있다. 모르는 글을 지웠으면 다시 읽어야 한다.
+            if !std::mem::take(&mut self.selected) && self.at != Some(0) {
+                self.lose();
+            } else {
+                self.reach(0);
+            }
+            if self.raw {
+                self.before.pop();
+            }
+        } else {
+            self.cut(last_cluster(&self.before));
+        }
+    }
+
+    /// 낱말 하나와 그 뒤의 공백을 지운다.
+    pub fn delete_word(&mut self) {
+        if self.selected || self.raw || (self.before.is_empty() && self.glyph().is_none()) {
+            return self.delete();
+        }
+        if self.glyph().is_some() {
+            self.hangul = Hangul::default();
+            self.out.push(Action::Compose(Text::EMPTY));
+            self.reach(-1);
+        }
+        let kept = self.before.trim_end();
+        let word = kept.trim_end_matches(is_word);
+        let left = if word.len() < kept.len() {
+            word
+        } else {
+            kept.trim_end_matches(|c: char| !is_word(c) && !c.is_whitespace())
+        };
+        self.cut(self.before.len() - left.len());
+    }
+
+    /// 확정된 글의 끝에서 이만큼(UTF-8 길이) 지운다.
+    pub fn cut(&mut self, length: usize) {
+        let left = self.before.len() - length;
+        let gone = units(&self.before[left..]);
+        if gone > 0 {
+            self.before.truncate(left);
+            self.out.push(Action::Delete(gone as u16));
+            self.reach(-(gone as i32));
+        }
+    }
+
+    /// 커서가 어디로 갔는지 알 수 없다.
+    pub fn lose(&mut self) {
+        self.at = None;
+        self.pending.clear();
+    }
+
+    fn reach(&mut self, moved: i32) {
+        let Some(at) = &mut self.at else { return };
+        *at = (*at + moved).max(0);
+        if self.pending.len() == PENDING {
+            self.pending.remove(0);
+        }
+        self.pending.push(*at);
+    }
+
+    /// 커서가 옮겨졌다. 이 키보드가 옮긴 것이 아니면 `true`.
+    pub fn moved(&mut self, cursor: Cursor) -> bool {
+        self.seen = cursor;
+        // 키 입력만 받는 입력란에는 조합 중인 글자가 아직 없어 위치를 견줄 수 없다.
+        if cursor.start < 0 || self.raw {
+            return false;
+        }
+        if cursor.start != cursor.end {
+            return true;
+        }
+        if let Some(i) = self.pending.iter().position(|&at| at == cursor.start) {
+            // 조합만 끝나도 같은 위치를 다시 알리므로 찾은 것은 남긴다.
+            self.pending.drain(..i);
+            return false;
+        }
+        self.at != Some(cursor.start) || self.selected
+    }
+
+    /// 커서 앞의 글을 다시 읽는다. 조합을 이어 가면 `true`.
+    pub fn sync(&mut self, before: &str) -> bool {
+        let Cursor { start, end, composed } = self.seen;
+        // 앱이 글의 다른 곳을 고쳤거나 비웠어도, 커서가 조합 중인 글의 바로 뒤에 있으면 이어서 조합할 수 있다.
+        let rest = self.glyph().and_then(|glyph| before.strip_suffix(glyph));
+        let rest = rest.filter(|_| start == end && composed == end);
+        if rest.is_none() {
+            self.finish();
+        }
+        self.read(rest.unwrap_or(before));
+        rest.is_some()
+    }
+}
+
+/// 글의 끝에서 `length`(UTF-8 길이)를 넘지 않는 만큼.
+fn tail(text: &str, length: usize) -> &str {
+    let start = text.len().saturating_sub(length);
+    &text[text.ceil_char_boundary(start)..]
+}
+
+pub fn units(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// 낱말을 이루는 글자인지 여부.
+pub fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '\'' | '’')
+}
+
+/// 글을 마지막 낱말과 그 앞으로 나눈다.
+pub fn split_word(text: &str) -> (&str, &str) {
+    text.split_at(text.trim_end_matches(is_word).len())
+}
+
+/// `before`의 뒤에 적는 글자를 대문자로 시작할지 여부. `whole`은 `before`가 입력란의 첫머리부터인지 여부다.
+pub fn capital(before: &str, caps: Caps, whole: bool) -> bool {
+    let text = before.trim_end();
+    let space = &before[text.len()..];
+    match caps {
+        Caps::Never => false,
+        Caps::Always => true,
+        Caps::Words => {
+            if before.is_empty() {
+                whole
+            } else {
+                !space.is_empty()
+            }
+        }
+        Caps::Sentences if text.is_empty() => whole || space.contains('\n'),
+        Caps::Sentences if space.contains('\n') => true,
+        Caps::Sentences if space.is_empty() => false,
+        Caps::Sentences => {
+            let text = text.trim_end_matches(['"', '\'', ')', ']', '”', '’']);
+            // e.g.처럼 안에 마침표가 있는 말은 약어다.
+            let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+            let short = word.strip_suffix('.').is_some_and(|word| word.trim_end_matches('.').contains('.'));
+            text.ends_with(['.', '?', '!', '…']) && !short
+        }
+    }
+}
+
+/// 지우기 한 번에 지워지는 마지막 글자의 UTF-8 길이. 이모지는 여러 코드 포인트가 글자 하나다.
+fn last_cluster(text: &str) -> usize {
+    const JOINER: char = '\u{200d}';
+    let flag = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    let mut chars = text.chars();
+    let mut start = text.len();
+    while let Some(c) = chars.next_back() {
+        start = chars.as_str().len();
+        let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{20d0}'..='\u{20ff}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}');
+        if mark || c == JOINER || (c == '\n' && chars.as_str().ends_with('\r')) {
+            continue;
+        }
+        if flag(c) {
+            // 국기는 두 글자씩 짝을 이룬다.
+            if chars.clone().rev().take_while(|&c| flag(c)).count() % 2 == 1 {
+                chars.next_back();
+                start = chars.as_str().len();
+            }
+            break;
+        }
+        if !chars.as_str().ends_with(JOINER) {
+            break;
+        }
+    }
+    text.len() - start
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_deleted_at_once() {
+        for cluster in ["a", "한", "👍", "👍🏽", "❤️", "👨‍👩‍👧‍👦", "🇰🇷", "1️⃣", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "é", "\r\n", "🏳️‍🌈"]
+        {
+            for before in ["", "가", "x ", "😀", "🇺🇸"] {
+                assert_eq!(last_cluster(&format!("{before}{cluster}")), cluster.len(), "{before}{cluster}");
+            }
+        }
+        assert_eq!(last_cluster(""), 0);
+        assert_eq!(last_cluster("🇰🇷🇺"), "🇺".len());
+    }
+
+    #[test]
+    fn sentences_start_with_a_capital() {
+        let table = [
+            ("", true),
+            ("  ", true),
+            ("Hi", false),
+            ("Hi ", false),
+            ("Hi. ", true),
+            ("Hi.", false),
+            ("Really?) ", true),
+            ("He said \"no.\" ", true),
+            ("Hi\n", true),
+            ("Hi,\n\n", true),
+            ("e.g. ", false),
+            ("at 5 p.m. ", false),
+            ("Wait... ", true),
+            ("좋아요. ", true),
+        ];
+        for (before, expected) in table {
+            assert_eq!(capital(before, Caps::Sentences, true), expected, "{before:?}");
+        }
+        assert!(!capital("", Caps::Sentences, false) && !capital("", Caps::Words, false));
+        assert!(capital("a ", Caps::Words, true) && !capital("a", Caps::Words, true));
+        assert!(capital("a", Caps::Always, true) && !capital("", Caps::Never, true));
+    }
+}

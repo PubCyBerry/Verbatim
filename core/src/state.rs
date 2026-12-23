@@ -170,6 +170,8 @@ pub struct State {
     pub models: Vec<ModelState>,
     pub models_dir: String,
     pub keyboard: Setup,
+    /// 음성 키보드의 자판이 배운 낱말이 있는지 여부.
+    pub learned: bool,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
     pub npu: Option<String>,
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
@@ -202,6 +204,7 @@ impl State {
             models: catalog::ALL.iter().chain([&catalog::DIARIZER]).map(|&model| ModelState::new(model)).collect(),
             models_dir: String::new(),
             keyboard: Setup::default(),
+            learned: false,
             npu: None,
             npu_blocked: false,
             session: None,

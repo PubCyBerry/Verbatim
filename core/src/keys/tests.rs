@@ -1,0 +1,733 @@
+use std::collections::VecDeque;
+
+use super::*;
+
+const PLAIN: i32 = 0x1;
+const SENTENCES: i32 = 0x4001;
+const PASSWORD: i32 = 0x81;
+
+/// Android의 입력란을 흉내 낸다. 글은 UTF-16 단위로 다룬다.
+struct Phone {
+    keys: Keys,
+    text: Vec<u16>,
+    cursor: (usize, usize),
+    composing: Option<(usize, usize)>,
+    /// 아직 키보드에 알리지 않은 커서.
+    updates: VecDeque<Cursor>,
+    /// 커서를 바로 알릴지 여부. 시스템은 늦게 알릴 때가 많다.
+    prompt: bool,
+    others: Vec<Action>,
+    now: u64,
+}
+
+impl Phone {
+    fn open(input_type: i32, ime_options: i32, text: &str) -> Self {
+        Self::with(Keys::new(Memory::default()), input_type, ime_options, text)
+    }
+
+    fn with(mut keys: Keys, input_type: i32, ime_options: i32, text: &str) -> Self {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let at = text.len() as i32;
+        let cursor = Cursor { start: at, end: at, composed: -1 };
+        keys.open(Editor::from_editor(input_type, ime_options), &String::from_utf16(&text).unwrap(), cursor);
+        let cursor = (text.len(), text.len());
+        Self { keys, text, cursor, composing: None, updates: VecDeque::new(), prompt: true, others: vec![], now: 1000 }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf16_lossy(&self.text)
+    }
+
+    fn replace(&mut self, start: usize, end: usize, text: &str) {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        self.cursor = (start + text.len(), start + text.len());
+        self.text.splice(start..end, text);
+    }
+
+    fn run(&mut self, act: impl FnOnce(&mut Keys) -> &[Action]) {
+        let actions = act(&mut self.keys).to_vec();
+        for action in actions {
+            let before = (self.cursor, self.composing);
+            let (start, end) = self.composing.unwrap_or(self.cursor);
+            match action {
+                Action::Commit(text) => {
+                    self.replace(start, end, &text);
+                    self.composing = None;
+                }
+                Action::Compose(text) => {
+                    self.replace(start, end, &text);
+                    self.composing = (!text.is_empty()).then_some((start, self.cursor.0));
+                }
+                Action::Finish => self.composing = None,
+                Action::Delete(length) => {
+                    assert!(self.composing.is_none() && self.cursor.0 == self.cursor.1);
+                    let at = self.cursor.0;
+                    self.replace(at - usize::from(length), at, "");
+                }
+                Action::Erase if self.cursor.0 != self.cursor.1 => self.replace(self.cursor.0, self.cursor.1, ""),
+                Action::Erase => {
+                    let at = self.cursor.0;
+                    self.replace(at.saturating_sub(1), at, "");
+                }
+                Action::Cursor(step) => {
+                    let at = self.cursor.0.saturating_add_signed(step.into()).min(self.text.len());
+                    self.cursor = (at, at);
+                }
+                other => self.others.push(other),
+            }
+            if before != (self.cursor, self.composing) {
+                self.notify();
+            }
+        }
+        if self.prompt {
+            self.deliver();
+        }
+    }
+
+    fn notify(&mut self) {
+        let composed = self.composing.map_or(-1, |(_, end)| end as i32);
+        self.updates.push_back(Cursor { start: self.cursor.0 as i32, end: self.cursor.1 as i32, composed });
+    }
+
+    /// 밀린 커서를 모두 알린다.
+    fn deliver(&mut self) {
+        while let Some(cursor) = self.updates.pop_front() {
+            self.deliver_one(cursor);
+        }
+    }
+
+    fn deliver_one(&mut self, cursor: Cursor) {
+        if self.keys.selected(cursor) {
+            let before = String::from_utf16_lossy(&self.text[..self.cursor.0]);
+            let prompt = std::mem::replace(&mut self.prompt, false);
+            self.run(|keys| keys.sync(&before));
+            self.prompt = prompt;
+        }
+    }
+
+    /// 사용자가 입력란을 눌러 커서를 옮긴다.
+    fn touch(&mut self, start: usize, end: usize) {
+        self.cursor = (start, end);
+        self.notify();
+        self.deliver();
+    }
+
+    fn point(&self, code: Code) -> (f32, f32) {
+        self.keys.board().find(code).unwrap_or_else(|| panic!("{code:?}")).rect.center()
+    }
+
+    fn down(&mut self, finger: i32, code: Code) {
+        let ((x, y), now) = (self.point(code), self.now);
+        self.run(|keys| keys.down(finger, x, y, now));
+    }
+
+    fn up(&mut self, finger: i32, code: Code) {
+        let ((x, y), now) = (self.point(code), self.now);
+        self.run(|keys| keys.up(finger, x, y, now));
+    }
+
+    fn press(&mut self, code: Code) {
+        let ((x, y), now) = (self.point(code), self.now);
+        self.run(|keys| keys.down(0, x, y, now));
+        self.run(|keys| keys.up(0, x, y, now + 40));
+        self.now += 1000;
+    }
+
+    /// 키를 누른 채로 `ms`만큼 기다린다.
+    fn wait(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while let Some(at) = self.keys.wake().filter(|&at| at <= end) {
+            self.now = at;
+            self.run(|keys| keys.tick(at));
+        }
+        self.now = end;
+    }
+
+    /// 글자를 하나씩 누른다. `<`는 지우기, `^`는 shift다.
+    fn type_keys(&mut self, keys: &str) -> &mut Self {
+        for c in keys.chars() {
+            if let Some(plain) = ('ㄱ'..='ㅣ').find(|&jamo| jamo != c && shifted(jamo) == c) {
+                self.press(Code::Shift);
+                self.press(Code::Char(plain));
+                continue;
+            }
+            self.press(match c {
+                '<' => Code::Delete,
+                '^' => Code::Shift,
+                ' ' => Code::Space,
+                '\n' => Code::Enter,
+                c => Code::Char(c),
+            });
+        }
+        self
+    }
+
+    fn latin(&mut self) -> &mut Self {
+        self.press(Code::Language);
+        self
+    }
+
+    fn suggestions(&self) -> Vec<&str> {
+        self.keys.suggestions().iter().map(|text| &**text).collect()
+    }
+}
+
+#[test]
+fn hangul_is_typed_into_the_field() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.type_keys("ㅇㅏㄴㄴㅕㅇ ㅎㅏㅅㅔㅇㅛ");
+    assert_eq!((phone.text().as_str(), phone.composing), ("안녕 하세요", Some((5, 6))));
+    phone.type_keys("<<<");
+    assert_eq!(phone.text(), "안녕 하");
+    phone.type_keys("<ㅎㅏㄹㄲㅏ.");
+    assert_eq!((phone.text().as_str(), phone.composing), ("안녕 할까.", None));
+    phone.latin().type_keys("ok\n").latin().type_keys("ㅋㅋ");
+    assert_eq!(phone.text(), "안녕 할까.ok\nㅋㅋ");
+}
+
+#[test]
+fn moving_the_cursor_ends_the_syllable() {
+    let mut phone = Phone::open(PLAIN, 0, "가나다");
+    phone.type_keys("ㄹㅏ");
+    phone.touch(1, 1);
+    assert_eq!(phone.composing, None);
+    phone.type_keys("ㅁㅏ");
+    assert_eq!(phone.text(), "가마나다라");
+    // 옮겨 간 곳의 글자는 조합하던 것이 아니므로 통째로 지운다.
+    phone.touch(3, 3);
+    phone.type_keys("<");
+    assert_eq!(phone.text(), "가마다라");
+}
+
+#[test]
+fn a_selection_is_replaced_or_erased() {
+    let mut phone = Phone::open(PLAIN, 0, "하나 둘 셋");
+    phone.touch(3, 4);
+    phone.type_keys("ㄴㅔ");
+    assert_eq!(phone.text(), "하나 네 셋");
+    phone.touch(2, 4);
+    phone.type_keys("<");
+    assert_eq!((phone.text().as_str(), phone.others.len()), ("하나 셋", 0));
+    phone.type_keys("<");
+    assert_eq!(phone.text(), "하 셋");
+}
+
+#[test]
+fn late_cursor_updates_do_not_break_a_syllable() {
+    let mut phone = Phone::open(PLAIN, 0, "앞 ");
+    phone.prompt = false;
+    phone.type_keys("ㅂㅏㄷㅇㅏ ㅆㅡㄱㅣ");
+    assert!(phone.updates.len() > 5);
+    // 가장 늦은 것만 알리는 입력란도 있다.
+    phone.updates.drain(..3);
+    phone.deliver();
+    phone.type_keys("ㅇㅛ<ㅓ");
+    phone.deliver();
+    assert_eq!((phone.text().as_str(), phone.composing), ("앞 받아 쓰기어", Some((7, 8))));
+}
+
+#[test]
+fn a_field_cleared_after_sending_keeps_the_new_syllable() {
+    let mut phone = Phone::open(PLAIN, 4, "");
+    phone.type_keys("ㄴㅔ\n");
+    assert_eq!(phone.others, [Action::Submit]);
+    // 앱이 글을 보내고 입력란을 비운 것을 알리기 전에 다음 글자를 적는다.
+    (phone.text, phone.cursor) = (Vec::new(), (0, 0));
+    phone.notify();
+    phone.prompt = false;
+    phone.type_keys("ㅎ");
+    phone.updates.pop_front();
+    phone.deliver();
+    phone.type_keys("ㅏ");
+    assert_eq!(phone.text(), "하");
+}
+
+#[test]
+fn shift_works_once_and_locks_on_a_double_tap() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin().type_keys("^ab");
+    assert_eq!(phone.text(), "Ab");
+    phone.down(0, Code::Shift);
+    phone.up(0, Code::Shift);
+    assert_eq!(phone.keys.shift(), Shift::Once);
+    phone.now += 100;
+    phone.press(Code::Shift);
+    assert_eq!(phone.keys.shift(), Shift::Locked);
+    phone.type_keys("cd^e");
+    assert_eq!(phone.text(), "AbCDe");
+    // 천천히 두 번 누르면 켰다가 끈다.
+    phone.type_keys("^^f");
+    assert_eq!(phone.text(), "AbCDef");
+}
+
+#[test]
+fn holding_shift_or_symbols_lasts_until_release() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin();
+    phone.down(1, Code::Shift);
+    for c in ['a', 'b'] {
+        phone.down(0, Code::Char(c));
+        phone.up(0, Code::Char(c));
+    }
+    phone.up(1, Code::Shift);
+    phone.type_keys("c");
+    assert_eq!(phone.text(), "ABc");
+
+    let symbols = phone.point(Code::Layer(Layer::Symbols));
+    phone.run(|keys| keys.down(1, symbols.0, symbols.1, 0));
+    phone.down(0, Code::Char('#'));
+    phone.up(0, Code::Char('#'));
+    phone.run(|keys| keys.up(1, symbols.0, symbols.1, 0));
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Latin));
+    // 누른 채로 글자까지 밀어도 된다.
+    phone.run(|keys| keys.down(0, symbols.0, symbols.1, 0));
+    let (x, y) = phone.point(Code::Char('5'));
+    phone.run(|keys| keys.drag(0, x, y, 0));
+    assert!(phone.keys.pressed(&phone.keys.board().find(Code::Char('5')).unwrap().clone()));
+    phone.run(|keys| keys.up(0, x, y, 0));
+    let (x, y) = phone.point(Code::Shift);
+    phone.run(|keys| keys.down(0, x, y, 0));
+    phone.up(0, Code::Char('q'));
+    phone.type_keys("q");
+    assert_eq!(phone.text(), "ABc#5Qq");
+    // 짧게 누르면 판이 그대로 바뀐다.
+    phone.press(Code::Layer(Layer::Symbols));
+    assert_eq!(phone.keys.board().layer, Layer::Symbols);
+    phone.press(Code::Letters);
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Latin));
+}
+
+#[test]
+fn overlapping_presses_are_typed_in_order() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.down(0, Code::Char('ㅎ'));
+    phone.down(1, Code::Char('ㅏ'));
+    phone.up(1, Code::Char('ㅏ'));
+    phone.up(0, Code::Char('ㅎ'));
+    phone.down(0, Code::Char('ㄴ'));
+    phone.down(1, Code::Space);
+    phone.up(0, Code::Char('ㄴ'));
+    phone.up(1, Code::Space);
+    assert_eq!(phone.text(), "한 ");
+}
+
+#[test]
+fn a_long_press_opens_choices() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.down(0, Code::Char('ㅂ'));
+    assert_eq!(phone.keys.popup(), None);
+    phone.wait(HOLD);
+    let popup = phone.keys.popup().unwrap();
+    assert_eq!((popup.texts, popup.chosen), (&["1", "ㅃ"][..], 0));
+    phone.up(0, Code::Char('ㅂ'));
+    // 옆으로 밀어 다른 글을 고른다. 자모는 조합된다.
+    phone.down(0, Code::Char('ㅂ'));
+    phone.wait(HOLD);
+    let (x, now) = (popup.first.center().0 + popup.step, phone.now);
+    phone.run(|keys| keys.drag(0, x, 0.0, now));
+    assert_eq!(phone.keys.popup().unwrap().chosen, 1);
+    phone.run(|keys| keys.up(0, x, 0.0, now));
+    phone.type_keys("ㅏ");
+    assert_eq!(phone.text(), "1빠");
+    phone.latin().type_keys("^");
+    phone.down(0, Code::Char('n'));
+    phone.wait(HOLD);
+    let popup = phone.keys.popup().unwrap();
+    let x = popup.first.center().0 + popup.step;
+    phone.run(|keys| keys.up(0, x, 0.0, now));
+    assert_eq!(phone.text(), "1빠Ñ");
+}
+
+#[test]
+fn choices_stay_on_the_board() {
+    let layers = [
+        Layer::Letters(Language::Hangul),
+        Layer::Letters(Language::Latin),
+        Layer::Symbols,
+        Layer::More,
+        Layer::Pad,
+        Layer::Voice,
+    ];
+    for layer in layers {
+        for kind in [Kind::Text, Kind::Email, Kind::Number, Kind::Phone, Kind::Date] {
+            for key in Board::new(layer, kind, false).keys().iter().filter(|key| !key.hold.is_empty()) {
+                let popup = Popup::new(*key, 0);
+                let last = popup.first.x + popup.step * (popup.texts.len() - 1) as f32;
+                assert!(last >= -1e-3 && last + popup.first.w <= 1.001, "{key:?}");
+                assert_eq!(popup.at(key.rect.center().0), 0);
+                assert_eq!(popup.at(last + popup.first.w / 2.0), popup.texts.len() - 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn sliding_moves_to_the_next_key() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.down(0, Code::Char('ㅎ'));
+    phone.up(0, Code::Char('ㄹ'));
+    assert_eq!(phone.text(), "ㄹ");
+    // 조금 밀린 것은 누른 키 그대로다.
+    let (x, y) = phone.point(Code::Char('ㅏ'));
+    phone.run(|keys| keys.down(0, x + 0.035, y, 0));
+    phone.run(|keys| keys.up(0, x + 0.055, y, 0));
+    assert_eq!(phone.text(), "라");
+    phone.down(0, Code::Enter);
+    phone.up(0, Code::Char('ㅁ'));
+    assert_eq!(phone.text(), "라");
+}
+
+#[test]
+fn deleting_repeats_faster_and_then_by_words() {
+    let mut phone = Phone::open(PLAIN, 0, &"가나다라 ".repeat(60));
+    phone.down(0, Code::Delete);
+    assert_eq!(phone.text.len(), 299);
+    phone.wait(REPEAT_AFTER - 1);
+    assert_eq!(phone.text.len(), 299);
+    phone.wait(1);
+    assert_eq!(phone.text.len(), 298);
+    let mut waits = Vec::new();
+    while phone.text.len() > 280 {
+        let at = phone.keys.wake().unwrap();
+        waits.push(at - phone.now);
+        phone.wait(at - phone.now);
+    }
+    assert!(waits.is_sorted_by(|a, b| a >= b) && waits[0] > *waits.last().unwrap());
+    phone.wait(REPEAT_WORD);
+    assert_eq!(phone.text.len(), 275);
+    // 키보드가 기억하는 글보다 많이 지워도 이어진다.
+    phone.wait(80 * REPEAT_WORD);
+    assert_eq!(phone.text(), "");
+    phone.up(0, Code::Delete);
+    assert_eq!(phone.keys.wake(), None);
+}
+
+#[test]
+fn an_emoji_is_deleted_whole() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.run(|keys| keys.emoji("👨‍👩‍👧‍👦"));
+    phone.run(|keys| keys.emoji("❤️"));
+    phone.run(|keys| keys.emoji("👨‍👩‍👧‍👦"));
+    assert_eq!(phone.keys.recent(), ["👨‍👩‍👧‍👦", "❤️"]);
+    phone.type_keys("<<");
+    assert_eq!(phone.text(), "👨‍👩‍👧‍👦");
+}
+
+#[test]
+fn sliding_on_the_space_bar_moves_the_cursor() {
+    let mut phone = Phone::open(PLAIN, 0, "abcdef");
+    phone.type_keys("ㅎㅏ");
+    let ((x, y), now) = (phone.point(Code::Space), phone.now);
+    phone.run(|keys| keys.down(0, x, y, now));
+    phone.run(|keys| keys.drag(0, x - (STEER + 1.0) / 360.0, y, now));
+    assert!(phone.keys.steering());
+    phone.run(|keys| keys.drag(0, x - (STEER + 1.5 + STEP * 3.0) / 360.0, y, now));
+    assert_eq!((phone.cursor, phone.composing), ((4, 4), None));
+    phone.run(|keys| keys.drag(0, x - (STEER + 1.5 + STEP * 2.0) / 360.0, y, now));
+    phone.run(|keys| keys.up(0, x - (STEER + 1.5 + STEP * 2.0) / 360.0, y, now));
+    phone.type_keys("ㅋ");
+    assert_eq!(phone.text(), if phone.cursor.0 == 5 { "abcdㅋef하" } else { "abcdeㅋf하" });
+}
+
+#[test]
+fn two_spaces_make_a_full_stop() {
+    let double = |phone: &mut Phone| {
+        phone.press(Code::Space);
+        phone.now -= 800;
+        phone.press(Code::Space);
+    };
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.type_keys("ㄴㅔ");
+    double(&mut phone);
+    assert_eq!(phone.text(), "네. ");
+    // 바로 지우면 띄어쓰기 두 번으로 되돌아간다.
+    phone.type_keys("<");
+    assert_eq!(phone.text(), "네  ");
+    phone.type_keys("ㄴㅔ  ");
+    assert_eq!(phone.text(), "네  네  ");
+    let mut phone = Phone::open(PLAIN, 0, "?");
+    double(&mut phone);
+    assert_eq!(phone.text(), "?  ");
+    for (input_type, ime_options) in [(PASSWORD, 0), (PLAIN, 3)] {
+        let mut phone = Phone::open(input_type, ime_options, "ab");
+        double(&mut phone);
+        assert_eq!(phone.text(), "ab  ");
+    }
+}
+
+#[test]
+fn sentences_begin_with_a_capital_in_english() {
+    let mut phone = Phone::open(SENTENCES, 0, "");
+    assert_eq!(phone.keys.shift(), Shift::Off);
+    phone.latin();
+    assert_eq!(phone.keys.shift(), Shift::Auto);
+    phone.type_keys("hi. ok\nyes");
+    assert_eq!(phone.text(), "Hi. Ok\nYes");
+    // 저절로 켜진 shift는 한 번 눌러 끈다.
+    phone.type_keys(". ^no");
+    assert_eq!(phone.text(), "Hi. Ok\nYes. no");
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin().type_keys("hi");
+    assert_eq!(phone.text(), "hi");
+}
+
+#[test]
+fn each_field_opens_its_board() {
+    let layer = |input_type| Phone::open(input_type, 0, "").keys.board().layer;
+    assert_eq!(layer(PLAIN), Layer::Letters(Language::Hangul));
+    for input_type in [0x11, 0x21, PASSWORD] {
+        assert_eq!(layer(input_type), Layer::Letters(Language::Latin));
+    }
+    for input_type in [0x2, 0x3, 0x4, 0x12] {
+        assert_eq!(layer(input_type), Layer::Pad);
+    }
+    let mut phone = Phone::open(PASSWORD, 0, "");
+    assert_eq!(phone.keys.board().rows, 5);
+    phone.type_keys("^a7");
+    assert_eq!(phone.text(), "A7");
+    // 비밀번호를 적으려고 연 영문 자판은 다음 입력란에 이어지지 않는다.
+    let phone = Phone::with(phone.keys, PLAIN, 0, "");
+    assert_eq!(phone.keys.language(), Language::Hangul);
+    let mut phone = Phone::open(0x3, 0, "");
+    phone.type_keys("010");
+    phone.press(Code::Letters);
+    phone.press(Code::Layer(Layer::Pad));
+    phone.type_keys("#");
+    assert_eq!(phone.text(), "010#");
+}
+
+#[test]
+fn the_language_is_kept_for_the_next_field() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin();
+    let memory = phone.keys.memory.take_changed().unwrap();
+    assert!(phone.keys.memory.take_changed().is_none());
+    let phone = Phone::with(Keys::new(memory), PLAIN, 0, "");
+    assert_eq!(phone.keys.language(), Language::Latin);
+}
+
+#[test]
+fn the_voice_key_listens_while_held() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.type_keys("ㅎㅏ");
+    phone.press(Code::Voice);
+    assert_eq!((phone.composing, phone.others.as_slice()), (None, &[Action::Voice][..]));
+    phone.down(0, Code::Voice);
+    phone.wait(TALK);
+    phone.up(0, Code::Voice);
+    assert_eq!(phone.others, [Action::Voice, Action::Voice, Action::VoiceEnd]);
+    phone.down(0, Code::Language);
+    phone.wait(HOLD);
+    phone.up(0, Code::Language);
+    assert_eq!(phone.others.last(), Some(&Action::Keyboards));
+    assert_eq!(phone.keys.language(), Language::Hangul);
+}
+
+#[test]
+fn words_are_learned_and_suggested() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗㅣㅇㅡㅣ ㅎㅗ");
+    assert_eq!(phone.suggestions(), ["회의"]);
+}
+
+#[test]
+fn a_suggestion_completes_the_word() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.keys.memory.learn("받아쓰기 받아쓰기 hello world");
+    phone.type_keys("ㅂㅏㄷ");
+    assert_eq!(phone.suggestions(), ["받아쓰기"]);
+    phone.run(|keys| keys.pick(0));
+    phone.type_keys("ㄹㅡㄹ ");
+    assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기를 ", None));
+    phone.type_keys("ㅂㅏㄷㅇㅏㅆ");
+    phone.run(|keys| keys.pick(0));
+    assert_eq!(phone.text(), "받아쓰기를 받아쓰기");
+    // 영어는 뒤를 띄우고, 문장 부호를 적으면 붙인다.
+    phone.type_keys(" ").latin().type_keys("^he");
+    assert_eq!(phone.suggestions(), ["Hello"]);
+    phone.run(|keys| keys.pick(0));
+    assert_eq!(phone.text(), "받아쓰기를 받아쓰기 Hello ");
+    phone.type_keys(" .");
+    assert_eq!(phone.text(), "받아쓰기를 받아쓰기 Hello .");
+    phone.type_keys("<< hel");
+    phone.run(|keys| keys.pick(0));
+    phone.type_keys(".");
+    assert!(phone.text().ends_with("hello."), "{}", phone.text());
+}
+
+#[test]
+fn a_key_still_held_is_typed_before_the_suggestion() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.keys.memory.learn("받아쓰기");
+    phone.type_keys("ㅂ");
+    phone.down(0, Code::Char('ㅏ'));
+    phone.run(|keys| keys.pick(0));
+    phone.up(0, Code::Char('ㅏ'));
+    assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기", None));
+    phone.down(0, Code::Char('ㅋ'));
+    phone.run(|keys| keys.emoji("👍"));
+    phone.up(0, Code::Char('ㅋ'));
+    assert_eq!(phone.text(), "받아쓰기ㅋ👍");
+}
+
+#[test]
+fn typed_words_are_learned_except_in_secret() {
+    let twice = |input_type, ime_options| {
+        let mut phone = Phone::open(input_type, ime_options, "");
+        if phone.keys.language() == Language::Hangul {
+            phone.latin();
+        }
+        phone.type_keys("secret secret ");
+        let mut phone = Phone::with(phone.keys, PLAIN, 0, "");
+        if phone.keys.language() == Language::Hangul {
+            phone.latin();
+        }
+        phone.type_keys("se");
+        phone.suggestions().join(",")
+    };
+    assert_eq!(twice(PLAIN, 0), "secret");
+    for (input_type, ime_options) in [(PASSWORD, 0), (0x91, 0), (PLAIN, 0x0100_0000), (0x8_0001, 0), (0x21, 0)] {
+        assert_eq!(twice(input_type, ime_options), "", "{input_type:#x} {ime_options:#x}");
+    }
+    let mut phone = Phone::open(PASSWORD, 0, "");
+    phone.type_keys("abcabc abc ");
+    phone.run(|keys| keys.emoji("👍"));
+    assert_eq!(phone.keys.memory.take_changed().unwrap_or_default(), Memory::default());
+}
+
+#[test]
+fn nothing_is_learned_from_text_while_paused() {
+    let memory = Shared::default();
+    memory.pause(true);
+    let mut phone = Phone::with(Keys::new(memory.clone()), PLAIN, 0, "");
+    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗㅣㅇㅡㅣ ");
+    memory.learn("받아쓴 글");
+    let mut kept = memory.take_changed().unwrap();
+    kept.aim.forget_text();
+    assert_eq!((memory.has_words(), &kept), (false, memory.lock().memory()));
+    memory.pause(false);
+    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ");
+    assert!(memory.has_words());
+}
+
+#[test]
+fn words_forgotten_by_the_app_are_no_longer_suggested() {
+    let memory = Shared::default();
+    memory.learn("받아쓰기 방법");
+    let mut phone = Phone::with(Keys::new(memory.clone()), PLAIN, 0, "");
+    phone.run(|keys| keys.emoji("👍"));
+    phone.type_keys("ㅂ");
+    assert_eq!(phone.suggestions().len(), 2);
+    memory.forget_words();
+    phone.type_keys("ㅏ");
+    assert!(phone.suggestions().is_empty() && !memory.has_words());
+    assert_eq!(phone.keys.recent(), ["👍"]);
+}
+
+#[test]
+fn a_word_typed_from_its_middle_is_not_learned() {
+    let mut phone = Phone::open(PLAIN, 0, "abc");
+    phone.latin().type_keys("def abcdef");
+    assert!(phone.suggestions().is_empty());
+    phone.type_keys(" abc");
+    assert!(phone.suggestions().is_empty(), "{:?}", phone.suggestions());
+    // 앞에 있던 낱말까지 지우고 이어 적은 것도 배우지 않는다.
+    let mut phone = Phone::open(PLAIN, 0, "abc ");
+    phone.latin().type_keys("x<<def abc");
+    assert!(!phone.keys.memory.has_words());
+}
+
+#[test]
+fn a_capital_at_the_start_of_a_sentence_is_not_learned() {
+    let mut phone = Phone::open(SENTENCES, 0, "");
+    phone.latin().type_keys("hello. hello. a he");
+    assert_eq!(phone.suggestions(), ["hello"]);
+}
+
+#[test]
+fn a_field_without_text_gets_whole_syllables() {
+    let mut phone = Phone::open(0, 0, "");
+    phone.type_keys("ㄱㅏㄴ");
+    phone.touch(0, 0);
+    phone.type_keys("ㅏㄷ<");
+    assert_eq!((phone.text().as_str(), phone.composing), ("가", None));
+    phone.type_keys(" ㄷ\n");
+    assert_eq!((phone.text().as_str(), phone.composing), ("가나 ㄷ\n", None));
+    phone.type_keys("<<");
+    assert_eq!(phone.text(), "가나 ");
+}
+
+#[test]
+fn the_voice_board_edits_by_hand() {
+    let mut phone = Phone::open(PLAIN, 0, "네");
+    phone.keys.show(Layer::Voice);
+    phone.type_keys(".< !");
+    assert_eq!(phone.text(), "네 !");
+    phone.down(0, Code::Char('.'));
+    phone.wait(HOLD);
+    phone.up(0, Code::Char('.'));
+    phone.down(0, Code::Delete);
+    phone.wait(REPEAT_AFTER);
+    phone.up(0, Code::Delete);
+    assert_eq!(phone.text(), "네 ");
+    phone.press(Code::Letters);
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Hangul));
+    let mut phone = Phone::open(0x2, 0, "");
+    phone.keys.show(Layer::Voice);
+    phone.press(Code::Layer(Layer::Pad));
+    assert_eq!(phone.keys.board().layer, Layer::Pad);
+}
+
+#[test]
+fn a_canceled_touch_types_nothing() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.down(0, Code::Char('ㅎ'));
+    phone.run(|keys| keys.cancel(0));
+    phone.up(0, Code::Char('ㅎ'));
+    assert_eq!((phone.text().as_str(), phone.keys.wake()), ("", None));
+}
+
+/// 커서를 언제 알리든 같은 글이 적히고, 사본은 입력란의 글과 같다.
+#[test]
+fn random_typing_is_the_same_however_late_the_updates_are() {
+    let mut seed = 99u32;
+    let mut random = |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % limit
+    };
+    for _ in 0..150 {
+        let mut prompt = Phone::open(SENTENCES, 0, "처음 😀 Text. ");
+        let mut late = Phone::open(SENTENCES, 0, "처음 😀 Text. ");
+        late.prompt = false;
+        for _ in 0..80 {
+            let keys = prompt.keys.board().keys();
+            let key = keys[random(keys.len())];
+            let ((x, y), now) = (key.rect.center(), prompt.now);
+            let hold = random(12) == 0;
+            for phone in [&mut prompt, &mut late] {
+                phone.run(|keys| keys.down(0, x, y, now));
+                if hold {
+                    phone.wait(500);
+                }
+                phone.run(|keys| keys.up(0, x, y, now + 500));
+                phone.now = now + 700;
+            }
+            let count = late.updates.len();
+            if random(4) == 0 || count > 20 {
+                for _ in 0..if count > 20 { count } else { random(count + 1) } {
+                    let cursor = late.updates.pop_front().unwrap();
+                    late.deliver_one(cursor);
+                }
+            }
+            assert_eq!(prompt.text(), late.text());
+            assert_eq!(prompt.composing, late.composing);
+            for phone in [&prompt, &late] {
+                let sheet = &phone.keys.sheet;
+                let known = sheet.before().to_owned() + &sheet.glyph().map(String::from).unwrap_or_default();
+                assert!(phone.text().ends_with(&known), "{:?} {known:?}", phone.text());
+            }
+        }
+    }
+}

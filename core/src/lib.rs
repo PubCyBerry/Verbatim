@@ -14,6 +14,7 @@ pub mod haptic;
 pub mod inflate;
 pub mod ipc;
 pub mod keyboard;
+pub mod keys;
 pub mod partial;
 pub mod polish;
 pub mod power;

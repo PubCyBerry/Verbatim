@@ -1,0 +1,780 @@
+//! 손으로 치는 키보드의 로직. 화면은 [`Keys`]에 손가락의 움직임을 넘기고, 돌려받은 [`Action`]을 입력란에 한다.
+//!
+//! 화면이 지킬 것:
+//!
+//! 1. 입력란이 열리면 [`Keys::open`]을 부르고 [`Keys::board`]를 그린다.
+//! 2. 손가락의 움직임은 [`Keys::down`], [`Keys::drag`], [`Keys::up`]에 넘긴다. 좌표는 판의 너비와 높이를 각각 1로 본다.
+//! 3. 무엇을 부르든 그 뒤에 [`Keys::wake`]의 시각을 다시 읽어 그때 [`Keys::tick`]을 부른다.
+//! 4. `onUpdateSelection`마다 [`Keys::selected`]를 부르고, `true`면 커서 앞의 글을 읽어 [`Keys::sync`]를 부른다.
+//!
+//! 시각은 모두 같은 시계(`SystemClock.uptimeMillis`)의 ms다.
+
+mod action;
+mod aim;
+mod editor;
+pub mod emoji;
+mod hangul;
+mod layout;
+mod memory;
+mod sheet;
+mod words;
+
+pub use action::{Action, Text};
+pub use editor::{Caps, Editor, Kind};
+pub use layout::{Board, Code, Key, Language, Layer, Rect, shifted};
+pub use memory::{Memory, Shared};
+
+use crate::dictionary::Entry;
+use aim::Sample;
+use sheet::Sheet;
+use words::Own;
+
+/// 길게 누른 것으로 보는 시간(ms).
+const HOLD: u64 = 350;
+/// 마이크 키를 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 본다.
+const TALK: u64 = 400;
+
+/// 지우기를 되풀이하기 시작하는 시간, 처음 간격과 가장 짧은 간격, 한 번마다 줄이는 시간(ms).
+const REPEAT_AFTER: u64 = 400;
+const REPEAT_FIRST: u64 = 70;
+const REPEAT_LAST: u64 = 35;
+const REPEAT_FASTER: u64 = 3;
+/// 글자를 이만큼 지운 뒤에는 낱말 단위로 지운다. 낱말은 읽고 멈출 수 있도록 더 느리게 지운다.
+const LETTERS: u32 = 20;
+const REPEAT_WORD: u64 = 180;
+
+/// shift를 이 시간 안에 두 번 누르면 고정한다.
+const DOUBLE_SHIFT: u64 = 300;
+/// 띄어쓰기를 이 시간 안에 두 번 누르면 마침표를 적는다.
+const DOUBLE_SPACE: u64 = 600;
+
+/// 손가락이 이보다 멀리 움직이면 민 것으로 본다(dp).
+const SLOP: f32 = 10.0;
+/// 누르던 키를 이만큼 벗어나면 옆의 키로 옮겨 간다(dp).
+const LEAVE: f32 = 5.0;
+/// 띄어쓰기 키를 이만큼 밀면 커서를 옮기기 시작하고, 그 뒤로 `STEP`마다 글자 하나를 옮긴다(dp).
+const STEER: f32 = 16.0;
+const STEP: f32 = 9.0;
+
+/// 목록의 칸은 키가 넓어도 이보다 넓지 않다(판의 너비에 대한 비율).
+const CHOICE: f32 = 0.1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shift {
+    #[default]
+    Off,
+    /// 문장의 첫 글자여서 저절로 켜졌다. 한 글자를 적으면 꺼진다.
+    Auto,
+    /// 한 글자를 적으면 꺼진다.
+    Once,
+    /// 다시 누를 때까지 켜져 있다.
+    Locked,
+}
+
+/// 입력란의 커서. 위치는 UTF-16 단위이고, 알 수 없으면 음수다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub start: i32,
+    pub end: i32,
+    /// 조합 중인 글의 끝(`candidatesEnd`). 없으면 음수.
+    pub composed: i32,
+}
+
+/// 키를 길게 눌러 연 목록.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Popup {
+    pub key: Key,
+    /// shift를 적용하지 않은 글. 화면은 한 글자면 [`shifted`]를 적용해 보여 준다.
+    pub texts: &'static [&'static str],
+    pub chosen: usize,
+    /// 첫 번째 칸의 자리. 누른 키의 바로 위이므로 판의 위로 벗어날 수 있다.
+    pub first: Rect,
+    /// 다음 칸까지의 거리. 음수면 왼쪽으로 늘어선다.
+    pub step: f32,
+}
+
+impl Popup {
+    fn new(key: Key, chosen: usize) -> Self {
+        let Rect { y, w, h, .. } = key.rect;
+        let w = w.min(CHOICE);
+        let x = key.rect.center().0 - w / 2.0;
+        let fits = x + w * key.hold.len() as f32 <= 1.001;
+        Self { key, texts: key.hold, chosen, first: Rect { x, y: y - h, w, h }, step: if fits { w } else { -w } }
+    }
+
+    fn at(&self, x: f32) -> usize {
+        let steps = (x - self.first.center().0) / self.step;
+        (steps.round().max(0.0) as usize).min(self.texts.len() - 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Touch {
+    finger: i32,
+    key: Key,
+    sample: Option<Sample>,
+    x: f32,
+    y: f32,
+    state: Press,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    /// 떼면 키가 하는 일을 한다. `hold`는 길게 누른 것으로 보는 시각.
+    Tap {
+        hold: Option<u64>,
+    },
+    Popup {
+        chosen: usize,
+    },
+    /// shift나 판을 바꾸는 키를 누르고 있다. `back`은 돌아갈 판이고 shift면 `None`이다.
+    ///
+    /// 누른 채로 다른 글자를 적었거나(`used`) 글자까지 밀었으면(`slid`) 뗄 때 되돌린다.
+    Held {
+        back: Option<Layer>,
+        used: bool,
+        slid: bool,
+    },
+    Erase {
+        count: u32,
+        next: u64,
+    },
+    /// `from`은 마지막으로 커서를 옮긴 자리(dp).
+    Steer {
+        from: f32,
+    },
+    Talk {
+        since: u64,
+    },
+    /// 할 일을 이미 했다.
+    Done,
+}
+
+/// 바로 앞에 한 일. 다음 키를 누르면 지워진다.
+#[derive(Clone, Copy, Debug, Default)]
+struct Just {
+    /// 띄어쓰기를 누른 시각.
+    spaced: Option<u64>,
+    /// 띄어쓰기 두 번을 마침표로 바꿨는지 여부.
+    stopped: bool,
+    /// 제안한 낱말을 넣고 저절로 띄었는지 여부.
+    gap: bool,
+}
+
+pub struct Keys {
+    board: Board,
+    editor: Editor,
+    number_row: bool,
+    /// 판의 크기(dp).
+    size: (f32, f32),
+    language: Language,
+    shift: Shift,
+    /// shift를 마지막으로 누른 시각.
+    tapped: Option<u64>,
+    /// 누른 순서대로.
+    touches: Vec<Touch>,
+    /// 마지막으로 누른 시각.
+    now: u64,
+    sheet: Sheet,
+    memory: Shared,
+    /// 최근에 쓴 이모지의 사본.
+    recent: Vec<String>,
+    own: Own,
+    suggestions: Vec<Text>,
+    /// 마지막에 누른 글쇠. 다음 글자를 적으면 배우고, 지우면 버린다.
+    sample: Option<Sample>,
+    just: Just,
+    /// 커서 앞의 낱말을 처음부터 이 키보드로 적었는지 여부.
+    fresh: bool,
+    typed: String,
+}
+
+impl Keys {
+    pub fn new(memory: impl Into<Shared>) -> Self {
+        let mut keys = Self {
+            board: Board::new(Layer::Letters(Language::Hangul), Kind::Text, false),
+            editor: Editor::default(),
+            number_row: false,
+            size: (360.0, 216.0),
+            language: Language::Hangul,
+            shift: Shift::Off,
+            tapped: None,
+            touches: Vec::with_capacity(16),
+            now: 0,
+            sheet: Sheet::new(),
+            memory: memory.into(),
+            recent: Vec::new(),
+            own: Own::default(),
+            suggestions: Vec::with_capacity(words::SHOWN),
+            sample: None,
+            just: Just::default(),
+            fresh: false,
+            typed: String::with_capacity(1024),
+        };
+        keys.open(Editor::default(), "", Cursor { start: -1, end: -1, composed: -1 });
+        keys
+    }
+
+    /// 판의 크기(dp). 화면의 크기가 바뀔 때마다 부른다.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.size = (width, height);
+    }
+
+    /// 글자 판의 맨 위에 숫자 줄을 둘지 여부. 비밀번호를 적을 때는 이 값과 상관없이 둔다.
+    pub fn set_number_row(&mut self, shown: bool) {
+        if self.number_row != shown {
+            self.number_row = shown;
+            self.set_layer(self.board.layer);
+        }
+    }
+
+    /// 제안할 사용자의 사전.
+    pub fn set_dictionary(&mut self, entries: &[Entry]) {
+        self.own = Own::new(entries);
+        self.suggest();
+    }
+
+    /// 입력란이 열렸다. `before`는 커서 앞의 글(64자면 충분하다), `cursor`는 `EditorInfo`의 `initialSelStart`와
+    /// `initialSelEnd`다. 조합 중인 글은 시스템이 이미 확정했다.
+    pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor) {
+        self.editor = editor;
+        self.touches.clear();
+        self.sheet.out.clear();
+        self.sheet.open(before, cursor, editor.raw);
+        let inner = self.memory.lock();
+        let latin = editor.latin || inner.memory().latin;
+        self.recent.clone_from(&inner.memory().emoji);
+        drop(inner);
+        self.language = if latin { Language::Latin } else { Language::Hangul };
+        (self.shift, self.tapped, self.sample) = (Shift::Off, None, None);
+        (self.just, self.fresh) = (Just::default(), false);
+        self.set_layer(if editor.kind.numeric() { Layer::Pad } else { Layer::Letters(self.language) });
+        self.settle();
+    }
+
+    pub fn down(&mut self, finger: i32, x: f32, y: f32, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        self.touches.retain(|touch| touch.finger != finger);
+        self.now = now;
+        self.flush();
+        let before = self.sheet.glyph().or_else(|| self.sheet.before().chars().next_back());
+        let picked = self.memory.lock().memory().aim.pick(&self.board, (x, y), before, self.editor.suggest);
+        let Some((key, sample)) = picked else { return &self.sheet.out };
+        let state = match key.code {
+            Code::Shift => {
+                self.press_shift(now);
+                Press::Held { back: None, used: false, slid: false }
+            }
+            Code::Layer(layer) => self.hold_layer(layer),
+            Code::Letters => self.hold_layer(Layer::Letters(self.language)),
+            Code::Delete => {
+                self.erase(false);
+                Press::Erase { count: 1, next: now + REPEAT_AFTER }
+            }
+            Code::Voice => {
+                self.end_word();
+                self.sheet.out.push(Action::Voice);
+                self.settle();
+                Press::Talk { since: now }
+            }
+            Code::Char(_) | Code::Space | Code::Enter | Code::Language => Press::Tap { hold: hold(&key, now) },
+        };
+        let (width, height) = self.size;
+        self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, state });
+        &self.sheet.out
+    }
+
+    /// 아직 떼지 않은 키를 적는다. 앞의 손가락을 떼기 전에 다음 것을 눌러도 누른 순서대로 적히게 한다.
+    fn flush(&mut self) {
+        for i in 0..self.touches.len() {
+            if matches!(self.touches[i].state, Press::Tap { .. } | Press::Popup { .. }) {
+                self.fire(i, self.now);
+            }
+        }
+    }
+
+    pub fn drag(&mut self, finger: i32, x: f32, y: f32, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        self.slide(finger, x, y, now);
+        &self.sheet.out
+    }
+
+    fn slide(&mut self, finger: i32, x: f32, y: f32, now: u64) {
+        let Some(i) = self.touches.iter().position(|touch| touch.finger == finger) else { return };
+        let (width, height) = self.size;
+        let touch = self.touches[i];
+        let (dx, dy) = (x * width - touch.x, y * height - touch.y);
+        let far = dx * dx + dy * dy > SLOP * SLOP;
+        match touch.state {
+            Press::Tap { .. } if touch.key.code == Code::Space => {
+                if dx.abs() > STEER {
+                    self.end_word();
+                    self.just = Just::default();
+                    self.sample = None;
+                    self.touches[i].state = Press::Steer { from: x * width };
+                }
+            }
+            Press::Tap { .. } if far => {
+                let Some(next) = self.slid_to(&touch.key, x, y) else { return };
+                let touch = &mut self.touches[i];
+                match (touch.key.code, next.code) {
+                    (Code::Char(_), Code::Char(_)) => {
+                        (touch.key, touch.sample, touch.state) = (next, None, Press::Tap { hold: hold(&next, now) });
+                    }
+                    (Code::Char(_), _) => {}
+                    // 엔터와 한/영은 밖으로 밀면 누르지 않은 것으로 본다.
+                    _ => touch.state = Press::Done,
+                }
+            }
+            Press::Popup { .. } if far => {
+                self.touches[i].state = Press::Popup { chosen: Popup::new(touch.key, 0).at(x) };
+            }
+            Press::Held { back, used, .. } if far => {
+                let Some(next) = self.slid_to(&touch.key, x, y) else { return };
+                if matches!(next.code, Code::Char(_)) {
+                    self.touches[i].key = next;
+                    self.touches[i].state = Press::Held { back, used, slid: true };
+                }
+            }
+            Press::Steer { mut from } => {
+                while (x * width - from).abs() >= STEP {
+                    let right = x * width > from;
+                    from += if right { STEP } else { -STEP };
+                    self.sheet.out.push(Action::Cursor(if right { 1 } else { -1 }));
+                    self.sheet.lose();
+                    self.fresh = false;
+                }
+                self.touches[i].state = Press::Steer { from };
+            }
+            _ => {}
+        }
+    }
+
+    /// 누르던 키를 벗어나 옮겨 간 키.
+    fn slid_to(&self, key: &Key, x: f32, y: f32) -> Option<Key> {
+        let (width, height) = self.size;
+        let Rect { x: left, y: top, w, h } = key.rect;
+        let gap = |at: f32, start: f32, size: f32| (start - at).max(at - start - size);
+        let left = gap(x, left, w) * width > LEAVE || gap(y, top, h) * height > LEAVE;
+        self.board.at(x, y).filter(|next| left && next.code != key.code).copied()
+    }
+
+    pub fn up(&mut self, finger: i32, x: f32, y: f32, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        self.slide(finger, x, y, now);
+        let Some(i) = self.touches.iter().position(|touch| touch.finger == finger) else { return &self.sheet.out };
+        match self.touches[i].state {
+            Press::Tap { .. } | Press::Popup { .. } => self.fire(i, now),
+            Press::Held { back, used, slid } => {
+                if slid {
+                    self.type_key(self.touches[i].key.code, None, now);
+                }
+                self.touches[i].state = Press::Done;
+                if used || slid {
+                    self.release(back);
+                }
+            }
+            Press::Talk { since } if now.saturating_sub(since) >= TALK => self.sheet.out.push(Action::VoiceEnd),
+            _ => {}
+        }
+        self.touches.remove(i);
+        &self.sheet.out
+    }
+
+    /// 시스템이 누르던 것을 모두 취소했다(`ACTION_CANCEL`).
+    pub fn cancel(&mut self, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        while let Some(touch) = self.touches.pop() {
+            match touch.state {
+                Press::Held { back, used, slid } if used || slid => self.release(back),
+                Press::Talk { since } if now.saturating_sub(since) >= TALK => self.sheet.out.push(Action::VoiceEnd),
+                _ => {}
+            }
+        }
+        &self.sheet.out
+    }
+
+    /// 다음에 [`Self::tick`]을 부를 시각. 기다리는 일이 없으면 `None`.
+    pub fn wake(&self) -> Option<u64> {
+        let due = |touch: &Touch| match touch.state {
+            Press::Tap { hold } => hold,
+            Press::Erase { next, .. } => Some(next),
+            _ => None,
+        };
+        self.touches.iter().filter_map(due).min()
+    }
+
+    /// 길게 누른 키와 되풀이하는 지우기를 처리한다. 시각이 되기 전에 부르면 아무 일도 하지 않는다.
+    pub fn tick(&mut self, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        for i in 0..self.touches.len() {
+            let touch = self.touches[i];
+            self.touches[i].state = match touch.state {
+                Press::Tap { hold: Some(at) } if at <= now => {
+                    if touch.key.code == Code::Language {
+                        self.sheet.out.push(Action::Keyboards);
+                        Press::Done
+                    } else {
+                        Press::Popup { chosen: 0 }
+                    }
+                }
+                Press::Erase { count, next } if next <= now => {
+                    let words = count >= LETTERS;
+                    self.erase(words);
+                    let faster = REPEAT_FIRST.saturating_sub(u64::from(count) * REPEAT_FASTER).max(REPEAT_LAST);
+                    // 늦게 불렸어도 밀린 만큼 한꺼번에 지우지 않는다.
+                    Press::Erase { count: count + 1, next: now + if words { REPEAT_WORD } else { faster } }
+                }
+                state => state,
+            };
+        }
+        &self.sheet.out
+    }
+
+    /// 커서가 옮겨졌다. 이 키보드가 옮긴 것이 아니면 `true`이고, 화면은 이어서 [`Self::sync`]를 부른다.
+    pub fn selected(&mut self, cursor: Cursor) -> bool {
+        self.sheet.moved(cursor)
+    }
+
+    /// 커서 앞의 글을 다시 읽었다.
+    pub fn sync(&mut self, before: &str) -> &[Action] {
+        self.sheet.out.clear();
+        if !self.sheet.sync(before) {
+            (self.just, self.fresh, self.sample) = (Just::default(), false, None);
+        }
+        self.settle();
+        &self.sheet.out
+    }
+
+    /// 조합 중인 글을 확정한다. 받아쓰기의 글을 넣거나 키보드를 닫기 전에 부른다.
+    pub fn finish(&mut self) -> &[Action] {
+        self.sheet.out.clear();
+        self.end_word();
+        self.settle();
+        &self.sheet.out
+    }
+
+    /// 판을 바꾼다. 판 밖에 있는 버튼으로 이모지 판을 열 때 쓴다.
+    pub fn show(&mut self, layer: Layer) {
+        self.touches.clear();
+        self.set_layer(layer);
+        self.settle();
+    }
+
+    /// 이모지를 넣는다.
+    pub fn emoji(&mut self, emoji: &str) -> &[Action] {
+        self.sheet.out.clear();
+        self.flush();
+        self.end_word();
+        self.just = Just::default();
+        self.sheet.put(emoji);
+        if !self.editor.field.secret {
+            let mut inner = self.memory.lock();
+            inner.use_emoji(emoji);
+            self.recent.clone_from(&inner.memory().emoji);
+        }
+        self.settle();
+        &self.sheet.out
+    }
+
+    /// 최근에 쓴 이모지. 마지막에 쓴 것이 처음이다.
+    pub fn recent(&self) -> &[String] {
+        &self.recent
+    }
+
+    /// 지금 제안하는 낱말. 가장 알맞은 것이 처음이다.
+    pub fn suggestions(&self) -> &[Text] {
+        &self.suggestions
+    }
+
+    /// 제안한 낱말을 넣는다. 영어면 뒤를 띄우고, 한국어는 조사를 이어 적을 수 있게 띄우지 않는다.
+    pub fn pick(&mut self, index: usize) -> &[Action] {
+        self.sheet.out.clear();
+        let Some(&word) = self.suggestions.get(index) else { return &self.sheet.out };
+        self.flush();
+        let (previous, typed) = words::last_words(self.sheet.before());
+        self.memory.lock().learn_word(&word, previous, false);
+        let length = typed.len();
+        match word.strip_prefix(typed) {
+            Some(rest) => self.sheet.swap(rest),
+            None => {
+                self.sheet.swap("");
+                self.sheet.cut(length);
+                self.sheet.put(&word);
+            }
+        }
+        let latin = word.ends_with(|c: char| c.is_ascii_alphanumeric());
+        if latin {
+            self.sheet.put(" ");
+        }
+        self.just = Just { gap: latin, ..Just::default() };
+        (self.fresh, self.sample) = (false, None);
+        self.spend_shift();
+        self.settle();
+        &self.sheet.out
+    }
+
+    /// 배운 낱말을 잊는다. 사용자가 제안을 길게 눌러 지울 때 쓴다.
+    pub fn forget(&mut self, word: &str) {
+        self.memory.lock().forget(word);
+        self.suggest();
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    pub fn shift(&self) -> Shift {
+        self.shift
+    }
+
+    /// 지금 이 키를 누르면 적는 글자. shift를 적용한다. 글자를 적는 키가 아니면 `None`.
+    pub fn face(&self, key: &Key) -> Option<char> {
+        let Code::Char(c) = key.code else { return None };
+        Some(if self.shifts() { shifted(c) } else { c })
+    }
+
+    /// 손가락이 누르고 있는 키인지 여부.
+    pub fn pressed(&self, key: &Key) -> bool {
+        self.touches.iter().any(|touch| touch.state != Press::Done && touch.key.rect == key.rect)
+    }
+
+    pub fn popup(&self) -> Option<Popup> {
+        self.touches.iter().find_map(|touch| match touch.state {
+            Press::Popup { chosen } => Some(Popup::new(touch.key, chosen)),
+            _ => None,
+        })
+    }
+
+    /// 띄어쓰기 키를 밀어 커서를 옮기고 있는지 여부.
+    pub fn steering(&self) -> bool {
+        self.touches.iter().any(|touch| matches!(touch.state, Press::Steer { .. }))
+    }
+
+    /// 글자 판의 언어. 글자 판이 아니면 돌아갈 판의 언어다.
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    fn set_layer(&mut self, layer: Layer) {
+        if let Layer::Letters(language) = layer {
+            self.language = language;
+        } else {
+            self.shift = Shift::Off;
+        }
+        let numbers = self.number_row || self.editor.kind == Kind::Password;
+        self.board = Board::new(layer, self.editor.kind, numbers);
+    }
+
+    fn hold_layer(&mut self, layer: Layer) -> Press {
+        let back = Some(self.board.layer);
+        self.set_layer(layer);
+        self.settle();
+        Press::Held { back, used: false, slid: false }
+    }
+
+    fn release(&mut self, back: Option<Layer>) {
+        match back {
+            Some(layer) => self.set_layer(layer),
+            None => self.shift = Shift::Off,
+        }
+        self.settle();
+    }
+
+    fn press_shift(&mut self, now: u64) {
+        let double = self.tapped.take().is_some_and(|at| now.saturating_sub(at) <= DOUBLE_SHIFT);
+        self.shift = match self.shift {
+            Shift::Locked => Shift::Off,
+            _ if double => Shift::Locked,
+            Shift::Off => Shift::Once,
+            Shift::Auto | Shift::Once => Shift::Off,
+        };
+        self.tapped = (!double).then_some(now);
+    }
+
+    /// shift 키를 누르고 있는지 여부.
+    fn holds_shift(&self) -> bool {
+        self.touches.iter().any(|touch| matches!(touch.state, Press::Held { back: None, .. }))
+    }
+
+    fn shifts(&self) -> bool {
+        self.shift != Shift::Off || self.holds_shift()
+    }
+
+    /// 한 글자를 적었으므로 고정하지 않은 shift를 끈다.
+    fn spend_shift(&mut self) {
+        if self.shift != Shift::Locked && !self.holds_shift() {
+            self.shift = Shift::Off;
+        }
+        self.tapped = None;
+    }
+
+    /// 누르던 키가 하는 일을 한다.
+    fn fire(&mut self, i: usize, now: u64) {
+        let touch = self.touches[i];
+        self.touches[i].state = Press::Done;
+        let chosen = match touch.state {
+            Press::Popup { chosen } => touch.key.hold.get(chosen).copied(),
+            _ => None,
+        };
+        self.type_key(touch.key.code, chosen, now);
+        if chosen.is_none() && self.editor.suggest {
+            self.sample = touch.sample;
+        }
+    }
+
+    /// `chosen`은 길게 눌러 고른 글.
+    fn type_key(&mut self, code: Code, chosen: Option<&str>, now: u64) {
+        if let Some(sample) = self.sample.take() {
+            self.memory.lock().learn_touch(sample);
+        }
+        for touch in &mut self.touches {
+            if let Press::Held { used, .. } = &mut touch.state {
+                *used = true;
+            }
+        }
+        let just = std::mem::take(&mut self.just);
+        match (code, chosen) {
+            (Code::Char(_), Some(text)) => {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => self.letter(c, just),
+                    _ => {
+                        self.end_word();
+                        self.sheet.put(text);
+                    }
+                }
+                self.spend_shift();
+            }
+            (Code::Char(c), None) => {
+                self.letter(c, just);
+                self.spend_shift();
+            }
+            (Code::Space, _) => self.space(just, now),
+            (Code::Enter, _) => {
+                self.end_word();
+                if self.editor.submits { self.sheet.out.push(Action::Submit) } else { self.sheet.put("\n") }
+            }
+            (Code::Language, _) => {
+                self.end_word();
+                let latin = self.language == Language::Hangul;
+                // 앱이 바란 영문 자판을 바꾼 것은 다른 입력란에 이어지지 않는다.
+                if !self.editor.latin {
+                    self.memory.lock().set_latin(latin);
+                }
+                self.shift = Shift::Off;
+                self.set_layer(Layer::Letters(if latin { Language::Latin } else { Language::Hangul }));
+            }
+            _ => {}
+        }
+        self.settle();
+    }
+
+    fn letter(&mut self, c: char, just: Just) {
+        let c = if self.shifts() { shifted(c) } else { c };
+        if hangul::is_jamo(c) || sheet::is_word(c) {
+            if self.sheet.glyph().is_none() && sheet::split_word(self.sheet.before()).1.is_empty() {
+                self.fresh = true;
+            }
+        } else {
+            self.end_word();
+            if just.gap && matches!(c, '.' | ',' | '?' | '!' | ':' | ';' | ')') && self.sheet.before().ends_with(' ') {
+                self.sheet.cut(1);
+            }
+        }
+        if hangul::is_jamo(c) {
+            self.sheet.jamo(c);
+        } else {
+            self.sheet.put(&Text::from(c));
+        }
+    }
+
+    fn space(&mut self, just: Just, now: u64) {
+        self.just.spaced = Some(now);
+        // 저절로 띄운 뒤에 습관대로 누른 띄어쓰기는 이미 한 것이다.
+        if just.gap && self.sheet.before().ends_with(' ') {
+            return;
+        }
+        let Editor { field, kind, raw, .. } = self.editor;
+        let sentence = kind == Kind::Text && !field.secret && !field.phrase && !raw;
+        let double = just.spaced.is_some_and(|at| now.saturating_sub(at) <= DOUBLE_SPACE);
+        let after_word = |before: &str| {
+            let word = before.strip_suffix(' ').and_then(|word| word.chars().next_back());
+            word.is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '"' | '\'' | '”' | '’'))
+        };
+        if sentence && double && after_word(self.sheet.before()) {
+            self.sheet.cut(1);
+            self.sheet.put(". ");
+            self.just = Just { stopped: true, ..Just::default() };
+        } else {
+            self.end_word();
+            self.sheet.put(" ");
+        }
+    }
+
+    fn erase(&mut self, word: bool) {
+        self.sample = None;
+        let just = std::mem::take(&mut self.just);
+        if word {
+            self.sheet.delete_word();
+        } else if just.stopped && self.sheet.before().ends_with(". ") {
+            // 마침표를 바라지 않았으면 지우기 한 번으로 띄어쓰기 두 번을 되돌린다.
+            self.sheet.cut(2);
+            self.sheet.put("  ");
+        } else {
+            self.sheet.delete();
+        }
+        // 낱말을 다 지웠다. 더 지우면 앞의 낱말이고, 그 낱말은 이 키보드로 적은 것이 아닐 수 있다.
+        self.fresh &= self.sheet.glyph().is_some() || !sheet::split_word(self.sheet.before()).1.is_empty();
+        self.settle();
+    }
+
+    /// 조합 중인 글을 확정하고, 다 적은 낱말을 배운다.
+    fn end_word(&mut self) {
+        self.sheet.finish();
+        if !std::mem::take(&mut self.fresh) || !self.editor.suggest {
+            return;
+        }
+        let before = self.sheet.before();
+        let (previous, word) = words::last_words(before);
+        let head = &before[..before.len() - word.len()];
+        // 문장의 첫 글자여서 대문자로 적은 낱말은 소문자로 배운다.
+        let first = self.editor.caps != Caps::Never && sheet::capital(head, Caps::Sentences, true);
+        let plain = word.chars().skip(1).all(|c| !c.is_uppercase());
+        if first && plain && word.starts_with(char::is_uppercase) {
+            self.memory.lock().learn_word(&word.to_lowercase(), previous, false);
+        } else {
+            self.memory.lock().learn_word(word, previous, true);
+        }
+    }
+
+    /// 글이 바뀐 뒤에 대문자와 제안을 맞춘다.
+    fn settle(&mut self) {
+        if matches!(self.shift, Shift::Off | Shift::Auto) && !self.holds_shift() {
+            let latin = self.board.layer == Layer::Letters(Language::Latin);
+            let capital = latin && self.sheet.starts_capital(self.editor.caps);
+            self.shift = if capital { Shift::Auto } else { Shift::Off };
+        }
+        self.suggest();
+    }
+
+    fn suggest(&mut self) {
+        self.suggestions.clear();
+        if !self.editor.suggest {
+            return;
+        }
+        let (previous, word) = words::last_words(self.sheet.before());
+        self.typed.clear();
+        self.typed.push_str(word);
+        self.typed.extend(self.sheet.glyph());
+        self.memory.lock().suggest(&self.own, &self.typed, previous, &mut self.suggestions);
+    }
+}
+
+/// 길게 누를 수 있는 키면 길게 누른 것으로 보는 시각.
+fn hold(key: &Key, now: u64) -> Option<u64> {
+    (!key.hold.is_empty() || key.code == Code::Language).then_some(now + HOLD)
+}
+
+#[cfg(test)]
+mod tests;

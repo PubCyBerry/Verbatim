@@ -43,6 +43,8 @@ pub struct Settings {
     /// 기록을 이 기기에 두는 기간.
     #[serde(deserialize_with = "keep_or_default")]
     pub keep: Keep,
+    /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
+    pub number_row: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             min_silence_ms: 600,
             keep: Keep::default(),
+            number_row: false,
         }
     }
 }
@@ -77,6 +80,7 @@ pub enum Change {
     VadThreshold(f32),
     MinSilenceMs(u32),
     Keep(Keep),
+    NumberRow(bool),
 }
 
 impl Settings {
@@ -92,6 +96,7 @@ impl Settings {
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
+            Change::NumberRow(v) => self.number_row = v,
         }
     }
 
@@ -152,6 +157,7 @@ impl Settings {
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
+            number_row: d.number_row,
         }
     }
 }
@@ -230,6 +236,7 @@ mod tests {
             vad_threshold: 0.5,
             min_silence_ms: 900,
             keep: Keep::Week,
+            number_row: false,
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");

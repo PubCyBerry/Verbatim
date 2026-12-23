@@ -1,0 +1,422 @@
+//! 판에 놓인 키와 자리.
+
+use super::{Kind, hangul};
+
+/// 판에 놓을 수 있는 키의 수.
+const MOST: usize = 48;
+
+/// 글자를 적는 판의 언어.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    Hangul,
+    Latin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// 두벌식이나 QWERTY.
+    Letters(Language),
+    /// 숫자와 자주 쓰는 기호.
+    Symbols,
+    /// 나머지 기호.
+    More,
+    /// 숫자판.
+    Pad,
+    /// 이모지. 판에는 맨 아랫줄의 키만 있고, 그 위의 목록은 화면이 [`super::emoji`]로 그린다.
+    Emoji,
+    /// 받아쓰면서 쓰는 문장 부호와 지우기. 위의 두 줄은 비어 있고 화면이 마이크 버튼을 그린다.
+    Voice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// 글자 하나. 한글은 호환용 자모(U+3131부터)다. shift를 적용하지 않은 글자다.
+    Char(char),
+    Shift,
+    Delete,
+    Space,
+    Enter,
+    /// 이 판으로 바꾼다.
+    Layer(Layer),
+    /// 글자 판으로 돌아간다. 어느 언어의 판인지는 [`super::Keys::language`]에 있다.
+    Letters,
+    /// 한/영을 바꾼다. 길게 누르면 다른 키보드를 고른다.
+    Language,
+    Voice,
+}
+
+/// 판의 너비와 높이를 각각 1로 본 사각형.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    pub code: Code,
+    /// 키가 차지하는 자리. 이웃한 키와 맞닿으므로 화면은 안쪽으로 여백을 두고 그린다.
+    pub rect: Rect,
+    /// 길게 누르면 고를 수 있는 글. 첫 번째를 키에 작게 보여 준다.
+    pub hold: &'static [&'static str],
+}
+
+const BLANK: Key = Key { code: Code::Space, rect: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, hold: &[] };
+
+/// 키보드 한 판.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    pub layer: Layer,
+    /// 줄의 수. 화면은 여기에 맞춰 높이를 정한다.
+    pub rows: usize,
+    keys: [Key; MOST],
+    len: usize,
+}
+
+/// 줄 하나의 너비. 글자 키 하나가 1이다.
+const COLUMNS: f32 = 10.0;
+
+const DIGITS: &str = "1234567890";
+const HANGUL: [&str; 3] = ["ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ", "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ", "ㅋㅌㅊㅍㅠㅜㅡ"];
+const LATIN: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+const SYMBOLS: [&str; 3] = [DIGITS, "@#₩%&-+()/", "*\"':;!?"];
+const MORE: [&str; 3] = ["~`|•√π÷×§°", "$€¥£_^={}\\", "[]<>©®™"];
+
+impl Board {
+    /// `number_row`면 글자 판의 맨 위에 숫자 줄을 둔다.
+    pub fn new(layer: Layer, kind: Kind, number_row: bool) -> Self {
+        let extra = usize::from(number_row && matches!(layer, Layer::Letters(_)));
+        let mut board = Self { layer, rows: 4 + extra, keys: [BLANK; MOST], len: 0 };
+        let (lines, side) = match layer {
+            Layer::Letters(Language::Hangul) => (HANGUL, Code::Shift),
+            Layer::Letters(Language::Latin) => (LATIN, Code::Shift),
+            Layer::Symbols => (SYMBOLS, Code::Layer(Layer::More)),
+            Layer::More => (MORE, Code::Layer(Layer::Symbols)),
+            Layer::Pad => {
+                board.pad(kind);
+                return board;
+            }
+            Layer::Emoji => {
+                board.put(3, 0.0, 1.5, Code::Letters, &[]);
+                board.put(3, 1.5, 7.0, Code::Space, &[]);
+                board.put(3, 8.5, 1.5, Code::Delete, &[]);
+                return board;
+            }
+            Layer::Voice => {
+                board.voice(kind);
+                return board;
+            }
+        };
+        if extra == 1 {
+            board.chars(0, DIGITS, None);
+        }
+        board.chars(extra, lines[0], None);
+        board.chars(extra + 1, lines[1], None);
+        board.chars(extra + 2, lines[2], Some(side));
+        board.bottom(extra + 3, kind);
+        board
+    }
+
+    pub fn keys(&self) -> &[Key] {
+        &self.keys[..self.len]
+    }
+
+    pub fn find(&self, code: Code) -> Option<&Key> {
+        self.keys().iter().find(|key| key.code == code)
+    }
+
+    /// 점을 누른 키. 줄의 빈 곳이나 판의 밖을 누르면 그 줄에서 가장 가까운 키다.
+    ///
+    /// 이모지 판과 음성 판에서 화면이 그리는 위쪽을 누르면 `None`이다.
+    pub fn at(&self, x: f32, y: f32) -> Option<&Key> {
+        let row = ((y * self.rows as f32) as usize).min(self.rows - 1);
+        let y = (row as f32 + 0.5) / self.rows as f32;
+        let gap = |key: &Key| (key.rect.x - x).max(x - key.rect.x - key.rect.w);
+        let inside = |key: &&Key| key.rect.y < y && y < key.rect.y + key.rect.h;
+        self.keys().iter().filter(inside).min_by(|a, b| gap(a).total_cmp(&gap(b)))
+    }
+
+    fn put(&mut self, row: usize, x: f32, w: f32, code: Code, hold: &'static [&'static str]) {
+        let h = 1.0 / self.rows as f32;
+        let rect = Rect { x: x / COLUMNS, y: row as f32 * h, w: w / COLUMNS, h };
+        self.keys[self.len] = Key { code, rect, hold };
+        self.len += 1;
+    }
+
+    /// 글자를 가운데에 맞춰 놓는다. `side`가 있으면 왼쪽 끝에 그 키를, 오른쪽 끝에 지우기를 둔다.
+    fn chars(&mut self, row: usize, line: &str, side: Option<Code>) {
+        let margin = (COLUMNS - line.chars().count() as f32) / 2.0;
+        if let Some(code) = side {
+            self.put(row, 0.0, margin, code, &[]);
+        }
+        for (i, c) in line.chars().enumerate() {
+            self.put(row, margin + i as f32, 1.0, Code::Char(c), hold(c));
+        }
+        if side.is_some() {
+            self.put(row, COLUMNS - margin, margin, Code::Delete, &[]);
+        }
+    }
+
+    fn bottom(&mut self, row: usize, kind: Kind) {
+        const STOPS: &[&str] = &[",", "?", "!", "…", "~", ":"];
+        const DOMAINS: &[&str] = &[".com", ".co.kr", ".net", ".org", ",", "_"];
+        let letters = matches!(self.layer, Layer::Letters(_));
+        let first = match letters {
+            true if kind.numeric() => Code::Layer(Layer::Pad),
+            true => Code::Layer(Layer::Symbols),
+            false => Code::Letters,
+        };
+        let extra = match kind {
+            Kind::Email if letters => Some('@'),
+            Kind::Url if letters => Some('/'),
+            _ => None,
+        };
+        let stops = if matches!(kind, Kind::Email | Kind::Url) { DOMAINS } else { STOPS };
+        self.put(row, 0.0, 1.5, first, &[]);
+        self.put(row, 1.5, 1.0, if letters { Code::Language } else { Code::Layer(Layer::Emoji) }, &[]);
+        self.put(row, 2.5, 1.0, Code::Voice, &[]);
+        match extra {
+            Some(c) => {
+                self.put(row, 3.5, 1.0, Code::Char(c), &[]);
+                self.put(row, 4.5, 3.0, Code::Space, &[]);
+            }
+            None => self.put(row, 3.5, 4.0, Code::Space, &[]),
+        }
+        self.put(row, 7.5, 1.0, Code::Char('.'), stops);
+        self.put(row, 8.5, 1.5, Code::Enter, &[]);
+    }
+
+    fn voice(&mut self, kind: Kind) {
+        const WIDTH: f32 = 1.7;
+        for (i, c) in ".,?!~".chars().enumerate() {
+            let hold: &[&str] = if c == '.' { &["…", ":"] } else { &[] };
+            self.put(2, i as f32 * WIDTH, WIDTH, Code::Char(c), hold);
+        }
+        self.put(2, 8.5, 1.5, Code::Delete, &[]);
+        self.put(3, 0.0, 1.5, if kind.numeric() { Code::Layer(Layer::Pad) } else { Code::Letters }, &[]);
+        self.put(3, 1.5, 7.0, Code::Space, &[]);
+        self.put(3, 8.5, 1.5, Code::Enter, &[]);
+    }
+
+    /// 숫자판. 오른쪽 줄에는 지우기, 자주 쓰는 기호, 글자 판, 엔터를 둔다.
+    fn pad(&mut self, kind: Kind) {
+        const WIDTH: f32 = 2.7;
+        const SIDE: f32 = 3.0 * WIDTH;
+        let (last, sign, hold): (_, _, &[&str]) = match kind {
+            Kind::Phone => ("*0#", '+', &["-", "(", ")", ",", ";"]),
+            Kind::Date => (":0/", '-', &["."]),
+            _ => (",0.", '-', &["+", "*", "/", "="]),
+        };
+        for (row, line) in ["123", "456", "789", last].into_iter().enumerate() {
+            for (i, c) in line.chars().enumerate() {
+                self.put(row, i as f32 * WIDTH, WIDTH, Code::Char(c), &[]);
+            }
+        }
+        self.put(0, SIDE, COLUMNS - SIDE, Code::Delete, &[]);
+        self.put(1, SIDE, COLUMNS - SIDE, Code::Char(sign), hold);
+        self.put(2, SIDE, COLUMNS - SIDE, Code::Letters, &[]);
+        self.put(3, SIDE, COLUMNS - SIDE, Code::Enter, &[]);
+    }
+}
+
+/// shift를 누르고 적는 글자. 바뀌지 않는 글자는 그대로다.
+pub fn shifted(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        // ß처럼 대문자가 여러 글자인 것은 그대로 둔다.
+        (Some(upper), None) if upper != c => upper,
+        _ => hangul::doubled(c),
+    }
+}
+
+/// 글자를 길게 누르면 고를 수 있는 글. 두벌식과 QWERTY에서 같은 자리에는 같은 숫자와 기호를 둔다.
+fn hold(c: char) -> &'static [&'static str] {
+    match c {
+        'q' => &["1"],
+        'w' => &["2"],
+        'e' => &["3", "é", "è", "ê", "ë", "ē"],
+        'r' => &["4"],
+        't' => &["5"],
+        'y' => &["6", "ý", "ÿ"],
+        'u' => &["7", "ú", "ù", "û", "ü"],
+        'i' => &["8", "í", "ì", "î", "ï"],
+        'o' => &["9", "ó", "ò", "ô", "ö", "õ", "ø", "œ"],
+        'p' => &["0"],
+        'a' => &["@", "á", "à", "â", "ä", "ã", "å", "æ"],
+        's' => &["#", "ß", "ś", "š"],
+        'd' => &["$"],
+        'f' => &["_"],
+        'g' => &["&"],
+        'h' => &["-"],
+        'j' => &["+"],
+        'k' => &["("],
+        'l' => &[")", "ł"],
+        'z' => &["*", "ž", "ź", "ż"],
+        'x' => &["\""],
+        'c' => &["'", "ç", "ć", "č"],
+        'v' => &[":"],
+        'b' => &[";"],
+        'n' => &["!", "ñ", "ń"],
+        'm' => &["?"],
+        'ㅂ' => &["1", "ㅃ"],
+        'ㅈ' => &["2", "ㅉ"],
+        'ㄷ' => &["3", "ㄸ"],
+        'ㄱ' => &["4", "ㄲ"],
+        'ㅅ' => &["5", "ㅆ"],
+        'ㅛ' => &["6"],
+        'ㅕ' => &["7"],
+        'ㅑ' => &["8"],
+        'ㅐ' => &["9", "ㅒ"],
+        'ㅔ' => &["0", "ㅖ"],
+        'ㅁ' => &["@"],
+        'ㄴ' => &["#"],
+        'ㅇ' => &["₩"],
+        'ㄹ' => &["_"],
+        'ㅎ' => &["&"],
+        'ㅗ' => &["-"],
+        'ㅓ' => &["+"],
+        'ㅏ' => &["("],
+        'ㅣ' => &[")"],
+        'ㅋ' => &["*"],
+        'ㅌ' => &["\""],
+        'ㅊ' => &["'"],
+        'ㅍ' => &[":"],
+        'ㅠ' => &[";"],
+        'ㅜ' => &["!"],
+        'ㅡ' => &["?"],
+        '-' => &["_", "~"],
+        '+' => &["="],
+        '/' => &["\\"],
+        '(' => &["[", "{", "<"],
+        ')' => &["]", "}", ">"],
+        '₩' => &["$", "€", "¥", "£"],
+        '"' => &["“", "”"],
+        '\'' => &["‘", "’"],
+        '*' => &["※", "★"],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KINDS: [Kind; 8] =
+        [Kind::Text, Kind::Email, Kind::Url, Kind::Password, Kind::Pin, Kind::Number, Kind::Phone, Kind::Date];
+
+    fn boards() -> impl Iterator<Item = Board> {
+        let layers = [
+            Layer::Letters(Language::Hangul),
+            Layer::Letters(Language::Latin),
+            Layer::Symbols,
+            Layer::More,
+            Layer::Pad,
+            Layer::Emoji,
+            Layer::Voice,
+        ];
+        layers.into_iter().flat_map(|layer| {
+            KINDS.into_iter().flat_map(move |kind| [false, true].map(|numbers| Board::new(layer, kind, numbers)))
+        })
+    }
+
+    #[test]
+    fn keys_stay_inside_and_never_overlap() {
+        for board in boards() {
+            let keys = board.keys();
+            for (i, key) in keys.iter().enumerate() {
+                let Rect { x, y, w, h } = key.rect;
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= 1.0001 && y + h <= 1.0001, "{:?} {key:?}", board.layer);
+                for other in &keys[..i] {
+                    let o = other.rect;
+                    let apart = x + w <= o.x + 1e-4 || o.x + o.w <= x + 1e-4 || y + h <= o.y + 1e-4;
+                    assert!(apart || o.y + o.h <= y + 1e-4, "{key:?} {other:?}");
+                    assert_ne!(key.code, other.code, "{:?}", board.layer);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_point_finds_the_nearest_key() {
+        for board in boards().filter(|board| !matches!(board.layer, Layer::Emoji | Layer::Voice)) {
+            for i in 0..=60 {
+                for j in 0..=40 {
+                    let (x, y) = (i as f32 / 60.0, j as f32 / 40.0);
+                    let key = board.at(x, y).unwrap();
+                    let Rect { x: left, y: top, w, h } = key.rect;
+                    assert!(top - 1e-6 <= y && y <= top + h + 1e-6, "({x}, {y}) {key:?}");
+                    let gap = |left: f32, w: f32| (left - x).max(x - left - w);
+                    let row = board.keys().iter().filter(|other| other.rect.y == top);
+                    assert!(row.map(|k| gap(k.rect.x, k.rect.w)).all(|other| gap(left, w) <= other), "({x}, {y})");
+                }
+            }
+            for key in board.keys() {
+                let (x, y) = key.rect.center();
+                assert_eq!(board.at(x, y), Some(key));
+            }
+        }
+    }
+
+    #[test]
+    fn the_margins_belong_to_the_outer_letters() {
+        let board = Board::new(Layer::Letters(Language::Latin), Kind::Text, false);
+        assert_eq!(board.at(0.0, 0.37).unwrap().code, Code::Char('a'));
+        assert_eq!(board.at(1.0, 0.37).unwrap().code, Code::Char('l'));
+        // 판의 밖으로 나간 손가락도 가장 가까운 키를 누른다.
+        assert_eq!(board.at(-0.2, -0.3).unwrap().code, Code::Char('q'));
+    }
+
+    #[test]
+    fn the_emoji_list_is_left_to_the_view() {
+        let board = Board::new(Layer::Emoji, Kind::Text, false);
+        assert_eq!(board.at(0.5, 0.4), None);
+        assert_eq!(board.at(0.95, 0.9).unwrap().code, Code::Delete);
+        let board = Board::new(Layer::Voice, Kind::Text, true);
+        assert_eq!((board.rows, board.at(0.5, 0.49)), (4, None));
+        assert_eq!(board.at(0.95, 0.51).unwrap().code, Code::Delete);
+    }
+
+    #[test]
+    fn each_kind_of_field_has_its_keys() {
+        let has = |layer, kind, c| Board::new(layer, kind, false).find(Code::Char(c)).is_some();
+        let latin = Layer::Letters(Language::Latin);
+        assert!(has(latin, Kind::Email, '@') && !has(latin, Kind::Text, '@'));
+        assert!(has(latin, Kind::Url, '/'));
+        assert!(has(Layer::Pad, Kind::Phone, '#') && has(Layer::Pad, Kind::Date, ':'));
+        assert!(has(Layer::Pad, Kind::Number, '.'));
+        let numbers = Board::new(latin, Kind::Password, true);
+        assert_eq!((numbers.rows, numbers.find(Code::Char('7')).unwrap().rect.y), (5, 0.0));
+    }
+
+    #[test]
+    fn printable_ascii_can_all_be_typed() {
+        let mut found = String::from(" ");
+        for board in boards() {
+            for key in board.keys() {
+                if let Code::Char(c) = key.code {
+                    found.extend([c, shifted(c)]);
+                }
+            }
+        }
+        for c in ' '..='~' {
+            assert!(found.contains(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn shift_changes_letters_only() {
+        assert_eq!(
+            ['q', 'é', 'ß', 'ㄱ', 'ㅐ', 'ㅏ', '1', 'œ'].map(shifted),
+            ['Q', 'É', 'ß', 'ㄲ', 'ㅒ', 'ㅏ', '1', 'Œ']
+        );
+    }
+}

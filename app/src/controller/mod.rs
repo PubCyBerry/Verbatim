@@ -22,6 +22,8 @@ use std::{
 use verbatim_core::{
     catalog::{self, Model},
     ipc::{Command, Event},
+    keys::Shared,
+    record::Keep,
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
@@ -30,6 +32,7 @@ use verbatim_engine::{error, followup::SpeakerLabeler, info};
 use self::{engine::Engine, recording::Recording, session::Sessions};
 use crate::{
     files::ModelFiles,
+    learned::Learned,
     platform::{self, Dirs},
     prefs::Prefs,
     records::Records,
@@ -44,6 +47,7 @@ pub struct Controller {
     pub dirs: Dirs,
     prefs: Prefs,
     records: Mutex<Records>,
+    learned: Learned,
     sessions: Mutex<Sessions>,
     /// `sessions`에서 기다리던 일이 끝났을 수 있음을 알린다.
     settled: Condvar,
@@ -89,6 +93,7 @@ impl Controller {
     pub fn start(dirs: Dirs, app_version: &str) -> &'static Self {
         let prefs = Prefs::open(&dirs.files, app_version);
         let records = Mutex::new(Records::open(&dirs.files));
+        let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
@@ -100,6 +105,7 @@ impl Controller {
             dirs,
             prefs,
             records,
+            learned,
             sessions: Mutex::default(),
             settled: Condvar::new(),
             files,
@@ -117,6 +123,8 @@ impl Controller {
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
         controller.show_dictionary();
+        controller.pause_learning();
+        controller.save_learned();
         controller.tidy_records();
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
@@ -270,7 +278,11 @@ impl Controller {
                 restored.unwrap_or_else(|_| self.view.notice("기록을 되돌리지 못했습니다"));
                 self.show_records();
             }
-            Command::ClearRecords => self.clear_records(),
+            Command::ClearRecords => {
+                self.clear_records();
+                self.forget_words();
+            }
+            Command::ForgetWords => self.forget_words(),
             Command::Search(query) => {
                 let found = self.records.lock().unwrap().search(&query);
                 self.view.answer(Event::Found(found));
@@ -337,7 +349,11 @@ impl Controller {
             self.save_settings(&after);
         }
         if after.keep != before.keep {
+            self.pause_learning();
             self.tidy_records();
+            if after.keep == Keep::Never {
+                self.forget_words();
+            }
         }
         let threads_changed = after.threads != before.threads;
         if after.diarize != before.diarize || threads_changed {
@@ -358,6 +374,36 @@ impl Controller {
                 self.reload();
             }
         }
+    }
+
+    /// 음성 키보드의 자판이 배운 것. 자판과 함께 쓴다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn learned(&self) -> Shared {
+        self.learned.memory.clone()
+    }
+
+    /// 자판이 배운 것을 저장한다. 저장하지 못한 것은 다음에 다시 저장하므로 알리지 않는다.
+    pub fn save_learned(&self) {
+        let _ = self.learned.save();
+        self.show_learned();
+    }
+
+    fn show_learned(&self) {
+        let learned = self.learned.memory.has_words();
+        self.view.update(|s| s.learned = learned);
+    }
+
+    /// 기록을 두지 않으면 낱말도 배우지 않는다.
+    fn pause_learning(&self) {
+        self.learned.memory.pause(self.view.settings().keep == Keep::Never);
+    }
+
+    fn forget_words(&self) {
+        self.learned.memory.forget_words();
+        if self.learned.save().is_err() {
+            self.view.notice("배운 낱말을 지우지 못했습니다. 다시 지워 주세요");
+        }
+        self.show_learned();
     }
 
     fn save_settings(&self, settings: &Settings) {

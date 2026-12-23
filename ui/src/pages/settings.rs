@@ -21,8 +21,9 @@ pub fn SettingsPage() -> impl IntoView {
     let language = store.settings(|s| catalog::language_label(s.language.as_deref()).to_owned());
     let keep = store.settings(|s| s.keep);
     let keyboard = store.watch(|s| s.keyboard);
-    let (choosing_language, choosing_keep, clearing) =
-        (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    let learned = store.watch(|s| s.learned);
+    let (choosing_language, choosing_keep) = (RwSignal::new(false), RwSignal::new(false));
+    let (clearing, forgetting) = (RwSignal::new(false), RwSignal::new(false));
     let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
     view! {
         <section class="page">
@@ -58,6 +59,15 @@ pub fn SettingsPage() -> impl IntoView {
                         })
                         on_press=|| bridge::send(Command::SetUpKeyboard)
                     />
+                    <SwitchRow
+                        title="숫자 줄"
+                        detail="자판의 맨 위에 숫자를 둡니다"
+                        checked=store.settings(|s| s.number_row)
+                        on_change=|on| bridge::change(Change::NumberRow(on))
+                    />
+                    <Show when=move || learned.get()>
+                        <Row title="배운 낱말 지우기" on_press=move || forgetting.set(true) />
+                    </Show>
                 </Section>
             </Show>
             <Section title="기록">
@@ -81,9 +91,16 @@ pub fn SettingsPage() -> impl IntoView {
         <Confirm
             open=clearing
             title="기록을 모두 지울까요?"
-            text="받아쓴 글과 사용량을 모두 지웁니다. 되돌릴 수 없습니다."
+            text="받아쓴 글과 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
             action="모두 지우기"
             on_confirm=|| bridge::send(Command::ClearRecords)
+        />
+        <Confirm
+            open=forgetting
+            title="배운 낱말을 지울까요?"
+            text="음성 키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
+            action="지우기"
+            on_confirm=|| bridge::send(Command::ForgetWords)
         />
     }
 }

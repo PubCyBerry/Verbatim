@@ -28,8 +28,10 @@ pub enum Command {
     DeleteRecord(u64),
     /// 마지막에 지운 기록을 되돌린다.
     RestoreRecord,
-    /// 기록과 사용량을 모두 지운다.
+    /// 기록과 사용량, 배운 낱말을 모두 지운다.
     ClearRecords,
+    /// 음성 키보드의 자판이 배운 낱말을 모두 지운다.
+    ForgetWords,
     /// 글에 이 말이 들어 있는 기록을 찾는다. [`Event::Found`]로 답한다.
     Search(String),
     /// 화자에게 이름을 붙인다. 이름이 비어 있으면 붙인 이름을 지운다.

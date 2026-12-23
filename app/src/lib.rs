@@ -7,6 +7,7 @@ mod audio;
 mod autotest;
 mod controller;
 mod files;
+mod learned;
 mod platform;
 mod prefs;
 mod records;
