@@ -919,19 +919,19 @@ main::after {
   margin: 0 auto;
 }
 
-/* 막대 아래로 지나가는 글을 바탕색으로 흐린다. */
+/* 막대 아래로 지나가는 글을 바탕색으로 흐린다. 막대보다 화면이 넓어도 옆의 글까지 흐리도록 화면의 폭을 다 덮는다. 한쪽만
+   가려진 화면에서는 막대가 가운데에서 비켜 있다. */
 .dock::before {
   position: absolute;
   z-index: -1;
-  inset: calc(-1 * var(--s8)) calc(-1 * var(--s4)) calc(-1 * var(--inset-bottom) - var(--s3));
+  --aside: calc((var(--inset-left) - var(--inset-right)) / 2);
+  top: calc(-1 * var(--s8));
+  right: calc(50% - 50vw + var(--aside));
+  bottom: calc(-1 * var(--inset-bottom) - var(--s3));
+  left: calc(50% - 50vw - var(--aside));
   background: linear-gradient(transparent, var(--canvas) 45%);
   content: "";
   pointer-events: none;
-}
-
-/* 막대보다 화면이 넓으면 막대 옆의 글도 흐린다. */
-@media (min-device-width: 600px) and (min-device-height: 600px) {
-  .dock::before { right: calc(50% - 50vw); left: calc(50% - 50vw); }
 }
 
 .tabs {
