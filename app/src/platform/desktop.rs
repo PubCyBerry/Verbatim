@@ -63,6 +63,8 @@ fn extras(arguments: impl Iterator<Item = String>) -> Extras {
 
 pub fn match_theme() {}
 
+pub fn match_text_size() {}
+
 pub fn keyboard_setup() -> Setup {
     Setup::Unsupported
 }

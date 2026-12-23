@@ -28,9 +28,13 @@ const AWAY: f32 = 96.0;
 /// 치운 알림이 화면 밖으로 나가기까지의 거리(CSS px).
 const OUT: f32 = 420.0;
 
+/// 알림을 보여 줄 자리. 화면과 그 위에 여는 창마다 하나씩 있고, 맨 위에 있는 것만 `top`이 켜져 있다.
+///
+/// `<dialog>`가 열려 있으면 그 바깥은 가려지고 눌리지도 않으므로 알림을 창 안에 그려야 한다.
 #[component]
-pub fn Toasts() -> impl IntoView {
+pub fn Toasts(#[prop(into)] top: Signal<bool>) -> impl IntoView {
     let toast = store().toast;
+    let mine = Memo::new(move |_| toast.get().filter(|_| top.get()));
     let (card, text) = (NodeRef::<Div>::new(), NodeRef::<Div>::new());
     let slider = StoredValue::new_local(None::<Slider>);
     let finger = StoredValue::new_local(Finger::default());
@@ -55,7 +59,7 @@ pub fn Toasts() -> impl IntoView {
         timer.set_value(time.and_then(|time| set_timeout_with_handle(move || toast.set(None), time).ok()));
     };
     Effect::new(move |before: Option<bool>| {
-        let shown = toast.with(Option::is_some);
+        let shown = mine.with(Option::is_some);
         wait(shown.then_some(STAY));
         if shown {
             slide(&|slider| slider.put(0.0));
@@ -68,7 +72,7 @@ pub fn Toasts() -> impl IntoView {
         shown
     });
     // 사라지는 동안에도 글을 보여 준다.
-    let last = Memo::new(move |last: Option<&_>| toast.get().or_else(|| last.cloned().flatten()));
+    let last = Memo::new(move |last: Option<&_>| mine.get().or_else(|| last.cloned().flatten()));
     let undo = move || {
         bridge::send(Command::RestoreRecord);
         toast.set(None);
@@ -115,7 +119,7 @@ pub fn Toasts() -> impl IntoView {
         });
     };
     view! {
-        <div class="toast" role="status" class:shown=move || toast.with(Option::is_some)>
+        <div class="toast" role="status" class:shown=move || mine.with(Option::is_some)>
             <div
                 class="card t-label"
                 node_ref=card

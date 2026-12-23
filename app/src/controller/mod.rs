@@ -24,7 +24,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     keyboard::Field,
     keys::Shared,
-    record::Keep,
+    record::{Keep, Source},
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
@@ -269,7 +269,7 @@ impl Controller {
         match command {
             Command::Start { resume } => self.start_microphone(resume),
             Command::Stop => self.stop(),
-            Command::Discard => self.discard(),
+            Command::Discard => self.discard(Source::App),
             Command::Change(change) => self.change([change]),
             Command::OpenRecord(id) => {
                 if let Some(record) = self.records.lock().unwrap().load(id) {

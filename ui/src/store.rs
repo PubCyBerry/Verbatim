@@ -27,6 +27,8 @@ pub struct Store {
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
     pub found: RwSignal<Option<Vec<u64>>>,
     pub toast: RwSignal<Option<Toast>>,
+    /// 화면 위에 열려 있는 창. 끝이 맨 위의 것이다.
+    pub windows: RwSignal<Vec<RwSignal<bool>>>,
     pub look: RwSignal<Look>,
     /// 홈에서 마지막으로 보여 준 값. 다시 열었을 때 달라진 값만 움직인다.
     pub shown: StoredValue<Shown>,
@@ -72,6 +74,7 @@ impl Store {
             record: RwSignal::default(),
             found: RwSignal::default(),
             toast: RwSignal::default(),
+            windows: RwSignal::default(),
             look: RwSignal::default(),
             shown: StoredValue::default(),
         }

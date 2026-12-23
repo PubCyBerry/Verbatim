@@ -7,7 +7,7 @@ use std::sync::{
 
 use verbatim_core::{
     catalog::{self, Model, NpuSpec},
-    download::Watch,
+    download::{Reason, Watch},
     fmt,
     settings::Change,
     state::{Engine, FileState, State, Transfer, WordSource},
@@ -133,7 +133,7 @@ impl Controller {
                 Err(_) if cancel.load(Ordering::Relaxed) => {}
                 Err(e) => {
                     error!("Verbatim", "transfer of {} failed: {e}", item.key());
-                    self.view.notice(e.to_string());
+                    self.view.notice(Reason::of(&*e).text());
                 }
             }
         });

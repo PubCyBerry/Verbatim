@@ -8,7 +8,7 @@ use std::{
 
 use verbatim_core::{
     catalog::{Model, NpuSpec},
-    download::{Result, Watch, fetch, size},
+    download::{Failure, Reason, Result, Watch, fetch, size},
     inflate::{inflate_raw, sha256},
     state::FileState,
 };
@@ -16,7 +16,7 @@ use verbatim_engine::{error, vad};
 
 use crate::platform;
 
-const BAD_CHECKSUM: &str = "파일 검증(SHA-256)에 실패해 받은 파일을 지웠습니다";
+const BAD_CHECKSUM: &str = "the SHA-256 is wrong";
 
 pub struct ModelFiles {
     /// 모델을 두는 폴더. `/sdcard/Android/data/dev.verbatim.demo/files/models`
@@ -89,7 +89,7 @@ impl ModelFiles {
         watch.verifying(model.size_bytes);
         if sha256(File::open(&part)?, || watch.keep_going())? != model.sha256 {
             fs::remove_file(&part)?;
-            return Err(BAD_CHECKSUM.into());
+            return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
         }
         fs::rename(&part, self.path(model))?;
         Ok(())
@@ -110,7 +110,7 @@ impl ModelFiles {
             let actual = inflate_raw(File::open(&part)?, output, source.size_bytes, || watch.keep_going())?;
             if actual != source.sha256 || size(&unpacked) != source.size_bytes {
                 fs::remove_file(&part)?;
-                return Err(BAD_CHECKSUM.into());
+                return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
             }
             fs::rename(&unpacked, dir.join(npu.file_name))?;
             fs::remove_file(&part)?;

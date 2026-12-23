@@ -84,7 +84,8 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         controller.labels_speakers()
     );
     let playback = Playback::new(pcm, run.realtime);
-    let last = last_segment(controller);
+    let words = || if run.keyboard { controller.view.typed() } else { controller.view.segments() };
+    let last = words().iter().map(|s| s.id).max();
     if run.keyboard {
         controller.view.wait_for_keyboard(KEYBOARD_WAIT).ok_or("the voice keyboard did not open")?;
         platform::play_on_keyboard(playback);
@@ -97,7 +98,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         !s.recording && s.pending_finals == 0 && !segments.iter().any(|s| s.aligning || s.labeling)
     });
     // 이어 붙인 기록에는 사용자가 말한 글이 있을 수 있고, 그 글은 로그에 적으면 안 된다.
-    let mut segments = controller.view.segments();
+    let mut segments = words();
     segments.retain(|s| Some(s.id) > last);
     segments.iter().for_each(report);
     let total = |value: fn(&Segment) -> u64| segments.iter().map(value).sum::<u64>();
@@ -120,11 +121,6 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
     Ok(())
-}
-
-/// 화면에 있는 마지막 구간의 번호.
-fn last_segment(controller: &Controller) -> Option<i32> {
-    controller.view.segments().iter().map(|s| s.id).max()
 }
 
 /// 구간 하나의 결과.
@@ -204,6 +200,7 @@ mod tests {
     use verbatim_core::{
         catalog::{self, Model},
         ipc::Command,
+        record::Source,
         settings::Change,
         state::Engine,
     };
@@ -281,7 +278,7 @@ mod tests {
         say(controller, Sample::Ko10, false);
         assert!(controller.listen_for_keyboard(true, Some(Playback::new(samples::pcm(Sample::En26), true))));
         assert_eq!(controller.view.read(|s| s.pending_finals), 1, "the first dictation is still being transcribed");
-        controller.discard();
+        controller.discard(Source::Keyboard);
         wait(controller);
         assert_eq!(controller.saved_records().len(), 1);
         let segment = first(controller).segments.remove(0);

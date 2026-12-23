@@ -1,6 +1,6 @@
 //! 화면이 꺼지거나 다른 앱으로 넘어가도 이어 가는 일.
 
-use crate::state::{Segment, State, Transfer};
+use crate::state::{Segment, SegmentState, State, Transfer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
@@ -13,7 +13,7 @@ pub struct Work {
 }
 
 impl Work {
-    /// 음성 키보드가 하는 받아쓰기는 넣지 않는다. 키보드는 시스템이 실행해 두고, 가려지면 듣기를 멈춘다.
+    /// `segments`는 앱의 화면에 있는 구간. 음성 키보드가 하는 받아쓰기는 넣지 않는다. 키보드는 시스템이 실행해 두고, 가려지면 듣기를 멈춘다.
     pub fn of(state: &State, segments: &[Segment]) -> Self {
         let files = state.models.iter().flat_map(|m| [Some(m.file), m.npu.as_ref().map(|npu| npu.file)]).flatten();
         let transfers: Vec<Transfer> = files.filter_map(|file| file.transfer).collect();
@@ -21,8 +21,9 @@ impl Work {
         let percent = || (sum(|t| t.done_bytes) * 100 / sum(|t| t.total_bytes).max(1)).min(100) as u8;
         Self {
             listening: state.dictating() && !state.replaying,
-            transcribing: !state.typing()
-                && (state.replaying || state.pending_finals > 0 || segments.iter().any(|s| s.aligning || s.labeling)),
+            transcribing: state.transcribing()
+                || (state.replaying && !state.typing())
+                || segments.iter().any(|s| s.state == SegmentState::Queued || s.aligning || s.labeling),
             receiving: (!transfers.is_empty()).then(percent),
         }
     }
@@ -53,7 +54,7 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
+    use crate::{record::Source, settings::Settings};
 
     #[test]
     fn an_app_that_only_shows_a_screen_has_no_work() {
@@ -70,6 +71,10 @@ mod tests {
         assert_eq!(Work::of(&state, &[]).title(), "전사 중");
         state.pending_finals = 0;
         assert!(Work::of(&state, &[Segment { aligning: true, ..Segment::default() }]).transcribing);
+        // 앱의 전사가 남아 있는데 음성 키보드로 말하기 시작했다.
+        (state.by, state.recording, state.pending_finals) = (Source::Keyboard, true, 1);
+        assert!(Work::of(&state, &[]).idle());
+        assert!(Work::of(&state, &[Segment { state: SegmentState::Queued, ..Segment::default() }]).transcribing);
     }
 
     #[test]

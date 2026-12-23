@@ -421,7 +421,7 @@ ul {
   padding: var(--s3) var(--s4);
 }
 
-.row > .value { max-width: 76%; color: var(--ink-2); text-align: right; }
+.row > .value { max-width: 64%; color: var(--ink-2); text-align: right; }
 .row > .grow > .detail { display: block; }
 .row > .grow > .meta + .meta { margin-top: 2px; }
 .row > .spinner { color: var(--ink-3); }
@@ -1108,6 +1108,13 @@ dialog::backdrop { background: none; }
   pointer-events: none;
   transform: translateY(20px) scale(0.94);
   transition: opacity var(--fade-out), transform var(--glide);
+}
+
+/* 창의 버튼은 아래쪽에 있으므로 창 안의 알림은 위에서 내려온다. */
+dialog > .toast {
+  top: calc(var(--inset-top) + var(--s4));
+  bottom: auto;
+  transform: translateY(-20px) scale(0.94);
 }
 
 .toast.shown {

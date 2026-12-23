@@ -94,7 +94,7 @@ enum Face {
 fn Pill(wide: Memo<bool>) -> impl IntoView {
     let (store, nav) = (store(), nav());
     let recording = store.watch(State::dictating);
-    let transcribing = store.watch(|s| s.pending_finals > 0);
+    let transcribing = store.watch(State::transcribing);
     let engine = store.watch(|s| s.engine.clone());
     let loading = Memo::new(move |_| engine.with(|engine| matches!(engine, Engine::Loading { .. })));
 
@@ -111,8 +111,8 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             bridge::send(Command::Start { resume: wide.get_untracked() });
             bridge::feel(Haptic::Start);
             starting.set(true);
+            // 받아쓰는 화면은 듣기 시작했다는 답이 오면 열린다(app.rs). 마이크 권한이 없으면 시작하지 못한다.
             set_timeout(move || starting.set(false), STARTING);
-            nav.open(Page::Dictation);
             true
         }
         Engine::Loading { .. } => {
@@ -156,6 +156,12 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     };
 
     let discarding = RwSignal::new(false);
+    // 묻는 동안 듣기가 끝나면 글이 이미 저장되므로 버릴 것이 없다.
+    Effect::new(move || {
+        if !recording.get() {
+            discarding.set(false);
+        }
+    });
     let discard = move || {
         bridge::send(Command::Discard);
         nav.drop_back();

@@ -206,7 +206,7 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{record::Source, settings::Settings, state::Session};
+    use crate::{record::Source, settings::Settings};
 
     fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
         Segment { id, state, text: text.to_owned(), ..Segment::default() }
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(reason(&state, true), ("모델을 여는 중입니다", false));
         state.recording = true;
         assert_eq!(reason(&state, true), ("앱에서 받아쓰는 중입니다", false));
-        state.session = Some(Session { source: Source::Keyboard, ..Session::default() });
+        state.by = Source::Keyboard;
         assert_eq!(Face::of(&state, true), Face::Listening { since: 0 });
         (state.recording, state.pending_finals) = (false, 1);
         assert_eq!(Face::of(&state, true), Face::Transcribing);

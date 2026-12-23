@@ -72,10 +72,15 @@ fn app() -> &'static App {
 
 /// UI 스레드에서 실행한다. `run`이 받는 객체는 activity다. activity가 없으면 실행하지 않는다.
 fn on_ui_thread(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<()> + Send + 'static) {
+    on_webview(|env, activity, _| run(env, activity));
+}
+
+/// [`on_ui_thread`]와 같고, `run`은 WebView도 받는다.
+fn on_webview(run: impl FnOnce(&mut JNIEnv, &JObject, &JObject) -> JniResult<()> + Send + 'static) {
     let Some(window) = WINDOW.lock().unwrap().clone() else { return };
     let posted = window.with_webview(move |webview| {
-        webview.jni_handle().exec(move |env, activity, _| {
-            if let Err(e) = run(env, activity) {
+        webview.jni_handle().exec(move |env, activity, webview| {
+            if let Err(e) = run(env, activity, webview) {
                 error!("Verbatim", "{}", describe(env, e));
             }
         });
@@ -258,6 +263,21 @@ fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
 /// 시스템의 화면 모드가 바뀌어도 activity를 다시 만들지 않으므로 처음 정해진 색이 남는다.
 pub fn match_theme() {
     on_ui_thread(match_system_bars);
+}
+
+/// 글자의 크기를 시스템 설정에 맞춘다.
+///
+/// WebView는 만들 때의 크기만 읽는다. 설정이 바뀌어도 activity를 다시 만들지 않으므로 직접 고친다.
+pub fn match_text_size() {
+    on_webview(|env, activity, webview| {
+        let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+        let signature = "()Landroid/content/res/Configuration;";
+        let configuration = env.call_method(&resources, "getConfiguration", signature, &[])?.l()?;
+        let scale = env.get_field(&configuration, "fontScale", "F")?.f()?;
+        let settings = env.call_method(webview, "getSettings", "()Landroid/webkit/WebSettings;", &[])?.l()?;
+        let percent = JValue::Int((scale * 100.0).round() as i32);
+        env.call_method(&settings, "setTextZoom", "(I)V", &[percent])?.v()
+    });
 }
 
 fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {

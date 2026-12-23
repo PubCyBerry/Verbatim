@@ -318,9 +318,11 @@ pub struct State {
     pub npu: Option<String>,
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
     pub npu_blocked: bool,
-    /// 지금 받아쓰고 있거나 방금 받아쓴 기록. 앱을 연 뒤 받아쓴 적이 없으면 `None`.
+    /// 앱에서 받아쓰고 있거나 방금 받아쓴 기록. 앱을 연 뒤 받아쓴 적이 없으면 `None`.
     pub session: Option<Session>,
     pub recording: bool,
+    /// 마지막으로 마이크를 켠 쪽.
+    pub by: Source,
     /// 듣기 시작한 시각(epoch ms).
     pub recording_since: u64,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
@@ -351,6 +353,7 @@ impl State {
             npu_blocked: false,
             session: None,
             recording: false,
+            by: Source::App,
             recording_since: 0,
             replaying: false,
             benchmarking: false,
@@ -384,7 +387,12 @@ impl State {
 
     /// 지금 받아쓰고 있거나 방금 받아쓴 글이 음성 키보드의 것인지 여부.
     pub fn typing(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.source == Source::Keyboard)
+        self.by == Source::Keyboard
+    }
+
+    /// 앱의 화면에서 받아쓴 글의 전사가 남아 있는지 여부.
+    pub fn transcribing(&self) -> bool {
+        self.pending_finals > 0 && !self.typing()
     }
 
     /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있다.

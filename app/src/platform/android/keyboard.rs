@@ -22,6 +22,7 @@ use verbatim_core::{
     fmt,
     ipc::{Event, Level},
     keyboard::{Edit, Face, Field, Setup, Typing},
+    record::Source,
     settings::Change,
     state::State,
 };
@@ -369,7 +370,7 @@ impl Keyboard {
 
     /// 이번에 말한 글을 입력란에서도 없앤다.
     fn discard(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        controller().discard();
+        controller().discard(Source::Keyboard);
         let Some(typing) = self.typing.take() else { return Ok(()) };
         self.type_text(env, vec![Edit::Compose(String::new())])?;
         let typed = typing.typed();

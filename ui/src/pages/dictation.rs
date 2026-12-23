@@ -25,7 +25,7 @@ use crate::{
 pub fn DictationPage() -> impl IntoView {
     let (store, nav) = (store(), nav());
     let recording = store.watch(State::dictating);
-    let working = store.watch(|s| s.dictating() || s.pending_finals > 0);
+    let working = store.watch(|s| s.dictating() || s.transcribing());
     let session = store.watch(|s| s.session.clone().unwrap_or_default());
     let record = Memo::new(move |_| session.with(|s| s.record));
 

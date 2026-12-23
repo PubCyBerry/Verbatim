@@ -143,10 +143,10 @@ impl Controller {
         } else if current.is_some() {
             return false;
         }
+        // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
+        self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, self.next_segment.load(Ordering::Relaxed));
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
-        // 자동 시험의 글은 기록하지 않아도 화면에 보여 준다.
-        self.view.set_private(!take.saved && !take.replaying);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {
@@ -392,7 +392,7 @@ mod tests {
             controller.view.update(|s| s.recording = true);
             controller.stop_typing();
             assert_eq!(stop.load(Ordering::Relaxed), stopped);
-            controller.discard();
+            controller.discard(source);
             controller.view.update(|s| s.recording = false);
         }
     }

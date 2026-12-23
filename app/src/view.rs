@@ -25,7 +25,10 @@ pub struct View {
 
 struct Data {
     state: State,
+    /// 앱의 화면에 있는 구간.
     segments: Vec<Segment>,
+    /// 음성 키보드로 말한 구간. 화면에는 보내지 않는다.
+    typed: Vec<Segment>,
     /// 아직 보내지 않은 조각들의 입력 크기.
     levels: Vec<Level>,
     /// 상태에 넣지 않은 목록(기록, 사용량, 사전)을 보내는 이벤트. 바뀔 때마다 목록 전체를 보낸다.
@@ -38,8 +41,6 @@ struct Data {
     keyboard: Option<Listener>,
     /// 화면이 보이는지 여부. 가려진 동안에는 보내지 않고, 다시 보이면 모두 보낸다.
     visible: bool,
-    /// 구간이 비밀번호처럼 남기면 안 되는 입력란의 글인지 여부. 음성 키보드에만 보내고 화면에는 보내지 않는다.
-    private: bool,
     /// 운영체제에 알린, 화면이 가려져도 이어 가는 일.
     work: Work,
 }
@@ -53,14 +54,17 @@ impl Data {
     }
 
     fn send(&self, event: Event) {
+        self.send_to_keyboard(event.clone());
+        self.send_to_screen(event);
+    }
+
+    fn send_to_keyboard(&self, event: Event) {
         if let Some(keyboard) = &self.keyboard {
-            keyboard(event.clone());
+            keyboard(event);
         }
-        let event = match event {
-            Event::Segments(_) if self.private => Event::Segments(Vec::new()),
-            Event::Segment(_) if self.private => return,
-            event => event,
-        };
+    }
+
+    fn send_to_screen(&self, event: Event) {
         if let Some(screen) = self.shown() {
             // 화면이 사라졌으면 다시 열릴 때 전체 상태를 받는다.
             let _ = screen.send(event);
@@ -71,10 +75,10 @@ impl Data {
         if self.shown().is_none() {
             return;
         }
-        self.send(Event::Look(self.look));
-        self.send(Event::State(Box::new(self.state.clone())));
-        self.send(Event::Segments(self.segments.clone()));
-        self.lists.iter().for_each(|list| self.send(list.clone()));
+        self.send_to_screen(Event::Look(self.look));
+        self.send_to_screen(Event::State(Box::new(self.state.clone())));
+        self.send_to_screen(Event::Segments(self.segments.clone()));
+        self.lists.iter().for_each(|list| self.send_to_screen(list.clone()));
         for text in std::mem::take(&mut self.notices) {
             self.send(Event::Notice(text));
         }
@@ -92,10 +96,9 @@ impl Data {
 
 impl View {
     pub fn new(state: State) -> Self {
-        let (segments, levels, lists, look, notices, work) = Default::default();
-        let (screen, keyboard) = (None, None);
-        let (visible, private) = (false, false);
-        let data = Data { state, segments, levels, lists, look, notices, screen, keyboard, visible, private, work };
+        let (segments, typed, levels, lists, look, notices, work) = Default::default();
+        let (screen, keyboard, visible) = (None, None, false);
+        let data = Data { state, segments, typed, levels, lists, look, notices, screen, keyboard, visible, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -182,7 +185,7 @@ impl View {
 
     pub fn add_segment(&self, segment: Segment) {
         let mut data = self.lock();
-        data.send(Event::Segment(Box::new(segment.clone())));
+        data.send_to_screen(Event::Segment(Box::new(segment.clone())));
         data.segments.push(segment);
         self.changed.notify_all();
     }
@@ -193,7 +196,7 @@ impl View {
         let segment = data.segments.iter_mut().rfind(|s| s.id == id)?;
         edit(segment);
         let segment = segment.clone();
-        data.send(Event::Segment(Box::new(segment.clone())));
+        data.send_to_screen(Event::Segment(Box::new(segment.clone())));
         data.follow_work();
         self.changed.notify_all();
         Some(segment)
@@ -211,7 +214,7 @@ impl View {
             }
         }
         for segment in edited {
-            data.send(Event::Segment(Box::new(segment)));
+            data.send_to_screen(Event::Segment(Box::new(segment)));
         }
         data.follow_work();
         self.changed.notify_all();
@@ -220,24 +223,43 @@ impl View {
     pub fn drop_segment(&self, id: i32) {
         let mut data = self.lock();
         data.segments.retain(|s| s.id != id);
-        data.send(Event::Dropped(id));
+        data.send_to_screen(Event::Dropped(id));
         self.changed.notify_all();
     }
 
-    /// 앞으로 만드는 구간을 화면에 보내지 않을지 정한다. 구간이 없을 때 부른다.
-    pub fn set_private(&self, private: bool) {
-        self.lock().private = private;
+    /// 음성 키보드로 말한 구간이 생겼거나 바뀌었다.
+    pub fn type_segment(&self, segment: Segment) {
+        let mut data = self.lock();
+        data.send_to_keyboard(Event::Segment(Box::new(segment.clone())));
+        match data.typed.iter_mut().find(|s| s.id == segment.id) {
+            Some(known) => *known = segment,
+            None => data.typed.push(segment),
+        }
+        self.changed.notify_all();
     }
 
-    pub fn private(&self) -> bool {
-        self.lock().private
+    pub fn drop_typed(&self, id: i32) {
+        let mut data = self.lock();
+        data.typed.retain(|s| s.id != id);
+        data.send_to_keyboard(Event::Dropped(id));
+        self.changed.notify_all();
+    }
+
+    /// 음성 키보드로 말한 구간을 이 목록으로 바꾼다. 키보드는 이미 적은 글을 그대로 둔다.
+    pub fn set_typed(&self, typed: Vec<Segment>) {
+        self.lock().typed = typed;
+        self.changed.notify_all();
+    }
+
+    pub fn typed(&self) -> Vec<Segment> {
+        self.lock().typed.clone()
     }
 
     /// 구간을 모두 이 목록으로 바꾼다.
     pub fn set_segments(&self, segments: Vec<Segment>) {
         let mut data = self.lock();
         data.segments = segments;
-        data.send(Event::Segments(data.segments.clone()));
+        data.send_to_screen(Event::Segments(data.segments.clone()));
         data.follow_work();
         self.changed.notify_all();
     }
@@ -416,26 +438,31 @@ mod tests {
     }
 
     #[test]
-    fn private_words_reach_only_the_keyboard() {
+    fn what_is_typed_reaches_only_the_keyboard() {
         let view = visible_view();
         let (channel, events) = screen();
         view.attach(channel);
-        let typed = Arc::new(Mutex::new(0));
-        let count = typed.clone();
+        let typed = Arc::new(Mutex::new(Vec::new()));
+        let sink = typed.clone();
         view.set_keyboard(Some(Box::new(move |event| {
-            *count.lock().unwrap() += usize::from(matches!(event, Event::Segment(_)));
+            if let Event::Segment(segment) = event {
+                sink.lock().unwrap().push(segment.id);
+            }
         })));
-        view.set_private(true);
-        view.add_segment(Segment { id: 1, ..Segment::default() });
-        view.edit_segment(1, |s| s.text = "secret".to_owned());
+        view.add_segment(Segment { id: 0, ..Segment::default() });
+        view.type_segment(Segment { id: 1, ..Segment::default() });
+        view.type_segment(Segment { id: 1, text: "secret".to_owned(), ..Segment::default() });
+        view.edit_segment(0, |s| s.text = "app".to_owned());
         view.set_visible(false);
         view.set_visible(true);
-        assert_eq!(*typed.lock().unwrap(), 2);
+        assert_eq!(*typed.lock().unwrap(), [1, 1]);
         let shown = |event: &Event| match event {
-            Event::Segments(all) => !all.is_empty(),
-            event => matches!(event, Event::Segment(_)),
+            Event::Segments(all) => all.iter().any(|s| s.id == 1),
+            Event::Segment(segment) => segment.id == 1,
+            _ => false,
         };
         assert!(!events.lock().unwrap().iter().any(shown));
+        assert_eq!((view.segments().len(), view.typed().len()), (1, 1));
     }
 
     #[test]

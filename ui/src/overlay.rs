@@ -21,6 +21,8 @@ use crate::{
     drag::{Finger, Layer, SLOP, Slider},
     motion::{Motion, animate, on_mount, when_done},
     nav::nav,
+    store::store,
+    toast::Toasts,
     widgets::{Button, Icon, icon},
 };
 
@@ -48,6 +50,15 @@ fn Window(
     children: ChildrenFn,
 ) -> impl IntoView {
     nav().close_first(open);
+    let windows = store().windows;
+    let close = move || windows.update(|windows| windows.retain(|&window| window != open));
+    Effect::new(move || {
+        close();
+        if open.get() {
+            windows.update(|windows| windows.push(open));
+        }
+    });
+    on_cleanup(close);
     // 닫히는 모습을 다 보여 준 뒤에 없앤다.
     let shown = RwSignal::new(false);
     let dialog = NodeRef::<Dialog>::new();
@@ -88,6 +99,7 @@ fn Window(
             <dialog node_ref=dialog aria-label=label tabindex="-1" on:cancel=cancel>
                 <i class="scrim" on:click=move |_| open.set(false) />
                 {children.with_value(|children| children())}
+                <Toasts top=Signal::derive(move || windows.with(|windows| windows.last() == Some(&open))) />
             </dialog>
         </Show>
     }

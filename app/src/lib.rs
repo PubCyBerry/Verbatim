@@ -92,6 +92,7 @@ fn on_window_event(_: &Window, event: &WindowEvent) {
         WindowEvent::Resumed => controller().on_resumed(),
         WindowEvent::Focused(true) => {
             platform::match_theme();
+            platform::match_text_size();
             // 시스템의 창에서 키보드를 켜거나 고르고 돌아왔을 수 있다.
             controller().refresh_keyboard();
         }
