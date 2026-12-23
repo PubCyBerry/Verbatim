@@ -338,7 +338,7 @@ impl Scene {
         let shift = self.keys.shift();
         let (back, ink) = match key.code {
             Code::Enter if self.enter != Enter::Line => (theme.ink, theme.on_ink),
-            Code::Char(_) | Code::Stroke(_) | Code::Space => (theme.key, theme.ink),
+            Code::Char(_) | Code::Stroke(_) | Code::Space | Code::Domain => (theme.key, theme.ink),
             Code::Shift if shift != Shift::Off => (theme.key, theme.ink),
             _ => (theme.fill, theme.ink),
         };
@@ -376,8 +376,10 @@ impl Scene {
             // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
             Code::Skip => ("다음", 13.0),
             Code::Space => (language_name(self.keys.language()), 13.0),
+            Code::Layer(Layer::Symbols) if self.layer_of(key) == Some(Layer::More) => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
-            Code::Layer(Layer::More) => ("=\\<", 15.0),
+            Code::Layer(Layer::More) => ("1/2", 15.0),
+            Code::Domain => (".com", 14.0),
             Code::Layer(Layer::Pad) => ("123", 15.0),
             Code::Letters if self.keys.language() == Language::Latin => ("ABC", 15.0),
             Code::Letters => ("가", 17.0),
@@ -400,13 +402,14 @@ impl Scene {
         }
     }
 
-    /// 음성 판의 키인지 여부. 판이 바뀌는 동안에는 앞의 판의 키도 그린다.
-    fn board_is_voice(&self, key: &Key) -> bool {
+    /// 키가 있는 판. 판이 바뀌는 동안에는 앞의 판의 키도 그린다.
+    fn layer_of(&self, key: &Key) -> Option<Layer> {
         let board = self.keys.board();
-        if has(board, key) {
-            return board.layer == Layer::Voice;
-        }
-        self.old.as_ref().is_some_and(|old| old.layer == Layer::Voice)
+        if has(board, key) { Some(board.layer) } else { self.old.as_ref().map(|old| old.layer) }
+    }
+
+    fn board_is_voice(&self, key: &Key) -> bool {
+        self.layer_of(key) == Some(Layer::Voice)
     }
 
     fn draw_emojis(&self, canvas: &mut dyn Canvas, now: u64) {

@@ -253,6 +253,10 @@ impl Keyboard {
         let mut scene = Scene::new(controller().learned());
         scene.resize(shape);
         scene.set_theme(dark);
+        // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
+        let settings = controller().view.settings();
+        scene.set_number_row(settings.number_row);
+        scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, uptime());
         view::match_bar(env, service, dark)?;
         let buzzer = match Buzzer::new(env, service) {
             Ok(buzzer) => Some(buzzer),

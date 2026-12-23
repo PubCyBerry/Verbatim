@@ -195,7 +195,7 @@ pub enum Tap {
 impl Tap {
     fn key(code: Code) -> Self {
         match code {
-            Code::Char(_) | Code::Stroke(_) => Self::Letter,
+            Code::Char(_) | Code::Stroke(_) | Code::Domain => Self::Letter,
             Code::Delete => Self::Delete,
             _ => Self::Function,
         }
@@ -1760,6 +1760,7 @@ impl Scene {
             },
             Code::Stroke(c) => return keys::group(c).iter().collect::<String>(),
             Code::Skip => "다음 글자로",
+            Code::Domain => "닷컴",
             Code::Delete => "지우기",
             Code::Space => "띄어쓰기",
             Code::Enter => self.enter.name(),

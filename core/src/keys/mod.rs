@@ -297,9 +297,13 @@ impl Keys {
                 self.settle();
                 Press::Talk { since: now }
             }
-            Code::Char(_) | Code::Stroke(_) | Code::Skip | Code::Space | Code::Enter | Code::Language => {
-                Press::Tap { hold: hold(&key, now) }
-            }
+            Code::Char(_)
+            | Code::Stroke(_)
+            | Code::Skip
+            | Code::Space
+            | Code::Enter
+            | Code::Language
+            | Code::Domain => Press::Tap { hold: hold(&key, now) },
         };
         let (width, height) = self.size;
         self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, state });
@@ -645,7 +649,9 @@ impl Keys {
         self.board = if self.cheonjiin && layer == Layer::Letters(Language::Hangul) {
             Board::cheonjiin(self.editor.kind, numbers)
         } else {
-            Board::new(layer, self.editor.kind, numbers)
+            let board = Board::new(layer, self.editor.kind, numbers);
+            let symbols = matches!(layer, Layer::Symbols | Layer::More);
+            if symbols && self.language == Language::Latin { board.with_dollar() } else { board }
         };
     }
 
@@ -747,6 +753,10 @@ impl Keys {
                     self.sheet.lose();
                 }
             }
+            (Code::Domain, _) => {
+                self.end_word();
+                self.sheet.put(".com");
+            }
             (Code::Space, _) => self.space(just, now),
             (Code::Enter, _) => {
                 self.end_word();
@@ -760,7 +770,11 @@ impl Keys {
                     self.memory.lock().set_latin(latin);
                 }
                 self.shift = Shift::Off;
-                self.set_layer(Layer::Letters(if latin { Language::Latin } else { Language::Hangul }));
+                self.language = if latin { Language::Latin } else { Language::Hangul };
+                // 기호 판에서 누르면 그 판에 머문다. 돌아갈 글자 판과 `₩`의 자리만 바뀐다.
+                let layer = self.board.layer;
+                let stays = matches!(layer, Layer::Symbols | Layer::More);
+                self.set_layer(if stays { layer } else { Layer::Letters(self.language) });
             }
             _ => {}
         }

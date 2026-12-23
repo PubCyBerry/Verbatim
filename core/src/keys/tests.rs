@@ -383,6 +383,24 @@ fn a_long_press_opens_choices() {
 }
 
 #[test]
+fn the_symbol_board_follows_the_language() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.press(Code::Layer(Layer::Symbols));
+    phone.press(Code::Char('₩'));
+    // 기호 판에서 한/영을 바꾸면 그 판에 머물고, 돌아가면 바꾼 언어의 글자 판이다.
+    phone.press(Code::Language);
+    assert_eq!(phone.keys.board().layer, Layer::Symbols);
+    phone.press(Code::Char('$'));
+    phone.press(Code::Letters);
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Latin));
+    assert_eq!(phone.text(), "₩$");
+    let mut phone = Phone::open(0x11, 0, "verbatim");
+    phone.press(Code::Layer(Layer::Symbols));
+    phone.press(Code::Domain);
+    assert_eq!(phone.text(), "verbatim.com");
+}
+
+#[test]
 fn choices_stay_on_the_board() {
     let layers = [
         Layer::Letters(Language::Hangul),
@@ -394,7 +412,8 @@ fn choices_stay_on_the_board() {
     ];
     for layer in layers {
         for kind in [Kind::Text, Kind::Email, Kind::Number, Kind::Phone, Kind::Date] {
-            for key in Board::new(layer, kind, false).keys().iter().filter(|key| !key.hold.is_empty()) {
+            let boards = [false, true].map(|numbers| Board::new(layer, kind, numbers));
+            for key in boards.iter().flat_map(Board::keys).filter(|key| !key.hold.is_empty()) {
                 let popup = Popup::new(*key, 0);
                 let last = popup.first.x + popup.step * (popup.texts.len() - 1) as f32;
                 assert!(last >= -1e-3 && last + popup.first.w <= 1.001, "{key:?}");
