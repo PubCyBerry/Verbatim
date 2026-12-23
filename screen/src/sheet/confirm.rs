@@ -1,7 +1,6 @@
 //! 되돌릴 수 없는 일을 하기 전에 묻는 대화 상자.
 
 use verbatim_core::{
-    fmt,
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
@@ -51,9 +50,12 @@ impl Confirm {
                 Command::ForgetWords,
             ),
             Window::DeleteModel(model) => {
-                let size = fmt::bytes(model.size_bytes);
-                let text = format!("파일 {size}를 기기에서 지웁니다. 다시 쓰려면 새로 받아야 합니다.");
+                let text = data.state.delete_note(model);
                 (format!("{}을 지울까요?", model.title()), text, "지우기", Command::Delete(model))
+            }
+            Window::DeleteNpu(model) => {
+                let text = data.state.delete_npu_note(model);
+                ("NPU용 encoder를 지울까요?".to_owned(), text, "지우기", Command::DeleteNpu(model))
             }
             _ => ("받아쓴 글을 버릴까요?".to_owned(), String::new(), "버리기", Command::Discard),
         };

@@ -7,7 +7,7 @@ use verbatim_core::{
     fmt,
     ipc::Command,
     settings::Change,
-    state::{FileState, NpuState, Transfer},
+    state::{NpuState, Transfer},
 };
 
 use crate::{
@@ -112,8 +112,7 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
 /// 고를 때 비교하는 값.
 #[component]
 fn Specs(model: Model, device: Memo<Device>) -> impl IntoView {
-    let stored = store().watch(move |s| s.stored_bytes(model));
-    let stored = Signal::derive(move || fmt::bytes(stored.get()));
+    let stored = store().watch(move |s| s.storage_text(model));
     if let Some(writer) = model.writer {
         return view! {
             <span class="facts">
@@ -163,6 +162,7 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
     let device = device_of(store, model);
     let used = in_use(store, model);
     let deleting = RwSignal::new(false);
+    let delete_note = store.watch(move |s| s.delete_note(model));
     let choose = move || {
         bridge::change(match model.writer {
             Some(_) => Change::Writer(model),
@@ -216,13 +216,24 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
             </div>
         </div>
         {npu}
-        <SpareFile model />
+        <SpareFile
+            name=catalog::PART_NAME
+            note=catalog::PART_NOTE
+            bytes=store.watch(move |s| s.part_bytes(model))
+            delete=move || Command::DeletePart(model)
+        />
+        <SpareFile
+            name=catalog::PACKED_NAME
+            note=catalog::PACKED_NOTE
+            bytes=store.watch(move |s| s.spare_bytes(model))
+            delete=move || Command::DeletePacked(model)
+        />
         {model.writer.map(|writer| view! { <WriterDetail model writer /> })}
         <div class="stack">{actions}</div>
         <Confirm
             open=deleting
             title=format!("{}을 지울까요?", model.title())
-            text=format!("파일 {}를 기기에서 지웁니다. 다시 쓰려면 새로 받아야 합니다.", fmt::bytes(model.size_bytes))
+            text=delete_note
             action="지우기"
             on_confirm=move || bridge::send(Command::Delete(model))
         />
@@ -231,20 +242,25 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
 
 /// 모델은 두고 따로 지울 수 있는 파일.
 #[component]
-fn SpareFile(model: Model) -> impl IntoView {
-    let spare = store().watch(move |s| s.spare_bytes(model));
+fn SpareFile(
+    name: &'static str,
+    note: &'static str,
+    /// 지울 것이 없으면 `None`.
+    bytes: Memo<Option<u64>>,
+    delete: impl Fn() -> Command + Copy + Send + 'static,
+) -> impl IntoView {
     move || {
-        spare.get().map(|bytes| {
+        bytes.get().map(|bytes| {
             view! {
                 <div class="group">
                     <div class="row">
                         <span class="grow">
-                            {catalog::PACKED_NAME}<span class="detail t-caption ink-2">{catalog::PACKED_NOTE}</span>
+                            {name}<span class="detail t-caption ink-2">{note}</span>
                         </span>
                         <Button
                             text=format!("지우기 {}", fmt::bytes(bytes))
                             class="small"
-                            on_press=move || bridge::send(Command::DeletePacked(model))
+                            on_press=move || bridge::send(delete())
                         />
                     </div>
                 </div>
@@ -280,14 +296,17 @@ fn WriterDetail(model: Model, writer: &'static WriterSpec) -> impl IntoView {
 #[component]
 fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
     let state = store().watch(move |s| s.model(model).npu.clone().unwrap_or_default());
+    let delete_note = store().watch(move |s| s.delete_npu_note(model));
+    let deleting = RwSignal::new(false);
     let file = Memo::new(move |_| state.with(|npu| npu.file));
     // 받는 동안에는 진행 상황만 바뀌므로 줄을 새로 만들지 않는다.
     let settled = Memo::new(move |_| {
-        let NpuState { file, check } = state.get();
-        NpuState { file: FileState { transfer: file.transfer.map(|_| Transfer::default()), ..file }, check }
+        let mut state = state.get();
+        state.file.transfer = state.file.transfer.map(|_| Transfer::default());
+        state
     });
     let content = move || {
-        let NpuState { file: settled, check } = settled.get();
+        let NpuState { file: settled, stored_bytes, check } = settled.get();
         let failure = check.and_then(|check| check.failure);
         if settled.transfer.is_some() {
             let cancel = move || bridge::send(Command::CancelNpuDownload(model));
@@ -304,10 +323,14 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
             }
             .into_any();
         }
-        let status = if settled.installed { "NPU로 실행합니다" } else { "없어서 CPU로 실행합니다" };
+        let status = if settled.installed {
+            format!("NPU로 실행합니다. 용량 {}", fmt::bytes(stored_bytes))
+        } else {
+            "없어서 CPU로 실행합니다".to_owned()
+        };
         let action = match &npu.download {
             _ if settled.installed => {
-                view! { <Button text="지우기" class="small" on_press=move || bridge::send(Command::DeleteNpu(model)) /> }.into_any()
+                view! { <Button text="지우기" class="small" on_press=move || deleting.set(true) /> }.into_any()
             }
             Some(source) => view! {
                 <Button
@@ -325,5 +348,14 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
         view! { <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">{status}</span></span>{action} }
             .into_any()
     };
-    view! { <div class="group"><div class="row">{content}</div></div> }
+    view! {
+        <div class="group"><div class="row">{content}</div></div>
+        <Confirm
+            open=deleting
+            title="NPU용 encoder를 지울까요?"
+            text=delete_note
+            action="지우기"
+            on_confirm=move || bridge::send(Command::DeleteNpu(model))
+        />
+    }
 }

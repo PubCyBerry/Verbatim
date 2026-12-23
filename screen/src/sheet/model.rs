@@ -1,7 +1,7 @@
 //! 모델 하나를 다루는 패널의 내용과, 모델의 목록에서도 쓰는 값.
 
 use verbatim_core::{
-    catalog::{DIARIZER_MAX_SPEAKERS, Model, NpuSpec, PACKED_NAME, PACKED_NOTE},
+    catalog::{DIARIZER_MAX_SPEAKERS, Model, NpuSpec, PACKED_NAME, PACKED_NOTE, PART_NAME, PART_NOTE},
     device::Device,
     fmt,
     ipc::Command,
@@ -43,7 +43,7 @@ pub fn in_use(state: &State, model: Model) -> bool {
 
 /// 고를 때 비교하는 값.
 pub fn specs(state: &State, model: Model) -> Vec<Fact> {
-    let size = Fact::new("용량", fmt::bytes(state.stored_bytes(model)));
+    let size = Fact::new("용량", state.storage_text(model));
     if let Some(writer) = model.writer {
         return vec![Fact::new("라이선스", writer.license.name), size];
     }
@@ -82,7 +82,7 @@ impl Detail {
     }
 
     /// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작.
-    fn npu_row(&self, NpuState { file, check }: NpuState, npu: &NpuSpec) -> Row {
+    fn npu_row(&self, NpuState { file, stored_bytes, check }: NpuState, npu: &NpuSpec) -> Row {
         let model = self.model;
         let row = Row::new(1, "NPU용 encoder");
         if let Some(transfer) = file.transfer {
@@ -94,7 +94,8 @@ impl Detail {
             return row.button("다시 검증", ask(Command::RecheckNpu(model)));
         }
         if file.installed {
-            return row.detail("NPU로 실행합니다").button("지우기", ask(Command::DeleteNpu(model)));
+            let detail = format!("NPU로 실행합니다. 용량 {}", fmt::bytes(stored_bytes));
+            return row.detail(detail).button("지우기", Act::Show(Window::DeleteNpu(model)));
         }
         let row = row.detail("없어서 CPU로 실행합니다");
         match &npu.download {
@@ -150,10 +151,13 @@ impl Body for Detail {
             stack.block(vec![row], &mut self.living, room);
             stack.space(16.0, room);
         }
-        if let Some(bytes) = state.spare_bytes(model) {
-            let row = Row::new(4, PACKED_NAME)
-                .detail(PACKED_NOTE)
-                .button(format!("지우기 {}", fmt::bytes(bytes)), ask(Command::DeletePacked(model)));
+        let spare = [
+            (5, PART_NAME, PART_NOTE, state.part_bytes(model), Command::DeletePart(model)),
+            (4, PACKED_NAME, PACKED_NOTE, state.spare_bytes(model), Command::DeletePacked(model)),
+        ];
+        for (number, name, note, bytes, command) in spare {
+            let Some(bytes) = bytes else { continue };
+            let row = Row::new(number, name).detail(note).button(format!("지우기 {}", fmt::bytes(bytes)), ask(command));
             stack.block(vec![row], &mut self.living, room);
             stack.space(16.0, room);
         }

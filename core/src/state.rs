@@ -294,6 +294,13 @@ pub struct Transfer {
     pub waiting: Option<Wait>,
 }
 
+impl Transfer {
+    /// 앞으로 더 받을 크기.
+    fn left(self) -> u64 {
+        self.total_bytes.saturating_sub(self.done_bytes)
+    }
+}
+
 /// 파일을 받다가 기다리는 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +346,9 @@ pub struct ModelState {
 pub struct NpuState {
     /// NPU용 encoder 파일.
     pub file: FileState,
+    /// NPU용 파일을 둔 폴더의 크기. PC에서 변환해 넣은 것도 센다.
+    #[serde(default)]
+    pub stored_bytes: u64,
     /// NPU가 이 모델을 올바르게 실행하는지 확인한 결과. 아직 확인하지 않았으면 `None`.
     pub check: Option<DeviceCheck>,
 }
@@ -466,6 +476,59 @@ impl State {
         model.size_bytes + self.model(model).file.packed_bytes
     }
 
+    /// 이 모델이 쓰는 저장 공간을 적은 글. 받다 만 모델이면 받은 크기도 함께 적는다.
+    pub fn storage_text(&self, model: Model) -> String {
+        let file = &self.model(model).file;
+        let whole = fmt::bytes(self.stored_bytes(model));
+        if file.installed || file.partial_bytes == 0 {
+            return whole;
+        }
+        format!("{} / {whole}", fmt::bytes(file.partial_bytes))
+    }
+
+    /// 모델을 지울지 물을 때 적는 글.
+    pub fn delete_note(&self, model: Model) -> String {
+        let (all, again) = (fmt::bytes(self.stored_bytes(model)), fmt::bytes(model.size_bytes));
+        format!("파일 {all}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.")
+    }
+
+    /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글.
+    pub fn delete_npu_note(&self, model: Model) -> String {
+        let bytes = self.model(model).npu.as_ref().map_or(0, |npu| npu.stored_bytes);
+        let again = match model.npu.and_then(|npu| npu.download.as_ref()) {
+            Some(source) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(source.compressed_bytes)),
+            None => "다시 쓰려면 PC에서 변환해 넣어야 합니다.".to_owned(),
+        };
+        format!("파일 {}를 지웁니다. {again}", fmt::bytes(bytes))
+    }
+
+    /// 받고 있는 파일들이 앞으로 더 쓸 저장 공간.
+    pub fn incoming_bytes(&self) -> u64 {
+        let models = self.models.iter().filter_map(|entry| entry.file.transfer).map(Transfer::left).sum::<u64>();
+        let mut seen = Vec::new();
+        let npus = self.models.iter().filter_map(|entry| {
+            let (npu, transfer) = (entry.model.npu?, entry.npu.as_ref()?.file.transfer?);
+            // 양자화 수준만 다른 모델은 같은 파일을 함께 쓴다.
+            if seen.contains(&npu.dir_name) {
+                return None;
+            }
+            seen.push(npu.dir_name);
+            // 다 받은 뒤에 풀므로 푼 파일의 공간도 든다.
+            Some(transfer.left() + npu.download.as_ref().map_or(0, |source| source.size_bytes))
+        });
+        models + npus.sum::<u64>()
+    }
+
+    /// 지울 수 있는 받다 만 파일의 크기. 받는 중이거나 없으면 `None`.
+    pub fn part_bytes(&self, model: Model) -> Option<u64> {
+        let entry = self.model(model);
+        let files = [Some(entry.file), entry.npu.as_ref().map(|npu| npu.file)];
+        if files.iter().flatten().any(|file| file.transfer.is_some()) {
+            return None;
+        }
+        Some(files.iter().flatten().map(|file| file.partial_bytes).sum()).filter(|&bytes| bytes > 0)
+    }
+
     /// 모델은 두고 지울 수 있는, 빨리 열기 위한 파일의 크기. 없거나 지금 전사에 쓰는 모델이면 `None`이다. 열려 있는 전사 모델은
     /// 지우면 다시 열면서 바로 다시 만든다. 언어 모델은 쓸 때만 여니 고른 모델이어도 지울 수 있다.
     pub fn spare_bytes(&self, model: Model) -> Option<u64> {
@@ -536,6 +599,42 @@ mod tests {
         state.engine = Engine::Loading { model: catalog::ALIGNER, checking: true };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
+    }
+
+    #[test]
+    fn a_file_left_halfway_is_shown_and_can_be_deleted_unless_it_is_moving() {
+        let mut state = State::new(Settings::default());
+        let model = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
+        let whole = fmt::bytes(model.size_bytes);
+        assert_eq!((state.storage_text(model), state.part_bytes(model)), (whole.clone(), None));
+        state.model_mut(model).file.partial_bytes = 88_000_000;
+        assert_eq!(
+            (state.storage_text(model), state.part_bytes(model)),
+            (format!("88 MB / {whole}"), Some(88_000_000))
+        );
+        // NPU용 encoder를 받다 만 것도 함께 지운다. 어느 쪽이든 받고 있으면 지우지 않는다.
+        state.model_mut(model).npu.as_mut().unwrap().file.partial_bytes = 12_000_000;
+        assert_eq!(state.part_bytes(model), Some(100_000_000));
+        state.model_mut(model).npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
+        assert_eq!(state.part_bytes(model), None);
+    }
+
+    #[test]
+    fn everything_on_its_way_needs_space() {
+        let mut state = State::new(Settings::default());
+        assert_eq!(state.incoming_bytes(), 0);
+        let transfer = |done_bytes, total_bytes| Some(Transfer { done_bytes, total_bytes, ..Transfer::default() });
+        state.model_mut(catalog::DEFAULT).file.transfer = transfer(30, 100);
+        assert_eq!(state.incoming_bytes(), 70);
+        // 두 모델이 함께 쓰는 파일은 한 번만 센다.
+        for id in ["2b-q8_0", "2b-q4_k_m"] {
+            state.model_mut(Model::by_id(id).unwrap()).npu.as_mut().unwrap().file.transfer = transfer(0, 5);
+        }
+        assert_eq!(state.incoming_bytes(), 75);
+        let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
+        state.model_mut(whisper).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
+        let unpacked = whisper.npu.unwrap().download.as_ref().unwrap().size_bytes;
+        assert_eq!(state.incoming_bytes(), 85 + unpacked);
     }
 
     #[test]

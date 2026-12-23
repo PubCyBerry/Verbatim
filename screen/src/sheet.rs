@@ -50,7 +50,11 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Keep => Box::new(choices::keep()),
         Window::Hangul => Box::new(choices::hangul()),
         Window::Model(model) => Box::new(model::Detail::new(model)),
-        Window::Discard | Window::ClearRecords | Window::ForgetWords | Window::DeleteModel(_) => {
+        Window::Discard
+        | Window::ClearRecords
+        | Window::ForgetWords
+        | Window::DeleteModel(_)
+        | Window::DeleteNpu(_) => {
             return Box::new(confirm::Confirm::new(window, data));
         }
     };

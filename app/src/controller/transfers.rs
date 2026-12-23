@@ -27,6 +27,14 @@ enum Item {
     Npu(&'static NpuSpec),
 }
 
+/// `bytes`를 받으려면 더 비워야 하는 크기. 모자라지 않으면 `None`. 화면에는 반올림해 적으므로, 적힌 만큼 비우면 받을 수 있게
+/// 올린다.
+fn shortage(bytes: u64, free: u64) -> Option<u64> {
+    let short = (bytes + FREE_SPACE_MARGIN).checked_sub(free).filter(|&short| short > 0)?;
+    let unit = if short > 990_000_000 { 10_000_000 } else { 1_000_000 };
+    Some(short.next_multiple_of(unit))
+}
+
 impl Item {
     /// 같은 파일을 두 번 받지 않도록 구분하는 이름.
     fn key(self) -> &'static str {
@@ -57,21 +65,29 @@ impl Controller {
             if let (Some(npu), Some(state)) = (entry.model.npu, &mut entry.npu) {
                 let transfer = state.file.transfer;
                 state.file = FileState { transfer, ..self.files.npu_state(npu) };
+                state.stored_bytes = self.files.npu_bytes(npu);
                 state.check = self.prefs.check(entry.model);
             }
         }
     }
 
-    pub(super) fn download(&'static self, model: Model) {
-        let done = self.files.state(model).partial_bytes;
-        if self.has_space(model.size_bytes.saturating_sub(done)) {
-            self.transfer(Item::Model(model), done, model.size_bytes);
+    /// 모델들을 함께 받는다. 모두 받을 공간이 없으면 하나도 받지 않는다. 이미 받고 있는 것은 그대로 둔다.
+    pub(super) fn download(&'static self, models: &[Model]) {
+        let wanted = models.iter().filter(|model| !self.is_moving(model.id));
+        let wanted: Vec<_> = wanted.map(|&model| (model, self.files.state(model).partial_bytes)).collect();
+        if self.has_space(wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum()) {
+            for (model, done) in wanted {
+                self.transfer(Item::Model(model), done, model.size_bytes);
+            }
         }
     }
 
     pub(super) fn download_npu(&'static self, model: Model) {
         let Some(npu) = model.npu else { return };
         let Some(source) = &npu.download else { return };
+        if self.is_moving(npu.dir_name) {
+            return;
+        }
         let done = self.files.npu_state(npu).partial_bytes;
         // 압축된 파일을 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
         if self.has_space(source.compressed_bytes.saturating_sub(done) + source.size_bytes) {
@@ -90,12 +106,29 @@ impl Controller {
         self.transfers.lock().unwrap().values().for_each(|cancel| cancel.store(true, Ordering::Relaxed));
     }
 
+    fn is_moving(&self, key: &str) -> bool {
+        self.transfers.lock().unwrap().contains_key(key)
+    }
+
+    /// 받고 있는 파일들과 함께 `bytes`를 더 받을 공간이 있는지 여부. 없으면 얼마나 비워야 하는지 알린다.
     fn has_space(&self, bytes: u64) -> bool {
-        let enough = platform::free_bytes(self.files.dir()) >= bytes + FREE_SPACE_MARGIN;
-        if !enough {
-            self.view.notice(format!("저장 공간이 부족합니다. {}가 더 필요합니다", fmt::bytes(bytes)));
+        let short = shortage(bytes, self.spare_space());
+        if let Some(short) = short {
+            self.view.notice(format!("저장 공간이 부족합니다. {}를 더 비워 주세요", fmt::bytes(short)));
         }
-        enough
+        short.is_none()
+    }
+
+    /// 받고 있는 파일을 다 받은 뒤에도 남을 공간.
+    pub(super) fn spare_space(&self) -> u64 {
+        platform::free_bytes(self.files.dir()).saturating_sub(self.view.read(State::incoming_bytes))
+    }
+
+    pub(super) fn delete_part(&self, model: Model) {
+        if !self.is_moving(model.id) && !model.npu.is_some_and(|npu| self.is_moving(npu.dir_name)) {
+            self.files.delete_part(model);
+            self.view.update(|s| self.refresh_models(s));
+        }
     }
 
     /// 파일을 받으면서 진행 상황을 화면에 알린다. 이미 받고 있는 파일이면 아무것도 하지 않는다.
@@ -230,6 +263,26 @@ impl Controller {
         self.view.update(|s| self.refresh_models(s));
         if in_use {
             self.open_engine(self.wait_for_dictation());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freeing_what_the_notice_says_is_enough() {
+        let needed = 3_349_516_256;
+        assert_eq!(shortage(needed, needed + FREE_SPACE_MARGIN), None);
+        assert_eq!(shortage(needed, needed + FREE_SPACE_MARGIN - 1), Some(1_000_000));
+        assert_eq!(shortage(needed, 3_300_000_000), Some(117_000_000));
+        for free in (0..needed).step_by(33_333_333) {
+            let short = shortage(needed, free).unwrap();
+            assert_eq!(shortage(needed, free + short), None);
+            // 화면에 적은 글이 실제보다 작지 않다.
+            let unit = if short >= 1_000_000_000 { 10_000_000 } else { 1_000_000 };
+            assert!(short.is_multiple_of(unit), "{short}");
         }
     }
 }

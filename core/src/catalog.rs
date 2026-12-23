@@ -549,6 +549,10 @@ pub fn every() -> impl Iterator<Item = Model> {
     ALL.into_iter().chain([DIARIZER]).chain(WRITERS)
 }
 
+/// 받다 만 파일을 화면에서 부르는 이름과 설명.
+pub const PART_NAME: &str = "받다 만 파일";
+pub const PART_NOTE: &str = "지우면 다음에 처음부터 받습니다";
+
 /// 다시 놓아 저장한 가중치를 화면에서 부르는 이름과 설명.
 pub const PACKED_NAME: &str = "빨리 열기 위한 파일";
 pub const PACKED_NOTE: &str = "지워도 다음에 모델을 열 때 다시 만들어집니다. 저장 공간이 모자랄 때만 지우세요";
