@@ -50,6 +50,12 @@ impl ByteTokenizer {
         ids
     }
 
+    /// 토큰의 수가 모델의 어휘와 같은지 확인한다. 다르면 모델이 고른 토큰을 글로 바꾸지 못한다.
+    pub fn check(&self, vocab: usize) -> Result<()> {
+        let count = self.texts.len();
+        if count == vocab { Ok(()) } else { Err(format!("{count} tokens for a vocabulary of {vocab}").into()) }
+    }
+
     /// 제어 토큰을 뺀 글.
     pub fn decode(&self, ids: &[u32]) -> String {
         let bytes: Vec<u8> = ids.iter().filter_map(|&id| self.texts.get(id as usize)).flatten().copied().collect();

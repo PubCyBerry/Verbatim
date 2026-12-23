@@ -1,16 +1,16 @@
 //! NPU에서 실행하는 encoder.
 //!
 //! encoder만 NPU가 실행하고 decoder는 CPU가 실행한다. transcribe.cpp는 encoder의 출력이 필요할 때 여기서 등록한 함수를
-//! 부르고, verbatim-nn은 [`ExternalEncoder`]를 부른다.
+//! 부르고, verbatim-nn은 `ExternalEncoder`를 부른다.
 
 #[cfg(qnn)]
-mod cohere;
+mod cohere_encoder;
 #[cfg(any(qnn, test))]
 mod layout;
 #[cfg(qnn)]
 mod qnn;
 #[cfg(qnn)]
-mod qwen;
+mod qwen_encoder;
 #[cfg(qnn)]
 mod whisper;
 
@@ -19,7 +19,7 @@ pub use qnn::run_graph;
 
 use std::{any::Any, path::Path, sync::Arc};
 
-use verbatim_nn::cohere::ExternalEncoder;
+use verbatim_nn::{cohere, qwen};
 
 use crate::{Result, sys};
 
@@ -36,8 +36,14 @@ pub fn init(library_dir: &Path) -> Result<&'static str> {
 
 /// `dir`에 있는 Cohere Transcribe 2의 encoder를 연다.
 #[cfg(qnn)]
-pub(crate) fn cohere_encoder(dir: &Path) -> Result<Box<dyn ExternalEncoder>> {
-    Ok(Box::new(cohere::Encoder::open(dir)?))
+pub(crate) fn cohere_encoder(dir: &Path) -> Result<Box<dyn cohere::ExternalEncoder>> {
+    Ok(Box::new(cohere_encoder::Encoder::open(dir)?))
+}
+
+/// `dir`에 있는 Qwen3-ASR의 encoder를 연다.
+#[cfg(qnn)]
+pub(crate) fn qwen_encoder(dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>> {
+    Ok(Box::new(qwen_encoder::Encoder::open(dir)?))
 }
 
 /// `dir`에 있는 encoder를 열어 세션에 연결한다. `arch`는 transcribe.cpp가 알려 준 모델 구조다.
@@ -52,11 +58,11 @@ pub(crate) unsafe fn attach(session: *mut sys::transcribe_session, arch: &str, d
             "whisper" => connect(whisper::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_whisper_set_cross_kv_source(session, Some(whisper::cross_kv), encoder)
             }),
-            "cohere_v2" => connect(cohere::Encoder::open(dir)?, |encoder| {
-                sys::transcribe_cohere_v2_set_encoder(session, Some(cohere::encode), encoder)
+            "cohere_v2" => connect(cohere_encoder::Encoder::open(dir)?, |encoder| {
+                sys::transcribe_cohere_v2_set_encoder(session, Some(cohere_encoder::encode), encoder)
             }),
-            "qwen3_asr" => connect(qwen::Encoder::open(dir)?, |encoder| {
-                sys::transcribe_qwen3_asr_set_encoder(session, Some(qwen::encode), encoder)
+            "qwen3_asr" => connect(qwen_encoder::Encoder::open(dir)?, |encoder| {
+                sys::transcribe_qwen3_asr_set_encoder(session, Some(qwen_encoder::encode), encoder)
             }),
             _ => Err(format!("no NPU encoder for {arch}")),
         }
@@ -94,7 +100,12 @@ pub fn init(_library_dir: &Path) -> Result<&'static str> {
 }
 
 #[cfg(not(qnn))]
-pub(crate) fn cohere_encoder(_dir: &Path) -> Result<Box<dyn ExternalEncoder>> {
+pub(crate) fn cohere_encoder(_dir: &Path) -> Result<Box<dyn cohere::ExternalEncoder>> {
+    Err(UNSUPPORTED.to_owned())
+}
+
+#[cfg(not(qnn))]
+pub(crate) fn qwen_encoder(_dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>> {
     Err(UNSUPPORTED.to_owned())
 }
 

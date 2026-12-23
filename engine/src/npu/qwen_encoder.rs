@@ -10,6 +10,8 @@ use std::{
     sync::Mutex,
 };
 
+use verbatim_nn::{audio::mel::by_mel, qwen::ExternalEncoder};
+
 use super::{code, qnn::Graph};
 use crate::{Result, error};
 
@@ -56,7 +58,21 @@ impl Encoder {
     }
 }
 
-/// [`QwenEncoderFn`](crate::sys::QwenEncoderFn).
+impl ExternalEncoder for Encoder {
+    fn encode(&mut self, mel: &[f32], out: &mut [f32]) -> verbatim_nn::Result<bool> {
+        let (frames, tokens) = (mel.len() / self.n_mels, out.len() / self.width);
+        if frames > self.mel_frames || tokens > self.tokens {
+            return Ok(false);
+        }
+        // 그래프는 mel마다 프레임이 이어진 입력을 받는다.
+        let mut turned = Vec::new();
+        by_mel(mel, self.n_mels, &mut turned);
+        self.run(&turned, frames, tokens, out)?;
+        Ok(true)
+    }
+}
+
+/// [`QwenEncoderFn`](crate::sys::QwenEncoderFn). transcribe.cpp로 실행한 결과와 비교할 때만 쓴다.
 ///
 /// # Safety
 /// `encoder`는 `Mutex<Encoder>`이고, 포인터는 transcribe.cpp가 약속한 크기만큼 유효해야 한다.

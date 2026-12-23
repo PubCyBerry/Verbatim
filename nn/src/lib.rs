@@ -3,19 +3,25 @@
 //! - [`kernels`]: 스레드 풀, 양자화 행렬곱, 벡터 수학
 //! - [`audio`]: FFT, mel, Silero VAD
 //! - [`gguf`]: 모델 파일 읽기
-//! - [`decoder`], [`generate`]: 모델들이 함께 쓰는 decoder와 추측 해독
+//! - [`decoder`], [`generate`], [`draft`]: 모델들이 함께 쓰는 decoder와 추측 해독
+//! - [`history`], [`transcript`]: 음성 인식 모델들이 함께 쓰는 앞선 전사의 기록과 결과
 //! - [`text`]: tokenizer와 Unicode 처리
 //! - [`cohere`]: Cohere Transcribe 2
+//! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
 //! - [`refine`]: 글 다듬기 모델
 
 pub mod audio;
 pub mod cohere;
 pub mod decoder;
+pub mod draft;
 pub mod generate;
 pub mod gguf;
+pub mod history;
 pub mod kernels;
+pub mod qwen;
 pub mod refine;
 pub mod text;
+pub mod transcript;
 mod unpack;
 
 /// 오류. 모델 파일이 잘못되었거나 입력이 맞지 않는 이유를 담는다.

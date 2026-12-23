@@ -14,8 +14,9 @@ use std::{env, fs, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 use verbatim_nn::{
     Result,
-    cohere::{ExternalEncoder, Options, Output, Session, Style, Transcript},
+    cohere::{ExternalEncoder, Options, Output, Session, Style},
     kernels::cpu,
+    transcript::Transcript,
 };
 
 fn main() -> Result<()> {

@@ -1,10 +1,13 @@
 //! transcribe.cpp가 낸 결과와 비교하는 시험. 모델과 기준값이 저장소 밖에 있어서 따로 실행한다.
 //!
-//! 기준값은 `models/nn-ref/<이름>/`에 있고 `nn/tests/reference.sh`가 만든다. 없으면 건너뛴다.
+//! 기준값은 `models/nn-ref/<이름>/`에 있고 `nn/tests/reference.sh`가 만든다. 없으면 실패한다. 중간 결과의 기준값은
+//! `nn/tests/partials.sh`가 만든다.
 //!
 //! ```text
 //! cargo test -p verbatim-nn --release --test reference -- --ignored --nocapture --test-threads 1
 //! ```
+
+mod common;
 
 use std::{
     fs,
@@ -12,95 +15,24 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use common::{Case, relative_error};
 use verbatim_nn::{
     audio::{Mel, MelConfig},
-    cohere::{
-        Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Previous, Scores, Session,
-        Style, Word,
-    },
+    cohere::{Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Scores, Session},
     decoder::Decoder,
-    generate::{Pools, Stop, generate},
+    draft::Previous,
+    generate::{Limits, Pools, Stop, generate},
     gguf::Gguf,
     kernels::Pool,
     text::Tokenizer,
+    transcript::Word,
 };
 
 const THREADS: usize = 4;
+const LIMITS: Limits = Limits { tokens: usize::MAX, stop_repeats: false };
 
-struct Case {
-    dir: PathBuf,
-    model: PathBuf,
-    language: String,
-    style: Style,
-    /// 음성 파일과 그 가운데 쓰는 부분(ms).
-    wav: Option<PathBuf>,
-    range: Option<(usize, usize)>,
-}
-
-impl Case {
-    fn all() -> Vec<Self> {
-        Self::list("")
-    }
-
-    fn list(folder: &str) -> Vec<Self> {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let Ok(dirs) = fs::read_dir(models.join("nn-ref").join(folder)) else { return Vec::new() };
-        let mut cases: Vec<_> = dirs
-            .filter_map(|entry| {
-                let dir = entry.ok()?.path();
-                let text = fs::read_to_string(dir.join("case.txt")).ok()?;
-                let mut fields = text.split_whitespace();
-                let model = models.join(fields.next()?);
-                let language = fields.next()?.to_owned();
-                let style = if fields.next()? == "clean" { Style::Clean } else { Style::Verbatim };
-                let wav = fields.next().map(|path| models.join("..").join(path));
-                let mut ms = || fields.next()?.parse::<usize>().ok();
-                let range = ms().zip(ms());
-                dir.join("result.txt").exists().then_some(Self { dir, model, language, style, wav, range })
-            })
-            .collect();
-        cases.sort_by(|a, b| (&a.model, &a.dir).cmp(&(&b.model, &b.dir)));
-        cases
-    }
-
-    fn name(&self) -> &str {
-        self.dir.file_name().unwrap().to_str().unwrap()
-    }
-
-    fn floats(&self, name: &str) -> Vec<f32> {
-        let bytes = fs::read(self.dir.join(format!("{name}.f32"))).unwrap();
-        bytes.as_chunks().0.iter().copied().map(f32::from_le_bytes).collect()
-    }
-
-    /// `[프레임][mel]`. 기준값은 `[mel][프레임]`이고 끝에 빈 프레임이 하나 더 있다.
-    fn mel(&self, mels: usize) -> Vec<f32> {
-        let mel = self.floats("enc.mel.in");
-        let stride = mel.len() / mels;
-        (0..stride - 1).flat_map(|frame| mel[frame..].iter().step_by(stride).copied()).collect()
-    }
-
-    fn pcm(&self) -> Vec<f32> {
-        let bytes = fs::read(self.wav.as_ref().unwrap()).unwrap();
-        let data = bytes.windows(4).position(|name| name == b"data").unwrap() + 8;
-        let pcm = bytes[data..].as_chunks().0.iter().map(|&sample| f32::from(i16::from_le_bytes(sample)) / 32768.0);
-        let (start, end) = self.range.unwrap_or((0, usize::MAX / 16));
-        pcm.skip(start * 16).take((end - start) * 16).collect()
-    }
-
-    /// 단어의 시작과 끝(ms)과 글자.
-    fn words(&self) -> Vec<(usize, usize, String)> {
-        let result = fs::read_to_string(self.dir.join("result.txt")).unwrap();
-        let words = result.lines().skip(1).map(|line| {
-            let mut fields = line.splitn(3, ' ');
-            let mut time = || fields.next().unwrap().parse().unwrap();
-            (time(), time(), fields.next().unwrap().to_owned())
-        });
-        words.collect()
-    }
-
-    fn text(&self) -> String {
-        fs::read_to_string(self.dir.join("result.txt")).unwrap().lines().next().unwrap().to_owned()
-    }
+fn cohere_cases() -> Vec<Case> {
+    Case::of("cohere")
 }
 
 fn argmax(values: &[f32]) -> u32 {
@@ -111,7 +43,7 @@ fn argmax(values: &[f32]) -> u32 {
 #[ignore = "needs model files"]
 fn the_decoder_gives_the_same_tokens_and_scores() {
     let mut pool = Pool::new(THREADS);
-    for case in Case::all() {
+    for case in cohere_cases() {
         let gguf = Gguf::open(&case.model).unwrap();
         let config = Config::load(&gguf).unwrap();
         let tokenizer = Tokenizer::load(&gguf).unwrap();
@@ -159,7 +91,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
 #[ignore = "needs model files"]
 fn the_heads_give_the_same_words() {
     let mut pool = Pool::new(THREADS);
-    for case in Case::all() {
+    for case in cohere_cases() {
         let gguf = Arc::new(Gguf::open(&case.model).unwrap());
         let config = Config::load(&gguf).unwrap();
         let tokenizer = Tokenizer::load(&gguf).unwrap();
@@ -208,7 +140,7 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
     let mut pool = Pool::new(THREADS);
     let mut pools = Pools::new(THREADS);
     let folders = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/nn-ref/partials"));
-    for folder in folders.into_iter().flatten() {
+    for folder in folders.expect("no partials in models/nn-ref: run nn/tests/partials.sh first") {
         let folder = folder.unwrap().file_name().into_string().unwrap();
         let cases = Case::list(&format!("partials/{folder}"));
         let gguf = Gguf::open(&cases[0].model).unwrap();
@@ -221,10 +153,10 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
         for case in &cases {
             decoder.start(&mut pool, &mut case.floats("dec.enc_out"));
             decoder.truncate(0);
-            let plain = generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), usize::MAX, &|| false);
+            let plain = generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&[]), LIMITS, &|| false);
             decoder.truncate(0);
             let drafted =
-                generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&draft), usize::MAX, &|| false);
+                generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&draft), LIMITS, &|| false);
             assert_eq!(plain.tokens, drafted.tokens);
             assert_eq!(drafted.stop, plain.stop);
             let text = tokenizer.decode(&plain.tokens);
@@ -238,27 +170,12 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
     }
 }
 
-/// 프레임마다 구한 상대 오차의 중앙값. 말이 없는 프레임은 정규화 때문에 값이 불안정해서 평균을 쓰지 않는다.
-fn relative_error(own: &[f32], reference: &[f32], width: usize) -> f64 {
-    let square = |value: f32| f64::from(value) * f64::from(value);
-    let mut errors: Vec<f64> = own
-        .chunks_exact(width)
-        .zip(reference.chunks_exact(width))
-        .map(|(own, reference)| {
-            let error: f64 = own.iter().zip(reference).map(|(a, b)| square(a - b)).sum();
-            (error / reference.iter().map(|&value| square(value)).sum::<f64>()).sqrt()
-        })
-        .collect();
-    errors.sort_by(f64::total_cmp);
-    errors[errors.len() / 2]
-}
-
 #[test]
 #[ignore = "needs model files"]
 fn the_encoder_gives_the_same_values() {
     let mut pool = Pool::new(THREADS);
     let mut pools = Pools::new(THREADS);
-    for case in Case::all() {
+    for case in cohere_cases() {
         let gguf = Gguf::open(&case.model).unwrap();
         let config = Config::load(&gguf).unwrap();
         let tokenizer = Tokenizer::load(&gguf).unwrap();
@@ -279,7 +196,7 @@ fn the_encoder_gives_the_same_values() {
         decoder.start(&mut pool, encoded.out);
         let prompt = config.prompt(Some(&case.language), case.style).unwrap();
         let text = tokenizer.decode(
-            &generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), usize::MAX, &|| false).tokens,
+            &generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&[]), LIMITS, &|| false).tokens,
         );
         println!("{}: relative errors {errors:.4?}", case.name());
         assert_eq!(text, case.text(), "{}", case.name());
@@ -292,7 +209,7 @@ fn the_encoder_gives_the_same_values() {
 #[ignore = "needs model files"]
 fn the_session_gives_the_same_transcripts() {
     let mut open: Option<(PathBuf, Session)> = None;
-    for case in Case::all() {
+    for case in cohere_cases() {
         if open.as_ref().is_none_or(|(model, _)| *model != case.model) {
             drop(open.take());
             open = Some((case.model.clone(), Session::open(&case.model, THREADS, None).unwrap()));
@@ -364,7 +281,7 @@ impl ExternalEncoder for Failing {
 #[test]
 #[ignore = "needs model files"]
 fn the_cpu_takes_over_when_the_external_encoder_fails() {
-    let Some(case) = Case::all().into_iter().find(|case| case.name().contains("ko10")) else { return };
+    let case = cohere_cases().into_iter().find(|case| case.name().contains("ko10")).expect("no reference of ko10");
     let gguf = Gguf::open(&case.model).unwrap();
     let layer = |index: usize| case.floats(&format!("enc.block.{index}.out"));
     let recorded =
@@ -389,7 +306,7 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
 #[test]
 #[ignore = "needs model files"]
 fn the_mel_is_the_same() {
-    for case in Case::all() {
+    for case in cohere_cases() {
         let gguf = Gguf::open(&case.model).unwrap();
         let config = MelConfig::read(&gguf).unwrap();
         let expected = case.mel(config.n_mels);

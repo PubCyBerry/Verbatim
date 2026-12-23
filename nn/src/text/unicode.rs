@@ -1,6 +1,6 @@
 //! Unicode 속성과 정규화. 모델이 학습할 때 쓴 Python `unicodedata` 15.1과 같은 결과를 낸다.
 //!
-//! 표는 `assets/unicode.bin`에 있고 `assets/unicode.py`가 transcribe.cpp의 표에서 만든다. grapheme만 Unicode 17이다.
+//! 표는 `assets/unicode.bin`에 있고 `examples/pack_unicode.rs`가 transcribe.cpp의 표에서 만든다. grapheme만 Unicode 17이다.
 
 use std::sync::OnceLock;
 

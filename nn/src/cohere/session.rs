@@ -7,14 +7,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use super::{
     align::{self, Labels, Scores},
     chunk,
     config::{Config, DECODER, Style, encoder_frames},
-    draft::Previous,
     encoder::Encoder,
     heads::{Boundary, Ctc},
 };
@@ -22,10 +21,13 @@ use crate::{
     Result,
     audio::{Mel, MelConfig},
     decoder::Decoder,
-    generate::{Pools, Stop, generate},
+    draft::Previous,
+    generate::{Limits, Pools, Stop, generate},
     gguf::Gguf,
+    history::History,
     kernels::Pool,
     text::{Tokenizer, unicode},
+    transcript::{Times, Transcript, Word},
 };
 
 /// mel 프레임 하나의 길이.
@@ -39,36 +41,6 @@ pub struct Options<'a> {
     pub style: Style,
     /// 단어 타임스탬프도 구할지 여부.
     pub words: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Word {
-    pub text: String,
-    pub start_ms: usize,
-    pub end_ms: usize,
-}
-
-#[derive(Clone, Debug)]
-pub struct Transcript {
-    pub text: String,
-    pub words: Vec<Word>,
-    pub stop: Stop,
-    pub times: Times,
-    /// decoder를 실행한 횟수와 만든 토큰 수.
-    pub passes: usize,
-    pub tokens: usize,
-    /// 다른 방법으로 이어서 했거나 결과의 일부를 비운 실패. 글은 쓸 수 있다.
-    pub failures: Vec<String>,
-}
-
-/// 단계마다 걸린 시간.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Times {
-    pub mel: Duration,
-    pub encoder: Duration,
-    pub decoder: Duration,
-    /// 단어 타임스탬프.
-    pub words: Duration,
 }
 
 /// encoder의 출력을 받을 곳.
@@ -117,11 +89,7 @@ pub struct Session {
     ctc: Ctc,
     /// CPU에서 실행하는 단어 경계 head. 처음 필요할 때 읽는다.
     boundary: Option<Boundary>,
-    /// 앞에서 전사한 음성과 조각마다의 토큰.
-    previous: Vec<f32>,
-    drafts: Vec<Vec<u32>>,
-    /// 초안을 만들 때 쓴 prompt. 언어나 모드가 바뀌면 글도 달라진다.
-    drafted_for: Vec<u32>,
+    history: History,
     features: Vec<f32>,
     output: Output,
     /// `output`과 `features`가 `previous`의 어느 부분에서 나왔는지와, 중간 출력도 있는지 여부. 같은 음성을 언어만 바꿔 다시
@@ -151,9 +119,7 @@ impl Session {
             decoder: Decoder::load(&gguf, &config.decoder, &DECODER, pool)?,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
-            previous: Vec::new(),
-            drafts: Vec::new(),
-            drafted_for: Vec::new(),
+            history: History::default(),
             features: Vec::new(),
             output: Output::default(),
             encoded: None,
@@ -188,8 +154,7 @@ impl Session {
 
     /// 계산에 쓰는 메모리와 앞선 전사의 음성을 돌려준다. 가중치는 남으므로 다음 전사는 다시 열지 않고 할 수 있다.
     pub fn trim(&mut self) {
-        self.previous = Vec::new();
-        self.drafts.clear();
+        self.history = History::default();
         self.mel.reset();
         self.features = Vec::new();
         self.output = Output::default();
@@ -211,7 +176,7 @@ impl Session {
             ("word boundary head: weights", self.boundary.as_ref().map_or(0, Boundary::weights)),
             ("encoder outputs", output.iter().map(|values| size_of_val(&values[..])).sum()),
             ("mel", size_of_val(&self.features[..])),
-            ("previous audio", size_of_val(&self.previous[..])),
+            ("previous audio", self.history.memory()),
         ]);
         parts
     }
@@ -220,19 +185,8 @@ impl Session {
     pub fn transcribe(&mut self, pcm: &[f32], options: &Options, stop: &AtomicBool) -> Result<Transcript> {
         let prompt = self.config.prompt(options.language, options.style)?;
         self.continue_from(pcm);
-        if self.drafted_for != prompt {
-            self.drafts.clear();
-            self.drafted_for.clone_from(&prompt);
-        }
-        let mut out = Transcript {
-            text: String::new(),
-            words: Vec::new(),
-            stop: Stop::End,
-            times: Times::default(),
-            passes: 0,
-            tokens: 0,
-            failures: Vec::new(),
-        };
+        self.history.use_prompt(&prompt);
+        let mut out = Transcript::default();
         let mut texts: Vec<String> = Vec::new();
         for (index, part) in chunk::split(pcm).into_iter().enumerate() {
             // 마지막 조각이 mel 두 프레임보다 짧으면 전사할 말이 없다.
@@ -246,21 +200,15 @@ impl Session {
 
             let started = Instant::now();
             self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
-            let draft = self.drafts.get(index).map_or(&[][..], |draft| draft);
             let aborted = || stop.load(Ordering::Relaxed);
-            let mut draft = Previous::new(draft);
-            let generated = generate(&mut self.decoder, &mut self.pools, &prompt, &mut draft, usize::MAX, &aborted);
+            let mut draft = Previous::new(self.history.draft(index));
+            let limits = Limits { tokens: usize::MAX, stop_repeats: false };
+            let generated = generate(&mut self.decoder, &mut self.pools, &prompt, None, &mut draft, limits, &aborted);
+            self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
             out.tokens += generated.tokens.len();
             let text = self.tokenizer.decode(&generated.tokens);
-            self.drafts.resize(self.drafts.len().max(index + 1), Vec::new());
-            let mut tokens = generated.tokens;
-            if generated.stop == Stop::Aborted {
-                // 최종 결과가 중간 결과를 멈춘 때다. 만들던 글도 최종 결과의 좋은 초안이다.
-                tokens.extend(self.drafts[index].iter().skip(tokens.len()).copied().collect::<Vec<_>>());
-            }
-            self.drafts[index] = tokens;
             if generated.stop != Stop::Aborted && options.words {
                 match self.place(&text, options.language, false, &mut out.times) {
                     Ok(words) => out.words.extend(words.into_iter().map(|word| shift(word, part.start))),
@@ -303,19 +251,14 @@ impl Session {
         Ok(self.place(text, language, true, &mut times)?.into_iter().map(|word| shift(word, 0)).collect())
     }
 
-    /// 앞에서 전사한 음성과 이어지지 않으면 남겨 둔 것을 버린다.
+    /// 앞에서 전사한 음성과 이어지지 않으면 남겨 둔 mel과 초안을 버린다.
     fn continue_from(&mut self, pcm: &[f32]) {
-        if self.previous != pcm {
+        if !self.history.is(pcm) {
             self.encoded = None;
         }
-        let shared = self.previous.len().min(pcm.len());
-        if shared == 0 || self.previous[..shared] != pcm[..shared] {
-            self.previous.clear();
-            self.drafts.clear();
+        if !self.history.follow(pcm) {
             self.mel.reset();
         }
-        self.previous.truncate(pcm.len());
-        self.previous.extend_from_slice(&pcm[self.previous.len()..]);
     }
 
     /// `pcm`에서 `part`의 mel과 encoder를 계산한다. 바로 앞에서 계산한 것이면 그대로 쓴다. 도중에 멈췄으면 false.

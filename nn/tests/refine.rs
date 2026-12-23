@@ -19,9 +19,7 @@ fn the_refiner_gives_the_same_tokens() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/refine/out/preview");
     for kind in ["q8", "q4k"] {
         let path = dir.join(format!("refine-0.6b-preview-{kind}.gguf"));
-        if !path.exists() {
-            continue;
-        }
+        assert!(path.exists(), "no refinement model: {}", path.display());
         let mut refiner = Refiner::open(&path, 4).unwrap();
         let reference = fs::read_to_string(dir.join(format!("reference-{kind}.json"))).unwrap();
         let reference: Value = serde_json::from_str(&reference).unwrap();

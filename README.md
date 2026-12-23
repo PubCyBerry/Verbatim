@@ -255,7 +255,7 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-Cohere Transcribe 2 계열과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, Whisper와 Qwen3-ASR과 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+Cohere Transcribe 2 계열과 Qwen3-ASR과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, Whisper와 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 `nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -446,7 +446,9 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
-| `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`의 계산을 transcribe.cpp의 결과와 비교하는 시험. 먼저 `nn/tests/reference.sh`로 `models/nn-ref/`에 기준값을 만듦. 기준값이 없으면 비교하지 않고 통과함. 스크립트의 클립 가운데 `models/`의 WAV 파일 세 개는 저장소에 없음 |
+| `bash nn/tests/reference.sh <모델 파일> <이름>` | 아래 두 시험의 기준값을 transcribe.cpp로 `models/nn-ref/`에 만듦. 앱의 샘플 음성 세 개를 모드와 구간을 바꿔 가며 씀. 중간 결과의 기준값은 `nn/tests/partials.sh`로 만듦 |
+| `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 기준값과 비교하는 시험. 기준값이 없으면 실패함 |
+| `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
 

@@ -11,9 +11,10 @@ use std::{
 
 use verbatim_core::{audio::samples_to_ms, fmt, language, speaker::Word};
 use verbatim_nn::{
-    cohere::{self, Session, Style},
+    cohere::{self, Style},
     generate::Stop,
     gguf::Gguf,
+    qwen, transcript,
 };
 
 use crate::{Result, cpp::CppModel, error, info, npu, runtime, sys::transcribe_status as Status};
@@ -120,8 +121,8 @@ pub trait FirstRun: Send {
 /// 모델을 실행하는 엔진.
 enum Backend {
     Cpp(CppModel),
-    /// Cohere Transcribe 2.
-    Nn(Box<Session>),
+    Cohere(Box<cohere::Session>),
+    Qwen(Box<qwen::Session>),
 }
 
 /// 음성 인식 모델 하나.
@@ -143,26 +144,32 @@ pub struct Asr {
 impl Asr {
     pub fn open(path: &Path, threads: usize, placement: Placement) -> Result<Self> {
         let arch = Gguf::open(path).and_then(|gguf| Ok(gguf.text("general.architecture")?.to_owned()));
-        if arch.map_err(|e| format!("cannot read the model: {e}"))? != cohere::ARCHITECTURE {
-            return Self::open_cpp(path, threads, placement);
-        }
-        let external = match placement {
-            Placement::Cpu => None,
-            Placement::Npu(dir) => {
-                let encoder = npu::cohere_encoder(dir).map_err(|e| format!("NPU encoder: {e}"))?;
-                info!("verbatim-native", "NPU encoder loaded from {}", dir.display());
-                Some(encoder)
+        let arch = arch.map_err(|e| format!("cannot read the model: {e}"))?;
+        let failed = |e: verbatim_nn::Error| format!("model load failed: {e}");
+        let (backend, variant) = match arch.as_str() {
+            cohere::ARCHITECTURE => {
+                let encoder = on_npu(placement, npu::cohere_encoder)?;
+                let session = cohere::Session::open(path, threads, encoder).map_err(failed)?;
+                let variant = session.variant().to_owned();
+                (Backend::Cohere(Box::new(session)), variant)
             }
+            qwen::ARCHITECTURE => {
+                let encoder = on_npu(placement, npu::qwen_encoder)?;
+                let session = qwen::Session::open(path, threads, encoder).map_err(failed)?;
+                let variant = session.variant().to_owned();
+                (Backend::Qwen(Box::new(session)), variant)
+            }
+            _ => return Self::open_cpp(path, threads, placement),
         };
-        let session = Session::open(path, threads, external).map_err(|e| format!("model load failed: {e}"))?;
+        let is_cohere = matches!(backend, Backend::Cohere(_));
         Ok(Self {
             abort: Abort::default(),
-            description: format!("{} / {}", cohere::ARCHITECTURE, session.variant()),
-            supports_style: true,
-            supports_words: true,
-            can_align: true,
+            description: format!("{arch} / {variant}"),
+            supports_style: is_cohere,
+            supports_words: is_cohere,
+            can_align: is_cohere,
             first_run: None,
-            backend: Backend::Nn(Box::new(session)),
+            backend,
         })
     }
 
@@ -185,14 +192,17 @@ impl Asr {
     pub fn on_npu(&self) -> bool {
         match &self.backend {
             Backend::Cpp(model) => model.on_npu(),
-            Backend::Nn(session) => session.has_external(),
+            Backend::Cohere(session) => session.has_external(),
+            Backend::Qwen(session) => session.has_external(),
         }
     }
 
     /// 다음 전사부터 쓸 CPU 스레드 수를 바꾼다. transcribe.cpp의 모델은 연 뒤에 바꿀 수 없어 그대로 둔다.
     pub fn set_threads(&mut self, threads: usize) {
-        if let Backend::Nn(session) = &mut self.backend {
-            session.set_threads(threads);
+        match &mut self.backend {
+            Backend::Cpp(_) => {}
+            Backend::Cohere(session) => session.set_threads(threads),
+            Backend::Qwen(session) => session.set_threads(threads),
         }
     }
 
@@ -203,8 +213,10 @@ impl Asr {
 
     /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.
     pub fn trim(&mut self) {
-        if let Backend::Nn(session) = &mut self.backend {
-            session.trim();
+        match &mut self.backend {
+            Backend::Cpp(_) => {}
+            Backend::Cohere(session) => session.trim(),
+            Backend::Qwen(session) => session.trim(),
         }
     }
 
@@ -251,7 +263,15 @@ impl Asr {
                 let (audio_ms, wall_ms, language) = (0, 0, None);
                 Transcript { text, status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
             }
-            Backend::Nn(session) => run_nn(session, pcm, options, &self.abort),
+            Backend::Cohere(session) => {
+                let style = if options.clean { Style::Clean } else { Style::Verbatim };
+                let options = cohere::Options { language: options.language.as_deref(), style, words: options.words };
+                from_nn(session.transcribe(pcm, &options, &self.abort.0))
+            }
+            Backend::Qwen(session) => {
+                let options = qwen::Options { language: options.language.as_deref(), vocabulary: &options.vocabulary };
+                from_nn(session.transcribe(pcm, &options, &self.abort.0))
+            }
         };
         transcript.language.clone_from(&options.language);
         transcript
@@ -262,15 +282,21 @@ impl Asr {
     /// 정렬하지 못하면 비어 있다. [`can_align`](Self::can_align)이 false이거나 음성이 encoder 한 번에 들어가지 않는
     /// 경우다. `language`가 `None`이면 글자의 종류를 보고 언어를 정한다.
     pub fn align(&mut self, pcm: &[f32], language: Option<&str>, transcript: &str) -> Vec<Word> {
-        let Backend::Nn(session) = &mut self.backend else { return Vec::new() };
+        let Backend::Cohere(session) = &mut self.backend else { return Vec::new() };
         let words = session.align(pcm, language, transcript, &self.abort.0);
         words.inspect_err(|e| error!("verbatim-native", "alignment failed: {e}")).map_or_else(|_| Vec::new(), to_words)
     }
 }
 
-fn run_nn(session: &mut Session, pcm: &[f32], options: &AsrOptions, abort: &Abort) -> Transcript {
-    let style = if options.clean { Style::Clean } else { Style::Verbatim };
-    let options = cohere::Options { language: options.language.as_deref(), style, words: options.words };
+/// NPU를 쓰기로 했으면 `open`으로 NPU용 encoder를 연다.
+fn on_npu<T>(placement: Placement, open: impl FnOnce(&Path) -> Result<T>) -> Result<Option<T>> {
+    let Placement::Npu(dir) = placement else { return Ok(None) };
+    let encoder = open(dir).map_err(|e| format!("NPU encoder: {e}"))?;
+    info!("verbatim-native", "NPU encoder loaded from {}", dir.display());
+    Ok(Some(encoder))
+}
+
+fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
     let mut out = Transcript {
         text: String::new(),
         status: Status::TRANSCRIBE_ERR_BACKEND,
@@ -282,13 +308,14 @@ fn run_nn(session: &mut Session, pcm: &[f32], options: &AsrOptions, abort: &Abor
         words: Vec::new(),
         language: None,
     };
-    match session.transcribe(pcm, &options, &abort.0) {
+    match result {
         Ok(result) => {
             result.failures.iter().for_each(|e| error!("verbatim-native", "continued without a failed part: {e}"));
             let ms = |time: std::time::Duration| time.as_secs_f32() * 1000.0;
             out.status = match result.stop {
                 Stop::End => Status::TRANSCRIBE_OK,
                 Stop::Limit => Status::TRANSCRIBE_ERR_OUTPUT_TRUNCATED,
+                Stop::Repeated => Status::TRANSCRIBE_ERR_OUTPUT_REPETITION,
                 Stop::Aborted => Status::TRANSCRIBE_ERR_ABORTED,
             };
             out.text = result.text;
@@ -302,8 +329,8 @@ fn run_nn(session: &mut Session, pcm: &[f32], options: &AsrOptions, abort: &Abor
     out
 }
 
-fn to_words(words: Vec<cohere::Word>) -> Vec<Word> {
-    let word = |word: cohere::Word| Word {
+fn to_words(words: Vec<transcript::Word>) -> Vec<Word> {
+    let word = |word: transcript::Word| Word {
         text: word.text.replace('\n', " "),
         start_ms: word.start_ms as i64,
         end_ms: word.end_ms as i64,

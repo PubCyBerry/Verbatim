@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::{
     Result,
     decoder::{Decoder, DecoderConfig, Names},
-    generate::{Draft, Pools, Stop, generate},
+    generate::{Draft, Limits, Pools, Stop, generate},
     gguf::Gguf,
     text::ByteTokenizer,
 };
@@ -73,6 +73,7 @@ impl Refiner {
             end: gguf.id("tokenizer.ggml.eos_token_id")?,
         };
         let tokenizer = ByteTokenizer::load(&gguf)?;
+        tokenizer.check(vocab)?;
         let mut pools = Pools::new(threads);
         Ok(Self {
             decoder: Decoder::load(&gguf, &config, &NAMES, &mut pools.many)?,
@@ -107,7 +108,8 @@ impl Refiner {
         self.feed(&prompt);
         let mut draft = SourceDraft::new(&source, &self.marks);
         let start = [self.sections[2]];
-        let out = generate(&mut self.decoder, &mut self.pools, &start, &mut draft, limit, aborted);
+        let limits = Limits { tokens: limit, stop_repeats: false };
+        let out = generate(&mut self.decoder, &mut self.pools, &start, None, &mut draft, limits, aborted);
         Ok(Refined { text: self.tokenizer.decode(&out.tokens), stop: out.stop, tokens: out.tokens, passes: out.passes })
     }
 
