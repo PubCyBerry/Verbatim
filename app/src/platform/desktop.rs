@@ -9,6 +9,7 @@
 use std::{
     env,
     fs::{self, File},
+    io,
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
@@ -96,6 +97,14 @@ pub fn open_url(_url: String) {}
 pub fn feel(_haptic: Haptic) {}
 
 pub fn leave() {}
+
+pub fn new_screen() -> bool {
+    false
+}
+
+pub fn use_new_screen(_on: bool) -> io::Result<()> {
+    Ok(())
+}
 
 pub fn set_work(_work: Work) {}
 

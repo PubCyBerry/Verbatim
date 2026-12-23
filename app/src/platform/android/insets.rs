@@ -42,10 +42,7 @@ extern "system" fn on_apply<'a>(
 
 /// 가려진 곳을 모두 처리하고, WebView가 다시 처리하지 않도록 남은 것이 없음을 돌려준다.
 fn apply<'a>(env: &mut JNIEnv<'a>, content: &JObject, insets: &JObject) -> JniResult<JObject<'a>> {
-    let bars = kind(env, "systemBars")? | kind(env, "displayCutout")?;
-    let mut edges = covered(env, insets, bars)?;
-    let keyboard = kind(env, "ime")?;
-    let keyboard = covered(env, insets, keyboard)?[BOTTOM];
+    let (mut edges, keyboard) = edges(env, insets)?;
     // 키보드의 높이에는 그 아래에 있는 내비게이션 막대가 들어 있다.
     let typing = keyboard > edges[BOTTOM];
     if typing {
@@ -58,6 +55,18 @@ fn apply<'a>(env: &mut JNIEnv<'a>, content: &JObject, insets: &JObject) -> JniRe
     let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
     let density = env.get_field(&metrics, "density", "F")?.f()?;
     controller().view.set_look(Look { insets: edges.map(|px| px as f32 / density), typing });
+    consumed(env)
+}
+
+/// 시스템 막대와 화면 모서리가 가리는 폭(위, 오른쪽, 아래, 왼쪽)과 화면 키보드의 높이(px).
+pub fn edges(env: &mut JNIEnv, insets: &JObject) -> JniResult<([i32; 4], i32)> {
+    let bars = kind(env, "systemBars")? | kind(env, "displayCutout")?;
+    let keyboard = kind(env, "ime")?;
+    Ok((covered(env, insets, bars)?, covered(env, insets, keyboard)?[BOTTOM]))
+}
+
+/// 가려진 곳을 모두 처리했다는 값.
+pub fn consumed<'a>(env: &mut JNIEnv<'a>) -> JniResult<JObject<'a>> {
     env.get_static_field("android/view/WindowInsets", "CONSUMED", "Landroid/view/WindowInsets;")?.l()
 }
 

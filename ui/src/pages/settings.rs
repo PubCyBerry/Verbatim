@@ -136,6 +136,7 @@ pub fn TuningPage() -> impl IntoView {
     let blocked = store.watch(|s| s.npu_blocked);
     let runtime = store.watch(|s| s.runtime_version.clone());
     let npu = store.watch(|s| s.npu.clone());
+    let new_screen = store.watch(|s| s.new_screen);
     view! {
         <section class="page">
             <header class="bar back">
@@ -195,6 +196,14 @@ pub fn TuningPage() -> impl IntoView {
                         <Button text="다시 찾기" class="small" on_press=|| bridge::send(Command::UnblockNpu) />
                     </div>
                 </Show>
+            </Section>
+            <Section>
+                <SwitchRow
+                    title="새 화면 써 보기"
+                    detail="움직임과 모양을 새로 만든 화면입니다. 기록 찾기, 사전에 적기, 화자 이름 붙이기는 아직 되지 않습니다. 바꾸면 앱이 닫힙니다"
+                    checked=new_screen
+                    on_change=|on| bridge::send(Command::UseNewScreen(on))
+                />
             </Section>
             <p class="about t-caption ink-3">
                 {move || format!("transcribe.cpp {}", runtime.get())}<br />

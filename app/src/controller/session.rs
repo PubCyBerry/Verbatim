@@ -625,7 +625,6 @@ mod tests {
         time::Duration,
     };
 
-    use tauri::ipc::{Channel, InvokeResponseBody};
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
         ipc::Command,
@@ -702,12 +701,10 @@ mod tests {
     fn notices(controller: &Controller) -> Arc<Mutex<Vec<String>>> {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = notices.clone();
-        controller.view.attach(Channel::new(move |body| {
-            let InvokeResponseBody::Json(json) = body else { panic!("not JSON") };
-            if let Event::Notice(text) = serde_json::from_str(&json).unwrap() {
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
                 sink.lock().unwrap().push(text);
             }
-            Ok(())
         }));
         controller.set_visible(true);
         notices
@@ -907,12 +904,10 @@ mod tests {
     fn opened(controller: &Controller) -> Arc<Mutex<Vec<Record>>> {
         let records = Arc::new(Mutex::new(Vec::new()));
         let sink = records.clone();
-        controller.view.attach(Channel::new(move |body| {
-            let InvokeResponseBody::Json(json) = body else { panic!("not JSON") };
-            if let Event::Record(record) = serde_json::from_str(&json).unwrap() {
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Record(record) = event {
                 sink.lock().unwrap().push(*record);
             }
-            Ok(())
         }));
         controller.set_visible(true);
         records

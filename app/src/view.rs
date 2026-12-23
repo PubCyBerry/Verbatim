@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use tauri::ipc::Channel;
 use verbatim_core::{
     ipc::{Event, Level, Look},
     settings::Settings,
@@ -38,7 +37,7 @@ struct Data {
     look: Look,
     /// 보여 줄 화면이 없는 동안 생긴 알림.
     notices: Vec<String>,
-    screen: Option<Channel<Event>>,
+    screen: Option<Listener>,
     /// 열려 있는 음성 키보드.
     keyboard: Option<Listener>,
     /// 화면이 보이는지 여부. 가려진 동안에는 보내지 않고, 다시 보이면 모두 보낸다.
@@ -51,7 +50,7 @@ struct Data {
 pub type Listener = Box<dyn Fn(Event) + Send>;
 
 impl Data {
-    fn shown(&self) -> Option<&Channel<Event>> {
+    fn shown(&self) -> Option<&Listener> {
         self.screen.as_ref().filter(|_| self.visible)
     }
 
@@ -68,8 +67,7 @@ impl Data {
 
     fn send_to_screen(&self, event: Event) {
         if let Some(screen) = self.shown() {
-            // 화면이 사라졌으면 다시 열릴 때 전체 상태를 받는다.
-            let _ = screen.send(event);
+            screen(event);
         }
     }
 
@@ -111,7 +109,7 @@ impl View {
     }
 
     /// 새로 열린 화면에 지금까지의 상태를 모두 보내고, 앞으로 바뀌는 것도 보낸다.
-    pub fn attach(&self, screen: Channel<Event>) {
+    pub fn attach(&self, screen: Listener) {
         let mut data = self.lock();
         data.screen = Some(screen);
         data.send_all();
@@ -302,7 +300,7 @@ impl View {
 
     /// 뒤로 가기를 화면에 넘긴다. 넘길 화면이 없으면 `false`.
     pub fn back(&self) -> bool {
-        self.lock().shown().is_some_and(|screen| screen.send(Event::Back).is_ok())
+        self.lock().shown().map(|screen| screen(Event::Back)).is_some()
     }
 
     pub fn segments(&self) -> Vec<Segment> {
@@ -350,21 +348,15 @@ impl View {
 mod tests {
     use std::sync::Arc;
 
-    use tauri::ipc::InvokeResponseBody;
     use verbatim_core::record::Summary;
 
     use super::*;
 
-    /// 화면이 받은 이벤트를 모아 두는 channel.
-    fn screen() -> (Channel<Event>, Arc<Mutex<Vec<Event>>>) {
+    /// 화면이 받은 이벤트를 모아 두는 것.
+    fn screen() -> (Listener, Arc<Mutex<Vec<Event>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
-        let channel = Channel::new(move |body| {
-            let InvokeResponseBody::Json(json) = body else { panic!("not JSON") };
-            sink.lock().unwrap().push(serde_json::from_str(&json).unwrap());
-            Ok(())
-        });
-        (channel, events)
+        (Box::new(move |event| sink.lock().unwrap().push(event)), events)
     }
 
     fn visible_view() -> View {
@@ -378,8 +370,8 @@ mod tests {
         let view = visible_view();
         view.notice("early");
         view.add_segment(Segment { id: 3, ..Segment::default() });
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         let events = std::mem::take(&mut *events.lock().unwrap());
         assert!(matches!(&events[..], [Event::Look(_), Event::State(_), Event::Segments(s), Event::Notice(n)]
             if s.len() == 1 && n == "early"));
@@ -392,8 +384,8 @@ mod tests {
         view.set_list(Event::Usage(Vec::new()));
         view.set_list(Event::Records(vec![Summary { id: 5, ..Summary::default() }]));
         view.answer(Event::Found(vec![5]));
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         let events = events.lock().unwrap();
         assert!(matches!(&events[3..], [Event::Usage(_), Event::Records(r)] if r[0].id == 5));
     }
@@ -403,8 +395,8 @@ mod tests {
         let view = visible_view();
         view.add_segment(Segment { id: 1, ..Segment::default() });
         view.add_segment(Segment { id: 2, aligning: true, ..Segment::default() });
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         events.lock().unwrap().clear();
 
         view.update(|s| s.pending_finals = 0);
@@ -421,8 +413,8 @@ mod tests {
     #[test]
     fn the_loudest_of_several_chunks_is_sent() {
         let view = visible_view();
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         events.lock().unwrap().clear();
         for i in 0..=CHUNKS_PER_LEVEL {
             view.level(Level { db: -(i as f32), voice: i == 1 });
@@ -433,8 +425,8 @@ mod tests {
     #[test]
     fn a_hidden_screen_catches_up_when_it_is_visible_again() {
         let view = visible_view();
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         events.lock().unwrap().clear();
 
         view.set_visible(false);
@@ -472,8 +464,8 @@ mod tests {
     #[test]
     fn what_is_typed_reaches_only_the_keyboard() {
         let view = visible_view();
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         let typed = Arc::new(Mutex::new(Vec::new()));
         let sink = typed.clone();
         view.set_keyboard(Some(Box::new(move |event| {
@@ -500,8 +492,8 @@ mod tests {
     #[test]
     fn an_answer_given_while_hidden_is_shown_later() {
         let view = visible_view();
-        let (channel, events) = screen();
-        view.attach(channel);
+        let (listener, events) = screen();
+        view.attach(listener);
         view.set_visible(false);
         events.lock().unwrap().clear();
         view.answer(Event::Found(vec![1]));

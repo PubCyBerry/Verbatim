@@ -162,7 +162,7 @@ type Task = Box<dyn FnOnce(&mut JNIEnv) -> JniResult<()> + Send>;
 /// 메인 스레드가 아직 하지 않은 일과 다음 일의 번호.
 static TASKS: Mutex<(i32, Option<HashMap<i32, Task>>)> = Mutex::new((0, None));
 
-fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
+pub(super) fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
     if MAIN.get().is_some() {
         return Ok(());
     }
@@ -176,7 +176,7 @@ fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
 }
 
 /// `delay_ms` 뒤에 메인 스레드에서 실행한다. 늦추지 않은 일은 넘긴 순서대로 실행된다.
-fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) {
+pub(super) fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) {
     let Some(main) = MAIN.get() else { return };
     let mut tasks = TASKS.lock().unwrap();
     tasks.0 = tasks.0.wrapping_add(1);

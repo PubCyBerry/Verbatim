@@ -24,7 +24,7 @@ use jni::{
 };
 use verbatim_engine::error;
 
-use super::{app, call_parent, describe, insets, load_class, read_extras, resource};
+use super::{app, call_parent, describe, insets, load_class, read_extras, resource, screen};
 use crate::{CONTROLLER, controller};
 
 const ACTIVITY: &str = "android/app/Activity";
@@ -105,8 +105,15 @@ fn parent(env: &mut JNIEnv, activity: &JObject, name: &str, form: &str, argument
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onCreate")]
 extern "system" fn on_create(mut env: JNIEnv, activity: JObject, saved: JObject) {
     parent(&mut env, &activity, "onCreate", "(Landroid/os/Bundle;)V", &[(&saved).into()]);
+    let chosen = screen::chosen(&mut env, &activity);
     let ready = set_up(&mut env, &activity, &saved);
     check(&mut env, "onCreate", ready);
+    let intent = env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[]);
+    let intent = intent.and_then(|intent| screen::read_choice(&mut env, &activity, &intent.l()?));
+    check(&mut env, "getIntent", intent);
+    if chosen {
+        return screen::on_create(&mut env, &activity, !saved.is_null());
+    }
     tell!(Java_dev_verbatim_demo_Rust_onCreate, env, same(&activity));
     static FIRST: Once = Once::new();
     FIRST.call_once(|| {
@@ -174,6 +181,9 @@ pub(super) fn share_visible() {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStart")]
 extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStart", "()V", &[]);
+    if screen::active() {
+        return screen::on_start(&mut env);
+    }
     SHOWN.store(id_of(&mut env, &activity), Ordering::Relaxed);
     show(true);
     tell!(Java_dev_verbatim_demo_Rust_onStart, env, same(&activity));
@@ -183,6 +193,9 @@ extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStop")]
 extern "system" fn on_stop(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStop", "()V", &[]);
+    if screen::active() {
+        return screen::on_stop();
+    }
     // 앱이 켜지는 도중에 다시 열면 새 activity가 보인 뒤에 앞의 activity가 가려진다.
     if SHOWN.load(Ordering::Relaxed) == id_of(&mut env, &activity) {
         show(false);
@@ -193,6 +206,9 @@ extern "system" fn on_stop(mut env: JNIEnv, activity: JObject) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onResume")]
 extern "system" fn on_resume(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onResume", "()V", &[]);
+    if screen::active() {
+        return screen::on_resume();
+    }
     tell!(Java_dev_verbatim_demo_Rust_onResume, env, same(&activity));
     call_web_view(&mut env, &activity, "onResume");
     let lost = env.get_field(&activity, "lost", "Z").and_then(|lost| lost.z());
@@ -210,6 +226,9 @@ fn revive(env: &mut JNIEnv, activity: &JObject) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onPause")]
 extern "system" fn on_pause(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onPause", "()V", &[]);
+    if screen::active() {
+        return;
+    }
     tell!(Java_dev_verbatim_demo_Rust_onPause, env, same(&activity));
     call_web_view(&mut env, &activity, "onPause");
 }
@@ -225,6 +244,9 @@ fn call_web_view(env: &mut JNIEnv, activity: &JObject, method: &str) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onDestroy")]
 extern "system" fn on_destroy(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onDestroy", "()V", &[]);
+    if screen::active() {
+        return screen::on_destroy(&mut env, &activity);
+    }
     let told = tell_destroyed(&mut env, &activity);
     check(&mut env, "onDestroy", told);
 }
@@ -249,6 +271,9 @@ fn tell_destroyed(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onWindowFocusChanged")]
 extern "system" fn on_window_focus_changed(mut env: JNIEnv, activity: JObject, focused: jboolean) {
     parent(&mut env, &activity, "onWindowFocusChanged", "(Z)V", &[JValue::Bool(focused)]);
+    if screen::active() {
+        return screen::on_focus(focused != 0);
+    }
     tell!(Java_dev_verbatim_demo_Rust_onWindowFocusChanged, env, same(&activity), focused.into());
 }
 
@@ -256,6 +281,8 @@ extern "system" fn on_window_focus_changed(mut env: JNIEnv, activity: JObject, f
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onNewIntent")]
 extern "system" fn on_new_intent(mut env: JNIEnv, activity: JObject, intent: JObject) {
     parent(&mut env, &activity, "onNewIntent", "(Landroid/content/Intent;)V", &[(&intent).into()]);
+    let chosen = screen::read_choice(&mut env, &activity, &intent);
+    check(&mut env, "onNewIntent", chosen);
     let extras = read_extras(&mut env, &intent);
     controller().run_autotest(&check(&mut env, "onNewIntent", extras));
 }
@@ -263,7 +290,12 @@ extern "system" fn on_new_intent(mut env: JNIEnv, activity: JObject, intent: JOb
 /// 뒤로 가기. 화면이 처리하고, 아직 화면이 없으면 홈 화면으로 나간다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onBackInvoked")]
 extern "system" fn on_back(mut env: JNIEnv, activity: JObject) {
-    if !CONTROLLER.get().is_some_and(|controller| controller.view.back()) {
+    let went = if screen::active() {
+        screen::on_back(&mut env)
+    } else {
+        CONTROLLER.get().is_some_and(|controller| controller.view.back())
+    };
+    if !went {
         let left = env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)]).map(drop);
         check(&mut env, "onBackInvoked", left);
     }

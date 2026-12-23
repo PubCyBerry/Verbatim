@@ -49,7 +49,8 @@ fn controller() -> &'static Controller {
 /// 화면이 열렸다. 지금까지의 상태와 앞으로 바뀌는 것을 `screen`으로 보낸다.
 #[tauri::command]
 fn subscribe(screen: Channel<Event>) {
-    controller().view.attach(screen);
+    // 보내지 못하면 화면이 사라진 것이고, 다시 열릴 때 전체 상태를 받는다.
+    controller().view.attach(Box::new(move |event| drop(screen.send(event))));
 }
 
 #[tauri::command]

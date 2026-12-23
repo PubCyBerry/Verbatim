@@ -114,6 +114,7 @@ impl Controller {
         state.settings.fit_threads(state.max_threads);
         state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
+        state.new_screen = platform::new_screen();
         let (jobs, queue) = mpsc::channel();
         let (writer, questions) = Desk::new();
         let controller: &'static Self = Box::leak(Box::new(Self {
@@ -372,10 +373,19 @@ impl Controller {
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Feel(haptic) => platform::feel(haptic),
             Command::Leave => platform::leave(),
+            Command::UseNewScreen(on) => self.use_new_screen(on),
             Command::ThemeChanged => platform::match_theme(),
             Command::Drawn => platform::report_drawn(),
-            // 새 화면을 앱에 그리는 코드가 아직 없다.
-            Command::UseNewScreen(_) => {}
+        }
+    }
+
+    /// 화면은 프로세스가 시작할 때 정해지므로 앱을 끝낸다. 하던 일이 있으면 끝내지 않는다.
+    fn use_new_screen(&self, on: bool) {
+        let opening = self.view.read(|s| matches!(s.engine, state::Engine::Loading { .. }) || s.benchmarking);
+        if opening || self.busy() || !self.view.work().idle() {
+            self.view.notice("하던 일이 끝난 뒤에 바꿀 수 있습니다");
+        } else if let Err(e) = platform::use_new_screen(on) {
+            self.cannot_save("설정", "공간을 비운 뒤 다시 바꿔 주세요", &e);
         }
     }
 

@@ -712,7 +712,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 화자 구분(`diar/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
-| `screen/` | WebView 없이 그리는 새 화면. 아직 앱에서 열 수 없음. 페이지는 보이는 것을 적기만 하고(`src/pages/`), 배치한 결과로 그리기, 누르기, 화면 낭독기를 처리(`src/screen.rs`). 그리는 곳과의 약속은 `src/stage.rs`와 `core/src/paint.rs` |
+| `screen/` | WebView 없이 그리는 새 화면. 설정의 "고급"에서 켜면 다음에 앱을 열 때부터 보임. 앱에 그리는 코드는 `app/src/platform/android/screen/`. 페이지는 보이는 것을 적기만 하고(`src/pages/`), 배치한 결과로 그리기, 누르기, 화면 낭독기를 처리(`src/screen.rs`). 그리는 곳과의 약속은 `src/stage.rs`와 `core/src/paint.rs` |
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |

@@ -33,7 +33,7 @@ impl Class {
 }
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 16] = [
+pub const CLASSES: [Class; 18] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -95,6 +95,25 @@ pub const CLASSES: [Class; 16] = [
             "onApplyWindowInsets",
             "(Landroid/view/View;Landroid/view/WindowInsets;)Landroid/view/WindowInsets;",
         )],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/ScreenView",
+        parent: "android/view/View",
+        new: ("(Landroid/content/Context;)V", "(Landroid/content/Context;)V"),
+        methods: &[
+            ("onDraw", "(Landroid/graphics/Canvas;)V"),
+            ("onSizeChanged", "(IIII)V"),
+            ("onConfigurationChanged", "(Landroid/content/res/Configuration;)V"),
+            ("onApplyWindowInsets", "(Landroid/view/WindowInsets;)Landroid/view/WindowInsets;"),
+            ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/ScreenTick",
+        interfaces: &["android/view/Choreographer$VsyncCallback", "java/lang/Runnable"],
+        methods: &[("onVsync", "(Landroid/view/Choreographer$FrameData;)V"), ("run", "()V")],
         ..Class::PLAIN
     },
     // 아래는 wry와 tauri의 Rust 코드가 이름과 형식으로 찾는 클래스다. 두 crate에 들어 있는 Kotlin 클래스를 대신한다. 앱이 쓰지 않는

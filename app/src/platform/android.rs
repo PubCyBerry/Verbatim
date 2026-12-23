@@ -4,11 +4,13 @@ mod activity;
 mod http;
 mod insets;
 mod keyboard;
+mod screen;
 mod service;
 
 use std::{
     ffi::CString,
     fs::File,
+    io,
     mem::MaybeUninit,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
@@ -17,6 +19,8 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
+    time::Duration,
 };
 
 use jni::{
@@ -77,7 +81,11 @@ fn app() -> &'static App {
 
 /// UI 스레드에서 실행한다. `run`이 받는 객체는 activity다. activity가 없으면 실행하지 않는다.
 fn on_ui_thread(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<()> + Send + 'static) {
-    on_webview(|env, activity, _| run(env, activity));
+    if screen::active() {
+        screen::on_ui_thread(run);
+    } else {
+        on_webview(|env, activity, _| run(env, activity));
+    }
 }
 
 /// [`on_ui_thread`]와 같고, `run`은 WebView도 받는다.
@@ -380,6 +388,33 @@ pub fn leave() {
         env.call_method(activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
         Ok(())
     });
+}
+
+/// 프로세스를 바로 끝낸다. 끝낼 때 실행하는 정리 코드를 부르면, 아직 돌고 있는 시스템의 그리기 스레드가 이미 없어진 것을 써서
+/// 비정상 종료로 남는다.
+fn exit() -> ! {
+    // SAFETY: 돌아오지 않고, 프로세스의 메모리를 더 쓰지 않는다.
+    unsafe { libc::_exit(0) }
+}
+
+/// WebView 없이 그리는 화면을 쓰기로 했는지 여부. 음성 키보드가 프로세스를 시작했으면 어느 화면도 열려 있지 않으므로, 열린 화면이
+/// 아니라 정해 둔 값을 본다.
+pub fn new_screen() -> bool {
+    screen::wanted(&dirs().files)
+}
+
+/// 다음에 열 때 쓸 화면을 정하고 앱을 끝낸다. 음성 키보드를 골라 두면 앱을 닫아도 프로세스가 남아 화면이 바뀌지 않으므로 직접
+/// 끝낸다.
+pub fn use_new_screen(on: bool) -> io::Result<()> {
+    /// 앱이 닫히는 것이 보일 시간.
+    const CLOSING: Duration = Duration::from_millis(300);
+    screen::choose(&dirs().files, on)?;
+    on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[]).map(drop));
+    thread::spawn(|| {
+        thread::sleep(CLOSING);
+        exit();
+    });
+    Ok(())
 }
 
 fn permission_name(permission: Permission) -> &'static str {

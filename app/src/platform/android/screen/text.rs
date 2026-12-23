@@ -1,0 +1,432 @@
+//! 글꼴과 글자의 폭. 재는 것과 그리는 것이 같은 Paint를 쓴다.
+
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use jni::{
+    JNIEnv,
+    errors::Result as JniResult,
+    objects::{GlobalRef, JCharArray, JFloatArray, JMethodID, JObject, JValue},
+    signature::{Primitive, ReturnType},
+    sys::jvalue,
+};
+use verbatim_core::paint::{Bounds, Color, Face, Han, Letter, Letters, Metrics, Rect, Spot, Tint};
+
+const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
+const FLOAT: ReturnType = ReturnType::Primitive(Primitive::Float);
+
+/// 오래 쓰지 않은 글을 버리기 시작하는 수와, 쓰지 않은 프레임의 수.
+const MOST: usize = 512;
+const UNUSED: u64 = 240;
+
+/// 글자의 모양을 정하는 시스템의 설정.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Setup {
+    scale: f32,
+    density: f32,
+    /// 시스템의 "굵은 글꼴"이 더하는 굵기. TextView에만 저절로 적용된다.
+    heavier: i32,
+    languages: String,
+}
+
+pub struct Font {
+    paint: GlobalRef,
+    color: Color,
+    metrics: Metrics,
+}
+
+/// Java로 옮긴 글과 마지막으로 쓴 프레임.
+struct Kept<T> {
+    value: T,
+    used: u64,
+}
+
+/// `StaticLayout`과 거기에 넣은 색.
+struct Block {
+    layout: GlobalRef,
+    tints: Vec<Tint>,
+}
+
+pub struct Fonts {
+    setup: Setup,
+    generation: u32,
+    /// 지금 화면의 `DisplayMetrics`.
+    display: Option<GlobalRef>,
+    fonts: HashMap<Face, Font>,
+    letters: HashMap<u64, Kept<GlobalRef>>,
+    /// 글의 번호, 폭(px), 글자의 모양으로 찾는다.
+    blocks: HashMap<(u64, i32, Face), Kept<Block>>,
+    turn: u64,
+    /// 폭을 받는 배열과 그 길이.
+    advances: Option<(GlobalRef, usize)>,
+    set_color: JMethodID,
+    run_advances: JMethodID,
+}
+
+/// 화면은 이 구조체보다 오래 남아 번호가 같으면 앞서 잰 폭을 다시 쓰므로, 프로세스에서 같은 번호를 두 번 쓰지 않는다.
+fn next_generation() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Fonts {
+    pub fn new(env: &mut JNIEnv) -> JniResult<Self> {
+        const PAINT: &str = "android/graphics/Paint";
+        Ok(Self {
+            setup: Setup::default(),
+            generation: next_generation(),
+            display: None,
+            fonts: HashMap::new(),
+            letters: HashMap::new(),
+            blocks: HashMap::new(),
+            turn: 0,
+            advances: None,
+            set_color: env.get_method_id(PAINT, "setColor", "(I)V")?,
+            run_advances: env.get_method_id(PAINT, "getTextRunAdvances", "([CIIIIZ[FI)F")?,
+        })
+    }
+
+    /// 시스템의 글꼴 설정을 다시 읽는다. 달라졌으면 만들어 둔 글꼴을 버린다.
+    pub fn refresh(&mut self, env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
+        let resources = env.call_method(context, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+        let display = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
+        let form = "()Landroid/content/res/Configuration;";
+        let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
+        let heavier = env.get_field(&configuration, "fontWeightAdjustment", "I")?.i()?;
+        let languages = env.call_method(&configuration, "getLocales", "()Landroid/os/LocaleList;", &[])?.l()?;
+        let setup = Setup {
+            scale: env.get_field(&configuration, "fontScale", "F")?.f()?,
+            density: env.get_field(&display, "density", "F")?.f()?,
+            // Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED
+            heavier: if heavier == i32::MAX { 0 } else { heavier },
+            languages: super::to_text(env, &languages)?,
+        };
+        self.display = Some(env.new_global_ref(display)?);
+        if self.setup != setup {
+            self.setup = setup;
+            self.forget();
+        }
+        Ok(())
+    }
+
+    /// 만들어 둔 글꼴과 글을 버린다. 화면은 앞서 잰 폭을 쓰지 않는다.
+    pub fn forget(&mut self) {
+        self.generation = next_generation();
+        self.fonts.clear();
+        self.letters.clear();
+        self.blocks.clear();
+    }
+
+    /// 프레임을 새로 시작한다. 오래 쓰지 않은 글을 버린다.
+    pub fn turn(&mut self) {
+        self.turn += 1;
+        let old = self.turn.saturating_sub(UNUSED);
+        if self.letters.len() > MOST {
+            self.letters.retain(|_, kept| kept.used >= old);
+        }
+        if self.blocks.len() > MOST / 8 {
+            self.blocks.retain(|_, kept| kept.used >= old);
+        }
+    }
+
+    fn font(&mut self, env: &mut JNIEnv, face: Face) -> JniResult<&mut Font> {
+        if !self.fonts.contains_key(&face) {
+            let font = env.with_local_frame(16, |env| self.open(env, face))?;
+            self.fonts.insert(face, font);
+        }
+        Ok(self.fonts.get_mut(&face).expect("it was just added"))
+    }
+
+    fn open(&self, env: &mut JNIEnv, face: Face) -> JniResult<Font> {
+        const TYPEFACE: &str = "android/graphics/Typeface";
+        // Paint.ANTI_ALIAS_FLAG, LINEAR_TEXT_FLAG, SUBPIXEL_TEXT_FLAG
+        let paint = env.new_object("android/text/TextPaint", "(I)V", &[JValue::Int(1 | 64 | 128)])?;
+        let kind = face.style.value();
+        // TypedValue.COMPLEX_UNIT_SP. 큰 글자가 덜 커지는 설정까지 시스템이 계산한다.
+        const SP: i32 = 2;
+        let display = self.display.as_ref().expect("the fonts were refreshed");
+        let arguments = [JValue::Int(SP), JValue::Float(kind.size), display.as_obj().into()];
+        let form = "(IFLandroid/util/DisplayMetrics;)F";
+        let em = env.call_static_method("android/util/TypedValue", "applyDimension", form, &arguments)?.f()?;
+        env.call_method(&paint, "setTextSize", "(F)V", &[JValue::Float(em)])?;
+
+        let usual = env.get_static_field(TYPEFACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;
+        let weight = (i32::from(face.weight()) + self.setup.heavier).clamp(1, 1000);
+        let form = "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;";
+        let arguments = [(&usual).into(), JValue::Int(weight), JValue::Bool(0)];
+        let typeface = env.call_static_method(TYPEFACE, "create", form, &arguments)?.l()?;
+        let form = "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;";
+        env.call_method(&paint, "setTypeface", form, &[(&typeface).into()])?;
+        env.call_method(&paint, "setLetterSpacing", "(F)V", &[JValue::Float(kind.spacing)])?;
+        if face.even_digits {
+            let features = env.new_string("tnum")?;
+            env.call_method(&paint, "setFontFeatureSettings", "(Ljava/lang/String;)V", &[(&features).into()])?;
+        }
+        let language = match face.han {
+            Han::System => None,
+            Han::Korean => Some("ko"),
+            Han::Japanese => Some("ja"),
+            Han::Chinese => Some("zh"),
+        };
+        if let Some(language) = language {
+            let language = env.new_string(language)?;
+            let form = "(Ljava/lang/String;)Ljava/util/Locale;";
+            let locale =
+                env.call_static_method("java/util/Locale", "forLanguageTag", form, &[(&language).into()])?.l()?;
+            env.call_method(&paint, "setTextLocale", "(Ljava/util/Locale;)V", &[(&locale).into()])?;
+        }
+
+        let form = "()Landroid/graphics/Paint$FontMetrics;";
+        let sizes = env.call_method(&paint, "getFontMetrics", form, &[])?.l()?;
+        let (up, down) = (env.get_field(&sizes, "ascent", "F")?.f()?, env.get_field(&sizes, "descent", "F")?.f()?);
+        let line = (kind.line * em / kind.size).round();
+        let metrics = Metrics { em, line, baseline: ((line - up - down) / 2.0).round(), fonts: self.generation };
+        Ok(Font { paint: env.new_global_ref(paint)?, color: Color(0xff00_0000), metrics })
+    }
+
+    pub fn metrics(&mut self, env: &mut JNIEnv, face: Face) -> JniResult<Metrics> {
+        self.font(env, face).map(|font| font.metrics)
+    }
+
+    /// 색을 정한 Paint. 다음에 이 구조체를 쓸 때까지만 유효하다.
+    pub fn paint(&mut self, env: &mut JNIEnv, face: Face, color: Color) -> JniResult<jvalue> {
+        let set_color = self.set_color;
+        let font = self.font(env, face)?;
+        if font.color != color {
+            // SAFETY: setColor(int)다.
+            unsafe { env.call_method_unchecked(&font.paint, set_color, VOID, &[jvalue { i: color.0 as i32 }])? };
+            font.color = color;
+        }
+        Ok(jvalue { l: font.paint.as_raw() })
+    }
+
+    /// 글을 담은 Java의 글자 배열. 다음에 이 구조체를 쓸 때까지만 유효하다.
+    pub fn letters(&mut self, env: &mut JNIEnv, text: &Letters) -> JniResult<jvalue> {
+        let turn = self.turn;
+        if let Some(kept) = self.letters.get_mut(&text.id()) {
+            kept.used = turn;
+            return Ok(jvalue { l: kept.value.as_raw() });
+        }
+        let array = env.with_local_frame(4, |env| {
+            let array = env.new_char_array(text.units().len() as i32)?;
+            env.set_char_array_region(&array, 0, text.units())?;
+            env.new_global_ref(array)
+        })?;
+        let raw = array.as_raw();
+        self.letters.insert(text.id(), Kept { value: array, used: turn });
+        Ok(jvalue { l: raw })
+    }
+
+    pub fn widths(&mut self, env: &mut JNIEnv, text: &Letters, face: Face, out: &mut Vec<f32>) -> JniResult<()> {
+        let length = text.units().len();
+        out.resize(length, 0.0);
+        self.advance(env, text, 0..length, false, face, out).map(drop)
+    }
+
+    /// `range`의 폭을 모두 더한 값. 글자마다의 폭은 `out`에 적는다. `out`은 `range`와 길이가 같아야 한다.
+    fn advance(
+        &mut self,
+        env: &mut JNIEnv,
+        text: &Letters,
+        range: Range<usize>,
+        right_to_left: bool,
+        face: Face,
+        out: &mut [f32],
+    ) -> JniResult<f32> {
+        if range.is_empty() {
+            return Ok(0.0);
+        }
+        if self.advances.as_ref().is_none_or(|(_, room)| *room < range.len()) {
+            let room = range.len().next_power_of_two().max(256);
+            let array = env.new_float_array(room as i32)?;
+            self.advances = Some((env.new_global_ref(&array)?, room));
+            env.delete_local_ref(array)?;
+        }
+        let letters = self.letters(env, text)?;
+        let method = self.run_advances;
+        let paint = self.font(env, face)?.paint.clone();
+        let (advances, _) = self.advances.as_ref().expect("it was just made");
+        let int = |value: usize| jvalue { i: value as i32 };
+        let arguments = [
+            letters,
+            int(range.start),
+            int(range.len()),
+            int(0),
+            int(text.units().len()),
+            jvalue { z: right_to_left.into() },
+            jvalue { l: advances.as_raw() },
+            int(0),
+        ];
+        // SAFETY: getTextRunAdvances(char[], int, int, int, int, boolean, float[], int)다.
+        let whole = unsafe { env.call_method_unchecked(&paint, method, FLOAT, &arguments)?.f()? };
+        let advances: &JFloatArray = advances.as_obj().into();
+        env.get_float_array_region(advances, 0, out)?;
+        Ok(whole)
+    }
+
+    /// 시스템이 줄을 나눈 글. 색은 자리에 영향을 주지 않으므로, 잴 때는 `tints`를 넘기지 않고 있던 것을 그대로 쓴다.
+    pub fn layout(
+        &mut self,
+        env: &mut JNIEnv,
+        text: &Letters,
+        width: f32,
+        face: Face,
+        tints: Option<&[Tint]>,
+    ) -> JniResult<GlobalRef> {
+        let (key, turn) = ((text.id(), width.max(0.0) as i32, face), self.turn);
+        if let Some(kept) = self.blocks.get_mut(&key)
+            && tints.is_none_or(|tints| tints == kept.value.tints)
+        {
+            kept.used = turn;
+            return Ok(kept.value.layout.clone());
+        }
+        let tints = tints.unwrap_or_default();
+        let letters = self.letters(env, text)?;
+        let line = self.metrics(env, face)?.line;
+        let paint = self.font(env, face)?.paint.clone();
+        let layout = env.with_local_frame(16 + 2 * tints.len() as i32, |env| {
+            // SAFETY: 위에서 만든 char 배열이고 전역 참조가 살아 있다.
+            let letters = unsafe { JCharArray::from_raw(letters.l) };
+            let form = "([C)Ljava/lang/String;";
+            let string = env.call_static_method("java/lang/String", "valueOf", form, &[(&letters).into()])?.l()?;
+            let spanned = "android/text/SpannableString";
+            let spanned = env.new_object(spanned, "(Ljava/lang/CharSequence;)V", &[(&string).into()])?;
+            let mark = |env: &mut JNIEnv, class: &str, form: &str, value: &[JValue], range: Range<usize>| {
+                // Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                const EXCLUSIVE: i32 = 33;
+                let span = env.new_object(class, form, value)?;
+                let (from, to) = (JValue::Int(range.start as i32), JValue::Int(range.end as i32));
+                let arguments = [(&span).into(), from, to, JValue::Int(EXCLUSIVE)];
+                env.call_method(&spanned, "setSpan", "(Ljava/lang/Object;III)V", &arguments).map(drop)
+            };
+            let all = 0..text.units().len();
+            if !all.is_empty() {
+                let height = [JValue::Int(line as i32)];
+                mark(env, "android/text/style/LineHeightSpan$Standard", "(I)V", &height, all)?;
+            }
+            for Tint { range, color, strike } in tints {
+                let color = [JValue::Int(color.0 as i32)];
+                mark(env, "android/text/style/ForegroundColorSpan", "(I)V", &color, range.clone())?;
+                if *strike {
+                    mark(env, "android/text/style/StrikethroughSpan", "()V", &[], range.clone())?;
+                }
+            }
+            const BUILDER: &str = "android/text/StaticLayout$Builder";
+            let form = "(Ljava/lang/CharSequence;IILandroid/text/TextPaint;I)Landroid/text/StaticLayout$Builder;";
+            let arguments = [
+                (&spanned).into(),
+                JValue::Int(0),
+                JValue::Int(text.units().len() as i32),
+                paint.as_obj().into(),
+                JValue::Int(key.1),
+            ];
+            let builder = env.call_static_method(BUILDER, "obtain", form, &arguments)?.l()?;
+            let form = "(Z)Landroid/text/StaticLayout$Builder;";
+            env.call_method(&builder, "setIncludePad", form, &[JValue::Bool(0)])?;
+            let layout = env.call_method(&builder, "build", "()Landroid/text/StaticLayout;", &[])?.l()?;
+            env.new_global_ref(layout)
+        })?;
+        let block = Block { layout: layout.clone(), tints: tints.to_vec() };
+        self.blocks.insert(key, Kept { value: block, used: turn });
+        Ok(layout)
+    }
+
+    pub fn block(&mut self, env: &mut JNIEnv, text: &Letters, width: f32, face: Face) -> JniResult<Bounds> {
+        let layout = Layout(self.layout(env, text, width, face, None)?);
+        let end = text.units().len();
+        let line = layout.int(env, "getLineForOffset", end as i32)?;
+        let at = layout.place(env, "getPrimaryHorizontal", end)?;
+        let height = env.call_method(&layout.0, "getHeight", "()I", &[])?.i()? as f32;
+        Ok(Bounds { height, end: (at, layout.int(env, "getLineTop", line)? as f32) })
+    }
+
+    pub fn block_letter(
+        &mut self,
+        env: &mut JNIEnv,
+        text: &Letters,
+        width: f32,
+        face: Face,
+        at: (f32, f32),
+    ) -> JniResult<Letter> {
+        let layout = Layout(self.layout(env, text, width, face, None)?);
+        let line = layout.int(env, "getLineForVertical", at.1 as i32)?;
+        let arguments = [JValue::Int(line), JValue::Float(at.0)];
+        let near = env.call_method(&layout.0, "getOffsetForHorizontal", "(IF)I", &arguments)?.i()?;
+        let range = layout.int(env, "getLineStart", line)?..=layout.int(env, "getLineEnd", line)?;
+        // 누른 자리는 가장 가까운 글자의 끝과, 누른 쪽에 있는 이웃한 끝의 사이에 있다.
+        let left = at.0 < layout.place(env, "getPrimaryHorizontal", near as usize)?;
+        let beside = layout.int(env, if left { "getOffsetToLeftOf" } else { "getOffsetToRightOf" }, near)?;
+        let start = if range.contains(&beside) { near.min(beside) } else { near.min(range.end() - 1).max(0) };
+        let height = env.call_method(&layout.0, "getHeight", "()I", &[])?.i()? as f32;
+        let mut edge = |name| env.call_method(&layout.0, name, "(I)F", &[JValue::Int(line)])?.f();
+        let sides = edge("getLineLeft")?..edge("getLineRight")?;
+        let hit = sides.contains(&at.0) && (0.0..height).contains(&at.1);
+        Ok(Letter { start: start as usize, near: near as usize, hit })
+    }
+
+    pub fn block_spots(
+        &mut self,
+        env: &mut JNIEnv,
+        text: &Letters,
+        width: f32,
+        face: Face,
+        range: Range<usize>,
+        out: &mut Vec<Spot>,
+    ) -> JniResult<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let layout = Layout(self.layout(env, text, width, face, None)?);
+        let first = layout.int(env, "getLineForOffset", range.start as i32)?;
+        let last = layout.int(env, "getLineForOffset", range.end as i32 - 1)?;
+        let mut widths = Vec::new();
+        for line in first..=last {
+            let mut from = range.start.max(layout.int(env, "getLineStart", line)? as usize);
+            let end = range.end.min(layout.int(env, "getLineVisibleEnd", line)? as usize);
+            let (top, bottom) = (layout.int(env, "getLineTop", line)?, layout.int(env, "getLineBottom", line)?);
+            // Layout.DIR_RIGHT_TO_LEFT
+            let whole = layout.int(env, "getParagraphDirection", line)? == -1;
+            while from < end {
+                // 쓰는 방향이 같은 곳까지를 한 자리로 본다.
+                let backwards = layout.backwards(env, from)?;
+                let mut to = from + 1;
+                while to < end && layout.backwards(env, to)? == backwards {
+                    to += 1;
+                }
+                // 방향이 바뀌는 곳에는 자리가 둘 있다. 문단의 방향과 같은 글은 앞의 것에서, 다른 글은 뒤의 것에서 시작한다.
+                let name = if backwards == whole { "getPrimaryHorizontal" } else { "getSecondaryHorizontal" };
+                let start = layout.place(env, name, from)?;
+                widths.clear();
+                widths.resize(to - from, 0.0);
+                let wide = self.advance(env, text, from..to, backwards, face, &mut widths)?;
+                let left = if backwards { start - wide } else { start };
+                let rect = Rect::new(left, top as f32, wide, (bottom - top) as f32);
+                out.push(Spot { range: from..to, line: line as usize, rect });
+                from = to;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `android.text.Layout`.
+struct Layout(GlobalRef);
+
+impl Layout {
+    /// 정수 하나를 받아 정수를 돌려주는 메서드.
+    fn int(&self, env: &mut JNIEnv, name: &str, value: i32) -> JniResult<i32> {
+        env.call_method(&self.0, name, "(I)I", &[JValue::Int(value)])?.i()
+    }
+
+    fn place(&self, env: &mut JNIEnv, name: &str, offset: usize) -> JniResult<f32> {
+        env.call_method(&self.0, name, "(I)F", &[JValue::Int(offset as i32)])?.f()
+    }
+
+    /// 오른쪽에서 왼쪽으로 쓰는 글자인지 여부.
+    fn backwards(&self, env: &mut JNIEnv, offset: usize) -> JniResult<bool> {
+        env.call_method(&self.0, "isRtlCharAt", "(I)Z", &[JValue::Int(offset as i32)])?.z()
+    }
+}
