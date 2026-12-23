@@ -32,6 +32,15 @@ pub enum Source<'a> {
     Q6K(&'a [u8]),
 }
 
+impl Source<'_> {
+    /// 한 행이 `cols`개인 원본의 행 `row`를 f32로 읽는다. `out`의 길이는 `cols`다.
+    pub(crate) fn read(self, cols: usize, row: usize, out: &mut [f32]) {
+        for (block, out) in out[..cols].chunks_mut(BLOCK).enumerate() {
+            out.copy_from_slice(&read_values(self, cols, row, block)[..out.len()]);
+        }
+    }
+}
+
 /// Q4_K에서 배율과 최솟값을 양자화한 단위: 값 256개.
 const SUPER: usize = 256;
 /// 값 256개의 바이트: fp16 배율, fp16 최솟값, 6비트 배율과 최솟값 8개씩, 4비트 값.
@@ -301,18 +310,41 @@ impl Matrix {
 
 /// 원본의 행 `row`에서 `block`번째 값 32개를 읽는다. 모자라는 값은 0이다.
 fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: usize) -> Lane {
+    match source {
+        Source::Q8_0(bytes) => {
+            let (scale, values) = read_q8(bytes, row * cols.div_ceil(BLOCK) + block);
+            return Lane { scale, least: 0, values };
+        }
+        Source::Q4K(source) if packing == Packing::Q4 => {
+            let source = &source[(row * cols / SUPER + block / 8) * SUPER_Q4..][..SUPER_Q4];
+            let (scale, least, values) = read_q4k(source, block % 8);
+            return Lane { scale: f32_to_f16(scale), least: f32_to_f16(least), values };
+        }
+        Source::Q4_0(source) if packing == Packing::Q4 => {
+            let (scale, values) = read_q4(source, row * cols.div_ceil(BLOCK) + block);
+            // 값은 `배율 * (digit - 8)`이다. 8을 곱해도 fp16에서 반올림하지 않는다.
+            return Lane { scale, least: f32_to_f16(-8.0 * f16_to_f32(scale)), values };
+        }
+        _ => {}
+    }
+    let values = read_values(source, cols, row, block);
+    let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
+    let scale = f32_to_f16(max / 127.0);
+    // 배율을 fp16으로 반올림한 뒤에 나누어야 되돌린 값이 원래 값에 가장 가깝다.
+    let inverse = if f16_to_f32(scale) > 0.0 { 1.0 / f16_to_f32(scale) } else { 0.0 };
+    let values = values.map(|value| (value * inverse).round_ties_even().clamp(-127.0, 127.0) as i8);
+    Lane { scale, least: 0, values }
+}
+
+/// 원본의 행 `row`에서 `block`번째 값 32개를 f32로 읽는다. 모자라는 값은 0이다.
+fn read_values(source: Source, cols: usize, row: usize, block: usize) -> [f32; BLOCK] {
     let start = row * cols + block * BLOCK;
     let count = BLOCK.min(cols - block * BLOCK);
     let mut values = [0f32; BLOCK];
     match source {
         Source::Q8_0(bytes) => {
-            const BYTES: usize = 2 + BLOCK;
-            let bytes = &bytes[(row * cols.div_ceil(BLOCK) + block) * BYTES..][..BYTES];
-            return Lane {
-                scale: u16::from_le_bytes([bytes[0], bytes[1]]),
-                least: 0,
-                values: std::array::from_fn(|i| bytes[2 + i].cast_signed()),
-            };
+            let (scale, digits) = read_q8(bytes, row * cols.div_ceil(BLOCK) + block);
+            values = digits.map(|digit| f16_to_f32(scale) * f32::from(digit));
         }
         Source::F32(source) => values[..count].copy_from_slice(&source[start..start + count]),
         Source::F16(source) => {
@@ -323,21 +355,11 @@ fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: 
         Source::Q4K(source) => {
             let source = &source[(row * cols / SUPER + block / 8) * SUPER_Q4..][..SUPER_Q4];
             let (scale, least, digits) = read_q4k(source, block % 8);
-            if packing == Packing::Q4 {
-                return Lane { scale: f32_to_f16(scale), least: f32_to_f16(least), values: digits };
-            }
-            values.iter_mut().zip(digits).for_each(|(value, digit)| *value = scale * f32::from(digit) + least);
+            values = digits.map(|digit| scale * f32::from(digit) + least);
         }
         Source::Q4_0(source) => {
-            let source = &source[(row * cols.div_ceil(BLOCK) + block) * BLOCK_Q4..][..BLOCK_Q4];
-            let half = u16::from_le_bytes([source[0], source[1]]);
-            let digits = std::array::from_fn(|i| (source[2 + i % 16] >> (i / 16 * 4) & 15).cast_signed());
-            // 값은 `배율 * (digit - 8)`이다. 8을 곱해도 fp16에서 반올림하지 않는다.
-            let (scale, least) = (f16_to_f32(half), -8.0 * f16_to_f32(half));
-            if packing == Packing::Q4 {
-                return Lane { scale: half, least: f32_to_f16(least), values: digits };
-            }
-            values.iter_mut().zip(digits).for_each(|(value, digit)| *value = scale * f32::from(digit) + least);
+            let (scale, digits) = read_q4(source, row * cols.div_ceil(BLOCK) + block);
+            values = digits.map(|digit| f16_to_f32(scale) * (f32::from(digit) - 8.0));
         }
         Source::Q5K(source) => {
             values = five_bits(&source[(row * cols / SUPER + block / 8) * unpack::Q5K..][..unpack::Q5K], block % 8);
@@ -346,12 +368,21 @@ fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: 
             values = six_bits(&source[(row * cols / SUPER + block / 8) * unpack::Q6K..][..unpack::Q6K], block % 8);
         }
     }
-    let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
-    let scale = f32_to_f16(max / 127.0);
-    // 배율을 fp16으로 반올림한 뒤에 나누어야 되돌린 값이 원래 값에 가장 가깝다.
-    let inverse = if f16_to_f32(scale) > 0.0 { 1.0 / f16_to_f32(scale) } else { 0.0 };
-    let values = values.map(|value| (value * inverse).round_ties_even().clamp(-127.0, 127.0) as i8);
-    Lane { scale, least: 0, values }
+    values
+}
+
+/// Q8_0의 `index`번째 묶음에서 fp16 배율과 값 32개를 읽는다.
+fn read_q8(source: &[u8], index: usize) -> (u16, [i8; BLOCK]) {
+    const BYTES: usize = 2 + BLOCK;
+    let source = &source[index * BYTES..][..BYTES];
+    (u16::from_le_bytes([source[0], source[1]]), std::array::from_fn(|i| source[2 + i].cast_signed()))
+}
+
+/// Q4_0의 `index`번째 묶음에서 fp16 배율과 0~15인 값 32개를 읽는다.
+fn read_q4(source: &[u8], index: usize) -> (u16, [i8; BLOCK]) {
+    let source = &source[index * BLOCK_Q4..][..BLOCK_Q4];
+    let digits = std::array::from_fn(|i| (source[2 + i % 16] >> (i / 16 * 4) & 15).cast_signed());
+    (u16::from_le_bytes([source[0], source[1]]), digits)
 }
 
 /// Q4_K의 값 256개에서 `block`번째 32개의 배율, 최솟값, 0~15인 값을 읽는다.

@@ -19,7 +19,7 @@ use crate::{
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
-    lfm3, qwen3,
+    lfm3, qwen3, raon1,
     refine::SourceDraft,
     store::{self, Unsaved},
     text::unicode::major_class,
@@ -174,6 +174,7 @@ impl Chat {
         let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
             lfm3::ARCHITECTURE => lfm3::open,
             qwen3::ARCHITECTURE => qwen3::open,
+            raon1::ARCHITECTURE => raon1::open,
             other => return Err(format!("unsupported language model: {other}").into()),
         };
         let cores = available_parallelism().map_or(1, NonZero::get);

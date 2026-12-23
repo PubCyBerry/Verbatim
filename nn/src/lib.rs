@@ -13,6 +13,7 @@
 //! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
 //! - [`qwen3`]: Qwen3 언어 모델
 //! - [`lfm3`]: LFM3 계열의 언어 모델
+//! - [`raon1`]: Raon-1 nano 언어 모델
 //! - [`refine`]: 글 다듬기 모델
 
 pub mod attention;
@@ -28,6 +29,7 @@ pub mod kernels;
 pub mod lfm3;
 pub mod qwen;
 pub mod qwen3;
+pub mod raon1;
 pub mod refine;
 mod store;
 pub mod text;

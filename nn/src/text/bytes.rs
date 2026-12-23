@@ -1,4 +1,4 @@
-//! Qwen, Whisper, LFM이 쓰는 byte 단위 BPE tokenizer.
+//! Qwen, Whisper, LFM, Raon이 쓰는 byte 단위 BPE tokenizer.
 
 use super::{
     tokenizer::Vocabulary,
@@ -14,6 +14,8 @@ enum Rule {
     Gpt2,
     /// LFM3. `Qwen`과 같고 숫자를 세 개까지 묶는다.
     Lfm,
+    /// Raon. 공백 하나로 이어진 낱말들을 나누지 않는다.
+    Raon,
 }
 
 pub struct ByteTokenizer {
@@ -31,6 +33,7 @@ impl ByteTokenizer {
             "qwen2" => Rule::Qwen,
             "gpt2" => Rule::Gpt2,
             "lfm2" => Rule::Lfm,
+            "raon" => Rule::Raon,
             _ => return Err("unsupported tokenizer".into()),
         };
         let vocabulary = Vocabulary::load(gguf)?;
@@ -58,7 +61,7 @@ impl ByteTokenizer {
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut ids = Vec::new();
         // Whisper와 LFM은 글을 정규화하지 않고 배웠다.
-        let text = if self.rule == Rule::Qwen { nfc(text) } else { text.into() };
+        let text = if matches!(self.rule, Rule::Qwen | Rule::Raon) { nfc(text) } else { text.into() };
         for part in split(&text, self.rule) {
             let symbols: Vec<u32> = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
             // LFM은 어휘에 있는 낱말이면 합치는 순서를 따르지 않고 그대로 쓴다.
@@ -120,6 +123,8 @@ fn letters() -> Vec<char> {
 /// - `Qwen`: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
 /// - `Lfm`: `Qwen`에서 `\p{N}`을 `\p{N}{1,3}`으로 바꾼 것
 /// - `Gpt2`: `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
+/// - `Raon`: ` ?H+| ?W+(?: W+)*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+`.
+///   `H`는 한자와 가나이고, `W`는 그 밖의 글자 하나와 뒤에 붙은 `\p{M}*`이다.
 fn split(text: &str, rule: Rule) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -139,6 +144,9 @@ fn first(text: &str, rule: Rule) -> usize {
     let is_mark = |c: char| !c.is_whitespace() && !is_letter(c) && !is_number(c);
     let run = |text: &str, matches: &dyn Fn(char) -> bool| text.find(|c| !matches(c)).unwrap_or(text.len());
 
+    if rule == Rule::Raon {
+        return first_raon(text);
+    }
     if let Some(rest) = text.strip_prefix('\'') {
         for ending in ["s", "t", "re", "ve", "m", "ll", "d"] {
             if rest
@@ -183,6 +191,49 @@ fn first(text: &str, rule: Rule) -> usize {
     self::blank(text)
 }
 
+/// `Rule::Raon`에서 [`first`]가 하는 일.
+fn first_raon(text: &str) -> usize {
+    let is_han = |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fa5}');
+    let is_letter = |c: char| major_class(c) == b'L' && !is_han(c);
+    let is_number = |c: char| major_class(c) == b'N';
+    let run = |text: &str, matches: &dyn Fn(char) -> bool| text.find(|c| !matches(c)).unwrap_or(text.len());
+    // 결합 문자는 글자 뒤에 있을 때만 낱말에 든다.
+    let word = |text: &str| match text.chars().next() {
+        Some(c) if is_letter(c) => run(text, &|c| is_letter(c) || major_class(c) == b'M'),
+        _ => 0,
+    };
+
+    let space = usize::from(text.starts_with(' '));
+    let han = run(&text[space..], &is_han);
+    if han > 0 {
+        return space + han;
+    }
+    let mut end = space + word(&text[space..]);
+    if end > space {
+        while let Some(rest) = text[end..].strip_prefix(' ') {
+            match word(rest) {
+                0 => break,
+                len => end += 1 + len,
+            }
+        }
+        return end;
+    }
+    let digits = text.chars().take_while(|&c| is_number(c)).count();
+    if digits > 0 {
+        // 뒤에서부터 세 자리씩 나뉘도록 맨 앞에서 남는 자리를 먼저 뗀다.
+        return text.chars().take((digits - 1) % 3 + 1).map(char::len_utf8).sum();
+    }
+    let marks = run(&text[space..], &|c| !c.is_whitespace() && !matches!(major_class(c), b'L' | b'N'));
+    if marks > 0 {
+        let end = space + marks;
+        return end + run(&text[end..], &|c| matches!(c, '\r' | '\n' | '/'));
+    }
+    match text[..run(text, &char::is_whitespace)].rfind(['\r', '\n']) {
+        Some(at) => at + 1,
+        None => blank(text),
+    }
+}
+
 /// 앞에 있는 공백의 길이. 뒤에 글이 이어지면 마지막 공백은 그 글과 함께 읽으므로 뺀다.
 fn blank(text: &str) -> usize {
     let blank = &text[..text.find(|c: char| !c.is_whitespace()).unwrap_or(text.len())];
@@ -210,6 +261,17 @@ mod tests {
             assert_eq!(split(text, Rule::Qwen), parts);
         }
         assert_eq!(split("2026년 1234567", Rule::Lfm), ["202", "6", "년", " ", "123", "456", "7"]);
+        let cases: [(&str, &[&str]); 6] = [
+            ("다음 주에 만나자. OK?", &["다음 주에 만나자", ".", " OK", "?"]),
+            ("a  b c 3", &["a", " ", " b c", " ", "3"]),
+            ("1234567원 12개", &["1", "234", "567", "원", " ", "12", "개"]),
+            (" 東京タワー에서 日 a", &[" 東京タワー", "에서", " 日", " a"]),
+            ("e\u{301}a \u{301}b", &["e\u{301}a", " \u{301}", "b"]),
+            ("(말) .../\n/x \n  y ", &["(", "말", ")", " .../\n/", "x", " \n", " ", " y", " "]),
+        ];
+        for (text, parts) in cases {
+            assert_eq!(split(text, Rule::Raon), parts);
+        }
         let cases: [(&str, &[&str]); 4] = [
             ("I'll GO'LL, 3.14", &["I", "'ll", " GO", "'", "LL", ",", " 3", ".", "14"]),
             (" 김하늘, 2026년", &[" 김하늘", ",", " 2026", "년"]),

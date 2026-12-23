@@ -455,6 +455,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
 | `cargo test --release -p verbatim-nn --test chat -- --ignored --test-threads 1` | 언어 모델의 대화 형식이 공식 형식과 같은 토큰이 되는지, 초안이나 도중에 멈춘 것이 답을 바꾸지 않는지, 고르는 토큰이 transformers와 같은지 확인하는 시험. `models/`에 Qwen3-1.7B와 LFM3-1.7B의 GGUF가, `models/nn-ref/`에 기준값이 있어야 함 |
 | `cargo test --release -p verbatim-nn --test lfm3 -- --ignored --test-threads 1` | LFM3에 토큰을 넣는 순서나 앞의 질문이 결과를 바꾸지 않는지 확인하는 시험. 모델 파일이 `models/lfm3/`에 있어야 함 |
+| `cargo test --release -p verbatim-nn --test raon1 -- --ignored --test-threads 1` | Raon-1 nano의 답과, 대화를 토큰으로 바꾼 결과를 제작사의 구현과 비교하는 시험. 모델 파일이 `models/raon-1-nano-gguf/`에, 기준값이 `models/npu-raon1-ref/`에 있어야 함 |
 | `bash nn/tests/whisper.sh whisper-large-v3-turbo-Q8_0.gguf`, `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper의 기준값을 `models/nn-ref/whisper/`에 만들고 비교하는 시험 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.

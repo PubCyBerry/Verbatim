@@ -72,7 +72,7 @@ pub struct Tensor {
 }
 
 pub struct Gguf {
-    map: Mmap,
+    map: Arc<Mmap>,
     values: HashMap<String, Value>,
     tensors: HashMap<String, Tensor>,
     /// 다시 놓은 가중치를 두는 곳.
@@ -125,7 +125,7 @@ impl Gguf {
             let end = end.ok_or_else(|| format!("{name}: the tensor does not fit in the file"))?;
             tensors.insert(name, Tensor { kind, shape, data: start..end });
         }
-        Ok(Self { map, values, tensors, store: None })
+        Ok(Self { map: Arc::new(map), values, tensors, store: None })
     }
 
     /// `store`가 있으면 [`with_store`](Self::with_store)처럼 연다.
@@ -254,23 +254,29 @@ impl Gguf {
         if tensor.shape != shape {
             return Err(format!("{name}: expected the shape {shape:?}, found {:?}", tensor.shape).into());
         }
-        let bytes = &self.map[tensor.data.clone()];
-        Ok(match tensor.kind {
-            Kind::F32 => {
-                // SAFETY: 모든 비트 배열이 올바른 f32다.
-                let (head, values, tail) = unsafe { bytes.align_to::<f32>() };
-                if !head.is_empty() || !tail.is_empty() {
-                    return Err(format!("{name}: misaligned tensor").into());
-                }
-                Source::F32(values)
-            }
-            Kind::F16 => Source::F16(bytes),
-            Kind::Q4_0 => Source::Q4_0(bytes),
-            Kind::Q8_0 => Source::Q8_0(bytes),
-            Kind::Q4K => Source::Q4K(bytes),
-            Kind::Q5K => Source::Q5K(bytes),
-            Kind::Q6K => Source::Q6K(bytes),
-        })
+        source(tensor.kind, &self.map[tensor.data.clone()]).ok_or_else(|| format!("{name}: misaligned tensor").into())
+    }
+
+    /// 복사하지 않고 파일에서 바로 읽는 텐서. 메모리가 모자라면 운영체제가 버리고 파일에서 다시 읽는다.
+    pub fn table(&self, name: &str, shape: &[usize]) -> Result<Table> {
+        self.source(name, shape)?;
+        let Tensor { kind, data, .. } = self.tensor(name)?;
+        let cols = shape.first().copied().unwrap_or(0);
+        if kind.block().0 > 32 && !cols.is_multiple_of(kind.block().0) {
+            return Err(format!("{name}: a row does not end at a block").into());
+        }
+        Ok(Table { map: self.map.clone(), kind: *kind, data: data.clone(), cols })
+    }
+
+    /// [`Table::halves`]로 읽을 f16 텐서.
+    pub fn half_table(&self, name: &str, shape: &[usize]) -> Result<Table> {
+        let table = self.table(name, shape)?;
+        let is_aligned = self.map[table.data.clone()].as_ptr().cast::<u16>().is_aligned();
+        if table.kind == Kind::F16 && is_aligned {
+            Ok(table)
+        } else {
+            Err(format!("{name}: expected an f16 tensor").into())
+        }
     }
 
     /// 입력이 `cols`개인 행렬. `parts`는 (출력의 수, 텐서 이름)이고 위에서 아래로 이어 붙인다.
@@ -307,6 +313,51 @@ impl Gguf {
             _ => Err(format!("{name}: expected an f32 tensor").into()),
         }
     }
+}
+
+/// 파일에 있는 모양 그대로 읽는 텐서. [`Gguf::table`]과 [`Gguf::half_table`]로 만든다.
+pub struct Table {
+    map: Arc<Mmap>,
+    kind: Kind,
+    data: Range<usize>,
+    cols: usize,
+}
+
+impl Table {
+    /// 행 `row`를 f32로 읽는다.
+    pub fn row(&self, row: usize, out: &mut [f32]) {
+        // 만들 때 확인했으므로 언제나 있다.
+        if let Some(source) = source(self.kind, &self.map[self.data.clone()]) {
+            source.read(self.cols, row, out);
+        }
+    }
+
+    /// [`Gguf::half_table`]로 만든 텐서의 값 전부.
+    pub fn halves(&self) -> &[u16] {
+        assert!(self.kind == Kind::F16, "not an f16 tensor");
+        // SAFETY: 모든 비트 배열이 올바른 u16이다.
+        unsafe { self.map[self.data.clone()].align_to::<u16>().1 }
+    }
+}
+
+/// `kind` 형식의 텐서. f32인데 맞춰져 있지 않으면 없다.
+fn source(kind: Kind, bytes: &[u8]) -> Option<Source<'_>> {
+    Some(match kind {
+        Kind::F32 => {
+            // SAFETY: 모든 비트 배열이 올바른 f32다.
+            let (head, values, tail) = unsafe { bytes.align_to::<f32>() };
+            if !head.is_empty() || !tail.is_empty() {
+                return None;
+            }
+            Source::F32(values)
+        }
+        Kind::F16 => Source::F16(bytes),
+        Kind::Q4_0 => Source::Q4_0(bytes),
+        Kind::Q8_0 => Source::Q8_0(bytes),
+        Kind::Q4K => Source::Q4K(bytes),
+        Kind::Q5K => Source::Q5K(bytes),
+        Kind::Q6K => Source::Q6K(bytes),
+    })
 }
 
 fn wrong(key: &str) -> Error {
