@@ -15,6 +15,7 @@ use std::{
 };
 
 use verbatim_core::partial::{Cost, Pace};
+use verbatim_nn::cohere::LONG;
 
 use crate::asr::{Abort, AsrOptions, Transcript};
 
@@ -37,6 +38,8 @@ pub enum AsrEvent {
 
 struct Job {
     id: i32,
+    /// 말이 끊기지 않고 이어진 앞 구간의 번호.
+    before: Option<i32>,
     pcm: Vec<f32>,
     options: AsrOptions,
     kind: Kind,
@@ -119,10 +122,18 @@ impl AsrWorker {
                 // 언어를 자동으로 정하다가 바꾼 구간과 그 언어. 중간 결과마다 두 번씩 전사하거나 글의 언어가 오가지 않게 한다.
                 // 점수로 고른 언어는 말이 길어질수록 정확하므로 여기에 두지 않고 전사할 때마다 다시 고른다.
                 let mut settled: Option<(i32, String)> = None;
+                // 충분히 긴 음성에서 고른 언어와 그 구간. 말이 이어지는데 짧은 음성만 보고 다른 언어로 받아쓰지 않게 한다.
+                let mut heard: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
                     let auto = job.options.language.is_none();
                     if auto && let Some((_, language)) = settled.as_ref().filter(|(id, _)| *id == job.id) {
                         job.options.language = Some(language.clone());
+                    }
+                    let long = job.pcm.len() >= LONG;
+                    let known = heard.as_ref().filter(|(id, _)| *id == job.id || Some(*id) == job.before);
+                    let inherited = auto && !long && job.options.language.is_none() && known.is_some();
+                    if inherited {
+                        job.options.language = known.map(|(_, language)| language.clone());
                     }
                     let result = transcribe(&job.pcm, &job.options);
                     if auto
@@ -131,6 +142,13 @@ impl AsrWorker {
                     {
                         settled = Some((job.id, language.clone()));
                     }
+                    if auto
+                        && (long || inherited)
+                        && result.usable()
+                        && let Some(language) = &result.language
+                    {
+                        heard = Some((job.id, language.clone()));
+                    }
                     worker.finish(job, result);
                 }
             })
@@ -138,9 +156,10 @@ impl AsrWorker {
         Self { shared, thread: Some(thread) }
     }
 
-    pub fn submit_final(&self, id: i32, pcm: Vec<f32>, options: AsrOptions) {
+    /// `before`는 말이 끊기지 않고 이어진 앞 구간의 번호다.
+    pub fn submit_final(&self, id: i32, before: Option<i32>, pcm: Vec<f32>, options: AsrOptions) {
         let mut queue = self.shared.lock();
-        queue.finals.push_back(Job { id, pcm, options, kind: Kind::Final, submitted: Instant::now() });
+        queue.finals.push_back(Job { id, before, pcm, options, kind: Kind::Final, submitted: Instant::now() });
         queue.partial = None;
         if matches!(queue.running, Some((Kind::Partial, _))) {
             self.shared.abort.set(true);
@@ -152,13 +171,13 @@ impl AsrWorker {
     /// 엔진이 쉬고 있을 때만 받아들인다. 받아들였으면 true.
     ///
     /// 중간 결과에서는 단어 타임스탬프를 구하지 않는다.
-    pub fn offer_partial(&self, id: i32, pcm: Vec<f32>, options: AsrOptions) -> bool {
+    pub fn offer_partial(&self, id: i32, before: Option<i32>, pcm: Vec<f32>, options: AsrOptions) -> bool {
         let mut queue = self.shared.lock();
         if queue.running.is_some() || !queue.finals.is_empty() {
             return false;
         }
         let options = AsrOptions { words: false, ..options };
-        queue.partial = Some(Job { id, pcm, options, kind: Kind::Partial, submitted: Instant::now() });
+        queue.partial = Some(Job { id, before, pcm, options, kind: Kind::Partial, submitted: Instant::now() });
         self.shared.wake.notify_one();
         true
     }
@@ -346,10 +365,10 @@ mod tests {
     #[test]
     fn finals_run_in_order_and_the_result_arrives_before_the_count_drops() {
         let f = Fixture::new(false);
-        f.worker.submit_final(1, pcm(100), AsrOptions { words: true, ..Default::default() });
+        f.worker.submit_final(1, None, pcm(100), AsrOptions { words: true, ..Default::default() });
         assert_eq!(f.event(), "pending 1");
         assert_eq!(f.wait_started(), 100);
-        f.worker.submit_final(2, pcm(200), AsrOptions::default());
+        f.worker.submit_final(2, None, pcm(200), AsrOptions::default());
         assert_eq!(f.event(), "pending 2");
         f.finish();
         assert_eq!(f.event(), "final 1 words 100");
@@ -364,10 +383,10 @@ mod tests {
     fn a_partial_is_taken_only_while_idle_and_has_no_words() {
         let f = Fixture::new(false);
         assert!(f.worker.is_idle());
-        assert!(f.worker.offer_partial(1, pcm(10), AsrOptions { words: true, ..Default::default() }));
+        assert!(f.worker.offer_partial(1, None, pcm(10), AsrOptions { words: true, ..Default::default() }));
         assert!(!f.worker.is_idle());
         assert_eq!(f.wait_started(), 10);
-        assert!(!f.worker.offer_partial(1, pcm(20), AsrOptions::default()));
+        assert!(!f.worker.offer_partial(1, None, pcm(20), AsrOptions::default()));
         f.finish();
         assert_eq!(f.event(), "partial 1 text");
         while !f.worker.is_idle() {
@@ -379,9 +398,9 @@ mod tests {
     #[test]
     fn a_final_stops_the_running_partial_without_being_stopped_itself() {
         let f = Fixture::new(false);
-        assert!(f.worker.offer_partial(1, pcm(10), AsrOptions::default()));
+        assert!(f.worker.offer_partial(1, None, pcm(10), AsrOptions::default()));
         assert_eq!(f.wait_started(), 10);
-        f.worker.submit_final(1, pcm(30), AsrOptions::default());
+        f.worker.submit_final(1, None, pcm(30), AsrOptions::default());
         assert_eq!(f.event(), "pending 1");
         // 중단된 partial의 결과는 전달하지 않고 바로 final을 실행한다.
         assert_eq!(f.wait_started(), 30);
@@ -409,7 +428,7 @@ mod tests {
             }
         };
         let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
-        assert!(worker.offer_partial(1, pcm(10), AsrOptions::default()));
+        assert!(worker.offer_partial(1, None, pcm(10), AsrOptions::default()));
         assert_eq!(next(), "auto");
         for (id, options, asked) in [
             (1, AsrOptions::default(), "ko"),
@@ -418,7 +437,7 @@ mod tests {
             (2, english, "en"),
             (3, AsrOptions::default(), "auto"),
         ] {
-            worker.submit_final(id, pcm(20), options);
+            worker.submit_final(id, None, pcm(20), options);
             assert_eq!(next(), asked, "{id}");
         }
     }
@@ -442,22 +461,60 @@ mod tests {
             }
         };
         for (len, heard) in [(10, "en"), (200, "ko")] {
-            worker.submit_final(1, pcm(len), AsrOptions::default());
+            worker.submit_final(1, None, pcm(len), AsrOptions::default());
             assert_eq!(next(), heard);
+        }
+    }
+
+    #[test]
+    fn a_short_rest_of_the_speech_follows_the_language_heard_before() {
+        let (event, events) = mpsc::channel();
+        // 긴 음성은 일본어로, 짧은 음성은 한국어로 고르는 엔진.
+        let transcribe = |pcm: &[f32], options: &AsrOptions| {
+            let heard = if pcm.len() < LONG { "ko" } else { "ja" };
+            let language = options.language.as_deref().unwrap_or(heard);
+            let mut result = Transcript::fake(language, pcm.len() as u64, 1, false);
+            result.language = Some(language.to_owned());
+            result
+        };
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+                AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
+                AsrEvent::Pending(_) => {}
+            }
+        };
+        let korean = Some("ko".to_owned());
+        for (id, before, len, language, heard) in [
+            (1, None, 100, None, "ko"),
+            // 짧은 음성에서 고른 언어는 넘기지 않는다.
+            (2, Some(1), LONG, None, "ja"),
+            // 같은 구간의 더 짧은 최종 결과, 이어진 구간, 그 구간에 다시 이어진 구간.
+            (2, Some(1), 200, None, "ja"),
+            (3, Some(2), 100, None, "ja"),
+            (4, Some(3), 100, None, "ja"),
+            // 정해 준 언어가 먼저다.
+            (5, Some(4), 100, korean, "ko"),
+            // 말이 끊긴 뒤에는 다시 고른다.
+            (6, None, 100, None, "ko"),
+        ] {
+            let options = AsrOptions { language, ..AsrOptions::default() };
+            worker.submit_final(id, before, pcm(len), options);
+            assert_eq!(next(), heard, "{id}");
         }
     }
 
     #[test]
     fn cancelling_discards_the_running_and_waiting_jobs() {
         let f = Fixture::new(false);
-        f.worker.submit_final(1, pcm(10), AsrOptions::default());
-        f.worker.submit_final(2, pcm(20), AsrOptions::default());
+        f.worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        f.worker.submit_final(2, None, pcm(20), AsrOptions::default());
         assert_eq!(f.wait_started(), 10);
         f.worker.cancel(|_| true);
         assert_eq!([f.event(), f.event(), f.event()], ["pending 1", "pending 2", "pending 1"]);
         assert_eq!(f.event(), "pending 0");
         // 취소한 뒤에 넣은 작업은 정상적으로 실행된다.
-        f.worker.submit_final(3, pcm(30), AsrOptions::default());
+        f.worker.submit_final(3, None, pcm(30), AsrOptions::default());
         assert_eq!(f.event(), "pending 1");
         assert_eq!(f.wait_started(), 30);
         f.finish();
@@ -468,7 +525,7 @@ mod tests {
     fn cancelling_some_segments_leaves_the_others() {
         let f = Fixture::new(false);
         for id in 1..=3 {
-            f.worker.submit_final(id, pcm(id as usize * 10), AsrOptions::default());
+            f.worker.submit_final(id, None, pcm(id as usize * 10), AsrOptions::default());
         }
         assert_eq!(f.wait_started(), 10);
         // 앞서 말한 1은 계속 실행하고 기다리던 2만 버린다.
@@ -494,7 +551,7 @@ mod tests {
     #[test]
     fn closing_stops_the_running_job_and_waits_for_it() {
         let Fixture { worker, started, events, finish: _finish } = Fixture::new(false);
-        worker.submit_final(1, pcm(10), AsrOptions::default());
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
         started.recv().unwrap();
         drop(worker);
         // 스레드가 끝났으므로 보내는 쪽이 모두 사라졌다. 남은 이벤트에 결과는 없다.
