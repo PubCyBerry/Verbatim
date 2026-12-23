@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -82,6 +83,16 @@ pub type Get = fn(&str, Option<&str>) -> Result<Answer>;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 연결이 끊긴 뒤 다시 요청하기까지 기다리는 시간. 실패할 때마다 두 배로 늘린다.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+
+/// 연결이 끊긴 채로 이만큼 지나면 받기를 멈춘다.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(600);
+
+/// 기다리는 동안 멈추라고 했는지 확인하는 간격.
+const CHECK_EVERY: Duration = Duration::from_millis(100);
+
 /// 진행 상황을 알리는 간격.
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
@@ -99,7 +110,7 @@ impl Watch<'_> {
 
     /// 다 받은 파일을 검증하기 시작했음을 알린다.
     pub fn verifying(&self, total_bytes: u64) {
-        (self.report)(Transfer { done_bytes: total_bytes, total_bytes, bytes_per_sec: 0, verifying: true });
+        (self.report)(Transfer { done_bytes: total_bytes, total_bytes, verifying: true, ..Transfer::default() });
     }
 }
 
@@ -135,6 +146,54 @@ pub fn fetch(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &W
     }
 }
 
+/// [`fetch`]와 같고, 연결이 끊기면 받은 부분을 두고 다시 이어지기를 기다린다. 다른 까닭으로 실패하면 바로 오류를 돌려준다.
+pub fn fetch_patiently(get: Get, url: &str, start: u64, total: u64, part: &Path, watch: &Watch) -> Result<()> {
+    let began = Instant::now();
+    let clock = Clock { now: &|| began.elapsed(), sleep: &thread::sleep };
+    keep_fetching(&|| fetch(get, url, start, total, part, watch), total, part, watch, &clock)
+}
+
+/// 기다리는 데 쓰는 시계. 시험에서는 바로 흐르는 것으로 바꾼다.
+struct Clock<'a> {
+    now: &'a dyn Fn() -> Duration,
+    sleep: &'a dyn Fn(Duration),
+}
+
+fn keep_fetching(
+    attempt: &dyn Fn() -> Result<()>,
+    total: u64,
+    part: &Path,
+    watch: &Watch,
+    clock: &Clock,
+) -> Result<()> {
+    let mut most = size(part);
+    let mut wait = FIRST_WAIT;
+    let mut lost = None;
+    loop {
+        let error = match attempt() {
+            Err(error) if Reason::of(&*error) == Reason::Network => error,
+            done => return done,
+        };
+        let done = size(part);
+        // 서버가 처음부터 다시 보내면 받은 크기가 줄어든다. 전보다 더 받았을 때만 이어진 것으로 본다.
+        if done > most {
+            (most, wait, lost) = (done, FIRST_WAIT, None);
+        }
+        let since = *lost.get_or_insert_with(clock.now);
+        if (clock.now)() - since >= GIVE_UP_AFTER {
+            return Err(error);
+        }
+        (watch.report)(Transfer { done_bytes: done, total_bytes: total, waiting: true, ..Transfer::default() });
+        let until = (clock.now)() + wait;
+        while let Some(left) = until.checked_sub((clock.now)()).filter(|left| !left.is_zero()) {
+            watch.keep_going()?;
+            (clock.sleep)(left.min(CHECK_EVERY));
+        }
+        watch.keep_going()?;
+        wait = (wait * 2).min(LONGEST_WAIT);
+    }
+}
+
 /// Android에서는 앱이 시스템의 HTTP 구현을 쓴다. TLS 구현을 앱에 넣지 않아도 된다.
 #[cfg(not(target_os = "android"))]
 pub fn get(url: &str, range: Option<&str>) -> Result<Answer> {
@@ -158,7 +217,7 @@ fn receive(mut input: impl Read, mut done: u64, total: u64, part: &Path, watch: 
     file.set_len(done)?;
     file.seek(SeekFrom::Start(done))?;
     let report = |done_bytes, bytes_per_sec| {
-        (watch.report)(Transfer { done_bytes, total_bytes: total, bytes_per_sec, verifying: false });
+        (watch.report)(Transfer { done_bytes, total_bytes: total, bytes_per_sec, ..Transfer::default() });
     };
     report(done, 0);
     let mut buffer = vec![0; 1 << 16];
@@ -183,10 +242,10 @@ fn receive(mut input: impl Read, mut done: u64, total: u64, part: &Path, watch: 
 #[cfg(test)]
 mod tests {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         io::{BufRead, BufReader},
         net::TcpListener,
-        thread::{self, JoinHandle},
+        thread::JoinHandle,
     };
 
     use tempfile::tempdir;
@@ -284,6 +343,109 @@ mod tests {
         }
         assert_eq!(Reason::of(&io::Error::from(io::ErrorKind::StorageFull)), Reason::Space);
         assert_eq!(Reason::of(&io::Error::other("?")), Reason::Other);
+    }
+
+    /// 시도할 때마다 `attempt`가 차례와 파일을 받아 답한다. 결과, 시도한 때(초), 알린 상황을 돌려준다. 시간은 기다릴 때만
+    /// 흐르고, `cancel_at`초가 되면 멈추라고 한다.
+    fn patiently(
+        attempt: impl Fn(usize, &Path) -> Result<()>,
+        cancel_at: Option<u64>,
+    ) -> (Result<()>, Vec<f64>, Vec<Transfer>, Duration) {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        let (now, cancel) = (Cell::new(Duration::ZERO), AtomicBool::new(false));
+        let (tries, reports) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let sleep = |time| {
+            now.set(now.get() + time);
+            if cancel_at.is_some_and(|at| now.get() >= Duration::from_secs(at)) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let clock = Clock { now: &|| now.get(), sleep: &sleep };
+        let report = |transfer| reports.borrow_mut().push(transfer);
+        let watch = Watch { cancel: &cancel, report: &report };
+        let attempt = || {
+            tries.borrow_mut().push(now.get().as_secs_f64());
+            let count = tries.borrow().len();
+            attempt(count, &part)
+        };
+        let result = keep_fetching(&attempt, 100, &part, &watch, &clock);
+        (result, tries.take(), reports.take(), now.get())
+    }
+
+    fn lost() -> Result<()> {
+        Err(Failure::new(Reason::Network, "the connection was lost").into())
+    }
+
+    #[test]
+    fn a_lost_connection_is_tried_again_less_and_less_often_until_it_is_given_up() {
+        let (result, tries, reports, _) = patiently(|_, _| lost(), None);
+        assert_eq!(Reason::of(&*result.unwrap_err()), Reason::Network);
+        assert_eq!(tries[..8], [0.0, 1.0, 3.0, 7.0, 15.0, 31.0, 61.0, 91.0]);
+        let last = *tries.last().unwrap();
+        assert!((600.0..630.0).contains(&last), "{last}");
+        // 마지막으로 실패한 뒤에는 기다린다고 알리지 않는다.
+        assert_eq!(reports.len(), tries.len() - 1);
+        assert!(reports.iter().all(|transfer| transfer.waiting && transfer.total_bytes == 100));
+    }
+
+    #[test]
+    fn receiving_more_starts_the_waiting_over() {
+        // 여섯 번째에서 조금 더 받고 끊긴다. 그 뒤에는 계속 끊긴 채로 있다.
+        let (result, tries, reports, _) = patiently(
+            |count, part| {
+                if count == 6 {
+                    fs::write(part, b"more")?;
+                }
+                lost()
+            },
+            None,
+        );
+        assert!(result.is_err());
+        assert_eq!(tries[5..9], [31.0, 32.0, 34.0, 38.0]);
+        assert!(*tries.last().unwrap() >= 631.0);
+        assert_eq!((reports[4].done_bytes, reports[5].done_bytes), (0, 4));
+    }
+
+    #[test]
+    fn a_connection_that_comes_back_finishes_the_file() {
+        let (result, tries, ..) = patiently(|count, _| if count < 4 { lost() } else { Ok(()) }, None);
+        assert!(result.is_ok());
+        assert_eq!(tries, [0.0, 1.0, 3.0, 7.0]);
+    }
+
+    #[test]
+    fn only_a_lost_connection_is_worth_waiting_for() {
+        for reason in [Reason::Server, Reason::Space, Reason::Damaged, Reason::Other] {
+            let (result, tries, reports, _) = patiently(|_, _| Err(Failure::new(reason, "no").into()), None);
+            assert_eq!(Reason::of(&*result.unwrap_err()), reason);
+            assert_eq!((tries.len(), reports.len()), (1, 0));
+        }
+    }
+
+    #[test]
+    fn waiting_can_be_canceled_at_once() {
+        // 15초부터 31초까지 기다리는 도중에 멈춘다.
+        let (result, tries, _, ended) = patiently(|_, _| lost(), Some(20));
+        assert!(result.is_err());
+        assert_eq!(tries.len(), 5);
+        assert!(ended <= Duration::from_secs(20) + CHECK_EVERY, "{ended:?}");
+    }
+
+    #[test]
+    fn a_file_cut_off_by_the_server_is_finished_with_another_request() {
+        static REQUESTS: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
+        let get: Get = |_, range| {
+            let mut requests = REQUESTS.lock().unwrap();
+            requests.push(range.map(str::to_owned));
+            let (status, body): (_, &[u8]) = if requests.len() == 1 { (200, b"hello ") } else { (206, b"world") };
+            Ok(Answer { status, body: Box::new(body) })
+        };
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        fetch_patiently(get, "", 0, 11, &part, &quiet(&AtomicBool::new(false))).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), b"hello world");
+        assert_eq!(*REQUESTS.lock().unwrap(), [None, Some("bytes=6-10".to_owned())]);
     }
 
     #[test]

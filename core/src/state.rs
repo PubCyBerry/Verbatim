@@ -288,6 +288,9 @@ pub struct Transfer {
     pub total_bytes: u64,
     pub bytes_per_sec: u64,
     pub verifying: bool,
+    /// 연결이 끊겨 다시 이어지기를 기다리는 중인지 여부.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// 기기에 받는 파일 하나의 상태.

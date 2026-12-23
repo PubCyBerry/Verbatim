@@ -8,7 +8,7 @@ use std::{
 
 use verbatim_core::{
     catalog::{Model, NpuSpec},
-    download::{Failure, Reason, Result, Watch, fetch, size},
+    download::{Failure, Reason, Result, Watch, fetch_patiently, size},
     inflate::{inflate_raw, sha256},
     state::FileState,
 };
@@ -117,11 +117,11 @@ impl ModelFiles {
         let _ = fs::remove_dir_all(self.npu_dir(npu));
     }
 
-    /// 모델을 내려받는다. 중간에 끊기면 다음 호출에서 이어 받는다.
+    /// 모델을 내려받는다. 연결이 끊기면 다시 이어지기를 기다리고, 그래도 끊긴 채면 다음 호출에서 이어 받는다.
     /// 끝나면 SHA-256을 확인하고, 다르면 받은 파일을 지운다.
     pub fn download(&self, model: Model, watch: &Watch) -> Result<()> {
         let part = self.part(model);
-        fetch(platform::get, &model.url(), 0, model.size_bytes, &part, watch)?;
+        fetch_patiently(platform::get, &model.url(), 0, model.size_bytes, &part, watch)?;
         watch.verifying(model.size_bytes);
         if sha256(File::open(&part)?, || watch.keep_going())? != model.sha256 {
             fs::remove_file(&part)?;
@@ -138,7 +138,7 @@ impl ModelFiles {
         let dir = self.npu_dir(npu);
         fs::create_dir_all(&dir)?;
         let part = self.npu_part(npu);
-        fetch(platform::get, source.url, source.offset, source.compressed_bytes, &part, watch)?;
+        fetch_patiently(platform::get, source.url, source.offset, source.compressed_bytes, &part, watch)?;
         watch.verifying(source.compressed_bytes);
         let unpacked = dir.join(format!("{}.tmp", npu.file_name));
         let unpack = || -> Result<()> {

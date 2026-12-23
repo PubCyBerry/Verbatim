@@ -164,6 +164,7 @@ pub fn Progress(#[prop(into)] transfer: Signal<Option<Transfer>>) -> impl IntoVi
         if verifying.get() {
             return view! { <span>"파일 검증 중"</span> }.into_any();
         }
+        let waiting = move || transfer.with(|t| t.waiting).then(|| view! { <span>"연결을 기다리는 중"</span> });
         let text = move || {
             let Transfer { done_bytes, total_bytes, .. } = transfer.get();
             format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes))
@@ -172,7 +173,7 @@ pub fn Progress(#[prop(into)] transfer: Signal<Option<Transfer>>) -> impl IntoVi
             let speed = transfer.with(|t| t.bytes_per_sec);
             (speed > 0).then(|| view! { <span>{fmt::bytes(speed)}"/초"</span> })
         };
-        view! { <span>{text}</span> {speed} }.into_any()
+        view! { <span>{text}</span> {speed} {waiting} }.into_any()
     };
     view! {
         <div class="progress">
