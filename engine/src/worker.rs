@@ -121,12 +121,16 @@ impl AsrWorker {
             .spawn(move || {
                 // 언어를 자동으로 정하다가 바꾼 구간과 그 언어. 중간 결과마다 두 번씩 전사하거나 글의 언어가 오가지 않게 한다.
                 // 점수로 고른 언어는 말이 길어질수록 정확하므로 여기에 두지 않고 전사할 때마다 다시 고른다.
-                let mut settled: Option<(i32, String)> = None;
+                // 짧은 음성에서 바꾼 것은 틀릴 수 있어, 음성이 그때의 두 배가 되면 다시 정한다.
+                let mut settled: Option<(i32, usize, String)> = None;
                 // 충분히 긴 음성에서 고른 언어와 그 구간. 말이 이어지는데 짧은 음성만 보고 다른 언어로 받아쓰지 않게 한다.
                 let mut heard: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
                     let auto = job.options.language.is_none();
-                    if auto && let Some((_, language)) = settled.as_ref().filter(|(id, _)| *id == job.id) {
+                    let holds = |(id, samples, _): &&(i32, usize, String)| {
+                        *id == job.id && (*samples >= LONG || job.pcm.len() < 2 * samples)
+                    };
+                    if auto && let Some((.., language)) = settled.as_ref().filter(holds) {
                         job.options.language = Some(language.clone());
                     }
                     let long = job.pcm.len() >= LONG;
@@ -140,7 +144,7 @@ impl AsrWorker {
                         && result.keep_language
                         && let Some(language) = &result.language
                     {
-                        settled = Some((job.id, language.clone()));
+                        settled = Some((job.id, job.pcm.len(), language.clone()));
                     }
                     if auto
                         && (long || inherited)
@@ -430,15 +434,20 @@ mod tests {
         let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
         assert!(worker.offer_partial(1, None, pcm(10), AsrOptions::default()));
         assert_eq!(next(), "auto");
-        for (id, options, asked) in [
-            (1, AsrOptions::default(), "ko"),
-            (2, english.clone(), "en"),
-            (2, AsrOptions::default(), "auto"),
-            (2, english, "en"),
-            (3, AsrOptions::default(), "auto"),
+        for (id, len, options, asked) in [
+            (1, 19, AsrOptions::default(), "ko"),
+            // 짧은 음성에서 바꾼 언어는 음성이 두 배가 되면 다시 정한다.
+            (1, 20, AsrOptions::default(), "auto"),
+            (1, 39, AsrOptions::default(), "ko"),
+            (1, LONG, AsrOptions::default(), "auto"),
+            (1, 9 * LONG, AsrOptions::default(), "ko"),
+            (2, 20, english.clone(), "en"),
+            (2, 20, AsrOptions::default(), "auto"),
+            (2, 20, english, "en"),
+            (3, 20, AsrOptions::default(), "auto"),
         ] {
-            worker.submit_final(id, None, pcm(20), options);
-            assert_eq!(next(), asked, "{id}");
+            worker.submit_final(id, None, pcm(len), options);
+            assert_eq!(next(), asked, "{id} {len}");
         }
     }
 
