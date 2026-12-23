@@ -1,10 +1,14 @@
 //! 프레임별 음성 확률로 발화 구간을 나눈다.
 
+use std::collections::VecDeque;
+
 use crate::audio::{CHUNK_SAMPLES, SAMPLE_RATE};
 
 /// 구간 분할 설정.
 ///
-/// Cohere Transcribe 2는 한 번에 35초까지 한 조각으로 처리하므로 [`max_speech_ms`](Self::max_speech_ms)는 그보다 짧게 둔다.
+/// [`max_speech_ms`](Self::max_speech_ms)는 모델이 한 번에 처리하는 길이보다 짧게 둔다. Whisper의 창과 NPU용 encoder의 그래프는
+/// 30초, Cohere Transcribe 2는 35초다. Whisper는 30초의 창이 말로 가득 차면 끝나지 않은 마지막 문장을 빠뜨리므로, 창의 끝에
+/// 침묵이 1초쯤 남게 한다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VadConfig {
     pub frame_samples: usize,
@@ -25,7 +29,7 @@ pub struct VadConfig {
     /// [`max_speech_ms`](Self::max_speech_ms)에서는 [`soft_max_silence_ms`](Self::soft_max_silence_ms)만 있으면 닫힌다.
     pub soft_max_speech_ms: u32,
     pub soft_max_silence_ms: u32,
-    /// 쉼이 없어도 이 길이에서 구간을 강제로 나눈다.
+    /// 쉼이 없어도 이 길이에서 구간을 강제로 나눈다. 나누는 자리는 그 앞의 조용한 곳이다.
     pub max_speech_ms: u32,
 }
 
@@ -41,10 +45,15 @@ impl Default for VadConfig {
             post_roll_ms: 200,
             soft_max_speech_ms: 15_000,
             soft_max_silence_ms: 150,
-            max_speech_ms: 30_000,
+            max_speech_ms: 29_000,
         }
     }
 }
+
+/// 강제로 나눌 자리를 찾는 범위. 지금부터 [`SEARCH_MS`] 전까지 보되, 나눈 뒤의 구간이 [`REST_MS`]보다 짧아지지 않게 한다. 짧은
+/// 구간에서는 말하지 않은 글이 나온다.
+const SEARCH_MS: u32 = 3_000;
+const REST_MS: u32 = 1_000;
 
 pub fn ms_to_samples(ms: u32) -> u64 {
     u64::from(ms) * SAMPLE_RATE as u64 / 1000
@@ -96,6 +105,8 @@ pub struct VadSegmenter {
     last_end: u64,
     /// 마지막으로 닫은 구간에서 말이 끝난 위치.
     last_speech_end: Option<u64>,
+    /// 지난 [`SEARCH_MS`] 동안의 음성 확률. 마지막이 지금 프레임이다.
+    recent: VecDeque<f32>,
 }
 
 impl VadSegmenter {
@@ -105,6 +116,7 @@ impl VadSegmenter {
             config.soft_max_speech_ms < config.max_speech_ms,
             "soft_max_speech_ms must be shorter than max_speech_ms"
         );
+        assert!(config.max_speech_ms >= 2 * SEARCH_MS, "max_speech_ms must leave room to look for a quiet place");
         let min_silence = ms_to_samples(config.min_silence_ms);
         Self {
             threshold: config.threshold,
@@ -122,6 +134,7 @@ impl VadSegmenter {
             open: None,
             last_end: 0,
             last_speech_end: None,
+            recent: VecDeque::new(),
         }
     }
 
@@ -144,6 +157,10 @@ impl VadSegmenter {
         let frame_start = self.processed;
         let frame_end = frame_start + self.frame_samples;
         self.processed = frame_end;
+        self.recent.push_back(prob);
+        if self.recent.len() as u64 * self.frame_samples > ms_to_samples(SEARCH_MS) {
+            self.recent.pop_front();
+        }
 
         let Some(open) = &mut self.open else {
             if prob < self.threshold {
@@ -167,12 +184,13 @@ impl VadSegmenter {
             }
             // 짧은 쉼 한가운데라면 그 쉼에서 닫는다.
             Some(silence) if length >= self.hard_max => vec![self.close(open, silence, frame_end, true)],
-            // 쉼 없이 말이 이어지는 경우: 여기서 자르고 바로 다음 구간을 연다.
+            // 쉼 없이 말이 이어지는 경우: 조금 전의 조용한 곳에서 자르고 거기서 다음 구간을 연다.
             None if length >= self.hard_max => {
-                self.last_end = frame_end;
-                self.last_speech_end = Some(frame_end);
-                let end = VadEvent::End { id: open.id, start: open.start, end: frame_end, forced: true };
-                vec![end, self.open(frame_end, frame_end)]
+                let at = self.quietest();
+                self.last_end = at;
+                self.last_speech_end = Some(at);
+                let end = VadEvent::End { id: open.id, start: open.start, end: at, forced: true };
+                vec![end, self.open(at, at)]
             }
             _ => Vec::new(),
         }
@@ -190,6 +208,15 @@ impl VadSegmenter {
         let range = self.hard_max - self.soft_max;
         let over = length.saturating_sub(self.soft_max).min(range);
         self.min_silence - (self.min_silence - self.soft_max_silence) * over / range
+    }
+
+    /// 강제로 나눌 자리. 음성 확률이 가장 낮은 프레임의 시작이고, 같으면 가장 늦은 것이다.
+    fn quietest(&self) -> u64 {
+        let rest = ms_to_samples(REST_MS).div_ceil(self.frame_samples) as usize;
+        // 끝에서부터 센 자리. 지금 프레임이 1이다.
+        let frames = self.recent.iter().rev().zip(1..).skip(rest - 1);
+        let (_, back) = frames.min_by(|a, b| a.0.total_cmp(b.0)).expect("the segment is longer than the search");
+        self.processed - back * self.frame_samples
     }
 
     fn open(&mut self, onset: u64, start: u64) -> VadEvent {
@@ -336,13 +363,78 @@ mod tests {
         let max = ms_to_samples(run.config.max_speech_ms);
         let ends = run.ends();
         assert_eq!(ends.len(), 3);
-        // 최대 길이를 넘긴 첫 프레임의 끝에서 나뉜다.
-        assert_eq!(ends[0], (0, max.div_ceil(FRAME) * FRAME, true));
+        // 확률이 모두 같으면 다음 구간에 1초를 남기는 가장 늦은 자리에서 나뉜다.
+        let rest = ms_to_samples(REST_MS).div_ceil(FRAME);
+        assert_eq!(ends[0], (0, (max.div_ceil(FRAME) - rest) * FRAME, true));
         // 다음 구간은 앞 구간이 끝난 자리에서 바로 시작한다.
         assert_eq!(ends[0].1, ends[1].0);
         assert_eq!(ends[1].1, ends[2].0);
         assert_eq!((ends[2].1, ends[2].2), (total * FRAME, false));
         assert!(ends.iter().all(|(start, end, _)| end - start < max + FRAME));
+    }
+
+    #[test]
+    fn continuous_speech_is_split_at_the_quietest_frame() {
+        let limit = ms_to_samples(VadConfig::default().max_speech_ms).div_ceil(FRAME);
+        // 끝에서부터 센 자리와 그 프레임의 확률. 나뉘는 자리는 1초 전부터 3초 전까지에서 가장 조용한 프레임이다.
+        for (quiet, expected) in [
+            (&[(62, 0.5)][..], 62),
+            (&[(80, 0.6), (50, 0.5), (40, 0.55)], 50),
+            (&[(70, 0.5), (45, 0.5)], 45),
+            // 1초보다 가깝거나 3초보다 먼 곳은 보지 않는다.
+            (&[(20, 0.4), (90, 0.8)], 90),
+            (&[(120, 0.4), (33, 0.8)], 33),
+        ] {
+            let mut run = Run::new();
+            for back in (1..=limit).rev() {
+                let prob = quiet.iter().find(|(at, _)| *at == back).map_or(0.9, |(_, prob)| *prob);
+                run.feed(prob, 1);
+            }
+            let at = (limit - expected) * FRAME;
+            assert_eq!(run.ends(), [(0, at, true)], "{quiet:?}");
+            assert_eq!(run.events.last(), Some(&VadEvent::Start { id: 1, start: at, follows: true }));
+        }
+    }
+
+    #[test]
+    fn speech_that_ends_right_after_a_split_leaves_more_than_a_second() {
+        let limit = ms_to_samples(VadConfig::default().max_speech_ms).div_ceil(FRAME);
+        for more in [0, 1, 8, 16] {
+            let mut run = Run::new();
+            run.feed(0.9, limit + more);
+            run.feed(0.0, 40);
+            let ends = run.ends();
+            assert_eq!(ends.len(), 2, "{more}");
+            assert_eq!(ends[1].0, ends[0].1);
+            assert!(ends[1].1 - ends[1].0 > ms_to_samples(1_000));
+        }
+    }
+
+    #[test]
+    fn no_segment_is_longer_than_the_models_take_at_once() {
+        // 되풀이되는 확률의 모양. 소리가 작은 말, 짧은 쉼, 앞에 침묵이 있는 말을 섞는다.
+        let mut seed = 7_u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        for case in 0..60 {
+            let mut run = Run::new();
+            run.feed(0.0, case % 12);
+            let floor = [0.0, 0.2, 0.34, 0.36, 0.5][case as usize % 5];
+            for _ in 0..frames(100_000) {
+                let prob = if random() < 0.1 { floor + (1.0 - floor) * random() } else { 0.9 };
+                run.feed(prob, 1);
+            }
+            run.flush(run.segmenter.processed_samples());
+            let ends = run.ends();
+            assert!(ends.len() > 2);
+            for (index, (start, end, _)) in ends.iter().enumerate() {
+                // NPU용 encoder는 mel 프레임(160샘플) 3,000개까지 받고, Whisper의 창에는 침묵이 0.5초 넘게 남아야 한다.
+                assert!(end - start <= 472_000, "{case} {index}: {}", end - start);
+                assert!(index == 0 || *start >= ends[index - 1].1);
+            }
+        }
     }
 
     #[test]
