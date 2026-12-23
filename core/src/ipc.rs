@@ -61,12 +61,8 @@ pub struct Meter {
     /// VAD가 마지막으로 낸 음성 확률.
     pub prob: f32,
     pub in_speech: bool,
-    /// 증폭하기 전 입력의 peak (dBFS).
+    /// 입력의 peak (dBFS).
     pub input_db: f32,
-    /// 이 조각에 적용한 증폭량(dB). 증폭하지 않으면 0.
-    pub gain_db: f32,
-    /// 스테레오 입력일 때 왼쪽, 오른쪽 채널의 peak (dBFS).
-    pub channel_db: Option<[f32; 2]>,
 }
 
 /// 기기의 색과 화면 여백.

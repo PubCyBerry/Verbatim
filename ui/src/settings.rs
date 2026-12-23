@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use verbatim_core::{
-    audio::{MAX_GAIN_DB, SAMPLE_RATE},
+    audio::SAMPLE_RATE,
     catalog, fmt,
     ipc::Command,
     partial,
@@ -54,18 +54,6 @@ fn Dictation() -> impl IntoView {
             )
             checked=store.settings(|s| s.partials)
             change=Change::Partials
-        />
-        <Switch
-            title="작은 소리 증폭"
-            description=format!("입력이 작으면 최대 {MAX_GAIN_DB:.0} dB까지 키운 뒤 음성 판정과 전사에 넣습니다.")
-            checked=store.settings(|s| s.auto_gain)
-            change=Change::AutoGain
-        />
-        <Switch
-            title="스테레오 마이크 입력"
-            description="마이크 두 개로 녹음하고, 두 마이크에 소리가 닿는 시간차를 맞춰 더한 뒤 음성 판정과 전사에 넣습니다."
-            checked=store.settings(|s| s.stereo)
-            change=Change::Stereo
         />
         <Switch
             title="단어 타임스탬프"

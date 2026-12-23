@@ -1,7 +1,7 @@
 //! 녹음 한 번(시작부터 정지까지)의 스트리밍 처리.
 
 use verbatim_core::{
-    audio::{AudioBuffer, AudioChunk, AutoGain, level, samples_to_ms},
+    audio::{AudioBuffer, level, samples_to_ms},
     ipc::Meter,
     partial::{INTERVAL_MS, MIN_AUDIO_MS},
     settings::Settings,
@@ -33,7 +33,6 @@ pub struct DictationSession<'a, E> {
     on_event: E,
     buffer: AudioBuffer,
     segmenter: VadSegmenter,
-    gain: Option<AutoGain>,
     /// 다음에 여는 구간의 번호에서 [`VadSegmenter`]가 매긴 번호를 뺀 값.
     first_id: i32,
     next_id: i32,
@@ -44,7 +43,7 @@ pub struct DictationSession<'a, E> {
 }
 
 impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
-    /// `first_id`는 이 녹음의 첫 구간에 붙일 번호다. 음성 판정 설정과 자동 증폭은 지금 설정으로 고정된다.
+    /// `first_id`는 이 녹음의 첫 구간에 붙일 번호다. 음성 판정 설정은 지금 설정으로 고정된다.
     pub fn new(
         vad: &'a mut Vad,
         worker: &'a AsrWorker,
@@ -53,12 +52,10 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         on_event: E,
     ) -> Self {
         vad.reset();
-        let now = settings();
-        let config = VadConfig { frame_samples: vad.frame_samples(), ..now.vad_config() };
+        let config = VadConfig { frame_samples: vad.frame_samples(), ..settings().vad_config() };
         Self {
             idle_keep: ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64,
             segmenter: VadSegmenter::new(&config),
-            gain: now.auto_gain.then(AutoGain::default),
             buffer: AudioBuffer::default(),
             vad,
             worker,
@@ -71,15 +68,9 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         }
     }
 
-    pub fn feed(&mut self, chunk: AudioChunk) -> Result<()> {
-        let input_db = level::to_db(level::peak(&chunk.samples));
-        // VAD와 전사 모델에는 같은 (증폭한) 오디오가 들어간다.
-        let audio = match &mut self.gain {
-            Some(gain) => gain.process(&chunk.samples),
-            None => chunk.samples,
-        };
-        self.buffer.append(&audio);
-        for prob in self.vad.feed(&audio)? {
+    pub fn feed(&mut self, chunk: &[f32]) -> Result<()> {
+        self.buffer.append(chunk);
+        for prob in self.vad.feed(chunk)? {
             self.last_prob = prob;
             for event in self.segmenter.accept(prob) {
                 self.on_vad(event);
@@ -88,9 +79,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         (self.on_event)(SessionEvent::Audio(Meter {
             prob: self.last_prob,
             in_speech: self.segmenter.in_speech(),
-            input_db,
-            gain_db: self.gain.as_ref().map_or(0.0, |g| level::to_db(g.gain())),
-            channel_db: chunk.channel_peaks.map(|peaks| peaks.map(level::to_db)),
+            input_db: level::to_db(level::peak(chunk)),
         }));
         match self.segmenter.current() {
             Some((id, start)) => self.offer_partial(id, start),
@@ -188,7 +177,7 @@ mod tests {
         });
         let pcm = samples::pcm(sample);
         for chunk in pcm.chunks(CHUNK_SAMPLES) {
-            session.feed(AudioChunk { samples: chunk.to_vec(), channel_peaks: None }).unwrap();
+            session.feed(chunk).unwrap();
         }
         let next_id = session.finish();
         assert_eq!(meters, pcm.len().div_ceil(CHUNK_SAMPLES));
@@ -223,7 +212,7 @@ mod tests {
             assert!(matches!(event, SessionEvent::Audio(_)), "{event:?}");
         });
         for _ in 0..100 {
-            session.feed(AudioChunk { samples: vec![0.0; CHUNK_SAMPLES], channel_peaks: None }).unwrap();
+            session.feed(&[0.0; CHUNK_SAMPLES]).unwrap();
         }
         assert_eq!(session.finish(), 3);
     }

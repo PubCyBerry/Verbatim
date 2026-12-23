@@ -20,10 +20,6 @@ pub struct Settings {
     pub clean: bool,
     /// 말하는 도중에 중간 결과를 보여 줄지 여부.
     pub partials: bool,
-    /// 작은 입력을 자동으로 키울지 여부.
-    pub auto_gain: bool,
-    /// 마이크 두 개로 녹음해 합칠지 여부.
-    pub stereo: bool,
     /// 확정된 구간에서 단어 타임스탬프도 구할지 여부.
     pub word_timestamps: bool,
     /// 확정된 구간에서 누가 말했는지도 구할지 여부. 화자 구분 모델이 기기에 있어야 동작한다.
@@ -43,8 +39,6 @@ impl Default for Settings {
             language: Some("ko".to_owned()),
             clean: true,
             partials: true,
-            auto_gain: true,
-            stereo: false,
             word_timestamps: true,
             diarize: false,
             threads: 0,
@@ -62,8 +56,6 @@ pub enum Change {
     Language(Option<String>),
     Clean(bool),
     Partials(bool),
-    AutoGain(bool),
-    Stereo(bool),
     WordTimestamps(bool),
     Diarize(bool),
     Threads(usize),
@@ -78,8 +70,6 @@ impl Settings {
             Change::Language(v) => self.language = v,
             Change::Clean(v) => self.clean = v,
             Change::Partials(v) => self.partials = v,
-            Change::AutoGain(v) => self.auto_gain = v,
-            Change::Stereo(v) => self.stereo = v,
             Change::WordTimestamps(v) => self.word_timestamps = v,
             Change::Diarize(v) => self.diarize = v,
             Change::Threads(v) => self.threads = v,
@@ -126,8 +116,6 @@ impl Settings {
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
             clean: flag("clean", d.clean),
             partials: flag("partials", d.partials),
-            auto_gain: flag("auto_gain", d.auto_gain),
-            stereo: flag("stereo", d.stereo),
             word_timestamps: flag("word_timestamps", d.word_timestamps),
             diarize: flag("diarize", d.diarize),
             threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),

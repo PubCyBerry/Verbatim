@@ -59,15 +59,7 @@ fn InputMeter() -> impl IntoView {
     };
     let numbers = move || {
         let meter = meter.get();
-        let mut text = match meter.channel_db {
-            Some([left, right]) => format!("L {left:.0}, R {right:.0} dB"),
-            None => format!("입력 {:.0} dB", meter.input_db),
-        };
-        if meter.gain_db >= 0.5 {
-            let _ = write!(text, ", 증폭 +{:.0} dB", meter.gain_db);
-        }
-        let _ = write!(text, ", 음성 확률 {:.2}", meter.prob);
-        text
+        format!("입력 {:.0} dB, 음성 확률 {:.2}", meter.input_db, meter.prob)
     };
     let bars = move |kind: Bar| move || levels.with(|levels| draw(levels, kind));
     view! {

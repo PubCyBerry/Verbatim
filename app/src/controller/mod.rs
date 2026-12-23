@@ -166,7 +166,7 @@ impl Controller {
 
     /// 설정을 바꿔 저장하고, 모델을 다시 열어야 하는 설정이면 다시 연다.
     ///
-    /// 언어, 모드, 중간 결과는 다음 전사부터, 입력 설정(VAD, 증폭, 스테레오)은 다음 녹음부터 적용된다.
+    /// 언어, 모드, 중간 결과는 다음 전사부터, 음성 판정 설정은 다음 녹음부터 적용된다.
     pub fn change(&self, changes: impl IntoIterator<Item = Change>) {
         self.apply(changes, false);
     }

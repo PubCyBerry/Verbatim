@@ -16,11 +16,11 @@ use jni::{
 };
 use tauri::WebviewWindow;
 use verbatim_core::{
-    audio::{AudioChunk, CHUNK_SAMPLES, SAMPLE_RATE, StereoDownmix},
+    audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
     ipc::Look,
 };
-use verbatim_engine::{error, info};
+use verbatim_engine::error;
 
 pub use self::service::set_work;
 use super::{Battery, BatteryStatus, Dirs, Permission};
@@ -471,53 +471,40 @@ pub fn thermal_status() -> i32 {
 /// 마이크 입력. 열기 전에 녹음 권한이 있어야 한다.
 pub struct Microphone {
     record: GlobalRef,
-    channels: usize,
-    /// 마이크 두 개로 녹음할 때 두 채널을 합친다.
-    downmix: Option<StereoDownmix>,
 }
 
 impl Microphone {
-    /// `notice`는 녹음은 되지만 사용자에게 알릴 일이 있을 때 부른다.
-    pub fn open(stereo: bool, notice: &dyn Fn(String)) -> Result<Self, String> {
+    pub fn open() -> Result<Self, String> {
+        // MediaRecorder.AudioSource.VOICE_RECOGNITION, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT
         const VOICE_RECOGNITION: i32 = 6;
-        const CHANNEL_IN_MONO: i32 = 16;
-        const CHANNEL_IN_STEREO: i32 = 12;
-        const ENCODING_PCM_FLOAT: i32 = 4;
-        const STATE_INITIALIZED: i32 = 1;
-        const RECORDSTATE_RECORDING: i32 = 3;
+        const MONO: i32 = 16;
+        const PCM_FLOAT: i32 = 4;
+        // AudioRecord.STATE_INITIALIZED, RECORDSTATE_RECORDING
+        const INITIALIZED: i32 = 1;
+        const RECORDING: i32 = 3;
 
         let rate = SAMPLE_RATE as i32;
-        let channels = if stereo { 2 } else { 1 };
-        let mask = if stereo { CHANNEL_IN_STEREO } else { CHANNEL_IN_MONO };
-        let format = [JValue::Int(rate), JValue::Int(mask), JValue::Int(ENCODING_PCM_FLOAT)];
+        let format = [JValue::Int(rate), JValue::Int(MONO), JValue::Int(PCM_FLOAT)];
         let smallest = with_env(|env, _| {
             env.call_static_method("android/media/AudioRecord", "getMinBufferSize", "(III)I", &format)?.i()
         })?;
         if smallest <= 0 {
-            let kind = if stereo { "스테레오" } else { "float" };
-            return Err(format!("이 기기는 16 kHz {kind} 녹음을 지원하지 않습니다"));
+            return Err("이 기기는 16 kHz float 녹음을 지원하지 않습니다".to_owned());
         }
         // 추론이 CPU를 점유해 읽기가 밀려도 샘플이 유실되지 않도록 4초 분량을 잡는다.
-        let bytes = smallest.max(4 * rate * channels as i32 * size_of::<f32>() as i32);
+        let bytes = smallest.max(4 * rate * size_of::<f32>() as i32);
         let record = with_env(|env, _| {
             let arguments = [JValue::Int(VOICE_RECOGNITION), format[0], format[1], format[2], JValue::Int(bytes)];
             let record = env.new_object("android/media/AudioRecord", "(IIIII)V", &arguments)?;
             env.new_global_ref(record)
         })?;
-        let microphone = Self { record, channels, downmix: stereo.then(StereoDownmix::default) };
-        if microphone.state("getState")? != STATE_INITIALIZED {
+        let microphone = Self { record };
+        if microphone.state("getState")? != INITIALIZED {
             return Err("마이크를 열 수 없습니다".to_owned());
         }
         microphone.call("startRecording")?;
-        if microphone.state("getRecordingState")? != RECORDSTATE_RECORDING {
+        if microphone.state("getRecordingState")? != RECORDING {
             return Err("녹음을 시작할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다".to_owned());
-        }
-        // 스테레오를 요청해도 기기가 마이크 하나로 녹음해 두 채널에 복사해 주는 경우가 있다.
-        if stereo && let Some(recorded) = microphone.device_channels()? {
-            info!("Verbatim", "stereo capture: device records {recorded} channel(s)");
-            if recorded < 2 {
-                notice("이 기기는 마이크 하나로 녹음해 두 채널에 같은 소리를 넣습니다".to_owned());
-            }
         }
         Ok(microphone)
     }
@@ -529,29 +516,13 @@ impl Microphone {
     fn call(&self, method: &str) -> Result<(), String> {
         with_env(|env, _| env.call_method(&self.record, method, "()V", &[])?.v())
     }
-
-    /// 기기가 실제로 녹음하는 채널 수. 알 수 없으면 `None`.
-    fn device_channels(&self) -> Result<Option<i32>, String> {
-        with_env(|env, _| {
-            if sdk(env)? < 29 {
-                return Ok(None);
-            }
-            let signature = "()Landroid/media/AudioRecordingConfiguration;";
-            let active = env.call_method(&self.record, "getActiveRecordingConfiguration", signature, &[])?.l()?;
-            if active.is_null() {
-                return Ok(None);
-            }
-            let format = env.call_method(&active, "getFormat", "()Landroid/media/AudioFormat;", &[])?.l()?;
-            Ok(Some(env.call_method(&format, "getChannelCount", "()I", &[])?.i()?))
-        })
-    }
 }
 
 impl AudioSource for Microphone {
-    fn next(&mut self) -> Result<Option<AudioChunk>, String> {
+    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
         // AudioRecord.READ_BLOCKING
         const READ_BLOCKING: i32 = 0;
-        let len = (CHUNK_SAMPLES * self.channels) as i32;
+        let len = CHUNK_SAMPLES as i32;
         let samples = with_env(|env, _| {
             let buffer = env.new_float_array(len)?;
             let arguments = [(&buffer).into(), JValue::Int(0), JValue::Int(len), JValue::Int(READ_BLOCKING)];
@@ -560,14 +531,7 @@ impl AudioSource for Microphone {
             env.get_float_array_region(&buffer, 0, &mut samples)?;
             Ok(if read < 0 { Err(read) } else { Ok(samples) })
         })?;
-        let samples = samples.map_err(|code| format!("마이크 읽기 오류 ({code})"))?;
-        Ok(Some(match &mut self.downmix {
-            None => AudioChunk { samples, channel_peaks: None },
-            Some(downmix) => {
-                let samples = downmix.process(&samples);
-                AudioChunk { samples, channel_peaks: Some(downmix.peaks()) }
-            }
-        }))
+        samples.map(Some).map_err(|code| format!("마이크 읽기 오류 ({code})"))
     }
 }
 

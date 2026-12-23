@@ -3,7 +3,7 @@
 mod bench;
 mod power;
 
-use std::{fmt::Display, fs, path::Path, sync::Mutex, thread, time::Instant};
+use std::{fs, path::Path, sync::Mutex, thread, time::Instant};
 
 use verbatim_core::{
     audio::decode_wav,
@@ -59,13 +59,12 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
             check.failure.as_deref().unwrap_or_default()
         );
     }
-    let replay = &run.replay;
     info!(
         "Verbatim",
         "AUTOTEST_BEGIN sample={} realtime={} model={} backend={} threads={} language={} clean={} partials={} loadMs={} \
-         gainDb={:?} noiseDb={} stereoDelay={} autoGain={} vadThreshold={:?} words={} partialBudget={} diarize={}",
+         vadThreshold={:?} words={} partialBudget={} diarize={}",
         run.sample,
-        replay.realtime,
+        run.realtime,
         ready.model.title(),
         ready.device.label(),
         ready.threads,
@@ -73,17 +72,13 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         settings.clean,
         settings.partials,
         ready.load_ms,
-        replay.gain_db,
-        or_null(replay.noise_db),
-        or_null(replay.stereo_delay),
-        settings.auto_gain,
         settings.vad_threshold,
         word_source(ready.words),
         run.partial_budget,
         controller.labels_speakers()
     );
     let started = Instant::now();
-    if !controller.play(Playback::new(pcm, replay)) {
+    if !controller.play(Playback::new(pcm, run.realtime)) {
         return Err("could not start".to_owned());
     }
     controller.view.wait(|s, segments| {
@@ -175,10 +170,6 @@ fn load_sample(external: &Path, key: &str) -> Result<Vec<f32>, String> {
     decode_wav(&bytes).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-fn or_null(value: Option<impl Display>) -> String {
-    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
-}
-
 fn word_source(words: WordSource) -> &'static str {
     match words {
         WordSource::Off => "OFF",
@@ -200,9 +191,6 @@ mod tests {
     use super::*;
     use crate::platform::Dirs;
 
-    const NO_REPLAY: autotest::Replay =
-        autotest::Replay { realtime: false, gain_db: 0.0, noise_db: None, stereo_delay: None };
-
     /// 저장소의 `models`에 있는 모델을 시험용 폴더에서도 보이게 한다. 여기에서 지워도 원본은 남는다.
     fn link(dirs: &Dirs, model: Model) {
         let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name);
@@ -210,7 +198,7 @@ mod tests {
     }
 
     fn test(controller: &'static Controller, sample: &str, changes: Vec<Change>) -> Vec<Segment> {
-        let run = Dictation { sample: sample.to_owned(), replay: NO_REPLAY, keep: false, partial_budget: true };
+        let run = Dictation { sample: sample.to_owned(), realtime: false, keep: false, partial_budget: true };
         let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: false, changes };
         dictation(controller, &request, &run).unwrap();
         controller.view.segments()
@@ -233,7 +221,7 @@ mod tests {
         let controller = Controller::start(dirs.clone(), "1.0.0");
         controller.settle();
         assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
-        assert!(!controller.play(Playback::new(Vec::new(), &NO_REPLAY)));
+        assert!(!controller.play(Playback::new(Vec::new(), false)));
 
         // 단어 타임스탬프를 직접 내는 모델.
         link(&dirs, catalog::ALIGNER);

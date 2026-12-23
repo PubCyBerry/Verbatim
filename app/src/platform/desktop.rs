@@ -16,7 +16,6 @@ use std::{
 
 use tauri::WebviewWindow;
 use verbatim_core::{
-    audio::AudioChunk,
     autotest::{Extra, Extras},
     work::Work,
 };
@@ -97,13 +96,13 @@ pub fn thermal_status() -> i32 {
 pub struct Microphone;
 
 impl Microphone {
-    pub fn open(_stereo: bool, _notice: &dyn Fn(String)) -> Result<Self, String> {
+    pub fn open() -> Result<Self, String> {
         Err("PC에서는 마이크를 쓰지 않습니다".to_owned())
     }
 }
 
 impl AudioSource for Microphone {
-    fn next(&mut self) -> Result<Option<AudioChunk>, String> {
+    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
         Ok(None)
     }
 }

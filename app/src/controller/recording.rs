@@ -66,8 +66,7 @@ impl Controller {
     }
 
     fn listen(&'static self) {
-        let stereo = self.view.settings().stereo;
-        self.record(false, move || Microphone::open(stereo, &|text| self.view.notice(text)));
+        self.record(false, Microphone::open);
     }
 
     /// 앱이 다시 앞으로 나왔을 때 부른다. 녹음 권한을 요청한 뒤라면 사용자가 답한 것이다.
@@ -142,7 +141,7 @@ impl Controller {
         let mut listen = || {
             while !stop.load(Ordering::Relaxed) {
                 match source.next()? {
-                    Some(chunk) => session.feed(chunk)?,
+                    Some(chunk) => session.feed(&chunk)?,
                     None => break,
                 }
             }
