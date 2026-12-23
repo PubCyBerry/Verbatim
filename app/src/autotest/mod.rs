@@ -28,6 +28,9 @@ use crate::{audio::Playback, controller::Controller, platform};
 /// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
 const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
 
+/// 음성 키보드에 샘플을 넣고 듣기 시작할 때까지 기다리는 시간.
+const KEYBOARD_START: Duration = Duration::from_secs(5);
+
 impl Controller {
     /// 앱을 연 intent의 extra에 시험이 있으면 실행한다.
     pub fn run_autotest(&'static self, extras: &Extras) {
@@ -45,6 +48,19 @@ impl Controller {
             }
         });
     }
+}
+
+/// 열려 있는 음성 키보드에 샘플을 넣는다. 넣는 순간에 키보드가 닫혔으면 다시 열리기를 기다린다.
+fn play_on_keyboard(controller: &Controller, playback: &Playback) -> Result<(), String> {
+    let since = Instant::now();
+    while let Some(left) = KEYBOARD_WAIT.checked_sub(since.elapsed()) {
+        controller.view.wait_for_keyboard(left).ok_or("the voice keyboard did not open")?;
+        platform::play_on_keyboard(playback.clone());
+        if controller.view.wait_within(KEYBOARD_START, |state| state.replaying && state.typing()) {
+            return Ok(());
+        }
+    }
+    Err("the voice keyboard did not listen".to_owned())
 }
 
 /// 샘플 음성을 받아쓰기에 넣고 결과를 적는다.
@@ -87,9 +103,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     let words = || if run.keyboard { controller.view.typed() } else { controller.view.segments() };
     let last = words().iter().map(|s| s.id).max();
     if run.keyboard {
-        controller.view.wait_for_keyboard(KEYBOARD_WAIT).ok_or("the voice keyboard did not open")?;
-        platform::play_on_keyboard(playback);
-        controller.view.wait(|s, _| s.replaying && s.typing());
+        play_on_keyboard(controller, &playback)?;
     } else if !controller.play(playback, run.keep, run.save) {
         return Err("could not start".to_owned());
     }

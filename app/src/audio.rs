@@ -17,6 +17,7 @@ pub trait AudioSource {
 }
 
 /// 음성 파일을 마이크처럼 흘려보내는 입력.
+#[derive(Clone)]
 pub struct Playback {
     audio: Vec<f32>,
     position: usize,

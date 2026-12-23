@@ -149,6 +149,14 @@ impl View {
         self.changed.notify_all();
     }
 
+    /// 상태가 `done`이 될 때까지 기다린다. `limit`이 지나도 되지 않으면 `false`.
+    pub fn wait_within(&self, limit: Duration, done: impl Fn(&State) -> bool) -> bool {
+        let waits = |data: &mut Data| !done(&data.state);
+        let (data, waited) = self.changed.wait_timeout_while(self.lock(), limit, waits).unwrap();
+        drop(data);
+        !waited.timed_out()
+    }
+
     /// 음성 키보드가 열릴 때까지 기다린다. `limit`이 지나도 열리지 않으면 `None`.
     pub fn wait_for_keyboard(&self, limit: Duration) -> Option<()> {
         let closed = |data: &mut Data| data.keyboard.is_none();
@@ -440,6 +448,15 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(matches!(&events[..], [Event::Look(_), Event::State(s), Event::Segments(all), Event::Notice(n)]
             if s.pending_finals == 1 && all.len() == 1 && n == "while hidden"));
+    }
+
+    #[test]
+    fn waiting_ends_when_the_state_changes_or_the_time_is_up() {
+        let view = View::new(State::new(Settings::default()));
+        let limit = Duration::from_millis(20);
+        assert!(!view.wait_within(limit, |state| state.recording));
+        view.update(|state| state.recording = true);
+        assert!(view.wait_within(limit, |state| state.recording));
     }
 
     #[test]
