@@ -46,8 +46,6 @@ pub struct WriterSpec {
     pub kind: Writer,
     /// 생각을 켜고 세 문장짜리 글을 고치는 데 걸린 시간(초)의 최솟값과 최댓값. Galaxy S25에서 6스레드로 쟀다.
     thinking_seconds: (u32, u32),
-    /// 파일을 받는 commit. 저장소의 파일이 바뀌어도 SHA-256을 확인한 것을 받는다.
-    revision: &'static str,
     /// 답하는 동안 메모리에 올라와 있어야 하는 가중치와 계산에 쓰는 메모리. Galaxy S25에서 잰 값을 썼다. 파일에서 조금씩만 읽는
     /// 부분은 넣지 않는다. 다시 놓아 저장하는 가중치의 크기보다 작지 않다.
     pub working_bytes: u64,
@@ -86,6 +84,8 @@ pub struct ModelSpec {
     pub quant: &'static str,
     /// GGUF 파일이 있는 저장소. 소유자의 이름까지 적는다.
     repo: &'static str,
+    /// 파일을 받는 commit. 저장소의 파일이 바뀌어도 크기와 SHA-256을 확인한 것을 받는다.
+    revision: &'static str,
     pub file_name: &'static str,
     pub size_bytes: u64,
     pub sha256: &'static str,
@@ -134,8 +134,7 @@ impl ModelSpec {
     }
 
     pub fn url(&self) -> String {
-        let revision = self.writer.map_or("main", |writer| writer.revision);
-        format!("{HF}/{}/resolve/{revision}/{}", self.repo, self.file_name)
+        format!("{HF}/{}/resolve/{}/{}", self.repo, self.revision, self.file_name)
     }
 
     /// 원본 모델의 모델 카드.
@@ -234,6 +233,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     params: 2_147_302_279,
     quant: "Q8_0",
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
+    revision: "c5ee570b152bafdede71a08da15a10526d889209",
     file_name: "cohere-transcribe-2.0-Q8_0.gguf",
     size_bytes: 2_352_361_856,
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
@@ -254,6 +254,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     params: 2_147_302_279,
     quant: "Q4_K_M",
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
+    revision: "c5ee570b152bafdede71a08da15a10526d889209",
     file_name: "cohere-transcribe-2.0-Q4_K_M.gguf",
     size_bytes: 1_404_711_296,
     sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
@@ -274,6 +275,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     params: 456_018_823,
     quant: "Q8_0",
     repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    revision: "e964315c3683c5c767418452ccce0819f455ac11",
     file_name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
     size_bytes: 527_797_280,
     sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
@@ -294,6 +296,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     params: 2_038_078_608,
     quant: "Q8_0",
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
+    revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
     file_name: "Qwen3-ASR-1.7B-Q8_0.gguf",
     size_bytes: 2_185_030_624,
     sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
@@ -314,6 +317,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     params: 2_038_078_608,
     quant: "Q4_K_M",
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
+    revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
     file_name: "Qwen3-ASR-1.7B-Q4_K_M.gguf",
     size_bytes: 1_319_830_496,
     sha256: "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
@@ -334,6 +338,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     params: 782_452_240,
     quant: "Q8_0",
     repo: "handy-computer/Qwen3-ASR-0.6B-gguf",
+    revision: "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
     file_name: "Qwen3-ASR-0.6B-Q8_0.gguf",
     size_bytes: 850_423_456,
     sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
@@ -354,6 +359,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     params: 808_904_208,
     quant: "Q8_0",
     repo: "handy-computer/whisper-large-v3-turbo-gguf",
+    revision: "18ada752005f5fddef499256f9a458d0b37a203a",
     file_name: "whisper-large-v3-turbo-Q8_0.gguf",
     size_bytes: 886_381_728,
     sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
@@ -375,6 +381,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     params: 99_259_800,
     quant: "Q8_0",
     repo: "handy-computer/Nemotron-3-Diarization-gguf",
+    revision: "dfb4385f5adcd8a108821404b787dbf3835b4590",
     file_name: "Nemotron-3-Diarization-Q8_0.gguf",
     size_bytes: 108_664_384,
     sha256: "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
@@ -395,6 +402,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     params: 4_628_569_635,
     quant: "Q4_0",
     repo: "google/gemma-4-E2B-it-qat-q4_0-gguf",
+    revision: "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
     file_name: "gemma-4-E2B_q4_0-it.gguf",
     size_bytes: 3_349_516_256,
     sha256: "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
@@ -409,7 +417,6 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     writer: Some(&WriterSpec {
         kind: Writer::Gemma4,
         thinking_seconds: (9, 14),
-        revision: "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
         working_bytes: 1666 * MIB,
         license: License {
             name: "Apache 2.0",
@@ -425,6 +432,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     params: 1_728_801_600,
     quant: "Q4_0",
     repo: "LiquidAI/LFM3-1.7B-GGUF",
+    revision: "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
     file_name: "LFM3-1.7B-QAD-Q4_0.gguf",
     size_bytes: 1_049_615_680,
     sha256: "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
@@ -439,7 +447,6 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     writer: Some(&WriterSpec {
         kind: Writer::Lfm3,
         thinking_seconds: (5, 16),
-        revision: "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
         working_bytes: 1194 * MIB,
         license: License {
             name: "LFM Open License v1.0",
@@ -455,6 +462,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     params: 1_720_574_976,
     quant: "Q4_K_M",
     repo: "unsloth/Qwen3-1.7B-GGUF",
+    revision: "d7f544eead698dbd1f15126ef60b45a1e1933222",
     file_name: "Qwen3-1.7B-Q4_K_M.gguf",
     size_bytes: 1_107_409_472,
     sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
@@ -469,7 +477,6 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     writer: Some(&WriterSpec {
         kind: Writer::Qwen3,
         thinking_seconds: (7, 31),
-        revision: "d7f544eead698dbd1f15126ef60b45a1e1933222",
         working_bytes: 1339 * MIB,
         license: License {
             name: "Apache 2.0",
@@ -485,6 +492,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     params: 3_130_811_440,
     quant: "Q4_K_M",
     repo: "KRAFTON/Raon-1-nano-gguf",
+    revision: "680b8f82004a5de0a0726c8611739baeb20bea3a",
     file_name: "raon-1-nano-Q4_K_M.gguf",
     size_bytes: 2_082_677_632,
     sha256: "90e9ea83613626457c1249bb85e8d8471dd8874e62b4fa707d40c96737d764b6",
@@ -499,7 +507,6 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     writer: Some(&WriterSpec {
         kind: Writer::Raon1,
         thinking_seconds: (3, 8),
-        revision: "680b8f82004a5de0a0726c8611739baeb20bea3a",
         working_bytes: 1372 * MIB,
         license: License {
             name: "Apache 2.0",
@@ -596,6 +603,9 @@ mod tests {
         let files: HashSet<&str> = models.iter().map(|m| m.file_name).collect();
         assert_eq!((ids.len(), files.len()), (models.len(), models.len()));
         assert!(models.iter().all(|m| m.sha256.len() == 64 && m.size_bytes > 0));
+        // 이름으로 된 branch는 가리키는 파일이 바뀔 수 있다.
+        let is_commit = |m: &Model| m.revision.len() == 40 && m.revision.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(models.iter().all(is_commit));
     }
 
     #[test]
@@ -611,7 +621,8 @@ mod tests {
         let model = Model::by_id("2b-q8_0").unwrap();
         assert_eq!(
             model.url(),
-            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/\
+             c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
         );
         assert_eq!(model.card_url(), "https://huggingface.co/CohereLabs/cohere-transcribe-2.0");
         assert_eq!(

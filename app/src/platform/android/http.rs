@@ -8,10 +8,10 @@ use jni::{
     objects::{GlobalRef, JByteArray, JObject, JValue},
     sys::jbyte,
 };
-use verbatim_core::download::{Answer, CONNECT_TIMEOUT, Failure, READ_TIMEOUT, Reason, Request, Result};
+use verbatim_core::download::{Answer, CONNECT_TIMEOUT, Failure, READ_TIMEOUT, Reason, Request, Result, whole_size};
 use verbatim_engine::error;
 
-use super::{system_service, with_env};
+use super::{system_service, to_text, with_env};
 
 /// 한 번에 읽는 크기.
 const BUFFER: usize = 1 << 16;
@@ -87,6 +87,16 @@ pub fn get(request: &Request) -> Result<Answer> {
     let connection = connection.map_err(|reason| Failure::new(reason, "no connection to use"))?;
     let connection = Connection(connection);
     let status = with_env(|env, _| env.call_method(&connection.0, "getResponseCode", "()I", &[])?.i())?;
+    let whole = with_env(|env, _| {
+        let mut header = |name: &str| {
+            let name = env.new_string(name)?;
+            let signature = "(Ljava/lang/String;)Ljava/lang/String;";
+            let value = env.call_method(&connection.0, "getHeaderField", signature, &[(&name).into()])?.l()?;
+            if value.is_null() { Ok(None) } else { to_text(env, &value).map(Some) }
+        };
+        let (range, length) = (header("Content-Range")?, header("Content-Length")?);
+        Ok(whole_size(status as u16, range.as_deref(), length.as_deref()))
+    })?;
     // 요청이 실패했으면 getInputStream은 예외를 낸다.
     let body: Box<dyn Read> = if (200..300).contains(&status) {
         let (stream, buffer) = with_env(|env, _| {
@@ -98,7 +108,7 @@ pub fn get(request: &Request) -> Result<Answer> {
     } else {
         Box::new(io::empty())
     };
-    Ok(Answer { status: status as u16, body })
+    Ok(Answer { status: status as u16, whole, body })
 }
 
 struct Connection(GlobalRef);

@@ -1,6 +1,6 @@
 //! 화면이 꺼지거나 다른 앱으로 넘어가도 이어 가는 일.
 
-use crate::state::{State, Transfer};
+use crate::state::{State, Transfer, Wait};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
@@ -10,6 +10,8 @@ pub struct Work {
     pub transcribing: bool,
     /// 받고 있는 파일 전체의 진행률(%).
     pub receiving: Option<u8>,
+    /// 받는 파일이 모두 연결을 기다리고 있으면 그 까닭.
+    pub waiting: Option<Wait>,
 }
 
 impl Work {
@@ -23,6 +25,7 @@ impl Work {
             listening: state.dictating() && !state.replaying,
             transcribing: state.finishing || (state.replaying && !state.typing()),
             receiving: (!transfers.is_empty()).then(percent),
+            waiting: transfers.iter().map(|transfer| transfer.waiting).reduce(|a, b| a.and(b)).flatten(),
         }
     }
 
@@ -45,7 +48,8 @@ impl Work {
     }
 
     fn progress(self) -> Option<String> {
-        self.receiving.map(|percent| format!("모델 받는 중 {percent}%"))
+        let doing = self.waiting.map_or("모델 받는 중", Wait::text);
+        self.receiving.map(|percent| format!("{doing} {percent}%"))
     }
 }
 
@@ -91,6 +95,14 @@ mod tests {
         assert_eq!((work.receiving, work.title(), work.detail()), (Some(52), "모델 받는 중 52%".to_owned(), None));
         let work = Work { listening: true, ..work };
         assert_eq!((work.title(), work.detail()), ("듣는 중".to_owned(), Some("모델 받는 중 52%".to_owned())));
+        // 하나라도 받고 있으면 받는 중이다.
+        let wait = |state: &mut State, index: usize| {
+            state.models[index].file.transfer.as_mut().unwrap().waiting = Some(Wait::Connection);
+        };
+        wait(&mut state, 0);
+        assert_eq!(Work::of(&state).title(), "모델 받는 중 52%");
+        wait(&mut state, 1);
+        assert_eq!(Work::of(&state).title(), "연결을 기다리는 중 52%");
         state.models[1].file.transfer = transfer(0, 0);
         state.models[0].file.transfer = None;
         assert_eq!(Work::of(&state).receiving, Some(0));

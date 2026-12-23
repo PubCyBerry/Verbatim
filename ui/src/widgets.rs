@@ -171,7 +171,7 @@ pub fn Progress(#[prop(into)] transfer: Signal<Option<Transfer>>) -> impl IntoVi
         };
         let speed = move || {
             let speed = transfer.with(|t| t.bytes_per_sec);
-            (speed > 0).then(|| view! { <span>{fmt::bytes(speed)}"/초"</span> })
+            (speed > 0).then(|| view! { <span>{fmt::transfer_speed(speed)}</span> })
         };
         view! { <span>{text}</span> {speed} {waiting} }.into_any()
     };
