@@ -84,9 +84,9 @@ struct Word {
 pub struct Words {
     /// 글쇠의 순서로 정렬되어 있다.
     list: Vec<Word>,
-    /// 손으로 한 번만 적은 낱말의 해시. 오래된 것부터.
+    /// 손으로 한 번만 적은 표기의 해시. 오래된 것부터. 대소문자만 달라도 다른 표기다.
     ///
-    /// 일반 입력란에 적은 비밀번호가 글자로 남지 않도록, 같은 낱말을 다시 적을 때까지 글자를 두지 않는다.
+    /// 일반 입력란에 적은 비밀번호가 글자로 남지 않도록, 같은 표기를 다시 적을 때까지 글자를 두지 않는다.
     once: Vec<u64>,
     /// 해시에 섞는 값. 설치마다 다르다. 아직 정하지 않았으면 0이다.
     salt: u64,
@@ -112,59 +112,83 @@ impl Words {
         self.list.binary_search_by(|word| word.strokes.as_slice().cmp(strokes))
     }
 
-    /// 이 낱말을 손으로 적은 적이 있으면 지우고 `true`를 돌려준다.
-    fn take_once(&mut self, strokes: &[u8]) -> bool {
-        let hash = self.hash(strokes);
+    /// 손으로 처음 적은 표기면 해시를 남기고 `false`를, 두 번째면 해시를 지우고 `true`를 돌려준다.
+    fn seen(&mut self, word: &str) -> bool {
+        if self.take_once(word) {
+            return true;
+        }
+        while self.salt == 0 {
+            self.salt = RandomState::new().build_hasher().finish();
+        }
+        if self.once.len() == MOST {
+            self.once.remove(0);
+        }
+        self.once.push(self.hash(word.as_bytes()));
+        false
+    }
+
+    /// 이 표기의 해시가 있으면 지우고 `true`를 돌려준다.
+    fn take_once(&mut self, word: &str) -> bool {
+        let hash = self.hash(word.as_bytes());
         let seen = self.once.iter().position(|&other| other == hash);
         seen.map(|i| self.once.remove(i)).is_some()
     }
 
-    fn hash(&self, strokes: &[u8]) -> u64 {
+    fn hash(&self, bytes: &[u8]) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.salt.hash(&mut hasher);
-        strokes.hash(&mut hasher);
+        bytes.hash(&mut hasher);
         hasher.finish()
     }
 
     /// 낱말 하나를 배운다. `exact`가 아니면 이미 배운 표기를 바꾸지 않는다.
     ///
-    /// 낱말을 글자로 두었으면 `true`를 돌려준다. 손으로 처음 적은 낱말이면 해시만 남는다.
+    /// 낱말을 글자로 두었으면 `true`를 돌려준다. 손으로 처음 적은 표기는 해시만 남긴다.
     pub fn learn(&mut self, word: &str, previous: &str, weight: u16, exact: bool) -> bool {
         if !learnable(word) {
             return false;
         }
         let Some(strokes) = Strokes::of(word) else { return false };
-        match self.find(strokes.get()) {
-            Ok(i) => {
-                let known = &mut self.list[i];
-                known.count = known.count.saturating_add(weight);
-                if exact && known.word != word {
-                    word.clone_into(&mut known.word);
+        let at = match self.find(strokes.get()) {
+            Ok(at) => {
+                self.list[at].count = self.list[at].count.saturating_add(weight);
+                if exact && self.list[at].word != word && self.seen(word) {
+                    self.respell(at, word);
                 }
+                at
             }
             Err(_) => {
-                let weight = if self.take_once(strokes.get()) { weight + TYPED } else { weight };
-                if weight < TRUSTED {
-                    while self.salt == 0 {
-                        self.salt = RandomState::new().build_hasher().finish();
-                    }
-                    if self.once.len() == MOST {
-                        self.once.remove(0);
-                    }
-                    self.once.push(self.hash(strokes.get()));
+                let count = if weight >= TRUSTED {
+                    self.take_once(word);
+                    weight
+                } else if self.seen(word) {
+                    TRUSTED
+                } else {
                     return false;
-                }
+                };
                 self.make_room();
                 let at = self.find(strokes.get()).unwrap_or_else(|at| at);
                 let strokes = strokes.get().to_vec();
-                self.list.insert(at, Word { word: word.to_owned(), count: weight, next: Vec::new(), strokes });
+                self.list.insert(at, Word { word: word.to_owned(), count, next: Vec::new(), strokes });
+                at
             }
-        }
+        };
         let previous = Strokes::of(previous).filter(|strokes| strokes.len > 0);
         if let Some(Ok(i)) = previous.map(|strokes| self.find(strokes.get())) {
-            follow(&mut self.list[i].next, word);
+            // 방금 적은 표기가 아니라 배운 표기를 잇는다. 처음 적은 표기가 여기에 글자로 남지 않게 한다.
+            let word = std::mem::take(&mut self.list[at].word);
+            follow(&mut self.list[i].next, &word);
+            self.list[at].word = word;
         }
         true
+    }
+
+    /// 배운 낱말의 표기를 바꾼다. 다른 낱말에 이어지는 것도 함께 바꾼다.
+    fn respell(&mut self, at: usize, word: &str) {
+        let old = std::mem::replace(&mut self.list[at].word, word.to_owned());
+        for (next, _) in self.list.iter_mut().flat_map(|known| &mut known.next).filter(|(next, _)| *next == old) {
+            word.clone_into(next);
+        }
     }
 
     /// 가득 차면 적게 쓴 낱말을 한꺼번에 버린다. 오래전에 많이 쓴 낱말이 계속 남지 않도록 횟수도 줄인다.
@@ -182,12 +206,13 @@ impl Words {
         self.list = list;
     }
 
+    /// 낱말을 잊는다. 제안은 적던 글에 맞춰 대문자로 바뀌므로, 대소문자가 달라도 같은 낱말로 본다.
     pub fn forget(&mut self, word: &str) {
-        if let Some(strokes) = Strokes::of(word) {
-            self.take_once(strokes.get());
-        }
-        self.list.retain(|known| known.word != word);
-        self.list.iter_mut().for_each(|known| known.next.retain(|(next, _)| next != word));
+        self.take_once(word);
+        let Some(strokes) = Strokes::of(word) else { return };
+        let same = |other: &str| Strokes::of(other).is_some_and(|other| other.get() == strokes.get());
+        self.list.retain(|known| known.strokes != strokes.get());
+        self.list.iter_mut().for_each(|known| known.next.retain(|(next, _)| !same(next)));
     }
 
     /// 받아쓴 글의 낱말을 모두 배운다.
@@ -400,7 +425,7 @@ mod tests {
         // 저장했다가 읽어도 두 번째로 적은 것을 안다.
         let mut words: Words = serde_json::from_str(&serde_json::to_string(&words).unwrap()).unwrap();
         words.fit();
-        assert!(words.learn("Hunter", "", TYPED, true));
+        assert!(words.learn("hunter", "", TYPED, true));
         assert_eq!((suggested(&words, &Own::default(), "hu", "").len(), words.once.len()), (1, 0));
         // 받아쓴 낱말은 바로 글자로 두고 해시는 지운다.
         other.read("hunter");
@@ -413,6 +438,38 @@ mod tests {
             words.learn(&format!("낱말{}", char::from_u32('가' as u32 + i as u32).unwrap()), "", TYPED, true);
         }
         assert_eq!(words.once.len(), MOST);
+    }
+
+    #[test]
+    fn a_spelling_typed_once_is_not_kept() {
+        let json = |words: &Words| serde_json::to_string(words).unwrap();
+        // 배운 낱말과 대소문자만 다르다. 앞 낱말에 이어지는 낱말로도 남지 않는다.
+        let mut words = read("the hunter");
+        assert!(words.learn("HunTer", "the", TYPED, true));
+        assert!(!json(&words).contains("HunTer"), "{}", json(&words));
+        assert_eq!(suggested(&words, &Own::default(), "", "the"), ["hunter"]);
+        // 같은 표기를 두 번 적으면 그 표기로 제안한다.
+        words.learn("HunTer", "the", TYPED, true);
+        assert_eq!(suggested(&words, &Own::default(), "hu", ""), ["HunTer"]);
+        assert_eq!(suggested(&words, &Own::default(), "", "the"), ["HunTer"]);
+        assert!(!json(&words).contains("hunter"));
+
+        // 다른 표기를 한 번 적은 것은 같은 낱말을 적은 것으로 세지 않는다.
+        let mut words = Words::default();
+        words.learn("hunter", "", TYPED, true);
+        assert!(!words.learn("HunTer", "", TYPED, true));
+        assert!(words.list.is_empty());
+        assert!(words.learn("hunter", "", TYPED, true));
+        assert_eq!((words.list[0].word.as_str(), words.once.len()), ("hunter", 1));
+    }
+
+    #[test]
+    fn a_word_is_forgotten_in_any_spelling() {
+        let mut words = read("say hello say hello");
+        assert_eq!(suggested(&words, &Own::default(), "He", ""), ["Hello"]);
+        words.forget("Hello");
+        assert!(suggested(&words, &Own::default(), "he", "").is_empty());
+        assert!(suggested(&words, &Own::default(), "", "say").is_empty());
     }
 
     #[test]

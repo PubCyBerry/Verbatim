@@ -752,6 +752,11 @@ impl Keys {
         let before = self.sheet.before();
         let (previous, word) = words::last_words(before);
         let head = &before[..before.len() - word.len()];
+        // "horse.horse"처럼 기호로 나뉜 비밀번호는 한 번만 적어도 같은 낱말이 되풀이된다.
+        let run = head.rsplit(char::is_whitespace).next().unwrap_or_default();
+        if run.split(|c| !sheet::is_word(c)).any(|other| same_letters(other, word)) {
+            return;
+        }
         // 문장의 첫 글자여서 대문자로 적은 낱말은 소문자로 배운다.
         let first = self.editor.caps != Caps::Never && sheet::capital(head, Caps::Sentences, true);
         let plain = word.chars().skip(1).all(|c| !c.is_uppercase());
@@ -783,6 +788,11 @@ impl Keys {
         self.typed.extend(self.sheet.glyph());
         self.memory.lock().suggest(&self.own, &self.typed, previous, &mut self.suggestions);
     }
+}
+
+/// 대소문자만 빼고 같은 글인지 여부.
+fn same_letters(a: &str, b: &str) -> bool {
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
 
 /// 길게 누를 수 있는 키면 길게 누른 것으로 보는 시각.

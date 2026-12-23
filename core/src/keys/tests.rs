@@ -624,6 +624,60 @@ fn words_forgotten_by_the_app_are_no_longer_suggested() {
     assert_eq!(phone.keys.recent(), ["👍"]);
 }
 
+/// 배운 것을 저장하는 모양.
+fn saved(phone: &Phone) -> String {
+    serde_json::to_string(phone.keys.memory.lock().memory()).unwrap()
+}
+
+#[test]
+fn a_password_typed_once_in_a_plain_field_is_never_saved() {
+    let entry = |word: &str| Entry { word: word.to_owned(), heard: Vec::new() };
+    let open = || {
+        let memory = Shared::default();
+        memory.learn("the horse the horse");
+        let mut keys = Keys::new(memory);
+        keys.set_dictionary(&[entry("horses")]);
+        keys.set_number_row(true);
+        let mut phone = Phone::with(keys, PLAIN, 0, "");
+        phone.latin();
+        phone
+    };
+    // 배운 낱말이나 사전의 단어와 대소문자만 다르거나, 숫자나 기호가 섞이거나, 그 낱말로 시작한다.
+    for password in ["^ho^rse", "^ho^rses", "horse1a", "horse.^horse", "horse^battery", "1234^horse"] {
+        let mut phone = open();
+        let before = saved(&phone);
+        phone.type_keys(&format!("the {password} "));
+        let typed = phone.text();
+        for piece in typed.trim_start_matches("the").split(['.', ' ']).filter(|piece| !piece.is_empty()) {
+            assert!(before.contains(piece) || !saved(&phone).contains(piece), "{typed} {}", saved(&phone));
+        }
+    }
+    // 앞부분을 적고 제안을 골라도 적은 표기는 남지 않는다.
+    let mut phone = open();
+    phone.type_keys("the ^ho^r");
+    assert!(!phone.suggestions().is_empty());
+    phone.run(|keys| keys.pick(0));
+    let text = phone.text();
+    assert!(!saved(&phone).contains("HoR") && !saved(&phone).contains("Horse"), "{text} {}", saved(&phone));
+}
+
+#[test]
+fn a_word_repeated_without_a_space_is_counted_once() {
+    let learned = |input_type, text: &str| {
+        let mut phone = Phone::open(input_type, 0, "");
+        phone.latin().type_keys(text);
+        saved(&phone).to_lowercase().contains("battery")
+    };
+    for text in ["battery.battery ", "battery.horse.battery.", "^battery.battery\n", "battery.^battery.battery "] {
+        assert!(!learned(PLAIN, text), "{text}");
+    }
+    // 문장의 첫 글자여서 저절로 대문자가 된 것도 같은 낱말이다.
+    assert!(!learned(SENTENCES, "battery.battery "));
+    for text in ["battery battery ", "battery. battery ", "battery\nbattery ", "battery.battery battery "] {
+        assert!(learned(PLAIN, text), "{text}");
+    }
+}
+
 #[test]
 fn a_word_typed_from_its_middle_is_not_learned() {
     let mut phone = Phone::open(PLAIN, 0, "abc");
