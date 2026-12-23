@@ -2,7 +2,9 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    panic,
     path::{Path, PathBuf},
     process,
     sync::Mutex,
@@ -19,6 +21,7 @@ const NPU_BLOCKED: &str = "npu-blocked.json";
 const CHECKS: &str = "npu-checks.json";
 const DRIVER_CALL: &str = "driver-call.json";
 const INTERRUPTED: &str = "driver-interrupted.json";
+const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
@@ -121,6 +124,26 @@ impl Prefs {
         unfinished
     }
 
+    /// 이제부터 panic이 나면 끝나기 전에 이 프로세스의 번호를 적는다.
+    pub fn record_panics(&self) {
+        let path = self.dir.join(PANICKED);
+        let before = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            // 앞의 실행이 적은 것을 읽기 전일 수 있으므로 덮어쓰지 않고 덧붙인다. 적지 못해도 할 수 있는 일이 없다.
+            let file = OpenOptions::new().create(true).append(true).open(&path);
+            let _ = file.and_then(|mut file| file.write_all(format!("{}\n", process::id()).as_bytes()));
+            before(info);
+        }));
+    }
+
+    /// panic으로 끝난 앞의 프로세스들. 읽으면서 지운다.
+    pub fn take_panicked(&self) -> Vec<u32> {
+        let path = self.dir.join(PANICKED);
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_file(path);
+        text.lines().filter_map(|line| line.parse().ok()).collect()
+    }
+
     pub fn interrupted(&self) -> Option<Interrupted> {
         read(&self.dir.join(INTERRUPTED))
     }
@@ -150,6 +173,8 @@ pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use tempfile::tempdir;
     use verbatim_core::catalog;
 
@@ -190,6 +215,23 @@ mod tests {
         open("b").block_npu(true);
         open("b").block_npu(false);
         assert!(!open("b").npu_blocked());
+    }
+
+    #[test]
+    fn panics_are_recorded_until_they_are_read() {
+        let dir = tempdir().unwrap();
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        assert!(prefs.take_panicked().is_empty());
+        // 앞의 실행도 panic으로 끝났고, 그 기록을 읽기 전에 다시 panic이 났다.
+        fs::write(dir.path().join(PANICKED), "1\n").unwrap();
+        prefs.record_panics();
+        thread::spawn(|| panic!("expected by the test")).join().unwrap_err();
+        drop(panic::take_hook());
+
+        let panicked = prefs.take_panicked();
+        assert_eq!(panicked[0], 1);
+        assert!(panicked[1..].contains(&process::id()));
+        assert!(prefs.take_panicked().is_empty());
     }
 
     #[test]

@@ -88,8 +88,9 @@ impl Controller {
 
     /// 지난 실행이 NPU의 드라이버 코드 때문에 끝났다면 같은 일을 되풀이하지 않게 한다.
     fn recover(&self) {
+        let panicked = self.prefs.take_panicked();
         let Some(unfinished) = self.prefs.take_unfinished() else { return };
-        let exit = platform::last_exit(unfinished.pid);
+        let exit = unfinished.exit(&panicked, platform::last_exit);
         let verdict = driver::judge(&unfinished.call, exit, self.prefs.interrupted());
         info!("Verbatim", "previous run ended during {:?}: exit={exit:?} {verdict:?}", unfinished.call);
         if let Verdict::Retry(interrupted) = verdict {

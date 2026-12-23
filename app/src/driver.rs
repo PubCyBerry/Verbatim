@@ -3,10 +3,14 @@
 //! 드라이버 안에서 프로세스가 종료되면 오류로 잡을 수 없고, 같은 설정으로 다시 시작하면 또 종료된다. 드라이버 코드를 실행하는 동안
 //! [`Prefs::enter`](crate::prefs::Prefs::enter)로 적어 두고, 그 기록이 남아 있으면 다음 실행에서 [`judge`]로 막을지 정한다.
 //! 그동안 사용자가 앱을 끝내거나 시스템이 메모리를 회수해도 기록이 남으므로 프로세스가 끝난 까닭을 함께 본다.
+//!
+//! Rust 코드의 panic도 드라이버의 오류처럼 SIGABRT로 끝난다. 그때 하던 일은 화면을 그리는 것처럼 드라이버와 상관없는 것일 수 있으므로
+//! [`Prefs::record_panics`](crate::prefs::Prefs::record_panics)로 따로 적어 두고 구별한다.
 
 use serde::{Deserialize, Serialize};
 
-/// 드라이버의 오류로 볼 까닭이 없어도 같은 일에서 이만큼 연달아 끝나면 막는다. 드라이버가 멈춰 사용자가 앱을 끝낸 경우다.
+/// 드라이버의 오류로 볼 까닭이 없어도 같은 일에서 이만큼 연달아 끝나면 막는다. 드라이버가 멈춰 사용자가 앱을 끝냈거나, NPU를 쓰는
+/// Rust 코드에서 panic이 되풀이되는 경우다.
 const TIMES: u32 = 3;
 
 /// 드라이버 코드를 실행하는 일. 값은 모델의 id다.
@@ -28,6 +32,13 @@ pub struct Unfinished {
     pub pid: u32,
 }
 
+impl Unfinished {
+    /// 그 프로세스가 끝난 까닭. `panicked`는 panic으로 끝난 프로세스들이고, `system`은 시스템이 아는 까닭을 읽는다.
+    pub fn exit(&self, panicked: &[u32], system: impl FnOnce(u32) -> Option<Exit>) -> Option<Exit> {
+        if panicked.contains(&self.pid) { Some(Exit::Panic) } else { system(self.pid) }
+    }
+}
+
 /// 같은 일에서 연달아 끝난 횟수.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interrupted {
@@ -40,6 +51,8 @@ pub struct Interrupted {
 pub enum Exit {
     /// 네이티브 코드의 오류.
     Crash,
+    /// Rust 코드의 panic. 어느 스레드에서 났는지는 알 수 없다.
+    Panic,
     /// 앱이 하던 일과 상관없이 시스템이 끝냈다.
     Unrelated,
     /// 사용자나 시스템이 끝냈다. 드라이버가 멈춰 있었는지는 알 수 없다.
@@ -81,7 +94,7 @@ pub fn judge(call: &DriverCall, exit: Option<Exit>, before: Option<Interrupted>)
     match exit {
         Some(Exit::Crash) => Verdict::Block,
         Some(Exit::Unrelated) => Verdict::Retry(before),
-        Some(Exit::Killed) | None => {
+        Some(Exit::Killed | Exit::Panic) | None => {
             let times = before.map_or(0, |before| before.times) + 1;
             if times >= TIMES {
                 Verdict::Block
@@ -115,8 +128,20 @@ mod tests {
     }
 
     #[test]
-    fn being_killed_blocks_only_after_three_times_in_a_row() {
-        for exit in [Some(Exit::Killed), None] {
+    fn a_panic_is_told_from_a_driver_fault() {
+        let unfinished = Unfinished { call: DriverCall::Open("nano".to_owned()), pid: 7 };
+        // 둘 다 시스템에는 SIGABRT로 남는다.
+        let aborted = |_| Some(Exit::from_android(5, 6));
+        assert_eq!(unfinished.exit(&[6, 7], aborted), Some(Exit::Panic));
+        assert_eq!(unfinished.exit(&[], aborted), Some(Exit::Crash));
+        // 다른 프로세스의 panic이다.
+        assert_eq!(unfinished.exit(&[6], aborted), Some(Exit::Crash));
+        assert_eq!(unfinished.exit(&[6], |_| None), None);
+    }
+
+    #[test]
+    fn being_killed_or_panicking_blocks_only_after_three_times_in_a_row() {
+        for exit in [Some(Exit::Killed), Some(Exit::Panic), None] {
             let call = DriverCall::Open("nano".to_owned());
             let Verdict::Retry(first) = judge(&call, exit, None) else { panic!("blocked too early") };
             let Verdict::Retry(second) = judge(&call, exit, first) else { panic!("blocked too early") };
