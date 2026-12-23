@@ -5500,6 +5500,14 @@ dependencies = [
  "libloading 0.9.1",
  "memmap2",
  "verbatim-core",
+ "verbatim-nn",
+]
+
+[[package]]
+name = "verbatim-nn"
+version = "0.0.0"
+dependencies = [
+ "memmap2",
 ]
 
 [[package]]

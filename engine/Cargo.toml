@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 verbatim-core.workspace = true
+verbatim-nn.workspace = true
 
 # NPU 라이브러리는 실행 중에 연다.
 [target.'cfg(unix)'.dependencies]

@@ -11,10 +11,9 @@ use verbatim_core::{
 };
 
 use crate::{
-    Result,
+    Result, path_text,
     runtime::{check, init_struct},
     sys,
-    vad::open_model,
 };
 
 /// 구간마다 뒤에 붙이는 침묵. 모델은 encoder 프레임이 다 차야 실행되고 mel 계산은 창의 절반을 남겨 두므로,
@@ -123,4 +122,15 @@ impl Drop for Diarizer {
             sys::transcribe_model_free(self.model.as_ptr());
         }
     }
+}
+
+/// 모델을 CPU에 올린다.
+fn open_model(path: &Path) -> Result<NonNull<sys::transcribe_model>> {
+    let mut params = init_struct(sys::transcribe_model_load_params_init);
+    params.backend = sys::transcribe_backend_request::TRANSCRIBE_BACKEND_CPU;
+    let path = path_text(path)?;
+    let mut model = ptr::null_mut();
+    // SAFETY: 인자는 모두 호출이 끝날 때까지 살아 있다.
+    check(unsafe { sys::transcribe_model_load_file(path.as_ptr(), &params, &mut model) })?;
+    NonNull::new(model).ok_or_else(|| "no model returned".to_owned())
 }

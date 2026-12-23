@@ -1,7 +1,7 @@
 //! NPU에서 실행하는 encoder.
 //!
-//! encoder만 NPU가 실행하고 decoder는 transcribe.cpp가 CPU에서 실행한다. transcribe.cpp는 encoder의 출력이 필요할 때
-//! 여기서 등록한 함수를 부른다.
+//! encoder만 NPU가 실행하고 decoder는 CPU가 실행한다. transcribe.cpp는 encoder의 출력이 필요할 때 여기서 등록한 함수를
+//! 부르고, verbatim-nn은 [`ExternalEncoder`]를 부른다.
 
 #[cfg(qnn)]
 mod cohere;
@@ -19,6 +19,8 @@ pub use qnn::run_graph;
 
 use std::{any::Any, path::Path, sync::Arc};
 
+use verbatim_nn::cohere::ExternalEncoder;
+
 use crate::{Result, sys};
 
 /// 세션에 연결한 encoder. 세션보다 오래 살아야 한다.
@@ -32,6 +34,12 @@ pub fn init(library_dir: &Path) -> Result<&'static str> {
     qnn::init(library_dir)
 }
 
+/// `dir`에 있는 Cohere Transcribe 2의 encoder를 연다.
+#[cfg(qnn)]
+pub(crate) fn cohere_encoder(dir: &Path) -> Result<Box<dyn ExternalEncoder>> {
+    Ok(Box::new(cohere::Encoder::open(dir)?))
+}
+
 /// `dir`에 있는 encoder를 열어 세션에 연결한다. `arch`는 transcribe.cpp가 알려 준 모델 구조다.
 ///
 /// # Safety
@@ -43,9 +51,6 @@ pub(crate) unsafe fn attach(session: *mut sys::transcribe_session, arch: &str, d
         match arch {
             "whisper" => connect(whisper::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_whisper_set_cross_kv_source(session, Some(whisper::cross_kv), encoder)
-            }),
-            "cohere_v2" => connect(cohere::Encoder::open(dir)?, |encoder| {
-                sys::transcribe_cohere_v2_set_encoder(session, Some(cohere::encode), encoder)
             }),
             "qwen3_asr" => connect(qwen::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_qwen3_asr_set_encoder(session, Some(qwen::encode), encoder)
@@ -82,6 +87,11 @@ const UNSUPPORTED: &str = "this build has no NPU support";
 
 #[cfg(not(qnn))]
 pub fn init(_library_dir: &Path) -> Result<&'static str> {
+    Err(UNSUPPORTED.to_owned())
+}
+
+#[cfg(not(qnn))]
+pub(crate) fn cohere_encoder(_dir: &Path) -> Result<Box<dyn ExternalEncoder>> {
     Err(UNSUPPORTED.to_owned())
 }
 
