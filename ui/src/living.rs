@@ -6,13 +6,11 @@
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use leptos::{html::Span, prelude::*};
+use verbatim_core::words::{Token, concat, is_item, lines};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
 
-use crate::{
-    shuffle::{Change, replace},
-    words::{Token, concat, is_item, lines},
-};
+use crate::shuffle::{Change, replace};
 
 /// 확정된 글이 앞에서부터 모두 진해지기 시작할 때까지의 시간과, 낱말 하나에 쓰는 시간의 한계.
 const INK_MS: usize = 260;

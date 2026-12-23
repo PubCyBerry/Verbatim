@@ -10,14 +10,16 @@ use std::{
 };
 
 use leptos::prelude::*;
-use verbatim_core::spring::{FADE_OUT, GLIDE, SNAP, Spring};
+use verbatim_core::{
+    spring::{FADE_OUT, GLIDE, SNAP, Spring},
+    words::{Exit, Token, align, concat, exits, is_item, lines},
+};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, Node};
 
 use crate::{
     living::{SETTLE, all, shown, split, word, words, write_plain, write_words},
     motion::{self, Motion, animate, fade_in, when_done},
-    words::{Exit, Token, align, concat, exits, is_item, lines},
 };
 
 /// 새 낱말들이 모두 나타나기 시작할 때까지의 시간. 다음 중간 결과가 오기 전에 끝난다.

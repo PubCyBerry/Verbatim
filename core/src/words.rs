@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use verbatim_core::text::unspaced;
+use crate::{text::unspaced, wrap::joins};
 
 /// 낱말과 그 뒤의 공백. 글 다듬기가 넣은 줄바꿈도 공백에 들어 있다. 이으면 원래 글이 된다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,12 @@ pub fn tokens(text: &str, struck: &[Range<usize>]) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut ended = true;
     for (at, c) in text.char_indices() {
+        // 탁점이나 이체자 선택자처럼 앞 글자의 모양을 바꾸는 글자와, 앞 글자와 이어 그리는 글자는 떼지 않는다.
+        let whole = |last: &&mut Token| last.space().is_empty() && (joins(c) || last.text.ends_with('\u{200d}'));
+        if let Some(token) = tokens.last_mut().filter(|last| !c.is_whitespace() && whole(last)) {
+            token.text.push(c);
+            continue;
+        }
         let within = struck.iter().any(|range| range.contains(&at));
         match tokens.last_mut().filter(|last| c.is_whitespace() || !ended && last.struck == within) {
             Some(token) => token.text.push(c),
@@ -251,5 +257,13 @@ mod tests {
             gone(&said, &refined, &["제가"]),
             list(&[("제가", Exit::Folded), ("네", Exit::Swapped), ("시에", Exit::Swapped)])
         );
+    }
+
+    #[test]
+    fn marks_stay_with_their_letters() {
+        let words = |text: &str| tokens(text, &[]).iter().map(|token| token.text.clone()).collect::<Vec<_>>();
+        assert_eq!(words("か\u{3099}き"), ["か\u{3099}", "き"]);
+        assert_eq!(words("葛\u{e0100}城"), ["葛\u{e0100}", "城"]);
+        assert_eq!(words("今👩\u{200d}👧"), ["今", "👩\u{200d}👧"]);
     }
 }

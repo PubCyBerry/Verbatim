@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>받아쓴 글의 움직임</title>
+<style>
+  body { margin: 0; padding: 20px; background: #000; color: #a3a8b3; font: 14px/20px "Noto Sans KR", system-ui, sans-serif; }
+  svg { display: block; margin: 8px 0 28px; overflow: visible; font: 500 20px "Noto Sans KR", system-ui, sans-serif; }
+  .bar { position: sticky; top: 0; display: flex; gap: 12px; align-items: center; padding: 8px 0; background: #000; }
+  input { flex: 1; }
+</style>
+<div class="bar"><button id="play">멈춤</button><input id="at" type="range" min="0" value="0"><span id="time"></span>
+<select id="speed"><option value="1">1배</option><option value="0.25">0.25배</option><option value="0.1">0.1배</option></select></div>
+<div id="all"></div>
+<script>
+  const scenes = /*SCENES*/, FRAME = 25 / 3, $ = (id) => document.getElementById(id);
+  const boxes = scenes.map(({ name }) => {
+    const box = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    box.setAttribute("width", 320); box.setAttribute("height", 196);
+    $("all").append(name, box); return box;
+  });
+  const longest = Math.max(...scenes.map((s) => s.frames.length));
+  $("at").max = longest - 1;
+  let at = 0, playing = true, before = performance.now();
+  window.show = (ms) => { at = ms / FRAME; paint(); };
+  window.stop = () => { playing = false; };
+  function paint() {
+    const frame = Math.floor(at);
+    scenes.forEach((s, i) => { boxes[i].innerHTML = s.frames[Math.min(frame, s.frames.length - 1)]; });
+    $("at").value = frame; $("time").textContent = Math.round(frame * FRAME) + " ms";
+  }
+  $("play").onclick = () => { playing = !playing; $("play").textContent = playing ? "멈춤" : "재생"; };
+  $("at").oninput = (e) => { playing = false; $("play").textContent = "재생"; at = +e.target.value; paint(); };
+  (function loop(now) {
+    if (playing) { at += (now - before) / FRAME * $("speed").value; if (at > longest + 60) at = 0; paint(); }
+    before = now; requestAnimationFrame(loop);
+  })(before);
+</script>
+</html>

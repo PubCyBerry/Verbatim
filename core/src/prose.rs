@@ -71,11 +71,13 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
 
 /// 화자가 바뀌는 곳에서 나눈 글. 화자를 보여 주지 않으면 하나로 둔다.
 pub fn runs(segment: &Segment, cast: &Cast) -> Vec<(Option<i32>, String)> {
+    // 맨 앞의 줄바꿈은 새 문단이라는 표시다. 글에 남기면 문단의 위에 빈 줄이 생긴다.
+    let text = segment.text.trim_start_matches('\n');
     let turns = cast.turns(&segment.turns);
     if turns.is_empty() {
-        return vec![(None, segment.text.trim_start_matches('\n').to_owned())];
+        return vec![(None, text.to_owned())];
     }
-    let runs = speaker::split(&segment.text, &segment.words, &turns);
+    let runs = speaker::split(text, &segment.words, &turns);
     runs.into_iter().map(|run| (Some(run.speaker), run.text)).collect()
 }
 
@@ -134,6 +136,19 @@ mod tests {
     fn one_person_talking_reads_as_one_paragraph_without_a_name() {
         let got = texts(&[(0, 4000, "안녕하세요.", &[1]), (4800, 3000, "반갑습니다.", &[1])]);
         assert_eq!(got, [(None, "안녕하세요. 반갑습니다.".to_owned())]);
+    }
+
+    #[test]
+    fn a_line_break_before_the_text_only_starts_a_paragraph() {
+        // 단어 타임스탬프가 없는 모델의 글.
+        let minutes =
+            [(0, 60_000, "살 것은", [1]), (60_000, 60_000, "\n1. 우유", [1]), (120_000, 60_000, "\n\n네.", [2])];
+        let list: Vec<_> =
+            minutes.iter().map(|(start, length, text, who)| (*start, *length, *text, &who[..])).collect();
+        let segments = segments(&list);
+        let paragraphs = paragraphs(&segments, &Cast::of(&segments));
+        let parts: Vec<_> = paragraphs.iter().map(|p| (p.speaker, p.parts[0].text.as_str())).collect();
+        assert_eq!(parts, [(Some(1), "살 것은"), (Some(1), "1. 우유"), (Some(2), "네.")]);
     }
 
     #[test]

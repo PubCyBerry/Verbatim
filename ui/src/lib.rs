@@ -22,7 +22,6 @@ mod stage;
 mod store;
 mod toast;
 mod widgets;
-mod words;
 
 use leptos::prelude::*;
 use verbatim_core::ipc::Event;

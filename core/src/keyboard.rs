@@ -4,7 +4,7 @@ pub mod asking;
 pub mod card;
 mod draw;
 pub mod fixing;
-mod moving;
+pub mod moving;
 pub mod paint;
 pub mod scene;
 #[cfg(test)]
