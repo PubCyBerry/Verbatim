@@ -503,7 +503,7 @@ impl Typing {
     ///
     /// 뒤에 기다리는 글이 있을 때 넣은 글은 뒤를 띄우지 않는데, 그 글이 간투어여서 없어질 수 있다.
     fn part(&mut self, mut edits: Vec<Edit>) -> Vec<Edit> {
-        let Around { before, after } = &self.around;
+        let Around { before, after, .. } = &self.around;
         if self.waiting.is_empty() && !self.typed.is_empty() && spacing::gap(before, after, self.style) {
             self.around.push(" ");
             self.typed.push(' ');
@@ -613,8 +613,6 @@ impl Typing {
         let mut edits = Vec::new();
         let done = self.waiting.iter().take_while(|w| w.done).count();
         let mut around = self.around.clone();
-        // 커서 앞에 이어져 있는, 말해서 넣은 글.
-        let mut said = self.typed.clone();
         let end = self.waiting.len();
         let mut held = self.held;
         // 넣을 글과, 그 뒤에 남는 넣지 않은 마침표.
@@ -632,8 +630,8 @@ impl Typing {
                     let last = w.done && i + 1 == end;
                     let mut lead = held.map(String::from).unwrap_or_default();
                     // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다.
-                    let listed = refine::after_list(&said, text).filter(|_| self.lines);
-                    if listed.is_some() {
+                    let listed = around.item.filter(|_| self.lines).map(|last| refine::after_item(last, text));
+                    if listed.is_some() && !around.before.ends_with('\n') {
                         lead.push('\n');
                     }
                     let (text, stop) = self.fit(listed.as_deref().unwrap_or(text), &around, &lead, last);
@@ -643,11 +641,6 @@ impl Typing {
                 }
             };
             around.push(&text);
-            if w.id.is_some() || is_mark(&text) {
-                said += &text;
-            } else {
-                said.clear();
-            }
             texts.push((text, held));
         }
         let rest: String = texts.split_off(done).into_iter().map(|(text, _)| text).collect();
@@ -768,7 +761,7 @@ mod tests {
 
     #[test]
     fn speech_inside_a_sentence_is_joined_when_it_is_final() {
-        let around = |before: &str, after: &str| Around { before: before.to_owned(), after: after.to_owned() };
+        let around = |before: &str, after: &str| Around::new(before.to_owned(), after.to_owned());
         let mut typing = Typing::new(around("오늘 ", "회의해요"), SENTENCE, 0);
         assert_eq!(typing.update(&segment(0, Queued, "오후에.")), [compose("오후에")]);
         assert_eq!(typing.update(&segment(1, Listening, "두 시")), [compose("오후에 두 시")]);
@@ -804,9 +797,40 @@ mod tests {
     }
 
     #[test]
+    fn speech_goes_on_from_a_list_written_before_listening() {
+        const ITEMS: &str = "장보기\n1. 우유\n2. 빵\n3. 달걀";
+        let say = |before: &str, after: &str, said: &[&str]| {
+            let mut typing = Typing::new(Around::new(before.to_owned(), after.to_owned()), SENTENCE, 0);
+            let edits = (0..).zip(said).flat_map(|(id, text)| typing.update(&segment(id, Done, text)));
+            let texts = edits.map(|edit| if let Edit::Commit(text) = edit { text } else { panic!("{edit:?}") });
+            texts.collect::<String>()
+        };
+        assert_eq!(say(ITEMS, "", &["그리고 약국도 들러야 해."]), "\n그리고 약국도 들러야 해.");
+        assert_eq!(say(ITEMS, "", &["넷째, 운동.", "다섯째, 청소.", "끝."]), "\n4. 운동\n5. 청소\n끝.");
+        // 아래에 다른 글이 있어도 항목의 끝이다.
+        assert_eq!(say(ITEMS, "\n메모 끝", &["넷째, 운동."]), "\n4. 운동");
+        // 이미 줄을 바꿨으면 더 바꾸지 않고, 빈 줄을 두었으면 목록과 상관없는 글이다.
+        assert_eq!(say(&format!("{ITEMS}\n"), "", &["넷째, 운동.", "끝."]), "4. 운동\n끝.");
+        assert_eq!(say(&format!("{ITEMS}\n\n"), "", &["넷째, 운동."]), "넷째, 운동.");
+        // 항목의 가운데이거나, 항목에 이어 적으려고 띄우거나 쉼표를 찍은 자리에는 그대로 넣는다.
+        assert_eq!(say("1. 우유\n2. 빵 ", "세 개", &["식빵."]), "식빵 ");
+        assert_eq!(say(&format!("{ITEMS} "), "", &["열 개."]), "열 개.");
+        assert_eq!(say(&format!("{ITEMS},"), "", &["열 개."]), " 열 개.");
+        assert_eq!(say("1. 우유\n2. 빵\n3. ", "", &["달걀."]), "달걀.");
+        // 목록이 아니다.
+        assert_eq!(say("2026. 12월", "", &["네."]), " 네.");
+        assert_eq!(say("1. 우유\n3. 빵", "", &["네."]), " 네.");
+        // 항목이 길어도 앞 항목의 번호까지 본다.
+        let long = format!("1. {}\n2. {}", "가".repeat(80), "나".repeat(80));
+        assert_eq!(say(&long, "", &["셋째, 달걀."]), "\n3. 달걀");
+        // 한 줄만 적는 곳이면 그대로 잇는다.
+        let mut typing = Typing::new(ITEMS, Field { lines: false, ..SENTENCE }, 0);
+        assert_eq!(typing.update(&segment(0, Done, "네.")), [commit(" 네.")]);
+    }
+
+    #[test]
     fn speech_is_kept_apart_from_the_text_after_it() {
-        let middle =
-            |before: &str| Typing::new(Around { before: before.to_owned(), after: "회의해요".to_owned() }, SENTENCE, 0);
+        let middle = |before: &str| Typing::new(Around::new(before.to_owned(), "회의해요".to_owned()), SENTENCE, 0);
         // 뒤에 한 간투어나 소음이 없어지면 앞의 글이 끝이 된다.
         for noise in [true, false] {
             let mut typing = middle("오늘 ");
@@ -1328,7 +1352,7 @@ mod tests {
     /// `|`가 커서인 대화 앱의 글에 차례로 말한 결과. 중간 결과도 거친다.
     fn chat(field: &str, said: &[&str]) -> String {
         let (before, after) = field.split_once('|').unwrap();
-        let around = Around { before: before.to_owned(), after: after.to_owned() };
+        let around = Around::new(before.to_owned(), after.to_owned());
         let mut typing = Typing::new(around, CHAT, 0);
         let mut field = (before.to_owned(), None);
         for (id, text) in said.iter().enumerate() {

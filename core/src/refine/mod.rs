@@ -18,7 +18,7 @@ mod words;
 use serde::{Deserialize, Serialize};
 
 pub use edit::{Edit, Kind, apply, char_ranges, follow};
-pub use layout::after_list;
+pub use layout::{after_item, item_number, list_end};
 
 use crate::{keyboard::Field, speaker::Word};
 use doc::Doc;

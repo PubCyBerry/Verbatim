@@ -29,7 +29,7 @@ use verbatim_core::{
     keyboard::{
         BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, Watch, is_chat,
         scene::{Enter, Order, Scene, Shape},
-        spacing::{AFTER, Around},
+        spacing::{AFTER, Around, LIST},
     },
     keys::{Action, Cursor, Editor},
     record::Source,
@@ -273,9 +273,10 @@ impl Keyboard {
 
     /// 커서의 앞뒤에 있는 글. 읽지 못하면 마지막으로 넣은 글자만 안다.
     fn around(&self, env: &mut JNIEnv) -> JniResult<Around> {
-        let Some(before) = self.text_before(env, BEFORE)? else { return Ok(self.tail.get().into()) };
+        let length = if self.field.lines { LIST } else { BEFORE };
+        let Some(before) = self.text_before(env, length)? else { return Ok(self.tail.get().into()) };
         let after = self.text_near(env, "getTextAfterCursor", AFTER)?.unwrap_or_default();
-        Ok(Around { before, after })
+        Ok(Around::new(before, after))
     }
 
     fn put(&self, env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {

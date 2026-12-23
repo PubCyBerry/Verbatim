@@ -4,34 +4,79 @@
 //! 모양을 고쳐야 이어진다.
 
 use super::BEFORE;
-use crate::text::{self, unspaced};
+use crate::{
+    refine::{item_number, list_end},
+    text::{self, unspaced},
+};
 
 /// 입력란에서 읽는, 커서 뒤의 글의 길이(UTF-16).
 pub const AFTER: usize = 16;
+
+/// 여러 줄을 적는 입력란에서 커서 앞을 읽는 길이(UTF-16). 목록의 마지막 두 항목이 들어갈 만큼이다.
+pub const LIST: usize = 1024;
 
 /// 커서의 앞뒤에 있는 글. 읽지 못한 쪽은 비어 있다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Around {
     pub before: String,
     pub after: String,
+    /// 커서가 목록의 항목 끝이나 그 바로 아래의 빈 줄에 있으면 그 항목의 번호.
+    pub item: Option<usize>,
 }
 
 impl From<Option<char>> for Around {
     fn from(before: Option<char>) -> Self {
-        Self { before: before.map(String::from).unwrap_or_default(), after: String::new() }
+        Self { before: before.map(String::from).unwrap_or_default(), ..Self::default() }
     }
 }
 
 impl From<&str> for Around {
     fn from(before: &str) -> Self {
-        Self { before: before.to_owned(), after: String::new() }
+        Self::new(before.to_owned(), String::new())
     }
 }
 
 impl Around {
+    /// 입력란에서 읽은 글.
+    pub fn new(before: String, after: String) -> Self {
+        // 뒤에 같은 줄의 글이 있으면 항목의 가운데다.
+        let at_end = after.trim_start_matches([' ', '\u{a0}']).chars().next().is_none_or(|next| next == '\n');
+        // 빈 줄을 하나 두었으면 목록을 끝낸 것이고, 띄우거나 쉼표를 찍었으면 그 항목에 이어 적으려는 것이다.
+        let line = before.strip_suffix('\n').unwrap_or(&before);
+        let closed = !line.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-'));
+        let item = if at_end && closed { list_end(line) } else { None };
+        let mut around = Self { before, after, item };
+        around.trim();
+        around
+    }
+
     /// 커서 앞에 글을 넣었다.
     pub fn push(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.item = self.item_after(text);
+        }
         self.before += text;
+        self.trim();
+    }
+
+    /// `text`를 넣은 뒤의 [`Self::item`].
+    fn item_after(&self, text: &str) -> Option<usize> {
+        let fresh = self.before.ends_with('\n');
+        let (head, rest) = match text.split_once('\n') {
+            _ if fresh => ("", text),
+            Some((head, rest)) => (head, rest),
+            // 항목의 끝에 문장 부호를 찍은 것은 그 항목이 끝난 것이다.
+            None => return self.item.filter(|_| text.chars().all(|c| matches!(c, '.' | '?' | '!' | '~' | '…'))),
+        };
+        if rest.is_empty() {
+            return self.item.filter(|_| head.trim().is_empty()).or_else(|| list_end(text));
+        }
+        // 이어서 다음 번호를 붙였으면 목록이 이어진다.
+        let next = |last: usize, line: &str| item_number(line).filter(|number| *number == last + 1);
+        self.item.and_then(|item| rest.lines().try_fold(item, next)).or_else(|| list_end(text))
+    }
+
+    fn trim(&mut self) {
         // 앞의 글은 같은 줄의 따옴표를 셀 만큼만 있으면 된다.
         if let Some((cut, _)) = self.before.char_indices().rev().nth(BEFORE - 1) {
             self.before.drain(..cut);

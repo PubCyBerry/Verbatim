@@ -240,18 +240,24 @@ fn list(doc: &mut Doc) -> bool {
     true
 }
 
-/// 번호를 붙인 목록 `listed`에 이어 말한 글 `next`를 새 줄에 놓을 모양. `listed`가 목록으로 끝나지 않으면 `None`.
+/// 번호로 시작하는 줄의 번호. "3. 달걀"은 3이다.
+pub fn item_number(line: &str) -> Option<usize> {
+    line.split_once(". ").and_then(|(order, _)| order.parse().ok())
+}
+
+/// `text`가 번호를 붙인 목록으로 끝나면 마지막 항목의 번호.
+pub fn list_end(text: &str) -> Option<usize> {
+    let mut lines = text.trim_end().lines().rev();
+    let last = item_number(lines.next()?)?;
+    // 번호로 시작하는 줄이 하나뿐이면 목록이 아니다.
+    (last >= 2 && item_number(lines.next()?) == Some(last - 1)).then_some(last)
+}
+
+/// 목록의 `last`번째 항목 뒤에 이어 말한 글 `next`를 새 줄에 놓을 모양.
 ///
 /// `next`가 다음 순서의 표지로 시작하고 표지 뒤를 끊어 말했으면 항목으로 바꾼다. "넷째, 운동."은 "4. 운동"이 된다. 아니면 그대로
 /// 둔다. "마지막으로"는 목록과 관계없는 말도 이끌므로 항목으로 보지 않는다. 표지만 말한 중간 결과도 그대로다.
-pub fn after_list(listed: &str, next: &str) -> Option<String> {
-    let order = |line: &str| line.split_once(". ").and_then(|(order, _)| order.parse::<usize>().ok());
-    let mut lines = listed.trim_end().lines().rev();
-    let last = order(lines.next()?)?;
-    // 번호로 시작하는 줄이 하나뿐이면 목록이 아니다.
-    if last < 2 || order(lines.next()?) != Some(last - 1) {
-        return None;
-    }
+pub fn after_item(last: usize, next: &str) -> String {
     let piece = Piece { text: next, words: &[], language: None };
     let mut doc = Doc::new(&[piece]);
     let tokens = &doc.tokens;
@@ -267,13 +273,13 @@ pub fn after_list(listed: &str, next: &str) -> Option<String> {
                 at += found.len;
                 markers.push(found);
             }
-            None if markers.is_empty() => return Some(next.to_owned()),
+            None if markers.is_empty() => return next.to_owned(),
             None => at += 1,
         }
     }
-    let Some(end) = markers.last().map(|m| doc.sentence_end(m.at)) else { return Some(next.to_owned()) };
+    let Some(end) = markers.last().map(|m| doc.sentence_end(m.at)) else { return next.to_owned() };
     number(&mut doc, &markers, last + 1, end);
-    doc.finish(&[piece]).pop().map(|refined| refined.text)
+    doc.finish(&[piece]).pop().map_or_else(|| next.to_owned(), |refined| refined.text)
 }
 
 /// 순서를 가리키는 말인지 여부. "4번, 5번은 빼 주세요"는 두 항목을 부른 말이다.
@@ -371,6 +377,10 @@ fn paragraphs(doc: &mut Doc, (start, end): (usize, usize)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn after_list(listed: &str, next: &str) -> Option<String> {
+        list_end(listed).map(|last| after_item(last, next))
+    }
 
     #[test]
     fn what_is_said_after_a_list_goes_on_from_its_number() {
