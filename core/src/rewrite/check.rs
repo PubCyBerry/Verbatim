@@ -127,6 +127,9 @@ pub struct Verdict {
 /// 모델의 실제 답에서 까닭마다 얼마나 맞았는지 세어 나눴다. 알리기만 하는 것은 좋은 답에서도 자주 나온 까닭이다. 줄이라고 해서
 /// 그 종류의 값이 모두 빠진 것도 알리기만 한다.
 pub fn judge(order: &str, source: &str, answer: &str, dictionary: &[String]) -> Verdict {
+    if only_cuts(order, source, answer) {
+        return Verdict::default();
+    }
     let mut found = faults(order, source, answer, dictionary);
     let is_value = |fault: &Refusal| matches!(fault, Refusal::Value(_));
     if Allowed::by(order, source).shortens
@@ -152,6 +155,47 @@ pub fn judge(order: &str, source: &str, answer: &str, dictionary: &[String]) -> 
     match found.iter().position(|fault| fault.blocks() && !told(fault)) {
         Some(at) => Verdict { refused: Some(found.swap_remove(at)), noted: None },
         None => Verdict { refused: None, noted: found.into_iter().next() },
+    }
+}
+
+/// 빼라는 지시에 문장을 통째로 빼기만 한 답인지 여부. 남은 문장은 글자까지 같아야 한다.
+///
+/// 빠진 문장은 지시가 차례로 가리킨 문장이거나, 지시에서 말한 것이 든 문장이어야 한다.
+fn only_cuts(order: &str, source: &str, answer: &str) -> bool {
+    let named = removed(order);
+    if named.is_empty() {
+        return false;
+    }
+    let split = |text: &str| -> Vec<String> {
+        let ends = ['.', '!', '?', '\n'];
+        let sentences = text.split_inclusive(ends).map(|sentence| sentence.trim().trim_end_matches(ends).to_owned());
+        sentences.filter(|sentence| !sentence.is_empty()).collect()
+    };
+    let (old, new) = (split(source), split(answer));
+    let (mut left, mut gone) = (new.iter().peekable(), Vec::new());
+    for (at, sentence) in old.iter().enumerate() {
+        if left.next_if(|next| *next == sentence).is_none() {
+            gone.push(at);
+        }
+    }
+    if new.is_empty() || gone.is_empty() || left.next().is_some() {
+        return false;
+    }
+    let said: String = order.split_whitespace().collect();
+    #[rustfmt::skip]
+    const PLACES: [(&str, usize); 8] = [
+        ("첫문장", 0), ("첫번째", 0), ("첫째", 0), ("처음", 0), ("두번째", 1), ("둘째", 1), ("세번째", 2), ("셋째", 2),
+    ];
+    let place = PLACES.iter().find(|(word, _)| said.contains(word)).map(|(_, at)| *at);
+    let last = || ["마지막", "끝문장", "맨뒤"].iter().any(|word| said.contains(word)).then(|| old.len() - 1);
+    match place.or_else(last) {
+        Some(at) => gone == [at],
+        None => {
+            // "얘기"와 "부분"은 어느 문장인지 알려 주지 않는다.
+            const VAGUE: [&str; 8] = ["문장", "얘기", "이야기", "부분", "내용", "번째", "인사", "이유"];
+            let topics: Vec<&String> = named.iter().filter(|word| !VAGUE.contains(&word.as_str())).collect();
+            gone.iter().all(|at| topics.iter().any(|topic| old[*at].contains(topic.as_str())))
+        }
     }
 }
 
@@ -226,7 +270,7 @@ fn examine(order: &str, source: &str, answer: &str, dictionary: &[String], drops
     }
     found.push(titles(order, &old, &new));
     if !allowed.only_spelling && !allowed.fixes_words {
-        found.push(people(&old, &new, source, answer, dictionary));
+        found.push(people(order, &old, &new, source, answer, dictionary));
     }
     found.push(near_names(&allowed, &old, &new, dictionary));
     found.push(negation(&allowed, &old, &new));
@@ -306,7 +350,14 @@ fn respelled(source: &str, answer: &str, dictionary: &[String]) -> bool {
 }
 
 /// "지영이가", "하은 씨가"처럼 사람인 것이 분명한 말이 사라졌는지 본다.
-fn people(old: &[Word], new: &[Word], source: &str, answer: &str, dictionary: &[String]) -> Result<(), Refusal> {
+fn people(
+    order: &str,
+    old: &[Word],
+    new: &[Word],
+    source: &str,
+    answer: &str,
+    dictionary: &[String],
+) -> Result<(), Refusal> {
     // 비슷하게 들리는 사전의 단어로 바꿨으면 이름은 그 단어다.
     if dictionary.iter().any(|name| answer.contains(name.as_str()) && !source.contains(name.as_str())) {
         return Ok(());
@@ -334,7 +385,7 @@ fn people(old: &[Word], new: &[Word], source: &str, answer: &str, dictionary: &[
             return Err(Refusal::Name(name.to_owned()));
         }
     }
-    // 도시나 "역", "점"으로 끝나는 곳의 이름은 빠지거나 새로 생기면 안 된다.
+    // 도시나 "역", "점"으로 끝나는 곳의 이름은 시키지 않았는데 빠지거나 새로 생기면 안 된다.
     #[rustfmt::skip]
     const CITIES: [&str; 26] = [
         "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "수원", "성남", "용인", "고양", "창원", "청주", "전주", "천안", "제주", "포항", "김포",
@@ -357,39 +408,91 @@ fn people(old: &[Word], new: &[Word], source: &str, answer: &str, dictionary: &[
     let (before, after) = (places(old), places(new));
     let within =
         |name: &String, words: &[Word]| words.iter().any(|word| word.core.contains(name.trim_end_matches("역")));
-    match before.iter().find(|name| !within(name, new)).or(after.iter().find(|name| !within(name, old))) {
-        Some(name) => Err(Refusal::Name(name.clone())),
+    let lost: Vec<&String> = before.iter().filter(|name| !within(name, new)).collect();
+    let made: Vec<&String> = after.iter().filter(|name| !within(name, old)).collect();
+    // "부산으로 바꿔 줘"라고 해서 하나뿐인 곳이 부산이 되었다. 곳이 여럿이면 지시가 부른 곳이 바뀌었을 때만 그렇다.
+    let told = |name: &String| order.contains(name.trim_end_matches("역"));
+    let right = before.len() <= 1 || lost.iter().all(|name| told(name));
+    if lost.len() <= 1 && !made.is_empty() && made.iter().all(|name| told(name)) && right {
+        return Ok(());
+    }
+    match lost.first().or(made.first()) {
+        Some(name) => Err(Refusal::Name((*name).clone())),
         None => Ok(()),
     }
 }
 
-/// 숫자로 적은 수가 답에도 있는지 여부.
+/// 숫자로 적은 수가 답에도 있는지 여부. "1월"은 "January"로, "3만"은 "30,000"으로 옮길 수 있다.
 fn digits_stay(source: &str, answer: &str) -> Result<(), Refusal> {
-    let runs = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty()).map(str::to_owned).collect()
-    };
+    #[rustfmt::skip]
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    ];
+    /// 이어진 숫자와 그 뒤의 글. 자릿수를 나누는 쉼표는 뺀다.
+    fn runs(text: &str) -> Vec<(String, &str)> {
+        let (mut found, mut rest) = (Vec::new(), text);
+        while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+            let digits = &rest[start..];
+            let end = digits.find(|c: char| !c.is_ascii_digit() && c != ',').unwrap_or(digits.len());
+            let run = digits[..end].trim_end_matches(',');
+            let grouped = run.split(',').skip(1).all(|part| part.len() == 3);
+            let run = if grouped { run } else { &run[..run.find(',').unwrap_or(run.len())] };
+            found.push((run.replace(',', ""), digits[run.len()..].trim_start()));
+            rest = &digits[run.len()..];
+        }
+        found
+    }
     let new = runs(answer);
-    match runs(source).into_iter().find(|run| !new.contains(run)) {
-        Some(run) => Err(Refusal::Value(run)),
+    let has = |run: &str, ends: &[&str]| {
+        new.iter()
+            .any(|(other, rest)| other == run && (ends.is_empty() || ends.iter().any(|end| rest.starts_with(end))))
+    };
+    let stays = |run: &str, rest: &str| {
+        let month = run.parse::<usize>().ok().filter(|month| (1..=12).contains(month)).map(|month| MONTHS[month - 1]);
+        match month {
+            Some(month) if rest.starts_with('월') && MONTHS.iter().any(|name| answer.contains(name)) => {
+                answer.contains(&month[..3])
+            }
+            _ if rest.starts_with('만') => {
+                has(&format!("{run}0000"), &[])
+                    || has(&format!("{run}0"), &["thousand"])
+                    || has(run, &["만", "万", "萬"])
+            }
+            _ => has(run, &[]),
+        }
+    };
+    match runs(source).into_iter().find(|(run, rest)| !stays(run, rest)) {
+        Some((run, _)) => Err(Refusal::Value(run)),
         None => Ok(()),
     }
 }
 
 /// 다른 언어로 옮기라는 지시인지 여부. "영어 시험이 있다고 해"와 "자연스러운 한국어로 고쳐 줘"는 아니다.
 pub(super) fn translates(order: &str, source: &str) -> bool {
+    // "번역하지 말고", "영어로 바꾸지 말고", "번역은 하지 마"
+    let refuses = |rest: &str| {
+        let near: String = rest.chars().filter(|c| !c.is_whitespace()).take(8).collect();
+        near.starts_with("말고") || ["지말", "지마", "지않"].iter().any(|word| near.contains(word))
+    };
     let into = |language: &str| {
         order.match_indices(language).any(|(at, _)| {
             let rest = &order[at + language.len()..];
             // "영어로 된 자료라고 해"
-            rest.strip_prefix('로').is_some_and(|rest| !rest.trim_start().starts_with(['된', '돼', '되']))
+            let made = |rest: &str| rest.trim_start().starts_with(['된', '돼', '되']);
+            rest.strip_prefix('로').is_some_and(|rest| !made(rest) && !refuses(rest))
         })
     };
-    const OTHERS: [&str; 8] = ["영어", "영문", "일본어", "중국어", "스페인어", "프랑스어", "독일어", "한자"];
-    let asked = ["번역해", "번역하", "번역 좀", "번역 부탁"].iter().any(|word| order.contains(word));
+    #[rustfmt::skip]
+    const OTHERS: [&str; 10] =
+        ["영어", "영문", "일본어", "일본말", "중국어", "중국말", "스페인어", "프랑스어", "독일어", "한자"];
+    let asked = order.match_indices("번역").any(|(at, word)| {
+        let rest = &order[at + word.len()..];
+        ["해", "하", " 좀", " 부탁"].iter().any(|start| rest.starts_with(start)) && !refuses(rest)
+    });
     asked
         || order.trim_end_matches(['.', '!', ' ']).ends_with("번역")
         || OTHERS.into_iter().any(into)
-        || !has_hangul(source) && ["한국어", "한글", "우리말", "국문"].into_iter().any(into)
+        || !has_hangul(source) && ["한국어", "한국말", "한글", "우리말", "국문"].into_iter().any(into)
 }
 
 /// 지시가 이 값으로 바꾸라고 한 것.
@@ -1474,11 +1577,13 @@ fn titles(order: &str, old: &[Word], new: &[Word]) -> Result<(), Refusal> {
     let (before, after, told) = (named(old), named(new), named(&words(order)));
     let lost = before.iter().any(|title| !after.contains(title));
     let fits = |at: usize, name: &str| {
-        // "팀장님께 보내는 말투로"의 "팀장님,"은 부르는 말이다. 글에 있던 "과장님이"를 "팀장님이"로 바꾼 것은 아니다.
-        let calls = matches!(new[at].josa(), "" | "께");
+        // "팀장님께 보내는 말투로"의 "팀장님,"은 부르는 말이다. 글에 다른 사람이 있으면 문장의 맨 앞에서 부를 때만 그렇다.
+        // "과장님께 전화해 줘"를 "팀장님께 전화해 주세요"로 바꾼 것은 전화할 사람이 바뀐 것이다.
+        let first = at == 0 || new[at - 1].raw.ends_with(['.', '!', '?']);
+        let calls = before.is_empty() || !lost && first && new[at].josa().is_empty();
         // "의사"를 "의사 선생님"으로 높였다.
         let raised = name == "선생" && at > 0 && title(&new[at - 1]).is_some_and(|title| before.contains(&title));
-        before.contains(&name) || raised || told.contains(&name) && (calls || !lost)
+        before.contains(&name) || raised || told.contains(&name) && calls
     };
     match (0..new.len()).find_map(|at| title(&new[at]).filter(|name| !fits(at, name))) {
         Some(title) => Err(Refusal::Name(title.to_owned())),
@@ -2537,6 +2642,69 @@ mod tests {
         );
         assert_eq!(judge("더 공손하게", "의사가 쉬래.", "의사 선생님이 쉬라고 하셨습니다."), Verdict::default());
         assert_eq!(judge(boss, "과장님이 오늘 오셔.", "팀장님이 오늘 오십니다."), blocked(Refusal::Name(word("팀장"))));
+        for (source, answer) in [
+            ("과장님께 전화해 줘.", "팀장님께 전화해 주세요."),
+            ("과장님한테 자료 받았어. 내일 정리해서 줄게.", "팀장님께 자료 받았습니다. 내일 정리해서 드리겠습니다."),
+            ("김 과장님께 전화해 봐.", "김 팀장님께 전화해 보세요."),
+            ("과장님 오늘 휴가래.", "팀장님, 오늘 휴가라고 합니다."),
+        ] {
+            assert_eq!(judge(boss, source, answer).refused, Some(Refusal::Name(word("팀장"))), "{answer}");
+        }
+        let both =
+            judge(boss, "과장님께 자료 보냈어. 확인해 줘.", "팀장님, 과장님께 자료를 보냈습니다. 확인해 주세요.");
+        assert_eq!(both.refused, None);
+        // 시킨 대로 곳을 바꾼 것
+        for (order, source, answer) in [
+            ("부산으로 바꿔 줘", "내일은 서울에서 봐요.", "내일은 부산에서 봐요."),
+            ("부산으로 바꿔 줘", "수요일에 제주도로 여행 가요.", "수요일에 부산으로 여행 가요."),
+            ("강남역 11번 출구로", "장소는 홍대입구역 2번 출구예요.", "장소는 강남역 11번 출구예요."),
+            ("대전을 광주로 바꿔", "월요일은 부산, 화요일은 대전이에요.", "월요일은 부산, 화요일은 광주예요."),
+        ] {
+            assert_eq!(judge(order, source, answer).refused, None, "{answer}");
+        }
+        for (order, source, answer) in [
+            ("더 공손하게", "내일은 서울에서 봐.", "내일은 부산에서 봬요."),
+            ("부산으로 바꿔 줘", "내일은 서울에서 봐요.", "내일은 대구에서 봐요."),
+            ("대전을 광주로 바꿔", "월요일은 부산, 화요일은 대전이에요.", "월요일은 광주, 화요일은 대전이에요."),
+            ("광주로 바꿔", "부산에서 대전으로 가요.", "광주에서 대전으로 가요."),
+        ] {
+            assert!(matches!(judge(order, source, answer).refused, Some(Refusal::Name(_))), "{answer}");
+        }
+        // 시킨 문장을 통째로 뺀 것
+        let parcel = "택배는 경비실에 맡겨 주세요. 집에 아무도 없어요.";
+        for (order, source, answer) in [
+            ("두 번째 문장은 빼", parcel, "택배는 경비실에 맡겨 주세요."),
+            ("마지막 문장 지워 줘", parcel, "택배는 경비실에 맡겨 주세요."),
+            ("택배 얘기는 빼 줘", parcel, "집에 아무도 없어요."),
+            ("늦지 말라는 말은 빼 줘", "9시에 시작해요. 늦지 마세요.", "9시에 시작해요."),
+        ] {
+            assert_eq!(judge(order, source, answer), Verdict::default(), "{order}");
+        }
+        for (order, source, answer) in [
+            ("첫 문장은 빼", parcel, "택배는 경비실에 맡겨 주세요."),
+            ("택배 얘기는 빼 줘", parcel, "택배는 경비실에 맡겨 주세요."),
+            ("더 공손하게", parcel, "택배는 경비실에 맡겨 주세요."),
+        ] {
+            assert!(judge(order, source, answer).refused.is_some(), "{order}");
+        }
+        // 번역하지 말라고 한 것은 번역하라는 말이 아니다.
+        let english = "Send me the report by Friday.";
+        for order in
+            ["번역하지 말고 더 공손하게 바꿔 줘", "한국어로 바꾸지 말고 더 공손하게", "번역은 하지 말고 공손하게"]
+        {
+            assert!(!translates(order, english), "{order}");
+            assert!(judge(order, english, "금요일까지 보고서를 보내주시겠어요?").refused.is_some(), "{order}");
+        }
+        for order in ["번역해 줘", "한국말로 바꿔 줘", "한국어로"] {
+            assert_eq!(judge(order, english, "금요일까지 보고서를 보내 주세요.").refused, None, "{order}");
+        }
+        assert!(translates("일본말로 바꿔 줘", "내일 봐요."));
+        let bill = "회비는 3만 원이고 회의는 1월 5일 3시예요.";
+        let right = "The fee is 30,000 won and the meeting is on January 5th at 3 o'clock.";
+        assert_eq!(judge("영어로 번역해 줘", bill, right).refused, None);
+        for wrong in [right.replace("30,000", "3,000"), right.replace("January", "June"), right.replace("5th", "6th")] {
+            assert!(judge("영어로 번역해 줘", bill, &wrong).refused.is_some(), "{wrong}");
+        }
         assert_eq!(
             judge("더 공손하게", "나 오늘 늦어.", "팀장님, 오늘 늦습니다."),
             blocked(Refusal::Name(word("팀장")))
