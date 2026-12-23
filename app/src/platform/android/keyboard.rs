@@ -25,7 +25,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     ipc::Event,
     keyboard::{
-        BEFORE, Edit, Face, Field, Reading, Setup, Site, Typing, is_chat,
+        BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, is_chat,
         scene::{Enter, Order, Scene, Shape},
         spacing::{AFTER, Around},
     },
@@ -81,6 +81,11 @@ struct Keyboard {
     stale: bool,
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
     renewed: bool,
+    turn: Turn,
+    /// 닫힌 입력란이 다시 열리기를 기다리는 동안 바뀐, 말한 글.
+    missed: Vec<Event>,
+    /// 입력란과의 연결. 화면을 새로 만든 뒤에도 같으면 입력란은 그대로다.
+    link: Option<GlobalRef>,
     /// 시스템이 키보드를 닫았는지 여부. 닫혀 있는 동안에는 깨어나지 않는다.
     closed: bool,
     /// [`Scene::tick`]을 부르기로 한 시각.
@@ -197,6 +202,9 @@ impl Keyboard {
             composing: String::new(),
             stale: false,
             renewed: false,
+            turn: Turn::default(),
+            missed: Vec::new(),
+            link: None,
             closed: true,
             armed: None,
         })
@@ -208,6 +216,8 @@ impl Keyboard {
         self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
+        (self.turn, self.missed, self.link) = (last.turn, last.missed, last.link);
+        self.turn.begin(uptime());
         Ok(())
     }
 
@@ -411,9 +421,7 @@ impl Keyboard {
     /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
     fn compare(&mut self, before: Option<String>) {
         if let (Some(before), Some(typing)) = (before, &self.typing) {
-            let typed = typing.typed();
-            // 읽은 글보다 길게 말했으면 끝부분만 비교한다.
-            self.stale |= typed.is_empty() || !(before.ends_with(typed) || typed.ends_with(&before));
+            self.stale |= !typing.is_at(&before);
         }
     }
 
@@ -497,6 +505,7 @@ impl Keyboard {
 
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self) {
+        (self.turn, self.missed) = (Turn::default(), Vec::new());
         if self.typing.take().is_some() {
             controller().stop_typing();
         }
@@ -505,6 +514,7 @@ impl Keyboard {
     fn on_event(&mut self, env: &mut JNIEnv, event: Event) -> JniResult<()> {
         let now = uptime();
         match event {
+            Event::Segment(_) | Event::Dropped(_) if self.turn.waits() => self.missed.push(event),
             Event::State(state) => self.on_state(env, &state)?,
             Event::Segment(segment) => self.hear(env, &segment)?,
             Event::Dropped(id) => self.unhear(env, id)?,
@@ -642,8 +652,18 @@ impl Keyboard {
     fn open_field(&mut self, env: &mut JNIEnv, info: &JObject, again: bool) -> JniResult<()> {
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         let typing = self.typing.take();
+        let missed = std::mem::take(&mut self.missed);
         let renewed = std::mem::take(&mut self.renewed);
+        let turned = self.turn.open(uptime());
         self.closed = false;
+        let link = self.connection(env)?;
+        let same = match (&self.link, &link) {
+            (Some(last), Some(link)) => env.is_same_object(last, link)?,
+            _ => false,
+        };
+        // 키보드의 화면만 새로 만들었다. 앱이 화면을 다시 만드는 중이라 입력란이 답하지 못할 수 있다.
+        let untouched = renewed && same;
+        self.link = link.map(|link| env.new_global_ref(link)).transpose()?;
         let mut value = |name: &str| env.get_field(info, name, "I")?.i();
         let field_id = value("fieldId")?;
         let (input_type, ime_options) = (value("inputType")?, value("imeOptions")?);
@@ -654,10 +674,11 @@ impl Keyboard {
         let mut editor = Editor::from_editor(input_type, ime_options);
         editor.field.chat = is_chat(&package) && controller().view.settings().drop_stop;
         let site = Site { package, field_id, input_type, secret: editor.field.secret };
-        let stays = self.site.stays(&site, again || renewed);
+        let mut stays = self.site.stays(&site, again || turned);
         (self.site, self.field) = (site, editor.field);
         self.composing.clear();
         let typing = typing.filter(|_| stays);
+        let listening = typing.is_some();
         if typing.is_none() {
             // 글을 읽는 동안에도 녹음이 이어지지 않게 먼저 멈춘다.
             controller().stop_typing();
@@ -675,20 +696,37 @@ impl Keyboard {
             None => self.initial_text(env, info)?,
             read => read,
         };
-        let edits = typing.map(|mut typing| {
+        let edits = typing.and_then(|mut typing| {
             let reading = match &read {
-                // 이 앱의 입력란은 읽지 못하고, 앱이 알려 준 글은 화면을 새로 만들기 전의 것이다.
-                _ if renewed && self.ours => Reading::Untouched,
+                _ if untouched => Reading::Untouched,
                 Some(before) if told && self.ours => Reading::Told(before),
                 Some(before) => Reading::Text(before),
                 None => Reading::Failed,
             };
-            let edits = typing.reopen(self.field, reading, controller().next_typed());
+            let next = controller().next_typed();
+            let edits = match again || untouched {
+                true => typing.reopen(self.field, reading, next),
+                false => typing.rejoin(self.field, reading, next)?,
+            };
+            if let Some(before) = read.as_deref().filter(|_| untouched && !told && self.stale)
+                && !typing.speaks()
+            {
+                // 앱이 화면을 다시 만들면 이 글로 같은 칸인지 알아본다.
+                typing.follow(before);
+            }
             // 커서 뒤는 읽지 않았으므로 다음에 말한 글을 새 자리에 넣을 때 앞뒤를 다시 읽는다.
             self.stale |= typing.typed().is_empty() && typing.composed().is_empty();
             self.typing = Some(typing);
-            edits
+            Some(edits)
         });
+        if stays && listening && self.typing.is_none() {
+            // 화면을 돌린 사이에 다른 칸으로 옮겼다.
+            stays = false;
+            controller().stop_typing();
+            if self.field.secret {
+                controller().abandon_typing();
+            }
+        }
         // EditorInfo.IME_FLAG_NO_ENTER_ACTION
         const NO_ENTER_ACTION: i32 = 0x4000_0000;
         let label = env.get_field(info, "actionLabel", "Ljava/lang/CharSequence;")?.l()?;
@@ -699,7 +737,7 @@ impl Keyboard {
         editor.latin |= language.starts_with("en") || self.hinted(env, info)?.starts_with("en");
         let voice = match renewed {
             true => self.voice,
-            false if again => self.scene.choice().unwrap_or(self.voice),
+            false if again || stays && turned => self.scene.choice().unwrap_or(self.voice),
             false => self.voice || mode == "voice",
         };
         if read.is_some() || !renewed {
@@ -712,6 +750,9 @@ impl Keyboard {
         self.scene.set_offer(env.call_method(&self.service, offer, "()Z", &[])?.z()?);
         let enter = Enter::from_editor(ime_options, editor.submits);
         self.scene.open(editor, &before, cursor, enter, voice);
+        for event in missed {
+            self.on_event(env, event)?;
+        }
         self.follow(env)
     }
 
@@ -897,11 +938,22 @@ extern "system" fn on_update_selection(
 }
 
 /// 듣던 것을 멈추고, 조합하던 글을 확정하고, 배운 것을 저장한다.
-fn close(env: &mut JNIEnv) {
-    controller().set_keyboard(None);
+///
+/// `turning`이면 화면을 돌린 직후에 닫힌 입력란은 [`HELD`]만큼 기다린다. 그 안에 받아쓰던 칸이 다시 열리면 이어 간다.
+fn close(env: &mut JNIEnv, turning: bool) {
+    let mut waits = false;
+    with_keyboard(env, |keyboard, _| {
+        waits = turning && keyboard.typing.is_some() && keyboard.turn.close(uptime());
+        Ok(())
+    });
+    if !waits {
+        controller().set_keyboard(None);
+    }
     with_keyboard(env, |keyboard, env| {
         (keyboard.closed, keyboard.armed) = (true, None);
-        keyboard.finish();
+        if !waits {
+            keyboard.finish();
+        }
         let finished = keyboard.finish_hand(env);
         keyboard.scene.keys().leave();
         keyboard.scene.cancel(uptime());
@@ -909,13 +961,21 @@ fn close(env: &mut JNIEnv) {
         keyboard.save();
         finished
     });
+    if waits {
+        return post(HELD, |env| {
+            if peek(|keyboard| keyboard.turn.lapsed(uptime())) == Some(true) {
+                close(env, false);
+            }
+            Ok(())
+        });
+    }
     // 키보드의 화면이 없어도 듣고 있을 수 있다.
     controller().stop_typing();
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onFinishInputView")]
 extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finishing: jboolean) {
-    close(&mut env);
+    close(&mut env, true);
     let arguments = [JValue::Bool(finishing)];
     run_parent(&mut env, &service, "onFinishInputView", "(Z)V", &arguments);
 }
@@ -923,7 +983,7 @@ extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finis
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onDestroy")]
 extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     // 듣는 중에 다른 키보드로 바꾸면 onFinishInputView보다 먼저 올 수 있다.
-    close(&mut env);
+    close(&mut env, false);
     KEYBOARD.set(None);
     run_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }

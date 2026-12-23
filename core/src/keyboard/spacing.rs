@@ -105,7 +105,7 @@ fn lowered(text: &str, before: &str) -> Option<String> {
 }
 
 /// `left`와 `right`의 사이를 띄우는지 여부.
-fn gap(left: &str, right: &str, style: Style) -> bool {
+pub(super) fn gap(left: &str, right: &str, style: Style) -> bool {
     let mut lefts = left.chars().rev().filter(|&c| !zero_width(c));
     let mut rights = right.chars().filter(|&c| !zero_width(c));
     let (Some(l), Some(r)) = (lefts.next(), rights.next()) else { return false };

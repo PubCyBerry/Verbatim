@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Verbatim</string>
+    <string name="keyboard_languages">한국어, English</string>
+    <string name="keyboard_voice">음성</string>
 </resources>

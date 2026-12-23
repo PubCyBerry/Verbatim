@@ -162,6 +162,57 @@ impl Site {
     }
 }
 
+/// 화면을 돌린 뒤 이 시간(ms) 안에 닫힌 입력란은 앱이 화면을 다시 만드느라 닫은 것일 수 있다.
+const TURN: u64 = 8000;
+
+/// 닫힌 입력란이 다시 열리기를 기다리는 시간(ms). 그동안에는 키보드가 없어도 계속 듣는다.
+pub const HELD: u64 = 2000;
+
+/// 화면을 돌리는 동안의 입력란.
+///
+/// 시스템은 키보드의 화면을 새로 만들어 입력란을 연다. 앱도 화면을 다시 만들면 입력란을 닫았다가 새로 연다. 새 입력란이 받아쓰던
+/// 칸인지는 [`Typing::rejoin`]이 판단한다.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Turn {
+    turned: Option<u64>,
+    closed: Option<u64>,
+}
+
+impl Turn {
+    /// 키보드의 화면을 새로 만들었다.
+    pub fn begin(&mut self, now: u64) {
+        self.turned = Some(now);
+    }
+
+    fn recent(&self, now: u64) -> bool {
+        self.turned.is_some_and(|turned| now.saturating_sub(turned) < TURN)
+    }
+
+    /// 입력란이 닫혔다. 멈추지 않고 다시 열리기를 기다려야 하면 `true`다.
+    pub fn close(&mut self, now: u64) -> bool {
+        if self.closed.is_none() && self.recent(now) {
+            self.closed = Some(now);
+        }
+        self.waits()
+    }
+
+    /// 닫힌 입력란이 다시 열리기를 기다리는지 여부.
+    pub fn waits(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    /// 너무 오래 기다려 멈춰야 하는지 여부.
+    pub fn lapsed(&self, now: u64) -> bool {
+        self.closed.is_some_and(|closed| now.saturating_sub(closed) >= HELD)
+    }
+
+    /// 입력란이 열렸다. 화면을 돌려서 다시 열린 것일 수 있으면 `true`다.
+    pub fn open(&mut self, now: u64) -> bool {
+        let waited = self.closed.take().is_none_or(|closed| now.saturating_sub(closed) < HELD);
+        waited && self.recent(now)
+    }
+}
+
 /// 입력란에서 읽는, 커서 앞의 글의 길이(UTF-16).
 pub const BEFORE: usize = 64;
 
@@ -326,6 +377,27 @@ impl Typing {
         }
     }
 
+    /// 화면을 돌린 뒤 앱이 새로 만든 칸을 열었다. [`Site`]의 값이 모두 같을 때만 부른다. 받아쓰던 칸이 아니면 `None`이다.
+    ///
+    /// 앱이 같은 칸이라고 알리지 않았으므로 [`Self::reopen`]과 달리, 넣은 글이 없으면 커서 앞이 받아쓰기 전과 같은지도 본다.
+    pub fn rejoin(&mut self, field: Field, reading: Reading, next: i32) -> Option<Vec<Edit>> {
+        let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
+        let known = &self.around.before;
+        let whole = before.encode_utf16().count() < BEFORE;
+        let same = before == known || !whole && known.ends_with(before);
+        let kept = |text: &str| if text.is_empty() { same } else { is_after(before, text, self.origin) };
+        if kept(&format!("{}{}", self.typed, self.composed)) {
+            return Some(self.reopen(field, reading, next));
+        }
+        if !kept(&self.typed) {
+            return None;
+        }
+        // 앱이 화면을 다시 만드는 사이에 보낸 글이 옛 입력란으로 가서 없어졌다. 말한 글이 바뀔 때 다시 넣는다.
+        self.composed.clear();
+        self.loose = false;
+        Some(self.reopen(field, reading, next))
+    }
+
     /// 구간이 생겼거나 바뀌었다.
     pub fn update(&mut self, segment: &Segment) -> Vec<Edit> {
         if !self.expects(segment.id) {
@@ -354,7 +426,8 @@ impl Typing {
                 self.waiting.insert(at, waiting);
             }
         }
-        self.flush()
+        let edits = self.flush();
+        self.part(edits)
     }
 
     /// 이 구간의 글을 이미 받아 보여 주고 있는지 여부.
@@ -370,7 +443,8 @@ impl Typing {
     /// 말소리가 아니어서 구간이 없어졌다.
     pub fn drop(&mut self, id: i32) -> Vec<Edit> {
         self.waiting.retain(|w| w.id != Some(id));
-        self.flush()
+        let edits = self.flush();
+        self.part(edits)
     }
 
     /// 손으로 친 이 글을 [`Self::hand`]로 넣어야 하는지 여부. 아니면 입력란에 바로 넣고 [`Self::moved`]를 부른다.
@@ -381,20 +455,42 @@ impl Typing {
     /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
     pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
         let mut edits = Vec::new();
-        let first = self.waiting.is_empty();
+        let first = self.waiting.iter().all(|w| w.text.is_empty());
+        let mut left_out = String::new();
+        // 말한 글은 앞뒤의 공백 없이 오므로 끝의 공백은 뒤의 글과 띄운 것이다. 문장 부호를 넣은 뒤에 다시 띄운다.
+        if first && is_mark(text) && self.typed.ends_with(' ') && self.around.before.ends_with(' ') {
+            self.typed.pop();
+            left_out.extend(self.around.before.pop());
+        }
         let stop = self.typed.chars().last().filter(|last| matches!(last, '.' | '。'));
         if let Some(stop) = stop.filter(|_| first && is_mark(text) && text != ".")
             && self.around.before.ends_with(stop)
         {
             self.typed.pop();
             self.around.before.pop();
-            edits.push(Edit::Remove(stop.to_string()));
+            left_out.insert(0, stop);
+        }
+        if !left_out.is_empty() {
+            edits.push(Edit::Remove(left_out));
         }
         self.waiting.pop_if(|last| last.id.is_none() && !last.done);
         if !text.is_empty() {
             self.waiting.push(Waiting { id: None, text: text.to_owned(), done });
         }
         edits.extend(self.flush());
+        self.part(edits)
+    }
+
+    /// 기다리는 글이 없고 말한 글이 커서 뒤의 글과 붙어 있으면 띄운다.
+    ///
+    /// 뒤에 기다리는 글이 있을 때 넣은 글은 뒤를 띄우지 않는데, 그 글이 간투어여서 없어질 수 있다.
+    fn part(&mut self, mut edits: Vec<Edit>) -> Vec<Edit> {
+        let Around { before, after } = &self.around;
+        if self.waiting.is_empty() && !self.typed.is_empty() && spacing::gap(before, after, self.style) {
+            self.around.push(" ");
+            self.typed.push(' ');
+            edits.push(Edit::Commit(" ".to_owned()));
+        }
         edits
     }
 
@@ -481,6 +577,11 @@ impl Typing {
         self.typed.clear();
         self.composed.clear();
         (self.loose, self.held) = (false, None);
+    }
+
+    /// 커서 앞의 글이 `before`일 때, 커서가 말해서 넣은 글의 바로 뒤에 있는지 여부. 말한 글이 없으면 `false`다.
+    pub fn is_at(&self, before: &str) -> bool {
+        !self.typed.is_empty() && is_after(before, &self.typed, self.origin)
     }
 
     /// 커서의 바로 앞에 이어져 있는, 이번에 말해서 넣은 확정된 글. 손으로 글을 치면 그 뒤에 말한 것만 남는다.
@@ -685,6 +786,56 @@ mod tests {
     }
 
     #[test]
+    fn speech_is_kept_apart_from_the_text_after_it() {
+        let middle =
+            |before: &str| Typing::new(Around { before: before.to_owned(), after: "회의해요".to_owned() }, SENTENCE, 0);
+        // 뒤에 한 간투어나 소음이 없어지면 앞의 글이 끝이 된다.
+        for noise in [true, false] {
+            let mut typing = middle("오늘 ");
+            typing.update(&segment(0, Queued, "오후에"));
+            typing.update(&segment(1, Queued, "음"));
+            assert_eq!(typing.update(&segment(0, Done, "오후에.")), [commit("오후에"), compose(" 음")]);
+            let edits = if noise { typing.drop(1) } else { typing.update(&segment(1, Empty, "")) };
+            assert_eq!(edits, [compose(""), commit(" ")]);
+            assert_eq!(typing.typed(), "오후에 ");
+            assert_eq!(typing.update(&segment(2, Done, "모두.")), [commit("모두 ")]);
+        }
+        // 손으로 친 문장 부호는 앞의 글에 붙고, 띄운 것은 그 뒤로 간다.
+        let mut typing = middle("오늘 ");
+        assert_eq!(typing.update(&segment(0, Done, "오후에.")), [commit("오후에 ")]);
+        assert_eq!(typing.hand(",", true), [Edit::Remove(" ".to_owned()), commit(","), commit(" ")]);
+        assert_eq!(typing.update(&segment(1, Done, "모두.")), [commit("모두 ")]);
+        assert_eq!(typing.retract(), [Edit::Remove("오후에, 모두 ".to_owned())]);
+        let mut typing = middle("");
+        assert_eq!(typing.update(&segment(0, Done, "네.")), [commit("네. ")]);
+        // 글이 아직 없는 구간이 기다리고 있어도 같다.
+        typing.update(&segment(1, Queued, ""));
+        assert_eq!(typing.hand("?", true), [Edit::Remove(". ".to_owned()), compose("?")]);
+        assert_eq!(typing.update(&segment(1, Empty, "")), [commit("?"), commit(" ")]);
+        // 손으로 다른 글을 이어 쳤으면 사이를 띄우지 않는다.
+        let mut typing = middle("오늘 ");
+        typing.update(&segment(0, Queued, "오후에"));
+        typing.hand("도", true);
+        assert_eq!(typing.update(&segment(0, Done, "오후에.")), [commit("오후에"), commit("도")]);
+    }
+
+    #[test]
+    fn a_cleared_field_is_noticed() {
+        let mut typing = Typing::new("안녕 ", SENTENCE, 0);
+        typing.update(&segment(0, Done, "네."));
+        assert!(typing.is_at("안녕 네."));
+        for before in ["", "안녕 네", "안녕 네. ", "네.", "동네."] {
+            assert!(!typing.is_at(before), "{before}");
+        }
+        // 말한 글이 없으면 앞을 다시 읽어야 한다.
+        assert!(!Typing::new("", SENTENCE, 0).is_at(""));
+        // 읽는 길이보다 길게 말했다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, &"가".repeat(100)));
+        assert!(typing.is_at(&"가".repeat(BEFORE)) && !typing.is_at("가"));
+    }
+
+    #[test]
     fn a_silent_mark_leaves_nothing_and_a_full_width_stop_is_replaced() {
         let mut typing = Typing::new("", SENTENCE, 0);
         assert_eq!(typing.update(&segment(0, Done, ".")), []);
@@ -784,6 +935,106 @@ mod tests {
             assert_eq!(typing.update(&segment(id, Done, "내 비밀번호")), []);
         }
         assert_eq!(typing.update(&segment(3, Done, "네.")), [commit("네.")]);
+    }
+
+    /// 화면을 돌리는 동안 앱과 시스템이 하는 일.
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        /// 키보드의 화면을 새로 만들어 같은 입력란을 연다.
+        Turn,
+        Close,
+        /// 이 글이 커서 앞에 있는 칸을 연다.
+        Open(&'static str),
+        /// 비밀번호 칸을 연다.
+        Secret,
+        Wait(u64),
+    }
+
+    /// 순서대로 한 뒤에도 받아쓰기가 이어지면, 구간 0이 "네."로 확정될 때 입력란에 하는 일.
+    fn turned(mut typing: Typing, steps: &[Step]) -> Option<Vec<Edit>> {
+        let site = Site { package: "contacts".to_owned(), field_id: 7, input_type: 0x1, secret: false };
+        let (mut turn, mut now) = (Turn::default(), 1000);
+        for &step in steps {
+            match step {
+                Step::Turn => {
+                    turn.begin(now);
+                    turn.open(now);
+                    typing.reopen(SENTENCE, Reading::Untouched, 1);
+                }
+                Step::Close if turn.close(now) => {}
+                Step::Close => return None,
+                Step::Open(before) => {
+                    if !site.stays(&site, turn.open(now)) {
+                        return None;
+                    }
+                    typing.rejoin(SENTENCE, Reading::Text(before), 1)?;
+                }
+                Step::Secret => {
+                    let next = Site { secret: true, ..site.clone() };
+                    assert!(!site.stays(&next, turn.open(now)));
+                    return None;
+                }
+                Step::Wait(ms) => {
+                    now += ms;
+                    if turn.lapsed(now) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(typing.update(&segment(0, Done, "네.")))
+    }
+
+    #[test]
+    fn speech_goes_on_when_the_app_is_rebuilt_after_a_turn() {
+        use Step::{Close, Open, Secret, Turn, Wait};
+        let speaking = |before: &str, text: &str| {
+            let mut typing = Typing::new(before, SENTENCE, 0);
+            typing.update(&segment(0, Listening, text));
+            typing
+        };
+        let retake = |old: &str, new: &str| Some(vec![Edit::Retake(old.to_owned()), commit(new)]);
+        // 앱이 화면을 다시 만들지 않는다.
+        assert_eq!(turned(speaking("", "네"), &[Turn]), Some(vec![commit("네.")]));
+        // 글이 그대로 옮겨졌다. 새 입력란에서는 밑줄이 풀려 있다.
+        assert_eq!(turned(speaking("", "네"), &[Turn, Wait(2400), Close, Open("네")]), retake("네", "네."));
+        assert_eq!(turned(speaking("앞", "네"), &[Turn, Close, Wait(900), Open("앞 네")]), retake(" 네", " 네."));
+        // 두 번 열거나, 돌렸다가 바로 되돌린다.
+        assert_eq!(turned(speaking("", "네"), &[Turn, Close, Open("네"), Close, Open("네")]), retake("네", "네."));
+        assert_eq!(turned(speaking("", "네"), &[Turn, Close, Turn, Close, Open("네")]), retake("네", "네."));
+        // 보여 주던 글이 옛 입력란으로 가서 없어졌거나, 아직 넣은 글이 없다.
+        for text in ["네", ""] {
+            assert_eq!(turned(speaking("앞", text), &[Turn, Close, Open("앞")]), Some(vec![commit(" 네.")]));
+            assert_eq!(turned(speaking("", text), &[Turn, Close, Open("")]), Some(vec![commit("네.")]));
+        }
+        // 다른 칸이거나, 비밀번호 칸이거나, 돌리지 않았거나, 너무 늦었다.
+        for steps in [
+            &[Turn, Close, Open("다른 칸")][..],
+            &[Turn, Close, Open("다른 칸의 네")],
+            &[Turn, Close, Secret],
+            &[Turn, Close, Open("네"), Close, Secret],
+            &[Close, Open("네")],
+            &[Open("네")],
+            &[Turn, Wait(TURN), Close, Open("네")],
+            &[Turn, Close, Wait(HELD), Open("네")],
+        ] {
+            assert_eq!(turned(speaking("", "네"), steps), None, "{steps:?}");
+        }
+        assert_eq!(turned(speaking("", ""), &[Turn, Close, Open("다른 칸")]), None);
+        assert_eq!(turned(speaking("앞", ""), &[Turn, Close, Open("")]), None);
+        // 읽지 못하면 다른 칸일 수 있다.
+        assert_eq!(speaking("", "네").rejoin(SENTENCE, Reading::Failed, 1), None);
+    }
+
+    #[test]
+    fn a_long_text_is_found_again_after_a_turn() {
+        let long = "가".repeat(100);
+        let mut typing = Typing::new(long.as_str(), SENTENCE, 0);
+        let read = "가".repeat(BEFORE);
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), 1), Some(Vec::new()));
+        typing.update(&segment(0, Done, &long));
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), 1), Some(Vec::new()));
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
     }
 
     #[test]

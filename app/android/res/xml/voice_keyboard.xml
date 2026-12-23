@@ -1,20 +1,24 @@
-<!-- 다른 키보드의 마이크 키는 voice인 것을 찾아 연다. -->
+<!--
+    다른 키보드의 마이크 키는 voice인 것을 찾아 연다.
+
+    사용자가 언어를 따로 고르지 않으면 시스템은 overridesImplicitlyEnabledSubtype인 것을 종류마다 하나씩 켠다. 키보드를 고르는 창에
+    하나만 나오도록 keyboard에서는 하나에만 두고, 그 이름에 두 언어를 적는다. 이름이 없으면 시스템이 언어의 이름을 보여 준다.
+-->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="dev.verbatim.demo.MainActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
         android:imeSubtypeMode="keyboard"
-        android:label="@string/app_name"
+        android:label="@string/keyboard_languages"
         android:languageTag="ko-KR"
         android:overridesImplicitlyEnabledSubtype="true" />
     <subtype
         android:imeSubtypeMode="keyboard"
         android:isAsciiCapable="true"
-        android:label="@string/app_name"
         android:languageTag="en-US" />
     <subtype
         android:imeSubtypeMode="voice"
         android:isAuxiliary="true"
-        android:label="@string/app_name"
+        android:label="@string/keyboard_voice"
         android:overridesImplicitlyEnabledSubtype="true" />
 </input-method>
