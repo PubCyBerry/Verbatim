@@ -85,37 +85,89 @@ struct Step {
     scroll: i32,
 }
 
+/// 지나온 화면과 마지막으로 옮겨 간 방법.
+struct Path {
+    /// 끝이 지금 화면이고 처음은 항상 홈이다.
+    steps: Vec<Step>,
+    /// 마지막으로 화면이 바뀐 방향.
+    turn: Turn,
+    /// 바뀌기 전의 화면.
+    left: Page,
+}
+
+impl Path {
+    fn new() -> Self {
+        let turn = Turn::Side(false);
+        Self { steps: vec![Step { page: Page::Home, turn, scroll: 0 }], turn, left: Page::Home }
+    }
+
+    fn now(&self) -> Step {
+        *self.steps.last().expect("home is always there")
+    }
+
+    /// 탭은 홈 바로 위에 열고 나머지는 지금 화면 위에 연다. 이미 보고 있는 화면이면 `false`.
+    fn open(&mut self, page: Page, turn: Turn) -> bool {
+        let now = self.now();
+        if now.page == page {
+            return false;
+        }
+        self.left = now.page;
+        self.turn = match () {
+            () if page.tab() != page => turn,
+            // 하위 화면에서 그 화면이 속한 탭을 누르면 돌아가는 것이다.
+            () if now.page.tab() == page => now.turn.back(),
+            () => Turn::Side(page.index() > now.page.index()),
+        };
+        if page.tab() == page {
+            self.steps.truncate(1);
+        }
+        if self.now().page != page {
+            self.steps.push(Step { page, turn: self.turn, scroll: 0 });
+        }
+        true
+    }
+
+    /// 앞 화면으로 돌아간다. 홈이면 `false`.
+    fn leave(&mut self, turn: impl Fn(Turn) -> Turn) -> bool {
+        let [.., _, now] = self.steps[..] else { return false };
+        (self.left, self.turn) = (now.page, turn(now.turn));
+        self.steps.pop();
+        true
+    }
+
+    /// 떠난 화면이 아래에 남아 있으면 그 화면에서 스크롤한 위치를 적어 둔다. 탭을 옮기면 떠난 화면은 남지 않는다.
+    fn remember(&mut self, scroll: i32) {
+        if let Some((_, below)) = self.steps.split_last_mut()
+            && let Some(step) = below.iter_mut().rfind(|step| step.page == self.left)
+        {
+            step.scroll = scroll;
+        }
+    }
+}
+
 /// 지금 보고 있는 화면.
 #[derive(Clone, Copy)]
 pub struct Nav {
-    /// 지나온 화면. 끝이 지금 화면이고 처음은 항상 홈이다.
-    path: RwSignal<Vec<Step>>,
-    /// 마지막으로 화면이 바뀐 방향.
-    turn: StoredValue<Turn>,
+    path: RwSignal<Path>,
     /// 화면을 나가기 전에 먼저 닫을 것. 끝이 가장 나중에 연 것이다.
     layers: StoredValue<Vec<RwSignal<bool>>>,
 }
 
 impl Nav {
     pub fn new() -> Self {
-        let home = Step { page: Page::Home, turn: Turn::Side(false), scroll: 0 };
-        Self {
-            path: RwSignal::new(vec![home]),
-            turn: StoredValue::new(Turn::Side(false)),
-            layers: StoredValue::default(),
-        }
+        Self { path: RwSignal::new(Path::new()), layers: StoredValue::default() }
     }
 
     pub fn page(self) -> Page {
-        self.path.with(|path| path.last().expect("home is always there").page)
+        self.path.with(|path| path.now().page)
     }
 
     /// 마지막으로 화면이 바뀐 방향.
     pub fn turn(self) -> Turn {
-        self.turn.get_value()
+        self.path.with_untracked(|path| path.turn)
     }
 
-    /// `page`를 연다. 탭은 홈 바로 위에 열고 나머지는 지금 화면 위에 연다.
+    /// `page`를 연다.
     pub fn open(self, page: Page) {
         self.go(page, if page == Page::Dictation { Turn::Rise } else { Turn::Deeper });
     }
@@ -126,60 +178,28 @@ impl Nav {
     }
 
     fn go(self, page: Page, turn: Turn) {
-        let now = self.path.with_untracked(|path| *path.last().expect("home is always there"));
-        if now.page == page {
-            return;
-        }
-        let turn = match () {
-            () if page.tab() != page => turn,
-            // 하위 화면에서 그 화면이 속한 탭을 누르면 돌아가는 것이다.
-            () if now.page.tab() == page => now.turn.back(),
-            () => Turn::Side(page.index() > now.page.index()),
-        };
-        self.turn.set_value(turn);
-        self.path.update(|path| {
-            if page.tab() == page {
-                path.truncate(1);
-            }
-            if path.last().is_none_or(|step| step.page != page) {
-                path.push(Step { page, turn, scroll: 0 });
-            }
-        });
+        self.path.maybe_update(|path| path.open(page, turn));
     }
 
     /// 앞 화면으로 돌아간다.
     pub fn back(self) {
-        self.leave(Turn::back);
+        self.path.maybe_update(|path| path.leave(Turn::back));
     }
 
     /// 보던 것을 버리고 앞 화면으로 돌아간다.
     pub fn drop_back(self) {
-        self.leave(|_| Turn::Drop);
-    }
-
-    fn leave(self, turn: impl Fn(Turn) -> Turn) {
-        if self.path.with_untracked(Vec::len) > 1 {
-            self.path.update(|path| {
-                if let Some(left) = path.pop() {
-                    self.turn.set_value(turn(left.turn));
-                }
-            });
-        }
+        self.path.maybe_update(|path| path.leave(|_| Turn::Drop));
     }
 
     /// 떠난 화면에서 스크롤한 위치를 적어 둔다. 화면이 바뀐 뒤에 부른다.
     pub fn remember(self, scroll: i32) {
         // 적어 둔 위치는 화면을 다시 열 때만 읽으므로 알리지 않는다.
-        self.path.update_untracked(|path| {
-            if let (true, [.., left, _]) = (self.turn().covers(), &mut path[..]) {
-                left.scroll = scroll;
-            }
-        });
+        self.path.update_untracked(|path| path.remember(scroll));
     }
 
     /// 지금 화면을 전에 떠날 때 스크롤한 위치.
     pub fn scroll(self) -> i32 {
-        self.path.with_untracked(|path| path.last().map_or(0, |step| step.scroll))
+        self.path.with_untracked(|path| path.now().scroll)
     }
 
     /// 지금 컴포넌트가 화면에 있는 동안, `open`이 켜져 있을 때 뒤로 가기를 누르면 화면을 나가지 않고 `open`을 끈다.
@@ -193,7 +213,7 @@ impl Nav {
         let layer = self.layers.with_value(|layers| layers.iter().rev().find(|open| open.get_untracked()).copied());
         if let Some(open) = layer {
             open.set(false);
-        } else if self.path.with_untracked(Vec::len) > 1 {
+        } else if self.path.with_untracked(|path| path.steps.len()) > 1 {
             self.back();
         } else {
             bridge::send(Command::Leave);
@@ -203,4 +223,51 @@ impl Nav {
 
 pub fn nav() -> Nav {
     expect_context()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 화면을 옮기고, 떠난 화면을 `scroll`만큼 스크롤했던 것으로 적는다. 결과는 옮긴 화면을 보여 줄 위치.
+    fn open(path: &mut Path, page: Page, scroll: i32) -> i32 {
+        assert!(path.open(page, Turn::Deeper));
+        path.remember(scroll);
+        path.now().scroll
+    }
+
+    fn back(path: &mut Path, scroll: i32) -> i32 {
+        assert!(path.leave(Turn::back));
+        path.remember(scroll);
+        path.now().scroll
+    }
+
+    #[test]
+    fn home_opens_where_it_was_left_after_visiting_other_tabs() {
+        let mut path = Path::new();
+        assert_eq!(open(&mut path, Page::History, 120), 0);
+        assert_eq!(open(&mut path, Page::Dictionary, 900), 0);
+        assert_eq!(open(&mut path, Page::Settings, 40), 0);
+        assert_eq!(open(&mut path, Page::Home, 7), 120);
+    }
+
+    #[test]
+    fn a_page_opens_where_it_was_left_when_coming_back() {
+        let mut path = Path::new();
+        open(&mut path, Page::Settings, 0);
+        assert_eq!(open(&mut path, Page::Models, 300), 0);
+        assert_eq!(back(&mut path, 80), 300);
+        assert_eq!(back(&mut path, 310), 0);
+        assert!(!path.leave(Turn::back));
+    }
+
+    #[test]
+    fn pressing_the_tab_of_an_open_record_starts_the_tab_over() {
+        let mut path = Path::new();
+        open(&mut path, Page::History, 0);
+        open(&mut path, Page::Record, 500);
+        assert_eq!(open(&mut path, Page::History, 60), 0);
+        assert!(!path.open(Page::History, Turn::Deeper));
+        assert_eq!(path.steps.len(), 2);
+    }
 }

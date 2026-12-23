@@ -21,6 +21,14 @@ pub const MORPH: Spring = Spring::new(380, 0.86);
 pub const FADE_IN: Duration = Duration::from_millis(180);
 pub const FADE_OUT: Duration = Duration::from_millis(110);
 
+/// 폭이 화면만 한 줄을 눌렀을 때 눌린 면이 드러나는 시간과 사라지는 시간. 손가락이 닿은 것은 바로 알리고, 뗀 뒤에는 어디를
+/// 눌렀는지 볼 수 있게 천천히 지운다.
+pub const LIT: Duration = Duration::from_millis(60);
+pub const DIM: Duration = Duration::from_millis(320);
+
+/// 중간 결과가 확정되어 글자가 진해지는 시간.
+pub const INK: Duration = Duration::from_millis(280);
+
 /// 눌린 것의 크기. 폭이 화면만 한 것은 같은 비율로 줄이면 많이 움직여 보이므로 덜 줄인다.
 pub const PRESSED: f32 = 0.95;
 pub const PRESSED_WIDE: f32 = 0.985;

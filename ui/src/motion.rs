@@ -3,13 +3,18 @@
 //! 자리가 바뀐 것은 이미 새 자리에 놓은 뒤, 있던 자리에서 새 자리로 옮겨 오는 것처럼 보이게 한다. transform과 opacity만 바꾸므로
 //! 움직이는 동안 글을 다시 배치하지 않는다.
 
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use js_sys::{Array, Object, Reflect};
 use leptos::{html::ElementType, prelude::*};
-use verbatim_core::spring::{FADE_IN, FADE_OUT, GLIDE, MORPH, PRESSED, PRESSED_WIDE, SNAP, Spring, TOUCH};
+use verbatim_core::spring::{
+    DIM, FADE_IN, FADE_OUT, GLIDE, INK, LIT, MORPH, PRESSED, PRESSED_WIDE, SNAP, Spring, TOUCH,
+};
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{Animation, Element, HtmlElement, ResizeObserver};
+use web_sys::{Animation, Element, HtmlElement, MediaQueryList, ResizeObserver};
 
 #[wasm_bindgen]
 extern "C" {
@@ -25,15 +30,31 @@ extern "C" {
 }
 
 /// 움직임을 줄이도록 설정한 기기인지 여부.
+///
+/// 물을 때마다 브라우저가 글을 다시 배치하므로 한 번만 묻고, 바뀌면 알려 오는 값을 쓴다.
 pub fn reduced() -> bool {
-    let query = window().match_media("(prefers-reduced-motion: reduce)").ok().flatten();
-    query.is_some_and(|query| query.matches())
+    thread_local! {
+        static REDUCED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    REDUCED.get().unwrap_or_else(|| {
+        let query = window().match_media("(prefers-reduced-motion: reduce)").ok().flatten();
+        let now = query.as_ref().is_some_and(MediaQueryList::matches);
+        REDUCED.set(Some(now));
+        if let Some(query) = query {
+            let changed = query.clone();
+            let handler = Closure::<dyn Fn()>::new(move || REDUCED.set(Some(changed.matches())));
+            let _ = query.add_event_listener_with_callback("change", handler.into_js_value().unchecked_ref());
+        }
+        now
+    })
 }
 
 /// 스프링을 CSS의 easing으로 적은 것. `linear()`를 모르는 WebView에서는 지나치지 않는 곡선으로 대신한다.
-fn easing(spring: Spring) -> String {
+///
+/// 낱말마다 부르므로 긴 글자열을 JavaScript로 한 번만 넘긴다.
+fn easing(spring: Spring) -> JsValue {
     thread_local! {
-        static KNOWN: RefCell<Vec<(Spring, String)>> = const { RefCell::new(Vec::new()) };
+        static KNOWN: RefCell<Vec<(Spring, JsValue)>> = const { RefCell::new(Vec::new()) };
     }
     KNOWN.with_borrow_mut(|known| {
         if let Some((_, easing)) = known.iter().find(|(s, _)| *s == spring) {
@@ -44,6 +65,7 @@ fn easing(spring: Spring) -> String {
         } else {
             "cubic-bezier(0.2, 0.9, 0.3, 1)".to_owned()
         };
+        let easing = JsValue::from(easing);
         known.push((spring, easing.clone()));
         easing
     })
@@ -52,9 +74,10 @@ fn easing(spring: Spring) -> String {
 /// 움직임의 토큰을 정의하는 CSS. 이름은 `verbatim_core::spring`의 이름과 같다.
 pub fn tokens() -> String {
     let springs = [("touch", TOUCH), ("snap", SNAP), ("glide", GLIDE), ("morph", MORPH)];
-    let springs =
-        springs.map(|(name, spring)| format!("--{name}:{}ms {};", spring.duration().as_millis(), easing(spring)));
-    let fades = [("fade-in", FADE_IN), ("fade-out", FADE_OUT)];
+    let springs = springs.map(|(name, spring)| {
+        format!("--{name}:{}ms {};", spring.duration().as_millis(), easing(spring).as_string().unwrap_or_default())
+    });
+    let fades = [("fade-in", FADE_IN), ("fade-out", FADE_OUT), ("lit", LIT), ("dim", DIM), ("ink-in", INK)];
     let fades = fades.map(|(name, time)| format!("--{name}:{}ms ease;", time.as_millis()));
     let pressed = format!("--pressed:{PRESSED};--pressed-wide:{PRESSED_WIDE};");
     format!(":root{{{}{}{pressed}}}", springs.concat(), fades.concat())
@@ -116,12 +139,12 @@ pub fn animate(element: &Element, property: &str, from: &str, to: &str, motion: 
     }
     let (time, easing) = match motion.curve {
         Curve::Spring(spring) => (spring.duration(), easing(spring)),
-        Curve::Fade(time) => (time, "ease".to_owned()),
+        Curve::Fade(time) => (time, "ease".into()),
     };
     let options = object(&[
         ("duration", (time.as_millis() as f64).into()),
         ("delay", (motion.delay.as_millis() as f64).into()),
-        ("easing", easing.into()),
+        ("easing", easing),
         ("fill", if motion.hold { "both" } else { "backwards" }.into()),
         ("composite", if motion.add { "add" } else { "replace" }.into()),
     ]);

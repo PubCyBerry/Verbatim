@@ -171,6 +171,20 @@ ul {
 
 .link { color: var(--accent); }
 
+/* 보이는 크기는 작아도 44px 높이로 눌리게 한다. --reach-out은 위아래로 넓히는 폭이다. */
+.button.small,
+button.link { position: relative; }
+
+.button.small::before,
+button.link::before {
+  position: absolute;
+  inset: calc(-1 * var(--reach-out)) 0;
+  content: "";
+}
+
+.button.small { --reach-out: 4px; }
+button.link { --reach-out: 12px; }
+
 .clamp {
   display: -webkit-box;
   overflow: hidden;
@@ -212,13 +226,13 @@ ul {
   background: var(--fill);
   content: "";
   opacity: 0;
-  transition: opacity 320ms ease;
+  transition: opacity var(--dim);
 }
 
 .list > button::after { inset: 2px calc(-1 * var(--s3)); border-radius: var(--r-s); }
 
 .group > button:active::after,
-.list > button:active::after { opacity: 1; transition-duration: 60ms; }
+.list > button:active::after { opacity: 1; transition: opacity var(--lit); }
 
 .list > button > *,
 .group > button > * { transition: transform var(--snap); }
@@ -421,7 +435,10 @@ ul {
   padding: var(--s3) var(--s4);
 }
 
-.row > .value { max-width: 64%; color: var(--ink-2); text-align: right; }
+/* 값이 길면 제목은 가장 긴 낱말의 폭까지 줄어들고, 그다음에는 값이 줄을 나눈다. 낱말의 가운데에서 나누는 anywhere는 제목을
+   한 글자 폭까지 줄인다. */
+.row > .grow { min-width: min-content; overflow-wrap: break-word; }
+.row > .value { color: var(--ink-2); text-align: right; }
 .row > .grow > .detail { display: block; }
 .row > .grow > .meta + .meta { margin-top: 2px; }
 .row > .spinner { color: var(--ink-3); }
@@ -538,9 +555,9 @@ input::-webkit-search-cancel-button { display: none; }
 
 .rail > input {
   position: absolute;
-  inset: 0;
+  inset: -6px 0;
   width: 100%;
-  height: 100%;
+  height: 44px;
   opacity: 0;
 }
 
@@ -738,6 +755,7 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
 .flow > .prose { margin-bottom: auto; padding-bottom: var(--s4); }
 
 .para + .para { margin-top: var(--s5); }
+.para + .para.close { margin-top: 0; }
 .para > .speaker { height: 24px; }
 
 .para > p {
@@ -752,8 +770,42 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
 /* 확정되지 않은 글. 확정되면 앞의 낱말부터 차례로 진해진다. 차례의 간격(--step)은 living.rs가 정한다. */
 .part.pending { color: var(--ink-3); }
 
+/* 글 다듬기가 넣은 줄바꿈을 보여 준다. */
+.part { white-space: pre-line; }
+
+.prose,
+.para > p { position: relative; }
+
+/* 빠지는 낱말. 남은 글은 이미 새 자리에 있으므로 자리를 차지하지 않는다. */
+.word.leaving { position: absolute; white-space: pre; transform-origin: left; pointer-events: none; }
+
+.word.leaving > i {
+  position: absolute;
+  top: 53%;
+  right: -0.12em;
+  left: -0.12em;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: left;
+}
+
+.said { margin: var(--s4) 0; color: var(--ink); user-select: text; -webkit-user-select: text; white-space: pre-line; }
+
+/* 글 다듬기가 뺀 말. */
+.para s,
+.said > s,
+.word.cut { color: var(--ink-3); text-decoration: line-through 1.5px; }
+
+/* 목록의 항목. 둘째 줄부터 표지의 폭만큼 들여 쓴다. */
+.item { display: block; padding-left: 1.5em; }
+.mark { display: inline-block; min-width: 1.25em; margin-left: -1.5em; }
+
+/* 기록의 측정값이면서, 다듬은 글과 말한 그대로의 글을 오가는 버튼. */
+.versions { display: grid; place-items: center; min-height: 44px; }
+
 /* 낱말마다 따로 움직인다. 움직임은 motion.rs가 만든다. */
-.word { display: inline-block; transform-origin: left bottom; transition: color 280ms ease calc(var(--i) * var(--step, 0ms)); }
+.word { display: inline-block; transform-origin: left bottom; transition: color var(--ink-in) calc(var(--i) * var(--step, 0ms)); }
 .word .word { transition: none; }
 
 .caret {
@@ -797,13 +849,15 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
 
 .cast { position: relative; z-index: 1; flex: none; height: 52px; padding-top: var(--s3); }
 
+/* 화자 버튼은 32px 자리에서 위아래의 빈 곳까지 눌린다. 옆으로 스크롤하는 곳은 넘친 것을 자르므로 안쪽을 넓힌다. */
 .speakers {
   display: flex;
   gap: var(--s4);
+  margin: -6px 0;
   overflow-x: auto;
 }
 
-.speakers > .speaker { flex: none; min-height: 32px; }
+.speakers > .speaker { flex: none; min-height: 44px; }
 
 /* 막대는 모두 전체의 폭이고, 말한 비율만큼 줄여 옆으로 민다. */
 .shares {
@@ -812,6 +866,7 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
   margin-top: var(--s1);
   overflow: hidden;
   border-radius: 2px;
+  pointer-events: none;
 }
 
 .shares > i {
@@ -921,7 +976,7 @@ main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
   align-items: center;
   visibility: hidden;
   opacity: 0;
-  transition: opacity var(--fade-out), visibility 0s 110ms;
+  transition: opacity var(--fade-out), visibility var(--fade-out);
 }
 
 .face.narrow { inset: 12px calc(50% - 34px); }

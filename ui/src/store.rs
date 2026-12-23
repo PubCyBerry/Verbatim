@@ -1,7 +1,8 @@
 //! 앱이 보낸 상태. 값이 바뀌면 그 값을 쓰는 부분만 다시 그린다.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
+use js_sys::Date;
 use leptos::prelude::*;
 use verbatim_core::{
     dictionary::Entry,
@@ -11,7 +12,16 @@ use verbatim_core::{
     state::{Segment, State},
 };
 
-use crate::{bridge, meter::Meter};
+use crate::{bridge, meter::Meter, shuffle::near_segments};
+
+/// 잇달아 오는 구간을 모으는 시간. 말하는 동안 글이 늦게 보이지 않을 만큼 짧다.
+const GATHER: Duration = Duration::from_millis(12);
+
+/// 구간이 계속 와도 이만큼 기다렸으면 모은 것을 보여 준다(ms).
+const LONGEST_MS: f64 = 150.0;
+
+/// 한 번에 바꾸는, 화면에 보이지 않는 구간의 수.
+const SLICE: usize = 8;
 
 #[derive(Clone, Copy)]
 pub struct Store {
@@ -32,6 +42,10 @@ pub struct Store {
     pub look: RwSignal<Look>,
     /// 홈에서 마지막으로 보여 준 값. 다시 열었을 때 달라진 값만 움직인다.
     pub shown: StoredValue<Shown>,
+    /// 받았지만 아직 보여 주지 않은 구간.
+    waiting: StoredValue<Vec<Segment>>,
+    /// 모으기 시작한 시각(epoch ms)과, 모은 구간을 보여 줄 타이머.
+    gathering: StoredValue<Option<(f64, TimeoutHandle)>>,
 }
 
 #[derive(Clone, Default)]
@@ -77,6 +91,8 @@ impl Store {
             windows: RwSignal::default(),
             look: RwSignal::default(),
             shown: StoredValue::default(),
+            waiting: StoredValue::default(),
+            gathering: StoredValue::default(),
         }
     }
 
@@ -90,18 +106,20 @@ impl Store {
                 self.state.set(*state);
             }
             Event::Segments(segments) => {
+                self.waiting.update_value(Vec::clear);
                 let pieces = segments.into_iter().map(|segment| {
                     let known = self.known(segment.id);
                     known.inspect(|p| p.segment.set(segment.clone())).unwrap_or_else(|| segment.into())
                 });
                 self.pieces.set(pieces.collect());
             }
-            Event::Segment(segment) => match self.known(segment.id) {
-                Some(piece) => piece.segment.set(*segment),
-                None => self.pieces.update(|pieces| pieces.push((*segment).into())),
-            },
-            Event::Dropped(id) => self.pieces.update(|pieces| pieces.retain(|p| p.id != id)),
+            Event::Segment(segment) if self.known(segment.id).is_some() => self.wait(*segment),
+            Event::Segment(segment) => self.pieces.update(|pieces| pieces.push((*segment).into())),
             Event::Level(level) => self.meter.push(level),
+            Event::Dropped(id) => {
+                self.waiting.update_value(|waiting| waiting.retain(|s| s.id != id));
+                self.pieces.update(|pieces| pieces.retain(|p| p.id != id));
+            }
             Event::Records(records) => self.records.set(records),
             Event::Usage(usage) => self.usage.set(usage),
             Event::Record(record) => self.record.set(Some(*record)),
@@ -110,6 +128,59 @@ impl Store {
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
             Event::Look(look) => self.look.set(look),
             Event::Back => bridge::press_back(),
+        }
+    }
+
+    /// 바뀐 구간을 잠깐 모은다. 받아쓰기가 끝나면 앱이 다시 다듬은 구간을 하나씩 잇달아 보내는데, 올 때마다 보여 주면 그때마다
+    /// 문단을 다시 나누고 글 전체를 다시 배치한다.
+    fn wait(self, segment: Segment) {
+        self.waiting.update_value(|waiting| match waiting.iter_mut().find(|s| s.id == segment.id) {
+            Some(older) => *older = segment,
+            None => waiting.push(segment),
+        });
+        // 뒤따라오는 구간이 있으면 조금 더 기다린다. 화면이 바쁘면 구간이 오는 간격도 길어진다.
+        let now = Date::now();
+        let since = match self.gathering.try_update_value(Option::take).flatten() {
+            Some((since, timer)) if now - since >= LONGEST_MS => {
+                return self.gathering.set_value(Some((since, timer)));
+            }
+            Some((since, timer)) => {
+                timer.clear();
+                since
+            }
+            None => now,
+        };
+        self.show_later(since);
+    }
+
+    fn show_later(self, since: f64) {
+        let show = move || {
+            self.gathering.set_value(None);
+            self.show_waiting();
+        };
+        self.gathering.set_value(set_timeout_with_handle(show, GATHER).ok().map(|timer| (since, timer)));
+    }
+
+    /// 모은 구간을 보여 준다. 많으면 화면에 보이는 것부터 보여 주고, 나머지는 화면이 멈추지 않게 나눠서 바꾼다.
+    fn show_waiting(self) {
+        let mut waiting = self.waiting.try_update_value(std::mem::take).unwrap_or_default();
+        let now = if waiting.len() <= SLICE || document().hidden() {
+            std::mem::take(&mut waiting)
+        } else {
+            let near = near_segments();
+            let (shown, rest): (Vec<_>, _) = waiting.into_iter().partition(|segment| near.contains(&segment.id));
+            waiting = rest;
+            // 받아쓰는 화면은 끝을 보여 주므로 뒤의 구간이 먼저 보일 것이다.
+            if shown.is_empty() { waiting.split_off(waiting.len() - SLICE) } else { shown }
+        };
+        for segment in now {
+            if let Some(piece) = self.known(segment.id) {
+                piece.segment.set(segment);
+            }
+        }
+        if !waiting.is_empty() {
+            self.waiting.set_value(waiting);
+            self.show_later(Date::now());
         }
     }
 

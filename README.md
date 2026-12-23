@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | <img src="docs/screen-home.png" width="140"> | <img src="docs/screen-speaking.png" width="140"> | <img src="docs/screen-speakers.png" width="140"> | <img src="docs/screen-words.png" width="140"> | <img src="docs/screen-models.png" width="140"> | <img src="docs/screen-settings.png" width="140"> |
 
-화면은 x86_64 에뮬레이터에서 샘플 음성을 재생해 얻은 것입니다. 화면을 만드는 규칙은 [디자인](docs/standards/design.md)에 있습니다.
+화면은 앱의 UI를 PC의 브라우저에서 열어 캡처한 것입니다. 그림 속의 글과 기록의 시각, 길이, 속도는 예로 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](docs/standards/design.md)에 있습니다.
 
 ## 설치
 

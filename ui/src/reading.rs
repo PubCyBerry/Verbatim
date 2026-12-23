@@ -1,6 +1,6 @@
 //! 받아쓴 글을 이어 읽는 문단으로 보여 준다. 받아쓰는 화면과 기록이 함께 쓴다.
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use leptos::{html, prelude::*};
 use verbatim_core::{
@@ -8,21 +8,24 @@ use verbatim_core::{
     ipc::Command,
     prose,
     record::speaker_name,
+    refine::{Edit, Kind},
     speaker::{Cast, Word},
     spring::{FADE_OUT, GLIDE, SNAP},
-    state::{Segment, SegmentState},
+    state::{Said, Segment, SegmentState},
 };
 
 use web_sys::Element;
 
 use crate::{
     bridge, calendar,
-    living::{LivingText, follow_growth},
+    living::{LivingText, forget},
     meter::Caret,
     motion::{Motion, animate, fade_in, on_mount, slide},
     overlay::Sheet,
+    shuffle::follow_text,
     store::Piece,
     widgets::{Button, Fact},
+    words::{Token, concat, stem, tokens},
 };
 
 /// 화자의 색은 여덟 가지다(style.css의 `--speaker-*`). 화자 구분 모델도 여덟 명까지 구분한다.
@@ -39,8 +42,8 @@ struct Text {
     inspected: RwSignal<Option<i32>>,
     /// 새로 생긴 것이 자리를 벌리며 나타나는지 여부. 이미 있던 글을 열 때는 움직이지 않는다.
     moving: Signal<bool>,
-    /// 한 번이라도 보여 준 구간. 화자를 알게 되어 문단을 다시 나눠도 읽은 글이 다시 나타나지 않게 한다.
-    seen: StoredValue<HashSet<i32>>,
+    /// 다듬은 글 대신 말한 그대로의 글을 보여 줄지 여부.
+    as_it_was: RwSignal<bool>,
 }
 
 impl Text {
@@ -60,6 +63,8 @@ pub fn Reading(
     /// 새 글이 이어지는 맨 끝을 보여 줄지 여부. 아니면 처음부터 보여 준다.
     #[prop(optional)]
     follow_end: bool,
+    /// 다듬은 글 대신 말한 그대로의 글을 보여 줄지 여부.
+    as_it_was: RwSignal<bool>,
 ) -> impl IntoView {
     let cast = Memo::new(move |_| read(pieces, |segments| Cast::of(segments)));
     let opened = RwSignal::new(false);
@@ -67,8 +72,8 @@ pub fn Reading(
         opened.try_set(true);
     });
     let moving = Signal::derive(move || opened.get() && live.get());
-    let text =
-        Text { pieces, cast, names, record, inspected: RwSignal::new(None), moving, seen: StoredValue::default() };
+    let text = Text { pieces, cast, names, record, inspected: RwSignal::new(None), moving, as_it_was };
+    forget();
     let (flow, body) = (NodeRef::<html::Div>::new(), NodeRef::<html::Div>::new());
     let at_end = RwSignal::new(true);
     let scrolled = move |_| {
@@ -79,19 +84,28 @@ pub fn Reading(
         }
     };
     Effect::new(move || {
-        if let (true, Some(body), Some(flow)) = (follow_end, body.get(), flow.get()) {
-            follow_growth(&body, &flow);
+        if let (Some(body), Some(flow)) = (body.get(), flow.get()) {
+            follow_text(&body, &flow, follow_end);
         }
     });
 
     let outline = Memo::new(move |_| {
-        let paragraphs = read(pieces, |segments| cast.with(|cast| prose::paragraphs(segments, cast)));
+        let (paragraphs, broken) = read(pieces, |segments| {
+            let shown = |segment| if as_it_was.get() { as_said(segment) } else { Cow::Borrowed(segment) };
+            let segments: Vec<_> = segments.into_iter().map(shown).collect();
+            // 글 다듬기가 앞 구간과 줄을 나눈 구간.
+            let broken: HashSet<_> = segments.iter().filter(|s| s.text.starts_with('\n')).map(|s| s.id).collect();
+            (cast.with(|cast| prose::paragraphs(segments.iter().map(|segment| &**segment), cast)), broken)
+        });
         let mut before = None;
         let outline = |paragraph: prose::Paragraph| {
             let parts: Vec<_> = paragraph.parts.iter().map(|part| (part.segment, part.run)).collect();
             let speaker = paragraph.speaker.filter(|&speaker| before != Some(speaker));
             before = paragraph.speaker;
-            Outline { key: parts[0], speaker, parts }
+            let (id, run) = parts[0];
+            // 빈 줄 없이 나눈 줄은 목록처럼 이어진 글이다.
+            let close = !paragraph.blank && run == 0 && broken.contains(&id);
+            Outline { key: parts[0], speaker, close, parts }
         };
         paragraphs.into_iter().map(outline).collect::<Vec<_>>()
     });
@@ -99,10 +113,11 @@ pub fn Reading(
         // 문단에 글이 이어지거나 화자를 알게 되어도 문단은 그대로 두고 바뀐 것만 고친다.
         let this = Memo::new(move |_| outline.with(|all| all.iter().find(|o| o.key == key).cloned()));
         let speaker = Memo::new(move |_| this.with(|o| o.as_ref().and_then(|o| o.speaker)));
+        let close = move || this.with(|o| o.as_ref().is_some_and(|o| o.close));
         let parts = move || this.with(|o| o.as_ref().map(|o| o.parts.clone())).unwrap_or_default();
         let last = Memo::new(move |_| live.get() && outline.with(|all| all.last().is_some_and(|o| o.key == key)));
         view! {
-            <div class="para">
+            <div class="para" class:close=close>
                 {move || speaker.get().map(|speaker| view! { <Speaker speaker text /> })}
                 <p>
                     <For each=parts key=|part| *part children=move |part| view! { <Part text part /> " " } />
@@ -136,6 +151,38 @@ fn read<R>(pieces: Signal<Vec<Piece>>, read: impl FnOnce(Vec<&Segment>) -> R) ->
     })
 }
 
+/// 다듬기 전의 글로 되돌린 구간. 고친 곳이 없으면 그대로다.
+fn as_said(segment: &Segment) -> Cow<'_, Segment> {
+    match &segment.said {
+        Some(said) => Cow::Owned(Segment { text: said.text.clone(), words: said.words.clone(), ..segment.clone() }),
+        None => Cow::Borrowed(segment),
+    }
+}
+
+/// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 글 다듬기가 뺀 말에 줄을 긋는다.
+fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) -> Vec<Token> {
+    let shown = if as_it_was { as_said(segment) } else { Cow::Borrowed(segment) };
+    let mut runs = prose::runs(&shown, cast);
+    if run >= runs.len() {
+        return Vec::new();
+    }
+    let said = segment.said.as_ref().filter(|_| as_it_was);
+    // 조각이 시작하는 자리는 앞 조각부터 차례로 찾는다. 되풀이한 말이 있으면 글만으로는 어느 것인지 알 수 없다.
+    let place = said.and_then(|said| {
+        runs[..=run].iter().try_fold(0..0, |before, (_, text)| {
+            let start = before.end + said.text[before.end..].find(text.as_str())?;
+            Some(start..start + text.len())
+        })
+    });
+    let text = runs.swap_remove(run).1;
+    let struck: Vec<_> = said.zip(place).map_or_else(Vec::new, |(said, place)| {
+        let within = |edit: &&Edit| is_removed(edit.kind) && edit.start < place.end && edit.end > place.start;
+        let range = |edit: &Edit| edit.start.max(place.start) - place.start..edit.end.min(place.end) - place.start;
+        said.edits.iter().filter(within).map(range).collect()
+    });
+    tokens(&text, &struck)
+}
+
 /// 글을 뺀 문단의 구성. 글은 조각마다 따로 읽으므로 중간 결과가 바뀌어도 문단을 다시 만들지 않는다.
 #[derive(Clone, PartialEq)]
 struct Outline {
@@ -143,6 +190,8 @@ struct Outline {
     key: (i32, usize),
     /// 이름을 보여 줄 화자. 앞 문단과 같은 사람이면 보여 주지 않는다.
     speaker: Option<i32>,
+    /// 앞 문단에 바짝 붙일지 여부.
+    close: bool,
     /// 구간의 번호와 그 구간 안에서 몇 번째 조각인지.
     parts: Vec<(i32, usize)>,
 }
@@ -156,18 +205,34 @@ fn Part(text: Text, part: (i32, usize)) -> impl IntoView {
         let segment = segment.clone();
         Memo::new(move |_| segment.with(Segment::pending))
     };
+    let removed = {
+        let segment = segment.clone();
+        Signal::derive(move || segment.with(removed_words))
+    };
     let content = Memo::new(move |_| {
-        let mut runs = segment.with(|segment| text.cast.with(|cast| prose::runs(segment, cast)));
-        if run < runs.len() { runs.swap_remove(run).1 } else { String::new() }
+        segment.with(|segment| text.cast.with(|cast| part_text(segment, cast, run, text.as_it_was.get())))
     });
-    let first = text.seen.try_update_value(|seen| seen.insert(id)).unwrap_or_default();
-    let fresh = first && text.moving.get_untracked();
+    // 화자를 알게 되어 구간을 나눠 생긴 조각은 이미 읽은 글이다.
+    let fresh = run == 0 && text.moving.get_untracked();
     let press = move |_| {
         if !pending.get_untracked() {
             text.inspected.set(Some(id));
         }
     };
-    view! { <span on:click=press><LivingText text=content pending fresh /></span> }
+    view! { <span on:click=press><LivingText name=format!("{id}-{run}") text=content pending removed fresh /></span> }
+}
+
+/// 글 다듬기가 뺀 낱말. 다듬지 않았으면 `None`.
+fn removed_words(segment: &Segment) -> Option<Vec<String>> {
+    let said = segment.said.as_ref()?;
+    let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
+    let words = removed.flat_map(|edit| tokens(&said.text[edit.start..edit.end], &[]));
+    Some(words.map(|word| stem(&word.text).to_owned()).collect())
+}
+
+/// 말을 뺀 것인지 여부. 아니면 표기나 줄을 바꾼 것이다.
+fn is_removed(kind: Kind) -> bool {
+    matches!(kind, Kind::Filler | Kind::Repeat | Kind::Repair)
 }
 
 fn color(speaker: i32) -> String {
@@ -180,15 +245,6 @@ fn Speaker(speaker: i32, text: Text) -> impl IntoView {
     on_mount(node, move |name| {
         if text.moving.get_untracked() {
             show_up(&name);
-            // 이름이 차지한 자리만큼 그 아래의 글이 밀려 내려간다.
-            let height = name.offset_height();
-            let mut below = name.next_element_sibling();
-            let mut paragraph = name.parent_element();
-            while let Some(element) = below {
-                slide(&element, 0, -height, GLIDE);
-                below = paragraph.and_then(|p| p.next_element_sibling());
-                paragraph = below.clone();
-            }
         }
     });
     view! {
@@ -320,8 +376,11 @@ fn Inspector(text: Text) -> impl IntoView {
             <li><span class="t-label">{word.text}</span><span class="t-caption ink-3 num">{format!("{:.2}", word.start_ms as f64 / 1e3)}</span></li>
         }
     };
+    let said = Memo::new(move |_| segment.with(|s| s.as_ref().and_then(|s| Some((s.id, s.said.clone()?)))));
+    let said = move || said.get().map(|(id, said)| view! { <AsSaid id said record=text.record open /> });
     view! {
         <Sheet open title=value(|s| calendar::time(s.started_at))>
+            {said}
             <div class="facts">
                 <Fact label="음성" value=value(|s| fmt::seconds(s.audio_ms)) />
                 <Fact label="전사" value=value(|s| format!("{:.2}초", fmt::secs(s.wall_ms))) />
@@ -332,6 +391,37 @@ fn Inspector(text: Text) -> impl IntoView {
             </Show>
         </Sheet>
     }
+}
+
+/// 다듬기 전에 말한 그대로의 글과, 이 구간에 어느 글을 쓸지 바꾸는 버튼. 뺀 말에는 줄을 긋는다.
+#[component]
+fn AsSaid(id: i32, said: Said, record: Signal<u64>, open: RwSignal<bool>) -> impl IntoView {
+    let struck: Vec<_> = said.edits.iter().filter(|e| is_removed(e.kind)).map(|e| e.start..e.end).collect();
+    let part = |same: &[Token]| {
+        let text = concat(same);
+        if same[0].struck { view! { <s>{text}</s> }.into_any() } else { text.into_any() }
+    };
+    let parts = tokens(&said.text, &struck).chunk_by(|a, b| a.struck == b.struck).map(part).collect_view();
+    let kept = said.kept;
+    let switch = move || {
+        bridge::send(Command::UseSaid { record: record.get_untracked(), segment: id, said: !kept });
+        // 바뀌는 글이 보이도록 패널을 닫는다.
+        open.set(false);
+    };
+    view! {
+        <p class="said">{parts}</p>
+        <Button text=if kept { "다듬은 글 쓰기" } else { "말한 그대로 쓰기" } class="small" on_press=switch />
+    }
+}
+
+/// 글 다듬기가 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
+pub fn edit_count(pieces: Signal<Vec<Piece>>) -> usize {
+    read(pieces, count_edits)
+}
+
+fn count_edits(segments: Vec<&Segment>) -> usize {
+    let said = segments.into_iter().filter_map(|segment| segment.said.as_ref());
+    said.filter(|said| !said.kept).map(|said| said.edits.len()).sum()
 }
 
 /// `target`에 값이 있는 동안 열려 있는 창. 창을 닫으면 값도 없앤다.
@@ -356,4 +446,66 @@ pub fn totals(pieces: Signal<Vec<Piece>>) -> (u64, u64) {
         let done = segments.into_iter().filter(|s| s.state == SegmentState::Done);
         done.fold((0, 0), |(audio, wall), s| (audio + s.audio_ms, wall + s.wall_ms))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use verbatim_core::{
+        refine::{Rules, refine},
+        speaker::SpeakerTurn,
+    };
+
+    use super::*;
+
+    /// 줄이 그어진 말은 대괄호로 묶어 적는다.
+    fn marked(tokens: &[Token]) -> String {
+        let mark = |same: &[Token]| {
+            let text = concat(same);
+            if same[0].struck { format!("[{}] ", text.trim_end()) } else { text }
+        };
+        tokens.chunk_by(|a, b| a.struck == b.struck).map(mark).collect()
+    }
+
+    fn refined(said: &str, words: &[Word], turns: &[SpeakerTurn]) -> Segment {
+        let mut segment = Segment {
+            state: SegmentState::Done,
+            text: said.to_owned(),
+            words: words.to_vec(),
+            turns: turns.to_vec(),
+            ..Segment::default()
+        };
+        segment.set_refined(refine(said, words, Some("ko"), Rules::ALL));
+        segment
+    }
+
+    #[test]
+    fn what_was_taken_out_is_struck_in_place() {
+        let segment = refined("음, 내일 제가 제가 갈게요.", &[], &[]);
+        let text = |as_it_was| marked(&part_text(&segment, &Cast::default(), 0, as_it_was));
+        assert_eq!(text(false), "내일 제가 갈게요.");
+        assert_eq!(text(true), "[음,] 내일 [제가] 제가 갈게요.");
+        assert_eq!(removed_words(&segment), Some(vec!["음".to_owned(), "제가".to_owned()]));
+    }
+
+    #[test]
+    fn only_the_edits_in_use_are_counted() {
+        let (mut first, second) = (refined("음, 내일 제가 제가 갈게요.", &[], &[]), refined("음, 네.", &[], &[]));
+        let plain = refined("좋아요.", &[], &[]);
+        assert_eq!(count_edits(vec![&first, &second, &plain]), 3);
+        first.said.as_mut().unwrap().kept = true;
+        assert_eq!(count_edits(vec![&first, &second, &plain]), 1);
+        assert_eq!(count_edits(vec![&first, &plain]), 0);
+    }
+
+    #[test]
+    fn each_speaker_keeps_what_they_said() {
+        let word = |text: &str, i: i64| Word { text: text.to_owned(), start_ms: i * 1000, end_ms: i * 1000 + 900 };
+        let words = [word("음,", 0), word("네.", 1), word("음,", 2), word("좋아요.", 3)];
+        let turn = |speaker, i: i64| SpeakerTurn { speaker, start_ms: i * 1000, end_ms: i * 1000 + 1900 };
+        let segment = refined("음, 네. 음, 좋아요.", &words, &[turn(1, 0), turn(2, 2)]);
+        let cast = Cast::of([&segment]);
+        let part = |run, as_it_was| marked(&part_text(&segment, &cast, run, as_it_was));
+        assert_eq!((part(0, false), part(1, false)), ("네.".to_owned(), "좋아요.".to_owned()));
+        assert_eq!((part(0, true), part(1, true)), ("[음,] 네.".to_owned(), "[음,] 좋아요.".to_owned()));
+    }
 }
