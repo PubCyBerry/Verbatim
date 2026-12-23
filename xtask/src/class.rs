@@ -88,7 +88,7 @@ pub const CLASSES: [Class; 14] = [
         name: "dev/verbatim/demo/WryActivity",
         parent: "android/app/Activity",
         interfaces: &["android/window/OnBackInvokedCallback"],
-        fields: &[("id", "I"), ("webView", "Landroid/webkit/WebView;")],
+        fields: &[("id", "I"), ("webView", "Landroid/webkit/WebView;"), ("lost", "Z")],
         methods: &[
             ("onCreate", "(Landroid/os/Bundle;)V"),
             ("onStart", "()V"),
@@ -126,6 +126,7 @@ pub const CLASSES: [Class; 14] = [
                 "shouldInterceptRequest",
                 "(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;",
             ),
+            ("onRenderProcessGone", "(Landroid/webkit/WebView;Landroid/webkit/RenderProcessGoneDetail;)Z"),
             ("shouldOverrideUrlLoading", "(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Z"),
         ],
         ..Class::PLAIN

@@ -143,10 +143,8 @@ pub fn cores() -> usize {
 /// activity의 창을 쓰기 시작한다. 앱을 자동 시험으로 실행했으면 그 시험을 시작한다.
 pub fn attach(window: WebviewWindow) {
     *WINDOW.lock().unwrap() = Some(window);
-    // activity의 첫 onStart는 제어부가 만들어지기 전에 올 수 있다.
-    controller().set_visible(true);
+    activity::share_visible();
     on_ui_thread(|env, activity| {
-        insets::listen(env, activity)?;
         let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
         let extras = read_extras(env, &intent)?;
         controller().run_autotest(&extras);

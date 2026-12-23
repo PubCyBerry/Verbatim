@@ -7,8 +7,13 @@
 //! wry와 tauri가 공개하지 않은 약속에 기대므로 두 crate의 버전을 올릴 때마다 Kotlin 클래스에서 달라진 것을 확인한다.
 
 use std::{
-    sync::{Once, OnceLock, mpsc},
+    sync::{
+        Mutex, Once, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 use jni::{
@@ -19,7 +24,7 @@ use jni::{
 };
 use verbatim_engine::error;
 
-use super::{app, call_parent, describe, load_class, read_extras, resource};
+use super::{app, call_parent, describe, insets, load_class, read_extras, resource};
 use crate::{CONTROLLER, controller};
 
 const ACTIVITY: &str = "android/app/Activity";
@@ -29,6 +34,12 @@ const WINDOW: &str = "main";
 
 /// 화면의 주소. [`override_url`]이 다른 주소로 나가지 못하게 하므로 모든 요청은 이 주소에서 온다.
 const PAGE: &str = "http://tauri.localhost/";
+
+/// 화면이 보이는지 여부. UI 스레드만 바꾼다.
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// 이 시간 안에 WebView의 렌더러가 다시 끝나면 바로 되살리지 않는다. 화면을 그릴 때마다 끝나면 멈추지 않고 되풀이한다.
+const REVIVE_AGAIN: Duration = Duration::from_secs(10);
 
 /// activity를 다시 만들 때 넘겨받는 번호의 이름.
 const ID: &str = "id";
@@ -136,13 +147,31 @@ extern "system" fn on_save_instance_state(mut env: JNIEnv, activity: JObject, st
     check(&mut env, "onSaveInstanceState", saved);
 }
 
+fn show(visible: bool) {
+    VISIBLE.store(visible, Ordering::SeqCst);
+    if let Some(controller) = CONTROLLER.get() {
+        controller.set_visible(visible);
+    }
+}
+
+/// 화면이 보이는지를 제어부에 넘긴다. activity의 첫 onStart와 onStop은 제어부가 만들어지기 전에 올 수 있다.
+///
+/// 넘기는 사이에 UI 스레드가 [`show`]로 새 값을 넘겼으면 이전 값으로 덮어썼을 수 있으므로 다시 넘긴다.
+pub(super) fn share_visible() {
+    loop {
+        let visible = VISIBLE.load(Ordering::SeqCst);
+        controller().set_visible(visible);
+        if VISIBLE.load(Ordering::SeqCst) == visible {
+            break;
+        }
+    }
+}
+
 /// 화면이 다시 보인다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStart")]
 extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStart", "()V", &[]);
-    if let Some(controller) = CONTROLLER.get() {
-        controller.set_visible(true);
-    }
+    show(true);
     tell!(Java_dev_verbatim_demo_Rust_onStart, env, same(&activity));
 }
 
@@ -150,9 +179,7 @@ extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStop")]
 extern "system" fn on_stop(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStop", "()V", &[]);
-    if let Some(controller) = CONTROLLER.get() {
-        controller.set_visible(false);
-    }
+    show(false);
     tell!(Java_dev_verbatim_demo_Rust_onStop, env, same(&activity));
 }
 
@@ -161,6 +188,16 @@ extern "system" fn on_resume(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onResume", "()V", &[]);
     tell!(Java_dev_verbatim_demo_Rust_onResume, env, same(&activity));
     call_web_view(&mut env, &activity, "onResume");
+    let lost = env.get_field(&activity, "lost", "Z").and_then(|lost| lost.z());
+    if check(&mut env, "onResume", lost) {
+        revive(&mut env, &activity);
+    }
+}
+
+/// activity를 다시 만든다. 설정이 바뀌었을 때처럼 tao는 창을 그대로 두고, wry는 같은 창에 WebView를 새로 만든다.
+fn revive(env: &mut JNIEnv, activity: &JObject) {
+    let started = env.call_method(activity, "recreate", "()V", &[]).map(drop);
+    check(env, "recreate", started);
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onPause")]
@@ -258,11 +295,7 @@ fn set_up_web_view(env: &mut JNIEnv, activity: &JObject, view: &JObject) -> JniR
     env.set_field(activity, "webView", "Landroid/webkit/WebView;", view.into())?;
     let settings = env.call_method(view, "getSettings", "()Landroid/webkit/WebSettings;", &[])?.l()?;
     env.call_method(&settings, "setJavaScriptEnabled", "(Z)V", &[JValue::Bool(1)])?;
-
-    // WebView의 바탕은 처음에 흰색이라 어두운 모드에서 화면을 열 때 잠깐 보인다.
-    let canvas = resource(env, activity, "color", "canvas")?;
-    let canvas = env.call_method(activity, "getColor", "(I)I", &[JValue::Int(canvas)])?;
-    env.call_method(view, "setBackgroundColor", "(I)V", &[canvas.borrow()])?;
+    insets::listen(env, activity)?;
 
     // 페이지를 읽기 시작한 뒤에 넣은 객체는 그 페이지에서 보이지 않는다. wry가 만드는 Ipc는 너무 늦게 생긴다.
     let class = load_class(env, activity, "dev.verbatim.demo.Ipc")?;
@@ -271,7 +304,12 @@ fn set_up_web_view(env: &mut JNIEnv, activity: &JObject, view: &JObject) -> JniR
     let ipc = env.new_object(class, form, &[(&none).into(), (&none).into()])?;
     let name = env.new_string("ipc")?;
     let form = "(Ljava/lang/Object;Ljava/lang/String;)V";
-    env.call_method(view, "addJavascriptInterface", form, &[(&ipc).into(), (&name).into()])?.v()
+    env.call_method(view, "addJavascriptInterface", form, &[(&ipc).into(), (&name).into()])?;
+
+    // WebView의 바탕은 처음에 흰색이라 어두운 모드에서 화면을 열 때 잠깐 보인다.
+    let canvas = resource(env, activity, "color", "canvas")?;
+    let canvas = env.call_method(activity, "getColor", "(I)I", &[JValue::Int(canvas)])?;
+    env.call_method(view, "setBackgroundColor", "(I)V", &[canvas.borrow()])?.v()
 }
 
 /// wry는 WebView에 client를 넣기 전에 주소를 넘긴다. client가 있어야 화면의 파일을 읽을 수 있으므로 [`load_page`]까지 미룬다.
@@ -328,6 +366,38 @@ fn forbid_cache(env: &mut JNIEnv, response: &JObject) -> JniResult<()> {
     let (name, value) = (env.new_string("Cache-Control")?, env.new_string("no-store")?);
     let form = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
     env.call_method(&headers, "put", form, &[(&name).into(), (&value).into()]).map(drop)
+}
+
+/// WebView를 그리는 프로세스가 끝났다. 처리했다고 알리지 않으면 시스템이 받아쓰기와 음성 키보드가 있는 앱까지 끝낸다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_RustWebViewClient_onRenderProcessGone")]
+extern "system" fn on_render_process_gone(mut env: JNIEnv, _: JObject, view: JObject, _: JObject) -> jboolean {
+    error!("Verbatim", "the WebView renderer is gone");
+    if let Some(controller) = CONTROLLER.get() {
+        controller.view.detach();
+    }
+    let dropped = drop_web_view(&mut env, &view);
+    check(&mut env, "onRenderProcessGone", dropped);
+    1
+}
+
+/// 더 쓸 수 없는 WebView를 버린다. 화면이 보이면 바로 새로 만들고, 가려져 있으면 다시 보일 때 만든다.
+fn drop_web_view(env: &mut JNIEnv, view: &JObject) -> JniResult<()> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let activity = env.call_method(view, "getContext", "()Landroid/content/Context;", &[])?.l()?;
+    let none = JObject::null();
+    env.set_field(&activity, "webView", "Landroid/webkit/WebView;", (&none).into())?;
+    env.set_field(&activity, "lost", "Z", JValue::Bool(1))?;
+    let parent = env.call_method(view, "getParent", "()Landroid/view/ViewParent;", &[])?.l()?;
+    if !parent.is_null() {
+        env.call_method(&parent, "removeView", "(Landroid/view/View;)V", &[view.into()])?;
+    }
+    env.call_method(view, "destroy", "()V", &[])?;
+
+    let last = LAST.lock().unwrap().replace(Instant::now());
+    if VISIBLE.load(Ordering::SeqCst) && last.is_none_or(|last| last.elapsed() > REVIVE_AGAIN) {
+        revive(env, &activity);
+    }
+    Ok(())
 }
 
 /// 화면이 다른 주소로 나가려는 것을 모두 막는다. 앱이 직접 여는 주소에는 불리지 않는다.

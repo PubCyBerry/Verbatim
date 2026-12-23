@@ -49,7 +49,7 @@ tags: [tauri, android, build]
 - 좋은 점: APK에서 Kotlin 표준 라이브러리, AndroidX, Material이 없어짐
 - 좋은 점: 빌드에 Gradle과 tauri-cli가 필요 없음
 - 나쁜 점: wry와 tauri가 공개하지 않은 약속에 의존하므로, 버전을 올릴 때마다 두 crate의 Kotlin 소스에서 달라진 것을 확인해야 함
-- 나쁜 점: 앱이 쓰지 않는 Tauri의 기능(쿠키, 경로 plugin, 스크립트의 실행 결과, 새 activity 열기 등)은 부르면 실패함
+- 나쁜 점: 앱이 쓰지 않는 Tauri의 기능(쿠키, 경로 plugin, 스크립트의 실행 결과, 새 activity 열기, 파일 고르기 등)과 `localStorage`는 부르면 실패함
 - 나쁜 점: 메시지를 받는 WebView의 함수가 끝날 때까지 화면의 JavaScript가 멈추므로, 받은 메시지는 다른 스레드에서 처리해야 함
 - 중립: `apksigner`가 Java 프로그램이라 빌드하는 PC에는 JDK가 필요함
 
