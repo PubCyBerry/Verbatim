@@ -21,7 +21,7 @@ pub enum Tail {
 const NOUN_TAILS: [&str; 12] = ["하", "해", "했", "합", "할", "한", "되", "돼", "됐", "된", "들", "님"];
 
 /// 받아쓴 글처럼 적은 말. "세 시"는 "3시", "에스에스엘"은 "SSL"이 된다. 대소문자만 달라지는 것은 그대로 둔다.
-fn noted(text: &str) -> String {
+pub fn noted(text: &str) -> String {
     let rules = Rules { notation: true, ..Rules::NONE };
     let written = refine(text, &[], Some("ko"), rules).text;
     if written.to_lowercase() == text.to_lowercase() { text.to_owned() } else { written }
