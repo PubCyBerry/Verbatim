@@ -53,8 +53,8 @@ impl Segment {
         matches!(self.state, SegmentState::Listening | SegmentState::Queued)
     }
 
-    pub fn rtf(&self) -> f64 {
-        fmt::rtf(self.wall_ms, self.audio_ms)
+    pub fn rtfx(&self) -> f64 {
+        fmt::rtfx(self.audio_ms, self.wall_ms)
     }
 }
 

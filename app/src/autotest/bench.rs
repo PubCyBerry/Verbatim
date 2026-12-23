@@ -118,11 +118,11 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
         report.line(format!("BENCH_SAMPLES {}", values.join(";")));
     }
     report.line(format!(
-        "BENCH_END rounds={rounds} audio={:.2}s wall={:.2}s rtf={:.3} idleMs={} workMs={} bootMs={idle_start} \
+        "BENCH_END rounds={rounds} audio={:.2}s wall={:.2}s rtfx={:.2} idleMs={} workMs={} bootMs={idle_start} \
          samples={} idleMw={:.0} workMw={:.0} plugged={} thermal={} peakRss={}MB",
         fmt::secs(audio_ms),
         fmt::secs(wall_ms),
-        fmt::rtf(wall_ms, audio_ms),
+        fmt::rtfx(audio_ms, wall_ms),
         work_start - idle_start,
         work_end - work_start,
         samples.len(),

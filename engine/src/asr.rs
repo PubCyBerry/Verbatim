@@ -78,8 +78,8 @@ impl Transcript {
         runtime::status_text(self.status)
     }
 
-    pub fn rtf(&self) -> f64 {
-        fmt::rtf(self.wall_ms, self.audio_ms)
+    pub fn rtfx(&self) -> f64 {
+        fmt::rtfx(self.audio_ms, self.wall_ms)
     }
 
     /// 시험에서 쓰는 결과.

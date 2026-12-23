@@ -59,9 +59,9 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     {
         info!(
             "Verbatim",
-            "AUTOTEST_DEVICE_CHECK device=npu passed={} rtf={:.2} {}",
+            "AUTOTEST_DEVICE_CHECK device=npu passed={} rtfx={:.1} {}",
             check.passed(),
-            check.rtf(),
+            check.rtfx(),
             check.failure.as_deref().unwrap_or_default()
         );
     }
@@ -102,12 +102,12 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         controller.with_worker(|w| (w.partial_runs(), w.max_final_latency_ms())).unwrap_or_default();
     info!(
         "Verbatim",
-        "AUTOTEST_RESULT segments={} audio={:.2}s wall={:.2}s rtf={:.2} elapsed={:.2}s rss={}MB peakRss={}MB \
+        "AUTOTEST_RESULT segments={} audio={:.2}s wall={:.2}s rtfx={:.1} elapsed={:.2}s rss={}MB peakRss={}MB \
          partialRuns={partial_runs} maxFinalLatency={:.2}s",
         segments.len(),
         fmt::secs(audio_ms),
         fmt::secs(wall_ms),
-        fmt::rtf(wall_ms, audio_ms),
+        fmt::rtfx(audio_ms, wall_ms),
         started.elapsed().as_secs_f64(),
         platform::rss_bytes() >> 20,
         platform::peak_rss_bytes() >> 20,
@@ -123,11 +123,11 @@ fn report(segment: &Segment) {
     let id = segment.id;
     info!(
         "Verbatim",
-        "AUTOTEST_SEGMENT #{id} {} audio={:.2}s wall={:.2}s rtf={:.2} text={}",
+        "AUTOTEST_SEGMENT #{id} {} audio={:.2}s wall={:.2}s rtfx={:.1} text={}",
         format!("{:?}", segment.state).to_uppercase(),
         fmt::secs(segment.audio_ms),
         fmt::secs(segment.wall_ms),
-        segment.rtf(),
+        segment.rtfx(),
         segment.text
     );
     if !segment.words.is_empty() {

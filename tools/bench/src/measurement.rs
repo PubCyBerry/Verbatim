@@ -153,7 +153,7 @@ BENCH_RUN round=0 clip=0 status=0 audio=6.00s wall=1.000s mel=6 enc=600 dec=300 
 BENCH_RUN round=0 clip=0 status=0 audio=6.00s wall=2.000s mel=6 enc=700 dec=400 text=모르는 말
 BENCH_SAMPLES 0,-1000000,3900,9;12000,-2000000,3900,9
 BENCH_SAMPLES 20000,-3000000,3900,9;24000,-3000000,3900,9
-BENCH_END rounds=1 audio=12.00s wall=3.00s rtf=0.25 idleMs=20000 workMs=4000 bootMs=100000 peakRss=912MB plugged=false
+BENCH_END rounds=1 audio=12.00s wall=3.00s rtfx=4.00 idleMs=20000 workMs=4000 bootMs=100000 peakRss=912MB plugged=false
 ";
 
     #[test]

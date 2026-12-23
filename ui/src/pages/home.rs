@@ -83,7 +83,7 @@ fn WeekUsage() -> impl IntoView {
         <div class="facts">
             <Fact label="받아쓴 글자" value=value(|w| fmt::count(w.chars)) />
             <Fact label="1분에 말한 글자" value=value(|w| fmt::count(w.chars_per_minute())) />
-            <Fact label="평균 RTF" value=value(|w| format!("{:.2}", fmt::rtf(w.wall_ms, w.audio_ms))) />
+            <Fact label="평균 RTFx" value=value(|w| fmt::speed(w.audio_ms, w.wall_ms)) />
         </div>
     }
 }
@@ -124,9 +124,9 @@ fn ReadyModel(ready: Ready) -> impl IntoView {
     let store = store();
     let totals = store.watch(|s| (s.total_wall_ms, s.total_audio_ms));
     let memory = store.watch(|s| s.memory_bytes);
-    let rtf = move || {
+    let rtfx = move || {
         let (wall_ms, audio_ms) = totals.get();
-        (audio_ms > 0).then(|| view! { <span>{format!("RTF {:.2}", fmt::rtf(wall_ms, audio_ms))}</span> })
+        (audio_ms > 0).then(|| view! { <span>{format!("RTFx {}", fmt::speed(audio_ms, wall_ms))}</span> })
     };
     let memory = move || {
         let bytes = memory.get();
@@ -135,7 +135,7 @@ fn ReadyModel(ready: Ready) -> impl IntoView {
     view! {
         <span class="grow">
             <Name model=ready.model device=ready.device />
-            <span class="meta t-caption ink-2 num"><span>{format!("로드 {}", fmt::seconds(ready.load_ms))}</span>{rtf}{memory}</span>
+            <span class="meta t-caption ink-2 num"><span>{format!("로드 {}", fmt::seconds(ready.load_ms))}</span>{rtfx}{memory}</span>
         </span>
         <Icon path=icon::RIGHT small=true />
     }

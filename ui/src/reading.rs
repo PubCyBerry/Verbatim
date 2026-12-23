@@ -264,7 +264,7 @@ fn Inspector(text: Text) -> impl IntoView {
             <div class="facts">
                 <Fact label="음성" value=value(|s| fmt::seconds(s.audio_ms)) />
                 <Fact label="전사" value=value(|s| format!("{:.2}초", fmt::secs(s.wall_ms))) />
-                <Fact label="RTF" value=value(|s| format!("{:.2}", s.rtf())) />
+                <Fact label="RTFx" value=value(|s| fmt::speed(s.audio_ms, s.wall_ms)) />
             </div>
             <Show when=move || !words().is_empty()>
                 <ul class="word-times">{words().into_iter().map(word).collect_view()}</ul>

@@ -223,11 +223,11 @@ impl Controller {
     fn on_final(&self, id: i32, result: Transcript, pcm: Vec<f32>) {
         info!(
             "Verbatim",
-            "segment #{id} status={} audio={:.2}s wall={:.2}s rtf={:.2} (mel {:.0}, enc {:.0}, dec {:.0} ms) text={}",
+            "segment #{id} status={} audio={:.2}s wall={:.2}s rtfx={:.1} (mel {:.0}, enc {:.0}, dec {:.0} ms) text={}",
             result.status_code(),
             fmt::secs(result.audio_ms),
             fmt::secs(result.wall_ms),
-            result.rtf(),
+            result.rtfx(),
             result.mel_ms,
             result.encode_ms,
             result.decode_ms,

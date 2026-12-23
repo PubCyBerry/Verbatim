@@ -95,7 +95,7 @@ impl PartialEq for Pieces {
     }
 }
 
-/// 듣는 동안에는 실행 장치를, 그 뒤에는 받아쓴 시각과 길이를 평균 RTF와 함께 보여 준다.
+/// 듣는 동안에는 실행 장치를, 그 뒤에는 받아쓴 시각과 길이를 평균 RTFx와 함께 보여 준다.
 #[component]
 fn Measured(
     at: Memo<u64>,
@@ -114,11 +114,11 @@ fn Measured(
             view! { <span>{when}</span> <span>{length}</span> }.into_any()
         }
     };
-    let rtf = move || {
+    let rtfx = move || {
         let (audio_ms, wall_ms) = totals.get();
-        (audio_ms > 0).then(|| view! { <span>{format!("RTF {:.2}", fmt::rtf(wall_ms, audio_ms))}</span> })
+        (audio_ms > 0).then(|| view! { <span>{format!("RTFx {}", fmt::speed(audio_ms, wall_ms))}</span> })
     };
-    view! { <span class="meta t-caption ink-2 num">{context} {rtf}</span> }
+    view! { <span class="meta t-caption ink-2 num">{context} {rtfx}</span> }
 }
 
 #[component]

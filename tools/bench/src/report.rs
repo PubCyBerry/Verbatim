@@ -225,7 +225,7 @@ fn print_conditions(rows: &[Row]) {
 fn print_results(rows: &[Row], missing: &[Missing]) {
     println!("\n## 속도와 전성비\n");
     println!(
-        "| 모델 | 실행 장치 | 음성 1분 전사 시간 | 실시간 대비 | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 \
+        "| 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 \
          | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |"
     );
     println!("|---|---|---:|---:|---:|---:|---:|---:|---:|");
@@ -234,7 +234,7 @@ fn print_results(rows: &[Row], missing: &[Missing]) {
             if let Some(row) = rows.iter().find(|row| row.model.id == id && row.device == device) {
                 let (encode, decode) = row.clips.get(1).map_or((0.0, 0.0), |run| (run.encode_ms, run.decode_ms));
                 println!(
-                    "| {} | {} | {:.1}초 | {:.1}배 | {:.2} W | {:.2} W | {:.1} J | {:.1} J | {} ms, {} ms |",
+                    "| {} | {} | {:.1}초 | {:.1} | {:.2} W | {:.2} W | {:.1} J | {:.1} J | {} ms, {} ms |",
                     row.model.title(),
                     device.label(),
                     row.seconds,

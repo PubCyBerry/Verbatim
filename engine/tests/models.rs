@@ -38,7 +38,7 @@ fn every_model_transcribes_the_reference_clips() {
         let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
         assert_eq!(asr.supports_words, model.word_timestamps, "{}", model.id);
         let check = check::run(&mut asr);
-        println!("{} [{}] rtf={:.2} {:?}", model.id, asr.description, check.rtf(), check.failure);
+        println!("{} [{}] rtfx={:.1} {:?}", model.id, asr.description, check.rtfx(), check.failure);
         assert!(check.passed(), "{}: {:?}", model.id, check.failure);
         tested += 1;
     }

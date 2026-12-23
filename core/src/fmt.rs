@@ -61,9 +61,15 @@ pub fn secs(ms: u64) -> f64 {
     ms as f64 / 1000.0
 }
 
-/// 처리 시간을 음성 길이로 나눈 값. 1보다 작으면 실시간보다 빠르다. 음성이 없으면 0.
-pub fn rtf(wall_ms: u64, audio_ms: u64) -> f64 {
-    if audio_ms > 0 { wall_ms as f64 / audio_ms as f64 } else { 0.0 }
+/// RTFx. 음성 길이를 처리 시간으로 나눈 값으로, 클수록 빠르다. 처리한 것이 없으면 0.
+pub fn rtfx(audio_ms: u64, wall_ms: u64) -> f64 {
+    if wall_ms == 0 { 0.0 } else { audio_ms as f64 / wall_ms as f64 }
+}
+
+/// 화면에 보여 주는 RTFx. 10보다 작을 때만 소수 첫째 자리까지 적는다.
+pub fn speed(audio_ms: u64, wall_ms: u64) -> String {
+    let rtfx = rtfx(audio_ms, wall_ms);
+    if rtfx < 9.95 { format!("{rtfx:.1}") } else { format!("{rtfx:.0}") }
 }
 
 #[cfg(test)]
@@ -89,7 +95,8 @@ mod tests {
     #[test]
     fn times_are_in_seconds() {
         assert_eq!(seconds(5432), "5.4초");
-        assert_eq!(rtf(2700, 5400), 0.5);
-        assert_eq!(rtf(100, 0), 0.0);
+        assert_eq!(rtfx(5400, 2700), 2.0);
+        assert_eq!(rtfx(100, 0), 0.0);
+        assert_eq!([speed(5400, 2700), speed(21_500, 2161), speed(21_500, 560)], ["2.0", "9.9", "38"]);
     }
 }

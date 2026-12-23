@@ -300,22 +300,22 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 ## Galaxy S25의 속도와 전성비
 
-2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 잰 결과입니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
+2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 잰 결과입니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
-| 모델 | 실행 장치 | 음성 1분 전사 시간 | 실시간 대비 | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
+| 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4배 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
-| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1배 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
-| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3배 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
-| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4배 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
-| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5배 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
-| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7배 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
-| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3배 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
-| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8배 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
-| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4배 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
-| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3배 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
-| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4배 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
-| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8배 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
+| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
+| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
+| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
+| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
+| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
+| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
+| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
 
 - 모든 모델에서 NPU가 CPU보다 빠르고 에너지를 적게 씀
 - Qwen3-ASR은 encoder만 NPU로 옮기므로 줄어드는 폭이 다른 모델보다 작음. 처리 시간의 대부분이 decoder(언어 모델)에 있음
@@ -341,7 +341,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
-- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTF 7.24(사용자 측정, 6스레드)
+- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(사용자 측정, 6스레드)
 
 ## 빌드
 
@@ -425,7 +425,7 @@ flowchart LR
 
 | 화면 | 내용 |
 |---|---|
-| 홈 | 지난 7일의 사용량, 쓰고 있는 모델과 측정값(여는 데 걸린 시간, RTF, 메모리), 최근 기록 |
+| 홈 | 지난 7일의 사용량, 쓰고 있는 모델과 측정값(여는 데 걸린 시간, RTFx, 메모리), 최근 기록 |
 | 기록 | 날짜별 목록과 찾기. 누르면 글이 열림 |
 | 사전 | 이름이나 전문 용어를 넣고 고침 |
 | 설정 | 모델, 언어, 글 다듬기, 화자 구분, 기록을 두는 기간, 고급 |
@@ -436,7 +436,7 @@ flowchart LR
 | 마이크 버튼 길게 누르기 | 누르는 동안만 받아쓰기 |
 | 녹음 막대의 버리기 | 방금 말한 글 버리기 |
 | 이어서 말하기 | 방금 받아쓴 글에 이어서 받아쓰기 |
-| 글 누르기 | 그 구간의 음성 길이, 전사 시간, RTF, 단어별 시각 보기 |
+| 글 누르기 | 그 구간의 음성 길이, 전사 시간, RTFx, 단어별 시각 보기 |
 | 글 길게 누르기 | 글을 선택해 복사 |
 | 화자의 이름 누르기 | 이름 바꾸기 |
 | 왼쪽 위의 접기 | 받아쓰기를 이어 가면서 다른 화면 보기 |
@@ -483,7 +483,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |
 | `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 
-`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTF, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
+`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTFx, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
 
 성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 도구는 [tools/bench/](tools/bench/README.md)에 있습니다.
 
@@ -504,17 +504,17 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 Android 15 x86_64 에뮬레이터(6코어, 호스트 Xeon W-2245)에 release APK를 설치하고 4스레드로 확인한 결과입니다. 전사는 "자동 시험"의 샘플로 실행했습니다.
 
-아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTF는 S25의 속도를 나타내지 않습니다.
+아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTFx는 S25의 속도를 나타내지 않습니다.
 
-| 모델 | RTF | 전사 결과 |
+| 모델 | RTFx | 전사 결과 |
 |---|---:|---|
-| Cohere Transcribe 2 Q8_0 | 0.47 | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
-| Cohere Transcribe 2 Q4_K_M | 0.32 | 위와 같음 |
-| Cohere Transcribe 2 Nano Q8_0 | 0.17 | 위와 같음 |
-| Qwen3-ASR 1.7B Q8_0 | 0.65 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
-| Qwen3-ASR 1.7B Q4_K_M | 0.48 | "플래그스태프"를 "플래그스테이프"로 적음. 나머지는 첫 행과 같음 |
-| Qwen3-ASR 0.6B Q8_0 | 0.32 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
-| Whisper large-v3-turbo Q8_0 | 1.12 | "플래그 스태프", "글랜 쿠싱", "지표면에"로 적음. 나머지는 첫 행과 같음 |
+| Cohere Transcribe 2 Q8_0 | 2.1 | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
+| Cohere Transcribe 2 Q4_K_M | 3.1 | 위와 같음 |
+| Cohere Transcribe 2 Nano Q8_0 | 5.9 | 위와 같음 |
+| Qwen3-ASR 1.7B Q8_0 | 1.5 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
+| Qwen3-ASR 1.7B Q4_K_M | 2.1 | "플래그스태프"를 "플래그스테이프"로 적음. 나머지는 첫 행과 같음 |
+| Qwen3-ASR 0.6B Q8_0 | 3.1 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
+| Whisper large-v3-turbo Q8_0 | 0.9 | "플래그 스태프", "글랜 쿠싱", "지표면에"로 적음. 나머지는 첫 행과 같음 |
 
 FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(united states geological survey, glen cushing)를 빼면 띄어쓰기만 다릅니다.
 

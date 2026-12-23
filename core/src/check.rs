@@ -67,8 +67,8 @@ impl DeviceCheck {
         self.failure.is_none()
     }
 
-    pub fn rtf(&self) -> f64 {
-        fmt::rtf(self.wall_ms, self.audio_ms)
+    pub fn rtfx(&self) -> f64 {
+        fmt::rtfx(self.audio_ms, self.wall_ms)
     }
 }
 
@@ -155,9 +155,9 @@ mod tests {
     }
 
     #[test]
-    fn rtf_is_wall_time_over_audio_length() {
-        assert_eq!(DeviceCheck { failure: None, audio_ms: 5400, wall_ms: 2700 }.rtf(), 0.5);
-        assert_eq!(DeviceCheck::failed("x").rtf(), 0.0);
+    fn rtfx_is_audio_length_over_wall_time() {
+        assert_eq!(DeviceCheck { failure: None, audio_ms: 5400, wall_ms: 2700 }.rtfx(), 2.0);
+        assert_eq!(DeviceCheck::failed("x").rtfx(), 0.0);
         assert!(!DeviceCheck::failed("x").passed());
     }
 }
