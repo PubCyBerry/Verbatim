@@ -34,6 +34,8 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- --deny warnings
+cargo clippy --locked --package verbatim-ui --target wasm32-unknown-unknown -- --deny warnings
+cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings
 cargo test --locked --workspace
 cargo xtask apk
 ```

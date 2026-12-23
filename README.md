@@ -76,6 +76,8 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 위쪽 줄의 지구 모양 누르기 | 다음 키보드로 바꿈. 쓰는 키보드가 둘 이상일 때만 보임 |
 | 커서 옮기기 | 조합하던 글과 중간 결과를 보이는 대로 확정함 |
 
+키보드는 이 앱의 입력란에 있는 글을 읽지 않습니다. 그래서 앱의 찾기나 사전에서 쓸 때는 마침표를 문장 부호로 바꾸지 않고, 받아쓴 뒤의 "지우기"도 나오지 않습니다.
+
 비밀번호와 숫자를 적는 입력란에서는 자판이 먼저 열리고, 그 밖의 입력란에서는 마지막에 쓴 판이 열립니다. 비밀번호와 앱이 기록하지 말라고 표시한 입력란에서는 받아쓴 글을 기록에 남기지 않고 낱말도 배우지 않습니다.
 
 키보드의 화면은 입력란을 누를 때마다 바로 나타나야 하므로 WebView를 쓰지 않습니다. Rust 코드가 Android의 View 하나에 직접 그립니다. 화면의 구성(`core/src/keyboard/`)과 자판의 로직(`core/src/keys/`)은 Android에 의존하지 않아서, PC에서 시험하고 다음 명령으로 여러 화면 크기의 모습을 HTML 파일로 볼 수 있습니다.
@@ -126,9 +128,9 @@ Android는 앱이 가려지면 마이크 입력을 끊고 잠시 뒤 프로세�
 | 구간이 확정될 때 | 구조를 뺀 전부. 음성 키보드는 입력란에 넣은 글을 다시 고치지 않으므로 여러 줄 입력란이면 구조도 정함 |
 | 받아쓰기가 끝났을 때 | 전부. 말한 그대로의 글에서 다시 시작해, 앞 구간의 말을 뒤 구간에서 고친 것과 여러 구간에 걸친 목록까지 찾음. 화자가 여러 명이면 한 사람이 이어 말한 구간끼리만 봄. 음성 키보드의 기록에는 하지 않음 |
 
-검색어를 적는 입력란에서는 구조를 정하지 않고, 비밀번호 입력란에서는 아무것도 고치지 않습니다. 고친 구간에는 말한 그대로의 글과 고친 곳의 목록이 함께 저장됩니다. 시험 자료는 `core/tests/refine/`에 있고, `cargo run -p verbatim-core --example refine`으로 글을 넣어 결과를 볼 수 있습니다.
+검색어를 적는 입력란에서는 구조를 정하지 않고, 비밀번호 입력란에서는 이 규칙을 쓰지 않습니다. 사전의 단어로 고치는 것과 모델의 clean 모드는 입력란과 상관없이 적용됩니다. 고친 구간에는 말한 그대로의 글과 고친 곳의 목록이 함께 저장됩니다. 시험 자료는 `core/tests/refine/`에 있고, `cargo run -p verbatim-core --example refine`으로 글을 넣어 결과를 볼 수 있습니다.
 
-구간마다 말한 그대로의 글로 되돌릴 수 있습니다. 되돌린 구간은 기록에 저장되고 전체를 다시 다듬을 때도 그대로 둡니다.
+글을 눌러 여는 패널의 "말한 그대로 쓰기"로 구간마다 말한 그대로의 글로 되돌리고, "다듬은 글 쓰기"로 다시 다듬은 글을 쓸 수 있습니다. 이 구간 때문에 고쳤던 다른 구간의 글도 함께 바뀝니다. 되돌린 구간은 기록에 저장되고 전체를 다시 다듬을 때도 그대로 둡니다.
 
 맞게 적힌 글을 틀리게 바꾸지 않도록 사전은 다음과 같은 말만 고칩니다.
 
@@ -155,7 +157,7 @@ Whisper와 Qwen3-ASR은 전사할 때 참고할 단어를 받을 수 있어서 �
 | 저장하는 것 | 글, 다듬기 전의 글, 단어 타임스탬프, 화자, 측정값, 음성 키보드의 자판이 제안할 배운 낱말(`learned.json`). 음성은 저장하지 않음 |
 | 두는 기간 | 계속, 30일, 7일, 24시간, 남기지 않음 가운데 선택. 기본값은 계속. 기간이 지나 기록을 지워도 배운 낱말은 남음 |
 | 지우기 | 지운 직후의 알림에서 되돌릴 수 있음. "모두 지우기"는 사용량과 배운 낱말까지 지우고 되돌릴 수 없음 |
-| 배운 낱말 | 받아쓴 글을 기록으로 저장할 때 그 글의 낱말을 배움. 버린 글과 기록하지 않는 입력란의 글에서는 배우지 않음. 기록 하나를 지워도 남고, 설정의 "배운 낱말 지우기"로 따로 지움. 두는 기간을 "남기지 않음"으로 바꾸면 배운 낱말을 지우고 더 배우지 않음 |
+| 배운 낱말 | 받아쓴 글을 기록으로 저장할 때 그 글의 낱말을 배움. 자판으로 적은 낱말은 두 번째로 적을 때부터 글자로 저장하고, 처음에는 알아볼 수 없는 해시만 남김. 버린 글과 기록하지 않는 입력란의 글에서는 배우지 않음. 기록 하나를 지워도 남고, 설정의 "배운 낱말 지우기"로 따로 지움. 두는 기간을 "남기지 않음"으로 바꾸면 배운 낱말을 지우고 더 배우지 않음 |
 | 홈의 사용량 | 받아쓴 시간과 글자 수. 기록을 하나씩 지우거나 남기지 않아도 숫자는 남음 |
 
 ## 단어 타임스탬프
@@ -237,7 +239,7 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-Cohere Transcribe 2 계열과 Silero VAD는 직접 만든 추론 엔진 `nn/`으로, Whisper와 Qwen3-ASR과 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+Cohere Transcribe 2 계열과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, Whisper와 Qwen3-ASR과 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 `nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -280,7 +282,7 @@ NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그�
 | patch | 내용 |
 |---|---|
 | `0001` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text`. 앱은 부르지 않음 |
-| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 뒤의 것은 앱이 부르지 않음 |
+| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 뒤의 것은 자동 시험의 `--ez oldEngine true`에서만 씀 |
 | `0003` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 | `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder` |
 
@@ -489,7 +491,7 @@ flowchart LR
 | 홈 | 지난 7일의 사용량, 쓰고 있는 모델과 측정값(여는 데 걸린 시간, RTFx, 메모리), 최근 기록 |
 | 기록 | 날짜별 목록과 찾기. 누르면 글이 열림 |
 | 사전 | 이름이나 전문 용어를 넣고 고침 |
-| 설정 | 모델, 언어, 글 다듬기, 화자 구분, 음성 키보드, 끝 마침표 빼기, 배운 낱말 지우기, 기록을 두는 기간, 모두 지우기, 고급 |
+| 설정 | 모델, 언어, 글 다듬기, 화자 구분, 음성 키보드, 숫자 줄, 끝 마침표 빼기, 배운 낱말 지우기, 기록을 두는 기간, 모두 지우기, 고급 |
 
 | 조작 | 동작 |
 |---|---|
@@ -497,7 +499,8 @@ flowchart LR
 | 마이크 버튼 길게 누르기 | 누르는 동안만 받아쓰기 |
 | 녹음 막대의 버리기 | 방금 말한 글 버리기 |
 | 이어서 말하기 | 방금 받아쓴 글에 이어서 받아쓰기 |
-| 글 누르기 | 그 구간의 음성 길이, 전사 시간, RTFx, 단어별 시각 보기 |
+| 글 누르기 | 그 구간의 음성 길이, 전사 시간, RTFx, 단어별 시각 보기. 다듬은 구간이면 말한 그대로의 글도 나오고, "말한 그대로 쓰기"로 되돌림 |
+| 글 위의 측정값 누르기 | 글 전체를 말한 그대로 보기, 다시 누르면 다듬은 글 보기. 고친 곳이 있을 때만 나오고 저장한 글은 바뀌지 않음 |
 | 글 길게 누르기 | 글을 선택해 복사 |
 | 화자의 이름 누르기 | 이름 바꾸기 |
 | 왼쪽 위의 접기 | 받아쓰기를 이어 가면서 다른 화면 보기 |
@@ -508,6 +511,7 @@ flowchart LR
 |---|---|
 | 글 다듬기 | 위 "글 다듬기와 사전" |
 | 화자 구분 | 위 "화자 구분". 끄면 모델을 닫음 |
+| 숫자 줄 | 음성 키보드의 글자 판 맨 위에 숫자를 둠. 기본값은 꺼짐 |
 | 끝 마침표 빼기 | 위 "음성 키보드"의 대화 앱에 말하기. 끄면 마침표를 남김 |
 | 배운 낱말 지우기 | 위 "기록". 배운 낱말이 있을 때만 나옴 |
 | 이 기기에 두는 기간 | 위 "기록" |
@@ -561,11 +565,12 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | 검사 | 명령 | 확인하는 것 |
 |---|---|---|
 | 형식과 lint | `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- --deny warnings` | 경고 없음 |
+| 다른 target의 lint | `cargo clippy --locked --package verbatim-ui --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 화면과 Android에서만 컴파일되는 코드에 경고 없음 |
 | 단위 시험 | `cargo test --locked --workspace` | 구간 분할, 중간 결과의 규칙, 화자별 글 나누기, NPU 결과 검증의 기준, 설정과 검증 결과의 저장, 파일 받기, 측정과 변환 도구 |
 | 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
 | NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | 위 "NPU 실행"의 시뮬레이터 표 |
 
-모델 파일이 필요 없는 두 검사와 APK 빌드는 PR마다 CI가 실행합니다.
+모델 파일이 필요 없는 앞의 세 검사와 APK 빌드는 PR마다 CI가 실행합니다.
 
 ### 에뮬레이터에서 확인한 동작
 
@@ -604,7 +609,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 ### 검증하지 못한 것
 
-- S25의 화면과 실제 마이크. S25에서는 자동 시험과 성능 측정만 실행했습니다. v0.6.1 뒤의 개발 빌드로는 Cohere Transcribe 2 Nano의 encoder를 NPU에서 실행해 64.5초 음성을 실시간으로 받아쓰는 것까지 확인했고, 그때 단어 타임스탬프와 화자 구분은 껐습니다. 화면을 잠근 채 마이크로 받아쓰는 것은 확인하지 않았습니다.
+- S25의 화면과 실제 마이크. S25에서는 자동 시험과 성능 측정만 실행했습니다. v0.6.1 뒤의 개발 빌드로는 Cohere Transcribe 2 Nano의 encoder를 NPU에서 실행해, 마이크 대신 넣은 64.5초 음성을 실시간으로 끝까지 받아쓰는 것을 확인했습니다. 단어 타임스탬프와 화자 구분을 켰을 때와 껐을 때, 홈으로 나갔을 때와 화면을 잠갔을 때를 확인했습니다. 화면을 잠근 채 마이크로 받아쓰는 것은 확인하지 않았습니다.
 - S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "모델"의 오류율은 transcribe.cpp의 측정값입니다.
 - 성능 측정의 반복. Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
@@ -657,7 +662,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
 | Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
 | transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |
-| Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`) |
+| Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`). GGUF는 v0.6.1 태그의 `app/src/main/assets/silero-vad-v6.2-F32.gguf`(SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6`) |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |

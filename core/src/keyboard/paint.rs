@@ -25,7 +25,7 @@ impl Color {
     }
 }
 
-/// 화면의 색. 이름과 값은 `ui/style.css`의 토큰을 따른다.
+/// 화면의 색. 이름은 `ui/style.css`의 토큰을 따르고, 값은 키가 바탕과 구별되도록 따로 정한 것이 있다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub canvas: Color,
