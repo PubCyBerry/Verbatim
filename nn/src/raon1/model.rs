@@ -12,6 +12,7 @@ use crate::{
     generate::{Insert, Model},
     gguf::{Gguf, Table},
     kernels::{Matrix, Pool, Shared, Worker, vec},
+    prefix::Saved,
 };
 
 /// 행렬곱 하나를 스레드에 나누는 단위(출력의 수). 출력이 적은 행렬은 더 잘게 나눈다.
@@ -301,6 +302,14 @@ impl Model for Raon1 {
 
     fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
+    }
+
+    fn save_state(&self, out: &mut Vec<u8>) {
+        self.state.save(out);
+    }
+
+    fn load_state(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.state.load(len, saved)
     }
 
     fn trim(&mut self) {

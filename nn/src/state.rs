@@ -3,6 +3,8 @@
 //! 모든 토큰을 읽는 층의 key와 value는 모두 남긴다. 창만 읽는 층의 key와 value, 합성곱의 입력은 마지막 몇 토큰만 읽으므로 그만큼만
 //! 남긴다. 남긴 것보다 멀리 되돌릴 때는 [`State::mark`]로 저장해 둔 자리나 처음으로 간다.
 
+use crate::prefix::{Saved, put_floats, put_halves};
+
 /// 언제나 되돌릴 수 있는 토큰의 수.
 pub const REWIND: usize = 32;
 /// 한 번에 계산하는 토큰의 수.
@@ -208,6 +210,48 @@ impl State {
         // 저장해 둔 자리 앞으로 갔으면 그 뒤의 key와 value가 바뀌므로 다시 쓸 수 없다.
         self.mark = self.mark.take().filter(|mark| mark.len <= self.len);
         self.len
+    }
+
+    /// 방금 [`mark`](Self::mark)한 자리의 상태를 쓴다.
+    pub fn save(&self, out: &mut Vec<u8>) {
+        let mark = self.mark.as_ref().filter(|mark| mark.len == self.len).expect("the state is marked here");
+        for values in [&self.keys, &self.values] {
+            for part in values.chunks_exact((self.room * self.full.width).max(1)) {
+                put_halves(out, &part[..self.len * self.full.width]);
+            }
+        }
+        put_halves(out, &mark.keys);
+        put_halves(out, &mark.values);
+        put_floats(out, &mark.inputs);
+    }
+
+    /// [`save`](Self::save)가 쓴, 토큰 `len`개를 읽은 상태를 올린다.
+    pub fn load(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.clear();
+        self.reserve_full(len);
+        self.reserve(0);
+        for values in [&mut self.keys, &mut self.values] {
+            for part in values.chunks_exact_mut((self.room * self.full.width).max(1)) {
+                saved.halves(&mut part[..len * self.full.width])?;
+            }
+        }
+        let size = |parts: usize, keep: usize, width: usize| parts * keep * width;
+        let (keys, inputs) = (&self.recent_keys, &self.inputs);
+        let mut mark = Mark {
+            len,
+            keys: vec![0; size(keys.parts, keys.keep, keys.width)],
+            values: vec![0; size(keys.parts, keys.keep, keys.width)],
+            inputs: vec![0.0; size(inputs.parts, inputs.keep, inputs.width)],
+        };
+        saved.halves(&mut mark.keys)?;
+        saved.halves(&mut mark.values)?;
+        saved.floats(&mut mark.inputs)?;
+        saved.end()?;
+        self.recent_keys.restore(Some(&mark.keys));
+        self.recent_values.restore(Some(&mark.values));
+        self.inputs.restore(Some(&mark.inputs));
+        (self.len, self.extra, self.mark) = (len, 0, Some(mark));
+        Some(())
     }
 
     /// 메모리를 돌려주고 처음으로 간다.

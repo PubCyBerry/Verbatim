@@ -4,7 +4,7 @@
 //! 올 것 같은 토큰을 함께 넣고, decoder가 고른 토큰과 같은 데까지 한 번에 받아들인다. 다르면 거기서부터 decoder가 고른
 //! 토큰으로 이어 가므로 결과는 초안과 상관없이 하나씩 실행한 것과 같다.
 
-use crate::kernels::Pool;
+use crate::{kernels::Pool, prefix::Saved};
 
 /// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
 #[derive(Clone, Copy)]
@@ -58,6 +58,13 @@ pub trait Model {
     /// 지금 자리를 저장한다. 멀리 되돌릴 때 [`truncate`](Self::truncate)가 처음 대신 이 자리로 온다. 어디로든 되돌릴 수 있는
     /// 모델은 할 일이 없다.
     fn mark(&mut self) {}
+
+    /// 방금 [`mark`](Self::mark)한 자리의 상태를 `out`에 이어 쓴다.
+    fn save_state(&self, out: &mut Vec<u8>);
+
+    /// [`save_state`](Self::save_state)가 쓴 상태를 올린다. 토큰 `len`개를 읽고 [`mark`](Self::mark)한 것과 같아진다. 내용이 맞지
+    /// 않으면 `None`이고 상태는 비어 있다.
+    fn load_state(&mut self, len: usize, saved: &mut Saved) -> Option<()>;
 
     /// 계산에 쓰는 메모리를 돌려준다. 상태도 비운다.
     fn trim(&mut self);

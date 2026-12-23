@@ -7,6 +7,7 @@ use memmap2::Mmap;
 use crate::{
     Error, Result,
     kernels::{Matrix, Packing, Pool, Source},
+    prefix::Place,
     store::{Store, Unsaved},
 };
 
@@ -161,6 +162,11 @@ impl Gguf {
         let loaded = load(pool);
         store.end(loaded.is_ok());
         loaded
+    }
+
+    /// 읽어 둔 지시문의 상태를 두는 곳. 가중치를 두는 폴더가 없으면 `None`.
+    pub(crate) fn place(&self) -> Option<Place<'_>> {
+        self.store.as_ref().map(|store| store.place())
     }
 
     /// 파일에 없어서 메모리에 놓은 가중치. 한 번만 돌려준다.

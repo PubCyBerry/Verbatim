@@ -6,6 +6,7 @@ use crate::{
     generate::{Insert, Model, SCORED},
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, vec},
+    prefix::{Saved, put_halves},
 };
 
 #[derive(Clone, Debug)]
@@ -347,6 +348,28 @@ impl Model for Decoder {
 
     fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
+    }
+
+    /// 음성을 읽는 attention의 상태는 저장하지 않는다.
+    fn save_state(&self, out: &mut Vec<u8>) {
+        for values in [&self.self_keys, &self.self_values] {
+            for part in values.chunks_exact((self.room * self.config.head_width).max(1)) {
+                put_halves(out, &part[..self.len * self.config.head_width]);
+            }
+        }
+    }
+
+    fn load_state(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.len = 0;
+        self.reserve(len);
+        for values in [&mut self.self_keys, &mut self.self_values] {
+            for part in values.chunks_exact_mut(self.room * self.config.head_width) {
+                saved.halves(&mut part[..len * self.config.head_width])?;
+            }
+        }
+        saved.end()?;
+        self.len = len;
+        Some(())
     }
 
     fn trim(&mut self) {

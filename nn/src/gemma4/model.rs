@@ -10,6 +10,7 @@ use crate::{
     generate::{Insert, Model, SCORED},
     gguf::{Gguf, Table},
     kernels::{Matrix, Pool, Shared, Worker, vec},
+    prefix::Saved,
     state::{BATCH, Cache, Part, REWIND, State},
 };
 
@@ -263,6 +264,14 @@ impl Model for Gemma4 {
 
     fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[row(index, self.config.vocab)]
+    }
+
+    fn save_state(&self, out: &mut Vec<u8>) {
+        self.state.save(out);
+    }
+
+    fn load_state(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.state.load(len, saved)
     }
 
     fn trim(&mut self) {

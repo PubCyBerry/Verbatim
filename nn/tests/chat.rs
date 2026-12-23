@@ -1,6 +1,7 @@
 //! 언어 모델에 묻고 답을 받는 시험. 모델이 저장소 밖에 있어서 따로 실행한다. 파일이 없는 모델이 있으면 실패한다.
 //!
 //! 대화 형식의 기준 토큰은 `nn/tests/chat/<모델>.json`에 있고, 제작사의 chat template을 transformers 5.27.1로 실행한 것이다.
+//! Qwen3의 마지막 대화만은 공식 형식이 지우는 보기의 생각을 남겨 만들었다.
 //!
 //! 답의 기준값은 `models/nn-ref/`에 있고, GGUF의 가중치를 f32로 되돌려 transformers로 계산한 것이다.
 //!
@@ -12,6 +13,7 @@ use std::{
     cell::Cell,
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use serde_json::Value;
@@ -75,7 +77,7 @@ fn turn(value: &Value) -> Turn<'_> {
     match value[0].as_str().unwrap() {
         "system" => Turn::System(text),
         "user" => Turn::User(text),
-        _ => Turn::Assistant { thought: "", text },
+        _ => Turn::Assistant { thought: value[2].as_str().unwrap_or_default(), text },
     }
 }
 
@@ -196,6 +198,90 @@ fn the_answer_depends_only_on_the_question() {
             same(&mut chat, 0, &questions[0]);
             same(&mut chat, 4, &questions[4]);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+const EVERY_MODEL: [(&str, &str); 4] = [
+    MODELS[0],
+    MODELS[1],
+    ("gemma4", "gemma-4-E2B-gguf/gemma-4-E2B_q4_0-it.gguf"),
+    ("raon1", "raon-1-nano-gguf/raon-1-nano-Q4_K_M.gguf"),
+];
+
+/// 저장해 둔 지시문의 상태로 시작한 답은 지시문을 처음부터 읽은 답과 같다.
+#[test]
+#[ignore = "needs model files"]
+fn a_saved_instruction_gives_the_same_answers() {
+    // 창 attention이 읽는 것보다 긴 지시문.
+    let long = "Keep every name, number and date exactly as it is written. ".repeat(60);
+    let fixed = [Turn::System(&long), FIXED[1], FIXED[2]];
+    let user = format!("글: {SOURCE}\n지시: 존댓말로 바꿔 줘");
+    let turns = [&fixed[..], &[Turn::User(&user)]].concat();
+    let never = || false;
+    for (name, file) in EVERY_MODEL {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-prefix"));
+        let _ = fs::remove_dir_all(&dir);
+        let prefixes = || {
+            let files = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path());
+            files.filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("prefix-")).collect::<Vec<_>>()
+        };
+        let answers = |chat: &mut Chat| {
+            [None, Some(24)].map(|thinking| {
+                let started = Instant::now();
+                assert!(chat.prepare(&fixed, thinking.is_some(), &never).unwrap());
+                let prepared = started.elapsed().as_millis();
+                let sampling = Some(Sampling::GREEDY);
+                let question = Question {
+                    turns: &turns,
+                    fixed: fixed.len(),
+                    thinking,
+                    source: SOURCE,
+                    limit: None,
+                    sampling,
+                    seed: 0,
+                };
+                let (answer, ..) = ask(chat, &question, &never);
+                println!(
+                    "{name}: prepared in {prepared} ms, {} prompt tokens, {:?}",
+                    answer.tokens.prompt, answer.text
+                );
+                (answer.thought, answer.text, answer.stop)
+            })
+        };
+        let expected = answers(&mut open(file, None));
+        let mut chat = open(file, Some(&dir));
+        if let Some(unsaved) = chat.unsaved() {
+            unsaved.save().unwrap();
+        }
+        assert_eq!(answers(&mut chat), expected);
+        drop(chat);
+        let saved = prefixes();
+        println!("{name}: {:?} bytes", saved.iter().map(|path| path.metadata().unwrap().len()).collect::<Vec<_>>());
+        assert!(!saved.is_empty());
+        let times = |paths: &[PathBuf]| {
+            paths.iter().map(|path| path.metadata().unwrap().modified().unwrap()).collect::<Vec<_>>()
+        };
+        let before = times(&saved);
+
+        // 다시 열면 저장한 것을 올린다. 메모리를 돌려준 뒤에도 그렇다.
+        let mut chat = open(file, Some(&dir));
+        assert_eq!(answers(&mut chat), expected);
+        chat.trim();
+        assert_eq!(answers(&mut chat), expected);
+        assert!(times(&saved).iter().zip(&before).all(|(now, before)| now > before), "the files were not used");
+        chat.trim();
+
+        // 깨진 파일은 쓰지 않고 다시 만든다.
+        for path in &saved {
+            let mut bytes = fs::read(path).unwrap();
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 1;
+            fs::write(path, bytes).unwrap();
+        }
+        assert_eq!(answers(&mut chat), expected);
+        assert_eq!(prefixes().len(), saved.len());
+        drop(chat);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

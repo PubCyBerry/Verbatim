@@ -8,6 +8,7 @@ use crate::{
     generate::{Insert, Model},
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, depthwise_conv1d, vec},
+    prefix::Saved,
     state::{BATCH, Cache, Part, REWIND, State},
 };
 
@@ -245,6 +246,14 @@ impl Model for Lfm3 {
 
     fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
+    }
+
+    fn save_state(&self, out: &mut Vec<u8>) {
+        self.state.save(out);
+    }
+
+    fn load_state(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.state.load(len, saved)
     }
 
     fn trim(&mut self) {

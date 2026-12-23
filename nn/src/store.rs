@@ -33,6 +33,7 @@ use crate::{
     Result,
     gguf::Reader,
     kernels::{LAYOUT, Matrix, Packing, Pool, Shared},
+    prefix::{self, Place},
 };
 
 const MAGIC: &[u8; 8] = b"VERBPCK2";
@@ -96,6 +97,11 @@ impl Store {
     pub(crate) fn open(model: &Path, dir: &Path) -> io::Result<Self> {
         let stamp = stamp(model)?;
         Ok(Self { model: model.to_owned(), dir: dir.to_owned(), stamp, while_loading: false, state: Mutex::default() })
+    }
+
+    /// 읽어 둔 지시문의 상태를 두는 곳.
+    pub(crate) fn place(&self) -> Place<'_> {
+        Place { dir: &self.dir, stamp: &self.stamp }
     }
 
     pub(crate) fn save_while_loading(&mut self) {
@@ -220,7 +226,8 @@ pub fn clean(model: &Path, dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.path();
         let known = PARTS.iter().any(|part| file == path(dir, part));
-        if !known || !stamp.as_ref().is_some_and(|stamp| is_current(&file, stamp)) {
+        let usable = |stamp: &String| (known && is_current(&file, stamp)) || prefix::is_current(&file, stamp);
+        if !stamp.as_ref().is_some_and(usable) {
             let _ = fs::remove_file(file);
         }
     }
@@ -484,7 +491,7 @@ fn join(digest: u64, part: u64) -> u64 {
 }
 
 /// 내용이 바뀌었는지 알아내는 값. 잘못 쓰이거나 상한 파일을 찾는 용도이고, 일부러 고친 것은 막지 않는다.
-fn digest(bytes: &[u8], pool: &mut Pool) -> u64 {
+pub(crate) fn digest(bytes: &[u8], pool: &mut Pool) -> u64 {
     let mut parts = vec![0; bytes.len().div_ceil(PART)];
     let out = Shared::new(&mut parts);
     pool.run(&|worker| {
@@ -498,7 +505,7 @@ fn digest(bytes: &[u8], pool: &mut Pool) -> u64 {
     parts.into_iter().fold(SEED, join)
 }
 
-fn digest_part(bytes: &[u8]) -> u64 {
+pub(crate) fn digest_part(bytes: &[u8]) -> u64 {
     let mut lanes = [1, 2, 3, 4].map(|lane: u64| SEED.wrapping_mul(lane));
     let mut add = |words: &[[u8; 8]; 4]| {
         for (lane, word) in lanes.iter_mut().zip(words) {

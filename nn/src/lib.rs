@@ -11,6 +11,7 @@
 //! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
 //! - [`whisper`]: OpenAI Whisper
 //! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
+//! - [`prefix`]: 읽어 둔 지시문의 상태를 저장하는 파일
 //! - [`qwen3`]: Qwen3 언어 모델
 //! - [`lfm3`]: LFM3 계열의 언어 모델
 //! - [`raon1`]: Raon-1 nano 언어 모델
@@ -29,6 +30,7 @@ pub mod gguf;
 pub mod history;
 pub mod kernels;
 pub mod lfm3;
+pub mod prefix;
 pub mod qwen;
 pub mod qwen3;
 pub mod raon1;

@@ -19,7 +19,7 @@ use crate::{
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
-    lfm3, qwen3, raon1,
+    lfm3, prefix, qwen3, raon1,
     refine::SourceDraft,
     store::{self, Unsaved},
     text::unicode::major_class,
@@ -42,7 +42,7 @@ pub enum Turn<'a> {
     User(&'a str),
     /// 모델의 답. 보기로 넣은 답과 앞서 받은 답이 모두 여기에 든다.
     Assistant {
-        /// 답하기 전에 한 생각. 없으면 비운다. 앞 차례의 생각을 읽지 않는 모델은 무시한다.
+        /// 답하기 전에 한 생각. 없으면 비운다. 앞 차례의 생각을 읽지 않는 모델은 보기의 생각만 읽는다.
         thought: &'a str,
         text: &'a str,
     },
@@ -115,8 +115,8 @@ pub struct Tokens {
 
 /// 모델마다 다른 tokenizer와 대화의 형식.
 pub trait Format: Send {
-    /// `turns`를 토큰으로 바꿔 `out`에 더한다. `first`이면 대화의 맨 앞이므로 글의 시작을 나타내는 토큰도 넣는다. `thinking`은
-    /// 이 대화에서 생각을 켰는지 여부다.
+    /// `turns`를 토큰으로 바꿔 `out`에 더한다. `first`이면 대화의 맨 앞, 곧 지시문과 보기이므로 글의 시작을 나타내는
+    /// 토큰도 넣는다. `thinking`은 이 대화에서 생각을 켰는지 여부다.
     ///
     /// 나눠서 바꾼 것을 이으면 한 번에 바꾼 것과 같아야 한다.
     fn write(&self, turns: &[Turn], first: bool, thinking: bool, out: &mut Vec<u32>);
@@ -193,7 +193,7 @@ impl Chat {
         self.gguf.unsaved()
     }
 
-    /// 바뀌지 않는 앞부분을 미리 읽는다. 하지 않아도 [`answer`](Self::answer)가 읽는다. 도중에 멈추면 false를 돌려준다.
+    /// 바뀌지 않는 앞부분을 미리 읽는다. 가중치를 두는 폴더가 있으면 읽은 상태를 저장하고, 다음에 열었을 때는 그것을 올린다. 하지 않아도 [`answer`](Self::answer)가 읽는다. 도중에 멈추면 false를 돌려준다.
     pub fn prepare(&mut self, turns: &[Turn], thinking: bool, aborted: &dyn Fn() -> bool) -> Result<bool> {
         let mut fixed = Vec::new();
         self.format.write(turns, true, thinking, &mut fixed);
@@ -297,12 +297,38 @@ impl Chat {
             return true;
         }
         self.fixed.clear();
+        if !self.fed.starts_with(&fixed) && self.load_fixed(&fixed) {
+            self.fixed = fixed;
+            return true;
+        }
         if !self.read(&fixed, aborted) {
             return false;
         }
         self.model.mark();
+        // 남은 자리가 앞부분의 끝이 아니면 저장하지 않는다.
+        if let Some(place) = self.gguf.place().filter(|_| self.model.len() == fixed.len()) {
+            prefix::write(place, &fixed, &mut self.pools.many, |out| self.model.save_state(out));
+        }
         self.fixed = fixed;
         true
+    }
+
+    /// 저장해 둔 앞부분의 상태를 올린다.
+    fn load_fixed(&mut self, fixed: &[u32]) -> bool {
+        let Some(place) = self.gguf.place() else { return false };
+        let model = &mut self.model;
+        let mut touched = false;
+        let loaded = prefix::read(place, fixed, &mut self.pools.many, |saved| {
+            touched = true;
+            model.load_state(fixed.len(), saved)
+        });
+        if loaded {
+            self.fed = fixed.to_vec();
+        } else if touched {
+            self.model.trim();
+            self.fed.clear();
+        }
+        loaded
     }
 
     /// 상태를 `tokens`와 같게 한다. 앞에서 읽은 것과 같은 부분은 다시 계산하지 않는다. 도중에 멈추면 false.

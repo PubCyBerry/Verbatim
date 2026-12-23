@@ -5,6 +5,7 @@
 //! 자리나 처음으로 간다.
 
 use super::{config::Config, linear::Update};
+use crate::prefix::{Saved, put_floats, put_halves};
 
 /// 언제나 되돌릴 수 있는 토큰의 수.
 pub const REWIND: usize = 16;
@@ -189,6 +190,34 @@ impl State {
     fn input_at(&self, layer: usize, token: usize) -> std::ops::Range<usize> {
         let (row, size) = (layer * self.inputs_kept + token % self.inputs_kept, self.sizes.input());
         row * size..(row + 1) * size
+    }
+
+    /// 방금 [`mark`](Self::mark)한 자리의 상태를 쓴다.
+    pub fn save(&self, out: &mut Vec<u8>) {
+        let mark = self.mark.as_ref().filter(|mark| mark.len == self.len).expect("the state is marked here");
+        for layer in self.keys.chunks_exact((self.room * self.sizes.kept).max(1)) {
+            put_halves(out, &layer[..self.len * self.sizes.kept]);
+        }
+        put_floats(out, &mark.live);
+        put_floats(out, &mark.inputs);
+    }
+
+    /// [`save`](Self::save)가 쓴, 토큰 `len`개를 읽은 상태를 올린다.
+    pub fn load(&mut self, len: usize, saved: &mut Saved) -> Option<()> {
+        self.clear();
+        self.reserve(len);
+        let s = self.sizes;
+        for layer in self.keys.chunks_exact_mut((self.room * s.kept).max(1)) {
+            saved.halves(&mut layer[..len * s.kept])?;
+        }
+        let mut mark =
+            Mark { len, live: vec![0.0; self.live.len()], inputs: vec![0.0; s.linear_layers * s.before * s.input()] };
+        saved.floats(&mut mark.live)?;
+        saved.floats(&mut mark.inputs)?;
+        saved.end()?;
+        self.mark = Some(mark);
+        self.restore();
+        Some(())
     }
 
     /// 메모리를 돌려주고 처음으로 간다.
