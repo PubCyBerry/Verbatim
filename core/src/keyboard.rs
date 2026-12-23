@@ -12,6 +12,8 @@ mod scene_tests;
 pub mod spacing;
 pub mod swap;
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use self::spacing::{Around, Style};
@@ -293,7 +295,12 @@ pub struct Typing {
     composed: String,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
+    /// 먼저 보여 준 `typed`와 `composed`. 새것부터 [`EARLIER`]개까지 있다.
+    earlier: VecDeque<(String, String)>,
 }
+
+/// 화면을 돌리는 동안 앱이 옛 화면에 있던 글을 새 화면으로 옮긴다. 그 뒤에 옛 화면에 넣은 결과의 수보다 넉넉해야 한다.
+const EARLIER: usize = 8;
 
 #[derive(Debug)]
 struct Waiting {
@@ -412,7 +419,23 @@ impl Typing {
             return Some(self.reopen(field, reading, next));
         }
         if !kept(&self.typed) {
-            return None;
+            // 앱이 옛 화면의 글을 옮긴 뒤에 온 결과는 옛 화면에 들어갔다. 새 화면의 글을 지금까지 말한 글로 바꾼다.
+            let (typed, composed) = self.earlier.iter().find(|(typed, composed)| {
+                let text = format!("{typed}{composed}");
+                !text.is_empty() && self.typed.starts_with(typed.as_str()) && is_after(before, &text, self.origin)
+            })?;
+            let (known, composed) = (typed.len(), composed.clone());
+            (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
+            (self.style, self.chat, self.loose) = (field.style, field.chat, false);
+            // 손으로 조합하던 글도 확정한다. 그 글은 아래에서 함께 넣는다.
+            self.finish_hand();
+            let edits = [
+                Edit::Retake(composed),
+                Edit::Commit(self.typed[known..].to_owned()),
+                Edit::Compose(self.composed.clone()),
+            ];
+            let empty = |edit: &Edit| matches!(edit, Edit::Retake(text) | Edit::Commit(text) | Edit::Compose(text) if text.is_empty());
+            return Some(edits.into_iter().filter(|edit| !empty(edit)).collect());
         }
         // 앱이 화면을 다시 만드는 사이에 보낸 글이 옛 입력란으로 가서 없어졌다. 말한 글이 바뀔 때 다시 넣는다.
         self.composed.clear();
@@ -609,6 +632,7 @@ impl Typing {
         self.around.before.truncate(rest);
         self.around.push(text);
         text.clone_into(&mut self.typed);
+        self.earlier.clear();
         self.held = held;
     }
 
@@ -637,6 +661,7 @@ impl Typing {
         self.around = around.into();
         self.origin = self.around.before.chars().last();
         self.typed.clear();
+        self.earlier.clear();
         self.held = None;
     }
 
@@ -647,6 +672,7 @@ impl Typing {
         self.waiting.clear();
         self.typed.clear();
         self.composed.clear();
+        self.earlier.clear();
         (self.loose, self.held) = (false, None);
     }
 
@@ -663,6 +689,11 @@ impl Typing {
     /// 앞에서부터 확정된 글을 넣고, 나머지는 아직 바뀔 수 있는 글로 둔다.
     fn flush(&mut self) -> Vec<Edit> {
         let shown = self.composed.clone();
+        let earlier = (self.typed.clone(), shown.clone());
+        if self.earlier.front() != Some(&earlier) {
+            self.earlier.truncate(EARLIER - 1);
+            self.earlier.push_front(earlier);
+        }
         let mut edits = Vec::new();
         let done = self.waiting.iter().take_while(|w| w.done).count();
         let mut around = self.around.clone();
@@ -1179,6 +1210,33 @@ mod tests {
         assert_eq!(turned(speaking("앞", ""), &[Turn, Close, Open("")]), None);
         // 읽지 못하면 다른 칸일 수 있다.
         assert_eq!(speaking("", "네").rejoin(SENTENCE, Reading::Failed, 1), None);
+    }
+
+    #[test]
+    fn speech_that_went_to_the_old_screen_is_typed_again() {
+        let mut typing = Typing::new("앞", SENTENCE, 0);
+        typing.update(&segment(0, Listening, "에어로스"));
+        // 앱이 여기까지의 글을 새 화면으로 옮겼고, 그 뒤의 결과는 옛 화면에 들어갔다.
+        typing.update(&segment(0, Listening, "에어로 스미스는"));
+        typing.update(&segment(0, Done, "에어로 스미스는 갔다."));
+        typing.update(&segment(1, Listening, "네"));
+        let retake = Edit::Retake(" 에어로스".to_owned());
+        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), 2);
+        assert_eq!(edits, Some(vec![retake, commit(" 에어로 스미스는 갔다."), compose(" 네")]));
+        // 이어서 말하면 새 화면의 밑줄 친 글이 바뀐다.
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+        assert_eq!(typing.typed(), " 에어로 스미스는 갔다. 네.");
+        // 확정된 글이 있던 화면이면 그 뒤만 넣는다.
+        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로 스미스는 갔다. 네"), 2);
+        assert_eq!(edits, Some(vec![Edit::Retake(" 네".to_owned()), commit(" 네.")]));
+        // 커서를 옮긴 뒤에는 그 앞에 보여 준 글로 찾지 않는다.
+        typing.moved("앞 ");
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), 2), None);
+        // 다른 칸이다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Listening, "네"));
+        typing.update(&segment(0, Done, "네, 가요."));
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("다른 칸의 네"), 1), None);
     }
 
     #[test]
