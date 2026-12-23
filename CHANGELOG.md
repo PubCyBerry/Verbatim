@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/PubCyBerry/Verbatim/compare/v0.7.0...v0.7.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** 앱이 켜지는 도중에 다시 열려도 종료되지 않게 함 ([9bcb74a](https://github.com/PubCyBerry/Verbatim/commit/9bcb74a3bdafe9e2c1ed4acb0d4ee04f462068b5)), refs [#149](https://github.com/PubCyBerry/Verbatim/issues/149)
+
 ## [0.7.0](https://github.com/PubCyBerry/Verbatim/compare/v0.6.1...v0.7.0) (2026-12-23)
 
 
