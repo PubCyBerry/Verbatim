@@ -135,15 +135,31 @@ const fn clear(name: &'static str, written: &'static str) -> Unit {
     Unit { name, written, usage: Use::Sino, clear: true }
 }
 
-const PERCENT: usize = 0;
+const PERCENT: usize = 1;
 
 /// 이름이 다른 단위의 이름으로 시작하는 단위는 그 단위보다 앞에 있어야 한다. "시간"을 "시"로 읽지 않는다.
-static UNITS: [Unit; 60] = [
+static UNITS: [Unit; 76] = [
+    clear("퍼센트포인트", "%p"),
     clear("퍼센트", "%"),
     clear("밀리미터", "mm"),
     clear("센티미터", "cm"),
     clear("킬로미터", "km"),
     clear("킬로그램", "kg"),
+    clear("밀리그램", "mg"),
+    clear("킬로헤르츠", "kHz"),
+    clear("메가헤르츠", "MHz"),
+    clear("기가헤르츠", "GHz"),
+    clear("헤르츠", "Hz"),
+    clear("밀리파스칼", "mPa"),
+    clear("헥토파스칼", "hPa"),
+    clear("킬로파스칼", "kPa"),
+    clear("메가파스칼", "MPa"),
+    clear("킬로와트시", "kWh"),
+    clear("킬로와트", "kW"),
+    clear("밀리암페어", "mA"),
+    clear("데시벨", "dB"),
+    clear("인치", "인치"),
+    clear("킬로바이트", "KB"),
     clear("기가바이트", "GB"),
     clear("메가바이트", "MB"),
     clear("테라바이트", "TB"),
@@ -471,10 +487,15 @@ impl Measure {
         }
         // "이 분", "이 페이지"의 "이"는 가리키는 말일 수 있다.
         if first == "이" {
+            // "이 밀리그램이라는 단위는 뭐예요?"
+            if self.rest.ends_with("라는") || next_is(&["무슨", "뭐", "무엇", "뜻"]) {
+                return false;
+            }
             // "이 주에 한 번"
             let weekly = name == "주" && self.rest == "에" && next_is(&["한", "두", "세"]);
             let number = match name {
                 "개월" | "인분" | "퍼센트" | "킬로미터" | "킬로그램" => true,
+                "번" => numbered(tokens, at),
                 "박" => next.is_some_and(|t| t.core.starts_with(is_sino)),
                 "분" => before.is_some_and(|t| t.core.ends_with('시')) && matches!(self.rest.as_str(), "" | "에"),
                 "층" => spans || before.is_some_and(|t| t.is("지하")),
@@ -516,6 +537,37 @@ impl Measure {
             _ => true,
         }
     }
+}
+
+/// "이 번"이 "이번"이 아니라 번호인지 여부. "일 번, 이 번"처럼 바로 이어 말했거나 "일 번 문제", "이 번 문제"처럼 말했을 때만 번호로 본다.
+fn numbered(tokens: &[Token], at: usize) -> bool {
+    /// 번호의 값, 그다음 자리, "번" 뒤에 붙은 말.
+    fn label<'a>(tokens: &'a [Token], at: usize) -> Option<(u64, usize, &'a str)> {
+        let key = tokens.get(at)?.key.as_str();
+        let digits = key.bytes().take_while(u8::is_ascii_digit).count();
+        let found = if digits > 0 {
+            (key[..digits].parse().ok()?, at + 1, key[digits..].strip_prefix('번')?)
+        } else {
+            (sino(key).filter(|_| tokens[at].tail.is_empty())?, at + 2, tokens.get(at + 1)?.key.strip_prefix('번')?)
+        };
+        is_value_tail(found.2).then_some(found)
+    }
+    // 번호가 꾸미는 명사. "일 번 문제와"의 "문제"
+    let noun = |end: usize, rest: &str| {
+        let next = tokens.get(end).filter(|_| rest.is_empty() && tokens[end - 1].tail.is_empty())?;
+        label(tokens, end).is_none().then(|| split_josa(&next.key).0)
+    };
+    let Some((_, end, rest)) = label(tokens, at) else { return false };
+    let this = noun(end, rest);
+    let start = (0..at).rev().take(12).take_while(|&i| !tokens[i].ends()).last().unwrap_or(at);
+    let first = (start..at).rev().find_map(|i| label(tokens, i).filter(|(value, ..)| *value == 1));
+    first.is_some_and(|(_, first_end, first_rest)| {
+        let other = noun(first_end, first_rest);
+        // "일 번 창구, 이 번 창구"와 "일 번, 이 번"
+        let beside = first_end + usize::from(other.is_some()) == at && other == this;
+        let listed = matches!(this, Some("문제" | "항목" | "번호" | "질문" | "문항")) && other == this;
+        beside && !rest.starts_with('에') || listed
+    })
 }
 
 /// 값의 종류. 고친 말이 같은 종류인지 비교하는 데 쓴다.

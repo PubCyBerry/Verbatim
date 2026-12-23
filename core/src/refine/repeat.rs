@@ -86,8 +86,29 @@ fn repeated(tokens: &[Token], at: usize) -> Option<usize> {
         let myself = len == 1
             && first[0].is("저")
             && next.is_some_and(|t| {
-                ["사람", "분", "아이", "애", "여자", "남자", "집", "차", "가게", "건물", "쪽", "옷"]
-                    .contains(&split_josa(&t.key).0)
+                [
+                    "사람",
+                    "분",
+                    "아이",
+                    "애",
+                    "여자",
+                    "남자",
+                    "집",
+                    "차",
+                    "가게",
+                    "건물",
+                    "쪽",
+                    "옷",
+                    "책",
+                    "영화",
+                    "가방",
+                    "노래",
+                    "버스",
+                    "카페",
+                    "선생님",
+                    "저기",
+                ]
+                .contains(&split_josa(&t.key).0)
             });
         !denied
             && !pointed

@@ -5,7 +5,7 @@ use super::{
     doc::{Doc, Token},
     edit::Kind,
     value::{commas, digit, english_number, is_month, is_sino, measure, ordinal, sino, small_number, split_unit},
-    words::{is_hangul, is_value_tail},
+    words::{is_hangul, is_value_tail, split_josa},
 };
 
 const KIND: Kind = Kind::Notation;
@@ -28,6 +28,7 @@ fn spell(doc: &mut Doc, at: usize) -> usize {
         .or_else(|| decimal(tokens, at))
         .or_else(|| amount(tokens, at))
         .or_else(|| code(tokens, at))
+        .or_else(|| acronym(tokens, at))
         .or_else(|| english(tokens, at));
     let Some(Written { len, text, back }) = found else { return at + 1 };
     let start = at - back;
@@ -327,6 +328,49 @@ fn code(tokens: &[Token], at: usize) -> Option<Written> {
     }
     let named = nearby(tokens, at, 4, &["번호", "비밀번호", "비번", "코드", "인증", "뒷자리", "내선", "핀"]);
     (digits.len() >= 4 && spoken && named && is_value_tail(rest)).then(|| written(1, digits + rest))?
+}
+
+/// 글자의 이름을 이어 읽은 약어. "에스에스엘"과 "SSL"
+///
+/// "아이티"는 나라이고 "이유"는 낱말이므로, 다른 말로 읽히지 않는 약어만 표에 둔다.
+fn acronym(tokens: &[Token], at: usize) -> Option<Written> {
+    #[rustfmt::skip]
+    const KNOWN: [&str; 72] = [
+        "SSL", "API", "URL", "USB", "CPU", "GPU", "NPU", "SNS", "PDF", "HTTPS", "HTTP", "HTML", "CSS", "SQL", "XSS", "SDK", "VPN",
+        "DNS", "NFC", "LTE", "OTP", "GPS", "LED", "LCD", "OLED", "SSD", "HDD", "PPT", "OTT", "ATM", "KTX", "SRT", "SUV", "BMW", "MBTI",
+        "ADHD", "VIP", "CEO", "CTO", "CFO", "KPI", "MOU", "CRM", "ERP", "DSR", "LTV", "IRP", "ISA", "ETF", "MRI", "DNA", "PCR",
+        "CBC", "CRP", "BMI", "BPM", "NBA", "MIT", "KBS", "MBC", "SBS", "BTS", "UFO", "FAQ", "CCTV", "TV", "AI", "QR", "LA", "LG",
+        "SK", "UN",
+    ];
+    let first = tokens[at].core.chars().next()?;
+    if !"에비씨시디이지아제케엘엠엔오피큐알티유브더엑와".contains(first) {
+        return None;
+    }
+    // "에이 피 아이"처럼 띄어 말한 글자는 다른 낱말일 수 있으므로 붙여 말한 것만 본다.
+    let spoken = tokens[at].key.as_str();
+    KNOWN.iter().find_map(|name| {
+        let rest = read(spoken, name, name.len() > 2)?;
+        let josa = rest.is_empty() || is_value_tail(rest) || split_josa(spoken).1 == rest;
+        josa.then(|| written(1, name.to_string() + rest))?
+    })
+}
+
+/// `name`의 글자를 차례로 읽고 남은 글. "시"는 "씨"와 같지만 짧은 말에서는 다른 낱말일 수 있어 `long`일 때만 읽는다.
+fn read<'a>(spoken: &'a str, name: &str, long: bool) -> Option<&'a str> {
+    let mut rest = spoken;
+    for letter in name.chars() {
+        let letter = letter.to_ascii_lowercase();
+        let more: &[&str] = match letter {
+            'c' if long => &["시"],
+            'e' => &["이"],
+            'o' => &["오"],
+            'v' if name.ends_with("TV") => &["비"],
+            _ => &[],
+        };
+        let names = LETTERS.iter().filter(|(_, value)| value.starts_with(letter)).map(|(name, _)| name);
+        rest = names.chain(more).find_map(|name| rest.strip_prefix(name))?;
+    }
+    Some(rest)
 }
 
 fn english(tokens: &[Token], at: usize) -> Option<Written> {

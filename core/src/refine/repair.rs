@@ -8,7 +8,7 @@ use super::{
     doc::{Doc, Token},
     edit::Kind,
     value::{Part, Rank, parts, parts_before},
-    words::{has_hangul, may_end_clause, same_josa, split_josa},
+    words::{has_hangul, is_hangul, may_end_clause, same_josa, split_josa},
 };
 
 /// 고친 말 앞에서 하는 말.
@@ -157,7 +157,8 @@ fn repair(doc: &mut Doc, cue: Cue) -> bool {
 /// 고른 것이 없어 앞의 말도 남겨야 하는지 여부. "세 시에 갈까 아니 네 시에 갈까 고민이에요", "월요일이야 아니 화요일이야?"
 fn undecided(tokens: &[Token], cue: Cue, end: usize) -> bool {
     #[rustfmt::skip]
-    const OPEN: [&str; 17] = [
+    const OPEN: [&str; 28] = [
+        "양쪽", "똑같이", "골고루", "하나씩", "반씩", "둘다", "하나만", "가능한", "까먹", "기억", "궁금",
         "고민", "아무", "상관", "헷갈", "모르", "고르", "골라", "고를", "선택", "의견", "갈리", "갈려", "번갈", "어느", "마음대로",
         "원하는", "편한",
     ];
@@ -165,21 +166,73 @@ fn undecided(tokens: &[Token], cue: Cue, end: usize) -> bool {
         return false;
     }
     let previous = &tokens[cue.start - 1];
+    // "세 시에 온다며. 아니 네 시에 온다며."는 따지는 말이다.
+    if ["다며", "라며", "다면서", "라면서"].iter().any(|ending| previous.key.ends_with(ending)) {
+        return true;
+    }
     let rest = &tokens[cue.end..end];
     let open = |t: &Token| {
         OPEN.iter().any(|word| t.key.starts_with(word)) || {
             // "언제든", "어느 쪽이든"
             t.key.ends_with('든') && !t.is("모든")
                 || t.key.ends_with("든지")
-                || t.among(&["둘", "둘은", "둘이", "둘을"])
+                || t.among(&["둘", "둘은", "둘이", "둘을", "중", "중에", "중에서", "가운데", "할지"])
         }
     };
     let asks = |t: &Token| t.asks() || ["까", "까요", "냐"].iter().any(|ending| t.key.ends_with(ending));
     // 끊지 않고 물으면 둘 가운데 하나를 고르라는 말일 수 있다.
     let clause = may_end_clause(&previous.key) || previous.key.ends_with(['야', '요']);
-    let choice = asks(&rest[rest.len() - 1]) && (!previous.paused || clause);
+    // "세 시에 만날까?"는 둘 가운데 어느 쪽인지 묻는 말이 아니다. 이런 끝말이 아니면 고치지 않는다.
+    const PROPOSES: [&str; 18] = [
+        "만날까",
+        "만날까요",
+        "볼까",
+        "볼까요",
+        "갈까",
+        "갈까요",
+        "할까",
+        "할까요",
+        "예매할까",
+        "줄래",
+        "줄래요",
+        "주실래요",
+        "갖다주실래요",
+        "볼래",
+        "볼래요",
+        "올래",
+        "올래요",
+        "갈래요",
+    ];
+    let last = &rest[rest.len() - 1];
+    // "주실 수 있나요?"
+    let able = rest.len() > 1 && rest[rest.len() - 2].is("수") && last.key.starts_with("있");
+    let person = matches!(split_josa(&previous.key).1, "한테" | "에게" | "께");
+    // 사람을 바꾼 것은 부탁할 때만 고친 말로 본다. "지수한테 전화해 줄래?"
+    // "월요일 아니 화요일에 언제 볼까?"
+    let picks = |t: &Token| {
+        ["언제", "어디", "누구", "뭐", "무엇", "어떤", "몇", "누가"].iter().any(|word| t.key.starts_with(word))
+    };
+    let proposes =
+        last.among(&PROPOSES) && (!person || last.key.contains("줄래") || last.key.contains("주실래")) || able;
+    // "오늘 아니 내일 볼까?"는 "오늘 아니면 내일"일 수 있다. "월요일 아니 화요일에 볼까?"와 다르다.
+    let fixed = parts(&tokens[..end], value_start(tokens, cue.end));
+    let day = |part: &Part| matches!(part.rank, Rank::Week | Rank::Month | Rank::Day | Rank::HalfDay);
+    let either = fixed.last().is_some_and(|part| part.josa.is_empty() && day(part));
+    let choice = asks(last) && (clause || !previous.paused && (!proposes || either || rest.iter().any(picks)));
     let wonders = ["까", "나", "냐", "니"].iter().any(|ending| previous.key.ends_with(ending));
-    rest.iter().any(open) || !cue.sure && !previous.ends() && (choice || wonders && may_end_clause(&previous.key))
+    // "월요일 아니 화요일 되는 날 와요"
+    let new = parts(&tokens[..end], value_start(tokens, cue.end));
+    let day = new.last().filter(|part| part.josa.is_empty()).is_some_and(|part| {
+        tokens[part.range.end..end].windows(2).take(2).any(|pair| {
+            let describes = pair[0].key.chars().last().is_some_and(|c| is_hangul(c) && (c as u32 - 0xac00) % 28 == 4);
+            describes && ["날", "때", "시간"].contains(&split_josa(&pair[1].key).0)
+        })
+    });
+    // "네 시인지 확인해 주세요"
+    let whether = |t: &Token| ["인지", "일지", "였는지", "이었는지"].iter().any(|ending| t.key.ends_with(ending));
+    day || rest.iter().any(whether)
+        || rest.iter().any(open)
+        || !cue.sure && !previous.ends() && (choice || wonders && may_end_clause(&previous.key))
 }
 
 /// 앞의 문장과 견주려고 새로 꺼낸 주제인지 여부. "오늘은 두 시에 왔어요. 아니 어제는 두 시에 왔어요."
