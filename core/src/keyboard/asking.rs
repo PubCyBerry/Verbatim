@@ -100,9 +100,9 @@ impl Asking {
         self.until.saturating_sub(now)
     }
 
-    /// 답이 왔다. `text`는 생각을 뺀 답이다. `summary`는 넣은 뒤에 보여 줄 짧은 글이다.
-    pub fn answer(self, text: &str, summary: String) -> Result<Proposal, Miss> {
-        let answer = self.ask.answer(text);
+    /// 답이 왔다. `text`는 생각을 뺀 답이고, `again`은 한 번 더 물어서 받은 답인지 여부다. `summary`는 넣은 뒤에 보여 줄 짧은 글이다.
+    pub fn answer(self, text: &str, again: bool, summary: String) -> Result<Proposal, Miss> {
+        let answer = if again { self.ask.answer_again(text) } else { self.ask.answer(text) };
         if answer.change.parts.is_empty() {
             return Err(Miss::Unchanged);
         }
@@ -140,7 +140,7 @@ mod tests {
 
     fn answer(answer: &str) -> Result<Proposal, Miss> {
         let asking = Asking::new(unread(MEET, "공손하게 바꿔 줘"), MODEL, &[], &[], 0).unwrap();
-        asking.answer(answer, "LFM3 1.2초".to_owned())
+        asking.answer(answer, false, "LFM3 1.2초".to_owned())
     }
 
     #[test]
@@ -170,7 +170,7 @@ mod tests {
     fn what_was_dropped_is_told_after_the_text_is_put() {
         let target = "내일 세 시에 회의실에서 봐. 회비 3만 원도 챙겨 와.";
         let asking = Asking::new(unread(target, "짧게 줄여 줘"), MODEL, &[], &[], 0).unwrap();
-        let done = asking.answer("내일 세 시에 회의실에서 봐.", String::new()).unwrap();
+        let done = asking.answer("내일 세 시에 회의실에서 봐.", false, String::new()).unwrap();
         assert_eq!(done.refused, None);
         assert!(done.noted.is_some_and(|note| note.contains("3만 원")));
     }

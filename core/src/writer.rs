@@ -32,6 +32,8 @@ pub enum Step {
 pub struct Done {
     /// 생각을 뺀 답. [`Ask::answer`](crate::rewrite::Ask::answer)로 확인한 뒤에 쓴다.
     pub text: String,
+    /// 한 번 더 물어서 받은 답인지 여부. 그러면 [`Ask::answer_again`](crate::rewrite::Ask::answer_again)으로 확인한다.
+    pub again: bool,
     /// 답이 길이의 한도에 닿아 도중에 끝났는지 여부.
     pub cut: bool,
     pub thinking_ms: u64,

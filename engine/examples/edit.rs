@@ -146,7 +146,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         }
     }
     let seconds = started.elapsed().as_secs_f64();
-    let answer = ask.answer(&made.text);
+    let answer = if first.is_some() { ask.answer_again(&made.text) } else { ask.answer(&made.text) };
     let changed = !answer.change.parts.is_empty();
     let text = if changed && answer.refused.is_none() { &answer.change.text } else { target };
     Ok(json!({

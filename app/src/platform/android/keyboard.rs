@@ -871,7 +871,9 @@ impl Keyboard {
         if let Some(answer) = script {
             // 시험용 답이 오는 데 걸리는 시간.
             const SCRIPTED: u64 = 3000;
-            Self::later(SCRIPTED, move |keyboard, env| keyboard.answered(env, since, Ok((answer, summary(SCRIPTED)))));
+            Self::later(SCRIPTED, move |keyboard, env| {
+                keyboard.answered(env, since, Ok((answer, false, summary(SCRIPTED))))
+            });
             return Ok(());
         }
         // 언어 모델의 스레드에서 불린다.
@@ -885,7 +887,7 @@ impl Keyboard {
                     });
                 }
                 Reply::Done(done) if done.cut => Err(Miss::Failed("답이 도중에 끊겼습니다".to_owned())),
-                Reply::Done(done) => Ok((done.text, summary(done.total_ms))),
+                Reply::Done(done) => Ok((done.text, done.again, summary(done.total_ms))),
                 Reply::Failed(failure) => Err(Miss::Failed(failure.text().to_owned())),
             };
             Self::later(0, move |keyboard, env| keyboard.answered(env, since, answer));
@@ -939,12 +941,17 @@ impl Keyboard {
 
     /// `since`에 맡긴 지시의 답이 왔다. 그 사이에 멈췄거나 다른 지시를 맡겼으면 버린다.
     ///
-    /// `answer`는 생각을 뺀 답과, 넣은 뒤에 보여 줄 짧은 글이다.
-    fn answered(&mut self, env: &mut JNIEnv, since: u64, answer: Result<(String, String), Miss>) -> JniResult<()> {
+    /// `answer`는 생각을 뺀 답과, 한 번 더 물어서 받은 답인지 여부와, 넣은 뒤에 보여 줄 짧은 글이다.
+    fn answered(
+        &mut self,
+        env: &mut JNIEnv,
+        since: u64,
+        answer: Result<(String, bool, String), Miss>,
+    ) -> JniResult<()> {
         let Some(asking) = self.asking.take_if(|asking| asking.since() == since) else { return Ok(()) };
         let now = uptime();
         self.end_asking(env)?;
-        let proposal = match answer.and_then(|(text, summary)| asking.answer(&text, summary)) {
+        let proposal = match answer.and_then(|(text, again, summary)| asking.answer(&text, again, summary)) {
             Ok(proposal) => proposal,
             Err(miss) => return self.miss(env, &miss),
         };
