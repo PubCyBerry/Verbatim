@@ -328,7 +328,7 @@ impl Scene {
         let shift = self.keys.shift();
         let (back, ink) = match key.code {
             Code::Enter if self.enter != Enter::Line => (theme.ink, theme.on_ink),
-            Code::Char(_) | Code::Space => (theme.key, theme.ink),
+            Code::Char(_) | Code::Stroke(_) | Code::Space => (theme.key, theme.ink),
             Code::Shift if shift != Shift::Off => (theme.key, theme.ink),
             _ => (theme.fill, theme.ink),
         };
@@ -357,8 +357,15 @@ impl Scene {
             _ => {}
         }
         let mut letter = [0; 4];
+        let group: keys::Text;
         let (text, size): (&str, f32) = match key.code {
             Code::Char(c) => (self.keys.face(key).unwrap_or(c).encode_utf8(&mut letter), 21.0),
+            Code::Stroke(c) => {
+                group = keys::group(c).iter().copied().take(2).collect();
+                (&*group, 21.0)
+            }
+            // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
+            Code::Skip => ("다음", 13.0),
             Code::Space => (language_name(self.keys.language()), 13.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("=\\<", 15.0),
@@ -372,8 +379,9 @@ impl Scene {
         let ink = if small { theme.ink_3.fade(fade) } else { ink };
         let kind = Type { size: self.sp(size), medium: size < 20.0 };
         // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
-        let hint =
-            key.hold.first().filter(|_| matches!(key.code, Code::Char(_)) && !self.low() && !self.board_is_voice(key));
+        let hint = key.hold.first().filter(|_| {
+            matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.low() && !self.board_is_voice(key)
+        });
         let drop = if hint.is_some() { self.dp(3.0) } else { 0.0 };
         canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
         if let Some(hint) = hint {

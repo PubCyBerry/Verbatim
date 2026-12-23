@@ -36,7 +36,7 @@ use verbatim_core::{
         spacing::{AFTER, Around, LIST},
         swap::{Landed, Place, Seen, Swap},
     },
-    keys::{Action, Cursor, Editor},
+    keys::{Action, Cursor, Editor, Hangul},
     record::Source,
     rewrite,
     settings::Change,
@@ -1156,6 +1156,7 @@ impl Keyboard {
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
         self.scene.set_number_row(state.settings.number_row);
         self.set_opening(state.writer);
+        self.scene.set_cheonjiin(state.settings.hangul == Hangul::Cheonjiin, uptime());
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
         let face = Face::of(state, allowed(Permission::Microphone));
         let last = self.scene.face().clone();

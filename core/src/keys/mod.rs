@@ -11,6 +11,7 @@
 
 mod action;
 mod aim;
+mod cheonjiin;
 mod editor;
 pub mod emoji;
 mod hangul;
@@ -20,8 +21,9 @@ mod sheet;
 mod words;
 
 pub use action::{Action, Text};
+pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
-pub use layout::{Board, Code, Key, Language, Layer, Rect, shifted};
+pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, shifted};
 pub use memory::{Memory, Shared};
 
 use crate::dictionary::Entry;
@@ -165,6 +167,8 @@ pub struct Keys {
     board: Board,
     editor: Editor,
     number_row: bool,
+    /// 한글을 천지인으로 적는지 여부.
+    cheonjiin: bool,
     /// 판의 크기(dp).
     size: (f32, f32),
     language: Language,
@@ -195,6 +199,7 @@ impl Keys {
             board: Board::new(Layer::Letters(Language::Hangul), Kind::Text, false),
             editor: Editor::default(),
             number_row: false,
+            cheonjiin: false,
             size: (360.0, 216.0),
             language: Language::Hangul,
             shift: Shift::Off,
@@ -224,6 +229,14 @@ impl Keys {
     pub fn set_number_row(&mut self, shown: bool) {
         if self.number_row != shown {
             self.number_row = shown;
+            self.set_layer(self.board.layer);
+        }
+    }
+
+    /// 한글을 천지인으로 적을지 여부. 아니면 두벌식이다.
+    pub fn set_cheonjiin(&mut self, on: bool) {
+        if self.cheonjiin != on {
+            self.cheonjiin = on;
             self.set_layer(self.board.layer);
         }
     }
@@ -277,7 +290,9 @@ impl Keys {
                 self.settle();
                 Press::Talk { since: now }
             }
-            Code::Char(_) | Code::Space | Code::Enter | Code::Language => Press::Tap { hold: hold(&key, now) },
+            Code::Char(_) | Code::Stroke(_) | Code::Skip | Code::Space | Code::Enter | Code::Language => {
+                Press::Tap { hold: hold(&key, now) }
+            }
         };
         let (width, height) = self.size;
         self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, state });
@@ -318,10 +333,10 @@ impl Keys {
                 let Some(next) = self.slid_to(&touch.key, x, y) else { return };
                 let touch = &mut self.touches[i];
                 match (touch.key.code, next.code) {
-                    (Code::Char(_), Code::Char(_)) => {
+                    (Code::Char(_) | Code::Stroke(_), Code::Char(_) | Code::Stroke(_)) => {
                         (touch.key, touch.sample, touch.state) = (next, None, Press::Tap { hold: hold(&next, now) });
                     }
-                    (Code::Char(_), _) => {}
+                    (Code::Char(_) | Code::Stroke(_), _) => {}
                     // 엔터와 한/영은 밖으로 밀면 누르지 않은 것으로 본다.
                     _ => touch.state = Press::Done,
                 }
@@ -582,7 +597,11 @@ impl Keys {
             self.shift = Shift::Off;
         }
         let numbers = self.number_row || self.editor.kind == Kind::Password;
-        self.board = Board::new(layer, self.editor.kind, numbers);
+        self.board = if self.cheonjiin && layer == Layer::Letters(Language::Hangul) {
+            Board::cheonjiin(self.editor.kind, numbers)
+        } else {
+            Board::new(layer, self.editor.kind, numbers)
+        };
     }
 
     fn hold_layer(&mut self, layer: Layer) -> Press {
@@ -654,7 +673,7 @@ impl Keys {
         }
         let just = std::mem::take(&mut self.just);
         match (code, chosen) {
-            (Code::Char(_), Some(text)) => {
+            (Code::Char(_) | Code::Stroke(_), Some(text)) => {
                 let mut chars = text.chars();
                 match (chars.next(), chars.next()) {
                     (Some(c), None) => self.letter(c, just),
@@ -668,6 +687,20 @@ impl Keys {
             (Code::Char(c), None) => {
                 self.letter(c, just);
                 self.spend_shift();
+            }
+            (Code::Stroke(key), None) => {
+                self.start_word();
+                self.sheet.stroke(key, now);
+            }
+            (Code::Skip, _) => {
+                if self.sheet.glyph().is_some() {
+                    // 낱말은 끝나지 않았다.
+                    self.sheet.finish();
+                } else {
+                    self.end_word();
+                    self.sheet.out.push(Action::Cursor(1));
+                    self.sheet.lose();
+                }
             }
             (Code::Space, _) => self.space(just, now),
             (Code::Enter, _) => {
@@ -692,9 +725,7 @@ impl Keys {
     fn letter(&mut self, c: char, just: Just) {
         let c = if self.shifts() { shifted(c) } else { c };
         if hangul::is_jamo(c) || sheet::is_word(c) {
-            if self.sheet.glyph().is_none() && sheet::split_word(self.sheet.before()).1.is_empty() {
-                self.fresh = true;
-            }
+            self.start_word();
         } else {
             self.end_word();
             if just.gap && matches!(c, '.' | ',' | '?' | '!' | ':' | ';' | ')') && self.sheet.before().ends_with(' ') {
@@ -705,6 +736,13 @@ impl Keys {
             self.sheet.jamo(c);
         } else {
             self.sheet.put(&Text::from(c));
+        }
+    }
+
+    /// 낱말의 첫 글자를 적기 전에 부른다.
+    fn start_word(&mut self) {
+        if self.sheet.glyph().is_none() && sheet::split_word(self.sheet.before()).1.is_empty() {
+            self.fresh = true;
         }
     }
 
@@ -756,6 +794,10 @@ impl Keys {
         }
         let before = self.sheet.before();
         let (previous, word) = words::last_words(before);
+        // 모음이 되지 못한 획이 남아 있으면 잘못 친 것이다.
+        if word.contains(cheonjiin::DOT) {
+            return;
+        }
         let head = &before[..before.len() - word.len()];
         // 문장의 첫 글자여서 대문자로 적은 낱말은 소문자로 배운다.
         let first = self.editor.caps != Caps::Never && sheet::capital(head, Caps::Sentences, true);
@@ -785,7 +827,7 @@ impl Keys {
         let (previous, word) = words::last_words(self.sheet.before());
         self.typed.clear();
         self.typed.push_str(word);
-        self.typed.extend(self.sheet.glyph());
+        self.typed.push_str(&self.sheet.composed());
         self.memory.lock().suggest(&self.own, &self.typed, previous, &mut self.suggestions);
     }
 }

@@ -190,6 +190,17 @@ impl Show {
                 scene.press(node.target, 0);
             }
         });
+        self.add("천지인", 0x1, false, late, |scene| {
+            scene.set_cheonjiin(true, 0);
+            for key in "ㅅㅅㆍㅡㅣ".chars() {
+                let at = scene.keys().board().keys().iter().position(|other| other.code == Code::Stroke(key));
+                scene.press(Target::Key(at.expect("the stroke is on the board")), 0);
+            }
+        });
+        self.add("천지인과 숫자 줄", 0x1, false, late, |scene| {
+            scene.set_number_row(true);
+            scene.set_cheonjiin(true, 0);
+        });
         self.add("누름", 0x1, false, &[1000], |scene| scene.down(0, 60.0, 60.0, 1000));
         self.add("길게 누름", 0x1, false, &[2000], |scene| {
             scene.down(0, 340.0, 60.0, 1000);

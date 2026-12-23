@@ -2,7 +2,8 @@
 
 use leptos::prelude::*;
 use verbatim_core::{
-    catalog, haptic::Haptic, ipc::Command, keyboard::Setup, record::Keep, settings::Change, state::WordSource,
+    catalog, haptic::Haptic, ipc::Command, keyboard::Setup, keys::Hangul, record::Keep, settings::Change,
+    state::WordSource,
 };
 
 use crate::{
@@ -20,11 +21,14 @@ pub fn SettingsPage() -> impl IntoView {
     let model = store.settings(|s| s.model.name.to_owned());
     let language = store.settings(|s| catalog::language_label(s.language.as_deref()).to_owned());
     let keep = store.settings(|s| s.keep);
+    let hangul = store.settings(|s| s.hangul);
     let keyboard = store.watch(|s| s.keyboard);
     let learned = store.watch(|s| s.learned);
     let (choosing_language, choosing_keep) = (RwSignal::new(false), RwSignal::new(false));
+    let choosing_hangul = RwSignal::new(false);
     let (clearing, forgetting) = (RwSignal::new(false), RwSignal::new(false));
     let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
+    let boards = Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec();
     view! {
         <section class="page">
             <header class="bar"><h1 class="t-title">"설정"</h1></header>
@@ -58,6 +62,11 @@ pub fn SettingsPage() -> impl IntoView {
                             .to_owned()
                         })
                         on_press=|| bridge::send(Command::SetUpKeyboard)
+                    />
+                    <Row
+                        title="한글 자판"
+                        value=Signal::derive(move || hangul.get().label().to_owned())
+                        on_press=move || choosing_hangul.set(true)
                     />
                     <SwitchRow
                         title="숫자 줄"
@@ -93,6 +102,13 @@ pub fn SettingsPage() -> impl IntoView {
             options=keeps
             chosen=keep
             on_choose=|keep| bridge::change(Change::Keep(keep))
+        />
+        <Choices
+            open=choosing_hangul
+            title="한글 자판"
+            options=boards
+            chosen=hangul
+            on_choose=|hangul| bridge::change(Change::Hangul(hangul))
         />
         <Confirm
             open=clearing

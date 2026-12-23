@@ -12,7 +12,7 @@ const VOWEL_PAIRS: [(char, char, char); 7] = [
 ];
 
 /// 두 글쇠로 적는 겹받침.
-const TAIL_PAIRS: [(char, char, char); 11] = [
+pub const TAIL_PAIRS: [(char, char, char); 11] = [
     ('ㄱ', 'ㅅ', 'ㄳ'),
     ('ㄴ', 'ㅈ', 'ㄵ'),
     ('ㄴ', 'ㅎ', 'ㄶ'),
@@ -94,6 +94,15 @@ impl Hangul {
         true
     }
 
+    /// 받침이 없는 음절의 모음.
+    pub fn last_vowel(&self) -> Option<char> {
+        self.vowel.filter(|_| self.tail.is_none())
+    }
+
+    pub fn set_vowel(&mut self, vowel: Option<char>) {
+        self.vowel = vowel;
+    }
+
     /// 지금까지 조합한 글자. 조합 중인 것이 없으면 `None`.
     pub fn glyph(&self) -> Option<char> {
         let (Some(lead), Some(vowel)) = (self.lead, self.vowel) else { return self.lead.or(self.vowel) };
@@ -110,7 +119,7 @@ fn join(pairs: &Pairs, a: char, b: char) -> Option<char> {
     pairs.iter().find(|pair| (pair.0, pair.1) == (a, b)).map(|pair| pair.2)
 }
 
-fn split(pairs: &Pairs, joined: char) -> Option<(char, char)> {
+pub fn split(pairs: &Pairs, joined: char) -> Option<(char, char)> {
     pairs.iter().find(|pair| pair.2 == joined).map(|pair| (pair.0, pair.1))
 }
 
@@ -157,12 +166,18 @@ pub fn strokes(c: char, mut each: impl FnMut(char)) -> bool {
         }
         return jamo;
     }
-    let index = c as u32 - FIRST;
-    let nth = |list: &str, i: u32| list.chars().nth(i as usize);
-    let vowel = char::from_u32('ㅏ' as u32 + index % PER_LEAD / PER_VOWEL);
-    let tail = (index % PER_VOWEL).checked_sub(1).and_then(|i| nth(TAILS, i));
-    [nth(LEADS, index / PER_LEAD), vowel, tail].into_iter().flatten().for_each(&mut apart);
+    let (lead, vowel, tail) = parts(c);
+    [Some(lead), Some(vowel), tail].into_iter().flatten().for_each(&mut apart);
     true
+}
+
+/// 음절의 초성, 중성, 종성.
+pub fn parts(syllable: char) -> (char, char, Option<char>) {
+    let index = syllable as u32 - FIRST;
+    let nth = |list: &str, i: u32| list.chars().nth(i as usize);
+    let lead = nth(LEADS, index / PER_LEAD).unwrap_or_default();
+    let vowel = char::from_u32('ㅏ' as u32 + index % PER_LEAD / PER_VOWEL).unwrap_or_default();
+    (lead, vowel, (index % PER_VOWEL).checked_sub(1).and_then(|i| nth(TAILS, i)))
 }
 
 /// 두벌식에서 자모가 있는 자리의 QWERTY 글자. shift를 눌러야 하면 대문자다.

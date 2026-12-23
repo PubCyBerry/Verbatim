@@ -9,6 +9,7 @@ use serde::{
 
 use crate::{
     catalog::{self, Model},
+    keys::Hangul,
     record::Keep,
     refine::Rules,
     vad::VadConfig,
@@ -57,6 +58,9 @@ pub struct Settings {
     pub writer: Model,
     /// 답하기 전에 생각할지 사용자가 정한 언어 모델. key는 모델의 id.
     pub thinks: BTreeMap<String, bool>,
+    /// 음성 키보드에서 한글을 적는 자판.
+    #[serde(deserialize_with = "hangul_or_default")]
+    pub hangul: Hangul,
 }
 
 impl Default for Settings {
@@ -78,6 +82,7 @@ impl Default for Settings {
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
+            hangul: Hangul::default(),
         }
     }
 }
@@ -102,6 +107,7 @@ pub enum Change {
     Writer(Model),
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
     Thinks(Model, bool),
+    Hangul(Hangul),
 }
 
 impl Settings {
@@ -124,6 +130,7 @@ impl Settings {
             Change::Thinks(model, v) => {
                 self.thinks.insert(model.id.to_owned(), v);
             }
+            Change::Hangul(v) => self.hangul = v,
         }
     }
 
@@ -200,6 +207,7 @@ impl Settings {
             drop_stop: d.drop_stop,
             writer: d.writer,
             thinks: d.thinks,
+            hangul: d.hangul,
         }
     }
 }
@@ -220,6 +228,12 @@ fn writer_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model
 fn keep_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
     let name = String::deserialize(deserializer)?;
     Ok(Keep::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+}
+
+/// 모르는 자판이 저장돼 있어도 나머지 설정은 읽는다.
+fn hangul_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hangul, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(Hangul::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
 /// `<string name="key">값</string>` 또는 `<int name="key" value="값" />`에서 값을 찾는다.
@@ -306,10 +320,21 @@ mod tests {
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
+            hangul: Hangul::Qwerty,
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");
         assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings { keep: Keep::Forever, ..expected });
+    }
+
+    #[test]
+    fn the_hangul_board_is_kept() {
+        let mut settings = Settings::default();
+        settings.apply(Change::Hangul(Hangul::Cheonjiin));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+        let unknown = json.replace("cheonjiin", "naratgul");
+        assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings::default());
     }
 
     #[test]

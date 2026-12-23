@@ -813,3 +813,74 @@ fn random_typing_is_the_same_however_late_the_updates_are() {
         }
     }
 }
+
+/// 천지인으로 적는다. `>`는 이동 키, `_`는 다음 글자로 넘어갈 만큼 기다리는 것이다.
+fn draw(phone: &mut Phone, keys: &str) {
+    for key in keys.chars() {
+        let code = match key {
+            '_' => {
+                phone.now += cheonjiin::AGAIN;
+                continue;
+            }
+            '>' => Code::Skip,
+            '<' => Code::Delete,
+            ' ' => Code::Space,
+            key => Code::Stroke(key),
+        };
+        phone.press(code);
+        phone.now -= 900;
+    }
+    phone.now += 1000;
+}
+
+#[test]
+fn cheonjiin_types_into_the_field() {
+    for prompt in [false, true] {
+        for ime_options in [0, SENTENCES] {
+            let mut keys = Keys::new(Memory::default());
+            keys.set_cheonjiin(true);
+            let mut phone = Phone::with(keys, PLAIN, ime_options, "네 ");
+            phone.prompt = prompt;
+            let text = "각각 꿰뚫는 의외의 왜 안내";
+            draw(&mut phone, &cheonjiin::tests::presses(text));
+            assert_eq!(phone.text(), format!("네 {text}"));
+            phone.deliver();
+            // 앞의 글자를 확정하지 않은 동안에도 입력란의 커서와 어긋나지 않는다.
+            draw(&mut phone, " ㄱㅣㆍㅂㅅㅅㅅ");
+            assert!(phone.text().ends_with("갑ㅆ"), "{}", phone.text());
+            draw(&mut phone, "<<<<<<");
+            phone.deliver();
+            assert_eq!(phone.text(), format!("네 {text}"));
+        }
+    }
+}
+
+#[test]
+fn cheonjiin_shares_words_and_layers() {
+    let mut keys = Keys::new(Memory::default());
+    keys.set_cheonjiin(true);
+    let mut phone = Phone::with(keys, PLAIN, 0, "");
+    for _ in 0..2 {
+        draw(&mut phone, &cheonjiin::tests::presses("각각의 "));
+        phone.keys.leave();
+    }
+    draw(&mut phone, "ㄱㅣㆍㄱ>ㄱㅣㆍㄱ");
+    assert!(phone.suggestions().contains(&"각각의"), "{:?}", phone.suggestions());
+    // 영문은 QWERTY다.
+    phone.latin();
+    phone.type_keys("a");
+    phone.latin();
+    assert!(phone.keys.board().find(Code::Stroke('ㄱ')).is_some());
+    // 길게 누르면 숫자다.
+    phone.down(0, Code::Stroke('ㄴ'));
+    phone.wait(HOLD);
+    phone.up(0, Code::Stroke('ㄴ'));
+    assert!(phone.text().ends_with("a5"), "{}", phone.text());
+    // 조합 중인 글자가 없으면 이동 키는 커서를 옮긴다.
+    let end = phone.cursor.0;
+    phone.touch(0, 0);
+    phone.press(Code::Skip);
+    assert_eq!((phone.cursor, end > 1), ((1, 1), true));
+    phone.keys.set_cheonjiin(false);
+    assert!(phone.keys.board().find(Code::Char('ㄱ')).is_some());
+}

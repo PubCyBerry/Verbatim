@@ -2,7 +2,7 @@
 //!
 //! 입력란의 글은 다른 프로세스에 있어 읽는 데 시간이 걸린다. 키를 누를 때마다 읽지 않도록 넣고 지운 것을 여기에도 적용한다.
 
-use super::{Action, Caps, Cursor, Text, hangul::Hangul};
+use super::{Action, Caps, Cursor, Text, cheonjiin::Composer};
 
 /// 글이 이보다 길어지면(UTF-8 길이) 앞을 버리고 `KEPT`만큼 남긴다.
 const LONGEST: usize = 512;
@@ -15,7 +15,7 @@ const PENDING: usize = 32;
 pub struct Sheet {
     /// 커서 앞의 확정된 글.
     before: String,
-    hangul: Hangul,
+    composer: Composer,
     /// 커서의 위치. 고른 글이 있으면 그 시작이다. 알 수 없으면 `None`.
     at: Option<i32>,
     /// 글을 골랐는지 여부.
@@ -32,7 +32,7 @@ impl Sheet {
     pub fn new() -> Self {
         Self {
             before: String::with_capacity(LONGEST + Text::MAX),
-            hangul: Hangul::default(),
+            composer: Composer::default(),
             at: None,
             selected: false,
             raw: false,
@@ -43,7 +43,7 @@ impl Sheet {
     }
 
     pub fn open(&mut self, before: &str, cursor: Cursor, raw: bool) {
-        self.hangul = Hangul::default();
+        self.composer = Composer::default();
         self.raw = raw;
         self.seen = cursor;
         self.read(before);
@@ -62,14 +62,19 @@ impl Sheet {
         &self.before
     }
 
-    /// 조합 중인 글자.
+    /// 조합 중인 마지막 글자.
     pub fn glyph(&self) -> Option<char> {
-        self.hangul.glyph()
+        self.composer.glyph()
+    }
+
+    /// 조합 중인 글.
+    pub fn composed(&self) -> Text {
+        self.composer.text()
     }
 
     /// 입력란의 첫머리까지 알고 있는지 여부.
     fn whole(&self) -> bool {
-        let composed = self.glyph().map_or(0, char::len_utf16);
+        let composed = units(&self.composed());
         self.at.is_none_or(|at| at as usize <= units(&self.before) + composed)
     }
 
@@ -80,23 +85,36 @@ impl Sheet {
 
     /// 자모 하나를 조합한다.
     pub fn jamo(&mut self, jamo: char) {
-        let had = self.glyph().is_some();
-        let done = self.hangul.push(jamo);
+        let had = self.composed();
+        let done = self.composer.jamo(jamo);
+        self.follow(had, done);
+    }
+
+    /// 천지인의 키 하나를 조합한다.
+    pub fn stroke(&mut self, key: char, now: u64) {
+        let had = self.composed();
+        let done = self.composer.press(key, now);
+        self.follow(had, done);
+    }
+
+    /// 조합이 `had`에서 바뀌고 `done`이 끝난 것을 입력란에 옮긴다.
+    fn follow(&mut self, had: Text, done: Text) {
+        let mut shown = units(&had) as i32;
         self.selected = false;
-        if let Some(done) = done {
-            self.push(&Text::from(done));
-            self.out.push(Action::Commit(done.into()));
-            self.reach(0);
+        if !done.is_empty() {
+            self.push(&done);
+            self.out.push(Action::Commit(done));
+            self.reach(units(&done) as i32 - shown);
+            shown = 0;
         }
-        // 한글과 자모는 모두 UTF-16 한 단위다.
         self.compose();
-        self.reach(i32::from(!had || done.is_some()));
+        self.reach(units(&self.composed()) as i32 - shown);
     }
 
     /// 조합 중인 글을 보여 준다. 키 입력만 받는 입력란은 조합을 다루지 못하므로, 글자가 끝나면 한 번에 넣는다.
     fn compose(&mut self) {
         if !self.raw {
-            self.out.push(Action::Compose(self.glyph().map_or(Text::EMPTY, Text::from)));
+            self.out.push(Action::Compose(self.composed()));
         }
     }
 
@@ -108,8 +126,8 @@ impl Sheet {
 
     /// 조합 중이던 글을 없애고 확정된 글을 넣는다.
     pub fn swap(&mut self, text: &str) {
-        let composed = self.glyph().map_or(0, char::len_utf16);
-        self.hangul = Hangul::default();
+        let composed = units(&self.composed());
+        self.composer = Composer::default();
         self.at = self.at.map(|at| at - composed as i32);
         self.commit(text);
     }
@@ -132,18 +150,19 @@ impl Sheet {
 
     /// 조합 중인 글을 확정한다.
     pub fn finish(&mut self) {
-        if let Some(glyph) = std::mem::take(&mut self.hangul).glyph() {
-            self.push(&Text::from(glyph));
-            self.out.push(if self.raw { Action::Commit(glyph.into()) } else { Action::Finish });
+        let text = std::mem::take(&mut self.composer).text();
+        if !text.is_empty() {
+            self.push(&text);
+            self.out.push(if self.raw { Action::Commit(text) } else { Action::Finish });
         }
     }
 
     /// 글쇠 하나나 글자 하나를 지운다.
     pub fn delete(&mut self) {
-        if self.hangul.pop() {
-            let glyph = self.glyph();
+        let had = self.composed();
+        if self.composer.pop() {
             self.compose();
-            self.reach(if glyph.is_some() { 0 } else { -1 });
+            self.reach(units(&self.composed()) as i32 - units(&had) as i32);
         } else if self.selected || self.raw || self.before.is_empty() {
             self.out.push(Action::Erase);
             // 고른 글을 지우면 커서는 그 시작에 있다. 모르는 글을 지웠으면 다시 읽어야 한다.
@@ -166,9 +185,9 @@ impl Sheet {
             return self.delete();
         }
         if self.glyph().is_some() {
-            self.hangul = Hangul::default();
+            let gone = units(&std::mem::take(&mut self.composer).text());
             self.out.push(Action::Compose(Text::EMPTY));
-            self.reach(-1);
+            self.reach(-(gone as i32));
         }
         let kept = self.before.trim_end();
         let word = kept.trim_end_matches(is_word);
@@ -228,7 +247,8 @@ impl Sheet {
     pub fn sync(&mut self, before: &str) -> bool {
         let Cursor { start, end, composed } = self.seen;
         // 앱이 글의 다른 곳을 고쳤거나 비웠어도, 커서가 조합 중인 글의 바로 뒤에 있으면 이어서 조합할 수 있다.
-        let rest = self.glyph().and_then(|glyph| before.strip_suffix(glyph));
+        let composed_text = self.composed();
+        let rest = before.strip_suffix(&*composed_text).filter(|_| !composed_text.is_empty());
         let rest = rest.filter(|_| start == end && composed == end);
         if rest.is_none() {
             self.finish();

@@ -31,6 +31,19 @@ impl From<char> for Text {
     }
 }
 
+impl FromIterator<char> for Text {
+    /// 길이가 [`Self::MAX`]를 넘는 만큼은 버린다.
+    fn from_iter<I: IntoIterator<Item = char>>(chars: I) -> Self {
+        let mut text = Self::EMPTY;
+        for c in chars {
+            let start = usize::from(text.len);
+            let Some(room) = text.bytes.get_mut(start..start + c.len_utf8()) else { break };
+            text.len += c.encode_utf8(room).len() as u8;
+        }
+        text
+    }
+}
+
 impl Deref for Text {
     type Target = str;
 

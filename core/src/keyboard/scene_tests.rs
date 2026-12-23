@@ -118,6 +118,26 @@ fn each_kind_of_key_feels_different() {
 }
 
 #[test]
+fn the_hangul_board_changes_while_the_keyboard_is_open() {
+    let mut scene = open(TEXT, false);
+    let height = scene.height();
+    scene.set_cheonjiin(true, 0);
+    let target = key(&mut scene, Code::Stroke('ㄱ'));
+    assert!(has(&press(&mut scene, target, 1000, 30), &Order::Tap(Tap::Letter)));
+    assert_eq!(scene.height(), height);
+    // 숫자 화면과 음성 판에 다녀와도 천지인이다.
+    for layer in [Code::Layer(Layer::Symbols), Code::Voice] {
+        let away = key(&mut scene, layer);
+        press(&mut scene, away, 2000, 30);
+        let back = key(&mut scene, Code::Letters);
+        press(&mut scene, back, 3000, 30);
+        key(&mut scene, Code::Stroke('ㄱ'));
+    }
+    scene.set_cheonjiin(false, 4000);
+    key(&mut scene, Code::Char('ㄱ'));
+}
+
+#[test]
 fn listening_goes_on_while_typing() {
     let mut scene = open(TEXT, true);
     scene.set_face(LISTENING, 0);

@@ -171,7 +171,7 @@ pub enum Tap {
 impl Tap {
     fn key(code: Code) -> Self {
         match code {
-            Code::Char(_) => Self::Letter,
+            Code::Char(_) | Code::Stroke(_) => Self::Letter,
             Code::Delete => Self::Delete,
             _ => Self::Function,
         }
@@ -784,6 +784,12 @@ impl Scene {
     }
 
     /// 글자 판의 맨 위에 숫자 줄을 둘지 정한다.
+    pub fn set_cheonjiin(&mut self, on: bool, now: u64) {
+        let before = self.keys.board().clone();
+        self.keys.set_cheonjiin(on);
+        self.follow(before, now);
+    }
+
     pub fn set_number_row(&mut self, shown: bool) {
         if self.number_row != shown {
             self.number_row = shown;
@@ -1581,6 +1587,8 @@ impl Scene {
                 keys::Shift::Auto | keys::Shift::Once => "shift, 켜짐",
                 keys::Shift::Locked => "shift, 고정됨",
             },
+            Code::Stroke(c) => return keys::group(c).iter().collect::<String>(),
+            Code::Skip => "다음 글자로",
             Code::Delete => "지우기",
             Code::Space => "띄어쓰기",
             Code::Enter => self.enter.name(),

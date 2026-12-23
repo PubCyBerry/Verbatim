@@ -1,5 +1,7 @@
 //! 판에 놓인 키와 자리.
 
+use serde::{Deserialize, Serialize};
+
 use super::{Kind, hangul};
 
 /// 판에 놓을 수 있는 키의 수.
@@ -33,6 +35,10 @@ pub enum Layer {
 pub enum Code {
     /// 글자 하나. 한글은 호환용 자모(U+3131부터)다. shift를 적용하지 않은 글자다.
     Char(char),
+    /// 천지인의 획이나 자음 묶음. ㅣ, ㆍ, ㅡ이거나 묶음의 첫 자음이다.
+    Stroke(char),
+    /// 천지인에서 글자를 끊는다. 조합 중인 글자가 없으면 커서를 오른쪽으로 옮긴다.
+    Skip,
     Shift,
     Delete,
     Space,
@@ -44,6 +50,27 @@ pub enum Code {
     /// 한/영을 바꾼다. 길게 누르면 다른 키보드를 고른다.
     Language,
     Voice,
+}
+
+/// 한글을 적는 글자 판의 배열.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Hangul {
+    /// 두벌식.
+    #[default]
+    Qwerty,
+    Cheonjiin,
+}
+
+impl Hangul {
+    pub const ALL: [Self; 2] = [Self::Qwerty, Self::Cheonjiin];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Qwerty => "쿼티",
+            Self::Cheonjiin => "천지인",
+        }
+    }
 }
 
 /// 판의 너비와 높이를 각각 1로 본 사각형.
@@ -123,6 +150,46 @@ impl Board {
         board.chars(extra + 1, lines[1], None);
         board.chars(extra + 2, lines[2], Some(side));
         board.bottom(extra + 3, kind);
+        board
+    }
+
+    /// 한글 글자 판을 천지인으로 놓은 것.
+    pub fn cheonjiin(kind: Kind, number_row: bool) -> Self {
+        const WIDTH: f32 = 2.7;
+        const SIDE: f32 = 3.0 * WIDTH;
+        const REST: f32 = COLUMNS - SIDE;
+        const KEYS: [(char, &[&str]); 10] = [
+            ('ㅣ', &["1"]),
+            ('ㆍ', &["2"]),
+            ('ㅡ', &["3"]),
+            ('ㄱ', &["4"]),
+            ('ㄴ', &["5"]),
+            ('ㄷ', &["6"]),
+            ('ㅂ', &["7"]),
+            ('ㅅ', &["8"]),
+            ('ㅈ', &["9"]),
+            ('ㅇ', &["0"]),
+        ];
+        let extra = usize::from(number_row);
+        let layer = Layer::Letters(Language::Hangul);
+        let mut board = Self { layer, rows: 4 + extra, keys: [BLANK; MOST], len: 0 };
+        if number_row {
+            board.chars(0, DIGITS, None);
+        }
+        for (i, (key, hold)) in KEYS.into_iter().enumerate() {
+            // ㅇ은 맨 아랫줄의 가운데에 있다.
+            let (row, column) = if i == 9 { (3, 1) } else { (i / 3, i % 3) };
+            board.put(extra + row, column as f32 * WIDTH, WIDTH, Code::Stroke(key), hold);
+        }
+        board.put(extra, SIDE, REST, Code::Delete, &[]);
+        board.put(extra + 1, SIDE, REST, Code::Enter, &[]);
+        board.put(extra + 2, SIDE, REST / 2.0, Code::Char('.'), &[",", "?", "!", "…", "~", ":"]);
+        board.put(extra + 2, SIDE + REST / 2.0, REST / 2.0, Code::Voice, &[]);
+        let first = Code::Layer(if kind.numeric() { Layer::Pad } else { Layer::Symbols });
+        board.put(extra + 3, 0.0, WIDTH / 2.0, first, &[]);
+        board.put(extra + 3, WIDTH / 2.0, WIDTH / 2.0, Code::Language, &[]);
+        board.put(extra + 3, 2.0 * WIDTH, WIDTH, Code::Space, &[]);
+        board.put(extra + 3, SIDE, REST, Code::Skip, &[]);
         board
     }
 
@@ -318,9 +385,12 @@ mod tests {
             Layer::Emoji,
             Layer::Voice,
         ];
-        layers.into_iter().flat_map(|layer| {
-            KINDS.into_iter().flat_map(move |kind| [false, true].map(|numbers| Board::new(layer, kind, numbers)))
-        })
+        layers
+            .into_iter()
+            .flat_map(|layer| {
+                KINDS.into_iter().flat_map(move |kind| [false, true].map(|numbers| Board::new(layer, kind, numbers)))
+            })
+            .chain(KINDS.into_iter().flat_map(|kind| [false, true].map(|numbers| Board::cheonjiin(kind, numbers))))
     }
 
     #[test]
