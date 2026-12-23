@@ -477,7 +477,7 @@ flowchart LR
 | 파일 | 역할 |
 |---|---|
 | `.github/workflows/release-please.yml` | main에 push될 때 실행. 릴리스 PR 관리, 릴리스가 만들어지면 APK를 빌드해 첨부 |
-| `.github/workflows/build.yml` | 형식과 lint 검사, 시험, release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
+| `.github/workflows/build.yml` | 형식과 lint 검사(PC, 화면의 WASM, Android arm64), 시험, release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
 | `release-please-config.json`, `.release-please-manifest.json` | release-please 설정과 현재 버전 |
 | `version.txt` | 앱 버전. release-please가 고침 |
 
