@@ -107,9 +107,12 @@ fn cargo_home() -> Result<PathBuf> {
 }
 
 /// `content`에 경로가 들어 있는 폴더. 폴더를 나누는 기호는 `/`와 `\` 모두 찾는다.
+///
+/// 컨테이너에서는 홈 폴더가 `/`일 수 있다. 맨 위 폴더는 어느 경로에나 있어 PC를 드러내지 않으므로 찾지 않는다.
 fn mentioned(content: &[u8], folders: &[PathBuf]) -> Option<String> {
-    let forms = folders.iter().flat_map(|folder| {
-        let path = folder.to_string_lossy().replace('\\', "/");
+    let forms = folders.iter().filter(|folder| folder.parent().is_some()).flat_map(|folder| {
+        // 뒤의 기호까지 찾아야 `/root`가 `/rootless`에 걸리지 않는다.
+        let path = folder.to_string_lossy().replace('\\', "/") + "/";
         [path.replace('/', "\\"), path]
     });
     forms.into_iter().find(|form| content.windows(form.len()).any(|part| part.eq_ignore_ascii_case(form.as_bytes())))
@@ -285,5 +288,12 @@ mod tests {
         assert!(mentioned(b"\0at C:\\users\\someone\\.cargo\0", &folders).is_some());
         assert!(mentioned(b"\0at C:/Users/someone/x.rs\0", &folders).is_some());
         assert_eq!(mentioned(b"\0cargo\\registry\0", &folders), None);
+    }
+
+    #[test]
+    fn the_top_folder_says_nothing_about_the_pc() {
+        let content = b"\0/etc/hosts\0/rootless/x\0";
+        assert_eq!(mentioned(content, &["/".into(), "/root".into()]), None);
+        assert!(mentioned(b"\0/root/.cargo\0", &["/root".into()]).is_some());
     }
 }
