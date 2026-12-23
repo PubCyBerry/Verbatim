@@ -87,7 +87,9 @@ impl Scene {
             let (x, y) = (button.x + self.dp(20.0), button.center().1);
             canvas.icon(Icon::Paste, (x, y), self.dp(20.0), self.theme.ink_2.fade(room));
             let at = (x + self.dp(16.0), y);
-            canvas.text("붙여넣기", at, Align::Start, self.label(), self.theme.ink_2.fade(room));
+            if at.0 + canvas.width("붙여넣기", self.label()) <= button.x + button.w {
+                canvas.text("붙여넣기", at, Align::Start, self.label(), self.theme.ink_2.fade(room));
+            }
         }
         if self.voice() {
             if let Some(fixed) = self.fixed() {

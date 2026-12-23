@@ -43,6 +43,10 @@ const NOTICE: u64 = 4000;
 
 /// 듣기가 끝난 뒤, 듣는 동안의 버튼을 누르려던 손가락을 받지 않는 시간(ms). 같은 자리에 다른 버튼이 나온다.
 const SETTLE: u64 = 500;
+
+/// 붙여넣기 버튼의 자리에 있던 것이 사라지거나 그것을 누른 뒤, 붙여넣기 버튼을 내놓지 않는 시간(ms). 거듭 누르는 손가락이 복사한
+/// 글을 넣으면 되돌릴 버튼이 없고, 복사한 것이 비밀번호일 수도 있다.
+const CLEAR: u64 = 1000;
 /// 판의 양 끝에서 이만큼 벗어난 곳까지는 끝의 키를 누른 것으로 본다. 판의 폭을 1로 본 값이고, 글자 키의 반이다.
 const REACH: f32 = 0.05;
 
@@ -295,6 +299,8 @@ pub struct Scene {
     /// 복사한 글이 있는지 여부와, 이 입력란에 붙여넣을 수 있는지 여부.
     copied: bool,
     pastes: bool,
+    /// 붙여넣기 버튼을 다시 내놓을 시각.
+    clear: Option<u64>,
     /// 붙여넣기 버튼이 보였는지 여부.
     offered: bool,
     /// 말로 시켜 고칠 글이 있는지 여부.
@@ -382,6 +388,7 @@ impl Scene {
             undo: false,
             copied: false,
             pastes: false,
+            clear: None,
             offered: false,
             fixable: false,
             chosen: false,
@@ -619,15 +626,19 @@ impl Scene {
 
     /// 붙여넣기 버튼. 음성 판에서는 받아쓴 글을 지우는 버튼과 같은 자리이고, 둘은 함께 나오지 않는다.
     pub(super) fn paste_button(&self) -> Rect {
-        Rect { w: self.dp(112.0), ..self.undo_button() }
+        let undo = self.undo_button();
+        // 좁은 화면에서 말하는 언어의 버튼을 덮지 않는다.
+        let room = if self.voice() { self.speech_button().x - undo.x } else { f32::MAX };
+        Rect { w: self.dp(112.0).min(room), ..undo }
     }
 
     /// 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다.
     pub(super) fn paste_shown(&self) -> bool {
         self.copied
             && self.pastes
-            && self.suggested.is_empty()
-            && !self.keys.in_word()
+            && self.clear.is_none()
+            // 음성 판에는 낱말의 제안이 나오지 않는다.
+            && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
             && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
             && self.fixing.is_none()
             && self.notice.is_none()
@@ -967,6 +978,10 @@ impl Scene {
         self.dirty |= self.fixing != fixing;
         self.renamed |= self.fixing.is_some() != fixing.is_some();
         self.ordered |= matches!(fixing, Some(Caption::Target(_) | Caption::Said(_)));
+        if self.fixing.is_some() && fixing.is_none() {
+            // 답이 와서 "멈추기"가 저절로 사라질 때 그것을 누르던 손가락도 있다.
+            self.keep_clear(now);
+        }
         self.fixing = fixing;
         if self.thinks() != thought {
             // 막대의 모양과 움직이는 점은 기다리는지에 따라 정해진다. 누가 바꾸든 함께 맞춘다.
@@ -974,6 +989,14 @@ impl Scene {
             self.busy_next = busy.then_some(now + BUSY);
             self.renamed = true;
             self.place_bar(false, now);
+        }
+    }
+
+    /// 붙여넣기 버튼을 지금부터 잠시 내놓지 않는다.
+    fn keep_clear(&mut self, now: u64) {
+        if self.copied && self.pastes {
+            self.clear = Some(now + CLEAR);
+            (self.dirty, self.renamed) = (true, true);
         }
     }
 
@@ -1138,7 +1161,11 @@ impl Scene {
             send(&mut self.popup, 1.0, SNAP, self.still, now);
             self.orders.push(Order::Feel(Haptic::Threshold));
         }
+        let suggested = !self.suggested.is_empty();
         self.suggest();
+        if suggested && self.suggested.is_empty() {
+            self.keep_clear(now);
+        }
         self.dirty = true;
     }
 
@@ -1219,7 +1246,7 @@ impl Scene {
         let words = self.fingers.iter().filter(|finger| matches!(finger.target, Some(Target::Suggestion(_))));
         let forget = words.map(|finger| finger.since + FORGET).min();
         let notice = self.notice.as_ref().map(|(_, until)| *until);
-        [self.keys.wake(), self.wave.wake(), self.busy_next, self.quiet, self.settling, forget, notice]
+        [self.keys.wake(), self.wave.wake(), self.busy_next, self.quiet, self.settling, self.clear, forget, notice]
             .into_iter()
             .flatten()
             .min()
@@ -1242,6 +1269,10 @@ impl Scene {
         }
         if due(self.settling) {
             (self.settling, self.ordered) = (None, false);
+            (self.dirty, self.renamed) = (true, true);
+        }
+        if due(self.clear) {
+            self.clear = None;
             (self.dirty, self.renamed) = (true, true);
         }
         if due(self.quiet.take_if(|at| *at <= now)) && !self.fingers.iter().any(|f| f.target == Some(Target::Fix)) {
@@ -1348,7 +1379,8 @@ impl Scene {
             return Some(Target::Fix);
         }
         if y < strip.h {
-            if self.docked() || self.fixing.is_some() {
+            // 버리기를 두 번 누르면 두 번째는 같은 자리의 앱 버튼에 닿는다.
+            if self.docked() || self.fixing.is_some() || doubled {
                 return None;
             }
             if self.emojis_shown() && on(self.emojis_button()) {
@@ -1394,6 +1426,10 @@ impl Scene {
     pub fn down(&mut self, id: i32, x: f32, y: f32, now: u64) {
         let target = self.hit(x, y, now);
         let slides = self.slides(y);
+        if self.clear.is_some() && y < self.strip().h {
+            // 아직 거듭 누르고 있다.
+            self.keep_clear(now);
+        }
         self.fingers.retain(|finger| finger.id != id);
         self.fingers.push(Finger { id, target, since: now, y, slides: false });
         if slides {
@@ -1523,6 +1559,9 @@ impl Scene {
     fn fire(&mut self, target: Target, now: u64) {
         if matches!(target, Target::Discard | Target::Done | Target::Cease | Target::Put | Target::Dismiss) {
             self.ended = Some(now);
+        }
+        if matches!(target, Target::Undo | Target::Suggestion(_) | Target::Cease | Target::Paste) {
+            self.keep_clear(now);
         }
         match target {
             Target::Mic => match self.face {
