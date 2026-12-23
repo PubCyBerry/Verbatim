@@ -28,7 +28,7 @@ pub enum Refusal {
     /// 숫자, 때, 금액이 빠지거나 바뀌거나 새로 생겼다.
     Value(String),
     Address(String),
-    /// 줄이면서 값이 빠졌다. [`judge`]가 알리기만 할 때 쓴다.
+    /// 줄이면서 값이 빠졌거나, 한 번 더 물은 답에 원래 글의 문장이 남지 않았다. 알리기만 할 때 쓴다.
     Dropped(String),
     /// 지시한 문장의 수와 다르다. 값은 답의 문장 수다. `Ask`가 알리기만 할 때 쓴다.
     Sentences(usize),
@@ -68,7 +68,7 @@ impl Refusal {
             Self::Language(word) => format!("원래 글에 없던 글자가 있습니다: {word}"),
             Self::Value(word) | Self::HalfDay(word) => format!("숫자나 때가 달라졌는지 확인해 주세요: {word}"),
             Self::Address(word) => format!("주소가 달라졌는지 확인해 주세요: {word}"),
-            Self::Dropped(word) => format!("줄이면서 빠진 것이 있습니다: {word}"),
+            Self::Dropped(word) => format!("빠진 것이 있습니다: {word}"),
             Self::Sentences(1) => "한 문장입니다".to_owned(),
             Self::Sentences(2) => "두 문장입니다".to_owned(),
             Self::Sentences(3) => "세 문장입니다".to_owned(),

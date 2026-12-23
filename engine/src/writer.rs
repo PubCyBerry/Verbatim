@@ -38,7 +38,8 @@ impl Writer {
         self.0.prepare(&turns(opening), thinking, aborted).map(|_| ()).map_err(|e| e.to_string())
     }
 
-    /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 시킨 문장의 수를 지키지 않았으면 한 번 더 묻는다.
+    /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 시킨 문장의 수를 지키지
+    /// 않았거나 전할 말을 시킨 대로 적기만 했으면 한 번 더 묻는다.
     /// 도중에 멈추면 `None`. `Done::total_ms`는 이 함수에서 걸린 시간이다.
     pub fn answer(
         &mut self,
@@ -60,7 +61,8 @@ impl Writer {
             Err(_) => return Ok(Some(first)),
         };
         let (thinking_ms, total_ms) = (first.thinking_ms + second.thinking_ms, first.total_ms + second.total_ms);
-        let chosen = if ask.better(&first.text, &second.text) == second.text { second } else { first };
+        let chosen =
+            if ask.better(&first.text, &second.text) == second.text { Done { again: true, ..second } } else { first };
         Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
     }
 
@@ -91,6 +93,7 @@ impl Writer {
         let times = answer.times;
         Ok(Some(Done {
             text: answer.text,
+            again: false,
             cut: answer.stop == Stop::Limit,
             thinking_ms: times.thinking.as_millis() as u64,
             total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,

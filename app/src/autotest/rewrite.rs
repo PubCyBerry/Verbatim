@@ -64,7 +64,7 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite) ->
             Reply::Step(step) => info!("Verbatim", "AUTOTEST_REWRITE_STEP {step:?} at={seconds:.2}s"),
             Reply::Failed(failure) => return Err(format!("the writer failed: {failure:?}")),
             Reply::Done(done) => {
-                let answer = ask.answer(&done.text);
+                let answer = if done.again { ask.answer_again(&done.text) } else { ask.answer(&done.text) };
                 info!(
                     "Verbatim",
                     "AUTOTEST_REWRITE thinking={}ms total={}ms cut={} refused={:?} noted={:?} rss={}MB text={}",

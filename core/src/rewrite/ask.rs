@@ -8,6 +8,7 @@ use super::{
     diff::diff,
     mask::{Masked, Shape, mask},
     prompt::Writer,
+    relay::{echoed, plainly, relayed},
     tongue::tongue,
 };
 
@@ -172,14 +173,20 @@ impl Ask {
         self.masked.as_ref().map_or(bare(&self.target).1, |masked| &masked.text)
     }
 
-    /// 답 `first`의 문장이 시킨 것보다 많으면 한 번 더 물을 것. 두 답 가운데 쓸 것은 [`better`](Self::better)가 고른다.
+    /// 답 `first`의 문장이 시킨 것보다 많거나 "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
+    /// [`better`](Self::better)가 고른다.
     ///
     /// 처음부터 덧붙이면 마침표만 지우거나 말투가 바뀌는 답이 있어, 처음에 틀렸을 때만 덧붙인다.
     pub fn again(&self, first: &str) -> Option<Self> {
+        let text = bare(&self.target).1;
+        if self.writer.asks_again() && self.echoes(first) {
+            let order = plainly(relayed(&self.said)?);
+            return Some(self.asking(told(self.writer, text, &order, None)));
+        }
         // 나누라는 지시에 문장을 이으라고 덧붙이면 거꾸로 시키는 것이다.
         let splits = ["나눠", "나누", "쪼개"].iter().any(|word| self.said.contains(word));
         let wanted = wanted_sentences(&self.said).filter(|_| self.writer.asks_again() && !splits)?;
-        if sentences(first) <= wanted {
+        if sentences(first).count() <= wanted {
             return None;
         }
         let more = match wanted {
@@ -187,21 +194,46 @@ impl Ask {
             2 => "앞의 문장들을 '~고', '~는데'로 이어서 문장이 두 개만 남게 해 줘".to_owned(),
             _ => format!("앞의 문장들을 '~고', '~는데'로 이어서 문장이 {wanted}개만 남게 해 줘"),
         };
-        let mut ask = self.clone();
-        ask.messages.pop();
-        ask.messages.push(Message {
-            role: Role::User,
-            thought: "",
-            text: shape(self.source(), &told(self.writer, bare(&self.target).1, &self.said, Some(&more))),
-        });
-        Some(ask)
+        Some(self.asking(told(self.writer, text, &self.said, Some(&more))))
     }
 
-    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 막히지 않고 문장의 수가 맞을 때만 다시 물은 답을 쓴다.
+    /// 마지막 지시만 `order`로 바꾼 것. 답은 처음의 지시로 확인한다.
+    fn asking(&self, order: String) -> Self {
+        let mut ask = self.clone();
+        ask.messages.pop();
+        ask.messages.push(Message { role: Role::User, thought: "", text: shape(self.source(), &order) });
+        ask
+    }
+
+    fn echoes(&self, answer: &str) -> bool {
+        echoed(&self.said, self.source(), answer).is_some()
+    }
+
+    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 다시 물은 답은 막히지 않고, 처음에 틀린 것이 맞을 때만 쓴다.
     pub fn better<'a>(&self, first: &'a str, second: &'a str) -> &'a str {
         let Answer { refused, change, .. } = self.answer(second);
-        let right = Some(sentences(&change.text)) == wanted_sentences(&self.said);
+        let right = if self.echoes(first) {
+            // 그대로 적은 답은 막히므로 여기에 오지 않는다. 전할 말을 빼고 글만 돌려준 답이 있다.
+            !change.parts.is_empty()
+        } else {
+            Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
+        };
         if right && refused.is_none() { second } else { first }
+    }
+
+    /// 한 번 더 물어서 받은 답을 확인한다.
+    ///
+    /// 전할 말을 다시 물을 때는 원래 글을 남기라고 한다. 남지 않은 문장이 있으면 뜻이 바뀌었을 수 있어 알린다.
+    pub fn answer_again(&self, text: &str) -> Answer {
+        let mut answer = self.answer(text);
+        if relayed(&self.said).is_some() && answer.refused.is_none() && answer.noted.is_none() {
+            // 문장 부호와 띄어쓰기만 다른 것은 남은 것이다.
+            let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+            let now = letters(&answer.change.text);
+            let gone = sentences(bare(&self.target).1).find(|sentence| !now.contains(&letters(sentence)));
+            answer.noted = gone.map(|gone| Refusal::Dropped(gone.trim_end_matches(['.', '!', '?']).to_owned()));
+        }
+        answer
     }
 
     /// 모델의 답을 확인한다. `text`는 생각을 뺀 답이다.
@@ -221,7 +253,10 @@ impl Ask {
                 judge(&self.said, &ended, &answer, &self.dictionary)
             }
         };
-        let count = sentences(&answer);
+        // "전해 주세요"처럼 말끝만 바꿔 적으면 지시와 글자가 달라 [`judge`]가 놓친다.
+        let refused = refused.or_else(|| echoed(&self.said, source, &answer).map(Refusal::Chatter));
+        let noted = noted.filter(|_| refused.is_none());
+        let count = sentences(&answer).count();
         let wrong = wanted_sentences(&self.said).is_some_and(|wanted| wanted != count);
         let noted = noted.or_else(|| (wrong && refused.is_none()).then_some(Refusal::Sentences(count)));
         // 모델에 넘기지 않은 앞뒤를 되돌려 놓는다. 없으면 앞 문장과 붙는다.
@@ -304,19 +339,22 @@ fn wanted_sentences(said: &str) -> Option<usize> {
     })
 }
 
-/// 문장의 수. "3.5"의 점은 문장의 끝이 아니다.
-fn sentences(text: &str) -> usize {
-    let mut count = 0;
-    let mut open = false;
-    let mut letters = text.chars().peekable();
-    while let Some(c) = letters.next() {
-        open |= c.is_alphanumeric();
-        let ends = matches!(c, '.' | '!' | '?') && letters.peek().is_none_or(|next| next.is_whitespace()) || c == '\n';
-        if ends && open {
-            (count, open) = (count + 1, false);
+/// 문장마다 나눈 것. "3.5"의 점은 문장의 끝이 아니다.
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    let mut letters = text.char_indices().peekable();
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some((at, c)) = letters.next() {
+            let stops = matches!(c, '.' | '!' | '?') && letters.peek().is_none_or(|(_, next)| next.is_whitespace());
+            let end = at + c.len_utf8();
+            if (stops || c == '\n' || letters.peek().is_none()) && text[from..end].contains(char::is_alphanumeric) {
+                let sentence = text[from..end].trim();
+                from = end;
+                return Some(sentence);
+            }
         }
-    }
-    count + usize::from(open)
+        None
+    })
 }
 
 /// 반말로만 쓴 글인지 여부. "했다"처럼 누구에게 하는 말인지 알 수 없는 글은 아니다.
@@ -515,6 +553,33 @@ mod tests {
     }
 
     #[test]
+    fn an_order_to_pass_on_is_asked_once_more_when_it_is_written_as_it_is() {
+        let gemma = |target, said| ask(Order { writer: Writer::Gemma4, think: false, ..order(target, said) }).unwrap();
+        let one = gemma("할머니, 저예요. 김치 잘 먹고 있어요.", "설에 내려간다고 전해 줘");
+        let echo = "할머니, 저예요. 김치 잘 먹고 있어요. 설에 내려간다고 전해 주세요.";
+        let right = "할머니, 저예요. 김치 잘 먹고 있어요. 설에 내려가요.";
+        assert!(matches!(one.answer(echo).refused, Some(Refusal::Chatter(_))));
+        assert_eq!(one.answer(right).refused, None);
+        assert!(one.again(right).is_none());
+        let again = one.again(echo).unwrap();
+        assert_eq!(again.messages[..again.fixed], one.messages[..one.fixed]);
+        assert!(last(&again).ends_with("이 말도 직접 하게 고쳐 줘: 설에 내려간다"), "{}", last(&again));
+        assert_eq!(one.better(echo, right), right);
+        // 다시 물어도 그대로 적거나 글을 바꾸지 않았으면 처음의 답을 쓴다.
+        let other = "할머니, 저예요. 설에 내려간다고 말해 줘.";
+        assert_eq!(one.better(echo, other), echo);
+        assert_eq!(one.better(echo, "할머니, 저예요. 김치 잘 먹고 있어요."), echo);
+        // 원래 글의 문장이 남지 않은 것은 다시 물은 답에서만 알린다.
+        assert_eq!(one.answer_again(right).noted, None);
+        assert_eq!(one.answer_again("할머니 저예요! 김치, 잘 먹고있어요. 설에 내려가요.").noted, None);
+        let changed = "할머니, 저예요. 김치 먹고 설에 내려가요.";
+        assert_eq!(one.answer(changed).noted, None);
+        assert_eq!(one.answer_again(changed).noted, Some(Refusal::Dropped("김치 잘 먹고 있어요".to_owned())));
+        // 답이 느린 모델은 다시 묻지 않는다.
+        assert!(ask(order("나야.", "늦는다고 해 줘")).unwrap().again("늦는다고 해 줘").is_none());
+    }
+
+    #[test]
     fn a_wrong_number_of_sentences_is_asked_once_more_and_told() {
         let text = "오늘 회의는 네 시야. 장소는 5층이야. 늦으면 문자 줘.";
         let gemma = |said| ask(Order { writer: Writer::Gemma4, think: false, ..order(text, said) }).unwrap();
@@ -546,7 +611,10 @@ mod tests {
             assert_eq!(wanted_sentences(part), None, "{part}");
         }
         assert!(gemma("두 문장으로 나눠 줘").again(text).is_none());
-        assert_eq!(["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(sentences), [2, 1, 2, 0]);
+        assert_eq!(
+            ["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(|text| sentences(text).count()),
+            [2, 1, 2, 0]
+        );
     }
 
     #[test]

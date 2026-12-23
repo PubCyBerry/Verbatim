@@ -13,6 +13,7 @@ mod list;
 mod mask;
 mod prompt;
 mod read;
+mod relay;
 mod tongue;
 
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
