@@ -9,6 +9,7 @@ use verbatim_core::{
     keys::Hangul,
     record::Keep,
     settings::{Change, Settings},
+    state::State,
 };
 
 use super::Body;
@@ -26,6 +27,8 @@ const CHOSEN: Duration = Duration::from_millis(140);
 pub struct Choices<T> {
     title: &'static str,
     options: Vec<(T, &'static str)>,
+    /// 첫째 값의 이름 아래에 적는 설명.
+    detail: fn(&State) -> String,
     read: fn(&Settings) -> T,
     change: fn(T) -> Change,
     /// 방금 고른 값. 앱이 답하기 전에 바로 표시한다.
@@ -37,6 +40,7 @@ pub fn language() -> Choices<Option<String>> {
     Choices {
         title: "언어",
         options: LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect(),
+        detail: State::heard_names,
         read: |settings| settings.language.clone(),
         change: Change::Language,
         picked: None,
@@ -48,6 +52,7 @@ pub fn keep() -> Choices<Keep> {
     Choices {
         title: "기록을 두는 기간",
         options: Keep::ALL.map(|keep| (keep, keep.label())).to_vec(),
+        detail: |_| String::new(),
         read: |settings| settings.keep,
         change: Change::Keep,
         picked: None,
@@ -59,6 +64,7 @@ pub fn hangul() -> Choices<Hangul> {
     Choices {
         title: "한글 자판",
         options: Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec(),
+        detail: |_| String::new(),
         read: |settings| settings.hangul,
         change: Change::Hangul,
         picked: None,
@@ -83,7 +89,8 @@ impl<T: Clone + PartialEq> Body for Choices<T> {
         for (i, (value, name)) in self.options.iter().enumerate() {
             let (id, act) = (Id("choice", i as u64), Act::Own("choose", i as u64));
             let lined = i + 1 < self.options.len();
-            let item = choice(id, name, *value == chosen, lined, (0.0, y, width), act, room);
+            let detail = if i == 0 { (self.detail)(&data.state) } else { String::new() };
+            let item = choice(id, name, &detail, *value == chosen, lined, (0.0, y, width), act, room);
             y += item.rect.h;
             items.push(item);
         }

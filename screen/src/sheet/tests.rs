@@ -123,7 +123,8 @@ fn record() -> Record {
 }
 
 fn state() -> State {
-    State { npu: Some("Hexagon HTP v79".to_owned()), ..State::new(Settings::default()) }
+    let candidates = ["ko", "en", "ja"].map(str::to_owned).to_vec();
+    State { npu: Some("Hexagon HTP v79".to_owned()), candidates, ..State::new(Settings::default()) }
 }
 
 fn windows() -> Vec<Window> {
@@ -184,6 +185,20 @@ fn a_choice_is_marked_at_once_and_the_window_closes_by_itself() {
     assert_eq!((node.role, node.on), (Role::Radio, Some(true)));
     rig.settle();
     assert!(!rig.is_open());
+}
+
+#[test]
+fn the_automatic_language_tells_what_it_hears() {
+    let auto = LANGUAGES[0].label;
+    let rig = Rig::new(Window::Language, state(), SHAPE, 1.0);
+    let row = rig.named(auto);
+    assert_eq!(row.node.name, format!("{auto}, 한국어, English, 日本語"));
+    let next = rig.named(LANGUAGES[2].label);
+    assert!(!next.node.name.contains(','));
+    // 설명은 다음 줄을 가리지 않는다.
+    assert!(row.rect.y + row.rect.h <= rig.named(LANGUAGES[1].label).rect.y);
+    let quiet = Rig::new(Window::Language, State { candidates: Vec::new(), ..state() }, SHAPE, 1.0);
+    assert_eq!(quiet.named(auto).node.name, auto);
 }
 
 #[test]

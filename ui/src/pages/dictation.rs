@@ -191,10 +191,7 @@ fn LanguageChip() -> impl IntoView {
 pub fn LanguageSheet(open: RwSignal<bool>) -> impl IntoView {
     let chosen = store().settings(|s| s.language.clone());
     let options = LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect();
-    let detail = store().watch(|s| {
-        let names: Vec<_> = s.heard_languages().iter().map(|code| catalog::language_label(Some(code))).collect();
-        names.join(", ")
-    });
+    let detail = store().watch(|s| s.heard_names());
     view! {
         <Choices open title="언어" options chosen detail on_choose=|code| bridge::change(Change::Language(code)) />
     }

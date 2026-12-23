@@ -308,10 +308,13 @@ impl Input<'_> {
     }
 }
 
-/// 여럿 가운데 하나를 고르는 줄. `lined`면 아래에 선을 긋는다. 눌린 면은 [`OUT`]만큼 양옆으로 나간다.
+/// 여럿 가운데 하나를 고르는 줄. `detail`은 이름 아래에 적는 설명이고 없으면 비운다. `lined`면 아래에 선을 긋는다.
+/// 눌린 면은 [`OUT`]만큼 양옆으로 나간다.
+#[allow(clippy::too_many_arguments)]
 pub fn choice(
     id: Id,
     name: &str,
+    detail: &str,
     on: bool,
     lined: bool,
     (left, top, width): (f32, f32, f32),
@@ -320,11 +323,17 @@ pub fn choice(
 ) -> Item {
     let (glyph, gap, out, colors) = (room.dp(24.0), room.dp(12.0), room.dp(OUT), room.colors);
     let words = Words::new(name, Face { strong: on, ..BODY }, width - glyph - gap, room);
+    let below = (!detail.is_empty()).then(|| Words::new(detail, CAPTION, width - glyph - gap, room));
+    let written = words.height() + below.as_ref().map_or(0.0, Words::height);
     let thin = room.dp(1.0).max(1.0);
-    let inner = room.dp(56.0).max(words.height() + room.dp(16.0) * 2.0);
+    let inner = room.dp(56.0).max(written + room.dp(16.0) * 2.0);
     let height = inner + if lined { thin } else { 0.0 };
     let look = Look::paint(|painter| {
-        words.draw(painter, (out, (inner - words.height()) / 2.0), width, Side::Start, colors.ink);
+        let top = (inner - written) / 2.0;
+        words.draw(painter, (out, top), width, Side::Start, colors.ink);
+        if let Some(below) = &below {
+            below.draw(painter, (out, top + words.height()), width, Side::Start, colors.ink_2);
+        }
         if on {
             painter.icon(Icon::Check, (out + width - glyph / 2.0, inner / 2.0), glyph, 0.0, colors.ink);
         }
@@ -334,6 +343,7 @@ pub fn choice(
     });
     let rect = Rect::new(left - out, top, width + out * 2.0, height);
     let mut item = Item::new(id, rect, look).act(act, Press::Wide);
+    let name = if detail.is_empty() { name.to_owned() } else { format!("{name}, {detail}") };
     item = item.node(Role::Radio, name);
     if let Some(node) = &mut item.node {
         node.on = Some(on);
