@@ -60,6 +60,12 @@
   --inset-bottom: 0px;
   --inset-left: 0px;
 
+  /* 시스템의 글자 크기 설정. 앱이 알려 준다. */
+  --text: 1;
+
+  /* 페이지의 내용 양옆에 비워 두는 폭. */
+  --beside: var(--s5);
+
   /* 화면 아래의 막대가 차지하는 높이. */
   --dock: 64px;
 }
@@ -92,6 +98,14 @@
     --speaker-6: #0aac23;
     --speaker-7: #9887ef;
     --speaker-8: #eb6263;
+  }
+}
+
+/* 큰 화면에서는 내용의 폭을 받아쓴 글의 글자 크기(20px)의 31배로 줄여 가운데에 둔다. 전화기는 가로로 들어도 줄이지 않는다.
+   화면 키보드가 열리면 창의 높이가 줄어들므로 창이 아니라 기기의 크기를 본다. */
+@media (min-device-width: 600px) and (min-device-height: 600px) {
+  :root {
+    --beside: max(var(--s5), (100vw - var(--inset-left) - var(--inset-right) - 31 * 20px * var(--text)) / 2);
   }
 }
 
@@ -610,8 +624,8 @@ main::after {
 .page {
   position: absolute;
   inset: 0;
-  padding: calc(var(--inset-top) + var(--s3)) calc(var(--inset-right) + var(--s5))
-    calc(var(--inset-bottom) + var(--dock) + var(--s10)) calc(var(--inset-left) + var(--s5));
+  padding: calc(var(--inset-top) + var(--s3)) calc(var(--inset-right) + var(--beside))
+    calc(var(--inset-bottom) + var(--dock) + var(--s10)) calc(var(--inset-left) + var(--beside));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -734,7 +748,7 @@ main::after {
   position: relative;
   flex: 1;
   min-height: 0;
-  margin: 0 calc(-1 * var(--s5));
+  margin: 0 calc(-1 * var(--beside));
 }
 
 /* 위아래 끝에서 잘리는 글을 바탕색으로 흐린다. */
@@ -756,7 +770,7 @@ main::after {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: var(--s4) var(--s5);
+  padding: var(--s4) var(--beside);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -913,6 +927,11 @@ main::after {
   background: linear-gradient(transparent, var(--canvas) 45%);
   content: "";
   pointer-events: none;
+}
+
+/* 막대보다 화면이 넓으면 막대 옆의 글도 흐린다. */
+@media (min-device-width: 600px) and (min-device-height: 600px) {
+  .dock::before { right: calc(50% - 50vw); left: calc(50% - 50vw); }
 }
 
 .tabs {

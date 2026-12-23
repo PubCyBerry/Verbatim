@@ -117,12 +117,21 @@ pub struct Level {
 }
 
 /// 기기가 정하는 화면의 모양.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Look {
     /// 상태 표시줄, 화면 모서리, 내비게이션 막대가 가리는 폭(CSS px). 위, 오른쪽, 아래, 왼쪽 순서.
     pub insets: [f32; 4],
     /// 화면 키보드가 열려 있는지 여부. 화면은 키보드의 위까지로 줄어들어 있다.
     pub typing: bool,
+    /// 시스템의 글자 크기 설정. WebView는 글자에만 곱하고 CSS의 길이에는 곱하지 않는다.
+    pub text: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { insets: [0.0; 4], typing: false, text: 1.0 }
+    }
 }
 
 #[cfg(test)]

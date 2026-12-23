@@ -335,8 +335,10 @@ impl View {
         }
     }
 
-    pub fn set_look(&self, look: Look) {
+    pub fn change_look(&self, change: impl FnOnce(&mut Look)) {
         let mut data = self.lock();
+        let mut look = data.look;
+        change(&mut look);
         if data.look != look {
             data.look = look;
             data.send(Event::Look(look));
