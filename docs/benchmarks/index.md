@@ -5,3 +5,5 @@
 * [2026-12-21 Galaxy S25의 모델과 실행 장치별 속도, 전성비](2026-12-21-s25-speed-and-energy.md) - v0.6.1로 모델 여섯 개를 CPU, NPU, GPU(Vulkan, OpenCL)에서 실행해 잰 전사 시간과 에너지, Pareto frontier, GPU 결과의 검증
 
 * [2026-12-23 Galaxy S25에서 NPU로 실행할 때 CPU 스레드 수에 따른 속도와 전성비](2026-12-23-s25-npu-cpu-threads.md) - encoder를 NPU가 실행하는 동안 나머지를 맡는 CPU 스레드를 4개와 8개로 두고 모델 다섯 개의 전사 시간과 전력을 잰 결과
+
+* [2026-12-23 Cohere Transcribe 2 Nano의 decoder를 NPU에서 실행한 결과](2026-12-23-s25-npu-decoder.md) - Galaxy S25에서 decoder와 단어 경계 head를 NPU 그래프로 실행한 시간과 정확성, decoder를 CPU에 두기로 한 까닭

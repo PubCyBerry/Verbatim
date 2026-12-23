@@ -9,8 +9,8 @@
 use std::{path::PathBuf, sync::Once};
 
 use verbatim_core::{
-    catalog::{ALIGNER, ALL, DIARIZER, Model},
-    check::CLIPS,
+    catalog::{self, ALIGNER, ALL, DIARIZER, Model},
+    check::{CLIPS, LENGTH_CLIPS, mismatch},
     sample::Sample,
 };
 use verbatim_engine::{
@@ -43,6 +43,20 @@ fn every_model_transcribes_the_reference_clips() {
         tested += 1;
     }
     println!("{tested} models tested");
+}
+
+/// NPU의 그래프를 길이마다 확인할 때 쓰는 음성. 그래프가 여러 개인 encoder가 있는 모델로 시험한다.
+#[test]
+#[ignore = "needs model files"]
+fn the_clips_of_every_length_match_their_references() {
+    let Some(path) = installed(catalog::DEFAULT) else { return };
+    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
+    for (index, clip) in LENGTH_CLIPS.iter().enumerate() {
+        let text = asr.transcribe(&samples::clip(clip), &options).text;
+        println!("{text}");
+        assert_eq!(mismatch(index, &text, clip.reference), None);
+    }
 }
 
 #[test]

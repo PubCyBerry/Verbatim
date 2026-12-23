@@ -315,7 +315,7 @@ flowchart LR
     A["음성 구간"] --> M["mel<br>CPU"]
     M --> E["encoder<br>NPU (QNN context binary)"]
     E --> D["decoder<br>CPU (nn)"]
-    E --> H["단어 타임스탬프 head<br>CPU"]
+    E --> H["단어 타임스탬프 head<br>CTC head는 CPU,<br>단어 경계 head는 NPU 또는 CPU"]
     D --> T["글"]
     H --> W["단어 타임스탬프"]
 ```
@@ -323,7 +323,7 @@ flowchart LR
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
-| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`, 755 MB | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
+| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
 | Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 위와 같음 |
 | Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | 위와 같음 |
 | Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | 위와 같음 |
@@ -334,7 +334,9 @@ flowchart LR
 | QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
 | 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. `nn/`의 decoder가 그 값을 그대로 받음 |
-| Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. head는 CPU에서 계산 |
+| Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. CTC head는 CPU에서 계산하고, 단어 경계 head는 `boundary.bin`이 있으면 NPU에서 실행 |
+| 그래프의 구성 | 이름과 입출력의 번호, 자료형, 크기를 `engine/assets/npu-graphs.txt`에서 읽음. 파일은 크기와 일부 내용으로 구별. 표에 없는 파일을 열 때만 `libQnnSystem.so`로 읽음. 구성이 맞지 않으면 CPU로 실행 |
+| 그래프의 길이 | 걸리는 시간은 음성이 아니라 그래프의 길이가 정함. Cohere Transcribe 2는 파일에 길이가 다른 그래프가 여러 개 있으면 음성이 들어가는 가장 짧은 것을 실행. 그래프가 하나인 파일도 사용 가능 |
 | Qwen3-ASR 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력을 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
 | 길이 제한 | Cohere Transcribe 2와 Qwen3-ASR의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
 | 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
@@ -348,6 +350,8 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2 Nano: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 8.8e-5 |
 | Cohere Transcribe 2 Nano: 30초 context binary를 앱의 실행 코드로 HTP 시뮬레이터(fp16)에서 실행 | 글과 단어 타임스탬프 8개가 CPU와 같음. 11초 그래프로 잰 출력의 cosine 유사도 0.9996 이상 |
 | Cohere Transcribe 2 Nano: 두 구간으로 나눈 context binary를 같은 방법으로 실행 | 글과 단어 타임스탬프가 CPU와 같음 |
+| Cohere Transcribe 2 Nano: 5초, 10초, 20초, 30초 그래프(fp32)의 출력과 transcribe.cpp encoder의 출력 (4.9초, 9.9초, 25.8초 음성) | 음성이 들어가는 모든 길이에서 가장 큰 상대 오차 1.2e-4 |
+| Cohere Transcribe 2 Nano: 4.9초 음성을 5초 그래프와 30초 그래프로 HTP 시뮬레이터(fp16)에서 실행 | 기준값과의 cosine 유사도 0.999565, 0.999564 |
 | Cohere Transcribe 2 Nano: 그래프 중간값의 크기 | mask 값(30,000)을 빼면 최댓값 2,628로 fp16 범위(65,504) 안 |
 | Cohere Transcribe 2: 변환한 ONNX(fp32, 세 구간)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 4.2e-4 |
 | Cohere Transcribe 2: 그래프 중간값의 크기 | tensor 5,280개 모두 fp16 범위 안 |

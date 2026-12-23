@@ -2,15 +2,18 @@
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     fs,
+    io::Write as _,
     path::{Path, PathBuf, absolute},
     process::Command,
 };
 
-use anyhow::{Context, Result, ensure};
-use serde_json::json;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use verbatim_core::fingerprint::fingerprint;
 
-use crate::encoder::export;
+use crate::Limit;
 
 /// 컨테이너 안에서 SDK를 연결하는 위치. Dockerfile의 QAIRT_SDK_ROOT와 같다.
 const LIBRARIES: &str = "/qairt/lib/x86_64-linux-clang";
@@ -21,23 +24,40 @@ pub struct Target {
     pub dsp_arch: String,
 }
 
-/// GGUF의 encoder를 context binary로 변환해 `out`에 둔다. 중간 파일은 `out`의 work에 남는다.
-pub fn convert(gguf: &Path, out: &Path, seconds: usize, parts: usize, target: &Target, memory_gb: u32) -> Result<()> {
-    let container = Container::new("convert", memory_gb)?;
+/// 파일 하나에 담는 그래프. 여러 그래프가 같은 가중치를 쓰면 한 벌만 담는다.
+pub struct Binary {
+    pub name: String,
+    pub graphs: Vec<String>,
+}
+
+/// GGUF를 context binary로 변환해 `out`에 둔다. 중간 파일은 `out`의 work에 남는다.
+///
+/// `export`는 받은 폴더에 ONNX 그래프를 쓰고, 그래프를 나누어 담을 파일을 돌려준다.
+pub fn convert(
+    out: &Path,
+    export: impl FnOnce(&Path) -> Result<Vec<Binary>>,
+    target: &Target,
+    limit: &Limit,
+) -> Result<()> {
+    let container = Container::new("convert", limit)?;
     let work = out.join("work");
     println!("[1/3] GGUF -> ONNX");
-    let shape = export(gguf, &work.join("onnx"), seconds, parts, false)?;
+    let binaries = export(&work.join("onnx"))?;
     let run = |arguments: &[&str]| container.run(&[(out, "/out")], arguments);
-    for name in shape.graphs() {
-        println!("[2/3] {name}: ONNX -> DLC (fp16)");
-        let (onnx, dlc) = (format!("/out/work/onnx/{name}.onnx"), format!("/out/work/{name}.dlc"));
-        run(&["qairt-converter", "-i", &onnx, "--output_path", &dlc, "--float_bitwidth", "16"])?;
+    let dlc = |graph: &String| format!("/out/work/{graph}.dlc");
+    for Binary { name, graphs } in &binaries {
+        for graph in graphs {
+            println!("[2/3] {graph}: ONNX -> DLC (fp16)");
+            let onnx = format!("/out/work/onnx/{graph}.onnx");
+            run(&["qairt-converter", "-i", &onnx, "--output_path", &dlc(graph), "--float_bitwidth", "16"])?;
+        }
 
         println!("[3/3] {name}: DLC -> context binary (soc_model {}, {})", target.soc_model, target.dsp_arch);
         let (htp, extensions) = (format!("{name}.htp.json"), format!("{name}.ext.json"));
         let settings = json!({
-            "graphs": [{ "graph_names": [name], "vtcm_mb": 0, "O": 3 }],
+            "graphs": [{ "graph_names": graphs, "vtcm_mb": 0, "O": 3 }],
             "devices": [{ "soc_model": target.soc_model, "dsp_arch": target.dsp_arch }],
+            "context": { "weight_sharing_enabled": graphs.len() > 1 },
         });
         fs::write(work.join(&htp), settings.to_string())?;
         let settings = json!({ "backend_extensions": {
@@ -52,7 +72,7 @@ pub fn convert(gguf: &Path, out: &Path, seconds: usize, parts: usize, target: &T
             "--model",
             &format!("{LIBRARIES}/libQnnModelDlc.so"),
             "--dlc_path",
-            &dlc,
+            &graphs.iter().map(dlc).collect::<Vec<_>>().join(","),
             "--binary_file",
             name,
             "--output_dir",
@@ -61,8 +81,7 @@ pub fn convert(gguf: &Path, out: &Path, seconds: usize, parts: usize, target: &T
             &format!("/out/work/{extensions}"),
         ])?;
     }
-    shape.write(out)?;
-    for name in shape.graphs() {
+    for Binary { name, .. } in &binaries {
         let path = out.join(format!("{name}.bin"));
         let size = fs::metadata(&path).with_context(|| path.display().to_string())?.len();
         println!("{}: {:.0} MB", path.display(), size as f64 / 1e6);
@@ -70,9 +89,55 @@ pub fn convert(gguf: &Path, out: &Path, seconds: usize, parts: usize, target: &T
     Ok(())
 }
 
+/// context binary의 구성을 `out`의 끝에 적는다. 앱은 engine/assets/npu-graphs.txt의 표로 파일을 연다.
+pub fn describe(binary: &Path, out: &Path, limit: &Limit) -> Result<()> {
+    // SAFETY: 읽는 동안 파일을 바꾸지 않는다.
+    let map = unsafe { memmap2::Mmap::map(&fs::File::open(binary).with_context(|| binary.display().to_string())?) }?;
+    let dir = absolute(binary)?.parent().context("the binary has no directory")?.to_owned();
+    let name = binary.file_name().and_then(|name| name.to_str()).context("the file name is not UTF-8")?;
+    let json = format!("{name}.info.json");
+    let arguments = ["--context_binary", &format!("/in/{name}"), "--json_file", &format!("/in/{json}")];
+    Container::new("convert", limit)?
+        .run(&[(&dir, "/in")], &[&["qnn-context-binary-utility"], &arguments[..]].concat())?;
+    let text = fs::read_to_string(dir.join(&json))?;
+    fs::remove_file(dir.join(&json))?;
+    let graphs = table(&serde_json::from_str(&text)?)?;
+    let mut out = fs::OpenOptions::new().append(true).open(out).with_context(|| out.display().to_string())?;
+    Ok(write!(out, "\nfile {} {:016x}\n{graphs}", map.len(), fingerprint(&map))?)
+}
+
+/// 그래프마다 이름 한 줄과, 입력과 출력마다 번호, 이름, 자료형, 크기를 적은 한 줄.
+fn table(info: &Value) -> Result<String> {
+    let list = |value: &Value| value.as_array().cloned().context("the description has an unexpected shape");
+    let mut table = String::new();
+    for graph in list(&info["info"]["graphs"])? {
+        let graph = &graph["info"];
+        writeln!(table, "graph {}", graph["graphName"].as_str().context("a graph has no name")?)?;
+        for (word, key) in [("in", "graphInputs"), ("out", "graphOutputs")] {
+            for tensor in list(&graph[key])? {
+                let tensor = &tensor["info"];
+                let kind = match tensor["dataType"].as_str() {
+                    Some("QNN_DATATYPE_FLOAT_32") => "f32",
+                    Some("QNN_DATATYPE_FLOAT_16") => "f16",
+                    Some("QNN_DATATYPE_INT_32") => "i32",
+                    other => bail!("unsupported data type: {other:?}"),
+                };
+                let (id, name) = (tensor["id"].as_u64(), tensor["name"].as_str());
+                let (id, name) = id.zip(name).context("a tensor has no id or name")?;
+                write!(table, "{word} {id} {name} {kind}")?;
+                for dim in list(&tensor["dimensions"])? {
+                    write!(table, " {dim}")?;
+                }
+                writeln!(table)?;
+            }
+        }
+    }
+    Ok(table)
+}
+
 /// 저장소와 HTP 시뮬레이터를 연결한 컨테이너에서 명령을 실행한다. 빌드 결과는 Docker volume에 남는다.
-pub fn simulate(command: &[String], memory_gb: u32) -> Result<()> {
-    let container = Container::new("simulate", memory_gb)?;
+pub fn simulate(command: &[String], limit: &Limit) -> Result<()> {
+    let container = Container::new("simulate", limit)?;
     let volumes = [("verbatim-linux-target", "/repo/target"), ("verbatim-cargo-registry", "/root/.cargo/registry")];
     let mounts = [(root(), "/repo")].into_iter().chain(volumes.map(|(name, target)| (Path::new(name), target)));
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
@@ -83,24 +148,25 @@ pub fn simulate(command: &[String], memory_gb: u32) -> Result<()> {
 struct Container {
     image: String,
     sdk: PathBuf,
-    memory_gb: u32,
+    limit: Limit,
 }
 
 impl Container {
-    fn new(stage: &str, memory_gb: u32) -> Result<Self> {
+    fn new(stage: &str, limit: &Limit) -> Result<Self> {
         let versions = root().join(".toolchain/qnn/sdk/qairt");
         let sdk = fs::read_dir(versions).ok().and_then(|found| found.flatten().map(|entry| entry.path()).max());
         let sdk = sdk.context("no QAIRT SDK. Run cargo xtask qairt")?;
         let image = format!("verbatim-qairt:{stage}");
         let source = root().join("tools/npu");
         run(Command::new("docker").args(["build", "--quiet", "--target", stage, "--tag", &image]).arg(source))?;
-        Ok(Self { image, sdk, memory_gb })
+        Ok(Self { image, sdk, limit: limit.clone() })
     }
 
     /// `mounts`는 폴더의 경로나 volume의 이름과 컨테이너 안의 위치다.
     fn run(&self, mounts: &[(&Path, &str)], arguments: &[&str]) -> Result<()> {
         let mut command = Command::new("docker");
-        command.args(["run", "--rm", &format!("--memory={}g", self.memory_gb)]);
+        command.args(["run", "--rm", &format!("--memory={}g", self.limit.memory_gb)]);
+        command.args(self.limit.cpus.map(|cpus| format!("--cpus={cpus}")));
         command.arg("--mount").arg(mount(&self.sdk, "/qairt,readonly")?);
         for (source, target) in mounts {
             command.arg("--mount").arg(mount(source, target)?);
@@ -127,4 +193,22 @@ fn run(command: &mut Command) -> Result<()> {
     let status = command.status().context("cannot run docker")?;
     ensure!(status.success(), "docker failed ({status})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_becomes_lines_the_app_reads() {
+        let tensor = |id: u32, name: &str, dims: &[u32]| json!({ "info": { "id": id, "name": name, "dataType": "QNN_DATATYPE_FLOAT_16", "dimensions": dims } });
+        let graph = json!({ "info": {
+            "graphName": "encoder_0_5s",
+            "graphInputs": [tensor(7, "mel", &[1, 1, 501, 128])],
+            "graphOutputs": [tensor(9, "enc_dec", &[1, 63, 1024])],
+        } });
+        let table = table(&json!({ "info": { "graphs": [graph] } })).unwrap();
+        assert_eq!(table, "graph encoder_0_5s\nin 7 mel f16 1 1 501 128\nout 9 enc_dec f16 1 63 1024\n");
+        assert!(super::table(&json!({})).is_err());
+    }
 }

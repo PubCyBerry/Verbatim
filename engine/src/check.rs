@@ -1,26 +1,62 @@
 //! NPU가 모델을 올바르게 실행하는지 확인하는 전사.
 
-use verbatim_core::check::{CLIPS, DeviceCheck, mismatch};
+use verbatim_core::{
+    audio::SAMPLE_RATE,
+    check::{CLIPS, Clip, DeviceCheck, LENGTH_CLIPS, mismatch},
+    speaker::Word,
+};
 
 use crate::{
     asr::{Asr, AsrOptions, Transcript},
+    error,
+    npu::length::Lengths,
     samples,
 };
 
 /// 내용을 아는 음성을 차례로 전사해 기준 글과 비교한다. 하나라도 다르면 거기서 멈춘다.
+///
+/// 길이가 다른 그래프가 여러 개면 저마다 한 번은 실행한다. 한 그래프가 맞는 값을 내도 다른 그래프는 틀릴 수 있다.
+/// 단어 경계 head도 따로 된 그래프이므로 단어까지 구한다.
 pub fn run(asr: &mut Asr) -> DeviceCheck {
-    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
+    let words = asr.supports_words;
+    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words, ..AsrOptions::default() };
     let on_npu = asr.on_npu();
-    check(|pcm| {
+    let clips = clips(asr.lengths());
+    check(&clips, words, |pcm| {
         let result = asr.transcribe(pcm, &options);
         (result, asr.on_npu() == on_npu)
     })
 }
 
-/// `transcribe`는 전사한 결과와, 처음에 정한 장치에서 끝까지 실행했는지를 돌려준다.
-fn check(mut transcribe: impl FnMut(&[f32]) -> (Transcript, bool)) -> DeviceCheck {
+/// 확인에 쓸 음성. 배포하는 파일의 그래프에는 저마다 그 그래프로 가는 음성이 하나는 있다.
+fn clips(lengths: &Lengths) -> Vec<Clip> {
+    let graph = |clip: &Clip| lengths.of((clip.end_ms - clip.start_ms) * SAMPLE_RATE / 1000);
+    let mut clips = CLIPS.to_vec();
+    for clip in LENGTH_CLIPS {
+        if graph(&clip).is_some() && clips.iter().all(|other| graph(other) != graph(&clip)) {
+            clips.push(clip);
+        }
+    }
+    // 직접 변환한 파일에는 맞는 음성이 없는 길이가 있을 수 있다.
+    for at in (0..lengths.count()).filter(|at| clips.iter().all(|clip| graph(clip) != Some(*at))) {
+        error!("verbatim-npu", "no clip checks the encoder graph {at}");
+    }
+    clips
+}
+
+/// 단어가 음성 안에서 차례로 이어지는지 여부.
+fn in_order(words: &[Word], audio_ms: u64) -> bool {
+    let end = words
+        .iter()
+        .try_fold(0, |last, word| (last <= word.start_ms && word.start_ms < word.end_ms).then_some(word.end_ms));
+    // 마지막 단어는 음성의 끝을 한 프레임 넘을 수 있다.
+    !words.is_empty() && end.is_some_and(|end| end <= audio_ms as i64 + 10)
+}
+
+/// `transcribe`는 전사한 결과와, 처음에 정한 장치에서 끝까지 실행했는지를 돌려준다. `words`면 단어의 시각도 본다.
+fn check(clips: &[Clip], words: bool, mut transcribe: impl FnMut(&[f32]) -> (Transcript, bool)) -> DeviceCheck {
     let mut check = DeviceCheck::default();
-    for (index, clip) in CLIPS.iter().enumerate() {
+    for (index, clip) in clips.iter().enumerate() {
         let (result, stayed) = transcribe(&samples::clip(clip));
         check.audio_ms += result.audio_ms;
         check.wall_ms += result.wall_ms;
@@ -30,7 +66,9 @@ fn check(mut transcribe: impl FnMut(&[f32]) -> (Transcript, bool)) -> DeviceChec
             // NPU가 실패해 CPU가 대신 낸 글은 맞더라도 NPU의 결과가 아니다.
             Some("실행 오류 (NPU)".to_owned())
         } else {
-            mismatch(index, &result.text, clip.reference)
+            let wrong = || "단어의 시각이 올바르지 않음".to_owned();
+            let words = || (words && !in_order(&result.words, result.audio_ms)).then(wrong);
+            mismatch(index, &result.text, clip.reference).or_else(words)
         };
         if check.failure.is_some() {
             break;
@@ -44,13 +82,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_graph_is_checked_once() {
+        let count = |frames: &[usize]| {
+            let lengths = Lengths::new(frames.to_vec());
+            let clips = clips(&lengths);
+            let graph = |clip: &Clip| lengths.of(samples::clip(clip).len());
+            assert!((0..frames.len()).all(|at| clips.iter().any(|clip| graph(clip) == Some(at))), "{frames:?}");
+            clips.len()
+        };
+        // 배포하는 파일: 5초, 10초, 20초, 30초.
+        assert_eq!(count(&[501, 1001, 2001, 3001]), CLIPS.len() + 3);
+        assert_eq!(count(&[3001]), CLIPS.len());
+        assert_eq!(count(&[usize::MAX]), CLIPS.len());
+    }
+
+    #[test]
+    fn words_must_follow_one_another_within_the_audio() {
+        let words = |times: &[(i64, i64)]| -> Vec<Word> {
+            times.iter().map(|&(start_ms, end_ms)| Word { text: "말".to_owned(), start_ms, end_ms }).collect()
+        };
+        assert!(in_order(&words(&[(0, 300), (300, 500), (700, 1010)]), 1000));
+        for wrong in [&[][..], &[(300, 300)], &[(300, 500), (400, 600)], &[(0, 1200)]] {
+            assert!(!in_order(&words(wrong), 1000), "{wrong:?}");
+        }
+        let without = check(&CLIPS, true, |_| (Transcript::fake(CLIPS[0].reference, 1000, 10, false), true));
+        assert!(!without.passed());
+    }
+
+    #[test]
     fn a_right_text_from_the_cpu_does_not_pass_for_the_npu() {
         let mut clips = CLIPS.iter();
         let mut right = |stayed| (Transcript::fake(clips.next().unwrap().reference, 1000, 10, false), stayed);
-        assert!(check(|_| right(true)).passed());
+        assert!(check(&CLIPS, false, |_| right(true)).passed());
 
         let mut runs = 0;
-        let failed = check(|_| {
+        let failed = check(&CLIPS, false, |_| {
             runs += 1;
             (Transcript::fake(CLIPS[0].reference, 1000, 10, false), false)
         });

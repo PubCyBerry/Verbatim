@@ -11,8 +11,8 @@ use std::{
     mem,
     path::Path,
     ptr, slice,
-    sync::OnceLock,
-    time::Instant,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 use half::{f16, slice::HalfFloatSliceExt};
@@ -20,6 +20,7 @@ use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_LOCAL, RTLD_NOW};
 use memmap2::{MmapMut, MmapOptions};
 
 use self::api::*;
+use super::known;
 use crate::{Result, error, info};
 
 /// 빌드할 때 QNN header에서 만든 정의.
@@ -50,7 +51,8 @@ pub fn init(library_dir: &Path) -> Result<&'static str> {
 
 struct Backend {
     api: QnnInterface_ImplementationV2_42_t,
-    system: QnnSystemInterface_ImplementationV1_16_t,
+    /// 구성을 모르는 context binary를 열 때만 쓰므로 그때 연다.
+    system: OnceLock<Result<QnnSystemInterface_ImplementationV1_16_t>>,
     backend: Qnn_BackendHandle_t,
     device: Qnn_DeviceHandle_t,
     power: Option<Power>,
@@ -84,19 +86,12 @@ impl Backend {
             |p: &QnnInterface_t| p.apiVersion.coreApiVersion,
             (QNN_API_VERSION_MAJOR, QNN_API_VERSION_MINOR),
         )?;
-        let system = provider(
-            "libQnnSystem.so",
-            RTLD_LOCAL,
-            "QnnSystemInterface_getProviders",
-            |p: &QnnSystemInterface_t| p.systemApiVersion,
-            (QNN_SYSTEM_API_VERSION_MAJOR, QNN_SYSTEM_API_VERSION_MINOR),
-        )?;
         // SAFETY: provider가 header와 같은 판인지 확인했다.
-        let (api, system) = unsafe { (api.__bindgen_anon_1.v2_42, system.__bindgen_anon_1.v1_16) };
+        let api = unsafe { api.__bindgen_anon_1.v2_42 };
 
         let mut backend = Self {
             api,
-            system,
+            system: OnceLock::new(),
             backend: ptr::null_mut(),
             device: ptr::null_mut(),
             power: None,
@@ -207,27 +202,43 @@ impl Backend {
         }
     }
 
-    /// context binary의 header에 적힌 첫 번째 그래프.
-    fn read_header(&self, binary: &mut MmapMut) -> Result<GraphInfo> {
+    fn system(&self) -> Result<QnnSystemInterface_ImplementationV1_16_t> {
+        let open = || {
+            let system = provider(
+                "libQnnSystem.so",
+                RTLD_LOCAL,
+                "QnnSystemInterface_getProviders",
+                |p: &QnnSystemInterface_t| p.systemApiVersion,
+                (QNN_SYSTEM_API_VERSION_MAJOR, QNN_SYSTEM_API_VERSION_MINOR),
+            )?;
+            // SAFETY: provider가 header와 같은 판인지 확인했다.
+            Ok(unsafe { system.__bindgen_anon_1.v1_16 })
+        };
+        self.system.get_or_init(open).clone()
+    }
+
+    /// context binary의 header에 적힌 그래프.
+    fn read_header(&self, binary: &mut MmapMut) -> Result<Vec<GraphInfo>> {
+        let system = self.system()?;
         let mut context = ptr::null_mut();
         let mut info = ptr::null();
         let mut size = 0;
         // SAFETY: header의 내용은 systemContextFree를 부르기 전까지 유효하고, 그 전에 모두 복사한다.
         unsafe {
-            self.check("QnnSystemContext_create", need(self.system.systemContextCreate)?(&mut context))?;
-            let code = need(self.system.systemContextGetBinaryInfo)?(
+            self.check("QnnSystemContext_create", need(system.systemContextCreate)?(&mut context))?;
+            let code = need(system.systemContextGetBinaryInfo)?(
                 context,
                 binary.as_mut_ptr().cast(),
                 binary.len() as u64,
                 &mut info,
                 &mut size,
             );
-            let graph = self.check("QnnSystemContext_getBinaryInfo", code).and_then(|()| {
+            let graphs = self.check("QnnSystemContext_getBinaryInfo", code).and_then(|()| {
                 let info: &QnnSystemContext_BinaryInfo_t = info.as_ref().ok_or("the context binary has no header")?;
-                GraphInfo::first(info)
+                GraphInfo::all(info)
             });
-            need(self.system.systemContextFree)?(context);
-            graph
+            need(system.systemContextFree)?(context);
+            graphs
         }
     }
 
@@ -318,8 +329,20 @@ struct GraphInfo {
 }
 
 impl GraphInfo {
+    /// 앱에 넣은 표에 적힌 그래프.
+    fn known(graph: &known::Graph) -> Result<Self> {
+        let tensors = |list: &[known::Tensor], kind: Qnn_TensorType_t| {
+            list.iter().map(|tensor| Tensor::known(tensor, kind)).collect::<Result<Vec<_>>>()
+        };
+        Ok(Self {
+            name: CString::new(graph.name).map_err(|e| e.to_string())?,
+            inputs: tensors(&graph.inputs, QNN_TENSOR_TYPE_APP_WRITE)?,
+            outputs: tensors(&graph.outputs, QNN_TENSOR_TYPE_APP_READ)?,
+        })
+    }
+
     /// `info`의 포인터는 유효해야 한다.
-    unsafe fn first(info: &QnnSystemContext_BinaryInfo_t) -> Result<Self> {
+    unsafe fn all(info: &QnnSystemContext_BinaryInfo_t) -> Result<Vec<Self>> {
         // SAFETY: version에 맞는 필드만 읽고, 배열의 길이는 QNN이 적은 값이다.
         unsafe {
             let versions = info.__bindgen_anon_1;
@@ -335,7 +358,14 @@ impl GraphInfo {
                 }
                 version => return Err(format!("unsupported context binary header (version {version})")),
             };
-            let graph = graphs.as_ref().filter(|_| count > 0).ok_or("the context binary has no graph")?;
+            (0..count as usize).map(|i| Self::new(&*graphs.add(i))).collect()
+        }
+    }
+
+    /// `graph`의 포인터는 유효해야 한다.
+    unsafe fn new(graph: &QnnSystemContext_GraphInfo_t) -> Result<Self> {
+        // SAFETY: version에 맞는 필드만 읽고, 배열의 길이는 QNN이 적은 값이다.
+        unsafe {
             let known = QNN_SYSTEM_CONTEXT_GRAPH_INFO_VERSION_1..=QNN_SYSTEM_CONTEXT_GRAPH_INFO_VERSION_3;
             if !known.contains(&graph.version) {
                 return Err(format!("unsupported graph description (version {})", graph.version));
@@ -367,9 +397,38 @@ pub struct Tensor {
 enum Data {
     F32(Vec<f32>),
     F16(Vec<f16>),
+    I32(Vec<i32>),
 }
 
 impl Tensor {
+    /// 앱에 넣은 표에 적힌 입력이나 출력.
+    fn known(tensor: &known::Tensor, kind: Qnn_TensorType_t) -> Result<Self> {
+        let name = CString::new(tensor.name).map_err(|e| e.to_string())?;
+        let mut dims = tensor.dims.clone();
+        // SAFETY: C 구조체라 0으로 채운 상태도 유효하다.
+        let mut raw: Qnn_Tensor_t = unsafe { mem::zeroed() };
+        raw.version = QNN_TENSOR_VERSION_1;
+        // SAFETY: version에 맞는 필드만 쓴다. name과 dims는 new가 복사할 때까지 살아 있다.
+        unsafe {
+            let own = &mut raw.__bindgen_anon_1.v1;
+            own.id = tensor.id;
+            own.name = name.as_ptr();
+            own.type_ = kind;
+            own.dataFormat = QNN_TENSOR_DATA_FORMAT_DENSE;
+            own.dataType = match tensor.kind {
+                known::Kind::F32 => QNN_DATATYPE_FLOAT_32,
+                known::Kind::F16 => QNN_DATATYPE_FLOAT_16,
+                known::Kind::I32 => QNN_DATATYPE_INT_32,
+            };
+            own.quantizeParams.encodingDefinition = QNN_DEFINITION_UNDEFINED;
+            own.quantizeParams.quantizationEncoding = QNN_QUANTIZATION_ENCODING_UNDEFINED;
+            own.rank = dims.len() as u32;
+            own.dimensions = dims.as_mut_ptr();
+            own.memType = QNN_TENSORMEMTYPE_RAW;
+            Self::new(raw)
+        }
+    }
+
     /// `raw`의 포인터는 유효해야 한다.
     unsafe fn new(raw: Qnn_Tensor_t) -> Result<Self> {
         if !matches!(raw.version, QNN_TENSOR_VERSION_1 | QNN_TENSOR_VERSION_2) {
@@ -386,7 +445,8 @@ impl Tensor {
         let data = match data_type {
             QNN_DATATYPE_FLOAT_32 => Data::F32(vec![0.0; len]),
             QNN_DATATYPE_FLOAT_16 => Data::F16(vec![f16::ZERO; len]),
-            other => return Err(format!("{name:?} is not a float tensor (type {other:#x})")),
+            QNN_DATATYPE_INT_32 => Data::I32(vec![0; len]),
+            other => return Err(format!("{name:?} has an unsupported type ({other:#x})")),
         };
         Ok(Self { raw, name, shape, dims, data })
     }
@@ -396,6 +456,7 @@ impl Tensor {
         let (data, bytes) = match &mut self.data {
             Data::F32(v) => (v.as_mut_ptr().cast::<c_void>(), size_of_val(v.as_slice())),
             Data::F16(v) => (v.as_mut_ptr().cast::<c_void>(), size_of_val(v.as_slice())),
+            Data::I32(v) => (v.as_mut_ptr().cast::<c_void>(), size_of_val(v.as_slice())),
         };
         let mut raw = self.raw;
         // SAFETY: 두 판의 앞부분 필드가 같고, isDynamicDimensions는 2판에만 쓴다.
@@ -410,6 +471,10 @@ impl Tensor {
             }
         }
         raw
+    }
+
+    pub fn name(&self) -> &str {
+        self.name.to_str().unwrap_or_default()
     }
 
     /// 원소의 수.
@@ -428,6 +493,10 @@ impl Tensor {
                 v[..values.len()].convert_from_f32_slice(values);
                 v[values.len()..].fill(f16::ZERO);
             }
+            Data::I32(v) => {
+                v.iter_mut().zip(values).for_each(|(to, &from)| *to = from as i32);
+                v[values.len()..].fill(0);
+            }
         }
     }
 
@@ -436,6 +505,7 @@ impl Tensor {
         match &self.data {
             Data::F32(v) => values.copy_from_slice(&v[..values.len()]),
             Data::F16(v) => v[..values.len()].convert_to_f32_slice(values),
+            Data::I32(v) => values.iter_mut().zip(v).for_each(|(to, &from)| *to = from as f32),
         }
     }
 
@@ -444,6 +514,7 @@ impl Tensor {
         match (&mut self.data, &from.data) {
             (Data::F32(to), Data::F32(from)) if to.len() == from.len() => to.copy_from_slice(from),
             (Data::F16(to), Data::F16(from)) if to.len() == from.len() => to.copy_from_slice(from),
+            (Data::I32(to), Data::I32(from)) if to.len() == from.len() => to.copy_from_slice(from),
             _ => return Err(format!("{:?} does not fit {:?}", from.name, self.name)),
         }
         Ok(())
@@ -452,8 +523,8 @@ impl Tensor {
 
 /// NPU에 올린 그래프 하나.
 pub struct Graph {
-    backend: &'static Backend,
-    context: Qnn_ContextHandle_t,
+    pub name: String,
+    context: Arc<Context>,
     graph: Qnn_GraphHandle_t,
     inputs: Vec<Tensor>,
     outputs: Vec<Tensor>,
@@ -462,41 +533,79 @@ pub struct Graph {
 // SAFETY: 한 번에 한 스레드에서만 쓰면 되고, 실행은 &mut self를 거친다.
 unsafe impl Send for Graph {}
 
+/// NPU에 올린 context binary 하나. 그 안의 그래프가 함께 쓴다.
+struct Context {
+    backend: &'static Backend,
+    handle: Qnn_ContextHandle_t,
+}
+
+// SAFETY: 만든 뒤에는 바뀌지 않고, QNN의 함수는 여러 스레드에서 불러도 된다.
+unsafe impl Send for Context {}
+// SAFETY: 위와 같다.
+unsafe impl Sync for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        if let Some(free) = self.backend.api.contextFree {
+            // SAFETY: 이 context를 쓰는 그래프가 모두 없어진 뒤에 한 번만 부른다.
+            unsafe { free(self.handle, ptr::null_mut()) };
+        }
+    }
+}
+
 impl Graph {
-    /// 가중치를 DSP에 넘기므로 큰 파일은 몇 초가 걸린다.
+    /// 그래프가 하나인 파일을 연다.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_all(path)?.pop().ok_or_else(|| format!("no graph in {}", path.display()))
+    }
+
+    /// 파일에 있는 그래프를 모두 연다. 가중치를 DSP에 넘기므로 큰 파일은 몇 초가 걸린다.
+    pub fn load_all(path: &Path) -> Result<Vec<Self>> {
         let backend = BACKEND.get().ok_or("the NPU is not initialised")?.as_ref().map_err(Clone::clone)?;
         let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         // QNN은 header를 읽을 때도 쓸 수 있는 buffer를 요구한다. 이렇게 열면 실제로 쓴 page만 복사된다.
         // SAFETY: 앱만 쓰는 파일이고, 여는 동안 바꾸지 않는다.
         let binary = unsafe { MmapOptions::new().map_copy(&file) };
         let mut binary = binary.map_err(|e| format!("cannot map {}: {e}", path.display()))?;
-        let GraphInfo { name, inputs, outputs } = backend.read_header(&mut binary)?;
+        let infos = match known::graphs(&binary) {
+            Some(graphs) => graphs.iter().map(GraphInfo::known).collect::<Result<_>>()?,
+            None => {
+                info!(TAG, "{} is not in the table, reading its header", path.display());
+                backend.read_header(&mut binary)?
+            }
+        };
 
         let started = Instant::now();
-        let mut graph = Self { backend, context: ptr::null_mut(), graph: ptr::null_mut(), inputs, outputs };
+        let mut handle = ptr::null_mut();
         backend.vote(true);
-        // SAFETY: binary와 name은 호출이 끝날 때까지 살아 있고, QNN은 필요한 내용을 복사한다.
-        let loaded = unsafe {
-            let code = need(backend.api.contextCreateFromBinary)?(
+        // SAFETY: binary는 호출이 끝날 때까지 살아 있고, QNN은 필요한 내용을 복사한다.
+        let code = unsafe {
+            need(backend.api.contextCreateFromBinary)?(
                 backend.backend,
                 backend.device,
                 ptr::null_mut(),
                 binary.as_ptr().cast(),
                 binary.len() as u64,
-                &mut graph.context,
+                &mut handle,
                 ptr::null_mut(),
-            );
-            backend.check("QnnContext_createFromBinary", code).and_then(|()| {
-                let code = need(backend.api.graphRetrieve)?(graph.context, name.as_ptr(), &mut graph.graph);
-                backend.check("QnnGraph_retrieve", code)
-            })
+            )
         };
         backend.vote(false);
-        loaded?;
+        backend.check("QnnContext_createFromBinary", code)?;
+        let context = Arc::new(Context { backend, handle });
         let megabytes = binary.len() as f64 / f64::from(1 << 20);
-        info!(TAG, "context {name:?}: {megabytes:.1} MB loaded in {} ms", started.elapsed().as_millis());
-        Ok(graph)
+        let names: Vec<_> = infos.iter().map(|info| info.name.to_string_lossy()).collect();
+        info!(TAG, "context {names:?}: {megabytes:.1} MB loaded in {} ms", started.elapsed().as_millis());
+
+        let retrieve = |GraphInfo { name, inputs, outputs }| {
+            let mut graph = ptr::null_mut();
+            // SAFETY: name은 호출이 끝날 때까지 살아 있고, 그래프는 context가 있는 동안 유효하다.
+            let code = unsafe { need(backend.api.graphRetrieve)?(handle, name.as_ptr(), &mut graph) };
+            backend.check("QnnGraph_retrieve", code)?;
+            let name = name.to_string_lossy().into_owned();
+            Ok(Self { name, context: context.clone(), graph, inputs, outputs })
+        };
+        infos.into_iter().map(retrieve).collect()
     }
 
     pub fn input(&mut self, name: &str) -> Result<&mut Tensor> {
@@ -507,14 +616,23 @@ impl Graph {
         find(&mut self.outputs, name)
     }
 
+    pub fn inputs(&self) -> &[Tensor] {
+        &self.inputs
+    }
+
+    pub fn outputs(&self) -> &[Tensor] {
+        &self.outputs
+    }
+
     /// 입력에 지금 들어 있는 값으로 그래프를 실행해 출력을 채운다.
     pub fn run(&mut self) -> Result<()> {
         let mut inputs: Vec<_> = self.inputs.iter_mut().map(Tensor::bind).collect();
         let mut outputs: Vec<_> = self.outputs.iter_mut().map(Tensor::bind).collect();
-        self.backend.vote(true);
+        let backend = self.context.backend;
+        backend.vote(true);
         // SAFETY: 배열과 그 안의 포인터는 호출이 끝날 때까지 살아 있다.
         let code = unsafe {
-            need(self.backend.api.graphExecute)?(
+            need(backend.api.graphExecute)?(
                 self.graph,
                 inputs.as_mut_ptr(),
                 inputs.len() as u32,
@@ -524,25 +642,24 @@ impl Graph {
                 ptr::null_mut(),
             )
         };
-        self.backend.vote(false);
-        self.backend.check("QnnGraph_execute", code)
+        backend.vote(false);
+        backend.check("QnnGraph_execute", code)
     }
 }
 
-impl Drop for Graph {
-    fn drop(&mut self) {
-        if let Some(free) = self.backend.api.contextFree
-            && !self.context.is_null()
-        {
-            // SAFETY: context는 이 객체만 갖고 있다.
-            unsafe { free(self.context, ptr::null_mut()) };
-        }
-    }
-}
+/// 출력의 이름과 값.
+pub type Outputs = Vec<(String, Vec<f32>)>;
 
-/// context binary 하나를 실행하고 출력의 이름과 값을 돌려준다. `input`은 이름에 해당하는 입력의 값을 돌려준다.
-pub fn run_graph(path: &Path, input: impl Fn(&str) -> Result<Vec<f32>>) -> Result<Vec<(String, Vec<f32>)>> {
-    let mut graph = Graph::load(path)?;
+/// context binary에 있는 그래프 `name`을 `runs`번 실행하고 마지막 출력과 실행마다 걸린 시간을 돌려준다. `input`은 이름에 해당하는
+/// 입력의 값을 돌려준다. 이름을 주지 않으면 첫 그래프를 실행한다.
+pub fn run_graph(
+    path: &Path,
+    name: Option<&str>,
+    input: impl Fn(&str) -> Result<Vec<f32>>,
+    runs: usize,
+) -> Result<(Outputs, Vec<Duration>)> {
+    let mut graphs = Graph::load_all(path)?.into_iter();
+    let mut graph = graphs.find(|graph| name.is_none_or(|name| graph.name == name)).ok_or("no such graph")?;
     for tensor in &mut graph.inputs {
         let name = tensor.name.to_string_lossy();
         let values = input(&name)?;
@@ -551,13 +668,18 @@ pub fn run_graph(path: &Path, input: impl Fn(&str) -> Result<Vec<f32>>) -> Resul
         }
         tensor.set(&values);
     }
-    graph.run()?;
+    let times = (0..runs)
+        .map(|_| {
+            let started = Instant::now();
+            graph.run().map(|()| started.elapsed())
+        })
+        .collect::<Result<_>>()?;
     let read = |tensor: &Tensor| {
         let mut values = vec![0.0; tensor.len()];
         tensor.get(&mut values);
         (tensor.name.to_string_lossy().into_owned(), values)
     };
-    Ok(graph.outputs.iter().map(read).collect())
+    Ok((graph.outputs.iter().map(read).collect(), times))
 }
 
 fn find<'a>(tensors: &'a mut [Tensor], name: &str) -> Result<&'a mut Tensor> {

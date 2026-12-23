@@ -1,0 +1,62 @@
+# 앱이 구성을 미리 아는 context binary. `cargo npu describe`가 끝에 더한다.
+# file <크기> <구별하는 값>, graph <이름>, in|out <번호> <이름> <자료형> <크기>
+
+file 779685888 fa375bcb58141025
+graph encoder_0_30s
+in 1 mel f16 1 1 3001 128
+in 2 mask0 f16 1 1 1501 1
+in 3 mask1 f16 1 1 751 1
+in 4 mask2 f16 1 1 376 1
+out 5 ctc_hidden f16 1 376 768
+out 6 wbh_hidden f16 1 376 768
+out 7 enc_dec f16 1 376 1024
+graph encoder_0_20s
+in 4607 mel f16 1 1 2001 128
+in 4608 mask0 f16 1 1 1001 1
+in 4609 mask1 f16 1 1 501 1
+in 4610 mask2 f16 1 1 251 1
+out 4611 ctc_hidden f16 1 251 768
+out 4612 wbh_hidden f16 1 251 768
+out 4613 enc_dec f16 1 251 1024
+graph encoder_0_10s
+in 9213 mel f16 1 1 1001 128
+in 9214 mask0 f16 1 1 501 1
+in 9215 mask1 f16 1 1 251 1
+in 9216 mask2 f16 1 1 126 1
+out 9217 ctc_hidden f16 1 126 768
+out 9218 wbh_hidden f16 1 126 768
+out 9219 enc_dec f16 1 126 1024
+graph encoder_0_5s
+in 13819 mel f16 1 1 501 128
+in 13820 mask0 f16 1 1 251 1
+in 13821 mask1 f16 1 1 126 1
+in 13822 mask2 f16 1 1 63 1
+out 13823 ctc_hidden f16 1 63 768
+out 13824 wbh_hidden f16 1 63 768
+out 13825 enc_dec f16 1 63 1024
+
+file 5308416 1daaf972eb42ef56
+graph boundary_30s
+in 1 mel f16 1 1 3001 128
+in 2 wbh_hidden f16 1 376 768
+in 3 mask f16 1 1 1 3008
+in 4 scale f16 1 1 1 1
+out 5 boundary f16 1 3008 2
+graph boundary_20s
+in 249 mel f16 1 1 2001 128
+in 250 wbh_hidden f16 1 251 768
+in 251 mask f16 1 1 1 2008
+in 252 scale f16 1 1 1 1
+out 253 boundary f16 1 2008 2
+graph boundary_10s
+in 497 mel f16 1 1 1001 128
+in 498 wbh_hidden f16 1 126 768
+in 499 mask f16 1 1 1 1008
+in 500 scale f16 1 1 1 1
+out 501 boundary f16 1 1008 2
+graph boundary_5s
+in 745 mel f16 1 1 501 128
+in 746 wbh_hidden f16 1 63 768
+in 747 mask f16 1 1 1 504
+in 748 scale f16 1 1 1 1
+out 749 boundary f16 1 504 2

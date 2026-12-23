@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// 그래프의 크기. encoder.json에 적는다.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Shape {
     pub model: String,
     pub seconds: usize,
@@ -37,6 +37,17 @@ pub struct Shape {
     /// 단어 타임스탬프의 두 head가 출력을 읽는 block.
     pub ctc_layer: usize,
     pub wbh_layer: usize,
+    pub graphs: Vec<String>,
+    /// 같은 파일에 함께 담은, 더 짧은 음성을 받는 그래프. 긴 것부터 있다.
+    #[serde(default)]
+    pub shorter: Vec<Shorter>,
+}
+
+/// 길이만 다른 그래프.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Shorter {
+    pub seconds: usize,
+    pub lengths: [usize; 4],
     pub graphs: Vec<String>,
 }
 
@@ -69,6 +80,18 @@ fn lengths(frames: usize) -> [usize; 4] {
 }
 
 impl Shape {
+    /// 받는 길이마다의 크기. 긴 것부터 있다.
+    pub fn sizes(&self) -> Vec<Self> {
+        let own = Self { shorter: Vec::new(), ..self.clone() };
+        let shorter = self.shorter.iter().cloned().map(|Shorter { seconds, lengths, graphs }| Self {
+            seconds,
+            lengths,
+            graphs,
+            ..own.clone()
+        });
+        [own.clone()].into_iter().chain(shorter).collect()
+    }
+
     /// 그래프에 넣을 값과 음성에 해당하는 출력의 frame 수. `mel`은 `[n_mels][frame 수]`다.
     pub fn inputs(&self, mel: &[f32]) -> Result<(Inputs, usize)> {
         let frames = mel.len() / self.n_mels;
@@ -120,7 +143,8 @@ impl<'a> Encoder<'a> {
             d_dec: gguf.size("stt.cohere_v2.decoder.d_model")?,
             ctc_layer: gguf.size("stt.cohere_v2.ts.ctc.layer")?,
             wbh_layer: gguf.size("stt.cohere_v2.ts.boundary.layer")?,
-            graphs: (0..parts).map(|part| format!("encoder_{part}")).collect(),
+            graphs: (0..parts).map(|part| format!("encoder_{part}_{seconds}s")).collect(),
+            shorter: Vec::new(),
         };
         Ok(Self {
             gguf,
@@ -187,7 +211,7 @@ impl<'a> Encoder<'a> {
     /// encoder.cpp의 "Subsampling". `[1, 1, T0, n_mels]`를 `[1, d_enc, 1, T3]`으로 줄인다.
     fn subsample<'g>(&self, mel: Value<'g>, masks: [Value<'g>; 3]) -> Result<Value<'g>> {
         let w = |name: &str| self.gguf.tensor(&format!("enc.pre_encode.{name}"));
-        let halve = Conv { stride: 2, pad: [1, 1], groups: 1 };
+        let halve = Conv { stride: 2, pad: [1, 1], ..Conv::default() };
         let mut x = mel.conv(w("conv.0.weight")?, Some(w("conv.0.bias")?), halve) * masks[0];
         x = silu(x);
         for (depthwise, pointwise, mask) in [(2, 3, masks[1]), (5, 6, masks[2])] {
@@ -218,8 +242,9 @@ impl<'a> Encoder<'a> {
             Tensor::concat([w("attn.linear_q.weight")?, w("attn.linear_k.weight")?, w("attn.linear_v.weight")?]);
         let [q, k, v] = rms_norm(x, w("norm_attn.weight")?, 1).linear(weights, None).split(1);
         let [q, k, v] = [q, k, v].map(|t| t.reshape(&[1, heads, head_dim, frames]));
-        let q = rotate(rms_norm(q, w("attn.q_norm.weight")?, 2), common) * (head_dim as f64).powf(-0.5) as f32;
-        let k = rotate(rms_norm(k, w("attn.k_norm.weight")?, 2), common);
+        let q = rotate(rms_norm(q, w("attn.q_norm.weight")?, 2), common.cos, common.sin)
+            * (head_dim as f64).powf(-0.5) as f32;
+        let k = rotate(rms_norm(k, w("attn.k_norm.weight")?, 2), common.cos, common.sin);
         // [1, head, query의 시간, key의 시간]
         let scores = q.transpose(&[0, 1, 3, 2]).matmul(k) + common.bias;
         let out = scores.softmax(3).matmul(v.transpose(&[0, 1, 3, 2]));
@@ -258,12 +283,12 @@ impl<'a> Encoder<'a> {
             bias.values[i] = (own * scale + (shift - mean * scale)) as f32;
         }
         let groups = self.shape.d_enc;
-        let options = Conv { stride: 1, pad: [0, (self.conv_kernel - 1) / 2], groups };
+        let options = Conv { pad: [0, (self.conv_kernel - 1) / 2], groups, ..Conv::default() };
         Ok(x.conv(weight.reshape(&[groups, 1, 1, self.conv_kernel]), Some(bias.clone()), options))
     }
 }
 
-fn silu(x: Value<'_>) -> Value<'_> {
+pub fn silu(x: Value<'_>) -> Value<'_> {
     x * x.sigmoid()
 }
 
@@ -271,7 +296,7 @@ fn silu(x: Value<'_>) -> Value<'_> {
 ///
 /// 제곱하기 전에 그 축의 최댓값으로 나눈다. fp16은 65504까지만 표현하므로 256을 넘는 값을 제곱하면 넘치는데, 나눈 뒤에는
 /// 제곱이 1 이하로 유지된다. 원래 식의 eps(2.4e-10)는 넣지 않는다.
-fn rms_norm(x: Value<'_>, weight: Tensor, axis: usize) -> Value<'_> {
+pub fn rms_norm(x: Value<'_>, weight: Tensor, axis: usize) -> Value<'_> {
     let mut shape = [1; 4];
     shape[axis] = weight.values.len();
     let scaled = x / x.abs().max(axis);
@@ -279,13 +304,13 @@ fn rms_norm(x: Value<'_>, weight: Tensor, axis: usize) -> Value<'_> {
 }
 
 /// 회전 위치 임베딩을 적용한다. `x`는 `[1, head, head_dim, 시간]`.
-fn rotate<'g>(x: Value<'g>, common: &Common<'g>) -> Value<'g> {
+pub fn rotate<'g>(x: Value<'g>, cos: Value<'g>, sin: Value<'g>) -> Value<'g> {
     let [first, second] = x.split(2);
-    x * common.cos + (-second).concat(first, 2) * common.sin
+    x * cos + (-second).concat(first, 2) * sin
 }
 
 /// 회전 위치 임베딩의 cos과 sin. encoder.cpp의 rope_tables와 같은 정밀도로 계산한다. `[1, 1, head_dim, frames]`.
-fn rotations(theta: f64, head_dim: usize, frames: usize) -> [Tensor; 2] {
+pub fn rotations(theta: f64, head_dim: usize, frames: usize) -> [Tensor; 2] {
     let half = head_dim / 2;
     let angle = |channel: usize, frame: usize| {
         let exponent = (channel % half * 2) as f32 / head_dim as f32;
@@ -333,6 +358,7 @@ mod tests {
             ctc_layer: 0,
             wbh_layer: 0,
             graphs: Vec::new(),
+            shorter: Vec::new(),
         };
         assert_eq!(shape.lengths, [17, 9, 5, 3]);
         let mel: Vec<f32> = (0..20).map(|v| v as f32).collect();

@@ -47,19 +47,25 @@ pub struct Engine {
     pub supports_words: bool,
 }
 
-/// 첫 전사를 실행하는 동안 드라이버 코드를 실행하고 있음을 적어 둔다.
+/// 그래프를 처음 실행하는 동안 드라이버 코드를 실행하고 있음을 적어 둔다.
 struct Recorded {
     prefs: &'static Prefs,
-    call: DriverCall,
+    model: Model,
+}
+
+impl Recorded {
+    fn call(&self, which: u32) -> DriverCall {
+        DriverCall::FirstRun(self.model.id.to_owned(), which)
+    }
 }
 
 impl FirstRun for Recorded {
-    fn enter(&self) {
-        self.prefs.enter(&self.call);
+    fn enter(&self, which: u32) {
+        self.prefs.enter(&self.call(which));
     }
 
-    fn exit(&self) {
-        self.prefs.exit(&self.call);
+    fn exit(&self, which: u32) {
+        self.prefs.exit(&self.call(which));
     }
 }
 
@@ -105,7 +111,7 @@ impl Controller {
                 self.prefs.block_npu(true);
                 self.view.notice("NPU를 찾던 중 앱이 종료되어 NPU를 쓰지 않습니다");
             }
-            DriverCall::Open(id) | DriverCall::FirstRun(id) => {
+            DriverCall::Open(id) | DriverCall::FirstRun(id, _) => {
                 let Some(model) = Model::by_id(&id) else { return };
                 self.save_check(model, DeviceCheck::failed("실행 중 앱이 종료됨"));
                 self.view.notice("NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다");
@@ -141,6 +147,11 @@ impl Controller {
             return self.view.update(|s| s.engine = state::Engine::NoModel);
         };
         let model = settings.model;
+        if let Some(npu) = model.npu
+            && self.prefs.note_npu_files(model, self.files.npu_stamp(npu))
+        {
+            self.view.update(|s| self.refresh_models(s));
+        }
         let cpu_only = self.cpu_only.load(Ordering::Relaxed);
         let on_npu = self.view.update(|s| {
             s.engine = state::Engine::Loading { model, checking: false };
@@ -316,8 +327,7 @@ impl Controller {
         let opened = self.open_asr(model, threads, Placement::Npu(&self.files.npu_dir(npu)));
         self.prefs.exit(&open);
         let mut asr = opened?;
-        asr.first_run =
-            Some(Box::new(Recorded { prefs: &self.prefs, call: DriverCall::FirstRun(model.id.to_owned()) }));
+        asr.first_run = Some(Box::new(Recorded { prefs: &self.prefs, model }));
         Ok(asr)
     }
 

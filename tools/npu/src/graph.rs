@@ -45,11 +45,12 @@ pub struct Conv {
     pub stride: usize,
     pub pad: [usize; 2],
     pub groups: usize,
+    pub dilation: usize,
 }
 
 impl Default for Conv {
     fn default() -> Self {
-        Self { stride: 1, pad: [0, 0], groups: 1 }
+        Self { stride: 1, pad: [0, 0], groups: 1, dilation: 1 }
     }
 }
 
@@ -61,17 +62,32 @@ impl Graph {
     }
 
     pub fn input(&self, name: &str, shape: &[usize]) -> Value<'_> {
-        self.proto.borrow_mut().input.push(describe(name, shape));
+        self.proto.borrow_mut().input.push(describe(name, DataType::Float, shape));
+        self.value(name.to_owned())
+    }
+
+    /// 정수 입력.
+    pub fn indices(&self, name: &str, shape: &[usize]) -> Value<'_> {
+        self.proto.borrow_mut().input.push(describe(name, DataType::Int32, shape));
         self.value(name.to_owned())
     }
 
     pub fn output(&self, name: &str, shape: &[usize], value: Value<'_>) {
+        self.give(name, DataType::Float, shape, value);
+    }
+
+    /// 정수 출력. ONNX에서 순번을 내는 연산의 자료형은 int64다.
+    pub fn output_indices(&self, name: &str, shape: &[usize], value: Value<'_>) {
+        self.give(name, DataType::Int64, shape, value);
+    }
+
+    fn give(&self, name: &str, data_type: DataType, shape: &[usize], value: Value<'_>) {
         let input = vec![value.name()];
         let node =
             NodeProto { op_type: "Identity".to_owned(), input, output: vec![name.to_owned()], ..Default::default() };
         let mut proto = self.proto.borrow_mut();
         proto.node.push(node);
-        proto.output.push(describe(name, shape));
+        proto.output.push(describe(name, data_type, shape));
     }
 
     pub fn tensor(&self, tensor: &Tensor) -> Value<'_> {
@@ -201,6 +217,16 @@ impl<'g> Value<'g> {
         self.op("ReduceMean", &[], vec![int_list("axes", &[axis]), int("keepdims", 1)])
     }
 
+    /// `axis`에서 가장 큰 값의 순번. 그 축은 없어진다.
+    pub fn argmax(self, axis: usize) -> Self {
+        self.op("ArgMax", &[], vec![int("axis", axis), int("keepdims", 0)])
+    }
+
+    /// 첫 축에서 `indices`가 가리키는 행.
+    pub fn gather(self, indices: Self) -> Self {
+        self.op("Gather", &[indices], vec![int("axis", 0)])
+    }
+
     pub fn softmax(self, axis: usize) -> Self {
         self.op("Softmax", &[], vec![int("axis", axis)])
     }
@@ -245,13 +271,16 @@ impl<'g> Value<'g> {
     }
 
     /// `[1, 입력 채널, 세로, 가로]`에 `weight` `[출력 채널, 입력 채널, 세로, 가로]`의 convolution을 적용한다.
-    pub fn conv(self, weight: Tensor, bias: Option<Tensor>, Conv { stride, pad, groups }: Conv) -> Self {
+    pub fn conv(self, weight: Tensor, bias: Option<Tensor>, Conv { stride, pad, groups, dilation }: Conv) -> Self {
         let mut attributes = Vec::new();
         if stride != 1 {
             attributes.push(int_list("strides", &[stride; 2]));
         }
         if pad != [0, 0] {
             attributes.push(int_list("pads", &[pad, pad].concat()));
+        }
+        if dilation != 1 {
+            attributes.push(int_list("dilations", &[dilation; 2]));
         }
         if groups != 1 {
             attributes.push(int("group", groups));
@@ -299,10 +328,10 @@ impl ops::Neg for Value<'_> {
     }
 }
 
-fn describe(name: &str, shape: &[usize]) -> ValueInfoProto {
+fn describe(name: &str, data_type: DataType, shape: &[usize]) -> ValueInfoProto {
     let dim = |&size: &usize| Dimension { value: Some(dimension::Value::DimValue(size as i64)), ..Default::default() };
     let shape = TensorShapeProto { dim: shape.iter().map(dim).collect() };
-    let tensor = type_proto::Tensor { elem_type: DataType::Float.into(), shape: Some(shape) };
+    let tensor = type_proto::Tensor { elem_type: data_type.into(), shape: Some(shape) };
     let r#type = TypeProto { value: Some(type_proto::Value::TensorType(tensor)), ..Default::default() };
     ValueInfoProto { name: name.to_owned(), r#type: Some(r#type), ..Default::default() }
 }

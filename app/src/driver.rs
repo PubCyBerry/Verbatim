@@ -13,15 +13,16 @@ use serde::{Deserialize, Serialize};
 /// Rust 코드에서 panic이 되풀이되는 경우다.
 const TIMES: u32 = 3;
 
-/// 드라이버 코드를 실행하는 일. 값은 모델의 id다.
+/// 드라이버 코드를 실행하는 일. 문자열은 모델의 id다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DriverCall {
     /// QNN 라이브러리를 열고 NPU 드라이버에 연결한다.
     Probe,
     /// 모델을 NPU에 올린다.
     Open(String),
-    /// NPU에 올린 모델을 처음 실행한다.
-    FirstRun(String),
+    /// NPU에 올린 모델의 그래프를 처음 실행한다. 수는 그래프를 구별하는 번호다. 그래프마다 따로 세지 않으면, 다른 그래프가
+    /// 끝났을 때 멈춘 그래프의 횟수까지 지워진다.
+    FirstRun(String, u32),
 }
 
 /// 끝나지 않은 채 남은 기록.
@@ -148,7 +149,7 @@ mod tests {
             // 업데이트로 끝난 것은 세지 않는다.
             assert_eq!(judge(&call, Some(Exit::Unrelated), second.clone()), Verdict::Retry(second.clone()));
             // 다른 일은 처음부터 센다.
-            let other = DriverCall::FirstRun("nano".to_owned());
+            let other = DriverCall::FirstRun("nano".to_owned(), 0);
             assert_eq!(
                 judge(&other, exit, second.clone()),
                 Verdict::Retry(Some(Interrupted { call: other.clone(), times: 1 }))

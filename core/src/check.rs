@@ -36,6 +36,20 @@ pub const CLIPS: [Clip; 2] = [
     },
 ];
 
+/// NPU용 encoder에 길이가 다른 그래프가 여러 개 있을 때 더 쓰는 음성. [`CLIPS`]가 실행하지 않는 그래프로 가는 것만 쓴다.
+/// 길이는 5초, 12초, 21.5초다.
+pub const LENGTH_CLIPS: [Clip; 3] = [
+    Clip { end_ms: 6900, ..CLIPS[0] },
+    Clip {
+        sample: Sample::Ko26,
+        start_ms: 11300,
+        end_ms: 23300,
+        reference: "이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 \
+                    지표면의 깊은 구멍에 일치한다고 말했습니다",
+    },
+    BENCH_CLIPS[1],
+];
+
 /// 성능 측정에서 되풀이해 전사하는 짧은 음성과 긴 음성.
 pub const BENCH_CLIPS: [Clip; 2] = [
     CLIPS[0],

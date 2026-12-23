@@ -6,7 +6,10 @@
 #[cfg(qnn)]
 mod cohere_encoder;
 #[cfg(any(qnn, test))]
+mod known;
+#[cfg(any(qnn, test))]
 mod layout;
+pub(crate) mod length;
 #[cfg(qnn)]
 mod qnn;
 #[cfg(qnn)]
@@ -21,6 +24,7 @@ use std::{any::Any, path::Path, sync::Arc};
 
 use verbatim_nn::{cohere, qwen, whisper};
 
+use self::length::Lengths;
 use crate::{Result, sys};
 
 /// 세션에 연결한 encoder. 세션보다 오래 살아야 한다.
@@ -34,10 +38,12 @@ pub fn init(library_dir: &Path) -> Result<&'static str> {
     qnn::init(library_dir)
 }
 
-/// `dir`에 있는 Cohere Transcribe 2의 encoder를 연다.
+/// `dir`에 있는 Cohere Transcribe 2의 encoder를 연다. 그래프가 받는 길이도 돌려준다.
 #[cfg(qnn)]
-pub(crate) fn cohere_encoder(dir: &Path) -> Result<Box<dyn cohere::ExternalEncoder>> {
-    Ok(Box::new(cohere_encoder::Encoder::open(dir)?))
+pub(crate) fn cohere_encoder(dir: &Path) -> Result<(Box<dyn cohere::ExternalEncoder>, Lengths)> {
+    let encoder = cohere_encoder::Encoder::open(dir)?;
+    let lengths = encoder.lengths();
+    Ok((Box::new(encoder), lengths))
 }
 
 /// `dir`에 있는 Qwen3-ASR의 encoder를 연다.
@@ -106,7 +112,7 @@ pub fn init(_library_dir: &Path) -> Result<&'static str> {
 }
 
 #[cfg(not(qnn))]
-pub(crate) fn cohere_encoder(_dir: &Path) -> Result<Box<dyn cohere::ExternalEncoder>> {
+pub(crate) fn cohere_encoder(_dir: &Path) -> Result<(Box<dyn cohere::ExternalEncoder>, Lengths)> {
     Err(UNSUPPORTED.to_owned())
 }
 

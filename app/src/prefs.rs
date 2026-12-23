@@ -33,6 +33,9 @@ struct Checks {
     install: PathBuf,
     /// key는 모델의 id.
     results: BTreeMap<String, DeviceCheck>,
+    /// 확인한 NPU용 파일을 구별하는 값. key는 모델의 id.
+    #[serde(default)]
+    files: BTreeMap<String, String>,
 }
 
 pub struct Prefs {
@@ -85,6 +88,18 @@ impl Prefs {
         let mut checks = self.checks.lock().unwrap();
         checks.results.insert(model.to_owned(), check);
         let _ = write(&self.dir.join(CHECKS), &*checks);
+    }
+
+    /// 지금 있는 NPU용 파일을 적는다. 적혀 있던 파일과 다르면 그 파일의 확인 결과를 지우고 true를 돌려준다.
+    pub fn note_npu_files(&self, model: Model, stamp: String) -> bool {
+        let mut checks = self.checks.lock().unwrap();
+        if checks.files.get(model.id) == Some(&stamp) {
+            return false;
+        }
+        checks.files.insert(model.id.to_owned(), stamp);
+        checks.results.remove(model.id);
+        let _ = write(&self.dir.join(CHECKS), &*checks);
+        true
     }
 
     pub fn remove_check(&self, model: Model) {
@@ -238,9 +253,10 @@ mod tests {
     fn only_finishing_the_same_call_clears_its_count() {
         let dir = tempdir().unwrap();
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
-        let interrupted = Interrupted { call: DriverCall::FirstRun("nano".to_owned()), times: 2 };
+        let interrupted = Interrupted { call: DriverCall::FirstRun("nano".to_owned(), 0), times: 2 };
         prefs.set_interrupted(Some(interrupted.clone()));
-        for call in [DriverCall::Probe, DriverCall::Open("nano".to_owned())] {
+        for call in [DriverCall::Probe, DriverCall::Open("nano".to_owned()), DriverCall::FirstRun("nano".to_owned(), 2)]
+        {
             prefs.enter(&call);
             prefs.exit(&call);
             assert_eq!(prefs.take_unfinished(), None);
@@ -248,6 +264,21 @@ mod tests {
         }
         prefs.exit(&interrupted.call);
         assert_eq!(prefs.interrupted(), None);
+    }
+
+    #[test]
+    fn a_check_is_dropped_when_the_npu_files_change() {
+        let dir = tempdir().unwrap();
+        let model = catalog::DEFAULT;
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        assert!(prefs.note_npu_files(model, "encoder_0.bin 5 1".to_owned()));
+        prefs.save_check(model.id, DeviceCheck::default());
+
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        assert!(!prefs.note_npu_files(model, "encoder_0.bin 5 1".to_owned()));
+        assert!(prefs.check(model).is_some());
+        assert!(prefs.note_npu_files(model, "encoder_0.bin 5 2".to_owned()));
+        assert_eq!(prefs.check(model), None);
     }
 
     #[test]

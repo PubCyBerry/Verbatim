@@ -46,6 +46,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let times = [result.wall_ms as f32, result.mel_ms, result.encode_ms, result.decode_ms];
             println!("{} {end} {}", sample.key(), result.text);
+            // 음성이 길어져 NPU의 그래프가 바뀌는 단계에서 시간이 튀는지 볼 수 있게 단계마다 적는다.
+            eprintln!("{} {end}: encoder {:.0}, decoder {:.0} ms", sample.key(), times[2], times[3]);
             if last {
                 eprintln!(
                     "{} final: total {:.0}, mel {:.1}, encoder {:.0}, decoder {:.0} ms",

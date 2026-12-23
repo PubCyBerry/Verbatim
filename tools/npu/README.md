@@ -1,6 +1,6 @@
 # NPU용 encoder 변환
 
-Cohere Transcribe 2와 Qwen3-ASR GGUF의 encoder를 Snapdragon NPU(Hexagon HTP)가 실행하는 QNN context binary로 바꾸는 도구입니다. Whisper large-v3-turbo는 Qualcomm AI Hub Models가 배포하는 변환본을 앱이 직접 받으므로 변환하지 않습니다.
+Cohere Transcribe 2와 Qwen3-ASR GGUF의 encoder, Cohere Transcribe 2의 단어 경계 head를 Snapdragon NPU(Hexagon HTP)가 실행하는 QNN context binary로 바꾸는 도구입니다. Whisper large-v3-turbo는 Qualcomm AI Hub Models가 배포하는 변환본을 앱이 직접 받으므로 변환하지 않습니다.
 
 ```mermaid
 flowchart LR
@@ -25,15 +25,19 @@ flowchart LR
 ## 변환
 
 ```bash
-cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu
+cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu --seconds 5,10,20,30
 ```
+
+그래프가 걸리는 시간은 음성이 아니라 그래프의 길이가 정합니다. `--seconds`에 길이를 여러 개 주면 길이마다 그래프를 만들어 파일 하나에 담고, 앱은 음성이 들어가는 가장 짧은 그래프를 실행합니다. 그래프들은 가중치를 함께 씁니다. 그래프가 하나뿐인 파일도 그대로 쓸 수 있습니다.
 
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
-| `--seconds` | 30 | 그래프가 한 번에 받는 음성의 최대 길이. 이보다 긴 구간은 앱이 CPU로 실행 |
+| `--seconds` | 30 | 그래프가 한 번에 받는 음성의 최대 길이. 여러 개를 쉼표로 나열할 수 있음(Cohere Transcribe 2만). 가장 긴 것보다 긴 구간은 앱이 CPU로 실행 |
 | `--parts` | 1 | encoder의 block을 나눠 담을 context binary의 수. Cohere Transcribe 2에만 씀 |
+| `--decoder` | 없음 | encoder 대신 decoder를 변환. 앱은 쓰지 않음. 한 번에 계산하는 토큰의 수를 쉼표로 나열. Cohere Transcribe 2에만 씀 |
 | `--soc-model`, `--dsp-arch` | 69, v79 | 대상 SoC. 기본값은 Snapdragon 8 Elite(Galaxy S25) |
-| `--memory-gb` | 20 | 컨테이너의 메모리 한도 |
+| `--boundary` | 없음 | encoder 대신 단어 경계 head를 변환. `--seconds`는 encoder와 같게 줌 |
+| `--memory-gb`, `--cpus` | 20, 모두 | 컨테이너의 메모리와 CPU 한도 |
 
 결과는 두 번째 인자로 준 폴더의 `encoder_0.bin`(구간을 나누면 `encoder_1.bin` ..)과 `encoder.json`입니다. `work/` 아래의 ONNX와 DLC는 검증이 끝나면 지워도 됩니다.
 
@@ -41,6 +45,12 @@ Cohere Transcribe 2는 fp16 가중치가 4.1 GB라서 context binary 세 개로 
 
 ```bash
 cargo npu convert models/cohere-transcribe-2.0-F16.gguf models/npu/cohere-transcribe-2.0-npu --parts 3
+```
+
+단어 경계 head는 `--boundary`로 변환합니다. 결과는 `boundary.bin`이고, encoder의 파일과 같은 폴더에 두면 앱이 NPU에서 실행합니다. 없으면 CPU가 계산합니다.
+
+```bash
+cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu --boundary --seconds 5,10,20,30
 ```
 
 Qwen3-ASR은 encoder가 작아 context binary 하나에 담습니다. decoder(언어 모델)는 변환하지 않고 CPU에 둡니다.
@@ -52,13 +62,23 @@ cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu
 | 모델 | 옵션 | 결과 | 걸린 시간 (Xeon W-2245) |
 |---|---|---|---|
 | Cohere Transcribe 2 Nano | 기본값 | `encoder_0.bin` 755 MB | 5분 22초 |
+| Cohere Transcribe 2 Nano | `--seconds 5,10,20,30`, `--cpus 3` | `encoder_0.bin` 780 MB | 23분 39초 |
+| Cohere Transcribe 2 Nano | `--boundary --seconds 5,10,20,30` | `boundary.bin` 5 MB | 재지 않음 |
 | Cohere Transcribe 2 | `--parts 3` | `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 25분 41초 |
 | Qwen3-ASR 0.6B | 기본값 | `encoder_0.bin` 390 MB | 2분 33초 |
 | Qwen3-ASR 1.7B | 기본값 | `encoder_0.bin` 660 MB | 4분 36초 |
 
+## 앱의 표에 추가
+
+앱은 배포하는 파일의 구성을 표에서 읽습니다. 파일을 다시 변환했으면 표에 추가합니다. 표에 없는 파일은 `libQnnSystem.so`로 구성을 읽으므로 추가하지 않아도 열립니다.
+
+```bash
+cargo npu describe models/npu/cohere-transcribe-2.0-nano-npu/encoder_0.bin engine/assets/npu-graphs.txt
+```
+
 ## 기기로 복사
 
-`encoder_*.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
+`encoder_*.bin`과 `boundary.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
 
 | 모델 | NPU 폴더 |
 |---|---|
@@ -72,10 +92,10 @@ cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu
 $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 $dir = "/sdcard/Android/data/dev.verbatim.demo/files/models/cohere-transcribe-2.0-nano-npu"
 & $adb shell mkdir -p $dir
-Get-ChildItem models/npu/cohere-transcribe-2.0-nano-npu/encoder_*.bin | ForEach-Object { & $adb push $_.FullName "$dir/" }
+Get-ChildItem models/npu/cohere-transcribe-2.0-nano-npu/*.bin | ForEach-Object { & $adb push $_.FullName "$dir/" }
 ```
 
-복사한 뒤 앱의 모델 목록을 다시 열면 그 모델에 "NPU용 encoder 있음"이 표시됩니다. 앱은 NPU용 encoder가 있는 모델의 encoder를 NPU에서 실행합니다.
+복사한 뒤 앱의 모델 목록을 다시 열면 그 모델에 "NPU용 encoder 있음"이 표시됩니다. 앱은 NPU용 encoder가 있는 모델의 encoder를 NPU에서 실행하고, `boundary.bin`이 있으면 단어 경계 head도 NPU에서 실행합니다.
 
 ## 그래프 구성
 
@@ -88,7 +108,17 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 | RMSNorm | 축의 최댓값으로 나눈 뒤 제곱해 fp16 범위(65504)를 넘지 않게 함 |
 | attention mask | 가려진 frame의 점수에 -30000을 더함 |
 | RoPE | 길이가 고정이라 회전 값을 상수로 넣음 |
-| 출력 | `enc_dec`(decoder 입력), `ctc_hidden`과 `wbh_hidden`(단어 타임스탬프 head의 입력). head 자체는 `nn/`이 CPU로 계산 |
+| 출력 | `enc_dec`(decoder 입력), `ctc_hidden`과 `wbh_hidden`(단어 타임스탬프 head의 입력). CTC head는 CPU가 계산 |
+
+`src/decoder.rs`는 decoder(`src/arch/cohere_v2/decoder.cpp`)를 옮깁니다. 앱은 decoder를 CPU에서 실행하므로 이 그래프를 쓰지 않습니다. 까닭과 잰 값은 [Cohere Transcribe 2 Nano의 decoder를 NPU에서 실행한 결과](../../docs/benchmarks/2026-12-23-s25-npu-decoder.md)에 있습니다. 그래프는 둘로 나뉩니다. `decoder_cross`는 cross-attention의 key와 value를 음성마다 한 번 계산하고, `decoder_N`은 토큰 N개를 한 번에 읽어 자리마다 다음 토큰을 냅니다.
+
+| 항목 | 처리 |
+|---|---|
+| KV cache | 두지 않음. 실행할 때마다 토큰열 전체를 계산하고, 자리마다 점수가 가장 높은 토큰의 번호만 출력 |
+| 위치와 mask | 자리마다 위치와 볼 수 있는 자리, frame을 입력으로 받음 |
+| 음성 뒤의 frame | encoder의 출력이 모두 0일 수 있어 key를 정규화할 때 0으로 나누지 않게 함 |
+
+`src/boundary.rs`는 단어 경계 head를 옮깁니다. GroupNorm이 쓰는 평균은 음성의 길이에 따라 달라지므로, 그래프 전체 길이로 구한 평균에 길이의 비율(`scale`)을 곱합니다.
 
 `src/qwen.rs`는 Qwen3-ASR의 encoder(`src/arch/qwen3_asr/encoder.cpp`)를 옮깁니다. 입력은 `mel`과 유효한 token을 표시한 `mask`, 출력은 decoder에 넣는 `enc_out`입니다.
 
@@ -107,8 +137,19 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 |---|---|
 | `cargo npu check` | ONNX를 fp32로 실행해 transcribe.cpp의 dump와 비교하고, 모든 중간값이 fp16의 범위 안에 있는지 확인. `--outputs`를 주면 다른 곳에서 실행한 출력을 비교 |
 | `cargo npu simulate` | HTP 시뮬레이터가 있는 컨테이너에서 명령을 실행 |
+| `cargo npu check-boundary` | 단어 경계 head의 그래프를 dump와 비교 |
+| `cargo npu check-decoder` | decoder의 그래프를 dump의 글로 실행해 다음 토큰을 비교 |
+| `cargo npu describe` | context binary의 그래프와 입출력을 앱의 표(`engine/assets/npu-graphs.txt`)에 추가 |
 | `cargo npu inputs` | 그래프에 넣는 값을 파일로 씀. `run_graph`로 그래프 하나만 실행할 때 씀 |
 | `cargo npu f32` | GGUF의 encoder 가중치 가운데 Q8_0인 것을 F32로 풀어 쓴 사본을 만듦. Qwen3-ASR의 기준값을 낼 때 씀 |
+
+### decoder
+
+dump는 `TRANSCRIBE_COHERE_V2_DUMP_LEVEL=full`로 만듭니다. `--prompt`는 dump를 만들 때 쓴 prompt의 토큰이고, 순서는 GGUF의 `prefix_token_ids`, 모드, 언어입니다. 아래는 verbatim 모드와 한국어입니다.
+
+```bash
+cargo npu check-decoder work/decoder ref --prompt 13764,7,4,5,221,110
+```
 
 ### 앱의 전사 결과
 

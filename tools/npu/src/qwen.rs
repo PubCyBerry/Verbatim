@@ -149,7 +149,7 @@ impl<'a> Encoder<'a> {
                 weight.values.iter_mut().for_each(|v| *v = half::f16::from_f32(*v).to_f32());
             }
             let bias = w(&format!("conv.{stage}.bias"))?;
-            x = gelu(x.conv(weight, Some(bias), Conv { stride: 2, pad: [1, 1], groups: 1 }));
+            x = gelu(x.conv(weight, Some(bias), Conv { stride: 2, pad: [1, 1], ..Conv::default() }));
             if stage + 1 < N_CONV {
                 let (period, used) = (period >> (stage + 1), mel_per_chunk.div_ceil(2 << stage));
                 x = x * x.graph().tensor(&Tensor::new(&[1, 1, 1, chunks * period], mask(period, used).repeat(chunks)));
@@ -191,7 +191,7 @@ impl<'a> Encoder<'a> {
 ///
 /// HTP의 fp16 GELU는 입력이 크면 틀린 값을 낸다. 0.6B는 block 14에서 입력이 58까지 커지고, 자르지 않으면 HTP 시뮬레이터의
 /// 출력이 fp32와 cosine 0.9976까지 벌어진다. QAIRT 변환기는 자른 값에 적용하는 연산을 이 순서로 쓰면 GELU 하나로 바꾼다.
-fn gelu(x: Value<'_>) -> Value<'_> {
+pub fn gelu(x: Value<'_>) -> Value<'_> {
     let inner = x.clip(-GELU_LIMIT, GELU_LIMIT);
     inner * ((inner / SQRT_2).erf() + 1.0) * 0.5 + (x - GELU_LIMIT).relu()
 }

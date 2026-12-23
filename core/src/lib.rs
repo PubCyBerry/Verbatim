@@ -8,6 +8,7 @@ pub mod device;
 pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
+pub mod fingerprint;
 pub mod fmt;
 pub mod haptic;
 #[cfg(not(target_arch = "wasm32"))]

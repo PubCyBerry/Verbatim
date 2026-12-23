@@ -98,6 +98,21 @@ impl ModelFiles {
         FileState { installed: self.npu_installed(npu), partial_bytes: size(&self.npu_part(npu)), transfer: None }
     }
 
+    /// NPU용 파일을 구별하는 값. 앱이 받지 않고 직접 복사해 바꾼 것도 알아낸다.
+    pub fn npu_stamp(&self, npu: &NpuSpec) -> String {
+        let entries = fs::read_dir(self.npu_dir(npu)).into_iter().flatten().flatten();
+        let mut files: Vec<_> = entries
+            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "bin"))
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+                Some(format!("{} {} {time}", entry.file_name().to_str()?, meta.len()))
+            })
+            .collect();
+        files.sort_unstable();
+        files.join(", ")
+    }
+
     pub fn delete_npu(&self, npu: &NpuSpec) {
         let _ = fs::remove_dir_all(self.npu_dir(npu));
     }

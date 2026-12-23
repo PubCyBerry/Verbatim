@@ -48,6 +48,21 @@ impl Shape {
         Ok(fs::write(dir.join(SHAPE_FILE), serde_json::to_string_pretty(self)? + "\n")?)
     }
 
+    /// 받는 길이마다의 크기. 긴 것부터 있다.
+    pub fn sizes(self) -> Vec<Self> {
+        match self {
+            Self::Cohere(shape) => shape.sizes().into_iter().map(Self::Cohere).collect(),
+            Self::Qwen(_) => vec![self],
+        }
+    }
+
+    pub fn seconds(&self) -> usize {
+        match self {
+            Self::Cohere(shape) => shape.seconds,
+            Self::Qwen(shape) => shape.seconds,
+        }
+    }
+
     /// 그래프의 이름. 실행하는 순서다.
     pub fn graphs(&self) -> &[String] {
         match self {
@@ -72,17 +87,26 @@ impl Shape {
     }
 }
 
-/// `dir`에 그래프마다 encoder_N.onnx와 encoder_N.data를, 그 크기를 적은 encoder.json을 쓴다.
-pub fn export(gguf: &Path, dir: &Path, seconds: usize, parts: usize, f16_conv: bool) -> Result<Shape> {
+/// `dir`에 그래프마다 ONNX 파일과 가중치 파일을, 그 크기를 적은 encoder.json을 쓴다. `seconds`는 긴 것부터 있다.
+pub fn export(gguf: &Path, dir: &Path, seconds: &[usize], parts: usize, f16_conv: bool) -> Result<Shape> {
     let gguf = Gguf::open(gguf)?;
     let shape = match gguf.text("general.architecture")? {
         "cohere_v2" => {
-            let encoder = cohere::Encoder::new(&gguf, seconds, parts)?;
-            encoder.graphs().try_for_each(|graph| graph?.save(dir))?;
-            Shape::Cohere(encoder.into_shape())
+            let mut shapes = seconds.iter().map(|&seconds| {
+                let encoder = cohere::Encoder::new(&gguf, seconds, parts)?;
+                encoder.graphs().try_for_each(|graph| graph?.save(dir))?;
+                anyhow::Ok(encoder.into_shape())
+            });
+            let mut longest = shapes.next().context("no length is given")??;
+            for shape in shapes {
+                let cohere::Shape { seconds, lengths, graphs, .. } = shape?;
+                longest.shorter.push(cohere::Shorter { seconds, lengths, graphs });
+            }
+            Shape::Cohere(longest)
         }
         "qwen3_asr" => {
             ensure!(parts == 1, "the encoder of Qwen3-ASR cannot be split");
+            let &[seconds] = seconds else { bail!("the encoder of Qwen3-ASR takes one length") };
             let encoder = qwen::Encoder::new(&gguf, seconds, f16_conv)?;
             encoder.graph()?.save(dir)?;
             Shape::Qwen(encoder.into_shape())
@@ -90,7 +114,7 @@ pub fn export(gguf: &Path, dir: &Path, seconds: usize, parts: usize, f16_conv: b
         other => bail!("unsupported model: {other}"),
     };
     shape.write(dir)?;
-    println!("{}: {}", dir.display(), shape.graphs().join(", "));
+    println!("{}: {:?} s", dir.display(), seconds);
     Ok(shape)
 }
 
