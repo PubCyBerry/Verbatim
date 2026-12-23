@@ -25,7 +25,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     ipc::Event,
     keyboard::{
-        BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, is_chat,
+        BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, Watch, is_chat,
         scene::{Enter, Order, Scene, Shape},
         spacing::{AFTER, Around},
     },
@@ -82,6 +82,7 @@ struct Keyboard {
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
     renewed: bool,
     turn: Turn,
+    watch: Watch,
     /// 닫힌 입력란이 다시 열리기를 기다리는 동안 바뀐, 말한 글.
     missed: Vec<Event>,
     /// 입력란과의 연결. 화면을 새로 만든 뒤에도 같으면 입력란은 그대로다.
@@ -203,6 +204,7 @@ impl Keyboard {
             stale: false,
             renewed: false,
             turn: Turn::default(),
+            watch: Watch::default(),
             missed: Vec::new(),
             link: None,
             closed: true,
@@ -428,6 +430,10 @@ impl Keyboard {
     // 받아쓰기 ----------------------------------------------------------------
 
     fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<()> {
+        if self.closed {
+            // 늦게 온 일이다. 닫힌 키보드로는 듣지 않는다.
+            return Ok(());
+        }
         self.finish_hand(env)?;
         let around = self.around(env)?;
         let saved = !self.field.secret && sample.is_none();
@@ -501,6 +507,12 @@ impl Keyboard {
         let Some(typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
         self.write(env, typing.retract()).map(drop)
+    }
+
+    /// 키보드가 사용자에게 보이는지 여부. 시스템이 닫혔다고 알리지 않은 것까지 안다.
+    fn is_shown(&self, env: &mut JNIEnv) -> JniResult<bool> {
+        Ok(env.call_method(&self.service, "isInputViewShown", "()Z", &[])?.z()?
+            && env.call_method(&self.view.view, "isShown", "()Z", &[])?.z()?)
     }
 
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
@@ -890,7 +902,7 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<
     }
     let mut keyboard = Keyboard::open(env, service).inspect_err(|_| controller().stop_typing())?;
     if let Some(last) = last {
-        keyboard.succeed(env, last)?;
+        keyboard.succeed(env, last).inspect_err(|_| controller().stop_typing())?;
     }
     let root = env.new_local_ref(keyboard.view.view.as_obj())?;
     KEYBOARD.set(Some(keyboard));
@@ -916,10 +928,27 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
     });
     controller().set_keyboard(Some(Box::new(|event| {
         post(0, |env| {
+            let listens = matches!(event, Event::Level(_));
             with_keyboard(env, |keyboard, env| env.with_local_frame(64, |env| keyboard.on_event(env, event)));
+            if listens && is_lost(env) {
+                error!("Verbatim", "keyboard: it was listening without being seen");
+                close(env, false);
+            }
             Ok(())
         });
     })));
+}
+
+/// 키보드의 화면이 없거나 한동안 보이지 않았는지 여부. 듣는 동안 입력의 크기가 올 때마다 묻는다.
+fn is_lost(env: &mut JNIEnv) -> bool {
+    let mut lost = true;
+    with_keyboard(env, |keyboard, env| {
+        // 물을 수 없으면 보이지 않는 것으로 센다.
+        let shown = keyboard.is_shown(env);
+        lost = keyboard.watch.check(*shown.as_ref().unwrap_or(&false), uptime());
+        shown.map(drop)
+    });
+    lost
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateSelection")]

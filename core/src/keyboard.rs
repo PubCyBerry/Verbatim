@@ -213,6 +213,24 @@ impl Turn {
     }
 }
 
+/// 키보드가 보이지 않는데 듣고 있는지 지켜본다.
+///
+/// 화면을 돌린 뒤 키보드를 다시 보여 주지 않으면 시스템은 닫혔다고 알리지 않는다. 알림만 믿으면 마이크가 켜진 채로 남는다.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Watch {
+    unseen: Option<u64>,
+}
+
+impl Watch {
+    /// 듣는 동안 되풀이해 부른다. [`HELD`]만큼 이어서 보이지 않았으면 `true`이고, 그러면 멈춰야 한다.
+    pub fn check(&mut self, seen: bool, now: u64) -> bool {
+        if seen {
+            self.unseen = None;
+        }
+        !seen && now.saturating_sub(*self.unseen.get_or_insert(now)) >= HELD
+    }
+}
+
 /// 입력란에서 읽는, 커서 앞의 글의 길이(UTF-16).
 pub const BEFORE: usize = 64;
 
@@ -1024,6 +1042,55 @@ mod tests {
         assert_eq!(turned(speaking("앞", ""), &[Turn, Close, Open("")]), None);
         // 읽지 못하면 다른 칸일 수 있다.
         assert_eq!(speaking("", "네").rejoin(SENTENCE, Reading::Failed, 1), None);
+    }
+
+    #[test]
+    fn the_microphone_is_off_soon_after_the_keyboard_disappears() {
+        /// 듣는 동안 입력의 크기가 오는 간격(ms).
+        const LEVEL: u64 = 128;
+        let mut seed = 11_u32;
+        let mut pick = |count: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % count
+        };
+        for round in 0..2000 {
+            let (mut turn, mut watch) = (Turn::default(), Watch::default());
+            let (mut now, mut listens, mut seen, mut unseen) = (1000, true, true, 0);
+            let mut done = Vec::new();
+            for _ in 0..12 {
+                let step = pick(6);
+                done.push(step);
+                match step {
+                    // 돌린 뒤 다시 보이거나, 시스템이 아무 알림 없이 숨긴다.
+                    0 | 1 => {
+                        turn.begin(now);
+                        seen = step == 0 && seen;
+                    }
+                    // 시스템이 닫혔다고 알린다.
+                    2 => {
+                        listens &= turn.close(now);
+                        seen = false;
+                    }
+                    // 받아쓰던 칸이 다시 열린다. 돌린 것이 아니면 멈춘다.
+                    3 => {
+                        listens &= turn.open(now);
+                        seen = true;
+                    }
+                    _ => {}
+                }
+                for _ in 0..pick(40) {
+                    now += LEVEL;
+                    unseen = if seen { 0 } else { unseen + LEVEL };
+                    listens &= !turn.lapsed(now) && !(listens && watch.check(seen, now));
+                    assert!(!listens || unseen <= HELD + 2 * LEVEL, "round {round}: {done:?}");
+                }
+            }
+        }
+        // 화면을 돌리는 동안 잠깐 보이지 않는 것으로는 멈추지 않는다.
+        let mut watch = Watch::default();
+        assert!(!watch.check(false, 0) && !watch.check(false, HELD - 1));
+        assert!(!watch.check(true, HELD) && !watch.check(false, HELD + 1) && !watch.check(false, 2 * HELD));
+        assert!(watch.check(false, 2 * HELD + 1));
     }
 
     #[test]
