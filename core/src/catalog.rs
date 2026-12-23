@@ -20,6 +20,9 @@ pub struct NpuSpec {
     pub file_name: &'static str,
     /// 앱이 받을 수 있는 파일이면 그 위치. `None`이면 PC에서 변환해 기기로 복사한다.
     pub download: Option<ZipEntry>,
+    /// encoder를 NPU가 실행하는 동안 나머지를 맡는 CPU 스레드 수의 상한. 스레드를 더 늘려도 빨라지지 않는 모델에만 있다.
+    /// 근거는 docs/benchmarks/2026-12-23-s25-npu-cpu-threads.md에 있다.
+    pub max_threads: Option<usize>,
 }
 
 /// zip 안에 deflate로 압축돼 들어 있는 파일 하나. zip 전체가 아니라 그 파일의 범위만 받는다.
@@ -146,13 +149,17 @@ impl<'de> Deserialize<'de> for Model {
 
 /// tools/npu가 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다.
 static COHERE_NPU: NpuSpec =
-    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: None };
-static COHERE_NANO_NPU: NpuSpec =
-    NpuSpec { dir_name: "cohere-transcribe-2.0-nano-npu", file_name: "encoder_0.bin", download: None };
+    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: None, max_threads: Some(4) };
+static COHERE_NANO_NPU: NpuSpec = NpuSpec {
+    dir_name: "cohere-transcribe-2.0-nano-npu",
+    file_name: "encoder_0.bin",
+    download: None,
+    max_threads: Some(4),
+};
 static QWEN3_ASR_1_7B_NPU: NpuSpec =
-    NpuSpec { dir_name: "qwen3-asr-1.7b-npu", file_name: "encoder_0.bin", download: None };
+    NpuSpec { dir_name: "qwen3-asr-1.7b-npu", file_name: "encoder_0.bin", download: None, max_threads: None };
 static QWEN3_ASR_0_6B_NPU: NpuSpec =
-    NpuSpec { dir_name: "qwen3-asr-0.6b-npu", file_name: "encoder_0.bin", download: None };
+    NpuSpec { dir_name: "qwen3-asr-0.6b-npu", file_name: "encoder_0.bin", download: None, max_threads: None };
 
 /// Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
 /// zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
@@ -167,6 +174,7 @@ static WHISPER_NPU: NpuSpec = NpuSpec {
         size_bytes: 1_752_711_168,
         sha256: "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
     }),
+    max_threads: Some(4),
 };
 
 static COHERE_Q8_0: ModelSpec = ModelSpec {

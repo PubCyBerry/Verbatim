@@ -181,7 +181,7 @@ impl Controller {
         let mut started = Instant::now();
         files::preload(&self.files.path(model)).map_err(|e| e.to_string())?;
         if on_npu {
-            match self.open_on_npu(model, settings.threads) {
+            match self.open_on_npu(model, threads_on(Device::Npu, settings)) {
                 Ok(mut asr) => {
                     let load_ms = millis(started);
                     if self.verify(model, &mut asr) {
@@ -252,7 +252,7 @@ impl Controller {
             description: asr.description.clone(),
             device,
             load_ms,
-            threads: settings.threads,
+            threads: threads_on(device, settings),
             supports_style: asr.supports_style,
             words,
         };
@@ -351,6 +351,12 @@ impl Controller {
         drop(labeler);
         self.edit_all(|s| s.labeling = false);
     }
+}
+
+/// 전사 모델이 쓰는 CPU 스레드 수. encoder를 NPU가 맡으면 모델마다 정해 둔 수까지만 쓴다.
+fn threads_on(device: Device, settings: &Settings) -> usize {
+    let limit = settings.model.npu.and_then(|npu| npu.max_threads).filter(|_| device == Device::Npu);
+    limit.map_or(settings.threads, |limit| settings.threads.min(limit))
 }
 
 fn millis(since: Instant) -> u64 {
