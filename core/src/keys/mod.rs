@@ -30,7 +30,7 @@ use sheet::Sheet;
 use words::Own;
 
 /// 길게 누른 것으로 보는 시간(ms).
-const HOLD: u64 = 350;
+const HOLD: u64 = 300;
 /// 마이크 키를 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 본다.
 const TALK: u64 = 400;
 
