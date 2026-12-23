@@ -74,6 +74,13 @@ const STYLES: [&str; 18] = [
 /// 바꿀 말을 정하지 않고 어떤 말인지만 말할 때 끝에 오는 말. "다른 말", "쉬운 표현"
 const VAGUE: [&str; 11] = ["말", "표현", "말투", "문장", "식", "느낌", "톤", "방식", "걸", "것", "거"];
 
+/// 값의 종류를 부르는 이름. "금액은 빼 줘"는 "금액"이라는 글자가 아니라 글에 있는 금액을 빼라는 말이다.
+#[rustfmt::skip]
+const KINDS: [&str; 17] = [
+    "금액", "가격", "비용", "요금", "날짜", "요일", "시간", "시각", "번호", "계좌", "전화번호", "연락처", "링크", "주소", "이메일",
+    "숫자", "이름",
+];
+
 /// 두 가지를 견주는 말. 바꿀 말에 남아 있으면 지시를 잘못 나눈 것이다.
 const VERSUS: [&str; 6] = ["말고", "빼고", "대신", "아니고", "아니라", "지우고"];
 
@@ -243,6 +250,10 @@ fn choose(readings: Vec<String>, target: &str, tail: Tail) -> Option<String> {
 }
 
 fn removed(what: &str, target: &str) -> Option<String> {
+    let kind = what.rsplit(' ').next().map(|last| split_josa(last).0);
+    if kind.is_some_and(|kind| KINDS.contains(&kind)) {
+        return None;
+    }
     // "포도"의 "도"는 조사가 아니다. 온전한 말이 있으면 그것을 뺀다.
     let whole = split_josa(what).1 == "도" && !find(target, what, Tail::Josa).is_empty();
     choose(readings(what, if whole { &[] } else { &["은", "는", "을", "를", "도"] }), target, Tail::Josa)
@@ -269,6 +280,9 @@ fn contrast(from: &str, word: &str, to: &str, target: &str, asked: bool) -> Opti
 fn replaced(from: &str, to: &str, target: &str) -> Option<Instruction> {
     let to = named(to)?;
     let from = choose(readings(from, &["을", "를", "에서", "은", "는"]), target, Tail::Any)?;
+    if KINDS.contains(&from.as_str()) && find(target, &from, Tail::Any).is_empty() {
+        return None;
+    }
     replace(from, to, target)
 }
 

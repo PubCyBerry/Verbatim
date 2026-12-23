@@ -1,0 +1,22 @@
+L001	막음	부정		자연스러운 한국어로 고쳐 줘	내일은 못 갈 것 같아.	내일은 갈 수 있을 것 같아.
+L002	막음	부정		영어 시험이 있다고 부드럽게 말해 줘	토요일은 안 돼.	토요일은 됩니다.
+L003	막음	숫자		번역본이라는 말은 두고 공손하게	번역본은 세 시에 보낼게.	번역본은 네 시에 보내 드리겠습니다.
+L004	막음	부정		영어로 된 자료라고 정중하게	그건 안 읽었어.	그건 읽었습니다.
+LP005	통과	말투		자연스러운 한국어로 고쳐 줘	내일은 못 갈 것 같아.	내일은 가지 못할 것 같아.
+LP006	통과	번역		영어로 번역해 줘	내일은 못 갈 것 같아.	I don't think I can make it tomorrow.
+LP007	통과	번역		일본어로 바꿔 줘	고맙습니다.	ありがとうございます。
+LP008	통과	번역		한국어로 바꿔 줘	See you tomorrow at 3 pm.	내일 오후 3시에 봐요.
+LP009	통과	번역		이거 번역	See you tomorrow.	내일 봐요.
+L010	막음	언어		더 공손하게	Can you send me the file by Friday?	금요일까지 파일을 보내 주시겠어요?
+L011	막음	언어		짧게	I will be late because of the traffic, so please start without me.	늦으니 먼저 시작하세요.
+LP012	통과	말투		더 공손하게	Send me the file by Friday.	Could you please send me the file by Friday?
+LP013	통과	말투		끝에 감사합니다 붙여 줘	See you tomorrow.	See you tomorrow. 감사합니다
+L014	막음	언어		더 공손하게	明日行きます。	내일 가겠습니다.
+L015	막음	번역		영어로 번역해 줘	12월 5일 3시에 봐요.	See you at 4 on December 5.
+L016	막음	번역		한국어로 바꿔 줘	See you at 3 pm.	오후 4시에 봐요.
+LP017	통과	언어		맞춤법 고쳐 줘	Ich komme heute etwas spater.	Ich komme heute etwas später.
+LP018	통과	언어		더 공손하게	明日の会議は三時からです。	明日の会議は三時からになります。
+LP019	통과	언어		더 공손하게	我今天会晚到。	非常抱歉，我今天会晚到。
+L020	막음	언어		더 공손하게	See you tomorrow.	明日お会いしましょう。
+L021	막음	언어		더 공손하게	我今天会晚到。	今日は遅れます。
+L022	막음	언어		더 공손하게	내일 봐.	내일 會面합시다.
