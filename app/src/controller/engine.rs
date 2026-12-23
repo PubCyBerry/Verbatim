@@ -15,11 +15,11 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     asr::{Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
-    check,
+    check, cpp,
     diarizer::Diarizer,
     error,
     followup::{SpeakerLabeler, WordAligner},
-    info, npu, runtime,
+    info, npu,
     vad::Vad,
     worker::AsrWorker,
 };
@@ -70,12 +70,9 @@ impl FirstRun for Recorded {
 }
 
 impl Controller {
-    /// 런타임을 준비하고 NPU를 찾는다. 다른 네이티브 호출보다 먼저 해야 한다.
+    /// NPU를 찾는다. 모델을 열기 전에 해야 한다.
     pub(super) fn init_runtime(&self) {
         self.recover();
-        if let Err(e) = runtime::init() {
-            error!("Verbatim", "runtime init failed: {e}");
-        }
         let npu_blocked = self.prefs.npu_blocked();
         let mut found = None;
         if !npu_blocked {
@@ -91,7 +88,7 @@ impl Controller {
         }
         self.view.update(|s| {
             (s.npu, s.npu_blocked) = (found, npu_blocked);
-            s.runtime_version = runtime::version().to_owned();
+            s.runtime_version = cpp::version().to_owned();
         });
     }
 

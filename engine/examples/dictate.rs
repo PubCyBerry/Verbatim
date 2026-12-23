@@ -12,7 +12,7 @@ use std::{env, error::Error, path::Path};
 use verbatim_core::{audio::SAMPLE_RATE, sample::Sample};
 use verbatim_engine::{
     asr::{Asr, AsrOptions, Placement},
-    npu, runtime, samples,
+    npu, samples,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -22,7 +22,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let step = rest.first().map_or(Ok(1000), |step| step.parse::<usize>())? * SAMPLE_RATE / 1000;
     let (model, threads) = (Path::new(model), threads.parse()?);
-    runtime::init()?;
     let open = if rest.get(1).is_some_and(|word| word == "old") { Asr::open_cpp } else { Asr::open };
     let mut asr = match place.as_str() {
         "cpu" => open(model, threads, Placement::Cpu)?,
@@ -42,7 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 AsrOptions { language: Some(language.to_owned()), clean: true, words: last, ..AsrOptions::default() };
             let result = asr.transcribe(&pcm[..end], &options);
             if !result.usable() {
-                return Err(format!("{}: {}", sample.key(), result.status_text()).into());
+                return Err(format!("{}: {}", sample.key(), result.status()).into());
             }
             let times = [result.wall_ms as f32, result.mel_ms, result.encode_ms, result.decode_ms];
             println!("{} {end} {}", sample.key(), result.text);

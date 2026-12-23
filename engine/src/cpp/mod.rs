@@ -1,15 +1,28 @@
-//! transcribe.cpp 전체에 적용되는 호출: 백엔드 등록, 버전, 로그.
+//! transcribe.cpp(C++)를 부르는 코드. 화자 구분 모델과, 직접 만든 엔진의 결과와 비교할 전사 모델을 실행한다.
+
+mod encoder;
+mod model;
+pub(crate) mod sys;
+
+pub(crate) use model::CppModel;
 
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     mem::MaybeUninit,
+    path::Path,
     ptr,
+    sync::OnceLock,
 };
 
-use crate::{Result, info, log, sys};
+use crate::{Result, info, log};
 
-/// 백엔드를 등록한다. 이 crate의 다른 함수보다 먼저, 프로세스에서 한 번만 부른다.
-pub fn init() -> Result<()> {
+/// 백엔드를 등록하고 로그를 연결한다. 모델을 열기 전에 부른다. 처음 부를 때만 일한다.
+pub(crate) fn init() -> Result<()> {
+    static DONE: OnceLock<Result<()>> = OnceLock::new();
+    DONE.get_or_init(register).clone()
+}
+
+fn register() -> Result<()> {
     // SAFETY: 콜백은 인자로 받은 문자열만 읽고, 문자열은 호출되는 동안 살아 있다.
     unsafe { sys::transcribe_log_set(Some(forward_log), ptr::null_mut()) };
     // SAFETY: 라이브러리 안의 상수 문자열을 돌려준다.
@@ -22,6 +35,7 @@ pub fn init() -> Result<()> {
     check(unsafe { sys::transcribe_init_backends_ex(&params) })
 }
 
+/// transcribe.cpp의 버전. 화면에 적는다.
 pub fn version() -> &'static str {
     // SAFETY: 라이브러리 안의 상수 문자열을 돌려준다.
     unsafe { text(sys::transcribe_version()) }
@@ -31,7 +45,7 @@ pub(crate) fn check(status: sys::transcribe_status) -> Result<()> {
     if status == sys::transcribe_status::TRANSCRIBE_OK { Ok(()) } else { Err(status_text(status).to_owned()) }
 }
 
-pub(crate) fn status_text(status: sys::transcribe_status) -> &'static str {
+fn status_text(status: sys::transcribe_status) -> &'static str {
     // SAFETY: 라이브러리 안의 상수 문자열을 돌려준다.
     unsafe { text(sys::transcribe_status_string(status.0 as i32)) }
 }
@@ -53,6 +67,11 @@ pub(crate) fn init_struct<T>(init: unsafe extern "C" fn(*mut T)) -> T {
 pub(crate) unsafe fn text<'a>(s: *const c_char) -> &'a str {
     // SAFETY: 위의 조건을 호출하는 쪽이 지킨다.
     if s.is_null() { "" } else { unsafe { CStr::from_ptr(s) }.to_str().unwrap_or_default() }
+}
+
+pub(crate) fn path_text(path: &Path) -> Result<CString> {
+    let text = path.to_str().ok_or_else(|| format!("the path is not UTF-8: {}", path.display()))?;
+    CString::new(text).map_err(|e| e.to_string())
 }
 
 unsafe extern "C" fn forward_log(level: sys::transcribe_log_level, message: *const c_char, _: *mut c_void) {

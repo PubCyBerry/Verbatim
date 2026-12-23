@@ -83,7 +83,7 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
             report.line(format!(
                 "BENCH_RUN round={rounds} clip={index} status={} audio={:.2}s wall={:.3}s mel={:.0} enc={:.0} dec={:.0} \
                  text={}",
-                result.status_code(),
+                result.status(),
                 fmt::secs(result.audio_ms),
                 fmt::secs(result.wall_ms),
                 result.mel_ms,

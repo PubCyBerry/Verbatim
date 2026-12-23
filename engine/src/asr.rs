@@ -23,8 +23,6 @@ use crate::{
     cpp::CppModel,
     error, info,
     npu::{self, length::Lengths},
-    runtime,
-    sys::transcribe_status as Status,
 };
 
 /// 모델을 올릴 장치.
@@ -54,7 +52,8 @@ pub struct AsrOptions {
 #[derive(Clone, Debug)]
 pub struct Transcript {
     pub text: String,
-    status: Status,
+    /// 멈춘 이유. 실패했으면 `None`.
+    stop: Option<Stop>,
     pub audio_ms: u64,
     pub wall_ms: u64,
     pub mel_ms: f32,
@@ -68,26 +67,37 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn aborted(&self) -> bool {
-        self.status == Status::TRANSCRIBE_ERR_ABORTED
+        self.stop == Some(Stop::Aborted)
     }
 
     /// 출력 한도나 반복 감지로 중간에 끊겼지만 글은 쓸 수 있는지 여부.
     pub fn truncated(&self) -> bool {
-        matches!(self.status, Status::TRANSCRIBE_ERR_OUTPUT_TRUNCATED | Status::TRANSCRIBE_ERR_OUTPUT_REPETITION)
+        matches!(self.stop, Some(Stop::Limit | Stop::Repeated))
     }
 
     /// 글을 쓸 수 있는지 여부.
     pub fn usable(&self) -> bool {
-        self.status == Status::TRANSCRIBE_OK || self.truncated()
+        self.stop == Some(Stop::End) || self.truncated()
     }
 
-    /// 런타임이 돌려준 상태 코드.
-    pub fn status_code(&self) -> i32 {
-        self.status.0 as i32
+    /// 로그에 적는 결과의 이름.
+    pub fn status(&self) -> &'static str {
+        match self.stop {
+            Some(Stop::End) => "ok",
+            Some(Stop::Limit) => "limit",
+            Some(Stop::Repeated) => "repeated",
+            Some(Stop::Aborted) => "aborted",
+            None => "failed",
+        }
     }
 
-    pub fn status_text(&self) -> &'static str {
-        runtime::status_text(self.status)
+    /// 화면에 적는, 글을 쓸 수 없는 이유. 자세한 것은 로그에 있다.
+    pub fn failure(&self) -> Option<&'static str> {
+        match self.stop {
+            None => Some("모델을 실행하지 못함"),
+            Some(Stop::Aborted) => Some("중단됨"),
+            Some(Stop::End | Stop::Limit | Stop::Repeated) => None,
+        }
     }
 
     pub fn rtfx(&self) -> f64 {
@@ -97,10 +107,10 @@ impl Transcript {
     /// 시험에서 쓰는 결과.
     #[cfg(test)]
     pub(crate) fn fake(text: &str, audio_ms: u64, wall_ms: u64, aborted: bool) -> Self {
-        let status = if aborted { Status::TRANSCRIBE_ERR_ABORTED } else { Status::TRANSCRIBE_OK };
+        let stop = Some(if aborted { Stop::Aborted } else { Stop::End });
         let (mel_ms, encode_ms, decode_ms) = (0.0, 0.0, 0.0);
         let (text, words, language) = (text.to_owned(), Vec::new(), None);
-        Self { text, status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
+        Self { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
     }
 }
 
@@ -140,11 +150,11 @@ impl Backend {
     fn run(&mut self, pcm: &[f32], options: &AsrOptions, words: bool, abort: &Abort) -> Transcript {
         let mut transcript = match self {
             Self::Cpp(model) => {
-                let status = model.transcribe(pcm, options);
+                let stop = model.transcribe(pcm, options);
                 let (text, [mel_ms, encode_ms, decode_ms]) = model.result();
                 let words = if options.words && words { model.words() } else { Vec::new() };
                 let (audio_ms, wall_ms, language) = (0, 0, None);
-                Transcript { text, status, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
+                Transcript { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language }
             }
             Self::Cohere(session) => {
                 let style = if options.clean { Style::Clean } else { Style::Verbatim };
@@ -377,7 +387,7 @@ fn on_npu<T>(placement: Placement, open: impl FnOnce(&Path) -> Result<T>) -> Res
 fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
     let mut out = Transcript {
         text: String::new(),
-        status: Status::TRANSCRIBE_ERR_BACKEND,
+        stop: None,
         audio_ms: 0,
         wall_ms: 0,
         mel_ms: 0.0,
@@ -390,12 +400,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
         Ok(result) => {
             result.failures.iter().for_each(|e| error!("verbatim-native", "continued without a failed part: {e}"));
             let ms = |time: std::time::Duration| time.as_secs_f32() * 1000.0;
-            out.status = match result.stop {
-                Stop::End => Status::TRANSCRIBE_OK,
-                Stop::Limit => Status::TRANSCRIBE_ERR_OUTPUT_TRUNCATED,
-                Stop::Repeated => Status::TRANSCRIBE_ERR_OUTPUT_REPETITION,
-                Stop::Aborted => Status::TRANSCRIBE_ERR_ABORTED,
-            };
+            out.stop = Some(result.stop);
             out.text = result.text;
             out.words = to_words(result.words);
             out.mel_ms = ms(result.times.mel);

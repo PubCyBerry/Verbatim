@@ -118,6 +118,9 @@ impl<'a> Folder<'a> {
     }
 }
 
+/// 앱이 NPU 결과 검증에서 끝까지 실행하지 못했을 때 적는 이유. 마지막은 v0.6.1까지의 앱이 적던 것이다.
+const NOT_RUN: [&str; 4] = ["모델을 실행하지 못함", "모델을 열지 못함", "실행 오류", "backend error"];
+
 impl Row {
     /// 쓸 수 있는 측정이 없으면 이유를 돌려준다. 실패한 측정은 성공한 측정이 있으면 뺀다.
     fn new(
@@ -133,7 +136,7 @@ impl Row {
             return Err(match combinations.first().map(|c| c.measured.as_ref().err()) {
                 None => "측정하지 않음",
                 Some(Some(failure)) if !failure.contains("opened on CPU") => "실행하지 못함",
-                Some(Some(failure)) if failure.contains("backend error") => "실행 오류",
+                Some(Some(failure)) if NOT_RUN.iter().any(|reason| failure.contains(reason)) => "실행 오류",
                 _ => "결과가 틀려 쓰지 않음",
             });
         }
@@ -374,6 +377,20 @@ mod tests {
         let rows = [row(1.0, 5.0, 3.0), row(2.0, 6.0, 3.0), row(2.0, 6.0, 2.0), row(1.0, 5.0, 3.0)];
         assert_eq!(frontier(&rows, |r| Some([r.seconds, r.joules, r.error_rate])), [0, 2, 3]);
         assert!(frontier(&rows, |r| Some([r.seconds, r.joules, r.catalog_error_rate?])).is_empty());
+    }
+
+    #[test]
+    fn a_model_that_did_not_run_is_not_called_wrong() {
+        let reason = |failure: &str| {
+            let failure = format!("AUTOTEST_FAIL model=nano-q8_0 opened on CPU instead of the NPU {failure}");
+            let failed = [Combination { measured: Err(failure), skin: [None; 2] }];
+            Row::new(Model::by_id("nano-q8_0").unwrap(), Device::Npu, String::new(), &failed).err()
+        };
+        for failure in ["모델을 실행하지 못함", "모델을 열지 못함", "실행 오류 (NPU)", "실행 오류 (backend error)"]
+        {
+            assert_eq!(reason(failure), Some("실행 오류"), "{failure}");
+        }
+        assert_eq!(reason("결과가 기준과 다름: \"다른 글\""), Some("결과가 틀려 쓰지 않음"));
     }
 
     #[test]

@@ -316,7 +316,6 @@ NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그�
 
 | patch | 내용 |
 |---|---|
-| `0001` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text`. 앱은 부르지 않음 |
 | `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
 | `0003` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 | `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
@@ -508,7 +507,7 @@ flowchart LR
 
 저장소와 APK에는 Java와 Kotlin 코드가 없습니다. activity와 서비스처럼 Android나 Tauri가 이름으로 찾아 쓰는 클래스는 `xtask/src/class.rs`의 표에 있고, xtask가 이 표로 DEX를 직접 만듭니다. 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다. 이유와 범위는 [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](docs/decisions/0007-replace-tauri-kotlin-and-gradle.md)에 있습니다.
 
-transcribe.cpp는 `engine/build.rs`가 CMake로 빌드합니다.
+transcribe.cpp는 `engine/build/transcribe.rs`가 CMake로 빌드합니다.
 
 NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 `cargo xtask apk`이 Maven에서 받습니다.
 
@@ -708,7 +707,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
-| `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
+| `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), transcribe.cpp 호출(`cpp/`), 샘플 음성(`assets/`) |
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |

@@ -11,9 +11,8 @@ use verbatim_core::{
 };
 
 use crate::{
-    Result, path_text,
-    runtime::{check, init_struct},
-    sys,
+    Result,
+    cpp::{check, init, init_struct, path_text, sys},
 };
 
 /// 구간마다 뒤에 붙이는 침묵. 모델은 encoder 프레임이 다 차야 실행되고 mel 계산은 창의 절반을 남겨 두므로,
@@ -36,6 +35,7 @@ unsafe impl Send for Diarizer {}
 
 impl Diarizer {
     pub fn open(path: &Path, threads: usize) -> Result<Self> {
+        init()?;
         let model = open_model(path).map_err(|e| format!("diarization model load failed: {e}"))?;
         let mut info = init_struct(sys::transcribe_diarize_info_init);
         let mut params = init_struct(sys::transcribe_diarize_session_params_init);

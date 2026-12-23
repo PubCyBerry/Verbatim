@@ -267,7 +267,7 @@ impl Controller {
         info!(
             "Verbatim",
             "segment #{id} status={} audio={:.2}s wall={:.2}s rtfx={:.1} (mel {:.0}, enc {:.0}, dec {:.0} ms) text={}",
-            result.status_code(),
+            result.status(),
             fmt::secs(result.audio_ms),
             fmt::secs(result.wall_ms),
             result.rtfx(),
@@ -276,7 +276,7 @@ impl Controller {
             result.decode_ms,
             self.loggable(&result.text)
         );
-        let (usable, failure, truncated) = (result.usable(), result.status_text(), result.truncated());
+        let (failure, truncated) = (result.failure(), result.truncated());
         let has_words = !result.words.is_empty();
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
@@ -287,8 +287,8 @@ impl Controller {
         }
         let refined = self.refine(&said, &words, &owner);
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
-        let (state, note) = if !usable {
-            (SegmentState::Failed, Some(failure))
+        let (state, note) = if failure.is_some() {
+            (SegmentState::Failed, failure)
         } else if refined.text.is_empty() {
             (SegmentState::Empty, None)
         } else {

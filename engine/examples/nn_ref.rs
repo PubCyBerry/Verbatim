@@ -10,10 +10,7 @@
 use std::{env, fmt::Write, fs, path::Path};
 
 use verbatim_core::audio::{SAMPLE_RATE, decode_wav};
-use verbatim_engine::{
-    asr::{Asr, AsrOptions, Placement},
-    runtime,
-};
+use verbatim_engine::asr::{Asr, AsrOptions, Placement};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -22,7 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [model, wav, language, style, threads, range @ ..] = arguments else {
         return Err("usage: nn_ref <model> <wav> <language|auto> <clean|verbatim> <threads> [start_ms end_ms]".into());
     };
-    runtime::init()?;
     let mut pcm = decode_wav(&fs::read(wav)?)?;
     if let [start, end] = range {
         let at = |ms: &str| ms.parse::<usize>().map(|ms| ms * SAMPLE_RATE / 1000);
@@ -59,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         result.mel_ms,
         result.encode_ms,
         result.decode_ms,
-        result.status_text()
+        result.status()
     );
     print!("{text}");
     Ok(())

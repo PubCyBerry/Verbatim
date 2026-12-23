@@ -10,7 +10,7 @@ use std::path::Path;
 use verbatim_core::{catalog::Model, check::CLIPS};
 use verbatim_engine::{
     asr::{Asr, AsrOptions, Placement, Transcript},
-    npu, runtime, samples,
+    npu, samples,
 };
 
 /// 저장소의 `models`에 있는 모델과 `models/npu`에 있는 NPU용 encoder로 시험한다.
@@ -19,7 +19,6 @@ fn compare(id: &str) {
     let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
     let path = models.join(model.file_name);
     let encoder = models.join("npu").join(model.npu.unwrap().dir_name);
-    runtime::init().unwrap();
     println!("{}", npu::init(Path::new(".")).unwrap());
 
     let pcm = samples::clip(&CLIPS[0]);
@@ -30,7 +29,7 @@ fn compare(id: &str) {
         let transcript = asr.transcribe(&pcm, &options);
         println!("{placement:?}: {} ms, encoder {:.0} ms", transcript.wall_ms, transcript.encode_ms);
         println!("{}\n{:?}", transcript.text, transcript.words);
-        assert!(transcript.usable(), "{}", transcript.status_text());
+        assert!(transcript.usable(), "{}", transcript.status());
         transcript
     };
     let (cpu, npu): (Transcript, Transcript) = (transcribe(Placement::Cpu), transcribe(Placement::Npu(&encoder)));

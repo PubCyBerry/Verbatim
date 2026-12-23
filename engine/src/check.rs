@@ -60,8 +60,8 @@ fn check(clips: &[Clip], words: bool, mut transcribe: impl FnMut(&[f32]) -> (Tra
         let (result, stayed) = transcribe(&samples::clip(clip));
         check.audio_ms += result.audio_ms;
         check.wall_ms += result.wall_ms;
-        check.failure = if !result.usable() {
-            Some(format!("실행 오류 ({})", result.status_text()))
+        check.failure = if let Some(failure) = result.failure() {
+            Some(failure.to_owned())
         } else if !stayed {
             // NPU가 실패해 CPU가 대신 낸 글은 맞더라도 NPU의 결과가 아니다.
             Some("실행 오류 (NPU)".to_owned())

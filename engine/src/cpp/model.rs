@@ -11,20 +11,26 @@ use std::{
 };
 
 use verbatim_core::speaker::Word;
+use verbatim_nn::generate::Stop;
 
+use super::{
+    check,
+    encoder::{self, Encoder},
+    init, init_struct, path_text,
+    sys::{self, transcribe_status as Status},
+    text,
+};
 use crate::{
     Result,
     asr::{Abort, AsrOptions, Placement},
-    info, npu, path_text,
-    runtime::{check, init_struct, text},
-    sys::{self, transcribe_status as Status},
+    error, info,
 };
 
 /// 모델 하나와 세션 하나.
 pub(crate) struct CppModel {
     session: NonNull<sys::transcribe_session>,
     /// NPU에서 실행하는 encoder. 세션이 부르므로 세션보다 나중에 정리해야 한다. 필드는 Drop::drop이 끝난 뒤에 정리된다.
-    npu: Option<npu::Encoder>,
+    npu: Option<Encoder>,
     pub description: String,
     pub supports_style: bool,
     pub supports_words: bool,
@@ -37,6 +43,7 @@ unsafe impl Send for CppModel {}
 impl CppModel {
     /// `abort`는 이 모델보다 오래 살아야 한다.
     pub fn open(path: &Path, threads: usize, placement: Placement, abort: &Abort) -> Result<Self> {
+        init()?;
         let mut load = init_struct(sys::transcribe_model_load_params_init);
         load.backend = sys::transcribe_backend_request::TRANSCRIBE_BACKEND_CPU;
         let mut params = init_struct(sys::transcribe_session_params_init);
@@ -82,7 +89,7 @@ impl CppModel {
         if let Placement::Npu(dir) = placement {
             let arch = opened.description.split(' ').next().unwrap_or_default();
             // SAFETY: 세션은 열려 있고, encoder는 opened가 갖고 있다가 세션을 닫은 뒤에 정리한다.
-            let encoder = unsafe { npu::attach(opened.session.as_ptr(), arch, dir) };
+            let encoder = unsafe { encoder::attach(opened.session.as_ptr(), arch, dir) };
             opened.npu = Some(encoder.map_err(|e| format!("NPU encoder: {e}"))?);
             info!("verbatim-native", "NPU encoder loaded from {}", dir.display());
         }
@@ -93,7 +100,8 @@ impl CppModel {
         self.npu.is_some()
     }
 
-    pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Status {
+    /// 전사하고 멈춘 이유를 돌려준다. 실패했으면 `None`.
+    pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Option<Stop> {
         let mut params = init_struct(sys::transcribe_run_params_init);
         params.task = sys::transcribe_task::TRANSCRIBE_TASK_TRANSCRIBE;
         // 정하지 않으면 라이브러리가 단어 타임스탬프를 구하므로, 쓰지 않을 때는 head를 계산하지 않도록 명시한다.
@@ -117,7 +125,16 @@ impl CppModel {
         if !pointers.is_empty() {
             (params.vocabulary, params.n_vocabulary) = (pointers.as_ptr(), pointers.len() as i32);
         }
-        self.run(pcm, options.language.as_deref(), &mut params)
+        match self.run(pcm, options.language.as_deref(), &mut params) {
+            Status::TRANSCRIBE_OK => Some(Stop::End),
+            Status::TRANSCRIBE_ERR_OUTPUT_TRUNCATED => Some(Stop::Limit),
+            Status::TRANSCRIBE_ERR_OUTPUT_REPETITION => Some(Stop::Repeated),
+            Status::TRANSCRIBE_ERR_ABORTED => Some(Stop::Aborted),
+            status => {
+                error!("verbatim-native", "transcription failed: {}", check(status).unwrap_err());
+                None
+            }
+        }
     }
 
     /// 마지막 실행이 만든 글과 mel, encoder, decoder의 시간(ms).

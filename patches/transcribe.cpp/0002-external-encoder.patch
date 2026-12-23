@@ -1,11 +1,24 @@
 diff --git a/include/transcribe/cohere_v2.h b/include/transcribe/cohere_v2.h
-index dad3772..8e3d5a5 100644
---- a/include/transcribe/cohere_v2.h
+new file mode 100644
+index 0000000..fd2c598
+--- /dev/null
 +++ b/include/transcribe/cohere_v2.h
-@@ -38,6 +38,47 @@ extern "C" {
- TRANSCRIBE_API transcribe_status transcribe_cohere_v2_set_align_text(struct transcribe_session * session,
-                                                                     const char *                text);
- 
+@@ -0,0 +1,61 @@
++/*
++ * include/transcribe/cohere_v2.h - Cohere Transcribe 2 public extension surface.
++ *
++ * Includes transcribe.h; safe to include in C or C++ TUs. Holds the external
++ * encoder entry point.
++ */
++#ifndef TRANSCRIBE_COHERE_V2_H
++#define TRANSCRIBE_COHERE_V2_H
++
++#include "transcribe.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
 +/*
 + * External encoder. When one is set, the session asks it for the encoder's
 + * output instead of running its own encoder graph, for example to run the
@@ -47,9 +60,11 @@ index dad3772..8e3d5a5 100644
 +                                                                 transcribe_cohere_v2_encoder_fn fn,
 +                                                                 void *                          user_data);
 +
- #ifdef __cplusplus
- } /* extern "C" */
- #endif
++#ifdef __cplusplus
++} /* extern "C" */
++#endif
++
++#endif /* TRANSCRIBE_COHERE_V2_H */
 diff --git a/include/transcribe/whisper.h b/include/transcribe/whisper.h
 index f40d0d6..81f7144 100644
 --- a/include/transcribe/whisper.h
@@ -103,7 +118,7 @@ index f40d0d6..81f7144 100644
  } /* extern "C" */
  #endif
 diff --git a/src/arch/cohere_v2/cohere_v2.h b/src/arch/cohere_v2/cohere_v2.h
-index b484098..e3fffe0 100644
+index d171208..03fbdb7 100644
 --- a/src/arch/cohere_v2/cohere_v2.h
 +++ b/src/arch/cohere_v2/cohere_v2.h
 @@ -27,6 +27,7 @@
@@ -114,10 +129,10 @@ index b484098..e3fffe0 100644
  #include "weights.h"
  
  #include <memory>
-@@ -104,6 +105,13 @@ struct CohereV2Session final : public transcribe_session {
-     // instead of decoding. Consumed by that run.
-     std::string                           align_text;
-     bool                                  align_armed = false;
+@@ -100,6 +101,13 @@ struct CohereV2Model final : public transcribe_model {
+ 
+ struct CohereV2Session final : public transcribe_session {
+     std::vector<float>                    mel_buf;
 +    // transcribe_cohere_v2_set_encoder: runs the encoder in place of the
 +    // session's own graph, and the buffers it fills.
 +    transcribe_cohere_v2_encoder_fn       ext_enc_fn   = nullptr;
@@ -235,10 +250,10 @@ index 5c62c9f..553cd17 100644
  // inv_freq = 1 / theta ** (arange(0, d, 2) / d), freqs = pos * inv_freq,
  // emb = cat(freqs, freqs), cos / sin. Row-major [n_pos, d] for positions
 diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
-index 77cf0e8..0224e1d 100644
+index c4386b3..5cd210d 100644
 --- a/src/arch/cohere_v2/model.cpp
 +++ b/src/arch/cohere_v2/model.cpp
-@@ -670,6 +670,83 @@ struct EncodeOptions {
+@@ -668,6 +668,83 @@ struct EncodeOptions {
      const char * parity_suffix = nullptr;
  };
  
@@ -322,7 +337,7 @@ index 77cf0e8..0224e1d 100644
  transcribe_status encode_piece(CohereV2Session *     s,
                                 CohereV2Model *       m,
                                 const float *         pcm,
-@@ -729,6 +806,13 @@ transcribe_status encode_piece(CohereV2Session *     s,
+@@ -727,6 +804,13 @@ transcribe_status encode_piece(CohereV2Session *     s,
                                           shape, 2, kTag);
      }
  
@@ -336,11 +351,12 @@ index 77cf0e8..0224e1d 100644
      if (const auto st = new_compute_ctx(s, 65536, 32768); st != TRANSCRIBE_OK) {
          return st;
      }
-@@ -1629,3 +1713,16 @@ extern "C" transcribe_status transcribe_cohere_v2_set_align_text(struct transcri
-     s->align_text  = s->align_armed ? text : "";
-     return TRANSCRIBE_OK;
- }
+@@ -1579,3 +1663,17 @@ extern const Arch arch = {
+ };
+ 
+ }  // namespace transcribe::cohere_v2
 +
++// Public ABI from include/transcribe/cohere_v2.h.
 +extern "C" transcribe_status transcribe_cohere_v2_set_encoder(struct transcribe_session *     session,
 +                                                             transcribe_cohere_v2_encoder_fn fn,
 +                                                             void *                          user_data) {

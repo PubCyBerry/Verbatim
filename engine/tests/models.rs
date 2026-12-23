@@ -6,7 +6,7 @@
 //! cargo test -p verbatim-engine --release --test models -- --ignored --nocapture --test-threads 1
 //! ```
 
-use std::{path::PathBuf, sync::Once};
+use std::path::PathBuf;
 
 use verbatim_core::{
     catalog::{self, ALIGNER, ALL, DIARIZER, Model},
@@ -17,14 +17,12 @@ use verbatim_engine::{
     asr::{Asr, AsrOptions, Placement},
     check,
     diarizer::Diarizer,
-    runtime, samples,
+    samples,
 };
 
 const THREADS: usize = 8;
 
 fn installed(model: Model) -> Option<PathBuf> {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| runtime::init().unwrap());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name);
     path.is_file().then_some(path)
 }

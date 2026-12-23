@@ -5,7 +5,7 @@
 
 use std::ffi::{c_int, c_void};
 
-include!("../../third_party/transcribe.cpp/bindings/rust/sys/src/transcribe_sys.rs");
+include!("../../../third_party/transcribe.cpp/bindings/rust/sys/src/transcribe_sys.rs");
 
 pub type CrossKvFn = unsafe extern "C" fn(
     user_data: *mut c_void,

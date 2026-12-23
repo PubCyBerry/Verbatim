@@ -5,17 +5,11 @@
 //! 걸리는 시간은 음성이 아니라 그래프의 길이가 정한다. 그래서 파일에 길이가 다른 그래프가 여러 개 있으면 음성이 들어가는
 //! 가장 짧은 것을 실행한다.
 
-use std::{
-    ffi::{c_int, c_void},
-    path::Path,
-    slice,
-    sync::Mutex,
-};
+use std::path::Path;
 
 use verbatim_nn::cohere::{ExternalEncoder, Output};
 
 use super::{
-    code, layout,
     length::{self, Lengths},
     qnn::{Graph, Tensor},
 };
@@ -216,60 +210,4 @@ fn shape_of(parts: &mut [Graph], name: &str) -> Result<[usize; 2]> {
         return Err(format!("unexpected {name} shape {:?}", tensor.dims));
     };
     Ok([frames, width])
-}
-
-/// [`CohereEncoderFn`](crate::sys::CohereEncoderFn). transcribe.cpp로 실행한 결과와 비교할 때만 쓴다.
-///
-/// # Safety
-/// `encoder`는 `Mutex<Encoder>`이고, 포인터는 transcribe.cpp가 약속한 크기만큼 유효해야 한다.
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn encode(
-    encoder: *mut c_void,
-    mel: *const f32,
-    n_mels: c_int,
-    mel_frames: c_int,
-    valid: c_int,
-    frames: c_int,
-    decoder: *mut f32,
-    d_decoder: c_int,
-    ctc: *mut f32,
-    word_boundary: *mut f32,
-    d_encoder: c_int,
-) -> c_int {
-    let [n_mels, mel_frames, valid, frames, d_decoder, d_encoder] =
-        [n_mels, mel_frames, valid, frames, d_decoder, d_encoder].map(|n| n as usize);
-    // SAFETY: 위의 조건을 transcribe.cpp가 지킨다. ctc와 word_boundary는 필요하지 않으면 null이다.
-    let (encoder, mel, decoder, heads) = unsafe {
-        let head = |p: *mut f32| (!p.is_null()).then(|| slice::from_raw_parts_mut(p, frames * d_encoder));
-        (
-            &*encoder.cast::<Mutex<Encoder>>(),
-            slice::from_raw_parts(mel, n_mels * mel_frames),
-            slice::from_raw_parts_mut(decoder, frames * d_decoder),
-            [head(ctc), head(word_boundary)],
-        )
-    };
-    // mel의 끝에는 음성이 없는 프레임이 하나 더 있다.
-    let mut turned = vec![0.0; mel.len()];
-    layout::transpose(mel, &mut turned, n_mels, mel_frames);
-    let count = valid.div_ceil(8);
-    let wanted = heads.iter().any(Option::is_some);
-    let hidden = if wanted { count * d_encoder } else { 0 };
-    let mut out = Output { encoded: vec![0.0; count * d_decoder], ctc: vec![0.0; hidden], boundary: vec![0.0; hidden] };
-    match encoder.lock().unwrap().encode(&turned[..valid * n_mels], wanted, &mut out) {
-        Ok(true) => {
-            decoder[..out.encoded.len()].copy_from_slice(&out.encoded);
-            for (to, from) in heads.into_iter().zip([&out.ctc, &out.boundary]) {
-                if let Some(to) = to {
-                    to[..from.len()].copy_from_slice(from);
-                    to[from.len()..].fill(0.0);
-                }
-            }
-            code::DONE
-        }
-        Ok(false) => code::TOO_LONG,
-        Err(e) => {
-            error!("verbatim-npu", "Cohere Transcribe 2 encoder: {e}");
-            code::FAILED
-        }
-    }
 }

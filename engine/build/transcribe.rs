@@ -1,0 +1,92 @@
+//! transcribe.cpp(C++)를 CMake로 빌드해 정적으로 링크한다.
+
+use std::{
+    env,
+    fs::{self, File},
+    path::{Path, PathBuf},
+};
+
+use super::{ANDROID_API, require, slashes, var};
+
+pub fn build(root: &Path, os: &str) {
+    let source = require(root.join("third_party/transcribe.cpp"));
+    for part in ["CMakeLists.txt", "cmake", "ggml", "include", "src"] {
+        println!("cargo::rerun-if-changed={}", source.join(part).display());
+    }
+
+    // OUT_DIR은 profile마다 달라지므로, 오래 걸리는 이 빌드는 target마다 하나인 폴더에서 한다.
+    let out = root.join("target/native").join(var("TARGET"));
+    fs::create_dir_all(&out).unwrap();
+    let lock = File::create(out.join(".lock")).unwrap();
+    lock.lock().unwrap();
+
+    let sdk_cmake = PathBuf::from(var("ANDROID_HOME")).join("cmake/3.31.6/bin");
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let ninja = sdk_cmake.join(format!("ninja{exe}"));
+    if sdk_cmake.is_dir() {
+        // SAFETY: 빌드 스크립트에는 이 스레드 하나뿐이다.
+        unsafe { env::set_var("CMAKE", sdk_cmake.join(format!("cmake{exe}"))) };
+    }
+
+    let mut config = cmake::Config::new(&source);
+    config
+        .out_dir(&out)
+        .profile("Release")
+        .generator("Ninja")
+        .define("CMAKE_INSTALL_LIBDIR", "lib")
+        .define("TRANSCRIBE_INSTALL", "ON")
+        .define("TRANSCRIBE_BUILD_SHARED", "OFF")
+        .define("TRANSCRIBE_BUILD_TESTS", "OFF")
+        .define("TRANSCRIBE_BUILD_EXAMPLES", "OFF")
+        .define("TRANSCRIBE_BUILD_TOOLS", "OFF")
+        .define("TRANSCRIBE_USE_SYSTEM_BLAS", "OFF")
+        .define("GGML_NATIVE", "OFF");
+    if ninja.is_file() {
+        config.define("CMAKE_MAKE_PROGRAM", &ninja);
+    }
+
+    match var("CARGO_CFG_TARGET_ARCH").as_str() {
+        // Galaxy S25의 Snapdragon 8 Elite는 i8mm도 지원하지만 일부러 뺀다. __ARM_FEATURE_MATMUL_INT8이 정의되면
+        // ggml이 tinyBLAS의 GEMM kernel을 쓰지 않아 Q8_0 추론이 느려진다.
+        "aarch64" => {
+            config.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
+        }
+        // 에뮬레이터와 PC. ggml은 GGML_NATIVE를 끄면 SIMD도 모두 끈다.
+        "x86_64" => {
+            for simd in ["SSE42", "AVX", "AVX2", "BMI2", "FMA", "F16C"] {
+                config.define(format!("GGML_{simd}"), "ON");
+            }
+        }
+        _ => {}
+    }
+
+    if os == "android" {
+        let ndk = require(PathBuf::from(var("NDK_HOME")));
+        let abi = if var("CARGO_CFG_TARGET_ARCH") == "aarch64" { "arm64-v8a" } else { "x86_64" };
+        let hide_root = format!("\"-ffile-prefix-map={}/=\"", slashes(root));
+        config
+            .define("CMAKE_TOOLCHAIN_FILE", ndk.join("build/cmake/android.toolchain.cmake"))
+            // cmake crate는 여기에 API 번호가 없는 --target을 넣는다. 그러면 toolchain 파일이 정한 target이 바뀌어
+            // 링크할 때 crtbegin_dynamic.o를 찾지 못한다. 대신 소스의 경로에서 빌드한 PC의 폴더를 지우는 옵션만 넣는다.
+            .define("CMAKE_C_FLAGS", &hide_root)
+            .define("CMAKE_CXX_FLAGS", &hide_root)
+            .define("CMAKE_ASM_FLAGS", "")
+            .define("ANDROID_ABI", abi)
+            .define("ANDROID_PLATFORM", format!("android-{ANDROID_API}"))
+            .define("ANDROID_STL", "c++_static");
+    }
+
+    let prefix = config.build();
+    println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
+    for lib in ["transcribe", "ggml", "ggml-cpu", "ggml-base"] {
+        println!("cargo::rustc-link-lib=static={lib}");
+    }
+    let system: &[&str] = match os {
+        "android" => &["c++_static", "c++abi", "log"],
+        "windows" => &["advapi32"],
+        _ => &["stdc++", "m"],
+    };
+    for lib in system {
+        println!("cargo::rustc-link-lib={lib}");
+    }
+}
