@@ -127,9 +127,9 @@ impl Show {
             scene.set_copied(true);
             scene.set_fixable(true, true);
         });
-        self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true));
+        self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true, 0));
         self.add("고칠 글 있음", 0x1, true, late, |scene| {
-            scene.set_undo(true);
+            scene.set_undo(true, 0);
             scene.set_fixable(true, true);
         });
         self.add("지시를 기다림", 0x1, true, late, |scene| {
@@ -143,7 +143,7 @@ impl Show {
         });
         self.add("고친 뒤", 0x1, true, late, |scene| {
             scene.set_fixable(true, true);
-            scene.set_fixed(Some("금요일로 바꿈".to_owned()));
+            scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
         });
         self.add("고치지 못함", 0x1, true, late, |scene| {
             scene.set_fixable(true, true);
@@ -152,7 +152,7 @@ impl Show {
         self.add("생각하는 중", 0x1, true, &[3400], |scene| scene.think("조금 더 공손하게 바꿔 줘".to_owned(), 0));
         self.add("모델이 고친 뒤", 0x1, true, late, |scene| {
             scene.set_fixable(true, false);
-            scene.set_fixed(Some("LFM3-1.7B 4.2초".to_owned()));
+            scene.set_fixed(Some("LFM3-1.7B 4.2초".to_owned()), 0);
             scene.show_card(
                 Some(card(
                     "내일 회의에 조금 늦을 것 같습니다. 먼저 시작해 주세요.",
@@ -167,14 +167,14 @@ impl Show {
             let text = "안녕하세요. 지난주에 보내 주신 자료는 잘 받았습니다. 검토하는 데 시간이 걸려서 답이 늦었습니다. \
                         내일 오후까지 의견을 정리해서 보내 드리겠습니다. 더 필요한 것이 있으면 말씀해 주세요. 고맙습니다.";
             scene.set_fixable(true, false);
-            scene.set_fixed(Some("LFM3-1.7B 12초".to_owned()));
+            scene.set_fixed(Some("LFM3-1.7B 12초".to_owned()), 0);
             scene.show_card(Some(card(text, &["보내 드리겠습니다"], false)), None, 0);
         });
         self.add("까닭이 있는 답", 0x1, true, late, |scene| {
             let note = "이름이 달라졌는지 확인해 주세요: 민수";
             let card = card("민주 씨, 내일 회의에 조금 늦을 것 같습니다.", &["민주", "것 같습니다"], false);
             scene.set_fixable(true, false);
-            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()));
+            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()), 0);
             scene.show_card(Some(card.with_note(Some(note.to_owned()))), None, 0);
         });
         self.add("막힌 답", 0x1, true, late, |scene| {
