@@ -206,9 +206,12 @@ impl Asr {
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let mut params = init_struct(sys::transcribe_run_params_init);
         params.task = sys::transcribe_task::TRANSCRIBE_TASK_TRANSCRIBE;
-        if options.words && self.supports_words {
-            params.timestamps = sys::transcribe_timestamp_kind::TRANSCRIBE_TIMESTAMPS_WORD;
-        }
+        // 정하지 않으면 라이브러리가 단어 타임스탬프를 구하므로, 쓰지 않을 때는 head를 계산하지 않도록 명시한다.
+        params.timestamps = if options.words && self.supports_words {
+            sys::transcribe_timestamp_kind::TRANSCRIBE_TIMESTAMPS_WORD
+        } else {
+            sys::transcribe_timestamp_kind::TRANSCRIBE_TIMESTAMPS_NONE
+        };
         // 이 모드가 없는 모델에 값을 주면 라이브러리가 전사할 때마다 경고를 남긴다.
         if self.supports_style {
             params.transcript_style = if options.clean {
