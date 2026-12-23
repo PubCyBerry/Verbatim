@@ -79,16 +79,40 @@ fn library(arch: &str) -> Result<PathBuf> {
     let compiler = bin.join(format!("{target}{MIN_SDK}-clang{script}"));
     ensure!(compiler.exists(), "not found: {}", compiler.display());
     let name = target.replace('-', "_");
+    // panic 메시지에 들어가는 소스의 경로에서 빌드한 PC의 폴더를 지운다.
+    let hidden = [(cargo_home()?, "cargo"), (root().to_owned(), "verbatim")];
+    let flags = hidden.map(|(folder, name)| format!("--remap-path-prefix={}={name}", folder.display()));
     run(Command::new(env!("CARGO"))
         // custom-protocol이 없으면 Tauri는 개발용 서버에서 화면을 읽는다.
         .args(["build", "--locked", "--release", "--package", "verbatim-app", "--lib"])
         .args(["--features", "tauri/custom-protocol", "--target", &target])
         .env(format!("CARGO_TARGET_{}_LINKER", name.to_uppercase()), &compiler)
+        // 옵션을 공백이 아니라 이 문자로 나누므로 경로에 공백이 있어도 된다.
+        .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
         .env(format!("CC_{name}"), &compiler)
         .env(format!("CXX_{name}"), bin.join(format!("{target}{MIN_SDK}-clang++{script}")))
         .env(format!("AR_{name}"), bin.join(format!("llvm-ar{program}")))
         .current_dir(root()))?;
-    Ok(root().join("target").join(target).join("release/libverbatim.so"))
+    let library = root().join("target").join(target).join("release/libverbatim.so");
+    let folders = [env::home_dir().context("no home folder")?, root().to_owned()];
+    if let Some(found) = mentioned(&fs::read(&library)?, &folders) {
+        bail!("{} contains a path of this PC: {found}", library.display());
+    }
+    Ok(library)
+}
+
+fn cargo_home() -> Result<PathBuf> {
+    let home = || env::home_dir().map(|home| home.join(".cargo"));
+    env::var_os("CARGO_HOME").map(PathBuf::from).or_else(home).context("no home folder")
+}
+
+/// `content`에 경로가 들어 있는 폴더. 폴더를 나누는 기호는 `/`와 `\` 모두 찾는다.
+fn mentioned(content: &[u8], folders: &[PathBuf]) -> Option<String> {
+    let forms = folders.iter().flat_map(|folder| {
+        let path = folder.to_string_lossy().replace('\\', "/");
+        [path.replace('/', "\\"), path]
+    });
+    forms.into_iter().find(|form| content.windows(form.len()).any(|part| part.eq_ignore_ascii_case(form.as_bytes())))
 }
 
 /// `app/android`의 manifest와 리소스를 Android가 읽는 형식으로 바꿔 담은 APK.
@@ -249,4 +273,17 @@ fn java_tool(name: &str) -> Result<Command> {
     let mut command = Command::new(java_home()?.join("bin/java"));
     command.arg("-jar").arg(jar);
     Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_found_with_either_separator() {
+        let folders = [PathBuf::from("C:\\Users\\someone")];
+        assert!(mentioned(b"\0at C:\\users\\someone\\.cargo\0", &folders).is_some());
+        assert!(mentioned(b"\0at C:/Users/someone/x.rs\0", &folders).is_some());
+        assert_eq!(mentioned(b"\0cargo\\registry\0", &folders), None);
+    }
 }

@@ -77,12 +77,13 @@ fn build_transcribe(root: &Path, os: &str) {
     if os == "android" {
         let ndk = require(PathBuf::from(var("NDK_HOME")));
         let abi = if var("CARGO_CFG_TARGET_ARCH") == "aarch64" { "arm64-v8a" } else { "x86_64" };
+        let hide_root = format!("\"-ffile-prefix-map={}/=\"", slashes(root));
         config
             .define("CMAKE_TOOLCHAIN_FILE", ndk.join("build/cmake/android.toolchain.cmake"))
             // cmake crate는 여기에 API 번호가 없는 --target을 넣는다. 그러면 toolchain 파일이 정한 target이 바뀌어
-            // 링크할 때 crtbegin_dynamic.o를 찾지 못한다.
-            .define("CMAKE_C_FLAGS", "")
-            .define("CMAKE_CXX_FLAGS", "")
+            // 링크할 때 crtbegin_dynamic.o를 찾지 못한다. 대신 소스의 경로에서 빌드한 PC의 폴더를 지우는 옵션만 넣는다.
+            .define("CMAKE_C_FLAGS", &hide_root)
+            .define("CMAKE_CXX_FLAGS", &hide_root)
             .define("CMAKE_ASM_FLAGS", "")
             .define("ANDROID_ABI", abi)
             .define("ANDROID_PLATFORM", format!("android-{ANDROID_API}"))
