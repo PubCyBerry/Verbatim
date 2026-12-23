@@ -9,7 +9,7 @@
 use std::{
     sync::{
         Mutex, Once, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc,
     },
     thread,
@@ -37,6 +37,9 @@ const PAGE: &str = "http://tauri.localhost/";
 
 /// 화면이 보이는지 여부. UI 스레드만 바꾼다.
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// 마지막으로 보이기 시작한 activity의 번호. UI 스레드만 쓴다.
+static SHOWN: AtomicI32 = AtomicI32::new(0);
 
 /// 이 시간 안에 WebView의 렌더러가 다시 끝나면 바로 되살리지 않는다. 화면을 그릴 때마다 끝나면 멈추지 않고 되풀이한다.
 const REVIVE_AGAIN: Duration = Duration::from_secs(10);
@@ -171,6 +174,7 @@ pub(super) fn share_visible() {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStart")]
 extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStart", "()V", &[]);
+    SHOWN.store(id_of(&mut env, &activity), Ordering::Relaxed);
     show(true);
     tell!(Java_dev_verbatim_demo_Rust_onStart, env, same(&activity));
 }
@@ -179,7 +183,10 @@ extern "system" fn on_start(mut env: JNIEnv, activity: JObject) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onStop")]
 extern "system" fn on_stop(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onStop", "()V", &[]);
-    show(false);
+    // 앱이 켜지는 도중에 다시 열면 새 activity가 보인 뒤에 앞의 activity가 가려진다.
+    if SHOWN.load(Ordering::Relaxed) == id_of(&mut env, &activity) {
+        show(false);
+    }
     tell!(Java_dev_verbatim_demo_Rust_onStop, env, same(&activity));
 }
 
@@ -218,9 +225,25 @@ fn call_web_view(env: &mut JNIEnv, activity: &JObject, method: &str) {
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onDestroy")]
 extern "system" fn on_destroy(mut env: JNIEnv, activity: JObject) {
     parent(&mut env, &activity, "onDestroy", "()V", &[]);
-    tell!(Java_dev_verbatim_demo_Rust_onDestroy, env, same(&activity));
-    let window = text(&mut env, WINDOW);
-    tell!(Java_dev_verbatim_demo_Rust_onWebviewDestroy, env, same(&activity), window);
+    let told = tell_destroyed(&mut env, &activity);
+    check(&mut env, "onDestroy", told);
+}
+
+/// tao와 wry에 activity가 없어졌다고 알린다.
+///
+/// wry는 UI 스레드가 할 일을 여덟 개까지만 쌓아 두고, 가득 차 있으면 자리가 날 때까지 기다린다. 앱이 켜지는 도중에는 가득 찰 수
+/// 있고, 그때 UI 스레드에서 알리면 자리를 낼 스레드가 기다리게 되어 앱이 멈춘다. tao가 알린 뒤에는 새 창이 만들어질 수 있으므로
+/// wry에 먼저 알린다.
+fn tell_destroyed(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
+    let (vm, activity) = (env.get_java_vm()?, env.new_global_ref(activity)?);
+    let spawned = thread::Builder::new().name("destroyed".to_owned()).spawn(move || {
+        let mut env = vm.attach_current_thread().expect("the VM is running");
+        let window = text(&mut env, WINDOW);
+        tell!(Java_dev_verbatim_demo_Rust_onWebviewDestroy, env, same(activity.as_obj()), window);
+        tell!(Java_dev_verbatim_demo_Rust_onDestroy, env, same(activity.as_obj()));
+    });
+    spawned.expect("a thread can be started");
+    Ok(())
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onWindowFocusChanged")]
@@ -248,8 +271,12 @@ extern "system" fn on_back(mut env: JNIEnv, activity: JObject) {
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_getId")]
 extern "system" fn get_id(mut env: JNIEnv, activity: JObject) -> jint {
-    let id = env.get_field(&activity, "id", "I").and_then(|id| id.i());
-    check(&mut env, "getId", id)
+    id_of(&mut env, &activity)
+}
+
+fn id_of(env: &mut JNIEnv, activity: &JObject) -> jint {
+    let id = env.get_field(activity, "id", "I").and_then(|id| id.i());
+    check(env, "getId", id)
 }
 
 /// WebView의 버전. tauri가 앱을 시작할 때 묻는다.

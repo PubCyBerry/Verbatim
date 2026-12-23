@@ -35,7 +35,7 @@ use verbatim_engine::{error, info};
 
 pub use self::{
     http::get,
-    keyboard::{play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup},
+    keyboard::{after_main, play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup},
     service::set_work,
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
@@ -236,6 +236,11 @@ pub fn report_drawn() {
 /// activity가 없어졌다.
 pub fn detach() {
     *WINDOW.lock().unwrap() = None;
+}
+
+/// 화면이 있는 activity를 끝낸다. 이미 끝나는 중이면 아무 일도 하지 않는다.
+pub fn close_screen() {
+    on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[])?.v());
 }
 
 /// 자동 시험의 값. 다른 앱도 [`MainActivity`](service::ACTIVITY)는 열 수 있으므로 [`AUTOTEST`]로 연 것만 읽는다.

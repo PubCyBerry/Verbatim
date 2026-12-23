@@ -14,6 +14,8 @@ mod prefs;
 mod records;
 mod view;
 
+#[cfg(target_os = "android")]
+use std::sync::Mutex;
 use std::{sync::OnceLock, thread};
 
 #[cfg(target_os = "android")]
@@ -22,11 +24,20 @@ use tauri::{Manager, Window, WindowEvent, ipc::Channel};
 use verbatim_core::ipc::{Command, Event};
 #[cfg(target_os = "android")]
 use verbatim_core::keyboard::Setup;
+#[cfg(target_os = "android")]
+use verbatim_engine::error;
 
 use controller::Controller;
 
 /// 앱의 버전.
 const VERSION: &str = include_str!("../../version.txt").trim_ascii_end();
+
+/// tauri.conf.json에 있는 창의 이름.
+const SCREEN: &str = "main";
+
+/// 앞의 창이 없어지기를 기다리는 activity의 번호.
+#[cfg(target_os = "android")]
+static WAITING: Mutex<Option<i32>> = Mutex::new(None);
 
 static CONTROLLER: OnceLock<&'static Controller> = OnceLock::new();
 
@@ -54,7 +65,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![subscribe, act])
         .on_window_event(on_window_event)
         .setup(|app| {
-            platform::attach(app.get_webview_window("main").expect("the window is in tauri.conf.json"));
+            platform::attach(app.get_webview_window(SCREEN).expect("the window is in tauri.conf.json"));
             controller().refresh_keyboard();
             Ok(())
         })
@@ -73,17 +84,47 @@ pub fn run() {
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::ExitRequested { api, .. } => {
-            if controller().in_use() || platform::keyboard_setup() == Setup::Chosen {
+            let waiting = WAITING.lock().unwrap().is_some();
+            if waiting || controller().in_use() || platform::keyboard_setup() == Setup::Chosen {
                 api.prevent_exit();
             }
         }
         RunEvent::ActivityRequested { activity_id, .. } => {
-            let config = &app.config().app.windows[0];
-            let window =
-                WebviewWindowBuilder::from_config(app, config).and_then(|w| w.activity_id(activity_id).build());
-            platform::attach(window.expect("the window can be created again"));
+            // 앱이 켜지는 도중에 다시 열면 앞의 activity가 없어지기 전에 새 activity가 온다. 같은 이름의 창은 하나만 만들 수 있다.
+            if app.get_webview_window(SCREEN).is_some() {
+                *WAITING.lock().unwrap() = Some(activity_id);
+                platform::close_screen();
+            } else {
+                open_screen(app, activity_id);
+            }
+        }
+        RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } if WAITING.lock().unwrap().is_some() => {
+            // wry는 앞의 창이 쓰던 것을 메인 스레드에서 창의 이름으로 지운다. 그 전에 만들면 새 창이 쓸 것까지 지워진다.
+            let app = app.clone();
+            platform::after_main(move || {
+                let handle = app.clone();
+                let sent = app.run_on_main_thread(move || {
+                    let waiting = WAITING.lock().unwrap().take();
+                    if let Some(activity_id) = waiting {
+                        open_screen(&handle, activity_id);
+                    }
+                });
+                if let Err(e) = sent {
+                    error!("Verbatim", "screen: {e}");
+                }
+            });
         }
         _ => {}
+    }
+}
+
+/// activity에 화면을 만든다. 그 사이에 activity가 없어졌으면 만들지 못하고, 앱을 다시 열 때 새로 만든다.
+#[cfg(target_os = "android")]
+fn open_screen(app: &AppHandle, activity_id: i32) {
+    let config = &app.config().app.windows[0];
+    match WebviewWindowBuilder::from_config(app, config).and_then(|w| w.activity_id(activity_id).build()) {
+        Ok(window) => platform::attach(window),
+        Err(e) => error!("Verbatim", "screen: {e}"),
     }
 }
 

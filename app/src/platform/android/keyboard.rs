@@ -136,6 +136,17 @@ fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 
     }
 }
 
+/// 메인 스레드가 지금까지 받은 일을 마친 뒤에 메인 스레드에서 실행한다.
+pub fn after_main(run: impl FnOnce() + Send + 'static) {
+    if let Err(e) = super::with_env(prepare_main) {
+        error!("Verbatim", "main: {e}");
+    }
+    post(0, |_| {
+        run();
+        Ok(())
+    });
+}
+
 /// 열려 있는 키보드로 `run`을 실행한다.
 fn with_keyboard(env: &mut JNIEnv, run: impl FnOnce(&mut Keyboard, &mut JNIEnv) -> JniResult<()>) {
     let result = KEYBOARD.with(|keyboard| match keyboard.try_borrow_mut() {
