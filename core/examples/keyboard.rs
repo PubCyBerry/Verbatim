@@ -221,10 +221,7 @@ impl Show {
             scene.press(Target::Key(at.expect("the key is on the board")), 0);
         });
         self.add("이모지", 0x1, false, late, |scene| {
-            for code in [Code::Layer(Layer::Symbols), Code::Layer(Layer::Emoji)] {
-                let at = scene.keys().board().keys().iter().position(|key| key.code == code);
-                scene.press(Target::Key(at.expect("the key is on the board")), 0);
-            }
+            scene.press(Target::Emojis, 0);
         });
         self.add("비밀번호", 0x81, true, late, |_| {});
         self.add("숫자", 0x2, true, late, |_| {});

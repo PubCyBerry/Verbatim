@@ -248,8 +248,10 @@ impl Board {
             _ => ',',
         };
         let stops = if matches!(kind, Kind::Email | Kind::Url) { DOMAINS } else { STOPS };
-        self.put(row, 0.0, 1.25, first, &[]);
-        self.put(row, 1.25, 1.0, if letters { Code::Language } else { Code::Layer(Layer::Emoji) }, &[]);
+        self.put(row, 0.0, if letters { 1.25 } else { 2.25 }, first, &[]);
+        if letters {
+            self.put(row, 1.25, 1.0, Code::Language, &[]);
+        }
         self.put(row, 2.25, 1.0, Code::Voice, &[]);
         self.put(row, 3.25, 1.0, Code::Char(extra), &[]);
         self.put(row, 4.25, 3.5, Code::Space, &[]);

@@ -118,6 +118,56 @@ fn each_kind_of_key_feels_different() {
 }
 
 #[test]
+fn holding_delete_keeps_the_phone_buzzing() {
+    // 지우기를 누르고 `until`까지 기다리는 동안 울린 시각.
+    let hold = |text: &str, until: u64| {
+        let mut scene = open(TEXT, false);
+        let at = text.encode_utf16().count() as i32;
+        let cursor = Cursor { start: at, end: at, composed: -1 };
+        scene.open(Editor::from_editor(TEXT, 0), text, cursor, Enter::Line, false);
+        let target = key(&mut scene, Code::Delete);
+        let (x, y) = rect(&scene, target, 0).center();
+        let mut buzzes = Vec::new();
+        scene.down(0, x, y, 1000);
+        let mut now = 1000;
+        loop {
+            let count = scene.take_orders().iter().filter(|order| **order == Order::Tap(Tap::Delete)).count();
+            assert!(count <= 1);
+            buzzes.extend((count > 0).then_some(now));
+            match scene.wake().filter(|at| *at <= until) {
+                Some(at) => {
+                    now = at;
+                    scene.tick(now);
+                }
+                None => break,
+            }
+        }
+        scene.up(0, x, y, until);
+        scene.take_orders();
+        scene.tick(until + 1000);
+        assert!(!has(&scene.take_orders(), &Order::Tap(Tap::Delete)), "손을 떼면 멈춘다");
+        buzzes
+    };
+    let buzzes = hold(&"가나다라 ".repeat(12), 4000);
+    let gaps: Vec<u64> = buzzes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps.len() > 15 && gaps[1..].iter().all(|gap| (80..=260).contains(gap)), "{gaps:?}");
+    assert!(gaps[1..10].iter().all(|gap| *gap == 80), "{gaps:?}");
+    // 더 지울 글이 없으면 울리지 않는다.
+    let buzzes = hold("가나다", 4000);
+    assert!(*buzzes.last().unwrap() < 1700, "{buzzes:?}");
+}
+
+#[test]
+fn the_symbol_boards_have_no_emoji_key() {
+    let mut scene = open(TEXT, false);
+    for layer in [Layer::Symbols, Layer::More, Layer::Emoji] {
+        scene.keys().show(layer);
+        assert!(scene.keys().board().find(Code::Layer(Layer::Emoji)).is_none(), "{layer:?}");
+        assert!(scene.nodes(0).iter().any(|node| node.target == Target::Emojis), "{layer:?}");
+    }
+}
+
+#[test]
 fn the_hangul_board_changes_while_the_keyboard_is_open() {
     let mut scene = open(TEXT, false);
     let height = scene.height();
@@ -440,19 +490,20 @@ fn emojis_open_with_one_press_and_the_same_place_goes_back() {
         press(&mut scene, Target::Emojis, 1000, 30);
         assert_eq!(layer(&mut scene), before);
     }
-    // 기호 판의 이모지 키로 열었으면 글자 판으로 돌아간다. 앞서 음성 판에서 열었던 것은 잊는다.
+    // 앞서 음성 판에서 열었던 것은 잊고, 마지막에 있던 판으로 돌아간다.
     let mut scene = open(TEXT, true);
     press(&mut scene, Target::Emojis, 0, 30);
     let back = key(&mut scene, Code::Letters);
     press(&mut scene, back, 100, 30);
     let letters = layer(&mut scene);
     assert!(matches!(letters, Layer::Letters(_)));
-    for (code, now) in [(Code::Layer(Layer::Symbols), 500), (Code::Layer(Layer::Emoji), 700)] {
-        let target = key(&mut scene, code);
+    let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
+    for (target, now, expected) in
+        [(symbols, 500, Layer::Symbols), (Target::Emojis, 700, Layer::Emoji), (Target::Emojis, 1000, Layer::Symbols)]
+    {
         press(&mut scene, target, now, 30);
+        assert_eq!(layer(&mut scene), expected);
     }
-    press(&mut scene, Target::Emojis, 1000, 30);
-    assert_eq!(layer(&mut scene), letters);
     // 듣는 동안 열어도 듣기가 이어진다.
     let mut scene = open(TEXT, true);
     scene.set_face(LISTENING, 0);
@@ -468,10 +519,7 @@ fn emojis_open_with_one_press_and_the_same_place_goes_back() {
 #[test]
 fn a_dragged_emoji_list_types_nothing() {
     let mut scene = open(TEXT, false);
-    let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
-    press(&mut scene, symbols, 0, 30);
-    let emojis = key(&mut scene, Code::Layer(Layer::Emoji));
-    press(&mut scene, emojis, 500, 30);
+    press(&mut scene, Target::Emojis, 0, 30);
     let before = rect(&scene, Target::Emoji(8), 1000);
     assert!(!typed(&press(&mut scene, Target::Emoji(8), 1000, 30)).is_empty());
     scene.down(0, 100.0, 180.0, 2000);

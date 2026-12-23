@@ -361,7 +361,6 @@ impl Scene {
                     Enter::Done => Icon::Check,
                 });
             }
-            Code::Layer(Layer::Emoji) => return icon(Icon::Smile),
             Code::Letters if self.board_is_voice(key) => return icon(Icon::Keyboard),
             Code::Space if self.board_is_voice(key) => return icon(Icon::Space),
             _ => {}

@@ -29,14 +29,14 @@ pub enum Feel {
 }
 
 const FEELS: [(Feel, &[Beat]); 8] = [
-    (Feel::Tap(Tap::Letter), &[(CLICK, 0.5, 0)]),
-    (Feel::Tap(Tap::Function), &[(CLICK, 0.7, 0)]),
-    (Feel::Tap(Tap::Delete), &[(TICK, 1.0, 0)]),
-    (Feel::Haptic(Haptic::Tick), &[(TICK, 0.5, 0)]),
-    (Feel::Haptic(Haptic::Threshold), &[(CLICK, 0.4, 0)]),
-    (Feel::Haptic(Haptic::Start), &[(CLICK, 0.8, 0)]),
-    (Feel::Haptic(Haptic::Done), &[(TICK, 0.5, 0), (CLICK, 0.8, 50)]),
-    (Feel::Haptic(Haptic::Discard), &[(CLICK, 0.5, 0), (CLICK, 0.5, 70)]),
+    (Feel::Tap(Tap::Letter), &[(CLICK, 0.9, 0)]),
+    (Feel::Tap(Tap::Function), &[(CLICK, 1.0, 0)]),
+    (Feel::Tap(Tap::Delete), &[(CLICK, 1.0, 0)]),
+    (Feel::Haptic(Haptic::Tick), &[(TICK, 0.9, 0)]),
+    (Feel::Haptic(Haptic::Threshold), &[(CLICK, 0.7, 0)]),
+    (Feel::Haptic(Haptic::Start), &[(CLICK, 1.0, 0)]),
+    (Feel::Haptic(Haptic::Done), &[(TICK, 0.9, 0), (CLICK, 1.0, 50)]),
+    (Feel::Haptic(Haptic::Discard), &[(CLICK, 0.9, 0), (CLICK, 0.9, 70)]),
 ];
 
 /// 기기의 진동 장치와 미리 만든 진동. 누를 때마다 만들면 그만큼 늦게 울린다.
