@@ -217,7 +217,7 @@ fn the_session_gives_the_same_transcripts() {
         }
         let session = &mut open.as_mut().unwrap().1;
         let pcm = case.pcm();
-        let options = Options { language: Some(&case.language), style: case.style, words: true };
+        let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
         let go = AtomicBool::new(false);
         let result = session.transcribe(&pcm, &options, &go).unwrap();
         assert_eq!(result.text, case.text(), "{}", case.name());
@@ -274,7 +274,7 @@ fn saved_weights_give_the_same_transcripts() {
         let mut session = open(Some(Box::new(Failing { outputs: None })));
         let first = started.elapsed();
         assert!(!is_saved(&case.model, &dir, true));
-        let options = Options { language: Some(&case.language), style: case.style, words: true };
+        let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
         let pcm = case.pcm();
         let run = |session: &mut Session| {
             session.trim();
@@ -334,7 +334,7 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
     let layer = |index: usize| case.floats(&format!("enc.block.{index}.out"));
     let recorded =
         [case.floats("dec.enc_out"), layer(Ctc::layer(&gguf).unwrap()), layer(Boundary::layer(&gguf).unwrap())];
-    let options = Options { language: Some(&case.language), style: case.style, words: true };
+    let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
     for outputs in [None, Some(recorded)] {
         let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs })), None).unwrap();
         assert!(session.has_external());
@@ -364,5 +364,54 @@ fn the_mel_is_the_same() {
         let error = own.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         println!("{}: mel max error {error:.6}", case.name());
         assert!(error < 0.01);
+    }
+}
+
+/// 자동으로 고른 언어의 결과는 그 언어를 정해 준 결과와 같다.
+#[test]
+#[ignore = "needs model files"]
+fn the_chosen_language_gives_the_same_text_as_when_it_is_given() {
+    let phone = |codes: &[&str]| codes.iter().map(|&code| code.to_owned()).collect::<Vec<_>>();
+    let phones = [phone(&["ko", "en", "ja"]), phone(&["ja", "en", "ko"]), phone(&["ko", "en", "ru"]), phone(&["ko"])];
+    let cases = cohere_cases();
+    let mut session = Session::open(&cases[0].model, THREADS, None, None).unwrap();
+    let go = AtomicBool::new(false);
+    for case in cases.iter().filter(|case| case.model == cases[0].model) {
+        let pcm = case.pcm();
+        let mut run = |language: Option<&str>, candidates: &[String], pcm: &[f32]| {
+            session.trim();
+            let options = Options { language, candidates, style: case.style, words: true };
+            session.transcribe(pcm, &options, &go).unwrap()
+        };
+        let given = run(Some(&case.language), &[], &pcm);
+        assert!(given.chosen.is_none());
+        for candidates in &phones {
+            let auto = run(None, candidates, &pcm);
+            let chosen = auto.chosen.unwrap();
+            println!(
+                "{} {candidates:?}: {chosen:?}, {:?} and {:?}",
+                case.name(),
+                auto.times.decoder,
+                given.times.decoder
+            );
+            if candidates.contains(&case.language) {
+                assert_eq!(chosen.language, case.language);
+                assert_eq!((&auto.text, &auto.words), (&given.text, &given.words));
+            } else {
+                assert_eq!((chosen.language.as_str(), chosen.lead), ("ko", None));
+            }
+        }
+        // 모델이 첫째 언어를 모르면 모델이 정한다.
+        assert!(run(None, &phone(&["ru", "en", "ko"]), &pcm).chosen.is_none());
+
+        // 말하는 동안처럼 늘려 가며 전사해도 처음부터 전사한 것과 같다.
+        session.trim();
+        for end in (1..).map(|second| second * 16_000).take_while(|end| *end < pcm.len()).chain([pcm.len()]) {
+            let options = Options { language: None, candidates: &phones[0], style: case.style, words: false };
+            let partial = session.transcribe(&pcm[..end], &options, &go).unwrap();
+            let chosen = partial.chosen.unwrap();
+            assert!(end < 3 * 16_000 || chosen.language == case.language, "{} {end}: {chosen:?}", case.name());
+            assert!(end < pcm.len() || partial.text == given.text);
+        }
     }
 }

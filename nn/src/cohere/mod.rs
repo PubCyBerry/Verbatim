@@ -5,6 +5,7 @@ mod chunk;
 mod config;
 mod encoder;
 mod heads;
+mod language;
 mod session;
 
 pub use align::{Labels, Scores, Targets};

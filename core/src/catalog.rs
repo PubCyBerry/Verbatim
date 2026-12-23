@@ -101,6 +101,8 @@ pub struct ModelSpec {
     card: &'static str,
     /// 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [`ALIGNER`]로 단어 시각을 구한다.
     pub word_timestamps: bool,
+    /// 언어마다의 점수를 내는 모델인지 여부. 이런 모델은 휴대폰에 넣은 언어를 모두 알아본다.
+    pub language_scores: bool,
     /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
     /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
     pub fixed_cost: bool,
@@ -240,6 +242,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 13.8, npu: 7.2 }),
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
+    language_scores: true,
     fixed_cost: false,
     npu: Some(&COHERE_NPU),
     writer: None,
@@ -259,6 +262,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 17.4, npu: 6.9 }),
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
+    language_scores: true,
     fixed_cost: false,
     npu: Some(&COHERE_NPU),
     writer: None,
@@ -278,6 +282,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 4.2, npu: 1.9 }),
     card: "CohereLabs/cohere-transcribe-2.0-nano",
     word_timestamps: true,
+    language_scores: true,
     fixed_cost: false,
     npu: Some(&COHERE_NANO_NPU),
     writer: None,
@@ -297,6 +302,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 25.5, npu: 21.4 }),
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_1_7B_NPU),
     writer: None,
@@ -316,6 +322,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_1_7B_NPU),
     writer: None,
@@ -335,6 +342,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 13.6, npu: 9.5 }),
     card: "Qwen/Qwen3-ASR-0.6B",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_0_6B_NPU),
     writer: None,
@@ -355,6 +363,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: Some(Seconds { cpu: 45.1, npu: 4.4 }),
     card: "openai/whisper-large-v3-turbo",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: true,
     npu: Some(&WHISPER_NPU),
     writer: None,
@@ -374,6 +383,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "nvidia/Nemotron-3-Diarization",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: None,
     writer: None,
@@ -393,6 +403,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "google/gemma-4-E2B-it",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -422,6 +433,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "LiquidAI/LFM3-1.7B",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -451,6 +463,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "Qwen/Qwen3-1.7B",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -480,6 +493,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     seconds_per_minute: None,
     card: "KRAFTON/Raon-1-nano",
     word_timestamps: false,
+    language_scores: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {

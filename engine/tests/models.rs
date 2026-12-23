@@ -92,10 +92,10 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
 }
 
-/// 후보에 없는 언어로 받아쓰면 첫째 언어로 다시 전사하고, encoder는 다시 실행하지 않는다.
+/// 후보 가운데서 언어를 고르고, encoder는 한 번만 실행한다.
 #[test]
 #[ignore = "needs model files"]
-fn text_in_another_language_is_transcribed_again() {
+fn the_language_is_chosen_from_the_candidates() {
     let Some(path) = installed(ALIGNER) else { return };
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     let pcm = samples::clip(&CLIPS[0]);
@@ -109,7 +109,7 @@ fn text_in_another_language_is_transcribed_again() {
     };
     let auto = run(None, &[]);
     let kept = run(None, &["ko", "en"]);
-    assert_eq!((&kept.text, &kept.language), (&auto.text, &None));
+    assert_eq!((&kept.text, kept.language.as_deref()), (&auto.text, Some("ko")));
     let japanese = run(Some("ja"), &[]);
     let again = run(None, &["ja", "en"]);
     assert_eq!((&again.text, again.language.as_deref()), (&japanese.text, Some("ja")));

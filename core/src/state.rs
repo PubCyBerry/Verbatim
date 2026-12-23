@@ -8,6 +8,7 @@ use crate::{
     device::Device,
     fmt,
     keyboard::Setup,
+    language,
     record::Source,
     refine::{self, Edit, Piece, Refined, Rules},
     settings::Settings,
@@ -384,7 +385,7 @@ pub struct State {
     pub memory_bytes: u64,
     /// transcribe.cpp의 버전.
     pub runtime_version: String,
-    /// 언어를 자동으로 정할 때의 후보. 첫째가 기본 언어다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
+    /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 모델에 따라 이 가운데 앞의 것만 쓴다([`State::heard_languages`]). 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     pub candidates: Vec<String>,
 }
 
@@ -451,6 +452,11 @@ impl State {
             || model == catalog::ALIGNER && aligning();
         let file = &self.model(model).file;
         Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !open)
+    }
+
+    /// 고른 전사 모델이 언어를 자동으로 정할 때 알아보는 언어.
+    pub fn heard_languages(&self) -> &[String] {
+        if self.settings.model.language_scores { &self.candidates } else { language::usual(&self.candidates) }
     }
 
     /// 앱의 화면에서 받아쓰고 있는지 여부.

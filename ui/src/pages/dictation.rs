@@ -192,7 +192,7 @@ pub fn LanguageSheet(open: RwSignal<bool>) -> impl IntoView {
     let chosen = store().settings(|s| s.language.clone());
     let options = LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect();
     let detail = store().watch(|s| {
-        let names: Vec<_> = s.candidates.iter().map(|code| catalog::language_label(Some(code))).collect();
+        let names: Vec<_> = s.heard_languages().iter().map(|code| catalog::language_label(Some(code))).collect();
         names.join(", ")
     });
     view! {

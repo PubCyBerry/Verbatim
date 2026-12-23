@@ -16,6 +16,7 @@ use super::{
     config::{Config, DECODER, Style, encoder_frames},
     encoder::Encoder,
     heads::{Boundary, Ctc},
+    language,
 };
 use crate::{
     Result, Unsaved,
@@ -28,7 +29,7 @@ use crate::{
     kernels::Pool,
     store,
     text::{Tokenizer, unicode},
-    transcript::{Times, Transcript, Word},
+    transcript::{Chosen, Times, Transcript, Word},
 };
 
 /// mel 프레임 하나의 길이.
@@ -37,8 +38,11 @@ const FRAME_MS: usize = 10;
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Copy, Debug)]
 pub struct Options<'a> {
-    /// 언어 코드. `None`이면 모델이 언어를 정한다.
+    /// 언어 코드. `None`이면 `candidates`에서 고른다.
     pub language: Option<&'a str>,
+    /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 비어 있거나 첫째를 모델이 모르면 모델이 아는 모든 언어에서 모델이
+    /// 정한다.
+    pub candidates: &'a [String],
     pub style: Style,
     /// 단어 타임스탬프도 구할지 여부.
     pub words: bool,
@@ -209,6 +213,21 @@ impl Session {
         parts
     }
 
+    /// 후보에서 모델이 아는 언어와 그 토큰. 첫째를 모르면 견줄 기준이 없으므로 비어 있다.
+    fn candidates<'a>(&self, codes: &'a [String]) -> Vec<(&'a str, u32)> {
+        let known = |code: &'a String| Some((code.as_str(), self.config.language(code)?));
+        if codes.first().and_then(known).is_none() { Vec::new() } else { codes.iter().filter_map(known).collect() }
+    }
+
+    /// 언어 앞까지의 prompt를 넣고 언어를 고른다. 고른 언어의 자리와 점수 차를 돌려준다.
+    fn listen(&mut self, prompt: &[u32], candidates: &[(&str, u32)], samples: usize) -> (usize, Option<f32>) {
+        let before = &prompt[..prompt.len() - 1];
+        self.decoder.advance(self.pools.of(before.len()), before, None, before.len() - 1);
+        let logits = self.decoder.logits(0);
+        let scores: Vec<_> = candidates.iter().map(|(code, token)| (*code, logits[*token as usize])).collect();
+        language::choose(&scores, samples)
+    }
+
     /// 16 kHz 음성을 글로 바꾼다. `stop`이 켜지면 그때까지 만든 글을 돌려준다.
     pub fn transcribe(&mut self, pcm: &[f32], options: &Options, stop: &AtomicBool) -> Result<Transcript> {
         let prompt = self.config.prompt(options.language, options.style)?;
@@ -216,6 +235,9 @@ impl Session {
         self.history.use_prompt(&prompt);
         let mut out = Transcript::default();
         let mut texts: Vec<String> = Vec::new();
+        let candidates = if options.language.is_none() { self.candidates(options.candidates) } else { Vec::new() };
+        // 지금 조각의 언어.
+        let mut chosen: Option<(&str, u32)> = None;
         for (index, part) in chunk::split(pcm).into_iter().enumerate() {
             // 마지막 조각이 mel 두 프레임보다 짧으면 전사할 말이 없다.
             if index > 0 && part.len() < 2 * FRAME_MS * 16 {
@@ -228,17 +250,32 @@ impl Session {
 
             let started = Instant::now();
             self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
+            // 나눠서 전사할 때 끝에 남은 짧은 조각은 앞 조각의 언어를 따른다.
+            let known = chosen.filter(|_| part.len() < language::LONG).map(|(_, token)| token);
+            let mut rest = prompt.clone();
+            if let Some(token) = known {
+                *rest.last_mut().expect("a prompt ends with the language") = token;
+            } else if !candidates.is_empty() {
+                let (place, lead) = self.listen(&prompt, &candidates, part.len());
+                let (code, token) = candidates[place];
+                chosen = Some((code, token));
+                let first = Chosen { language: code.to_owned(), lead };
+                out.chosen.get_or_insert(first);
+                // 그 앞은 점수를 구하면서 이미 넣었다.
+                rest = vec![token];
+            }
             let aborted = || stop.load(Ordering::Relaxed);
             let mut draft = Previous::new(self.history.draft(index));
             let limits = Limits { tokens: usize::MAX, stop_repeats: false };
-            let generated = generate(&mut self.decoder, &mut self.pools, &prompt, None, &mut draft, limits, &aborted);
+            let generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
             self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
             out.tokens += generated.tokens.len();
             let text = self.tokenizer.decode(&generated.tokens);
             if generated.stop != Stop::Aborted && options.words {
-                match self.place(&text, options.language, false, &mut out.times) {
+                let language = options.language.or(chosen.map(|(code, _)| code));
+                match self.place(&text, language, false, &mut out.times) {
                     Ok(words) => out.words.extend(words.into_iter().map(|word| shift(word, part.start))),
                     // 글은 이미 있으므로 이 조각의 단어 타임스탬프만 비운다.
                     Err(e) => self.failures.push(format!("word timestamps: {e}")),

@@ -146,7 +146,12 @@ impl Config {
         })
     }
 
-    /// decoder에 처음 넣는 토큰. `language`가 `None`이면 모델이 언어를 정한다.
+    /// 언어를 나타내는 토큰. 모델이 모르는 언어면 `None`이다.
+    pub fn language(&self, code: &str) -> Option<u32> {
+        self.languages.iter().find(|(language, _)| language == code).map(|(_, token)| *token)
+    }
+
+    /// decoder에 처음 넣는 토큰. 마지막이 언어다. `language`가 `None`이면 모델이 언어를 정한다.
     pub fn prompt(&self, language: Option<&str>, style: Style) -> Result<Vec<u32>> {
         let mut prompt = self.prefix.clone();
         prompt.push(match style {
@@ -155,10 +160,7 @@ impl Config {
         });
         prompt.push(match language {
             None => self.any_language,
-            Some(code) => {
-                let found = self.languages.iter().find(|(language, _)| language == code);
-                found.ok_or_else(|| format!("unsupported language: {code}"))?.1
-            }
+            Some(code) => self.language(code).ok_or_else(|| format!("unsupported language: {code}"))?,
         });
         Ok(prompt)
     }

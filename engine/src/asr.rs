@@ -15,7 +15,9 @@ use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
     gguf::Gguf,
-    qwen, transcript, whisper,
+    qwen,
+    transcript::{self, Chosen},
+    whisper,
 };
 
 use crate::{
@@ -38,7 +40,8 @@ pub enum Placement<'a> {
 pub struct AsrOptions {
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
-    /// `language`가 `None`일 때의 후보. 글이 후보에 없는 언어로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 다시 하지 않는다.
+    /// `language`가 `None`일 때의 후보. 첫째가 늘 쓰는 언어다. 언어마다의 점수를 내는 모델은 이 가운데서 고른다. 다른 모델은 글이
+    /// 앞의 두 언어가 쓰지 않는 문자로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     pub candidates: Vec<String>,
     /// true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. 모델이 지원하지 않으면 무시된다.
     pub clean: bool,
@@ -158,7 +161,8 @@ impl Backend {
             }
             Self::Cohere(session) => {
                 let style = if options.clean { Style::Clean } else { Style::Verbatim };
-                let options = cohere::Options { language: options.language.as_deref(), style, words: options.words };
+                let (language, candidates) = (options.language.as_deref(), &options.candidates[..]);
+                let options = cohere::Options { language, candidates, style, words: options.words };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
             Self::Qwen(session) => {
@@ -171,7 +175,9 @@ impl Backend {
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
         };
-        transcript.language.clone_from(&options.language);
+        if options.language.is_some() {
+            transcript.language.clone_from(&options.language);
+        }
         transcript
     }
 }
@@ -337,11 +343,11 @@ impl Asr {
         }
         let started = Instant::now();
         let mut transcript = self.backend.run(pcm, options, self.supports_words, &self.abort);
-        // 모델은 지원하는 모든 언어 가운데서 고르므로, 한국어로 말해도 일본어로 받아쓰는 일이 있다.
-        if options.language.is_none()
+        // 점수를 내지 않는 모델은 지원하는 모든 언어 가운데서 고르므로, 한국어로 말해도 일본어로 받아쓰는 일이 있다.
+        if transcript.language.is_none()
             && transcript.usable()
             && let Some(usual) = options.candidates.first()
-            && language::is_foreign(&transcript.text, &options.candidates)
+            && language::is_foreign(&transcript.text, language::usual(&options.candidates))
         {
             info!("verbatim-native", "transcribing again in {usual}: the text is in another language");
             let options = AsrOptions { language: Some(usual.clone()), ..options.clone() };
@@ -402,6 +408,11 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
             let ms = |time: std::time::Duration| time.as_secs_f32() * 1000.0;
             out.stop = Some(result.stop);
             out.text = result.text;
+            if let Some(Chosen { language, lead }) = result.chosen {
+                let lead = lead.map_or("-".to_owned(), |lead| format!("{lead:.1}"));
+                info!("verbatim-native", "heard {language}, lead {lead}");
+                out.language = Some(language);
+            }
             out.words = to_words(result.words);
             out.mel_ms = ms(result.times.mel);
             out.encode_ms = ms(result.times.encoder);

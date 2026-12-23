@@ -61,7 +61,12 @@ fn main() -> Result<()> {
         println!("process after opening: {}", process_memory());
     }
     let language = (language != "auto").then_some(language.as_str());
-    let options = Options { language, style: if style == "clean" { Style::Clean } else { Style::Verbatim }, words };
+    let options = Options {
+        language,
+        candidates: &[],
+        style: if style == "clean" { Style::Clean } else { Style::Verbatim },
+        words,
+    };
     let stop = AtomicBool::new(false);
 
     if let Some(step) = value("--partials", 1)? {
