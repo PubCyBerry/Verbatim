@@ -8,7 +8,7 @@ use jni::{
     errors::Result as JniResult,
     objects::{GlobalRef, JObject, JValue},
 };
-use verbatim_core::haptic::Haptic;
+use verbatim_core::{haptic::Haptic, keyboard::scene::Tap};
 
 use super::{call, system_service};
 
@@ -21,14 +21,22 @@ const TICK: i32 = 7;
 /// 진동을 이루는 한 번의 울림. 종류, 세기(0~1), 앞의 울림이 끝난 뒤 쉬는 시간(ms).
 type Beat = (i32, f32, i32);
 
-/// 키를 눌렀을 때와, 키보드가 내는 [`Haptic`]마다의 진동. `None`이 키를 누른 것이다.
-const FEELS: [(Option<Haptic>, &[Beat]); 6] = [
-    (None, &[(CLICK, 0.5, 0)]),
-    (Some(Haptic::Tick), &[(TICK, 0.5, 0)]),
-    (Some(Haptic::Threshold), &[(CLICK, 0.4, 0)]),
-    (Some(Haptic::Start), &[(CLICK, 0.8, 0)]),
-    (Some(Haptic::Done), &[(TICK, 0.5, 0), (CLICK, 0.8, 50)]),
-    (Some(Haptic::Discard), &[(CLICK, 0.5, 0), (CLICK, 0.5, 70)]),
+/// 키보드가 내는 진동의 종류.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Feel {
+    Tap(Tap),
+    Haptic(Haptic),
+}
+
+const FEELS: [(Feel, &[Beat]); 8] = [
+    (Feel::Tap(Tap::Letter), &[(CLICK, 0.5, 0)]),
+    (Feel::Tap(Tap::Function), &[(CLICK, 0.7, 0)]),
+    (Feel::Tap(Tap::Delete), &[(TICK, 1.0, 0)]),
+    (Feel::Haptic(Haptic::Tick), &[(TICK, 0.5, 0)]),
+    (Feel::Haptic(Haptic::Threshold), &[(CLICK, 0.4, 0)]),
+    (Feel::Haptic(Haptic::Start), &[(CLICK, 0.8, 0)]),
+    (Feel::Haptic(Haptic::Done), &[(TICK, 0.5, 0), (CLICK, 0.8, 50)]),
+    (Feel::Haptic(Haptic::Discard), &[(CLICK, 0.5, 0), (CLICK, 0.5, 70)]),
 ];
 
 /// 기기의 진동 장치와 미리 만든 진동. 누를 때마다 만들면 그만큼 늦게 울린다.
@@ -66,8 +74,7 @@ impl Buzzer {
         })
     }
 
-    /// `feel`이 `None`이면 키를 누른 것이다.
-    pub fn play(&self, env: &mut JNIEnv, feel: Option<Haptic>) -> JniResult<()> {
+    pub fn play(&self, env: &mut JNIEnv, feel: Feel) -> JniResult<()> {
         let Some(index) = FEELS.iter().position(|(kind, _)| *kind == feel) else { return Ok(()) };
         if is_silent(env, &self.resolver)? {
             return Ok(());

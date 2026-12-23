@@ -3,7 +3,7 @@
 use super::{
     Face,
     paint::Rect,
-    scene::{Enter, Order, Scene, Shape, Target},
+    scene::{Enter, Order, Scene, Shape, Tap, Target},
 };
 use crate::{
     haptic::Haptic,
@@ -94,6 +94,26 @@ fn the_microphone_key_opens_the_voice_board() {
     let voice = key(&mut scene, Code::Voice);
     assert!(!has(&press(&mut scene, voice, 0, 30), &Order::Listen));
     assert!(has(&press(&mut scene, Target::Mic, 500, 30), &Order::OpenApp));
+}
+
+#[test]
+fn each_kind_of_key_feels_different() {
+    let mut scene = open(TEXT, false);
+    for (code, tap) in [
+        (Code::Char('ㅎ'), Tap::Letter),
+        (Code::Space, Tap::Function),
+        (Code::Enter, Tap::Function),
+        (Code::Shift, Tap::Function),
+        (Code::Delete, Tap::Delete),
+    ] {
+        let target = key(&mut scene, code);
+        let orders = press(&mut scene, target, 0, 30);
+        assert_eq!(orders.iter().filter(|order| matches!(order, Order::Tap(_))).count(), 1, "{code:?}");
+        assert!(has(&orders, &Order::Tap(tap)), "{code:?}: {orders:?}");
+        // 화면 낭독기로 눌러도 같다.
+        scene.press(target, 100);
+        assert!(has(&scene.take_orders(), &Order::Tap(tap)), "{code:?}");
+    }
 }
 
 #[test]

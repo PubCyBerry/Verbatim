@@ -136,6 +136,30 @@ impl Enter {
     }
 }
 
+/// 누른 것의 종류. 보지 않고도 구별하도록 종류마다 진동이 다르다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    /// 글자, 숫자, 기호, 이모지처럼 글을 넣는 것.
+    Letter,
+    /// 띄어쓰기, 엔터, shift, 판을 바꾸는 키, 위쪽 줄의 버튼.
+    Function,
+    Delete,
+}
+
+impl Tap {
+    fn key(code: Code) -> Self {
+        match code {
+            Code::Char(_) => Self::Letter,
+            Code::Delete => Self::Delete,
+            _ => Self::Function,
+        }
+    }
+
+    fn of(target: Target) -> Self {
+        if matches!(target, Target::Suggestion(_) | Target::Emoji(_)) { Self::Letter } else { Self::Function }
+    }
+}
+
 /// 화면 밖에서 할 일.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
@@ -149,7 +173,7 @@ pub enum Order {
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
     /// 키를 눌렀을 때의 진동.
-    Tap,
+    Tap(Tap),
     Feel(Haptic),
 }
 
@@ -967,7 +991,7 @@ impl Scene {
             if target == Target::Mic && self.face == Face::Ready {
                 self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
             } else if !slides {
-                self.orders.push(Order::Tap);
+                self.orders.push(Order::Tap(Tap::of(target)));
             }
             return;
         }
@@ -976,8 +1000,9 @@ impl Scene {
         }
         self.fingers.last_mut().expect("just pushed").target = Some(Target::Key(0));
         // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
-        self.orders.push(Order::Tap);
         let (x, y) = self.on_board(x, y);
+        let code = self.keys.board().at(x, y).map(|key| key.code);
+        self.orders.push(Order::Tap(code.map_or(Tap::Letter, Tap::key)));
         self.with_keys(now, |keys| keys.down(id, x, y, now));
     }
 
@@ -1103,13 +1128,13 @@ impl Scene {
             }
             Target::Emoji(index) => {
                 let emoji = self.emoji(index).to_owned();
-                self.orders.push(Order::Tap);
+                self.orders.push(Order::Tap(Tap::Letter));
                 self.with_keys(now, |keys| keys.emoji(&emoji));
             }
             Target::Key(index) => {
                 let Some(key) = self.keys.board().keys().get(index) else { return };
                 let (x, y) = key.rect.center();
-                self.orders.push(Order::Tap);
+                self.orders.push(Order::Tap(Tap::key(key.code)));
                 self.with_keys(now, |keys| keys.down(NOBODY, x, y, now));
                 self.with_keys(now, |keys| keys.up(NOBODY, x, y, now));
             }

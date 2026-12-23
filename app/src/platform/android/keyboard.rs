@@ -24,7 +24,6 @@ use jni::{
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
-    haptic::Haptic,
     ipc::Event,
     keyboard::{
         BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, Watch, is_chat,
@@ -38,7 +37,10 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use self::{buzz::Buzzer, view::View};
+use self::{
+    buzz::{Buzzer, Feel},
+    view::View,
+};
 use super::{APP, App, Permission, allowed, call_parent, describe, load_class, service, system_service, to_text};
 use crate::{audio::Playback, controller, prefs};
 
@@ -634,13 +636,12 @@ impl Keyboard {
                 controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
                 Ok(())
             }
-            Order::Tap => self.buzz(env, None),
-            Order::Feel(haptic) => self.buzz(env, Some(haptic)),
+            Order::Tap(tap) => self.buzz(env, Feel::Tap(tap)),
+            Order::Feel(haptic) => self.buzz(env, Feel::Haptic(haptic)),
         }
     }
 
-    /// `feel`이 `None`이면 키를 누른 것이다.
-    fn buzz(&self, env: &mut JNIEnv, feel: Option<Haptic>) -> JniResult<()> {
+    fn buzz(&self, env: &mut JNIEnv, feel: Feel) -> JniResult<()> {
         self.buzzer.as_ref().map_or(Ok(()), |buzzer| buzzer.play(env, feel))
     }
 
