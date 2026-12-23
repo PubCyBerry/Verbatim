@@ -488,15 +488,15 @@ impl Pass<'_> {
             for head in 0..c.heads {
                 let at = head * hd;
                 let all = self.row(head, count * hd);
-                let queries = Rows { data: self.hidden.get(at..count * width), step: width };
-                let keys = Rhs::Transposed(Rows { data: self.keys.get(all.clone()), step: hd });
+                let queries = Rows { data: self.hidden.part(at..count * width), step: width };
+                let keys = Rhs::Transposed(Rows { data: self.keys.part(all.clone()), step: hd });
                 gemm(worker, score, queries, keys, self.weights, count, self.gemm);
                 for frame in each() {
                     vec::softmax(self.weights.get_mut(self.row(frame, count)), 1.0 / (hd as f32).sqrt());
                 }
                 worker.barrier();
-                let weights = Rows { data: self.weights.get(0..count * count), step: count };
-                let values = Rhs::Plain(Rows { data: self.values.get(all), step: hd });
+                let weights = Rows { data: self.weights.part(0..count * count), step: count };
+                let values = Rhs::Plain(Rows { data: self.values.part(all), step: hd });
                 gemm(worker, mix, weights, values, self.inner.part(at..count * width), width, self.gemm);
             }
             layer.attention_out.mul(worker, self.inner, count, self.hidden, self.scratch);
@@ -514,7 +514,7 @@ impl Pass<'_> {
                 self.inner.get_mut(self.row(frame, width)).copy_from_slice(x);
             }
             worker.barrier();
-            let input = self.inner.get(0..count * width);
+            let input = self.inner.part(0..count * width);
             depthwise_conv1d(worker, input, &layer.taps, width, c.conv_kernel / 2, self.wide.part(0..count * width));
             for frame in each() {
                 let row = self.wide.get_mut(self.row(frame, width));

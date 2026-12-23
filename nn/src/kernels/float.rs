@@ -11,10 +11,10 @@ const NR: usize = 12;
 /// 한 번에 곱하는 깊이. B의 panel 하나(`DEPTH * NR * 4`바이트)가 L1 cache에 들어간다.
 const DEPTH: usize = 512;
 
-/// 행 우선 행렬의 일부. `step`은 행의 간격(원소 수)이다.
+/// 행 우선 행렬의 일부. `step`은 행의 간격(원소 수)이다. 슬라이스는 조각 안에서만 만들 수 있으므로 [`Shared`]로 받는다.
 #[derive(Clone, Copy)]
 pub struct Rows<'a> {
-    pub data: &'a [f32],
+    pub data: Shared<'a, f32>,
     pub step: usize,
 }
 
@@ -43,7 +43,7 @@ pub fn gemm_scratch(shape: Shape) -> usize {
 /// `out = a · b`. `a`는 `m` × `depth`, `out`은 `m` × `n`이고 `out`의 행 간격은 `out_step`이다.
 ///
 /// # Safety
-/// 부르는 동안 `out`과 `scratch`를 쓰는 다른 코드가 없어야 한다.
+/// 부르는 동안 `a`와 `b`에 쓰거나 `out`과 `scratch`를 쓰는 다른 코드가 없어야 한다.
 pub unsafe fn gemm(
     worker: &Worker,
     shape: Shape,
@@ -92,14 +92,18 @@ unsafe fn gemm_on(
                 let to = unsafe { scratch.get_mut(part * a_size..(part + 1) * a_size) };
                 to.fill(0.0);
                 for (lane, row) in (part * MR..m.min((part + 1) * MR)).enumerate() {
-                    let from = &a.data[row * a.step + start..][..deep];
+                    let at = row * a.step + start;
+                    // SAFETY: 부르는 동안 A에 쓰는 코드가 없다.
+                    let from = unsafe { a.data.get(at..at + deep) };
                     to[lane..].iter_mut().step_by(MR).zip(from).for_each(|(to, from)| *to = *from);
                 }
             } else {
                 let panel = part - groups;
-                // SAFETY: 위와 같다.
-                let to = unsafe { scratch.get_mut(b_start + panel * b_size..b_start + (panel + 1) * b_size) };
-                pack_b(b, start, panel * NR..n.min((panel + 1) * NR), to);
+                // SAFETY: 위와 같다. B에 쓰는 코드도 없다.
+                unsafe {
+                    let to = scratch.get_mut(b_start + panel * b_size..b_start + (panel + 1) * b_size);
+                    pack_b(b, start, panel * NR..n.min((panel + 1) * NR), to);
+                }
             }
         }
         worker.barrier();
@@ -134,18 +138,26 @@ unsafe fn gemm_on(
 }
 
 /// B의 열 `columns`에서 깊이 `start`부터를 깊이마다 `NR`개씩 놓는다. 모자라는 열은 0이다.
-fn pack_b(b: Rhs, start: usize, columns: std::ops::Range<usize>, out: &mut [f32]) {
+///
+/// # Safety
+/// [`Shared::get`]으로 B를 읽을 수 있는 곳에서 불러야 한다.
+unsafe fn pack_b(b: Rhs, start: usize, columns: std::ops::Range<usize>, out: &mut [f32]) {
     out.fill(0.0);
     let deep = out.len() / NR;
     match b {
         Rhs::Plain(b) => {
             for (k, out) in out.as_chunks_mut::<NR>().0.iter_mut().enumerate() {
-                out[..columns.len()].copy_from_slice(&b.data[(start + k) * b.step..][columns.clone()]);
+                let at = (start + k) * b.step;
+                // SAFETY: 부르는 쪽이 보장한다.
+                let from = unsafe { b.data.get(at + columns.start..at + columns.end) };
+                out[..from.len()].copy_from_slice(from);
             }
         }
         Rhs::Transposed(b) => {
             for (lane, column) in columns.enumerate() {
-                let from = &b.data[column * b.step + start..][..deep];
+                let at = column * b.step + start;
+                // SAFETY: 부르는 쪽이 보장한다.
+                let from = unsafe { b.data.get(at..at + deep) };
                 out[lane..].iter_mut().step_by(NR).zip(from).for_each(|(out, from)| *out = *from);
             }
         }
@@ -158,10 +170,10 @@ fn pack_b(b: Rhs, start: usize, columns: std::ops::Range<usize>, out: &mut [f32]
 /// 않는다.
 ///
 /// # Safety
-/// 부르는 동안 `out`을 쓰는 다른 코드가 없어야 한다.
+/// 부르는 동안 `x`에 쓰거나 `out`을 쓰는 다른 코드가 없어야 한다.
 pub unsafe fn depthwise_conv1d(
     worker: &Worker,
-    x: &[f32],
+    x: Shared<f32>,
     weights: &[f32],
     channels: usize,
     left: usize,
@@ -176,7 +188,7 @@ pub unsafe fn depthwise_conv1d(
 unsafe fn depthwise_on(
     cpu: &Cpu,
     worker: &Worker,
-    x: &[f32],
+    x: Shared<f32>,
     weights: &[f32],
     channels: usize,
     left: usize,
@@ -199,7 +211,9 @@ unsafe fn depthwise_on(
         }
         for (index, out) in out.chunks_mut(WIDTH).enumerate() {
             let (channel, width) = (index * WIDTH, out.len());
-            let x = &x[(t + first - left) * channels + channel..][..(count - 1) * channels + width];
+            let at = (t + first - left) * channels + channel;
+            // SAFETY: 부르는 동안 입력에 쓰는 코드가 없다.
+            let x = unsafe { x.get(at..at + (count - 1) * channels + width) };
             let w = &weights[first * channels + channel..][..(count - 1) * channels + width];
             if width == WIDTH {
                 let step = channels * size_of::<f32>();
@@ -242,10 +256,10 @@ mod tests {
             let (a_step, b_step, out_step) = (depth + 3, n.max(depth) + 1, n + 2);
             let a = random(m * a_step, &mut seed);
             let b = random(n.max(depth) * b_step, &mut seed);
-            let lhs = Rows { data: &a, step: a_step };
+            let lhs = Rows { data: Shared::read_only(&a), step: a_step };
             for transposed in [false, true] {
                 let at = |k: usize, j: usize| if transposed { b[j * b_step + k] } else { b[k * b_step + j] };
-                let rows = Rows { data: &b, step: b_step };
+                let rows = Rows { data: Shared::read_only(&b), step: b_step };
                 let rhs = if transposed { Rhs::Transposed(rows) } else { Rhs::Plain(rows) };
                 let mut results = Vec::new();
                 for cpu in available() {
@@ -292,8 +306,9 @@ mod tests {
                     let mut out = vec![9f32; times * channels];
                     let shared = Shared::new(&mut out);
                     // SAFETY: 배열은 이 호출에서만 쓴다.
-                    Pool::new(3)
-                        .run(&|worker| unsafe { depthwise_on(cpu, worker, &x, &weights, channels, left, shared) });
+                    Pool::new(3).run(&|worker| unsafe {
+                        depthwise_on(cpu, worker, Shared::read_only(&x), &weights, channels, left, shared)
+                    });
                     out
                 })
                 .collect();

@@ -205,7 +205,7 @@ fn main() {
         let (a, b) = (wave(256 * 256), wave(256 * 256));
         let (mut to, mut space) = (vec![0f32; 256 * 256], vec![0f32; gemm_scratch(shape)]);
         let (to, space) = (Shared::new(&mut to), Shared::new(&mut space));
-        let rows_of = |data| Rows { data, step: 256 };
+        let rows_of = |data| Rows { data: Shared::read_only(data), step: 256 };
         let taken = time(0.2, || {
             // SAFETY: 위와 같다.
             pool.run(&|worker| unsafe { gemm(worker, shape, rows_of(&a), Rhs::Plain(rows_of(&b)), to, 256, space) });
@@ -217,7 +217,7 @@ fn main() {
         let to = Shared::new(&mut to);
         let taken = time(0.2, || {
             // SAFETY: 위와 같다.
-            pool.run(&|worker| unsafe { depthwise_conv1d(worker, &signal, &kernel, 1280, 4, to) });
+            pool.run(&|worker| unsafe { depthwise_conv1d(worker, Shared::read_only(&signal), &kernel, 1280, 4, to) });
         });
         println!("  depthwise 500x1280, kernel 9: {:.0} GFLOPS", 2.0 * 9.0 * signal.len() as f64 * 1e-9 / taken);
     }

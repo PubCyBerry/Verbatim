@@ -455,6 +455,11 @@ impl<'a, T> Shared<'a, T> {
         Self { ptr: data.as_mut_ptr(), len: data.len(), life: PhantomData }
     }
 
+    /// 읽기만 할 배열. [`get_mut`](Self::get_mut)을 부르면 안 된다.
+    pub fn read_only(data: &'a [T]) -> Self {
+        Self { ptr: data.as_ptr().cast_mut(), len: data.len(), life: PhantomData }
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -480,7 +485,8 @@ impl<'a, T> Shared<'a, T> {
     }
 
     /// # Safety
-    /// 같은 단계에서 이 범위에 쓰는 스레드가 없어야 한다.
+    /// 돌려받은 슬라이스를 쓰는 동안 이 범위에 쓰는 스레드가 없어야 한다. [`Worker::chunks`]로 받은 조각 안에서 만들고 그 안에서만
+    /// 쓴다. 조각 밖에서는 다른 스레드가 다음 단계로 넘어가 같은 배열에 쓰고 있을 수 있다.
     pub unsafe fn get(&self, range: Range<usize>) -> &'a [T] {
         assert!(range.start <= range.end && range.end <= self.len);
         // SAFETY: 범위는 배열 안이고, 겹치지 않는 것은 부르는 쪽이 지킨다.
@@ -488,7 +494,8 @@ impl<'a, T> Shared<'a, T> {
     }
 
     /// # Safety
-    /// 같은 단계에서 이 범위를 읽거나 쓰는 다른 스레드가 없어야 한다.
+    /// 돌려받은 슬라이스를 쓰는 동안 이 범위를 읽거나 쓰는 다른 스레드가 없어야 하고, [`get`](Self::get)과 같은 곳에서만 쓴다.
+    /// [`read_only`](Self::read_only)로 만든 배열이 아니어야 한다.
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn get_mut(&self, range: Range<usize>) -> &'a mut [T] {
         assert!(range.start <= range.end && range.end <= self.len);
