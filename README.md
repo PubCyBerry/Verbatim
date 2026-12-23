@@ -46,7 +46,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위. 앱과 음성 키보드가 모두 보이지 않으면 네 단위(128 ms)를 한 번에 읽음 |
 | VAD | Silero VAD v6.2 (APK 내장, 1.0 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
 | 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
-| 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
+| 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 29초에는 150 ms. 29초가 되면 3초 전부터 1초 전까지 가운데 음성 확률이 가장 낮은 자리에서 강제 분할 |
 | 전사 | `nn/` | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
 | 글 다듬기 | `core/src/refine/`. clean 모드가 있는 모델은 전사할 때 함께 사용 | 켜짐 |
 | 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
@@ -268,7 +268,7 @@ S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 
 
 | 링크 | 내용 | 앱에 반영한 것 |
 |---|---|---|
-| [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) | 2B 파라미터 음성 인식 모델(Apache-2.0). FastConformer encoder 48층 + Transformer decoder 8층, 14개 언어, 16 kHz mono, 한 번에 35초까지 처리. verbatim과 clean 두 가지 transcript mode. native streaming, 자유 프롬프트, 화자 분리는 없음. 4초 미만 음성은 언어 자동 감지 오류가 늘어남 | 전사 모델, clean 모드를 쓰는 글 다듬기, 언어 선택(기본 한국어, 자동 감지 가능), VAD 구간 분할 방식, 구간 최대 길이 30초 |
+| [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) | 2B 파라미터 음성 인식 모델(Apache-2.0). FastConformer encoder 48층 + Transformer decoder 8층, 14개 언어, 16 kHz mono, 한 번에 35초까지 처리. verbatim과 clean 두 가지 transcript mode. native streaming, 자유 프롬프트, 화자 분리는 없음. 4초 미만 음성은 언어 자동 감지 오류가 늘어남 | 전사 모델, clean 모드를 쓰는 글 다듬기, 언어 선택(기본 한국어, 자동 감지 가능), VAD 구간 분할 방식, 구간 최대 길이 29초 |
 | [YouTube _vME_ky2FFA](https://youtu.be/_vME_ky2FFA) | "I Rebuilt Wispr Flow for Free". Windows용 받아쓰기 앱 Voxa 소개. 저장소는 [bennettc1213/voxa](https://github.com/bennettc1213/voxa) (Electron, 음성을 Groq의 Whisper와 LLM에 보내 전사하고 다듬음) | 누르는 동안 받아쓰기와 계속 받아쓰기, 간투어 정리(LLM 대신 모델의 clean 모드), 사전(LLM 대신 글자 비교) |
 | [VoxaAI/voxa](https://github.com/VoxaAI/voxa) | Alexa와 Google Assistant 음성 앱을 만드는 Node.js 프레임워크. 영상의 받아쓰기 앱과 이름만 같음 | 없음 |
 
@@ -692,7 +692,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 ## 제한 사항
 
 - 중간 결과는 구간 시작부터 다시 전사하므로 말이 길어질수록 갱신이 늦어지고, 말하는 동안 CPU를 계속 씁니다. 발열이 문제가 되면 설정의 "고급"에서 "말하는 동안 보여 주기"를 끕니다.
-- 쉬지 않고 30초 넘게 말하면 구간이 강제로 나뉘고, 나뉜 자리에 문장 부호가 잘못 들어갈 수 있습니다.
+- 쉬지 않고 29초 넘게 말하면 구간이 강제로 나뉩니다. 가장 조용한 자리를 골라 나누지만, 나뉜 자리의 낱말이 갈리거나 다른 말로 바뀌고 문장 부호가 잘못 들어갈 수 있습니다. Whisper는 이런 구간에서 드물게 글을 거의 다 빠뜨립니다.
 - 짧은 구간은 정확도가 떨어집니다. 언어 자동 감지는 4초 미만에서 오류가 늘어나므로 언어를 지정해 쓰는 것을 권장합니다. Cohere Transcribe 2는 "자동 감지"에서 휴대폰의 언어 목록에 있는 언어를 모두 알아봅니다. 1.5초보다 짧은 말은 영어가 아닌 첫째 언어로 받아쓰고, 3초보다 짧은 말은 첫째 언어와 영어 가운데서만 고릅니다. 그래서 다른 언어로 말하면 글이 한 번 바뀝니다. 말이 길어 구간이 나뉘었을 때 3초보다 짧게 남은 말은 앞 구간의 언어로 받아씁니다. 한 구간은 한 언어로만 받아쓰므로, 쉬지 않고 두 언어를 이어 말하면 한 언어의 글이 빠집니다. 언어를 바꿀 때 구간이 닫힐 만큼 쉬면 둘 다 나옵니다. 나머지 모델의 후보는 첫째 언어와 영어뿐입니다. 이 모델에서는 글이 후보에 없는 언어의 문자로 나오면 같은 음성을 첫째 언어로 다시 받아쓰고, 스페인어처럼 로마자를 쓰는 언어로 잘못 받아쓴 것은 고치지 못합니다.
 - 음성 키보드의 위쪽 줄에는 비밀번호 관리자 같은 다른 앱의 자동 완성(inline suggestions)이 나오지 않습니다. 그런 앱은 입력란의 아래에 목록을 띄웁니다.
 - 받아쓰기는 앱이나 음성 키보드가 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.

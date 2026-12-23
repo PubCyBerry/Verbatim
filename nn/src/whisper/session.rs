@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn a_short_tail_has_no_window() {
         const WINDOW: usize = 480_000;
-        // VAD는 512샘플마다 보므로 30초에서 나눈 구간은 160샘플이나 256샘플이 더 길다.
+        // 30초에서 512샘플마다 보고 나눈 음성은 160샘플이나 256샘플이 더 길다.
         for samples in [0, 1, WINDOW, WINDOW + 160, WINDOW + 256, WINDOW + TAIL - 1] {
             assert_eq!(windows(samples, WINDOW), 1, "{samples}");
         }

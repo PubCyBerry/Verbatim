@@ -182,7 +182,7 @@ fn the_session_gives_the_same_transcripts() {
     assert_eq!(different, 0, "of {} transcripts differ from the reference", cases.len());
 }
 
-/// 앱이 30초에서 나눈 구간은 창보다 160샘플이나 256샘플이 길다. 그 끝만 든 창을 만들지 않으므로 글이 붙지 않는다.
+/// 창보다 160샘플이나 256샘플이 긴 음성. 그 끝만 든 창을 만들지 않으므로 글이 붙지 않는다.
 #[test]
 #[ignore = "needs model files"]
 fn a_segment_cut_at_the_limit_gets_no_extra_text() {
@@ -203,6 +203,21 @@ fn a_segment_cut_at_the_limit_gets_no_extra_text() {
     for extra in [160, 256] {
         assert_eq!(run(WINDOW + extra), expected);
     }
+}
+
+/// 앱은 구간을 29초까지만 늘린다. 창의 끝에 침묵이 남아야 말하는 도중에 끝난 마지막 문장도 적는다.
+#[test]
+#[ignore = "needs model files"]
+fn the_last_sentence_of_the_longest_segment_is_written() {
+    // 29초를 넘긴 첫 프레임의 끝.
+    const LONGEST: usize = 464_384;
+    let cases = Case::all();
+    let case = cases.iter().find(|case| case.name() == "long").expect("no long");
+    let mut session = Session::open(&case.model, THREADS, None, None).unwrap();
+    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let result = session.transcribe(&case.pcm()[..LONGEST], &options, &AtomicBool::new(false)).unwrap();
+    println!("{}", result.text);
+    assert!(result.text.contains("에어로"));
 }
 
 /// 말하는 도중의 중간 결과를 차례로 전사한다. 초안을 쓰지 않은 결과와 같아야 한다.
