@@ -1,7 +1,7 @@
 //! NPU를 찾고 모델을 열고 닫는다. 모두 모델을 맡은 스레드에서 실행한다.
 
 use std::{
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
     time::Instant,
 };
 
@@ -11,7 +11,7 @@ use verbatim_core::{
     device::Device,
     fmt,
     settings::{Change, Settings},
-    state::{self, Ready, SegmentState, WordSource},
+    state::{self, Ready, WordSource},
 };
 use verbatim_engine::{
     asr::{Asr, FirstRun, Placement},
@@ -24,7 +24,7 @@ use verbatim_engine::{
     worker::AsrWorker,
 };
 
-use super::Controller;
+use super::{Controller, recording::Recording};
 use crate::{
     files, platform,
     prefs::{DriverCall, Prefs},
@@ -123,9 +123,9 @@ impl Controller {
         self.view.update(|s| self.refresh_models(s));
     }
 
-    /// 지금 설정의 모델을 연다. 열려 있던 모델은 먼저 닫는다.
-    pub(super) fn open_engine(&'static self) {
-        self.close_engine();
+    /// 지금 설정의 모델을 연다. 열려 있던 모델은 먼저 닫는다. `recording`은 [`close_engine`](Self::close_engine)과 같다.
+    pub(super) fn open_engine(&'static self, recording: MutexGuard<Option<Recording>>) {
+        self.close_engine(recording);
         let Some(settings) = self.installed_choice() else {
             return self.view.update(|s| s.engine = state::Engine::NoModel);
         };
@@ -170,7 +170,7 @@ impl Controller {
                 s.settings.apply(Change::Model(other));
                 s.settings.clone()
             });
-            self.prefs.save_settings(&settings);
+            self.save_settings(&settings);
         }
         Some(self.view.settings())
     }
@@ -286,39 +286,27 @@ impl Controller {
         // 정렬은 다음 구간의 전사와 겹쳐 실행될 수 있으므로 스레드를 절반만 쓴다.
         let threads = (settings.threads / 2).max(1);
         Asr::open(&self.files.path(catalog::ALIGNER), threads, Placement::Cpu)
-            .map(|asr| WordAligner::new(asr, |id, words| self.on_words(id, words)))
+            .map(|asr| WordAligner::new(asr, |id| self.owner(id).is_some(), |id, words| self.on_words(id, words)))
             .inspect_err(|e| error!("Verbatim", "could not open the aligner: {e}"))
             .ok()
     }
 
-    /// 녹음을 멈추고 전사 모델을 닫는다.
-    pub(super) fn close_engine(&self) {
-        // 녹음을 시작하는 쪽도 이 lock을 잡으므로, 모델이 사라지는 사이에 녹음이 끼어들지 못한다.
-        let mut recording = self.recording.lock().unwrap();
-        if let Some(recording) = recording.take() {
-            recording.finish();
-        }
+    /// 전사 모델을 닫는다. `recording`은 하는 받아쓰기가 없음을 확인하고 잡은 lock이다. 녹음을 시작하는 쪽도 이 lock을 잡으므로,
+    /// 모델이 사라지는 사이에 녹음이 끼어들지 못한다.
+    pub(super) fn close_engine(&self, recording: MutexGuard<Option<Recording>>) {
         let engine = self.engine.write().unwrap().take();
         drop(recording);
-        if engine.is_none() {
-            return;
-        }
         drop(engine);
-        // 닫힌 모델은 기다리던 결과를 전달하지 않는다.
-        self.edit_all(|s| {
-            s.aligning = false;
-            if s.state == SegmentState::Queued {
-                s.state = SegmentState::Failed;
-                s.note = Some("모델을 다시 열면서 취소됨".to_owned());
-            }
-        });
-        self.view.update(|s| s.pending_finals = 0);
     }
 
     pub(super) fn sync_labeler(&'static self, reopen: bool) {
         let settings = self.view.settings();
         let wanted = settings.diarize && self.files.installed(catalog::DIARIZER);
-        if !wanted || reopen {
+        if !wanted {
+            self.close_labeler();
+        } else if reopen {
+            // 기다리는 구간의 화자를 모두 구한 뒤에 닫는다.
+            let _recording = self.wait_for_dictation();
             self.close_labeler();
         }
         if !wanted || self.labeler.read().unwrap().is_some() {
@@ -329,7 +317,8 @@ impl Controller {
         let started = Instant::now();
         match Diarizer::open(&self.files.path(catalog::DIARIZER), threads) {
             Ok(diarizer) => {
-                let labeler = SpeakerLabeler::new(diarizer, |speakers| self.on_speakers(speakers));
+                let labeler =
+                    SpeakerLabeler::new(diarizer, |id| self.owner(id).is_some(), |speakers| self.on_speakers(speakers));
                 info!(
                     "Verbatim",
                     "diarizer ready: threads={threads} maxSpeakers={} loadMs={}",
@@ -349,7 +338,7 @@ impl Controller {
         // 쓰기 lock을 놓은 뒤에 정리해야 한다. 정리하는 동안 끝난 구간의 결과가 이 lock을 읽을 수 있다.
         let labeler = self.labeler.write().unwrap().take();
         drop(labeler);
-        self.edit_all(|s| s.labeling = false);
+        self.stop_labeling();
     }
 }
 

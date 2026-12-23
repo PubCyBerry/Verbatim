@@ -71,7 +71,7 @@ pub fn run() {
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::ExitRequested { api, .. } => {
-            if !controller().view.work().idle() || platform::keyboard_setup() == Setup::Chosen {
+            if controller().in_use() || platform::keyboard_setup() == Setup::Chosen {
                 api.prevent_exit();
             }
         }

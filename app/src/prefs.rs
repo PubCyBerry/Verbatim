@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -60,8 +60,8 @@ impl Prefs {
         fs::read_to_string(old).map(|xml| Settings::from_shared_prefs(&xml)).unwrap_or_default()
     }
 
-    pub fn save_settings(&self, settings: &Settings) {
-        write(&self.dir.join(SETTINGS), settings);
+    pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        write(&self.dir.join(SETTINGS), settings)
     }
 
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
@@ -70,7 +70,7 @@ impl Prefs {
     }
 
     pub fn block_npu(&self, blocked: bool) {
-        write(&self.dir.join(NPU_BLOCKED), &blocked);
+        let _ = write(&self.dir.join(NPU_BLOCKED), &blocked);
     }
 
     pub fn check(&self, model: Model) -> Option<DeviceCheck> {
@@ -80,13 +80,13 @@ impl Prefs {
     pub fn save_check(&self, model: &str, check: DeviceCheck) {
         let mut checks = self.checks.lock().unwrap();
         checks.results.insert(model.to_owned(), check);
-        write(&self.dir.join(CHECKS), &*checks);
+        let _ = write(&self.dir.join(CHECKS), &*checks);
     }
 
     pub fn remove_check(&self, model: Model) {
         let mut checks = self.checks.lock().unwrap();
         checks.results.remove(model.id);
-        write(&self.dir.join(CHECKS), &*checks);
+        let _ = write(&self.dir.join(CHECKS), &*checks);
     }
 
     /// 알림 권한을 요청한 적이 없으면 요청한 것으로 적고 true를 돌려준다.
@@ -94,13 +94,13 @@ impl Prefs {
         let path = self.dir.join(ASKED);
         let first = !path.exists();
         if first {
-            write(&path, &true);
+            let _ = write(&path, &true);
         }
         first
     }
 
     pub fn enter(&self, call: &DriverCall) {
-        write(&self.dir.join(DRIVER_CALL), call);
+        let _ = write(&self.dir.join(DRIVER_CALL), call);
     }
 
     pub fn exit(&self) {
@@ -120,13 +120,13 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {e}", path.display())).ok()
 }
 
-/// 쓰는 도중에 프로세스가 죽어도 앞의 내용이 남도록 다른 파일에 쓴 뒤 이름을 바꾼다.
-pub fn write(path: &Path, value: &impl Serialize) {
+/// 쓰는 도중에 프로세스가 죽어도 앞의 내용이 남도록 다른 파일에 쓴 뒤 이름을 바꾼다. 실패하면 로그도 남긴다.
+pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let text = serde_json::to_vec(value).expect("the value has only string keys");
     let new = path.with_extension("tmp");
-    if let Err(e) = fs::write(&new, text).and_then(|()| fs::rename(&new, path)) {
-        error!("Verbatim", "could not save {}: {e}", path.display());
-    }
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, path))
+        .inspect_err(|e| error!("Verbatim", "could not save {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -141,7 +141,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let prefs = Prefs::open(dir.path(), "1.0.0");
         let settings = Settings { clean: false, threads: 3, ..prefs.settings() };
-        prefs.save_settings(&settings);
+        prefs.save_settings(&settings).unwrap();
         assert!(!prefs.npu_blocked());
         prefs.block_npu(true);
         prefs.save_check(catalog::DEFAULT.id, DeviceCheck::failed("wrong"));
@@ -178,7 +178,7 @@ mod tests {
         fs::write(root.path().join("shared_prefs/settings.xml"), xml).unwrap();
         let prefs = Prefs::open(&files, "1.0.0");
         assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::ALIGNER, 5));
-        prefs.save_settings(&Settings::default());
+        prefs.save_settings(&Settings::default()).unwrap();
         assert_eq!(prefs.settings(), Settings::default());
     }
 }

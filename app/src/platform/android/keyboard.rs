@@ -603,9 +603,8 @@ impl Keyboard {
 
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self) {
-        let listening = matches!(self.face, Some(Face::Listening { .. }));
-        if self.typing.take().is_some() && listening {
-            controller().stop();
+        if self.typing.take().is_some() {
+            controller().stop_typing();
         }
         self.pressed = None;
         self.erasing += 1;
@@ -762,6 +761,8 @@ extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finis
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onDestroy")]
 extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     controller().set_keyboard(None);
+    // 듣는 중에 다른 키보드로 바꾸면 onFinishInputView보다 먼저 올 수 있다.
+    controller().stop_typing();
     KEYBOARD.set(None);
     call_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }

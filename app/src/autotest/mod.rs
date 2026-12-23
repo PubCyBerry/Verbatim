@@ -232,6 +232,73 @@ mod tests {
         controller.view.segments()
     }
 
+    fn start(models: &[Model], changes: impl IntoIterator<Item = Change>) -> (&'static Controller, tempfile::TempDir) {
+        // 모델 파일을 hard link로 가져올 수 있도록 저장소와 같은 드라이브에 만든다.
+        let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+        let folder = |name: &str| temp.path().join(name);
+        let dirs = Dirs {
+            files: folder("files"),
+            external: folder("external"),
+            models: folder("models"),
+            native_libs: folder("libs"),
+        };
+        fs::create_dir_all(&dirs.files).unwrap();
+        fs::create_dir_all(&dirs.models).unwrap();
+        models.iter().for_each(|&model| link(&dirs, model));
+        let controller = Controller::start(dirs, "1.0.0");
+        controller.change(changes);
+        controller.settle();
+        (controller, temp)
+    }
+
+    fn say(controller: &'static Controller, sample: Sample, resume: bool) {
+        assert!(controller.play(Playback::new(samples::pcm(sample), false), resume, true));
+        controller.view.wait(|s, _| !s.recording);
+    }
+
+    /// 버려진 구간을 계속 기다리면 끝나지 않으므로 시간을 제한한다.
+    fn wait(controller: &Controller) {
+        let started = Instant::now();
+        while controller.busy() {
+            assert!(started.elapsed() < Duration::from_secs(1800), "{:?}", controller.view.segments());
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 전사가 끝나기 전에 새로 말하고, 버리고, 모델을 다시 열어도 앞서 한 말은 남는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_dictation_is_finished_whatever_happens_next() {
+        let qwen = Model::by_id("qwen3-asr-0.6b-q8_0").unwrap();
+        let changes = [Change::Model(qwen), Change::Diarize(true), Change::WordTimestamps(true)];
+        let (controller, _temp) = start(&[qwen, catalog::ALIGNER, catalog::DIARIZER], changes);
+        let first = |controller: &Controller| {
+            let records = controller.saved_records();
+            records.into_iter().rev().find(|r| r.segments.iter().any(|s| s.text.contains("콘서트"))).unwrap()
+        };
+
+        // 음성 키보드로 새로 말하고 버린다. 앞의 글에는 단어 타임스탬프와 화자가 있다.
+        say(controller, Sample::Ko10, false);
+        assert!(controller.listen_for_keyboard(true, Some(Playback::new(samples::pcm(Sample::En26), true))));
+        assert_eq!(controller.view.read(|s| s.pending_finals), 1, "the first dictation is still being transcribed");
+        controller.discard();
+        wait(controller);
+        assert_eq!(controller.saved_records().len(), 1);
+        let segment = first(controller).segments.remove(0);
+        assert!(!segment.words.is_empty() && !segment.turns.is_empty(), "{segment:?}");
+
+        // 말하는 도중에 모델을 다시 연다.
+        let id = first(controller).id;
+        assert!(controller.play(Playback::new(samples::pcm(Sample::Ko10), true), false, true));
+        thread::sleep(Duration::from_secs(3));
+        controller.recheck_npu(qwen);
+        controller.settle();
+        assert!(controller.view.read(|s| !s.recording && s.ready().is_some()) && !controller.busy());
+        let record = controller.saved_records().into_iter().find(|r| r.id != id).unwrap();
+        assert!(record.segments[0].text.contains("콘서트"), "{record:?}");
+        assert_eq!(record.segments[0].turns.iter().map(|turn| turn.speaker).min(), Some(1));
+    }
+
     /// 모델을 받지 않은 상태부터 받아쓰고, 모델을 바꾸고, 지우는 데까지 순서대로 해 본다.
     #[test]
     #[ignore = "needs model files"]

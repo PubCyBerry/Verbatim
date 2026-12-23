@@ -9,8 +9,9 @@ mod transfers;
 
 use std::{
     collections::HashMap,
+    io,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, RwLock,
         atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -21,10 +22,10 @@ use std::{
 use verbatim_core::{
     catalog::{self, Model},
     ipc::{Command, Event},
-    settings::Change,
+    settings::{Change, Settings},
     state::{self, State, WordSource},
 };
-use verbatim_engine::{followup::SpeakerLabeler, info};
+use verbatim_engine::{error, followup::SpeakerLabeler, info};
 
 use self::{engine::Engine, recording::Recording, session::Sessions};
 use crate::{
@@ -43,8 +44,9 @@ pub struct Controller {
     pub dirs: Dirs,
     prefs: Prefs,
     records: Mutex<Records>,
-    /// `records`보다 먼저 잡는다.
     sessions: Mutex<Sessions>,
+    /// `sessions`에서 기다리던 일이 끝났을 수 있음을 알린다.
+    settled: Condvar,
     files: ModelFiles,
     jobs: Sender<Job>,
     /// [`Job::Reload`]가 기다리고 있는지 여부.
@@ -99,6 +101,7 @@ impl Controller {
             prefs,
             records,
             sessions: Mutex::default(),
+            settled: Condvar::new(),
             files,
             jobs,
             reload_queued: AtomicBool::new(false),
@@ -114,7 +117,7 @@ impl Controller {
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
         controller.show_dictionary();
-        controller.expire_records();
+        controller.tidy_records();
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
@@ -140,9 +143,10 @@ impl Controller {
             };
             match job {
                 Job::Reload => {
+                    let recording = self.wait_for_dictation();
                     // 여는 동안 다시 요청하면 그때의 설정으로 한 번 더 연다.
                     self.reload_queued.store(false, Ordering::SeqCst);
-                    self.open_engine();
+                    self.open_engine(recording);
                 }
                 Job::Labeler { reopen } => self.sync_labeler(reopen),
                 Job::Delete(model) => self.delete(model),
@@ -159,7 +163,7 @@ impl Controller {
         self.jobs.send(job).expect("the engine thread never ends");
     }
 
-    /// 지금 설정으로 전사 모델을 다시 연다. 기다리는 요청은 시작할 때 설정을 읽으므로 하나면 된다.
+    /// 하던 받아쓰기와 전사가 끝나면 지금 설정으로 전사 모델을 다시 연다. 기다리는 요청은 시작할 때 설정을 읽으므로 하나면 된다.
     pub fn reload(&self) {
         if !self.reload_queued.swap(true, Ordering::SeqCst) {
             self.send(Job::Reload);
@@ -170,12 +174,41 @@ impl Controller {
     pub fn set_visible(&self, visible: bool) {
         self.view.set_visible(visible);
         self.follow_user();
+        if visible {
+            self.tidy_records();
+        }
     }
 
     /// 음성 키보드가 열렸거나 닫혔다.
     pub fn set_keyboard(&self, listener: Option<Listener>) {
+        let open = listener.is_some();
         self.view.set_keyboard(listener);
         self.follow_user();
+        if open {
+            self.tidy_records();
+        }
+    }
+
+    /// 화면이 없어져도 프로세스가 남아 있어야 하는지 여부. 음성 키보드는 앱과 같은 프로세스에서 실행된다.
+    pub fn in_use(&self) -> bool {
+        self.view.visible() || !self.view.work().idle() || self.view.read(|s| s.benchmarking) || self.busy()
+    }
+
+    /// 듣고 있거나 전사, 정렬, 화자 구분이 남은 받아쓰기가 있는지 여부.
+    pub fn busy(&self) -> bool {
+        self.sessions.lock().unwrap().busy()
+    }
+
+    /// 받아쓰기와 그 뒤의 전사, 정렬, 화자 구분이 모두 끝날 때까지 기다린다. 돌려준 lock을 잡고 있는 동안에는 새로 시작하지 못한다.
+    fn wait_for_dictation(&self) -> MutexGuard<'_, Option<Recording>> {
+        loop {
+            let sessions = self.sessions.lock().unwrap();
+            drop(self.settled.wait_while(sessions, |sessions| sessions.busy()).unwrap());
+            let recording = self.recording.lock().unwrap();
+            if !self.busy() {
+                return recording;
+            }
+        }
     }
 
     fn follow_user(&self) {
@@ -191,12 +224,12 @@ impl Controller {
     ///
     /// 음성 키보드는 시스템이 계속 실행해 두므로, 닫지 않으면 휴대폰을 쓰는 내내 모델이 메모리를 차지한다.
     fn rest(&self) {
-        let busy = self.view.read(|s| s.recording || s.benchmarking || s.pending_finals > 0);
-        if busy || self.view.visible() || !self.view.work().idle() {
+        let recording = self.recording.lock().unwrap();
+        if self.in_use() {
             return;
         }
         info!("Verbatim", "closing the models after {}s without use", REST_AFTER.as_secs());
-        self.close_engine();
+        self.close_engine(recording);
         self.close_labeler();
         self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         self.resting.store(true, Ordering::SeqCst);
@@ -233,7 +266,8 @@ impl Controller {
             }
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => {
-                self.records.lock().unwrap().restore();
+                let restored = self.records.lock().unwrap().restore();
+                restored.unwrap_or_else(|_| self.view.notice("기록을 되돌리지 못했습니다"));
                 self.show_records();
             }
             Command::ClearRecords => self.clear_records(),
@@ -243,11 +277,13 @@ impl Controller {
             }
             Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
             Command::SaveWord { word, entry } => {
-                self.records.lock().unwrap().save_word(word.as_deref(), entry);
+                let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
+                saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));
                 self.show_dictionary();
             }
             Command::DeleteWord(word) => {
-                self.records.lock().unwrap().delete_word(&word);
+                let saved = self.records.lock().unwrap().delete_word(&word);
+                saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 지워 주세요", &e));
                 self.show_dictionary();
             }
             Command::Download(model) => {
@@ -297,10 +333,10 @@ impl Controller {
             (before, s.settings.clone())
         });
         if after != before {
-            self.prefs.save_settings(&after);
+            self.save_settings(&after);
         }
         if after.keep != before.keep {
-            self.expire_records();
+            self.tidy_records();
         }
         let threads_changed = after.threads != before.threads;
         if after.diarize != before.diarize || threads_changed {
@@ -321,6 +357,22 @@ impl Controller {
                 self.reload();
             }
         }
+    }
+
+    fn save_settings(&self, settings: &Settings) {
+        let saved = self.prefs.save_settings(settings);
+        saved.unwrap_or_else(|e| self.cannot_save("설정", "공간을 비운 뒤 다시 바꿔 주세요", &e));
+    }
+
+    /// 저장하지 못했음을 알린다. `remedy`는 그 뒤에 할 수 있는 일.
+    fn cannot_save(&self, what: &str, remedy: &str, error: &io::Error) {
+        let reason = if error.kind() == io::ErrorKind::StorageFull { "저장 공간이 부족해 " } else { "" };
+        self.view.notice(format!("{reason}{what}을 저장하지 못했습니다. {remedy}"));
+    }
+
+    fn cannot_remove(&self, error: &io::Error) {
+        error!("Verbatim", "could not remove a record: {error}");
+        self.view.notice("기록을 지우지 못했습니다. 다시 지워 주세요");
     }
 }
 

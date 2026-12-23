@@ -22,19 +22,21 @@ struct AlignJob {
 }
 
 impl WordAligner {
-    /// `on_words`는 구간 번호와 단어를 받는다. 정렬하지 못했으면 단어가 없다.
-    pub fn new(mut asr: Asr, on_words: impl Fn(i32, Vec<Word>) + Send + 'static) -> Self {
-        let run = move |job: AlignJob| Some((job.id, asr.align(&job.pcm, job.language.as_deref(), &job.text)));
+    /// `wanted`는 구간의 결과가 아직 필요한지 실행하기 전에 묻는다. `on_words`는 구간 번호와 단어를 받는다. 정렬하지
+    /// 못했으면 단어가 없다.
+    pub fn new(
+        mut asr: Asr,
+        wanted: impl Fn(i32) -> bool + Send + 'static,
+        on_words: impl Fn(i32, Vec<Word>) + Send + 'static,
+    ) -> Self {
+        let run = move |job: AlignJob| {
+            wanted(job.id).then(|| (job.id, asr.align(&job.pcm, job.language.as_deref(), &job.text)))
+        };
         Self(Background::new("verbatim-align", run, move |(id, words)| on_words(id, words)))
     }
 
     pub fn submit(&self, id: i32, pcm: Vec<f32>, language: Option<String>, text: String) {
         self.0.submit(AlignJob { id, pcm, language, text });
-    }
-
-    /// 기다리는 구간을 버린다. 실행 중인 구간의 결과도 전달하지 않는다.
-    pub fn cancel_all(&self) {
-        self.0.cancel_all();
     }
 }
 
@@ -44,9 +46,45 @@ pub struct SpeakerLabeler {
     max_speakers: usize,
 }
 
-enum LabelJob {
-    Label { id: i32, pcm: Vec<f32> },
-    Reset,
+struct LabelJob {
+    id: i32,
+    pcm: Vec<f32>,
+    record: u64,
+    known: i32,
+}
+
+/// 기록 하나 안에서 겹치지 않는 화자 번호. 모델은 처음부터 다시 셀 때마다 1번부터 매긴다.
+#[derive(Default)]
+struct Numbers {
+    /// 모델이 화자를 기억하고 있는 기록. 모델을 처음부터 다시 시작해야 하면 `None`.
+    record: Option<u64>,
+    /// 모델이 매긴 번호에 더하는 값.
+    offset: i32,
+    highest: i32,
+}
+
+impl Numbers {
+    /// 이 기록의 구간을 넣을 준비를 한다. 모델이 앞선 화자를 잊어야 하면 true. `known`은 기록에서 이미 쓰고 있는 가장 큰 번호.
+    fn enter(&mut self, record: u64, known: i32) -> bool {
+        if self.record == Some(record) {
+            return false;
+        }
+        self.record = Some(record);
+        (self.offset, self.highest) = (known, known);
+        true
+    }
+
+    /// 모델이 실패해 화자를 잊었다. 여러 명이 말했으면 이미 매긴 번호를 다시 쓰지 않고, 한 명이었으면 같은 사람으로 본다.
+    fn restart(&mut self) {
+        self.offset = if self.highest > 1 { self.highest } else { 0 };
+    }
+
+    fn assign(&mut self, turns: &mut [SpeakerTurn]) {
+        for turn in turns {
+            turn.speaker += self.offset;
+            self.highest = self.highest.max(turn.speaker);
+        }
+    }
 }
 
 /// 구간 하나의 화자.
@@ -59,23 +97,31 @@ pub struct Speakers {
 }
 
 impl SpeakerLabeler {
-    pub fn new(mut diarizer: Diarizer, on_speakers: impl Fn(Speakers) + Send + 'static) -> Self {
+    /// `wanted`는 구간의 결과가 아직 필요한지 실행하기 전에 묻는다.
+    pub fn new(
+        mut diarizer: Diarizer,
+        wanted: impl Fn(i32) -> bool + Send + 'static,
+        on_speakers: impl Fn(Speakers) + Send + 'static,
+    ) -> Self {
         let max_speakers = diarizer.max_speakers();
-        let run = move |job| match job {
-            LabelJob::Label { id, pcm } => {
-                let started = Instant::now();
-                let turns = diarizer.label(&pcm).unwrap_or_else(|e| {
-                    error!("Verbatim", "{e}");
-                    Vec::new()
-                });
-                Some(Speakers { id, turns, wall_ms: started.elapsed().as_millis() as u64 })
+        let mut numbers = Numbers::default();
+        let run = move |LabelJob { id, pcm, record, known }| {
+            if !wanted(id) {
+                return None;
             }
-            LabelJob::Reset => {
-                if let Err(e) = diarizer.reset() {
-                    error!("Verbatim", "diarization reset failed: {e}");
-                }
-                None
+            let started = Instant::now();
+            if numbers.enter(record, known)
+                && let Err(e) = diarizer.reset()
+            {
+                error!("Verbatim", "diarization reset failed: {e}");
             }
+            let mut turns = diarizer.label(&pcm).unwrap_or_else(|e| {
+                error!("Verbatim", "{e}");
+                numbers.restart();
+                Vec::new()
+            });
+            numbers.assign(&mut turns);
+            Some(Speakers { id, turns, wall_ms: started.elapsed().as_millis() as u64 })
         };
         Self { jobs: Background::new("verbatim-diar", run, on_speakers), max_speakers }
     }
@@ -85,12 +131,42 @@ impl SpeakerLabeler {
         self.max_speakers
     }
 
-    pub fn submit(&self, id: i32, pcm: Vec<f32>) {
-        self.jobs.submit(LabelJob::Label { id, pcm });
+    /// 구간을 넣는다. 화자는 `record`가 같은 구간끼리만 이어진다. `known`은 그 기록에서 이미 쓰고 있어 새 화자에게 줄 수 없는
+    /// 가장 큰 번호다. 모델을 다시 연 뒤에 같은 기록에 이어 말할 때 필요하다.
+    pub fn submit(&self, id: i32, pcm: Vec<f32>, record: u64, known: i32) {
+        self.jobs.submit(LabelJob { id, pcm, record, known });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assigned(numbers: &mut Numbers, speakers: &[i32]) -> Vec<i32> {
+        let mut turns: Vec<_> =
+            speakers.iter().map(|&speaker| SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }).collect();
+        numbers.assign(&mut turns);
+        turns.iter().map(|turn| turn.speaker).collect()
     }
 
-    /// 다음에 넣는 구간부터 화자 번호를 처음부터 다시 매긴다. 먼저 넣은 구간은 그대로 처리한다.
-    pub fn restart(&self) {
-        self.jobs.submit(LabelJob::Reset);
+    #[test]
+    fn speakers_are_counted_for_each_record() {
+        let mut numbers = Numbers::default();
+        assert!(numbers.enter(10, 0));
+        assert_eq!(assigned(&mut numbers, &[1, 2]), [1, 2]);
+        assert!(!numbers.enter(10, 2));
+        assert_eq!(assigned(&mut numbers, &[2]), [2]);
+        assert!(numbers.enter(20, 0));
+        assert_eq!(assigned(&mut numbers, &[1]), [1]);
+    }
+
+    #[test]
+    fn a_number_is_not_given_to_another_person_when_the_model_starts_over() {
+        // 두 명이 말한 기록에 모델을 다시 연 뒤 이어 말한다.
+        let mut numbers = Numbers::default();
+        assert!(numbers.enter(10, 2));
+        assert_eq!(assigned(&mut numbers, &[1, 2]), [3, 4]);
+        numbers.restart();
+        assert_eq!(assigned(&mut numbers, &[1]), [5]);
     }
 }

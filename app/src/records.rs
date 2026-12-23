@@ -6,7 +6,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -16,7 +16,7 @@ use verbatim_core::{
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
     speaker::Cast,
-    state::Segment,
+    state::{Segment, SegmentState},
 };
 use verbatim_engine::error;
 
@@ -104,51 +104,64 @@ impl Records {
     }
 
     /// 확정되었거나 그 뒤에 바뀐 구간을 저장한다. 처음 부르면 기록이 생긴다.
-    pub fn append(&self, record: &Record, segment: &Segment) {
+    pub fn append(&self, record: &Record, segment: &Segment) -> io::Result<()> {
         let path = self.path(record.id);
         let mut text = String::new();
         if !path.exists() {
             text += &head(record);
+        } else if !ends_with_newline(&path)? {
+            // 앞에서 쓰다가 끊긴 줄에 이어 쓰면 이 구간도 읽을 수 없다.
+            text.push('\n');
         }
         text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
         let written =
             File::options().create(true).append(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes()));
-        report(&path, written);
+        report(&path, written)
     }
 
-    /// 받아쓰기를 마친 기록을 처음부터 다시 쓰고 목록과 사용량에 넣는다. 구간이 없으면 지운다.
-    pub fn save(&mut self, record: &Record) {
-        let path = self.path(record.id);
+    /// 받아쓰기를 마친 기록을 처음부터 다시 쓰고 목록과 사용량에 넣는다. 구간이 없으면 지운다. 쓰지 못하면 목록에 넣지 않는다.
+    pub fn save(&mut self, record: &Record) -> io::Result<()> {
         if record.segments.is_empty() {
-            let _ = fs::remove_file(&path);
-            self.kept.remove(&record.id);
+            self.remove(record.id)?;
         } else {
-            self.rewrite(record);
+            self.rewrite(record)?;
         }
+        self.add_usage(record)
+    }
+
+    /// 기록은 남기지 않고 사용량만 더한다.
+    pub fn count(&mut self, record: &Record) -> io::Result<()> {
+        self.remove(record.id)?;
+        self.add_usage(record)
+    }
+
+    fn add_usage(&mut self, record: &Record) -> io::Result<()> {
         let usage = Usage::from(&record.summary());
         self.usage.retain(|u| u.at != record.id && !outdated(u, record.id));
         if usage.audio_ms > 0 {
             self.usage.push(usage);
         }
-        write(&self.dir.join(USAGE), &self.usage);
+        write(&self.dir.join(USAGE), &self.usage)
     }
 
-    /// 기록은 남기지 않고 사용량만 더한다.
-    pub fn count(&mut self, record: &Record) {
-        self.save(record);
-        let _ = fs::remove_file(self.path(record.id));
-        self.kept.remove(&record.id);
+    fn remove(&mut self, id: u64) -> io::Result<()> {
+        let path = self.path(id);
+        report(&path, remove_if_exists(&path))?;
+        self.kept.remove(&id);
+        Ok(())
     }
 
-    fn rewrite(&mut self, record: &Record) {
+    fn rewrite(&mut self, record: &Record) -> io::Result<()> {
         let path = self.path(record.id);
         let mut text = head(record);
         for segment in &record.segments {
             text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
         }
         let new = path.with_extension("tmp");
-        report(&path, fs::write(&new, text).and_then(|()| fs::rename(&new, &path)));
+        let written = fs::write(&new, text).and_then(|()| fs::rename(&new, &path));
+        report(&path, written).inspect_err(|_| drop(fs::remove_file(&new)))?;
         self.keep(record);
+        Ok(())
     }
 
     fn keep(&mut self, record: &Record) {
@@ -156,37 +169,50 @@ impl Records {
         self.kept.insert(record.id, Kept { summary: record.summary(), text: text.to_lowercase() });
     }
 
-    /// 화자에게 이름을 붙인 기록을 돌려준다.
-    pub fn name_speaker(&mut self, id: u64, speaker: i32, name: &str) -> Option<Record> {
-        let mut record = self.load(id)?;
+    /// 화자에게 이름을 붙인 기록을 돌려준다. 목록에 없는 기록이면 `None`.
+    pub fn name_speaker(&mut self, id: u64, speaker: i32, name: &str) -> io::Result<Option<Record>> {
+        let Some(mut record) = self.load(id).filter(|_| self.kept.contains_key(&id)) else { return Ok(None) };
         set_name(&mut record.names, speaker, name);
-        self.rewrite(&record);
-        Some(record)
+        self.rewrite(&record)?;
+        Ok(Some(record))
     }
 
-    pub fn delete(&mut self, id: u64) {
-        if self.kept.remove(&id).is_none() {
-            return;
+    /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다.
+    pub fn delete(&mut self, id: u64) -> io::Result<()> {
+        self.empty_trash();
+        let path = self.path(id);
+        if path.exists() {
+            report(&path, fs::rename(&path, self.trash(id)))?;
+            self.trashed = Some(id);
         }
-        if let Some(old) = self.trashed.replace(id) {
+        self.kept.remove(&id);
+        Ok(())
+    }
+
+    fn empty_trash(&mut self) {
+        if let Some(old) = self.trashed.take() {
             let _ = fs::remove_file(self.trash(old));
         }
-        report(&self.path(id), fs::rename(self.path(id), self.trash(id)));
     }
 
     /// 마지막에 지운 기록을 되돌린다.
-    pub fn restore(&mut self) {
-        let Some(id) = self.trashed.take() else { return };
-        report(&self.path(id), fs::rename(self.trash(id), self.path(id)));
-        if let Some(record) = self.load(id) {
+    pub fn restore(&mut self) -> io::Result<()> {
+        let Some(id) = self.trashed else { return Ok(()) };
+        report(&self.path(id), fs::rename(self.trash(id), self.path(id)))?;
+        self.trashed = None;
+        if let Some(record) = self.load(id).filter(|r| !r.segments.is_empty()) {
             self.keep(&record);
         }
+        Ok(())
     }
 
-    /// 두는 기간이 지난 기록을 지운다. `except`는 지금 받아쓰고 있는 기록. 지운 것이 있으면 true.
-    pub fn expire(&mut self, keep: Keep, now: u64, except: Option<u64>) -> bool {
+    /// 두는 기간이 지난 기록을 지운다. `except`는 아직 받아쓰고 있는 기록. 목록에서 지운 것이 있으면 true.
+    pub fn expire(&mut self, keep: Keep, now: u64, except: &[u64]) -> bool {
+        if self.trashed.is_some_and(|id| keep.expired(id, now)) {
+            self.empty_trash();
+        }
         let old: Vec<u64> =
-            self.kept.keys().copied().filter(|&id| keep.expired(id, now) && Some(id) != except).collect();
+            self.kept.keys().copied().filter(|id| keep.expired(*id, now) && !except.contains(id)).collect();
         for id in &old {
             let _ = fs::remove_file(self.path(*id));
             self.kept.remove(id);
@@ -194,25 +220,25 @@ impl Records {
         !old.is_empty()
     }
 
-    pub fn clear(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
-        report(&self.folder, fs::create_dir_all(&self.folder));
+    pub fn clear(&mut self) -> io::Result<()> {
+        let removed = fs::remove_dir_all(&self.folder);
+        report(&self.folder, removed.and_then(|()| fs::create_dir_all(&self.folder)))?;
         self.kept.clear();
         self.trashed = None;
         self.usage.clear();
-        write(&self.dir.join(USAGE), &self.usage);
+        write(&self.dir.join(USAGE), &self.usage)
     }
 
     /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
-    pub fn save_word(&mut self, word: Option<&str>, entry: Entry) {
+    pub fn save_word(&mut self, word: Option<&str>, entry: Entry) -> io::Result<()> {
         self.dictionary.retain(|e| Some(e.word.as_str()) != word && e.word != entry.word);
         self.dictionary.insert(0, entry);
-        write(&self.dir.join(DICTIONARY), &self.dictionary);
+        write(&self.dir.join(DICTIONARY), &self.dictionary)
     }
 
-    pub fn delete_word(&mut self, word: &str) {
+    pub fn delete_word(&mut self, word: &str) -> io::Result<()> {
         self.dictionary.retain(|e| e.word != word);
-        write(&self.dir.join(DICTIONARY), &self.dictionary);
+        write(&self.dir.join(DICTIONARY), &self.dictionary)
     }
 
     fn path(&self, id: u64) -> PathBuf {
@@ -240,26 +266,48 @@ fn line(line: &Line) -> String {
     serde_json::to_string(line).expect("the value has only string keys") + "\n"
 }
 
-/// 쓰는 도중에 끊긴 마지막 줄은 버린다.
+fn ends_with_newline(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    Ok(last == *b"\n")
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// 기록에 남길 구간만 읽는다. 결과를 기다리던 구간은 앱이 끝나면 더 채워지지 않는다.
+///
+/// 쓰는 도중에 끊긴 줄은 버린다. 글자의 중간에서도 끊길 수 있으므로 줄로 나눈 뒤에 해석한다.
 fn parse(path: &Path) -> Option<Record> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut record = Record::default();
-    for line in text.lines().filter_map(|line| serde_json::from_str(line).ok()) {
+    let bytes = fs::read(path).ok()?;
+    let id = path.file_stem()?.to_str()?.parse().ok()?;
+    let mut record = Record { id, ..Record::default() };
+    for line in bytes.split(|&byte| byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()) {
         match line {
-            Line::Head { id, source, names } => (record.id, record.source, record.names) = (id, source, names),
+            Line::Head { source, names, .. } => (record.source, record.names) = (source, names),
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = segment.into_owned(),
                 None => record.segments.push(segment.into_owned()),
             },
         }
     }
-    (record.id > 0).then_some(record)
+    record.segments.retain(|s| s.state == SegmentState::Done);
+    record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
+    Some(record)
 }
 
-fn report(path: &Path, result: io::Result<()>) {
-    if let Err(e) = result {
-        error!("Verbatim", "could not write {}: {e}", path.display());
-    }
+/// 실패했으면 로그를 남긴다. 사용자에게는 부른 쪽이 알린다.
+fn report(path: &Path, result: io::Result<()>) -> io::Result<()> {
+    result.inspect_err(|e| error!("Verbatim", "could not write {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -286,11 +334,12 @@ mod tests {
     fn a_record_survives_even_if_the_app_ends_while_writing() {
         let dir = tempdir().unwrap();
         let records = Records::open(dir.path());
+        let append = |head: &Record, segment: Segment| records.append(head, &segment).unwrap();
         let head = Record { id: 100, source: Source::Keyboard, ..Record::default() };
-        records.append(&head, &segment(0, "하나"));
-        records.append(&head, &segment(1, "두"));
+        append(&head, segment(0, "하나"));
+        append(&head, segment(1, "두"));
         // 나중에 바뀐 구간은 뒤의 줄이 맞다.
-        records.append(&head, &segment(1, "둘"));
+        append(&head, segment(1, "둘"));
         let path = dir.path().join("records/100.jsonl");
         let text = fs::read_to_string(&path).unwrap() + "{\"segment\":{\"id\":2,";
         fs::write(&path, text).unwrap();
@@ -322,14 +371,58 @@ mod tests {
     }
 
     #[test]
+    fn a_line_cut_inside_a_letter_does_not_hide_the_others() {
+        let dir = tempdir().unwrap();
+        let head = Record { id: 100, source: Source::Keyboard, ..Record::default() };
+        let records = Records::open(dir.path());
+        records.append(&head, &segment(0, "하나")).unwrap();
+        records.append(&head, &segment(1, "둘")).unwrap();
+        // 저장 공간이 모자라 "둘"의 첫 바이트까지만 쓴 파일.
+        let path = dir.path().join("records/100.jsonl");
+        let mut bytes = fs::read(&path).unwrap();
+        let letter = bytes.windows(3).rposition(|bytes| bytes == "둘".as_bytes()).unwrap();
+        bytes.truncate(letter + 1);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(Records::open(dir.path()).summaries()[0].preview, "하나");
+
+        // 끊긴 줄 뒤에 덧붙인 구간도 읽는다.
+        records.append(&head, &segment(2, "셋")).unwrap();
+        assert_eq!(Records::open(dir.path()).summaries()[0].preview, "하나 셋");
+    }
+
+    #[test]
+    fn segments_that_were_never_finished_are_left_out() {
+        let dir = tempdir().unwrap();
+        let records = Records::open(dir.path());
+        let (noise, talk) = (Record { id: 1, ..Record::default() }, Record { id: 2, ..Record::default() });
+        records.append(&noise, &Segment { state: SegmentState::Empty, ..Segment::default() }).unwrap();
+        records.append(&talk, &Segment { labeling: true, aligning: true, ..segment(0, "글") }).unwrap();
+        let records = Records::open(dir.path());
+        assert_eq!(ids(&records), [2]);
+        assert_eq!(records.load(2).unwrap().segments, [segment(0, "글")]);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_is_not_listed() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let blocked = dir.path().join("records/1.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(records.save(&record(1, &["글"])).is_err() && ids(&records).is_empty());
+        fs::remove_dir(&blocked).unwrap();
+        records.save(&record(1, &["글"])).unwrap();
+        assert_eq!(ids(&records), [1]);
+    }
+
+    #[test]
     fn usage_stays_when_records_are_deleted_or_not_kept() {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
-        records.save(&record(1, &["하나"]));
-        records.save(&record(1, &["하나", "둘"]));
-        records.count(&record(2, &["셋"]));
+        records.save(&record(1, &["하나"])).unwrap();
+        records.save(&record(1, &["하나", "둘"])).unwrap();
+        records.count(&record(2, &["셋"])).unwrap();
         assert_eq!(ids(&records), [1]);
-        records.delete(1);
+        records.delete(1).unwrap();
         let records = Records::open(dir.path());
         assert!(records.summaries().is_empty());
         assert_eq!(records.usage.iter().map(|u| (u.at, u.audio_ms)).collect::<Vec<_>>(), [(1, 2000), (2, 1000)]);
@@ -340,15 +433,15 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
         for id in 1..=3 {
-            records.save(&record(id, &["글"]));
+            records.save(&record(id, &["글"])).unwrap();
         }
-        records.delete(1);
-        records.delete(2);
-        records.restore();
-        records.restore();
+        records.delete(1).unwrap();
+        records.delete(2).unwrap();
+        records.restore().unwrap();
+        records.restore().unwrap();
         assert_eq!(ids(&records), [3, 2]);
         // 되돌리지 않은 기록의 파일은 남지 않는다.
-        records.delete(3);
+        records.delete(3).unwrap();
         drop(records);
         assert_eq!(ids(&Records::open(dir.path())), [2]);
         assert_eq!(fs::read_dir(dir.path().join("records")).unwrap().count(), 1);
@@ -359,17 +452,21 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
         let day = 24 * 60 * 60 * 1000;
-        records.save(&record(day, &["회의는 세 시"]));
-        records.save(&record(9 * day, &["Hexagon NPU"]));
+        records.save(&record(day, &["회의는 세 시"])).unwrap();
+        records.save(&record(9 * day, &["Hexagon NPU"])).unwrap();
         assert_eq!(
             (records.search("hexagon"), records.search("회의"), records.search("없음")),
             (vec![9 * day], vec![day], vec![])
         );
-        assert!(!records.expire(Keep::Forever, 10 * day, None));
-        assert!(!records.expire(Keep::Week, 10 * day, Some(day)));
-        assert!(records.expire(Keep::Week, 10 * day, None));
+        assert!(!records.expire(Keep::Forever, 10 * day, &[]));
+        assert!(!records.expire(Keep::Week, 10 * day, &[day]));
+        assert!(records.expire(Keep::Week, 10 * day, &[]));
         assert_eq!(ids(&records), [9 * day]);
-        records.clear();
+        // 되돌릴 수 있게 남겨 둔 파일도 기간이 지나면 지운다.
+        records.delete(9 * day).unwrap();
+        assert!(!records.expire(Keep::Never, 10 * day, &[]));
+        assert_eq!(fs::read_dir(dir.path().join("records")).unwrap().count(), 0);
+        records.clear().unwrap();
         assert!(records.usage.is_empty() && Records::open(dir.path()).summaries().is_empty());
     }
 
@@ -377,18 +474,19 @@ mod tests {
     fn speakers_and_words_can_be_renamed() {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
-        records.save(&record(1, &["글"]));
-        assert_eq!(records.name_speaker(1, 2, " 민지 ").unwrap().names, [(2, "민지".to_owned())]);
-        assert!(records.name_speaker(1, 2, "").unwrap().names.is_empty());
+        records.save(&record(1, &["글"])).unwrap();
+        let mut names = |name| records.name_speaker(1, 2, name).unwrap().unwrap().names;
+        assert_eq!(names(" 민지 "), [(2, "민지".to_owned())]);
+        assert!(names("").is_empty());
 
         let entry = |word: &str| Entry { word: word.to_owned(), heard: Vec::new() };
-        records.save_word(None, entry("하나"));
-        records.save_word(None, entry("둘"));
-        records.save_word(Some("하나"), entry("셋"));
-        records.save_word(None, entry("둘"));
+        records.save_word(None, entry("하나")).unwrap();
+        records.save_word(None, entry("둘")).unwrap();
+        records.save_word(Some("하나"), entry("셋")).unwrap();
+        records.save_word(None, entry("둘")).unwrap();
         let words = |records: &Records| records.dictionary.iter().map(|e| e.word.clone()).collect::<Vec<_>>();
         assert_eq!(words(&records), ["둘", "셋"]);
-        records.delete_word("둘");
+        records.delete_word("둘").unwrap();
         assert_eq!(words(&Records::open(dir.path())), ["셋"]);
     }
 }

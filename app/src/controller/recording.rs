@@ -8,13 +8,7 @@ use std::{
     thread::JoinHandle,
 };
 
-use verbatim_core::{
-    dictionary, fmt, polish,
-    record::Source,
-    settings::Settings,
-    speaker::Word,
-    state::{SegmentState, State},
-};
+use verbatim_core::{dictionary, fmt, polish, record::Source, settings::Settings, speaker::Word, state::SegmentState};
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
     error,
@@ -112,11 +106,11 @@ impl Controller {
         }
     }
 
-    /// 녹음을 멈추고 마지막 구간을 전사 대기열에 넣을 때까지 기다린다.
-    pub(super) fn finish_recording(&self) {
-        let recording = self.recording.lock().unwrap().take();
-        if let Some(recording) = recording {
-            recording.finish();
+    /// 음성 키보드로 받아쓰고 있으면 멈춘다. 앱에서 하는 받아쓰기는 그대로 둔다.
+    pub fn stop_typing(&self) {
+        let recording = self.recording.lock().unwrap();
+        if let Some(recording) = recording.as_ref().filter(|_| self.view.read(|s| s.recording && s.typing())) {
+            recording.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -130,7 +124,10 @@ impl Controller {
             self.view.notice("모델이 준비되지 않았습니다");
             return false;
         }
-        if current.as_ref().is_some_and(|recording| !recording.thread.is_finished()) {
+        if let Some(recording) = current.take_if(|recording| recording.thread.is_finished() || !self.listening()) {
+            // 녹음은 끝났고 스레드가 곧 끝난다. 여기에서 거절하면 멈추자마자 누른 것이 무시된다.
+            recording.finish();
+        } else if current.is_some() {
             return false;
         }
         self.begin(take.resume, take.source, take.saved, self.next_segment.load(Ordering::Relaxed));
@@ -140,12 +137,13 @@ impl Controller {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {
-            if let Err(e) = self.dictate(open, &stopped) {
+            if let Err(e) = self.dictate(open, take.source, &stopped) {
                 error!("Verbatim", "audio input failed: {e}");
                 self.view.notice(e);
             }
+            // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
+            self.end();
             self.view.update(|s| (s.recording, s.replaying) = (false, false));
-            self.save_finished();
         });
         *current = Some(Recording { stop, thread });
         true
@@ -155,17 +153,19 @@ impl Controller {
     fn dictate<S: AudioSource>(
         &self,
         open: impl FnOnce() -> Result<S, String>,
+        kind: Source,
         stop: &AtomicBool,
     ) -> Result<(), String> {
         let mut source = open()?;
         let engine = self.engine.read().unwrap();
         let engine = engine.as_ref().ok_or("모델이 준비되지 않았습니다")?;
         let mut vad = engine.vad.lock().unwrap();
+        let typing = kind == Source::Keyboard;
         let wishes = || {
             let settings = self.view.settings();
             // 화면이 가려져 있으면 중간 결과를 볼 사람이 없다.
             let partials = settings.partials && self.view.visible();
-            Wishes { partials, options: self.options(settings) }
+            Wishes { partials, options: self.options(settings, typing) }
         };
         let vad_config = self.view.settings().vad_config();
         let first_id = self.next_segment.load(Ordering::Relaxed);
@@ -195,7 +195,7 @@ impl Controller {
                 s.state = SegmentState::Queued;
                 s.audio_ms = audio_ms;
             }),
-            SessionEvent::Discarded(id) => self.view.drop_segment(id),
+            SessionEvent::Discarded(id) => self.drop_segment(id),
         }
     }
 
@@ -211,7 +211,7 @@ impl Controller {
                     self.loggable(&result.text)
                 );
                 let (text, _) = self.refine(result.text, Vec::new());
-                self.view.edit_segment(id, |s| {
+                self.edit(id, |s| {
                     // 이미 확정된 구간의 늦은 중간 결과는 버린다.
                     if s.pending() {
                         // 말이 끝나지 않은 음성에도 모델이 마침표를 붙이므로 중간 결과에서는 뗀다.
@@ -252,10 +252,12 @@ impl Controller {
             self.view.notice(format!("전사하지 못한 구간이 있습니다: {}", note.unwrap_or_default()));
         }
         let done = state == SegmentState::Done;
-        let (settings, typing) = self.view.read(|s| (s.settings.clone(), s.typing()));
+        let settings = self.view.settings();
         let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
+        // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
+        let Some(owner) = self.owner(id) else { return };
         // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
-        let done_here = done && !typing;
+        let done_here = done && owner.source != Source::Keyboard;
         // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
         let wants_words = done_here && settings.word_timestamps && !has_words;
         let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
@@ -270,13 +272,9 @@ impl Controller {
             (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
         });
         let memory_bytes = platform::rss_bytes();
-        self.view.update(|s| {
-            s.total_audio_ms += audio_ms;
-            s.total_wall_ms += wall_ms;
-            s.memory_bytes = memory_bytes;
-        });
+        self.view.update(|s| s.memory_bytes = memory_bytes);
         if let Some(labeler) = labeler {
-            labeler.submit(id, pcm.clone());
+            labeler.submit(id, pcm.clone(), owner.record, owner.speakers);
         }
         if let Some(aligner) = aligner {
             aligner.submit(id, pcm, settings.language, text);
@@ -305,10 +303,10 @@ impl Controller {
     }
 
     /// 지금 설정과 사전으로 전사를 요청하는 값.
-    fn options(&self, settings: Settings) -> AsrOptions {
+    fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
         let Settings { language, clean, word_timestamps, .. } = settings;
-        AsrOptions { language, clean, words: word_timestamps && !self.view.read(State::typing), vocabulary }
+        AsrOptions { language, clean, words: word_timestamps && !typing, vocabulary }
     }
 
     /// 로그에 적을 글. 사용자가 말한 글은 적지 않고 시험용 음성의 글만 적는다.
@@ -340,5 +338,40 @@ impl Controller {
     /// 화자 구분 모델이 열려 있는지 여부.
     pub fn labels_speakers(&self) -> bool {
         self.labeler.read().unwrap().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{thread, time::Duration};
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::platform::Dirs;
+
+    #[test]
+    fn closing_the_keyboard_stops_only_what_it_started() {
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, external) = (folder("files"), folder("external"));
+        let dirs = Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
+        let controller = Controller::start(dirs, "1.0.0");
+        for (source, stopped) in [(Source::App, false), (Source::Keyboard, true)] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let signal = stop.clone();
+            let thread = spawn("test", move || {
+                while !signal.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+            *controller.recording.lock().unwrap() = Some(Recording { stop: stop.clone(), thread });
+            controller.begin(false, source, true, 0);
+            controller.view.update(|s| s.recording = true);
+            controller.stop_typing();
+            assert_eq!(stop.load(Ordering::Relaxed), stopped);
+            controller.discard();
+            controller.view.update(|s| s.recording = false);
+        }
     }
 }

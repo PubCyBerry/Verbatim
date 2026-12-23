@@ -53,7 +53,8 @@ enum Kind {
 struct Queue {
     finals: VecDeque<Job>,
     partial: Option<Job>,
-    running: Option<Kind>,
+    /// 실행 중인 작업의 종류와 구간 번호.
+    running: Option<(Kind, i32)>,
     /// 실행 중인 작업의 결과를 버릴지 여부.
     discard: bool,
     closed: bool,
@@ -65,7 +66,7 @@ struct Queue {
 
 impl Queue {
     fn pending(&self) -> usize {
-        self.finals.len() + usize::from(self.running == Some(Kind::Final))
+        self.finals.len() + usize::from(matches!(self.running, Some((Kind::Final, _))))
     }
 }
 
@@ -128,7 +129,7 @@ impl AsrWorker {
         let mut queue = self.shared.lock();
         queue.finals.push_back(Job { id, pcm, options, kind: Kind::Final, submitted: Instant::now() });
         queue.partial = None;
-        if queue.running == Some(Kind::Partial) {
+        if matches!(queue.running, Some((Kind::Partial, _))) {
             self.shared.abort.set(true);
         }
         self.shared.wake.notify_one();
@@ -185,19 +186,19 @@ impl AsrWorker {
         self.shared.lock().max_final_latency_ms
     }
 
-    /// 대기 중인 작업을 모두 버리고 실행 중인 작업을 중단한다. 버려진 작업의 결과는 전달하지 않는다.
-    pub fn cancel_all(&self) {
+    /// 번호가 `cancelled`에 맞는 구간의 작업을 버리고, 실행 중이면 중단한다. 버린 작업의 결과는 전달하지 않는다.
+    pub fn cancel(&self, cancelled: impl Fn(i32) -> bool) {
         let mut queue = self.shared.lock();
-        self.shared.clear(&mut queue);
+        self.shared.discard(&mut queue, cancelled);
         self.shared.notify_pending(&queue);
     }
 }
 
 impl Shared {
-    fn clear(&self, queue: &mut Queue) {
-        queue.finals.clear();
-        queue.partial = None;
-        if queue.running.is_some() {
+    fn discard(&self, queue: &mut Queue, cancelled: impl Fn(i32) -> bool) {
+        queue.finals.retain(|job| !cancelled(job.id));
+        queue.partial.take_if(|job| cancelled(job.id));
+        if queue.running.is_some_and(|(_, id)| cancelled(id)) {
             queue.discard = true;
             self.abort.set(true);
         }
@@ -211,7 +212,7 @@ impl Shared {
                 return None;
             }
             if let Some(job) = queue.finals.pop_front().or_else(|| queue.partial.take()) {
-                queue.running = Some(job.kind);
+                queue.running = Some((job.kind, job.id));
                 queue.discard = false;
                 // running을 바꾸는 lock 안에서 신호를 꺼야, 그 직전에 partial을 중단하려던 신호가 final을 중단시키지 않는다.
                 self.abort.set(false);
@@ -260,7 +261,7 @@ impl Drop for AsrWorker {
         {
             let mut queue = self.shared.lock();
             queue.closed = true;
-            self.shared.clear(&mut queue);
+            self.shared.discard(&mut queue, |_| true);
             self.shared.wake.notify_one();
         }
         if let Some(thread) = self.thread.take() {
@@ -382,7 +383,7 @@ mod tests {
         f.worker.submit_final(1, pcm(10), AsrOptions::default());
         f.worker.submit_final(2, pcm(20), AsrOptions::default());
         assert_eq!(f.wait_started(), 10);
-        f.worker.cancel_all();
+        f.worker.cancel(|_| true);
         assert_eq!([f.event(), f.event(), f.event()], ["pending 1", "pending 2", "pending 1"]);
         assert_eq!(f.event(), "pending 0");
         // 취소한 뒤에 넣은 작업은 정상적으로 실행된다.
@@ -391,6 +392,33 @@ mod tests {
         assert_eq!(f.wait_started(), 30);
         f.finish();
         assert_eq!(f.event(), "final 3 text 30");
+    }
+
+    #[test]
+    fn cancelling_some_segments_leaves_the_others() {
+        let f = Fixture::new(false);
+        for id in 1..=3 {
+            f.worker.submit_final(id, pcm(id as usize * 10), AsrOptions::default());
+        }
+        assert_eq!(f.wait_started(), 10);
+        // 앞서 말한 1은 계속 실행하고 기다리던 2만 버린다.
+        f.worker.cancel(|id| id == 2);
+        f.finish();
+        assert_eq!(f.wait_started(), 30);
+        // 실행 중인 구간도 버릴 수 있다.
+        f.worker.cancel(|id| id == 3);
+        while !f.worker.is_idle() {
+            thread::yield_now();
+        }
+        let results: Vec<String> = f
+            .events
+            .try_iter()
+            .filter_map(|e| match e {
+                AsrEvent::Final { id, .. } => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, ["1"]);
     }
 
     #[test]
