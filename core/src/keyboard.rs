@@ -74,6 +74,26 @@ pub struct Field {
     /// 여러 줄을 적을 수 있는지 여부.
     pub lines: bool,
     pub style: Style,
+    /// 글의 마지막 마침표를 넣지 않을 대화 앱인지 여부.
+    pub chat: bool,
+}
+
+/// 대화 앱의 패키지. 입력란의 종류(`inputType`)는 앱마다 다르게 채워, 대화하는 칸인지 알 수 없다.
+const CHATS: [&str; 9] = [
+    "com.kakao.talk",
+    "com.samsung.android.messaging",
+    "com.google.android.apps.messaging",
+    "jp.naver.line.android",
+    "org.telegram.messenger",
+    "com.whatsapp",
+    "com.discord",
+    "com.Slack",
+    "com.instagram.android",
+];
+
+/// `package`가 대화 앱인지 여부.
+pub fn is_chat(package: &str) -> bool {
+    CHATS.contains(&package)
 }
 
 impl Field {
@@ -113,7 +133,13 @@ impl Field {
             kind if class == TEXT && EMAILS.contains(&kind) => Style::Email,
             _ => Style::Prose,
         };
-        Self { secret: password || ime_options & NO_LEARNING != 0, phrase: password || short, lines, style }
+        Self {
+            secret: password || ime_options & NO_LEARNING != 0,
+            phrase: password || short,
+            lines,
+            style,
+            chat: false,
+        }
     }
 }
 
@@ -182,6 +208,9 @@ pub struct Typing {
     /// 글 다듬기가 목록으로 나눌 수 있는 입력란인지 여부.
     lines: bool,
     style: Style,
+    chat: bool,
+    /// 대화 앱이라 넣지 않은 끝 마침표. 이어서 말하면 그 앞에 넣는다.
+    held: Option<char>,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
     /// 마지막으로 넣은 구간의 번호.
@@ -218,6 +247,15 @@ fn is_after(before: &str, shown: &str, origin: Option<char>) -> bool {
     }
 }
 
+/// 글의 끝에 있는 마침표. 말줄임표와 `p.m.` 같은 약어의 마침표는 그 말의 일부이므로 `None`이다.
+fn final_stop(text: &str) -> Option<char> {
+    let stop = text.chars().last().filter(|last| matches!(last, '.' | '。'))?;
+    let rest = &text[..text.len() - stop.len_utf8()];
+    let word = rest.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let short = word.contains('.') && word.split('.').all(|part| part.chars().count() == 1);
+    (!rest.is_empty() && !rest.ends_with(['.', '。']) && !short).then_some(stop)
+}
+
 impl Typing {
     /// `around`는 입력란에서 커서의 앞뒤에 있는 글, `first`는 이번 받아쓰기의 첫 구간이 받을 번호다.
     ///
@@ -225,8 +263,28 @@ impl Typing {
     pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
         let around = around.into();
         let origin = around.before.chars().last();
-        let Field { phrase, lines, style, .. } = field;
-        Self { around, origin, phrase, lines: lines && !phrase, style, last: Some(first - 1), ..Self::default() }
+        let Field { phrase, lines, style, chat, .. } = field;
+        let lines = lines && !phrase;
+        Self { around, origin, phrase, lines, style, chat, last: Some(first - 1), ..Self::default() }
+    }
+
+    /// 앞의 받아쓰기에서 넣지 않은 끝 마침표를 이어받는다. `held`는 앞의 [`Self::held`]다.
+    pub fn resume(self, held: Option<char>) -> Self {
+        Self { held, ..self }
+    }
+
+    /// 커서 앞의 글이 `before`일 때, 이어서 말한 글의 앞에 넣을 마침표.
+    ///
+    /// 커서를 옮겼거나 글을 보내 비워졌으면 `None`이다. 그 자리에 넣으면 상관없는 글에 마침표가 찍힌다.
+    pub fn held(&self, before: &str) -> Option<char> {
+        let whole = before.encode_utf16().count() < BEFORE;
+        let known = &self.around.before;
+        self.held.filter(|_| before.ends_with(known) || !whole && known.ends_with(before))
+    }
+
+    /// 넣지 않은 끝 마침표가 있는지 여부.
+    pub fn holds(&self) -> bool {
+        self.held.is_some()
     }
 
     /// 앱이 받아쓰던 칸을 다시 열었다. [`Site::stays`]일 때만 부른다. `next`는 다음에 열릴 구간의 번호다.
@@ -234,7 +292,8 @@ impl Typing {
     /// 값이 모두 같은 다른 칸일 수도 있다. 넣은 글이 커서 앞에 그대로 있지 않으면 그때까지 말하던 구간은 더 넣지 않고, 다음에 말하는
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
-        (self.phrase, self.lines, self.style) = (field.phrase, field.lines && !field.phrase, field.style);
+        (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
+        (self.style, self.chat) = (field.style, field.chat);
         let composed = self.composed.clone();
         let (typed, origin) = (self.typed.clone(), self.origin);
         let shown = format!("{typed}{composed}");
@@ -375,6 +434,7 @@ impl Typing {
         let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
         self.last = self.last.max(shown);
         self.waiting.clear();
+        self.held = None;
         let text = std::mem::take(&mut self.composed);
         let loose = std::mem::take(&mut self.loose);
         if text.is_empty() {
@@ -410,6 +470,7 @@ impl Typing {
         self.around = around.into();
         self.origin = self.around.before.chars().last();
         self.typed.clear();
+        self.held = None;
     }
 
     /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
@@ -419,7 +480,7 @@ impl Typing {
         self.waiting.clear();
         self.typed.clear();
         self.composed.clear();
-        self.loose = false;
+        (self.loose, self.held) = (false, None);
     }
 
     /// 커서의 바로 앞에 이어져 있는, 이번에 말해서 넣은 확정된 글. 손으로 글을 치면 그 뒤에 말한 것만 남는다.
@@ -436,22 +497,30 @@ impl Typing {
         // 커서 앞에 이어져 있는, 말해서 넣은 글.
         let mut said = self.typed.clone();
         let end = self.waiting.len();
+        let mut held = self.held;
+        // 넣을 글과, 그 뒤에 남는 넣지 않은 마침표.
         let mut texts = Vec::new();
         for (i, w) in self.waiting.iter().enumerate() {
             let text = match w.id {
-                None => w.text.clone(),
+                None => {
+                    // 손으로 이어 쳤으면 거기에서 문장이 끝난 것이 아니다.
+                    held = held.filter(|_| w.text.is_empty());
+                    w.text.clone()
+                }
                 Some(_) => {
                     let marked = self.waiting.get(i + 1).is_some_and(|next| next.id.is_none() && is_mark(&next.text));
                     let text = if marked { w.text.trim_end_matches(STOPS) } else { &w.text };
                     let last = w.done && i + 1 == end;
-                    match refine::after_list(&said, text).filter(|_| self.lines) {
-                        // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다.
-                        Some(text) => {
-                            around.push("\n");
-                            format!("\n{}", self.fit(&text, &around, last))
-                        }
-                        None => self.fit(text, &around, last),
+                    let mut lead = held.map(String::from).unwrap_or_default();
+                    // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다.
+                    let listed = refine::after_list(&said, text).filter(|_| self.lines);
+                    if listed.is_some() {
+                        lead.push('\n');
                     }
+                    let (text, stop) = self.fit(listed.as_deref().unwrap_or(text), &around, &lead, last);
+                    // 넣은 글이 없으면 앞의 마침표를 그대로 기억한다.
+                    held = if text.is_empty() { held } else { stop };
+                    text
                 }
             };
             around.push(&text);
@@ -460,11 +529,12 @@ impl Typing {
             } else {
                 said.clear();
             }
-            texts.push(text);
+            texts.push((text, held));
         }
-        let rest = texts.split_off(done).concat();
-        for (w, text) in self.waiting.drain(..done).zip(texts) {
+        let rest: String = texts.split_off(done).into_iter().map(|(text, _)| text).collect();
+        for (w, (text, held)) in self.waiting.drain(..done).zip(texts) {
             self.last = w.id.or(self.last);
+            self.held = held;
             if let Some(last) = text.chars().last() {
                 self.around.push(&text);
                 self.composed.clear();
@@ -496,10 +566,20 @@ impl Typing {
         edits
     }
 
-    /// 앞뒤의 글에 맞춘 글. `last`는 뒤에 이어지는 글이 커서 뒤의 글뿐이고 더 바뀌지 않는지 여부다.
-    fn fit(&self, text: &str, around: &Around, last: bool) -> String {
+    /// 앞뒤의 글에 맞춘 글과, 넣지 않은 끝 마침표. `lead`는 이 글의 앞에 함께 넣을, 앞의 글에서 넣지 않은 마침표와 줄바꿈이다.
+    ///
+    /// `last`는 뒤에 이어지는 글이 커서 뒤의 글뿐이고 더 바뀌지 않는지 여부다.
+    fn fit(&self, text: &str, around: &Around, lead: &str, last: bool) -> (String, Option<char>) {
         let text = if self.phrase { text.trim_end_matches(['.', '。']) } else { text };
-        spacing::fit(text, &around.before, &around.after, self.style, last)
+        let fitted = spacing::fit(text, &format!("{}{lead}", around.before), &around.after, self.style, last);
+        if fitted.is_empty() {
+            return (fitted, None);
+        }
+        let mut text = format!("{lead}{fitted}");
+        // 뒤에 글이 있으면 글의 마지막 마침표가 아니다.
+        let stop = if self.chat && around.after.trim().is_empty() { final_stop(&text) } else { None };
+        text.truncate(text.len() - stop.map_or(0, char::len_utf8));
+        (text, stop)
     }
 }
 
@@ -522,7 +602,7 @@ mod tests {
 
     use SegmentState::{Done, Empty, Listening, Queued};
 
-    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true, style: Style::Prose };
+    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true, style: Style::Prose, chat: false };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
@@ -898,6 +978,122 @@ mod tests {
         assert_eq!(typing.settle(), [commit("내일 봐")]);
         assert_eq!(typing.update(&segment(0, Done, "내일 봐요.")), []);
         assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+    }
+
+    /// 입력란의 글과 밑줄 친 글의 시작에 `edits`를 적용한다.
+    fn apply(field: &mut (String, Option<usize>), edits: Vec<Edit>) {
+        for edit in edits {
+            let (text, composing) = field;
+            match edit {
+                Edit::Commit(new) | Edit::Compose(new) if new.is_empty() && composing.is_none() => {}
+                Edit::Commit(new) => {
+                    text.truncate(composing.take().unwrap_or(text.len()));
+                    *text += &new;
+                }
+                Edit::Compose(new) => {
+                    let start = composing.unwrap_or(text.len());
+                    text.truncate(start);
+                    *text += &new;
+                    *composing = (!new.is_empty()).then_some(start);
+                }
+                Edit::Settle => *composing = None,
+                Edit::Remove(old) | Edit::Retake(old) => {
+                    let left = text.strip_suffix(&old).expect("the text is there").len();
+                    text.truncate(left);
+                }
+            }
+        }
+    }
+
+    const CHAT: Field = Field { chat: true, ..SENTENCE };
+
+    /// `|`가 커서인 대화 앱의 글에 차례로 말한 결과. 중간 결과도 거친다.
+    fn chat(field: &str, said: &[&str]) -> String {
+        let (before, after) = field.split_once('|').unwrap();
+        let around = Around { before: before.to_owned(), after: after.to_owned() };
+        let mut typing = Typing::new(around, CHAT, 0);
+        let mut field = (before.to_owned(), None);
+        for (id, text) in said.iter().enumerate() {
+            let id = id as i32;
+            apply(&mut field, typing.update(&segment(id, Listening, text.trim_end_matches('.'))));
+            apply(&mut field, typing.update(&segment(id, Done, text)));
+        }
+        field.0 + after
+    }
+
+    #[test]
+    fn a_message_does_not_end_with_a_full_stop() {
+        assert_eq!(chat("|", &["오늘 못 가요."]), "오늘 못 가요");
+        assert_eq!(chat("|", &["오늘 못 가요.", "내일 봐요."]), "오늘 못 가요. 내일 봐요");
+        assert_eq!(chat("|", &["하나.", "둘.", "셋."]), "하나. 둘. 셋");
+        assert_eq!(chat("|", &["오늘 가요. 내일도 가요."]), "오늘 가요. 내일도 가요");
+        assert_eq!(chat("네.|", &["좋아요."]), "네. 좋아요");
+        assert_eq!(chat("|", &["行きます。", "明日。"]), "行きます。明日");
+        // 마침표가 아닌 것과, 말의 일부인 마침표는 그대로 둔다.
+        for text in ["갈까요?", "좋아요!", "음...", "At 5 p.m."] {
+            assert_eq!(chat("|", &[text]), text);
+        }
+        assert_eq!(chat("|", &["갈까요?", "네."]), "갈까요? 네");
+        // 뒤에 글이 있으면 글의 마지막이 아니다.
+        assert_eq!(chat("|내일 봐요", &["오늘 못 가요."]), "오늘 못 가요. 내일 봐요");
+        assert_eq!(chat("|\n", &["오늘 못 가요."]), "오늘 못 가요\n");
+        // 목록 뒤에 이어 말한 글은 마침표를 빼도 새 줄에서 시작한다.
+        assert_eq!(
+            chat("|", &["할 일은 둘이야.\n1. 청소\n2. 빨래", "내일 봐요."]),
+            "할 일은 둘이야.\n1. 청소\n2. 빨래\n내일 봐요"
+        );
+        // 다른 앱에서는 마침표를 넣는다.
+        let mut typing = Typing::new(None, SENTENCE, 0);
+        assert_eq!(typing.update(&segment(0, Done, "오늘 못 가요.")), [commit("오늘 못 가요.")]);
+        assert!(!typing.holds());
+        assert!(is_chat("com.kakao.talk") && !is_chat("com.google.android.gm"));
+    }
+
+    #[test]
+    fn a_held_full_stop_goes_only_where_it_was_left_out() {
+        let said = |id, text: &str| segment(id, Done, text);
+        let start = || {
+            let mut typing = Typing::new(None, CHAT, 0);
+            typing.update(&said(0, "오늘 못 가요."));
+            typing
+        };
+        // 말한 것이 간투어뿐이면 마침표도 넣지 않는다.
+        let mut typing = start();
+        assert_eq!(typing.update(&segment(1, Queued, "음")), [compose(". 음")]);
+        assert_eq!(typing.update(&segment(1, Empty, "")), [compose("")]);
+        assert_eq!(typing.update(&said(2, "내일 봐요.")), [commit(". 내일 봐요")]);
+        // 손으로 문장 부호나 글을 이어 치면 그것이 마침표를 대신한다.
+        for (mark, next) in [("?", " 네"), (".", " 네"), ("ㅋㅋ", " 네"), (" ", "네")] {
+            let mut typing = start();
+            assert_eq!(typing.hand(mark, true), [commit(mark)]);
+            assert_eq!(typing.update(&said(1, "네.")), [commit(next)], "{mark}");
+        }
+        let mut typing = Typing::new(None, CHAT, 0);
+        typing.update(&segment(0, Queued, "오늘 못 가요"));
+        typing.hand("ㅋㅋ", true);
+        assert_eq!(typing.update(&said(0, "오늘 못 가요.")), [commit("오늘 못 가요"), commit("ㅋㅋ")]);
+        assert_eq!(typing.update(&said(1, "네.")), [commit(" 네")]);
+        // 커서를 옮겼거나, 글을 보내 비워졌거나, 다른 글이 있다.
+        for before in ["", "오늘", "오늘 못 가요 ", "안녕하세요", "다른 글"] {
+            assert_eq!(start().held(before), None, "{before}");
+        }
+        assert_eq!(start().held("오늘 못 가요"), Some('.'));
+        let mut typing = start();
+        typing.follow("");
+        assert_eq!(typing.update(&said(1, "네.")), [commit("네")]);
+        for reading in [Reading::Text(""), Reading::Text("다른 글"), Reading::Failed] {
+            let mut typing = start();
+            typing.reopen(CHAT, reading, 1);
+            assert!(!typing.holds(), "{reading:?}");
+        }
+        let mut typing = start();
+        typing.reopen(CHAT, Reading::Text("오늘 못 가요"), 1);
+        assert_eq!(typing.update(&said(1, "네.")), [commit(". 네")]);
+        // 마이크를 다시 눌러 이어 말해도 마침표를 넣고, 지우면 다시 말한 것만 없어진다.
+        let before = "오늘 못 가요";
+        let mut again = Typing::new(before, CHAT, 5).resume(start().held(before));
+        assert_eq!(again.update(&said(5, "내일 봐요.")), [commit(". 내일 봐요")]);
+        assert_eq!(again.retract(), [Edit::Remove(". 내일 봐요".to_owned())]);
     }
 
     #[test]

@@ -65,6 +65,12 @@ pub fn SettingsPage() -> impl IntoView {
                         checked=store.settings(|s| s.number_row)
                         on_change=|on| bridge::change(Change::NumberRow(on))
                     />
+                    <SwitchRow
+                        title="끝 마침표 빼기"
+                        detail="대화 앱에서 마지막 마침표를 뺍니다"
+                        checked=store.settings(|s| s.drop_stop)
+                        on_change=|on| bridge::change(Change::DropStop(on))
+                    />
                     <Show when=move || learned.get()>
                         <Row title="배운 낱말 지우기" on_press=move || forgetting.set(true) />
                     </Show>

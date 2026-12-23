@@ -48,6 +48,8 @@ pub struct Settings {
     pub keep: Keep,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
+    /// 대화 앱에 말한 글의 마지막 마침표를 넣지 않을지 여부.
+    pub drop_stop: bool,
 }
 
 impl Default for Settings {
@@ -66,6 +68,7 @@ impl Default for Settings {
             min_silence_ms: 600,
             keep: Keep::default(),
             number_row: false,
+            drop_stop: true,
         }
     }
 }
@@ -86,6 +89,7 @@ pub enum Change {
     MinSilenceMs(u32),
     Keep(Keep),
     NumberRow(bool),
+    DropStop(bool),
 }
 
 impl Settings {
@@ -103,6 +107,7 @@ impl Settings {
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
             Change::NumberRow(v) => self.number_row = v,
+            Change::DropStop(v) => self.drop_stop = v,
         }
     }
 
@@ -170,6 +175,7 @@ impl Settings {
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
             number_row: d.number_row,
+            drop_stop: d.drop_stop,
         }
     }
 }
@@ -253,6 +259,7 @@ mod tests {
             min_silence_ms: 900,
             keep: Keep::Week,
             number_row: false,
+            drop_stop: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");

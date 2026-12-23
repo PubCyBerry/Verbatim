@@ -25,7 +25,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     ipc::Event,
     keyboard::{
-        BEFORE, Edit, Face, Field, Reading, Setup, Site, Typing,
+        BEFORE, Edit, Face, Field, Reading, Setup, Site, Typing, is_chat,
         scene::{Enter, Order, Scene, Shape},
         spacing::{AFTER, Around},
     },
@@ -425,7 +425,9 @@ impl Keyboard {
         let saved = !self.field.secret && sample.is_none();
         controller().type_into(self.field);
         if let Some(first) = controller().listen_for_keyboard(saved, sample) {
-            self.typing = Some(Typing::new(around, self.field, first));
+            // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
+            let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
+            self.typing = Some(Typing::new(around, self.field, first).resume(held));
             self.stale = false;
         }
         Ok(())
@@ -459,6 +461,12 @@ impl Keyboard {
             }
         } else if new {
             self.finish_hand(env)?;
+        }
+        if !silent && self.typing.as_ref().is_some_and(|typing| typing.holds() && typing.composed().is_empty()) {
+            // 보낸 뒤 비워졌거나 커서를 옮긴 것을 시스템이 아직 알리지 않았을 수 있다.
+            let before = self.text_before(env, BEFORE)?;
+            let there = before.zip(self.typing.as_ref()).is_some_and(|(before, typing)| typing.held(&before).is_some());
+            self.stale |= !there;
         }
         if self.stale && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
             self.stale = false;
@@ -644,6 +652,7 @@ impl Keyboard {
         let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
         self.ours = package == PACKAGE;
         let mut editor = Editor::from_editor(input_type, ime_options);
+        editor.field.chat = is_chat(&package) && controller().view.settings().drop_stop;
         let site = Site { package, field_id, input_type, secret: editor.field.secret };
         let stays = self.site.stays(&site, again || renewed);
         (self.site, self.field) = (site, editor.field);
