@@ -159,14 +159,15 @@ fn as_said(segment: &Segment) -> Cow<'_, Segment> {
     }
 }
 
-/// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 글 다듬기가 뺀 말에 줄을 긋는다.
+/// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 글 다듬기가 뺀 말에 줄을 긋는다. 말한 그대로 쓰기로 한 구간은
+/// 뺀 말이 없으므로 긋지 않는다.
 fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) -> Vec<Token> {
     let shown = if as_it_was { as_said(segment) } else { Cow::Borrowed(segment) };
     let mut runs = prose::runs(&shown, cast);
     if run >= runs.len() {
         return Vec::new();
     }
-    let said = segment.said.as_ref().filter(|_| as_it_was);
+    let said = segment.said.as_ref().filter(|said| as_it_was && !said.kept);
     // 조각이 시작하는 자리는 앞 조각부터 차례로 찾는다. 되풀이한 말이 있으면 글만으로는 어느 것인지 알 수 없다.
     let place = said.and_then(|said| {
         runs[..=run].iter().try_fold(0..0, |before, (_, text)| {
@@ -495,6 +496,21 @@ mod tests {
         first.said.as_mut().unwrap().kept = true;
         assert_eq!(count_edits(vec![&first, &second, &plain]), 1);
         assert_eq!(count_edits(vec![&first, &plain]), 0);
+    }
+
+    #[test]
+    fn a_segment_used_as_said_has_nothing_struck() {
+        let said = "내일 세 시, 아니 네 시에 만나요.";
+        let mut segment = refined(said, &[], &[]);
+        let text = |segment: &Segment, as_it_was| marked(&part_text(segment, &Cast::default(), 0, as_it_was));
+        let (before, struck) = (text(&segment, false), text(&segment, true));
+        assert!(struck.contains('['), "{struck}");
+
+        segment.use_said(true);
+        assert_eq!((text(&segment, false), text(&segment, true)), (said.to_owned(), said.to_owned()));
+
+        segment.use_said(false);
+        assert_eq!((text(&segment, false), text(&segment, true)), (before, struck));
     }
 
     #[test]

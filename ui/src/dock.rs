@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use js_sys::Date;
 use leptos::{
     ev::{MouseEvent, PointerEvent},
     html::Div,
@@ -130,6 +129,8 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     };
 
     // 누르는 사이에 버튼의 모양이 바뀌므로, 바뀌지 않는 바깥 요소가 손가락을 따라간다.
+    //
+    // 누른 시간은 이벤트가 생긴 시각으로 잰다. 화면이 바쁘면 손을 뗀 것을 늦게 처리하므로 처리한 시각으로는 길게 누른 것이 된다.
     let pressed_at = StoredValue::new(None::<f64>);
     let down = move |event: PointerEvent| {
         if recording.get_untracked() || (wide.get_untracked() && transcribing.get_untracked()) {
@@ -139,12 +140,12 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             let _ = pill.set_pointer_capture(event.pointer_id());
         }
         if start() {
-            pressed_at.set_value(Some(Date::now()));
+            pressed_at.set_value(Some(event.time_stamp()));
         }
     };
-    let up = move |canceled: bool| {
+    let up = move |event: PointerEvent, canceled: bool| {
         let Some(at) = pressed_at.try_update_value(Option::take).flatten() else { return };
-        if canceled || Date::now() - at >= HOLD_MS {
+        if canceled || event.time_stamp() - at >= HOLD_MS {
             stop();
         }
     };
@@ -211,8 +212,8 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             class:live=recording
             class:loading=loading
             on:pointerdown=down
-            on:pointerup=move |_| up(false)
-            on:pointercancel=move |_| up(true)
+            on:pointerup=move |event| up(event, false)
+            on:pointercancel=move |event| up(event, true)
             on:contextmenu=|event| event.prevent_default()
         >
             <Capsule />

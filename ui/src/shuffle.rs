@@ -17,7 +17,7 @@ use web_sys::{Element, HtmlElement, Node};
 use crate::{
     living::{SETTLE, all, shown, split, word, words, write_plain, write_words},
     motion::{self, Motion, animate, fade_in, when_done},
-    words::{Exit, Token, align, exits, is_item, lines},
+    words::{Exit, Token, align, concat, exits, is_item, lines},
 };
 
 /// 새 낱말들이 모두 나타나기 시작할 때까지의 시간. 다음 중간 결과가 오기 전에 끝난다.
@@ -68,12 +68,15 @@ pub fn replace(change: Change) {
         return write_plain(&change.part, &change.new);
     }
     CHANGES.with_borrow_mut(|changes| {
-        if changes.is_empty() {
-            request_animation_frame(|| show(CHANGES.take()));
-        }
+        let idle = changes.is_empty();
         match changes.iter_mut().find(|waiting| waiting.part == change.part) {
             Some(waiting) => *waiting = Change { old: std::mem::take(&mut waiting.old), ..change },
+            // 글은 같고 줄만 달라졌으면 낱말이 움직일 까닭이 없다.
+            None if concat(&change.old) == concat(&change.new) => write_plain(&change.part, &change.new),
             None => changes.push(change),
+        }
+        if idle && !changes.is_empty() {
+            request_animation_frame(|| show(CHANGES.take()));
         }
     });
 }
