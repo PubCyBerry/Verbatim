@@ -274,6 +274,8 @@ fn emojis_open_with_one_press_and_the_same_place_goes_back() {
         press(&mut scene, Target::Emojis, 0, 30);
         assert_eq!(layer(&mut scene), Layer::Emoji);
         assert_eq!(rect(&scene, Target::Emojis, 1000), place);
+        // 입력란이 다시 열리면 이모지 판의 앞에 있던 판이 열려야 한다.
+        assert_eq!(scene.choice(), Some(voice));
         // 묶음은 버튼과 겹치지 않고 누를 만큼 넓다.
         for node in scene.nodes(1000).iter().filter(|node| matches!(node.target, Target::Group(_))) {
             let Rect { x, w, .. } = node.rect;
@@ -526,6 +528,78 @@ fn a_double_tap_on_the_bar_does_not_listen_again() {
     scene.set_face(Face::Ready, 1080);
     assert!(!has(&tap(&mut scene, 1200), &Order::Listen));
     assert!(has(&tap(&mut scene, 1700), &Order::Listen));
+}
+
+#[test]
+fn a_double_tap_on_a_starting_button_keeps_listening() {
+    for (target, order) in [(Target::Mic, Order::Listen), (Target::Fix, Order::Fix)] {
+        let mut scene = open(TEXT, true);
+        scene.set_fixable(true, true);
+        let (x, y) = rect(&scene, target, 0).center();
+        let tap = |scene: &mut Scene, now| {
+            scene.down(0, x, y, now);
+            scene.up(0, x, y, now + 40);
+            scene.take_orders()
+        };
+        let ends = |orders: &[Order]| has(orders, &Order::Stop) || has(orders, &Order::Discard);
+        assert!(has(&tap(&mut scene, 0), &order));
+        // 같은 자리가 완료나 버리기로 바뀌었다.
+        scene.set_face(LISTENING, 60);
+        assert!(!ends(&tap(&mut scene, 180)), "{target:?}");
+        assert!(ends(&tap(&mut scene, 700)), "{target:?}");
+    }
+}
+
+#[test]
+fn a_late_finger_does_not_stop_the_order_just_given() {
+    // 완료를 두 번 눌렀거나, 지시가 스스로 끝난 직후에 막대를 눌렀다. 그 자리는 이미 "멈추기"다.
+    for pressed in [true, false] {
+        let mut scene = open(TEXT, true);
+        scene.set_fixable(true, false);
+        scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 0);
+        scene.set_face(LISTENING, 0);
+        let tap = |scene: &mut Scene, now| {
+            scene.down(0, 180.0, 88.0, now);
+            scene.up(0, 180.0, 88.0, now + 40);
+            scene.take_orders()
+        };
+        if pressed {
+            assert!(has(&tap(&mut scene, 1000), &Order::Stop));
+        }
+        scene.set_face(Face::Ready, 1080);
+        scene.think("공손하게".to_owned(), 1080);
+        assert!(!has(&tap(&mut scene, 1200), &Order::Cease), "{pressed}");
+        scene.tick(1600);
+        assert!(has(&tap(&mut scene, 1700), &Order::Cease), "{pressed}");
+    }
+}
+
+#[test]
+fn a_finger_beside_the_board_types_nothing() {
+    // 가로로 든 태블릿과 휴대폰에서는 판이 가운데에만 있다.
+    for (width, screen) in [(1318.0, 824.0), (780.0, 360.0)] {
+        for voice in [false, true] {
+            let mut scene = open(TEXT, voice);
+            scene.resize(Shape { width, screen, ..SHAPE });
+            let keys: Vec<Rect> = scene.nodes(0).into_iter().filter(|node| node.types).map(|node| node.rect).collect();
+            let left = keys.iter().fold(f32::MAX, |left, key| left.min(key.x));
+            let right = keys.iter().fold(0.0_f32, |right, key| right.max(key.x + key.w));
+            assert!(left > 50.0 && width - right > 50.0, "{left} {right}");
+            for (index, y) in keys.iter().map(|key| key.center().1).enumerate() {
+                let now = index as u64 * 5000;
+                for x in [10.0, width - 10.0] {
+                    scene.down(0, x, y, now);
+                    scene.tick(now + 1500);
+                    scene.up(0, x, y, now + 3000);
+                    assert_eq!(scene.take_orders(), [], "{x} {y}");
+                }
+                // 끝의 키에서 조금 벗어난 곳은 그 키를 누른 것으로 본다.
+                scene.down(0, right + 10.0, y, now + 4000);
+                scene.up(0, right + 10.0, y, now + 4030);
+                assert!(!scene.take_orders().is_empty(), "{y}");
+            }
+        }
+    }
 }
 
 fn card(asks: bool) -> Card {
