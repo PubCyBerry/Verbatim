@@ -10,6 +10,8 @@ use std::{
     sync::Mutex,
 };
 
+use verbatim_nn::whisper::ExternalEncoder;
+
 use super::{
     code, layout,
     qnn::{Graph, Tensor},
@@ -53,13 +55,19 @@ impl Encoder {
         })
     }
 
-    /// `mel`은 `[mel 프레임][n_mels]`, `keys`와 `values`는 `[n_layers][출력 프레임][d_model]`.
-    fn run(&mut self, mel: &[f32], keys: &mut [f32], values: &mut [f32]) -> Result<()> {
-        let [n_mels, mel_frames, _, frames, d_model] = self.shape;
-        let head_dim = d_model / self.n_heads;
+    /// 그래프를 실행한다. `mel`은 `[mel 프레임][n_mels]`다.
+    fn run_graph(&mut self, mel: &[f32]) -> Result<()> {
+        let [n_mels, mel_frames, ..] = self.shape;
         layout::transpose(mel, &mut self.scratch, mel_frames, n_mels);
         self.graph.input("input_features")?.set(&self.scratch[..mel.len()]);
-        self.graph.run()?;
+        self.graph.run()
+    }
+
+    /// `mel`은 `[mel 프레임][n_mels]`, `keys`와 `values`는 `[n_layers][출력 프레임][d_model]`.
+    fn run(&mut self, mel: &[f32], keys: &mut [f32], values: &mut [f32]) -> Result<()> {
+        let [_, _, _, frames, d_model] = self.shape;
+        let head_dim = d_model / self.n_heads;
+        self.run_graph(mel)?;
         let scratch = &mut self.scratch[..frames * d_model];
         let layers = keys.chunks_exact_mut(scratch.len()).zip(values.chunks_exact_mut(scratch.len()));
         for (layer, (keys, values)) in layers.enumerate() {
@@ -72,7 +80,31 @@ impl Encoder {
     }
 }
 
-/// [`CrossKvFn`](crate::sys::CrossKvFn).
+impl ExternalEncoder for Encoder {
+    fn encode(&mut self, mel: &[f32], keys: &mut [f32], values: &mut [f32]) -> verbatim_nn::Result<()> {
+        let [n_mels, mel_frames, n_layers, frames, d_model] = self.shape;
+        let len = n_layers * frames * d_model;
+        if [mel.len(), keys.len(), values.len()] != [mel_frames * n_mels, len, len] {
+            return Err("the encoder was built for another model".into());
+        }
+        self.run_graph(mel)?;
+        let layer_len = frames * d_model;
+        let layers = keys.chunks_exact_mut(layer_len).zip(values.chunks_exact_mut(layer_len));
+        for (layer, (keys, values)) in layers.enumerate() {
+            // key는 `[head][head_dim][프레임]`으로 나오므로 head마다 뒤집는다. value는 배치가 같다.
+            let scratch = &mut self.scratch[..layer_len];
+            self.graph.output(&format!("k_cache_cross_{layer}"))?.get(scratch);
+            let head_len = layer_len / self.n_heads;
+            for (from, to) in scratch.chunks_exact(head_len).zip(keys.chunks_exact_mut(head_len)) {
+                layout::transpose(from, to, d_model / self.n_heads, frames);
+            }
+            self.graph.output(&format!("v_cache_cross_{layer}"))?.get(values);
+        }
+        Ok(())
+    }
+}
+
+/// [`CrossKvFn`](crate::sys::CrossKvFn). transcribe.cpp로 실행한 결과와 비교할 때만 쓴다.
 ///
 /// # Safety
 /// `encoder`는 `Mutex<Encoder>`이고, 포인터는 transcribe.cpp가 약속한 크기만큼 유효해야 한다.

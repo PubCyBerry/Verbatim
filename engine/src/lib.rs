@@ -1,6 +1,6 @@
 //! 받아쓰기 엔진.
 //!
-//! Cohere Transcribe 2는 verbatim-nn이, 나머지 모델은 transcribe.cpp가 실행한다. NPU를 쓰는 QNN도 감싸고, 그 위에서 마이크 입력을 구간으로 나누어 전사한다.
+//! 전사 모델은 verbatim-nn이, 화자 구분 모델은 transcribe.cpp가 실행한다. NPU를 쓰는 QNN도 감싸고, 그 위에서 마이크 입력을 구간으로 나누어 전사한다.
 //! [`runtime::init`]을 가장 먼저 불러야 한다.
 
 pub mod asr;

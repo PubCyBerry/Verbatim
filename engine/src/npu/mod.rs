@@ -12,14 +12,14 @@ mod qnn;
 #[cfg(qnn)]
 mod qwen_encoder;
 #[cfg(qnn)]
-mod whisper;
+mod whisper_encoder;
 
 #[cfg(qnn)]
 pub use qnn::run_graph;
 
 use std::{any::Any, path::Path, sync::Arc};
 
-use verbatim_nn::{cohere, qwen};
+use verbatim_nn::{cohere, qwen, whisper};
 
 use crate::{Result, sys};
 
@@ -46,6 +46,12 @@ pub(crate) fn qwen_encoder(dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>>
     Ok(Box::new(qwen_encoder::Encoder::open(dir)?))
 }
 
+/// `dir`에 있는 Whisper의 encoder를 연다.
+#[cfg(qnn)]
+pub(crate) fn whisper_encoder(dir: &Path) -> Result<Box<dyn whisper::ExternalEncoder>> {
+    Ok(Box::new(whisper_encoder::Encoder::open(dir)?))
+}
+
 /// `dir`에 있는 encoder를 열어 세션에 연결한다. `arch`는 transcribe.cpp가 알려 준 모델 구조다.
 ///
 /// # Safety
@@ -55,8 +61,8 @@ pub(crate) unsafe fn attach(session: *mut sys::transcribe_session, arch: &str, d
     // SAFETY: 등록하는 함수마다 받는 encoder의 형식이 맞고, encoder는 Arc 안에 있어 옮겨지지 않는다.
     unsafe {
         match arch {
-            "whisper" => connect(whisper::Encoder::open(dir)?, |encoder| {
-                sys::transcribe_whisper_set_cross_kv_source(session, Some(whisper::cross_kv), encoder)
+            "whisper" => connect(whisper_encoder::Encoder::open(dir)?, |encoder| {
+                sys::transcribe_whisper_set_cross_kv_source(session, Some(whisper_encoder::cross_kv), encoder)
             }),
             "cohere_v2" => connect(cohere_encoder::Encoder::open(dir)?, |encoder| {
                 sys::transcribe_cohere_v2_set_encoder(session, Some(cohere_encoder::encode), encoder)
@@ -106,6 +112,11 @@ pub(crate) fn cohere_encoder(_dir: &Path) -> Result<Box<dyn cohere::ExternalEnco
 
 #[cfg(not(qnn))]
 pub(crate) fn qwen_encoder(_dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>> {
+    Err(UNSUPPORTED.to_owned())
+}
+
+#[cfg(not(qnn))]
+pub(crate) fn whisper_encoder(_dir: &Path) -> Result<Box<dyn whisper::ExternalEncoder>> {
     Err(UNSUPPORTED.to_owned())
 }
 

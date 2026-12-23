@@ -14,7 +14,7 @@ use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
     gguf::Gguf,
-    qwen, transcript,
+    qwen, transcript, whisper,
 };
 
 use crate::{Result, cpp::CppModel, error, info, npu, runtime, sys::transcribe_status as Status};
@@ -123,6 +123,7 @@ enum Backend {
     Cpp(CppModel),
     Cohere(Box<cohere::Session>),
     Qwen(Box<qwen::Session>),
+    Whisper(Box<whisper::Session>),
 }
 
 /// 음성 인식 모델 하나.
@@ -159,6 +160,12 @@ impl Asr {
                 let variant = session.variant().to_owned();
                 (Backend::Qwen(Box::new(session)), variant)
             }
+            whisper::ARCHITECTURE => {
+                let encoder = on_npu(placement, npu::whisper_encoder)?;
+                let session = whisper::Session::open(path, threads, encoder).map_err(failed)?;
+                let variant = session.variant().to_owned();
+                (Backend::Whisper(Box::new(session)), variant)
+            }
             _ => return Self::open_cpp(path, threads, placement),
         };
         let is_cohere = matches!(backend, Backend::Cohere(_));
@@ -194,6 +201,7 @@ impl Asr {
             Backend::Cpp(model) => model.on_npu(),
             Backend::Cohere(session) => session.has_external(),
             Backend::Qwen(session) => session.has_external(),
+            Backend::Whisper(session) => session.has_external(),
         }
     }
 
@@ -203,6 +211,7 @@ impl Asr {
             Backend::Cpp(_) => {}
             Backend::Cohere(session) => session.set_threads(threads),
             Backend::Qwen(session) => session.set_threads(threads),
+            Backend::Whisper(session) => session.set_threads(threads),
         }
     }
 
@@ -217,6 +226,7 @@ impl Asr {
             Backend::Cpp(_) => {}
             Backend::Cohere(session) => session.trim(),
             Backend::Qwen(session) => session.trim(),
+            Backend::Whisper(session) => session.trim(),
         }
     }
 
@@ -270,6 +280,11 @@ impl Asr {
             }
             Backend::Qwen(session) => {
                 let options = qwen::Options { language: options.language.as_deref(), vocabulary: &options.vocabulary };
+                from_nn(session.transcribe(pcm, &options, &self.abort.0))
+            }
+            Backend::Whisper(session) => {
+                let language = options.language.as_deref();
+                let options = whisper::Options { language, vocabulary: &options.vocabulary };
                 from_nn(session.transcribe(pcm, &options, &self.abort.0))
             }
         };

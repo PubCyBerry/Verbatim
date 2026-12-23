@@ -1,4 +1,4 @@
-//! Qwen이 쓰는 byte 단위 BPE tokenizer.
+//! Qwen과 Whisper가 쓰는 byte 단위 BPE tokenizer.
 
 use super::{
     tokenizer::Vocabulary,
@@ -6,7 +6,16 @@ use super::{
 };
 use crate::{Result, gguf::Gguf};
 
+/// 합치기 전에 글을 나누는 규칙.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    Qwen,
+    /// Whisper.
+    Gpt2,
+}
+
 pub struct ByteTokenizer {
+    rule: Rule,
     vocabulary: Vocabulary,
     /// 바이트 하나를 나타내는 토큰.
     bytes: Vec<u32>,
@@ -16,9 +25,11 @@ pub struct ByteTokenizer {
 
 impl ByteTokenizer {
     pub fn load(gguf: &Gguf) -> Result<Self> {
-        if gguf.text("tokenizer.ggml.pre")? != "qwen2" {
-            return Err("unsupported tokenizer".into());
-        }
+        let rule = match gguf.text("tokenizer.ggml.pre")? {
+            "qwen2" => Rule::Qwen,
+            "gpt2" => Rule::Gpt2,
+            _ => return Err("unsupported tokenizer".into()),
+        };
         let vocabulary = Vocabulary::load(gguf)?;
         let kinds = gguf.integers("tokenizer.ggml.token_type")?;
         if kinds.len() != vocabulary.pieces.len() {
@@ -32,7 +43,7 @@ impl ByteTokenizer {
             vocabulary.pieces.iter().zip(&kinds).map(|(piece, &kind)| {
                 if kind == 1 { piece.chars().filter_map(byte).collect() } else { Box::default() }
             });
-        Ok(Self { texts: texts.collect(), vocabulary, bytes })
+        Ok(Self { rule, texts: texts.collect(), vocabulary, bytes })
     }
 
     /// 이름이 `piece`인 제어 토큰.
@@ -43,7 +54,9 @@ impl ByteTokenizer {
     /// 글에 제어 토큰의 이름이 있어도 보통 글자로 읽는다.
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut ids = Vec::new();
-        for part in split(&nfc(text)) {
+        // Whisper는 글을 정규화하지 않고 배웠다.
+        let text = if self.rule == Rule::Qwen { nfc(text) } else { text.into() };
+        for part in split(&text, self.rule) {
             let symbols = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
             self.vocabulary.merge(symbols, &mut ids);
         }
@@ -77,14 +90,15 @@ fn letters() -> Vec<char> {
     (0..=255).filter_map(|byte| if visible(byte) { Some(char::from(byte)) } else { hidden.next() }).collect()
 }
 
-/// 글을 합치지 않을 경계에서 나눈다. 다음 정규식이 차례로 찾는 부분과 같다.
+/// 글을 합치지 않을 경계에서 나눈다. 규칙마다 다음 정규식이 차례로 찾는 부분과 같다.
 ///
-/// `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
-fn split(text: &str) -> Vec<&str> {
+/// - `Qwen`: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+/// - `Gpt2`: `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
+fn split(text: &str, rule: Rule) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let (part, after) = rest.split_at(first(rest));
+        let (part, after) = rest.split_at(first(rest, rule));
         parts.push(part);
         rest = after;
     }
@@ -92,7 +106,7 @@ fn split(text: &str) -> Vec<&str> {
 }
 
 /// `text`의 맨 앞에서 나눌 부분의 길이. `text`는 비어 있지 않다.
-fn first(text: &str) -> usize {
+fn first(text: &str, rule: Rule) -> usize {
     let is_letter = |c: char| major_class(c) == b'L';
     let is_number = |c: char| major_class(c) == b'N';
     let is_break = |c: char| matches!(c, '\r' | '\n');
@@ -101,10 +115,21 @@ fn first(text: &str) -> usize {
 
     if let Some(rest) = text.strip_prefix('\'') {
         for ending in ["s", "t", "re", "ve", "m", "ll", "d"] {
-            if rest.get(..ending.len()).is_some_and(|start| start.eq_ignore_ascii_case(ending)) {
+            if rest
+                .get(..ending.len())
+                .is_some_and(|start| start == ending || rule == Rule::Qwen && start.eq_ignore_ascii_case(ending))
+            {
                 return 1 + ending.len();
             }
         }
+    }
+    if rule == Rule::Gpt2 {
+        let space = usize::from(text.starts_with(' '));
+        let kinds: [&dyn Fn(char) -> bool; 3] = [&is_letter, &is_number, &is_mark];
+        if let Some(len) = kinds.iter().map(|kind| run(&text[space..], kind)).find(|&len| len > 0) {
+            return space + len;
+        }
+        return blank(text);
     }
     let mut chars = text.chars();
     let c = chars.next().unwrap_or_default();
@@ -128,7 +153,12 @@ fn first(text: &str) -> usize {
     if let Some(at) = blank.rfind(is_break) {
         return at + 1;
     }
-    // 뒤에 글이 이어지면 마지막 공백은 그 글과 함께 읽는다.
+    self::blank(text)
+}
+
+/// 앞에 있는 공백의 길이. 뒤에 글이 이어지면 마지막 공백은 그 글과 함께 읽으므로 뺀다.
+fn blank(text: &str) -> usize {
+    let blank = &text[..text.find(|c: char| !c.is_whitespace()).unwrap_or(text.len())];
     match blank.char_indices().next_back() {
         Some((last, _)) if last > 0 && blank.len() < text.len() => last,
         _ => blank.len(),
@@ -150,7 +180,16 @@ mod tests {
             ("'Tis '", &["'T", "is", " '"]),
         ];
         for (text, parts) in cases {
-            assert_eq!(split(text), parts);
+            assert_eq!(split(text, Rule::Qwen), parts);
+        }
+        let cases: [(&str, &[&str]); 4] = [
+            ("I'll GO'LL, 3.14", &["I", "'ll", " GO", "'", "LL", ",", " 3", ".", "14"]),
+            (" 김하늘, 2026년", &[" 김하늘", ",", " 2026", "년"]),
+            ("a  b\n\nc ", &["a", " ", " b", "\n", "\n", "c", " "]),
+            ("(말) ...", &["(", "말", ")", " ..."]),
+        ];
+        for (text, parts) in cases {
+            assert_eq!(split(text, Rule::Gpt2), parts);
         }
     }
 

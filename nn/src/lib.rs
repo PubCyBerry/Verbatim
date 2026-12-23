@@ -8,6 +8,7 @@
 //! - [`text`]: tokenizer와 Unicode 처리
 //! - [`cohere`]: Cohere Transcribe 2
 //! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
+//! - [`whisper`]: OpenAI Whisper
 //! - [`refine`]: 글 다듬기 모델
 
 pub mod audio;
@@ -23,6 +24,7 @@ pub mod refine;
 pub mod text;
 pub mod transcript;
 mod unpack;
+pub mod whisper;
 
 /// 오류. 모델 파일이 잘못되었거나 입력이 맞지 않는 이유를 담는다.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

@@ -26,7 +26,7 @@ flowchart LR
     vad --> seg["VadSegmenter<br/>구간 분할"]
     seg -- "구간이 열려 있는 동안<br/>600 ms 이상의 간격" --> partial["중간 결과 요청<br/>열린 구간의 시작부터 현재까지"]
     seg -- "침묵 600 ms" --> final["최종 결과 요청<br/>닫힌 구간 전체"]
-    partial --> asr["AsrWorker (스레드 1개)<br/>nn(Cohere Transcribe 2) 또는 transcribe.cpp<br/>encoder는 NPU 또는 CPU, decoder는 CPU"]
+    partial --> asr["AsrWorker (스레드 1개)<br/>nn<br/>encoder는 NPU 또는 CPU, decoder는 CPU"]
     final --> asr
     asr --> refine["글 다듬기와 사전"]
     refine --> ui["화면<br/>구간을 이은 문단"]
@@ -47,7 +47,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | VAD | Silero VAD v6.2 (APK 내장, 1.0 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
 | 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
 | 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 30초에는 150 ms, 30초에서 강제 분할 |
-| 전사 | Cohere Transcribe 2 계열은 `nn/`, 나머지는 transcribe.cpp v0.6.0 (ggml) | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
+| 전사 | `nn/` | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
 | 글 다듬기 | `core/src/refine/`. clean 모드가 있는 모델은 전사할 때 함께 사용 | 켜짐 |
 | 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
 | 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 켜짐. 확정된 구간마다 실행 |
@@ -180,7 +180,7 @@ Whisper와 Qwen3-ASR은 전사할 때 참고할 단어를 받을 수 있어서 �
 
 Cohere Transcribe 2와 Cohere Transcribe 2 Nano는 단어마다 발화가 시작한 시각과 끝난 시각을 직접 냅니다(10 ms 단위, 모델에 포함된 CTC head로 정렬). 확정된 글을 누르면 그 구간의 단어별 시각이 나옵니다. 시각은 구간의 시작을 0으로 센 초입니다.
 
-Qwen3-ASR과 Whisper large-v3-turbo는 transcribe.cpp에서 단어 타임스탬프를 내지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
+Qwen3-ASR과 Whisper large-v3-turbo로는 단어 타임스탬프를 구하지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
 
 ```mermaid
 flowchart LR
@@ -255,7 +255,7 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-Cohere Transcribe 2 계열과 Qwen3-ASR과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, Whisper와 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+전사 모델과 Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 `nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -280,7 +280,7 @@ flowchart TD
     sim -- "아니오" --> cpu
 ```
 
-유사도는 글자와 숫자만 남긴 두 글의 편집 거리로 계산합니다. 검증 결과는 모델별로 저장하고 앱을 다시 설치하거나 업데이트하면 다시 검증하며, 실패했으면 모델 목록의 NPU 줄에 이유를 표시합니다. 실패한 모델은 "다시 검증"으로 다시 시험합니다. 받아쓰는 도중에 NPU 실행이 실패하면 Cohere Transcribe 2 계열은 CPU로 이어서 전사하고, 저장한 검증 결과를 지워 다음에 모델을 열 때 다시 검증합니다.
+유사도는 글자와 숫자만 남긴 두 글의 편집 거리로 계산합니다. 검증 결과는 모델별로 저장하고 앱을 다시 설치하거나 업데이트하면 다시 검증하며, 실패했으면 모델 목록의 NPU 줄에 이유를 표시합니다. 실패한 모델은 "다시 검증"으로 다시 시험합니다. 받아쓰는 도중에 NPU 실행이 실패하면 CPU로 이어서 전사하고, 저장한 검증 결과를 지워 다음에 모델을 열 때 다시 검증합니다.
 
 | 상황 | 동작 |
 |---|---|
@@ -298,9 +298,9 @@ NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그�
 | patch | 내용 |
 |---|---|
 | `0001` | Cohere Transcribe 2의 정렬 API `transcribe_cohere_v2_set_align_text`. 앱은 부르지 않음 |
-| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 뒤의 것은 자동 시험의 `--ez oldEngine true`에서만 씀 |
+| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
 | `0003` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
-| `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder` |
+| `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
 
 ## NPU 실행
 
@@ -314,7 +314,7 @@ encoder만 옮긴 이유는 [NPU 실행에서 encoder만 QNN으로 옮기고 dec
 flowchart LR
     A["음성 구간"] --> M["mel<br>CPU"]
     M --> E["encoder<br>NPU (QNN context binary)"]
-    E --> D["decoder<br>CPU (nn 또는 transcribe.cpp)"]
+    E --> D["decoder<br>CPU (nn)"]
     E --> H["단어 타임스탬프 head<br>CPU"]
     D --> T["글"]
     H --> W["단어 타임스탬프"]
@@ -333,9 +333,9 @@ flowchart LR
 | 대상 기기 | Snapdragon 8 Elite(Hexagon v79). APK에 이 세대의 라이브러리만 넣었고 NPU용 encoder도 이 SoC에 맞춰 컴파일된 파일 |
 | QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
 | 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
-| Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0002`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
+| Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. `nn/`의 decoder가 그 값을 그대로 받음 |
 | Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. head는 CPU에서 계산 |
-| Qwen3-ASR 연결 | encoder 출력을 patch `0004`의 callback으로 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
+| Qwen3-ASR 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력을 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
 | 길이 제한 | Cohere Transcribe 2와 Qwen3-ASR의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
 | 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
 | NPU가 없는 기기 | 모델 목록에 NPU 항목이 나오지 않고 모든 모델을 CPU로 실행 |
@@ -376,7 +376,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 ## Galaxy S25의 속도와 전성비
 
-2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 v0.6.1로 잰 결과입니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하므로, 아래의 Cohere Transcribe 2 계열 값은 `nn/`의 속도가 아닙니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
+2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 v0.6.1로 잰 결과입니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하므로, 아래의 값은 `nn/`의 속도가 아닙니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
 | 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -413,11 +413,11 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 - 기본값은 S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 다른 모델의 정렬 모델로도 쓰이는 모델
 - 파일은 모두 [handy-computer](https://huggingface.co/handy-computer)가 공개한 GGUF 변환본
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
-- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). Cohere Transcribe 2 계열은 `nn/`으로 실행해 잰 값이 없어 비워 둠
+- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행해 잰 값은 없음
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
-- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(사용자 측정, 6스레드)
+- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(transcribe.cpp로 실행한 사용자 측정, 6스레드)
 
 ## 빌드
 
@@ -449,6 +449,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `bash nn/tests/reference.sh <모델 파일> <이름>` | 아래 두 시험의 기준값을 transcribe.cpp로 `models/nn-ref/`에 만듦. 앱의 샘플 음성 세 개를 모드와 구간을 바꿔 가며 씀. 중간 결과의 기준값은 `nn/tests/partials.sh`로 만듦 |
 | `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 기준값과 비교하는 시험. 기준값이 없으면 실패함 |
 | `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
+| `bash nn/tests/whisper.sh whisper-large-v3-turbo-Q8_0.gguf`, `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper의 기준값을 `models/nn-ref/whisper/`에 만들고 비교하는 시험 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
 
@@ -569,7 +570,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--es fix` | 음성 키보드의 고치기 버튼으로 샘플 음성을 넣고, 들은 말 대신 이 값을 지시로 읽음(예: `"목요일을 금요일로 바꿔"`). `--ez keyboard true`와 함께 쓰면 받아쓴 글을 고치고, 혼자 쓰면 60초 안에 선택한 글을 고침 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
-| `--ez oldEngine` | `true`면 Cohere Transcribe 2도 transcribe.cpp로 실행. 두 엔진의 속도를 비교하는 용도이고 저장하지 않음 |
+| `--ez oldEngine` | `true`면 전사 모델도 transcribe.cpp로 실행. 두 엔진의 속도를 비교하는 용도이고 저장하지 않음 |
 | `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |
 | `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 
@@ -595,7 +596,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 
 Android 15 x86_64 에뮬레이터(6코어, 호스트 Xeon W-2245)에 release APK를 설치하고 4스레드로 확인한 결과입니다. 전사는 "자동 시험"의 샘플로 실행했습니다.
 
-아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTFx는 S25의 속도를 나타내지 않습니다. Cohere Transcribe 2 계열의 RTFx는 `nn/`으로 실행해 잰 값이 없어 비워 두었습니다.
+아래 표는 한국어 26초 샘플(음성 21.5초)의 결과입니다. 에뮬레이터의 CPU는 x86이므로 RTFx는 S25의 속도를 나타내지 않습니다. 적힌 RTFx는 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행해 잰 값은 없습니다.
 
 | 모델 | RTFx | 전사 결과 |
 |---|---:|---|
@@ -658,8 +659,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
-| `engine/` | 받아쓰기 엔진. Cohere Transcribe 2는 `nn/`으로, 나머지 모델은 transcribe.cpp로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
-| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
+| `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
+| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |

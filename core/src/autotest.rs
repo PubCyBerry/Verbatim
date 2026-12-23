@@ -35,7 +35,7 @@ pub struct Request {
     pub device: Option<String>,
     /// NPU가 이 모델을 올바르게 실행하는지 저장해 둔 확인 결과를 지우고 다시 확인한다.
     pub recheck: bool,
-    /// Cohere Transcribe 2도 transcribe.cpp로 실행한다. 두 엔진을 비교할 때 쓴다.
+    /// 전사 모델도 transcribe.cpp로 실행한다. 두 엔진을 비교할 때 쓴다.
     pub old_engine: bool,
     pub changes: Vec<Change>,
 }

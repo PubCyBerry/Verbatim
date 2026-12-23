@@ -1,7 +1,7 @@
 //! transcribe.cpp로 전사하고 그 결과를 기준값으로 쓴다. verbatim-nn의 시험이 이 값과 비교한다.
 //!
 //! ```text
-//! nn_ref <model.gguf> <audio.wav> <language> <clean|verbatim> <threads> [start_ms end_ms]
+//! nn_ref <model.gguf> <audio.wav> <language|auto> <clean|verbatim> <threads> [start_ms end_ms] [--vocabulary a,b,...]
 //! ```
 //!
 //! 환경 변수 `TRANSCRIBE_DUMP_DIR`를 정하면 라이브러리가 그 폴더에 중간 결과를 함께 남긴다. 결과는 그 폴더의
@@ -17,8 +17,10 @@ use verbatim_engine::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    let [model, wav, language, style, threads, range @ ..] = arguments.as_slice() else {
-        return Err("usage: nn_ref <model> <wav> <language> <clean|verbatim> <threads> [start_ms end_ms]".into());
+    let vocabulary = arguments.iter().position(|argument| argument == "--vocabulary");
+    let (arguments, vocabulary) = arguments.split_at(vocabulary.unwrap_or(arguments.len()));
+    let [model, wav, language, style, threads, range @ ..] = arguments else {
+        return Err("usage: nn_ref <model> <wav> <language|auto> <clean|verbatim> <threads> [start_ms end_ms]".into());
     };
     runtime::init()?;
     let mut pcm = decode_wav(&fs::read(wav)?)?;
@@ -27,8 +29,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pcm = pcm[at(start)?..at(end)?].to_vec();
     }
     let mut asr = Asr::open_cpp(Path::new(model), threads.parse()?, Placement::Cpu)?;
-    let options =
-        AsrOptions { language: Some(language.clone()), clean: style == "clean", words: true, ..AsrOptions::default() };
+    let options = AsrOptions {
+        language: (language != "auto").then(|| language.clone()),
+        candidates: Vec::new(),
+        clean: style == "clean",
+        words: true,
+        vocabulary: vocabulary.get(1).map_or_else(Vec::new, |terms| terms.split(',').map(str::to_owned).collect()),
+    };
     let dump = env::var_os("TRANSCRIBE_DUMP_DIR");
     let mut result = asr.transcribe(&pcm, &options);
     if dump.is_none() {
