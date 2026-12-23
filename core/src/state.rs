@@ -103,11 +103,11 @@ impl Segment {
     }
 
     /// 말한 그대로의 글에 맞춘 단어 타임스탬프.
-    pub fn said_words(&self) -> &[Word] {
+    fn said_words(&self) -> &[Word] {
         self.said.as_ref().map_or(&self.words, |said| &said.words)
     }
 
-    pub fn keeps_said(&self) -> bool {
+    fn keeps_said(&self) -> bool {
         self.said.as_ref().is_some_and(|said| said.kept)
     }
 
@@ -131,7 +131,7 @@ impl Segment {
     }
 
     /// 글 전체를 보고 다듬은 글로 바꾼다.
-    pub fn set_whole(&mut self, refined: Refined) {
+    fn set_whole(&mut self, refined: Refined) {
         self.set_refined(refined);
         if let Some(said) = &mut self.said {
             said.whole = true;
@@ -148,17 +148,17 @@ impl Segment {
 }
 
 /// 이어진 글로 함께 볼 구간들.
-pub struct Run {
+struct Run {
     /// 구간의 목록에서의 자리.
-    pub indices: Vec<usize>,
+    indices: Vec<usize>,
     /// 화자가 섞여 한 사람의 말로 볼 수 없는지 여부. 이런 구간은 혼자 있다.
-    pub mixed: bool,
+    mixed: bool,
 }
 
 /// 전사를 마친 구간을 한 사람이 이어 말한 것끼리 묶는다. 사용자가 말한 그대로 쓰기로 한 구간은 뺀다.
 ///
 /// 말한 그대로 쓰는 구간의 앞뒤도 함께 묶지 않는다. 그 구간에 있는 말 때문에 앞의 글이 바뀔 수 있다.
-pub fn together(segments: &[Segment]) -> Vec<Run> {
+fn together(segments: &[Segment]) -> Vec<Run> {
     let cast = Cast::of(segments);
     // 화자가 여러 명인데 한 명으로 정할 수 없는 구간은 `None`.
     let speaker = |segment: &Segment| {

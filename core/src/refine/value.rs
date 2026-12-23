@@ -201,11 +201,6 @@ static UNITS: [Unit; 60] = [
     unit("줄", Use::Count),
 ];
 
-/// 단위로 시작하는 글인지 여부. 뒤에 붙은 말은 보지 않는다.
-pub fn starts_with_unit(text: &str) -> bool {
-    UNITS.iter().any(|unit| text.starts_with(unit.name))
-}
-
 /// 단위로 시작하는 글을 단위와 그 뒤의 조사로 나눈다.
 pub fn split_unit(text: &str) -> Option<(&'static Unit, &str)> {
     UNITS

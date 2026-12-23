@@ -5,14 +5,11 @@
 //!
 //! 고친 곳은 모두 [`Edit`]로 남는다. 화면은 이것으로 뺀 말을 보여 주고, 골라서 되돌릴 수 있다.
 
-mod accept;
-mod compare;
 mod doc;
 mod edit;
 mod filler;
 mod layout;
 mod notation;
-mod permit;
 mod repair;
 mod repeat;
 mod value;
@@ -20,11 +17,8 @@ mod words;
 
 use serde::{Deserialize, Serialize};
 
-pub use accept::{Refusal, accept};
-pub use compare::{Fault, compare};
 pub use edit::{Edit, Kind, apply, char_ranges, follow};
 pub use layout::after_list;
-pub use permit::verify;
 
 use crate::{keyboard::Field, speaker::Word};
 use doc::Doc;

@@ -40,11 +40,6 @@ pub struct Token<'a> {
 }
 
 impl<'a> Token<'a> {
-    /// 원래 글에서 시작하는 자리.
-    pub fn start(&self) -> usize {
-        self.start
-    }
-
     fn new(piece: usize, start: usize, text: &'a str) -> Self {
         let core = text.trim_matches(|c: char| !words::is_hangul(c) && !c.is_alphanumeric());
         let at = if core.is_empty() { 0 } else { core.as_ptr() as usize - text.as_ptr() as usize };

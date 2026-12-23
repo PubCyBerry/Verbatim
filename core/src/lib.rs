@@ -1,6 +1,5 @@
 //! 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 운영체제와 네이티브 라이브러리에 의존하는 코드는 두지 않는다.
 
-pub mod answer;
 pub mod audio;
 pub mod autotest;
 pub mod catalog;
