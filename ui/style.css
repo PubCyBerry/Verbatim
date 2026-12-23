@@ -594,6 +594,17 @@ input::-webkit-search-cancel-button { display: none; }
 /* 화면이 바뀔 때의 움직임은 stage.rs가 만든다. */
 main { position: absolute; z-index: 0; inset: 0; overflow: hidden; }
 
+/* 상태 표시줄 아래로 지나가는 글을 바탕색으로 흐린다. 페이지는 이 띠 바로 아래에서 시작한다. */
+main::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto;
+  height: calc(var(--inset-top) + var(--s3));
+  background: linear-gradient(var(--canvas) var(--inset-top), transparent);
+  content: "";
+  pointer-events: none;
+}
+
 .page.over { z-index: 1; }
 
 .page {
