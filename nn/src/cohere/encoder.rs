@@ -10,7 +10,8 @@ use std::{
 use super::config::{Config, EncoderConfig, SUBSAMPLING, encoder_frames};
 use crate::{
     Result,
-    decoder::{grow, rope, size, turn},
+    attention::{Rope, turn},
+    decoder::{grow, size},
     gguf::Gguf,
     kernels::{Matrix, Pool, Rhs, Rows, Shape, Shared, Worker, depthwise_conv1d, gemm, gemm_scratch, vec},
 };
@@ -209,7 +210,7 @@ impl Encoder {
         let (width, count) = (c.width, encoder_frames(frames));
         assert!(count > 0);
         if self.rope.len() < count * c.head_width / 2 {
-            self.rope = rope(c.rope_theta, c.head_width, count.next_multiple_of(128));
+            self.rope = Rope::new(c.rope_theta, c.head_width).turns(count.next_multiple_of(128));
         }
         let b = &mut self.buffers;
         grow(&mut b.state, count * width);

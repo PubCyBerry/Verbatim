@@ -18,7 +18,7 @@ fn main() -> Result<()> {
         return Err("usage: refine <model.gguf> <threads> <text> [dictionary word...]".into());
     };
     let started = Instant::now();
-    let mut refiner = Refiner::open(Path::new(model), threads.parse()?)?;
+    let mut refiner = Refiner::open(Path::new(model), threads.parse()?, None)?;
     println!("opened in {:.0} ms, {} kernels", started.elapsed().as_secs_f64() * 1000.0, cpu().name);
     let dictionary: Vec<&str> = dictionary.iter().map(String::as_str).collect();
 

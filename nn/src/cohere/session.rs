@@ -22,7 +22,7 @@ use crate::{
     audio::{Mel, MelConfig},
     decoder::Decoder,
     draft::Previous,
-    generate::{Limits, Pools, Stop, generate},
+    generate::{Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     history::History,
     kernels::Pool,

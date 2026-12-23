@@ -21,7 +21,7 @@ use verbatim_nn::{
     cohere::{Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Scores, Session},
     decoder::Decoder,
     draft::Previous,
-    generate::{Limits, Pools, Stop, generate},
+    generate::{Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     is_saved,
     kernels::Pool,
@@ -62,7 +62,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         // 점수는 한 번에 16자리까지 남으므로 나눠 넣는다.
         let (mut batch, mut together) = (Vec::new(), Vec::new());
         for tokens in sequence.chunks(16) {
-            batch.extend(decoder.advance(&mut pool, tokens, 0));
+            batch.extend(decoder.advance(&mut pool, tokens, None, 0));
             together.extend((0..tokens.len()).map(|index| decoder.logits(index).to_vec()));
         }
         assert_eq!(batch.len(), rows.len());
@@ -79,10 +79,10 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
 
         // 하나씩 넣어도 비트까지 같다.
         decoder.truncate(0);
-        assert_eq!(decoder.advance(&mut pool, &sequence, 0), batch);
+        assert_eq!(decoder.advance(&mut pool, &sequence, None, 0), batch);
         decoder.truncate(0);
         for (token, together) in sequence.iter().zip(&together) {
-            decoder.advance(&mut pool, &[*token], 0);
+            decoder.advance(&mut pool, &[*token], None, 0);
             assert!(decoder.logits(0) == together, "{}", case.name());
         }
     }

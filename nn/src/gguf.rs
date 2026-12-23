@@ -8,7 +8,6 @@ use crate::{
     Error, Result,
     kernels::{Matrix, Packing, Pool, Source},
     store::{Store, Unsaved},
-    unpack::unpack,
 };
 
 /// 텐서 데이터를 맞추는 기본 단위. 파일이 `general.alignment`로 바꿀 수 있다.
@@ -29,6 +28,7 @@ enum Value {
 pub enum Kind {
     F32,
     F16,
+    Q4_0,
     Q8_0,
     Q4K,
     Q5K,
@@ -40,6 +40,7 @@ impl Kind {
         Some(match id {
             0 => Self::F32,
             1 => Self::F16,
+            2 => Self::Q4_0,
             8 => Self::Q8_0,
             12 => Self::Q4K,
             13 => Self::Q5K,
@@ -53,6 +54,7 @@ impl Kind {
         match self {
             Self::F32 => (1, 4),
             Self::F16 => (1, 2),
+            Self::Q4_0 => (32, 18),
             Self::Q8_0 => (32, 34),
             Self::Q4K => (256, 144),
             Self::Q5K => (256, 176),
@@ -141,6 +143,17 @@ impl Gguf {
         self
     }
 
+    /// 다시 놓은 가중치를 만드는 대로 저장한다. [`with_store`](Self::with_store) 다음에, 부분을 열기 전에 부른다.
+    ///
+    /// 처음 열 때 메모리에는 행렬 하나만 놓이는 대신 파일을 쓰는 만큼 오래 걸린다. 연 뒤에 [`unsaved`](Self::unsaved)를
+    /// 저장해야 다음에 쓸 수 있고, 다시 열 필요는 없다.
+    pub fn save_while_loading(mut self) -> Self {
+        if let Some(store) = self.store.as_mut().and_then(Arc::get_mut) {
+            store.save_while_loading();
+        }
+        self
+    }
+
     /// 모델의 한 부분을 연다. `load`가 읽는 행렬은 `part`라는 파일 하나에 함께 저장한다.
     pub fn part<T>(&self, part: &'static str, pool: &mut Pool, load: impl FnOnce(&mut Pool) -> Result<T>) -> Result<T> {
         let Some(store) = &self.store else { return load(pool) };
@@ -225,9 +238,9 @@ impl Gguf {
         Ok(self.map[data.clone()].as_chunks().0.iter().copied().map(i32::from_le_bytes).collect())
     }
 
-    /// 8비트 정수 배열.
+    /// 8비트 정수나 참과 거짓의 배열.
     pub fn bytes(&self, key: &str) -> Result<&[u8]> {
-        let Value::Array { kind: 0 | 1, data, .. } = self.value(key)? else { return Err(wrong(key)) };
+        let Value::Array { kind: 0 | 1 | 7, data, .. } = self.value(key)? else { return Err(wrong(key)) };
         Ok(&self.map[data.clone()])
     }
 
@@ -252,6 +265,7 @@ impl Gguf {
                 Source::F32(values)
             }
             Kind::F16 => Source::F16(bytes),
+            Kind::Q4_0 => Source::Q4_0(bytes),
             Kind::Q8_0 => Source::Q8_0(bytes),
             Kind::Q4K => Source::Q4K(bytes),
             Kind::Q5K => Source::Q5K(bytes),
@@ -261,20 +275,9 @@ impl Gguf {
 
     /// 입력이 `cols`개인 행렬. `parts`는 (출력의 수, 텐서 이름)이고 위에서 아래로 이어 붙인다.
     pub fn matrix(&self, pool: &mut Pool, cols: usize, parts: &[(usize, String)]) -> Result<Matrix> {
-        let sources: Vec<_> =
-            parts.iter().map(|(rows, name)| self.source(name, &[cols, *rows])).collect::<Result<_>>()?;
         let name = parts.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(" ");
-        let shaped: Vec<_> = parts.iter().map(|(rows, _)| *rows).zip(sources.iter().copied()).collect();
-        if let Some(matrix) = self.packed(&name, cols, &shaped) {
-            return Ok(matrix);
-        }
-        let unpacked: Vec<_> = sources.iter().map(|&source| unpack(pool, source)).collect();
-        let sources = sources.iter().zip(&unpacked).map(|(&source, unpacked)| match unpacked {
-            Some(values) => Source::F32(values),
-            None => source,
-        });
-        let sources: Vec<_> = parts.iter().map(|(rows, _)| *rows).zip(sources).collect();
-        self.pack(pool, name, cols, &sources)
+        let sources = parts.iter().map(|(rows, name)| Ok((*rows, self.source(name, &[cols, *rows])?)));
+        self.pack(pool, name, cols, &sources.collect::<Result<Vec<_>>>()?)
     }
 
     /// 텐서를 그대로 쓰지 않는 행렬. `name`은 저장한 파일에서 찾을 이름이고 모델 안에서 하나뿐이어야 한다.
@@ -283,8 +286,11 @@ impl Gguf {
             return Ok(matrix);
         }
         let matrix = Matrix::pack(pool, cols, sources)?;
-        if let Some(store) = &self.store {
-            store.add(name, &matrix);
+        let Some(store) = &self.store else { return Ok(matrix) };
+        let matrix = store.add(name, matrix);
+        if store.is_writing() {
+            // 원본도 다 읽은 만큼 메모리에 쌓이지 않게 한다.
+            self.release();
         }
         Ok(matrix)
     }
@@ -436,5 +442,78 @@ mod tests {
         for len in 0..bytes.len() {
             assert!(open(&bytes[..len], "cut").is_err(), "{len}");
         }
+    }
+
+    /// 프로세스가 갖고 있는, 파일에서 되읽을 수 없는 메모리(MB).
+    #[cfg(target_os = "linux")]
+    fn private_memory() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:")).unwrap();
+        line.split_whitespace().next().unwrap().parse::<usize>().unwrap() >> 10
+    }
+
+    /// 큰 모델의 행렬을 모두 다시 놓으면서 메모리와 시간을 잰다. 모델은 `MODEL`로 고른다.
+    ///
+    /// ```text
+    /// MODEL=models/... cargo test -p verbatim-nn --release --lib weights_written -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "needs a model file"]
+    fn weights_written_while_loading_do_not_pile_up_in_memory() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let model = std::env::var("MODEL").unwrap_or("models/cohere-transcribe-2.0-nano-Q8_0.gguf".to_owned());
+        let (model, dir) = (root.join(model), root.join("target").join(format!("store-{}", std::process::id())));
+        let mut pool = Pool::new(4);
+        // 파일에 쓰면서 열기, 그 파일로 다시 열기, 메모리에 놓기.
+        let mut peaks = Vec::new();
+        let mut digests = Vec::new();
+        for (name, while_loading, store) in [("written", true, true), ("saved", false, true), ("memory", false, false)]
+        {
+            let before = private_memory();
+            let started = std::time::Instant::now();
+            let mut gguf = Gguf::open(&model).unwrap();
+            if store {
+                gguf = gguf.with_store(&model, &dir);
+            }
+            if while_loading {
+                gguf = gguf.save_while_loading();
+            }
+            let quantized = |tensor: &&(&String, &Tensor)| {
+                !matches!(tensor.1.kind, Kind::F32 | Kind::F16) && tensor.1.shape.len() == 2
+            };
+            let mut names: Vec<_> = gguf.tensors.iter().collect();
+            names.sort_by_key(|(name, _)| name.as_str());
+            let mut peak = 0;
+            let load = |pool: &mut Pool| {
+                let matrices = names.iter().filter(quantized).map(|(name, tensor)| {
+                    let matrix = gguf.matrix(pool, tensor.shape[0], &[(tensor.shape[1], (*name).clone())]);
+                    peak = peak.max(private_memory());
+                    matrix
+                });
+                matrices.collect::<Result<Vec<_>>>()
+            };
+            let matrices = gguf.part("decoder", &mut pool, load).unwrap();
+            let opened = started.elapsed();
+            let started = std::time::Instant::now();
+            if let Some(unsaved) = gguf.unsaved() {
+                unsaved.save().unwrap();
+            }
+            let bytes: usize = matrices.iter().map(|matrix| matrix.bytes().len()).sum();
+            println!(
+                "{name}: {} matrices, {} MB, opened in {opened:.0?}, saved in {:.0?}, private memory +{} MB",
+                matrices.len(),
+                bytes >> 20,
+                started.elapsed(),
+                peak - before
+            );
+            peaks.push(peak - before);
+            let sum =
+                |bytes: &[u8]| bytes.iter().fold(0u64, |sum, &byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
+            digests.push(matrices.iter().map(|matrix| sum(matrix.bytes())).collect::<Vec<_>>());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(digests[0] == digests[2] && digests[1] == digests[2]);
+        assert!(peaks[0] < peaks[2] / 2, "{peaks:?}");
     }
 }

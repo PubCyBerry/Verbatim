@@ -1,0 +1,143 @@
+//! 언어 모델에 묻고 답을 받는 시험. 모델이 저장소 밖에 있어서 따로 실행한다. 파일이 없는 모델이 있으면 실패한다.
+//!
+//! 대화 형식의 기준 토큰은 `nn/tests/chat/<모델>.json`에 있고, 제작사의 chat template을 transformers 5.27.1로 실행한 것이다.
+//!
+//! ```text
+//! cargo test -p verbatim-nn --release --test chat -- --ignored --nocapture --test-threads 1
+//! ```
+
+use std::{
+    cell::Cell,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+use verbatim_nn::{
+    chat::{Answer, Chat, Listener, Piece, Question, Sampling, Turn},
+    generate::Stop,
+};
+
+const MODELS: [(&str, &str); 1] = [("qwen3", "qwen3-1.7b-gguf/Qwen3-1.7B-Q4_K_M.gguf")];
+
+const SYSTEM: Turn = Turn::System("Edit the Korean text as the user asks. Output only the edited text, once.");
+const FIXED: [Turn; 3] = [
+    SYSTEM,
+    Turn::User("글: 화요일에 만나자.\n지시: 수요일로 바꿔 줘"),
+    Turn::Assistant { thought: "", text: "수요일에 만나자." },
+];
+const SOURCE: &str = "내일 오전 10시에 3층에서 만나자. 우산은 꼭 챙겨 와.";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn open(file: &str, store: Option<&Path>) -> Chat {
+    Chat::open(&root().join("models").join(file), 4, store).unwrap()
+}
+
+/// 답과, 알려 준 조각을 이은 생각과 답.
+fn ask(chat: &mut Chat, question: &Question, aborted: &dyn Fn() -> bool) -> (Answer, String, String) {
+    let (mut thought, mut text) = (String::new(), String::new());
+    let mut piece = |piece: Piece| match piece {
+        Piece::Thought(part) => thought.push_str(part),
+        Piece::Answer(part) => text.push_str(part),
+        Piece::Restart => thought.push_str(&std::mem::take(&mut text)),
+    };
+    let answer = chat.answer(question, &mut Listener { aborted, piece: &mut piece }).unwrap();
+    (answer, thought, text)
+}
+
+#[test]
+#[ignore = "needs model files"]
+fn conversations_become_the_same_tokens_as_the_official_templates() {
+    for (name, file) in MODELS {
+        let chat = open(file, None);
+        let cases = fs::read_to_string(root().join(format!("nn/tests/chat/{name}.json"))).unwrap();
+        let cases: Vec<Value> = serde_json::from_str(&cases).unwrap();
+        for case in &cases {
+            let turns: Vec<Turn> = case["turns"].as_array().unwrap().iter().map(turn).collect();
+            let tokens = chat.prompt(&turns, case["thinking"].as_bool().unwrap());
+            assert_eq!(serde_json::json!(tokens), case["tokens"], "{name}: {turns:?}");
+        }
+        println!("{name}: {} conversations", cases.len());
+    }
+}
+
+fn turn(value: &Value) -> Turn<'_> {
+    let text = value[1].as_str().unwrap();
+    match value[0].as_str().unwrap() {
+        "system" => Turn::System(text),
+        "user" => Turn::User(text),
+        _ => Turn::Assistant { thought: "", text },
+    }
+}
+
+/// 초안, 앞의 질문, 도중에 멈춘 것, 저장한 가중치는 답을 바꾸지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn the_answer_depends_only_on_the_question() {
+    for (name, file) in MODELS {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-weights"));
+        let _ = fs::remove_dir_all(&dir);
+        let mut chat = open(file, None);
+        let warm = Sampling { temperature: 0.8, top_k: 20, top_p: 0.95, penalty: 1.1, presence: 0.5 };
+        let users = ["오전을 오후로 바꿔 줘", "존댓말로 바꿔 줘"].map(|order| format!("글: {SOURCE}\n지시: {order}"));
+        let turns = users.each_ref().map(|user| [&FIXED[..], &[Turn::User(user)]].concat());
+        let question = |user: usize, thinking, sampling| Question {
+            turns: &turns[user],
+            fixed: FIXED.len(),
+            thinking,
+            source: SOURCE,
+            limit: None,
+            sampling: Some(sampling),
+            seed: 5,
+        };
+        let questions = [
+            question(0, None, Sampling::GREEDY),
+            question(1, None, Sampling::GREEDY),
+            question(1, None, warm),
+            question(0, Some(24), Sampling::GREEDY),
+            question(0, Some(24), warm),
+        ];
+        let never = || false;
+        let expected = questions.each_ref().map(|question| {
+            chat.trim();
+            let (answer, thought, text) = ask(&mut chat, question, &never);
+            println!("{name}: {:?}\n  {:?} {:?}", answer.text, answer.tokens, answer.times);
+            assert_eq!((answer.thought.as_str(), answer.text.as_str()), (thought.trim(), text.trim()));
+            assert!(!answer.text.is_empty());
+            answer
+        });
+        let same = |chat: &mut Chat, index: usize, question: &Question| {
+            let answer = ask(chat, question, &never).0;
+            let expected = &expected[index];
+            assert_eq!((&answer.thought, &answer.text), (&expected.thought, &expected.text), "{name} {index}");
+            assert_eq!((answer.stop, answer.cut), (expected.stop, expected.cut));
+        };
+        for (index, question) in questions.iter().enumerate().chain(questions.iter().enumerate().rev()) {
+            // 멈춘 뒤에도, 초안이 없어도 같은 답이 나온다.
+            for calls in [0, 1, 2, 5] {
+                let count = Cell::new(0);
+                let (stopped, ..) = ask(&mut chat, question, &|| count.replace(count.get() + 1) == calls);
+                assert!(stopped.stop == Stop::Aborted || count.get() <= calls);
+            }
+            same(&mut chat, index, question);
+            same(&mut chat, index, &Question { source: "", limit: Some(80), ..*question });
+        }
+        drop(chat);
+        // 저장하면서, 그리고 저장한 것으로 연다.
+        for first in [true, false] {
+            let mut chat = open(file, Some(&dir));
+            let unsaved = chat.unsaved();
+            assert_eq!(unsaved.is_some(), first);
+            if let Some(unsaved) = unsaved {
+                unsaved.save().unwrap();
+            }
+            assert!(chat.prepare(&FIXED, false, &never).unwrap());
+            same(&mut chat, 0, &questions[0]);
+            same(&mut chat, 4, &questions[4]);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

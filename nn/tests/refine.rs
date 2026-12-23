@@ -20,7 +20,7 @@ fn the_refiner_gives_the_same_tokens() {
     for kind in ["q8", "q4k"] {
         let path = dir.join(format!("refine-0.6b-preview-{kind}.gguf"));
         assert!(path.exists(), "no refinement model: {}", path.display());
-        let mut refiner = Refiner::open(&path, 4).unwrap();
+        let mut refiner = Refiner::open(&path, 4, None).unwrap();
         let reference = fs::read_to_string(dir.join(format!("reference-{kind}.json"))).unwrap();
         let reference: Value = serde_json::from_str(&reference).unwrap();
         let (mut agreed, mut positions, mut same, mut passes, mut tokens) = (0, 0, 0, 0, 0);

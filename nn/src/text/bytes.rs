@@ -69,6 +69,20 @@ impl ByteTokenizer {
         if count == vocab { Ok(()) } else { Err(format!("{count} tokens for a vocabulary of {vocab}").into()) }
     }
 
+    /// 토큰의 수.
+    pub fn len(&self) -> usize {
+        self.texts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty()
+    }
+
+    /// 토큰의 UTF-8 바이트. 글자의 일부일 수 있다. 제어 토큰은 비어 있다.
+    pub fn bytes(&self, id: u32) -> &[u8] {
+        self.texts.get(id as usize).map_or(&[], |text| text)
+    }
+
     /// 제어 토큰을 뺀 글.
     pub fn decode(&self, ids: &[u32]) -> String {
         let bytes: Vec<u8> = ids.iter().filter_map(|&id| self.texts.get(id as usize)).flatten().copied().collect();

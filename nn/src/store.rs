@@ -5,12 +5,16 @@
 //! 모델은 필요한 때가 다른 부분(decoder, encoder)마다 파일 하나를 쓴다. 정수는 모두 little endian이다.
 //!
 //! ```text
-//!   0..8   "VERBPACK"
-//!   8..16  16바이트 뒤의 모든 내용에서 구한 값
-//!  16..    표식의 길이(u64)와 글, 행렬의 수(u64)
+//!   0..8   "VERBPCK2"
+//!   8..16  64바이트 뒤의 모든 내용에서 구한 값
+//!  16..24  표의 위치(u64)
+//!  64..    64바이트로 정렬한 행렬들. 배치는 `kernels/packed.rs`에 있다
+//!  표      표식의 길이(u64)와 글, 행렬의 수(u64)
 //!          행렬마다 이름의 길이(u64)와 이름, 형식(u32), rows, cols, 파일에서의 위치(u64)
-//!  ...     64바이트로 정렬한 행렬들. 배치는 `kernels/packed.rs`에 있다
 //! ```
+//!
+//! 표가 끝에 있어서 행렬을 만드는 대로 쓸 수 있다. 큰 모델은 이렇게 저장하면서 열어, 가중치 전체가 한꺼번에 메모리에 놓이지 않게
+//! 한다.
 //!
 //! 표식에는 원본 파일의 이름, 크기, 고친 시각과 배치의 판이 있다. 하나라도 다르거나 내용에서 구한 값이 다르면 파일을 버린다.
 
@@ -23,7 +27,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use memmap2::Mmap;
+use memmap2::{Mmap, MmapOptions};
 
 use crate::{
     Result,
@@ -31,9 +35,11 @@ use crate::{
     kernels::{LAYOUT, Matrix, Packing, Pool, Shared},
 };
 
-const MAGIC: &[u8; 8] = b"VERBPACK";
+const MAGIC: &[u8; 8] = b"VERBPCK2";
+/// 표의 위치가 있는 자리.
+const TABLE: usize = 16;
 /// 내용에서 구한 값이 덮는 범위의 시작.
-const COVERED: usize = 16;
+const COVERED: usize = ALIGN;
 const ALIGN: usize = 64;
 /// 내용에서 값을 구하는 단위. 여러 스레드가 나누어 계산한다.
 const PART: usize = 1 << 20;
@@ -43,6 +49,8 @@ pub(crate) struct Store {
     model: PathBuf,
     dir: PathBuf,
     stamp: String,
+    /// 여는 동안 저장할지 여부. 아니면 연 뒤에 저장한다.
+    while_loading: bool,
     state: Mutex<State>,
 }
 
@@ -51,6 +59,8 @@ struct State {
     loading: Option<Loading>,
     /// 확인을 마친 파일.
     files: HashMap<&'static str, Arc<Packed>>,
+    /// 여는 동안 저장한 행렬. 파일의 일부씩 따로 연결했다.
+    maps: Vec<Arc<Mmap>>,
     /// 파일에 없어서 메모리에 놓은 부분.
     unsaved: Vec<Loading>,
     /// 파일로 저장했지만 모델은 아직 메모리에 있는 것을 쓰는 부분.
@@ -64,6 +74,10 @@ struct Loading {
     weights: Vec<(String, Matrix)>,
     /// 파일에 없는 행렬이 있었는지 여부.
     changed: bool,
+    /// 여는 동안 쓰고 있는 파일.
+    out: Option<Writer>,
+    /// 쓰다가 실패해 앞의 행렬이 `weights`에 없는지 여부. 이번에는 저장하지 않는다.
+    broken: bool,
 }
 
 /// 아직 파일에 없는 가중치. 모델을 쓰는 동안 다른 스레드에서 저장할 수 있다.
@@ -72,10 +86,20 @@ pub struct Unsaved {
     parts: Vec<Loading>,
 }
 
+impl Loading {
+    fn new(part: &'static str, file: Option<Arc<Packed>>) -> Self {
+        Self { part, file, weights: Vec::new(), changed: false, out: None, broken: false }
+    }
+}
+
 impl Store {
     pub(crate) fn open(model: &Path, dir: &Path) -> io::Result<Self> {
         let stamp = stamp(model)?;
-        Ok(Self { model: model.to_owned(), dir: dir.to_owned(), stamp, state: Mutex::default() })
+        Ok(Self { model: model.to_owned(), dir: dir.to_owned(), stamp, while_loading: false, state: Mutex::default() })
+    }
+
+    pub(crate) fn save_while_loading(&mut self) {
+        self.while_loading = true;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -93,16 +117,29 @@ impl Store {
             }
             opened.ok().map(Arc::new)
         });
-        self.state().loading = Some(Loading { part, file, weights: Vec::new(), changed: false });
+        let mut loading = Loading::new(part, file);
+        if self.while_loading && loading.file.is_none() {
+            // 만들지 못하면 메모리에 놓는다.
+            loading.out = fs::create_dir_all(&self.dir).and_then(|()| Writer::create(new_path(&self.dir, part))).ok();
+        }
+        self.state().loading = Some(loading);
     }
 
     pub(crate) fn end(&self, loaded: bool) {
         let mut state = self.state();
-        let Some(loading) = state.loading.take().filter(|_| loaded) else { return };
+        let Some(mut loading) = state.loading.take() else { return };
+        if let Some(out) = loading.out.take_if(|_| !loaded) {
+            out.discard();
+        }
+        if !loaded {
+            return;
+        }
         state.unsaved.retain(|other| other.part != loading.part);
         if loading.changed {
             state.files.remove(loading.part);
-            state.unsaved.push(loading);
+            if !loading.broken {
+                state.unsaved.push(loading);
+            }
         } else if let Some(file) = loading.file {
             state.files.insert(loading.part, file);
         }
@@ -117,12 +154,31 @@ impl Store {
         Some(matrix)
     }
 
-    /// 메모리에 새로 놓은 행렬을 기억한다.
-    pub(crate) fn add(&self, name: String, matrix: &Matrix) {
-        if let Some(loading) = &mut self.state().loading {
-            loading.weights.push((name, matrix.clone()));
-            loading.changed = true;
+    /// 메모리에 새로 놓은 행렬을 기억한다. 여는 동안 저장하는 중이면 파일에 쓰고, 메모리 대신 그 파일을 읽는 행렬을 돌려준다.
+    pub(crate) fn add(&self, name: String, matrix: Matrix) -> Matrix {
+        let mut state = self.state();
+        let State { loading: Some(loading), maps, .. } = &mut *state else { return matrix };
+        loading.changed = true;
+        if let Some(out) = &mut loading.out {
+            match out.put(name.clone(), &matrix).and_then(|start| out.map(&matrix, start)) {
+                Ok((map, matrix)) => {
+                    maps.push(map);
+                    return matrix;
+                }
+                // 저장 공간이 모자라는 때다. 앞서 쓴 행렬은 파일을 지워도 닫을 때까지 읽을 수 있고, 나머지는 메모리에 놓는다.
+                Err(_) => {
+                    loading.out.take().into_iter().for_each(Writer::discard);
+                    loading.broken = true;
+                }
+            }
         }
+        loading.weights.push((name, matrix.clone()));
+        matrix
+    }
+
+    /// 여는 동안 저장하고 있는지 여부.
+    pub(crate) fn is_writing(&self) -> bool {
+        self.state().loading.as_ref().is_some_and(|loading| loading.out.is_some())
     }
 
     pub(crate) fn unsaved(self: &Arc<Self>) -> Option<Unsaved> {
@@ -136,7 +192,9 @@ impl Store {
 
     /// 파일에서 읽은 부분을 프로세스의 메모리에서 뺀다.
     pub(crate) fn release(&self) {
-        self.state().files.values().for_each(|file| file.release());
+        let state = self.state();
+        state.files.values().for_each(|file| release(&file.map));
+        state.maps.iter().for_each(|map| release(map));
     }
 }
 
@@ -175,7 +233,7 @@ fn is_current(path: &Path, stamp: &str) -> bool {
         let file = File::open(path)?;
         // SAFETY: 이 파일은 고치지 않고 새 파일로 바꾼다.
         let map = unsafe { Mmap::map(&file)? };
-        Entries::read(&map, stamp)
+        read_table(&map, stamp)
     };
     read().is_ok()
 }
@@ -192,8 +250,13 @@ fn path(dir: &Path, part: &str) -> PathBuf {
     dir.join(format!("{part}.bin"))
 }
 
+/// 다 쓰기 전의 파일.
+fn new_path(dir: &Path, part: &str) -> PathBuf {
+    dir.join(format!("{part}.new"))
+}
+
 impl Unsaved {
-    /// 저장할 파일의 크기. 행렬 앞의 표는 넣지 않는다.
+    /// 앞으로 더 쓸 저장 공간. 표의 크기와 여는 동안 이미 쓴 것은 넣지 않는다.
     pub fn bytes(&self) -> u64 {
         self.parts.iter().flat_map(|part| &part.weights).map(|(_, matrix)| matrix.bytes().len() as u64).sum()
     }
@@ -208,24 +271,37 @@ impl Unsaved {
         let Self { store, parts } = self;
         let mut pool = Pool::new(1);
         fs::create_dir_all(&store.dir)?;
-        for Loading { part, weights, file, .. } in parts {
-            let (to, new) = (path(&store.dir, part), store.dir.join(format!("{part}.new")));
-            let written = write(&new, &store.stamp, &weights).and_then(|()| {
+        for Loading { part, weights, file, out, .. } in parts {
+            let (to, new) = (path(&store.dir, part), new_path(&store.dir, part));
+            let written_early = out.is_some();
+            let write = || {
+                let mut out = match out {
+                    Some(out) => out,
+                    None => Writer::create(new.clone())?,
+                };
+                for (name, matrix) in &weights {
+                    out.put(name.clone(), matrix)?;
+                }
+                out.finish(&store.stamp)?;
                 // 저장하는 사이에 모델을 지웠거나 새로 받았으면 남기지 않는다.
                 if stamp(&store.model)? != store.stamp {
                     return Err(io::Error::other("the model changed"));
                 }
                 fs::rename(&new, &to)
-            });
-            if let Err(e) = written {
+            };
+            if let Err(e) = write() {
                 let _ = fs::remove_file(&new);
                 // 비어 있을 때만 지워진다.
                 let _ = fs::remove_dir(&store.dir);
                 return Err(e.into());
             }
+            if written_early {
+                // 모델이 이미 이 파일을 읽고 있다.
+                continue;
+            }
             drop((weights, file));
             let packed = Packed::open(&to, &store.stamp, &mut pool)?;
-            packed.release();
+            release(&packed.map);
             let mut state = store.state();
             state.files.insert(part, Arc::new(packed));
             state.saved.push(part);
@@ -248,39 +324,35 @@ struct Entry {
     start: usize,
 }
 
-struct Entries;
-
-impl Entries {
-    /// 표를 읽고 파일의 길이가 맞는지 확인한다.
-    fn read(bytes: &[u8], stamp: &str) -> Result<HashMap<String, Entry>> {
-        let mut reader = Reader { bytes, at: 0 };
-        if reader.take(MAGIC.len())? != MAGIC {
-            return Err("not a packed weight file".into());
-        }
-        reader.skip(COVERED - MAGIC.len())?;
-        let found = reader.text()?;
-        if &bytes[found] != stamp.as_bytes() {
-            return Err("the packed weights are for another model or layout".into());
-        }
-        let count = reader.size()?;
-        let (mut entries, mut end) = (HashMap::new(), 0);
-        for _ in 0..count {
-            let name = reader.text()?;
-            let name = std::str::from_utf8(&bytes[name])?.to_owned();
-            let packing = Packing::from_id(reader.u32()?).ok_or("unknown packing")?;
-            let (rows, cols, start) = (reader.size()?, reader.size()?, reader.size()?);
-            let size = rows
-                .checked_mul(cols)
-                .filter(|&n| n / 2 <= bytes.len() && start.is_multiple_of(ALIGN))
-                .map(|_| packing.size(rows, cols));
-            end = size.and_then(|size| start.checked_add(size)).ok_or("a packed weight is too large")?;
-            entries.insert(name, Entry { packing, rows, cols, start });
-        }
-        if end != bytes.len() {
-            return Err("the packed weight file is cut".into());
-        }
-        Ok(entries)
+/// 표를 읽고 파일의 길이가 맞는지 확인한다.
+fn read_table(bytes: &[u8], stamp: &str) -> Result<HashMap<String, Entry>> {
+    if bytes.len() < COVERED || bytes[..MAGIC.len()] != *MAGIC {
+        return Err("not a packed weight file".into());
     }
+    let table = Reader { bytes, at: TABLE }.size()?;
+    let mut reader = Reader { bytes, at: table };
+    let found = reader.text()?;
+    if &bytes[found] != stamp.as_bytes() {
+        return Err("the packed weights are for another model or layout".into());
+    }
+    let count = reader.size()?;
+    let mut entries = HashMap::new();
+    for _ in 0..count {
+        let name = reader.text()?;
+        let name = std::str::from_utf8(&bytes[name])?.to_owned();
+        let packing = Packing::from_id(reader.u32()?).ok_or("unknown packing")?;
+        let (rows, cols, start) = (reader.size()?, reader.size()?, reader.size()?);
+        let known = rows.checked_mul(cols).is_some_and(|count| count / 2 <= bytes.len()) && start.is_multiple_of(ALIGN);
+        let end = known.then(|| packing.size(rows, cols)).and_then(|size| start.checked_add(size));
+        if start < COVERED || end.is_none_or(|end| end > table) {
+            return Err("a packed weight is out of the file".into());
+        }
+        entries.insert(name, Entry { packing, rows, cols, start });
+    }
+    if reader.at != bytes.len() {
+        return Err("the packed weight file is cut".into());
+    }
+    Ok(entries)
 }
 
 impl Packed {
@@ -288,8 +360,8 @@ impl Packed {
         let file = File::open(path)?;
         // SAFETY: 이 파일은 고치지 않고 새 파일로 바꾼다. 바꾸거나 지워도 연결한 내용은 남는다.
         let map = unsafe { Mmap::map(&file)? };
-        let entries = Entries::read(&map, stamp)?;
-        if map[MAGIC.len()..COVERED] != digest(&map[COVERED..], pool).to_le_bytes() {
+        let entries = read_table(&map, stamp)?;
+        if map[MAGIC.len()..TABLE] != join(digest(&map[COVERED..], pool), word(&map[TABLE..])).to_le_bytes() {
             return Err("the packed weight file is damaged".into());
         }
         Ok(Self { map: Arc::new(map), entries })
@@ -299,80 +371,109 @@ impl Packed {
         let entry = self.entries.get(name).filter(|e| (e.packing, e.rows, e.cols) == (packing, rows, cols))?;
         Matrix::from_bytes(packing, rows, cols, self.map.clone(), entry.start).ok()
     }
-
-    fn release(&self) {
-        // SAFETY: 파일을 읽기 전용으로 연결했으므로 버린 page는 다음에 읽을 때 같은 내용으로 돌아온다.
-        #[cfg(unix)]
-        let _ = unsafe { self.map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
-    }
 }
 
-fn write(path: &Path, stamp: &str, weights: &[(String, Matrix)]) -> io::Result<()> {
-    let number = |out: &mut Vec<u8>, value: usize| out.extend((value as u64).to_le_bytes());
-    let mut head = Vec::new();
-    number(&mut head, stamp.len());
-    head.extend(stamp.as_bytes());
-    number(&mut head, weights.len());
-    let table: usize = weights.iter().map(|(name, _)| 8 + name.len() + 4 + 3 * 8).sum();
-    let mut start = COVERED + head.len() + table;
-    for (name, matrix) in weights {
-        start = start.next_multiple_of(ALIGN);
-        number(&mut head, name.len());
-        head.extend(name.as_bytes());
-        head.extend(matrix.packing().id().to_le_bytes());
-        [matrix.rows(), matrix.cols(), start].into_iter().for_each(|value| number(&mut head, value));
-        start += matrix.bytes().len();
-    }
-
-    let mut out = Writer { file: File::create(path)?, buffer: Vec::with_capacity(PART), at: COVERED, digest: SEED };
-    out.file.write_all(MAGIC)?;
-    out.file.write_all(&[0; COVERED - MAGIC.len()])?;
-    out.write(&head)?;
-    for (_, matrix) in weights {
-        out.write(&[0; ALIGN][..out.at.next_multiple_of(ALIGN) - out.at])?;
-        out.write(matrix.bytes())?;
-    }
-    out.finish()
+/// 파일에서 읽은 부분을 프로세스의 메모리에서 뺀다.
+fn release(map: &Mmap) {
+    // SAFETY: 파일을 읽기 전용으로 연결했으므로 버린 page는 다음에 읽을 때 같은 내용으로 돌아온다.
+    #[cfg(unix)]
+    let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+    #[cfg(not(unix))]
+    let _ = map;
 }
 
-/// 쓰면서 내용의 값을 함께 구한다.
+/// 행렬을 차례로 쓰고 내용의 값을 함께 구한다.
 struct Writer {
+    path: PathBuf,
     file: File,
-    buffer: Vec<u8>,
+    entries: Vec<(String, Entry)>,
     at: usize,
+    /// 아직 값을 구하지 않은 내용. [`PART`]보다 짧다.
+    rest: Vec<u8>,
     digest: u64,
 }
 
 impl Writer {
+    fn create(path: PathBuf) -> io::Result<Self> {
+        let mut file = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
+        file.write_all(&[0; COVERED])?;
+        Ok(Self { path, file, entries: Vec::new(), at: COVERED, rest: Vec::new(), digest: SEED })
+    }
+
+    /// 행렬을 쓰고 파일에서의 위치를 돌려준다.
+    fn put(&mut self, name: String, matrix: &Matrix) -> io::Result<usize> {
+        self.write(&[0; ALIGN][..self.at.next_multiple_of(ALIGN) - self.at])?;
+        let start = self.at;
+        self.write(matrix.bytes())?;
+        let (packing, rows, cols) = (matrix.packing(), matrix.rows(), matrix.cols());
+        self.entries.push((name, Entry { packing, rows, cols, start }));
+        Ok(start)
+    }
+
+    /// 방금 쓴 행렬을 파일에서 읽게 한다.
+    fn map(&self, matrix: &Matrix, start: usize) -> io::Result<(Arc<Mmap>, Matrix)> {
+        // SAFETY: 이 부분은 다시 쓰지 않는다. 파일의 이름을 바꾸거나 지워도 연결한 내용은 남는다.
+        let map = unsafe { MmapOptions::new().offset(start as u64).len(matrix.bytes().len()).map(&self.file)? };
+        let map = Arc::new(map);
+        let mapped = Matrix::from_bytes(matrix.packing(), matrix.rows(), matrix.cols(), map.clone(), 0);
+        Ok((map, mapped.map_err(io::Error::other)?))
+    }
+
     fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
         self.at += bytes.len();
-        while !bytes.is_empty() {
-            let (now, rest) = bytes.split_at(bytes.len().min(PART - self.buffer.len()));
-            self.buffer.extend_from_slice(now);
-            bytes = rest;
-            if self.buffer.len() == PART {
-                self.flush()?;
-            }
+        while self.rest.len() + bytes.len() >= PART {
+            let (now, later) = bytes.split_at(PART - self.rest.len());
+            let part = if self.rest.is_empty() {
+                digest_part(now)
+            } else {
+                self.rest.extend_from_slice(now);
+                digest_part(&self.rest)
+            };
+            self.rest.clear();
+            self.digest = join(self.digest, part);
+            bytes = later;
         }
+        self.rest.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        if !self.buffer.is_empty() {
-            self.digest = join(self.digest, digest_part(&self.buffer));
-            self.file.write_all(&self.buffer)?;
-            self.buffer.clear();
+    /// 표를 쓰고 저장 장치에 다 쓰일 때까지 기다린다.
+    fn finish(mut self, stamp: &str) -> io::Result<()> {
+        let table = self.at as u64;
+        let mut bytes = Vec::new();
+        let number = |out: &mut Vec<u8>, value: usize| out.extend((value as u64).to_le_bytes());
+        let text = |out: &mut Vec<u8>, text: &str| {
+            number(out, text.len());
+            out.extend(text.as_bytes());
+        };
+        text(&mut bytes, stamp);
+        number(&mut bytes, self.entries.len());
+        for (name, entry) in &self.entries {
+            text(&mut bytes, name);
+            bytes.extend(entry.packing.id().to_le_bytes());
+            [entry.rows, entry.cols, entry.start].into_iter().for_each(|value| number(&mut bytes, value));
         }
-        Ok(())
-    }
-
-    fn finish(mut self) -> io::Result<()> {
-        self.flush()?;
-        self.file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
-        self.file.write_all(&self.digest.to_le_bytes())?;
+        self.write(&bytes)?;
+        if !self.rest.is_empty() {
+            self.digest = join(self.digest, digest_part(&self.rest));
+        }
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(MAGIC)?;
+        self.file.write_all(&join(self.digest, table).to_le_bytes())?;
+        self.file.write_all(&table.to_le_bytes())?;
         // 이름을 바꾼 뒤에 전원이 꺼져도 내용이 빈 파일이 남지 않게 한다.
         self.file.sync_all()
     }
+
+    fn discard(self) {
+        drop(self.file);
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn word(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(std::array::from_fn(|at| bytes[at]))
 }
 
 const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -515,8 +616,8 @@ mod tests {
         let path = path(&folder.packed(), "decoder");
         let good = fs::read(&path).unwrap();
         let damaged = [Vec::new(), good[..good.len() - 1].to_vec(), [&good[..], &[0]].concat()];
-        // 첫 글자, 배치의 판, 표, 마지막 가중치를 한 비트씩 바꾼다.
-        let flipped = [0, 24, 150, good.len() - 1].map(|at| {
+        // 첫 글자, 내용의 값, 표의 위치, 가중치, 표를 한 비트씩 바꾼다.
+        let flipped = [0, 8, 16, 100, good.len() - 1].map(|at| {
             let mut bytes = good.clone();
             bytes[at] ^= 1;
             bytes
@@ -566,7 +667,9 @@ mod tests {
 
         // 배치의 판이 다른 파일, 쓰다 만 파일, 더는 저장하지 않는 부분만 지운다.
         let mut old = good.clone();
-        old[24] ^= 1;
+        // 표식의 첫 글자.
+        let table = word(&old[TABLE..]) as usize;
+        old[table + 8] ^= 1;
         for (name, bytes) in [("boundary.bin", &old), ("decoder.new", &good), ("head.bin", &good)] {
             fs::write(folder.packed().join(name), bytes).unwrap();
         }
@@ -615,6 +718,61 @@ mod tests {
     }
 
     #[test]
+    fn weights_written_while_loading_are_the_same() {
+        let folder = Folder::new();
+        let later = folder.gguf();
+        let weights = load(&later, &NAMES);
+        later.unsaved().unwrap().save().unwrap();
+        drop(later);
+        let file = path(&folder.packed(), "decoder");
+        let expected = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+
+        let gguf = folder.gguf().save_while_loading();
+        assert_eq!(load(&gguf, &NAMES), weights);
+        // 이름을 바꾸기 전에는 다른 곳에서 쓰지 않는다.
+        assert!(!saved(&folder) && new_path(&folder.packed(), "decoder").exists());
+        gguf.release_packed();
+        let unsaved = gguf.unsaved().unwrap();
+        assert_eq!(unsaved.bytes(), 0);
+        unsaved.save().unwrap();
+        assert!(saved(&folder) && gguf.unsaved().is_none() && gguf.take_saved().is_empty());
+        assert_eq!(fs::read(&file).unwrap(), expected);
+        assert_eq!(load(&folder.gguf().save_while_loading(), &NAMES), weights);
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_leaves_no_file_and_the_right_weights() {
+        let folder = Folder::new();
+        let mut store = Store::open(&folder.model(), &folder.packed()).unwrap();
+        store.save_while_loading();
+        let store = Arc::new(store);
+        let mut pool = Pool::new(1);
+        let matrix = |value: f32| Matrix::pack(&mut Pool::new(1), 64, &[(16, Source::F32(&[value; 1024]))]).unwrap();
+        let (first, second) = (matrix(1.0), matrix(2.0));
+        store.begin("decoder", &mut pool);
+        let written = store.add("a".to_owned(), first.clone());
+        // 읽기만 되는 파일로 바꿔 다음 쓰기가 실패하게 한다.
+        let file = File::open(new_path(&folder.packed(), "decoder")).unwrap();
+        store.state().loading.as_mut().unwrap().out.as_mut().unwrap().file = file;
+        let kept = store.add("b".to_owned(), second.clone());
+        store.end(true);
+        assert!(written.bytes() == first.bytes() && kept.bytes() == second.bytes());
+        assert!(store.unsaved().is_none());
+        assert_eq!(fs::read_dir(folder.packed()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_leaves_the_weights_in_memory() {
+        let folder = Folder::new();
+        let weights = load(&folder.gguf(), &NAMES);
+        fs::write(folder.packed(), "").unwrap();
+        let gguf = folder.gguf().save_while_loading();
+        assert_eq!(load(&gguf, &NAMES), weights);
+        assert!(gguf.unsaved().unwrap().save().is_err());
+    }
+
+    #[test]
     fn a_failed_load_is_not_saved() {
         let folder = Folder::new();
         let gguf = folder.gguf();
@@ -623,6 +781,15 @@ mod tests {
             Err("broken".into())
         });
         assert!(result.is_err() && gguf.unsaved().is_none());
+
+        // 여는 동안 쓰던 파일도 남기지 않는다.
+        let gguf = folder.gguf().save_while_loading();
+        let result: Result<()> = gguf.part("decoder", &mut Pool::new(1), |pool| {
+            gguf.matrix(pool, 64, &[(16, "a".to_owned())])?;
+            Err("broken".into())
+        });
+        assert!(result.is_err() && gguf.unsaved().is_none());
+        assert_eq!(fs::read_dir(folder.packed()).unwrap().count(), 0);
     }
 
     #[test]

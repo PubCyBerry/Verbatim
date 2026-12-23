@@ -3,15 +3,20 @@
 //! - [`kernels`]: 스레드 풀, 양자화 행렬곱, 벡터 수학
 //! - [`audio`]: FFT, mel, Silero VAD
 //! - [`gguf`]: 모델 파일 읽기
+//! - [`attention`]: attention과 위치를 나타내는 회전
 //! - [`decoder`], [`generate`], [`draft`]: 모델들이 함께 쓰는 decoder와 추측 해독
 //! - [`history`], [`transcript`]: 음성 인식 모델들이 함께 쓰는 앞선 전사의 기록과 결과
 //! - [`text`]: tokenizer와 Unicode 처리
 //! - [`cohere`]: Cohere Transcribe 2
 //! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
 //! - [`whisper`]: OpenAI Whisper
+//! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
+//! - [`qwen3`]: Qwen3 언어 모델
 //! - [`refine`]: 글 다듬기 모델
 
+pub mod attention;
 pub mod audio;
+pub mod chat;
 pub mod cohere;
 pub mod decoder;
 pub mod draft;
@@ -20,6 +25,7 @@ pub mod gguf;
 pub mod history;
 pub mod kernels;
 pub mod qwen;
+pub mod qwen3;
 pub mod refine;
 mod store;
 pub mod text;

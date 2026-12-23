@@ -2,6 +2,8 @@
 
 use crate::{
     Result,
+    attention::{MAX_HEAD_WIDTH, Rope, attend, turn},
+    generate::{Insert, Model, SCORED},
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, vec},
 };
@@ -94,22 +96,10 @@ struct Buffers {
     best: Vec<u32>,
 }
 
-/// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
-#[derive(Clone, Copy)]
-pub struct Insert<'a> {
-    /// 함께 넣는 토큰에서 바꿀 자리의 시작.
-    pub at: usize,
-    /// `[자리][width]`
-    pub rows: &'a [f32],
-}
-
 /// 한 번에 계산하는 토큰의 수. 더 많이 넣으면 나눠 계산한다. 결과는 같고 메모리를 덜 쓴다.
 const BATCH: usize = 128;
 /// 상태를 늘리는 단위.
 const ROOM: usize = 256;
-
-/// 다음 토큰의 점수를 한 번에 계산하는 자리의 수. 점수는 자리마다 어휘의 크기만큼 커서 모두 남기지 않는다.
-const SCORED: usize = 16;
 
 /// decoder의 가중치와 전사 한 번의 상태.
 pub struct Decoder {
@@ -230,30 +220,6 @@ impl Decoder {
         });
     }
 
-    /// prompt를 포함한 토큰 수의 한도.
-    pub fn max_tokens(&self) -> usize {
-        self.config.max_tokens
-    }
-
-    /// 글의 끝을 나타내는 토큰.
-    pub fn end(&self) -> u32 {
-        self.config.end
-    }
-
-    /// 상태에 들어 있는 토큰 수.
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// 상태에서 앞의 토큰 `len`개만 남긴다.
-    pub fn truncate(&mut self, len: usize) {
-        self.len = self.len.min(len);
-    }
-
     /// 상태에 토큰 `len`개가 들어가게 한다. 들어 있던 것은 옮긴다.
     fn reserve(&mut self, len: usize) {
         if len <= self.room {
@@ -270,28 +236,8 @@ impl Decoder {
             }
             *values = moved;
         }
-        self.rope = rope(c.rope_theta, c.head_width, room);
+        self.rope = Rope::new(c.rope_theta, c.head_width).turns(room);
         self.room = room;
-    }
-
-    /// `tokens`를 이어서 넣고, `from`번째 토큰부터 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다.
-    ///
-    /// 여러 개를 한 번에 넣은 결과는 하나씩 넣은 결과와 비트까지 같다.
-    pub fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
-        self.advance_with(pool, tokens, None, from)
-    }
-
-    /// [`advance`](Self::advance)와 같고, `insert`가 있으면 그 자리의 토큰은 embedding 대신 `insert`의 값을 넣는다.
-    pub fn advance_with(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
-        assert!(self.len + tokens.len() <= self.config.max_tokens, "too many tokens");
-        self.reserve(self.len + tokens.len());
-        let mut best = std::mem::take(&mut self.buffers.best);
-        best.clear();
-        for (index, part) in tokens.chunks(BATCH).enumerate() {
-            self.step(pool, part, insert, index * BATCH, from.saturating_sub(index * BATCH), &mut best);
-        }
-        self.buffers.best = best;
-        &self.buffers.best
     }
 
     /// 토큰 한 묶음을 계산해 결과를 `best`에 더한다. `offset`은 `insert`의 자리를 셀 때 이 묶음이 시작하는 자리다.
@@ -312,12 +258,13 @@ impl Decoder {
         let best = Shared::new(&mut best[found..]);
         let inner_width = c.ff_width.max(c.heads * c.head_width);
         let wide_width = self.layers.iter().flat_map(|layer| [layer.self_in.rows(), layer.ff_in.rows()]).max();
+        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps };
         let b = &mut self.buffers;
         grow(&mut b.state, count * c.width);
         grow(&mut b.hidden, count * c.width);
         grow(&mut b.wide, count * wide_width.unwrap_or(0));
         grow(&mut b.inner, count * inner_width);
-        grow(&mut b.logits, wanted.min(SCORED) * c.vocab);
+        grow(&mut b.logits, head.scores(wanted));
         grow(&mut b.weights, pool.threads() * self.room.max(self.frames));
         let matrices = self.layers.iter().flat_map(|layer| [&layer.self_in, &layer.self_out, &layer.ff_out]);
         let scratch = matrices.map(|matrix| matrix.scratch(count)).max();
@@ -342,53 +289,67 @@ impl Decoder {
             cross_values: &self.cross_values,
         };
         let logits = Shared::new(&mut b.logits);
-        let inserted = |index: usize| {
-            let insert = insert?;
-            let at = (offset + index).checked_sub(insert.at)?;
-            insert.rows.get(at * c.width..(at + 1) * c.width)
-        };
-        let (embedding, layers, norm) = (&self.embedding, &self.layers, &self.norm);
+        let layers = &self.layers;
         pool.run(&|worker| {
             // SAFETY: 배열은 모두 이 함수에서만 쓰고, 단계는 barrier로 나뉜다. 토큰마다 쓰는 범위는 겹치지 않는다.
             unsafe {
                 for index in worker.chunks(count, 1).map(|range| range.start) {
                     let state = pass.state.get_mut(pass.row(index, c.width));
-                    match inserted(index) {
+                    match insert.and_then(|insert| insert.row(offset + index, c.width)) {
                         Some(row) => state.copy_from_slice(row),
-                        None => embedding.row(tokens[index] as usize, state),
+                        None => head.embedding.row(tokens[index] as usize, state),
                     }
                 }
                 worker.barrier();
                 for (index, layer) in layers.iter().enumerate() {
                     pass.layer(worker, index, layer);
                 }
-                for start in (0..wanted).step_by(SCORED) {
-                    let count = SCORED.min(wanted - start);
-                    for index in worker.chunks(count, 1).map(|range| range.start) {
-                        let state = pass.state.get(pass.row(from + start + index, c.width));
-                        vec::rms_norm(state, norm, c.eps, pass.hidden.get_mut(pass.row(index, c.width)));
-                    }
-                    worker.barrier();
-                    embedding.mul(worker, pass.hidden, count, logits, pass.scratch);
-                    for index in worker.chunks(count, 1).map(|range| range.start) {
-                        let row = vec::argmax(logits.get(pass.row(index, c.vocab)));
-                        best.get_mut(start + index..start + index + 1)[0] = row as u32;
-                    }
-                    worker.barrier();
-                }
+                head.choose(worker, pass.state, from, pass.hidden, logits, best, pass.scratch);
             }
         });
         self.len += count;
     }
+}
 
-    /// 마지막 [`advance`](Self::advance)가 결과를 `count`개 냈을 때 그 가운데 `index`번째를 고른 점수. 마지막 묶음의 점수만
-    /// 남아 있으므로 `count`가 16 이하일 때 쓴다.
-    pub fn logits(&self, index: usize) -> &[f32] {
+impl Model for Decoder {
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
+        assert!(self.len + tokens.len() <= self.config.max_tokens, "too many tokens");
+        self.reserve(self.len + tokens.len());
+        let mut best = std::mem::take(&mut self.buffers.best);
+        best.clear();
+        for (index, part) in tokens.chunks(BATCH).enumerate() {
+            self.step(pool, part, insert, index * BATCH, from.saturating_sub(index * BATCH), &mut best);
+        }
+        self.buffers.best = best;
+        &self.buffers.best
+    }
+
+    fn truncate(&mut self, len: usize) -> usize {
+        self.len = self.len.min(len);
+        self.len
+    }
+
+    fn rewind(&self) -> usize {
+        usize::MAX
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn max_tokens(&self) -> usize {
+        self.config.max_tokens
+    }
+
+    fn end(&self) -> u32 {
+        self.config.end
+    }
+
+    fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
     }
 
-    /// 계산에 쓰는 메모리를 돌려준다. 상태도 비운다.
-    pub fn trim(&mut self) {
+    fn trim(&mut self) {
         self.buffers = Buffers::default();
         (self.self_keys, self.self_values) = (Vec::new(), Vec::new());
         (self.cross_keys, self.cross_values) = (Vec::new(), Vec::new());
@@ -396,8 +357,7 @@ impl Decoder {
         (self.frames, self.len, self.room) = (0, 0, 0);
     }
 
-    /// 항목마다 차지하는 바이트.
-    pub fn memory(&self) -> Vec<(&'static str, usize)> {
+    fn memory(&self) -> Vec<(&'static str, usize)> {
         let layer = |layer: &Layer| {
             let cross = layer.cross.as_ref().map_or(0, |c| [&c.query, &c.input, &c.out].map(size).iter().sum());
             cross + [&layer.self_in, &layer.self_out, &layer.ff_in, &layer.ff_out].map(size).iter().sum::<usize>()
@@ -556,14 +516,59 @@ impl Pass<'_> {
         let start = worker.index * stride;
         // SAFETY: 스레드마다 자기 부분만 쓴다.
         let weights = unsafe { self.weights.get_mut(start..start + keys.len() / query.len()) };
-        vec::dots_f16(query, keys, weights);
-        vec::softmax(weights, 1.0 / (query.len() as f32).sqrt());
-        vec::weighted_sum_f16(weights, values, out);
+        attend(query, keys, values, weights, out);
     }
 }
 
-/// head 하나의 크기의 한도.
-const MAX_HEAD_WIDTH: usize = 256;
+/// 마지막 층의 출력에서 다음 토큰을 고르는 부분. 토큰 embedding을 점수를 내는 행렬로도 쓴다.
+#[derive(Clone, Copy)]
+pub(crate) struct Head<'a> {
+    pub embedding: &'a Matrix,
+    pub norm: &'a [f32],
+    pub eps: f32,
+}
+
+impl Head<'_> {
+    /// 자리 `wanted`개를 고를 때 쓰는 점수 배열의 크기.
+    pub fn scores(&self, wanted: usize) -> usize {
+        wanted.min(SCORED) * self.embedding.rows()
+    }
+
+    /// `state`의 `from`번째 줄부터 줄마다 점수가 가장 높은 토큰을 `best`에 쓴다. 마지막 묶음의 점수가 `logits`에 남는다.
+    ///
+    /// # Safety
+    /// 모든 스레드가 같은 인자로 부르고, 배열을 쓰는 다른 코드가 없어야 한다. `state`를 쓴 스레드와는 barrier로 맞춰 둔다.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn choose(
+        &self,
+        worker: &Worker,
+        state: Shared<f32>,
+        from: usize,
+        hidden: Shared<f32>,
+        logits: Shared<f32>,
+        best: Shared<u32>,
+        scratch: Shared<u8>,
+    ) {
+        let (width, vocab, wanted) = (self.embedding.cols(), self.embedding.rows(), best.len());
+        let row = |index: usize, width: usize| index * width..(index + 1) * width;
+        for start in (0..wanted).step_by(SCORED) {
+            let count = SCORED.min(wanted - start);
+            // SAFETY: 줄마다 쓰는 범위가 겹치지 않고, 앞 단계에서 쓴 값만 읽는다.
+            unsafe {
+                for index in worker.chunks(count, 1).flatten() {
+                    let state = state.get(row(from + start + index, width));
+                    vec::rms_norm(state, self.norm, self.eps, hidden.get_mut(row(index, width)));
+                }
+                worker.barrier();
+                self.embedding.mul(worker, hidden, count, logits, scratch);
+                for index in worker.chunks(count, 1).flatten() {
+                    best.get_mut(row(start + index, 1))[0] = vec::argmax(logits.get(row(index, vocab))) as u32;
+                }
+            }
+            worker.barrier();
+        }
+    }
+}
 
 /// 다시 놓은 가중치의 바이트 수.
 pub(crate) fn size(matrix: &Matrix) -> usize {
@@ -573,25 +578,5 @@ pub(crate) fn size(matrix: &Matrix) -> usize {
 pub(crate) fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
     if buffer.len() < len {
         buffer.resize(len, T::default());
-    }
-}
-
-/// 위치마다 각을 계산해 둔다. 모델을 학습한 코드처럼 각은 f32로, cos와 sin은 f64로 구한다.
-pub(crate) fn rope(theta: f32, head_width: usize, positions: usize) -> Vec<(f32, f32)> {
-    let steps: Vec<f32> = (0..head_width / 2)
-        .map(|index| 1.0 / f64::from(theta).powf(f64::from((2 * index) as f32 / head_width as f32)) as f32)
-        .collect();
-    let angle = |position: usize, step: &f32| f64::from(position as f32 * step);
-    (0..positions)
-        .flat_map(|position| steps.iter().map(move |step| angle(position, step)))
-        .map(|angle| (angle.cos() as f32, angle.sin() as f32))
-        .collect()
-}
-
-/// `x`의 앞 절반과 뒤 절반을 좌표로 보고 회전한다.
-pub(crate) fn turn(x: &mut [f32], turns: &[(f32, f32)]) {
-    let (a, b) = x.split_at_mut(turns.len());
-    for ((a, b), (cos, sin)) in a.iter_mut().zip(b).zip(turns) {
-        (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);
     }
 }

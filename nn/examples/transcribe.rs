@@ -127,10 +127,14 @@ fn show_memory(session: &mut Session) {
 
 /// Linux와 Android에서만 읽을 수 있다.
 fn process_memory() -> String {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let peak = status.lines().find(|line| line.starts_with("VmHWM:")).unwrap_or_default();
+    let peak = peak.split_whitespace().collect::<Vec<_>>().join(" ");
     let rollup = fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
     let wanted = ["Pss:", "Private_Clean:", "Private_Dirty:"];
     let lines = rollup.lines().filter(|line| wanted.iter().any(|name| line.starts_with(name)));
-    lines.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(", ")
+    let lines = lines.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+    lines.chain([peak]).collect::<Vec<_>>().join(", ")
 }
 
 fn ms(started: Instant) -> f64 {

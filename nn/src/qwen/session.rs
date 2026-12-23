@@ -13,9 +13,9 @@ use super::encoder::{self, Encoder, EncoderConfig};
 use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
-    decoder::{Decoder, DecoderConfig, Insert, Names},
+    decoder::{Decoder, DecoderConfig, Names},
     draft::Previous,
-    generate::{Limits, Pools, Stop, generate},
+    generate::{Insert, Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     history::History,
     kernels::Pool,

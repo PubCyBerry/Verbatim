@@ -4,10 +4,67 @@
 //! 올 것 같은 토큰을 함께 넣고, decoder가 고른 토큰과 같은 데까지 한 번에 받아들인다. 다르면 거기서부터 decoder가 고른
 //! 토큰으로 이어 가므로 결과는 초안과 상관없이 하나씩 실행한 것과 같다.
 
-use crate::{
-    decoder::{Decoder, Insert},
-    kernels::Pool,
-};
+use crate::kernels::Pool;
+
+/// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
+#[derive(Clone, Copy)]
+pub struct Insert<'a> {
+    /// 함께 넣는 토큰에서 바꿀 자리의 시작.
+    pub at: usize,
+    /// `[자리][width]`
+    pub rows: &'a [f32],
+}
+
+impl<'a> Insert<'a> {
+    /// `index`번째 토큰 대신 넣을 값.
+    pub(crate) fn row(&self, index: usize, width: usize) -> Option<&'a [f32]> {
+        let at = index.checked_sub(self.at)?;
+        self.rows.get(at * width..(at + 1) * width)
+    }
+}
+
+/// 점수를 남겨 두는 자리의 수. 점수는 자리마다 어휘의 크기만큼 커서 모두 남기지 않는다.
+pub const SCORED: usize = 16;
+
+/// 토큰을 이어 넣으면 다음 토큰을 고르는 모델.
+#[allow(clippy::len_without_is_empty)]
+pub trait Model {
+    /// `tokens`를 이어서 넣고, `from`번째 토큰부터 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다. `insert`가 있으면
+    /// 그 자리의 토큰은 embedding 대신 `insert`의 값을 넣는다.
+    ///
+    /// 여러 개를 한 번에 넣은 결과는 하나씩 넣은 결과와 비트까지 같다.
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32];
+
+    /// 상태에서 앞의 토큰 `len`개만 남기고, 남은 토큰 수를 돌려준다. [`rewind`](Self::rewind)보다 멀리 되돌리면 `len`보다 적게
+    /// 남을 수 있다. 그때는 모자란 토큰을 다시 넣어야 한다.
+    fn truncate(&mut self, len: usize) -> usize;
+
+    /// 언제나 정확히 되돌릴 수 있는 토큰 수. 되돌리지 못하는 모델은 0이고, 그러면 초안을 쓰지 않는다.
+    fn rewind(&self) -> usize;
+
+    /// 상태에 들어 있는 토큰 수.
+    fn len(&self) -> usize;
+
+    /// prompt를 포함한 토큰 수의 한도.
+    fn max_tokens(&self) -> usize;
+
+    /// 글의 끝을 나타내는 토큰.
+    fn end(&self) -> u32;
+
+    /// 마지막 [`advance`](Self::advance)에서 `from`부터 세어 `index`번째 토큰 다음에 올 토큰의 점수. 한 번에 [`SCORED`]개까지
+    /// 넣었을 때만 쓴다.
+    fn logits(&self, index: usize) -> &[f32];
+
+    /// 지금 자리를 저장한다. 멀리 되돌릴 때 [`truncate`](Self::truncate)가 처음 대신 이 자리로 온다. 어디로든 되돌릴 수 있는
+    /// 모델은 할 일이 없다.
+    fn mark(&mut self) {}
+
+    /// 계산에 쓰는 메모리를 돌려준다. 상태도 비운다.
+    fn trim(&mut self);
+
+    /// 항목마다 차지하는 바이트.
+    fn memory(&self) -> Vec<(&'static str, usize)>;
+}
 
 /// 토큰 수에 따라 고르는 스레드 풀.
 ///
@@ -18,11 +75,16 @@ pub struct Pools {
 }
 
 impl Pools {
-    /// 이만큼까지의 토큰은 스레드 두 개로 계산한다.
+    /// 이만큼까지의 토큰은 `few`로 계산한다.
     const FEW: usize = 4;
 
     pub fn new(threads: usize) -> Self {
-        Self { many: Pool::new(threads), few: Pool::new(threads.min(2)) }
+        Self::with_few(threads, threads.min(2))
+    }
+
+    /// 토큰이 적을 때 쓸 스레드의 수도 정한다.
+    pub fn with_few(threads: usize, few: usize) -> Self {
+        Self { many: Pool::new(threads), few: Pool::new(few) }
     }
 
     pub(crate) fn of(&mut self, tokens: usize) -> &mut Pool {
@@ -70,41 +132,78 @@ pub struct Limits {
     pub stop_repeats: bool,
 }
 
-/// decoder의 상태에 `prompt`를 이어 넣고 글을 만든다. `insert`는 `prompt`의 일부를 다른 입력으로 바꾼다.
+/// 점수에서 다음 토큰을 뽑는 함수.
+pub type Pick<'a> = &'a mut dyn FnMut(&[f32]) -> u32;
+
+/// 만드는 동안 확인하고 알리는 것.
+pub struct Watch<'a> {
+    /// 모델을 실행할 때마다 확인하고, 참이면 멈춘다.
+    pub aborted: &'a dyn Fn() -> bool,
+    /// 나오면 글을 끝내는 토큰들.
+    pub ends: &'a [u32],
+    /// 점수에서 다음 토큰을 뽑는 방법. 없으면 가장 높은 것을 고른다.
+    pub pick: Option<Pick<'a>>,
+    /// 글에 토큰을 더할 때마다 부른다.
+    pub heard: &'a mut dyn FnMut(u32),
+}
+
+/// 모델의 상태에 `prompt`를 이어 넣고 점수가 가장 높은 토큰으로 글을 만든다. `insert`는 `prompt`의 일부를 다른 입력으로 바꾼다.
 ///
-/// `aborted`는 decoder를 실행할 때마다 확인한다.
+/// `aborted`는 모델을 실행할 때마다 확인한다.
 pub fn generate(
-    decoder: &mut Decoder,
+    model: &mut dyn Model,
+    pools: &mut Pools,
+    prompt: &[u32],
+    insert: Option<Insert>,
+    draft: &mut dyn Draft,
+    limits: Limits,
+    aborted: &dyn Fn() -> bool,
+) -> Generated {
+    let ends = [model.end()];
+    let watch = Watch { aborted, ends: &ends, pick: None, heard: &mut |_| {} };
+    generate_with(model, pools, prompt, insert, draft, limits, watch)
+}
+
+/// [`generate`]와 같고, 토큰을 뽑는 방법과 끝내는 토큰을 정한다. 뽑는 방법을 정했으면 `prompt`는 토큰 하나여야 한다.
+pub fn generate_with(
+    model: &mut dyn Model,
     pools: &mut Pools,
     prompt: &[u32],
     mut insert: Option<Insert>,
     draft: &mut dyn Draft,
     limits: Limits,
-    aborted: &dyn Fn() -> bool,
+    mut watch: Watch,
 ) -> Generated {
-    let (limit, end) = (limits.tokens.min(decoder.max_tokens()), decoder.end());
+    assert!(watch.pick.is_none() || prompt.len() == 1, "the scores of a long prompt are not kept");
+    let limit = limits.tokens.min(model.max_tokens());
     let mut out = Generated { tokens: Vec::new(), stop: Stop::Limit, passes: 0 };
-    let start = decoder.len() + prompt.len();
+    let start = model.len() + prompt.len();
     let mut batch = prompt.to_vec();
     loop {
-        if aborted() {
+        if (watch.aborted)() {
             out.stop = Stop::Aborted;
             return out;
         }
-        let (past, certain) = (decoder.len(), batch.len());
-        let room = limit.saturating_sub(past + certain + 1);
+        let (past, certain) = (model.len(), batch.len());
+        // 초안이 틀리면 되돌려야 한다.
+        let room = limit.saturating_sub(past + certain + 1).min(model.rewind());
+        let room = if watch.pick.is_some() { room.min(SCORED - 1) } else { room };
         batch.extend(draft.next().iter().take(room));
-        let best = decoder.advance_with(pools.of(batch.len()), &batch, insert.take(), certain - 1);
+        let best = model.advance(pools.of(batch.len()), &batch, insert.take(), certain - 1).to_vec();
         out.passes += 1;
 
         let mut accepted = 0;
         let next = loop {
-            let next = best[accepted];
-            if next == end {
+            let next = match &mut watch.pick {
+                Some(pick) => pick(model.logits(accepted)),
+                None => best[accepted],
+            };
+            if watch.ends.contains(&next) {
                 out.stop = Stop::End;
                 return out;
             }
             out.tokens.push(next);
+            (watch.heard)(next);
             if limits.stop_repeats
                 && let Some(block) = repeating_block(&out.tokens, &WHILE_WRITING)
             {
@@ -125,7 +224,8 @@ pub fn generate(
             }
             accepted += 1;
         };
-        decoder.truncate(past + certain + accepted);
+        let kept = model.truncate(past + certain + accepted);
+        debug_assert_eq!(kept, past + certain + accepted);
         draft.follow(accepted, next);
         batch.clear();
         batch.push(next);

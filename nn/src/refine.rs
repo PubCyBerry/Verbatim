@@ -7,25 +7,17 @@ use std::path::Path;
 
 use crate::{
     Result,
-    decoder::{Decoder, DecoderConfig, Names},
-    generate::{Draft, Limits, Pools, Stop, generate},
+    decoder::Decoder,
+    generate::{Draft, Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
+    kernels::Pool,
+    qwen3,
+    store::{self, Unsaved},
     text::ByteTokenizer,
 };
 
 /// 사전, 원문, 다듬은 글을 합한 토큰 수의 한도.
 const MAX_TOKENS: usize = 2048;
-
-const NAMES: Names = Names {
-    embedding: "token_embd",
-    norm: "output_norm",
-    layer: "blk.",
-    self_norm: "attn_norm",
-    self_attention: ["attn_q", "attn_k", "attn_v", "attn_output", "attn_q_norm", "attn_k_norm"],
-    cross_attention: None,
-    ff_norm: "ffn_norm",
-    ff: ["ffn_gate", "ffn_up", "ffn_down"],
-};
 
 #[derive(Clone, Debug)]
 pub struct Refined {
@@ -38,6 +30,7 @@ pub struct Refined {
 }
 
 pub struct Refiner {
+    gguf: Gguf,
     pools: Pools,
     tokenizer: ByteTokenizer,
     decoder: Decoder,
@@ -50,33 +43,14 @@ pub struct Refiner {
 }
 
 impl Refiner {
-    pub fn open(path: &Path, threads: usize) -> Result<Self> {
-        let gguf = Gguf::open(path)?;
-        if gguf.text("general.architecture")? != "qwen3" {
-            return Err("not a Qwen3 model".into());
-        }
-        let size = |name: &str| gguf.size(&format!("qwen3.{name}"));
-        let &[width, vocab] = gguf.tensor("token_embd.weight")?.shape.as_slice() else {
-            return Err("unexpected shape of the embedding".into());
-        };
-        let config = DecoderConfig {
-            layers: size("block_count")?,
-            width,
-            heads: size("attention.head_count")?,
-            kv_heads: size("attention.head_count_kv")?,
-            head_width: size("attention.key_length")?,
-            ff_width: size("feed_forward_length")?,
-            eps: gguf.f32("qwen3.attention.layer_norm_rms_epsilon")?,
-            rope_theta: gguf.f32("qwen3.rope.freq_base")?,
-            vocab,
-            max_tokens: size("context_length")?.min(MAX_TOKENS),
-            end: gguf.id("tokenizer.ggml.eos_token_id")?,
-        };
-        let tokenizer = ByteTokenizer::load(&gguf)?;
-        tokenizer.check(vocab)?;
+    /// `store`는 다시 놓은 가중치를 두는 폴더다. 처음 열었으면 연 뒤에 [`unsaved`](Self::unsaved)로 저장을 마친다.
+    pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
+        let gguf = Gguf::open_stored(path, store)?.save_while_loading();
         let mut pools = Pools::new(threads);
+        let load = |pool: &mut Pool| qwen3::load(&gguf, MAX_TOKENS, pool);
+        let (decoder, tokenizer) = gguf.part(store::DECODER, &mut pools.many, load)?;
         Ok(Self {
-            decoder: Decoder::load(&gguf, &config, &NAMES, &mut pools.many)?,
+            decoder,
             marks: tokenizer.marks(),
             sections: [
                 tokenizer.control("<|fim_prefix|>")?,
@@ -86,7 +60,13 @@ impl Refiner {
             fed: Vec::new(),
             tokenizer,
             pools,
+            gguf,
         })
+    }
+
+    /// 여는 동안 만든 가중치의 파일. 저장을 마치면 다음부터 그 파일로 연다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.gguf.unsaved()
     }
 
     /// 다듬을 글의 앞부분을 미리 읽는다. 말하는 동안 부르면 나중에 [`refine`](Self::refine)이 그만큼 빨라진다.
@@ -122,7 +102,7 @@ impl Refiner {
     pub fn next_tokens(&mut self, tokens: &[u32]) -> Vec<u32> {
         self.fed.clear();
         self.decoder.truncate(0);
-        self.decoder.advance(self.pools.of(tokens.len()), tokens, 0).to_vec()
+        self.decoder.advance(self.pools.of(tokens.len()), tokens, None, 0).to_vec()
     }
 
     /// 원문까지의 입력과 원문의 토큰.
@@ -142,10 +122,10 @@ impl Refiner {
     fn feed(&mut self, tokens: &[u32]) {
         let tokens = &tokens[..tokens.len().min(self.decoder.max_tokens())];
         let same = self.fed.iter().zip(tokens).take_while(|(a, b)| a == b).count();
-        self.decoder.truncate(same);
-        let rest = &tokens[same..];
+        let kept = self.decoder.truncate(same);
+        let rest = &tokens[kept..];
         if !rest.is_empty() {
-            self.decoder.advance(self.pools.of(rest.len()), rest, rest.len());
+            self.decoder.advance(self.pools.of(rest.len()), rest, None, rest.len());
         }
         self.fed = tokens.to_vec();
     }
@@ -158,7 +138,7 @@ const LOOK: usize = 16;
 
 /// 원문을 초안으로 쓴다. 다듬은 글은 원문에서 말을 빼거나 부호를 더한 것이므로, 어긋나면 글자가 있는 토큰만으로 원문의 자리를
 /// 다시 찾는다.
-struct SourceDraft<'a> {
+pub(crate) struct SourceDraft<'a> {
     source: &'a [u32],
     marks: &'a [bool],
     at: usize,
@@ -169,7 +149,7 @@ struct SourceDraft<'a> {
 }
 
 impl<'a> SourceDraft<'a> {
-    fn new(source: &'a [u32], marks: &'a [bool]) -> Self {
+    pub(crate) fn new(source: &'a [u32], marks: &'a [bool]) -> Self {
         let solid = (0..source.len()).filter(|&at| !marks[source[at] as usize]).collect();
         Self { source, marks, at: 0, solid, said: Vec::new() }
     }

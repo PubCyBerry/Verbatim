@@ -11,6 +11,7 @@ use super::{
     packed::{BLOCK, Lane, PANEL, Packing},
     vec::{f16_to_f32, f32_to_f16},
 };
+use crate::unpack::{self, five_bits, six_bits};
 
 /// `mul4`가 함께 계산하는 입력 행의 수.
 const GROUP: usize = 4;
@@ -24,6 +25,7 @@ const ALIGN: usize = 64;
 pub enum Source<'a> {
     F32(&'a [f32]),
     F16(&'a [u8]),
+    Q4_0(&'a [u8]),
     Q8_0(&'a [u8]),
     Q4K(&'a [u8]),
     Q5K(&'a [u8]),
@@ -34,11 +36,14 @@ pub enum Source<'a> {
 const SUPER: usize = 256;
 /// 값 256개의 바이트: fp16 배율, fp16 최솟값, 6비트 배율과 최솟값 8개씩, 4비트 값.
 const SUPER_Q4: usize = 2 + 2 + 12 + SUPER / 2;
+/// Q4_0의 값 32개의 바이트: fp16 배율, 4비트 값.
+const BLOCK_Q4: usize = 2 + BLOCK / 2;
 
 impl Packing {
-    /// 원본이 모두 Q4_K이면 4비트로 놓고, 아니면 8비트로 놓는다.
+    /// 원본이 모두 Q4_K나 Q4_0이면 4비트로 놓고, 아니면 8비트로 놓는다.
     pub fn of(sources: &[(usize, Source)]) -> Self {
-        let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| matches!(source, Source::Q4K(_)));
+        let is_q4 = |source: &Source| matches!(source, Source::Q4K(_) | Source::Q4_0(_));
+        let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| is_q4(source));
         if all_q4 { Self::Q4 } else { Self::Q8 }
     }
 
@@ -101,7 +106,10 @@ impl Matrix {
                 Source::F32(values) => (values.len(), count * cols),
                 Source::F16(bytes) => (bytes.len(), count * cols * 2),
                 Source::Q8_0(bytes) => (bytes.len(), count * blocks * (2 + BLOCK)),
+                Source::Q4_0(bytes) => (bytes.len(), count * blocks * BLOCK_Q4),
                 Source::Q4K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * SUPER_Q4),
+                Source::Q5K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * unpack::Q5K),
+                Source::Q6K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * unpack::Q6K),
                 _ => return Err("unsupported weight type".into()),
             };
             if len != expected {
@@ -320,7 +328,23 @@ fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: 
             }
             values.iter_mut().zip(digits).for_each(|(value, digit)| *value = scale * f32::from(digit) + least);
         }
-        Source::Q5K(_) | Source::Q6K(_) => unreachable!("rejected by Matrix::pack"),
+        Source::Q4_0(source) => {
+            let source = &source[(row * cols.div_ceil(BLOCK) + block) * BLOCK_Q4..][..BLOCK_Q4];
+            let half = u16::from_le_bytes([source[0], source[1]]);
+            let digits = std::array::from_fn(|i| (source[2 + i % 16] >> (i / 16 * 4) & 15).cast_signed());
+            // 값은 `배율 * (digit - 8)`이다. 8을 곱해도 fp16에서 반올림하지 않는다.
+            let (scale, least) = (f16_to_f32(half), -8.0 * f16_to_f32(half));
+            if packing == Packing::Q4 {
+                return Lane { scale: half, least: f32_to_f16(least), values: digits };
+            }
+            values.iter_mut().zip(digits).for_each(|(value, digit)| *value = scale * f32::from(digit) + least);
+        }
+        Source::Q5K(source) => {
+            values = five_bits(&source[(row * cols / SUPER + block / 8) * unpack::Q5K..][..unpack::Q5K], block % 8);
+        }
+        Source::Q6K(source) => {
+            values = six_bits(&source[(row * cols / SUPER + block / 8) * unpack::Q6K..][..unpack::Q6K], block % 8);
+        }
     }
     let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
     let scale = f32_to_f16(max / 127.0);
@@ -515,6 +539,55 @@ mod tests {
             let (x, w) = (&x[i / rows * cols..][..cols], &values[i % rows * cols..][..cols]);
             let exact: f32 = x.iter().zip(w).map(|(x, w)| x * w).sum();
             assert!((value - exact).abs() < 0.1, "{value} {exact}");
+        }
+    }
+
+    #[test]
+    fn q4_0_weights_are_kept_exactly() {
+        let mut random = Random(6);
+        let (rows, cols) = (11, 96);
+        let mut bytes = vec![0u8; rows * cols / BLOCK * BLOCK_Q4];
+        for block in bytes.as_chunks_mut::<BLOCK_Q4>().0 {
+            block.iter_mut().for_each(|byte| *byte = random.next() as u8);
+            // 배율은 음수일 수도 있다.
+            let sign = (random.next() as u16 & 1) << 15;
+            block[..2].copy_from_slice(&(sign | (0x1000 + (random.next() % 0x1000) as u16)).to_le_bytes());
+        }
+        let matrix = Matrix::pack(&mut Pool::new(2), cols, &[(rows, Source::Q4_0(&bytes))]).unwrap();
+        assert_eq!(matrix.packing(), Packing::Q4);
+        let mut row = vec![0f32; cols];
+        for (index, bytes) in bytes.chunks(cols / BLOCK * BLOCK_Q4).enumerate() {
+            matrix.row(index, &mut row);
+            for (values, block) in row.as_chunks::<BLOCK>().0.iter().zip(bytes.as_chunks::<BLOCK_Q4>().0) {
+                let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+                for (i, value) in values.iter().enumerate() {
+                    let byte = block[2 + i % 16];
+                    let digit = if i < 16 { byte & 15 } else { byte >> 4 };
+                    assert_eq!(*value, scale * (f32::from(digit) - 8.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn five_and_six_bit_weights_are_packed_like_their_values() {
+        let mut random = Random(7);
+        let (rows, cols) = (9, 512);
+        for size in [unpack::Q5K, unpack::Q6K] {
+            let mut bytes: Vec<u8> = (0..rows * cols / SUPER * size).map(|_| random.next() as u8).collect();
+            for block in bytes.chunks_mut(size) {
+                let at = if size == unpack::Q5K { 0 } else { 208 };
+                block[at..at + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+                if size == unpack::Q5K {
+                    block[2..4].copy_from_slice(&0x1678u16.to_le_bytes());
+                }
+            }
+            let read = if size == unpack::Q5K { five_bits } else { six_bits };
+            let values: Vec<f32> =
+                bytes.chunks(size).flat_map(|block| (0..8).flat_map(move |index| read(block, index))).collect();
+            let source = if size == unpack::Q5K { Source::Q5K(&bytes) } else { Source::Q6K(&bytes) };
+            let pack = |source| Matrix::pack(&mut Pool::new(2), cols, &[(rows, source)]).unwrap();
+            assert_eq!(pack(source).bytes(), pack(Source::F32(&values)).bytes());
         }
     }
 

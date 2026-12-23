@@ -1,0 +1,458 @@
+//! 언어 모델에 묻고 답을 받는 방법. 모든 언어 모델이 함께 쓴다.
+//!
+//! 모델을 더하려면 토큰을 계산하는 [`Model`]과, tokenizer와 대화의 형식을 아는 [`Format`]을 만들고 [`Chat::open`]에 구조의
+//! 이름을 더한다. 생각의 한도, 토큰을 뽑는 방법, 초안, 멈추기, 앞부분을 다시 읽지 않는 것은 여기서 한다.
+
+mod sampler;
+
+use std::{
+    num::NonZero,
+    path::Path,
+    thread::available_parallelism,
+    time::{Duration, Instant},
+};
+
+pub use sampler::Sampling;
+
+use crate::{
+    Result,
+    generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
+    gguf::Gguf,
+    kernels::Pool,
+    qwen3,
+    refine::SourceDraft,
+    store::{self, Unsaved},
+    text::unicode::major_class,
+};
+use sampler::Sampler;
+
+/// 지시문, 글, 생각, 답을 합한 토큰 수의 한도.
+pub const MAX_TOKENS: usize = 2560;
+/// 앞부분을 읽을 때 한 번에 넣는 토큰의 수. 넣을 때마다 멈출지 확인한다.
+const READ: usize = 128;
+/// 토큰을 하나씩 만들 때 쓰는 스레드의 수. Galaxy S25에서 한 번씩 재니 처음에는 2개부터 8개까지 비슷했고, 뜨거워진 뒤에는 6개가
+/// 가장 빨랐다.
+const SINGLE: usize = 6;
+
+/// 대화의 한 부분.
+#[derive(Clone, Copy, Debug)]
+pub enum Turn<'a> {
+    /// 지시문. 맨 앞에 하나만 둔다.
+    System(&'a str),
+    User(&'a str),
+    /// 모델의 답. 보기로 넣은 답과 앞서 받은 답이 모두 여기에 든다.
+    Assistant {
+        /// 답하기 전에 한 생각. 없으면 비운다. 앞 차례의 생각을 읽지 않는 모델은 무시한다.
+        thought: &'a str,
+        text: &'a str,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Question<'a> {
+    /// 대화 전체. 마지막은 `User`다.
+    pub turns: &'a [Turn<'a>],
+    /// `turns`의 앞에서 다음 질문에도 바뀌지 않는 부분의 수(지시문과 보기). 이 부분은 한 번만 읽는다.
+    pub fixed: usize,
+    /// 답하기 전에 생각할 수 있는 토큰의 수. 넘으면 거기서 끝내고 답한다. `None`이면 생각을 끈다.
+    pub thinking: Option<usize>,
+    /// 답과 비슷할 글. 초안으로 써서 빨라지고, 결과는 바뀌지 않는다. 없으면 비운다.
+    pub source: &'a str,
+    /// 답의 토큰 수의 한도. `None`이면 `source`의 두 배에 32를 더한다.
+    pub limit: Option<usize>,
+    /// 토큰을 뽑는 방법. `None`이면 모델이 권하는 방법을 쓴다.
+    pub sampling: Option<Sampling>,
+    /// 뽑을 때 쓰는 씨앗. 나머지가 모두 같으면 같은 답이 나온다.
+    pub seed: u64,
+}
+
+/// 만드는 동안 알려 주는 글의 조각. 이어 붙이면 전체가 된다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Thought(&'a str),
+    Answer(&'a str),
+    /// 지금까지 알린 답은 답이 아니라 생각이었다. 답은 처음부터 다시 알린다.
+    Restart,
+}
+
+/// 만드는 동안 부르는 쪽과 주고받는 것.
+pub struct Listener<'a> {
+    /// 참을 돌려주면 그때까지 만든 것으로 멈춘다. 모델을 실행할 때마다 확인한다.
+    pub aborted: &'a dyn Fn() -> bool,
+    pub piece: &'a mut dyn FnMut(Piece),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Answer {
+    pub text: String,
+    pub thought: String,
+    /// 답이 끝난 이유. 생각하다가 멈췄어도 `Aborted`다.
+    pub stop: Stop,
+    /// 생각이 한도에 닿아 도중에 끝났는지 여부.
+    pub cut: bool,
+    pub times: Times,
+    pub tokens: Tokens,
+    /// 생각과 답을 만들면서 모델을 실행한 횟수.
+    pub passes: usize,
+}
+
+/// 단계마다 걸린 시간.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Times {
+    pub reading: Duration,
+    pub thinking: Duration,
+    pub answering: Duration,
+}
+
+/// 단계마다 다룬 토큰의 수.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tokens {
+    /// 대화 전체.
+    pub prompt: usize,
+    pub thinking: usize,
+    pub answering: usize,
+}
+
+/// 모델마다 다른 tokenizer와 대화의 형식.
+pub trait Format: Send {
+    /// `turns`를 토큰으로 바꿔 `out`에 더한다. `first`이면 대화의 맨 앞이므로 글의 시작을 나타내는 토큰도 넣는다. `thinking`은
+    /// 이 대화에서 생각을 켰는지 여부다.
+    ///
+    /// 나눠서 바꾼 것을 이으면 한 번에 바꾼 것과 같아야 한다.
+    fn write(&self, turns: &[Turn], first: bool, thinking: bool, out: &mut Vec<u32>);
+
+    /// 모델이 말할 차례를 연다. `thinking`이면 생각이, 아니면 답이 바로 이어지는 곳까지 쓴다.
+    fn open(&self, thinking: bool, out: &mut Vec<u32>);
+
+    /// 생각을 끝내고 답이 바로 이어지는 곳까지 쓴다. `cut`이면 한도에 닿아 도중에 끝내는 것이므로 모델이 권하는 맺는 말도 넣는다.
+    fn close(&self, cut: bool, out: &mut Vec<u32>);
+
+    /// 생각의 끝을 나타내는 토큰. 답을 쓰다가 나오면 그 앞을 생각으로 본다.
+    fn thought_end(&self) -> Option<u32>;
+
+    /// 답의 끝을 나타내는 토큰들.
+    fn ends(&self) -> &[u32];
+
+    /// 모델이 권하는 뽑는 방법.
+    fn sampling(&self, thinking: bool) -> Sampling;
+
+    fn encode(&self, text: &str) -> Vec<u32>;
+
+    /// 토큰의 UTF-8 바이트. 글자의 일부일 수 있다. 제어 토큰은 비어 있다.
+    fn bytes(&self, token: u32) -> &[u8];
+
+    /// 어휘의 크기.
+    fn vocab(&self) -> usize;
+}
+
+/// 파일 하나에서 연 모델.
+pub struct Opened {
+    pub model: Box<dyn Model + Send>,
+    pub format: Box<dyn Format>,
+}
+
+pub struct Chat {
+    gguf: Gguf,
+    pools: Pools,
+    model: Box<dyn Model + Send>,
+    format: Box<dyn Format>,
+    /// 저장해 둔 앞부분.
+    fixed: Vec<u32>,
+    /// 모델의 상태에 들어 있는 토큰.
+    fed: Vec<u32>,
+    /// 토큰마다 글자나 숫자가 없는지 여부.
+    marks: Vec<bool>,
+}
+
+impl Chat {
+    /// `threads`는 토큰을 여러 개 읽을 때 쓰는 스레드의 수다.
+    ///
+    /// `store`는 다시 놓은 가중치를 두는 폴더다. 있으면 그 파일로 열고, 파일이 없으면 여는 동안 만들어 저장한다. 처음 열었으면
+    /// 연 뒤에 [`unsaved`](Self::unsaved)로 저장을 마친다.
+    pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
+        let gguf = Gguf::open_stored(path, store)?.save_while_loading();
+        let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
+            qwen3::ARCHITECTURE => qwen3::open,
+            other => return Err(format!("unsupported language model: {other}").into()),
+        };
+        let cores = available_parallelism().map_or(1, NonZero::get);
+        let mut pools = Pools::with_few(threads, SINGLE.min(cores));
+        let Opened { model, format } = gguf.part(store::DECODER, &mut pools.many, |pool| open(&gguf, pool))?;
+        gguf.release();
+        let is_word = |c| matches!(major_class(c), b'L' | b'N');
+        let is_mark = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(is_word));
+        let marks = (0..format.vocab() as u32).map(|token| is_mark(format.bytes(token))).collect();
+        Ok(Self { gguf, pools, model, format, fixed: Vec::new(), fed: Vec::new(), marks })
+    }
+
+    /// 여는 동안 만든 가중치의 파일. 저장을 마치면 다음부터 그 파일로 연다. 다른 스레드에서 해도 된다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.gguf.unsaved()
+    }
+
+    /// 바뀌지 않는 앞부분을 미리 읽는다. 하지 않아도 [`answer`](Self::answer)가 읽는다. 도중에 멈추면 false를 돌려준다.
+    pub fn prepare(&mut self, turns: &[Turn], thinking: bool, aborted: &dyn Fn() -> bool) -> Result<bool> {
+        let mut fixed = Vec::new();
+        self.format.write(turns, true, thinking, &mut fixed);
+        if fixed.len() >= self.model.max_tokens() {
+            return Err(format!("the instruction is too long: {} tokens", fixed.len()).into());
+        }
+        Ok(self.read_fixed(fixed, aborted))
+    }
+
+    /// 모델에 넣는 토큰. 모델이 말할 차례를 여는 것까지다.
+    pub fn prompt(&self, turns: &[Turn], thinking: bool) -> Vec<u32> {
+        let mut prompt = Vec::new();
+        self.format.write(turns, true, thinking, &mut prompt);
+        self.format.open(thinking, &mut prompt);
+        prompt
+    }
+
+    pub fn answer(&mut self, question: &Question, listener: &mut Listener) -> Result<Answer> {
+        let (fixed, rest) = question.turns.split_at_checked(question.fixed).ok_or("too many fixed turns")?;
+        let budget = question.thinking.filter(|&tokens| tokens > 0);
+        let thinking = budget.is_some();
+        let source = self.format.encode(question.source);
+        let limit = question.limit.unwrap_or(source.len() * 2 + 32);
+        let mut prompt = Vec::new();
+        self.format.write(fixed, true, thinking, &mut prompt);
+        let prefix = prompt.clone();
+        self.format.write(rest, false, thinking, &mut prompt);
+        self.format.open(thinking, &mut prompt);
+        let mut closing = Vec::new();
+        self.format.close(true, &mut closing);
+        let needed = prompt.len() + budget.map_or(0, |tokens| tokens + closing.len()) + limit;
+        if needed > self.model.max_tokens() {
+            return Err(format!("the question is too long: {needed} tokens").into());
+        }
+
+        let mut out = Answer::default();
+        out.tokens.prompt = prompt.len();
+        let started = Instant::now();
+        // 마지막 토큰은 이어서 쓸 때 넣는다.
+        let last = prompt.len() - 1;
+        let finished = self.read_fixed(prefix, listener.aborted) && self.read(&prompt[..last], listener.aborted);
+        out.times.reading = started.elapsed();
+        if !finished {
+            out.stop = Stop::Aborted;
+            return Ok(out);
+        }
+
+        let sampling = question.sampling.unwrap_or_else(|| self.format.sampling(thinking));
+        let mut sampler = Sampler::new(sampling, question.seed, &prompt);
+        if let Some(budget) = budget {
+            let started = Instant::now();
+            let mut ends = self.format.ends().to_vec();
+            ends.extend(self.format.thought_end());
+            let mut heard = Heard::new(listener.piece, |text| Piece::Thought(text), None);
+            let thought = self.run(&prompt, budget, &mut Nothing, &ends, &mut sampler, listener.aborted, &mut heard);
+            out.thought = heard.finish().trim().to_owned();
+            out.times.thinking = started.elapsed();
+            out.tokens.thinking = thought.tokens.len();
+            out.passes = thought.passes;
+            if thought.stop == Stop::Aborted {
+                out.stop = Stop::Aborted;
+                return Ok(out);
+            }
+            out.cut = thought.stop == Stop::Limit;
+            prompt.extend(thought.tokens);
+            self.format.close(out.cut, &mut prompt);
+        }
+
+        let started = Instant::now();
+        let ends = self.format.ends().to_vec();
+        let marks = std::mem::take(&mut self.marks);
+        let mut heard = Heard::new(listener.piece, |text| Piece::Answer(text), self.format.thought_end());
+        let mut draft = SourceDraft::new(&source, &marks);
+        let answer = self.run(&prompt, limit, &mut draft, &ends, &mut sampler, listener.aborted, &mut heard);
+        self.marks = marks;
+        out.thought.push_str(heard.earlier.trim());
+        out.text = heard.finish().trim().to_owned();
+        out.stop = answer.stop;
+        out.times.answering = started.elapsed();
+        out.tokens.answering = answer.tokens.len();
+        out.passes += answer.passes;
+        Ok(out)
+    }
+
+    /// 계산에 쓰는 메모리를 돌려준다. 가중치는 남고, 앞부분은 다음에 답할 때 다시 읽는다.
+    pub fn trim(&mut self) {
+        self.model.trim();
+        self.fed.clear();
+        self.gguf.release();
+        self.gguf.release_packed();
+    }
+
+    /// 항목마다 차지하는 바이트.
+    pub fn memory(&self) -> Vec<(&'static str, usize)> {
+        self.model.memory()
+    }
+
+    /// 앞부분을 읽고 저장해 둔다. 이미 읽어 둔 것과 같으면 아무 일도 하지 않는다. 도중에 멈추면 false.
+    fn read_fixed(&mut self, fixed: Vec<u32>, aborted: &dyn Fn() -> bool) -> bool {
+        if fixed.is_empty() || self.fixed == fixed && self.fed.starts_with(&fixed) {
+            return true;
+        }
+        self.fixed.clear();
+        if !self.read(&fixed, aborted) {
+            return false;
+        }
+        self.model.mark();
+        self.fixed = fixed;
+        true
+    }
+
+    /// 상태를 `tokens`와 같게 한다. 앞에서 읽은 것과 같은 부분은 다시 계산하지 않는다. 도중에 멈추면 false.
+    fn read(&mut self, tokens: &[u32], aborted: &dyn Fn() -> bool) -> bool {
+        let same = self.fed.iter().zip(tokens).take_while(|(a, b)| a == b).count();
+        let kept = self.model.truncate(same);
+        self.fed.truncate(kept);
+        for part in tokens[kept..].chunks(READ) {
+            if aborted() {
+                return false;
+            }
+            self.model.advance(self.pools.of(part.len()), part, None, part.len());
+            self.fed.extend(part);
+        }
+        true
+    }
+
+    /// `prompt`에 `limit`개까지 이어 쓴다.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        prompt: &[u32],
+        limit: usize,
+        draft: &mut dyn Draft,
+        ends: &[u32],
+        sampler: &mut Sampler,
+        aborted: &dyn Fn() -> bool,
+        heard: &mut Heard,
+    ) -> Generated {
+        let (before, last) = prompt.split_at(prompt.len() - 1);
+        if !self.read(before, aborted) {
+            return Generated { tokens: Vec::new(), stop: Stop::Aborted, passes: 0 };
+        }
+        let format = &*self.format;
+        let mut hear = |token| heard.token(format, token);
+        let greedy = sampler.is_greedy();
+        let mut pick = |logits: &[f32]| sampler.pick(logits);
+        let pick: Option<Pick> = if greedy { None } else { Some(&mut pick) };
+        let limits = Limits { tokens: prompt.len() + limit, stop_repeats: false };
+        let watch = Watch { aborted, ends, pick, heard: &mut hear };
+        let out = generate_with(&mut *self.model, &mut self.pools, last, None, draft, limits, watch);
+        self.fed = [prompt, &out.tokens].concat();
+        // 끝까지 쓴 글이 아니면 마지막 토큰은 아직 넣지 않았다. 그 뒤에 있는 것은 틀린 초안이다.
+        let known = self.fed.len() - usize::from(out.stop != Stop::End);
+        self.fed.truncate(known.min(self.model.len()));
+        out
+    }
+}
+
+/// 생각하는 동안에는 초안이 없다.
+struct Nothing;
+
+impl Draft for Nothing {
+    fn next(&self) -> &[u32] {
+        &[]
+    }
+
+    fn follow(&mut self, _accepted: usize, _token: u32) {}
+}
+
+/// 토큰을 글자로 이어 부르는 쪽에 알린다. 글자의 일부만 나왔으면 나머지를 기다린다.
+struct Heard<'a> {
+    piece: &'a mut dyn FnMut(Piece),
+    wrap: fn(&str) -> Piece,
+    /// 나오면 앞의 글을 `earlier`로 옮기는 토큰.
+    restart: Option<u32>,
+    earlier: String,
+    text: String,
+    pending: Vec<u8>,
+}
+
+impl<'a> Heard<'a> {
+    fn new(piece: &'a mut dyn FnMut(Piece), wrap: fn(&str) -> Piece, restart: Option<u32>) -> Self {
+        Self { piece, wrap, restart, earlier: String::new(), text: String::new(), pending: Vec::new() }
+    }
+
+    fn token(&mut self, format: &dyn Format, token: u32) {
+        if self.restart == Some(token) {
+            self.earlier.push_str(&std::mem::take(&mut self.text));
+            self.pending.clear();
+            (self.piece)(Piece::Restart);
+            return;
+        }
+        self.pending.extend(format.bytes(token));
+        // 끝에 있는 글자가 덜 나왔을 때만 기다리고, 잘못된 바이트는 바로 바꿔 적는다.
+        let ready = match std::str::from_utf8(&self.pending) {
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => self.pending.len(),
+        };
+        self.say(ready);
+    }
+
+    fn say(&mut self, bytes: usize) {
+        if bytes > 0 {
+            let text = String::from_utf8_lossy(&self.pending[..bytes]).into_owned();
+            (self.piece)((self.wrap)(&text));
+            self.text.push_str(&text);
+            self.pending.drain(..bytes);
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.say(self.pending.len());
+        self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 토큰이 바이트 하나인 형식.
+    struct Bytes(Vec<[u8; 1]>);
+
+    impl Format for Bytes {
+        fn write(&self, _: &[Turn], _: bool, _: bool, _: &mut Vec<u32>) {}
+        fn open(&self, _: bool, _: &mut Vec<u32>) {}
+        fn close(&self, _: bool, _: &mut Vec<u32>) {}
+        fn thought_end(&self) -> Option<u32> {
+            None
+        }
+        fn ends(&self) -> &[u32] {
+            &[]
+        }
+        fn sampling(&self, _: bool) -> Sampling {
+            Sampling::GREEDY
+        }
+        fn encode(&self, text: &str) -> Vec<u32> {
+            text.bytes().map(u32::from).collect()
+        }
+        fn bytes(&self, token: u32) -> &[u8] {
+            &self.0[token as usize]
+        }
+        fn vocab(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    #[test]
+    fn pieces_are_whole_letters_and_a_restart_drops_the_answer() {
+        let format = Bytes((0..=255).map(|byte| [byte]).collect());
+        let mut pieces = Vec::new();
+        let mut piece = |piece: Piece| pieces.push(format!("{piece:?}"));
+        let mut heard = Heard::new(&mut piece, |text| Piece::Answer(text), Some(0));
+        for token in format.encode("가a") {
+            heard.token(&format, token);
+        }
+        // 0은 생각의 끝이고, 그 뒤는 글자의 앞부분뿐이다.
+        for token in [0, 0xea, 0xb0] {
+            heard.token(&format, token);
+        }
+        assert_eq!(heard.earlier, "가a");
+        assert_eq!(heard.finish(), "\u{fffd}");
+        assert_eq!(pieces, ["Answer(\"가\")", "Answer(\"a\")", "Restart", "Answer(\"\u{fffd}\")"]);
+    }
+}
