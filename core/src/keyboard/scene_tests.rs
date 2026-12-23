@@ -213,6 +213,10 @@ fn a_dragged_emoji_list_types_nothing() {
     }
     scene.up(0, 100.0, 90.0, 2100);
     assert_eq!(typed(&scene.take_orders()), "");
+    // 움직였다는 알림 없이 손을 뗀 곳만 멀어도 민 것이다.
+    scene.down(0, 100.0, 180.0, 3000);
+    scene.up(0, 100.0, 90.0, 3040);
+    assert_eq!(typed(&scene.take_orders()), "");
     let shown = scene.nodes(4000).into_iter().find(|node| node.target == Target::Emoji(8));
     assert!(shown.is_none_or(|node| node.rect.y < before.y - 40.0));
 }

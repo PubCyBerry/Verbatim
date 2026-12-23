@@ -11,6 +11,7 @@ pub mod spacing;
 use serde::{Deserialize, Serialize};
 
 use self::spacing::{Around, Style};
+use crate::refine;
 use crate::state::{Engine, Segment, SegmentState, State};
 
 /// 시스템에서 음성 키보드를 쓸 수 있는지 여부.
@@ -178,6 +179,8 @@ pub struct Typing {
     origin: Option<char>,
     /// 글의 끝에 마침표를 적지 않을지 여부.
     phrase: bool,
+    /// 글 다듬기가 목록으로 나눌 수 있는 입력란인지 여부.
+    lines: bool,
     style: Style,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
@@ -222,8 +225,8 @@ impl Typing {
     pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
         let around = around.into();
         let origin = around.before.chars().last();
-        let Field { phrase, style, .. } = field;
-        Self { around, origin, phrase, style, last: Some(first - 1), ..Self::default() }
+        let Field { phrase, lines, style, .. } = field;
+        Self { around, origin, phrase, lines: lines && !phrase, style, last: Some(first - 1), ..Self::default() }
     }
 
     /// 앱이 받아쓰던 칸을 다시 열었다. [`Site::stays`]일 때만 부른다. `next`는 다음에 열릴 구간의 번호다.
@@ -231,7 +234,7 @@ impl Typing {
     /// 값이 모두 같은 다른 칸일 수도 있다. 넣은 글이 커서 앞에 그대로 있지 않으면 그때까지 말하던 구간은 더 넣지 않고, 다음에 말하는
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
-        (self.phrase, self.style) = (field.phrase, field.style);
+        (self.phrase, self.lines, self.style) = (field.phrase, field.lines && !field.phrase, field.style);
         let composed = self.composed.clone();
         let (typed, origin) = (self.typed.clone(), self.origin);
         let shown = format!("{typed}{composed}");
@@ -430,6 +433,8 @@ impl Typing {
         let mut edits = Vec::new();
         let done = self.waiting.iter().take_while(|w| w.done).count();
         let mut around = self.around.clone();
+        // 커서 앞에 이어져 있는, 말해서 넣은 글.
+        let mut said = self.typed.clone();
         let end = self.waiting.len();
         let mut texts = Vec::new();
         for (i, w) in self.waiting.iter().enumerate() {
@@ -438,10 +443,23 @@ impl Typing {
                 Some(_) => {
                     let marked = self.waiting.get(i + 1).is_some_and(|next| next.id.is_none() && is_mark(&next.text));
                     let text = if marked { w.text.trim_end_matches(STOPS) } else { &w.text };
-                    self.fit(text, &around, w.done && i + 1 == end)
+                    let last = w.done && i + 1 == end;
+                    match refine::after_list(&said, text).filter(|_| self.lines) {
+                        // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다.
+                        Some(text) => {
+                            around.push("\n");
+                            format!("\n{}", self.fit(&text, &around, last))
+                        }
+                        None => self.fit(text, &around, last),
+                    }
                 }
             };
             around.push(&text);
+            if w.id.is_some() || is_mark(&text) {
+                said += &text;
+            } else {
+                said.clear();
+            }
             texts.push(text);
         }
         let rest = texts.split_off(done).concat();
@@ -561,6 +579,29 @@ mod tests {
         assert_eq!(typing.update(&segment(2, Done, "모여서.")), [commit("모여서 ")]);
         // 지우면 붙인 공백도 함께 없어진다.
         assert_eq!(typing.retract(), [Edit::Remove("오후에 두 시에 모여서 ".to_owned())]);
+    }
+
+    #[test]
+    fn speech_after_a_list_starts_a_new_line() {
+        const LIST: &str = "할 일은 세 가지야.\n1. 청소\n2. 빨래\n3. 장보기";
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, LIST));
+        assert_eq!(typing.update(&segment(1, Listening, "그리고 내일")), [compose("\n그리고 내일")]);
+        assert_eq!(typing.update(&segment(1, Done, "그리고 내일 봐요.")), [commit("\n그리고 내일 봐요.")]);
+        assert_eq!(typing.update(&segment(2, Done, "네.")), [commit(" 네.")]);
+        // 나열이 다음 구간까지 이어진다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, LIST));
+        assert_eq!(typing.update(&segment(1, Done, "넷째, 운동.")), [commit("\n4. 운동")]);
+        assert_eq!(typing.update(&segment(2, Done, "끝.")), [commit("\n끝.")]);
+        // 손으로 줄을 바꿨거나 한 줄만 적는 곳이면 더 바꾸지 않는다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, LIST));
+        typing.moved("\n");
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit("네.")]);
+        let mut typing = Typing::new("", Field { lines: false, ..SENTENCE }, 0);
+        typing.update(&segment(0, Done, LIST));
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
     }
 
     #[test]

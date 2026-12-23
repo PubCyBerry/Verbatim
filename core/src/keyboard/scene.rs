@@ -1045,6 +1045,8 @@ impl Scene {
     }
 
     pub fn up(&mut self, id: i32, x: f32, y: f32, now: u64) {
+        // 아주 빠르게 밀면 움직였다는 알림 없이 다른 자리에서 손을 뗀 것으로 온다.
+        self.drag(id, x, y, now);
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         let finger = self.fingers.remove(index);
         if let Some(Target::Key(_)) = finger.target {

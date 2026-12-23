@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 pub use accept::{Refusal, accept};
 pub use compare::{Fault, compare};
 pub use edit::{Edit, Kind, apply, char_ranges, follow};
+pub use layout::after_list;
 pub use permit::verify;
 
 use crate::{keyboard::Field, speaker::Word};

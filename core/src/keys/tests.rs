@@ -526,7 +526,9 @@ fn the_voice_key_listens_while_held() {
 #[test]
 fn words_are_learned_and_suggested() {
     let mut phone = Phone::open(PLAIN, 0, "");
-    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗㅣㅇㅡㅣ ㅎㅗ");
+    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ");
+    phone.keys.leave();
+    phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗ");
     assert_eq!(phone.suggestions(), ["회의"]);
 }
 
@@ -577,7 +579,9 @@ fn typed_words_are_learned_except_in_secret() {
         if phone.keys.language() == Language::Hangul {
             phone.latin();
         }
-        phone.type_keys("secret secret ");
+        phone.type_keys("secret ");
+        phone.keys.leave();
+        phone.type_keys("secret ");
         let mut phone = Phone::with(phone.keys, PLAIN, 0, "");
         if phone.keys.language() == Language::Hangul {
             phone.latin();
@@ -662,20 +666,26 @@ fn a_password_typed_once_in_a_plain_field_is_never_saved() {
 }
 
 #[test]
-fn a_word_repeated_without_a_space_is_counted_once() {
-    let learned = |input_type, text: &str| {
+fn a_word_is_counted_once_until_the_field_is_left() {
+    let learned = |input_type, visits: &[&str]| {
         let mut phone = Phone::open(input_type, 0, "");
-        phone.latin().type_keys(text);
-        saved(&phone).to_lowercase().contains("battery")
+        phone.latin();
+        for text in visits {
+            phone.type_keys(text);
+            phone.keys.leave();
+        }
+        saved(&phone).contains("battery")
     };
-    for text in ["battery.battery ", "battery.horse.battery.", "^battery.battery\n", "battery.^battery.battery "] {
-        assert!(!learned(PLAIN, text), "{text}");
+    // 기호로 나뉜 비밀번호, 잘못 적어 지우고 다시 적은 비밀번호, 틀려서 다시 적은 비밀번호.
+    let back = "<".repeat(8);
+    let again = [format!("battery {back}battery "), format!("battery.{back}battery\n")];
+    for text in ["battery.battery ", "^battery.battery ", &again[0], &again[1], "battery\nbattery\n"] {
+        assert!(!learned(PLAIN, &[text]), "{text}");
     }
     // 문장의 첫 글자여서 저절로 대문자가 된 것도 같은 낱말이다.
-    assert!(!learned(SENTENCES, "battery.battery "));
-    for text in ["battery battery ", "battery. battery ", "battery\nbattery ", "battery.battery battery "] {
-        assert!(learned(PLAIN, text), "{text}");
-    }
+    assert!(!learned(SENTENCES, &["battery.battery "]));
+    assert!(learned(PLAIN, &["battery ", "battery "]));
+    assert!(learned(PLAIN, &["battery.battery ", "horse battery "]));
 }
 
 #[test]
@@ -694,7 +704,9 @@ fn a_word_typed_from_its_middle_is_not_learned() {
 #[test]
 fn a_capital_at_the_start_of_a_sentence_is_not_learned() {
     let mut phone = Phone::open(SENTENCES, 0, "");
-    phone.latin().type_keys("hello. hello. a he");
+    phone.latin().type_keys("hello. ");
+    phone.keys.leave();
+    phone.type_keys("hello. a he");
     assert_eq!(phone.suggestions(), ["hello"]);
 }
 

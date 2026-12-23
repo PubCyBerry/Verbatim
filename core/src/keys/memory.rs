@@ -100,6 +100,10 @@ impl Inner {
         }
     }
 
+    pub fn leave(&mut self) {
+        self.memory.words.leave();
+    }
+
     pub fn learn_touch(&mut self, sample: super::Sample) {
         self.memory.aim.learn(sample);
         self.changed = true;

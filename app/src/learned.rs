@@ -64,6 +64,7 @@ mod tests {
             press(&mut keys, if c == ' ' { Code::Space } else { Code::Char(c) });
         }
         keys.finish();
+        keys.leave();
     }
 
     fn file(dir: &Path) -> String {
@@ -78,7 +79,8 @@ mod tests {
     fn learned_words_survive_a_restart() {
         let dir = tempdir().unwrap();
         let learned = Learned::open(dir.path());
-        type_by_hand(&learned.memory, PLAIN, 0, "hello hello world ");
+        type_by_hand(&learned.memory, PLAIN, 0, "hello ");
+        type_by_hand(&learned.memory, PLAIN, 0, "hello world ");
         learned.save().unwrap();
         assert!(file(dir.path()).contains("hello"));
         let learned = Learned::open(dir.path());
@@ -96,7 +98,8 @@ mod tests {
         for (input_type, ime_options) in fields {
             let dir = tempdir().unwrap();
             let learned = Learned::open(dir.path());
-            type_by_hand(&learned.memory, input_type, ime_options, "correct horse correct horse ");
+            type_by_hand(&learned.memory, input_type, ime_options, "correct horse ");
+            type_by_hand(&learned.memory, input_type, ime_options, "correct horse ");
             type_by_hand(&learned.memory, input_type, ime_options, "hunter2 482913 ");
             learned.save().unwrap();
             let saved = file(dir.path());
@@ -141,7 +144,8 @@ mod tests {
     fn codes_in_plain_text_never_reach_the_file() {
         let dir = tempdir().unwrap();
         let learned = Learned::open(dir.path());
-        type_by_hand(&learned.memory, PLAIN, 0, "code code 482913 and ab12cd ");
+        type_by_hand(&learned.memory, PLAIN, 0, "code ");
+        type_by_hand(&learned.memory, PLAIN, 0, "code 482913 and ab12cd ");
         learned.memory.learn("인증 번호는 482913, 공일공 일이삼사 오육칠팔입니다. 구이 이사 삼일.");
         learned.save().unwrap();
         let saved = file(dir.path());

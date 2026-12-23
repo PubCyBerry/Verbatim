@@ -86,8 +86,12 @@ pub struct Words {
     list: Vec<Word>,
     /// 손으로 한 번만 적은 표기의 해시. 오래된 것부터. 대소문자만 달라도 다른 표기다.
     ///
-    /// 일반 입력란에 적은 비밀번호가 글자로 남지 않도록, 같은 표기를 다시 적을 때까지 글자를 두지 않는다.
+    /// 일반 입력란에 적은 비밀번호가 글자로 남지 않도록, 같은 표기를 다른 때에 다시 적을 때까지 글자를 두지 않는다.
     once: Vec<u64>,
+    /// `once` 가운데 지금 입력란에서 적은 것. 지우고 다시 적은 비밀번호나 "horse.horse" 같은 비밀번호를 두 번 적은 것으로 세지 않게
+    /// 한다.
+    #[serde(skip)]
+    here: Vec<u64>,
     /// 해시에 섞는 값. 설치마다 다르다. 아직 정하지 않았으면 0이다.
     salt: u64,
 }
@@ -108,22 +112,33 @@ impl Words {
         self.list.is_empty() && self.once.is_empty()
     }
 
+    /// 입력란을 떠났다. 같은 표기를 다음에 적으면 두 번째로 센다.
+    pub fn leave(&mut self) {
+        self.here.clear();
+    }
+
     fn find(&self, strokes: &[u8]) -> Result<usize, usize> {
         self.list.binary_search_by(|word| word.strokes.as_slice().cmp(strokes))
     }
 
     /// 손으로 처음 적은 표기면 해시를 남기고 `false`를, 두 번째면 해시를 지우고 `true`를 돌려준다.
     fn seen(&mut self, word: &str) -> bool {
+        if self.here.contains(&self.hash(word.as_bytes())) {
+            return false;
+        }
         if self.take_once(word) {
             return true;
         }
         while self.salt == 0 {
             self.salt = RandomState::new().build_hasher().finish();
         }
-        if self.once.len() == MOST {
-            self.once.remove(0);
+        let hash = self.hash(word.as_bytes());
+        for hashes in [&mut self.once, &mut self.here] {
+            if hashes.len() == MOST {
+                hashes.remove(0);
+            }
+            hashes.push(hash);
         }
-        self.once.push(self.hash(word.as_bytes()));
         false
     }
 
@@ -406,6 +421,7 @@ mod tests {
         let mut words = Words::default();
         words.learn("안녕하세요", "", TYPED, true);
         assert!(suggested(&words, &Own::default(), "안", "").is_empty());
+        words.leave();
         words.learn("안녕하세요", "", TYPED, true);
         assert_eq!(suggested(&words, &Own::default(), "안", ""), ["안녕하세요"]);
         words.forget("안녕하세요");
@@ -449,6 +465,7 @@ mod tests {
         assert!(!json(&words).contains("HunTer"), "{}", json(&words));
         assert_eq!(suggested(&words, &Own::default(), "", "the"), ["hunter"]);
         // 같은 표기를 두 번 적으면 그 표기로 제안한다.
+        words.leave();
         words.learn("HunTer", "the", TYPED, true);
         assert_eq!(suggested(&words, &Own::default(), "hu", ""), ["HunTer"]);
         assert_eq!(suggested(&words, &Own::default(), "", "the"), ["HunTer"]);
@@ -459,6 +476,7 @@ mod tests {
         words.learn("hunter", "", TYPED, true);
         assert!(!words.learn("HunTer", "", TYPED, true));
         assert!(words.list.is_empty());
+        words.leave();
         assert!(words.learn("hunter", "", TYPED, true));
         assert_eq!((words.list[0].word.as_str(), words.once.len()), ("hunter", 1));
     }
@@ -535,6 +553,7 @@ mod tests {
         let mut words = Words::default();
         for _ in 0..9 {
             words.learn("자주", "", TYPED, true);
+            words.leave();
         }
         for i in 0..MOST * 2 {
             words.learn(&name(i), "", SPOKEN, true);

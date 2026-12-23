@@ -1,6 +1,7 @@
 //! 말로 나열한 것을 목록으로, 인사말과 맺음말이 있는 글을 편지의 모양으로, 긴 글을 문단으로 나눈다.
 
 use super::{
+    Piece,
     doc::{Break, Doc, Token},
     edit::Kind,
     value::small_number,
@@ -144,6 +145,15 @@ struct Marker {
     adverb: bool,
 }
 
+impl Marker {
+    /// "마지막으로", "finally"인지 여부. 순서가 몇 번째인지는 말하지 않는다.
+    fn adverb_only(&self, tokens: &[Token]) -> bool {
+        tokens[self.at].among(&LAST)
+    }
+}
+
+const LAST: [&str; 3] = ["마지막으로", "finally", "lastly"];
+
 /// `at`에 있는 `order`번째(1부터) 표지. 마지막 항목은 "마지막으로", "finally"로 시작할 수 있다.
 fn marker(tokens: &[Token], at: usize, order: usize) -> Option<Marker> {
     let token = &tokens[at];
@@ -211,7 +221,7 @@ fn list(doc: &mut Doc) -> bool {
     let same_noun = nouns.windows(2).any(|pair| pair[0] == pair[1]);
     let separate = markers.iter().all(|m| tokens[m.at + m.len - 1].paused);
     // 셋 이상을 "마지막으로"까지 말하면 끊어 말하지 않아도 나열이다.
-    let complete = markers.last().is_some_and(|m| tokens[m.at].among(&["마지막으로", "finally", "lastly"]))
+    let complete = markers.last().is_some_and(|m| m.adverb_only(tokens))
         && doc.starts_sentence(markers[0].at)
         && !markers.iter().any(|m| modifies(tokens, m));
     if !separate && !complete && !(introduced && !same_noun && !markers.iter().any(|m| modifies(tokens, m))) {
@@ -226,19 +236,68 @@ fn list(doc: &mut Doc) -> bool {
     if korean && markers.windows(2).all(|m| bare(&m[0], m[1].at)) && !bare(last, end) {
         return false;
     }
-    number(doc, &markers, end);
+    number(doc, &markers, 1, end);
     true
+}
+
+/// 번호를 붙인 목록 `listed`에 이어 말한 글 `next`를 새 줄에 놓을 모양. `listed`가 목록으로 끝나지 않으면 `None`.
+///
+/// `next`가 다음 순서의 표지로 시작하고 표지 뒤를 끊어 말했으면 항목으로 바꾼다. "넷째, 운동."은 "4. 운동"이 된다. 아니면 그대로
+/// 둔다. "마지막으로"는 목록과 관계없는 말도 이끌므로 항목으로 보지 않는다. 표지만 말한 중간 결과도 그대로다.
+pub fn after_list(listed: &str, next: &str) -> Option<String> {
+    let order = |line: &str| line.split_once(". ").and_then(|(order, _)| order.parse::<usize>().ok());
+    let mut lines = listed.trim_end().lines().rev();
+    let last = order(lines.next()?)?;
+    // 번호로 시작하는 줄이 하나뿐이면 목록이 아니다.
+    if last < 2 || order(lines.next()?) != Some(last - 1) {
+        return None;
+    }
+    let piece = Piece { text: next, words: &[], language: None };
+    let mut doc = Doc::new(&[piece]);
+    let tokens = &doc.tokens;
+    let mut markers: Vec<Marker> = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let found = marker(tokens, at, last + 1 + markers.len()).filter(|m| {
+            let item = &tokens[m.at + m.len];
+            tokens[m.at + m.len - 1].paused && !m.topic && !m.adverb_only(tokens) && !names_order(item)
+        });
+        match found {
+            Some(found) => {
+                at += found.len;
+                markers.push(found);
+            }
+            None if markers.is_empty() => return Some(next.to_owned()),
+            None => at += 1,
+        }
+    }
+    let Some(end) = markers.last().map(|m| doc.sentence_end(m.at)) else { return Some(next.to_owned()) };
+    number(&mut doc, &markers, last + 1, end);
+    doc.finish(&[piece]).pop().map(|refined| refined.text)
+}
+
+/// 순서를 가리키는 말인지 여부. "4번, 5번은 빼 주세요"는 두 항목을 부른 말이다.
+fn names_order(token: &Token) -> bool {
+    let rest = token.key.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < token.key.len() && rest.starts_with('번')
+        || KOREAN_ORDER.iter().any(|[whole, _]| token.key.starts_with(whole))
+        || ENGLISH_ORDER.iter().any(|words| token.among(words))
 }
 
 /// 표지가 바로 뒤의 명사를 꾸밀 수 있는지 여부. "1번 버스", "첫째 누나"
 fn modifies(tokens: &[Token], marker: &Marker) -> bool {
-    if marker.adverb || tokens[marker.at + marker.len - 1].paused {
+    let next = &tokens[marker.at + marker.len];
+    if tokens[marker.at + marker.len - 1].paused {
         return false;
+    }
+    if marker.adverb {
+        // "첫 번째로 큰 도시"의 "첫 번째로"는 크기의 순서다.
+        const RANKED: [&str; 12] = ["큰", "크", "작", "많", "적은", "높", "낮은", "긴", "빠", "오래", "비싼", "좋"];
+        return RANKED.iter().any(|word| next.key.starts_with(word));
     }
     if has_hangul(&tokens[marker.at].key) {
         return true;
     }
-    let next = &tokens[marker.at + marker.len];
     tokens[marker.at].is("첫")
         || matches!(split_josa(&next.key).1, "은" | "는")
         || next.among(&["아들", "딸", "아이", "애"])
@@ -248,8 +307,8 @@ fn introduced(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at.saturating_sub(10)..at].iter().any(|t| TOPICS.iter().any(|topic| t.key.starts_with(topic)))
 }
 
-/// 표지를 번호로 바꾸고 항목마다 줄을 나눈다. `end`는 마지막 항목의 끝.
-fn number(doc: &mut Doc, markers: &[Marker], end: usize) {
+/// 표지를 `first`부터의 번호로 바꾸고 항목마다 줄을 나눈다. `end`는 마지막 항목의 끝.
+fn number(doc: &mut Doc, markers: &[Marker], first: usize, end: usize) {
     // 명사나 "하기"로 끝난 항목에는 마침표를 찍지 않는다.
     let ends = markers.iter().skip(1).map(|m| m.at).chain([end]);
     for (marker, end) in markers.iter().zip(ends) {
@@ -266,20 +325,19 @@ fn number(doc: &mut Doc, markers: &[Marker], end: usize) {
         next.lead = Break::Blank;
     }
     for (order, marker) in markers.iter().enumerate().rev() {
-        let first = marker.at + marker.len;
-        let sign = format!("{}. ", order + 1);
-        let head = sign + &doc.tokens[first].head;
-        doc.tokens[first].set_head(head, KIND);
-        doc.tokens[first].capitalize(KIND);
+        let start = marker.at + marker.len;
+        let head = format!("{}. {}", first + order, doc.tokens[start].head);
+        doc.tokens[start].set_head(head, KIND);
+        doc.tokens[start].capitalize(KIND);
         if marker.at > 0 {
-            lead(&mut doc.tokens[first], Break::Line);
+            lead(&mut doc.tokens[start], Break::Line);
             // 항목을 줄로 나누면 항목 사이의 쉼표와 "and"는 필요 없다.
             if doc.tokens[marker.at - 1].has_comma() {
                 doc.tokens[marker.at - 1].set_tail("", KIND);
             }
         }
         let joined = marker.at > 0 && doc.tokens[marker.at - 1].is("and");
-        doc.cut(marker.at - usize::from(joined)..first, KIND);
+        doc.cut(marker.at - usize::from(joined)..start, KIND);
     }
 }
 
@@ -307,5 +365,63 @@ fn paragraphs(doc: &mut Doc, (start, end): (usize, usize)) {
         let length = length(&doc.tokens[at]);
         chars += length;
         left -= length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_said_after_a_list_goes_on_from_its_number() {
+        let list = "할 일은 세 가지예요.\n1. 청소\n2. 빨래\n3. 장보기";
+        for (next, wanted) in [
+            ("넷째, 운동.", "4. 운동"),
+            ("네 번째로, 운동하기.", "4. 운동하기"),
+            ("네 번째, 운동하고 쉬기.", "4. 운동하고 쉬기"),
+            ("4번, 운동을 해요.", "4. 운동을 해요."),
+            ("넷째, 운동. 다섯째, 독서.", "4. 운동\n5. 독서"),
+            ("넷째, 운동을 해요. 그리고 내일 봐요.", "4. 운동을 해요.\n\n그리고 내일 봐요."),
+            // 순서가 다르거나 표지가 뒤의 말을 꾸미거나 아직 표지만 말했다.
+            ("그리고 내일 봐요.", "그리고 내일 봐요."),
+            ("다섯째, 운동.", "다섯째, 운동."),
+            ("넷째 아이가 왔어요.", "넷째 아이가 왔어요."),
+            ("4번 버스를 타요.", "4번 버스를 타요."),
+            ("넷째는 운동이에요.", "넷째는 운동이에요."),
+            ("마지막으로 내일 봐요.", "마지막으로 내일 봐요."),
+            ("넷째,", "넷째,"),
+            ("", ""),
+        ] {
+            assert_eq!(after_list(list, next).as_deref(), Some(wanted), "{next}");
+        }
+        for next in [
+            "참고로 내일은 쉬어요.",
+            "아 그리고 우유도 사 와.",
+            "끝.",
+            "이상이에요.",
+            "이상 세 가지예요.",
+            "이거 다 하고 전화해.",
+            "4시에 봐요.",
+            "4명이 해요.",
+            "넷째 주에 봐요.",
+            "네 번째로 큰 방부터 해요.",
+            "네 번째 방부터 해요.",
+            "4번, 5번은 빼 주세요.",
+            "넷째, 다섯째는 다음에 해요.",
+            "첫째, 운동.",
+            "3번, 운동.",
+            "2번은 빼 주세요.",
+            "Fourth of July is a holiday.",
+            "And call me later.",
+            "That's it.",
+            "Finally, call me.",
+        ] {
+            assert_eq!(after_list(list, next).as_deref(), Some(next));
+        }
+        let english = "1. Clean\n2. Cook\n3. Shop\n";
+        assert_eq!(after_list(english, "Fourth, exercise.").as_deref(), Some("4. Exercise."));
+        for text in ["", "내일 봐요.", "3. 청소", "1. 청소\n2. 빨래\n\n내일 봐요.", "회의\n2. 빨래"] {
+            assert_eq!(after_list(text, "넷째, 운동."), None, "{text}");
+        }
     }
 }

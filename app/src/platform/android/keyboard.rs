@@ -894,6 +894,7 @@ fn close(env: &mut JNIEnv) {
         (keyboard.closed, keyboard.armed) = (true, None);
         keyboard.finish();
         let finished = keyboard.finish_hand(env);
+        keyboard.scene.keys().leave();
         keyboard.scene.cancel(uptime());
         keyboard.scene.take_orders();
         keyboard.save();
