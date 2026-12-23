@@ -1,0 +1,1248 @@
+//! 음성 키보드의 화면. 무엇이 어디에 있고, 누르면 무슨 일을 하는지 정한다. 그리는 것은 `draw.rs`에 있다.
+//!
+//! 위에는 얇은 줄이, 아래에는 판이 있다. 판은 음성 판이나 자판이고, 모두 [`Keys`]의 판 위에 놓인다. 마이크 버튼은 판과 상태에
+//! 따라 자리와 크기가 바뀌는 하나의 막대다. 음성 판에서는 가운데에 있고, 듣는 동안 자판을 열면 위의 줄로 올라간다.
+
+use super::{
+    Face,
+    moving::{Moving, Scroll, Wave},
+    paint::{Rect, Theme},
+};
+use crate::{
+    catalog::LANGUAGES,
+    haptic::Haptic,
+    ipc::Level,
+    keys::{self, Action, Board, Code, Cursor, Editor, Key, Keys, Kind, Layer, Shared, emoji},
+    spring::{GLIDE, MORPH, SNAP, STRETCH, Spring, TOUCH},
+};
+
+/// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다(ms).
+const HOLD: u64 = 400;
+
+/// 제안한 낱말을 이만큼 누르고 있으면 잊는다(ms).
+const FORGET: u64 = 600;
+
+/// 알림을 보여 주는 시간(ms).
+const NOTICE: u64 = 4000;
+
+/// 전사를 기다리는 점이 한 단계 움직이는 간격(ms).
+const BUSY: u64 = 120;
+
+/// 목록을 미는 것으로 보는 거리(dp).
+const SLOP: f32 = 8.0;
+
+/// 화면 낭독기가 누를 때 쓰는 손가락의 번호. 실제 손가락의 번호는 0부터다.
+const NOBODY: i32 = -1;
+
+/// 움직임을 기억하는 키의 수. 판의 키보다 많다.
+const KEYS: usize = 64;
+
+/// 화면의 크기와 배율.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shape {
+    /// 키보드의 폭(px).
+    pub width: f32,
+    /// 시스템의 내비게이션 막대와 화면의 파인 곳이 가리는 폭(px). 왼쪽, 오른쪽, 아래 순서.
+    pub insets: [f32; 3],
+    /// 1dp의 px 수.
+    pub dp: f32,
+    /// 사용자가 정한 글자 크기의 배율.
+    pub font: f32,
+    /// 화면의 높이(px).
+    pub screen: f32,
+}
+
+/// 누를 수 있는 것.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// 마이크 버튼. 받아쓸 수 없으면 그 이유를 보여 주고, 누르면 앱을 연다.
+    Mic,
+    Discard,
+    Done,
+    App,
+    /// 다음 키보드로 바꾼다.
+    Switch,
+    /// 말하는 언어.
+    Speech,
+    /// 방금 받아쓴 글을 지운다.
+    Undo,
+    /// 언어 목록의 칸. [`LANGUAGES`]의 순서다.
+    Language(usize),
+    Suggestion(usize),
+    /// 이모지의 묶음. 0은 최근에 쓴 것이다.
+    Group(usize),
+    Emoji(usize),
+    /// 판의 키.
+    Key(usize),
+}
+
+impl Target {
+    /// 목록마다 쓰는 번호의 수.
+    const SPAN: i32 = 10_000;
+
+    /// 화면 낭독기가 가리키는 번호. 0부터 시작한다.
+    pub fn id(self) -> i32 {
+        let (list, index) = match self {
+            Self::Mic => (0, 0),
+            Self::Discard => (0, 1),
+            Self::Done => (0, 2),
+            Self::App => (0, 3),
+            Self::Speech => (0, 4),
+            Self::Undo => (0, 5),
+            Self::Switch => (0, 6),
+            Self::Language(index) => (1, index),
+            Self::Suggestion(index) => (2, index),
+            Self::Group(index) => (3, index),
+            Self::Emoji(index) => (4, index),
+            Self::Key(index) => (5, index),
+        };
+        list * Self::SPAN + index as i32
+    }
+}
+
+/// 엔터를 누르면 하는 일.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Enter {
+    #[default]
+    Line,
+    Go,
+    Search,
+    Send,
+    Next,
+    Done,
+}
+
+impl Enter {
+    /// Android의 `EditorInfo`에 있는 `imeOptions`를 읽는다. `submits`는 [`Editor::submits`].
+    pub fn from_editor(ime_options: i32, submits: bool) -> Self {
+        // EditorInfo.IME_MASK_ACTION, IME_ACTION_*
+        const ACTION: i32 = 0xff;
+        match ime_options & ACTION {
+            _ if !submits => Self::Line,
+            3 => Self::Search,
+            4 => Self::Send,
+            5 => Self::Next,
+            6 => Self::Done,
+            _ => Self::Go,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Line => "줄바꿈",
+            Self::Go => "이동",
+            Self::Search => "찾기",
+            Self::Send => "보내기",
+            Self::Next => "다음",
+            Self::Done => "완료",
+        }
+    }
+}
+
+/// 화면 밖에서 할 일.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    Type(Action),
+    Listen,
+    /// 듣기를 멈춘다. 말한 것은 끝까지 전사한다.
+    Stop,
+    Discard,
+    Undo,
+    OpenApp,
+    /// 다음 키보드로 바꾼다.
+    Switch,
+    /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
+    Language(usize),
+    /// 키를 눌렀을 때의 진동.
+    Tap,
+    Feel(Haptic),
+}
+
+/// 화면 낭독기가 읽고 누르는 것.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub target: Target,
+    pub rect: Rect,
+    pub label: String,
+    /// 글을 적는 키인지 여부. 화면 낭독기가 손을 떼는 것만으로 누르게 할 수 있다.
+    pub types: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Finger {
+    id: i32,
+    target: Option<Target>,
+    since: u64,
+    y: f32,
+    /// 목록을 밀고 있는지 여부.
+    slides: bool,
+}
+
+/// 막대의 안에 보이는 것. 순서는 [`Scene::insides`]와 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Inside {
+    Mic,
+    Wave,
+    Busy,
+    Message,
+}
+
+const INSIDES: [Inside; 4] = [Inside::Mic, Inside::Wave, Inside::Busy, Inside::Message];
+
+pub struct Scene {
+    pub(super) keys: Keys,
+    pub(super) kind: Kind,
+    /// 글자 판의 맨 위에 숫자 줄을 두는 설정인지 여부.
+    number_row: bool,
+    pub(super) enter: Enter,
+    pub(super) shape: Shape,
+    pub(super) theme: Theme,
+    /// 움직임을 줄이도록 설정한 기기인지 여부.
+    still: bool,
+    pub(super) face: Face,
+    pub(super) speech: &'static str,
+    pub(super) suggested: Vec<keys::Text>,
+    /// 말하는 언어의 목록이 열려 있는지 여부.
+    picking: bool,
+    /// 다른 키보드로 바꾸는 버튼을 보여 줄지 여부.
+    pub(super) offer: bool,
+    /// 방금 받아쓴 글을 지울 수 있는지 여부.
+    pub(super) undo: bool,
+    /// 알림과 그것을 치울 시각.
+    pub(super) notice: Option<(String, u64)>,
+
+    /// 막대의 왼쪽, 위, 폭, 높이.
+    bar: [Moving; 4],
+    /// 막대가 보이는 정도. 자판에서 듣지 않을 때는 마이크 키의 자리에 숨어 있다.
+    pub(super) shown: Moving,
+    /// 막대의 안에 있는 것이 보이는 정도.
+    insides: [Moving; 4],
+    /// 막대의 색이 누를 수 있는 색인 정도와 듣는 중의 색인 정도.
+    pub(super) ready: Moving,
+    pub(super) live: Moving,
+    /// 글이 확정될 때 막대가 살짝 커졌다가 돌아오는 정도.
+    pub(super) pulse: Moving,
+    pub(super) wave: Wave,
+    pub(super) busy: u32,
+    busy_next: Option<u64>,
+
+    /// 앞의 판과, 새 판으로 바뀐 정도.
+    pub(super) old: Option<Board>,
+    pub(super) turn: Moving,
+    pub(super) pressed: [Moving; KEYS],
+    /// 띄어쓰기 키를 밀어 커서를 옮기는 동안 글자가 흐려지는 정도.
+    pub(super) steer: Moving,
+    pub(super) popup: Moving,
+    /// 언어 목록이 보이는 정도.
+    pub(super) list: Moving,
+    /// 판의 키가 아닌 것이 눌린 정도.
+    touched: Vec<(Target, Moving)>,
+    pub(super) scroll: Scroll,
+
+    fingers: Vec<Finger>,
+    orders: Vec<Order>,
+    dirty: bool,
+    resized: bool,
+    /// 화면 낭독기가 읽을 것이 바뀌었는지 여부.
+    renamed: bool,
+    /// 마지막으로 알린 shift.
+    shift: keys::Shift,
+}
+
+/// 움직임을 줄이도록 설정했으면 바로 목표가 된다.
+fn send(value: &mut Moving, to: f32, spring: Spring, still: bool, now: u64) {
+    if still { value.jump(to) } else { value.go(to, spring, now) }
+}
+
+impl Scene {
+    pub fn new(memory: impl Into<Shared>) -> Self {
+        let none = Moving::rest(0.0);
+        Self {
+            keys: Keys::new(memory),
+            kind: Kind::Text,
+            number_row: false,
+            enter: Enter::Line,
+            shape: Shape { width: 1.0, dp: 1.0, font: 1.0, ..Shape::default() },
+            theme: Theme::LIGHT,
+            still: false,
+            face: Face::Ready,
+            speech: LANGUAGES[1].label,
+            suggested: Vec::new(),
+            picking: false,
+            offer: false,
+            undo: false,
+            notice: None,
+            bar: [none; 4],
+            shown: none,
+            insides: [none; 4],
+            ready: none,
+            live: none,
+            pulse: none,
+            wave: Wave::default(),
+            busy: 0,
+            busy_next: None,
+            old: None,
+            turn: Moving::rest(1.0),
+            pressed: [none; KEYS],
+            steer: none,
+            popup: none,
+            list: none,
+            touched: Vec::new(),
+            scroll: Scroll::default(),
+            fingers: Vec::new(),
+            orders: Vec::new(),
+            dirty: true,
+            resized: false,
+            renamed: false,
+            shift: keys::Shift::Off,
+        }
+    }
+
+    // 크기와 자리 --------------------------------------------------------------
+
+    pub(super) fn dp(&self, value: f32) -> f32 {
+        value * self.shape.dp
+    }
+
+    /// 글자 크기(px). 키보다 커지지 않도록 배율을 제한한다.
+    pub(super) fn sp(&self, value: f32) -> f32 {
+        value * self.shape.dp * self.shape.font.clamp(0.85, 1.3)
+    }
+
+    /// 화면이 낮아 판을 낮춰야 하는지 여부. 가로로 든 휴대폰이 여기에 든다. 낮추지 않으면 입력란이 가려진다.
+    pub(super) fn low(&self) -> bool {
+        self.shape.screen < self.dp(480.0)
+    }
+
+    fn row(&self) -> f32 {
+        self.board().h / self.keys.board().rows as f32
+    }
+
+    /// 판의 높이. 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높여, 판을 바꿀 때 앱의 화면이 움직이지 않게 한다.
+    fn board_height(&self) -> f32 {
+        let tall = self.number_row || self.kind == Kind::Password;
+        self.dp(match (self.low(), tall) {
+            (false, false) => 208.0,
+            (false, true) => 230.0,
+            (true, false) => 156.0,
+            (true, true) => 165.0,
+        })
+    }
+
+    fn strip_height(&self) -> f32 {
+        self.dp(if self.low() { 40.0 } else { 44.0 })
+    }
+
+    pub(super) fn strip(&self) -> Rect {
+        Rect { y: 0.0, h: self.strip_height(), ..self.board() }
+    }
+
+    /// 판이 놓이는 곳. 넓은 화면에서는 손가락이 닿는 폭까지만 쓰고 가운데에 둔다.
+    pub(super) fn board(&self) -> Rect {
+        let [left, right, _] = self.shape.insets;
+        let side = self.dp(3.0);
+        let room = self.shape.width - left - right - 2.0 * side;
+        let w = room.min(self.dp(640.0));
+        let h = self.board_height();
+        Rect::new(left + side + (room - w) / 2.0, self.strip_height(), w, h)
+    }
+
+    /// 키보드의 높이(px).
+    pub fn height(&self) -> f32 {
+        let board = self.board();
+        (board.y + board.h + self.dp(4.0) + self.shape.insets[2]).round()
+    }
+
+    /// 판의 키가 차지하는 자리.
+    pub(super) fn place(&self, rect: keys::Rect) -> Rect {
+        let board = self.board();
+        Rect::new(board.x + rect.x * board.w, board.y + rect.y * board.h, rect.w * board.w, rect.h * board.h)
+    }
+
+    /// 키를 그리는 자리. 이웃한 키와 사이를 둔다.
+    pub(super) fn cap(&self, rect: keys::Rect) -> Rect {
+        let Rect { x, y, w, h } = self.place(rect);
+        let (side, top) = (self.dp(2.5), self.dp(if self.low() { 2.5 } else { 4.0 }));
+        Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
+    }
+
+    pub(super) fn voice(&self) -> bool {
+        self.keys.board().layer == Layer::Voice
+    }
+
+    pub(super) fn listening(&self) -> bool {
+        matches!(self.face, Face::Listening { .. })
+    }
+
+    /// 음성 판에서 키가 없는 곳. 마이크 버튼이 놓인다.
+    fn stage(&self) -> Rect {
+        let board = self.board();
+        Rect { h: board.h / 2.0, ..board }
+    }
+
+    /// 막대가 가야 할 자리.
+    fn bar_home(&self) -> Rect {
+        if self.voice() {
+            let stage = self.stage();
+            let (cx, cy) = stage.center();
+            let room = stage.w - self.dp(16.0);
+            let (w, h) = match self.face {
+                Face::Listening { .. } => (room.min(self.dp(480.0)), 72.0),
+                Face::Blocked { .. } => (room.min(self.dp(340.0)), 64.0),
+                Face::Ready => (self.dp(184.0), 72.0),
+                Face::Transcribing => (self.dp(136.0), 64.0),
+            };
+            let h = self.dp(h).min(stage.h - self.dp(12.0));
+            return Rect::new(cx - w / 2.0, cy - h / 2.0, w, h);
+        }
+        let strip = self.strip();
+        let docked = Rect { y: self.dp(3.0), h: strip.h - self.dp(4.0), ..strip };
+        match self.face {
+            Face::Listening { .. } => Rect { x: docked.x + self.dp(2.5), w: docked.w - self.dp(5.0), ..docked },
+            Face::Transcribing => {
+                let w = self.dp(112.0);
+                Rect { x: strip.x + (strip.w - w) / 2.0, w, ..docked }
+            }
+            _ => {
+                let board = self.keys.board();
+                let key = board.find(Code::Voice).or_else(|| board.find(Code::Space));
+                key.map_or(docked, |key| self.cap(key.rect))
+            }
+        }
+    }
+
+    /// 자판에서 듣고 있거나 전사하고 있어 위의 줄에 막대가 있는지 여부.
+    pub(super) fn docked(&self) -> bool {
+        !self.voice() && matches!(self.face, Face::Listening { .. } | Face::Transcribing)
+    }
+
+    pub(super) fn bar(&self, now: u64) -> Rect {
+        let [x, y, w, h] = self.bar.map(|value| value.at(now));
+        Rect { x, y, w, h }
+    }
+
+    pub(super) fn inside(&self, inside: Inside, now: u64) -> f32 {
+        self.insides[inside as usize].at(now)
+    }
+
+    /// 막대의 양 끝에 있는 둥근 버튼. 왼쪽은 버리기, 오른쪽은 완료다.
+    pub(super) fn ends(&self, bar: Rect) -> [Rect; 2] {
+        let gap = (bar.h * 0.17).min(self.dp(12.0));
+        let size = bar.h - 2.0 * gap;
+        let y = bar.y + gap;
+        [Rect::new(bar.x + gap, y, size, size), Rect::new(bar.x + bar.w - gap - size, y, size, size)]
+    }
+
+    /// 막대를 누를 수 있는 자리. 위의 줄에 있는 막대는 낮아서 줄 전체의 높이로 누른다.
+    fn bar_zone(&self) -> Rect {
+        let bar = self.bar_home();
+        if self.docked() { Rect { y: 0.0, h: self.strip_height(), ..bar } } else { bar }
+    }
+
+    /// 버리기와 완료를 누를 수 있는 자리.
+    fn end_zones(&self) -> [Rect; 2] {
+        let zone = self.bar_zone();
+        let w = zone.h * 1.2;
+        [Rect { w, ..zone }, Rect { x: zone.x + zone.w - w, w, ..zone }]
+    }
+
+    pub(super) fn app(&self) -> Rect {
+        Rect { w: self.dp(44.0), ..self.strip() }
+    }
+
+    pub(super) fn switch_button(&self) -> Rect {
+        let app = self.app();
+        Rect { x: app.x + app.w, ..app }
+    }
+
+    /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
+    pub(super) fn lead(&self) -> f32 {
+        let last = if self.offer { self.switch_button() } else { self.app() };
+        last.x + last.w
+    }
+
+    pub(super) fn speech_button(&self) -> Rect {
+        let strip = self.strip();
+        let w = self.dp(120.0);
+        Rect { x: strip.x + strip.w - w, w, ..strip }
+    }
+
+    pub(super) fn undo_button(&self) -> Rect {
+        let strip = self.strip();
+        Rect { x: self.lead() + self.dp(4.0), w: self.dp(92.0), ..strip }
+    }
+
+    /// 언어 목록의 칸.
+    pub(super) fn language(&self, index: usize) -> Rect {
+        let columns = if self.low() { 5 } else { 3 };
+        let rows = LANGUAGES.len().div_ceil(columns);
+        let board = self.board();
+        let (w, h) = (board.w / columns as f32, board.h / rows as f32);
+        Rect::new(board.x + (index % columns) as f32 * w, board.y + (index / columns) as f32 * h, w, h)
+    }
+
+    pub(super) fn suggestion(&self, index: usize) -> Rect {
+        let (strip, left) = (self.strip(), self.lead());
+        let w = (strip.x + strip.w - left) / self.suggested.len().max(1) as f32;
+        Rect { x: left + index as f32 * w, w, ..strip }
+    }
+
+    pub(super) fn group(&self, index: usize) -> Rect {
+        let strip = self.strip();
+        let w = strip.w / (emoji::GROUPS.len() + 1) as f32;
+        Rect { x: strip.x + index as f32 * w, w, ..strip }
+    }
+
+    // 이모지 목록 --------------------------------------------------------------
+
+    pub(super) fn emojis_open(&self) -> bool {
+        self.keys.board().layer == Layer::Emoji
+    }
+
+    /// 이모지 목록이 보이는 곳. 판의 맨 아랫줄에는 키가 있다.
+    pub(super) fn emoji_area(&self) -> Rect {
+        let board = self.board();
+        Rect { h: board.h - self.row(), ..board }
+    }
+
+    fn emoji_columns(&self) -> usize {
+        ((self.board().w / self.dp(42.0)) as usize).max(6)
+    }
+
+    fn emoji_cell(&self) -> f32 {
+        self.board().w / self.emoji_columns() as f32
+    }
+
+    /// 묶음마다 첫 번째 이모지의 번호, 줄, 이모지의 수. 첫 묶음은 최근에 쓴 것이다.
+    fn sections(&self) -> impl Iterator<Item = (usize, usize, usize)> {
+        let columns = self.emoji_columns();
+        let recent = self.keys.recent().len();
+        let lengths = std::iter::once(recent).chain(emoji::GROUPS.iter().map(|group| group.list.len()));
+        lengths.scan((0, 0), move |(first, row), length| {
+            let section = (*first, *row, length);
+            *first += length;
+            *row += length.div_ceil(columns);
+            Some(section)
+        })
+    }
+
+    /// 보이는 이모지의 번호와 자리.
+    pub(super) fn emojis(&self, now: u64) -> impl Iterator<Item = (usize, Rect)> {
+        let (columns, cell, area) = (self.emoji_columns(), self.emoji_cell(), self.emoji_area());
+        let top = self.scroll.at(now);
+        let first_row = (top / cell).floor().max(0.0) as usize;
+        let last_row = ((top + area.h) / cell).ceil().max(0.0) as usize;
+        self.sections().flat_map(move |(first, row, length)| {
+            let start = first_row.saturating_sub(row) * columns;
+            let end = (last_row.saturating_sub(row) * columns).min(length);
+            (start..end).map(move |i| {
+                let (x, y) = ((i % columns) as f32 * cell, (row + i / columns) as f32 * cell - top);
+                (first + i, Rect::new(area.x + x, area.y + y, cell, cell))
+            })
+        })
+    }
+
+    pub(super) fn emoji(&self, index: usize) -> &str {
+        let recent = self.keys.recent();
+        if let Some(emoji) = recent.get(index) {
+            return emoji;
+        }
+        let mut rest = index - recent.len();
+        for group in emoji::GROUPS {
+            match group.list.get(rest) {
+                Some(emoji) => return emoji,
+                None => rest -= group.list.len(),
+            }
+        }
+        ""
+    }
+
+    /// 지금 보고 있는 묶음.
+    pub(super) fn current_group(&self, now: u64) -> usize {
+        let row = ((self.scroll.at(now) + 1.0) / self.emoji_cell()).max(0.0) as usize;
+        let seen = self.sections().enumerate().filter(|(_, (_, first, length))| *first <= row && *length > 0);
+        seen.last().map_or(0, |(index, _)| index)
+    }
+
+    fn measure_emojis(&mut self) {
+        let columns = self.emoji_columns();
+        let rows: usize = self.sections().map(|(_, _, length)| length.div_ceil(columns)).sum();
+        self.scroll.set_end(rows as f32 * self.emoji_cell() - self.emoji_area().h);
+    }
+
+    // 밖에서 알리는 것 ----------------------------------------------------------
+
+    /// 화면의 크기가 바뀌었다. 모두 움직이지 않고 새 자리에 놓인다.
+    pub fn resize(&mut self, shape: Shape) {
+        if self.shape != shape {
+            self.shape = shape;
+            self.fit();
+            self.place_bar(true, 0);
+        }
+    }
+
+    /// 판의 크기에 맞춘다.
+    fn fit(&mut self) {
+        let Rect { w, h, .. } = self.board();
+        self.keys.resize(w / self.shape.dp, h / self.shape.dp);
+        self.measure_emojis();
+        self.dirty = true;
+    }
+
+    pub fn set_theme(&mut self, dark: bool) {
+        self.theme = if dark { Theme::DARK } else { Theme::LIGHT };
+        self.dirty = true;
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// 글자 판의 맨 위에 숫자 줄을 둘지 정한다.
+    pub fn set_number_row(&mut self, shown: bool) {
+        if self.number_row != shown {
+            self.number_row = shown;
+            self.keys.set_number_row(shown);
+            self.pressed = [Moving::rest(0.0); KEYS];
+            self.fit();
+            self.place_bar(true, 0);
+            self.resized = true;
+        }
+    }
+
+    /// 움직임을 줄이도록 설정한 기기인지 알린다.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
+    }
+
+    /// 입력란이 열렸다. `voice`면 음성 판을 먼저 연다. 비밀번호와 숫자는 말로 적기 어려우므로 자판을 연다.
+    pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor, enter: Enter, voice: bool) {
+        let height = self.board_height();
+        (self.kind, self.enter) = (editor.kind, enter);
+        self.keys.open(editor, before, cursor);
+        let by_hand = editor.kind == Kind::Password || editor.kind.numeric();
+        if voice && !by_hand {
+            self.keys.show(Layer::Voice);
+        }
+        self.fingers.clear();
+        self.touched.clear();
+        (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
+        self.pressed = [Moving::rest(0.0); KEYS];
+        self.turn.jump(1.0);
+        for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.pulse] {
+            value.jump(0.0);
+        }
+        self.suggest();
+        self.renamed = true;
+        self.fit();
+        self.place_bar(true, 0);
+        self.resized |= height != self.board_height();
+    }
+
+    pub fn set_face(&mut self, face: Face, now: u64) {
+        if self.face == face {
+            return;
+        }
+        if matches!(face, Face::Listening { .. }) {
+            self.wave.clear();
+            self.undo = false;
+        }
+        self.busy_next = (face == Face::Transcribing).then_some(now + BUSY);
+        if face != Face::Ready && self.picking {
+            self.pick_language(false, now);
+        }
+        self.face = face;
+        self.renamed = true;
+        self.place_bar(false, now);
+    }
+
+    pub fn face(&self) -> &Face {
+        &self.face
+    }
+
+    pub fn set_speech(&mut self, label: &'static str) {
+        self.dirty |= self.speech != label;
+        self.renamed |= self.speech != label;
+        self.speech = label;
+    }
+
+    /// 시스템이 다른 키보드로 바꾸는 방법을 보여 달라고 했는지 알린다.
+    pub fn set_offer(&mut self, offer: bool) {
+        self.dirty |= self.offer != offer;
+        self.renamed |= self.offer != offer;
+        self.offer = offer;
+    }
+
+    pub fn set_undo(&mut self, undo: bool) {
+        self.dirty |= self.undo != undo;
+        self.renamed |= self.undo != undo;
+        self.undo = undo;
+    }
+
+    pub fn notify(&mut self, text: String, now: u64) {
+        self.notice = Some((text, now + NOTICE));
+        self.dirty = true;
+    }
+
+    pub fn level(&mut self, level: Level, now: u64) {
+        if self.listening() {
+            self.wave.push(level, now);
+            self.dirty = true;
+        }
+    }
+
+    /// 말한 글이 확정돼 입력란에 들어갔다.
+    pub fn landed(&mut self, now: u64) {
+        if !self.still {
+            self.pulse.kick(9.0, SNAP, now);
+        }
+    }
+
+    /// 자판의 로직. 바꾼 뒤에는 [`Self::refresh`]로 화면을 맞춘다. 판은 바꾸지 않는다.
+    pub fn keys(&mut self) -> &mut Keys {
+        &mut self.keys
+    }
+
+    /// 음성 판이 열려 있는지 여부. 비밀번호와 숫자를 적는 곳이면 `None`이다.
+    pub fn choice(&self) -> Option<bool> {
+        let by_hand = self.kind == Kind::Password || self.kind.numeric();
+        (!by_hand).then(|| self.voice())
+    }
+
+    // 움직임 ------------------------------------------------------------------
+
+    /// 막대와 그 안의 것을 지금 상태에 맞는 자리로 보낸다.
+    fn place_bar(&mut self, still: bool, now: u64) {
+        let still = still || self.still;
+        let Rect { x, y, w, h } = self.bar_home();
+        for (value, to) in self.bar.iter_mut().zip([x, y, w, h]) {
+            send(value, to, MORPH, still, now);
+        }
+        let inside = match self.face {
+            Face::Ready => Inside::Mic,
+            Face::Listening { .. } => Inside::Wave,
+            Face::Transcribing => Inside::Busy,
+            Face::Blocked { .. } => Inside::Message,
+        };
+        for (value, kind) in self.insides.iter_mut().zip(INSIDES) {
+            let shown = kind == inside;
+            send(value, f32::from(shown), if shown { GLIDE } else { TOUCH }, still, now);
+        }
+        let visible = self.voice() || self.docked();
+        let (ready, live) = (self.face == Face::Ready, self.listening());
+        send(&mut self.shown, f32::from(visible), if visible { TOUCH } else { GLIDE }, still, now);
+        send(&mut self.ready, f32::from(ready), GLIDE, still, now);
+        send(&mut self.live, f32::from(live), GLIDE, still, now);
+        self.dirty = true;
+    }
+
+    /// 자판의 로직이 판을 바꿨으면 새 판을 보여 준다. `before`는 바뀌기 전의 판이다.
+    fn follow(&mut self, before: Board, now: u64) {
+        if *self.keys.board() != before {
+            self.renamed = true;
+            self.old = (!self.still).then_some(before);
+            self.pressed = [Moving::rest(0.0); KEYS];
+            self.turn.jump(0.0);
+            send(&mut self.turn, 1.0, GLIDE, self.still, now);
+            if self.picking {
+                self.pick_language(false, now);
+            }
+            self.fit();
+            self.scroll.jump(0.0);
+            self.place_bar(false, now);
+        }
+        self.refresh(now);
+    }
+
+    /// [`Self::keys`]로 바꾼 것을 화면에 옮긴다.
+    pub fn refresh(&mut self, now: u64) {
+        for (key, value) in self.keys.board().keys().iter().zip(&mut self.pressed) {
+            if self.keys.pressed(key) {
+                // 손가락이 닿은 다음 프레임에 다 눌린 모양이 보인다.
+                value.jump(1.0);
+            } else {
+                send(value, 0.0, SNAP, self.still, now);
+            }
+        }
+        send(&mut self.steer, f32::from(self.keys.steering()), TOUCH, self.still, now);
+        if self.keys.popup().is_none() {
+            self.popup.jump(0.0);
+        } else if self.popup.target() == 0.0 {
+            self.popup.jump(0.4);
+            send(&mut self.popup, 1.0, SNAP, self.still, now);
+            self.orders.push(Order::Feel(Haptic::Threshold));
+        }
+        self.suggest();
+        self.dirty = true;
+    }
+
+    fn suggest(&mut self) {
+        let words = self.keys.suggestions();
+        let words = &words[..words.len().min(3)];
+        self.renamed |= self.suggested != words || self.shift != self.keys.shift();
+        self.shift = self.keys.shift();
+        self.suggested.clear();
+        self.suggested.extend(words);
+    }
+
+    fn pick_language(&mut self, open: bool, now: u64) {
+        self.picking = open;
+        self.renamed = true;
+        send(&mut self.list, f32::from(open), if open { GLIDE } else { TOUCH }, self.still, now);
+        self.dirty = true;
+    }
+
+    /// 눌린 정도(0~1).
+    pub(super) fn touched(&self, target: Target, now: u64) -> f32 {
+        self.touched.iter().find(|(known, _)| *known == target).map_or(0.0, |(_, value)| value.at(now))
+    }
+
+    fn touch(&mut self, target: Target, down: bool, now: u64) {
+        self.touched.retain(|(known, value)| *known == target || value.target() > 0.0 || value.moves(now));
+        let known = self.touched.iter().position(|(known, _)| *known == target);
+        let index = known.unwrap_or_else(|| {
+            self.touched.push((target, Moving::rest(0.0)));
+            self.touched.len() - 1
+        });
+        let value = &mut self.touched[index].1;
+        if down {
+            value.jump(1.0)
+        } else {
+            send(value, 0.0, SNAP, self.still, now)
+        }
+        self.dirty = true;
+    }
+
+    /// 다음 프레임도 그려야 하는지 여부.
+    pub fn moves(&self, now: u64) -> bool {
+        let Self { shown, ready, live, pulse, turn, steer, popup, list, .. } = self;
+        let mut values = [shown, ready, live, pulse, turn, steer, popup, list]
+            .into_iter()
+            .chain(&self.bar)
+            .chain(&self.insides)
+            .chain(&self.pressed)
+            .chain(self.touched.iter().map(|(_, value)| value));
+        values.any(|value| value.moves(now)) || self.scroll.moves(now)
+    }
+
+    /// 마지막으로 물은 뒤에 화면이 바뀌었는지 여부.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// 마지막으로 물은 뒤에 키보드의 높이가 바뀌었는지 여부.
+    pub fn take_resized(&mut self) -> bool {
+        std::mem::take(&mut self.resized)
+    }
+
+    /// 마지막으로 물은 뒤에 화면 낭독기가 읽을 것이 바뀌었는지 여부.
+    pub fn take_renamed(&mut self) -> bool {
+        std::mem::take(&mut self.renamed)
+    }
+
+    pub fn take_orders(&mut self) -> Vec<Order> {
+        std::mem::take(&mut self.orders)
+    }
+
+    /// 다음에 [`Self::tick`]을 부를 시각.
+    pub fn wake(&self) -> Option<u64> {
+        let words = self.fingers.iter().filter(|finger| matches!(finger.target, Some(Target::Suggestion(_))));
+        let forget = words.map(|finger| finger.since + FORGET).min();
+        let notice = self.notice.as_ref().map(|(_, until)| *until);
+        [self.keys.wake(), self.wave.wake(), self.busy_next, forget, notice].into_iter().flatten().min()
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        let due = |at: Option<u64>| at.is_some_and(|at| at <= now);
+        if due(self.keys.wake()) {
+            self.with_keys(now, |keys| keys.tick(now));
+        }
+        self.dirty |= self.wave.tick(now);
+        if due(self.busy_next) {
+            self.busy = self.busy.wrapping_add(1);
+            self.busy_next = Some(now + BUSY);
+            self.dirty = true;
+        }
+        if due(self.notice.as_ref().map(|(_, until)| *until)) {
+            self.notice = None;
+            self.dirty = true;
+        }
+        let held = self.fingers.iter_mut().find_map(|finger| match finger.target {
+            Some(Target::Suggestion(index)) if finger.since + FORGET <= now => {
+                finger.target = None;
+                Some(index)
+            }
+            _ => None,
+        });
+        if let Some(index) = held {
+            self.touch(Target::Suggestion(index), false, now);
+            if let Some(word) = self.suggested.get(index).copied() {
+                self.keys.forget(&word);
+                self.orders.push(Order::Feel(Haptic::Discard));
+                self.notify("낱말을 제안에서 지웠습니다".to_owned(), now);
+                self.refresh(now);
+            }
+        }
+    }
+
+    // 누르기 ------------------------------------------------------------------
+
+    /// 자판의 로직에 넘기고, 돌려받은 일을 처리한다.
+    fn with_keys(&mut self, now: u64, run: impl FnOnce(&mut Keys) -> &[Action]) {
+        let before = self.keys.board().clone();
+        for action in run(&mut self.keys).to_vec() {
+            match action {
+                Action::Voice => self.speak(now),
+                Action::VoiceEnd => self.orders.push(Order::Stop),
+                action => self.orders.push(Order::Type(action)),
+            }
+        }
+        self.follow(before, now);
+    }
+
+    /// 자판의 마이크 키를 눌렀다. 듣는 중이면 멈추고, 아니면 음성 판을 열고 듣기 시작한다.
+    fn speak(&mut self, now: u64) {
+        if self.listening() {
+            return self.orders.push(Order::Stop);
+        }
+        // 조합하던 글을 확정해 두어야 말한 글이 그 뒤에 이어진다.
+        self.orders.extend(self.keys.finish().iter().copied().map(Order::Type));
+        if self.face == Face::Ready {
+            self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
+        }
+        self.keys.show(Layer::Voice);
+        // 판이 바뀌면 자판의 로직은 누르던 손가락을 잊는다. 이 손가락은 마이크 버튼을 누른 것으로 본다.
+        for finger in &mut self.fingers {
+            if let Some(Target::Key(_)) = finger.target {
+                (finger.target, finger.since) = (Some(Target::Mic), now);
+            }
+        }
+    }
+
+    /// 점에 있는 것. 판의 키는 자판의 로직이 찾으므로 여기에 들지 않는다.
+    fn hit(&self, x: f32, y: f32, now: u64) -> Option<Target> {
+        let on = |rect: Rect| rect.contains(x, y);
+        let strip = self.strip();
+        if self.docked() || self.voice() && !self.picking {
+            let bar = self.bar_zone();
+            let [discard, done] = self.end_zones();
+            if on(bar) {
+                return match self.face {
+                    Face::Listening { .. } if on(discard) => Some(Target::Discard),
+                    // 음성 판에서는 막대의 나머지를 어디든 누르면 완료다.
+                    Face::Listening { .. } if self.voice() || on(done) => Some(Target::Done),
+                    Face::Ready | Face::Blocked { fix: true, .. } => Some(Target::Mic),
+                    _ => None,
+                };
+            }
+        }
+        if y < strip.h {
+            if self.docked() {
+                return None;
+            }
+            if self.emojis_open() {
+                return (0..=emoji::GROUPS.len()).find(|&i| on(self.group(i))).map(Target::Group);
+            }
+            if on(self.app()) {
+                return Some(Target::App);
+            }
+            if self.offer && on(self.switch_button()) {
+                return Some(Target::Switch);
+            }
+            if self.voice() {
+                let undo = self.undo && self.notice.is_none() && on(self.undo_button());
+                let speech = || on(self.speech_button()).then_some(Target::Speech);
+                return if undo { Some(Target::Undo) } else { speech() };
+            }
+            return (0..self.suggested.len()).find(|&i| on(self.suggestion(i))).map(Target::Suggestion);
+        }
+        if self.picking {
+            return (0..LANGUAGES.len()).find(|&i| on(self.language(i))).map(Target::Language);
+        }
+        if self.slides(y) {
+            return self.emojis(now).find(|(_, rect)| on(*rect)).map(|(index, _)| Target::Emoji(index));
+        }
+        None
+    }
+
+    /// 이 높이에 밀 수 있는 목록이 있는지 여부.
+    fn slides(&self, y: f32) -> bool {
+        let area = self.emoji_area();
+        self.emojis_open() && (area.y..area.y + area.h).contains(&y)
+    }
+
+    /// 판의 너비와 높이를 각각 1로 본 자리.
+    fn on_board(&self, x: f32, y: f32) -> (f32, f32) {
+        let board = self.board();
+        ((x - board.x) / board.w, (y - board.y) / board.h)
+    }
+
+    pub fn down(&mut self, id: i32, x: f32, y: f32, now: u64) {
+        let target = self.hit(x, y, now);
+        let slides = self.slides(y);
+        self.fingers.retain(|finger| finger.id != id);
+        self.fingers.push(Finger { id, target, since: now, y, slides: false });
+        if slides {
+            self.scroll.hold(y, now);
+        }
+        if let Some(target) = target {
+            self.touch(target, true, now);
+            if target == Target::Mic && self.face == Face::Ready {
+                self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
+            } else if !slides {
+                self.orders.push(Order::Tap);
+            }
+            return;
+        }
+        if slides || self.picking || y < self.strip().h || self.voice() && y < self.stage().y + self.stage().h {
+            return;
+        }
+        self.fingers.last_mut().expect("just pushed").target = Some(Target::Key(0));
+        // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
+        self.orders.push(Order::Tap);
+        let (x, y) = self.on_board(x, y);
+        self.with_keys(now, |keys| keys.down(id, x, y, now));
+    }
+
+    pub fn drag(&mut self, id: i32, x: f32, y: f32, now: u64) {
+        let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
+        let finger = self.fingers[index];
+        if let Some(Target::Key(_)) = finger.target {
+            let (x, y) = self.on_board(x, y);
+            let chosen = self.keys.popup().map(|popup| popup.chosen);
+            let known = self.orders.len();
+            self.with_keys(now, |keys| keys.drag(id, x, y, now));
+            let next = self.keys.popup().map(|popup| popup.chosen);
+            let steered = self.orders[known..].iter().any(|order| matches!(order, Order::Type(Action::Cursor(_))));
+            if steered || chosen.is_some() && next.is_some() && chosen != next {
+                self.orders.push(Order::Feel(Haptic::Tick));
+            }
+            return;
+        }
+        if self.slides(finger.y) {
+            if !finger.slides && (y - finger.y).abs() > self.dp(SLOP) {
+                self.fingers[index].slides = true;
+                // 손가락이 처음 움직인 만큼 목록이 튀지 않게 여기에서 다시 잡는다.
+                self.scroll.hold(y, now);
+                if let Some(target) = self.fingers[index].target.take() {
+                    self.touch(target, false, now);
+                }
+            }
+            if self.fingers[index].slides {
+                self.scroll.drag(y, self.dp(STRETCH), now);
+                self.dirty = true;
+            }
+            return;
+        }
+        // 버튼의 밖으로 나가면 누르지 않은 것으로 한다. 마이크 버튼은 누르는 순간에 이미 듣기 시작했다.
+        if let Some(target) = finger.target
+            && target != Target::Mic
+            && self.hit(x, y, now) != Some(target)
+        {
+            self.fingers[index].target = None;
+            self.touch(target, false, now);
+        }
+    }
+
+    pub fn up(&mut self, id: i32, x: f32, y: f32, now: u64) {
+        let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
+        let finger = self.fingers.remove(index);
+        if let Some(Target::Key(_)) = finger.target {
+            let (x, y) = self.on_board(x, y);
+            return self.with_keys(now, |keys| keys.up(id, x, y, now));
+        }
+        if self.slides(finger.y) {
+            self.scroll.release(now);
+            self.dirty = true;
+            self.renamed |= finger.slides;
+        }
+        let Some(target) = finger.target else { return };
+        self.touch(target, false, now);
+        if target != Target::Mic || matches!(self.face, Face::Blocked { .. }) {
+            self.fire(target, now);
+        } else if now.saturating_sub(finger.since) >= HOLD {
+            self.orders.push(Order::Stop);
+        }
+    }
+
+    /// 시스템이 누르던 것을 모두 취소했다.
+    pub fn cancel(&mut self, now: u64) {
+        for finger in std::mem::take(&mut self.fingers) {
+            self.give_up(finger, now);
+        }
+        self.scroll.release(now);
+        self.with_keys(now, |keys| keys.cancel(now));
+    }
+
+    /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다.
+    pub fn cancel_finger(&mut self, id: i32, now: u64) {
+        let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
+        let finger = self.fingers.remove(index);
+        self.give_up(finger, now);
+        if self.slides(finger.y) {
+            self.scroll.release(now);
+        }
+        self.with_keys(now, |keys| keys.cancel_finger(id, now));
+    }
+
+    fn give_up(&mut self, finger: Finger, now: u64) {
+        let Some(target) = finger.target else { return };
+        self.touch(target, false, now);
+        // 누르는 동안만 듣던 것이므로 손을 뗀 것과 같이 멈춘다.
+        if target == Target::Mic && self.listening() && now.saturating_sub(finger.since) >= HOLD {
+            self.orders.push(Order::Stop);
+        }
+    }
+
+    /// 누른 것이 할 일을 한다.
+    fn fire(&mut self, target: Target, now: u64) {
+        match target {
+            Target::Mic => match self.face {
+                Face::Ready => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
+                Face::Blocked { fix: true, .. } => self.orders.push(Order::OpenApp),
+                _ => {}
+            },
+            Target::Discard => self.orders.extend([Order::Feel(Haptic::Discard), Order::Discard]),
+            Target::Done => self.orders.extend([Order::Feel(Haptic::Done), Order::Stop]),
+            Target::App => self.orders.push(Order::OpenApp),
+            Target::Switch => self.orders.push(Order::Switch),
+            Target::Speech => self.pick_language(!self.picking, now),
+            Target::Undo => self.orders.extend([Order::Feel(Haptic::Discard), Order::Undo]),
+            Target::Language(index) => {
+                self.orders.push(Order::Language(index));
+                self.pick_language(false, now);
+            }
+            Target::Suggestion(index) => self.with_keys(now, |keys| keys.pick(index)),
+            Target::Group(index) => {
+                let row = self.sections().nth(index).map_or(0, |(_, row, _)| row);
+                let to = row as f32 * self.emoji_cell();
+                if self.still {
+                    self.scroll.jump(to)
+                } else {
+                    self.scroll.go(to, now)
+                }
+                self.dirty = true;
+            }
+            Target::Emoji(index) => {
+                let emoji = self.emoji(index).to_owned();
+                self.orders.push(Order::Tap);
+                self.with_keys(now, |keys| keys.emoji(&emoji));
+            }
+            Target::Key(index) => {
+                let Some(key) = self.keys.board().keys().get(index) else { return };
+                let (x, y) = key.rect.center();
+                self.orders.push(Order::Tap);
+                self.with_keys(now, |keys| keys.down(NOBODY, x, y, now));
+                self.with_keys(now, |keys| keys.up(NOBODY, x, y, now));
+            }
+        }
+    }
+
+    // 화면 낭독기 --------------------------------------------------------------
+
+    /// 화면 낭독기로 눌렀다.
+    pub fn press(&mut self, target: Target, now: u64) {
+        self.fire(target, now);
+    }
+
+    /// 지금 읽고 누를 수 있는 것. 읽는 순서대로다.
+    pub fn nodes(&self, now: u64) -> Vec<Node> {
+        let mut nodes = Nodes(Vec::new());
+        if self.docked() {
+            self.add_bar(&mut nodes);
+        } else if self.emojis_open() {
+            nodes.add(Target::Group(0), self.group(0), "최근에 쓴 이모지");
+            for (i, group) in emoji::GROUPS.iter().enumerate() {
+                nodes.add(Target::Group(i + 1), self.group(i + 1), group.name);
+            }
+        } else {
+            nodes.add(Target::App, self.app(), "Verbatim 열기");
+            if self.offer {
+                nodes.add(Target::Switch, self.switch_button(), "다음 키보드");
+            }
+            if self.voice() {
+                if self.undo {
+                    nodes.add(Target::Undo, self.undo_button(), "받아쓴 글 지우기");
+                }
+                nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
+            }
+            for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice()) {
+                nodes.add(Target::Suggestion(i), self.suggestion(i), word);
+            }
+        }
+        if self.picking {
+            for (i, language) in LANGUAGES.iter().enumerate() {
+                nodes.add(Target::Language(i), self.language(i), language.label);
+            }
+            return nodes.0;
+        }
+        if self.voice() {
+            self.add_bar(&mut nodes);
+        }
+        if self.emojis_open() {
+            for (i, rect) in self.emojis(now) {
+                nodes.add_key(Target::Emoji(i), rect, self.emoji(i));
+            }
+        }
+        for (i, key) in self.keys.board().keys().iter().enumerate() {
+            nodes.add_key(Target::Key(i), self.place(key.rect), &self.name(key));
+        }
+        nodes.0
+    }
+
+    fn add_bar(&self, nodes: &mut Nodes) {
+        let bar = self.bar_zone();
+        match self.face {
+            Face::Ready => nodes.add(Target::Mic, bar, "받아쓰기 시작"),
+            Face::Listening { .. } => {
+                let [discard, done] = self.end_zones();
+                nodes.add(Target::Discard, discard, "버리기");
+                nodes.add(Target::Done, done, "받아쓰기 완료");
+            }
+            Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
+            Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),
+            Face::Blocked { reason, fix: true } => nodes.add(Target::Mic, bar, &format!("{reason}. 앱 열기")),
+        }
+    }
+
+    /// 화면 낭독기가 읽는 키의 이름.
+    fn name(&self, key: &Key) -> String {
+        let name = match key.code {
+            Code::Char('.') => "마침표",
+            Code::Char(',') => "쉼표",
+            Code::Char('?') => "물음표",
+            Code::Char('!') => "느낌표",
+            Code::Char('~') => "물결표",
+            Code::Char(c) => return self.keys.face(key).unwrap_or(c).to_string(),
+            Code::Shift => match self.keys.shift() {
+                keys::Shift::Off => "shift",
+                keys::Shift::Auto | keys::Shift::Once => "shift, 켜짐",
+                keys::Shift::Locked => "shift, 고정됨",
+            },
+            Code::Delete => "지우기",
+            Code::Space => "띄어쓰기",
+            Code::Enter => self.enter.name(),
+            Code::Layer(Layer::Emoji) => "이모지",
+            Code::Layer(Layer::Pad) => "숫자판",
+            Code::Layer(Layer::More) => "기호 더 보기",
+            Code::Layer(Layer::Voice) => "음성 판",
+            Code::Layer(_) => "기호",
+            Code::Letters => "글자 판",
+            Code::Language => "한/영 바꾸기",
+            Code::Voice => "받아쓰기 시작",
+        };
+        name.to_owned()
+    }
+}
+
+struct Nodes(Vec<Node>);
+
+impl Nodes {
+    fn add(&mut self, target: Target, rect: Rect, label: &str) {
+        self.0.push(Node { target, rect, label: label.to_owned(), types: false });
+    }
+
+    fn add_key(&mut self, target: Target, rect: Rect, label: &str) {
+        self.0.push(Node { target, rect, label: label.to_owned(), types: true });
+    }
+}

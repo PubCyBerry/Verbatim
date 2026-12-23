@@ -1,0 +1,493 @@
+//! 음성 키보드의 화면을 그린다.
+//!
+//! 색과 간격은 `docs/standards/design.md`를 따른다. 움직이는 것은 자리와 크기와 투명도만 바꾼다.
+
+use super::{
+    Face,
+    paint::{Align, Canvas, Color, Icon, Rect, Type},
+    scene::{Enter, Inside, Scene, Target},
+};
+use crate::{
+    catalog::LANGUAGES,
+    fmt,
+    keys::{self, Board, Code, Key, Kind, Language, Layer, Shift, emoji},
+    spring::{PRESSED, PRESSED_WIDE},
+};
+
+/// 파형의 막대 사이의 거리와 막대의 폭(dp).
+const BAR_STEP: f32 = 6.0;
+const BAR_WIDTH: f32 = 3.0;
+
+/// 새 판의 글자가 올라오는 거리(dp).
+const RISE: f32 = 6.0;
+
+/// `from`에서 `to`까지를 0~1로 편 값.
+fn part(value: f32, from: f32, to: f32) -> f32 {
+    ((value - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+fn mix(from: f32, to: f32, part: f32) -> f32 {
+    from + (to - from) * part
+}
+
+impl Scene {
+    /// `clock`은 지금 시각(epoch ms)이고, 받아쓴 시간을 적는 데 쓴다.
+    pub fn draw(&self, canvas: &mut dyn Canvas, now: u64, clock: u64) {
+        let whole = Rect::new(0.0, 0.0, self.shape.width, self.height());
+        canvas.round_rect(whole, 0.0, self.theme.canvas);
+        self.draw_strip(canvas, now);
+        self.draw_board(canvas, now);
+        self.draw_emojis(canvas, now);
+        self.draw_bar(canvas, now, clock);
+        self.draw_languages(canvas, now);
+        self.draw_previews(canvas, now);
+        self.draw_popup(canvas, now);
+    }
+
+    fn label(&self) -> Type {
+        Type { size: self.sp(14.0), medium: true }
+    }
+
+    fn caption(&self) -> Type {
+        Type { size: self.sp(12.0), medium: true }
+    }
+
+    // 위의 줄 ------------------------------------------------------------------
+
+    fn draw_strip(&self, canvas: &mut dyn Canvas, now: u64) {
+        // 막대가 위의 줄에 올라와 있으면 나머지는 비켜 준다.
+        let room = if self.docked() { 1.0 - part(self.shown.at(now), 0.0, 0.6) } else { 1.0 };
+        if self.emojis_open() {
+            return self.draw_groups(canvas, room, now);
+        }
+        self.draw_touch(canvas, self.app(), Target::App, now);
+        canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
+
+        if self.offer {
+            self.draw_touch(canvas, self.switch_button(), Target::Switch, now);
+            canvas.icon(Icon::Globe, self.switch_button().center(), self.dp(22.0), self.theme.ink_2.fade(room));
+        }
+
+        if let Some((text, _)) = &self.notice {
+            let area = self.strip();
+            let left = self.lead() + self.dp(4.0);
+            let end = if self.voice() { self.speech_button().x } else { area.x + area.w };
+            let room_for = Rect { x: left, w: end - left, ..area };
+            let at = (left, area.center().1);
+            canvas.clipped(room_for, &mut |canvas| {
+                canvas.text(text, at, Align::Start, self.label(), self.theme.ink_2.fade(room));
+            });
+            if !self.voice() {
+                return;
+            }
+        }
+        if self.voice() {
+            self.draw_speech(canvas, now);
+            if self.undo && self.notice.is_none() {
+                let button = self.undo_button();
+                self.draw_touch(canvas, button, Target::Undo, now);
+                let (x, y) = (button.x + self.dp(20.0), button.center().1);
+                canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
+                canvas.text("지우기", (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
+            }
+        } else {
+            self.draw_suggestions(canvas, room, now);
+        }
+    }
+
+    /// 누른 자리를 나타내는 면.
+    fn draw_touch(&self, canvas: &mut dyn Canvas, rect: Rect, target: Target, now: u64) {
+        let pressed = self.touched(target, now);
+        if pressed > 0.0 {
+            let rect = rect.inset(self.dp(4.0));
+            canvas.round_rect(rect, rect.h / 2.0, self.theme.press.fade(pressed));
+        }
+    }
+
+    fn draw_speech(&self, canvas: &mut dyn Canvas, now: u64) {
+        let button = self.speech_button();
+        self.draw_touch(canvas, button, Target::Speech, now);
+        let (y, size) = (button.center().1, self.dp(18.0));
+        let x = button.x + button.w - self.dp(20.0);
+        canvas.icon(Icon::Down, (x, y), size, self.theme.ink_2);
+        canvas.text(self.speech, (x - self.dp(13.0), y), Align::End, self.label(), self.theme.ink);
+    }
+
+    fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+        for (i, word) in self.suggested.iter().enumerate() {
+            let rect = self.suggestion(i);
+            self.draw_touch(canvas, rect, Target::Suggestion(i), now);
+            if i > 0 {
+                let line = Rect::new(rect.x, rect.y + rect.h * 0.32, self.dp(1.0), rect.h * 0.36);
+                canvas.round_rect(line, 0.0, self.theme.ink_3.fade(0.35 * room));
+            }
+            let kind = Type { size: self.sp(16.0), medium: i == 0 };
+            let ink = if i == 0 { self.theme.ink } else { self.theme.ink_2 };
+            let wide = canvas.width(word, kind);
+            // 긴 낱말은 줄이지 않고 끝을 자른다. 앞부분으로 알아볼 수 있다.
+            let inner = rect.inset(self.dp(6.0));
+            let (align, x) = if wide > inner.w { (Align::Start, inner.x) } else { (Align::Center, rect.center().0) };
+            canvas.clipped(inner, &mut |canvas| {
+                canvas.text(word, (x, rect.center().1), align, kind, ink.fade(room));
+            });
+        }
+    }
+
+    fn draw_groups(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+        let current = self.current_group(now);
+        for i in 0..=emoji::GROUPS.len() {
+            let rect = self.group(i);
+            self.draw_touch(canvas, rect, Target::Group(i), now);
+            let shown = if i == current { 1.0 } else { 0.55 } * room;
+            if i == 0 {
+                canvas.icon(Icon::Recent, rect.center(), self.dp(20.0), self.theme.ink.fade(shown));
+            } else if let Some(first) = emoji::GROUPS[i - 1].list.first() {
+                let kind = Type { size: self.dp(18.0), medium: false };
+                canvas.text(first, rect.center(), Align::Center, kind, self.theme.ink.fade(shown));
+            }
+            if i == current {
+                let (x, w) = (rect.center().0, self.dp(16.0));
+                let line = Rect::new(x - w / 2.0, rect.y + rect.h - self.dp(4.0), w, self.dp(2.0));
+                canvas.round_rect(line, self.dp(1.0), self.theme.ink.fade(room));
+            }
+        }
+    }
+
+    // 판 ----------------------------------------------------------------------
+
+    fn draw_board(&self, canvas: &mut dyn Canvas, now: u64) {
+        let turn = self.turn.at(now);
+        let board = self.keys.board();
+        // 언어 목록이 덮으면 판은 보이지 않는다.
+        let shown = 1.0 - part(self.list.at(now), 0.0, 0.5);
+        if shown <= 0.0 {
+            return;
+        }
+        let old = self.old.as_ref().filter(|_| turn < 1.0);
+        if let Some(old) = old {
+            let fade = 1.0 - part(turn, 0.0, 0.4);
+            for key in old.keys().iter().filter(|key| !has(board, key)) {
+                self.draw_key(canvas, key, 0.0, fade * shown, 0.0);
+            }
+        }
+        let steer = 1.0 - 0.75 * self.steer.at(now);
+        for (key, pressed) in board.keys().iter().zip(&self.pressed) {
+            // 두 판에서 같은 자리에 있는 키는 그대로 둔다.
+            let stays = old.is_none_or(|old| has(old, key));
+            let (fade, rise) = if stays { (1.0, 0.0) } else { (part(turn, 0.15, 0.8), 1.0 - turn) };
+            self.draw_key(canvas, key, pressed.at(now), fade * shown, rise * self.dp(RISE));
+            if steer < 1.0 && key.code != Code::Space {
+                let cap = self.cap(key.rect);
+                canvas.round_rect(cap, self.radius(), self.theme.canvas.fade(1.0 - steer));
+            }
+        }
+    }
+
+    fn radius(&self) -> f32 {
+        self.dp(12.0)
+    }
+
+    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, pressed: f32, fade: f32, rise: f32) {
+        let theme = &self.theme;
+        let cap = self.cap(key.rect).shifted(0.0, rise);
+        let wide = cap.w > self.dp(120.0);
+        let cap = cap.scaled(mix(1.0, if wide { PRESSED_WIDE } else { PRESSED }, pressed));
+        let shift = self.keys.shift();
+        let (back, ink) = match key.code {
+            Code::Enter if self.enter != Enter::Line => (theme.ink, theme.on_ink),
+            Code::Char(_) | Code::Space => (theme.key, theme.ink),
+            Code::Shift if shift != Shift::Off => (theme.key, theme.ink),
+            _ => (theme.fill, theme.ink),
+        };
+        let press = if back == theme.ink { theme.ink_2 } else { theme.press };
+        canvas.round_rect(cap, self.radius(), back.mix(press, pressed).fade(fade));
+
+        let (center, ink) = (cap.center(), ink.fade(fade));
+        let mut icon = |icon: Icon| canvas.icon(icon, center, self.dp(24.0), ink);
+        match key.code {
+            Code::Delete => return icon(Icon::Delete),
+            Code::Voice => return icon(Icon::Mic),
+            Code::Shift if shift == Shift::Locked => return icon(Icon::ShiftLock),
+            Code::Shift => return icon(Icon::Shift),
+            Code::Enter => {
+                return icon(match self.enter {
+                    Enter::Line => Icon::Enter,
+                    Enter::Go | Enter::Send => Icon::Go,
+                    Enter::Search => Icon::Search,
+                    Enter::Next => Icon::Next,
+                    Enter::Done => Icon::Check,
+                });
+            }
+            Code::Layer(Layer::Emoji) => return icon(Icon::Smile),
+            Code::Letters if self.board_is_voice(key) => return icon(Icon::Keyboard),
+            Code::Space if self.board_is_voice(key) => return icon(Icon::Space),
+            _ => {}
+        }
+        let mut letter = [0; 4];
+        let (text, size): (&str, f32) = match key.code {
+            Code::Char(c) => (self.keys.face(key).unwrap_or(c).encode_utf8(&mut letter), 21.0),
+            Code::Space => (language_name(self.keys.language()), 13.0),
+            Code::Layer(Layer::Symbols) => ("!#1", 15.0),
+            Code::Layer(Layer::More) => ("=\\<", 15.0),
+            Code::Layer(Layer::Pad) => ("123", 15.0),
+            Code::Letters if self.keys.language() == Language::Latin => ("ABC", 15.0),
+            Code::Letters => ("가", 17.0),
+            Code::Language => ("한/영", 11.0),
+            _ => return,
+        };
+        let small = key.code == Code::Space;
+        let ink = if small { theme.ink_3.fade(fade) } else { ink };
+        let kind = Type { size: self.sp(size), medium: size < 20.0 };
+        // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
+        let hint =
+            key.hold.first().filter(|_| matches!(key.code, Code::Char(_)) && !self.low() && !self.board_is_voice(key));
+        let drop = if hint.is_some() { self.dp(3.0) } else { 0.0 };
+        canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
+        if let Some(hint) = hint {
+            let at = (cap.x + cap.w - self.dp(4.0), cap.y + self.dp(8.0));
+            let kind = Type { size: self.dp(9.0), medium: false };
+            canvas.text(hint, at, Align::End, kind, theme.ink_3.fade(fade));
+        }
+    }
+
+    /// 음성 판의 키인지 여부. 판이 바뀌는 동안에는 앞의 판의 키도 그린다.
+    fn board_is_voice(&self, key: &Key) -> bool {
+        let board = self.keys.board();
+        if has(board, key) {
+            return board.layer == Layer::Voice;
+        }
+        self.old.as_ref().is_some_and(|old| old.layer == Layer::Voice)
+    }
+
+    fn draw_emojis(&self, canvas: &mut dyn Canvas, now: u64) {
+        if !self.emojis_open() {
+            return;
+        }
+        let fade = part(self.turn.at(now), 0.15, 0.8);
+        canvas.clipped(self.emoji_area(), &mut |canvas| {
+            for (i, rect) in self.emojis(now) {
+                let pressed = self.touched(Target::Emoji(i), now);
+                if pressed > 0.0 {
+                    let rect = rect.inset(self.dp(2.0));
+                    canvas.round_rect(rect, self.radius(), self.theme.press.fade(pressed));
+                }
+                let kind = Type { size: self.dp(26.0), medium: false };
+                canvas.text(self.emoji(i), rect.center(), Align::Center, kind, self.theme.ink.fade(fade));
+            }
+        });
+    }
+
+    // 막대 --------------------------------------------------------------------
+
+    fn draw_bar(&self, canvas: &mut dyn Canvas, now: u64, clock: u64) {
+        let shown = self.shown.at(now) * (1.0 - part(self.list.at(now), 0.0, 0.5));
+        if shown <= 0.01 {
+            return;
+        }
+        let theme = &self.theme;
+        let pressed = self.touched(Target::Mic, now);
+        let grown = 1.0 + 0.06 * self.pulse.at(now);
+        let bar = self.bar(now).scaled(grown * mix(1.0, PRESSED, pressed));
+        // 두 색은 동시에 바뀌므로, 누를 수 있는 색에서 듣는 중의 색으로 갈 때 중간의 흐린 색을 거치지 않는다.
+        let (ready, live) = (self.ready.at(now).clamp(0.0, 1.0), self.live.at(now).clamp(0.0, 1.0));
+        let dark = theme.ink.mix(theme.pill, live / (ready + live).max(0.001));
+        let back = theme.fill.mix(dark, ready + live);
+        canvas.round_rect(bar, bar.h / 2.0, back.fade(shown));
+
+        let (x, y) = bar.center();
+        // 막대가 작으면 안의 것도 함께 작아진다.
+        let scale = (bar.h / self.dp(72.0)).min(1.0);
+        let mic = self.inside(Inside::Mic, now) * shown;
+        canvas.icon(Icon::Mic, (x, y), self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(0.6), theme.on_ink.fade(mic));
+
+        let busy = self.inside(Inside::Busy, now) * shown;
+        if busy > 0.0 {
+            self.draw_busy(canvas, (x, y), busy);
+        }
+        let message = self.inside(Inside::Message, now) * shown;
+        if message > 0.0
+            && let Face::Blocked { reason, fix } = self.face
+        {
+            let ink = theme.ink.fade(message);
+            canvas.clipped(bar.inset(self.dp(8.0)), &mut |canvas| {
+                let shift = if fix { self.dp(12.0) } else { 0.0 };
+                canvas.text(reason, (x - shift, y), Align::Center, self.label(), ink);
+                if fix {
+                    let half = canvas.width(reason, self.label()) / 2.0;
+                    canvas.icon(Icon::Go, (x + half + self.dp(8.0), y), self.dp(18.0), ink);
+                }
+            });
+        }
+        let wave = part(self.inside(Inside::Wave, now), 0.35, 1.0) * shown;
+        if wave > 0.0 {
+            self.draw_wave(canvas, bar, wave, now, clock);
+        }
+    }
+
+    /// 전사를 기다리는 점 세 개.
+    fn draw_busy(&self, canvas: &mut dyn Canvas, (x, y): (f32, f32), fade: f32) {
+        const STEPS: u32 = 8;
+        for i in 0..3 {
+            let phase = ((self.busy + STEPS - 2 * i) % STEPS) as f32 / STEPS as f32;
+            let lit = 1.0 - (phase * 2.0 - 1.0).abs();
+            let size = self.dp(mix(6.0, 8.0, lit));
+            let x = x + (i as f32 - 1.0) * self.dp(14.0);
+            let dot = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
+            canvas.round_rect(dot, size, self.theme.ink.fade(fade * mix(0.3, 1.0, lit)));
+        }
+    }
+
+    /// 듣는 동안의 막대. 왼쪽부터 버리기, 파형, 시간, 완료다.
+    fn draw_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64, clock: u64) {
+        let theme = &self.theme;
+        let y = bar.center().1;
+        let [discard, done] = self.ends(bar);
+        let ends = [
+            (discard, Icon::Close, Target::Discard, theme.pill_fill, theme.on_pill),
+            (done, Icon::Check, Target::Done, theme.on_pill, theme.pill),
+        ];
+        for (rect, icon, target, back, ink) in ends {
+            // 버튼은 막대가 늘어나면서 제 크기가 된다.
+            let rect = rect.scaled(mix(0.6, 1.0, fade) * mix(1.0, PRESSED, self.touched(target, now)));
+            canvas.round_rect(rect, rect.h / 2.0, back.fade(fade));
+            canvas.icon(icon, rect.center(), (rect.h * 0.52).min(self.dp(24.0)), ink.fade(fade));
+        }
+
+        let since = if let Face::Listening { since } = self.face { since } else { clock };
+        let time = fmt::clock(clock.saturating_sub(since));
+        let gap = self.dp(12.0);
+        let right = done.x - gap;
+        canvas.text(&time, (right, y), Align::End, self.caption(), theme.on_pill_2.fade(fade));
+        // 시간의 자릿수가 바뀔 때 파형이 밀리지 않게 가장 넓은 시간의 폭을 비워 둔다.
+        let right = right - canvas.width("00:00", self.caption()) - gap;
+
+        let left = discard.x + discard.w + gap;
+        let size = self.dp(6.0 + 4.0 * self.wave.loudness);
+        let dot = left + self.dp(5.0);
+        canvas.round_rect(Rect::new(dot - size / 2.0, y - size / 2.0, size, size), size, self.live_ink().fade(fade));
+
+        let left = left + self.dp(10.0) + gap;
+        let (step, width) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH));
+        let tall = (bar.h * 0.5).min(self.dp(36.0));
+        let room = right - left;
+        for (behind, height, voice) in self.wave.bars() {
+            let x = right - width - behind.max(0.0) * step;
+            if x < left {
+                break;
+            }
+            // 왼쪽 끝으로 갈수록 흐려져 잘린 것처럼 보이지 않는다.
+            let edge = part(x - left, 0.0, room * 0.25);
+            let h = (tall * height).max(width);
+            let ink = if voice { theme.on_pill } else { theme.on_pill_2 };
+            canvas.round_rect(Rect::new(x, y - h / 2.0, width, h), width, ink.fade(fade * edge));
+        }
+    }
+
+    /// 듣는 중임을 나타내는 색. 막대는 두 모드에서 모두 어두우므로 어두운 모드의 강조색을 쓴다.
+    fn live_ink(&self) -> Color {
+        super::paint::Theme::DARK.accent
+    }
+
+    // 판 위에 뜨는 것 -----------------------------------------------------------
+
+    fn draw_languages(&self, canvas: &mut dyn Canvas, now: u64) {
+        let open = self.list.at(now);
+        if open <= 0.01 {
+            return;
+        }
+        let fade = part(open, 0.3, 1.0);
+        for (i, language) in LANGUAGES.iter().enumerate() {
+            let cell = self.language(i).inset(self.dp(2.5));
+            let pressed = self.touched(Target::Language(i), now);
+            let chosen = language.label == self.speech;
+            let (back, ink) =
+                if chosen { (self.theme.ink, self.theme.on_ink) } else { (self.theme.key, self.theme.ink) };
+            let cell = cell.scaled(mix(0.96, 1.0, fade) * mix(1.0, PRESSED, pressed));
+            canvas.round_rect(cell, self.radius(), back.mix(self.theme.press, pressed).fade(fade));
+            canvas.text(language.label, cell.center(), Align::Center, self.label(), ink.fade(fade));
+        }
+    }
+
+    /// 손가락에 가려진 글자를 키의 위에 크게 보여 준다. 비밀번호는 보여 주지 않는다.
+    fn draw_previews(&self, canvas: &mut dyn Canvas, now: u64) {
+        if self.voice() || matches!(self.kind, Kind::Password | Kind::Pin) || self.keys.popup().is_some() {
+            return;
+        }
+        for (key, value) in self.keys.board().keys().iter().zip(&self.pressed) {
+            let Code::Char(c) = key.code else { continue };
+            let pressed = value.at(now);
+            if value.target() == 0.0 && pressed < 0.05 {
+                continue;
+            }
+            let shown = part(pressed, 0.0, 0.7);
+            let cap = self.cap(key.rect);
+            let (w, h) = (cap.w.max(self.dp(44.0)), self.dp(if self.low() { 40.0 } else { 50.0 }));
+            let x = (cap.center().0 - w / 2.0).clamp(self.dp(2.0), self.shape.width - self.dp(2.0) - w);
+            let bubble = Rect::new(x, (cap.y - h - self.dp(4.0)).max(0.0), w, h).scaled(mix(0.9, 1.0, shown));
+            self.float(canvas, bubble, shown);
+            let mut letter = [0; 4];
+            let text = self.keys.face(key).unwrap_or(c).encode_utf8(&mut letter);
+            let kind = Type { size: self.sp(28.0), medium: false };
+            canvas.text(text, bubble.center(), Align::Center, kind, self.theme.ink.fade(shown));
+        }
+    }
+
+    /// 판 위에 떠 있는 면. 그림자는 조금씩 큰 면을 겹쳐 그린다.
+    fn float(&self, canvas: &mut dyn Canvas, rect: Rect, fade: f32) {
+        let radius = self.dp(14.0);
+        for (grow, alpha) in [(3.0, 0.04), (2.0, 0.05), (1.0, 0.07)] {
+            let shadow = rect.inset(-self.dp(grow)).shifted(0.0, self.dp(1.5));
+            canvas.round_rect(shadow, radius + self.dp(grow), Color(0xff00_0000).fade(alpha * fade));
+        }
+        canvas.round_rect(rect, radius, self.theme.key.fade(fade));
+    }
+
+    /// 길게 눌러 고르는 글.
+    fn draw_popup(&self, canvas: &mut dyn Canvas, now: u64) {
+        let Some(popup) = self.keys.popup() else { return };
+        let grown = self.popup.at(now);
+        let fade = part(grown, 0.0, 0.8);
+        let count = popup.texts.len() as f32;
+        let first = self.place(popup.first);
+        let step = popup.step * self.board().w;
+        let left = first.x + (step * (count - 1.0)).min(0.0);
+        let row = Rect::new(left, first.y.max(self.dp(2.0)), first.w + step.abs() * (count - 1.0), first.h);
+        let row = row.scaled(mix(0.92, 1.0, grown));
+        self.float(canvas, row.inset(-self.dp(2.0)), fade);
+        for (i, text) in popup.texts.iter().enumerate() {
+            let cell = Rect { x: first.x + step * i as f32, y: row.y, ..first };
+            let chosen = i == popup.chosen;
+            if chosen {
+                canvas.round_rect(cell.inset(self.dp(2.0)), self.radius(), self.theme.ink.fade(fade));
+            }
+            let ink = if chosen { self.theme.on_ink } else { self.theme.ink };
+            let mut letters = text.chars();
+            let mut buffer = [0; 4];
+            let text = match (letters.next(), letters.next()) {
+                // shift가 켜져 있으면 대문자나 쌍자음이 적힌다.
+                (Some(c), None) => {
+                    let key = Key { code: Code::Char(c), ..popup.key };
+                    &*self.keys.face(&key).unwrap_or(c).encode_utf8(&mut buffer)
+                }
+                _ => text,
+            };
+            // 주소의 끝처럼 여러 글자인 것은 작게 적는다.
+            let long = text.chars().count() > 2;
+            let kind = Type { size: self.sp(if long { 13.0 } else { 20.0 }), medium: long };
+            canvas.text(text, cell.center(), Align::Center, kind, ink.fade(fade));
+        }
+    }
+}
+
+/// `board`의 같은 자리에 같은 키가 있는지 여부.
+fn has(board: &Board, key: &Key) -> bool {
+    let near = |a: keys::Rect, b: keys::Rect| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() < 1e-3;
+    board.find(key.code).is_some_and(|other| near(other.rect, key.rect))
+}
+
+fn language_name(language: Language) -> &'static str {
+    match language {
+        Language::Hangul => "한국어",
+        Language::Latin => "English",
+    }
+}

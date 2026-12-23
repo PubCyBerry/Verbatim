@@ -385,13 +385,27 @@ impl Keys {
     pub fn cancel(&mut self, now: u64) -> &[Action] {
         self.sheet.out.clear();
         while let Some(touch) = self.touches.pop() {
-            match touch.state {
-                Press::Held { back, used, slid } if used || slid => self.release(back),
-                Press::Talk { since } if now.saturating_sub(since) >= TALK => self.sheet.out.push(Action::VoiceEnd),
-                _ => {}
-            }
+            self.give_up(touch, now);
         }
         &self.sheet.out
+    }
+
+    /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다(`FLAG_CANCELED`).
+    pub fn cancel_finger(&mut self, finger: i32, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        if let Some(i) = self.touches.iter().position(|touch| touch.finger == finger) {
+            let touch = self.touches.remove(i);
+            self.give_up(touch, now);
+        }
+        &self.sheet.out
+    }
+
+    fn give_up(&mut self, touch: Touch, now: u64) {
+        match touch.state {
+            Press::Held { back, used, slid } if used || slid => self.release(back),
+            Press::Talk { since } if now.saturating_sub(since) >= TALK => self.sheet.out.push(Action::VoiceEnd),
+            _ => {}
+        }
     }
 
     /// 다음에 [`Self::tick`]을 부를 시각. 기다리는 일이 없으면 `None`.

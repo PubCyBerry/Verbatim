@@ -1,0 +1,384 @@
+//! 음성 키보드를 그리는 데 쓰는 색과 아이콘, 그리고 그리는 곳.
+//!
+//! 화면의 구성([`super::scene`])은 [`Canvas`]에만 그린다. 기기에서는 Android의 Canvas가, PC에서는 SVG를 쓰는 시험용 구현이 받는다.
+
+/// 32비트 ARGB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color(pub u32);
+
+impl Color {
+    /// 불투명도에 `alpha`(0~1)를 곱한 색.
+    pub fn fade(self, alpha: f32) -> Self {
+        let own = (self.0 >> 24) as f32;
+        let own = (own * alpha.clamp(0.0, 1.0)).round() as u32;
+        Self((own << 24) | (self.0 & 0x00ff_ffff))
+    }
+
+    /// `other` 쪽으로 `part`(0~1)만큼 섞은 색.
+    pub fn mix(self, other: Self, part: f32) -> Self {
+        let part = part.clamp(0.0, 1.0);
+        let channel = |shift: u32| {
+            let (a, b) = (((self.0 >> shift) & 0xff) as f32, ((other.0 >> shift) & 0xff) as f32);
+            ((a + (b - a) * part).round() as u32) << shift
+        };
+        Self(channel(24) | channel(16) | channel(8) | channel(0))
+    }
+}
+
+/// 화면의 색. 이름과 값은 `ui/style.css`의 토큰을 따른다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub canvas: Color,
+    /// 글자를 넣는 키의 면. 바탕과의 차이로만 구별되므로 앱의 `--raised`에 해당한다.
+    pub key: Color,
+    /// 지우기나 판 전환처럼 글자를 넣지 않는 키의 면.
+    pub fill: Color,
+    pub press: Color,
+    pub ink: Color,
+    pub ink_2: Color,
+    pub ink_3: Color,
+    pub on_ink: Color,
+    pub accent: Color,
+    pub pill: Color,
+    pub pill_fill: Color,
+    pub on_pill: Color,
+    pub on_pill_2: Color,
+}
+
+impl Theme {
+    pub const LIGHT: Self = Self {
+        canvas: Color(0xffed_eef2),
+        key: Color(0xffff_ffff),
+        fill: Color(0xffdc_dee5),
+        press: Color(0xffcd_d0d9),
+        ink: Color(0xff11_1318),
+        ink_2: Color(0xff5b_606b),
+        ink_3: Color(0xff68_6e7a),
+        on_ink: Color(0xffff_ffff),
+        accent: Color(0xff35_56f2),
+        pill: Color(0xff11_1318),
+        pill_fill: Color(0xff2a_2d35),
+        on_pill: Color(0xffff_ffff),
+        on_pill_2: Color(0xff9e_a3af),
+    };
+
+    pub const DARK: Self = Self {
+        canvas: Color(0xff13_1417),
+        key: Color(0xff2b_2d34),
+        fill: Color(0xff1f_2126),
+        press: Color(0xff43_4650),
+        ink: Color(0xfff3_f4f6),
+        ink_2: Color(0xffa3_a8b3),
+        ink_3: Color(0xff8a_909c),
+        on_ink: Color(0xff0c_0d10),
+        accent: Color(0xff83_98ff),
+        pill: Color(0xff26_282e),
+        pill_fill: Color(0xff3a_3d46),
+        on_pill: Color(0xfff3_f4f6),
+        on_pill_2: Color(0xff9e_a3af),
+    };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+
+    pub fn center(self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    /// 가운데를 그대로 두고 크기에 `scale`을 곱한다.
+    pub fn scaled(self, scale: f32) -> Self {
+        let (w, h) = (self.w * scale, self.h * scale);
+        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
+    }
+
+    /// 네 변을 `by`만큼 안으로 옮긴다.
+    pub fn inset(self, by: f32) -> Self {
+        Self { x: self.x + by, y: self.y + by, w: self.w - 2.0 * by, h: self.h - 2.0 * by }
+    }
+
+    pub fn shifted(self, dx: f32, dy: f32) -> Self {
+        Self { x: self.x + dx, y: self.y + dy, ..self }
+    }
+}
+
+/// 글을 `x`의 어느 쪽에 맞출지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
+/// 글자의 모양. `size`는 px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Type {
+    pub size: f32,
+    pub medium: bool,
+}
+
+/// 그리는 곳. 좌표와 크기의 단위는 px이다.
+pub trait Canvas {
+    fn round_rect(&mut self, rect: Rect, radius: f32, color: Color);
+
+    /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다.
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color);
+
+    /// `y`는 글자의 세로 가운데다.
+    fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color);
+
+    /// 글이 차지하는 폭.
+    fn width(&mut self, text: &str, kind: Type) -> f32;
+
+    /// `rect` 안에만 그린다.
+    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas));
+}
+
+/// 아이콘을 그리는 선 하나.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// 조절점 두 개와 끝점.
+    Curve([f32; 6]),
+    Close,
+}
+
+/// 24 x 24에 그린 선. 굵기는 [`Icon::STROKE`]다. 앱의 아이콘(`ui/src/widgets.rs`)과 모양이 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Mic,
+    Check,
+    Close,
+    Delete,
+    Down,
+    Enter,
+    Go,
+    Space,
+    Keyboard,
+    Shift,
+    ShiftLock,
+    Search,
+    Next,
+    Undo,
+    Smile,
+    /// 이 앱.
+    App,
+    /// 최근에 쓴 것.
+    Recent,
+    /// 다른 키보드.
+    Globe,
+}
+
+impl Icon {
+    pub const ALL: [Self; 18] = [
+        Self::Mic,
+        Self::Check,
+        Self::Close,
+        Self::Delete,
+        Self::Down,
+        Self::Enter,
+        Self::Go,
+        Self::Space,
+        Self::Keyboard,
+        Self::Shift,
+        Self::ShiftLock,
+        Self::Search,
+        Self::Next,
+        Self::Undo,
+        Self::Smile,
+        Self::App,
+        Self::Recent,
+        Self::Globe,
+    ];
+    pub const BOX: f32 = 24.0;
+    pub const STROKE: f32 = 1.8;
+
+    pub fn steps(self) -> &'static [Step] {
+        use Step::{Close, Curve, Line, Move};
+        match self {
+            Self::Mic => &[
+                Move(12.0, 14.6),
+                Curve([13.71, 14.6, 15.1, 13.21, 15.1, 11.5]),
+                Line(15.1, 6.6),
+                Curve([15.1, 4.89, 13.71, 3.5, 12.0, 3.5]),
+                Curve([10.29, 3.5, 8.9, 4.89, 8.9, 6.6]),
+                Line(8.9, 11.5),
+                Curve([8.9, 13.21, 10.29, 14.6, 12.0, 14.6]),
+                Close,
+                Move(5.8, 11.6),
+                Curve([5.8, 15.02, 8.58, 17.8, 12.0, 17.8]),
+                Curve([15.42, 17.8, 18.2, 15.02, 18.2, 11.6]),
+                Move(12.0, 17.8),
+                Line(12.0, 20.8),
+            ],
+            Self::Check => &[Move(5.6, 12.5), Line(9.8, 16.7), Line(18.4, 7.5)],
+            Self::Close => &[Move(6.8, 6.8), Line(17.2, 17.2), Move(17.2, 6.8), Line(6.8, 17.2)],
+            Self::Delete => &[
+                Move(9.2, 6.0),
+                Line(18.4, 6.0),
+                Curve([19.28, 6.0, 20.0, 6.72, 20.0, 7.6]),
+                Line(20.0, 16.4),
+                Curve([20.0, 17.28, 19.28, 18.0, 18.4, 18.0]),
+                Line(9.2, 18.0),
+                Curve([8.75, 18.01, 8.31, 17.83, 8.0, 17.5]),
+                Line(3.6, 12.0),
+                Line(8.0, 6.5),
+                Curve([8.31, 6.17, 8.75, 5.99, 9.2, 6.0]),
+                Close,
+                Move(11.0, 9.8),
+                Line(15.4, 14.2),
+                Move(15.4, 9.8),
+                Line(11.0, 14.2),
+            ],
+            Self::Down => &[Move(7.0, 10.0), Line(12.0, 15.0), Line(17.0, 10.0)],
+            Self::Enter => &[
+                Move(19.0, 6.5),
+                Line(19.0, 11.2),
+                Curve([19.0, 12.3, 18.1, 13.2, 17.0, 13.2]),
+                Line(5.8, 13.2),
+                Move(9.4, 9.4),
+                Line(5.6, 13.2),
+                Line(9.4, 17.0),
+            ],
+            Self::Go => &[Move(5.0, 12.0), Line(19.0, 12.0), Move(13.2, 6.2), Line(19.0, 12.0), Line(13.2, 17.8)],
+            Self::Space => &[Move(6.0, 10.5), Line(6.0, 13.9), Line(18.0, 13.9), Line(18.0, 10.5)],
+            Self::Keyboard => &[
+                Move(5.0, 6.5),
+                Line(19.0, 6.5),
+                Curve([19.88, 6.5, 20.6, 7.22, 20.6, 8.1]),
+                Line(20.6, 15.9),
+                Curve([20.6, 16.78, 19.88, 17.5, 19.0, 17.5]),
+                Line(5.0, 17.5),
+                Curve([4.12, 17.5, 3.4, 16.78, 3.4, 15.9]),
+                Line(3.4, 8.1),
+                Curve([3.4, 7.22, 4.12, 6.5, 5.0, 6.5]),
+                Close,
+                Move(7.2, 10.0),
+                Line(7.21, 10.0),
+                Move(10.4, 10.0),
+                Line(10.41, 10.0),
+                Move(13.6, 10.0),
+                Line(13.61, 10.0),
+                Move(16.8, 10.0),
+                Line(16.81, 10.0),
+                Move(8.6, 14.0),
+                Line(15.4, 14.0),
+            ],
+            Self::Shift => &[
+                Move(12.0, 4.8),
+                Line(4.9, 12.2),
+                Line(8.8, 12.2),
+                Line(8.8, 17.8),
+                Line(15.2, 17.8),
+                Line(15.2, 12.2),
+                Line(19.1, 12.2),
+                Close,
+            ],
+            Self::ShiftLock => &[
+                Move(12.0, 3.4),
+                Line(4.9, 10.8),
+                Line(8.8, 10.8),
+                Line(8.8, 15.8),
+                Line(15.2, 15.8),
+                Line(15.2, 10.8),
+                Line(19.1, 10.8),
+                Close,
+                Move(8.8, 19.6),
+                Line(15.2, 19.6),
+            ],
+            Self::Search => &[
+                Move(10.8, 5.2),
+                Curve([7.71, 5.2, 5.2, 7.71, 5.2, 10.8]),
+                Curve([5.2, 13.89, 7.71, 16.4, 10.8, 16.4]),
+                Curve([13.89, 16.4, 16.4, 13.89, 16.4, 10.8]),
+                Curve([16.4, 7.71, 13.89, 5.2, 10.8, 5.2]),
+                Close,
+                Move(15.0, 15.0),
+                Line(19.2, 19.2),
+            ],
+            Self::Next => &[
+                Move(4.6, 12.0),
+                Line(15.6, 12.0),
+                Move(10.4, 6.8),
+                Line(15.6, 12.0),
+                Line(10.4, 17.2),
+                Move(19.2, 6.4),
+                Line(19.2, 17.6),
+            ],
+            Self::Smile => &[
+                Move(12.0, 4.0),
+                Curve([7.58, 4.0, 4.0, 7.58, 4.0, 12.0]),
+                Curve([4.0, 16.42, 7.58, 20.0, 12.0, 20.0]),
+                Curve([16.42, 20.0, 20.0, 16.42, 20.0, 12.0]),
+                Curve([20.0, 7.58, 16.42, 4.0, 12.0, 4.0]),
+                Move(8.6, 14.2),
+                Curve([10.2, 16.4, 13.8, 16.4, 15.4, 14.2]),
+                Move(9.3, 9.6),
+                Line(9.31, 9.6),
+                Move(14.7, 9.6),
+                Line(14.71, 9.6),
+            ],
+            Self::App => &[
+                Move(5.0, 10.4),
+                Line(5.0, 13.6),
+                Move(9.7, 6.6),
+                Line(9.7, 17.4),
+                Move(14.3, 8.8),
+                Line(14.3, 15.2),
+                Move(19.0, 10.6),
+                Line(19.0, 13.4),
+            ],
+            Self::Globe => &[
+                Move(12.0, 4.0),
+                Curve([7.58, 4.0, 4.0, 7.58, 4.0, 12.0]),
+                Curve([4.0, 16.42, 7.58, 20.0, 12.0, 20.0]),
+                Curve([16.42, 20.0, 20.0, 16.42, 20.0, 12.0]),
+                Curve([20.0, 7.58, 16.42, 4.0, 12.0, 4.0]),
+                Close,
+                Move(4.0, 12.0),
+                Line(20.0, 12.0),
+                Move(12.0, 4.0),
+                Curve([14.4, 6.2, 15.5, 8.9, 15.5, 12.0]),
+                Curve([15.5, 15.1, 14.4, 17.8, 12.0, 20.0]),
+                Curve([9.6, 17.8, 8.5, 15.1, 8.5, 12.0]),
+                Curve([8.5, 8.9, 9.6, 6.2, 12.0, 4.0]),
+                Close,
+            ],
+            Self::Recent => &[
+                Move(12.0, 4.0),
+                Curve([7.58, 4.0, 4.0, 7.58, 4.0, 12.0]),
+                Curve([4.0, 16.42, 7.58, 20.0, 12.0, 20.0]),
+                Curve([16.42, 20.0, 20.0, 16.42, 20.0, 12.0]),
+                Curve([20.0, 7.58, 16.42, 4.0, 12.0, 4.0]),
+                Move(12.0, 7.8),
+                Line(12.0, 12.2),
+                Line(15.0, 14.0),
+            ],
+            Self::Undo => &[
+                Move(8.6, 5.6),
+                Line(4.8, 9.4),
+                Line(8.6, 13.2),
+                Move(5.2, 9.4),
+                Line(13.8, 9.4),
+                Curve([16.34, 9.4, 18.4, 11.46, 18.4, 14.0]),
+                Curve([18.4, 16.54, 16.34, 18.6, 13.8, 18.6]),
+                Line(10.4, 18.6),
+            ],
+        }
+    }
+}

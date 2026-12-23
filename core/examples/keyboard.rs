@@ -1,0 +1,181 @@
+//! 음성 키보드의 화면을 SVG로 그려 HTML 파일 하나에 모은다. 기기 없이 배치와 색을 볼 때 쓴다.
+//!
+//! `cargo run -p verbatim-core --example keyboard -- keyboard.html`
+
+use std::{env, fmt::Write, fs};
+
+use verbatim_core::{
+    ipc::Level,
+    keyboard::{
+        Face,
+        paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
+        scene::{Enter, Scene, Shape, Target},
+    },
+    keys::{Code, Cursor, Editor, Shared},
+};
+
+struct Svg(String);
+
+fn fill(color: Color) -> String {
+    format!("#{:06x}{:02x}", color.0 & 0xff_ffff, color.0 >> 24)
+}
+
+impl Canvas for Svg {
+    fn round_rect(&mut self, Rect { x, y, w, h }: Rect, radius: f32, color: Color) {
+        let (w, h) = (w.max(0.0), h.max(0.0));
+        let radius = radius.min(w / 2.0).min(h / 2.0);
+        let fill = fill(color);
+        let _ = write!(self.0, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
+    }
+
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
+        let mut path = String::new();
+        for step in icon.steps() {
+            let _ = match step {
+                Step::Move(x, y) => write!(path, "M{x} {y}"),
+                Step::Line(x, y) => write!(path, "L{x} {y}"),
+                Step::Curve([a, b, c, d, e, f]) => write!(path, "C{a} {b} {c} {d} {e} {f}"),
+                Step::Close => write!(path, "Z"),
+            };
+        }
+        let (scale, half, width, stroke) = (size / Icon::BOX, Icon::BOX / 2.0, Icon::STROKE, fill(color));
+        let _ = write!(
+            self.0,
+            r#"<path transform="translate({x} {y}) scale({scale}) translate(-{half} -{half})" d="{path}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        );
+    }
+
+    fn text(&mut self, text: &str, (x, y): (f32, f32), align: Align, kind: Type, color: Color) {
+        let anchor = match align {
+            Align::Start => "start",
+            Align::Center => "middle",
+            Align::End => "end",
+        };
+        let (y, size, weight) = (y + kind.size * 0.36, kind.size, if kind.medium { 500 } else { 400 });
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        let fill = fill(color);
+        let _ = write!(
+            self.0,
+            r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" fill="{fill}">{text}</text>"#,
+        );
+    }
+
+    /// 글꼴 없이 어림한 폭.
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        text.chars().map(|c| if c.is_ascii() { 0.55 } else { 0.92 }).sum::<f32>() * kind.size
+    }
+
+    fn clipped(&mut self, Rect { x, y, w, h }: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let id = self.0.len();
+        let _ = write!(
+            self.0,
+            r#"<clipPath id="c{id}"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></clipPath><g clip-path="url(#c{id})">"#
+        );
+        draw(self);
+        self.0 += "</g>";
+    }
+}
+
+const NONE: Cursor = Cursor { start: 0, end: 0, composed: -1 };
+
+struct Show {
+    html: String,
+    shape: Shape,
+    dark: bool,
+}
+
+impl Show {
+    /// `run`이 만든 화면을 `at`(ms)마다 그린다.
+    fn add(&mut self, name: &str, input_type: i32, voice: bool, at: &[u64], run: impl FnOnce(&mut Scene)) {
+        let memory = Shared::default();
+        memory.learn("안녕하세요 안녕히 회의 회의록 회의실");
+        let mut scene = Scene::new(memory);
+        scene.resize(self.shape);
+        scene.set_theme(self.dark);
+        scene.set_face(Face::Ready, 0);
+        scene.open(Editor::from_editor(input_type, 4), "", NONE, Enter::Send, voice);
+        run(&mut scene);
+        for &now in at {
+            let mut svg = Svg(String::new());
+            scene.draw(&mut svg, now, now);
+            let (w, h) = (self.shape.width, scene.height());
+            let _ = write!(
+                self.html,
+                r#"<figure><figcaption>{name} {now} ms</figcaption><svg width="{w}" height="{h}">{}</svg></figure>"#,
+                svg.0
+            );
+        }
+    }
+
+    fn add_all(&mut self) {
+        let late = &[9000][..];
+        self.add("음성", 0x1, true, late, |_| {});
+        self.add("듣는 중", 0x1, true, &[1040, 1120, 1240, 5000], |scene| listen(scene, 1000));
+        self.add("전사 중", 0x1, true, late, |scene| scene.set_face(Face::Transcribing, 0));
+        let blocked = |reason, fix| move |scene: &mut Scene| scene.set_face(Face::Blocked { reason, fix }, 0);
+        self.add("막힘", 0x1, true, late, blocked("받아쓰기 모델이 필요합니다", true));
+        self.add("언어", 0x1, true, late, |scene| scene.press(Target::Speech, 0));
+        self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true));
+        self.add("한글", 0x1, false, late, |scene| {
+            for c in "ㅎㅗㅣ".chars() {
+                let key = *scene.keys().board().find(Code::Char(c)).expect("the letter is on the board");
+                let node = scene.nodes(0).into_iter().filter(|node| node.types);
+                let index = scene.keys().board().keys().iter().position(|other| *other == key).unwrap_or(0);
+                let node = node.clone().nth(index).expect("every key has a node");
+                scene.press(node.target, 0);
+            }
+        });
+        self.add("누름", 0x1, false, &[1000], |scene| scene.down(0, 60.0, 60.0, 1000));
+        self.add("길게 누름", 0x1, false, &[2000], |scene| {
+            scene.down(0, 340.0, 60.0, 1000);
+            scene.tick(1600);
+        });
+        self.add("자판에서 듣기", 0x1, false, late, |scene| listen(scene, 1000));
+        self.add("음성에서 자판으로", 0x1, true, &[1040, 1100, 1160], |scene| {
+            scene.down(0, 20.0, 230.0, 990);
+            scene.up(0, 20.0, 230.0, 1000);
+        });
+        self.add("기호", 0x1, false, late, |scene| {
+            scene.down(0, 20.0, 230.0, 0);
+            scene.up(0, 20.0, 230.0, 10);
+        });
+        self.add("이모지", 0x1, false, late, |scene| {
+            for x in [20.0, 70.0] {
+                scene.down(0, x, 230.0, 0);
+                scene.up(0, x, 230.0, 10);
+            }
+        });
+        self.add("비밀번호", 0x81, true, late, |_| {});
+        self.add("숫자", 0x2, true, late, |_| {});
+    }
+}
+
+fn listen(scene: &mut Scene, now: u64) {
+    scene.set_face(Face::Listening { since: 1000 }, now);
+    for i in 0..60 {
+        let loud = ((i as f32 * 0.9).sin() * 0.5 + 0.5) * ((i as f32 * 0.23).sin() * 0.5 + 0.5);
+        scene.level(Level { db: -56.0 + loud * 42.0, voice: loud > 0.12 }, now);
+        scene.tick(now + 60);
+        scene.tick(now + 120);
+    }
+}
+
+fn main() {
+    let path = env::args().nth(1).expect("give a path for the HTML file");
+    let phone = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0 };
+    let mut html = String::from(
+        "<meta charset=utf-8><style>body{margin:8px;display:flex;flex-wrap:wrap;gap:12px;background:#888;\
+         font-family:'Noto Sans KR','Malgun Gothic',sans-serif}figure{margin:0}figcaption{font-size:11px}</style>",
+    );
+    for (shape, dark) in [
+        (phone, false),
+        (phone, true),
+        (Shape { width: 780.0, insets: [32.0, 24.0, 0.0], screen: 360.0, ..phone }, false),
+        (Shape { width: 740.0, screen: 850.0, font: 1.3, ..phone }, true),
+    ] {
+        let mut show = Show { html, shape, dark };
+        show.add_all();
+        html = show.html + "<hr style='width:100%'>";
+    }
+    fs::write(path, html).expect("the file can be written");
+}

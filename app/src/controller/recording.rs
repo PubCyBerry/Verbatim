@@ -92,8 +92,8 @@ impl Controller {
         *self.field.lock().unwrap() = field;
     }
 
-    /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 true. `saved`면 기록으로 남긴다. `sample`이 있으면 마이크 대신 넣는다.
-    pub fn listen_for_keyboard(&'static self, saved: bool, sample: Option<Playback>) -> bool {
+    /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 첫 구간이 받을 번호를 돌려준다. `saved`면 기록으로 남긴다. `sample`이 있으면 마이크 대신 넣는다.
+    pub fn listen_for_keyboard(&'static self, saved: bool, sample: Option<Playback>) -> Option<i32> {
         let take = Take { resume: false, source: Source::Keyboard, replaying: sample.is_some(), saved };
         match sample {
             Some(playback) => self.record(take, move || Ok(playback)),
@@ -114,7 +114,7 @@ impl Controller {
 
     /// 음성 파일을 마이크 입력 대신 흘려보낸다. 시작했으면 true. `saved`면 기록으로 남긴다.
     pub fn play(&'static self, playback: Playback, resume: bool, saved: bool) -> bool {
-        self.record(Take { resume, source: Source::App, replaying: true, saved }, move || Ok(playback))
+        self.record(Take { resume, source: Source::App, replaying: true, saved }, move || Ok(playback)).is_some()
     }
 
     pub fn stop(&self) {
@@ -131,25 +131,45 @@ impl Controller {
         }
     }
 
+    /// 글을 남기면 안 되는 입력란으로 옮겼을 때 부른다. 음성 키보드의 받아쓰기가 끝나지 않았으면 멈추고 버린다.
+    ///
+    /// 옮긴 뒤 이 함수를 부르기까지의 시간은 앱과 시스템이 정한다. 그 사이에 말한 비밀번호가 이미 확정된 구간에 들어 있을 수 있어,
+    /// 확정된 구간도 남기지 않는다. 이미 끝난 받아쓰기의 기록은 그대로 둔다.
+    pub fn abandon_typing(&self) {
+        let recording = self.view.read(|s| s.typing() && s.recording);
+        if recording || self.view.typed().iter().any(|segment| segment.pending()) {
+            self.discard(Source::Keyboard);
+        }
+    }
+
+    /// 음성 키보드의 받아쓰기에서 다음에 열릴 구간의 번호.
+    pub fn next_typed(&self) -> i32 {
+        let last = self.view.typed().iter().map(|segment| segment.id).max();
+        // next_segment는 녹음을 멈출 때 고쳐지므로, 듣는 동안에는 이미 열린 구간의 번호가 더 앞선다.
+        self.next_segment.load(Ordering::Relaxed).max(last.map_or(0, |id| id + 1))
+    }
+
+    /// 녹음을 시작한다. 시작했으면 첫 구간이 받을 번호를 돌려준다.
     fn record<S: AudioSource>(
         &'static self,
         take: Take,
         open: impl FnOnce() -> Result<S, String> + Send + 'static,
-    ) -> bool {
+    ) -> Option<i32> {
         let mut current = self.recording.lock().unwrap();
         if self.engine.read().unwrap().is_none() {
             self.view.notice("모델이 준비되지 않았습니다");
-            return false;
+            return None;
         }
         if let Some(recording) = current.take_if(|recording| recording.thread.is_finished() || !self.listening()) {
             // 녹음은 끝났고 스레드가 곧 끝난다. 여기에서 거절하면 멈추자마자 누른 것이 무시된다.
             recording.finish();
         } else if current.is_some() {
-            return false;
+            return None;
         }
+        let first = self.next_segment.load(Ordering::Relaxed);
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
-        self.begin(take.resume, take.source, take.saved, self.next_segment.load(Ordering::Relaxed));
+        self.begin(take.resume, take.source, take.saved, first);
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -163,7 +183,7 @@ impl Controller {
             self.view.update(|s| (s.recording, s.replaying) = (false, false));
         });
         *current = Some(Recording { stop, thread });
-        true
+        Some(first)
     }
 
     /// 입력이 끝나거나 `stop`이 켜질 때까지 받아쓴다.

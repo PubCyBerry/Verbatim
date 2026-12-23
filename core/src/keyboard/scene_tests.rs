@@ -1,0 +1,288 @@
+//! 화면의 시험. 360 x 780 dp인 휴대폰을 손가락으로 누른다.
+
+use super::{
+    Face,
+    paint::Rect,
+    scene::{Enter, Order, Scene, Shape, Target},
+};
+use crate::{
+    haptic::Haptic,
+    keys::{Action, Code, Cursor, Editor, Layer, Memory},
+};
+
+const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
+const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
+const TEXT: i32 = 0x1;
+const LISTENING: Face = Face::Listening { since: 0 };
+
+fn open(input_type: i32, voice: bool) -> Scene {
+    let mut scene = Scene::new(Memory::default());
+    scene.resize(SHAPE);
+    scene.open(Editor::from_editor(input_type, 0), "", START, Enter::Line, voice);
+    scene
+}
+
+fn rect(scene: &Scene, target: Target, now: u64) -> Rect {
+    scene.nodes(now).into_iter().find(|node| node.target == target).expect("it is on the screen").rect
+}
+
+fn key(scene: &mut Scene, code: Code) -> Target {
+    let keys = scene.keys().board().keys();
+    Target::Key(keys.iter().position(|key| key.code == code).expect("the key is on the board"))
+}
+
+/// `target`의 가운데를 `held`(ms) 동안 누른다.
+fn press(scene: &mut Scene, target: Target, now: u64, held: u64) -> Vec<Order> {
+    let (x, y) = rect(scene, target, now).center();
+    scene.down(0, x, y, now);
+    scene.up(0, x, y, now + held);
+    scene.take_orders()
+}
+
+fn typed(orders: &[Order]) -> String {
+    let text = |order: &Order| match order {
+        Order::Type(Action::Commit(text) | Action::Compose(text)) => Some(text.to_string()),
+        _ => None,
+    };
+    orders.iter().filter_map(text).collect::<Vec<_>>().join(" ")
+}
+
+fn has(orders: &[Order], order: &Order) -> bool {
+    orders.contains(order)
+}
+
+#[test]
+fn secrets_and_numbers_are_typed_by_hand() {
+    assert!(open(TEXT, true).choice().unwrap());
+    assert!(!open(TEXT, false).choice().unwrap());
+    // 비밀번호, 숫자, 전화번호를 적는 곳의 판은 기억하지 않는다.
+    for input_type in [0x81, 0x2, 0x3] {
+        let mut scene = open(input_type, true);
+        assert_eq!(scene.choice(), None);
+        assert_ne!(scene.keys().board().layer, Layer::Voice);
+    }
+}
+
+#[test]
+fn the_microphone_listens_when_it_is_touched() {
+    let mut scene = open(TEXT, true);
+    let orders = press(&mut scene, Target::Mic, 0, 80);
+    assert!(has(&orders, &Order::Listen) && !has(&orders, &Order::Stop));
+    // 누르고 있으면 누르는 동안만 받아쓴다. 그 사이에 막대가 바뀌어도 마찬가지다.
+    let mut scene = open(TEXT, true);
+    let (x, y) = rect(&scene, Target::Mic, 0).center();
+    scene.down(0, x, y, 0);
+    scene.set_face(LISTENING, 50);
+    scene.drag(0, x + 5.0, y, 300);
+    scene.up(0, x, y, 900);
+    assert!(has(&scene.take_orders(), &Order::Stop));
+}
+
+#[test]
+fn the_microphone_key_opens_the_voice_board() {
+    let mut scene = open(TEXT, false);
+    let voice = key(&mut scene, Code::Voice);
+    let (x, y) = rect(&scene, voice, 0).center();
+    scene.down(0, x, y, 0);
+    assert!(has(&scene.take_orders(), &Order::Listen));
+    assert_eq!(scene.keys().board().layer, Layer::Voice);
+    scene.up(0, x, y, 1000);
+    assert!(has(&scene.take_orders(), &Order::Stop));
+    // 받아쓸 수 없으면 듣지 않고 이유를 보여 준다.
+    let mut scene = open(TEXT, false);
+    scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
+    let voice = key(&mut scene, Code::Voice);
+    assert!(!has(&press(&mut scene, voice, 0, 30), &Order::Listen));
+    assert!(has(&press(&mut scene, Target::Mic, 500, 30), &Order::OpenApp));
+}
+
+#[test]
+fn listening_goes_on_while_typing() {
+    let mut scene = open(TEXT, true);
+    scene.set_face(LISTENING, 0);
+    let letters = key(&mut scene, Code::Letters);
+    press(&mut scene, letters, 1000, 30);
+    assert_eq!(scene.choice(), Some(false));
+    // 막대는 위의 줄에 있고 판의 키를 가리지 않는다.
+    assert!(rect(&scene, Target::Done, 2000).y < 44.0);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    assert_eq!(typed(&press(&mut scene, letter, 2000, 30)), "ㅎ");
+    assert!(has(&press(&mut scene, Target::Done, 3000, 30), &Order::Stop));
+    assert!(has(&press(&mut scene, Target::Discard, 3500, 30), &Order::Discard));
+}
+
+#[test]
+fn another_keyboard_is_offered_when_the_system_asks() {
+    for voice in [true, false] {
+        let mut scene = open(TEXT, voice);
+        let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Switch);
+        assert!(!shown(&scene));
+        scene.set_offer(true);
+        assert!(shown(&scene));
+        assert!(has(&press(&mut scene, Target::Switch, 0, 30), &Order::Switch));
+        assert!(has(&press(&mut scene, Target::App, 500, 30), &Order::OpenApp));
+    }
+}
+
+#[test]
+fn a_button_left_by_the_finger_does_nothing() {
+    let mut scene = open(TEXT, true);
+    scene.set_face(LISTENING, 0);
+    let (x, y) = rect(&scene, Target::Discard, 0).center();
+    scene.down(0, x, y, 0);
+    scene.drag(0, x, y - 60.0, 50);
+    scene.up(0, x, y, 100);
+    assert!(!has(&scene.take_orders(), &Order::Discard));
+}
+
+#[test]
+fn a_screen_reader_hears_about_new_names_only() {
+    let mut scene = open(TEXT, false);
+    assert!(scene.take_renamed());
+    let letter = key(&mut scene, Code::Char('ㅋ'));
+    press(&mut scene, letter, 0, 30);
+    let _ = scene.take_renamed();
+    press(&mut scene, letter, 1000, 30);
+    assert!(!scene.take_renamed());
+    for (i, code) in [Code::Shift, Code::Layer(Layer::Symbols)].into_iter().enumerate() {
+        let target = key(&mut scene, code);
+        press(&mut scene, target, 2000 + 1000 * i as u64, 30);
+        assert!(scene.take_renamed(), "{code:?}");
+    }
+    scene.set_face(LISTENING, 5000);
+    assert!(scene.take_renamed());
+}
+
+#[test]
+fn a_cancelled_touch_types_nothing_and_stops_listening() {
+    let mut scene = open(TEXT, false);
+    let targets = ['ㅎ', 'ㅋ'].map(|c| key(&mut scene, Code::Char(c)));
+    let [first, second] = targets.map(|target| rect(&scene, target, 0).center());
+    scene.down(1, second.0, second.1, 0);
+    scene.cancel_finger(1, 20);
+    scene.down(0, first.0, first.1, 40);
+    scene.up(0, first.0, first.1, 60);
+    assert_eq!(typed(&scene.take_orders()), "ㅎ");
+
+    for held in [100, 900] {
+        let mut scene = open(TEXT, true);
+        let (x, y) = rect(&scene, Target::Mic, 0).center();
+        scene.down(0, x, y, 0);
+        scene.set_face(LISTENING, 50);
+        scene.take_orders();
+        scene.cancel(held);
+        assert_eq!(has(&scene.take_orders(), &Order::Stop), held > 400);
+    }
+}
+
+#[test]
+fn two_fingers_type_in_the_order_they_touched() {
+    let mut scene = open(TEXT, false);
+    let targets = ['ㅎ', 'ㅏ', 'ㄴ'].map(|c| key(&mut scene, Code::Char(c)));
+    let [first, second, third] = targets.map(|target| rect(&scene, target, 0).center());
+    scene.down(0, first.0, first.1, 0);
+    scene.down(1, second.0, second.1, 40);
+    scene.up(0, first.0, first.1, 60);
+    scene.down(0, third.0, third.1, 80);
+    scene.up(1, second.0, second.1, 90);
+    scene.up(0, third.0, third.1, 120);
+    assert!(typed(&scene.take_orders()).ends_with("ㅎ 하 한"));
+}
+
+#[test]
+fn the_language_list_covers_the_board() {
+    let mut scene = open(TEXT, true);
+    press(&mut scene, Target::Speech, 0, 30);
+    assert!(!scene.nodes(1000).iter().any(|node| node.types || node.target == Target::Mic));
+    assert!(has(&press(&mut scene, Target::Language(2), 1000, 30), &Order::Language(2)));
+    assert!(scene.nodes(2000).iter().any(|node| node.target == Target::Mic));
+}
+
+#[test]
+fn a_dragged_emoji_list_types_nothing() {
+    let mut scene = open(TEXT, false);
+    let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
+    press(&mut scene, symbols, 0, 30);
+    let emojis = key(&mut scene, Code::Layer(Layer::Emoji));
+    press(&mut scene, emojis, 500, 30);
+    let before = rect(&scene, Target::Emoji(8), 1000);
+    assert!(!typed(&press(&mut scene, Target::Emoji(8), 1000, 30)).is_empty());
+    scene.down(0, 100.0, 180.0, 2000);
+    for i in 1..=6 {
+        scene.drag(0, 100.0, 180.0 - 15.0 * i as f32, 2000 + i * 16);
+    }
+    scene.up(0, 100.0, 90.0, 2100);
+    assert_eq!(typed(&scene.take_orders()), "");
+    let shown = scene.nodes(4000).into_iter().find(|node| node.target == Target::Emoji(8));
+    assert!(shown.is_none_or(|node| node.rect.y < before.y - 40.0));
+}
+
+#[test]
+fn everything_stays_inside_and_can_be_reached() {
+    let shapes = [
+        SHAPE,
+        Shape { width: 780.0, insets: [32.0, 24.0, 0.0], screen: 360.0, ..SHAPE },
+        Shape { width: 740.0, screen: 850.0, font: 2.0, ..SHAPE },
+        Shape { width: 280.0, screen: 653.0, ..SHAPE },
+    ];
+    let faces =
+        [Face::Ready, LISTENING, Face::Transcribing, Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true }];
+    for shape in shapes {
+        for (input_type, voice) in [(TEXT, true), (TEXT, false), (0x81, false), (0x2, false)] {
+            for face in &faces {
+                let mut scene = open(input_type, voice);
+                scene.resize(shape);
+                scene.set_face(face.clone(), 0);
+                let height = scene.height();
+                assert!(height < shape.screen * 0.62, "{height} of {}", shape.screen);
+                for node in scene.nodes(5000) {
+                    let Rect { x, y, w, h } = node.rect;
+                    let [left, right, _] = shape.insets;
+                    assert!(x >= left - 0.1 && x + w <= shape.width - right + 0.1, "{node:?}");
+                    assert!(y >= 0.0 && y + h <= height + 0.1 && w >= 24.0 && h >= 26.0, "{node:?} of {shape:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_board_is_as_tall_as_the_others() {
+    let mut scene = open(TEXT, true);
+    for shown in [false, true] {
+        scene.set_number_row(shown);
+        assert_eq!(scene.take_resized(), shown);
+        let height = scene.height();
+        let letters = key(&mut scene, Code::Letters);
+        press(&mut scene, letters, 0, 30);
+        assert_eq!(scene.keys().board().rows, if shown { 5 } else { 4 });
+        assert_eq!((scene.height(), scene.take_resized()), (height, false));
+        scene.keys().show(Layer::Voice);
+    }
+}
+
+#[test]
+fn the_screen_rests_when_nothing_happens() {
+    let mut scene = open(TEXT, true);
+    assert!(!scene.moves(0));
+    scene.set_face(LISTENING, 0);
+    assert!(scene.moves(100) && !scene.moves(2000));
+    assert_eq!(scene.wake(), None);
+    // 움직임을 줄이도록 설정했으면 바로 바뀐다.
+    scene.set_still(true);
+    scene.set_face(Face::Ready, 3000);
+    assert!(!scene.moves(3000));
+}
+
+#[test]
+fn choosing_from_a_held_key_is_felt() {
+    let mut scene = open(TEXT, false);
+    let letter = key(&mut scene, Code::Char('ㅂ'));
+    let (x, y) = rect(&scene, letter, 0).center();
+    scene.down(0, x, y, 0);
+    let wake = scene.wake().expect("it waits for a long press");
+    scene.tick(wake);
+    assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Threshold)));
+    scene.up(0, x, y, wake + 50);
+    assert_eq!(typed(&scene.take_orders()), "1");
+}

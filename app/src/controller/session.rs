@@ -1397,6 +1397,44 @@ mod tests {
     }
 
     #[test]
+    fn moving_to_a_password_leaves_nothing_of_the_speech() {
+        let (controller, dir) = controller();
+        // 듣는 중에 옮겼을 때와, 멈춘 뒤 마지막 구간을 전사하는 중에 옮겼을 때.
+        for listening in [true, false] {
+            start(controller, false, Source::Keyboard, true, 0);
+            controller.start_segment(0);
+            if !listening {
+                controller.edit(0, |s| s.state = SegmentState::Queued);
+                stop(controller);
+            }
+            controller.abandon_typing();
+            finish(controller, 0, "비밀번호는 참새");
+            if listening {
+                stop(controller);
+            }
+            assert!(saved(controller).is_empty() && after_restart(&dir).is_empty());
+            assert!(!learned(&dir).contains("참새"));
+        }
+        // 앞에서 확정된 구간도 옮긴 뒤에 말한 것일 수 있어 함께 버린다.
+        start(controller, false, Source::Keyboard, true, 0);
+        controller.start_segment(0);
+        finish(controller, 0, "비밀번호는 참새");
+        assert_eq!(controller.next_typed(), 1);
+        controller.abandon_typing();
+        stop(controller);
+        assert!(saved(controller).is_empty() && after_restart(&dir).is_empty() && !learned(&dir).contains("참새"));
+        // 이미 끝난 받아쓰기와 앱에서 하는 받아쓰기는 그대로 둔다.
+        dictate(controller, Source::Keyboard, 1, "입력란의 글");
+        controller.abandon_typing();
+        start(controller, false, Source::App, true, 2);
+        controller.start_segment(2);
+        controller.abandon_typing();
+        finish(controller, 2, "앱의 글");
+        stop(controller);
+        assert_eq!(saved(controller), ["앱의 글", "입력란의 글"]);
+    }
+
+    #[test]
     fn words_that_are_not_kept_are_not_learned() {
         let (controller, dir) = controller();
         // 기록하지 않는 입력란.

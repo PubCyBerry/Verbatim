@@ -33,7 +33,7 @@ impl Class {
 }
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 14] = [
+pub const CLASSES: [Class; 16] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -52,24 +52,39 @@ pub const CLASSES: [Class; 14] = [
             ("onCreateInputView", "()Landroid/view/View;"),
             ("onEvaluateFullscreenMode", "()Z"),
             ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
+            ("onUpdateSelection", "(IIIIII)V"),
             ("onFinishInputView", "(Z)V"),
             ("onDestroy", "()V"),
         ],
         ..Class::PLAIN
     },
     Class {
-        name: "dev/verbatim/demo/KeyListener",
-        parent: "java/lang/Object",
-        interfaces: &[
-            "android/view/View$OnClickListener",
-            "android/view/View$OnTouchListener",
-            "android/os/Handler$Callback",
-        ],
+        name: "dev/verbatim/demo/KeyboardView",
+        parent: "android/view/View",
+        new: ("(Landroid/content/Context;)V", "(Landroid/content/Context;)V"),
         methods: &[
-            ("onClick", "(Landroid/view/View;)V"),
-            ("onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z"),
-            ("handleMessage", "(Landroid/os/Message;)Z"),
+            ("onDraw", "(Landroid/graphics/Canvas;)V"),
+            ("onMeasure", "(II)V"),
+            ("onApplyWindowInsets", "(Landroid/view/WindowInsets;)Landroid/view/WindowInsets;"),
+            ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+            ("dispatchHoverEvent", "(Landroid/view/MotionEvent;)Z"),
+            ("getAccessibilityNodeProvider", "()Landroid/view/accessibility/AccessibilityNodeProvider;"),
         ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/KeyNodes",
+        parent: "android/view/accessibility/AccessibilityNodeProvider",
+        methods: &[
+            ("createAccessibilityNodeInfo", "(I)Landroid/view/accessibility/AccessibilityNodeInfo;"),
+            ("performAction", "(IILandroid/os/Bundle;)Z"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/KeyTasks",
+        interfaces: &["android/os/Handler$Callback"],
+        methods: &[("handleMessage", "(Landroid/os/Message;)Z")],
         ..Class::PLAIN
     },
     Class {

@@ -11,7 +11,7 @@ use jni::{
 use verbatim_core::ipc::Look;
 use verbatim_engine::error;
 
-use super::{describe, keyboard, load_class};
+use super::{describe, load_class};
 use crate::controller;
 
 /// android.R.id.content. activity에서 WebView를 담은 view다.
@@ -20,16 +20,11 @@ const CONTENT: i32 = 0x0102_0002;
 /// 시스템이 가리는 곳이 바뀔 때마다 [`Look`]과 WebView의 크기를 고치게 한다.
 pub fn listen(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     let content = env.call_method(activity, "findViewById", "(I)Landroid/view/View;", &[JValue::Int(CONTENT)])?.l()?;
-    watch(env, activity, &content)
-}
-
-/// 시스템이 가리는 곳이 바뀔 때마다 `view`로 [`on_apply`]를 부르게 한다.
-pub fn watch(env: &mut JNIEnv, context: &JObject, view: &JObject) -> JniResult<()> {
-    let class = load_class(env, context, "dev.verbatim.demo.InsetsListener")?;
+    let class = load_class(env, activity, "dev.verbatim.demo.InsetsListener")?;
     let listener = env.new_object(class, "()V", &[])?;
     let signature = "(Landroid/view/View$OnApplyWindowInsetsListener;)V";
-    env.call_method(view, "setOnApplyWindowInsetsListener", signature, &[(&listener).into()])?;
-    env.call_method(view, "requestApplyInsets", "()V", &[])?.v()
+    env.call_method(&content, "setOnApplyWindowInsetsListener", signature, &[(&listener).into()])?;
+    env.call_method(&content, "requestApplyInsets", "()V", &[])?.v()
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_InsetsListener_onApplyWindowInsets")]
@@ -39,18 +34,10 @@ extern "system" fn on_apply<'a>(
     view: JObject<'a>,
     insets: JObject<'a>,
 ) -> JObject<'a> {
-    let applied = match env.call_method(&view, "getId", "()I", &[]).and_then(|id| id.i()) {
-        Ok(CONTENT) => apply(&mut env, &view, &insets).map(Some),
-        Ok(_) => keyboard::avoid_bars(&mut env, &view, &insets).map(|()| None),
-        Err(e) => Err(e),
-    };
-    match applied {
-        Ok(rest) => rest.unwrap_or(insets),
-        Err(e) => {
-            error!("Verbatim", "insets: {}", describe(&mut env, e));
-            insets
-        }
-    }
+    apply(&mut env, &view, &insets).unwrap_or_else(|e| {
+        error!("Verbatim", "insets: {}", describe(&mut env, e));
+        insets
+    })
 }
 
 /// 가려진 곳을 모두 처리하고, WebView가 다시 처리하지 않도록 남은 것이 없음을 돌려준다.

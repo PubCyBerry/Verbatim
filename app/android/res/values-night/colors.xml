@@ -1,14 +1,4 @@
 <resources>
     <color name="canvas">#FF000000</color>
     <color name="accent">#FF8398FF</color>
-    <color name="keyboard_canvas">#FF131417</color>
-    <color name="keyboard_key">#FF26282E</color>
-    <color name="keyboard_ink">#FFF4F5F7</color>
-    <color name="keyboard_ink_2">#FFA3A8B3</color>
-    <color name="keyboard_on_ink">#FF0B0C0E</color>
-    <color name="keyboard_pill">#FF26282E</color>
-    <color name="keyboard_pill_fill">#FF3A3D46</color>
-    <color name="keyboard_on_pill">#FFF4F5F7</color>
-    <color name="keyboard_on_pill_2">#FF9EA3AF</color>
-    <color name="keyboard_press">#33A3A8B3</color>
 </resources>

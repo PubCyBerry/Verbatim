@@ -1,0 +1,300 @@
+//! Android의 Canvas에 그린다.
+//!
+//! 키보드는 키를 누를 때마다 다시 그리므로, 그리는 동안 Java 객체를 만들지 않는다. Paint와 Path와 글자 배열은 처음에 한 번만
+//! 만들고, 메서드의 번호도 그때 찾아 둔다.
+
+use jni::{
+    JNIEnv,
+    errors::Result as JniResult,
+    objects::{GlobalRef, JCharArray, JMethodID, JObject, JValue},
+    signature::{Primitive, ReturnType},
+    sys::jvalue,
+};
+use verbatim_core::keyboard::paint::{Align, Canvas, Color, Icon, Rect, Step, Type};
+
+use super::call;
+
+/// 한 번에 그릴 수 있는 글의 길이(UTF-16). 키보드의 한 줄에는 이보다 긴 글이 들어가지 않는다.
+const TEXT: usize = 192;
+
+/// 글자의 가운데가 기준선보다 위에 있는 정도. 글자 크기에 곱한다. 한글과 로마자의 대문자에 함께 맞는 값이다.
+const MIDDLE: f32 = 0.36;
+
+const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
+
+/// 그리는 데 쓰는 객체와 메서드의 번호.
+pub struct Tools {
+    fill: Brush,
+    stroke: Brush,
+    regular: Brush,
+    medium: Brush,
+    /// [`Icon::ALL`]의 순서대로.
+    icons: Vec<GlobalRef>,
+    letters: GlobalRef,
+    canvas: Methods,
+    set_color: JMethodID,
+    set_text_size: JMethodID,
+    measure: JMethodID,
+}
+
+/// Paint와 지금 정해진 색과 글자 크기. 같은 값을 다시 정하지 않는다.
+struct Brush {
+    paint: GlobalRef,
+    color: Color,
+    size: f32,
+}
+
+struct Methods {
+    round_rect: JMethodID,
+    path: JMethodID,
+    text: JMethodID,
+    save: JMethodID,
+    restore: JMethodID,
+    translate: JMethodID,
+    scale: JMethodID,
+    clip: JMethodID,
+}
+
+impl Tools {
+    pub fn new(env: &mut JNIEnv) -> JniResult<Self> {
+        const CLASS: &str = "android/graphics/Canvas";
+        let mut find = |name: &str, form: &str| env.get_method_id(CLASS, name, form);
+        let canvas = Methods {
+            round_rect: find("drawRoundRect", "(FFFFFFLandroid/graphics/Paint;)V")?,
+            path: find("drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V")?,
+            text: find("drawText", "([CIIFFLandroid/graphics/Paint;)V")?,
+            save: find("save", "()I")?,
+            restore: find("restore", "()V")?,
+            translate: find("translate", "(FF)V")?,
+            scale: find("scale", "(FF)V")?,
+            clip: find("clipRect", "(FFFF)Z")?,
+        };
+        let icons = Icon::ALL.into_iter().map(|icon| path(env, icon)).collect::<JniResult<_>>()?;
+        let letters = env.new_char_array(TEXT as i32)?;
+        Ok(Self {
+            fill: Brush::new(env)?,
+            stroke: Brush::stroke(env)?,
+            regular: Brush::text(env, 400)?,
+            medium: Brush::text(env, 500)?,
+            icons,
+            letters: env.new_global_ref(letters)?,
+            canvas,
+            set_color: env.get_method_id("android/graphics/Paint", "setColor", "(I)V")?,
+            set_text_size: env.get_method_id("android/graphics/Paint", "setTextSize", "(F)V")?,
+            measure: env.get_method_id("android/graphics/Paint", "measureText", "([CII)F")?,
+        })
+    }
+}
+
+impl Brush {
+    fn new(env: &mut JNIEnv) -> JniResult<Self> {
+        // Paint.ANTI_ALIAS_FLAG
+        let paint = env.new_object("android/graphics/Paint", "(I)V", &[JValue::Int(1)])?;
+        Ok(Self { paint: env.new_global_ref(paint)?, color: Color(0xff00_0000), size: 0.0 })
+    }
+
+    fn stroke(env: &mut JNIEnv) -> JniResult<Self> {
+        let brush = Self::new(env)?;
+        for (method, kind, value) in [
+            ("setStyle", "android/graphics/Paint$Style", "STROKE"),
+            ("setStrokeCap", "android/graphics/Paint$Cap", "ROUND"),
+            ("setStrokeJoin", "android/graphics/Paint$Join", "ROUND"),
+        ] {
+            let value = env.get_static_field(kind, value, format!("L{kind};"))?.l()?;
+            call(env, &brush.paint, method, &format!("(L{kind};)V"), &[(&value).into()])?;
+        }
+        call(env, &brush.paint, "setStrokeWidth", "(F)V", &[JValue::Float(Icon::STROKE)])?;
+        Ok(brush)
+    }
+
+    fn text(env: &mut JNIEnv, weight: i32) -> JniResult<Self> {
+        const FACE: &str = "android/graphics/Typeface";
+        let brush = Self::new(env)?;
+        let usual = env.get_static_field(FACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;
+        let form = "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;";
+        let arguments = [(&usual).into(), JValue::Int(weight), JValue::Bool(0)];
+        let face = env.call_static_method(FACE, "create", form, &arguments)?.l()?;
+        let form = "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;";
+        call(env, &brush.paint, "setTypeface", form, &[(&face).into()])?;
+        // 시간이 바뀔 때 글자가 흔들리지 않게 숫자의 폭을 같게 한다.
+        let features = env.new_string("tnum")?;
+        call(env, &brush.paint, "setFontFeatureSettings", "(Ljava/lang/String;)V", &[(&features).into()])?;
+        Ok(brush)
+    }
+}
+
+fn path(env: &mut JNIEnv, icon: Icon) -> JniResult<GlobalRef> {
+    let path = env.new_object("android/graphics/Path", "()V", &[])?;
+    let half = Icon::BOX / 2.0;
+    for step in icon.steps() {
+        let (method, form, points): (_, _, &[f32]) = match step {
+            Step::Move(x, y) => ("moveTo", "(FF)V", &[*x, *y]),
+            Step::Line(x, y) => ("lineTo", "(FF)V", &[*x, *y]),
+            Step::Curve(points) => ("cubicTo", "(FFFFFF)V", points),
+            Step::Close => ("close", "()V", &[]),
+        };
+        let points: Vec<_> = points.iter().map(|point| JValue::Float(point - half)).collect();
+        call(env, &path, method, form, &points)?;
+    }
+    env.new_global_ref(path)
+}
+
+/// `onDraw`가 받은 Canvas. 오류가 나면 그 뒤로는 그리지 않고 [`Pen::finish`]가 돌려준다.
+pub struct Pen<'p, 'e> {
+    env: &'p mut JNIEnv<'e>,
+    canvas: &'p JObject<'p>,
+    tools: &'p mut Tools,
+    result: JniResult<()>,
+}
+
+impl<'p, 'e> Pen<'p, 'e> {
+    pub fn new(env: &'p mut JNIEnv<'e>, canvas: &'p JObject<'p>, tools: &'p mut Tools) -> Self {
+        Self { env, canvas, tools, result: Ok(()) }
+    }
+
+    pub fn finish(self) -> JniResult<()> {
+        self.result
+    }
+
+    fn draw(&mut self, method: JMethodID, returns: ReturnType, arguments: &[jvalue]) {
+        if self.result.is_ok() {
+            // SAFETY: method는 `Tools::new`가 Canvas에서 찾은 것이고, 부르는 곳마다 그 형식대로 인자를 넘긴다.
+            let drawn = unsafe { self.env.call_method_unchecked(self.canvas, method, returns, arguments) };
+            self.result = drawn.map(drop);
+        }
+    }
+
+    /// 글을 글자 배열에 옮긴다. 옮긴 글자의 수를 돌려준다.
+    fn load(&mut self, text: &str) -> i32 {
+        let mut letters = [0; TEXT];
+        let mut length = 0;
+        for (slot, letter) in letters.iter_mut().zip(text.encode_utf16()) {
+            *slot = letter;
+            length += 1;
+        }
+        if self.result.is_ok() {
+            // SAFETY: letters는 `Tools::new`가 만든 char 배열이고, 전역 참조가 살아 있는 동안만 쓴다.
+            let array = unsafe { JCharArray::from_raw(self.tools.letters.as_raw()) };
+            self.result = self.env.set_char_array_region(&array, 0, &letters[..length]);
+        }
+        length as i32
+    }
+
+    /// 글자의 모양을 정하고 Paint를 돌려준다.
+    fn brush(&mut self, kind: Type) -> &mut Brush {
+        let set = self.tools.set_text_size;
+        let brush = if kind.medium { &mut self.tools.medium } else { &mut self.tools.regular };
+        if brush.size != kind.size && self.result.is_ok() {
+            brush.size = kind.size;
+            // SAFETY: setTextSize(float)다.
+            let done = unsafe { self.env.call_method_unchecked(&brush.paint, set, VOID, &[jvalue { f: kind.size }]) };
+            self.result = done.map(drop);
+        }
+        brush
+    }
+
+    /// [`Self::load`]로 옮긴 글의 폭.
+    fn measure(&mut self, length: i32, kind: Type) -> f32 {
+        let (letters, measure) = (self.tools.letters.as_raw(), self.tools.measure);
+        let paint = self.brush(kind).paint.clone();
+        if self.result.is_err() {
+            return 0.0;
+        }
+        let arguments = [jvalue { l: letters }, jvalue { i: 0 }, jvalue { i: length }];
+        // SAFETY: measureText(char[], int, int)다.
+        let width = unsafe {
+            self.env.call_method_unchecked(&paint, measure, ReturnType::Primitive(Primitive::Float), &arguments)
+        };
+        width.and_then(|width| width.f()).unwrap_or_else(|e| {
+            self.result = Err(e);
+            0.0
+        })
+    }
+}
+
+/// `brush`의 색을 정하고 Paint를 돌려준다.
+fn dip(env: &mut JNIEnv, set_color: JMethodID, brush: &mut Brush, color: Color) -> JniResult<jvalue> {
+    if brush.color != color {
+        brush.color = color;
+        // SAFETY: setColor(int)다.
+        unsafe { env.call_method_unchecked(&brush.paint, set_color, VOID, &[jvalue { i: color.0 as i32 }])? };
+    }
+    Ok(jvalue { l: brush.paint.as_raw() })
+}
+
+const fn float(f: f32) -> jvalue {
+    jvalue { f }
+}
+
+impl Canvas for Pen<'_, '_> {
+    fn round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        if self.result.is_err() || color.0 >> 24 == 0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let radius = radius.min(rect.w / 2.0).min(rect.h / 2.0);
+        match dip(self.env, self.tools.set_color, &mut self.tools.fill, color) {
+            Ok(paint) => {
+                let Rect { x, y, w, h } = rect;
+                let corners = [x, y, x + w, y + h, radius, radius].map(float);
+                let [a, b, c, d, e, f] = corners;
+                self.draw(self.tools.canvas.round_rect, VOID, &[a, b, c, d, e, f, paint]);
+            }
+            Err(e) => self.result = Err(e),
+        }
+    }
+
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+        if self.result.is_err() || color.0 >> 24 == 0 {
+            return;
+        }
+        let paint = match dip(self.env, self.tools.set_color, &mut self.tools.stroke, color) {
+            Ok(paint) => paint,
+            Err(e) => return self.result = Err(e),
+        };
+        let path = jvalue { l: self.tools.icons[icon as usize].as_raw() };
+        let scale = float(size / Icon::BOX);
+        self.draw(self.tools.canvas.save, ReturnType::Primitive(Primitive::Int), &[]);
+        self.draw(self.tools.canvas.translate, VOID, &[float(center.0), float(center.1)]);
+        self.draw(self.tools.canvas.scale, VOID, &[scale, scale]);
+        self.draw(self.tools.canvas.path, VOID, &[path, paint]);
+        self.draw(self.tools.canvas.restore, VOID, &[]);
+    }
+
+    fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color) {
+        if self.result.is_err() || color.0 >> 24 == 0 || text.is_empty() {
+            return;
+        }
+        let length = self.load(text);
+        let shift = match align {
+            Align::Start => 0.0,
+            Align::Center => self.measure(length, kind) / 2.0,
+            Align::End => self.measure(length, kind),
+        };
+        let set_color = self.tools.set_color;
+        self.brush(kind);
+        let brush = if kind.medium { &mut self.tools.medium } else { &mut self.tools.regular };
+        match dip(self.env, set_color, brush, color) {
+            Ok(paint) => {
+                let letters = jvalue { l: self.tools.letters.as_raw() };
+                let (x, y) = (float(at.0 - shift), float(at.1 + kind.size * MIDDLE));
+                let arguments = [letters, jvalue { i: 0 }, jvalue { i: length }, x, y, paint];
+                self.draw(self.tools.canvas.text, VOID, &arguments);
+            }
+            Err(e) => self.result = Err(e),
+        }
+    }
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        let length = self.load(text);
+        self.measure(length, kind)
+    }
+
+    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let Rect { x, y, w, h } = rect;
+        self.draw(self.tools.canvas.save, ReturnType::Primitive(Primitive::Int), &[]);
+        let clip = self.tools.canvas.clip;
+        self.draw(clip, ReturnType::Primitive(Primitive::Boolean), &[x, y, x + w, y + h].map(float));
+        draw(self);
+        self.draw(self.tools.canvas.restore, VOID, &[]);
+    }
+}

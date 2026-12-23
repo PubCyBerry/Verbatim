@@ -140,6 +140,11 @@ impl View {
         data.keyboard = listener;
         if let Some(keyboard) = &data.keyboard {
             keyboard(Event::State(Box::new(data.state.clone())));
+            // 사전에 넣은 낱말은 손으로 칠 때도 제안한다.
+            data.lists
+                .iter()
+                .filter(|list| matches!(list, Event::Dictionary(_)))
+                .for_each(|list| keyboard(list.clone()));
         }
         self.changed.notify_all();
     }

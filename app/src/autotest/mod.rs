@@ -277,7 +277,7 @@ mod tests {
 
         // 음성 키보드로 새로 말하고 버린다. 앞의 글에는 단어 타임스탬프와 화자가 있다.
         say(controller, Sample::Ko10, false);
-        assert!(controller.listen_for_keyboard(true, Some(Playback::new(samples::pcm(Sample::En26), true))));
+        assert!(controller.listen_for_keyboard(true, Some(Playback::new(samples::pcm(Sample::En26), true))).is_some());
         assert_eq!(controller.view.read(|s| s.pending_finals), 1, "the first dictation is still being transcribed");
         controller.discard(Source::Keyboard);
         wait(controller);

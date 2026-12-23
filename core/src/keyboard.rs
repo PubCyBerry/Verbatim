@@ -1,11 +1,17 @@
 //! 다른 앱의 입력란에 말로 적는 음성 키보드.
 
+mod draw;
+mod moving;
+pub mod paint;
+pub mod scene;
+#[cfg(test)]
+mod scene_tests;
+pub mod spacing;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    state::{Engine, Segment, SegmentState, State},
-    text,
-};
+use self::spacing::{Around, Style};
+use crate::state::{Engine, Segment, SegmentState, State};
 
 /// 시스템에서 음성 키보드를 쓸 수 있는지 여부.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +72,7 @@ pub struct Field {
     pub phrase: bool,
     /// 여러 줄을 적을 수 있는지 여부.
     pub lines: bool,
+    pub style: Style,
 }
 
 impl Field {
@@ -80,6 +87,8 @@ impl Field {
         const PASSWORDS: [i32; 3] = [0x80, 0x90, 0xe0];
         // 주소(URI), 이메일, 목록을 거르는 말, 웹의 이메일.
         const ADDRESSES: [i32; 4] = [0x10, 0x20, 0xb0, 0xd0];
+        const URI: i32 = 0x10;
+        const EMAILS: [i32; 2] = [0x20, 0xd0];
         const NUMBER_PASSWORD: i32 = 0x10;
         // InputType.TYPE_TEXT_FLAG_MULTI_LINE
         const MULTI_LINE: i32 = 0x2_0000;
@@ -98,8 +107,48 @@ impl Field {
         let address = class == TEXT && ADDRESSES.contains(&variation);
         let short = class != TEXT || address || [GO, SEARCH].contains(&(ime_options & ACTION));
         let lines = class == TEXT && input_type & MULTI_LINE != 0;
-        Self { secret: password || ime_options & NO_LEARNING != 0, phrase: password || short, lines }
+        let style = match variation {
+            URI if class == TEXT => Style::Url,
+            kind if class == TEXT && EMAILS.contains(&kind) => Style::Email,
+            _ => Style::Prose,
+        };
+        Self { secret: password || ime_options & NO_LEARNING != 0, phrase: password || short, lines, style }
     }
+}
+
+/// 입력란을 구별하는 값. Android의 `EditorInfo`에서 읽는다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    pub package: String,
+    pub field_id: i32,
+    pub input_type: i32,
+    /// [`Field::secret`]. 같은 칸이라도 글을 남기면 안 되는 칸으로 바뀌면 다른 칸으로 본다.
+    pub secret: bool,
+}
+
+impl Site {
+    /// 받아쓰던 글을 다시 열린 칸에도 이어 넣을 수 있는지 여부. `again`은 앱이 같은 칸이라고 알렸는지 여부다.
+    ///
+    /// 웹페이지에서는 아이디 칸에서 비밀번호 칸으로 옮겨도 같은 칸이라고 알리므로 값도 비교한다.
+    pub fn stays(&self, next: &Self, again: bool) -> bool {
+        again && self == next
+    }
+}
+
+/// 입력란에서 읽는, 커서 앞의 글의 길이(UTF-16).
+pub const BEFORE: usize = 64;
+
+/// 다시 열린 입력란에서 커서 앞을 읽은 결과.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading<'a> {
+    /// 커서 앞의 글. [`BEFORE`]까지 읽는다.
+    Text(&'a str),
+    /// 읽을 수 없어 앱이 입력란을 열면서 알려 준 글로 대신한다. 밑줄 친 글은 그대로 있다.
+    Told(&'a str),
+    /// 앱이 답하지 않았다.
+    Failed,
+    /// 키보드의 화면만 새로 만들었고 입력란은 그대로다.
+    Untouched,
 }
 
 /// 입력란에 하는 일.
@@ -109,97 +158,330 @@ pub enum Edit {
     Commit(String),
     /// 아직 바뀔 수 있는 글을 이 글로 바꾼다.
     Compose(String),
+    /// 아직 바뀔 수 있는 글을 그대로 확정한다.
+    Settle,
+    /// 커서 앞에 이 글이 있으면 지운다.
+    Remove(String),
+    /// 밑줄이 풀린 이 글을 지우고 뒤의 것을 넣는다. 커서 앞에 이 글이 없으면 뒤의 것도 넣지 않는다. 넣으면 같은 말이 두 번 적힌다.
+    Retake(String),
 }
 
 /// 받아쓰기 한 번 동안 입력란에 넣는 글.
 ///
 /// 확정된 글은 넣고 나면 고치지 않는다. 아직 바뀔 수 있는 글은 입력란이 밑줄을 그어 보여 주고, 다음 글이 오면 바꾼다.
+/// 말한 글이 확정되기 전에 손으로 친 글은 말한 글의 뒤에서 함께 기다린다.
 #[derive(Debug, Default)]
 pub struct Typing {
-    /// 커서의 바로 앞에 있는 글자.
-    before: Option<char>,
+    /// 커서의 앞뒤에 있는 글.
+    around: Around,
+    /// 말해서 넣은 글의 바로 앞에 있는 글자. 글의 맨 앞이면 `None`.
+    origin: Option<char>,
     /// 글의 끝에 마침표를 적지 않을지 여부.
     phrase: bool,
-    /// 아직 넣지 않은 구간. 말한 순서대로.
+    style: Style,
+    /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
     /// 마지막으로 넣은 구간의 번호.
     last: Option<i32>,
-    /// 지금까지 넣은 확정된 글.
+    /// 커서 앞에 이어져 있는, 말해서 넣은 확정된 글.
     typed: String,
     composed: String,
+    /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
+    loose: bool,
 }
 
 #[derive(Debug)]
 struct Waiting {
-    id: i32,
+    /// 구간의 번호. 손으로 친 글이면 `None`.
+    id: Option<i32>,
     text: String,
     done: bool,
 }
 
+/// 말한 글의 끝에 모델이 적은 문장 부호. 손으로 친 문장 부호가 이것을 대신한다.
+const STOPS: [char; 4] = ['.', '?', '!', '。'];
+
+/// 말한 글의 바로 뒤에 붙여 적는 문장 부호인지 여부.
+fn is_mark(text: &str) -> bool {
+    matches!(text, "." | "," | "?" | "!" | "~" | "…" | ":")
+}
+
+/// 커서 앞의 글 `before`가 `shown`으로 끝나고, 그 앞의 글자도 `origin`인지 여부. 다른 칸의 글이 우연히 같은 글로 끝날 수 있다.
+fn is_after(before: &str, shown: &str, origin: Option<char>) -> bool {
+    let whole = before.encode_utf16().count() < BEFORE;
+    match before.strip_suffix(shown) {
+        Some(rest) => rest.chars().last() == origin || rest.is_empty() && !whole,
+        None => !whole && shown.ends_with(before),
+    }
+}
+
 impl Typing {
-    /// `before`는 입력란에서 커서의 바로 앞에 있는 글자.
-    pub fn new(before: Option<char>, field: Field) -> Self {
-        Self { before, phrase: field.phrase, ..Self::default() }
+    /// `around`는 입력란에서 커서의 앞뒤에 있는 글, `first`는 이번 받아쓰기의 첫 구간이 받을 번호다.
+    ///
+    /// 앞의 받아쓰기에서 말한 구간이 뒤늦게 확정되어도 넣지 않는다. 다른 입력란에 말한 글일 수 있다.
+    pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
+        let around = around.into();
+        let origin = around.before.chars().last();
+        let Field { phrase, style, .. } = field;
+        Self { around, origin, phrase, style, last: Some(first - 1), ..Self::default() }
+    }
+
+    /// 앱이 받아쓰던 칸을 다시 열었다. [`Site::stays`]일 때만 부른다. `next`는 다음에 열릴 구간의 번호다.
+    ///
+    /// 값이 모두 같은 다른 칸일 수도 있다. 넣은 글이 커서 앞에 그대로 있지 않으면 그때까지 말하던 구간은 더 넣지 않고, 다음에 말하는
+    /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
+    pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
+        (self.phrase, self.style) = (field.phrase, field.style);
+        let composed = self.composed.clone();
+        let (typed, origin) = (self.typed.clone(), self.origin);
+        let shown = format!("{typed}{composed}");
+        let edits = self.finish_hand();
+        match reading {
+            Reading::Untouched => edits,
+            Reading::Failed if shown.is_empty() => edits,
+            Reading::Text(before) | Reading::Told(before) if shown.is_empty() => {
+                self.follow(before);
+                edits
+            }
+            Reading::Told(before) if is_after(before, &shown, origin) => edits,
+            // 글을 넣을 때마다 입력란을 다시 여는 앱이 있어, 여기에서 고치면 끝없이 되풀이된다. 말한 글이 바뀔 때 고친다.
+            Reading::Text(before) if is_after(before, &shown, origin) => {
+                self.loose = !self.composed.is_empty();
+                if composed.is_empty() { Vec::new() } else { vec![Edit::Settle] }
+            }
+            // 앱이 다시 여는 사이에 보낸 글이 옛 입력란으로 가서 없어졌다. 말한 글이 바뀔 때 다시 넣는다.
+            Reading::Text(before) | Reading::Told(before) if !typed.is_empty() && is_after(before, &typed, origin) => {
+                self.composed.clear();
+                self.loose = false;
+                Vec::new()
+            }
+            Reading::Text(_) | Reading::Told(_) | Reading::Failed => {
+                self.last = self.last.max(Some(next - 1));
+                let before = if let Reading::Text(before) | Reading::Told(before) = reading { before } else { "" };
+                self.moved(before);
+                Vec::new()
+            }
+        }
     }
 
     /// 구간이 생겼거나 바뀌었다.
     pub fn update(&mut self, segment: &Segment) -> Vec<Edit> {
-        if self.last.is_some_and(|last| segment.id <= last) {
+        if !self.expects(segment.id) {
             return Vec::new();
         }
         let unheard = matches!(segment.state, SegmentState::Empty | SegmentState::Failed);
         let text = if unheard { "" } else { segment.text.trim() };
-        let waiting = Waiting { id: segment.id, text: text.to_owned(), done: !segment.pending() };
-        match self.waiting.iter_mut().find(|w| w.id == segment.id) {
+        // 소리가 나면 글이 없는 구간이 먼저 열리고, 말이 아니면 그대로 없어진다. 그때마다 손으로 조합하던 글을 끊지 않는다.
+        let silent = text.is_empty() && segment.state != SegmentState::Queued;
+        if silent && !self.shows(segment.id) {
+            return Vec::new();
+        }
+        let waiting = Waiting { id: Some(segment.id), text: text.to_owned(), done: !segment.pending() };
+        match self.waiting.iter_mut().find(|w| w.id == waiting.id) {
             Some(known) => *known = waiting,
-            None => self.waiting.push(waiting),
+            None => {
+                // 말한 순서대로 둔다. 아직 글이 없는 구간은 손으로 조합하는 글을 끊지 않도록 그 앞에 둔다.
+                let later = self.waiting.iter().position(|w| w.id.is_some_and(|id| id > segment.id));
+                let composing = self.waiting.last().is_some_and(|last| last.id.is_none() && !last.done);
+                let end = self.waiting.len();
+                let at = later.unwrap_or(if composing && text.is_empty() { end - 1 } else { end });
+                if at == end {
+                    // 조합하던 글을 그대로 두면 뒤에 말한 글이 확정되지 못한다.
+                    self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.done = true);
+                }
+                self.waiting.insert(at, waiting);
+            }
         }
         self.flush()
+    }
+
+    /// 이 구간의 글을 이미 받아 보여 주고 있는지 여부.
+    pub fn shows(&self, id: i32) -> bool {
+        self.waiting.iter().any(|w| w.id == Some(id))
+    }
+
+    /// 이 구간의 글을 아직 다 넣지 않았는지 여부. 확정한 뒤에도 단어 타임스탬프와 화자가 붙을 때마다 알림이 온다.
+    pub fn expects(&self, id: i32) -> bool {
+        self.last.is_none_or(|last| id > last)
     }
 
     /// 말소리가 아니어서 구간이 없어졌다.
     pub fn drop(&mut self, id: i32) -> Vec<Edit> {
-        self.waiting.retain(|w| w.id != id);
+        self.waiting.retain(|w| w.id != Some(id));
         self.flush()
     }
 
-    /// 이번에 말해서 넣은 확정된 글.
+    /// 손으로 친 이 글을 [`Self::hand`]로 넣어야 하는지 여부. 아니면 입력란에 바로 넣고 [`Self::moved`]를 부른다.
+    pub fn takes(&self, text: &str) -> bool {
+        self.speaks() || is_mark(text)
+    }
+
+    /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
+    pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        let first = self.waiting.is_empty();
+        let stop = self.typed.chars().last().filter(|last| matches!(last, '.' | '。'));
+        if let Some(stop) = stop.filter(|_| first && is_mark(text) && text != ".")
+            && self.around.before.ends_with(stop)
+        {
+            self.typed.pop();
+            self.around.before.pop();
+            edits.push(Edit::Remove(stop.to_string()));
+        }
+        self.waiting.pop_if(|last| last.id.is_none() && !last.done);
+        if !text.is_empty() {
+            self.waiting.push(Waiting { id: None, text: text.to_owned(), done });
+        }
+        edits.extend(self.flush());
+        edits
+    }
+
+    /// 손으로 조합하고 있는 글을 맡는다. 이 글은 이미 입력란에 밑줄 친 글로 있고, `around`는 그 글을 뺀 앞뒤의 글이다.
+    pub fn adopt(&mut self, text: &str, around: impl Into<Around>) {
+        self.moved(around);
+        self.waiting.push(Waiting { id: None, text: text.to_owned(), done: false });
+        text.clone_into(&mut self.composed);
+    }
+
+    /// 손으로 조합하던 글을 확정한다.
+    pub fn finish_hand(&mut self) -> Vec<Edit> {
+        self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.done = true);
+        self.flush()
+    }
+
+    /// 말한 글의 뒤에 손으로 친 글을 끝에서부터 UTF-16 단위로 `length`만큼 지운다. 길이가 글자의 중간이면 그 글자까지 지운다.
+    ///
+    /// 손으로 친 글이 더 짧으면 그것만 지운다. 자판의 로직은 아직 확정되지 않은 말한 글을 모르므로, 남은 길이는 다른 글의 길이다.
+    /// 마지막 글이 손으로 친 것이 아니면 `None`이고, 아무것도 바뀌지 않는다.
+    pub fn erase(&mut self, length: usize) -> Option<Vec<Edit>> {
+        self.waiting.last().filter(|last| last.id.is_none())?;
+        let mut erased = 0;
+        while erased < length
+            && let Some(last) = self.waiting.last_mut().filter(|last| last.id.is_none())
+        {
+            erased += last.text.pop().map_or(0, char::len_utf16);
+            if last.text.is_empty() {
+                self.waiting.pop();
+            }
+        }
+        Some(self.flush())
+    }
+
+    /// 기다리는 글을 지금 보이는 대로 확정한다. 그 구간의 최종 결과가 나중에 와도 넣지 않는다. 아직 글이 없던 구간의 결과는 넣는다.
+    pub fn settle(&mut self) -> Vec<Edit> {
+        let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
+        self.last = self.last.max(shown);
+        self.waiting.clear();
+        let text = std::mem::take(&mut self.composed);
+        let loose = std::mem::take(&mut self.loose);
+        if text.is_empty() {
+            return Vec::new();
+        }
+        self.around.push(&text);
+        self.typed += &text;
+        if loose { Vec::new() } else { vec![Edit::Commit(text)] }
+    }
+
+    /// 말해서 넣은 글을 입력란에서 모두 없앤다.
+    pub fn retract(self) -> Vec<Edit> {
+        let composed = match self.loose {
+            true => Edit::Retake(self.composed),
+            false => Edit::Compose(String::new()),
+        };
+        let waits = !self.waiting.is_empty();
+        waits.then_some(composed).into_iter().chain([Edit::Remove(self.typed)]).collect()
+    }
+
+    /// 입력란에 밑줄을 그어 보여 주는 글.
+    pub fn composed(&self) -> &str {
+        &self.composed
+    }
+
+    /// 확정되기를 기다리는 말한 글이 있는지 여부.
+    pub fn speaks(&self) -> bool {
+        self.waiting.iter().any(|w| w.id.is_some())
+    }
+
+    /// 커서의 앞뒤를 다시 읽었다. 기다리는 글은 그 사이에 넣는다.
+    pub fn follow(&mut self, around: impl Into<Around>) {
+        self.around = around.into();
+        self.origin = self.around.before.chars().last();
+        self.typed.clear();
+    }
+
+    /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
+    pub fn moved(&mut self, around: impl Into<Around>) {
+        self.around = around.into();
+        self.origin = self.around.before.chars().last();
+        self.waiting.clear();
+        self.typed.clear();
+        self.composed.clear();
+        self.loose = false;
+    }
+
+    /// 커서의 바로 앞에 이어져 있는, 이번에 말해서 넣은 확정된 글. 손으로 글을 치면 그 뒤에 말한 것만 남는다.
     pub fn typed(&self) -> &str {
         &self.typed
     }
 
-    /// 앞에서부터 확정된 구간을 넣고, 나머지는 아직 바뀔 수 있는 글로 둔다.
+    /// 앞에서부터 확정된 글을 넣고, 나머지는 아직 바뀔 수 있는 글로 둔다.
     fn flush(&mut self) -> Vec<Edit> {
+        let shown = self.composed.clone();
         let mut edits = Vec::new();
         let done = self.waiting.iter().take_while(|w| w.done).count();
-        for Waiting { id, text, .. } in self.waiting.drain(..done).collect::<Vec<_>>() {
-            self.last = Some(id);
-            let text = self.spaced(&text);
+        let mut around = self.around.clone();
+        let end = self.waiting.len();
+        let mut texts = Vec::new();
+        for (i, w) in self.waiting.iter().enumerate() {
+            let text = match w.id {
+                None => w.text.clone(),
+                Some(_) => {
+                    let marked = self.waiting.get(i + 1).is_some_and(|next| next.id.is_none() && is_mark(&next.text));
+                    let text = if marked { w.text.trim_end_matches(STOPS) } else { &w.text };
+                    self.fit(text, &around, w.done && i + 1 == end)
+                }
+            };
+            around.push(&text);
+            texts.push(text);
+        }
+        let rest = texts.split_off(done).concat();
+        for (w, text) in self.waiting.drain(..done).zip(texts) {
+            self.last = w.id.or(self.last);
             if let Some(last) = text.chars().last() {
-                self.before = Some(last);
+                self.around.push(&text);
                 self.composed.clear();
-                self.typed += &text;
+                if w.id.is_some() || is_mark(&text) {
+                    self.typed += &text;
+                } else {
+                    self.typed.clear();
+                    self.origin = Some(last);
+                }
                 edits.push(Edit::Commit(text));
             }
         }
-        let rest = text::join(self.waiting.iter().map(|w| w.text.as_str()));
-        let rest = self.spaced(&rest);
         if rest != self.composed {
             self.composed.clone_from(&rest);
             edits.push(Edit::Compose(rest));
         }
+        if self.loose && !edits.is_empty() {
+            let whole =
+                edits.iter().map(|edit| if let Edit::Commit(text) | Edit::Compose(text) = edit { text } else { "" });
+            // 글이 그대로면 입력란을 건드리지 않는다.
+            if whole.collect::<String>() == shown {
+                edits.clear();
+                self.loose = !self.composed.is_empty();
+            } else {
+                edits.insert(0, Edit::Retake(shown));
+                self.loose = false;
+            }
+        }
         edits
     }
 
-    /// 앞의 글과 이어지도록 띄운 글.
-    fn spaced(&self, text: &str) -> String {
+    /// 앞뒤의 글에 맞춘 글. `last`는 뒤에 이어지는 글이 커서 뒤의 글뿐이고 더 바뀌지 않는지 여부다.
+    fn fit(&self, text: &str, around: &Around, last: bool) -> String {
         let text = if self.phrase { text.trim_end_matches(['.', '。']) } else { text };
-        // 해시태그, 사용자 이름, 주소는 붙여 쓴다.
-        let attached = |before| matches!(before, '#' | '@' | '/');
-        match self.before {
-            Some(before) if !attached(before) && text::needs_space(before, text) => format!(" {text}"),
-            _ => text.to_owned(),
-        }
+        spacing::fit(text, &around.before, &around.after, self.style, last)
     }
 }
 
@@ -222,11 +504,11 @@ mod tests {
 
     use SegmentState::{Done, Empty, Listening, Queued};
 
-    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true };
+    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true, style: Style::Prose };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
-        let mut typing = Typing::new(None, SENTENCE);
+        let mut typing = Typing::new("", SENTENCE, 0);
         assert_eq!(typing.update(&segment(3, Listening, "")), []);
         assert_eq!(typing.update(&segment(3, Listening, "내일 세")), [compose("내일 세")]);
         // 같은 글이 다시 오면 입력란을 건드리지 않는다.
@@ -239,7 +521,7 @@ mod tests {
 
     #[test]
     fn segments_are_typed_in_the_order_they_were_spoken() {
-        let mut typing = Typing::new(Some('요'), SENTENCE);
+        let mut typing = Typing::new(Some('요'), SENTENCE, 0);
         typing.update(&segment(0, Queued, "하나"));
         assert_eq!(typing.update(&segment(1, Listening, "둘")), [compose(" 하나 둘")]);
         assert_eq!(typing.update(&segment(1, Done, "둘.")), [compose(" 하나 둘.")]);
@@ -248,7 +530,7 @@ mod tests {
 
     #[test]
     fn unheard_segments_leave_nothing() {
-        let mut typing = Typing::new(None, SENTENCE);
+        let mut typing = Typing::new("", SENTENCE, 0);
         typing.update(&segment(0, Listening, "음"));
         assert_eq!(typing.update(&segment(0, Empty, "")), [compose("")]);
         typing.update(&segment(1, Listening, "아"));
@@ -258,7 +540,7 @@ mod tests {
 
     #[test]
     fn text_is_spaced_like_the_text_before_it() {
-        let typed = |before: char, text: &str| Typing::new(Some(before), SENTENCE).update(&segment(0, Done, text));
+        let typed = |before: char, text: &str| Typing::new(Some(before), SENTENCE, 0).update(&segment(0, Done, text));
         assert_eq!(typed('.', "네."), [commit(" 네.")]);
         assert_eq!(typed(' ', "네."), [commit("네.")]);
         assert_eq!(typed('\n', "네."), [commit("네.")]);
@@ -268,8 +550,318 @@ mod tests {
     }
 
     #[test]
+    fn speech_inside_a_sentence_is_joined_when_it_is_final() {
+        let around = |before: &str, after: &str| Around { before: before.to_owned(), after: after.to_owned() };
+        let mut typing = Typing::new(around("오늘 ", "회의해요"), SENTENCE, 0);
+        assert_eq!(typing.update(&segment(0, Queued, "오후에.")), [compose("오후에")]);
+        assert_eq!(typing.update(&segment(1, Listening, "두 시")), [compose("오후에 두 시")]);
+        // 뒤에 말한 글이 더 있으면 뒤를 띄우지 않는다.
+        assert_eq!(typing.update(&segment(0, Done, "오후에.")), [commit("오후에"), compose(" 두 시")]);
+        assert_eq!(typing.update(&segment(1, Done, "두 시에.")), [commit(" 두 시에 ")]);
+        assert_eq!(typing.update(&segment(2, Done, "모여서.")), [commit("모여서 ")]);
+        // 지우면 붙인 공백도 함께 없어진다.
+        assert_eq!(typing.retract(), [Edit::Remove("오후에 두 시에 모여서 ".to_owned())]);
+    }
+
+    #[test]
+    fn a_silent_mark_leaves_nothing_and_a_full_width_stop_is_replaced() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        assert_eq!(typing.update(&segment(0, Done, ".")), []);
+        assert!(!typing.expects(0));
+        typing.update(&segment(1, Done, "はい。"));
+        assert_eq!(typing.hand("?", true), [Edit::Remove("。".to_owned()), commit("?")]);
+        assert_eq!(typing.typed(), "はい?");
+    }
+
+    #[test]
+    fn text_typed_by_hand_waits_behind_the_speech() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, "내일 봐요"));
+        assert_eq!(typing.hand("?", true), [compose("내일 봐요?")]);
+        assert_eq!(typing.hand("ㅎ", false), [compose("내일 봐요?ㅎ")]);
+        assert_eq!(typing.hand("하", false), [compose("내일 봐요?하")]);
+        // 모델이 적은 마침표 대신 손으로 친 물음표가 남는다.
+        let edits = typing.update(&segment(0, Done, "내일 봐요."));
+        assert_eq!(edits, [commit("내일 봐요"), commit("?"), compose("하")]);
+        assert_eq!(typing.hand("하", true), [commit("하")]);
+        assert_eq!((typing.typed(), typing.speaks()), ("", false));
+    }
+
+    #[test]
+    fn a_mark_typed_by_hand_replaces_the_full_stop_of_the_model() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "갈까요."));
+        assert_eq!(typing.hand("?", true), [Edit::Remove(".".to_owned()), commit("?")]);
+        assert_eq!(typing.hand("!", true), [commit("!")]);
+        assert_eq!(typing.typed(), "갈까요?!");
+        // 그 사이에 커서를 옮겼으면 앞의 글을 고치지 않는다.
+        typing.update(&segment(1, Done, "네."));
+        typing.moved(Some('.'));
+        assert_eq!(typing.hand("?", true), [commit("?")]);
+    }
+
+    #[test]
+    fn unfinished_hand_typing_does_not_hold_the_speech() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, "네"));
+        typing.hand("ㅠ", false);
+        assert_eq!(typing.update(&segment(1, Listening, "가요")), [compose("네ㅠ 가요")]);
+        assert_eq!(typing.update(&segment(0, Done, "네.")), [commit("네."), commit("ㅠ"), compose(" 가요")]);
+        assert_eq!(typing.update(&segment(1, Done, "가요.")), [commit(" 가요.")]);
+        assert_eq!(typing.composed(), "");
+    }
+
+    #[test]
+    fn erasing_counts_utf16_and_stops_at_the_speech() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, "내일 봐요"));
+        for text in ["가", "👍", "👨\u{200d}👩\u{200d}👧"] {
+            typing.hand(text, true);
+        }
+        assert_eq!(typing.erase(8), Some(vec![compose("내일 봐요가👍")]));
+        assert_eq!(typing.erase(2), Some(vec![compose("내일 봐요가")]));
+        // 낱말을 통째로 지우는 길이에는 말한 글을 모르는 자판이 센 다른 글이 들어 있다.
+        typing.hand("나", true);
+        assert_eq!(typing.erase(4), Some(vec![compose("내일 봐요")]));
+        assert_eq!(typing.erase(1), None);
+    }
+
+    #[test]
+    fn a_letter_being_composed_is_kept_when_the_field_is_reopened() {
+        let reopened = |reading, loose: bool| {
+            let mut typing = Typing::new(Some(' '), SENTENCE, 0);
+            typing.update(&segment(0, Queued, "네"));
+            typing.hand("하", false);
+            let edits = typing.reopen(SENTENCE, reading, 1);
+            let retake = loose.then(|| Edit::Retake("네하".to_owned()));
+            assert_eq!(typing.hand("ㄴ", false), Vec::from_iter(retake.into_iter().chain([compose("네하ㄴ")])));
+            edits
+        };
+        assert_eq!(reopened(Reading::Text("앞의 글 네하"), true), [Edit::Settle]);
+        assert_eq!(reopened(Reading::Told("앞의 글 네하"), false), []);
+        assert_eq!(reopened(Reading::Untouched, false), []);
+    }
+
+    #[test]
+    fn speech_does_not_follow_the_user_to_another_field() {
+        let id = Site { package: "browser".to_owned(), field_id: 7, input_type: 0x1, secret: false };
+        assert!(id.stays(&id.clone(), true) && !id.stays(&id.clone(), false));
+        // 웹페이지에서는 다른 칸도 같은 칸을 다시 연 것으로 알린다.
+        for next in [
+            Site { package: "mail".to_owned(), ..id.clone() },
+            Site { field_id: 8, ..id.clone() },
+            Site { input_type: 0xe1, ..id.clone() },
+            // 입력란은 그대로이고 앱이 기록하지 말라고만 바꿨다.
+            Site { secret: true, ..id.clone() },
+        ] {
+            assert!(!id.stays(&next, true), "{next:?}");
+        }
+        // 새 칸에서 다시 듣기 시작해도 앞의 칸에 말하던 구간은 들어가지 않는다.
+        let mut typing = Typing::new("", SENTENCE, 3);
+        for id in [0, 2] {
+            assert!(!typing.expects(id));
+            assert_eq!(typing.update(&segment(id, Done, "내 비밀번호")), []);
+        }
+        assert_eq!(typing.update(&segment(3, Done, "네.")), [commit("네.")]);
+    }
+
+    #[test]
+    fn a_field_without_our_text_gets_only_what_is_said_next() {
+        // 0번은 확정됐거나 보여 주고 있고, 1번은 열렸지만 글이 없다.
+        for state in [Done, Queued] {
+            for (reading, next) in [
+                (Reading::Text(""), "셋."),
+                (Reading::Text("다른 칸"), " 셋."),
+                (Reading::Text("동하나."), " 셋."),
+                (Reading::Failed, "셋."),
+            ] {
+                let mut typing = Typing::new("", SENTENCE, 0);
+                typing.update(&segment(0, state, "하나."));
+                typing.update(&segment(1, Listening, ""));
+                assert_eq!(typing.reopen(SENTENCE, reading, 2), [], "{reading:?}");
+                assert_eq!(typing.composed(), "");
+                assert_eq!(typing.update(&segment(0, Done, "하나.")), []);
+                assert_eq!(typing.update(&segment(1, Done, "둘.")), []);
+                assert_eq!(typing.update(&segment(2, Done, "셋.")), [commit(next)], "{reading:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn speech_goes_on_when_its_text_is_still_there() {
+        let mut typing = Typing::new(Some('요'), SENTENCE, 0);
+        typing.update(&segment(0, Done, "하나."));
+        assert_eq!(typing.reopen(SENTENCE, Reading::Text("봐요 하나."), 1), []);
+        assert_eq!(typing.typed(), " 하나.");
+        assert_eq!(typing.update(&segment(1, Done, "둘.")), [commit(" 둘.")]);
+        // 읽는 길이보다 길게 말했다.
+        let long = "가".repeat(100);
+        typing.update(&segment(2, Done, &long));
+        assert_eq!(typing.reopen(SENTENCE, Reading::Text(&"가".repeat(BEFORE)), 3), []);
+        assert!(typing.typed().ends_with(&long));
+        // 넣은 글이 없으면 말하던 글을 이어 넣고, 빈 칸의 맨 앞은 띄우지 않는다.
+        let mut typing = Typing::new(Some('요'), SENTENCE, 0);
+        typing.update(&segment(0, Listening, ""));
+        assert_eq!(typing.reopen(SENTENCE, Reading::Text(""), 1), []);
+        assert_eq!(typing.update(&segment(0, Done, "네.")), [commit("네.")]);
+    }
+
+    #[test]
+    fn speech_keeps_its_order_around_a_letter_being_composed() {
+        // 자판이 입력란에서 바로 조합하던 글을 맡는다.
+        let mut typing = Typing::new("", SENTENCE, 5);
+        typing.adopt("ㅎ", Some(' '));
+        assert_eq!(typing.update(&segment(5, Queued, "")), []);
+        assert_eq!(typing.hand("하", false), [compose("하")]);
+        assert_eq!(typing.update(&segment(5, Done, "하나.")), [commit("하나."), compose("하")]);
+        // 뒤의 구간이 먼저 보여도 말한 순서대로 넣는다.
+        let mut typing = Typing::new("", SENTENCE, 5);
+        assert_eq!(typing.update(&segment(6, Listening, "둘")), [compose("둘")]);
+        assert_eq!(typing.update(&segment(5, Done, "하나.")), [commit("하나."), compose(" 둘")]);
+        assert_eq!(typing.update(&segment(6, Done, "둘.")), [commit(" 둘.")]);
+    }
+
+    /// 글이 바뀔 때마다 스스로 글을 다시 넣어 입력란을 다시 여는 앱.
+    #[derive(Default)]
+    struct Restless {
+        text: String,
+        /// 밑줄 친 글의 길이.
+        underlined: usize,
+        reopened: usize,
+    }
+
+    impl Restless {
+        fn apply(&mut self, edits: Vec<Edit>) -> bool {
+            let before = self.text.clone();
+            for edit in edits {
+                let (text, underlined) = match edit {
+                    Edit::Commit(text) => (text, false),
+                    Edit::Compose(text) => (text, true),
+                    Edit::Settle => {
+                        self.underlined = 0;
+                        continue;
+                    }
+                    Edit::Remove(text) | Edit::Retake(text) => {
+                        assert_eq!(self.underlined, 0);
+                        self.text.truncate(self.text.strip_suffix(&text).expect("the text is there").len());
+                        continue;
+                    }
+                };
+                self.text.truncate(self.text.len() - self.underlined);
+                self.text += &text;
+                self.underlined = if underlined { text.len() } else { 0 };
+            }
+            self.text != before
+        }
+
+        fn write(&mut self, typing: &mut Typing, edits: Vec<Edit>) {
+            let mut changed = self.apply(edits);
+            while changed {
+                self.reopened += 1;
+                assert!(self.reopened < 20, "the field is reopened forever");
+                self.underlined = 0;
+                let text = self.text.clone();
+                let edits = typing.reopen(SENTENCE, Reading::Text(&text), 9);
+                changed = self.apply(edits);
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_that_reopens_on_every_change_is_changed_once_for_each_result() {
+        let (mut app, mut typing) = (Restless::default(), Typing::new("", SENTENCE, 0));
+        for (i, (state, text)) in
+            [(Listening, "내일"), (Listening, "내일 봐"), (Queued, "내일 봐"), (Done, "내일 봐요.")]
+                .into_iter()
+                .enumerate()
+        {
+            let edits = typing.update(&segment(0, state, text));
+            app.write(&mut typing, edits);
+            assert_eq!((app.text.as_str(), app.reopened), (text, [1, 2, 2, 3][i]));
+        }
+        // 최종 결과가 보여 준 글과 같으면 다시 넣지 않는다.
+        for (state, reopened) in [(Queued, 4), (Done, 4)] {
+            let edits = typing.update(&segment(1, state, "네."));
+            app.write(&mut typing, edits);
+            assert_eq!((app.text.as_str(), app.reopened), ("내일 봐요. 네.", reopened));
+        }
+        assert_eq!((typing.typed(), typing.composed()), ("내일 봐요. 네.", ""));
+        // 말한 글의 뒤에 친 글도 한 번만 고치고, 지우면 말한 글이 모두 없어진다.
+        let edits = typing.update(&segment(2, Queued, "가요"));
+        app.write(&mut typing, edits);
+        let edits = typing.hand("?", true);
+        app.write(&mut typing, edits);
+        assert_eq!((app.text.as_str(), app.reopened), ("내일 봐요. 네. 가요?", 6));
+        app.apply(typing.retract());
+        assert_eq!(app.text, "");
+    }
+
+    #[test]
+    fn underlined_text_lost_by_the_app_is_typed_with_the_next_result() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "하나."));
+        typing.update(&segment(1, Queued, "둘"));
+        assert_eq!(typing.reopen(SENTENCE, Reading::Text("하나."), 2), []);
+        assert_eq!(typing.update(&segment(1, Done, "둘.")), [commit(" 둘.")]);
+    }
+
+    #[test]
+    fn a_sentence_not_shown_yet_survives_erasing() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, ""));
+        assert_eq!((typing.erase(1), typing.settle()), (None, Vec::new()));
+        assert_eq!(typing.update(&segment(0, Done, "좋아요.")), [commit("좋아요.")]);
+    }
+
+    #[test]
+    fn noise_does_not_touch_what_is_being_composed() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        assert_eq!(typing.update(&segment(0, Listening, "")), []);
+        assert!(!typing.speaks());
+        assert_eq!(typing.drop(0), []);
+        assert_eq!(typing.update(&segment(1, Empty, "")), []);
+        // 말이 끝난 구간은 글이 없어도 자리를 지켜, 그 뒤에 친 글이 앞서지 않는다.
+        typing.update(&segment(2, Queued, ""));
+        typing.hand("ㅎ", true);
+        assert_eq!(typing.update(&segment(2, Done, "네.")), [commit("네."), commit("ㅎ")]);
+        // 조합하던 자모를 다 지우면 빈 글을 남기지 않는다.
+        typing.update(&segment(3, Queued, "가요"));
+        typing.hand("ㅋ", false);
+        assert_eq!(typing.hand("", false), [compose(" 가요")]);
+        assert_eq!(typing.erase(1), None);
+    }
+
+    #[test]
+    fn taking_back_leaves_what_was_typed_by_hand() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "네."));
+        assert!(typing.takes("?") && !typing.takes("h"));
+        assert_eq!(typing.typed(), "네.");
+        typing.update(&segment(1, Queued, "가요"));
+        assert!(typing.takes("h"));
+        typing.hand("hi", true);
+        typing.update(&segment(1, Done, "가요."));
+        assert_eq!(typing.typed(), "");
+        typing.update(&segment(2, Done, "그래요."));
+        assert_eq!(typing.typed(), " 그래요.");
+    }
+
+    #[test]
+    fn erasing_speech_keeps_what_is_shown() {
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Queued, "내일 봐"));
+        typing.hand("ㅋㅋ", true);
+        assert_eq!(typing.erase(1), Some(vec![compose("내일 봐ㅋ")]));
+        assert_eq!(typing.erase(1), Some(vec![compose("내일 봐")]));
+        assert_eq!(typing.erase(1), None);
+        assert_eq!(typing.settle(), [commit("내일 봐")]);
+        assert_eq!(typing.update(&segment(0, Done, "내일 봐요.")), []);
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+    }
+
+    #[test]
     fn a_search_word_has_no_full_stop() {
-        let mut typing = Typing::new(None, Field { phrase: true, ..SENTENCE });
+        let mut typing = Typing::new("", Field { phrase: true, ..SENTENCE }, 0);
         assert_eq!(typing.update(&segment(0, Done, "강남역 맛집.")), [commit("강남역 맛집")]);
         assert_eq!(typing.update(&segment(1, Done, "주차 되나요?")), [commit(" 주차 되나요?")]);
     }

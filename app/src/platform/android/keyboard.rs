@@ -1,61 +1,53 @@
-//! 다른 앱의 입력란에 말로 적는 음성 키보드.
+//! 다른 앱의 입력란에 말하거나 쳐서 적는 음성 키보드.
 //!
 //! 사용자가 입력란을 누르면 시스템이 이 서비스에 키보드의 화면을 요청한다. 화면은 입력란을 누를 때마다 바로 나타나야 하므로 WebView가
-//! 아니라 View로 만든다(`app/android/res/layout/keyboard.xml`). 클래스 파일은 xtask가 만들고(xtask/src/class.rs), 메서드는
-//! 이 파일의 함수다. View와 입력란은 모두 메인 스레드에서만 다룬다.
+//! 아니라 View 하나에 직접 그린다. 무엇을 그리고 누르면 무엇을 할지는 [`Scene`]이 정하고, 이 파일은 그 결과를 입력란과 앱에
+//! 옮긴다. 클래스 파일은 xtask가 만들고(xtask/src/class.rs), 메서드는 이 파일과 `keyboard/view.rs`의 함수다. View와 입력란은
+//! 모두 메인 스레드에서만 다룬다.
+
+mod pen;
+mod view;
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, VecDeque},
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
     JNIEnv,
-    errors::{Error, Result as JniResult},
+    errors::Result as JniResult,
     objects::{GlobalRef, JObject, JString, JValue},
     sys::{jboolean, jint},
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
-    fmt,
-    ipc::{Event, Level},
-    keyboard::{Edit, Face, Field, Setup, Typing},
+    ipc::Event,
+    keyboard::{
+        BEFORE, Edit, Face, Field, Reading, Setup, Site, Typing,
+        scene::{Enter, Order, Scene, Shape},
+        spacing::{AFTER, Around},
+    },
+    keys::{Action, Cursor, Editor},
     record::Source,
     settings::Change,
-    state::State,
+    state::{Segment, SegmentState, State},
 };
 use verbatim_engine::error;
 
+use self::view::View;
 use super::{
-    APP, App, Permission, allowed, call_parent, describe, load_class, resource, service, system_service, to_text,
+    APP, App, Permission, allowed, api_level, call_parent, describe, load_class, service, system_service, to_text,
 };
-use crate::{audio::Playback, controller};
+use crate::{audio::Playback, controller, prefs};
 
 const SERVICE: &str = "android/inputmethodservice/InputMethodService";
+const PACKAGE: &str = "dev.verbatim.demo";
 const CLASS: &str = "dev.verbatim.demo.VoiceKeyboard";
 
-/// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다.
-const HOLD: Duration = Duration::from_millis(400);
-
-/// 지우기를 누르고 있을 때 되풀이하기 시작하는 시간과 되풀이하는 간격(ms).
-const REPEAT_AFTER: i64 = 400;
-const REPEAT_EVERY: i64 = 55;
-
-/// 알림을 보여 주는 시간(ms).
-const NOTICE: i64 = 4000;
-
-/// 파형의 막대 수.
-const BARS: usize = 22;
-
-/// 막대의 높이가 0이 되는 입력의 크기(dB)와 1이 되는 크기.
-const QUIET_DB: f32 = -56.0;
-const LOUD_DB: f32 = -14.0;
-
-/// 언어 목록에 있는 버튼의 번호. 여기에 목록의 순서를 더한다. resource의 번호(0x7f로 시작)와 겹치지 않는다.
-const LANGUAGE_ID: i32 = 1000;
-const LANGUAGES_PER_ROW: usize = 3;
+/// 마지막에 음성 판을 썼는지 여부를 적는 파일. 앱 내부 저장소에 둔다.
+const VOICE: &str = "keyboard-voice.json";
 
 thread_local! {
     /// 열려 있는 키보드. 메인 스레드에만 있다.
@@ -64,27 +56,40 @@ thread_local! {
 
 struct Keyboard {
     service: GlobalRef,
-    views: Views,
+    view: View,
+    scene: Scene,
+    shape: Shape,
+    /// 앱 내부 저장소.
+    folder: PathBuf,
+    /// 마지막에 음성 판을 썼는지 여부.
+    voice: bool,
+    sdk: i32,
     /// 지금 적는 입력란.
     field: Field,
+    site: Site,
+    /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
+    action: Option<i32>,
+    /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
+    ours: bool,
+    /// 마지막으로 넣은 글의 끝 글자. 입력란을 읽을 수 없을 때 쓴다.
+    tail: Cell<Option<char>>,
     /// 지금 받아쓰는 글. 입력란이 바뀌면 더 넣지 않는다.
     typing: Option<Typing>,
-    face: Option<Face>,
-    levels: VecDeque<f32>,
-    /// 마이크 버튼을 눌러 받아쓰기를 시작한 때.
-    pressed: Option<Instant>,
-    /// 누르기 시작할 때 이미 처리한 버튼의 click을 무시한다.
-    handled: bool,
-    /// 지우기 버튼을 누를 때마다 바뀌는 번호. 되풀이하던 것을 멈추는 데 쓴다.
-    erasing: u32,
-    /// 알림을 띄울 때마다 바뀌는 번호.
-    notice: u32,
+    /// 손으로 조합하고 있는 글.
+    composing: String,
+    /// 손으로 치거나 커서를 옮겨서, 받아쓴 글을 이을 자리를 다시 읽어야 하는지 여부.
+    stale: bool,
+    /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
+    renewed: bool,
+    /// 시스템이 키보드를 닫았는지 여부. 닫혀 있는 동안에는 깨어나지 않는다.
+    closed: bool,
+    /// [`Scene::tick`]을 부르기로 한 시각.
+    armed: Option<u64>,
 }
 
 /// 시스템의 `Handler`로 메인 스레드에 일을 넘긴다.
 struct Main {
     handler: GlobalRef,
-    listener: GlobalRef,
 }
 
 static MAIN: OnceLock<Main> = OnceLock::new();
@@ -94,21 +99,21 @@ type Task = Box<dyn FnOnce(&mut JNIEnv) -> JniResult<()> + Send>;
 /// 메인 스레드가 아직 하지 않은 일과 다음 일의 번호.
 static TASKS: Mutex<(i32, Option<HashMap<i32, Task>>)> = Mutex::new((0, None));
 
-fn main(env: &mut JNIEnv, context: &JObject) -> JniResult<&'static Main> {
-    if let Some(main) = MAIN.get() {
-        return Ok(main);
+fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
+    if MAIN.get().is_some() {
+        return Ok(());
     }
-    let class = load_class(env, context, "dev.verbatim.demo.KeyListener")?;
-    let listener = env.new_object(class, "()V", &[])?;
+    let class = load_class(env, context, "dev.verbatim.demo.KeyTasks")?;
+    let callback = env.new_object(class, "()V", &[])?;
     let looper = env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
     let signature = "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V";
-    let handler = env.new_object("android/os/Handler", signature, &[(&looper).into(), (&listener).into()])?;
-    let main = Main { handler: env.new_global_ref(handler)?, listener: env.new_global_ref(listener)? };
-    Ok(MAIN.get_or_init(|| main))
+    let handler = env.new_object("android/os/Handler", signature, &[(&looper).into(), (&callback).into()])?;
+    let _ = MAIN.set(Main { handler: env.new_global_ref(handler)? });
+    Ok(())
 }
 
 /// `delay_ms` 뒤에 메인 스레드에서 실행한다. 늦추지 않은 일은 넘긴 순서대로 실행된다.
-fn post(delay_ms: i64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) {
+fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) {
     let Some(main) = MAIN.get() else { return };
     let mut tasks = TASKS.lock().unwrap();
     tasks.0 = tasks.0.wrapping_add(1);
@@ -116,7 +121,7 @@ fn post(delay_ms: i64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 
     tasks.1.get_or_insert_default().insert(what, Box::new(task));
     drop(tasks);
     let sent = super::with_env(|env, _| {
-        let arguments = [JValue::Int(what), JValue::Long(delay_ms)];
+        let arguments = [JValue::Int(what), JValue::Long(delay_ms as i64)];
         env.call_method(&main.handler, "sendEmptyMessageDelayed", "(IJ)Z", &arguments).map(drop)
     });
     if let Err(e) = sent {
@@ -126,206 +131,91 @@ fn post(delay_ms: i64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 
 
 /// 열려 있는 키보드로 `run`을 실행한다.
 fn with_keyboard(env: &mut JNIEnv, run: impl FnOnce(&mut Keyboard, &mut JNIEnv) -> JniResult<()>) {
-    let result = KEYBOARD.with_borrow_mut(|keyboard| keyboard.as_mut().map(|keyboard| run(keyboard, env)));
-    if let Some(Err(e)) = result {
+    let result = KEYBOARD.with(|keyboard| match keyboard.try_borrow_mut() {
+        Ok(mut keyboard) => keyboard.as_mut().map_or(Ok(()), |keyboard| run(keyboard, env)),
+        // 키보드가 부른 시스템의 함수가 다시 키보드를 불렀다.
+        Err(_) => {
+            error!("Verbatim", "keyboard: called while busy");
+            Ok(())
+        }
+    });
+    if let Err(e) = result {
         error!("Verbatim", "keyboard: {}", describe(env, e));
     }
+    view::report(env);
 }
 
-/// 화면의 부품. 이름은 layout의 `id`에서 `keyboard_`를 뺀 것이다.
-struct Views {
-    root: GlobalRef,
-    content: Part,
-    status: Part,
-    language: Part,
-    main: Part,
-    pill: Part,
-    mic: Part,
-    discard: Part,
-    wave: Part,
-    time: Part,
-    done: Part,
-    busy: Part,
-    message: Part,
-    switch: Part,
-    space: Part,
-    delete: Part,
-    enter: Part,
-    languages: Part,
-    bars: Vec<GlobalRef>,
+/// 열려 있는 키보드에서 읽는다. 키보드가 다른 일을 하는 중이면 `None`이다.
+fn peek<T>(read: impl FnOnce(&Keyboard) -> T) -> Option<T> {
+    KEYBOARD.with(|keyboard| keyboard.try_borrow().ok()?.as_ref().map(read))
 }
 
-struct Part {
-    id: i32,
-    view: GlobalRef,
-}
-
-impl Views {
-    fn inflate(env: &mut JNIEnv, service: &JObject, listener: &GlobalRef) -> JniResult<Self> {
-        let layout = resource(env, service, "layout", "keyboard")?;
-        let inflater = env.call_method(service, "getLayoutInflater", "()Landroid/view/LayoutInflater;", &[])?.l()?;
-        let signature = "(ILandroid/view/ViewGroup;)Landroid/view/View;";
-        let none = JObject::null();
-        let root = env.call_method(&inflater, "inflate", signature, &[JValue::Int(layout), (&none).into()])?.l()?;
-        let mut part = |name: &str| -> JniResult<Part> {
-            let id = resource(env, service, "id", &format!("keyboard_{name}"))?;
-            let view = env.call_method(&root, "findViewById", "(I)Landroid/view/View;", &[JValue::Int(id)])?.l()?;
-            Ok(Part { id, view: env.new_global_ref(view)? })
-        };
-        let mut views = Self {
-            content: part("content")?,
-            status: part("status")?,
-            language: part("language")?,
-            main: part("main")?,
-            pill: part("pill")?,
-            mic: part("mic")?,
-            discard: part("discard")?,
-            wave: part("wave")?,
-            time: part("time")?,
-            done: part("done")?,
-            busy: part("busy")?,
-            message: part("message")?,
-            switch: part("switch")?,
-            space: part("space")?,
-            delete: part("delete")?,
-            enter: part("enter")?,
-            languages: part("languages")?,
-            bars: Vec::new(),
-            root: env.new_global_ref(&root)?,
-        };
-        let Views { language, pill, discard, done, switch, space, delete, enter, .. } = &views;
-        for part in [language, pill, discard, done, switch, space, delete, enter] {
-            listen(env, &part.view, "setOnClickListener", "OnClickListener", listener)?;
-        }
-        for part in [pill, delete] {
-            listen(env, &part.view, "setOnTouchListener", "OnTouchListener", listener)?;
-        }
-        views.bars = views.add_bars(env, service)?;
-        views.add_languages(env, service, &root, listener)?;
-        Ok(views)
-    }
-
-    /// 파형의 막대. 높이는 `setScaleY`로만 바꿔 다시 배치하지 않는다.
-    fn add_bars(&self, env: &mut JNIEnv, service: &JObject) -> JniResult<Vec<GlobalRef>> {
-        let drawable = resource(env, service, "drawable", "keyboard_bar")?;
-        let (width, height, gap) = (dp(env, service, 3.0)?, dp(env, service, 32.0)?, dp(env, service, 3.0)?);
-        let mut bars = Vec::new();
-        for _ in 0..BARS {
-            let bar = env.with_local_frame_returning_local(8, |env| {
-                let bar = env.new_object("android/view/View", "(Landroid/content/Context;)V", &[service.into()])?;
-                call(env, &bar, "setBackgroundResource", "(I)V", &[JValue::Int(drawable)])?;
-                let size = [JValue::Int(width), JValue::Int(height)];
-                let layout = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", &size)?;
-                call(env, &layout, "setMarginStart", "(I)V", &[JValue::Int(gap)])?;
-                let signature = "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V";
-                call(env, &self.wave.view, "addView", signature, &[(&bar).into(), (&layout).into()])?;
-                Ok::<_, Error>(bar)
-            })?;
-            bars.push(env.new_global_ref(bar)?);
-        }
-        Ok(bars)
-    }
-
-    /// 언어를 고르는 버튼.
-    fn add_languages(
-        &self,
-        env: &mut JNIEnv,
-        service: &JObject,
-        root: &JObject,
-        listener: &GlobalRef,
-    ) -> JniResult<()> {
-        // Gravity.CENTER, LayoutParams.MATCH_PARENT
-        const CENTER: i32 = 17;
-        const FULL: i32 = -1;
-        let id = resource(env, service, "id", "keyboard_language_list")?;
-        let list = env.call_method(root, "findViewById", "(I)Landroid/view/View;", &[JValue::Int(id)])?.l()?;
-        let drawable = resource(env, service, "drawable", "keyboard_key")?;
-        let ink = color(env, service, "keyboard_ink")?;
-        let (height, gap) = (dp(env, service, 40.0)?, dp(env, service, 8.0)?);
-        let add = "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V";
-        for (row_index, languages) in LANGUAGES.chunks(LANGUAGES_PER_ROW).enumerate() {
-            env.with_local_frame(32, |env| {
-                let row =
-                    env.new_object("android/widget/LinearLayout", "(Landroid/content/Context;)V", &[service.into()])?;
-                for column in 0..LANGUAGES_PER_ROW {
-                    let button =
-                        env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[service.into()])?;
-                    let arguments = [JValue::Int(0), JValue::Int(height), JValue::Float(1.0)];
-                    let layout = env.new_object("android/widget/LinearLayout$LayoutParams", "(IIF)V", &arguments)?;
-                    if column > 0 {
-                        call(env, &layout, "setMarginStart", "(I)V", &[JValue::Int(gap)])?;
-                    }
-                    call(env, &row, "addView", add, &[(&button).into(), (&layout).into()])?;
-                    // 마지막 줄의 남는 자리는 비워 둔다.
-                    let Some(language) = languages.get(column) else { continue };
-                    let number = row_index * LANGUAGES_PER_ROW + column;
-                    call(env, &button, "setId", "(I)V", &[JValue::Int(LANGUAGE_ID + number as i32)])?;
-                    call(env, &button, "setBackgroundResource", "(I)V", &[JValue::Int(drawable)])?;
-                    call(env, &button, "setGravity", "(I)V", &[JValue::Int(CENTER)])?;
-                    call(env, &button, "setTextColor", "(I)V", &[JValue::Int(ink)])?;
-                    call(env, &button, "setTextSize", "(F)V", &[JValue::Float(14.0)])?;
-                    set_text(env, &button, language.label)?;
-                    listen(env, &button, "setOnClickListener", "OnClickListener", listener)?;
-                }
-                let size = [JValue::Int(FULL), JValue::Int(height)];
-                let layout = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", &size)?;
-                let margins = [JValue::Int(0), JValue::Int(0), JValue::Int(0), JValue::Int(gap)];
-                call(env, &layout, "setMargins", "(IIII)V", &margins)?;
-                call(env, &list, "addView", add, &[(&row).into(), (&layout).into()])
-            })?;
-        }
-        Ok(())
-    }
+/// 손가락의 움직임과 화면에 쓰는 시계(ms). `SystemClock.uptimeMillis()`와 같다.
+fn uptime() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: now는 쓸 수 있는 변수다.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000
 }
 
 fn call(env: &mut JNIEnv, object: &JObject, name: &str, form: &str, arguments: &[JValue]) -> JniResult<()> {
     env.call_method(object, name, form, arguments).map(drop)
 }
 
-fn listen(env: &mut JNIEnv, view: &JObject, method: &str, kind: &str, listener: &GlobalRef) -> JniResult<()> {
-    call(env, view, method, &format!("(Landroid/view/View${kind};)V"), &[listener.into()])
-}
-
-fn set_text(env: &mut JNIEnv, view: &JObject, text: &str) -> JniResult<()> {
-    let text = env.new_string(text)?;
-    call(env, view, "setText", "(Ljava/lang/CharSequence;)V", &[(&text).into()])
-}
-
-/// 보이지 않으면 자리도 차지하지 않는다.
-fn show_when(env: &mut JNIEnv, part: &Part, visible: bool) -> JniResult<()> {
-    // View.VISIBLE, View.GONE
-    call(env, &part.view, "setVisibility", "(I)V", &[JValue::Int(if visible { 0 } else { 8 })])
-}
-
-fn color(env: &mut JNIEnv, context: &JObject, name: &str) -> JniResult<i32> {
-    let id = resource(env, context, "color", name)?;
-    env.call_method(context, "getColor", "(I)I", &[JValue::Int(id)])?.i()
-}
-
-fn dp(env: &mut JNIEnv, context: &JObject, value: f32) -> JniResult<i32> {
-    let resources = env.call_method(context, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
-    Ok((value * env.get_field(&metrics, "density", "F")?.f()?).round() as i32)
+/// 넣으면 받아쓴 글과 순서를 맞춰야 하는, 손으로 친 글인지 여부.
+fn text_of(action: &Action) -> Option<(&str, bool)> {
+    match action {
+        Action::Commit(text) => Some((text, true)),
+        Action::Compose(text) => Some((text, false)),
+        _ => None,
+    }
 }
 
 impl Keyboard {
     fn open(env: &mut JNIEnv, service: &JObject) -> JniResult<Self> {
-        let main = main(env, service)?;
-        let views = Views::inflate(env, service, &main.listener)?;
-        super::insets::watch(env, service, &views.root)?;
+        prepare_main(env, service)?;
+        let folder = super::dirs().files;
+        let (shape, dark) = view::read_shape(env, service)?;
+        let mut scene = Scene::new(controller().learned());
+        scene.resize(shape);
+        scene.set_theme(dark);
+        view::match_bar(env, service, dark)?;
         Ok(Self {
             service: env.new_global_ref(service)?,
-            views,
+            view: View::new(env, service)?,
+            scene,
+            shape,
+            voice: prefs::read(&folder.join(VOICE)).unwrap_or(true),
+            folder,
+            sdk: api_level(),
             field: Field::default(),
+            site: Site::default(),
+            action: None,
+            ours: false,
+            tail: Cell::new(None),
             typing: None,
-            face: None,
-            levels: VecDeque::from([0.0; BARS]),
-            pressed: None,
-            handled: false,
-            erasing: 0,
-            notice: 0,
+            composing: String::new(),
+            stale: false,
+            renewed: false,
+            closed: true,
+            armed: None,
         })
     }
+
+    /// 화면의 방향이나 모드가 바뀌기 전의 키보드를 이어받는다. 받아쓰던 글은 같은 입력란에 이어 넣는다.
+    fn succeed(&mut self, env: &mut JNIEnv, last: Self) -> JniResult<()> {
+        self.scene.set_face(last.scene.face().clone(), 0);
+        self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
+        (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
+        (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
+        Ok(())
+    }
+
+    fn keep_screen_on(&self, env: &mut JNIEnv, on: bool) -> JniResult<()> {
+        call(env, &self.view.view, "setKeepScreenOn", "(Z)V", &[JValue::Bool(on.into())])
+    }
+
+    // 입력란 ------------------------------------------------------------------
 
     fn connection<'a>(&self, env: &mut JNIEnv<'a>) -> JniResult<Option<JObject<'a>>> {
         let signature = "()Landroid/view/inputmethod/InputConnection;";
@@ -333,261 +223,403 @@ impl Keyboard {
         Ok((!connection.is_null()).then_some(connection))
     }
 
-    /// 커서 앞의 글. UTF-16 단위로 `length`까지 읽는다.
-    fn text_before(&self, env: &mut JNIEnv, length: usize) -> JniResult<String> {
-        let Some(connection) = self.connection(env)? else { return Ok(String::new()) };
-        let arguments = [JValue::Int(length as i32), JValue::Int(0)];
-        let signature = "(II)Ljava/lang/CharSequence;";
-        let text = env.call_method(&connection, "getTextBeforeCursor", signature, &arguments)?.l()?;
-        if text.is_null() { Ok(String::new()) } else { to_text(env, &text) }
+    /// 커서 앞의 글. UTF-16 단위로 `length`까지 읽는다. 읽을 수 없으면 `None`.
+    fn text_before(&self, env: &mut JNIEnv, length: usize) -> JniResult<Option<String>> {
+        self.text_near(env, "getTextBeforeCursor", length)
     }
 
-    fn type_text(&self, env: &mut JNIEnv, edits: Vec<Edit>) -> JniResult<()> {
-        let Some(connection) = self.connection(env)?.filter(|_| !edits.is_empty()) else { return Ok(()) };
+    fn text_near(&self, env: &mut JNIEnv, method: &str, length: usize) -> JniResult<Option<String>> {
+        let Some(connection) = self.connection(env)?.filter(|_| !self.ours) else { return Ok(None) };
+        let arguments = [JValue::Int(length as i32), JValue::Int(0)];
+        let text = env.call_method(&connection, method, "(II)Ljava/lang/CharSequence;", &arguments)?.l()?;
+        if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
+    }
+
+    /// 커서 앞의 글이 `text`인지 여부. 읽을 수 없으면 아닌 것으로 본다. 다른 글을 지우는 것보다 남겨 두는 편이 낫다.
+    fn is_before(&self, env: &mut JNIEnv, text: &str) -> JniResult<bool> {
+        Ok(self.text_before(env, text.encode_utf16().count())?.is_some_and(|before| before == text))
+    }
+
+    /// 커서의 앞뒤에 있는 글. 읽지 못하면 마지막으로 넣은 글자만 안다.
+    fn around(&self, env: &mut JNIEnv) -> JniResult<Around> {
+        let Some(before) = self.text_before(env, BEFORE)? else { return Ok(self.tail.get().into()) };
+        let after = self.text_near(env, "getTextAfterCursor", AFTER)?.unwrap_or_default();
+        Ok(Around { before, after })
+    }
+
+    fn put(&self, env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {
+        if let Some(last) = text.chars().last() {
+            self.tail.set(Some(last));
+        }
+        let text = env.new_string(text)?;
+        call(env, connection, method, "(Ljava/lang/CharSequence;I)Z", &[(&text).into(), JValue::Int(1)])
+    }
+
+    fn remove_before(&self, env: &mut JNIEnv, connection: &JObject, length: usize) -> JniResult<()> {
+        call(env, connection, "deleteSurroundingText", "(II)Z", &[JValue::Int(length as i32), JValue::Int(0)])
+    }
+
+    /// 받아쓴 글을 넣는다. 확정된 글이 있으면 true.
+    fn write(&mut self, env: &mut JNIEnv, edits: Vec<Edit>) -> JniResult<bool> {
+        let Some(connection) = self.connection(env)?.filter(|_| !edits.is_empty()) else { return Ok(false) };
+        let committed = edits.iter().any(|edit| matches!(edit, Edit::Commit(_)));
         call(env, &connection, "beginBatchEdit", "()Z", &[])?;
         for edit in edits {
-            let (method, text) = match edit {
-                Edit::Commit(text) => ("commitText", text),
-                Edit::Compose(text) => ("setComposingText", text),
-            };
-            let text = env.new_string(text)?;
-            call(env, &connection, method, "(Ljava/lang/CharSequence;I)Z", &[(&text).into(), JValue::Int(1)])?;
+            match edit {
+                Edit::Commit(text) => self.put(env, &connection, "commitText", &text)?,
+                Edit::Compose(text) => self.put(env, &connection, "setComposingText", &text)?,
+                Edit::Settle => call(env, &connection, "finishComposingText", "()Z", &[])?,
+                Edit::Remove(text) => {
+                    if self.is_before(env, &text)? {
+                        self.remove_before(env, &connection, text.encode_utf16().count())?;
+                    }
+                }
+                Edit::Retake(text) => {
+                    if !self.is_before(env, &text)? {
+                        break;
+                    }
+                    self.remove_before(env, &connection, text.encode_utf16().count())?;
+                }
+            }
         }
-        call(env, &connection, "endBatchEdit", "()Z", &[])
+        call(env, &connection, "endBatchEdit", "()Z", &[])?;
+        Ok(committed)
     }
 
-    fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<bool> {
-        let before = self.text_before(env, 1)?.chars().last();
+    /// 손으로 한 일을 입력란에 한다.
+    fn act(&mut self, env: &mut JNIEnv, action: Action) -> JniResult<()> {
+        match &action {
+            Action::Compose(text) => self.composing = text.to_string(),
+            Action::Commit(_) | Action::Finish => self.composing.clear(),
+            _ => {}
+        }
+        let mut action = action;
+        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
+            // 말한 글이 아직 확정되지 않았으므로 손으로 친 글을 그 뒤에 줄 세운다.
+            let edits = match action {
+                Action::Commit(_) | Action::Compose(_) => {
+                    let (text, done) = text_of(&action).expect("both carry text");
+                    Some(typing.hand(text, done))
+                }
+                Action::Finish => Some(typing.finish_hand()),
+                Action::Erase => typing.erase(1),
+                Action::Delete(length) => typing.erase(length.into()),
+                _ => None,
+            };
+            if let Some(edits) = edits {
+                return self.write(env, edits).map(drop);
+            }
+            // 말한 글을 고치거나 떠나는 일이다. 보이는 대로 확정하고 나서 한다.
+            let edits = typing.settle();
+            self.write(env, edits)?;
+            if let Action::Delete(_) = action {
+                // 자판의 로직이 센 길이는 말한 글의 글자와 맞지 않는다.
+                action = Action::Erase;
+            }
+        } else if let (Action::Commit(text), Some(typing)) = (&action, &mut self.typing)
+            && !self.stale
+            && typing.takes(text)
+        {
+            // 방금 말한 글의 마침표를 손으로 친 문장 부호로 바꿀 수 있다.
+            let edits = typing.hand(text, true);
+            return self.write(env, edits).map(drop);
+        }
+        // 여기부터는 자판이 입력란을 직접 고친다.
+        self.typing.iter_mut().for_each(|typing| typing.moved(""));
+        self.stale = true;
+        self.scene.set_undo(false);
+        let Some(connection) = self.connection(env)? else { return Ok(()) };
+        // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL
+        const LEFT: i32 = 21;
+        const RIGHT: i32 = 22;
+        const DELETE: i32 = 67;
+        match action {
+            Action::Commit(text) => self.put(env, &connection, "commitText", &text),
+            Action::Compose(text) => self.put(env, &connection, "setComposingText", &text),
+            Action::Finish => call(env, &connection, "finishComposingText", "()Z", &[]),
+            Action::Delete(length) => self.remove_before(env, &connection, length.into()),
+            Action::Erase => self.press(env, DELETE),
+            Action::Cursor(step) => {
+                let (method, key) =
+                    if step < 0 { ("getTextBeforeCursor", LEFT) } else { ("getTextAfterCursor", RIGHT) };
+                if self.text_near(env, method, 1)?.is_some_and(|text| text.is_empty()) {
+                    Ok(())
+                } else {
+                    self.press(env, key)
+                }
+            }
+            Action::Submit if let Some(action) = self.action => {
+                call(env, &connection, "performEditorAction", "(I)Z", &[JValue::Int(action)])
+            }
+            Action::Submit => {
+                let form = "(Z)Z";
+                let done = env.call_method(&self.service, "sendDefaultEditorAction", form, &[JValue::Bool(1)])?.z()?;
+                if done { Ok(()) } else { self.put(env, &connection, "commitText", "\n") }
+            }
+            Action::Keyboards => pick(env, &self.service),
+            // Scene이 받아 처리한다.
+            Action::Voice | Action::VoiceEnd => Ok(()),
+        }
+    }
+
+    fn press(&self, env: &mut JNIEnv, key: i32) -> JniResult<()> {
+        call(env, &self.service, "sendDownUpKeyEvents", "(I)V", &[JValue::Int(key)])
+    }
+
+    /// 커서가 옮겨졌다.
+    fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
+        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
+            let composed = typing.composed().to_owned();
+            let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
+            if composed.is_empty() {
+                let before = self.text_before(env, BEFORE)?;
+                self.compare(before);
+                return Ok(());
+            }
+            if at_end {
+                return Ok(());
+            }
+            // 확정한 직후처럼 밑줄 친 글이 없을 때의 알림은 늦게 온 것일 수 있어 입력란을 직접 읽어 확인한다.
+            let read = self.text_before(env, composed.encode_utf16().count())?;
+            if read.is_none_or(|before| before == composed) {
+                return Ok(());
+            }
+            // 사용자가 커서를 옮겼다. 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.
+            if let Some(typing) = &mut self.typing {
+                typing.settle();
+            }
+            if let Some(connection) = self.connection(env)? {
+                call(env, &connection, "finishComposingText", "()Z", &[])?;
+            }
+            self.stale = true;
+        }
+        if self.scene.keys().selected(cursor) {
+            let before = self.text_before(env, BEFORE)?;
+            // 읽지 못했어도 커서가 조합하는 글의 바로 뒤에 있으면 이어서 조합한다.
+            let composing = cursor.start == cursor.end && cursor.composed == cursor.end;
+            if before.is_some() || !composing {
+                for action in self.scene.keys().sync(before.as_deref().unwrap_or_default()).to_vec() {
+                    self.act(env, action)?;
+                }
+            }
+            self.compare(before);
+            self.scene.refresh(uptime());
+        }
+        self.follow(env)
+    }
+
+    /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
+    fn compare(&mut self, before: Option<String>) {
+        if let (Some(before), Some(typing)) = (before, &self.typing) {
+            let typed = typing.typed();
+            // 읽은 글보다 길게 말했으면 끝부분만 비교한다.
+            self.stale |= typed.is_empty() || !(before.ends_with(typed) || typed.ends_with(&before));
+        }
+    }
+
+    // 받아쓰기 ----------------------------------------------------------------
+
+    fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<()> {
+        self.finish_hand(env)?;
+        let around = self.around(env)?;
         let saved = !self.field.secret && sample.is_none();
         controller().type_into(self.field);
-        let started = controller().listen_for_keyboard(saved, sample);
-        if started {
-            self.typing = Some(Typing::new(before, self.field));
-            self.levels = VecDeque::from([0.0; BARS]);
-        }
-        Ok(started)
-    }
-
-    /// 이번에 말한 글을 입력란에서도 없앤다.
-    fn discard(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        controller().discard(Source::Keyboard);
-        let Some(typing) = self.typing.take() else { return Ok(()) };
-        self.type_text(env, vec![Edit::Compose(String::new())])?;
-        let typed = typing.typed();
-        let length = typed.encode_utf16().count();
-        // 그 사이에 사용자가 고쳤으면 그대로 둔다.
-        if length > 0
-            && self.text_before(env, length)? == typed
-            && let Some(connection) = self.connection(env)?
-        {
-            let arguments = [JValue::Int(length as i32), JValue::Int(0)];
-            call(env, &connection, "deleteSurroundingText", "(II)Z", &arguments)?;
+        if let Some(first) = controller().listen_for_keyboard(saved, sample) {
+            self.typing = Some(Typing::new(around, self.field, first));
+            self.stale = false;
         }
         Ok(())
+    }
+
+    /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
+    fn finish_hand(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        for action in self.scene.keys().finish().to_vec() {
+            self.act(env, action)?;
+        }
+        Ok(())
+    }
+
+    /// 말한 글이 바뀌었다.
+    fn hear(&mut self, env: &mut JNIEnv, segment: &Segment) -> JniResult<()> {
+        let Some(typing) = self.typing.as_ref().filter(|typing| typing.expects(segment.id)) else { return Ok(()) };
+        let new = !typing.shows(segment.id);
+        let silent = segment.text.trim().is_empty();
+        if new && silent && segment.state != SegmentState::Queued {
+            // 아직 넣을 글이 없다. 키를 누르는 소리에도 구간이 열린다.
+            return Ok(());
+        }
+        if new && silent && !self.composing.is_empty() {
+            // 글이 올 때까지 자리만 잡아 두고, 손으로 조합하는 글은 끊지 않는다.
+            if !typing.speaks() {
+                let mut around = self.around(env)?;
+                let rest = around.before.strip_suffix(self.composing.as_str()).unwrap_or_default().len();
+                around.before.truncate(rest);
+                self.typing.iter_mut().for_each(|typing| typing.adopt(&self.composing, around.clone()));
+                self.stale = false;
+            }
+        } else if new {
+            self.finish_hand(env)?;
+        }
+        if self.stale && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
+            self.stale = false;
+            let around = self.around(env)?;
+            self.typing.iter_mut().for_each(|typing| typing.follow(around.clone()));
+        }
+        let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
+        if self.write(env, edits)? {
+            self.scene.landed(uptime());
+        }
+        Ok(())
+    }
+
+    /// 말소리가 아니어서 구간이 없어졌다.
+    fn unhear(&mut self, env: &mut JNIEnv, id: i32) -> JniResult<()> {
+        let Some(typing) = self.typing.as_mut().filter(|typing| typing.shows(id)) else { return Ok(()) };
+        let edits = typing.drop(id);
+        self.write(env, edits).map(drop)
+    }
+
+    /// 이번에 말한 글을 입력란에서 없앤다.
+    fn take_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        self.scene.set_undo(false);
+        let Some(typing) = self.typing.take() else { return Ok(()) };
+        // 그 사이에 사용자가 고쳤으면 그대로 둔다.
+        self.write(env, typing.retract()).map(drop)
+    }
+
+    /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
+    fn finish(&mut self) {
+        if self.typing.take().is_some() {
+            controller().stop_typing();
+        }
     }
 
     fn on_event(&mut self, env: &mut JNIEnv, event: Event) -> JniResult<()> {
+        let now = uptime();
         match event {
-            Event::State(state) => self.on_state(env, &state),
-            Event::Segment(segment) => {
-                let edits = self.typing.as_mut().map(|typing| typing.update(&segment)).unwrap_or_default();
-                self.type_text(env, edits)
-            }
-            Event::Dropped(id) => {
-                let edits = self.typing.as_mut().map(|typing| typing.drop(id)).unwrap_or_default();
-                self.type_text(env, edits)
-            }
-            Event::Level(level) => self.on_level(env, level),
-            Event::Notice(text) => self.notify(env, &text),
-            _ => Ok(()),
+            Event::State(state) => self.on_state(env, &state)?,
+            Event::Segment(segment) => self.hear(env, &segment)?,
+            Event::Dropped(id) => self.unhear(env, id)?,
+            Event::Level(level) => self.scene.level(level, now),
+            Event::Notice(text) => self.scene.notify(text, now),
+            Event::Dictionary(entries) => self.scene.keys().set_dictionary(&entries),
+            _ => {}
         }
+        self.follow(env)
     }
 
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
-        set_text(env, &self.views.language.view, catalog::language_label(state.settings.language.as_deref()))?;
+        self.scene.set_number_row(state.settings.number_row);
+        self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
         let face = Face::of(state, allowed(Permission::Microphone));
-        if self.face.as_ref() != Some(&face) {
-            self.show(env, &face)?;
-            self.face = Some(face);
-        }
-        Ok(())
-    }
-
-    fn show(&self, env: &mut JNIEnv, face: &Face) -> JniResult<()> {
-        // ViewGroup.LayoutParams.MATCH_PARENT
-        const FULL: i32 = -1;
-        let Views { pill, mic, discard, wave, time, done, busy, message, .. } = &self.views;
-        if self.face.is_some() {
-            self.animate(env)?;
-        }
-        let listening = matches!(face, Face::Listening { .. });
-        for part in [discard, wave, time, done] {
-            show_when(env, part, listening)?;
-        }
-        show_when(env, mic, *face == Face::Ready)?;
-        let waiting = matches!(face, Face::Transcribing | Face::Blocked { fix: false, .. });
-        show_when(env, busy, waiting)?;
-        let (text, back, ink, label) = match face {
-            Face::Ready => ("", "keyboard_ink", "keyboard_on_ink", "받아쓰기 시작"),
-            Face::Listening { .. } => ("", "keyboard_pill", "keyboard_on_pill", "듣는 중"),
-            Face::Transcribing => ("전사 중", "keyboard_key", "keyboard_ink", "전사 중"),
-            Face::Blocked { reason, fix: false } => (*reason, "keyboard_key", "keyboard_ink", *reason),
-            Face::Blocked { reason, fix: true } => (*reason, "keyboard_key", "keyboard_ink", "앱 열기"),
-        };
-        show_when(env, message, !text.is_empty())?;
-        let action = matches!(face, Face::Blocked { fix: true, .. });
-        set_text(env, &message.view, &if action { format!("{text}. 눌러서 앱 열기") } else { text.to_owned() })?;
-        let (back, ink) = (color(env, &self.service, back)?, color(env, &self.service, ink)?);
-        call(env, &message.view, "setTextColor", "(I)V", &[JValue::Int(ink)])?;
-        let signature = "(I)Landroid/content/res/ColorStateList;";
-        let class = "android/content/res/ColorStateList";
-        let tint = env.call_static_method(class, "valueOf", signature, &[JValue::Int(back)])?.l()?;
-        let signature = "(Landroid/content/res/ColorStateList;)V";
-        call(env, &pill.view, "setBackgroundTintList", signature, &[(&tint).into()])?;
-        let label = env.new_string(label)?;
-        call(env, &pill.view, "setContentDescription", "(Ljava/lang/CharSequence;)V", &[(&label).into()])?;
-
-        let width = if *face == Face::Ready { dp(env, &self.service, 184.0)? } else { FULL };
-        let signature = "()Landroid/view/ViewGroup$LayoutParams;";
-        let layout = env.call_method(&pill.view, "getLayoutParams", signature, &[])?.l()?;
-        env.set_field(&layout, "width", "I", JValue::Int(width))?;
-        call(env, &pill.view, "requestLayout", "()V", &[])?;
-        call(env, &self.views.root, "setKeepScreenOn", "(Z)V", &[JValue::Bool(listening.into())])
-    }
-
-    /// 다음에 바꾸는 모양이 부드럽게 바뀌게 한다.
-    fn animate(&self, env: &mut JNIEnv) -> JniResult<()> {
-        let id = resource(env, &self.service, "transition", "keyboard")?;
-        let class = "android/transition/TransitionInflater";
-        let signature = "(Landroid/content/Context;)Landroid/transition/TransitionInflater;";
-        let inflater = env.call_static_method(class, "from", signature, &[(&self.service).into()])?.l()?;
-        let signature = "(I)Landroid/transition/Transition;";
-        let transition = env.call_method(&inflater, "inflateTransition", signature, &[JValue::Int(id)])?.l()?;
-        let signature = "(Landroid/view/ViewGroup;Landroid/transition/Transition;)V";
-        let arguments = [(&self.views.main.view).into(), (&transition).into()];
-        env.call_static_method("android/transition/TransitionManager", "beginDelayedTransition", signature, &arguments)
-            .map(drop)
-    }
-
-    fn on_level(&mut self, env: &mut JNIEnv, level: Level) -> JniResult<()> {
-        let Some(Face::Listening { since }) = self.face else { return Ok(()) };
-        let height = ((level.db - QUIET_DB) / (LOUD_DB - QUIET_DB)).clamp(0.0, 1.0);
-        self.levels.pop_front();
-        self.levels.push_back(height);
-        for (bar, height) in self.views.bars.iter().zip(&self.levels) {
-            call(env, bar, "setScaleY", "(F)V", &[JValue::Float(height.max(0.1))])?;
-        }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        set_text(env, &self.views.time.view, &fmt::clock(now.saturating_sub(since)))
-    }
-
-    /// 왼쪽 위에 잠깐 보여 준다.
-    fn notify(&mut self, env: &mut JNIEnv, text: &str) -> JniResult<()> {
-        self.notice += 1;
-        let notice = self.notice;
-        post(NOTICE, move |env| {
-            with_keyboard(
-                env,
-                |keyboard, env| {
-                    if keyboard.notice == notice { keyboard.set_status(env, "Verbatim") } else { Ok(()) }
-                },
-            );
-            Ok(())
-        });
-        self.set_status(env, text)
-    }
-
-    fn set_status(&self, env: &mut JNIEnv, text: &str) -> JniResult<()> {
-        set_text(env, &self.views.status.view, text)
-    }
-
-    fn on_touch(&mut self, env: &mut JNIEnv, view: i32, action: i32) -> JniResult<()> {
-        // MotionEvent.ACTION_DOWN, ACTION_UP, ACTION_CANCEL
-        const DOWN: i32 = 0;
-        const UP: i32 = 1;
-        const CANCEL: i32 = 3;
-        let Views { pill, delete, .. } = &self.views;
-        let (is_pill, is_delete) = (view == pill.id, view == delete.id);
-        match action {
-            DOWN if is_pill && self.face == Some(Face::Ready) => {
-                self.buzz(env)?;
-                if self.start(env, None)? {
-                    (self.pressed, self.handled) = (Some(Instant::now()), true);
-                }
-            }
-            UP | CANCEL if is_pill => {
-                if self.pressed.take().is_some_and(|at| at.elapsed() >= HOLD) {
-                    controller().stop();
-                }
-            }
-            DOWN if is_delete => {
-                self.handled = true;
-                self.erasing += 1;
-                self.buzz(env)?;
-                self.erase(env)?;
-                erase_again(self.erasing, REPEAT_AFTER);
-            }
-            UP | CANCEL if is_delete => self.erasing += 1,
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn on_click(&mut self, env: &mut JNIEnv, view: i32) -> JniResult<()> {
-        if std::mem::take(&mut self.handled) {
+        let last = self.scene.face().clone();
+        if last == face {
             return Ok(());
         }
-        self.buzz(env)?;
-        let views = &self.views;
-        match view {
-            id if id == views.pill.id => match self.face {
-                Some(Face::Ready) => self.start(env, None).map(drop),
-                Some(Face::Blocked { fix: true, .. }) => self.open_app(env),
-                _ => Ok(()),
-            },
-            id if id == views.discard.id => self.discard(env),
-            id if id == views.done.id => {
+        let listening = matches!(face, Face::Listening { .. });
+        self.keep_screen_on(env, listening)?;
+        match &face {
+            Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
+                if self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty()) {
+                    self.scene.set_undo(!self.stale && !self.ours);
+                }
+                self.view.announce(env, "받아쓰기를 마쳤습니다")?;
+            }
+            Face::Blocked { reason, .. } => self.view.announce(env, reason)?,
+            _ => {}
+        }
+        self.scene.set_face(face, uptime());
+        Ok(())
+    }
+
+    // 화면 --------------------------------------------------------------------
+
+    /// 화면이 시킨 일을 하고, 바뀐 화면을 그리게 하고, 다음에 깨어날 시각을 정한다.
+    fn follow(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        // 글을 넣는 동안 기다리지 않도록 그리기를 먼저 예약한다.
+        if self.scene.take_dirty() {
+            self.view.invalidate(env)?;
+        }
+        let orders = self.scene.take_orders();
+        let typed = orders.iter().filter(|order| matches!(order, Order::Type(_))).count();
+        // 한 번에 하는 일을 묶어야 앱이 중간의 모습을 그리지 않는다.
+        let batch = if typed > 1 { self.connection(env)? } else { None };
+        if let Some(connection) = &batch {
+            call(env, connection, "beginBatchEdit", "()Z", &[])?;
+        }
+        for order in orders {
+            self.obey(env, order)?;
+        }
+        if let Some(connection) = &batch {
+            call(env, connection, "endBatchEdit", "()Z", &[])?;
+        }
+        if self.scene.take_dirty() {
+            self.view.invalidate(env)?;
+        }
+        if self.scene.take_resized() {
+            self.view.request_layout(env)?;
+        }
+        if self.scene.take_renamed() {
+            self.view.changed(&self.scene);
+        }
+        self.arm();
+        Ok(())
+    }
+
+    fn obey(&mut self, env: &mut JNIEnv, order: Order) -> JniResult<()> {
+        // HapticFeedbackConstants.KEYBOARD_TAP
+        const TAP: i32 = 3;
+        match order {
+            Order::Type(action) => self.act(env, action),
+            Order::Listen => self.start(env, None),
+            Order::Stop => {
                 controller().stop();
                 Ok(())
             }
-            id if id == views.switch.id => self.leave(env),
-            id if id == views.space.id => self.type_text(env, vec![Edit::Commit(" ".to_owned())]),
-            id if id == views.delete.id => self.erase(env),
-            id if id == views.enter.id => self.enter(env),
-            id if id == views.language.id => self.toggle_languages(env),
-            id => {
-                let chosen = usize::try_from(id - LANGUAGE_ID).ok().and_then(|number| LANGUAGES.get(number));
-                let Some(language) = chosen else { return Ok(()) };
-                controller().change([Change::Language(language.code.map(str::to_owned))]);
-                self.toggle_languages(env)
+            Order::Discard => {
+                controller().discard(Source::Keyboard);
+                self.take_back(env)
             }
+            Order::Undo => self.take_back(env),
+            Order::OpenApp => self.open_app(env),
+            Order::Switch => {
+                // 이 키보드 안의 다른 언어도 차례에 넣어, 시스템의 버튼과 같은 순서로 바뀌게 한다.
+                let next = [JValue::Bool(0)];
+                let switched = env.call_method(&self.service, "switchToNextInputMethod", "(Z)Z", &next)?.z()?;
+                if switched { Ok(()) } else { pick(env, &self.service) }
+            }
+            Order::Language(index) => {
+                controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
+                Ok(())
+            }
+            Order::Tap => self.buzz(env, TAP),
+            Order::Feel(haptic) => self.buzz(env, haptic.code(self.sdk)),
         }
     }
 
-    /// 언어 목록을 열거나 닫는다.
-    fn toggle_languages(&self, env: &mut JNIEnv) -> JniResult<()> {
-        let Views { main, languages, .. } = &self.views;
-        let open = env.call_method(&languages.view, "getVisibility", "()I", &[])?.i()? == 0;
-        show_when(env, languages, !open)?;
-        show_when(env, main, open)
+    /// 시스템 설정에서 터치 진동을 껐으면 진동하지 않는다.
+    fn buzz(&self, env: &mut JNIEnv, kind: i32) -> JniResult<()> {
+        call(env, &self.view.view, "performHapticFeedback", "(I)Z", &[JValue::Int(kind)])
     }
 
-    fn erase(&self, env: &mut JNIEnv) -> JniResult<()> {
-        // KeyEvent.KEYCODE_DEL. 고른 글이 있으면 그 글을, 없으면 커서 앞의 글자를 입력란이 지운다.
-        const DELETE: i32 = 67;
-        call(env, &self.service, "sendDownUpKeyEvents", "(I)V", &[JValue::Int(DELETE)])
-    }
-
-    /// 보내기나 찾기처럼 입력란이 정한 일을 한다. 정한 일이 없으면 줄을 바꾼다.
-    fn enter(&self, env: &mut JNIEnv) -> JniResult<()> {
-        let done = env.call_method(&self.service, "sendDefaultEditorAction", "(Z)Z", &[JValue::Bool(1)])?.z()?;
-        if done { Ok(()) } else { self.type_text(env, vec![Edit::Commit("\n".to_owned())]) }
-    }
-
-    /// 앞에서 쓰던 키보드로 바꾼다. 없으면 고르게 한다.
-    fn leave(&self, env: &mut JNIEnv) -> JniResult<()> {
-        let switched = env.call_method(&self.service, "switchToPreviousInputMethod", "()Z", &[])?.z()?;
-        if switched { Ok(()) } else { pick(env, &self.service) }
+    /// 길게 누르기나 파형처럼 시간이 지나야 하는 일을 예약한다.
+    fn arm(&mut self) {
+        let Some(at) = self.scene.wake().filter(|_| !self.closed) else { return self.armed = None };
+        if self.armed == Some(at) {
+            return;
+        }
+        self.armed = Some(at);
+        post(at.saturating_sub(uptime()), move |env| {
+            with_keyboard(env, |keyboard, env| {
+                if keyboard.armed != Some(at) {
+                    return Ok(());
+                }
+                keyboard.armed = None;
+                keyboard.scene.tick(uptime().max(at));
+                keyboard.follow(env)
+            });
+            Ok(())
+        });
     }
 
     fn open_app(&self, env: &mut JNIEnv) -> JniResult<()> {
@@ -598,35 +630,126 @@ impl Keyboard {
         call(env, &self.service, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])
     }
 
-    /// 눌렸음을 진동으로 알린다. 시스템 설정에서 껐으면 진동하지 않는다.
-    fn buzz(&self, env: &mut JNIEnv) -> JniResult<()> {
-        // HapticFeedbackConstants.KEYBOARD_TAP
-        const TAP: i32 = 3;
-        call(env, &self.views.content.view, "performHapticFeedback", "(I)Z", &[JValue::Int(TAP)])
-    }
-
-    /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
-    fn finish(&mut self) {
-        if self.typing.take().is_some() {
+    /// 입력란이 열렸다. `again`이면 앱이 같은 입력란을 다시 읽게 한 것이다.
+    fn open_field(&mut self, env: &mut JNIEnv, info: &JObject, again: bool) -> JniResult<()> {
+        // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
+        let typing = self.typing.take();
+        let renewed = std::mem::take(&mut self.renewed);
+        self.closed = false;
+        let mut value = |name: &str| env.get_field(info, name, "I")?.i();
+        let field_id = value("fieldId")?;
+        let (input_type, ime_options) = (value("inputType")?, value("imeOptions")?);
+        let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
+        let package = env.get_field(info, "packageName", "Ljava/lang/String;")?.l()?;
+        let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
+        self.ours = package == PACKAGE;
+        let mut editor = Editor::from_editor(input_type, ime_options);
+        let site = Site { package, field_id, input_type, secret: editor.field.secret };
+        let stays = self.site.stays(&site, again || renewed);
+        (self.site, self.field) = (site, editor.field);
+        self.composing.clear();
+        let typing = typing.filter(|_| stays);
+        if typing.is_none() {
+            // 글을 읽는 동안에도 녹음이 이어지지 않게 먼저 멈춘다.
             controller().stop_typing();
-        }
-        self.pressed = None;
-        self.erasing += 1;
-    }
-}
-
-/// 지우기를 계속 누르고 있으면 되풀이한다.
-fn erase_again(erasing: u32, delay_ms: i64) {
-    post(delay_ms, move |env| {
-        with_keyboard(env, |keyboard, env| {
-            if keyboard.erasing != erasing {
-                return Ok(());
+            if self.field.secret && !stays {
+                controller().abandon_typing();
             }
-            erase_again(erasing, REPEAT_EVERY);
-            keyboard.erase(env)
+        }
+        let read = self.text_before(env, BEFORE).unwrap_or_else(|e| {
+            error!("Verbatim", "keyboard: {}", describe(env, e));
+            None
         });
-        Ok(())
-    });
+        // 읽지 못했으면 앱이 입력란을 열면서 알려 준 글을 쓴다.
+        let told = read.is_none();
+        let read = match read {
+            None => self.initial_text(env, info)?,
+            read => read,
+        };
+        let edits = typing.map(|mut typing| {
+            let reading = match &read {
+                // 이 앱의 입력란은 읽지 못하고, 앱이 알려 준 글은 화면을 새로 만들기 전의 것이다.
+                _ if renewed && self.ours => Reading::Untouched,
+                Some(before) if told && self.ours => Reading::Told(before),
+                Some(before) => Reading::Text(before),
+                None => Reading::Failed,
+            };
+            let edits = typing.reopen(self.field, reading, controller().next_typed());
+            // 커서 뒤는 읽지 않았으므로 다음에 말한 글을 새 자리에 넣을 때 앞뒤를 다시 읽는다.
+            self.stale |= typing.typed().is_empty() && typing.composed().is_empty();
+            self.typing = Some(typing);
+            edits
+        });
+        // EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        const NO_ENTER_ACTION: i32 = 0x4000_0000;
+        let label = env.get_field(info, "actionLabel", "Ljava/lang/CharSequence;")?.l()?;
+        let named = !label.is_null() && ime_options & NO_ENTER_ACTION == 0;
+        self.action = if named { Some(env.get_field(info, "actionId", "I")?.i()?) } else { None };
+        editor.submits |= named;
+        let (mode, language) = self.subtype(env)?;
+        editor.latin |= language.starts_with("en") || self.hinted(env, info)?.starts_with("en");
+        let voice = match renewed {
+            true => self.voice,
+            false if again => self.scene.choice().unwrap_or(self.voice),
+            false => self.voice || mode == "voice",
+        };
+        if read.is_some() || !renewed {
+            self.tail.set(read.as_ref().and_then(|before| before.chars().last()));
+        }
+        let before = read.unwrap_or_default();
+        self.write(env, edits.unwrap_or_default())?;
+        self.scene.set_still(view::is_still(env)?);
+        let offer = "shouldOfferSwitchingToNextInputMethod";
+        self.scene.set_offer(env.call_method(&self.service, offer, "()Z", &[])?.z()?);
+        let enter = Enter::from_editor(ime_options, editor.submits);
+        self.scene.open(editor, &before, cursor, enter, voice);
+        self.follow(env)
+    }
+
+    /// 앱이 입력란을 열면서 함께 알려 준, 커서 앞의 글.
+    fn initial_text(&self, env: &mut JNIEnv, info: &JObject) -> JniResult<Option<String>> {
+        let arguments = [JValue::Int(BEFORE as i32), JValue::Int(0)];
+        let form = "(II)Ljava/lang/CharSequence;";
+        let text = env.call_method(info, "getInitialTextBeforeCursor", form, &arguments)?.l()?;
+        if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
+    }
+
+    /// 시스템에서 고른 이 키보드의 종류와 언어. 다른 키보드의 마이크 키로 열었으면 종류가 `voice`다.
+    fn subtype(&self, env: &mut JNIEnv) -> JniResult<(String, String)> {
+        let manager = system_service(env, &self.service, "input_method")?;
+        let form = "()Landroid/view/inputmethod/InputMethodSubtype;";
+        let subtype = env.call_method(&manager, "getCurrentInputMethodSubtype", form, &[])?.l()?;
+        if subtype.is_null() {
+            return Ok(Default::default());
+        }
+        let mut read = |method| {
+            let text = env.call_method(&subtype, method, "()Ljava/lang/String;", &[])?.l()?;
+            if text.is_null() { Ok(String::new()) } else { to_text(env, &text) }
+        };
+        Ok((read("getMode")?, read("getLanguageTag")?))
+    }
+
+    /// 앱이 이 입력란에 적기를 바라는 언어. 알리지 않았으면 비어 있다.
+    fn hinted(&self, env: &mut JNIEnv, info: &JObject) -> JniResult<String> {
+        let locales = env.get_field(info, "hintLocales", "Landroid/os/LocaleList;")?.l()?;
+        if locales.is_null() || env.call_method(&locales, "isEmpty", "()Z", &[])?.z()? {
+            return Ok(String::new());
+        }
+        let locale = env.call_method(&locales, "get", "(I)Ljava/util/Locale;", &[JValue::Int(0)])?.l()?;
+        let language = env.call_method(&locale, "getLanguage", "()Ljava/lang/String;", &[])?.l()?;
+        to_text(env, &language)
+    }
+
+    /// 마지막에 쓴 판과 자판이 배운 것을 저장한다.
+    fn save(&mut self) {
+        if let Some(voice) = self.scene.choice().filter(|voice| *voice != self.voice) {
+            self.voice = voice;
+            if let Err(e) = prefs::write(&self.folder.join(VOICE), &voice) {
+                error!("Verbatim", "keyboard: {e}");
+            }
+        }
+        controller().save_learned();
+    }
 }
 
 /// 키보드를 고르는 시스템 창을 연다.
@@ -678,8 +801,13 @@ pub fn set_up() {
 
 /// 열려 있는 키보드에 마이크 대신 샘플 음성을 넣는다. 키보드가 열려 있지 않으면 아무 일도 하지 않는다.
 pub fn play(playback: Playback) {
-    post(0, move |env| {
-        with_keyboard(env, |keyboard, env| keyboard.start(env, Some(playback)).map(drop));
+    // 앱은 화면을 여는 동안 입력란을 두 번 열기도 한다. 그 사이에 시작하면 두 번째로 열 때 멈춘다.
+    const SETTLED: u64 = 1000;
+    post(SETTLED, move |env| {
+        with_keyboard(env, |keyboard, env| {
+            keyboard.start(env, Some(playback))?;
+            keyboard.follow(env)
+        });
         Ok(())
     });
 }
@@ -702,8 +830,19 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<
         let app = App { vm: env.get_java_vm()?, context: env.new_global_ref(context)? };
         let _ = APP.set(app);
     }
-    let keyboard = Keyboard::open(env, service)?;
-    let root = env.new_local_ref(keyboard.views.root.as_obj())?;
+    let mut last = KEYBOARD.take();
+    if let Some(last) = &mut last {
+        // 조합하던 글을 확정해 두지 않으면 새 키보드가 처음 조합하는 글이 그 글을 덮는다. 마지막 낱말도 이때 배운다.
+        if let Err(e) = last.finish_hand(env) {
+            error!("Verbatim", "keyboard: {}", describe(env, e));
+        }
+        last.save();
+    }
+    let mut keyboard = Keyboard::open(env, service).inspect_err(|_| controller().stop_typing())?;
+    if let Some(last) = last {
+        keyboard.succeed(env, last)?;
+    }
+    let root = env.new_local_ref(keyboard.view.view.as_obj())?;
     KEYBOARD.set(Some(keyboard));
     Ok(root)
 }
@@ -717,14 +856,12 @@ extern "system" fn on_evaluate_fullscreen_mode(_: JNIEnv, _: JObject) -> jboolea
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onStartInputView")]
 extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObject, restarting: jboolean) {
     with_keyboard(&mut env, |keyboard, env| {
-        let mut value = |name| env.get_field(&editor, name, "I")?.i();
-        let (input_type, ime_options) = (value("inputType")?, value("imeOptions")?);
-        // 앱이 같은 입력란을 다시 읽게 한 것이면 받아쓰던 글을 이어 넣는다.
-        if restarting == 0 {
-            keyboard.finish();
-        }
-        keyboard.field = Field::from_editor(input_type, ime_options);
-        keyboard.set_enter(env, ime_options)
+        // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
+        keyboard.open_field(env, &editor, restarting != 0).inspect_err(|_| {
+            keyboard.typing = None;
+            controller().stop_typing();
+            controller().abandon_typing();
+        })
     });
     controller().set_keyboard(Some(Box::new(|event| {
         post(0, |env| {
@@ -734,39 +871,49 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
     })));
 }
 
-impl Keyboard {
-    /// 줄바꿈 버튼을 입력란이 정한 일에 맞춘다.
-    fn set_enter(&self, env: &mut JNIEnv, ime_options: i32) -> JniResult<()> {
-        // EditorInfo.IME_MASK_ACTION, IME_FLAG_NO_ENTER_ACTION, IME_ACTION_GO, IME_ACTION_DONE
-        const ACTION: i32 = 0xff;
-        const NO_ENTER_ACTION: i32 = 0x4000_0000;
-        const GO: i32 = 2;
-        const DONE: i32 = 6;
-        let acts = ime_options & NO_ENTER_ACTION == 0 && (GO..=DONE).contains(&(ime_options & ACTION));
-        let (icon, label) = if acts { ("ic_keyboard_go", "보내기") } else { ("ic_keyboard_enter", "줄바꿈") };
-        let icon = resource(env, &self.service, "drawable", icon)?;
-        call(env, &self.views.enter.view, "setImageResource", "(I)V", &[JValue::Int(icon)])?;
-        let label = env.new_string(label)?;
-        call(env, &self.views.enter.view, "setContentDescription", "(Ljava/lang/CharSequence;)V", &[(&label).into()])
-    }
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateSelection")]
+extern "system" fn on_update_selection(
+    mut env: JNIEnv,
+    service: JObject,
+    old_start: jint,
+    old_end: jint,
+    start: jint,
+    end: jint,
+    composed_start: jint,
+    composed_end: jint,
+) {
+    let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
+    run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
+    with_keyboard(&mut env, |keyboard, env| keyboard.select(env, Cursor { start, end, composed: composed_end }));
+}
+
+/// 듣던 것을 멈추고, 조합하던 글을 확정하고, 배운 것을 저장한다.
+fn close(env: &mut JNIEnv) {
+    controller().set_keyboard(None);
+    with_keyboard(env, |keyboard, env| {
+        (keyboard.closed, keyboard.armed) = (true, None);
+        keyboard.finish();
+        let finished = keyboard.finish_hand(env);
+        keyboard.scene.cancel(uptime());
+        keyboard.scene.take_orders();
+        keyboard.save();
+        finished
+    });
+    // 키보드의 화면이 없어도 듣고 있을 수 있다.
+    controller().stop_typing();
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onFinishInputView")]
 extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finishing: jboolean) {
-    controller().set_keyboard(None);
-    with_keyboard(&mut env, |keyboard, _| {
-        keyboard.finish();
-        Ok(())
-    });
+    close(&mut env);
     let arguments = [JValue::Bool(finishing)];
     run_parent(&mut env, &service, "onFinishInputView", "(Z)V", &arguments);
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onDestroy")]
 extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
-    controller().set_keyboard(None);
     // 듣는 중에 다른 키보드로 바꾸면 onFinishInputView보다 먼저 올 수 있다.
-    controller().stop_typing();
+    close(&mut env);
     KEYBOARD.set(None);
     run_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }
@@ -778,26 +925,7 @@ fn run_parent(env: &mut JNIEnv, service: &JObject, name: &str, form: &str, argum
     }
 }
 
-#[unsafe(export_name = "Java_dev_verbatim_demo_KeyListener_onClick")]
-extern "system" fn on_click(mut env: JNIEnv, _: JObject, view: JObject) {
-    with_keyboard(&mut env, |keyboard, env| {
-        let id = env.call_method(&view, "getId", "()I", &[])?.i()?;
-        keyboard.on_click(env, id)
-    });
-}
-
-/// 누른 모양은 View가 그리도록 처리하지 않은 것으로 돌려준다.
-#[unsafe(export_name = "Java_dev_verbatim_demo_KeyListener_onTouch")]
-extern "system" fn on_touch(mut env: JNIEnv, _: JObject, view: JObject, event: JObject) -> jboolean {
-    with_keyboard(&mut env, |keyboard, env| {
-        let id = env.call_method(&view, "getId", "()I", &[])?.i()?;
-        let action = env.call_method(&event, "getActionMasked", "()I", &[])?.i()?;
-        keyboard.on_touch(env, id, action)
-    });
-    0
-}
-
-#[unsafe(export_name = "Java_dev_verbatim_demo_KeyListener_handleMessage")]
+#[unsafe(export_name = "Java_dev_verbatim_demo_KeyTasks_handleMessage")]
 extern "system" fn handle_message(mut env: JNIEnv, _: JObject, message: JObject) -> jboolean {
     let what: JniResult<jint> = env.get_field(&message, "what", "I").and_then(|what| what.i());
     let task = what.ok().and_then(|what| TASKS.lock().unwrap().1.as_mut()?.remove(&what));
@@ -807,13 +935,4 @@ extern "system" fn handle_message(mut env: JNIEnv, _: JObject, message: JObject)
         error!("Verbatim", "keyboard: {}", describe(&mut env, e));
     }
     1
-}
-
-/// 시스템의 내비게이션 막대가 키보드의 버튼을 가리지 않게 한다.
-pub(super) fn avoid_bars(env: &mut JNIEnv, root: &JObject, insets: &JObject) -> JniResult<()> {
-    let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
-    let signature = "(I)Landroid/graphics/Insets;";
-    let covered = env.call_method(insets, "getInsets", signature, &[JValue::Int(kinds)])?.l()?;
-    let bottom = env.get_field(&covered, "bottom", "I")?.i()?;
-    call(env, root, "setPadding", "(IIII)V", &[JValue::Int(0), JValue::Int(0), JValue::Int(0), JValue::Int(bottom)])
 }
