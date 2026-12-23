@@ -1,0 +1,246 @@
+//! 간투어를 뺀다.
+
+use super::{
+    doc::{Doc, Token},
+    edit::Kind,
+    words::{UNFINISHED, may_end_clause, split_josa},
+};
+
+/// 다른 뜻으로 거의 쓰이지 않는 간투어.
+#[rustfmt::skip]
+const ALWAYS: [&str; 13] = [
+    "음", "으음", "음음", "어", "어어", "흠", "흐음", "um", "umm", "uh", "uhm", "erm", "mm",
+];
+
+/// "어"가 대답일 때 뒤에 오는 말.
+#[rustfmt::skip]
+const AFTER_YES: [&str; 12] = [
+    "알았어", "그래", "맞아", "맞아요", "응", "그럼", "좋아", "고마워", "아니야", "왔어", "나야", "여보세요",
+];
+
+/// 앞뒤가 쉼표로 끊겼을 때만 간투어인 말.
+const BETWEEN_COMMAS: [&str; 8] = ["알죠", "그죠", "그치", "있잖아", "있잖아요", "그니까", "그러니까", "긍까"];
+
+/// 할 말을 찾을 때 하는 말. 문장의 끝에 있으면 물음이다.
+const SEARCHING: [&str; 6] = ["뭐지", "뭐야", "뭐더라", "뭐였지", "뭐였더라", "뭐라더라"];
+
+/// "음" 앞에 있으면 간투어가 아니라 소리의 높이임을 알려 주는 말인지 여부.
+fn modifies_note(key: &str) -> bool {
+    const BEFORE: [&str; 19] = [
+        "첫",
+        "한",
+        "이",
+        "그",
+        "저",
+        "마지막",
+        "끝",
+        "두",
+        "다음",
+        "높은",
+        "낮은",
+        "같은",
+        "다른",
+        "짧은",
+        "긴",
+        "맑은",
+        "고운",
+        "양과",
+        "도",
+    ];
+    BEFORE.contains(&key)
+}
+
+/// ", like," 뒤에 이런 말이 오면 예를 드는 "like"가 아니다.
+#[rustfmt::skip]
+const AFTER_LIKE: [&str; 27] = [
+    "just", "i", "we", "you", "he", "she", "they", "it", "it's", "i'm", "we're", "really", "so", "not", "maybe",
+    "totally", "to", "and", "but", "if", "when", "super", "very", "kind", "actually", "literally",
+    "right",
+];
+
+/// 쉼표 뒤에서 새 절을 시작하는 말.
+#[rustfmt::skip]
+const NEW_CLAUSE: [&str; 33] = [
+    "i", "we", "you", "he", "she", "they", "it", "it's", "i'm", "we're", "that's", "there", "there's", "but", "and",
+    "so", "then", "just", "what", "how", "if", "when", "which", "who", "please", "let's",
+    "my", "your", "our", "this", "can", "could", "would",
+];
+
+/// "음", "um"처럼 소리일 뿐인 간투어를 뺀다.
+pub fn sounds(doc: &mut Doc) {
+    sweep(doc, sound);
+}
+
+/// "뭐랄까", "you know"처럼 뜻이 있는 말로도 쓰는 간투어를 뺀다.
+pub fn phrases(doc: &mut Doc) {
+    sweep(doc, phrase);
+}
+
+fn sweep(doc: &mut Doc, filler: fn(&Doc, usize, usize) -> Option<usize>) {
+    doc.sweep(|doc, at| {
+        let mut end = at;
+        while let Some(len) = filler(doc, at, end) {
+            end += len;
+        }
+        if end == at {
+            return at + 1;
+        }
+        remove(doc, at, end);
+        at
+    });
+}
+
+/// `at`에 있는 간투어의 토큰 수. `first`부터 `at` 앞까지는 간투어다.
+fn sound(doc: &Doc, first: usize, at: usize) -> Option<usize> {
+    let tokens = &doc.tokens;
+    let token = tokens.get(at).filter(|t| !t.quoted)?;
+    // 간투어 바로 뒤는 앞이 끊긴 것과 같다.
+    let after_filler = at > first;
+    let previous = first.checked_sub(1).map(|i| &tokens[i]);
+    let next = tokens.get(at + 1);
+    let fresh = after_filler || previous.is_none_or(|t| t.paused);
+    let kept = match token.key.as_str() {
+        // "음, 맛있다!"는 감탄이다.
+        "음" if !after_filler && doc.starts_sentence(at) && exclaims(doc, at) => true,
+        // "Um is a filler word."
+        "um" | "uh" if next.is_some_and(|t| t.among(&["is", "was", "as", "isn't", "단위", "단위로"])) => true,
+        // "높은 음 낮은 음"의 "음"은 소리의 높이다.
+        "음" if !after_filler && previous.is_some_and(|t| t.tail.is_empty() && modifies_note(&t.key)) => true,
+        // "반 음 내려서"
+        "음" if previous.is_some_and(|t| t.tail.is_empty() && t.among(&["반", "온", "한", "두", "세", "몇"]))
+            && next.is_some_and(|t| {
+                ["내리", "내려", "내릴", "올", "낮", "높"].iter().any(|word| t.key.starts_with(word))
+            }) =>
+        {
+            true
+        }
+        // "맛없다 하고", "이래요"로 옮긴 남의 말에 있는 "어"는 그 사람의 말이다.
+        "어" | "음" if !doc.starts_sentence(at) && retells(doc, at) => true,
+        // "아 어 오 우"
+        "어" | "음"
+            if [previous, next].into_iter().flatten().any(|t| t.among(&["오", "우", "으", "도", "레", "솔"])) =>
+        {
+            true
+        }
+        // "어, 왜?", "어 왔니?"는 부르는 말에 답한 것이다.
+        "어" if !after_filler
+            && doc.starts_sentence(at)
+            && (token.ends() || doc.tokens[doc.sentence_end(at) - 1].asks() && doc.sentence_end(at) - at <= 3) =>
+        {
+            true
+        }
+        // 물음 뒤의 "어"와 혼자 말한 "어"는 대답이다.
+        "어" | "음" | "으음"
+            if !after_filler && previous.is_none_or(Token::asks) && (token.ends() || next.is_none()) =>
+        {
+            true
+        }
+        "어" if !after_filler && previous.is_some_and(Token::asks) => true,
+        // 사용자가 대답하는 말이거나 되묻는 말이다. "아 다르고 어 다르다"
+        "어" | "음" => {
+            token.asks()
+                || next.is_some_and(|t| t.among(&AFTER_YES) && (fresh || t.paused))
+                || next.is_some_and(|t| {
+                    t.key.starts_with("다르") || t.key.starts_with('하') || t.among(&["이탈", "소거", "높이"])
+                })
+        }
+        // "5 mm", "uh huh"
+        "mm" | "um" if previous.is_some_and(|t| t.key.ends_with(|c: char| c.is_ascii_digit())) => true,
+        "uh" | "um" => next.is_some_and(|t| t.among(&["huh", "oh", "hum"])) || token.core.ends_with('M'),
+        _ => false,
+    };
+    (token.among(&ALWAYS) && !kept).then_some(1)
+}
+
+fn retells(doc: &Doc, at: usize) -> bool {
+    let end = doc.sentence_end(at).min(at + 10);
+    doc.tokens[at..end].iter().any(|t| t.among(&["하고", "이러고", "이래요", "하면서", "이러면서"]))
+}
+
+fn exclaims(doc: &Doc, at: usize) -> bool {
+    doc.tokens[doc.sentence_end(at) - 1].tail.contains('!')
+}
+
+/// [`sound`]와 같다.
+fn phrase(doc: &Doc, first: usize, at: usize) -> Option<usize> {
+    let tokens = &doc.tokens;
+    let token = tokens.get(at).filter(|t| !t.quoted)?;
+    let after_filler = at > first;
+    let previous = first.checked_sub(1).map(|i| &tokens[i]);
+    let next = tokens.get(at + 1);
+    let fresh = after_filler || previous.is_none_or(|t| t.paused);
+    let sentence_goes_on = next.is_some() && !token.ends();
+    let mid = previous.is_some_and(|t| !t.ends()) || after_filler;
+    let set_off = fresh && token.has_comma();
+    // "그게 뭐랄까 하고", "엄마가 뭐라고 하나"는 문장의 서술어다.
+    let asked = || previous.is_some_and(|t| matches!(split_josa(&t.key).1, "이" | "가") || t.among(&["이게", "그게"]));
+    let quoted = |next: Option<&Token>| next.is_none_or(|t| t.key.starts_with(['하', '싶']));
+    match token.key.as_str() {
+        "뭐랄까" => return (sentence_goes_on && !quoted(next)).then_some(1),
+        // "범인은 그, 아니면 그의 형이에요"의 "그"는 사람이다.
+        "그" if next.is_some_and(|t| t.among(&["아니면", "또는", "혹은", "그리고", "하고"])) => {
+            return None;
+        }
+        // 말을 찾느라 끊긴 "그"
+        "그" if (token.has_comma() || token.tail.contains("..") || token.tail.contains('…')) && sentence_goes_on => {
+            return Some(1);
+        }
+        "그" if next.is_some_and(|t| t.among(&SEARCHING) && !t.ends()) && !quoted(tokens.get(at + 2)) => {
+            return Some(2);
+        }
+        "뭐더라" | "뭐였더라" if sentence_goes_on && fresh && !asked() && !quoted(next) => return Some(1),
+        _ if token.among(&BETWEEN_COMMAS) => return (mid && set_off && sentence_goes_on).then_some(1),
+        "you" | "i" => {
+            let second = next.filter(|_| token.tail.is_empty())?;
+            let phrase = token.is("you") && second.is("know") || token.is("i") && second.is("mean");
+            let closed = second.has_comma() && tokens.len() > at + 2 || second.tail.starts_with('.') && mid;
+            // "it's you know kind of hard"
+            let cut_in = token.is("you") && previous.is_some_and(|t| t.among(&["it's", "is", "was"]));
+            return (phrase && !second.asks() && (fresh && closed || cut_in)).then_some(2);
+        }
+        "like" => {
+            let example = !after_filler && !next.is_some_and(|t| t.among(&AFTER_LIKE));
+            let verb = previous.is_some_and(|t| t.is("like"));
+            return (set_off && !example && !verb && sentence_goes_on).then_some(1);
+        }
+        _ => {}
+    }
+    None
+}
+
+/// `at`부터 `end` 앞까지의 간투어를 빼고 남은 말의 부호와 대문자를 맞춘다.
+fn remove(doc: &mut Doc, at: usize, end: usize) {
+    let starts = doc.starts_sentence(at);
+    let capital = doc.tokens[at].core.starts_with(|c: char| c.is_ascii_uppercase());
+    let last = &doc.tokens[end - 1];
+    let (tail, comma) = (last.tail.clone(), last.paused);
+    let ends = last.ends();
+    doc.cut(at..end, Kind::Filler);
+    if starts {
+        if let Some(next) = doc.tokens.get_mut(at).filter(|_| capital) {
+            next.capitalize(Kind::Filler);
+        }
+        return;
+    }
+    // 아직 빼지 않은 "like"는 건너뛴다.
+    let next = doc.tokens[at.min(doc.tokens.len())..].iter().find(|t| !t.is("like"));
+    let opens = next.is_some_and(|next| next.among(&NEW_CLAUSE));
+    // "Hey, um, quick update"의 쉼표는 부르는 말 때문에 있다.
+    let calls = doc.tokens[at - 1].among(&[
+        "hey", "hi", "hello", "well", "okay", "ok", "yes", "yeah", "no", "so", "first", "second", "third", "finally",
+    ]);
+    let previous = &mut doc.tokens[at - 1];
+    if ends {
+        // "봐요 음."의 마침표는 앞말의 것이다.
+        previous.set_tail(tail, Kind::Filler);
+    } else if comma
+        && &*previous.tail == ","
+        && !may_end_clause(&previous.key)
+        && !calls
+        && (!opens || previous.among(&UNFINISHED))
+    {
+        // "at, um, 7 am"의 쉼표는 간투어 때문에 생긴 것이다.
+        previous.set_tail("", Kind::Filler);
+    }
+    previous.paused = true;
+}

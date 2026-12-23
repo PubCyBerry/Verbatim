@@ -2,10 +2,18 @@
 
 use unicode_script::{Script, UnicodeScript};
 
-/// 구간별 글을 이어 본문 하나로 만든다. 빈 글은 건너뛴다.
+/// 구간별 글을 이어 본문 하나로 만든다. 빈 글은 건너뛰고, 줄바꿈으로 시작하는 글은 줄을 바꿔 잇는다.
 pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
-    for piece in pieces.into_iter().map(str::trim) {
+    for piece in pieces {
+        let text = piece.trim();
+        let gap = &piece[..piece.len() - piece.trim_start().len()];
+        if gap.contains('\n') && !out.is_empty() && !text.is_empty() {
+            out += gap;
+            out += text;
+            continue;
+        }
+        let piece = text;
         if out.chars().last().is_some_and(|last| needs_space(last, piece)) {
             out.push(' ');
         }
@@ -49,6 +57,12 @@ mod tests {
     #[test]
     fn chinese_and_japanese_are_joined_without_a_space() {
         assert_eq!(join(["今天天气很好。", "我们去公园吧。"]), "今天天气很好。我们去公园吧。");
+    }
+
+    #[test]
+    fn a_line_break_between_segments_is_kept() {
+        assert_eq!(join(["할 일입니다.", "\n1. 청소", "\n\n끝."]), "할 일입니다.\n1. 청소\n\n끝.");
+        assert_eq!(join(["\n1. 청소"]), "1. 청소");
     }
 
     #[test]

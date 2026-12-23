@@ -1,0 +1,143 @@
+# 영어 시험 자료. 규칙을 만들 때 함께 쓴 예. 형식은 ko.txt와 같다.
+
+# 사용자가 첨부한 예
+< Hi Anna, my new phone number is 4081234567. Thanks, Jack.
+> Hi Anna,\n\nMy new phone number is (408) 123-4567.\n\nThanks,\nJack
+< How about we meet tomorrow at, um, 7 am? Oh, actually, let's do 3 pm.
+> How about we meet tomorrow at 3 pm.
+< I think we should, maybe we should move it to tomorrow, because today is kind of, kind of packed.
+> I think we should move it to tomorrow because today is kind of packed.
+< Um, what's the plan for today, um, like, just to confirm?
+> What's the plan for today? Just to confirm.
+
+# 간투어
+< Um, I think, uh, it works.
+> I think, it works.
+< You know, I was thinking we could go earlier.
+> I was thinking we could go earlier.
+< It was, like, really hard to find parking.
+> It was really hard to find parking.
+< I mean, it's fine if you're late.
+> It's fine if you're late.
+< The demo is, uh, almost ready.
+> The demo is almost ready.
+< It's, you know, a bit complicated.
+> It's a bit complicated.
+< Can you send me the file, um?
+> Can you send me the file?
+= I like this one.
+= You know what I mean?
+= Do you know the answer?
+= It looks like rain.
+= She was like, no way.
+= I like fruits, like, apples and oranges.
+= That's what I mean, exactly.
+= The gap is 5 mm wide.
+= Uh huh, that's right.
+= Things I like, like, pizza and movies.
+= As you know, we moved last year.
+
+# 반복
+< I I think the the meeting is over.
+> I think the meeting is over.
+< We need to, we need to finish this today.
+> We need to finish this today.
+< We should, maybe we should ask her first.
+> Maybe we should ask her first.
+< Because because it was late, we went home.
+> Because it was late, we went home.
+= I know that that was hard.
+= He had had enough.
+= It was very, very good.
+= It got better and better and better.
+= No, no, that's fine.
+= I need to log in in the morning.
+= When I saw it it was gone.
+= Come on, come on, let's go.
+= He said he said it twice.
+= Turn it on on Monday.
+= One by one by one they left.
+
+# 스스로 고친 말
+< Let's meet on Monday, no, Tuesday.
+> Let's meet on Tuesday.
+< Let's meet on Monday, no wait, on Tuesday.
+> Let's meet on Tuesday.
+< The call is at 7 am, no, 8.
+> The call is at 8 am.
+< Let's meet at 3 tomorrow. Actually, make it 4.
+> Let's meet at 4 tomorrow.
+< We need 5, no, 6 chairs.
+> We need 6 chairs.
+< Send it to John, sorry, Jane.
+> Send it to Jane.
+< Let's meet on Monday. No, let's meet on Tuesday.
+> Let's meet on Tuesday.
+~ Let's order pizza. Scratch that, let's get sushi.
+< The budget is 20 percent, sorry, 30 percent.
+> The budget is 30%.
+~ I want to, wait, I want a refund.
+= Is it Tuesday? No, Wednesday.
+= I told John, no, Jane did it.
+= How about Monday, actually Tuesday works better.
+= The meeting is at 3. Actually, 4 people are coming.
+= It's not 3, actually 4.
+= The train leaves at 3 and arrives at 5. Actually, 6.
+< I went home, I mean, I was tired.
+> I went home, I was tired.
+< The call is at 3, I mean, 4.
+> The call is at 4.
+= I said no, I won't do it.
+= Let's do Tuesday. Sorry, Wednesday is full.
+= There is no time, sorry.
+= I actually like Monday.
+= I have 3 dogs, actually 4 cats too.
+~ I love the red one, no, the blue one.
+
+# 표기
+< Call me at 408 123 4567.
+> Call me at (408) 123-4567.
+< My cell is four oh eight one two three four five six seven.
+> My cell is (408) 123-4567.
+< Email me at john dot smith at gmail dot com.
+> Email me at john.smith@gmail.com.
+< Look at google dot com.
+> Look at google.com.
+< It costs twenty five dollars.
+> It costs $25.
+< The meeting starts at seven thirty pm.
+> The meeting starts at 7:30 pm.
+< The deadline is december twenty fifth.
+> The deadline is December 25.
+< Sales grew by twenty percent in twenty twenty six.
+> Sales grew by 20% in 2026.
+< i think i'm ready. let's go.
+> I think I'm ready. Let's go.
+= Order number 4081234567 has shipped.
+= We're open twenty four seven.
+= The dot com bubble burst.
+= One of us has to go.
+= He didn't go, because he was tired.
+= I'm a hundred percent sure.
+
+# 구조
+< There are three things to do. First, call the bank. Second, pay the rent. Third, buy milk.
+> There are three things to do.\n1. Call the bank.\n2. Pay the rent.\n3. Buy milk.
+< Hello everyone, the office is closed on Friday. Best regards, Jane Kim.
+> Hello everyone,\n\nThe office is closed on Friday.\n\nBest regards,\nJane Kim
+= Hi Anna, are you free tonight?
+= Hi Anna, the report is done. Thanks, Anna.
+= First come, first served.
+= Wait a second, the first one was better.
+~ We need milk, eggs, bread, and cheese.
+
+# 고친 말처럼 보이지만 아닌 말
+= If you can't do Monday, wait until Tuesday.
+= Skip Monday, wait until Tuesday.
+= We were closed on Monday, sorry for Tuesday too.
+= I called Anna, no answer from Mark.
+= It's at 3, no later than 4.
+= She likes the red one, I like the blue one.
+= I'd say Monday, or rather any day but Tuesday.
+< My email is s park, no dot, eighty eight at example dot com.
+> My email is s park, no dot, 88 at example dot com.

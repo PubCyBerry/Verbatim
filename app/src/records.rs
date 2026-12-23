@@ -171,8 +171,13 @@ impl Records {
 
     /// 화자에게 이름을 붙인 기록을 돌려준다. 목록에 없는 기록이면 `None`.
     pub fn name_speaker(&mut self, id: u64, speaker: i32, name: &str) -> io::Result<Option<Record>> {
+        self.edit(id, |record| set_name(&mut record.names, speaker, name))
+    }
+
+    /// `edit`로 바꿔 저장한 기록을 돌려준다. 목록에 없는 기록이면 `None`.
+    pub fn edit(&mut self, id: u64, edit: impl FnOnce(&mut Record)) -> io::Result<Option<Record>> {
         let Some(mut record) = self.load(id).filter(|_| self.kept.contains_key(&id)) else { return Ok(None) };
-        set_name(&mut record.names, speaker, name);
+        edit(&mut record);
         self.rewrite(&record)?;
         Ok(Some(record))
     }

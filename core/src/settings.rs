@@ -8,6 +8,7 @@ use serde::{
 use crate::{
     catalog::{self, Model},
     record::Keep,
+    refine::Rules,
     vad::VadConfig,
 };
 
@@ -26,8 +27,10 @@ pub struct Settings {
     pub model: Model,
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
-    /// 간투어와 되풀이한 말을 뺄지 여부. Cohere Transcribe 2는 모델의 clean 모드로, 다른 모델은 [`polish`](crate::polish)로 뺀다.
+    /// 글을 다듬을지 여부. Cohere Transcribe 2는 전사할 때 모델의 clean 모드도 쓴다.
     pub clean: bool,
+    /// 글을 다듬을 때 고칠 것. `clean`이 꺼져 있으면 쓰지 않는다.
+    pub refine: Rules,
     /// 말하는 도중에 중간 결과를 보여 줄지 여부.
     pub partials: bool,
     /// 확정된 구간에서 단어 타임스탬프도 구할지 여부.
@@ -54,6 +57,7 @@ impl Default for Settings {
             model: catalog::DEFAULT,
             language: Some("ko".to_owned()),
             clean: true,
+            refine: Rules::ALL,
             partials: true,
             word_timestamps: true,
             diarize: true,
@@ -73,6 +77,7 @@ pub enum Change {
     Model(Model),
     Language(Option<String>),
     Clean(bool),
+    Refine(Rules),
     Partials(bool),
     WordTimestamps(bool),
     Diarize(bool),
@@ -89,6 +94,7 @@ impl Settings {
             Change::Model(v) => self.model = v,
             Change::Language(v) => self.language = v,
             Change::Clean(v) => self.clean = v,
+            Change::Refine(v) => self.refine = v,
             Change::Partials(v) => self.partials = v,
             Change::WordTimestamps(v) => self.word_timestamps = v,
             Change::Diarize(v) => self.diarize = v,
@@ -122,6 +128,11 @@ impl Settings {
         .max(1);
     }
 
+    /// 글을 다듬을 때 고칠 것.
+    pub fn rules(&self) -> Rules {
+        if self.clean { self.refine } else { Rules::NONE }
+    }
+
     pub fn vad_config(&self) -> VadConfig {
         VadConfig {
             threshold: self.vad_threshold,
@@ -149,6 +160,7 @@ impl Settings {
             model: get("model").and_then(Model::by_id).unwrap_or(d.model),
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
             clean: flag("clean", d.clean),
+            refine: d.refine,
             partials: flag("partials", d.partials),
             word_timestamps: flag("word_timestamps", d.word_timestamps),
             // 이유는 [`upgrade`](Self::upgrade)에 있다.
@@ -221,6 +233,9 @@ mod tests {
 
         let partial: Settings = serde_json::from_str(r#"{"model":"removed-model","clean":false,"new":1}"#).unwrap();
         assert_eq!(partial, Settings { version: 0, clean: false, ..Settings::default() });
+        assert_eq!(partial.rules(), Rules::NONE);
+        let partial: Settings = serde_json::from_str(r#"{"refine":{"layout":false}}"#).unwrap();
+        assert_eq!(partial.rules(), Rules { layout: false, ..Rules::ALL });
 
         let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
             "diarize":true,"threads":4,"vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
@@ -229,6 +244,7 @@ mod tests {
             model: catalog::ALIGNER,
             language: Some("en".to_owned()),
             clean: false,
+            refine: Rules::ALL,
             partials: false,
             word_timestamps: false,
             diarize: true,

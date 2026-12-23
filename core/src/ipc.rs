@@ -40,6 +40,14 @@ pub enum Command {
         speaker: i32,
         name: String,
     },
+    /// 구간 하나를 말한 그대로의 글로 바꾸거나(`said`), 다시 다듬은 글로 바꾼다.
+    ///
+    /// 받아쓰고 있는 기록이면 [`Event::Segment`]로, 저장한 기록이면 [`Event::Record`]로 답한다.
+    UseSaid {
+        record: u64,
+        segment: i32,
+        said: bool,
+    },
     /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
     SaveWord {
         word: Option<String>,

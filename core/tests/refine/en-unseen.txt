@@ -1,0 +1,156 @@
+# 규칙을 쓴 뒤에 따로 만든 영어 예. 형식은 ko.txt와 같다.
+
+# 고쳐야 하는 말
+< So, um, I talked to the landlord and, uh, he said the repair would take a week.
+> So, I talked to the landlord and he said the repair would take a week.
+< Uh, can we, um, push the deadline to Friday?
+> Can we push the deadline to Friday?
+< The new design is, you know, much cleaner than the old one.
+> The new design is much cleaner than the old one.
+< She's, like, super excited about the trip.
+> She's super excited about the trip.
+< I was going to, I was going to call you last night.
+> I was going to call you last night.
+< If you, if you have any questions, let me know.
+> If you have any questions, let me know.
+< They they didn't tell us anything.
+> They didn't tell us anything.
+< Let's grab lunch on Thursday, wait, Friday.
+> Let's grab lunch on Friday.
+< My flight lands at 6 pm, sorry, 8 pm.
+> My flight lands at 8 pm.
+< The meeting is at 10 am on Tuesday. Oh wait, Wednesday.
+> The meeting is at 10 am on Wednesday.
+< We sold 200 units, no, 300 units last month.
+> We sold 300 units last month.
+< Book a table for six, actually, seven people.
+> Book a table for seven people.
+< I'm moving to Boston, I mean, Chicago in March.
+> I'm moving to Chicago in March.
+< Please send the invoice to Mark, no wait, Sarah by Friday.
+> Please send the invoice to Sarah by Friday.
+< The total is a hundred and fifty dollars, no, a hundred and sixty dollars.
+> The total is $160.
+< You can text me at 6505550123.
+> You can text me at (650) 555-0123.
+< My email is sarah underscore lee at outlook dot com.
+> My email is sarah_lee@outlook.com.
+< The rent is two thousand three hundred dollars a month.
+> The rent is $2,300 a month.
+< The store opens at nine am and closes at six pm.
+> The store opens at 9 am and closes at 6 pm.
+< My birthday is on july fourth.
+> My birthday is on July 4.
+~ We have two problems. First, the app crashes on launch. Second, the login page is slow.
+< Here are the steps. Step one, open the settings. Step two, tap on Wi-Fi. Step three, enter the password.
+> Here are the steps.\n1. Open the settings.\n2. Tap on Wi-Fi.\n3. Enter the password.
+< Dear Mr. Smith, I am writing to confirm our appointment on Monday. Please let me know if anything changes. Sincerely, Emily Brown.
+> Dear Mr. Smith,\n\nI am writing to confirm our appointment on Monday. Please let me know if anything changes.\n\nSincerely,\nEmily Brown
+< Hey team, um, the release is moved to Thursday, no, Friday, because the tests are, the tests are still failing. Thanks, Priya.
+> Hey team,\n\nThe release is moved to Friday because the tests are still failing.\n\nThanks,\nPriya
+~ Let's paint the wall blue, no wait, green.
+
+# 고치면 안 되는 말
+= Like I said, it's not a big deal.
+= Would you like coffee or tea?
+= I know, I know, I'm late again.
+= The more you practice, the better you get.
+= No, I don't think so.
+= No one told me about the change.
+= Actually, I changed my mind about the whole thing.
+= I'm sorry, I can't make it on Friday.
+= Wait for me at the station.
+= It's a long, long way to the top.
+= What it is is a complete mess.
+= That is the very thing I was looking for for months.
+= Is the party on Saturday? Actually, never mind.
+= The first time I saw her, she was reading.
+= We stayed for one or two days.
+= You and I both know the truth.
+= I'd rather stay home on Sunday.
+= She asked me, and I quote, where the money went.
+= Thank you, thank you so much for coming.
+= They won 3 to 2 in overtime.
+= Second, please.
+= Neither Monday nor Tuesday works for me, but Wednesday does.
+= He lives in New York, no kidding.
+= Hi Tom, thanks for the update.
+
+# 두 번째로 따로 만든 예.
+< Um, hello, this is, uh, Michael from accounting.
+> Hello, this is Michael from accounting.
+< The the report should be ready by, um, Wednesday.
+> The report should be ready by Wednesday.
+< I'd like a table for two at 7, no, 7:30.
+> I'd like a table for two at 7:30.
+~ Let's meet at the library, actually, the cafe.
+< The package arrives on March 3rd, no, March 5th.
+> The package arrives on March 5th.
+< We're flying to London on Monday, sorry, on Tuesday, and we'll be back by Friday.
+> We're flying to London on Tuesday, and we'll be back by Friday.
+< Interest rates went up by two point five percent.
+> Interest rates went up by 2.5%.
+< About three hundred and twenty people signed up.
+> About 320 people signed up.
+< I need, I need to talk to you, like, right now.
+> I need to talk to you right now.
+< Hello Dr. Lee, um, I'd like to reschedule my appointment to, to next Thursday. Thank you, Maria.
+> Hello Dr. Lee,\n\nI'd like to reschedule my appointment to next Thursday.\n\nThank you,\nMaria
+= You should do what you like, like I do.
+= I didn't say no, I said maybe.
+= Wait, what?
+= We can meet at 3 or 4, whatever works.
+= It's not that I don't care, it's that I'm tired.
+= Our flight is at 9 on Friday and theirs is at 10 on Saturday.
+= She said no and he said yes.
+= The second floor is closed, but the first floor is open.
+= I think that that's the right call, I really do.
+= How are you? Actually, how is your mother?
+= Bring the blue bag, not the red one.
+< I'm fifty percent sure it was Tuesday or Wednesday.
+> I'm 50% sure it was Tuesday or Wednesday.
+= Do you like it? I mean it.
+= From now on, one person at a time.
+
+# 세 번째로 따로 만든 길고 섞인 예.
+< Hey, um, quick update on the project. We finished the, the first draft yesterday, and, uh, the client wants to review it on Monday, no, Tuesday. So I think we should, we should clean it up over the weekend.
+> Hey, quick update on the project. We finished the first draft yesterday, and the client wants to review it on Tuesday. So I think we should clean it up over the weekend.
+< I was thinking about dinner, and, like, maybe we could try that new place on Fifth Street. It opens at five thirty pm, and, uh, it's like twenty five dollars a person.
+> I was thinking about dinner, and maybe we could try that new place on Fifth Street. It opens at 5:30 pm, and it's like $25 a person.
+< There are two reasons I'm against it. First, it's too expensive. Second, um, nobody asked for it.
+> There are two reasons I'm against it. First, it's too expensive. Second, nobody asked for it.
+< Can you remind me to pick up the kids at 4, sorry, 4:30, and also to, um, buy some milk?
+> Can you remind me to pick up the kids at 4:30, and also to buy some milk?
+< So the thing is, you know, we don't have enough people because, because everyone is on vacation.
+> So the thing is we don't have enough people because everyone is on vacation.
+< Uh, let me think. The flight was at 9 am, no wait, 10 am, and it took, um, about three hours.
+> Let me think. The flight was at 10 am, and it took about three hours.
+= When I got there, the store was closed, so I had to wait for an hour, and then I realized it was Sunday.
+= He said he would come at 5, but his brother said 6, and actually neither of them showed up.
+= I like the first option, but the second one is cheaper, and the third one is just silly.
+= What I mean is that we should wait, not that we should stop.
+= No, wait for him, he said he'd be here at 7.
+= If you like, we can go on Friday, or Saturday if Friday doesn't work.
+
+# 네 번째로 따로 만든 예. 고치면 안 되는 말만 모았다.
+= I wait on Monday, wait on Tuesday, and rest on Friday.
+= It was red, actually red, like a tomato.
+= Tell John no, Jane yes.
+= Is it for Monday or, actually, does it matter?
+= We were at the park, sorry about the noise.
+= No, Monday is fine, Tuesday isn't.
+= I know you know that I know.
+< Do you, you know, like him?
+> Do you like him?
+= The well is dry, well, almost dry.
+= I like it, I really like it.
+= She is, and I can't stress this enough, brilliant.
+= They had one, two, three tries.
+= Turn left, no, your other left.
+= Seven days without one makes one weak.
+= I'll have two, he'll have three.
+= Thanks, Jack.
+= May I come in? March on, soldier.
+= The score was four to three in the second half.
+= At first I said no, then I said yes, and in the end I said maybe.
+= If not now, when? If not you, who?

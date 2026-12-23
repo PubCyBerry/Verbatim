@@ -1,0 +1,625 @@
+//! 숫자, 전화번호, 주소, 문장 부호의 표기를 맞춘다.
+
+use super::{
+    Piece,
+    doc::{Doc, Token},
+    edit::Kind,
+    value::{commas, digit, english_number, is_month, is_sino, measure, ordinal, sino, small_number, split_unit},
+    words::{is_hangul, is_value_tail},
+};
+
+const KIND: Kind = Kind::Notation;
+
+pub fn run(doc: &mut Doc) {
+    doc.sweep(spell);
+    commas_and_questions(doc);
+    capitals(doc);
+}
+
+/// `at`에 있는 말의 표기를 고치고 다음에 볼 자리를 돌려준다.
+fn spell(doc: &mut Doc, at: usize) -> usize {
+    if doc.tokens[at].core.contains(' ') {
+        respell(&mut doc.tokens[at]);
+    }
+    let tokens = &doc.tokens;
+    let found = address(tokens, at)
+        .or_else(|| korean_phone(tokens, at))
+        .or_else(|| american_phone(tokens, at))
+        .or_else(|| decimal(tokens, at))
+        .or_else(|| amount(tokens, at))
+        .or_else(|| code(tokens, at))
+        .or_else(|| english(tokens, at));
+    let Some(Written { len, text, back }) = found else { return at + 1 };
+    let start = at - back;
+    if len > 1 || *tokens[start].core != *text {
+        let head = if text.starts_with('(') { tokens[start].head.to_string() } else { String::new() };
+        doc.merge(start..at + len, text, KIND);
+        if !head.is_empty() {
+            doc.tokens[start].set_head(head, KIND);
+        }
+    }
+    start + 1
+}
+
+/// 고친 값을 앞의 자리에 옮기면 토큰 하나에 여러 낱말이 들어 있다.
+fn respell(token: &mut Token) {
+    let text = token.core.to_string();
+    let mut inner = Doc::new(&[Piece { text: &text, words: &[], language: None }]);
+    let mut at = 0;
+    while at < inner.tokens.len() {
+        if let Some(Written { len, text, .. }) = amount(&inner.tokens, at) {
+            inner.merge(at..at + len, text, KIND);
+        }
+        at += 1;
+    }
+    token.set_core(inner.tokens.iter().map(|t| &*t.core).collect::<Vec<_>>().join(" "), KIND);
+}
+
+/// 새로 적은 말.
+struct Written {
+    /// `at`부터 차지하는 토큰의 수.
+    len: usize,
+    /// `at` 앞에서 함께 바뀌는 토큰의 수.
+    back: usize,
+    text: String,
+}
+
+fn written(len: usize, text: String) -> Option<Written> {
+    Some(Written { len, back: 0, text })
+}
+
+/// 앞의 `count`개 토큰에 이런 말이 있는지 여부.
+fn nearby(tokens: &[Token], at: usize, count: usize, words: &[&str]) -> bool {
+    tokens[at.saturating_sub(count)..at].iter().any(|t| words.iter().any(|word| t.key.starts_with(word)))
+}
+
+/// 숫자 하나를 읽는 글자. 번호를 읽을 때는 0도 있다.
+fn spoken_digit(c: char) -> Option<u64> {
+    match c {
+        '공' | '영' => Some(0),
+        _ => digit(c).or_else(|| c.to_digit(10).map(u64::from)),
+    }
+}
+
+/// 토큰의 앞에 있는 숫자들과 그 글자가 끝나는 자리.
+///
+/// 숫자로 적힌 수 뒤의 "이"는 조사이므로 "5678이에요"에서는 숫자만 읽는다.
+fn leading_digits(core: &str) -> impl Iterator<Item = (char, usize)> {
+    let written = core.starts_with(|c: char| c.is_ascii_digit());
+    core.char_indices().map_while(move |(at, c)| {
+        let value = spoken_digit(c).filter(|_| c.is_ascii_digit() == written)?;
+        Some((char::from(b'0' + value as u8), at + c.len_utf8()))
+    })
+}
+
+/// 한 자리씩 읽은 수와 그 뒤의 말. "팔이에요"의 "이"가 숫자인지 알 수 없으면 `None`.
+fn spelled(core: &str) -> Option<(String, &str)> {
+    let mut found: Vec<(char, usize)> = leading_digits(core).collect();
+    let &(_, end) = found.last()?;
+    if core[..end].ends_with('이') && found.len() > 1 {
+        // 비밀번호는 흔히 네 자리나 여섯 자리다.
+        found.pop();
+        if core.len() == end || !matches!(found.len(), 1 | 4 | 6) {
+            return None;
+        }
+    }
+    let end = found.last()?.1;
+    Some((found.into_iter().map(|(digit, _)| digit).collect(), &core[end..]))
+}
+
+/// 번호로 이어 읽은 숫자.
+struct Run {
+    digits: String,
+    /// 숫자마다 토큰의 번호와, 그 글자가 끝나는 자리.
+    at: Vec<(usize, usize)>,
+}
+
+fn digit_run(tokens: &[Token], start: usize) -> Run {
+    let mut run = Run { digits: String::new(), at: Vec::new() };
+    for (i, token) in tokens.iter().enumerate().skip(start) {
+        // "공일공 다시 일이삼사"의 "다시"는 붙임표다.
+        if i > start && token.is("다시") {
+            continue;
+        }
+        let mut end = 0;
+        for (digit, at) in leading_digits(&token.core) {
+            end = at;
+            run.digits.push(digit);
+            run.at.push((i, end));
+        }
+        let rest = &token.core[end..];
+        if end == 0 || !matches!(rest, "" | "에" | "다시") || token.ends() || run.digits.len() > 11 {
+            break;
+        }
+    }
+    run
+}
+
+fn korean_phone(tokens: &[Token], at: usize) -> Option<Written> {
+    let first = tokens[at].core.chars().next().and_then(spoken_digit)?;
+    if first > 1 {
+        return None;
+    }
+    let run = digit_run(tokens, at);
+    let digits = run.digits.as_str();
+    // 번호의 길이마다 끊어 읽는 자리.
+    let shapes: &[&[usize]] = if digits.starts_with("010") || digits.starts_with("070") {
+        &[&[3, 4, 4]]
+    } else if digits.starts_with("02") {
+        &[&[2, 4, 4], &[2, 3, 4]]
+    } else if digits.starts_with("01")
+        || digits.starts_with("03")
+        || digits.starts_with("04")
+        || digits.starts_with("05")
+        || digits.starts_with("06")
+        || digits.starts_with("080")
+    {
+        &[&[3, 4, 4], &[3, 3, 4]]
+    } else if ["15", "16", "18"].iter().any(|prefix| digits.starts_with(prefix))
+        && nearby(tokens, at, 4, &["전화", "번호", "고객", "연락"])
+    {
+        &[&[4, 4]]
+    } else {
+        return None;
+    };
+    let found = shapes.iter().filter_map(|shape| {
+        let length: usize = shape.iter().sum();
+        let &(last, end) = run.at.get(length - 1)?;
+        let rest = &tokens[last].core[end..];
+        // 번호가 더 이어지면 전화번호가 아니다.
+        let more = run.at.get(length).is_some_and(|(token, _)| *token != last || rest.is_empty());
+        let josa = rest.strip_prefix("번").unwrap_or(rest);
+        if more || !is_value_tail(josa) || tokens[at..last].iter().any(|t| t.ends()) {
+            return None;
+        }
+        // 길이가 여럿인 번호는 끊어 말한 자리가 맞아야 한다.
+        let breaks = |at: usize| run.at[at - 1].0 != run.at[at].0;
+        if shapes.len() > 1 && last > at && !(breaks(shape[0]) && breaks(shape[0] + shape[1])) {
+            return None;
+        }
+        let mut from = 0;
+        let groups = shape.iter().map(|size| {
+            from += size;
+            &digits[from - size..from]
+        });
+        written(last + 1 - at, groups.collect::<Vec<_>>().join("-") + rest)
+    });
+    let mut found = found.collect::<Vec<_>>();
+    // 두 길이로 읽히면 어느 번호인지 알 수 없다.
+    found.pop().filter(|_| found.is_empty())
+}
+
+/// 미국 전화번호. 10자리 수는 다른 번호일 수 있으므로 앞에 전화 이야기가 있어야 한다.
+fn american_phone(tokens: &[Token], at: usize) -> Option<Written> {
+    let word = |key: &str| match key {
+        "zero" | "oh" | "o" => Some(0),
+        _ => small_number(key).filter(|&n| n < 10),
+    };
+    let starts =
+        tokens[at].core.starts_with(|c: char| ('2'..='9').contains(&c)) || word(&tokens[at].key).is_some_and(|n| n > 1);
+    if !starts
+        || !nearby(
+            tokens,
+            at,
+            8,
+            &["phone", "call", "cell", "mobile", "text", "reach", "fax", "dial", "전화", "연락처"],
+        )
+        || nearby(tokens, at, 3, &["order", "account", "tracking", "invoice", "case", "ticket", "id"])
+    {
+        return None;
+    }
+    let mut digits = String::new();
+    let mut end = at;
+    while let Some(token) = tokens.get(end).filter(|_| digits.len() < 10) {
+        if !token.key.is_empty() && token.key.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            digits.extend(token.key.chars().filter(char::is_ascii_digit));
+        } else {
+            digits.push(char::from(b'0' + word(&token.key)? as u8));
+        }
+        end += 1;
+        if token.ends() {
+            break;
+        }
+    }
+    let more = tokens.get(end).is_some_and(|t| {
+        !tokens[end - 1].paused && (word(&t.key).is_some() || t.core.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    if digits.len() != 10 || more {
+        return None;
+    }
+    written(end - at, format!("({}) {}-{}", &digits[..3], &digits[3..6], &digits[6..]))
+}
+
+/// "삼 점 오 퍼센트"
+fn decimal(tokens: &[Token], at: usize) -> Option<Written> {
+    tokens.get(at + 1).filter(|t| t.is("점") && t.tail.is_empty())?;
+    let whole = &*tokens[at].core;
+    let whole = match whole {
+        "영" | "공" => 0,
+        _ => sino(whole).or_else(|| whole.parse().ok())?,
+    };
+    let last = tokens.get(at + 2)?;
+    let (fraction, rest) = spelled(&last.core)?;
+    let measured = |text| split_unit(text).filter(|(unit, _)| unit.divides());
+    if let Some((unit, tail)) = measured(rest) {
+        return written(3, format!("{whole}.{fraction}{}{tail}", unit.symbol()));
+    }
+    let next = tokens.get(at + 3).filter(|_| last.tail.is_empty());
+    if rest.is_empty()
+        && let Some((unit, tail)) = next.and_then(|t| measured(&t.core))
+    {
+        return written(4, format!("{whole}.{fraction}{}{tail}", unit.symbol()));
+    }
+    // 단위가 없으면 "구십 점 사이"처럼 점수를 말한 것일 수 있다.
+    let versioned = nearby(tokens, at, 1, &["버전", "평점", "시력", "학점"]);
+    (versioned && is_value_tail(rest)).then(|| written(3, format!("{whole}.{fraction}{rest}")))?
+}
+
+fn amount(tokens: &[Token], at: usize) -> Option<Written> {
+    // "유월 십오 일"
+    for (name, number) in [("유월", "6월"), ("시월", "10월")] {
+        let Some(rest) = tokens[at].key.strip_prefix(name) else { continue };
+        let next = tokens.get(at + 1).filter(|_| tokens[at].tail.is_empty());
+        let day = next.is_some_and(|t| t.core.starts_with(|c: char| is_sino(c) || c.is_ascii_digit()))
+            && measure(tokens, at + 1).is_some();
+        let dated = day || next.is_some_and(|t| t.among(&["초", "말", "중순", "초에", "말에"]));
+        if rest.is_empty() && dated || matches!(rest, "에" | "에는" | "부터" | "까지") {
+            return written(1, number.to_owned() + rest);
+        }
+    }
+    if let Some(text) = portion(tokens, at) {
+        return Some(text);
+    }
+    // "12.5%"는 이미 적힌 표기다.
+    if tokens[at].tail.starts_with('%') {
+        return None;
+    }
+    let found = measure(tokens, at)?;
+    let text = found.written(tokens, at)?;
+    let after = at + found.len;
+    // 이어서 센 값 가운데 읽지 못한 것이 있으면 모두 말한 대로 둔다. "일 층 이 층 삼 층"
+    let open = |at: usize| tokens[at - 1].tail.is_empty();
+    let unread = |at: usize| {
+        measure(tokens, at).is_some_and(|m| m.is_sino() && m.is_spaced() && m.written(tokens, at).is_none())
+    };
+    let ends_here = |start: usize| measure(tokens, start).is_some_and(|m| start + m.len == at);
+    let next_unread = after < tokens.len() && open(after) && unread(after);
+    let last_unread = at > 0 && open(at) && (at.saturating_sub(3)..at).any(|start| ends_here(start) && unread(start));
+    if found.is_sino() && (next_unread || last_unread) {
+        return None;
+    }
+    // "세 시 반", "한 시간 반"
+    let half = tokens.get(after).filter(|_| open(after) && text.ends_with(['시', '간']));
+    if let Some(rest) = half.and_then(|t| t.key.strip_prefix('반')).filter(|rest| is_value_tail(rest)) {
+        return written(found.len + 1, format!("{text} 30분{rest}"));
+    }
+    (!found.is_short()).then(|| written(found.len, text))?
+}
+
+/// "삼 분의 일", "삼분의 일"
+fn portion(tokens: &[Token], at: usize) -> Option<Written> {
+    let first = &tokens[at];
+    let (below, len) = match first.core.strip_suffix("분의") {
+        Some(number) => (sino(number)?, 1),
+        None => (sino(&first.core).filter(|_| tokens.get(at + 1).is_some_and(|t| t.is("분의")))?, 2),
+    };
+    let last = tokens.get(at + len)?;
+    let ends = last.core.char_indices().take_while(|(_, c)| is_sino(*c)).map(|(at, c)| at + c.len_utf8());
+    let (above, rest) = ends.collect::<Vec<_>>().into_iter().rev().find_map(|end| {
+        let (number, rest) = last.core.split_at(end);
+        is_value_tail(rest).then_some((sino(number)?, rest))
+    })?;
+    // "이 분의 일은 제가 할게요"의 "이 분"은 사람이다.
+    let person = below == 2 && len == 2 && !matches!(rest, "로" | "만" | "정도") && !rest.starts_with("쯤");
+    (above < below && first.tail.is_empty() && !person)
+        .then(|| written(len + 1, format!("{below}분의 {above}{rest}")))?
+}
+
+/// 비밀번호나 인증 번호처럼 한 자리씩 읽은 수.
+fn code(tokens: &[Token], at: usize) -> Option<Written> {
+    let core = &*tokens[at].core;
+    let (digits, rest) = spelled(core)?;
+    let spoken = core.starts_with(is_hangul);
+    // 끊어 읽은 번호의 일부만 숫자로 적지 않는다.
+    let digits_at = |i: usize| tokens.get(i).is_some_and(|t| t.core.chars().next().and_then(spoken_digit).is_some());
+    if at > 0 && digits_at(at - 1) || tokens[at].tail.is_empty() && digits_at(at + 1) {
+        return None;
+    }
+    let named = nearby(tokens, at, 4, &["번호", "비밀번호", "비번", "코드", "인증", "뒷자리", "내선", "핀"]);
+    (digits.len() >= 4 && spoken && named && is_value_tail(rest)).then(|| written(1, digits + rest))?
+}
+
+fn english(tokens: &[Token], at: usize) -> Option<Written> {
+    let token = &tokens[at];
+    let key = token.key.as_str();
+    if !token.core.is_ascii() || key.is_empty() {
+        return None;
+    }
+    // "december twenty fifth"
+    if is_month(key) && token.tail.is_empty() {
+        let next = tokens.get(at + 1)?;
+        let (day, len) = match ordinal(&next.key) {
+            Some(day) if next.key.starts_with(|c: char| c.is_ascii_alphabetic()) => (day, 2),
+            Some(_) => return None,
+            None => {
+                let tens = small_number(&next.key).filter(|n| matches!(n, 20 | 30) && next.tail.is_empty())?;
+                (tens + ordinal(&tokens.get(at + 2)?.key).filter(|&n| n < 10)?, 3)
+            }
+        };
+        let mut month = key.to_owned();
+        month[..1].make_ascii_uppercase();
+        return (day <= 31).then(|| written(len, format!("{month} {day}")))?;
+    }
+    // "seven thirty pm"
+    if let Some(hour) = small_number(key).filter(|&hour| hour <= 12)
+        && let Some([minute, clock]) = tokens.get(at + 1..at + 3)
+        && let Some(minute) = small_number(&minute.key).filter(|minute| (10..60).contains(minute))
+        && clock.among(&["am", "pm", "a.m", "p.m"])
+    {
+        return written(3, format!("{hour}:{minute} {}", clock.core));
+    }
+    let digits = key.bytes().all(|b| b.is_ascii_digit() || b == b',');
+    let (value, len) = if digits { (key.replace(',', "").parse().ok()?, 1) } else { english_number(tokens, at)? };
+    // "a hundred percent"는 정확한 수가 아니다.
+    if key == "a" && len == 2 && !tokens.get(at + 2).is_some_and(|t| t.is("dollars")) {
+        return None;
+    }
+    let next = tokens.get(at + len).filter(|_| tokens[at + len - 1].tail.is_empty());
+    // "two point five percent"
+    if next.is_some_and(|t| t.is("point") && t.tail.is_empty())
+        && let Some(tenths) = tokens.get(at + len + 1).and_then(|t| small_number(&t.key)).filter(|&n| n < 10)
+    {
+        let percent = tokens.get(at + len + 2).is_some_and(|t| t.is("percent"));
+        return if percent { written(len + 3, format!("{value}.{tenths}%")) } else { None };
+    }
+    let next_is = |keys: &[&str]| next.is_some_and(|t| t.among(keys));
+    let count = if value >= 1_000_000 && value.is_multiple_of(100_000) {
+        let millions = value as f64 / 1e6;
+        if millions < 1e3 { format!("{millions} million") } else { format!("{} billion", millions / 1e3) }
+    } else {
+        commas(&value.to_string())
+    };
+    if next_is(&["dollars"]) && token.head.is_empty() {
+        let cents = tokens.get(at + len + 1..at + len + 4).filter(|t| t[0].is("and") && t[2].is("cents"));
+        let cents = cents.and_then(|t| t[1].key.parse().ok().or_else(|| small_number(&t[1].key))).filter(|&c| c < 100);
+        return match cents {
+            Some(cents) => written(len + 4, format!("${count}.{cents:02}")),
+            None => written(len + 1, format!("${count}")),
+        };
+    }
+    if next_is(&["percent"]) {
+        return written(len + 1, format!("{value}%"));
+    }
+    if digits {
+        return None;
+    }
+    if next_is(&["am", "pm", "a.m", "p.m"]) && value <= 12 {
+        return written(len, value.to_string());
+    }
+    // 낱말 하나로 읽은 수는 말한 대로 둔다.
+    let year = (1900..2100).contains(&value) && len >= 2 && !tokens[at + 1].among(&["hundred", "thousand"]);
+    (len >= 2).then(|| written(len, if year { value.to_string() } else { count }))?
+}
+
+const PROVIDERS: [(&str, &str); 12] = [
+    ("지메일", "gmail"),
+    ("네이버", "naver"),
+    ("한메일", "hanmail"),
+    ("다음", "daum"),
+    ("카카오", "kakao"),
+    ("구글", "google"),
+    ("아이클라우드", "icloud"),
+    ("아웃룩", "outlook"),
+    ("핫메일", "hotmail"),
+    ("야후", "yahoo"),
+    ("유튜브", "youtube"),
+    ("깃허브", "github"),
+];
+/// 앞에서부터 이만큼은 이메일을 제공하는 곳이다.
+const MAIL_PROVIDERS: usize = 10;
+const ENDINGS: [(&str, &str); 10] = [
+    ("컴", "com"),
+    ("넷", "net"),
+    ("케이알", "kr"),
+    ("오알지", "org"),
+    ("오알", "or"),
+    ("씨오", "co"),
+    ("에이씨", "ac"),
+    ("아이오", "io"),
+    ("에이아이", "ai"),
+    ("지오", "go"),
+];
+const DOMAINS: [&str; 14] = ["com", "net", "org", "kr", "io", "ai", "edu", "gov", "co", "ac", "or", "go", "dev", "app"];
+#[rustfmt::skip]
+const LETTERS: [(&str, &str); 26] = [
+    ("에이", "a"), ("비", "b"), ("씨", "c"), ("디", "d"), ("에프", "f"), ("지", "g"), ("에이치", "h"), ("아이", "i"),
+    ("제이", "j"), ("케이", "k"), ("엘", "l"), ("엠", "m"), ("엔", "n"), ("피", "p"), ("큐", "q"), ("알", "r"),
+    ("에스", "s"), ("티", "t"), ("유", "u"), ("브이", "v"), ("더블유", "w"), ("엑스", "x"), ("와이", "y"), ("제트", "z"),
+    ("언더바", "_"), ("하이픈", "-"),
+];
+
+fn lookup<'a>(list: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
+    list.iter().find(|(name, _)| *name == key).map(|(_, value)| *value)
+}
+
+/// "점 컴", "dot com"처럼 이어지는 주소의 끝. 결과는 주소의 끝과 차지하는 토큰의 수, 뒤에 붙은 조사.
+fn domain_end(tokens: &[Token], mut at: usize) -> Option<(String, usize, String)> {
+    let start = at;
+    let mut out = String::new();
+    while let Some(ending) =
+        tokens.get(at + 1).filter(|_| tokens[at].among(&["점", "쩜", "닷", "dot"]) && !tokens[at].paused)
+    {
+        let known = ENDINGS.iter().filter(|(name, _)| ending.key.starts_with(name)).max_by_key(|(name, _)| name.len());
+        let latin = ending.key.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let (domain, rest) = match known {
+            Some((name, domain)) => (*domain, &ending.key[name.len()..]),
+            None => (&ending.key[..latin], &ending.key[latin..]),
+        };
+        // "점 넷이"의 "넷"은 수다.
+        let counted = domain == "net" && rest == "이";
+        if !DOMAINS.contains(&domain) || !is_value_tail(rest) || counted {
+            return None;
+        }
+        out = out + "." + domain;
+        at += 2;
+        if !rest.is_empty() || ending.paused {
+            return Some((out, at - start, rest.to_owned()));
+        }
+    }
+    (at > start).then(|| (out, at - start, String::new()))
+}
+
+/// 말로 읽은 이메일과 웹 주소.
+fn address(tokens: &[Token], at: usize) -> Option<Written> {
+    let token = &tokens[at];
+    let sign = token.is("골뱅이") || token.is("at");
+    if sign && at > 0 && token.tail.is_empty() {
+        let host = tokens.get(at + 1).filter(|t| t.tail.is_empty())?;
+        let known = lookup(&PROVIDERS, &host.key).or_else(|| latin(&host.key).then_some(host.key.as_str()))?;
+        let (ending, len, rest) = domain_end(tokens, at + 2)?;
+        let provider = lookup_name(known);
+        // "look at google dot com"은 웹 주소를 말한 것이다.
+        if token.is("at")
+            && !(provider && known != "google" || nearby(tokens, at, 8, &["email", "e-mail", "이메일", "메일"]))
+        {
+            return None;
+        }
+        let (name, back) = mailbox(tokens, at)?;
+        return Some(Written { len: len + 2, back, text: format!("{}@{known}{ending}{rest}", name.to_lowercase()) });
+    }
+    // 사용자 이름을 읽지 못한 이메일은 주소도 말한 대로 둔다.
+    let mailed = at > 0
+        && (tokens[at - 1].is("골뱅이")
+            || tokens[at - 1].is("at")
+                && !token.is("google")
+                && (lookup_name(&token.key) || nearby(tokens, at, 8, &["email", "e-mail", "이메일", "메일"])));
+    if mailed || !token.tail.is_empty() || token.among(&["the", "a", "an", "this", "점", "dot"]) {
+        return None;
+    }
+    let known = lookup(&PROVIDERS, &token.key).or_else(|| latin(&token.key).then_some(token.key.as_str()))?;
+    // 이메일의 앞부분이면 "골뱅이"에서 함께 고친다.
+    let (ending, len, rest) = domain_end(tokens, at + 1)?;
+    // "dot com bubble"
+    let joined = tokens.get(at + len + 1).is_some_and(|t| t.among(&["bubble", "boom", "era", "crash"]));
+    (!joined).then(|| written(len + 1, format!("{known}{ending}{rest}")))?
+}
+
+fn lookup_name(key: &str) -> bool {
+    PROVIDERS.iter().take(MAIL_PROVIDERS).any(|(_, name)| *name == key)
+}
+
+fn latin(key: &str) -> bool {
+    key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && key.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// `end` 앞에 있는 이메일의 사용자 이름과 차지하는 토큰의 수. 하나로 읽히지 않으면 `None`.
+fn mailbox(tokens: &[Token], end: usize) -> Option<(String, usize)> {
+    let (mut name, mut start) = (String::new(), end);
+    while start > 0 && tokens[start - 1].tail.is_empty() {
+        let token = &tokens[start - 1];
+        let key = token.key.as_str();
+        let joins = |key: &str| match key {
+            "dot" | "점" | "쩜" => Some("."),
+            "underscore" | "언더스코어" => Some("_"),
+            "dash" | "hyphen" => Some("-"),
+            _ => None,
+        };
+        // 영어 낱말은 사이에 "dot"이 있을 때만 이어진 이름이다.
+        // "minsu 공사 골뱅이"의 "공사"는 이름에 붙은 숫자다.
+        let numbered = |name: &str| tokens[end].is("골뱅이") && name.starts_with(|c: char| c.is_ascii_digit());
+        let after_joint = name.is_empty() || name.starts_with(['.', '_', '-']);
+        let part = if let Some(joint) = joins(key).filter(|_| !name.is_empty()) {
+            joint.to_owned()
+        } else if let Some(letter) = lookup(&LETTERS, key) {
+            letter.to_owned()
+        } else if latin(key) && (after_joint || numbered(&name))
+            || key.bytes().all(|b| b.is_ascii_digit()) && !key.is_empty()
+        {
+            key.to_owned()
+        } else if key.chars().all(|c| spoken_digit(c).is_some()) && key.chars().count() >= 2 {
+            key.chars().filter_map(spoken_digit).map(|n| n.to_string()).collect()
+        } else if matches!(key, "이" | "오" | "일" | "삼" | "사" | "육" | "칠" | "팔" | "구" | "공") {
+            // "이"는 e일 수도 있고 2일 수도 있다. 틀린 주소를 만들지 않는다.
+            return None;
+        } else {
+            break;
+        };
+        name.insert_str(0, &part);
+        start -= 1;
+    }
+    let spelled = !tokens[start..end]
+        .iter()
+        .any(|t| t.among(&["me", "us", "him", "her", "them", "it", "is", "look", "email", "mail"]));
+    // "s park, no dot, eighty eight at"처럼 끊어 읽은 이름은 앞부분을 놓친 것일 수 있다.
+    let whole = name.contains(|c: char| c.is_ascii_alphabetic()) && !name.starts_with(['.', '_', '-']);
+    // "홍길동 골뱅이"의 앞부분처럼 읽지 못한 말이 바로 앞에 있으면 이름의 일부일 수 있다.
+    let cut_off = start > 0
+        && tokens[start - 1].tail.is_empty()
+        && tokens[start - 1].key.chars().all(is_sino)
+        && !tokens[start - 1].key.is_empty();
+    (spelled && whole && !cut_off).then_some((name, end - start))
+}
+
+/// 물음 뒤에 덧붙여 확인하는 말. "today, just to confirm?"
+const CONFIRMS: [&[&str]; 6] = [
+    &["just", "to", "confirm"],
+    &["just", "to", "be", "sure"],
+    &["just", "to", "check"],
+    &["just", "checking"],
+    &["just", "curious"],
+    &["just", "wondering"],
+];
+#[rustfmt::skip]
+const ASKING: [&str; 16] = [
+    "what", "what's", "when", "when's", "where", "where's", "who", "who's", "how", "how's", "why", "which", "is", "are",
+    "do", "does",
+];
+
+fn commas_and_questions(doc: &mut Doc) {
+    for at in 1..doc.tokens.len() {
+        let previous = &doc.tokens[at - 1];
+        if !previous.has_comma() || !doc.tokens[at].among(&["because", "just"]) {
+            continue;
+        }
+        let start = doc.sentence_start(at);
+        // "He didn't go, because"의 쉼표가 없으면 다른 까닭으로 갔다는 뜻이 된다.
+        if doc.tokens[at].is("because") {
+            let denied =
+                doc.tokens[start..at].iter().any(|t| t.key.ends_with("n't") || t.among(&["not", "never", "no"]));
+            if !denied {
+                doc.tokens[at - 1].set_tail("", KIND);
+            }
+            continue;
+        }
+        let end = doc.sentence_end(at);
+        let confirms = CONFIRMS
+            .iter()
+            .any(|words| words.len() == end - at && doc.tokens[at..end].iter().zip(*words).all(|(t, w)| t.is(w)));
+        if confirms && doc.tokens[end - 1].asks() && doc.tokens[start].among(&ASKING) {
+            doc.tokens[at - 1].set_tail("?", KIND);
+            doc.tokens[at].capitalize(KIND);
+            doc.tokens[end - 1].set_tail(".", KIND);
+        }
+    }
+}
+
+/// 영어 문장의 첫 글자와 "I"를 대문자로 적는다.
+fn capitals(doc: &mut Doc) {
+    // 한국어 문장에 섞인 영어 낱말은 문장의 처음이어도 말한 대로 둔다.
+    let english = |tokens: &[Token]| tokens.iter().all(|t| t.core.is_ascii() || t.core.contains('’'));
+    let mut at = 0;
+    while at < doc.tokens.len() {
+        let end = doc.sentence_end(at);
+        if english(&doc.tokens[at..end]) {
+            doc.tokens[at].capitalize(KIND);
+            for token in &mut doc.tokens[at..end] {
+                if matches!(&*token.core, "i" | "i'm" | "i'll" | "i've" | "i'd" | "i’m" | "i’ll" | "i’ve" | "i’d")
+                {
+                    token.capitalize(KIND);
+                }
+            }
+        }
+        at = end;
+    }
+}

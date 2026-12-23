@@ -16,8 +16,9 @@ use std::{
 use verbatim_core::{
     ipc::Event,
     record::{Keep, Record, Source},
+    settings::Settings,
     speaker::Cast,
-    state::{Segment, SegmentState, Session},
+    state::{Segment, SegmentState, Session, refine_all},
 };
 
 use super::{Controller, engine::Engine};
@@ -220,11 +221,20 @@ impl Controller {
         self.save_finished(&mut sessions);
     }
 
-    /// 받아쓰기와 전사가 모두 끝난 기록을 저장한다. 저장하지 못한 기록은 두었다가 다음에 다시 저장한다.
+    /// 받아쓰기와 전사가 모두 끝난 기록을 다듬어 저장한다. 저장하지 못한 기록은 두었다가 다음에 다시 저장한다.
     fn save_finished(&self, sessions: &mut Sessions) {
-        let keep = self.view.settings().keep;
+        let settings = self.view.settings();
+        let keep = settings.keep;
+        let live = sessions.live.as_ref().map(|live| live.record.id);
         let mut listed = false;
         for dictation in sessions.all_mut().filter(|d| d.changed && !d.busy()) {
+            let before = dictation.record.segments.clone();
+            refine(&mut dictation.record, &settings);
+            if live == Some(dictation.record.id) {
+                for (segment, _) in dictation.record.segments.iter().zip(&before).filter(|(new, old)| new != old) {
+                    self.view.edit_segment(segment.id, |s| *s = segment.clone());
+                }
+            }
             if !dictation.saved {
                 dictation.changed = false;
                 continue;
@@ -368,6 +378,28 @@ impl Controller {
         sessions
     }
 
+    /// 구간의 글을 말한 그대로로 바꾸거나 다시 다듬은 글로 바꾼다.
+    pub(super) fn use_said(&self, id: u64, segment: i32, said: bool) {
+        // 구간의 번호는 앱을 다시 시작하면 처음부터 다시 매기므로 기록도 같아야 한다.
+        if self.owner(segment).is_some_and(|owner| owner.record == id) {
+            return self.edit(segment, |s| s.use_said(said));
+        }
+        let settings = self.view.settings();
+        let changed = self.records.lock().unwrap().edit(id, |record| {
+            record.segments.iter_mut().filter(|s| s.id == segment).for_each(|s| s.use_said(said));
+            // 이 구간에서 고친 말이 앞 구간의 글을 바꾸었을 수 있다.
+            refine(record, &settings);
+        });
+        match changed {
+            Ok(Some(record)) => {
+                self.view.answer(Event::Record(Box::new(record)));
+                self.show_records();
+            }
+            Ok(None) => {}
+            Err(e) => self.cannot_save("바꾼 글", "공간을 비운 뒤 다시 바꿔 주세요", &e),
+        }
+    }
+
     pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {
         let mut sessions = self.sessions.lock().unwrap();
         for dictation in sessions.all_mut().filter(|d| d.record.id == id) {
@@ -384,6 +416,13 @@ impl Controller {
             Ok(None) => {}
             Err(e) => self.cannot_save("화자의 이름", "공간을 비운 뒤 다시 적어 주세요", &e),
         }
+    }
+}
+
+/// 글 전체를 다듬는다. 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 그대로 둔다.
+fn refine(record: &mut Record, settings: &Settings) {
+    if record.source == Source::App && settings.clean {
+        refine_all(&mut record.segments, settings.rules());
     }
 }
 
@@ -510,6 +549,59 @@ mod tests {
         finish(controller, 2, "셋.");
         stop(controller);
         assert_eq!(saved(controller), ["하나. 둘. 셋."]);
+    }
+
+    #[test]
+    fn the_whole_text_is_refined_when_the_dictation_ends() {
+        let (controller, _dir) = controller();
+        for (source, first, wanted) in
+            [(Source::App, 0, "내일 4시에 만나요."), (Source::Keyboard, 2, "내일 세 시에 만나요. 아니 네 시에 만나요.")]
+        {
+            start(controller, false, source, true, first);
+            for (id, text) in [(first, "내일 세 시에 만나요."), (first + 1, "아니 네 시에 만나요.")] {
+                controller.start_segment(id);
+                finish(controller, id, text);
+            }
+            assert_eq!(controller.view.segments()[0].text, "내일 세 시에 만나요.");
+            stop(controller);
+            assert_eq!(saved(controller)[0], wanted);
+            assert_eq!(controller.view.segments()[0].said(), "내일 세 시에 만나요.");
+        }
+        // 이어서 말하면 말한 그대로의 글에서 다시 다듬는다.
+        start(controller, false, Source::App, true, 4);
+        controller.start_segment(4);
+        finish(controller, 4, "내일 세 시에 만나요.");
+        stop(controller);
+        assert_eq!(saved(controller)[0], "내일 3시에 만나요.");
+        start(controller, true, Source::App, true, 5);
+        controller.start_segment(5);
+        finish(controller, 5, "아니 네 시에 만나요.");
+        stop(controller);
+        assert_eq!(saved(controller)[0], "내일 4시에 만나요.");
+    }
+
+    #[test]
+    fn a_segment_put_back_as_said_is_saved_and_stays() {
+        let (controller, dir) = controller();
+        let id = start(controller, false, Source::App, true, 0);
+        for (segment, text) in [(0, "내일 세 시에 만나요."), (1, "아니 네 시에 만나요.")] {
+            controller.start_segment(segment);
+            finish(controller, segment, text);
+        }
+        stop(controller);
+        let put_back = |segment, said| controller.act(Command::UseSaid { record: id, segment, said });
+        put_back(1, true);
+        assert_eq!(saved(controller), ["내일 3시에 만나요. 아니 네 시에 만나요."]);
+        assert_eq!(controller.view.segments()[1].text, "아니 네 시에 만나요.");
+        assert_eq!(after_restart(&dir), saved(controller));
+
+        // 다른 받아쓰기를 시작한 뒤에는 저장한 기록을 바꾼다.
+        dictate(controller, Source::App, 2, "다음 글");
+        put_back(1, false);
+        assert_eq!(saved(controller), ["다음 글", "내일 4시에 만나요."]);
+        put_back(9, true);
+        controller.act(Command::UseSaid { record: 1, segment: 1, said: true });
+        assert_eq!(after_restart(&dir), saved(controller));
     }
 
     #[test]

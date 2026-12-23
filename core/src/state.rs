@@ -9,8 +9,9 @@ use crate::{
     fmt,
     keyboard::Setup,
     record::Source,
+    refine::{self, Edit, Piece, Refined, Rules},
     settings::Settings,
-    speaker::{SpeakerTurn, Word},
+    speaker::{Cast, SpeakerTurn, Word},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,29 @@ pub enum SegmentState {
     Failed,
 }
 
+/// 다듬기 전의 글과 고친 곳.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Said {
+    pub text: String,
+    pub words: Vec<Word>,
+    /// `text`에서 고친 곳. 앞에서부터 순서대로 있고 겹치지 않는다.
+    pub edits: Vec<Edit>,
+    /// 받아쓰기가 끝난 뒤 글 전체를 보고 다듬었는지 여부. 아니면 이 구간만 보고 다듬었다.
+    ///
+    /// 전체를 다듬으면 뒤 구간에서 한 말 때문에 이 구간에 고친 곳이 생기거나 없어질 수 있다.
+    pub whole: bool,
+    /// 사용자가 말한 그대로의 글을 쓰기로 했는지 여부. 구간의 글은 `text`와 같고 `edits`는 다시 다듬을 때를 위해 남아 있다.
+    pub kept: bool,
+}
+
+impl Said {
+    /// 화면에 이미 반영한 `before`와 견주어 새로 고친 곳.
+    pub fn added<'a>(&'a self, before: Option<&'a Said>) -> impl Iterator<Item = &'a Edit> {
+        self.edits.iter().filter(move |edit| !before.is_some_and(|before| before.edits.contains(edit)))
+    }
+}
+
 /// VAD가 나눈 구간 하나. 기록 파일에도 저장하므로, 없는 필드는 기본값으로 읽는다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +65,12 @@ pub struct Segment {
     pub started_at: u64,
     /// 단어 타임스탬프. 구하지 않았거나 구하지 못했으면 비어 있다.
     pub words: Vec<Word>,
+    /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<Said>,
+    /// 이 구간을 전사할 때 정해 둔 언어의 코드. 자동 감지였거나 알 수 없으면 `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// 정렬 모델이 단어 타임스탬프를 구하는 중.
     pub aligning: bool,
     /// 이 구간에서 누가 언제 말했는지. 화자 구분을 쓰지 않았거나 구하지 못했으면 비어 있다.
@@ -56,6 +86,118 @@ impl Segment {
 
     pub fn rtfx(&self) -> f64 {
         fmt::rtfx(self.audio_ms, self.wall_ms)
+    }
+
+    /// 말한 그대로의 글.
+    pub fn said(&self) -> &str {
+        self.said.as_ref().map_or(&self.text, |said| &said.text)
+    }
+
+    /// 말한 그대로의 글을 쓰거나(`said`), 다시 다듬은 글을 쓴다. 고친 곳이 없으면 아무것도 하지 않는다.
+    pub fn use_said(&mut self, said: bool) {
+        let Some(original) = &mut self.said else { return };
+        original.kept = said;
+        let edits: &[Edit] = if said { &[] } else { &original.edits };
+        self.text = refine::apply(&original.text, edits);
+        self.words = refine::follow(&original.text, &original.words, edits);
+    }
+
+    /// 말한 그대로의 글에 맞춘 단어 타임스탬프.
+    pub fn said_words(&self) -> &[Word] {
+        self.said.as_ref().map_or(&self.words, |said| &said.words)
+    }
+
+    pub fn keeps_said(&self) -> bool {
+        self.said.as_ref().is_some_and(|said| said.kept)
+    }
+
+    /// 말한 그대로의 글에 맞춘 단어 타임스탬프를 넣는다.
+    pub fn set_words(&mut self, words: Vec<Word>) {
+        self.words = match &mut self.said {
+            Some(said) => {
+                said.words = words;
+                refine::follow(&said.text, &said.words, if said.kept { &[] } else { &said.edits })
+            }
+            None => words,
+        };
+    }
+
+    /// 말한 그대로의 글을 다듬은 글로 바꾼다.
+    pub fn set_refined(&mut self, refined: Refined) {
+        let Said { text, words, .. } = self.take_said();
+        self.said =
+            (!refined.edits.is_empty()).then_some(Said { text, words, edits: refined.edits, ..Said::default() });
+        (self.text, self.words) = (refined.text, refined.words);
+    }
+
+    /// 글 전체를 보고 다듬은 글로 바꾼다.
+    pub fn set_whole(&mut self, refined: Refined) {
+        self.set_refined(refined);
+        if let Some(said) = &mut self.said {
+            said.whole = true;
+        }
+    }
+
+    fn take_said(&mut self) -> Said {
+        self.said.take().unwrap_or_else(|| Said {
+            text: std::mem::take(&mut self.text),
+            words: std::mem::take(&mut self.words),
+            ..Said::default()
+        })
+    }
+}
+
+/// 이어진 글로 함께 볼 구간들.
+pub struct Run {
+    /// 구간의 목록에서의 자리.
+    pub indices: Vec<usize>,
+    /// 화자가 섞여 한 사람의 말로 볼 수 없는지 여부. 이런 구간은 혼자 있다.
+    pub mixed: bool,
+}
+
+/// 전사를 마친 구간을 한 사람이 이어 말한 것끼리 묶는다. 사용자가 말한 그대로 쓰기로 한 구간은 뺀다.
+///
+/// 말한 그대로 쓰는 구간의 앞뒤도 함께 묶지 않는다. 그 구간에 있는 말 때문에 앞의 글이 바뀔 수 있다.
+pub fn together(segments: &[Segment]) -> Vec<Run> {
+    let cast = Cast::of(segments);
+    // 화자가 여러 명인데 한 명으로 정할 수 없는 구간은 `None`.
+    let speaker = |segment: &Segment| {
+        let turns = cast.turns(&segment.turns);
+        let first = turns.first().map(|turn| turn.speaker);
+        first.filter(|&speaker| turns.iter().all(|turn| turn.speaker == speaker))
+    };
+    let mut runs: Vec<Run> = Vec::new();
+    let mut last = None;
+    for (index, segment) in segments.iter().enumerate().filter(|(_, s)| s.state == SegmentState::Done) {
+        if segment.keeps_said() {
+            last = None;
+            continue;
+        }
+        let speaker = speaker(segment);
+        let mixed = !cast.is_empty() && speaker.is_none();
+        match runs.last_mut().filter(|_| !mixed && last == Some(speaker)) {
+            Some(run) => run.indices.push(index),
+            None => runs.push(Run { indices: vec![index], mixed }),
+        }
+        last = (!mixed).then_some(speaker);
+    }
+    runs
+}
+
+/// 받아쓰기가 끝난 글 전체를 다듬는다. 구간마다 다듬은 결과는 버리고 말한 그대로의 글에서 다시 시작한다.
+///
+/// 한 사람이 이어 말한 구간끼리만 함께 본다. 남의 말을 받아 고친 것은 스스로 고친 말이 아니다.
+pub fn refine_all(segments: &mut [Segment], rules: Rules) {
+    for Run { indices, mixed } in together(segments) {
+        let piece = |&index: &usize| {
+            let segment = &segments[index];
+            Piece { text: segment.said(), words: segment.said_words(), language: segment.language.as_deref() }
+        };
+        let pieces: Vec<Piece> = indices.iter().map(piece).collect();
+        let refined = refine::refine_all(&pieces, if mixed { rules.for_segment() } else { rules });
+        for (index, refined) in indices.into_iter().zip(refined) {
+            segments[index].set_whole(refined);
+        }
     }
 }
 
@@ -254,6 +396,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::refine::Kind;
 
     #[test]
     fn the_state_lists_every_model_and_survives_a_round_trip() {
@@ -264,6 +407,93 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
     }
+
+    fn done(id: i32, text: &str, speaker: i32) -> Segment {
+        let turns = vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
+        Segment { id, state: SegmentState::Done, text: text.to_owned(), turns, ..Segment::default() }
+    }
+
+    fn texts(segments: &[Segment]) -> Vec<&str> {
+        segments.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_correction_reaches_the_segment_before_it() {
+        let mut segments = [done(0, "내일 세 시에 만나요.", 1), done(1, "아니 네 시에 만나요.", 1)];
+        for segment in &mut segments {
+            let refined = refine::refine(&segment.text, &[], None, Rules::ALL.for_segment());
+            segment.set_refined(refined);
+        }
+        assert_eq!(texts(&segments), ["내일 3시에 만나요.", "아니 4시에 만나요."]);
+        let before = segments[0].said.clone();
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["내일", "4시에 만나요."]);
+        let said = segments[0].said.as_ref().unwrap();
+        assert!(said.whole && !before.as_ref().unwrap().whole);
+        assert_eq!(said.added(before.as_ref()).map(|edit| edit.kind).collect::<Vec<_>>(), [Kind::Repair]);
+        assert_eq!(segments[1].said(), "아니 네 시에 만나요.");
+        // 여러 번 다듬어도 결과가 같고, 끄면 말한 그대로가 된다.
+        let once = segments.clone();
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(segments, once);
+        refine_all(&mut segments, Rules::NONE);
+        assert_eq!(texts(&segments), ["내일 세 시에 만나요.", "아니 네 시에 만나요."]);
+        assert!(segments.iter().all(|s| s.said.is_none()));
+    }
+
+    #[test]
+    fn a_segment_can_go_back_to_what_was_said() {
+        let mut segments = [done(0, "내일 세 시에 만나요.", 1), done(1, "음, 아니 네 시에 만나요.", 1)];
+        let word = |text: &str, start_ms| Word { text: text.to_owned(), start_ms, end_ms: start_ms + 100 };
+        refine_all(&mut segments, Rules::ALL);
+        segments[1].use_said(true);
+        let words: Vec<Word> = segments[1].said().split(' ').zip(0..).map(|(text, i)| word(text, i * 100)).collect();
+        segments[1].set_words(words.clone());
+        assert_eq!((segments[1].text.as_str(), &segments[1].words), ("음, 아니 네 시에 만나요.", &words));
+        // 전체를 다시 다듬어도 그대로이고, 이 구간 때문에 앞의 글이 바뀌지도 않는다.
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["내일 3시에 만나요.", "음, 아니 네 시에 만나요."]);
+        let json = serde_json::to_string(&segments[1]).unwrap();
+        assert_eq!(serde_json::from_str::<Segment>(&json).unwrap(), segments[1]);
+
+        segments[1].use_said(false);
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["내일", "4시에 만나요."]);
+        // 고친 곳이 없는 구간에는 되돌릴 것이 없다.
+        let mut plain = done(2, "네.", 1);
+        plain.use_said(true);
+        assert_eq!(plain, done(2, "네.", 1));
+    }
+
+    #[test]
+    fn each_segment_keeps_the_language_it_was_spoken_in() {
+        let spoken = |id, text, language: &str| Segment { language: Some(language.to_owned()), ..done(id, text, 1) };
+        let mut segments = [spoken(0, "음, 네.", "ko"), spoken(1, "Eu tenho um carro.", "pt")];
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["네.", "Eu tenho um carro."]);
+        // 예전 기록에는 언어가 없다.
+        let mut old: Segment = serde_json::from_str(r#"{"id":0,"state":"done","text":"음, 네."}"#).unwrap();
+        refine_all(std::slice::from_mut(&mut old), Rules::ALL);
+        assert_eq!(old.text, "네.");
+    }
+
+    #[test]
+    fn another_speaker_does_not_correct_what_was_said() {
+        let mut segments = [done(0, "내일 세 시에 만나요.", 1), done(1, "아니 네 시에 만나요.", 2)];
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["내일 3시에 만나요.", "아니 4시에 만나요."]);
+    }
+
+    #[test]
+    fn word_times_found_later_follow_the_refined_text() {
+        let mut segment = done(0, "음, 네.", 1);
+        segment.set_refined(refine::refine("음, 네.", &[], None, Rules::ALL));
+        let word = |text: &str, start_ms| Word { text: text.to_owned(), start_ms, end_ms: start_ms + 100 };
+        segment.set_words(vec![word("음,", 0), word("네.", 100)]);
+        assert_eq!(segment.words, [word("네.", 100)]);
+        assert_eq!(segment.said.unwrap().words.len(), 2);
+    }
+
     #[test]
     fn a_model_runs_on_the_npu_unless_its_check_failed() {
         let mut model = ModelState::new(catalog::DEFAULT);

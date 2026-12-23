@@ -18,6 +18,8 @@ pub struct Paragraph {
     /// 화자가 한 명이면 `None`.
     pub speaker: Option<i32>,
     pub parts: Vec<Part>,
+    /// 앞 문단과의 사이에 빈 줄을 둘지 여부.
+    pub blank: bool,
 }
 
 /// 문단에 들어가는 글 조각. 구간 안에서 화자가 바뀌면 구간 하나가 여러 조각이 된다.
@@ -52,10 +54,15 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
             let waiting = segment.pending() || segment.labeling;
             let speaker = speaker.or_else(|| last.filter(|_| !waiting).and_then(|p| p.speaker));
             let part = Part { segment: segment.id, run, text };
-            let joined = |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !ended(p);
+            // 글 다듬기가 줄을 나눈 구간은 새 문단이다.
+            let broken = run == 0 && segment.text.starts_with('\n');
+            let joined = |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !broken && !ended(p);
             match paragraphs.last_mut().filter(joined) {
                 Some(paragraph) => paragraph.parts.push(part),
-                None => paragraphs.push(Paragraph { speaker, parts: vec![part] }),
+                None => {
+                    let blank = run == 0 && segment.text.starts_with("\n\n");
+                    paragraphs.push(Paragraph { speaker, parts: vec![part], blank });
+                }
             }
         }
     }
@@ -66,7 +73,7 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
 pub fn runs(segment: &Segment, cast: &Cast) -> Vec<(Option<i32>, String)> {
     let turns = cast.turns(&segment.turns);
     if turns.is_empty() {
-        return vec![(None, segment.text.clone())];
+        return vec![(None, segment.text.trim_start_matches('\n').to_owned())];
     }
     let runs = speaker::split(&segment.text, &segment.words, &turns);
     runs.into_iter().map(|run| (Some(run.speaker), run.text)).collect()
@@ -83,8 +90,17 @@ pub fn full_text(segments: &[Segment], cast: &Cast, name: impl Fn(i32) -> String
         Some(speaker) => format!("{}: {}", name(speaker), p.text()),
         None => p.text(),
     };
-    let lines: Vec<String> = paragraphs(segments, cast).iter().map(line).filter(|l| !l.is_empty()).collect();
-    lines.join("\n")
+    let mut text = String::new();
+    for paragraph in paragraphs(segments, cast) {
+        let line = line(&paragraph);
+        if !line.is_empty() {
+            if !text.is_empty() {
+                text += if paragraph.blank { "\n\n" } else { "\n" };
+            }
+            text += &line;
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -168,8 +184,20 @@ mod tests {
         let paragraphs = paragraphs(&list, &Cast::of(&list));
         assert_eq!(
             paragraphs,
-            [Paragraph { speaker: None, parts: vec![Part { segment: 2, run: 0, text: "글".to_owned() }] }]
+            [Paragraph {
+                speaker: None,
+                parts: vec![Part { segment: 2, run: 0, text: "글".to_owned() }],
+                blank: false
+            }]
         );
+    }
+
+    #[test]
+    fn a_list_across_segments_reads_line_by_line() {
+        let list =
+            segments(&[(0, 900, "할 일입니다.", &[]), (900, 900, "\n1. 청소", &[]), (1800, 900, "\n\n끝.", &[])]);
+        assert_eq!(texts(&[(0, 900, "할 일입니다.", &[]), (900, 900, "\n1. 청소", &[])])[1].1, "1. 청소");
+        assert_eq!(full_text(&list, &Cast::of(&list), |_| String::new()), "할 일입니다.\n1. 청소\n\n끝.");
     }
 
     #[test]

@@ -8,7 +8,15 @@ use std::{
     thread::JoinHandle,
 };
 
-use verbatim_core::{dictionary, fmt, polish, record::Source, settings::Settings, speaker::Word, state::SegmentState};
+use verbatim_core::{
+    dictionary, fmt,
+    keyboard::Field,
+    record::Source,
+    refine::{Refined, refine},
+    settings::Settings,
+    speaker::Word,
+    state::SegmentState,
+};
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
     error,
@@ -73,6 +81,11 @@ impl Controller {
 
     fn listen(&'static self, resume: bool) {
         self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
+    }
+
+    /// 음성 키보드로 글을 적을 입력란을 정한다. 입력란에 따라 글을 다듬는 정도가 다르다.
+    pub fn type_into(&self, field: Field) {
+        *self.field.lock().unwrap() = field;
     }
 
     /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 true. `saved`면 기록으로 남긴다. `sample`이 있으면 마이크 대신 넣는다.
@@ -211,7 +224,8 @@ impl Controller {
                     fmt::secs(result.wall_ms),
                     self.loggable(&result.text)
                 );
-                let (text, _) = self.refine(result.text, Vec::new());
+                // 다듬는 것은 구간이 확정된 뒤에 한다. 화면이 빠지는 말을 보여 주려면 그 말이 먼저 화면에 있어야 한다.
+                let (text, _) = self.correct(result.text, Vec::new());
                 self.edit(id, |s| {
                     // 이미 확정된 구간의 늦은 중간 결과는 버린다.
                     if s.pending() {
@@ -240,11 +254,13 @@ impl Controller {
         let (usable, failure, truncated) = (result.usable(), result.status_text(), result.truncated());
         let has_words = !result.words.is_empty();
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (text, words) = self.refine(result.text, result.words);
+        let (said, words) = self.correct(result.text, result.words);
+        let typing = self.owner(id).is_some_and(|owner| owner.source == Source::Keyboard);
+        let refined = self.refine(&said, &words, typing);
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if !usable {
             (SegmentState::Failed, Some(failure))
-        } else if text.is_empty() {
+        } else if refined.text.is_empty() {
             (SegmentState::Empty, None)
         } else {
             (SegmentState::Done, truncated.then_some("출력이 중간에 끊김"))
@@ -267,8 +283,9 @@ impl Controller {
         self.edit(id, |s| {
             s.state = state;
             s.note = note.map(str::to_owned);
-            s.text = text.clone();
-            s.words = words;
+            (s.text, s.words) = (said.clone(), words);
+            s.set_refined(refined);
+            s.language = settings.language.clone();
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
             (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
         });
@@ -278,14 +295,14 @@ impl Controller {
             labeler.submit(id, pcm.clone(), owner.record, owner.speakers);
         }
         if let Some(aligner) = aligner {
-            aligner.submit(id, pcm, settings.language, text);
+            aligner.submit(id, pcm, settings.language, said);
         }
     }
 
     pub(super) fn on_words(&self, id: i32, words: Vec<Word>) {
         info!("Verbatim", "aligned #{id} words={}", words.len());
         self.edit(id, |s| {
-            s.words = words;
+            s.set_words(words);
             s.aligning = false;
         });
     }
@@ -315,14 +332,18 @@ impl Controller {
         if self.view.read(|s| s.replaying) { text } else { "-" }
     }
 
-    /// 전사 결과를 다듬고 사전의 단어로 고친다. 모델이 직접 다듬은 글은 다시 다듬지 않는다.
-    fn refine(&self, mut text: String, mut words: Vec<Word>) -> (String, Vec<Word>) {
-        let polishes = self.view.read(|s| s.settings.clean && !s.ready().is_some_and(|ready| ready.supports_style));
-        if polishes && let Some(polished) = polish::polish(&text, &words) {
-            (text, words) = polished;
-        }
+    /// 사전의 단어로 고친다.
+    fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
         dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
+    }
+
+    /// 확정된 구간 하나의 글을 다듬는다. `typing`이면 음성 키보드의 글이다.
+    fn refine(&self, text: &str, words: &[Word], typing: bool) -> Refined {
+        let settings = self.view.settings();
+        let rules = settings.rules();
+        let rules = if typing { rules.for_field(*self.field.lock().unwrap()) } else { rules.for_segment() };
+        refine(text, words, settings.language.as_deref(), rules)
     }
 
     /// 열려 있는 모델의 전사 스레드로 `run`을 실행한다. 모델이 없으면 `None`.

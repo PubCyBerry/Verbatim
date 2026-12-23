@@ -22,6 +22,7 @@ use std::{
 use verbatim_core::{
     catalog::{self, Model},
     ipc::{Command, Event},
+    keyboard::Field,
     keys::Shared,
     record::Keep,
     settings::{Change, Settings},
@@ -64,6 +65,8 @@ pub struct Controller {
     next_segment: AtomicI32,
     /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
     asking: Mutex<Option<bool>>,
+    /// 음성 키보드가 글을 적는 입력란.
+    field: Mutex<Field>,
     /// 오래 쓰지 않아 모델을 닫아 두었는지 여부.
     resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
@@ -116,6 +119,7 @@ impl Controller {
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             asking: Mutex::default(),
+            field: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
@@ -288,6 +292,7 @@ impl Controller {
                 self.view.answer(Event::Found(found));
             }
             Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
+            Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
                 saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));

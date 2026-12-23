@@ -64,6 +64,8 @@ pub struct Field {
     pub secret: bool,
     /// 검색어나 주소처럼 문장이 아닌 글을 적는 곳인지 여부.
     pub phrase: bool,
+    /// 여러 줄을 적을 수 있는지 여부.
+    pub lines: bool,
 }
 
 impl Field {
@@ -79,6 +81,8 @@ impl Field {
         // 주소(URI), 이메일, 목록을 거르는 말, 웹의 이메일.
         const ADDRESSES: [i32; 4] = [0x10, 0x20, 0xb0, 0xd0];
         const NUMBER_PASSWORD: i32 = 0x10;
+        // InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        const MULTI_LINE: i32 = 0x2_0000;
         // EditorInfo.IME_MASK_ACTION, IME_ACTION_GO, IME_ACTION_SEARCH, IME_FLAG_NO_PERSONALIZED_LEARNING
         const ACTION: i32 = 0xff;
         const GO: i32 = 2;
@@ -93,7 +97,8 @@ impl Field {
         };
         let address = class == TEXT && ADDRESSES.contains(&variation);
         let short = class != TEXT || address || [GO, SEARCH].contains(&(ime_options & ACTION));
-        Self { secret: password || ime_options & NO_LEARNING != 0, phrase: password || short }
+        let lines = class == TEXT && input_type & MULTI_LINE != 0;
+        Self { secret: password || ime_options & NO_LEARNING != 0, phrase: password || short, lines }
     }
 }
 
@@ -217,7 +222,7 @@ mod tests {
 
     use SegmentState::{Done, Empty, Listening, Queued};
 
-    const SENTENCE: Field = Field { secret: false, phrase: false };
+    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
@@ -272,11 +277,12 @@ mod tests {
     #[test]
     fn a_field_tells_what_may_be_kept() {
         let field = |input_type, ime_options| {
-            let Field { secret, phrase } = Field::from_editor(input_type, ime_options);
+            let Field { secret, phrase, .. } = Field::from_editor(input_type, ime_options);
             (secret, phrase)
         };
         // 여러 줄로 적는 메신저의 입력란.
         assert_eq!(field(0x2_4001, 0x4000_0004), (false, false));
+        assert!(Field::from_editor(0x2_4001, 0x4000_0004).lines && !Field::from_editor(0x1, 0x6).lines);
         assert_eq!(field(0x1, 0x3), (false, true));
         assert_eq!(field(0x11, 0x2), (false, true));
         assert_eq!(field(0x81, 0x6), (true, true));

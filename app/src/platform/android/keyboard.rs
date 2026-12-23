@@ -358,6 +358,7 @@ impl Keyboard {
     fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<bool> {
         let before = self.text_before(env, 1)?.chars().last();
         let saved = !self.field.secret && sample.is_none();
+        controller().type_into(self.field);
         let started = controller().listen_for_keyboard(saved, sample);
         if started {
             self.typing = Some(Typing::new(before, self.field));
