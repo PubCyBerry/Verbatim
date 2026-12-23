@@ -41,6 +41,10 @@ pub struct DictationSession<'a, E> {
     /// 다음에 여는 구간의 번호에서 [`VadSegmenter`]가 매긴 번호를 뺀 값.
     first_id: i32,
     next_id: i32,
+    /// 마지막으로 닫은 구간의 번호.
+    closed: Option<i32>,
+    /// 지금 구간의 말이 이어지기 전의 구간의 번호. 말이 끊겼다가 시작됐으면 `None`.
+    before: Option<i32>,
     /// 침묵하는 동안 남겨 두는 샘플 수. 말이 시작되면 그 앞부분까지 구간에 넣는다.
     idle_keep: u64,
     last_partial_at: u64,
@@ -68,6 +72,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             on_event,
             first_id,
             next_id: first_id,
+            closed: None,
+            before: None,
             last_partial_at: 0,
         }
     }
@@ -99,7 +105,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
 
     fn on_vad(&mut self, event: VadEvent) {
         match event {
-            VadEvent::Start { id, start } => {
+            VadEvent::Start { id, start, follows } => {
+                self.before = self.closed.filter(|_| follows);
                 self.next_id = self.first_id + id + 1;
                 self.last_partial_at = start;
                 (self.on_event)(SessionEvent::Started(self.first_id + id));
@@ -111,7 +118,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 let options = (self.wishes)().options;
                 let (audio_ms, language) = (samples_to_ms(pcm.len()), options.language.clone());
                 (self.on_event)(SessionEvent::Closed { id, audio_ms, language });
-                self.worker.submit_final(id, pcm, options);
+                self.worker.submit_final(id, self.before, pcm, options);
+                self.closed = Some(id);
             }
             VadEvent::Discard { id } => (self.on_event)(SessionEvent::Discarded(self.first_id + id)),
         }
@@ -124,7 +132,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             return;
         }
         let Wishes { options, partials } = (self.wishes)();
-        if partials && self.worker.offer_partial(self.first_id + id, self.buffer.copy_range(start, now), options) {
+        if !partials {
+            return;
+        }
+        let pcm = self.buffer.copy_range(start, now);
+        if self.worker.offer_partial(self.first_id + id, self.before, pcm, options) {
             self.last_partial_at = now;
         }
     }

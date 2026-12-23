@@ -53,8 +53,9 @@ pub fn ms_to_samples(ms: u32) -> u64 {
 /// 구간 번호는 [`VadSegmenter`] 하나 안에서 0부터 센다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VadEvent {
-    /// 발화가 시작됐다. `start`는 pre-roll을 포함한 구간 시작 위치.
-    Start { id: i32, start: u64 },
+    /// 발화가 시작됐다. `start`는 pre-roll을 포함한 구간 시작 위치. `follows`는 앞 구간의 말이 끊기지 않고 이어진 경우다. 말이
+    /// 길어서 [`VadConfig::min_silence_ms`]보다 짧은 쉼이나 말하는 도중에 나뉘었다.
+    Start { id: i32, start: u64, follows: bool },
     /// 구간이 닫혔다. 오디오 범위는 `start`부터 `end` 앞까지. `forced`는 최대 길이 때문에 나뉜 경우.
     End { id: i32, start: u64, end: u64, forced: bool },
     /// [`VadConfig::min_speech_ms`]보다 짧아서 버려졌다.
@@ -93,6 +94,8 @@ pub struct VadSegmenter {
     next_id: i32,
     open: Option<Open>,
     last_end: u64,
+    /// 마지막으로 닫은 구간에서 말이 끝난 위치.
+    last_speech_end: Option<u64>,
 }
 
 impl VadSegmenter {
@@ -118,6 +121,7 @@ impl VadSegmenter {
             next_id: 0,
             open: None,
             last_end: 0,
+            last_speech_end: None,
         }
     }
 
@@ -166,6 +170,7 @@ impl VadSegmenter {
             // 쉼 없이 말이 이어지는 경우: 여기서 자르고 바로 다음 구간을 연다.
             None if length >= self.hard_max => {
                 self.last_end = frame_end;
+                self.last_speech_end = Some(frame_end);
                 let end = VadEvent::End { id: open.id, start: open.start, end: frame_end, forced: true };
                 vec![end, self.open(frame_end, frame_end)]
             }
@@ -191,7 +196,8 @@ impl VadSegmenter {
         let id = self.next_id;
         self.next_id += 1;
         self.open = Some(Open { id, start, onset, silence_start: None });
-        VadEvent::Start { id, start }
+        let follows = self.last_speech_end.is_some_and(|end| onset - end < self.min_silence);
+        VadEvent::Start { id, start, follows }
     }
 
     fn close(&mut self, open: Open, speech_end: u64, now: u64, forced: bool) -> VadEvent {
@@ -201,6 +207,7 @@ impl VadSegmenter {
         }
         let end = (speech_end + self.post_roll).min(now);
         self.last_end = end;
+        self.last_speech_end = Some(speech_end);
         VadEvent::End { id: open.id, start: open.start, end, forced }
     }
 }
@@ -258,7 +265,8 @@ mod tests {
 
         let start = 10 * FRAME - ms_to_samples(run.config.pre_roll_ms);
         let end = 40 * FRAME + ms_to_samples(run.config.post_roll_ms);
-        assert_eq!(run.events, [VadEvent::Start { id: 0, start }, VadEvent::End { id: 0, start, end, forced: false }]);
+        let closed = VadEvent::End { id: 0, start, end, forced: false };
+        assert_eq!(run.events, [VadEvent::Start { id: 0, start, follows: false }, closed]);
         assert!(!run.segmenter.in_speech());
     }
 
@@ -266,7 +274,7 @@ mod tests {
     fn pre_roll_is_clamped_to_the_start_of_the_stream() {
         let mut run = Run::new();
         run.feed(0.9, 30);
-        assert_eq!(run.events, [VadEvent::Start { id: 0, start: 0 }]);
+        assert_eq!(run.events, [VadEvent::Start { id: 0, start: 0, follows: false }]);
         assert_eq!(run.segmenter.current(), Some((0, 0)));
     }
 
@@ -338,6 +346,25 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_follows_the_one_before_unless_a_full_pause_is_between() {
+        let config = VadConfig::default();
+        let near_max = frames(config.max_speech_ms) - frames(1_000);
+        let (short, full) = (frames(config.min_silence_ms) / 2, frames(config.min_silence_ms) + 1);
+        // 말하는 도중에, 짧은 쉼에서, 온전한 쉼에서 나뉜 경우.
+        for (speech, pause, expected) in [(frames(31_000), 0, true), (near_max, short, true), (near_max, full, false)] {
+            let mut run = Run::new();
+            run.feed(0.9, speech);
+            run.feed(0.0, pause);
+            run.feed(0.9, 30);
+            let starts = run.events.iter().filter_map(|event| match event {
+                VadEvent::Start { follows, .. } => Some(*follows),
+                _ => None,
+            });
+            assert_eq!(starts.collect::<Vec<_>>(), [false, expected], "{speech} {pause}");
+        }
+    }
+
+    #[test]
     fn pause_that_is_too_short_right_after_soft_max_does_not_split() {
         let mut run = Run::new();
         run.feed(0.9, frames(run.config.soft_max_speech_ms) + 10);
@@ -389,6 +416,6 @@ mod tests {
         let ends = run.ends();
         assert_eq!(ends.len(), 2);
         assert!(ends[1].0 >= ends[0].1);
-        assert!(run.events.contains(&VadEvent::Start { id: 1, start: ends[1].0 }));
+        assert!(run.events.contains(&VadEvent::Start { id: 1, start: ends[1].0, follows: false }));
     }
 }
