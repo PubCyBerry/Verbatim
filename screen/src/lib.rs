@@ -4,6 +4,7 @@
 //! 그리는 곳은 [`Stage`]를, 앱은 [`Screen`]의 함수와 [`Order`]를 쓴다. 자리와 크기의 단위는 px이고, 디자인의 값은 [`Room::dp`]로
 //! 바꾼다.
 
+pub mod cover;
 pub mod data;
 pub mod dock;
 pub mod fake;
@@ -22,6 +23,7 @@ pub mod stage;
 pub mod toast;
 pub mod widgets;
 
+pub use cover::{At, Cover, Row};
 pub use data::{Calendar, Data, Local};
 pub use item::{
     Act, Drag, Enter, Field, Grab, Id, Item, Keys, Live, Look, Node, Order, Press, Role, Selection, TextBlock,
