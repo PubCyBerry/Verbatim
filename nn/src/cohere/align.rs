@@ -57,7 +57,8 @@ impl Labels {
 
     /// `lenient`가 false이면 CTC의 어휘에 없는 글자가 있을 때 `None`이다.
     pub fn targets(&self, tokenizer: &Tokenizer, text: &str, language: Option<&str>, lenient: bool) -> Option<Targets> {
-        let language = language.unwrap_or("auto");
+        // 언어를 모르면 글자를 본다. 일본어와 중국어는 띄어쓰기가 없어 글 전체가 단어 하나가 된다.
+        let language = language.unwrap_or(if unicode::is_chinese_or_japanese(text) { "ja" } else { "auto" });
         let mut words: Vec<Vec<u32>> = Vec::new();
         for id in tokenizer.encode(text) {
             let starts = unicode::is_unspaced(language) || tokenizer.piece(id).starts_with(Tokenizer::WORD_START);
