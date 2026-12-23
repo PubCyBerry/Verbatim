@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.8.0](https://github.com/PubCyBerry/Verbatim/compare/v0.7.1...v0.8.0) (2026-12-23)
+
+
+### Features
+
+* **app:** 새 화면을 Android에 그리고 설정에서 켤 수 있게 함 ([fe2ac1c](https://github.com/PubCyBerry/Verbatim/commit/fe2ac1c42545c3befa08026854ebbc179285e74a)), refs [#107](https://github.com/PubCyBerry/Verbatim/issues/107)
+* **asr:** 언어가 자동일 때 휴대폰에 넣은 언어를 점수로 골라 받아씀 ([5a130aa](https://github.com/PubCyBerry/Verbatim/commit/5a130aad6227e49f8d6881c3a9e250619885372c)), refs [#148](https://github.com/PubCyBerry/Verbatim/issues/148)
+* **core:** 새 화면이 쓸 그리는 약속과 글 배치를 core에 추가 ([17f3571](https://github.com/PubCyBerry/Verbatim/commit/17f357100a4237b6bd1eb0869b4e4b3a55a12c7c)), refs [#104](https://github.com/PubCyBerry/Verbatim/issues/104)
+* **core:** 언어 모델이 고친 글을 넣기 전에 규칙으로 확인 ([adec64f](https://github.com/PubCyBerry/Verbatim/commit/adec64f35a7d241d7c555b78b85ef53633ac0253)), refs [#71](https://github.com/PubCyBerry/Verbatim/issues/71)
+* **engine:** Qwen3-ASR을 직접 만든 엔진으로 실행 ([a26520a](https://github.com/PubCyBerry/Verbatim/commit/a26520a169a1a19cfb71c91a0004afcdacb6e7d2)), refs [#59](https://github.com/PubCyBerry/Verbatim/issues/59)
+* **engine:** Whisper를 직접 만든 엔진으로 실행 ([c2d1972](https://github.com/PubCyBerry/Verbatim/commit/c2d1972d6ebc3f8c3daa326ae3e731dd0d01bfa0)), refs [#60](https://github.com/PubCyBerry/Verbatim/issues/60)
+* **engine:** 화자 구분을 직접 만든 엔진으로 실행 ([34136c9](https://github.com/PubCyBerry/Verbatim/commit/34136c917c043c1a0dab8d02507c0230469a6738)), refs [#61](https://github.com/PubCyBerry/Verbatim/issues/61)
+* **keyboard:** 규칙이 읽지 못한 지시를 언어 모델에 맡김 ([15d5ce0](https://github.com/PubCyBerry/Verbatim/commit/15d5ce0bdfd99b8d8250fe9850a1149cf18ef706)), refs [#73](https://github.com/PubCyBerry/Verbatim/issues/73)
+* **keyboard:** 길게 누르는 시간을 0.3초로 단축 ([81f6650](https://github.com/PubCyBerry/Verbatim/commit/81f66503bab48f5aafc438bed7ba5ae228b53de9)), refs [#139](https://github.com/PubCyBerry/Verbatim/issues/139)
+* **keyboard:** 말로 시켜 글을 고치는 버튼과 되돌리기 추가 ([cfcce11](https://github.com/PubCyBerry/Verbatim/commit/cfcce117df1990d9a426a4f8a7d0cff4011612f0)), refs [#67](https://github.com/PubCyBerry/Verbatim/issues/67)
+* **keyboard:** 맨 아랫줄에 쉼표 키 추가 ([49f2b05](https://github.com/PubCyBerry/Verbatim/commit/49f2b05d685266e6b2d2ff4e2d2b9ac6a85a0673)), refs [#136](https://github.com/PubCyBerry/Verbatim/issues/136)
+* **keyboard:** 복사한 글을 붙여넣는 버튼 추가 ([480e35c](https://github.com/PubCyBerry/Verbatim/commit/480e35c02cbe0a07d290be9cf8e7d632ab9936f5)), refs [#140](https://github.com/PubCyBerry/Verbatim/issues/140)
+* **keyboard:** 위쪽 줄에 이모지 버튼 추가 ([5826488](https://github.com/PubCyBerry/Verbatim/commit/5826488d0976d51630434b211ef57585450468a8)), refs [#138](https://github.com/PubCyBerry/Verbatim/issues/138)
+* **keyboard:** 천지인 자판 추가 ([03d9166](https://github.com/PubCyBerry/Verbatim/commit/03d9166382c33f3a705ceab2e0874b9dd1786f87)), refs [#142](https://github.com/PubCyBerry/Verbatim/issues/142)
+* **keyboard:** 키의 종류마다 다른 진동 ([98f28e6](https://github.com/PubCyBerry/Verbatim/commit/98f28e6bae2c8f861cdc7b10d147113096982b3b)), refs [#137](https://github.com/PubCyBerry/Verbatim/issues/137)
+* **keyboard:** 태블릿에서 키보드의 높이와 고치기 버튼의 자리를 제한 ([e7a522c](https://github.com/PubCyBerry/Verbatim/commit/e7a522c1483d48cc8957d7ad4baf909461c3a203)), refs [#160](https://github.com/PubCyBerry/Verbatim/issues/160)
+* **nn:** Gemma 4 E2B 추가 ([53bde05](https://github.com/PubCyBerry/Verbatim/commit/53bde05698b7d5300f1da6f319c1222bbaed257f)), refs [#131](https://github.com/PubCyBerry/Verbatim/issues/131)
+* **nn:** LFM3-1.7B 추가 ([4baee78](https://github.com/PubCyBerry/Verbatim/commit/4baee7832003ec17e90794e80185de03b27507d4)), refs [#70](https://github.com/PubCyBerry/Verbatim/issues/70)
+* **nn:** Raon-1 nano 추가 ([bbfc7d5](https://github.com/PubCyBerry/Verbatim/commit/bbfc7d5e496c783853563c05f568e28b076a21f3)), refs [#132](https://github.com/PubCyBerry/Verbatim/issues/132)
+* **nn:** 언어 모델에 묻고 답을 받는 방법과 Qwen3-1.7B 추가 ([7f2811e](https://github.com/PubCyBerry/Verbatim/commit/7f2811edbebad7d4f34ebe27accf26dcbebebc3c)), refs [#130](https://github.com/PubCyBerry/Verbatim/issues/130)
+* **preview:** 새 화면을 PC의 Chrome에서 실행하는 도구 추가 ([9a96e19](https://github.com/PubCyBerry/Verbatim/commit/9a96e19ea6d19cd0bff8a01384833f7902043428)), refs [#108](https://github.com/PubCyBerry/Verbatim/issues/108)
+* **screen:** WebView 없이 그리는 화면 추가 ([1df3eef](https://github.com/PubCyBerry/Verbatim/commit/1df3eef3b1c04c4d0cca60503a640de831ff275e))
+* **screen:** 고르는 동안 겹칠 글의 줄 계산 ([7af36fe](https://github.com/PubCyBerry/Verbatim/commit/7af36fe6225559341c2af571b66878cf26ce74b3)), refs [#110](https://github.com/PubCyBerry/Verbatim/issues/110)
+* **screen:** 언어 창의 자동 감지 아래에 알아보는 언어 표시 ([5074c87](https://github.com/PubCyBerry/Verbatim/commit/5074c8732131ff1eafd17255c3739ecb623aa2e8)), refs [#148](https://github.com/PubCyBerry/Verbatim/issues/148)
+* **ui:** 넓은 화면에서 내용의 폭 제한 ([fbc2632](https://github.com/PubCyBerry/Verbatim/commit/fbc2632f7cb0c84694de5dc74230f5a59944d4bc)), refs [#160](https://github.com/PubCyBerry/Verbatim/issues/160)
+* 모델을 받다가 연결이 끊기면 저절로 이어 받음 ([dd97c9d](https://github.com/PubCyBerry/Verbatim/commit/dd97c9deff623b88f754e5d9e7d42df146957954)), refs [#162](https://github.com/PubCyBerry/Verbatim/issues/162)
+* 모델이 쓰는 저장 공간을 보이고 빨리 열기 위한 파일을 지울 수 있게 함 ([dede4a1](https://github.com/PubCyBerry/Verbatim/commit/dede4a17979edfa1069c7332725c632f93bbe673)), refs [#125](https://github.com/PubCyBerry/Verbatim/issues/125)
+* 언어 모델을 목록에서 받고 고르고, 쓸 때만 열게 함 ([ff12a2f](https://github.com/PubCyBerry/Verbatim/commit/ff12a2f0e397964b0d873cdb4a9d23133a0e6533))
+
+
+### Bug Fixes
+
+* **app:** Rust 코드의 panic으로 끝났을 때 NPU를 막지 않게 함 ([cc5ee71](https://github.com/PubCyBerry/Verbatim/commit/cc5ee710a6c4af530a9dcf4c9ee654f5422666dd)), refs [#106](https://github.com/PubCyBerry/Verbatim/issues/106)
+* **asr:** 언어가 자동일 때 짧은 소리를 영어로 받아쓰던 문제 수정 ([d4e7a09](https://github.com/PubCyBerry/Verbatim/commit/d4e7a09e08e8c4cbdb314a555fe8a043d89b762a)), refs [#148](https://github.com/PubCyBerry/Verbatim/issues/148)
+* **core:** 고치기 규칙이 때와 목록을 잘못 고치던 경우 수정 ([20ae8df](https://github.com/PubCyBerry/Verbatim/commit/20ae8dfb0d1ec983888aeebc6919fcde66710b1d)), refs [#67](https://github.com/PubCyBerry/Verbatim/issues/67)
+* **core:** 긴 글을 줄이며 뺀 옛 날짜와 절, 괄호를 막지 않음 ([d0c6c8f](https://github.com/PubCyBerry/Verbatim/commit/d0c6c8f9176f544d0f41f5ab8eb6483651faf408)), refs [#73](https://github.com/PubCyBerry/Verbatim/issues/73)
+* **core:** 분명하지 않은 지시를 규칙이 읽어 틀린 글을 알리지 않고 넣던 오류 수정 ([5bea428](https://github.com/PubCyBerry/Verbatim/commit/5bea42879e80c02e0a59386d3459f79683f5474d)), refs [#207](https://github.com/PubCyBerry/Verbatim/issues/207)
+* **core:** 사람이 바뀌거나 번역된 답을 놓치고 시킨 대로 고친 답을 막던 확인 수정 ([83b60c0](https://github.com/PubCyBerry/Verbatim/commit/83b60c05a58defce545997f45b0837dc79bdf6bb)), refs [#71](https://github.com/PubCyBerry/Verbatim/issues/71)
+* **engine:** 길게 말한 구간의 짧은 꼬리를 앞 구간의 언어로 받아쓰도록 수정 ([ba27c5b](https://github.com/PubCyBerry/Verbatim/commit/ba27c5ba97639b641acee612b579a87d02a546c5))
+* **keyboard:** 늦게 닿거나 판의 옆에 얹은 손가락이 지시를 취소하거나 글을 지우던 문제 수정 ([ad5634b](https://github.com/PubCyBerry/Verbatim/commit/ad5634bdeacb37d3e98418ac9f922da0f21afc3b)), refs [#206](https://github.com/PubCyBerry/Verbatim/issues/206)
+* **keyboard:** 목록 뒤에 새로 듣기 시작한 글도 새 줄에 적음 ([49da9b3](https://github.com/PubCyBerry/Verbatim/commit/49da9b3331509f9ed651bd2a7f835a44c443133b)), refs [#127](https://github.com/PubCyBerry/Verbatim/issues/127)
+* **keyboard:** 버튼을 거듭 누르다가 복사한 글을 붙여넣지 않게 함 ([f68f04a](https://github.com/PubCyBerry/Verbatim/commit/f68f04a4519599d67b2bf1ca2dfe93335dfd0777)), refs [#229](https://github.com/PubCyBerry/Verbatim/issues/229)
+* **nn:** Whisper가 30초에 나뉜 구간의 끝에 말하지 않은 글을 붙이던 문제 수정 ([2f8b920](https://github.com/PubCyBerry/Verbatim/commit/2f8b920b2df872ff243486eca05dc3d0c40589a7))
+* **nn:** 여러 스레드가 함께 쓰는 배열의 슬라이스를 조각 안에서만 만듦 ([a34f2d3](https://github.com/PubCyBerry/Verbatim/commit/a34f2d38654e5661ed72ad450097f84d14dfc205)), refs [#161](https://github.com/PubCyBerry/Verbatim/issues/161)
+* **ui:** 페이지를 내리면 글이 상태 표시줄의 시계와 겹치던 문제 수정 ([8278e32](https://github.com/PubCyBerry/Verbatim/commit/8278e32fc23659072fbb9feb56c509479656dcdb)), refs [#165](https://github.com/PubCyBerry/Verbatim/issues/165)
+* VPN을 쓸 때 Wi-Fi에서 시작한 모델 받기가 모바일 데이터로 이어지지 않게 함 ([f2de4c6](https://github.com/PubCyBerry/Verbatim/commit/f2de4c60c7f42c4ee9c63be0f3b71e297cb82ef5)), refs [#230](https://github.com/PubCyBerry/Verbatim/issues/230)
+* Wi-Fi에서 시작한 모델 받기가 모바일 데이터로 이어지지 않게 함 ([9538c31](https://github.com/PubCyBerry/Verbatim/commit/9538c31123287434af7f3791cf9da1179f855f53)), refs [#200](https://github.com/PubCyBerry/Verbatim/issues/200)
+* 모델의 저장 공간을 실제로 쓰는 만큼 확인하고, 보여 주고, 지움 ([7006597](https://github.com/PubCyBerry/Verbatim/commit/70065977ed6ca574f70fa42a75bad5770b443f9e)), refs [#201](https://github.com/PubCyBerry/Verbatim/issues/201)
+* 받기가 실제와 다른 상태를 보이거나 늦게 취소되던 문제 수정 ([f79f595](https://github.com/PubCyBerry/Verbatim/commit/f79f5954b08ddf8021cd24b538308a9130769a3f)), refs [#202](https://github.com/PubCyBerry/Verbatim/issues/202)
+
+
+### Performance Improvements
+
+* **engine:** 다시 놓은 가중치를 파일로 저장해 메모리를 줄임 ([c5feffd](https://github.com/PubCyBerry/Verbatim/commit/c5feffd0959a82cd20e0eb521e7684b175b0b51b)), refs [#65](https://github.com/PubCyBerry/Verbatim/issues/65)
+* **nn:** 읽어 둔 지시문의 상태를 파일로 저장해 언어 모델을 빨리 다시 엶 ([75c0929](https://github.com/PubCyBerry/Verbatim/commit/75c0929da3f2c81bda10fcf749a0c0c296830cb9))
+* **npu:** 음성 길이에 맞는 짧은 encoder 그래프를 골라 실행 ([c4af8c0](https://github.com/PubCyBerry/Verbatim/commit/c4af8c04d959a44b9867308575df683f0ddc85eb)), refs [#52](https://github.com/PubCyBerry/Verbatim/issues/52)
+
 ## [0.7.1](https://github.com/PubCyBerry/Verbatim/compare/v0.7.0...v0.7.1) (2026-12-23)
 
 
