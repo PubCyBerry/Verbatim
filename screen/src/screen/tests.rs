@@ -838,3 +838,28 @@ fn the_field_goes_away_when_its_window_closes_right_after_moving_to_it() {
     assert!(rig.screen.windows.is_empty());
     assert!(rig.screen.take_orders().contains(&Order::Edit(None)));
 }
+
+#[test]
+fn a_finger_lifted_far_away_has_not_tapped() {
+    // 빠르게 밀면 움직인 것을 알리는 이벤트 없이 누르고 뗀 것만 올 수 있다.
+    let tops = [60, 600].map(|held| {
+        let mut rig = Rig::new(200);
+        rig.settle();
+        rig.seen();
+        rig.touch(TouchKind::Down, 100.0, 600.0);
+        rig.now += held;
+        rig.touch(TouchKind::Up, 100.0, 200.0);
+        rig.settle();
+        assert!(rig.seen().iter().all(|seen| !seen.starts_with("row") && !seen.starts_with("at")), "after {held} ms");
+        rig.screen.pages[0].board.scroll.at(ms(rig.now))
+    });
+    assert!(tops[0] > tops[1] && tops[1] > 0.0, "a faster swipe goes farther: {tops:?}");
+    // 조금 움직인 것은 그대로 누른 것이다.
+    let mut rig = Rig::new(200);
+    rig.settle();
+    rig.seen();
+    rig.touch(TouchKind::Down, 100.0, 600.0);
+    rig.now += 60;
+    rig.touch(TouchKind::Up, 105.0, 605.0);
+    assert!(!rig.seen().is_empty());
+}
