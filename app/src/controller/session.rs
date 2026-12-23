@@ -65,7 +65,7 @@ impl Controller {
         let head = Record { id: sessions.last_id, source, ..Record::default() };
         self.view.set_segments(Vec::new());
         self.view.update(|s| {
-            s.session = Some(Session { record: head.id, names: Vec::new() });
+            s.session = Some(Session { record: head.id, source, names: Vec::new() });
             (s.total_audio_ms, s.total_wall_ms) = (0, 0);
         });
         sessions.live = Some(Live { head, since: first_segment, saved });
@@ -144,7 +144,7 @@ impl Controller {
     }
 
     /// 마지막으로 마이크를 켠 뒤에 받아쓴 글을 버린다. 그 전에 받아쓴 글이 없으면 기록도 없앤다.
-    pub(super) fn discard(&self) {
+    pub fn discard(&self) {
         self.finish_recording();
         if let Some(engine) = &*self.engine.read().unwrap() {
             engine.worker.cancel_all();
@@ -226,8 +226,8 @@ impl Controller {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(live) = sessions.live.as_mut().filter(|live| live.head.id == id) {
             set_name(&mut live.head.names, speaker, name);
-            let names = live.head.names.clone();
-            self.view.update(|s| s.session = Some(Session { record: id, names }));
+            let session = Session { record: id, source: live.head.source, names: live.head.names.clone() };
+            self.view.update(|s| s.session = Some(session));
         }
         drop(sessions);
         let named = self.records.lock().unwrap().name_speaker(id, speaker, name);

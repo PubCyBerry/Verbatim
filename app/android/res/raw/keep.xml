@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rust가 이름으로 찾는 리소스. 빌드 도구가 쓰지 않는 것으로 보고 지우지 않게 한다. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@layout/keyboard,@transition/keyboard,@drawable/keyboard_*,@drawable/ic_keyboard_*,@drawable/ic_notification,@color/keyboard_*" />

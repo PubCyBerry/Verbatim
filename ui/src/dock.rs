@@ -7,7 +7,11 @@ use leptos::{
     ev::{MouseEvent, PointerEvent},
     prelude::*,
 };
-use verbatim_core::{fmt, ipc::Command, state::Engine};
+use verbatim_core::{
+    fmt,
+    ipc::Command,
+    state::{Engine, State},
+};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -63,7 +67,7 @@ pub fn Dock() -> impl IntoView {
 #[component]
 fn Pill(wide: Memo<bool>) -> impl IntoView {
     let (store, nav) = (store(), nav());
-    let recording = store.watch(|s| s.recording);
+    let recording = store.watch(State::dictating);
     let transcribing = store.watch(|s| s.pending_finals > 0);
     let engine = store.watch(|s| s.engine.clone());
 

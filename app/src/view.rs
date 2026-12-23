@@ -1,6 +1,9 @@
 //! 화면에 보여 주는 상태. 바뀐 부분만 화면에 보낸다.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::{
+    sync::{Condvar, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use tauri::ipc::Channel;
 use verbatim_core::{
@@ -31,11 +34,16 @@ struct Data {
     /// 보여 줄 화면이 없는 동안 생긴 알림.
     notices: Vec<String>,
     screen: Option<Channel<Event>>,
+    /// 열려 있는 음성 키보드.
+    keyboard: Option<Listener>,
     /// 화면이 보이는지 여부. 가려진 동안에는 보내지 않고, 다시 보이면 모두 보낸다.
     visible: bool,
     /// 운영체제에 알린, 화면이 가려져도 이어 가는 일.
     work: Work,
 }
+
+/// 상태를 잡은 채로 부르므로 [`View`]를 다시 부르면 안 된다.
+pub type Listener = Box<dyn Fn(Event) + Send>;
 
 impl Data {
     fn shown(&self) -> Option<&Channel<Event>> {
@@ -43,6 +51,9 @@ impl Data {
     }
 
     fn send(&self, event: Event) {
+        if let Some(keyboard) = &self.keyboard {
+            keyboard(event.clone());
+        }
         if let Some(screen) = self.shown() {
             // 화면이 사라졌으면 다시 열릴 때 전체 상태를 받는다.
             let _ = screen.send(event);
@@ -75,7 +86,8 @@ impl Data {
 impl View {
     pub fn new(state: State) -> Self {
         let (segments, levels, lists, look, notices, work) = Default::default();
-        let data = Data { state, segments, levels, lists, look, notices, screen: None, visible: true, work };
+        let (screen, keyboard) = (None, None);
+        let data = Data { state, segments, levels, lists, look, notices, screen, keyboard, visible: true, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -104,8 +116,28 @@ impl View {
         }
     }
 
+    /// 음성 키보드가 열려 있는 동안 바뀌는 것을 `listener`에 알린다. 닫혔으면 `None`을 넣는다.
+    pub fn set_keyboard(&self, listener: Option<Listener>) {
+        let mut data = self.lock();
+        data.keyboard = listener;
+        if let Some(keyboard) = &data.keyboard {
+            keyboard(Event::State(Box::new(data.state.clone())));
+        }
+        self.changed.notify_all();
+    }
+
+    /// 음성 키보드가 열릴 때까지 기다린다. `limit`이 지나도 열리지 않으면 `None`.
+    pub fn wait_for_keyboard(&self, limit: Duration) -> Option<()> {
+        let closed = |data: &mut Data| data.keyboard.is_none();
+        let (data, waited) = self.changed.wait_timeout_while(self.lock(), limit, closed).unwrap();
+        drop(data);
+        (!waited.timed_out()).then_some(())
+    }
+
+    /// 화면이나 음성 키보드를 사용자가 보고 있는지 여부.
     pub fn visible(&self) -> bool {
-        self.lock().visible
+        let data = self.lock();
+        data.visible || data.keyboard.is_some()
     }
 
     /// 화면이 가려져도 이어 가는 일.
@@ -231,9 +263,10 @@ impl View {
     pub fn notice(&self, text: impl Into<String>) {
         let mut data = self.lock();
         let text = text.into();
-        match data.shown() {
-            Some(_) => data.send(Event::Notice(text)),
-            None => data.notices.push(text),
+        if data.shown().is_some() || data.keyboard.is_some() {
+            data.send(Event::Notice(text));
+        } else {
+            data.notices.push(text);
         }
     }
 

@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 음성 키보드. 내용과 동작은 app/src/platform/android/keyboard.rs에 있다. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/keyboard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/keyboard_canvas">
+
+    <LinearLayout
+        android:id="@+id/keyboard_content"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/keyboard_status"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityLiveRegion="polite"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/app_name"
+                android:textColor="@color/keyboard_ink_2"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/keyboard_language"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:background="@drawable/keyboard_key"
+                android:drawableEnd="@drawable/ic_keyboard_down"
+                android:drawablePadding="4dp"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/keyboard_ink"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="148dp"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:id="@+id/keyboard_main"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/keyboard_pill"
+                    android:layout_width="184dp"
+                    android:layout_height="72dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/keyboard_pill"
+                    android:backgroundTint="@color/keyboard_ink"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:id="@+id/keyboard_mic"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_keyboard_mic"
+                        android:tint="@color/keyboard_on_ink" />
+
+                    <ImageButton
+                        android:id="@+id/keyboard_discard"
+                        style="@style/KeyboardRound"
+                        android:backgroundTint="@color/keyboard_pill_fill"
+                        android:contentDescription="버리기"
+                        android:src="@drawable/ic_keyboard_close"
+                        android:tint="@color/keyboard_on_pill"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/keyboard_wave"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_weight="1"
+                        android:gravity="center_vertical|end"
+                        android:importantForAccessibility="no"
+                        android:orientation="horizontal"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/keyboard_time"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFeatureSettings="tnum"
+                        android:gravity="end"
+                        android:minWidth="44dp"
+                        android:textColor="@color/keyboard_on_pill_2"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
+
+                    <ImageButton
+                        android:id="@+id/keyboard_done"
+                        style="@style/KeyboardRound"
+                        android:backgroundTint="@color/keyboard_on_pill"
+                        android:contentDescription="완료"
+                        android:src="@drawable/ic_keyboard_check"
+                        android:tint="@color/keyboard_pill"
+                        android:visibility="gone" />
+
+                    <ProgressBar
+                        android:id="@+id/keyboard_busy"
+                        style="?android:attr/progressBarStyleSmall"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_marginEnd="10dp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/keyboard_message"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:maxLines="2"
+                        android:textSize="15sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/keyboard_switch"
+                        style="@style/KeyboardKey"
+                        android:contentDescription="다른 키보드"
+                        android:src="@drawable/ic_keyboard_switch" />
+
+                    <ImageButton
+                        android:id="@+id/keyboard_space"
+                        style="@style/KeyboardKey"
+                        android:layout_width="0dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:contentDescription="띄어쓰기"
+                        android:src="@drawable/ic_keyboard_space" />
+
+                    <ImageButton
+                        android:id="@+id/keyboard_delete"
+                        style="@style/KeyboardKey"
+                        android:layout_marginEnd="8dp"
+                        android:contentDescription="지우기"
+                        android:src="@drawable/ic_keyboard_delete" />
+
+                    <ImageButton
+                        android:id="@+id/keyboard_enter"
+                        style="@style/KeyboardKey"
+                        android:contentDescription="줄바꿈"
+                        android:src="@drawable/ic_keyboard_enter" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 언어를 고르는 동안 위의 것 대신 보인다. 목록은 코드로 채운다. -->
+            <ScrollView
+                android:id="@+id/keyboard_languages"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/keyboard_language_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </ScrollView>
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

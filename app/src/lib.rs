@@ -21,11 +21,14 @@ use verbatim_core::ipc::{Command, Event};
 
 use controller::Controller;
 
+/// 앱의 버전.
+const VERSION: &str = include_str!("../../version.txt").trim_ascii_end();
+
 static CONTROLLER: OnceLock<&'static Controller> = OnceLock::new();
 
-/// 앱의 제어부. [`run`]이 만든다.
+/// 앱의 제어부. 화면과 음성 키보드 가운데 먼저 시작한 쪽이 만든다.
 fn controller() -> &'static Controller {
-    CONTROLLER.get().expect("the app has started")
+    CONTROLLER.get_or_init(|| Controller::start(platform::dirs(), VERSION))
 }
 
 /// 화면이 열렸다. 지금까지의 상태와 앞으로 바뀌는 것을 `screen`으로 보낸다.
@@ -41,17 +44,17 @@ fn act(command: Command) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let context = tauri::generate_context!();
     // 창과 WebView를 만드는 동안 모델을 연다.
-    let _ = CONTROLLER.set(Controller::start(platform::dirs(), &context.package_info().version.to_string()));
+    controller();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![subscribe, act])
         .on_window_event(on_window_event)
         .setup(|app| {
             platform::attach(app.get_webview_window("main").expect("the window is in tauri.conf.json"));
+            controller().refresh_keyboard();
             Ok(())
         })
-        .build(context)
+        .build(tauri::generate_context!())
         .expect("the app can be started")
         .run(|_app, _event| {
             #[cfg(target_os = "android")]
@@ -78,7 +81,11 @@ fn on_window_event(_: &Window, event: &WindowEvent) {
     match event {
         #[cfg(mobile)]
         WindowEvent::Resumed => controller().on_resumed(),
-        WindowEvent::Focused(true) => platform::match_theme(),
+        WindowEvent::Focused(true) => {
+            platform::match_theme();
+            // 시스템의 창에서 키보드를 켜거나 고르고 돌아왔을 수 있다.
+            controller().refresh_keyboard();
+        }
         WindowEvent::Destroyed => {
             platform::detach();
             controller().view.detach();

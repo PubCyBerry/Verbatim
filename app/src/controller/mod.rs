@@ -12,9 +12,10 @@ use std::{
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicI32, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use verbatim_core::{
@@ -23,7 +24,7 @@ use verbatim_core::{
     settings::Change,
     state::{self, State, WordSource},
 };
-use verbatim_engine::followup::SpeakerLabeler;
+use verbatim_engine::{followup::SpeakerLabeler, info};
 
 use self::{engine::Engine, recording::Recording, session::Sessions};
 use crate::{
@@ -31,8 +32,11 @@ use crate::{
     platform::{self, Dirs},
     prefs::Prefs,
     records::Records,
-    view::View,
+    view::{Listener, View},
 };
+
+/// 화면과 음성 키보드를 모두 닫은 채로 이만큼 지나면 모델을 닫는다.
+const REST_AFTER: Duration = Duration::from_secs(180);
 
 pub struct Controller {
     pub view: View,
@@ -54,6 +58,8 @@ pub struct Controller {
     next_segment: AtomicI32,
     /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
     asking: Mutex<Option<bool>>,
+    /// 오래 쓰지 않아 모델을 닫아 두었는지 여부.
+    resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
     cpu_only: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
@@ -70,6 +76,8 @@ enum Job {
     },
     Delete(Model),
     DeleteNpu(Model),
+    /// 화면과 음성 키보드가 모두 닫혔다.
+    Hidden,
     /// 앞선 일이 모두 끝났음을 알린다.
     Barrier(Sender<()>),
 }
@@ -99,6 +107,7 @@ impl Controller {
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             asking: Mutex::default(),
+            resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
         }));
@@ -114,7 +123,21 @@ impl Controller {
 
     fn run_jobs(&'static self, queue: Receiver<Job>) {
         self.init_runtime();
-        for job in queue {
+        loop {
+            let hidden = !self.view.visible() && self.engine.read().unwrap().is_some();
+            let next = if hidden {
+                queue.recv_timeout(REST_AFTER)
+            } else {
+                queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            let job = match next {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.rest();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             match job {
                 Job::Reload => {
                     // 여는 동안 다시 요청하면 그때의 설정으로 한 번 더 연다.
@@ -124,6 +147,7 @@ impl Controller {
                 Job::Labeler { reopen } => self.sync_labeler(reopen),
                 Job::Delete(model) => self.delete(model),
                 Job::DeleteNpu(model) => self.delete_npu(model),
+                Job::Hidden => {}
                 Job::Barrier(done) => {
                     let _ = done.send(());
                 }
@@ -140,6 +164,52 @@ impl Controller {
         if !self.reload_queued.swap(true, Ordering::SeqCst) {
             self.send(Job::Reload);
         }
+    }
+
+    /// 화면이 보이거나 가려졌다.
+    pub fn set_visible(&self, visible: bool) {
+        self.view.set_visible(visible);
+        self.follow_user();
+    }
+
+    /// 음성 키보드가 열렸거나 닫혔다.
+    pub fn set_keyboard(&self, listener: Option<Listener>) {
+        self.view.set_keyboard(listener);
+        self.follow_user();
+    }
+
+    fn follow_user(&self) {
+        if !self.view.visible() {
+            self.send(Job::Hidden);
+        } else if self.resting.swap(false, Ordering::SeqCst) {
+            self.reload();
+            self.send(Job::Labeler { reopen: false });
+        }
+    }
+
+    /// 하는 일이 없으면 모델을 닫아 메모리를 돌려준다. 사용자가 다시 열면 모델도 다시 연다.
+    ///
+    /// 음성 키보드는 시스템이 계속 실행해 두므로, 닫지 않으면 휴대폰을 쓰는 내내 모델이 메모리를 차지한다.
+    fn rest(&self) {
+        let busy = self.view.read(|s| s.recording || s.benchmarking || s.pending_finals > 0);
+        if busy || self.view.visible() || !self.view.work().idle() {
+            return;
+        }
+        info!("Verbatim", "closing the models after {}s without use", REST_AFTER.as_secs());
+        self.close_engine();
+        self.close_labeler();
+        self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
+        self.resting.store(true, Ordering::SeqCst);
+        // 닫는 사이에 다시 열었을 수 있다.
+        if self.view.visible() {
+            self.follow_user();
+        }
+    }
+
+    /// 시스템에서 음성 키보드를 켜고 골랐는지 다시 읽는다.
+    pub fn refresh_keyboard(&self) {
+        let setup = platform::keyboard_setup();
+        self.view.update(|s| s.keyboard = setup);
     }
 
     /// 지금까지 요청한 일이 모두 끝날 때까지 기다린다.
@@ -198,6 +268,7 @@ impl Controller {
             Command::DeleteNpu(model) => self.send(Job::DeleteNpu(model)),
             Command::RecheckNpu(model) => self.recheck_npu(model),
             Command::UnblockNpu => self.unblock_npu(),
+            Command::SetUpKeyboard => platform::set_up_keyboard(),
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Leave => platform::leave(),
             Command::ThemeChanged => platform::match_theme(),

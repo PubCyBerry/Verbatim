@@ -5,7 +5,7 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
-//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true]
+//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true]
 //! adb shell am start -n dev.verbatim.demo/.MainActivity --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
 //! ```
@@ -53,8 +53,10 @@ pub struct Dictation {
     pub keep: bool,
     /// 기록으로 남긴다.
     pub save: bool,
-    /// false면 느린 중간 결과를 건너뛰는 규칙([`partial::fits`](crate::partial::fits))을 끈다.
+    /// false면 느린 중간 결과를 건너뛰는 규칙([`Pace`](crate::partial::Pace))을 끈다.
     pub partial_budget: bool,
+    /// 앱의 화면 대신 음성 키보드에 넣는다. 음성 키보드가 열릴 때까지 기다렸다가 시작한다.
+    pub keyboard: bool,
 }
 
 /// 내장 샘플에서 잘라 낸 짧은 음성과 긴 음성을 번갈아 전사하면서 걸린 시간과 배터리 전력을 잰다.
@@ -92,6 +94,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             keep: flag("keep").unwrap_or(false),
             save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
+            keyboard: flag("keyboard").unwrap_or(false),
         })
     } else {
         let min_sec = int("bench").and_then(|v| u64::try_from(v).ok()).filter(|&v| v > 0)?;
@@ -148,7 +151,8 @@ mod tests {
                     realtime: true,
                     keep: false,
                     save: false,
-                    partial_budget: true
+                    partial_budget: true,
+                    keyboard: false,
                 }),
                 device: None,
                 recheck: false,

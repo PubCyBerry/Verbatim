@@ -11,30 +11,41 @@ use jni::{
 use verbatim_core::ipc::Look;
 use verbatim_engine::error;
 
-use super::{describe, load_class, sdk};
+use super::{describe, keyboard, load_class, sdk};
 use crate::controller;
+
+/// android.R.id.content. activity에서 WebView를 담은 view다.
+const CONTENT: i32 = 0x0102_0002;
 
 /// 시스템이 가리는 곳이 바뀔 때마다 [`Look`]과 WebView의 크기를 고치게 한다.
 pub fn listen(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
-    // android.R.id.content. WebView를 담은 view다.
-    const CONTENT: i32 = 0x0102_0002;
     let content = env.call_method(activity, "findViewById", "(I)Landroid/view/View;", &[JValue::Int(CONTENT)])?.l()?;
-    let class = load_class(env, activity, "dev.verbatim.demo.InsetsListener")?;
+    watch(env, activity, &content)
+}
+
+/// 시스템이 가리는 곳이 바뀔 때마다 `view`로 [`on_apply`]를 부르게 한다.
+pub fn watch(env: &mut JNIEnv, context: &JObject, view: &JObject) -> JniResult<()> {
+    let class = load_class(env, context, "dev.verbatim.demo.InsetsListener")?;
     let listener = env.new_object(class, "()V", &[])?;
     let signature = "(Landroid/view/View$OnApplyWindowInsetsListener;)V";
-    env.call_method(&content, "setOnApplyWindowInsetsListener", signature, &[(&listener).into()])?;
-    env.call_method(&content, "requestApplyInsets", "()V", &[])?.v()
+    env.call_method(view, "setOnApplyWindowInsetsListener", signature, &[(&listener).into()])?;
+    env.call_method(view, "requestApplyInsets", "()V", &[])?.v()
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_InsetsListener_onApplyWindowInsets")]
 extern "system" fn on_apply<'a>(
     mut env: JNIEnv<'a>,
     _: JObject<'a>,
-    content: JObject<'a>,
+    view: JObject<'a>,
     insets: JObject<'a>,
 ) -> JObject<'a> {
-    match apply(&mut env, &content, &insets) {
-        Ok(rest) => rest,
+    let applied = match env.call_method(&view, "getId", "()I", &[]).and_then(|id| id.i()) {
+        Ok(CONTENT) => apply(&mut env, &view, &insets).map(Some),
+        Ok(_) => keyboard::avoid_bars(&mut env, &view, &insets).map(|()| None),
+        Err(e) => Err(e),
+    };
+    match applied {
+        Ok(rest) => rest.unwrap_or(insets),
         Err(e) => {
             error!("Verbatim", "insets: {}", describe(&mut env, e));
             insets

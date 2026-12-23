@@ -22,7 +22,7 @@ struct Class {
 }
 
 /// 메서드의 내용은 app/src/platform/android/에 있다.
-const CLASSES: [Class; 2] = [
+const CLASSES: [Class; 4] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -32,6 +32,32 @@ const CLASSES: [Class; 2] = [
             ("onStartCommand", "(Landroid/content/Intent;II)I"),
             ("onTimeout", "(II)V"),
             ("onDestroy", "()V"),
+        ],
+    },
+    Class {
+        name: "dev/verbatim/demo/VoiceKeyboard",
+        parent: "android/inputmethodservice/InputMethodService",
+        interfaces: &[],
+        methods: &[
+            ("onCreateInputView", "()Landroid/view/View;"),
+            ("onEvaluateFullscreenMode", "()Z"),
+            ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
+            ("onFinishInputView", "(Z)V"),
+            ("onDestroy", "()V"),
+        ],
+    },
+    Class {
+        name: "dev/verbatim/demo/KeyListener",
+        parent: "java/lang/Object",
+        interfaces: &[
+            "android/view/View$OnClickListener",
+            "android/view/View$OnTouchListener",
+            "android/os/Handler$Callback",
+        ],
+        methods: &[
+            ("onClick", "(Landroid/view/View;)V"),
+            ("onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z"),
+            ("handleMessage", "(Landroid/os/Message;)Z"),
         ],
     },
     Class {

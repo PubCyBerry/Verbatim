@@ -12,6 +12,7 @@ pub mod fmt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inflate;
 pub mod ipc;
+pub mod keyboard;
 pub mod partial;
 pub mod polish;
 pub mod power;

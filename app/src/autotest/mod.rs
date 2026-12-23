@@ -3,7 +3,13 @@
 mod bench;
 mod power;
 
-use std::{fs, path::Path, sync::Mutex, thread, time::Instant};
+use std::{
+    fs,
+    path::Path,
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
 
 use verbatim_core::{
     audio::decode_wav,
@@ -18,6 +24,9 @@ use verbatim_core::{
 use verbatim_engine::{error, info, samples};
 
 use crate::{audio::Playback, controller::Controller, platform};
+
+/// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
+const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
 
 impl Controller {
     /// 앱을 연 intent의 extra에 시험이 있으면 실행한다.
@@ -74,10 +83,15 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         run.partial_budget,
         controller.labels_speakers()
     );
-    let started = Instant::now();
-    if !controller.play(Playback::new(pcm, run.realtime), run.keep, run.save) {
+    let playback = Playback::new(pcm, run.realtime);
+    if run.keyboard {
+        controller.view.wait_for_keyboard(KEYBOARD_WAIT).ok_or("the voice keyboard did not open")?;
+        platform::play_on_keyboard(playback);
+        controller.view.wait(|s, _| s.recording && s.typing());
+    } else if !controller.play(playback, run.keep, run.save) {
         return Err("could not start".to_owned());
     }
+    let started = Instant::now();
     controller.view.wait(|s, segments| {
         !s.recording && s.pending_finals == 0 && !segments.iter().any(|s| s.aligning || s.labeling)
     });
@@ -195,8 +209,14 @@ mod tests {
     }
 
     fn test(controller: &'static Controller, sample: &str, changes: Vec<Change>) -> Vec<Segment> {
-        let run =
-            Dictation { sample: sample.to_owned(), realtime: false, keep: false, save: false, partial_budget: true };
+        let run = Dictation {
+            sample: sample.to_owned(),
+            realtime: false,
+            keep: false,
+            save: false,
+            partial_budget: true,
+            keyboard: false,
+        };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
         let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: true, changes };
         dictation(controller, &request, &run).unwrap();

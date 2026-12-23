@@ -1,3 +1,14 @@
+<!-- 음성 키보드의 색은 ui/style.css의 토큰과 같다. -->
 <resources>
     <color name="launcher_background">#FF3A4FD6</color>
+    <color name="keyboard_canvas">#FFEDEEF2</color>
+    <color name="keyboard_key">#FFFFFFFF</color>
+    <color name="keyboard_ink">#FF111318</color>
+    <color name="keyboard_ink_2">#FF5B606B</color>
+    <color name="keyboard_on_ink">#FFFFFFFF</color>
+    <color name="keyboard_pill">#FF111318</color>
+    <color name="keyboard_pill_fill">#FF2A2D35</color>
+    <color name="keyboard_on_pill">#FFFFFFFF</color>
+    <color name="keyboard_on_pill_2">#FF9EA3AF</color>
+    <color name="keyboard_press">#1F808794</color>
 </resources>

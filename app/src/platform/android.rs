@@ -1,13 +1,14 @@
 //! JNI로 부르는 Android API.
 
 mod insets;
+mod keyboard;
 mod service;
 
 use std::{
     ffi::{CString, c_void},
     mem::MaybeUninit,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use jni::{
@@ -22,12 +23,36 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-pub use self::service::set_work;
+pub use self::{
+    keyboard::{play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup},
+    service::set_work,
+};
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{audio::AudioSource, controller};
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
 static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
+
+/// 프로세스가 끝날 때까지 바뀌지 않는 JavaVM과 application context.
+struct App {
+    vm: JavaVM,
+    context: GlobalRef,
+}
+
+static APP: OnceLock<App> = OnceLock::new();
+
+/// 음성 키보드가 화면보다 먼저 시작했으면 그때 넣어 둔 것이 있고, 아니면 Tauri가 아는 것을 쓴다.
+fn app() -> &'static App {
+    APP.get_or_init(|| {
+        let android = ndk_context::android_context();
+        // SAFETY: Tauri가 프로세스가 끝날 때까지 유지하는 JavaVM과 application context다.
+        let (vm, context) =
+            unsafe { (JavaVM::from_raw(android.vm().cast()), JObject::from_raw(android.context().cast())) };
+        let vm = vm.expect("Tauri has the running VM");
+        let context = vm.attach_current_thread_permanently().and_then(|env| env.new_global_ref(&context));
+        App { vm, context: context.expect("the application context is alive") }
+    })
+}
 
 /// UI 스레드에서 실행한다. `run`이 받는 객체는 activity다. activity가 없으면 실행하지 않는다.
 fn on_ui_thread(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<()> + Send + 'static) {
@@ -46,13 +71,9 @@ fn on_ui_thread(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<()> + Send 
 
 /// 지금 스레드에서 실행한다. `run`이 받는 객체는 application context다.
 fn with_env<T>(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<T>) -> Result<T, String> {
-    let android = ndk_context::android_context();
-    // SAFETY: 프로세스가 끝날 때까지 바뀌지 않는 JavaVM이다.
-    let vm = unsafe { JavaVM::from_raw(android.vm().cast()) }.map_err(|e| e.to_string())?;
+    let App { vm, context } = app();
     let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
-    // SAFETY: 이 context도 프로세스가 끝날 때까지 유지되는 전역 참조다.
-    let context = unsafe { JObject::from_raw(android.context().cast()) };
-    let result = env.with_local_frame(16, |env| run(env, &context));
+    let result = env.with_local_frame(16, |env| run(env, context));
     result.map_err(|e| describe(&mut env, e))
 }
 
@@ -124,14 +145,14 @@ extern "system" fn on_new_intent<'a>(mut env: JNIEnv<'a>, class: JClass<'a>, int
 
 /// 화면이 다시 보인다.
 extern "system" fn on_start<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JObject<'a>) {
-    controller().view.set_visible(true);
+    controller().set_visible(true);
     // SAFETY: 위와 같다.
     unsafe { Java_dev_verbatim_demo_Rust_onStart(env, class, activity) }
 }
 
 /// 다른 앱으로 넘어갔거나 화면이 꺼졌다.
 extern "system" fn on_stop<'a>(env: JNIEnv<'a>, class: JClass<'a>, activity: JObject<'a>) {
-    controller().view.set_visible(false);
+    controller().set_visible(false);
     // SAFETY: 위와 같다.
     unsafe { Java_dev_verbatim_demo_Rust_onStop(env, class, activity) }
 }
@@ -166,11 +187,22 @@ pub fn attach(window: WebviewWindow) {
     match_theme();
 }
 
-/// 앱의 클래스. 네이티브 코드에서 시작한 호출은 시스템의 클래스만 찾으므로 activity를 거쳐 찾는다.
-fn load_class<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> JniResult<JClass<'a>> {
+/// 앱의 클래스. 네이티브 코드에서 시작한 호출은 시스템의 클래스만 찾으므로 앱의 class loader로 찾는다.
+fn load_class<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> JniResult<JClass<'a>> {
     let name = env.new_string(name)?;
+    let loader = env.call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
     let signature = "(Ljava/lang/String;)Ljava/lang/Class;";
-    Ok(env.call_method(activity, "getAppClass", signature, &[(&name).into()])?.l()?.into())
+    Ok(env.call_method(&loader, "loadClass", signature, &[(&name).into()])?.l()?.into())
+}
+
+/// `res`에 있는 것의 번호. `kind`는 `layout`이나 `id` 같은 종류.
+fn resource(env: &mut JNIEnv, context: &JObject, kind: &str, name: &str) -> JniResult<i32> {
+    let resources = env.call_method(context, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+    let package = env.call_method(context, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+    let (name, kind) = (env.new_string(name)?, env.new_string(kind)?);
+    let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
+    let arguments = [(&name).into(), (&kind).into(), (&package).into()];
+    env.call_method(&resources, "getIdentifier", signature, &arguments)?.i()
 }
 
 /// 화면의 내용이 처음 그려졌음을 시스템에 알린다. 시스템은 앱을 연 때부터 걸린 시간을 logcat에 남긴다.

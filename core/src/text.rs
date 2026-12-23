@@ -6,15 +6,19 @@ use unicode_script::{Script, UnicodeScript};
 pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for piece in pieces.into_iter().map(str::trim) {
-        let (Some(first), last) = (piece.chars().next(), out.chars().last()) else {
-            continue;
-        };
-        if last.is_some_and(|last| !(unspaced(last) && unspaced(first))) {
+        if out.chars().last().is_some_and(|last| needs_space(last, piece)) {
             out.push(' ');
         }
         out.push_str(piece);
     }
     out
+}
+
+/// `before`로 끝나는 글 뒤에 `text`를 이을 때 띄어야 하는지 여부.
+pub fn needs_space(before: char, text: &str) -> bool {
+    let opened = matches!(before, '(' | '[' | '{' | '<' | '“' | '‘');
+    let joined = |first| unspaced(before) && unspaced(first);
+    text.chars().next().is_some_and(|first| !(before.is_whitespace() || opened || joined(first)))
 }
 
 /// 띄어 쓰지 않는 중국어와 일본어의 글자인지 여부. 두 언어가 쓰는 전각 문장 부호도 포함한다.

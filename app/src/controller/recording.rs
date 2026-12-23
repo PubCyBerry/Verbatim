@@ -8,7 +8,13 @@ use std::{
     thread::JoinHandle,
 };
 
-use verbatim_core::{dictionary, fmt, polish, record::Source, settings::Settings, speaker::Word, state::SegmentState};
+use verbatim_core::{
+    dictionary, fmt, polish,
+    record::Source,
+    settings::Settings,
+    speaker::Word,
+    state::{SegmentState, State},
+};
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
     error,
@@ -73,6 +79,15 @@ impl Controller {
 
     fn listen(&'static self, resume: bool) {
         self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
+    }
+
+    /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 true. `saved`면 기록으로 남긴다. `sample`이 있으면 마이크 대신 넣는다.
+    pub fn listen_for_keyboard(&'static self, saved: bool, sample: Option<Playback>) -> bool {
+        let take = Take { resume: false, source: Source::Keyboard, replaying: sample.is_some(), saved };
+        match sample {
+            Some(playback) => self.record(take, move || Ok(playback)),
+            None => self.record(take, Microphone::open),
+        }
     }
 
     /// 앱이 다시 앞으로 나왔을 때 부른다. 녹음 권한을 요청한 뒤라면 사용자가 답한 것이다.
@@ -190,7 +205,7 @@ impl Controller {
                     "partial #{id} audio={:.2}s wall={:.2}s text={}",
                     fmt::secs(result.audio_ms),
                     fmt::secs(result.wall_ms),
-                    result.text
+                    self.loggable(&result.text)
                 );
                 let (text, _) = self.refine(result.text, Vec::new());
                 self.view.edit_segment(id, |s| {
@@ -216,7 +231,7 @@ impl Controller {
             result.mel_ms,
             result.encode_ms,
             result.decode_ms,
-            result.text
+            self.loggable(&result.text)
         );
         let (state, note) = if !result.usable() {
             (SegmentState::Failed, Some(result.status_text()))
@@ -232,13 +247,15 @@ impl Controller {
         let has_words = !result.words.is_empty();
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (text, words) = self.refine(result.text, result.words);
-        let settings = self.view.settings();
+        let (settings, typing) = self.view.read(|s| (s.settings.clone(), s.typing()));
         let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
+        // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
+        let done_here = done && !typing;
         // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
-        let wants_words = done && settings.word_timestamps && !has_words;
+        let wants_words = done_here && settings.word_timestamps && !has_words;
         let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
-        let labeler = labeler.as_ref().filter(|_| done && settings.diarize);
+        let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
         self.edit(id, |s| {
             s.state = state;
             s.note = note.map(str::to_owned);
@@ -285,8 +302,13 @@ impl Controller {
     /// 지금 설정과 사전으로 전사를 요청하는 값.
     fn options(&self, settings: Settings) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
-        let Settings { language, clean, word_timestamps: words, .. } = settings;
-        AsrOptions { language, clean, words, vocabulary }
+        let Settings { language, clean, word_timestamps, .. } = settings;
+        AsrOptions { language, clean, words: word_timestamps && !self.view.read(State::typing), vocabulary }
+    }
+
+    /// 로그에 적을 글. 사용자가 말한 글은 적지 않고 시험용 음성의 글만 적는다.
+    fn loggable<'a>(&self, text: &'a str) -> &'a str {
+        if self.view.read(|s| s.replaying) { text } else { "-" }
     }
 
     /// 전사 결과를 다듬고 사전의 단어로 고친다. 모델이 직접 다듬은 글은 다시 다듬지 않는다.

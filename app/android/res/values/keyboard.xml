@@ -1,0 +1,18 @@
+<!-- 음성 키보드의 부품. -->
+<resources>
+    <style name="KeyboardKey">
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_width">64dp</item>
+        <item name="android:background">@drawable/keyboard_key</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:tint">@color/keyboard_ink</item>
+    </style>
+    <style name="KeyboardRound">
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_marginStart">10dp</item>
+        <item name="android:layout_marginEnd">10dp</item>
+        <item name="android:background">@drawable/keyboard_round</item>
+        <item name="android:scaleType">center</item>
+    </style>
+</resources>

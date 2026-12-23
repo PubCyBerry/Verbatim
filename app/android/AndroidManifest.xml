@@ -40,6 +40,19 @@
             android:exported="false"
             android:foregroundServiceType="microphone|dataSync"
             android:icon="@drawable/ic_notification" />
+        <!-- 다른 앱의 입력란에 말로 적는 키보드. 시스템만 실행할 수 있다. -->
+        <service
+            android:name=".VoiceKeyboard"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/voice_keyboard" />
+        </service>
     </application>
 
 </manifest>

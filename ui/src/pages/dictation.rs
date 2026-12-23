@@ -7,6 +7,7 @@ use verbatim_core::{
     ipc::Command,
     record::{Source, Summary},
     settings::Change,
+    state::State,
 };
 
 use crate::{
@@ -22,8 +23,8 @@ use crate::{
 #[component]
 pub fn DictationPage() -> impl IntoView {
     let (store, nav) = (store(), nav());
-    let recording = store.watch(|s| s.recording);
-    let working = store.watch(|s| s.recording || s.pending_finals > 0);
+    let recording = store.watch(State::dictating);
+    let working = store.watch(|s| s.dictating() || s.pending_finals > 0);
     let session = store.watch(|s| s.session.clone().unwrap_or_default());
     let record = Memo::new(move |_| session.with(|s| s.record));
 

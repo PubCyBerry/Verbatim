@@ -53,6 +53,8 @@ pub enum Command {
     RecheckNpu(Model),
     /// NPU를 막아 둔 상태를 푼다.
     UnblockNpu,
+    /// 음성 키보드를 켜거나 고르는 시스템의 창을 연다.
+    SetUpKeyboard,
     OpenUrl(String),
     /// 앱을 끝내지 않고 홈 화면으로 나간다.
     Leave,

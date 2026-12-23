@@ -17,11 +17,15 @@ use std::{
 use tauri::WebviewWindow;
 use verbatim_core::{
     autotest::{Extra, Extras},
+    keyboard::Setup,
     work::Work,
 };
 
 use super::{Battery, BatteryStatus, Dirs, Permission};
-use crate::{audio::AudioSource, controller};
+use crate::{
+    audio::{AudioSource, Playback},
+    controller,
+};
 
 pub fn dirs() -> Dirs {
     let root = PathBuf::from("target/app-data");
@@ -54,6 +58,14 @@ fn extras(arguments: impl Iterator<Item = String>) -> Extras {
 }
 
 pub fn match_theme() {}
+
+pub fn keyboard_setup() -> Setup {
+    Setup::Unsupported
+}
+
+pub fn set_up_keyboard() {}
+
+pub fn play_on_keyboard(_playback: Playback) {}
 
 pub fn report_drawn() {}
 

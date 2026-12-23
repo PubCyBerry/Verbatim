@@ -7,6 +7,8 @@ use crate::{
     check::DeviceCheck,
     device::Device,
     fmt,
+    keyboard::Setup,
+    record::Source,
     settings::Settings,
     speaker::{SpeakerTurn, Word},
 };
@@ -151,6 +153,7 @@ impl ModelState {
 pub struct Session {
     /// [`Record::id`](crate::record::Record::id).
     pub record: u64,
+    pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
 }
@@ -165,6 +168,7 @@ pub struct State {
     /// 전사 모델과 화자 구분 모델의 파일 상태.
     pub models: Vec<ModelState>,
     pub models_dir: String,
+    pub keyboard: Setup,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
     pub npu: Option<String>,
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
@@ -196,6 +200,7 @@ impl State {
             engine: Engine::NoModel,
             models: catalog::ALL.iter().chain([&catalog::DIARIZER]).map(|&model| ModelState::new(model)).collect(),
             models_dir: String::new(),
+            keyboard: Setup::default(),
             npu: None,
             npu_blocked: false,
             session: None,
@@ -224,6 +229,16 @@ impl State {
 
     pub fn model_mut(&mut self, model: Model) -> &mut ModelState {
         self.models.iter_mut().find(|m| m.model == model).expect("the list holds every model")
+    }
+
+    /// 앱의 화면에서 받아쓰고 있는지 여부.
+    pub fn dictating(&self) -> bool {
+        self.recording && !self.typing()
+    }
+
+    /// 지금 받아쓰고 있거나 방금 받아쓴 글이 음성 키보드의 것인지 여부.
+    pub fn typing(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.source == Source::Keyboard)
     }
 
     /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있다.

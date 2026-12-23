@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use verbatim_core::ipc::Command;
+use verbatim_core::{ipc::Command, state::State};
 
 use crate::{
     bridge,
@@ -31,7 +31,7 @@ pub fn App(store: Store) -> impl IntoView {
     provide_context(nav);
     bridge::listen_for_back(move || nav.press_back());
     // 자동 시험처럼 화면 밖에서 시작한 받아쓰기도 보여 준다.
-    let recording = store.watch(|s| s.recording);
+    let recording = store.watch(State::dictating);
     Effect::new(move |before: Option<bool>| {
         let recording = recording.get();
         if recording && before != Some(true) {

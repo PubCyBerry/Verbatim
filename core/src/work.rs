@@ -13,16 +13,16 @@ pub struct Work {
 }
 
 impl Work {
+    /// 음성 키보드가 하는 받아쓰기는 넣지 않는다. 키보드는 시스템이 실행해 두고, 가려지면 듣기를 멈춘다.
     pub fn of(state: &State, segments: &[Segment]) -> Self {
         let files = state.models.iter().flat_map(|m| [Some(m.file), m.npu.as_ref().map(|npu| npu.file)]).flatten();
         let transfers: Vec<Transfer> = files.filter_map(|file| file.transfer).collect();
         let sum = |bytes: fn(&Transfer) -> u64| transfers.iter().map(bytes).sum::<u64>();
         let percent = || (sum(|t| t.done_bytes) * 100 / sum(|t| t.total_bytes).max(1)).min(100) as u8;
         Self {
-            listening: state.recording && !state.replaying,
-            transcribing: state.replaying
-                || state.pending_finals > 0
-                || segments.iter().any(|s| s.aligning || s.labeling),
+            listening: state.dictating() && !state.replaying,
+            transcribing: !state.typing()
+                && (state.replaying || state.pending_finals > 0 || segments.iter().any(|s| s.aligning || s.labeling)),
             receiving: (!transfers.is_empty()).then(percent),
         }
     }

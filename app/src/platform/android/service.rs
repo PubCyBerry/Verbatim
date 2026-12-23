@@ -18,10 +18,10 @@ use jni::{
 use verbatim_core::work::Work;
 use verbatim_engine::error;
 
-use super::{describe, sdk, system_service, to_text, with_env};
+use super::{describe, resource, sdk, system_service, to_text, with_env};
 use crate::CONTROLLER;
 
-const ACTIVITY: &str = "dev.verbatim.demo.MainActivity";
+pub(super) const ACTIVITY: &str = "dev.verbatim.demo.MainActivity";
 const SERVICE: &str = "dev.verbatim.demo.WorkService";
 
 /// 알림의 버튼이 서비스에 전하는 action.
@@ -112,7 +112,7 @@ impl Keeper {
         let open = pending(env, context, "getActivity", &open)?;
         let title = env.new_string(self.work.title())?;
         let detail = env.new_string(self.work.detail().unwrap_or_default())?;
-        let icon = icon(env, context)?;
+        let icon = resource(env, context, "drawable", "ic_notification")?;
         let mut buttons = Vec::new();
         if self.work.listening {
             buttons.push(button(env, context, "받아쓰기 멈춤", STOP)?);
@@ -160,7 +160,12 @@ fn types(work: Work, current: i32) -> i32 {
 }
 
 /// 이 앱의 activity나 서비스를 가리키는 intent.
-fn intent<'a>(env: &mut JNIEnv<'a>, context: &JObject, class: &str, action: Option<&str>) -> JniResult<JObject<'a>> {
+pub(super) fn intent<'a>(
+    env: &mut JNIEnv<'a>,
+    context: &JObject,
+    class: &str,
+    action: Option<&str>,
+) -> JniResult<JObject<'a>> {
     let intent = env.new_object("android/content/Intent", "()V", &[])?;
     let class = env.new_string(class)?;
     let signature = "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;";
@@ -190,16 +195,6 @@ fn button<'a>(env: &mut JNIEnv<'a>, context: &JObject, title: &str, action: &str
     let arguments = [(&no_icon).into(), (&title).into(), (&intent).into()];
     let builder = env.new_object("android/app/Notification$Action$Builder", signature, &arguments)?;
     env.call_method(&builder, "build", "()Landroid/app/Notification$Action;", &[])?.l()
-}
-
-/// 알림 아이콘의 resource 번호.
-fn icon(env: &mut JNIEnv, context: &JObject) -> JniResult<i32> {
-    let resources = env.call_method(context, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let package = env.call_method(context, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
-    let (name, kind) = (env.new_string("ic_notification")?, env.new_string("drawable")?);
-    let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
-    let arguments = [(&name).into(), (&kind).into(), (&package).into()];
-    env.call_method(&resources, "getIdentifier", signature, &arguments)?.i()
 }
 
 fn make_channel(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {

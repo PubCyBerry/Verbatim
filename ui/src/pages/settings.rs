@@ -1,7 +1,7 @@
 //! 설정과, 그 안의 "고급".
 
 use leptos::prelude::*;
-use verbatim_core::{catalog, ipc::Command, record::Keep, settings::Change, state::WordSource};
+use verbatim_core::{catalog, ipc::Command, keyboard::Setup, record::Keep, settings::Change, state::WordSource};
 
 use crate::{
     bridge,
@@ -18,6 +18,7 @@ pub fn SettingsPage() -> impl IntoView {
     let model = store.settings(|s| s.model.name.to_owned());
     let language = store.settings(|s| catalog::language_label(s.language.as_deref()).to_owned());
     let keep = store.settings(|s| s.keep);
+    let keyboard = store.watch(|s| s.keyboard);
     let (choosing_language, choosing_keep, clearing) =
         (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
     let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
@@ -40,6 +41,23 @@ pub fn SettingsPage() -> impl IntoView {
                     on_change=|on| bridge::change(Change::Diarize(on))
                 />
             </Section>
+            <Show when=move || keyboard.get() != Setup::Unsupported>
+                <Section title="다른 앱">
+                    <Row
+                        title="음성 키보드"
+                        detail="입력란에 말로 적습니다"
+                        value=Signal::derive(move || {
+                            match keyboard.get() {
+                                Setup::Chosen => "사용 중",
+                                Setup::On => "켜짐",
+                                Setup::Off | Setup::Unsupported => "꺼짐",
+                            }
+                            .to_owned()
+                        })
+                        on_press=|| bridge::send(Command::SetUpKeyboard)
+                    />
+                </Section>
+            </Show>
             <Section title="기록">
                 <Row
                     title="이 기기에 두는 기간"

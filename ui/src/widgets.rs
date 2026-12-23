@@ -78,16 +78,22 @@ pub fn Section(#[prop(optional)] title: &'static str, children: Children) -> imp
     view! { <section class="section">{title}<div class="group">{children()}</div></section> }
 }
 
+/// 줄의 제목 아래에 적는 설명.
+fn describe(detail: &'static str) -> impl IntoView {
+    (!detail.is_empty()).then(|| view! { <span class="detail t-caption ink-2">{detail}</span> })
+}
+
 /// 누르면 다른 화면이나 창이 열리는 줄.
 #[component]
 pub fn Row(
     title: &'static str,
+    #[prop(optional)] detail: &'static str,
     #[prop(optional, into)] value: Signal<String>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoView {
     view! {
         <button class="row" on:click=move |_| on_press()>
-            <span class="grow">{title}</span>
+            <span class="grow">{title}{describe(detail)}</span>
             <span class="value">{value}</span>
             <Icon path=icon::RIGHT small=true />
         </button>
@@ -102,7 +108,7 @@ pub fn SwitchRow(
     checked: Memo<bool>,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoView {
-    let detail = (!detail.is_empty()).then(|| view! { <span class="detail t-caption ink-2">{detail}</span> });
+    let detail = describe(detail);
     view! {
         <button
             class="row"
