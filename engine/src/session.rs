@@ -15,8 +15,8 @@ pub enum SessionEvent {
     Audio(Level),
     /// 말소리가 시작됐다.
     Started(i32),
-    /// VAD가 구간을 닫아 전사 대기열에 넣었다.
-    Closed { id: i32, audio_ms: u64 },
+    /// VAD가 구간을 닫아 전사 대기열에 넣는다. `language`는 전사를 요청하는 언어.
+    Closed { id: i32, audio_ms: u64, language: Option<String> },
     /// 너무 짧은 소리라 버렸다.
     Discarded(i32),
 }
@@ -108,8 +108,10 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 let id = self.first_id + id;
                 let pcm = self.buffer.copy_range(start, end);
                 self.buffer.drop_before(end);
-                (self.on_event)(SessionEvent::Closed { id, audio_ms: samples_to_ms(pcm.len()) });
-                self.worker.submit_final(id, pcm, (self.wishes)().options);
+                let options = (self.wishes)().options;
+                let (audio_ms, language) = (samples_to_ms(pcm.len()), options.language.clone());
+                (self.on_event)(SessionEvent::Closed { id, audio_ms, language });
+                self.worker.submit_final(id, pcm, options);
             }
             VadEvent::Discard { id } => (self.on_event)(SessionEvent::Discarded(self.first_id + id)),
         }
@@ -166,7 +168,9 @@ mod tests {
                 levels += 1;
             }
             SessionEvent::Started(id) => log.lock().unwrap().push(format!("start {id}")),
-            SessionEvent::Closed { id, audio_ms } => log.lock().unwrap().push(format!("close {id} {audio_ms}")),
+            SessionEvent::Closed { id, audio_ms, language } => {
+                log.lock().unwrap().push(format!("close {id} {} {audio_ms}", language.unwrap_or_default()));
+            }
             SessionEvent::Discarded(id) => log.lock().unwrap().push(format!("discard {id}")),
         });
         let pcm = samples::pcm(sample);
@@ -189,10 +193,10 @@ mod tests {
         let of = |kind: &str| log.iter().filter(|l| l.starts_with(kind)).cloned().collect::<Vec<_>>();
         assert_eq!(of("start"), ["start 7"]);
         assert_eq!(next_id, 8);
-        // 닫힌 구간의 길이와 전사한 음성의 길이가 같다.
+        // 닫힌 구간의 언어와 길이가 전사한 것과 같다.
         let closed = of("close");
         assert_eq!(closed.len(), 1);
-        assert_eq!(of("final"), [closed[0].replace("close 7", "final 7 ko")]);
+        assert_eq!(of("final"), [closed[0].replace("close", "final")]);
     }
 
     #[test]

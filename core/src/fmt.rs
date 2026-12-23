@@ -66,10 +66,14 @@ pub fn rtfx(audio_ms: u64, wall_ms: u64) -> f64 {
     if wall_ms == 0 { 0.0 } else { audio_ms as f64 / wall_ms as f64 }
 }
 
-/// 화면에 보여 주는 RTFx. 10보다 작을 때만 소수 첫째 자리까지 적는다.
+/// 화면에 보여 주는 RTFx. 10보다 작으면 소수 첫째 자리, 1보다 작으면 둘째 자리까지 적는다. 전사한 것이 없으면 0이다.
 pub fn speed(audio_ms: u64, wall_ms: u64) -> String {
     let rtfx = rtfx(audio_ms, wall_ms);
-    if rtfx < 9.95 { format!("{rtfx:.1}") } else { format!("{rtfx:.0}") }
+    if rtfx == 0.0 {
+        return "0".to_owned();
+    }
+    let digits = if rtfx < 0.995 { 2 } else { usize::from(rtfx < 9.95) };
+    format!("{rtfx:.digits$}")
 }
 
 #[cfg(test)]
@@ -98,5 +102,7 @@ mod tests {
         assert_eq!(rtfx(5400, 2700), 2.0);
         assert_eq!(rtfx(100, 0), 0.0);
         assert_eq!([speed(5400, 2700), speed(21_500, 2161), speed(21_500, 560)], ["2.0", "9.9", "38"]);
+        assert_eq!([speed(2400, 17_143), speed(100, 2500), speed(996, 1000)], ["0.14", "0.04", "1.0"]);
+        assert_eq!(speed(0, 0), "0");
     }
 }

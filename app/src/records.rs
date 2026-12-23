@@ -52,6 +52,8 @@ pub struct Records {
     /// 기록 파일이 있는 폴더.
     folder: PathBuf,
     kept: BTreeMap<u64, Kept>,
+    /// 전사를 마친 구간이 없어 목록에 넣지 않은 파일. 받아쓰는 도중에 앱이 종료되면 남는다.
+    unlisted: Vec<u64>,
     /// 마지막에 지운 기록. 파일은 다음에 다른 기록을 지울 때까지 남겨 둔다.
     trashed: Option<u64>,
     pub usage: Vec<Usage>,
@@ -71,16 +73,17 @@ impl Records {
             dir: dir.to_owned(),
             folder,
             kept: BTreeMap::new(),
+            unlisted: Vec::new(),
             trashed: None,
         };
         for file in fs::read_dir(&records.folder).into_iter().flatten().flatten() {
             let path = file.path();
             match path.extension().and_then(|e| e.to_str()) {
-                Some("jsonl") => {
-                    if let Some(record) = parse(&path).filter(|r| !r.segments.is_empty()) {
-                        records.keep(&record);
-                    }
-                }
+                Some("jsonl") => match parse(&path) {
+                    Some(record) if record.segments.is_empty() => records.unlisted.push(record.id),
+                    Some(record) => records.keep(&record),
+                    None => {}
+                },
                 // 지난 실행에서 지운 기록.
                 _ => drop(fs::remove_file(path)),
             }
@@ -216,12 +219,15 @@ impl Records {
         if self.trashed.is_some_and(|id| keep.expired(id, now)) {
             self.empty_trash();
         }
-        let old: Vec<u64> =
-            self.kept.keys().copied().filter(|id| keep.expired(*id, now) && !except.contains(id)).collect();
+        let expired = |id: &u64| keep.expired(*id, now) && !except.contains(id);
+        let old: Vec<u64> = self.kept.keys().copied().filter(expired).collect();
         for id in &old {
             let _ = fs::remove_file(self.path(*id));
             self.kept.remove(id);
         }
+        let unlisted = std::mem::take(&mut self.unlisted);
+        self.unlisted =
+            unlisted.into_iter().filter(|id| !expired(id) || remove_if_exists(&self.path(*id)).is_err()).collect();
         !old.is_empty()
     }
 
@@ -229,6 +235,7 @@ impl Records {
         let removed = fs::remove_dir_all(&self.folder);
         report(&self.folder, removed.and_then(|()| fs::create_dir_all(&self.folder)))?;
         self.kept.clear();
+        self.unlisted.clear();
         self.trashed = None;
         self.usage.clear();
         write(&self.dir.join(USAGE), &self.usage)
@@ -405,6 +412,34 @@ mod tests {
         let records = Records::open(dir.path());
         assert_eq!(ids(&records), [2]);
         assert_eq!(records.load(2).unwrap().segments, [segment(0, "글")]);
+    }
+
+    #[test]
+    fn a_file_without_finished_segments_expires_too() {
+        let dir = tempdir().unwrap();
+        let append = |id| {
+            let head = Record { id, ..Record::default() };
+            let empty = Segment { state: SegmentState::Empty, ..Segment::default() };
+            Records::open(dir.path()).append(&head, &empty).unwrap();
+        };
+        let day = 24 * 60 * 60 * 1000;
+        [day, 2 * day, 9 * day].into_iter().for_each(append);
+        let mut records = Records::open(dir.path());
+        assert!(records.summaries().is_empty());
+        let left = || {
+            let files = fs::read_dir(dir.path().join("records")).unwrap();
+            let mut names: Vec<_> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort_by_key(|name| (name.len(), name.clone()));
+            names
+        };
+        let names = |ids: &[u64]| ids.iter().map(|id| format!("{id}.jsonl")).collect::<Vec<_>>();
+        records.expire(Keep::Forever, 10 * day, &[]);
+        assert_eq!(left(), names(&[day, 2 * day, 9 * day]));
+        // 받아쓰고 있는 기록과 기간이 남은 기록은 둔다. 목록은 달라지지 않는다.
+        assert!(!records.expire(Keep::Week, 10 * day, &[2 * day]));
+        assert_eq!(left(), names(&[2 * day, 9 * day]));
+        records.expire(Keep::Never, 10 * day, &[]);
+        assert!(left().is_empty());
     }
 
     #[test]

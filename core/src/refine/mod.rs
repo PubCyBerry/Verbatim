@@ -49,6 +49,18 @@ impl Rules {
     pub const ALL: Self = Self { fillers: true, repeats: true, repairs: true, notation: true, layout: true };
     pub const NONE: Self = Self { fillers: false, repeats: false, repairs: false, notation: false, layout: false };
 
+    /// 이 종류도 고친다.
+    pub fn with(mut self, kind: Kind) -> Self {
+        *match kind {
+            Kind::Filler => &mut self.fillers,
+            Kind::Repeat => &mut self.repeats,
+            Kind::Repair => &mut self.repairs,
+            Kind::Notation => &mut self.notation,
+            Kind::Layout => &mut self.layout,
+        } = true;
+        self
+    }
+
     /// 구간 하나가 확정됐을 때 쓸 것. 구조는 글 전체가 있어야 정할 수 있다.
     pub fn for_segment(self) -> Self {
         Self { layout: false, ..self }

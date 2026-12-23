@@ -26,7 +26,11 @@ use verbatim_engine::{
     worker::{AsrEvent, AsrWorker},
 };
 
-use super::{Controller, session::now, spawn};
+use super::{
+    Controller,
+    session::{Owner, now},
+    spawn,
+};
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS, Playback},
     platform::{self, Microphone, Permission},
@@ -205,8 +209,8 @@ impl Controller {
         match event {
             SessionEvent::Audio(level) => self.view.level(level),
             SessionEvent::Started(id) => self.start_segment(id),
-            SessionEvent::Closed { id, audio_ms } => self.edit(id, |s| {
-                s.state = SegmentState::Queued;
+            SessionEvent::Closed { id, audio_ms, language } => self.edit(id, |s| {
+                (s.state, s.language) = (SegmentState::Queued, language);
                 s.audio_ms = audio_ms;
             }),
             SessionEvent::Discarded(id) => self.drop_segment(id),
@@ -255,8 +259,9 @@ impl Controller {
         let has_words = !result.words.is_empty();
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
-        let typing = self.owner(id).is_some_and(|owner| owner.source == Source::Keyboard);
-        let refined = self.refine(&said, &words, typing);
+        // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
+        let Some(owner) = self.owner(id) else { return };
+        let refined = self.refine(&said, &words, &owner);
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if !usable {
             (SegmentState::Failed, Some(failure))
@@ -271,8 +276,6 @@ impl Controller {
         let done = state == SegmentState::Done;
         let settings = self.view.settings();
         let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
-        // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
-        let Some(owner) = self.owner(id) else { return };
         // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
         let done_here = done && owner.source != Source::Keyboard;
         // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
@@ -285,7 +288,6 @@ impl Controller {
             s.note = note.map(str::to_owned);
             (s.text, s.words) = (said.clone(), words);
             s.set_refined(refined);
-            s.language = settings.language.clone();
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
             (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
         });
@@ -295,7 +297,7 @@ impl Controller {
             labeler.submit(id, pcm.clone(), owner.record, owner.speakers);
         }
         if let Some(aligner) = aligner {
-            aligner.submit(id, pcm, settings.language, said);
+            aligner.submit(id, pcm, owner.language, said);
         }
     }
 
@@ -338,12 +340,14 @@ impl Controller {
         dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
     }
 
-    /// 확정된 구간 하나의 글을 다듬는다. `typing`이면 음성 키보드의 글이다.
-    fn refine(&self, text: &str, words: &[Word], typing: bool) -> Refined {
-        let settings = self.view.settings();
-        let rules = settings.rules();
-        let rules = if typing { rules.for_field(*self.field.lock().unwrap()) } else { rules.for_segment() };
-        refine(text, words, settings.language.as_deref(), rules)
+    /// 확정된 구간 하나의 글을 다듬는다. 언어는 그 사이에 바뀌었을 수 있으므로 설정이 아니라 구간에 적어 둔 것을 쓴다.
+    fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
+        let rules = self.view.settings().rules();
+        let rules = match owner.source {
+            Source::Keyboard => rules.for_field(*self.field.lock().unwrap()),
+            Source::App => rules.for_segment(),
+        };
+        refine(text, words, owner.language.as_deref(), rules)
     }
 
     /// 열려 있는 모델의 전사 스레드로 `run`을 실행한다. 모델이 없으면 `None`.

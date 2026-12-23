@@ -188,17 +188,52 @@ pub fn together(segments: &[Segment]) -> Vec<Run> {
 ///
 /// 한 사람이 이어 말한 구간끼리만 함께 본다. 남의 말을 받아 고친 것은 스스로 고친 말이 아니다.
 pub fn refine_all(segments: &mut [Segment], rules: Rules) {
-    for Run { indices, mixed } in together(segments) {
-        let piece = |&index: &usize| {
-            let segment = &segments[index];
-            Piece { text: segment.said(), words: segment.said_words(), language: segment.language.as_deref() }
-        };
-        let pieces: Vec<Piece> = indices.iter().map(piece).collect();
-        let refined = refine::refine_all(&pieces, if mixed { rules.for_segment() } else { rules });
-        for (index, refined) in indices.into_iter().zip(refined) {
-            segments[index].set_whole(refined);
-        }
+    together(segments).iter().for_each(|run| refine_run(segments, run, rules));
+}
+
+fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
+    let piece = |&index: &usize| {
+        let segment = &segments[index];
+        Piece { text: segment.said(), words: segment.said_words(), language: segment.language.as_deref() }
+    };
+    let pieces: Vec<Piece> = run.indices.iter().map(piece).collect();
+    let refined = refine::refine_all(&pieces, if run.mixed { rules.for_segment() } else { rules });
+    for (&index, refined) in run.indices.iter().zip(refined) {
+        segments[index].set_whole(refined);
     }
+}
+
+/// `index`번째 구간에 말한 그대로의 글을 쓰거나(`said`) 다시 다듬은 글을 쓸 때 바뀌는 구간과 그 자리.
+///
+/// 이 구간에서 고친 말이 다른 구간의 글도 바꾸었을 수 있다. 이 구간을 함께 볼 때와 보지 않을 때의 결과를 견주어 달라지는
+/// 구간만 바꾼다. 나머지는 규칙이 그 사이에 달라졌어도 그대로 둔다. 지금 끈 종류의 규칙도 앞서 이 글을 고치는 데 썼으면 쓴다.
+pub fn switch_said(segments: &[Segment], index: usize, said: bool, rules: Rules) -> Vec<(usize, Segment)> {
+    let mut target = segments[index].clone();
+    if target.said.is_none() || target.keeps_said() == said {
+        return Vec::new();
+    }
+    target.use_said(said);
+    let mut with = segments.to_vec();
+    with[index].use_said(false);
+    let mut without = with.clone();
+    without[index].use_said(true);
+    let Some(run) = together(&with).into_iter().find(|run| run.indices.contains(&index)) else {
+        return vec![(index, target)];
+    };
+    let edits = run.indices.iter().filter_map(|&index| segments[index].said.as_ref()).flat_map(|said| &said.edits);
+    let rules = edits.fold(rules, |rules, edit| rules.with(edit.kind));
+    refine_run(&mut with, &run, rules);
+    for part in together(&without).iter().filter(|part| run.indices.contains(&part.indices[0])) {
+        refine_run(&mut without, part, rules);
+    }
+    if !said && with[index].said.is_some() {
+        target = with[index].clone();
+    }
+    let mut changed = vec![(index, target)];
+    for &other in run.indices.iter().filter(|&&other| other != index && with[other] != without[other]) {
+        changed.push((other, if said { without[other].clone() } else { with[other].clone() }));
+    }
+    changed
 }
 
 /// 전사 모델의 상태.
@@ -331,6 +366,9 @@ pub struct State {
     pub benchmarking: bool,
     /// 전사를 기다리거나 전사 중인 구간 수.
     pub pending_finals: usize,
+    /// 앱에서 말을 마친 받아쓰기에 전사나 단어 타임스탬프, 화자를 기다리는 구간이 남아 있는지 여부. 화면을 새 받아쓰기에 내준
+    /// 것도 센다.
+    pub finishing: bool,
     pub total_audio_ms: u64,
     pub total_wall_ms: u64,
     /// 앱 프로세스가 지금 쓰는 메모리(RSS). 구간을 전사한 뒤에 다시 잰다. 재기 전에는 0.
@@ -358,6 +396,7 @@ impl State {
             replaying: false,
             benchmarking: false,
             pending_finals: 0,
+            finishing: false,
             total_audio_ms: 0,
             total_wall_ms: 0,
             memory_bytes: 0,

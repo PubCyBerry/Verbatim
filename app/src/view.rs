@@ -33,6 +33,8 @@ struct Data {
     levels: Vec<Level>,
     /// 상태에 넣지 않은 목록(기록, 사용량, 사전)을 보내는 이벤트. 바뀔 때마다 목록 전체를 보낸다.
     lists: Vec<Event>,
+    /// 화면이 가려진 동안 나온 답. 종류마다 마지막 것만 둔다.
+    answers: Vec<Event>,
     look: Look,
     /// 보여 줄 화면이 없는 동안 생긴 알림.
     notices: Vec<String>,
@@ -79,6 +81,7 @@ impl Data {
         self.send_to_screen(Event::State(Box::new(self.state.clone())));
         self.send_to_screen(Event::Segments(self.segments.clone()));
         self.lists.iter().for_each(|list| self.send_to_screen(list.clone()));
+        std::mem::take(&mut self.answers).into_iter().for_each(|answer| self.send_to_screen(answer));
         for text in std::mem::take(&mut self.notices) {
             self.send(Event::Notice(text));
         }
@@ -86,7 +89,7 @@ impl Data {
 
     /// 하는 일이 달라졌으면 운영체제에 알린다.
     fn follow_work(&mut self) {
-        let work = Work::of(&self.state, &self.segments);
+        let work = Work::of(&self.state);
         if work != self.work {
             self.work = work;
             platform::set_work(work);
@@ -96,9 +99,10 @@ impl Data {
 
 impl View {
     pub fn new(state: State) -> Self {
-        let (segments, typed, levels, lists, look, notices, work) = Default::default();
+        let (segments, typed, levels, lists, answers, look, notices, work) = Default::default();
         let (screen, keyboard, visible) = (None, None, false);
-        let data = Data { state, segments, typed, levels, lists, look, notices, screen, keyboard, visible, work };
+        let data =
+            Data { state, segments, typed, levels, lists, answers, look, notices, screen, keyboard, visible, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -116,7 +120,10 @@ impl View {
 
     /// 화면이 없어졌다.
     pub fn detach(&self) {
-        self.lock().screen = None;
+        let mut data = self.lock();
+        data.screen = None;
+        // 물어본 화면이 없어졌다.
+        data.answers.clear();
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -197,7 +204,6 @@ impl View {
         edit(segment);
         let segment = segment.clone();
         data.send_to_screen(Event::Segment(Box::new(segment.clone())));
-        data.follow_work();
         self.changed.notify_all();
         Some(segment)
     }
@@ -216,7 +222,6 @@ impl View {
         for segment in edited {
             data.send_to_screen(Event::Segment(Box::new(segment)));
         }
-        data.follow_work();
         self.changed.notify_all();
     }
 
@@ -260,7 +265,6 @@ impl View {
         let mut data = self.lock();
         data.segments = segments;
         data.send_to_screen(Event::Segments(data.segments.clone()));
-        data.follow_work();
         self.changed.notify_all();
     }
 
@@ -272,9 +276,15 @@ impl View {
         data.lists.push(list);
     }
 
-    /// 화면의 요청에 답한다. 화면이 보이지 않으면 버린다.
+    /// 화면의 요청에 답한다. 화면이 가려졌으면 다시 보일 때 보낸다.
     pub fn answer(&self, event: Event) {
-        self.lock().send(event);
+        let mut data = self.lock();
+        if data.shown().is_some() {
+            data.send_to_screen(event);
+        } else if data.screen.is_some() {
+            data.answers.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&event));
+            data.answers.push(event);
+        }
     }
 
     /// 뒤로 가기를 화면에 넘긴다. 넘길 화면이 없으면 `false`.
@@ -466,15 +476,34 @@ mod tests {
     }
 
     #[test]
-    fn work_ends_with_the_last_segment() {
+    fn an_answer_given_while_hidden_is_shown_later() {
+        let view = visible_view();
+        let (channel, events) = screen();
+        view.attach(channel);
+        view.set_visible(false);
+        events.lock().unwrap().clear();
+        view.answer(Event::Found(vec![1]));
+        view.answer(Event::Found(vec![2]));
+        assert!(events.lock().unwrap().is_empty());
+        view.set_visible(true);
+        let found =
+            |events: &[Event]| events.iter().filter(|e| matches!(e, Event::Found(_))).cloned().collect::<Vec<_>>();
+        assert_eq!(found(&events.lock().unwrap()), [Event::Found(vec![2])]);
+        // 한 번만 보낸다.
+        events.lock().unwrap().clear();
+        view.set_visible(false);
+        view.set_visible(true);
+        assert!(found(&events.lock().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn work_follows_the_state() {
         let view = View::new(State::new(Settings::default()));
-        view.add_segment(Segment { id: 1, ..Segment::default() });
         view.update(|s| s.recording = true);
         assert!(view.work().listening);
-        view.edit_segment(1, |s| s.labeling = true);
-        view.update(|s| s.recording = false);
+        view.update(|s| (s.recording, s.finishing) = (false, true));
         assert!(view.work().transcribing);
-        view.edit_segments(|s| s.labeling = false);
+        view.update(|s| s.finishing = false);
         assert!(view.work().idle());
     }
 }
