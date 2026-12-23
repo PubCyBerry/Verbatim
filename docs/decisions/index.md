@@ -19,3 +19,5 @@
 * [transcribe.cpp를 Rust와 arm64 어셈블리로 직접 만든 추론 엔진으로 대체](0008-write-own-inference-engine.md) - 모델을 실행하는 transcribe.cpp(C++)를 직접 만든 엔진 nn으로 모델마다 차례로 바꾸기로 한 결정, 근거가 된 S25 측정값과 가중치를 저장하는 방식 (accepted)
 
 * [Android 13 이상의 arm64-v8a 기기에만 배포](0009-ship-android-13-arm64-only.md) - 배포하는 APK의 최소 버전을 Android 13(API 33)으로 올리고 arm64-v8a 라이브러리만 넣기로 한 결정과 그 영향 (accepted)
+
+* [다시 놓은 가중치를 파일로 저장해 mmap으로 사용](0010-keep-packed-weights-in-files.md) - 엔진이 커널에 맞춰 다시 놓은 가중치를 원본 모델 옆에 파일로 저장하고 메모리 대신 그 파일을 읽기로 한 결정, 파일을 버리는 기준과 저장 공간의 비용 (accepted)

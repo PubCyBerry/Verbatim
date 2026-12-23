@@ -10,6 +10,7 @@ use std::{
 };
 
 use verbatim_core::{audio::samples_to_ms, fmt, language, speaker::Word};
+pub use verbatim_nn::Unsaved;
 use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
@@ -144,25 +145,30 @@ pub struct Asr {
 
 impl Asr {
     pub fn open(path: &Path, threads: usize, placement: Placement) -> Result<Self> {
+        Self::open_stored(path, threads, placement, None)
+    }
+
+    /// 다시 놓은 가중치를 `store` 폴더에서 찾아 쓴다. 없으면 [`unsaved`](Self::unsaved)로 저장할 수 있다.
+    pub fn open_stored(path: &Path, threads: usize, placement: Placement, store: Option<&Path>) -> Result<Self> {
         let arch = Gguf::open(path).and_then(|gguf| Ok(gguf.text("general.architecture")?.to_owned()));
         let arch = arch.map_err(|e| format!("cannot read the model: {e}"))?;
         let failed = |e: verbatim_nn::Error| format!("model load failed: {e}");
         let (backend, variant) = match arch.as_str() {
             cohere::ARCHITECTURE => {
                 let encoder = on_npu(placement, npu::cohere_encoder)?;
-                let session = cohere::Session::open(path, threads, encoder).map_err(failed)?;
+                let session = cohere::Session::open(path, threads, encoder, store).map_err(failed)?;
                 let variant = session.variant().to_owned();
                 (Backend::Cohere(Box::new(session)), variant)
             }
             qwen::ARCHITECTURE => {
                 let encoder = on_npu(placement, npu::qwen_encoder)?;
-                let session = qwen::Session::open(path, threads, encoder).map_err(failed)?;
+                let session = qwen::Session::open(path, threads, encoder, store).map_err(failed)?;
                 let variant = session.variant().to_owned();
                 (Backend::Qwen(Box::new(session)), variant)
             }
             whisper::ARCHITECTURE => {
                 let encoder = on_npu(placement, npu::whisper_encoder)?;
-                let session = whisper::Session::open(path, threads, encoder).map_err(failed)?;
+                let session = whisper::Session::open(path, threads, encoder, store).map_err(failed)?;
                 let variant = session.variant().to_owned();
                 (Backend::Whisper(Box::new(session)), variant)
             }
@@ -218,6 +224,37 @@ impl Asr {
     /// 실행 중인 [`transcribe`](Self::transcribe)를 다른 스레드에서 중단시키는 신호.
     pub fn abort(&self) -> Abort {
         self.abort.clone()
+    }
+
+    /// `store`에 있는 가중치만으로 열 수 있는지 여부. 그러면 모델 파일을 미리 읽을 필요가 없다.
+    pub fn is_saved(path: &Path, store: &Path, on_npu: bool) -> bool {
+        verbatim_nn::is_saved(path, store, on_npu)
+    }
+
+    /// `store`에서 이 모델에 쓸 수 없는 옛 파일을 지운다. 모델을 열기 전에 부른다.
+    pub fn clean(path: &Path, store: &Path) {
+        verbatim_nn::clean(path, store);
+    }
+
+    /// 아직 파일에 없는 가중치. 저장한 뒤에 [`reopen`](Self::reopen)을 부른다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        match &self.backend {
+            Backend::Cpp(_) => None,
+            Backend::Cohere(session) => session.unsaved(),
+            Backend::Qwen(session) => session.unsaved(),
+            Backend::Whisper(session) => session.unsaved(),
+        }
+    }
+
+    /// 저장이 끝난 가중치를 메모리에서 버리고 파일의 것으로 바꾼다. 결과는 같다.
+    pub fn reopen(&mut self) -> Result<()> {
+        let reopened = match &mut self.backend {
+            Backend::Cpp(_) => Ok(()),
+            Backend::Cohere(session) => session.reopen(),
+            Backend::Qwen(session) => session.reopen(),
+            Backend::Whisper(session) => session.reopen(),
+        };
+        reopened.map_err(|e| e.to_string())
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.

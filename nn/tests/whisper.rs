@@ -15,6 +15,7 @@ use std::{
 use verbatim_nn::{
     generate::Stop,
     gguf::Gguf,
+    is_saved,
     kernels::{Pool, vec},
     text::ByteTokenizer,
     whisper::{Config, Decoder, Encoder, Options, Session},
@@ -149,7 +150,7 @@ fn the_encoder_and_the_decoder_give_the_same_values() {
 fn the_session_gives_the_same_transcripts() {
     let cases = Case::all();
     let first = &cases[0];
-    let mut session = Session::open(&first.model, THREADS, None).unwrap();
+    let mut session = Session::open(&first.model, THREADS, None, None).unwrap();
     let go = AtomicBool::new(false);
     let mut different = 0;
     for case in &cases {
@@ -187,7 +188,7 @@ fn the_session_gives_the_same_transcripts() {
 fn a_draft_from_the_previous_partial_changes_nothing() {
     let cases = Case::all();
     let case = cases.iter().find(|case| case.name() == "ko10").expect("no ko10");
-    let open = || Session::open(&case.model, THREADS, None).unwrap();
+    let open = || Session::open(&case.model, THREADS, None, None).unwrap();
     let (mut growing, mut fresh) = (open(), open());
     let (pcm, go) = (case.pcm(), AtomicBool::new(false));
     let options = Options { language: case.language.as_deref(), vocabulary: &[] };
@@ -202,4 +203,77 @@ fn a_draft_from_the_previous_partial_changes_nothing() {
         (plain, drafted) = (plain + expected.passes, drafted + own.passes);
     }
     assert!(drafted < plain);
+}
+
+/// 다시 놓은 가중치를 파일로 저장하기 전과 뒤, 그리고 그 파일로 다시 연 모델의 글이 같다.
+#[test]
+#[ignore = "needs model files"]
+fn saved_weights_give_the_same_text() {
+    let case = Case::all().into_iter().find(|case| case.name() == "ko10").expect("no ko10");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{}", module_path!(), std::process::id()));
+    let open = || Session::open(&case.model, THREADS, None, Some(&dir)).unwrap();
+    let pcm = case.pcm();
+    let run = |session: &mut Session| {
+        session.trim();
+        session
+            .transcribe(&pcm, &Options { language: case.language.as_deref(), vocabulary: &[] }, &AtomicBool::new(false))
+            .unwrap()
+            .text
+    };
+    let mut session = open();
+    let expected = run(&mut session);
+    assert!(!expected.is_empty());
+    session.unsaved().unwrap().save().unwrap();
+    session.reopen().unwrap();
+    assert_eq!(run(&mut session), expected);
+    drop(session);
+    assert!(is_saved(&case.model, &dir, false));
+    let mut session = open();
+    assert_eq!(run(&mut session), expected);
+    assert!(session.unsaved().is_none());
+    drop(session);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 정한 횟수만큼 틀린 값을 내고, 그 뒤로는 배열을 망가뜨린 채 실패한다.
+struct Failing(usize);
+
+impl verbatim_nn::whisper::ExternalEncoder for Failing {
+    fn encode(&mut self, _: &[f32], keys: &mut [f32], values: &mut [f32]) -> verbatim_nn::Result<()> {
+        if self.0 == 0 {
+            keys.fill(f32::NAN);
+            values.fill(f32::NAN);
+            return Err("lost".into());
+        }
+        self.0 -= 1;
+        keys.fill(0.1);
+        values.fill(0.1);
+        Ok(())
+    }
+}
+
+/// 처음부터 실패하는 경우와 중간 결과를 하나 낸 뒤에 실패하는 경우. 앞의 틀린 글이 초안으로 남아도 결과는 CPU만 쓴 것과 같다.
+#[test]
+#[ignore = "needs model files"]
+fn the_cpu_takes_over_when_the_external_encoder_fails() {
+    let cases = Case::all();
+    let case = cases.iter().find(|case| case.name() == "ko10").expect("no ko10");
+    let (pcm, go) = (case.pcm(), AtomicBool::new(false));
+    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let expected =
+        Session::open(&case.model, THREADS, None, None).unwrap().transcribe(&pcm, &options, &go).unwrap().text;
+    for works in [0, 1] {
+        let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing(works))), None).unwrap();
+        for _ in 0..works {
+            let wrong = session.transcribe(&pcm[..pcm.len() / 2], &options, &go).unwrap();
+            println!("before the failure: {:?} {}", wrong.stop, wrong.text);
+            assert!(session.has_external() && wrong.failures.is_empty());
+        }
+        for failures in [1, 0] {
+            let result = session.transcribe(&pcm, &options, &go).unwrap();
+            assert_eq!((result.text.as_str(), result.failures.len()), (expected.as_str(), failures));
+            assert!(!session.has_external());
+            session.set_threads(THREADS + 2);
+        }
+    }
 }

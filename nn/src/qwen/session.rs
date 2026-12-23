@@ -11,13 +11,15 @@ use std::{
 
 use super::encoder::{self, Encoder, EncoderConfig};
 use crate::{
-    Result,
+    Result, Unsaved,
     audio::{Mel, MelConfig},
     decoder::{Decoder, DecoderConfig, Insert, Names},
     draft::Previous,
     generate::{Limits, Pools, Stop, generate},
     gguf::Gguf,
     history::History,
+    kernels::Pool,
+    store,
     text::{ByteTokenizer, unicode},
     transcript::{Times, Transcript},
 };
@@ -130,6 +132,7 @@ impl Template {
 
 pub struct Session {
     gguf: Arc<Gguf>,
+    config: DecoderConfig,
     pools: Pools,
     tokenizer: ByteTokenizer,
     template: Template,
@@ -146,8 +149,16 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(path: &Path, threads: usize, external: Option<Box<dyn ExternalEncoder>>) -> Result<Self> {
-        let gguf = Arc::new(Gguf::open(path)?);
+    /// `external`이 있으면 CPU용 encoder의 가중치는 필요할 때 읽는다.
+    ///
+    /// `store`는 다시 놓은 가중치를 두는 폴더다. 거기에 이 모델의 파일이 있으면 그대로 쓴다.
+    pub fn open(
+        path: &Path,
+        threads: usize,
+        external: Option<Box<dyn ExternalEncoder>>,
+        store: Option<&Path>,
+    ) -> Result<Self> {
+        let gguf = Arc::new(Gguf::open_stored(path, store)?);
         if gguf.text("general.architecture")? != super::ARCHITECTURE {
             return Err("not a Qwen3-ASR model".into());
         }
@@ -180,13 +191,14 @@ impl Session {
         let session = Self {
             template: Template::load(&gguf, &tokenizer)?,
             mel: Mel::new(mel)?,
-            decoder: Decoder::load(&gguf, &config, &NAMES, &mut pools.many)?,
-            encoder: if external.is_none() { Some(Encoder::load(&gguf, &mut pools.many)?) } else { None },
+            decoder: load_decoder(&gguf, &config, &mut pools.many)?,
+            encoder: if external.is_none() { Some(load_encoder(&gguf, &mut pools.many)?) } else { None },
             history: History::default(),
             features: Vec::new(),
             embedded: Vec::new(),
             mels: encoder.mels,
             width: config.width,
+            config,
             gguf,
             pools,
             tokenizer,
@@ -194,6 +206,24 @@ impl Session {
         };
         session.gguf.release();
         Ok(session)
+    }
+
+    /// 파일에 없어서 메모리에 놓은 가중치. 저장한 뒤에 [`reopen`](Self::reopen)을 부른다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.gguf.unsaved()
+    }
+
+    /// 저장이 끝난 가중치를 메모리에서 버리고 파일의 것으로 바꾼다. 값은 같다.
+    pub fn reopen(&mut self) -> Result<()> {
+        let pool = &mut self.pools.many;
+        for part in self.gguf.take_saved() {
+            match part {
+                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, pool)?,
+                _ => self.encoder = Some(load_encoder(&self.gguf, pool)?),
+            }
+        }
+        self.gguf.release();
+        Ok(())
     }
 
     /// 파일에 적힌 모델의 이름.
@@ -221,6 +251,7 @@ impl Session {
             encoder.trim();
         }
         self.gguf.release();
+        self.gguf.release_packed();
     }
 
     /// 16 kHz 음성을 글로 바꾼다. `stop`이 켜지면 그때까지 만든 글을 돌려준다.
@@ -314,11 +345,19 @@ impl Session {
         if !done {
             let encoder = match &mut self.encoder {
                 Some(encoder) => encoder,
-                empty => empty.insert(Encoder::load(&self.gguf, &mut self.pools.many)?),
+                empty => empty.insert(load_encoder(&self.gguf, &mut self.pools.many)?),
             };
             done = encoder.run(&mut self.pools.many, &self.features, stop, &mut self.embedded);
         }
         out.times.encoder = started.elapsed();
         Ok(done)
     }
+}
+
+fn load_decoder(gguf: &Gguf, config: &DecoderConfig, pool: &mut Pool) -> Result<Decoder> {
+    gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, config, &NAMES, pool))
+}
+
+fn load_encoder(gguf: &Gguf, pool: &mut Pool) -> Result<Encoder> {
+    gguf.part(store::ENCODER, pool, |pool| Encoder::load(gguf, pool))
 }

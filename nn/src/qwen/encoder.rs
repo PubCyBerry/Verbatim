@@ -163,8 +163,9 @@ impl Encoder {
                     turned.extend(row[file_place(tap)..].iter().step_by(TAPS));
                 }
             }
+            let name = format!("enc.conv.{index}.weight");
             Ok(Dense {
-                weight: Matrix::pack(pool, TAPS * channels, &[(channels, Source::F32(&turned))])?,
+                weight: gguf.pack(pool, name, TAPS * channels, &[(channels, Source::F32(&turned))])?,
                 bias: floats(&format!("enc.conv.{index}.bias"), channels)?,
             })
         };

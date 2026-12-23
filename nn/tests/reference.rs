@@ -23,6 +23,7 @@ use verbatim_nn::{
     draft::Previous,
     generate::{Limits, Pools, Stop, generate},
     gguf::Gguf,
+    is_saved,
     kernels::Pool,
     text::Tokenizer,
     transcript::Word,
@@ -212,7 +213,7 @@ fn the_session_gives_the_same_transcripts() {
     for case in cohere_cases() {
         if open.as_ref().is_none_or(|(model, _)| *model != case.model) {
             drop(open.take());
-            open = Some((case.model.clone(), Session::open(&case.model, THREADS, None).unwrap()));
+            open = Some((case.model.clone(), Session::open(&case.model, THREADS, None, None).unwrap()));
         }
         let session = &mut open.as_mut().unwrap().1;
         let pcm = case.pcm();
@@ -255,6 +256,53 @@ fn the_session_gives_the_same_transcripts() {
     }
 }
 
+/// 다시 놓은 가중치를 파일로 저장하기 전과 뒤, 그리고 그 파일로 다시 연 모델의 결과가 같다.
+#[test]
+#[ignore = "needs model files"]
+fn saved_weights_give_the_same_transcripts() {
+    let mut models = Vec::new();
+    for case in cohere_cases() {
+        if models.contains(&case.model) {
+            continue;
+        }
+        models.push(case.model.clone());
+        let name = case.model.file_name().unwrap().to_string_lossy();
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        let started = std::time::Instant::now();
+        let open = |external| Session::open(&case.model, THREADS, external, Some(&dir)).unwrap();
+        // encoder가 도중에 실패해 CPU용 encoder와 단어 경계 head를 나중에 읽는 것부터 시작한다.
+        let mut session = open(Some(Box::new(Failing { outputs: None })));
+        let first = started.elapsed();
+        assert!(!is_saved(&case.model, &dir, true));
+        let options = Options { language: Some(&case.language), style: case.style, words: true };
+        let pcm = case.pcm();
+        let run = |session: &mut Session| {
+            session.trim();
+            let result = session.transcribe(&pcm, &options, &AtomicBool::new(false)).unwrap();
+            (result.text, result.words)
+        };
+        let expected = run(&mut session);
+        assert_eq!(expected.0, case.text());
+
+        let unsaved = session.unsaved().unwrap();
+        let bytes = unsaved.bytes();
+        unsaved.save().unwrap();
+        assert!(is_saved(&case.model, &dir, false));
+        session.reopen().unwrap();
+        assert_eq!(run(&mut session), expected);
+        drop(session);
+
+        let started = std::time::Instant::now();
+        let mut session = open(None);
+        let second = started.elapsed();
+        assert_eq!(run(&mut session), expected);
+        assert!(session.unsaved().is_none());
+        println!("{name}: {} MB, opened in {first:.0?} without the encoder, then {second:.0?} with it", bytes >> 20);
+        drop(session);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// 정한 일에서 실패하는, crate 밖의 encoder. 그 전까지는 기준값을 돌려준다.
 struct Failing {
     /// decoder의 입력, CTC head의 입력, 단어 경계 head의 입력. 비어 있으면 encoder부터 실패한다.
@@ -288,7 +336,7 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
         [case.floats("dec.enc_out"), layer(Ctc::layer(&gguf).unwrap()), layer(Boundary::layer(&gguf).unwrap())];
     let options = Options { language: Some(&case.language), style: case.style, words: true };
     for outputs in [None, Some(recorded)] {
-        let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs }))).unwrap();
+        let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs })), None).unwrap();
         assert!(session.has_external());
         for failures in [1, 0] {
             let result = session.transcribe(&case.pcm(), &options, &AtomicBool::new(false)).unwrap();

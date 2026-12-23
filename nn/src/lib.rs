@@ -21,10 +21,13 @@ pub mod history;
 pub mod kernels;
 pub mod qwen;
 pub mod refine;
+mod store;
 pub mod text;
 pub mod transcript;
 mod unpack;
 pub mod whisper;
+
+pub use store::{Unsaved, clean, is_saved};
 
 /// 오류. 모델 파일이 잘못되었거나 입력이 맞지 않는 이유를 담는다.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

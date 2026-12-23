@@ -52,7 +52,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
 | 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 켜짐. 확정된 구간마다 실행 |
 | 화면의 문단 | `core/src/prose.rs` | 3초 이상 쉬거나 화자가 바뀌면 새 문단 |
-| 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 메모리에 없는 부분을 미리 읽어 첫 전사 지연 방지. 통신은 시스템의 HTTP 구현(`HttpURLConnection`) 사용 |
+| 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 메모리에 없는 부분을 미리 읽어 첫 전사 지연 방지. `nn/`으로 실행하는 모델은 다시 놓은 가중치를 모델 옆의 `<모델 파일>.packed/`에 저장하고 다음부터 그 파일로 엶([기록](docs/decisions/0010-keep-packed-weights-in-files.md)). 통신은 시스템의 HTTP 구현(`HttpURLConnection`) 사용 |
 
 ## 음성 키보드
 

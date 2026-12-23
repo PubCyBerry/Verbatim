@@ -254,11 +254,13 @@ impl Controller {
     }
 
     /// 하는 일이 없으면 모델은 열어 둔 채 계산에 쓰는 메모리만 돌려준다.
-    fn trim(&self) {
+    fn trim(&'static self) {
         let _recording = self.recording.lock().unwrap();
         if !self.in_use()
             && let Some(engine) = &*self.engine.read().unwrap()
         {
+            // 단어 경계 head와, NPU에서 실행하다가 CPU로 바뀐 encoder의 가중치는 연 뒤에 생긴다.
+            self.save_weights(&engine.asr);
             engine.asr.lock().unwrap().trim();
         }
     }

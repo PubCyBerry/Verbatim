@@ -14,7 +14,7 @@ use verbatim_core::{
     state::{self, Ready, WordSource},
 };
 use verbatim_engine::{
-    asr::{Asr, AsrOptions, FirstRun, Placement, Transcript},
+    asr::{Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
     check,
     diarizer::Diarizer,
     error,
@@ -24,12 +24,15 @@ use verbatim_engine::{
     worker::AsrWorker,
 };
 
-use super::{Controller, recording::Recording};
+use super::{Controller, recording::Recording, spawn};
 use crate::{
     driver::{self, DriverCall, Verdict},
     files, platform,
     prefs::Prefs,
 };
+
+/// 가중치를 저장한 뒤에도 남아 있어야 하는 공간. 여는 시간을 줄이려고 저장하는 것이므로 사용자가 쓸 공간을 넉넉히 남긴다.
+const ROOM_AFTER_SAVING: u64 = 1 << 30;
 
 /// 열려 있는 전사 모델과 그 모델로 받아쓰는 데 필요한 것.
 ///
@@ -155,6 +158,7 @@ impl Controller {
                     ready.load_ms,
                     platform::rss_bytes() >> 20
                 );
+                let asr = engine.asr.clone();
                 *self.engine.write().unwrap() = Some(engine);
                 self.view.update(|s| {
                     s.engine = state::Engine::Ready(ready);
@@ -162,6 +166,7 @@ impl Controller {
                     s.memory_bytes = 0;
                     (s.total_audio_ms, s.total_wall_ms) = (0, 0);
                 });
+                self.save_weights(&asr);
             }
             Err(e) => {
                 error!("Verbatim", "engine load failed: {e}");
@@ -220,8 +225,8 @@ impl Controller {
     fn open_model(&'static self, settings: &Settings, on_npu: bool) -> Result<(Asr, u64), String> {
         let model = settings.model;
         let mut started = Instant::now();
-        files::preload(&self.files.path(model)).map_err(|e| e.to_string())?;
         if on_npu {
+            self.preload(model, true)?;
             match self.open_on_npu(model, threads_on(Device::Npu, settings)) {
                 Ok(mut asr) => {
                     let load_ms = millis(started);
@@ -238,13 +243,69 @@ impl Controller {
             }
             started = Instant::now();
         }
+        self.preload(model, false)?;
         let asr = self.open_asr(model, settings.threads, Placement::Cpu)?;
         Ok((asr, millis(started)))
     }
 
     fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
-        let open = if self.old_engine.load(Ordering::Relaxed) { Asr::open_cpp } else { Asr::open };
-        open(&self.files.path(model), threads, placement)
+        let path = self.files.path(model);
+        if self.old_engine.load(Ordering::Relaxed) {
+            return Asr::open_cpp(&path, threads, placement);
+        }
+        Asr::open_stored(&path, threads, placement, Some(&self.files.packed_dir(model)))
+    }
+
+    /// 모델 파일을 미리 읽는다. 다시 놓은 가중치가 파일로 있으면 모델 파일은 거의 쓰지 않는다.
+    fn preload(&self, model: Model, on_npu: bool) -> Result<(), String> {
+        let path = self.files.path(model);
+        let old = self.old_engine.load(Ordering::Relaxed);
+        if !old && Asr::is_saved(&path, &self.files.packed_dir(model), on_npu) {
+            return Ok(());
+        }
+        files::preload(&path).map_err(|e| e.to_string())
+    }
+
+    /// 다시 놓은 가중치를 파일로 저장하고, 모델이 메모리 대신 그 파일을 쓰게 한다.
+    ///
+    /// 파일에서 읽은 메모리는 시스템이 모자랄 때 비울 수 있고, 다음에 모델을 여는 시간도 줄어든다. 저장하는 동안에도 받아쓸 수
+    /// 있도록 따로 실행한다. 실패하면 메모리에 있는 것을 계속 쓴다.
+    pub(super) fn save_weights(&'static self, asr: &Arc<Mutex<Asr>>) {
+        let Some(unsaved) = asr.lock().unwrap().unsaved() else { return };
+        let asr = Arc::as_ptr(asr) as usize;
+        self.save(unsaved, move || {
+            // 저장하는 사이에 다른 모델을 열었을 수 있다. engine의 lock을 잡고 있는 동안에는 모델이 닫히지 않는다.
+            let engine = self.engine.read().unwrap();
+            let Some(engine) = engine.as_ref().filter(|engine| Arc::as_ptr(&engine.asr) as usize == asr) else {
+                return;
+            };
+            if let Err(e) = engine.asr.lock().unwrap().reopen() {
+                error!("Verbatim", "could not use the saved weights: {e}");
+            }
+        });
+    }
+
+    fn save(&'static self, unsaved: Unsaved, then: impl FnOnce() + Send + 'static) {
+        let bytes = unsaved.bytes();
+        if platform::free_bytes(self.files.dir()) < bytes + ROOM_AFTER_SAVING {
+            return info!("Verbatim", "no room to save {}MB of weights", bytes >> 20);
+        }
+        spawn("verbatim-store", move || {
+            let started = Instant::now();
+            match unsaved.save() {
+                Ok(()) => {
+                    let saved = millis(started);
+                    then();
+                    info!(
+                        "Verbatim",
+                        "weights saved: {}MB in {saved}ms, rss={}MB",
+                        bytes >> 20,
+                        platform::rss_bytes() >> 20
+                    );
+                }
+                Err(e) => error!("Verbatim", "could not save the weights: {e}"),
+            }
+        });
     }
 
     /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
@@ -331,7 +392,13 @@ impl Controller {
         }
         // 정렬은 다음 구간의 전사와 겹쳐 실행될 수 있으므로 스레드를 절반만 쓴다.
         let threads = (settings.threads / 2).max(1);
-        Asr::open(&self.files.path(catalog::ALIGNER), threads, Placement::Cpu)
+        self.open_asr(catalog::ALIGNER, threads, Placement::Cpu)
+            .inspect(|asr| {
+                // 정렬 모델은 다음에 열 때부터 파일을 쓴다.
+                if let Some(unsaved) = asr.unsaved() {
+                    self.save(unsaved, || {});
+                }
+            })
             .map(|asr| WordAligner::new(asr, |id| self.owner(id).is_some(), |id, words| self.on_words(id, words)))
             .inspect_err(|e| error!("Verbatim", "could not open the aligner: {e}"))
             .ok()

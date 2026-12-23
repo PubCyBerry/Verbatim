@@ -7,6 +7,7 @@
 //!   --partials <step_ms>          transcribe growing prefixes first, like the app does while listening
 //!   --encoded                     read the encoder output from dec.enc_out.f32 instead of running the encoder
 //!   --memory                      print the size of each part and the memory of the process
+//!   --store <dir>                 keep the packed weights in this folder and read them from there
 //!   --words                       also print the word timestamps
 //! ```
 
@@ -43,9 +44,19 @@ fn main() -> Result<()> {
         }
         false => None,
     };
+    let store = options.iter().position(|option| option == "--store").map(|at| options.get(at + 1));
+    let store = store.map(|dir| dir.ok_or("missing folder")).transpose()?;
     let started = Instant::now();
-    let mut session = Session::open(Path::new(model), threads.parse()?, recorded)?;
+    let mut session = Session::open(Path::new(model), threads.parse()?, recorded, store.map(Path::new))?;
     println!("opened in {:.0} ms, {} kernels", ms(started), cpu().name);
+    if let Some(unsaved) = session.unsaved() {
+        let started = Instant::now();
+        unsaved.save()?;
+        let saved = ms(started);
+        let started = Instant::now();
+        session.reopen()?;
+        println!("saved the weights in {saved:.0} ms, reopened in {:.0} ms", ms(started));
+    }
     if memory {
         println!("process after opening: {}", process_memory());
     }
@@ -66,6 +77,13 @@ fn main() -> Result<()> {
         println!("{}", result.text);
         if memory {
             show_memory(&mut session);
+            // 화면을 가렸다가 돌아와 하는 첫 전사. 메모리에서 뺀 가중치를 다시 읽는다.
+            for _ in 0..2 {
+                let started = Instant::now();
+                let result = session.transcribe(&pcm, &options, &stop)?;
+                println!(" trimmed   {}", report(&result, ms(started)));
+                session.trim();
+            }
         }
         return Ok(());
     }

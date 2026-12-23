@@ -12,11 +12,14 @@ use verbatim_core::{
     inflate::{inflate_raw, sha256},
     state::FileState,
 };
-use verbatim_engine::error;
+use verbatim_engine::{asr::Asr, error};
 
 use crate::platform;
 
 const BAD_CHECKSUM: &str = "the SHA-256 is wrong";
+
+/// 다시 놓은 가중치를 두는 폴더의 확장자.
+const PACKED: &str = "packed";
 
 pub struct ModelFiles {
     /// 모델을 두는 폴더. `/sdcard/Android/data/dev.verbatim.demo/files/models`
@@ -28,7 +31,19 @@ impl ModelFiles {
         if let Err(e) = fs::create_dir_all(&dir) {
             error!("Verbatim", "could not create {}: {e}", dir.display());
         }
-        Self { dir }
+        let files = Self { dir };
+        files.clean_packed();
+        files
+    }
+
+    /// 쓸 수 없게 된 가중치를 지운다. 앱을 업데이트해 형식이 바뀌었거나, 모델이 없거나, 쓰다가 앱이 끝난 것이다.
+    fn clean_packed(&self) {
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|extension| extension == PACKED) {
+                Asr::clean(&path.with_extension(""), &path);
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -37,6 +52,11 @@ impl ModelFiles {
 
     pub fn path(&self, model: Model) -> PathBuf {
         self.dir.join(model.file_name)
+    }
+
+    /// 엔진이 다시 놓은 가중치를 두는 폴더. 원본에서 다시 만들 수 있다.
+    pub fn packed_dir(&self, model: Model) -> PathBuf {
+        self.dir.join(format!("{}.{PACKED}", model.file_name))
     }
 
     fn part(&self, model: Model) -> PathBuf {
@@ -54,6 +74,7 @@ impl ModelFiles {
     pub fn delete(&self, model: Model) {
         let _ = fs::remove_file(self.path(model));
         let _ = fs::remove_file(self.part(model));
+        let _ = fs::remove_dir_all(self.packed_dir(model));
     }
 
     /// NPU용 encoder를 두는 폴더. PC에서 변환한 파일도 여기에 복사한다.
@@ -148,8 +169,29 @@ pub fn preload(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
+    use verbatim_core::catalog;
 
     use super::*;
+
+    #[test]
+    fn packed_weights_are_deleted_with_their_model() {
+        let dir = tempdir().unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        let [deleted, orphan, outdated] = [catalog::ALL[0], catalog::ALL[1], catalog::ALL[2]];
+        for model in [deleted, orphan, outdated] {
+            fs::write(files.path(model), "model").unwrap();
+            fs::create_dir(files.packed_dir(model)).unwrap();
+            fs::write(files.packed_dir(model).join("decoder.bin"), "old format").unwrap();
+        }
+        files.delete(deleted);
+        assert!(!files.packed_dir(deleted).exists() && files.packed_dir(orphan).exists());
+
+        // 앱을 다시 시작하면 모델이 없는 것과 형식이 다른 것이 지워지고, 모델은 남는다.
+        fs::remove_file(files.path(orphan)).unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        assert!(!files.packed_dir(orphan).exists() && !files.packed_dir(outdated).exists());
+        assert!(files.path(outdated).exists());
+    }
 
     #[test]
     fn a_file_of_any_length_can_be_preloaded() {

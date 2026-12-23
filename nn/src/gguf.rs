@@ -1,12 +1,13 @@
 //! GGUF 파일 읽기. 파일을 메모리에 연결해 두고 필요한 부분만 읽는다.
 
-use std::{collections::HashMap, fs::File, ops::Range, path::Path};
+use std::{collections::HashMap, fs::File, ops::Range, path::Path, sync::Arc};
 
 use memmap2::Mmap;
 
 use crate::{
     Error, Result,
-    kernels::{Matrix, Pool, Source},
+    kernels::{Matrix, Packing, Pool, Source},
+    store::{Store, Unsaved},
     unpack::unpack,
 };
 
@@ -72,6 +73,8 @@ pub struct Gguf {
     map: Mmap,
     values: HashMap<String, Value>,
     tensors: HashMap<String, Tensor>,
+    /// 다시 놓은 가중치를 두는 곳.
+    store: Option<Arc<Store>>,
 }
 
 impl Gguf {
@@ -120,7 +123,48 @@ impl Gguf {
             let end = end.ok_or_else(|| format!("{name}: the tensor does not fit in the file"))?;
             tensors.insert(name, Tensor { kind, shape, data: start..end });
         }
-        Ok(Self { map, values, tensors })
+        Ok(Self { map, values, tensors, store: None })
+    }
+
+    /// `store`가 있으면 [`with_store`](Self::with_store)처럼 연다.
+    pub fn open_stored(path: &Path, store: Option<&Path>) -> Result<Self> {
+        let gguf = Self::open(path)?;
+        Ok(match store {
+            Some(dir) => gguf.with_store(path, dir),
+            None => gguf,
+        })
+    }
+
+    /// 다시 놓은 가중치를 `dir`에서 찾아 쓰고, 없으면 [`unsaved`](Self::unsaved)로 저장할 수 있게 한다. `path`는 이 모델의 파일이다.
+    pub fn with_store(mut self, path: &Path, dir: &Path) -> Self {
+        self.store = Store::open(path, dir).ok().map(Arc::new);
+        self
+    }
+
+    /// 모델의 한 부분을 연다. `load`가 읽는 행렬은 `part`라는 파일 하나에 함께 저장한다.
+    pub fn part<T>(&self, part: &'static str, pool: &mut Pool, load: impl FnOnce(&mut Pool) -> Result<T>) -> Result<T> {
+        let Some(store) = &self.store else { return load(pool) };
+        store.begin(part, pool);
+        let loaded = load(pool);
+        store.end(loaded.is_ok());
+        loaded
+    }
+
+    /// 파일에 없어서 메모리에 놓은 가중치. 한 번만 돌려준다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.store.as_ref()?.unsaved()
+    }
+
+    /// 앞서 물은 뒤에 저장이 끝난 부분. 다시 열면 메모리 대신 파일을 쓴다.
+    pub fn take_saved(&self) -> Vec<&'static str> {
+        self.store.as_ref().map(|store| store.take_saved()).unwrap_or_default()
+    }
+
+    /// 다시 놓은 가중치 가운데 파일에서 읽은 것을 프로세스의 메모리에서 뺀다. 쓰면 다시 읽는다.
+    pub fn release_packed(&self) {
+        if let Some(store) = &self.store {
+            store.release();
+        }
     }
 
     /// 읽은 부분을 프로세스의 메모리에서 뺀다. 다시 읽으면 운영체제가 파일에서 가져온다.
@@ -219,13 +263,35 @@ impl Gguf {
     pub fn matrix(&self, pool: &mut Pool, cols: usize, parts: &[(usize, String)]) -> Result<Matrix> {
         let sources: Vec<_> =
             parts.iter().map(|(rows, name)| self.source(name, &[cols, *rows])).collect::<Result<_>>()?;
+        let name = parts.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(" ");
+        let shaped: Vec<_> = parts.iter().map(|(rows, _)| *rows).zip(sources.iter().copied()).collect();
+        if let Some(matrix) = self.packed(&name, cols, &shaped) {
+            return Ok(matrix);
+        }
         let unpacked: Vec<_> = sources.iter().map(|&source| unpack(pool, source)).collect();
         let sources = sources.iter().zip(&unpacked).map(|(&source, unpacked)| match unpacked {
             Some(values) => Source::F32(values),
             None => source,
         });
         let sources: Vec<_> = parts.iter().map(|(rows, _)| *rows).zip(sources).collect();
-        Matrix::pack(pool, cols, &sources)
+        self.pack(pool, name, cols, &sources)
+    }
+
+    /// 텐서를 그대로 쓰지 않는 행렬. `name`은 저장한 파일에서 찾을 이름이고 모델 안에서 하나뿐이어야 한다.
+    pub fn pack(&self, pool: &mut Pool, name: String, cols: usize, sources: &[(usize, Source)]) -> Result<Matrix> {
+        if let Some(matrix) = self.packed(&name, cols, sources) {
+            return Ok(matrix);
+        }
+        let matrix = Matrix::pack(pool, cols, sources)?;
+        if let Some(store) = &self.store {
+            store.add(name, &matrix);
+        }
+        Ok(matrix)
+    }
+
+    fn packed(&self, name: &str, cols: usize, sources: &[(usize, Source)]) -> Option<Matrix> {
+        let rows = sources.iter().map(|(rows, _)| rows).sum();
+        self.store.as_ref()?.find(name, Packing::of(sources), rows, cols)
     }
 
     /// 모양이 `shape`인 f32 텐서.
@@ -241,20 +307,20 @@ fn wrong(key: &str) -> Error {
     format!("unexpected type of metadata: {key}").into()
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl Reader<'_> {
-    fn skip(&mut self, len: usize) -> Result<Range<usize>> {
+    pub(crate) fn skip(&mut self, len: usize) -> Result<Range<usize>> {
         let end = self.at.checked_add(len).filter(|&end| end <= self.bytes.len()).ok_or("truncated GGUF file")?;
         let range = self.at..end;
         self.at = end;
         Ok(range)
     }
 
-    fn take(&mut self, len: usize) -> Result<&[u8]> {
+    pub(crate) fn take(&mut self, len: usize) -> Result<&[u8]> {
         let range = self.skip(len)?;
         Ok(&self.bytes[range])
     }
@@ -263,15 +329,15 @@ impl Reader<'_> {
         Ok(self.take(N)?.try_into()?)
     }
 
-    fn u32(&mut self) -> Result<u32> {
+    pub(crate) fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
-    fn size(&mut self) -> Result<usize> {
+    pub(crate) fn size(&mut self) -> Result<usize> {
         Ok(usize::try_from(u64::from_le_bytes(self.array()?))?)
     }
 
-    fn text(&mut self) -> Result<Range<usize>> {
+    pub(crate) fn text(&mut self) -> Result<Range<usize>> {
         let len = self.size()?;
         self.skip(len)
     }

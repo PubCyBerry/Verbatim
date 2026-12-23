@@ -33,6 +33,10 @@
 //! 입력 `c`, 행 `r`의 q는 `32 + (c % 16 / 8) × 64 + (r % 8) × 8 + c % 8` 바이트에 있고, `c % 32`가 16보다 작으면 아래,
 //! 아니면 위 4비트다.
 
+/// 파일로 저장한 가중치의 배치를 구별하는 이름. 아래의 배치나 양자화하는 방법을 바꾸면 번호를 올린다. 그러지 않으면 앱을
+/// 업데이트한 뒤에 옛 배치로 저장한 파일을 읽는다.
+pub const LAYOUT: &str = "q8x8 q4x8 1";
+
 /// 배율 하나를 함께 쓰는 입력의 수. ggml의 Q8_0과 같다.
 pub const BLOCK: usize = 32;
 /// panel 하나에 든 출력 행의 수.
@@ -56,6 +60,22 @@ pub struct Lane {
 }
 
 impl Packing {
+    /// 파일에 적는 번호.
+    pub const fn id(self) -> u32 {
+        match self {
+            Self::Q8 => 8,
+            Self::Q4 => 4,
+        }
+    }
+
+    pub const fn from_id(id: u32) -> Option<Self> {
+        match id {
+            8 => Some(Self::Q8),
+            4 => Some(Self::Q4),
+            _ => None,
+        }
+    }
+
     /// panel에서 입력 32개가 차지하는 바이트.
     pub const fn block(self) -> usize {
         match self {

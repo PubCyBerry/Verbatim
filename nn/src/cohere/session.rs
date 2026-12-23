@@ -18,7 +18,7 @@ use super::{
     heads::{Boundary, Ctc},
 };
 use crate::{
-    Result,
+    Result, Unsaved,
     audio::{Mel, MelConfig},
     decoder::Decoder,
     draft::Previous,
@@ -26,6 +26,7 @@ use crate::{
     gguf::Gguf,
     history::History,
     kernels::Pool,
+    store,
     text::{Tokenizer, unicode},
     transcript::{Times, Transcript, Word},
 };
@@ -101,8 +102,15 @@ pub struct Session {
 
 impl Session {
     /// `external`이 있으면 CPU용 encoder의 가중치는 필요할 때 읽는다.
-    pub fn open(path: &Path, threads: usize, external: Option<Box<dyn ExternalEncoder>>) -> Result<Self> {
-        let gguf = Arc::new(Gguf::open(path)?);
+    ///
+    /// `store`는 다시 놓은 가중치를 두는 폴더다. 거기에 이 모델의 파일이 있으면 그대로 쓴다.
+    pub fn open(
+        path: &Path,
+        threads: usize,
+        external: Option<Box<dyn ExternalEncoder>>,
+        store: Option<&Path>,
+    ) -> Result<Self> {
+        let gguf = Arc::new(Gguf::open_stored(path, store)?);
         let config = Config::load(&gguf)?;
         let mut pools = Pools::new(threads);
         let pool = &mut pools.many;
@@ -116,7 +124,7 @@ impl Session {
         let session = Self {
             labels: Labels::load(&gguf, &tokenizer)?,
             mel,
-            decoder: Decoder::load(&gguf, &config.decoder, &DECODER, pool)?,
+            decoder: load_decoder(&gguf, &config, pool)?,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
             history: History::default(),
@@ -135,6 +143,25 @@ impl Session {
         };
         session.gguf.release();
         Ok(session)
+    }
+
+    /// 파일에 없어서 메모리에 놓은 가중치. 저장한 뒤에 [`reopen`](Self::reopen)을 부른다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.gguf.unsaved()
+    }
+
+    /// 저장이 끝난 가중치를 메모리에서 버리고 파일의 것으로 바꾼다. 값은 같다.
+    pub fn reopen(&mut self) -> Result<()> {
+        let pool = &mut self.pools.many;
+        for part in self.gguf.take_saved() {
+            match part {
+                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, pool)?,
+                store::ENCODER => self.encoder = Some(load_encoder(&self.gguf, &self.config, pool)?),
+                _ => self.boundary = Some(load_boundary(&self.gguf, &self.config, pool)?),
+            }
+        }
+        self.gguf.release();
+        Ok(())
     }
 
     /// 파일에 적힌 모델의 이름.
@@ -165,6 +192,7 @@ impl Session {
             encoder.trim();
         }
         self.gguf.release();
+        self.gguf.release_packed();
     }
 
     /// 항목마다 차지하는 바이트.
@@ -348,7 +376,7 @@ impl Session {
         if !self.settle(result, "word boundary head") {
             let boundary = match &mut self.boundary {
                 Some(boundary) => boundary,
-                empty => empty.insert(Boundary::load(&self.gguf, &self.config, &mut self.pools.many)?),
+                empty => empty.insert(load_boundary(&self.gguf, &self.config, &mut self.pools.many)?),
             };
             boundary.run(&mut self.pools.many, &mut self.output.boundary, &self.features, &mut self.scores);
         }
@@ -360,8 +388,17 @@ impl Session {
     }
 }
 
+fn load_decoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Decoder> {
+    gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, &config.decoder, &DECODER, pool))
+}
+
 fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {
-    Encoder::load(gguf, config, [Ctc::layer(gguf)?, Boundary::layer(gguf)?], pool)
+    let taken = [Ctc::layer(gguf)?, Boundary::layer(gguf)?];
+    gguf.part(store::ENCODER, pool, |pool| Encoder::load(gguf, config, taken, pool))
+}
+
+fn load_boundary(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Boundary> {
+    gguf.part(store::BOUNDARY, pool, |pool| Boundary::load(gguf, config, pool))
 }
 
 fn shift(word: align::Word, start: usize) -> Word {

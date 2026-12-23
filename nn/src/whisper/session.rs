@@ -11,11 +11,13 @@ use std::{
 
 use super::{config::Config, decoder::Decoder, encoder::Encoder, generate::Window};
 use crate::{
-    Result,
+    Result, Unsaved,
     audio::{Mel, MelConfig},
     generate::{Generated, Pools, Stop},
     gguf::Gguf,
     history::History,
+    kernels::Pool,
+    store,
     text::ByteTokenizer,
     transcript::Transcript,
 };
@@ -63,8 +65,15 @@ pub struct Session {
 
 impl Session {
     /// `external`이 있으면 CPU용 encoder의 가중치는 필요할 때 읽는다.
-    pub fn open(path: &Path, threads: usize, external: Option<Box<dyn ExternalEncoder>>) -> Result<Self> {
-        let gguf = Arc::new(Gguf::open(path)?);
+    ///
+    /// `store`는 다시 놓은 가중치를 두는 폴더다. 거기에 이 모델의 파일이 있으면 그대로 쓴다.
+    pub fn open(
+        path: &Path,
+        threads: usize,
+        external: Option<Box<dyn ExternalEncoder>>,
+        store: Option<&Path>,
+    ) -> Result<Self> {
+        let gguf = Arc::new(Gguf::open_stored(path, store)?);
         let tokenizer = ByteTokenizer::load(&gguf)?;
         let config = Config::load(&gguf, &tokenizer)?;
         let mel = MelConfig::read(&gguf)?;
@@ -75,8 +84,8 @@ impl Session {
         let len = config.decoder.layers * config.frames * config.decoder.width;
         let external = external.map(|encoder| External { encoder, keys: vec![0.0; len], values: vec![0.0; len] });
         let session = Self {
-            decoder: Decoder::load(&gguf, &config, &mut pools.many)?,
-            encoder: if external.is_none() { Some(Encoder::load(&gguf, &config, &mut pools.many)?) } else { None },
+            decoder: load_decoder(&gguf, &config, &mut pools.many)?,
+            encoder: if external.is_none() { Some(load_encoder(&gguf, &config, &mut pools.many)?) } else { None },
             window: vec![0.0; config.window * config.mels],
             mel: Mel::new(mel)?,
             history: History::default(),
@@ -89,6 +98,24 @@ impl Session {
         };
         session.gguf.release();
         Ok(session)
+    }
+
+    /// 파일에 없어서 메모리에 놓은 가중치. 저장한 뒤에 [`reopen`](Self::reopen)을 부른다.
+    pub fn unsaved(&self) -> Option<Unsaved> {
+        self.gguf.unsaved()
+    }
+
+    /// 저장이 끝난 가중치를 메모리에서 버리고 파일의 것으로 바꾼다. 값은 같다.
+    pub fn reopen(&mut self) -> Result<()> {
+        let pool = &mut self.pools.many;
+        for part in self.gguf.take_saved() {
+            match part {
+                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, pool)?,
+                _ => self.encoder = Some(load_encoder(&self.gguf, &self.config, pool)?),
+            }
+        }
+        self.gguf.release();
+        Ok(())
     }
 
     /// 파일에 적힌 모델의 이름.
@@ -169,6 +196,7 @@ impl Session {
             (*keys, *values) = (vec![0.0; keys.len()], vec![0.0; values.len()]);
         }
         self.gguf.release();
+        self.gguf.release_packed();
     }
 
     /// mel 프레임 `start`에서 시작하는 창을 계산해 decoder에 넣는다. 도중에 멈췄으면 false.
@@ -195,7 +223,7 @@ impl Session {
         }
         let encoder = match &mut self.encoder {
             Some(encoder) => encoder,
-            empty => empty.insert(Encoder::load(&self.gguf, &self.config, pool)?),
+            empty => empty.insert(load_encoder(&self.gguf, &self.config, pool)?),
         };
         let Some(encoded) = encoder.run(pool, &self.window, stop) else { return Ok(false) };
         self.decoder.start(pool, encoded);
@@ -223,4 +251,12 @@ impl Session {
         let draft = self.history.draft(index);
         window.decode(&mut self.decoder, &mut self.pools, draft, &|| stop.load(Ordering::Relaxed))
     }
+}
+
+fn load_decoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Decoder> {
+    gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, config, pool))
+}
+
+fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {
+    gguf.part(store::ENCODER, pool, |pool| Encoder::load(gguf, config, pool))
 }

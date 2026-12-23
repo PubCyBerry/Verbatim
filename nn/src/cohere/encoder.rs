@@ -125,7 +125,7 @@ impl Encoder {
             Ok(Stage {
                 depth: kernel(&conv(index, "weight"))?,
                 depth_bias: floats(&conv(index, "bias"), channels)?,
-                point: Matrix::pack(pool, channels, &[(channels, source)])?,
+                point: gguf.pack(pool, conv(index + 1, "weight"), channels, &[(channels, source)])?,
                 point_bias: floats(&conv(index + 1, "bias"), channels)?,
             })
         };

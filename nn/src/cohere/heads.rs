@@ -70,7 +70,7 @@ impl Dense {
 
     fn new(gguf: &Gguf, pool: &mut Pool, name: &str, cols: usize, rows: usize, weight: Source) -> Result<Self> {
         Ok(Self {
-            weight: Matrix::pack(pool, cols, &[(rows, weight)])?,
+            weight: gguf.pack(pool, format!("{name}.weight"), cols, &[(rows, weight)])?,
             bias: gguf.floats(&format!("{name}.bias"), &[rows])?.to_vec(),
         })
     }

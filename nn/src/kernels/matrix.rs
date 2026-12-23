@@ -36,6 +36,12 @@ const SUPER: usize = 256;
 const SUPER_Q4: usize = 2 + 2 + 12 + SUPER / 2;
 
 impl Packing {
+    /// 원본이 모두 Q4_K이면 4비트로 놓고, 아니면 8비트로 놓는다.
+    pub fn of(sources: &[(usize, Source)]) -> Self {
+        let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| matches!(source, Source::Q4K(_)));
+        if all_q4 { Self::Q4 } else { Self::Q8 }
+    }
+
     /// 양자화한 입력에서 block의 값 앞에 있는 바이트: f32 배율, 그리고 `Q4`에서는 배율을 곱한 값의 합.
     const fn head(self) -> usize {
         match self {
@@ -54,6 +60,8 @@ impl Packing {
 type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// 커널이 읽는 순서로 놓은 가중치 행렬. `rows`는 출력의 크기, `cols`는 입력의 크기다. 형식은 `packed.rs`에 있다.
+/// 복제해도 가중치는 함께 쓴다.
+#[derive(Clone)]
 pub struct Matrix {
     rows: usize,
     cols: usize,
@@ -82,8 +90,7 @@ impl AsRef<[u8]> for Aligned {
 impl Matrix {
     /// 원본을 양자화해 다시 놓는다. `sources`는 위에서 아래로 이어 붙인다.
     ///
-    /// q, k, v처럼 같은 입력에 곱하는 행렬을 하나로 묶으면 입력을 한 번만 양자화한다. 원본이 모두 Q4_K이면 4비트로 놓고,
-    /// 아니면 8비트로 놓는다.
+    /// q, k, v처럼 같은 입력에 곱하는 행렬을 하나로 묶으면 입력을 한 번만 양자화한다.
     pub fn pack(pool: &mut Pool, cols: usize, sources: &[(usize, Source)]) -> crate::Result<Self> {
         let blocks = cols.div_ceil(BLOCK);
         let mut rows = 0;
@@ -104,8 +111,7 @@ impl Matrix {
             rows += count;
         }
 
-        let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| matches!(source, Source::Q4K(_)));
-        let packing = if all_q4 { Packing::Q4 } else { Packing::Q8 };
+        let packing = Packing::of(sources);
         let mut data = Aligned(vec![0; packing.size(rows, cols) / size_of::<u128>()]);
         let out = Shared::new(data.bytes());
         let panel_bytes = blocks * packing.block();
