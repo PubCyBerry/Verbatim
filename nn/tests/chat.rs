@@ -2,6 +2,8 @@
 //!
 //! 대화 형식의 기준 토큰은 `nn/tests/chat/<모델>.json`에 있고, 제작사의 chat template을 transformers 5.27.1로 실행한 것이다.
 //!
+//! 답의 기준값은 `models/nn-ref/`에 있고, GGUF의 가중치를 f32로 되돌려 transformers로 계산한 것이다.
+//!
 //! ```text
 //! cargo test -p verbatim-nn --release --test chat -- --ignored --nocapture --test-threads 1
 //! ```
@@ -16,9 +18,13 @@ use serde_json::Value;
 use verbatim_nn::{
     chat::{Answer, Chat, Listener, Piece, Question, Sampling, Turn},
     generate::Stop,
+    gguf::Gguf,
+    kernels::Pool,
+    lfm3, qwen3,
 };
 
-const MODELS: [(&str, &str); 1] = [("qwen3", "qwen3-1.7b-gguf/Qwen3-1.7B-Q4_K_M.gguf")];
+const MODELS: [(&str, &str); 2] =
+    [("qwen3", "qwen3-1.7b-gguf/Qwen3-1.7B-Q4_K_M.gguf"), ("lfm3", "lfm3/LFM3-1.7B-QAD-Q4_0.gguf")];
 
 const SYSTEM: Turn = Turn::System("Edit the Korean text as the user asks. Output only the edited text, once.");
 const FIXED: [Turn; 3] = [
@@ -71,6 +77,58 @@ fn turn(value: &Value) -> Turn<'_> {
         "user" => Turn::User(text),
         _ => Turn::Assistant { thought: "", text },
     }
+}
+
+/// transformers가 만든 답을 그대로 넣고 자리마다 고르는 토큰을 비교한다.
+///
+/// 이 엔진은 입력을 8비트로 양자화하므로 점수가 조금 다르다. 입력을 양자화하지 않고 계산하면 차이가 세 배쯤 줄어드는 것을
+/// 확인했다. 자리에 따라서는 1위와 2위의 차이가 3까지 달라지므로 자리마다가 아니라 전체로 판단한다.
+#[test]
+#[ignore = "needs model files"]
+fn the_models_pick_the_same_tokens_as_transformers() {
+    let read = |path: &str| fs::read_to_string(root().join("models/nn-ref").join(path)).expect("no reference values");
+    let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let qwen: Vec<Value> = read("chat/qwen3.jsonl").lines().map(json).collect();
+    let lfm = json(&read("lfm3/reference.json"));
+    for (index, cases) in [&qwen, lfm["cases"].as_array().unwrap()].into_iter().enumerate() {
+        let (name, file) = MODELS[index];
+        let gguf = Gguf::open(&root().join("models").join(file)).unwrap();
+        let mut pool = Pool::new(4);
+        let open = [qwen3::open, lfm3::open][index];
+        let opened = open(&gguf, &mut pool).unwrap();
+        for case in lfm["tokenizer"].as_array().unwrap().iter().filter(|_| name == "lfm3") {
+            assert_eq!(opened.format.encode(case["text"].as_str().unwrap()), ids(&case["ids"]), "{case}");
+        }
+        let mut model = opened.model;
+        let (mut count, mut same, mut squares) = (0, 0, 0.0);
+        for case in cases {
+            let (prompt, made) = (ids(&case["prompt_ids"]), ids(&case["made_ids"]));
+            let last = prompt.len() - 1;
+            model.truncate(0);
+            model.advance(&mut pool, &prompt[..last], None, last);
+            // 토큰을 넣고 고르는 것이 다음 자리의 답이다.
+            let fed = [&prompt[last..], &made[..made.len() - 1]].concat();
+            let tops = case["top2"].as_array().unwrap();
+            for (part, tops) in fed.chunks(16).zip(tops.chunks(16)) {
+                let picked = model.advance(&mut pool, part, None, 0).to_vec();
+                for (index, (own, top)) in picked.into_iter().zip(tops).enumerate() {
+                    let [first, second] = [0, 1].map(|rank| top[rank][0].as_u64().unwrap() as usize);
+                    let logits = model.logits(index);
+                    let gap = top[0][1].as_f64().unwrap() - top[1][1].as_f64().unwrap();
+                    squares += (f64::from(logits[first] - logits[second]) - gap).powi(2);
+                    same += usize::from(own as usize == first);
+                    count += 1;
+                }
+            }
+        }
+        let rms = (squares / count as f64).sqrt();
+        println!("{name}: {same} of {count} tokens, rms error of the gap between the best two {rms:.3}");
+        assert!(same * 1000 >= count * 985 && rms < 0.4);
+    }
+}
+
+fn ids(value: &Value) -> Vec<u32> {
+    value.as_array().unwrap().iter().map(|id| id.as_u64().unwrap() as u32).collect()
 }
 
 /// 초안, 앞의 질문, 도중에 멈춘 것, 저장한 가중치는 답을 바꾸지 않는다.

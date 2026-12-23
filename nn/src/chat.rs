@@ -19,7 +19,7 @@ use crate::{
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
-    qwen3,
+    lfm3, qwen3,
     refine::SourceDraft,
     store::{self, Unsaved},
     text::unicode::major_class,
@@ -172,6 +172,7 @@ impl Chat {
     pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
         let gguf = Gguf::open_stored(path, store)?.save_while_loading();
         let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
+            lfm3::ARCHITECTURE => lfm3::open,
             qwen3::ARCHITECTURE => qwen3::open,
             other => return Err(format!("unsupported language model: {other}").into()),
         };

@@ -1,4 +1,4 @@
-//! Qwen과 Whisper가 쓰는 byte 단위 BPE tokenizer.
+//! Qwen, Whisper, LFM이 쓰는 byte 단위 BPE tokenizer.
 
 use super::{
     tokenizer::Vocabulary,
@@ -12,6 +12,8 @@ enum Rule {
     Qwen,
     /// Whisper.
     Gpt2,
+    /// LFM3. `Qwen`과 같고 숫자를 세 개까지 묶는다.
+    Lfm,
 }
 
 pub struct ByteTokenizer {
@@ -28,6 +30,7 @@ impl ByteTokenizer {
         let rule = match gguf.text("tokenizer.ggml.pre")? {
             "qwen2" => Rule::Qwen,
             "gpt2" => Rule::Gpt2,
+            "lfm2" => Rule::Lfm,
             _ => return Err("unsupported tokenizer".into()),
         };
         let vocabulary = Vocabulary::load(gguf)?;
@@ -54,10 +57,18 @@ impl ByteTokenizer {
     /// 글에 제어 토큰의 이름이 있어도 보통 글자로 읽는다.
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut ids = Vec::new();
-        // Whisper는 글을 정규화하지 않고 배웠다.
+        // Whisper와 LFM은 글을 정규화하지 않고 배웠다.
         let text = if self.rule == Rule::Qwen { nfc(text) } else { text.into() };
         for part in split(&text, self.rule) {
-            let symbols = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
+            let symbols: Vec<u32> = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
+            // LFM은 어휘에 있는 낱말이면 합치는 순서를 따르지 않고 그대로 쓴다.
+            if self.rule == Rule::Lfm {
+                let word: String = symbols.iter().map(|&id| &*self.vocabulary.pieces[id as usize]).collect();
+                if let Some(id) = self.vocabulary.id(&word) {
+                    ids.push(id);
+                    continue;
+                }
+            }
             self.vocabulary.merge(symbols, &mut ids);
         }
         ids
@@ -107,6 +118,7 @@ fn letters() -> Vec<char> {
 /// 글을 합치지 않을 경계에서 나눈다. 규칙마다 다음 정규식이 차례로 찾는 부분과 같다.
 ///
 /// - `Qwen`: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+/// - `Lfm`: `Qwen`에서 `\p{N}`을 `\p{N}{1,3}`으로 바꾼 것
 /// - `Gpt2`: `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
 fn split(text: &str, rule: Rule) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -131,7 +143,7 @@ fn first(text: &str, rule: Rule) -> usize {
         for ending in ["s", "t", "re", "ve", "m", "ll", "d"] {
             if rest
                 .get(..ending.len())
-                .is_some_and(|start| start == ending || rule == Rule::Qwen && start.eq_ignore_ascii_case(ending))
+                .is_some_and(|start| start == ending || rule != Rule::Gpt2 && start.eq_ignore_ascii_case(ending))
             {
                 return 1 + ending.len();
             }
@@ -151,7 +163,8 @@ fn first(text: &str, rule: Rule) -> usize {
         return run(text, &is_letter);
     }
     if is_number(c) {
-        return c.len_utf8();
+        let most = if rule == Rule::Lfm { 3 } else { 1 };
+        return text.chars().take(most).take_while(|&c| is_number(c)).map(char::len_utf8).sum();
     }
     let letters = run(chars.as_str(), &is_letter);
     if !is_break(c) && letters > 0 {
@@ -196,6 +209,7 @@ mod tests {
         for (text, parts) in cases {
             assert_eq!(split(text, Rule::Qwen), parts);
         }
+        assert_eq!(split("2026년 1234567", Rule::Lfm), ["202", "6", "년", " ", "123", "456", "7"]);
         let cases: [(&str, &[&str]); 4] = [
             ("I'll GO'LL, 3.14", &["I", "'ll", " GO", "'", "LL", ",", " 3", ".", "14"]),
             (" 김하늘, 2026년", &[" 김하늘", ",", " 2026", "년"]),

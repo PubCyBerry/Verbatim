@@ -12,6 +12,7 @@
 //! - [`whisper`]: OpenAI Whisper
 //! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
 //! - [`qwen3`]: Qwen3 언어 모델
+//! - [`lfm3`]: LFM3 계열의 언어 모델
 //! - [`refine`]: 글 다듬기 모델
 
 pub mod attention;
@@ -24,6 +25,7 @@ pub mod generate;
 pub mod gguf;
 pub mod history;
 pub mod kernels;
+pub mod lfm3;
 pub mod qwen;
 pub mod qwen3;
 pub mod refine;
