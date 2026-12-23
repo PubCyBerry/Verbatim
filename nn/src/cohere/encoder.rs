@@ -7,12 +7,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::{
-    config::{Config, EncoderConfig, SUBSAMPLING, encoder_frames},
-    decoder::{grow, rope, turn},
-};
+use super::config::{Config, EncoderConfig, SUBSAMPLING, encoder_frames};
 use crate::{
     Result,
+    decoder::{grow, rope, turn},
     gguf::Gguf,
     kernels::{Matrix, Pool, Rhs, Rows, Shape, Shared, Worker, depthwise_conv1d, gemm, gemm_scratch, vec},
 };

@@ -18,31 +18,87 @@
 //! 8바이트씩 번갈아 놓으면 `smmla`가 두 행을 레지스터 하나로 읽고, `sdot`도 같은 배치를 그대로 쓴다. panel 하나를
 //! 읽는 동안 주소가 이어지므로 메모리를 한 줄로만 읽는다.
 //!
-//! 4비트 가중치는 같은 배치에서 i8 256개만 128바이트로 바꾼다. 바이트의 아래 4비트에 묶음 `g`(0, 1), 위 4비트에
-//! 묶음 `g + 2`의 값을 2의 보수로 적으면 `shl`과 `and` 한 번씩으로 묶음 두 개가 나오고, 뒤의 계산은 8비트와 같다.
-//! GGUF의 Q4_K처럼 최솟값이 있는 형식은 배율 뒤에 fp16 최솟값 8개를 더 적고, 양자화한 입력에 block의 합을 더 둔다.
+//! # 형식 `q4x8`
+//!
+//! panel과 block의 크기와 순서는 `q8x8`과 같고 block이 160바이트다. 값은 `배율 × q + 최솟값`이고 q는 0~15다. GGUF의
+//! Q4_K에서 잃는 것 없이 옮긴다. 다만 배율과 최솟값은 fp16으로 반올림한다.
+//!
+//! ```text
+//! block(160바이트)
+//!   0..16    fp16 배율 8개
+//!   16..32   fp16 최솟값 8개
+//!   32..160  4비트 값 256개. 바이트의 아래 4비트에 묶음 0과 1, 위 4비트에 묶음 2와 3
+//! ```
+//!
+//! 입력 `c`, 행 `r`의 q는 `32 + (c % 16 / 8) × 64 + (r % 8) × 8 + c % 8` 바이트에 있고, `c % 32`가 16보다 작으면 아래,
+//! 아니면 위 4비트다.
 
 /// 배율 하나를 함께 쓰는 입력의 수. ggml의 Q8_0과 같다.
 pub const BLOCK: usize = 32;
 /// panel 하나에 든 출력 행의 수.
 pub const PANEL: usize = 8;
-/// panel에서 입력 32개가 차지하는 바이트.
-pub const PANEL_BLOCK: usize = PANEL * 2 + PANEL * BLOCK;
-
-/// `rows` × `cols` 행렬이 차지하는 바이트.
-pub const fn size(rows: usize, cols: usize) -> usize {
-    rows.div_ceil(PANEL) * cols.div_ceil(BLOCK) * PANEL_BLOCK
+/// 가중치를 놓는 형식.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packing {
+    /// `q8x8`
+    Q8,
+    /// `q4x8`
+    Q4,
 }
 
-/// block 안에서 행 `lane`, 입력 `c`의 i8이 있는 자리.
-pub const fn at(lane: usize, c: usize) -> usize {
-    PANEL * 2 + c / 8 * 64 + lane * 8 + c % 8
+/// block 하나의 한 행.
+pub struct Lane {
+    /// fp16의 비트.
+    pub scale: u16,
+    /// fp16의 비트. `Q8`에서는 쓰지 않는다.
+    pub least: u16,
+    pub values: [i8; BLOCK],
 }
 
-/// 값 32개의 배율(fp16의 비트)과 i8을 block의 행 `lane`에 적는다.
-pub fn write(block: &mut [u8], lane: usize, scale: u16, values: &[i8; BLOCK]) {
-    block[lane * 2..][..2].copy_from_slice(&scale.to_le_bytes());
-    for (group, values) in values.as_chunks::<8>().0.iter().enumerate() {
-        block[at(lane, group * 8)..][..8].copy_from_slice(&values.map(i8::cast_unsigned));
+impl Packing {
+    /// panel에서 입력 32개가 차지하는 바이트.
+    pub const fn block(self) -> usize {
+        match self {
+            Self::Q8 => PANEL * 2 + PANEL * BLOCK,
+            Self::Q4 => PANEL * 4 + PANEL * BLOCK / 2,
+        }
+    }
+
+    /// `rows` × `cols` 행렬이 차지하는 바이트.
+    pub const fn size(self, rows: usize, cols: usize) -> usize {
+        rows.div_ceil(PANEL) * cols.div_ceil(BLOCK) * self.block()
+    }
+
+    /// 묶음 `group`의 값 8개가 있는 자리와 오른쪽으로 밀 비트 수.
+    const fn place(self, lane: usize, group: usize) -> (usize, u32) {
+        match self {
+            Self::Q8 => (PANEL * 2 + group * 64 + lane * 8, 0),
+            Self::Q4 => (PANEL * 4 + group % 2 * 64 + lane * 8, group as u32 / 2 * 4),
+        }
+    }
+
+    pub fn write(self, block: &mut [u8], lane: usize, from: &Lane) {
+        block[lane * 2..][..2].copy_from_slice(&from.scale.to_le_bytes());
+        if self == Self::Q4 {
+            block[(PANEL + lane) * 2..][..2].copy_from_slice(&from.least.to_le_bytes());
+        }
+        for (group, values) in from.values.as_chunks::<8>().0.iter().enumerate() {
+            let (start, shift) = self.place(lane, group);
+            for (byte, value) in block[start..][..8].iter_mut().zip(values) {
+                *byte |= value.cast_unsigned() << shift;
+            }
+        }
+    }
+
+    pub fn read(self, block: &[u8], lane: usize) -> Lane {
+        let half = |at: usize| u16::from_le_bytes([block[at * 2], block[at * 2 + 1]]);
+        let mut values = [0; BLOCK];
+        for (group, values) in values.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let (start, shift) = self.place(lane, group);
+            for (value, byte) in values.iter_mut().zip(&block[start..][..8]) {
+                *value = if self == Self::Q8 { byte.cast_signed() } else { (byte >> shift & 15).cast_signed() };
+            }
+        }
+        Lane { scale: half(lane), least: if self == Self::Q8 { 0 } else { half(PANEL + lane) }, values }
     }
 }

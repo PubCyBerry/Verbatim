@@ -1,0 +1,157 @@
+//! Qwen이 쓰는 byte 단위 BPE tokenizer.
+
+use super::{
+    tokenizer::Vocabulary,
+    unicode::{major_class, nfc},
+};
+use crate::{Result, gguf::Gguf};
+
+pub struct ByteTokenizer {
+    vocabulary: Vocabulary,
+    /// 바이트 하나를 나타내는 토큰.
+    bytes: Vec<u32>,
+    /// 토큰마다의 바이트. 제어 토큰은 비어 있다.
+    texts: Vec<Box<[u8]>>,
+}
+
+impl ByteTokenizer {
+    pub fn load(gguf: &Gguf) -> Result<Self> {
+        if gguf.text("tokenizer.ggml.pre")? != "qwen2" {
+            return Err("unsupported tokenizer".into());
+        }
+        let vocabulary = Vocabulary::load(gguf)?;
+        let kinds = gguf.integers("tokenizer.ggml.token_type")?;
+        if kinds.len() != vocabulary.pieces.len() {
+            return Err("the tokenizer has a different number of tokens and token types".into());
+        }
+        let letters = letters();
+        let bytes = letters.iter().map(|letter| vocabulary.id(letter.encode_utf8(&mut [0; 4])));
+        let bytes = bytes.collect::<Option<Vec<_>>>().ok_or("the vocabulary does not have every byte")?;
+        let byte = |c: char| letters.iter().position(|&letter| letter == c).map(|byte| byte as u8);
+        let texts =
+            vocabulary.pieces.iter().zip(&kinds).map(|(piece, &kind)| {
+                if kind == 1 { piece.chars().filter_map(byte).collect() } else { Box::default() }
+            });
+        Ok(Self { texts: texts.collect(), vocabulary, bytes })
+    }
+
+    /// 이름이 `piece`인 제어 토큰.
+    pub fn control(&self, piece: &str) -> Result<u32> {
+        self.vocabulary.id(piece).ok_or_else(|| format!("the vocabulary has no {piece}").into())
+    }
+
+    /// 글에 제어 토큰의 이름이 있어도 보통 글자로 읽는다.
+    pub fn encode(&self, text: &str) -> Vec<u32> {
+        let mut ids = Vec::new();
+        for part in split(&nfc(text)) {
+            let symbols = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
+            self.vocabulary.merge(symbols, &mut ids);
+        }
+        ids
+    }
+
+    /// 제어 토큰을 뺀 글.
+    pub fn decode(&self, ids: &[u32]) -> String {
+        let bytes: Vec<u8> = ids.iter().filter_map(|&id| self.texts.get(id as usize)).flatten().copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// 토큰마다 글자나 숫자가 하나도 없는지 여부. 글자의 일부인 토큰은 글자로 본다.
+    pub fn marks(&self) -> Vec<bool> {
+        let is_word = |c| matches!(major_class(c), b'L' | b'N');
+        let mark = |text: &[u8]| std::str::from_utf8(text).is_ok_and(|text| !text.contains(is_word));
+        self.texts.iter().map(|text| mark(text)).collect()
+    }
+}
+
+/// 바이트마다 그 바이트를 나타내는 글자. 보이지 않는 바이트는 U+0100부터 차례로 쓴다.
+fn letters() -> Vec<char> {
+    let mut hidden = (0x100..).filter_map(char::from_u32);
+    let visible = |byte: u8| matches!(byte, b'!'..=b'~' | 0xa1..=0xac | 0xae..=0xff);
+    (0..=255).filter_map(|byte| if visible(byte) { Some(char::from(byte)) } else { hidden.next() }).collect()
+}
+
+/// 글을 합치지 않을 경계에서 나눈다. 다음 정규식이 차례로 찾는 부분과 같다.
+///
+/// `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+fn split(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, after) = rest.split_at(first(rest));
+        parts.push(part);
+        rest = after;
+    }
+    parts
+}
+
+/// `text`의 맨 앞에서 나눌 부분의 길이. `text`는 비어 있지 않다.
+fn first(text: &str) -> usize {
+    let is_letter = |c: char| major_class(c) == b'L';
+    let is_number = |c: char| major_class(c) == b'N';
+    let is_break = |c: char| matches!(c, '\r' | '\n');
+    let is_mark = |c: char| !c.is_whitespace() && !is_letter(c) && !is_number(c);
+    let run = |text: &str, matches: &dyn Fn(char) -> bool| text.find(|c| !matches(c)).unwrap_or(text.len());
+
+    if let Some(rest) = text.strip_prefix('\'') {
+        for ending in ["s", "t", "re", "ve", "m", "ll", "d"] {
+            if rest.get(..ending.len()).is_some_and(|start| start.eq_ignore_ascii_case(ending)) {
+                return 1 + ending.len();
+            }
+        }
+    }
+    let mut chars = text.chars();
+    let c = chars.next().unwrap_or_default();
+    if is_letter(c) {
+        return run(text, &is_letter);
+    }
+    if is_number(c) {
+        return c.len_utf8();
+    }
+    let letters = run(chars.as_str(), &is_letter);
+    if !is_break(c) && letters > 0 {
+        return c.len_utf8() + letters;
+    }
+    let space = usize::from(c == ' ');
+    let marks = run(&text[space..], &is_mark);
+    if marks > 0 {
+        let end = space + marks;
+        return end + run(&text[end..], &is_break);
+    }
+    let blank = &text[..run(text, &char::is_whitespace)];
+    if let Some(at) = blank.rfind(is_break) {
+        return at + 1;
+    }
+    // 뒤에 글이 이어지면 마지막 공백은 그 글과 함께 읽는다.
+    match blank.char_indices().next_back() {
+        Some((last, _)) if last > 0 && blank.len() < text.len() => last,
+        _ => blank.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_like_the_regular_expression() {
+        let cases: [(&str, &[&str]); 6] = [
+            ("I'll go, OK?", &["I", "'ll", " go", ",", " OK", "?"]),
+            ("a  b", &["a", " ", " b"]),
+            ("값은 3.14\n\n 다음", &["값은", " ", "3", ".", "1", "4", "\n\n", " 다음"]),
+            ("x \n  y  ", &["x", " \n", " ", " y", "  "]),
+            ("(말) ...\n", &["(말", ")", " ...\n"]),
+            ("'Tis '", &["'T", "is", " '"]),
+        ];
+        for (text, parts) in cases {
+            assert_eq!(split(text), parts);
+        }
+    }
+
+    #[test]
+    fn every_byte_has_its_own_letter() {
+        let letters = letters();
+        assert_eq!(letters.len(), 256);
+        assert_eq!((letters[usize::from(b' ')], letters[usize::from(b'\n')], letters[0xe9]), ('Ġ', 'Ċ', 'é'));
+    }
+}

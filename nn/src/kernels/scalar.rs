@@ -3,7 +3,7 @@
 //! 본문은 모두 `inline(always)`라서 `x86.rs`가 같은 본문을 AVX2로 컴파일해 쓴다.
 
 use super::{
-    packed::{BLOCK, PANEL, PANEL_BLOCK},
+    packed::{BLOCK, PANEL, Packing},
     vec::f16_to_f32,
 };
 
@@ -91,25 +91,25 @@ pub unsafe fn quantize(
 }
 
 #[inline(always)]
-pub unsafe fn mul1(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) {
+pub unsafe fn mul1(packing: Packing, blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) {
+    let head = if packing == Packing::Q8 { 4 } else { 8 };
     let mut sums = [0f32; PANEL];
     for block in 0..blocks {
         // SAFETY: 부르는 쪽이 `blocks`개의 block을 보장한다.
         let (panel, x) = unsafe {
             (
-                &*panel.add(block * PANEL_BLOCK).cast::<[u8; PANEL_BLOCK]>(),
-                &*x.add(block * (BLOCK + 4)).cast::<[u8; BLOCK + 4]>(),
+                std::slice::from_raw_parts(panel.add(block * packing.block()), packing.block()),
+                std::slice::from_raw_parts(x.add(block * (head + BLOCK)), head + BLOCK),
             )
         };
-        let x_scale = f32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+        let float = |at: usize| f32::from_le_bytes([x[at], x[at + 1], x[at + 2], x[at + 3]]);
         for (row, sum) in sums.iter_mut().enumerate() {
-            let mut dot = 0;
-            for c in 0..BLOCK {
-                let w = panel[PANEL * 2 + c / 8 * 64 + row * 8 + c % 8].cast_signed();
-                dot += i32::from(w) * i32::from(x[4 + c].cast_signed());
+            let lane = packing.read(panel, row);
+            let dot: i32 = lane.values.iter().zip(&x[head..]).map(|(w, x)| i32::from(*w) * i32::from(*x as i8)).sum();
+            *sum = (dot as f32).mul_add(f16_to_f32(lane.scale) * float(0), *sum);
+            if packing == Packing::Q4 {
+                *sum = f16_to_f32(lane.least).mul_add(float(4), *sum);
             }
-            let scale = f16_to_f32(u16::from_le_bytes([panel[row * 2], panel[row * 2 + 1]]));
-            *sum = (dot as f32).mul_add(scale * x_scale, *sum);
         }
     }
     // SAFETY: 출력은 f32 8개다.
@@ -314,7 +314,7 @@ pub(super) use export;
 
 /// 본문을 `Cpu`의 표에 넣는다. `$feature`가 있으면 그 명령어로 컴파일한다.
 macro_rules! table {
-    ($vis:vis $table:ident, $name:literal, $mul1:path, $(#[$feature:meta])*) => {
+    ($vis:vis $table:ident, $name:literal, $mul1:path, $mul1_q4:path, $(#[$feature:meta])*) => {
         $vis static $table: $crate::kernels::cpu::Cpu = {
             use $crate::kernels::{scalar as body, vec};
             $crate::kernels::cpu::Cpu {
@@ -324,6 +324,10 @@ macro_rules! table {
                 }),
                 mul1: export!([$(#[$feature])*] mul1(n: usize, w: *const u8, x: *const u8, out: *mut f32) { $mul1(n, w, x, out) }),
                 mul4: None,
+                mul1_q4: export!([$(#[$feature])*] mul1_q4(n: usize, w: *const u8, x: *const u8, out: *mut f32) {
+                    $mul1_q4(n, w, x, out)
+                }),
+                mul4_q4: None,
                 dot4: export!([$(#[$feature])*] dot4(n: usize, a: *const f32, step: usize, x: *const f32, out: *mut f32) {
                     body::dot4(n, a, step, x, out, |a| a)
                 }),
@@ -373,4 +377,16 @@ macro_rules! table {
 #[cfg(target_arch = "x86_64")]
 pub(super) use table;
 
-table!(pub SCALAR, "scalar", body::mul1,);
+#[inline(always)]
+unsafe fn mul1_q8(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) {
+    // SAFETY: 부르는 쪽이 보장한다.
+    unsafe { mul1(Packing::Q8, blocks, panel, x, out) };
+}
+
+#[inline(always)]
+unsafe fn mul1_q4(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) {
+    // SAFETY: 부르는 쪽이 보장한다.
+    unsafe { mul1(Packing::Q4, blocks, panel, x, out) };
+}
+
+table!(pub SCALAR, "scalar", body::mul1_q8, body::mul1_q4,);

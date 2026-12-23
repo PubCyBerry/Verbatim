@@ -11,7 +11,8 @@ use std::{
 
 use verbatim_core::{audio::samples_to_ms, fmt, speaker::Word};
 use verbatim_nn::{
-    cohere::{self, Session, Stop, Style},
+    cohere::{self, Session, Style},
+    generate::Stop,
     gguf::Gguf,
 };
 

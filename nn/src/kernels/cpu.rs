@@ -17,6 +17,10 @@ pub struct Cpu {
     /// panel 하나와 입력 행 4개의 곱. 마지막 인자는 출력 행의 간격(바이트)이다. `smmla`가 없으면 이득이 없어 비워 둔다.
     pub(super) mul4: Option<unsafe extern "C" fn(usize, *const u8, *const u8, *mut f32, usize)>,
 
+    /// `mul1`, `mul4`와 같고 가중치가 `q4x8`이다. 양자화한 입력의 배율 뒤에 block의 합(배율을 곱한 f32)이 더 있다.
+    pub(super) mul1_q4: unsafe extern "C" fn(usize, *const u8, *const u8, *mut f32),
+    pub(super) mul4_q4: Option<unsafe extern "C" fn(usize, *const u8, *const u8, *mut f32, usize)>,
+
     /// 행 4개와 벡터의 내적: 16개 묶음의 수, 첫 행, 행의 간격(바이트), 벡터, 출력 4개.
     pub(super) dot4: unsafe extern "C" fn(usize, *const f32, usize, *const f32, *mut f32),
     pub(super) dot4_f16: unsafe extern "C" fn(usize, *const u16, usize, *const f32, *mut f32),

@@ -12,15 +12,16 @@ use std::{
 use super::{
     align::{self, Labels, Scores},
     chunk,
-    config::{Config, Style, encoder_frames},
-    decoder::Decoder,
+    config::{Config, DECODER, Style, encoder_frames},
+    draft::Previous,
     encoder::Encoder,
-    generate::{Pools, Stop, generate},
     heads::{Boundary, Ctc},
 };
 use crate::{
     Result,
     audio::{Mel, MelConfig},
+    decoder::Decoder,
+    generate::{Pools, Stop, generate},
     gguf::Gguf,
     kernels::Pool,
     text::{Tokenizer, unicode},
@@ -136,7 +137,7 @@ impl Session {
         Ok(Self {
             labels: Labels::load(&gguf, &tokenizer)?,
             mel,
-            decoder: Decoder::load(&gguf, &config.decoder, pool)?,
+            decoder: Decoder::load(&gguf, &config.decoder, &DECODER, pool)?,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
             previous: Vec::new(),
@@ -186,7 +187,8 @@ impl Session {
             self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
             let draft = self.drafts.get(index).map_or(&[][..], |draft| draft);
             let aborted = || stop.load(Ordering::Relaxed);
-            let generated = generate(&mut self.decoder, &mut self.pools, &prompt, draft, &aborted);
+            let mut draft = Previous::new(draft);
+            let generated = generate(&mut self.decoder, &mut self.pools, &prompt, &mut draft, usize::MAX, &aborted);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
             out.tokens += generated.tokens.len();

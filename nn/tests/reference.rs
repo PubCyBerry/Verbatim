@@ -13,9 +13,9 @@ use std::{
 };
 
 use verbatim_nn::{
-    cohere::{
-        Boundary, Config, Ctc, Decoder, Encoder, Labels, Options, Pools, Scores, Session, Stop, Style, Word, generate,
-    },
+    cohere::{Boundary, Config, Ctc, DECODER, Encoder, Labels, Options, Previous, Scores, Session, Style, Word},
+    decoder::Decoder,
+    generate::{Pools, Stop, generate},
     gguf::Gguf,
     kernels::Pool,
     text::Tokenizer,
@@ -111,7 +111,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         let gguf = Gguf::open(&case.model).unwrap();
         let config = Config::load(&gguf).unwrap();
         let tokenizer = Tokenizer::load(&gguf).unwrap();
-        let mut decoder = Decoder::load(&gguf, &config.decoder, &mut pool).unwrap();
+        let mut decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
         let prompt = config.prompt(Some(&case.language), case.style).unwrap();
         decoder.start(&mut pool, &mut case.floats("dec.enc_out"));
 
@@ -122,7 +122,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         assert_eq!(tokens.pop(), Some(config.decoder.end));
         assert_eq!(tokenizer.decode(&tokens), case.text(), "{}", case.name());
         let sequence = [&prompt[..], &tokens].concat();
-        let batch = decoder.advance(&mut pool, &sequence).to_vec();
+        let batch = decoder.advance(&mut pool, &sequence, 0).to_vec();
         assert_eq!(batch.len(), rows.len());
         let (mut worst, mut sum) = (0.0f32, 0.0);
         for (index, row) in rows.iter().enumerate() {
@@ -139,7 +139,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         let together: Vec<_> = (0..batch.len()).map(|index| decoder.logits(index).to_vec()).collect();
         decoder.truncate(0);
         for (token, together) in sequence.iter().zip(&together) {
-            decoder.advance(&mut pool, &[*token]);
+            decoder.advance(&mut pool, &[*token], 0);
             assert!(decoder.logits(0) == together, "{}", case.name());
         }
     }
@@ -204,14 +204,17 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
         let gguf = Gguf::open(&cases[0].model).unwrap();
         let config = Config::load(&gguf).unwrap();
         let tokenizer = Tokenizer::load(&gguf).unwrap();
-        let mut decoder = Decoder::load(&gguf, &config.decoder, &mut pool).unwrap();
+        let mut decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
         let prompt = config.prompt(Some(&cases[0].language), cases[0].style).unwrap();
         let mut draft = Vec::new();
         let (mut tokens, mut passes, mut same) = (0, 0, 0);
         for case in &cases {
             decoder.start(&mut pool, &mut case.floats("dec.enc_out"));
-            let plain = generate(&mut decoder, &mut pools, &prompt, &[], &|| false);
-            let drafted = generate(&mut decoder, &mut pools, &prompt, &draft, &|| false);
+            decoder.truncate(0);
+            let plain = generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), usize::MAX, &|| false);
+            decoder.truncate(0);
+            let drafted =
+                generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&draft), usize::MAX, &|| false);
             assert_eq!(plain.tokens, drafted.tokens);
             assert_eq!(drafted.stop, plain.stop);
             let text = tokenizer.decode(&plain.tokens);
@@ -251,7 +254,7 @@ fn the_encoder_gives_the_same_values() {
         let tokenizer = Tokenizer::load(&gguf).unwrap();
         let taken = [Ctc::layer(&gguf).unwrap(), Boundary::layer(&gguf).unwrap()];
         let mut encoder = Encoder::load(&gguf, &config, taken, &mut pool).unwrap();
-        let mut decoder = Decoder::load(&gguf, &config.decoder, &mut pool).unwrap();
+        let mut decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
         let mel = case.mel(config.encoder.mels);
         let encoded = encoder.run(&mut pool, &mel, &AtomicBool::new(false)).unwrap();
         let errors = [
@@ -265,7 +268,9 @@ fn the_encoder_gives_the_same_values() {
         ];
         decoder.start(&mut pool, encoded.out);
         let prompt = config.prompt(Some(&case.language), case.style).unwrap();
-        let text = tokenizer.decode(&generate(&mut decoder, &mut pools, &prompt, &[], &|| false).tokens);
+        let text = tokenizer.decode(
+            &generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), usize::MAX, &|| false).tokens,
+        );
         println!("{}: relative errors {errors:.4?}", case.name());
         assert_eq!(text, case.text(), "{}", case.name());
         assert!(errors.iter().all(|&error| error < 0.03));

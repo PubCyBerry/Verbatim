@@ -1,6 +1,10 @@
 //! 모델의 크기와 prompt. 값은 모두 GGUF에 있다.
 
-use crate::{Result, gguf::Gguf};
+use crate::{
+    Result,
+    decoder::{DecoderConfig, Names},
+    gguf::Gguf,
+};
 
 /// 전사한 글의 모양.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,23 +32,6 @@ pub struct EncoderConfig {
 }
 
 #[derive(Clone, Debug)]
-pub struct DecoderConfig {
-    pub layers: usize,
-    pub width: usize,
-    pub heads: usize,
-    /// self-attention의 key와 value는 head 여러 개가 함께 쓴다.
-    pub kv_heads: usize,
-    pub head_width: usize,
-    pub ff_width: usize,
-    pub eps: f32,
-    pub rope_theta: f32,
-    pub vocab: usize,
-    /// prompt를 포함한 토큰 수의 한도.
-    pub max_tokens: usize,
-    pub end: u32,
-}
-
-#[derive(Clone, Debug)]
 pub struct Config {
     pub encoder: EncoderConfig,
     pub decoder: DecoderConfig,
@@ -57,6 +44,28 @@ pub struct Config {
 
 /// GGUF의 `general.architecture`.
 pub const ARCHITECTURE: &str = "cohere_v2";
+
+/// decoder의 텐서 이름.
+pub const DECODER: Names = Names {
+    embedding: "dec.embed.token",
+    norm: "dec.final_norm",
+    layer: "dec.blocks.",
+    self_norm: "norm_self",
+    self_attention: [
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "self_attn.q_norm",
+        "self_attn.k_norm",
+    ],
+    cross_attention: Some((
+        "norm_cross",
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v", "cross_attn.out", "cross_attn.q_norm", "cross_attn.k_norm"],
+    )),
+    ff_norm: "norm_ff",
+    ff: ["ffn.gate_proj", "ffn.up_proj", "ffn.down_proj"],
+};
 
 /// 시간 축을 줄이는 배수. convolution 세 층이 두 배씩 줄인다.
 pub const SUBSAMPLING: usize = 8;
@@ -115,13 +124,7 @@ impl Config {
             max_tokens: size("generation.max_length")?,
             end: gguf.id("tokenizer.ggml.eos_token_id")?,
         };
-        if encoder.heads * encoder.head_width != encoder.width
-            || encoder.conv_kernel.is_multiple_of(2)
-            || decoder.kv_heads == 0
-            || !decoder.heads.is_multiple_of(decoder.kv_heads)
-            || !matches!(decoder.head_width, 2..=256)
-            || !decoder.head_width.is_multiple_of(2)
-        {
+        if encoder.heads * encoder.head_width != encoder.width || encoder.conv_kernel.is_multiple_of(2) {
             return Err("invalid model dimensions".into());
         }
 

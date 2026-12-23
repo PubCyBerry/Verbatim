@@ -1,11 +1,55 @@
-//! 토큰을 만드는 decoder.
+//! 토큰을 만드는 decoder. 음성 인식 모델과 언어 모델이 함께 쓴다.
 
-use super::config::DecoderConfig;
 use crate::{
     Result,
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, vec},
 };
+
+#[derive(Clone, Debug)]
+pub struct DecoderConfig {
+    pub layers: usize,
+    pub width: usize,
+    pub heads: usize,
+    /// self-attention의 key와 value는 head 여러 개가 함께 쓴다.
+    pub kv_heads: usize,
+    pub head_width: usize,
+    pub ff_width: usize,
+    pub eps: f32,
+    pub rope_theta: f32,
+    pub vocab: usize,
+    /// 한 번에 다루는 토큰 수의 한도. prompt도 센다.
+    pub max_tokens: usize,
+    /// 글의 끝을 나타내는 토큰.
+    pub end: u32,
+}
+
+impl DecoderConfig {
+    fn check(&self) -> Result<()> {
+        let fits = self.kv_heads > 0
+            && self.heads.is_multiple_of(self.kv_heads)
+            && matches!(self.head_width, 2..=MAX_HEAD_WIDTH)
+            && self.head_width.is_multiple_of(2);
+        if fits { Ok(()) } else { Err("invalid decoder dimensions".into()) }
+    }
+}
+
+/// attention의 query, key, value, 출력, query 정규화, key 정규화의 이름.
+type AttentionNames = [&'static str; 6];
+
+/// 텐서의 이름. 층마다 있는 텐서는 앞에 `layer`와 층의 번호가 붙고, 모두 `.weight`로 끝난다.
+pub struct Names {
+    pub embedding: &'static str,
+    pub norm: &'static str,
+    pub layer: &'static str,
+    pub self_norm: &'static str,
+    pub self_attention: AttentionNames,
+    /// 음성을 읽는 attention과 그 앞의 정규화. 언어 모델에는 없다.
+    pub cross_attention: Option<(&'static str, AttentionNames)>,
+    pub ff_norm: &'static str,
+    /// gate, up, 출력.
+    pub ff: [&'static str; 3],
+}
 
 struct Layer {
     self_norm: Vec<f32>,
@@ -14,17 +58,22 @@ struct Layer {
     self_query_norm: Vec<f32>,
     self_key_norm: Vec<f32>,
     self_out: Matrix,
-    cross_norm: Vec<f32>,
-    cross_query: Matrix,
-    cross_query_norm: Vec<f32>,
-    /// key와 value를 이어 붙인 행렬.
-    cross_in: Matrix,
-    cross_key_norm: Vec<f32>,
-    cross_out: Matrix,
+    cross: Option<Cross>,
     ff_norm: Vec<f32>,
     /// gate와 up을 이어 붙인 행렬.
     ff_in: Matrix,
     ff_out: Matrix,
+}
+
+/// 음성을 읽는 attention.
+struct Cross {
+    norm: Vec<f32>,
+    query: Matrix,
+    query_norm: Vec<f32>,
+    /// key와 value를 이어 붙인 행렬.
+    input: Matrix,
+    key_norm: Vec<f32>,
+    out: Matrix,
 }
 
 /// 계산하는 동안 쓰는 배열. 한 번에 넣는 토큰 수가 늘 때만 다시 만든다.
@@ -67,39 +116,45 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn load(gguf: &Gguf, config: &DecoderConfig, pool: &mut Pool) -> Result<Self> {
+    pub fn load(gguf: &Gguf, config: &DecoderConfig, names: &Names, pool: &mut Pool) -> Result<Self> {
+        config.check()?;
         let c = config.clone();
         let width = c.width;
         let (heads, kv_heads) = (c.heads * c.head_width, c.kv_heads * c.head_width);
+        let weight = |name: &str| format!("{name}.weight");
         let mut pack = |cols: usize, parts: &[(usize, String)]| gguf.matrix(pool, cols, parts);
         let layers = (0..c.layers).map(|index| {
-            let name = |part: &str| format!("dec.blocks.{index}.{part}.weight");
+            let name = |part: &str| weight(&format!("{}{index}.{part}", names.layer));
             let floats = |part: &str, len: usize| Ok::<_, crate::Error>(gguf.floats(&name(part), &[len])?.to_vec());
+            let [query, key, value, out, query_norm, key_norm] = names.self_attention;
+            let [gate, up, down] = names.ff;
+            let cross = names.cross_attention.map(|(norm, [query, key, value, out, query_norm, key_norm])| {
+                Ok::<_, crate::Error>(Cross {
+                    norm: floats(norm, width)?,
+                    query: pack(width, &[(heads, name(query))])?,
+                    query_norm: floats(query_norm, c.head_width)?,
+                    input: pack(width, &[(heads, name(key)), (heads, name(value))])?,
+                    key_norm: floats(key_norm, c.head_width)?,
+                    out: pack(heads, &[(width, name(out))])?,
+                })
+            });
             Ok(Layer {
-                self_norm: floats("norm_self", width)?,
-                self_in: pack(
-                    width,
-                    &[(heads, name("self_attn.q")), (kv_heads, name("self_attn.k")), (kv_heads, name("self_attn.v"))],
-                )?,
-                self_query_norm: floats("self_attn.q_norm", c.head_width)?,
-                self_key_norm: floats("self_attn.k_norm", c.head_width)?,
-                self_out: pack(heads, &[(width, name("self_attn.out"))])?,
-                cross_norm: floats("norm_cross", width)?,
-                cross_query: pack(width, &[(heads, name("cross_attn.q"))])?,
-                cross_query_norm: floats("cross_attn.q_norm", c.head_width)?,
-                cross_in: pack(width, &[(heads, name("cross_attn.k")), (heads, name("cross_attn.v"))])?,
-                cross_key_norm: floats("cross_attn.k_norm", c.head_width)?,
-                cross_out: pack(heads, &[(width, name("cross_attn.out"))])?,
-                ff_norm: floats("norm_ff", width)?,
-                ff_in: pack(width, &[(c.ff_width, name("ffn.gate_proj")), (c.ff_width, name("ffn.up_proj"))])?,
-                ff_out: pack(c.ff_width, &[(width, name("ffn.down_proj"))])?,
+                cross: cross.transpose()?,
+                self_norm: floats(names.self_norm, width)?,
+                self_in: pack(width, &[(heads, name(query)), (kv_heads, name(key)), (kv_heads, name(value))])?,
+                self_query_norm: floats(query_norm, c.head_width)?,
+                self_key_norm: floats(key_norm, c.head_width)?,
+                self_out: pack(heads, &[(width, name(out))])?,
+                ff_norm: floats(names.ff_norm, width)?,
+                ff_in: pack(width, &[(c.ff_width, name(gate)), (c.ff_width, name(up))])?,
+                ff_out: pack(c.ff_width, &[(width, name(down))])?,
             })
         });
         let layers = layers.collect::<Result<Vec<_>>>()?;
         let cache = c.layers * kv_heads * c.max_tokens;
         Ok(Self {
-            embedding: pack(width, &[(c.vocab, "dec.embed.token.weight".to_owned())])?,
-            norm: gguf.floats("dec.final_norm.weight", &[width])?.to_vec(),
+            embedding: pack(width, &[(c.vocab, weight(names.embedding))])?,
+            norm: gguf.floats(&weight(names.norm), &[width])?.to_vec(),
             rope: rope(c.rope_theta, c.head_width, c.max_tokens),
             self_keys: vec![0.0; cache],
             self_values: vec![0.0; cache],
@@ -113,7 +168,7 @@ impl Decoder {
         })
     }
 
-    /// encoder의 출력(`[프레임][width]`)으로 새 전사를 시작한다.
+    /// encoder의 출력(`[프레임][width]`)으로 새 전사를 시작한다. 음성을 읽는 attention이 있는 모델에서만 쓴다.
     pub fn start(&mut self, pool: &mut Pool, encoded: &mut [f32]) {
         let c = &self.config;
         let (width, head_width, heads) = (c.width, c.head_width, c.heads);
@@ -124,26 +179,26 @@ impl Decoder {
         grow(&mut self.cross_values, c.layers * layer_len);
         let outputs = 2 * heads * head_width;
         grow(&mut self.buffers.wide, frames * outputs);
-        grow(&mut self.buffers.scratch, self.layers[0].cross_in.scratch(frames));
+        let cross: Vec<&Cross> = self.layers.iter().filter_map(|layer| layer.cross.as_ref()).collect();
+        grow(&mut self.buffers.scratch, cross[0].input.scratch(frames));
 
         let encoded = Shared::new(encoded);
         let wide = Shared::new(&mut self.buffers.wide);
         let scratch = Shared::new(&mut self.buffers.scratch);
         let (keys, values) = (Shared::new(&mut self.cross_keys), Shared::new(&mut self.cross_values));
-        let layers = &self.layers;
         pool.run(&|worker| {
-            for (index, layer) in layers.iter().enumerate() {
+            for (index, layer) in cross.iter().enumerate() {
                 // SAFETY: 배열은 이 함수에서만 쓰고, 단계는 barrier로 나뉜다. 아래의 head와 프레임마다 쓰는 범위는
                 // 서로 겹치지 않는다.
                 unsafe {
-                    layer.cross_in.mul(worker, encoded, frames, wide, scratch);
+                    layer.input.mul(worker, encoded, frames, wide, scratch);
                     for head in worker.chunks(heads, 1).map(|range| range.start) {
                         for frame in 0..frames {
                             let to = index * layer_len + (head * frames + frame) * head_width;
                             let to = to..to + head_width;
                             let from = frame * outputs + head * head_width;
                             let key = wide.get(from..from + head_width);
-                            vec::rms_norm(key, &layer.cross_key_norm, c.eps, keys.get_mut(to.clone()));
+                            vec::rms_norm(key, &layer.key_norm, c.eps, keys.get_mut(to.clone()));
                             let from = from + heads * head_width;
                             values.get_mut(to).copy_from_slice(wide.get(from..from + head_width));
                         }
@@ -178,12 +233,13 @@ impl Decoder {
         self.len = self.len.min(len);
     }
 
-    /// `tokens`를 이어서 넣고, 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다.
+    /// `tokens`를 이어서 넣고, `from`번째 토큰부터 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다.
     ///
     /// 여러 개를 한 번에 넣은 결과는 하나씩 넣은 결과와 비트까지 같다.
-    pub fn advance(&mut self, pool: &mut Pool, tokens: &[u32]) -> &[u32] {
+    pub fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         let c = &self.config;
         let (count, past) = (tokens.len(), self.len);
+        let wanted = count.saturating_sub(from);
         assert!(past + count <= c.max_tokens, "too many tokens");
         let inner_width = c.ff_width.max(c.heads * c.head_width);
         let wide_width = self.layers.iter().flat_map(|layer| [layer.self_in.rows(), layer.ff_in.rows()]).max();
@@ -192,9 +248,9 @@ impl Decoder {
         grow(&mut b.hidden, count * c.width);
         grow(&mut b.wide, count * wide_width.unwrap_or(0));
         grow(&mut b.inner, count * inner_width);
-        grow(&mut b.logits, count * c.vocab);
+        grow(&mut b.logits, wanted * c.vocab);
         grow(&mut b.weights, pool.threads() * c.max_tokens.max(self.frames));
-        grow(&mut b.best, count);
+        grow(&mut b.best, wanted);
         let matrices = self.layers.iter().flat_map(|layer| [&layer.self_in, &layer.self_out, &layer.ff_out]);
         let scratch = matrices.map(|matrix| matrix.scratch(count)).max();
         grow(&mut b.scratch, scratch.unwrap_or(0));
@@ -228,23 +284,23 @@ impl Decoder {
                 for (index, layer) in layers.iter().enumerate() {
                     pass.layer(worker, index, layer);
                 }
-                for index in worker.chunks(count, 1).map(|range| range.start) {
-                    let row = pass.row(index, c.width);
-                    vec::rms_norm(pass.state.get(row.clone()), norm, c.eps, pass.hidden.get_mut(row));
+                for index in worker.chunks(wanted, 1).map(|range| range.start) {
+                    let state = pass.state.get(pass.row(from + index, c.width));
+                    vec::rms_norm(state, norm, c.eps, pass.hidden.get_mut(pass.row(index, c.width)));
                 }
                 worker.barrier();
-                embedding.mul(worker, pass.hidden, count, logits, pass.scratch);
-                for index in worker.chunks(count, 1).map(|range| range.start) {
+                embedding.mul(worker, pass.hidden, wanted, logits, pass.scratch);
+                for index in worker.chunks(wanted, 1).map(|range| range.start) {
                     let row = vec::argmax(logits.get(pass.row(index, c.vocab)));
                     best.get_mut(index..index + 1)[0] = row as u32;
                 }
             }
         });
         self.len += count;
-        &self.buffers.best[..count]
+        &self.buffers.best[..wanted]
     }
 
-    /// 마지막 [`advance`](Self::advance)에서 `index`번째 토큰 다음에 올 토큰의 점수.
+    /// 마지막 [`advance`](Self::advance)가 `index`번째 결과를 고른 점수.
     pub fn logits(&self, index: usize) -> &[f32] {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
     }
@@ -328,25 +384,27 @@ impl Pass<'_> {
             layer.self_out.mul(worker, self.inner, count, self.hidden, self.scratch);
 
             // cross-attention
-            self.add_and_normalize(worker, &layer.cross_norm);
-            layer.cross_query.mul(worker, self.hidden, count, self.wide, self.scratch);
-            let cross = c.heads * self.frames * hd;
-            for task in worker.chunks(count * c.heads, 1).map(|range| range.start) {
-                let head = task % c.heads;
-                let query = self.wide.get_mut(self.row(task, hd));
-                let mut normalized = [0.0; MAX_HEAD_WIDTH];
-                vec::rms_norm(query, &layer.cross_query_norm, c.eps, &mut normalized[..hd]);
-                let at = index * cross + head * self.frames * hd;
-                self.attend(
-                    worker,
-                    &normalized[..hd],
-                    &self.cross_keys[at..at + self.frames * hd],
-                    &self.cross_values[at..at + self.frames * hd],
-                    self.inner.get_mut(self.row(task, hd)),
-                );
+            if let Some(layer) = &layer.cross {
+                self.add_and_normalize(worker, &layer.norm);
+                layer.query.mul(worker, self.hidden, count, self.wide, self.scratch);
+                let cross = c.heads * self.frames * hd;
+                for task in worker.chunks(count * c.heads, 1).map(|range| range.start) {
+                    let head = task % c.heads;
+                    let query = self.wide.get_mut(self.row(task, hd));
+                    let mut normalized = [0.0; MAX_HEAD_WIDTH];
+                    vec::rms_norm(query, &layer.query_norm, c.eps, &mut normalized[..hd]);
+                    let at = index * cross + head * self.frames * hd;
+                    self.attend(
+                        worker,
+                        &normalized[..hd],
+                        &self.cross_keys[at..at + self.frames * hd],
+                        &self.cross_values[at..at + self.frames * hd],
+                        self.inner.get_mut(self.row(task, hd)),
+                    );
+                }
+                worker.barrier();
+                layer.out.mul(worker, self.inner, count, self.hidden, self.scratch);
             }
-            worker.barrier();
-            layer.cross_out.mul(worker, self.inner, count, self.hidden, self.scratch);
 
             // feed-forward
             self.add_and_normalize(worker, &layer.ff_norm);
@@ -397,14 +455,14 @@ impl Pass<'_> {
 /// head 하나의 크기의 한도.
 const MAX_HEAD_WIDTH: usize = 256;
 
-pub(super) fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
+pub(crate) fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
     if buffer.len() < len {
         buffer.resize(len, T::default());
     }
 }
 
 /// 위치마다 각을 계산해 둔다. 모델을 학습한 코드처럼 각은 f32로, cos와 sin은 f64로 구한다.
-pub(super) fn rope(theta: f32, head_width: usize, positions: usize) -> Vec<(f32, f32)> {
+pub(crate) fn rope(theta: f32, head_width: usize, positions: usize) -> Vec<(f32, f32)> {
     let steps: Vec<f32> = (0..head_width / 2)
         .map(|index| 1.0 / f64::from(theta).powf(f64::from((2 * index) as f32 / head_width as f32)) as f32)
         .collect();
@@ -416,7 +474,7 @@ pub(super) fn rope(theta: f32, head_width: usize, positions: usize) -> Vec<(f32,
 }
 
 /// `x`의 앞 절반과 뒤 절반을 좌표로 보고 회전한다.
-pub(super) fn turn(x: &mut [f32], turns: &[(f32, f32)]) {
+pub(crate) fn turn(x: &mut [f32], turns: &[(f32, f32)]) {
     let (a, b) = x.split_at_mut(turns.len());
     for ((a, b), (cos, sin)) in a.iter_mut().zip(b).zip(turns) {
         (*a, *b) = (*a * cos - *b * sin, *b * cos + *a * sin);

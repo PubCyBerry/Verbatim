@@ -13,12 +13,63 @@ struct Merge {
     id: u32,
 }
 
-pub struct Tokenizer {
-    pieces: Vec<Box<str>>,
-    /// 제어 토큰과 `<unk>`. 글로 바꿀 때 지운다.
-    special: Vec<bool>,
+/// 어휘와 합치는 규칙.
+pub(super) struct Vocabulary {
+    pub pieces: Vec<Box<str>>,
     ids: HashMap<Box<str>, u32>,
     merges: HashMap<(u32, u32), Merge>,
+}
+
+impl Vocabulary {
+    pub fn load(gguf: &Gguf) -> Result<Self> {
+        let pieces: Vec<Box<str>> = gguf.texts("tokenizer.ggml.tokens")?.into_iter().map(Box::from).collect();
+        let ids: HashMap<_, _> = pieces.iter().cloned().zip(0..).collect();
+        let find = |piece: &str| ids.get(piece).copied().ok_or("a merge is not in the vocabulary");
+        let mut merges = HashMap::new();
+        for (line, rank) in gguf.texts("tokenizer.ggml.merges")?.into_iter().zip(0..) {
+            let (left, right) = line.split_once(' ').ok_or("a merge has no space")?;
+            merges.insert((find(left)?, find(right)?), Merge { rank, id: find(&format!("{left}{right}"))? });
+        }
+        Ok(Self { pieces, ids, merges })
+    }
+
+    pub fn id(&self, piece: &str) -> Option<u32> {
+        self.ids.get(piece).copied()
+    }
+
+    /// 순위가 앞선 쌍부터 합친다. 순위가 같으면 앞에 있는 쌍이 먼저다.
+    pub fn merge(&self, mut symbols: Vec<u32>, ids: &mut Vec<u32>) {
+        const GONE: u32 = u32::MAX;
+        let count = symbols.len();
+        let mut next: Vec<usize> = (1..=count).collect();
+        let mut previous: Vec<Option<usize>> = (0..count).map(|index: usize| index.checked_sub(1)).collect();
+        let pair = |symbols: &[u32], left: usize, right: usize| {
+            let merge = self.merges.get(&(symbols[left], *symbols.get(right)?))?;
+            Some(Reverse((merge.rank, left, merge.id)))
+        };
+        let mut queue: BinaryHeap<_> = (0..count).filter_map(|index| pair(&symbols, index, index + 1)).collect();
+        while let Some(Reverse((_, at, id))) = queue.pop() {
+            let right = next[at];
+            if symbols[at] == GONE || pair(&symbols, at, right).is_none_or(|Reverse((_, _, now))| now != id) {
+                continue;
+            }
+            symbols[at] = id;
+            symbols[right] = GONE;
+            next[at] = next[right];
+            if let Some(previous) = previous.get_mut(next[at]) {
+                *previous = Some(at);
+            }
+            queue.extend(previous[at].and_then(|before| pair(&symbols, before, at)));
+            queue.extend(pair(&symbols, at, next[at]));
+        }
+        ids.extend(symbols.into_iter().filter(|&id| id != GONE));
+    }
+}
+
+pub struct Tokenizer {
+    vocabulary: Vocabulary,
+    /// 제어 토큰과 `<unk>`. 글로 바꿀 때 지운다.
+    special: Vec<bool>,
     /// 어휘에 없는 글자를 UTF-8 바이트로 나타내는 토큰.
     bytes: Vec<Option<u32>>,
     unknown: u32,
@@ -30,43 +81,34 @@ impl Tokenizer {
     pub const WORD_START: char = '\u{2581}';
 
     pub fn load(gguf: &Gguf) -> Result<Self> {
-        let pieces: Vec<Box<str>> = gguf.texts("tokenizer.ggml.tokens")?.into_iter().map(Box::from).collect();
+        let vocabulary = Vocabulary::load(gguf)?;
         let kinds = gguf.integers("tokenizer.ggml.token_type")?;
-        if kinds.len() != pieces.len() {
+        if kinds.len() != vocabulary.pieces.len() {
             return Err("the tokenizer has a different number of tokens and token types".into());
-        }
-        let ids: HashMap<_, _> = pieces.iter().cloned().zip(0..).collect();
-        let find = |piece: &str| ids.get(piece).copied().ok_or("a merge is not in the vocabulary");
-        let mut merges = HashMap::new();
-        for (line, rank) in gguf.texts("tokenizer.ggml.merges")?.into_iter().zip(0..) {
-            let (left, right) = line.split_once(' ').ok_or("a merge has no space")?;
-            merges.insert((find(left)?, find(right)?), Merge { rank, id: find(&format!("{left}{right}"))? });
         }
         Ok(Self {
             special: kinds.iter().map(|kind| matches!(kind, 2 | 3)).collect(),
-            bytes: (0..=255u8).map(|byte| ids.get(format!("<0x{byte:02X}>").as_str()).copied()).collect(),
+            bytes: (0..=255u8).map(|byte| vocabulary.id(&format!("<0x{byte:02X}>"))).collect(),
             unknown: gguf.id("tokenizer.ggml.unknown_token_id")?,
             charsmap: Charsmap::new(gguf.bytes("tokenizer.ggml.precompiled_charsmap")?)?,
-            pieces,
-            ids,
-            merges,
+            vocabulary,
         })
     }
 
     pub fn len(&self) -> usize {
-        self.pieces.len()
+        self.vocabulary.pieces.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pieces.is_empty()
+        self.vocabulary.pieces.is_empty()
     }
 
     pub fn piece(&self, id: u32) -> &str {
-        self.pieces.get(id as usize).map_or("", |piece| piece)
+        self.vocabulary.pieces.get(id as usize).map_or("", |piece| piece)
     }
 
     pub fn id(&self, piece: &str) -> Option<u32> {
-        self.ids.get(piece).copied()
+        self.vocabulary.id(piece)
     }
 
     pub fn is_special(&self, id: u32) -> bool {
@@ -154,35 +196,7 @@ impl Tokenizer {
                 unknown = true;
             }
         }
-        self.merge(symbols, ids);
-    }
-
-    /// 순위가 앞선 쌍부터 합친다. 순위가 같으면 앞에 있는 쌍이 먼저다.
-    fn merge(&self, mut symbols: Vec<u32>, ids: &mut Vec<u32>) {
-        const GONE: u32 = u32::MAX;
-        let count = symbols.len();
-        let mut next: Vec<usize> = (1..=count).collect();
-        let mut previous: Vec<Option<usize>> = (0..count).map(|index: usize| index.checked_sub(1)).collect();
-        let pair = |symbols: &[u32], left: usize, right: usize| {
-            let merge = self.merges.get(&(symbols[left], *symbols.get(right)?))?;
-            Some(Reverse((merge.rank, left, merge.id)))
-        };
-        let mut queue: BinaryHeap<_> = (0..count).filter_map(|index| pair(&symbols, index, index + 1)).collect();
-        while let Some(Reverse((_, at, id))) = queue.pop() {
-            let right = next[at];
-            if symbols[at] == GONE || pair(&symbols, at, right).is_none_or(|Reverse((_, _, now))| now != id) {
-                continue;
-            }
-            symbols[at] = id;
-            symbols[right] = GONE;
-            next[at] = next[right];
-            if let Some(previous) = previous.get_mut(next[at]) {
-                *previous = Some(at);
-            }
-            queue.extend(previous[at].and_then(|before| pair(&symbols, before, at)));
-            queue.extend(pair(&symbols, at, next[at]));
-        }
-        ids.extend(symbols.into_iter().filter(|&id| id != GONE));
+        self.vocabulary.merge(symbols, ids);
     }
 }
 

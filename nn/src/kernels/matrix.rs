@@ -1,18 +1,17 @@
 //! 가중치 행렬과 행렬곱.
 //!
-//! 입력도 32개마다 배율 하나로 양자화해 정수끼리 곱하고, block마다 두 배율을 곱해 f32로 더한다.
+//! 입력도 32개마다 배율 하나로 양자화해 정수끼리 곱하고, block마다 두 배율을 곱해 f32로 더한다. 4비트 가중치는 block마다
+//! 최솟값이 있어서, 최솟값과 입력의 합을 곱한 것도 더한다.
 
 use std::{ops::Range, sync::Arc};
 
 use super::{
     Pool, Shared, Worker,
     cpu::{Cpu, cpu},
-    packed::{self, BLOCK, PANEL, PANEL_BLOCK},
+    packed::{BLOCK, Lane, PANEL, Packing},
     vec::{f16_to_f32, f32_to_f16},
 };
 
-/// 양자화한 입력에서 행 하나의 block이 차지하는 바이트: f32 배율과 i8 32개. 행 4개를 번갈아 놓아도 합은 같다.
-const ROW_BLOCK: usize = 4 + BLOCK;
 /// `mul4`가 함께 계산하는 입력 행의 수.
 const GROUP: usize = 4;
 /// 한꺼번에 양자화하는 입력 행의 수. 양자화한 입력이 L2 cache에 남아 있어야 panel마다 다시 읽을 수 있다.
@@ -31,6 +30,26 @@ pub enum Source<'a> {
     Q6K(&'a [u8]),
 }
 
+/// Q4_K에서 배율과 최솟값을 양자화한 단위: 값 256개.
+const SUPER: usize = 256;
+/// 값 256개의 바이트: fp16 배율, fp16 최솟값, 6비트 배율과 최솟값 8개씩, 4비트 값.
+const SUPER_Q4: usize = 2 + 2 + 12 + SUPER / 2;
+
+impl Packing {
+    /// 양자화한 입력에서 block의 값 앞에 있는 바이트: f32 배율, 그리고 `Q4`에서는 배율을 곱한 값의 합.
+    const fn head(self) -> usize {
+        match self {
+            Self::Q8 => 4,
+            Self::Q4 => 8,
+        }
+    }
+
+    /// 양자화한 입력에서 행 하나의 block이 차지하는 바이트. 행 4개를 번갈아 놓아도 합은 같다.
+    const fn row_block(self) -> usize {
+        self.head() + BLOCK
+    }
+}
+
 /// 가중치가 있는 메모리. 파일을 mmap한 것도 된다.
 type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -38,6 +57,7 @@ type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 pub struct Matrix {
     rows: usize,
     cols: usize,
+    packing: Packing,
     data: Bytes,
     range: Range<usize>,
 }
@@ -62,7 +82,8 @@ impl AsRef<[u8]> for Aligned {
 impl Matrix {
     /// 원본을 양자화해 다시 놓는다. `sources`는 위에서 아래로 이어 붙인다.
     ///
-    /// q, k, v처럼 같은 입력에 곱하는 행렬을 하나로 묶으면 입력을 한 번만 양자화한다.
+    /// q, k, v처럼 같은 입력에 곱하는 행렬을 하나로 묶으면 입력을 한 번만 양자화한다. 원본이 모두 Q4_K이면 4비트로 놓고,
+    /// 아니면 8비트로 놓는다.
     pub fn pack(pool: &mut Pool, cols: usize, sources: &[(usize, Source)]) -> crate::Result<Self> {
         let blocks = cols.div_ceil(BLOCK);
         let mut rows = 0;
@@ -73,6 +94,7 @@ impl Matrix {
                 Source::F32(values) => (values.len(), count * cols),
                 Source::F16(bytes) => (bytes.len(), count * cols * 2),
                 Source::Q8_0(bytes) => (bytes.len(), count * blocks * (2 + BLOCK)),
+                Source::Q4K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * SUPER_Q4),
                 _ => return Err("unsupported weight type".into()),
             };
             if len != expected {
@@ -82,9 +104,11 @@ impl Matrix {
             rows += count;
         }
 
-        let mut data = Aligned(vec![0; packed::size(rows, cols) / size_of::<u128>()]);
+        let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| matches!(source, Source::Q4K(_)));
+        let packing = if all_q4 { Packing::Q4 } else { Packing::Q8 };
+        let mut data = Aligned(vec![0; packing.size(rows, cols) / size_of::<u128>()]);
         let out = Shared::new(data.bytes());
-        let panel_bytes = blocks * PANEL_BLOCK;
+        let panel_bytes = blocks * packing.block();
         pool.run(&|worker| {
             for panel in worker.chunks(rows.div_ceil(PANEL), 4).flatten() {
                 // SAFETY: panel마다 자기 자리에만 쓴다.
@@ -92,25 +116,28 @@ impl Matrix {
                 for row in panel * PANEL..rows.min((panel + 1) * PANEL) {
                     let source = firsts.partition_point(|first| *first <= row) - 1;
                     let (source, row_in_source) = (sources[source].1, row - firsts[source]);
-                    for (block, out) in out.as_chunks_mut::<PANEL_BLOCK>().0.iter_mut().enumerate() {
-                        let (scale, values) = read_block(source, cols, row_in_source, block);
-                        packed::write(out, row % PANEL, scale, &values);
+                    for (block, out) in out.chunks_exact_mut(packing.block()).enumerate() {
+                        packing.write(out, row % PANEL, &read_block(source, packing, cols, row_in_source, block));
                     }
                 }
             }
         });
-        let range = 0..packed::size(rows, cols);
-        Ok(Self { rows, cols, data: Arc::new(data), range })
+        let range = 0..packing.size(rows, cols);
+        Ok(Self { rows, cols, packing, data: Arc::new(data), range })
     }
 
     /// [`bytes`](Self::bytes)로 저장해 둔 행렬을 복사하지 않고 쓴다. 행렬은 `data`의 `start`바이트에서 시작한다.
-    pub fn from_bytes(rows: usize, cols: usize, data: Bytes, start: usize) -> crate::Result<Self> {
-        let range = start..start.checked_add(packed::size(rows, cols)).ok_or("a packed weight is too large")?;
+    pub fn from_bytes(packing: Packing, rows: usize, cols: usize, data: Bytes, start: usize) -> crate::Result<Self> {
+        let range = start..start.checked_add(packing.size(rows, cols)).ok_or("a packed weight is too large")?;
         let bytes = (*data).as_ref().get(range.clone()).ok_or("a packed weight is out of the file")?;
         if !bytes.as_ptr().cast::<u128>().is_aligned() {
             return Err("a packed weight is not aligned to 16 bytes".into());
         }
-        Ok(Self { rows, cols, data, range })
+        Ok(Self { rows, cols, packing, data, range })
+    }
+
+    pub fn packing(&self) -> Packing {
+        self.packing
     }
 
     /// 다시 놓은 가중치. 파일에 그대로 적어 두면 다음에는 [`from_bytes`](Self::from_bytes)로 바로 쓴다.
@@ -128,19 +155,19 @@ impl Matrix {
 
     /// 입력 `n`행을 곱할 때 필요한 작업 공간의 바이트 수.
     pub fn scratch(&self, n: usize) -> usize {
-        n.min(BATCH).next_multiple_of(GROUP) * self.cols.div_ceil(BLOCK) * ROW_BLOCK + ALIGN
+        n.min(BATCH).next_multiple_of(GROUP) * self.cols.div_ceil(BLOCK) * self.packing.row_block() + ALIGN
     }
 
     /// `row`행을 f32로 되돌린다. 토큰 embedding을 읽는 데 쓴다.
     pub fn row(&self, row: usize, out: &mut [f32]) {
         assert!(row < self.rows);
-        let panel_bytes = self.cols.div_ceil(BLOCK) * PANEL_BLOCK;
-        let (panel, lane) = (&self.bytes()[row / PANEL * panel_bytes..][..panel_bytes], row % PANEL);
-        for (out, block) in out[..self.cols].chunks_mut(BLOCK).zip(panel.as_chunks::<PANEL_BLOCK>().0) {
-            let scale = f16_to_f32(u16::from_le_bytes([block[lane * 2], block[lane * 2 + 1]]));
-            for (out, values) in out.chunks_mut(8).zip(block[packed::at(lane, 0)..].chunks(PANEL * 8)) {
-                out.iter_mut().zip(values).for_each(|(out, value)| *out = f32::from(value.cast_signed()) * scale);
-            }
+        let block = self.packing.block();
+        let panel_bytes = self.cols.div_ceil(BLOCK) * block;
+        let panel = &self.bytes()[row / PANEL * panel_bytes..][..panel_bytes];
+        for (out, block) in out[..self.cols].chunks_mut(BLOCK).zip(panel.chunks_exact(block)) {
+            let lane = self.packing.read(block, row % PANEL);
+            let (scale, least) = (f16_to_f32(lane.scale), f16_to_f32(lane.least));
+            out.iter_mut().zip(lane.values).for_each(|(out, value)| *out = f32::from(value) * scale + least);
         }
     }
 
@@ -187,9 +214,14 @@ impl Matrix {
     ) {
         let (rows, cols, blocks) = (self.rows, self.cols, self.cols.div_ceil(BLOCK));
         let n = inputs.len();
-        let row_bytes = blocks * ROW_BLOCK;
+        let packing = self.packing;
+        let (row_bytes, panel_bytes) = (blocks * packing.row_block(), blocks * packing.block());
+        let (mul1, mul4) = match packing {
+            Packing::Q8 => (cpu.mul1, cpu.mul4),
+            Packing::Q4 => (cpu.mul1_q4, cpu.mul4_q4),
+        };
         // 두세 행이 남으면 빈 행을 더해 `mul4`로 계산하는 편이 `mul1`을 여러 번 쓰는 것보다 빠르다.
-        let groups = if cpu.mul4.is_some() { (n + 2) / GROUP } else { 0 };
+        let groups = if mul4.is_some() { (n + 2) / GROUP } else { 0 };
         let units = groups + n.saturating_sub(groups * GROUP);
         let rows_of = |unit: usize| {
             if unit < groups {
@@ -210,7 +242,7 @@ impl Matrix {
                 // SAFETY: 입력을 쓰는 스레드가 없고, 묶음마다 자기 행의 자리에만 쓴다.
                 unsafe {
                     let x = if row < n { x.get(start..start + cols) } else { &[] };
-                    quantize(cpu, x, blocks, to, lane, range.len());
+                    quantize(cpu, packing, x, blocks, to, lane, range.len());
                 }
             }
         }
@@ -219,7 +251,7 @@ impl Matrix {
         let weights = self.bytes();
         let panels = rows.div_ceil(PANEL);
         for panel in worker.chunks(panels, worker.step(panels)).flatten() {
-            let weights = weights[panel * blocks * PANEL_BLOCK..][..blocks * PANEL_BLOCK].as_ptr();
+            let weights = weights[panel * panel_bytes..][..panel_bytes].as_ptr();
             let first = panel * PANEL;
             let width = PANEL.min(rows - first);
             for unit in 0..units {
@@ -228,11 +260,11 @@ impl Matrix {
                 let call = |out: *mut f32, step: usize| {
                     // SAFETY: 가중치와 입력은 block이 `blocks`개이고, 출력은 아래에서 크기를 확인한 자리다.
                     unsafe {
-                        match cpu.mul4 {
+                        match mul4 {
                             Some(mul4) if range.len() == GROUP => {
                                 mul4(blocks, weights, x, out, step * size_of::<f32>());
                             }
-                            _ => (cpu.mul1)(blocks, weights, x, out),
+                            _ => mul1(blocks, weights, x, out),
                         }
                     }
                 };
@@ -254,7 +286,7 @@ impl Matrix {
 }
 
 /// 원본의 행 `row`에서 `block`번째 값 32개를 읽는다. 모자라는 값은 0이다.
-fn read_block(source: Source, cols: usize, row: usize, block: usize) -> (u16, [i8; BLOCK]) {
+fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: usize) -> Lane {
     let start = row * cols + block * BLOCK;
     let count = BLOCK.min(cols - block * BLOCK);
     let mut values = [0f32; BLOCK];
@@ -262,10 +294,11 @@ fn read_block(source: Source, cols: usize, row: usize, block: usize) -> (u16, [i
         Source::Q8_0(bytes) => {
             const BYTES: usize = 2 + BLOCK;
             let bytes = &bytes[(row * cols.div_ceil(BLOCK) + block) * BYTES..][..BYTES];
-            return (
-                u16::from_le_bytes([bytes[0], bytes[1]]), //
-                std::array::from_fn(|i| bytes[2 + i].cast_signed()),
-            );
+            return Lane {
+                scale: u16::from_le_bytes([bytes[0], bytes[1]]),
+                least: 0,
+                values: std::array::from_fn(|i| bytes[2 + i].cast_signed()),
+            };
         }
         Source::F32(source) => values[..count].copy_from_slice(&source[start..start + count]),
         Source::F16(source) => {
@@ -273,27 +306,59 @@ fn read_block(source: Source, cols: usize, row: usize, block: usize) -> (u16, [i
                 *value = f16_to_f32(u16::from_le_bytes(*bytes));
             }
         }
-        Source::Q4K(_) | Source::Q5K(_) | Source::Q6K(_) => unreachable!("rejected by Matrix::pack"),
+        Source::Q4K(source) => {
+            let source = &source[(row * cols / SUPER + block / 8) * SUPER_Q4..][..SUPER_Q4];
+            let (scale, least, digits) = read_q4k(source, block % 8);
+            if packing == Packing::Q4 {
+                return Lane { scale: f32_to_f16(scale), least: f32_to_f16(least), values: digits };
+            }
+            values.iter_mut().zip(digits).for_each(|(value, digit)| *value = scale * f32::from(digit) + least);
+        }
+        Source::Q5K(_) | Source::Q6K(_) => unreachable!("rejected by Matrix::pack"),
     }
     let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
     let scale = f32_to_f16(max / 127.0);
     // 배율을 fp16으로 반올림한 뒤에 나누어야 되돌린 값이 원래 값에 가장 가깝다.
     let inverse = if f16_to_f32(scale) > 0.0 { 1.0 / f16_to_f32(scale) } else { 0.0 };
-    (scale, values.map(|value| (value * inverse).round_ties_even().clamp(-127.0, 127.0) as i8))
+    let values = values.map(|value| (value * inverse).round_ties_even().clamp(-127.0, 127.0) as i8);
+    Lane { scale, least: 0, values }
+}
+
+/// Q4_K의 값 256개에서 `block`번째 32개의 배율, 최솟값, 0~15인 값을 읽는다.
+///
+/// 배율과 최솟값은 6비트다. 앞의 4개는 `packed[0..4]`와 `packed[4..8]`의 아래 6비트에 있고, 뒤의 4개는 아래 4비트가
+/// `packed[8..12]`에, 위 2비트가 앞의 바이트의 남는 자리에 있다.
+fn read_q4k(source: &[u8], block: usize) -> (f32, f32, [i8; BLOCK]) {
+    let half = |at: usize| f16_to_f32(u16::from_le_bytes([source[at], source[at + 1]]));
+    let (packed, digits) = source[4..].split_at(12);
+    let (scale, least) = if block < 4 {
+        (packed[block] & 63, packed[block + 4] & 63)
+    } else {
+        let low = packed[block + 4];
+        (low & 15 | packed[block - 4] >> 6 << 4, low >> 4 | packed[block] >> 6 << 4)
+    };
+    let digits = &digits[block / 2 * BLOCK..][..BLOCK];
+    let shift = block % 2 * 4;
+    (
+        half(0) * f32::from(scale),
+        -(half(2) * f32::from(least)),
+        std::array::from_fn(|i| (digits[i] >> shift & 15).cast_signed()),
+    )
 }
 
 /// 행 하나를 양자화해, 행 `lanes`개를 번갈아 놓는 자리의 `lane`번째에 적는다. 모자라는 값은 0으로 본다.
 ///
 /// # Safety
 /// `to`에서 행 `lanes`개의 자리를 쓸 수 있어야 한다.
-unsafe fn quantize(cpu: &Cpu, x: &[f32], blocks: usize, to: *mut u8, lane: usize, lanes: usize) {
+unsafe fn quantize(cpu: &Cpu, packing: Packing, x: &[f32], blocks: usize, to: *mut u8, lane: usize, lanes: usize) {
     let (whole, rest) = x.as_chunks::<BLOCK>();
+    let step = packing.row_block() * lanes;
+    let start = packing.head() * lanes + lane * 8;
     let write = |block: usize, count: usize, x: *const f32| {
         // SAFETY: `block + count`는 `blocks`를 넘지 않는다.
         unsafe {
-            let at = to.add(block * ROW_BLOCK * lanes);
-            let (scale, values) = (at.add(lane * 4), at.add(lanes * 4 + lane * 8));
-            (cpu.quantize)(count, x, scale, values, lanes * 8, ROW_BLOCK * lanes);
+            let at = to.add(block * step);
+            (cpu.quantize)(count, x, at.add(lane * 4), at.add(start), lanes * 8, step);
         }
     };
     write(0, whole.len(), x.as_ptr());
@@ -301,6 +366,20 @@ unsafe fn quantize(cpu: &Cpu, x: &[f32], blocks: usize, to: *mut u8, lane: usize
     last[..rest.len()].copy_from_slice(rest);
     for block in whole.len()..blocks {
         write(block, 1, last.as_ptr());
+    }
+    if packing == Packing::Q4 {
+        for block in 0..blocks {
+            // SAFETY: 위에서 적은 자리를 읽고, 배율 다음의 자리에 쓴다.
+            unsafe {
+                let at = to.add(block * step);
+                let sum: i32 = (0..4)
+                    .map(|group| at.add(start + group * lanes * 8).cast::<[i8; 8]>().read())
+                    .map(|values| values.iter().map(|value| i32::from(*value)).sum::<i32>())
+                    .sum();
+                let scale = at.add(lane * 4).cast::<f32>().read_unaligned();
+                at.add((lanes + lane) * 4).cast::<f32>().write_unaligned(sum as f32 * scale);
+            }
+        }
     }
 }
 
@@ -356,15 +435,96 @@ mod tests {
         ] {
             let source = weights(rows, cols, &mut random);
             let matrix = Matrix::pack(&mut Pool::new(3), cols, &[(rows, Source::Q8_0(&source))]).unwrap();
+            assert_same_bits(&matrix, n, &mut random);
+        }
+    }
+
+    #[test]
+    fn every_cpu_gives_the_same_bits_for_four_bit_weights() {
+        let mut random = Random(4);
+        // block의 수가 1, 2, 3, 홀수, 짝수일 때 커널이 다른 길로 간다. 형식은 입력이 256의 배수가 아니어도 된다.
+        for (rows, cols, n) in
+            [(1, 1, 1), (8, 32, 4), (7, 64, 3), (9, 96, 5), (20, 100, 9), (64, 256, 1), (33, 768, 11), (16, 1024, 300)]
+        {
+            let mut data = Aligned(vec![0; Packing::Q4.size(rows, cols) / 16]);
+            for block in data.bytes().as_chunks_mut::<{ Packing::Q4.block() }>().0 {
+                for (index, half) in block[..32].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let sign = if index < PANEL { 0 } else { 0x8000 };
+                    *half = (sign | (0x1000 + (random.next() % 0x1000) as u16)).to_le_bytes();
+                }
+                block[32..].iter_mut().for_each(|byte| *byte = random.next() as u8);
+            }
+            let matrix = Matrix::from_bytes(Packing::Q4, rows, cols, Arc::new(data), 0).unwrap();
+            assert_same_bits(&matrix, n, &mut random);
+        }
+    }
+
+    /// 무작위 Q4_K 가중치. 값을 푸는 계산은 ggml의 `dequantize_row_q4_K`와 같은 정의를 따로 쓴 것이다.
+    fn q4k(rows: usize, cols: usize, random: &mut Random) -> (Vec<u8>, Vec<f32>) {
+        let (mut bytes, mut values) = (Vec::new(), Vec::new());
+        for _ in 0..rows * cols / SUPER {
+            let scales: [u8; 8] = std::array::from_fn(|_| random.next() as u8 & 63);
+            let leasts: [u8; 8] = std::array::from_fn(|_| random.next() as u8 & 63);
+            let digits: [u8; SUPER] = std::array::from_fn(|_| random.next() as u8 & 15);
+            bytes.extend(f32_to_f16(1e-3).to_le_bytes());
+            bytes.extend(f32_to_f16(7e-3).to_le_bytes());
+            for part in [&scales, &leasts] {
+                bytes.extend((0..4).map(|i| part[i] | part[i + 4] >> 4 << 6));
+            }
+            bytes.extend((4..8).map(|i| scales[i] & 15 | leasts[i] << 4));
+            for part in digits.as_chunks::<64>().0 {
+                bytes.extend((0..32).map(|i| part[i] | part[i + 32] << 4));
+            }
+            let (scale, least) = (f16_to_f32(f32_to_f16(1e-3)), f16_to_f32(f32_to_f16(7e-3)));
+            values.extend(digits.iter().enumerate().map(|(i, digit)| {
+                scale * f32::from(scales[i / 32]) * f32::from(*digit) - least * f32::from(leasts[i / 32])
+            }));
+        }
+        (bytes, values)
+    }
+
+    #[test]
+    fn four_bit_weights_keep_their_values() {
+        let mut random = Random(5);
+        let (rows, cols, n) = (19, 512, 6);
+        let (bytes, values) = q4k(rows, cols, &mut random);
+        let four = Matrix::pack(&mut Pool::new(2), cols, &[(rows, Source::Q4K(&bytes))]).unwrap();
+        assert_eq!((four.packing(), four.bytes().len()), (Packing::Q4, 24 * 16 * 20));
+        // 8비트 원본과 묶으면 8비트로 놓인다.
+        let mixed = [(rows, Source::Q4K(&bytes)), (rows, Source::F32(&values))];
+        let eight = Matrix::pack(&mut Pool::new(2), cols, &mixed).unwrap();
+        assert_eq!(eight.packing(), Packing::Q8);
+        let mut row = vec![0f32; cols];
+        for index in 0..rows {
+            for (matrix, limit) in [(&four, 5e-4), (&eight, 4e-3)] {
+                matrix.row(index, &mut row);
+                for (a, b) in row.iter().zip(&values[index * cols..]) {
+                    assert!((a - b).abs() < limit, "{a} {b}");
+                }
+            }
+        }
+        let mut x: Vec<f32> = (0..n * cols).map(|_| random.normal()).collect();
+        let out = multiply(cpu(), &four, 2, &mut x, n);
+        for (i, value) in out.iter().enumerate() {
+            let (x, w) = (&x[i / rows * cols..][..cols], &values[i % rows * cols..][..cols]);
+            let exact: f32 = x.iter().zip(w).map(|(x, w)| x * w).sum();
+            assert!((value - exact).abs() < 0.1, "{value} {exact}");
+        }
+    }
+
+    /// 모든 구현과 스레드 수에서 결과가 기준 구현과 비트까지 같은지 확인한다. 입력에는 0과 아주 크고 작은 값을 섞는다.
+    fn assert_same_bits(matrix: &Matrix, n: usize, random: &mut Random) {
+        {
+            let (rows, cols) = (matrix.rows(), matrix.cols());
             let mut x: Vec<f32> = (0..n * cols).map(|_| random.normal()).collect();
             for (index, x) in x.chunks_mut(BLOCK).enumerate() {
                 let by = [1.0, 0.0, 1e-35, 1e20, 1e-3][index % 5];
                 x.iter_mut().for_each(|x| *x *= by);
             }
-            let expected = multiply(&SCALAR, &matrix, 1, &mut x, n);
+            let expected = multiply(&SCALAR, matrix, 1, &mut x, n);
             for cpu in available() {
                 for threads in [1, 3, 8] {
-                    let out = multiply(cpu, &matrix, threads, &mut x, n);
+                    let out = multiply(cpu, matrix, threads, &mut x, n);
                     for (i, (a, b)) in out.iter().zip(&expected).enumerate() {
                         assert_eq!(a.to_bits(), b.to_bits(), "{} {rows}x{cols}x{n} [{i}]: {a} {b}", cpu.name);
                     }
@@ -403,7 +563,7 @@ mod tests {
         let mut file = Aligned(vec![0; 1 + matrix.bytes().len() / 16]);
         file.bytes()[16..].copy_from_slice(matrix.bytes());
         let file: Bytes = Arc::new(file);
-        let loaded = Matrix::from_bytes(10, cols, file.clone(), 16).unwrap();
+        let loaded = Matrix::from_bytes(Packing::Q8, 10, cols, file.clone(), 16).unwrap();
         let mut row = vec![0f32; cols];
         for index in 0..10 {
             loaded.row(index, &mut row);
@@ -411,9 +571,9 @@ mod tests {
                 assert!((a - b).abs() < 0.02, "{a} {b}");
             }
         }
-        assert!(Matrix::from_bytes(10, cols, file.clone(), 8).is_err());
-        assert!(Matrix::from_bytes(10, cols, file.clone(), 32).is_err());
-        assert!(Matrix::from_bytes(10, cols, file, usize::MAX).is_err());
+        assert!(Matrix::from_bytes(Packing::Q8, 10, cols, file.clone(), 8).is_err());
+        assert!(Matrix::from_bytes(Packing::Q8, 10, cols, file.clone(), 32).is_err());
+        assert!(Matrix::from_bytes(Packing::Q8, 10, cols, file, usize::MAX).is_err());
         assert!(Matrix::pack(&mut Pool::new(1), cols, &[(6, Source::F32(&floats))]).is_err());
     }
 }

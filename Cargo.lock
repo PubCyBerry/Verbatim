@@ -5508,6 +5508,7 @@ name = "verbatim-nn"
 version = "0.0.0"
 dependencies = [
  "memmap2",
+ "serde_json",
 ]
 
 [[package]]

@@ -210,7 +210,7 @@ impl Gguf {
     pub fn matrix(&self, pool: &mut Pool, cols: usize, parts: &[(usize, String)]) -> Result<Matrix> {
         let sources: Vec<_> =
             parts.iter().map(|(rows, name)| self.source(name, &[cols, *rows])).collect::<Result<_>>()?;
-        let unpacked: Vec<_> = sources.iter().map(|&source| unpack(source)).collect();
+        let unpacked: Vec<_> = sources.iter().map(|&source| unpack(pool, source)).collect();
         let sources = sources.iter().zip(&unpacked).map(|(&source, unpacked)| match unpacked {
             Some(values) => Source::F32(values),
             None => source,

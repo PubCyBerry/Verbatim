@@ -127,6 +127,11 @@ fn main() {
     let large: Vec<Matrix> =
         (0..count).map(|_| Matrix::pack(&mut loader, cols, &[(rows, Source::Q8_0(&source))]).unwrap()).collect();
     let small = Matrix::pack(&mut loader, 1024, &[(1024, Source::Q8_0(&small))]).unwrap();
+    let source: Vec<u8> = (0..rows * cols / 256)
+        .flat_map(|i| [0x00, 0x14, 0x00, 0x18].into_iter().chain((0..140).map(move |k| (i * 7 + k * 13) as u8)))
+        .collect();
+    let four: Vec<Matrix> =
+        (0..count).map(|_| Matrix::pack(&mut loader, cols, &[(rows, Source::Q4K(&source))]).unwrap()).collect();
     drop((loader, source));
     let bytes = large[0].bytes().len() as f64;
 
@@ -180,6 +185,10 @@ fn main() {
             small.bytes().len() as f64 * 1e-9 / cached,
             cached * 1e6
         );
+        for (name, matrices) in [("8-bit", &large), ("4-bit", &four)] {
+            let times = [1, 4, 32].map(|n| multiply(matrices, n, 0.3) * 1e6);
+            println!("  {name} 1280x5120: {:.0} us for 1 row, {:.0} for 4, {:.0} for 32", times[0], times[1], times[2]);
+        }
         for n in [2, 4, 8, 32, 256] {
             let large = multiply(&large[..2], n, 0.3);
             let cached = multiply(std::slice::from_ref(&small), n, 0.2);

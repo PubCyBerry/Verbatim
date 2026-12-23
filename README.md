@@ -26,7 +26,7 @@ flowchart LR
     vad --> seg["VadSegmenter<br/>구간 분할"]
     seg -- "구간이 열려 있는 동안<br/>600 ms 이상의 간격" --> partial["중간 결과 요청<br/>열린 구간의 시작부터 현재까지"]
     seg -- "침묵 600 ms" --> final["최종 결과 요청<br/>닫힌 구간 전체"]
-    partial --> asr["AsrWorker (스레드 1개)<br/>transcribe.cpp + GGUF 모델<br/>encoder는 NPU 또는 CPU, decoder는 CPU"]
+    partial --> asr["AsrWorker (스레드 1개)<br/>nn(Cohere Transcribe 2) 또는 transcribe.cpp<br/>encoder는 NPU 또는 CPU, decoder는 CPU"]
     final --> asr
     asr --> refine["글 다듬기와 사전"]
     refine --> ui["화면<br/>구간을 이은 문단"]
@@ -124,7 +124,7 @@ flowchart LR
 
 | 항목 | 내용 |
 |---|---|
-| 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. transcribe.cpp에 추가한 `transcribe_cohere_v2_set_align_text`(`patches/transcribe.cpp/0001`) |
+| 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. `nn/src/cohere/align.rs` |
 | 실행 위치 | 전사와 다른 스레드, CPU. 글은 정렬을 기다리지 않고 먼저 표시됨 |
 | 정렬 모델 파일 | 기기에 없으면 설정의 "고급"에 받기 버튼 표시(528 MB) |
 | 추가 메모리 | 에뮬레이터의 peak RSS 기준으로 Whisper large-v3-turbo는 1.19 GB에서 1.72 GB, Qwen3-ASR 1.7B Q4_K_M은 2.04 GB에서 2.33 GB |
@@ -247,7 +247,7 @@ encoder만 옮긴 이유는 [NPU 실행에서 encoder만 QNN으로 옮기고 dec
 flowchart LR
     A["음성 구간"] --> M["mel<br>CPU"]
     M --> E["encoder<br>NPU (QNN context binary)"]
-    E --> D["decoder<br>CPU (transcribe.cpp)"]
+    E --> D["decoder<br>CPU (nn 또는 transcribe.cpp)"]
     E --> H["단어 타임스탬프 head<br>CPU"]
     D --> T["글"]
     H --> W["단어 타임스탬프"]
@@ -267,7 +267,7 @@ flowchart LR
 | QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
 | 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. patch `0002`의 callback으로 transcribe.cpp의 KV 캐시에 직접 채움 |
-| Cohere Transcribe 2 연결 | encoder 출력과 단어 타임스탬프 head의 입력 두 개를 callback으로 전달. head는 CPU에서 계산 |
+| Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. head는 CPU에서 계산 |
 | Qwen3-ASR 연결 | encoder 출력을 patch `0004`의 callback으로 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
 | 길이 제한 | Cohere Transcribe 2와 Qwen3-ASR의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
 | 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
@@ -577,8 +577,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 문단과 화자 나누기, NPU 결과 검증의 기준, 파일 받기 |
-| `engine/` | transcribe.cpp와 QNN을 감싼 받아쓰기 엔진. 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), Silero VAD GGUF와 샘플 음성(`assets/`) |
-| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
+| `engine/` | 받아쓰기 엔진. Cohere Transcribe 2는 `nn/`으로, 나머지 모델은 transcribe.cpp로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), Silero VAD GGUF와 샘플 음성(`assets/`) |
+| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |

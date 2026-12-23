@@ -117,10 +117,35 @@ fn compose(a: u32, b: u32) -> Option<u32> {
     rows.binary_search_by_key(&(a, b), |row| (row[0], row[1])).ok().map(|index| rows[index][2])
 }
 
+/// 결합 문자의 순서. 결합 문자가 아니면 0이다.
+fn combining(c: u32) -> u32 {
+    if c < 0x300 { 0 } else { tag(&tables().combining, c).unwrap_or(0) }
+}
+
+/// NFC 정규화. 글자 하나로만 바뀌는 드문 글자(예: U+212B)는 그대로 둔다.
+pub fn nfc(text: &str) -> String {
+    // 결합 문자와 한글 자모가 없으면 바뀔 것이 없다.
+    if text.chars().all(|c| combining(c.into()) == 0 && !(L_BASE..0x1200).contains(&c.into())) {
+        return text.to_owned();
+    }
+    let rows: &[Tagged] = tables().compose.as_chunks().0;
+    let mut out = Vec::new();
+    for c in text.chars().map(u32::from) {
+        // 합친 글자를 첫 글자가 더 나뉘지 않을 때까지 나눈다.
+        let (mut first, mut rest) = (c, Vec::new());
+        while let Some(&[a, b, _]) = rows.iter().find(|row| row[2] == first) {
+            first = a;
+            rest.push(b);
+        }
+        out.push((first, combining(first)));
+        out.extend(rest.into_iter().rev().map(|c| (c, combining(c))));
+    }
+    recompose(out).into_iter().collect()
+}
+
 /// NFKC 정규화.
 pub fn nfkc(text: &str) -> Vec<char> {
     let tables = tables();
-    let combining = |c: u32| if c < 0x300 { 0 } else { tag(&tables.combining, c).unwrap_or(0) };
     // (글자, 결합 순서)
     let mut out: Vec<(u32, u32)> = Vec::with_capacity(text.len());
     for c in text.chars().map(u32::from) {
@@ -137,6 +162,11 @@ pub fn nfkc(text: &str) -> Vec<char> {
             out.push((c, combining(c)));
         }
     }
+    recompose(out)
+}
+
+/// 나눈 글자(글자, 결합 순서)를 정해진 순서로 놓고 합친다.
+fn recompose(mut out: Vec<(u32, u32)>) -> Vec<char> {
     for run in out.chunk_by_mut(|a, b| a.1 != 0 && b.1 != 0) {
         run.sort_by_key(|&(_, class)| class);
     }
@@ -285,6 +315,13 @@ mod tests {
         assert_eq!(nfkc("\u{1112}\u{1161}\u{11ab}글"), "한글");
         assert_eq!(nfkc("e\u{323}\u{302}"), "ệ");
         assert_eq!(nfkc("\u{301}a\u{327}\u{301}"), "\u{301}a\u{327}\u{301}".replace("a\u{327}\u{301}", "á\u{327}"));
+    }
+
+    #[test]
+    fn composes() {
+        assert_eq!(nfc("e\u{323}\u{302} \u{1112}\u{1161}\u{11ab} ①"), "ệ 한 ①");
+        assert_eq!(nfc("ệ\u{301}"), "ệ\u{301}");
+        assert_eq!(nfc("한\u{1100}"), "한\u{1100}");
     }
 
     #[test]

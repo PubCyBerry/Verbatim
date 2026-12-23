@@ -19,6 +19,8 @@ pub static NEON: Cpu = Cpu {
     quantize: nn_quantize,
     mul1: nn_mul1_neon,
     mul4: None,
+    mul1_q4: nn_mul1_q4_neon,
+    mul4_q4: None,
     dot4: nn_dot4,
     dot4_f16: nn_dot4_f16,
     axpy4: nn_axpy4,
@@ -36,9 +38,14 @@ pub static NEON: Cpu = Cpu {
     f32_to_f16: nn_f32_to_f16,
 };
 
-pub static DOTPROD: Cpu = Cpu { name: "dotprod", mul1: nn_mul1_dotprod, ..NEON };
+pub static DOTPROD: Cpu = Cpu { name: "dotprod", mul1: nn_mul1_dotprod, mul1_q4: nn_mul1_q4_dotprod, ..NEON };
 
-pub static I8MM: Cpu = Cpu { name: "i8mm", mul4: Some(nn_mul4_i8mm), ..DOTPROD };
+pub static I8MM: Cpu = Cpu { name: "i8mm", mul4: Some(nn_mul4_i8mm), mul4_q4: Some(nn_mul4_q4_i8mm), ..DOTPROD };
+
+/// 앞 block이 없을 때 4비트 커널이 앞 block으로 읽는 자리.
+#[repr(align(16))]
+struct Zeros(#[allow(dead_code)] [u8; 192]);
+static ZEROS: Zeros = Zeros([0; 192]);
 
 // 어셈블리가 읽는 자리. `Constants`의 순서를 바꾸면 여기서 컴파일이 멈춘다.
 const _: () = {
@@ -55,6 +62,9 @@ unsafe extern "C" {
     fn nn_mul1_neon(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
     fn nn_mul1_dotprod(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
     fn nn_mul4_i8mm(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32, step: usize);
+    fn nn_mul1_q4_neon(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
+    fn nn_mul1_q4_dotprod(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
+    fn nn_mul4_q4_i8mm(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32, step: usize);
     fn nn_dot4(count: usize, rows: *const f32, step: usize, x: *const f32, out: *mut f32);
     fn nn_dot4_f16(count: usize, rows: *const u16, step: usize, x: *const f32, out: *mut f32);
     fn nn_axpy4(count: usize, rows: *const f32, step: usize, weights: *const f32, out: *mut f32);
@@ -420,7 +430,8 @@ global_asm!(
     nn_mul4_scale \s, \w
     nn_mul4_add \s, \w, 27, 31
     .endm
-    nn_begin nn_mul4_i8mm
+// 레지스터를 저장하고 f32 합을 0으로 둔다.
+    .macro nn_mul4_enter
     stp d8, d9, [sp, #-64]!
     stp d10, d11, [sp, #16]
     stp d12, d13, [sp, #32]
@@ -428,23 +439,10 @@ global_asm!(
     .irp i, 24, 25, 26, 27, 28, 29, 30, 31
     nn_zero \i
     .endr
-    cbz x0, 3f
-    // 첫 block에는 앞의 합이 없으므로 0을 더한다.
-    .irp i, 8, 9, 10, 11, 12, 13, 14, 15
-    nn_zero \i
-    .endr
-    mov x5, x1
-    mov x6, x2
-1:  nn_mul4_block 16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15
-    subs x0, x0, #1
-    b.eq 2f
-    nn_mul4_block 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
-    subs x0, x0, #1
-    b.ne 1b
-    nn_mul4_flush 8, 9, 10, 11, 12, 13, 14, 15
-    b 3f
-2:  nn_mul4_flush 16, 17, 18, 19, 20, 21, 22, 23
-3:  zip1 v0.2d, v24.2d, v25.2d
+    .endm
+// f32 합을 행으로 모아 적고 레지스터를 되돌린다.
+    .macro nn_mul4_leave
+    zip1 v0.2d, v24.2d, v25.2d
     zip1 v1.2d, v26.2d, v27.2d
     zip2 v2.2d, v24.2d, v25.2d
     zip2 v3.2d, v26.2d, v27.2d
@@ -463,8 +461,350 @@ global_asm!(
     ldp d12, d13, [sp, #32]
     ldp d14, d15, [sp, #48]
     ldp d8, d9, [sp], #64
+    .endm
+    nn_begin nn_mul4_i8mm
+    nn_mul4_enter
+    cbz x0, 3f
+    // 첫 block에는 앞의 합이 없으므로 0을 더한다.
+    .irp i, 8, 9, 10, 11, 12, 13, 14, 15
+    nn_zero \i
+    .endr
+    mov x5, x1
+    mov x6, x2
+1:  nn_mul4_block 16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15
+    subs x0, x0, #1
+    b.eq 2f
+    nn_mul4_block 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+    subs x0, x0, #1
+    b.ne 1b
+    nn_mul4_flush 8, 9, 10, 11, 12, 13, 14, 15
+    b 3f
+2:  nn_mul4_flush 16, 17, 18, 19, 20, 21, 22, 23
+3:  nn_mul4_leave
     ret
     nn_end nn_mul4_i8mm
+
+// ---- 4비트 가중치 ----
+// 계산의 순서와 레지스터의 쓰임은 8비트와 같다. 다른 점은 둘이다. 바이트 하나에 든 두 값을 나누고, block마다 최솟값과 입력의
+// 합을 곱해 더한다. 값은 0~15라서 부호 있는 i8로 곱해도 된다.
+// 읽기는 벡터 파이프를 쓰지 않으므로 아래와 위 4비트를 나눌 때 같은 자리를 두 번 읽는다.
+    .macro nn_nibble i, high, mask
+    .if \high
+    ushr v\i\().16b, v\i\().16b, #4
+    .else
+    and v\i\().16b, v\i\().16b, v\mask\().16b
+    .endif
+    .endm
+
+// x7, x8: 두 block의 입력 값, v8: 0x0f
+    .macro nn_mul1q_sdot a, b, c, d, e, f, g, h, offset, high
+    ld1r {{v0.2d}}, [x7], #8
+    ld1r {{v1.2d}}, [x8], #8
+    ldp q2, q3, [x1, #(32 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v\a\().4s, v2.16b, v0.16b
+    sdot v\b\().4s, v3.16b, v0.16b
+    ldp q2, q3, [x1, #(64 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v\c\().4s, v2.16b, v0.16b
+    sdot v\d\().4s, v3.16b, v0.16b
+    ldp q2, q3, [x1, #(192 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v\e\().4s, v2.16b, v1.16b
+    sdot v\f\().4s, v3.16b, v1.16b
+    ldp q2, q3, [x1, #(224 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v\g\().4s, v2.16b, v1.16b
+    sdot v\h\().4s, v3.16b, v1.16b
+    .endm
+// v\b와 v\d의 앞 두 lane은 block의 [입력 배율, 배율을 곱한 입력의 합]이다.
+    .macro nn_mul1q_float2 a, b, c, d, e, f, g, h
+    ldr q4, [x5]
+    ldr d\b, [x6]
+    scvtf v\a\().4s, v\a\().4s
+    scvtf v\c\().4s, v\c\().4s
+    scvtf v\e\().4s, v\e\().4s
+    scvtf v\g\().4s, v\g\().4s
+    fcvtl2 v5.4s, v4.8h
+    fcvtl v4.4s, v4.4h
+    .endm
+    .macro nn_mul1q_float3 a, b, c, d, e, f, g, h
+    fmul v4.4s, v4.4s, v\b\().s[0]
+    fmul v5.4s, v5.4s, v\b\().s[0]
+    ldr q\f, [x5, #160]
+    ldr d\d, [x6, #40]
+    fmla v6.4s, v\a\().4s, v4.4s
+    fmla v7.4s, v\c\().4s, v5.4s
+    ldr q4, [x5, #16]
+    fcvtl2 v\h\().4s, v\f\().8h
+    fcvtl v\f\().4s, v\f\().4h
+    fcvtl2 v5.4s, v4.8h
+    fcvtl v4.4s, v4.4h
+    fmla v6.4s, v4.4s, v\b\().s[1]
+    fmla v7.4s, v5.4s, v\b\().s[1]
+    .endm
+    .macro nn_mul1q_float4 a, b, c, d, e, f, g, h
+    fmul v\f\().4s, v\f\().4s, v\d\().s[0]
+    fmul v\h\().4s, v\h\().4s, v\d\().s[0]
+    ldr q4, [x5, #176]
+    fmla v6.4s, v\e\().4s, v\f\().4s
+    fmla v7.4s, v\g\().4s, v\h\().4s
+    fcvtl2 v5.4s, v4.8h
+    fcvtl v4.4s, v4.4h
+    fmla v6.4s, v4.4s, v\d\().s[1]
+    fmla v7.4s, v5.4s, v\d\().s[1]
+    .endm
+    .macro nn_mul1q_pair a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w
+    movi v2.4s, #0
+    add x7, x2, #8
+    add x8, x2, #48
+    .irp i, \a, \b, \c, \d, \e, \f, \g, \h
+    nn_copy \i, 2
+    .endr
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 0
+    nn_mul1_float1 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 0
+    nn_mul1q_float2 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 1
+    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 1
+    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w
+    mov x5, x1
+    mov x6, x2
+    add x1, x1, #320
+    add x2, x2, #80
+    .endm
+    .macro nn_mul1q_flush p, q, r, s, t, u, v, w
+    nn_mul1_float1 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_float2 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w
+    .endm
+    .macro nn_mul1q_single offset, high
+    ld1r {{v1.2d}}, [x7], #8
+    ldp q2, q3, [x1, #(32 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v16.4s, v2.16b, v1.16b
+    sdot v17.4s, v3.16b, v1.16b
+    ldp q2, q3, [x1, #(64 + \offset)]
+    nn_nibble 2, \high, 8
+    nn_nibble 3, \high, 8
+    sdot v18.4s, v2.16b, v1.16b
+    sdot v19.4s, v3.16b, v1.16b
+    .endm
+    nn_begin nn_mul1_q4_dotprod
+    str d8, [sp, #-16]!
+    movi v8.16b, #15
+    movi v6.4s, #0
+    movi v7.4s, #0
+    lsr x9, x0, #1
+    cbz x9, 3f
+    // 첫 번째에는 앞의 합이 없다. 정수 합은 0이지만 최솟값은 0이 아니므로 0으로 채운 자리를 앞 block으로 쓴다.
+    .irp i, 24, 25, 26, 27, 28, 29, 30, 31
+    nn_zero \i
+    .endr
+    adrp x5, {zeros}
+    add x5, x5, :lo12:{zeros}
+    mov x6, x5
+1:  nn_mul1q_pair 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    subs x9, x9, #1
+    b.eq 2f
+    nn_mul1q_pair 24, 25, 26, 27, 28, 29, 30, 31, 16, 17, 18, 19, 20, 21, 22, 23
+    subs x9, x9, #1
+    b.ne 1b
+    nn_mul1q_flush 24, 25, 26, 27, 28, 29, 30, 31
+    b 3f
+2:  nn_mul1q_flush 16, 17, 18, 19, 20, 21, 22, 23
+3:  tbz x0, #0, 4f
+    add x7, x2, #8
+    .irp i, 16, 17, 18, 19
+    nn_zero \i
+    .endr
+    nn_mul1q_single 0, 0
+    nn_mul1q_single 64, 0
+    nn_mul1q_single 0, 1
+    nn_mul1q_single 64, 1
+    ldr d0, [x2]
+    ldp q5, q21, [x1]
+    addp v16.4s, v16.4s, v17.4s
+    addp v18.4s, v18.4s, v19.4s
+    fcvtl v4.4s, v5.4h
+    fcvtl2 v5.4s, v5.8h
+    fcvtl v20.4s, v21.4h
+    fcvtl2 v21.4s, v21.8h
+    scvtf v16.4s, v16.4s
+    scvtf v18.4s, v18.4s
+    fmul v4.4s, v4.4s, v0.s[0]
+    fmul v5.4s, v5.4s, v0.s[0]
+    fmla v6.4s, v16.4s, v4.4s
+    fmla v7.4s, v18.4s, v5.4s
+    fmla v6.4s, v20.4s, v0.s[1]
+    fmla v7.4s, v21.4s, v0.s[1]
+4:  stp q6, q7, [x3]
+    ldr d8, [sp], #16
+    ret
+    nn_end nn_mul1_q4_dotprod
+
+    .macro nn_neon_groups_q4 x0, x1, high
+    ldp q4, q5, [x1, #32]
+    ldp q6, q7, [x1, #64]
+    ldp q24, q25, [x1, #96]
+    ldp q26, q27, [x1, #128]
+    .irp i, 4, 5, 6, 7, 24, 25, 26, 27
+    nn_nibble \i, \high, 10
+    .endr
+    nn_neon_rows 16, 17, 4, 24, \x0, \x1
+    nn_neon_rows 18, 19, 5, 25, \x0, \x1
+    nn_neon_rows 20, 21, 6, 26, \x0, \x1
+    nn_neon_rows 22, 23, 7, 27, \x0, \x1
+    .endm
+    nn_begin nn_mul1_q4_neon
+    stp d8, d9, [sp, #-32]!
+    str d10, [sp, #16]
+    movi v10.16b, #15
+    movi v8.4s, #0
+    movi v9.4s, #0
+    cbz x0, 2f
+1:  ldr d30, [x2], #8
+    ldp q1, q3, [x2], #32
+    .irp i, 16, 17, 18, 19, 20, 21, 22, 23
+    nn_zero \i
+    .endr
+    dup v0.2d, v1.d[0]
+    dup v1.2d, v1.d[1]
+    dup v2.2d, v3.d[0]
+    dup v3.2d, v3.d[1]
+    nn_neon_groups_q4 0, 1, 0
+    nn_neon_groups_q4 2, 3, 1
+    ldp q31, q29, [x1], #160
+    addp v16.4s, v16.4s, v17.4s
+    addp v18.4s, v18.4s, v19.4s
+    addp v20.4s, v20.4s, v21.4s
+    addp v22.4s, v22.4s, v23.4s
+    addp v16.4s, v16.4s, v18.4s
+    addp v20.4s, v20.4s, v22.4s
+    fcvtl v4.4s, v31.4h
+    fcvtl2 v5.4s, v31.8h
+    fcvtl v6.4s, v29.4h
+    fcvtl2 v7.4s, v29.8h
+    scvtf v16.4s, v16.4s
+    scvtf v20.4s, v20.4s
+    fmul v4.4s, v4.4s, v30.s[0]
+    fmul v5.4s, v5.4s, v30.s[0]
+    fmla v8.4s, v16.4s, v4.4s
+    fmla v9.4s, v20.4s, v5.4s
+    fmla v8.4s, v6.4s, v30.s[1]
+    fmla v9.4s, v7.4s, v30.s[1]
+    subs x0, x0, #1
+    b.ne 1b
+2:  stp q8, q9, [x3]
+    ldr d10, [sp, #16]
+    ldp d8, d9, [sp], #32
+    ret
+    nn_end nn_mul1_q4_neon
+
+// x7: 앞 block의 최솟값
+    .macro nn_mul4q_int a, b, c, d, offset, high
+    ldp q2, q3, [x1, #\offset]
+    .if \high == 0
+    movi v6.16b, #15
+    .endif
+    nn_nibble 2, \high, 6
+    nn_nibble 3, \high, 6
+    smmla v\a\().4s, v0.16b, v2.16b
+    smmla v\b\().4s, v0.16b, v3.16b
+    smmla v\c\().4s, v1.16b, v2.16b
+    smmla v\d\().4s, v1.16b, v3.16b
+    .endm
+    .macro nn_mul4q_scale p, q
+    scvtf v\p\().4s, v\p\().4s
+    scvtf v\q\().4s, v\q\().4s
+    .endm
+    .macro nn_mul4q_add p, q, to_p, to_q
+    ld1r {{v6.4s}}, [x5], #4
+    ldr q3, [x6, #16]
+    fcvtl v6.4s, v6.4h
+    zip1 v2.4s, v3.4s, v3.4s
+    fmul v7.4s, v6.4s, v5.4s
+    fmul v6.4s, v6.4s, v4.4s
+    zip2 v3.4s, v3.4s, v3.4s
+    fmla v\to_q\().4s, v\q\().4s, v7.4s
+    fmla v\to_p\().4s, v\p\().4s, v6.4s
+    ld1r {{v6.4s}}, [x7], #4
+    fcvtl v6.4s, v6.4h
+    fmla v\to_p\().4s, v6.4s, v2.4s
+    fmla v\to_q\().4s, v6.4s, v3.4s
+    .endm
+    .macro nn_mul4q_block a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w
+    movi v3.4s, #0
+    nn_mul4_prepare
+    .irp i, \a, \b, \c, \d, \e, \f, \g, \h
+    nn_copy \i, 3
+    .endr
+    ldp q0, q1, [x2, #32]
+    nn_mul4q_int \a, \b, \e, \f, 32, 0
+    nn_mul4q_scale \p, \t
+    nn_mul4q_int \c, \d, \g, \h, 64, 0
+    nn_mul4q_add \p, \t, 24, 28
+    ldp q0, q1, [x2, #64]
+    nn_mul4q_int \a, \b, \e, \f, 96, 0
+    nn_mul4q_scale \q, \u
+    nn_mul4q_int \c, \d, \g, \h, 128, 0
+    nn_mul4q_add \q, \u, 25, 29
+    ldp q0, q1, [x2, #96]
+    nn_mul4q_int \a, \b, \e, \f, 32, 1
+    nn_mul4q_scale \r, \v
+    nn_mul4q_int \c, \d, \g, \h, 64, 1
+    nn_mul4q_add \r, \v, 26, 30
+    ldp q0, q1, [x2, #128]
+    nn_mul4q_int \a, \b, \e, \f, 96, 1
+    nn_mul4q_scale \s, \w
+    nn_mul4q_int \c, \d, \g, \h, 128, 1
+    nn_mul4q_add \s, \w, 27, 31
+    mov x5, x1
+    mov x6, x2
+    add x7, x1, #16
+    add x1, x1, #160
+    add x2, x2, #160
+    .endm
+    .macro nn_mul4q_flush p, q, r, s, t, u, v, w
+    nn_mul4_prepare
+    nn_mul4q_scale \p, \t
+    nn_mul4q_add \p, \t, 24, 28
+    nn_mul4q_scale \q, \u
+    nn_mul4q_add \q, \u, 25, 29
+    nn_mul4q_scale \r, \v
+    nn_mul4q_add \r, \v, 26, 30
+    nn_mul4q_scale \s, \w
+    nn_mul4q_add \s, \w, 27, 31
+    .endm
+    nn_begin nn_mul4_q4_i8mm
+    nn_mul4_enter
+    cbz x0, 3f
+    .irp i, 8, 9, 10, 11, 12, 13, 14, 15
+    nn_zero \i
+    .endr
+    adrp x5, {zeros}
+    add x5, x5, :lo12:{zeros}
+    mov x6, x5
+    add x7, x5, #16
+1:  nn_mul4q_block 16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15
+    subs x0, x0, #1
+    b.eq 2f
+    nn_mul4q_block 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+    subs x0, x0, #1
+    b.ne 1b
+    nn_mul4q_flush 8, 9, 10, 11, 12, 13, 14, 15
+    b 3f
+2:  nn_mul4q_flush 16, 17, 18, 19, 20, 21, 22, 23
+3:  nn_mul4_leave
+    ret
+    nn_end nn_mul4_q4_i8mm
 
 // ---- attention ----
     .macro nn_dot4_body name, half
@@ -987,4 +1327,5 @@ global_asm!(
     .text
     "#,
     constants = sym CONSTANTS,
+    zeros = sym ZEROS,
 );
