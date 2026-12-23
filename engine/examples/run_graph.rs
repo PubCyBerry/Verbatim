@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         Ok(bytes.as_chunks().0.iter().copied().map(f32::from_le_bytes).collect())
     };
-    println!("{}", npu::init(Path::new("."))?.id);
+    println!("{}", npu::init(Path::new("."))?);
     let started = Instant::now();
     let outputs = npu::run_graph(Path::new(binary), read)?;
     println!("{:.1} s", started.elapsed().as_secs_f64());

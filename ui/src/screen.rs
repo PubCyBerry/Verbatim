@@ -5,7 +5,7 @@ use std::time::Duration;
 use leptos::{html, prelude::*};
 use verbatim_core::{
     catalog::{self, LANGUAGES},
-    device::Backend,
+    device::Device,
     fmt,
     ipc::Look,
     settings::Change,
@@ -69,10 +69,6 @@ fn style_of(look: &Look) -> String {
 fn ModelCard(on_press: impl Fn() + 'static) -> impl IntoView {
     let store = store();
     let engine = store.watch(|s| s.engine.clone());
-    let checked = store.watch(|s| {
-        let npu = s.devices.iter().any(|d| d.is_npu() && d.id == s.settings.device);
-        if npu { "NPU" } else { "GPU" }
-    });
     let content = move || match engine.get() {
         Engine::NoModel => view! {
             <p class="message body-medium">"받은 모델이 없습니다"</p>
@@ -81,8 +77,7 @@ fn ModelCard(on_press: impl Fn() + 'static) -> impl IntoView {
         .into_any(),
         Engine::Loading { model, checking } => {
             let title = model.title();
-            let text =
-                if checking { format!("{title} {} 검증 중", checked.get()) } else { format!("{title} 여는 중") };
+            let text = if checking { format!("{title} NPU 검증 중") } else { format!("{title} 여는 중") };
             view! {
                 <p class="message body-medium">{text}</p>
                 <span class="spinner" />
@@ -118,7 +113,7 @@ fn ReadyModel(ready: Ready) -> impl IntoView {
             <div class="name">
                 <span class="title-medium">{ready.model.name}</span>
                 <Tag text=ready.model.quant />
-                <Tag text=ready.backend.label() highlighted=ready.backend != Backend::Cpu />
+                <Tag text=ready.device.label() highlighted=ready.device == Device::Npu />
             </div>
             <div class="metrics">
                 <Metric label="로드" value=fmt::seconds(ready.load_ms) />

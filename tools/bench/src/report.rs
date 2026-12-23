@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use verbatim_core::{catalog::Model, device::Backend};
+use verbatim_core::{catalog::Model, device::Device};
 
 use crate::{
     charging_allowed,
@@ -11,8 +11,6 @@ use crate::{
     condition::Condition,
     measurement::{Measurement, Run},
 };
-
-const BACKENDS: [Backend; 4] = [Backend::Cpu, Backend::Npu, Backend::Vulkan, Backend::OpenCl];
 
 /// 모델의 id와 이름표에 쓰는 이름, FLEURS 한국어 글자 오류율(%) 두 가지.
 ///
@@ -30,7 +28,7 @@ const MODELS: [(&str, &str, f64, Option<f64>); 6] = [
 /// 조합 하나의 측정값. 여러 번 쟀으면 속도와 전력은 측정별 값의 평균이다.
 struct Row {
     model: Model,
-    backend: Backend,
+    device: Device,
     /// 이름표에 쓰는 이름.
     label: String,
     times: usize,
@@ -52,7 +50,7 @@ struct Row {
 }
 
 /// 결과를 쓸 수 없는 조합과 그 이유.
-type Missing = (Model, Backend, &'static str);
+type Missing = (Model, Device, &'static str);
 
 pub fn report(results: &[&str], figures: &Path) -> Result<()> {
     let folders = results.iter().map(|dir| Folder::open(Path::new(dir))).collect::<Result<Vec<_>>>()?;
@@ -60,18 +58,16 @@ pub fn report(results: &[&str], figures: &Path) -> Result<()> {
     let mut missing: Vec<Missing> = Vec::new();
     for (id, name, error_rate, catalog_error_rate) in MODELS {
         let model = Model::by_id(id).context("the model is not in the catalog")?;
-        let found: Vec<_> = BACKENDS
-            .map(|backend| (backend, folders.iter().filter_map(|folder| folder.combination(id, backend)).collect()))
-            .into_iter()
-            .collect::<Vec<(Backend, Vec<Combination>)>>();
+        let found: [(Device, Vec<Combination>); 2] = Device::ALL
+            .map(|device| (device, folders.iter().filter_map(|folder| folder.combination(id, device)).collect()));
         if found.iter().all(|(_, combinations)| combinations.is_empty()) {
             continue;
         }
-        for (backend, combinations) in found {
-            let label = format!("{name} / {}", backend.label());
-            match Row::new(model, backend, label, &combinations) {
+        for (device, combinations) in found {
+            let label = format!("{name} / {}", device.label());
+            match Row::new(model, device, label, &combinations) {
                 Ok(row) => rows.push(Row { error_rate, catalog_error_rate, ..row }),
-                Err(reason) => missing.push((model, backend, reason)),
+                Err(reason) => missing.push((model, device, reason)),
             }
         }
     }
@@ -105,16 +101,12 @@ impl<'a> Folder<'a> {
     }
 
     /// 재지 않은 조합이면 `None`.
-    fn combination(&self, model: &str, backend: Backend) -> Option<Combination> {
-        // 조합의 이름에는 실행 장치의 이름이 그대로 들어 있다. 장치의 id로 쟀으면 "gpu-GPUOpenCL"처럼 적혀 있다.
+    fn combination(&self, model: &str, device: Device) -> Option<Combination> {
         let lines: HashMap<&str, &str> = self
             .index
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .filter(|(tag, _)| {
-                tag.split_once("__")
-                    .is_some_and(|(id, name)| id == model && name.to_lowercase().contains(backend.key()))
-            })
+            .filter(|(tag, _)| tag.split_once("__") == Some((model, device.key())))
             .flat_map(|(tag, rest)| [("tag", tag), rest.split_once(' ').unwrap_or_default()])
             .collect();
         let path = self.dir.join(lines.get("tag")?);
@@ -133,7 +125,7 @@ impl Row {
     /// 쓸 수 있는 측정이 없으면 이유를 돌려준다. 실패한 측정은 성공한 측정이 있으면 뺀다.
     fn new(
         model: Model,
-        backend: Backend,
+        device: Device,
         label: String,
         combinations: &[Combination],
     ) -> std::result::Result<Self, &'static str> {
@@ -151,7 +143,7 @@ impl Row {
         if measured.iter().any(|m| m.plugged) && !charging_allowed() {
             return Err("충전 중이라 쓰지 않음");
         }
-        if measured.iter().any(|m| m.backend != backend.label() || !m.correct()) {
+        if measured.iter().any(|m| m.backend != device.label() || !m.correct()) {
             return Err("결과가 틀려 쓰지 않음");
         }
         let average = |value: &dyn Fn(&Measurement) -> f64| {
@@ -160,7 +152,7 @@ impl Row {
         let runs: Vec<&Run> = measured.iter().flat_map(|m| &m.runs).collect();
         Ok(Self {
             model,
-            backend,
+            device,
             label,
             times: measured.len(),
             seconds: average(&Measurement::seconds),
@@ -199,10 +191,6 @@ fn best(rows: &[Row], row: &Row, value: impl Fn(&Row) -> f64) -> bool {
     rows.iter().filter(|other| other.model == row.model).all(|other| value(row) <= value(other))
 }
 
-fn device(backend: Backend) -> String {
-    if Backend::GPUS.contains(&backend) { format!("GPU ({})", backend.label()) } else { backend.label().to_owned() }
-}
-
 /// 세 자리마다 쉼표를 넣은 수.
 fn thousands(value: f64) -> String {
     let digits = format!("{value:.0}");
@@ -225,7 +213,7 @@ fn print_conditions(rows: &[Row]) {
         println!(
             "| {} | {} | {} | {:.0} ms | {:.0} MB | {} | {} | {} | {} |",
             row.model.title(),
-            device(row.backend),
+            row.device.label(),
             row.times,
             row.load_ms,
             row.peak_rss_mb,
@@ -245,13 +233,13 @@ fn print_results(rows: &[Row], missing: &[Missing]) {
     );
     println!("|---|---|---:|---:|---:|---:|---:|---:|---:|");
     for (id, ..) in MODELS {
-        for backend in BACKENDS {
-            if let Some(row) = rows.iter().find(|row| row.model.id == id && row.backend == backend) {
+        for device in Device::ALL {
+            if let Some(row) = rows.iter().find(|row| row.model.id == id && row.device == device) {
                 let (encode, decode) = row.clips.get(1).map_or((0.0, 0.0), |run| (run.encode_ms, run.decode_ms));
                 println!(
                     "| {} | {} | {:.1}초 | {:.1}배 | {:.2} W | {:.2} W | {:.1} J | {:.1} J | {} ms, {} ms |",
                     row.model.title(),
-                    device(backend),
+                    device.label(),
                     row.seconds,
                     60.0 / row.seconds,
                     row.work_watts,
@@ -261,8 +249,8 @@ fn print_results(rows: &[Row], missing: &[Missing]) {
                     thousands(encode),
                     thousands(decode)
                 );
-            } else if let Some((model, _, reason)) = missing.iter().find(|m| m.0.id == id && m.1 == backend) {
-                println!("| {} | {} | {reason} | | | | | | |", model.title(), device(backend));
+            } else if let Some((model, _, reason)) = missing.iter().find(|m| m.0.id == id && m.1 == device) {
+                println!("| {} | {} | {reason} | | | | | | |", model.title(), device.label());
             }
         }
     }
@@ -286,7 +274,7 @@ fn print_frontier(rows: &[Row], front: &[usize]) {
         println!(
             "| {} | {}{} | {:.1}초 | {:.1} J | {:.2}% | {} | {} |",
             row.model.title(),
-            device(row.backend),
+            row.device.label(),
             if best(rows, row, |r| r.joules) { "" } else { " (에너지는 다른 장치가 적음)" },
             row.seconds,
             row.joules,
@@ -300,17 +288,22 @@ fn print_frontier(rows: &[Row], front: &[usize]) {
 fn draw(rows: &[Row], missing: &[Missing], front: &[usize], dir: &Path) -> Result<()> {
     let panels = |value: fn(&Row) -> f64, unit: &str| {
         let panel = |id: &str| {
-            let bars = BACKENDS.into_iter().filter_map(|backend| {
-                let row = rows.iter().find(|row| row.model.id == id && row.backend == backend);
-                let reason = missing.iter().find(|m| m.0.id == id && m.1 == backend).map(|m| m.2);
+            let bars = Device::ALL.into_iter().filter_map(|device| {
+                let row = rows.iter().find(|row| row.model.id == id && row.device == device);
+                let reason = missing.iter().find(|m| m.0.id == id && m.1 == device).map(|m| m.2);
                 Some(match row {
                     Some(row) => {
                         let (value, best) = (value(row), best(rows, row, value));
                         let text =
                             if value < 100.0 { format!("{value:.1}{unit}") } else { format!("{value:.0}{unit}") };
-                        Bar { name: device(backend), value: Some(value), text, highlighted: best }
+                        Bar { name: device.label().to_owned(), value: Some(value), text, highlighted: best }
                     }
-                    None => Bar { name: device(backend), value: None, text: reason?.to_owned(), highlighted: false },
+                    None => Bar {
+                        name: device.label().to_owned(),
+                        value: None,
+                        text: reason?.to_owned(),
+                        highlighted: false,
+                    },
                 })
             });
             Panel { title: Model::by_id(id).map(|m| m.title()).unwrap_or_default(), bars: bars.collect() }
@@ -362,7 +355,7 @@ mod tests {
         let clips = Vec::new();
         Row {
             model,
-            backend: Backend::Cpu,
+            device: Device::Cpu,
             label,
             times: 1,
             seconds,

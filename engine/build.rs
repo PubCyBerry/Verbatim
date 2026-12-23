@@ -23,13 +23,12 @@ fn main() {
 }
 
 fn build_transcribe(root: &Path, os: &str) {
-    let third_party = root.join("third_party");
-    let source = require(third_party.join("transcribe.cpp"));
+    let source = require(root.join("third_party/transcribe.cpp"));
     for part in ["CMakeLists.txt", "cmake", "ggml", "include", "src"] {
         println!("cargo::rerun-if-changed={}", source.join(part).display());
     }
 
-    // OUT_DIR은 profile마다 달라지므로, 10분 넘게 걸리는 이 빌드는 target마다 하나인 폴더에서 한다.
+    // OUT_DIR은 profile마다 달라지므로, 오래 걸리는 이 빌드는 target마다 하나인 폴더에서 한다.
     let out = root.join("target/native").join(var("TARGET"));
     fs::create_dir_all(&out).unwrap();
     let lock = File::create(out.join(".lock")).unwrap();
@@ -60,17 +59,6 @@ fn build_transcribe(root: &Path, os: &str) {
         config.define("CMAKE_MAKE_PROGRAM", &ninja);
     }
 
-    // 앱은 GPU의 shader를 만드는 도구를 PC에서 먼저 컴파일해 실행하므로, Android용 빌드에도 PC의 C++ 컴파일러가 필요하다.
-    let (cc, cxx) = match cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe") {
-        Some(cl) => {
-            for (key, value) in cl.get_envs() {
-                config.env(key, value);
-            }
-            (slashes(cl.path()), slashes(cl.path()))
-        }
-        None => ("cc".to_owned(), "c++".to_owned()),
-    };
-
     match var("CARGO_CFG_TARGET_ARCH").as_str() {
         // Galaxy S25의 Snapdragon 8 Elite는 i8mm도 지원하지만 일부러 뺀다. __ARM_FEATURE_MATMUL_INT8이 정의되면
         // ggml이 tinyBLAS의 GEMM kernel을 쓰지 않아 Q8_0 추론이 느려진다.
@@ -87,8 +75,6 @@ fn build_transcribe(root: &Path, os: &str) {
     }
 
     if os == "android" {
-        let cmake_dir = out.join("cmake");
-        fs::create_dir_all(&cmake_dir).unwrap();
         let ndk = require(PathBuf::from(var("NDK_HOME")));
         let abi = if var("CARGO_CFG_TARGET_ARCH") == "aarch64" { "arm64-v8a" } else { "x86_64" };
         config
@@ -101,63 +87,15 @@ fn build_transcribe(root: &Path, os: &str) {
             .define("ANDROID_ABI", abi)
             .define("ANDROID_PLATFORM", format!("android-{ANDROID_API}"))
             .define("ANDROID_STL", "c++_static");
-
-        // ggml은 SPIRV-Headers를 CMake package로 찾는다.
-        let spirv = require(third_party.join("SPIRV-Headers/include"));
-        write_if_changed(
-            &cmake_dir.join("SPIRV-HeadersConfig.cmake"),
-            &format!(
-                "if(NOT TARGET SPIRV-Headers::SPIRV-Headers)\n\
-                 \x20   add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\n\
-                 \x20   set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n\
-                 \x20       INTERFACE_INCLUDE_DIRECTORIES \"{}\")\n\
-                 endif()\n",
-                slashes(&spirv)
-            ),
-        );
-        // shader를 만드는 도구를 컴파일하는 toolchain 파일.
-        let host_bin = slashes(&out.join("host-bin"));
-        let mut host = format!(
-            "set(CMAKE_BUILD_TYPE Release)\n\
-             set(CMAKE_C_COMPILER \"{cc}\")\n\
-             set(CMAKE_CXX_COMPILER \"{cxx}\")\n\
-             set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
-             set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY NEVER)\n\
-             set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE NEVER)\n\
-             set(CMAKE_RUNTIME_OUTPUT_DIRECTORY \"{host_bin}\")\n\
-             set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE \"{host_bin}\")\n"
-        );
-        if ninja.is_file() {
-            host += &format!("set(CMAKE_MAKE_PROGRAM \"{}\" CACHE FILEPATH \"\" FORCE)\n", slashes(&ninja));
-        }
-        let host_toolchain = cmake_dir.join("host-toolchain.cmake");
-        write_if_changed(&host_toolchain, &host);
-        config
-            .define("TRANSCRIBE_VULKAN", "ON")
-            // Qualcomm driver가 양자화된 값을 푸는 8-bit vector 연산을 잘못 컴파일한다(patches/transcribe.cpp/0002).
-            .define("GGML_VULKAN_AVOID_8BIT_VECTORS", "ON")
-            .define("GGML_VULKAN_SHADERS_GEN_TOOLCHAIN", &host_toolchain)
-            .define("Vulkan_INCLUDE_DIR", require(third_party.join("Vulkan-Headers/include")))
-            .define("Vulkan_GLSLC_EXECUTABLE", ndk.join(format!("shader-tools/{HOST_TAG}/glslc{exe}")))
-            .define("SPIRV-Headers_DIR", &cmake_dir);
-
-        // Android에는 링크할 OpenCL 라이브러리가 없다. 함수는 src/opencl.rs가 정의한다.
-        config
-            .define("GGML_OPENCL", "ON")
-            // 미리 컴파일한 Adreno kernel은 Windows용으로만 배포된다.
-            .define("GGML_OPENCL_USE_ADRENO_BIN_KERNELS", "OFF")
-            .define("OpenCL_INCLUDE_DIR", require(third_party.join("OpenCL-Headers")))
-            .define("OpenCL_LIBRARY", "dl");
     }
 
     let prefix = config.build();
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
-    let gpu: &[&str] = if os == "android" { &["ggml-vulkan", "ggml-opencl"] } else { &[] };
-    for lib in ["transcribe", "ggml"].iter().chain(gpu).chain(&["ggml-cpu", "ggml-base"]) {
+    for lib in ["transcribe", "ggml", "ggml-cpu", "ggml-base"] {
         println!("cargo::rustc-link-lib=static={lib}");
     }
     let system: &[&str] = match os {
-        "android" => &["c++_static", "c++abi", "vulkan", "log"],
+        "android" => &["c++_static", "c++abi", "log"],
         "windows" => &["advapi32"],
         _ => &["stdc++", "m"],
     };
@@ -225,11 +163,4 @@ fn slashes(path: &Path) -> String {
 fn require(path: PathBuf) -> PathBuf {
     assert!(path.exists(), "not found: {}. Run `cargo xtask setup` first", path.display());
     path
-}
-
-/// 내용이 같으면 파일을 그대로 두어 CMake가 다시 빌드하지 않게 한다.
-fn write_if_changed(path: &Path, text: &str) {
-    if fs::read_to_string(path).ok().as_deref() != Some(text) {
-        fs::write(path, text).unwrap();
-    }
 }

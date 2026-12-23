@@ -97,7 +97,7 @@ fn ModelRow(model: Model) -> impl IntoView {
         })
     };
     // NPU가 없는 기기에서는 NPU용 encoder 파일을 보여 주지 않는다.
-    let has_npu = store.watch(|s| s.devices.iter().any(|d| d.is_npu()));
+    let has_npu = store.watch(|s| s.npu.is_some());
     let npu = move || model.npu.filter(|_| has_npu.get()).map(|npu| view! { <NpuRow model npu /> });
     view! {
         <article class="card model" class:selected=selected class:pressable=selectable on:click=move |_| choose()>
@@ -133,10 +133,12 @@ fn ModelRow(model: Model) -> impl IntoView {
     }
 }
 
-/// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작(받기, 취소, 삭제).
+/// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작(받기, 취소, 삭제), NPU 결과 검증에 실패했으면 그 이유.
 #[component]
 fn NpuRow(model: Model, npu: &'static NpuSpec) -> impl IntoView {
-    let file = store().watch(move |s| s.model(model).npu.unwrap_or_default());
+    let state = store().watch(move |s| s.model(model).npu.clone().unwrap_or_default());
+    let file = Memo::new(move |_| state.with(|npu| npu.file));
+    let failure = move || state.with(|npu| npu.check.as_ref().and_then(|check| check.failure.clone()));
     let deleting = RwSignal::new(false);
     let text = move || {
         let FileState { installed, partial_bytes, transfer } = file.get();
@@ -178,6 +180,12 @@ fn NpuRow(model: Model, npu: &'static NpuSpec) -> impl IntoView {
             {action}
         </div>
         {progress}
+        {move || failure().map(|reason| view! {
+            <div class="npu">
+                <span class="body-small failed">{format!("검증 실패: {reason}. CPU로 엽니다.")}</span>
+                <TextButton text="다시 검증" on_press=move || bridge::send(Command::RecheckNpu(model)) />
+            </div>
+        })}
         <Confirm
             open=deleting
             title="NPU용 encoder 삭제"

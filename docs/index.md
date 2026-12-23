@@ -4,6 +4,10 @@ okf_version: "0.2"
 
 <!-- scripts/doc-index.sh가 만든다. 손으로 고치지 않는다. -->
 
+# docs/benchmarks
+
+* [2026-12-21 Galaxy S25의 모델과 실행 장치별 속도, 전성비](benchmarks/2026-12-21-s25-speed-and-energy.md) - v0.6.1로 모델 여섯 개를 CPU, NPU, GPU(Vulkan, OpenCL)에서 실행해 잰 전사 시간과 에너지, Pareto frontier, GPU 결과의 검증
+
 # docs/decisions
 
 * [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (accepted)
@@ -13,6 +17,8 @@ okf_version: "0.2"
 * [NPU 실행에 필요한 QNN runtime을 공개 APK에 포함](decisions/0003-bundle-qnn-runtime.md) - Qualcomm의 비공개 라이브러리인 QNN runtime을 GitHub Release의 APK에 넣어 배포하기로 한 결정과 license 조건 (accepted)
 
 * [앱과 개발 도구를 Rust와 Tauri 2로 작성](decisions/0004-rewrite-in-rust-with-tauri.md) - Kotlin 앱과 C++ JNI, Python과 PowerShell 도구를 Rust 하나로 바꾸고 Android에서는 Tauri 2로 실행하기로 한 결정과 그 범위 (accepted)
+
+* [GPU 실행을 빼고 NPU를 우선으로 사용](decisions/0005-drop-gpu-prefer-npu.md) - 모델을 실행하는 장치에서 GPU(Vulkan, OpenCL)를 빼고, NPU가 있으면 NPU를, 없으면 CPU를 앱이 스스로 고르기로 한 결정과 근거가 된 측정값 (accepted)
 
 # docs/standards
 

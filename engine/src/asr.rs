@@ -23,8 +23,6 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub enum Placement<'a> {
     Cpu,
-    /// 모델 전체를 GPU에 올린다. 값은 런타임이 장치에 붙인 이름.
-    Gpu(&'a str),
     /// 이 폴더에 있는 파일로 encoder만 NPU에서 실행하고 나머지는 CPU에서 실행한다.
     Npu(&'a Path),
 }
@@ -107,8 +105,7 @@ impl Abort {
 
 /// 첫 전사의 앞뒤에 호출된다.
 ///
-/// GPU에서는 첫 전사 때 shader가 컴파일되고 NPU에서는 그래프가 처음 실행된다. 그 도중에 앱이 종료되는 경우를
-/// 다음 실행에서 알아낼 수 있도록 기록하는 데 쓴다.
+/// NPU의 그래프는 첫 전사 때 처음 실행된다. 그 도중에 앱이 종료되는 경우를 다음 실행에서 알아낼 수 있도록 기록하는 데 쓴다.
 pub trait FirstRun: Send {
     fn enter(&self);
     fn exit(&self);
@@ -120,10 +117,8 @@ pub struct Asr {
     abort: Abort,
     /// NPU에서 실행하는 encoder. 세션이 부르므로 세션보다 나중에 정리해야 한다. 필드는 Drop::drop이 끝난 뒤에 정리된다.
     npu: Option<npu::Encoder>,
-    /// 런타임이 보고한 모델 구조, 이름, 연산 장치.
+    /// 런타임이 보고한 모델 구조와 이름.
     pub description: String,
-    /// 모델을 올린 장치의 이름. 예: "CPU", "Vulkan0". encoder를 NPU에서 실행해도 "CPU"다.
-    pub backend: String,
     /// clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다.
     pub supports_style: bool,
     /// 단어 타임스탬프를 내는 모델인지 여부.
@@ -140,11 +135,6 @@ impl Asr {
     pub fn open(path: &Path, threads: usize, placement: Placement) -> Result<Self> {
         let mut load = init_struct(sys::transcribe_model_load_params_init);
         load.backend = sys::transcribe_backend_request::TRANSCRIBE_BACKEND_CPU;
-        if let Placement::Gpu(name) = placement {
-            // GPU가 실행하지 못하는 연산은 CPU가 대신 실행한다.
-            load.backend = sys::transcribe_backend_request::TRANSCRIBE_BACKEND_AUTO;
-            load.device = runtime::device(name)?;
-        }
         let mut params = init_struct(sys::transcribe_session_params_init);
         params.n_threads = threads as i32;
 
@@ -167,7 +157,6 @@ impl Asr {
             let model = sys::transcribe_get_model(session.as_ptr());
             let arch = text(sys::transcribe_model_arch_string(model));
             let variant = text(sys::transcribe_model_variant_string(model));
-            let backend = text(sys::transcribe_model_backend(model)).to_owned();
             let mut caps = init_struct(sys::transcribe_capabilities_init);
             let supports_words = check(sys::transcribe_model_get_capabilities(model, &mut caps)).is_ok()
                 && matches!(
@@ -180,8 +169,7 @@ impl Asr {
                 session,
                 abort,
                 npu: None,
-                description: format!("{arch} / {variant} / {backend}"),
-                backend,
+                description: format!("{arch} / {variant}"),
                 supports_style: sys::transcribe_model_supports(model, style),
                 supports_words,
                 can_align: arch == "cohere_v2" && supports_words,
@@ -202,11 +190,6 @@ impl Asr {
     /// encoder를 NPU에서 실행하는지 여부.
     pub fn on_npu(&self) -> bool {
         self.npu.is_some()
-    }
-
-    /// GPU나 NPU를 쓰는지 여부.
-    pub fn accelerated(&self) -> bool {
-        self.on_npu() || !self.backend.eq_ignore_ascii_case("cpu")
     }
 
     /// 실행 중인 [`transcribe`](Self::transcribe)를 다른 스레드에서 중단시키는 신호.

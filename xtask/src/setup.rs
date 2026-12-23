@@ -13,53 +13,18 @@ use crate::{
     ui,
 };
 
-/// C++ 라이브러리와 header의 저장소. `third_party`의 같은 이름의 폴더에 받는다.
-struct Source {
-    name: &'static str,
-    owner: &'static str,
-    tag: &'static str,
-    /// 검증한 commit. tag가 다른 commit으로 옮겨졌으면 빌드하지 않는다.
-    commit: &'static str,
-}
-
-const TRANSCRIBE: Source = Source {
-    name: "transcribe.cpp",
-    owner: "handy-computer",
-    tag: "v0.6.0",
-    commit: "fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
-};
-
-/// GPU 백엔드를 컴파일하는 데 쓰는 header. NDK에는 Vulkan C header만 있고 `vulkan.hpp`와 OpenCL header가 없다.
-const HEADERS: [Source; 3] = [
-    Source {
-        name: "Vulkan-Headers",
-        owner: "KhronosGroup",
-        tag: "vulkan-sdk-1.4.370.0",
-        commit: "ca4ece43971296ea761ab4d80425b2bdc142db71",
-    },
-    Source {
-        name: "SPIRV-Headers",
-        owner: "KhronosGroup",
-        tag: "vulkan-sdk-1.4.370.0",
-        commit: "fb1379425b16e58dcbdda7be0f8604a7f5cdce78",
-    },
-    Source {
-        name: "OpenCL-Headers",
-        owner: "KhronosGroup",
-        tag: "v2026.05.29",
-        commit: "6fe718c31a45fe25151362a72ef041c3a1047cbd",
-    },
-];
+/// 모델을 실행하는 C++ 라이브러리. `third_party/transcribe.cpp`에 받는다.
+const TRANSCRIBE: &str = "transcribe.cpp";
+const TRANSCRIBE_URL: &str = "https://github.com/handy-computer/transcribe.cpp";
+const TRANSCRIBE_TAG: &str = "v0.6.0";
+/// 검증한 commit. tag가 다른 commit으로 옮겨졌으면 빌드하지 않는다.
+const TRANSCRIBE_COMMIT: &str = "fcdf11ce393741db1bf7a84c9d3b6d74c6684866";
 
 const TAURI_CLI: &str = "2.13.1";
 
 /// `with_sdk`면 Android SDK도 `.toolchain/android-sdk`에 설치한다.
 pub fn setup(with_sdk: bool) -> Result<()> {
-    clone(&TRANSCRIBE)?;
-    apply_patches()?;
-    for source in &HEADERS {
-        clone(source)?;
-    }
+    transcribe()?;
     qairt::headers()?;
     libclang()?;
     tauri_cli()?;
@@ -84,24 +49,18 @@ fn git(dir: &Path) -> Command {
     command
 }
 
-fn clone(source: &Source) -> Result<()> {
-    let Source { name, owner, tag, commit } = source;
-    let dir = root().join("third_party").join(name);
-    if !dir.exists() {
-        let url = format!("https://github.com/{owner}/{name}");
+/// 소스를 받고 `patches/transcribe.cpp`의 수정을 번호 순서로 적용한다.
+fn transcribe() -> Result<()> {
+    let source = root().join("third_party").join(TRANSCRIBE);
+    if !source.exists() {
         let quiet = ["-c", "advice.detachedHead=false"];
-        run(Command::new("git").args(quiet).args(["clone", "--depth", "1", "--branch", tag, &url]).arg(&dir))?;
+        let clone = ["clone", "--depth", "1", "--branch", TRANSCRIBE_TAG, TRANSCRIBE_URL];
+        run(Command::new("git").args(quiet).args(clone).arg(&source))?;
     }
-    let head = output(git(&dir).args(["rev-parse", "HEAD"]))?;
-    ensure!(head.trim() == *commit, "{name} is not at the verified commit: {}", head.trim());
-    println!("{name} {tag}: ready");
-    Ok(())
-}
+    let head = output(git(&source).args(["rev-parse", "HEAD"]))?;
+    ensure!(head.trim() == TRANSCRIBE_COMMIT, "{TRANSCRIBE} is not at the verified commit: {}", head.trim());
 
-/// `patches/transcribe.cpp`의 수정을 번호 순서로 적용한다.
-fn apply_patches() -> Result<()> {
-    let source = root().join("third_party").join(TRANSCRIBE.name);
-    let patches = files(&root().join("patches").join(TRANSCRIBE.name))?;
+    let patches = files(&root().join("patches").join(TRANSCRIBE))?;
     // 되돌릴 수 있는 마지막 patch까지 이미 적용돼 있다. 그 앞의 patch는 뒤의 patch에 가려 되돌릴 수 없을 수 있다.
     let applied = patches.iter().rposition(|patch| {
         let check = git(&source).args(["apply", "--reverse", "--check"]).arg(patch).output();
@@ -110,7 +69,7 @@ fn apply_patches() -> Result<()> {
     for patch in &patches[applied.map_or(0, |i| i + 1)..] {
         run(git(&source).arg("apply").arg(patch))?;
     }
-    println!("{}: {} patches applied", TRANSCRIBE.name, patches.len());
+    println!("{TRANSCRIBE} {TRANSCRIBE_TAG}: ready, {} patches applied", patches.len());
     Ok(())
 }
 

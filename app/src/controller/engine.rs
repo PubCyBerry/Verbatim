@@ -1,16 +1,14 @@
-//! 연산 장치를 확인하고 모델을 열고 닫는다. 모두 모델을 맡은 스레드에서 실행한다.
+//! NPU를 찾고 모델을 열고 닫는다. 모두 모델을 맡은 스레드에서 실행한다.
 
 use std::{
-    collections::BTreeMap,
-    env, fs,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Instant,
 };
 
 use verbatim_core::{
     catalog::{self, Model},
     check::DeviceCheck,
-    device::{self, Backend, CPU_ID, ComputeDevice},
+    device::Device,
     fmt,
     partial::Measured,
     settings::{Change, Settings},
@@ -63,105 +61,67 @@ impl FirstRun for Recorded {
 }
 
 impl Controller {
-    /// 연산 백엔드를 등록하고 쓸 수 있는 장치를 찾는다. 다른 네이티브 호출보다 먼저 해야 한다.
-    pub(super) fn init_backends(&self) {
-        // OpenCL 백엔드는 컴파일한 kernel을 이 폴더에 두고 다음 실행에서 다시 쓴다.
-        let kernels = self.dirs.cache.join("opencl-kernels");
-        let _ = fs::create_dir_all(&kernels);
-        // SAFETY: 이 변수를 읽는 코드는 아래의 runtime::init 안에서만 실행된다.
-        unsafe { env::set_var("GGML_OPENCL_KERNEL_CACHE_DIR", kernels) };
-
+    /// 런타임을 준비하고 NPU를 찾는다. 다른 네이티브 호출보다 먼저 해야 한다.
+    pub(super) fn init_runtime(&self) {
         self.recover();
-        let blocked = self.prefs.blocked();
-        self.prefs.enter(&DriverCall::ProbeGpu);
-        if let Err(e) = runtime::init(&blocked) {
-            error!("Verbatim", "backend init failed: {e}");
+        if let Err(e) = runtime::init() {
+            error!("Verbatim", "runtime init failed: {e}");
         }
-        let mut devices = runtime::gpus();
-        if !blocked.contains(&Backend::Npu) {
-            self.prefs.enter(&DriverCall::ProbeNpu);
+        let npu_blocked = self.prefs.npu_blocked();
+        let mut found = None;
+        if !npu_blocked {
+            self.prefs.enter(&DriverCall::Probe);
             match npu::init(&self.dirs.native_libs) {
-                Ok(device) => devices.push(device),
+                Ok(name) => found = Some(name.to_owned()),
                 Err(e) => info!("Verbatim", "no NPU: {e}"),
             }
+            self.prefs.exit();
         }
-        self.prefs.exit();
-        for device in &devices {
-            let megabytes = device.memory_bytes >> 20;
-            info!("Verbatim", "compute device: {} ({}), {megabytes} MB", device.id, device.description);
+        if let Some(name) = &found {
+            info!("Verbatim", "compute device: NPU ({name})");
         }
         self.view.update(|s| {
-            s.devices = devices;
-            s.blocked_backends = blocked;
+            (s.npu, s.npu_blocked) = (found, npu_blocked);
             s.runtime_version = runtime::version().to_owned();
         });
     }
 
-    /// 지난 실행이 GPU나 NPU의 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않게 한다.
+    /// 지난 실행이 NPU의 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않게 한다.
     fn recover(&self) {
         let Some(call) = self.prefs.take_unfinished() else { return };
         info!("Verbatim", "previous run ended during {call:?}");
-        let mut blocked = self.prefs.blocked();
         match call {
-            DriverCall::ProbeGpu => {
-                // 어느 백엔드에서 종료됐는지는 알 수 없으므로 나중에 추가한 OpenCL부터 막는다.
-                let next = [Backend::OpenCl, Backend::Vulkan].into_iter().find(|b| !blocked.contains(b));
-                blocked.extend(next);
-                self.prefs.set_blocked(&blocked);
-                let labels = device::labels(blocked.iter().filter(|b| Backend::GPUS.contains(b)));
-                self.view.notice(format!("GPU 장치를 확인하던 중 앱이 종료되어 {labels} 백엔드를 끕니다"));
+            DriverCall::Probe => {
+                self.prefs.block_npu(true);
+                self.view.notice("NPU를 찾던 중 앱이 종료되어 NPU를 쓰지 않습니다");
             }
-            DriverCall::ProbeNpu => {
-                blocked.push(Backend::Npu);
-                self.prefs.set_blocked(&blocked);
-                self.view.notice("NPU를 확인하던 중 앱이 종료되어 NPU를 끕니다");
-            }
-            DriverCall::Model { model, device } => {
-                let label = if device.starts_with(Backend::Npu.key()) { "NPU" } else { "GPU" };
-                self.prefs.save_check(&model, &device, DeviceCheck::failed("실행 중 앱이 종료됨"));
-                self.use_cpu();
-                self.view.notice(format!("{label}로 실행하던 중 앱이 종료되어 실행 장치를 CPU로 되돌렸습니다"));
+            DriverCall::Model(id) => {
+                let Some(model) = Model::by_id(&id) else { return };
+                self.save_check(model, DeviceCheck::failed("실행 중 앱이 종료됨"));
+                self.view.notice("NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다");
             }
         }
     }
 
-    /// 실행 장치 설정을 CPU로 바꿔 저장한다. 모델은 다시 열지 않는다.
-    fn use_cpu(&self) {
-        self.set_quietly(Change::Device(CPU_ID.to_owned()));
+    /// NPU를 막아 둔 상태를 푼다. NPU는 앱을 시작할 때 한 번만 찾으므로 앱을 다시 시작해야 적용된다.
+    pub(super) fn unblock_npu(&self) {
+        self.prefs.block_npu(false);
+        self.view.update(|s| s.npu_blocked = false);
+        self.view.notice("앱을 다시 시작하면 NPU를 다시 찾습니다");
     }
 
-    fn set_quietly(&self, change: Change) {
-        let settings = self.view.update(|s| {
-            s.settings.apply(change);
-            s.settings.clone()
-        });
-        self.prefs.save_settings(&settings);
-    }
-
-    /// 백엔드를 막아 둔 상태를 푼다. 백엔드는 프로세스에서 한 번만 등록되므로 앱을 다시 시작해야 적용된다.
-    pub(super) fn unblock_devices(&self) {
-        self.prefs.set_blocked(&[]);
-        self.view.update(|s| s.blocked_backends.clear());
-        self.view.notice("앱을 다시 시작하면 실행 장치를 다시 확인합니다");
-    }
-
-    /// 저장해 둔 확인 결과를 지운다. 그 장치를 쓰도록 설정돼 있으면 모델을 다시 열면서 다시 확인한다.
-    pub(super) fn recheck(&self, device: &str) {
-        let settings = self.view.settings();
-        self.forget_check(settings.model, device);
-        if settings.device == device {
+    /// 저장해 둔 확인 결과를 지운다. 지금 고른 모델이면 다시 열면서 확인한다.
+    pub fn recheck_npu(&self, model: Model) {
+        self.prefs.remove_check(model);
+        self.view.update(|s| self.refresh_models(s));
+        if self.view.settings().model == model {
             self.reload();
         }
     }
 
-    /// 모델과 장치에 저장해 둔 확인 결과를 지운다.
-    pub fn forget_check(&self, model: Model, device: &str) {
-        self.prefs.remove_check(model, device);
-        self.view.update(|s| s.device_checks = self.device_checks(s.settings.model, &s.devices));
-    }
-
-    fn device_checks(&self, model: Model, devices: &[ComputeDevice]) -> BTreeMap<String, DeviceCheck> {
-        devices.iter().filter_map(|d| Some((d.id.clone(), self.prefs.check(model, &d.id)?))).collect()
+    fn save_check(&self, model: Model, check: DeviceCheck) {
+        self.prefs.save_check(model.id, check);
+        self.view.update(|s| self.refresh_models(s));
     }
 
     /// 지금 설정의 모델을 연다. 열려 있던 모델은 먼저 닫는다.
@@ -171,29 +131,19 @@ impl Controller {
             return self.view.update(|s| s.engine = state::Engine::NoModel);
         };
         let model = settings.model;
-        let chosen = self.view.update(|s| {
+        let cpu_only = self.cpu_only.load(Ordering::Relaxed);
+        let on_npu = self.view.update(|s| {
             s.engine = state::Engine::Loading { model, checking: false };
-            s.device_checks = self.device_checks(model, &s.devices);
-            s.devices.iter().find(|d| d.id == settings.device).cloned()
+            !cpu_only && s.npu.is_some() && s.model(model).fits_npu()
         });
-        // 목록에 없는 장치(GPU를 꺼 둔 상태 등)가 설정에 남아 있으면 CPU로 연다.
-        if chosen.is_none() && settings.device != CPU_ID {
-            self.use_cpu();
-        }
-        let mut notice = chosen.as_ref().and_then(|device| self.obstacle(model, device));
-        let device = chosen.filter(|_| notice.is_none());
-        let opened = self
-            .open_model(&settings, device.as_ref(), &mut notice)
-            .and_then(|(asr, load_ms)| self.equip(asr, load_ms, &settings));
-        if let Some(text) = notice {
-            self.view.notice(text);
-        }
+        let opened = self.open_model(&settings, on_npu).and_then(|(asr, load_ms)| self.equip(asr, load_ms, &settings));
         match opened {
             Ok((engine, ready)) => {
                 info!(
                     "Verbatim",
-                    "engine ready: {}, threads={}, load={}ms, rss={}MB",
+                    "engine ready: {} / {}, threads={}, load={}ms, rss={}MB",
                     ready.description,
+                    ready.device.label(),
                     ready.threads,
                     ready.load_ms,
                     platform::rss_bytes() >> 20
@@ -201,7 +151,6 @@ impl Controller {
                 *self.engine.write().unwrap() = Some(engine);
                 self.view.update(|s| {
                     s.engine = state::Engine::Ready(ready);
-                    s.device_checks = self.device_checks(model, &s.devices);
                     // 가중치는 처음 전사할 때 메모리에 올라오므로 그 전의 값은 보여 주지 않는다.
                     s.memory_bytes = 0;
                     (s.total_audio_ms, s.total_wall_ms) = (0, 0);
@@ -218,93 +167,72 @@ impl Controller {
     fn installed_choice(&self) -> Option<Settings> {
         if !self.files.installed(self.view.settings().model) {
             let other = catalog::ALL.into_iter().find(|&model| self.files.installed(model))?;
-            self.set_quietly(Change::Model(other));
+            let settings = self.view.update(|s| {
+                s.settings.apply(Change::Model(other));
+                s.settings.clone()
+            });
+            self.prefs.save_settings(&settings);
         }
         Some(self.view.settings())
     }
 
-    /// `device`에서 이 모델을 실행할 수 없는 이유. 장치 설정은 그대로 두고 이 모델만 CPU로 연다.
-    fn obstacle(&self, model: Model, device: &ComputeDevice) -> Option<String> {
-        if self.prefs.check(model, &device.id).is_some_and(|check| !check.passed()) {
-            return Some(format!("{} 검증에 실패한 모델이라 CPU로 열었습니다", device.backend.label()));
+    /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU로 열지 못하거나 결과가 틀리면 그 사실을 저장하고 CPU로 연다.
+    fn open_model(&'static self, settings: &Settings, on_npu: bool) -> Result<(Asr, u64), String> {
+        let model = settings.model;
+        let mut started = Instant::now();
+        files::preload(&self.files.path(model)).map_err(|e| e.to_string())?;
+        if on_npu {
+            match self.open_on_npu(model, settings.threads) {
+                Ok(mut asr) => {
+                    let load_ms = millis(started);
+                    if self.verify(model, &mut asr) {
+                        return Ok((asr, load_ms));
+                    }
+                    self.view.notice("NPU가 올바른 결과를 내지 못해 CPU로 열었습니다");
+                }
+                Err(e) => {
+                    error!("Verbatim", "could not load on the NPU, falling back to CPU: {e}");
+                    self.save_check(model, DeviceCheck::failed("모델을 열지 못함"));
+                    self.view.notice("NPU로 모델을 열지 못해 CPU로 열었습니다");
+                }
+            }
+            started = Instant::now();
         }
-        if !device.is_npu() {
-            return None;
-        }
-        match model.npu {
-            None => Some("NPU 실행을 지원하지 않는 모델이라 CPU로 열었습니다".to_owned()),
-            Some(npu) if self.files.npu_installed(npu) => None,
-            Some(_) => Some("NPU용 encoder 파일이 없어 CPU로 열었습니다".to_owned()),
-        }
+        let asr = Asr::open(&self.files.path(model), settings.threads, Placement::Cpu)?;
+        Ok((asr, millis(started)))
     }
 
-    /// 모델을 `device`에 열고 여는 데 걸린 시간(ms)도 돌려준다. 열지 못하거나 결과가 틀리면 CPU로 열고 `notice`에
-    /// 이유를 적는다.
-    fn open_model(
-        &'static self,
-        settings: &Settings,
-        device: Option<&ComputeDevice>,
-        notice: &mut Option<String>,
-    ) -> Result<(Asr, u64), String> {
-        let model = settings.model;
-        let path = self.files.path(model);
-        let open_on_cpu = || Asr::open(&path, settings.threads, Placement::Cpu);
-        let started = Instant::now();
-        files::preload(&path).map_err(|e| e.to_string())?;
-        let Some(device) = device else { return Ok((open_on_cpu()?, millis(started))) };
-        let label = device.backend.label();
-        let mut asr = match self.open_on(device, model, settings.threads) {
-            Ok(asr) => asr,
-            Err(e) => {
-                error!("Verbatim", "could not load on {}, falling back to CPU: {e}", device.id);
-                self.use_cpu();
-                *notice = Some(format!("{label}로 모델을 열지 못해 CPU로 열었습니다"));
-                return Ok((open_on_cpu()?, millis(started)));
-            }
-        };
-        let load_ms = millis(started);
-        if !asr.accelerated() || self.prefs.check(model, &device.id).is_some() {
-            return Ok((asr, load_ms));
-        }
+    /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
+    fn open_on_npu(&'static self, model: Model, threads: usize) -> Result<Asr, String> {
+        let npu = model.npu.ok_or("no NPU encoder for this model")?;
+        let recorded = Recorded { prefs: &self.prefs, call: DriverCall::Model(model.id.to_owned()) };
+        recorded.enter();
+        let opened = Asr::open(&self.files.path(model), threads, Placement::Npu(&self.files.npu_dir(npu)));
+        recorded.exit();
+        let mut asr = opened?;
+        asr.first_run = Some(Box::new(recorded));
+        Ok(asr)
+    }
 
+    /// NPU로 연 모델이 올바른 결과를 내는지 확인한다. 통과한 적이 있으면 다시 확인하지 않는다.
+    fn verify(&self, model: Model, asr: &mut Asr) -> bool {
+        if self.prefs.check(model).is_some_and(|check| check.passed()) {
+            return true;
+        }
         self.view.update(|s| s.engine = state::Engine::Loading { model, checking: true });
-        let check = check::run(&mut asr);
+        let check = check::run(asr);
         info!(
             "Verbatim",
-            "device check: model={} device={} passed={} audio={:.2}s wall={:.2}s {}",
+            "device check: model={} device=npu passed={} audio={:.2}s wall={:.2}s {}",
             model.id,
-            device.id,
             check.passed(),
             fmt::secs(check.audio_ms),
             fmt::secs(check.wall_ms),
             check.failure.as_deref().unwrap_or_default()
         );
         let passed = check.passed();
-        self.prefs.save_check(model.id, &device.id, check);
-        if passed {
-            return Ok((asr, load_ms));
-        }
-        drop(asr);
-        *notice = Some(format!("{label}가 올바른 결과를 내지 못해 CPU로 열었습니다"));
-        let started = Instant::now();
-        Ok((open_on_cpu()?, millis(started)))
-    }
-
-    /// 모델을 GPU에 올리거나, encoder를 NPU에서 실행하도록 연다.
-    /// 드라이버 안에서 앱이 죽는 경우는 다음 실행의 [`recover`](Self::recover)가 처리한다.
-    fn open_on(&'static self, device: &ComputeDevice, model: Model, threads: usize) -> Result<Asr, String> {
-        let npu_dir = model.npu.filter(|_| device.is_npu()).map(|npu| self.files.npu_dir(npu));
-        let placement = npu_dir.as_deref().map_or(Placement::Gpu(&device.name), Placement::Npu);
-        let recorded = Recorded {
-            prefs: &self.prefs,
-            call: DriverCall::Model { model: model.id.to_owned(), device: device.id.clone() },
-        };
-        recorded.enter();
-        let opened = Asr::open(&self.files.path(model), threads, placement);
-        recorded.exit();
-        let mut asr = opened?;
-        asr.first_run = Some(Box::new(recorded));
-        Ok(asr)
+        self.save_check(model, check);
+        passed
     }
 
     /// 연 모델에 VAD, 전사 스레드, 정렬 모델을 붙인다.
@@ -313,9 +241,7 @@ impl Controller {
         let vad = files::install_vad(&self.dirs.files).map_err(|e| e.to_string())?;
         let vad = Mutex::new(Vad::open(&vad)?);
         let aligner = self.open_aligner(settings, asr.supports_words);
-        // 런타임은 GPU를 장치 이름("Vulkan0")으로 알려 준다.
-        let gpu = self.view.read(|s| s.devices.iter().find(|d| d.name == asr.backend).map(|d| d.backend));
-        let backend = if asr.on_npu() { Backend::Npu } else { gpu.unwrap_or(Backend::Cpu) };
+        let device = if asr.on_npu() { Device::Npu } else { Device::Cpu };
         let words = match &aligner {
             _ if !settings.word_timestamps => WordSource::Off,
             _ if asr.supports_words => WordSource::Model,
@@ -325,7 +251,7 @@ impl Controller {
         let ready = Ready {
             model,
             description: asr.description.clone(),
-            backend,
+            device,
             load_ms,
             threads: settings.threads,
             supports_style: asr.supports_style,
@@ -340,10 +266,10 @@ impl Controller {
             model.fixed_cost,
             move |event| self.on_asr(event),
         );
-        // 걸리는 시간이 고정된 모델은 장치를 확인할 때 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
+        // 걸리는 시간이 고정된 모델은 NPU를 확인할 때 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
         if model.fixed_cost
-            && backend != Backend::Cpu
-            && let Some(check) = self.prefs.check(model, &settings.device).filter(DeviceCheck::passed)
+            && device == Device::Npu
+            && let Some(check) = self.prefs.check(model)
         {
             worker.seed(Measured { audio_ms: check.audio_ms, wall_ms: check.wall_ms });
         }

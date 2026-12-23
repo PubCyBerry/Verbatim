@@ -28,7 +28,7 @@ pub fn dirs() -> Dirs {
     let root = PathBuf::from("target/app-data");
     let files = root.join("files");
     fs::create_dir_all(&files).expect("the target folder is writable");
-    Dirs { files, cache: root.join("cache"), external: root.clone(), models: "models".into(), native_libs: root }
+    Dirs { files, external: root.clone(), models: "models".into(), native_libs: root }
 }
 
 pub fn cores() -> usize {

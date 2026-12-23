@@ -8,10 +8,9 @@ use std::{fmt::Display, fs, path::Path, sync::Mutex, thread, time::Instant};
 use verbatim_core::{
     audio::decode_wav,
     autotest::{self, Dictation, Extras, Request, Run},
-    device::CPU_ID,
+    device::Device,
     fmt,
     sample::Sample,
-    settings::Change,
     speaker,
     state::{Ready, Segment, SegmentState, WordSource},
     text,
@@ -49,11 +48,12 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     controller.with_worker(|worker| worker.set_skip_slow_partials(run.partial_budget));
     let state = controller.view.read(Clone::clone);
     let settings = &state.settings;
-    if let Some(check) = state.device_checks.get(&settings.device) {
+    if ready.device == Device::Npu
+        && let Some(check) = state.model(ready.model).npu.as_ref().and_then(|npu| npu.check.as_ref())
+    {
         info!(
             "Verbatim",
-            "AUTOTEST_DEVICE_CHECK device={} passed={} rtf={:.2} {}",
-            settings.device,
+            "AUTOTEST_DEVICE_CHECK device=npu passed={} rtf={:.2} {}",
             check.passed(),
             check.rtf(),
             check.failure.as_deref().unwrap_or_default()
@@ -67,7 +67,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         run.sample,
         replay.realtime,
         ready.model.title(),
-        ready.backend.label(),
+        ready.device.label(),
         ready.threads,
         settings.language_key(),
         settings.clean,
@@ -145,23 +145,18 @@ fn report(segment: &Segment) {
 fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, String> {
     controller.stop();
     controller.view.wait(|s, _| !s.recording);
-    // 장치 목록을 읽을 때까지 기다린다.
+    // NPU를 찾을 때까지 기다린다.
     controller.settle();
-    let devices = controller.view.read(|s| s.devices.clone());
     let device = match request.device.as_deref() {
         None => None,
-        Some(CPU_ID) => Some(CPU_ID.to_owned()),
-        Some(key) => {
-            let found = devices.iter().find(|d| d.matches(key)).map(|d| d.id.clone());
-            let known: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
-            Some(found.ok_or_else(|| format!("unknown device '{key}' ({})", known.join(", ")))?)
-        }
+        Some(key) => Some(Device::from_key(key).ok_or_else(|| format!("unknown device '{key}' (cpu, npu)"))?),
     };
-    controller.change(request.changes.iter().cloned().chain(device.map(Change::Device)));
+    if device == Some(Device::Npu) && controller.view.read(|s| s.npu.is_none()) {
+        return Err("this device has no NPU".to_owned());
+    }
+    controller.reopen_with(request.changes.iter().cloned(), device == Some(Device::Cpu));
     if request.recheck {
-        let settings = controller.view.settings();
-        controller.forget_check(settings.model, &settings.device);
-        controller.reload();
+        controller.recheck_npu(controller.view.settings().model);
     }
     controller.settle();
     controller.view.read(|s| s.ready().cloned().ok_or_else(|| format!("engine not ready: {:?}", s.engine)))
@@ -198,6 +193,7 @@ mod tests {
     use verbatim_core::{
         catalog::{self, Model},
         ipc::Command,
+        settings::Change,
         state::Engine,
     };
 
@@ -229,7 +225,6 @@ mod tests {
         let folder = |name: &str| temp.path().join(name);
         let dirs = Dirs {
             files: folder("files"),
-            cache: folder("cache"),
             external: folder("external"),
             models: folder("models"),
             native_libs: folder("libs"),

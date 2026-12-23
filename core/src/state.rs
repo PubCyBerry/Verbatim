@@ -1,13 +1,11 @@
 //! 화면이 보여 주는 상태.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{self, Model},
     check::DeviceCheck,
-    device::{Backend, ComputeDevice},
+    device::Device,
     fmt,
     settings::Settings,
     speaker::{SpeakerTurn, Word},
@@ -70,7 +68,7 @@ pub enum Engine {
     /// 기기에 받은 모델이 없음.
     #[default]
     NoModel,
-    /// `checking`은 GPU나 NPU가 올바른 결과를 내는지 확인하는 중인지 여부.
+    /// `checking`은 NPU가 올바른 결과를 내는지 확인하는 중인지 여부.
     Loading {
         model: Model,
         checking: bool,
@@ -83,10 +81,9 @@ pub enum Engine {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ready {
     pub model: Model,
-    /// 런타임이 보고한 모델 구조, 이름, 연산 장치.
+    /// 런타임이 보고한 모델 구조와 이름.
     pub description: String,
-    /// 모델을 실행하는 백엔드. encoder만 NPU가 실행하는 모델도 NPU로 적는다.
-    pub backend: Backend,
+    pub device: Device,
     pub load_ms: u64,
     pub threads: usize,
     /// clean과 verbatim 모드를 고를 수 있는 모델인지 여부.
@@ -130,13 +127,27 @@ pub struct FileState {
 pub struct ModelState {
     pub model: Model,
     pub file: FileState,
-    /// NPU용 encoder. 모델이 NPU 실행을 지원하지 않으면 `None`.
-    pub npu: Option<FileState>,
+    /// 모델이 NPU 실행을 지원하지 않으면 `None`.
+    pub npu: Option<NpuState>,
+}
+
+/// 모델을 NPU에서 실행하는 데 필요한 것의 상태.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpuState {
+    /// NPU용 encoder 파일.
+    pub file: FileState,
+    /// NPU가 이 모델을 올바르게 실행하는지 확인한 결과. 아직 확인하지 않았으면 `None`.
+    pub check: Option<DeviceCheck>,
 }
 
 impl ModelState {
     pub fn new(model: Model) -> Self {
-        Self { model, file: FileState::default(), npu: model.npu.map(|_| FileState::default()) }
+        Self { model, file: FileState::default(), npu: model.npu.map(|_| NpuState::default()) }
+    }
+
+    /// 파일이 있고 확인에 실패하지 않아 NPU로 열 수 있는지 여부.
+    pub fn fits_npu(&self) -> bool {
+        self.npu.as_ref().is_some_and(|npu| npu.file.installed && npu.check.as_ref().is_none_or(DeviceCheck::passed))
     }
 }
 
@@ -150,12 +161,10 @@ pub struct State {
     /// 전사 모델과 화자 구분 모델의 파일 상태.
     pub models: Vec<ModelState>,
     pub models_dir: String,
-    /// 모델을 실행할 수 있는 GPU 장치와 NPU.
-    pub devices: Vec<ComputeDevice>,
-    /// 장치를 확인하던 중 앱이 종료된 적이 있어 쓰지 않는 백엔드.
-    pub blocked_backends: Vec<Backend>,
-    /// 지금 고른 모델을 각 장치가 올바르게 실행하는지 확인한 결과. key는 장치의 id.
-    pub device_checks: BTreeMap<String, DeviceCheck>,
+    /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
+    pub npu: Option<String>,
+    /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
+    pub npu_blocked: bool,
     pub recording: bool,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
@@ -179,9 +188,8 @@ impl State {
             engine: Engine::NoModel,
             models: catalog::ALL.iter().chain([&catalog::DIARIZER]).map(|&model| ModelState::new(model)).collect(),
             models_dir: String::new(),
-            devices: Vec::new(),
-            blocked_backends: Vec::new(),
-            device_checks: BTreeMap::new(),
+            npu: None,
+            npu_blocked: false,
             recording: false,
             replaying: false,
             benchmarking: false,
@@ -222,9 +230,20 @@ mod tests {
     fn the_state_lists_every_model_and_survives_a_round_trip() {
         let mut state = State::new(Settings::default());
         assert_eq!(state.models.len(), 8);
-        state.models[6].npu.as_mut().unwrap().transfer = Some(Transfer::default());
+        state.models[6].npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
         state.engine = Engine::Loading { model: catalog::ALIGNER, checking: true };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
+    }
+    #[test]
+    fn a_model_runs_on_the_npu_unless_its_check_failed() {
+        let mut model = ModelState::new(catalog::DEFAULT);
+        assert!(!model.fits_npu());
+        let npu = model.npu.as_mut().unwrap();
+        npu.file.installed = true;
+        assert!(model.fits_npu());
+        model.npu.as_mut().unwrap().check = Some(DeviceCheck::failed("wrong"));
+        assert!(!model.fits_npu());
+        assert!(!ModelState::new(catalog::DIARIZER).fits_npu());
     }
 }

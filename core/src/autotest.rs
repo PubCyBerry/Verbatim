@@ -5,7 +5,7 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef gainDb -30] [--ef noiseDb -75] [--ez autoGain true] [--ef vadThreshold 0.4] \
-//!     [--ei stereoDelay 5] [--es device cpu|vulkan|opencl|npu] [--ez words true] [--ez keep true] \
+//!     [--ei stereoDelay 5] [--es device cpu|npu] [--ez words true] [--ez keep true] \
 //!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true]
 //! adb shell am start -n dev.verbatim.demo/.MainActivity --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
@@ -30,9 +30,9 @@ pub type Extras = HashMap<String, Extra>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub run: Run,
-    /// 실행 장치. "cpu", 장치의 id, 또는 백엔드 이름("vulkan", "opencl", "npu"). `None`이면 설정을 그대로 쓴다.
+    /// 실행 장치의 이름([`Device::key`](crate::device::Device::key)). `None`이면 NPU를 우선으로 쓴다.
     pub device: Option<String>,
-    /// 이 모델과 실행 장치에 저장해 둔 확인 결과를 지우고 다시 확인한다.
+    /// NPU가 이 모델을 올바르게 실행하는지 저장해 둔 확인 결과를 지우고 다시 확인한다.
     pub recheck: bool,
     pub changes: Vec<Change>,
 }

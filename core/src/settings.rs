@@ -4,7 +4,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     catalog::{self, Model},
-    device::CPU_ID,
     vad::VadConfig,
 };
 
@@ -29,8 +28,6 @@ pub struct Settings {
     pub word_timestamps: bool,
     /// 확정된 구간에서 누가 말했는지도 구할지 여부. 화자 구분 모델이 기기에 있어야 동작한다.
     pub diarize: bool,
-    /// 모델을 올릴 장치. [`CPU_ID`] 또는 [`ComputeDevice::id`](crate::device::ComputeDevice::id).
-    pub device: String,
     /// CPU 스레드 수. 아직 정하지 않았으면 0이고 [`fit_threads`](Self::fit_threads)가 채운다.
     pub threads: usize,
     /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
@@ -50,7 +47,6 @@ impl Default for Settings {
             stereo: false,
             word_timestamps: true,
             diarize: false,
-            device: CPU_ID.to_owned(),
             threads: 0,
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             min_silence_ms: 600,
@@ -70,7 +66,6 @@ pub enum Change {
     Stereo(bool),
     WordTimestamps(bool),
     Diarize(bool),
-    Device(String),
     Threads(usize),
     VadThreshold(f32),
     MinSilenceMs(u32),
@@ -87,7 +82,6 @@ impl Settings {
             Change::Stereo(v) => self.stereo = v,
             Change::WordTimestamps(v) => self.word_timestamps = v,
             Change::Diarize(v) => self.diarize = v,
-            Change::Device(v) => self.device = v,
             Change::Threads(v) => self.threads = v,
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
@@ -136,7 +130,6 @@ impl Settings {
             stereo: flag("stereo", d.stereo),
             word_timestamps: flag("word_timestamps", d.word_timestamps),
             diarize: flag("diarize", d.diarize),
-            device: get("device").map_or(d.device, str::to_owned),
             threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
@@ -192,7 +185,6 @@ mod tests {
     fn settings_survive_a_round_trip_and_missing_or_unknown_fields() {
         let mut settings = Settings { threads: 6, language: None, ..Settings::default() };
         settings.apply(Change::Model(catalog::ALIGNER));
-        settings.apply(Change::Device("npu:QNN".to_owned()));
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
 
@@ -221,7 +213,6 @@ mod tests {
                 language: None,
                 clean: false,
                 diarize: true,
-                device: "npu:QNN".to_owned(),
                 threads: 8,
                 vad_threshold: 0.5,
                 min_silence_ms: 900,

@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn a_slow_model_skips_them() {
-        // RTF 2.2: 깨진 GPU 결과가 나오던 상태
+        // RTF 2.2
         assert!(!fits(false, measured(3300, 7300), 2000));
     }
 
@@ -68,8 +68,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_cost_model_seeded_with_the_gpu_check_time_runs_from_the_first_segment() {
-        // GPU 결과 검증: 음성 5.4초를 0.5초에 전사
+    fn a_fixed_cost_model_seeded_with_the_npu_check_time_runs_from_the_first_segment() {
+        // NPU 결과 검증: 음성 5.4초를 0.5초에 전사
         assert!(fits(true, measured(5400, 500), 800));
         // 검증이 3초 걸린 장치에서는 음성이 6초를 넘은 뒤부터 낸다.
         assert!(!fits(true, measured(5400, 3000), 4000));

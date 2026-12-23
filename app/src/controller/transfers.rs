@@ -41,7 +41,7 @@ impl Item {
             Self::Model(model) => state.model_mut(model).file.transfer = transfer,
             Self::Npu(npu) => {
                 for entry in state.models.iter_mut().filter(|m| m.model.npu == Some(npu)) {
-                    entry.npu.get_or_insert_default().transfer = transfer;
+                    entry.npu.get_or_insert_default().file.transfer = transfer;
                 }
             }
         }
@@ -49,13 +49,16 @@ impl Item {
 }
 
 impl Controller {
-    /// 기기에 있는 파일을 다시 확인한다. 받는 작업의 진행 상황은 그대로 둔다.
-    pub(super) fn refresh_files(&self, state: &mut State) {
+    /// 모델마다 기기에 있는 파일과 NPU 확인 결과를 다시 읽는다. 받는 작업의 진행 상황은 그대로 둔다.
+    pub(super) fn refresh_models(&self, state: &mut State) {
         for entry in &mut state.models {
             let transfer = entry.file.transfer;
             entry.file = FileState { transfer, ..self.files.state(entry.model) };
-            let transfer = entry.npu.and_then(|npu| npu.transfer);
-            entry.npu = entry.model.npu.map(|npu| FileState { transfer, ..self.files.npu_state(npu) });
+            if let (Some(npu), Some(state)) = (entry.model.npu, &mut entry.npu) {
+                let transfer = state.file.transfer;
+                state.file = FileState { transfer, ..self.files.npu_state(npu) };
+                state.check = self.prefs.check(entry.model);
+            }
         }
     }
 
@@ -118,9 +121,12 @@ impl Controller {
                 Item::Npu(npu) => self.files.download_npu(npu, &watch),
             };
             self.transfers.lock().unwrap().remove(item.key());
+            if let Item::Npu(npu) = item {
+                self.forget_checks(npu);
+            }
             self.view.update(|s| {
                 item.show(s, None);
-                self.refresh_files(s);
+                self.refresh_models(s);
             });
             match result {
                 Ok(()) => self.on_received(item),
@@ -156,12 +162,9 @@ impl Controller {
         }
     }
 
-    /// 지금 설정이 이 파일로 NPU를 쓰는 구성인지 여부.
+    /// 지금 고른 모델이 이 파일로 NPU를 쓰는지 여부.
     fn uses_npu(&self, npu: &NpuSpec) -> bool {
-        self.view.read(|s| {
-            let on_npu = s.devices.iter().any(|d| d.is_npu() && d.id == s.settings.device);
-            on_npu && s.settings.model.npu == Some(npu)
-        })
+        self.view.read(|s| s.npu.is_some() && s.settings.model.npu == Some(npu))
     }
 
     /// 열려 있는 파일은 닫은 뒤에 지운다.
@@ -169,7 +172,7 @@ impl Controller {
         if model.is_diarizer() {
             self.close_labeler();
             self.files.delete(model);
-            return self.view.update(|s| self.refresh_files(s));
+            return self.view.update(|s| self.refresh_models(s));
         }
         let aligning = self.engine.read().unwrap().as_ref().is_some_and(|e| e.aligner.is_some());
         let in_use = self.view.settings().model == model || (model == catalog::ALIGNER && aligning);
@@ -178,7 +181,18 @@ impl Controller {
 
     pub(super) fn delete_npu(&'static self, model: Model) {
         let Some(npu) = model.npu else { return };
-        self.delete_and_reopen(self.uses_npu(npu), || self.files.delete_npu(npu));
+        self.delete_and_reopen(self.uses_npu(npu), || {
+            self.files.delete_npu(npu);
+            self.forget_checks(npu);
+        });
+    }
+
+    /// 파일이 바뀌면 그 파일로 확인한 결과도 쓸 수 없다.
+    fn forget_checks(&self, npu: &NpuSpec) {
+        catalog::ALL
+            .into_iter()
+            .filter(|model| model.npu == Some(npu))
+            .for_each(|model| self.prefs.remove_check(model));
     }
 
     fn delete_and_reopen(&'static self, in_use: bool, delete: impl FnOnce()) {
@@ -186,7 +200,7 @@ impl Controller {
             self.close_engine();
         }
         delete();
-        self.view.update(|s| self.refresh_files(s));
+        self.view.update(|s| self.refresh_models(s));
         if in_use {
             self.open_engine();
         }

@@ -1,7 +1,7 @@
-//! GPU 장치나 NPU가 어떤 모델을 올바르게 실행하는지 확인하는 기준.
+//! NPU가 모델을 올바르게 실행하는지 확인하는 기준.
 //!
-//! 드라이버에 따라 연산 결과가 틀리거나 실행 도중 오류가 날 수 있다. 그런 장치에서는 전사 결과가
-//! 깨진 글로 나오므로, 모델을 그 장치로 연 직후 내용을 아는 음성을 전사해 보고 기준 글과 비교한다.
+//! 드라이버에 따라 연산 결과가 틀리거나 실행 도중 오류가 날 수 있다. 그러면 전사 결과가 깨진 글로 나오므로,
+//! 모델을 NPU로 연 직후 내용을 아는 음성을 전사해 보고 기준 글과 비교한다.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +19,8 @@ pub struct Clip {
     pub reference: &'static str,
 }
 
-/// 확인에 쓰는 음성. 내용이 다른 음성 두 개를 이어서 전사한다. 첫 실행은 맞고 그 뒤로는 첫 실행의
-/// 결과를 다시 내는 장치(Galaxy S25의 Vulkan으로 연 Whisper)가 있어서 음성 하나로는 걸러지지 않는다.
+/// 확인에 쓰는 음성. 내용이 다른 음성 두 개를 이어서 전사한다. 드라이버가 첫 실행의 결과를 되풀이해 내면 음성
+/// 하나로는 걸러지지 않는다.
 pub const CLIPS: [Clip; 2] = [
     Clip {
         sample: Sample::Ko10,
@@ -48,7 +48,7 @@ pub const BENCH_CLIPS: [Clip; 2] = [
     },
 ];
 
-/// 장치 하나가 모델 하나를 올바르게 실행하는지 확인한 결과.
+/// NPU가 모델 하나를 올바르게 실행하는지 확인한 결과.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceCheck {
     /// 실패한 이유. 통과했으면 `None`.
@@ -125,8 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn garbage_from_a_broken_gpu_fails() {
-        // Galaxy S25의 Vulkan이 낸 결과
+    fn garbage_fails() {
         assert!(similarity("=== === === === === === === ===", FIRST) < PASS_SIMILARITY);
         assert!(similarity("", FIRST) < PASS_SIMILARITY);
     }
@@ -138,7 +137,6 @@ mod tests {
 
     #[test]
     fn the_first_result_repeated_for_the_second_clip_fails() {
-        // Galaxy S25의 Vulkan으로 연 Whisper가 두 번째 음성에 낸 결과
         let stale = "에어로 스미스는 투어 콘서트에 남아있는 공연들을 취소했다.";
         assert_eq!(mismatch(0, stale, FIRST), None);
         assert_eq!(mismatch(1, stale, SECOND).unwrap(), format!("2번째 전사 결과가 기준과 다름: \"{stale}\""));

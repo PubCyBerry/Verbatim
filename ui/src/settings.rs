@@ -3,10 +3,7 @@
 use leptos::prelude::*;
 use verbatim_core::{
     audio::{MAX_GAIN_DB, SAMPLE_RATE},
-    catalog,
-    check::DeviceCheck,
-    device::{self, CPU_ID},
-    fmt,
+    catalog, fmt,
     ipc::Command,
     partial,
     settings::Change,
@@ -31,8 +28,8 @@ pub fn SettingsSheet(open: RwSignal<bool>) -> impl IntoView {
             <Vad />
             <hr />
             <h3 class="title-medium">"추론"</h3>
-            <Devices />
             <Threads />
+            <NpuBlocked />
             <Versions />
         </Sheet>
     }
@@ -280,112 +277,17 @@ fn Slider(
     }
 }
 
-/// 모델을 실행할 장치를 고른다. CPU는 항상 있고, GPU와 NPU는 이 기기에서 찾은 것만 보인다.
+/// NPU를 찾던 중 앱이 종료된 적이 있을 때, 다시 찾게 하는 버튼과 함께 알린다.
 #[component]
-fn Devices() -> impl IntoView {
-    let store = store();
-    let devices = store.watch(|s| s.devices.clone());
-    let blocked = store.watch(|s| s.blocked_backends.clone());
-    let list = move || {
-        let option = |device: device::ComputeDevice| {
-            let npu = device.is_npu();
-            let detail = if npu {
-                format!("{}. 모델의 encoder를 NPU가 실행하고 나머지 연산은 CPU가 실행합니다.", device.description)
-            } else if device.memory_bytes > 0 {
-                format!("{}, 메모리 {}", device.description, fmt::bytes(device.memory_bytes))
-            } else {
-                device.description.clone()
-            };
-            let warning = store.watch(move |s| match s.model(s.settings.model).npu {
-                _ if !npu => None,
-                None => Some("지금 고른 모델은 NPU 실행을 지원하지 않아 CPU로 엽니다."),
-                Some(file) if !file.installed => {
-                    Some("지금 고른 모델의 NPU용 encoder 파일이 없어 CPU로 엽니다. 모델 목록에서 준비합니다.")
-                }
-                Some(_) => None,
-            });
-            let id = device.id.clone();
-            let check = store.watch(move |s| s.device_checks.get(&id).cloned());
-            view! { <DeviceOption id=device.id.clone() title=device.title() detail warning check /> }
-        };
-        devices.get().into_iter().map(option).collect_view()
-    };
-    let problem = move || {
-        if !blocked.with(Vec::is_empty) {
-            let labels = blocked.with(|blocked| device::labels(blocked));
-            Some(view! {
-                <div class="file body-small failed">
-                    <p>{format!("실행 장치를 확인하던 중 앱이 종료된 적이 있어 {labels} 백엔드를 쓰지 않습니다.")}</p>
-                    <TextButton text="다시 확인" on_press=|| bridge::send(Command::UnblockDevices) />
-                </div>
-            }
-            .into_any())
-        } else {
-            devices.with(Vec::is_empty).then(|| {
-                view! { <p class="body-small muted">"이 기기에서 쓸 수 있는 GPU 장치와 NPU를 찾지 못했습니다."</p> }
-                    .into_any()
-            })
-        }
-    };
+fn NpuBlocked() -> impl IntoView {
+    let blocked = store().watch(|s| s.npu_blocked);
     view! {
-        <div class="devices" role="radiogroup" aria-label="실행 장치">
-            <p class="body-large">"실행 장치"</p>
-            <p class="body-small muted">
-                "모델의 연산을 실행할 장치입니다. GPU나 NPU로 모델을 처음 열 때 내용을 아는 음성을 전사해 결과가 맞는지 검증하고, "
-                "틀리거나 모델을 열지 못하면 CPU로 엽니다."
-            </p>
-            <DeviceOption id=CPU_ID.to_owned() title="CPU".to_owned() />
-            {list}
-            {problem}
-        </div>
-    }
-}
-
-/// `warning`은 지금 고른 모델로는 이 장치를 쓰지 못하는 이유, `check`는 지금 고른 모델을 이 장치가 올바르게 실행하는지
-/// 검증한 결과.
-#[component]
-fn DeviceOption(
-    id: String,
-    title: String,
-    #[prop(optional, into)] detail: Option<String>,
-    #[prop(optional, into)] warning: Signal<Option<&'static str>>,
-    #[prop(optional, into)] check: Signal<Option<DeviceCheck>>,
-) -> impl IntoView {
-    let store = store();
-    let id = StoredValue::new(id);
-    let selected = store.settings(move |s| id.with_value(|id| *id == s.device));
-    let choose = move |_| {
-        if !selected.get_untracked() {
-            bridge::change(Change::Device(id.get_value()));
-        }
-    };
-    let result = move || {
-        check.get().map(|check| match check.failure {
-            // 처음 실행한 시간이라 shader나 kernel을 준비하는 시간이 들어 있다. 평소 속도는 화면 위의 RTF로 본다.
-            None => {
-                let (audio, wall) = (fmt::seconds(check.audio_ms), fmt::seconds(check.wall_ms));
-                view! { <span class="body-small accent">{format!("검증 통과: 음성 {audio}를 첫 실행에서 {wall}에 전사")}</span> }
-                    .into_any()
-            }
-            Some(reason) => {
-                view! { <span class="body-small failed">{format!("검증 실패: {reason}. 이 모델은 CPU로 엽니다.")}</span> }.into_any()
-            }
-        })
-    };
-    let failed = move || check.with(|check| check.as_ref().is_some_and(|check| !check.passed()));
-    view! {
-        <div class="device" on:click=choose>
-            <button class="radio" role="radio" aria-label=title.clone() aria-checked=move || selected.get().to_string() />
-            <span>
-                <span class="body-large">{title}</span>
-                {detail.map(|text| view! { <span class="body-small muted">{text}</span> })}
-                {move || warning.get().map(|text| view! { <span class="body-small failed">{text}</span> })}
-                {result}
-            </span>
-            <Show when=failed>
-                <TextButton text="다시 검증" on_press=move || bridge::send(Command::Recheck(id.get_value())) />
-            </Show>
-        </div>
+        <Show when=move || blocked.get()>
+            <div class="file body-small failed">
+                <p>"NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않습니다."</p>
+                <TextButton text="다시 찾기" on_press=|| bridge::send(Command::UnblockNpu) />
+            </div>
+        </Show>
     }
 }
 

@@ -8,35 +8,33 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use verbatim_core::{catalog::Model, check::DeviceCheck, device::Backend, settings::Settings};
+use verbatim_core::{catalog::Model, check::DeviceCheck, settings::Settings};
 use verbatim_engine::error;
 
 const SETTINGS: &str = "settings.json";
-const BLOCKED: &str = "blocked-backends.json";
-const CHECKS: &str = "device-checks.json";
+const NPU_BLOCKED: &str = "npu-blocked.json";
+const CHECKS: &str = "npu-checks.json";
 const DRIVER_CALL: &str = "driver-call.json";
 const ASKED: &str = "asked-for-notifications.json";
 
-/// GPU나 NPU의 드라이버 코드를 실행하는 일.
+/// NPU의 드라이버 코드를 실행하는 일.
 ///
 /// 드라이버 안에서 프로세스가 죽으면 오류로 잡을 수 없고, 같은 설정으로 다시 시작하면 또 죽는다.
 /// 실행하기 전에 [`Prefs::enter`]로 적고 끝나면 [`Prefs::exit`]로 지우면, 다음 실행에서
 /// [`Prefs::take_unfinished`]로 지난 실행이 어디에서 끝났는지 알 수 있다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DriverCall {
-    /// GPU 백엔드를 등록하고 장치 목록을 읽는다.
-    ProbeGpu,
     /// QNN 라이브러리를 열고 NPU 드라이버에 연결한다.
-    ProbeNpu,
-    /// 모델을 장치에 올리거나 처음 실행한다.
-    Model { model: String, device: String },
+    Probe,
+    /// 이 id의 모델을 NPU에 올리거나 처음 실행한다.
+    Model(String),
 }
 
-/// 장치가 모델을 올바르게 실행하는지 확인한 결과. 앱 버전이 바뀌면 다시 확인한다.
+/// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱 버전이 바뀌면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
 struct Checks {
     app_version: String,
-    /// key는 모델과 장치의 id.
+    /// key는 모델의 id.
     results: BTreeMap<String, DeviceCheck>,
 }
 
@@ -66,28 +64,28 @@ impl Prefs {
         write(&self.dir.join(SETTINGS), settings);
     }
 
-    /// 장치를 확인하던 중 앱이 종료된 적이 있어 쓰지 않는 백엔드.
-    pub fn blocked(&self) -> Vec<Backend> {
-        read(&self.dir.join(BLOCKED)).unwrap_or_default()
+    /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
+    pub fn npu_blocked(&self) -> bool {
+        read(&self.dir.join(NPU_BLOCKED)).unwrap_or(false)
     }
 
-    pub fn set_blocked(&self, backends: &[Backend]) {
-        write(&self.dir.join(BLOCKED), &backends);
+    pub fn block_npu(&self, blocked: bool) {
+        write(&self.dir.join(NPU_BLOCKED), &blocked);
     }
 
-    pub fn check(&self, model: Model, device: &str) -> Option<DeviceCheck> {
-        self.checks.lock().unwrap().results.get(&check_key(model.id, device)).cloned()
+    pub fn check(&self, model: Model) -> Option<DeviceCheck> {
+        self.checks.lock().unwrap().results.get(model.id).cloned()
     }
 
-    pub fn save_check(&self, model: &str, device: &str, check: DeviceCheck) {
+    pub fn save_check(&self, model: &str, check: DeviceCheck) {
         let mut checks = self.checks.lock().unwrap();
-        checks.results.insert(check_key(model, device), check);
+        checks.results.insert(model.to_owned(), check);
         write(&self.dir.join(CHECKS), &*checks);
     }
 
-    pub fn remove_check(&self, model: Model, device: &str) {
+    pub fn remove_check(&self, model: Model) {
         let mut checks = self.checks.lock().unwrap();
-        checks.results.remove(&check_key(model.id, device));
+        checks.results.remove(model.id);
         write(&self.dir.join(CHECKS), &*checks);
     }
 
@@ -117,10 +115,6 @@ impl Prefs {
     }
 }
 
-fn check_key(model: &str, device: &str) -> String {
-    format!("{model}|{device}")
-}
-
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read(path).ok()?;
     serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {e}", path.display())).ok()
@@ -148,29 +142,30 @@ mod tests {
         let prefs = Prefs::open(dir.path(), "1.0.0");
         let settings = Settings { clean: false, threads: 3, ..prefs.settings() };
         prefs.save_settings(&settings);
-        prefs.set_blocked(&[Backend::OpenCl]);
-        prefs.save_check("2b-q8_0", "vulkan:A", DeviceCheck::failed("wrong"));
-        prefs.enter(&DriverCall::ProbeNpu);
+        assert!(!prefs.npu_blocked());
+        prefs.block_npu(true);
+        prefs.save_check("2b-q8_0", DeviceCheck::failed("wrong"));
+        prefs.enter(&DriverCall::Probe);
         assert!(prefs.first_notification_request());
 
         let prefs = Prefs::open(dir.path(), "1.0.0");
         assert_eq!(prefs.settings(), settings);
-        assert_eq!(prefs.blocked(), [Backend::OpenCl]);
-        assert_eq!(prefs.check(catalog::DEFAULT, "vulkan:A"), Some(DeviceCheck::failed("wrong")));
-        assert_eq!(prefs.take_unfinished(), Some(DriverCall::ProbeNpu));
+        assert!(prefs.npu_blocked());
+        assert_eq!(prefs.check(catalog::DEFAULT), Some(DeviceCheck::failed("wrong")));
+        assert_eq!(prefs.take_unfinished(), Some(DriverCall::Probe));
         assert_eq!(prefs.take_unfinished(), None);
         assert!(!prefs.first_notification_request());
 
-        prefs.remove_check(catalog::DEFAULT, "vulkan:A");
-        assert_eq!(prefs.check(catalog::DEFAULT, "vulkan:A"), None);
+        prefs.remove_check(catalog::DEFAULT);
+        assert_eq!(prefs.check(catalog::DEFAULT), None);
     }
 
     #[test]
-    fn device_checks_belong_to_one_app_version() {
+    fn checks_belong_to_one_app_version() {
         let dir = tempdir().unwrap();
-        Prefs::open(dir.path(), "1.0.0").save_check("2b-q8_0", "npu:QNN", DeviceCheck::default());
-        assert!(Prefs::open(dir.path(), "1.0.0").check(catalog::DEFAULT, "npu:QNN").is_some());
-        assert!(Prefs::open(dir.path(), "1.0.1").check(catalog::DEFAULT, "npu:QNN").is_none());
+        Prefs::open(dir.path(), "1.0.0").save_check("2b-q8_0", DeviceCheck::default());
+        assert!(Prefs::open(dir.path(), "1.0.0").check(catalog::DEFAULT).is_some());
+        assert!(Prefs::open(dir.path(), "1.0.1").check(catalog::DEFAULT).is_none());
     }
 
     #[test]

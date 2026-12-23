@@ -24,7 +24,7 @@ const THREADS: usize = 8;
 
 fn installed(model: Model) -> Option<PathBuf> {
     static INIT: Once = Once::new();
-    INIT.call_once(|| runtime::init(&[]).unwrap());
+    INIT.call_once(|| runtime::init().unwrap());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name);
     path.is_file().then_some(path)
 }
@@ -37,7 +37,6 @@ fn every_model_transcribes_the_reference_clips() {
         let Some(path) = installed(model) else { continue };
         let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
         assert_eq!(asr.supports_words, model.word_timestamps, "{}", model.id);
-        assert!(!asr.accelerated());
         let check = check::run(&mut asr);
         println!("{} [{}] rtf={:.2} {:?}", model.id, asr.description, check.rtf(), check.failure);
         assert!(check.passed(), "{}: {:?}", model.id, check.failure);

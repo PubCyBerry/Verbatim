@@ -88,7 +88,6 @@ pub fn dirs() -> Dirs {
             if file.is_null() { Ok(None) } else { to_text(env, &file).map(|text| Some(text.into())) }
         };
         let files = folder("getFilesDir", "()Ljava/io/File;", &[])?.unwrap_or_default();
-        let cache = folder("getCacheDir", "()Ljava/io/File;", &[])?.unwrap_or_default();
         let none = JObject::null();
         let external = folder("getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[(&none).into()])?;
         let app = env.call_method(context, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[])?.l()?;
@@ -96,7 +95,7 @@ pub fn dirs() -> Dirs {
         let native_libs = to_text(env, &native_libs)?.into();
         // 외부 저장소를 쓸 수 없는 기기에서는 내부 저장소에 둔다.
         let external = external.unwrap_or_else(|| files.clone());
-        Ok(Dirs { files, cache, models: external.join("models"), external, native_libs })
+        Ok(Dirs { files, models: external.join("models"), external, native_libs })
     })
     .expect("the application context has its folders")
 }

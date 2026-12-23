@@ -1,6 +1,6 @@
 # 성능 측정 도구
 
-기기에서 모델과 실행 장치 조합마다 전사 시간과 배터리 전력을 재고, 속도와 전성비와 전사 정확도의 Pareto frontier를 구합니다. Galaxy S25에서 잰 결과는 [저장소 README](../../README.md)의 "Galaxy S25의 속도와 전성비"에 있습니다.
+기기에서 모델과 실행 장치(`cpu`, `npu`) 조합마다 전사 시간과 배터리 전력을 재고, 속도와 전성비와 전사 정확도의 Pareto frontier를 구합니다. 잰 결과는 [docs/benchmarks/](../../docs/benchmarks/index.md)에 있습니다.
 
 | 명령 | 역할 |
 |---|---|
@@ -20,7 +20,7 @@
 
 ```bash
 export MINSEC=45 RECHECK=1
-cargo run -p verbatim-bench -- run <adb devices에 나오는 이름> out nano-q8_0 cpu npu vulkan opencl
+cargo run -p verbatim-bench -- run <adb devices에 나오는 이름> out nano-q8_0 cpu npu
 cargo run -p verbatim-bench -- report out out/fig
 ```
 
@@ -34,7 +34,7 @@ cargo run -p verbatim-bench -- report out out/fig
 | `MINWAIT` | 0 | 온도와 상관없이 식히는 최소 시간(초). 실행 장치끼리 비교할 때는 180을 쓰고 순서를 바꿔 두 번 잼 |
 | `MAXWAIT` | 480 | 식기를 기다리는 최대 시간(초) |
 | `MINLEVEL` | 20 | 배터리 잔량(%)이 이보다 낮으면 중단 |
-| `RECHECK` | 0 | 1이면 GPU 결과 검증을 다시 실행 |
+| `RECHECK` | 0 | 1이면 NPU 결과 검증을 다시 실행 |
 | `ALLOW_CHARGING` | 0 | 1이면 충전 중에도 실행하고 그 결과도 정리. 전력 값은 쓸 수 없음 |
 | `ADB` | `.toolchain/android-sdk/platform-tools/adb` | adb 경로 |
 

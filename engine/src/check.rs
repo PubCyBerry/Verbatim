@@ -1,4 +1,4 @@
-//! GPU나 NPU가 모델을 올바르게 실행하는지 확인하는 전사.
+//! NPU가 모델을 올바르게 실행하는지 확인하는 전사.
 
 use verbatim_core::check::{CLIPS, DeviceCheck, mismatch};
 

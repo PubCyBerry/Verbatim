@@ -49,6 +49,8 @@ pub struct Controller {
     next_segment: AtomicI32,
     /// 녹음 권한을 요청하고 답을 기다리는지 여부.
     asking: AtomicBool,
+    /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
+    cpu_only: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
 }
@@ -89,9 +91,10 @@ impl Controller {
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             asking: AtomicBool::new(false),
+            cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
         }));
-        controller.view.update(|s| controller.refresh_files(s));
+        controller.view.update(|s| controller.refresh_models(s));
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
@@ -99,7 +102,7 @@ impl Controller {
     }
 
     fn run_jobs(&'static self, queue: Receiver<Job>) {
-        self.init_backends();
+        self.init_runtime();
         for job in queue {
             match job {
                 Job::Reload => {
@@ -152,8 +155,8 @@ impl Controller {
                 }
             }
             Command::DeleteNpu(model) => self.send(Job::DeleteNpu(model)),
-            Command::Recheck(device) => self.recheck(&device),
-            Command::UnblockDevices => self.unblock_devices(),
+            Command::RecheckNpu(model) => self.recheck_npu(model),
+            Command::UnblockNpu => self.unblock_npu(),
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Leave => platform::leave(),
             Command::ThemeChanged => platform::refresh_look(),
@@ -165,21 +168,30 @@ impl Controller {
     ///
     /// 언어, 모드, 중간 결과는 다음 전사부터, 입력 설정(VAD, 증폭, 스테레오)은 다음 녹음부터 적용된다.
     pub fn change(&self, changes: impl IntoIterator<Item = Change>) {
+        self.apply(changes, false);
+    }
+
+    /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로 연다.
+    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool) {
+        let changed = self.cpu_only.swap(cpu_only, Ordering::SeqCst) != cpu_only;
+        self.apply(changes, changed);
+    }
+
+    fn apply(&self, changes: impl IntoIterator<Item = Change>, reopen: bool) {
         let (before, after) = self.view.update(|s| {
             let before = s.settings.clone();
             changes.into_iter().for_each(|change| s.settings.apply(change));
             s.settings.fit_threads(s.max_threads);
             (before, s.settings.clone())
         });
-        if after == before {
-            return;
+        if after != before {
+            self.prefs.save_settings(&after);
         }
-        self.prefs.save_settings(&after);
         let threads_changed = after.threads != before.threads;
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
         }
-        if after.model != before.model || after.device != before.device || threads_changed {
+        if reopen || after.model != before.model || threads_changed {
             self.reload();
         } else if after.word_timestamps != before.word_timestamps {
             let supports_words = self.engine.read().unwrap().as_ref().is_some_and(|e| e.supports_words);

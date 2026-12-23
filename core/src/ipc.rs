@@ -24,10 +24,10 @@ pub enum Command {
     DownloadNpu(Model),
     CancelNpuDownload(Model),
     DeleteNpu(Model),
-    /// 장치 확인 결과를 지우고 다시 확인한다. 값은 장치의 id.
-    Recheck(String),
-    /// 막아 둔 백엔드를 다시 쓴다.
-    UnblockDevices,
+    /// NPU가 이 모델을 올바르게 실행하는지 다시 확인한다.
+    RecheckNpu(Model),
+    /// NPU를 막아 둔 상태를 푼다.
+    UnblockNpu,
     OpenUrl(String),
     /// 앱을 끝내지 않고 홈 화면으로 나간다.
     Leave,

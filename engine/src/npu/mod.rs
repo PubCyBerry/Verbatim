@@ -19,19 +19,17 @@ pub use qnn::run_graph;
 
 use std::{any::Any, path::Path, sync::Arc};
 
-use verbatim_core::device::ComputeDevice;
-
 use crate::{Result, sys};
 
 /// 세션에 연결한 encoder. 세션보다 오래 살아야 한다.
 pub(crate) type Encoder = Arc<dyn Any + Send + Sync>;
 
-/// NPU에 연결한다. 기기에 쓸 수 있는 NPU가 없으면 이유를 돌려준다.
+/// NPU에 연결하고 그 이름을 돌려준다. 기기에 쓸 수 있는 NPU가 없으면 이유를 돌려준다.
 ///
 /// `library_dir`은 앱의 native 라이브러리가 있는 폴더다. DSP가 실행할 코드를 거기서 찾는다.
 #[cfg(qnn)]
-pub fn init(library_dir: &Path) -> Result<ComputeDevice> {
-    qnn::init(library_dir).map(|description| ComputeDevice::npu(description.to_owned()))
+pub fn init(library_dir: &Path) -> Result<&'static str> {
+    qnn::init(library_dir)
 }
 
 /// `dir`에 있는 encoder를 열어 세션에 연결한다. `arch`는 transcribe.cpp가 알려 준 모델 구조다.
@@ -83,7 +81,7 @@ mod code {
 const UNSUPPORTED: &str = "this build has no NPU support";
 
 #[cfg(not(qnn))]
-pub fn init(_library_dir: &Path) -> Result<ComputeDevice> {
+pub fn init(_library_dir: &Path) -> Result<&'static str> {
     Err(UNSUPPORTED.to_owned())
 }
 

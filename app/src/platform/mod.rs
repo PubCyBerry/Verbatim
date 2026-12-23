@@ -25,7 +25,6 @@ pub enum Permission {
 pub struct Dirs {
     /// 앱 내부 저장소. 설정과 VAD 모델을 둔다.
     pub files: PathBuf,
-    pub cache: PathBuf,
     /// 앱 전용 외부 저장소. 자동 시험의 입력과 결과를 두며 adb로 읽고 쓸 수 있다.
     pub external: PathBuf,
     /// 모델 파일. 외부 저장소의 `models` 폴더.

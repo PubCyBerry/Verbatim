@@ -19,8 +19,8 @@ fn compare(id: &str) {
     let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
     let path = models.join(model.file_name);
     let encoder = models.join("npu").join(model.npu.unwrap().dir_name);
-    runtime::init(&[]).unwrap();
-    println!("{}", npu::init(Path::new(".")).unwrap().id);
+    runtime::init().unwrap();
+    println!("{}", npu::init(Path::new(".")).unwrap());
 
     let pcm = samples::clip(&CLIPS[0]);
     let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true };

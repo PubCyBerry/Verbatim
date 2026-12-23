@@ -10,8 +10,6 @@ pub mod diarizer;
 pub mod followup;
 pub mod log;
 pub mod npu;
-#[cfg(target_os = "android")]
-mod opencl;
 pub mod runtime;
 pub mod samples;
 pub mod session;

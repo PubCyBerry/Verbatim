@@ -87,7 +87,7 @@ impl Drop for Vad {
     }
 }
 
-/// 모델을 CPU에 올린다. 기본값(AUTO)을 쓰면 GPU가 선택될 수 있다.
+/// 모델을 CPU에 올린다.
 pub(crate) fn open_model(path: &Path) -> Result<NonNull<sys::transcribe_model>> {
     let mut params = init_struct(sys::transcribe_model_load_params_init);
     params.backend = sys::transcribe_backend_request::TRANSCRIBE_BACKEND_CPU;

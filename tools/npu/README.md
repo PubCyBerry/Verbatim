@@ -75,7 +75,7 @@ $dir = "/sdcard/Android/data/dev.verbatim.demo/files/models/cohere-transcribe-2.
 Get-ChildItem models/npu/cohere-transcribe-2.0-nano-npu/encoder_*.bin | ForEach-Object { & $adb push $_.FullName "$dir/" }
 ```
 
-복사한 뒤 앱의 모델 목록을 다시 열면 그 모델에 "NPU용 encoder 있음"이 표시됩니다. 설정 패널의 실행 장치에서 NPU를 고르면 encoder를 NPU에서 실행합니다.
+복사한 뒤 앱의 모델 목록을 다시 열면 그 모델에 "NPU용 encoder 있음"이 표시됩니다. 앱은 NPU용 encoder가 있는 모델의 encoder를 NPU에서 실행합니다.
 
 ## 그래프 구성
 

@@ -1,4 +1,4 @@
-//! transcribe.cpp 전체에 적용되는 호출: 백엔드 등록, GPU 목록, 버전, 로그.
+//! transcribe.cpp 전체에 적용되는 호출: 백엔드 등록, 버전, 로그.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -6,14 +6,10 @@ use std::{
     ptr,
 };
 
-use verbatim_core::device::{Backend, ComputeDevice};
-
 use crate::{Result, info, log, sys};
 
 /// 백엔드를 등록한다. 이 crate의 다른 함수보다 먼저, 프로세스에서 한 번만 부른다.
-///
-/// GPU 백엔드를 등록하면 driver 코드가 실행되므로, 그 도중에 앱이 종료된 적이 있는 백엔드는 `blocked`에 넣어 건너뛴다.
-pub fn init(blocked: &[Backend]) -> Result<()> {
+pub fn init() -> Result<()> {
     // SAFETY: 콜백은 인자로 받은 문자열만 읽고, 문자열은 호출되는 동안 살아 있다.
     unsafe { sys::transcribe_log_set(Some(forward_log), ptr::null_mut()) };
     // SAFETY: 라이브러리 안의 상수 문자열을 돌려준다.
@@ -22,14 +18,6 @@ pub fn init(blocked: &[Backend]) -> Result<()> {
 
     let mut params = init_struct(sys::transcribe_backend_init_params_init);
     params.allowed_backends = sys::TRANSCRIBE_BACKEND_MASK_CPU;
-    // 런타임은 OpenCL을 "그 밖의 백엔드"로 분류한다.
-    let gpus =
-        [(Backend::Vulkan, sys::TRANSCRIBE_BACKEND_MASK_VULKAN), (Backend::OpenCl, sys::TRANSCRIBE_BACKEND_MASK_OTHER)];
-    for (backend, mask) in gpus {
-        if !blocked.contains(&backend) {
-            params.allowed_backends |= mask;
-        }
-    }
     // SAFETY: params는 호출이 끝날 때까지 살아 있다.
     check(unsafe { sys::transcribe_init_backends_ex(&params) })
 }
@@ -37,40 +25,6 @@ pub fn init(blocked: &[Backend]) -> Result<()> {
 pub fn version() -> &'static str {
     // SAFETY: 라이브러리 안의 상수 문자열을 돌려준다.
     unsafe { text(sys::transcribe_version()) }
-}
-
-/// 등록된 GPU 장치.
-pub fn gpus() -> Vec<ComputeDevice> {
-    devices()
-        .filter_map(|(_, info)| {
-            // SAFETY: 장치 정보의 문자열은 프로세스가 끝날 때까지 유효하다.
-            let (kind, name, description) = unsafe { (text(info.kind), text(info.name), text(info.description)) };
-            ComputeDevice::gpu(kind, name, description, info.memory_total)
-        })
-        .collect()
-}
-
-/// 이름이 `name`인 장치.
-pub(crate) fn device(name: &str) -> Result<sys::transcribe_device_t> {
-    devices()
-        // SAFETY: 장치 정보의 문자열은 프로세스가 끝날 때까지 유효하다.
-        .find(|(_, info)| unsafe { text(info.name) } == name)
-        .map(|(device, _)| device)
-        .ok_or_else(|| format!("compute device {name} is not registered"))
-}
-
-fn devices() -> impl Iterator<Item = (sys::transcribe_device_t, sys::transcribe_device_info)> {
-    // SAFETY: 인자가 없는 조회다.
-    let count = unsafe { sys::transcribe_device_count() };
-    (0..count).filter_map(|index| {
-        let mut info = init_struct(sys::transcribe_device_info_init);
-        // SAFETY: index는 범위 안이고 info는 초기화된 구조체다.
-        unsafe {
-            let device = sys::transcribe_device_get(index);
-            check(sys::transcribe_device_get_info(device, &mut info)).ok()?;
-            Some((device, info))
-        }
-    })
 }
 
 pub(crate) fn check(status: sys::transcribe_status) -> Result<()> {

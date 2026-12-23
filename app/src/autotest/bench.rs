@@ -8,7 +8,7 @@ use verbatim_core::{
     audio::SAMPLE_RATE,
     autotest::{Bench, Request},
     check::BENCH_CLIPS,
-    device::{Backend, CPU_ID},
+    device::Device,
     fmt, power,
     state::Ready,
 };
@@ -44,9 +44,9 @@ impl Report {
 
 fn measure(controller: &'static Controller, request: &Request, bench: &Bench, ready: &Ready) -> Result<(), String> {
     let model = ready.model.id;
-    if let Some(device) = request.device.as_deref().filter(|&d| d != CPU_ID && ready.backend == Backend::Cpu) {
-        let failures = controller.view.read(|s| s.device_checks.values().find_map(|check| check.failure.clone()));
-        return Err(format!("model={model} opened on CPU instead of {device} {}", failures.unwrap_or_default()));
+    if request.device.as_deref() == Some(Device::Npu.key()) && ready.device == Device::Cpu {
+        let failure = controller.view.read(|s| s.model(ready.model).npu.as_ref()?.check.as_ref()?.failure.clone());
+        return Err(format!("model={model} opened on CPU instead of the NPU {}", failure.unwrap_or_default()));
     }
     let settings = controller.view.settings();
     let options = AsrOptions { language: settings.language.clone(), clean: settings.clean, words: false };
@@ -56,7 +56,7 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
     report.line(format!(
         "BENCH_BEGIN model={model} backend={} threads={} loadMs={} language={} clean={} minSec={} idleSec={} \
          plugged={} thermal={} clips={}",
-        ready.backend.label(),
+        ready.device.label(),
         ready.threads,
         ready.load_ms,
         settings.language_key(),

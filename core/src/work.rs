@@ -14,7 +14,7 @@ pub struct Work {
 
 impl Work {
     pub fn of(state: &State, segments: &[Segment]) -> Self {
-        let files = state.models.iter().flat_map(|m| [Some(m.file), m.npu]).flatten();
+        let files = state.models.iter().flat_map(|m| [Some(m.file), m.npu.as_ref().map(|npu| npu.file)]).flatten();
         let transfers: Vec<Transfer> = files.filter_map(|file| file.transfer).collect();
         let sum = |bytes: fn(&Transfer) -> u64| transfers.iter().map(bytes).sum::<u64>();
         let percent = || (sum(|t| t.done_bytes) * 100 / sum(|t| t.total_bytes).max(1)).min(100) as u8;
