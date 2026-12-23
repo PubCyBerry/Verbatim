@@ -132,7 +132,10 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     //
     // 누른 시간은 이벤트가 생긴 시각으로 잰다. 화면이 바쁘면 손을 뗀 것을 늦게 처리하므로 처리한 시각으로는 길게 누른 것이 된다.
     let pressed_at = StoredValue::new(None::<f64>);
+    // 받아쓰기를 시작한 누름의 click이 아직 오지 않았는지 여부.
+    let opening = StoredValue::new(false);
     let down = move |event: PointerEvent| {
+        opening.set_value(false);
         if recording.get_untracked() || (wide.get_untracked() && transcribing.get_untracked()) {
             return;
         }
@@ -141,12 +144,21 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
         }
         if start() {
             pressed_at.set_value(Some(event.time_stamp()));
+            opening.set_value(true);
         }
     };
     let up = move |event: PointerEvent, canceled: bool| {
         let Some(at) = pressed_at.try_update_value(Option::take).flatten() else { return };
         if canceled || event.time_stamp() - at >= HOLD_MS {
             stop();
+        }
+    };
+    // 손을 떼기 전에 손가락 아래가 "완료"나 "버리기"로 바뀌면 WebView에 따라 같은 누름의 click이 그 버튼에 닿는다. 버튼보다 먼저
+    // 받아서 버린다.
+    let intercept = move |event: MouseEvent| {
+        if event.detail() > 0 && opening.get_value() {
+            opening.set_value(false);
+            event.stop_propagation();
         }
     };
     // 화면 낭독기나 키보드로 누르면 pointer 이벤트 없이 click만 온다.
@@ -212,6 +224,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             class:live=recording
             class:loading=loading
             on:pointerdown=down
+            on:click:capture=intercept
             on:pointerup=move |event| up(event, false)
             on:pointercancel=move |event| up(event, true)
             on:contextmenu=|event| event.prevent_default()
