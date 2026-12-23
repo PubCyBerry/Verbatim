@@ -12,7 +12,7 @@ use verbatim_core::{
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
         scene::{Caption, Enter, Scene, Shape, Target},
     },
-    keys::{Code, Cursor, Editor, Shared},
+    keys::{Code, Cursor, Editor, Layer, Shared},
     rewrite::Part,
 };
 
@@ -212,13 +212,13 @@ impl Show {
             scene.up(0, 20.0, 230.0, 1000);
         });
         self.add("기호", 0x1, false, late, |scene| {
-            scene.down(0, 20.0, 230.0, 0);
-            scene.up(0, 20.0, 230.0, 10);
+            let at = scene.keys().board().keys().iter().position(|key| key.code == Code::Layer(Layer::Symbols));
+            scene.press(Target::Key(at.expect("the key is on the board")), 0);
         });
         self.add("이모지", 0x1, false, late, |scene| {
-            for x in [20.0, 70.0] {
-                scene.down(0, x, 230.0, 0);
-                scene.up(0, x, 230.0, 10);
+            for code in [Code::Layer(Layer::Symbols), Code::Layer(Layer::Emoji)] {
+                let at = scene.keys().board().keys().iter().position(|key| key.code == code);
+                scene.press(Target::Key(at.expect("the key is on the board")), 0);
             }
         });
         self.add("비밀번호", 0x81, true, late, |_| {});
@@ -257,6 +257,12 @@ fn main() {
         (phone, true),
         (Shape { width: 780.0, insets: [32.0, 24.0, 0.0], screen: 360.0, ..phone }, false),
         (Shape { width: 740.0, screen: 850.0, font: 1.3, ..phone }, true),
+        // 12.4인치 태블릿의 세로와 가로, 화면을 둘로 나눈 폭.
+        (Shape { width: 824.0, screen: 1318.0, ..phone }, false),
+        (Shape { width: 1318.0, screen: 824.0, ..phone }, false),
+        (Shape { width: 650.0, screen: 824.0, ..phone }, false),
+        (Shape { width: 960.0, screen: 600.0, ..phone }, false),
+        (Shape { width: 400.0, screen: 1318.0, ..phone }, false),
     ] {
         let mut show = Show { html, shape, dark };
         show.add_all();

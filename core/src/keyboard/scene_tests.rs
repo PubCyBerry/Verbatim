@@ -138,6 +138,30 @@ fn the_hangul_board_changes_while_the_keyboard_is_open() {
 }
 
 #[test]
+fn a_large_screen_keeps_the_board_narrow_and_low() {
+    let sizes = [(824.0, 1318.0), (1318.0, 824.0), (650.0, 824.0), (960.0, 600.0), (600.0, 960.0)];
+    for ((width, screen), dp) in sizes.into_iter().flat_map(|size| [1.0, 2.125].map(|dp| (size, dp))) {
+        let mut scene = open(TEXT, true);
+        let insets = [0.0, 0.0, 24.0 * dp];
+        scene.resize(Shape { width: width * dp, insets, dp, font: 1.0, screen: screen * dp });
+        scene.set_number_row(true);
+        scene.set_fixable(true, true);
+        assert!(scene.height() <= 0.4 * screen * dp + 1.0, "{width} x {screen}: {}", scene.height());
+        let nodes = scene.nodes(0);
+        let (left, right) = nodes.iter().fold((f32::MAX, 0.0_f32), |(left, right), node| {
+            (left.min(node.rect.x), right.max(node.rect.x + node.rect.w))
+        });
+        assert!(right - left <= 640.0 * dp + 0.1 && (left + right - width * dp).abs() < 0.1, "{left} {right}");
+        // 고치기 버튼은 마이크 버튼의 바로 옆에 있다.
+        let (fix, mic) = (rect(&scene, Target::Fix, 0), rect(&scene, Target::Mic, 0));
+        assert!((mic.x - fix.x - fix.w - 24.0 * dp).abs() < 0.1, "{fix:?} {mic:?}");
+        for node in nodes.iter().filter(|node| node.types) {
+            assert!(node.rect.h >= 32.0 * dp, "{width} x {screen}: {node:?}");
+        }
+    }
+}
+
+#[test]
 fn listening_goes_on_while_typing() {
     let mut scene = open(TEXT, true);
     scene.set_face(LISTENING, 0);

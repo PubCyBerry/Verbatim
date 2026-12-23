@@ -23,6 +23,21 @@ const HOLD: u64 = 400;
 /// 제안한 낱말을 이만큼 누르고 있으면 잊는다(ms).
 const FORGET: u64 = 600;
 
+/// 판의 가장 넓은 폭(dp).
+const WIDEST: f32 = 640.0;
+
+/// 짧은 변이 이 값(dp) 이상이면 태블릿처럼 넓은 화면이다. 새 화면과 같은 기준이다.
+const LARGE: f32 = 600.0;
+
+/// 넓은 화면에서 키보드가 차지하는 가장 큰 높이. 화면의 높이에 대한 비율이다.
+const TALLEST: f32 = 0.4;
+
+/// 판의 아래에 비워 두는 높이(dp).
+const BELOW: f32 = 4.0;
+
+/// 넓은 화면에서 고치기 버튼과 마이크 버튼의 사이(dp).
+const BESIDE: f32 = 24.0;
+
 /// 알림을 보여 주는 시간(ms).
 const NOTICE: u64 = 4000;
 
@@ -405,6 +420,16 @@ impl Scene {
         self.shape.screen < self.dp(480.0)
     }
 
+    /// 태블릿처럼 넓은 화면인지 여부. 전화기는 가로로 들어도 짧은 변이 짧아 여기에 들지 않는다.
+    fn large(&self) -> bool {
+        self.shape.width.min(self.shape.screen) >= self.dp(LARGE)
+    }
+
+    /// 줄이 낮아 키에 글자 하나만 들어가는지 여부.
+    pub(super) fn flat(&self) -> bool {
+        self.row() < self.dp(40.0)
+    }
+
     fn row(&self) -> f32 {
         self.board().h / self.keys.board().rows as f32
     }
@@ -412,12 +437,16 @@ impl Scene {
     /// 판의 높이. 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높여, 판을 바꿀 때 앱의 화면이 움직이지 않게 한다.
     fn board_height(&self) -> f32 {
         let tall = self.number_row || self.kind == Kind::Password;
-        self.dp(match (self.low(), tall) {
+        let height = self.dp(match (self.low(), tall) {
             (false, false) => 208.0,
             (false, true) => 230.0,
             (true, false) => 156.0,
             (true, true) => 165.0,
-        })
+        });
+        if !self.large() {
+            return height;
+        }
+        height.min(self.shape.screen * TALLEST - self.strip_height() - self.dp(BELOW) - self.shape.insets[2])
     }
 
     fn strip_height(&self) -> f32 {
@@ -433,7 +462,7 @@ impl Scene {
         let [left, right, _] = self.shape.insets;
         let side = self.dp(3.0);
         let room = self.shape.width - left - right - 2.0 * side;
-        let w = room.min(self.dp(640.0));
+        let w = room.min(self.dp(WIDEST));
         let h = self.board_height();
         Rect::new(left + side + (room - w) / 2.0, self.strip_height(), w, h)
     }
@@ -441,7 +470,7 @@ impl Scene {
     /// 키보드의 높이(px).
     pub fn height(&self) -> f32 {
         let board = self.board();
-        (board.y + board.h + self.dp(4.0) + self.shape.insets[2]).round()
+        (board.y + board.h + self.dp(BELOW) + self.shape.insets[2]).round()
     }
 
     /// 판의 키가 차지하는 자리.
@@ -585,7 +614,11 @@ impl Scene {
         let (stage, bar) = (self.stage(), self.bar_home());
         let room = bar.x - stage.x;
         let size = self.dp(56.0).min(room - self.dp(8.0)).min(stage.h - self.dp(12.0));
-        Rect::new(stage.x + (room - size) / 2.0, stage.center().1 - size / 2.0, size, size)
+        let mut gap = (room - size) / 2.0;
+        if self.large() {
+            gap = gap.min(self.dp(BESIDE));
+        }
+        Rect::new(bar.x - gap - size, stage.center().1 - size / 2.0, size, size)
     }
 
     /// 언어 모델의 답을 기다리는지 여부.

@@ -380,7 +380,7 @@ impl Scene {
         let kind = Type { size: self.sp(size), medium: size < 20.0 };
         // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
         let hint = key.hold.first().filter(|_| {
-            matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.low() && !self.board_is_voice(key)
+            matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat() && !self.board_is_voice(key)
         });
         let drop = if hint.is_some() { self.dp(3.0) } else { 0.0 };
         canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
