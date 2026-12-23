@@ -1,4 +1,4 @@
-//! transcribe.cpp(C++)를 부르는 코드. 화자 구분 모델과, 직접 만든 엔진의 결과와 비교할 전사 모델을 실행한다.
+//! transcribe.cpp(C++)를 부르는 코드. 직접 만든 엔진의 결과와 비교할 전사 모델을 실행한다.
 
 mod encoder;
 mod model;

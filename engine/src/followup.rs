@@ -110,10 +110,8 @@ impl SpeakerLabeler {
                 return None;
             }
             let started = Instant::now();
-            if numbers.enter(record, known)
-                && let Err(e) = diarizer.reset()
-            {
-                error!("Verbatim", "diarization reset failed: {e}");
+            if numbers.enter(record, known) {
+                diarizer.reset();
             }
             let mut turns = diarizer.label(&pcm).unwrap_or_else(|e| {
                 error!("Verbatim", "{e}");

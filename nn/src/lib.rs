@@ -2,6 +2,7 @@
 //!
 //! - [`kernels`]: 스레드 풀, 양자화 행렬곱, 벡터 수학
 //! - [`audio`]: FFT, mel, Silero VAD
+//! - [`diar`]: 화자 구분
 //! - [`gguf`]: 모델 파일 읽기
 //! - [`attention`]: attention과 위치를 나타내는 회전
 //! - [`decoder`], [`generate`], [`draft`]: 모델들이 함께 쓰는 decoder와 추측 해독
@@ -23,6 +24,7 @@ pub mod audio;
 pub mod chat;
 pub mod cohere;
 pub mod decoder;
+pub mod diar;
 pub mod draft;
 pub mod gemma4;
 pub mod generate;

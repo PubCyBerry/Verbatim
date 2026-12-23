@@ -45,7 +45,6 @@ pub type QwenEncoderFn = unsafe extern "C" fn(
 
 // patches/transcribe.cpp가 더한 함수.
 unsafe extern "C" {
-    pub fn transcribe_diarize_stream_sync(session: *mut transcribe_diarize_session) -> transcribe_status;
     pub fn transcribe_whisper_set_cross_kv_source(
         session: *mut transcribe_session,
         f: Option<CrossKvFn>,

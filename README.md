@@ -221,7 +221,7 @@ flowchart LR
 
 ## 화자 구분
 
-확정된 구간마다 누가 말했는지 구합니다. 화자가 한 명이면 아무것도 표시하지 않고, 두 명 이상이면 화자가 바뀌는 곳마다 이름과 색 점을 붙이고 글 위에 화자의 목록과 말한 비율을 둡니다. 이름은 "화자 1", "화자 2"로 시작하며, 눌러서 바꿀 수 있습니다. 화자 구분 모델은 NVIDIA의 Nemotron 3 Diarization(Q8_0 GGUF, 109 MB)이고 transcribe.cpp로 CPU에서 실행합니다.
+확정된 구간마다 누가 말했는지 구합니다. 화자가 한 명이면 아무것도 표시하지 않고, 두 명 이상이면 화자가 바뀌는 곳마다 이름과 색 점을 붙이고 글 위에 화자의 목록과 말한 비율을 둡니다. 이름은 "화자 1", "화자 2"로 시작하며, 눌러서 바꿀 수 있습니다. 화자 구분 모델은 NVIDIA의 Nemotron 3 Diarization(Q8_0 GGUF, 109 MB)이고 `nn/src/diar/`가 CPU에서 실행합니다.
 
 ```mermaid
 flowchart LR
@@ -237,7 +237,7 @@ flowchart LR
 | 항목 | 내용 |
 |---|---|
 | 화자의 수 | 기록 전체에서 말한 시간의 합이 0.6초 이상이고, 한 번에 0.6초 이상 말했거나 전체의 1% 이상을 말한 화자만 셈(`core/src/speaker.rs`). 잘못 잡힌 짧은 화자 때문에 한 명의 글이 나뉘지 않게 함 |
-| 실행 단위 | 구간마다 한 번. 확정된 구간의 음성을 화자 구분 모델의 스트림에 이어 넣고, transcribe.cpp에 추가한 `transcribe_diarize_stream_sync`로 그 자리에서 실행. 모델의 스트리밍 설정은 0.7초마다 실행하므로 쓰지 않음(아래 표) |
+| 실행 단위 | 구간마다 한 번. 확정된 구간의 음성을 화자 구분 모델에 이어 넣고 그 자리에서 실행. 모델의 스트리밍 설정은 0.7초마다 실행하므로 쓰지 않음(아래 표) |
 | 화자 번호 | 기록마다 처음 말한 순서대로 1번부터 8번까지. 모델이 앞선 구간의 화자를 기억하므로 이어서 말하면 같은 사람은 같은 번호. 모델을 닫았다가 다시 연 뒤 두 명 이상이 말한 기록에 이어 말하면 새 번호 |
 | 실행 위치 | 전사와 다른 스레드, CPU, 스레드 수는 설정값의 절반. 글은 화자를 기다리지 않고 먼저 표시됨 |
 | 구간 안의 화자 전환 | 단어 타임스탬프가 있으면 단어마다 발화 시간이 가장 많이 겹치는 화자를 골라 화자가 바뀌는 곳에서 글을 나눔. 없으면 구간에서 가장 오래 말한 화자 한 명으로 표시 |
@@ -245,7 +245,7 @@ flowchart LR
 | 넣는 음성 | 글이 나온 구간만. 구간 사이의 침묵은 넣지 않고 구간 뒤에 무음 200 ms를 덧붙임 |
 | 모델 파일 | 모델 목록의 "화자 구분"에서 받기와 지우기. 전사 모델을 받을 때 함께 받음. SHA-256 검증 |
 
-화자 구분 모델을 실행하는 방법에 따른 계산량입니다. PC(Xeon W-2245, 4스레드)에서 화자 8명이 나오는 92초 샘플로 쟀고, 값은 음성 길이에 대한 계산 시간의 비율입니다.
+화자 구분 모델을 실행하는 방법에 따른 계산량입니다. 이 모델을 transcribe.cpp로 실행하던 때에 PC(Xeon W-2245, 4스레드)에서 화자 8명이 나오는 92초 샘플로 쟀고, 값은 음성 길이에 대한 계산 시간의 비율입니다.
 
 | 실행 방법 | 계산 시간 / 음성 길이 | 비고 |
 |---|---|---|
@@ -253,14 +253,14 @@ flowchart LR
 | 구간마다 한 번(앱의 방법) | 0.10 | 4, 7, 3, 9, 5초씩 끊어 넣음. 파일 전체를 한 번에 실행한 결과와 100 ms 단위로 94.7% 일치하고 화자 8명의 번호가 같음 |
 | 파일 전체를 한 번에 | 0.05 | 녹음이 끝난 뒤에만 가능 |
 
-S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 구분 4스레드)으로 실행한 결과입니다(구간 10개, 음성 88.4초).
+S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 구분 4스레드)으로 실행한 결과입니다(구간 10개, 음성 88.4초). 이것도 transcribe.cpp로 실행하던 때의 값이고, `nn/`으로 바꾼 뒤에는 재지 않았습니다.
 
 | 항목 | 결과 |
 |---|---|
 | 화자 | 화자 1~8이 모두 나오고, 끝에 다시 나온 화자가 처음과 같은 번호 |
 | 화자 구분 시간 | 구간마다 0.06~2.0초, 합계 9.6초(음성 길이의 0.11배). 화자 기억이 차기 전의 처음 두 구간만 0.15초 미만 |
 
-한 명이 말하는 음성에서 다른 화자가 잡히는지는 transcribe.cpp의 샘플로 PC에서 확인했습니다. 5분 길이의 연설을 포함한 샘플 가운데 두 번째 화자가 0.6초 넘게 잡힌 것은 23초 길이의 연설 하나였고, 그 시간은 1.0초였습니다.
+한 명이 말하는 음성에서 다른 화자가 잡히는지는 transcribe.cpp로 실행하던 때에 그 저장소의 샘플로 PC에서 확인했습니다. 5분 길이의 연설을 포함한 샘플 가운데 두 번째 화자가 0.6초 넘게 잡힌 것은 23초 길이의 연설 하나였고, 그 시간은 1.0초였습니다.
 
 ## 링크 분석과 반영 내용
 
@@ -274,7 +274,7 @@ Voxa의 command mode, styles, snippets는 LLM이 필요해 넣지 않았습니�
 
 ## 런타임 선택
 
-전사 모델과 언어 모델, Silero VAD는 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로, 화자 구분 모델은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)으로 실행합니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+모델은 모두 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로 실행합니다. [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)은 결과와 속도를 비교할 때만 씁니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
 
 `nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
 
@@ -317,7 +317,6 @@ NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그�
 | patch | 내용 |
 |---|---|
 | `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
-| `0003` | 화자 구분 스트림에 쌓인 음성을 바로 실행하는 API `transcribe_diarize_stream_sync` |
 | `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
 
 ## NPU 실행
@@ -491,6 +490,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo test --release -p verbatim-nn --test gemma4 -- --ignored --test-threads 1` | Gemma 4 E2B로 같은 것을 확인하고, 대화를 토큰으로 바꾼 결과를 원본과 비교하는 시험. 모델 파일이 `models/gemma-4-E2B-gguf/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test raon1 -- --ignored --test-threads 1` | Raon-1 nano의 답과, 대화를 토큰으로 바꾼 결과를 제작사의 구현과 비교하는 시험. 모델 파일이 `models/raon-1-nano-gguf/`에, 기준값이 `models/npu-raon1-ref/`에 있어야 함 |
 | `bash nn/tests/whisper.sh whisper-large-v3-turbo-Q8_0.gguf`, `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper의 기준값을 `models/nn-ref/whisper/`에 만들고 비교하는 시험 |
+| `cargo test --release -p verbatim-nn --test diar -- --ignored` | 화자 구분을 `models/nn-ref/diar/`의 기준값과 비교하는 시험. 기준값은 다시 만들 수 없음 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
 
@@ -708,7 +708,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
 | `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), transcribe.cpp 호출(`cpp/`), 샘플 음성(`assets/`) |
-| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
+| `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 화자 구분(`diar/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 화면. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
