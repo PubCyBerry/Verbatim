@@ -74,6 +74,10 @@ fn the_aligner_times_a_text_written_by_another_model() {
     for (word, own) in aligned.iter().zip(&transcript.words) {
         assert!((word.start_ms - own.start_ms).abs() <= 200, "{word:?} {own:?}");
     }
+    // 띄어쓰기가 없는 글은 언어를 알려 주지 않아도 나뉜다.
+    let japanese = "今夜の結果を見ました。はい、そうです。";
+    let [told, untold] = [Some("ja"), None].map(|language| asr.align(&pcm, language, japanese).len());
+    assert!(told > 5 && untold == told, "{told} {untold}");
 }
 
 #[test]
