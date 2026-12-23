@@ -129,17 +129,17 @@ impl Controller {
                 done.push(Record { segments, ..live.head.clone() });
             }
         }
-        drop(sessions);
         if done.is_empty() {
             return;
         }
+        // 저장을 마칠 때까지 `sessions`를 놓지 않는다. 놓으면 그 사이에 버리거나 지운 기록을 되살릴 수 있다.
         let keep = self.view.settings().keep;
         let mut records = self.records.lock().unwrap();
         for mut record in done {
             record.segments.retain(|s| s.state == SegmentState::Done);
             if keep == Keep::Never { records.count(&record) } else { records.save(&record) }
         }
-        drop(records);
+        drop((records, sessions));
         self.show_records();
     }
 
