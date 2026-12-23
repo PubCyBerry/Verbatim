@@ -7,6 +7,9 @@
 //!
 //! 파일의 줄은 `id<탭>글<탭>지시`이고 글의 줄바꿈은 `\n`으로 적는다. 줄마다 JSON 하나를 출력한다. `--tokens`면 묻지 않고 모델에
 //! 넣을 토큰만 출력한다.
+//!
+//! 이 폴더의 `edit.tsv`는 지시의 종류를, `edit-shapes.tsv`는 글의 모양(여러 줄, 목록, 이모지, 영어, 긴 글)을 고루 담은 것이다.
+//! `edit-shapes.tsv`에서 `then-`으로 시작하는 줄은 한 번 고친 글에 다음 지시를 내린 것이다. 글은 모두 지어냈다.
 
 use std::{env, fs, path::Path, time::Instant};
 
@@ -96,7 +99,11 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         let (change, miss) = match &instruction {
             Instruction::Undo => (None, Some("undo")),
             _ if rewrite::repeated(target, &instruction).is_some() => (None, Some("repeated")),
-            _ => (rewrite::apply(target, &instruction), None),
+            _ => match rewrite::apply(target, &instruction) {
+                // 찾는 때나 수가 글에 없으면 모델에 넘기지 않는다. 모델은 말하지 않은 다른 때나 수를 바꾼다.
+                None if rewrite::is_absent(target, &instruction) => (None, Some("absent")),
+                change => (change, None),
+            },
         };
         // 글에 그대로 없는 말은 모델이 뜻으로 찾는다. "비밀번호 얘기는 빼 줘"
         missing = change.is_none() && miss.is_none();
