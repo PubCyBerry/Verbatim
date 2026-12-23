@@ -10,6 +10,7 @@
         <exclude domain="file" path="npu-checks.json" />
         <exclude domain="file" path="npu-blocked.json" />
         <exclude domain="file" path="driver-call.json" />
+        <exclude domain="file" path="driver-interrupted.json" />
         <exclude domain="file" path="asked-for-notifications.json" />
         <!-- 모델은 크고 다시 받을 수 있다. -->
         <exclude domain="external" path="." />

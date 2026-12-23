@@ -6,6 +6,7 @@
 mod audio;
 mod autotest;
 mod controller;
+mod driver;
 mod files;
 mod learned;
 mod platform;

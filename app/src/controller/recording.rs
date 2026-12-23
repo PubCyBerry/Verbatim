@@ -358,7 +358,7 @@ impl Controller {
     /// 받아쓰기를 거치지 않고 바로 전사한다. 모델이 없으면 `None`.
     pub fn transcribe(&self, pcm: &[f32], options: &AsrOptions) -> Option<Transcript> {
         let engine = self.engine.read().unwrap();
-        Some(engine.as_ref()?.asr.lock().unwrap().transcribe(pcm, options))
+        Some(self.run_asr(&engine.as_ref()?.asr, pcm, options))
     }
 
     /// 화자 구분 모델이 열려 있는지 여부.

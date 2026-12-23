@@ -91,6 +91,10 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
                 result.decode_ms,
                 result.text
             ));
+            if controller.view.read(|s| s.ready().is_none_or(|now| now.device != ready.device)) {
+                failure = Some("the NPU failed and the model went on with the CPU");
+                break 'rounds;
+            }
             if !result.usable() {
                 failure = Some("transcription failed");
                 break 'rounds;

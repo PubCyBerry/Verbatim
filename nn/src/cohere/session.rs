@@ -176,6 +176,11 @@ impl Session {
         self.external.is_some()
     }
 
+    /// 다음 계산부터 쓸 스레드 수를 바꾼다. 결과는 스레드 수와 상관없이 같다.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.pools = Pools::new(threads);
+    }
+
     /// 계산에 쓰는 메모리와 앞선 전사의 음성을 돌려준다. 가중치는 남으므로 다음 전사는 다시 열지 않고 할 수 있다.
     pub fn trim(&mut self) {
         self.previous = Vec::new();

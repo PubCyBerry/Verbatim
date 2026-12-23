@@ -30,7 +30,7 @@ use verbatim_core::{
     autotest::{Extra, Extras},
     haptic::Haptic,
 };
-use verbatim_engine::error;
+use verbatim_engine::{error, info};
 
 pub use self::{
     http::get,
@@ -41,6 +41,7 @@ use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS},
     controller,
+    driver::Exit,
 };
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
@@ -460,6 +461,27 @@ pub fn uptime_ms() -> i64 {
     // SAFETY: now는 쓸 수 있는 변수다.
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
     now.tv_sec * 1000 + now.tv_nsec / 1_000_000
+}
+
+/// 앞서 실행된 프로세스가 끝난 까닭. 시스템이 아직 적지 않았거나 오래되어 지웠으면 `None`.
+pub fn last_exit(pid: u32) -> Option<Exit> {
+    let read = with_env(|env, context| {
+        let manager = system_service(env, context, "activity")?;
+        // 패키지의 이름이 null이면 이 앱의 것을 찾는다. 새것부터 하나만 받는다.
+        let none = JObject::null();
+        let arguments = [(&none).into(), JValue::Int(pid as i32), JValue::Int(1)];
+        let signature = "(Ljava/lang/String;II)Ljava/util/List;";
+        let found = env.call_method(&manager, "getHistoricalProcessExitReasons", signature, &arguments)?.l()?;
+        if env.call_method(&found, "isEmpty", "()Z", &[])?.z()? {
+            return Ok(None);
+        }
+        let exit = env.call_method(&found, "get", "(I)Ljava/lang/Object;", &[JValue::Int(0)])?.l()?;
+        let mut value = |name| env.call_method(&exit, name, "()I", &[])?.i();
+        let (reason, status) = (value("getReason")?, value("getStatus")?);
+        info!("Verbatim", "process {pid} ended: reason={reason} status={status}");
+        Ok(Some(Exit::from_android(reason, status)))
+    });
+    read.inspect_err(|e| error!("Verbatim", "exit reasons: {e}")).ok().flatten()
 }
 
 pub fn battery() -> Battery {

@@ -46,7 +46,12 @@ pub fn ModelsPage() -> impl IntoView {
 
 /// 이 모델을 열 때 쓰는 장치.
 fn device_of(store: Store, model: Model) -> Memo<Device> {
-    store.watch(move |s| if s.npu.is_some() && s.model(model).fits_npu() { Device::Npu } else { Device::Cpu })
+    store.watch(move |s| match s.ready().filter(|ready| ready.model == model) {
+        // 열려 있는 모델은 도중에 NPU가 실패해 CPU로 바뀌었을 수 있다.
+        Some(ready) => ready.device,
+        None if s.npu.is_some() && s.model(model).fits_npu() => Device::Npu,
+        None => Device::Cpu,
+    })
 }
 
 /// 지금 쓰는 모델인지 여부.

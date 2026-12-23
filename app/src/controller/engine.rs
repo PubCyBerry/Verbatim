@@ -14,7 +14,7 @@ use verbatim_core::{
     state::{self, Ready, WordSource},
 };
 use verbatim_engine::{
-    asr::{Asr, FirstRun, Placement},
+    asr::{Asr, AsrOptions, FirstRun, Placement, Transcript},
     check,
     diarizer::Diarizer,
     error,
@@ -26,8 +26,9 @@ use verbatim_engine::{
 
 use super::{Controller, recording::Recording};
 use crate::{
+    driver::{self, DriverCall, Verdict},
     files, platform,
-    prefs::{DriverCall, Prefs},
+    prefs::Prefs,
 };
 
 /// 열려 있는 전사 모델과 그 모델로 받아쓰는 데 필요한 것.
@@ -55,7 +56,7 @@ impl FirstRun for Recorded {
     }
 
     fn exit(&self) {
-        self.prefs.exit();
+        self.prefs.exit(&self.call);
     }
 }
 
@@ -74,7 +75,7 @@ impl Controller {
                 Ok(name) => found = Some(name.to_owned()),
                 Err(e) => info!("Verbatim", "no NPU: {e}"),
             }
-            self.prefs.exit();
+            self.prefs.exit(&DriverCall::Probe);
         }
         if let Some(name) = &found {
             info!("Verbatim", "compute device: NPU ({name})");
@@ -85,16 +86,22 @@ impl Controller {
         });
     }
 
-    /// 지난 실행이 NPU의 드라이버 코드 안에서 끝났다면 같은 일을 되풀이하지 않게 한다.
+    /// 지난 실행이 NPU의 드라이버 코드 때문에 끝났다면 같은 일을 되풀이하지 않게 한다.
     fn recover(&self) {
-        let Some(call) = self.prefs.take_unfinished() else { return };
-        info!("Verbatim", "previous run ended during {call:?}");
-        match call {
+        let Some(unfinished) = self.prefs.take_unfinished() else { return };
+        let exit = platform::last_exit(unfinished.pid);
+        let verdict = driver::judge(&unfinished.call, exit, self.prefs.interrupted());
+        info!("Verbatim", "previous run ended during {:?}: exit={exit:?} {verdict:?}", unfinished.call);
+        if let Verdict::Retry(interrupted) = verdict {
+            return self.prefs.set_interrupted(interrupted);
+        }
+        self.prefs.set_interrupted(None);
+        match unfinished.call {
             DriverCall::Probe => {
                 self.prefs.block_npu(true);
                 self.view.notice("NPU를 찾던 중 앱이 종료되어 NPU를 쓰지 않습니다");
             }
-            DriverCall::Model(id) => {
+            DriverCall::Open(id) | DriverCall::FirstRun(id) => {
                 let Some(model) = Model::by_id(&id) else { return };
                 self.save_check(model, DeviceCheck::failed("실행 중 앱이 종료됨"));
                 self.view.notice("NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다");
@@ -175,6 +182,39 @@ impl Controller {
         Some(self.view.settings())
     }
 
+    /// 열려 있는 모델로 전사한다. 도중에 NPU가 실패해 모델이 CPU로 이어서 계산했으면 화면과 스레드 수를 거기에 맞춘다.
+    pub(super) fn run_asr(&self, asr: &Mutex<Asr>, pcm: &[f32], options: &AsrOptions) -> Transcript {
+        let mut asr = asr.lock().unwrap();
+        let result = asr.transcribe(pcm, options);
+        if !asr.on_npu()
+            && let Some(threads) = self.lose_npu()
+        {
+            asr.set_threads(threads);
+        }
+        result
+    }
+
+    /// 열려 있는 모델이 더는 NPU를 쓰지 않는다. 이제 쓸 CPU 스레드 수를 돌려준다. 처음부터 CPU로 열었으면 `None`.
+    ///
+    /// 메모리가 잠깐 모자라 실패했을 수도 있으므로 확인 결과를 실패로 적지 않고 지운다. 다음에 모델을 열 때 다시 확인한다.
+    fn lose_npu(&self) -> Option<usize> {
+        // 전사할 때마다 부르므로 상태를 바꾸기 전에 읽어서 확인한다.
+        self.view.read(|s| s.ready().is_some_and(|ready| ready.device == Device::Npu)).then_some(())?;
+        let (model, threads) = self.view.update(|s| {
+            let threads = threads_on(Device::Cpu, &s.settings);
+            let state::Engine::Ready(ready) = &mut s.engine else { return None };
+            (ready.device, ready.threads) = (Device::Cpu, threads);
+            Some((ready.model, threads))
+        })?;
+        error!(
+            "Verbatim",
+            "the NPU failed while transcribing: model={} continues on the CPU, threads={threads}", model.id
+        );
+        self.prefs.remove_check(model);
+        self.view.update(|s| self.refresh_models(s));
+        Some(threads)
+    }
+
     /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU로 열지 못하거나 결과가 틀리면 그 사실을 저장하고 CPU로 연다.
     fn open_model(&'static self, settings: &Settings, on_npu: bool) -> Result<(Asr, u64), String> {
         let model = settings.model;
@@ -209,12 +249,13 @@ impl Controller {
     /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
     fn open_on_npu(&'static self, model: Model, threads: usize) -> Result<Asr, String> {
         let npu = model.npu.ok_or("no NPU encoder for this model")?;
-        let recorded = Recorded { prefs: &self.prefs, call: DriverCall::Model(model.id.to_owned()) };
-        recorded.enter();
+        let open = DriverCall::Open(model.id.to_owned());
+        self.prefs.enter(&open);
         let opened = self.open_asr(model, threads, Placement::Npu(&self.files.npu_dir(npu)));
-        recorded.exit();
+        self.prefs.exit(&open);
         let mut asr = opened?;
-        asr.first_run = Some(Box::new(recorded));
+        asr.first_run =
+            Some(Box::new(Recorded { prefs: &self.prefs, call: DriverCall::FirstRun(model.id.to_owned()) }));
         Ok(asr)
     }
 
@@ -265,7 +306,7 @@ impl Controller {
         let asr = Arc::new(Mutex::new(asr));
         let transcriber = asr.clone();
         let worker = AsrWorker::new(
-            move |pcm, options| transcriber.lock().unwrap().transcribe(pcm, options),
+            move |pcm, options| self.run_asr(&transcriber, pcm, options),
             abort,
             model.fixed_cost,
             move |event| self.on_asr(event),
@@ -355,4 +396,48 @@ fn threads_on(device: Device, settings: &Settings) -> usize {
 
 fn millis(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::platform::Dirs;
+
+    #[test]
+    fn a_model_that_loses_the_npu_goes_on_with_the_cpu() {
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, external) = (folder("files"), folder("external"));
+        let dirs = Dirs { files: files.clone(), external, models: folder("models"), native_libs: folder("libs") };
+        let controller = Controller::start(dirs, "1.0.0");
+        controller.settle();
+        let model = catalog::DEFAULT;
+        let other = catalog::ALL.into_iter().find(|&other| other != model).unwrap();
+        [model, other].into_iter().for_each(|model| controller.save_check(model, DeviceCheck::default()));
+        let ready = |device, threads| {
+            let (description, words) = (String::new(), WordSource::Model);
+            Ready { model, description, device, load_ms: 1, threads, supports_style: true, words }
+        };
+        let threads = controller.view.update(|s| {
+            s.settings.threads = 6;
+            s.engine = state::Engine::Ready(ready(Device::Npu, threads_on(Device::Npu, &s.settings)));
+            s.ready().unwrap().threads
+        });
+        assert_eq!(threads, 4);
+
+        assert_eq!(controller.lose_npu(), Some(6));
+        assert_eq!(controller.view.read(|s| s.ready().cloned()), Some(ready(Device::Cpu, 6)));
+        // 실패로 적으면 다음에도 NPU를 쓰지 않는다. 다른 모델의 결과는 그대로다.
+        let checks = |prefs: &Prefs| (prefs.check(model), prefs.check(other).is_some());
+        assert_eq!(checks(&controller.prefs), (None, true));
+        assert_eq!(checks(&Prefs::open(&files, &folder("libs"), "1.0.0")), (None, true));
+        assert!(controller.view.read(|s| s.model(model).npu.as_ref().unwrap().check.is_none()));
+
+        // 그다음 전사와, 처음부터 CPU로 연 모델에서는 할 일이 없다.
+        controller.save_check(model, DeviceCheck::failed("wrong"));
+        assert_eq!(controller.lose_npu(), None);
+        assert!(controller.prefs.check(model).is_some());
+    }
 }

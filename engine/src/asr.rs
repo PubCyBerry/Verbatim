@@ -184,6 +184,13 @@ impl Asr {
         }
     }
 
+    /// 다음 전사부터 쓸 CPU 스레드 수를 바꾼다. transcribe.cpp의 모델은 연 뒤에 바꿀 수 없어 그대로 둔다.
+    pub fn set_threads(&mut self, threads: usize) {
+        if let Backend::Nn(session) = &mut self.backend {
+            session.set_threads(threads);
+        }
+    }
+
     /// 실행 중인 [`transcribe`](Self::transcribe)를 다른 스레드에서 중단시키는 신호.
     pub fn abort(&self) -> Abort {
         self.abort.clone()

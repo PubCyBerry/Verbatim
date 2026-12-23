@@ -96,7 +96,7 @@ enum Job {
 impl Controller {
     /// 제어부를 만들고 모델을 열기 시작한다. 제어부는 프로세스가 끝날 때까지 없어지지 않는다.
     pub fn start(dirs: Dirs, app_version: &str) -> &'static Self {
-        let prefs = Prefs::open(&dirs.files, app_version);
+        let prefs = Prefs::open(&dirs.files, &dirs.native_libs, app_version);
         let records = Mutex::new(Records::open(&dirs.files));
         let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());

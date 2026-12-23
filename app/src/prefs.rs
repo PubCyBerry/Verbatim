@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    process,
     sync::Mutex,
 };
 
@@ -11,44 +12,43 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use verbatim_core::{catalog::Model, check::DeviceCheck, settings::Settings};
 use verbatim_engine::error;
 
+use crate::driver::{DriverCall, Interrupted, Unfinished};
+
 const SETTINGS: &str = "settings.json";
 const NPU_BLOCKED: &str = "npu-blocked.json";
 const CHECKS: &str = "npu-checks.json";
 const DRIVER_CALL: &str = "driver-call.json";
+const INTERRUPTED: &str = "driver-interrupted.json";
 const ASKED: &str = "asked-for-notifications.json";
 
-/// NPU의 드라이버 코드를 실행하는 일.
-///
-/// 드라이버 안에서 프로세스가 죽으면 오류로 잡을 수 없고, 같은 설정으로 다시 시작하면 또 죽는다.
-/// 실행하기 전에 [`Prefs::enter`]로 적고 끝나면 [`Prefs::exit`]로 지우면, 다음 실행에서
-/// [`Prefs::take_unfinished`]로 지난 실행이 어디에서 끝났는지 알 수 있다.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DriverCall {
-    /// QNN 라이브러리를 열고 NPU 드라이버에 연결한다.
-    Probe,
-    /// 이 id의 모델을 NPU에 올리거나 처음 실행한다.
-    Model(String),
-}
-
-/// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱 버전이 바뀌면 다시 확인한다.
+/// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
 struct Checks {
     app_version: String,
+    /// 확인한 앱이 설치되어 있던 폴더. 적혀 있지 않은 파일은 다른 설치의 것으로 본다.
+    #[serde(default)]
+    install: PathBuf,
     /// key는 모델의 id.
     results: BTreeMap<String, DeviceCheck>,
 }
 
 pub struct Prefs {
     dir: PathBuf,
+    /// 앱이 설치된 폴더. 설치하거나 업데이트할 때마다 바뀐다.
+    install: PathBuf,
     checks: Mutex<Checks>,
 }
 
 impl Prefs {
-    /// `dir`은 앱 내부 저장소의 `files` 폴더.
-    pub fn open(dir: &Path, app_version: &str) -> Self {
-        let checks = read::<Checks>(&dir.join(CHECKS)).filter(|c| c.app_version == app_version);
-        let checks = checks.unwrap_or_else(|| Checks { app_version: app_version.to_owned(), ..Checks::default() });
-        Self { dir: dir.to_owned(), checks: Mutex::new(checks) }
+    /// `dir`은 앱 내부 저장소의 `files` 폴더, `install`은 앱이 설치된 폴더.
+    pub fn open(dir: &Path, install: &Path, app_version: &str) -> Self {
+        let same = |checks: &Checks| checks.app_version == app_version && checks.install == install;
+        let checks = read(&dir.join(CHECKS)).filter(same).unwrap_or_else(|| Checks {
+            app_version: app_version.to_owned(),
+            install: install.to_owned(),
+            ..Checks::default()
+        });
+        Self { dir: dir.to_owned(), install: install.to_owned(), checks: Mutex::new(checks) }
     }
 
     /// 저장한 설정이 없으면 0.6.1까지의 앱이 저장한 설정을 읽는다.
@@ -64,13 +64,14 @@ impl Prefs {
         write(&self.dir.join(SETTINGS), settings)
     }
 
-    /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
+    /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부. 앱을 다시 설치하거나 업데이트했으면 다시 찾는다.
     pub fn npu_blocked(&self) -> bool {
-        read(&self.dir.join(NPU_BLOCKED)).unwrap_or(false)
+        read::<PathBuf>(&self.dir.join(NPU_BLOCKED)).is_some_and(|install| install == self.install)
     }
 
     pub fn block_npu(&self, blocked: bool) {
-        let _ = write(&self.dir.join(NPU_BLOCKED), &blocked);
+        let path = self.dir.join(NPU_BLOCKED);
+        let _ = if blocked { write(&path, &self.install) } else { fs::remove_file(path) };
     }
 
     pub fn check(&self, model: Model) -> Option<DeviceCheck> {
@@ -99,19 +100,37 @@ impl Prefs {
         first
     }
 
+    /// 드라이버 코드를 실행하기 시작한다.
     pub fn enter(&self, call: &DriverCall) {
-        let _ = write(&self.dir.join(DRIVER_CALL), call);
+        let _ = write(&self.dir.join(DRIVER_CALL), &Unfinished { call: call.clone(), pid: process::id() });
     }
 
-    pub fn exit(&self) {
+    /// 드라이버 코드가 끝났다. 오류를 돌려준 것도 끝난 것이다.
+    pub fn exit(&self, call: &DriverCall) {
         let _ = fs::remove_file(self.dir.join(DRIVER_CALL));
+        if self.interrupted().is_some_and(|before| before.call == *call) {
+            self.set_interrupted(None);
+        }
     }
 
     /// 지난 실행이 끝내지 못한 일. 읽으면서 지운다. 정상적으로 끝났으면 `None`.
-    pub fn take_unfinished(&self) -> Option<DriverCall> {
-        let call = read(&self.dir.join(DRIVER_CALL));
-        self.exit();
-        call
+    pub fn take_unfinished(&self) -> Option<Unfinished> {
+        let path = self.dir.join(DRIVER_CALL);
+        let unfinished = read(&path);
+        let _ = fs::remove_file(path);
+        unfinished
+    }
+
+    pub fn interrupted(&self) -> Option<Interrupted> {
+        read(&self.dir.join(INTERRUPTED))
+    }
+
+    pub fn set_interrupted(&self, interrupted: Option<Interrupted>) {
+        let path = self.dir.join(INTERRUPTED);
+        let _ = match interrupted {
+            Some(interrupted) => write(&path, &interrupted),
+            None => fs::remove_file(path),
+        };
     }
 }
 
@@ -139,7 +158,7 @@ mod tests {
     #[test]
     fn values_survive_a_restart() {
         let dir = tempdir().unwrap();
-        let prefs = Prefs::open(dir.path(), "1.0.0");
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
         let settings = Settings { clean: false, threads: 3, ..prefs.settings() };
         prefs.save_settings(&settings).unwrap();
         assert!(!prefs.npu_blocked());
@@ -148,11 +167,11 @@ mod tests {
         prefs.enter(&DriverCall::Probe);
         assert!(prefs.first_notification_request());
 
-        let prefs = Prefs::open(dir.path(), "1.0.0");
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
         assert_eq!(prefs.settings(), settings);
         assert!(prefs.npu_blocked());
         assert_eq!(prefs.check(catalog::DEFAULT), Some(DeviceCheck::failed("wrong")));
-        assert_eq!(prefs.take_unfinished(), Some(DriverCall::Probe));
+        assert_eq!(prefs.take_unfinished(), Some(Unfinished { call: DriverCall::Probe, pid: process::id() }));
         assert_eq!(prefs.take_unfinished(), None);
         assert!(!prefs.first_notification_request());
 
@@ -161,11 +180,50 @@ mod tests {
     }
 
     #[test]
-    fn checks_belong_to_one_app_version() {
+    fn a_new_install_looks_for_the_npu_again() {
         let dir = tempdir().unwrap();
-        Prefs::open(dir.path(), "1.0.0").save_check(catalog::DEFAULT.id, DeviceCheck::default());
-        assert!(Prefs::open(dir.path(), "1.0.0").check(catalog::DEFAULT).is_some());
-        assert!(Prefs::open(dir.path(), "1.0.1").check(catalog::DEFAULT).is_none());
+        let open = |install: &str| Prefs::open(dir.path(), Path::new(install), "1.0.0");
+        open("a").block_npu(true);
+        assert!(open("a").npu_blocked());
+        assert!(!open("b").npu_blocked());
+
+        open("b").block_npu(true);
+        open("b").block_npu(false);
+        assert!(!open("b").npu_blocked());
+    }
+
+    #[test]
+    fn only_finishing_the_same_call_clears_its_count() {
+        let dir = tempdir().unwrap();
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        let interrupted = Interrupted { call: DriverCall::FirstRun("nano".to_owned()), times: 2 };
+        prefs.set_interrupted(Some(interrupted.clone()));
+        for call in [DriverCall::Probe, DriverCall::Open("nano".to_owned())] {
+            prefs.enter(&call);
+            prefs.exit(&call);
+            assert_eq!(prefs.take_unfinished(), None);
+            assert_eq!(prefs.interrupted(), Some(interrupted.clone()));
+        }
+        prefs.exit(&interrupted.call);
+        assert_eq!(prefs.interrupted(), None);
+    }
+
+    #[test]
+    fn checks_belong_to_one_install() {
+        let dir = tempdir().unwrap();
+        let known = |install: &str, version| {
+            Prefs::open(dir.path(), Path::new(install), version).check(catalog::DEFAULT).is_some()
+        };
+        Prefs::open(dir.path(), Path::new("a"), "1.0.0").save_check(catalog::DEFAULT.id, DeviceCheck::failed("ended"));
+        assert_eq!([known("a", "1.0.0"), known("a", "1.0.1"), known("b", "1.0.0")], [true, false, false]);
+
+        // 설치된 폴더를 적지 않던 앱이 저장한 파일. 읽을 수는 있고, 다른 설치의 것으로 본다.
+        let path = dir.path().join(CHECKS);
+        let mut old: serde_json::Value = read(&path).unwrap();
+        old.as_object_mut().unwrap().remove("install").unwrap();
+        write(&path, &old).unwrap();
+        assert!(read::<Checks>(&path).is_some());
+        assert!(!known("a", "1.0.0"));
     }
 
     #[test]
@@ -176,7 +234,7 @@ mod tests {
         fs::create_dir_all(root.path().join("shared_prefs")).unwrap();
         let xml = r#"<map><string name="model">nano-q8_0</string><int name="threads" value="5" /></map>"#;
         fs::write(root.path().join("shared_prefs/settings.xml"), xml).unwrap();
-        let prefs = Prefs::open(&files, "1.0.0");
+        let prefs = Prefs::open(&files, Path::new("a"), "1.0.0");
         assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::ALIGNER, 5));
         prefs.save_settings(&Settings::default()).unwrap();
         assert_eq!(prefs.settings(), Settings::default());

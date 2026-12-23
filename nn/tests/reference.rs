@@ -377,6 +377,8 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
             assert_eq!(result.words.len(), case.words().len());
             assert_eq!(result.failures.len(), failures, "{:?}", result.failures);
             assert!(!session.has_external());
+            // NPU와 나눠 쓰던 스레드 수를 도중에 늘린다.
+            session.set_threads(THREADS + 2);
         }
     }
 }

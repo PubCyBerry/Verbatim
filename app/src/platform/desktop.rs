@@ -28,6 +28,7 @@ use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
     audio::{AudioSource, Playback},
     controller,
+    driver::Exit,
 };
 
 pub fn dirs() -> Dirs {
@@ -59,6 +60,10 @@ fn extras(arguments: impl Iterator<Item = String>) -> Extras {
         },
     };
     arguments.filter_map(|a| a.split_once('=').map(|(key, text)| (key.to_owned(), value(text)))).collect()
+}
+
+pub fn last_exit(_pid: u32) -> Option<Exit> {
+    None
 }
 
 pub fn match_theme() {}
