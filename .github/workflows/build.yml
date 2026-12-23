@@ -67,7 +67,7 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- --deny warnings
-          cargo clippy --locked --package verbatim-ui --target wasm32-unknown-unknown -- --deny warnings
+          cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings
           cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings
           cargo test --locked --workspace
 

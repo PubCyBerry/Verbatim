@@ -479,6 +479,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo xtask apk x86_64` | 에뮬레이터에서 시험할 APK 빌드. 배포하는 APK에는 arm64-v8a만 넣음 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
 | `cargo xtask ui` | 화면을 `ui/dist`에 빌드. 앱은 이 폴더의 파일을 넣어 컴파일하므로, `ui/`를 고친 뒤 PC에서 앱을 실행하기 전에 필요함 |
+| `cargo xtask preview` | 새 화면(`screen/`)을 PC의 Chrome에서 열기. 사용법은 [tools/preview/README.md](tools/preview/README.md) |
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
@@ -633,7 +634,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | 검사 | 명령 | 확인하는 것 |
 |---|---|---|
 | 형식과 lint | `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- --deny warnings` | 경고 없음 |
-| 다른 target의 lint | `cargo clippy --locked --package verbatim-ui --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 화면과 Android에서만 컴파일되는 코드에 경고 없음 |
+| 다른 target의 lint | `cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 화면과 Android에서만 컴파일되는 코드에 경고 없음 |
 | 단위 시험 | `cargo test --locked --workspace` | 구간 분할, 중간 결과의 규칙, 화자별 글 나누기, NPU 결과 검증의 기준, 설정과 검증 결과의 저장, 파일 받기, 측정과 변환 도구 |
 | 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
 | NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | 위 "NPU 실행"의 시뮬레이터 표 |
@@ -715,6 +716,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |
+| `tools/preview/` | 새 화면(`screen/`)을 PC의 Chrome에서 열어 누르고 밀어 보는 도구 |
 | `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |

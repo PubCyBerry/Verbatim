@@ -5529,6 +5529,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-preview"
+version = "0.0.0"
+dependencies = [
+ "js-sys",
+ "verbatim-core",
+ "verbatim-screen",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "verbatim-screen"
 version = "0.0.0"
 dependencies = [

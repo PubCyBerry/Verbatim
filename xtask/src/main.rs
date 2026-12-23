@@ -4,12 +4,13 @@ mod android;
 mod class;
 mod dex;
 mod net;
+mod preview;
 mod qairt;
 mod setup;
 mod tool;
 mod ui;
 
-use std::env;
+use std::{env, path::Path};
 
 use anyhow::{Result, bail};
 
@@ -21,6 +22,10 @@ Usage: cargo xtask <command>
   model <id>...    Download models to models/, for tests on the PC or for copying to a device
   qairt            Download the QAIRT SDK, which converts encoders for the NPU (about 3.1 GB)
   ui               Build the UI as WASM in ui/dist
+  preview [--build | --shots <folder>]
+                   Build the new screen as one HTML file, target/preview.html, and open it in
+                   the browser. --build only builds it. --shots saves every page
+                   and window as PNG
   apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a (default),
                    x86_64 (for the emulator)
 ";
@@ -34,6 +39,9 @@ fn main() -> Result<()> {
         ["model", ref ids @ ..] if !ids.is_empty() => ids.iter().try_for_each(|id| setup::model(id)),
         ["qairt"] => qairt::sdk(),
         ["ui"] => ui::build(),
+        ["preview"] => preview::open(),
+        ["preview", "--build"] => preview::build().map(drop),
+        ["preview", "--shots", dir] => preview::shots(Path::new(dir)),
         ["apk", ref abis @ ..] => android::apk(abis),
         [] | ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
