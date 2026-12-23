@@ -175,7 +175,7 @@ fn unit(text: &str) -> Option<(&'static str, &str)> {
     let fits = |rest: &str| {
         let more = [
             "엔", "짜리", "씩", "쯤", "째", "간", "전", "후", "뒤", "이내", "이상", "이하", "미만", "초과", "말", "반",
-            "당", "대",
+            "당", "대", "이라", "이었", "이어",
         ];
         rest.is_empty() || is_value_tail(rest) || more.iter().any(|word| rest.starts_with(word))
     };

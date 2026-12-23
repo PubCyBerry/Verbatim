@@ -3,6 +3,9 @@
 mod ask;
 mod change;
 mod check;
+mod claims;
+mod derived;
+
 mod diff;
 mod facts;
 mod find;

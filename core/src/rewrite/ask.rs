@@ -4,7 +4,7 @@
 
 use super::{
     change::Change,
-    check::{Refusal, Verdict, judge, translates},
+    check::{Refusal, Verdict, judge, translates, without_request},
     diff::diff,
     mask::{Masked, Shape, mask},
     prompt::Writer,
@@ -251,6 +251,7 @@ fn told(writer: Writer, target: &str, said: &str, more: Option<&str>) -> String 
 
 /// 말투를 바꾸라고만 한 지시인지 여부. 줄이거나 빼라는 말도 있으면 줄바꿈이 달라져도 된다.
 fn only_tone(said: &str) -> bool {
+    let said = without_request(said);
     let has = |list: &[&str]| list.iter().any(|word| said.contains(word));
     #[rustfmt::skip]
     let tone = has(&[
@@ -568,6 +569,10 @@ mod tests {
         };
         let lines = "나 도착했어\n저녁은 친구랑 먹을게";
         assert_eq!(told(Writer::Gemma4, lines, "존댓말로 바꿔 줘."), "존댓말로 바꿔 줘. 줄바꿈은 그대로 둬");
+        for said in ["공손하게 바꿔 줄래?", "존댓말로 바꿔 줄 수 있어?", "조금만 더 공손하게"]
+        {
+            assert!(told(Writer::Gemma4, lines, said).ends_with("줄바꿈은 그대로 둬"), "{said}");
+        }
         for said in ["존댓말로 짧게", "한 줄로 공손하게", "저녁 얘기는 빼고 공손하게", "저녁을 점심으로"]
         {
             assert_eq!(told(Writer::Gemma4, lines, said), said);
