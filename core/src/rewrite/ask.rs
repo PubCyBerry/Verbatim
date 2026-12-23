@@ -176,7 +176,9 @@ impl Ask {
     ///
     /// 처음부터 덧붙이면 마침표만 지우거나 말투가 바뀌는 답이 있어, 처음에 틀렸을 때만 덧붙인다.
     pub fn again(&self, first: &str) -> Option<Self> {
-        let wanted = wanted_sentences(&self.said).filter(|_| self.writer.asks_again())?;
+        // 나누라는 지시에 문장을 이으라고 덧붙이면 거꾸로 시키는 것이다.
+        let splits = ["나눠", "나누", "쪼개"].iter().any(|word| self.said.contains(word));
+        let wanted = wanted_sentences(&self.said).filter(|_| self.writer.asks_again() && !splits)?;
         if sentences(first) <= wanted {
             return None;
         }
@@ -279,9 +281,16 @@ fn only_shortens(said: &str) -> bool {
         && words.iter().all(|word| starts(word, &SHORTEN) || starts(word, &STARTS) || WHOLE.contains(word))
 }
 
-/// 지시가 말한 문장의 수. "한 문장으로 줄여 줘"
+/// 지시가 말한 문장의 수. "한 문장으로 줄여 줘" "첫 문장을 두 문장으로"처럼 글의 일부를 말한 것은 글 전체의 수가 아니다.
 fn wanted_sentences(said: &str) -> Option<usize> {
     let said: String = said.split_whitespace().collect();
+    #[rustfmt::skip]
+    const PARTS: [&str; 14] = [
+        "첫문장", "첫번째", "첫째", "앞문장", "앞의", "앞두", "처음", "둘째", "두번째", "셋째", "세번째", "뒤", "뒷", "마지막",
+    ];
+    if PARTS.iter().any(|part| said.contains(part)) {
+        return None;
+    }
     let counts = [("한", "하나"), ("두", "두개"), ("세", "세개"), ("네", "네개")];
     (1..).zip(counts).find_map(|(count, (word, whole))| {
         let says = [
@@ -531,6 +540,11 @@ mod tests {
         assert!(ask(order(text, "한 문장으로")).unwrap().again(text).is_none());
         let counts = ["1문장으로", "문장 두 개로", "세 문장으로 나눠", "문장으로"].map(wanted_sentences);
         assert_eq!(counts, [Some(1), Some(2), Some(3), None]);
+        for part in ["첫 문장을 두 문장으로 나눠 줘", "앞의 두 문장을 한 문장으로 합쳐 줘", "마지막 문장을 두 문장으로"]
+        {
+            assert_eq!(wanted_sentences(part), None, "{part}");
+        }
+        assert!(gemma("두 문장으로 나눠 줘").again(text).is_none());
         assert_eq!(["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(sentences), [2, 1, 2, 0]);
     }
 
