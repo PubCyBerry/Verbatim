@@ -63,11 +63,6 @@ impl Scene {
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
 
-        if self.offer {
-            self.draw_touch(canvas, self.switch_button(), Target::Switch, now);
-            canvas.icon(Icon::Globe, self.switch_button().center(), self.dp(22.0), self.theme.ink_2.fade(room));
-        }
-
         if let Some((text, _)) = &self.notice {
             let area = self.strip();
             let left = self.lead() + self.dp(4.0);

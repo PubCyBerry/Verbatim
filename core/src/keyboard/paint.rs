@@ -180,12 +180,10 @@ pub enum Icon {
     App,
     /// 최근에 쓴 것.
     Recent,
-    /// 다른 키보드.
-    Globe,
 }
 
 impl Icon {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 17] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -203,7 +201,6 @@ impl Icon {
         Self::Smile,
         Self::App,
         Self::Recent,
-        Self::Globe,
     ];
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
@@ -353,22 +350,6 @@ impl Icon {
                 Curve([11.4, 14.67, 10.33, 13.6, 9.0, 13.6]),
                 Curve([7.67, 13.6, 6.6, 14.67, 6.6, 16.0]),
                 Curve([6.6, 17.33, 7.67, 18.4, 9.0, 18.4]),
-                Close,
-            ],
-            Self::Globe => &[
-                Move(12.0, 4.0),
-                Curve([7.58, 4.0, 4.0, 7.58, 4.0, 12.0]),
-                Curve([4.0, 16.42, 7.58, 20.0, 12.0, 20.0]),
-                Curve([16.42, 20.0, 20.0, 16.42, 20.0, 12.0]),
-                Curve([20.0, 7.58, 16.42, 4.0, 12.0, 4.0]),
-                Close,
-                Move(4.0, 12.0),
-                Line(20.0, 12.0),
-                Move(12.0, 4.0),
-                Curve([14.4, 6.2, 15.5, 8.9, 15.5, 12.0]),
-                Curve([15.5, 15.1, 14.4, 17.8, 12.0, 20.0]),
-                Curve([9.6, 17.8, 8.5, 15.1, 8.5, 12.0]),
-                Curve([8.5, 8.9, 9.6, 6.2, 12.0, 4.0]),
                 Close,
             ],
             Self::Recent => &[

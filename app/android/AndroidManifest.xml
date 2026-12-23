@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 키보드의 키를 누르면 울린다. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 이어 가는 동안의 상태와 멈춤 버튼을 알림으로 보여 준다. 거부해도 이어 간다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

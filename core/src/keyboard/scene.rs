@@ -60,8 +60,6 @@ pub enum Target {
     Discard,
     Done,
     App,
-    /// 다음 키보드로 바꾼다.
-    Switch,
     /// 말하는 언어.
     Speech,
     /// 방금 받아쓴 글을 지운다.
@@ -89,7 +87,6 @@ impl Target {
             Self::App => (0, 3),
             Self::Speech => (0, 4),
             Self::Undo => (0, 5),
-            Self::Switch => (0, 6),
             Self::Language(index) => (1, index),
             Self::Suggestion(index) => (2, index),
             Self::Group(index) => (3, index),
@@ -149,8 +146,6 @@ pub enum Order {
     Discard,
     Undo,
     OpenApp,
-    /// 다음 키보드로 바꾼다.
-    Switch,
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
     /// 키를 눌렀을 때의 진동.
@@ -204,8 +199,6 @@ pub struct Scene {
     pub(super) suggested: Vec<keys::Text>,
     /// 말하는 언어의 목록이 열려 있는지 여부.
     picking: bool,
-    /// 다른 키보드로 바꾸는 버튼을 보여 줄지 여부.
-    pub(super) offer: bool,
     /// 방금 받아쓴 글을 지울 수 있는지 여부.
     pub(super) undo: bool,
     /// 알림과 그것을 치울 시각.
@@ -269,7 +262,6 @@ impl Scene {
             speech: LANGUAGES[1].label,
             suggested: Vec::new(),
             picking: false,
-            offer: false,
             undo: false,
             notice: None,
             bar: [none; 4],
@@ -450,15 +442,10 @@ impl Scene {
         Rect { w: self.dp(44.0), ..self.strip() }
     }
 
-    pub(super) fn switch_button(&self) -> Rect {
-        let app = self.app();
-        Rect { x: app.x + app.w, ..app }
-    }
-
     /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
     pub(super) fn lead(&self) -> f32 {
-        let last = if self.offer { self.switch_button() } else { self.app() };
-        last.x + last.w
+        let app = self.app();
+        app.x + app.w
     }
 
     pub(super) fn speech_button(&self) -> Rect {
@@ -664,13 +651,6 @@ impl Scene {
         self.dirty |= self.speech != label;
         self.renamed |= self.speech != label;
         self.speech = label;
-    }
-
-    /// 시스템이 다른 키보드로 바꾸는 방법을 보여 달라고 했는지 알린다.
-    pub fn set_offer(&mut self, offer: bool) {
-        self.dirty |= self.offer != offer;
-        self.renamed |= self.offer != offer;
-        self.offer = offer;
     }
 
     pub fn set_undo(&mut self, undo: bool) {
@@ -946,9 +926,6 @@ impl Scene {
             if on(self.app()) {
                 return Some(Target::App);
             }
-            if self.offer && on(self.switch_button()) {
-                return Some(Target::Switch);
-            }
             if self.voice() {
                 let undo = self.undo && self.notice.is_none() && on(self.undo_button());
                 let speech = || on(self.speech_button()).then_some(Target::Speech);
@@ -1107,7 +1084,6 @@ impl Scene {
             Target::Discard => self.orders.extend([Order::Feel(Haptic::Discard), Order::Discard]),
             Target::Done => self.orders.extend([Order::Feel(Haptic::Done), Order::Stop]),
             Target::App => self.orders.push(Order::OpenApp),
-            Target::Switch => self.orders.push(Order::Switch),
             Target::Speech => self.pick_language(!self.picking, now),
             Target::Undo => self.orders.extend([Order::Feel(Haptic::Discard), Order::Undo]),
             Target::Language(index) => {
@@ -1159,9 +1135,6 @@ impl Scene {
             }
         } else {
             nodes.add(Target::App, self.app(), "Verbatim 열기");
-            if self.offer {
-                nodes.add(Target::Switch, self.switch_button(), "다음 키보드");
-            }
             if self.voice() {
                 if self.undo {
                     nodes.add(Target::Undo, self.undo_button(), "받아쓴 글 지우기");

@@ -112,16 +112,17 @@ fn listening_goes_on_while_typing() {
 }
 
 #[test]
-fn another_keyboard_is_offered_when_the_system_asks() {
-    for voice in [true, false] {
-        let mut scene = open(TEXT, voice);
-        let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Switch);
-        assert!(!shown(&scene));
-        scene.set_offer(true);
-        assert!(shown(&scene));
-        assert!(has(&press(&mut scene, Target::Switch, 0, 30), &Order::Switch));
-        assert!(has(&press(&mut scene, Target::App, 500, 30), &Order::OpenApp));
-    }
+fn another_keyboard_is_chosen_only_by_holding_the_language_key() {
+    let mut scene = open(TEXT, false);
+    let language = key(&mut scene, Code::Language);
+    let picks = |orders: &[Order]| has(orders, &Order::Type(Action::Keyboards));
+    assert!(!picks(&press(&mut scene, language, 0, 30)));
+    let (x, y) = rect(&scene, language, 1000).center();
+    scene.down(1, x, y, 1000);
+    scene.tick(1000 + 400);
+    assert!(picks(&scene.take_orders()));
+    scene.up(1, x, y, 1500);
+    assert!(has(&press(&mut scene, Target::App, 2000, 30), &Order::OpenApp));
 }
 
 #[test]

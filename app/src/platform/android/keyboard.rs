@@ -5,6 +5,7 @@
 //! 옮긴다. 클래스 파일은 xtask가 만들고(xtask/src/class.rs), 메서드는 이 파일과 `keyboard/view.rs`의 함수다. View와 입력란은
 //! 모두 메인 스레드에서만 다룬다.
 
+mod buzz;
 mod pen;
 mod view;
 
@@ -23,6 +24,7 @@ use jni::{
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
+    haptic::Haptic,
     ipc::Event,
     keyboard::{
         BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, Watch, is_chat,
@@ -36,10 +38,8 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use self::view::View;
-use super::{
-    APP, App, Permission, allowed, api_level, call_parent, describe, load_class, service, system_service, to_text,
-};
+use self::{buzz::Buzzer, view::View};
+use super::{APP, App, Permission, allowed, call_parent, describe, load_class, service, system_service, to_text};
 use crate::{audio::Playback, controller, prefs};
 
 const SERVICE: &str = "android/inputmethodservice/InputMethodService";
@@ -57,13 +57,14 @@ thread_local! {
 struct Keyboard {
     service: GlobalRef,
     view: View,
+    /// 진동 장치를 쓸 수 없으면 `None`.
+    buzzer: Option<Buzzer>,
     scene: Scene,
     shape: Shape,
     /// 앱 내부 저장소.
     folder: PathBuf,
     /// 마지막에 음성 판을 썼는지 여부.
     voice: bool,
-    sdk: i32,
     /// 지금 적는 입력란.
     field: Field,
     site: Site,
@@ -186,14 +187,21 @@ impl Keyboard {
         scene.resize(shape);
         scene.set_theme(dark);
         view::match_bar(env, service, dark)?;
+        let buzzer = match Buzzer::new(env, service) {
+            Ok(buzzer) => Some(buzzer),
+            Err(e) => {
+                error!("Verbatim", "keyboard vibration: {}", describe(env, e));
+                None
+            }
+        };
         Ok(Self {
             service: env.new_global_ref(service)?,
             view: View::new(env, service)?,
+            buzzer,
             scene,
             shape,
             voice: prefs::read(&folder.join(VOICE)).unwrap_or(true),
             folder,
-            sdk: api_level(),
             field: Field::default(),
             site: Site::default(),
             action: None,
@@ -597,8 +605,6 @@ impl Keyboard {
     }
 
     fn obey(&mut self, env: &mut JNIEnv, order: Order) -> JniResult<()> {
-        // HapticFeedbackConstants.KEYBOARD_TAP
-        const TAP: i32 = 3;
         match order {
             Order::Type(action) => self.act(env, action),
             Order::Listen => self.start(env, None),
@@ -612,24 +618,18 @@ impl Keyboard {
             }
             Order::Undo => self.take_back(env),
             Order::OpenApp => self.open_app(env),
-            Order::Switch => {
-                // 이 키보드 안의 다른 언어도 차례에 넣어, 시스템의 버튼과 같은 순서로 바뀌게 한다.
-                let next = [JValue::Bool(0)];
-                let switched = env.call_method(&self.service, "switchToNextInputMethod", "(Z)Z", &next)?.z()?;
-                if switched { Ok(()) } else { pick(env, &self.service) }
-            }
             Order::Language(index) => {
                 controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
                 Ok(())
             }
-            Order::Tap => self.buzz(env, TAP),
-            Order::Feel(haptic) => self.buzz(env, haptic.code(self.sdk)),
+            Order::Tap => self.buzz(env, None),
+            Order::Feel(haptic) => self.buzz(env, Some(haptic)),
         }
     }
 
-    /// 시스템 설정에서 터치 진동을 껐으면 진동하지 않는다.
-    fn buzz(&self, env: &mut JNIEnv, kind: i32) -> JniResult<()> {
-        call(env, &self.view.view, "performHapticFeedback", "(I)Z", &[JValue::Int(kind)])
+    /// `feel`이 `None`이면 키를 누른 것이다.
+    fn buzz(&self, env: &mut JNIEnv, feel: Option<Haptic>) -> JniResult<()> {
+        self.buzzer.as_ref().map_or(Ok(()), |buzzer| buzzer.play(env, feel))
     }
 
     /// 길게 누르기나 파형처럼 시간이 지나야 하는 일을 예약한다.
@@ -758,8 +758,6 @@ impl Keyboard {
         let before = read.unwrap_or_default();
         self.write(env, edits.unwrap_or_default())?;
         self.scene.set_still(view::is_still(env)?);
-        let offer = "shouldOfferSwitchingToNextInputMethod";
-        self.scene.set_offer(env.call_method(&self.service, offer, "()Z", &[])?.z()?);
         let enter = Enter::from_editor(ime_options, editor.submits);
         self.scene.open(editor, &before, cursor, enter, voice);
         for event in missed {
