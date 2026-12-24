@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::{
     align::{same, sentence},
+    mirror::mirrors,
     spare::{is_becoming, is_doing, is_filler, light},
     tok::Tok,
 };
@@ -17,7 +18,7 @@ use crate::{
 
 /// 고쳐 말한다는 신호의 세기. 약한 것은 다른 일을 더할 때도 쓴다.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd)]
-enum Cue {
+pub enum Cue {
     /// "아 맞다", "아", "근데"
     Weak,
     /// "잠깐만", "생각해 보니까", "그냥"
@@ -34,7 +35,7 @@ fn is_cue(tok: &Tok) -> bool {
 }
 
 /// 신호가 차지하는 낱말과 세기.
-fn cue(toks: &[Tok], at: usize) -> Option<(Range<usize>, Cue)> {
+pub fn cue(toks: &[Tok], at: usize) -> Option<(Range<usize>, Cue)> {
     // "10분 늦어서 죄송합니다"는 고쳐 말하는 것이 아니다.
     if at > 0 && toks[at - 1].ends_in(&["서"]) && toks[at].starts_in(&["죄송", "미안"]) {
         return None;
@@ -88,7 +89,7 @@ fn decides(toks: &[Tok]) -> bool {
 }
 
 /// 뒤의 말이 앞의 것에 더한 말인지 여부.
-fn adds(toks: &[Tok]) -> bool {
+pub fn adds(toks: &[Tok]) -> bool {
     toks.iter().any(|tok| {
         tok.is(&["둘", "모두", "다", "전부", "합쳐서", "both", "too", "also", "더", "각각", "또", "나머지", "나머지는"])
     }) || toks.windows(2).any(|pair| pair[0].core == "as" && pair[1].core == "well")
@@ -96,7 +97,7 @@ fn adds(toks: &[Tok]) -> bool {
 }
 
 /// 하는 일이 정해지지 않은 말. "로 하자", "가 낫겠다"
-fn is_generic(tok: &Tok) -> bool {
+pub fn is_generic(tok: &Tok) -> bool {
     #[rustfmt::skip]
     const WORDS: [&str; 26] = [
         "낫", "나아", "나을", "충분", "같아", "좋", "바꿔", "바꿨", "바꾸", "변경", "do", "better", "let's", "make", "instead", "it's", "is", "더", "빠르겠", "줘", "주세요", "보자", "편하겠", "넓겠", "works", "fine",
@@ -113,7 +114,7 @@ fn named(tok: &Tok) -> Option<&str> {
 }
 
 /// 값이나 이름처럼 바꿀 수 있는 말인지 여부.
-fn is_item(tok: &Tok) -> bool {
+pub fn is_item(tok: &Tok) -> bool {
     (!light(tok) || tok.is(&["first", "second", "third"]))
         && !is_cue(tok)
         && !is_generic(tok)
@@ -130,7 +131,7 @@ fn hour(tok: &Tok) -> bool {
 }
 
 /// 같은 갈래의 것인지 여부. 때는 때끼리, 장소는 장소끼리 바꾼다.
-fn rivals(old: &Tok, new: &Tok) -> bool {
+pub fn rivals(old: &Tok, new: &Tok) -> bool {
     // "세 시부터, 아니 네 시까지"
     let ranged = |tok: &Tok| ["부터", "까지"].into_iter().find(|josa| tok.josa().ends_with(josa));
     if old.value.is_some() && ranged(old) != ranged(new) && ranged(new).is_some() {
@@ -190,7 +191,7 @@ pub fn turns(said: &[Tok]) -> Vec<Vec<Tok>> {
     let mut at = 0;
     let mut waiting = vec![said.to_vec()];
     while at < waiting.len() && out.len() < MOST {
-        let made = once(&waiting[at]);
+        let made = [mirrors(&waiting[at]), once(&waiting[at])].concat();
         if at < 8 {
             waiting.extend(made.iter().cloned());
         }
@@ -356,7 +357,7 @@ fn replace(said: &[Tok], old: Range<usize>, from: usize, force: Cue, out: &mut V
 }
 
 /// 까닭이 아니라 다른 일을 말한 것인지 여부. "4시에 치과 가야 돼", "우산도 챙겨", "and bring the keys"
-fn tells_deed(why: &[Tok]) -> bool {
+pub fn tells_deed(why: &[Tok]) -> bool {
     #[rustfmt::skip]
     const STATES: [&str; 22] = [
         "is", "it's", "that's", "are", "was", "were", "has", "have", "had", "got", "will", "can't", "won't", "isn't", "she's", "he's", "they're", "we're", "i'm", "there's", "closes", "needs",

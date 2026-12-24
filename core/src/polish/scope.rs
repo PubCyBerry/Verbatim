@@ -106,10 +106,11 @@ fn leaves_name(old: &[Part], lines: &[Line], spans: &[Range<usize>]) -> Vec<usiz
         ["낡", "검", "붉", "굵", "얇", "젊", "늙", "넓", "좁", "짧", "맑", "밝", "깊", "얕", "같", "늦"];
     // 다음 항목이 이름을 주제로 말을 맺었다. "빨래는 내가 하고"
     let tells = |at: usize| {
-        let topic = said(at)
-            .iter()
-            .take(4)
-            .position(|part| ["은", "는"].contains(&part.josa()) && !describes(part) && !STEMS.contains(&part.stem()));
+        // "안 쓰는 앱"의 "는"도 그렇다.
+        let denied = |i: usize| i > 0 && ["안", "못"].contains(&said(at)[i - 1].key.as_str());
+        let topic = said(at).iter().take(4).enumerate().position(|(i, part)| {
+            ["은", "는"].contains(&part.josa()) && !describes(part) && !STEMS.contains(&part.stem()) && !denied(i)
+        });
         topic.is_some_and(|topic| lines[at].parts.len() > topic + 1)
     };
     let mut left = Vec::new();
@@ -325,7 +326,9 @@ fn owns(said: &[Part]) -> bool {
 
 fn subject(part: &Part) -> bool {
     // "고양이", "아이"의 "이"는 조사가 아니다.
-    const NOUNS: [&str; 18] = [
+    const NOUNS: [&str; 20] = [
+        "손잡이",
+        "쓰레받이",
         "길이",
         "높이",
         "깊이",
@@ -346,8 +349,14 @@ fn subject(part: &Part) -> bool {
         "휴가",
     ];
     ["이", "가", "은", "는", "께서"].contains(&part.josa())
-        && !NOUNS.contains(&part.key.as_str())
-        && !part.key.ends_with("하는")
+                && !NOUNS.contains(&part.key.as_str())
+        // "구덩이", "목걸이", "달팽이"
+        && !["덩이", "걸이", "팽이", "맹이", "둥이", "꽂이", "볶이", "구이", "말이"].iter().any(|end| part.key.ends_with(end))
+                && (!part.key.ends_with("하는") || part.key == "반지하는")
+        // "예열되는 동안", "10분 있다가", "접었다가"
+                // "흐르는 물에", "끓는 물에"
+        && !["되는", "흐르는", "오르는", "마르는", "누르는", "자르는", "부르는", "쓰는", "끓는", "나오는", "들어오는", "들어가는", "남는"].iter().any(|end| part.key.ends_with(end))
+        && !part.key.strip_suffix("다가").and_then(|stem| stem.chars().last()).is_some_and(|c| c == '하' || is_done(&c.to_string()) || c == '있')
         && !describes(part)
 }
 
@@ -381,7 +390,10 @@ fn denies(said: &[Part]) -> bool {
         let own = at == 0 && !has_hangul(key);
         // "예약하는 거 잊지 마"는 하라는 말이다.
         let remind = at > 0 && ["잊지", "까먹지", "빼먹지", "놓치지"].contains(&said[at - 1].key.as_str());
-        !inner && !own && !remind && (WHOLE.contains(&key) || STARTS.iter().any(|start| key.starts_with(start)))
+        !inner
+            && !own
+            && !remind
+            && (WHOLE.contains(&key) || STARTS.iter().any(|start| key.starts_with(start)) && !key.starts_with("없애"))
     })
 }
 
@@ -458,7 +470,10 @@ fn hangs_on((line, said): (&Line, &[Part]), (next, after): (&Line, &[Part]), tim
         ]
         .contains(&part.key.as_str())
     });
-    if steps || !hangs(said) {
+    // "반지하는 말고"는 앞의 이름만 뺀 것이다.
+    let barred =
+        |parts: &[Part]| matches!(parts, [.., before, last] if last.key == "말고" && !before.key.ends_with('지'));
+    if steps || !hangs(said) || barred(&line.parts) {
         return None;
     }
     let (now, then) = (&line.parts[..], &next.parts[..]);
@@ -470,7 +485,8 @@ fn hangs_on((line, said): (&Line, &[Part]), (next, after): (&Line, &[Part]), tim
     let condition = |parts: &[Part]| {
         parts.iter().take(parts.len().saturating_sub(1)).rposition(|part| {
             let key = part.key.as_str();
-            (key.ends_with('면') || key.ends_with("니까"))
+            // "쓰고 나면"은 차례를 말한 것이다.
+            (key.ends_with('면') && key != "나면" || key.ends_with("니까"))
                 && !["라면", "냉면", "화면", "장면", "측면", "비빔면", "짜장면"].iter().any(|noun| key.ends_with(noun))
                 || ["if", "when", "unless", "once"].contains(&key)
                     && parts[..parts.len() - 1].iter().any(|part| part.paused)
@@ -497,7 +513,16 @@ fn hangs_on((line, said): (&Line, &[Part]), (next, after): (&Line, &[Part]), tim
     }) || rest.windows(3).any(|three| {
         ["은", "는"].contains(&three[0].josa()) && ["한", "두", "세", "네"].contains(&three[1].key.as_str())
     });
-    let doer = rest.iter().take(3).any(|part| {
+    // "바다가 보이는 방 잡고"의 "바다가"는 방을 꾸미는 말의 주어다.
+    let clause = |at: usize| {
+        let (Some(subject), Some(verb)) = (rest.get(at), rest.get(at + 1)) else { return false };
+        ["이", "가"].contains(&subject.josa())
+            && verb.key.ends_with('는')
+            && !verb.key.ends_with("에는")
+            && at + 2 < rest.len()
+    };
+    let inside = |at: usize| clause(at) || at > 0 && clause(at - 1);
+    let doer = rest.iter().take(3).enumerate().filter(|(at, _)| !inside(*at)).any(|(_, part)| {
         let meal = ["아침", "점심", "저녁", "간식"].contains(&part.stem());
         subject(part) && part.value.is_none() && part.date.is_none() && !part.stem().ends_with('날') && !meal
     }) && owns(rest)
@@ -522,8 +547,10 @@ fn hangs_on((line, said): (&Line, &[Part]), (next, after): (&Line, &[Part]), tim
         let until = |part: &Part| {
             let ends = |words: &[&str]| words.iter().any(|end| part.key.ends_with(end));
             ends(&["전에", "안에", "by", "주에", "중순에", "말에", "초에", "날에"])
-                || ends(&["까지", "부터"])
+                                || ends(&["까지"])
                     && (clock(part) || part.date.is_some() || !part.key.chars().any(|c| c.is_ascii_digit()))
+                // "옷부터 개고"의 "부터"는 먼저 할 것을 가리킨다.
+                || ends(&["부터"]) && (clock(part) || part.date.is_some())
         };
         let month = parts.first().is_some_and(|part| {
             part.date.is_some() || part.key.starts_with(|c: char| c.is_ascii_digit()) && part.key.contains('월')

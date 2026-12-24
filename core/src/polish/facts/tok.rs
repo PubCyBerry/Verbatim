@@ -117,6 +117,11 @@ fn final_of(c: char) -> Option<u32> {
 impl Tok {
     pub fn josa(&self) -> &str {
         let word = self.core.rsplit(' ').next().unwrap_or_default();
+        // "미용실 갔다가"의 "가"도 조사가 아니다. "바다가"와 다르다.
+        let went = word.strip_suffix("다가").and_then(|stem| stem.chars().last());
+        if went.is_some_and(|c| c == '하' || final_of(c) == Some(20)) {
+            return "";
+        }
         // "6킬로"의 "로"는 조사가 아니다.
         if word.ends_with("킬로") {
             return "";
@@ -132,7 +137,7 @@ impl Tok {
 
     pub fn stem(&self) -> &str {
         let word = self.core.rsplit(' ').next().unwrap_or_default();
-        let josa = if word.ends_with("킬로") { "" } else { split_josa(word).1 };
+        let josa = if self.josa().is_empty() { "" } else { split_josa(word).1 };
         &self.core[..self.core.len() - josa.len()]
     }
 
@@ -227,7 +232,9 @@ impl Tok {
         const NOUNS: [&str; 22] = [
             "소면", "당면", "중면", "도면", "수면", "가면", "생면", "라면", "냉면", "화면", "정면", "측면", "비빔면", "쫄면", "컵라면", "표면", "방면", "장면", "반면", "전면", "후면", "면",
         ];
-        self.is(&["if", "unless"]) || self.value.is_none() && self.ends_in(&["면", "면요", "면은"]) && !self.is(&NOUNS)
+        let bare = self.core.strip_suffix('은').unwrap_or(&self.core);
+        self.is(&["if", "unless"])
+            || self.value.is_none() && self.ends_in(&["면", "면요", "면은"]) && !NOUNS.contains(&bare)
     }
 
     /// 명사의 끝과 겹치지 않아 틀림없이 동사나 형용사인지 여부. "담요", "충전기"는 아니다.
@@ -257,11 +264,14 @@ impl Tok {
             "꿔", "려", "켜", "해도", "더라", "너라", "해라", "란다",
         ];
         #[rustfmt::skip]
-        const NOUNS: [&str; 49] = [
+                        const NOUNS: [&str; 62] = [ "상자", "감자", "여자", "남자", "혼자", "숫자", "글자", "액자", "딸기", "여기", "거기", "저기", "바닷가재",
             "라면", "냉면", "화면", "광고", "로고", "냉장고", "원고", "고고", "창고", "사고", "최고", "보고", "신고", "경고", "재고", "참고", "감기", "이야기", "얘기", "경기", "전기", "휴가", "평가", "가게", "무게", "의자", "과자", "피자", "모자", "담당자", "참석자", "고기", "돼지고기", "모기", "비행기",
             "자전거", "세탁기", "청소기", "커피", "휴지", "편지", "강아지", "바지", "최대", "시대", "침대", "상대", "노래", "빨래",
         ];
-        if self.value.is_some() || self.core.is_ascii() || self.is(&NOUNS) {
+        if self.value.is_some() || self.core.is_ascii() || self.is(&NOUNS)
+            // "딸기로"
+            || self.core.strip_suffix('로').is_some_and(|stem| NOUNS.contains(&stem))
+        {
             return false;
         }
         self.ends_in(&ENDS) && self.josa().is_empty()

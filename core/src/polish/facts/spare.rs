@@ -8,7 +8,7 @@ use super::{
     tok::Tok,
 };
 use crate::{
-    refine::words::{has_hangul, same_josa},
+    refine::words::{has_hangul, is_hangul, same_josa},
     rewrite::facts::Value,
 };
 
@@ -81,7 +81,12 @@ pub fn is_light_verb(tok: &Tok) -> bool {
         "적고", "적어", "두고", "둘게", "써", "메모하고", "기록하고", "정리하고", "알리고", "알려", "공유하고", "공유드리고", "말하고", "말씀드리고", "얘기하고", "이야기하고", "전하고", "보고", "보니까", "있고",
         "있어", "나오고", "들어오고", "들어가고", "들어갔어요", "되고", "하고", "해", "필요하고", "필요해", "그러고", "그렇고", "나서", "끝나면", "이어서", "시작하고", "드리고", "드려요", "놓고", "놔", "놨고", "볼게", "주고",
     ];
-    let held = tok.denies() || tok.ends_in(&["지"]) || tok.mark == Some('?') || tok.value.is_some();
+    // "음식 나오면 가져다드려"의 "나오면"은 언제 할지를 말한 것이다. "끝나면"은 차례를 말할 뿐이다.
+    let held = tok.supposes() && !tok.is(&["끝나면", "하면", "되면", "나면"])
+        || tok.denies()
+        || tok.ends_in(&["지"])
+        || tok.mark == Some('?')
+        || tok.value.is_some();
     // "필요 없어"의 "필요"나 "해 줘"의 "줘"는 가볍지 않다.
     let asks = tok.starts_in(&["줘", "주세", "주시", "주십", "주라"]) || tok.starts_in(&["써야"]);
     (tok.is_verb() || tok.is_surely_verb())
@@ -116,6 +121,18 @@ pub fn is_becoming(tok: &Tok) -> bool {
 /// 맞출 때 남아도 아깝지 않은 말. 빠져도 되는지는 [`View::is_spare`]가 앞뒤를 보고 정한다.
 pub fn light(tok: &Tok) -> bool {
     tok.is(&FILLERS) || tok.is(&ORDERS) || tok.is(&SMALL) || is_thing(tok) || is_doing(tok)
+}
+
+/// 뒤의 이름을 꾸미는 동사인지 여부. "산", "만든", "쓰던"
+pub fn describes(tok: &Tok) -> bool {
+    const OTHERS: [&str; 14] =
+        ["안", "매일", "일단", "이번", "잠깐", "얼른", "한", "제일", "정말", "오늘", "내일", "원", "잔뜩", "전"];
+    let last = tok.core.chars().last().filter(|c| is_hangul(*c));
+    let ends = last.is_some_and(|c| matches!((c as u32 - 0xac00) % 28, 4 | 8));
+    tok.value.is_none()
+        && !tok.is(&OTHERS)
+        && !tok.ends_in(&["면", "거든", "만"])
+        && (ends && tok.josa().is_empty() || tok.ends_in(&["는", "던", "은"]) && !tok.is_verb())
 }
 
 /// 차례를 말하는 말인지 여부.
@@ -246,6 +263,11 @@ impl View<'_> {
         }
         if self.is_list() && tok.is(&["다른"]) && next.is_some_and(|tok| tok.is(&["하나는"])) {
             return true;
+        }
+        // "목걸이를 만든 뒤에"를 "목걸이 만들기"로 나누면 "뒤에"는 차례일 뿐이다. "병원 뒤에"는 곳이다.
+        if self.is_list() && tok.is(&["뒤에", "후에"]) && at > 0 {
+            let made = self.to_new[at - 1].map(|j| &self.new[j]);
+            return made.is_some_and(|new| new.item && new.last && new.is_verb() && !old[at - 1].is_verb());
         }
         // "the parts, they came late"
         if tok.is(&["it", "they", "he", "she"]) && before.is_some_and(|tok| tok.mark == Some(',')) {
@@ -447,6 +469,13 @@ impl View<'_> {
                 && !["저", "제", "나", "내", "저희"].contains(&tok.stem())
                 && (matches!(tok.josa(), "은" | "는" | "도") || is_person(tok))
         });
+        // "PPT 초안은 내가 수요일까지 올릴게"는 다른 사람을 말하지 않았고 "올릴게"만으로 말하는 사람의 일이다.
+        let people =
+            self.old.iter().any(|tok| is_person(tok) && !["저", "제", "나", "내", "저희"].contains(&tok.stem()));
+        if !people && self.old[at].is(&["내가", "제가"]) && self.new.iter().any(|tok| tok.closes() && tok.promises())
+        {
+            return true;
+        }
         let named = matches!(self.old[at].josa(), "가") || self.old[at].is(&["제가", "내가"]);
         let promises = self.old[range.end - 1].ends_in(&["게", "게요", "겠습니다", "겠어요"]);
         !others && (promises || !named || self.old[at].is(&["내가", "제가"]))
@@ -694,12 +723,17 @@ impl View<'_> {
             let (x, y) = (role(a), role(b));
             // "하려고 했는데"는 한 일이 아니다.
             let intends = |tok: &Tok| tok.ends_in(&["려고", "려다", "려다가"]);
-            same(a, b) && intends(a) == intends(b) && (x.starts_with(&y) || y.starts_with(&x))
+            // "먹지 말라고 했는데 다 먹었어"의 "먹었어"는 앞의 말을 되풀이한 것이 아니다.
+            let past = a.is_verb() && b.is_verb() && a.past() != b.past();
+            same(a, b) && !past && intends(a) == intends(b) && (x.starts_with(&y) || y.starts_with(&x))
         };
         let alike = |other: usize| (0..len).all(|k| same(tok(other + k), tok(run.start + k)));
         // "비가 오면은 비가 오면"에서는 가운데의 "오면은 비가"가 남을 수 있다.
         let doubled = |i: usize| {
-            let kept = |other: usize| self.to_new[content[other]].is_some() && same(tok(other), tok(i));
+            let kept = |other: usize| {
+                let (first, last) = (content[i.min(other)], content[i.max(other)]);
+                self.to_new[content[other]].is_some() && same(tok(other), tok(i)) && !self.starts_anew(first, last)
+            };
             i >= len && kept(i - len) || i + len < content.len() && kept(i + len)
         };
         if run.clone().all(doubled) {
@@ -711,7 +745,10 @@ impl View<'_> {
             loop {
                 at += step;
                 match usize::try_from(at).ok().filter(|&at| at < content.len() && same(tok(at), tok(run.start))) {
-                    Some(near) if self.to_new[content[near]].is_some() => return true,
+                    Some(near) if self.to_new[content[near]].is_some() => {
+                        let (first, last) = (content[near.min(run.start)], content[near.max(run.start)]);
+                        return !self.starts_anew(first, last);
+                    }
                     Some(_) => {}
                     None => return false,
                 }
@@ -740,6 +777,19 @@ impl View<'_> {
         after_end && found && !rival
     }
 
+    /// 같은 이름을 다시 말했지만 뒤의 것은 다른 말에 걸리는지 여부. "형이 지금 형이 산 차를 타고 와"의 뒤의 "형이"는 차를 산 사람이고, "수미가 수미
+    /// 엄마한테 전화한대"의 뒤의 "수미"는 엄마를 꾸민다.
+    fn starts_anew(&self, first: usize, last: usize) -> bool {
+        let old = self.old;
+        let subject = |tok: &Tok| matches!(tok.josa(), "이" | "가" | "께서");
+        if old[first].value.is_some() || !subject(&old[first]) {
+            return false;
+        }
+        let Some(next) = old.get(last + 1) else { return false };
+        let owner = old[last].core == old[first].stem() && !next.is_verb() && !light(next);
+        owner && next.value.is_none() || subject(&old[last]) && last > first + 1 && describes(next) && !next.closes()
+    }
+
     /// 답에만 있어도 되는 말인지 여부.
     pub fn is_filled(&self, at: usize) -> bool {
         #[rustfmt::skip]
@@ -761,6 +811,14 @@ impl View<'_> {
         if self.banned.is_some() && (tok.denies() && tok.item && denied == 1 || is_becoming(tok)) {
             return true;
         }
+        // "주방에 전해"를 "주방에 전해 드리기"로 적은 것
+        if tok.item && tok.last && tok.is(&["주기", "드리기"]) && at > 0 {
+            let said = self.to_old[at - 1].map(|i| &self.old[i]);
+            if said.is_some_and(|said| said.closes() && said.ends_in(&["해", "려", "내", "여", "아", "어", "와", "줘"]))
+            {
+                return true;
+            }
+        }
         if (is_doing(tok) || is_becoming(tok)) && !tok.past() && !tok.supposes() && !tok.requests() {
             return true;
         }
@@ -779,7 +837,9 @@ impl View<'_> {
         if !tok.item && self.is_list() && tok.line < self.items[0] {
             const HEADS: [&str; 12] =
                 ["일정", "계획", "방법", "만드는", "법", "상황", "준비", "현황", "정리", "할", "순서", "목록"];
-            if tok.is(&HEADS) {
+            // "토요일 계획"은 말하지 않은 이름을 붙인 것이다. 말한 낱말만으로 머리글을 적는다.
+            let named = tok.is(&["계획"]) && !self.old.iter().any(|said| said.starts_in(&["계획"]));
+            if tok.is(&HEADS) && !named {
                 return true;
             }
             // "반찬 있어"를 "있는 반찬"으로 적은 것

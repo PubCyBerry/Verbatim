@@ -16,6 +16,7 @@ pub fn slips(old: &[Part], new: &[Told], pairs: &[(usize, usize)]) -> Vec<(&'sta
         ("다음", drops_next(old, pairs)),
         ("거둔 조건", drops_condition(old, new, pairs)),
         ("더한 일", drops_first(old, new)),
+        ("사라진 일", loses_deed(old, pairs)),
     ];
     let whole = whole.into_iter().filter(|(_, broken)| *broken).map(|(why, _)| (why, None));
     lines.into_iter().filter(|(_, line)| line.is_some()).chain(whole).collect()
@@ -163,11 +164,43 @@ fn drops_first(old: &[Part], new: &[Told]) -> bool {
     let Some(end) = old.iter().position(|part| part.ends) else { return false };
     let (first, rest) = old.split_at(end + 1);
     let last = rest.iter().rev().skip(1).position(|part| part.ends).map_or(0, |at| rest.len() - 1 - at);
-    let adds = rest[..last].iter().any(|part| ["too", "also"].contains(&part.key.as_str()));
+    // "that's too early"의 "too"는 더한다는 말이 아니다.
+    let adds = rest[..last].iter().any(|part| part.key == "also" || part.key == "too" && (part.ends || part.paused));
+    // "음료도 있어야겠네요", "빵도 떨어졌지"는 필요한 것을 하나 더 떠올린 말이다.
+    const NEEDS: [&str; 6] = ["있어야", "필요", "떨어졌", "없지", "없네", "모자라"];
+    let adds = adds
+        || rest[..last].windows(2).any(|two| {
+            let more = two[0].josa() == "도" && two[0].value.is_none();
+            more && NEEDS.iter().any(|need| two[1].key.starts_with(need))
+        });
     let lost = |part: &&Part| {
         !rest.iter().any(|other| other.key == part.key) && !new.iter().any(|(_, told)| told.key == part.key)
     };
     // 목록으로 적은 답은 항목마다 남았는지 `accept`가 본다.
     let single = new.last().is_some_and(|(line, _)| *line == 0);
     single && adds && first.iter().any(|part| lost(&part))
+}
+
+/// "금요일에 청소할게 아니 토요일에 할게"를 "토요일에 할게"로 줄여 무엇을 할지 사라졌는지 여부. "홍차로 할게"처럼 고른 것을 말했으면 아니다.
+fn loses_deed(old: &[Part], pairs: &[(usize, usize)]) -> bool {
+    let kept = |at: usize| pairs.iter().any(|(from, _)| *from == at);
+    let asks = |at: usize| old.get(at).is_some_and(|part| ["줘", "줘요", "주세요"].contains(&part.key.as_str()));
+    // "할게", "하자", "해 줘"
+    let generic = |at: usize| {
+        let key = old[at].key.as_str();
+        ["할게", "할게요", "하자", "할래", "할래요", "하죠"].contains(&key) || key == "해" && asks(at + 1)
+    };
+    let decides = |at: usize| {
+        let ends = ["게", "게요", "자", "래", "래요"].iter().any(|end| old[at].key.ends_with(end));
+        old[at].key.chars().count() > 1 && old[at].josa().is_empty() && (ends || asks(at + 1)) && !generic(at)
+    };
+    (1..old.len()).filter(|&at| generic(at) && kept(at)).any(|at| {
+        if ["로", "으로"].contains(&old[at - 1].josa()) {
+            return false;
+        }
+        let Some(first) = (0..at).rev().find(|&before| decides(before)) else { return false };
+        let start = (0..first).rev().find(|&before| old[before].ends || decides(before)).map_or(0, |end| end + 1);
+        // 앞 문장의 말이 하나라도 남았으면 무엇에 대한 말인지 알 수 있다.
+        !(start..=first).any(kept)
+    })
 }

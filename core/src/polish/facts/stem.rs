@@ -45,7 +45,8 @@ pub fn sounds(text: &str) -> Vec<char> {
 const BEFORE: [&str; 9] = ["시", "으시", "았", "었", "겠", "ㅆ", "셨", "으셨", "였"];
 
 #[rustfmt::skip]
-const ENDINGS: [&str; 164] = [
+const ENDINGS: [&str; 170] = [
+    "아야겠다", "어야겠다", "아야겠어", "어야겠어", "아야겠네", "어야겠네",
     "고", "고요", "고서", "고는", "곤", "기", "기는", "긴", "기를", "기가", "기도", "기만", "기로", "기에", "기엔", "ㅁ", "음", "면", "으면", "면은", "면요", "으면요",
     "면서", "으면서", "며", "으며", "니", "으니", "니까", "으니까", "니까요", "으니까요", "아서", "어서", "서", "아서요", "어서요", "아서야", "어서야", "아", "어", "아요", "어요", "요", "아야", "어야", "아도", "어도",
     "다", "ㄴ다", "는다", "ㅂ니다", "습니다", "ㅂ니까", "습니까", "세요", "으세요", "셔요", "십시오", "ㅂ시다", "읍시다", "자", "자고", "자는", "자면", "자고요",
@@ -124,11 +125,33 @@ pub fn starts_alike(a: &str, b: &str) -> bool {
     first(a) == first(b)
 }
 
+/// "꺼"와 "끄기"가 같아지도록, 한 글자 어간의 "ㅡ"가 준 것을 되살린다. "끄어"
+fn unfolded(word: &str) -> std::borrow::Cow<'_, str> {
+    const PAIRS: [(char, &str); 6] =
+        [('꺼', "끄어"), ('껐', "끄었"), ('써', "쓰어"), ('썼', "쓰었"), ('떠', "뜨어"), ('떴', "뜨었")];
+    let mut chars = word.chars();
+    let found = chars.next().and_then(|first| PAIRS.iter().find(|(short, _)| *short == first));
+    let rest = chars.as_str();
+    // "꺼내"와 "떠나"는 다른 말이다.
+    match found {
+        Some((_, long))
+            if rest.is_empty()
+                || ["요", "서", "도", "야", "줘", "라", "어", "고", "다", "음", "습"]
+                    .iter()
+                    .any(|tail| rest.starts_with(tail)) =>
+        {
+            format!("{long}{rest}").into()
+        }
+        _ => word.into(),
+    }
+}
+
 /// 활용이나 조사만 다른 말인지 여부. "기다렸다가"와 "기다린", "집세도"와 "집세가", "로그인을"과 "로그인하기"
 pub fn kin(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
+    let (a, b) = (&*unfolded(a), &*unfolded(b));
     if !starts_alike(a, b) {
         return false;
     }

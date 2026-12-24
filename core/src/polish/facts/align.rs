@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    spare::{announces, is_becoming, is_doing, is_order, is_person, is_thing, is_title, light},
+    spare::{announces, describes, is_becoming, is_doing, is_order, is_person, is_thing, is_title, light},
     stem::{kin, starts_alike},
     tok::Tok,
 };
@@ -163,7 +163,12 @@ pub fn same(a: &Tok, b: &Tok) -> bool {
     }
     match (a.denies(), b.denies()) {
         (true, true) => denial(a) == denial(b),
-        (false, false) => kin(&a.core, &b.core) || kin(&shorter(&a.core), &shorter(&b.core)),
+        (false, false) => {
+            // "알려"와 "알려주기"
+            let given =
+                b.item && b.core.strip_suffix("주기").is_some_and(|stem| stem.chars().count() > 1 && a.core == stem);
+            given || kin(&a.core, &b.core) || kin(&shorter(&a.core), &shorter(&b.core))
+        }
         _ => false,
     }
 }
@@ -325,6 +330,20 @@ impl View<'_> {
                 free[i] = false;
             }
         }
+        // "가지 말라고 했는데 또 갔어"를 "가지 말라고 했는데."에서 맺으면 한 일이 사라진다.
+        for i in 1..old.len() {
+            let verb = |tok: &Tok| tok.is_verb() || tok.is_surely_verb();
+            let before = (0..i).rev().find_map(|i| self.to_new[i]);
+            let stops = before.is_some_and(|j| {
+                j + 1 == self.new.len() && self.new[j].ends_in(&["는데", "은데", "지만", "니까"]) && !self.new[j].item
+            });
+            if stops && old[i].closes() && verb(&old[i]) && old[i].past() && self.to_new[i].is_none() {
+                found.add(At::Old(i), Fault::Removed(old[i].raw.clone()));
+                if found.enough() {
+                    return;
+                }
+            }
+        }
         // 되풀이는 내용이 있는 말만 이어 놓고 본다.
         let content: Vec<usize> = (0..old.len()).filter(|&i| self.to_new[i].is_some() || !free[i]).collect();
         let mut at = 0;
@@ -399,16 +418,24 @@ impl View<'_> {
             && has_hangul(&new.core)
             && !said(new)
             && !said(&self.old[at])
-            && !self.old[at].closes()
+                        && !self.old[at].closes()
             // "기록 32분 아 다시 보니까"는 말을 끊고 새로 시작한 것이다.
-            && !self.old.get(at + 1).is_some_and(|tok| tok.is(&["아", "앗", "아니", "아니다", "잠깐만"]))
+                        && !self.old.get(at + 1).is_some_and(|tok| tok.is(&["아", "앗", "아니", "아니다", "잠깐만"]))
             && (at + 1..end).any(|i| self.to_new[i].is_none() && said(&self.old[i]))
     }
 
     fn differs(&self, pair: &Pair) -> Option<Fault> {
+        // "머니까"를 "멀니까"로 틀리게 적은 것
+        let misspelt = |tok: &Tok| {
+            let stem = ["니까", "니까요"].iter().find_map(|tail| tok.core.strip_suffix(tail));
+            stem.and_then(|stem| stem.chars().last()).is_some_and(|c| is_hangul(c) && (c as u32 - 0xac00) % 28 == 8)
+        };
         let at = pair.old.end - 1;
         let (old, new) = (&self.old[at], &self.new[pair.new.end - 1]);
         let asks = new.mark == Some('?');
+        if misspelt(new) && !misspelt(old) {
+            return Some(Fault::Meaning("맞춤법", old.raw.clone(), new.raw.clone()));
+        }
         if !new.item
             && let Some(what) = manner(old, new)
         {
@@ -449,6 +476,41 @@ impl View<'_> {
         if !role_kept(old, new) {
             return Some("구실");
         }
+        // "하지 말라고 했는데 또 했어"의 "했어"가 "했는데."와 맞은 것
+        let trails = |tok: &Tok| tok.ends_in(&["는데", "은데", "지만", "니까"]);
+        if old.closes() && new.closes() && new.mark != Some(':') && old.is_verb() && trails(new) && !trails(old) {
+            return Some("맺음말");
+        }
+        // "가도 돼"는 해도 되는 일이고 "가야 돼"는 해야 하는 일이다. "가면 돼"도 꼭 해야 한다는 말이 아니다.
+        let fine = self.old.get(at + 1).is_some_and(|next| next.starts_in(&["되", "돼", "됩", "괜찮"]));
+        let must = |tok: &Tok| tok.ends_in(&["야", "야만"]);
+        let may = |tok: &Tok| ["도", "면"].into_iter().find(|end| tok.core.ends_with(end));
+        if fine && (may(old).is_some() && must(new) || must(old) && may(new).is_some())
+            || fine && may(old).is_some() && may(new).is_some() && may(old) != may(new)
+        {
+            return Some("허락");
+        }
+        // "책 들고 와"를 "책 들기"와 "오기"로 나누면 가져오라는 말이 사라진다.
+        let alone = self.to_new[at].is_some_and(|j| j == 0 || self.new[j - 1].last || !self.new[j - 1].item);
+        if new.is(&["가기", "오기"]) && new.item && new.last && alone && at > 0 && self.old[at - 1].ends_in(&["고"])
+        {
+            return Some("이어진 일");
+        }
+        // "할머니가 매일 할머니가 심은 상추를 드셔"를 "할머니 심은"으로 적으면 누가 심었는지 흐려진다.
+        let twice = self.old[..at].iter().any(|tok| tok.stem() == old.stem() && tok.josa() == old.josa());
+        let bare =
+            matches!(old.josa(), "이" | "가" | "께서") && new.josa().is_empty() && !new.item && old.core != new.core;
+        if bare && twice && self.old.get(at + 1).is_some_and(describes) {
+            return Some("구실");
+        }
+        // "머리 감기고"를 "머리 감기"로 맺으면 스스로 감는 일이 된다.
+        #[rustfmt::skip]
+        const DONE_TO: [&str; 15] = [
+            "감기고", "씻기고", "벗기고", "맡기고", "옮기고", "남기고", "숨기고", "웃기고", "안기고", "굶기고", "빗기고", "넘기고", "담기고", "챙기고", "튀기고",
+        ];
+        if DONE_TO.contains(&old.core.as_str()) && old.core.strip_suffix('고') == Some(new.core.as_str()) {
+            return Some("맺음말");
+        }
         // "아이는 두고 와"의 "아이"는 두고 올 대상이다.
         let topic = matches!(old.josa(), "은" | "는") && matches!(new.josa(), "이" | "가");
         let asked = self.old[sentence(self.old, at)].iter().any(|tok| tok.requests() || tok.is(&["가", "가자"]));
@@ -468,6 +530,11 @@ impl View<'_> {
         {
             return Some("높임");
         }
+
+        // "견적 받아 두세요"의 "두"는 수로 읽힌다.
+        if new.core == "둠" && old.is(&["두세요", "두십시오"]) {
+            return Some("맺음말");
+        }
         if old.value.is_some() || old.core.is_ascii() {
             return None;
         }
@@ -483,7 +550,7 @@ impl View<'_> {
             && new.last
             && past
             && !old.past()
-            // "이번 여행에서 좋았던 건 바다랑 음식이랑 숙소였어"
+                        // "이번 여행에서 좋았던 건 바다랑 음식이랑 숙소였어"
             && !(old.ends_in(&["였어", "였어요", "였습니다"]) && self.old[..at].iter().any(|tok| tok.ends_in(&["던"])))
             && !old.ends_in(&["이고", "자고", "라고", "다고"])
             && (new.ends_in(&["고"]) || !new.is_verb() && !named);
@@ -493,6 +560,17 @@ impl View<'_> {
         }
         if past && to_do && !planned || new.past() && !past || lost || open {
             return Some("때");
+        }
+        // "보내 드려"를 "보내 드림"으로 맺으면 이미 한 일로 읽힌다. "약 먹이는 법:"의 아래는 하는 법이어서 괜찮다.
+        let manual = self
+            .new
+            .iter()
+            .take_while(|tok| !tok.item)
+            .any(|tok| tok.last && tok.ends_in(&["법", "순서", "때는", "때", "과정"]));
+        // "쓺"과 "엶"의 받침은 "ㄻ"이다.
+        let noted = named || last.is_some_and(|c| is_hangul(c) && (c as u32 - 0xac00) % 28 == 10);
+        if new.item && new.last && noted && !manual && old.core != new.core && !past && !planned && self.orders(at) {
+            return Some("맺음말");
         }
         // "내가 물어볼게"와 "물어봐"는 하는 사람이 다르다.
         if old.promises() && !new.promises() && !named && new.closes() && new.level().is_some() && !new.ends_in(&["다"])
@@ -519,6 +597,49 @@ impl View<'_> {
             return Some("조건");
         }
         None
+    }
+
+    /// 시킨 일인지 여부. "보내 드리고 … 챙겨 줘"의 "보내 드리고"도 그렇다.
+    pub fn orders(&self, at: usize) -> bool {
+        #[rustfmt::skip]
+        const PLAIN: [&str; 24] = [
+            "어", "아", "해", "워", "려", "와", "가", "줘", "꺼", "겨", "여", "켜", "내", "둬", "써", "춰", "쳐", "져",
+            "꿔", "러", "타", "사", "봐", "놔",
+        ];
+        #[rustfmt::skip]
+        const STATES: [&str; 36] = [
+            "있", "없", "같", "좋", "많", "돼", "필요", "아니", "싫", "어려", "쉬워", "편해", "조용", "깨끗", "따뜻", "시원", "친절", "괜찮", "예뻐", "귀여", "멀어", "가까", "비싸", "커", "작", "넓", "좁", "무거", "가벼", "어두", "밝", "높", "낮", "추워", "더워", "매워",
+        ];
+        let old = self.old;
+        let own = |i: usize| old[i].requests() || old[i].closes();
+        let Some(end) = (at..old.len()).find(|&i| own(i)) else { return false };
+        // 그 사이에 다른 서술어로 맺은 말이 있으면 다른 일이다.
+        let linked = old[at..end]
+            .iter()
+            .all(|tok| !tok.is_verb() || tok.ends_in(&["고", "고요", "서", "다가", "면"]) || tok.josa().is_empty());
+        let last = &old[end];
+        // "햇빛이 잘 들어", "민재는 다 먹어"는 형편을 말한 것이다. "물이 끓는 동안"은 때를 말한 것이다.
+        let states = |end: usize| {
+            // "소변줄은 아직 가지고 계시고"의 "가지고"에서는 나뉘지 않는다.
+            let parts = |i: &usize| {
+                let goes_on = old[i + 1].starts_in(&["계", "있"]);
+                old[*i].closes() || old[*i].is_verb() && old[*i].ends_in(&["고", "고요"]) && !goes_on
+            };
+            let from = (0..end).rev().find(parts);
+            (from.map_or(0, |at| at + 1)..end).filter(|&i| !self.in_head(i)).any(|i| {
+                !old[i].is_verb() && matches!(old[i].josa(), "이" | "가" | "은" | "는") && !old[i + 1].ends_in(&["는"])
+            })
+        };
+        if at < end && states(at) {
+            return false;
+        }
+        linked
+            && !last.past()
+            && (last.requests()
+                || !states(end)
+                    && matches!(last.josa(), "" | "와" | "가")
+                    && last.ends_in(&PLAIN)
+                    && !last.starts_in(&STATES))
     }
 
     /// "-고"로 이은 말이 걸리는 마지막 서술어. 정하거나 시킨 것이면 `None`.
@@ -739,6 +860,7 @@ impl View<'_> {
         let refuses = |tok: &Tok| {
             tok.denies() && !self.forgets(tok)
                 || tok.starts_in(&["취소", "금지", "보류", "미뤘", "미뤄", "삼가", "피하", "allowed", "없"])
+                    && !tok.starts_in(&["없애"])
         };
         // "회의실 예약 취소하기"는 할 일이고, "여는 거 전부 취소됐어요"는 앞의 일까지 그만둔 것이다.
         let undoes = |toks: &[Tok], i: usize| {
@@ -829,7 +951,7 @@ impl View<'_> {
         let due = |tok: &Tok| tok.ends_in(&["까지"]) && matches!(tok.value, Some(Value::Day(_) | Value::Time { .. }));
         let shared: [(&'static str, Holds); 3] = [
             ("사람", &|tok| is_person(tok) || tok.is(&["will"])),
-            ("조건", &|tok| tok.supposes() && self.banned.is_none()),
+            ("조건", &|tok| tok.supposes() && !tok.is(&["나면"]) && self.banned.is_none()),
             ("기한", &due),
         ];
         for (what, holds) in shared {

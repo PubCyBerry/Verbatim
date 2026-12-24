@@ -5,46 +5,61 @@
 
 use crate::rewrite::{Message, Role, tongue::tongue};
 
+/// 다듬는 품질을 잰 언어.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tongue {
+    Korean,
+    English,
+    Japanese,
+}
+
+impl Tongue {
+    /// 규칙이 다듬은 글 `said`의 언어. `code`는 전사한 언어의 코드이고, 모르면 `None`이다.
+    ///
+    /// 품질을 재지 않은 언어이거나 어느 언어인지 알 수 없으면 `None`이고, 모델에 넘기지 않는다.
+    pub fn of(said: &str, code: Option<&str>) -> Option<Self> {
+        let has = |range: std::ops::RangeInclusive<char>| said.chars().any(|c| range.contains(&c));
+        if has('ぁ'..='ヿ') {
+            return Some(Self::Japanese);
+        }
+        if has('가'..='힣') {
+            return Some(Self::Korean);
+        }
+        // 짧은 영어는 글만 보고 알 수 없는 때가 많다.
+        let english = match code {
+            Some(code) => code == "en" && said.contains(|c: char| c.is_ascii_alphabetic()),
+            None => tongue(said) == Some("English"),
+        };
+        english.then_some(Self::English)
+    }
+
+    /// 그 언어로 부르는 이름. 알려 주지 않으면 일본어를 한국어로 바꾸는 일이 잦다.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Korean => "한국어",
+            Self::English => "English",
+            Self::Japanese => "日本語",
+        }
+    }
+}
+
 /// 늘 같은 앞부분. 미리 읽어 둘 수 있다.
 pub fn opening() -> Vec<Message> {
     let system = message(Role::System, SYSTEM.to_owned());
     let shots = SHOTS.iter().flat_map(|(said, tidied)| {
-        let language = language(said, Some("en")).expect("the examples are in the languages that were measured");
-        [message(Role::User, shape(language, said)), message(Role::Assistant, (*tidied).to_owned())]
+        let tongue = Tongue::of(said, Some("en")).expect("the examples are in the languages that were measured");
+        [order(said, tongue), message(Role::Assistant, (*tidied).to_owned())]
     });
     std::iter::once(system).chain(shots).collect()
 }
 
-/// [`opening`]의 뒤에 넘길 것. `said`는 규칙이 다듬은 글이고, `code`는 전사한 언어의 코드다. 모르면 `None`이고 글을 보고 판단한다.
-///
-/// 품질을 잰 언어는 한국어, 영어, 일본어뿐이다. 다른 언어이거나 어느 언어인지 알 수 없으면 `None`이고, 모델에 넘기지 않는다.
-pub fn order(said: &str, code: Option<&str>) -> Option<Message> {
-    language(said, code).map(|language| message(Role::User, shape(language, said)))
+/// [`opening`]의 뒤에 넘길 것. `said`는 규칙이 다듬은 글이고, `tongue`은 [`Tongue::of`]가 알아낸 그 글의 언어다.
+pub fn order(said: &str, tongue: Tongue) -> Message {
+    message(Role::User, format!("언어: {}\n받아쓴 글: {said}", tongue.name()))
 }
 
 fn message(role: Role, text: String) -> Message {
     Message { role, thought: "", text }
-}
-
-fn shape(language: &str, said: &str) -> String {
-    format!("언어: {language}\n받아쓴 글: {said}")
-}
-
-/// 글의 언어를 그 언어로 부르는 이름. 알려 주지 않으면 일본어를 한국어로 바꾸는 일이 잦다.
-pub(super) fn language(text: &str, code: Option<&str>) -> Option<&'static str> {
-    let has = |range: std::ops::RangeInclusive<char>| text.chars().any(|c| range.contains(&c));
-    if has('ぁ'..='ヿ') {
-        return Some("日本語");
-    }
-    if has('가'..='힣') {
-        return Some("한국어");
-    }
-    // 짧은 영어는 글만 보고 알 수 없는 때가 많다.
-    let english = match code {
-        Some(code) => code == "en" && text.contains(|c: char| c.is_ascii_alphabetic()),
-        None => tongue(text) == Some("English"),
-    };
-    english.then_some("English")
 }
 
 const SYSTEM: &str = "You proofread one dictated text. Speech recognition wrote it down and most texts are already right. If \
@@ -110,8 +125,8 @@ mod tests {
                 message(role, text.replace("\\n", "\n"))
             })
             .collect();
-        let orders =
-            ["음 내일 봐요.", "Um, see you at noon.", "明日また来ます。"].map(|said| order(said, None).unwrap());
+        let orders = ["음 내일 봐요.", "Um, see you at noon.", "明日また来ます。"]
+            .map(|said| order(said, Tongue::of(said, None).unwrap()));
         let made = opening().into_iter().chain(orders).collect::<Vec<_>>();
         assert_eq!(made.len(), measured.len());
         for (made, measured) in made.iter().zip(&measured) {
@@ -130,23 +145,19 @@ mod tests {
 
     #[test]
     fn languages_that_were_not_measured_are_not_asked() {
-        let language = |said: &str, code| {
-            let order = order(said, code)?;
-            Some(order.text.lines().next()?.trim_start_matches("언어: ").to_owned())
-        };
         for code in [None, Some("ko"), Some("en")] {
-            assert_eq!(language("내일 standup 있어요.", code).as_deref(), Some("한국어"));
-            assert_eq!(language("東京に行きます。", code).as_deref(), Some("日本語"));
+            assert_eq!(Tongue::of("내일 standup 있어요.", code), Some(Tongue::Korean));
+            assert_eq!(Tongue::of("東京に行きます。", code), Some(Tongue::Japanese));
         }
-        assert_eq!(language("See you at the station.", None).as_deref(), Some("English"));
+        assert_eq!(Tongue::of("See you at the station.", None), Some(Tongue::English));
         // 글만 보고는 영어인지 알 수 없다.
-        assert_eq!(language("No worries.", Some("en")).as_deref(), Some("English"));
-        assert_eq!(language("No worries.", None), None);
-        assert_eq!(language("Guten Tag.", None), None);
-        assert_eq!(language("Guten Tag.", Some("de")), None);
+        assert_eq!(Tongue::of("No worries.", Some("en")), Some(Tongue::English));
+        assert_eq!(Tongue::of("No worries.", None), None);
+        assert_eq!(Tongue::of("Guten Tag.", None), None);
+        assert_eq!(Tongue::of("Guten Tag.", Some("de")), None);
         for said in ["Ich komme morgen nicht.", "Está en la mesa.", "我明天去。", "Привет, как дела?", "123."]
         {
-            assert_eq!(language(said, None), None, "{said}");
+            assert_eq!(Tongue::of(said, None), None, "{said}");
         }
     }
 }

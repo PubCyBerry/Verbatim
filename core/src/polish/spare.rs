@@ -16,6 +16,8 @@ const LONGEST: usize = 16;
 
 pub struct Spare {
     known: Vec<(usize, usize)>,
+    /// 뜻이 거의 없는 말까지 뺄 수 있는지 여부.
+    pub wide: bool,
     /// 자리마다 [`Spare::reach`]의 결과.
     reached: RefCell<HashMap<usize, Vec<bool>>>,
 }
@@ -70,7 +72,7 @@ impl Spare {
                 known.push((from, from + parts[from..].iter().take_while(|part| inside(part)).count()));
             }
         }
-        Self { known, reached: RefCell::default() }
+        Self { known, wide: false, reached: RefCell::default() }
     }
 
     /// `from`부터 `to` 앞까지를 통째로 빼도 되는지 여부.
@@ -105,7 +107,7 @@ impl Spare {
             if SOUNDS.contains(&part.key.as_str()) && (part.paused && fresh || at > from) {
                 open[at + 1 - from] = true;
             }
-            if self.murmurs(parts, at, from) {
+            if self.murmurs(parts, at, from) || self.wide && pads(parts, at, from) {
                 open[at + 1 - from] = true;
             }
             for len in 1..=(to - at).min(6) {
@@ -188,6 +190,61 @@ impl Spare {
         let old = &parts[cue - 1];
         let same = kind(old.value.as_ref()?) == kind(new.value.as_ref()?);
         (same && new.josa().is_empty() && !old.josa().is_empty() && !old.asks).then(|| old.josa().to_owned())
+    }
+}
+
+/// 빼도 뜻이 달라지지 않는 군말인지 여부. 다른 뜻으로도 쓰는 말은 그렇게 읽힐 수 없는 자리에서만 고른다.
+fn pads(parts: &[Part], at: usize, from: usize) -> bool {
+    const LOOSE: [&str; 8] = ["아", "그", "저기", "이제", "뭐", "좀", "약간", "그러니까"];
+    let key = parts[at].key.as_str();
+    let next = parts.get(at + 1);
+    let opens = at == 0 || parts[at - 1].ends || at > from;
+    let beside = |part: Option<&Part>| part.is_some_and(|part| LOOSE.contains(&part.key.as_str()));
+    let before = at.checked_sub(1).map(|at| &parts[at]);
+    match key {
+        _ if next.is_none() || parts[at].asks => false,
+        // "좀 더 싼 거"
+        "좀" => true,
+        // "아 다르고 어 다르다", "아 어 오 우"
+        "아" => {
+            (at == 0 || at > from)
+                && next.is_some_and(|next| {
+                    !["다르", "자", "소리", "발음", "맞"].iter().any(|word| next.key.starts_with(word))
+                        && !["어", "오", "우", "으", "이"].contains(&next.key.as_str())
+                })
+        }
+        // "비 온대. 그러니까 우산 챙겨"의 "그러니까"는 까닭을 잇는다.
+        "그러니까" | "그니까" | "so" => at == 0 || at > from && from == 0,
+        // "저기 앉아"의 "저기", "이제 가자"의 "이제"는 뜻이 있다.
+        // "아 저기 앉아", "저기 약간 남은 거"의 "저기"는 곳을 가리킨다. 군말이 이어지다가 "보고서를"처럼 할 말이 나올 때만 뺀다.
+        "저기" => {
+            let mut rest =
+                parts[at + 1..].iter().skip_while(|part| LOOSE.contains(&part.key.as_str()) || part.key == "막");
+            let told = rest.next().is_some_and(|part| ["이", "가", "을", "를"].contains(&part.josa()));
+            opens && told && (beside(next) || parts[at].paused)
+        }
+        "이제" | "약간" => beside(next) || beside(before) || opens && parts[at].paused,
+        // "뭐 먹을래"의 "뭐"는 묻는 말이다. 뒤에 "배송이"처럼 조사가 붙은 말이 오면 그렇게 읽을 수 없다.
+        "뭐" => next.is_some_and(|next| ["이", "가", "은", "는"].contains(&next.josa())),
+        // "그게 문이 안 열리는 게 아니라"
+        // "드리고 싶은 말씀은 뭐냐면 그 계약을"
+        "뭐냐면" | "뭐냐하면" => at > 0,
+        "막" => at > from,
+        "그게" => {
+            // "그게 사실이 아니라고"의 "그게"는 "아니다"의 주어다.
+            let denied = parts.get(at + 2).is_some_and(|part| {
+                ["아니", "아닌", "맞", "되", "될", "된"].iter().any(|word| part.key.starts_with(word))
+            });
+            opens && !denied && next.is_some_and(|next| ["이", "가"].contains(&next.josa()))
+        }
+        // "we could like, move it"
+        "like" => {
+            let modal = |part: &Part| {
+                ["could", "can", "should", "would", "might", "maybe", "just"].contains(&part.key.as_str())
+            };
+            parts[at].paused && before.is_some_and(modal)
+        }
+        _ => false,
     }
 }
 

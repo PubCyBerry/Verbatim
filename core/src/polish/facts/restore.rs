@@ -220,29 +220,21 @@ fn broken(view: &View, units: &[Unit], forced: &[bool]) -> Option<(Vec<Range<usi
         }
         bad[unit] = true;
     }
+    // "현관 전등하고 안방 문손잡이예요"의 "안방"과 "문손잡이"를 다른 항목으로 나눈 것. 다른 곳은 "하고"나 "랑"으로 끊어 말했다.
+    let item = |at: usize| units[at].kind == Kind::Item && units[at + 1].kind == Kind::Item;
+    let cut = |at: usize| cuts(view.old, spans[at + 1].start);
+    let pairs: Vec<usize> =
+        (0..units.len().saturating_sub(1)).filter(|&at| item(at) && spans[at + 1].start > 0).collect();
+    if pairs.iter().any(|&at| cut(at) > 1) && pairs.iter().any(|&at| bad[at] && bad[at + 1] && cut(at) == 0) {
+        return None;
+    }
     Some((spans, bad))
 }
 
 /// 앞 토막의 마지막 말 `last`와 뒤 토막의 첫 말 `first` 사이에서 나눌 자리.
 fn boundary(view: &View, last: usize, first: usize) -> Option<usize> {
     let old = view.old;
-    let score = |at: usize| {
-        let (end, next) = (&old[at - 1], &old[at]);
-        match () {
-            () if end.closes() => 4,
-            () if end.mark.is_some() => 3,
-            () if end.ends_in(&["고", "고요", "랑", "는데", "는데요", "인데", "인데요"]) || leads(next) => {
-                2
-            }
-            // "기록 32분 | 아 다시 보니까"
-            () if next.is(&["아", "앗", "아니", "아니다", "근데", "그런데", "잠깐만"]) => 2,
-            // "정리하면 | 자료 조사는", "끓인 다음에 | 국간장으로", "한지우 | 2시 30분에 오태경"
-            () if end.supposes() || end.is(&["다음에", "뒤에", "후에", "나서"]) => 2,
-            () if matches!(next.value, Some(Value::Time { .. })) && next.josa() == "에" && !end.is_verb() => 2,
-            () if matches!(end.josa(), "은" | "는") && !end.is_verb() || is_thing(end) => 1,
-            () => 0,
-        }
-    };
+    let score = |at: usize| cuts(old, at);
     let top = (last + 1..=first).map(score).max()?;
     // 맺은 문장이 사이에 있으면 앞의 일에 덧붙인 말이다. "고구마는 아주 잘됐어 세 상자나 캤어 배추는"
     let led = (last + 1..first).find(|&at| leads(&old[at]) && score(at) == top);
@@ -250,11 +242,29 @@ fn boundary(view: &View, last: usize, first: usize) -> Option<usize> {
     (top > 0 || last + 1 == first).then_some(at)
 }
 
+/// 말한 글이 `at`의 앞에서 얼마나 분명하게 끊기는지. 0이면 이어서 말한 것이다.
+fn cuts(old: &[Tok], at: usize) -> u8 {
+    let (end, next) = (&old[at - 1], &old[at]);
+    match () {
+        () if end.closes() => 4,
+        () if end.mark.is_some() => 3,
+        () if end.ends_in(&["고", "고요", "랑", "는데", "는데요", "인데", "인데요"]) || leads(next) => 2,
+        // "기록 32분 | 아 다시 보니까"
+        () if next.is(&["아", "앗", "아니", "아니다", "근데", "그런데", "잠깐만"]) => 2,
+        // "정리하면 | 자료 조사는", "끓인 다음에 | 국간장으로", "한지우 | 2시 30분에 오태경"
+        () if end.supposes() || end.is(&["다음에", "뒤에", "후에", "나서"]) => 2,
+        () if matches!(next.value, Some(Value::Time { .. })) && next.josa() == "에" && !end.is_verb() => 2,
+        () if matches!(end.josa(), "은" | "는") && !end.is_verb() || is_thing(end) => 1,
+        // "수액 세트 22게이지 카테터"의 "22게이지"는 어느 이름의 것인지 알 수 없으므로, 수의 뒤에서 끊긴 것으로 보지 않는다.
+        () => 0,
+    }
+}
+
 /// 다음 일을 꺼내는 말인지 여부. 항목의 앞에서는 뜻이 없다.
 fn leads(tok: &Tok) -> bool {
     #[rustfmt::skip]
-    const WORDS: [&str; 18] = [
-        "plus", "그리고", "또", "그다음에", "그다음", "그다음엔", "그다음에는", "그담에", "다음으로", "마지막으로", "끝으로", "그러고", "then", "finally", "next", "lastly", "and", "일단",
+        const WORDS: [&str; 18] = [ "plus",
+        "그리고", "또", "그다음에", "그다음", "그다음엔", "그다음에는", "그담에", "다음으로", "마지막으로", "끝으로", "그러고", "then", "finally", "next", "lastly", "and", "일단",
     ];
     const NTH: [&str; 8] = ["첫 번째", "두 번째", "세 번째", "네 번째", "첫째", "둘째", "셋째", "넷째"];
     tok.is(&WORDS) || tok.starts_in(&NTH)
@@ -293,6 +303,28 @@ fn write(view: &View, pieces: &mut Vec<Piece>, units: &[Unit], spans: &[Range<us
         } else {
             pieces[at].text = said(view, unit, &spans[at], style)?;
         }
+    }
+    // "주문받으면"에서 끊긴 항목은 다음 항목과 잇는다. "주문받으면 주방에 전하기"
+    if below.is_none() {
+        for at in (0..pieces.len() - 1).rev() {
+            let hangs = read(&pieces[at].text).last().is_some_and(Tok::supposes);
+            if !(bad[at] && hangs && pieces[at].kind == Kind::Item && pieces[at + 1].kind == Kind::Item) {
+                continue;
+            }
+            let next = pieces.remove(at + 1);
+            pieces[at].text = format!("{} {}", pieces[at].text, next.text);
+            pieces[at].done &= next.done;
+            for later in at + 1..pieces.len() {
+                pieces[later].line -= 1;
+                if pieces[later].kind == Kind::Item && pieces[later].mark.trim().ends_with('.') {
+                    pieces[later].mark = following(&pieces[later - 1].mark);
+                }
+            }
+        }
+    }
+    // 이어서 항목이 하나만 남으면 나눈 것이 아니다.
+    if pieces.iter().filter(|piece| piece.kind == Kind::Item).count() == 1 {
+        return None;
     }
     if let Some((at, text)) = below {
         let line = pieces[at - 1].line + 1;
@@ -420,12 +452,25 @@ fn raw(toks: &[Tok]) -> String {
 fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<String> {
     // 모델이 뺀 간투어는 되살리지 않는다.
     // 문장에서는 고쳐 말한다는 "아 맞다", "아니"도 남긴다.
+    // "그 반은 다 찼네요"의 "그"는 앞에서 말한 반을 가리킨다.
+    let points = |i: usize| {
+        let next = view.old.get(i + 1).filter(|next| view.old[i].is(&["그"]) && matches!(next.josa(), "은" | "는"));
+        next.is_some_and(|next| view.old[..i].iter().any(|tok| tok.stem() == next.stem()))
+    };
     let turns = |tok: &Tok| unit.kind == Kind::Sentence && tok.is(&["아", "앗", "그냥", "근데", "그런데"]);
     let kept = |i: &usize| {
         let tok = &view.old[*i];
-        view.to_new[*i].is_some() || !is_filler(tok) || turns(tok) || !view.is_spare(*i)
+        view.to_new[*i].is_some() || !is_filler(tok) || turns(tok) || points(*i) || !view.is_spare(*i)
     };
     let mut toks: Vec<Tok> = span.clone().filter(kept).map(|i| view.old[i].clone()).collect();
+    // "at three, no, drop off Mia"를 두 문장으로 나누면 "no"가 앞 문장의 끝에 붙어 하지 말라는 말로 읽힌다.
+    let next = span.end < view.old.len();
+    if next
+        && toks.len() > 1
+        && toks.last().is_some_and(|tok| tok.is(&["no", "wait", "sorry", "아니", "아니다"]) && !tok.closes())
+    {
+        return None;
+    }
     if unit.kind == Kind::Sentence {
         let mut text = raw(&toks);
         let end = view.new[unit.toks.end - 1].mark.filter(|mark| ".!?".contains(*mark));
@@ -456,6 +501,12 @@ fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<S
     // "고객사 요청 사항은 로고 크기 줄이기랑:"처럼 모델이 빠뜨린 항목이 머리글에 붙은 것
     if unit.kind == Kind::Head {
         let matched = span.clone().rev().find(|&i| view.to_new[i].is_some_and(|j| unit.toks.contains(&j)));
+        // "순서:"를 되돌린 "병원 뒤에:". 첫 항목에만 걸리는 말이라 머리글이 되면 모든 항목에 걸린다.
+        if matched.is_none()
+            && toks.last().is_some_and(|tok| matches!(tok.josa(), "에" | "에서" | "로" | "으로" | "을" | "를"))
+        {
+            return None;
+        }
         let topic = matched.filter(|&i| matches!(old[i].josa(), "은" | "는") && !old[i].is_verb());
         let more =
             topic.is_some_and(|at| (at + 1..span.end).any(|i| !light(&old[i]) && !leads(&old[i]) && !old[i].is_verb()));
@@ -476,6 +527,7 @@ fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<S
     let takes_back = |i: usize| {
         let next = |words: &[&str]| old.get(i + 1).is_some_and(|tok| tok.is(words));
         old[i].is(&["아니다", "아니야", "아냐", "취소", "정정", "잠깐만", "잠깐만요", "잠시만요", "잘못"])
+            || old[i].is(&["아니"]) && i > span.start && old[i - 1].ends_in(&["고", "고요", "서"])
             || old[i].is(&["아", "앗"]) && !next(&["그리고", "또", "맞다", "참"])
             || old[i].is(&["다시"]) && old.get(i + 1).is_some_and(|tok| tok.starts_in(&["말씀드릴", "말할"]))
     };
@@ -520,7 +572,10 @@ fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<S
         return None;
     }
     // "계란이랑 식빵은"처럼 말하다 만 항목
-    if unit.kind == Kind::Item && !last.is_verb() && last.value.is_none() && matches!(last.josa(), "은" | "는") {
+    if unit.kind == Kind::Item
+        && !last.is_verb()
+        && matches!(last.josa(), "은" | "는" | "부터는" | "까지는" | "에는" | "에서는")
+    {
         return None;
     }
     let word = last.raw.trim_end_matches([',', '.', ';', ':']);
@@ -534,6 +589,8 @@ fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<S
         _ if is_doing(&last) && toks.last().is_some_and(|tok| tok.ends_in(&["다고", "라고", "자고"])) => {
             ending(word, &last, Style::State)
         }
+        // "반지하는 말고"
+        _ if last.core == "말고" && !toks.last().is_some_and(|tok| tok.ends_in(&["지"])) => word.to_owned(),
         _ if is_noun(&last.core) => {
             if acts(toks.last(), &last.core) {
                 word.trim_end_matches('고').to_owned() + "기"
@@ -548,7 +605,10 @@ fn said(view: &View, unit: &Unit, span: &Range<usize>, style: Style) -> Option<S
             };
             let states =
                 !last.starts_in(&["보"]) && has(&["이", "가"]) && !has(&["을", "를"]) && !toks.iter().any(is_person);
-            ending(word, &last, if states { Style::State } else { style })
+            // "넣고"가 시킨 일이면 "넣음"이 아니라 "넣기"다.
+            let ordered = span.clone().rev().find(|&i| old[i].core == last.core).is_some_and(|i| view.orders(i));
+            let style = if ordered && style == Style::State { Style::Deed } else { style };
+            ending(word, &last, if states && !ordered { Style::State } else { style })
         }
     };
     let text = toks.iter().map(|tok| tok.raw.as_str()).chain([word.as_str()]).collect::<Vec<_>>().join(" ");
