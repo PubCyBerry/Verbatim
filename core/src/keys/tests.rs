@@ -714,8 +714,11 @@ fn the_language_is_kept_for_the_next_field() {
 
 #[test]
 fn the_voice_key_listens_while_held() {
-    let mut phone = Phone::open(PLAIN, 0, "");
-    phone.type_keys("ㅎㅏ");
+    // 쿼티에서는 마이크가 판의 밖에 있다.
+    let mut keys = Keys::new(Memory::default());
+    keys.set_cheonjiin(true);
+    let mut phone = Phone::with(keys, PLAIN, 0, "");
+    draw(&mut phone, "ㄱㅣㆍ");
     phone.press(Code::Voice);
     assert_eq!((phone.composing, phone.others.as_slice()), (None, &[Action::Voice][..]));
     phone.down(0, Code::Voice);
@@ -982,7 +985,7 @@ fn a_comma_takes_one_press() {
     for (kind, c) in [(Kind::Email, '@'), (Kind::Url, '/'), (Kind::Text, ',')] {
         let board = Board::new(Layer::Letters(Language::Latin), kind, false);
         let (key, space) = (board.find(Code::Char(c)).unwrap().rect, board.find(Code::Space).unwrap().rect);
-        assert!((key.x + key.w - space.x).abs() < 1e-6 && (space.w - 0.35).abs() < 1e-6, "{kind:?}");
+        assert!((key.x + key.w - space.x).abs() < 1e-6 && (space.w - 0.45).abs() < 1e-6, "{kind:?}");
     }
 }
 

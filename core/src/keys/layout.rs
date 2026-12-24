@@ -261,6 +261,7 @@ impl Board {
         }
     }
 
+    /// 맨 아랫줄. 띄어쓰기의 자리는 삼성 키보드와 같다. 왼손 엄지로 누를 때 다른 키에 닿지 않게 왼쪽에는 키를 셋만 둔다.
     fn bottom(&mut self, row: usize, kind: Kind) {
         const STOPS: &[&str] = &["?", "!", "…", "~", ":"];
         const DOMAINS: &[&str] = &[".com", ".co.kr", ".net", ".org", ",", "_"];
@@ -278,11 +279,10 @@ impl Board {
         let stops = if matches!(kind, Kind::Email | Kind::Url) { DOMAINS } else { STOPS };
         self.put(row, 0.0, 1.25, first, &[]);
         self.put(row, 1.25, 1.0, Code::Language, &[]);
-        self.put(row, 2.25, 1.0, Code::Voice, &[]);
-        self.put(row, 3.25, 1.0, Code::Char(extra), &[]);
+        self.put(row, 2.25, 1.0, Code::Char(extra), &[]);
         // 주소를 적는 칸의 기호 판에서만 띄어쓰기의 오른쪽을 나눠 쓴다.
         let domain = if kind == Kind::Url && !letters { 1.25 } else { 0.0 };
-        self.put(row, 4.25, 3.5 - domain, Code::Space, &[]);
+        self.put(row, 3.25, 4.5 - domain, Code::Space, &[]);
         if domain > 0.0 {
             self.put(row, 7.75 - domain, domain, Code::Domain, &[]);
         }
@@ -537,7 +537,7 @@ mod tests {
                 for symbols in [Layer::Symbols, Layer::More].map(|layer| Board::new(layer, kind, numbers)) {
                     assert_eq!(symbols.rows, letters[0].rows);
                     // 아랫줄의 키는 하는 일이 달라도 같은 자리에 있다.
-                    for code in [Code::Language, Code::Voice, Code::Enter, Code::Char('.'), Code::Delete] {
+                    for code in [Code::Language, Code::Enter, Code::Char('.'), Code::Delete] {
                         assert_eq!(symbols.find(code).unwrap().rect, letters[0].find(code).unwrap().rect, "{code:?}");
                     }
                     // 글을 적는 것은 같은 글자다.
@@ -575,6 +575,34 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_space_bar_is_where_samsung_has_it() {
+        let layers = [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More];
+        for (kind, numbers) in KINDS.into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+            for board in layers.map(|layer| Board::new(layer, kind, numbers)) {
+                let edges = |code| {
+                    let rect = board.find(code).unwrap().rect;
+                    [rect.x, rect.x + rect.w].map(|x| (x * COLUMNS * 100.0).round() / 100.0)
+                };
+                let extra = match kind {
+                    Kind::Email => '@',
+                    Kind::Url => '/',
+                    _ => ',',
+                };
+                let right = if board.find(Code::Domain).is_some() { 6.5 } else { 7.75 };
+                assert_eq!(edges(Code::Space), [3.25, right], "{kind:?} {:?}", board.layer);
+                assert_eq!(edges(Code::Language), [1.25, 2.25]);
+                assert_eq!((edges(Code::Char('.')), edges(Code::Enter)), ([7.75, 8.75], [8.75, 10.0]));
+                // 왼쪽에는 판을 바꾸는 키와 한/영, 글자 하나만 있다. 받아쓰기를 시작하는 버튼은 위의 줄에 있다.
+                let y = board.find(Code::Space).unwrap().rect.y;
+                let before = board.keys().iter().filter(|key| key.rect.y == y && key.rect.x * COLUMNS < 3.25);
+                let chars: Vec<Code> = before.map(|key| key.code).skip(2).collect();
+                assert_eq!(chars, [Code::Char(extra)]);
+                assert_eq!(board.find(Code::Voice), None);
             }
         }
     }
