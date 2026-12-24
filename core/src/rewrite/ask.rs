@@ -109,12 +109,18 @@ pub enum Unfit {
 /// 모델의 답.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
-    /// 고친 글과 바뀐 곳. 막은 답도 들어 있어 사용자에게 보여 줄 수 있다. 바뀐 곳이 없으면 모델이 글을 그대로 둔 것이다.
+    /// 고친 글과 바뀐 곳. 바뀐 곳이 없으면 모델이 글을 그대로 둔 것이다.
     pub change: Change,
-    /// 그대로 넣지 않고 사용자에게 물어야 하면 그 까닭.
+    /// 답을 글로 볼 수 없어 넣지 않으면 그 까닭.
     pub refused: Option<Refusal>,
-    /// 넣되 사용자에게 알려야 하는 것. `refused`가 있으면 비어 있다.
+    /// 넣고 사용자에게 알려야 하는 것. `refused`가 있으면 비어 있다.
     pub noted: Option<Refusal>,
+}
+
+impl Answer {
+    fn is_doubtful(&self) -> bool {
+        Verdict { refused: self.refused.clone(), noted: self.noted.clone() }.doubt().is_some()
+    }
 }
 
 pub fn ask(order: Order) -> Result<Ask, Unfit> {
@@ -209,16 +215,17 @@ impl Ask {
         echoed(&self.said, self.source(), answer).is_some()
     }
 
-    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 다시 물은 답은 막히지 않고, 처음에 틀린 것이 맞을 때만 쓴다.
+    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 다시 물은 답은 의심스러운 데가 없고, 처음에 틀린 것이 맞을 때만 쓴다.
     pub fn better<'a>(&self, first: &'a str, second: &'a str) -> &'a str {
-        let Answer { refused, change, .. } = self.answer(second);
+        let answer = self.answer(second);
+        let change = &answer.change;
         let right = if self.echoes(first) {
-            // 그대로 적은 답은 막히므로 여기에 오지 않는다. 전할 말을 빼고 글만 돌려준 답이 있다.
+            // 그대로 적은 답은 넣지 않으므로 고르지 않는다. 전할 말을 빼고 글만 돌려준 답이 있다.
             !change.parts.is_empty()
         } else {
             Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
         };
-        if right && refused.is_none() { second } else { first }
+        if right && !answer.is_doubtful() { second } else { first }
     }
 
     /// 한 번 더 물어서 받은 답을 확인한다.
@@ -242,7 +249,7 @@ impl Ask {
         let answer = unstopped(tidy(text, source, &self.said), source, &self.said);
         let (answer, broken) = match self.masked.as_ref().map(|masked| masked.restore(answer)) {
             Some(Ok(restored)) => (restored, None),
-            // 되돌리지 못한 답은 표시가 남은 채로 보여 준다.
+            // 되돌리지 못한 답에는 표시가 남아 있어 넣을 수 없다.
             Some(Err(refusal)) => (answer.to_owned(), Some(refusal)),
             None => (answer.to_owned(), None),
         };
@@ -624,7 +631,7 @@ mod tests {
         // 부호가 없으면 물음일 수도 있다.
         assert_eq!(answer("내일 회의가 있어요", "더 공손하게", None, "내일 회의가 있나요?").refused, None);
         let asked = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있나요?");
-        assert_eq!(asked.refused, Some(Refusal::Asked));
+        assert_eq!((asked.refused, asked.noted), (None, Some(Refusal::Asked)));
         let right = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있습니다.");
         assert_eq!((right.refused, right.noted, right.change.text.as_str()), (None, None, "내일 회의가 있습니다"));
     }
@@ -693,7 +700,7 @@ mod tests {
         assert_eq!(told(text, "일본어로 번역해 줘"), "일본어로 번역해 줘");
         assert_eq!(told("내일 meeting이 있어.", "더 공손하게"), "더 공손하게");
         let answer = ask(order(text, "더 공손하게")).unwrap().answer("금요일까지 보고서를 보내 주세요.");
-        assert!(matches!(answer.refused, Some(Refusal::Language(_))), "{:?}", answer.refused);
+        assert!(matches!(answer.noted, Some(Refusal::Language(_))), "{:?}", answer.noted);
     }
 
     #[test]
@@ -706,19 +713,21 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_answer_can_still_be_seen() {
+    fn an_answer_whose_meaning_changed_is_put_and_told() {
         let ask = ask(order(MEET, "더 공손하게")).unwrap();
         let good = "내일 세 시에 회의실에서 뵙겠습니다. 자료는 제가 가져가겠습니다.";
         assert_eq!(ask.answer(good).refused, None);
         assert_eq!(ask.answer(good).change.text, good);
         let wrong = "내일 세 시에 회의실에서 뵙겠습니다. 자료는 가져가지 않겠습니다.";
         let answer = ask.answer(wrong);
-        assert_eq!((answer.refused, answer.noted), (Some(Refusal::Negation), None));
+        assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Negation)));
         assert_eq!(answer.change.text, wrong);
         assert!(!answer.change.parts.is_empty());
         let answer = ask.answer("내일 네 시에 회의실에서 뵙겠습니다. 자료는 제가 가져가겠습니다.");
-        assert!(matches!(answer.refused, Some(Refusal::Value(_))), "{:?}", answer.refused);
+        assert!(matches!(answer.noted, Some(Refusal::Value(_))), "{:?}", answer.noted);
+        // 글로 볼 수 없는 답은 넣지 않는다.
         assert_eq!(ask.answer("").refused, Some(Refusal::Empty));
+        assert!(matches!(ask.answer("내일 세 시에 會議室에서 뵙겠습니다.").refused, Some(Refusal::Language(_))));
     }
 
     #[test]

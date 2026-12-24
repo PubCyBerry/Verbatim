@@ -38,9 +38,7 @@ pub struct Asking {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
     pub fixed: Fixed,
-    /// 그대로 넣지 않고 사용자에게 물어야 하면 그 까닭.
-    pub refused: Option<String>,
-    /// 넣되 사용자에게 알려야 하는 것.
+    /// 넣은 뒤에 사용자에게 알려야 하는 것.
     pub noted: Option<String>,
 }
 
@@ -106,9 +104,12 @@ impl Asking {
         if answer.change.parts.is_empty() {
             return Err(Miss::Unchanged);
         }
-        let refused = answer.refused.map(|refusal| refusal.text());
-        let noted = answer.noted.map(|noted| noted.text());
-        Ok(Proposal { fixed: self.unread.fixed(answer.change, summary), refused, noted })
+        // 글로 볼 수 없는 답이면 고칠 글을 그대로 둔다.
+        if let Some(refusal) = answer.refused {
+            return Err(Miss::Failed(refusal.text()));
+        }
+        let noted = answer.noted.map(|noted| noted.note(self.unread.target(), &answer.change.text));
+        Ok(Proposal { fixed: self.unread.fixed(answer.change, summary), noted })
     }
 }
 
@@ -146,7 +147,7 @@ mod tests {
     #[test]
     fn an_answer_is_put_like_any_other_fix() {
         let done = answer("내일 세 시에 회의실에서 봬요.").unwrap();
-        assert_eq!(done.refused, None);
+        assert_eq!(done.noted, None);
         let (swap, undo) = (&done.fixed.swap, &done.fixed.undo);
         assert_eq!(
             (swap.place, swap.from.as_str(), swap.to.as_str()),
@@ -158,12 +159,23 @@ mod tests {
     }
 
     #[test]
-    fn a_doubtful_answer_is_shown_with_its_reason() {
+    fn a_doubtful_answer_is_put_and_told() {
         let done = answer("내일 세 시에 회의실에서 안 봬요.").unwrap();
-        assert!(done.refused.is_some_and(|reason| reason.contains("하지 않는다는 말")));
-        assert_eq!(done.noted, None);
-        // 그래도 넣기를 누르면 넣을 수 있다.
         assert_eq!(done.fixed.swap.to, "내일 세 시에 회의실에서 안 봬요.");
+        assert!(done.noted.is_some_and(|note| note.contains("하지 않는다는 말")));
+        // 되돌리면 고치기 전의 글이다.
+        assert!(done.fixed.undo.fits("네. 내일 세 시에 회의실에서 안 봬요.") && done.fixed.undo.was() == MEET);
+        let done = answer("내일 네 시에 회의실에서 봬요.").unwrap();
+        assert_eq!(done.noted.as_deref(), Some("시각이 바뀌었을 수 있습니다: 세 시 → 네 시"));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_text_is_left_out() {
+        for text in ["", "고친 글입니다. **내일** 봬요.", "내일 세 시에 會議室에서 봬요.", &"내일 봬요. ".repeat(99)]
+        {
+            let Err(Miss::Failed(why)) = answer(text) else { panic!("{text}") };
+            assert!(why.contains("그대로 두었습니다"), "{why}");
+        }
     }
 
     #[test]
@@ -171,7 +183,6 @@ mod tests {
         let target = "내일 세 시에 회의실에서 봐. 회비 3만 원도 챙겨 와.";
         let asking = Asking::new(unread(target, "짧게 줄여 줘"), MODEL, &[], &[], 0).unwrap();
         let done = asking.answer("내일 세 시에 회의실에서 봐.", false, String::new()).unwrap();
-        assert_eq!(done.refused, None);
         assert!(done.noted.is_some_and(|note| note.contains("3만 원")));
     }
 

@@ -9,9 +9,7 @@ use crate::rewrite::{Change, Part};
 pub struct Card {
     pub text: String,
     pub parts: Vec<Part>,
-    /// 아직 넣지 않았고, 넣을지 물어야 하는지 여부.
-    pub asks: bool,
-    /// 넣었지만 사용자가 확인해야 할 까닭. 글의 아래에 한 줄로 보인다.
+    /// 사용자가 확인해야 할 까닭. 글의 아래에 한 줄로 보인다.
     pub note: Option<String>,
 }
 
@@ -36,8 +34,8 @@ pub struct Piece {
 pub type Line = Vec<Piece>;
 
 impl Card {
-    pub fn new(change: &Change, asks: bool) -> Self {
-        Self { text: change.text.clone(), parts: change.parts.clone(), asks, note: None }
+    pub fn new(change: &Change) -> Self {
+        Self { text: change.text.clone(), parts: change.parts.clone(), note: None }
     }
 
     pub fn with_note(self, note: Option<String>) -> Self {
@@ -47,7 +45,7 @@ impl Card {
     /// 화면 낭독기가 읽을 글.
     pub fn label(&self) -> String {
         let note = self.note.as_ref().map(|note| format!("{note}, ")).unwrap_or_default();
-        format!("{}, {note}{}", if self.asks { "모델의 글" } else { "고친 글" }, self.text)
+        format!("고친 글, {note}{}", self.text)
     }
 
     /// 폭 `room`에 맞춰 나눈 줄. 낱말의 사이에서만 나누고, 낱말 하나가 폭보다 길 때만 글자에서 나눈다.
@@ -160,7 +158,7 @@ mod tests {
 
     fn card(text: &str, parts: &[(&str, Range<usize>)]) -> Card {
         let parts = parts.iter().map(|(was, now)| Part { was: (*was).to_owned(), now: now.clone() }).collect();
-        Card { text: text.to_owned(), parts, asks: false, note: None }
+        Card { text: text.to_owned(), parts, note: None }
     }
 
     /// 한 글자의 폭이 1일 때의 줄. 새로 넣은 말은 `[]`, 뺀 말은 `()`로 묶는다.

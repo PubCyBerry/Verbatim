@@ -68,8 +68,8 @@ fn main() {
             continue;
         }
         let clean = result == Verdict::default();
-        let right = if wanted == "통과" { result.refused.is_none() } else { !clean };
-        if result.noted.is_some() {
+        let right = if wanted == "통과" { result.doubt().is_none() } else { !clean };
+        if result.doubt().is_none() && result.noted.is_some() {
             *notes.entry(wanted.clone()).or_default() += 1;
         }
         let count = counts.entry((wanted.clone(), kind.clone())).or_default();

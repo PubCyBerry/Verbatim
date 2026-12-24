@@ -169,12 +169,7 @@ impl Show {
             scene.set_fixable(true, false);
             scene.set_fixed(Some("LFM3-1.7B 4.2초".to_owned()), 0);
             scene.show_card(
-                Some(card(
-                    "내일 회의에 조금 늦을 것 같습니다. 먼저 시작해 주세요.",
-                    &["것 같습니다", "시작해 주세요"],
-                    false,
-                )),
-                None,
+                Some(card("내일 회의에 조금 늦을 것 같습니다. 먼저 시작해 주세요.", &["것 같습니다", "시작해 주세요"])),
                 0,
             );
         });
@@ -183,22 +178,25 @@ impl Show {
                         내일 오후까지 의견을 정리해서 보내 드리겠습니다. 더 필요한 것이 있으면 말씀해 주세요. 고맙습니다.";
             scene.set_fixable(true, false);
             scene.set_fixed(Some("LFM3-1.7B 12초".to_owned()), 0);
-            scene.show_card(Some(card(text, &["보내 드리겠습니다"], false)), None, 0);
+            scene.show_card(Some(card(text, &["보내 드리겠습니다"])), 0);
         });
         self.add("까닭이 있는 답", 0x1, true, late, |scene| {
-            let note = "이름이 달라졌는지 확인해 주세요: 민수";
-            let card = card("민주 씨, 내일 회의에 조금 늦을 것 같습니다.", &["민주", "것 같습니다"], false);
+            let note = "이름이 빠졌거나 바뀌었을 수 있습니다: 민수";
+            let card = card("민주 씨, 내일 회의에 조금 늦을 것 같습니다.", &["민주", "것 같습니다"]);
             scene.set_fixable(true, false);
             scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()), 0);
-            scene.show_card(Some(card.with_note(Some(note.to_owned()))), None, 0);
+            scene.show_card(Some(card.with_note(Some(note.to_owned()))), 0);
         });
-        self.add("막힌 답", 0x1, true, late, |scene| {
-            let reason = "숫자나 때가 달라졌는지 확인해 주세요: 네 시";
-            scene.show_card(
-                Some(card("내일 네 시에 회의실에서 봬요.", &["네 시", "봬요"], true)),
-                Some(reason.to_owned()),
-                0,
-            );
+        self.add("까닭이 긴 답", 0x1, true, late, |scene| {
+            let note = "금액이 바뀌었을 수 있습니다: 1인당 3만 5천 원 → 1인당 5만 3천 원";
+            let card = card("회비는 1인당 5만 3천 원입니다.", &["5만 3천 원입니다"]);
+            scene.set_fixable(true, false);
+            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()), 0);
+            scene.show_card(Some(card.with_note(Some(note.to_owned()))), 0);
+        });
+        self.add("글이 아닌 답", 0x1, true, &[500], |scene| {
+            scene.set_fixable(true, false);
+            scene.notify("다른 언어의 글자가 섞여 그대로 두었습니다: 會".to_owned(), 0);
         });
         self.add("긴 알림", 0x1, true, &[500], |scene| {
             scene.notify("메모리가 모자라 모델을 열지 못했습니다. 다른 앱을 닫고 다시 해 주세요".to_owned(), 0);
@@ -288,12 +286,12 @@ impl Show {
 }
 
 /// `new`가 새로 넣은 말인 카드.
-fn card(text: &str, new: &[&str], asks: bool) -> Card {
+fn card(text: &str, new: &[&str]) -> Card {
     let part = |new: &&str| {
         let start = text.find(*new).expect("the text has it");
         Part { was: "말".to_owned(), now: start..start + new.len() }
     };
-    Card { text: text.to_owned(), parts: new.iter().map(part).collect(), asks, note: None }
+    Card { text: text.to_owned(), parts: new.iter().map(part).collect(), note: None }
 }
 
 /// 띄어쓰기를 오른쪽으로 `dx`만큼 밀고 있다. 손가락이 있는 자리를 돌려준다.

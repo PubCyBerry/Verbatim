@@ -621,7 +621,7 @@ fn whatever_changes_the_buttons_is_drawn_again() {
                 4 => scene.set_fixing(on.then(|| Caption::Target("고칠 글".to_owned())), now),
                 5 => scene.think("공손하게".to_owned(), now),
                 6 => scene.rest(now),
-                7 => scene.show_card(on.then(|| card(on)), None, now),
+                7 => scene.show_card(on.then(card), now),
                 8 => scene.set_face(if on { LISTENING } else { Face::Ready }, now),
                 9 => scene.notify("알림".to_owned(), now),
                 10 => scene.tick(now),
@@ -1085,8 +1085,8 @@ fn a_finger_beside_the_board_types_nothing() {
     }
 }
 
-fn card(asks: bool) -> Card {
-    Card { text: "내일 봬요.".to_owned(), parts: Vec::new(), asks, note: None }
+fn card() -> Card {
+    Card { text: "내일 봬요.".to_owned(), parts: Vec::new(), note: None }
 }
 
 #[test]
@@ -1119,7 +1119,7 @@ fn an_answer_is_shown_beside_the_buttons() {
     let mut scene = open(TEXT, true);
     scene.set_fixable(true, false);
     scene.set_fixed(Some("LFM3 1.2초".to_owned()), 0);
-    scene.show_card(Some(card(false)), None, 0);
+    scene.show_card(Some(card()), 0);
     let [text, mic, fix] = [Target::Card, Target::Mic, Target::Fix].map(|target| rect(&scene, target, 1000));
     assert!(text.x + text.w <= mic.x && text.x + text.w <= fix.x && mic.h >= 44.0 && fix.h >= 44.0);
     assert!(mic.y + mic.h <= fix.y);
@@ -1134,19 +1134,17 @@ fn an_answer_is_shown_beside_the_buttons() {
 }
 
 #[test]
-fn a_blocked_answer_waits_for_a_choice() {
+fn a_doubtful_answer_can_be_undone_at_once() {
     let mut scene = open(TEXT, true);
     scene.set_fixable(true, false);
-    scene.show_card(Some(card(true)), Some("숫자가 달라졌는지 확인해 주세요".to_owned()), 0);
+    scene.set_fixed(Some("LFM3 1.2초".to_owned()), 0);
+    scene.show_card(Some(card().with_note(Some("금액이 바뀌었을 수 있습니다: 3만 원 → 5만 원".to_owned()))), 0);
+    // 묻지 않으므로 다른 버튼을 그대로 쓸 수 있다.
     let shown = |scene: &Scene, target| scene.nodes(1000).iter().any(|node| node.target == target);
-    assert!(![Target::Mic, Target::Fix, Target::Speech].into_iter().any(|target| shown(&scene, target)));
-    assert!(has(&press(&mut scene, Target::Dismiss, 1000, 30), &Order::Dismiss));
-    assert!(has(&press(&mut scene, Target::Put, 1000, 30), &Order::Put));
-    // 판의 키는 그대로 쓸 수 있다.
+    assert!([Target::Card, Target::Mic, Target::Fix, Target::Undo].into_iter().all(|target| shown(&scene, target)));
+    assert!(has(&press(&mut scene, Target::Undo, 1000, 30), &Order::Unfix));
     let comma = key(&mut scene, Code::Char(','));
     assert_eq!(typed(&press(&mut scene, comma, 2000, 30)), ",");
-    scene.show_card(None, None, 3000);
-    assert!(shown(&scene, Target::Mic));
 }
 
 #[test]
@@ -1158,24 +1156,22 @@ fn a_card_stays_inside_every_screen() {
         Shape { width: 280.0, screen: 653.0, ..SHAPE },
     ];
     for shape in shapes {
-        for asks in [false, true] {
-            let mut scene = open(TEXT, true);
-            scene.resize(shape);
-            scene.set_fixable(true, false);
-            scene.show_card(Some(card(asks)), None, 0);
-            let nodes = scene.nodes(1000);
-            let above: Vec<Rect> =
-                nodes.iter().filter(|node| !node.types && node.rect.y > 30.0).map(|node| node.rect).collect();
-            assert_eq!(above.len(), 3, "{shape:?}");
-            for (i, a) in above.iter().enumerate() {
-                assert!(
-                    a.x >= shape.insets[0] && a.x + a.w <= shape.width - shape.insets[1] && a.w >= 40.0 && a.h >= 40.0,
-                    "{a:?}"
-                );
-                for b in &above[i + 1..] {
-                    let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
-                    assert!(apart, "{a:?} and {b:?} of {shape:?}");
-                }
+        let mut scene = open(TEXT, true);
+        scene.resize(shape);
+        scene.set_fixable(true, false);
+        scene.show_card(Some(card()), 0);
+        let nodes = scene.nodes(1000);
+        let above: Vec<Rect> =
+            nodes.iter().filter(|node| !node.types && node.rect.y > 30.0).map(|node| node.rect).collect();
+        assert_eq!(above.len(), 3, "{shape:?}");
+        for (i, a) in above.iter().enumerate() {
+            assert!(
+                a.x >= shape.insets[0] && a.x + a.w <= shape.width - shape.insets[1] && a.w >= 40.0 && a.h >= 40.0,
+                "{a:?}"
+            );
+            for b in &above[i + 1..] {
+                let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} and {b:?} of {shape:?}");
             }
         }
     }
@@ -1184,7 +1180,7 @@ fn a_card_stays_inside_every_screen() {
 #[test]
 fn a_note_is_read_with_the_text() {
     let mut scene = open(TEXT, true);
-    scene.show_card(Some(card(false).with_note(Some("이름을 확인해 주세요".to_owned()))), None, 0);
+    scene.show_card(Some(card().with_note(Some("이름을 확인해 주세요".to_owned()))), 0);
     let node = scene.nodes(1000).into_iter().find(|node| node.target == Target::Card).expect("the card is shown");
     assert_eq!(node.label, "고친 글, 이름을 확인해 주세요, 내일 봬요.");
 }
@@ -1230,59 +1226,26 @@ fn thinking_ends_whoever_clears_it() {
 
 #[test]
 fn an_answer_opens_the_voice_board() {
-    for asks in [false, true] {
-        let mut scene = open(TEXT, true);
-        scene.think("공손하게".to_owned(), 0);
-        let letters = key(&mut scene, Code::Letters);
-        press(&mut scene, letters, 1000, 30);
-        assert_eq!(scene.choice(), Some(false));
-        // 답이 왔을 때 누르고 있던 키는 글을 넣지 않는다.
-        let letter = key(&mut scene, Code::Char('ㅎ'));
-        let (x, y) = rect(&scene, letter, 1500).center();
-        scene.down(0, x, y, 1500);
-        scene.take_orders();
-        scene.rest(1600);
-        scene.show_card(Some(card(asks)), asks.then(|| "까닭".to_owned()), 1600);
-        scene.up(0, x, y, 1700);
-        assert_eq!(typed(&scene.take_orders()), "");
-        assert_eq!(scene.choice(), Some(true));
-        let wanted = if asks { Target::Put } else { Target::Mic };
-        assert!([Target::Card, wanted].iter().all(|target| scene.nodes(3000).iter().any(|n| n.target == *target)));
-    }
+    let mut scene = open(TEXT, true);
+    scene.think("공손하게".to_owned(), 0);
+    let letters = key(&mut scene, Code::Letters);
+    press(&mut scene, letters, 1000, 30);
+    assert_eq!(scene.choice(), Some(false));
+    // 답이 왔을 때 누르고 있던 키는 글을 넣지 않는다.
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    let (x, y) = rect(&scene, letter, 1500).center();
+    scene.down(0, x, y, 1500);
+    scene.take_orders();
+    scene.rest(1600);
+    scene.show_card(Some(card()), 1600);
+    scene.up(0, x, y, 1700);
+    assert_eq!(typed(&scene.take_orders()), "");
+    assert_eq!(scene.choice(), Some(true));
+    assert!([Target::Card, Target::Mic].iter().all(|target| scene.nodes(3000).iter().any(|n| n.target == *target)));
     // 카드를 치울 때는 판을 바꾸지 않는다.
     let mut scene = open(TEXT, false);
-    scene.show_card(None, None, 0);
+    scene.show_card(None, 0);
     assert_eq!(scene.choice(), Some(false));
-}
-
-#[test]
-fn a_double_tap_on_a_choice_does_nothing_more() {
-    for target in [Target::Put, Target::Dismiss] {
-        let mut scene = open(TEXT, true);
-        scene.set_fixable(true, false);
-        scene.show_card(Some(card(true)), Some("까닭".to_owned()), 0);
-        let (x, y) = rect(&scene, target, 1000).center();
-        press(&mut scene, target, 1000, 30);
-        // 넣었으면 같은 자리에 마이크와 고치기 버튼이 나온다.
-        scene.show_card(Some(card(false)), None, 1050);
-        scene.down(0, x, y, 1200);
-        scene.up(0, x, y, 1230);
-        assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Listen | Order::Fix)), "{target:?}");
-    }
-}
-
-#[test]
-fn listening_again_leaves_the_question() {
-    let mut scene = open(TEXT, true);
-    scene.show_card(Some(card(true)), Some("이름을 확인해 주세요".to_owned()), 0);
-    let letters = key(&mut scene, Code::Letters);
-    press(&mut scene, letters, 100, 30);
-    let orders = press(&mut scene, Target::Mic, 1000, 30);
-    let at = |order: Order| orders.iter().position(|other| *other == order).expect("it was ordered");
-    assert!(at(Order::Dismiss) < at(Order::Listen), "{orders:?}");
-    // 묻지 않는 카드는 그대로다.
-    let mut scene = open(TEXT, false);
-    assert!(!has(&press(&mut scene, Target::Mic, 1000, 30), &Order::Dismiss));
 }
 
 #[test]
