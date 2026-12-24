@@ -379,6 +379,9 @@ fn adjacent(doc: &mut Doc, cue: Cue, end: usize) -> bool {
         if cue.recalls && shared == 0 {
             return false;
         }
+        if is_another(tokens, cue, end, old, &new) {
+            return false;
+        }
         if shared == 0 {
             let goes_on = after == end || tokens[after - 1].paused || !cue.english || {
                 let next = &tokens[after];
@@ -427,6 +430,51 @@ fn adjacent(doc: &mut Doc, cue: Cue, end: usize) -> bool {
         return false;
     }
     false
+}
+
+/// 뒤에서 말한 것이 앞의 것을 고친 말이 아니라 다른 일일 수 있는지 여부. 앞의 말을 지우면 알아채기 어려우므로 갈리면 참이다.
+fn is_another(tokens: &[Token], cue: Cue, end: usize, old: &[Part], new: &[Part]) -> bool {
+    // "3시에 만나자. 아니 5시에 만나자. 둘 다 나와."
+    let crossed = tokens[cue.start - 1].ends();
+    if crossed && tokens[end..].iter().take(6).any(|t| t.among(&["둘", "모두", "전부"])) {
+        return true;
+    }
+    // "아니"는 앞의 말을 거두는 것이 분명하다.
+    if !cue.recalls {
+        return false;
+    }
+    // "월요일 3시에 만나자. 아 맞다, 수요일 5시에 만나자."처럼 날과 시각이 모두 바뀌면 다른 약속일 수 있다.
+    // "3시 30분"을 "4시 20분"으로, "5월 3일"을 "6월 4일"로 바꾼 것은 값 하나를 고친 것이다.
+    let changes = |ranks: &[Rank]| {
+        old.iter()
+            .filter(|a| ranks.contains(&a.rank))
+            .any(|a| new.iter().any(|b| a.rank == b.rank && value_text(tokens, a) != value_text(tokens, b)))
+    };
+    let both = changes(&[Rank::Week, Rank::Month, Rank::Day]) && changes(&[Rank::HalfDay, Rank::Hour, Rank::Minute]);
+    both || !moves_plan(tokens, cue, new)
+}
+
+/// "아 맞다" 앞에서 말한 약속의 때를 다시 말했는지 여부. "내일 3시에 만나요. 아 맞다, 4시에 만나요."
+///
+/// 옮길 수 있는 약속일 때만 참이다. "시험 봐", "영화 봐요"는 만난다는 말이 아니다.
+fn moves_plan(tokens: &[Token], cue: Cue, new: &[Part]) -> bool {
+    #[rustfmt::skip]
+    const MEET: [&str; 12] = [
+        "만나", "만날", "봬요", "봴", "뵙", "뵐", "하자", "할게", "갈게", "가자", "모이", "모여",
+    ];
+    const SEE: [&str; 5] = ["봐", "보자", "볼까", "볼게", "보죠"];
+    let at = cue.start - 1;
+    let starts = |plans: &[&str]| plans.iter().any(|plan| tokens[at].key.starts_with(plan));
+    let sees = || {
+        // "3시에 봐", "지수랑 봐", "강남역에서 봐"
+        let previous = at.checked_sub(1).map(|at| &tokens[at]).filter(|token| !token.ends());
+        previous.is_none_or(|token| {
+            !parts_before(tokens, at.saturating_sub(4), at).is_empty()
+                || matches!(same_josa(split_josa(&token.key).1), "에서" | "랑" | "하고" | "와")
+                || token.among(&["같이", "함께", "다시"])
+        })
+    };
+    new.iter().all(|part| part.rank.order().is_some()) && (starts(&MEET) || starts(&SEE) && sees())
 }
 
 /// 새 값이 앞의 값에 더하는 말이거나 범위의 시작인지 여부. "월요일에 아니 화요일에도", "오전 아니 오후 다"
@@ -674,6 +722,7 @@ fn restated(doc: &mut Doc, cue: Cue, end: usize) -> bool {
         let fixed = same_value
             && tokens[cue.start - 1].asks() == tokens[end - 1].asks()
             && same_role(&before[before.len() - 1], &after[after.len() - 1])
+            && !is_another(tokens, cue, end, &before, &after)
             && !adds(tokens, &after, new_at + becomes)
             && !(tokens[cue.start - 1].ends() && contrasts(&after))
             && !boasts(&before, &after);
