@@ -135,7 +135,7 @@ enum Press {
     Tap {
         hold: Option<u64>,
     },
-    /// `since`는 목록이 열린 시각.
+    /// `since`는 길게 누른 것으로 보는 시각. 목록은 그보다 늦게 열릴 수 있다.
     Popup {
         chosen: usize,
         since: u64,
@@ -425,6 +425,12 @@ impl Keys {
         self.sheet.out.clear();
         self.slide(finger, x, y, now);
         let Some(i) = self.touches.iter().position(|touch| touch.finger == finger) else { return &self.sheet.out };
+        // 앱이 바쁘면 손을 뗀 것을 늦게 안다. 그 전에 목록이 열렸어도 뗀 시각이 일렀으면 길게 누른 것이 아니다.
+        if let Press::Popup { since, .. } = self.touches[i].state
+            && now < since
+        {
+            self.touches[i].state = Press::Tap { hold: None };
+        }
         match self.touches[i].state {
             Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } => self.fire(i, now),
             Press::Held { back, used, slid } => {
@@ -513,7 +519,7 @@ impl Keys {
                         Press::Done
                     }
                     Code::Space => Press::Steer { from: touch.x, waits: true },
-                    _ => Press::Popup { chosen: 0, since: now },
+                    _ => Press::Popup { chosen: 0, since: at },
                 },
                 Press::Erase { count, next } if next <= now => {
                     let words = count >= LETTERS;
