@@ -20,6 +20,7 @@ pub mod keys;
 pub mod language;
 pub mod paint;
 pub mod partial;
+pub mod phrases;
 pub mod polish;
 pub mod power;
 pub mod prose;

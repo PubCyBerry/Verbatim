@@ -3,6 +3,7 @@
 use verbatim_core::{
     dictionary::Entry,
     ipc::{Event, Level},
+    phrases::Phrase,
     record::{Record, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
@@ -38,6 +39,7 @@ pub struct Data {
     pub records: Vec<Summary>,
     pub usage: Vec<Usage>,
     pub dictionary: Vec<Entry>,
+    pub phrases: Vec<Phrase>,
     /// 목록에서 연 기록.
     pub record: Option<Record>,
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
@@ -54,6 +56,7 @@ impl Data {
             records: Vec::new(),
             usage: Vec::new(),
             dictionary: Vec::new(),
+            phrases: Vec::new(),
             record: None,
             found: None,
             calendar,
@@ -101,6 +104,7 @@ impl Data {
             Event::Record(record) => self.record = Some((**record).clone()),
             Event::Found(found) => self.found = Some(found.clone()),
             Event::Dictionary(entries) => self.dictionary.clone_from(entries),
+            Event::Phrases(phrases) => self.phrases.clone_from(phrases),
             // 화면의 모양은 `Screen::resize`가, 알림과 뒤로 가기는 `Screen`이 받는다.
             Event::Notice(_) | Event::Look(_) | Event::Back => {}
         }
