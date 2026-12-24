@@ -3,7 +3,7 @@
 //! 목록은 `core/examples/lexicon/`가 만든다. 한 줄은 낱말과 두 자리 수이고, 수는 자주 쓰는 정도다. 줄은 글쇠의 순서로 정렬되어
 //! 있어, 메모리에 풀어 두지 않고 글에서 바로 이분 탐색한다.
 
-use super::words::Strokes;
+use super::{aim, words::Strokes};
 
 const KOREAN: &str = include_str!("lexicon/ko.txt");
 const ENGLISH: &str = include_str!("lexicon/en.txt");
@@ -43,6 +43,25 @@ pub(super) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)>
     let from = partition(list, |strokes| strokes < start);
     let to = from + partition(&list[from..], |strokes| strokes.starts_with(start));
     lines(&list[from..to])
+}
+
+/// 정도 `level`인 낱말을 쓰는 비율. 두 언어의 정도는 뜻이 다르지만, 1이 늘 때 커지는 비율은 비슷하다.
+pub(super) fn weight(level: u8) -> f32 {
+    (f32::from(level) * 0.12).exp()
+}
+
+/// 글쇠 `start`까지 적은 낱말에서 다음 글쇠의 확률. 그렇게 시작해 더 이어지는 낱말이 없으면 `None`이다.
+pub(super) fn following(start: &[u8]) -> Option<[f32; aim::SLOTS]> {
+    let mut next = [0.0; aim::SLOTS];
+    for (word, level) in starting(start) {
+        let key = Strokes::of(word).and_then(|strokes| strokes.get().get(start.len()).copied());
+        // 영어의 어깻점과 빈칸은 글자 키가 아니다.
+        if let Some(slot) = key.and_then(aim::byte_slot) {
+            next[slot] += weight(level);
+        }
+    }
+    let all: f32 = next.iter().sum();
+    (all > 0.0).then(|| next.map(|n| n / all))
 }
 
 /// `before`가 참인 줄이 끝나는 자리. 참인 줄은 모두 거짓인 줄보다 앞에 있어야 한다.
