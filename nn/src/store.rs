@@ -44,7 +44,7 @@ const TABLE: usize = 16;
 const COVERED: usize = ALIGN;
 const ALIGN: usize = 64;
 /// 내용에서 값을 구하는 단위. 여러 스레드가 나누어 계산한다.
-const PART: usize = 1 << 20;
+pub(crate) const PART: usize = 1 << 20;
 
 /// 모델 하나의 다시 놓은 가중치를 두는 폴더.
 pub(crate) struct Store {

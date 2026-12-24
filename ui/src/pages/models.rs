@@ -206,10 +206,10 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
     // NPU를 쓰지 않아도 기기에 있는 파일은 지울 수 있게 한다.
     let has_npu = store.watch(move |s| s.npu.is_some() || s.npu_file_note(model).is_some());
     let npu = move || model.npu.filter(|_| has_npu.get()).map(|npu| view! { <NpuDetail model npu /> });
-    let space_note = store.watch(move |s| s.space_note(model));
+    let file_note = store.watch(move |s| s.file_note(model));
     view! {
         <Specs model device />
-        {move || space_note.get().map(|note| view! { <p class="t-caption ink-2">{note}</p> })}
+        {move || file_note.get().map(|note| view! { <p class="t-caption ink-2">{note}</p> })}
         <div class="facts">
             <Fact label="파라미터" value=fmt::params(model.params) />
             {memory}
