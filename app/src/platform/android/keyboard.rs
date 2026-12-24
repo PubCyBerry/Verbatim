@@ -34,6 +34,7 @@ use verbatim_core::{
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
+        nearest,
         pen::{Grip, Line, Pen, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
@@ -793,7 +794,8 @@ impl Keyboard {
             self.stale = true;
         }
         if self.scene.keys().selected(cursor) {
-            let before = self.text_before(env, BEFORE)?;
+            let length = self.scene.keys().reading();
+            let before = self.text_before(env, length)?;
             // 읽지 못했어도 커서가 조합하는 글의 바로 뒤에 있으면 이어서 조합한다.
             let composing = cursor.start == cursor.end && cursor.composed == cursor.end;
             if before.is_some() || !composing {
@@ -801,7 +803,7 @@ impl Keyboard {
                     self.act(env, action)?;
                 }
             }
-            self.compare(before);
+            self.compare(before.map(|before| nearest(&before).to_owned()));
             self.scene.refresh(uptime());
         }
         // 고친 글을 넣은 뒤에도 알림이 온다. 커서가 그 글의 뒤에 있으면 되돌릴 수 있다.

@@ -9,6 +9,9 @@ use crate::keyboard::BEFORE;
 const LONGEST: usize = 512;
 const KEPT: usize = 256;
 
+/// 늦게 온 알림인지 가려내려고 읽는 가장 긴 글(UTF-16 길이).
+const FARTHEST: usize = 4096;
+
 /// 시스템이 아직 알려 주지 않은 커서 위치의 수.
 const PENDING: usize = 32;
 
@@ -249,6 +252,21 @@ impl Sheet {
         self.at != Some(cursor.start) || self.selected
     }
 
+    /// 조합하는 동안 알고 있던 자리에서 커서가 늘어난 만큼(UTF-16 길이). 시스템이 조합하는 글의 앞을 커서로 알렸다고 본 것이다.
+    fn grown(&self) -> i32 {
+        let shown = units(&self.composed()) as i32;
+        self.at.map_or(0, |at| self.seen.start - (at - shown))
+    }
+
+    /// [`Self::sync`]에 넘길, 커서 앞의 글을 읽는 길이(UTF-16).
+    ///
+    /// 말한 글의 알림이 늦게 왔을 수 있으면 그 글의 앞까지 읽어야 알고 있던 글과 견줄 수 있다.
+    pub fn reading(&self) -> usize {
+        let grown = usize::try_from(self.grown()).unwrap_or(0);
+        let late = self.seen.composed == -1 && self.glyph().is_some();
+        if late && grown <= FARTHEST { BEFORE + grown } else { BEFORE }
+    }
+
     /// `rest`가 알고 있던 커서 앞의 글에 `added`(UTF-16 길이)만큼 더 들어간 글인지 여부. 견줄 글이 남지 않으면 거짓이다.
     fn has_grown(&self, rest: &str, added: i32) -> bool {
         let mut left = added;
@@ -261,7 +279,7 @@ impl Sheet {
         added > 0 && left == 0 && !known.is_empty() && self.before.ends_with(known)
     }
 
-    /// 커서 앞의 글을 다시 읽는다. 조합을 이어 가면 `true`.
+    /// 커서 앞의 글을 [`Self::reading`]만큼 다시 읽었다. 조합을 이어 가면 `true`.
     pub fn sync(&mut self, before: &str) -> bool {
         let Cursor { start, end, composed } = self.seen;
         // 앱이 글의 다른 곳을 고쳤거나 비웠어도, 커서가 조합 중인 글의 바로 뒤에 있으면 이어서 조합할 수 있다.
@@ -270,10 +288,10 @@ impl Sheet {
         // 말한 글이 들어간 자리를 조합을 시작한 뒤에 알리기도 한다. 그때 알린 커서는 조합 중인 글의 바로 앞이다.
         let shown = units(&composed_text) as i32;
         let late = composed == -1
-            && if units(before) < BEFORE {
+            && if units(before) < self.reading() {
                 start + shown == units(before) as i32
             } else {
-                rest.is_some_and(|rest| self.has_grown(rest, start - self.at.map_or(start, |at| at - shown)))
+                rest.is_some_and(|rest| self.has_grown(rest, self.grown()))
             };
         let rest = rest.filter(|_| start == end && (composed == end || late));
         if rest.is_none() {
