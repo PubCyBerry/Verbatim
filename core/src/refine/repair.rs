@@ -436,7 +436,10 @@ fn adjacent(doc: &mut Doc, cue: Cue, end: usize) -> bool {
 fn is_another(tokens: &[Token], cue: Cue, end: usize, old: &[Part], new: &[Part]) -> bool {
     // "3시에 만나자. 아니 5시에 만나자. 둘 다 나와."
     let crossed = tokens[cue.start - 1].ends();
-    if crossed && tokens[end..].iter().take(6).any(|t| t.among(&["둘", "모두", "전부"])) {
+    let next = &tokens[end..tokens.len().min(end + 6)];
+    let all = next.iter().any(|t| t.among(&["둘", "둘다", "모두", "모두다", "전부", "전부다", "양쪽", "양쪽다"]));
+    let twice = next.windows(3).any(|three| three[0].is("두") && three[1].is("번") && three[2].is("다"));
+    if crossed && (all || twice) {
         return true;
     }
     // "아니"는 앞의 말을 거두는 것이 분명하다.
@@ -451,13 +454,13 @@ fn is_another(tokens: &[Token], cue: Cue, end: usize, old: &[Part], new: &[Part]
             .any(|a| new.iter().any(|b| a.rank == b.rank && value_text(tokens, a) != value_text(tokens, b)))
     };
     let both = changes(&[Rank::Week, Rank::Month, Rank::Day]) && changes(&[Rank::HalfDay, Rank::Hour, Rank::Minute]);
-    both || !moves_plan(tokens, cue, new)
+    both || !moves_plan(tokens, cue, end, new)
 }
 
 /// "아 맞다" 앞에서 말한 약속의 때를 다시 말했는지 여부. "내일 3시에 만나요. 아 맞다, 4시에 만나요."
 ///
 /// 옮길 수 있는 약속일 때만 참이다. "시험 봐", "영화 봐요"는 만난다는 말이 아니다.
-fn moves_plan(tokens: &[Token], cue: Cue, new: &[Part]) -> bool {
+fn moves_plan(tokens: &[Token], cue: Cue, end: usize, new: &[Part]) -> bool {
     #[rustfmt::skip]
     const MEET: [&str; 12] = [
         "만나", "만날", "봬요", "봴", "뵙", "뵐", "하자", "할게", "갈게", "가자", "모이", "모여",
@@ -474,7 +477,11 @@ fn moves_plan(tokens: &[Token], cue: Cue, new: &[Part]) -> bool {
                 || token.among(&["같이", "함께", "다시"])
         })
     };
-    new.iter().all(|part| part.rank.order().is_some()) && (starts(&MEET) || starts(&SEE) && sees())
+    // "월요일마다 모여요. 아 맞다, 수요일마다 모여요."는 둘 다 하는 일이다.
+    let repeats =
+        |t: &Token| t.key.ends_with("마다") || ["매일", "매주", "매달", "매월"].iter().any(|w| t.key.starts_with(w));
+    let times = new.iter().all(|part| part.rank.order().is_some()) && !tokens[cue.end..end].iter().any(repeats);
+    times && (starts(&MEET) || starts(&SEE) && sees())
 }
 
 /// 새 값이 앞의 값에 더하는 말이거나 범위의 시작인지 여부. "월요일에 아니 화요일에도", "오전 아니 오후 다"
@@ -679,6 +686,10 @@ fn person(doc: &mut Doc, cue: Cue) -> bool {
 
 /// 값 앞의 말부터 다시 했다. "우리가 내일, 아니 우리가 모레 갈게요"
 fn resumed(doc: &mut Doc, cue: Cue, end: usize) -> bool {
+    // "지수랑 월요일에, 아 맞다, 지수랑 수요일에 회의 있어."는 일정 둘일 수 있다.
+    if cue.recalls {
+        return false;
+    }
     let tokens = &doc.tokens;
     let old = parts_before(tokens, doc.sentence_start(cue.start - 1), cue.start);
     let new = parts(&tokens[..end], cue.end + 1);
@@ -736,6 +747,10 @@ fn restated(doc: &mut Doc, cue: Cue, end: usize) -> bool {
 
 /// 고친 값만 뒤에 덧붙였다. "내일 세 시에 만나요. 아 아니다, 네 시."
 fn replaced_later(doc: &mut Doc, cue: Cue, end: usize) -> bool {
+    // "3시에 회의하고, 아 맞다, 5시."는 옮긴 것인지 하나 더 말한 것인지 알 수 없다.
+    if cue.recalls {
+        return false;
+    }
     let tokens = &doc.tokens;
     let start = value_start(tokens, cue.end);
     if start >= end {
