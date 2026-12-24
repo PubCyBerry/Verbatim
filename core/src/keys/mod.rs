@@ -14,6 +14,7 @@ mod aim;
 mod cheonjiin;
 mod editor;
 pub mod emoji;
+mod gesture;
 mod hangul;
 mod layout;
 mod memory;
@@ -23,6 +24,7 @@ mod words;
 pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
+pub use gesture::{Gestures, Pace};
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, shifted};
 pub use memory::{Memory, Shared};
 
@@ -31,19 +33,17 @@ use aim::Sample;
 use sheet::Sheet;
 use words::Own;
 
-/// 길게 누른 것으로 보는 시간(ms).
-const HOLD: u64 = 300;
+/// 띄어쓰기와 한/영 키는 길게 누르는 시간을 짧게 골라도 이만큼(ms) 기다린다. 천천히 친 것이 다른 일을 하면 글이 틀린다.
+const SURE: u64 = 300;
+/// 길게 눌러 목록이 열린 뒤 이 시간(ms) 안에 다른 키를 누르면 이어 치던 것으로 보고 키의 글자를 적는다.
+const ROLL: u64 = 300;
 /// 마이크 키를 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 본다.
 const TALK: u64 = 400;
 
-/// 지우기를 되풀이하기 시작하는 시간, 처음 간격과 가장 짧은 간격, 한 번마다 줄이는 시간(ms).
-const REPEAT_AFTER: u64 = 400;
-const REPEAT_FIRST: u64 = 70;
-const REPEAT_LAST: u64 = 35;
+/// 지우기를 되풀이할 때 한 번마다 줄이는 간격(ms). 나머지는 [`Pace::repeat`]에 있다.
 const REPEAT_FASTER: u64 = 3;
-/// 글자를 이만큼 지운 뒤에는 낱말 단위로 지운다. 낱말은 읽고 멈출 수 있도록 더 느리게 지운다.
+/// 글자를 이만큼 지운 뒤에는 낱말 단위로 지운다.
 const LETTERS: u32 = 20;
-const REPEAT_WORD: u64 = 180;
 
 /// shift를 이 시간 안에 두 번 누르면 고정한다.
 const DOUBLE_SHIFT: u64 = 300;
@@ -56,6 +56,8 @@ const SLOP: f32 = 10.0;
 const LEAVE: f32 = 5.0;
 /// 띄어쓰기 키를 이만큼 밀면 커서를 옮기기 시작하고, 그 뒤로 `STEP`마다 글자 하나를 옮긴다(dp).
 const STEER: f32 = 16.0;
+/// 글자 키는 이만큼 밀어야 한다. 빠르게 치면 손가락이 조금씩 밀린다(dp).
+const STEER_LETTER: f32 = 24.0;
 const STEP: f32 = 9.0;
 
 /// 목록의 칸은 키가 넓어도 이보다 넓지 않다(판의 너비에 대한 비율).
@@ -133,8 +135,10 @@ enum Press {
     Tap {
         hold: Option<u64>,
     },
+    /// `since`는 목록이 열린 시각.
     Popup {
         chosen: usize,
+        since: u64,
     },
     /// shift나 판을 바꾸는 키를 누르고 있다. `back`은 돌아갈 판이고 shift면 `None`이다.
     ///
@@ -148,9 +152,10 @@ enum Press {
         count: u32,
         next: u64,
     },
-    /// `from`은 마지막으로 커서를 옮긴 자리(dp).
+    /// `from`은 마지막으로 커서를 옮긴 자리(dp). 띄어쓰기를 길게 눌렀고 아직 밀지 않았으면 `waits`다. 그대로 떼면 띄어 쓴다.
     Steer {
         from: f32,
+        waits: bool,
     },
     Talk {
         since: u64,
@@ -176,6 +181,7 @@ pub struct Keys {
     number_row: bool,
     /// 한글을 천지인으로 적는지 여부.
     cheonjiin: bool,
+    gestures: Gestures,
     /// 판의 크기(dp).
     size: (f32, f32),
     language: Language,
@@ -207,6 +213,7 @@ impl Keys {
             editor: Editor::default(),
             number_row: false,
             cheonjiin: false,
+            gestures: Gestures::default(),
             size: (360.0, 216.0),
             language: Language::Hangul,
             shift: Shift::Off,
@@ -246,6 +253,15 @@ impl Keys {
             self.cheonjiin = on;
             self.set_layer(self.board.layer);
         }
+    }
+
+    /// 이미 누르고 있는 키는 바꾸기 전의 값으로 끝난다.
+    pub fn set_gestures(&mut self, gestures: Gestures) {
+        self.gestures = gestures.fitted();
+    }
+
+    pub fn gestures(&self) -> Gestures {
+        self.gestures
     }
 
     /// 제안할 사용자의 사전.
@@ -289,7 +305,7 @@ impl Keys {
             Code::Letters => self.hold_layer(Layer::Letters(self.language)),
             Code::Delete => {
                 self.erase(false);
-                Press::Erase { count: 1, next: now + REPEAT_AFTER }
+                Press::Erase { count: 1, next: now + self.gestures.erase.repeat().after }
             }
             Code::Voice => {
                 self.end_word();
@@ -303,7 +319,7 @@ impl Keys {
             | Code::Space
             | Code::Enter
             | Code::Language
-            | Code::Domain => Press::Tap { hold: hold(&key, now) },
+            | Code::Domain => Press::Tap { hold: self.hold(&key, now) },
         };
         let (width, height) = self.size;
         self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, state });
@@ -313,9 +329,14 @@ impl Keys {
     /// 아직 떼지 않은 키를 적는다. 앞의 손가락을 떼기 전에 다음 것을 눌러도 누른 순서대로 적히게 한다.
     fn flush(&mut self) {
         for i in 0..self.touches.len() {
-            if matches!(self.touches[i].state, Press::Tap { .. } | Press::Popup { .. }) {
-                self.fire(i, self.now);
+            match self.touches[i].state {
+                Press::Popup { chosen: 0, since } if self.now.saturating_sub(since) < ROLL => {
+                    self.touches[i].state = Press::Tap { hold: None };
+                }
+                Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } => {}
+                _ => continue,
             }
+            self.fire(i, self.now);
         }
     }
 
@@ -331,29 +352,34 @@ impl Keys {
         let touch = self.touches[i];
         let (dx, dy) = (x * width - touch.x, y * height - touch.y);
         let far = dx * dx + dy * dy > SLOP * SLOP;
+        let level = dx.abs() > dy.abs();
+        let types = matches!(touch.key.code, Code::Char(_) | Code::Stroke(_) | Code::Skip | Code::Domain);
         match touch.state {
-            Press::Tap { .. } if touch.key.code == Code::Space => {
-                if dx.abs() > STEER {
-                    self.end_word();
-                    self.just = Just::default();
-                    self.sample = None;
-                    self.touches[i].state = Press::Steer { from: x * width };
+            Press::Tap { .. } if self.gestures.slide && level && (types || touch.key.code == Code::Space) => {
+                if dx.abs() > if types { STEER_LETTER } else { STEER } {
+                    self.start_steering();
+                    self.touches[i].state = Press::Steer { from: x * width, waits: false };
+                } else if far {
+                    // 밀기 시작했다. 느리게 밀어도 목록이 열리지 않게 한다.
+                    self.touches[i].state = Press::Tap { hold: None };
                 }
             }
+            Press::Tap { .. } if touch.key.code == Code::Space => {}
             Press::Tap { .. } if far => {
                 let Some(next) = self.slid_to(&touch.key, x, y) else { return };
+                let hold = self.hold(&next, now);
                 let touch = &mut self.touches[i];
                 match (touch.key.code, next.code) {
                     (Code::Char(_) | Code::Stroke(_), Code::Char(_) | Code::Stroke(_)) => {
-                        (touch.key, touch.sample, touch.state) = (next, None, Press::Tap { hold: hold(&next, now) });
+                        (touch.key, touch.sample, touch.state) = (next, None, Press::Tap { hold });
                     }
                     (Code::Char(_) | Code::Stroke(_), _) => {}
                     // 엔터와 한/영은 밖으로 밀면 누르지 않은 것으로 본다.
                     _ => touch.state = Press::Done,
                 }
             }
-            Press::Popup { .. } if far => {
-                self.touches[i].state = Press::Popup { chosen: Popup::new(touch.key, 0).at(x) };
+            Press::Popup { since, .. } if far => {
+                self.touches[i].state = Press::Popup { chosen: Popup::new(touch.key, 0).at(x), since };
             }
             Press::Held { back, used, .. } if far => {
                 let Some(next) = self.slid_to(&touch.key, x, y) else { return };
@@ -362,18 +388,28 @@ impl Keys {
                     self.touches[i].state = Press::Held { back, used, slid: true };
                 }
             }
-            Press::Steer { mut from } => {
+            Press::Steer { mut from, mut waits } => {
                 while (x * width - from).abs() >= STEP {
+                    if std::mem::take(&mut waits) {
+                        self.start_steering();
+                    }
                     let right = x * width > from;
                     from += if right { STEP } else { -STEP };
                     self.sheet.out.push(Action::Cursor(if right { 1 } else { -1 }));
                     self.sheet.lose();
                     self.fresh = false;
                 }
-                self.touches[i].state = Press::Steer { from };
+                self.touches[i].state = Press::Steer { from, waits };
             }
             _ => {}
         }
+    }
+
+    /// 커서를 옮기기 전에 적던 낱말을 끝낸다.
+    fn start_steering(&mut self) {
+        self.end_word();
+        self.just = Just::default();
+        self.sample = None;
     }
 
     /// 누르던 키를 벗어나 옮겨 간 키.
@@ -390,7 +426,7 @@ impl Keys {
         self.slide(finger, x, y, now);
         let Some(i) = self.touches.iter().position(|touch| touch.finger == finger) else { return &self.sheet.out };
         match self.touches[i].state {
-            Press::Tap { .. } | Press::Popup { .. } => self.fire(i, now),
+            Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } => self.fire(i, now),
             Press::Held { back, used, slid } => {
                 if slid {
                     self.type_key(self.touches[i].key.code, None, now);
@@ -471,20 +507,21 @@ impl Keys {
         for i in 0..self.touches.len() {
             let touch = self.touches[i];
             self.touches[i].state = match touch.state {
-                Press::Tap { hold: Some(at) } if at <= now => {
-                    if touch.key.code == Code::Language {
+                Press::Tap { hold: Some(at) } if at <= now => match touch.key.code {
+                    Code::Language => {
                         self.sheet.out.push(Action::Keyboards);
                         Press::Done
-                    } else {
-                        Press::Popup { chosen: 0 }
                     }
-                }
+                    Code::Space => Press::Steer { from: touch.x, waits: true },
+                    _ => Press::Popup { chosen: 0, since: now },
+                },
                 Press::Erase { count, next } if next <= now => {
                     let words = count >= LETTERS;
                     self.erase(words);
-                    let faster = REPEAT_FIRST.saturating_sub(u64::from(count) * REPEAT_FASTER).max(REPEAT_LAST);
+                    let repeat = self.gestures.erase.repeat();
+                    let faster = repeat.first.saturating_sub(u64::from(count) * REPEAT_FASTER).max(repeat.last);
                     // 늦게 불렸어도 밀린 만큼 한꺼번에 지우지 않는다.
-                    Press::Erase { count: count + 1, next: now + if words { REPEAT_WORD } else { faster } }
+                    Press::Erase { count: count + 1, next: now + if words { repeat.word } else { faster } }
                 }
                 state => state,
             };
@@ -624,12 +661,12 @@ impl Keys {
 
     pub fn popup(&self) -> Option<Popup> {
         self.touches.iter().find_map(|touch| match touch.state {
-            Press::Popup { chosen } => Some(Popup::new(touch.key, chosen)),
+            Press::Popup { chosen, .. } => Some(Popup::new(touch.key, chosen)),
             _ => None,
         })
     }
 
-    /// 띄어쓰기 키를 밀어 커서를 옮기고 있는지 여부.
+    /// 키를 밀어 커서를 옮기고 있거나, 띄어쓰기를 길게 눌러 옮길 수 있는지 여부.
     pub fn steering(&self) -> bool {
         self.touches.iter().any(|touch| matches!(touch.state, Press::Steer { .. }))
     }
@@ -637,6 +674,16 @@ impl Keys {
     /// 글자 판의 언어. 글자 판이 아니면 돌아갈 판의 언어다.
     pub fn language(&self) -> Language {
         self.language
+    }
+
+    /// 길게 누를 수 있는 키면 길게 누른 것으로 보는 시각.
+    fn hold(&self, key: &Key, now: u64) -> Option<u64> {
+        let hold = u64::from(self.gestures.hold_ms);
+        match key.code {
+            Code::Space => self.gestures.space.then_some(now + hold.max(SURE)),
+            Code::Language => Some(now + hold.max(SURE)),
+            _ => (!key.hold.is_empty()).then_some(now + hold),
+        }
     }
 
     fn set_layer(&mut self, layer: Layer) {
@@ -703,7 +750,7 @@ impl Keys {
         let touch = self.touches[i];
         self.touches[i].state = Press::Done;
         let chosen = match touch.state {
-            Press::Popup { chosen } => touch.key.hold.get(chosen).copied(),
+            Press::Popup { chosen, .. } => touch.key.hold.get(chosen).copied(),
             _ => None,
         };
         self.type_key(touch.key.code, chosen, now);
@@ -889,11 +936,6 @@ impl Keys {
         self.typed.push_str(&self.sheet.composed());
         self.memory.lock().suggest(&self.own, &self.typed, previous, &mut self.suggestions);
     }
-}
-
-/// 길게 누를 수 있는 키면 길게 누른 것으로 보는 시각.
-fn hold(key: &Key, now: u64) -> Option<u64> {
-    (!key.hold.is_empty() || key.code == Code::Language).then_some(now + HOLD)
 }
 
 #[cfg(test)]

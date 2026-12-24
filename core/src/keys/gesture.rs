@@ -1,0 +1,92 @@
+//! 사용자가 고르는 키의 동작과 느낌. 설정의 "제스처 및 피드백"이다.
+
+use std::ops::RangeInclusive;
+
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IntoDeserializer, value::Error},
+};
+
+/// 지우기를 누르고 있을 때 지우는 빠르기.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pace {
+    Slow,
+    Normal,
+    #[default]
+    Fast,
+}
+
+/// 지우기를 되풀이하는 시간(ms).
+#[derive(Clone, Copy, Debug)]
+pub struct Repeat {
+    /// 되풀이하기 시작하는 시간.
+    pub after: u64,
+    /// 글자를 지우는 처음 간격과 가장 짧은 간격.
+    pub first: u64,
+    pub last: u64,
+    /// 낱말을 지우는 간격. 읽고 멈출 수 있도록 글자보다 느리다.
+    pub word: u64,
+    /// 글자를 지우는 동안의 진동 간격. 이보다 자주 울리면 뭉개진다.
+    pub rumble: u64,
+}
+
+impl Pace {
+    pub const ALL: [Self; 3] = [Self::Slow, Self::Normal, Self::Fast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Slow => "느리게",
+            Self::Normal => "보통",
+            Self::Fast => "빠르게",
+        }
+    }
+
+    pub fn repeat(self) -> Repeat {
+        match self {
+            Self::Slow => Repeat { after: 500, first: 100, last: 100, word: 260, rumble: 100 },
+            Self::Normal => Repeat { after: 400, first: 70, last: 35, word: 180, rumble: 80 },
+            Self::Fast => Repeat { after: 300, first: 50, last: 25, word: 120, rumble: 80 },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gestures {
+    /// 키 위에서 옆으로 밀면 커서를 옮길지 여부.
+    pub slide: bool,
+    /// 길게 누른 것으로 보는 시간(ms). [`Self::HOLDS`]에서 [`Self::HOLD_STEP`]마다 고른다.
+    pub hold_ms: u32,
+    #[serde(deserialize_with = "pace_or_default")]
+    pub erase: Pace,
+    /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
+    pub space: bool,
+    /// 진동의 세기. 0이면 울리지 않고 [`Self::STRONGEST`]가 가장 세다.
+    pub buzz: u8,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self { slide: true, hold_ms: 150, erase: Pace::default(), space: true, buzz: 4 }
+    }
+}
+
+/// 다른 버전의 앱이 저장한 이름이면 기본값으로 읽는다.
+fn pace_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pace, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(Pace::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+}
+
+impl Gestures {
+    pub const HOLDS: RangeInclusive<u32> = 100..=500;
+    pub const HOLD_STEP: u32 = 50;
+    pub const STRONGEST: u8 = 5;
+
+    /// 고를 수 있는 값으로 맞춘 것.
+    pub fn fitted(self) -> Self {
+        let hold_ms = self.hold_ms.clamp(*Self::HOLDS.start(), *Self::HOLDS.end());
+        let hold_ms = (hold_ms + Self::HOLD_STEP / 2) / Self::HOLD_STEP * Self::HOLD_STEP;
+        Self { hold_ms, buzz: self.buzz.min(Self::STRONGEST), ..self }
+    }
+}

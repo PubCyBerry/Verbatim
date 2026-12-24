@@ -100,6 +100,8 @@ pub fn open_url(_url: String) {}
 
 pub fn feel(_haptic: Haptic) {}
 
+pub fn try_buzz(_level: u8) {}
+
 pub fn leave() {}
 
 pub fn new_screen() -> bool {

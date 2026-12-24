@@ -8,7 +8,7 @@ use jni::{
     errors::Result as JniResult,
     objects::{GlobalRef, JObject, JValue},
 };
-use verbatim_core::{haptic::Haptic, keyboard::scene::Tap};
+use verbatim_core::{haptic::Haptic, keyboard::scene::Tap, keys::Gestures};
 
 use super::{call, system_service};
 
@@ -28,6 +28,7 @@ pub enum Feel {
     Haptic(Haptic),
 }
 
+/// 기본 세기에서의 진동. 다른 세기는 [`SCALES`]를 곱한다.
 const FEELS: [(Feel, &[Beat]); 8] = [
     (Feel::Tap(Tap::Letter), &[(CLICK, 0.9, 0)]),
     (Feel::Tap(Tap::Function), &[(CLICK, 1.0, 0)]),
@@ -39,17 +40,24 @@ const FEELS: [(Feel, &[Beat]); 8] = [
     (Feel::Haptic(Haptic::Discard), &[(CLICK, 0.9, 0), (CLICK, 0.9, 70)]),
 ];
 
+/// 설정에서 고른 세기(1부터)마다 [`FEELS`]의 세기에 곱하는 값. 가장 센 것은 울림의 종류도 바꾼다.
+const SCALES: [f32; Gestures::STRONGEST as usize] = [0.35, 0.55, 0.75, 1.0, 1.0];
+
 /// 기기의 진동 장치와 미리 만든 진동. 누를 때마다 만들면 그만큼 늦게 울린다.
 pub struct Buzzer {
     resolver: GlobalRef,
     vibrator: GlobalRef,
     attributes: GlobalRef,
-    /// [`FEELS`]의 순서대로.
+    /// 기기가 울림의 종류와 세기를 정할 수 있는지 여부.
+    rich: bool,
+    level: u8,
+    /// [`FEELS`]의 순서대로. 울리지 않으면 비어 있다.
     effects: Vec<GlobalRef>,
 }
 
 impl Buzzer {
-    pub fn new(env: &mut JNIEnv, context: &JObject) -> JniResult<Self> {
+    /// `level`은 [`Gestures::buzz`]다.
+    pub fn new(env: &mut JNIEnv, context: &JObject, level: u8) -> JniResult<Self> {
         // VibrationAttributes.USAGE_PHYSICAL_EMULATION. USAGE_TOUCH는 시스템의 터치 진동 설정을 따른다.
         const USAGE: i32 = 34;
         let resolver =
@@ -61,36 +69,59 @@ impl Buzzer {
         let primitives = env.new_int_array(2)?;
         env.set_int_array_region(&primitives, 0, &[CLICK, TICK])?;
         let rich = env.call_method(&vibrator, "areAllPrimitivesSupported", "([I)Z", &[(&primitives).into()])?.z()?;
-        let mut effects = Vec::new();
-        for (_, beats) in FEELS {
-            let effect = if rich { compose(env, beats)? } else { predefined(env, beats)? };
-            effects.push(env.new_global_ref(effect)?);
-        }
         Ok(Self {
             resolver: env.new_global_ref(resolver)?,
             vibrator: env.new_global_ref(vibrator)?,
             attributes: env.new_global_ref(attributes)?,
-            effects,
+            rich,
+            level,
+            effects: effects(env, rich, level)?,
         })
     }
 
+    pub fn set_level(&mut self, env: &mut JNIEnv, level: u8) -> JniResult<()> {
+        if self.level != level {
+            (self.effects, self.level) = (effects(env, self.rich, level)?, level);
+        }
+        Ok(())
+    }
+
     pub fn play(&self, env: &mut JNIEnv, feel: Feel) -> JniResult<()> {
-        let Some(index) = FEELS.iter().position(|(kind, _)| *kind == feel) else { return Ok(()) };
+        let index = FEELS.iter().position(|(kind, _)| *kind == feel);
+        let Some(effect) = index.and_then(|index| self.effects.get(index)) else { return Ok(()) };
         if is_silent(env, &self.resolver)? {
             return Ok(());
         }
         let form = "(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V";
-        let arguments = [(&self.effects[index]).into(), (&self.attributes).into()];
+        let arguments = [effect.into(), (&self.attributes).into()];
         call(env, &self.vibrator, "vibrate", form, &arguments)
     }
 }
 
-fn compose<'a>(env: &mut JNIEnv<'a>, beats: &[Beat]) -> JniResult<JObject<'a>> {
+fn effects(env: &mut JNIEnv, rich: bool, level: u8) -> JniResult<Vec<GlobalRef>> {
+    let Some(scale) = usize::from(level).checked_sub(1).and_then(|at| SCALES.get(at)) else { return Ok(Vec::new()) };
+    let strongest = level >= Gestures::STRONGEST;
+    let mut effects = Vec::new();
+    for (_, beats) in FEELS {
+        let effect = match beats {
+            // VibrationEffect.EFFECT_HEAVY_CLICK
+            [(CLICK, ..)] if strongest => create_predefined(env, 5)?,
+            _ if rich => compose(env, beats, *scale)?,
+            // 세기를 정할 수 없으면 약한 종류로 바꾼다. EFFECT_TICK
+            [_] if *scale < 0.6 => create_predefined(env, 2)?,
+            _ => predefined(env, beats)?,
+        };
+        effects.push(env.new_global_ref(effect)?);
+    }
+    Ok(effects)
+}
+
+fn compose<'a>(env: &mut JNIEnv<'a>, beats: &[Beat], scale: f32) -> JniResult<JObject<'a>> {
     let form = "()Landroid/os/VibrationEffect$Composition;";
     let composition = env.call_static_method(EFFECT, "startComposition", form, &[])?.l()?;
-    for &(kind, scale, delay) in beats {
+    for &(kind, strength, delay) in beats {
         let form = "(IFI)Landroid/os/VibrationEffect$Composition;";
-        let arguments = [JValue::Int(kind), JValue::Float(scale), JValue::Int(delay)];
+        let arguments = [JValue::Int(kind), JValue::Float((strength * scale).min(1.0)), JValue::Int(delay)];
         call(env, &composition, "addPrimitive", form, &arguments)?;
     }
     env.call_method(&composition, "compose", "()Landroid/os/VibrationEffect;", &[])?.l()
@@ -104,6 +135,10 @@ fn predefined<'a>(env: &mut JNIEnv<'a>, beats: &[Beat]) -> JniResult<JObject<'a>
         [_] => 0,
         _ => 1,
     };
+    create_predefined(env, kind)
+}
+
+fn create_predefined<'a>(env: &mut JNIEnv<'a>, kind: i32) -> JniResult<JObject<'a>> {
     env.call_static_method(EFFECT, "createPredefined", "(I)Landroid/os/VibrationEffect;", &[JValue::Int(kind)])?.l()
 }
 

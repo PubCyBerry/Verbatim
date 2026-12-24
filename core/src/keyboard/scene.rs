@@ -13,7 +13,7 @@ use crate::{
     catalog::LANGUAGES,
     haptic::Haptic,
     ipc::Level,
-    keys::{self, Action, Board, Code, Cursor, Editor, Erasing, Key, Keys, Kind, Layer, Shared, emoji},
+    keys::{self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Key, Keys, Kind, Layer, Shared, emoji},
     spring::{GLIDE, MORPH, SNAP, STRETCH, Spring, TOUCH},
 };
 
@@ -206,9 +206,6 @@ impl Tap {
     }
 }
 
-/// 지우기를 누르고 있는 동안 글자를 지울 때의 진동 간격(ms). 글자는 이보다 자주 지워지기도 하지만, 진동이 이어지면 뭉개진다.
-const RUMBLE: u64 = 80;
-
 /// 화면 밖에서 할 일.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
@@ -320,6 +317,8 @@ pub struct Scene {
     quiet: Option<u64>,
     /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
     rumble: Option<u64>,
+    /// 지우기를 누르고 있는 동안 마지막으로 울린 시각.
+    rumbled: Option<u64>,
     /// 마지막으로 들은 것이 글을 고치는 지시인지 여부.
     ordered: bool,
     /// 듣기가 끝난 직후라 버튼을 받지 않는 시각의 끝.
@@ -413,6 +412,7 @@ impl Scene {
             live: none,
             pulse: none,
             rumble: None,
+            rumbled: None,
             wave: Wave::default(),
             busy: 0,
             busy_next: None,
@@ -868,13 +868,19 @@ impl Scene {
         &self.theme
     }
 
-    /// 글자 판의 맨 위에 숫자 줄을 둘지 정한다.
+    /// 키의 동작을 바꾼다. 진동의 세기는 진동을 내는 쪽이 따른다.
+    pub fn set_gestures(&mut self, gestures: Gestures) {
+        self.keys.set_gestures(gestures);
+    }
+
+    /// 한글을 천지인으로 적을지 정한다.
     pub fn set_cheonjiin(&mut self, on: bool, now: u64) {
         let before = self.keys.board().clone();
         self.keys.set_cheonjiin(on);
         self.follow(before, now);
     }
 
+    /// 글자 판의 맨 위에 숫자 줄을 둘지 정한다.
     pub fn set_number_row(&mut self, shown: bool) {
         if self.number_row != shown {
             self.number_row = shown;
@@ -1165,6 +1171,9 @@ impl Scene {
                 send(value, 0.0, SNAP, self.still, now);
             }
         }
+        if self.keys.steering() && self.steer.target() == 0.0 {
+            self.orders.push(Order::Feel(Haptic::Threshold));
+        }
         send(&mut self.steer, f32::from(self.keys.steering()), TOUCH, self.still, now);
         if self.keys.popup().is_none() {
             self.popup.jump(0.0);
@@ -1280,17 +1289,18 @@ impl Scene {
         if due(self.keys.wake()) {
             let erased = self.keys.erases(now);
             self.with_keys(now, |keys| keys.tick(now));
-            match erased {
-                Some(Erasing::Letter) => self.rumble = self.rumble.or(Some(now)),
-                // 낱말은 천천히 지워지므로 지울 때마다 울린다. 글자를 지우며 울릴 차례가 남았으면 그때 한 번만 울린다.
-                Some(Erasing::Word) if self.rumble.is_none() => self.orders.push(Order::Tap(Tap::Delete)),
-                _ => {}
+            // 낱말은 천천히 지워지므로 지울 때마다, 글자는 정한 간격으로 울린다. 앞의 진동과 너무 가까우면 늦춘다.
+            if erased.is_some() && self.rumble.is_none() {
+                let gap = self.keys.gestures().erase.repeat().rumble;
+                self.rumble = Some(self.rumbled.map_or(now, |last| now.max(last + gap)));
             }
         }
         if due(self.rumble) {
             let erasing = self.keys.erasing();
-            self.rumble = (erasing == Some(Erasing::Letter)).then_some(now + RUMBLE);
+            let next = now + self.keys.gestures().erase.repeat().rumble;
+            self.rumble = (erasing == Some(Erasing::Letter)).then_some(next);
             if erasing.is_some() {
+                self.rumbled = Some(now);
                 self.orders.push(Order::Tap(Tap::Delete));
             }
         }
@@ -1507,7 +1517,9 @@ impl Scene {
             let known = self.orders.len();
             self.with_keys(now, |keys| keys.drag(id, x, y, now));
             let next = self.keys.popup().map(|popup| popup.chosen);
-            let steered = self.orders[known..].iter().any(|order| matches!(order, Order::Type(Action::Cursor(_))));
+            let new = &self.orders[known..];
+            let felt = new.iter().any(|order| matches!(order, Order::Feel(_)));
+            let steered = !felt && new.iter().any(|order| matches!(order, Order::Type(Action::Cursor(_))));
             if steered || chosen.is_some() && next.is_some() && chosen != next {
                 self.orders.push(Order::Feel(Haptic::Tick));
             }

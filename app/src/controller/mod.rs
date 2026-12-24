@@ -374,6 +374,7 @@ impl Controller {
             Command::SetUpKeyboard => platform::set_up_keyboard(),
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Feel(haptic) => platform::feel(haptic),
+            Command::TryBuzz(level) => platform::try_buzz(level),
             Command::Leave => platform::leave(),
             Command::UseNewScreen(on) => self.use_new_screen(on),
             Command::ThemeChanged => platform::match_theme(),

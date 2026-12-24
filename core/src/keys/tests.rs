@@ -5,6 +5,10 @@ use super::*;
 const PLAIN: i32 = 0x1;
 const SENTENCES: i32 = 0x4001;
 const PASSWORD: i32 = 0x81;
+/// 기본 설정에서 길게 누르는 시간과, 지우기를 되풀이하는 시간(ms).
+const HOLD: u64 = 150;
+const REPEAT_AFTER: u64 = 300;
+const REPEAT_WORD: u64 = 120;
 
 /// Android의 입력란을 흉내 낸다. 글은 UTF-16 단위로 다룬다.
 struct Phone {
@@ -427,6 +431,7 @@ fn choices_stay_on_the_board() {
 #[test]
 fn sliding_moves_to_the_next_key() {
     let mut phone = Phone::open(PLAIN, 0, "");
+    phone.keys.set_gestures(Gestures { slide: false, ..Gestures::default() });
     phone.down(0, Code::Char('ㅎ'));
     phone.up(0, Code::Char('ㄹ'));
     assert_eq!(phone.text(), "ㄹ");
@@ -438,6 +443,130 @@ fn sliding_moves_to_the_next_key() {
     phone.down(0, Code::Enter);
     phone.up(0, Code::Char('ㅁ'));
     assert_eq!(phone.text(), "라");
+}
+
+#[test]
+fn sliding_over_letters_moves_the_cursor_and_types_nothing() {
+    for (cheonjiin, code) in [(false, Code::Char('ㅎ')), (true, Code::Stroke('ㄱ')), (false, Code::Char('5'))] {
+        let numeric = code == Code::Char('5');
+        let mut phone = Phone::open(if numeric { 0x2 } else { PLAIN }, 0, "123456");
+        phone.keys.set_cheonjiin(cheonjiin);
+        let ((x, y), start) = (phone.point(code), phone.now);
+        let slide = |phone: &mut Phone, dp: f32, dy: f32, now: u64| {
+            phone.run(|keys| keys.drag(0, x + dp / 360.0, y + dy / 216.0, now));
+        };
+        phone.down(0, code);
+        slide(&mut phone, -12.0, 2.0, start + 60);
+        // 느리게 밀어도 목록이 열리지 않는다.
+        phone.wait(400);
+        assert_eq!((phone.keys.popup(), phone.keys.steering()), (None, false));
+        slide(&mut phone, -(STEER_LETTER + 1.0), 3.0, start + 460);
+        assert!(phone.keys.steering());
+        slide(&mut phone, -(STEER_LETTER + 1.5 + STEP * 2.0), 3.0, start + 500);
+        assert_eq!(phone.cursor, (4, 4));
+        let (x, now) = (x - (STEER_LETTER + 1.5 + STEP * 2.0) / 360.0, start + 520);
+        phone.run(|keys| keys.up(0, x, y, now));
+        assert_eq!((phone.text().as_str(), phone.cursor), ("123456", (4, 4)), "{code:?}");
+        // 조금 밀린 것은 누른 키 그대로다.
+        let ((x, y), now) = (phone.point(code), now + 1000);
+        phone.run(|keys| keys.down(0, x, y, now));
+        phone.run(|keys| keys.up(0, x + 20.0 / 360.0, y, now + 80));
+        assert_eq!(phone.text().chars().count(), 7, "{code:?}: {}", phone.text());
+    }
+}
+
+#[test]
+fn quick_typing_is_never_a_long_press() {
+    // 키마다 0.24초를 누르고, 떼기 전에 다음 키를 누른다. 앞의 키의 목록은 0.15초에 열렸다.
+    let mut phone = Phone::open(PLAIN, 0, "");
+    let keys = ['ㅂ', 'ㅏ', 'ㄴ', 'ㄱ', 'ㅏ', 'ㅂ'];
+    for (i, c) in keys.into_iter().enumerate() {
+        phone.down(i as i32, Code::Char(c));
+        phone.wait(60);
+        if i > 0 {
+            phone.up(i as i32 - 1, Code::Char(keys[i - 1]));
+        }
+        phone.wait(140);
+    }
+    phone.down(9, Code::Space);
+    phone.up(5, Code::Char('ㅂ'));
+    phone.up(9, Code::Space);
+    assert_eq!(phone.text(), "반갑 ");
+    // 목록에서 고른 것이나 오래 열어 둔 것은 그대로 적는다.
+    phone.down(0, Code::Char('ㅂ'));
+    phone.wait(HOLD + ROLL);
+    phone.down(1, Code::Char('ㅏ'));
+    phone.up(1, Code::Char('ㅏ'));
+    assert_eq!(phone.text(), "반갑 1ㅏ");
+    // 천천히 눌러도 다음 키와 겹치지 않으면 설정한 시간 안에는 글자다.
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.down(0, Code::Char('ㅂ'));
+    phone.wait(HOLD - 1);
+    phone.up(0, Code::Char('ㅂ'));
+    assert_eq!(phone.text(), "ㅂ");
+}
+
+#[test]
+fn holding_the_space_bar_moves_the_cursor_or_spaces() {
+    let off = Gestures { slide: false, ..Gestures::default() };
+    let mut phone = Phone::open(PLAIN, 0, "abcdef");
+    phone.keys.set_gestures(off);
+    let (x, y) = phone.point(Code::Space);
+    let slide = |phone: &mut Phone, dp: f32| {
+        let now = phone.now;
+        phone.run(|keys| keys.drag(0, x + dp / 360.0, y, now));
+    };
+    // 밀기를 껐으면 길게 누른 뒤에만 옮긴다.
+    phone.down(0, Code::Space);
+    slide(&mut phone, -30.0);
+    assert!(!phone.keys.steering());
+    phone.up(0, Code::Space);
+    assert_eq!(phone.text(), "abcdef ");
+    phone.wait(1000);
+    phone.down(0, Code::Space);
+    phone.wait(SURE - 1);
+    assert!(!phone.keys.steering());
+    phone.wait(1);
+    assert!(phone.keys.steering());
+    slide(&mut phone, -(STEP * 2.0 + 1.0));
+    let (x, now) = (x - (STEP * 2.0 + 1.0) / 360.0, phone.now);
+    phone.run(|keys| keys.up(0, x, y, now));
+    assert_eq!((phone.text().as_str(), phone.cursor), ("abcdef ", (5, 5)));
+    // 밀지 않고 떼거나 다른 키를 누르면 띄어 쓴다.
+    phone.down(0, Code::Space);
+    phone.wait(SURE + 200);
+    phone.down(1, Code::Char('ㅏ'));
+    phone.up(0, Code::Space);
+    phone.up(1, Code::Char('ㅏ'));
+    assert_eq!(phone.text(), "abcde ㅏf ");
+    // 쓰지 않으면 오래 눌러도 띄어 쓸 뿐이다.
+    phone.keys.set_gestures(Gestures { space: false, ..off });
+    phone.down(0, Code::Space);
+    assert_eq!(phone.keys.wake(), None);
+    phone.up(0, Code::Space);
+}
+
+#[test]
+fn the_chosen_times_are_kept() {
+    let mut phone = Phone::open(PLAIN, 0, &"가".repeat(60));
+    phone.keys.set_gestures(Gestures { hold_ms: 400, ..Gestures::default() });
+    phone.down(0, Code::Char('ㅂ'));
+    phone.wait(399);
+    assert_eq!(phone.keys.popup(), None);
+    phone.wait(1);
+    assert!(phone.keys.popup().is_some());
+    phone.keys.cancel(phone.now);
+    let left = [Pace::Slow, Pace::Normal, Pace::Fast].map(|erase| {
+        let mut phone = Phone::open(PLAIN, 0, &"가".repeat(60));
+        phone.keys.set_gestures(Gestures { erase, ..Gestures::default() });
+        phone.down(0, Code::Delete);
+        phone.wait(1200);
+        phone.text().chars().count()
+    });
+    assert!(left.is_sorted_by(|slow, fast| slow > fast), "{left:?}");
+    let odd = Gestures { hold_ms: 7, buzz: 99, ..Gestures::default() }.fitted();
+    assert_eq!((odd.hold_ms, odd.buzz), (100, Gestures::STRONGEST));
+    assert_eq!(Gestures { hold_ms: 174, ..odd }.fitted().hold_ms, 150);
 }
 
 #[test]
@@ -580,7 +709,7 @@ fn the_voice_key_listens_while_held() {
     phone.up(0, Code::Voice);
     assert_eq!(phone.others, [Action::Voice, Action::Voice, Action::VoiceEnd]);
     phone.down(0, Code::Language);
-    phone.wait(HOLD);
+    phone.wait(SURE);
     phone.up(0, Code::Language);
     assert_eq!(phone.others.last(), Some(&Action::Keyboards));
     assert_eq!(phone.keys.language(), Language::Hangul);

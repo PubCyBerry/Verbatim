@@ -9,7 +9,7 @@ use serde::{
 
 use crate::{
     catalog::{self, Model},
-    keys::Hangul,
+    keys::{Gestures, Hangul},
     record::Keep,
     refine::Rules,
     vad::VadConfig,
@@ -61,6 +61,8 @@ pub struct Settings {
     /// 음성 키보드에서 한글을 적는 자판.
     #[serde(deserialize_with = "hangul_or_default")]
     pub hangul: Hangul,
+    /// 음성 키보드의 키를 밀거나 길게 누를 때의 동작과 진동.
+    pub gestures: Gestures,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
             hangul: Hangul::default(),
+            gestures: Gestures::default(),
         }
     }
 }
@@ -108,6 +111,7 @@ pub enum Change {
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
     Thinks(Model, bool),
     Hangul(Hangul),
+    Gestures(Gestures),
 }
 
 impl Settings {
@@ -131,6 +135,7 @@ impl Settings {
                 self.thinks.insert(model.id.to_owned(), v);
             }
             Change::Hangul(v) => self.hangul = v,
+            Change::Gestures(v) => self.gestures = v.fitted(),
         }
     }
 
@@ -148,6 +153,7 @@ impl Settings {
             self.diarize = Self::default().diarize;
         }
         self.version = VERSION;
+        self.gestures = self.gestures.fitted();
         self
     }
 
@@ -208,6 +214,7 @@ impl Settings {
             writer: d.writer,
             thinks: d.thinks,
             hangul: d.hangul,
+            gestures: d.gestures,
         }
     }
 }
@@ -250,6 +257,7 @@ fn shared_pref<'a>(xml: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::Pace;
 
     #[test]
     fn two_cores_are_left_free_by_default() {
@@ -321,10 +329,25 @@ mod tests {
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
             hangul: Hangul::Qwerty,
+            gestures: Gestures::default(),
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");
         assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings { keep: Keep::Forever, ..expected });
+    }
+
+    #[test]
+    fn the_gestures_are_kept_and_fitted() {
+        let mut settings = Settings::default();
+        let chosen = Gestures { slide: false, hold_ms: 250, erase: Pace::Slow, space: false, buzz: 0 };
+        settings.apply(Change::Gestures(chosen));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().gestures, chosen);
+        let odd = json.replace("slow", "faster").replace("250", "20");
+        let odd = serde_json::from_str::<Settings>(&odd).unwrap().upgrade();
+        assert_eq!(odd.gestures, Gestures { erase: Pace::Fast, hold_ms: 100, ..chosen });
+        // 이 설정이 없던 앱에서 올라오면 기본값이다.
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().gestures, Gestures::default());
     }
 
     #[test]

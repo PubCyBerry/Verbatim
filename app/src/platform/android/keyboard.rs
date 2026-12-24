@@ -32,7 +32,7 @@ use verbatim_core::{
         card::Card,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         is_chat,
-        scene::{Caption, Enter, Order, Scene, Shape},
+        scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
         swap::{Landed, Place, Seen, Swap},
     },
@@ -261,9 +261,10 @@ impl Keyboard {
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
         scene.set_number_row(settings.number_row);
+        scene.set_gestures(settings.gestures);
         scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, uptime());
         view::match_bar(env, service, dark)?;
-        let buzzer = match Buzzer::new(env, service) {
+        let buzzer = match Buzzer::new(env, service, controller().view.settings().gestures.buzz) {
             Ok(buzzer) => Some(buzzer),
             Err(e) => {
                 error!("Verbatim", "keyboard vibration: {}", describe(env, e));
@@ -1190,6 +1191,10 @@ impl Keyboard {
 
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
         self.scene.set_number_row(state.settings.number_row);
+        self.scene.set_gestures(state.settings.gestures);
+        if let Some(buzzer) = &mut self.buzzer {
+            buzzer.set_level(env, state.settings.gestures.buzz)?;
+        }
         self.set_opening(state.writer);
         self.scene.set_cheonjiin(state.settings.hangul == Hangul::Cheonjiin, uptime());
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
@@ -1535,6 +1540,16 @@ fn has_copied_text(env: &mut JNIEnv, context: &JObject) -> JniResult<bool> {
         }
     }
     Ok(false)
+}
+
+/// 키를 누를 때의 진동을 이 세기로 한 번 낸다. 설정에서 고를 때 느껴 보게 한다.
+pub fn try_buzz(level: u8) {
+    let played = super::with_env(|env, context| {
+        env.with_local_frame(32, |env| Buzzer::new(env, context, level)?.play(env, Feel::Tap(Tap::Letter)))
+    });
+    if let Err(e) = played {
+        error!("Verbatim", "keyboard vibration: {e}");
+    }
 }
 
 /// 키보드를 고르는 시스템 창을 연다.
