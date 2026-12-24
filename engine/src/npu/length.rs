@@ -51,6 +51,14 @@ impl Lengths {
         first.then(|| at.unwrap_or(self.count()) as u32 * 2 + u32::from(words))
     }
 
+    /// `samples`개까지의 음성을 나눠서도 실행할 때 처음 실행할 수 있는 그래프의 번호. 어떤 길이로 나눌지는 모르므로 그 길이까지의
+    /// 그래프를 모두 본다.
+    pub fn first_of_parts(&self, samples: usize, words: bool) -> Option<u32> {
+        let shorter =
+            self.frames.iter().map(|frames| frames.saturating_mul(HOP)).take_while(|length| *length < samples);
+        [samples].into_iter().chain(shorter).find_map(|length| self.first(length, words))
+    }
+
     pub fn ran(&mut self, samples: usize, words: bool) {
         if let Some(at) = self.of(samples) {
             // 단어까지 구했으면 encoder도 실행한 것이다.
@@ -73,6 +81,19 @@ mod tests {
         assert_eq!(choose(3002), None);
         // 그래프가 하나인 파일.
         assert_eq!([1, 3001, 3002].map(|frames| shortest([3001], frames)), [Some(0), Some(0), None]);
+    }
+
+    #[test]
+    fn parts_may_run_every_shorter_graph() {
+        let mut lengths = Lengths::new(vec![500, 1000, 2000]);
+        lengths.ran(900 * HOP, true);
+        assert_eq!(lengths.first(900 * HOP, true), None);
+        // 5초 그래프는 아직 실행하지 않았다.
+        assert_eq!(lengths.first_of_parts(900 * HOP, true), Some(1));
+        lengths.ran(300 * HOP, false);
+        assert_eq!(lengths.first_of_parts(900 * HOP, false), None);
+        assert_eq!(lengths.first_of_parts(900 * HOP, true), Some(1));
+        assert_eq!(Lengths::default().first_of_parts(900 * HOP, false), Some(0));
     }
 
     #[test]

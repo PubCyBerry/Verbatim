@@ -107,7 +107,7 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
 }
 
-/// 후보 가운데서 언어를 고르고, encoder는 한 번만 실행한다.
+/// 후보 가운데서 언어를 고른다. encoder를 필요한 만큼만 실행하는지는 `nn/tests/reference.rs`가 샘플 수로 본다.
 #[test]
 #[ignore = "needs model files"]
 fn the_language_is_chosen_from_the_candidates() {
@@ -128,7 +128,6 @@ fn the_language_is_chosen_from_the_candidates() {
     let japanese = run(Some("ja"), &[]);
     let again = run(None, &["ja", "en"]);
     assert_eq!((&again.text, again.language.as_deref()), (&japanese.text, Some("ja")));
-    assert!(again.encode_ms < 1.5 * japanese.encode_ms.max(auto.encode_ms));
     // 고른 언어는 바꾸지 않는다.
     assert_eq!(run(Some("ko"), &["ja", "en"]).language.as_deref(), Some("ko"));
 }

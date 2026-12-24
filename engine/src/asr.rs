@@ -41,6 +41,8 @@ pub struct AsrOptions {
     /// `language`가 `None`일 때의 후보. 첫째가 늘 쓰는 언어다. 언어마다의 점수를 내는 모델은 이 가운데서 고른다. 다른 모델은 글이
     /// 앞의 두 언어가 쓰지 않는 문자로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     pub candidates: Vec<String>,
+    /// `candidates`에서 고를 때 구간의 도중에 언어가 바뀌면 나눠서 받아쓸지 여부. 언어마다의 점수를 내는 모델에서만 쓴다.
+    pub split: bool,
     /// true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. 모델이 지원하지 않으면 무시된다.
     pub clean: bool,
     /// 단어 타임스탬프도 구할지 여부. 모델이 지원하지 않으면 무시된다.
@@ -171,7 +173,8 @@ impl Backend {
             Self::Cohere(session) => {
                 let style = if options.clean { Style::Clean } else { Style::Verbatim };
                 let (language, candidates) = (options.language.as_deref(), &options.candidates[..]);
-                let options = cohere::Options { language, candidates, style, words: options.words };
+                let options =
+                    cohere::Options { language, candidates, split: options.split, style, words: options.words };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
             Self::Qwen(session) => {
@@ -320,10 +323,21 @@ impl Asr {
         }
     }
 
+    /// 말하는 언어가 바뀐 곳을 찾아 음성을 나눠 실행할 수 있는지 여부.
+    fn may_split(&self, options: &AsrOptions) -> bool {
+        let choosing = options.language.is_none() && options.candidates.len() > 1;
+        matches!(self.backend, Backend::Cohere(_)) && options.split && choosing
+    }
+
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let words = options.words && self.supports_words;
         // NPU가 실패해 CPU로 바뀐 뒤에는 드라이버 코드를 실행하지 않는다.
-        let which = self.lengths.first(pcm.len(), words).filter(|_| self.on_npu());
+        let which = if self.may_split(options) {
+            self.lengths.first_of_parts(pcm.len(), words)
+        } else {
+            self.lengths.first(pcm.len(), words)
+        };
+        let which = which.filter(|_| self.on_npu());
         let guard = self.first_run.as_ref().zip(which);
         if let Some((guard, which)) = guard {
             guard.enter(which);

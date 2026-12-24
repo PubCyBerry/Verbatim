@@ -217,7 +217,8 @@ fn the_session_gives_the_same_transcripts() {
         }
         let session = &mut open.as_mut().unwrap().1;
         let pcm = case.pcm();
-        let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
+        let options =
+            Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
         let go = AtomicBool::new(false);
         let result = session.transcribe(&pcm, &options, &go).unwrap();
         assert_eq!(result.text, case.text(), "{}", case.name());
@@ -274,7 +275,8 @@ fn saved_weights_give_the_same_transcripts() {
         let mut session = open(Some(Box::new(Failing { outputs: None })));
         let first = started.elapsed();
         assert!(!is_saved(&case.model, &dir, true));
-        let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
+        let options =
+            Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
         let pcm = case.pcm();
         let run = |session: &mut Session| {
             session.trim();
@@ -334,7 +336,8 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
     let layer = |index: usize| case.floats(&format!("enc.block.{index}.out"));
     let recorded =
         [case.floats("dec.enc_out"), layer(Ctc::layer(&gguf).unwrap()), layer(Boundary::layer(&gguf).unwrap())];
-    let options = Options { language: Some(&case.language), candidates: &[], style: case.style, words: true };
+    let options =
+        Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
     for outputs in [None, Some(recorded)] {
         let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs })), None).unwrap();
         assert!(session.has_external());
@@ -380,13 +383,21 @@ fn the_chosen_language_gives_the_same_text_as_when_it_is_given() {
         let pcm = case.pcm();
         let mut run = |language: Option<&str>, candidates: &[String], pcm: &[f32]| {
             session.trim();
-            let options = Options { language, candidates, style: case.style, words: true };
+            let options = Options { language, candidates, split: true, style: case.style, words: true };
             session.transcribe(pcm, &options, &go).unwrap()
         };
         let given = run(Some(&case.language), &[], &pcm);
         assert!(given.chosen.is_none());
+        assert_eq!(given.encoded, pcm.len());
         for candidates in &phones {
             let auto = run(None, candidates, &pcm);
+            // encoder는 전체를 한 번, 후보가 둘 이상이면 언어가 바뀌는지 보는 창을 띄엄띄엄 하나씩만 실행한다.
+            let all = if candidates.len() > 1 { windows(pcm.len()) } else { 0 };
+            // 말이 없는 곳처럼 뚜렷하지 않은 창이 있으면 그 옆도 본다.
+            let seen = (auto.encoded - pcm.len()) / WINDOW;
+            println!("{seen} of {all} windows");
+            assert!(first_windows(all, 0) <= seen && seen <= all);
+            assert_eq!(auto.encoded, pcm.len() + seen * WINDOW);
             let chosen = auto.chosen.unwrap();
             println!(
                 "{} {candidates:?}: {chosen:?}, {:?} and {:?}",
@@ -407,11 +418,90 @@ fn the_chosen_language_gives_the_same_text_as_when_it_is_given() {
         // 말하는 동안처럼 늘려 가며 전사해도 처음부터 전사한 것과 같다.
         session.trim();
         for end in (1..).map(|second| second * 16_000).take_while(|end| *end < pcm.len()).chain([pcm.len()]) {
-            let options = Options { language: None, candidates: &phones[0], style: case.style, words: false };
+            let options =
+                Options { language: None, candidates: &phones[0], split: true, style: case.style, words: false };
             let partial = session.transcribe(&pcm[..end], &options, &go).unwrap();
             let chosen = partial.chosen.unwrap();
             assert!(end < 3 * 16_000 || chosen.language == case.language, "{} {end}: {chosen:?}", case.name());
             assert!(end < pcm.len() || partial.text == given.text);
         }
+    }
+}
+
+/// 언어가 바뀌는지 보는 창의 길이. 1초마다 하나씩 있고, 두 개보다 적으면 보지 않는다.
+const WINDOW: usize = 3 * 16_000;
+
+fn windows(samples: usize) -> usize {
+    let count = (samples + 16_000).saturating_sub(WINDOW) / 16_000;
+    if count < 2 { 0 } else { count }
+}
+
+/// 언어가 바뀐 낌새가 없을 때 `count`개 가운데 보는 창의 수. `known`번보다 앞의 창은 이미 봤다.
+fn first_windows(count: usize, known: usize) -> usize {
+    (known..count).filter(|index| index % 3 == 0 || index + 1 == count).count()
+}
+
+/// 두 언어를 이어 말하면 언어가 바뀐 곳에서 나눠, 둘 다 저마다의 언어로 받아쓴다.
+#[test]
+#[ignore = "needs model files"]
+fn two_languages_in_one_segment_are_both_written() {
+    let cases = Case::of("cohere");
+    let find = |language: &str| {
+        let case = cases.iter().find(|case| case.language == language).expect("no reference values");
+        let pcm = case.pcm();
+        (case, pcm[..pcm.len().min(10 * 16_000)].to_vec())
+    };
+    let ((korean, ko), (_, en)) = (find("ko"), find("en"));
+    let mut session = Session::open(&korean.model, THREADS, None, None).unwrap();
+    let phone = ["ko", "en", "ja"].map(str::to_owned);
+    let go = AtomicBool::new(false);
+    for (first, second, last) in [(&ko, &en, "en"), (&en, &ko, "ko")] {
+        let pcm = [&first[..], second].concat();
+        let options = Options { language: None, candidates: &phone, split: true, style: korean.style, words: true };
+        session.trim();
+        let whole = session.transcribe(&pcm, &options, &go).unwrap();
+        println!("{}", whole.text);
+        let letters = |range: std::ops::RangeInclusive<char>| whole.text.chars().filter(|c| range.contains(c)).count();
+        assert!(letters('가'..='힣') > 15 && letters('a'..='z') > 50);
+        assert_eq!(whole.chosen.unwrap().language, last);
+        assert!(whole.words.is_sorted_by_key(|word| word.start_ms));
+        assert!(whole.words.last().unwrap().end_ms > first.len() / 16);
+        // 나눠도 조각의 길이를 더하면 전체와 같다.
+        let all = windows(pcm.len());
+        let seen = (whole.encoded - pcm.len()) / WINDOW;
+        assert!(first_windows(all, 0) < seen && seen <= all, "{seen} of {all}");
+        assert_eq!(whole.encoded, pcm.len() + seen * WINDOW);
+
+        // 늘려 가며 전사해도 마지막 글은 같다. 한 언어를 정해 주면 나누지 않는다.
+        session.trim();
+        let partial = Options { words: false, ..options };
+        let (mut text, mut seen) = (String::new(), 0);
+        for end in (1..).map(|second| second * 16_000).take_while(|end| *end < pcm.len()).chain([pcm.len()]) {
+            let result = session.transcribe(&pcm[..end], &partial, &go).unwrap();
+            // 앞의 전사에서 본 창은 다시 계산하지 않는다.
+            assert_eq!(result.encoded, end + (windows(end) - seen) * WINDOW, "{end}");
+            (text, seen) = (result.text, windows(end));
+        }
+        assert_eq!(text, whole.text);
+        let given = session.transcribe(&pcm, &Options { language: Some("ko"), ..partial }, &go).unwrap();
+        assert!(given.chosen.is_none());
+        // 앞부분만 전사한 뒤에 다른 음성이 이어지면, 앞에서 본 창 가운데 그 앞부분의 것만 다시 쓴다.
+        let kept = 7 * 16_000;
+        let other = [&pcm[..kept], &pcm[..kept]].concat();
+        session.trim();
+        session.transcribe(&pcm, &partial, &go).unwrap();
+        session.transcribe(&pcm[..kept], &partial, &go).unwrap();
+        let result = session.transcribe(&other, &partial, &go).unwrap();
+        let (all, known) = (windows(other.len()), windows(kept));
+        let seen = (result.encoded - other.len()) / WINDOW;
+        assert!(first_windows(all, known) <= seen && seen <= all - known, "{seen}");
+        // 나누지 않기로 하면 전체를 한 번만 계산한다.
+        session.trim();
+        let single = session.transcribe(&pcm, &Options { split: false, ..partial }, &go).unwrap();
+        assert_eq!(single.encoded, pcm.len());
+        // 멈추라는 신호가 있으면 창도 계산하지 않는다.
+        session.trim();
+        let stopped = session.transcribe(&pcm, &partial, &AtomicBool::new(true)).unwrap();
+        assert_eq!((stopped.stop, stopped.text.as_str()), (Stop::Aborted, ""));
     }
 }

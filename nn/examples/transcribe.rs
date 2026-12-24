@@ -64,6 +64,7 @@ fn main() -> Result<()> {
     let options = Options {
         language,
         candidates: &[],
+        split: false,
         style: if style == "clean" { Style::Clean } else { Style::Verbatim },
         words,
     };
