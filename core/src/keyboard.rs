@@ -374,8 +374,12 @@ impl Typing {
             Reading::Told(before) if is_after(before, &shown, origin) => edits,
             // 글을 넣을 때마다 입력란을 다시 여는 앱이 있어, 여기에서 고치면 끝없이 되풀이된다. 말한 글이 바뀔 때 고친다.
             Reading::Text(before) if is_after(before, &shown, origin) => {
+                if composed.is_empty() {
+                    // 화면을 돌리는 사이에 없어진 글이 있으면 다시 넣는다. 없으면 할 일이 없다.
+                    return edits;
+                }
                 self.loose = !self.composed.is_empty();
-                if composed.is_empty() { Vec::new() } else { vec![Edit::Settle] }
+                vec![Edit::Settle]
             }
             // 앱이 다시 여는 사이에 보낸 글이 옛 입력란으로 가서 없어졌다. 말한 글이 바뀔 때 다시 넣는다.
             Reading::Text(before) | Reading::Told(before) if !typed.is_empty() && is_after(before, &typed, origin) => {
@@ -817,6 +821,19 @@ mod tests {
         typing.update(&segment(1, Listening, "아"));
         assert_eq!(typing.drop(1), [compose("")]);
         assert_eq!(typing.update(&segment(2, Done, "네.")), [commit("네.")]);
+    }
+
+    #[test]
+    fn a_sentence_lost_while_the_screen_turned_is_typed_again() {
+        // 화면을 돌리자 앱이 확정한 글만 새 칸으로 옮겼다.
+        for last in ["둘", "둘 셋"] {
+            let mut typing = Typing::new("", SENTENCE, 0);
+            typing.update(&segment(0, Done, "하나."));
+            typing.update(&segment(1, Queued, "둘"));
+            assert_eq!(typing.rejoin(SENTENCE, Reading::Text("하나."), 2), Some(vec![compose(" 둘")]));
+            assert_eq!(typing.update(&segment(1, Done, last)), [commit(&format!(" {last}"))]);
+            assert_eq!(typing.typed(), format!("하나. {last}"));
+        }
     }
 
     #[test]
