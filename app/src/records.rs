@@ -471,6 +471,64 @@ mod tests {
     }
 
     #[test]
+    fn a_record_keeps_its_old_text_when_the_new_one_cannot_be_written() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        records.save(&record(1, &["하나"])).unwrap();
+        fs::create_dir(dir.path().join("records/1.tmp")).unwrap();
+        assert!(records.save(&record(1, &["하나", "둘"])).is_err());
+        assert_eq!(records.load(1).unwrap().segments, [segment(0, "하나")]);
+        assert_eq!(records.summaries()[0].preview, "하나");
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_removed_stays_listed() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        records.save(&record(1, &["글"])).unwrap();
+        // 파일의 자리에 폴더가 있으면 지울 수 없고, 폴더의 자리에 파일이 있으면 비울 수 없다.
+        let (path, folder) = (dir.path().join("records/1.jsonl"), dir.path().join("records"));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(records.save(&record(1, &[])).is_err());
+        assert_eq!(ids(&records), [1]);
+        fs::rename(&folder, dir.path().join("other")).unwrap();
+        fs::write(&folder, "").unwrap();
+        assert!(records.clear().is_err());
+        assert_eq!((ids(&records), records.usage.len()), (vec![1], 1));
+    }
+
+    #[test]
+    fn a_deleted_record_waits_until_it_can_be_restored() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let day = 24 * 60 * 60 * 1000;
+        records.save(&record(9 * day, &["글"])).unwrap();
+        records.delete(9 * day).unwrap();
+        // 기간이 남았으면 되돌릴 수 있게 둔다.
+        records.expire(Keep::Week, 10 * day, &[]);
+        // 되돌리지 못했으면 다시 되돌릴 수 있다.
+        let path = records.path(9 * day);
+        fs::create_dir(&path).unwrap();
+        assert!(records.restore().is_err() && ids(&records).is_empty());
+        fs::remove_dir(&path).unwrap();
+        records.restore().unwrap();
+        assert_eq!(ids(&records), [9 * day]);
+        assert_eq!(records.load(9 * day).unwrap().segments, [segment(0, "글")]);
+    }
+
+    #[test]
+    fn a_record_being_written_is_not_changed_from_the_list() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let head = Record { id: 1, ..Record::default() };
+        records.append(&head, &segment(0, "하나")).unwrap();
+        // 받아쓰는 도중의 파일이다. 여기에서 다시 쓰면 목록에 미리 나온다.
+        assert!(records.name_speaker(1, 1, "민지").unwrap().is_none());
+        assert!(ids(&records).is_empty() && records.load(1).unwrap().names.is_empty());
+    }
+
+    #[test]
     fn usage_stays_when_records_are_deleted_or_not_kept() {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
