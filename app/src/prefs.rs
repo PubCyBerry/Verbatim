@@ -25,6 +25,7 @@ const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
 const INSTRUCTION: &str = "tidying-instruction.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
+const TOLD_IMAGES: &str = "told-images.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -144,6 +145,17 @@ impl Prefs {
         let _ = write(&self.dir.join(EXPLAINED_IMAGES), &true);
     }
 
+    /// 사진을 볼 수 없다고 음성 키보드에서 알린 적이 없으면 알린 것으로 적고 true를 돌려준다. 이때 앱에서 한 번 더 설명하게 한다.
+    pub fn first_image_notice(&self) -> bool {
+        let path = self.dir.join(TOLD_IMAGES);
+        let first = !path.exists();
+        if first {
+            let _ = write(&path, &true);
+            let _ = fs::remove_file(self.dir.join(EXPLAINED_IMAGES));
+        }
+        first
+    }
+
     /// 드라이버 코드를 실행하기 시작한다.
     pub fn enter(&self, call: &DriverCall) {
         let _ = write(&self.dir.join(DRIVER_CALL), &Unfinished { call: call.clone(), pid: process::id() });
@@ -229,6 +241,19 @@ mod tests {
     use verbatim_core::catalog;
 
     use super::*;
+
+    #[test]
+    fn the_keyboard_tells_of_images_once_and_the_app_explains_again() {
+        let dir = tempdir().unwrap();
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        // 앱의 창을 닫은 적이 있는 사람
+        prefs.explain_images();
+        assert!(prefs.first_image_notice());
+        assert!(!prefs.explained_images());
+        prefs.explain_images();
+        assert!(!prefs.first_image_notice());
+        assert!(prefs.explained_images());
+    }
 
     #[test]
     fn values_survive_a_restart() {

@@ -51,6 +51,9 @@ const SETTLE: u64 = 500;
 /// 글을 넣으면 되돌릴 버튼이 없고, 복사한 것이 비밀번호일 수도 있다.
 const CLEAR: u64 = 1000;
 
+/// 눌러서 앱을 여는 알림을 보이는 시간(ms).
+const ASK: u64 = 20_000;
+
 /// 말하는 언어의 이름 오른쪽에 있는 화살표와 여백의 폭(dp).
 pub(super) const SPEECH_END: f32 = 33.0;
 
@@ -100,6 +103,8 @@ pub enum Target {
     Undo,
     /// 복사한 글을 붙여넣는다.
     Paste,
+    /// 앱을 열어야 하는 일을 알리는 글.
+    Ask,
     /// 말로 시켜 글을 고친다.
     Fix,
     /// 언어 모델의 답을 기다리지 않는다.
@@ -136,6 +141,7 @@ impl Target {
             Self::Fix => (0, 7),
             Self::Emojis => (0, 12),
             Self::Paste => (0, 13),
+            Self::Ask => (0, 14),
             Self::Cease => (0, 8),
             Self::Card => (0, 9),
             Self::Put => (0, 10),
@@ -310,6 +316,14 @@ pub struct Scene {
     /// 복사한 글이 있는지 여부와, 이 입력란에 붙여넣을 수 있는지 여부.
     copied: bool,
     pastes: bool,
+    /// 복사한 그림이 클립보드에 들어간 시각(epoch ms). 그림이 아니면 `None`이다.
+    image: Option<u64>,
+    /// 찍은 화면을 아직 붙여넣지 않았고, 찍은 뒤에 글자를 치지 않았는지 여부. 그동안에는 낱말의 제안보다 먼저 보인다.
+    fresh: bool,
+    /// 붙여넣기 버튼에 보여 줄 작은 그림이 있는지 여부.
+    pub(super) pictured: bool,
+    /// 보이고 있는 알림이 누를 수 있는 것인지 여부. 누르면 앱을 연다.
+    asks: bool,
     /// 붙여넣기 버튼을 다시 내놓을 시각.
     clear: Option<u64>,
     /// 붙여넣기 버튼이 보였는지 여부.
@@ -411,6 +425,10 @@ impl Scene {
             undo: false,
             copied: false,
             pastes: false,
+            image: None,
+            fresh: false,
+            pictured: false,
+            asks: false,
             clear: None,
             offered: false,
             fixable: false,
@@ -711,14 +729,27 @@ impl Scene {
         self.copied
             && self.pastes
             && self.clear.is_none()
-            // 음성 판에는 낱말의 제안이 나오지 않는다.
-            && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
+            // 음성 판에는 낱말의 제안이 나오지 않는다. 글을 복사했으면 적던 낱말을 마칠 때까지 기다리고, 그림은 제안이 없으면 보인다.
+            && (self.voice()
+                || self.fresh
+                || self.suggested.is_empty() && (self.image.is_some() || !self.keys.in_word()))
             && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
             && self.fixing.is_none()
             && self.notice.is_none()
             && self.card_shown().is_none()
             && !self.picking
             && !self.emojis_open()
+    }
+
+    /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이 있으면 그 자리를 내어 준다.
+    pub(super) fn suggestions_shown(&self) -> bool {
+        !self.paste_shown()
+    }
+
+    /// 눌러서 앱을 여는 알림의 자리.
+    pub(super) fn ask_area(&self) -> Option<Rect> {
+        let x = self.lead();
+        (self.asks && self.notice.is_some()).then_some(Rect { x, w: self.tail() - x, ..self.strip() })
     }
 
     /// 고치기 버튼. 음성 판에서는 마이크 버튼의 왼쪽에, 자판에서는 위의 줄에서 받아쓰기를 시작하는 버튼의 왼쪽에 있다.
@@ -997,6 +1028,7 @@ impl Scene {
         self.touched.clear();
         self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
+        self.asks = false;
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
         (self.card, self.tidied) = (None, false);
@@ -1018,6 +1050,10 @@ impl Scene {
     /// 화면이 바뀌어 새로 만든 키보드가 앞의 키보드에서 잠시 내놓지 않던 버튼을 이어서 내놓지 않는다.
     pub fn take_after(&mut self, last: &Self, now: u64) {
         (self.clear, self.held_back) = (last.clear, last.held_back);
+        (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
+        if last.asks {
+            (self.notice, self.asks) = (last.notice.clone(), true);
+        }
         self.wait_again(now);
     }
 
@@ -1068,9 +1104,19 @@ impl Scene {
 
     /// 복사한 글이 있는지 알린다. 무엇을 복사했는지는 받지 않는다.
     pub fn set_copied(&mut self, copied: bool) {
-        self.dirty |= self.copied != copied;
-        self.renamed |= self.copied != copied;
-        self.copied = copied;
+        self.dirty |= self.copied != copied || self.image.is_some();
+        self.renamed |= self.copied != copied || self.image.is_some();
+        (self.copied, self.image, self.fresh, self.pictured) = (copied, None, false, false);
+    }
+
+    /// 이 입력란에 붙여넣을 수 있는 그림을 복사했다. `at`은 클립보드에 들어간 시각(epoch ms), `recent`는 그것이 방금인지, `pictured`는
+    /// 보여 줄 작은 그림이 있는지 여부다. 같은 그림을 여러 번 알려도 된다.
+    pub fn set_image(&mut self, at: u64, recent: bool, pictured: bool) {
+        if self.image != Some(at) {
+            (self.image, self.fresh) = (Some(at), recent);
+        }
+        (self.copied, self.pictured, self.dirty, self.renamed) = (true, pictured, true, true);
+        self.suggest();
     }
 
     pub fn set_undo(&mut self, undo: bool) {
@@ -1211,11 +1257,33 @@ impl Scene {
     pub fn clear_notice(&mut self) {
         self.dirty |= self.notice.is_some();
         self.renamed |= self.notice.is_some();
-        self.notice = None;
+        (self.notice, self.asks) = (None, false);
+    }
+
+    /// 누르면 앱을 여는 알림을 보인다. 글자를 치면 치운다.
+    pub fn ask(&mut self, text: String, now: u64) {
+        self.ask_until(text, now + ASK);
+    }
+
+    /// 입력란을 다시 열기 전에 [`Self::take_ask`]로 꺼내 둔 알림을 이어서 보인다.
+    pub fn ask_until(&mut self, text: String, until: u64) {
+        (self.notice, self.asks) = (Some((text, until)), true);
+        (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 누를 수 있는 알림과 그것을 치울 때. 앱은 자판을 열면서 같은 입력란을 여러 번 열 수 있어, 그때마다 치우면 보기도 전에 사라진다.
+    pub fn take_ask(&mut self, now: u64) -> Option<(String, u64)> {
+        let asks = std::mem::take(&mut self.asks);
+        self.notice.take_if(|_| asks).filter(|(_, until)| *until > now)
+    }
+
+    /// [`Self::ask`]로 보인 알림이 있는지 여부.
+    pub fn is_asking(&self) -> bool {
+        self.ask_area().is_some()
     }
 
     pub fn notify(&mut self, text: String, now: u64) {
-        self.notice = Some((text, now + NOTICE));
+        (self.notice, self.asks) = (Some((text, now + NOTICE)), false);
         (self.dirty, self.renamed) = (true, true);
     }
 
@@ -1499,7 +1567,13 @@ impl Scene {
             match action {
                 Action::Voice => self.speak(now),
                 Action::VoiceEnd => self.orders.push(Order::Stop),
-                action => self.orders.push(Order::Type(action)),
+                action => {
+                    self.orders.push(Order::Type(action));
+                    self.fresh = false;
+                    if self.asks {
+                        self.clear_notice();
+                    }
+                }
             }
         }
         if self.keys.language() != language && self.swipe.at(now) != 0.0 {
@@ -1622,6 +1696,9 @@ impl Scene {
             if on(self.app()) {
                 return Some(Target::App);
             }
+            if self.ask_area().is_some_and(on) {
+                return Some(Target::Ask);
+            }
             if self.paste_shown() && on(self.paste_button()) {
                 return Some(Target::Paste);
             }
@@ -1630,7 +1707,8 @@ impl Scene {
                 let speech = || (self.speech_shown() && on(self.speech_button())).then_some(Target::Speech);
                 return if undo { Some(Target::Undo) } else { speech() };
             }
-            return (0..self.suggested.len()).find(|&i| on(self.suggestion(i))).map(Target::Suggestion);
+            let suggested = if self.suggestions_shown() { self.suggested.len() } else { 0 };
+            return (0..suggested).find(|&i| on(self.suggestion(i))).map(Target::Suggestion);
         }
         if self.picking {
             return (0..LANGUAGES.len()).find(|&i| on(self.language(i))).map(Target::Language);
@@ -1821,6 +1899,10 @@ impl Scene {
                 self.orders.extend([Order::Feel(Haptic::Discard), order]);
             }
             Target::Paste => self.with_keys(now, |keys| keys.paste()),
+            Target::Ask => {
+                self.clear_notice();
+                self.orders.push(Order::OpenApp);
+            }
             Target::Fix => self.fix(now),
             Target::Card => {}
             Target::Cease => self.orders.extend([Order::Feel(Haptic::Discard), Order::Cease]),
@@ -1898,6 +1980,9 @@ impl Scene {
             if self.emojis_shown() {
                 nodes.add(Target::Emojis, self.emojis_button(), "이모지");
             }
+            if let (Some(area), Some((text, _))) = (self.ask_area(), &self.notice) {
+                nodes.add(Target::Ask, area, text);
+            }
             if self.paste_shown() {
                 nodes.add(Target::Paste, self.paste_button(), "붙여넣기");
             }
@@ -1914,7 +1999,7 @@ impl Scene {
                     nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
                 }
             }
-            for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice()) {
+            for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
                 nodes.add(Target::Suggestion(i), self.suggestion(i), word);
             }
         }

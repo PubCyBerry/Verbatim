@@ -31,10 +31,18 @@ pub struct Tools {
     /// [`Icon::ALL`]의 순서대로.
     icons: Vec<GlobalRef>,
     letters: GlobalRef,
+    picture: Option<Picture>,
     canvas: Methods,
     set_color: JMethodID,
     set_text_size: JMethodID,
     measure: JMethodID,
+}
+
+/// 찍은 화면의 작은 그림으로 칠하는 Paint와 그 그림의 크기.
+struct Picture {
+    bitmap: GlobalRef,
+    paint: GlobalRef,
+    size: [f32; 2],
 }
 
 /// Paint와 지금 정해진 색과 글자 크기. 같은 값을 다시 정하지 않는다.
@@ -78,11 +86,38 @@ impl Tools {
             medium: Brush::text(env, 500)?,
             icons,
             letters: env.new_global_ref(letters)?,
+            picture: None,
             canvas,
             set_color: env.get_method_id("android/graphics/Paint", "setColor", "(I)V")?,
             set_text_size: env.get_method_id("android/graphics/Paint", "setTextSize", "(F)V")?,
             measure: env.get_method_id("android/graphics/Paint", "measureText", "([CII)F")?,
         })
+    }
+
+    /// 버튼에 보여 줄 작은 그림(Bitmap)을 정한다.
+    pub fn set_picture(&mut self, env: &mut JNIEnv, bitmap: Option<GlobalRef>) -> JniResult<()> {
+        let Some(bitmap) = bitmap else {
+            self.picture = None;
+            return Ok(());
+        };
+        if let Some(known) = &self.picture
+            && env.is_same_object(&known.bitmap, &bitmap)?
+        {
+            return Ok(());
+        }
+        const MODE: &str = "android/graphics/Shader$TileMode";
+        let clamp = env.get_static_field(MODE, "CLAMP", format!("L{MODE};"))?.l()?;
+        let form = format!("(Landroid/graphics/Bitmap;L{MODE};L{MODE};)V");
+        let arguments = [(&bitmap).into(), (&clamp).into(), (&clamp).into()];
+        let shader = env.new_object("android/graphics/BitmapShader", form, &arguments)?;
+        // Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG
+        let paint = env.new_object("android/graphics/Paint", "(I)V", &[JValue::Int(1 | 2)])?;
+        let form = "(Landroid/graphics/Shader;)Landroid/graphics/Shader;";
+        env.call_method(&paint, "setShader", form, &[(&shader).into()])?.l()?;
+        let mut side = |name| env.call_method(&bitmap, name, "()I", &[])?.i();
+        let size = [side("getWidth")? as f32, side("getHeight")? as f32];
+        self.picture = Some(Picture { paint: env.new_global_ref(paint)?, bitmap, size });
+        Ok(())
     }
 }
 
@@ -257,6 +292,25 @@ impl Canvas for Pen<'_, '_> {
         self.draw(self.tools.canvas.translate, VOID, &[float(center.0), float(center.1)]);
         self.draw(self.tools.canvas.scale, VOID, &[scale, scale]);
         self.draw(self.tools.canvas.path, VOID, &[path, paint]);
+        self.draw(self.tools.canvas.restore, VOID, &[]);
+    }
+
+    fn picture(&mut self, rect: Rect, radius: f32) {
+        let Some(Picture { paint, size: [w, h], .. }) = &self.tools.picture else { return };
+        let (paint, w, h) = (jvalue { l: paint.as_raw() }, *w, *h);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let scale = (rect.w / w).max(rect.h / h);
+        // 그림의 좌표에서 보이는 부분.
+        let shown = [rect.w, rect.h].map(|side| side / scale);
+        let (left, top) = ((w - shown[0]) / 2.0, (h - shown[1]) / 2.0);
+        self.draw(self.tools.canvas.save, ReturnType::Primitive(Primitive::Int), &[]);
+        self.draw(self.tools.canvas.translate, VOID, &[rect.x - left * scale, rect.y - top * scale].map(float));
+        self.draw(self.tools.canvas.scale, VOID, &[scale, scale].map(float));
+        let round = float(radius / scale);
+        let [a, b, c, d] = [left, top, left + shown[0], top + shown[1]].map(float);
+        self.draw(self.tools.canvas.round_rect, VOID, &[a, b, c, d, round, round, paint]);
         self.draw(self.tools.canvas.restore, VOID, &[]);
     }
 

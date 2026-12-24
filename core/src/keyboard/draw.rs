@@ -109,15 +109,28 @@ impl Scene {
             // 마이크 버튼에는 여백이 이미 있다.
             let side = if self.mic_above() { 0.0 } else { self.dp(8.0) };
             let room_for = Rect { x: left, w: self.tail() - side - left, ..self.strip() };
-            return self.draw_lines(canvas, text, room_for, self.theme.ink_2.fade(room));
+            let ink = if self.is_asking() { self.theme.ink } else { self.theme.ink_2 };
+            if let Some(area) = self.ask_area() {
+                self.draw_touch(canvas, area, Target::Ask, now);
+            }
+            return self.draw_lines(canvas, text, room_for, ink.fade(room));
         }
         if self.paste_shown() {
             let button = self.paste_button();
             self.draw_touch(canvas, button, Target::Paste, now);
             let named = button.w > self.dp(44.0);
             let (x, y) = if named { (button.x + self.dp(20.0), button.center().1) } else { button.center() };
-            canvas.icon(Icon::Paste, (x, y), self.dp(20.0), self.theme.ink_2.fade(room));
-            let at = (x + self.dp(16.0), y);
+            let at = if self.pictured {
+                // 세로로 긴 화면처럼 보이게 하고, 밝은 화면도 바탕과 구별되게 테두리를 두른다.
+                let (w, h) = (self.dp(22.0), self.dp(32.0));
+                let shot = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+                canvas.round_rect(shot.inset(-self.dp(1.0)), self.dp(6.0), self.theme.ink_3.fade(room));
+                canvas.picture(shot, self.dp(5.0));
+                (x + self.dp(16.0), y)
+            } else {
+                canvas.icon(Icon::Paste, (x, y), self.dp(20.0), self.theme.ink_2.fade(room));
+                (x + self.dp(16.0), y)
+            };
             if named {
                 canvas.text("붙여넣기", at, Align::Start, self.label(), self.theme.ink_2.fade(room));
             }
@@ -307,6 +320,9 @@ impl Scene {
     }
 
     fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+        if !self.suggestions_shown() {
+            return;
+        }
         for (i, word) in self.suggested.iter().enumerate() {
             let rect = self.suggestion(i);
             self.draw_touch(canvas, rect, Target::Suggestion(i), now);

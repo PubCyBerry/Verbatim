@@ -127,6 +127,11 @@ impl View {
         unsafe { env.call_method_unchecked(&self.view, self.invalidate, VOID, &[]).map(drop) }
     }
 
+    /// 붙여넣기 버튼에 보여 줄 작은 그림을 정한다.
+    pub fn set_picture(&mut self, env: &mut JNIEnv, bitmap: Option<GlobalRef>) -> JniResult<()> {
+        self.tools.set_picture(env, bitmap)
+    }
+
     pub fn request_layout(&self, env: &mut JNIEnv) -> JniResult<()> {
         call(env, &self.view, "requestLayout", "()V", &[])
     }

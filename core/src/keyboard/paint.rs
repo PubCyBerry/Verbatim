@@ -138,6 +138,9 @@ pub trait Canvas {
     /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다.
     fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color);
 
+    /// 찍은 화면의 작은 그림을 `rect`에 채워 그린다. 넘치는 쪽은 가운데만 보인다. 그림이 없으면 아무것도 그리지 않는다.
+    fn picture(&mut self, rect: Rect, radius: f32);
+
     /// `y`는 글자의 세로 가운데다.
     fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color);
 

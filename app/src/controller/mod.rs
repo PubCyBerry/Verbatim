@@ -316,6 +316,19 @@ impl Controller {
         });
     }
 
+    /// 사진을 볼 수 없어 찍은 화면을 붙여넣지 못한다고 음성 키보드에서 알려야 하는지 여부. 한 번만 참이다.
+    ///
+    /// 앱에서 묻는 창을 이미 닫은 사람에게도 알린다. 알린 것을 눌러 앱을 열면 그 창이 한 번 더 나온다.
+    pub fn tells_of_images(&self) -> bool {
+        self.refresh_keyboard();
+        let blind = self.view.read(|s| s.settings.screenshots && !s.sees_images && s.keyboard == Setup::Chosen);
+        let tells = blind && self.prefs.first_image_notice();
+        if tells {
+            self.refresh_images();
+        }
+        tells
+    }
+
     /// 지금까지 요청한 일이 모두 끝날 때까지 기다린다.
     pub fn settle(&self) {
         let (done, settled) = mpsc::channel();

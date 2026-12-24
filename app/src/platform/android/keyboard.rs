@@ -14,6 +14,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
@@ -742,8 +743,13 @@ impl Keyboard {
             }
             Action::Keyboards => pick(env, &self.service),
             Action::Paste => match copied(env, &self.service, &self.accepted)? {
-                Some(Copied::Image(kind)) => put_image(env, &self.service, &connection, &kind),
-                Some(Copied::Text) => {
+                Some((Copied::Image(kind), _)) => {
+                    put_image(env, &self.service, &connection, &kind)?;
+                    screenshots::forget_pictures(None);
+                    self.look_for_copied(env);
+                    Ok(())
+                }
+                Some((Copied::Text, _)) => {
                     // android.R.id.paste
                     const PASTE: i32 = 0x0102_0022;
                     call(env, &connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])
@@ -807,13 +813,40 @@ impl Keyboard {
         self.follow(env)
     }
 
-    /// 복사한 글이 있는지 본다. 종류만 읽고 내용은 읽지 않는다. 내용을 읽으면 시스템이 사용자에게 알린다.
+    /// 복사한 것이 있는지 본다. 종류와 시각만 읽고 내용은 읽지 않는다. 내용을 읽으면 시스템이 사용자에게 알린다.
     fn look_for_copied(&mut self, env: &mut JNIEnv) {
-        let copied = copied(env, &self.service, &self.accepted).map(|copied| copied.is_some()).unwrap_or_else(|e| {
+        self.show_copied(env).unwrap_or_else(|e| {
             error!("Verbatim", "keyboard clipboard: {}", describe(env, e));
-            false
+            self.scene.set_copied(false);
         });
-        self.scene.set_copied(copied);
+    }
+
+    fn show_copied(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let copied = copied(env, &self.service, &self.accepted)?;
+        let Some((Copied::Image(_), at)) = copied else {
+            self.view.set_picture(env, None)?;
+            self.scene.set_copied(copied.is_some());
+            return Ok(());
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let picture = screenshots::picture(at);
+        let pictured = picture.is_some();
+        self.view.set_picture(env, picture)?;
+        self.scene.set_image(at, now.saturating_sub(at) <= screenshot::RECENT_SECONDS * 1000, pictured);
+        Ok(())
+    }
+
+    /// 사진을 볼 수 없어 찍은 화면을 붙여넣지 못하면, 그림을 받는 입력란에서 한 번 알린다. `shown`은 입력란을 다시 열기 전에 보이던
+    /// 알림이다.
+    fn tell_of_images(&mut self, shown: Option<(String, u64)>) {
+        if !screenshot::accepts(&self.accepted, "image/png") || self.scene.is_notifying() {
+            return;
+        }
+        if let Some((text, until)) = shown {
+            self.scene.ask_until(text, until);
+        } else if controller().tells_of_images() {
+            self.scene.ask("찍은 화면을 붙여넣으려면 눌러서 사진을 허용해 주세요".to_owned(), uptime());
+        }
     }
 
     /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
@@ -1862,9 +1895,9 @@ impl Keyboard {
         let package = env.get_field(info, "packageName", "Ljava/lang/String;")?.l()?;
         let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
         self.ours = package == PACKAGE;
-        self.accepted = accepted_kinds(env, info)?;
         let mut editor = Editor::from_editor(input_type, ime_options);
         editor.field.drops_stop = controller().view.settings().drop_stop;
+        self.accepted = if editor.field.password { Vec::new() } else { accepted_kinds(env, info)? };
         let site = Site { package, field_id, input_type, secret: editor.field.secret };
         let mut stays = self.site.stays(&site, again || turned);
         (self.site, self.field) = (site, editor.field);
@@ -1966,6 +1999,7 @@ impl Keyboard {
         let enter = Enter::from_editor(ime_options, editor.submits);
         // 화면을 돌리면 키보드의 화면이 새로 만들어진 다음 앱이 입력란을 한 번 더 연다. 첫 번째에 알린 것이 두 번째에 지워지지 않게
         // 한다.
+        let ask = self.scene.take_ask(uptime());
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
         self.scene.open(editor, &before, cursor, enter, voice);
         self.scene.wait_again(uptime());
@@ -1974,6 +2008,7 @@ impl Keyboard {
         }
         controller().save_instruction();
         self.look_for_copied(env);
+        self.tell_of_images(ask);
         if let Some(fixing) = &self.fixing {
             self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
             self.scene.set_quiet(fixing.quiet());
@@ -2049,23 +2084,24 @@ enum Copied {
 }
 
 /// 지금 입력란에 붙여넣을 수 있는 것. 종류만 보고 내용은 읽지 않는다. 내용을 읽으면 시스템이 클립보드를 읽었다고 사용자에게 알린다.
-/// `accepted`는 입력란이 받는 종류다.
-fn copied(env: &mut JNIEnv, context: &JObject, accepted: &[String]) -> JniResult<Option<Copied>> {
+/// `accepted`는 입력란이 받는 종류다. 함께 돌려주는 값은 클립보드에 들어간 시각(epoch ms)이다.
+fn copied(env: &mut JNIEnv, context: &JObject, accepted: &[String]) -> JniResult<Option<(Copied, u64)>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let form = "()Landroid/content/ClipDescription;";
     let description = env.call_method(&clipboard, "getPrimaryClipDescription", form, &[])?.l()?;
     if description.is_null() {
         return Ok(None);
     }
+    let at = env.call_method(&description, "getTimestamp", "()J", &[])?.j()?.max(0) as u64;
     let mut image = None;
     for i in 0..env.call_method(&description, "getMimeTypeCount", "()I", &[])?.i()? {
         let kind = env.call_method(&description, "getMimeType", "(I)Ljava/lang/String;", &[JValue::Int(i)])?.l()?;
         let kind = to_text(env, &kind)?;
         if kind == "text/plain" || kind == "text/html" {
-            return Ok(Some(Copied::Text));
+            return Ok(Some((Copied::Text, at)));
         }
         if image.is_none() && kind.starts_with("image/") && screenshot::accepts(accepted, &kind) {
-            image = Some(Copied::Image(kind));
+            image = Some((Copied::Image(kind), at));
         }
     }
     Ok(image)
@@ -2379,6 +2415,20 @@ extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     close(&mut env, false);
     KEYBOARD.set(None);
     run_parent(&mut env, &service, "onDestroy", "()V", &[]);
+}
+
+/// 찍은 화면의 작은 그림이 준비되었다.
+pub fn look_again() {
+    post(0, |env| {
+        with_keyboard(env, |keyboard, env| {
+            if keyboard.closed {
+                return Ok(());
+            }
+            keyboard.look_for_copied(env);
+            keyboard.follow(env)
+        });
+        Ok(())
+    });
 }
 
 /// 이 파일의 함수로 바꾼 메서드의 원래 동작.
