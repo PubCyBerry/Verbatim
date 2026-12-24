@@ -127,9 +127,19 @@ impl Show {
             scene.set_copied(true);
             scene.set_fixable(true, true);
         });
-        self.add("되돌리기", 0x1, true, late, |scene| scene.set_undo(true, 0));
+        self.add("지우기", 0x1, true, late, |scene| scene.set_undo(true));
+        self.add("지우기와 붙여넣기", 0x1, true, late, |scene| {
+            scene.set_undo(true);
+            scene.set_copied(true);
+            scene.set_fixable(true, false);
+        });
+        self.add("고친 뒤 붙여넣기", 0x1, true, late, |scene| {
+            scene.set_copied(true);
+            scene.set_fixable(true, false);
+            scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+        });
         self.add("고칠 글 있음", 0x1, true, late, |scene| {
-            scene.set_undo(true, 0);
+            scene.set_undo(true);
             scene.set_fixable(true, true);
         });
         self.add("지시를 기다림", 0x1, true, late, |scene| {
@@ -280,6 +290,9 @@ fn main() {
     for (shape, dark) in [
         (phone, false),
         (phone, true),
+        (Shape { width: 360.0, font: 1.3, ..phone }, false),
+        (Shape { width: 320.0, ..phone }, false),
+        (Shape { width: 320.0, font: 1.3, ..phone }, false),
         (Shape { width: 780.0, insets: [32.0, 24.0, 0.0], screen: 360.0, ..phone }, false),
         (Shape { width: 740.0, screen: 850.0, font: 1.3, ..phone }, true),
         // 12.4인치 태블릿의 세로와 가로, 화면을 둘로 나눈 폭.
