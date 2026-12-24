@@ -23,6 +23,8 @@ pub enum Command {
     /// 듣기를 멈추고 이번에 받아쓴 글을 버린다.
     Discard,
     Change(Change),
+    /// 음성 키보드의 진동을 이 세기([`Gestures::buzz`](crate::keys::Gestures::buzz))로 한 번 낸다. 세기를 고르는 동안 느껴 보게 한다.
+    TryBuzz(u8),
     /// 기록 하나의 내용을 요청한다. [`Event::Record`]로 답한다.
     OpenRecord(u64),
     DeleteRecord(u64),

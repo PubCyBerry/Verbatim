@@ -150,7 +150,7 @@ fn holding_delete_keeps_the_phone_buzzing() {
     };
     let buzzes = hold(&"가나다라 ".repeat(12), 4000);
     let gaps: Vec<u64> = buzzes.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert!(gaps.len() > 15 && gaps[1..].iter().all(|gap| (80..=260).contains(gap)), "{gaps:?}");
+    assert!(gaps.len() > 12 && gaps[1..].iter().all(|gap| (80..=200).contains(gap)), "{gaps:?}");
     assert!(gaps[1..10].iter().all(|gap| *gap == 80), "{gaps:?}");
     // 더 지울 글이 없으면 울리지 않는다.
     let buzzes = hold("가나다", 4000);
