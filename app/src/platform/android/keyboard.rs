@@ -69,6 +69,8 @@ struct Keyboard {
     service: GlobalRef,
     /// 넣은 글의 뒤를 앱이 채웠는지 여부.
     completion: Completion,
+    /// 줄 전체를 고치려고 커서를 옮겼으면 옮기기 전과 뒤의 자리.
+    came_from: Option<(i32, i32)>,
     view: View,
     /// 진동 장치를 쓸 수 없으면 `None`.
     buzzer: Option<Buzzer>,
@@ -281,6 +283,7 @@ impl Keyboard {
         Ok(Self {
             service: env.new_global_ref(service)?,
             completion: Completion::default(),
+            came_from: None,
             view: View::new(env, service)?,
             buzzer,
             scene,
@@ -324,6 +327,7 @@ impl Keyboard {
         (self.turn, self.missed, self.link) = (last.turn, last.missed, last.link);
         self.dropped = last.dropped;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
+        self.came_from = last.came_from;
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
         (self.asking, self.question, self.proposal) = (last.asking, last.question, last.proposal);
         self.turn.begin(uptime());
@@ -648,6 +652,11 @@ impl Keyboard {
             return Ok(());
         }
         self.finish_hand(env)?;
+        if self.came_from.is_some() {
+            // 물어본 것에 답하지 않고 새로 말한다. 커서가 있던 자리에 적는다.
+            self.end_asking(env)?;
+            self.put_back(env)?;
+        }
         self.keep();
         let around = self.around(env)?;
         let saved = !self.field.secret && sample.is_none();
@@ -714,8 +723,10 @@ impl Keyboard {
             self.scene.clear_notice();
             self.scene.set_quiet(fixing.quiet());
             self.fixing = Some(fixing);
+            return Ok(());
         }
-        Ok(())
+        // 모델이나 마이크가 준비되지 않아 듣지 못한다. 까닭은 키보드의 가운데에 나온다.
+        self.put_back(env)
     }
 
     /// 이 키보드로 방금 고쳤거나 받아쓴, 커서 앞의 글.
@@ -727,17 +738,42 @@ impl Keyboard {
 
     /// 커서 앞의 글을 고칠 준비를 한다. `own`이 그 자리에 없으면 커서가 있는 줄을 고친다. 앱이 받아쓴 글을 바꿨을 수도 있고, 이
     /// 키보드로 적지 않은 글일 수도 있다.
-    fn fix_behind(&self, env: &mut JNIEnv, own: Option<&str>) -> JniResult<Result<Fixing, Miss>> {
+    fn fix_behind(&mut self, env: &mut JNIEnv, own: Option<&str>) -> JniResult<Result<Fixing, Miss>> {
         if let Some(own) = own
             && let Some(before) = self.text_before(env, Fixing::reach(own))?
             && let Ok(fixing) = Fixing::behind(own, &before)
         {
             return Ok(Ok(fixing));
         }
-        let Some(read) = self.text_before(env, Fixing::NEAR)? else { return Ok(Err(Miss::Unreadable)) };
-        let Some(target) = Fixing::nearby(&read) else { return Ok(Err(Miss::Empty)) };
-        let before = self.text_before(env, Fixing::reach(target))?;
-        Ok(before.ok_or(Miss::Unreadable).and_then(|before| Fixing::behind(target, &before)))
+        self.fix_line(env)
+    }
+
+    /// 커서가 있는 줄을 고칠 준비를 한다. 고칠 글이 커서의 바로 앞에 오게 커서를 옮기고, 고치지 않고 끝나면 되돌려 놓는다.
+    fn fix_line(&mut self, env: &mut JNIEnv) -> JniResult<Result<Fixing, Miss>> {
+        let Some(before) = self.text_before(env, Fixing::NEAR)? else { return Ok(Err(Miss::Unreadable)) };
+        let after = self.text_near(env, "getTextAfterCursor", Fixing::NEAR)?.unwrap_or_default();
+        let Some(line) = Fixing::line(&before, &after) else { return Ok(Err(Miss::Empty)) };
+        if line.ahead != 0 {
+            let Some(connection) = self.connection(env)? else { return Ok(Err(Miss::Unreadable)) };
+            let Some(seen) = self.seen(env, &connection)? else { return Ok(Err(Miss::Unreadable)) };
+            let (from, to) = (seen.cursor(), seen.cursor() + line.ahead);
+            call(env, &connection, "setSelection", "(II)Z", &[JValue::Int(to), JValue::Int(to)])?;
+            self.came_from = Some((from, to));
+        }
+        let before = self.text_before(env, Fixing::reach(&line.target))?;
+        Ok(before.ok_or(Miss::Unreadable).and_then(|before| Fixing::behind(&line.target, &before)))
+    }
+
+    /// 고치지 않았으므로, 고치려고 옮긴 커서를 제자리로 돌려놓는다. 그 사이에 커서가 옮겨졌으면 그대로 둔다.
+    fn put_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if let Some((from, to)) = self.came_from.take()
+            && self.selected.is_none()
+            && let Some(connection) = self.connection(env)?
+            && self.seen(env, &connection)?.is_some_and(|seen| seen.cursor() == to)
+        {
+            call(env, &connection, "setSelection", "(II)Z", &[JValue::Int(from), JValue::Int(from)])?;
+        }
+        Ok(())
     }
 
     /// 고른 글이 주소창이 `own`의 뒤에 스스로 채운 글인지 여부.
@@ -763,6 +799,7 @@ impl Keyboard {
     }
 
     fn miss(&mut self, env: &mut JNIEnv, miss: &Miss) -> JniResult<()> {
+        self.put_back(env)?;
         let text = miss.text();
         self.view.announce(env, &text)?;
         self.scene.notify(text, uptime());
@@ -802,6 +839,12 @@ impl Keyboard {
 
     /// 고칠 글이 제자리에 없으면 듣기를 멈춘다. 무엇을 말해도 고칠 수 없는데 마이크를 켜 두지 않는다.
     fn check_target(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if let Some(target) = self.fixing.as_ref().filter(|fixing| fixing.place() == Place::Behind).map(Fixing::target)
+        {
+            // 듣는 동안 주소창이 뒤를 채웠을 수 있다.
+            let target = target.to_owned();
+            self.drop_completion(env, Some(&target))?;
+        }
         let waiting = self.asking.as_ref().map(Asking::unread);
         let (place, target) = match (&self.fixing, waiting, &self.proposal) {
             (Some(fixing), ..) => (fixing.place(), fixing.target()),
@@ -823,6 +866,20 @@ impl Keyboard {
         };
         if there != Some(false) {
             return Ok(());
+        }
+        // 주소창처럼 글을 넣은 직후에 앱이 스스로 바꾸는 칸이 있다. 들은 것은 두고 바뀐 글을 고친다.
+        let behind = place == Place::Behind && self.selected.is_none();
+        if self.fixing.is_some() && behind && self.completion.is_fresh(uptime()) {
+            self.came_from = None;
+            if let Ok(other) = self.fix_line(env)?
+                && let Some(fixing) = &mut self.fixing
+            {
+                fixing.turn_to(other);
+                if fixing.said().is_empty() {
+                    self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
+                }
+                return Ok(());
+            }
         }
         if self.end_fixing().is_some() {
             controller().stop_typing();
@@ -847,7 +904,7 @@ impl Keyboard {
             Ok(Outcome::Unread(unread)) => return self.think(env, *unread),
             Err(Miss::Told) => {
                 self.show_undo();
-                return Ok(());
+                return self.put_back(env);
             }
             Err(miss) => {
                 self.show_undo();
@@ -888,6 +945,7 @@ impl Keyboard {
                 return self.miss(env, &miss).map(|()| false);
             }
         };
+        self.came_from = None;
         let before = self.typing.as_ref().and_then(Typing::unsaid);
         self.rewrite(dictated, done.undo.now(), held);
         self.selected = None;
@@ -1241,7 +1299,7 @@ impl Keyboard {
         if self.end_fixing().is_some() | self.typing.take().is_some() {
             controller().stop_typing();
         }
-        ended
+        self.put_back(env).and(ended)
     }
 
     fn on_event(&mut self, env: &mut JNIEnv, event: Event) -> JniResult<()> {
@@ -1348,6 +1406,7 @@ impl Keyboard {
                 // 빠르게 두 번 누르면 두 번째는 지시를 이미 버린 뒤에 온다.
                 if self.end_fixing().is_some() || self.typing.as_ref().is_some_and(Typing::has_ended) {
                     // 버린 것은 지시다. 앞서 받아쓴 글은 그대로 둔다.
+                    self.put_back(env)?;
                     self.show_undo();
                     return Ok(());
                 }
@@ -1357,6 +1416,7 @@ impl Keyboard {
             Order::Unfix => self.unfix(env),
             Order::Cease => {
                 self.end_asking(env)?;
+                self.put_back(env)?;
                 self.show_undo();
                 Ok(())
             }
@@ -1366,6 +1426,7 @@ impl Keyboard {
             },
             Order::Dismiss => {
                 self.end_asking(env)?;
+                self.put_back(env)?;
                 self.show_undo();
                 Ok(())
             }
@@ -1416,6 +1477,7 @@ impl Keyboard {
     fn open_field(&mut self, env: &mut JNIEnv, info: &JObject, again: bool) -> JniResult<()> {
         // 다시 열린 칸에서는 뒤에 글이 있었는지 알 수 없다.
         self.completion = Completion::default();
+        let came_from = self.came_from.take();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         self.leave();
         let typing = self.typing.take();
@@ -1511,6 +1573,8 @@ impl Keyboard {
                 controller().abandon_typing();
             }
         }
+        // 다른 칸이면 고치려고 옮긴 커서가 아니다.
+        self.came_from = came_from.filter(|_| stays);
         // EditorInfo.IME_FLAG_NO_ENTER_ACTION
         const NO_ENTER_ACTION: i32 = 0x4000_0000;
         let label = env.get_field(info, "actionLabel", "Ljava/lang/CharSequence;")?.l()?;

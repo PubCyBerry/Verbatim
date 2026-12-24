@@ -1,5 +1,7 @@
 //! 말로 시켜 입력란의 글을 고치는 일 한 번과, 그것을 되돌리는 방법.
 
+use std::ops::Range;
+
 use super::{
     BEFORE,
     swap::{Place, Swap, follows},
@@ -151,6 +153,53 @@ pub struct Fixed {
     said: String,
 }
 
+/// 커서가 있는 줄에서 고칠 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub target: String,
+    /// 커서에서 고칠 글의 끝까지의 거리(UTF-16). 커서보다 앞에서 끝나면 음수다.
+    pub ahead: i32,
+}
+
+/// `text`가 길면 `cursor`가 있는 문장을 포함해 언어 모델에 맡길 수 있는 길이까지만 고른다.
+fn window(text: &str, cursor: usize) -> Range<usize> {
+    let length = |range: Range<usize>| text[range].trim().chars().count();
+    if length(0..text.len()) <= rewrite::LONGEST {
+        return 0..text.len();
+    }
+    // 문장이 시작하는 곳과 글의 끝.
+    let mut starts = vec![0];
+    let mut last = None;
+    for (at, c) in text.char_indices() {
+        let begins = !c.is_whitespace() && last.is_some_and(char::is_whitespace);
+        if begins && text[..at].trim_end().ends_with(['.', '?', '!', '…', '。', '？', '！']) {
+            starts.push(at);
+        }
+        last = Some(c);
+    }
+    starts.push(text.len());
+    let at = starts.iter().rposition(|start| *start <= cursor).unwrap_or(0).min(starts.len() - 2);
+    let (mut first, mut end) = (at, at + 1);
+    if length(starts[first]..starts[end]) > rewrite::LONGEST {
+        // 문장 하나가 길면 커서가 있는 낱말까지, 낱말의 처음부터 고른다. 띄어쓰기가 없는 글은 커서의 뒤도 절반까지만 넣는다.
+        let cursor = cursor.max(text.len() - text.trim_start().len());
+        let rest = &text[cursor..];
+        let half = rest.char_indices().nth(rewrite::LONGEST / 2).map_or(rest.len(), |(at, _)| at);
+        let end = cursor + rest.find(char::is_whitespace).unwrap_or(rest.len()).min(half);
+        let from = text[..end].char_indices().rev().nth(rewrite::LONGEST - 1).map_or(0, |(at, _)| at);
+        let space = text[from..end].trim_end().find(char::is_whitespace).filter(|_| from > 0);
+        let word = from + space.unwrap_or(0);
+        return word..end;
+    }
+    while first > 0 && length(starts[first - 1]..starts[end]) <= rewrite::LONGEST {
+        first -= 1;
+    }
+    while end + 1 < starts.len() && length(starts[first]..starts[end + 1]) <= rewrite::LONGEST {
+        end += 1;
+    }
+    starts[first]..starts[first] + text[starts[first]..starts[end]].trim_end().len()
+}
+
 impl Unread {
     pub fn place(&self) -> Place {
         self.place
@@ -216,34 +265,25 @@ impl Fixing {
         Self::new(Place::Selected, target, before)
     }
 
-    /// [`Self::nearby`]에 넘길 글의 길이(UTF-16).
+    /// [`Self::line`]에 넘길 글의 길이(UTF-16).
     pub const NEAR: usize = rewrite::LONGEST * 2;
 
-    /// 고른 글도 받아쓴 글도 없을 때 고칠 글. 커서가 있는 줄의 처음부터 커서까지다.
+    /// 고른 글도 받아쓴 글도 없을 때 고칠 글. `before`와 `after`는 커서의 앞뒤이고, 커서가 있는 줄 전체를 고친다.
     ///
-    /// 언어 모델에 맡길 수 있는 길이보다 길면 문장의 처음부터 가져온다. 문장 하나가 그보다 길면 낱말의 처음부터다.
-    pub fn nearby(before: &str) -> Option<&str> {
+    /// 언어 모델에 맡길 수 있는 길이보다 길면 커서가 있는 문장과, 함께 넣을 수 있는 앞뒤의 문장만 고친다.
+    pub fn line(before: &str, after: &str) -> Option<Line> {
         // 그림이 있는 자리를 글로 바꾸면 그림이 없어진다. 맨 앞에는 반쪽만 읽은 이모지가 있을 수 있다.
-        let line = before.rsplit(['\n', OBJECT]).next()?.trim_start_matches('\u{fffd}').trim_start();
-        if line.trim().is_empty() {
+        let before = before.rsplit(['\n', OBJECT]).next()?.trim_start_matches('\u{fffd}').trim_start();
+        let after = after.split(['\n', OBJECT]).next()?.trim_end_matches('\u{fffd}').trim_end();
+        let whole = [before, after].concat();
+        if whole.trim().is_empty() {
             return None;
         }
-        let Some(extra) = line.chars().count().checked_sub(rewrite::LONGEST).filter(|extra| *extra > 0) else {
-            return Some(line);
-        };
-        let from = line.char_indices().nth(extra).map_or(0, |(at, _)| at);
-        let mut word = None;
-        let mut last = ' ';
-        for (at, c) in line.char_indices() {
-            if last.is_whitespace() && !c.is_whitespace() && at >= from {
-                if line[..at].trim_end().ends_with(['.', '?', '!', '…', '。', '？', '！']) {
-                    return Some(&line[at..]);
-                }
-                word.get_or_insert(at);
-            }
-            last = c;
-        }
-        Some(&line[word.unwrap_or(from)..])
+        let Range { start, end } = window(&whole, before.len());
+        let start = start + whole[start..end].len() - whole[start..end].trim_start().len();
+        let units = |text: &str| text.encode_utf16().count() as i32;
+        let ahead = units(&whole[..end]) - units(before);
+        Some(Line { target: whole[start..end].to_owned(), ahead })
     }
 
     fn new(place: Place, target: &str, before: &str) -> Result<Self, Miss> {
@@ -291,6 +331,11 @@ impl Fixing {
 
     pub fn place(&self) -> Place {
         self.place
+    }
+
+    /// 듣는 동안 앱이 글을 바꿨다. 들은 것은 그대로 두고 새로 읽은 글을 고친다.
+    pub fn turn_to(&mut self, other: Self) {
+        (self.place, self.target, self.before) = (other.place, other.target, other.before);
     }
 
     /// 지시를 말한 구간인지 여부.
@@ -496,33 +541,56 @@ mod tests {
     }
 
     #[test]
-    fn the_line_before_the_cursor_is_fixed_when_nothing_else_is() {
-        for (before, wanted) in [
-            ("내일 봐요", Some("내일 봐요")),
-            ("네.\n  내일 봐요. ", Some("내일 봐요. ")),
-            ("사진\u{fffc} 어때요?", Some("어때요?")),
-            ("naver.co", Some("naver.co")),
-            ("\u{fffd}내일", Some("내일")),
-            ("", None),
-            ("네.\n", None),
-            ("  ", None),
-            ("사진\u{fffc}", None),
+    fn the_line_at_the_cursor_is_fixed_when_nothing_else_is() {
+        for (before, after, wanted) in [
+            ("내일 봐요", "", Some(("내일 봐요", 0))),
+            ("네.\n  내일 봐요. ", "\n끝", Some(("내일 봐요. ", 0))),
+            // 커서가 줄의 가운데나 맨 앞에 있다.
+            ("네.\n내일 ", "세 시에 봐요. \n끝", Some(("내일 세 시에 봐요.", 8))),
+            ("", "내일 봐요", Some(("내일 봐요", 5))),
+            ("  ", "내일 봐요", Some(("내일 봐요", 5))),
+            ("네.\n", "내일 😀", Some(("내일 😀", 5))),
+            ("사진\u{fffc} 어때", "요?\u{fffc} 둘", Some(("어때요?", 2))),
+            ("\u{fffd}내일", " 봐요\u{fffd}", Some(("내일 봐요", 3))),
+            ("", "", None),
+            ("네.\n", "\n끝", None),
+            ("  ", " ", None),
+            ("사진\u{fffc}", "\u{fffc}", None),
         ] {
-            assert_eq!(Fixing::nearby(before), wanted, "{before:?}");
-            if let Some(target) = wanted {
-                assert!(Fixing::behind(target, before).is_ok());
+            let found = Fixing::line(before, after);
+            let found = found.as_ref().map(|line| (line.target.as_str(), line.ahead));
+            assert_eq!(found, wanted, "{before:?} {after:?}");
+        }
+        assert_eq!(Miss::Empty.text(), "고칠 글이 없습니다");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_around_the_sentence_at_the_cursor() {
+        let sentence = |i: usize| format!("{i}{}요.", "가나 ".repeat(40));
+        let long = (0..9).map(sentence).collect::<Vec<_>>().join(" ");
+        for cursor in long.char_indices().map(|(at, _)| at).chain([long.len()]) {
+            let Line { target, ahead } = Fixing::line(&long[..cursor], &long[cursor..]).unwrap();
+            assert!(target.chars().count() <= rewrite::LONGEST && target.ends_with("요."), "{cursor}");
+            // 커서를 옮긴 자리의 바로 앞에 고칠 글이 있다.
+            let at = long[..cursor].encode_utf16().count() as i32 + ahead;
+            let moved = String::from_utf16(&long.encode_utf16().take(at as usize).collect::<Vec<_>>()).unwrap();
+            assert!(moved.ends_with(&target), "{cursor}");
+            // 커서가 있는 문장이 들어 있다.
+            let here = long[..cursor].matches(". ").count();
+            assert!(target.contains(&sentence(here)), "{cursor}");
+        }
+        // 문장 하나가 길거나 띄어쓰기도 없다.
+        for text in
+            ["가나 ".repeat(400), "가".repeat(1200), format!("{} ", "가".repeat(600)), format!(" {}", "가".repeat(600))]
+        {
+            for cursor in [0, 3, text.len() / 3 / 2 * 3, text.trim_end().len(), text.len()] {
+                let cursor = (cursor..).find(|at| text.is_char_boundary(*at)).unwrap();
+                let Line { target, ahead } = Fixing::line(&text[..cursor], &text[cursor..]).unwrap();
+                assert!((1..=rewrite::LONGEST).contains(&target.chars().count()), "{cursor}");
+                let at = (text[..cursor].encode_utf16().count() as i32 + ahead) as usize;
+                assert!(text.chars().take(at).collect::<String>().ends_with(&target), "{cursor}");
             }
         }
-        // 길면 문장의 처음부터, 문장이 길면 낱말의 처음부터, 띄어쓰기도 없으면 글자 수만큼 가져온다.
-        let sentence = format!("{}요. ", "가나 ".repeat(40));
-        let long = sentence.repeat(6);
-        let near = Fixing::nearby(&long).unwrap();
-        assert!(near.chars().count() <= rewrite::LONGEST && near.starts_with("가나 "));
-        assert_eq!(near, sentence.repeat(4));
-        let near = Fixing::nearby(&"가나 ".repeat(300)).map(str::to_owned).unwrap();
-        assert!(near.starts_with("가나 ") && near.chars().count() <= rewrite::LONGEST);
-        assert_eq!(Fixing::nearby(&"가".repeat(900)).unwrap().chars().count(), rewrite::LONGEST);
-        assert_eq!(Miss::Empty.text(), "고칠 글이 없습니다");
     }
 
     #[test]
