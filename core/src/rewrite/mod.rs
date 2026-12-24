@@ -2,19 +2,19 @@
 
 mod ask;
 mod change;
-mod check;
+pub(crate) mod check;
 mod claims;
 mod derived;
 
 mod diff;
-mod facts;
+pub(crate) mod facts;
 mod find;
 mod list;
 mod mask;
 mod prompt;
 mod read;
 mod relay;
-mod tongue;
+pub(crate) mod tongue;
 
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};

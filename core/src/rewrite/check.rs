@@ -889,7 +889,7 @@ fn len_of(text: &str) -> usize {
 }
 
 /// 한글을 자모로 푼 글자들.
-fn jamo(text: &str) -> Vec<u32> {
+pub(crate) fn jamo(text: &str) -> Vec<u32> {
     let split = |c: char| {
         let code = c as u32;
         if !is_hangul(c) {
@@ -906,7 +906,7 @@ fn jamo(text: &str) -> Vec<u32> {
 }
 
 /// 글자를 몇 번 바꾸고 빼고 넣어야 같아지는지.
-fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+pub(crate) fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
         let mut corner = row[0];
@@ -1685,7 +1685,7 @@ fn swapped(old: &[Word], new: &[Word], before: &[Fact], after: &[Fact]) -> Resul
     Ok(())
 }
 
-pub(super) fn kind(value: &Value) -> String {
+pub(crate) fn kind(value: &Value) -> String {
     match value {
         Value::Number { unit, .. } => unit.clone(),
         Value::Time { .. } => "시각".to_owned(),
@@ -2308,7 +2308,7 @@ fn directions(old: &[Word], new: &[Word]) -> Result<(), Refusal> {
 }
 
 /// 문장마다 끝의 부호를 뺀 것과, 그 부호.
-fn sentences(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn sentences(text: &str) -> impl Iterator<Item = &str> {
     text.split_inclusive(['.', '!', '?', '\n']).map(str::trim).filter(|line| line.contains(char::is_alphanumeric))
 }
 
@@ -2317,7 +2317,7 @@ fn ending(sentence: &str) -> &str {
 }
 
 /// 물음표가 없어도 묻는 말로 끝나는지 여부.
-fn asking(sentence: &str) -> bool {
+pub(crate) fn asking(sentence: &str) -> bool {
     let end = ending(sentence);
     // "만나요", "끝나요"의 "나요"는 묻는 말이 아니다.
     const VERBS: [&str; 8] = ["만나요", "떠나요", "끝나요", "지나요", "어나요", "아나요", "타나요", "빛나요"];
