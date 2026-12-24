@@ -33,6 +33,11 @@ pub enum Problem {
 }
 
 impl Problem {
+    /// 적는 도중에 알릴지 여부. 첫 글자를 적자마자 짧다고 하지 않도록, 짧은 것은 넣을 글까지 적은 뒤에 알린다.
+    pub fn shown(self, text: &str) -> bool {
+        self == Self::Taken || !text.trim().is_empty()
+    }
+
     pub fn note(self) -> &'static str {
         match self {
             Self::Short => "두 글자부터 쓸 수 있습니다",
