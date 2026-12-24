@@ -214,7 +214,7 @@ fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, 
     if device == Some(Device::Npu) && controller.view.read(|s| s.npu.is_none()) {
         return Err("this device has no NPU".to_owned());
     }
-    controller.reopen_with(request.changes.iter().cloned(), device == Some(Device::Cpu), request.old_engine);
+    controller.reopen_with(request.changes.iter().cloned(), device == Some(Device::Cpu));
     if request.recheck {
         controller.recheck_npu(controller.view.settings().model);
     }
@@ -276,8 +276,7 @@ mod tests {
             tidy: None,
         };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
-        let request =
-            Request { run: Run::Dictation(run.clone()), device: None, recheck: true, old_engine: false, changes };
+        let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: true, changes };
         dictation(controller, &request, &run).unwrap();
         controller.view.segments()
     }

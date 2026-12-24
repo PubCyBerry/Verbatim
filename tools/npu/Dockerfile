@@ -29,7 +29,7 @@ WORKDIR /work
 FROM convert AS simulate
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        cmake ninja-build g++ libclang-dev pkg-config git curl \
+        g++ libclang-dev pkg-config git curl \
     && rm -rf /var/lib/apt/lists/*
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain stable

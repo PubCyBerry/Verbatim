@@ -29,7 +29,7 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 ## 검증
 
 작업을 끝내기 전에 `bash scripts/doc-index.sh --check`를 실행한다.
-코드나 `patches/`를 바꿨으면 아래 명령도 실행한다. 준비물은 [빌드](README.md#빌드)에 있다.
+코드를 바꿨으면 아래 명령도 실행한다. 준비물은 [빌드](README.md#빌드)에 있다.
 
 ```bash
 cargo fmt --all --check

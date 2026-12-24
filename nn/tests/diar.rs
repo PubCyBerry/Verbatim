@@ -4,9 +4,9 @@
 //! cargo test --release -p verbatim-nn --test diar -- --ignored --nocapture
 //! ```
 //!
-//! 기준값은 `models/nn-ref/diar/<이름>/turns-f32.txt`에 있다. 가중치를 모두 f32로 푼 모델을 transcribe.cpp로 실행한 결과이고,
-//! transcribe.cpp를 지우기 전의 커밋에 있는 `engine/examples/diar_ref.rs`로 만들었다. 줄마다 구간 번호, 화자, 구간의 처음부터 센
-//! 발화의 시작과 끝(ms)이 있다. 같은 폴더의 `turns.txt`는 양자화한 모델을 transcribe.cpp로 실행한 결과다.
+//! 기준값은 `models/nn-ref/diar/<이름>/turns-f32.txt`에 있다. `Nemotron-3-Diarization-Q8_0.gguf`의 가중치를 모두 f32로 푼 모델을
+//! transcribe.cpp v0.6.0으로 실행한 결과다. 같은 폴더의 `turns.txt`는 양자화한 모델을 그대로 실행한 결과다. 두 값을 만든 도구
+//! `diar_ref`는 이 저장소에 없다. 줄마다 구간 번호, 화자, 구간의 처음부터 센 발화의 시작과 끝(ms)이 있다.
 
 use std::{collections::BTreeMap, fs, path::Path};
 

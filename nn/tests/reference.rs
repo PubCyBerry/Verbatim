@@ -1,7 +1,7 @@
 //! transcribe.cpp가 낸 결과와 비교하는 시험. 모델과 기준값이 저장소 밖에 있어서 따로 실행한다.
 //!
-//! 기준값은 `models/nn-ref/<이름>/`에 있고 `nn/tests/reference.sh`가 만든다. 없으면 실패한다. 중간 결과의 기준값은
-//! `nn/tests/partials.sh`가 만든다.
+//! 기준값은 `models/nn-ref/<이름>/`에, 중간 결과의 기준값은 `models/nn-ref/partials/`에 있다. transcribe.cpp를 지우기 전의 커밋에 있는
+//! `nn/tests/reference.sh`와 `nn/tests/partials.sh`로 만들었다. 기준값이 없으면 실패한다.
 //!
 //! ```text
 //! cargo test -p verbatim-nn --release --test reference -- --ignored --nocapture --test-threads 1
@@ -141,7 +141,7 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
     let mut pool = Pool::new(THREADS);
     let mut pools = Pools::new(THREADS);
     let folders = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/nn-ref/partials"));
-    for folder in folders.expect("no partials in models/nn-ref: run nn/tests/partials.sh first") {
+    for folder in folders.expect("no reference values in models/nn-ref/partials") {
         let folder = folder.unwrap().file_name().into_string().unwrap();
         let cases = Case::list(&format!("partials/{folder}"));
         let gguf = Gguf::open(&cases[0].model).unwrap();

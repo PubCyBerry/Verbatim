@@ -9,20 +9,12 @@ use crate::{
     android::BUILD_TOOLS,
     net::{download, unzip},
     qairt,
-    tool::{files, output, root, run},
+    tool::{root, run},
     ui,
 };
 
-/// 모델을 실행하는 C++ 라이브러리. `third_party/transcribe.cpp`에 받는다.
-const TRANSCRIBE: &str = "transcribe.cpp";
-const TRANSCRIBE_URL: &str = "https://github.com/handy-computer/transcribe.cpp";
-const TRANSCRIBE_TAG: &str = "v0.6.0";
-/// 검증한 commit. tag가 다른 commit으로 옮겨졌으면 빌드하지 않는다.
-const TRANSCRIBE_COMMIT: &str = "fcdf11ce393741db1bf7a84c9d3b6d74c6684866";
-
 /// `with_sdk`면 Android SDK도 `.toolchain/android-sdk`에 설치한다.
 pub fn setup(with_sdk: bool) -> Result<()> {
-    transcribe()?;
     qairt::headers()?;
     libclang()?;
     // 빌드한 화면이 없으면 app이 컴파일되지 않는다.
@@ -37,36 +29,6 @@ pub fn model(id: &str) -> Result<()> {
     let path = root().join("models").join(model.file_name);
     download(&model.url(), model.size_bytes, model.sha256, &path)?;
     println!("{}", path.display());
-    Ok(())
-}
-
-fn git(dir: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
-    command
-}
-
-/// 소스를 받고 `patches/transcribe.cpp`의 수정을 번호 순서로 적용한다.
-fn transcribe() -> Result<()> {
-    let source = root().join("third_party").join(TRANSCRIBE);
-    if !source.exists() {
-        let quiet = ["-c", "advice.detachedHead=false"];
-        let clone = ["clone", "--depth", "1", "--branch", TRANSCRIBE_TAG, TRANSCRIBE_URL];
-        run(Command::new("git").args(quiet).args(clone).arg(&source))?;
-    }
-    let head = output(git(&source).args(["rev-parse", "HEAD"]))?;
-    ensure!(head.trim() == TRANSCRIBE_COMMIT, "{TRANSCRIBE} is not at the verified commit: {}", head.trim());
-
-    let patches = files(&root().join("patches").join(TRANSCRIBE))?;
-    // 되돌릴 수 있는 마지막 patch까지 이미 적용돼 있다. 그 앞의 patch는 뒤의 patch에 가려 되돌릴 수 없을 수 있다.
-    let applied = patches.iter().rposition(|patch| {
-        let check = git(&source).args(["apply", "--reverse", "--check"]).arg(patch).output();
-        check.is_ok_and(|check| check.status.success())
-    });
-    for patch in &patches[applied.map_or(0, |i| i + 1)..] {
-        run(git(&source).arg("apply").arg(patch))?;
-    }
-    println!("{TRANSCRIBE} {TRANSCRIBE_TAG}: ready, {} patches applied", patches.len());
     Ok(())
 }
 
@@ -91,7 +53,7 @@ fn libclang() -> Result<()> {
 /// Android SDK를 설치한다. sdkmanager는 license에 동의하는지 묻지 않으므로, 설치하면 동의하는 것이다.
 fn android_sdk() -> Result<()> {
     let build_tools = format!("build-tools;{BUILD_TOOLS}");
-    let packages = ["platform-tools", "platforms;android-36", &build_tools, "ndk;28.2.13676358", "cmake;3.31.6"];
+    let packages = ["platform-tools", "platforms;android-36", &build_tools, "ndk;28.2.13676358"];
     ensure!(
         cfg!(windows),
         "--sdk works only on Windows. Install these in the SDK at ANDROID_HOME: {}",

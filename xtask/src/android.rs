@@ -93,7 +93,6 @@ fn library(arch: &str) -> Result<PathBuf> {
         // 옵션을 공백이 아니라 이 문자로 나누므로 경로에 공백이 있어도 된다.
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
         .env(format!("CC_{name}"), &compiler)
-        .env(format!("CXX_{name}"), bin.join(format!("{target}{MIN_SDK}-clang++{script}")))
         .env(format!("AR_{name}"), bin.join(format!("llvm-ar{program}")))
         .current_dir(root()))?;
     let library = root().join("target").join(target).join("release/libverbatim.so");

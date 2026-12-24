@@ -25,7 +25,7 @@ impl Case {
     pub fn of(model: &str) -> Vec<Self> {
         let mut cases = Self::list("");
         cases.retain(|case| case.model_name().starts_with(model));
-        assert!(!cases.is_empty(), "no reference values of {model} in models/nn-ref: run nn/tests/reference.sh first");
+        assert!(!cases.is_empty(), "no reference values of {model} in models/nn-ref");
         cases
     }
 

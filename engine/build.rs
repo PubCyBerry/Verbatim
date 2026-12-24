@@ -1,7 +1,4 @@
-//! transcribe.cpp(C++)를 빌드하고, QNN header에서 Rust 정의를 만든다.
-
-#[path = "build/transcribe.rs"]
-mod transcribe;
+//! QNN header에서 Rust 정의를 만든다.
 
 use std::{
     env, fs,
@@ -18,7 +15,6 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(qnn)");
     let root = PathBuf::from(var("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned();
     let os = var("CARGO_CFG_TARGET_OS");
-    transcribe::build(&root, &os);
     if os == "android" {
         // logcat에 쓰는 함수.
         println!("cargo::rustc-link-lib=log");
@@ -79,7 +75,7 @@ fn var(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
 }
 
-/// CMake 파일과 clang 인자에 쓰는 형식의 경로.
+/// clang 인자에 쓰는 형식의 경로.
 fn slashes(path: &Path) -> String {
     path.to_str().unwrap().replace('\\', "/")
 }

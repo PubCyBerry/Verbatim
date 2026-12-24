@@ -1,4 +1,5 @@
-//! Qwen3-ASR을 transcribe.cpp의 결과와 비교하는 시험. 기준값은 `models/nn-ref/`에 있고 `nn/tests/reference.sh`가 만든다.
+//! Qwen3-ASR을 transcribe.cpp의 결과와 비교하는 시험. 기준값은 `models/nn-ref/`에 있고, transcribe.cpp를 지우기 전의 커밋에 있는
+//! `nn/tests/reference.sh`로 만들었다.
 //!
 //! ```text
 //! cargo test -p verbatim-nn --release --test qwen -- --ignored --nocapture --test-threads 1

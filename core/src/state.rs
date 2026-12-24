@@ -442,8 +442,6 @@ pub struct State {
     pub total_wall_ms: u64,
     /// 앱 프로세스가 지금 쓰는 메모리(RSS). 구간을 전사한 뒤에 다시 잰다. 재기 전에는 0.
     pub memory_bytes: u64,
-    /// transcribe.cpp의 버전.
-    pub runtime_version: String,
     /// WebView 없이 그리는 화면을 쓰기로 했는지 여부.
     pub new_screen: bool,
     /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 화면에 기록의 목록을 보내지 않는다.
@@ -521,7 +519,6 @@ impl State {
             total_audio_ms: 0,
             total_wall_ms: 0,
             memory_bytes: 0,
-            runtime_version: String::new(),
             new_screen: false,
             reading_records: false,
             candidates: Vec::new(),

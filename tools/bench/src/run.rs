@@ -149,7 +149,7 @@ impl Device {
             break;
         }
         fs::write(path.with_added_extension("txt"), self.shell(&format!("cat {REPORT}")))?;
-        let tags = ["Verbatim", "verbatim-npu", "verbatim-native", "transcribe.cpp"].map(|tag| format!("{tag}:V"));
+        let tags = ["Verbatim", "verbatim-npu", "verbatim-native"].map(|tag| format!("{tag}:V"));
         let tags: Vec<&str> = tags.iter().map(String::as_str).chain(["AndroidRuntime:E", "libc:F"]).collect();
         let log = self.adb(&[&["logcat", "-d", "-s"], &tags[..]].concat());
         let log: Vec<&str> = log.lines().filter(|line| !line.contains("BENCH_SAMPLES")).collect();

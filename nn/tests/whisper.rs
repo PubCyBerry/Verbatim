@@ -1,6 +1,7 @@
 //! Whisper를 transcribe.cpp가 낸 결과와 비교하는 시험. 모델과 기준값이 저장소 밖에 있어서 따로 실행한다.
 //!
-//! 기준값은 `models/nn-ref/whisper/<이름>/`에 있고 `nn/tests/whisper.sh`가 만든다. 없으면 실패한다.
+//! 기준값은 `models/nn-ref/whisper/<이름>/`에 있고, transcribe.cpp를 지우기 전의 커밋에 있는 `nn/tests/whisper.sh`로 만들었다.
+//! 없으면 실패한다.
 //!
 //! ```text
 //! cargo test -p verbatim-nn --release --test whisper -- --ignored --nocapture --test-threads 1
