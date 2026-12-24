@@ -1177,3 +1177,18 @@ fn turning_with_the_cursor_inside_the_spoken_text_adds_nothing() {
     keyboard.turn();
     assert_eq!(keyboard.input.text(), text);
 }
+
+#[test]
+fn a_mark_typed_before_speaking_is_not_spoken_text() {
+    // 글의 가운데에서 마이크를 켜고 부호를 친다. 커서 알림이 먼저 오든 나중에 오든 같아야 한다.
+    for told in [false, true] {
+        let mut keyboard = Keyboard::new(App::Plain, FIELD, true, (BEHIND, AHEAD));
+        keyboard.hand("퓀", Hand::Commit);
+        keyboard.start();
+        while told && !keyboard.input.updates.is_empty() {
+            keyboard.select();
+        }
+        keyboard.hand("~", Hand::Commit);
+        assert_eq!(keyboard.input.text(), "앞말 퓀~뒷말", "{told}");
+    }
+}

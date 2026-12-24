@@ -902,7 +902,8 @@ impl Typing {
 
     /// 손으로 친 이 글을 [`Self::hand`]로 넣어야 하는지 여부. 아니면 입력란에 바로 넣고 [`Self::moved`]를 부른다.
     pub fn takes(&self, text: &str) -> bool {
-        self.speaks() || is_mark(text)
+        // 말한 글이 아직 없으면 부호는 손으로 적던 글의 것이다. 뒤의 글과 띄우지 않는다.
+        self.speaks() || is_mark(text) && !self.typed.is_empty()
     }
 
     /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
