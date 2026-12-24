@@ -11,6 +11,7 @@ use crate::{
     generate::{Draft, Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     kernels::Pool,
+    pace::{AHEAD, Cost, Paced},
     qwen3,
     store::{self, Unsaved},
     text::ByteTokenizer,
@@ -40,6 +41,7 @@ pub struct Refiner {
     marks: Vec<bool>,
     /// 사전, 원문, 다듬은 글이 시작하는 곳을 나타내는 토큰.
     sections: [u32; 3],
+    cost: Cost,
 }
 
 impl Refiner {
@@ -58,6 +60,7 @@ impl Refiner {
                 tokenizer.control("<|fim_middle|>")?,
             ],
             fed: Vec::new(),
+            cost: Cost::default(),
             tokenizer,
             pools,
             gguf,
@@ -87,6 +90,7 @@ impl Refiner {
         }
         self.feed(&prompt);
         let mut draft = SourceDraft::new(&source, &self.marks);
+        let mut draft = Paced::new(&mut draft, &mut self.cost, source.len());
         let start = [self.sections[2]];
         let limits = Limits { tokens: limit, stop_repeats: false };
         let out = generate(&mut self.decoder, &mut self.pools, &start, None, &mut draft, limits, aborted);
@@ -131,58 +135,91 @@ impl Refiner {
     }
 }
 
-/// 한 번에 넣는 초안의 토큰 수.
-const AHEAD: usize = 16;
 /// 토큰 하나로 자리를 찾을 때 보는 앞뒤의 범위.
 const LOOK: usize = 16;
 
-/// 원문을 초안으로 쓴다. 다듬은 글은 원문에서 말을 빼거나 부호를 더한 것이므로, 어긋나면 글자가 있는 토큰만으로 원문의 자리를
-/// 다시 찾는다.
-pub(crate) struct SourceDraft<'a> {
-    source: &'a [u32],
-    marks: &'a [bool],
-    at: usize,
-    /// 원문에서 부호가 아닌 토큰의 자리.
-    solid: Vec<usize>,
+/// 다듬은 글이 원문의 어디까지 왔는지. 다듬은 글은 원문에서 말을 빼거나 부호를 더한 것이므로, 어긋나면 글자가 있는 토큰만으로
+/// 원문의 자리를 다시 찾는다.
+#[derive(Clone)]
+pub(crate) struct Trail<'a> {
+    pub source: &'a [u32],
+    pub marks: &'a [bool],
+    /// 다음에 나올 것으로 보는 자리.
+    pub at: usize,
     /// 지금까지 나온 토큰에서 부호를 뺀 마지막 세 개.
     said: Vec<u32>,
 }
 
-impl<'a> SourceDraft<'a> {
+impl<'a> Trail<'a> {
     pub(crate) fn new(source: &'a [u32], marks: &'a [bool]) -> Self {
-        let solid = (0..source.len()).filter(|&at| !marks[source[at] as usize]).collect();
-        Self { source, marks, at: 0, solid, said: Vec::new() }
+        Self { source, marks, at: 0, said: Vec::new() }
     }
 
     /// 마지막에 나온 토큰 셋, 둘, 하나의 차례로 원문에서 같은 곳을 찾아 그다음 자리를 돌려준다.
     fn find(&self) -> Option<usize> {
+        // 원문에서 부호가 아닌 토큰의 자리.
+        let solid: Vec<usize> = (0..self.source.len()).filter(|&at| !self.marks[self.source[at] as usize]).collect();
         (1..=self.said.len()).rev().find_map(|size| {
             let said = &self.said[self.said.len() - size..];
             let same = |spots: &&[usize]| spots.iter().zip(said).all(|(&at, &token)| self.source[at] == token);
-            let next = self.solid.windows(size).filter(same).map(|spots| spots[size - 1] + 1);
+            let next = solid.windows(size).filter(same).map(|spots| spots[size - 1] + 1);
             let near = next.filter(|next| size > 1 || next.abs_diff(self.at) <= LOOK);
             near.min_by_key(|&next| (next.abs_diff(self.at), next))
         })
+    }
+
+    fn say(&mut self, token: u32) {
+        self.said.push(token);
+        self.said.drain(..self.said.len().saturating_sub(3));
+    }
+
+    /// 다음에 `token`이 나왔다. 부호가 아니면 원문에서 찾았는지 여부를 돌려준다.
+    pub(crate) fn take(&mut self, token: u32) -> Option<bool> {
+        let is_mark = self.marks[token as usize];
+        if !is_mark {
+            self.say(token);
+        }
+        if self.source.get(self.at) == Some(&token) {
+            self.at += 1;
+            return Some(true);
+        }
+        let found = self.find();
+        let next = if is_mark { self.at } else { self.at + 1 };
+        self.at = found.unwrap_or(next).min(self.source.len());
+        if is_mark && self.source.get(self.at).is_some_and(|&next| self.marks[next as usize]) {
+            self.at += 1;
+        }
+        (!is_mark).then_some(found.is_some())
+    }
+
+    /// `at`에 있는 `token`이 나왔다.
+    pub(crate) fn jump(&mut self, at: usize, token: u32) {
+        self.say(token);
+        self.at = at + 1;
+    }
+}
+
+/// 원문을 초안으로 쓴다.
+pub(crate) struct SourceDraft<'a>(Trail<'a>);
+
+impl<'a> SourceDraft<'a> {
+    pub(crate) fn new(source: &'a [u32], marks: &'a [bool]) -> Self {
+        Self(Trail::new(source, marks))
     }
 }
 
 impl Draft for SourceDraft<'_> {
     fn next(&self) -> &[u32] {
-        &self.source[self.at..self.source.len().min(self.at + AHEAD)]
+        let Trail { source, at, .. } = self.0;
+        &source[at..source.len().min(at + AHEAD)]
     }
 
     fn follow(&mut self, accepted: usize, token: u32) {
-        let marks = self.marks;
-        let is_mark = |token: u32| marks[token as usize];
-        let taken = &self.source[self.at..self.at + accepted];
-        self.said.extend(taken.iter().chain([&token]).filter(|&&token| !is_mark(token)));
-        self.said.drain(..self.said.len().saturating_sub(3));
-        self.at += accepted;
-        let next = if is_mark(token) { self.at } else { self.at + 1 };
-        self.at = self.find().unwrap_or(next).min(self.source.len());
-        if is_mark(token) && self.source.get(self.at).is_some_and(|&next| is_mark(next)) {
-            self.at += 1;
+        let trail = &mut self.0;
+        for at in trail.at..trail.at + accepted {
+            trail.take(trail.source[at]);
         }
+        trail.take(token);
     }
 }
 

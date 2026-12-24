@@ -83,7 +83,7 @@ pub struct Pools {
 
 impl Pools {
     /// 이만큼까지의 토큰은 `few`로 계산한다.
-    const FEW: usize = 4;
+    pub(crate) const FEW: usize = 4;
 
     pub fn new(threads: usize) -> Self {
         Self::with_few(threads, threads.min(2))

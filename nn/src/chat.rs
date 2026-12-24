@@ -20,7 +20,11 @@ use crate::{
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
-    lfm3, origin, prefix, qwen3, raon1,
+    lfm3,
+    list_draft::{ListDraft, Shapes},
+    origin,
+    pace::{Cost, Paced},
+    prefix, qwen3, raon1,
     refine::SourceDraft,
     store::Unsaved,
     text::unicode::major_class,
@@ -192,6 +196,9 @@ pub struct Chat {
     fed: Vec<u32>,
     /// 토큰마다 글자나 숫자가 없는지 여부.
     marks: Vec<bool>,
+    /// 목록의 모양을 만드는 토큰. 토큰 하나로 쓰지 않는 모델이면 `None`.
+    shapes: Option<Shapes>,
+    cost: Cost,
 }
 
 impl Chat {
@@ -221,7 +228,18 @@ impl Chat {
         let is_word = |c| matches!(major_class(c), b'L' | b'N');
         let is_mark = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(is_word));
         let marks = (0..format.vocab() as u32).map(|token| is_mark(format.bytes(token))).collect();
-        Ok(Self { gguf, pools, model, format, fixed: Vec::new(), fed: Vec::new(), marks })
+        let shapes = Shapes::new(|text| format.encode(text));
+        Ok(Self {
+            gguf,
+            pools,
+            model,
+            format,
+            fixed: Vec::new(),
+            fed: Vec::new(),
+            marks,
+            shapes,
+            cost: Cost::default(),
+        })
     }
 
     /// 도구와 시험에서 쓴다. `dir`이 있으면 거기에 만든 파일로 열고, 없으면 만들면서 연다. 같은 폴더에는 언제나 같은 모델을 둔다.
@@ -332,9 +350,15 @@ impl Chat {
         let ends = self.format.ends().to_vec();
         let marks = std::mem::take(&mut self.marks);
         let mut heard = Heard::new(listener.piece, |text| Piece::Answer(text), self.format.thought_end());
-        let mut draft = SourceDraft::new(&source, &marks);
-        let answer = self.run(&prompt, limit, &mut draft, &ends, &mut sampler, listener.aborted, &mut heard);
-        self.marks = marks;
+        let mut draft: Box<dyn Draft> = match self.shapes {
+            Some(shapes) => Box::new(ListDraft::new(&source, &marks, shapes, |token| self.format.bytes(token))),
+            None => Box::new(SourceDraft::new(&source, &marks)),
+        };
+        let mut cost = std::mem::take(&mut self.cost);
+        let mut paced = Paced::new(&mut *draft, &mut cost, source.len());
+        let answer = self.run(&prompt, limit, &mut paced, &ends, &mut sampler, listener.aborted, &mut heard);
+        drop(draft);
+        (self.marks, self.cost) = (marks, cost);
         out.thought.push_str(heard.earlier.trim());
         out.text = heard.finish().trim().to_owned();
         out.stop = answer.stop;
