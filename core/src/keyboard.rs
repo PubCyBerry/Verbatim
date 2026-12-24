@@ -31,7 +31,7 @@ use self::{
     arranging::Whole,
     said::Said,
     spacing::{Around, Style},
-    swap::{Place, Swap},
+    swap::{Place, Swap, ending},
 };
 use crate::state::{Engine, Segment, SegmentState, State};
 use crate::{
@@ -451,12 +451,32 @@ impl Origin {
     }
 }
 
+/// 목록의 뒤에 이어 말한 글 `text`가 그 목록의 다음 항목인지 여부. 다음 번호가 붙었거나 낱말 몇 개뿐이면 그렇다. 더 길면 따로 정리할 글이다.
+fn is_item(text: &str) -> bool {
+    refine::item_number(text).is_some() || text.split_whitespace().count() < arranging::ENOUGH_WORDS
+}
+
+/// 이어진 줄바꿈을 하나로 줄인 글. 줄마다 문단으로 나누는 웹의 편집기는 줄바꿈 하나를 둘로 읽어 주므로 견줄 때 쓴다.
+fn one_break(text: &str) -> String {
+    let mut one = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\n' || !one.ends_with('\n') {
+            one.push(c);
+        }
+    }
+    one
+}
+
 /// 커서 앞의 글 `before`가 `shown`으로 끝나고, 그 앞의 글자도 `origin`인지 여부. 다른 칸의 글이 우연히 같은 글로 끝날 수 있다.
 fn is_after(before: &str, shown: &str, origin: Origin) -> bool {
     let whole = before.encode_utf16().count() < BEFORE;
-    match before.strip_suffix(shown) {
-        Some(rest) => origin.fits(rest.chars().last()) || rest.is_empty() && !whole,
-        None => !whole && shown.ends_with(before),
+    // 줄마다 문단으로 나누는 웹의 편집기는 줄바꿈 하나를 둘로 읽어 준다.
+    match ending(before, shown) {
+        Some(there) => {
+            let rest = &before[..before.len() - there.len()];
+            origin.fits(rest.chars().last()) || rest.is_empty() && !whole
+        }
+        None => !whole && one_break(shown).ends_with(&one_break(before)),
     }
 }
 
@@ -562,8 +582,8 @@ impl Typing {
     /// 커서를 옮겼거나 글을 보내 비워졌으면 `None`이다. 그 자리에 넣으면 상관없는 글에 마침표가 찍힌다.
     pub fn held(&self, before: &str) -> Option<char> {
         let whole = before.encode_utf16().count() < BEFORE;
-        let known = &self.around.before;
-        self.held.filter(|_| before.ends_with(known) || !whole && known.ends_with(before))
+        let (before, known) = (one_break(before), one_break(&self.around.before));
+        self.held.filter(|_| before.ends_with(&known) || !whole && known.ends_with(&before))
     }
 
     /// 넣지 않은 끝 마침표가 있는지 여부.
@@ -595,7 +615,15 @@ impl Typing {
                 vec![Edit::Settle]
             }
             Reading::Text(before) | Reading::Told(before) if shown.is_empty() => {
+                // 앱이 넣은 목록의 뒤라는 것은 글만 읽어서는 알 수 없다. 글이 그대로면 잊지 않는다.
+                let known = std::mem::take(&mut self.around);
                 self.follow(before);
+                // 이모지가 있으면 읽은 글이 아는 글보다 짧게 잘린다.
+                let whole = before.encode_utf16().count() < BEFORE;
+                let (now, was) = (one_break(&self.around.before), one_break(&known.before));
+                if now == was || !whole && was.ends_with(&now) {
+                    self.around.item = self.around.item.or(known.item);
+                }
                 edits
             }
             Reading::Told(before) if is_after(before, &shown, origin) => edits,
@@ -637,15 +665,36 @@ impl Typing {
         if std::mem::take(&mut self.parted) && !self.is_untouched(before) {
             return None;
         }
+        // 줄마다 문단으로 나누는 웹의 편집기에서는 마지막 줄에만 밑줄을 둔다. 앱이 밑줄 친 글을 옮기지 않으면 그 앞의 줄바꿈만 남는다.
+        let line = self.composed.trim_start_matches('\n');
+        let there =
+            after.is_some_and(|after| !after.is_empty() && (after.starts_with(line) || line.starts_with(after)));
+        let gap = &before[before.trim_end_matches('\n').len()..];
+        if line.len() == self.composed.len() || there || gap.is_empty() {
+            return self.join(field, reading, after, next);
+        }
+        let gap = gap.to_owned();
+        let whole = before.encode_utf16().count() < BEFORE;
+        let left = before.trim_end_matches('\n');
+        // 줄바꿈을 빼면 짧아져 글 전체를 읽은 것으로 보인다. 아는 글의 끝부분이면 아는 글로 이어 간다.
+        let known = Some(&self.around.before).filter(|known| !whole && known.ends_with(left)).cloned();
+        let edits = self.join(field, Reading::Text(known.as_deref().unwrap_or(left)), after, next)?;
+        Some([Edit::Remove(gap)].into_iter().chain(edits).collect())
+    }
+
+    /// [`Self::rejoin`]에서 남은 줄바꿈을 뺀 글로 이어 간다.
+    fn join(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
+        let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
         let known = &self.around.before;
         let whole = before.encode_utf16().count() < BEFORE;
-        let same = before == known || !whole && known.ends_with(before);
+        let (now, was) = (one_break(before), one_break(known));
+        let same = now == was || !whole && was.ends_with(&now);
         let kept = |text: &str| if text.is_empty() { same } else { is_after(before, text, self.origin) };
         let shown = format!("{}{}", &*self.typed, self.composed);
         if kept(&shown) {
             return Some(self.reopen(field, reading, next));
         }
-        if !shown.is_empty() && before.ends_with(&shown) {
+        if !shown.is_empty() && ending(before, &shown).is_some() {
             // 글은 있지만 그 앞이 다르다. 없어진 글을 찾을 일이 아니다.
             return None;
         }
@@ -826,9 +875,9 @@ impl Typing {
         (mended != bare).then_some(mended)
     }
 
-    /// 앞에 있는 목록을 이어 적고 있는지 여부.
+    /// 앞에 있는 목록의 다음 항목을 적고 있는지 여부.
     pub fn continues_list(&self) -> bool {
-        self.lines && self.around.item.is_some()
+        self.lines && self.around.item.is_some() && self.bundle().is_none_or(|bundle| is_item(&bundle.text))
     }
 
     /// 기다리는 글의 이 범위를 끝 마침표까지 붙여 이은 것.
@@ -1144,7 +1193,9 @@ impl Typing {
             None => self.said(),
         };
         let language = self.waiting.last().map_or_else(|| self.language.clone(), |w| w.language.clone());
-        let listed = text.contains('\n') || single && self.continues_list();
+        // 말이 끝난 것을 알기 전에 확정했으면 목록의 뒤라는 것은 앞에 넣은 줄바꿈으로 안다.
+        let after = if single { self.lines && self.around.item.is_some() } else { self.typed.starts_with('\n') };
+        let listed = text.contains('\n') || after && is_item(&text);
         Some(Whole { text, language, single, listed })
     }
 

@@ -168,7 +168,7 @@ impl Tidying {
         let limit = closed + LIMIT;
         if self.asked.is_none() && self.settled.as_ref() != Some(&bundle.text) && (hearing || now < limit) {
             let language = bundle.language.or_else(|| self.code.clone());
-            // 줄을 나눈 글과 앞의 목록을 이어 적는 글은 넣을 때 번호를 매긴다. 다듬은 글로 바꾸면 번호가 어긋난다.
+            // 줄을 나눈 글과 앞에 있는 목록의 다음 항목은 넣을 때 번호를 매긴다. 다듬은 글로 바꾸면 번호가 어긋난다.
             let listed = bundle.text.contains('\n') || typing.continues_list();
             if !listed && polish::worth(&bundle.text, language.as_deref()) {
                 let number = self.ask(&bundle.text, language, &mut steps);
