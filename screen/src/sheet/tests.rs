@@ -136,6 +136,7 @@ fn windows() -> Vec<Window> {
         Window::Language,
         Window::Keep,
         Window::Hangul,
+        Window::Pace,
         Window::Model(catalog::DEFAULT),
         Window::Model(catalog::DIARIZER),
         Window::Model(catalog::DEFAULT_WRITER),

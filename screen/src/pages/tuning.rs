@@ -111,7 +111,7 @@ impl Page for Tuning {
         let Some((number, slid)) = self.living.drag(id, drag, now) else { return Vec::new() };
         match slid {
             Slid::Still => Vec::new(),
-            Slid::Step => vec![Act::Do(Order::Feel(Haptic::Tick))],
+            Slid::Step(_) => vec![Act::Do(Order::Feel(Haptic::Tick))],
             Slid::Done(value) => choose(number, value),
         }
     }

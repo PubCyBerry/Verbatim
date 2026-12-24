@@ -16,7 +16,7 @@ use crate::{
         history::HistoryPage,
         home::HomePage,
         models::ModelsPage,
-        settings::{SettingsPage, TuningPage},
+        settings::{GesturesPage, SettingsPage, TuningPage},
     },
 };
 
@@ -42,6 +42,7 @@ pub fn Stage() -> impl IntoView {
             Page::Dictionary => view! { <DictionaryPage /> }.into_any(),
             Page::Settings => view! { <SettingsPage /> }.into_any(),
             Page::Models => view! { <ModelsPage /> }.into_any(),
+            Page::Gestures => view! { <GesturesPage /> }.into_any(),
             Page::Tuning => view! { <TuningPage /> }.into_any(),
             Page::Dictation => view! { <DictationPage /> }.into_any(),
             Page::Record => view! { <RecordPage /> }.into_any(),

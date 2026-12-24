@@ -42,6 +42,8 @@ pub struct Row {
     value: String,
     tail: Tail,
     act: Option<Act>,
+    /// 슬라이더의 값을 제목 아래에 적을지 여부.
+    value_below: bool,
 }
 
 /// 줄의 오른쪽 끝에 놓는 것.
@@ -61,7 +63,17 @@ impl Row {
     /// 읽기만 하는 줄.
     pub fn new(number: u64, title: impl Into<String>) -> Self {
         let (detail, value) = (String::new(), String::new());
-        Self { number, title: title.into(), detail, failed: false, below: None, value, tail: Tail::None, act: None }
+        Self {
+            number,
+            title: title.into(),
+            detail,
+            failed: false,
+            below: None,
+            value,
+            tail: Tail::None,
+            act: None,
+            value_below: false,
+        }
     }
 
     /// 제목 아래에 적는 설명.
@@ -99,6 +111,11 @@ impl Row {
     /// [`Living::adjust`]에 넘긴다.
     pub fn slider(self, slider: Slider) -> Self {
         Self { tail: Tail::Slider(slider), ..self }
+    }
+
+    /// 고른 값을 제목의 오른쪽이 아니라 아래에 작게 적는 슬라이더.
+    pub fn slider_below(self, slider: Slider) -> Self {
+        Self { value_below: true, ..self.slider(slider) }
     }
 
     /// 줄 안의 작은 버튼. 줄은 눌리지 않는다.
@@ -258,12 +275,19 @@ impl Row {
         let (pad_x, pad_y, gap, colors) = (room.dp(PAD_X), room.dp(PAD_Y), room.dp(GAP), room.colors);
         let inner = width - pad_x * 2.0;
         let shown = living.shown(self.number, slider);
-        let value = Words::single(&shown, Face { even_digits: true, ..BODY }, room);
-        let title = Words::new(&self.title, BODY, inner - gap - value.width(), room);
+        let below = self.value_below;
+        let value = Words::single(&shown, Face { even_digits: true, ..if below { CAPTION } else { BODY } }, room);
+        let beside = if below { 0.0 } else { gap + value.width() };
+        let title = Words::new(&self.title, BODY, inner - beside, room);
         let line = title.height().max(value.height());
-        let head = pad_y + line;
+        let head = pad_y + if below { title.height() + value.height() } else { line };
         let middle = |words: &Words| pad_y + (line - words.height()) / 2.0;
         let look = Look::paint(|painter| {
+            if below {
+                title.draw(painter, (pad_x, pad_y), inner, Side::Start, colors.ink);
+                value.draw(painter, (pad_x, pad_y + title.height()), inner, Side::Start, colors.ink_2);
+                return;
+            }
             title.draw(painter, (pad_x, middle(&title)), inner, Side::Start, colors.ink);
             value.draw(painter, (pad_x, middle(&value)), inner, Side::End, colors.ink_2);
         });

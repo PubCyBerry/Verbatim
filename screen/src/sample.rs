@@ -70,13 +70,14 @@ const SPOKEN: [&str; 4] = [
 const WORD_MS: u64 = 280;
 
 /// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
-pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 8] {
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 9] {
     [
         ("home", "홈", PageName::Home),
         ("history", "기록", PageName::History),
         ("dictionary", "사전", PageName::Dictionary),
         ("settings", "설정", PageName::Settings),
         ("models", "모델", PageName::Models),
+        ("gestures", "제스처 및 피드백", PageName::Gestures),
         ("tuning", "고급", PageName::Tuning),
         ("dictation", "받아쓰기", PageName::Dictation),
         ("record", "기록 하나", PageName::Record(record)),
@@ -84,7 +85,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 8] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 14] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 15] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -93,6 +94,7 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 14] {
         ("language", "언어", Window::Language),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
         ("hangul", "한글 자판", Window::Hangul),
+        ("pace", "지우기 속도", Window::Pace),
         ("model", "모델 자세히", Window::Model(catalog::DEFAULT)),
         ("writer", "언어 모델 자세히", Window::Model(catalog::DEFAULT_WRITER)),
         ("discard", "받아쓴 글 버리기", Window::Discard),

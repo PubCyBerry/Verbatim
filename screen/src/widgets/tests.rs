@@ -1,6 +1,7 @@
 use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
+    keys::Gestures,
     paint::{Colors, Rect},
     settings::{Change, Settings},
     state::{State, Transfer, Wait},
@@ -102,7 +103,7 @@ fn full() -> State {
 
 #[test]
 fn everything_that_can_be_pressed_has_a_name_and_is_tall_enough() {
-    for page in [PageName::Settings, PageName::Tuning] {
+    for page in [PageName::Settings, PageName::Gestures, PageName::Tuning] {
         for scale in [1.0, 2.0] {
             let rig = Rig::new(page, full(), Shape { height: 3_000.0, ..SHAPE }, scale);
             for Placed { rect, node, clicks, .. } in rig.screen.nodes() {
@@ -297,4 +298,40 @@ fn only_large_screens_narrow_the_column() {
     assert_eq!(column(824.0, 1318.0, 2.0), (20.0, 784.0));
     // 나눈 화면은 좁아서 그대로다.
     assert_eq!(column(653.0, 824.0, 1.0), (20.0, 613.0));
+}
+
+#[test]
+fn gestures_are_changed_one_at_a_time() {
+    let mut rig = Rig::new(PageName::Gestures, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
+    let usual = Gestures::default();
+    let ask = |gestures| Order::Ask(Command::Change(Change::Gestures(gestures)));
+    // 고른 값이 함께 읽힌다.
+    for name in ["키 위에서 밀기, 커서 이동", "띄어쓰기 키를 길게 누르기, 커서 이동", "지우기 속도, 빠르게"]
+    {
+        rig.named(name);
+    }
+    let at = rig.named("키 위에서 밀기").rect.center();
+    rig.touch(TouchKind::Down, at);
+    rig.touch(TouchKind::Up, at);
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Off), ask(Gestures { slide: false, ..usual })]);
+
+    // 시간은 단계마다 진동하고, 진동의 세기는 고르는 동안 그 세기로 울린다.
+    let hold = rig.named("길게 누르기 반응 시간").clone();
+    assert_eq!((hold.node.value.as_deref(), hold.node.range), (Some("0.15초"), Some((100.0, 500.0, 150.0))));
+    let (left, y) = (hold.rect.x + 1.0, hold.rect.center().1);
+    rig.touch(TouchKind::Down, (left, y));
+    rig.touch(TouchKind::Up, (left, y));
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick), ask(Gestures { hold_ms: 100, ..usual })]);
+    let buzz = rig.named("진동").clone();
+    assert_eq!(buzz.node.value.as_deref(), Some("4단계"));
+    let (left, y) = (buzz.rect.x + 1.0, buzz.rect.center().1);
+    rig.touch(TouchKind::Down, (left, y));
+    rig.touch(TouchKind::Up, (left, y));
+    let buzzed = |level| Order::Ask(Command::TryBuzz(level));
+    assert_eq!(rig.screen.take_orders(), [buzzed(0), ask(Gestures { buzz: 0, ..usual })]);
+    rig.settle();
+    assert_eq!(rig.named("진동").node.value.as_deref(), Some("끄기"));
+    let key = rig.named("진동").key;
+    assert!(rig.screen.perform(key, Gesture::More, rig.now));
+    assert_eq!(rig.screen.take_orders(), [buzzed(1), ask(Gestures { buzz: 1, ..usual })]);
 }

@@ -83,6 +83,21 @@ impl Gestures {
     pub const HOLD_STEP: u32 = 50;
     pub const STRONGEST: u8 = 5;
 
+    /// 밀거나 길게 눌렀을 때 하는 일의 이름.
+    pub fn cursor_label(on: bool) -> &'static str {
+        if on { "커서 이동" } else { "쓰지 않음" }
+    }
+
+    /// 예: "0.15초".
+    pub fn hold_label(ms: u32) -> String {
+        format!("{:.2}초", f64::from(ms) / 1000.0)
+    }
+
+    /// 예: "4단계".
+    pub fn buzz_label(level: u32) -> String {
+        if level == 0 { "끄기".to_owned() } else { format!("{level}단계") }
+    }
+
     /// 고를 수 있는 값으로 맞춘 것.
     pub fn fitted(self) -> Self {
         let hold_ms = self.hold_ms.clamp(*Self::HOLDS.start(), *Self::HOLDS.end());

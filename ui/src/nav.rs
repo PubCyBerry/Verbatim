@@ -12,6 +12,8 @@ pub enum Page {
     Dictionary,
     Settings,
     Models,
+    /// 설정의 "제스처 및 피드백".
+    Gestures,
     /// 설정의 "고급".
     Tuning,
     /// 받아쓰고 있거나 방금 받아쓴 글.
@@ -24,7 +26,7 @@ impl Page {
     /// 아래 막대에 표시할 탭.
     pub fn tab(self) -> Self {
         match self {
-            Self::Models | Self::Tuning => Self::Settings,
+            Self::Models | Self::Gestures | Self::Tuning => Self::Settings,
             Self::Record | Self::Dictation => Self::History,
             tab => tab,
         }

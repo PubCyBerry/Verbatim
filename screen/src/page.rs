@@ -21,6 +21,8 @@ pub enum PageName {
     Dictionary,
     Settings,
     Models,
+    /// 설정의 "제스처 및 피드백".
+    Gestures,
     /// 설정의 "고급".
     Tuning,
     /// 받아쓰고 있거나 방금 받아쓴 글.
@@ -48,6 +50,8 @@ pub enum Window {
     Keep,
     /// 음성 키보드의 한글 자판.
     Hangul,
+    /// 지우기를 누르고 있을 때의 빠르기.
+    Pace,
     Model(Model),
     /// 받아쓴 글을 버릴지 묻는다.
     Discard,

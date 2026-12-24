@@ -49,6 +49,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Language => Box::new(choices::language()),
         Window::Keep => Box::new(choices::keep()),
         Window::Hangul => Box::new(choices::hangul()),
+        Window::Pace => Box::new(choices::pace()),
         Window::Model(model) => Box::new(model::Detail::new(model)),
         Window::Discard
         | Window::ClearRecords

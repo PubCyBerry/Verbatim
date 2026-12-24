@@ -6,7 +6,7 @@ use verbatim_core::{
     catalog::LANGUAGES,
     haptic::Haptic,
     ipc::Command,
-    keys::Hangul,
+    keys::{Gestures, Hangul, Pace},
     record::Keep,
     settings::{Change, Settings},
     state::State,
@@ -30,7 +30,7 @@ pub struct Choices<T> {
     /// 첫째 값의 이름 아래에 적는 설명.
     detail: fn(&State) -> String,
     read: fn(&Settings) -> T,
-    change: fn(T) -> Change,
+    change: fn(&Settings, T) -> Change,
     /// 방금 고른 값. 앱이 답하기 전에 바로 표시한다.
     picked: Option<T>,
     closes: Option<Time>,
@@ -42,7 +42,7 @@ pub fn language() -> Choices<Option<String>> {
         options: LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect(),
         detail: State::heard_names,
         read: |settings| settings.language.clone(),
-        change: Change::Language,
+        change: |_, value| Change::Language(value),
         picked: None,
         closes: None,
     }
@@ -54,7 +54,7 @@ pub fn keep() -> Choices<Keep> {
         options: Keep::ALL.map(|keep| (keep, keep.label())).to_vec(),
         detail: |_| String::new(),
         read: |settings| settings.keep,
-        change: Change::Keep,
+        change: |_, value| Change::Keep(value),
         picked: None,
         closes: None,
     }
@@ -66,7 +66,19 @@ pub fn hangul() -> Choices<Hangul> {
         options: Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec(),
         detail: |_| String::new(),
         read: |settings| settings.hangul,
-        change: Change::Hangul,
+        change: |_, value| Change::Hangul(value),
+        picked: None,
+        closes: None,
+    }
+}
+
+pub fn pace() -> Choices<Pace> {
+    Choices {
+        title: "지우기 속도",
+        options: Pace::ALL.map(|pace| (pace, pace.label())).to_vec(),
+        detail: |_| String::new(),
+        read: |settings| settings.gestures.erase,
+        change: |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),
         picked: None,
         closes: None,
     }
@@ -104,7 +116,7 @@ impl<T: Clone + PartialEq> Body for Choices<T> {
             return Vec::new();
         }
         self.picked = Some(value.clone());
-        let change = Command::Change((self.change)(value.clone()));
+        let change = Command::Change((self.change)(&data.state.settings, value.clone()));
         vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(change))]
     }
 

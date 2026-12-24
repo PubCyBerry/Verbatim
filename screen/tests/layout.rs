@@ -628,6 +628,7 @@ fn every_page_and_window_is_listed() {
         PageName::Tuning => 5,
         PageName::Dictation => 6,
         PageName::Record(_) => 7,
+        PageName::Gestures => 8,
     };
     let window = |window: &Window| match window {
         Window::Segment { .. } => 0,
@@ -642,11 +643,12 @@ fn every_page_and_window_is_listed() {
         Window::ForgetWords => 9,
         Window::DeleteModel(_) | Window::DeleteNpu(_) => 10,
         Window::Hangul => 11,
+        Window::Pace => 12,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..8).collect());
+    assert_eq!(listed, (0..9).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..12).collect());
+    assert_eq!(listed, (0..13).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,
