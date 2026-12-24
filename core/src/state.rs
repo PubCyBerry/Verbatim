@@ -545,6 +545,13 @@ impl State {
         models + npus.sum::<u64>()
     }
 
+    /// 단어 타임스탬프에 필요한 정렬 모델이 기기에 없는지 여부.
+    pub fn needs_aligner(&self) -> bool {
+        self.ready().is_some_and(|ready| ready.words == WordSource::AlignerMissing)
+            // 받아쓰는 동안에는 받은 뒤에도 바로 열지 않는다.
+            && !self.model(catalog::ALIGNER).file.installed
+    }
+
     /// 지울 수 있는 받다 만 파일의 크기. 받는 중이거나 없으면 `None`.
     pub fn part_bytes(&self, model: Model) -> Option<u64> {
         let entry = self.model(model);

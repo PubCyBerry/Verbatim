@@ -28,6 +28,9 @@ enum Active<'a> {
 fn active<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Active<'a>> {
     // NetworkCapabilities.NET_CAPABILITY_NOT_METERED, NET_CAPABILITY_TEMPORARILY_NOT_METERED
     const FREE: [i32; 2] = [11, 25];
+    // NetworkCapabilities.TRANSPORT_VPN과 나머지 TRANSPORT_*
+    const VPN: i32 = 4;
+    const CARRIERS: [i32; 9] = [0, 1, 2, 3, 5, 6, 8, 9, 10];
     let manager = system_service(env, context, "connectivity")?;
     let network = env.call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])?.l()?;
     if network.is_null() {
@@ -39,10 +42,20 @@ fn active<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Active<'a>> 
     if abilities.is_null() {
         return Ok(Active::None);
     }
-    for ability in FREE {
-        if env.call_method(&abilities, "hasCapability", "(I)Z", &[JValue::Int(ability)])?.z()? {
-            return Ok(Active::Free(network));
+    let mut any = |method, numbers: &[i32]| -> JniResult<bool> {
+        for &number in numbers {
+            if env.call_method(&abilities, method, "(I)Z", &[JValue::Int(number)])?.z()? {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    };
+    if any("hasCapability", &FREE)? {
+        return Ok(Active::Free(network));
+    }
+    // VPN은 아래에 연결이 없어도 남아 있고, 시스템은 그것을 요금이 드는 연결로 알린다.
+    if any("hasTransport", &[VPN])? && !any("hasTransport", &CARRIERS)? {
+        return Ok(Active::None);
     }
     Ok(Active::Metered)
 }

@@ -27,6 +27,24 @@ enum Item {
     Npu(&'static NpuSpec),
 }
 
+/// 받고 있는 파일을 멈추는 데 필요한 것.
+#[derive(Default)]
+pub(super) struct Moving {
+    cancel: Arc<AtomicBool>,
+    /// 전사 모델을 받을 때 함께 시작했는지 여부.
+    joined: bool,
+}
+
+impl Moving {
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 /// `bytes`를 받으려면 더 비워야 하는 크기. 모자라지 않으면 `None`. 화면에는 반올림해 적으므로, 적힌 만큼 비우면 받을 수 있게
 /// 올린다.
 fn shortage(bytes: u64, free: u64) -> Option<u64> {
@@ -71,13 +89,16 @@ impl Controller {
         }
     }
 
-    /// 모델들을 함께 받는다. 모두 받을 공간이 없으면 하나도 받지 않는다. 이미 받고 있는 것은 그대로 둔다.
-    pub(super) fn download(&'static self, models: &[Model]) {
-        let wanted = models.iter().filter(|model| !self.is_moving(model.id));
-        let wanted: Vec<_> = wanted.map(|&model| (model, self.files.state(model).partial_bytes)).collect();
+    /// 모델을 받는다. 화자 구분은 처음부터 켜져 있으므로 전사 모델이면 거기에 필요한 모델도 함께 받는다. 모두 받을 공간이 없으면
+    /// 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다.
+    pub(super) fn download(&'static self, model: Model) {
+        let joined = Model::transcriber_by_id(model.id).is_some() && self.view.settings().diarize;
+        let models = [Some(model), joined.then_some(catalog::DIARIZER)].into_iter().flatten();
+        let wanted = models.filter(|&model| !self.is_moving(model.id) && !self.files.installed(model));
+        let wanted: Vec<_> = wanted.map(|model| (model, self.files.state(model).partial_bytes)).collect();
         if self.has_space(wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum()) {
-            for (model, done) in wanted {
-                self.transfer(Item::Model(model), done, model.size_bytes);
+            for (wanted, done) in wanted {
+                self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model);
             }
         }
     }
@@ -91,19 +112,34 @@ impl Controller {
         let done = self.files.npu_state(npu).partial_bytes;
         // 압축된 파일을 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
         if self.has_space(source.compressed_bytes.saturating_sub(done) + source.size_bytes) {
-            self.transfer(Item::Npu(npu), done, source.compressed_bytes);
+            self.transfer(Item::Npu(npu), done, source.compressed_bytes, false);
         }
     }
 
-    pub(super) fn cancel_transfer(&self, key: &str) {
-        if let Some(cancel) = self.transfers.lock().unwrap().get(key) {
-            cancel.store(true, Ordering::Relaxed);
+    /// 모델을 받는 것을 멈춘다. 함께 시작한 화자 구분 모델도 멈추고, 받고 있는 다른 전사 모델이 있으면 그대로 둔다.
+    pub(super) fn cancel_download(&self, model: Model) {
+        let transfers = self.transfers.lock().unwrap();
+        let Some(moving) = transfers.get(model.id) else { return };
+        moving.stop();
+        let transcribes = |key: &str| Model::transcriber_by_id(key).is_some();
+        if transcribes(model.id)
+            && let Some(diarizer) = transfers.get(catalog::DIARIZER.id).filter(|moving| moving.joined)
+            && !transfers.iter().any(|(key, moving)| transcribes(key) && !moving.stopped())
+        {
+            diarizer.stop();
+        }
+    }
+
+    pub(super) fn cancel_npu_download(&self, model: Model) {
+        let transfers = self.transfers.lock().unwrap();
+        if let Some(moving) = model.npu.and_then(|npu| transfers.get(npu.dir_name)) {
+            moving.stop();
         }
     }
 
     /// 받고 있는 파일을 모두 멈춘다. 받은 부분은 남겨 두고 다음에 이어 받는다.
     pub fn cancel_transfers(&self) {
-        self.transfers.lock().unwrap().values().for_each(|cancel| cancel.store(true, Ordering::Relaxed));
+        self.transfers.lock().unwrap().values().for_each(Moving::stop);
     }
 
     fn is_moving(&self, key: &str) -> bool {
@@ -131,15 +167,15 @@ impl Controller {
         }
     }
 
-    /// 파일을 받으면서 진행 상황을 화면에 알린다. 이미 받고 있는 파일이면 아무것도 하지 않는다.
-    fn transfer(&'static self, item: Item, done_bytes: u64, total_bytes: u64) {
+    /// 파일을 받으면서 진행 상황을 화면에 알린다. 이미 받고 있는 파일이면 아무것도 하지 않는다. `joined`는 [`Moving::joined`]다.
+    fn transfer(&'static self, item: Item, done_bytes: u64, total_bytes: u64, joined: bool) {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut transfers = self.transfers.lock().unwrap();
             if transfers.contains_key(item.key()) {
                 return;
             }
-            transfers.insert(item.key(), cancel.clone());
+            transfers.insert(item.key(), Moving { cancel: cancel.clone(), joined });
         }
         if self.wants_notifications() {
             platform::ask_for(vec![Permission::Notifications]);
@@ -270,7 +306,60 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
+    use tempfile::{TempDir, tempdir};
+
     use super::*;
+    use crate::platform::Dirs;
+
+    fn controller() -> (&'static Controller, TempDir) {
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let dirs = Dirs {
+            files: folder("files"),
+            external: folder("external"),
+            models: folder("models"),
+            native_libs: folder("libs"),
+        };
+        (Controller::start(dirs, "1.0.0"), dir)
+    }
+
+    #[test]
+    fn canceling_stops_the_diarizer_that_started_together() {
+        let (controller, _dir) = controller();
+        let ([first, second, ..], diarizer) = (catalog::ALL, catalog::DIARIZER);
+        // `moving`을 받는 도중에 `canceled`를 차례로 취소하면 멈추는 것.
+        let stopped = |moving: &[Model], joined, canceled: &[Model]| {
+            let started =
+                |&model: &Model| (model.id, Moving { joined: joined && model == diarizer, ..Moving::default() });
+            *controller.transfers.lock().unwrap() = moving.iter().map(started).collect();
+            canceled.iter().for_each(|&model| controller.cancel_download(model));
+            let transfers = controller.transfers.lock().unwrap();
+            moving.iter().map(|model| transfers[model.id].stopped()).collect::<Vec<_>>()
+        };
+        assert_eq!(stopped(&[first, diarizer], true, &[first]), [true, true]);
+        // 화자 구분 모델을 따로 받기 시작했거나, 받고 있는 다른 전사 모델에 필요하면 두고 받는다.
+        assert_eq!(stopped(&[first, diarizer], false, &[first]), [true, false]);
+        assert_eq!(stopped(&[first, second, diarizer], true, &[first]), [true, false, false]);
+        assert_eq!(stopped(&[first, second, diarizer], true, &[first, second]), [true, true, true]);
+        // 언어 모델과 화자 구분 모델은 저만 멈춘다.
+        let writer = catalog::DEFAULT_WRITER;
+        assert_eq!(stopped(&[writer, first, diarizer], true, &[writer]), [true, false, false]);
+        assert_eq!(stopped(&[first, diarizer], true, &[diarizer]), [false, true]);
+    }
+
+    #[test]
+    fn a_model_on_the_device_is_not_received_again() {
+        let (controller, _dir) = controller();
+        for model in [catalog::ALIGNER, catalog::DIARIZER] {
+            let file = File::create(controller.files.path(model)).unwrap();
+            // 크기만 맞춘다. 내용은 쓰지 않으므로 저장 공간이 거의 들지 않는다.
+            file.set_len(model.size_bytes).unwrap();
+        }
+        controller.download(catalog::ALIGNER);
+        assert!(controller.transfers.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn freeing_what_the_notice_says_is_enough() {

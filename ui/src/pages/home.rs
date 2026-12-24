@@ -18,7 +18,7 @@ use crate::{
     rolling::{Bars, Rolling},
     rows::watch_rows,
     store::store,
-    widgets::{Button, Icon, Phase, Progress, Tag, download_label, icon, phase_of},
+    widgets::{Button, Icon, Phase, Progress, Tag, download_label, icon, phase_of, verifying},
 };
 
 /// 홈에 보여 주는 최근 기록의 수.
@@ -156,7 +156,15 @@ fn Welcome() -> impl IntoView {
     let bytes = store.settings(move |s| model.size_bytes + if s.diarize { catalog::DIARIZER.size_bytes } else { 0 });
     let phase = phase_of(file);
     let action = move || match phase.get() {
-        Phase::Moving => view! { <Progress transfer=Signal::derive(move || file.get().transfer) /> }.into_any(),
+        Phase::Moving => view! {
+            <Progress transfer=Signal::derive(move || file.get().transfer) />
+            <Button
+                text="받기 취소"
+                disabled=Signal::derive(move || verifying(file.get()))
+                on_press=move || bridge::send(Command::CancelDownload(model))
+            />
+        }
+        .into_any(),
         _ => view! {
             <Button
                 text=Signal::derive(move || download_label(file.get(), bytes.get()))

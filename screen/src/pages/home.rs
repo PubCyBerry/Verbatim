@@ -150,6 +150,9 @@ impl Home {
             let at = (stack.left, stack.y);
             stack.items.extend(self.living.progress(WELCOME, transfer, at, stack.width, room));
             stack.y += Living::progress_height(transfer, stack.width, room);
+            stack.space(16.0, room);
+            let stop = Act::Do(Order::Ask(Command::CancelDownload(model)));
+            stack.button(Button::new(Id::one("cancel"), "받기 취소", stop).enabled(!transfer.verifying), room);
             return;
         }
         let bytes = model.size_bytes + if state.settings.diarize { catalog::DIARIZER.size_bytes } else { 0 };

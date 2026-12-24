@@ -1,10 +1,12 @@
 use verbatim_core::{
+    catalog,
+    device::Device,
     haptic::Haptic,
     ipc::{Command, Event},
     keys::Gestures,
     paint::{Colors, Rect},
     settings::{Change, Settings},
-    state::{State, Transfer, Wait},
+    state::{Engine, FileState, Ready, State, Transfer, Wait, WordSource},
 };
 
 use super::*;
@@ -334,4 +336,37 @@ fn gestures_are_changed_one_at_a_time() {
     let key = rig.named("진동").key;
     assert!(rig.screen.perform(key, Gesture::More, rig.now));
     assert_eq!(rig.screen.take_orders(), [buzzed(1), ask(Gestures { buzz: 1, ..usual })]);
+}
+
+#[test]
+fn the_aligner_row_follows_its_file() {
+    let model = catalog::ALIGNER;
+    let names = |file| {
+        let mut state = full();
+        let ready = Ready {
+            model: catalog::ALL[1],
+            description: String::new(),
+            device: Device::Cpu,
+            load_ms: 1,
+            threads: 4,
+            supports_style: true,
+            words: WordSource::AlignerMissing,
+        };
+        state.engine = Engine::Ready(ready);
+        state.model_mut(model).file = file;
+        let rig = Rig::new(PageName::Tuning, state, Shape { height: 3_000.0, ..SHAPE }, 1.0);
+        rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
+    };
+    let has = |names: &[String], start: &str| names.iter().any(|name| name.starts_with(start));
+    let missing = names(FileState::default());
+    assert!(
+        has(&missing, "지금 모델은 정렬 모델이") && has(&missing, "받기 ") && !has(&missing, "취소"),
+        "{missing:?}"
+    );
+    let transfer = Transfer { done_bytes: 1, total_bytes: 100, ..Transfer::default() };
+    let moving = names(FileState { transfer: Some(transfer), ..FileState::default() });
+    assert!(has(&moving, "지금 모델은 정렬 모델이") && has(&moving, "취소") && !has(&moving, "받기 "), "{moving:?}");
+    // 받은 뒤 받아쓰기를 끝낼 때까지 모델을 다시 열지 않아도 받으라고 하지 않는다.
+    let installed = names(FileState { installed: true, ..FileState::default() });
+    assert!(!has(&installed, "지금 모델은 정렬 모델이") && !has(&installed, "받기 "), "{installed:?}");
 }

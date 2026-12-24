@@ -1,11 +1,12 @@
 //! 설정의 "고급".
 
-use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, settings::Change, state::WordSource};
+use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, settings::Change};
 
 use crate::{
     data::Data,
     item::{Act, Drag, Id, Order},
     page::{Page, Plan, Room},
+    sheet::model::download_label,
     stage::Time,
     widgets::{CAPTION, Living, Row, Slid, Slider, Stack, flip},
 };
@@ -42,9 +43,18 @@ impl Page for Tuning {
                 .detail("글을 누르면 단어마다 말한 시각이 보입니다")
                 .switch(settings.word_timestamps),
         ];
-        if state.ready().is_some_and(|ready| ready.words == WordSource::AlignerMissing) {
-            let row = Row::new(ALIGNER_ROW, "지금 모델은 정렬 모델이 필요합니다").detail(ALIGNER.title());
-            rows.push(row.button("받기", ask(Command::Download(ALIGNER))));
+        if state.needs_aligner() {
+            let (row, file) = (Row::new(ALIGNER_ROW, "지금 모델은 정렬 모델이 필요합니다"), state.model(ALIGNER).file);
+            rows.push(match file.transfer {
+                Some(transfer) => {
+                    let row = row.below(transfer).button("취소", ask(Command::CancelDownload(ALIGNER)));
+                    row.enabled(!transfer.verifying)
+                }
+                None => {
+                    let name = download_label(file, ALIGNER.size_bytes);
+                    row.detail(ALIGNER.title()).button(name, ask(Command::Download(ALIGNER)))
+                }
+            });
         }
         stack.group("글", rows, living, room);
 

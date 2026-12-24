@@ -4,7 +4,7 @@ use verbatim_core::{
     paint::Colors,
     record::{Summary, Usage},
     settings::Settings,
-    state::{Ready, WordSource},
+    state::{Ready, Transfer, Wait, WordSource},
 };
 
 use super::*;
@@ -234,6 +234,24 @@ fn without_a_model_it_offers_the_first_one() {
     let key = rig.screen.nodes()[get].key;
     assert!(rig.screen.perform(key, crate::screen::Gesture::Click, Time::from_millis(rig.now)));
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Download(catalog::DEFAULT))]);
+}
+
+#[test]
+fn the_first_download_can_be_canceled() {
+    let mut rig = Rig::new(SHAPE, Engine::NoModel);
+    let mut cancel = |verifying| {
+        let mut state = State::new(Settings::default());
+        state.engine = Engine::NoModel;
+        let transfer = Transfer { total_bytes: 100, waiting: Some(Wait::Free), verifying, ..Transfer::default() };
+        state.model_mut(catalog::DEFAULT).file.transfer = Some(transfer);
+        rig.send(Event::State(Box::new(state)));
+        let key = rig.screen.nodes().iter().find(|placed| placed.node.name == "받기 취소").expect("it is shown").key;
+        rig.screen.perform(key, crate::screen::Gesture::Click, Time::from_millis(rig.now));
+        rig.screen.take_orders()
+    };
+    assert_eq!(cancel(false), [Order::Ask(Command::CancelDownload(catalog::DEFAULT))]);
+    // 다 받은 파일을 확인하는 동안에는 멈추지 않는다.
+    assert_eq!(cancel(true), []);
 }
 
 #[test]
