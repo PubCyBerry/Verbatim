@@ -288,6 +288,10 @@ pub fn measure(tokens: &[Token], at: usize) -> Option<Measure> {
     };
     if !rest.is_empty() {
         let (unit, rest) = split_unit(rest)?;
+        let verb = spoken == Spoken::Native && matches!(value, 2 | 3) && unit.usage == Use::Hour;
+        if verb && !tells_time(rest, at.checked_sub(1).map(|before| &tokens[before])) {
+            return None;
+        }
         return make(1, unit, rest);
     }
     if spoken == Spoken::Digits && tokens[at].tail.starts_with('%') {
@@ -296,6 +300,20 @@ pub fn measure(tokens: &[Token], at: usize) -> Option<Measure> {
     let next = tokens.get(at + 1).filter(|_| tokens[at].tail.is_empty())?;
     let (unit, rest) = split_unit(&next.core)?;
     make(2, unit, rest)
+}
+
+/// 붙여 쓴 "두시", "세시"가 시각인지 여부. "넣어 두시면", "힘이 세시네요"의 "시"는 상대를 높이는 말이다.
+///
+/// "두시면 될까요"처럼 어느 쪽인지 알 수 없으면 시각으로 보지 않는다. 말한 대로 남을 뿐이다.
+fn tells_time(rest: &str, before: Option<&Token>) -> bool {
+    #[rustfmt::skip]
+    const AFTER: [&str; 20] = [
+        "에", "쯤", "까지", "부터", "경", "반", "정각", "전", "후", "이", "인", "입", "예", "야", "로", "만", "가", "보다", "마다",
+        "하고",
+    ];
+    rest.is_empty()
+        || AFTER.iter().any(|end| rest.starts_with(end))
+        || before.is_some_and(|t| t.among(&["오전", "오후", "새벽", "낮", "밤"]))
 }
 
 fn sino_measure(tokens: &[Token], at: usize) -> Option<Measure> {
