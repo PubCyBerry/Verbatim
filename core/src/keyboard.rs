@@ -1565,6 +1565,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tidied_text_stays_when_one_of_its_segments_is_dropped() {
+        let start = || {
+            let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
+            typing.update(&segment(0, Done, "내일 봐요. 우산도"));
+            typing.update(&segment(1, Done, "챙겨요, 꼭."));
+            assert_eq!(typing.replace(1, "내일 봐요. 우산 챙겨요."), [compose("내일 봐요. 우산 챙겨요.")]);
+            typing
+        };
+        for id in [0, 1] {
+            let mut typing = start();
+            assert_eq!(typing.drop(id), []);
+            assert_eq!(typing.confirm(), [Edit::Settle]);
+            assert_eq!(typing.typed(), "내일 봐요. 우산 챙겨요.");
+            // 앞의 문장을 확정하고 남은 문장도 두 구간의 글이다.
+            let mut typing = start();
+            assert_eq!(typing.keep_last_sentence(1), [commit("내일 봐요."), compose(" 우산 챙겨요.")]);
+            assert_eq!(typing.drop(id), []);
+            assert_eq!(typing.composed(), " 우산 챙겨요.");
+        }
+    }
+
+    #[test]
     fn a_sentence_lost_while_the_screen_turned_is_typed_again() {
         // 화면을 돌리자 앱이 확정한 글만 새 칸으로 옮겼다.
         for last in ["둘", "둘 셋"] {
