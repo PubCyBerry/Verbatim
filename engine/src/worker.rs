@@ -163,6 +163,7 @@ impl AsrWorker {
     /// `before`는 말이 끊기지 않고 이어진 앞 구간의 번호다.
     pub fn submit_final(&self, id: i32, before: Option<i32>, pcm: Vec<f32>, options: AsrOptions) {
         let mut queue = self.shared.lock();
+        let options = AsrOptions { retry: true, ..options };
         queue.finals.push_back(Job { id, before, pcm, options, kind: Kind::Final, submitted: Instant::now() });
         queue.partial = None;
         if matches!(queue.running, Some((Kind::Partial, _))) {
@@ -180,7 +181,7 @@ impl AsrWorker {
         if queue.running.is_some() || !queue.finals.is_empty() {
             return false;
         }
-        let options = AsrOptions { words: false, ..options };
+        let options = AsrOptions { words: false, retry: false, ..options };
         queue.partial = Some(Job { id, before, pcm, options, kind: Kind::Partial, submitted: Instant::now() });
         self.shared.wake.notify_one();
         true
@@ -261,7 +262,8 @@ impl Shared {
     fn finish(&self, job: Job, result: Transcript) {
         let mut queue = self.lock();
         if result.usable() && result.audio_ms > 0 {
-            queue.cost.learn(result.audio_ms, result.wall_ms);
+            // 중간 결과에 걸릴 시간을 내다보는 값이다. 최종 결과에서만 하는 일의 시간은 뺀다.
+            queue.cost.learn(result.audio_ms, result.wall_ms.saturating_sub(result.retry_ms));
         }
         let deliver = !queue.discard;
         match job.kind {
@@ -411,6 +413,40 @@ mod tests {
         f.finish();
         assert_eq!(f.event(), "final 1 text 30");
         assert_eq!(f.event(), "pending 0");
+    }
+
+    #[test]
+    fn only_a_final_may_be_transcribed_again() {
+        let (event, events) = mpsc::channel();
+        let transcribe = |_: &[f32], options: &AsrOptions| Transcript::fake(&options.retry.to_string(), 1, 1, false);
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+                AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
+                AsrEvent::Pending(_) => {}
+            }
+        };
+        assert!(worker.offer_partial(1, None, pcm(10), AsrOptions { retry: true, ..Default::default() }));
+        assert_eq!(next(), "false");
+        worker.submit_final(1, None, pcm(20), AsrOptions::default());
+        assert_eq!(next(), "true");
+    }
+
+    #[test]
+    fn time_spent_on_a_retry_does_not_slow_the_partials() {
+        let paces = [0, 3_000].map(|retry_ms| {
+            let (event, events) = mpsc::channel();
+            let transcribe = move |pcm: &[f32], _: &AsrOptions| {
+                let mut result = Transcript::fake("text", pcm.len() as u64, 1_500 + retry_ms, false);
+                result.retry_ms = retry_ms;
+                result
+            };
+            let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+            worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
+            while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(AsrEvent::Pending(0))) {}
+            format!("{:?}", worker.pace())
+        });
+        assert_eq!(paces[0], paces[1]);
     }
 
     #[test]

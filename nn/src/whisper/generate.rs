@@ -40,6 +40,8 @@ struct Attempt {
 }
 
 impl Window<'_> {
+    /// 만든 글과, 그 글을 믿을 수 있는지 여부. 온도를 끝까지 높여도 되풀이가 많거나 확률이 낮으면 믿을 수 없다.
+    ///
     /// `draft`는 같은 음성을 앞서 전사한 토큰이다. 결과는 `draft`에 따라 달라지지 않는다.
     pub fn decode(
         &self,
@@ -47,12 +49,13 @@ impl Window<'_> {
         pools: &mut Pools,
         draft: &[u32],
         aborted: &dyn Fn() -> bool,
-    ) -> Generated {
+    ) -> (Generated, bool) {
         let mut passes = 0;
         // 같은 음성에는 같은 글이 나오도록 난수를 고정한다.
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         let mut silence = 0.0;
         let mut out = Generated { tokens: Vec::new(), stop: Stop::End, passes };
+        let mut good = false;
         for temperature in TEMPERATURES {
             decoder.truncate(0);
             let attempt = self.attempt(decoder, pools, draft, temperature, &mut random, &mut passes, aborted);
@@ -73,10 +76,11 @@ impl Window<'_> {
                 break;
             }
             if !repetitive && !unlikely {
+                good = true;
                 break;
             }
         }
-        out
+        (out, good)
     }
 
     #[allow(clippy::too_many_arguments)]

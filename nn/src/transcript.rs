@@ -45,4 +45,6 @@ pub struct Times {
     pub decoder: Duration,
     /// 단어 타임스탬프.
     pub words: Duration,
+    /// 글이 너무 적어 나눠서 다시 전사하는 데 쓴 시간. 위의 단계들에도 들어 있다.
+    pub retry: Duration,
 }

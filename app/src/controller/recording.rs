@@ -361,7 +361,7 @@ impl Controller {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
         let candidates = self.view.read(|s| s.candidates.clone());
         let Settings { language, clean, word_timestamps, .. } = settings;
-        AsrOptions { language, candidates, clean, words: word_timestamps && !typing, vocabulary }
+        AsrOptions { language, candidates, clean, words: word_timestamps && !typing, vocabulary, retry: false }
     }
 
     /// 로그에 적을 글. 사용자가 말한 글은 적지 않고 시험용 음성의 글만 적는다.

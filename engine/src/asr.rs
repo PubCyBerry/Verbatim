@@ -49,6 +49,9 @@ pub struct AsrOptions {
     pub words: bool,
     /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
     pub vocabulary: Vec<String>,
+    /// 말이 가득한 긴 음성에서 글이 거의 나오지 않으면 나눠서 다시 전사할지 여부. 시간이 더 걸리므로 worker가 최종 결과에서만 켠다.
+    /// Whisper만 쓴다.
+    pub retry: bool,
 }
 
 /// 전사 결과.
@@ -59,6 +62,8 @@ pub struct Transcript {
     stop: Option<Stop>,
     pub audio_ms: u64,
     pub wall_ms: u64,
+    /// `wall_ms` 가운데 글이 너무 적어 나눠서 다시 전사한 시간. 중간 결과에서는 다시 전사하지 않는다.
+    pub retry_ms: u64,
     pub mel_ms: f32,
     pub encode_ms: f32,
     pub decode_ms: f32,
@@ -115,7 +120,19 @@ impl Transcript {
         let stop = Some(if aborted { Stop::Aborted } else { Stop::End });
         let (mel_ms, encode_ms, decode_ms) = (0.0, 0.0, 0.0);
         let (text, words, language, keep_language) = (text.to_owned(), Vec::new(), None, false);
-        Self { text, stop, audio_ms, wall_ms, mel_ms, encode_ms, decode_ms, words, language, keep_language }
+        Self {
+            text,
+            stop,
+            audio_ms,
+            wall_ms,
+            retry_ms: 0,
+            mel_ms,
+            encode_ms,
+            decode_ms,
+            words,
+            language,
+            keep_language,
+        }
     }
 }
 
@@ -164,6 +181,7 @@ impl Backend {
                     stop,
                     audio_ms,
                     wall_ms,
+                    retry_ms: 0,
                     mel_ms,
                     encode_ms,
                     decode_ms,
@@ -184,7 +202,7 @@ impl Backend {
             }
             Self::Whisper(session) => {
                 let language = options.language.as_deref();
-                let options = whisper::Options { language, vocabulary: &options.vocabulary };
+                let options = whisper::Options { language, vocabulary: &options.vocabulary, retry: options.retry };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
         };
@@ -367,6 +385,7 @@ impl Asr {
             let again = self.backend.run(pcm, &options, self.supports_words, &self.abort);
             if again.usable() || again.aborted() {
                 let first = std::mem::replace(&mut transcript, again);
+                transcript.retry_ms += first.retry_ms;
                 transcript.mel_ms += first.mel_ms;
                 transcript.encode_ms += first.encode_ms;
                 transcript.decode_ms += first.decode_ms;
@@ -410,6 +429,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
         stop: None,
         audio_ms: 0,
         wall_ms: 0,
+        retry_ms: 0,
         mel_ms: 0.0,
         encode_ms: 0.0,
         decode_ms: 0.0,
@@ -429,6 +449,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
                 out.language = Some(language);
             }
             out.words = to_words(result.words);
+            out.retry_ms = result.times.retry.as_millis() as u64;
             out.mel_ms = ms(result.times.mel);
             out.encode_ms = ms(result.times.encoder);
             out.decode_ms = ms(result.times.decoder + result.times.words);
