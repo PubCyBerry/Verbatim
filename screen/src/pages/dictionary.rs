@@ -8,6 +8,7 @@ use verbatim_core::{
     paint::{Face, Icon, Rect, Style},
 };
 
+use super::phrases;
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
@@ -32,49 +33,64 @@ impl Page for Dictionary {
         let add = Act::Show(Window::Word(None));
         stack.items.push(icon_button(Id::one("add"), Icon::Plus, "단어 넣기", at, true, add, room));
         if data.dictionary.is_empty() {
-            stack.empty("이름이나 전문 용어를 넣으면\n받아쓴 글에서 바르게 고칩니다", room);
+            let text = "이름이나 전문 용어를 넣으면 받아쓴 글에서 바르게 고칩니다";
+            note(Id::one("no-words"), text, &mut stack, room);
         } else {
             stack.space(12.0, room);
         }
         let last = data.dictionary.len().saturating_sub(1);
-        for (i, entry) in data.dictionary.iter().enumerate() {
-            let height = place(entry, i < last, &mut stack, room);
-            stack.y += height;
+        for (i, Entry { word, heard }) in data.dictionary.iter().enumerate() {
+            row("word", word, &heard.join(", "), Window::Word(Some(word.clone())), i < last, &mut stack, room);
         }
+        phrases::lay(data, &mut stack, room);
         Plan { name: "사전".to_owned(), ..stack.finish(room) }
     }
 }
 
-/// 단어 하나의 줄을 놓고 그 높이를 돌려준다. 보이지 않으면 높이만 돌려준다.
-fn place(entry: &Entry, lined: bool, stack: &mut Stack, room: &mut Room) -> f32 {
-    let word = Words::new(&entry.word, HEAD, stack.width, room);
-    let heard = (!entry.heard.is_empty()).then(|| Words::new(&entry.heard.join(", "), LABEL, stack.width, room));
+/// 묶음이 비어 있을 때의 안내.
+pub fn note(id: Id, text: &str, stack: &mut Stack, room: &mut Room) {
+    stack.words(id, text, LABEL, room.colors.ink_2, room);
+}
+
+/// 누르면 `window`를 여는 줄. `detail`은 이름 아래에 적고 없으면 비운다. 보이지 않으면 자리만 비운다.
+pub fn row(
+    kind: &'static str,
+    name: &str,
+    detail: &str,
+    window: Window,
+    lined: bool,
+    stack: &mut Stack,
+    room: &mut Room,
+) {
+    let title = Words::new(name, HEAD, stack.width, room);
+    let below = (!detail.is_empty()).then(|| Words::new(detail, LABEL, stack.width, room));
     let (pad, out, thin) = (room.dp(PAD), room.dp(OUT), room.dp(1.0).max(1.0));
     let line = if lined { thin } else { 0.0 };
-    let height = pad * 2.0 + word.height() + heard.as_ref().map_or(0.0, Words::height) + line;
-    if !room.is_near(stack.y, height) {
-        return height;
+    let height = pad * 2.0 + title.height() + below.as_ref().map_or(0.0, Words::height) + line;
+    let top = stack.y;
+    stack.y += height;
+    if !room.is_near(top, height) {
+        return;
     }
     let (width, colors) = (stack.width, room.colors);
     let look = Look::paint(|painter| {
-        word.draw(painter, (out, pad), width, Side::Start, colors.ink);
-        if let Some(heard) = &heard {
-            heard.draw(painter, (out, pad + word.height()), width, Side::Start, colors.ink_2);
+        title.draw(painter, (out, pad), width, Side::Start, colors.ink);
+        if let Some(below) = &below {
+            below.draw(painter, (out, pad + title.height()), width, Side::Start, colors.ink_2);
         }
         if lined {
             painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
         }
     });
-    let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
+    let rect = Rect::new(stack.left - out, top, width + out * 2.0, height);
     let mut hash = DefaultHasher::new();
-    entry.word.hash(&mut hash);
-    let mut item = Item::new(Id("word", hash.finish()), rect, look);
-    item = item.act(Act::Show(Window::Word(Some(entry.word.clone()))), Press::Wide).node(Role::Button, &*entry.word);
-    if let Some(node) = item.node.as_mut().filter(|_| !entry.heard.is_empty()) {
-        node.value = Some(entry.heard.join(", "));
+    name.hash(&mut hash);
+    let mut item = Item::new(Id(kind, hash.finish()), rect, look);
+    item = item.act(Act::Show(window), Press::Wide).node(Role::Button, name);
+    if let Some(node) = item.node.as_mut().filter(|_| !detail.is_empty()) {
+        node.value = Some(detail.to_owned());
     }
     stack.items.push(item);
-    height
 }
 
 /// 단어를 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
@@ -109,41 +125,14 @@ impl WordForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
-        self.input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new), &mut stack, room);
+        input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new), &mut stack, room);
         stack.space(16.0, room);
         let hint = ("다르게 적히는 말", "예: 헥사곤, 핵사곤");
-        self.input(HEARD, hint, &self.heard, (Keys::Done, false), &mut stack, room);
+        input(HEARD, hint, &self.heard, (Keys::Done, false), &mut stack, room);
         stack.space(16.0, room);
 
-        let save = Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary);
-        let save = save.enabled(self.entry().is_some());
-        let gap = room.dp(8.0);
-        let half = if new { width } else { (width - gap) / 2.0 };
-        if !new {
-            let delete = Button::new(Id::one("delete"), "빼기", Act::Own("delete", 0));
-            stack.items.push(delete.place((0.0, stack.y), Some(half), room));
-        }
-        let height = save.size(room).1;
-        stack.items.push(save.place((width - half, stack.y), Some(half), room));
-        (stack.items, stack.y + height)
-    }
-
-    fn input(
-        &self,
-        id: Id,
-        (name, hint): (&str, &str),
-        value: &str,
-        (keys, opens): (Keys, bool),
-        stack: &mut Stack,
-        room: &mut Room,
-    ) {
-        let (number, color) = (stack.items.len() as u64, room.colors.ink_2);
-        let label = text(Id("label", number), name, (room.dp(4.0), stack.y), CAPTION, color, room);
-        stack.y += label.rect.h + room.dp(8.0);
-        stack.items.push(label);
-        let input = Input { name, hint, value, keys, opens }.place(id, number, (0.0, stack.y, stack.width), room);
-        stack.y += input[0].rect.h;
-        stack.items.extend(input);
+        saves(!new, self.entry().is_some(), &mut stack, room);
+        (stack.items, stack.y)
     }
 
     pub fn typed(&mut self, field: Id, text: &str) {
@@ -164,6 +153,38 @@ impl WordForm {
         };
         vec![Act::Do(Order::Ask(command)), Act::Back]
     }
+}
+
+/// 창의 아래에 놓는 "빼기"와 "저장". 새로 넣는 것이면 "빼기"가 없다.
+pub fn saves(old: bool, ready: bool, stack: &mut Stack, room: &mut Room) {
+    let save = Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary).enabled(ready);
+    let (width, gap) = (stack.width, room.dp(8.0));
+    let half = if old { (width - gap) / 2.0 } else { width };
+    if old {
+        let delete = Button::new(Id::one("delete"), "빼기", Act::Own("delete", 0));
+        stack.items.push(delete.place((0.0, stack.y), Some(half), room));
+    }
+    let height = save.size(room).1;
+    stack.items.push(save.place((width - half, stack.y), Some(half), room));
+    stack.y += height;
+}
+
+/// 이름이 위에 있는 칸.
+pub fn input(
+    id: Id,
+    (name, hint): (&str, &str),
+    value: &str,
+    (keys, opens): (Keys, bool),
+    stack: &mut Stack,
+    room: &mut Room,
+) {
+    let (number, color) = (stack.items.len() as u64, room.colors.ink_2);
+    let label = text(Id("label", number), name, (room.dp(4.0), stack.y), CAPTION, color, room);
+    stack.y += label.rect.h + room.dp(8.0);
+    stack.items.push(label);
+    let input = Input { name, hint, value, keys, opens }.place(id, number, (0.0, stack.y, stack.width), room);
+    stack.y += input[0].rect.h;
+    stack.items.extend(input);
 }
 
 #[cfg(test)]

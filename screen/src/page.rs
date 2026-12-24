@@ -45,6 +45,8 @@ pub enum Window {
     },
     /// 사전의 단어. `None`이면 새 단어.
     Word(Option<String>),
+    /// 부르는 말이 이것인 자주 쓰는 글. `None`이면 새 글.
+    Phrase(Option<String>),
     Language,
     /// 기록을 남겨 둘 기간.
     Keep,

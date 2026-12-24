@@ -134,6 +134,8 @@ fn windows() -> Vec<Window> {
         Window::SpeakerName { record: RECORD, speaker: 1 },
         Window::Word(None),
         Window::Word(Some("Hexagon".to_owned())),
+        Window::Phrase(None),
+        Window::Phrase(Some("집 주소".to_owned())),
         Window::Language,
         Window::Keep,
         Window::Hangul,

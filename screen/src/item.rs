@@ -273,6 +273,8 @@ pub enum Keys {
     Done,
     Next,
     Search,
+    /// 줄을 바꾼다. 여러 줄을 적는 칸이다.
+    Enter,
 }
 
 /// 길게 눌러 고르기 시작한 글.

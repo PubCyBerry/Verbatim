@@ -259,6 +259,9 @@ pub fn link(id: Id, name: &str, at: (f32, f32), face: Face, act: Act, room: &mut
 }
 
 /// 글을 적는 칸.
+/// 여러 줄을 적는 칸에 보이는 줄의 수.
+const LINES: f32 = 4.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Input<'a> {
     /// 화면 낭독기가 읽는 이름.
@@ -275,9 +278,18 @@ impl Input<'_> {
     /// 바탕과 칸. 높이는 바탕의 `rect.h`다. `id`는 칸의 이름이고, 바탕의 이름은 `number`로 만든다.
     pub fn place(self, id: Id, number: u64, (left, top, width): (f32, f32, f32), room: &mut Room) -> [Item; 2] {
         let (metrics, pad, colors) = (room.metrics(BODY), room.dp(16.0), room.colors);
-        let height = room.dp(48.0).max(metrics.line + room.dp(16.0));
+        // 여러 줄을 적는 칸은 글이 위에서 시작한다.
+        let lines = self.keys == Keys::Enter;
+        let mut height = room.dp(48.0).max(metrics.line + room.dp(16.0));
+        if lines {
+            // 가로 화면에서 키보드가 열리면 네 줄이 들어갈 자리가 없다. 창의 손잡이와 그 위를 빼고 남은 높이에 맞춘다.
+            let free = room.height - room.insets[0] - room.insets[2] - room.dp(56.0);
+            height = height.max((metrics.line * LINES + room.dp(16.0)).min(free));
+        }
+        let radius = if lines { room.dp(20.0) } else { height / 2.0 };
+        let above = if lines { room.dp(8.0) } else { (height - metrics.line) / 2.0 };
         let look = Look::paint(|painter| {
-            painter.fill(Rect::new(0.0, 0.0, width, height), height / 2.0, colors.surface);
+            painter.fill(Rect::new(0.0, 0.0, width, height), radius, colors.surface);
         });
         let back = Item::new(Id("field", number), Rect::new(left, top, width, height), look);
         let rect = Rect::new(left + pad, top, width - pad * 2.0, height);
@@ -288,7 +300,11 @@ impl Input<'_> {
             _ if editing => ("", colors.ink),
             value => (value, colors.ink),
         };
-        let words = Words::single(shown, BODY, room);
+        let words: Vec<_> = if lines {
+            shown.lines().map(|line| Words::new(line, BODY, rect.w, room)).collect()
+        } else {
+            vec![Words::single(shown, BODY, room)]
+        };
         let look = if shown.is_empty() {
             Look::none()
         } else {
@@ -296,7 +312,11 @@ impl Input<'_> {
             let inside = Rect::new(0.0, 0.0, rect.w, height);
             Look::paint(|painter| {
                 painter.posed(Pose::default(), Some(inside), &mut |painter| {
-                    words.draw(painter, (0.0, (height - metrics.line) / 2.0), rect.w, Side::Start, ink);
+                    let mut y = above;
+                    for words in &words {
+                        words.draw(painter, (0.0, y), rect.w, Side::Start, ink);
+                        y += words.height();
+                    }
                 });
             })
         };

@@ -19,7 +19,7 @@ use crate::{
     data::Data,
     item::{Act, Drag, Enter, Grab, Id, Item, Look, Order, Role, Selection},
     page::{MARGIN, Page, Plan, Room, Window},
-    pages::dictionary::WordForm,
+    pages::{dictionary::WordForm, phrases::PhraseForm},
     stage::Time,
     widgets::{Side, Words},
 };
@@ -47,6 +47,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Segment { record, segment } => Box::new(segment::Detail::new(record, segment)),
         Window::SpeakerName { record, speaker } => Box::new(name::Naming::new(record, speaker, data)),
         Window::Word(word) => Box::new(WordForm::new(word, data)),
+        Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
         Window::Language => Box::new(choices::language()),
         Window::Keep => Box::new(choices::keep()),
         Window::Hangul => Box::new(choices::hangul()),
@@ -252,6 +253,30 @@ impl Page for Panel {
 }
 
 impl Body for WordForm {
+    fn title(&self, _: &Data) -> String {
+        Self::title(self).to_owned()
+    }
+
+    fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        let (items, height) = Self::lay(self, width, room);
+        let above = room.dp(16.0);
+        (items.into_iter().map(|item| Item { rect: item.rect.shifted(0.0, above), ..item }).collect(), above + height)
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
+        Self::act(self, name)
+    }
+
+    fn typed(&mut self, field: Id, text: &str) {
+        Self::typed(self, field, text);
+    }
+
+    fn submitted(&mut self, field: Id) -> Vec<Act> {
+        Self::submitted(self, field)
+    }
+}
+
+impl Body for PhraseForm {
     fn title(&self, _: &Data) -> String {
         Self::title(self).to_owned()
     }
