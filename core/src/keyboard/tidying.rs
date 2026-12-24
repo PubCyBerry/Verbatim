@@ -581,7 +581,7 @@ mod tests {
             desk.say(0, FIRST, 1000);
             let reading = Reading::Text(FIRST);
             let edits = match turned {
-                true => desk.typing.rejoin(prose(), reading, 1).unwrap(),
+                true => desk.typing.rejoin(prose(), reading, Some(""), 1).unwrap(),
                 false => desk.typing.reopen(prose(), reading, 1),
             };
             assert_eq!(edits, [Edit::Settle]);
@@ -617,7 +617,7 @@ mod tests {
             // 확정한 글만 남고 밑줄 친 글이 없어졌다.
             desk.composed.clear();
             let edits = match turned {
-                true => desk.typing.rejoin(prose(), Reading::Text("네."), 2).unwrap(),
+                true => desk.typing.rejoin(prose(), Reading::Text("네."), Some(""), 2).unwrap(),
                 false => desk.typing.reopen(prose(), Reading::Text("네."), 2),
             };
             desk.edit(edits);

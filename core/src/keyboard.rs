@@ -501,21 +501,40 @@ impl Typing {
     /// 화면을 돌린 뒤 앱이 새로 만든 칸을 열었다. [`Site`]의 값이 모두 같을 때만 부른다. 받아쓰던 칸이 아니면 `None`이다.
     ///
     /// 앱이 같은 칸이라고 알리지 않았으므로 [`Self::reopen`]과 달리, 넣은 글이 없으면 커서 앞이 받아쓰기 전과 같은지도 본다.
-    pub fn rejoin(&mut self, field: Field, reading: Reading, next: i32) -> Option<Vec<Edit>> {
+    ///
+    /// `after`는 커서 뒤의 글이고 [`BEFORE`]까지 읽는다. 읽지 못했으면 `None`이다. 말해서 넣은 글이 거기에 있으면 글이 없어진 것이 아니라
+    /// 사용자가 커서를 그 앞으로 옮긴 것이다. 다시 넣으면 같은 글이 두 번 적힌다.
+    pub fn rejoin(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
         let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
         let known = &self.around.before;
         let whole = before.encode_utf16().count() < BEFORE;
         let same = before == known || !whole && known.ends_with(before);
         let kept = |text: &str| if text.is_empty() { same } else { is_after(before, text, self.origin) };
-        if kept(&format!("{}{}", &*self.typed, self.composed)) {
+        let shown = format!("{}{}", &*self.typed, self.composed);
+        if kept(&shown) {
             return Some(self.reopen(field, reading, next));
         }
+        if !shown.is_empty() && before.ends_with(&shown) {
+            // 글은 있지만 그 앞이 다르다. 없어진 글을 찾을 일이 아니다.
+            return None;
+        }
+        // 새 칸의 커서 앞에 `there`까지만 있을 때, 그 뒤에 말한 글이 커서 뒤에 있는지 여부.
+        let is_past = |there: &str| {
+            let rest = shown.strip_prefix(there).filter(|rest| !rest.is_empty());
+            rest.zip(after).is_some_and(|(rest, after)| {
+                after.starts_with(rest) || after.encode_utf16().count() >= BEFORE && rest.starts_with(after)
+            })
+        };
         if !kept(&self.typed) {
             // 앱이 옛 화면의 글을 옮긴 뒤에 온 결과는 옛 화면에 들어갔다. 새 화면의 글을 지금까지 말한 글로 바꾼다.
             let (typed, composed) = self.earlier.iter().find(|(typed, composed)| {
                 let text = format!("{typed}{composed}");
                 !text.is_empty() && self.typed.starts_with(typed.as_str()) && is_after(before, &text, self.origin)
             })?;
+            if is_past(&format!("{typed}{composed}")) {
+                self.leave(before);
+                return Some(Vec::new());
+            }
             let (known, composed) = (typed.len(), composed.clone());
             (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
             (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
@@ -529,10 +548,20 @@ impl Typing {
             let empty = |edit: &Edit| matches!(edit, Edit::Retake(text) | Edit::Commit(text) | Edit::Compose(text) if text.is_empty());
             return Some(edits.into_iter().filter(|edit| !empty(edit)).collect());
         }
+        if is_past(&self.typed) {
+            self.leave(before);
+            return Some(Vec::new());
+        }
         // 앱이 화면을 다시 만드는 사이에 보낸 글이 옛 입력란으로 가서 없어졌다. 말한 글이 바뀔 때 다시 넣는다.
         self.composed.clear();
         self.loose = false;
         Some(self.reopen(field, reading, next))
+    }
+
+    /// 사용자가 커서를 옮겼다. 보이던 글은 그대로 두고, 아직 글이 없는 구간은 새 자리에 넣는다.
+    fn leave(&mut self, before: &str) {
+        self.lose();
+        self.moved(before);
     }
 
     /// 다른 일로 듣기 시작했다. 그 구간은 입력란에 넣지 않는다.
@@ -1130,13 +1159,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_after_the_moved_cursor_is_not_typed_again() {
+        // 다음 말을 기다리는 동안 커서를 앞으로 옮기고 화면을 돌렸다.
+        let turn = |last: SegmentState, text: &str, before: &str, after: &str| {
+            let mut typing = Typing::new("", SENTENCE, 0);
+            typing.update(&segment(0, Done, "가나."));
+            typing.update(&segment(1, Done, "다라."));
+            typing.update(&segment(2, last, text));
+            let edits = typing.rejoin(SENTENCE, Reading::Text(before), Some(after), 3);
+            (edits, typing)
+        };
+        let (edits, mut typing) = turn(Queued, "", "가나.", " 다라.");
+        assert_eq!(edits, Some(Vec::new()));
+        // 기다리던 말은 옮긴 자리에 넣는다.
+        assert_eq!(typing.update(&segment(2, Done, "마바.")), [commit(" 마바.")]);
+        // 밑줄 친 글의 앞으로 옮겼을 때도 같다.
+        assert_eq!(turn(Listening, "마바", "가나. 다라.", " 마바").0, Some(Vec::new()));
+        // 뒤에 다른 글이 있으면 앱이 글을 잃은 것이다.
+        assert_eq!(turn(Queued, "", "가나.", " 다른 글").0, Some(vec![commit(" 다라.")]));
+        assert_eq!(turn(Queued, "", "가나.", "").0, Some(vec![commit(" 다라.")]));
+    }
+
+    #[test]
     fn a_sentence_lost_while_the_screen_turned_is_typed_again() {
         // 화면을 돌리자 앱이 확정한 글만 새 칸으로 옮겼다.
         for last in ["둘", "둘 셋"] {
             let mut typing = Typing::new("", SENTENCE, 0);
             typing.update(&segment(0, Done, "하나."));
             typing.update(&segment(1, Queued, "둘"));
-            assert_eq!(typing.rejoin(SENTENCE, Reading::Text("하나."), 2), Some(vec![compose(" 둘")]));
+            assert_eq!(typing.rejoin(SENTENCE, Reading::Text("하나."), Some(""), 2), Some(vec![compose(" 둘")]));
             assert_eq!(typing.update(&segment(1, Done, last)), [commit(&format!(" {last}"))]);
             assert_eq!(typing.typed(), format!("하나. {last}"));
         }
@@ -1463,7 +1514,7 @@ mod tests {
                     if !site.stays(&site, turn.open(now)) {
                         return None;
                     }
-                    typing.rejoin(SENTENCE, Reading::Text(before), 1)?;
+                    typing.rejoin(SENTENCE, Reading::Text(before), None, 1)?;
                 }
                 Step::Secret => {
                     let next = Site { secret: true, ..site.clone() };
@@ -1519,7 +1570,7 @@ mod tests {
         assert_eq!(turned(speaking("", ""), &[Turn, Close, Open("다른 칸")]), None);
         assert_eq!(turned(speaking("앞", ""), &[Turn, Close, Open("")]), None);
         // 읽지 못하면 다른 칸일 수 있다.
-        assert_eq!(speaking("", "네").rejoin(SENTENCE, Reading::Failed, 1), None);
+        assert_eq!(speaking("", "네").rejoin(SENTENCE, Reading::Failed, None, 1), None);
     }
 
     #[test]
@@ -1531,22 +1582,22 @@ mod tests {
         typing.update(&segment(0, Done, "에어로 스미스는 갔다."));
         typing.update(&segment(1, Listening, "네"));
         let retake = Edit::Retake(" 에어로스".to_owned());
-        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), 2);
+        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), None, 2);
         assert_eq!(edits, Some(vec![retake, commit(" 에어로 스미스는 갔다."), compose(" 네")]));
         // 이어서 말하면 새 화면의 밑줄 친 글이 바뀐다.
         assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
         assert_eq!(typing.typed(), " 에어로 스미스는 갔다. 네.");
         // 확정된 글이 있던 화면이면 그 뒤만 넣는다.
-        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로 스미스는 갔다. 네"), 2);
+        let edits = typing.rejoin(SENTENCE, Reading::Text("앞 에어로 스미스는 갔다. 네"), None, 2);
         assert_eq!(edits, Some(vec![Edit::Retake(" 네".to_owned()), commit(" 네.")]));
         // 커서를 옮긴 뒤에는 그 앞에 보여 준 글로 찾지 않는다.
         typing.moved("앞 ");
-        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), 2), None);
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("앞 에어로스"), None, 2), None);
         // 다른 칸이다.
         let mut typing = Typing::new("", SENTENCE, 0);
         typing.update(&segment(0, Listening, "네"));
         typing.update(&segment(0, Done, "네, 가요."));
-        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("다른 칸의 네"), 1), None);
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text("다른 칸의 네"), None, 1), None);
     }
 
     #[test]
@@ -1603,9 +1654,9 @@ mod tests {
         let long = "가".repeat(100);
         let mut typing = Typing::new(long.as_str(), SENTENCE, 0);
         let read = "가".repeat(BEFORE);
-        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), 1), Some(Vec::new()));
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), None, 1), Some(Vec::new()));
         typing.update(&segment(0, Done, &long));
-        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), 1), Some(Vec::new()));
+        assert_eq!(typing.rejoin(SENTENCE, Reading::Text(&read), None, 1), Some(Vec::new()));
         assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
     }
 
