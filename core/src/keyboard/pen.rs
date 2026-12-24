@@ -596,6 +596,10 @@ mod tests {
         slow: u64,
         /// 커서가 끝이 아닌 곳에 있으면 그 자리.
         cursor: Option<usize>,
+        /// 확정한 글의 끝에 커서를 두라는 말에 답하지 않는지 여부.
+        stuck: bool,
+        /// 글을 넣고 그 끝에 커서를 두라고 한 차례.
+        calls: Vec<&'static str>,
     }
 
     impl Page {
@@ -616,7 +620,8 @@ mod tests {
         type Error = Infallible;
 
         fn reach_end(&mut self, _: &str) -> Result<bool, Infallible> {
-            Ok(true)
+            self.calls.push("reach");
+            Ok(!self.stuck)
         }
 
         fn underline_last_line(&mut self, _: &str) -> Result<bool, Infallible> {
@@ -638,6 +643,7 @@ mod tests {
         }
 
         fn commit(&mut self, text: &str) -> Result<(), Infallible> {
+            self.calls.push("commit");
             self.put(text, false);
             Ok(())
         }
@@ -923,6 +929,64 @@ mod tests {
         desk.page.silent = false;
         desk.hear(0, Done, "한 번.");
         assert_eq!(desk.page.text, "네. 한 번.");
+    }
+
+    #[test]
+    fn segments_settled_one_by_one_are_not_written_twice() {
+        // 밑줄이 없어진 두 구간을 읽지 못해, 뒤에 더한 글에만 밑줄이 있다.
+        let field = Field { lines: true, ..Field::default() };
+        let mut desk = Desk::new(Page::default());
+        desk.typing = Typing::new("", field, 0);
+        desk.hear(0, Queued, "하나");
+        desk.hear(1, Listening, "둘");
+        desk.page.mark = None;
+        desk.pen.open(None);
+        let edits = desk.typing.reopen(field, Reading::Text("하나 둘"), 2);
+        desk.pen.write(&mut desk.page, &mut desk.typing, edits).unwrap();
+        desk.page.silent = true;
+        desk.hear(1, Listening, "둘 셋");
+        assert_eq!((desk.page.text.as_str(), desk.pen.plain.as_str()), ("하나 둘 셋", "하나 둘"));
+        desk.hear(0, Done, "하나");
+        assert_eq!((desk.page.text.as_str(), desk.typing.typed()), ("하나 둘 셋", "하나"));
+        desk.hear(1, Done, "둘 셋 넷.");
+        assert_eq!((desk.page.text.as_str(), desk.typing.typed()), ("하나 둘 셋 넷.", "하나 둘 셋 넷."));
+    }
+
+    #[test]
+    fn the_cursor_is_put_at_the_end_before_the_next_text() {
+        // 앱이 답하지 않아 커서가 줄을 나눈 글의 끝에 있는지 모른다. 바로 이어 넣는 글이 마지막 글자의 앞에 들어가지 않게 다시 둔다.
+        let mut desk = Desk::new(Page { stuck: true, ..Page::default() });
+        let mut write = |page: &mut Page, text: &str| {
+            page.calls.clear();
+            let edits = vec![Edit::Commit(text.to_owned())];
+            desk.pen.write(page, &mut desk.typing, edits).unwrap();
+        };
+        write(&mut desk.page, "하나\n둘");
+        assert_eq!(desk.page.calls, ["commit", "reach"]);
+        desk.page.stuck = false;
+        write(&mut desk.page, " 셋");
+        assert_eq!(desk.page.calls, ["reach", "commit"]);
+    }
+
+    #[test]
+    fn nothing_more_is_written_after_a_text_is_lost() {
+        let mut desk = Desk::new(Page { text: "보낸 뒤의 글".to_owned(), ..Page::default() });
+        let write = |edits| Step::Write { over: String::new(), edits, settles: true };
+        let steps = vec![write(vec![Edit::Retake("하나".to_owned())]), write(vec![Edit::Commit("하나 둘".to_owned())])];
+        let done = desk.pen.carry_out(&mut desk.page, &mut desk.typing, steps).unwrap();
+        assert!(done.moved && !done.settled);
+        assert_eq!(desk.page.text, "보낸 뒤의 글");
+    }
+
+    #[test]
+    fn a_line_break_left_in_the_field_is_not_put_again() {
+        // 목록의 다음 항목이다. 앞의 줄바꿈은 밑줄 없이 이미 적혀 있는데 앱이 그 줄을 바꿔 찾을 수 없다.
+        let mut desk = Desk::new(Page { text: "할 일\n- 가다\n나".to_owned(), ..Page::default() });
+        desk.page.mark = Some("할 일\n- 가다\n".len());
+        desk.pen.above = "\n- 가\n".to_owned();
+        let edits = vec![Edit::Compose("\n- 라\n나".to_owned())];
+        desk.pen.write(&mut desk.page, &mut desk.typing, edits).unwrap();
+        assert_eq!(desk.page.text, "할 일\n- 가다\n- 라\n나");
     }
 
     #[test]
