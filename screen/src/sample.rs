@@ -8,6 +8,7 @@ use verbatim_core::{
     dictionary::Entry,
     ipc::{Command, Event, Level},
     keyboard::Setup,
+    phrases::Phrase,
     record::{Record, Source, Usage},
     refine,
     settings::Settings,
@@ -85,12 +86,14 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 9] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 18] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 20] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
         ("new-word", "새 단어", Window::Word(None)),
         ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
+        ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
+        ("phrase", "자주 쓰는 글 고치기", Window::Phrase(Some("집 주소".to_owned()))),
         ("language", "언어", Window::Language),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
         ("hangul", "한글 자판", Window::Hangul),
@@ -140,6 +143,7 @@ pub struct App {
     records: Vec<Record>,
     deleted: Option<Record>,
     dictionary: Vec<Entry>,
+    phrases: Vec<Phrase>,
     /// 지금 받아쓰고 있거나 방금 받아쓴 기록.
     current: Record,
 }
@@ -166,18 +170,22 @@ impl App {
             word: word.to_owned(),
             heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
         };
+        let phrase = |call: &str, text: &str| Phrase { call: call.to_owned(), text: text.to_owned() };
+        let greeting = "안녕하세요.\n문의해 주셔서 감사합니다.\n확인하고 다시 연락드리겠습니다.";
+        let phrases = vec![phrase("집 주소", "가온시 나루로 12\n3층"), phrase("문의 인사", greeting)];
         let dictionary = vec![entry("Hexagon", &["헥사곤"]), entry("Verbatim", &["버버팀"]), entry("받아쓰기", &[])];
         for model in [catalog::DEFAULT, catalog::DIARIZER] {
             state.model_mut(model).file.installed = true;
         }
-        let mut app = Self { state, records: records.into(), deleted: None, dictionary, current: Record::default() };
+        let mut app =
+            Self { state, records: records.into(), deleted: None, dictionary, phrases, current: Record::default() };
         match case {
             Case::Usual => {}
             Case::Crowded => app.crowd(now),
             Case::Fresh => {
                 let mut state = State::new(app.state.settings.clone());
                 (state.max_threads, state.keyboard) = (app.state.max_threads, Setup::Off);
-                app = Self { state, records: Vec::new(), dictionary: Vec::new(), ..app };
+                app = Self { state, records: Vec::new(), dictionary: Vec::new(), phrases: Vec::new(), ..app };
             }
             Case::Opening => {
                 app.state.engine = Engine::Loading { model: catalog::DEFAULT, checking: true };
@@ -244,6 +252,11 @@ impl App {
             heard: (0..i % 6).map(|n| format!("다르게 적히는 말 {n}")).collect(),
         };
         self.dictionary = (0..60).map(entry).collect();
+        let phrase = |i: usize| Phrase {
+            call: format!("{}{i}", ["인사말", "아주 길게 적은 부르는 말 ", "Pneumonoultramicroscopic "][i % 3]),
+            text: "여러 줄로 적은 긴 글입니다.\n".repeat(i + 1),
+        };
+        self.phrases.extend((0..12).map(phrase));
         self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.name.chars().count()).unwrap();
         self.state.memory_bytes = 3_456_789_012;
     }
@@ -256,6 +269,7 @@ impl App {
             self.summaries(),
             self.usage(),
             Event::Dictionary(self.dictionary.clone()),
+            Event::Phrases(self.phrases.clone()),
         ]
     }
 
@@ -323,6 +337,15 @@ impl App {
             Command::DeleteWord(word) => {
                 self.dictionary.retain(|known| known.word != word);
                 vec![Event::Dictionary(self.dictionary.clone())]
+            }
+            Command::SavePhrase { call, phrase } => {
+                self.phrases.retain(|known| Some(&known.call) != call.as_ref() && known.call != phrase.call);
+                self.phrases.insert(0, phrase);
+                vec![Event::Phrases(self.phrases.clone())]
+            }
+            Command::DeletePhrase(call) => {
+                self.phrases.retain(|known| known.call != call);
+                vec![Event::Phrases(self.phrases.clone())]
             }
             _ => Vec::new(),
         }

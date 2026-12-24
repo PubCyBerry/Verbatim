@@ -55,7 +55,8 @@ fn an_empty_dictionary_says_what_it_is_for() {
 #[test]
 fn a_long_dictionary_makes_only_the_rows_near_the_screen() {
     let (screen, _) = shown((0..2_000).map(|i| entry(&format!("단어 {i}"), &[])).collect());
-    assert!(screen.nodes().len() < 30);
+    // 단어 말고 맨 아래에 있는 묶음의 제목과 버튼, 안내가 셋이다.
+    assert!(screen.nodes().len() < 33);
 }
 
 #[test]

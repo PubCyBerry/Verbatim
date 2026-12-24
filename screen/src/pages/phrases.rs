@@ -1,0 +1,193 @@
+//! 사전의 아래에 두는 자주 쓰는 글. 부르는 말만 말하면 음성 키보드가 글을 넣는다.
+
+use verbatim_core::{
+    ipc::Command,
+    paint::{Face, Icon, Style},
+    phrases::{Phrase, Problem, check},
+};
+
+use super::dictionary::{input, note, row, saves};
+use crate::{
+    data::Data,
+    item::{Act, Id, Item, Keys, Order, Role},
+    page::{Room, Window},
+    widgets::{CAPTION, LABEL, OUT, Stack, icon_button, shortened, text},
+};
+
+/// 묶음의 제목과 줄을 놓는다.
+pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
+    const TITLE: &str = "자주 쓰는 글";
+    let (face, button) = (Face::new(Style::Head), room.dp(44.0));
+    stack.space(32.0, room);
+    let height = button.max(room.metrics(face).line);
+    let at = (stack.left, stack.y + ((height - room.metrics(face).line) / 2.0).round());
+    let color = room.colors.ink;
+    stack.items.push(text(Id::one("phrases"), TITLE, at, face, color, room).node(Role::Heading, TITLE));
+    let at = (stack.left + stack.width - button, stack.y + ((height - button) / 2.0).round());
+    let add = Act::Show(Window::Phrase(None));
+    stack.items.push(icon_button(Id::one("add-phrase"), Icon::Plus, "자주 쓰는 글 넣기", at, true, add, room));
+    stack.y += height;
+    if data.phrases.is_empty() {
+        return note(Id::one("no-phrases"), "부르는 말만 말하면 글을 넣습니다", stack, room);
+    }
+    stack.space(8.0, room);
+    let last = data.phrases.len() - 1;
+    for (i, Phrase { call, text }) in data.phrases.iter().enumerate() {
+        // 여러 줄이어도 한 줄로 이어 앞부분만 보여 준다.
+        let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = shortened(&whole, LABEL, stack.width - room.dp(OUT), room);
+        let line = String::from_utf16_lossy(line.letters.units());
+        row("phrase", call, &line, Window::Phrase(Some(call.clone())), i < last, stack, room);
+    }
+}
+
+/// 자주 쓰는 글을 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
+pub struct PhraseForm {
+    /// 원래 부르는 말. 새로 넣는 글이면 `None`.
+    original: Option<String>,
+    call: String,
+    text: String,
+    /// 부르는 말로 쓸 수 없는 까닭.
+    problem: Option<Problem>,
+    /// 이미 있는 글.
+    known: Vec<Phrase>,
+}
+
+const CALL: Id = Id::one("call-field");
+const TEXT: Id = Id::one("text-field");
+
+impl PhraseForm {
+    pub fn new(call: Option<String>, data: &Data) -> Self {
+        let known = data.phrases.clone();
+        let phrase = call.as_ref().and_then(|call| known.iter().find(|phrase| phrase.call == *call));
+        let original = phrase.map(|phrase| phrase.call.clone());
+        let Phrase { call, text } = phrase.cloned().unwrap_or_default();
+        let problem = check(&known, original.as_deref(), &call);
+        Self { original, call, text, problem, known }
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.original.is_some() { "자주 쓰는 글 고치기" } else { "자주 쓰는 글 넣기" }
+    }
+
+    /// 넣을 글은 적은 그대로 둔다.
+    fn phrase(&self) -> Option<Phrase> {
+        let ready = self.problem.is_none() && !self.text.trim().is_empty();
+        ready.then(|| Phrase { call: self.call.trim().to_owned(), text: self.text.clone() })
+    }
+
+    /// 항목과 전체의 높이.
+    pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        let mut stack = Stack::within(width);
+        let new = self.original.is_none();
+        input(CALL, ("부르는 말", "예: 집 주소"), &self.call, (Keys::Next, new), &mut stack, room);
+        if let Some(problem) = self.problem.filter(|problem| problem.shown(&self.text)) {
+            stack.space(4.0, room);
+            stack.words(Id::one("problem"), problem.note(), CAPTION, room.colors.danger, room);
+        }
+        stack.space(16.0, room);
+        input(TEXT, ("넣을 글", ""), &self.text, (Keys::Enter, false), &mut stack, room);
+        stack.space(16.0, room);
+        saves(!new, self.phrase().is_some(), &mut stack, room);
+        (stack.items, stack.y)
+    }
+
+    pub fn typed(&mut self, field: Id, text: &str) {
+        let value = if field == CALL { &mut self.call } else { &mut self.text };
+        text.clone_into(value);
+        self.problem = check(&self.known, self.original.as_deref(), &self.call);
+    }
+
+    /// 키보드의 완료 버튼. 넣을 글의 칸에서는 줄을 바꾸므로 부르지 않는다.
+    pub fn submitted(&self, field: Id) -> Vec<Act> {
+        if field == CALL { vec![Act::Focus(TEXT)] } else { Vec::new() }
+    }
+
+    pub fn act(&self, name: &str) -> Vec<Act> {
+        let command = match (name, self.phrase(), &self.original) {
+            ("save", Some(phrase), call) => Command::SavePhrase { call: call.clone(), phrase },
+            ("delete", _, Some(call)) => Command::DeletePhrase(call.clone()),
+            _ => return Vec::new(),
+        };
+        vec![Act::Do(Order::Ask(command)), Act::Back]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verbatim_core::ipc::Event;
+
+    use super::*;
+    use crate::{
+        Next, PageName, Screen, Shape, Time,
+        fake::{FakeCalendar, FakeStage},
+    };
+
+    fn phrase(call: &str, text: &str) -> Phrase {
+        Phrase { call: call.to_owned(), text: text.to_owned() }
+    }
+
+    fn data(phrases: Vec<Phrase>) -> Data {
+        let mut data = Data::new(Box::new(FakeCalendar));
+        data.apply(&Event::Phrases(phrases));
+        data
+    }
+
+    #[test]
+    fn phrases_are_listed_below_the_words() {
+        let insets = [24.0, 0.0, 16.0, 0.0];
+        let shape =
+            Shape { width: 360.0, height: 800.0, density: 1.0, insets, typing: false, dark: false, reduced: true };
+        let (mut screen, mut stage) = (Screen::new(Box::new(FakeCalendar), shape), FakeStage::new());
+        let long = format!("첫 줄\n\n둘째 줄 {}", "긴 글 ".repeat(40));
+        screen.apply(Event::Phrases(vec![phrase("인사", &long), phrase("계좌", "1")]), Time::ZERO);
+        screen.go(Act::Open(PageName::Dictionary), Time::ZERO);
+        assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
+        let nodes: Vec<_> = screen.nodes()[3..7].iter().map(|placed| &placed.node).collect();
+        let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["자주 쓰는 글", "자주 쓰는 글 넣기", "인사", "계좌"]);
+        let shown = nodes[2].value.as_deref().unwrap();
+        assert!(shown.starts_with("첫 줄 둘째 줄 긴 글") && shown.ends_with('…'), "{shown}");
+    }
+
+    #[test]
+    fn a_new_phrase_is_saved_as_it_was_written() {
+        let mut form = PhraseForm::new(None, &data(vec![phrase("계좌", "1")]));
+        assert_eq!((form.title(), form.act("save")), ("자주 쓰는 글 넣기", vec![]));
+        form.typed(CALL, " 집 주소 ");
+        assert_eq!(form.act("save"), []);
+        form.typed(TEXT, "가온로 1\n\n  2층\n");
+        let save = Command::SavePhrase { call: None, phrase: phrase("집 주소", "가온로 1\n\n  2층\n") };
+        assert!(form.act("save") == [Act::Do(Order::Ask(save)), Act::Back]);
+        assert_eq!(form.submitted(CALL), [Act::Focus(TEXT)]);
+        for (call, problem) in [("집", Problem::Short), ("계 좌.", Problem::Taken)] {
+            form.typed(CALL, call);
+            assert_eq!((form.problem, form.act("save")), (Some(problem), vec![]), "{call}");
+        }
+        assert_eq!(form.act("delete"), []);
+    }
+
+    #[test]
+    fn a_short_call_is_told_only_after_the_text_is_written() {
+        let told = |call: &str, text: &str| {
+            let mut form = PhraseForm::new(None, &data(vec![phrase("계좌", "1")]));
+            form.typed(CALL, call);
+            form.typed(TEXT, text);
+            form.problem.filter(|problem| problem.shown(&form.text))
+        };
+        assert_eq!((told("", ""), told("집", ""), told("집 주소", "")), (None, None, None));
+        assert_eq!((told("집", "글"), told("", "글")), (Some(Problem::Short), Some(Problem::Short)));
+        assert_eq!(told("계좌", ""), Some(Problem::Taken));
+    }
+
+    #[test]
+    fn a_known_phrase_can_be_changed_or_removed() {
+        let known = data(vec![phrase("계좌", "1"), phrase("인사", "안녕하세요")]);
+        let mut form = PhraseForm::new(Some("계좌".to_owned()), &known);
+        assert_eq!((form.title(), form.problem), ("자주 쓰는 글 고치기", None));
+        form.typed(TEXT, "2");
+        let save = Command::SavePhrase { call: Some("계좌".to_owned()), phrase: phrase("계좌", "2") };
+        assert!(form.act("save")[0] == Act::Do(Order::Ask(save)));
+        assert_eq!(form.act("delete"), [Act::Do(Order::Ask(Command::DeletePhrase("계좌".to_owned()))), Act::Back]);
+    }
+}

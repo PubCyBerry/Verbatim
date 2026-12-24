@@ -6,6 +6,7 @@ mod gestures;
 pub mod history;
 mod home;
 mod models;
+pub mod phrases;
 mod record;
 mod settings;
 mod tuning;
