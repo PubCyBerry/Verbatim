@@ -1544,15 +1544,22 @@ impl Keyboard {
                 controller().abandon_typing();
             }
         }
-        let read = self.text_before(env, BEFORE).unwrap_or_else(|e| {
+        let skip = |env: &mut JNIEnv, e| {
             error!("Verbatim", "keyboard: {}", describe(env, e));
             None
-        });
+        };
+        let read = self.text_before(env, BEFORE).unwrap_or_else(|e| skip(env, e));
         // 읽지 못했으면 앱이 입력란을 열면서 알려 준 글을 쓴다.
         let told = read.is_none();
         let read = match read {
             None => self.initial_text(env, info)?,
             read => read,
+        };
+        // 앱이 답하지 않으면 또 기다리지 않는다.
+        let rejoins = typing.is_some() && !again && !untouched && !told;
+        let after = match rejoins {
+            true => self.text_near(env, "getTextAfterCursor", BEFORE).unwrap_or_else(|e| skip(env, e)),
+            false => None,
         };
         let edits = typing.and_then(|mut typing| {
             let reading = match &read {
@@ -1564,7 +1571,7 @@ impl Keyboard {
             let next = controller().next_typed();
             let edits = match again || untouched {
                 true => typing.reopen(self.field, reading, next),
-                false => typing.rejoin(self.field, reading, next)?,
+                false => typing.rejoin(self.field, reading, after.as_deref(), next)?,
             };
             if let Some(before) = read.as_deref().filter(|_| untouched && !told && self.stale)
                 && !typing.speaks()
