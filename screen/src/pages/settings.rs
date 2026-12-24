@@ -60,7 +60,7 @@ impl Page for Settings {
                 Row::new(NUMBER_ROW, "숫자 줄").detail("자판의 맨 위에 숫자를 둡니다").switch(settings.number_row),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
                 Row::new(DROP_STOP, "끝 마침표 빼기")
-                    .detail("대화 앱에서 마지막 마침표를 뺍니다")
+                    .detail("말한 글의 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
             ];
             if state.learned {

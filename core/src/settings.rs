@@ -51,7 +51,7 @@ pub struct Settings {
     pub keep: Keep,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
-    /// 대화 앱에 말한 글의 마지막 마침표를 넣지 않을지 여부.
+    /// 음성 키보드로 말한 글의 마지막 마침표를 넣지 않을지 여부. 0.8.0까지는 켜져 있어도 대화 앱에서만 뺐다.
     pub drop_stop: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
     #[serde(deserialize_with = "writer_or_default")]

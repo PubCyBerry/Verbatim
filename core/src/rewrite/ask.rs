@@ -153,7 +153,7 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
 }
 
 impl Ask {
-    /// 대화 앱이라 고칠 글의 뒤에 넣지 않은 마침표가 있다. 그것이 없으면 말한 것이 물음으로 바뀌었는지 알 수 없다.
+    /// 고칠 글의 뒤에 넣지 않은 마침표가 있다. 그것이 없으면 말한 것이 물음으로 바뀌었는지 알 수 없다.
     pub fn with_stop(self, stop: Option<char>) -> Self {
         Self { stop, ..self }
     }
@@ -403,7 +403,7 @@ fn linked<'a>(before: &'a [Turn], target: &str) -> &'a [Turn] {
     &before[from..]
 }
 
-/// 고칠 글의 끝에 없던 마침표를 뺀 것. 대화 앱의 글은 마침표로 끝나지 않는다. 지시가 부호를 말했으면 그대로 둔다.
+/// 고칠 글의 끝에 없던 마침표를 뺀 것. 끝 마침표를 빼는 입력란의 글은 마침표로 끝나지 않는다. 지시가 부호를 말했으면 그대로 둔다.
 fn unstopped<'a>(answer: &'a str, source: &str, said: &str) -> &'a str {
     let asked = ["마침표", "부호", "온점"].iter().any(|word| said.contains(word));
     let bare = source.ends_with(char::is_alphanumeric);
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn what_joins_the_text_to_the_one_before_it_stays() {
         for (target, given, answer, result) in [
-            // 대화 앱에서 이어 말한 글은 앞 문장의 마침표로 시작한다.
+            // 끝 마침표를 빼는 입력란에서 이어 말한 글은 앞 문장의 마침표로 시작한다.
             (". 내일 봐요", "내일 봐요", "내일 뵙겠습니다.", ". 내일 뵙겠습니다"),
             ("\n둘째, 우유", "둘째, 우유", "둘째, 우유입니다.", "\n둘째, 우유입니다"),
             (".\n내일 봐요 \n", "내일 봐요", "내일 뵙겠습니다", ".\n내일 뵙겠습니다 \n"),

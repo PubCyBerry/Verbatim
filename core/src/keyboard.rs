@@ -83,26 +83,8 @@ pub struct Field {
     /// 여러 줄을 적을 수 있는지 여부.
     pub lines: bool,
     pub style: Style,
-    /// 글의 마지막 마침표를 넣지 않을 대화 앱인지 여부.
-    pub chat: bool,
-}
-
-/// 대화 앱의 패키지. 입력란의 종류(`inputType`)는 앱마다 다르게 채워, 대화하는 칸인지 알 수 없다.
-const CHATS: [&str; 9] = [
-    "com.kakao.talk",
-    "com.samsung.android.messaging",
-    "com.google.android.apps.messaging",
-    "jp.naver.line.android",
-    "org.telegram.messenger",
-    "com.whatsapp",
-    "com.discord",
-    "com.Slack",
-    "com.instagram.android",
-];
-
-/// `package`가 대화 앱인지 여부.
-pub fn is_chat(package: &str) -> bool {
-    CHATS.contains(&package)
+    /// 글의 마지막 마침표를 넣지 않을지 여부. 이어서 말하면 그때 넣는다.
+    pub drops_stop: bool,
 }
 
 impl Field {
@@ -148,7 +130,7 @@ impl Field {
             phrase: password || short,
             lines,
             style,
-            chat: false,
+            drops_stop: false,
         }
     }
 }
@@ -287,8 +269,8 @@ pub struct Typing {
     /// 글 다듬기가 목록으로 나눌 수 있는 입력란인지 여부.
     lines: bool,
     style: Style,
-    chat: bool,
-    /// 대화 앱이라 넣지 않은 끝 마침표. 이어서 말하면 그 앞에 넣는다.
+    drops_stop: bool,
+    /// 넣지 않은 끝 마침표. 이어서 말하면 그 앞에 넣는다.
     held: Option<char>,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
@@ -347,9 +329,9 @@ impl Typing {
     pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
         let around = around.into();
         let origin = around.before.chars().last();
-        let Field { phrase, lines, style, chat, .. } = field;
+        let Field { phrase, lines, style, drops_stop, .. } = field;
         let lines = lines && !phrase;
-        Self { around, origin, phrase, lines, style, chat, last: Some(first - 1), ..Self::default() }
+        Self { around, origin, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
     }
 
     /// 앞의 받아쓰기에서 넣지 않은 끝 마침표를 이어받는다. `held`는 앞의 [`Self::held`]다.
@@ -377,7 +359,7 @@ impl Typing {
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-        (self.style, self.chat) = (field.style, field.chat);
+        (self.style, self.drops_stop) = (field.style, field.drops_stop);
         let composed = self.composed.clone();
         let (typed, origin) = (self.typed.clone(), self.origin);
         let shown = format!("{typed}{composed}");
@@ -430,7 +412,7 @@ impl Typing {
             })?;
             let (known, composed) = (typed.len(), composed.clone());
             (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-            (self.style, self.chat, self.loose) = (field.style, field.chat, false);
+            (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
             // 손으로 조합하던 글도 확정한다. 그 글은 아래에서 함께 넣는다.
             self.finish_hand();
             let edits = [
@@ -457,9 +439,9 @@ impl Typing {
         self.last == Some(i32::MAX)
     }
 
-    /// 고친 글 `text`에서 대화 앱이라 넣지 않을 끝 마침표를 뺀 글과, 그 뒤에 넣지 않은 마침표.
+    /// 고친 글 `text`에서 넣지 않을 끝 마침표를 뺀 글과, 그 뒤에 넣지 않은 마침표.
     pub fn trimmed<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
-        let stop = final_stop(text).filter(|_| self.chat && self.around.after.trim().is_empty());
+        let stop = final_stop(text).filter(|_| self.drops_stop && self.around.after.trim().is_empty());
         match stop {
             Some(stop) => (&text[..text.len() - stop.len_utf8()], Some(stop)),
             // 끝의 글이 없어졌으면 그 뒤에 넣지 않은 마침표도 없다.
@@ -777,7 +759,7 @@ impl Typing {
         }
         let mut text = format!("{lead}{fitted}");
         // 뒤에 글이 있으면 글의 마지막 마침표가 아니다.
-        let stop = if self.chat && around.after.trim().is_empty() { final_stop(&text) } else { None };
+        let stop = if self.drops_stop && around.after.trim().is_empty() { final_stop(&text) } else { None };
         text.truncate(text.len() - stop.map_or(0, char::len_utf8));
         (text, stop)
     }
@@ -803,7 +785,7 @@ mod tests {
     use SegmentState::{Done, Empty, Listening, Queued};
 
     const SENTENCE: Field =
-        Field { secret: false, password: false, phrase: false, lines: true, style: Style::Prose, chat: false };
+        Field { secret: false, password: false, phrase: false, lines: true, style: Style::Prose, drops_stop: false };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
@@ -980,9 +962,9 @@ mod tests {
         // 지시로 한 말은 넣지 않는다.
         typing.end();
         assert_eq!(typing.update(&segment(2, Done, "네를 아니요로 바꿔.")), []);
-        // 대화 앱에서 넣지 않은 마침표는 고친 글의 뒤에도 이어진다. 글을 모두 뺐으면 없어진다.
+        // 넣지 않은 마침표는 고친 글의 뒤에도 이어진다. 글을 모두 뺐으면 없어진다.
         for (text, next) in [("금요일에 봐요", ". 좋아요"), ("", "좋아요")] {
-            let mut typing = Typing::new("", CHAT, 0);
+            let mut typing = Typing::new("", BARE, 0);
             typing.update(&segment(0, Done, "목요일에 봐요."));
             let (text, held) = typing.trimmed(text);
             typing.rewrite(text, held);
@@ -991,8 +973,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_chat_ends_without_a_full_stop() {
-        let mut typing = Typing::new("", CHAT, 0);
+    fn a_fixed_text_ends_without_a_full_stop() {
+        let mut typing = Typing::new("", BARE, 0);
         typing.update(&segment(0, Done, "오늘 못 가요."));
         typing.update(&segment(1, Done, "내일 봐요."));
         let (typed, before) = (typing.typed().to_owned(), typing.unsaid());
@@ -1006,7 +988,7 @@ mod tests {
         typing.end();
         assert!(typing.has_ended());
         assert_eq!((typing.left("네"), typing.left("네."), typing.left("")), (Some('.'), None, None));
-        // 대화 앱이 아니면 그대로 둔다.
+        // 설정을 껐으면 그대로 둔다.
         assert_eq!(Typing::new("", SENTENCE, 0).trimmed("네."), ("네.", None));
     }
 
@@ -1523,13 +1505,13 @@ mod tests {
         }
     }
 
-    const CHAT: Field = Field { chat: true, ..SENTENCE };
+    const BARE: Field = Field { drops_stop: true, ..SENTENCE };
 
-    /// `|`가 커서인 대화 앱의 글에 차례로 말한 결과. 중간 결과도 거친다.
-    fn chat(field: &str, said: &[&str]) -> String {
+    /// `|`가 커서인 글에, 끝 마침표를 빼면서 차례로 말한 결과. 중간 결과도 거친다.
+    fn bare(field: &str, said: &[&str]) -> String {
         let (before, after) = field.split_once('|').unwrap();
         let around = Around::new(before.to_owned(), after.to_owned());
-        let mut typing = Typing::new(around, CHAT, 0);
+        let mut typing = Typing::new(around, BARE, 0);
         let mut field = (before.to_owned(), None);
         for (id, text) in said.iter().enumerate() {
             let id = id as i32;
@@ -1540,38 +1522,37 @@ mod tests {
     }
 
     #[test]
-    fn a_message_does_not_end_with_a_full_stop() {
-        assert_eq!(chat("|", &["오늘 못 가요."]), "오늘 못 가요");
-        assert_eq!(chat("|", &["오늘 못 가요.", "내일 봐요."]), "오늘 못 가요. 내일 봐요");
-        assert_eq!(chat("|", &["하나.", "둘.", "셋."]), "하나. 둘. 셋");
-        assert_eq!(chat("|", &["오늘 가요. 내일도 가요."]), "오늘 가요. 내일도 가요");
-        assert_eq!(chat("네.|", &["좋아요."]), "네. 좋아요");
-        assert_eq!(chat("|", &["行きます。", "明日。"]), "行きます。明日");
+    fn a_text_does_not_end_with_a_full_stop() {
+        assert_eq!(bare("|", &["오늘 못 가요."]), "오늘 못 가요");
+        assert_eq!(bare("|", &["오늘 못 가요.", "내일 봐요."]), "오늘 못 가요. 내일 봐요");
+        assert_eq!(bare("|", &["하나.", "둘.", "셋."]), "하나. 둘. 셋");
+        assert_eq!(bare("|", &["오늘 가요. 내일도 가요."]), "오늘 가요. 내일도 가요");
+        assert_eq!(bare("네.|", &["좋아요."]), "네. 좋아요");
+        assert_eq!(bare("|", &["行きます。", "明日。"]), "行きます。明日");
         // 마침표가 아닌 것과, 말의 일부인 마침표는 그대로 둔다.
         for text in ["갈까요?", "좋아요!", "음...", "At 5 p.m."] {
-            assert_eq!(chat("|", &[text]), text);
+            assert_eq!(bare("|", &[text]), text);
         }
-        assert_eq!(chat("|", &["갈까요?", "네."]), "갈까요? 네");
+        assert_eq!(bare("|", &["갈까요?", "네."]), "갈까요? 네");
         // 뒤에 글이 있으면 글의 마지막이 아니다.
-        assert_eq!(chat("|내일 봐요", &["오늘 못 가요."]), "오늘 못 가요. 내일 봐요");
-        assert_eq!(chat("|\n", &["오늘 못 가요."]), "오늘 못 가요\n");
+        assert_eq!(bare("|내일 봐요", &["오늘 못 가요."]), "오늘 못 가요. 내일 봐요");
+        assert_eq!(bare("|\n", &["오늘 못 가요."]), "오늘 못 가요\n");
         // 목록 뒤에 이어 말한 글은 마침표를 빼도 새 줄에서 시작한다.
         assert_eq!(
-            chat("|", &["할 일은 둘이야.\n1. 청소\n2. 빨래", "내일 봐요."]),
+            bare("|", &["할 일은 둘이야.\n1. 청소\n2. 빨래", "내일 봐요."]),
             "할 일은 둘이야.\n1. 청소\n2. 빨래\n내일 봐요"
         );
-        // 다른 앱에서는 마침표를 넣는다.
+        // 설정을 껐으면 마침표를 넣는다.
         let mut typing = Typing::new(None, SENTENCE, 0);
         assert_eq!(typing.update(&segment(0, Done, "오늘 못 가요.")), [commit("오늘 못 가요.")]);
         assert!(!typing.holds());
-        assert!(is_chat("com.kakao.talk") && !is_chat("com.google.android.gm"));
     }
 
     #[test]
     fn a_held_full_stop_goes_only_where_it_was_left_out() {
         let said = |id, text: &str| segment(id, Done, text);
         let start = || {
-            let mut typing = Typing::new(None, CHAT, 0);
+            let mut typing = Typing::new(None, BARE, 0);
             typing.update(&said(0, "오늘 못 가요."));
             typing
         };
@@ -1586,7 +1567,7 @@ mod tests {
             assert_eq!(typing.hand(mark, true), [commit(mark)]);
             assert_eq!(typing.update(&said(1, "네.")), [commit(next)], "{mark}");
         }
-        let mut typing = Typing::new(None, CHAT, 0);
+        let mut typing = Typing::new(None, BARE, 0);
         typing.update(&segment(0, Queued, "오늘 못 가요"));
         typing.hand("ㅋㅋ", true);
         assert_eq!(typing.update(&said(0, "오늘 못 가요.")), [commit("오늘 못 가요"), commit("ㅋㅋ")]);
@@ -1601,15 +1582,15 @@ mod tests {
         assert_eq!(typing.update(&said(1, "네.")), [commit("네")]);
         for reading in [Reading::Text(""), Reading::Text("다른 글"), Reading::Failed] {
             let mut typing = start();
-            typing.reopen(CHAT, reading, 1);
+            typing.reopen(BARE, reading, 1);
             assert!(!typing.holds(), "{reading:?}");
         }
         let mut typing = start();
-        typing.reopen(CHAT, Reading::Text("오늘 못 가요"), 1);
+        typing.reopen(BARE, Reading::Text("오늘 못 가요"), 1);
         assert_eq!(typing.update(&said(1, "네.")), [commit(". 네")]);
         // 마이크를 다시 눌러 이어 말해도 마침표를 넣고, 지우면 다시 말한 것만 없어진다.
         let before = "오늘 못 가요";
-        let mut again = Typing::new(before, CHAT, 5).resume(start().held(before));
+        let mut again = Typing::new(before, BARE, 5).resume(start().held(before));
         assert_eq!(again.update(&said(5, "내일 봐요.")), [commit(". 내일 봐요")]);
         assert_eq!(again.retract(), [Edit::Remove(". 내일 봐요".to_owned())]);
     }
