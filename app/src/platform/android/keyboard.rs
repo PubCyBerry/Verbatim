@@ -648,7 +648,7 @@ impl Keyboard {
         let Some(before) = before else { return Ok(self.tail.get().into()) };
         let after = self.text_near(env, "getTextAfterCursor", AFTER)?;
         self.completion = Completion::at(after.as_deref());
-        Ok(self.listing.read(&self.site, Around::new(before, after.unwrap_or_default())))
+        Ok(self.listing.read(&self.site, before, after.unwrap_or_default()))
     }
 
     fn put(&self, env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use super::{BEFORE, Site, Typing};
+use super::{BEFORE, Site, Typing, one_break};
 
 /// 기억하는 입력란의 수. 메모를 적다가 대화 앱에서 답하고 돌아오는 정도면 된다.
 pub(super) const SITES: usize = 4;
@@ -31,7 +31,8 @@ impl Leaving {
     /// `typing`으로 받아쓰던 `site`를 떠난다. 비밀번호처럼 글을 남기면 안 되는 칸은 기억하지 않는다.
     pub fn leave(&mut self, site: &Site, typing: &Typing) {
         self.left.retain(|left| left.site != *site);
-        let before = tail(&typing.around.before);
+        let before = one_break(&typing.around.before);
+        let before = tail(&before);
         if let Some(stop) = typing.held.filter(|_| !site.secret && !before.is_empty()) {
             self.left.truncate(SITES - 1);
             self.left.push_front(Left { site: site.clone(), before: before.to_owned(), stop });
@@ -41,7 +42,7 @@ impl Leaving {
     /// `site`로 돌아와 커서 앞의 글이 `before`일 때, 이어서 말한 글의 앞에 넣을 마침표.
     pub fn held(&self, site: &Site, before: &str) -> Option<char> {
         let left = self.left.iter().find(|left| left.site == *site)?;
-        (left.before == tail(before)).then_some(left.stop)
+        (left.before == tail(&one_break(before))).then_some(left.stop)
     }
 }
 

@@ -318,6 +318,39 @@ impl Swap {
     /// 직전에 읽어서 본다.
     pub fn put<P: Paper>(&self, paper: &mut P) -> Result<Put, P::Error> {
         let Some(before) = paper.seen()? else { return Ok(Put::Unanswered) };
+        match self.as_read(&before) {
+            Some(swap) => swap.put_on(paper, before),
+            None => self.put_on(paper, before),
+        }
+    }
+
+    /// `from`이 줄바꿈의 수만 다르게 읽히면 읽은 모양으로 맞춘 것. 줄마다 문단으로 나누는 웹의 편집기는 줄바꿈 하나를 둘로 읽어 준다.
+    fn as_read(&self, seen: &Seen) -> Option<Self> {
+        let Range { start, end } = seen.selected;
+        if self.place != Place::Behind || start != end || self.locate(seen).is_some() {
+            return None;
+        }
+        let head = String::from_utf16_lossy(&seen.text[..start]);
+        let from = ending(&head, &self.from).filter(|from| *from != self.from)?;
+        // 줄의 수가 그대로면 줄마다 따로 바꾸게, 새 글의 줄바꿈도 읽은 만큼 둔다.
+        let breaks = |text: &str| -> Vec<String> {
+            text.split(|c| c != '\n').filter(|run| !run.is_empty()).map(str::to_owned).collect()
+        };
+        let lines: Vec<&str> = self.to.split('\n').filter(|line| !line.is_empty()).collect();
+        let (read, wanted) = (breaks(from), breaks(&self.to));
+        let to = if read.len() == wanted.len() && lines.len() == read.len() + usize::from(!self.to.starts_with('\n')) {
+            let lead = self.to.starts_with('\n');
+            let mut runs = read.into_iter();
+            let first = if lead { runs.next().unwrap_or_default() } else { String::new() };
+            lines.into_iter().fold(first, |text, line| text + line + &runs.next().unwrap_or_default())
+        } else {
+            self.to.clone()
+        };
+        Some(Self { from: from.to_owned(), to, ..self.clone() })
+    }
+
+    /// 읽은 입력란 `before`에서 바꾼다.
+    fn put_on<P: Paper>(&self, paper: &mut P, before: Seen) -> Result<Put, P::Error> {
         let Some(start) = self.locate(&before) else { return Ok(Put::Moved) };
         let end = |text: &str| before.at(start + units(text));
         let mut expected = before.clone();

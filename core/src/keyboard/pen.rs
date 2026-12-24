@@ -119,6 +119,11 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// 커서 앞에 `text`가 있는지 보려고 읽는 길이. 줄바꿈 하나를 둘로 읽어 주는 편집기가 있다.
+fn span(text: &str) -> usize {
+    units(text) + text.matches('\n').count()
+}
+
 impl Pen {
     /// 입력란이 열렸다. `typing`은 이어 갈 글이다.
     pub fn open(&mut self, typing: Option<&mut Typing>) {
@@ -163,9 +168,9 @@ impl Pen {
     ///
     /// 쓴 글을 다르게 보여 주거나 커서를 글의 끝에 두지 않는 앱에서는, 쓴 직후의 모습과 같으면 옮기지 않은 것이다.
     pub fn stays<L: Line>(&mut self, line: &mut L, composed: &str) -> Result<bool, L::Error> {
-        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(units(composed));
+        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(span(composed));
         let Some(before) = self.read(line, length)? else { return Ok(true) };
-        Ok(before.ends_with(composed) || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before))
+        Ok(ending(&before, composed).is_some() || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before))
     }
 
     /// 줄바꿈이 든 글 `text`를 확정했으면 커서를 그 끝에 둔다.
@@ -214,9 +219,9 @@ impl Pen {
         if typing.composed().is_empty() {
             return Ok(Grip::Held);
         }
-        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(units(typing.composed()));
+        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(span(typing.composed()));
         let Some(before) = self.read(line, length)? else { return Ok(Grip::Unread) };
-        if before.ends_with(typing.composed()) || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before) {
+        if ending(&before, typing.composed()).is_some() || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before) {
             if self.bare || !self.plain.is_empty() {
                 // 앱이 밑줄만 없앴다. 그대로 있는 것을 읽었으므로 지우고 새로 넣을 수 있다.
                 typing.loosen();
@@ -286,14 +291,17 @@ impl Pen {
                     self.plain.clear();
                 }
                 Edit::Remove(text) => {
-                    if self.read(line, units(&text))?.as_ref() == Some(&text) {
-                        line.delete(units(&text))?;
+                    // 새 줄에서 시작한 글은 그 줄바꿈까지 지운다. 줄바꿈을 둘로 읽어 주는 편집기가 있다.
+                    let before = self.read(line, span(&text))?;
+                    if let Some(there) = before.as_deref().and_then(|before| ending(before, &text)) {
+                        line.delete(units(there))?;
                     }
                 }
                 Edit::Retake(text) => {
                     self.plain.clear();
                     self.above.clear();
-                    let read = match held.as_ref().filter(|before| before.ends_with(&text)) {
+                    // 줄바꿈을 둘로 읽어 주는 편집기에서는 글의 길이만큼 읽은 것으로 지울 길이를 알 수 없다.
+                    let read = match held.as_ref().filter(|before| !text.contains('\n') && before.ends_with(&text)) {
                         Some(before) => Some(before.clone()),
                         // 줄바꿈이 든 글은 커서가 그 끝에 없을 수 있다. 밑줄을 없애야 옮길 수 있다.
                         None if text.contains('\n') => {

@@ -10,7 +10,7 @@ use super::{
     arranging::Room,
     listing::Listing,
     pen::{Grip, Line, Pen, Written},
-    spacing::Around,
+    spacing::{Around, LIST},
     swap::{Left, Paper, Place, Put, Seen, Swap, reach_end, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
@@ -43,6 +43,15 @@ struct Told {
     at: u64,
 }
 
+thread_local! {
+    /// 앱이 넣은 목록의 뒤에서 네 낱말이 넘게 말하는지 여부와, 그 목록. 검토한 시험만 켠다.
+    static AFTER_LIST: std::cell::Cell<Option<&str>> = const { std::cell::Cell::new(None) };
+}
+
+/// 앱이 넣은 목록.
+const PUT_LIST: &str = "할 일\n- 보고서\n- 장 보기";
+const PUT_NUMBERS: &str = "할 일\n1. 보고서\n2. 장 보기";
+
 struct Input {
     app: App,
     text: Vec<char>,
@@ -74,6 +83,10 @@ struct Input {
     broke: bool,
     /// 키보드가 마지막으로 넣은 글자. 읽지 못할 때 앞의 글로 본다.
     tail: Option<char>,
+    /// 받는 가장 긴 글(글자). 넘치면 `InputFilter.LengthFilter`처럼 넣는 글의 뒤를 자른다.
+    limit: usize,
+    /// 커서의 앞뒤로 이만큼만 알려 준다(글자).
+    window: usize,
 }
 
 impl Input {
@@ -99,6 +112,8 @@ impl Input {
             snapped: false,
             broke: false,
             tail: before.chars().last().filter(|_| app != App::Blind),
+            limit: usize::MAX,
+            window: usize::MAX,
         }
     }
 
@@ -110,9 +125,9 @@ impl Input {
         done(self.before(BEFORE))
     }
 
-    fn around(&mut self) -> Around {
-        match self.near() {
-            Some(before) => Around::new(before, self.after()),
+    fn around(&mut self, listing: &Listing) -> Around {
+        match done(self.before(LIST)) {
+            Some(before) => listing.read(&Site::default(), before, self.after()),
             None => self.tail.into(),
         }
     }
@@ -129,7 +144,9 @@ impl Input {
     /// `range`를 `text`로 바꾸고 커서를 그 뒤에 둔다.
     fn replace(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
         let shorter = text.chars().count();
-        let new: Vec<char> = self.app.shows(text).chars().collect();
+        let mut new: Vec<char> = self.app.shows(text).chars().collect();
+        new.truncate(self.limit.saturating_sub(self.text.len() - range.len()));
+        let shorter = shorter.min(new.len());
         let put = range.start..range.start + new.len();
         self.reopens |= self.app == App::Restless && self.text[range.clone()] != new[..];
         self.text.splice(range, new);
@@ -238,9 +255,10 @@ impl Line for Input {
     }
 
     fn before(&mut self, units: usize) -> Result<Option<String>, Infallible> {
-        // 시험의 글자는 모두 UTF-16 단위 하나다.
         self.now += self.slow;
-        let from = self.cursor.saturating_sub(units);
+        let mut left = units;
+        let fits = |c: &&char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
+        let from = self.cursor - self.text[..self.cursor].iter().rev().take_while(fits).count();
         let answers = self.app != App::Blind && !self.cut && self.now >= self.silent;
         Ok(answers.then(|| self.text[from..self.cursor].iter().collect()))
     }
@@ -274,7 +292,10 @@ impl Paper for Input {
         self.now += self.slow;
         let answers = self.app != App::Blind && !self.cut && !self.snapped && self.now >= self.silent;
         let Range { start, end } = self.chosen.clone().unwrap_or(self.cursor..self.cursor);
-        Ok(answers.then(|| Seen::new(&self.text(), 0, start as i32, end as i32)).flatten())
+        let from = start.saturating_sub(self.window);
+        let to = end.saturating_add(self.window).min(self.text.len());
+        let text: String = self.text[from..to].iter().collect();
+        Ok(answers.then(|| Seen::new(&text, from as i32, (start - from) as i32, (end - from) as i32)).flatten())
     }
 
     fn select(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
@@ -367,7 +388,12 @@ struct Keyboard {
 impl Keyboard {
     fn new(app: App, field: Field, tidies: bool, around: (&str, &str)) -> Self {
         let mut input = Input::new(app, around);
-        let around = input.around();
+        let field = Field { web: field.web || app == App::Paragraphs, ..field };
+        let mut listing = Listing::default();
+        if [PUT_LIST, PUT_NUMBERS].contains(&around.0) {
+            listing.put(&Site::default(), &input.text());
+        }
+        let around = input.around(&listing);
         Self {
             // 읽을 수 없는 칸에서는 넣기 전에 확인하지 못하므로 다듬지 않는다.
             typing: Typing::new(around, field, 0).tidy(tidies && app != App::Blind),
@@ -396,7 +422,7 @@ impl Keyboard {
             puts: 0,
             arranged: 0,
             before: None,
-            listing: Listing::default(),
+            listing,
             broken: None,
         }
     }
@@ -412,7 +438,8 @@ impl Keyboard {
         let speaking = self.listening && !self.unheard.is_empty();
         let ends = !self.listening && self.pending.is_empty();
         self.ended = self.ended.filter(|_| ends).or(ends.then_some(self.input.now));
-        let end = ends.then_some(Room { lines: self.field.breaks() && !self.refused });
+        // 커서가 말한 글의 뒤에 없으면 정리하지 않는다.
+        let end = (ends && !self.stale).then_some(Room { lines: self.field.breaks() && !self.refused });
         let ear = Ear { listening: self.listening, speaking, partials: self.partials, end };
         let (typing, now) = (&mut self.typing, self.input.now);
         let tidied = done(self.pen.tidy(&mut self.input, typing, &mut self.tidying, ear, now));
@@ -659,8 +686,8 @@ impl Keyboard {
             if told.composed == Some(told.cursor) || done(self.pen.stays(&mut self.input, &composed)) {
                 return;
             }
-            self.typing.settle();
-            self.input.end();
+            // 앱의 `select`와 같다.
+            done(self.pen.leave(&mut self.input, &mut self.typing));
             self.stale = true;
         }
         self.make_sure();
@@ -743,8 +770,7 @@ impl Keyboard {
     }
 
     fn around(&mut self) -> Around {
-        let around = self.input.around();
-        self.listing.read(&Site::default(), around)
+        self.input.around(&self.listing)
     }
 
     fn finish_hand(&mut self) {
@@ -775,7 +801,7 @@ impl Keyboard {
         }
         if new && silent && !self.composing.is_empty() {
             if !self.typing.speaks() {
-                let mut around = self.input.around();
+                let mut around = self.input.around(&self.listing);
                 let rest = around.before.strip_suffix(self.composing.as_str()).unwrap_or_default().len();
                 around.before.truncate(rest);
                 self.typing.adopt(&self.composing, around);
@@ -937,7 +963,10 @@ impl Said {
 
     /// 전사한 글. 둘에 하나는 언어 모델이 뺄 말로 시작한다.
     fn heard(&self) -> String {
-        format!("{}{}.", if self.id % 2 == 0 { "음, " } else { "" }, self.whole())
+        let more = if AFTER_LIST.get().is_some() && self.id % 3 > 0 { " 가가 거거 고고" } else { "" };
+        // 번호 목록의 뒤에서는 다음 항목부터 말한다.
+        let order = if AFTER_LIST.get() == Some(PUT_NUMBERS) && self.id == 0 { "셋째, " } else { "" };
+        format!("{order}{}{}{more}.", if self.id % 2 == 0 { "음, " } else { "" }, self.whole())
     }
 }
 
@@ -1005,13 +1034,21 @@ fn only_the_soft_part_changed(before: &Input, after: &Input) -> bool {
         after.text.len() >= head.len() + tail.len() && after.text.starts_with(head) && after.text.ends_with(tail)
     };
     let at_cursor = kept(before.cursor..before.cursor);
-    at_cursor || [&before.underlined, &before.loose].into_iter().flatten().any(|range| kept(range.clone()))
+    // 문단으로 나누는 편집기에서는 마지막 줄에만 밑줄을 두므로, 그 앞의 줄바꿈도 아직 확정하지 않은 것이다.
+    let head = |start: usize| match before.app {
+        App::Paragraphs => before.text[..start].iter().rposition(|c| *c != '\n').map_or(0, |at| at + 1),
+        _ => start,
+    };
+    let soft = |range: &Range<usize>| kept(range.clone()) || kept(head(range.start)..range.end);
+    at_cursor || [&before.underlined, &before.loose].into_iter().flatten().any(soft)
 }
 
 fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
     let mut dice = Dice(seed);
     let around = [("", ""), ("", ""), (BEHIND, AHEAD), (BEHIND, "\n뒷말"), ("앞말", ""), ("앞말\n", AHEAD)]
         [dice.pick(6) as usize];
+    let around = AFTER_LIST.get().map_or(around, |list| (list, ["", "\n뒤의 글"][dice.pick(2) as usize]));
+    let shown = [app.shows(around.0), app.shows(around.1)];
     let mut keyboard = Keyboard::new(app, field, true, around);
     keyboard.partials = !seed.is_multiple_of(4);
     keyboard.input.rejects = seed % 7 == 3;
@@ -1404,8 +1441,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
         if disturbs {
             touched = true;
         }
-        if !touched && [around.0, around.1].iter().any(|part| all.matches(part.trim()).count() != 1 && !part.is_empty())
-        {
+        if !touched && shown.iter().any(|part| all.matches(part.trim()).count() != 1 && !part.is_empty()) {
             return wrong("the text around is changed".to_owned());
         }
         if let Some(why) = keyboard.broken.take() {
@@ -1493,7 +1529,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             && let Some(back) = keyboard.untidy()
             && !stops(plain.strip_suffix(&app.shows(around.1)).unwrap_or(&plain))
                 .trim_end()
-                .ends_with(stops(&back).trim_end())
+                .ends_with(stops(&app.shows(&back)).trim_end())
         {
             return wrong("untidying gives another text", &back);
         }
@@ -1888,6 +1924,59 @@ fn what_was_not_speech_leaves_no_line_after_a_list() {
             let whole = app.shows(&format!("{LIST}\n우산도 챙겨"));
             assert_eq!(keyboard.input.text().trim_end_matches('.'), whole, "{app:?} {gone}");
         }
+    }
+}
+
+/// 저절로 정리된 목록 뒤에 길게 이어 말하면 그 글만 따로 정리하고, 되돌려도 앞의 목록은 그대로다.
+#[test]
+fn a_long_text_after_a_list_is_arranged_by_itself() {
+    const FIRST: &str = "할 일\n- 보고서\n- 장 보기";
+    // 마이크를 끈 뒤에 글이 오기도 하고, 듣는 동안 먼저 확정되기도 한다.
+    for (app, settled) in [App::Plain, App::Paragraphs].into_iter().flat_map(|app| [(app, false), (app, true)]) {
+        let mut keyboard = Keyboard::new(app, FIELD, true, (FIRST, ""));
+        let first = keyboard.input.text();
+        keyboard.listing.put(&Site::default(), &first);
+        let say = |keyboard: &mut Keyboard, id, text: &str| {
+            keyboard.start();
+            keyboard.next = id + 1;
+            for (state, text) in
+                [(SegmentState::Listening, "내"), (SegmentState::Queued, "내"), (SegmentState::Done, text)]
+            {
+                let language = Some("ko".to_owned());
+                keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                keyboard.tidy();
+                keyboard.wait(300);
+            }
+            if settled {
+                keyboard.wait(3000);
+                assert!(!keyboard.typing.speaks(), "{app:?}");
+            }
+            keyboard.listening = false;
+            keyboard.tidy();
+            keyboard.wait(1000);
+        };
+        // 짧은 말은 목록에 이어 적는다.
+        say(&mut keyboard, 0, "내 우산도.");
+        assert!(keyboard.question.is_none(), "{app:?} {settled}");
+        let short = app.shows(&format!("{FIRST}\n내 우산도"));
+        assert_eq!(keyboard.input.text(), short, "{app:?} {settled}");
+
+        let mut keyboard = Keyboard::new(app, FIELD, true, (FIRST, ""));
+        keyboard.listing.put(&Site::default(), &first);
+        say(&mut keyboard, 0, "내일은 빨래 청소 설거지.");
+        let (number, text) = keyboard.question.clone().unwrap_or_else(|| panic!("{app:?} {settled}: it is asked"));
+        assert_eq!(text, "내일은 빨래 청소 설거지.");
+        keyboard.answer(number, Answer::Tidied("내일:\n- 빨래\n- 청소\n- 설거지".to_owned()));
+        keyboard.wait(300);
+        let second = app.shows(&format!("{FIRST}\n내일:\n- 빨래\n- 청소\n- 설거지"));
+        assert_eq!(keyboard.input.text(), second, "{app:?} {settled}");
+        assert!(keyboard.untidy().is_some(), "{app:?} {settled}");
+        let back = keyboard.input.text();
+        assert_eq!(
+            back.trim_end_matches('.'),
+            app.shows(&format!("{FIRST}\n내일은 빨래 청소 설거지")),
+            "{app:?} {settled}"
+        );
     }
 }
 

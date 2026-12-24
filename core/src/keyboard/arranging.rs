@@ -14,7 +14,7 @@ const LONGEST: usize = 250;
 const MOST_WORDS: usize = 100;
 
 /// 고칠 단서가 없어도 묻는 글의 낱말 수.
-const ENOUGH_WORDS: usize = 4;
+pub(super) const ENOUGH_WORDS: usize = 4;
 
 /// 맺지 않고 끝나도 다 말한 것으로 볼 글의 낱말 수. "… 병에 담아 날짜 꼭 적고", "재료는 … 달걀노른자까지"
 const WHOLE_WORDS: usize = 8;
@@ -34,7 +34,7 @@ pub struct Whole {
     pub language: Option<String>,
     /// 모두 아직 밑줄 친 묶음 하나인지 여부.
     pub single: bool,
-    /// 줄이 이미 나뉘었거나, 앞에 있던 목록을 이어 적은 글인지 여부.
+    /// 줄이 이미 나뉘었거나, 앞에 있던 목록의 다음 항목인지 여부.
     pub listed: bool,
 }
 
