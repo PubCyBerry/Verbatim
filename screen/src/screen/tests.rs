@@ -732,10 +732,13 @@ fn turning_the_screen_makes_every_whole_layer_as_large_as_the_screen() {
         rig.settle();
         let root = &rig.stage.layers[&ROOT.0];
         assert_eq!(root.size, (turned.width, turned.height));
+        let mut whole = 0;
         for mark in &root.marks {
             let Mark::Layer(layer) = mark else { continue };
             assert_eq!(rig.stage.layers[&layer.0].size, root.size, "{layer:?}");
+            whole += 1;
         }
+        assert!(whole > 0, "the screen has no layer");
     }
 }
 
