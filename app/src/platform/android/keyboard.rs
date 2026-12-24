@@ -822,6 +822,10 @@ impl Keyboard {
 
     fn show_copied(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let copied = copied(env, &self.service, &self.accepted)?;
+        if let Some((_, at)) = &copied {
+            // 다른 것을 복사했으면 앞서 찍은 화면의 작은 그림은 더 쓰지 않는다. 이 입력란이 받지 않는 것이면 알 수 없으므로 둔다.
+            screenshots::forget_pictures(Some(*at));
+        }
         let Some((Copied::Image(_), at)) = copied else {
             self.view.set_picture(env, None)?;
             self.scene.set_copied(copied.is_some());

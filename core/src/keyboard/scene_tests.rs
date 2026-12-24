@@ -413,6 +413,11 @@ fn an_asking_notice_opens_the_app_once() {
         assert!(has(&press(&mut scene, Target::Ask, 100, 30), &Order::OpenApp));
         assert!(ask(&scene).is_none() && !scene.is_notifying());
     }
+    // 말하기 시작하면 치운다.
+    let mut scene = open(TEXT, true);
+    scene.ask("사진을 허용해 주세요".to_owned(), 0);
+    scene.set_face(LISTENING, 1000);
+    assert!(!scene.is_notifying());
     // 글자를 치거나 시간이 지나면 치운다. 다른 알림은 누를 수 없다.
     let mut scene = open(TEXT, false);
     scene.ask("사진을 허용해 주세요".to_owned(), 0);
