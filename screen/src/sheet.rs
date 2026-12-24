@@ -127,6 +127,22 @@ fn scrim(room: &Room, alpha: f32) -> Item {
     item
 }
 
+/// 내비게이션 버튼의 자리를 패널의 색으로 덮고 그 위를 흐려, 스크롤하는 글이 버튼과 겹치지 않게 한다. `panel`은 패널의 자리다.
+///
+/// 끝까지 스크롤하면 [`BELOW`]만큼 비므로 마지막 줄은 흐려지지 않는다.
+fn foot(panel: Rect, scrolls: bool, room: &Room) -> Item {
+    let (below, tall, color) = (room.dp(BELOW), room.dp(BELOW) + room.insets[2], room.colors.raised);
+    let look = Look::paint(|painter| {
+        // 화면 키보드가 열려 있으면 버튼은 키보드의 위에 있다.
+        if scrolls && !room.typing {
+            painter.shade(Rect::new(0.0, 0.0, panel.w, below), false, color.fade(0.0), color);
+            painter.fill(Rect::new(0.0, below, panel.w, tall - below), 0.0, color);
+        }
+    });
+    let rect = Rect::new(panel.x, panel.y.max(room.height - panel.h) + panel.h - tall, panel.w, tall);
+    Item { enter: Enter::Slide(0.0, panel.h), ..Item::new(Id::one("foot"), rect, look).pinned() }
+}
+
 impl Page for Panel {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let width = room.width.min(room.dp(WIDEST));
@@ -164,6 +180,7 @@ impl Page for Panel {
         items.push(Item::new(Id::one("title"), rect, look).node(Role::Heading, &*name));
         let below = y + title.height();
         items.extend(body.into_iter().map(|item| Item { rect: item.rect.shifted(x, below), ..item }));
+        items.push(foot(Rect::new(left, top, width, height), content > most, room));
         if let Some(mut selection) = self.body.selection() {
             let spots = selection.blocks.iter_mut().flat_map(|block| &mut block.spots);
             spots.for_each(|spot| spot.rect = spot.rect.shifted(x, below - room.top));
