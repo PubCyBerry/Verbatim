@@ -174,7 +174,6 @@ impl Scene {
         let mut room = Rect { x: strip.x + self.dp(10.0), w: strip.w - self.dp(20.0), ..strip };
         let (text, note, ink) = match caption {
             Caption::Said(text) => (text.clone(), None, self.theme.ink),
-            Caption::Reason(text) => (text.clone(), None, self.theme.ink),
             Caption::Target(text) => {
                 let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 (line, Some(format!("{}자", text.chars().count())), self.theme.ink_2)
@@ -189,9 +188,6 @@ impl Scene {
             let at = (room.x + room.w, room.center().1);
             canvas.text(&note, at, Align::End, self.caption(), self.theme.ink_3);
             room.w -= canvas.width(&note, self.caption()) + self.dp(12.0);
-        }
-        if let Caption::Reason(text) = caption {
-            return self.draw_lines(canvas, text, room, ink);
         }
         let wide = canvas.width(&text, self.label()) > room.w;
         // 고칠 글과 지시는 끝부분이 중요하다.
@@ -232,7 +228,21 @@ impl Scene {
         canvas.round_rect(area, self.radius(), theme.key.fade(fade));
         let kind = Type { size: self.sp(15.0), medium: false };
         let (side, step) = (self.dp(14.0), kind.size * 1.45);
-        let foot = if card.note.is_some() { self.dp(24.0) } else { 0.0 };
+        // 무엇이 바뀌었는지는 까닭의 끝에 있으므로 잘리지 않게 두 줄까지 적는다.
+        let wide = area.w - 2.0 * side;
+        let note = card.note.as_deref().map(|note| {
+            if canvas.width(note, self.caption()) <= wide {
+                return (self.caption(), note, "");
+            }
+            let mut width = |text: &str, size: f32| canvas.width(text, Type { size: self.sp(size), ..self.caption() });
+            let (size, first, rest) = two_lines(note, wide, &mut width);
+            (Type { size: self.sp(size), ..self.caption() }, first, rest)
+        });
+        let foot = match note {
+            None => 0.0,
+            Some((.., "")) => self.dp(24.0),
+            Some((kind, ..)) => self.dp(24.0) + kind.size * 1.3,
+        };
         let room = Rect { x: area.x + side, w: area.w - 2.0 * side, h: area.h - foot, ..area };
         let lines = card.lines(room.w, &mut |text| canvas.width(text, kind));
         let count = (((room.h - self.dp(8.0)) / step) as usize).max(1);
@@ -258,11 +268,14 @@ impl Scene {
                 }
             }
         }
-        if let Some(note) = &card.note {
+        if let Some((kind, first, rest)) = note {
             let y = area.y + area.h - foot / 2.0 - self.dp(2.0);
+            let gap = if rest.is_empty() { 0.0 } else { kind.size * 0.65 };
             let clip = Rect { x: room.x, w: room.w, ..area };
             canvas.clipped(clip, &mut |canvas| {
-                canvas.text(note, (room.x, y), Align::Start, self.caption(), theme.accent.fade(fade));
+                for (text, y) in [(first, y - gap), (rest, y + gap)] {
+                    canvas.text(text, (room.x, y), Align::Start, kind, theme.accent.fade(fade));
+                }
             });
         }
         // 앞이나 뒤에 글이 더 있다.
@@ -272,16 +285,6 @@ impl Scene {
         ];
         for (_, i, x) in more.into_iter().filter(|(more, ..)| *more) {
             canvas.text("…", (x, row(i)), Align::Center, kind, theme.ink_3.fade(fade));
-        }
-        let Some([put, dismiss]) = self.choices() else { return };
-        let buttons = [
-            (put, Icon::Check, Target::Put, theme.ink, theme.on_ink),
-            (dismiss, Icon::Close, Target::Dismiss, theme.fill, theme.ink),
-        ];
-        for (rect, icon, target, back, ink) in buttons {
-            let rect = rect.scaled(mix(1.0, PRESSED, self.touched(target, now)));
-            canvas.round_rect(rect, rect.h / 2.0, back.fade(fade));
-            canvas.icon(icon, rect.center(), self.dp(24.0), ink.fade(fade));
         }
     }
 

@@ -12,10 +12,10 @@ use super::{
 };
 use crate::refine::{
     Rules, refine, value,
-    words::{has_hangul, is_hangul},
+    words::{has_hangul, is_hangul, split_josa},
 };
 
-/// 고친 글을 넣지 않는 까닭.
+/// 고친 글에서 찾은 잘못.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Empty,
@@ -59,32 +59,113 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// 사용자에게 알리는 까닭. 틀릴 수 있는 판단이므로 확인해 달라고 적는다.
+    /// 글을 그대로 둔 까닭. [`Verdict::refused`]일 때 쓴다.
     pub fn text(&self) -> String {
         match self {
-            Self::Empty => "모델이 빈 글을 냈습니다".to_owned(),
-            Self::TooLong => "고친 글이 지나치게 깁니다".to_owned(),
-            Self::Chatter(_) => "글이 아닌 말이 섞인 것 같습니다".to_owned(),
-            Self::Language(word) => format!("원래 글에 없던 글자가 있습니다: {word}"),
-            Self::Value(word) | Self::HalfDay(word) => format!("숫자나 때가 달라졌는지 확인해 주세요: {word}"),
-            Self::Address(word) => format!("주소가 달라졌는지 확인해 주세요: {word}"),
+            Self::Empty => "모델이 빈 글을 내서 그대로 두었습니다".to_owned(),
+            Self::TooLong => "모델의 글이 지나치게 길어 그대로 두었습니다".to_owned(),
+            Self::Language(word) => format!("다른 언어의 글자가 섞여 그대로 두었습니다: {word}"),
+            _ => "글이 아닌 말이 섞여 그대로 두었습니다".to_owned(),
+        }
+    }
+
+    /// 넣은 뒤에 알리는 글. [`Verdict::noted`]일 때 쓴다. 틀릴 수 있는 판단이므로 그럴 수 있다고 적는다.
+    ///
+    /// `source`와 `answer`는 고치기 전과 뒤의 글이다. 값이 바뀌었으면 앞뒤의 값을 함께 적는다.
+    pub fn note(&self, source: &str, answer: &str) -> String {
+        match self {
+            Self::Value(word) | Self::Address(word) => moved(word, source, answer),
+            Self::HalfDay(word) => format!("오전과 오후가 바뀌었을 수 있습니다: {word}"),
             Self::Dropped(word) => format!("빠진 것이 있습니다: {word}"),
             Self::Sentences(1) => "한 문장입니다".to_owned(),
             Self::Sentences(2) => "두 문장입니다".to_owned(),
             Self::Sentences(3) => "세 문장입니다".to_owned(),
             Self::Sentences(count) => format!("{count}문장입니다"),
-            Self::Vanished => "글이 거의 다 빠졌습니다".to_owned(),
+            Self::Vanished | Self::Empty => "글이 거의 다 빠졌습니다".to_owned(),
+            Self::TooLong => "글이 많이 길어졌습니다".to_owned(),
+            Self::Chatter(word) => format!("글이 아닌 말이 섞였을 수 있습니다: {word}"),
             Self::Left(word) => format!("빼라고 한 말이 남아 있습니다: {word}"),
             Self::Emoji => "이모지가 빠졌습니다".to_owned(),
-            Self::Name(word) => format!("이름이 달라졌는지 확인해 주세요: {word}"),
-            Self::Negation => "하지 않는다는 말이 달라졌는지 확인해 주세요".to_owned(),
-            Self::Answered => "글을 고치지 않고 대답한 것 같습니다".to_owned(),
-            Self::Asked => "말한 것이 묻는 말로 바뀐 것 같습니다".to_owned(),
-            Self::Rewritten => "맞춤법이 아닌 말도 바뀐 것 같습니다".to_owned(),
-            Self::Condition => "조건이 빠졌는지 확인해 주세요".to_owned(),
-            Self::Promise(word) => format!("말하지 않은 약속이 생겼는지 확인해 주세요: {word}"),
-            Self::Roles(word) => format!("누가 하는 일인지 달라졌는지 확인해 주세요: {word}"),
+            Self::Language(_) if has_hangul(source) != has_hangul(answer) => "다른 언어로 바뀌었습니다".to_owned(),
+            Self::Language(word) => format!("원래 글에 없던 말이 생겼습니다: {word}"),
+            Self::Name(word) if !answer.contains(word.as_str()) => {
+                format!("이름이 빠졌거나 바뀌었을 수 있습니다: {word}")
+            }
+            Self::Name(word) if !source.contains(word.as_str()) => format!("없던 이름이 생겼을 수 있습니다: {word}"),
+            Self::Name(word) => format!("이름이 달라졌을 수 있습니다: {word}"),
+            Self::Negation => "하지 않는다는 말이 빠졌거나 생겼을 수 있습니다".to_owned(),
+            Self::Answered => "글을 고치지 않고 대답했을 수 있습니다".to_owned(),
+            Self::Asked => "말한 것이 묻는 말로 바뀌었을 수 있습니다".to_owned(),
+            Self::Rewritten => "맞춤법이 아닌 말도 바뀌었을 수 있습니다".to_owned(),
+            Self::Condition => "조건이 빠졌을 수 있습니다".to_owned(),
+            Self::Promise(word) => format!("말하지 않은 약속이 생겼을 수 있습니다: {word}"),
+            Self::Roles(word) => format!("누가 하는 일인지 달라졌을 수 있습니다: {word}"),
         }
+    }
+}
+
+/// 어느 값이 무엇으로 바뀌었는지 적은 글. `word`는 확인이 찾은 값이다. "금액이 바뀌었을 수 있습니다: 3만 원 → 5만 원"
+fn moved(word: &str, source: &str, answer: &str) -> String {
+    let name = |value: &Value| match value {
+        Value::Number { unit, .. } if ["원", "달러", "엔", "유로"].contains(&unit.as_str()) => "금액이",
+        Value::Number { unit, .. } if ["날짜", "일"].contains(&unit.as_str()) => "날짜가",
+        Value::Time { .. } => "시각이",
+        Value::Day(_) => "날이",
+        Value::Address(_) => "주소가",
+        _ => "숫자가",
+    };
+    // "3만 원을"의 조사와 "3만 원이야"의 맺음말과 부호는 값이 아니다.
+    #[rustfmt::skip]
+    const ENDS: [&str; 19] = [
+        "이었습니다", "였습니다", "입니다", "이었어", "였어", "이에요", "예요", "이라서", "라서", "이라고", "라고", "인데요", "인데", "이고", "이면", "이야", "야", "이요", "요",
+    ];
+    let bare = |text: &str| {
+        let text = text.trim_matches(|c: char| ".,!?".contains(c));
+        let text = ENDS.iter().find_map(|end| text.strip_suffix(end)).filter(|rest| !rest.is_empty()).unwrap_or(text);
+        let (stem, _) = split_josa(text);
+        // "50유로"의 "로"는 조사가 아니다.
+        if stem.is_empty() || text.ends_with("유로") { text.to_owned() } else { stem.to_owned() }
+    };
+    // 번역한 글에서는 값의 종류를 견줄 수 없다.
+    if has_hangul(source) != has_hangul(answer) {
+        return format!("숫자가 빠졌거나 바뀌었을 수 있습니다: {word}");
+    }
+    // "올랐습니다"와 "내렸어", "찬성"과 "반대"처럼 값이 아니라 방향이 바뀌었다.
+    let valued = |fact: &Fact| !matches!(fact.value, Value::Trend(_));
+    if !facts(&words(word)).iter().any(valued) {
+        return format!("뜻이 거꾸로 바뀌었을 수 있습니다: {}", word.trim_end_matches(['.', ',', '!', '?']));
+    }
+    // 확인과 똑같이 "4일(수)"를 펴서 읽는다.
+    let plain = |text: &str| weekdays(text).replace(['(', ')'], " ");
+    let (source, answer) = (&plain(source), &plain(answer));
+    let (old, new) = (words(source), words(answer));
+    let (before, after) = (facts(&old), facts(&new));
+    let same = |a: &Fact, b: &Fact| alike(&a.value, &b.value, &before, &after);
+    let gone: Vec<&Fact> = before.iter().filter(|a| !after.iter().any(|b| same(a, b))).collect();
+    let come: Vec<&Fact> = after.iter().filter(|b| !before.iter().any(|a| same(a, b))).collect();
+    let pairs = gone.iter().flat_map(|a| come.iter().map(move |b| (*a, *b)));
+    let mut pairs: Vec<(&Fact, &Fact)> = pairs
+        .filter(|(a, b)| {
+            // "50달러"와 "50유로"는 단위가 달라도 금액이다.
+            kind(&a.value) == kind(&b.value) || [a, b].iter().all(|fact| name(&fact.value) == "금액이")
+        })
+        .collect();
+    // 확인이 찾은 값이 든 짝을 먼저 알린다.
+    pairs.sort_by_key(|(a, b)| a.text != word && b.text != word);
+    if let Some((a, b)) = pairs.first() {
+        if let (Value::Time { minutes: x, .. }, Value::Time { minutes: y, .. }) = (&a.value, &b.value)
+            && x.rem_euclid(720) == y.rem_euclid(720)
+        {
+            return format!("오전과 오후가 바뀌었을 수 있습니다: {}", bare(&a.text));
+        }
+        return format!("{} 바뀌었을 수 있습니다: {} → {}", name(&a.value), bare(&a.text), bare(&b.text));
+    }
+    let find = |list: &[&Fact]| list.iter().find(|fact| fact.text == word).or(list.first()).copied().cloned();
+    match (find(&gone), find(&come)) {
+        (Some(fact), _) => format!("{} 빠졌을 수 있습니다: {}", name(&fact.value), bare(&fact.text)),
+        (None, Some(fact)) => format!("{} 새로 생겼을 수 있습니다: {}", name(&fact.value), bare(&fact.text)),
+        // 값은 모두 있는데 짝이 바뀌었다.
+        _ => format!("숫자나 때가 다른 말에 붙었을 수 있습니다: {}", bare(word)),
     }
 }
 
@@ -96,8 +177,23 @@ pub fn check(order: &str, source: &str, answer: &str, dictionary: &[String]) -> 
 }
 
 impl Refusal {
-    /// 이것이 있으면 넣지 않고 사용자에게 물어야 하는지 여부. 아니면 넣고 알린다.
-    fn blocks(&self) -> bool {
+    /// 답을 글로 볼 수 없는지 여부. 넣어도 사용자가 쓸 수 없으므로 고칠 글을 그대로 둔다.
+    fn spoils(&self, order: &str) -> bool {
+        // 이름의 한자를 적어 달라고 했으면 한자가 있어야 한다.
+        const SCRIPTS: [&str; 7] = ["한자", "가나", "일본", "중국", "일어", "외국어", "원어"];
+        match self {
+            Self::Empty | Self::TooLong | Self::Chatter(_) => true,
+            // 한글을 한자나 가나로 바꿔 깨졌다. 로마자나 우리말로 적은 것은 읽을 수 있다.
+            Self::Language(word) => {
+                let broken = |c: char| c.is_alphabetic() && !c.is_ascii() && !is_hangul(c);
+                word.chars().any(broken) && !SCRIPTS.iter().any(|script| order.contains(script))
+            }
+            _ => false,
+        }
+    }
+
+    /// 틀린 답일 때가 많은 까닭인지 여부. 아니면 좋은 답에서도 자주 나온다. 여러 가지가 있으면 이것을 먼저 알린다.
+    fn is_grave(&self) -> bool {
         match self {
             Self::Empty
             | Self::Vanished
@@ -127,16 +223,23 @@ pub fn faults(order: &str, source: &str, answer: &str, dictionary: &[String]) ->
 /// 확인의 결과를 둘로 나눈 것. 둘 다 있지는 않다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verdict {
-    /// 그대로 넣지 않고 사용자에게 물어야 하는 까닭.
+    /// 답을 글로 볼 수 없어 넣지 않는 까닭.
     pub refused: Option<Refusal>,
-    /// 넣되 사용자에게 알려야 하는 것.
+    /// 넣고 사용자에게 알려야 하는 것.
     pub noted: Option<Refusal>,
 }
 
-/// [`faults`]가 찾은 것이 막을 것인지 알리기만 할 것인지 정한다. 막을 것이 하나라도 있으면 막는다.
+impl Verdict {
+    /// 틀린 답일 때가 많은 까닭. 두 답 가운데 하나를 고르거나 답의 품질을 잴 때 쓴다.
+    pub fn doubt(&self) -> Option<&Refusal> {
+        self.refused.as_ref().or(self.noted.as_ref().filter(|noted| noted.is_grave()))
+    }
+}
+
+/// [`faults`]가 찾은 것 가운데 사용자에게 알릴 것 하나를 고른다. 글로 볼 수 없는 답만 넣지 않는다.
 ///
-/// 모델의 실제 답에서 까닭마다 얼마나 맞았는지 세어 나눴다. 알리기만 하는 것은 좋은 답에서도 자주 나온 까닭이다. 줄이라고 해서
-/// 그 종류의 값이 모두 빠진 것도 알리기만 한다.
+/// 뜻이 바뀐 것 같은 답도 넣는다. 사용자가 고치라고 시켜 결과를 보고 있고, 한 번에 되돌릴 수 있다. 여러 가지를 찾았으면 틀린 답일 때가
+/// 많은 까닭을 먼저 알린다. 어느 것이 그런지는 모델의 실제 답에서 까닭마다 얼마나 맞았는지 세어 나눴다.
 pub fn judge(order: &str, source: &str, answer: &str, dictionary: &[String]) -> Verdict {
     if only_cuts(order, source, answer) {
         return Verdict::default();
@@ -186,10 +289,15 @@ pub fn judge(order: &str, source: &str, answer: &str, dictionary: &[String]) -> 
         Refusal::Asked => told_to_ask(order),
         _ => false,
     };
-    match found.iter().position(|fault| fault.blocks() && !told(fault)) {
-        Some(at) => Verdict { refused: Some(found.swap_remove(at)), noted: None },
-        None => Verdict { refused: None, noted: found.into_iter().next() },
+    if let Some(at) = found.iter().position(|fault| fault.spoils(order)) {
+        return Verdict { refused: Some(found.swap_remove(at)), noted: None };
     }
+    let grave = |fault: &Refusal| fault.is_grave() && !told(fault);
+    // 주소의 글자가 바뀌면 없던 말도 생긴다. 무엇이 바뀌었는지 적을 수 있는 것을 먼저 알린다.
+    let whole = has_hangul(source) != has_hangul(answer);
+    let first = found.iter().position(|fault| grave(fault) && (whole || !matches!(fault, Refusal::Language(_))));
+    let first = first.or_else(|| found.iter().position(grave)).unwrap_or(0);
+    Verdict { refused: None, noted: found.into_iter().nth(first) }
 }
 
 /// 빼라는 지시에 문장을 통째로 빼기만 한 답인지 여부. 남은 문장은 글자까지 같아야 한다.
@@ -2951,21 +3059,104 @@ mod tests {
     }
 
     #[test]
-    fn faults_are_split_into_blocks_and_notes() {
+    fn a_note_says_what_changed_into_what() {
+        let note = |order: &str, source: &str, answer: &str| {
+            let verdict = judge(order, source, answer, &[]);
+            assert_eq!(verdict.refused, None, "{answer}");
+            verdict.noted.map(|noted| noted.note(source, answer))
+        };
+        for (order, source, answer, wanted) in [
+            (
+                "더 공손하게",
+                "회비는 3만 원이야.",
+                "회비는 5만 원입니다.",
+                "금액이 바뀌었을 수 있습니다: 3만 원 → 5만 원",
+            ),
+            ("더 공손하게", "내일 세 시에 봐.", "내일 네 시에 봬요.", "시각이 바뀌었을 수 있습니다: 세 시 → 네 시"),
+            ("더 공손하게", "화요일에 봐.", "수요일에 봬요.", "날이 바뀌었을 수 있습니다: 화요일 → 수요일"),
+            (
+                "더 공손하게",
+                "회비는 3만 원이야. 내일 봐.",
+                "회비가 있습니다. 내일 봬요.",
+                "금액이 빠졌을 수 있습니다: 3만 원",
+            ),
+            ("더 공손하게", "내일 봐.", "내일 세 시에 봬요.", "시각이 새로 생겼을 수 있습니다: 세 시"),
+            (
+                "더 공손하게",
+                "밤 열한 시에 전화할게.",
+                "오전 11시에 전화할게요.",
+                "오전과 오후가 바뀌었을 수 있습니다: 열한 시",
+            ),
+            (
+                "더 공손하게",
+                "택시비는 50달러야.",
+                "택시비는 50유로예요.",
+                "금액이 바뀌었을 수 있습니다: 50달러 → 50유로",
+            ),
+            ("더 공손하게", "3월 4일에 만나자.", "3월 4일(수)에 뵙겠습니다.", "날이 새로 생겼을 수 있습니다: 수요일"),
+            (
+                "더 공손하게",
+                "저는 그 계획에 찬성해요.",
+                "저는 그 계획에 반대합니다.",
+                "뜻이 거꾸로 바뀌었을 수 있습니다: 반대합니다",
+            ),
+            ("더 공손하게", "과장님께 전화해.", "팀장님께 전화해 주세요.", "없던 이름이 생겼을 수 있습니다: 팀장"),
+            ("더 공손하게", "오늘은 못 가.", "오늘은 가겠습니다.", "하지 않는다는 말이 빠졌거나 생겼을 수 있습니다"),
+            ("짧게", "비가 오면 실내로 바꿔요.", "실내로 바꿔요.", "조건이 빠졌을 수 있습니다"),
+        ] {
+            assert_eq!(note(order, source, answer).as_deref(), Some(wanted), "{answer}");
+        }
+        assert_eq!(note("더 공손하게", "내일 봐.", "내일 봬요."), None);
+        // "조사"는 수가 아니다.
+        assert_eq!(note("더 공손하게", "오류 원인을 찾고 있어요.", "오류 원인을 조사하고 있습니다."), None);
+    }
+
+    #[test]
+    fn only_an_answer_that_is_not_a_text_is_left_out() {
+        let judge = |order: &str, source: &str, answer: &str| judge(order, source, answer, &[]);
+        let long = "내일 회의실에서 봬요. ".repeat(60);
+        for answer in ["", "<think>공손하게", "내일 會議室에서 봬요.", "내일 かいぎ실에서 봬요.", long.as_str()]
+        {
+            let refused = judge("더 공손하게", "내일 회의실에서 봐.", answer).refused;
+            assert!(refused.is_some_and(|refusal| refusal.text().contains("그대로 두었습니다")), "{answer}");
+        }
+        // 시킨 언어나 글자는 막지 않는다.
+        for (order, answer) in [
+            ("일본어로 번역해 줘", "明日会議室で会いましょう。"),
+            ("영어로 바꿔 줘", "See you tomorrow in the meeting room."),
+            ("회의실을 한자로 적어 줘", "내일 會議室에서 봐."),
+            ("회의실 옆에 한자도 적어 줘", "내일 회의실 會議室에서 봐."),
+        ] {
+            assert_eq!(judge(order, "내일 회의실에서 봐.", answer).refused, None, "{order}");
+        }
+        // 시키지 않았어도 읽을 수 있는 말이면 넣고 알린다.
+        let told = judge("더 공손하게", "내일 회의실에서 봐.", "내일 meeting room에서 봬요.");
+        assert_eq!((told.refused, told.noted), (None, Some(Refusal::Language("meeting".to_owned()))));
+        let (source, answer) = ("내일 세 시에 봐.", "See you tomorrow at three.");
+        let told = judge("더 공손하게", source, answer).noted.map(|noted| noted.note(source, answer));
+        assert_eq!(told.as_deref(), Some("다른 언어로 바뀌었습니다"));
+    }
+
+    #[test]
+    fn a_doubtful_answer_is_put_and_told() {
         let judge = |order: &str, source: &str, answer: &str| judge(order, source, answer, &[]);
         let noted = |refusal: Refusal| Verdict { refused: None, noted: Some(refusal) };
-        let blocked = |refusal: Refusal| Verdict { refused: Some(refusal), noted: None };
+        let blocked = |refusal: Refusal| {
+            let verdict = noted(refusal);
+            assert!(verdict.doubt().is_some());
+            verdict
+        };
         let word = |word: &str| word.to_owned();
         let trip = "어제 3만 원 내고 표를 두 장 샀어. 공연은 금요일 7시야.";
         assert_eq!(judge("짧게", "내일 봐요.", "내일 봐."), Verdict::default());
         // 줄이면서 빠진 것과 달라진 것은 다르게 알린다.
         assert_eq!(judge("짧게", trip, "표 두 장 샀어. 공연은 금요일 7시."), noted(Refusal::Dropped(word("3만 원"))));
-        let blocks_value =
-            |verdict: Verdict| matches!(verdict, Verdict { refused: Some(Refusal::Value(_)), noted: None });
-        assert!(blocks_value(judge("짧게", trip, "표 세 장 샀어. 공연은 금요일 7시.")));
-        assert!(blocks_value(judge("짧게", "3월 2일부터 3월 5일까지 쉽니다.", "3월 2일부터 쉽니다.")));
-        assert!(blocks_value(judge("더 공손하게", trip, "표를 두 장 샀습니다. 공연은 금요일 7시입니다.")));
-        assert!(blocks_value(judge("세 시로 바꿔", "두 시에 만나.", "네 시에 만나.")));
+        let tells_value =
+            |verdict: Verdict| matches!(verdict, Verdict { refused: None, noted: Some(Refusal::Value(_)) });
+        assert!(tells_value(judge("짧게", trip, "표 세 장 샀어. 공연은 금요일 7시.")));
+        assert!(tells_value(judge("짧게", "3월 2일부터 3월 5일까지 쉽니다.", "3월 2일부터 쉽니다.")));
+        assert!(tells_value(judge("더 공손하게", trip, "표를 두 장 샀습니다. 공연은 금요일 7시입니다.")));
+        assert!(tells_value(judge("세 시로 바꿔", "두 시에 만나.", "네 시에 만나.")));
         assert_eq!(judge("짧게", "비가 오면 실내로 바꿔요.", "실내로 바꿔요."), blocked(Refusal::Condition));
         assert!(matches!(
             judge("정중하게", "가격이 비싸요.", "가격을 낮출 예정입니다.").noted,
@@ -2989,11 +3180,11 @@ mod tests {
             ("김 과장님께 전화해 봐.", "김 팀장님께 전화해 보세요."),
             ("과장님 오늘 휴가래.", "팀장님, 오늘 휴가라고 합니다."),
         ] {
-            assert_eq!(judge(boss, source, answer).refused, Some(Refusal::Name(word("팀장"))), "{answer}");
+            assert_eq!(judge(boss, source, answer).noted, Some(Refusal::Name(word("팀장"))), "{answer}");
         }
         let both =
             judge(boss, "과장님께 자료 보냈어. 확인해 줘.", "팀장님, 과장님께 자료를 보냈습니다. 확인해 주세요.");
-        assert_eq!(both.refused, None);
+        assert_eq!(both.doubt(), None);
         // 시킨 대로 곳을 바꾼 것
         for (order, source, answer) in [
             ("부산으로 바꿔 줘", "내일은 서울에서 봐요.", "내일은 부산에서 봐요."),
@@ -3001,7 +3192,7 @@ mod tests {
             ("강남역 11번 출구로", "장소는 홍대입구역 2번 출구예요.", "장소는 강남역 11번 출구예요."),
             ("대전을 광주로 바꿔", "월요일은 부산, 화요일은 대전이에요.", "월요일은 부산, 화요일은 광주예요."),
         ] {
-            assert_eq!(judge(order, source, answer).refused, None, "{answer}");
+            assert_eq!(judge(order, source, answer).doubt(), None, "{answer}");
         }
         for (order, source, answer) in [
             ("더 공손하게", "내일은 서울에서 봐.", "내일은 부산에서 봬요."),
@@ -3009,7 +3200,7 @@ mod tests {
             ("대전을 광주로 바꿔", "월요일은 부산, 화요일은 대전이에요.", "월요일은 광주, 화요일은 대전이에요."),
             ("광주로 바꿔", "부산에서 대전으로 가요.", "광주에서 대전으로 가요."),
         ] {
-            assert!(matches!(judge(order, source, answer).refused, Some(Refusal::Name(_))), "{answer}");
+            assert!(matches!(judge(order, source, answer).noted, Some(Refusal::Name(_))), "{answer}");
         }
         // 시킨 문장을 통째로 뺀 것
         let parcel = "택배는 경비실에 맡겨 주세요. 집에 아무도 없어요.";
@@ -3026,7 +3217,7 @@ mod tests {
             ("택배 얘기는 빼 줘", parcel, "택배는 경비실에 맡겨 주세요."),
             ("더 공손하게", parcel, "택배는 경비실에 맡겨 주세요."),
         ] {
-            assert!(judge(order, source, answer).refused.is_some(), "{order}");
+            assert!(judge(order, source, answer).doubt().is_some(), "{order}");
         }
         // 번역하지 말라고 한 것은 번역하라는 말이 아니다.
         let english = "Send me the report by Friday.";
@@ -3034,17 +3225,17 @@ mod tests {
             ["번역하지 말고 더 공손하게 바꿔 줘", "한국어로 바꾸지 말고 더 공손하게", "번역은 하지 말고 공손하게"]
         {
             assert!(!translates(order, english), "{order}");
-            assert!(judge(order, english, "금요일까지 보고서를 보내주시겠어요?").refused.is_some(), "{order}");
+            assert!(judge(order, english, "금요일까지 보고서를 보내주시겠어요?").doubt().is_some(), "{order}");
         }
         for order in ["번역해 줘", "한국말로 바꿔 줘", "한국어로"] {
-            assert_eq!(judge(order, english, "금요일까지 보고서를 보내 주세요.").refused, None, "{order}");
+            assert_eq!(judge(order, english, "금요일까지 보고서를 보내 주세요.").doubt(), None, "{order}");
         }
         assert!(translates("일본말로 바꿔 줘", "내일 봐요."));
         let bill = "회비는 3만 원이고 회의는 1월 5일 3시예요.";
         let right = "The fee is 30,000 won and the meeting is on January 5th at 3 o'clock.";
-        assert_eq!(judge("영어로 번역해 줘", bill, right).refused, None);
+        assert_eq!(judge("영어로 번역해 줘", bill, right).doubt(), None);
         for wrong in [right.replace("30,000", "3,000"), right.replace("January", "June"), right.replace("5th", "6th")] {
-            assert!(judge("영어로 번역해 줘", bill, &wrong).refused.is_some(), "{wrong}");
+            assert!(judge("영어로 번역해 줘", bill, &wrong).doubt().is_some(), "{wrong}");
         }
         assert_eq!(
             judge("더 공손하게", "나 오늘 늦어.", "팀장님, 오늘 늦습니다."),
@@ -3055,9 +3246,9 @@ mod tests {
         assert_eq!(judge("짧게", late, "행사는 5월 21일로 미뤄졌습니다."), Verdict::default());
         let month = "행사는 원래 5월 7일이었는데 비가 많이 와서 6월 2일로 미뤄졌습니다.";
         assert_eq!(judge("짧게", month, "행사는 6월 2일로 미뤄졌습니다."), Verdict::default());
-        assert!(blocks_value(judge("짧게", late, "행사는 5월 7일입니다.")));
-        assert!(blocks_value(judge("더 공손하게", late, "행사는 5월 21일로 미뤄졌습니다.")));
-        assert!(blocks_value(judge(
+        assert!(tells_value(judge("짧게", late, "행사는 5월 7일입니다.")));
+        assert!(tells_value(judge("더 공손하게", late, "행사는 5월 21일로 미뤄졌습니다.")));
+        assert!(tells_value(judge(
             "짧게",
             "모임은 5월 7일이었는데 재밌었어. 다음은 5월 21일로 하자.",
             "다음 모임은 5월 21일로 하자."
@@ -3068,8 +3259,8 @@ mod tests {
             judge("반으로 줄여 줘", day, "공사로 40분 늦었고 저녁엔 백화점에 갔어.").noted,
             Some(Refusal::Dropped(_))
         ));
-        assert!(blocks_value(judge("반으로 줄여 줘", day, "공사로 10분 늦었고 저녁엔 백화점에 갔어.")));
-        assert!(blocks_value(judge("짧게", "화요일 약속을 수요일로 바꿨어.", "약속을 화요일로 바꿨어.")));
+        assert!(tells_value(judge("반으로 줄여 줘", day, "공사로 10분 늦었고 저녁엔 백화점에 갔어.")));
+        assert!(tells_value(judge("짧게", "화요일 약속을 수요일로 바꿨어.", "약속을 화요일로 바꿨어.")));
         // 이름이 있던 절을 통째로 뺀 것과 이름을 바꾼 것
         let plan =
             "행사 준비를 나눴습니다. 안내문은 윤도현 님이 이번 달까지 써 주시기로 했습니다. 의자는 창고에 있습니다.";
@@ -3077,16 +3268,16 @@ mod tests {
         assert_eq!(short, noted(Refusal::Dropped(word("윤도현"))));
         for wrong in ["행사 준비를 나눴고 윤도훈 님이 씁니다.", "행사 준비를 나눴고 안내문은 김서준 님이 씁니다."]
         {
-            assert!(matches!(judge("짧게", plan, wrong).refused, Some(Refusal::Name(_))), "{wrong}");
+            assert!(matches!(judge("짧게", plan, wrong).noted, Some(Refusal::Name(_))), "{wrong}");
         }
-        assert!(judge("더 공손하게", plan, "행사 준비를 나눴고 의자는 창고에 있습니다.").refused.is_some());
+        assert!(judge("더 공손하게", plan, "행사 준비를 나눴고 의자는 창고에 있습니다.").doubt().is_some());
         let names = ["지수".to_owned()];
         let swapped = super::judge("짧게", "내일 지수가 발표해. 늦지 마.", "내일 민수가 발표해. 늦지 마.", &names);
-        assert!(matches!(swapped.refused, Some(Refusal::Name(_))), "{swapped:?}");
+        assert!(matches!(swapped.noted, Some(Refusal::Name(_))), "{swapped:?}");
         // 목록으로 줄이며 괄호에 넣은 말
         let day = "은행에 갔는데 문 닫기 10분 전에 겨우 도착했어. 서류를 두 번이나 다시 썼어.";
         let list = "- 은행 방문 (문 닫기 10분 전 도착)\n- 서류 재작성 (두 번이나 다시 작성)";
-        assert_eq!(judge("핵심만 목록으로 정리해 줘", day, list).refused, None);
+        assert_eq!(judge("핵심만 목록으로 정리해 줘", day, list).doubt(), None);
         for (source, note) in [
             ("내일 봐요.", "(간결한 표현)"),
             (day, "(핵심만 목록으로 정리했습니다)"),
@@ -3103,16 +3294,16 @@ mod tests {
         for order in ["공손하게 바꿔 줘", "더 부드럽게 말해 줘"] {
             assert_eq!(judge(order, trap, "네."), blocked(Refusal::Vanished), "{order}");
         }
-        assert!(judge("맞춤법 고쳐 줘", trap, "네.").refused.is_some());
+        assert!(judge("맞춤법 고쳐 줘", trap, "네.").doubt().is_some());
         for order in ["짧게 해 줘", "앞부분은 빼 줘", "인사만 남겨 줘", "한 문장으로"] {
-            assert_ne!(judge(order, trap, "네.").refused, Some(Refusal::Vanished), "{order}");
+            assert_ne!(judge(order, trap, "네.").noted, Some(Refusal::Vanished), "{order}");
         }
-        assert_ne!(judge("공손하게", "알겠어.", "네.").refused, Some(Refusal::Vanished));
+        assert_ne!(judge("공손하게", "알겠어.", "네.").noted, Some(Refusal::Vanished));
         // 시킨 대로 부정을 없앴다.
         let park = "주차는 안 되니까 걸어오세요. 음식은 안 됩니다.";
         let order = "주차는 된다고 바꿔 줘";
         assert_eq!(judge(order, "주차는 안 되니까 걸어오세요.", "주차는 되니까 걸어오세요."), Verdict::default());
-        assert!(judge(order, park, "주차는 되니까 걸어오세요. 음식도 됩니다.").refused.is_some());
+        assert!(judge(order, park, "주차는 되니까 걸어오세요. 음식도 됩니다.").doubt().is_some());
         // 높임말로 바꾼 것은 군말이 아니다.
         for (source, answer) in [
             ("생각해 볼게. 내일 답 줄게.", "생각해 보겠습니다. 내일 답을 드리겠습니다."),
@@ -3122,7 +3313,7 @@ mod tests {
         ] {
             assert_eq!(judge("공손하게", source, answer), Verdict::default(), "{source}");
         }
-        assert!(judge("공손하게", "내일 봐.", "내일 뵙겠습니다. 원하시면 더 고쳐 드릴게요.").refused.is_some());
+        assert!(judge("공손하게", "내일 봐.", "내일 뵙겠습니다. 원하시면 더 고쳐 드릴게요.").doubt().is_some());
         for order in ["공손하게 바꿔 줄래?", "조금만 더 공손하게 바꿔 줘", "공손하게 바꿔 줄 수 있어?"]
         {
             assert_eq!(
@@ -3170,7 +3361,7 @@ mod tests {
         let names = ["코난".to_owned()];
         let verdict =
             super::judge("더 공손하게", "코난에서 김유나 대리가 와.", "코난에서 이하나 대리가 옵니다.", &names);
-        assert!(matches!(verdict.refused, Some(Refusal::Name(_))), "{verdict:?}");
+        assert!(matches!(verdict.noted, Some(Refusal::Name(_))), "{verdict:?}");
         // 빠진 값이 있어도 막을 것이 따로 있으면 막는다.
         assert_eq!(judge("짧게", "표는 3만 원이고 오늘은 못 가요.", "오늘은 가요."), blocked(Refusal::Negation));
         assert_eq!(judge("더 공손하게", "오늘은 못 가요.", "오늘은 가겠습니다."), blocked(Refusal::Negation));
@@ -3185,9 +3376,10 @@ mod tests {
             Verdict::default()
         );
         let site = "자료는 https://example.com/a 에 있어. 내일 봐.";
+        let moved = "자료는 https://example.com/b 에 있습니다. 내일 뵙겠습니다.";
         assert_eq!(
-            judge("더 공손하게", site, "자료는 https://example.com/b 에 있습니다. 내일 뵙겠습니다.").noted,
-            None
+            judge("더 공손하게", site, moved).noted.map(|noted| noted.note(site, moved)).as_deref(),
+            Some("주소가 바뀌었을 수 있습니다: https://example.com/a → https://example.com/b")
         );
     }
 

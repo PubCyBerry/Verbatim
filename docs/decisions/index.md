@@ -29,3 +29,5 @@
 * [받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김](0013-tidy-dictation-with-language-model.md) - 말이 끝나면 언어 모델이 받아쓴 글을 묻지 않고 다듬게 한 결정과 답을 받아들이는 조건, 언어 모델에 맡길 일과 목록에 둘 모델 (accepted)
 
 * [받은 언어 모델을 엔진의 파일 하나로 바꾸고 원본 삭제](0014-replace-downloaded-language-model.md) - 언어 모델이 저장 공간을 두 벌 쓰지 않도록 받은 GGUF를 엔진이 바로 여는 파일로 바꾸고 GGUF를 지우기로 한 결정, 파일의 형식과 다시 받아야 하는 때 (accepted)
+
+* [시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림](0015-insert-doubtful-rewrites-and-tell.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정 (accepted)

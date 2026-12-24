@@ -120,8 +120,6 @@ struct Keyboard {
     pen: Pen,
     /// 사전의 단어.
     words: Vec<String>,
-    /// 넣을지 묻고 있는, 막힌 답.
-    proposal: Option<Proposal>,
     /// 자동 시험에서 언어 모델의 답 대신 쓰는 글.
     answer: Option<String>,
     /// 이어서 고친 글. 먼저 고친 것부터 있고, 되돌릴 수 있는 동안만 있다.
@@ -460,7 +458,6 @@ impl Keyboard {
             warmed: None,
             pen: Pen::default(),
             words: Vec::new(),
-            proposal: None,
             answer: None,
             fixed: Vec::new(),
             left: None,
@@ -493,7 +490,7 @@ impl Keyboard {
         (self.left, self.lost) = (last.left, last.lost);
         self.came_from = last.came_from;
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
-        (self.asking, self.question, self.proposal) = (last.asking, last.question, last.proposal);
+        (self.asking, self.question) = (last.asking, last.question);
         // 다듬던 글은 같은 칸이 열리면 이어 간다.
         (self.tidying, self.tidy_question) = (last.tidying, last.tidy_question);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
@@ -888,7 +885,7 @@ impl Keyboard {
             let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
             let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
             // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
-            let free = self.asking.is_none() && self.proposal.is_none();
+            let free = self.asking.is_none();
             let tidies = self.readable && free && controller().can_tidy();
             self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
             self.tidying.speak(controller().view.settings().language.as_deref());
@@ -1077,21 +1074,19 @@ impl Keyboard {
             self.drop_completion(env, Some(&target))?;
         }
         let waiting = self.asking.as_ref().map(Asking::unread);
-        let (place, target) = match (&self.fixing, waiting, &self.proposal) {
-            (Some(fixing), ..) => (fixing.place(), fixing.target()),
-            (_, Some(unread), _) => (unread.place(), unread.target()),
-            (.., Some(proposal)) => (proposal.fixed.swap.place, proposal.fixed.swap.from.as_str()),
+        let (place, target) = match (&self.fixing, waiting) {
+            (Some(fixing), _) => (fixing.place(), fixing.target()),
+            (_, Some(unread)) => (unread.place(), unread.target()),
             _ => return Ok(()),
         };
         let there = match place {
             Place::Behind if self.selected.is_some() => Some(false),
-            Place::Behind => self.text_before(env, Fixing::reach(target))?.map(|before| {
-                match (&self.fixing, waiting, &self.proposal) {
-                    (Some(fixing), ..) => fixing.stands(&before),
-                    (_, Some(unread), _) => unread.stands(&before),
-                    (.., proposal) => proposal.as_ref().is_some_and(|proposal| proposal.fixed.swap.stands(&before)),
-                }
-            }),
+            Place::Behind => {
+                self.text_before(env, Fixing::reach(target))?.map(|before| match (&self.fixing, waiting) {
+                    (Some(fixing), _) => fixing.stands(&before),
+                    (_, unread) => unread.is_some_and(|unread| unread.stands(&before)),
+                })
+            }
             Place::Selected if self.selected.is_none() => Some(false),
             Place::Selected => self.selection(env)?.map(|text| text == target),
         };
@@ -1437,31 +1432,23 @@ impl Keyboard {
         answer: Result<(String, bool, String), Miss>,
     ) -> JniResult<()> {
         let Some(asking) = self.asking.take_if(|asking| asking.since() == since) else { return Ok(()) };
-        let now = uptime();
         self.end_asking(env)?;
         let proposal = match answer.and_then(|(text, again, summary)| asking.answer(&text, again, summary)) {
             Ok(proposal) => proposal,
             Err(miss) => return self.miss(env, &miss),
         };
-        if let Some(reason) = proposal.refused.clone() {
-            self.view.announce(env, &reason)?;
-            self.scene.show_card(Some(Card::new(&proposal.fixed.change, true)), Some(reason), now);
-            self.proposal = Some(proposal);
-            return self.buzz(env, Feel::Haptic(Haptic::Threshold));
-        }
         self.propose(env, proposal)
     }
 
     /// 언어 모델의 글을 넣고, 바뀐 곳을 판에 보여 준다.
     fn propose(&mut self, env: &mut JNIEnv, proposal: Proposal) -> JniResult<()> {
-        // 묻고 나서 넣은 글이면 물었던 까닭을 남긴다.
-        let note = proposal.noted.clone().or_else(|| proposal.refused.clone());
-        let card = Card::new(&proposal.fixed.change, false).with_note(note.clone());
+        let note = proposal.noted;
+        let card = Card::new(&proposal.fixed.change).with_note(note.clone());
         let dictated = self.is_dictated(&proposal.fixed);
         let held = self.typing.as_ref().filter(|_| dictated).and_then(|typing| typing.left(proposal.fixed.undo.now()));
-        self.scene.show_card(None, None, uptime());
+        self.scene.show_card(None, uptime());
         if self.insert(env, proposal.fixed, held)? {
-            self.scene.show_card(Some(card), None, uptime());
+            self.scene.show_card(Some(card), uptime());
             if let Some(note) = &note {
                 self.view.announce(env, note)?;
             }
@@ -1478,14 +1465,11 @@ impl Keyboard {
         }
     }
 
-    /// 답을 더 기다리지 않고, 묻고 있던 답도 버린다.
+    /// 답을 더 기다리지 않는다.
     fn end_asking(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let now = uptime();
         self.stop_asking();
         self.scene.rest(now);
-        if self.proposal.take().is_some() {
-            self.scene.show_card(None, None, now);
-        }
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         self.keep_screen_on(env, listening)
     }
@@ -1524,7 +1508,7 @@ impl Keyboard {
             self.fixed.push(Reversible { undo: last.undo.lands(text, end), ..last });
         }
         self.show_undo();
-        self.scene.show_card(None, None, uptime());
+        self.scene.show_card(None, uptime());
         if self.fixed.is_empty() {
             // 같은 자리를 거듭 눌러 받아쓴 글을 지우지 않게, 지우기는 다른 일을 한 뒤에 보여 준다.
             self.scene.set_undo(false);
@@ -1551,8 +1535,8 @@ impl Keyboard {
     fn keep(&mut self) {
         self.fixed.clear();
         self.scene.set_fixed(None, uptime());
-        if self.proposal.is_none() && self.asking.is_none() && self.fixing.is_none() {
-            self.scene.show_card(None, None, uptime());
+        if self.asking.is_none() && self.fixing.is_none() {
+            self.scene.show_card(None, uptime());
         }
     }
 
@@ -1808,16 +1792,6 @@ impl Keyboard {
                 self.show_undo();
                 Ok(())
             }
-            Order::Put => match self.proposal.take() {
-                Some(proposal) => self.propose(env, proposal),
-                None => Ok(()),
-            },
-            Order::Dismiss => {
-                self.end_asking(env)?;
-                self.put_back(env)?;
-                self.show_undo();
-                Ok(())
-            }
             Order::Undo => self.take_back(env),
             Order::OpenApp => self.open_app(env),
             Order::Language(index) => {
@@ -1872,7 +1846,7 @@ impl Keyboard {
         self.leave();
         let typing = self.typing.take();
         // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
-        let waited = self.asking.is_some() || self.proposal.is_some() || std::mem::take(&mut self.dropped);
+        let waited = self.asking.is_some() || std::mem::take(&mut self.dropped);
         let ended = self.end_asking(env);
         let (fixing, fixed) = (self.end_fixing(), std::mem::take(&mut self.fixed));
         let missed = std::mem::take(&mut self.missed);
@@ -2368,7 +2342,7 @@ fn close(env: &mut JNIEnv, turning: bool) {
     let mut waits = false;
     with_keyboard(env, |keyboard, _| {
         // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.
-        let tells = keyboard.fixing.is_some() || keyboard.proposal.is_some() || keyboard.scene.is_notifying();
+        let tells = keyboard.fixing.is_some() || keyboard.scene.is_notifying();
         let busy = keyboard.typing.is_some() || keyboard.asking.is_some() || tells;
         waits = turning && busy && keyboard.turn.close(uptime());
         if waits && keyboard.end_fixing().is_some() {

@@ -111,10 +111,6 @@ pub enum Target {
     Cease,
     /// 언어 모델의 글을 보여 주는 카드. 누르는 것이 아니라 읽는 것이다.
     Card,
-    /// 막힌 답을 그대로 넣는다.
-    Put,
-    /// 막힌 답을 버린다.
-    Dismiss,
     /// 언어 목록의 칸. [`LANGUAGES`]의 순서다.
     Language(usize),
     Suggestion(usize),
@@ -144,8 +140,6 @@ impl Target {
             Self::Ask => (0, 14),
             Self::Cease => (0, 8),
             Self::Card => (0, 9),
-            Self::Put => (0, 10),
-            Self::Dismiss => (0, 11),
             Self::Language(index) => (1, index),
             Self::Suggestion(index) => (2, index),
             Self::Group(index) => (3, index),
@@ -236,10 +230,6 @@ pub enum Order {
     Untidy,
     /// 언어 모델의 답을 기다리지 않는다.
     Cease,
-    /// 막힌 답을 그대로 넣는다.
-    Put,
-    /// 막힌 답을 버린다.
-    Dismiss,
     OpenApp,
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
@@ -257,8 +247,6 @@ pub enum Caption {
     Said(String),
     /// 언어 모델에 맡긴 지시와, 맡긴 시각. `opening`은 모델을 여는 중인지 여부다.
     Thinking { said: String, since: u64, opening: bool },
-    /// 언어 모델의 답을 그대로 넣지 않은 까닭.
-    Reason(String),
 }
 
 /// 화면 낭독기가 읽고 누르는 것.
@@ -677,7 +665,7 @@ impl Scene {
         Rect { x: strip.x + strip.w - w, w, ..strip }
     }
 
-    /// 마이크 버튼을 누를 수 있는지 여부. 알림이나 답을 막은 까닭이 있어도 그대로 있고, 막대가 위의 줄에 있을 때만 없다.
+    /// 마이크 버튼을 누를 수 있는지 여부. 알림이 있어도 그대로 있고, 막대가 위의 줄에 있을 때만 없다.
     pub(super) fn mic_shown(&self) -> bool {
         self.mic_above() && !self.docked()
     }
@@ -799,13 +787,8 @@ impl Scene {
         Rect::new(x, y, first.x.min(second.x) - self.dp(6.0) - x, stage.h - self.dp(8.0))
     }
 
-    /// 막힌 답을 넣을지 묻는 버튼. 넣기와 버리기의 순서다.
-    pub(super) fn choices(&self) -> Option<[Rect; 2]> {
-        self.card_shown().filter(|card| card.asks).map(|_| self.side())
-    }
-
     pub(super) fn fix_shown(&self) -> bool {
-        if self.thinks() || self.choices().is_some() {
+        if self.thinks() {
             return false;
         }
         self.fixable
@@ -1211,8 +1194,8 @@ impl Scene {
         }
     }
 
-    /// 언어 모델이 고친 글을 보여 준다. 묻는 카드면 `reason`에 까닭이 있다.
-    pub fn show_card(&mut self, card: Option<Card>, reason: Option<String>, now: u64) {
+    /// 언어 모델이 고친 글을 보여 준다.
+    pub fn show_card(&mut self, card: Option<Card>, now: u64) {
         if self.card == card && card.is_none() {
             return;
         }
@@ -1224,7 +1207,7 @@ impl Scene {
             self.follow(before, now);
         }
         self.card = card;
-        self.set_fixing(reason.map(Caption::Reason), now);
+        self.set_fixing(None, now);
         self.renamed = true;
         self.place_bar(false, now);
     }
@@ -1333,7 +1316,7 @@ impl Scene {
             let shown = kind == inside;
             send(value, f32::from(shown), if shown { GLIDE } else { TOUCH }, still, now);
         }
-        let visible = (self.voice() || self.docked()) && self.choices().is_none();
+        let visible = self.voice() || self.docked();
         let (ready, live) = (self.face == Face::Ready && !self.thinks(), self.listening());
         send(&mut self.shown, f32::from(visible), if visible { TOUCH } else { GLIDE }, still, now);
         send(&mut self.ready, f32::from(ready), GLIDE, still, now);
@@ -1603,7 +1586,6 @@ impl Scene {
         }
         // 조합하던 글을 확정해 두어야 말한 글이 그 뒤에 이어진다.
         self.orders.extend(self.keys.finish().iter().copied().map(Order::Type));
-        self.leave_question();
         if self.face == Face::Ready {
             self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
         }
@@ -1618,19 +1600,11 @@ impl Scene {
         }
     }
 
-    /// 넣을지 묻던 답이 있으면 버린다. 다시 말하기 시작하면 고칠 글이 바뀐다.
-    fn leave_question(&mut self) {
-        if self.card.as_ref().is_some_and(|card| card.asks) {
-            self.orders.push(Order::Dismiss);
-        }
-    }
-
     /// 고치기 버튼을 눌렀다. 음성 판을 열고 지시를 듣기 시작한다.
     fn fix(&mut self, now: u64) {
         if !self.fix_shown() {
             return;
         }
-        self.leave_question();
         self.orders.extend([Order::Feel(Haptic::Start), Order::Fix]);
         if !self.voice() {
             let before = self.keys.board().clone();
@@ -1646,9 +1620,6 @@ impl Scene {
         if self.docked() || self.voice() && !self.picking {
             let bar = self.bar_zone();
             let [discard, done] = self.end_zones();
-            if let Some([put, dismiss]) = self.choices() {
-                return if on(put) { Some(Target::Put) } else { on(dismiss).then_some(Target::Dismiss) };
-            }
             if on(bar) {
                 return match self.face {
                     // 시작하는 버튼을 두 번 눌렀다. 말하기 전에 버리거나 끝내지 않는다.
@@ -1872,7 +1843,7 @@ impl Scene {
 
     /// 누른 것이 할 일을 한다.
     fn fire(&mut self, target: Target, now: u64) {
-        if matches!(target, Target::Discard | Target::Done | Target::Cease | Target::Put | Target::Dismiss) {
+        if matches!(target, Target::Discard | Target::Done | Target::Cease) {
             self.ended = Some(now);
         }
         if matches!(target, Target::Suggestion(_) | Target::Cease | Target::Paste) {
@@ -1906,8 +1877,6 @@ impl Scene {
             Target::Fix => self.fix(now),
             Target::Card => {}
             Target::Cease => self.orders.extend([Order::Feel(Haptic::Discard), Order::Cease]),
-            Target::Put => self.orders.extend([Order::Feel(Haptic::Done), Order::Put]),
-            Target::Dismiss => self.orders.extend([Order::Feel(Haptic::Discard), Order::Dismiss]),
             Target::Language(index) => {
                 self.orders.push(Order::Language(index));
                 self.pick_language(false, now);
@@ -2018,10 +1987,7 @@ impl Scene {
         if let Some(card) = self.card_shown() {
             nodes.add(Target::Card, self.card_area(), &card.label());
         }
-        if let Some([put, dismiss]) = self.choices() {
-            nodes.add(Target::Put, put, "그대로 넣기");
-            nodes.add(Target::Dismiss, dismiss, "버리기");
-        } else if self.voice() {
+        if self.voice() {
             self.add_bar(&mut nodes);
         }
         if self.emojis_open() {

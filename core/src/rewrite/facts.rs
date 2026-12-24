@@ -358,8 +358,8 @@ struct Read<'a> {
 
 fn number(words: &[Word], at: usize) -> Option<(Value, usize)> {
     let core = words[at].core.as_str();
-    // "한번 봐 주세요"의 "한번"은 수가 아니다.
-    if core.starts_with("한번") {
+    // "한번 봐 주세요"의 "한번"과 "원인을 조사하고"의 "조사"는 수가 아니다.
+    if core.starts_with("한번") || core.starts_with("조사") {
         return None;
     }
     // "삼월", "유월", "시월"
