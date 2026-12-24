@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::{
     BEFORE,
-    swap::{Place, Swap, follows},
+    swap::{Place, Swap, ending, follows},
 };
 use crate::{
     refine::words::fit_josa,
@@ -460,9 +460,16 @@ pub struct Undo {
 }
 
 impl Undo {
-    /// 고친 글을 넣은 뒤 커서가 있는 자리를 기억한다.
-    pub fn ends_at(self, end: i32) -> Self {
-        Self { end: Some(end), ..self }
+    /// 입력란에서 다시 읽은 고친 글과, 그 뒤에 커서가 있는 자리를 기억한다. 줄바꿈이 넣은 것과 다르게 읽히는 칸이 있다.
+    pub fn lands(self, now: String, end: i32) -> Self {
+        Self { now, end: Some(end), ..self }
+    }
+
+    /// 넣은 것을 확인하지 못한 고친 글이 커서 앞의 글 `before`에 있으면, 읽은 대로 기억한다.
+    pub fn find(&mut self, before: &str) {
+        if let Some(now) = ending(before, &self.now).filter(|now| *now != self.now) {
+            (self.now, self.end) = (now.to_owned(), None);
+        }
     }
 
     /// 고친 글.
