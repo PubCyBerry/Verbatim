@@ -180,7 +180,7 @@ fn TidyRow() -> impl IntoView {
         None => view! {
             <SwitchRow
                 title=TITLE
-                detail="언어 모델이 고쳐 말한 곳을 정리합니다"
+                detail="말한 글을 목록과 문단으로 정리합니다"
                 checked=store.settings(|s| s.tidy)
                 on_change=|on| bridge::change(Change::Tidy(on))
             />

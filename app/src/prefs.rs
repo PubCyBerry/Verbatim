@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use verbatim_core::{catalog::Model, check::DeviceCheck, settings::Settings};
+use verbatim_core::{catalog::Model, check::DeviceCheck, polish::Tongue, settings::Settings};
 use verbatim_engine::error;
 
 use crate::driver::{DriverCall, Interrupted, Unfinished};
@@ -23,8 +23,11 @@ const DRIVER_CALL: &str = "driver-call.json";
 const INTERRUPTED: &str = "driver-interrupted.json";
 const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
-const INSTRUCTION: &str = "tidying-instruction.json";
+const INSTRUCTION: &str = "tidying-instructions.json";
+/// 지난 판이 언어를 적지 않고 쓰던 파일.
+const OLD_INSTRUCTION: &str = "tidying-instruction.json";
 const WRITER_CHECKS: &str = "writer-checks.json";
+const SPOKEN: &str = "spoken-language.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
 
@@ -51,6 +54,25 @@ pub struct WriterCheck {
     pub suspect: bool,
 }
 
+/// 읽어 저장한 다듬는 지시문.
+#[derive(Serialize, Deserialize)]
+struct Instructions {
+    /// 모델의 id.
+    model: String,
+    install: PathBuf,
+    /// 언어의 코드.
+    tongues: Vec<String>,
+}
+
+/// 다듬는 언어의 코드.
+pub fn code_of(tongue: Tongue) -> &'static str {
+    match tongue {
+        Tongue::Korean => "ko",
+        Tongue::English => "en",
+        Tongue::Japanese => "ja",
+    }
+}
+
 pub struct Prefs {
     dir: PathBuf,
     /// 앱이 설치된 폴더. 설치하거나 업데이트할 때마다 바뀐다.
@@ -74,13 +96,19 @@ impl Prefs {
         saved_settings(&self.dir)
     }
 
-    /// 다듬는 지시문을 이 모델로 읽어 저장했는지 여부. 앱을 업데이트하면 지시문이 바뀌었을 수 있어 다시 읽는다.
-    pub fn has_read_instruction(&self, model: Model) -> bool {
-        read(&self.dir.join(INSTRUCTION)).is_some_and(|read: (String, PathBuf)| read == self.instruction(model))
+    /// 이 언어를 다듬는 지시문을 이 모델로 읽어 저장했는지 여부. 앱을 업데이트하면 지시문이 바뀌었을 수 있어 다시 읽는다.
+    pub fn has_read_instruction(&self, model: Model, tongue: Tongue) -> bool {
+        self.instructions(model).tongues.iter().any(|code| code == code_of(tongue))
     }
 
-    pub fn note_instruction(&self, model: Model) {
-        if let Err(e) = write(&self.dir.join(INSTRUCTION), &self.instruction(model)) {
+    pub fn note_instruction(&self, model: Model, tongue: Tongue) {
+        let mut read = self.instructions(model);
+        if read.tongues.iter().any(|code| code == code_of(tongue)) {
+            return;
+        }
+        read.tongues.push(code_of(tongue).to_owned());
+        let _ = fs::remove_file(self.dir.join(OLD_INSTRUCTION));
+        if let Err(e) = write(&self.dir.join(INSTRUCTION), &read) {
             error!("Verbatim", "could not note the instruction: {e}");
         }
     }
@@ -90,8 +118,11 @@ impl Prefs {
         let _ = fs::remove_file(self.dir.join(INSTRUCTION));
     }
 
-    fn instruction(&self, model: Model) -> (String, PathBuf) {
-        (model.id.to_owned(), self.install.clone())
+    fn instructions(&self, model: Model) -> Instructions {
+        let path = self.dir.join(INSTRUCTION);
+        let same = |read: &Instructions| read.model == model.id && read.install == self.install;
+        let none = || Instructions { model: model.id.to_owned(), install: self.install.clone(), tongues: Vec::new() };
+        path.exists().then(|| read(&path)).flatten().filter(same).unwrap_or_else(none)
     }
 
     /// 언어 모델의 파일 전체를 마지막으로 확인한 결과.
@@ -118,6 +149,18 @@ impl Prefs {
     fn writer_checks(&self) -> BTreeMap<String, WriterCheck> {
         let path = self.dir.join(WRITER_CHECKS);
         path.exists().then(|| read(&path)).flatten().unwrap_or_default()
+    }
+
+    /// 음성 키보드로 마지막에 말한 언어의 코드.
+    pub fn spoken(&self) -> Option<String> {
+        let path = self.dir.join(SPOKEN);
+        path.exists().then(|| read(&path)).flatten()
+    }
+
+    pub fn note_spoken(&self, code: &str) {
+        if let Err(e) = write(&self.dir.join(SPOKEN), &code) {
+            error!("Verbatim", "could not note the language: {e}");
+        }
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -313,6 +356,29 @@ mod tests {
 
         prefs.remove_check(catalog::DEFAULT);
         assert_eq!(prefs.check(catalog::DEFAULT), None);
+    }
+
+    #[test]
+    fn instructions_are_noted_for_each_language_until_the_app_changes() {
+        let dir = tempdir().unwrap();
+        let (tidier, other) = (Model::tidier(), catalog::DEFAULT);
+        // 지난 판은 언어를 적지 않았다.
+        write(&dir.path().join(OLD_INSTRUCTION), &(tidier.id, "a")).unwrap();
+        let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        assert!(!prefs.has_read_instruction(tidier, Tongue::Korean));
+        prefs.note_instruction(tidier, Tongue::Korean);
+        assert!(!dir.path().join(OLD_INSTRUCTION).exists());
+        prefs.note_instruction(tidier, Tongue::English);
+        let read = |prefs: &Prefs, model| Tongue::ALL.map(|tongue| prefs.has_read_instruction(model, tongue));
+        assert_eq!(read(&prefs, tidier), [true, true, false]);
+        assert_eq!(read(&prefs, other), [false; 3]);
+        assert_eq!(read(&Prefs::open(dir.path(), Path::new("b"), "1.0.0"), tidier), [false; 3]);
+        prefs.forget_instruction();
+        assert_eq!(read(&prefs, tidier), [false; 3]);
+
+        assert_eq!(prefs.spoken(), None);
+        prefs.note_spoken("en");
+        assert_eq!(Prefs::open(dir.path(), Path::new("b"), "1.0.1").spoken().as_deref(), Some("en"));
     }
 
     #[test]

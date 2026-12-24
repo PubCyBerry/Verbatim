@@ -124,7 +124,7 @@ impl Page for Settings {
 fn tidy_row(state: &State) -> Row {
     let row = Row::new(TIDY, "말이 끝나면 저절로 다듬기");
     match state.tidy_need() {
-        None => row.detail("언어 모델이 고쳐 말한 곳을 정리합니다").switch(state.settings.tidy),
+        None => row.detail("말한 글을 목록과 문단으로 정리합니다").switch(state.settings.tidy),
         Some(need @ TidyNeed::Clean) => row.detail(need.note()).switch(false).disabled(),
         Some(need) => row.detail(need.note()).opens(Act::Open(PageName::Models)),
     }
