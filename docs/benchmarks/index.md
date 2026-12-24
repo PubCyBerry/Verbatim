@@ -7,3 +7,5 @@
 * [2026-12-23 Galaxy S25에서 NPU로 실행할 때 CPU 스레드 수에 따른 속도와 전성비](2026-12-23-s25-npu-cpu-threads.md) - encoder를 NPU가 실행하는 동안 나머지를 맡는 CPU 스레드를 4개와 8개로 두고 모델 다섯 개의 전사 시간과 전력을 잰 결과
 
 * [2026-12-23 Cohere Transcribe 2 Nano의 decoder를 NPU에서 실행한 결과](2026-12-23-s25-npu-decoder.md) - Galaxy S25에서 decoder와 단어 경계 head를 NPU 그래프로 실행한 시간과 정확성, decoder를 CPU에 두기로 한 까닭
+
+* [2026-12-24 Galaxy S25에서 다시 놓은 가중치를 파일로 저장했을 때의 메모리와 여는 시간](2026-12-24-s25-packed-weights.md) - Cohere Transcribe 2 Nano의 다시 놓은 가중치를 메모리에 둘 때와 파일로 저장해 열 때의 여는 시간, dirty 메모리, PSS와 메모리 값을 세는 단위

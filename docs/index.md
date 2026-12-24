@@ -12,6 +12,8 @@ okf_version: "0.2"
 
 * [2026-12-23 Cohere Transcribe 2 Nano의 decoder를 NPU에서 실행한 결과](benchmarks/2026-12-23-s25-npu-decoder.md) - Galaxy S25에서 decoder와 단어 경계 head를 NPU 그래프로 실행한 시간과 정확성, decoder를 CPU에 두기로 한 까닭
 
+* [2026-12-24 Galaxy S25에서 다시 놓은 가중치를 파일로 저장했을 때의 메모리와 여는 시간](benchmarks/2026-12-24-s25-packed-weights.md) - Cohere Transcribe 2 Nano의 다시 놓은 가중치를 메모리에 둘 때와 파일로 저장해 열 때의 여는 시간, dirty 메모리, PSS와 메모리 값을 세는 단위
+
 # docs/decisions
 
 * [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (superseded by ADR-0008)
