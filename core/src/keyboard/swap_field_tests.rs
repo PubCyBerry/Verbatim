@@ -216,6 +216,10 @@ impl Paper for Page {
         Ok(())
     }
 
+    fn underline(&mut self, _: [i32; 2]) -> Result<(), Infallible> {
+        unreachable!("only settled text is changed")
+    }
+
     fn begin(&mut self) -> Result<(), Infallible> {
         self.held = true;
         Ok(())

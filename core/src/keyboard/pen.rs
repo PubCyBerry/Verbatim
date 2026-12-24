@@ -47,6 +47,9 @@ pub trait Line {
     fn delete(&mut self, units: usize) -> Result<(), Self::Error>;
     /// 방금 확정한 `text`의 끝보다 커서가 앞에 있으면 그 끝으로 옮긴다. [`reach_end`](super::swap::reach_end)를 부른다.
     fn reach_end(&mut self, text: &str) -> Result<bool, Self::Error>;
+    /// 줄바꿈을 더 세는 편집기에서는 방금 넣은 `text`의 마지막 줄에만 밑줄을 둔다.
+    /// [`underline_last_line`](super::swap::underline_last_line)을 부른다.
+    fn underline_last_line(&mut self, text: &str) -> Result<bool, Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -94,6 +97,8 @@ pub struct Pen {
     plain: String,
     /// 줄바꿈이 든, 밑줄 친 글. 확정할 때 커서가 그 끝에 있는지 본다. 줄바꿈이 없으면 비어 있다.
     lined: String,
+    /// `Typing`이 밑줄 친 글로 아는 글에서, 이미 적혀 있어 밑줄을 뺀 앞의 줄들. 마지막 줄바꿈까지다.
+    above: String,
     /// 확정했지만 앱이 답하지 않아 커서가 그 끝에 있는지 보지 못한 글과, 다시 볼 시각과, 그만둘 시각.
     short: Option<(String, u64, u64)>,
     /// 쓴 글이 그대로 보인 횟수.
@@ -116,7 +121,7 @@ fn units(text: &str) -> usize {
 impl Pen {
     /// 입력란이 열렸다. `typing`은 이어 갈 글이다.
     pub fn open(&mut self, typing: Option<&mut Typing>) {
-        if self.bare || !self.plain.is_empty() {
+        if self.bare || !self.plain.is_empty() || !self.above.is_empty() {
             // 앞의 칸에서 밑줄이 없어진 것은 다시 알려 주지 않는다. 모르면 그 글을 바꾸지 않고 한 번 더 적는다.
             typing.into_iter().for_each(Typing::loosen);
         }
@@ -124,6 +129,7 @@ impl Pen {
         (self.held, self.rest, self.rests_until) = (None, 0, 0);
         self.plain.clear();
         self.lined.clear();
+        self.above.clear();
         self.short = None;
     }
 
@@ -219,6 +225,7 @@ impl Pen {
         line.finish()?;
         typing.settle();
         self.lined.clear();
+        self.above.clear();
         self.short = None;
         self.seen = None;
         self.plain.clear();
@@ -265,6 +272,7 @@ impl Pen {
                 }
                 Edit::Settle => {
                     line.finish()?;
+                    self.above.clear();
                     let text = std::mem::take(&mut self.lined);
                     self.reach_end(line, &text)?;
                     self.plain.clear();
@@ -276,6 +284,7 @@ impl Pen {
                 }
                 Edit::Retake(text) => {
                     self.plain.clear();
+                    self.above.clear();
                     let read = match held.as_ref().filter(|before| before.ends_with(&text)) {
                         Some(before) => Some(before.clone()),
                         // 줄바꿈이 든 글은 커서가 그 끝에 없을 수 있다. 밑줄을 없애야 옮길 수 있다.
@@ -328,13 +337,38 @@ impl Pen {
                 return Ok(());
             }
         };
-        if marked {
-            line.compose(rest)
-        } else {
+        let rest = self.below(line, rest)?;
+        if !marked {
+            self.above.clear();
             self.plain.clear();
             // 빈 글을 넣어 밑줄 친 글을 없앤다.
-            line.commit(rest)
+            return line.commit(rest);
         }
+        line.compose(rest)?;
+        if let Some((lines, _)) = rest.rsplit_once('\n').filter(|_| !self.rests(line.now())) {
+            let started = line.now();
+            if line.underline_last_line(rest)? {
+                self.above = format!("{}{lines}\n", self.above);
+            }
+            self.time(started, line.now());
+        }
+        Ok(())
+    }
+
+    /// `text`에서 이미 적힌 줄들([`Self::above`])을 뺀다. 그 줄들이 바뀌었으면 지우고 모두 새로 넣게 한다.
+    fn below<'a, L: Line>(&mut self, line: &mut L, text: &'a str) -> Result<&'a str, L::Error> {
+        if let Some(rest) = text.strip_prefix(self.above.as_str()) {
+            return Ok(rest);
+        }
+        let above = std::mem::take(&mut self.above);
+        line.commit("")?;
+        let before = self.read(line, units(&above) * 2)?;
+        match before.as_deref().and_then(|before| ending(before, &above)) {
+            Some(there) => line.delete(units(there))?,
+            // 읽지 못했거나 다른 글이다. 줄바꿈이 남아 있으므로 거듭 넣지 않는다.
+            None => return Ok(text.trim_start_matches('\n')),
+        }
+        Ok(text)
     }
 
     /// 밑줄 친 글 `composed`를 쓴 직후의 모습을 적는다. 읽을 때마다 앱의 답을 기다리므로, 쓴 그대로 보이는 칸에서는 읽지 않는다.
@@ -510,6 +544,10 @@ mod tests {
 
         fn reach_end(&mut self, _: &str) -> Result<bool, Infallible> {
             Ok(true)
+        }
+
+        fn underline_last_line(&mut self, _: &str) -> Result<bool, Infallible> {
+            Ok(false)
         }
 
         fn now(&self) -> u64 {

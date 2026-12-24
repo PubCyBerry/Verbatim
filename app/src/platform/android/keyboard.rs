@@ -38,7 +38,7 @@ use verbatim_core::{
         pen::{Grip, Line, Pen, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
-        swap::{Left, Paper, Place, Put, Seen, Swap, reach_end},
+        swap::{Left, Paper, Place, Put, Seen, Swap, reach_end, underline_last_line},
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
     keys::{Action, Cursor, Editor, Hangul, Swiped},
@@ -211,6 +211,10 @@ impl Line for Connected<'_, '_> {
         reach_end(self, text)
     }
 
+    fn underline_last_line(&mut self, text: &str) -> JniResult<bool> {
+        underline_last_line(self, text)
+    }
+
     fn now(&self) -> u64 {
         uptime()
     }
@@ -247,6 +251,10 @@ impl Paper for Connected<'_, '_> {
 
     fn select(&mut self, range: [i32; 2]) -> JniResult<()> {
         select(self.env, &self.connection, range)
+    }
+
+    fn underline(&mut self, range: [i32; 2]) -> JniResult<()> {
+        call(self.env, &self.connection, "setComposingRegion", "(II)Z", &range.map(JValue::Int))
     }
 
     fn commit(&mut self, text: &str) -> JniResult<()> {
