@@ -1,6 +1,6 @@
 //! Cohere Transcribe 2에서 단어의 시작과 끝을 찾는 head.
 //!
-//! 계산은 third_party/transcribe.cpp/src/arch/cohere_v2/encoder.cpp의 `build_heads`와 같다. F는 그래프가 받는 mel frame의 수로
+//! 계산은 transcribe.cpp의 src/arch/cohere_v2/encoder.cpp의 `build_heads`와 같다. F는 그래프가 받는 mel frame의 수로
 //! `8 * T`이고, T는 encoder 출력의 frame 수다.
 //!
 //! | 그래프 | 이름 | 크기 | 내용 |

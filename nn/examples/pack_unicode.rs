@@ -1,4 +1,4 @@
-//! transcribe.cpp의 Unicode 표를 `nn/assets/unicode.bin`으로 바꾼다.
+//! transcribe.cpp v0.6.0의 Unicode 표를 `nn/assets/unicode.bin`으로 바꾼다.
 //!
 //! ```text
 //! pack_unicode <src/arch/cohere_v2/unicode_data.inc> <unicode.bin>

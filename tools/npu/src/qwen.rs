@@ -1,6 +1,6 @@
 //! Qwen3-ASR의 encoder.
 //!
-//! 그래프는 third_party/transcribe.cpp/src/arch/qwen3_asr/encoder.cpp와 같은 계산을 한다. 내부의 값은
+//! 그래프는 transcribe.cpp의 src/arch/qwen3_asr/encoder.cpp와 같은 계산을 한다. 내부의 값은
 //! `[1, 채널, 1, 시간]` 배치다.
 //!
 //! encoder는 mel을 chunk(100 frame, 1초)로 나눠 chunk마다 따로 convolution 3단을 거친다. 그래프는 chunk 사이에 0인 열을

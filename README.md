@@ -14,7 +14,7 @@
 
 ## 설치
 
-[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. Android 13 이상의 arm64-v8a 기기에서 실행하며, CPU가 dotprod와 fp16 명령어를 지원해야 합니다. 설치할 때는 이 명령어를 확인하지 않으므로, 지원하지 않는 기기에서는 앱이 실행 중에 종료될 수 있습니다. 배포 범위를 정한 기록은 [Android 13 이상의 arm64-v8a 기기에만 배포](docs/decisions/0009-ship-android-13-arm64-only.md)입니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
+[Releases](https://github.com/PubCyBerry/Verbatim/releases/latest)에서 `verbatim-<버전>-release.apk`를 받아 설치합니다. Android 13 이상의 arm64-v8a 기기에서 실행합니다. 배포 범위를 정한 기록은 [Android 13 이상의 arm64-v8a 기기에만 배포](docs/decisions/0009-ship-android-13-arm64-only.md)입니다. 모든 버전을 같은 키로 서명하므로 이전 버전 위에 그대로 설치됩니다.
 
 앱을 처음 열면 기본 모델과 화자 구분 모델을 받는 버튼이 나옵니다. 다른 모델은 홈의 모델 줄이나 설정의 "모델"에서 받고 고릅니다. 받다가 인터넷 연결이 끊기면 다시 이어질 때까지(Wi-Fi에서 시작했으면 Wi-Fi가 돌아올 때까지) 10분 동안 기다렸다가 받던 곳부터 저절로 이어 받습니다. 그보다 오래 끊기거나 받기를 취소하면 "이어 받기"를 눌러 이어 받습니다.
 
@@ -355,9 +355,9 @@ Voxa의 command mode가 하는 일은 음성 키보드의 고치기 버튼(연�
 
 ## 런타임 선택
 
-모델은 모두 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로 실행합니다. [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0(ggml, C API)은 결과와 속도를 비교할 때만 씁니다. transcribe.cpp를 고를 때 검토한 선택지와 고른 이유는 [전사 런타임으로 transcribe.cpp 채택](docs/decisions/0001-use-transcribe-cpp.md)에 있습니다.
+모델은 모두 [직접 만든 추론 엔진](docs/decisions/0008-write-own-inference-engine.md) `nn/`으로 실행합니다. v0.6.1까지는 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)(ggml)로 실행했고, `nn/`이 모델마다 같은 결과를 내는지 transcribe.cpp의 결과와 비교하는 시험을 `nn/tests/`에 두었습니다.
 
-`nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. transcribe.cpp의 arm64 빌드는 `-march=armv8.2-a+dotprod+fp16`으로 컴파일합니다. i8mm은 켜지 않았습니다. ggml이 i8mm을 감지하면 Q8_0에서 더 빠른 tinyBLAS 경로를 컴파일에서 제외하기 때문입니다.
+`nn/`은 기기가 지원하는 명령어(dotprod, i8mm)를 실행 중에 확인해 커널을 고릅니다. 둘 다 없는 기기에서도 같은 결과를 내지만 더 느립니다.
 
 ## 실행 장치
 
@@ -391,15 +391,6 @@ flowchart TD
 | 위의 두 경우에 사용자나 시스템이 앱을 끝냄 | 다음 실행에서 NPU를 다시 씀. 같은 일에서 연달아 세 번 끝나면 드라이버가 멈춘 것으로 보고 위와 같이 처리 |
 
 NPU driver 안에서 앱이 종료되면 예외로 잡을 수 없습니다. 그래서 NPU driver 코드를 실행하는 호출의 앞뒤를 파일에 기록해 두고(`app/src/driver.rs`), 다음 실행에서 끝나지 않은 기록이 있으면 시스템에 프로세스가 끝난 까닭을 물어 위 표와 같이 처리합니다.
-
-### transcribe.cpp에 적용하는 수정
-
-`cargo xtask setup`이 `patches/transcribe.cpp/`의 patch를 번호순으로 적용합니다.
-
-| patch | 내용 |
-|---|---|
-| `0002` | encoder 자리에 다른 실행 코드를 끼우는 API. `transcribe_whisper_set_cross_kv_source`, `transcribe_cohere_v2_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
-| `0004` | Qwen3-ASR의 encoder 자리에 다른 실행 코드를 끼우는 API `transcribe_qwen3_asr_set_encoder`. 자동 시험의 `--ez oldEngine true`에서만 씀 |
 
 ## NPU 실행
 
@@ -558,13 +549,12 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 |---|---|
 | Rust | [rustup](https://rustup.rs). 버전과 target은 `rust-toolchain.toml`에 있고 `cargo`를 처음 실행할 때 설치됨 |
 | JDK | 17. APK에 서명하는 데 필요. `JAVA_HOME`에 경로 지정 |
-| Android SDK | Platform 36, Build-Tools 36.0.0, NDK 28.2.13676358, CMake 3.31.6. `ANDROID_HOME`과 `NDK_HOME`에 경로 지정. 지정하지 않으면 `.toolchain/android-sdk`에서 찾음 |
-| PC용 C++ 컴파일러 | xtask와 시험을 빌드하는 데 필요. Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang |
-| Windows의 저장소 위치 | 루트의 경로가 38자 이내인 폴더. 더 길면 transcribe.cpp를 빌드하는 폴더의 경로가 C++ 컴파일러의 제한(260자)을 넘어 빌드가 실패할 수 있음 |
+| Android SDK | Platform 36, Build-Tools 36.0.0, NDK 28.2.13676358. `ANDROID_HOME`과 `NDK_HOME`에 경로 지정. 지정하지 않으면 `.toolchain/android-sdk`에서 찾음 |
+| PC용 C 컴파일러 | xtask와 시험을 빌드하는 데 필요. Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang |
 | Linux에서 더 필요한 것 | libclang, 앱을 PC에서 실행하거나 시험할 때는 WebKitGTK 4.1 |
 
 ```bash
-cargo xtask setup         # 소스와 도구를 받아 patch를 적용하고 화면을 빌드
+cargo xtask setup         # 도구를 받고 화면을 빌드
 cargo xtask setup --sdk   # 위의 일에 더해 Android SDK도 .toolchain/android-sdk에 설치(Windows). 설치하면 SDK의 license에 동의하는 것
 cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 ```
@@ -578,15 +568,14 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
-| `bash nn/tests/reference.sh <모델 파일> <이름>` | 아래 두 시험의 기준값을 transcribe.cpp로 `models/nn-ref/`에 만듦. 앱의 샘플 음성 세 개를 모드와 구간을 바꿔 가며 씀. 중간 결과의 기준값은 `nn/tests/partials.sh`로 만듦 |
-| `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 기준값과 비교하는 시험. 기준값이 없으면 실패함 |
+| `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 `models/nn-ref/`의 기준값과 비교하는 시험. 기준값은 transcribe.cpp의 결과이고, 없으면 실패함. 새로 만들려면 transcribe.cpp를 지우기 전의 커밋이 필요함 |
 | `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
 | `cargo test --release -p verbatim-nn --test bundle -- --ignored --test-threads 1` | 언어 모델 네 개를 받은 GGUF로 열 때와 바꾼 파일로 열 때의 답이 같은지 확인하는 시험. 모델 파일이 `models/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test chat -- --ignored --test-threads 1` | 언어 모델의 대화 형식이 공식 형식과 같은 토큰이 되는지, 초안이나 도중에 멈춘 것이 답을 바꾸지 않는지, 고르는 토큰이 transformers와 같은지 확인하는 시험. 저장해 둔 지시문의 상태로 시작해도 답이 같은지도 봄. `models/`에 언어 모델 네 개의 GGUF가, `models/nn-ref/`에 기준값이 있어야 함 |
 | `cargo test --release -p verbatim-nn --test lfm3 -- --ignored --test-threads 1` | LFM3에 토큰을 넣는 순서나 앞의 질문이 결과를 바꾸지 않는지 확인하는 시험. 모델 파일이 `models/lfm3/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test gemma4 -- --ignored --test-threads 1` | Gemma 4 E2B로 같은 것을 확인하고, 대화를 토큰으로 바꾼 결과를 원본과 비교하는 시험. 모델 파일이 `models/gemma-4-E2B-gguf/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test raon1 -- --ignored --test-threads 1` | Raon-1 nano의 답과, 대화를 토큰으로 바꾼 결과를 제작사의 구현과 비교하는 시험. 모델 파일이 `models/raon-1-nano-gguf/`에, 기준값이 `models/npu-raon1-ref/`에 있어야 함 |
-| `bash nn/tests/whisper.sh whisper-large-v3-turbo-Q8_0.gguf`, `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper의 기준값을 `models/nn-ref/whisper/`에 만들고 비교하는 시험 |
+| `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper로 `reference`와 같은 비교를 하는 시험. 기준값은 `models/nn-ref/whisper/`에 있음 |
 | `cargo test --release -p verbatim-nn --test diar -- --ignored` | 화자 구분을 `models/nn-ref/diar/`의 기준값과 비교하는 시험. 기준값은 다시 만들 수 없음 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
@@ -594,7 +583,6 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 ```mermaid
 flowchart LR
     ui["ui<br/>Rust -> WASM"] --> app["engine, app<br/>Rust -> libverbatim.so"]
-    cpp["transcribe.cpp<br/>C++ -> 정적 라이브러리"] --> app
     app --> zip["묶기"]
     class["xtask/src/class.rs<br/>-> classes.dex"] --> zip
     res["app/android<br/>aapt2 -> 리소스"] --> zip
@@ -603,8 +591,6 @@ flowchart LR
 ```
 
 저장소와 APK에는 Java와 Kotlin 코드가 없습니다. activity와 서비스처럼 Android나 Tauri가 이름으로 찾아 쓰는 클래스는 `xtask/src/class.rs`의 표에 있고, xtask가 이 표로 DEX를 직접 만듭니다. 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다. 이유와 범위는 [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](docs/decisions/0007-replace-tauri-kotlin-and-gradle.md)에 있습니다.
-
-transcribe.cpp는 `engine/build/transcribe.rs`가 CMake로 빌드합니다.
 
 NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 `cargo xtask apk`이 Maven에서 받습니다.
 
@@ -719,7 +705,6 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--es tidy`, `--ei tidyMs` | 자동 포맷에서 언어 모델의 답 대신, 받은 글에서 `찾을 글=>바꿀 글`만 바꾼 것을 `tidyMs`(기본값 500 ms) 뒤에 씀. `\|`로 나누면 여러 곳을 바꾸고, 찾을 글이 없으면 고칠 것이 없다는 답이 됨. 모델 없이 키보드의 흐름을 볼 때 씀. `--es tidy` 없이 다음 시험을 실행할 때까지 남음 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
-| `--ez oldEngine` | `true`면 전사 모델도 transcribe.cpp로 실행. 두 엔진의 속도를 비교하는 용도이고 저장하지 않음 |
 | `--es rewrite`, `--es text` | 언어 모델에 지시(`rewrite`)와 고칠 글(`text`)을 넘김. 둘을 함께 쓰고, `--es autotest` 없이 씀 |
 | `--es writer`, `--ez think` | `--es rewrite`에 쓰는 언어 모델(`gemma-4-e2b-q4_0`, `lfm3-1.7b-q4_0`, `qwen3-1.7b-q4_k_m`, `raon-1-nano-q4_k_m`)과 답하기 전에 생각할지 여부. 앱 설정에 저장됨 |
 | `--ez prepare`, `--ei stopAfter` | `--es rewrite`에서 묻기 전에 모델을 열고 지시문을 읽어 둘지 여부와, 물은 뒤 멈출 때까지의 초 수 |
@@ -818,7 +803,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 경로 | 내용 |
 |---|---|
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 자동 포맷과 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), 자판의 낱말 목록(`keys/lexicon/`, 만드는 도구는 `examples/lexicon/`), NPU 결과 검증의 기준, 파일 받기 |
-| `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), transcribe.cpp 호출(`cpp/`), 샘플 음성(`assets/`) |
+| `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 화자 구분(`diar/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글을 다듬는 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
 | `ui/` | 앞서 쓰던 화면. 설정의 "고급"에서 "새 화면"을 끄면 보임. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
@@ -827,11 +812,10 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |
 | `tools/preview/` | 새 화면(`screen/`)을 PC의 Chrome에서 열어 누르고 밀어 보는 도구 |
-| `patches/transcribe.cpp/` | transcribe.cpp 소스에 적용하는 수정 |
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
 | `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
-| `third_party/`, `.toolchain/`, `models/`, `.signing/`, `target/`, `ui/dist/`, `app/gen/` | 내려받은 소스, SDK, 모델, 서명 키, 빌드 결과(git 제외) |
+| `.toolchain/`, `models/`, `.signing/`, `target/`, `ui/dist/`, `app/gen/` | 내려받은 SDK, 모델, 서명 키, 빌드 결과(git 제외) |
 
 ## 라이선스와 출처
 
@@ -846,7 +830,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Qwen3 1.7B 가중치 | Apache-2.0 | Qwen/Qwen3-1.7B, GGUF 변환 unsloth. APK에 넣지 않고 앱에서 받음 |
 | Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
 | Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
-| transcribe.cpp, ggml | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`) |
+| Unicode 표(`nn/assets/unicode.bin`) | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`)의 표를 옮김(`nn/examples/pack_unicode.rs`) |
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`). GGUF는 v0.6.1 태그의 `app/src/main/assets/silero-vad-v6.2-F32.gguf`(SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6`) |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |

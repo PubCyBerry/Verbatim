@@ -170,7 +170,7 @@ cargo npu simulate cargo test --locked -p verbatim-engine --release --test npu -
 
 ### encoder의 출력
 
-기준값은 transcribe.cpp를 PC에서 빌드해 `TRANSCRIBE_DUMP_DIR=<폴더>`, `TRANSCRIBE_COHERE_V2_DUMP_LEVEL=light`로 실행하면 나옵니다. 아래에서 `ref`는 dump 폴더, `out`은 변환 결과 폴더입니다.
+기준값은 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0을 따로 받아 PC에서 빌드하고 `TRANSCRIBE_DUMP_DIR=<폴더>`, `TRANSCRIBE_COHERE_V2_DUMP_LEVEL=light`로 실행하면 나옵니다. 아래에서 `ref`는 dump 폴더, `out`은 변환 결과 폴더입니다.
 
 ```bash
 # 1. fp32 그래프가 transcribe.cpp와 같은지, 중간값이 fp16의 범위 안에 있는지

@@ -1,6 +1,6 @@
 //! Cohere Transcribe 2의 decoder.
 //!
-//! 계산은 third_party/transcribe.cpp/src/arch/cohere_v2/decoder.cpp와 같다. KV cache를 두지 않고 정해진 수의 자리를 한 번에
+//! 계산은 transcribe.cpp의 src/arch/cohere_v2/decoder.cpp와 같다. KV cache를 두지 않고 정해진 수의 자리를 한 번에
 //! 계산한다. 자리마다 위치와 볼 수 있는 자리를 입력으로 받으므로, 토큰열 하나를 넣을 수도 있고 서로 보지 않는 토큰열
 //! 여러 개를 나란히 넣을 수도 있다. 내부의 값은 `[1, 채널, 1, 자리]` 배치다. N은 자리의 수, T는 encoder 출력의 frame 수다.
 //!

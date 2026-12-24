@@ -15,7 +15,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     asr::{Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
-    check, cpp,
+    check,
     diarizer::Diarizer,
     error,
     followup::{SpeakerLabeler, WordAligner},
@@ -91,7 +91,6 @@ impl Controller {
         }
         self.view.update(|s| {
             (s.npu, s.npu_blocked) = (found, npu_blocked);
-            s.runtime_version = cpp::version().to_owned();
         });
     }
 
@@ -275,18 +274,14 @@ impl Controller {
     }
 
     fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
-        let path = self.files.path(model);
-        if self.old_engine.load(Ordering::Relaxed) {
-            return Asr::open_cpp(&path, threads, placement);
-        }
-        Asr::open_stored(&path, threads, placement, Some(&self.files.packed_dir(model)))
+        let store = self.files.packed_dir(model);
+        Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))
     }
 
     /// 모델 파일을 미리 읽는다. 다시 놓은 가중치가 파일로 있으면 모델 파일은 거의 쓰지 않는다.
     fn preload(&self, model: Model, on_npu: bool) -> Result<(), String> {
         let path = self.files.path(model);
-        let old = self.old_engine.load(Ordering::Relaxed);
-        if !old && Asr::is_saved(&path, &self.files.packed_dir(model), on_npu) {
+        if Asr::is_saved(&path, &self.files.packed_dir(model), on_npu) {
             return Ok(());
         }
         files::preload(&path).map_err(|e| e.to_string())

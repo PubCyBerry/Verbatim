@@ -81,8 +81,6 @@ pub struct Controller {
     resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
     cpu_only: AtomicBool,
-    /// 자동 시험이 전사 모델을 모두 transcribe.cpp로 실행하도록 했는지 여부. 이것도 저장하지 않는다.
-    old_engine: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
@@ -152,7 +150,6 @@ impl Controller {
             field: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
-            old_engine: AtomicBool::new(false),
             transfers: Mutex::default(),
             writer,
         }));
@@ -517,11 +514,10 @@ impl Controller {
         self.apply(changes, false);
     }
 
-    /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로, `old_engine`이면 transcribe.cpp로 연다.
-    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool, old_engine: bool) {
+    /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로 연다.
+    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool) {
         let device_changed = self.cpu_only.swap(cpu_only, Ordering::SeqCst) != cpu_only;
-        let engine_changed = self.old_engine.swap(old_engine, Ordering::SeqCst) != old_engine;
-        self.apply(changes, device_changed || engine_changed);
+        self.apply(changes, device_changed);
     }
 
     fn apply(&self, changes: impl IntoIterator<Item = Change>, reopen: bool) {

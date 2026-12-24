@@ -1,6 +1,6 @@
 //! Cohere Transcribe 2의 encoder.
 //!
-//! 그래프는 third_party/transcribe.cpp/src/arch/cohere_v2/encoder.cpp와 같은 계산을 한다. 내부의 값은
+//! 그래프는 transcribe.cpp의 src/arch/cohere_v2/encoder.cpp와 같은 계산을 한다. 내부의 값은
 //! `[1, 채널, 1, 시간]` 배치다. T0은 mel의 frame 수이고 T1, T2, T3은 stride 2 convolution을 한 번씩 거친 길이다.
 //!
 //! | 그래프 | 이름 | 크기 | 내용 |

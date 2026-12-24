@@ -5496,7 +5496,6 @@ name = "verbatim-engine"
 version = "0.0.0"
 dependencies = [
  "bindgen",
- "cmake",
  "half",
  "libloading 0.9.1",
  "memmap2",

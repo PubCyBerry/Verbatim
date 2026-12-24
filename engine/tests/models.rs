@@ -132,3 +132,23 @@ fn the_language_is_chosen_from_the_candidates() {
     // 고른 언어는 바꾸지 않는다.
     assert_eq!(run(Some("ko"), &["ja", "en"]).language.as_deref(), Some("ko"));
 }
+
+/// 사전에 넣은 단어를 Qwen3-ASR이 사전의 표기대로 적고, 사전을 비우면 앞의 단어가 남지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn a_word_of_the_dictionary_is_written_as_it_is_there() {
+    let path = required(Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
+    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
+    let pcm = samples::pcm(Sample::Ko10);
+    let mut run = |words: &[&str]| {
+        let vocabulary = words.iter().map(|&word| word.to_owned()).collect();
+        let options = AsrOptions { language: Some("ko".to_owned()), vocabulary, ..AsrOptions::default() };
+        let text = asr.transcribe(&pcm, &options).text;
+        println!("{words:?} {text}");
+        text
+    };
+    let plain = run(&[]);
+    assert!(plain.contains("에어로스미스"));
+    assert_eq!(run(&["에어로 스미스"]), plain.replace("에어로스미스", "에어로 스미스"));
+    assert_eq!(run(&[]), plain);
+}

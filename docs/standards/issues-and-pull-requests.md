@@ -68,16 +68,16 @@ tags: [issues, pull-requests, labels, milestones, worktree]
 
 브랜치 이름은 [커밋 메시지](writing-style.md#커밋-메시지)의 `type`으로 시작하고, `/` 뒤에 내용을 영어로 짧게 쓴다(`fix/keyboard-spacing`).
 
-worktree는 저장소 루트의 `.wt/` 아래에 짧은 이름으로 둔다. Windows에서는 경로가 길면 C++ 빌드가 실패한다.
+worktree는 저장소 루트의 `.wt/` 아래에 짧은 이름으로 둔다.
 
 ```bash
 git worktree add .wt/<이름> -b <type>/<내용> <base 브랜치>
 ```
 
-Git이 추적하지 않는 큰 폴더(`.toolchain/`, `third_party/`, `models/`)는 worktree마다 다시 받지 않고 저장소 루트의 폴더를 링크해도 된다. Windows에서는 junction을 쓴다.
+Git이 추적하지 않는 큰 폴더(`.toolchain/`, `models/`)는 worktree마다 다시 받지 않고 저장소 루트의 폴더를 링크해도 된다. Windows에서는 junction을 쓴다.
 
 ```powershell
-New-Item -ItemType Junction -Path .wt/<이름>/third_party -Target "$PWD/third_party"
+New-Item -ItemType Junction -Path .wt/<이름>/models -Target "$PWD/models"
 ```
 
 worktree를 지울 때는 링크를 먼저 해제한다. 링크를 따라가는 도구로 폴더를 지우면 원본의 파일이 지워진다. `git worktree remove`는 junction이 든 폴더를 지우지 못하고 남긴다.

@@ -317,7 +317,6 @@ pub fn TuningPage() -> impl IntoView {
     };
     let threads = store.watch(|s| s.max_threads as u32);
     let blocked = store.watch(|s| s.npu_blocked);
-    let runtime = store.watch(|s| s.runtime_version.clone());
     let reading = RwSignal::new(false);
     let npu = store.watch(|s| s.npu.clone());
     let new_screen = store.watch(|s| s.new_screen);
@@ -387,7 +386,6 @@ pub fn TuningPage() -> impl IntoView {
                 />
             </Section>
             <p class="about t-caption ink-3">
-                {move || format!("transcribe.cpp {}", runtime.get())}<br />
                 {move || npu.get().unwrap_or_else(|| "이 기기에서 쓸 수 있는 NPU가 없습니다".to_owned())}<br />
                 {lexicon::CREDIT}" "
                 <button class="link t-caption" on:click=move |_| reading.set(true)>"라이선스 전문"</button>
