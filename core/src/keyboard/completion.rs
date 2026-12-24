@@ -30,6 +30,11 @@ impl Completion {
         (self.wrote, self.filled) = (Some(now), None);
     }
 
+    /// 글을 넣은 직후인지 여부. 이때 글이 바뀌면 사용자가 아니라 앱이 바꾼 것으로 본다.
+    pub fn is_fresh(&self, now: u64) -> bool {
+        self.wrote.is_some_and(|wrote| now.saturating_sub(wrote) <= 2 * SOON)
+    }
+
     /// 시스템이 커서나 선택한 범위를 알렸다.
     pub fn select(&mut self, cursor: Cursor, now: u64) {
         let range = (cursor.start.min(cursor.end), cursor.start.max(cursor.end));
