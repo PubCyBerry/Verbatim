@@ -266,6 +266,28 @@ fn a_syllable_begun_before_the_speech_is_told_stays_whole() {
 }
 
 #[test]
+fn a_syllable_begun_before_a_tidied_text_is_told_stays_whole() {
+    for (said, tidied) in [("음 내일 봐요", "내일 봐요"), ("내일 봐요", "내일 봐요, 그럼"), ("네 시", "세 시")]
+    {
+        for before in ["", "그럼 ", &"가 ".repeat(100)] {
+            let mut phone = Phone::open(PLAIN, 0, before);
+            dictate(&mut phone, said);
+            phone.deliver();
+            phone.prompt = false;
+            let at = phone.cursor.0;
+            phone.replace(at - said.encode_utf16().count(), at, tidied);
+            phone.keys.rewritten(said, tidied);
+            phone.notify();
+            phone.press(Code::Char('ㅎ'));
+            phone.deliver();
+            phone.type_keys("ㅏㄴㅏ");
+            phone.deliver();
+            assert_eq!(phone.text(), format!("{before}{tidied}하나"));
+        }
+    }
+}
+
+#[test]
 fn touching_behind_the_same_syllable_ends_the_composition() {
     for middle in [" 나 ", &" 나".repeat(60)] {
         let mut phone = Phone::open(PLAIN, 0, &format!("{}가{middle}", "다 ".repeat(40)));

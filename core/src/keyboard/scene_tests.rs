@@ -1370,6 +1370,45 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
 }
 
 #[test]
+fn a_tidied_text_is_reverted_on_the_letter_board() {
+    let find = |scene: &Scene, target, now| scene.nodes(now).into_iter().find(|node| node.target == target);
+    for (width, font) in [(320.0, 1.0), (320.0, 1.3), (360.0, 1.0), (360.0, 1.3), (412.0, 1.0), (780.0, 1.3)] {
+        for copied in [false, true] {
+            let mut scene = open(TEXT, false);
+            scene.resize(Shape { width, font, ..SHAPE });
+            scene.set_copied(copied);
+            // 받아쓴 글을 지우는 버튼은 음성 판에만 있다.
+            scene.set_undo(true);
+            assert_eq!(find(&scene, Target::Undo, 0), None);
+            scene.set_tidied(true, 0);
+            let node = find(&scene, Target::Undo, 1000).expect("it can be reverted");
+            assert_eq!(node.label, "다듬기 전의 글로 되돌리기");
+            assert_eq!(find(&scene, Target::Paste, 1000).is_some(), copied);
+            let mut end = 0.0;
+            for node in scene.nodes(1000).into_iter().filter(|node| node.rect.y < 44.0 && !node.types) {
+                let Rect { x, w, .. } = node.rect;
+                assert!(x >= end - 0.1 && w >= 44.0 && x + w <= width, "{width} {font} {copied}: {node:?}");
+                end = x + w;
+            }
+            // 거듭 눌러도 한 번만 되돌리고, 그 자리에 제안이나 붙여넣기가 바로 나오지 않는다.
+            let (orders, last) =
+                tap_on(&mut scene, Target::Undo, 5, |scene: &mut Scene, now: u64| scene.set_tidied(false, now));
+            assert_eq!(orders.iter().filter(|order| **order == Order::Untidy).count(), 1, "{orders:?}");
+            assert!(!orders.iter().any(|order| matches!(order, Order::Undo | Order::Type(_))), "{orders:?}");
+            assert_eq!(find(&scene, Target::Paste, last + 900), None);
+            scene.tick(last + 1100);
+            assert_eq!(find(&scene, Target::Paste, last + 1100).is_some(), copied);
+            assert_eq!(find(&scene, Target::Undo, last + 1100), None);
+        }
+    }
+    // 글을 고르면 고치기 버튼에 자리를 내어 준다.
+    let mut scene = open(TEXT, false);
+    scene.set_tidied(true, 0);
+    scene.set_fixable(true, true);
+    assert!(find(&scene, Target::Undo, 1000).is_none() && find(&scene, Target::Fix, 1000).is_some());
+}
+
+#[test]
 fn a_text_tidied_while_listening_can_be_reverted_afterwards() {
     let undo = |scene: &Scene, now| scene.nodes(now).into_iter().find(|node| node.target == Target::Undo);
     let blocked = Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true };

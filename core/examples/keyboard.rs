@@ -150,6 +150,16 @@ impl Show {
             arrange(scene);
             scene.set_arranging(false, 2000);
         });
+        self.add("자판에서 정리하는 중", 0x1, false, late, arrange);
+        self.add("자판에서 정리하는 중, 붙여넣기 없음", 0x1, false, late, |scene| {
+            arrange(scene);
+            scene.set_copied(false);
+        });
+        self.add("자판에서 되돌리기", 0x1, false, late, |scene| {
+            scene.set_copied(true);
+            scene.set_tidied(true, 0);
+        });
+        self.add("자판에서 되돌리기, 붙여넣기 없음", 0x1, false, late, |scene| scene.set_tidied(true, 0));
         self.add("정리하는 중, 자동 감지", 0x1, true, late, |scene| {
             scene.set_speech("자동 감지");
             arrange(scene);

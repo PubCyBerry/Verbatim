@@ -636,6 +636,11 @@ impl Keys {
         &self.sheet.out
     }
 
+    /// 화면이 커서 바로 앞의 글 `from`을 `to`로 바꿨다. 시스템이 알리기 전에 친 글자도 이어서 조합하게 한다.
+    pub fn rewritten(&mut self, from: &str, to: &str) {
+        self.sheet.rewritten(from, to);
+    }
+
     /// 조합 중인 글을 확정한다. 받아쓰기의 글을 넣거나 키보드를 닫기 전에 부른다.
     pub fn finish(&mut self) -> &[Action] {
         self.sheet.out.clear();

@@ -118,7 +118,7 @@ struct Keyboard {
     tidying: Tidying,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
     unsure: Option<Unsure>,
-    /// 이 입력란이 글 전체를 늦지 않게 알려 주는지 여부. 아직 읽어 보지 않았으면 `None`.
+    /// 이 입력란이 글 전체를 늦지 않게 알려 주는지 여부. 이번 받아쓰기에서 아직 읽어 보지 않았으면 `None`.
     whole: Option<bool>,
     /// 줄을 나눈 글을 받지 않은 앱의 패키지.
     unlined: Vec<String>,
@@ -952,6 +952,8 @@ impl Keyboard {
         self.unsure = None;
         self.keep();
         self.lost = None;
+        // 앞에서 한 번 늦게 답했을 뿐일 수 있으므로 다시 재어 본다.
+        self.whole.take_if(|whole| !*whole);
         let around = self.around(env)?;
         let saved = !self.field.secret && sample.is_none();
         controller().type_into(self.field);
@@ -1320,8 +1322,8 @@ impl Keyboard {
     fn room(&mut self, env: &mut JNIEnv) -> JniResult<Option<Room>> {
         let pencil = self.fixing.is_some() || self.asking.is_some();
         let open = !self.ours && !self.stale && self.selected.is_none() && !self.pen.rests(uptime());
-        // 글자 판을 열었으면 손으로 고치려는 것이고, 되돌리기 버튼도 음성 판에만 있다.
-        let ended = *self.scene.face() == Face::Ready && self.scene.choice() == Some(true);
+        // 글자 판이 열려 있어도 정리한다. 손으로 고치기 시작하면 말한 글이 그대로가 아니므로 그만둔다.
+        let ended = *self.scene.face() == Face::Ready && self.scene.choice().is_some();
         let spoke = self.typing.as_ref().is_some_and(|typing| typing.speaks() || !typing.typed().is_empty());
         if !ended || !open || pencil || !spoke {
             return Ok(None);
@@ -1333,7 +1335,9 @@ impl Keyboard {
                 Some(connection) => read_whole(env, &connection)?.is_some(),
                 None => return Ok(None),
             };
-            self.whole = Some(seen && uptime() - since <= SLOW);
+            let took = uptime() - since;
+            info!("Verbatim", "tidy room: seen={seen} readMs={took}");
+            self.whole = Some(seen && took <= SLOW);
         }
         Ok(self.whole.filter(|whole| *whole).map(|_| Room { lines: self.breaks() }))
     }
@@ -1350,6 +1354,7 @@ impl Keyboard {
         info!("Verbatim", "tidy arranged: stands={stands} done={:?}", done.as_ref().map(|done| done.sure).ok());
         match done {
             Ok(Swapped { text, sure: true, .. }) => {
+                self.scene.keys().rewritten(&swap.from, &text);
                 self.typing.iter_mut().for_each(|typing| typing.retell(&text, held));
                 self.show_undo();
                 self.view.announce(env, "정리했습니다")

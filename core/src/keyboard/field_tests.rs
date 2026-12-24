@@ -337,7 +337,7 @@ struct Keyboard {
     closed: bool,
     /// 닫힌 동안 온 구간.
     missed: Vec<Call>,
-    /// 음성 판이 보이는지 여부. 글자는 글자 판에서만 칠 수 있다.
+    /// 음성 판이 보이는지 여부. 글자는 글자 판에서만 칠 수 있고, 다듬기는 어느 판에서나 한다.
     voice: bool,
     /// 말하고 있거나 전사를 기다리는 구간.
     pending: Vec<i32>,
@@ -351,8 +351,6 @@ struct Keyboard {
     left: Option<Left>,
     /// 이번에 말한 글에 사용자나 앱이 손을 댔는지 여부.
     handled: bool,
-    /// 말이 끝난 뒤에 글자 판을 열었는지 여부. 손으로 고치려는 것이다.
-    abandoned: bool,
     /// 이번 받아쓰기에서 글 전체를 물은 수와, 확정한 글을 바꾼 수.
     wholes: u32,
     puts: u32,
@@ -394,7 +392,6 @@ impl Keyboard {
             unsure: None,
             left: None,
             handled: false,
-            abandoned: false,
             wholes: 0,
             puts: 0,
             arranged: 0,
@@ -413,7 +410,7 @@ impl Keyboard {
         }
         done(self.pen.catch_up(&mut self.input, false));
         let speaking = self.listening && !self.unheard.is_empty();
-        let ends = !self.listening && self.pending.is_empty() && self.voice;
+        let ends = !self.listening && self.pending.is_empty();
         self.ended = self.ended.filter(|_| ends).or(ends.then_some(self.input.now));
         let end = ends.then_some(Room { lines: self.field.breaks() && !self.refused });
         let ear = Ear { listening: self.listening, speaking, partials: self.partials, end };
@@ -463,10 +460,7 @@ impl Keyboard {
         if self.ended.is_none_or(|ended| self.input.now > ended + 8000) {
             self.fail("the text is arranged too late");
         }
-        if self.abandoned {
-            self.fail("the text is arranged after the letter board was opened");
-        }
-        if self.listening || self.closed || !self.voice {
+        if self.listening || self.closed {
             self.fail("the text is arranged before the end");
         }
         if self.handled {
@@ -744,7 +738,6 @@ impl Keyboard {
         self.typing =
             Typing::new(around, self.field, self.next).resume(held).tidy(self.tidies && self.input.app != App::Blind);
         (self.stale, self.listening, self.voice) = (false, true, true);
-        self.abandoned = false;
         (self.handled, self.wholes, self.puts, self.before) = (false, 0, 0, None);
         self.unheard.clear();
     }
@@ -1277,7 +1270,6 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             }
             24 => {
                 log.push(format!("the {} board", if keyboard.voice { "letter" } else { "voice" }));
-                keyboard.abandoned |= keyboard.ended.is_some();
                 keyboard.voice = !keyboard.voice;
             }
             // 음성 판에서 부호를 붙인다.

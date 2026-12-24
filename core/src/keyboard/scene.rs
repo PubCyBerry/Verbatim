@@ -316,6 +316,8 @@ pub struct Scene {
     asks: bool,
     /// 붙여넣기 버튼을 다시 내놓을 시각.
     clear: Option<u64>,
+    /// 자판에서 되돌리기를 누른 뒤 그 자리에 제안과 붙여넣기를 내놓지 않는 때의 끝. 거듭 누른 손가락이 그것을 누르지 않게 한다.
+    undone: Option<u64>,
     /// 붙여넣기 버튼이 보였는지 여부.
     offered: bool,
     /// 말로 시켜 고칠 수 있는 입력란인지 여부. 고칠 글이 없으면 버튼을 누를 때 알린다.
@@ -423,6 +425,7 @@ impl Scene {
             pictured: false,
             asks: false,
             clear: None,
+            undone: None,
             offered: false,
             fixable: false,
             chosen: false,
@@ -704,6 +707,8 @@ impl Scene {
         let room = strip.x + strip.w - self.speech_width() - x;
         let fits = match self.voice() {
             true => room >= 2.0 * self.named(),
+            // 고치기 버튼은 글을 골랐을 때만, 되돌리기 버튼은 고르지 않았을 때만 있다.
+            false if self.undo_shown() => self.tail() - x >= 2.0 * self.named(),
             false => self.tail() - self.dp(44.0) - x >= self.named(),
         };
         Rect { x, w: if fits { self.named() } else { self.dp(44.0) }, ..strip }
@@ -724,6 +729,7 @@ impl Scene {
         self.copied
             && self.pastes
             && self.clear.is_none()
+            && self.undone.is_none()
             // 음성 판에는 낱말의 제안이 나오지 않는다. 글을 복사했으면 적던 낱말을 마칠 때까지 기다리고, 그림은 제안이 없으면 보인다.
             && (self.voice()
                 || self.fresh
@@ -736,9 +742,9 @@ impl Scene {
             && !self.emojis_open()
     }
 
-    /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이 있으면 그 자리를 내어 준다.
+    /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다.
     pub(super) fn suggestions_shown(&self) -> bool {
-        !self.paste_shown()
+        !self.paste_shown() && !self.undo_shown() && self.undone.is_none()
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -825,7 +831,9 @@ impl Scene {
     pub(super) fn undo_shown(&self) -> bool {
         let speaking = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
         let undone = self.undo || self.tidied || self.fixed.is_some();
-        undone && !speaking && self.held_back.is_none() && self.notice.is_none()
+        // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
+        let here = self.voice() || self.untidies() && !self.chosen;
+        undone && here && !speaking && self.held_back.is_none() && self.notice.is_none()
     }
 
     /// 언어 목록의 칸.
@@ -1041,7 +1049,7 @@ impl Scene {
 
     /// 화면이 바뀌어 새로 만든 키보드가 앞의 키보드에서 잠시 내놓지 않던 버튼을 이어서 내놓지 않는다.
     pub fn take_after(&mut self, last: &Self, now: u64) {
-        (self.clear, self.held_back) = (last.clear, last.held_back);
+        (self.clear, self.held_back, self.undone) = (last.clear, last.held_back, last.undone);
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
         if last.asks {
             (self.notice, self.asks) = (last.notice.clone(), true);
@@ -1052,7 +1060,7 @@ impl Scene {
     /// 잠시 내놓지 않는 버튼이 있으면 그 시간을 지금부터 다시 센다. 입력란이 다시 열리는 동안에는 거듭 누른 것이 키보드에 닿지 않아, 열린
     /// 뒤에 처음 닿은 손가락이 새로 나온 버튼을 누를 수 있다.
     pub fn wait_again(&mut self, now: u64) {
-        for until in [&mut self.clear, &mut self.held_back].into_iter().flatten() {
+        for until in [&mut self.clear, &mut self.held_back, &mut self.undone].into_iter().flatten() {
             *until = now + CLEAR;
         }
     }
@@ -1136,7 +1144,8 @@ impl Scene {
         (self.dirty, self.renamed) = (true, true);
     }
 
-    /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판의 마이크 버튼 안에 작게 보인다.
+    /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판에서는 마이크 버튼 안에,
+    /// 자판에서는 제안이 없을 때 되돌리기 버튼이 나올 자리에 작게 보인다.
     /// 누르는 자리는 바뀌지 않고 화면 낭독기도 읽지 않는다. 다시 듣기 시작하거나 다른 입력란이 열리면 저절로 사라진다.
     pub fn set_arranging(&mut self, arranging: bool, now: u64) {
         if arranging {
@@ -1500,6 +1509,7 @@ impl Scene {
             self.quiet,
             self.settling,
             self.clear,
+            self.undone,
             self.held_back,
             self.arranging,
             forget,
@@ -1552,6 +1562,10 @@ impl Scene {
             self.arranging = None;
             send(&mut self.arranged, 1.0, GLIDE, self.still, now);
             self.dirty = true;
+        }
+        if due(self.undone) {
+            self.undone = None;
+            (self.dirty, self.renamed) = (true, true);
         }
         if due(self.clear) {
             self.clear = None;
@@ -1710,10 +1724,11 @@ impl Scene {
             if self.paste_shown() && on(self.paste_button()) {
                 return Some(Target::Paste);
             }
+            if self.undo_shown() && on(self.undo_button()) {
+                return Some(Target::Undo);
+            }
             if self.voice() {
-                let undo = self.undo_shown() && on(self.undo_button());
-                let speech = || (self.speech_shown() && on(self.speech_button())).then_some(Target::Speech);
-                return if undo { Some(Target::Undo) } else { speech() };
+                return (self.speech_shown() && on(self.speech_button())).then_some(Target::Speech);
             }
             let suggested = if self.suggestions_shown() { self.suggested.len() } else { 0 };
             return (0..suggested).find(|&i| on(self.suggestion(i))).map(Target::Suggestion);
@@ -1744,6 +1759,9 @@ impl Scene {
         let slides = self.slides(y);
         if self.held_back.is_some() && y < self.strip().h {
             self.hold_back(now);
+        }
+        if self.undone.is_some() && y < self.strip().h {
+            self.undone = Some(now + CLEAR);
         }
         if self.clear.is_some() && y < self.strip().h {
             // 아직 거듭 누르고 있다.
@@ -1905,6 +1923,9 @@ impl Scene {
                     None => Order::Undo,
                 };
                 self.orders.extend([Order::Feel(Haptic::Discard), order]);
+                if !self.voice() {
+                    self.undone = Some(now + CLEAR);
+                }
             }
             Target::Paste => self.with_keys(now, |keys| keys.paste()),
             Target::Ask => {
@@ -1992,18 +2013,16 @@ impl Scene {
             if self.paste_shown() {
                 nodes.add(Target::Paste, self.paste_button(), "붙여넣기");
             }
-            if self.voice() {
-                if self.undo_shown() {
-                    let name = match self.fixed {
-                        Some(_) => "고친 글 되돌리기",
-                        None if self.untidies() => "다듬기 전의 글로 되돌리기",
-                        None => "받아쓴 글 지우기",
-                    };
-                    nodes.add(Target::Undo, self.undo_button(), name);
-                }
-                if self.speech_shown() {
-                    nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
-                }
+            if self.undo_shown() {
+                let name = match self.fixed {
+                    Some(_) => "고친 글 되돌리기",
+                    None if self.untidies() => "다듬기 전의 글로 되돌리기",
+                    None => "받아쓴 글 지우기",
+                };
+                nodes.add(Target::Undo, self.undo_button(), name);
+            }
+            if self.voice() && self.speech_shown() {
+                nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
             }
             for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
                 nodes.add(Target::Suggestion(i), self.suggestion(i), word);
