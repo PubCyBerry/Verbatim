@@ -41,7 +41,7 @@ use verbatim_core::{
         swap::{Left, Paper, Place, Put, Seen, Swap, reach_end},
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
-    keys::{Action, Cursor, Editor, Hangul},
+    keys::{Action, Cursor, Editor, Hangul, Swiped},
     polish,
     record::Source,
     rewrite, screenshot,
@@ -1732,6 +1732,11 @@ impl Keyboard {
         // 글을 넣는 동안 기다리지 않도록 그리기를 먼저 예약한다.
         if self.scene.take_dirty() {
             self.view.invalidate(env)?;
+        }
+        // 비밀번호 칸에서는 띄어쓰기를 눌렀다는 것도 남기지 않는다.
+        if let Some(swiped) = self.scene.keys().take_swiped().filter(|_| !self.field.secret) {
+            let Swiped { dx, dy, ms, switched, rolled } = swiped;
+            info!("Verbatim", "space swiped: dx={dx:.0} dy={dy:.0} dp, {ms} ms, switched={switched} rolled={rolled}");
         }
         let orders = self.scene.take_orders();
         let typed = orders.iter().filter(|order| matches!(order, Order::Type(_))).count();
