@@ -219,6 +219,8 @@ pub enum Order {
     Fix,
     /// 고친 글을 되돌린다.
     Unfix,
+    /// 저절로 다듬은 글을 다듬기 전의 글로 되돌린다.
+    Untidy,
     /// 언어 모델의 답을 기다리지 않는다.
     Cease,
     /// 막힌 답을 그대로 넣는다.
@@ -311,6 +313,10 @@ pub struct Scene {
     pub(super) fixing: Option<Caption>,
     /// 방금 고친 것을 짧게 적은 글. 되돌릴 수 있는 동안만 있다.
     fixed: Option<String>,
+    /// 저절로 다듬은 글이 있어, 다듬기 전의 글로 되돌릴 수 있는지 여부.
+    tidied: bool,
+    /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
+    held_back: Option<u64>,
     /// 언어 모델이 고친 글.
     pub(super) card: Option<Card>,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
@@ -398,6 +404,8 @@ impl Scene {
             chosen: false,
             fixing: None,
             fixed: None,
+            tidied: false,
+            held_back: None,
             card: None,
             quiet: None,
             ordered: false,
@@ -643,6 +651,7 @@ impl Scene {
         self.copied
             && self.pastes
             && self.clear.is_none()
+            && self.held_back.is_none()
             // 음성 판에는 낱말의 제안이 나오지 않는다.
             && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
             && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
@@ -729,7 +738,7 @@ impl Scene {
     }
 
     pub(super) fn undo_shown(&self) -> bool {
-        (self.undo || self.fixed.is_some()) && self.notice.is_none()
+        (self.undo || self.tidied || self.fixed.is_some()) && self.held_back.is_none() && self.notice.is_none()
     }
 
     /// 언어 목록의 칸.
@@ -912,7 +921,7 @@ impl Scene {
         self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
-        self.card = None;
+        (self.card, self.tidied, self.held_back) = (None, false, None);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
@@ -934,6 +943,7 @@ impl Scene {
         if matches!(face, Face::Listening { .. }) {
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
+            (self.tidied, self.held_back) = (false, None);
         } else {
             self.quiet = None;
         }
@@ -977,6 +987,36 @@ impl Scene {
         self.dirty |= self.undo != undo;
         self.renamed |= self.undo != undo;
         self.undo = undo;
+    }
+
+    /// 저절로 다듬은 글을 되돌릴 수 있는지 알린다. 요약과 카드는 보이지 않고 버튼의 이름만 바뀐다.
+    ///
+    /// 되돌릴 수 없게 되면 같은 자리에 지우기나 붙여넣기 버튼이 나온다. 거듭 누른 손가락이 그것을 누르지 않게 잠시 비워 둔다.
+    pub fn set_tidied(&mut self, tidied: bool, now: u64) {
+        if self.tidied == tidied {
+            return;
+        }
+        if !tidied {
+            self.hold_back(now);
+            self.keep_clear(now);
+        }
+        self.tidied = tidied;
+        (self.dirty, self.renamed) = (true, true);
+    }
+
+    fn hold_back(&mut self, now: u64) {
+        self.held_back = self.held_back.max(Some(now + CLEAR));
+        (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 누르면 다듬기 전의 글로 돌아가는지 여부. 연필로 고친 것이 있으면 그것부터 되돌린다.
+    fn untidies(&self) -> bool {
+        self.tidied && self.fixed.is_none()
+    }
+
+    /// 되돌리기 버튼이면 참, 받아쓴 글을 지우는 버튼이면 거짓.
+    pub(super) fn reverts(&self) -> bool {
+        self.tidied || self.fixed.is_some()
     }
 
     /// 고칠 글이 있는지, 그것이 선택한 글인지 알린다.
@@ -1280,6 +1320,7 @@ impl Scene {
             self.quiet,
             self.settling,
             self.clear,
+            self.held_back,
             forget,
             notice,
         ]
@@ -1320,6 +1361,10 @@ impl Scene {
         }
         if due(self.settling) {
             (self.settling, self.ordered) = (None, false);
+            (self.dirty, self.renamed) = (true, true);
+        }
+        if due(self.held_back) {
+            self.held_back = None;
             (self.dirty, self.renamed) = (true, true);
         }
         if due(self.clear) {
@@ -1488,6 +1533,9 @@ impl Scene {
     pub fn down(&mut self, id: i32, x: f32, y: f32, now: u64) {
         let target = self.hit(x, y, now);
         let slides = self.slides(y);
+        if self.held_back.is_some() && y < self.strip().h {
+            self.hold_back(now);
+        }
         if self.clear.is_some() && y < self.strip().h {
             // 아직 거듭 누르고 있다.
             self.keep_clear(now);
@@ -1639,7 +1687,11 @@ impl Scene {
             Target::Emojis => self.toggle_emojis(now),
             Target::Speech => self.pick_language(!self.picking, now),
             Target::Undo => {
-                let order = if self.fixed.is_some() { Order::Unfix } else { Order::Undo };
+                let order = match self.fixed {
+                    Some(_) => Order::Unfix,
+                    None if self.untidies() => Order::Untidy,
+                    None => Order::Undo,
+                };
                 self.orders.extend([Order::Feel(Haptic::Discard), order]);
             }
             Target::Paste => self.with_keys(now, |keys| keys.paste()),
@@ -1720,7 +1772,11 @@ impl Scene {
             }
             if self.voice() {
                 if self.undo_shown() {
-                    let name = if self.fixed.is_some() { "고친 글 되돌리기" } else { "받아쓴 글 지우기" };
+                    let name = match self.fixed {
+                        Some(_) => "고친 글 되돌리기",
+                        None if self.untidies() => "다듬기 전의 글로 되돌리기",
+                        None => "받아쓴 글 지우기",
+                    };
                     nodes.add(Target::Undo, self.undo_button(), name);
                 }
                 if self.speech_shown() {

@@ -1,6 +1,13 @@
 //! 설정.
 
-use verbatim_core::{catalog, ipc::Command, keyboard::Setup, screenshot, settings::Change};
+use verbatim_core::{
+    catalog,
+    ipc::Command,
+    keyboard::Setup,
+    screenshot,
+    settings::Change,
+    state::{State, TidyNeed},
+};
 
 use crate::{
     data::Data,
@@ -23,7 +30,8 @@ const CLEAR: u64 = 10;
 const TUNING: u64 = 11;
 const HANGUL: u64 = 12;
 const GESTURES: u64 = 13;
-const SCREENSHOTS: u64 = 14;
+const TIDY: u64 = 14;
+const SCREENSHOTS: u64 = 15;
 
 #[derive(Default)]
 pub struct Settings {
@@ -60,6 +68,7 @@ impl Page for Settings {
                 Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
                 Row::new(NUMBER_ROW, "숫자 줄").detail("자판의 맨 위에 숫자를 둡니다").switch(settings.number_row),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
+                tidy_row(state),
                 Row::new(DROP_STOP, "끝 마침표 빼기")
                     .detail("말한 글의 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
@@ -88,12 +97,23 @@ impl Page for Settings {
             CLEAN => (settings.clean, Change::Clean),
             DIARIZE => (settings.diarize, Change::Diarize),
             NUMBER_ROW => (settings.number_row, Change::NumberRow),
+            TIDY => (settings.tidy, Change::Tidy),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
             SCREENSHOTS if !data.state.sees_images => return flip(true, Command::AllowImages),
             SCREENSHOTS => (settings.screenshots, Change::Screenshots),
             _ => return Vec::new(),
         };
         flip(!on, Command::Change(change(!on)))
+    }
+}
+
+/// 말이 끝나면 저절로 다듬기. 언어 모델이 없으면 받는 곳을 열고, 글 다듬기를 끄면 꺼진 모양으로 흐려진다.
+fn tidy_row(state: &State) -> Row {
+    let row = Row::new(TIDY, "말이 끝나면 저절로 다듬기");
+    match state.tidy_need() {
+        None => row.detail("언어 모델이 고쳐 말한 곳을 정리합니다").switch(state.settings.tidy),
+        Some(need @ TidyNeed::Clean) => row.detail(need.note()).switch(false).disabled(),
+        Some(need) => row.detail(need.note()).opens(Act::Open(PageName::Models)),
     }
 }
 

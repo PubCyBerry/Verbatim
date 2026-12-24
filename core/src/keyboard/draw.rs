@@ -126,7 +126,7 @@ impl Scene {
                 self.draw_touch(canvas, button, Target::Undo, now);
                 let (x, y) = (button.x + self.dp(20.0), button.center().1);
                 canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
-                let name = if self.fixed().is_some() { "되돌리기" } else { "지우기" };
+                let name = if self.reverts() { "되돌리기" } else { "지우기" };
                 canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
             }
         } else {

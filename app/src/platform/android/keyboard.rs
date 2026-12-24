@@ -33,18 +33,21 @@ use verbatim_core::{
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
+        pen::{Grip, Line, Pen, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
         swap::{Landed, Place, Seen, Swap},
+        tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
     keys::{Action, Cursor, Editor, Hangul},
+    polish,
     record::Source,
     rewrite, screenshot,
     settings::Change,
     state::{Segment, SegmentState, State},
     writer::{Reply, Status, Step},
 };
-use verbatim_engine::error;
+use verbatim_engine::{error, info};
 
 use self::{
     buzz::{Buzzer, Feel},
@@ -91,6 +94,8 @@ struct Keyboard {
     ours: bool,
     /// 이 입력란이 글 말고 받는 것의 종류. 예: `image/*`.
     accepted: Vec<String>,
+    /// 말하기 시작할 때 커서 앞의 글을 읽을 수 있었는지 여부.
+    readable: bool,
     /// 마지막으로 넣은 글의 끝 글자. 입력란을 읽을 수 없을 때 쓴다.
     tail: Cell<Option<char>>,
     /// 지금 받아쓰는 글. 입력란이 바뀌면 더 넣지 않는다.
@@ -103,6 +108,15 @@ struct Keyboard {
     asking: Option<Asking>,
     /// 언어 모델에 맡긴 물음의 번호.
     question: Option<u64>,
+    /// 말이 끝난 글을 저절로 다듬는 일.
+    tidying: Tidying,
+    /// 언어 모델에 맡긴, 다듬는 글의 번호와 물음의 번호.
+    tidy_question: Option<(u64, u64)>,
+    /// 소리가 났지만 아직 글이 없는 구간.
+    unheard: Vec<i32>,
+    /// 이번에 말하는 글을 다듬으려고 언어 모델을 열게 했는지 여부. 다듬지 않으면 `None`.
+    warmed: Option<bool>,
+    pen: Pen,
     /// 사전의 단어.
     words: Vec<String>,
     /// 넣을지 묻고 있는, 막힌 답.
@@ -146,15 +160,84 @@ struct Reversible {
     sure: bool,
 }
 
-/// 입력란에 글을 넣은 결과.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Written {
-    /// 확정된 글을 넣었다.
-    Committed,
-    /// 넣을 것이 없었거나, 아직 바뀔 수 있는 글만 넣었다.
-    Kept,
-    /// 입력란이 닫혔거나 바꿀 글이 거기에 없어 넣지 않았다.
-    Lost,
+/// 입력란과 이어진 연결.
+struct Connected<'a, 'b> {
+    env: &'a mut JNIEnv<'b>,
+    connection: JObject<'b>,
+    /// 읽지 않는 입력란인지 여부.
+    ours: bool,
+    tail: &'a Cell<Option<char>>,
+    /// 한 번에 할 일을 묶기 시작했는지 여부. 읽기만 하면 묶지 않는다.
+    batched: bool,
+}
+
+impl Connected<'_, '_> {
+    fn begin(&mut self) -> JniResult<()> {
+        if !self.batched {
+            self.call("beginBatchEdit")?;
+            self.batched = true;
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, method: &str, text: &str) -> JniResult<()> {
+        self.begin()?;
+        put(self.env, &self.connection, self.tail, method, text)
+    }
+
+    fn call(&mut self, method: &str) -> JniResult<()> {
+        call(self.env, &self.connection, method, "()Z", &[])
+    }
+}
+
+impl Line for Connected<'_, '_> {
+    type Error = jni::errors::Error;
+
+    fn now(&self) -> u64 {
+        uptime()
+    }
+
+    fn before(&mut self, units: usize) -> JniResult<Option<String>> {
+        if self.ours { Ok(None) } else { read_near(self.env, &self.connection, "getTextBeforeCursor", units) }
+    }
+
+    fn commit(&mut self, text: &str) -> JniResult<()> {
+        self.put("commitText", text)
+    }
+
+    fn compose(&mut self, text: &str) -> JniResult<()> {
+        self.put("setComposingText", text)
+    }
+
+    fn finish(&mut self) -> JniResult<()> {
+        self.begin()?;
+        self.call("finishComposingText")
+    }
+
+    fn delete(&mut self, units: usize) -> JniResult<()> {
+        self.begin()?;
+        remove_before(self.env, &self.connection, units)
+    }
+}
+
+/// `connection`에서 `method`로 커서 가까이의 글을 `length`까지 읽는다. 읽을 수 없으면 `None`.
+fn read_near(env: &mut JNIEnv, connection: &JObject, method: &str, length: usize) -> JniResult<Option<String>> {
+    let arguments = [JValue::Int(length as i32), JValue::Int(0)];
+    let text = env.call_method(connection, method, "(II)Ljava/lang/CharSequence;", &arguments)?.l()?;
+    if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
+}
+
+/// `connection`의 `method`로 글을 넣는다. 넣은 글의 끝 글자를 `tail`에 적는다.
+fn put(env: &mut JNIEnv, connection: &JObject, tail: &Cell<Option<char>>, method: &str, text: &str) -> JniResult<()> {
+    if let Some(last) = text.chars().last() {
+        tail.set(Some(last));
+    }
+    let text = env.new_string(text)?;
+    call(env, connection, method, "(Ljava/lang/CharSequence;I)Z", &[(&text).into(), JValue::Int(1)])
+}
+
+fn remove_before(env: &mut JNIEnv, connection: &JObject, length: usize) -> JniResult<()> {
+    call(env, connection, "deleteSurroundingText", "(II)Z", &[JValue::Int(length as i32), JValue::Int(0)])
 }
 
 /// 선택한 범위의 길이(UTF-16).
@@ -299,12 +382,18 @@ impl Keyboard {
             action: None,
             ours: false,
             accepted: Vec::new(),
+            readable: false,
             tail: Cell::new(None),
             typing: None,
             leaving: Leaving::default(),
             fixing: None,
             asking: None,
             question: None,
+            tidying: Tidying::default(),
+            tidy_question: None,
+            unheard: Vec::new(),
+            warmed: None,
+            pen: Pen::default(),
             words: Vec::new(),
             proposal: None,
             answer: None,
@@ -336,6 +425,9 @@ impl Keyboard {
         self.came_from = last.came_from;
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
         (self.asking, self.question, self.proposal) = (last.asking, last.question, last.proposal);
+        // 다듬던 글은 같은 칸이 열리면 이어 간다.
+        (self.tidying, self.tidy_question) = (last.tidying, last.tidy_question);
+        (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
         self.turn.begin(uptime());
         Ok(())
     }
@@ -359,9 +451,7 @@ impl Keyboard {
 
     fn text_near(&self, env: &mut JNIEnv, method: &str, length: usize) -> JniResult<Option<String>> {
         let Some(connection) = self.connection(env)?.filter(|_| !self.ours) else { return Ok(None) };
-        let arguments = [JValue::Int(length as i32), JValue::Int(0)];
-        let text = env.call_method(&connection, method, "(II)Ljava/lang/CharSequence;", &arguments)?.l()?;
-        if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
+        read_near(env, &connection, method, length)
     }
 
     /// 선택한 글. 읽을 수 없거나 선택하지 않았으면 `None`.
@@ -433,31 +523,48 @@ impl Keyboard {
         Ok(Err(Miss::Refused))
     }
 
-    /// 커서 앞의 글이 `text`인지 여부. 읽을 수 없으면 아닌 것으로 본다. 다른 글을 지우는 것보다 남겨 두는 편이 낫다.
-    fn is_before(&self, env: &mut JNIEnv, text: &str) -> JniResult<bool> {
-        Ok(self.text_before(env, text.encode_utf16().count())?.is_some_and(|before| before == text))
-    }
-
     /// 커서의 앞뒤에 있는 글. 읽지 못하면 마지막으로 넣은 글자만 안다.
     fn around(&mut self, env: &mut JNIEnv) -> JniResult<Around> {
         self.completion = Completion::default();
         let length = if self.field.lines { LIST } else { BEFORE };
-        let Some(before) = self.text_before(env, length)? else { return Ok(self.tail.get().into()) };
+        let before = self.text_before(env, length)?;
+        self.readable = before.is_some();
+        let Some(before) = before else { return Ok(self.tail.get().into()) };
         let after = self.text_near(env, "getTextAfterCursor", AFTER)?;
         self.completion = Completion::at(after.as_deref());
         Ok(Around::new(before, after.unwrap_or_default()))
     }
 
     fn put(&self, env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {
-        if let Some(last) = text.chars().last() {
-            self.tail.set(Some(last));
-        }
-        let text = env.new_string(text)?;
-        call(env, connection, method, "(Ljava/lang/CharSequence;I)Z", &[(&text).into(), JValue::Int(1)])
+        put(env, connection, &self.tail, method, text)
     }
 
-    fn remove_before(&self, env: &mut JNIEnv, connection: &JObject, length: usize) -> JniResult<()> {
-        call(env, connection, "deleteSurroundingText", "(II)Z", &[JValue::Int(length as i32), JValue::Int(0)])
+    /// 입력란이 열려 있으면 `run`을 부르고, 아니면 `closed`를 돌려준다. 그 안에서 한 일은 앱에 한 번에 보인다.
+    fn with_line<R>(
+        &mut self,
+        env: &mut JNIEnv,
+        closed: R,
+        run: impl FnOnce(&mut Pen, &mut Connected) -> JniResult<R>,
+    ) -> JniResult<R> {
+        env.with_local_frame(16, |env| {
+            let Some(connection) = self.connection(env)? else { return Ok(closed) };
+            let mut line = Connected { env, connection, ours: self.ours, tail: &self.tail, batched: false };
+            let result = run(&mut self.pen, &mut line)?;
+            if line.batched {
+                line.call("endBatchEdit")?;
+            }
+            Ok(result)
+        })
+    }
+
+    /// 밑줄 친 글이 그대로 있는지 읽는다. 말한 글이나 손으로 조합하는 글을 바꾸기 직전에 부른다. 그대로 있지 않으면 그 글을 잊고,
+    /// 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
+    fn grip(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(mut typing) = self.typing.take_if(|typing| !typing.composed().is_empty()) else { return Ok(()) };
+        let grip = self.with_line(env, Grip::Unread, |pen, line| pen.grip(line, &mut typing));
+        self.typing = Some(typing);
+        self.stale |= grip? == Grip::Moved;
+        Ok(())
     }
 
     /// 말한 글을 넣는다.
@@ -465,38 +572,13 @@ impl Keyboard {
         if edits.is_empty() {
             return Ok(Written::Kept);
         }
-        let Some(connection) = self.connection(env)? else { return Ok(Written::Lost) };
         self.completion.write(uptime());
-        let mut lost = false;
-        let committed = edits.iter().any(|edit| matches!(edit, Edit::Commit(_)));
-        call(env, &connection, "beginBatchEdit", "()Z", &[])?;
-        for edit in edits {
-            match edit {
-                Edit::Commit(text) => self.put(env, &connection, "commitText", &text)?,
-                Edit::Compose(text) => self.put(env, &connection, "setComposingText", &text)?,
-                Edit::Settle => call(env, &connection, "finishComposingText", "()Z", &[])?,
-                Edit::Remove(text) => {
-                    if self.is_before(env, &text)? {
-                        self.remove_before(env, &connection, text.encode_utf16().count())?;
-                    }
-                }
-                Edit::Retake(text) => {
-                    lost = !self.is_before(env, &text)?;
-                    if lost {
-                        break;
-                    }
-                    self.remove_before(env, &connection, text.encode_utf16().count())?;
-                }
-            }
-        }
-        call(env, &connection, "endBatchEdit", "()Z", &[])?;
-        if lost {
-            // 앱이 글을 바꿨다. 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
-            self.typing.iter_mut().for_each(Typing::lose);
-            self.stale = true;
-            return Ok(Written::Lost);
-        }
-        Ok(if committed { Written::Committed } else { Written::Kept })
+        let Some(mut typing) = self.typing.take() else { return Ok(Written::Lost) };
+        let written = self.with_line(env, Written::Kept, |pen, line| pen.write(line, &mut typing, edits));
+        self.typing = Some(typing);
+        let written = written?;
+        self.stale |= written == Written::Lost;
+        Ok(written)
     }
 
     /// 손으로 한 일을 입력란에 한다.
@@ -510,6 +592,7 @@ impl Keyboard {
             self.keep();
         }
         let mut action = action;
+        self.grip(env)?;
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             // 말한 글이 아직 확정되지 않았으므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match action {
@@ -523,11 +606,18 @@ impl Keyboard {
                 _ => None,
             };
             if let Some(edits) = edits {
-                return self.write(env, edits).map(drop);
+                // 말한 글을 잃었어도 친 글은 아래에서 넣는다.
+                if self.write(env, edits)? != Written::Lost {
+                    if *self.scene.face() == Face::Ready {
+                        self.show_undo();
+                    }
+                    return Ok(());
+                }
+            } else {
+                // 말한 글을 고치거나 떠나는 일이다. 보이는 대로 확정하고 나서 한다.
+                let edits = typing.settle();
+                self.write(env, edits)?;
             }
-            // 말한 글을 고치거나 떠나는 일이다. 보이는 대로 확정하고 나서 한다.
-            let edits = typing.settle();
-            self.write(env, edits)?;
             if let Action::Delete(_) = action {
                 // 자판의 로직이 센 길이는 말한 글의 글자와 맞지 않는다.
                 action = Action::Erase;
@@ -538,9 +628,10 @@ impl Keyboard {
         {
             // 방금 말한 글의 마침표를 손으로 친 문장 부호로 바꿀 수 있다.
             let edits = typing.hand(text, true);
-            self.write(env, edits)?;
-            self.show_undo();
-            return Ok(());
+            if self.write(env, edits)? != Written::Lost {
+                self.show_undo();
+                return Ok(());
+            }
         }
         // 여기부터는 자판이 입력란을 직접 고친다.
         self.typing.iter_mut().for_each(|typing| typing.moved(""));
@@ -555,7 +646,7 @@ impl Keyboard {
             Action::Commit(text) => self.put(env, &connection, "commitText", &text),
             Action::Compose(text) => self.put(env, &connection, "setComposingText", &text),
             Action::Finish => call(env, &connection, "finishComposingText", "()Z", &[]),
-            Action::Delete(length) => self.remove_before(env, &connection, length.into()),
+            Action::Delete(length) => remove_before(env, &connection, length.into()),
             Action::Erase => self.press(env, DELETE),
             Action::Cursor(step) => {
                 let (method, key) =
@@ -598,6 +689,7 @@ impl Keyboard {
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
         self.selected = length(cursor);
         self.completion.select(cursor, uptime());
+        self.pen.told(cursor.composed);
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             let composed = typing.composed().to_owned();
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
@@ -670,6 +762,8 @@ impl Keyboard {
             return Ok(());
         }
         self.finish_hand(env)?;
+        // 새로 말한 글은 밑줄 친 글을 덮으므로 다듬던 글을 먼저 확정한다.
+        self.confirm(env)?;
         if self.came_from.is_some() {
             // 물어본 것에 답하지 않고 새로 말한다. 커서가 있던 자리에 적는다.
             self.end_asking(env)?;
@@ -683,8 +777,13 @@ impl Keyboard {
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
             let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
             let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
-            self.typing = Some(Typing::new(around, self.field, first).resume(held));
-            self.stale = false;
+            // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
+            let free = self.asking.is_none() && self.proposal.is_none();
+            let tidies = self.readable && free && controller().can_tidy();
+            self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
+            self.tidying.speak(controller().view.settings().language.as_deref());
+            (self.stale, self.warmed) = (false, tidies.then_some(false));
+            self.unheard.clear();
         }
         Ok(())
     }
@@ -708,6 +807,8 @@ impl Keyboard {
         if self.ours {
             return self.miss(env, &Miss::Unreadable);
         }
+        // 다듬던 글을 고칠 글로 쓰려면 확정되어 있어야 한다.
+        self.confirm(env)?;
         let own = self.own_text();
         self.drop_completion(env, own.as_deref())?;
         // 글 전체를 알려 주지 않는 앱에서는 바꿀 수 없다. 지시를 다 듣기 전에 알린다.
@@ -980,6 +1081,135 @@ impl Keyboard {
         Ok(true)
     }
 
+    // 저절로 다듬기 --------------------------------------------------------------
+
+    /// 다듬을 글과 맡긴 글을 맞추고, 온 답을 넣고, 확정할 때가 된 글을 확정한다. 일을 하나 마칠 때마다 부른다.
+    fn tidy(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        // 화면을 돌리는 동안에는 입력란이 없다. 다시 열리면 이어 간다.
+        if self.closed || self.turn.waits() {
+            return Ok(());
+        }
+        let listening = matches!(self.scene.face(), Face::Listening { .. });
+        let partials = controller().view.settings().partials;
+        let ear = Ear { listening, speaking: listening && !self.unheard.is_empty(), partials };
+        let (mut typing, mut tidying) = (self.typing.take(), std::mem::take(&mut self.tidying));
+        let heard = typing.as_ref().is_some_and(|typing| typing.bundle().is_some());
+        let mut none = Typing::default();
+        let now = uptime();
+        let tidied = if heard {
+            let typing = typing.as_mut().unwrap_or(&mut none);
+            self.with_line(env, Tidied::default(), |pen, line| pen.tidy(line, typing, &mut tidying, ear, now))
+        } else {
+            Ok(self.pen.tidy_nothing(typing.as_mut().unwrap_or(&mut none), &mut tidying, ear, now))
+        };
+        (self.typing, self.tidying) = (typing, tidying);
+        let Tidied { steps, replaced, settled, moved } = tidied?;
+        self.stale |= moved;
+        if replaced || settled || moved {
+            // 글의 내용은 로그에 적지 않는다. 시각은 로그의 줄마다 있다.
+            let speaks = self.typing.as_ref().is_some_and(Typing::speaks);
+            let counts = self.tidying.counts();
+            info!(
+                "Verbatim",
+                "tidy wrote: replaced={replaced} settled={settled} moved={moved} left={speaks} {counts:?}"
+            );
+            self.completion.write(now);
+            // 듣거나 전사하는 동안에는 끝난 뒤에 보여 준다.
+            if *self.scene.face() == Face::Ready {
+                self.show_undo();
+            }
+        }
+        let mut refused = false;
+        for step in steps {
+            match step {
+                TidyStep::Ask { number, text, language } => refused |= !self.ask_to_tidy(number, text, language),
+                TidyStep::Stop => {
+                    info!("Verbatim", "tidy stopped");
+                    self.stop_tidying();
+                }
+                TidyStep::Write { .. } => {}
+            }
+        }
+        // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
+        if refused { self.tidy(env) } else { Ok(()) }
+    }
+
+    /// 언어 모델에 `text`를 다듬게 한다. 맡지 않으면 `false`이고, 답하지 못한 것으로 적는다.
+    fn ask_to_tidy(&mut self, number: u64, text: String, language: Option<String>) -> bool {
+        self.stop_tidying();
+        let (length, asked) = (text.chars().count(), text.clone());
+        // 언어 모델의 스레드에서 불린다. 글에 따라 확인하는 데 오래 걸리므로 여기에서 한다.
+        let question = controller().ask_tidier(&text, language.as_deref(), move |answer| {
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer));
+            let kind = match answer {
+                Answer::Tidied(_) => "tidied",
+                Answer::Same => "same",
+                Answer::Refused => "refused",
+                Answer::Missing => "missing",
+            };
+            info!("Verbatim", "tidy answered: number={number} {kind}");
+            // 화면을 맞출 때 넣는다.
+            Self::later(0, move |keyboard, _| {
+                // 그만둔 물음의 답이 새로 맡긴 뒤에 올 수 있다.
+                if keyboard.tidy_question.take_if(|(asked, _)| *asked == number).is_some() {
+                    keyboard.pen.answer(number, answer);
+                }
+                Ok(())
+            });
+        });
+        info!("Verbatim", "tidy asked: number={number} chars={length} taken={}", question.is_some());
+        self.tidy_question = question.map(|question| (number, question));
+        if question.is_none() {
+            self.pen.answer(number, Answer::Missing);
+        }
+        question.is_some()
+    }
+
+    fn stop_tidying(&mut self) {
+        if let Some((_, question)) = self.tidy_question.take() {
+            controller().stop_writer(question);
+        }
+    }
+
+    /// 다듬던 글을 보이는 대로 확정한다.
+    fn confirm(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(mut typing) = self.typing.take_if(|typing| typing.bundle().is_some()) else { return Ok(()) };
+        let written = self.with_line(env, Written::Kept, |pen, line| pen.confirm(line, &mut typing));
+        self.typing = Some(typing);
+        self.stale |= written? == Written::Lost;
+        Ok(())
+    }
+
+    /// 말하고 있는 글이 다듬을 만해 보이면 언어 모델을 연다. "네"처럼 짧은 말에는 열지 않는다.
+    fn warm(&mut self, segment: &Segment) {
+        const WORDS: usize = 3;
+        let long = || segment.text.split_whitespace().count() > WORDS;
+        if self.warmed == Some(false) && (long() || polish::worth(&segment.text, segment.language.as_deref())) {
+            self.warmed = Some(true);
+            controller().prepare_tidier();
+        }
+    }
+
+    /// 저절로 다듬은 글을 다듬기 전의 글로 되돌린다.
+    fn untidy(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        self.scene.set_tidied(false, uptime());
+        let Some(swap) = self.typing.as_ref().and_then(Typing::untidy).filter(|_| !self.stale) else { return Ok(()) };
+        match self.swap(env, &swap)? {
+            Ok((_, sure)) => {
+                if let Some(typing) = &mut self.typing {
+                    let held = typing.left(&swap.to);
+                    typing.rewrite(&swap.to, held);
+                }
+                self.show_undo();
+                if sure { self.view.announce(env, "되돌렸습니다") } else { self.miss(env, &Miss::Unsure) }
+            }
+            Err(miss) => {
+                self.show_undo();
+                self.miss(env, &miss)
+            }
+        }
+    }
+
     // 언어 모델 ----------------------------------------------------------------
 
     /// 규칙이 읽지 못한 지시를 언어 모델에 맡긴다. 모델이 없으면 할 수 있는 말을 알린다.
@@ -1216,6 +1446,9 @@ impl Keyboard {
         self.scene.set_fixed(self.fixed.last().map(|fixed| fixed.summary.clone()), uptime());
         let typed = self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty());
         self.scene.set_undo(typed && !self.stale && !self.ours, uptime());
+        let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
+        let ready = *self.scene.face() == Face::Ready;
+        self.scene.set_tidied(tidied && ready && !self.stale && !self.ours, uptime());
     }
 
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
@@ -1237,9 +1470,18 @@ impl Keyboard {
             }
             return Ok(());
         }
+        // 밑줄 친 글이 그대로 있지 않으면 앞의 글을 그 자리에 두고, 이 글은 커서의 자리에 새로 넣는다.
+        self.grip(env)?;
         let Some(typing) = self.typing.as_ref().filter(|typing| typing.expects(segment.id)) else { return Ok(()) };
         let new = !typing.shows(segment.id);
         let silent = segment.text.trim().is_empty();
+        self.unheard.retain(|id| *id != segment.id);
+        if silent && segment.pending() {
+            self.unheard.push(segment.id);
+        }
+        if self.warmed.is_some() && segment.state != SegmentState::Listening {
+            info!("Verbatim", "tidy heard: segment={} state={:?}", segment.id, segment.state);
+        }
         if new && silent && segment.state != SegmentState::Queued {
             // 아직 넣을 글이 없다. 키를 누르는 소리에도 구간이 열린다.
             return Ok(());
@@ -1267,8 +1509,10 @@ impl Keyboard {
             let around = self.around(env)?;
             self.typing.iter_mut().for_each(|typing| typing.follow(around.clone()));
         }
+        self.warm(segment);
         let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
-        if self.write(env, edits)? == Written::Committed {
+        let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
+        if self.write(env, edits)? == Written::Committed || heard {
             self.scene.landed(uptime());
         }
         Ok(())
@@ -1281,6 +1525,8 @@ impl Keyboard {
             self.scene.set_quiet(fixing.quiet());
             return Ok(());
         }
+        self.unheard.retain(|unheard| *unheard != id);
+        self.grip(env)?;
         let Some(typing) = self.typing.as_mut().filter(|typing| typing.shows(id)) else { return Ok(()) };
         let edits = typing.drop(id);
         self.write(env, edits).map(drop)
@@ -1289,9 +1535,12 @@ impl Keyboard {
     /// 이번에 말한 글을 입력란에서 없앤다.
     fn take_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         self.scene.set_undo(false, uptime());
-        let Some(typing) = self.typing.take() else { return Ok(()) };
+        self.grip(env)?;
+        let Some(mut typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
-        self.write(env, typing.retract()).map(drop)
+        let edits = std::mem::take(&mut typing).retract();
+        self.completion.write(uptime());
+        self.with_line(env, Written::Lost, |pen, line| pen.write(line, &mut typing, edits)).map(drop)
     }
 
     /// 키보드가 사용자에게 보이는지 여부. 시스템이 닫혔다고 알리지 않은 것까지 안다.
@@ -1302,8 +1551,10 @@ impl Keyboard {
 
     /// 입력란을 떠나기 전에, 돌아와 이어 말할 때 넣을 마침표를 기억한다.
     fn leave(&mut self) {
-        if let Some(typing) = &self.typing {
-            self.leaving.leave(&self.site, typing);
+        if let Some(mut typing) = self.typing.clone() {
+            // 다듬던 글은 떠난 뒤에도 보이는 대로 남는다. 그 글의 마침표까지 기억한다.
+            typing.confirm();
+            self.leaving.leave(&self.site, &typing);
         }
     }
 
@@ -1312,6 +1563,7 @@ impl Keyboard {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
+        self.stop_tidying();
         self.keep();
         self.leave();
         if self.end_fixing().is_some() | self.typing.take().is_some() {
@@ -1392,6 +1644,7 @@ impl Keyboard {
         if let Some(connection) = &batch {
             call(env, connection, "endBatchEdit", "()Z", &[])?;
         }
+        self.tidy(env)?;
         if typed > 0 {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
             self.check_target(env)?;
@@ -1432,6 +1685,7 @@ impl Keyboard {
             }
             Order::Fix => self.fix(env, None),
             Order::Unfix => self.unfix(env),
+            Order::Untidy => self.untidy(env),
             Order::Cease => {
                 self.end_asking(env)?;
                 self.put_back(env)?;
@@ -1463,9 +1717,10 @@ impl Keyboard {
         self.buzzer.as_ref().map_or(Ok(()), |buzzer| buzzer.play(env, feel))
     }
 
-    /// 길게 누르기나 파형처럼 시간이 지나야 하는 일을 예약한다.
+    /// 길게 누르기나 파형, 다듬던 글을 확정하는 일처럼 시간이 지나야 하는 일을 예약한다.
     fn arm(&mut self) {
-        let Some(at) = self.scene.wake().filter(|_| !self.closed) else { return self.armed = None };
+        let wakes = [self.scene.wake(), self.pen.next(&self.tidying)].into_iter().flatten().min();
+        let Some(at) = wakes.filter(|_| !self.closed) else { return self.armed = None };
         if self.armed == Some(at) {
             return;
         }
@@ -1495,6 +1750,7 @@ impl Keyboard {
     fn open_field(&mut self, env: &mut JNIEnv, info: &JObject, again: bool) -> JniResult<()> {
         // 다시 열린 칸에서는 뒤에 글이 있었는지 알 수 없다.
         self.completion = Completion::default();
+        self.pen.open();
         let came_from = self.came_from.take();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         self.leave();
@@ -1628,6 +1884,7 @@ impl Keyboard {
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());
         }
+        controller().save_instruction();
         self.look_for_copied(env);
         if let Some(fixing) = &self.fixing {
             self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());

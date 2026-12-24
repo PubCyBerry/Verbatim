@@ -2,7 +2,7 @@
 type: Decision
 title: 말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함
 description: 언어 모델에 맡길 일과 맡기지 않을 일, 앱의 목록에 둘 모델과 처음 권하는 모델, 생각의 한도, 답을 넣기 전의 확인을 정한 결정
-status: accepted
+status: superseded by ADR-0013
 date: 2026-12-24
 tags: [language-model, keyboard, privacy]
 ---
@@ -153,3 +153,7 @@ Gemma 4 E2B는 다시 배치한 가중치가 저장된 뒤에 여는 데 0.9초�
 
 - 도구를 고르는 일에 맞춰 만든 needle3도 살펴봤다. 낱말 목록에 한글이 없고 글을 새로 쓰지 못해 목록에 넣지 않았다.
 - 이 일에 맞춰 미세 조정하는 방법은 사용자가 네 모델을 써 본 뒤에 다시 검토한다.
+
+## 같이 보기
+
+- [ADR-0013](0013-tidy-dictation-with-language-model.md): 이 기록을 대체한 결정. 받아쓴 글을 저절로 다듬는 일도 언어 모델에 맡기고, 나머지 결정은 옮겨 적었다

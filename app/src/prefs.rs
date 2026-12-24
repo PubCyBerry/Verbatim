@@ -23,6 +23,7 @@ const DRIVER_CALL: &str = "driver-call.json";
 const INTERRUPTED: &str = "driver-interrupted.json";
 const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
+const INSTRUCTION: &str = "tidying-instruction.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
@@ -60,6 +61,26 @@ impl Prefs {
 
     pub fn settings(&self) -> Settings {
         saved_settings(&self.dir)
+    }
+
+    /// 다듬는 지시문을 이 모델로 읽어 저장했는지 여부. 앱을 업데이트하면 지시문이 바뀌었을 수 있어 다시 읽는다.
+    pub fn has_read_instruction(&self, model: Model) -> bool {
+        read(&self.dir.join(INSTRUCTION)).is_some_and(|read: (String, PathBuf)| read == self.instruction(model))
+    }
+
+    pub fn note_instruction(&self, model: Model) {
+        if let Err(e) = write(&self.dir.join(INSTRUCTION), &self.instruction(model)) {
+            error!("Verbatim", "could not note the instruction: {e}");
+        }
+    }
+
+    /// 모델을 지우면 저장한 지시문도 없어진다.
+    pub fn forget_instruction(&self) {
+        let _ = fs::remove_file(self.dir.join(INSTRUCTION));
+    }
+
+    fn instruction(&self, model: Model) -> (String, PathBuf) {
+        (model.id.to_owned(), self.install.clone())
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {

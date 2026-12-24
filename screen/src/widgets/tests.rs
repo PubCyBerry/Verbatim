@@ -370,3 +370,29 @@ fn the_aligner_row_follows_its_file() {
     let installed = names(FileState { installed: true, ..FileState::default() });
     assert!(!has(&installed, "지금 모델은 정렬 모델이") && !has(&installed, "받기 "), "{installed:?}");
 }
+
+#[test]
+fn tidying_tells_what_it_needs() {
+    const TITLE: &str = "말이 끝나면 저절로 다듬기";
+    let mut state = full();
+    let shape = Shape { height: 3_000.0, ..SHAPE };
+    // 언어 모델이 없으면 받는 곳을 연다.
+    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
+    let row = rig.named(TITLE).clone();
+    assert_eq!((row.node.name.as_str(), row.node.on), ("말이 끝나면 저절로 다듬기, Gemma 4 E2B를 받으면 씁니다", None));
+    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
+    assert_eq!(rig.screen.page_name(), PageName::Models);
+
+    state.model_mut(verbatim_core::catalog::Model::tidier()).file.installed = true;
+    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
+    let row = rig.named(TITLE).clone();
+    assert_eq!((row.node.on, row.clicks), (Some(true), true));
+    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
+    assert_eq!(rig.screen.take_orders()[1], Order::Ask(Command::Change(Change::Tidy(false))));
+
+    // 글 다듬기를 끄면 켜 두었어도 꺼진 모양이고 눌리지 않는다.
+    state.settings.clean = false;
+    let rig = Rig::new(PageName::Settings, state, shape, 1.0);
+    let row = rig.named(TITLE);
+    assert_eq!((row.node.on, row.node.enabled, row.clicks), (Some(false), false, false));
+}

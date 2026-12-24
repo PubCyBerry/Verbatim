@@ -72,6 +72,7 @@ fn play_on_keyboard(controller: &Controller, playback: &Playback) -> Result<(), 
 fn dictation(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
     let pcm = load_sample(&controller.dirs.external, &run.sample)?;
     let ready = prepare(controller, request)?;
+    controller.script_tidier(run.tidy.clone());
     controller.with_worker(|worker| worker.set_skip_slow_partials(run.partial_budget));
     let state = controller.view.read(Clone::clone);
     let settings = &state.settings;
@@ -267,6 +268,7 @@ mod tests {
             keyboard: false,
             fix: None,
             answer: None,
+            tidy: None,
         };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
         let request =

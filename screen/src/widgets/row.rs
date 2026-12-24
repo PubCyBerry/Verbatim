@@ -23,6 +23,9 @@ const GAP: f32 = 12.0;
 const CHEVRON: f32 = 18.0;
 const CHEVRON_OUT: f32 = 4.0;
 
+/// 누를 수 없는 것의 불투명도.
+const DISABLED: f32 = 0.4;
+
 /// 스위치를 눌러 `on`이 되었을 때 하는 일.
 pub fn flip(on: bool, command: Command) -> Vec<Act> {
     let feel = Order::Feel(if on { Haptic::On } else { Haptic::Off });
@@ -44,6 +47,8 @@ pub struct Row {
     act: Option<Act>,
     /// 슬라이더의 값을 제목 아래에 적을지 여부.
     value_below: bool,
+    /// 누를 수 없어 흐리게 보이는지 여부.
+    disabled: bool,
 }
 
 /// 줄의 오른쪽 끝에 놓는 것.
@@ -73,6 +78,7 @@ impl Row {
             tail: Tail::None,
             act: None,
             value_below: false,
+            disabled: false,
         }
     }
 
@@ -105,6 +111,11 @@ impl Row {
     pub fn switch(self, on: bool) -> Self {
         let act = Some(Act::Own("switch", self.number));
         Self { tail: Tail::Switch(on), act, ..self }
+    }
+
+    /// 누를 수 없게 하고 흐리게 보인다.
+    pub fn disabled(self) -> Self {
+        Self { disabled: true, act: None, ..self }
     }
 
     /// 끌어서 값을 고른다. 페이지는 [`crate::Page::dragged`]에서 받은 것을 [`Living::drag`]에, [`crate::Page::adjusted`]에서 받은 것을
@@ -202,12 +213,13 @@ impl Row {
 
         let (chevron, out) = (room.dp(CHEVRON), room.dp(CHEVRON_OUT));
         let opens = matches!(self.tail, Tail::Open);
+        let alpha = if self.disabled { DISABLED } else { 1.0 };
         let look = Look::paint(|painter| {
             let top = (height - left_height) / 2.0;
-            title.draw(painter, (pad_x, top), title_width, Side::Start, colors.ink);
+            title.draw(painter, (pad_x, top), title_width, Side::Start, colors.ink.fade(alpha));
             if let Some(detail) = &detail {
                 let color = if self.failed { colors.danger } else { colors.ink_2 };
-                detail.draw(painter, (pad_x, top + title.height()), title_width, Side::Start, color);
+                detail.draw(painter, (pad_x, top + title.height()), title_width, Side::Start, color.fade(alpha));
             }
             if let Some(value) = &value {
                 let at = (pad_x + title_width + gap, (height - value.height()) / 2.0);
@@ -229,6 +241,7 @@ impl Row {
         if let Some(node) = &mut item.node {
             node.value = (!self.value.is_empty()).then_some(self.value);
             node.on = if let Tail::Switch(on) = self.tail { Some(on) } else { None };
+            node.enabled = !self.disabled;
         }
         if let Some(act) = self.act {
             item = item.act(act, Press::Wide);
@@ -246,7 +259,7 @@ impl Row {
             Tail::Switch(on) => {
                 let at = (right - room.dp(live::SWITCH.0), middle(room.dp(live::SWITCH.1)));
                 let Look::Marks(marks) = std::mem::replace(&mut items[index].look, Look::none()) else { return height };
-                let (item, look) = living.switch(self.number, on, marks, at, room);
+                let (item, look) = living.switch(self.number, on, alpha, marks, at, room);
                 items[index].look = look;
                 items.push(item);
             }
