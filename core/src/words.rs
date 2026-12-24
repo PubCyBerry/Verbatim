@@ -1,6 +1,6 @@
 //! 글을 낱말로 나누고, 앞의 글과 비교해 남는 낱말과 사라지는 낱말을 정한다.
 
-use std::ops::Range;
+use std::{borrow::Borrow, ops::Range};
 
 use crate::{text::unspaced, wrap::joins};
 
@@ -57,13 +57,14 @@ pub fn concat(tokens: &[Token]) -> String {
 }
 
 /// 줄마다 나눈 것. 글 다듬기가 넣은 줄바꿈에서만 나뉜다.
-pub fn lines(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
-    tokens.split_inclusive(|token| token.space().contains('\n'))
+pub fn lines<T: Borrow<Token>>(tokens: &[T]) -> impl Iterator<Item = &[T]> {
+    tokens.split_inclusive(|token| Borrow::<Token>::borrow(token).space().contains('\n'))
 }
 
 /// 목록의 항목인지 여부. 글 다듬기는 항목 앞에 "1. "이나 "- "를 넣는다.
-pub fn is_item(line: &[Token]) -> bool {
+pub fn is_item<T: Borrow<Token>>(line: &[T]) -> bool {
     let [mark, _, ..] = line else { return false };
+    let mark: &Token = mark.borrow();
     let number = mark.word().strip_suffix('.').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     !mark.space().is_empty() && (number || mark.word() == "-")
 }
