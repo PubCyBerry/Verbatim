@@ -33,9 +33,11 @@ fn spell(doc: &mut Doc, at: usize) -> usize {
     let Some(Written { len, text, back }) = found else { return at + 1 };
     let start = at - back;
     if len > 1 || *tokens[start].core != *text {
-        let head = if text.starts_with('(') { tokens[start].head.to_string() } else { String::new() };
+        // "(408) 123-4567"의 앞에 있는 괄호는 새로 적는 글에 들어 있다.
+        let within = text.starts_with('(') && tokens[start].tail.starts_with(')');
+        let head = tokens[start].head.strip_suffix('(').filter(|_| within).map(str::to_owned);
         doc.merge(start..at + len, text, KIND);
-        if !head.is_empty() {
+        if let Some(head) = head {
             doc.tokens[start].set_head(head, KIND);
         }
     }

@@ -4,7 +4,7 @@ use super::{
     doc::{Doc, Token},
     edit::Kind,
     value::is_sino,
-    words::{UNFINISHED, may_end_clause, split_josa},
+    words::{UNFINISHED, has_hangul, may_end_clause, split_josa},
 };
 
 /// 다른 뜻으로 거의 쓰이지 않는 간투어.
@@ -295,6 +295,65 @@ fn phrase(doc: &Doc, first: usize, at: usize) -> Option<usize> {
     None
 }
 
+/// `at` 앞의 쉼표가 간투어 때문에 생긴 것이 아니라 항목을 나누는 것인지 여부. "call the bank, um, pick up the laundry, and email Sarah"
+///
+/// "we need, um, milk, eggs, and bread"의 쉼표는 항목을 나누지 않는다. 앞말이 항목의 끝인 것이 분명할 때만 참이다.
+fn divides_items(tokens: &[Token], from: usize, at: usize) -> bool {
+    #[rustfmt::skip]
+    const OWNERS: [&str; 14] = ["the", "a", "an", "my", "your", "our", "his", "her", "their", "some", "this", "that", "these", "those"];
+    #[rustfmt::skip]
+    const TASKS: [&str; 44] = [
+        "call", "pick", "email", "buy", "send", "book", "ask", "check", "clean", "write", "finish", "pay", "order", "schedule", "review",
+        "update", "fix", "drop", "wash", "meet", "text", "return", "print", "submit", "reply", "prepare", "grab", "water", "walk", "feed",
+        "cook", "read", "sign", "set", "confirm", "cancel", "renew", "invite", "test", "move", "upload", "download", "remind", "get",
+    ];
+    // 이 말 뒤의 동사는 새 항목이 아니다. "can you, um, call the bank, and"
+    #[rustfmt::skip]
+    const LEADS: [&str; 34] = [
+        "i", "you", "we", "they", "he", "she", "it", "who", "to", "please", "can", "could", "will", "would", "should", "must", "may", "might",
+        "shall", "don't", "didn't", "doesn't", "won't", "can't", "just", "also", "then", "and", "or", "let's", "never", "always", "gonna", "me",
+    ];
+    // 뒤에 목적어나 보어가 오는 말. "we need, um, milk, and eggs"
+    #[rustfmt::skip]
+    const TAKES: [&str; 34] = [
+        "need", "needs", "want", "wants", "buy", "get", "gets", "got", "have", "has", "had", "bring", "take", "takes", "took", "like", "likes", "love",
+        "make", "see", "find", "be", "been", "being", "am", "so", "very", "really", "not", "than", "about", "feel", "looks", "seems",
+    ];
+    let (Some(previous), Some(next)) = (tokens.get(at - 1), tokens.get(at)) else { return false };
+    let end = (at..tokens.len()).find(|&i| tokens[i].ends()).map_or(tokens.len(), |i| i + 1);
+    if has_hangul(&previous.key) {
+        // "우유, 음, 계란, 빵 사 와", "우유, 계란, 음, 빵 사 와"
+        let bare = |t: &Token| {
+            has_hangul(&t.key)
+                && split_josa(&t.key).1.is_empty()
+                && !may_end_clause(&t.key)
+                && !t.among(&UNFINISHED)
+                && !t.among(&ALWAYS)
+                && !["아니", "정정"].iter().any(|word| t.key.starts_with(word))
+        };
+        let before =
+            at.checked_sub(2).filter(|&i| i >= from).is_some_and(|i| tokens[i].has_comma() && bare(&tokens[i]));
+        let after = next.has_comma() && at + 1 < end && !tokens[at + 1].among(&ALWAYS) && bare(&tokens[at + 1]);
+        return bare(previous) && bare(next) && (before || after);
+    }
+    // 뒤에 ", and"가 있거나 앞에 쉼표나 쌍점이 있어야 늘어놓은 것이다.
+    let closes = (at..end.saturating_sub(1)).any(|i| tokens[i].has_comma() && tokens[i + 1].among(&["and", "or"]));
+    let opened = (from..at - 1).any(|i| tokens[i].has_comma() || tokens[i].tail.contains(':'));
+    let named = at.checked_sub(2).filter(|&i| i >= from).is_some_and(|i| tokens[i].among(&OWNERS));
+    let task = next.among(&TASKS) && !previous.among(&LEADS) && !previous.among(&UNFINISHED);
+    // "buy milk, um, eggs, and bread". "it looked, um, cold, and I left"는 새 절이 이어지므로 아니다.
+    let single = next.has_comma()
+        && tokens.get(at + 1).is_some_and(|t| t.among(&["and", "or"]))
+        && tokens.get(at + 2).is_some_and(|t| !t.among(&NEW_CLAUSE))
+        && !previous.among(&TAKES)
+        && !previous.among(&LEADS)
+        && !previous.among(&UNFINISHED)
+        && !previous.key.ends_with("ed");
+    // "the charger, um, the adapter, and the cable". "the shop, um, closes early, and"의 "the shop"은 주어다.
+    let named = named && next.among(&OWNERS);
+    closes && named || (closes || opened) && task || single
+}
+
 /// `at`부터 `end` 앞까지의 간투어를 빼고 남은 말의 부호와 대문자를 맞춘다.
 fn remove(doc: &mut Doc, at: usize, end: usize) {
     let starts = doc.starts_sentence(at);
@@ -316,6 +375,7 @@ fn remove(doc: &mut Doc, at: usize, end: usize) {
     let calls = doc.tokens[at - 1].among(&[
         "hey", "hi", "hello", "well", "okay", "ok", "yes", "yeah", "no", "so", "first", "second", "third", "finally",
     ]);
+    let lists = divides_items(&doc.tokens, doc.sentence_start(at - 1), at);
     let previous = &mut doc.tokens[at - 1];
     if ends {
         // "봐요 음."의 마침표는 앞말의 것이다.
@@ -324,6 +384,7 @@ fn remove(doc: &mut Doc, at: usize, end: usize) {
         && &*previous.tail == ","
         && !may_end_clause(&previous.key)
         && !calls
+        && !lists
         && (!opens || previous.among(&UNFINISHED))
     {
         // "at, um, 7 am"의 쉼표는 간투어 때문에 생긴 것이다.
