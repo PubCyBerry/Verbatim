@@ -5509,6 +5509,7 @@ dependencies = [
 name = "verbatim-nn"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "memmap2",
  "serde_json",
 ]

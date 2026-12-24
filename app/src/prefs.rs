@@ -24,6 +24,7 @@ const INTERRUPTED: &str = "driver-interrupted.json";
 const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
 const INSTRUCTION: &str = "tidying-instruction.json";
+const WRITER_CHECKS: &str = "writer-checks.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
 
@@ -39,6 +40,15 @@ struct Checks {
     /// 확인한 NPU용 파일을 구별하는 값. key는 모델의 id.
     #[serde(default)]
     files: BTreeMap<String, String>,
+}
+
+/// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인한 결과.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterCheck {
+    /// 확인한 때(epoch ms).
+    pub at: u64,
+    /// 두 번 모두 다르게 읽혔거나 읽지 못했는지 여부.
+    pub suspect: bool,
 }
 
 pub struct Prefs {
@@ -82,6 +92,32 @@ impl Prefs {
 
     fn instruction(&self, model: Model) -> (String, PathBuf) {
         (model.id.to_owned(), self.install.clone())
+    }
+
+    /// 언어 모델의 파일 전체를 마지막으로 확인한 결과.
+    pub fn writer_check(&self, model: Model) -> Option<WriterCheck> {
+        self.writer_checks().remove(model.id)
+    }
+
+    pub fn note_writer_check(&self, model: Model, check: WriterCheck) {
+        let mut checks = self.writer_checks();
+        checks.insert(model.id.to_owned(), check);
+        if let Err(e) = write(&self.dir.join(WRITER_CHECKS), &checks) {
+            error!("Verbatim", "could not note the check: {e}");
+        }
+    }
+
+    /// 파일을 지우면 그 결과도 버린다.
+    pub fn forget_writer_check(&self, model: Model) {
+        let mut checks = self.writer_checks();
+        if checks.remove(model.id).is_some() {
+            let _ = write(&self.dir.join(WRITER_CHECKS), &checks);
+        }
+    }
+
+    fn writer_checks(&self) -> BTreeMap<String, WriterCheck> {
+        let path = self.dir.join(WRITER_CHECKS);
+        path.exists().then(|| read(&path)).flatten().unwrap_or_default()
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {

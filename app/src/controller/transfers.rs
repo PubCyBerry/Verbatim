@@ -82,6 +82,7 @@ impl Controller {
         for entry in &mut state.models {
             let transfer = entry.file.transfer;
             entry.file = FileState { transfer, ..self.files.state(entry.model) };
+            entry.file.suspect = self.prefs.writer_check(entry.model).is_some_and(|check| check.suspect);
             // 바꾸는 중이면 만들고 있는 파일이 이미 공간을 쓰고 있다.
             let waiting = !converting && self.files.received(entry.model).exists();
             if let Some(writer) = entry.model.writer.filter(|_| waiting) {

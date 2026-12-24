@@ -62,6 +62,9 @@ pub enum Failure {
     Broken(String),
 }
 
+/// 열 때 확인하지 않는 부분이 상한 것으로 보일 때 보여 줄 글. 파일은 지우지 않는다.
+pub const SUSPECT: &str = "언어 모델 파일이 상했을 수 있습니다. 모델 화면에서 지우고 다시 받아 주세요";
+
 impl Failure {
     /// 화면에 보여 줄 글.
     pub fn text(&self) -> &'static str {

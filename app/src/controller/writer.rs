@@ -22,16 +22,16 @@ use verbatim_core::{
     rewrite::{self, Ask, Message},
     settings::Change,
     state::State,
-    writer::{Done, Failure, Reply, Status, Step},
+    writer::{Done, Failure, Reply, SUSPECT, Status, Step},
 };
 use verbatim_engine::{
     asr::Unsaved,
     error, info,
-    writer::{Keep, OpenError, Unfit, Writer},
+    writer::{Keep, Large, OpenError, Unfit, Writer, check_large},
 };
 
-use super::{Controller, spawn, transfers::FREE_SPACE_MARGIN};
-use crate::platform;
+use super::{Controller, session, spawn, transfers::FREE_SPACE_MARGIN};
+use crate::{platform, prefs::WriterCheck};
 
 /// 마지막으로 쓴 뒤 이만큼 지나면 닫는다.
 const CLOSE_AFTER: Duration = Duration::from_secs(60);
@@ -41,6 +41,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// 언어 모델을 연 뒤에도 남아 있어야 하는 메모리.
 const SPARE_MEMORY: u64 = 512 << 20;
+
+/// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인하는 간격.
+const CHECK_FILE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// 그 확인을 멈춘 뒤 다시 시작할 때까지 쉬는 시간. 짧게 끊어 계속 말하면 읽다가 멈추기를 되풀이한다.
+const REST: Duration = Duration::from_secs(10 * 60);
 
 /// 언어 모델이 쓰는 스레드 수의 상한. Galaxy S25에서 잰 시간은 모두 이 값으로 잰 것이다.
 const MAX_THREADS: usize = 6;
@@ -60,6 +66,10 @@ pub(super) struct Desk {
     script: Mutex<Option<Script>>,
     /// 받은 파일을 작은 파일로 바꾸는 중인지 여부. 한 번에 하나만 한다.
     pub(super) converting: AtomicBool,
+    /// 파일을 확인하는 중인지 여부.
+    checking: AtomicBool,
+    /// 마지막으로 확인한 모델과, 다시 확인하지 않고 쉬는 때의 끝.
+    resting: Mutex<Option<(Model, Instant)>>,
     /// 바꾸지 못한 모델.
     given_up: Mutex<Option<Model>>,
 }
@@ -133,6 +143,8 @@ impl Desk {
             waiting: AtomicUsize::default(),
             script: Mutex::default(),
             converting: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
+            resting: Mutex::default(),
             given_up: Mutex::default(),
         };
         (desk, queue)
@@ -280,6 +292,7 @@ impl Controller {
         self.close_writer();
         // 그 사이에 열린 모델이 지시문을 읽었다고 적었을 수 있으므로 닫은 뒤에 지운다.
         self.prefs.forget_instruction();
+        self.prefs.forget_writer_check(model);
     }
 
     /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
@@ -334,7 +347,11 @@ impl Controller {
                     }
                     self.writer.finish(id);
                     self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
+                    let answered = matches!(last, Reply::Done(_));
                     reply(last);
+                    if let Some(open) = open.as_ref().filter(|_| answered) {
+                        self.check_file(open.model);
+                    }
                 }
                 #[cfg(test)]
                 Job::Barrier(done) => done.send(()).unwrap(),
@@ -518,6 +535,7 @@ impl Controller {
                 OpenError::Unfit(Unfit::Damaged) => {
                     self.files.delete(model);
                     self.prefs.forget_instruction();
+                    self.prefs.forget_writer_check(model);
                     self.view.update(|s| self.refresh_models(s));
                     Failure::Damaged
                 }
@@ -567,6 +585,8 @@ impl Controller {
                 Ok(sum) if sum == model.sha256 => match unsaved.save() {
                     Ok(()) => {
                         self.files.drop_received(model);
+                        // 만든 직후에 모두 확인했다.
+                        self.prefs.note_writer_check(model, WriterCheck { at: session::now(), suspect: false });
                         let (id, ms) = (model.id, started.elapsed().as_millis());
                         let last = bytes >> 20;
                         info!(
@@ -589,6 +609,87 @@ impl Controller {
         });
     }
 
+    /// 파일에서 열 때 확인하지 않는 부분을 확인한 지 오래되었으면 다른 스레드에서 확인한다. 도중에 받아쓰거나 물으면 멈추고, 잠시 쉰 뒤
+    /// 다음에 답했을 때 처음부터 다시 한다.
+    fn check_file(&'static self, model: Model) {
+        let rests = |&(rested, until): &(Model, Instant)| rested == model && Instant::now() < until;
+        if self.writer.resting.lock().unwrap().as_ref().is_some_and(rests)
+            || !is_check_due(self.prefs.writer_check(model), session::now())
+            || !self.files.bundled(model)
+            || !self.is_quiet()
+            || self.writer.checking.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        spawn("verbatim-check", move || {
+            let rest = match self.run_check(model) {
+                Ok(true) => CHECK_FILE_EVERY,
+                Ok(false) => REST,
+                // 확인하지 못하는 까닭은 금방 없어지지 않는다.
+                Err(e) => {
+                    error!("Verbatim", "could not check the writer: {e}");
+                    CHECK_FILE_EVERY
+                }
+            };
+            // 확인한 때를 저장하지 못했어도 답할 때마다 다시 읽지 않는다.
+            *self.writer.resting.lock().unwrap() = Some((model, Instant::now() + rest));
+            self.writer.checking.store(false, Ordering::Relaxed);
+        });
+    }
+
+    /// 끝까지 확인했으면 true, 멈췄거나 한 번만 다르게 읽혔으면 false. 상한 것으로 보이면 알리기만 한다. 잘못 보고 지우면 몇 GB를 다시
+    /// 받아야 한다.
+    fn run_check(&self, model: Model) -> verbatim_engine::Result<bool> {
+        let (path, started) = (self.files.bundle(model), Instant::now());
+        let quiet = || self.is_quiet();
+        let suspect = match check_large(&path, &quiet).map_err(|e| e.to_string())? {
+            Large::Same(bytes) => {
+                let (id, ms) = (model.id, started.elapsed().as_millis());
+                let (size, rss) = (bytes >> 20, platform::rss_bytes() >> 20);
+                info!("Verbatim", "writer checked: model={id} {size}MB in {ms}ms, rss={rss}MB");
+                self.prefs.note_writer_check(model, WriterCheck { at: session::now(), suspect: false });
+                // 전에 잘못 알린 것이면 모델 화면에서 지운다.
+                self.view.update(|s| self.refresh_models(s));
+                return Ok(true);
+            }
+            Large::Differs(suspect) if quiet() => suspect,
+            Large::Stopped | Large::Differs(_) => {
+                info!("Verbatim", "stopped checking the writer");
+                return Ok(false);
+            }
+        };
+        // 열려 있으면 메모리에 있는 것을 다시 읽게 된다.
+        self.close_writer();
+        let damaged = suspect.is_damaged(&quiet).map_err(|e| e.to_string())?;
+        error!("Verbatim", "the file of {} was read differently: damaged={damaged:?}", model.id);
+        // 확인하는 사이에 모델을 지웠으면 알릴 것이 없다.
+        if damaged != Some(true) || !self.files.bundled(model) {
+            return Ok(false);
+        }
+        let told = self.prefs.writer_check(model).is_some_and(|check| check.suspect);
+        self.prefs.note_writer_check(model, WriterCheck { at: session::now(), suspect: true });
+        self.view.update(|s| self.refresh_models(s));
+        if !told {
+            self.view.notice(SUSPECT);
+        }
+        Ok(true)
+    }
+
+    /// 전사하고 있거나, 전사 모델을 여닫는 중인지 여부.
+    fn transcribing(&self) -> bool {
+        self.engine.try_read().map_or(true, |engine| engine.as_ref().is_some_and(|engine| !engine.worker.is_idle()))
+    }
+
+    /// 받아쓰지도, 언어 모델에 묻지도, 저장 장치를 많이 읽는 다른 일을 하지도 않고 있는지 여부.
+    fn is_quiet(&self) -> bool {
+        !self.busy()
+            && !self.transcribing()
+            && !self.writer.busy()
+            && self.writer.waiting.load(Ordering::Relaxed) == 0
+            && !self.writer.converting.load(Ordering::Relaxed)
+            && self.view.read(|s| s.writer) != Status::Opening
+    }
+
     /// 열 때마다 몇 GB를 다시 쓰지 않도록, 앱을 다시 시작하거나 모델을 지울 때까지 바꾸지 않는다.
     fn give_up(&self, model: Model, reason: &str) {
         error!("Verbatim", "could not convert the writer: {reason}");
@@ -598,6 +699,13 @@ impl Controller {
         }
         *self.writer.given_up.lock().unwrap() = Some(model);
     }
+}
+
+/// 파일을 다시 확인할 때가 되었는지 여부. 상한 것으로 보인 파일도 잘못 본 것일 수 있으므로 다시 확인한다. 시계를 앞으로 돌렸다가 되돌린
+/// 것은 확인할 때로 본다.
+fn is_check_due(last: Option<WriterCheck>, now: u64) -> bool {
+    let every = CHECK_FILE_EVERY.as_millis() as u64;
+    last.is_none_or(|WriterCheck { at, .. }| !(at..at.saturating_add(every)).contains(&now))
 }
 
 /// 모델 대신 정한 답을 물은 때부터 `after` 뒤에 준다.
@@ -622,7 +730,11 @@ mod tests {
     };
 
     use tempfile::TempDir;
-    use verbatim_core::rewrite::{Order, Writer as Kind};
+    use verbatim_core::{
+        ipc::Event,
+        record::Source,
+        rewrite::{Order, Writer as Kind},
+    };
 
     use super::*;
     use crate::platform::Dirs;
@@ -743,6 +855,152 @@ mod tests {
         assert!(id.is_some());
         assert_eq!(answers.iter().collect::<Vec<_>>(), [Some("네 시에 봐요.".to_owned())]);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_file_is_checked_once_a_week() {
+        let (controller, _temp) = start(&[]);
+        let (model, other, now) = (Model::tidier(), catalog::WRITERS[1], session::now());
+        let (prefs, week) = (&controller.prefs, 7 * 24 * 60 * 60 * 1000);
+        let due = |now| is_check_due(prefs.writer_check(model), now);
+        assert!(due(now));
+        prefs.note_writer_check(model, WriterCheck { at: now, suspect: false });
+        assert!(!due(now) && !due(now + week - 1));
+        assert!(due(now + week) && due(now - 1));
+        // 상한 것으로 보이면 모델 화면에 적어 두고, 잘못 본 것일 수 있으므로 다시 확인한다.
+        prefs.note_writer_check(model, WriterCheck { at: now, suspect: true });
+        assert!(!due(now) && due(now + week));
+        let suspects = || {
+            controller.view.update(|s| controller.refresh_models(s));
+            [model, other].map(|model| controller.view.read(|s| s.model(model).file.suspect))
+        };
+        assert_eq!(suspects(), [true, false]);
+        controller.delete_writer(model);
+        assert!(due(now));
+        assert_eq!(suspects(), [false, false]);
+    }
+
+    #[test]
+    fn checking_a_file_waits_for_answers_and_dictation() {
+        let (controller, _temp) = start(&[]);
+        assert!(controller.is_quiet());
+        scripted(controller, 200);
+        let (_, answers) = tidy(controller, "음 네 시에 봐요.");
+        assert!(!controller.is_quiet());
+        assert!(answers.recv().unwrap().is_some());
+        assert!(controller.is_quiet());
+        controller.show_writer(Status::Opening);
+        assert!(!controller.is_quiet());
+        controller.show_writer(Status::Closed);
+        controller.writer.converting.store(true, Ordering::Relaxed);
+        assert!(!controller.is_quiet());
+        controller.writer.converting.store(false, Ordering::Relaxed);
+        controller.begin(false, Source::Keyboard, false, 0);
+        assert!(!controller.is_quiet());
+    }
+
+    /// 열 때는 알지 못하는 자리가 상한 파일을 답한 뒤에 찾아 한 번 알린다. 파일은 지우지 않는다. 받아쓰는 동안에는 확인하지 않는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn damage_that_opening_misses_is_told_after_an_answer() {
+        let model = Model::tidier();
+        let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
+        controller.change([Change::Writer(model)]);
+        let answer = || {
+            let (_, replies) = ask(controller, &order(false));
+            let last = replies.iter().last();
+            assert!(matches!(last, Some(Reply::Done(_))), "{last:?}");
+        };
+        let settle = || {
+            while controller.writer.checking.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        answer();
+        assert!(controller.view.wait_within(Duration::from_secs(300), |_| controller.files.bundled(model)));
+        while controller.writer.converting.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        // 만들면서 확인했으므로 다시 하지 않는다.
+        let made = controller.prefs.writer_check(model).unwrap();
+        let long_ago = WriterCheck { at: 1, suspect: false };
+        answer();
+        assert!(!controller.writer.checking.load(Ordering::Relaxed));
+
+        controller.prefs.note_writer_check(model, long_ago);
+        let started = Instant::now();
+        controller.check_file(model);
+        assert!(controller.writer.checking.load(Ordering::Relaxed));
+        settle();
+        println!("the file was checked in {:?}", started.elapsed());
+        assert!(controller.prefs.writer_check(model).unwrap().at >= made.at);
+
+        // 물으면 멈추고, 확인한 것으로 적지 않는다.
+        let restart = || {
+            *controller.writer.resting.lock().unwrap() = None;
+            controller.prefs.note_writer_check(model, long_ago);
+        };
+        restart();
+        controller.check_file(model);
+        scripted(controller, 300);
+        let (_, answers) = tidy(controller, "음 네 시에 봐요.");
+        settle();
+        assert_eq!(controller.prefs.writer_check(model), Some(long_ago));
+        assert!(answers.recv().unwrap().is_some());
+        // 멈춘 뒤에는 잠시 쉰다.
+        controller.check_file(model);
+        assert!(!controller.writer.checking.load(Ordering::Relaxed));
+        controller.script_tidier(None);
+
+        controller.close_writer();
+        restart();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
+                sink.lock().unwrap().push(text);
+            }
+        }));
+        controller.set_visible(true);
+        let bundle = controller.files.bundle(model);
+        let mut file = fs::File::options().read(true).write(true).open(&bundle).unwrap();
+        file.seek(SeekFrom::End(-(300 << 20))).unwrap();
+        let mut byte = [0];
+        std::io::Read::read_exact(&mut file, &mut byte).unwrap();
+        file.seek(SeekFrom::Current(-1)).unwrap();
+        let mut write = |byte: u8| {
+            file.write_all(&[byte]).unwrap();
+            file.sync_all().unwrap();
+            file.seek(SeekFrom::Current(-1)).unwrap();
+        };
+        write(byte[0] ^ 1);
+        // 답은 한다. 답한 뒤에 찾고, 파일은 그대로 둔다.
+        answer();
+        assert!(controller.view.wait_within(Duration::from_secs(60), |s| s.model(model).file.suspect));
+        settle();
+        assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
+        assert!(bundle.exists() && controller.files.bundled(model));
+        // 계속 쓸 수 있고, 다음 확인에서 또 다르게 읽혀도 다시 알리지 않는다.
+        let check_again = || {
+            controller.close_writer();
+            *controller.writer.resting.lock().unwrap() = None;
+            controller.prefs.note_writer_check(model, WriterCheck { at: 1, suspect: true });
+            controller.check_file(model);
+            settle();
+            assert_eq!(notices.lock().unwrap().len(), 1);
+            let check = controller.prefs.writer_check(model).unwrap();
+            assert!(check.at > 1);
+            (check.suspect, controller.view.read(|s| s.model(model).file.suspect))
+        };
+        answer();
+        assert_eq!(check_again(), (true, true));
+        // 맞게 읽히면 잘못 본 것이므로 모델 화면의 글을 지운다.
+        write(byte[0]);
+        assert_eq!(check_again(), (false, false));
+        drop(file);
+        controller.delete_writer(model);
+        assert_eq!(controller.prefs.writer_check(model), None);
+        assert!(!bundle.exists() && !controller.view.read(|s| s.model(model).file.suspect));
     }
 
     /// 두 지시문을 번갈아 읽는 데 걸리는 시간과 다듬는 시간을 적는다.

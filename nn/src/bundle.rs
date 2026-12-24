@@ -52,7 +52,7 @@ use crate::{
     Result,
     gguf::{Kind, Reader},
     kernels::{Matrix, Packing, Pool},
-    store::{Digester, digest},
+    store::{Digester, PART, digest},
 };
 
 const MAGIC: &[u8; 8] = b"VERBMODL";
@@ -64,7 +64,7 @@ const PACKED: u32 = 100;
 const HEAD: u32 = 200;
 /// 머리 부분의 이름. 텐서의 이름과 겹치지 않는다.
 const HEAD_NAME: &str = "gguf head";
-/// 이보다 큰 GGUF 텐서는 토큰마다 한 줄씩만 읽는다. 열 때마다 모두 읽어 확인하지 않고, 만든 직후에만 확인한다.
+/// 이보다 큰 GGUF 텐서는 토큰마다 한 줄씩만 읽는다. 열 때마다 모두 읽어 확인하지 않고, 만든 직후와 가끔([`check_large`]) 확인한다.
 const LARGE: usize = 64 << 20;
 
 /// 받은 파일의 SHA-256.
@@ -105,6 +105,104 @@ pub fn origin(path: &Path) -> Option<Origin> {
     (is_bundle(&start) && whole).then(|| start[32..].try_into().ok())?
 }
 
+/// 큰 텐서를 확인한 결과.
+#[derive(Debug)]
+pub enum Large {
+    /// 모두 만들 때와 같다. 읽은 바이트 수다.
+    Same(u64),
+    /// `go_on`이 거짓이어서 멈췄다.
+    Stopped,
+    /// 다르게 읽혔거나 저장 장치가 읽지 못했다. 메모리에 있던 사본만 상했을 수 있으므로 [`Suspect::is_damaged`]로 다시 본다.
+    Differs(Suspect),
+}
+
+/// 만들 때와 다르게 읽혔거나 읽지 못한 텐서.
+#[derive(Debug)]
+pub struct Suspect {
+    file: File,
+    data: Range<usize>,
+    check: u64,
+}
+
+/// 열 때 확인하지 않는 큰 텐서가 만들 때와 같은지 확인한다. 머리와 표는 열 때 확인하므로, 여기서 다르면 오류만 돌려준다.
+///
+/// 파일이 1 GB를 넘을 수 있으므로 스레드 하나로 조금씩 읽는다. 읽을 때마다 `go_on`을 부르고, 거짓이면 멈춘다.
+pub fn check_large(path: &Path, go_on: &dyn Fn() -> bool) -> Result<Large> {
+    check_above(path, LARGE, go_on)
+}
+
+fn check_above(path: &Path, size: usize, go_on: &dyn Fn() -> bool) -> Result<Large> {
+    let mut file = File::open(path)?;
+    // SAFETY: 이름을 붙인 파일은 다시 쓰지 않는다. 지워도 연결한 내용은 남는다.
+    let entries = Bundle::open(Arc::new(unsafe { Mmap::map(&file)? }))?.entries;
+    let mut bytes = 0;
+    for Entry { data, check, .. } in entries.into_values().filter(|entry| entry.is_row_by_row(size)) {
+        match is_same(&mut file, &data, check, go_on)? {
+            None => return Ok(Large::Stopped),
+            Some(true) => bytes += data.len() as u64,
+            Some(false) => return Ok(Large::Differs(Suspect { file, data, check })),
+        }
+    }
+    Ok(Large::Same(bytes))
+}
+
+impl Suspect {
+    /// 다시 읽어도 다르거나 읽지 못하는지 여부. 멈췄으면 `None`이다.
+    ///
+    /// 메모리에 있던 사본만 상한 것을 가리려고 되도록 저장 장치에서 읽는다. 모델이 쓰는 부분은 메모리에서 비울 수 없으므로 닫은 뒤에
+    /// 부른다. 그래도 저장 장치에서 읽었는지는 알 수 없으므로 파일을 지울 근거로 쓰지 않는다.
+    pub fn is_damaged(mut self, go_on: &dyn Fn() -> bool) -> Result<Option<bool>> {
+        forget(&self.file, 0, 0);
+        // 모델을 닫은 직후에는 비워지지 않는 일이 있다.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        forget(&self.file, 0, 0);
+        Ok(is_same(&mut self.file, &self.data, self.check, go_on)?.map(|same| !same))
+    }
+}
+
+/// 파일의 `range`가 `check`를 구한 때와 같은지 여부. 저장 장치가 읽지 못한 것도 다른 것으로 본다. 멈췄으면 `None`이다.
+fn is_same(file: &mut File, range: &Range<usize>, check: u64, go_on: &dyn Fn() -> bool) -> io::Result<Option<bool>> {
+    /// 저장 장치의 오류. 상한 자리는 조용히 바뀌는 대신 이 오류를 낸다.
+    const EIO: i32 = 5;
+    match read_digest(file, range, go_on) {
+        Err(e) if cfg!(unix) && e.raw_os_error() == Some(EIO) => Ok(Some(false)),
+        read => Ok(read?.map(|found| found == check)),
+    }
+}
+
+/// 파일의 `range`에서 구한 값. `go_on`이 거짓이면 멈추고 `None`이다.
+fn read_digest(file: &mut File, range: &Range<usize>, go_on: &dyn Fn() -> bool) -> io::Result<Option<u64>> {
+    let mut digester = Digester::default();
+    let mut buffer = vec![0; PART];
+    file.seek(SeekFrom::Start(range.start as u64))?;
+    for start in range.clone().step_by(PART) {
+        if !go_on() {
+            return Ok(None);
+        }
+        let part = &mut buffer[..PART.min(range.end - start)];
+        file.read_exact(part)?;
+        forget(file, start, part.len());
+        digester.add(part);
+    }
+    Ok(Some(digester.finish()))
+}
+
+/// 읽은 부분을 운영체제가 메모리에 남겨 두지 않게 해서 다른 파일의 자리를 빼앗지 않는다. 열려 있는 모델이 쓰는 부분은 그대로 남는다.
+/// `len`이 0이면 파일의 끝까지다.
+fn forget(file: &File, start: usize, len: usize) {
+    // 일부만 걸친 쪽은 비우지 않으므로 앞쪽을 쪽의 경계로 넓힌다. 뒤에 걸친 쪽은 다음 것이 비운다.
+    const PAGE: usize = 64 << 10;
+    let (start, len) = (start / PAGE * PAGE, if len == 0 { 0 } else { start % PAGE + len });
+    // SAFETY: 열린 파일의 번호만 넘긴다. 실패해도 메모리에 남을 뿐이다.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    unsafe {
+        use std::os::fd::AsRawFd;
+        libc::posix_fadvise(file.as_raw_fd(), start as _, len as _, libc::POSIX_FADV_DONTNEED);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    let _ = (file, start, len);
+}
+
 pub(crate) fn is_bundle(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
@@ -119,6 +217,13 @@ struct Entry {
     shape: Vec<usize>,
     data: Range<usize>,
     check: u64,
+}
+
+impl Entry {
+    /// 한 줄씩만 읽는 텐서인지 여부. `size`보다 큰 GGUF 텐서다.
+    fn is_row_by_row(&self, size: usize) -> bool {
+        self.format < PACKED && self.data.len() > size
+    }
 }
 
 pub(crate) struct Bundle {
@@ -185,7 +290,7 @@ impl Bundle {
     /// 내용이 만들 때와 같은지 확인한다. `all`이 아니면 한 줄씩만 읽는 큰 텐서는 뺀다.
     pub(crate) fn check(&self, pool: &mut Pool, all: bool) -> Result<()> {
         for entry in self.entries.values() {
-            let skipped = entry.format == HEAD || !all && entry.format < PACKED && entry.data.len() > LARGE;
+            let skipped = entry.format == HEAD || !all && entry.is_row_by_row(LARGE);
             if !skipped && digest(&self.map[entry.data.clone()], pool) != entry.check {
                 return Err(Unfit::Damaged.into());
             }
@@ -535,6 +640,80 @@ mod tests {
             assert_eq!(origin(&folder.bundle()), None);
         }
         assert!(damaged(&[&good[..], &[0]].concat()));
+    }
+
+    /// 열 때 확인하지 않는 텐서의 어느 바이트가 바뀌어도 찾는다. 그보다 작은 것은 열 때 확인하므로 읽지 않는다.
+    #[test]
+    fn damage_in_a_large_tensor_is_found_by_reading_it_all() {
+        let folder = Folder::new();
+        folder.make();
+        // 큰 것으로 볼 텐서는 "table" 하나다.
+        const SIZE: usize = 512;
+        let map = |path: &Path| Arc::new(unsafe { Mmap::map(&File::open(path).unwrap()).unwrap() });
+        let entries = Bundle::open(map(&folder.bundle())).unwrap().entries;
+        let large: Vec<_> = entries.values().filter(|entry| entry.is_row_by_row(SIZE)).collect();
+        let &[Entry { data, .. }] = &large[..] else { panic!("{entries:?}") };
+        let check = || check_above(&folder.bundle(), SIZE, &|| true).unwrap();
+        assert!(matches!(check(), Large::Same(bytes) if bytes == data.len() as u64));
+        assert!(matches!(check_large(&folder.bundle(), &|| true).unwrap(), Large::Same(0)));
+
+        let good = fs::read(folder.bundle()).unwrap();
+        // 연 파일이 바뀌도록 지우지 않고 고쳐 쓴다.
+        let write = |bytes: &[u8]| {
+            File::options().write(true).open(folder.bundle()).unwrap().write_all(bytes).unwrap();
+        };
+        let spoil = |at: usize| {
+            let mut bytes = good.clone();
+            bytes[at] ^= 1;
+            write(&bytes);
+        };
+        let suspect = || match check() {
+            Large::Differs(suspect) => suspect,
+            other => panic!("{other:?}"),
+        };
+        for at in [data.start, data.start + data.len() / 2, data.end - 1] {
+            spoil(at);
+            assert_eq!(suspect().is_damaged(&|| true).unwrap(), Some(true), "{at}");
+        }
+        assert_eq!(suspect().is_damaged(&|| false).unwrap(), None);
+        // 한 번만 다르게 읽힌 것은 상한 것이 아니다.
+        let once = suspect();
+        write(&good);
+        assert_eq!(once.is_damaged(&|| true).unwrap(), Some(false));
+        // 표가 다른 것은 열 때 다룬다.
+        spoil(20);
+        assert!(check_above(&folder.bundle(), SIZE, &|| true).is_err());
+    }
+
+    #[test]
+    fn reading_a_large_tensor_stops_when_told() {
+        let path = env::temp_dir().join(format!("verbatim-large-{}", process::id()));
+        fs::write(&path, vec![7; 5 * PART + 3]).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let asked = AtomicUsize::new(0);
+        let range = 1..5 * PART + 3;
+        let mut read = |most| {
+            asked.store(0, std::sync::atomic::Ordering::Relaxed);
+            let go_on = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < most;
+            let found = read_digest(&mut file, &range, &go_on).unwrap();
+            (found, asked.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        assert_eq!(read(3), (None, 4));
+        // 멈췄다가 다시 하면 처음부터 읽는다.
+        assert_eq!(read(usize::MAX), (Some(digest(&vec![7; 5 * PART + 2], &mut Pool::new(1))), 6));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_part_the_storage_cannot_read_is_not_the_same() {
+        // 연결하지 않은 주소를 읽으면 상한 저장 장치와 같은 오류가 난다.
+        let mut broken = File::open("/proc/self/mem").unwrap();
+        let error = read_digest(&mut broken, &(0..PART), &|| true).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(is_same(&mut broken, &(0..PART), 0, &|| true).unwrap(), Some(false));
+        // 짧은 파일처럼 다른 까닭이면 정하지 않는다.
+        assert!(is_same(&mut File::open("/dev/null").unwrap(), &(0..PART), 0, &|| true).is_err());
     }
 
     /// 표를 고치고 다시 봉인한다.

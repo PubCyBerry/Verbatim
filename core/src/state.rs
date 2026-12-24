@@ -334,6 +334,9 @@ pub struct FileState {
     /// 언어 모델을 작은 파일로 바꾸려면 더 비워야 하는 공간. 바꿨거나 공간이 있으면 0이다.
     #[serde(default)]
     pub short_bytes: u64,
+    /// 언어 모델의 파일이 상한 것으로 보이는지 여부.
+    #[serde(default)]
+    pub suspect: bool,
     /// 받다 만 파일의 크기.
     pub partial_bytes: u64,
     /// 모델을 빨리 열려고 다시 놓아 저장한 가중치의 크기.
@@ -622,8 +625,12 @@ impl State {
         Some(files.iter().flatten().map(|file| file.partial_bytes + file.stray_bytes).sum()).filter(|&bytes| bytes > 0)
     }
 
-    /// 공간이 모자라 언어 모델을 작은 파일로 바꾸지 못하고 있을 때 적는 글.
-    pub fn space_note(&self, model: Model) -> Option<String> {
+    /// 언어 모델의 파일을 두고 사용자가 할 일이 있을 때 적는 글. 파일이 상한 것으로 보이거나, 공간이 모자라 작은 파일로 바꾸지 못하고 있을
+    /// 때다.
+    pub fn file_note(&self, model: Model) -> Option<String> {
+        if self.model(model).file.suspect {
+            return Some(writer::SUSPECT.to_owned());
+        }
         let short = self.model(model).file.short_bytes;
         let small = model.writer.filter(|_| short > 0)?.bundle_bytes;
         let gain = if small < model.size_bytes {
@@ -811,15 +818,17 @@ mod tests {
         }
         // 쓸 수 없는 파일은 받다 만 파일과 함께 지울 수 있다.
         state.model_mut(writer).file.stray_bytes = 7;
-        assert_eq!((state.part_bytes(writer), state.space_note(writer)), (Some(7), None));
+        assert_eq!((state.part_bytes(writer), state.file_note(writer)), (Some(7), None));
         state.model_mut(writer).file.short_bytes = 1_100_000_000;
         assert_eq!(
-            state.space_note(writer).unwrap(),
+            state.file_note(writer).unwrap(),
             "저장 공간 1.10 GB를 더 비우면 이 모델이 2.63 GB로 줄고 여는 시간도 짧아집니다"
         );
         let bigger = catalog::WRITERS[1];
         state.model_mut(bigger).file.short_bytes = 361_000_000;
-        assert_eq!(state.space_note(bigger).unwrap(), "저장 공간 361 MB를 더 비우면 이 모델을 여는 시간이 짧아집니다");
+        assert_eq!(state.file_note(bigger).unwrap(), "저장 공간 361 MB를 더 비우면 이 모델을 여는 시간이 짧아집니다");
+        state.model_mut(bigger).file.suspect = true;
+        assert_eq!(state.file_note(bigger).unwrap(), writer::SUSPECT);
         // 작은 파일로 바꾼 언어 모델은 그 크기를 센다.
         state.model_mut(writer).file.own_bytes = 100;
         assert_eq!(state.stored_bytes(writer), 105);

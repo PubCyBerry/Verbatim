@@ -123,6 +123,7 @@ impl ModelFiles {
             partial_bytes: size(&self.part(model)),
             packed_bytes: self.packed_bytes(model),
             short_bytes: 0,
+            suspect: false,
             transfer: None,
         }
     }
