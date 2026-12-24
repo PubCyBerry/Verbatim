@@ -17,6 +17,45 @@ pub enum Pace {
     Fast,
 }
 
+/// 한글과 영문을 바꾸는 방법.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Switch {
+    #[default]
+    Both,
+    /// 한/영 키만 쓴다.
+    Key,
+    /// 띄어쓰기를 옆으로 밀기만 쓴다. 한/영 키는 없다.
+    Swipe,
+}
+
+impl Switch {
+    pub const ALL: [Self; 3] = [Self::Both, Self::Key, Self::Swipe];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Both => "한/영 키와 띄어쓰기 밀기",
+            Self::Key => "한/영 키",
+            Self::Swipe => "띄어쓰기 밀기",
+        }
+    }
+
+    /// 한/영 키를 두는지 여부.
+    pub fn has_key(self) -> bool {
+        self != Self::Swipe
+    }
+
+    /// 고른 방법에서 쓸 수 없게 되는 것.
+    pub fn note(self) -> Option<&'static str> {
+        (!self.has_key()).then_some("한/영 키를 길게 눌러 다른 키보드를 고를 수 없습니다")
+    }
+
+    /// 띄어쓰기를 옆으로 밀면 언어가 바뀌는지 여부.
+    pub fn swipes(self) -> bool {
+        self != Self::Key
+    }
+}
+
 /// 지우기를 되풀이하는 시간(ms).
 #[derive(Clone, Copy, Debug)]
 pub struct Repeat {
@@ -58,8 +97,10 @@ pub struct Gestures {
     pub slide: bool,
     /// 길게 누른 것으로 보는 시간(ms). [`Self::HOLDS`]에서 [`Self::HOLD_STEP`]마다 고른다.
     pub hold_ms: u32,
-    #[serde(deserialize_with = "pace_or_default")]
+    #[serde(deserialize_with = "known_or_default")]
     pub erase: Pace,
+    #[serde(deserialize_with = "known_or_default")]
+    pub switch: Switch,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
     pub space: bool,
     /// 진동의 세기. 0이면 울리지 않고 [`Self::STRONGEST`]가 가장 세다.
@@ -68,14 +109,14 @@ pub struct Gestures {
 
 impl Default for Gestures {
     fn default() -> Self {
-        Self { slide: true, hold_ms: 150, erase: Pace::default(), space: true, buzz: 4 }
+        Self { slide: true, hold_ms: 150, erase: Pace::default(), switch: Switch::default(), space: true, buzz: 4 }
     }
 }
 
 /// 다른 버전의 앱이 저장한 이름이면 기본값으로 읽는다.
-fn pace_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pace, D::Error> {
+fn known_or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
     let name = String::deserialize(deserializer)?;
-    Ok(Pace::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+    Ok(T::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
 impl Gestures {

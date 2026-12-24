@@ -52,6 +52,8 @@ pub enum Window {
     Hangul,
     /// 지우기를 누르고 있을 때의 빠르기.
     Pace,
+    /// 한글과 영문을 바꾸는 방법.
+    Switch,
     Model(Model),
     /// 받아쓴 글을 버릴지 묻는다.
     Discard,

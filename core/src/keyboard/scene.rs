@@ -38,6 +38,9 @@ const BELOW: f32 = 5.0;
 /// 넓은 화면에서 고치기 버튼과 마이크 버튼의 사이(dp).
 const BESIDE: f32 = 24.0;
 
+/// 띄어쓰기를 이만큼(dp) 밀면 다음 언어의 이름이 가운데에 온다.
+const SPAN: f32 = 40.0;
+
 /// 알림을 보여 주는 시간(ms).
 const NOTICE: u64 = 4000;
 
@@ -260,6 +263,8 @@ pub struct Node {
     pub label: String,
     /// 글을 적는 키인지 여부. 화면 낭독기가 손을 떼는 것만으로 누르게 할 수 있다.
     pub types: bool,
+    /// 밀어서 언어를 바꾸는 키인지 여부. 화면 낭독기에는 누르기와 따로 [`Scene::switch_language`]를 준다.
+    pub switches: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -292,7 +297,7 @@ pub struct Scene {
     pub(super) shape: Shape,
     pub(super) theme: Theme,
     /// 움직임을 줄이도록 설정한 기기인지 여부.
-    still: bool,
+    pub(super) still: bool,
     pub(super) face: Face,
     pub(super) speech: &'static str,
     pub(super) suggested: Vec<keys::Text>,
@@ -361,6 +366,10 @@ pub struct Scene {
     pub(super) pressed: [Moving; KEYS],
     /// 띄어쓰기 키를 밀어 커서를 옮기는 동안 글자가 흐려지는 정도.
     pub(super) steer: Moving,
+    /// 띄어쓰기를 밀어 언어의 이름이 옮겨진 정도. 1이면 다음 언어의 이름이 가운데에 온다. 음수면 왼쪽이다.
+    pub(super) swipe: Moving,
+    /// 지금 떼면 언어가 바뀌는지 여부.
+    pub(super) switches: bool,
     pub(super) popup: Moving,
     /// 언어 목록이 보이는 정도.
     pub(super) list: Moving,
@@ -432,6 +441,8 @@ impl Scene {
             turn: Moving::rest(1.0),
             pressed: [none; KEYS],
             steer: none,
+            swipe: none,
+            switches: false,
             popup: none,
             list: none,
             touched: Vec::new(),
@@ -932,9 +943,20 @@ impl Scene {
         &self.theme
     }
 
+    /// 자판이 저절로 대문자와 마침표를 적을지 정한다. 말한 글에는 쓰지 않는다.
+    pub fn set_helps(&mut self, capitals: bool, double_space: bool, now: u64) {
+        let shift = self.keys.shift();
+        self.keys.set_helps(capitals, double_space);
+        if self.keys.shift() != shift {
+            self.refresh(now);
+        }
+    }
+
     /// 키의 동작을 바꾼다. 진동의 세기는 진동을 내는 쪽이 따른다.
-    pub fn set_gestures(&mut self, gestures: Gestures) {
+    pub fn set_gestures(&mut self, gestures: Gestures, now: u64) {
+        let before = self.keys.board().clone();
         self.keys.set_gestures(gestures);
+        self.follow(before, now);
     }
 
     /// 한글을 천지인으로 적을지 정한다.
@@ -982,9 +1004,10 @@ impl Scene {
         (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
         self.turn.jump(1.0);
-        for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.pulse] {
+        for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.swipe, &mut self.pulse] {
             value.jump(0.0);
         }
+        self.switches = false;
         self.suggest();
         self.renamed = true;
         self.fit();
@@ -1285,6 +1308,15 @@ impl Scene {
             self.orders.push(Order::Feel(Haptic::Threshold));
         }
         send(&mut self.steer, f32::from(self.keys.steering()), TOUCH, self.still, now);
+        match self.keys.swiping() {
+            Some(swipe) => self.swipe.jump((swipe.dx / SPAN).clamp(-1.0, 1.0)),
+            None => send(&mut self.swipe, 0.0, SNAP, self.still, now),
+        }
+        let switches = self.keys.swiping().is_some_and(|swipe| swipe.ready);
+        if switches && !self.switches {
+            self.orders.push(Order::Feel(Haptic::Threshold));
+        }
+        self.switches = switches;
         if self.keys.popup().is_none() {
             self.popup.jump(0.0);
         } else if self.popup.target() == 0.0 {
@@ -1343,8 +1375,8 @@ impl Scene {
 
     /// 다음 프레임도 그려야 하는지 여부.
     pub fn moves(&self, now: u64) -> bool {
-        let Self { shown, ready, live, pulse, turn, steer, popup, list, .. } = self;
-        let mut values = [shown, ready, live, pulse, turn, steer, popup, list]
+        let Self { shown, ready, live, pulse, turn, steer, swipe, popup, list, .. } = self;
+        let mut values = [shown, ready, live, pulse, turn, steer, swipe, popup, list]
             .into_iter()
             .chain(&self.bar)
             .chain(&self.insides)
@@ -1462,13 +1494,18 @@ impl Scene {
 
     /// 자판의 로직에 넘기고, 돌려받은 일을 처리한다.
     fn with_keys(&mut self, now: u64, run: impl FnOnce(&mut Keys) -> &[Action]) {
-        let before = self.keys.board().clone();
+        let (before, language) = (self.keys.board().clone(), self.keys.language());
         for action in run(&mut self.keys).to_vec() {
             match action {
                 Action::Voice => self.speak(now),
                 Action::VoiceEnd => self.orders.push(Order::Stop),
                 action => self.orders.push(Order::Type(action)),
             }
+        }
+        if self.keys.language() != language && self.swipe.at(now) != 0.0 {
+            // 다음 언어의 이름이 지금 있는 자리에서 가운데로 이어 온다.
+            let at = self.swipe.at(now);
+            self.swipe.jump(at - at.signum());
         }
         self.follow(before, now);
     }
@@ -1838,6 +1875,11 @@ impl Scene {
         self.fire(target, now);
     }
 
+    /// 화면 낭독기로 한글과 영문을 바꾼다.
+    pub fn switch_language(&mut self, now: u64) {
+        self.with_keys(now, |keys| keys.switch_language(now));
+    }
+
     /// 지금 읽고 누를 수 있는 것. 읽는 순서대로다.
     pub fn nodes(&self, now: u64) -> Vec<Node> {
         let mut nodes = Nodes(Vec::new());
@@ -1904,6 +1946,8 @@ impl Scene {
         }
         for (i, key) in self.keys.board().keys().iter().enumerate() {
             nodes.add_key(Target::Key(i), self.place(key.rect), &self.name(key));
+            let swipes = key.code == Code::Space && self.keys.swipes();
+            nodes.0.last_mut().expect("just added").switches = swipes;
         }
         nodes.0
     }
@@ -1961,10 +2005,10 @@ struct Nodes(Vec<Node>);
 
 impl Nodes {
     fn add(&mut self, target: Target, rect: Rect, label: &str) {
-        self.0.push(Node { target, rect, label: label.to_owned(), types: false });
+        self.0.push(Node { target, rect, label: label.to_owned(), types: false, switches: false });
     }
 
     fn add_key(&mut self, target: Target, rect: Rect, label: &str) {
-        self.0.push(Node { target, rect, label: label.to_owned(), types: true });
+        self.0.push(Node { target, rect, label: label.to_owned(), types: true, switches: false });
     }
 }

@@ -15,6 +15,7 @@ const SPACE: u64 = 2;
 const HOLD: u64 = 3;
 const ERASE: u64 = 4;
 const BUZZ: u64 = 5;
+const SWITCH: u64 = 6;
 
 #[derive(Default)]
 pub struct Gestures {
@@ -36,6 +37,7 @@ impl Page for Gestures {
         };
         let cursor = keys::Gestures::cursor_label;
         let rows = vec![
+            Row::new(SWITCH, "언어 변경 방법").detail(gestures.switch.label()).opens(Act::Show(Window::Switch)),
             Row::new(SLIDE, "키 위에서 밀기").detail(cursor(gestures.slide)).switch(gestures.slide),
             Row::new(SPACE, "띄어쓰기 키를 길게 누르기").detail(cursor(gestures.space)).switch(gestures.space),
             Row::new(HOLD, "길게 누르기 반응 시간").slider_below(hold),
@@ -45,6 +47,10 @@ impl Page for Gestures {
         stack.space(16.0, room);
         let note = "띄어쓰기와 한/영 키는 0.3초보다 짧아지지 않습니다";
         stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
+        if let Some(note) = gestures.switch.note() {
+            stack.space(4.0, room);
+            stack.words(Id::one("switch-note"), note, CAPTION, room.colors.ink_3, room);
+        }
 
         let buzz = Slider {
             value: gestures.buzz.into(),

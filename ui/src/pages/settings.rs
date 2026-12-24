@@ -6,7 +6,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
     keyboard::Setup,
-    keys::{Gestures, Hangul, Pace},
+    keys::{Gestures, Hangul, Pace, Switch},
     record::Keep,
     screenshot,
     settings::Change,
@@ -83,6 +83,18 @@ pub fn SettingsPage() -> impl IntoView {
                         detail="자판의 맨 위에 숫자를 둡니다"
                         checked=store.settings(|s| s.number_row)
                         on_change=|on| bridge::change(Change::NumberRow(on))
+                    />
+                    <SwitchRow
+                        title="자동 대문자"
+                        detail="영어 문장의 첫 글자를 대문자로 적습니다"
+                        checked=store.settings(|s| s.capitals)
+                        on_change=|on| bridge::change(Change::Capitals(on))
+                    />
+                    <SwitchRow
+                        title="띄어쓰기 두 번으로 마침표"
+                        detail="띄어쓰기를 두 번 누르면 마침표를 적습니다"
+                        checked=store.settings(|s| s.double_space)
+                        on_change=|on| bridge::change(Change::DoubleSpace(on))
                     />
                     <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
                     <TidyRow />
@@ -195,7 +207,9 @@ pub fn GesturesPage() -> impl IntoView {
     let space = Memo::new(move |_| gestures.get().space);
     let erase = Memo::new(move |_| gestures.get().erase);
     let cursor = |on: Memo<bool>| Signal::derive(move || Gestures::cursor_label(on.get()).to_owned());
-    let choosing_erase = RwSignal::new(false);
+    let (choosing_erase, choosing_switch) = (RwSignal::new(false), RwSignal::new(false));
+    let switch = Memo::new(move |_| gestures.get().switch);
+    let switches = Switch::ALL.map(|switch| (switch, switch.label())).to_vec();
     let paces = Pace::ALL.map(|pace| (pace, pace.label())).to_vec();
     view! {
         <section class="page">
@@ -204,6 +218,11 @@ pub fn GesturesPage() -> impl IntoView {
                 <h1 class="t-head">"제스처 및 피드백"</h1>
             </header>
             <Section title="키보드의 키">
+                <Row
+                    title="언어 변경 방법"
+                    detail=Signal::derive(move || switch.get().label().to_owned())
+                    on_press=move || choosing_switch.set(true)
+                />
                 <SwitchRow
                     title="키 위에서 밀기"
                     detail=cursor(slide)
@@ -231,6 +250,7 @@ pub fn GesturesPage() -> impl IntoView {
                 />
             </Section>
             <p class="t-caption ink-3">"띄어쓰기와 한/영 키는 0.3초보다 짧아지지 않습니다"</p>
+            {move || switch.get().note().map(|note| view! { <p class="t-caption ink-3">{note}</p> })}
             <Section>
                 <Slider
                     title="진동"
@@ -243,6 +263,13 @@ pub fn GesturesPage() -> impl IntoView {
                 />
             </Section>
         </section>
+        <Choices
+            open=choosing_switch
+            title="언어 변경 방법"
+            options=switches
+            chosen=switch
+            on_choose=move |switch| bridge::change(Change::Gestures(Gestures { switch, ..gestures.get_untracked() }))
+        />
         <Choices
             open=choosing_erase
             title="지우기 속도"

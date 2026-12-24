@@ -51,6 +51,10 @@ pub struct Settings {
     pub keep: Keep,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
+    /// 영문 자판에서 문장의 첫 글자를 저절로 대문자로 적을지 여부.
+    pub capitals: bool,
+    /// 띄어쓰기를 두 번 누르면 마침표를 적을지 여부.
+    pub double_space: bool,
     /// 음성 키보드에서 말이 끝나면 언어 모델이 저절로 다듬을지 여부. 다듬을 수 있는지는 [`State::tidies`](crate::state::State::tidies)로
     /// 본다.
     pub tidy: bool,
@@ -86,6 +90,8 @@ impl Default for Settings {
             min_silence_ms: 600,
             keep: Keep::default(),
             number_row: true,
+            capitals: false,
+            double_space: false,
             tidy: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
@@ -113,6 +119,8 @@ pub enum Change {
     MinSilenceMs(u32),
     Keep(Keep),
     NumberRow(bool),
+    Capitals(bool),
+    DoubleSpace(bool),
     Tidy(bool),
     DropStop(bool),
     Writer(Model),
@@ -138,6 +146,8 @@ impl Settings {
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
             Change::NumberRow(v) => self.number_row = v,
+            Change::Capitals(v) => self.capitals = v,
+            Change::DoubleSpace(v) => self.double_space = v,
             Change::Tidy(v) => self.tidy = v,
             Change::DropStop(v) => self.drop_stop = v,
             Change::Writer(v) => self.writer = v,
@@ -225,6 +235,8 @@ impl Settings {
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
             number_row: d.number_row,
+            capitals: d.capitals,
+            double_space: d.double_space,
             tidy: d.tidy,
             drop_stop: d.drop_stop,
             writer: d.writer,
@@ -274,7 +286,7 @@ fn shared_pref<'a>(xml: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::Pace;
+    use crate::keys::{Pace, Switch};
 
     #[test]
     fn two_cores_are_left_free_by_default() {
@@ -342,6 +354,8 @@ mod tests {
             min_silence_ms: 900,
             keep: Keep::Week,
             number_row: true,
+            capitals: false,
+            double_space: false,
             tidy: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
@@ -356,15 +370,37 @@ mod tests {
     }
 
     #[test]
+    fn typing_helps_start_turned_off_and_are_kept() {
+        // 이 설정이 없던 앱에서 올라와도 꺼져 있다.
+        let older = serde_json::from_str::<Settings>(r#"{"version":1,"number_row":true}"#).unwrap().upgrade();
+        assert!(!older.capitals && !older.double_space);
+        let mut settings = Settings::default();
+        assert!(!settings.capitals && !settings.double_space);
+        settings.apply(Change::Capitals(true));
+        settings.apply(Change::DoubleSpace(true));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+        assert!(settings.capitals && settings.double_space);
+    }
+
+    #[test]
     fn the_gestures_are_kept_and_fitted() {
         let mut settings = Settings::default();
-        let chosen = Gestures { slide: false, hold_ms: 250, erase: Pace::Slow, space: false, buzz: 0 };
+        let chosen =
+            Gestures { slide: false, hold_ms: 250, erase: Pace::Slow, switch: Switch::Swipe, space: false, buzz: 0 };
         settings.apply(Change::Gestures(chosen));
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().gestures, chosen);
         let odd = json.replace("slow", "faster").replace("250", "20");
         let odd = serde_json::from_str::<Settings>(&odd).unwrap().upgrade();
         assert_eq!(odd.gestures, Gestures { erase: Pace::Fast, hold_ms: 100, ..chosen });
+        for switch in Switch::ALL {
+            settings.apply(Change::Gestures(Gestures { switch, ..chosen }));
+            let json = serde_json::to_string(&settings).unwrap();
+            assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().gestures.switch, switch);
+        }
+        let newer = json.replace("swipe", "shake");
+        assert_eq!(serde_json::from_str::<Settings>(&newer).unwrap().gestures.switch, Switch::Both);
         // 이 설정이 없던 앱에서 올라오면 기본값이다.
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().gestures, Gestures::default());
     }

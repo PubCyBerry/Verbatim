@@ -22,6 +22,9 @@ const BAR_WIDTH: f32 = 3.0;
 /// 새 판의 글자가 올라오는 거리(dp).
 const RISE: f32 = 6.0;
 
+/// 띄어쓰기를 미는 동안 두 언어의 이름이 떨어져 있는 거리(dp).
+const APART: f32 = 72.0;
+
 /// `from`에서 `to`까지를 0~1로 편 값.
 fn part(value: f32, from: f32, to: f32) -> f32 {
     ((value - from) / (to - from)).clamp(0.0, 1.0)
@@ -357,7 +360,7 @@ impl Scene {
         if let Some(old) = old {
             let fade = 1.0 - part(turn, 0.0, 0.4);
             for key in old.keys().iter().filter(|key| !has(board, key)) {
-                self.draw_key(canvas, key, 0.0, fade * shown, 0.0);
+                self.draw_key(canvas, key, 0.0, fade * shown, 0.0, now);
             }
         }
         let steer = 1.0 - 0.75 * self.steer.at(now);
@@ -365,7 +368,7 @@ impl Scene {
             // 두 판에서 같은 자리에 있는 키는 그대로 둔다.
             let stays = old.is_none_or(|old| has(old, key));
             let (fade, rise) = if stays { (1.0, 0.0) } else { (part(turn, 0.15, 0.8), 1.0 - turn) };
-            self.draw_key(canvas, key, pressed.at(now), fade * shown, rise * self.dp(RISE));
+            self.draw_key(canvas, key, pressed.at(now), fade * shown, rise * self.dp(RISE), now);
             if steer < 1.0 && key.code != Code::Space {
                 let cap = self.cap(key.rect);
                 canvas.round_rect(cap, self.radius(), self.theme.canvas.fade(1.0 - steer));
@@ -377,7 +380,7 @@ impl Scene {
         self.dp(12.0)
     }
 
-    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, pressed: f32, fade: f32, rise: f32) {
+    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, pressed: f32, fade: f32, rise: f32, now: u64) {
         let theme = &self.theme;
         let cap = self.cap(key.rect).shifted(0.0, rise);
         let wide = cap.w > self.dp(120.0);
@@ -410,6 +413,7 @@ impl Scene {
             }
             Code::Letters if self.board_is_voice(key) => return icon(Icon::Keyboard),
             Code::Space if self.board_is_voice(key) => return icon(Icon::Space),
+            Code::Space => return self.draw_languages_of_space(canvas, cap, fade, now),
             _ => {}
         }
         let mut letter = [0; 4];
@@ -422,7 +426,6 @@ impl Scene {
             }
             // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
             Code::Skip => ("다음", 13.0),
-            Code::Space => (language_name(self.keys.language()), 13.0),
             Code::Layer(Layer::Symbols) if self.layer_of(key) == Some(Layer::More) => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("1/2", 15.0),
@@ -433,8 +436,6 @@ impl Scene {
             Code::Language => ("한/영", 11.0),
             _ => return,
         };
-        let small = key.code == Code::Space;
-        let ink = if small { theme.ink_3.fade(fade) } else { ink };
         let kind = Type { size: self.sp(size), medium: size < 20.0 };
         // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
         let hint = key.hold.first().filter(|_| {
@@ -447,6 +448,27 @@ impl Scene {
             let kind = Type { size: self.dp(9.0), medium: false };
             canvas.text(hint, at, Align::End, kind, theme.ink_3.fade(fade));
         }
+    }
+
+    /// 띄어쓰기에 적는 언어의 이름. 옆으로 미는 동안에는 손가락을 따라가고, 반대쪽에서 다음 언어의 이름이 들어온다.
+    fn draw_languages_of_space(&self, canvas: &mut dyn Canvas, cap: Rect, fade: f32, now: u64) {
+        let (center, kind) = (cap.center(), Type { size: self.sp(13.0), medium: true });
+        let language = self.keys.language();
+        let other = if language == Language::Hangul { Language::Latin } else { Language::Hangul };
+        let name = |canvas: &mut dyn Canvas, language, away: f32| {
+            // 가운데에서 벗어난 이름은 진하게 보여 움직이는 것을 알아보게 한다.
+            let ink = self.theme.ink_3.mix(self.theme.ink, part(away.abs(), 0.0, 0.4)).fade(fade * (1.0 - away.abs()));
+            let at = (center.0 + away * self.dp(APART), center.1);
+            canvas.text(language_name(language), at, Align::Center, kind, ink);
+        };
+        let away = self.swipe.at(now).clamp(-1.0, 1.0);
+        if self.still || away == 0.0 {
+            return name(canvas, if self.switches { other } else { language }, 0.0);
+        }
+        canvas.clipped(cap, &mut |canvas| {
+            name(canvas, language, away);
+            name(canvas, other, away - away.signum());
+        });
     }
 
     /// 키가 있는 판. 판이 바뀌는 동안에는 앞의 판의 키도 그린다.

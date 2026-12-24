@@ -256,6 +256,37 @@ impl Board {
         self
     }
 
+    /// 한/영 키를 뺀 것. 그 자리만큼 띄어쓰기를 넓힌다. 사이에 있는 키는 옆으로 옮긴다.
+    ///
+    /// 천지인은 사이에 있는 ㅇ을 옮기면 열이 어긋나므로 왼쪽의 키를 넓힌다.
+    pub fn without_language(mut self) -> Self {
+        let keys = &self.keys[..self.len];
+        let Some(at) = keys.iter().position(|key| key.code == Code::Language) else { return self };
+        let gone = keys[at].rect;
+        let row = |key: &Key| key.rect.y == gone.y;
+        let Some(space) = keys.iter().find(|key| row(key) && key.code == Code::Space).map(|key| key.rect) else {
+            return self;
+        };
+        let fixed = keys.iter().any(|key| row(key) && matches!(key.code, Code::Stroke(_)));
+        for key in self.keys[..self.len].iter_mut().filter(|key| row(key)) {
+            let Rect { x, w, .. } = &mut key.rect;
+            if fixed {
+                if (*x + *w - gone.x).abs() < 1e-4 {
+                    *w += gone.w;
+                }
+            } else if gone.x < space.x && gone.x < *x && *x <= space.x {
+                *x -= gone.w;
+                *w += if key.code == Code::Space { gone.w } else { 0.0 };
+            } else if space.x < gone.x && space.x <= *x && *x < gone.x {
+                (*x, *w) = if key.code == Code::Space { (*x, *w + gone.w) } else { (*x + gone.w, *w) };
+            }
+        }
+        self.keys.copy_within(at + 1..self.len, at);
+        self.len -= 1;
+        self.keys[self.len] = BLANK;
+        self
+    }
+
     pub fn keys(&self) -> &[Key] {
         &self.keys[..self.len]
     }
