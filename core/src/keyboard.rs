@@ -242,6 +242,14 @@ impl Watch {
 /// 입력란에서 읽는, 커서 앞의 글의 길이(UTF-16).
 pub const BEFORE: usize = 64;
 
+/// 더 길게 읽은 커서 앞의 글에서 [`BEFORE`]만큼의 끝부분.
+pub fn nearest(before: &str) -> &str {
+    let mut left = BEFORE;
+    let fits = |c: &char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
+    let length: usize = before.chars().rev().take_while(fits).map(char::len_utf8).sum();
+    &before[before.len() - length..]
+}
+
 /// 다시 열린 입력란에서 커서 앞을 읽은 결과.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading<'a> {

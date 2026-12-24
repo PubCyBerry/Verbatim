@@ -599,7 +599,12 @@ impl Keys {
         self.sheet.moved(cursor)
     }
 
-    /// 커서 앞의 글을 다시 읽었다.
+    /// [`Self::sync`]에 넘길, 커서 앞의 글을 읽는 길이(UTF-16).
+    pub fn reading(&self) -> usize {
+        self.sheet.reading()
+    }
+
+    /// 커서 앞의 글을 [`Self::reading`]만큼 다시 읽었다.
     pub fn sync(&mut self, before: &str) -> &[Action] {
         self.sheet.out.clear();
         if !self.sheet.sync(before) {

@@ -104,7 +104,7 @@ impl Phone {
 
     fn deliver_one(&mut self, cursor: Cursor) {
         if self.keys.selected(cursor) {
-            let start = self.cursor.0.saturating_sub(crate::keyboard::BEFORE);
+            let start = self.cursor.0.saturating_sub(self.keys.reading());
             let before = String::from_utf16_lossy(&self.text[start..self.cursor.0]);
             let prompt = std::mem::replace(&mut self.prompt, false);
             self.run(|keys| keys.sync(&before));
@@ -241,17 +241,19 @@ fn dictate(phone: &mut Phone, text: &str) {
 
 #[test]
 fn a_syllable_begun_before_the_speech_is_told_stays_whole() {
-    // 읽는 길이보다 앞에 글이 더 있을 때도 같다.
-    for before in ["", "네. ", &"가 ".repeat(100)] {
+    // 읽는 길이보다 앞에 글이 더 있거나 말한 글이 길 때도 같다.
+    let befores = [String::new(), "네. ".to_owned(), "가 ".repeat(100)];
+    let speeches = ["내일 봐요.".to_owned(), format!("{}내일 봐요.", "나는 😀 ".repeat(100))];
+    for (before, said) in befores.iter().flat_map(|before| speeches.iter().map(move |said| (before, said))) {
         let mut phone = Phone::open(PLAIN, 0, before);
         phone.prompt = false;
-        dictate(&mut phone, "내일 봐요.");
+        dictate(&mut phone, said);
         phone.press(Code::Char('ㅎ'));
         phone.deliver();
         phone.press(Code::Char('ㅏ'));
         phone.deliver();
         phone.type_keys("ㄴㅏ");
-        assert_eq!(phone.text(), format!("{before}내일 봐요.하나"));
+        assert_eq!(phone.text(), format!("{before}{said}하나"));
         // 커서를 옮기면 조합을 끝낸다. 앞의 글자가 조합하던 글자와 같아도 그 자리가 아니면 이어 가지 않는다.
         phone.type_keys("<<ㄴ");
         phone.deliver();
