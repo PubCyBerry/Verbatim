@@ -4,10 +4,11 @@
 //! 다시 적히거나 같은 글이 두 번 적힌다.
 
 use super::{
-    Edit, Typing,
+    BEFORE, Edit, Typing,
     swap::ending,
     tidying::{Answer, Ear, Step, Tidying},
 };
+use crate::state::Segment;
 
 /// 다듬은 글을 넣으려는데 입력란을 읽지 못하면 다시 해 보는 간격과, 그만두기까지의 시간(ms). 앱이 입력란을 다시 여는 사이일 수 있다.
 const RETRY: u64 = 250;
@@ -394,6 +395,63 @@ impl Pen {
         }
         let edits = typing.confirm();
         self.write(line, typing, edits)
+    }
+
+    /// 말하는 도중에 키보드만 닫힌다. 다듬던 글을 보이는 대로 확정하고, 뒤에 오는 결과는 다듬지 않고 바로 확정하게 한다.
+    pub fn part<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
+        self.confirm(line, typing)?;
+        typing.shut();
+        self.unmark(line, typing)
+    }
+
+    /// 키보드가 닫힌 뒤에 온 구간을 넣는다. 사용자가 그 사이에 입력란에 손을 댔거나, 그러지 않았는지 읽어서 확인하지 못하면 넣지 않고
+    /// `false`를 돌려준다. 그 뒤에는 더 부르지 않는다.
+    pub fn hear_late<L: Line>(
+        &mut self,
+        line: &mut L,
+        typing: &mut Typing,
+        segment: &Segment,
+    ) -> Result<bool, L::Error> {
+        // 중간 결과는 보이지 않으므로 넣지 않는다. 넣고 나서 시간이 다 되면 틀린 글이 남는다.
+        if segment.pending() || !typing.expects(segment.id) {
+            return Ok(true);
+        }
+        self.write_late(line, typing, |typing| typing.update(segment))
+    }
+
+    /// 키보드가 닫힌 뒤에 말소리가 아닌 것으로 드러난 구간을 없앤다. 돌려주는 값은 [`Self::hear_late`]와 같다.
+    pub fn unhear_late<L: Line>(&mut self, line: &mut L, typing: &mut Typing, id: i32) -> Result<bool, L::Error> {
+        if !typing.shows(id) {
+            return Ok(true);
+        }
+        self.write_late(line, typing, |typing| typing.drop(id))
+    }
+
+    fn write_late<L: Line>(
+        &mut self,
+        line: &mut L,
+        typing: &mut Typing,
+        change: impl FnOnce(&mut Typing) -> Vec<Edit>,
+    ) -> Result<bool, L::Error> {
+        if !line.before(BEFORE)?.is_some_and(|before| typing.is_untouched(&before)) {
+            return Ok(false);
+        }
+        if self.grip(line, typing)? != Grip::Held {
+            return Ok(false);
+        }
+        let edits = change(typing);
+        let written = self.write(line, typing, edits)?;
+        self.unmark(line, typing)?;
+        Ok(written != Written::Lost)
+    }
+
+    /// 키보드가 없는 동안에는 밑줄 친 글을 남기지 않는다.
+    fn unmark<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
+        if !typing.composed().is_empty() {
+            line.finish()?;
+            typing.loosen();
+        }
+        Ok(())
     }
 
     /// 맡긴 글의 답이 왔다. [`Self::tidy`]가 넣는다.

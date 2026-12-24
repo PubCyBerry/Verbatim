@@ -98,12 +98,22 @@ pub struct Field {
     pub phrase: bool,
     /// 여러 줄을 적을 수 있는지 여부.
     pub lines: bool,
+    /// 웹페이지의 글 칸인지 여부.
+    pub web: bool,
     pub style: Style,
     /// 글의 마지막 마침표를 넣지 않을지 여부. 이어서 말하면 그때 넣는다.
     pub drops_stop: bool,
 }
 
 impl Field {
+    /// 키보드가 닫힌 뒤에 온 결과를 넣어도 되는지 여부.
+    ///
+    /// 웹의 칸은 초점이 다른 칸으로 옮겨진 것을 앱에 늦게 알린다. 그사이에 넣은 글은 옮겨 간 칸에 적히고, 비밀번호 칸일 수도 있다. 이메일이나
+    /// 숫자를 적는 칸은 웹의 것인지 알 수 없는 때가 있어 함께 뺀다.
+    pub fn waits(&self) -> bool {
+        !self.web && !self.phrase
+    }
+
     /// Android의 `EditorInfo`에 있는 `inputType`과 `imeOptions`를 읽는다.
     pub fn from_editor(input_type: i32, ime_options: i32) -> Self {
         // InputType.TYPE_CLASS_*, TYPE_TEXT_VARIATION_*, TYPE_NUMBER_VARIATION_PASSWORD
@@ -117,6 +127,8 @@ impl Field {
         const ADDRESSES: [i32; 4] = [0x10, 0x20, 0xb0, 0xd0];
         const URI: i32 = 0x10;
         const EMAILS: [i32; 2] = [0x20, 0xd0];
+        // InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
+        const WEB: i32 = 0xa0;
         const NUMBER_PASSWORD: i32 = 0x10;
         // InputType.TYPE_TEXT_FLAG_MULTI_LINE
         const MULTI_LINE: i32 = 0x2_0000;
@@ -145,6 +157,7 @@ impl Field {
             password,
             phrase: password || short,
             lines,
+            web: class == TEXT && variation == WEB,
             style,
             drops_stop: false,
         }
@@ -218,6 +231,26 @@ impl Turn {
     pub fn open(&mut self, now: u64) -> bool {
         let waited = self.closed.take().is_none_or(|closed| now.saturating_sub(closed) < HELD);
         waited && self.recent(now)
+    }
+}
+
+/// 말하는 도중에 키보드만 닫혔을 때 마지막 결과를 기다리는 시간(ms). 더 늦으면 그때까지 보이던 글만 남긴다.
+const LINGER: u64 = 2000;
+
+/// 말하는 도중에 키보드만 닫히고 입력란은 그대로 있다. 듣기는 멈추고, 이미 들은 말의 결과만 [`pen::Pen::hear_late`]로 넣는다.
+#[derive(Clone, Copy, Debug)]
+pub struct Parting {
+    closed: u64,
+}
+
+impl Parting {
+    pub fn new(now: u64) -> Self {
+        Self { closed: now }
+    }
+
+    /// 더 기다리지 않는 때.
+    pub fn until(&self) -> u64 {
+        self.closed + LINGER
     }
 }
 
@@ -306,6 +339,8 @@ pub struct Typing {
     composed: String,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
+    /// 말하는 도중에 키보드만 닫혔는지 여부. 다시 열면 `false`가 된다.
+    parted: bool,
     /// 먼저 보여 준 `typed`와 `composed`. 새것부터 [`EARLIER`]개까지 있다.
     earlier: VecDeque<(String, String)>,
 }
@@ -493,6 +528,16 @@ impl Typing {
         Self { tidies, ..self }
     }
 
+    /// 말하는 도중에 키보드만 닫혔다. 뒤에 오는 결과는 다듬지 않는다.
+    fn shut(&mut self) {
+        (self.tidies, self.parted) = (false, true);
+    }
+
+    /// 말해서 넣은 글도, 말하기 전에 커서 앞에 있던 글도 없는지 여부. 그러면 다른 빈 칸과 구별할 수 없다.
+    pub fn is_blank(&self) -> bool {
+        self.typed.is_empty() && self.composed.is_empty() && self.around.before.is_empty()
+    }
+
     /// 앞의 받아쓰기에서 넣지 않은 끝 마침표를 이어받는다. `held`는 앞의 [`Self::held`]다.
     pub fn resume(self, held: Option<char>) -> Self {
         Self { held, ..self }
@@ -568,10 +613,16 @@ impl Typing {
     ///
     /// 앱이 같은 칸이라고 알리지 않았으므로 [`Self::reopen`]과 달리, 넣은 글이 없으면 커서 앞이 받아쓰기 전과 같은지도 본다.
     ///
+    /// 키보드만 닫혔다가 다시 열린 칸에도 부른다. 앱은 화면을 다시 만들지 않았으므로 글이 달라졌으면 사용자가 보내거나 고친 것이다. 없어진
+    /// 글로 보고 다시 넣지 않는다.
+    ///
     /// `after`는 커서 뒤의 글이고 [`BEFORE`]까지 읽는다. 읽지 못했으면 `None`이다. 말해서 넣은 글이 거기에 있으면 글이 없어진 것이 아니라
     /// 사용자가 커서를 그 앞으로 옮긴 것이다. 다시 넣으면 같은 글이 두 번 적힌다.
     pub fn rejoin(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
         let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
+        if std::mem::take(&mut self.parted) && !self.is_untouched(before) {
+            return None;
+        }
         let known = &self.around.before;
         let whole = before.encode_utf16().count() < BEFORE;
         let same = before == known || !whole && known.ends_with(before);
@@ -1076,6 +1127,17 @@ impl Typing {
         is_after(before, &self.typed, self.origin)
     }
 
+    /// 커서 앞의 글이 `before`일 때, 보이던 글까지 모두 그대로 있고 커서가 그 뒤에 있는지 여부. 아직 넣은 글이 없으면 커서 앞이 받아쓰기
+    /// 전과 같은지 본다.
+    fn is_untouched(&self, before: &str) -> bool {
+        let shown = format!("{}{}", &*self.typed, self.composed);
+        if !shown.is_empty() {
+            return is_after(before, &shown, self.origin);
+        }
+        let known = &self.around.before;
+        before == known || before.encode_utf16().count() >= BEFORE && known.ends_with(before)
+    }
+
     /// 커서의 바로 앞에 이어져 있는, 이번에 말해서 넣은 확정된 글. 손으로 글을 치면 그 뒤에 말한 것만 남는다.
     pub fn typed(&self) -> &str {
         &self.typed
@@ -1205,8 +1267,15 @@ mod tests {
 
     use SegmentState::{Done, Empty, Listening, Queued};
 
-    const SENTENCE: Field =
-        Field { secret: false, password: false, phrase: false, lines: true, style: Style::Prose, drops_stop: false };
+    const SENTENCE: Field = Field {
+        secret: false,
+        password: false,
+        phrase: false,
+        lines: true,
+        web: false,
+        style: Style::Prose,
+        drops_stop: false,
+    };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
@@ -2092,6 +2161,16 @@ mod tests {
         let password = |input_type, ime_options| Field::from_editor(input_type, ime_options).password;
         assert!([0x81, 0x91, 0xe1, 0x12].into_iter().all(|input_type| password(input_type, 0x6)));
         assert!(!password(0x1, 0x0100_0006) && !password(0x11, 0x0100_0002) && !password(0x2, 0x6));
+    }
+
+    #[test]
+    fn a_late_text_is_not_put_where_the_page_may_have_moved() {
+        // 앱의 글 칸. 한 줄이거나 여러 줄이다.
+        assert!([0x1, 0x2_4001, 0x2_4041].into_iter().all(|input_type| Field::from_editor(input_type, 0x6).waits()));
+        // 웹의 글 칸, 이메일, 비밀번호와, 주소, 숫자, 전화번호 칸.
+        for input_type in [0xa1, 0x2_c0a1, 0xd1, 0xe1, 0x11, 0x2, 0x3] {
+            assert!(!Field::from_editor(input_type, 0x6).waits(), "{input_type:x}");
+        }
     }
 
     #[test]

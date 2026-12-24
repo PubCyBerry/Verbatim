@@ -1183,6 +1183,7 @@ const FIELD: Field = Field {
     password: false,
     phrase: false,
     lines: true,
+    web: false,
     style: super::spacing::Style::Prose,
     drops_stop: true,
 };
@@ -1355,5 +1356,201 @@ fn a_partial_put_with_the_settled_text_comes_after_it() {
         let text = keyboard.input.text();
         assert!(text.contains("장 보기") && text.contains("우산도 챙겨"), "{slow}: {text:?}");
         assert_eq!(text.matches("우산도").count(), 1, "{slow}: {text:?}");
+    }
+}
+
+impl Keyboard {
+    /// 말하는 도중에 키보드만 닫힌다. 입력란은 그대로 있다.
+    fn part(&mut self) {
+        self.finish_hand();
+        if self.stale && self.typing.composed().is_empty() {
+            self.stale = false;
+            let around = self.input.around();
+            self.typing.follow(around);
+        }
+        (self.question, self.listening) = (None, false);
+        done(self.pen.part(&mut self.input, &mut self.typing));
+        self.closed = true;
+        // 시스템도 밑줄을 없앤다.
+        self.input.end();
+        self.restart();
+    }
+
+    /// 닫힌 뒤에 온 결과. 더 넣지 않아야 하면 `false`다.
+    fn late(&mut self, segment: &Segment) -> bool {
+        let goes_on = match segment.state {
+            // 말소리가 아니었던 구간은 없어지기도 한다.
+            SegmentState::Empty if segment.id % 2 == 0 => {
+                done(self.pen.unhear_late(&mut self.input, &mut self.typing, segment.id))
+            }
+            _ => done(self.pen.hear_late(&mut self.input, &mut self.typing, segment)),
+        };
+        self.restart();
+        goes_on
+    }
+
+    /// 키보드가 닫혀 있으면 앱이 입력란을 다시 열어도 키보드에 알리지 않는다.
+    fn restart(&mut self) {
+        if std::mem::take(&mut self.input.reopens) {
+            self.input.loosen();
+        }
+    }
+}
+
+/// 말하는 도중에 키보드를 닫고, 남은 결과와 사용자가 하는 일을 아무 순서로 섞는다.
+fn play_parting(seed: u32, app: App) -> Result<(), String> {
+    let mut dice = Dice(seed);
+    let around = [("", ""), (BEHIND, AHEAD), (BEHIND, "\n뒷말"), ("앞말", ""), ("앞말\n", "")][dice.pick(5) as usize];
+    let field = Field { drops_stop: dice.pick(2) == 0, ..FIELD };
+    let mut keyboard = Keyboard::new(app, field, dice.pick(3) > 0, around);
+    let mut log = vec![format!("the cursor is between {around:?}, {field:?}")];
+    let segment = |one: &Said, state| {
+        let text = match state {
+            SegmentState::Done => one.heard(),
+            _ if one.shown => one.partial(),
+            _ => String::new(),
+        };
+        Segment { id: one.id, state, text, language: Some("ko".to_owned()), ..Segment::default() }
+    };
+    let mut calls = Vec::new();
+    let mut open: VecDeque<Said> = VecDeque::new();
+    for id in 0..1 + dice.pick(4) as i32 {
+        let mut one = Said::new(id, false);
+        for state in [SegmentState::Listening, SegmentState::Queued] {
+            one.shown |= dice.pick(3) > 0;
+            log.push(format!("segment {id} {state:?} shown={}", one.shown));
+            keyboard.hear(&segment(&one, state));
+            keyboard.tidy();
+        }
+        open.push_back(one);
+        while !open.is_empty() && dice.pick(3) == 0 {
+            let one = open.pop_front().expect("one is left");
+            log.push(format!("segment {} done", one.id));
+            let segment = segment(&one, SegmentState::Done);
+            keyboard.hear(&segment);
+            keyboard.tidy();
+            calls.push(Call::Hear(Box::new(segment)));
+        }
+        keyboard.wait([0, 100, 900, 3000][dice.pick(4) as usize]);
+        while dice.pick(2) == 0 && !keyboard.input.updates.is_empty() {
+            keyboard.select();
+        }
+    }
+    log.push(format!("closed with {:?}", keyboard.input.text()));
+    keyboard.part();
+    let closed = keyboard.input.text();
+    let (mut kept, mut goes_on) = (None, true);
+    let wrong = |keyboard: &Keyboard, log: &[String], why: &str| {
+        Err(format!("{why}: {:?}\nseed {seed} {app:?}\n{}", keyboard.input.text(), log.join("\n")))
+    };
+    for _ in 0..12 {
+        match dice.pick(6) {
+            0..=2 => {
+                let Some(one) = open.pop_front() else { continue };
+                let state = if dice.pick(5) == 0 { SegmentState::Empty } else { SegmentState::Done };
+                log.push(format!("segment {} {state:?}", one.id));
+                let segment = segment(&one, state);
+                goes_on = goes_on && keyboard.late(&segment);
+                calls.push(match state {
+                    SegmentState::Empty if one.id % 2 == 0 => Call::Unhear(one.id),
+                    _ => Call::Hear(Box::new(segment)),
+                });
+            }
+            3 => {
+                // 중간 결과는 넣지 않는다.
+                let Some(one) = open.front() else { continue };
+                let before = keyboard.input.text();
+                goes_on =
+                    goes_on && keyboard.late(&segment(&Said { shown: true, ..one.clone() }, SegmentState::Queued));
+                if keyboard.input.text() != before {
+                    return wrong(&keyboard, &log, "a partial result is put");
+                }
+            }
+            4 => {
+                if let Some(told) = keyboard.input.updates.pop_front() {
+                    keyboard.pen.told(told.composed.map_or(-1, |end| end as i32));
+                }
+            }
+            _ if kept.is_none() && dice.pick(3) == 0 && !keyboard.input.text.is_empty() => {
+                let at = dice.pick(keyboard.input.text.len() as u32) as usize;
+                match dice.pick(3) {
+                    0 if at != keyboard.input.cursor => keyboard.input.touch(at),
+                    1 if keyboard.input.cursor > 0 && keyboard.input.text() != "앞말" => {
+                        let cursor = keyboard.input.cursor;
+                        keyboard.input.replace(cursor - 1..cursor, "");
+                    }
+                    2 => drop(keyboard.input.clear()),
+                    _ => continue,
+                }
+                kept = Some(keyboard.input.text());
+                log.push(format!("the user leaves {kept:?}"));
+                keyboard.input.reopens = false;
+            }
+            _ => {}
+        }
+        if keyboard.input.underlined.is_some() {
+            return wrong(&keyboard, &log, "an underline is left");
+        }
+        if kept.as_ref().is_some_and(|kept| *kept != keyboard.input.text()) {
+            return wrong(&keyboard, &log, "a touched text is changed");
+        }
+    }
+    for one in std::mem::take(&mut open) {
+        let segment = segment(&one, SegmentState::Done);
+        goes_on = goes_on && keyboard.late(&segment);
+        calls.push(Call::Hear(Box::new(segment)));
+    }
+    let text = keyboard.input.text();
+    let wanted = match kept {
+        Some(kept) => kept,
+        None if app == App::Blind => closed,
+        None => untouched(&calls, app, field, around),
+    };
+    if text == wanted { Ok(()) } else { wrong(&keyboard, &log, &format!("{wanted:?} is wanted")) }
+}
+
+/// 닫은 뒤에 무언가를 하고, 결과가 오기 전에 다시 연다.
+#[test]
+fn opening_again_after_closing_does_not_bring_back_what_the_user_sent_or_erased() {
+    let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+    for app in [App::Plain, App::Paragraphs] {
+        for before in ["", "앞말"] {
+            for first in [false, true] {
+                for act in ["nothing", "send", "erase", "move"] {
+                    let mut keyboard = Keyboard::new(app, FIELD, false, (before, ""));
+                    keyboard.next = 2;
+                    if first {
+                        keyboard.hear(&segment(0, SegmentState::Done, "가나."));
+                    }
+                    keyboard.hear(&segment(1, SegmentState::Queued, "다라"));
+                    keyboard.part();
+                    let cursor = keyboard.input.cursor;
+                    match act {
+                        "send" => drop(keyboard.input.clear()),
+                        "erase" => drop(keyboard.input.replace(cursor - 1..cursor, "")),
+                        "move" => keyboard.input.touch(0),
+                        _ => {}
+                    }
+                    let kept = keyboard.input.text();
+                    keyboard.input.updates.clear();
+                    let goes_on = keyboard.turn();
+                    assert_eq!(goes_on, act == "nothing", "{app:?} {before:?} {first} {act}");
+                    if goes_on {
+                        keyboard.hear(&segment(1, SegmentState::Done, "다라마"));
+                        assert_eq!(keyboard.input.text(), kept.replace("다라", "다라마"), "{app:?} {before:?} {first}");
+                    } else {
+                        assert_eq!(keyboard.input.text(), kept, "{app:?} {before:?} {first} {act}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_was_said_before_the_keyboard_closed_is_put_unless_the_field_is_touched() {
+    for app in [App::Plain, App::Restless, App::Blind, App::Paragraphs] {
+        let wrong: Vec<String> = (0..20_000).filter_map(|seed| play_parting(seed, app).err()).collect();
+        assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong[..wrong.len().min(2)].join("\n\n"));
     }
 }
