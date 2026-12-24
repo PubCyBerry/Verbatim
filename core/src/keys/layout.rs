@@ -399,6 +399,7 @@ pub fn shifted(c: char) -> char {
 }
 
 /// 숫자 줄이 있을 때, 맨 위의 글자를 길게 누르면 고를 수 있는 글. 기호 판의 같은 자리에 있는 기호가 먼저다.
+/// 삼성 키보드처럼 한글의 된소리와 `ㅒ`, `ㅖ`가 있는 키는 그것이 먼저이고 기호가 다음이다.
 fn hold_top(c: char) -> &'static [&'static str] {
     match c {
         'q' => &["+"],
@@ -411,16 +412,16 @@ fn hold_top(c: char) -> &'static [&'static str] {
         'i' => &[">", "í", "ì", "î", "ï"],
         'o' => &["[", "ó", "ò", "ô", "ö", "õ", "ø", "œ"],
         'p' => &["]"],
-        'ㅂ' => &["+", "ㅃ"],
-        'ㅈ' => &["×", "ㅉ"],
-        'ㄷ' => &["÷", "ㄸ"],
-        'ㄱ' => &["=", "ㄲ"],
-        'ㅅ' => &["/", "ㅆ"],
+        'ㅂ' => &["ㅃ", "+"],
+        'ㅈ' => &["ㅉ", "×"],
+        'ㄷ' => &["ㄸ", "÷"],
+        'ㄱ' => &["ㄲ", "="],
+        'ㅅ' => &["ㅆ", "/"],
         'ㅛ' => &["_"],
         'ㅕ' => &["<"],
         'ㅑ' => &[">"],
-        'ㅐ' => &["[", "ㅒ"],
-        'ㅔ' => &["]", "ㅖ"],
+        'ㅐ' => &["ㅒ", "["],
+        'ㅔ' => &["ㅖ", "]"],
         _ => &[],
     }
 }
@@ -617,7 +618,7 @@ mod tests {
                     assert_eq!(space.x, letters[0].find(Code::Space).unwrap().rect.x);
                     assert_eq!(symbols.find(Code::Domain).is_some(), kind == Kind::Url);
                 }
-                // 글자 키에 작게 적힌 것은 기호 판의 같은 줄에 같은 순서로 있다. 가운데 줄은 글자가 하나 적어 `^`가 없다.
+                // 글자 키를 길게 눌러 고르는 첫 번째 기호는 기호 판의 같은 줄에 같은 순서로 있다. 가운데 줄은 글자가 하나 적어 `^`가 없다.
                 for letters in &letters {
                     let symbols = Board::new(Layer::Symbols, kind, numbers);
                     let symbols = if letters.layer == latin { symbols.with_dollar() } else { symbols };
@@ -627,8 +628,11 @@ mod tests {
                         keys.filter(|key| matches!(key.code, Code::Char(_))).copied().collect::<Vec<_>>()
                     };
                     for at in 0..letters.rows - 1 {
-                        let hints: String =
-                            row(letters, at).iter().filter_map(|key| key.hold.first().copied()).collect();
+                        let jamo = |text: &str| text.chars().all(hangul::is_jamo);
+                        let hints: String = row(letters, at)
+                            .iter()
+                            .filter_map(|key| key.hold.iter().find(|text| !jamo(text)).copied())
+                            .collect();
                         let faces: String = row(&symbols, at)
                             .iter()
                             .filter_map(|key| if let Code::Char(c) = key.code { Some(c) } else { None })

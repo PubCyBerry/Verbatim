@@ -431,6 +431,51 @@ fn choices_stay_on_the_board() {
 }
 
 #[test]
+fn holding_a_letter_types_its_double() {
+    let hangul = Layer::Letters(Language::Hangul);
+    let first = |numbers: bool, c: char| {
+        Board::new(hangul, Kind::Text, numbers).find(Code::Char(c)).unwrap().hold.first().copied()
+    };
+    for (c, double, number) in [
+        ('ㅂ', "ㅃ", "1"),
+        ('ㅈ', "ㅉ", "2"),
+        ('ㄷ', "ㄸ", "3"),
+        ('ㄱ', "ㄲ", "4"),
+        ('ㅅ', "ㅆ", "5"),
+        ('ㅐ', "ㅒ", "9"),
+        ('ㅔ', "ㅖ", "0"),
+    ] {
+        // 숫자 줄이 없으면 숫자가 먼저다.
+        assert_eq!((first(true, c), first(false, c)), (Some(double), Some(number)));
+    }
+    assert_eq!(['ㅛ', 'ㅕ', 'ㅑ'].map(|c| first(true, c)), [Some("_"), Some("<"), Some(">")]);
+
+    // 길게 눌러 적은 글자도 앞뒤의 글자와 이어진다. `true`는 길게 누른 것이다.
+    for (keys, text) in [
+        (&[('ㄱ', true), ('ㅏ', false)][..], "까"),
+        (&[('ㄱ', false), ('ㅐ', true)], "걔"),
+        (&[('ㄱ', false), ('ㅔ', true)], "계"),
+        (&[('ㅇ', false), ('ㅣ', false), ('ㅅ', true), ('ㅓ', false)], "이써"),
+        (&[('ㅇ', false), ('ㅣ', false), ('ㅅ', true), ('ㄷ', false), ('ㅏ', false)], "있다"),
+        (&[('ㅂ', true), ('ㅏ', false), ('ㄹ', false), ('ㄹ', false), ('ㅣ', false)], "빨리"),
+        (&[('ㅈ', true), ('ㅏ', false), ('ㄷ', true), ('ㅏ', false)], "짜따"),
+    ] {
+        let mut phone = Phone::open(PLAIN, 0, "");
+        phone.keys.set_number_row(true);
+        for &(c, held) in keys {
+            if held {
+                phone.down(0, Code::Char(c));
+                phone.wait(HOLD);
+                phone.up(0, Code::Char(c));
+            } else {
+                phone.press(Code::Char(c));
+            }
+        }
+        assert_eq!(phone.text(), text);
+    }
+}
+
+#[test]
 fn sliding_moves_to_the_next_key() {
     let mut phone = Phone::open(PLAIN, 0, "");
     phone.keys.set_gestures(Gestures { slide: false, ..Gestures::default() });
