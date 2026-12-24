@@ -12,6 +12,8 @@ use super::{
 /// 다듬은 글을 넣으려는데 입력란을 읽지 못하면 다시 해 보는 간격과, 그만두기까지의 시간(ms). 앱이 입력란을 다시 여는 사이일 수 있다.
 const RETRY: u64 = 250;
 const PATIENCE: u64 = 1500;
+/// 확정한 글의 끝에 커서를 두지 못했을 때, 앱이 답하기를 기다리는 시간(ms).
+const LATEST: u64 = 60_000;
 
 /// 쓴 뒤의 모습을 적어 둘 때, 밑줄 친 글의 앞에서 더 읽는 길이.
 const AROUND: usize = 8;
@@ -44,7 +46,7 @@ pub trait Line {
     /// 커서 앞의 글을 지운다. 밑줄 친 글이 있으면 그 앞을 지운다.
     fn delete(&mut self, units: usize) -> Result<(), Self::Error>;
     /// 방금 확정한 `text`의 끝보다 커서가 앞에 있으면 그 끝으로 옮긴다. [`reach_end`](super::swap::reach_end)를 부른다.
-    fn reach_end(&mut self, text: &str) -> Result<(), Self::Error>;
+    fn reach_end(&mut self, text: &str) -> Result<bool, Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -92,6 +94,8 @@ pub struct Pen {
     plain: String,
     /// 줄바꿈이 든, 밑줄 친 글. 확정할 때 커서가 그 끝에 있는지 본다. 줄바꿈이 없으면 비어 있다.
     lined: String,
+    /// 확정했지만 앱이 답하지 않아 커서가 그 끝에 있는지 보지 못한 글과, 다시 볼 시각과, 그만둘 시각.
+    short: Option<(String, u64, u64)>,
     /// 쓴 글이 그대로 보인 횟수.
     faithful: u8,
     /// [`Self::grip`]이 읽은 커서 앞의 글. 바로 뒤에 쓰는 동안에는 다시 읽지 않아도 된다.
@@ -120,6 +124,7 @@ impl Pen {
         (self.held, self.rest, self.rests_until) = (None, 0, 0);
         self.plain.clear();
         self.lined.clear();
+        self.short = None;
     }
 
     /// 시스템이 커서를 알렸다. `composed`는 밑줄 친 글의 끝이고, 없으면 음수다.
@@ -137,10 +142,14 @@ impl Pen {
             return Ok(None);
         }
         let before = line.before(units)?;
-        let now = line.now();
+        self.time(started, line.now());
+        Ok(before)
+    }
+
+    /// `started`에 읽기 시작해 `now`에 답을 받았다. 늦었으면 한동안 쉰다.
+    fn time(&mut self, started: u64, now: u64) {
         self.rest = if now - started > SLOW { (self.rest * 2).clamp(LEAST_REST, LONGEST_REST) } else { 0 };
         self.rests_until = now + self.rest;
-        Ok(before)
     }
 
     /// 커서가 밑줄 친 글 `composed`를 쓴 자리에 그대로 있는지 여부. 읽지 못하면 그렇다고 본다.
@@ -153,8 +162,31 @@ impl Pen {
     }
 
     /// 줄바꿈이 든 글 `text`를 확정했으면 커서를 그 끝에 둔다.
-    fn reach_end<L: Line>(&self, line: &mut L, text: &str) -> Result<(), L::Error> {
-        if text.contains('\n') && !self.rests(line.now()) { line.reach_end(text) } else { Ok(()) }
+    fn reach_end<L: Line>(&mut self, line: &mut L, text: &str) -> Result<(), L::Error> {
+        let now = line.now();
+        self.short = text.contains('\n').then(|| (text.to_owned(), now, now + LATEST));
+        self.catch_up(line, false)
+    }
+
+    /// 확정한 글의 끝에 커서를 두지 못해 다시 해 봐야 하는지 여부.
+    pub fn is_short(&self) -> bool {
+        self.short.is_some()
+    }
+
+    /// 확정한 글의 끝에 커서를 두지 못했으면 다시 둔다. 일을 하나 마칠 때마다 부른다.
+    ///
+    /// `last`는 바로 뒤에 글을 넣는지 여부다. 지금 두지 못하면 그 글이 마지막 글자의 앞에 들어가므로, 쉬는 중이어도 한 번 읽고 끝낸다.
+    pub fn catch_up<L: Line>(&mut self, line: &mut L, last: bool) -> Result<(), L::Error> {
+        let started = line.now();
+        let ready = |(_, again, _): &mut (String, u64, u64)| last || started >= *again && started >= self.rests_until;
+        let Some((text, _, until)) = self.short.take_if(ready) else { return Ok(()) };
+        let answered = line.reach_end(&text)?;
+        let now = line.now();
+        self.time(started, now);
+        if !answered && !last && now < until {
+            self.short = Some((text, now + RETRY, until));
+        }
+        Ok(())
     }
 
     /// 답이 늦은 앱이라 입력란을 읽지 않고 쉬는 중인지 여부.
@@ -187,6 +219,7 @@ impl Pen {
         line.finish()?;
         typing.settle();
         self.lined.clear();
+        self.short = None;
         self.seen = None;
         self.plain.clear();
         Ok(())
@@ -199,9 +232,18 @@ impl Pen {
         let mut written = Written::Kept;
         let mut composes = false;
         let held = self.held.take();
+        if edits.iter().any(|edit| matches!(edit, Edit::Commit(_) | Edit::Compose(_))) {
+            self.catch_up(line, true)?;
+        }
         // 지우지 못하고 남긴 글과, 그 뒤에 확정한 글.
         let mut left: Option<(String, String)> = None;
         for edit in edits {
+            // 바로 앞에서 확정한 글의 끝에, 쉬느라 커서를 두지 않았을 수 있다. 방금 해 본 것이면 거듭 기다리지 않는다.
+            if matches!(edit, Edit::Commit(_) | Edit::Compose(_))
+                && self.short.as_ref().is_some_and(|(_, again, _)| line.now() >= *again)
+            {
+                self.catch_up(line, true)?;
+            }
             if let Edit::Commit(text) | Edit::Compose(text) = &edit
                 && let Some(behind) = self.leaves(text, matches!(edit, Edit::Commit(_)))
             {
@@ -218,6 +260,7 @@ impl Pen {
                 Edit::Compose(text) => {
                     self.put(line, &text, true)?;
                     self.lined = if text.contains('\n') { text } else { String::new() };
+                    self.short = None;
                     (composes, self.bare) = (true, false);
                 }
                 Edit::Settle => {
@@ -408,7 +451,9 @@ impl Pen {
 
     /// 다음에 [`Self::tidy`]를 불러야 하는 시각.
     pub fn next(&self, tidying: &Tidying) -> Option<u64> {
-        self.unread.map(|(_, again)| again).or_else(|| tidying.next())
+        let next = self.unread.map(|(_, again)| again).or_else(|| tidying.next());
+        let short = self.short.as_ref().map(|(_, again, _)| (*again).max(self.rests_until));
+        next.into_iter().chain(short).min()
     }
 }
 
@@ -463,8 +508,8 @@ mod tests {
     impl Line for Page {
         type Error = Infallible;
 
-        fn reach_end(&mut self, _: &str) -> Result<(), Infallible> {
-            Ok(())
+        fn reach_end(&mut self, _: &str) -> Result<bool, Infallible> {
+            Ok(true)
         }
 
         fn now(&self) -> u64 {

@@ -387,13 +387,13 @@ pub fn ending<'a>(head: &'a str, text: &str) -> Option<&'a str> {
 /// 방금 넣은 `text`의 끝보다 커서가 앞에 있으면 그 끝으로 옮긴다.
 ///
 /// 줄마다 문단으로 나누는 웹의 편집기는 줄바꿈을 더 세면서 커서는 넣은 글의 길이만큼만 옮긴다. 그대로 두면 다음 글이 마지막 글자의 앞에
-/// 들어간다. 밑줄 친 글이 있는 동안에는 부르지 않는다. 커서를 옮기면 조합이 끝날 수 있다.
-pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<(), P::Error> {
-    let Some(seen) = paper.seen()? else { return Ok(()) };
-    match seen.end_of(text) {
-        Some(end) => paper.select([end; 2]),
-        None => Ok(()),
+/// 들어간다. 밑줄 친 글이 있는 동안에는 부르지 않는다. 커서를 옮기면 조합이 끝날 수 있다. 앱이 답하지 않았으면 `false`다.
+pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> {
+    let Some(seen) = paper.seen()? else { return Ok(false) };
+    if let Some(end) = seen.end_of(text) {
+        paper.select([end; 2])?;
     }
+    Ok(true)
 }
 
 /// `seen`의 `range`를 `text`로 바꾼다. 그 글을 고르지 못했으면 바꾸지 않고 `false`를 돌려준다.

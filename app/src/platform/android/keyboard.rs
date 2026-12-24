@@ -207,7 +207,7 @@ impl Connected<'_, '_> {
 impl Line for Connected<'_, '_> {
     type Error = jni::errors::Error;
 
-    fn reach_end(&mut self, text: &str) -> JniResult<()> {
+    fn reach_end(&mut self, text: &str) -> JniResult<bool> {
         reach_end(self, text)
     }
 
@@ -626,6 +626,12 @@ impl Keyboard {
         })
     }
 
+    /// 확정한 글의 끝에 커서를 두지 못했으면 다시 둔다. `last`는 바로 뒤에 글을 넣는지 여부다.
+    fn catch_up(&mut self, env: &mut JNIEnv, last: bool) -> JniResult<()> {
+        // 키를 누를 때마다 부르므로, 할 일이 있을 때만 입력란과의 연결을 얻는다.
+        if self.pen.is_short() { self.with_line(env, (), |pen, line| pen.catch_up(line, last)) } else { Ok(()) }
+    }
+
     /// 밑줄 친 글이 그대로 있는지 읽는다. 말한 글이나 손으로 조합하는 글을 바꾸기 직전에 부른다. 그대로 있지 않으면 그 글을 잊고,
     /// 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
     fn grip(&mut self, env: &mut JNIEnv) -> JniResult<()> {
@@ -660,6 +666,7 @@ impl Keyboard {
         if action != Action::Finish {
             self.keep();
             self.release(env)?;
+            self.catch_up(env, true)?;
             if self.lost.take().is_some() {
                 self.scene.set_tidied(false, uptime());
             }
@@ -874,6 +881,7 @@ impl Keyboard {
         self.finish_hand(env)?;
         // 새로 말한 글은 밑줄 친 글을 덮으므로 다듬던 글을 먼저 확정한다.
         self.confirm(env)?;
+        self.catch_up(env, true)?;
         if self.came_from.is_some() {
             // 물어본 것에 답하지 않고 새로 말한다. 커서가 있던 자리에 적는다.
             self.end_asking(env)?;
@@ -1202,6 +1210,7 @@ impl Keyboard {
         if self.closed || self.turn.waits() {
             return Ok(());
         }
+        self.catch_up(env, false)?;
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         let partials = controller().view.settings().partials;
         let ear = Ear { listening, speaking: listening && !self.unheard.is_empty(), partials };

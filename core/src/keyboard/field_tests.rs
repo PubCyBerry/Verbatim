@@ -54,6 +54,8 @@ struct Input {
     now: u64,
     /// 이때까지 읽기에 답하지 않는다. 쓰기는 받는다.
     silent: u64,
+    /// 읽기에 답하는 데 걸리는 시간(ms). 키보드는 그동안 멈춘다.
+    slow: u64,
     /// 앱이 입력란을 다시 여는 사이라 연결이 끊겼는지 여부. 읽기에 답하지 않고 쓰기를 버린다.
     cut: bool,
     /// 끊긴 사이에 버린 쓰기가 있는지 여부.
@@ -78,6 +80,7 @@ impl Input {
             reopens: false,
             now: 1000,
             silent: 0,
+            slow: 0,
             cut: false,
             dropped: false,
             touched: false,
@@ -203,6 +206,7 @@ impl Paper for Input {
     type Error = Infallible;
 
     fn seen(&mut self) -> Result<Option<Seen>, Infallible> {
+        self.now += self.slow;
         let answers = self.app != App::Blind && !self.cut && self.now >= self.silent;
         let cursor = self.cursor as i32;
         Ok(answers.then(|| Seen::new(&self.text(), 0, cursor, cursor)).flatten())
@@ -233,7 +237,7 @@ impl Paper for Input {
 impl Line for Input {
     type Error = Infallible;
 
-    fn reach_end(&mut self, text: &str) -> Result<(), Infallible> {
+    fn reach_end(&mut self, text: &str) -> Result<bool, Infallible> {
         reach_end(self, text)
     }
 
@@ -243,6 +247,7 @@ impl Line for Input {
 
     fn before(&mut self, units: usize) -> Result<Option<String>, Infallible> {
         // 시험의 글자는 모두 UTF-16 단위 하나다.
+        self.now += self.slow;
         let from = self.cursor.saturating_sub(units);
         let answers = self.app != App::Blind && !self.cut && self.now >= self.silent;
         Ok(answers.then(|| self.text[from..self.cursor].iter().collect()))
@@ -321,6 +326,7 @@ impl Keyboard {
         if self.closed {
             return;
         }
+        done(self.pen.catch_up(&mut self.input, false));
         let speaking = self.listening && !self.unheard.is_empty();
         let ear = Ear { listening: self.listening, speaking, partials: true };
         let (typing, now) = (&mut self.typing, self.input.now);
@@ -527,6 +533,7 @@ impl Keyboard {
     fn start(&mut self) {
         self.finish_hand();
         self.confirm();
+        done(self.pen.catch_up(&mut self.input, true));
         let around = self.input.around();
         let held = self.typing.held(&around.before);
         self.typing =
@@ -598,6 +605,9 @@ impl Keyboard {
             Hand::Compose => text.clone_into(&mut self.composing),
             Hand::Commit | Hand::Finish => self.composing.clear(),
             Hand::Erase => {}
+        }
+        if hand != Hand::Finish {
+            done(self.pen.catch_up(&mut self.input, true));
         }
         self.grip();
         if self.typing.speaks() {
@@ -1275,5 +1285,56 @@ fn a_spoken_list_is_not_cut_in_paragraphs() {
             }
             assert!(text.ends_with("요") && keyboard.input.cursor == text.chars().count(), "{app:?} {late}: {text:?}");
         }
+    }
+}
+
+/// 확정할 때 앱이 답하지 않아 커서를 끝에 두지 못했으면, 답할 때 다시 둔다. 다음 말이나 손으로 친 글이 마지막 글자의 앞에 들어가지 않는다.
+#[test]
+fn the_cursor_reaches_the_end_when_the_app_answers_again() {
+    for (waits, speaks) in [(0, true), (0, false), (3000, true), (3000, false)] {
+        let mut keyboard = Keyboard::new(App::Paragraphs, FIELD, false, ("", ""));
+        let segment =
+            |id, text: &str| Segment { id, state: SegmentState::Done, text: text.to_owned(), ..Segment::default() };
+        keyboard.input.silent = keyboard.input.now + 9000;
+        keyboard.next = 1;
+        keyboard.hear(&segment(0, "1. 보고서\n2. 장 보기"));
+        keyboard.listening = false;
+        keyboard.wait(8999);
+        assert!(!keyboard.typing.speaks(), "the text is settled while the app is silent");
+        assert_ne!(keyboard.input.cursor, keyboard.input.text.len());
+        keyboard.input.now += 1;
+        keyboard.wait(waits);
+        if waits > 0 {
+            assert_eq!(keyboard.input.cursor, keyboard.input.text.len(), "{:?}", keyboard.input.text());
+        }
+        if speaks {
+            keyboard.start();
+            keyboard.next = 2;
+            keyboard.hear(&segment(1, "우산도"));
+        } else {
+            keyboard.hand("요", Hand::Commit);
+        }
+        let text = keyboard.input.text();
+        assert!(text.contains("장 보기"), "{waits} {speaks}: {text:?}");
+        assert!(text.trim_end_matches('.').ends_with(if speaks { "우산도" } else { "요" }), "{text:?}");
+    }
+}
+
+/// 답이 늦어 읽지 않고 쉬는 동안 앞의 구간을 확정하면서 다음 구간의 중간 결과를 함께 넣어도, 그 글은 확정한 글의 뒤에 들어간다.
+#[test]
+fn a_partial_put_with_the_settled_text_comes_after_it() {
+    for slow in [0, 400] {
+        let mut keyboard = Keyboard::new(App::Paragraphs, FIELD, false, ("", ""));
+        keyboard.next = 2;
+        let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+        keyboard.hear(&segment(0, SegmentState::Queued, "1. 보고서\n2. 장 보기"));
+        keyboard.hear(&segment(1, SegmentState::Listening, "우산도"));
+        keyboard.input.slow = slow;
+        keyboard.hear(&segment(0, SegmentState::Done, "1. 보고서\n2. 장 보기"));
+        keyboard.input.slow = 0;
+        keyboard.hear(&segment(1, SegmentState::Done, "우산도 챙겨"));
+        let text = keyboard.input.text();
+        assert!(text.contains("장 보기") && text.contains("우산도 챙겨"), "{slow}: {text:?}");
+        assert_eq!(text.matches("우산도").count(), 1, "{slow}: {text:?}");
     }
 }
