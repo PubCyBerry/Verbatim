@@ -144,7 +144,7 @@ struct Laid {
 impl Laid {
     fn new(text: Text, widths: &[f32], size: Size, face: Face) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let tokens: Vec<Token> = text.parts.iter().flat_map(|part| part.tokens.iter().cloned()).collect();
+        let tokens: Vec<&Token> = text.parts.iter().flat_map(|part| &part.tokens).collect();
         let layout = Layout::new(text.letters.units(), widths, &tokens, &text.spans.concat(), size);
         let source = Rc::new(Source { letters: text.letters.clone(), face, sums: layout.sums().to_vec() });
         Self { text, layout, source, version: NEXT.fetch_add(1, Ordering::Relaxed) }
@@ -332,8 +332,8 @@ struct Shown {
 impl Shown {
     /// 방금 말하기 시작한 글의 앞 모습. 앞서 보던 글이면 움직이지 않으므로 없다.
     fn nothing(part: &Part) -> Option<Self> {
-        let part = Part { tokens: Vec::new(), removed: None, ..part.clone() };
-        part.fresh.then_some(Self { part, words: Vec::new() })
+        let &Part { key, pending, fresh, .. } = part;
+        fresh.then(|| Self { part: Part { key, tokens: Vec::new(), removed: None, pending, fresh }, words: Vec::new() })
     }
 
     fn bits_mut(&mut self) -> impl Iterator<Item = &mut Bit> {
@@ -542,6 +542,7 @@ impl Paragraph {
     }
 
     /// 다 배치한 높이(px).
+    #[cfg(test)]
     fn height(&self) -> f32 {
         self.lines as f32 * self.size.line
     }

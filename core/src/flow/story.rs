@@ -3,7 +3,7 @@
 //! 자리는 글의 왼쪽 위에서 잰다. 글이 바뀌면 보던 글이 화면의 같은 높이에 남도록 스크롤할 거리를 돌려주고, 부른 쪽은 그만큼 바로
 //! 스크롤한다. 그 뒤에 화면에서 옮겨 갈 것만 움직인다.
 
-use std::{collections::HashMap, ops::Range, time::Duration};
+use std::{cell::OnceCell, collections::HashMap, ops::Range, time::Duration};
 
 use crate::{
     paint::{Bounds, Face, Han, Letter, Letters, Metrics, Rect, Ruler, Spot},
@@ -99,6 +99,13 @@ pub struct Tone {
     pub strike: bool,
 }
 
+/// 멈춘 문단의 모습.
+#[derive(Clone, Debug)]
+struct Rest {
+    rows: Vec<Row>,
+    caret: Caret,
+}
+
 /// 멈춘 글의 한 줄이나 그 일부.
 #[derive(Clone, Debug)]
 struct Row {
@@ -114,11 +121,13 @@ struct Row {
 struct Para {
     laid: Laid,
     height: f32,
+    size: Size,
     x: Track,
     y: Track,
-    /// 멈췄을 때의 모습.
-    rows: Vec<Row>,
-    caret: Caret,
+    /// 멈췄을 때의 모습. 긴 글은 대부분 보이지 않으므로 처음 쓸 때 만든다.
+    rest: OnceCell<Rest>,
+    /// 시스템이 줄을 나누는 글의 끝.
+    system_end: Option<(f32, f32)>,
     /// 움직이는 동안의 모습.
     flow: Option<Paragraph>,
 }
@@ -126,19 +135,24 @@ struct Para {
 impl Para {
     /// `system`은 시스템이 줄을 나누는 글의 크기.
     fn new(laid: Laid, size: Size, y: Track, system: Option<Bounds>) -> Self {
-        let rest = Paragraph::at_rest(&laid, size, Duration::ZERO);
-        let mut rows = Vec::new();
-        if system.is_none() {
+        let height = system.map_or(laid.layout.lines as f32 * size.line, |bounds| bounds.height);
+        let system_end = system.map(|bounds| bounds.end);
+        Self { laid, height, size, x: Track::rest(0.0), y, rest: OnceCell::new(), system_end, flow: None }
+    }
+
+    fn rest(&self) -> &Rest {
+        self.rest.get_or_init(|| {
+            let rest = Paragraph::at_rest(&self.laid, self.size, Duration::ZERO);
+            let caret = rest.caret(Duration::ZERO);
+            if let Some((x, y)) = self.system_end {
+                return Rest { rows: Vec::new(), caret: Caret { x, y, ..caret } };
+            }
+            let mut rows = Vec::new();
             rest.draw(Duration::ZERO, |Piece { range, x, y, width, ink, strike, .. }| {
                 rows.push(Row { range, x, y, width, ink, strike });
             });
-        }
-        let caret = rest.caret(Duration::ZERO);
-        let (height, caret) = match system {
-            Some(Bounds { height, end: (x, y) }) => (height, Caret { x, y, ..caret }),
-            None => (rest.height(), caret),
-        };
-        Self { laid, height, x: Track::rest(0.0), y, rows, caret, flow: None }
+            Rest { rows, caret }
+        })
     }
 
     fn letters(&self) -> &Letters {
@@ -169,7 +183,7 @@ impl Para {
             return flow.draw(now, draw);
         }
         let source = &*self.laid.source;
-        for &Row { ref range, x, y, width, ink, strike } in &self.rows {
+        for &Row { ref range, x, y, width, ink, strike } in &self.rest().rows {
             let (letters, face, range) = (&source.letters, source.face, range.clone());
             draw(Piece { letters, face, source, range, x, y, width, scale: 1.0, shown: 1.0, alpha: 1.0, ink, strike });
         }
@@ -599,12 +613,12 @@ impl Story {
     /// 듣는 점의 자리.
     pub fn caret(&self, now: Duration) -> Option<Caret> {
         let para = self.paras.last()?;
-        let caret = para.flow.as_ref().map_or(para.caret, |flow| flow.caret(now));
+        let caret = para.flow.as_ref().map_or_else(|| para.rest().caret, |flow| flow.caret(now));
         Some(Caret { x: caret.x + para.x.at(now).at, y: caret.y + para.y.at(now).at, ..caret })
     }
 
     /// 화면에서 `top`부터 `height`만큼에 `now`에 보이는 조각을, 그것이 있는 문단의 차례와 함께 `draw`에 넘긴다. 없어진 문단에서
-    /// 사라지고 있는 낱말은 차례가 없다. 할당하지 않는다.
+    /// 사라지고 있는 낱말은 차례가 없다. 멈춘 문단을 처음 그릴 때만 할당한다.
     pub fn draw<'a>(&'a self, now: Duration, top: f32, height: f32, mut draw: impl FnMut(Option<usize>, Piece<'a>)) {
         self.draw_orphans(now, |piece| draw(None, piece));
         // 움직이는 낱말은 문단의 밖으로 나갈 수 있다.

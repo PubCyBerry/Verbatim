@@ -42,7 +42,7 @@ pub struct Layout {
 
 impl Layout {
     /// `spans`는 낱말마다 `text`에서의 범위. 뒤의 공백은 넣지 않는다.
-    pub fn new(text: &[u16], widths: &[f32], tokens: &[Token], spans: &[Range<usize>], size: Size) -> Self {
+    pub fn new(text: &[u16], widths: &[f32], tokens: &[&Token], spans: &[Range<usize>], size: Size) -> Self {
         let mut sums = Vec::with_capacity(text.len() + 1);
         sums.push(0.0);
         for width in &widths[..text.len()] {
@@ -164,7 +164,7 @@ mod tests {
                 start..start + token.word().encode_utf16().count()
             })
             .collect();
-        let layout = Layout::new(&units, &widths, &tokens, &spans, SIZE);
+        let layout = Layout::new(&units, &widths, &tokens.iter().collect::<Vec<_>>(), &spans, SIZE);
         let piece = |piece: Range<usize>| {
             let (line, x) = layout.place(piece.start).unwrap();
             format!("{}@{line},{x}", String::from_utf16_lossy(&units[piece]))
