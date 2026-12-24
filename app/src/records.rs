@@ -1,4 +1,4 @@
-//! 받아쓰기의 기록과 사용량, 사전을 앱 내부 저장소에 저장한다.
+//! 받아쓰기의 기록과 사용량, 사전, 자주 쓰는 글을 앱 내부 저장소에 저장한다.
 //!
 //! 기록은 하나가 파일 하나이고, 한 줄에 JSON 값 하나를 적는다. 받아쓰는 도중에는 확정된 구간을 뒤에 덧붙이기만 하므로 길게
 //! 받아써도 쓰는 양이 늘지 않고, 앱이 갑자기 끝나도 그때까지의 글이 남는다.
@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
     dictionary::Entry,
+    phrases::Phrase,
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
     speaker::Cast,
@@ -24,6 +25,7 @@ use crate::prefs::{read, write};
 
 const USAGE: &str = "usage.json";
 const DICTIONARY: &str = "dictionary.json";
+const PHRASES: &str = "phrases.json";
 
 /// 기록 파일의 한 줄. 같은 것이 여러 번 나오면 뒤의 것이 맞다.
 #[derive(Serialize, Deserialize)]
@@ -47,7 +49,7 @@ struct Kept {
 }
 
 pub struct Records {
-    /// `usage.json`과 `dictionary.json`이 있는 폴더.
+    /// `usage.json`과 `dictionary.json`, `phrases.json`이 있는 폴더.
     dir: PathBuf,
     /// 기록 파일이 있는 폴더.
     folder: PathBuf,
@@ -58,6 +60,7 @@ pub struct Records {
     trashed: Option<u64>,
     pub usage: Vec<Usage>,
     pub dictionary: Vec<Entry>,
+    pub phrases: Vec<Phrase>,
 }
 
 impl Records {
@@ -70,6 +73,7 @@ impl Records {
         let mut records = Self {
             usage: read(&dir.join(USAGE)).unwrap_or_default(),
             dictionary: read(&dir.join(DICTIONARY)).unwrap_or_default(),
+            phrases: read(&dir.join(PHRASES)).unwrap_or_default(),
             dir: dir.to_owned(),
             folder,
             kept: BTreeMap::new(),
@@ -251,6 +255,18 @@ impl Records {
     pub fn delete_word(&mut self, word: &str) -> io::Result<()> {
         self.dictionary.retain(|e| e.word != word);
         write(&self.dir.join(DICTIONARY), &self.dictionary)
+    }
+
+    /// 자주 쓰는 글을 넣거나, 부르는 말이 원래 `call`이던 것을 고친다.
+    pub fn save_phrase(&mut self, call: Option<&str>, phrase: Phrase) -> io::Result<()> {
+        self.phrases.retain(|p| Some(p.call.as_str()) != call && p.call != phrase.call);
+        self.phrases.insert(0, phrase);
+        write(&self.dir.join(PHRASES), &self.phrases)
+    }
+
+    pub fn delete_phrase(&mut self, call: &str) -> io::Result<()> {
+        self.phrases.retain(|p| p.call != call);
+        write(&self.dir.join(PHRASES), &self.phrases)
     }
 
     fn path(&self, id: u64) -> PathBuf {
@@ -508,6 +524,22 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join("records")).unwrap().count(), 0);
         records.clear().unwrap();
         assert!(records.usage.is_empty() && Records::open(dir.path()).summaries().is_empty());
+    }
+
+    #[test]
+    fn phrases_are_added_changed_and_deleted() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let phrase = |call: &str, text: &str| Phrase { call: call.to_owned(), text: text.to_owned() };
+        let lines = "가온로 1\n\n  2층\n";
+        records.save_phrase(None, phrase("집 주소", "예전 주소")).unwrap();
+        records.save_phrase(None, phrase("인사", "안녕하세요")).unwrap();
+        records.save_phrase(Some("집 주소"), phrase("우리 집", lines)).unwrap();
+        // 다시 열어도 줄바꿈과 공백까지 남는다.
+        let mut records = Records::open(dir.path());
+        assert!(records.phrases == [phrase("우리 집", lines), phrase("인사", "안녕하세요")]);
+        records.delete_phrase("우리 집").unwrap();
+        assert!(Records::open(dir.path()).phrases == [phrase("인사", "안녕하세요")]);
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl Controller {
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
         controller.show_dictionary();
+        controller.show_phrases();
         controller.pause_learning();
         controller.save_learned();
         controller.tidy_records();
@@ -380,6 +381,16 @@ impl Controller {
                 let saved = self.records.lock().unwrap().delete_word(&word);
                 saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 지워 주세요", &e));
                 self.show_dictionary();
+            }
+            Command::SavePhrase { call, phrase } => {
+                let saved = self.records.lock().unwrap().save_phrase(call.as_deref(), phrase);
+                saved.unwrap_or_else(|e| self.cannot_save("자주 쓰는 글", "공간을 비운 뒤 다시 저장해 주세요", &e));
+                self.show_phrases();
+            }
+            Command::DeletePhrase(call) => {
+                let saved = self.records.lock().unwrap().delete_phrase(&call);
+                saved.unwrap_or_else(|e| self.cannot_save("자주 쓰는 글", "공간을 비운 뒤 다시 지워 주세요", &e));
+                self.show_phrases();
             }
             Command::Download(model) => self.download(model),
             Command::CancelDownload(model) => self.cancel_download(model),

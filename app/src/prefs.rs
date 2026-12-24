@@ -300,7 +300,9 @@ pub fn saved_settings(dir: &Path) -> Settings {
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read(path).ok()?;
-    serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {e}", path.display())).ok()
+    // 오류의 설명에는 파일의 내용이 들어갈 수 있다.
+    let place = |e: &serde_json::Error| format!("{:?} error at line {} column {}", e.classify(), e.line(), e.column());
+    serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {}", path.display(), place(e))).ok()
 }
 
 /// 쓰는 도중에 프로세스가 죽어도 앞의 내용이 남도록 다른 파일에 쓴 뒤 이름을 바꾼다. 실패하면 로그도 남긴다.

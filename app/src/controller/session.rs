@@ -442,6 +442,10 @@ impl Controller {
         self.view.set_list(Event::Dictionary(self.records.lock().unwrap().dictionary.clone()));
     }
 
+    pub(super) fn show_phrases(&self) {
+        self.view.set_list(Event::Phrases(self.records.lock().unwrap().phrases.clone()));
+    }
+
     /// 저장하지 못한 기록을 다시 저장하고 두는 기간이 지난 기록을 지운다.
     pub(super) fn tidy_records(&self) {
         let mut sessions = self.sessions.lock().unwrap();

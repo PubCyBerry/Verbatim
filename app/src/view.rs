@@ -30,7 +30,7 @@ struct Data {
     typed: Vec<Segment>,
     /// 아직 보내지 않은 조각들의 입력 크기.
     levels: Vec<Level>,
-    /// 상태에 넣지 않은 목록(기록, 사용량, 사전)을 보내는 이벤트. 바뀔 때마다 목록 전체를 보낸다.
+    /// 상태에 넣지 않은 목록(기록, 사용량, 사전, 자주 쓰는 글)을 보내는 이벤트. 바뀔 때마다 목록 전체를 보낸다.
     lists: Vec<Event>,
     /// 화면이 가려진 동안 나온 답. 종류마다 마지막 것만 둔다.
     answers: Vec<Event>,
@@ -138,10 +138,10 @@ impl View {
         data.keyboard = listener;
         if let Some(keyboard) = &data.keyboard {
             keyboard(Event::State(Box::new(data.state.clone())));
-            // 사전에 넣은 낱말은 손으로 칠 때도 제안한다.
+            // 사전에 넣은 낱말은 손으로 칠 때도 제안하고, 자주 쓰는 글은 키보드가 넣는다.
             data.lists
                 .iter()
-                .filter(|list| matches!(list, Event::Dictionary(_)))
+                .filter(|list| matches!(list, Event::Dictionary(_) | Event::Phrases(_)))
                 .for_each(|list| keyboard(list.clone()));
         }
         self.changed.notify_all();

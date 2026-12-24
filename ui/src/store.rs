@@ -7,6 +7,7 @@ use leptos::prelude::*;
 use verbatim_core::{
     dictionary::Entry,
     ipc::{Event, Look},
+    phrases::Phrase,
     record::{Record, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
@@ -32,6 +33,7 @@ pub struct Store {
     pub records: RwSignal<Vec<Summary>>,
     pub usage: RwSignal<Vec<Usage>>,
     pub dictionary: RwSignal<Vec<Entry>>,
+    pub phrases: RwSignal<Vec<Phrase>>,
     /// 목록에서 연 기록.
     pub record: RwSignal<Option<Record>>,
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
@@ -85,6 +87,7 @@ impl Store {
             records: RwSignal::default(),
             usage: RwSignal::default(),
             dictionary: RwSignal::default(),
+            phrases: RwSignal::default(),
             record: RwSignal::default(),
             found: RwSignal::default(),
             toast: RwSignal::default(),
@@ -125,6 +128,7 @@ impl Store {
             Event::Record(record) => self.record.set(Some(*record)),
             Event::Found(found) => self.found.set(Some(found)),
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
+            Event::Phrases(phrases) => self.phrases.set(phrases),
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
             Event::Look(look) => self.look.set(look),
             Event::Back => bridge::press_back(),

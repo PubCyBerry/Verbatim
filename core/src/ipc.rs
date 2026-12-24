@@ -6,6 +6,7 @@ use crate::{
     catalog::Model,
     dictionary::Entry,
     haptic::Haptic,
+    phrases::Phrase,
     record::{Record, Summary, Usage},
     settings::Change,
     state::{Segment, State},
@@ -56,6 +57,13 @@ pub enum Command {
         entry: Entry,
     },
     DeleteWord(String),
+    /// 자주 쓰는 글을 넣거나, 부르는 말이 원래 `call`이던 것을 고친다.
+    SavePhrase {
+        call: Option<String>,
+        phrase: Phrase,
+    },
+    /// 부르는 말이 이것인 글을 지운다.
+    DeletePhrase(String),
     Download(Model),
     CancelDownload(Model),
     Delete(Model),
@@ -108,6 +116,8 @@ pub enum Event {
     /// 찾은 기록의 번호.
     Found(Vec<u64>),
     Dictionary(Vec<Entry>),
+    /// 자주 쓰는 글.
+    Phrases(Vec<Phrase>),
     /// 잠깐 보여 주는 알림.
     Notice(String),
     Look(Look),
