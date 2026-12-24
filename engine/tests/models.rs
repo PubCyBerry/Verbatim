@@ -1,6 +1,7 @@
 //! 실제 모델 파일로 하는 시험. 모델이 크고 느려서 따로 실행한다.
 //!
-//! 저장소의 models 폴더에 카탈로그의 파일 이름으로 모델을 두고 실행한다. 없는 모델은 건너뛴다.
+//! 저장소의 models 폴더에 카탈로그의 파일 이름으로 모델을 두고 실행한다. 모델이 없으면 실패한다. 여러 모델을 확인하는 시험은 없는
+//! 모델을 건너뛰고 그 이름을 출력하며, 모델이 하나도 없으면 실패한다.
 //!
 //! ```text
 //! cargo test -p verbatim-engine --release --test models -- --ignored --nocapture --test-threads 1
@@ -22,9 +23,14 @@ use verbatim_engine::{
 
 const THREADS: usize = 8;
 
-fn installed(model: Model) -> Option<PathBuf> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name);
-    path.is_file().then_some(path)
+fn path(model: Model) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models").join(model.file_name)
+}
+
+fn required(model: Model) -> PathBuf {
+    let path = path(model);
+    assert!(path.is_file(), "no model: {}", path.display());
+    path
 }
 
 #[test]
@@ -32,7 +38,11 @@ fn installed(model: Model) -> Option<PathBuf> {
 fn every_model_transcribes_the_reference_clips() {
     let mut tested = 0;
     for model in ALL {
-        let Some(path) = installed(model) else { continue };
+        let path = path(model);
+        if !path.is_file() {
+            println!("skipped {}: no {}", model.id, path.display());
+            continue;
+        }
         let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
         assert_eq!(asr.supports_words, model.word_timestamps, "{}", model.id);
         let check = check::run(&mut asr);
@@ -41,13 +51,14 @@ fn every_model_transcribes_the_reference_clips() {
         tested += 1;
     }
     println!("{tested} models tested");
+    assert!(tested > 0, "no model in models");
 }
 
 /// NPU의 그래프를 길이마다 확인할 때 쓰는 음성. 그래프가 여러 개인 encoder가 있는 모델로 시험한다.
 #[test]
 #[ignore = "needs model files"]
 fn the_clips_of_every_length_match_their_references() {
-    let Some(path) = installed(catalog::DEFAULT) else { return };
+    let path = required(catalog::DEFAULT);
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
     for (index, clip) in LENGTH_CLIPS.iter().enumerate() {
@@ -60,7 +71,7 @@ fn the_clips_of_every_length_match_their_references() {
 #[test]
 #[ignore = "needs model files"]
 fn the_aligner_times_a_text_written_by_another_model() {
-    let Some(path) = installed(ALIGNER) else { return };
+    let path = required(ALIGNER);
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     assert!(asr.can_align);
     let pcm = samples::clip(&CLIPS[0]);
@@ -83,7 +94,7 @@ fn the_aligner_times_a_text_written_by_another_model() {
 #[test]
 #[ignore = "needs model files"]
 fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
-    let Some(path) = installed(DIARIZER) else { return };
+    let path = required(DIARIZER);
     let mut diarizer = Diarizer::open(&path, THREADS).unwrap();
     let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
     let mut speaker_of = |pcm: &[f32]| {
@@ -100,7 +111,7 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
 #[test]
 #[ignore = "needs model files"]
 fn the_language_is_chosen_from_the_candidates() {
-    let Some(path) = installed(ALIGNER) else { return };
+    let path = required(ALIGNER);
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     let pcm = samples::clip(&CLIPS[0]);
     let mut run = |language: Option<&str>, candidates: &[&str]| {

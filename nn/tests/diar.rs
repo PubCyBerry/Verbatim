@@ -57,7 +57,14 @@ fn speakers_match_the_reference() {
     let mut diarizer =
         Diarizer::load(&Gguf::open(&models.join("Nemotron-3-Diarization-Q8_0.gguf")).unwrap(), &mut pool).unwrap();
     let mut folders: Vec<_> = fs::read_dir(models.join("nn-ref/diar")).unwrap().map(|e| e.unwrap().path()).collect();
-    folders.retain(|folder| folder.join("turns-f32.txt").exists());
+    folders.retain(|path| path.is_dir());
+    folders.retain(|folder| {
+        let known = folder.join("turns-f32.txt").exists();
+        if !known {
+            println!("skipped {}: no turns-f32.txt", folder.display());
+        }
+        known
+    });
     folders.sort();
     assert!(!folders.is_empty());
     let (mut all, mut far) = (0, 0);
