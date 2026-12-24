@@ -182,8 +182,8 @@ impl Slider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slid {
     Still,
-    /// 다른 단계로 넘어갔다. 진동으로 알린다.
-    Step,
+    /// 다른 단계로 넘어갔고 지금 값은 이것이다. 진동으로 알린다.
+    Step(u32),
     /// 손을 떼었고, 고른 값이 앱에 있는 값과 다르다.
     Done(u32),
 }
@@ -370,7 +370,7 @@ impl Living {
         let slid = if drag.ended && value != slide.saved.value {
             Slid::Done(value)
         } else if moved {
-            Slid::Step
+            Slid::Step(slide.draft)
         } else {
             Slid::Still
         };

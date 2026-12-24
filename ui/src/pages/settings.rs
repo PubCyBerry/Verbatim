@@ -1,8 +1,14 @@
-//! 설정과, 그 안의 "고급".
+//! 설정과, 그 안의 "제스처 및 피드백"과 "고급".
 
 use leptos::prelude::*;
 use verbatim_core::{
-    catalog, haptic::Haptic, ipc::Command, keyboard::Setup, keys::Hangul, record::Keep, settings::Change,
+    catalog,
+    haptic::Haptic,
+    ipc::Command,
+    keyboard::Setup,
+    keys::{Gestures, Hangul, Pace},
+    record::Keep,
+    settings::Change,
     state::WordSource,
 };
 
@@ -74,6 +80,7 @@ pub fn SettingsPage() -> impl IntoView {
                         checked=store.settings(|s| s.number_row)
                         on_change=|on| bridge::change(Change::NumberRow(on))
                     />
+                    <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
                     <SwitchRow
                         title="끝 마침표 빼기"
                         detail="대화 앱에서 마지막 마침표를 뺍니다"
@@ -123,6 +130,78 @@ pub fn SettingsPage() -> impl IntoView {
             text="음성 키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
             action="지우기"
             on_confirm=|| bridge::send(Command::ForgetWords)
+        />
+    }
+}
+
+/// 음성 키보드의 키를 밀거나 길게 누를 때의 동작과 진동.
+#[component]
+pub fn GesturesPage() -> impl IntoView {
+    let (store, nav) = (store(), nav());
+    let gestures = store.settings(|s| s.gestures);
+    let change = move |change: fn(&mut Gestures, u32), value: u32| {
+        let mut gestures = gestures.get_untracked();
+        change(&mut gestures, value);
+        Change::Gestures(gestures)
+    };
+    let slide = Memo::new(move |_| gestures.get().slide);
+    let space = Memo::new(move |_| gestures.get().space);
+    let erase = Memo::new(move |_| gestures.get().erase);
+    let cursor = |on: Memo<bool>| Signal::derive(move || Gestures::cursor_label(on.get()).to_owned());
+    let choosing_erase = RwSignal::new(false);
+    let paces = Pace::ALL.map(|pace| (pace, pace.label())).to_vec();
+    view! {
+        <section class="page">
+            <header class="bar back">
+                <IconButton icon=icon::LEFT label="뒤로" plain=true on_press=move || nav.back() />
+                <h1 class="t-head">"제스처 및 피드백"</h1>
+            </header>
+            <Section title="키보드의 키">
+                <SwitchRow
+                    title="키 위에서 밀기"
+                    detail=cursor(slide)
+                    checked=slide
+                    on_change=move |on| bridge::change(change(|g, on| g.slide = on != 0, on.into()))
+                />
+                <SwitchRow
+                    title="띄어쓰기 키를 길게 누르기"
+                    detail=cursor(space)
+                    checked=space
+                    on_change=move |on| bridge::change(change(|g, on| g.space = on != 0, on.into()))
+                />
+                <Slider
+                    title="길게 누르기 반응 시간"
+                    below=true
+                    value=Memo::new(move |_| gestures.get().hold_ms)
+                    range=(*Gestures::HOLDS.start(), *Gestures::HOLDS.end(), Gestures::HOLD_STEP)
+                    show=Gestures::hold_label
+                    change=move |ms| change(|g, ms| g.hold_ms = ms, ms)
+                />
+                <Row
+                    title="지우기 속도"
+                    detail=Signal::derive(move || erase.get().label().to_owned())
+                    on_press=move || choosing_erase.set(true)
+                />
+            </Section>
+            <p class="t-caption ink-3">"띄어쓰기와 한/영 키는 0.3초보다 짧아지지 않습니다"</p>
+            <Section>
+                <Slider
+                    title="진동"
+                    below=true
+                    feels_buzz=true
+                    value=Memo::new(move |_| gestures.get().buzz.into())
+                    range=(0, Gestures::STRONGEST.into(), 1)
+                    show=Gestures::buzz_label
+                    change=move |level| change(|g, level| g.buzz = level as u8, level)
+                />
+            </Section>
+        </section>
+        <Choices
+            open=choosing_erase
+            title="지우기 속도"
+            options=paces
+            chosen=erase
+            on_choose=move |pace| bridge::change(Change::Gestures(Gestures { erase: pace, ..gestures.get_untracked() }))
         />
     }
 }
@@ -213,24 +292,34 @@ pub fn TuningPage() -> impl IntoView {
     }
 }
 
-/// 손을 뗄 때 한 번만 적용하는 슬라이더. `range`는 최솟값, 최댓값, 단위.
+/// 손을 뗄 때 한 번만 적용하는 슬라이더. `range`는 최솟값, 최댓값, 단위. `below`면 값을 제목 아래에 작게 적고, `feels_buzz`면
+/// 고르는 값이 음성 키보드의 진동 세기라 단계마다 그 세기로 울린다.
 #[component]
 fn Slider(
     title: &'static str,
     value: Memo<u32>,
     range: (u32, u32, u32),
     show: fn(u32) -> String,
-    change: fn(u32) -> Change,
+    change: impl Fn(u32) -> Change + 'static,
+    #[prop(optional)] below: bool,
+    #[prop(optional)] feels_buzz: bool,
 ) -> impl IntoView {
     let (min, max, step) = range;
     let draft = RwSignal::new(value.get_untracked());
     Effect::new(move || draft.set(value.get()));
     let done =
         move || format!("--done:{:.3}", f64::from(draft.get().saturating_sub(min)) / f64::from((max - min).max(1)));
+    let shown = move || show(draft.get());
     let read = |event: &leptos::ev::Event| event_target_value(event).parse().ok();
     view! {
         <label class="slider">
-            <span class="line"><span class="grow">{title}</span><span class="ink-2 num">{move || show(draft.get())}</span></span>
+            <span class="line">
+                <span class="grow">
+                    {title}
+                    {below.then(|| view! { <span class="detail t-caption ink-2 num">{shown}</span> })}
+                </span>
+                {(!below).then(|| view! { <span class="ink-2 num">{shown}</span> })}
+            </span>
             <span class="rail" style=done>
                 <input
                     type="range"
@@ -241,7 +330,11 @@ fn Slider(
                     on:input=move |event| {
                         if let Some(value) = read(&event).filter(|&v| v != draft.get_untracked()) {
                             draft.set(value);
-                            bridge::feel(Haptic::Tick);
+                            if feels_buzz {
+                                bridge::send(Command::TryBuzz(value as u8));
+                            } else {
+                                bridge::feel(Haptic::Tick);
+                            }
                         }
                     }
                     on:change=move |event| {

@@ -2,6 +2,7 @@
 
 mod dictation;
 pub mod dictionary;
+mod gestures;
 pub mod history;
 mod home;
 mod models;
@@ -21,6 +22,7 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
         PageName::Dictionary => Box::new(dictionary::Dictionary),
         PageName::Settings => Box::<settings::Settings>::default(),
         PageName::Models => Box::<models::Models>::default(),
+        PageName::Gestures => Box::<gestures::Gestures>::default(),
         PageName::Tuning => Box::<tuning::Tuning>::default(),
         PageName::Dictation => Box::new(dictation::Dictation::new(data)),
         PageName::Record(id) => Box::new(record::Record::new(id)),

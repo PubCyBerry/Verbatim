@@ -561,6 +561,8 @@ input::-webkit-search-cancel-button { display: none; }
   padding: var(--s3) var(--s4) var(--s2);
 }
 
+.slider .detail { display: block; }
+
 /* 손잡이는 단계 사이를 이어서 따라간다. 입력란은 손가락만 받고 보이지 않는다. */
 .rail {
   position: relative;

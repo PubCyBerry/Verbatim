@@ -22,6 +22,7 @@ const KEEP: u64 = 9;
 const CLEAR: u64 = 10;
 const TUNING: u64 = 11;
 const HANGUL: u64 = 12;
+const GESTURES: u64 = 13;
 
 #[derive(Default)]
 pub struct Settings {
@@ -57,6 +58,7 @@ impl Page for Settings {
                 Row::new(KEYBOARD, "음성 키보드").detail("입력란에 말로 적습니다").value(setup).opens(set_up),
                 Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
                 Row::new(NUMBER_ROW, "숫자 줄").detail("자판의 맨 위에 숫자를 둡니다").switch(settings.number_row),
+                Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
                 Row::new(DROP_STOP, "끝 마침표 빼기")
                     .detail("대화 앱에서 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
