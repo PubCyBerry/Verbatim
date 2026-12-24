@@ -18,12 +18,17 @@ use crate::{
     history::History,
     kernels::Pool,
     store,
-    text::ByteTokenizer,
+    text::{ByteTokenizer, unicode},
     transcript::Transcript,
 };
 
 /// 앞 창에 이어지는 음성이 이보다 짧으면 버린다(16 kHz 샘플 수). 나머지가 침묵인 창에서는 말하지 않은 글이 나온다.
 const TAIL: usize = 8_000;
+
+/// 글이 너무 적은지는 이보다 긴 음성에서만 본다(16 kHz 샘플 수).
+const LONG: usize = 160_000;
+/// 음성을 둘로 나눌 조용한 곳을 찾을 때 소리의 크기를 재는 길이.
+const QUIET: usize = 1_600;
 
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,6 +37,8 @@ pub struct Options<'a> {
     pub language: Option<&'a str>,
     /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다.
     pub vocabulary: &'a [String],
+    /// 말이 가득한 긴 음성에서 글이 거의 나오지 않으면 둘로 나눠 다시 전사할지 여부. 그런 음성에서는 시간이 세 배쯤 걸린다.
+    pub retry: bool,
 }
 
 /// NPU처럼 이 crate 밖에서 실행하는 encoder. 오류를 돌려주면 그 뒤로 모두 CPU에서 한다.
@@ -56,6 +63,8 @@ pub struct Session {
     pools: Pools,
     tokenizer: ByteTokenizer,
     mel: Mel,
+    /// 음성의 일부만 다시 계산할 때 쓴다. `mel`은 이어지는 음성에서 앞의 계산을 다시 쓴다.
+    part_mel: Mel,
     /// CPU용 encoder. `external`이 있으면 읽지 않는다.
     encoder: Option<Encoder>,
     external: Option<External>,
@@ -90,7 +99,8 @@ impl Session {
             decoder: load_decoder(&gguf, &config, &mut pools.many)?,
             encoder: if external.is_none() { Some(load_encoder(&gguf, &config, &mut pools.many)?) } else { None },
             window: vec![0.0; config.window * config.mels],
-            mel: Mel::new(mel)?,
+            mel: Mel::new(mel.clone())?,
+            part_mel: Mel::new(mel)?,
             history: History::default(),
             features: Vec::new(),
             gguf,
@@ -169,12 +179,29 @@ impl Session {
                 }
             };
             // 사전은 첫 창에만 넣는다.
-            let generated = self.generate(index, language, if index == 0 { &vocabulary } else { &[] }, stop);
+            let vocabulary = if index == 0 { &vocabulary[..] } else { &[] };
+            let (generated, _) = self.generate(Some(index), language, vocabulary, stop);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
             out.tokens += generated.tokens.len();
-            tokens.extend(generated.tokens.iter().filter(|&&token| token < self.config.tokens.end));
             self.history.keep(index, &generated);
+            let mut written = self.words(&generated);
+            let voice = &pcm[(index * self.config.samples).min(pcm.len())..];
+            let voice = &voice[..voice.len().min(self.config.samples)];
+            let text = self.tokenizer.decode(&written);
+            if options.retry && generated.stop != Stop::Aborted && is_sparse(&text, voice.len()) {
+                let started = Instant::now();
+                let halves = self.halves(voice, language, vocabulary, &mut out, stop)?;
+                out.times.retry += started.elapsed();
+                let Some(halves) = halves else {
+                    out.stop = Stop::Aborted;
+                    break;
+                };
+                if is_fuller(&self.tokenizer.decode(&halves), &text, voice.len()) {
+                    written = halves;
+                }
+            }
+            tokens.extend(written);
             if generated.stop != Stop::End {
                 out.stop = generated.stop;
             }
@@ -190,6 +217,7 @@ impl Session {
     pub fn trim(&mut self) {
         self.history = History::default();
         self.mel.reset();
+        self.part_mel.reset();
         self.features = Vec::new();
         self.decoder.trim();
         if let Some(encoder) = &mut self.encoder {
@@ -246,13 +274,66 @@ impl Session {
             .unwrap()
     }
 
-    /// `vocabulary`는 앞선 글로 넣는 토큰이다.
-    fn generate(&mut self, index: usize, language: u32, vocabulary: &[u32], stop: &AtomicBool) -> Generated {
+    /// 글을 이루는 토큰.
+    fn words(&self, generated: &Generated) -> Vec<u32> {
+        generated.tokens.iter().copied().filter(|&token| token < self.config.tokens.end).collect()
+    }
+
+    /// 창 하나의 음성을 가운데의 조용한 곳에서 둘로 나눠 전사한다. 믿을 수 없는 글은 뺀다. 도중에 멈췄으면 `None`.
+    fn halves(
+        &mut self,
+        voice: &[f32],
+        language: u32,
+        vocabulary: &[u32],
+        out: &mut Transcript,
+        stop: &AtomicBool,
+    ) -> Result<Option<Vec<u32>>> {
+        let (first, second) = voice.split_at(middle(voice));
+        // 뒤의 창이 아직 읽을 값이다.
+        let features = std::mem::take(&mut self.features);
+        let mut tokens = Some(Vec::new());
+        for (half, vocabulary) in [(first, vocabulary), (second, &[][..])] {
+            let started = Instant::now();
+            self.part_mel.reset();
+            self.part_mel.compute(half, self.config.samples, &mut self.features)?;
+            out.times.mel += started.elapsed();
+            let started = Instant::now();
+            let encoded = self.encode(0, stop, &mut out.failures)?;
+            out.times.encoder += started.elapsed();
+            if !encoded {
+                tokens = None;
+                break;
+            }
+            let started = Instant::now();
+            let (generated, good) = self.generate(None, language, vocabulary, stop);
+            out.times.decoder += started.elapsed();
+            out.passes += generated.passes;
+            out.tokens += generated.tokens.len();
+            if generated.stop == Stop::Aborted {
+                tokens = None;
+                break;
+            }
+            if let Some(tokens) = tokens.as_mut().filter(|_| good) {
+                tokens.extend(self.words(&generated));
+            }
+        }
+        self.features = features;
+        Ok(tokens)
+    }
+
+    /// `draft`는 초안으로 쓸 창의 번호이고, `vocabulary`는 앞선 글로 넣는 토큰이다. 글을 믿을 수 있는지도 돌려준다.
+    fn generate(
+        &mut self,
+        draft: Option<usize>,
+        language: u32,
+        vocabulary: &[u32],
+        stop: &AtomicBool,
+    ) -> (Generated, bool) {
         let tokens = &self.config.tokens;
         let start = [tokens.start, language, tokens.transcribe, tokens.no_timestamps];
         let prompt = [vocabulary, &start].concat();
         let window = Window { tokens, max_tokens: self.config.max_tokens, prompt: &prompt, start: vocabulary.len() };
-        let draft = self.history.draft(index);
+        let draft = draft.map_or(&[][..], |index| self.history.draft(index));
         window.decode(&mut self.decoder, &mut self.pools, draft, &|| stop.load(Ordering::Relaxed))
     }
 }
@@ -260,6 +341,33 @@ impl Session {
 /// 음성 `samples`개를 `window`개씩 나눠 전사할 때의 창의 수.
 fn windows(samples: usize, window: usize) -> usize {
     (samples / window + usize::from(samples % window >= TAIL)).max(1)
+}
+
+/// 말한 시간에 견주어 글이 너무 적은지 여부. 쉬지 않고 말한 구간은 1초에 한 낱말 반보다 많다.
+fn is_sparse(text: &str, samples: usize) -> bool {
+    samples >= LONG && count_words(text, false) < samples / 16_000
+}
+
+/// 나눠서 만든 글이 처음의 글을 대신할 만큼 많은지 여부. 숫자를 읽은 글은 낱말이 적어 보이므로 숫자를 세어 견준다.
+fn is_fuller(halves: &str, first: &str, samples: usize) -> bool {
+    let [halves, first] = [halves, first].map(|text| count_words(text, true));
+    halves >= samples / 16_000 && 2 * halves >= 3 * first
+}
+
+/// 띄어쓰기가 없는 글은 두 글자를 한 낱말로 센다. `digits`이면 붙여 쓴 숫자를 한 자씩 센다.
+fn count_words(text: &str, digits: bool) -> usize {
+    if unicode::is_chinese_or_japanese(text) {
+        return text.chars().filter(|c| c.is_alphanumeric()).count() / 2;
+    }
+    let count = |word: &str| word.chars().filter(|c| digits && c.is_ascii_digit()).count().max(1);
+    text.split_whitespace().map(count).sum()
+}
+
+/// 가운데의 삼분의 일에서 가장 조용한 곳.
+fn middle(voice: &[f32]) -> usize {
+    let energy = |at: &usize| voice[*at..at + QUIET].iter().map(|x| x * x).sum::<f32>();
+    let places = (voice.len() / 3..voice.len() * 2 / 3).step_by(QUIET / 4);
+    places.min_by(|a, b| energy(a).total_cmp(&energy(b))).map_or(voice.len() / 2, |at| at + QUIET / 2)
 }
 
 fn load_decoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Decoder> {
@@ -272,7 +380,42 @@ fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder
 
 #[cfg(test)]
 mod tests {
-    use super::{TAIL, windows};
+    use super::{LONG, QUIET, TAIL, is_fuller, is_sparse, middle, windows};
+
+    #[test]
+    fn text_is_sparse_below_a_word_a_second() {
+        let second = 16_000;
+        assert!(is_sparse("", LONG));
+        assert!(is_sparse("It's not! It's not!", 29 * second));
+        assert!(is_sparse("하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉", 10 * second));
+        assert!(!is_sparse("하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열", 10 * second));
+        // 띄어쓰기가 없는 글.
+        assert!(is_sparse("今夜の結果。", 10 * second));
+        assert!(!is_sparse("今夜のコーカスの結果を見極めて判断すると述べました。", 10 * second));
+        // 짧은 음성은 보지 않는다.
+        assert!(!is_sparse("", LONG - 1));
+    }
+
+    #[test]
+    fn halves_replace_only_a_much_shorter_text() {
+        let samples = 12 * 16_000;
+        let long = "하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열 열하나 열둘";
+        assert!(is_fuller(long, "", samples));
+        assert!(is_fuller(long, "하나 둘 셋", samples));
+        // 나눠도 글이 적은 경우.
+        assert!(!is_fuller("하나 둘 셋", "", samples));
+        // 숫자를 읽은 글은 이미 다 적은 것일 수 있다.
+        assert!(!is_fuller(long, "제 번호는 010-2345-6789입니다.", samples));
+        assert!(is_fuller("제 번호는 010-2345-6789입니다.", "감사합니다.", samples));
+    }
+
+    #[test]
+    fn a_window_is_halved_at_the_quietest_place_in_the_middle() {
+        let mut voice = vec![0.5; 30 * QUIET];
+        voice[2 * QUIET..4 * QUIET].fill(0.0);
+        voice[12 * QUIET..13 * QUIET].fill(0.1);
+        assert_eq!(middle(&voice), 12 * QUIET + QUIET / 2);
+    }
 
     #[test]
     fn a_short_tail_has_no_window() {

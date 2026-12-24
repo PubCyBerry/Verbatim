@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clean: style == "clean",
         words: true,
         vocabulary: vocabulary.get(1).map_or_else(Vec::new, |terms| terms.split(',').map(str::to_owned).collect()),
+        retry: false,
     };
     let dump = env::var_os("TRANSCRIBE_DUMP_DIR");
     let mut result = asr.transcribe(&pcm, &options);

@@ -155,7 +155,7 @@ fn the_session_gives_the_same_transcripts() {
     let mut different = 0;
     for case in &cases {
         let pcm = case.pcm();
-        let options = Options { language: case.language.as_deref(), vocabulary: &case.vocabulary };
+        let options = Options { language: case.language.as_deref(), vocabulary: &case.vocabulary, retry: false };
         let result = session.transcribe(&pcm, &options, &go).unwrap();
         println!("{}: {} passes  {}", case.name(), result.passes, result.text);
         // `long`에는 점수가 0.02밖에 차이 나지 않는 두 토큰이 있다. 어느 쪽을 고르는지에 따라 뒤의 조사 한 글자가 바뀐다.
@@ -190,7 +190,7 @@ fn a_segment_cut_at_the_limit_gets_no_extra_text() {
     let cases = Case::all();
     let case = cases.iter().find(|case| case.name() == "long").expect("no long");
     let mut session = Session::open(&case.model, THREADS, None, None).unwrap();
-    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let options = Options { language: case.language.as_deref(), vocabulary: &[], retry: false };
     let pcm = case.pcm();
     let mut run = |samples: usize| {
         session.trim();
@@ -214,10 +214,32 @@ fn the_last_sentence_of_the_longest_segment_is_written() {
     let cases = Case::all();
     let case = cases.iter().find(|case| case.name() == "long").expect("no long");
     let mut session = Session::open(&case.model, THREADS, None, None).unwrap();
-    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let options = Options { language: case.language.as_deref(), vocabulary: &[], retry: false };
     let result = session.transcribe(&case.pcm()[..LONGEST], &options, &AtomicBool::new(false)).unwrap();
     println!("{}", result.text);
     assert!(result.text.contains("에어로"));
+}
+
+/// 말한 만큼 글이 나온 음성은 나눠서 다시 전사하지 않는다. 글이 없는 침묵은 다시 전사해도 지어낸 글로 바뀌지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn a_full_text_is_not_written_again() {
+    let cases = Case::all();
+    let mut session = Session::open(&cases[0].model, THREADS, None, None).unwrap();
+    for name in ["ko21", "en26", "silence"] {
+        let case = cases.iter().find(|case| case.name() == name).expect("no reference values");
+        // 10초보다 짧은 음성은 다시 전사하지 않으므로 침묵은 두 번 이어 붙인다.
+        let pcm = case.pcm().repeat(if name == "silence" { 2 } else { 1 });
+        let mut run = |retry: bool| {
+            session.trim();
+            let options = Options { language: case.language.as_deref(), vocabulary: &[], retry };
+            session.transcribe(&pcm, &options, &AtomicBool::new(false)).unwrap()
+        };
+        let [plain, retried] = [false, true].map(&mut run);
+        println!("{name}: {} and {} passes  {}", plain.passes, retried.passes, retried.text);
+        assert_eq!(plain.text, retried.text);
+        assert_eq!(plain.passes == retried.passes, name != "silence");
+    }
 }
 
 /// 말하는 도중의 중간 결과를 차례로 전사한다. 초안을 쓰지 않은 결과와 같아야 한다.
@@ -229,7 +251,7 @@ fn a_draft_from_the_previous_partial_changes_nothing() {
     let open = || Session::open(&case.model, THREADS, None, None).unwrap();
     let (mut growing, mut fresh) = (open(), open());
     let (pcm, go) = (case.pcm(), AtomicBool::new(false));
-    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let options = Options { language: case.language.as_deref(), vocabulary: &[], retry: false };
     let (mut plain, mut drafted) = (0, 0);
     for end in (32_000..=pcm.len()).step_by(32_000) {
         let own = growing.transcribe(&pcm[..end], &options, &go).unwrap();
@@ -254,7 +276,11 @@ fn saved_weights_give_the_same_text() {
     let run = |session: &mut Session| {
         session.trim();
         session
-            .transcribe(&pcm, &Options { language: case.language.as_deref(), vocabulary: &[] }, &AtomicBool::new(false))
+            .transcribe(
+                &pcm,
+                &Options { language: case.language.as_deref(), vocabulary: &[], retry: false },
+                &AtomicBool::new(false),
+            )
             .unwrap()
             .text
     };
@@ -297,7 +323,7 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
     let cases = Case::all();
     let case = cases.iter().find(|case| case.name() == "ko10").expect("no ko10");
     let (pcm, go) = (case.pcm(), AtomicBool::new(false));
-    let options = Options { language: case.language.as_deref(), vocabulary: &[] };
+    let options = Options { language: case.language.as_deref(), vocabulary: &[], retry: false };
     let expected =
         Session::open(&case.model, THREADS, None, None).unwrap().transcribe(&pcm, &options, &go).unwrap().text;
     for works in [0, 1] {
