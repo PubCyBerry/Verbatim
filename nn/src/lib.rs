@@ -33,6 +33,8 @@ pub mod gguf;
 pub mod history;
 pub mod kernels;
 pub mod lfm3;
+mod list_draft;
+mod pace;
 pub mod prefix;
 pub mod qwen;
 pub mod qwen3;
