@@ -480,13 +480,25 @@ fn nothing_stays_selected_when_the_connection_is_cut() {
 
 #[test]
 fn a_finger_on_the_text_breaks_it_only_right_before_it_is_put() {
-    never(&broken(&APPS, &TOUCHES), |one| one.pressed || one.app == App::Partial(4));
+    never(&broken(&APPS, &TOUCHES), |one| one.pressed);
 }
 
 #[test]
-#[ignore = "글의 일부만 알려 주는 칸에서 커서가 옮겨지면, 다른 곳을 읽고 잘 들어간 글을 잘린 것으로 본다"]
 fn a_text_seen_through_a_moved_window_is_not_taken_for_cut() {
     never(&broken(&[App::Partial(4)], &TOUCHES), |one| one.pressed);
+    // 정말 잘린 글은 커서가 어디에 있든 원래의 글로 되돌린다.
+    let swap = Swap {
+        place: Place::Behind,
+        from: "네".to_owned(),
+        to: "아니요".to_owned(),
+        end: None,
+        before: Some("앞 ".to_owned()),
+    };
+    for (event, until) in TOUCHES.into_iter().flat_map(|event| [(event, 6), (event, 7)]).chain([(Event::Nothing, 0)]) {
+        let mut page = Page::new(App::Limited(1), "앞 네", 3, event, until);
+        let done = run(&mut page, &swap);
+        assert_eq!((page.text().as_str(), done), ("앞 네", Put::Refused), "{event:?} {until}");
+    }
 }
 
 #[test]
@@ -497,7 +509,9 @@ fn a_field_opened_again_has_the_old_or_the_new_text() {
 
 #[test]
 fn a_sent_text_leaves_nothing_behind() {
-    never(&broken(&[App::Plain, App::Batched, App::EnterSends, App::Partial(30)], &[Event::Send]), |_| false);
+    let apps = [App::Plain, App::Batched, App::EnterSends, App::Partial(4), App::Partial(30)];
+    // 넣기 직전에 보냈고 남은 조각이 알려 주는 범위보다 길면, 조각만 남은 것을 알 수 없다.
+    never(&broken(&apps, &[Event::Send]), |one| one.app == App::Partial(4) && one.pressed);
 }
 
 #[test]

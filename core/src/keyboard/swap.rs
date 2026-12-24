@@ -255,11 +255,30 @@ impl Swap {
         let stopped = halted.is_some();
         // 글이 바뀔 때 앱이 입력란을 다시 열면 이 연결로는 읽지 못한다.
         let Some(after) = halted.map_or_else(|| paper.seen(), Ok)? else { return Ok(Put::Unsure(end(&self.to), left)) };
-        match self.landed(start, &before, &after) {
+        let mut after = after;
+        let mut landed = self.landed(start, &before, &after);
+        // 글의 일부만 알려 주는 앱에서 커서가 옮겨졌으면 다른 곳을 읽은 것이다. 새 글의 끝으로 옮겨 다시 읽는다. 앱이 글을 잘랐으면 그 자리가
+        // 없어 커서가 옮겨지지 않으므로, 다시 읽어도 잘린 글이다.
+        let away = after.selected.clone();
+        let mut returned = false;
+        if !matches!(landed, Landed::Whole(_)) && !(stopped && untouched) && after.cursor() != end(&self.to) {
+            paper.select([end(&self.to); 2])?;
+            let Some(again) = paper.seen()? else { return Ok(Put::Unsure(end(&self.to), left)) };
+            let back = [after.at(away.start), after.at(away.end)];
+            let moved = again.cursor() == end(&self.to);
+            (landed, after) = (self.landed(start, &before, &again), again);
+            if moved && matches!(landed, Landed::Whole(_) | Landed::Unknown) {
+                // 사용자가 옮긴 커서는 그대로 둔다.
+                paper.select(back)?;
+                returned = true;
+            }
+        }
+        match landed {
             Landed::Whole(range) => {
                 let actual = after.at(range.end);
                 // 줄바꿈이 더 읽히는 칸에서는 커서를 둔 자리가 글의 끝이 아니다. 사용자가 옮긴 커서는 그대로 둔다.
-                if actual != end(&self.to)
+                if !returned
+                    && actual != end(&self.to)
                     && after.selected == (after.selected.end..after.selected.end)
                     && after.cursor() == end(&self.to)
                 {
