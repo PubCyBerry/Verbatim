@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     io,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, RwLock,
+        Condvar, Mutex, MutexGuard, RwLock,
         atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -21,7 +21,7 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::{self, Model},
+    catalog::Model,
     ipc::{Command, Event},
     keyboard::Field,
     keys::Shared,
@@ -75,7 +75,7 @@ pub struct Controller {
     /// 자동 시험이 전사 모델을 모두 transcribe.cpp로 실행하도록 했는지 여부. 이것도 저장하지 않는다.
     old_engine: AtomicBool,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
-    transfers: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
+    transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
     writer: Desk,
 }
@@ -349,25 +349,13 @@ impl Controller {
                 saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 지워 주세요", &e));
                 self.show_dictionary();
             }
-            Command::Download(model) => {
-                let mut models = vec![model];
-                // 화자 구분은 처음부터 켜져 있으므로 거기에 필요한 모델을 함께 받는다.
-                let transcribes = model.writer.is_none() && !model.is_diarizer();
-                if transcribes && self.view.settings().diarize && !self.files.installed(catalog::DIARIZER) {
-                    models.push(catalog::DIARIZER);
-                }
-                self.download(&models);
-            }
-            Command::CancelDownload(model) => self.cancel_transfer(model.id),
+            Command::Download(model) => self.download(model),
+            Command::CancelDownload(model) => self.cancel_download(model),
             Command::Delete(model) => self.send(Job::Delete(model)),
             Command::DeletePacked(model) => self.send(Job::DeletePacked(model)),
             Command::DeletePart(model) => self.delete_part(model),
             Command::DownloadNpu(model) => self.download_npu(model),
-            Command::CancelNpuDownload(model) => {
-                if let Some(npu) = model.npu {
-                    self.cancel_transfer(npu.dir_name);
-                }
-            }
+            Command::CancelNpuDownload(model) => self.cancel_npu_download(model),
             Command::DeleteNpu(model) => self.send(Job::DeleteNpu(model)),
             Command::RecheckNpu(model) => self.recheck_npu(model),
             Command::UnblockNpu => self.unblock_npu(),

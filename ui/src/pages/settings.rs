@@ -9,7 +9,6 @@ use verbatim_core::{
     keys::{Gestures, Hangul, Pace},
     record::Keep,
     settings::Change,
-    state::WordSource,
 };
 
 use crate::{
@@ -18,7 +17,9 @@ use crate::{
     overlay::{Choices, Confirm},
     pages::dictation::LanguageSheet,
     store::store,
-    widgets::{Button, IconButton, Row, Section, SwitchRow, icon},
+    widgets::{
+        Button, IconButton, Phase, Progress, Row, Section, SwitchRow, download_label, icon, phase_of, verifying,
+    },
 };
 
 #[component]
@@ -210,7 +211,36 @@ pub fn GesturesPage() -> impl IntoView {
 pub fn TuningPage() -> impl IntoView {
     let (store, nav) = (store(), nav());
     let aligner = catalog::ALIGNER;
-    let aligner_missing = store.watch(|s| s.ready().is_some_and(|ready| ready.words == WordSource::AlignerMissing));
+    let needs_aligner = store.watch(|s| s.needs_aligner());
+    let file = store.watch(move |s| s.model(aligner).file);
+    let phase = phase_of(file);
+    let aligner_row = move || match phase.get() {
+        Phase::Moving => view! {
+            <span class="grow">
+                "지금 모델은 정렬 모델이 필요합니다"
+                <Progress transfer=Signal::derive(move || file.get().transfer) />
+            </span>
+            <Button
+                text="취소"
+                class="small"
+                disabled=Signal::derive(move || verifying(file.get()))
+                on_press=move || bridge::send(Command::CancelDownload(aligner))
+            />
+        }
+        .into_any(),
+        _ => view! {
+            <span class="grow">
+                "지금 모델은 정렬 모델이 필요합니다"
+                <span class="detail t-caption ink-2">{aligner.title()}</span>
+            </span>
+            <Button
+                text=Signal::derive(move || download_label(file.get(), aligner.size_bytes))
+                class="small"
+                on_press=move || bridge::send(Command::Download(aligner))
+            />
+        }
+        .into_any(),
+    };
     let threads = store.watch(|s| s.max_threads as u32);
     let blocked = store.watch(|s| s.npu_blocked);
     let runtime = store.watch(|s| s.runtime_version.clone());
@@ -235,11 +265,8 @@ pub fn TuningPage() -> impl IntoView {
                     checked=store.settings(|s| s.word_timestamps)
                     on_change=|on| bridge::change(Change::WordTimestamps(on))
                 />
-                <Show when=move || aligner_missing.get()>
-                    <div class="row">
-                        <span class="grow">"지금 모델은 정렬 모델이 필요합니다"<span class="detail t-caption ink-2">{aligner.title()}</span></span>
-                        <Button text="받기" class="small" on_press=move || bridge::send(Command::Download(aligner)) />
-                    </div>
+                <Show when=move || needs_aligner.get()>
+                    <div class="row">{aligner_row}</div>
                 </Show>
             </Section>
             <Section title="음성 판정">
