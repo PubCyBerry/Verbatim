@@ -179,7 +179,9 @@ fn fix(text: &str, parts: &[Part], at: usize, after: usize) -> Option<Fix> {
     }
     let written = &text[parts[after].start..parts[after].start + (end_of(text, new.last()?) - parts[after].start)];
     // "화요일, 아니 수요일이에요."의 끝말은 뒤에만 있다.
-    let bare = tail.is_empty() && !last.ends && was.last()?.parts.end == at;
+    // "제출일은 17일. 아니 18일입니다."도 그렇다. "로", "요"는 고친 말에만 필요한 것이므로 쓰지 않는다.
+    let closes = ["입니다", "이에요", "예요", "이야", "야"].contains(&told);
+    let bare = tail.is_empty() && (!last.ends || closes) && was.last()?.parts.end == at;
     let near = matches!(new.last()?.value, Value::Day(day) if is_near(day));
     let shaped = if bare {
         told.to_owned()
@@ -425,6 +427,9 @@ mod tests {
                 "안녕하세요. 회의는 4시입니다. 늦지 마세요.",
             ),
             ("나는 수요일, 아니 목요일.", "나는 목요일."),
+            ("제출일은 17일. 아니 18일입니다.", "제출일은 18일입니다."),
+            ("분리수거는 수요일. 아니 목요일이에요. 늦지 마세요.", "분리수거는 목요일이에요. 늦지 마세요."),
+            ("분리수거는 수요일. 아니 목요일로.", "분리수거는 목요일."),
             ("저는 수요일에 아니 목요일에", "저는 목요일에"),
             ("3시까지 와. 아니 4시까지.", "4시까지 와."),
             ("3층으로 와. 아니 5층으로.", "5층으로 와."),
