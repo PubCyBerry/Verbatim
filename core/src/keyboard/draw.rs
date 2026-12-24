@@ -31,6 +31,31 @@ fn mix(from: f32, to: f32, part: f32) -> f32 {
     from + (to - from) * part
 }
 
+/// 글을 낱말 사이에서 나눈 두 줄. 첫 줄은 `room`에 들어가는 만큼 길다. 낱말 하나가 `room`보다 길면 나누지 않는다.
+fn split_line<'a>(text: &'a str, room: f32, width: &mut dyn FnMut(&str) -> f32) -> (&'a str, &'a str) {
+    let spaces = text.match_indices(' ').map(|(at, _)| at);
+    let at = spaces.take_while(|&at| width(&text[..at]) <= room).last().unwrap_or(text.len());
+    (&text[..at], text[at..].trim_start())
+}
+
+/// 두 줄에 다 들어가는 가장 큰 글자의 크기(sp)와 그 두 줄. 가장 작은 크기로도 길면 끝이 잘린다.
+pub(super) fn two_lines<'a>(
+    text: &'a str,
+    room: f32,
+    width: &mut dyn FnMut(&str, f32) -> f32,
+) -> (f32, &'a str, &'a str) {
+    const SIZES: [f32; 3] = [12.0, 11.0, 10.0];
+    let mut lines = (0.0, text, "");
+    for size in SIZES {
+        let (first, rest) = split_line(text, room, &mut |text| width(text, size));
+        lines = (size, first, rest);
+        if width(rest, size) <= room {
+            break;
+        }
+    }
+    lines
+}
+
 impl Scene {
     /// `clock`은 지금 시각(epoch ms)이고, 받아쓴 시간을 적는 데 쓴다.
     pub fn draw(&self, canvas: &mut dyn Canvas, now: u64, clock: u64) {
@@ -74,12 +99,8 @@ impl Scene {
         if let Some((text, _)) = &self.notice {
             let area = self.strip();
             let left = self.lead() + self.dp(4.0);
-            let room_for = Rect { x: left, w: area.x + area.w - left, ..area };
-            let at = (left, area.center().1);
-            canvas.clipped(room_for, &mut |canvas| {
-                canvas.text(text, at, Align::Start, self.label(), self.theme.ink_2.fade(room));
-            });
-            return;
+            let room_for = Rect { x: left, w: area.x + area.w - self.dp(8.0) - left, ..area };
+            return self.draw_lines(canvas, text, room_for, self.theme.ink_2.fade(room));
         }
         if self.paste_shown() {
             let button = self.paste_button();
@@ -146,11 +167,29 @@ impl Scene {
             canvas.text(&note, at, Align::End, self.caption(), self.theme.ink_3);
             room.w -= canvas.width(&note, self.caption()) + self.dp(12.0);
         }
+        if let Caption::Reason(text) = caption {
+            return self.draw_lines(canvas, text, room, ink);
+        }
         let wide = canvas.width(&text, self.label()) > room.w;
-        // 까닭은 앞부분이, 고칠 글과 지시는 끝부분이 중요하다.
-        let ends = wide && !matches!(caption, Caption::Reason(_));
-        let (x, align) = if ends { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
+        // 고칠 글과 지시는 끝부분이 중요하다.
+        let (x, align) = if wide { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
         canvas.clipped(room, &mut |canvas| canvas.text(&text, (x, room.center().1), align, self.label(), ink));
+    }
+
+    /// 왼쪽에 맞춘 글. 한 줄에 다 들어가지 않으면 작은 글자로 두 줄에 나눠 적는다.
+    fn draw_lines(&self, canvas: &mut dyn Canvas, text: &str, room: Rect, ink: Color) {
+        let y = room.center().1;
+        if canvas.width(text, self.label()) <= room.w {
+            return canvas.text(text, (room.x, y), Align::Start, self.label(), ink);
+        }
+        let mut width = |text: &str, size: f32| canvas.width(text, Type { size: self.sp(size), ..self.caption() });
+        let (size, first, rest) = two_lines(text, room.w, &mut width);
+        let kind = Type { size: self.sp(size), ..self.caption() };
+        let step = kind.size * 0.65;
+        canvas.clipped(room, &mut |canvas| {
+            canvas.text(first, (room.x, y - step), Align::Start, kind, ink);
+            canvas.text(rest, (room.x, y + step), Align::Start, kind, ink);
+        });
     }
 
     /// `room`의 오른쪽 끝에 맞춘 글. 길면 앞부분을 보여 준다.

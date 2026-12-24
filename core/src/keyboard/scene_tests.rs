@@ -3,12 +3,15 @@
 use super::{
     Face,
     card::Card,
+    draw::two_lines,
+    fixing::Miss,
     paint::Rect,
     scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
 };
 use crate::{
     haptic::Haptic,
     keys::{Action, Code, Cursor, Editor, Layer, Memory, Shared},
+    writer::Failure,
 };
 
 const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
@@ -1062,5 +1065,93 @@ fn a_double_tap_on_a_choice_does_nothing_more() {
         scene.down(0, x, y, 1200);
         scene.up(0, x, y, 1230);
         assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Listen | Order::Fix)), "{target:?}");
+    }
+}
+
+#[test]
+fn listening_again_leaves_the_question() {
+    let mut scene = open(TEXT, true);
+    scene.show_card(Some(card(true)), Some("이름을 확인해 주세요".to_owned()), 0);
+    let letters = key(&mut scene, Code::Letters);
+    press(&mut scene, letters, 100, 30);
+    let voice = key(&mut scene, Code::Voice);
+    let orders = press(&mut scene, voice, 1000, 30);
+    let at = |order: Order| orders.iter().position(|other| *other == order).expect("it was ordered");
+    assert!(at(Order::Dismiss) < at(Order::Listen), "{orders:?}");
+    // 묻지 않는 카드는 그대로다.
+    let mut scene = open(TEXT, false);
+    let voice = key(&mut scene, Code::Voice);
+    assert!(!has(&press(&mut scene, voice, 1000, 30), &Order::Dismiss));
+}
+
+#[test]
+fn the_reason_is_read_before_the_app_opens() {
+    let mut scene = open(TEXT, false);
+    scene.set_face(Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true }, 0);
+    let voice = key(&mut scene, Code::Voice);
+    for held in [30, 700] {
+        assert!(!has(&press(&mut scene, voice, 1000, held), &Order::OpenApp));
+        assert!(scene.nodes(3000).iter().any(|node| node.label.contains("마이크 권한이 필요합니다")));
+        assert!(has(&press(&mut scene, Target::Mic, 3000, 30), &Order::OpenApp));
+        let letters = key(&mut scene, Code::Letters);
+        press(&mut scene, letters, 5000, 30);
+    }
+}
+
+#[test]
+fn every_notice_fits_the_strip() {
+    // 한글은 글자의 크기만큼, 나머지는 그보다 좁다. 휴대폰의 글꼴에서는 이보다 조금 좁다.
+    let mut width = |text: &str, size: f32| {
+        let wide = |c: char| {
+            if c == ' ' {
+                0.3
+            } else if c.is_ascii() {
+                0.62
+            } else {
+                1.0
+            }
+        };
+        text.chars().map(|c| wide(c) * size).sum::<f32>()
+    };
+    let scene = open(TEXT, true);
+    let strip = scene.strip();
+    let room = strip.x + strip.w - 8.0 - scene.lead() - 4.0;
+    let misses = [
+        Miss::Silent,
+        Miss::Unread,
+        Miss::Missing("다음 주 목요일 오후 세 시".to_owned()),
+        Miss::Repeated(12),
+        Miss::Moved,
+        Miss::Empty,
+        Miss::Unreadable,
+        Miss::Refused,
+        Miss::Unanswered,
+        Miss::Unsure,
+        Miss::Turned,
+        Miss::NoWriter,
+        Miss::TooLong,
+        Miss::Unchanged,
+        Miss::Late,
+        Miss::Nothing,
+    ];
+    let failures =
+        [Failure::NoModel, Failure::NoMemory, Failure::Stopped, Failure::TooLong, Failure::Broken(String::new())];
+    // 앱의 다른 곳에서 알리는 글. 키보드가 열려 있으면 여기에도 나온다.
+    let others = [
+        "마이크 권한이 없어 받아쓰기를 시작할 수 없습니다",
+        "저장 공간이 부족해 기록을 저장하지 못했습니다. 앱으로 돌아오면 다시 저장합니다",
+        "저장 공간이 부족해 화자의 이름을 저장하지 못했습니다. 공간을 비운 뒤 다시 적어 주세요",
+        "저장 공간이 부족합니다. 12.3 GB를 더 비워 주세요",
+        "NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다",
+        "Wi-Fi가 끊겨 받기를 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
+        "답이 도중에 끊겼습니다",
+    ];
+    let texts = misses.iter().map(Miss::text).chain(failures.iter().map(|failure| failure.text().to_owned()));
+    for text in texts.chain(others.map(str::to_owned)) {
+        let (size, first, rest) = two_lines(&text, room, &mut width);
+        assert!(width(first, size) <= room && width(rest, size) <= room, "{room}: {first} / {rest}");
+        assert_eq!(format!("{first} {rest}").trim_end(), text);
+        // 할 일을 알리는 글은 작아지지 않는다.
+        assert!(size == 12.0 || text.contains("저장"), "{text}: {size}");
     }
 }
