@@ -81,21 +81,34 @@ impl Detail {
         Self { model, living: Living::default() }
     }
 
-    /// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작.
-    fn npu_row(&self, NpuState { file, stored_bytes, check }: NpuState, npu: &NpuSpec) -> Row {
+    /// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작. NPU를 쓰지 않으면 기기에 있는 파일을 지우는 줄만 있다.
+    fn npu_rows(&self, state: &State, npu: &NpuSpec) -> Vec<Row> {
+        let model = self.model;
+        let delete =
+            |note| Row::new(6, "NPU용 encoder").detail(note).button("지우기", Act::Show(Window::DeleteNpu(model)));
+        let stored = state.npu_file_note(model).map(delete);
+        if state.npu.is_none() {
+            return stored.into_iter().collect();
+        }
+        let NpuState { file, check, .. } = state.model(model).npu.clone().unwrap_or_default();
+        let failure = check.and_then(|check| check.failure).filter(|_| file.installed);
+        let failed = failure.map(|reason| {
+            let row = Row::new(1, "NPU 결과 검증 실패").failed(reason);
+            row.button("다시 검증", ask(Command::RecheckNpu(model)))
+        });
+        match stored {
+            Some(stored) => failed.into_iter().chain([stored]).collect(),
+            None => vec![self.missing_npu(file, npu)],
+        }
+    }
+
+    /// NPU용 encoder가 없을 때 받거나 넣게 하는 줄.
+    fn missing_npu(&self, file: FileState, npu: &NpuSpec) -> Row {
         let model = self.model;
         let row = Row::new(1, "NPU용 encoder");
         if let Some(transfer) = file.transfer {
             let row = row.below(transfer).button("취소", ask(Command::CancelNpuDownload(model)));
             return row.enabled(!transfer.verifying);
-        }
-        if let Some(reason) = check.and_then(|check| check.failure).filter(|_| file.installed) {
-            let row = Row::new(1, "NPU 결과 검증 실패").failed(reason);
-            return row.button("다시 검증", ask(Command::RecheckNpu(model)));
-        }
-        if file.installed {
-            let detail = format!("NPU로 실행합니다. 용량 {}", fmt::bytes(stored_bytes));
-            return row.detail(detail).button("지우기", Act::Show(Window::DeleteNpu(model)));
         }
         let row = row.detail("없어서 CPU로 실행합니다");
         match &npu.download {
@@ -146,9 +159,9 @@ impl Body for Detail {
         stack.facts(1, facts, room);
         stack.space(16.0, room);
         let files = state.model(model);
-        if let Some(npu) = model.npu.filter(|_| state.npu.is_some()) {
-            let row = self.npu_row(files.npu.clone().unwrap_or_default(), npu);
-            stack.block(vec![row], &mut self.living, room);
+        let rows = model.npu.map(|npu| self.npu_rows(state, npu)).unwrap_or_default();
+        if !rows.is_empty() {
+            stack.block(rows, &mut self.living, room);
             stack.space(16.0, room);
         }
         let spare = [

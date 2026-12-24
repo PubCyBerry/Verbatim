@@ -203,7 +203,8 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
     };
     let memory =
         (model.memory_bytes > 0).then(|| view! { <Fact label="메모리" value=fmt::bytes(model.memory_bytes) /> });
-    let has_npu = store.watch(|s| s.npu.is_some());
+    // NPU를 쓰지 않아도 기기에 있는 파일은 지울 수 있게 한다.
+    let has_npu = store.watch(move |s| s.npu.is_some() || s.npu_file_note(model).is_some());
     let npu = move || model.npu.filter(|_| has_npu.get()).map(|npu| view! { <NpuDetail model npu /> });
     view! {
         <Specs model device />
@@ -296,6 +297,8 @@ fn WriterDetail(model: Model, writer: &'static WriterSpec) -> impl IntoView {
 #[component]
 fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
     let state = store().watch(move |s| s.model(model).npu.clone().unwrap_or_default());
+    let note = store().watch(move |s| s.npu_file_note(model));
+    let uses_npu = store().watch(|s| s.npu.is_some());
     let delete_note = store().watch(move |s| s.delete_npu_note(model));
     let deleting = RwSignal::new(false);
     let file = Memo::new(move |_| state.with(|npu| npu.file));
@@ -306,32 +309,37 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
         state
     });
     let content = move || {
-        let NpuState { file: settled, stored_bytes, check } = settled.get();
-        let failure = check.and_then(|check| check.failure);
+        let NpuState { file: settled, check, .. } = settled.get();
+        if let Some(note) = note.get() {
+            let failure = check.and_then(|check| check.failure).filter(|_| uses_npu.get());
+            let failed = failure.map(|reason| {
+                view! {
+                    <div class="row">
+                        <span class="grow">"NPU 결과 검증 실패"<span class="detail t-caption danger">{reason}</span></span>
+                        <Button text="다시 검증" class="small" on_press=move || bridge::send(Command::RecheckNpu(model)) />
+                    </div>
+                }
+            });
+            return view! {
+                {failed}
+                <div class="row">
+                    <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">{note}</span></span>
+                    <Button text="지우기" class="small" on_press=move || deleting.set(true) />
+                </div>
+            }
+            .into_any();
+        }
         if settled.transfer.is_some() {
             let cancel = move || bridge::send(Command::CancelNpuDownload(model));
             return view! {
-                <span class="grow">"NPU용 encoder"<Progress transfer=Signal::derive(move || file.get().transfer) /></span>
-                <Button text="취소" class="small" disabled=Signal::derive(move || verifying(file.get())) on_press=cancel />
+                <div class="row">
+                    <span class="grow">"NPU용 encoder"<Progress transfer=Signal::derive(move || file.get().transfer) /></span>
+                    <Button text="취소" class="small" disabled=Signal::derive(move || verifying(file.get())) on_press=cancel />
+                </div>
             }
             .into_any();
         }
-        if let Some(reason) = failure.filter(|_| settled.installed) {
-            return view! {
-                <span class="grow">"NPU 결과 검증 실패"<span class="detail t-caption danger">{reason}</span></span>
-                <Button text="다시 검증" class="small" on_press=move || bridge::send(Command::RecheckNpu(model)) />
-            }
-            .into_any();
-        }
-        let status = if settled.installed {
-            format!("NPU로 실행합니다. 용량 {}", fmt::bytes(stored_bytes))
-        } else {
-            "없어서 CPU로 실행합니다".to_owned()
-        };
         let action = match &npu.download {
-            _ if settled.installed => {
-                view! { <Button text="지우기" class="small" on_press=move || deleting.set(true) /> }.into_any()
-            }
             Some(source) => view! {
                 <Button
                     text=Signal::derive(move || download_label(file.get(), source.compressed_bytes))
@@ -345,11 +353,16 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
             }
             .into_any(),
         };
-        view! { <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">{status}</span></span>{action} }
-            .into_any()
+        view! {
+            <div class="row">
+                <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">"없어서 CPU로 실행합니다"</span></span>
+                {action}
+            </div>
+        }
+        .into_any()
     };
     view! {
-        <div class="group"><div class="row">{content}</div></div>
+        <div class="group">{content}</div>
         <Confirm
             open=deleting
             title="NPU용 encoder를 지울까요?"

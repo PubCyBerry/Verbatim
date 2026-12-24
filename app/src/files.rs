@@ -7,7 +7,7 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::{Model, NpuSpec, ZipEntry},
+    catalog::{self, Model, NpuSpec, ZipEntry},
     download::{Failure, Reason, Result, Watch, fetch_patiently, size},
     inflate::{inflate_raw, sha256},
     state::FileState,
@@ -33,6 +33,7 @@ impl ModelFiles {
         }
         let files = Self { dir };
         files.clean_packed();
+        files.clean_unpacked();
         files
     }
 
@@ -43,6 +44,13 @@ impl ModelFiles {
             if path.extension().is_some_and(|extension| extension == PACKED) {
                 Asr::clean(&path.with_extension(""), &path);
             }
+        }
+    }
+
+    /// NPU용 encoder의 압축을 풀다가 앱이 끝나 남은 파일을 지운다. 받은 것은 남아 있으므로 다시 풀 수 있다.
+    fn clean_unpacked(&self) {
+        for npu in catalog::ALL.iter().filter_map(|model| model.npu) {
+            let _ = fs::remove_file(unpacking(&self.npu_dir(npu).join(npu.file_name)));
         }
     }
 
@@ -178,9 +186,14 @@ fn folder_size(dir: &Path) -> u64 {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| size(&entry.path())).sum()
 }
 
+/// `path`에 둘 파일을 푸는 동안의 이름.
+fn unpacking(path: &Path) -> PathBuf {
+    path.with_added_extension("tmp")
+}
+
 /// 받은 파일 `part`를 풀어 `path`에 두고 지운다. 내용이 잘못되었으면 다음에 처음부터 받도록 `part`를 지운다.
 fn unpack(source: &ZipEntry, part: &Path, path: &Path, watch: &Watch) -> Result<()> {
-    let unpacked = path.with_added_extension("tmp");
+    let unpacked = unpacking(path);
     let run = || -> Result<()> {
         let output = File::create(&unpacked)?;
         let digest = inflate_raw(File::open(part)?, output, source.size_bytes, || watch.keep_going());
@@ -238,7 +251,6 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use tempfile::tempdir;
-    use verbatim_core::catalog;
 
     use super::*;
 
@@ -261,6 +273,22 @@ mod tests {
         let files = ModelFiles::open(dir.path().to_owned());
         assert!(!files.packed_dir(orphan).exists() && !files.packed_dir(outdated).exists());
         assert!(files.path(outdated).exists());
+    }
+
+    #[test]
+    fn a_file_left_while_unpacking_is_deleted_at_the_next_start() {
+        let dir = tempdir().unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        let npu = catalog::ALL.iter().filter_map(|model| model.npu).find(|npu| npu.download.is_some()).unwrap();
+        let (folder, part) = (files.npu_dir(npu), files.npu_part(npu));
+        fs::create_dir(&folder).unwrap();
+        fs::write(&part, "received").unwrap();
+        fs::write(folder.join(npu.file_name), "encoder").unwrap();
+        fs::write(unpacking(&folder.join(npu.file_name)), "half").unwrap();
+        assert_eq!(files.npu_bytes(npu), "receivedencoderhalf".len() as u64);
+        let files = ModelFiles::open(dir.path().to_owned());
+        assert_eq!(files.npu_bytes(npu), "receivedencoder".len() as u64);
+        assert!(part.exists() && folder.join(npu.file_name).exists());
     }
 
     #[test]
