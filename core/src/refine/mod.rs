@@ -273,6 +273,52 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_number_is_written_once() {
+        for (said, wanted) in [
+            ("Call me at (408) 123-4567.", "Call me at (408) 123-4567."),
+            ("Call me at (408) 1234567.", "Call me at (408) 123-4567."),
+            ("Call me at 408 123 4567.", "Call me at (408) 123-4567."),
+            ("My phone (408 123 4567) is off.", "My phone ((408) 123-4567) is off."),
+        ] {
+            let once = refine(said, &[], None, Rules::ALL).text;
+            assert_eq!(once, wanted);
+            assert_eq!(refine(&once, &[], None, Rules::ALL).text, wanted);
+        }
+    }
+
+    #[test]
+    fn items_stay_apart_without_the_filler_between_them() {
+        for (said, wanted) in [
+            (
+                "To do for today: call the bank, um, pick up the dry cleaning, and then email Sarah the invoice.",
+                "To do for today: call the bank, pick up the dry cleaning, and then email Sarah the invoice.",
+            ),
+            (
+                "Pick up the dry cleaning, uh, call the bank, and email Sarah.",
+                "Pick up the dry cleaning, call the bank, and email Sarah.",
+            ),
+            ("I need the charger, um, the adapter, and the cable.", "I need the charger, the adapter, and the cable."),
+            ("Buy milk, um, eggs, and bread.", "Buy milk, eggs, and bread."),
+            ("우유, 음, 계란, 빵 사 와.", "우유, 계란, 빵 사 와."),
+            ("우유, 계란, 음, 빵 사 와.", "우유, 계란, 빵 사 와."),
+            // 간투어 때문에 생긴 쉼표
+            ("We need, um, milk, eggs, and bread.", "We need milk, eggs, and bread."),
+            ("Can you, um, call the bank, and then email Sarah?", "Can you call the bank, and then email Sarah?"),
+            (
+                "The flight was at 10 am, and it took, um, about three hours.",
+                "The flight was at 10 am, and it took about three hours.",
+            ),
+            ("The demo is, uh, almost ready, and we ship today.", "The demo is almost ready, and we ship today."),
+            ("We need, um, milk, and eggs.", "We need milk, and eggs."),
+            ("It looked, um, cold, and I left.", "It looked cold, and I left."),
+            ("The shop, um, closes early, and we should hurry.", "The shop closes early, and we should hurry."),
+            ("가격은, 음, 만 원이에요.", "가격은 1만 원이에요."),
+        ] {
+            assert_eq!(refine(said, &[], None, Rules::ALL).text, wanted, "{said}");
+        }
+    }
+
+    #[test]
     fn a_removed_part_can_be_put_back() {
         let text = "음, 내일 제가 제가 갈게요.";
         let edits = refine(text, &[], None, Rules::ALL).edits;
