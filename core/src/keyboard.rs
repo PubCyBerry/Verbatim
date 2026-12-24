@@ -8,19 +8,25 @@ pub mod fixing;
 pub mod leaving;
 pub mod moving;
 pub mod paint;
+mod said;
 pub mod scene;
 #[cfg(test)]
 mod scene_tests;
 pub mod spacing;
 pub mod swap;
+pub mod tidying;
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use self::spacing::{Around, Style};
-use crate::refine;
+use self::{
+    said::Said,
+    spacing::{Around, Style},
+    swap::{Place, Swap},
+};
 use crate::state::{Engine, Segment, SegmentState, State};
+use crate::{polish::hangs, refine, rewrite::check::sentences};
 
 /// 시스템에서 음성 키보드를 쓸 수 있는지 여부.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,7 +284,9 @@ pub struct Typing {
     /// 마지막으로 넣은 구간의 번호.
     last: Option<i32>,
     /// 커서 앞에 이어져 있는, 말해서 넣은 확정된 글.
-    typed: String,
+    typed: Said,
+    /// 확정하기 전에 언어 모델로 다듬을지 여부.
+    tidies: bool,
     composed: String,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
@@ -294,7 +302,52 @@ struct Waiting {
     /// 구간의 번호. 손으로 친 글이면 `None`.
     id: Option<i32>,
     text: String,
-    done: bool,
+    stage: Stage,
+    /// 아직 말하는 중인지 여부.
+    listening: bool,
+    /// 함께 다듬어 이 글에 합친 앞 구간의 번호.
+    merged: Vec<i32>,
+    /// 언어 모델이 다듬었으면 그 전의 글.
+    plain: Option<String>,
+    /// 전사한 언어의 코드.
+    language: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// 말하는 중이거나 전사를 기다리는 글, 손으로 조합하는 글.
+    Open,
+    /// 전사했지만 언어 모델이 다듬을 수 있어 아직 확정하지 않은 글.
+    Heard,
+    /// 확정할 글.
+    Done,
+}
+
+impl Waiting {
+    fn new(id: Option<i32>, text: &str, stage: Stage) -> Self {
+        Self { id, text: text.to_owned(), stage, listening: false, merged: Vec::new(), plain: None, language: None }
+    }
+
+    /// 손으로 친 글. `done`이 아니면 조합하고 있다.
+    fn hand(text: &str, done: bool) -> Self {
+        Self::new(None, text, if done { Stage::Done } else { Stage::Open })
+    }
+
+    fn is_done(&self) -> bool {
+        self.stage == Stage::Done
+    }
+
+    fn is_heard(&self) -> bool {
+        self.stage == Stage::Heard
+    }
+
+    fn covers(&self, id: i32) -> bool {
+        self.id == Some(id) || self.merged.contains(&id)
+    }
+
+    fn shown(&self, plain: bool) -> &str {
+        self.plain.as_deref().filter(|_| plain).unwrap_or(&self.text)
+    }
 }
 
 /// 말한 글의 끝에 모델이 적은 문장 부호. 손으로 친 문장 부호가 이것을 대신한다.
@@ -323,6 +376,47 @@ fn final_stop(text: &str) -> Option<char> {
     (!rest.is_empty() && !rest.ends_with(['.', '。']) && !short).then_some(stop)
 }
 
+/// 앞뒤의 글에 맞춘 글.
+#[derive(Default)]
+struct Fitted {
+    text: String,
+    /// 넣지 않은 끝 마침표.
+    stop: Option<char>,
+    /// 이어서 말하면 그 앞에 넣을 마침표. 문장을 맺지 않고 끊긴 글이면 마침표를 뺐어도 `None`이다.
+    held: Option<char>,
+}
+
+/// 언어 모델에 한 번에 맡길 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundle {
+    pub text: String,
+    /// 마지막 구간의 번호.
+    pub last: i32,
+    /// 마지막 구간을 전사한 언어의 코드.
+    pub language: Option<String>,
+}
+
+/// 마지막 문장과 그 앞의 글로 나눈다. 다듬은 글이면 다듬기 전의 글도 같은 문장으로 끝나야 나눌 수 있다.
+fn halves(whole: &Waiting) -> Option<(Waiting, Waiting)> {
+    let sentence = sentences(&whole.text).last()?;
+    let front = |text: &str| {
+        let front = text.trim_end().strip_suffix(sentence)?;
+        // "3.5"의 점에서 나누지 않는다.
+        let ends = front.ends_with(char::is_whitespace) || front.ends_with(['。', '？', '！']);
+        Some(front.trim_end().to_owned()).filter(|front| ends && !front.is_empty())
+    };
+    let text = front(&whole.text)?;
+    let plain = match &whole.plain {
+        Some(plain) => Some(front(plain)?),
+        None => None,
+    };
+    let mut before = Waiting::new(whole.id, &text, Stage::Heard);
+    before.plain = plain.filter(|plain| *plain != text);
+    let mut after = Waiting::new(whole.id, sentence, Stage::Heard);
+    (after.merged, after.language) = (whole.merged.clone(), whole.language.clone());
+    Some((before, after))
+}
+
 impl Typing {
     /// `around`는 입력란에서 커서의 앞뒤에 있는 글, `first`는 이번 받아쓰기의 첫 구간이 받을 번호다.
     ///
@@ -333,6 +427,13 @@ impl Typing {
         let Field { phrase, lines, style, drops_stop, .. } = field;
         let lines = lines && !phrase;
         Self { around, origin, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
+    }
+
+    /// 확정하기 전에 언어 모델로 다듬을지 정한다. 문장이 아닌 글을 적는 곳에서는 켜도 다듬지 않는다.
+    ///
+    /// 켜면 전사가 끝난 글도 밑줄 친 채로 남으므로, 일을 하나 마칠 때마다 [`tidying::Tidying::follow`]를 불러야 확정된다.
+    pub fn tidy(self, tidies: bool) -> Self {
+        Self { tidies, ..self }
     }
 
     /// 앞의 받아쓰기에서 넣지 않은 끝 마침표를 이어받는다. `held`는 앞의 [`Self::held`]다.
@@ -362,7 +463,7 @@ impl Typing {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
         (self.style, self.drops_stop) = (field.style, field.drops_stop);
         let composed = self.composed.clone();
-        let (typed, origin) = (self.typed.clone(), self.origin);
+        let (typed, origin) = (self.typed.to_string(), self.origin);
         let shown = format!("{typed}{composed}");
         let edits = self.finish_hand();
         match reading {
@@ -406,7 +507,7 @@ impl Typing {
         let whole = before.encode_utf16().count() < BEFORE;
         let same = before == known || !whole && known.ends_with(before);
         let kept = |text: &str| if text.is_empty() { same } else { is_after(before, text, self.origin) };
-        if kept(&format!("{}{}", self.typed, self.composed)) {
+        if kept(&format!("{}{}", &*self.typed, self.composed)) {
             return Some(self.reopen(field, reading, next));
         }
         if !kept(&self.typed) {
@@ -437,6 +538,7 @@ impl Typing {
     /// 다른 일로 듣기 시작했다. 그 구간은 입력란에 넣지 않는다.
     pub fn end(&mut self) {
         self.last = Some(i32::MAX);
+        self.tidies = false;
     }
 
     /// [`Self::end`]를 불렀는지 여부. 그 뒤에 버리는 것은 이 글이 아니다.
@@ -448,7 +550,7 @@ impl Typing {
     pub fn trimmed<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
         let stop = final_stop(text).filter(|_| self.drops_stop && self.around.after.trim().is_empty());
         match stop {
-            Some(stop) => (&text[..text.len() - stop.len_utf8()], Some(stop)),
+            Some(stop) => (&text[..text.len() - stop.len_utf8()], (!hangs(text)).then_some(stop)),
             // 끝의 글이 없어졌으면 그 뒤에 넣지 않은 마침표도 없다.
             None => (text, self.left(text)),
         }
@@ -476,21 +578,37 @@ impl Typing {
         if silent && !self.shows(segment.id) {
             return Vec::new();
         }
-        let waiting = Waiting { id: Some(segment.id), text: text.to_owned(), done: !segment.pending() };
-        match self.waiting.iter_mut().find(|w| w.id == waiting.id) {
-            Some(known) => *known = waiting,
+        let known = self.waiting.iter().position(|w| w.covers(segment.id));
+        if known.is_some_and(|at| self.waiting[at].is_heard()) {
+            // 전사가 끝난 글이다. 단어 타임스탬프와 화자가 붙을 때마다 다시 온다.
+            return Vec::new();
+        }
+        let stage = match segment.pending() {
+            true => Stage::Open,
+            false if self.keeps_for_tidying(known, text) => Stage::Heard,
+            false => Stage::Done,
+        };
+        let mut waiting = Waiting::new(Some(segment.id), text, stage);
+        waiting.listening = segment.state == SegmentState::Listening;
+        waiting.language.clone_from(&segment.language);
+        match known {
+            Some(at) => self.waiting[at] = waiting,
             None => {
                 // 말한 순서대로 둔다. 아직 글이 없는 구간은 손으로 조합하는 글을 끊지 않도록 그 앞에 둔다.
                 let later = self.waiting.iter().position(|w| w.id.is_some_and(|id| id > segment.id));
-                let composing = self.waiting.last().is_some_and(|last| last.id.is_none() && !last.done);
+                let composing = self.waiting.last().is_some_and(|last| last.id.is_none() && !last.is_done());
                 let end = self.waiting.len();
                 let at = later.unwrap_or(if composing && text.is_empty() { end - 1 } else { end });
                 if at == end {
                     // 조합하던 글을 그대로 두면 뒤에 말한 글이 확정되지 못한다.
-                    self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.done = true);
+                    self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.stage = Stage::Done);
                 }
                 self.waiting.insert(at, waiting);
             }
+        }
+        if self.waiting.iter().any(Waiting::is_heard) {
+            // 말이 아니었던 구간이 사이에 남으면 앞뒤의 글을 함께 다듬지 못한다.
+            self.waiting.retain(|w| !(w.is_done() && w.id.is_some() && w.text.is_empty()));
         }
         let edits = self.flush();
         self.part(edits)
@@ -498,7 +616,161 @@ impl Typing {
 
     /// 이 구간의 글을 이미 받아 보여 주고 있는지 여부.
     pub fn shows(&self, id: i32) -> bool {
-        self.waiting.iter().any(|w| w.id == Some(id))
+        self.waiting.iter().any(|w| w.covers(id))
+    }
+
+    /// 방금 전사한 글 `text`를 확정하지 않고 다듬기를 기다릴지 여부. `known`은 이 구간의 자리다.
+    ///
+    /// 뒤에 손으로 친 글이 있으면 사용자가 이미 이어 적은 것이고, 커서 뒤에 같은 줄의 글이 있으면 문장의 일부만 말한 것이다.
+    fn keeps_for_tidying(&self, known: Option<usize>, text: &str) -> bool {
+        let line = self.around.after.split('\n').next().unwrap_or_default();
+        let typed_after = known.is_some_and(|at| self.waiting[at..].iter().any(|w| w.id.is_none()));
+        self.tidies && !self.phrase && !text.is_empty() && line.trim().is_empty() && !typed_after
+    }
+
+    /// 다듬기를 기다리는, 맨 앞부터 이어진 구간의 수.
+    fn heard(&self) -> usize {
+        self.waiting.iter().take_while(|w| w.is_heard()).count()
+    }
+
+    /// 한 번에 다듬을 글. 다듬기를 기다리는 구간을 끝 마침표까지 붙여 이은 것이다. 없으면 `None`이다.
+    pub fn bundle(&self) -> Option<Bundle> {
+        self.bundle_of(self.heard())
+    }
+
+    /// `last`번 구간까지의 묶음. 그 구간이 다듬기를 기다리지 않으면 `None`이다.
+    pub fn bundle_until(&self, last: i32) -> Option<Bundle> {
+        self.waiting[..self.heard()].iter().rposition(|w| w.id == Some(last)).and_then(|at| self.bundle_of(at + 1))
+    }
+
+    fn bundle_of(&self, count: usize) -> Option<Bundle> {
+        let last = self.waiting[..count].last()?;
+        Some(Bundle { text: self.joined(0..count, false), last: last.id?, language: last.language.clone() })
+    }
+
+    /// 앞에 있는 목록을 이어 적고 있는지 여부.
+    pub fn continues_list(&self) -> bool {
+        self.lines && self.around.item.is_some()
+    }
+
+    /// 기다리는 글의 이 범위를 끝 마침표까지 붙여 이은 것.
+    fn joined(&self, range: Range<usize>, plain: bool) -> String {
+        let texts = self.fitted(plain);
+        let held = if range.start == 0 { self.held } else { texts[range.start - 1].held };
+        let stop = texts[range.end - 1].stop;
+        let text: String = texts[range].iter().map(|fitted| fitted.text.as_str()).collect();
+        // 앞의 글에서 넣지 않은 마침표와, 앞의 글과 띄운 것은 이 글이 아니다.
+        let text = held.and_then(|held| text.strip_prefix(held)).unwrap_or(&text).trim();
+        format!("{text}{}", stop.map(String::from).unwrap_or_default())
+    }
+
+    /// 다듬기를 기다리는 글을 `last`번 구간까지 다듬은 글 `text`로 바꾼다. 아직 확정하지 않는다.
+    pub fn replace(&mut self, last: i32, text: &str) -> Vec<Edit> {
+        let at = self.waiting[..self.heard()].iter().rposition(|w| w.id == Some(last));
+        let Some(at) = at.filter(|_| !text.trim().is_empty()) else { return Vec::new() };
+        // 앞의 구간이 그대로면 합치지 않는다. 그래야 그 구간부터 확정할 수 있다.
+        let (mut from, mut rest) = (0, text.trim());
+        while from < at
+            && let Some(next) = rest.strip_prefix(self.waiting[from].text.as_str())
+            && next.starts_with(char::is_whitespace)
+        {
+            (from, rest) = (from + 1, next.trim_start());
+        }
+        let plain = self.joined(from..at + 1, true);
+        let mut whole = Waiting::new(Some(last), rest, Stage::Heard);
+        for w in self.waiting.drain(from..=at) {
+            whole.merged.extend(w.merged);
+            whole.merged.extend(w.id.filter(|id| *id != last));
+            whole.language = w.language;
+        }
+        whole.plain = Some(plain).filter(|plain| *plain != whole.text);
+        self.waiting.insert(from, whole);
+        self.flush()
+    }
+
+    /// 다듬기를 기다리는 글을 보이는 대로 확정한다.
+    pub fn confirm(&mut self) -> Vec<Edit> {
+        self.confirm_first(self.waiting.len())
+    }
+
+    fn confirm_first(&mut self, count: usize) -> Vec<Edit> {
+        let heard = self.waiting.iter_mut().take(count).filter(|w| w.is_heard());
+        if heard.map(|w| w.stage = Stage::Done).count() == 0 {
+            return Vec::new();
+        }
+        let shown = self.composed.clone();
+        let edits = self.flush();
+        let edits = self.part(edits);
+        let texts: Option<String> =
+            edits.iter().map(|edit| if let Edit::Commit(text) = edit { Some(text.as_str()) } else { None }).collect();
+        // 글이 그대로면 밑줄만 없앤다. 글을 다시 넣으면, 앱이 보내고 비운 칸에 보낸 글이 다시 나타날 수 있다.
+        if !edits.is_empty() && texts.is_some_and(|texts| texts == shown) { vec![Edit::Settle] } else { edits }
+    }
+
+    /// 다듬기를 기다리는 글이 `longest`자를 넘으면 마지막 구간만 남기고 확정한다. 그 구간만으로 넘으면 마지막 문장만 남긴다.
+    pub fn shorten(&mut self, longest: usize) -> Vec<Edit> {
+        let is_long = |text: &str| text.chars().count() > longest;
+        let Some(bundle) = self.bundle().filter(|bundle| is_long(&bundle.text)) else { return Vec::new() };
+        let count = self.heard();
+        if is_long(&self.waiting[count - 1].text) {
+            self.keep_last_sentence(bundle.last)
+        } else {
+            self.confirm_first(count - 1)
+        }
+    }
+
+    /// `last`번 구간까지의 묶음에서 마지막 문장만 남기고 확정한다. 이어서 고쳐 말하면 바뀌는 것은 거의 그 문장이다.
+    pub fn keep_last_sentence(&mut self, last: i32) -> Vec<Edit> {
+        let at = self.waiting[..self.heard()].iter().rposition(|w| w.id == Some(last));
+        let Some(at) = at else { return Vec::new() };
+        let Some((front, back)) = halves(&self.waiting[at]) else { return self.confirm_first(at) };
+        let shown = |typing: &Self| typing.fitted(false).into_iter().map(|fitted| fitted.text).collect::<String>();
+        let before = shown(self);
+        let whole = std::mem::replace(&mut self.waiting[at], back);
+        self.waiting.insert(at, front);
+        if shown(self) == before {
+            return self.confirm_first(at + 1);
+        }
+        // 나누면 줄바꿈이나 띄어쓰기가 달라진다.
+        self.waiting.remove(at);
+        self.waiting[at] = whole;
+        self.confirm_first(at)
+    }
+
+    /// 글이 보이지만 전사가 끝나지 않은 구간이 있는지 여부.
+    pub fn is_hearing(&self) -> bool {
+        self.waiting.iter().any(|w| w.id.is_some() && w.stage == Stage::Open && !w.text.is_empty())
+    }
+
+    /// 전사를 기다리지만 아직 글이 없는 구간이 있는지 여부.
+    pub fn is_unheard(&self) -> bool {
+        self.waiting.iter().any(|w| w.id.is_some() && w.stage == Stage::Open && w.text.is_empty())
+    }
+
+    /// 말이 끝난 구간의 번호.
+    fn closed(&self) -> impl Iterator<Item = i32> {
+        self.waiting.iter().filter(|w| !w.listening).filter_map(|w| w.id)
+    }
+
+    /// 앱이 글은 두고 밑줄만 없앴다. 밑줄 친 글을 바꾸는 대신, 그 글을 지우고 넣는다.
+    ///
+    /// 앞서 확정한 글의 알림이 늦게 온 것일 수 있으므로 알림을 받을 때가 아니라 글을 쓰기 직전에 부른다.
+    pub fn loosen(&mut self) {
+        self.loose |= !self.composed.is_empty();
+    }
+
+    /// 언어 모델이 바꾼 글을 다듬기 전의 글로 되돌리는 방법. 바꾼 것이 없으면 `None`이다.
+    ///
+    /// 입력란의 글을 바꾼 뒤에는 `rewrite(&swap.to, self.left(&swap.to))`를 부른다.
+    pub fn untidy(&self) -> Option<Swap> {
+        let changed = self.typed.plain() != &*self.typed && self.waiting.is_empty();
+        changed.then(|| Swap {
+            place: Place::Behind,
+            from: self.typed.to_string(),
+            to: self.typed.plain().to_owned(),
+            end: None,
+            before: None,
+        })
     }
 
     /// 이 구간의 글을 아직 다 넣지 않았는지 여부. 확정한 뒤에도 단어 타임스탬프와 화자가 붙을 때마다 알림이 온다.
@@ -508,7 +780,7 @@ impl Typing {
 
     /// 말소리가 아니어서 구간이 없어졌다.
     pub fn drop(&mut self, id: i32) -> Vec<Edit> {
-        self.waiting.retain(|w| w.id != Some(id));
+        self.waiting.retain(|w| w.id != Some(id) || !w.merged.is_empty());
         let edits = self.flush();
         self.part(edits)
     }
@@ -520,7 +792,8 @@ impl Typing {
 
     /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
     pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
-        let mut edits = Vec::new();
+        // 손을 댔으므로 앞의 글은 더 다듬지 않는다.
+        let mut edits = self.confirm();
         let first = self.waiting.iter().all(|w| w.text.is_empty());
         let mut left_out = String::new();
         // 말한 글은 앞뒤의 공백 없이 오므로 끝의 공백은 뒤의 글과 띄운 것이다. 문장 부호를 넣은 뒤에 다시 띄운다.
@@ -539,9 +812,9 @@ impl Typing {
         if !left_out.is_empty() {
             edits.push(Edit::Remove(left_out));
         }
-        self.waiting.pop_if(|last| last.id.is_none() && !last.done);
+        self.waiting.pop_if(|last| last.id.is_none() && !last.is_done());
         if !text.is_empty() {
-            self.waiting.push(Waiting { id: None, text: text.to_owned(), done });
+            self.waiting.push(Waiting::hand(text, done));
         }
         edits.extend(self.flush());
         self.part(edits)
@@ -554,7 +827,7 @@ impl Typing {
         let Around { before, after, .. } = &self.around;
         if self.waiting.is_empty() && !self.typed.is_empty() && spacing::gap(before, after, self.style) {
             self.around.push(" ");
-            self.typed.push(' ');
+            self.typed.push(" ");
             edits.push(Edit::Commit(" ".to_owned()));
         }
         edits
@@ -563,13 +836,13 @@ impl Typing {
     /// 손으로 조합하고 있는 글을 맡는다. 이 글은 이미 입력란에 밑줄 친 글로 있고, `around`는 그 글을 뺀 앞뒤의 글이다.
     pub fn adopt(&mut self, text: &str, around: impl Into<Around>) {
         self.moved(around);
-        self.waiting.push(Waiting { id: None, text: text.to_owned(), done: false });
+        self.waiting.push(Waiting::hand(text, false));
         text.clone_into(&mut self.composed);
     }
 
     /// 손으로 조합하던 글을 확정한다.
     pub fn finish_hand(&mut self) -> Vec<Edit> {
-        self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.done = true);
+        self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.stage = Stage::Done);
         self.flush()
     }
 
@@ -595,6 +868,8 @@ impl Typing {
     pub fn settle(&mut self) -> Vec<Edit> {
         let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
         self.last = self.last.max(shown);
+        let tidied = self.waiting.iter().any(|w| w.plain.is_some());
+        let plain = tidied.then(|| self.fitted(true).into_iter().map(|fitted| fitted.text).collect::<String>());
         self.waiting.clear();
         self.held = None;
         let text = std::mem::take(&mut self.composed);
@@ -603,8 +878,9 @@ impl Typing {
             return Vec::new();
         }
         self.around.push(&text);
-        self.typed += &text;
-        if loose { Vec::new() } else { vec![Edit::Commit(text)] }
+        self.typed.push_tidied(&text, plain.as_ref().unwrap_or(&text));
+        // 밑줄이 없어진 것으로 잘못 알았을 수 있다. 남아 있으면 다음에 넣는 글이 이 글을 덮는다.
+        if loose { vec![Edit::Settle] } else { vec![Edit::Commit(text)] }
     }
 
     /// [`Edit::Retake`]가 지울 글을 찾지 못했다. 앱이 그 글을 바꿨으므로, 보이고 있던 구간의 결과는 더 넣지 않는다.
@@ -619,10 +895,10 @@ impl Typing {
     /// 말해서 넣은 글 전체를 `text`로 바꿨다. 다음에 말한 글은 그 뒤에 이어진다. `held`는 그 뒤에 넣지 않은 마침표다.
     pub fn rewrite(&mut self, text: &str, held: Option<char>) {
         // 길게 말했으면 앞의 글은 그 끝부분만 남아 있다.
-        let rest = self.around.before.strip_suffix(self.typed.as_str()).unwrap_or_default().len();
+        let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
         self.around.before.truncate(rest);
         self.around.push(text);
-        text.clone_into(&mut self.typed);
+        self.typed.set(text);
         self.earlier.clear();
         self.held = held;
     }
@@ -634,7 +910,7 @@ impl Typing {
             false => Edit::Compose(String::new()),
         };
         let waits = !self.waiting.is_empty();
-        waits.then_some(composed).into_iter().chain([Edit::Remove(self.typed)]).collect()
+        waits.then_some(composed).into_iter().chain([Edit::Remove(self.typed.to_string())]).collect()
     }
 
     /// 입력란에 밑줄을 그어 보여 주는 글.
@@ -677,56 +953,65 @@ impl Typing {
         &self.typed
     }
 
-    /// 앞에서부터 확정된 글을 넣고, 나머지는 아직 바뀔 수 있는 글로 둔다.
-    fn flush(&mut self) -> Vec<Edit> {
-        let shown = self.composed.clone();
-        let earlier = (self.typed.clone(), shown.clone());
-        if self.earlier.front() != Some(&earlier) {
-            self.earlier.truncate(EARLIER - 1);
-            self.earlier.push_front(earlier);
-        }
-        let mut edits = Vec::new();
-        let done = self.waiting.iter().take_while(|w| w.done).count();
+    /// 기다리는 글을 차례로 앞뒤의 글에 맞춘 것. `plain`이면 언어 모델이 다듬기 전의 글이다.
+    fn fitted(&self, plain: bool) -> Vec<Fitted> {
         let mut around = self.around.clone();
         let end = self.waiting.len();
         let mut held = self.held;
-        // 넣을 글과, 그 뒤에 남는 넣지 않은 마침표.
         let mut texts = Vec::new();
         for (i, w) in self.waiting.iter().enumerate() {
-            let text = match w.id {
+            let mut fitted = match w.id {
                 None => {
                     // 손으로 이어 쳤으면 거기에서 문장이 끝난 것이 아니다.
                     held = held.filter(|_| w.text.is_empty());
-                    w.text.clone()
+                    Fitted { text: w.text.clone(), ..Fitted::default() }
                 }
                 Some(_) => {
                     let marked = self.waiting.get(i + 1).is_some_and(|next| next.id.is_none() && is_mark(&next.text));
-                    let text = if marked { w.text.trim_end_matches(STOPS) } else { &w.text };
-                    let last = w.done && i + 1 == end;
+                    let text = if marked { w.shown(plain).trim_end_matches(STOPS) } else { w.shown(plain) };
+                    let last = w.stage != Stage::Open && i + 1 == end;
                     let mut lead = held.map(String::from).unwrap_or_default();
                     // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다.
                     let listed = around.item.filter(|_| self.lines).map(|last| refine::after_item(last, text));
                     if listed.is_some() && !around.before.ends_with('\n') {
                         lead.push('\n');
                     }
-                    let (text, stop) = self.fit(listed.as_deref().unwrap_or(text), &around, &lead, last);
+                    let fitted = self.fit(listed.as_deref().unwrap_or(text), &around, &lead, last);
                     // 넣은 글이 없으면 앞의 마침표를 그대로 기억한다.
-                    held = if text.is_empty() { held } else { stop };
-                    text
+                    held = if fitted.text.is_empty() { held } else { fitted.held };
+                    fitted
                 }
             };
-            around.push(&text);
-            texts.push((text, held));
+            around.push(&fitted.text);
+            fitted.held = held;
+            texts.push(fitted);
         }
-        let rest: String = texts.split_off(done).into_iter().map(|(text, _)| text).collect();
-        for (w, (text, held)) in self.waiting.drain(..done).zip(texts) {
+        texts
+    }
+
+    /// 앞에서부터 확정된 글을 넣고, 나머지는 아직 바뀔 수 있는 글로 둔다.
+    fn flush(&mut self) -> Vec<Edit> {
+        let shown = self.composed.clone();
+        let earlier = (self.typed.to_string(), shown.clone());
+        if self.earlier.front() != Some(&earlier) {
+            self.earlier.truncate(EARLIER - 1);
+            self.earlier.push_front(earlier);
+        }
+        let mut edits = Vec::new();
+        let done = self.waiting.iter().take_while(|w| w.is_done()).count();
+        // 다듬기 전의 글은 다듬은 글이 있을 때만 다르다.
+        let tidied = self.waiting[..done].iter().any(|w| w.plain.is_some());
+        let plains = if tidied { self.fitted(true) } else { Vec::new() };
+        let mut texts = self.fitted(false);
+        let rest: String = texts.split_off(done).into_iter().map(|fitted| fitted.text).collect();
+        for (i, (w, Fitted { text, held, .. })) in self.waiting.drain(..done).zip(texts).enumerate() {
             self.last = w.id.or(self.last);
             self.held = held;
             if let Some(last) = text.chars().last() {
                 self.around.push(&text);
                 self.composed.clear();
                 if w.id.is_some() || is_mark(&text) {
-                    self.typed += &text;
+                    self.typed.push_tidied(&text, plains.get(i).map_or(&text, |plain| &plain.text));
                 } else {
                     self.typed.clear();
                     self.origin = Some(last);
@@ -743,7 +1028,9 @@ impl Typing {
                 edits.iter().map(|edit| if let Edit::Commit(text) | Edit::Compose(text) = edit { text } else { "" });
             // 글이 그대로면 입력란을 건드리지 않는다.
             if whole.collect::<String>() == shown {
-                edits.clear();
+                // 밑줄이 없어진 것으로 잘못 알았을 수 있다. 확정한 글에 남아 있으면 다음에 넣는 글이 그 글을 덮는다.
+                let commits = edits.iter().any(|edit| matches!(edit, Edit::Commit(_)));
+                edits = if commits { vec![Edit::Settle] } else { Vec::new() };
                 self.loose = !self.composed.is_empty();
             } else {
                 edits.insert(0, Edit::Retake(shown));
@@ -753,20 +1040,21 @@ impl Typing {
         edits
     }
 
-    /// 앞뒤의 글에 맞춘 글과, 넣지 않은 끝 마침표. `lead`는 이 글의 앞에 함께 넣을, 앞의 글에서 넣지 않은 마침표와 줄바꿈이다.
+    /// 앞뒤의 글에 맞춘 글. `lead`는 이 글의 앞에 함께 넣을, 앞의 글에서 넣지 않은 마침표와 줄바꿈이다.
     ///
     /// `last`는 뒤에 이어지는 글이 커서 뒤의 글뿐이고 더 바뀌지 않는지 여부다.
-    fn fit(&self, text: &str, around: &Around, lead: &str, last: bool) -> (String, Option<char>) {
+    fn fit(&self, text: &str, around: &Around, lead: &str, last: bool) -> Fitted {
         let text = if self.phrase { text.trim_end_matches(['.', '。']) } else { text };
         let fitted = spacing::fit(text, &format!("{}{lead}", around.before), &around.after, self.style, last);
         if fitted.is_empty() {
-            return (fitted, None);
+            return Fitted::default();
         }
         let mut text = format!("{lead}{fitted}");
         // 뒤에 글이 있으면 글의 마지막 마침표가 아니다.
         let stop = if self.drops_stop && around.after.trim().is_empty() { final_stop(&text) } else { None };
         text.truncate(text.len() - stop.map_or(0, char::len_utf8));
-        (text, stop)
+        let held = stop.filter(|_| !hangs(&text));
+        Fitted { text, stop, held }
     }
 }
 
@@ -822,6 +1110,23 @@ mod tests {
         typing.update(&segment(1, Listening, "아"));
         assert_eq!(typing.drop(1), [compose("")]);
         assert_eq!(typing.update(&segment(2, Done, "네.")), [commit("네.")]);
+    }
+
+    #[test]
+    fn a_broken_off_text_is_continued_without_a_stop() {
+        let say = |texts: &[&str]| {
+            let mut typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
+            for (id, text) in (0..).zip(texts) {
+                typing.update(&segment(id, Done, text));
+            }
+            typing.typed().to_owned()
+        };
+        assert_eq!(say(&["저는 다음 주부터.", "재택근무라서 못 가요."]), "저는 다음 주부터 재택근무라서 못 가요");
+        assert_eq!(say(&["내일 봐요.", "네."]), "내일 봐요. 네");
+        // 말로 고친 글도 같다.
+        let typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
+        assert_eq!(typing.trimmed("저는 다음 주부터."), ("저는 다음 주부터", None));
+        assert_eq!(typing.trimmed("내일 봐요."), ("내일 봐요", Some('.')));
     }
 
     #[test]
