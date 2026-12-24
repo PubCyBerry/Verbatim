@@ -1317,6 +1317,28 @@ fn a_thumb_brushing_the_space_bar_types_a_space() {
 }
 
 #[test]
+fn how_a_swipe_ended_is_told_once() {
+    let mut phone = with_switch(Switch::Both, false, "가");
+    phone.press(Code::Space);
+    assert_eq!(phone.keys.take_swiped(), None);
+    for (path, switched) in [((30.0, 3.0, 100), true), ((-19.0, 2.0, 100), false)] {
+        swipe(&mut phone, &[path]);
+        let swiped = phone.keys.take_swiped().unwrap();
+        assert!((swiped.dx - path.0).abs() < 0.1 && (swiped.dy - path.1).abs() < 0.1, "{swiped:?}");
+        assert_eq!((swiped.ms, swiped.switched, swiped.rolled), (path.2, switched, false));
+        assert_eq!(phone.keys.take_swiped(), None);
+    }
+    // 떼기 전에 다음 키를 눌렀으면 멀리 밀었어도 바뀌지 않는다.
+    let ((x, y), now) = (phone.point(Code::Space), phone.now);
+    phone.down(0, Code::Space);
+    phone.run(|keys| keys.drag(0, x + 30.0 / 360.0, y, now + 60));
+    phone.now += 80;
+    phone.down(1, Code::Char('.'));
+    let swiped = phone.keys.take_swiped().unwrap();
+    assert_eq!((swiped.ms, swiped.switched, swiped.rolled), (80, false, true));
+}
+
+#[test]
 fn a_swipe_ends_the_syllable_like_the_language_key() {
     let mut by_key = with_switch(Switch::Both, false, "");
     let mut by_swipe = with_switch(Switch::Swipe, false, "");

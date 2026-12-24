@@ -145,8 +145,23 @@ struct Touch {
 pub struct Swipe {
     /// 누른 자리에서 옆으로 민 거리(dp).
     pub dx: f32,
+    dy: f32,
     /// 지금 떼면 언어가 바뀌는지 여부.
     pub ready: bool,
+}
+
+/// 띄어쓰기를 옆으로 밀고 끝낸 것. 미는 거리의 기준이 맞는지 볼 때 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swiped {
+    /// 누른 자리에서 끝난 자리까지의 거리(dp).
+    pub dx: f32,
+    pub dy: f32,
+    /// 누르고 있던 시간(ms).
+    pub ms: u64,
+    /// 언어가 바뀌었는지 여부. 아니면 띄어쓰기를 적었다.
+    pub switched: bool,
+    /// 떼기 전에 다음 키를 눌렀는지 여부.
+    pub rolled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -226,6 +241,7 @@ pub struct Keys {
     /// 마지막에 누른 글쇠. 다음 글자를 적으면 배우고, 지우면 버린다.
     sample: Option<Sample>,
     just: Just,
+    swiped: Option<Swiped>,
     /// 커서 앞의 낱말을 처음부터 이 키보드로 적었는지 여부.
     fresh: bool,
     typed: String,
@@ -254,6 +270,7 @@ impl Keys {
             suggestions: Vec::with_capacity(words::SHOWN),
             sample: None,
             just: Just::default(),
+            swiped: None,
             fresh: false,
             typed: String::with_capacity(1024),
         };
@@ -378,6 +395,7 @@ impl Keys {
                 Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } | Press::Swipe(_) => {}
                 _ => continue,
             }
+            self.end_swipe(i, true, self.now);
             self.fire(i, self.now);
         }
     }
@@ -406,7 +424,7 @@ impl Keys {
                 let enough = if quick { SWIPE_QUICK } else { SWIPE } - if was { SWIPE_BACK } else { 0.0 };
                 // 비스듬히 스친 것은 민 것이 아니다.
                 let ready = dx.abs() >= enough && dx.abs() >= 2.0 * dy.abs();
-                self.touches[i].state = Press::Swipe(Swipe { dx, ready });
+                self.touches[i].state = Press::Swipe(Swipe { dx, dy, ready });
             }
             Press::Tap { .. } if self.gestures.slide && level && (types || touch.key.code == Code::Space) => {
                 if dx.abs() > if types { STEER_LETTER } else { STEER } {
@@ -484,6 +502,7 @@ impl Keys {
         {
             self.touches[i].state = Press::Tap { hold: None };
         }
+        self.end_swipe(i, false, now);
         match self.touches[i].state {
             Press::Swipe(Swipe { ready: true, .. }) => {
                 self.touches[i].state = Press::Done;
@@ -746,6 +765,20 @@ impl Keys {
     /// 띄어쓰기를 옆으로 밀면 언어가 바뀌는지 여부. 숫자판과 음성 판처럼 글자가 없는 판에서는 바뀌지 않는다.
     pub fn swipes(&self) -> bool {
         self.gestures.switch.swipes() && matches!(self.board.layer, Layer::Letters(_) | Layer::Symbols | Layer::More)
+    }
+
+    /// 띄어쓰기를 옆으로 밀던 손가락이면 어떻게 끝났는지 적어 둔다. `rolled`면 떼기 전에 다음 키를 눌렀다.
+    fn end_swipe(&mut self, i: usize, rolled: bool, now: u64) {
+        let touch = self.touches[i];
+        if let Press::Swipe(Swipe { dx, dy, ready }) = touch.state {
+            let ms = now.saturating_sub(touch.since);
+            self.swiped = Some(Swiped { dx, dy, ms, switched: ready && !rolled, rolled });
+        }
+    }
+
+    /// 마지막으로 물은 뒤에 띄어쓰기를 옆으로 밀고 끝낸 것.
+    pub fn take_swiped(&mut self) -> Option<Swiped> {
+        self.swiped.take()
     }
 
     /// 띄어쓰기를 옆으로 밀고 있으면 민 거리와, 떼면 바뀌는지 여부.
