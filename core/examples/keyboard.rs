@@ -8,7 +8,7 @@ use verbatim_core::{
     ipc::Level,
     keyboard::{
         Face,
-        card::Card,
+        card::{Card, Told},
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
         scene::{Caption, Enter, Scene, Shape, Target},
     },
@@ -160,6 +160,20 @@ impl Show {
             scene.set_tidied(true, 0);
         });
         self.add("자판에서 되돌리기, 붙여넣기 없음", 0x1, false, late, |scene| scene.set_tidied(true, 0));
+        for (name, dropped, now) in [
+            ("짧은 말", "은행에 가", "우체국에 가 줘."),
+            ("가운데가 달라진 말", "회의는 오늘 합시다", "회의는 내일 합시다."),
+            ("긴 말", "우리 내일 저녁 3시에 만나자", "우리 내일 저녁 5시에 만나자"),
+        ] {
+            for copied in [false, true] {
+                self.add(&format!("뺐다고 알림, {name}, 붙여넣기 {copied}"), 0x1, false, late, |scene| {
+                    scene.set_number_row(true);
+                    scene.set_copied(copied);
+                    scene.set_tidied(true, 0);
+                    scene.set_tidied_note(Some(Told::new(dropped, now)));
+                });
+            }
+        }
         self.add("정리하는 중, 자동 감지", 0x1, true, late, |scene| {
             scene.set_speech("자동 감지");
             arrange(scene);

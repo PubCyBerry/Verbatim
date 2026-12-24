@@ -2,7 +2,13 @@
 
 use std::ops::Range;
 
-use crate::rewrite::{Change, Part};
+use crate::{
+    refine::words::fit_josa,
+    rewrite::{Change, Part, diff},
+};
+
+/// 알림에 다 적는, 뺀 말의 폭. 한글은 2, 로마자와 숫자는 1이다. 더 길면 가운데를 줄인다.
+const TOLD: usize = 64;
 
 /// 보여 줄 글과 바뀐 곳.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,9 +39,84 @@ pub struct Piece {
 
 pub type Line = Vec<Piece>;
 
+const TELLS: &str = "뺐습니다";
+
+/// 뺀 말의 뒤에 붙는 조사.
+fn josa(dropped: &str) -> String {
+    fit_josa(dropped.trim_end_matches(['?', '!']), "을").unwrap_or("을(를)".to_owned())
+}
+
+/// 저절로 다듬으며 뺀 말을 좁은 곳에 알리는 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    words: Vec<String>,
+    josa: String,
+    /// 남은 글에 없는 낱말의 처음부터 끝까지. 줄일 때 남긴다.
+    key: Range<usize>,
+}
+
+impl Told {
+    /// `dropped`는 뺀 말이고 `now`는 남은 글이다.
+    pub fn new(dropped: &str, now: &str) -> Self {
+        let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+        let kept: Vec<String> = now.split_whitespace().map(bare).collect();
+        let words: Vec<String> = dropped.split_whitespace().map(str::to_owned).collect();
+        let differs = |word: &String| !kept.contains(&bare(word));
+        let start = words.iter().position(differs).unwrap_or(0);
+        let end = words.iter().rposition(differs).map_or(words.len().min(1), |last| last + 1);
+        Self { words, josa: josa(dropped), key: start..end }
+    }
+
+    /// 줄이지 않은 글. 화면 낭독기가 읽는다.
+    pub fn text(&self) -> String {
+        format!("{} {TELLS}", self.part(0..self.words.len()))
+    }
+
+    fn part(&self, range: Range<usize>) -> String {
+        let before = if range.start > 0 { "… " } else { "" };
+        let after = if range.end < self.words.len() { " …" } else { "" };
+        format!("\"{before}{}{after}\"{}", self.words[range].join(" "), self.josa)
+    }
+
+    /// 남은 글과 다른 낱말을 자르지 않고 첫 줄에 적을 수 있는지 여부.
+    pub fn keeps(&self, fits: &mut dyn FnMut(&str) -> bool) -> bool {
+        self.words.get(self.key.start).is_none_or(|word| self.lines(fits).0.contains(word.as_str()))
+    }
+
+    /// 두 줄로 나눈 글. 첫 줄이 `fits`에 맞을 때까지 앞에서부터, 다음에는 뒤에서부터 줄이고, 남은 글과 다른 낱말은 마지막에 줄인다.
+    pub fn lines(&self, fits: &mut dyn FnMut(&str) -> bool) -> (String, &'static str) {
+        let (key, count) = (self.key.clone(), self.words.len());
+        let fronts = (0..=key.start).map(|start| start..count);
+        let backs = (key.start + 1..count).rev().map(|end| key.start..end);
+        if let Some(part) = fronts.chain(backs).map(|range| self.part(range)).find(|part| fits(part)) {
+            return (part, TELLS);
+        }
+        // 낱말 하나와 줄임표 둘이 들어가지 않으면 줄임표 하나만 두고, 그래도 길면 그 낱말의 앞부분만 남긴다.
+        let word: Vec<char> = self.words.get(key.start).map(|word| word.chars().collect()).unwrap_or_default();
+        let cut = |kept: usize| format!("\"{}…\"{}", word[..kept].iter().collect::<String>(), self.josa);
+        let kept = (1..=word.len()).rev().find(|&kept| fits(&cut(kept))).unwrap_or(word.len().min(1));
+        (cut(kept), TELLS)
+    }
+}
+
 impl Card {
     pub fn new(change: &Change) -> Self {
         Self { text: change.text.clone(), parts: change.parts.clone(), note: None }
+    }
+
+    /// 저절로 `was`를 `now`로 다듬으며 `dropped`를 뺐다고 알리는 카드.
+    pub fn dropped(was: &str, now: &str, dropped: &str) -> Self {
+        let note = format!("\"{}\"{} {TELLS}", shortened(dropped), josa(dropped));
+        let (was, now) = (was.trim(), now.trim());
+        let mut change = whole(was, now, dropped).unwrap_or_else(|| diff(was, now.to_owned()));
+        // 글의 끝에서 뺀 말은 그 앞의 공백도 함께 빠졌다. 공백이 없으면 남은 글에 붙어 보인다.
+        if let Some(last) = change.parts.last_mut().filter(|last| last.now.is_empty() && last.now.start == now.len())
+            && !now.is_empty()
+            && !last.was.starts_with(char::is_whitespace)
+        {
+            last.was.insert(0, ' ');
+        }
+        Self::new(&change).with_note(Some(note))
     }
 
     pub fn with_note(self, note: Option<String>) -> Self {
@@ -152,6 +233,79 @@ pub fn window(lines: &[Line], count: usize) -> Range<usize> {
     start..(start + count).min(lines.len())
 }
 
+/// `was`에서 알림에 적은 `dropped`나 이어진 문장들을 통째로 뺀 것으로 본 바뀐 곳. 둘 다 없으면 `None`이다.
+///
+/// [`diff`]는 앞뒤가 같은 글에서 "3시에 만나자. 우리 내일 저녁"처럼 두 문장에 걸친 자리를 고르기도 한다. 알림에 적은 말과 줄을 그은 곳이
+/// 같아야 읽기 쉽다.
+fn whole(was: &str, now: &str, dropped: &str) -> Option<Change> {
+    let ends = was.match_indices([' ', '\n']).map(|(at, _)| at + 1);
+    let mut starts: Vec<usize> =
+        ends.filter(|&at| was[..at].trim_end().ends_with(['.', '?', '!', '。'])).chain([0, was.len()]).collect();
+    starts.sort_unstable();
+    let runs = starts.iter().enumerate().flat_map(|(n, &from)| starts[n + 1..].iter().map(move |&to| from..to));
+    // 문장 부호 없이 말했으면 알림에 적은 말의 자리를 쓴다.
+    let told = was.match_indices(dropped).map(|(at, _)| {
+        let end = at + dropped.len();
+        let after = was[end..].trim_start_matches(['.', '?', '!', '。', ',']).trim_start();
+        at..was.len() - after.len()
+    });
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let kept = letters(now);
+    // 앞 문장의 동사를 이어 쓴 답은 뺀 것 말고도 다르다. "지훈이한테 열쇠 맡겨. … 수빈이한테 맡겨."를 "수빈이한테 열쇠 맡겨."로
+    // 적으면 "열쇠"는 새 말이다.
+    let tries = told.clone().chain(runs).map(|gone| (gone, true)).chain(told.map(|gone| (gone, false)));
+    tries.into_iter().find_map(|(gone, exact)| {
+        let rest = [&was[..gone.start], &was[gone.end..]].concat();
+        if gone.is_empty() || exact && letters(&rest) != kept {
+            return None;
+        }
+        let mut change = diff(rest.trim_end(), now.to_owned());
+        // 뺀 자리의 앞에서 바뀐 문장 부호만큼 밀린다.
+        let (mut at, mut before, mut old, mut new) = (gone.start, 0, 0, 0);
+        for part in &change.parts {
+            let start = old + part.now.start - new;
+            let end = start + part.was.len();
+            if end > gone.start {
+                if start < gone.start {
+                    return None;
+                }
+                break;
+            }
+            (old, new, before) = (end, part.now.end, before + 1);
+            at = part.now.end + gone.start - end;
+        }
+        let at = at.min(change.text.len());
+        change.parts.insert(before, Part { was: was[gone].to_owned(), now: at..at });
+        Some(change)
+    })
+}
+
+/// 길면 문장마다 가운데를 줄인 글. 뺀 까닭이 뒤의 문장에 있을 수 있으므로 글을 통째로 줄이지 않는다.
+fn shortened(text: &str) -> String {
+    if breadth(text) <= TOLD {
+        return text.to_owned();
+    }
+    let sentences: Vec<&str> = text.split(". ").collect();
+    let room = (TOLD / sentences.len()).max(16);
+    sentences.iter().map(|sentence| cut(sentence, room)).collect::<Vec<_>>().join(". ")
+}
+
+fn breadth(text: &str) -> usize {
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// 폭이 `room`보다 넓으면 가운데를 줄인 글.
+fn cut(text: &str, room: usize) -> String {
+    if breadth(text) <= room {
+        return text.to_owned();
+    }
+    let fits = |part: &&str| breadth(part) <= room / 2;
+    let ends = || text.char_indices().map(|(at, _)| at);
+    let head = ends().rev().map(|at| &text[..at]).find(fits).unwrap_or_default();
+    let tail = ends().map(|at| &text[at..]).find(fits).unwrap_or_default();
+    format!("{} … {}", head.trim_end(), tail.trim_start())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +327,120 @@ mod tests {
             Ink::Gone => format!("({})", piece.text),
         };
         lines.iter().map(|line| line.iter().map(piece).collect::<String>().trim_end().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_long_dropped_part_keeps_what_differs() {
+        let cut = |dropped: &str, now: &str, room: usize| {
+            let (said, tells) = Told::new(dropped, now).lines(&mut |text: &str| text.chars().count() <= room);
+            assert_eq!(tells, "뺐습니다");
+            said
+        };
+        let (three, five) = ("우리 내일 저녁 3시에 만나자", "우리 내일 저녁 5시에 만나자");
+        for (dropped, now, room, expected) in [
+            (three, five, 30, "\"우리 내일 저녁 3시에 만나자\"를"),
+            // 앞에서부터 줄이고, 그래도 길면 뒤를 줄인다.
+            (three, five, 15, "\"… 저녁 3시에 만나자\"를"),
+            (three, five, 12, "\"… 3시에 만나자\"를"),
+            ("회의는 오늘 합시다", "회의는 내일 합시다", 6, "\"오늘…\"를"),
+            (three, five, 10, "\"… 3시에 …\"를"),
+            ("은행에 가서 통장을 만들고 와", "우체국에 가서 통장을 만들고 와.", 16, "\"은행에 가서 통장을 …\"를"),
+            // 다른 낱말이 여럿이면 앞의 것이 먼저다.
+            ("월요일 아침 9시에 전화해", "화요일 아침 10시에 전화해", 9, "\"월요일 …\"를"),
+            // 문장 부호만 다른 것은 같은 낱말이다.
+            ("내일 봐. 3시에", "내일, 봐 5시에", 9, "\"… 3시에\"를"),
+            // 다른 낱말이 없으면 앞을 남긴다.
+            ("네 네 그래요 그래요", "네 그래요", 9, "\"네 네 …\"를"),
+            ("아이스아메리카노 한 잔", "라떼 한 잔", 8, "\"아이스아…\"을"),
+            ("은행에 가", "우체국에 가", 1, "\"은…\"를"),
+        ] {
+            assert_eq!(cut(dropped, now, room), expected, "{room}");
+        }
+        // 다른 낱말이 온전히 남는지 여부. 그리는 쪽이 글자의 크기를 정할 때 본다.
+        for (room, kept) in [(5, false), (6, true), (30, true)] {
+            let told = Told::new("회의는 오늘 합시다", "회의는 내일 합시다");
+            assert_eq!(told.keeps(&mut |text: &str| text.chars().count() <= room), kept, "{room}");
+        }
+        // 뺀 말이 없어도 멈추지 않는다.
+        assert!(cut("", "우체국에 가", 1).starts_with("\"…"));
+    }
+
+    #[test]
+    fn a_card_tells_what_was_dropped() {
+        let card = Card::dropped(" 은행에 가. 우체국에 가 줘.", " 우체국에 가 줘.", "은행에 가");
+        assert_eq!(card.note.as_deref(), Some("\"은행에 가\"를 뺐습니다"));
+        assert_eq!(card.text, "우체국에 가 줘.");
+        let long = "토요일 2시에 우리 집 앞 놀이터에서 볼까요. 그날 할머니 댁에 다 같이 모여서 저녁 먹는 날이네";
+        let note = Card::dropped(long, "일요일에 보자.", long).note.unwrap();
+        assert!(
+            note.starts_with("\"토요일 2시")
+                && note.contains(". 그날 할")
+                && note.contains(" … ")
+                && note.ends_with("날이네\"를 뺐습니다"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_text_dropped_at_the_end_stands_apart() {
+        let shown = |was: &str, now: &str, dropped: &str| {
+            let lines = Card::dropped(was, now, dropped).lines(1000.0, &mut |text| text.chars().count() as f32);
+            lines.iter().flatten().map(|piece| piece.text.as_str()).collect::<String>()
+        };
+        assert_eq!(shown("내일 봐. 아니다 됐어.", "내일 봐.", "아니다 됐어"), "내일 봐. 아니다 됐어.");
+        assert_eq!(shown("우유 사 와. 빵도 사. 아니다 됐어.", "- 우유\n- 빵", "아니다 됐어").matches("빵 ").count(), 1);
+        // 앞과 가운데에서 뺀 것은 그대로다.
+        assert_eq!(shown("음 내일 봐.", "내일 봐.", "음"), "음 내일 봐.");
+        assert_eq!(shown("내일 음 봐.", "내일 봐.", "음"), "내일 음 봐.");
+    }
+
+    #[test]
+    fn a_dropped_sentence_is_struck_where_it_is_told() {
+        let gone = |was: &str, now: &str, dropped: &str| {
+            let card = Card::dropped(was, now, dropped);
+            // 바뀐 곳을 앞의 말로 바꾸면 말한 글이다.
+            let mut text = card.text.clone();
+            for part in card.parts.iter().rev() {
+                text.replace_range(part.now.clone(), &part.was);
+            }
+            assert_eq!(text.trim(), was.trim());
+            card.parts
+                .iter()
+                .filter(|part| part.now.is_empty())
+                .map(|part| part.was.trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = ("우리 내일 저녁 3시에 만나자.", "우리 내일 저녁 5시에 만나자.");
+        assert_eq!(gone(&format!("{first} {second}"), second, "우리 내일 저녁 3시에 만나자"), [first]);
+        // 까닭과 신호까지 함께 뺀 것, 앞에 남은 문장이 있는 것, 끝에 마침표를 더한 것
+        let why = "내일 3시에 보자. 잠깐만 내일은 바쁘네.";
+        assert_eq!(
+            gone(&format!("{why} 내일 5시에 보자."), "내일 5시에 보자.", "내일 3시에 보자. 내일은 바쁘네"),
+            [why]
+        );
+        assert_eq!(
+            gone("안녕. 은행에 가 줘. 우체국에 가 줘", "안녕. 우체국에 가 줘.", "은행에 가 줘"),
+            ["은행에 가 줘."]
+        );
+        assert_eq!(gone("은행에 가 줘 우체국에 가 줘", "우체국에 가 줘.", "은행에 가 줘"), ["은행에 가 줘"]);
+        assert_eq!(
+            gone(
+                "지훈이한테 열쇠 맡겨. 지훈이는 늦게 오네. 수빈이한테 맡겨.",
+                "수빈이한테 열쇠 맡겨.",
+                "지훈이한테 열쇠 맡겨. 지훈이는 늦게 오네"
+            ),
+            ["지훈이한테 열쇠 맡겨. 지훈이는 늦게 오네."]
+        );
+        // 문장의 일부만 뺀 것은 가장 짧은 차이다.
+        assert_eq!(gone("김밥 두 줄 사 와. 세 줄 사 와.", "김밥 세 줄 사 와.", "두 줄 사 와").concat(), "두 줄 사 와.");
+    }
+
+    #[test]
+    fn a_dropped_text_of_two_short_sentences_is_told_whole() {
+        for text in ["화요일에 회의해요. 화요일에는 보고가 있어요", "Water the front garden. The front dries out fast"]
+        {
+            assert!(Card::dropped(text, "", text).note.unwrap().contains(text), "{text}");
+        }
     }
 
     #[test]

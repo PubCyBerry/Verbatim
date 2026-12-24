@@ -23,7 +23,8 @@ use crate::{
     refine::{Rules, refine},
     rewrite::check::{distance, jamo},
 };
-pub use facts::accept;
+pub(crate) use facts::same_letters;
+pub use facts::{Unsure, accept, unsure};
 pub use mend::mend;
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};

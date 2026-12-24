@@ -396,3 +396,30 @@ fn tidying_tells_what_it_needs() {
     let row = rig.named(TITLE);
     assert_eq!((row.node.on, row.node.enabled, row.clicks), (Some(false), false, false));
 }
+
+#[test]
+fn doubtful_answers_are_chosen_only_while_tidying() {
+    const TITLE: &str = "확실하지 않아도 고치고 알리기";
+    let shape = Shape { height: 3_000.0, ..SHAPE };
+    let row = |state: &State| {
+        let rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
+        let row = rig.named(TITLE);
+        (row.node.on, row.node.enabled, row.clicks)
+    };
+    let dim = (Some(false), false, false);
+    // 언어 모델이 없다.
+    let mut state = full();
+    assert_eq!(row(&state), dim);
+
+    state.model_mut(verbatim_core::catalog::Model::tidier()).file.installed = true;
+    assert_eq!(row(&state), (Some(true), true, true));
+    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
+    let key = rig.named(TITLE).key;
+    assert!(rig.screen.perform(key, Gesture::Click, rig.now));
+    assert_eq!(rig.screen.take_orders()[1], Order::Ask(Command::Change(Change::Doubtful(false))));
+
+    state.settings.tidy = false;
+    assert_eq!(row(&state), dim);
+    (state.settings.tidy, state.settings.clean) = (true, false);
+    assert_eq!(row(&state), dim);
+}

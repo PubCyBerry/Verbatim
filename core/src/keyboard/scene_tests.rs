@@ -2,7 +2,7 @@
 
 use super::{
     Face,
-    card::Card,
+    card::{Card, Told},
     draw::two_lines,
     fixing::Miss,
     paint::Rect,
@@ -1406,6 +1406,62 @@ fn a_tidied_text_is_reverted_on_the_letter_board() {
     scene.set_tidied(true, 0);
     scene.set_fixable(true, true);
     assert!(find(&scene, Target::Undo, 1000).is_none() && find(&scene, Target::Fix, 1000).is_some());
+}
+
+#[test]
+fn a_dropped_part_is_told_beside_the_revert_button_on_the_letter_board() {
+    let find = |scene: &Scene, target| scene.nodes(1000).into_iter().find(|node| node.target == target);
+    let note = Told::new("우리 내일 저녁 3시에 만나자", "우리 내일 저녁 5시에 만나자");
+    for (width, font) in
+        [(320.0, 1.0), (320.0, 1.3), (360.0, 1.0), (360.0, 1.3), (412.0, 1.0), (412.0, 1.3), (780.0, 1.0)]
+    {
+        for copied in [false, true] {
+            let mut scene = open(TEXT, false);
+            scene.resize(Shape { width, font, ..SHAPE });
+            scene.set_copied(copied);
+            // 되돌릴 수 없으면 알리지 않는다.
+            scene.set_tidied_note(Some(note.clone()));
+            assert_eq!(find(&scene, Target::Card), None);
+            scene.set_tidied(true, 0);
+            scene.set_tidied_note(Some(note.clone()));
+            let told = find(&scene, Target::Card).expect("it is told");
+            assert!(
+                told.label == "\"우리 내일 저녁 3시에 만나자\"를 뺐습니다" && told.rect.w >= 48.0 * font.min(1.2),
+                "{width} {font} {copied} {told:?}"
+            );
+            assert!(find(&scene, Target::Undo).is_some() && find(&scene, Target::Mic).is_some());
+            // 폰의 가장 흔한 폭에서는 붙여넣기도 그림으로 남는다.
+            assert_eq!(find(&scene, Target::Paste).is_some(), copied && width >= 360.0 * font.min(1.1));
+            let mut row = scene.nodes(1000);
+            row.retain(|node| node.rect.y < 44.0 && !node.types);
+            row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+            for pair in row.windows(2) {
+                assert!(pair[0].rect.x + pair[0].rect.w <= pair[1].rect.x + 0.1, "{width} {font} {copied} {pair:?}");
+            }
+            // 글을 눌러도 아무 일도 하지 않는다.
+            let (x, y) = told.rect.center();
+            scene.down(0, x, y, 1000);
+            scene.up(0, x, y, 1030);
+            assert!(!scene.take_orders().iter().any(|order| !matches!(order, Order::Tap(_))));
+            // 되돌리기와 함께 없어지고, 다시 다듬어도 앞의 글이 나오지 않는다.
+            let mut heard = open(TEXT, false);
+            heard.set_tidied(true, 0);
+            heard.set_tidied_note(Some(note.clone()));
+            heard.set_face(LISTENING, 1000);
+            heard.set_face(Face::Ready, 2000);
+            scene.set_tidied(false, 2000);
+            for mut scene in [scene, heard] {
+                scene.tick(4000);
+                scene.set_tidied(true, 4000);
+                assert_eq!(find(&scene, Target::Card), None);
+            }
+        }
+    }
+    // 음성 판에서는 카드로 알린다.
+    let mut scene = open(TEXT, true);
+    scene.set_tidied(true, 0);
+    scene.set_tidied_note(Some(note.clone()));
+    assert_eq!(find(&scene, Target::Card), None);
 }
 
 #[test]

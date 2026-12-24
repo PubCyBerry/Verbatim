@@ -2,7 +2,7 @@
 //!
 //! 모두 돌리려면 `cargo test --package verbatim-core field_tests::review -- --include-ignored`를 쓴다.
 
-use super::*;
+use super::{super::card::Card, *};
 
 const LIST: &str = "할 일\n- 보고서\n- 장 보기";
 const LONG: &str = "내일은 빨래 청소 설거지.";
@@ -159,6 +159,41 @@ fn nothing_else_differs_in_paragraphs() {
     let bare = |text: &str| text.replace('.', "").replace("\n\n", "\n").trim_end().to_owned();
     let wrong = differs(|plain, web| bare(plain) == bare(web));
     assert!(wrong.is_empty(), "{} orders\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 카드에 그은 줄. 바뀐 곳을 앞의 말로 되돌리면 말한 글이어야 한다. 이모지와 줄바꿈을 섞는다.
+#[test]
+fn a_card_with_emoji_and_lines_can_be_read_back() {
+    let words = ["내일", "세 시에", "보자.", "🙂", "👨‍👩‍👧", "아니", "네 시에", "\n", "- 우유", "가자", "é", "봐?", "네."];
+    let mut dice = Dice(7);
+    let mut wrong = Vec::new();
+    for _ in 0..200_000 {
+        let mut pick = |count: u32| -> Vec<&str> {
+            (0..=dice.pick(count)).map(|_| words[dice.pick(words.len() as u32) as usize]).collect()
+        };
+        let (head, gone, tail) = (pick(3).join(" "), pick(4).join(" "), pick(4).join(" "));
+        let was = format!("{head} {gone} {tail}");
+        for now in [format!("{head} {tail}"), tail.clone(), format!("{tail}."), head.clone()] {
+            let dropped = gone.trim().trim_end_matches(['.', '?']).to_owned();
+            if dropped.is_empty() || now.trim().is_empty() {
+                continue;
+            }
+            let read = std::panic::catch_unwind(|| {
+                let card = Card::dropped(&was, &now, &dropped);
+                let mut text = card.text.clone();
+                for part in card.parts.iter().rev() {
+                    text.replace_range(part.now.clone(), &part.was);
+                }
+                (text, card.text)
+            });
+            let bare = |text: &str| text.split_whitespace().collect::<String>();
+            let fine = matches!(&read, Ok((text, shown)) if bare(text) == bare(&was) && bare(shown) == bare(&now));
+            if !fine && wrong.len() < 6 {
+                wrong.push(format!("{was:?} => {now:?}, {dropped:?}: {read:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// 목록의 뒤에서 길게 말하며 아무 순서로 섞는다. 까닭과 앱마다 횟수와 가장 짧은 순서를 센다.

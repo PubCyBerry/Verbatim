@@ -34,6 +34,7 @@ const TIDY: u64 = 14;
 const SCREENSHOTS: u64 = 15;
 const CAPITALS: u64 = 16;
 const DOUBLE_SPACE: u64 = 17;
+const DOUBTFUL: u64 = 18;
 
 #[derive(Default)]
 pub struct Settings {
@@ -77,6 +78,7 @@ impl Page for Settings {
                     .switch(settings.double_space),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
                 tidy_row(state),
+                doubtful_row(state),
                 Row::new(DROP_STOP, "끝 마침표 빼기")
                     .detail("말한 글의 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
@@ -108,6 +110,7 @@ impl Page for Settings {
             CAPITALS => (settings.capitals, Change::Capitals),
             DOUBLE_SPACE => (settings.double_space, Change::DoubleSpace),
             TIDY => (settings.tidy, Change::Tidy),
+            DOUBTFUL => (settings.doubtful, Change::Doubtful),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
             SCREENSHOTS if !data.state.sees_images => return flip(true, Command::AllowImages),
             SCREENSHOTS => (settings.screenshots, Change::Screenshots),
@@ -125,6 +128,12 @@ fn tidy_row(state: &State) -> Row {
         Some(need @ TidyNeed::Clean) => row.detail(need.note()).switch(false).disabled(),
         Some(need) => row.detail(need.note()).opens(Act::Open(PageName::Models)),
     }
+}
+
+/// 확실하지 않아도 고치고 알리기. 저절로 다듬지 않으면 꺼진 모양으로 흐려진다.
+fn doubtful_row(state: &State) -> Row {
+    let row = Row::new(DOUBTFUL, "확실하지 않아도 고치고 알리기");
+    if state.tidies() { row.switch(state.settings.doubtful) } else { row.switch(false).disabled() }
 }
 
 #[cfg(test)]

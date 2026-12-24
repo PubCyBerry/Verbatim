@@ -19,6 +19,7 @@ mod spare;
 pub(super) mod stem;
 mod tok;
 mod turn;
+mod unsure;
 mod why;
 
 use super::{Fault, marks::same_signs, scope};
@@ -26,6 +27,8 @@ use align::{judge, view};
 use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
+
+pub use unsure::{Unsure, same_letters, unsure};
 
 /// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
 ///

@@ -388,7 +388,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Word, letters, subsets};
-    use crate::polish::accept;
+    use crate::polish::{accept, unsure};
 
     fn word(raw: &str) -> Word<'_> {
         Word { raw, letters: letters(raw) }
@@ -588,7 +588,7 @@ mod tests {
                 "그래요.".to_owned(),
             ] {
                 let start = Instant::now();
-                let _ = accept(&said, &answer, true);
+                let _ = (accept(&said, &answer, true), unsure(&said, &answer, true));
                 assert!(start.elapsed() < most, "{unit}: {:?}, {answer}", start.elapsed());
             }
         }
