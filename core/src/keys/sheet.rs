@@ -157,6 +157,14 @@ impl Sheet {
         }
     }
 
+    /// 다른 곳에서 커서 바로 앞의 확정된 글 `from`을 `to`로 바꿨다.
+    pub fn rewritten(&mut self, from: &str, to: &str) {
+        let kept = self.before.strip_suffix(from).map_or(0, str::len);
+        self.before.truncate(kept);
+        self.push(to);
+        self.reach(units(to) as i32 - units(from) as i32);
+    }
+
     /// 조합 중인 글을 확정한다.
     pub fn finish(&mut self) {
         let text = std::mem::take(&mut self.composer).text();

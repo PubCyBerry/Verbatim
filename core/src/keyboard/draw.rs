@@ -151,16 +151,31 @@ impl Scene {
             } else if self.speech_shown() {
                 self.draw_speech(canvas, now);
             }
-            if self.undo_shown() {
-                let button = self.undo_button();
-                self.draw_touch(canvas, button, Target::Undo, now);
-                let (x, y) = (button.x + self.dp(20.0), button.center().1);
-                canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
-                let name = if self.reverts() { "되돌리기" } else { "지우기" };
-                canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
-            }
         } else {
             self.draw_suggestions(canvas, room, now);
+            self.draw_arranging(canvas, room, now);
+        }
+        if self.undo_shown() {
+            let button = self.undo_button();
+            self.draw_touch(canvas, button, Target::Undo, now);
+            let (x, y) = (button.x + self.dp(20.0), button.center().1);
+            canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
+            let name = if self.reverts() { "되돌리기" } else { "지우기" };
+            canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
+        }
+    }
+
+    /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.
+    fn draw_arranging(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+        let arranged = self.arranged.at(now).clamp(0.0, 1.0);
+        if arranged <= 0.0 || self.undo_shown() || !self.suggested.is_empty() {
+            return;
+        }
+        let button = self.undo_button();
+        let x = button.x + self.dp(10.0);
+        if x + canvas.width(ARRANGING, self.small()) <= self.tail() {
+            let ink = self.theme.ink_2.fade(arranged * room);
+            canvas.text(ARRANGING, (x, button.center().1), Align::Start, self.small(), ink);
         }
     }
 
