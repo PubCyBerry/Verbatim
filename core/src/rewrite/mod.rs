@@ -19,6 +19,7 @@ pub(crate) mod tongue;
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};
 pub use check::{Refusal, Verdict, check, faults, judge};
+pub(crate) use diff::diff;
 pub use mask::{Masked, Shape, mask};
 pub use prompt::Writer;
 pub use read::{Instruction, read};

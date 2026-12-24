@@ -58,6 +58,8 @@ pub struct Settings {
     /// 음성 키보드에서 말이 끝나면 언어 모델이 저절로 다듬을지 여부. 다듬을 수 있는지는 [`State::tidies`](crate::state::State::tidies)로
     /// 본다.
     pub tidy: bool,
+    /// 저절로 다듬은 답이 말한 것을 거둔 것인지 확신할 수 없어도 넣고, 뺀 말을 알릴지 여부. 말로 시킨 대로 고친 답과는 관계없다.
+    pub doubtful: bool,
     /// 음성 키보드로 말한 글의 마지막 마침표를 넣지 않을지 여부. 0.8.0까지는 켜져 있어도 대화 앱에서만 뺐다.
     pub drop_stop: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
@@ -93,6 +95,7 @@ impl Default for Settings {
             capitals: false,
             double_space: false,
             tidy: true,
+            doubtful: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
@@ -122,6 +125,7 @@ pub enum Change {
     Capitals(bool),
     DoubleSpace(bool),
     Tidy(bool),
+    Doubtful(bool),
     DropStop(bool),
     Writer(Model),
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
@@ -149,6 +153,7 @@ impl Settings {
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
             Change::Tidy(v) => self.tidy = v,
+            Change::Doubtful(v) => self.doubtful = v,
             Change::DropStop(v) => self.drop_stop = v,
             Change::Writer(v) => self.writer = v,
             Change::Thinks(model, v) => {
@@ -238,6 +243,7 @@ impl Settings {
             capitals: d.capitals,
             double_space: d.double_space,
             tidy: d.tidy,
+            doubtful: d.doubtful,
             drop_stop: d.drop_stop,
             writer: d.writer,
             thinks: d.thinks,
@@ -357,6 +363,7 @@ mod tests {
             capitals: false,
             double_space: false,
             tidy: true,
+            doubtful: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
@@ -381,6 +388,19 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
         assert!(settings.capitals && settings.double_space);
+    }
+
+    #[test]
+    fn doubtful_answers_are_put_until_the_user_decides() {
+        // 이 설정이 없던 앱에서 저절로 다듬기를 껐어도 켜져 있다.
+        let older = serde_json::from_str::<Settings>(r#"{"version":1,"tidy":false}"#).unwrap().upgrade();
+        assert!(older.doubtful && !older.tidy);
+        assert!(Settings::from_shared_prefs("<map></map>").doubtful);
+        let mut settings = Settings::default();
+        settings.apply(Change::Doubtful(false));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+        assert!(!settings.doubtful && settings.tidy);
     }
 
     #[test]

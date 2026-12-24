@@ -5,7 +5,7 @@
 
 use super::{
     Face,
-    card::Card,
+    card::{Card, Told},
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
 };
@@ -330,6 +330,8 @@ pub struct Scene {
     fixed: Option<String>,
     /// 저절로 다듬은 글이 있어, 다듬기 전의 글로 되돌릴 수 있는지 여부.
     tidied: bool,
+    /// 저절로 다듬으며 뺀 말을 알리는 글. 자판에서 되돌리기 버튼의 옆에 보인다.
+    tidied_note: Option<Told>,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
     held_back: Option<u64>,
     /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
@@ -432,6 +434,7 @@ impl Scene {
             fixing: None,
             fixed: None,
             tidied: false,
+            tidied_note: None,
             held_back: None,
             arranging: None,
             arranged: none,
@@ -697,7 +700,9 @@ impl Scene {
     /// 받아쓴 글을 지우거나 되돌리는 버튼. 붙여넣기 버튼이 없어도 그 자리를 비워 두어, 누르려는 사이에 옮겨지지 않는다.
     pub(super) fn undo_button(&self) -> Rect {
         let paste = self.paste_button();
-        Rect { x: paste.x + paste.w, w: self.named(), ..paste }
+        // 뺀 말을 알릴 때는 글이 들어갈 폭이 먼저다.
+        let packed = !self.voice() && self.tidied_note.is_some() && !self.paste_shown();
+        Rect { x: if packed { paste.x } else { paste.x + paste.w }, w: self.named(), ..paste }
     }
 
     /// 붙여넣기 버튼. 음성 판에서는 지우기 버튼과 말하는 언어의 버튼이, 자판에서는 고치기 버튼이 들어갈 폭을 남긴다. 모자라면 이름 없이
@@ -708,10 +713,17 @@ impl Scene {
         let fits = match self.voice() {
             true => room >= 2.0 * self.named(),
             // 고치기 버튼은 글을 골랐을 때만, 되돌리기 버튼은 고르지 않았을 때만 있다.
+            false if self.undo_shown() && self.tidied_note.is_some() => false,
             false if self.undo_shown() => self.tail() - x >= 2.0 * self.named(),
             false => self.tail() - self.dp(44.0) - x >= self.named(),
         };
         Rect { x, w: if fits { self.named() } else { self.dp(44.0) }, ..strip }
+    }
+
+    /// 붙여넣기의 그림과 되돌리기 버튼을 두고도 뺀 말을 알릴 폭이 남는지 여부. 모자라면 붙여넣기가 자리를 내어 준다.
+    fn note_fits(&self) -> bool {
+        let used = self.dp(4.0 + 44.0 + 4.0) + self.named();
+        self.tail() - self.lead() - used >= self.sp(64.0)
     }
 
     /// 가장 긴 언어의 이름이 들어가는 폭.
@@ -730,6 +742,7 @@ impl Scene {
             && self.pastes
             && self.clear.is_none()
             && self.undone.is_none()
+            && (self.voice() || self.tidied_note.is_none() || self.note_fits())
             // 음성 판에는 낱말의 제안이 나오지 않는다. 글을 복사했으면 적던 낱말을 마칠 때까지 기다리고, 그림은 제안이 없으면 보인다.
             && (self.voice()
                 || self.fresh
@@ -1029,7 +1042,7 @@ impl Scene {
         self.asks = false;
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
-        (self.card, self.tidied) = (None, false);
+        (self.card, self.tidied, self.tidied_note) = (None, false, None);
         self.arranging = None;
         self.arranged.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
@@ -1076,7 +1089,7 @@ impl Scene {
             }
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
-            (self.tidied, self.held_back) = (false, None);
+            (self.tidied, self.tidied_note, self.held_back) = (false, None, None);
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
@@ -1141,7 +1154,26 @@ impl Scene {
             self.hold_back(now);
         }
         self.tidied = tidied;
+        self.tidied_note.take_if(|_| !tidied);
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 저절로 다듬으며 뺀 말을 정한다. 자판에서 되돌리기 버튼과 함께 보이고 함께
+    /// 없어진다. 음성 판에서는 카드로 알리므로 보이지 않는다.
+    pub fn set_tidied_note(&mut self, note: Option<Told>) {
+        let note = note.filter(|_| self.tidied);
+        if self.tidied_note != note {
+            self.tidied_note = note;
+            (self.dirty, self.renamed) = (true, true);
+        }
+    }
+
+    /// 자판에 보이는, 뺀 말을 알리는 글과 그 자리.
+    pub(super) fn note_shown(&self) -> Option<(&Told, Rect)> {
+        let note = self.tidied_note.as_ref().filter(|_| !self.voice() && self.undo_shown())?;
+        let undo = self.undo_button();
+        let x = undo.x + undo.w + self.dp(4.0);
+        Some((note, Rect { x, w: self.tail() - x, ..undo }))
     }
 
     /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판에서는 마이크 버튼 안에,
@@ -1231,6 +1263,14 @@ impl Scene {
     pub fn rest(&mut self, now: u64) {
         if self.thinks() {
             self.set_fixing(None, now);
+        }
+    }
+
+    /// 카드를 치운다. 고치기의 진행 상황은 그대로 둔다.
+    pub fn drop_card(&mut self, now: u64) {
+        if self.card.take().is_some() {
+            self.renamed = true;
+            self.place_bar(false, now);
         }
     }
 
@@ -2020,6 +2060,9 @@ impl Scene {
                     None => "받아쓴 글 지우기",
                 };
                 nodes.add(Target::Undo, self.undo_button(), name);
+            }
+            if let Some((note, area)) = self.note_shown() {
+                nodes.add(Target::Card, area, &note.text());
             }
             if self.voice() && self.speech_shown() {
                 nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));

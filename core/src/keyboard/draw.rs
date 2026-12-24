@@ -4,7 +4,7 @@
 
 use super::{
     Face,
-    card::{Ink, window},
+    card::{Ink, Told, window},
     paint::{Align, Canvas, Color, Icon, Rect, Type},
     scene::{Caption, Enter, Inside, SPEECH_END, Scene, Target},
 };
@@ -163,6 +163,32 @@ impl Scene {
             let name = if self.reverts() { "되돌리기" } else { "지우기" };
             canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
         }
+        if let Some((note, area)) = self.note_shown() {
+            self.draw_note(canvas, note, area, self.theme.ink.fade(room));
+        }
+    }
+
+    /// 저절로 다듬으며 뺀 말을 알리는 글. 한 줄에 들어가지 않으면 뺀 말을 첫 줄에, 서술어를 둘째 줄에 적는다. 뺀 말이 길면 남은 글과 다른
+    /// 낱말을 남기고 줄인다.
+    fn draw_note(&self, canvas: &mut dyn Canvas, note: &Told, area: Rect, ink: Color) {
+        let y = area.center().1;
+        let text = note.text();
+        if canvas.width(&text, self.caption()) <= area.w {
+            return canvas.text(&text, (area.x, y), Align::Start, self.caption(), ink);
+        }
+        let (said, _) = note.lines(&mut |_| true);
+        let kind = |size| Type { size: self.sp(size), ..self.caption() };
+        let whole = [12.0, 11.0, 10.0].into_iter().find(|&size| canvas.width(&said, kind(size)) <= area.w);
+        // 다른 낱말이 잘리면 글자를 더 줄여 본다. 사용자가 글자를 키웠을 때만이고, 그때도 키우지 않은 10보다 작아지지 않는다.
+        let sizes = [11.0, 10.0, 9.0, 8.0].into_iter().filter(|&size| self.sp(size) >= self.dp(10.0));
+        let mut keeps = |size: &f32| note.keeps(&mut |text| canvas.width(text, kind(*size)) <= area.w);
+        let kind = kind(whole.or_else(|| sizes.clone().find(|size| keeps(size))).unwrap_or(11.0));
+        let (said, end) = note.lines(&mut |text| canvas.width(text, kind) <= area.w);
+        let step = kind.size * 0.65;
+        canvas.clipped(area, &mut |canvas| {
+            canvas.text(&said, (area.x, y - step), Align::Start, kind, ink);
+            canvas.text(end, (area.x, y + step), Align::Start, kind, ink);
+        });
     }
 
     /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.

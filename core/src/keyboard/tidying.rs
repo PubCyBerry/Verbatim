@@ -11,7 +11,10 @@ use super::{
     arranging::{self, Arranging, Room},
     swap::Swap,
 };
-use crate::{polish, refine};
+use crate::{
+    polish::{self, Unsure},
+    refine,
+};
 
 /// 구간이 닫힌 뒤 확정하기까지의 시간(ms). 그 안에 다시 말하면 앞의 글과 합친다.
 ///
@@ -64,6 +67,8 @@ pub struct Ear {
 pub enum Answer {
     /// 다듬은 글. 믿을 수 있는지 확인했다.
     Tidied(String),
+    /// 말한 것을 거둔 것인지 확신할 수 없는 글. 넣고, 무엇을 뺐는지 알린다.
+    Unsure(Unsure),
     /// 고칠 것이 없다.
     Same,
     /// 믿을 수 없어 버렸다.
@@ -73,13 +78,36 @@ pub enum Answer {
 }
 
 impl Answer {
-    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지 않는다.
-    pub fn check(asked: &str, answer: &str, lines: bool) -> Self {
+    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부, `doubtful`은 확신할 수
+    /// 없는 답도 넣고 알릴지([`Settings::doubtful`](crate::settings::Settings::doubtful)) 여부다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지
+    /// 않는다.
+    pub fn check(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         match answer.trim() {
             answer if answer == asked => Self::Same,
-            answer => polish::accept(asked, answer, lines).map_or(Self::Refused, Self::Tidied),
+            answer => {
+                let sure = polish::accept(asked, answer, lines).ok();
+                // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
+                if doubtful
+                    && sure.as_deref().is_none_or(|text| !polish::same_letters(text, answer))
+                    && let Some(unsure) = polish::unsure(asked, answer, lines)
+                {
+                    return Self::Unsure(unsure);
+                }
+                sure.map_or(Self::Refused, Self::Tidied)
+            }
         }
     }
+}
+
+/// 넣고 알릴 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Doubt {
+    /// 맡긴 글.
+    was: String,
+    /// 그 대신 넣은 글.
+    now: String,
+    /// 뺀 말.
+    dropped: String,
 }
 
 /// 지금까지 맡긴 것과 답의 수.
@@ -124,6 +152,8 @@ pub struct Tidying {
     lined: Option<(String, String)>,
     /// 답을 받아 넣었거나 그대로 두기로 한 글.
     answered: Option<String>,
+    /// 말한 것을 뺐는지 확신할 수 없는 채로 넣은 글.
+    doubts: Vec<Doubt>,
     /// 확정한 글에 맡긴 물음.
     arranging: Option<Arranging>,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
@@ -295,8 +325,12 @@ impl Tidying {
         if arranging.is_none() && asked.is_none() {
             return Vec::new();
         }
+        let (answer, dropped) = match answer {
+            Answer::Unsure(Unsure { text, dropped }) => (Answer::Tidied(text), Some(dropped)),
+            answer => (answer, None),
+        };
         *match answer {
-            Answer::Tidied(_) => &mut self.counts.tidied,
+            Answer::Tidied(_) | Answer::Unsure(_) => &mut self.counts.tidied,
             Answer::Same => &mut self.counts.same,
             Answer::Refused => &mut self.counts.refused,
             Answer::Missing => &mut self.counts.missing,
@@ -309,6 +343,12 @@ impl Tidying {
             }
             answer => answer,
         };
+        if let Answer::Tidied(text) = &answer
+            && let Some(was) =
+                arranging.as_ref().map(|arranging| &arranging.text).or(asked.as_ref().map(|asked| &asked.text))
+        {
+            self.doubt(was, text, dropped);
+        }
         let mut steps = Vec::new();
         let end = self.ear.end;
         let fits = |text: &str| end.is_some_and(|room| room.lines || !text.contains('\n'));
@@ -359,9 +399,35 @@ impl Tidying {
         let Some(bundle) = typing.bundle().filter(|bundle| self.mended.as_ref() != Some(&bundle.text)) else { return };
         if let Some(mended) = typing.mended().filter(|_| !typing.continues_list()) {
             self.counts.mended += 1;
+            self.doubt(&bundle.text, &mended, None);
             write(steps, typing, false, |typing| typing.replace(bundle.last, &mended));
         }
         self.mended = typing.bundle().map(|bundle| bundle.text);
+    }
+
+    /// `was`의 자리에 `now`를 넣으려고 한다. `dropped`는 거둔 것인지 확신할 수 없는 채로 뺀 말이다.
+    fn doubt(&mut self, was: &str, now: &str, dropped: Option<String>) {
+        // 다듬은 글을 다시 다듬어도 앞에서 뺀 말은 빠진 채다. 넣지 못할 수 있으므로 앞의 것도 남긴다.
+        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| was.contains(bare(&doubt.now))).cloned().collect();
+        self.doubts.extend(again.into_iter().map(|doubt| Doubt { now: now.to_owned(), ..doubt }));
+        self.doubts.extend(dropped.map(|dropped| Doubt { was: was.to_owned(), now: now.to_owned(), dropped }));
+    }
+
+    /// 거둔 것인지 확신할 수 없는 채로 뺐고, 지금 "되돌리기"로 돌아갈 수 있는 말. 화면에 알린다.
+    ///
+    /// 넣지 못했거나, 되돌렸거나, 손을 댄 뒤에는 `None`이다.
+    pub fn dropped(&self, typing: &Typing) -> Option<String> {
+        typing.untidy()?;
+        let stands =
+            |doubt: &&Doubt| typing.typed().contains(bare(&doubt.now)) && !typing.typed().contains(bare(&doubt.was));
+        let mut dropped: Vec<&str> = self.doubts.iter().filter(stands).map(|doubt| doubt.dropped.as_str()).collect();
+        dropped.dedup();
+        (!dropped.is_empty()).then(|| dropped.join(" "))
+    }
+
+    /// 뺀 말을 더 알리지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
+    pub fn forget(&mut self) {
+        self.doubts.clear();
     }
 
     /// 맡긴 구간들의 글이 맡길 때와 같으면 그 글.
@@ -393,6 +459,11 @@ impl Tidying {
             }
         }
     }
+}
+
+/// 끝 마침표를 뺀 글. 끝 마침표는 입력란에 넣지 않을 수 있다.
+fn bare(text: &str) -> &str {
+    text.trim().trim_end_matches(['.', '。'])
 }
 
 fn write(steps: &mut Vec<Step>, typing: &mut Typing, settles: bool, change: impl FnOnce(&mut Typing) -> Vec<Edit>) {
@@ -504,7 +575,7 @@ mod tests {
 
         fn answer(&mut self, number: u64, answer: Option<&str>, now: u64) {
             let asked = &self.asks.iter().find(|(asked, _)| *asked == number).unwrap().1;
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer, true));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer, true, true));
             let steps = self.tidying.answered(&mut self.typing, number, answer, now);
             self.take(steps);
         }
@@ -523,10 +594,89 @@ mod tests {
         let asked = "장 볼 거 우유랑 식빵 그리고 양파 두 개 사 와.";
         let answer = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개 사 와.";
         let mended = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개\n사 와.";
-        assert_eq!(Answer::check(asked, answer, true), Answer::Tidied(mended.to_owned()));
+        assert_eq!(Answer::check(asked, answer, true, true), Answer::Tidied(mended.to_owned()));
         // 줄을 나눌 수 없는 칸에는 넣지 않는다.
-        assert_eq!(Answer::check(asked, answer, false), Answer::Refused);
-        assert_eq!(Answer::check(asked, &answer.replace("우유", "두유"), true), Answer::Refused);
+        assert_eq!(Answer::check(asked, answer, false, true), Answer::Refused);
+        assert_eq!(Answer::check(asked, &answer.replace("우유", "두유"), true, true), Answer::Refused);
+    }
+
+    const TWICE: &str = "음 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘.";
+    const ONCE: &str = "우체국에 가 줘.";
+
+    #[test]
+    fn a_doubtful_answer_is_put_and_told() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        desk.answer(1, Some(ONCE), 1900);
+        assert_eq!(desk.shown(), ("", ONCE));
+        desk.follow(ON, 2400);
+        assert_eq!(desk.shown(), (ONCE, ""));
+        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
+        // 말한 그대로 돌아가고, 그러면 알릴 것이 없다.
+        assert_eq!(desk.typing.untidy().unwrap().to, TWICE);
+        desk.typing.revert();
+        assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn a_doubtful_answer_is_refused_when_the_user_turned_it_off() {
+        assert!(matches!(Answer::check(TWICE, ONCE, true, true), Answer::Unsure(_)));
+        assert_eq!(Answer::check(TWICE, ONCE, true, false), Answer::Refused);
+        // 확실한 답은 그대로 넣는다.
+        let sure = ("음 은행에 가 줘.", "은행에 가 줘.");
+        for doubtful in [true, false] {
+            assert_eq!(Answer::check(sure.0, sure.1, true, doubtful), Answer::Tidied(sure.1.to_owned()));
+        }
+        // 버린 답은 말한 글을 바꾸지 않고, 알리지도 않는다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        let steps = desk.tidying.answered(&mut desk.typing, 1, Answer::check(TWICE, ONCE, true, false), 1900);
+        desk.take(steps);
+        desk.follow(ON, 2400);
+        assert_eq!(desk.shown(), (TWICE, ""));
+        assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn a_dropped_word_is_told_only_while_it_is_out() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        // 넣기 전에 앱이 글을 바꿨다.
+        let answer = Answer::check(TWICE, ONCE, true, true);
+        assert!(matches!(&answer, Answer::Unsure(unsure) if unsure.text == ONCE), "{answer:?}");
+        let _ = desk.tidying.answered(&mut desk.typing, 1, answer, 1900);
+        desk.typing.lose();
+        assert_eq!(desk.tidying.dropped(&desk.typing), None);
+
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        desk.answer(1, Some(ONCE), 1900);
+        desk.follow(ON, 2400);
+        desk.tidying.forget();
+        assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn a_dropped_word_is_told_after_the_text_is_tidied_again() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        desk.answer(1, Some(ONCE), 1900);
+        desk.say(1, "음 소포도 부쳐 줘.", 2600);
+        let (number, asked) = desk.asks.last().cloned().unwrap();
+        assert_eq!((number, asked.as_str()), (2, "우체국에 가 줘. 음 소포도 부쳐 줘."));
+        desk.answer(2, Some("우체국에 가 줘. 소포도 부쳐 줘."), 3000);
+        desk.follow(ON, 5000);
+        assert_eq!(desk.shown().1, "");
+        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
+    }
+
+    #[test]
+    fn a_sure_answer_is_not_told() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, FIRST, 1000);
+        desk.answer(1, Some(TIDIED), 1900);
+        desk.follow(ON, 2400);
+        assert!(desk.typing.untidy().is_some() && desk.tidying.dropped(&desk.typing).is_none());
     }
 
     #[test]

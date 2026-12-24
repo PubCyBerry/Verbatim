@@ -98,6 +98,7 @@ pub fn SettingsPage() -> impl IntoView {
                     />
                     <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
                     <TidyRow />
+                    <DoubtfulRow />
                     <SwitchRow
                         title="끝 마침표 빼기"
                         detail="말한 글의 마지막 마침표를 뺍니다"
@@ -190,6 +191,25 @@ fn TidyRow() -> impl IntoView {
         }
         Some(need) => view! { <Row title=TITLE detail=need.note() on_press=move || nav.open(Page::Models) /> }.into_any(),
     }
+    }
+}
+
+/// 확실하지 않아도 고치고 알리기. 저절로 다듬지 않으면 꺼진 모양으로 흐려진다.
+#[component]
+fn DoubtfulRow() -> impl IntoView {
+    let store = store();
+    let tidies = store.watch(|s| s.tidies());
+    let doubtful = store.settings(|s| s.doubtful);
+    move || {
+        let on = tidies.get();
+        view! {
+            <SwitchRow
+                title="확실하지 않아도 고치고 알리기"
+                checked=Memo::new(move |_| on && doubtful.get())
+                disabled=!on
+                on_change=|on| bridge::change(Change::Doubtful(on))
+            />
+        }
     }
 }
 

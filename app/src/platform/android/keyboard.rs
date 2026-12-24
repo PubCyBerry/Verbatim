@@ -31,7 +31,7 @@ use verbatim_core::{
         BEFORE, Edit, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
         arranging::Room,
         asking::{self, Asking, Model, Proposal},
-        card::Card,
+        card::{Card, Told},
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
@@ -116,6 +116,8 @@ struct Keyboard {
     question: Option<u64>,
     /// 말이 끝난 글을 저절로 다듬는 일.
     tidying: Tidying,
+    /// 저절로 다듬으며 뺐다고 카드로 알리고 있는 말.
+    told: Option<String>,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
     unsure: Option<Unsure>,
     /// 이 입력란이 글 전체를 늦지 않게 알려 주는지 여부. 이번 받아쓰기에서 아직 읽어 보지 않았으면 `None`.
@@ -485,6 +487,7 @@ impl Keyboard {
             asking: None,
             question: None,
             tidying: Tidying::default(),
+            told: None,
             unsure: None,
             whole: None,
             unlined: Vec::new(),
@@ -1314,6 +1317,7 @@ impl Keyboard {
             }
         }
         self.scene.set_arranging(self.tidying.arranges(), uptime());
+        self.tell_dropped(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
     }
@@ -1391,11 +1395,13 @@ impl Keyboard {
     fn ask_to_tidy(&mut self, number: u64, text: String, language: Option<String>) -> bool {
         self.stop_tidying();
         let (length, asked, lines) = (text.chars().count(), text.clone(), self.breaks());
+        let doubtful = controller().view.settings().doubtful;
         // 언어 모델의 스레드에서 불린다. 글에 따라 확인하는 데 오래 걸리므로 여기에서 한다.
         let question = controller().ask_tidier(&text, language.as_deref(), move |answer| {
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines, doubtful));
             let kind = match answer {
                 Answer::Tidied(_) => "tidied",
+                Answer::Unsure(_) => "unsure",
                 Answer::Same => "same",
                 Answer::Refused => "refused",
                 Answer::Missing => "missing",
@@ -1682,9 +1688,29 @@ impl Keyboard {
         }
     }
 
+    /// 거둔 말인지 확신할 수 없는 채로 뺀 말을 카드로 알린다. 그 글이 입력란에 있고 되돌릴 수 있는 동안만 둔다.
+    fn tell_dropped(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        self.show_undo();
+        let (ready, voice) = (*self.scene.face() == Face::Ready, self.scene.choice());
+        let pencil = self.fixing.is_some() || self.asking.is_some() || !self.fixed.is_empty();
+        let open = ready && voice.is_some() && !pencil && !self.stale && !self.ours && self.told.is_none();
+        let Some(typing) = self.typing.as_ref().filter(|_| open) else { return Ok(()) };
+        let (Some(dropped), Some(undo)) = (self.tidying.dropped(typing), typing.untidy()) else { return Ok(()) };
+        let card = Card::dropped(&undo.to, &undo.from, &dropped);
+        let note = card.note.clone().unwrap_or_default();
+        self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)));
+        self.told = Some(dropped);
+        if voice == Some(true) {
+            self.scene.show_card(Some(card), uptime());
+        }
+        self.view.announce(env, &note)
+    }
+
     /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
     fn keep(&mut self) {
         self.fixed.clear();
+        self.tidying.forget();
+        self.told = None;
         self.scene.set_fixed(None, uptime());
         if self.asking.is_none() && self.fixing.is_none() {
             self.scene.show_card(None, uptime());
@@ -1699,6 +1725,13 @@ impl Keyboard {
         let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
         let undoes = tidied && !self.stale && !self.ours || self.lost.is_some();
         self.scene.set_tidied(undoes, uptime());
+        // 되돌렸거나 손을 댔거나 고치기 버튼으로 고쳤으면, 뺐다고 알린 카드를 치운다.
+        let dropped = self.typing.as_ref().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(typing));
+        if self.told.is_some() && (self.told != dropped || !self.fixed.is_empty()) {
+            self.told = None;
+            self.scene.set_tidied_note(None);
+            self.scene.drop_card(uptime());
+        }
     }
 
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
