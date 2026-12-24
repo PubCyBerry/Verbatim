@@ -360,6 +360,9 @@ impl Swap {
             // 사용자가 커서를 옮겼으면 그대로 둔다.
             Landed::Untouched if stopped => return Ok(Put::Moved),
             Landed::Untouched => {}
+            // 아무것도 넣지 않았으면, 넣다가 잘린 글처럼 보여도 사용자나 앱이 고친 글이다.
+            Landed::Broken(_) if stopped && untouched => return Ok(Put::Moved),
+            Landed::Gone(range) if stopped && untouched && !range.is_empty() => return Ok(Put::Moved),
             Landed::Gone(range) => {
                 if !range.is_empty() {
                     put_over(paper, &after, range, "")?;
