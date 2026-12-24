@@ -30,6 +30,7 @@ use verbatim_core::{
         BEFORE, Edit, Face, Field, HELD, Reading, Setup, Site, Turn, Typing, Watch,
         asking::{self, Asking, Model, Proposal},
         card::Card,
+        completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         is_chat,
         scene::{Caption, Enter, Order, Scene, Shape},
@@ -66,6 +67,8 @@ thread_local! {
 
 struct Keyboard {
     service: GlobalRef,
+    /// 넣은 글의 뒤를 앱이 채웠는지 여부.
+    completion: Completion,
     view: View,
     /// 진동 장치를 쓸 수 없으면 `None`.
     buzzer: Option<Buzzer>,
@@ -272,6 +275,7 @@ impl Keyboard {
         };
         Ok(Self {
             service: env.new_global_ref(service)?,
+            completion: Completion::default(),
             view: View::new(env, service)?,
             buzzer,
             scene,
@@ -374,11 +378,14 @@ impl Keyboard {
     }
 
     /// 입력란의 글을 바꾸고, 커서를 바꾼 글의 뒤에 둔다. 그 자리와, 들어간 것을 읽어서 확인했는지 여부를 돌려준다. 새 글이 그대로 들어가지 않았으면 원래의 글로 되돌린다.
-    fn swap(&self, env: &mut JNIEnv, swap: &Swap) -> JniResult<Result<(i32, bool), Miss>> {
+    fn swap(&mut self, env: &mut JNIEnv, swap: &Swap) -> JniResult<Result<(i32, bool), Miss>> {
         let Some(connection) = self.connection(env)?.filter(|_| !self.ours) else { return Ok(Err(Miss::Moved)) };
         let Some(before) = self.seen(env, &connection)? else { return Ok(Err(Miss::Unanswered)) };
         let Some(start) = swap.locate(&before) else { return Ok(Err(Miss::Moved)) };
         let end = |text: &str| before.at(start + text.encode_utf16().count());
+        let after = self.text_near(env, "getTextAfterCursor", 1)?;
+        self.completion = Completion::at(after.as_deref());
+        self.completion.write(uptime());
         call(env, &connection, "beginBatchEdit", "()Z", &[])?;
         for (range, text) in swap.edits() {
             let range = [range.start, range.end].map(|at| before.at(start + at));
@@ -407,11 +414,13 @@ impl Keyboard {
     }
 
     /// 커서의 앞뒤에 있는 글. 읽지 못하면 마지막으로 넣은 글자만 안다.
-    fn around(&self, env: &mut JNIEnv) -> JniResult<Around> {
+    fn around(&mut self, env: &mut JNIEnv) -> JniResult<Around> {
+        self.completion = Completion::default();
         let length = if self.field.lines { LIST } else { BEFORE };
         let Some(before) = self.text_before(env, length)? else { return Ok(self.tail.get().into()) };
-        let after = self.text_near(env, "getTextAfterCursor", AFTER)?.unwrap_or_default();
-        Ok(Around::new(before, after))
+        let after = self.text_near(env, "getTextAfterCursor", AFTER)?;
+        self.completion = Completion::at(after.as_deref());
+        Ok(Around::new(before, after.unwrap_or_default()))
     }
 
     fn put(&self, env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {
@@ -432,6 +441,7 @@ impl Keyboard {
             return Ok(Written::Kept);
         }
         let Some(connection) = self.connection(env)? else { return Ok(Written::Lost) };
+        self.completion.write(uptime());
         let mut lost = false;
         let committed = edits.iter().any(|edit| matches!(edit, Edit::Commit(_)));
         call(env, &connection, "beginBatchEdit", "()Z", &[])?;
@@ -557,6 +567,7 @@ impl Keyboard {
     /// 커서가 옮겨졌다.
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
         self.selected = length(cursor);
+        self.completion.select(cursor, uptime());
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             let composed = typing.composed().to_owned();
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
@@ -642,22 +653,27 @@ impl Keyboard {
         Ok(())
     }
 
-    /// 고칠 글이 있는지 여부. 선택한 글은 버튼을 누를 때 읽는다.
-    fn fixable(&self) -> bool {
+    /// 받아썼거나, 고쳤거나, 고른 글이 있는지 여부. 고른 글은 버튼을 누를 때 읽는다.
+    fn has_target(&self) -> bool {
         let dictated = || {
             let typing = self.typing.as_ref().filter(|typing| !self.stale && !typing.speaks());
             typing.is_some_and(|typing| !typing.typed().trim().is_empty())
         };
         let fixed = || self.fixed.last().is_some_and(|fixed| !fixed.undo.now().is_empty());
-        !self.ours && !self.field.secret && (self.selected.is_some() || fixed() || dictated())
+        !self.ours && !self.field.password && (self.selected.is_some() || fixed() || dictated())
     }
 
     /// 고칠 글을 정하고 지시를 듣기 시작한다. `sample`은 자동 시험에서 마이크 대신 넣는 음성과, 그 말 대신 읽는 지시다.
     fn fix(&mut self, env: &mut JNIEnv, sample: Option<(Playback, String)>) -> JniResult<()> {
         self.finish_hand(env)?;
-        if self.closed || !self.fixable() {
+        if self.closed || self.field.password {
             return Ok(());
         }
+        if self.ours {
+            return self.miss(env, &Miss::Unreadable);
+        }
+        let own = self.own_text();
+        self.drop_completion(env, own.as_deref())?;
         // 글 전체를 알려 주지 않는 앱에서는 바꿀 수 없다. 지시를 다 듣기 전에 알린다.
         let connection = self.connection(env)?;
         let seen = connection.map(|connection| self.seen(env, &connection)).transpose()?.flatten();
@@ -670,20 +686,14 @@ impl Keyboard {
                 let text = self.selection(env)?;
                 text.ok_or(Miss::Unreadable).and_then(|text| Fixing::selected(&text, length, &before))
             }
-            None => {
-                let fixed = self.fixed.last().map(|fixed| fixed.undo.now());
-                let typed = self.typing.as_ref().map(|typing| typing.typed());
-                let target = fixed.or(typed).unwrap_or_default().to_owned();
-                let before = self.text_before(env, Fixing::reach(&target))?;
-                before.ok_or(Miss::Unreadable).and_then(|before| Fixing::behind(&target, &before))
-            }
+            None => self.fix_behind(env, own.as_deref())?,
         };
         let fixing = match fixing {
             Ok(fixing) => fixing,
             Err(miss) => return self.miss(env, &miss),
         };
         // 비밀번호처럼 말한 그대로 받는다. 글을 다듬으면 지시의 말이 바뀔 수 있다.
-        controller().type_into(Field { secret: true, phrase: true, ..Field::default() });
+        controller().type_into(Field { secret: true, password: true, phrase: true, ..Field::default() });
         let (playback, script) = sample.unzip();
         if let Some(first) = controller().listen_for_keyboard(false, playback) {
             // 지시를 말하는 동안 모델을 열어 두면 답을 기다리는 시간이 줄어든다. 모델이 없으면 아무 일도 하지 않는다.
@@ -695,6 +705,50 @@ impl Keyboard {
             self.scene.clear_notice();
             self.scene.set_quiet(fixing.quiet());
             self.fixing = Some(fixing);
+        }
+        Ok(())
+    }
+
+    /// 이 키보드로 방금 고쳤거나 받아쓴, 커서 앞의 글.
+    fn own_text(&self) -> Option<String> {
+        let fixed = self.fixed.last().map(|fixed| fixed.undo.now());
+        let typed = || self.typing.as_ref().filter(|typing| !self.stale && !typing.speaks()).map(Typing::typed);
+        fixed.or_else(typed).filter(|text| !text.trim().is_empty()).map(str::to_owned)
+    }
+
+    /// 커서 앞의 글을 고칠 준비를 한다. `own`이 그 자리에 없으면 커서가 있는 줄을 고친다. 앱이 받아쓴 글을 바꿨을 수도 있고, 이
+    /// 키보드로 적지 않은 글일 수도 있다.
+    fn fix_behind(&self, env: &mut JNIEnv, own: Option<&str>) -> JniResult<Result<Fixing, Miss>> {
+        if let Some(own) = own
+            && let Some(before) = self.text_before(env, Fixing::reach(own))?
+            && let Ok(fixing) = Fixing::behind(own, &before)
+        {
+            return Ok(Ok(fixing));
+        }
+        let Some(read) = self.text_before(env, Fixing::NEAR)? else { return Ok(Err(Miss::Unreadable)) };
+        let Some(target) = Fixing::nearby(&read) else { return Ok(Err(Miss::Empty)) };
+        let before = self.text_before(env, Fixing::reach(target))?;
+        Ok(before.ok_or(Miss::Unreadable).and_then(|before| Fixing::behind(target, &before)))
+    }
+
+    /// 고른 글이 주소창이 `own`의 뒤에 스스로 채운 글인지 여부.
+    fn is_completion(&self, env: &mut JNIEnv, own: &str) -> JniResult<bool> {
+        if !self.field.phrase || self.selected.is_none() {
+            return Ok(false);
+        }
+        let before = self.text_before(env, Fixing::reach(own))?;
+        let after = self.text_near(env, "getTextAfterCursor", 1)?;
+        Ok(self.completion.is_filled(own, before.as_deref(), after.as_deref()))
+    }
+
+    /// 주소창이 채운 글을 지운다. 되돌릴 수 없으므로 앱이 채운 것이 확실할 때만 한다.
+    fn drop_completion(&mut self, env: &mut JNIEnv, own: Option<&str>) -> JniResult<()> {
+        let Some(own) = own.filter(|own| !own.is_empty()) else { return Ok(()) };
+        if self.is_completion(env, own)?
+            && let Some(connection) = self.connection(env)?
+        {
+            self.put(env, &connection, "commitText", "")?;
+            self.selected = None;
         }
         Ok(())
     }
@@ -714,7 +768,8 @@ impl Keyboard {
         if self.selected.is_some() && self.selection(env)?.is_none_or(|text| text.is_empty()) {
             self.selected = None;
         }
-        if self.selected.is_none() && last.undo.fits(&before) {
+        let completed = last.undo.fits(&before) && self.is_completion(env, last.undo.now())?;
+        if completed || self.selected.is_none() && last.undo.fits(&before) {
             self.fixed.iter_mut().for_each(|fixed| fixed.sure = true);
             return Ok(());
         }
@@ -812,6 +867,9 @@ impl Keyboard {
     /// 고친 글을 입력란에 넣는다. 넣었으면 `true`다. `held`는 그 뒤에 넣지 않은 마침표다.
     fn insert(&mut self, env: &mut JNIEnv, done: Fixed, held: Option<char>) -> JniResult<bool> {
         let dictated = self.is_dictated(&done);
+        if done.swap.place == Place::Behind {
+            self.drop_completion(env, Some(&done.swap.from))?;
+        }
         let (end, sure) = match self.swap(env, &done.swap)? {
             Ok(landed) => landed,
             Err(miss) => {
@@ -1008,15 +1066,18 @@ impl Keyboard {
 
     /// 고친 글을 되돌린다.
     fn unfix(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let now = self.fixed.last().map(|fixed| fixed.undo.now().to_owned());
+        self.drop_completion(env, now.as_deref())?;
         let Some(fixed) = self.fixed.last() else {
             self.show_undo();
             return self.miss(env, &Miss::Nothing);
         };
         let there = self.text_before(env, Fixing::reach(fixed.undo.now()))?.map(|before| fixed.undo.fits(&before));
+        let undo = fixed.undo.swap();
         let done = match there {
             None => Err(Miss::Unanswered),
             Some(false) => Err(Miss::Moved),
-            Some(true) => self.swap(env, &fixed.undo.swap())?,
+            Some(true) => self.swap(env, &undo)?,
         };
         let sure = match done {
             Ok((_, sure)) => sure,
@@ -1239,7 +1300,8 @@ impl Keyboard {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
             self.check_target(env)?;
         }
-        self.scene.set_fixable(self.fixable(), self.selected.is_some());
+        // 고칠 글이 없으면 누를 때 알린다. 입력란에 따라 버튼이 있다가 없으면 까닭을 알 수 없다.
+        self.scene.set_fixable(!self.field.password, self.selected.is_some());
         if self.scene.take_dirty() {
             self.view.invalidate(env)?;
         }
@@ -1332,6 +1394,8 @@ impl Keyboard {
 
     /// 입력란이 열렸다. `again`이면 앱이 같은 입력란을 다시 읽게 한 것이다.
     fn open_field(&mut self, env: &mut JNIEnv, info: &JObject, again: bool) -> JniResult<()> {
+        // 다시 열린 칸에서는 뒤에 글이 있었는지 알 수 없다.
+        self.completion = Completion::default();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         let typing = self.typing.take();
         // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
@@ -1610,8 +1674,9 @@ extern "system" fn on_create_input_view<'a>(mut env: JNIEnv<'a>, service: JObjec
 
 /// 고칠 글이 있으면 고치기 버튼으로 `playback`을 넣고 `true`를 돌려준다. 메인 스레드가 아닌 곳에서 부른다.
 ///
-/// `answer`는 규칙이 지시를 읽지 못했을 때 언어 모델의 답 대신 쓰는 글이다.
-pub fn fix(playback: &mut Option<Playback>, script: &str, answer: Option<&str>) -> bool {
+/// `answer`는 규칙이 지시를 읽지 못했을 때 언어 모델의 답 대신 쓰는 글이다. `near`면 받아쓰거나 고른 글이 없어도 커서 앞의 글을
+/// 고친다.
+pub fn fix(playback: &mut Option<Playback>, script: &str, answer: Option<&str>, near: bool) -> bool {
     const RETRY: u64 = 500;
     let (send, receive) = mpsc::channel();
     let (sample, script, answer) = (playback.take(), script.to_owned(), answer.map(str::to_owned));
@@ -1619,7 +1684,7 @@ pub fn fix(playback: &mut Option<Playback>, script: &str, answer: Option<&str>) 
         let mut sample = sample;
         with_keyboard(env, |keyboard, env| {
             let ready = !keyboard.closed && *keyboard.scene.face() == Face::Ready && keyboard.asking.is_none();
-            if !ready || !keyboard.fixable() {
+            if !ready || !near && !keyboard.has_target() {
                 return Ok(());
             }
             keyboard.answer = answer;
