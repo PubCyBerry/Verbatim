@@ -5,6 +5,7 @@ pub mod card;
 pub mod completion;
 mod draw;
 pub mod fixing;
+pub mod leaving;
 pub mod moving;
 pub mod paint;
 pub mod scene;

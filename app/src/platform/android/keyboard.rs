@@ -32,6 +32,7 @@ use verbatim_core::{
         card::Card,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
+        leaving::Leaving,
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
         swap::{Landed, Place, Seen, Swap},
@@ -88,6 +89,8 @@ struct Keyboard {
     tail: Cell<Option<char>>,
     /// 지금 받아쓰는 글. 입력란이 바뀌면 더 넣지 않는다.
     typing: Option<Typing>,
+    /// 떠난 입력란에 넣지 않고 둔 끝 마침표.
+    leaving: Leaving,
     /// 지시를 듣고 있는, 글을 고치는 일.
     fixing: Option<Fixing>,
     /// 언어 모델의 답을 기다리는 지시.
@@ -290,6 +293,7 @@ impl Keyboard {
             ours: false,
             tail: Cell::new(None),
             typing: None,
+            leaving: Leaving::default(),
             fixing: None,
             asking: None,
             question: None,
@@ -651,6 +655,7 @@ impl Keyboard {
         if let Some(first) = controller().listen_for_keyboard(saved, sample) {
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
             let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
+            let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
             self.typing = Some(Typing::new(around, self.field, first).resume(held));
             self.stale = false;
         }
@@ -1219,12 +1224,20 @@ impl Keyboard {
             && env.call_method(&self.view.view, "isShown", "()Z", &[])?.z()?)
     }
 
+    /// 입력란을 떠나기 전에, 돌아와 이어 말할 때 넣을 마침표를 기억한다.
+    fn leave(&mut self) {
+        if let Some(typing) = &self.typing {
+            self.leaving.leave(&self.site, typing);
+        }
+    }
+
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.keep();
+        self.leave();
         if self.end_fixing().is_some() | self.typing.take().is_some() {
             controller().stop_typing();
         }
@@ -1404,6 +1417,7 @@ impl Keyboard {
         // 다시 열린 칸에서는 뒤에 글이 있었는지 알 수 없다.
         self.completion = Completion::default();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
+        self.leave();
         let typing = self.typing.take();
         // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
         let waited = self.asking.is_some() || self.proposal.is_some() || std::mem::take(&mut self.dropped);
