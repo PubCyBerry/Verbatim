@@ -1,0 +1,16 @@
+# 제안하지 않는 낱말. 국립국어원의 목록에서는 이 표기 그대로를, AOSP의 목록에서는 대소문자를 가리지 않고 뺀다.
+
+# 욕설과 비하하는 말
+계집 계집아이 계집애 그놈 이놈 저놈 도둑놈 대가리 병신 싸가지 씨팔 십팔 지랄 벙어리 장애자 여편네 마누라 창녀 늙은이 노인네 촌놈 아낙 아낙네 과부 식모 정신병자 짓거리 주둥이 깡패 나부랭이 궁둥이 새끼 건달 어린것 젖먹이 홀아비 광기 멍청히 잡년 잡놈 색시 천민 미친놈 바보 거지
+
+# 성과 폭력에 관한 말
+강간 섹스 성교 성욕 성기 성행위 성폭행 성폭력 젖가슴 자위 자궁 낙태 나체 알몸 룸살롱 유흥업소 자살 살인 살해 시체 송장 사체 피살 타살 암살 인신매매 유괴범 위안부 구타 폭행 마약 아편 기생 에이즈 팬티 월경 정액
+
+# 틀린 표기
+여지껏 뭐뭐 오메 에그 넓다랗다 되려
+
+# 지금은 거의 쓰지 않는 말
+국민학교 국민학생 삐삐 팩시밀리 디스켓 고수부지 페레스트로이카 엠시 지엔피 지자제 시에프 걸프 걸프전 오일륙 오일칠 오일팔 육이구 육이오 사일구 문민 문민정부 동구 동구권 전국구 록카페 디스코 디스코텍 나이트클럽 안기부 공개념 민방 민방위 공산권 공산품 재야 반공 운동권 최루탄 화염병 대자보 총학생회 신세대 샐러리맨 뒷간 변소 건넌방 광주리 등잔 땅거미 인민군 하오 전화통 전기밥솥 전자오락 파출부 여종업원 여류 여교사 간척지 개도국 개방화 공업국 농악 소작 소작인 양로원 엑스포 노임 도읍 도읍지 도읍지 서방 댕기 두루마기 쯧쯧 끌끌 하등 사뭇 자못 짐짓 흡사 필시 공히 가히 익히 족히 능히 고사하고 연신 부녀 부녀자 부녀회 반상회 반체제 반민주 인텔리 비디오테이프 프레온 페놀 체증 삼팔선 휴전선 간첩 공안 구공탄 연탄 갱 사병 시녀 하인 하객 대감 승지 상투 고을 역적 왕초 머슴 방앗간 물레 짚신 곤봉 사직서 유인물 전당 지구당 총무처 상공부 체신부 재무부 보사부 노태우 전두환 민자당 평민당 민정당 안기부장 여인숙 요강 떡갈나무 소쿠리 가마솥 남정네 놈 년 싸움터 전화벨 공중전화 리어카 일제시대 구소련 소련 동독 서독
+
+# AOSP의 목록에서 빼는 말. 원래 목록이 불쾌할 수 있다고 표시한 말은 만드는 코드가 뺀다.
+rape raped rapist sexual sexually sexuality sex sexy porn ng pornography pornographic prostitution prostitute prostitutes heroin marijuana cocaine opium nude nudity seminal semen urine anal penis vagina intercourse circumcision virgin boobs breast breasts erotic genital genitals orgasm masturbation condom condoms bra panties lesbian lesbians homosexual homosexuals homosexuality sexes murdering kills killings transvestite nipple nipples thigh stripper strippers suicide suicidal murder murdered murderer murders kill killed killing killer killers slaughter massacre genocide terrorist terrorists molested incest pedophile abortion abortions retarded retard cripple crippled midget negro negroes gypsy savage savages whore slut bitch bastard bastards damn hell crap ass asses arse dumb idiot idiots moron stupid gag gonna wanna kinda gotta this'd how've barbeque timeframe var ft lb lbs kg km mm cm cf mph rpm hz khz mw kw aux ska con dub hoc las der les des del von van la le el un una et al est que dos das die und san fc ii iii iv vi vii viii ix xi xii xiii xiv xv xvi xvii xviii xix xx st nd rd th

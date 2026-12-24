@@ -1,14 +1,14 @@
 //! 설정의 "고급".
 
-use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, settings::Change};
+use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, keys::lexicon, settings::Change};
 
 use crate::{
     data::Data,
     item::{Act, Drag, Id, Order},
-    page::{Page, Plan, Room},
+    page::{Page, Plan, Room, Window},
     sheet::model::download_label,
     stage::Time,
-    widgets::{CAPTION, Living, Row, Slid, Slider, Stack, flip},
+    widgets::{CAPTION, Living, Row, Slid, Slider, Stack, flip, link},
 };
 
 const PARTIALS: u64 = 1;
@@ -103,6 +103,13 @@ impl Page for Tuning {
         stack.words(Id::one("runtime"), &format!("transcribe.cpp {}", state.runtime_version), CAPTION, color, room);
         let npu = state.npu.as_deref().unwrap_or("이 기기에서 쓸 수 있는 NPU가 없습니다");
         stack.words(Id::one("npu"), npu, CAPTION, color, room);
+        stack.words(Id::one("lexicon"), lexicon::CREDIT, CAPTION, color, room);
+        // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
+        stack.space(12.0, room);
+        let open = Act::Show(Window::License);
+        stack.items.push(link(Id::one("license"), "라이선스 전문", (stack.left, stack.y), CAPTION, open, room));
+        stack.y += room.metrics(CAPTION).line;
+        stack.space(12.0, room);
         stack.finish(room)
     }
 
