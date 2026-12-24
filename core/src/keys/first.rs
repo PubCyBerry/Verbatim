@@ -1,6 +1,7 @@
 //! 처음 쓸 때 [`Aim`](super::aim::Aim)이 배운 것 대신 쓰는, 이어지는 글쇠의 확률.
 //!
-//! `first.bin`은 저장소의 시험 문장과, 대화에서 자모만 적는 말 몇 가지에서 센 것이다. 시험 문장이 바뀌어도 저절로 바뀌지 않는다. 다시 만들려면 아래의 명령을 쓴다.
+//! `first.bin`은 저장소의 시험 문장과, 대화에서 자모만 적는 말 몇 가지에서 센 것이다. 영어는 문장이 적어 앱에 든
+//! 낱말 목록([`lexicon`](super::lexicon))의 빈도를 더했다. 시험 문장이 바뀌어도 저절로 바뀌지 않는다. 다시 만들려면 아래의 명령을 쓴다.
 //!
 //! ```text
 //! cargo test -p verbatim-core --lib first::tests::write_the_table -- --ignored
@@ -36,11 +37,17 @@ fn read(language: Language, at: usize) -> f32 {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{super::aim::START, *};
-    use crate::keys::hangul;
+    use super::{
+        super::aim::{START, byte_slot},
+        *,
+    };
+    use crate::keys::{hangul, lexicon};
 
     /// 적은 횟수를 글쇠를 덜 본 확률과 섞는 정도.
     const BLEND: f32 = 5.0;
+
+    /// 영어의 낱말 목록을 이만큼의 글쇠로 센다. 한국어는 문장만으로 넉넉해 목록을 더해도 거의 나아지지 않는다.
+    const LISTED: f32 = 30_000.0;
 
     /// 대화에서 자모만 적는 말. 시험 문장에는 없다.
     const CHAT: [&str; 14] = [
@@ -118,14 +125,25 @@ mod tests {
     fn table(language: Language) -> Vec<u8> {
         let mut any = [0.0; SLOTS];
         let (mut one, mut two) = (vec![0.0; ONE], vec![0.0; ROWS * ONE]);
-        for word in words(language) {
+        let mut count = |word: &[usize], times: f32| {
             let mut before = [START; 2];
-            for slot in word {
-                any[slot] += 1.0;
-                one[before[1] * SLOTS + slot] += 1.0;
-                two[(before[0] * ROWS + before[1]) * SLOTS + slot] += 1.0;
+            for &slot in word {
+                any[slot] += times;
+                one[before[1] * SLOTS + slot] += times;
+                two[(before[0] * ROWS + before[1]) * SLOTS + slot] += times;
                 before = [before[1], slot];
             }
+        };
+        words(language).iter().for_each(|word| count(word, 1.0));
+        if language == Language::Latin {
+            // "don't"은 한 낱말이고, 낱말 둘을 띄어 쓴 것은 나눈다.
+            let parts = |(word, level): (&'static str, u8)| word.split(' ').map(move |part| (part, level));
+            let list: Vec<(Vec<usize>, f32)> = lexicon::words(false)
+                .flat_map(parts)
+                .map(|(word, level)| (word.bytes().filter_map(byte_slot).collect(), lexicon::weight(level)))
+                .collect();
+            let strokes: f32 = list.iter().map(|(word, weight)| word.len() as f32 * weight).sum();
+            list.iter().for_each(|(word, weight)| count(word, weight * LISTED / strokes));
         }
         let all = any.iter().sum::<f32>() + SLOTS as f32;
         any.iter_mut().for_each(|n| *n = (*n + 1.0) / all);

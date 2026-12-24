@@ -37,6 +37,13 @@ pub(super) struct Strokes {
 }
 
 impl Strokes {
+    /// 이어진 두 글을 적는 글쇠.
+    pub(super) fn join(first: &str, second: &str) -> Option<Self> {
+        let mut strokes = Self::of(first)?;
+        let second = Self::of(second)?;
+        second.get().iter().all(|&byte| strokes.push(byte)).then_some(strokes)
+    }
+
     /// 너무 길면 `None`.
     pub(super) fn of(text: &str) -> Option<Self> {
         let mut strokes = Self { bytes: [0; LONGEST], len: 0 };

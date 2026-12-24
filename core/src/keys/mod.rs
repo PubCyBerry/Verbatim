@@ -353,7 +353,9 @@ impl Keys {
         let composed = self.sheet.composed();
         let mut last = self.sheet.before().chars().chain(composed.chars()).rev();
         let before = [last.next(), last.next()];
-        let picked = self.memory.lock().memory().aim.pick(&self.board, (x, y), before, self.editor.suggest);
+        let typed = words::Strokes::join(sheet::split_word(self.sheet.before()).1, &composed);
+        let typed = typed.as_ref().map_or(&[][..], words::Strokes::get);
+        let picked = self.memory.lock().memory().aim.pick(&self.board, (x, y), before, typed, self.editor.suggest);
         let Some((key, sample)) = picked else { return &self.sheet.out };
         let state = match key.code {
             Code::Shift => {
