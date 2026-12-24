@@ -1217,6 +1217,26 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
 }
 
 #[test]
+fn a_text_tidied_while_listening_can_be_reverted_afterwards() {
+    let undo = |scene: &Scene, now| scene.nodes(now).into_iter().find(|node| node.target == Target::Undo);
+    let blocked = Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true };
+    for after in [&[Face::Ready][..], &[Face::Transcribing, Face::Ready], &[blocked.clone(), Face::Ready], &[blocked]] {
+        let mut scene = open(TEXT, true);
+        scene.set_face(LISTENING, 0);
+        // 마이크를 켠 채 쉬는 동안 모두 확정되었다. 그 뒤로는 알리는 일이 없다.
+        scene.set_undo(true);
+        scene.set_tidied(true, 1000);
+        assert_eq!(undo(&scene, 2000), None);
+        for (at, face) in (3000..).step_by(1000).zip(after) {
+            scene.set_face(face.clone(), at);
+            assert_eq!(undo(&scene, at).is_some(), *face != Face::Transcribing, "{face:?}");
+        }
+        let node = undo(&scene, 9000).expect("it can be reverted");
+        assert_eq!(node.label, "다듬기 전의 글로 되돌리기");
+    }
+}
+
+#[test]
 fn a_fix_by_order_is_reverted_before_the_tidying() {
     let mut scene = open(TEXT, true);
     scene.set_undo(true);
@@ -1232,4 +1252,34 @@ fn a_fix_by_order_is_reverted_before_the_tidying() {
     scene.set_tidied(true, 7000);
     scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
     assert!(!scene.nodes(8000).iter().any(|node| node.target == Target::Undo));
+}
+
+#[test]
+fn a_field_opened_again_does_not_bring_back_the_erase_button_early() {
+    let undo = |scene: &Scene, now| scene.nodes(now).into_iter().find(|node| node.target == Target::Undo);
+    let mut scene = open(TEXT, true);
+    scene.set_undo(true);
+    scene.set_tidied(true, 0);
+    let (x, y) = rect(&scene, Target::Undo, 1000).center();
+    assert!(has(&press(&mut scene, Target::Undo, 1000, 30), &Order::Untidy));
+    scene.set_tidied(false, 1030);
+    // 글이 바뀌자 앱이 입력란을 다시 열었거나, 화면이 바뀌어 키보드를 새로 만들었다.
+    let mut renewed = open(TEXT, true);
+    renewed.take_after(&scene, 1100);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
+    for mut scene in [scene, renewed] {
+        // 다시 열리는 동안 누른 것은 닿지 않았다. 열린 때부터 1초를 다시 센다.
+        scene.wait_again(1900);
+        scene.set_undo(true);
+        for now in [2800, 3000, 3200] {
+            scene.tick(now);
+            assert_eq!(undo(&scene, now), None, "{now}");
+            scene.down(0, x, y, now);
+            scene.up(0, x, y, now + 40);
+            assert!(!has(&scene.take_orders(), &Order::Undo), "{now}");
+        }
+        // 거듭 누르기를 그치고 1초가 지나면 나온다.
+        scene.tick(4300);
+        assert!(undo(&scene, 4300).is_some());
+    }
 }

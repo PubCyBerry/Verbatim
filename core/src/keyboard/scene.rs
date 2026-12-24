@@ -758,8 +758,11 @@ impl Scene {
         self.voice() && self.fixed.is_none() && self.notice.is_none() && fits
     }
 
+    /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다.
     pub(super) fn undo_shown(&self) -> bool {
-        (self.undo || self.tidied || self.fixed.is_some()) && self.held_back.is_none() && self.notice.is_none()
+        let speaking = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
+        let undone = self.undo || self.tidied || self.fixed.is_some();
+        undone && !speaking && self.held_back.is_none() && self.notice.is_none()
     }
 
     /// 언어 목록의 칸.
@@ -942,7 +945,8 @@ impl Scene {
         self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
-        (self.card, self.tidied, self.held_back) = (None, false, None);
+        // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
+        (self.card, self.tidied) = (None, false);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
@@ -955,6 +959,20 @@ impl Scene {
         self.fit();
         self.place_bar(true, 0);
         self.resized |= height != self.board_height();
+    }
+
+    /// 화면이 바뀌어 새로 만든 키보드가 앞의 키보드에서 잠시 내놓지 않던 버튼을 이어서 내놓지 않는다.
+    pub fn take_after(&mut self, last: &Self, now: u64) {
+        (self.clear, self.held_back) = (last.clear, last.held_back);
+        self.wait_again(now);
+    }
+
+    /// 잠시 내놓지 않는 버튼이 있으면 그 시간을 지금부터 다시 센다. 입력란이 다시 열리는 동안에는 거듭 누른 것이 키보드에 닿지 않아, 열린
+    /// 뒤에 처음 닿은 손가락이 새로 나온 버튼을 누를 수 있다.
+    pub fn wait_again(&mut self, now: u64) {
+        for until in [&mut self.clear, &mut self.held_back].into_iter().flatten() {
+            *until = now + CLEAR;
+        }
     }
 
     pub fn set_face(&mut self, face: Face, now: u64) {
