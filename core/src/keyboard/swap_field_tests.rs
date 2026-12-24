@@ -4,7 +4,7 @@
 
 use std::{convert::Infallible, ops::Range};
 
-use super::swap::{Paper, Place, Put, Seen, Swap};
+use super::swap::{Left, Paper, Place, Put, Seen, Swap};
 
 /// 입력란을 가진 앱의 성격.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,16 +156,29 @@ impl Page {
         }
     }
 
-    /// 연결이 끊겼으면 입력란이 다시 열리고, 키보드가 두고 온 것을 푼다. 그 사이에 일어날 일은 이미 일어났다.
-    fn open_again(&mut self, done: &Put) {
-        if let (true, Put::Unsure(_, left)) = (self.cut, done) {
-            let text = self.text();
-            let [start, end] = [self.selected.start, self.selected.end].map(|at| at as i32);
-            let seen = Seen::new(&text, 0, start, end).expect("the selection is in the text");
-            if let Some(cursor) = left.cursor(&seen) {
-                self.selected = cursor as usize..cursor as usize;
+    /// 연결이 끊겼으면 입력란이 다시 열리고, 키보드가 두고 온 것을 마저 한다. 글을 바꾸면 또 끊길 수 있다.
+    fn open_again(&mut self, mut done: Put) -> Put {
+        for _ in 0..10 {
+            let Put::Unsure(_, left) = &done else { return done };
+            if !self.cut {
+                return done;
+            }
+            self.cut = false;
+            // 끼워 넣은 일은 이미 일어났다.
+            (self.event, self.until) = (Event::Nothing, usize::MAX);
+            let left = left.clone();
+            let Some(seen) = self.read() else { return done };
+            if let Some((end, swap)) = left.rest(&seen) {
+                self.selected = end as usize..end as usize;
+                done = go_on(run(self, &swap), left, end);
+            } else {
+                if let Some(cursor) = left.cursor(&seen) {
+                    self.selected = cursor as usize..cursor as usize;
+                }
+                return done;
             }
         }
+        panic!("the field is opened forever: {self:?}");
     }
 
     fn write(&mut self, text: &str) {
@@ -258,6 +271,15 @@ fn run(page: &mut Page, swap: &Swap) -> Put {
     done
 }
 
+/// 나머지 줄을 이어 바꾼 결과에 앞의 것을 이어 적는다. 앱의 `release`와 같다.
+fn go_on(done: Put, left: Left, end: i32) -> Put {
+    match done {
+        Put::Unsure(at, next) => Put::Unsure(at, next.after(&left)),
+        Put::Unanswered => Put::Unsure(end, left.retry(end)),
+        done => done,
+    }
+}
+
 /// 바꿀 글과 새 글. 되돌리는 것은 거꾸로 바꾸는 것이다.
 const TEXTS: [(&str, &str); 14] = [
     ("음 내일 봐요", "내일 봐요"),
@@ -282,11 +304,7 @@ const AROUNDS: [(&str, &str); 6] =
 /// 바꾸고, 바꾼 것을 되돌려 본 결과.
 struct Tried {
     app: App,
-    /// 바꾸는 줄이 둘 이상이라 여러 번에 나누어 넣는지 여부.
-    parts: bool,
     pressed: bool,
-    /// 말한 글이 골라진 채 남았거나 커서가 그 끝에 있지 않은지 여부.
-    astray: bool,
     why: &'static str,
     shown: String,
 }
@@ -314,24 +332,19 @@ fn broken(apps: &[App], events: &[Event]) -> Vec<Tried> {
                     for until in 0.. {
                         let mut page = Page::new(app, &old, units(head).len() + units(from).len(), event, until);
                         let done = run(&mut page, &swap);
-                        page.open_again(&done);
-                        if until > 0 && page.calls <= until {
+                        let calls = page.calls;
+                        let done = page.open_again(done);
+                        page.event = event;
+                        if until > 0 && calls <= until {
                             // 다 끝난 뒤의 일이다.
                             break;
                         }
                         count += 1;
-                        let (parts, pressed) = (swap.edits().len() > 1, page.pressed);
+                        let pressed = page.pressed;
                         let shown =
                             format!("{app:?} {event:?} at {until}: {old:?} -> {new:?}, {:?}, {done:?}", page.text());
                         if let Some(why) = wrong(page, &swap, (&old, &new), done) {
-                            found.push(Tried {
-                                app,
-                                parts,
-                                pressed,
-                                astray: [SELECTED, INSIDE].contains(&why),
-                                why,
-                                shown: format!("{why}: {shown}"),
-                            });
+                            found.push(Tried { app, pressed, why, shown: format!("{why}: {shown}") });
                         }
                         if event == Event::Nothing {
                             break;
@@ -433,8 +446,7 @@ fn the_text_is_the_old_or_the_new_and_comes_back() {
     never(&broken(&[App::Keeps, App::Jumpy], &[Event::Nothing]), |_| false);
     // 커서에 바로 더 넣는 글은 고르지 않고도 넣을 수 있다. 늦게 들어간 것을 모르므로 커서를 앞의 글의 끝에 둔다.
     never(&broken(&[App::Late], &[Event::Nothing]), |one| one.why == INSIDE);
-    // 줄마다 나누어 넣지 않으면 넣자마자 입력란을 다시 여는 앱에서도 맞다.
-    never(&broken(&[App::Restless], &[Event::Nothing]), |one| one.parts);
+    never(&broken(&[App::Restless], &[Event::Nothing]), |_| false);
 }
 
 /// 문단 사이가 몇 줄로 읽히든 같은 글.
@@ -475,7 +487,7 @@ fn a_field_that_reads_more_breaks_takes_the_text() {
 #[test]
 fn nothing_stays_selected_when_the_connection_is_cut() {
     never(&broken(&[App::Jumpy], &[Event::Nothing]), |_| false);
-    never(&broken(&[App::Plain, App::Restless], &[Event::Reopen]), |one| one.parts);
+    never(&broken(&[App::Plain, App::Restless], &[Event::Reopen]), |_| false);
 }
 
 #[test]
@@ -503,8 +515,8 @@ fn a_text_seen_through_a_moved_window_is_not_taken_for_cut() {
 
 #[test]
 fn a_field_opened_again_has_the_old_or_the_new_text() {
-    // 나누어 넣는 도중에 끊기면 뒤의 줄만 바뀐다.
-    never(&broken(&[App::Plain, App::EnterSends, App::Partial(30)], &[Event::Reopen]), |one| one.parts);
+    let apps = [App::Plain, App::EnterSends, App::Partial(4), App::Partial(30)];
+    never(&broken(&apps, &[Event::Reopen]), |_| false);
 }
 
 #[test]
@@ -520,7 +532,63 @@ fn an_app_that_does_not_select_keeps_its_text() {
 }
 
 #[test]
-#[ignore = "줄마다 나누어 넣으면, 넣자마자 입력란을 다시 여는 앱에서 마지막 줄만 바뀐다"]
 fn every_line_is_changed_in_an_app_that_opens_the_field_again() {
-    never(&broken(&[App::Restless], &[Event::Nothing]), |one| one.astray);
+    let swap = Swap {
+        place: Place::Behind,
+        from: "가\n나\n다".to_owned(),
+        to: "라\n나\n마".to_owned(),
+        end: None,
+        before: Some("앞 ".to_owned()),
+    };
+    let mut page = Page::new(App::Restless, "앞 가\n나\n다 뒤", 7, Event::Nothing, usize::MAX);
+    let done = run(&mut page, &swap);
+    assert_eq!(page.text(), "앞 가\n나\n마 뒤");
+    // 다시 열리기 전에 커서를 옮겼으면 손대지 않는다.
+    let mut touched = page.clone();
+    (touched.selected, touched.cut) = (0..0, false);
+    let Put::Unsure(_, left) = &done else { panic!("{done:?}") };
+    assert_eq!(left.rest(&touched.read().unwrap()), None);
+    page.open_again(done);
+    assert_eq!((page.text().as_str(), page.selected), ("앞 라\n나\n마 뒤", 7..7));
+}
+
+/// 나머지 줄을 이어 바꾸는 도중에 입력란이 한 번 더 열린다.
+#[test]
+fn a_field_opened_again_while_the_rest_is_changed() {
+    for (from, to) in [("가\n나", "라\n마"), ("가\n나\n다", "라\n마\n바")] {
+        for until in 0..12 {
+            let place = Place::Behind;
+            let swap = Swap { place, from: from.to_owned(), to: to.to_owned(), end: None, before: None };
+            let mut page = Page::new(App::Restless, from, units(from).len(), Event::Nothing, usize::MAX);
+            let done = run(&mut page, &swap);
+            let Put::Unsure(_, left) = done else { panic!("{done:?}") };
+            page.cut = false;
+            let (end, rest) = left.rest(&page.read().unwrap()).expect("half is changed");
+            page.selected = end as usize..end as usize;
+            (page.calls, page.until, page.event) = (0, until, Event::Reopen);
+            let done = go_on(run(&mut page, &rest), left.clone(), end);
+            if page.calls <= until {
+                break;
+            }
+            page.open_again(done);
+            assert_eq!(page.text(), to, "{from:?} at {until}, {left:?}");
+        }
+    }
+}
+
+/// 다시 열린 칸이 다른 칸이면 그 칸의 글은 그대로 있다.
+#[test]
+fn another_field_is_left_alone() {
+    let (from, to) = ("가\n나".to_owned(), "라\n마".to_owned());
+    let swap = Swap { place: Place::Behind, from, to, end: None, before: Some("앞 ".to_owned()) };
+    let mut page = Page::new(App::Restless, "앞 가\n나", 5, Event::Nothing, usize::MAX);
+    let done = run(&mut page, &swap);
+    let Put::Unsure(_, left) = done else { panic!("{done:?}") };
+    for text in ["앞 가\n나", "가\n마", "뒤 가\n마", "앞 가\n마\n바", "뒤앞 가\n마", "가나 가\n다"]
+    {
+        for cursor in 0..=units(text).len() {
+            let mut other = Page::new(App::Restless, text, cursor, Event::Nothing, usize::MAX);
+            assert_eq!(left.rest(&other.read().unwrap()), None, "{text:?} at {cursor}");
+        }
+    }
 }
