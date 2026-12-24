@@ -1058,7 +1058,11 @@ impl Typing {
 
     /// 커서 앞의 글이 `before`일 때, 커서가 말해서 넣은 글의 바로 뒤에 있는지 여부. 말한 글이 없으면 `false`다.
     pub fn is_at(&self, before: &str) -> bool {
-        !self.typed.is_empty() && is_after(before, &self.typed, self.origin)
+        if self.typed.is_empty() {
+            // 마이크를 다시 누르며 확정한 글의 알림은 늦게 온다. 그 글의 뒤에 있으면 앞에서 넣지 않은 마침표를 잊지 않는다.
+            return self.held(before).is_some();
+        }
+        is_after(before, &self.typed, self.origin)
     }
 
     /// 커서의 바로 앞에 이어져 있는, 이번에 말해서 넣은 확정된 글. 손으로 글을 치면 그 뒤에 말한 것만 남는다.
@@ -2046,6 +2050,8 @@ mod tests {
         // 마이크를 다시 눌러 이어 말해도 마침표를 넣고, 지우면 다시 말한 것만 없어진다.
         let before = "오늘 못 가요";
         let mut again = Typing::new(before, BARE, 5).resume(start().held(before));
+        // 앞의 글을 확정한 알림이 이제 왔다. 커서는 그 자리에 있다.
+        assert!(again.is_at(before) && !again.is_at("다른 글") && !again.is_at(""));
         assert_eq!(again.update(&said(5, "내일 봐요.")), [commit(". 내일 봐요")]);
         assert_eq!(again.retract(), [Edit::Remove(". 내일 봐요".to_owned())]);
     }
