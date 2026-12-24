@@ -7,9 +7,10 @@ use std::ops::Range;
 use super::{
     doc::{Doc, Token},
     edit::Kind,
-    value::{Part, Rank, parts, parts_before},
+    value::{Part, Rank, digit, is_money, is_sino, parts, parts_before, starts_with_money},
     words::{has_hangul, is_hangul, may_end_clause, same_josa, split_josa},
 };
+use crate::polish::mend::{is_only_value, is_partial};
 
 /// 고친 말 앞에서 하는 말.
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,6 +133,11 @@ fn repair(doc: &mut Doc, cue: Cue) -> bool {
         return false;
     }
     let previous = &tokens[cue.start - 1];
+    // "요금은 2만 5천 원이야. 아니 6천 원."처럼 뒤에 값만 말한 것은 앞 문장의 어느 말을 어떻게 바꿀지 따로 정한다(`restate`).
+    // "300만 원, 아니 350만 원이었어요"처럼 바로 이어 고친 것은 어느 말인지 분명하다.
+    if !cue.english && previous.ends() && !previous.asks() && is_only_value(&doc.written(cue.end..end).0) {
+        return false;
+    }
     // 물은 다음의 "아니", "no"는 대답이다.
     if previous.asks() && !cue.sure {
         return false;
@@ -145,6 +151,13 @@ fn repair(doc: &mut Doc, cue: Cue) -> bool {
         return false;
     }
     if undecided(tokens, cue, end) {
+        return false;
+    }
+    // "2만 5천 원, 아니 6천 원"은 2만 6천 원일 수도 6천 원일 수도 있다.
+    if let Some(new) = money(&tokens[..end], value_start(tokens, cue.end))
+        && let Some(old) = last_money(&tokens[..cue.start], doc.sentence_start(cue.start - 1))
+        && is_partial(old, new)
+    {
         return false;
     }
     adjacent(doc, cue, end)
@@ -346,6 +359,8 @@ fn adjacent(doc: &mut Doc, cue: Cue, end: usize) -> bool {
             return shared == 0 && after == end && swap_hour(doc, cue, &part, new_start, end);
         }
         let Some(from) = matching(&old, &new) else { continue };
+        let Some(start) = amount_start(tokens, floor, &old[from], &value_text(tokens, &new[0])) else { return false };
+        old[from].range.start = start;
         let old = &old[from..];
         if cue.english && negated(tokens, old[0].range.start) {
             return false;
@@ -449,6 +464,97 @@ fn repeats_rank(tokens: &[Token], floor: usize, end: usize, old: &[Part]) -> boo
 }
 
 /// 조사를 뺀 값의 글.
+/// 앞의 값 `part`에서 바꿀 곳이 시작하는 자리. 어디까지 고쳐 말한 것인지 알 수 없으면 `None`이다.
+///
+/// "3만 5천 원"은 "5천 원"만 값 하나로 읽히므로 앞의 "3만"까지 본다. "2만 5천 원, 아니 6천 원"은 2만 6천 원일 수도 6천 원일 수도 있다.
+/// 문장이 끝난 뒤에 고쳐 말했을 때와 같은 기준([`is_partial`])으로 가른다.
+fn amount_start(tokens: &[Token], floor: usize, part: &Part, new: &str) -> Option<usize> {
+    let mut start = part.range.start;
+    let Rank::Of(unit) = part.rank else { return Some(start) };
+    let mut text = value_text(tokens, part);
+    let places = |text: &str| ['조', '억', '만'].iter().position(|c| text.contains(*c)).unwrap_or(3);
+    while start > floor && tokens[start - 1].tail.is_empty() {
+        let lead = &*tokens[start - 1].core;
+        // "3만"과 "5천", "2천"과 "5백만"은 이어진 수다. "1만 2만 원"은 아니다.
+        let leads = lead.ends_with(['조', '억', '만']) && places(lead) < places(&text) || lead.ends_with(['천', '백']);
+        if !leads || !lead.chars().all(|c| is_figure(c) || matches!(c, ',' | '.')) {
+            break;
+        }
+        text.insert_str(0, lead);
+        start -= 1;
+    }
+    if !is_money(unit) && start == part.range.start {
+        return Some(start);
+    }
+    let (Some(old), Some(new)) = (amount(&text), amount(new)) else { return Some(start) };
+    (!is_partial(old, new)).then_some(start)
+}
+
+/// `at`에서 시작하는 금액. "3만 5천 원을"은 수와 단위가 여러 토큰에 나뉘어 있다.
+fn money(tokens: &[Token], at: usize) -> Option<f64> {
+    let mut text = String::new();
+    for token in tokens.iter().skip(at).take(8) {
+        let core = &*token.core;
+        let (figure, rest) =
+            core.split_at(core.find(|c| !is_figure(c) && !matches!(c, ',' | '.')).unwrap_or(core.len()));
+        text += figure;
+        if !rest.is_empty() {
+            return starts_with_money(rest).then(|| amount(&text))?;
+        }
+        if !token.tail.is_empty() {
+            return None;
+        }
+    }
+    None
+}
+
+/// `floor`부터의 마지막 금액.
+fn last_money(tokens: &[Token], floor: usize) -> Option<f64> {
+    let figure = |at: usize| tokens[at].core.starts_with(is_figure);
+    // 수의 가운데에서 시작하지 않는다.
+    let starts = |at: &usize| figure(*at) && !(*at > floor && figure(*at - 1) && tokens[*at - 1].tail.is_empty());
+    (floor..tokens.len()).rev().filter(starts).find_map(|at| money(tokens, at))
+}
+
+fn is_figure(c: char) -> bool {
+    c.is_ascii_digit() || is_sino(c)
+}
+
+/// "4만 원", "2천만 원", "30,000원"의 크기. 뒤의 단위는 보지 않는다.
+fn amount(text: &str) -> Option<f64> {
+    let end = text.find(|c: char| !is_figure(c) && !matches!(c, ',' | '.' | ' ')).unwrap_or(text.len());
+    let (mut total, mut section, mut number) = (0.0, 0.0, String::new());
+    for c in text[..end].chars().filter(|c| !matches!(c, ',' | ' ')) {
+        if let Some(value) = digit(c) {
+            number.push_str(&value.to_string());
+            continue;
+        }
+        let place = match c {
+            '십' => 10.0,
+            '백' => 100.0,
+            '천' => 1e3,
+            '만' => 1e4,
+            '억' => 1e8,
+            '조' => 1e12,
+            _ => {
+                number.push(c);
+                continue;
+            }
+        };
+        let said: Option<f64> = if number.is_empty() { None } else { Some(number.parse().ok()?) };
+        number.clear();
+        if place < 1e4 {
+            section += said.unwrap_or(1.0) * place;
+        } else {
+            let count = section + said.unwrap_or(0.0);
+            total += if count > 0.0 { count } else { 1.0 } * place;
+            section = 0.0;
+        }
+    }
+    let rest: f64 = if number.is_empty() { 0.0 } else { number.parse().ok()? };
+    Some(total + section + rest).filter(|value| *value > 0.0)
+}
+
 fn value_text(tokens: &[Token], part: &Part) -> String {
     let text = tokens[part.range.clone()].iter().map(|t| &*t.core).collect::<Vec<_>>().join(" ");
     text.strip_suffix(part.josa.as_str()).unwrap_or(&text).to_owned()

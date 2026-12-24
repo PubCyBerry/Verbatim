@@ -7,6 +7,7 @@
 //! 방법이 없다. 뺀 묶음은 모두 까닭이 있어야 한다.
 
 mod marks;
+pub(crate) mod mend;
 mod parts;
 mod prompt;
 mod spare;
@@ -18,6 +19,7 @@ use crate::{
     refine::{Rules, refine},
     rewrite::check::{distance, jamo},
 };
+pub use mend::mend;
 use parts::{Atom, Part, parts};
 pub use prompt::{opening, order};
 use spare::Spare;

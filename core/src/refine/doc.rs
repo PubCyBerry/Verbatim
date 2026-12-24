@@ -100,6 +100,11 @@ impl<'a> Token<'a> {
         self.changed.get_or_insert(kind);
     }
 
+    /// 다른 규칙이 먼저 고친 토큰이라도 `kind`로 고친 것으로 본다.
+    pub fn mark(&mut self, kind: Kind) {
+        self.changed = Some(kind);
+    }
+
     pub fn set_tail(&mut self, tail: impl Into<Cow<'a, str>>, kind: Kind) {
         let tail = tail.into();
         if tail != self.tail {
@@ -247,6 +252,21 @@ impl<'a> Doc<'a> {
         (token.end, token.paused) = (end, paused);
         token.set_core(core, kind);
         token.set_tail(tail, kind);
+    }
+
+    /// `range`에 있는 토큰을 이은 글과, 토큰마다의 자리.
+    pub fn written(&self, range: Range<usize>) -> (String, Vec<Range<usize>>) {
+        let mut text = String::new();
+        let places = self.tokens[range].iter().map(|token| {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            text += &token.text();
+            start..text.len()
+        });
+        let places = places.collect();
+        (text, places)
     }
 
     /// 구간마다 다듬은 글과 고친 곳을 만든다.

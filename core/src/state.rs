@@ -793,6 +793,29 @@ mod tests {
     }
 
     #[test]
+    fn a_value_said_again_can_go_back_to_what_was_said() {
+        // 한 구간 안에서 고친 것
+        let mut one = [done(0, "분리수거는 수요일이야. 아니 목요일.", 1)];
+        refine_all(&mut one, Rules::ALL);
+        assert_eq!(texts(&one), ["분리수거는 목요일이야."]);
+        assert_eq!(one[0].said(), "분리수거는 수요일이야. 아니 목요일.");
+        one[0].use_said(true);
+        refine_all(&mut one, Rules::ALL);
+        assert_eq!(texts(&one), ["분리수거는 수요일이야. 아니 목요일."]);
+        // 두 구간에 걸친 것. 뒤의 구간을 말한 그대로 두면 앞의 구간도 돌아온다.
+        let mut two = [done(0, "분리수거는 수요일이야.", 1), done(1, "아니 목요일.", 1)];
+        refine_all(&mut two, Rules::ALL);
+        assert_eq!(texts(&two), ["분리수거는 목요일이야.", ""]);
+        two[1].use_said(true);
+        refine_all(&mut two, Rules::ALL);
+        assert_eq!(texts(&two), ["분리수거는 수요일이야.", "아니 목요일."]);
+        // 다른 사람이 한 말은 고친 것이 아니다.
+        let mut others = [done(0, "분리수거는 수요일이야.", 1), done(1, "아니 목요일.", 2)];
+        refine_all(&mut others, Rules::ALL);
+        assert_eq!(texts(&others), ["분리수거는 수요일이야.", "아니 목요일."]);
+    }
+
+    #[test]
     fn each_segment_keeps_the_language_it_was_spoken_in() {
         let spoken = |id, text, language: &str| Segment { language: Some(language.to_owned()), ..done(id, text, 1) };
         let mut segments = [spoken(0, "음, 네.", "ko"), spoken(1, "Eu tenho um carro.", "pt")];

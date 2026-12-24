@@ -1850,7 +1850,7 @@ fn near_names(allowed: &Allowed, old: &[Word], new: &[Word], dictionary: &[Strin
 }
 
 /// 부정하는 말인지 여부. 앞뒤의 낱말을 함께 본다.
-pub(super) fn denies(words: &[Word], at: usize) -> bool {
+pub(crate) fn denies(words: &[Word], at: usize) -> bool {
     let key = words[at].core.as_str();
     let next = words.get(at + 1).map_or("", |word| word.core.as_str());
     let before = at.checked_sub(1).map_or("", |i| words[i].core.as_str());

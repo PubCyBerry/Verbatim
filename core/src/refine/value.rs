@@ -218,6 +218,16 @@ static UNITS: [Unit; 76] = [
     unit("줄", Use::Count),
 ];
 
+/// 돈을 세는 단위인지 여부.
+pub fn is_money(name: &str) -> bool {
+    UNITS.iter().any(|unit| unit.name == name && unit.usage == Use::Money)
+}
+
+/// 돈의 단위로 시작하는 글인지 여부. "원을"
+pub fn starts_with_money(text: &str) -> bool {
+    split_unit(text).is_some_and(|(unit, _)| unit.usage == Use::Money)
+}
+
 /// 단위로 시작하는 글을 단위와 그 뒤의 조사로 나눈다.
 pub fn split_unit(text: &str) -> Option<(&'static Unit, &str)> {
     UNITS
