@@ -4,7 +4,7 @@
 
 use std::{convert::Infallible, ops::Range};
 
-use super::swap::{Left, Paper, Place, Put, Seen, Swap};
+use super::swap::{Paper, Place, Put, Seen, Swap};
 
 /// 입력란을 가진 앱의 성격.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,14 +168,11 @@ impl Page {
             (self.event, self.until) = (Event::Nothing, usize::MAX);
             let left = left.clone();
             let Some(seen) = self.read() else { return done };
-            if let Some((end, swap)) = left.rest(&seen) {
-                self.selected = end as usize..end as usize;
-                done = go_on(run(self, &swap), left, end);
-            } else {
-                if let Some(cursor) = left.cursor(&seen) {
-                    self.selected = cursor as usize..cursor as usize;
-                }
-                return done;
+            let Ok((_, next)) = left.settle(self, &seen);
+            self.work_off();
+            match (next, &mut done) {
+                (Some(next), Put::Unsure(_, left)) => **left = next,
+                _ => return done,
             }
         }
         panic!("the field is opened forever: {self:?}");
@@ -269,15 +266,6 @@ fn run(page: &mut Page, swap: &Swap) -> Put {
     let Ok(done) = swap.put(page);
     page.work_off();
     done
-}
-
-/// 나머지 줄을 이어 바꾼 결과에 앞의 것을 이어 적는다. 앱의 `release`와 같다.
-fn go_on(done: Put, left: Left, end: i32) -> Put {
-    match done {
-        Put::Unsure(at, next) => Put::Unsure(at, next.after(&left)),
-        Put::Unanswered => Put::Unsure(end, left.retry(end)),
-        done => done,
-    }
 }
 
 /// 바꿀 글과 새 글. 되돌리는 것은 거꾸로 바꾸는 것이다.
@@ -509,7 +497,7 @@ fn a_text_seen_through_a_moved_window_is_not_taken_for_cut() {
     for (event, until) in TOUCHES.into_iter().flat_map(|event| [(event, 6), (event, 7)]).chain([(Event::Nothing, 0)]) {
         let mut page = Page::new(App::Limited(1), "앞 네", 3, event, until);
         let done = run(&mut page, &swap);
-        assert_eq!((page.text().as_str(), done), ("앞 네", Put::Refused), "{event:?} {until}");
+        assert_eq!((page.text().as_str(), done), ("앞 네", Put::Cut), "{event:?} {until}");
     }
 }
 
@@ -547,7 +535,9 @@ fn every_line_is_changed_in_an_app_that_opens_the_field_again() {
     let mut touched = page.clone();
     (touched.selected, touched.cut) = (0..0, false);
     let Put::Unsure(_, left) = &done else { panic!("{done:?}") };
-    assert_eq!(left.rest(&touched.read().unwrap()), None);
+    let seen = touched.read().unwrap();
+    assert_eq!(left.clone().settle(&mut touched, &seen), Ok((false, None)));
+    assert_eq!((touched.text().as_str(), touched.selected), ("앞 가\n나\n마 뒤", 0..0));
     page.open_again(done);
     assert_eq!((page.text().as_str(), page.selected), ("앞 라\n나\n마 뒤", 7..7));
 }
@@ -561,17 +551,17 @@ fn a_field_opened_again_while_the_rest_is_changed() {
             let swap = Swap { place, from: from.to_owned(), to: to.to_owned(), end: None, before: None };
             let mut page = Page::new(App::Restless, from, units(from).len(), Event::Nothing, usize::MAX);
             let done = run(&mut page, &swap);
-            let Put::Unsure(_, left) = done else { panic!("{done:?}") };
+            let Put::Unsure(end, left) = done else { panic!("{done:?}") };
             page.cut = false;
-            let (end, rest) = left.rest(&page.read().unwrap()).expect("half is changed");
-            page.selected = end as usize..end as usize;
+            let seen = page.read().unwrap();
             (page.calls, page.until, page.event) = (0, until, Event::Reopen);
-            let done = go_on(run(&mut page, &rest), left.clone(), end);
+            let Ok((_, next)) = left.settle(&mut page, &seen);
             if page.calls <= until {
                 break;
             }
-            page.open_again(done);
-            assert_eq!(page.text(), to, "{from:?} at {until}, {left:?}");
+            page.cut = true;
+            page.open_again(Put::Unsure(end, Box::new(next.expect("it is cut again"))));
+            assert_eq!(page.text(), to, "{from:?} at {until}");
         }
     }
 }
@@ -587,8 +577,26 @@ fn another_field_is_left_alone() {
     for text in ["앞 가\n나", "가\n마", "뒤 가\n마", "앞 가\n마\n바", "뒤앞 가\n마", "가나 가\n다"]
     {
         for cursor in 0..=units(text).len() {
-            let mut other = Page::new(App::Restless, text, cursor, Event::Nothing, usize::MAX);
-            assert_eq!(left.rest(&other.read().unwrap()), None, "{text:?} at {cursor}");
+            let mut other = Page::new(App::Plain, text, cursor, Event::Nothing, usize::MAX);
+            let seen = other.read().unwrap();
+            let Ok(_) = left.clone().settle(&mut other, &seen);
+            assert_eq!(other.text(), text, "at {cursor}");
+        }
+    }
+}
+
+/// 줄바꿈까지 들어가고 잘려, 뒤에 있던 줄바꿈과 이어진다.
+#[test]
+fn a_text_cut_after_a_line_break_is_taken_back() {
+    for tail in ["\n", "\n\n", "\n나"] {
+        let old = format!("가 .{tail}");
+        for spare in 0..4 {
+            let (from, to) = ("가 .".to_owned(), "가 다\n가나다".to_owned());
+            let swap = Swap { place: Place::Behind, from, to, end: None, before: None };
+            let mut page = Page::new(App::Plain, &old, 3, Event::Nothing, usize::MAX);
+            page.limit = units(&old).len() + spare;
+            let done = run(&mut page, &swap);
+            assert_eq!((page.text(), done), (old.clone(), Put::Cut), "{spare} more");
         }
     }
 }

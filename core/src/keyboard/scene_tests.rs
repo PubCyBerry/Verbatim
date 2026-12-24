@@ -1298,6 +1298,7 @@ fn every_notice_fits_the_strip() {
         Miss::Empty,
         Miss::Unreadable,
         Miss::Refused,
+        Miss::Cut,
         Miss::Unanswered,
         Miss::Unsure,
         Miss::Turned,
@@ -1404,6 +1405,42 @@ fn a_fix_by_order_is_reverted_before_the_tidying() {
     scene.set_tidied(true, 7000);
     scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
     assert!(!scene.nodes(8000).iter().any(|node| node.target == Target::Undo));
+}
+
+#[test]
+fn a_slow_arrangement_is_shown_after_a_second_and_changes_nothing_else() {
+    for voice in [true, false] {
+        let mut scene = open(TEXT, voice);
+        scene.set_copied(true);
+        scene.set_undo(true);
+        let nodes = scene.nodes(0);
+        scene.take_dirty();
+        scene.set_arranging(true, 0);
+        // 거듭 알려도 처음부터 다시 세지 않는다.
+        scene.set_arranging(true, 600);
+        assert_eq!(scene.wake(), Some(1000));
+        scene.tick(999);
+        assert!(!scene.take_dirty() && scene.arranged.at(999) == 0.0);
+        scene.tick(1000);
+        assert!(scene.take_dirty() && scene.moves(1010));
+        assert_eq!((scene.arranged.at(3000), scene.moves(3000)), (1.0, false));
+        assert_eq!(scene.nodes(3000), nodes);
+        scene.set_arranging(false, 3000);
+        assert!(scene.take_dirty() && scene.arranged.at(3050) > 0.0);
+        assert_eq!(scene.arranged.at(5000), 0.0);
+    }
+    // 1초 안에 끝나거나, 다시 듣거나, 다른 입력란이 열리면 나오지 않는다.
+    for end in [
+        |scene: &mut Scene| scene.set_arranging(false, 900),
+        |scene: &mut Scene| scene.set_face(LISTENING, 900),
+        |scene: &mut Scene| scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true),
+    ] {
+        let mut scene = open(TEXT, true);
+        scene.set_arranging(true, 0);
+        end(&mut scene);
+        scene.tick(1100);
+        assert_eq!(scene.arranged.at(2000), 0.0);
+    }
 }
 
 #[test]

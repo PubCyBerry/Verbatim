@@ -40,6 +40,8 @@ pub enum Miss {
     Unreadable,
     /// 입력란이 새 글을 받지 않아 원래의 글로 되돌렸다.
     Refused,
+    /// 새 글이 다 들어가지 않아 원래의 글로 되돌렸다.
+    Cut,
     /// 앱이 답하지 않았다.
     Unanswered,
     /// 바꾼 글이 들어갔는지 확인하지 못했다.
@@ -77,6 +79,7 @@ impl Miss {
             Self::Empty => "고칠 글이 없습니다".to_owned(),
             Self::Unreadable => "이 글은 고칠 수 없습니다".to_owned(),
             Self::Refused => "입력란이 새 글을 받지 않아 그대로 두었습니다".to_owned(),
+            Self::Cut => "글이 입력란에 다 들어가지 않아 그대로 두었습니다".to_owned(),
             Self::Unanswered => "앱이 답하지 않습니다. 다시 눌러 주세요".to_owned(),
             Self::Unsure => "글이 바뀌었는지 확인하지 못했습니다".to_owned(),
             Self::Turned => "화면이 바뀌어 지시를 버렸습니다".to_owned(),

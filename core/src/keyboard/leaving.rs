@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use super::{BEFORE, Site, Typing};
 
 /// 기억하는 입력란의 수. 메모를 적다가 대화 앱에서 답하고 돌아오는 정도면 된다.
-const SITES: usize = 4;
+pub(super) const SITES: usize = 4;
 
 /// 견주려고 기억하는, 커서 앞의 글의 길이(UTF-16). 읽은 글의 맨 앞은 글자의 가운데에서 잘릴 수 있어 읽는 길이보다 짧게 둔다.
 const TAIL: usize = BEFORE / 2;
@@ -46,7 +46,7 @@ impl Leaving {
 }
 
 /// `text`의 마지막 [`TAIL`]만큼.
-fn tail(text: &str) -> &str {
+pub(super) fn tail(text: &str) -> &str {
     let mut length = 0;
     let fits = |c: &(usize, char)| {
         length += c.1.len_utf16();

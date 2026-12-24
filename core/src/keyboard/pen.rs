@@ -23,7 +23,7 @@ const AROUND: usize = 8;
 const FAITHFUL: u8 = 2;
 
 /// 읽는 데 이보다 오래 걸리면(ms) 앱이 멈춘 것으로 본다. Android는 답하지 않는 앱을 2초까지 기다린다.
-const SLOW: u64 = 300;
+pub const SLOW: u64 = 300;
 
 /// 멈춘 앱의 입력란을 읽지 않고 쉬는 시간(ms). 다시 읽어도 늦으면 두 배씩 늘린다.
 const LEAST_REST: u64 = 2_000;
@@ -199,6 +199,13 @@ impl Pen {
     /// 답이 늦은 앱이라 입력란을 읽지 않고 쉬는 중인지 여부.
     pub fn rests(&self, now: u64) -> bool {
         now < self.rests_until
+    }
+
+    /// 커서 앞에 `text`가 그대로 있고, 앱이 늦지 않게 답했는지 여부. 저절로 글을 바꾸기 전에 본다. 늦게 답하는 앱에서는 바꾸는 동안 키보드가
+    /// 멈추고, 그 사이에 누른 글자가 바꾼 글의 뒤에 붙는다.
+    pub fn stands<L: Line>(&mut self, line: &mut L, text: &str) -> Result<bool, L::Error> {
+        let before = self.read(line, units(text))?;
+        Ok(before.is_some_and(|before| before.ends_with(text)) && !self.rests(line.now()))
     }
 
     /// 밑줄 친 글이 그대로 있는지 읽는다. 그 글을 바꾸는 `Typing`의 함수를 부르기 직전에 부른다.
@@ -529,7 +536,7 @@ impl Pen {
         for step in steps {
             match step {
                 // 하나를 넣지 못했으면 뒤의 것은 그 글이 있다고 보고 만든 것이다.
-                Step::Write { .. } if done.moved => {}
+                Step::Write { .. } | Step::Put { .. } if done.moved => {}
                 Step::Write { edits, settles, .. } => {
                     done.moved = self.write(line, typing, edits)? == Written::Lost;
                     let kind = if settles { &mut done.settled } else { &mut done.replaced };
@@ -681,7 +688,7 @@ mod tests {
         }
 
         fn tidy(&mut self) -> Tidied {
-            let ear = Ear { listening: true, speaking: false, partials: true };
+            let ear = Ear { listening: true, speaking: false, partials: true, end: None };
             let (page, typing) = (&mut self.page, &mut self.typing);
             let done = self.pen.tidy(page, typing, &mut self.tidying, ear, self.now).unwrap();
             self.asks += done.steps.iter().filter(|step| matches!(step, Step::Ask { .. })).count();
@@ -699,6 +706,18 @@ mod tests {
             self.now = self.page.now;
             self.tidy()
         }
+    }
+
+    #[test]
+    fn a_slow_app_is_not_changed_by_itself() {
+        let mut pen = Pen::default();
+        let mut page = Page { text: SAID.to_owned(), ..Page::default() };
+        assert!(pen.stands(&mut page, SAID).unwrap() && !pen.stands(&mut page, TIDIED).unwrap());
+        // 글이 맞아도 늦게 답했으면 바꾸지 않는다.
+        page.slow = SLOW + 1;
+        assert!(!pen.stands(&mut page, SAID).unwrap() && pen.rests(page.now));
+        page.silent = true;
+        assert!(!pen.stands(&mut page, SAID).unwrap());
     }
 
     #[test]

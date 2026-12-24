@@ -29,6 +29,11 @@ impl Said {
         self.push(text);
     }
 
+    /// 넣은 글 전체를 `text`로 정리했다. 다듬기 전의 글은 그대로다.
+    pub fn retell(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+    }
+
     /// 끝의 글자를 지웠다. 다듬기 전의 글이 다른 글자로 끝나면 그 글은 그대로 둔다.
     pub fn pop(&mut self) {
         if let Some(last) = self.text.pop()

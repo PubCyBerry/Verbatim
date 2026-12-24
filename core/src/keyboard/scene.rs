@@ -38,6 +38,8 @@ const BELOW: f32 = 5.0;
 /// 넓은 화면에서 고치기 버튼과 마이크 버튼의 사이(dp).
 const BESIDE: f32 = 24.0;
 
+/// 말한 글을 정리하는 답을 이만큼(ms) 기다린 뒤에 기다리고 있음을 보여 준다. 답은 대개 그 전에 온다.
+const PATIENT: u64 = 1000;
 /// 띄어쓰기를 이만큼(dp) 밀면 다음 언어의 이름이 가운데에 온다.
 const SPAN: f32 = 40.0;
 
@@ -328,6 +330,9 @@ pub struct Scene {
     tidied: bool,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
     held_back: Option<u64>,
+    /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
+    arranging: Option<u64>,
+    pub(super) arranged: Moving,
     /// 언어 모델이 고친 글.
     pub(super) card: Option<Card>,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
@@ -425,6 +430,8 @@ impl Scene {
             fixed: None,
             tidied: false,
             held_back: None,
+            arranging: None,
+            arranged: none,
             card: None,
             quiet: None,
             ordered: false,
@@ -665,7 +672,7 @@ impl Scene {
         Rect { x: strip.x + strip.w - w, w, ..strip }
     }
 
-    /// 마이크 버튼을 누를 수 있는지 여부. 알림이 있어도 그대로 있고, 막대가 위의 줄에 있을 때만 없다.
+    /// 마이크 버튼을 누를 수 있는지 여부. 알림이나 답을 막은 까닭이 있어도 그대로 있고, 막대가 위의 줄에 있을 때만 없다.
     pub(super) fn mic_shown(&self) -> bool {
         self.mic_above() && !self.docked()
     }
@@ -1015,6 +1022,8 @@ impl Scene {
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
         (self.card, self.tidied) = (None, false);
+        self.arranging = None;
+        self.arranged.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
@@ -1060,6 +1069,7 @@ impl Scene {
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
             (self.tidied, self.held_back) = (false, None);
+            self.set_arranging(false, now);
         } else {
             self.quiet = None;
         }
@@ -1124,6 +1134,23 @@ impl Scene {
         }
         self.tidied = tidied;
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판의 마이크 버튼 안에 작게 보인다.
+    /// 누르는 자리는 바뀌지 않고 화면 낭독기도 읽지 않는다. 다시 듣기 시작하거나 다른 입력란이 열리면 저절로 사라진다.
+    pub fn set_arranging(&mut self, arranging: bool, now: u64) {
+        if arranging {
+            // 이미 기다리고 있거나 보이고 있으면 그대로 둔다.
+            if self.arranged.target() == 0.0 {
+                self.arranging = self.arranging.or(Some(now + PATIENT));
+            }
+            return;
+        }
+        self.arranging = None;
+        if self.arranged.target() > 0.0 {
+            send(&mut self.arranged, 0.0, GLIDE, self.still, now);
+            self.dirty = true;
+        }
     }
 
     fn hold_back(&mut self, now: u64) {
@@ -1430,8 +1457,8 @@ impl Scene {
 
     /// 다음 프레임도 그려야 하는지 여부.
     pub fn moves(&self, now: u64) -> bool {
-        let Self { shown, ready, live, pulse, turn, steer, swipe, popup, list, .. } = self;
-        let mut values = [shown, ready, live, pulse, turn, steer, swipe, popup, list]
+        let Self { shown, ready, live, pulse, turn, steer, swipe, popup, list, arranged, .. } = self;
+        let mut values = [shown, ready, live, pulse, turn, steer, swipe, popup, list, arranged]
             .into_iter()
             .chain(&self.bar)
             .chain(&self.insides)
@@ -1474,6 +1501,7 @@ impl Scene {
             self.settling,
             self.clear,
             self.held_back,
+            self.arranging,
             forget,
             notice,
         ]
@@ -1519,6 +1547,11 @@ impl Scene {
         if due(self.held_back) {
             self.held_back = None;
             (self.dirty, self.renamed) = (true, true);
+        }
+        if due(self.arranging) {
+            self.arranging = None;
+            send(&mut self.arranged, 1.0, GLIDE, self.still, now);
+            self.dirty = true;
         }
         if due(self.clear) {
             self.clear = None;

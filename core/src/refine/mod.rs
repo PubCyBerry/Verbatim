@@ -19,7 +19,7 @@ pub(crate) mod words;
 use serde::{Deserialize, Serialize};
 
 pub use edit::{Edit, Kind, apply, char_ranges, follow};
-pub use layout::{after_item, item_number, list_end};
+pub use layout::{ListItem, after_item, is_dashed, item_number, list_end, relayout};
 
 use crate::{keyboard::Field, speaker::Word};
 use doc::Doc;
@@ -275,20 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_number_is_written_once() {
-        for (said, wanted) in [
-            ("Call me at (408) 123-4567.", "Call me at (408) 123-4567."),
-            ("Call me at (408) 1234567.", "Call me at (408) 123-4567."),
-            ("Call me at 408 123 4567.", "Call me at (408) 123-4567."),
-            ("My phone (408 123 4567) is off.", "My phone ((408) 123-4567) is off."),
-        ] {
-            let once = refine(said, &[], None, Rules::ALL).text;
-            assert_eq!(once, wanted);
-            assert_eq!(refine(&once, &[], None, Rules::ALL).text, wanted);
-        }
-    }
-
-    #[test]
     fn items_stay_apart_without_the_filler_between_them() {
         for (said, wanted) in [
             (
@@ -317,6 +303,20 @@ mod tests {
             ("가격은, 음, 만 원이에요.", "가격은 1만 원이에요."),
         ] {
             assert_eq!(refine(said, &[], None, Rules::ALL).text, wanted, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_phone_number_is_written_once() {
+        for (said, wanted) in [
+            ("Call me at (408) 123-4567.", "Call me at (408) 123-4567."),
+            ("Call me at (408) 1234567.", "Call me at (408) 123-4567."),
+            ("Call me at 408 123 4567.", "Call me at (408) 123-4567."),
+            ("My phone (408 123 4567) is off.", "My phone ((408) 123-4567) is off."),
+        ] {
+            let once = refine(said, &[], None, Rules::ALL).text;
+            assert_eq!(once, wanted);
+            assert_eq!(refine(&once, &[], None, Rules::ALL).text, wanted);
         }
     }
 

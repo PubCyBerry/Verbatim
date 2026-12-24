@@ -2,9 +2,16 @@
 //!
 //! 전사한 글은 밑줄 친 채로 두었다가, 다듬은 글로 한 번에 바꾸고 밑줄을 없앤다. 밑줄이 없는 글은 저절로 바꾸지 않는다. 맡긴
 //! 구간들의 글이 맡길 때와 달라졌으면 그만두고, 맡긴 것이 없는데 다듬을 글이 있으면 맡긴다.
+//!
+//! 말이 끝나면 이번에 말한 글 전체를 한 번 정리한다. 모두 밑줄 친 글이면 그대로 두고 답을 기다리고, 앞의 글을 이미 확정했으면 나머지도
+//! 확정하고 기다렸다가 한 번에 바꾼다.
 
-use super::{Edit, Typing};
-use crate::polish;
+use super::{
+    Edit, Typing,
+    arranging::{self, Arranging, Room},
+    swap::Swap,
+};
+use crate::{polish, refine};
 
 /// 구간이 닫힌 뒤 확정하기까지의 시간(ms). 그 안에 다시 말하면 앞의 글과 합친다.
 ///
@@ -30,6 +37,10 @@ pub enum Step {
     ///
     /// 커서 앞의 글이 `over`로 끝나지 않으면 앱이 글을 보냈거나 바꾼 것이다. 넣지 않고 [`Typing::lose`]를 부른다.
     Write { over: String, edits: Vec<Edit>, settles: bool },
+    /// 확정한 말한 글을 정리한 글로 바꾼다. 말한 글이 커서 앞에 그대로 있을 때만 하고, 못 하면 알리지 않고 그만둔다.
+    ///
+    /// 바꿨으면 [`Typing::retell`]에 `swap.to`와 `held`를 넘긴다.
+    Put { swap: Swap, held: Option<char> },
 }
 
 /// 소리를 듣고 있는 상태.
@@ -41,6 +52,11 @@ pub struct Ear {
     pub speaking: bool,
     /// 말하는 동안 중간 결과가 보이는지 여부. 보이지 않으면 글이 없는 것이 소음이라는 뜻이 아니다.
     pub partials: bool,
+    /// 말이 끝났으면 그 입력란.
+    ///
+    /// 입력란이 열려 있고, 마이크가 꺼지고, 전사가 끝나고, 음성 판이 보이고, 연필이 듣거나 묻고 있지 않을 때다. 그동안에는 부를 때마다
+    /// 넘기고, 글자 판을 열거나 연필을 누르면 `None`을 넘긴다. 그러면 맡긴 것을 그만둔다.
+    pub end: Option<Room>,
 }
 
 /// 맡긴 물음의 답.
@@ -57,12 +73,11 @@ pub enum Answer {
 }
 
 impl Answer {
-    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지 않는다.
-    pub fn check(asked: &str, answer: &str) -> Self {
+    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지 않는다.
+    pub fn check(asked: &str, answer: &str, lines: bool) -> Self {
         match answer.trim() {
             answer if answer == asked => Self::Same,
-            answer if polish::check(asked, answer).is_ok() => Self::Tidied(answer.to_owned()),
-            _ => Self::Refused,
+            answer => polish::accept(asked, answer, lines).map_or(Self::Refused, Self::Tidied),
         }
     }
 }
@@ -79,6 +94,8 @@ pub struct Counts {
     pub missing: u64,
     /// 언어 모델에 묻기 전에 규칙으로 고친 글.
     pub mended: u64,
+    /// 말이 끝난 뒤 줄을 나누거나 글 전체를 바꾸게 한 수.
+    pub arranged: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +106,8 @@ struct Asked {
     text: String,
     /// 이때까지 답이 없으면 긴 글을 더 붙들고 있지 않는다.
     until: u64,
+    /// 말한 글 전체를 맡긴 것이면 말이 끝난 때.
+    ended: Option<u64>,
 }
 
 /// 받아쓰는 글을 언제 다듬고 확정할지 정한다.
@@ -101,6 +120,12 @@ pub struct Tidying {
     asked: Option<Asked>,
     /// 고쳐 말한 값이 있는지 이미 본 글.
     mended: Option<String>,
+    /// 말하는 동안 온, 줄을 나눈 답과 그 원래 글. 말이 끝났을 때 글이 그대로면 쓴다.
+    lined: Option<(String, String)>,
+    /// 답을 받아 넣었거나 그대로 두기로 한 글.
+    answered: Option<String>,
+    /// 확정한 글에 맡긴 물음.
+    arranging: Option<Arranging>,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
     settled: Option<String>,
     /// 구간이 닫힌 시각.
@@ -133,6 +158,7 @@ impl Tidying {
         if self.asked.as_ref().is_some_and(|asked| self.asked_text(typing, asked).is_none()) {
             self.stop(&mut steps);
         }
+        self.arrange(typing, now, &mut steps);
         let Some(bundle) = typing.bundle() else {
             self.settled = None;
             return steps;
@@ -145,10 +171,9 @@ impl Tidying {
             // 줄을 나눈 글과 앞의 목록을 이어 적는 글은 넣을 때 번호를 매긴다. 다듬은 글로 바꾸면 번호가 어긋난다.
             let listed = bundle.text.contains('\n') || typing.continues_list();
             if !listed && polish::worth(&bundle.text, language.as_deref()) {
-                self.counts.asked += 1;
-                let (number, text) = (self.counts.asked, bundle.text.clone());
-                self.asked = Some(Asked { number, last: bundle.last, text: bundle.text, until: now + LIMIT });
-                steps.push(Step::Ask { number, text, language });
+                let number = self.ask(&bundle.text, language, &mut steps);
+                self.asked =
+                    Some(Asked { number, last: bundle.last, text: bundle.text, until: now + LIMIT, ended: None });
             } else {
                 self.counts.skipped += 1;
                 self.settled = Some(bundle.text);
@@ -170,25 +195,147 @@ impl Tidying {
             self.next = Some(due);
             return steps;
         }
+        // 글 전체를 맡긴 것이면 확정한 뒤에도 답을 기다린다.
+        let whole = self.asked.take_if(|asked| asked.ended.is_some());
         self.stop(&mut steps);
         self.settled = None;
         write(&mut steps, typing, true, Typing::confirm);
+        if let Some(Asked { number, text, ended: Some(ended), .. }) = whole {
+            self.wait(Arranging::new(number, text, typing, ended));
+        }
         steps
+    }
+
+    /// 말이 끝났으면 이번에 말한 글 전체를 한 번 정리한다.
+    fn arrange(&mut self, typing: &mut Typing, now: u64, steps: &mut Vec<Step>) {
+        let Some(room) = self.ear.end else {
+            // 다시 말하거나 손으로 고치려고 한다.
+            let whole = self.asked.take_if(|asked| asked.ended.is_some());
+            if let Some(asked) = whole {
+                self.settled = Some(asked.text);
+                steps.push(Step::Stop);
+            }
+            if self.arranging.take().is_some() {
+                steps.push(Step::Stop);
+            }
+            return;
+        };
+        if let Some(arranging) = self.arranging.take() {
+            if now >= arranging.until() || !arranging.stands(typing) {
+                steps.push(Step::Stop);
+            } else {
+                self.wait(arranging);
+            }
+        }
+        if self.ear.listening || self.unheard.is_some() {
+            return;
+        }
+        let Some(whole) = typing.take_whole() else { return };
+        let lined = self.lined.take().filter(|(said, _)| *said == whole.text).map(|(_, lined)| lined);
+        let ruled = if whole.listed { None } else { refine::relayout(&whole.text) };
+        if let Some(text) = ruled.or(lined).filter(|_| room.lines) {
+            self.stop(steps);
+            write(steps, typing, true, Typing::confirm);
+            self.put(typing, &text, steps);
+            return;
+        }
+        let language = whole.language.or_else(|| self.code.clone());
+        let known = whole.single && self.answered.as_ref() == Some(&whole.text);
+        if whole.listed || known || !arranging::asks(&whole.text, language.as_deref()) {
+            return;
+        }
+        let Some(last) = typing.bundle().map(|bundle| bundle.last).filter(|_| whole.single) else {
+            self.stop(steps);
+            write(steps, typing, true, Typing::confirm);
+            let number = self.ask(&whole.text, language, steps);
+            self.wait(Arranging::new(number, whole.text, typing, now));
+            return;
+        };
+        match &mut self.asked {
+            // 말하는 동안 맡긴 것이 글 전체였다.
+            Some(asked) if asked.text == whole.text => asked.ended = Some(now),
+            asked => {
+                *asked = None;
+                let number = self.ask(&whole.text, language, steps);
+                self.asked = Some(Asked { number, last, text: whole.text, until: now + LIMIT, ended: Some(now) });
+            }
+        }
+    }
+
+    fn ask(&mut self, text: &str, language: Option<String>, steps: &mut Vec<Step>) -> u64 {
+        self.counts.asked += 1;
+        steps.push(Step::Ask { number: self.counts.asked, text: text.to_owned(), language });
+        self.counts.asked
+    }
+
+    fn wait(&mut self, arranging: Arranging) {
+        self.next = Some(arranging.until());
+        self.arranging = Some(arranging);
+    }
+
+    fn put(&mut self, typing: &Typing, text: &str, steps: &mut Vec<Step>) {
+        let (swap, held) = typing.reshape(text);
+        if swap.from != swap.to {
+            self.counts.arranged += 1;
+            steps.push(Step::Put { swap, held });
+        }
+    }
+
+    /// 확정한 글의 정리를 기다리고 있는지 여부. 밑줄이 있는 동안에는 밑줄이 그 표시이므로 거짓이다.
+    pub fn arranges(&self) -> bool {
+        self.arranging.is_some()
     }
 
     /// 답이 왔다. 그만둔 물음의 답이면 아무 일도 하지 않고 세지도 않는다.
     ///
     /// 그 사이에 이어서 말했어도 맡긴 구간들이 그대로면 그 부분만 바꾼다.
     pub fn answered(&mut self, typing: &mut Typing, number: u64, answer: Answer, now: u64) -> Vec<Step> {
-        let Some(asked) = self.asked.take_if(|asked| asked.number == number) else { return Vec::new() };
+        let arranging = self.arranging.take_if(|arranging| arranging.number == number);
+        let asked = self.asked.take_if(|asked| asked.number == number);
+        if arranging.is_none() && asked.is_none() {
+            return Vec::new();
+        }
         *match answer {
             Answer::Tidied(_) => &mut self.counts.tidied,
             Answer::Same => &mut self.counts.same,
             Answer::Refused => &mut self.counts.refused,
             Answer::Missing => &mut self.counts.missing,
         } += 1;
+        let whole = arranging.is_some() || asked.as_ref().is_some_and(|asked| asked.ended.is_some());
+        let answer = match answer {
+            // 부호 없이 말한 편지는 언어 모델이 부호를 넣은 뒤에야 규칙이 알아본다.
+            Answer::Tidied(text) if whole && self.ear.end.is_some_and(|room| room.lines) => {
+                Answer::Tidied(refine::relayout(&text).unwrap_or(text))
+            }
+            answer => answer,
+        };
         let mut steps = Vec::new();
-        if self.asked_text(typing, &asked).is_some() {
+        let end = self.ear.end;
+        let fits = |text: &str| end.is_some_and(|room| room.lines || !text.contains('\n'));
+        if let Some(arranging) = arranging
+            && let Answer::Tidied(text) = &answer
+            && arranging.stands(typing)
+            && fits(text)
+        {
+            self.put(typing, text, &mut steps);
+        }
+        if let Some(asked) = asked
+            && self.asked_text(typing, &asked).is_some()
+        {
+            if let Answer::Tidied(tidied) = &answer
+                && tidied.contains('\n')
+            {
+                if asked.ended.is_some() && fits(tidied) {
+                    write(&mut steps, typing, true, Typing::confirm);
+                    self.put(typing, tidied, &mut steps);
+                } else {
+                    // 말하는 동안에는 줄을 나누지 않는다.
+                    self.lined = Some((asked.text.clone(), tidied.clone()));
+                    self.settled = Some(asked.text);
+                }
+                steps.extend(self.follow(typing, self.ear, now));
+                return steps;
+            }
             if let Answer::Tidied(tidied) = &answer {
                 write(&mut steps, typing, false, |typing| typing.replace(asked.last, tidied));
             }
@@ -197,6 +344,9 @@ impl Tidying {
                 write(&mut steps, typing, true, |typing| typing.keep_last_sentence(asked.last));
             }
             self.settled = typing.bundle_until(asked.last).map(|bundle| bundle.text);
+            if answer != Answer::Missing {
+                self.answered.clone_from(&self.settled);
+            }
         }
         steps.extend(self.follow(typing, self.ear, now));
         steps
@@ -263,8 +413,8 @@ mod tests {
 
     const FIRST: &str = "내일 회의는 세 시, 아니 네 시에 해요.";
     const TIDIED: &str = "내일 회의는 네 시에 해요.";
-    const ON: Ear = Ear { listening: true, speaking: false, partials: true };
-    const OFF: Ear = Ear { listening: false, speaking: false, partials: true };
+    const ON: Ear = Ear { listening: true, speaking: false, partials: true, end: None };
+    const OFF: Ear = Ear { listening: false, speaking: false, partials: true, end: None };
 
     /// 입력란과, 거기에 이어진 받아쓰기.
     struct Desk {
@@ -317,6 +467,12 @@ mod tests {
         fn take(&mut self, steps: Vec<Step>) {
             for step in steps {
                 match step {
+                    Step::Put { swap, held } => {
+                        assert_eq!(self.composed, "");
+                        self.fixed =
+                            format!("{}{}", self.fixed.strip_suffix(&swap.from).expect("the text is there"), swap.to);
+                        self.typing.retell(&swap.to, held);
+                    }
                     Step::Ask { number, text, .. } => self.asks.push((number, text)),
                     Step::Stop => self.stops += 1,
                     Step::Write { over, edits, .. } => {
@@ -348,7 +504,7 @@ mod tests {
 
         fn answer(&mut self, number: u64, answer: Option<&str>, now: u64) {
             let asked = &self.asks.iter().find(|(asked, _)| *asked == number).unwrap().1;
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer, true));
             let steps = self.tidying.answered(&mut self.typing, number, answer, now);
             self.take(steps);
         }
@@ -360,6 +516,17 @@ mod tests {
 
     fn prose() -> Field {
         Field { lines: true, ..Field::default() }
+    }
+
+    #[test]
+    fn an_answer_is_mended_before_it_is_written() {
+        let asked = "장 볼 거 우유랑 식빵 그리고 양파 두 개 사 와.";
+        let answer = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개 사 와.";
+        let mended = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개\n사 와.";
+        assert_eq!(Answer::check(asked, answer, true), Answer::Tidied(mended.to_owned()));
+        // 줄을 나눌 수 없는 칸에는 넣지 않는다.
+        assert_eq!(Answer::check(asked, answer, false), Answer::Refused);
+        assert_eq!(Answer::check(asked, &answer.replace("우유", "두유"), true), Answer::Refused);
     }
 
     #[test]
@@ -824,6 +991,259 @@ mod tests {
         desk.say(1, "아니 그런데 분리수거는 수요일이야.", 2300);
         desk.say(2, "아니 목요일.", 3600);
         assert_eq!(desk.composed, "저는 다음 주부터 아니 그런데 분리수거는 목요일이야");
+    }
+
+    const END: Ear = Ear { end: Some(Room { lines: true }), ..OFF };
+    const LIST: &str = "내일 할 일은 보고서 쓰고 민수한테 전화하고 장 보는 거야.";
+    const LISTED: &str = "내일 할 일:\n- 보고서 쓰기\n- 민수한테 전화하기\n- 장 보기";
+
+    impl Desk {
+        fn finish(&mut self, now: u64) {
+            self.follow(END, now);
+        }
+
+        fn reply(&mut self, number: u64, answer: &str, now: u64) {
+            let answer = Answer::Tidied(answer.to_owned());
+            let steps = self.tidying.answered(&mut self.typing, number, answer, now);
+            self.take(steps);
+        }
+
+        fn undo(&mut self) {
+            let swap = self.typing.untidy().expect("it can be reverted");
+            self.fixed = format!("{}{}", self.fixed.strip_suffix(&swap.from).unwrap(), swap.to);
+            self.typing.revert();
+        }
+    }
+
+    #[test]
+    fn a_whole_text_is_arranged_once_when_the_speech_ends() {
+        let mut desk = Desk::after("네.", Field { drops_stop: true, ..prose() });
+        desk.say(0, LIST, 1000);
+        // 말하는 동안 맡긴 것이 있으면 그 답을 기다리고, 없으면 끝났을 때 한 번 맡긴다.
+        desk.finish(1300);
+        assert_eq!(desk.asks, [(1, LIST.to_owned())]);
+        assert_eq!((desk.shown().0, desk.tidying.next(), desk.tidying.arranges()), ("네.", Some(3500), false));
+        desk.reply(1, LISTED, 2500);
+        // 앞의 글과 줄을 나눈다. 목록의 끝에는 이어 말할 때 넣을 마침표가 없다.
+        assert_eq!(desk.shown(), (&*format!("네.\n{LISTED}"), ""));
+        assert_eq!((desk.typing.unsaid(), desk.tidying.next()), (None, None));
+        desk.finish(2600);
+        assert_eq!((desk.asks.len(), desk.stops), (1, 0));
+        // 되돌리면 말한 글과 빼 둔 마침표가 돌아오고, 다시 정리하지 않는다.
+        desk.undo();
+        assert_eq!(desk.fixed, format!("네. {}", LIST.trim_end_matches('.')));
+        assert_eq!(desk.typing.unsaid(), Some('.'));
+        desk.finish(2700);
+        assert_eq!((desk.asks.len(), desk.tidying.counts().arranged), (1, 1));
+    }
+
+    #[test]
+    fn a_late_answer_changes_the_settled_text() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, LIST, 1000);
+        desk.finish(1300);
+        // 2.5초가 지나면 확정하고, 물음은 이어 간다.
+        desk.finish(3500);
+        assert_eq!((desk.shown(), desk.stops), ((LIST, ""), 0));
+        assert_eq!((desk.tidying.next(), desk.tidying.arranges()), (Some(9300), true));
+        desk.reply(1, LISTED, 6000);
+        assert_eq!((desk.shown(), desk.tidying.arranges()), ((LISTED, ""), false));
+        // 8초가 지나면 그만둔다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, LIST, 1000);
+        desk.finish(1300);
+        desk.finish(3500);
+        desk.finish(9300);
+        assert_eq!((desk.stops, desk.tidying.next()), (1, None));
+        desk.reply(1, LISTED, 9400);
+        assert_eq!(desk.shown(), (LIST, ""));
+    }
+
+    #[test]
+    fn a_line_replaces_the_underlined_text() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, FIRST, 1000);
+        assert_eq!(desk.asks.len(), 1);
+        // 이미 맡긴 물음을 이어받는다.
+        desk.finish(1400);
+        assert_eq!((desk.asks.len(), desk.stops), (1, 0));
+        desk.reply(1, TIDIED, 1800);
+        assert_eq!((desk.shown(), desk.tidying.counts().arranged), ((TIDIED, ""), 0));
+        // 말하는 동안 답을 받았으면 다시 묻지 않는다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, FIRST, 1000);
+        desk.reply(1, TIDIED, 1500);
+        desk.finish(1600);
+        assert_eq!((desk.shown(), desk.asks.len()), ((TIDIED, ""), 1));
+    }
+
+    #[test]
+    fn a_text_settled_in_parts_is_asked_as_a_whole() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, "나는 벌써 집에 왔어.", 1000);
+        desk.follow(ON, 2400);
+        desk.say(1, "너는 언제 집에 와.", 9000);
+        let asked = desk.asks.len();
+        desk.finish(9400);
+        let whole = "나는 벌써 집에 왔어. 너는 언제 집에 와.";
+        assert_eq!(desk.shown(), (whole, ""));
+        assert_eq!((desk.asks.len(), desk.asks.last().unwrap().1.as_str()), (asked + 1, whole));
+        let number = desk.asks.last().unwrap().0;
+        desk.reply(number, "나는 벌써 집에 왔어. 너는 언제 집에 와?", 9900);
+        assert_eq!(desk.fixed, "나는 벌써 집에 왔어. 너는 언제 집에 와?");
+        assert_eq!(desk.typing.untidy().unwrap().to, whole);
+    }
+
+    #[test]
+    fn a_list_answered_while_speaking_waits_for_the_end() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, &format!("음 {LIST}"), 1000);
+        if desk.asks.is_empty() {
+            panic!("the filler is asked about");
+        }
+        desk.reply(1, LISTED, 1500);
+        assert_eq!(desk.shown().0, "");
+        assert!(!desk.shown().1.contains('\n'));
+        desk.follow(ON, 2400);
+        assert_eq!(desk.fixed, format!("음 {LIST}"));
+        desk.finish(3000);
+        assert_eq!((desk.shown(), desk.asks.len()), ((LISTED, ""), 1));
+        // 이어서 말했으면 쓰지 않고 글 전체를 맡긴다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, &format!("음 {LIST}"), 1000);
+        desk.reply(1, LISTED, 1500);
+        desk.say(1, "그리고 우유도 사야 해.", 2600);
+        desk.finish(3000);
+        assert!(!desk.fixed.contains('\n') && desk.asks.last().unwrap().1.ends_with("우유도 사야 해."));
+    }
+
+    #[test]
+    fn spoken_lists_and_letters_need_no_model() {
+        const SAID: &str = "첫째, 우유. 둘째, 식빵. 셋째, 달걀.";
+        let mut desk = Desk::new(prose());
+        for (id, text) in (0..).zip(["첫째, 우유.", "둘째, 식빵.", "셋째, 달걀."]) {
+            desk.say(id, text, 1000 + 5000 * u64::from(id.unsigned_abs()));
+            desk.follow(ON, 3500 + 5000 * u64::from(id.unsigned_abs()));
+        }
+        assert_eq!(desk.fixed, SAID);
+        let asked = desk.asks.len();
+        desk.finish(14_000);
+        assert_eq!(Some(desk.fixed.clone()), refine::relayout(SAID));
+        assert_eq!(desk.asks.len(), asked);
+        // 줄을 나눌 수 없는 칸에서는 나누지 않는다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, SAID, 1000);
+        desk.follow(Ear { end: Some(Room { lines: false }), ..OFF }, 1300);
+        assert!(!format!("{}{}", desk.fixed, desk.composed).contains('\n'));
+    }
+
+    #[test]
+    fn a_letter_punctuated_by_the_model_is_split_into_lines() {
+        const SAID: &str = "교수님 안녕하세요 2학년 윤서진입니다 어제 독감 진단을 받아서 목요일 수업에 못 갑니다 감사합니다 윤서진 드림";
+        const ANSWER: &str = "교수님 안녕하세요. 2학년 윤서진입니다. 어제 독감 진단을 받아서 목요일 수업에 못 갑니다. 감사합니다. 윤서진 드림";
+        const LINES: &str = "교수님 안녕하세요.\n\n2학년 윤서진입니다. 어제 독감 진단을 받아서 목요일 수업에 못 갑니다.\n\n감사합니다.\n윤서진 드림";
+        let ask = |settled: bool, lines: bool| {
+            let mut desk = Desk::new(prose());
+            desk.say(0, SAID, 1000);
+            let end = Ear { end: Some(Room { lines }), ..OFF };
+            desk.follow(end, 1300);
+            if settled {
+                // 답이 늦어 말한 글을 먼저 확정했다.
+                desk.follow(end, 3800);
+                assert_eq!(desk.shown(), (SAID, ""));
+            }
+            let (number, text) = desk.asks.last().cloned().expect("the letter is asked about");
+            assert_eq!(text, SAID);
+            desk.reply(number, ANSWER, 3900);
+            desk.follow(end, 4000);
+            desk
+        };
+        for settled in [false, true] {
+            let desk = ask(settled, true);
+            assert_eq!((desk.shown(), desk.asks.len()), ((LINES, ""), 1), "{settled}");
+            // 한 번에 말한 그대로의 글로 돌아간다.
+            assert_eq!(desk.typing.untidy().unwrap().to, SAID);
+            // 줄을 나눌 수 없는 칸에는 모델의 답을 그대로 넣는다.
+            assert_eq!(ask(settled, false).shown(), (ANSWER, ""), "{settled}");
+        }
+        // 말하는 동안 온 답은 말이 끝난 뒤에 나눈다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, SAID, 1000);
+        if let Some((number, _)) = desk.asks.last().cloned() {
+            desk.reply(number, ANSWER, 1500);
+            assert!(!format!("{}{}", desk.fixed, desk.composed).contains('\n'));
+            desk.finish(1600);
+            assert_eq!((desk.shown(), desk.asks.len()), ((LINES, ""), 1));
+        }
+    }
+
+    #[test]
+    fn a_touched_text_is_never_arranged() {
+        // 답을 기다리는 동안 부호를 붙였다. 그만두고, 붙인 글을 새 글로 보지 않는다.
+        for settled in [false, true] {
+            let mut desk = Desk::new(prose());
+            desk.say(0, LIST, 1000);
+            desk.finish(1300);
+            if settled {
+                desk.finish(3500);
+            }
+            let edits = desk.typing.hand("~", true);
+            for edit in edits {
+                match edit {
+                    Edit::Remove(text) => desk.fixed.truncate(desk.fixed.len() - text.len()),
+                    edit => desk.apply(vec![edit]),
+                }
+            }
+            let shown = desk.fixed.clone();
+            desk.finish(3600);
+            desk.reply(1, LISTED, 3700);
+            desk.finish(3800);
+            assert_eq!((desk.fixed.as_str(), desk.asks.len(), desk.stops), (&*shown, 1, 1), "{settled}");
+        }
+        // 글자 판을 열거나, 연필이나 마이크를 눌렀다.
+        for settled in [false, true] {
+            let mut desk = Desk::new(prose());
+            desk.say(0, LIST, 1000);
+            desk.finish(1300);
+            if settled {
+                desk.finish(3500);
+            }
+            desk.follow(OFF, 3600);
+            assert_eq!((desk.shown(), desk.stops), ((LIST, ""), 1), "{settled}");
+            desk.finish(3700);
+            desk.reply(1, LISTED, 3800);
+            assert_eq!((desk.shown(), desk.asks.len()), ((LIST, ""), 1));
+        }
+        // 연필로 고친 글과 커서를 옮긴 글도 다시 정리하지 않는다.
+        let mut desk = Desk::new(prose());
+        desk.say(0, "나는 벌써 집에 왔어.", 1000);
+        desk.follow(OFF, 1500);
+        desk.typing.rewrite("나는 이미 집에 왔어.", None);
+        desk.finish(1600);
+        assert_eq!(desk.asks, []);
+    }
+
+    #[test]
+    fn some_texts_are_left_as_they_were_said() {
+        let asks = |before: &str, after: &str, field: Field, said: &str| {
+            let mut desk = Desk::new(field);
+            desk.typing =
+                Typing::new(super::super::Around::new(before.to_owned(), after.to_owned()), field, 0).tidy(true);
+            desk.say(0, said, 1000);
+            desk.finish(1300);
+            desk.asks.len()
+        };
+        assert_eq!(asks("", "", prose(), LIST), 1);
+        assert_eq!(asks("", "\n다음 줄", prose(), LIST), 1);
+        // 뒤에 같은 줄의 글이 있다.
+        assert_eq!(asks("오늘 ", "회의", prose(), LIST), 0);
+        assert_eq!(asks("", "", Field { phrase: true, ..prose() }, LIST), 0);
+        // 앞의 목록을 이어 적는다.
+        assert_eq!(asks("1. 우유\n2. 빵", "", prose(), "셋째, 달걀 두 판 사기."), 0);
+        assert!(prose().breaks() && Field { web: true, ..prose() }.breaks());
+        assert!(!Field { lines: false, ..prose() }.breaks());
+        let web = Field::from_editor(0x2_00a1, 0);
+        assert!(web.web && web.lines && web.breaks() && !web.phrase);
     }
 
     #[test]
