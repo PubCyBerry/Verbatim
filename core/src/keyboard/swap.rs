@@ -88,6 +88,12 @@ impl Swap {
         self.before.as_ref().is_none_or(|before| follows(&head, before)).then_some(from_start)
     }
 
+    /// 커서 앞의 글 `head`에 바꿀 글이 그대로 있는지 여부. `head`는 바꿀 글보다 [`BEFORE`]만큼 더 읽는다.
+    pub fn stands(&self, head: &str) -> bool {
+        let rest = head.strip_suffix(self.from.as_str());
+        rest.is_some_and(|rest| self.before.as_ref().is_none_or(|before| follows(rest, before)))
+    }
+
     /// 바꿀 범위와 새 글. 뒤에서부터 차례로 있다. 바뀌지 않는 앞뒤는 넣지 않아 서식을 남긴다.
     ///
     /// 웹의 편집기는 줄바꿈을 다시 넣으면 문단을 더 나누므로, 줄의 수가 같으면 줄마다 따로 바꾼다.
@@ -204,6 +210,17 @@ mod tests {
         assert_eq!(undo.locate(&seen("금요일| 휴가, 금요일 회의")), None);
         assert_eq!(Seen::new("가", 0, 0, 2), None);
         assert_eq!(Seen::new("가", 0, -1, -1), None);
+    }
+
+    #[test]
+    fn a_text_waiting_to_be_put_stands_only_in_its_place() {
+        let waiting = Swap { before: Some("네. ".to_owned()), ..swap(Place::Behind, "목요일", "금요일") };
+        assert!(waiting.stands("네. 목요일"));
+        // 커서를 옮겼거나 다른 칸이다.
+        for head in ["", "네. ", "네. 목요", "목요일", "아니요. 목요일", "네. 목요일 "] {
+            assert!(!waiting.stands(head), "{head}");
+        }
+        assert!(swap(Place::Behind, "목요일", "금요일").stands("또 목요일"));
     }
 
     #[test]

@@ -185,6 +185,9 @@ impl Show {
                 0,
             );
         });
+        self.add("긴 알림", 0x1, true, &[500], |scene| {
+            scene.notify("메모리가 모자라 모델을 열지 못했습니다. 다른 앱을 닫고 다시 해 주세요".to_owned(), 0);
+        });
         self.add("자판에서 선택", 0x1, false, late, |scene| scene.set_fixable(true, true));
         self.add("한글", 0x1, false, late, |scene| {
             for c in "ㅎㅗㅣ".chars() {

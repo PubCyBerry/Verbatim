@@ -1074,6 +1074,10 @@ impl Scene {
         self.notice.take().map(|(text, _)| text)
     }
 
+    pub fn is_notifying(&self) -> bool {
+        self.notice.is_some()
+    }
+
     /// 앞의 알림을 치운다.
     pub fn clear_notice(&mut self) {
         self.dirty |= self.notice.is_some();
@@ -1365,15 +1369,25 @@ impl Scene {
         }
         // 조합하던 글을 확정해 두어야 말한 글이 그 뒤에 이어진다.
         self.orders.extend(self.keys.finish().iter().copied().map(Order::Type));
+        self.leave_question();
         if self.face == Face::Ready {
             self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
         }
         self.keys.show(Layer::Voice);
-        // 판이 바뀌면 자판의 로직은 누르던 손가락을 잊는다. 이 손가락은 마이크 버튼을 누른 것으로 본다.
+        // 판이 바뀌면 자판의 로직은 누르던 손가락을 잊는다. 이 손가락은 마이크 버튼을 누른 것으로 본다. 받아쓸 수 없으면 손을 뗄 때
+        // 앱이 열리지 않게 한다. 까닭을 읽고 마이크 버튼을 누르면 열린다.
+        let blocked = matches!(self.face, Face::Blocked { .. });
         for finger in &mut self.fingers {
             if let Some(Target::Key(_)) = finger.target {
-                (finger.target, finger.since) = (Some(Target::Mic), now);
+                (finger.target, finger.since) = ((!blocked).then_some(Target::Mic), now);
             }
+        }
+    }
+
+    /// 넣을지 묻던 답이 있으면 버린다. 다시 말하기 시작하면 고칠 글이 바뀐다.
+    fn leave_question(&mut self) {
+        if self.card.as_ref().is_some_and(|card| card.asks) {
+            self.orders.push(Order::Dismiss);
         }
     }
 
@@ -1382,6 +1396,7 @@ impl Scene {
         if !self.fix_shown() {
             return;
         }
+        self.leave_question();
         self.orders.extend([Order::Feel(Haptic::Start), Order::Fix]);
         if !self.voice() {
             let before = self.keys.board().clone();

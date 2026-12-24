@@ -111,6 +111,8 @@ struct Keyboard {
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
     renewed: bool,
     turn: Turn,
+    /// 화면을 돌려 입력란이 닫힐 때 듣던 지시를 버렸고, 아직 알리지 않았는지 여부.
+    dropped: bool,
     watch: Watch,
     /// 닫힌 입력란이 다시 열리기를 기다리는 동안 바뀐, 말한 글.
     missed: Vec<Event>,
@@ -300,6 +302,7 @@ impl Keyboard {
             stale: false,
             renewed: false,
             turn: Turn::default(),
+            dropped: false,
             watch: Watch::default(),
             missed: Vec::new(),
             link: None,
@@ -315,6 +318,7 @@ impl Keyboard {
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
         (self.turn, self.missed, self.link) = (last.turn, last.missed, last.link);
+        self.dropped = last.dropped;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
         (self.asking, self.question, self.proposal) = (last.asking, last.question, last.proposal);
@@ -803,11 +807,10 @@ impl Keyboard {
         let there = match place {
             Place::Behind if self.selected.is_some() => Some(false),
             Place::Behind => self.text_before(env, Fixing::reach(target))?.map(|before| {
-                match (&self.fixing, waiting) {
-                    (Some(fixing), _) => fixing.stands(&before),
-                    (_, Some(unread)) => unread.stands(&before),
-                    // 넣기 직전에 앞의 글까지 다시 견준다.
-                    _ => before.ends_with(target),
+                match (&self.fixing, waiting, &self.proposal) {
+                    (Some(fixing), ..) => fixing.stands(&before),
+                    (_, Some(unread), _) => unread.stands(&before),
+                    (.., proposal) => proposal.as_ref().is_some_and(|proposal| proposal.fixed.swap.stands(&before)),
                 }
             }),
             Place::Selected if self.selected.is_none() => Some(false),
@@ -1218,7 +1221,7 @@ impl Keyboard {
 
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        (self.turn, self.missed) = (Turn::default(), Vec::new());
+        (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.keep();
@@ -1403,7 +1406,7 @@ impl Keyboard {
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         let typing = self.typing.take();
         // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
-        let waited = self.asking.is_some() || self.proposal.is_some();
+        let waited = self.asking.is_some() || self.proposal.is_some() || std::mem::take(&mut self.dropped);
         let ended = self.end_asking(env);
         let (fixing, fixed) = (self.end_fixing(), std::mem::take(&mut self.fixed));
         let missed = std::mem::take(&mut self.missed);
@@ -1800,8 +1803,14 @@ extern "system" fn on_update_selection(
 fn close(env: &mut JNIEnv, turning: bool) {
     let mut waits = false;
     with_keyboard(env, |keyboard, _| {
-        let busy = keyboard.typing.is_some() || keyboard.asking.is_some();
+        // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.
+        let tells = keyboard.fixing.is_some() || keyboard.proposal.is_some() || keyboard.scene.is_notifying();
+        let busy = keyboard.typing.is_some() || keyboard.asking.is_some() || tells;
         waits = turning && busy && keyboard.turn.close(uptime());
+        if waits && keyboard.end_fixing().is_some() {
+            keyboard.dropped = true;
+            controller().stop_typing();
+        }
         Ok(())
     });
     if !waits {
