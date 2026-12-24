@@ -377,7 +377,7 @@ impl Keyboard {
     /// 앱이 같은 칸을 다시 열었다.
     fn reopen(&mut self) {
         self.composing.clear();
-        self.pen.open();
+        self.pen.open(Some(&mut self.typing));
         let before = self.input.near();
         let reading = before.as_deref().map_or(Reading::Failed, Reading::Text);
         let edits = self.typing.reopen(self.field, reading, self.next);
@@ -428,7 +428,7 @@ impl Keyboard {
             self.select();
         }
         self.finish_hand();
-        self.pen.open();
+        self.pen.open(Some(&mut self.typing));
         let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
         if let Some(before) = self.input.near().filter(|_| self.stale && !self.typing.speaks()) {
             self.typing.follow(before.as_str());
@@ -449,7 +449,7 @@ impl Keyboard {
     /// 앱이 새로 만든 화면에서 같은 칸이 열린다. 받아쓰던 칸인지 알 수 없어 멈추었으면 `false`다.
     fn turn(&mut self) -> bool {
         self.closed = false;
-        self.pen.open();
+        self.pen.open(Some(&mut self.typing));
         let read = self.input.near();
         let after = read.is_some().then(|| self.input.after());
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);

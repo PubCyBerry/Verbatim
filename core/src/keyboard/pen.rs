@@ -105,8 +105,12 @@ fn units(text: &str) -> usize {
 }
 
 impl Pen {
-    /// 입력란이 열렸다.
-    pub fn open(&mut self) {
+    /// 입력란이 열렸다. `typing`은 이어 갈 글이다.
+    pub fn open(&mut self, typing: Option<&mut Typing>) {
+        if self.bare || !self.plain.is_empty() {
+            // 앞의 칸에서 밑줄이 없어진 것은 다시 알려 주지 않는다. 모르면 그 글을 바꾸지 않고 한 번 더 적는다.
+            typing.into_iter().for_each(Typing::loosen);
+        }
         (self.bare, self.marks, self.seen, self.faithful) = (false, false, None, 0);
         (self.held, self.rest, self.rests_until) = (None, 0, 0);
         self.plain.clear();
@@ -685,7 +689,7 @@ mod tests {
             desk.typing = Typing::new("네. ", Field { lines: true, ..Field::default() }, 0);
             desk.hear(0, Listening, "하나");
             desk.page.mark = None;
-            desk.pen.open();
+            desk.pen.open(None);
             let edits = desk.typing.reopen(Field { lines: true, ..Field::default() }, Reading::Text("네. 하나"), 1);
             desk.pen.write(&mut desk.page, &mut desk.typing, edits).unwrap();
             desk.page.silent = true;
@@ -731,9 +735,24 @@ mod tests {
         assert_eq!(desk.pen.confirm(&mut desk.page, &mut desk.typing), Ok(Written::Kept));
         assert_eq!((desk.page.text.as_str(), desk.page.mark, desk.typing.typed()), (SAID, None, SAID));
         // 다시 연 칸에서도 이어 간다.
-        desk.pen.open();
+        desk.pen.open(None);
         let edits = desk.typing.reopen(Field::default(), Reading::Text(SAID), 1);
         assert_eq!(edits, []);
         assert_eq!(desk.wait(5000), Tidied { steps: vec![Step::Stop], ..Tidied::default() });
+    }
+
+    #[test]
+    fn a_removed_mark_is_remembered_when_the_field_opens_again() {
+        // 앱이 밑줄만 없앤 뒤 화면이 바뀌었다. 새 칸에서는 밑줄이 없다는 것을 다시 알려 주지 않는다.
+        let mut desk = Desk::new(Page::default());
+        desk.hear(0, Listening, "하나");
+        desk.pen.told(2);
+        desk.page.mark = None;
+        desk.pen.told(-1);
+        desk.pen.open(Some(&mut desk.typing));
+        let edits = desk.typing.reopen(Field { lines: true, ..Field::default() }, Reading::Untouched, 1);
+        desk.pen.write(&mut desk.page, &mut desk.typing, edits).unwrap();
+        desk.hear(0, Listening, "하나 둘");
+        assert_eq!(desk.page.text, "하나 둘");
     }
 }
