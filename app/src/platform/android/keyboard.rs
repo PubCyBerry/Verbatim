@@ -36,7 +36,7 @@ use verbatim_core::{
         pen::{Grip, Line, Pen, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
-        swap::{Left, Paper, Place, Put, Seen, Swap},
+        swap::{Left, Paper, Place, Put, Seen, Swap, reach_end},
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
     keys::{Action, Cursor, Editor, Hangul},
@@ -206,6 +206,10 @@ impl Connected<'_, '_> {
 
 impl Line for Connected<'_, '_> {
     type Error = jni::errors::Error;
+
+    fn reach_end(&mut self, text: &str) -> JniResult<()> {
+        reach_end(self, text)
+    }
 
     fn now(&self) -> u64 {
         uptime()
@@ -773,8 +777,7 @@ impl Keyboard {
                 return Ok(());
             }
             // 확정한 직후처럼 밑줄 친 글이 없을 때의 알림은 늦게 온 것일 수 있어 입력란을 직접 읽어 확인한다.
-            let read = self.text_before(env, composed.encode_utf16().count())?;
-            if read.is_none_or(|before| before == composed) {
+            if self.with_line(env, true, |pen, line| pen.stays(line, &composed))? {
                 return Ok(());
             }
             // 사용자가 커서를 옮겼다. 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.

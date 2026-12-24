@@ -5,6 +5,7 @@
 
 use super::{
     Edit, Typing,
+    swap::ending,
     tidying::{Answer, Ear, Step, Tidying},
 };
 
@@ -42,6 +43,8 @@ pub trait Line {
     fn finish(&mut self) -> Result<(), Self::Error>;
     /// 커서 앞의 글을 지운다. 밑줄 친 글이 있으면 그 앞을 지운다.
     fn delete(&mut self, units: usize) -> Result<(), Self::Error>;
+    /// 방금 확정한 `text`의 끝보다 커서가 앞에 있으면 그 끝으로 옮긴다. [`reach_end`](super::swap::reach_end)를 부른다.
+    fn reach_end(&mut self, text: &str) -> Result<(), Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -87,6 +90,8 @@ pub struct Pen {
     seen: Option<(usize, String)>,
     /// 밑줄이 없어졌지만 읽지 못해 지우지 않은, `Typing`이 밑줄 친 글로 아는 글의 앞부분.
     plain: String,
+    /// 줄바꿈이 든, 밑줄 친 글. 확정할 때 커서가 그 끝에 있는지 본다. 줄바꿈이 없으면 비어 있다.
+    lined: String,
     /// 쓴 글이 그대로 보인 횟수.
     faithful: u8,
     /// [`Self::grip`]이 읽은 커서 앞의 글. 바로 뒤에 쓰는 동안에는 다시 읽지 않아도 된다.
@@ -114,6 +119,7 @@ impl Pen {
         (self.bare, self.marks, self.seen, self.faithful) = (false, false, None, 0);
         (self.held, self.rest, self.rests_until) = (None, 0, 0);
         self.plain.clear();
+        self.lined.clear();
     }
 
     /// 시스템이 커서를 알렸다. `composed`는 밑줄 친 글의 끝이고, 없으면 음수다.
@@ -135,6 +141,25 @@ impl Pen {
         self.rest = if now - started > SLOW { (self.rest * 2).clamp(LEAST_REST, LONGEST_REST) } else { 0 };
         self.rests_until = now + self.rest;
         Ok(before)
+    }
+
+    /// 커서가 밑줄 친 글 `composed`를 쓴 자리에 그대로 있는지 여부. 읽지 못하면 그렇다고 본다.
+    ///
+    /// 쓴 글을 다르게 보여 주거나 커서를 글의 끝에 두지 않는 앱에서는, 쓴 직후의 모습과 같으면 옮기지 않은 것이다.
+    pub fn stays<L: Line>(&mut self, line: &mut L, composed: &str) -> Result<bool, L::Error> {
+        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(units(composed));
+        let Some(before) = self.read(line, length)? else { return Ok(true) };
+        Ok(before.ends_with(composed) || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before))
+    }
+
+    /// 줄바꿈이 든 글 `text`를 확정했으면 커서를 그 끝에 둔다.
+    fn reach_end<L: Line>(&self, line: &mut L, text: &str) -> Result<(), L::Error> {
+        if text.contains('\n') && !self.rests(line.now()) { line.reach_end(text) } else { Ok(()) }
+    }
+
+    /// 답이 늦은 앱이라 입력란을 읽지 않고 쉬는 중인지 여부.
+    pub fn rests(&self, now: u64) -> bool {
+        now < self.rests_until
     }
 
     /// 밑줄 친 글이 그대로 있는지 읽는다. 그 글을 바꾸는 `Typing`의 함수를 부르기 직전에 부른다.
@@ -161,6 +186,7 @@ impl Pen {
     pub fn leave<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
         line.finish()?;
         typing.settle();
+        self.lined.clear();
         self.seen = None;
         self.plain.clear();
         Ok(())
@@ -185,14 +211,19 @@ impl Pen {
                 Edit::Commit(text) => {
                     left.iter_mut().for_each(|(_, committed)| committed.push_str(&text));
                     self.put(line, &text, false)?;
+                    self.lined.clear();
+                    self.reach_end(line, &text)?;
                     (written, self.bare) = (Written::Committed, false);
                 }
                 Edit::Compose(text) => {
                     self.put(line, &text, true)?;
+                    self.lined = if text.contains('\n') { text } else { String::new() };
                     (composes, self.bare) = (true, false);
                 }
                 Edit::Settle => {
                     line.finish()?;
+                    let text = std::mem::take(&mut self.lined);
+                    self.reach_end(line, &text)?;
                     self.plain.clear();
                 }
                 Edit::Remove(text) => {
@@ -204,12 +235,19 @@ impl Pen {
                     self.plain.clear();
                     let read = match held.as_ref().filter(|before| before.ends_with(&text)) {
                         Some(before) => Some(before.clone()),
+                        // 줄바꿈이 든 글은 커서가 그 끝에 없을 수 있다. 밑줄을 없애야 옮길 수 있다.
+                        None if text.contains('\n') => {
+                            line.finish()?;
+                            self.lined.clear();
+                            self.reach_end(line, &text)?;
+                            self.read(line, units(&text) * 2)?
+                        }
                         None => self.read(line, units(&text))?,
                     };
                     line.finish()?;
-                    match read {
-                        Some(before) if before.ends_with(&text) => line.delete(units(&text))?,
-                        Some(_) => {
+                    match read.as_deref().map(|before| ending(before, &text)) {
+                        Some(Some(there)) => line.delete(units(there))?,
+                        Some(None) => {
                             typing.lose();
                             self.seen = None;
                             return Ok(Written::Lost);
@@ -259,10 +297,10 @@ impl Pen {
     /// 밑줄 친 글 `composed`를 쓴 직후의 모습을 적는다. 읽을 때마다 앱의 답을 기다리므로, 쓴 그대로 보이는 칸에서는 읽지 않는다.
     fn look<L: Line>(&mut self, line: &mut L, composed: &str) -> Result<(), L::Error> {
         self.seen = None;
-        if self.faithful < FAITHFUL {
+        if self.faithful < FAITHFUL || composed.contains('\n') {
             let length = units(composed) + AROUND;
             match self.read(line, length)? {
-                Some(before) if before.ends_with(composed) => self.faithful += 1,
+                Some(before) if before.ends_with(composed) => self.faithful = (self.faithful + 1).min(FAITHFUL),
                 before => self.seen = before.map(|before| (length, before)),
             }
         }
@@ -424,6 +462,10 @@ mod tests {
 
     impl Line for Page {
         type Error = Infallible;
+
+        fn reach_end(&mut self, _: &str) -> Result<(), Infallible> {
+            Ok(())
+        }
 
         fn now(&self) -> u64 {
             self.now
