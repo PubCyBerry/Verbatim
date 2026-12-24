@@ -12,7 +12,7 @@ use verbatim_core::{
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
         scene::{Caption, Enter, Scene, Shape, Target},
     },
-    keys::{Code, Cursor, Editor, Layer, Shared},
+    keys::{Code, Cursor, Editor, Gestures, Layer, Shared, Switch},
     rewrite::Part,
 };
 
@@ -261,6 +261,19 @@ impl Show {
             scene.set_copied(true);
             scene.set_fixable(true, true);
         });
+        for (name, dx) in [("조금", 12.0), ("넘어가는 자리까지", 20.0), ("멀리", 34.0)] {
+            self.add(&format!("띄어쓰기를 {name} 밀기"), 0x1, false, &[1300], |scene| _ = swipe(scene, dx));
+        }
+        self.add("띄어쓰기를 밀고 뗀 뒤", 0x1, false, &[1310, 1360, 1420, 9000], |scene| {
+            let (x, y) = swipe(scene, 28.0);
+            scene.up(0, x, y, 1300);
+        });
+        for (name, cheonjiin) in [("한/영 키가 없는 판", false), ("한/영 키가 없는 천지인", true)] {
+            self.add(name, 0x1, false, late, |scene| {
+                scene.set_cheonjiin(cheonjiin, 0);
+                scene.set_gestures(Gestures { switch: Switch::Swipe, ..Gestures::default() }, 0);
+            });
+        }
         self.add("이모지", 0x1, false, late, |scene| {
             scene.press(Target::Emojis, 0);
         });
@@ -276,6 +289,15 @@ fn card(text: &str, new: &[&str], asks: bool) -> Card {
         Part { was: "말".to_owned(), now: start..start + new.len() }
     };
     Card { text: text.to_owned(), parts: new.iter().map(part).collect(), asks, note: None }
+}
+
+/// 띄어쓰기를 오른쪽으로 `dx`만큼 밀고 있다. 손가락이 있는 자리를 돌려준다.
+fn swipe(scene: &mut Scene, dx: f32) -> (f32, f32) {
+    let node = scene.nodes(0).into_iter().find(|node| node.switches).expect("the space bar can be swiped");
+    let (x, y) = node.rect.center();
+    scene.down(0, x, y, 1000);
+    scene.drag(0, x + dx, y, 1300);
+    (x + dx, y)
 }
 
 fn listen(scene: &mut Scene, now: u64) {

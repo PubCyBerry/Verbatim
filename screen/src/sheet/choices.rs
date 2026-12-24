@@ -6,7 +6,7 @@ use verbatim_core::{
     catalog::LANGUAGES,
     haptic::Haptic,
     ipc::Command,
-    keys::{Gestures, Hangul, Pace},
+    keys::{Gestures, Hangul, Pace, Switch},
     record::Keep,
     settings::{Change, Settings},
     state::State,
@@ -67,6 +67,18 @@ pub fn hangul() -> Choices<Hangul> {
         detail: |_| String::new(),
         read: |settings| settings.hangul,
         change: |_, value| Change::Hangul(value),
+        picked: None,
+        closes: None,
+    }
+}
+
+pub fn switch() -> Choices<Switch> {
+    Choices {
+        title: "언어 변경 방법",
+        options: Switch::ALL.map(|switch| (switch, switch.label())).to_vec(),
+        detail: |_| String::new(),
+        read: |settings| settings.gestures.switch,
+        change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
         picked: None,
         closes: None,
     }

@@ -434,6 +434,9 @@ extern "system" fn create_node<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, id: jint
     env.new_local_ref(&made).unwrap_or_default()
 }
 
+/// 띄어쓰기에 더한 "한/영 바꾸기"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
+const SWITCH: i32 = 0x7f0f_0001;
+
 impl Keyboard {
     fn node_info<'a>(&self, env: &mut JNIEnv<'a>, id: i32) -> JniResult<Option<JObject<'a>>> {
         const INFO: &str = "android/view/accessibility/AccessibilityNodeInfo";
@@ -484,6 +487,13 @@ impl Keyboard {
         for action in ACTIONS {
             call(env, &info, "addAction", "(I)V", &[JValue::Int(action)])?;
         }
+        if node.switches {
+            const ACTION: &str = "android/view/accessibility/AccessibilityNodeInfo$AccessibilityAction";
+            let name = env.new_string("한/영 바꾸기")?;
+            let arguments = [JValue::Int(SWITCH), (&name).into()];
+            let action = env.new_object(ACTION, "(ILjava/lang/CharSequence;)V", &arguments)?;
+            call(env, &info, "addAction", &format!("(L{ACTION};)V"), &[(&action).into()])?;
+        }
         Ok(Some(info))
     }
 
@@ -493,6 +503,10 @@ impl Keyboard {
                 let Some(node) = find_node(&self.scene, id) else { return Ok(false) };
                 self.tell(CLICKED, id);
                 self.scene.press(node.target, super::uptime());
+                self.follow(env)?;
+            }
+            SWITCH => {
+                self.scene.switch_language(super::uptime());
                 self.follow(env)?;
             }
             64 if self.view.focused != Some(id) => {

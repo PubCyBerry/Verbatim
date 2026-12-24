@@ -30,6 +30,8 @@ impl Phone {
     }
 
     fn with(mut keys: Keys, input_type: i32, ime_options: i32, text: &str) -> Self {
+        // 끈 것을 보는 시험만 따로 끈다.
+        keys.set_helps(true, true);
         let text: Vec<u16> = text.encode_utf16().collect();
         let at = text.len() as i32;
         let cursor = Cursor { start: at, end: at, composed: -1 };
@@ -622,6 +624,7 @@ fn an_emoji_is_deleted_whole() {
 #[test]
 fn sliding_on_the_space_bar_moves_the_cursor() {
     let mut phone = Phone::open(PLAIN, 0, "abcdef");
+    phone.keys.set_gestures(Gestures { switch: Switch::Key, ..Gestures::default() });
     phone.type_keys("ㅎㅏ");
     let ((x, y), now) = (phone.point(Code::Space), phone.now);
     phone.run(|keys| keys.down(0, x, y, now));
@@ -675,6 +678,45 @@ fn sentences_begin_with_a_capital_in_english() {
     let mut phone = Phone::open(PLAIN, 0, "");
     phone.latin().type_keys("hi");
     assert_eq!(phone.text(), "hi");
+}
+
+#[test]
+fn capitals_and_full_stops_are_typed_by_hand_unless_chosen() {
+    // CAP_CHARACTERS, CAP_WORDS, CAP_SENTENCES를 바라는 칸.
+    for input_type in [0x1001, 0x2001, SENTENCES] {
+        let mut phone = Phone::open(input_type, 0, "");
+        phone.keys.set_helps(false, false);
+        phone.latin();
+        assert_eq!(phone.keys.shift(), Shift::Off);
+        phone.type_keys("hi. ok\nyes  no");
+        assert_eq!(phone.text(), "hi. ok\nyes  no", "{input_type:#x}");
+        // shift를 눌러 쓰는 것과 고정하는 것은 그대로다.
+        phone.type_keys(" ^no");
+        assert!(phone.text().ends_with(" No"), "{}", phone.text());
+        phone.press(Code::Shift);
+        phone.now -= 900;
+        phone.press(Code::Shift);
+        assert_eq!(phone.keys.shift(), Shift::Locked);
+        phone.type_keys("ab");
+        assert!(phone.text().ends_with("NoAB"), "{}", phone.text());
+    }
+    // 하나씩 따로 켠다. 켜면 열려 있는 입력란에도 바로 듣는다.
+    let mut phone = Phone::open(SENTENCES, 0, "");
+    phone.keys.set_helps(false, true);
+    phone.latin();
+    assert_eq!(phone.keys.shift(), Shift::Off);
+    phone.type_keys("ok");
+    phone.press(Code::Space);
+    phone.now -= 800;
+    phone.press(Code::Space);
+    assert_eq!((phone.text().as_str(), phone.keys.shift()), ("ok. ", Shift::Off));
+    phone.keys.set_helps(true, false);
+    assert_eq!(phone.keys.shift(), Shift::Auto);
+    phone.type_keys("ok");
+    phone.press(Code::Space);
+    phone.now -= 800;
+    phone.press(Code::Space);
+    assert_eq!(phone.text(), "ok. Ok  ");
 }
 
 #[test]
@@ -1133,4 +1175,162 @@ fn cheonjiin_shares_words_and_layers() {
     assert_eq!((phone.cursor, end > 1), ((1, 1), true));
     phone.keys.set_cheonjiin(false);
     assert!(phone.keys.board().find(Code::Char('ㄱ')).is_some());
+}
+
+/// 띄어쓰기를 `at`(ms)까지 `path`의 자리(dp)를 지나 밀고 뗀다.
+fn swipe(phone: &mut Phone, path: &[(f32, f32, u64)]) {
+    let ((x, y), start) = (phone.point(Code::Space), phone.now);
+    phone.down(0, Code::Space);
+    let (width, height) = phone.keys.size;
+    let at = |dx: f32, dy: f32| (x + dx / width, y + dy / height);
+    for &(dx, dy, after) in path {
+        phone.wait(start + after - phone.now);
+        let (x, y) = at(dx, dy);
+        phone.run(|keys| keys.drag(0, x, y, start + after));
+    }
+    let &(dx, dy, after) = path.last().unwrap();
+    let (x, y) = at(dx, dy);
+    phone.run(|keys| keys.up(0, x, y, start + after));
+    phone.now = start + after + 1000;
+}
+
+fn with_switch(switch: Switch, cheonjiin: bool, text: &str) -> Phone {
+    let mut phone = Phone::open(PLAIN, 0, text);
+    phone.keys.set_cheonjiin(cheonjiin);
+    phone.keys.set_gestures(Gestures { switch, ..Gestures::default() });
+    phone
+}
+
+#[test]
+fn the_language_is_switched_in_the_chosen_way() {
+    use Language::{Hangul, Latin};
+    for cheonjiin in [false, true] {
+        for switch in Switch::ALL {
+            let mut phone = with_switch(switch, cheonjiin, "abc");
+            assert_eq!(phone.keys.board().find(Code::Language).is_some(), switch.has_key());
+            for (dx, language) in [(40.0, Latin), (-40.0, Hangul), (-60.0, Latin), (90.0, Hangul)] {
+                phone.touch(1, 1);
+                let before = phone.cursor;
+                swipe(&mut phone, &[(dx / 2.0, 1.0, 120), (dx, 2.0, 240)]);
+                if switch.swipes() {
+                    assert_eq!((phone.keys.language(), phone.cursor), (language, before), "{switch:?} {dx}");
+                } else {
+                    assert_eq!(phone.keys.language(), Hangul);
+                    assert_ne!(phone.cursor, before);
+                }
+                assert_eq!(phone.text(), "abc");
+            }
+            // 길게 누른 뒤에 움직이면 커서가 움직인다.
+            let ((x, y), start) = (phone.point(Code::Space), phone.now);
+            phone.down(0, Code::Space);
+            phone.wait(SURE);
+            phone.run(|keys| keys.drag(0, x - 60.0 / 360.0, y, start + SURE + 100));
+            phone.run(|keys| keys.up(0, x - 60.0 / 360.0, y, start + SURE + 120));
+            assert_eq!((phone.keys.language(), phone.text().as_str(), phone.cursor), (Hangul, "abc", (0, 0)));
+        }
+    }
+}
+
+#[test]
+fn a_thumb_brushing_the_space_bar_types_a_space() {
+    for cheonjiin in [false, true] {
+        for path in [
+            // 빠르게 치며 밀린 것.
+            &[(8.0, 2.0, 40), (16.0, 4.0, 80)][..],
+            &[(-12.0, 3.0, 50), (-24.0, 6.0, 90)],
+            &[(25.0, 0.0, 150)],
+            // 비스듬히 스친 것.
+            &[(30.0, 18.0, 80), (60.0, 36.0, 140)],
+            &[(-25.0, -15.0, 120), (-45.0, -30.0, 220)],
+            // 천천히 누르며 조금 밀린 것.
+            &[(8.0, 1.0, 100), (18.0, 2.0, 250)],
+            // 밀었다가 되돌아온 것.
+            &[(50.0, 0.0, 120), (50.0, 0.0, 250), (12.0, 0.0, 400)],
+        ] {
+            let mut phone = with_switch(Switch::Both, cheonjiin, "가");
+            swipe(&mut phone, path);
+            assert_eq!((phone.text().as_str(), phone.keys.language()), ("가 ", Language::Hangul), "{path:?}");
+        }
+        // 짧고 빠르게 튕긴 것과 천천히 살짝 민 것은 민 것이다. 손을 뗀 것만 알려 주어도 같다.
+        for path in [(27.0, 5.0, 90), (-28.0, 8.0, 100), (21.0, 3.0, 200), (55.0, 6.0, 70)] {
+            let mut phone = with_switch(Switch::Both, cheonjiin, "가");
+            swipe(&mut phone, &[path]);
+            assert_eq!((phone.text().as_str(), phone.keys.language()), ("가", Language::Latin), "{path:?}");
+        }
+    }
+    // 떼기 전에 다음 글자를 눌렀으면 아무리 밀렸어도 이어 친 것이다.
+    let mut phone = with_switch(Switch::Both, false, "가");
+    let ((x, y), now) = (phone.point(Code::Space), phone.now);
+    phone.down(0, Code::Space);
+    phone.run(|keys| keys.drag(0, x + 60.0 / 360.0, y, now + 90));
+    phone.down(1, Code::Char('ㅏ'));
+    phone.run(|keys| keys.up(0, x + 60.0 / 360.0, y, now + 120));
+    phone.up(1, Code::Char('ㅏ'));
+    assert_eq!((phone.text().as_str(), phone.keys.language()), ("가 ㅏ", Language::Hangul));
+}
+
+#[test]
+fn a_swipe_ends_the_syllable_like_the_language_key() {
+    let mut by_key = with_switch(Switch::Both, false, "");
+    let mut by_swipe = with_switch(Switch::Swipe, false, "");
+    for phone in [&mut by_key, &mut by_swipe] {
+        for c in "ㅎㅏㄴ".chars() {
+            phone.press(Code::Char(c));
+        }
+        assert!(phone.composing.is_some());
+    }
+    by_key.press(Code::Language);
+    swipe(&mut by_swipe, &[(45.0, 0.0, 200)]);
+    for phone in [&mut by_key, &mut by_swipe] {
+        assert_eq!((phone.text().as_str(), phone.composing, phone.keys.language()), ("한", None, Language::Latin));
+        phone.press(Code::Char('a'));
+        assert_eq!(phone.text(), "한a");
+    }
+    // 기호 판에서는 판이 그대로이고, 숫자판과 음성 판에서는 바뀌지 않는다.
+    by_swipe.press(Code::Layer(Layer::Symbols));
+    swipe(&mut by_swipe, &[(45.0, 0.0, 200)]);
+    assert_eq!((by_swipe.keys.board().layer, by_swipe.keys.language()), (Layer::Symbols, Language::Hangul));
+    by_swipe.keys.show(Layer::Voice);
+    assert!(!by_swipe.keys.swipes());
+    // 취소하면 아무 일도 없다.
+    let mut phone = with_switch(Switch::Both, false, "가");
+    let ((x, y), now) = (phone.point(Code::Space), phone.now);
+    phone.down(0, Code::Space);
+    phone.run(|keys| keys.drag(0, x + 60.0 / 360.0, y, now + 200));
+    assert_eq!(phone.keys.swiping().map(|swipe| swipe.ready), Some(true));
+    phone.run(|keys| keys.cancel(now + 210));
+    assert_eq!((phone.text().as_str(), phone.keys.language()), ("가", Language::Hangul));
+}
+
+#[test]
+fn hiding_the_language_key_widens_the_space_bar() {
+    for layer in [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More] {
+        for kind in [Kind::Text, Kind::Email, Kind::Url, Kind::Password] {
+            let mut boards = vec![Board::new(layer, kind, true), Board::new(layer, kind, false)];
+            boards.extend([true, false].map(|numbers| Board::cheonjiin(kind, numbers)));
+            for board in boards {
+                let bare = board.clone().without_language();
+                assert_eq!((bare.keys().len(), bare.find(Code::Language)), (board.keys().len() - 1, None));
+                let row = |board: &Board| {
+                    let bottom = |key: &&Key| key.rect.y > 0.99 - 1.0 / board.rows as f32;
+                    let mut row: Vec<Key> = board.keys().iter().filter(bottom).copied().collect();
+                    row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+                    row
+                };
+                // 키의 차례는 그대로이고, 빈틈이나 겹침이 없다.
+                let codes = |board: &Board| row(board).into_iter().map(|key| key.code).collect::<Vec<_>>();
+                let kept: Vec<_> = codes(&board).into_iter().filter(|code| *code != Code::Language).collect();
+                assert_eq!(codes(&bare), kept);
+                let mut end = 0.0;
+                for key in row(&bare) {
+                    assert!((key.rect.x - end).abs() < 1e-3, "{layer:?} {kind:?}: {key:?}");
+                    end = key.rect.x + key.rect.w;
+                }
+                assert!((end - 1.0).abs() < 1e-3);
+                let wide = |board: &Board| board.find(Code::Space).unwrap().rect.w;
+                let strokes = board.keys().iter().any(|key| matches!(key.code, Code::Stroke(_)));
+                assert_eq!(wide(&bare) > wide(&board) + 0.05, !strokes, "{layer:?} {kind:?}");
+            }
+        }
+    }
 }

@@ -645,11 +645,12 @@ fn every_page_and_window_is_listed() {
         Window::Hangul => 11,
         Window::Pace => 12,
         Window::AllowImages => 13,
+        Window::Switch => 14,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..9).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..14).collect());
+    assert_eq!(listed, (0..15).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

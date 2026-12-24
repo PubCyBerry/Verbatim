@@ -11,7 +11,7 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     haptic::Haptic,
-    keys::{Action, Code, Cursor, Editor, Layer, Memory, Shared},
+    keys::{Action, Code, Cursor, Editor, Gestures, Language, Layer, Memory, Shared, Switch},
     writer::Failure,
 };
 
@@ -1385,5 +1385,55 @@ fn a_field_opened_again_does_not_bring_back_the_erase_button_early() {
         // 거듭 누르기를 그치고 1초가 지나면 나온다.
         scene.tick(4300);
         assert!(undo(&scene, 4300).is_some());
+    }
+}
+
+#[test]
+fn swiping_the_space_bar_shows_and_feels_the_next_language() {
+    for still in [false, true] {
+        let mut scene = open(TEXT, false);
+        scene.set_still(still);
+        let space = key(&mut scene, Code::Space);
+        let (x, y) = rect(&scene, space, 0).center();
+        let felt = |scene: &mut Scene| {
+            scene.take_orders().iter().filter(|order| **order == Order::Feel(Haptic::Threshold)).count()
+        };
+        scene.down(0, x, y, 1000);
+        scene.drag(0, x + 18.0, y, 1150);
+        assert_eq!((felt(&mut scene), scene.switches), (0, false));
+        assert!(scene.swipe.at(1150) > 0.0);
+        // 넘어가는 자리에서 한 번만 울리고, 되돌아오면 바꾸지 않는다.
+        scene.drag(0, x + 22.0, y, 1250);
+        scene.drag(0, x + 44.0, y, 1280);
+        assert_eq!((felt(&mut scene), scene.switches), (1, true));
+        scene.drag(0, x + 10.0, y, 1400);
+        assert!(!scene.switches);
+        scene.up(0, x + 10.0, y, 1450);
+        assert!(typed(&scene.take_orders()).contains(' '));
+        assert_eq!(scene.swipe.at(3000), 0.0);
+        // 바꾸면 다음 언어의 이름이 있던 자리에서 가운데로 온다. 띄어 쓰지 않는다.
+        scene.down(0, x, y, 4000);
+        scene.drag(0, x + 30.0, y, 4250);
+        let away = scene.swipe.at(4250);
+        scene.up(0, x + 30.0, y, 4250);
+        assert_eq!(typed(&scene.take_orders()), "");
+        assert_eq!(scene.keys().language(), Language::Latin);
+        assert!(still || (scene.swipe.at(4250) - (away - 1.0)).abs() < 0.01);
+        assert_eq!((scene.swipe.at(6000), scene.switches, scene.moves(6000)), (0.0, false, false));
+    }
+}
+
+#[test]
+fn a_screen_reader_switches_the_language_from_the_space_bar() {
+    for switch in Switch::ALL {
+        let mut scene = open(TEXT, false);
+        scene.set_gestures(Gestures { switch, ..Gestures::default() }, 0);
+        let nodes = scene.nodes(0);
+        let marked: Vec<_> = nodes.iter().filter(|node| node.switches).map(|node| node.label.as_str()).collect();
+        assert_eq!(marked, if switch.swipes() { vec!["띄어쓰기"] } else { vec![] });
+        assert_eq!(nodes.iter().any(|node| node.label == "한/영 바꾸기"), switch.has_key());
+        scene.switch_language(100);
+        assert_eq!(scene.keys().language(), Language::Latin);
+        assert_eq!(typed(&scene.take_orders()), "");
     }
 }

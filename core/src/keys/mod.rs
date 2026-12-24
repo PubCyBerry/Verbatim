@@ -24,7 +24,7 @@ mod words;
 pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
-pub use gesture::{Gestures, Pace};
+pub use gesture::{Gestures, Pace, Switch};
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, shifted};
 pub use memory::{Memory, Shared};
 
@@ -59,6 +59,14 @@ const STEER: f32 = 16.0;
 /// 글자 키는 이만큼 밀어야 한다. 빠르게 치면 손가락이 조금씩 밀린다(dp).
 const STEER_LETTER: f32 = 24.0;
 const STEP: f32 = 9.0;
+
+/// 띄어쓰기를 이만큼(dp) 밀고 떼면 언어를 바꾼다.
+const SWIPE: f32 = 20.0;
+/// 누른 지 [`QUICK`]ms가 되기 전에는 이만큼(dp) 밀어야 한다. 빠르게 칠 때 엄지가 더 많이 밀린다.
+const SWIPE_QUICK: f32 = 26.0;
+const QUICK: u64 = 160;
+/// 바꿀 만큼 민 뒤에는 이만큼(dp) 되돌아와야 바꾸지 않는다. 경계에서 손가락이 떨려도 오락가락하지 않는다.
+const SWIPE_BACK: f32 = 6.0;
 
 /// 목록의 칸은 키가 넓어도 이보다 넓지 않다(판의 너비에 대한 비율).
 const CHOICE: f32 = 0.1;
@@ -126,7 +134,18 @@ struct Touch {
     sample: Option<Sample>,
     x: f32,
     y: f32,
+    /// 누른 시각.
+    since: u64,
     state: Press,
+}
+
+/// 띄어쓰기를 옆으로 밀고 있는 것.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swipe {
+    /// 누른 자리에서 옆으로 민 거리(dp).
+    pub dx: f32,
+    /// 지금 떼면 언어가 바뀌는지 여부.
+    pub ready: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +176,7 @@ enum Press {
         from: f32,
         waits: bool,
     },
+    Swipe(Swipe),
     Talk {
         since: u64,
     },
@@ -182,6 +202,10 @@ pub struct Keys {
     /// 한글을 천지인으로 적는지 여부.
     cheonjiin: bool,
     gestures: Gestures,
+    /// 영문의 문장 첫 글자에서 shift를 저절로 켤지 여부.
+    capitals: bool,
+    /// 띄어쓰기를 두 번 누르면 마침표를 적을지 여부.
+    double_space: bool,
     /// 판의 크기(dp).
     size: (f32, f32),
     language: Language,
@@ -214,6 +238,8 @@ impl Keys {
             number_row: false,
             cheonjiin: false,
             gestures: Gestures::default(),
+            capitals: false,
+            double_space: false,
             size: (360.0, 216.0),
             language: Language::Hangul,
             shift: Shift::Off,
@@ -255,9 +281,21 @@ impl Keys {
         }
     }
 
+    /// 문장의 첫 글자를 저절로 대문자로 적을지와, 띄어쓰기 두 번으로 마침표를 적을지 여부.
+    pub fn set_helps(&mut self, capitals: bool, double_space: bool) {
+        self.double_space = double_space;
+        if self.capitals != capitals {
+            self.capitals = capitals;
+            self.settle();
+        }
+    }
+
     /// 이미 누르고 있는 키는 바꾸기 전의 값으로 끝난다.
     pub fn set_gestures(&mut self, gestures: Gestures) {
-        self.gestures = gestures.fitted();
+        let had = std::mem::replace(&mut self.gestures, gestures.fitted());
+        if had.switch.has_key() != self.gestures.switch.has_key() {
+            self.set_layer(self.board.layer);
+        }
     }
 
     pub fn gestures(&self) -> Gestures {
@@ -322,7 +360,7 @@ impl Keys {
             | Code::Domain => Press::Tap { hold: self.hold(&key, now) },
         };
         let (width, height) = self.size;
-        self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, state });
+        self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, since: now, state });
         &self.sheet.out
     }
 
@@ -333,7 +371,8 @@ impl Keys {
                 Press::Popup { chosen: 0, since } if self.now.saturating_sub(since) < ROLL => {
                     self.touches[i].state = Press::Tap { hold: None };
                 }
-                Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } => {}
+                // 띄어쓰기를 떼기 전에 다음 키를 눌렀으면 빠르게 치다가 밀린 것이다.
+                Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } | Press::Swipe(_) => {}
                 _ => continue,
             }
             self.fire(i, self.now);
@@ -355,6 +394,17 @@ impl Keys {
         let level = dx.abs() > dy.abs();
         let types = matches!(touch.key.code, Code::Char(_) | Code::Stroke(_) | Code::Skip | Code::Domain);
         match touch.state {
+            Press::Tap { .. } | Press::Swipe(_) if touch.key.code == Code::Space && self.swipes() => {
+                let was = matches!(touch.state, Press::Swipe(Swipe { ready: true, .. }));
+                if !matches!(touch.state, Press::Swipe(_)) && !(far && level) {
+                    return;
+                }
+                let quick = now.saturating_sub(touch.since) < QUICK;
+                let enough = if quick { SWIPE_QUICK } else { SWIPE } - if was { SWIPE_BACK } else { 0.0 };
+                // 비스듬히 스친 것은 민 것이 아니다.
+                let ready = dx.abs() >= enough && dx.abs() >= 2.0 * dy.abs();
+                self.touches[i].state = Press::Swipe(Swipe { dx, ready });
+            }
             Press::Tap { .. } if self.gestures.slide && level && (types || touch.key.code == Code::Space) => {
                 if dx.abs() > if types { STEER_LETTER } else { STEER } {
                     self.start_steering();
@@ -432,7 +482,13 @@ impl Keys {
             self.touches[i].state = Press::Tap { hold: None };
         }
         match self.touches[i].state {
-            Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } => self.fire(i, now),
+            Press::Swipe(Swipe { ready: true, .. }) => {
+                self.touches[i].state = Press::Done;
+                self.type_key(Code::Language, None, now);
+            }
+            Press::Tap { .. } | Press::Popup { .. } | Press::Steer { waits: true, .. } | Press::Swipe(_) => {
+                self.fire(i, now)
+            }
             Press::Held { back, used, slid } => {
                 if slid {
                     self.type_key(self.touches[i].key.code, None, now);
@@ -679,6 +735,24 @@ impl Keys {
         self.touches.iter().any(|touch| matches!(touch.state, Press::Steer { .. }))
     }
 
+    /// 띄어쓰기를 옆으로 밀면 언어가 바뀌는지 여부. 숫자판과 음성 판처럼 글자가 없는 판에서는 바뀌지 않는다.
+    pub fn swipes(&self) -> bool {
+        self.gestures.switch.swipes() && matches!(self.board.layer, Layer::Letters(_) | Layer::Symbols | Layer::More)
+    }
+
+    /// 띄어쓰기를 옆으로 밀고 있으면 민 거리와, 떼면 바뀌는지 여부.
+    pub fn swiping(&self) -> Option<Swipe> {
+        self.touches.iter().find_map(|touch| if let Press::Swipe(swipe) = touch.state { Some(swipe) } else { None })
+    }
+
+    /// 한글과 영문을 바꾼다. 밀 수 없는 화면 낭독기가 쓴다.
+    pub fn switch_language(&mut self, now: u64) -> &[Action] {
+        self.sheet.out.clear();
+        self.flush();
+        self.type_key(Code::Language, None, now);
+        &self.sheet.out
+    }
+
     /// 글자 판의 언어. 글자 판이 아니면 돌아갈 판의 언어다.
     pub fn language(&self) -> Language {
         self.language
@@ -708,6 +782,9 @@ impl Keys {
             let symbols = matches!(layer, Layer::Symbols | Layer::More);
             if symbols && self.language == Language::Latin { board.with_dollar() } else { board }
         };
+        if !self.gestures.switch.has_key() {
+            self.board = self.board.clone().without_language();
+        }
     }
 
     fn hold_layer(&mut self, layer: Layer) -> Press {
@@ -868,7 +945,7 @@ impl Keys {
         }
         let Editor { field, kind, raw, .. } = self.editor;
         let sentence = kind == Kind::Text && !field.phrase && !raw;
-        let double = just.spaced.is_some_and(|at| now.saturating_sub(at) <= DOUBLE_SPACE);
+        let double = self.double_space && just.spaced.is_some_and(|at| now.saturating_sub(at) <= DOUBLE_SPACE);
         let after_word = |before: &str| {
             let word = before.strip_suffix(' ').and_then(|word| word.chars().next_back());
             word.is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '"' | '\'' | '”' | '’'))
@@ -927,7 +1004,7 @@ impl Keys {
     fn settle(&mut self) {
         if matches!(self.shift, Shift::Off | Shift::Auto) && !self.holds_shift() {
             let latin = self.board.layer == Layer::Letters(Language::Latin);
-            let capital = latin && self.sheet.starts_capital(self.editor.caps);
+            let capital = self.capitals && latin && self.sheet.starts_capital(self.editor.caps);
             self.shift = if capital { Shift::Auto } else { Shift::Off };
         }
         self.suggest();
