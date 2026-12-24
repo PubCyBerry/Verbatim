@@ -6,7 +6,7 @@ use super::{
     Face,
     card::{Ink, window},
     paint::{Align, Canvas, Color, Icon, Rect, Type},
-    scene::{Caption, Enter, Inside, Scene, Target},
+    scene::{Caption, Enter, Inside, SPEECH_END, Scene, Target},
 };
 use crate::{
     catalog::LANGUAGES,
@@ -105,10 +105,11 @@ impl Scene {
         if self.paste_shown() {
             let button = self.paste_button();
             self.draw_touch(canvas, button, Target::Paste, now);
-            let (x, y) = (button.x + self.dp(20.0), button.center().1);
+            let named = button.w > self.dp(44.0);
+            let (x, y) = if named { (button.x + self.dp(20.0), button.center().1) } else { button.center() };
             canvas.icon(Icon::Paste, (x, y), self.dp(20.0), self.theme.ink_2.fade(room));
             let at = (x + self.dp(16.0), y);
-            if at.0 + canvas.width("붙여넣기", self.label()) <= button.x + button.w {
+            if named {
                 canvas.text("붙여넣기", at, Align::Start, self.label(), self.theme.ink_2.fade(room));
             }
         }
@@ -118,7 +119,7 @@ impl Scene {
                 let left = left.x + left.w + self.dp(4.0);
                 let room = Rect { x: left, w: strip.x + strip.w - self.dp(12.0) - left, ..strip };
                 self.draw_end(canvas, fixed, room, self.theme.ink);
-            } else {
+            } else if self.speech_shown() {
                 self.draw_speech(canvas, now);
             }
             if self.undo_shown() {
@@ -192,11 +193,12 @@ impl Scene {
         });
     }
 
-    /// `room`의 오른쪽 끝에 맞춘 글. 길면 앞부분을 보여 준다.
+    /// `room`의 오른쪽 끝에 맞춘 글. 길면 두 줄에 나눠 적는다.
     fn draw_end(&self, canvas: &mut dyn Canvas, text: &str, room: Rect, ink: Color) {
-        let wide = canvas.width(text, self.label()) > room.w;
-        let (x, align) = if wide { (room.x, Align::Start) } else { (room.x + room.w, Align::End) };
-        canvas.clipped(room, &mut |canvas| canvas.text(text, (x, room.center().1), align, self.label(), ink));
+        if canvas.width(text, self.label()) > room.w {
+            return self.draw_lines(canvas, text, room, ink);
+        }
+        canvas.text(text, (room.x + room.w, room.center().1), Align::End, self.label(), ink);
     }
 
     /// 언어 모델이 고친 글. 새로 넣은 말은 바탕을 칠하고, 뺀 말은 줄을 긋는다. 길면 바뀐 곳의 둘레만 보여 준다.
@@ -290,9 +292,9 @@ impl Scene {
         let button = self.speech_button();
         self.draw_touch(canvas, button, Target::Speech, now);
         let (y, size) = (button.center().1, self.dp(18.0));
-        let x = button.x + button.w - self.dp(20.0);
-        canvas.icon(Icon::Down, (x, y), size, self.theme.ink_2);
-        canvas.text(self.speech, (x - self.dp(13.0), y), Align::End, self.label(), self.theme.ink);
+        let end = button.x + button.w;
+        canvas.icon(Icon::Down, (end - self.dp(20.0), y), size, self.theme.ink_2);
+        canvas.text(self.speech, (end - self.dp(SPEECH_END), y), Align::End, self.label(), self.theme.ink);
     }
 
     fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {

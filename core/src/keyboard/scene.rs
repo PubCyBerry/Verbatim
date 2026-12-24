@@ -47,6 +47,10 @@ const SETTLE: u64 = 500;
 /// 붙여넣기 버튼의 자리에 있던 것이 사라지거나 그것을 누른 뒤, 붙여넣기 버튼을 내놓지 않는 시간(ms). 거듭 누르는 손가락이 복사한
 /// 글을 넣으면 되돌릴 버튼이 없고, 복사한 것이 비밀번호일 수도 있다.
 const CLEAR: u64 = 1000;
+
+/// 말하는 언어의 이름 오른쪽에 있는 화살표와 여백의 폭(dp).
+pub(super) const SPEECH_END: f32 = 33.0;
+
 /// 판의 양 끝에서 이만큼 벗어난 곳까지는 끝의 키를 누른 것으로 본다. 판의 폭을 1로 본 값이고, 글자 키의 반이다.
 const REACH: f32 = 0.05;
 
@@ -627,23 +631,36 @@ impl Scene {
         self.kind != Kind::Password && !self.kind.numeric()
     }
 
+    /// 말하는 언어를 고르는 버튼. 받아쓴 글을 지우는 버튼이 있으면 그 옆에 남는 폭까지만 쓴다.
     pub(super) fn speech_button(&self) -> Rect {
-        let strip = self.strip();
-        let w = self.dp(120.0);
-        Rect { x: strip.x + strip.w - w, w, ..strip }
+        let (strip, before) = (self.strip(), if self.undo_shown() { self.undo_button() } else { self.paste_button() });
+        let end = strip.x + strip.w;
+        let w = self.speech_width().min(end - before.x - before.w);
+        Rect { x: end - w, w, ..strip }
     }
 
+    /// 받아쓴 글을 지우거나 되돌리는 버튼. 붙여넣기 버튼이 없어도 그 자리를 비워 두어, 누르려는 사이에 옮겨지지 않는다.
     pub(super) fn undo_button(&self) -> Rect {
-        let strip = self.strip();
-        Rect { x: self.lead() + self.dp(4.0), w: self.dp(92.0), ..strip }
+        let paste = self.paste_button();
+        Rect { x: paste.x + paste.w, w: self.named(), ..paste }
     }
 
-    /// 붙여넣기 버튼. 음성 판에서는 받아쓴 글을 지우는 버튼과 같은 자리이고, 둘은 함께 나오지 않는다.
+    /// 붙여넣기 버튼. 음성 판에서는 지우기 버튼과 말하는 언어의 버튼이 들어갈 폭을 남기고, 모자라면 이름 없이 그림만 보인다.
     pub(super) fn paste_button(&self) -> Rect {
-        let undo = self.undo_button();
-        // 좁은 화면에서 말하는 언어의 버튼을 덮지 않는다.
-        let room = if self.voice() { self.speech_button().x - undo.x } else { f32::MAX };
-        Rect { w: self.dp(112.0).min(room), ..undo }
+        let (strip, x) = (self.strip(), self.lead() + self.dp(4.0));
+        let room = strip.x + strip.w - self.speech_width() - x;
+        let fits = !self.voice() || room >= 2.0 * self.named();
+        Rect { x, w: if fits { self.named() } else { self.dp(44.0) }, ..strip }
+    }
+
+    /// 가장 긴 언어의 이름이 들어가는 폭.
+    fn speech_width(&self) -> f32 {
+        self.dp(SPEECH_END) + self.sp(87.0)
+    }
+
+    /// 그림과 네 글자의 이름이 들어가는 버튼의 폭.
+    fn named(&self) -> f32 {
+        self.dp(40.0) + self.sp(56.0)
     }
 
     /// 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다.
@@ -651,13 +668,12 @@ impl Scene {
         self.copied
             && self.pastes
             && self.clear.is_none()
-            && self.held_back.is_none()
             // 음성 판에는 낱말의 제안이 나오지 않는다.
             && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
             && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
             && self.fixing.is_none()
             && self.notice.is_none()
-            && !(self.voice() && (self.undo_shown() || self.card_shown().is_some()))
+            && self.card_shown().is_none()
             && !self.picking
             && !self.emojis_open()
     }
@@ -732,9 +748,14 @@ impl Scene {
         self.fixed.as_deref().filter(|_| self.voice() && self.notice.is_none())
     }
 
-    /// 말하는 언어의 버튼이 보이는지 여부. 알림이 있으면 자리를 내어 준다.
+    /// 말하는 언어의 버튼이 보이는지 여부. 알림이 있거나, 좁은 화면에서 지우기 버튼의 옆에 언어의 이름이 들어가지 않으면 자리를
+    /// 내어 준다.
     pub(super) fn speech_shown(&self) -> bool {
-        self.voice() && self.fixed.is_none() && self.notice.is_none()
+        // 글꼴을 재지 않고 넉넉하게 어림한다. 한글과 한자는 로마자보다 넓다.
+        let letter = |c| if c < '\u{2e80}' { 0.6 } else { 1.0 };
+        let name = self.speech.chars().map(letter).sum::<f32>() * self.sp(14.0);
+        let fits = !self.undo_shown() || self.dp(SPEECH_END) + name <= self.speech_button().w;
+        self.voice() && self.fixed.is_none() && self.notice.is_none() && fits
     }
 
     pub(super) fn undo_shown(&self) -> bool {
@@ -980,10 +1001,7 @@ impl Scene {
         self.copied = copied;
     }
 
-    pub fn set_undo(&mut self, undo: bool, now: u64) {
-        if self.undo && !undo {
-            self.keep_clear(now);
-        }
+    pub fn set_undo(&mut self, undo: bool) {
         self.dirty |= self.undo != undo;
         self.renamed |= self.undo != undo;
         self.undo = undo;
@@ -991,14 +1009,13 @@ impl Scene {
 
     /// 저절로 다듬은 글을 되돌릴 수 있는지 알린다. 요약과 카드는 보이지 않고 버튼의 이름만 바뀐다.
     ///
-    /// 되돌릴 수 없게 되면 같은 자리에 지우기나 붙여넣기 버튼이 나온다. 거듭 누른 손가락이 그것을 누르지 않게 잠시 비워 둔다.
+    /// 되돌릴 수 없게 되면 같은 자리에 지우기 버튼이 나온다. 거듭 누른 손가락이 그것을 누르지 않게 잠시 비워 둔다.
     pub fn set_tidied(&mut self, tidied: bool, now: u64) {
         if self.tidied == tidied {
             return;
         }
         if !tidied {
             self.hold_back(now);
-            self.keep_clear(now);
         }
         self.tidied = tidied;
         (self.dirty, self.renamed) = (true, true);
@@ -1672,7 +1689,7 @@ impl Scene {
         if matches!(target, Target::Discard | Target::Done | Target::Cease | Target::Put | Target::Dismiss) {
             self.ended = Some(now);
         }
-        if matches!(target, Target::Undo | Target::Suggestion(_) | Target::Cease | Target::Paste) {
+        if matches!(target, Target::Suggestion(_) | Target::Cease | Target::Paste) {
             self.keep_clear(now);
         }
         match target {
@@ -1768,7 +1785,7 @@ impl Scene {
                 nodes.add(Target::Emojis, self.emojis_button(), "이모지");
             }
             if self.paste_shown() {
-                nodes.add(Target::Paste, self.paste_button(), "복사한 글 붙여넣기");
+                nodes.add(Target::Paste, self.paste_button(), "붙여넣기");
             }
             if self.voice() {
                 if self.undo_shown() {

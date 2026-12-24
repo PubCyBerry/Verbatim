@@ -636,7 +636,8 @@ impl Keyboard {
         // 여기부터는 자판이 입력란을 직접 고친다.
         self.typing.iter_mut().for_each(|typing| typing.moved(""));
         self.stale = true;
-        self.scene.set_undo(false, uptime());
+        self.scene.set_undo(false);
+        self.scene.set_tidied(false, uptime());
         let Some(connection) = self.connection(env)? else { return Ok(()) };
         // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL
         const LEFT: i32 = 21;
@@ -1412,7 +1413,7 @@ impl Keyboard {
         self.scene.show_card(None, None, uptime());
         if self.fixed.is_empty() {
             // 같은 자리를 거듭 눌러 받아쓴 글을 지우지 않게, 지우기는 다른 일을 한 뒤에 보여 준다.
-            self.scene.set_undo(false, uptime());
+            self.scene.set_undo(false);
         }
         if !sure {
             return self.miss(env, &Miss::Unsure);
@@ -1445,7 +1446,7 @@ impl Keyboard {
     fn show_undo(&mut self) {
         self.scene.set_fixed(self.fixed.last().map(|fixed| fixed.summary.clone()), uptime());
         let typed = self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty());
-        self.scene.set_undo(typed && !self.stale && !self.ours, uptime());
+        self.scene.set_undo(typed && !self.stale && !self.ours);
         let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
         let ready = *self.scene.face() == Face::Ready;
         self.scene.set_tidied(tidied && ready && !self.stale && !self.ours, uptime());
@@ -1534,7 +1535,7 @@ impl Keyboard {
 
     /// 이번에 말한 글을 입력란에서 없앤다.
     fn take_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        self.scene.set_undo(false, uptime());
+        self.scene.set_undo(false);
         self.grip(env)?;
         let Some(mut typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
