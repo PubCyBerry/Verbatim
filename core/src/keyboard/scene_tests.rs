@@ -5,7 +5,7 @@ use super::{
     card::{Card, Told},
     draw::two_lines,
     fixing::Miss,
-    paint::Rect,
+    paint::{Align, Canvas, Color, Icon, Rect, Type},
     scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
 };
 use crate::{
@@ -1266,6 +1266,51 @@ fn the_reason_is_read_before_the_app_opens() {
         assert!(has(&press(&mut scene, Target::Mic, start + 2000, 30), &Order::OpenApp));
         let letters = key(&mut scene, Code::Letters);
         press(&mut scene, letters, start + 4000, 30);
+    }
+}
+
+/// 적은 글과 그 자리만 모으는 그림판. 글자의 폭은 한글이면 크기만큼, 나머지는 그보다 좁다.
+#[derive(Default)]
+struct Texts(Vec<(String, (f32, f32), f32)>);
+
+impl Canvas for Texts {
+    fn round_rect(&mut self, _: Rect, _: f32, _: Color) {}
+
+    fn icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: Color) {}
+
+    fn picture(&mut self, _: Rect, _: f32) {}
+
+    fn text(&mut self, text: &str, at: (f32, f32), _: Align, kind: Type, _: Color) {
+        let wide = self.width(text, kind);
+        self.0.push((text.to_owned(), at, wide));
+    }
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        text.chars().map(|c| if c.is_ascii() { 0.62 } else { 1.0 } * kind.size).sum()
+    }
+
+    fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        draw(self);
+    }
+}
+
+#[test]
+fn the_names_of_keys_stay_inside_the_keys() {
+    for (width, font) in [(320.0, 1.3), (320.0, 1.0), (360.0, 1.3), (411.0, 1.0)] {
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width, font, ..SHAPE });
+        for (code, name) in [(Code::Language, "한/영"), (Code::Layer(Layer::Symbols), "!#1")] {
+            let target = key(&mut scene, code);
+            // 그린 키는 누를 수 있는 자리보다 양옆이 2.5dp씩 좁다.
+            let cap = rect(&scene, target, 1000).inset(2.5);
+            let mut texts = Texts::default();
+            scene.draw(&mut texts, 1000, 0);
+            let (_, at, wide) = texts.0.iter().find(|(text, ..)| text == name).expect("the name is drawn");
+            assert!(
+                at.0 - wide / 2.0 >= cap.x && at.0 + wide / 2.0 <= cap.x + cap.w,
+                "{name} {width} {font}: {wide} in {cap:?}"
+            );
+        }
     }
 }
 

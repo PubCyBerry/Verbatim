@@ -451,6 +451,7 @@ impl Scene {
         let theme = &self.theme;
         let cap = self.cap(key.rect).shifted(0.0, rise);
         let wide = cap.w > self.dp(120.0);
+        let room = cap.w - self.dp(4.0);
         let cap = cap.scaled(mix(1.0, if wide { PRESSED_WIDE } else { PRESSED }, pressed));
         let shift = self.keys.shift();
         let (back, ink) = match key.code {
@@ -503,7 +504,11 @@ impl Scene {
             Code::Language => ("한/영", 11.0),
             _ => return,
         };
-        let kind = Type { size: self.sp(size), medium: size < 20.0 };
+        let mut kind = Type { size: self.sp(size), medium: size < 20.0 };
+        if text.chars().nth(1).is_some() {
+            // 좁은 화면에서 글자를 키우면 여러 글자를 적는 키는 폭이 모자란다.
+            kind.size *= (room / canvas.width(text, kind)).min(1.0);
+        }
         // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
         let hint = key.hold.first().filter(|_| {
             matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat() && !self.board_is_voice(key)
