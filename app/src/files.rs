@@ -283,13 +283,17 @@ pub fn preload(path: &Path) -> io::Result<()> {
     const PART: usize = 1 << 20;
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    let mut buffer = vec![0; PART];
-    for (i, cached) in platform::cached_parts(&file, len as usize, PART).into_iter().enumerate() {
-        if !cached {
-            let start = (i * PART) as u64;
-            file.seek(SeekFrom::Start(start))?;
-            file.read_exact(&mut buffer[..(len - start).min(PART as u64) as usize])?;
-        }
+    let cached = platform::cached_parts(&file, len as usize, PART);
+    read_missing(&mut file, len, PART, &cached)
+}
+
+/// `part`씩 나눈 조각 가운데 `cached`가 아닌 것을 읽는다. 마지막 조각은 더 짧을 수 있다.
+fn read_missing(file: &mut (impl Read + Seek), len: u64, part: usize, cached: &[bool]) -> io::Result<()> {
+    let mut buffer = vec![0; part];
+    for (i, _) in cached.iter().enumerate().filter(|(_, cached)| !**cached) {
+        let start = (i * part) as u64;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buffer[..(len - start).min(part as u64) as usize])?;
     }
     Ok(())
 }
@@ -430,6 +434,39 @@ mod tests {
         for len in [0, 10, 1 << 20, (1 << 20) + 1] {
             fs::write(&path, vec![1; len]).unwrap();
             preload(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_byte_that_is_not_in_memory_is_read_once() {
+        /// 읽은 바이트를 센다.
+        struct Counted(io::Cursor<Vec<u8>>, Vec<u32>);
+
+        impl Read for Counted {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let start = self.0.position() as usize;
+                let read = self.0.read(out)?;
+                self.1[start..start + read].iter_mut().for_each(|times| *times += 1);
+                Ok(read)
+            }
+        }
+
+        impl Seek for Counted {
+            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+
+        const PART: usize = 4;
+        for len in 0..=3 * PART {
+            let parts = len.div_ceil(PART);
+            for mask in 0..1 << parts {
+                let cached: Vec<bool> = (0..parts).map(|part| mask >> part & 1 == 1).collect();
+                let mut file = Counted(io::Cursor::new(vec![0; len]), vec![0; len]);
+                read_missing(&mut file, len as u64, PART, &cached).unwrap();
+                let expected: Vec<u32> = (0..len).map(|at| u32::from(!cached[at / PART])).collect();
+                assert_eq!(file.1, expected, "{len} {cached:?}");
+            }
         }
     }
 }
