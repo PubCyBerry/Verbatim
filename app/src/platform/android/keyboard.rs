@@ -572,17 +572,31 @@ impl Keyboard {
     }
 
     /// 글을 바꾸다가 두고 온 것이 있으면, 고른 채 남은 글을 풀고 커서를 말한 글의 끝에 둔다. 그대로 두면 다음에 넣는 글이 그것을 덮는다.
+    /// 여러 줄 가운데 일부만 바뀌었으면 나머지를 마저 바꾼다. 그러면 앱이 입력란을 또 열 수 있고, 그때 이어서 한다.
     fn release(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         if self.left.is_none() {
             return Ok(());
         }
         let Some(connection) = self.connection(env)? else { return Ok(()) };
         let Some(seen) = read_whole(env, &connection)? else { return Ok(()) };
-        if let Some(cursor) = self.left.take().and_then(|left| left.cursor(&seen)) {
+        let Some(left) = self.left.take() else { return Ok(()) };
+        let rest = left.rest(&seen);
+        if let Some(cursor) = rest.as_ref().map(|(end, _)| *end).or_else(|| left.cursor(&seen)) {
             select(env, &connection, [cursor; 2])?;
             self.selected = None;
         }
-        Ok(())
+        match rest {
+            Some((end, swap)) => {
+                // 넣지 못했으면 일부만 바뀐 채 둔다. 시키지 않은 때에 알리지 않는다.
+                let done = self.swap(env, &swap)?;
+                self.left = match done {
+                    Err(Miss::Unanswered) => Some(left.retry(end)),
+                    _ => self.left.take().map(|next| next.after(&left)),
+                };
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     /// 앱이 칸을 비워 없어진 글을 다시 넣는다. 칸이 비어 있을 때만 넣는다.
