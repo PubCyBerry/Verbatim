@@ -32,6 +32,8 @@ enum App {
     Paragraphs,
     /// 글이 바뀌면 끝에 줄바꿈을 하나 더 알려 준다.
     Trailing,
+    /// 줄의 맨 앞에 둔 커서와 고른 범위의 처음을 앞줄의 끝으로 알려 준다.
+    LineEnds,
     /// 묶은 일을 묶음이 끝날 때 몰아서 하고, 그 전에 읽으면 하기 전의 것을 알려 준다. Jetpack Compose의 입력란이 이렇다.
     Batched,
     /// 묶지 않은 일도 늦게 하고, 바꾸는 동안에는 하기 전의 것을 알려 준다.
@@ -133,7 +135,13 @@ impl Page {
         let around = if let App::Partial(around) = self.app { around } else { self.text.len() };
         let range = self.selected.start.saturating_sub(around)..(self.selected.end + around).min(self.text.len());
         let text = String::from_utf16_lossy(&self.text[range.clone()]);
-        let [start, end] = [self.selected.start, self.selected.end].map(|at| (at - range.start) as i32);
+        let told = |at: usize| match self.app {
+            App::LineEnds => {
+                self.text[..at].iter().rposition(|unit| *unit != u16::from(b'\n')).map_or(0, |last| last + 1)
+            }
+            _ => at,
+        };
+        let [start, end] = [self.selected.start, self.selected.end].map(|at| (told(at) - range.start) as i32);
         Seen::new(&text, range.start as i32, start, end)
     }
 
@@ -401,7 +409,8 @@ fn never(found: &[Tried], known: impl Fn(&Tried) -> bool) {
     assert!(left.is_empty(), "{left}");
 }
 
-const APPS: [App; 9] = [
+const APPS: [App; 10] = [
+    App::LineEnds,
     App::Plain,
     App::Batched,
     App::EnterSends,

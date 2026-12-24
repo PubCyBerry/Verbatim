@@ -41,15 +41,26 @@ impl Seen {
 
     /// `expected`에서 고른 글과 같은 글이 같은 자리에서 골라졌는지 여부. 앱이 글의 일부만 알려 주면 겹치는 곳만 견준다.
     fn agrees(&self, expected: &Self) -> bool {
-        let ends = |seen: &Self| [seen.offset + seen.selected.start, seen.offset + seen.selected.end];
-        let [start, end] = ends(expected);
+        let [start, end] = [expected.offset + expected.selected.start, expected.offset + expected.selected.end];
         let last = |seen: &Self| seen.offset + seen.text.len();
         // 겹치는 곳이 없으면 뒤집힌 범위가 된다.
         let both = self.offset.max(expected.offset)..last(self).min(last(expected)).min(end);
         let part = |seen: &Self| seen.text[both.start - seen.offset..both.end - seen.offset].to_vec();
         // 고른 글의 뒤는 앞서 넣은 글 때문에 줄바꿈의 수가 다를 수 있어 보지 않는다. 비운 칸에서도 처음과 끝은 고를 수 있다. 그 옆에 글이 있었으면 지금도 있어야 한다.
         let beside = (self.offset < start || expected.offset == start) && (last(self) > end || last(expected) == end);
-        both.start <= both.end && ends(self) == [start, end] && beside && part(self) == part(expected)
+        both.start <= both.end && self.selects([start, end]) && beside && part(self) == part(expected)
+    }
+
+    /// 입력란의 `[처음, 끝]`이 골라져 있는지 여부.
+    ///
+    /// 웹의 편집기는 줄의 맨 앞을 앞줄의 끝으로 알려 주기도 한다. 화면에서 다른 자리지만, 사이에 줄바꿈뿐이면 같은 자리로 본다.
+    fn selects(&self, [start, end]: [usize; 2]) -> bool {
+        let near = |at: usize, wanted: usize| {
+            let (first, last) = (at.min(wanted), at.max(wanted));
+            let between = first.checked_sub(self.offset).and_then(|first| self.text.get(first..last - self.offset));
+            between.is_some_and(|between| between.iter().all(|unit| *unit == BREAK))
+        };
+        near(self.offset + self.selected.start, start) && near(self.offset + self.selected.end, end)
     }
 
     /// 입력란에서의 자리.
@@ -117,10 +128,14 @@ pub struct Left {
 impl Left {
     /// 다시 읽은 입력란 `seen`에서 커서를 둘 자리. 사용자가 커서를 옮겼거나 어떤 글이 있는지 알 수 없으면 `None`이다.
     pub fn cursor(&self, seen: &Seen) -> Option<i32> {
-        let selected = [seen.at(seen.selected.start), seen.at(seen.selected.end)];
-        if selected != self.chosen && selected != [self.after; 2] {
+        let selects = |range: [i32; 2]| {
+            let [start, end] = range.map(|at| usize::try_from(at).unwrap_or_default());
+            seen.selects([start, end])
+        };
+        if !selects(self.chosen) && !selects([self.after; 2]) {
             return None;
         }
+        let selected = [seen.at(seen.selected.start), seen.at(seen.selected.end)];
         let start = usize::try_from(self.start).ok()?.checked_sub(seen.offset)?;
         let rest = seen.text.get(start..)?;
         let length = |text: &String| match_lines(&text.encode_utf16().collect::<Vec<_>>(), rest)?.last().copied();
@@ -563,6 +578,23 @@ mod tests {
             part("다른 글", 20, 0, 2),
         ] {
             assert!(!other.agrees(&expected), "{other:?}");
+        }
+    }
+
+    /// WebView 124의 `contenteditable`에서 "가 나"를 두 줄로 바꾸고 읽은 글이다.
+    #[test]
+    fn breaks_a_web_page_reads_are_taken() {
+        let split = swap(Place::Behind, "가 나", "가\n나");
+        for (before, after, range) in [
+            // 줄이 `div`, `p`, 감싼 것이 없는 글, 감싼 것이 없고 뒤에 다른 줄이 있는 글.
+            ("가 나|\n", "가\n나|\n", 0..3),
+            ("가 나|\n\n", "가\n\n|나\n\n", 0..4),
+            ("가 나|", "가\n나|\n", 0..3),
+            ("앞\n가 나|\n뒤", "앞\n가\n나|\n뒤\n", 2..5),
+        ] {
+            let before = seen(before);
+            let start = split.locate(&before).unwrap();
+            assert_eq!(split.landed(start, &before, &seen(after)), Landed::Whole(range), "{after:?}");
         }
     }
 
