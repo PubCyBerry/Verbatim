@@ -320,8 +320,11 @@ fn day(words: &[Word], at: usize) -> Option<(Value, usize)> {
     let one = words[at].core.as_str();
     let two = [one, words.get(at + 1).map_or("", |word| word.core.as_str())].concat();
     for (name, short, spoken) in EVERY {
+        // "할 일:" 다음 줄의 "3번 자료 고치기"는 "일 3번"이 아니다.
         let before = one == short
-            && words.get(at + 1).is_some_and(|word| word.core.starts_with(|c: char| is_digit(c) || is_sino(c)));
+            && words
+                .get(at + 1)
+                .is_some_and(|word| !word.starts_line && word.core.starts_with(|c: char| is_digit(c) || is_sino(c)));
         if before || spoken.iter().any(|word| one.starts_with(word)) {
             return Some((Value::Day(name), at + 1));
         }
@@ -941,6 +944,24 @@ mod tests {
 
     fn values(text: &str) -> Vec<Value> {
         facts(&words(text)).into_iter().map(|fact| fact.value).collect()
+    }
+
+    #[test]
+    fn a_value_does_not_cross_a_line() {
+        let daily = Value::Day("매일");
+        for list in [
+            "오늘 할 일:\n- 2시에 회의",
+            "오늘 할 일:\n2시에 회의",
+            "할 일\n1. 3번 자료 고치기",
+            "이번 주 일\n이력서 고치기",
+        ] {
+            assert!(!values(list).contains(&daily), "{list}");
+        }
+        assert!(values("약은 일 3회 드세요.").contains(&daily));
+        // 연필로 "목록으로 정리해 줘"라고 시켰을 때의 답
+        let said = "오늘 할 일은 2시에 회의하고 4시에 병원 가고 저녁에 장 보는 거야.";
+        let answer = "오늘 할 일:\n- 2시에 회의하기\n- 4시에 병원 가기\n- 저녁에 장 보기";
+        assert_eq!(super::super::check::check("목록으로 정리해 줘", said, answer, &[]), Ok(()));
     }
 
     #[test]
