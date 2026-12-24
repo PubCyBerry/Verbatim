@@ -32,7 +32,6 @@ use verbatim_core::{
         card::Card,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
-        is_chat,
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
         swap::{Landed, Place, Seen, Swap},
@@ -857,7 +856,7 @@ impl Keyboard {
         fixed.swap.place == Place::Behind && typed == Some(fixed.swap.from.as_str())
     }
 
-    /// 대화 앱이면 고친 글의 끝 마침표를 뺀다. 뺀 마침표도 돌려준다.
+    /// 끝 마침표를 넣지 않는 입력란이면 고친 글의 끝 마침표를 뺀다. 뺀 마침표도 돌려준다.
     fn trim(&self, fixed: Fixed) -> (Fixed, Option<char>) {
         let Some(typing) = self.typing.as_ref().filter(|_| self.is_dictated(&fixed)) else { return (fixed, None) };
         let (text, stop) = typing.trimmed(fixed.undo.now());
@@ -1428,7 +1427,7 @@ impl Keyboard {
         let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
         self.ours = package == PACKAGE;
         let mut editor = Editor::from_editor(input_type, ime_options);
-        editor.field.chat = is_chat(&package) && controller().view.settings().drop_stop;
+        editor.field.drops_stop = controller().view.settings().drop_stop;
         let site = Site { package, field_id, input_type, secret: editor.field.secret };
         let mut stays = self.site.stays(&site, again || turned);
         (self.site, self.field) = (site, editor.field);

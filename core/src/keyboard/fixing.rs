@@ -183,7 +183,7 @@ impl Unread {
 }
 
 impl Fixed {
-    /// 넣을 글에서 끝의 마침표를 뺀다. `text`는 뺀 글이다. 대화 앱에서 쓴다.
+    /// 넣을 글에서 끝의 마침표를 뺀다. `text`는 뺀 글이다.
     pub fn with_text(mut self, text: &str) -> Self {
         text.clone_into(&mut self.swap.to);
         text.clone_into(&mut self.undo.now);

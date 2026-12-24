@@ -60,7 +60,7 @@ impl Asking {
         }
     }
 
-    /// 대화 앱이라 고칠 글의 뒤에 넣지 않은 마침표를 알린다. 답을 확인할 때 쓴다.
+    /// 고칠 글의 뒤에 넣지 않은 마침표를 알린다. 답을 확인할 때 쓴다.
     pub fn with_stop(self, stop: Option<char>) -> Self {
         Self { ask: self.ask.with_stop(stop), ..self }
     }
