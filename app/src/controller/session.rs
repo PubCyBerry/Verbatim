@@ -1272,6 +1272,124 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_could_not_be_saved_is_saved_when_the_app_is_opened() {
+        let (controller, dir) = controller();
+        let id = start(controller, false, Source::App, true, 0);
+        controller.start_segment(0);
+        fs::create_dir(record_file(&dir, id, "tmp")).unwrap();
+        stop(controller);
+        finish(controller, 0, "글");
+        assert!(saved(controller).is_empty());
+        fs::remove_dir(record_file(&dir, id, "tmp")).unwrap();
+        // 숨길 때 모델을 닫으면서도 저장하므로, 숨기지 않고 연다.
+        controller.set_visible(true);
+        assert_eq!(saved(controller), ["글"]);
+    }
+
+    #[test]
+    fn words_are_saved_when_the_last_segment_was_only_noise() {
+        let (controller, dir) = controller();
+        start(controller, false, Source::App, true, 0);
+        controller.start_segment(0);
+        controller.start_segment(1);
+        stop(controller);
+        finish(controller, 0, "글");
+        assert!(saved(controller).is_empty() && controller.in_use());
+        controller.drop_segment(1);
+        assert_eq!((saved(controller), after_restart(&dir)), (vec!["글".to_owned()], vec!["글".to_owned()]));
+        assert!(!controller.in_use());
+    }
+
+    #[test]
+    fn words_are_saved_when_the_speakers_will_not_be_known() {
+        let (controller, _dir) = controller();
+        start(controller, false, Source::App, true, 0);
+        controller.start_segment(0);
+        controller.edit(0, |s| (s.state, s.text, s.labeling) = (SegmentState::Done, "글".to_owned(), true));
+        stop(controller);
+        assert!(saved(controller).is_empty() && controller.in_use());
+        controller.stop_labeling();
+        assert_eq!(saved(controller), ["글"]);
+        assert!(!controller.in_use());
+    }
+
+    #[test]
+    fn words_that_are_not_kept_never_join_a_saved_record() {
+        for source in [Source::App, Source::Keyboard] {
+            for first_saved in [true, false] {
+                let (controller, dir) = controller();
+                let mut records = Vec::new();
+                for (id, saves, text) in [(0, first_saved, "앞의 글"), (1, !first_saved, "뒤의 글")] {
+                    records.push(start(controller, true, source, saves, id));
+                    controller.start_segment(id);
+                    finish(controller, id, text);
+                    stop(controller);
+                }
+                assert_ne!(records[0], records[1], "{source:?}");
+                let expected = [if first_saved { "앞의 글" } else { "뒤의 글" }];
+                assert_eq!(saved(controller), expected, "{source:?}");
+                assert_eq!(after_restart(&dir), expected, "{source:?}");
+            }
+        }
+    }
+
+    /// 마지막으로 앱에서 받아쓴 기록이 25시간 전의 것이 되게 한다.
+    fn make_old(controller: &Controller) -> u64 {
+        let old = now() - 25 * 60 * 60 * 1000;
+        let mut sessions = controller.sessions.lock().unwrap();
+        let record = &mut sessions.live.as_mut().unwrap().record;
+        let mut records = controller.records.lock().unwrap();
+        records.save(&Record { id: record.id, ..Record::default() }).unwrap();
+        record.id = old;
+        records.save(record).unwrap();
+        old
+    }
+
+    #[test]
+    fn what_is_said_after_a_record_expired_goes_to_a_new_one() {
+        let (controller, _dir) = controller();
+        dictate(controller, Source::App, 0, "옛 글");
+        let old = make_old(controller);
+        controller.change([Change::Keep(Keep::Day)]);
+        assert_ne!(start(controller, true, Source::App, true, 1), old);
+        controller.start_segment(1);
+        stop(controller);
+        finish(controller, 1, "새 글");
+        controller.tidy_records();
+        assert_eq!(saved(controller), ["새 글"]);
+    }
+
+    #[test]
+    fn a_record_does_not_expire_while_it_is_continued() {
+        let (controller, dir) = controller();
+        dictate(controller, Source::App, 0, "앞의 글");
+        let old = make_old(controller);
+        assert_eq!(start(controller, true, Source::App, true, 1), old);
+        controller.start_segment(1);
+        controller.change([Change::Keep(Keep::Day)]);
+        // 이때 앱이 갑자기 끝나도 앞의 글이 남는다.
+        assert_eq!((saved(controller), after_restart(&dir)), (vec!["앞의 글".to_owned()], vec!["앞의 글".to_owned()]));
+        stop(controller);
+        finish(controller, 1, "뒤의 글");
+        controller.tidy_records();
+        assert!(saved(controller).is_empty());
+    }
+
+    #[test]
+    fn a_segment_put_back_while_the_text_is_refined_stays_so() {
+        let (controller, _dir) = controller();
+        let id = dictate(controller, Source::App, 0, "음, 네.");
+        let mut sessions = controller.sessions.lock().unwrap();
+        sessions.live.as_mut().unwrap().refining = Refining::Needed;
+        let older = sessions.take_unrefined(true).unwrap();
+        drop(sessions);
+        controller.act(Command::UseSaid { record: id, segment: 0, said: true });
+        assert!(controller.sessions.lock().unwrap().put_refined(older).is_empty());
+        assert_eq!(controller.view.segments()[0].text, "음, 네.");
+        assert_eq!(saved(controller), ["음, 네."]);
+    }
+
+    #[test]
     fn a_model_is_replaced_only_after_the_last_words_are_ready() {
         for _ in 0..50 {
             let (controller, _dir) = controller();
