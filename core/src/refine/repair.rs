@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::{
     doc::{Doc, Token},
     edit::Kind,
-    value::{Part, Rank, digit, is_money, is_sino, parts, parts_before, starts_with_money},
+    value::{Part, Rank, digit, is_money, is_sino, ordinal, parts, parts_before, small_number, starts_with_money},
     words::{has_hangul, is_hangul, may_end_clause, same_josa, split_josa},
 };
 use crate::polish::mend::{is_only_value, is_partial};
@@ -150,7 +150,7 @@ fn repair(doc: &mut Doc, cue: Cue) -> bool {
     if cue.english && !tokens[cue.end - 1].paused && tokens[cue.end].among(&PREPOSITIONS) {
         return false;
     }
-    if undecided(tokens, cue, end) {
+    if undecided(tokens, cue, end) || says_mean(tokens, cue) && tells_another(tokens, cue, end) {
         return false;
     }
     // "2만 5천 원, 아니 6천 원"은 2만 6천 원일 수도 6천 원일 수도 있다.
@@ -161,6 +161,7 @@ fn repair(doc: &mut Doc, cue: Cue) -> bool {
         return false;
     }
     adjacent(doc, cue, end)
+        || thing(doc, cue, end)
         || person(doc, cue)
         || resumed(doc, cue, end)
         || restated(doc, cue, end)
@@ -356,7 +357,10 @@ fn adjacent(doc: &mut Doc, cue: Cue, end: usize) -> bool {
         }
         if bare && old.last().is_some_and(|part| part.rank == Rank::Hour) {
             let part = old.pop().expect("checked above");
-            return shared == 0 && after == end && swap_hour(doc, cue, &part, new_start, end);
+            // "at three, I mean, four in the lobby"
+            let goes_on = says_mean(tokens, cue)
+                && (tokens[after - 1].paused || tokens.get(after).is_some_and(|t| t.among(&PREPOSITIONS)));
+            return shared == 0 && (after == end || goes_on) && swap_hour(doc, cue, &part, new_start, after);
         }
         let Some(from) = matching(&old, &new) else { continue };
         let Some(start) = amount_start(tokens, floor, &old[from], &value_text(tokens, &new[0])) else { return false };
@@ -619,7 +623,12 @@ fn value_text(tokens: &[Token], part: &Part) -> String {
 fn swap_hour(doc: &mut Doc, cue: Cue, old: &Part, new: usize, end: usize) -> bool {
     let core = doc.tokens[new].core.to_string();
     let at = old.range.start;
-    if !doc.tokens[at].key.bytes().all(|b| b.is_ascii_digit()) || cue.english && negated(&doc.tokens, at) {
+    let figure = |t: &Token| t.key.bytes().all(|b| b.is_ascii_digit());
+    // "at three, no, four". "at three, no, thirty"는 3시 30분일 수 있다.
+    let spelled = |t: &Token| small_number(&t.key).is_some_and(|hour| hour <= 12);
+    let hours =
+        figure(&doc.tokens[at]) || spelled(&doc.tokens[at]) && (spelled(&doc.tokens[new]) || figure(&doc.tokens[new]));
+    if !hours || cue.english && negated(&doc.tokens, at) {
         return false;
     }
     close(doc, cue.start, end);
@@ -649,6 +658,134 @@ fn cut(doc: &mut Doc, range: Range<usize>) {
     {
         token.capitalize(Kind::Repair);
     }
+}
+
+/// 고쳐 말하는 말이 "I mean"인지 여부.
+fn says_mean(tokens: &[Token], cue: Cue) -> bool {
+    tokens[cue.start..cue.end].iter().any(|t| t.is("mean"))
+}
+
+/// 차례가 다른 것에 같은 말을 한 번 더 했는지 여부. "The first half was slow, I mean, the second half was slow"는 둘 다 느렸다는 말일 수 있다.
+///
+/// "the third floor, I mean, the fourth floor"처럼 이름만 다시 말한 것은 고친 말이다.
+fn tells_another(tokens: &[Token], cue: Cue, end: usize) -> bool {
+    // "the fifth of May"는 날짜다.
+    let dated = tokens.get(cue.end + 2).is_some_and(|t| t.is("of"));
+    let is_nth = |at: usize| tokens[at].is("the") && tokens.get(at + 1).is_some_and(|t| ordinal(&t.key).is_some());
+    let same = tokens[..cue.start].iter().rev().zip(tokens[cue.end..end].iter().rev());
+    is_nth(cue.end) && !dated && same.take_while(|(a, b)| a.key == b.key).count() > 1
+}
+
+/// 값이 아닌 장소나 물건을 "I mean" 뒤에 다시 말했다. "at the north gate, I mean, the south gate"
+///
+/// 뒤에 덧붙여 설명한 것일 수도 있으므로, 앞뒤에서 낱말 하나만 다르거나 장소와 물건이 올 자리일 때만 고친 말로 본다.
+fn thing(doc: &mut Doc, cue: Cue, end: usize) -> bool {
+    const OWNERS: [&str; 9] = ["the", "a", "an", "my", "your", "our", "his", "her", "their"];
+    #[rustfmt::skip]
+    const LEADS: [&str; 22] = [
+        "at", "in", "to", "from", "by", "near", "behind", "outside", "inside", "bring", "grab", "take", "send", "order", "pack", "buy", "open",
+        "close", "print", "sign", "book", "cancel",
+    ];
+    // "the big one", "the best part"는 앞의 것을 풀어 말한 것이다.
+    #[rustfmt::skip]
+    const EXPLAINS: [&str; 14] = [
+        "one", "ones", "whole", "entire", "same", "only", "best", "worst", "main", "actual", "real", "other", "way", "kind",
+    ];
+    // 앞의 이름을 대신하거나 세기만 더한 말이다. "I know Tom, I mean, I know him"
+    #[rustfmt::skip]
+    const VAGUE: [&str; 14] = [
+        "him", "her", "them", "it", "that", "this", "these", "those", "not", "never", "really", "very", "so", "also",
+    ];
+    #[rustfmt::skip]
+    const PLACES: [&str; 20] = [
+        "lot", "office", "station", "room", "store", "shop", "center", "building", "floor", "hall", "entrance", "exit", "gate", "desk", "table",
+        "counter", "street", "hotel", "airport", "team",
+    ];
+    // 한 낱말로 된 장소. 동사로도 쓰는 것이 있어 두 낱말로 된 이름의 끝에서는 보지 않는다.
+    #[rustfmt::skip]
+    const SITES: [&str; 26] = [
+        "cafe", "library", "park", "bank", "beach", "church", "school", "gym", "pool", "kitchen", "garage", "lobby", "restaurant", "bar",
+        "hospital", "mall", "museum", "theater", "city", "suburbs", "garden", "basement", "bathroom", "bedroom", "station", "market",
+    ];
+    const OBJECTS: [&str; 7] = ["me", "us", "him", "her", "them", "it", "you"];
+    // 앞뒤가 온전한 문장이면 고친 말이 아니라 덧붙인 말일 수 있다. "The room was small, I mean, the bed was small"
+    #[rustfmt::skip]
+    const CLAUSES: [&str; 34] = [
+        "i", "you", "we", "they", "he", "she", "it", "is", "was", "are", "were", "am", "has", "have", "had", "can", "could", "will", "would",
+        "should", "do", "does", "did", "it's", "he's", "she's", "i'm", "we're", "they're", "you're", "i'll", "we'll", "looks", "said",
+    ];
+    const LONGEST: usize = 4;
+    let tokens = &doc.tokens;
+    if !says_mean(tokens, cue) || tokens[cue.start - 1].ends() {
+        return false;
+    }
+    let floor = doc.sentence_start(cue.start - 1);
+    // 새로 말한 것은 문장의 끝, 쉼표, 전치사 가운데 먼저 오는 것까지다. 처음의 전치사는 앞의 것과 견준다.
+    let mut start = cue.end;
+    let led = tokens[start].among(&PREPOSITIONS);
+    start += usize::from(led);
+    let stops = |at: usize| tokens[at - 1].paused || tokens[at - 1].ends() || tokens[at].among(&GOES_ON);
+    let Some(after) = (start + 1..=end).find(|&at| at == end || stops(at)) else { return false };
+    let new = &tokens[start..after];
+    if new.len() > LONGEST || new.iter().any(|t| t.among(&EXPLAINS) || has_hangul(&t.key)) {
+        return false;
+    }
+    let owned = |t: &Token| t.among(&OWNERS);
+    let whole = |from: usize| tokens[from..cue.start - 1].iter().all(|t| t.tail.is_empty());
+    let name = |t: &Token| t.core.len() > 1 && t.core.starts_with(|c: char| c.is_ascii_uppercase());
+    // 같은 말로 시작해 낱말 하나만 다르다. 같은 낱말에는 관사 말고 다른 것이 있어야 한다. "was late, I mean, really late"는 아니다.
+    let echoes = |from: &usize| {
+        let pairs = || tokens[*from..cue.start].iter().zip(new);
+        let mut changed = pairs().filter(|(a, b)| a.key != b.key);
+        let (one, more) = (changed.next(), changed.next());
+        let kept = pairs().any(|(a, b)| a.key == b.key && !owned(a) && !a.among(&PREPOSITIONS));
+        let opens = tokens[*from].key == new[0].key || owned(&tokens[*from]) && owned(&new[0]);
+        // 온전한 문장이면 이름을 바꾼 것만 고친 말로 본다. "I'll call Tom, I mean, I'll call Tim"
+        let clause = *from == floor || pairs().any(|(a, _)| a.among(&CLAUSES));
+        one.is_some_and(|(a, b)| !b.among(&VAGUE) && (!clause || a.key != tokens[*from].key && name(a) && name(b)))
+            && more.is_none()
+            && kept
+            && opens
+            && whole(*from)
+    };
+    // 관사가 붙은 이름이 장소나 물건이 올 자리에 있다. "at the library, I mean, the cafe". 두 낱말로 된 이름은 장소로 끝나야 한다.
+    // "I went to the store, I mean, the store closed"처럼 새 문장일 수 있기 때문이다.
+    let named = owned(&new[0]) && (new.len() == 2 || new.len() == 3 && new[2].among(&PLACES));
+    let next = tokens.get(after).filter(|_| after < end);
+    let fills = |from: &usize| {
+        let lead = from.checked_sub(1).filter(|lead| *lead >= floor).map(|lead| &tokens[lead]);
+        // "the bus to the airport, I mean, the train to the airport"는 더 앞의 말을 고친 것이다.
+        let place =
+            lead.is_some_and(|t| t.among(&LEADS) && t.tail.is_empty() && next.is_none_or(|next| next.key != t.key));
+        let nouns = tokens[from + 1..cue.start].iter().all(|t| !owned(t) && !t.among(&GOES_ON));
+        // "I left my phone in the car, I mean, my wallet"는 장소를 고친 것이 아니다.
+        let article = |t: &Token| t.among(&["the", "a", "an"]);
+        let alike = owned(&tokens[*from]) && article(&tokens[*from]) == article(&new[0]);
+        // "Take the book from the shelf, I mean, the magazine"는 책을 고친 것일 수 있다. 새로 말한 것이 장소일 때만 장소를 바꾼다.
+        let before = &tokens[floor..from.saturating_sub(1)];
+        let other = !led
+            && lead.is_some_and(|t| t.among(&PREPOSITIONS) || t.among(&["near", "behind", "outside", "inside"]))
+            && (before.iter().any(|t| owned(t) || t.among(&OBJECTS)) || before.iter().skip(1).any(name));
+        // "Move the desk to the room, I mean, the table"의 "table"은 옮기는 물건일 수 있다.
+        let last = &new[new.len() - 1];
+        let sited = (last.among(&PLACES) || last.among(&SITES)) && !last.among(&["desk", "table", "counter"]);
+        named && place && whole(*from) && nouns && alike && (!other || sited)
+    };
+    let same = cue.start.checked_sub(new.len()).filter(|from| *from >= floor && new.len() > 1).filter(echoes);
+    let longest = floor.max(cue.start.saturating_sub(LONGEST));
+    let Some(mut from) = same.or_else(|| (longest..cue.start - 1).rev().find(fills)) else { return false };
+    if negated(tokens, from) {
+        return false;
+    }
+    let mut keep = start;
+    if led {
+        // "at the library, I mean, at the cafe"
+        let lead = from.checked_sub(1).filter(|lead| *lead >= floor && tokens[*lead].among(&PREPOSITIONS));
+        let Some(lead) = lead else { return false };
+        (from, keep) = (lead, start - 1);
+    }
+    cut(doc, from..keep);
+    true
 }
 
 /// 이름이나 조사가 같은 말. "to John, no, Jane"

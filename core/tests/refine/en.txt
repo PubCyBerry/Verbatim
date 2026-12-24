@@ -141,3 +141,66 @@
 = I'd say Monday, or rather any day but Tuesday.
 < My email is s park, no dot, eighty eight at example dot com.
 > My email is s park, no dot, 88 at example dot com.
+
+# "I mean"으로 고쳐 말한 것
+< The meeting is at three, I mean, four.
+> The meeting is at four.
+< The meeting is at three, I mean four, in the lobby.
+> The meeting is at four, in the lobby.
+< Let's meet at three, no, four.
+> Let's meet at four.
+< Meet at the north gate, I mean, the south gate.
+> Meet at the south gate.
+< Meet me at the library, I mean, the cafe, before lunch.
+> Meet me at the cafe, before lunch.
+< Put it in the garage, I mean, in the shed.
+> Put it in the shed.
+< Bring the red folder, I mean, the blue folder.
+> Bring the blue folder.
+< Grab the charger, I mean, the cable from my desk.
+> Grab the cable from my desk.
+< Meet Anna at the cafe, I mean, the library.
+> Meet Anna at the library.
+< Go to Building A, I mean, Building B.
+> Go to Building B.
+< I'll call Tom, I mean, I'll call Tim.
+> I'll call Tim.
+< The deadline is the fifth of May, I mean, the sixth of May.
+> The deadline is the sixth of May.
+< It's on the third floor, I mean, the fourth floor.
+> It's on the fourth floor.
+< Bring two chairs, I mean, three.
+> Bring three chairs.
+< It costs twenty dollars, I mean, thirty dollars.
+> It costs $30.
+< It's, I mean, complicated.
+> It's complicated.
+< We could go, but, I mean, it's raining.
+> We could go, but it's raining.
+
+# 어느 말을 고친 것인지 알 수 없으면 신호를 남긴다
+= Meet at three. I mean, four people are coming.
+= I know Tom, I mean, I know him.
+= Take the book from the shelf, I mean, the magazine.
+= Pick me up at the office, I mean, the kids.
+= Meet Anna at the cafe, I mean, the lawyer.
+= Move the desk to the room, I mean, the table.
+= There's a leak in the kitchen, I mean, a flood.
+= The room was small, I mean, the bed was small.
+= Nobody came, I mean, nobody called.
+= I can go, I mean, I can drive.
+= They open early, I mean, they close early.
+= The first half was slow, I mean, the second half was slow.
+= The first half was slow. I mean, the second half was slow.
+= I left my phone in the car, I mean, my wallet.
+= I went to the store, I mean, the store was closed.
+= He's in the kitchen, I mean, the light is on.
+= Take the bus to the airport, I mean, the train to the airport.
+= He was late, I mean, really late.
+= My sister, I mean, my cousin is visiting.
+= I love the beach, I mean, the view.
+= He works at the bank, I mean, the big one downtown.
+= Don't use the north gate, I mean, the south gate.
+= The meeting is at noon, I mean, one.
+= She plays the piano, I mean, violin.
+= The train leaves at three, I mean, thirty.

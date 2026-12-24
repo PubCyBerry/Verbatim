@@ -3,7 +3,7 @@
 use super::{
     doc::{Doc, Token},
     edit::Kind,
-    value::is_sino,
+    value::{is_sino, parts},
     words::{UNFINISHED, has_hangul, may_end_clause, split_josa},
 };
 
@@ -283,7 +283,8 @@ fn phrase(doc: &Doc, first: usize, at: usize) -> Option<usize> {
             let closed = second.has_comma() && tokens.len() > at + 2 || second.tail.starts_with('.') && mid;
             // "it's you know kind of hard"
             let cut_in = token.is("you") && previous.is_some_and(|t| t.among(&["it's", "is", "was"]));
-            return (phrase && !second.asks() && (fresh && closed || cut_in)).then_some(2);
+            let corrects = second.is("mean") && may_correct(tokens, first, at + 2);
+            return (phrase && !second.asks() && (fresh && closed || cut_in) && !corrects).then_some(2);
         }
         "like" => {
             let example = !after_filler && !next.is_some_and(|t| t.among(&AFTER_LIKE));
@@ -293,6 +294,40 @@ fn phrase(doc: &Doc, first: usize, at: usize) -> Option<usize> {
         _ => {}
     }
     None
+}
+
+/// `first` 앞의 말을 "I mean"으로 고친 것일 수 있는지 여부. `at`은 "I mean"의 다음이다.
+///
+/// 고친 말은 [`repair`](super::repair)가 먼저 바꾼다. 거기에서 어느 말을 고친 것인지 알지 못했으면 신호를 남겨야 뒤에서 고칠 수 있다.
+fn may_correct(tokens: &[Token], first: usize, at: usize) -> bool {
+    #[rustfmt::skip]
+    const SUBJECTS: [&str; 24] = [
+        "i", "you", "we", "they", "he", "she", "it", "who", "what", "how", "why", "there", "that's", "there's", "let's", "if", "when",
+        "do", "did", "does", "can", "don't", "just", "come",
+    ];
+    // 아직 끝나지 않은 말이라 고칠 것이 없다. "it's, I mean, complicated"
+    #[rustfmt::skip]
+    const OPEN: [&str; 24] = [
+        "is", "was", "are", "were", "am", "be", "it's", "that's", "he's", "she's", "they're", "we're", "you're", "i'm", "and", "but", "so",
+        "because", "just", "really", "very", "like", "well", "then",
+    ];
+    let (Some(previous), Some(next)) = (first.checked_sub(1).map(|i| &tokens[i]), tokens.get(at)) else { return false };
+    if previous.among(&OPEN) {
+        return false;
+    }
+    let pronoun = next.key.split_once('\'').is_some_and(|(word, _)| SUBJECTS.contains(&word));
+    if next.among(&SUBJECTS) || pronoun {
+        // "I'll call Tom, I mean, I'll call Tim"은 같은 말로 다시 시작했다.
+        let again = tokens.get(at + 1).is_some_and(|second| {
+            tokens[..first].windows(2).rev().take(20).any(|pair| pair[0].key == next.key && pair[1].key == second.key)
+        });
+        // "They open early, I mean, they close early"는 같은 말로 끝난다.
+        let last = tokens[at..].iter().find(|t| t.ends() || t.paused);
+        return again || last.is_some_and(|last| last.key == previous.key);
+    }
+    // 문장을 새로 시작했으면 값이나 이름을 대는 것일 때만 고친 말일 수 있다. "Meet at three. I mean, four."
+    let named = || next.among(&["the", "a", "an", "my", "at", "on", "in", "to", "for"]);
+    !previous.ends() || !parts(tokens, at).is_empty() || named()
 }
 
 /// `at` 앞의 쉼표가 간투어 때문에 생긴 것이 아니라 항목을 나누는 것인지 여부. "call the bank, um, pick up the laundry, and email Sarah"
