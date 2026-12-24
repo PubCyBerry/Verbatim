@@ -76,8 +76,14 @@ impl Aim {
         before: Option<char>,
         guess: bool,
     ) -> Option<(Key, Option<Sample>)> {
-        let hit = board.at(x, y)?;
+        let mut hit = board.at(x, y)?;
         let super::Layer::Letters(language) = board.layer else { return Some((*hit, None)) };
+        if guess
+            && before.and_then(last_slot).is_some()
+            && let Some(letter) = under_digit(board, hit, (x, y))
+        {
+            hit = letter;
+        }
         if slot(hit).is_none() {
             return Some((*hit, None));
         }
@@ -160,6 +166,15 @@ impl Aim {
         }
         row[slot] += 1;
     }
+}
+
+/// 숫자 키의 아래쪽 끝을 눌렀을 때 바로 아래에 있는 글자 키. 낱말을 적는 중에는 숫자보다 윗줄의 글자를 누르려던 때가 많다.
+fn under_digit<'a>(board: &'a Board, hit: &Key, (x, y): (f32, f32)) -> Option<&'a Key> {
+    let digit = matches!(hit.code, Code::Char(c) if c.is_ascii_digit());
+    if !digit || (y - hit.rect.center().1) / hit.rect.h <= CORE {
+        return None;
+    }
+    board.at(x, hit.rect.y + hit.rect.h * 1.5).filter(|key| slot(key).is_some())
 }
 
 fn slot(key: &Key) -> Option<usize> {
@@ -263,6 +278,34 @@ mod tests {
                 let point = (x + dx * key.rect.w, y + dy * key.rect.h);
                 for before in [None, Some('ㅎ'), Some('가')] {
                     assert_eq!(aim.pick(&board, point, before, true).unwrap().0, *key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_low_edge_of_a_digit_is_the_letter_below_within_a_word() {
+        let aim = Aim::default();
+        for (language, before) in [(Language::Hangul, '가'), (Language::Hangul, 'ㅎ'), (Language::Latin, 'a')] {
+            let board = Board::new(super::super::Layer::Letters(language), Kind::Text, true);
+            for digit in board.keys().iter().filter(|key| matches!(key.code, Code::Char('0'..='9'))) {
+                let (x, y) = digit.rect.center();
+                let at = |dy: f32| (x, y + dy * digit.rect.h);
+                let pick = |dy, before, guess| aim.pick(&board, at(dy), before, guess).unwrap();
+
+                let (letter, sample) = pick(0.4, Some(before), true);
+                assert!(slot(&letter).is_some() && sample.is_some(), "{digit:?} {letter:?}");
+                assert_eq!((letter.rect.x, letter.rect.w), (digit.rect.x, digit.rect.w));
+                // 키의 가운데와 위쪽은 낱말을 적는 중에도 숫자다.
+                for dy in [-0.49, 0.0, 0.29] {
+                    assert_eq!(pick(dy, Some(before), true), (*digit, None));
+                }
+                // 낱말의 처음, 숫자나 부호의 뒤, 자리만 보는 입력란에서는 숫자다.
+                for (before, guess) in [(None, true), (Some(' '), true), (Some('1'), true), (Some('.'), true)]
+                    .into_iter()
+                    .chain([(Some(before), false)])
+                {
+                    assert_eq!(pick(0.49, before, guess), (*digit, None), "{before:?} {guess}");
                 }
             }
         }
