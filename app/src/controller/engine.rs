@@ -482,6 +482,23 @@ mod tests {
     use crate::platform::Dirs;
 
     #[test]
+    fn a_model_on_the_npu_uses_no_more_threads_than_its_limit() {
+        let mut limited = 0;
+        for model in catalog::ALL {
+            let limit = model.npu.and_then(|npu| npu.max_threads);
+            limited += usize::from(limit.is_some());
+            for threads in 1..=8 {
+                let settings = Settings { model, threads, ..Settings::default() };
+                assert_eq!(threads_on(Device::Cpu, &settings), threads, "{}", model.id);
+                // 사용자가 한도보다 적게 정했으면 그대로 쓴다.
+                let expected = limit.map_or(threads, |limit| if threads > limit { limit } else { threads });
+                assert_eq!(threads_on(Device::Npu, &settings), expected, "{}", model.id);
+            }
+        }
+        assert!(limited > 0, "no model has a limit");
+    }
+
+    #[test]
     fn a_model_that_loses_the_npu_goes_on_with_the_cpu() {
         let dir = tempdir().unwrap();
         let folder = |name: &str| dir.path().join(name);
