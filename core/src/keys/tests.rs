@@ -827,7 +827,7 @@ fn words_are_learned_and_suggested() {
     phone.type_keys("ㅎㅗㅣㅇㅡㅣ ");
     phone.keys.leave();
     phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗ");
-    assert_eq!(phone.suggestions(), ["회의"]);
+    assert_eq!(phone.suggestions()[0], "회의");
 }
 
 #[test]
@@ -835,7 +835,7 @@ fn a_suggestion_completes_the_word() {
     let mut phone = Phone::open(PLAIN, 0, "");
     phone.keys.memory.learn("받아쓰기 받아쓰기 hello world");
     phone.type_keys("ㅂㅏㄷ");
-    assert_eq!(phone.suggestions(), ["받아쓰기"]);
+    assert_eq!(phone.suggestions()[0], "받아쓰기");
     phone.run(|keys| keys.pick(0));
     phone.type_keys("ㄹㅡㄹ ");
     assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기를 ", None));
@@ -844,7 +844,7 @@ fn a_suggestion_completes_the_word() {
     assert_eq!(phone.text(), "받아쓰기를 받아쓰기");
     // 영어는 뒤를 띄우고, 문장 부호를 적으면 붙인다.
     phone.type_keys(" ").latin().type_keys("^he");
-    assert_eq!(phone.suggestions(), ["Hello"]);
+    assert_eq!(phone.suggestions()[0], "Hello");
     phone.run(|keys| keys.pick(0));
     assert_eq!(phone.text(), "받아쓰기를 받아쓰기 Hello ");
     phone.type_keys(" .");
@@ -877,17 +877,18 @@ fn typed_words_are_learned_except_in_secret() {
         if phone.keys.language() == Language::Hangul {
             phone.latin();
         }
-        phone.type_keys("secret ");
+        // 앱에 든 목록에 없는 낱말이다.
+        phone.type_keys("zorkle ");
         phone.keys.leave();
-        phone.type_keys("secret ");
+        phone.type_keys("zorkle ");
         let mut phone = Phone::with(phone.keys, PLAIN, 0, "");
         if phone.keys.language() == Language::Hangul {
             phone.latin();
         }
-        phone.type_keys("se");
+        phone.type_keys("zork");
         phone.suggestions().join(",")
     };
-    assert_eq!(twice(PLAIN, 0), "secret");
+    assert_eq!(twice(PLAIN, 0), "zorkle");
     for (input_type, ime_options) in [(PASSWORD, 0), (0x91, 0), (PLAIN, 0x0100_0000), (0x8_0001, 0), (0x21, 0)] {
         assert_eq!(twice(input_type, ime_options), "", "{input_type:#x} {ime_options:#x}");
     }
@@ -905,7 +906,7 @@ fn a_field_that_must_not_be_recorded_works_the_same_but_teaches_nothing() {
     let mut phone = Phone::with(phone.keys, PLAIN, UNRECORDED, "");
     phone.keys.memory.take_changed();
     phone.type_keys("ㅎㅗㅣ");
-    assert_eq!(phone.suggestions(), ["회의록"]);
+    assert_eq!(phone.suggestions()[0], "회의록");
     phone.run(|keys| keys.pick(0));
     // 0.6초 안에 두 번 누른다.
     phone.press(Code::Space);
@@ -936,14 +937,15 @@ fn nothing_is_learned_from_text_while_paused() {
 #[test]
 fn words_forgotten_by_the_app_are_no_longer_suggested() {
     let memory = Shared::default();
-    memory.learn("받아쓰기 방법");
+    memory.learn("방귤 밭귤");
     let mut phone = Phone::with(Keys::new(memory.clone()), PLAIN, 0, "");
     phone.run(|keys| keys.emoji("👍"));
     phone.type_keys("ㅂ");
-    assert_eq!(phone.suggestions().len(), 2);
+    let learned = |phone: &Phone| phone.suggestions().iter().filter(|word| word.ends_with('귤')).count();
+    assert_eq!(learned(&phone), 2);
     memory.forget_words();
     phone.type_keys("ㅏ");
-    assert!(phone.suggestions().is_empty() && !memory.has_words());
+    assert!(learned(&phone) == 0 && !memory.has_words());
     assert_eq!(phone.keys.recent(), ["👍"]);
 }
 
@@ -1026,7 +1028,7 @@ fn a_capital_at_the_start_of_a_sentence_is_not_learned() {
     phone.latin().type_keys("hello. ");
     phone.keys.leave();
     phone.type_keys("hello. a he");
-    assert_eq!(phone.suggestions(), ["hello"]);
+    assert_eq!(phone.suggestions()[0], "hello");
 }
 
 #[test]
@@ -1059,7 +1061,8 @@ fn pasted_text_is_not_learned() {
         phone.keys.leave();
     }
     phone.latin().type_keys("hunt");
-    assert!(phone.suggestions().is_empty(), "{:?}", phone.suggestions());
+    assert!(phone.suggestions().iter().all(|word| !word.contains('2')), "{:?}", phone.suggestions());
+    assert!(!phone.keys.memory.has_words());
 }
 
 #[test]

@@ -1,10 +1,10 @@
-//! 이어 적을 낱말의 제안. 사용자의 사전과 이 기기에서 적은 글에서만 배운다.
+//! 이어 적을 낱말의 제안. 사용자의 사전과 이 기기에서 적은 글에서 배우고, 모자라면 앱에 든 낱말 목록에서 채운다.
 
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Text, hangul, sheet::split_word};
+use super::{Text, hangul, lexicon, sheet::split_word};
 use crate::dictionary::Entry;
 
 /// 한 번에 제안하는 낱말의 수.
@@ -31,14 +31,14 @@ const LONGEST: usize = 160;
 /// 낱말을 적으려고 누르는 글쇠. 영어의 대소문자를 구분하지 않는다.
 ///
 /// 한글을 글쇠로 바꾸면 "바"까지 적었을 때 "받아쓰기"도 찾을 수 있다. 한글의 글쇠는 최상위 비트를 켜서 영어와 구분한다.
-struct Strokes {
+pub(super) struct Strokes {
     bytes: [u8; LONGEST],
     len: usize,
 }
 
 impl Strokes {
     /// 너무 길면 `None`.
-    fn of(text: &str) -> Option<Self> {
+    pub(super) fn of(text: &str) -> Option<Self> {
         let mut strokes = Self { bytes: [0; LONGEST], len: 0 };
         let mut fits = true;
         for c in text.chars() {
@@ -63,7 +63,7 @@ impl Strokes {
         true
     }
 
-    fn get(&self) -> &[u8] {
+    pub(super) fn get(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
 }
@@ -92,6 +92,9 @@ pub struct Words {
     /// 한다.
     #[serde(skip)]
     here: Vec<u64>,
+    /// 앱에 든 낱말 목록에서 제안하지 않을 낱말. 사용자가 제안을 길게 눌러 지운 것이다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<String>,
     /// 해시에 섞는 값. 설치마다 다르다. 아직 정하지 않았으면 0이다.
     salt: u64,
 }
@@ -109,7 +112,7 @@ impl Words {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.once.is_empty()
+        self.list.is_empty() && self.once.is_empty() && self.hidden.is_empty()
     }
 
     /// 입력란을 떠났다. 같은 표기를 다음에 적으면 두 번째로 센다.
@@ -228,6 +231,11 @@ impl Words {
         let same = |other: &str| Strokes::of(other).is_some_and(|other| other.get() == strokes.get());
         self.list.retain(|known| known.strokes != strokes.get());
         self.list.iter_mut().for_each(|known| known.next.retain(|(next, _)| !same(next)));
+        // 앱에 든 목록은 바꿀 수 없으므로 지운 것을 따로 적어 둔다.
+        let listed = lexicon::starting(strokes.get()).next().map(|(listed, _)| listed).filter(|listed| same(listed));
+        if let Some(listed) = listed.filter(|listed| !self.hidden.iter().any(|hidden| hidden == listed)) {
+            self.hidden.push(listed.to_owned());
+        }
     }
 
     /// 받아쓴 글의 낱말을 모두 배운다.
@@ -252,9 +260,35 @@ impl Words {
     }
 
     /// `typed`로 시작하는 낱말. `typed`가 비었으면 `previous`에 이어 적던 낱말이다. 가장 알맞은 것이 처음이다.
+    ///
+    /// 사전의 낱말과 배운 낱말이 먼저고, 남는 자리를 앱에 든 목록에서 자주 쓰는 순서로 채운다.
     pub fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
-        out.clear();
-        let mut best: [(u32, &str); SHOWN] = [(0, ""); SHOWN];
+        let mut best = self.known(own, typed, previous);
+        self.fill(&mut best, typed);
+        write(&best, typed, out);
+    }
+
+    /// 앱에 든 목록에서 남는 자리를 채운다.
+    fn fill<'a>(&'a self, best: &mut Best<'a>, typed: &str) {
+        let Some(strokes) = Strokes::of(typed).filter(|strokes| strokes.len > 0) else { return };
+        let filled = best.iter().take_while(|(score, _)| *score > 0).count();
+        if filled == SHOWN {
+            return;
+        }
+        let same = |a: &str, b: &str| a == b || a.is_ascii() && a.eq_ignore_ascii_case(b);
+        let mut listed: Best = [(0, ""); SHOWN];
+        for (word, level) in lexicon::starting(strokes.get()) {
+            let shown = best[..filled].iter().any(|(_, known)| same(known, word));
+            if word != typed && !shown && !self.hidden.iter().any(|hidden| hidden == word) {
+                rank(&mut listed, u32::from(level) + 1, word);
+            }
+        }
+        best[filled..].copy_from_slice(&listed[..SHOWN - filled]);
+    }
+
+    /// 사전의 낱말과 배운 낱말 가운데 알맞은 것.
+    fn known<'a>(&'a self, own: &'a Own, typed: &str, previous: &str) -> Best<'a> {
+        let mut best: Best = [(0, ""); SHOWN];
         let previous = Strokes::of(previous).filter(|strokes| strokes.len > 0);
         let next = previous.and_then(|strokes| self.find(strokes.get()).ok()).map_or(&[][..], |i| &self.list[i].next);
         if typed.is_empty() {
@@ -277,21 +311,30 @@ impl Words {
                 }
             }
         }
-        let capital = typed.chars().next().is_some_and(char::is_uppercase);
-        out.extend(best.iter().filter(|(score, _)| *score > 0).filter_map(|(_, word)| {
-            let mut chars = word.chars();
-            match chars.next().filter(|first| capital && first.is_ascii_lowercase()) {
-                Some(first) => {
-                    let mut bytes = [0; Text::MAX];
-                    let word = word.as_bytes();
-                    bytes.get_mut(..word.len())?.copy_from_slice(word);
-                    bytes[0] = first.to_ascii_uppercase() as u8;
-                    Text::new(str::from_utf8(&bytes[..word.len()]).ok()?).filter(|word| **word != *typed)
-                }
-                None => Text::new(word),
-            }
-        }));
+        best
     }
+}
+
+/// 점수와 낱말. 점수가 높은 것이 앞이고, 빈 자리의 점수는 0이다.
+type Best<'a> = [(u32, &'a str); SHOWN];
+
+/// 제안할 낱말을 적던 글의 대문자에 맞춰 쓴다.
+fn write(best: &Best, typed: &str, out: &mut Vec<Text>) {
+    out.clear();
+    let capital = typed.chars().next().is_some_and(char::is_uppercase);
+    out.extend(best.iter().filter(|(score, _)| *score > 0).filter_map(|(_, word)| {
+        let mut chars = word.chars();
+        match chars.next().filter(|first| capital && first.is_ascii_lowercase()) {
+            Some(first) => {
+                let mut bytes = [0; Text::MAX];
+                let word = word.as_bytes();
+                bytes.get_mut(..word.len())?.copy_from_slice(word);
+                bytes[0] = first.to_ascii_uppercase() as u8;
+                Text::new(str::from_utf8(&bytes[..word.len()]).ok()?).filter(|word| **word != *typed)
+            }
+            None => Text::new(word),
+        }
+    }));
 }
 
 /// 정렬된 목록에서 `start`로 시작하는 것.
@@ -305,7 +348,7 @@ fn from<'a, 's, T>(
 }
 
 /// 점수가 높은 순서로 남긴다. 점수가 같으면 먼저 온 것이 앞이다.
-fn rank<'a>(best: &mut [(u32, &'a str); SHOWN], score: u32, word: &'a str) {
+fn rank<'a>(best: &mut Best<'a>, score: u32, word: &'a str) {
     let known = best.iter().position(|(_, other)| *other == word);
     if known.is_some_and(|i| best[i].0 >= score) {
         return;
@@ -383,10 +426,57 @@ pub fn last_words(before: &str) -> (&str, &str) {
 mod tests {
     use super::*;
 
+    /// 앱에 든 목록을 뺀 제안.
     fn suggested(words: &Words, own: &Own, typed: &str, previous: &str) -> Vec<String> {
         let mut out = Vec::new();
-        words.suggest(own, typed, previous, &mut out);
+        write(&words.known(own, typed, previous), typed, &mut out);
         out.iter().map(|text| text.to_string()).collect()
+    }
+
+    fn filled(words: &Words, typed: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        words.suggest(&Own::default(), typed, "", &mut out);
+        out.iter().map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_new_keyboard_suggests_common_words() {
+        let new = Words::default();
+        assert!(filled(&new, "안").contains(&"안녕하세요".to_owned()), "{:?}", filled(&new, "안"));
+        assert_eq!(filled(&new, "ㅇ").len(), SHOWN);
+        assert!(filled(&new, "감사").contains(&"감사합니다".to_owned()));
+        assert!(filled(&new, "Th").contains(&"The".to_owned()));
+        assert!(filled(&new, "mond").contains(&"Monday".to_owned()));
+        // 적은 것이 없으면 무엇을 적을지 짐작하지 않는다.
+        assert!(filled(&new, "").is_empty());
+        // 다 적은 낱말은 제안하지 않는다.
+        assert!(!filled(&new, "안녕하세요").contains(&"안녕하세요".to_owned()));
+    }
+
+    #[test]
+    fn learned_words_come_before_the_list() {
+        let words = read("안경집 The");
+        assert_eq!(filled(&words, "안")[0], "안경집");
+        // 배운 낱말과 대소문자만 다른 것을 거듭 제안하지 않는다.
+        let the = filled(&words, "th");
+        assert_eq!((the[0].as_str(), the.iter().filter(|word| word.eq_ignore_ascii_case("the")).count()), ("The", 1));
+    }
+
+    #[test]
+    fn a_listed_word_can_be_hidden() {
+        let mut words = Words::default();
+        words.forget("안녕하세요");
+        words.forget("Monday");
+        words.forget("Monday");
+        assert_eq!(words.hidden, ["안녕하세요", "Monday"]);
+        let mut words: Words = serde_json::from_str(&serde_json::to_string(&words).unwrap()).unwrap();
+        words.fit();
+        assert!(!words.is_empty());
+        assert!(!filled(&words, "안녕").contains(&"안녕하세요".to_owned()));
+        assert!(!filled(&words, "mond").contains(&"Monday".to_owned()));
+        // 다시 두 번 적으면 배운 낱말로 제안한다.
+        words.read("안녕하세요");
+        assert_eq!(filled(&words, "안녕")[0], "안녕하세요");
     }
 
     fn read(text: &str) -> Words {
@@ -425,7 +515,7 @@ mod tests {
         words.learn("안녕하세요", "", TYPED, true);
         assert_eq!(suggested(&words, &Own::default(), "안", ""), ["안녕하세요"]);
         words.forget("안녕하세요");
-        assert!(words.is_empty());
+        assert!(words.list.is_empty() && words.once.is_empty());
     }
 
     #[test]

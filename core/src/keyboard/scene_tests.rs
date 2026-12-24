@@ -353,6 +353,9 @@ fn copied_text_is_pasted_with_one_press() {
     assert!(!shown(&scene));
     let space = key(&mut scene, Code::Space);
     press(&mut scene, space, 100, 30);
+    // 제안을 누르려던 손가락이 닿지 않게 잠시 뒤에 나온다.
+    assert!(!shown(&scene));
+    scene.tick(1130);
     assert!(shown(&scene));
     // 듣는 동안에는 자리를 내어 준다.
     let mut scene = open(TEXT, true);
@@ -365,31 +368,29 @@ fn copied_text_is_pasted_with_one_press() {
 fn a_new_screenshot_comes_before_the_words() {
     let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
     let words = |scene: &Scene| scene.nodes(0).iter().any(|node| matches!(node.target, Target::Suggestion(_)));
-    let typing = |learned: bool| {
-        let memory = Shared::default();
-        if learned {
-            memory.learn("회의록 회의록");
-        }
-        let mut scene = Scene::new(memory);
-        scene.resize(SHAPE);
-        scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
-        let letter = key(&mut scene, Code::Char('ㅎ'));
+    // "ㅋㅋ"로 시작하는 낱말은 앱에 든 목록에도 없다.
+    let typing = |offers: bool| {
+        let mut scene = open(TEXT, false);
+        let letter = key(&mut scene, Code::Char(if offers { 'ㅎ' } else { 'ㅋ' }));
         press(&mut scene, letter, 0, 30);
-        assert_eq!((words(&scene), shown(&scene)), (learned, false));
+        if !offers {
+            press(&mut scene, letter, 500, 30);
+        }
+        assert_eq!((words(&scene), shown(&scene)), (offers, false));
         scene
     };
-    for learned in [false, true] {
+    for offers in [false, true] {
         // 낱말을 적다가 화면을 찍었다.
-        let mut scene = typing(learned);
+        let mut scene = typing(offers);
         scene.set_image(1, true, true);
         assert!(shown(&scene) && !words(&scene));
         // 다시 알려도 그대로다. 이어서 치면 제안에 자리를 내어 준다. 제안이 없으면 낱말을 적는 중이어도 있다.
         scene.set_image(1, true, true);
         assert!(shown(&scene));
-        let letter = key(&mut scene, Code::Char('ㅗ'));
-        press(&mut scene, letter, 100, 30);
+        let letter = key(&mut scene, Code::Char(if offers { 'ㅗ' } else { 'ㅋ' }));
+        press(&mut scene, letter, 1000, 30);
         scene.set_image(1, true, true);
-        assert_eq!((words(&scene), shown(&scene)), (learned, !learned));
+        assert_eq!((words(&scene), shown(&scene)), (offers, !offers));
         // 또 찍으면 다시 먼저 보인다. 붙여넣으면 끝난다.
         scene.set_image(2, true, true);
         assert!(shown(&scene) && !words(&scene));
@@ -397,9 +398,9 @@ fn a_new_screenshot_comes_before_the_words() {
         scene.set_image(2, true, false);
         assert!(!shown(&scene));
         // 오래된 그림은 먼저 보이지 않는다.
-        let mut scene = typing(learned);
+        let mut scene = typing(offers);
         scene.set_image(3, false, false);
-        assert_eq!((words(&scene), shown(&scene)), (learned, !learned));
+        assert_eq!((words(&scene), shown(&scene)), (offers, !offers));
     }
 }
 
@@ -691,7 +692,9 @@ fn a_screen_reader_hears_about_new_names_only() {
     let mut scene = open(TEXT, false);
     assert!(scene.take_renamed());
     let letter = key(&mut scene, Code::Char('ㅋ'));
+    // "ㅋㅋ"부터는 제안이 없어 이름이 바뀌지 않는다.
     press(&mut scene, letter, 0, 30);
+    press(&mut scene, letter, 500, 30);
     let _ = scene.take_renamed();
     press(&mut scene, letter, 1000, 30);
     assert!(!scene.take_renamed());

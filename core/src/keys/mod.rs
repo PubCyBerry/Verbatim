@@ -18,6 +18,7 @@ mod first;
 mod gesture;
 mod hangul;
 mod layout;
+pub mod lexicon;
 mod memory;
 mod sheet;
 mod words;

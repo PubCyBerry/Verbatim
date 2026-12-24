@@ -1,0 +1,112 @@
+//! 처음부터 제안하는 한국어와 영어의 낱말 목록. 출처는 README의 "라이선스와 출처"에 있다.
+//!
+//! 목록은 `core/examples/lexicon/`가 만든다. 한 줄은 낱말과 두 자리 수이고, 수는 자주 쓰는 정도다. 줄은 글쇠의 순서로 정렬되어
+//! 있어, 메모리에 풀어 두지 않고 글에서 바로 이분 탐색한다.
+
+use super::words::Strokes;
+
+const KOREAN: &str = include_str!("lexicon/ko.txt");
+const ENGLISH: &str = include_str!("lexicon/en.txt");
+
+/// 앱에 보여 주는 출처와 라이선스.
+pub const CREDIT: &str = "자판의 낱말 목록은 국립국어원 \"현대 국어 사용 빈도 조사\"(2002, 공공누리 제1유형)와 AOSP LatinIME의 영어 \
+    낱말 목록(Copyright 2008 The Android Open Source Project, Apache License 2.0)을 고쳐 만들었습니다";
+
+/// Apache License 2.0의 전문. APK에도 파일로 들어 있다.
+const LICENSE: &str = include_str!("lexicon/LICENSE-APACHE");
+
+/// 줄의 끝에 있는 수의 자릿수.
+const DIGITS: usize = 2;
+
+/// Apache License 2.0의 전문을 나눈 문단. 화면의 폭에 맞춰 줄을 나눌 수 있게 원래의 줄바꿈을 없앤다.
+pub fn license() -> impl Iterator<Item = String> {
+    let paragraphs = LICENSE.split("\n\n").map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "));
+    paragraphs.filter(|paragraph| !paragraph.is_empty())
+}
+
+/// 목록의 낱말과 자주 쓰는 정도(0~99). 글쇠의 순서로 나온다.
+///
+/// 정도 `n`은 한국어에서 20*log10(빈도)다. 영어는 AOSP의 값을 같은 범위로 옮긴 것이고, 두 언어의 값은 서로 견줄 수 없다.
+pub fn words(korean: bool) -> impl Iterator<Item = (&'static str, u8)> {
+    lines(if korean { KOREAN } else { ENGLISH })
+}
+
+/// 낱말을 적는 글쇠. 목록을 정렬하는 기준이다. 너무 길면 `None`.
+pub fn strokes(word: &str) -> Option<Vec<u8>> {
+    Strokes::of(word).map(|strokes| strokes.get().to_vec())
+}
+
+/// 글쇠가 `start`로 시작하는 낱말.
+pub(super) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)> + use<> {
+    // 한글의 글쇠는 최상위 비트가 켜져 있다.
+    let list = if start.first().is_some_and(|byte| byte & 0x80 != 0) { KOREAN } else { ENGLISH };
+    let from = partition(list, |strokes| strokes < start);
+    let to = from + partition(&list[from..], |strokes| strokes.starts_with(start));
+    lines(&list[from..to])
+}
+
+/// `before`가 참인 줄이 끝나는 자리. 참인 줄은 모두 거짓인 줄보다 앞에 있어야 한다.
+fn partition(list: &str, before: impl Fn(&[u8]) -> bool) -> usize {
+    let bytes = list.as_bytes();
+    let (mut low, mut high) = (0, bytes.len());
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        let start = bytes[low..middle].iter().rposition(|&byte| byte == b'\n').map_or(low, |at| low + at + 1);
+        let end = bytes[middle..].iter().position(|&byte| byte == b'\n').map_or(high, |at| middle + at);
+        let word = split(&list[start..end]).and_then(|(word, _)| Strokes::of(word));
+        if word.is_some_and(|word| before(word.get())) {
+            low = (end + 1).min(high);
+        } else {
+            high = start;
+        }
+    }
+    low
+}
+
+fn lines(list: &str) -> impl Iterator<Item = (&str, u8)> {
+    list.lines().filter_map(split)
+}
+
+fn split(line: &str) -> Option<(&str, u8)> {
+    let (word, level) = line.split_at_checked(line.len().checked_sub(DIGITS)?)?;
+    Some((word, level.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::Text;
+
+    #[test]
+    fn the_lists_are_sorted_by_strokes() {
+        for (korean, least) in [(true, 8_000), (false, 10_000)] {
+            let list: Vec<_> = words(korean).collect();
+            assert!(list.len() > least, "{}", list.len());
+            assert!(list.is_sorted_by(|a, b| strokes(a.0) < strokes(b.0)));
+            assert!(list.iter().all(|(word, _)| Text::new(word).is_some()));
+            assert!(list.iter().all(|(word, _)| (strokes(word).unwrap()[0] & 0x80 != 0) == korean));
+        }
+        // 못 읽는 줄이 없다.
+        assert_eq!(words(true).count(), KOREAN.lines().count());
+        assert_eq!(words(false).count(), ENGLISH.lines().count());
+    }
+
+    #[test]
+    fn the_license_is_whole() {
+        let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words(&license().collect::<Vec<_>>().join(" ")), words(LICENSE));
+        assert!(license().count() > 30);
+        assert!(license().all(|paragraph| !paragraph.contains('\n')));
+    }
+
+    #[test]
+    fn a_search_finds_what_a_full_scan_finds() {
+        let starts = "ㄱ 안 안녕 안녕하세요 받아ㅆ ㅎ 힣 ㅃ a th the zz i' q wo 뷁";
+        for start in starts.split(' ') {
+            let start = Strokes::of(start).unwrap();
+            let korean = start.get()[0] & 0x80 != 0;
+            let all = words(korean).filter(|(word, _)| Strokes::of(word).unwrap().get().starts_with(start.get()));
+            assert!(starting(start.get()).eq(all), "{:?}", start.get());
+        }
+    }
+}

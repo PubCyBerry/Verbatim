@@ -81,6 +81,8 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 띄어쓰기 키 왼쪽의 쉼표 키 누르기 | 쉼표를 적음. 이메일 입력란에서는 같은 자리에 `@`, 주소 입력란에서는 `/`가 있음 |
 | 마침표 키를 길게 누르기 | 물음표, 느낌표 같은 문장 부호 고르기. 이메일과 주소 입력란에서는 `.com` 같은 주소의 끝을 고름 |
 | 위쪽 줄의 이모지 버튼 누르기 | 이모지 판을 열고, 다시 누르면 앞의 판으로 돌아감. 비밀번호와 숫자 입력란에는 없음 |
+| 낱말의 제안 누르기 | 적던 낱말을 제안한 낱말로 바꿈. 사전의 낱말과 배운 낱말이 먼저 나오고, 남는 자리는 앱에 든 한국어와 영어의 [낱말 목록](#라이선스와-출처)에서 자주 쓰는 순서로 채움. 누르지 않으면 적은 글을 바꾸지 않음 |
+| 낱말의 제안을 길게 누르기 | 그 낱말을 잊고 더 제안하지 않음. 앱에 든 목록의 낱말도 해당하고, 다시 적어 배우면 나옴 |
 | 글자 키를 길게 누르기 | 기호, 숫자, 된소리 고르기. 키에 작게 적힌 것이 먼저이고, 기호는 기호 판의 같은 자리에 있는 것과 같음. 숫자 줄을 켠 한글 쿼티의 `ㅂㅈㄷㄱㅅㅐㅔ`에서는 `ㅃㅉㄸㄲㅆㅒㅖ`가 먼저임 |
 | 기호 판("!#1")과 둘째 기호 판("1/2") 열기 | 글자 판과 줄의 수, 높이, 아랫줄의 자리가 같음. 한/영 키를 누르면 판은 그대로이고 `₩`와 `$`의 자리가 바뀜. 주소를 적는 칸에는 `.com` 키가 있음 |
 | 천지인에서 같은 자음 키를 1초 안에 다시 누르기 | 다음 자음으로 바뀜(ㄱ, ㅋ, ㄲ) |
@@ -230,7 +232,7 @@ Whisper와 Qwen3-ASR은 전사할 때 참고할 단어를 받을 수 있어서 �
 | 저장하는 것 | 글, 다듬기 전의 글, 단어 타임스탬프, 화자, 측정값, 음성 키보드의 자판이 제안할 배운 낱말(`learned.json`). 음성은 저장하지 않음 |
 | 두는 기간 | 계속, 30일, 7일, 24시간, 남기지 않음 가운데 선택. 기본값은 계속. 기간이 지나 기록을 지워도 배운 낱말은 남음 |
 | 지우기 | 지운 직후의 알림에서 되돌릴 수 있음. "모두 지우기"는 사용량과 배운 낱말까지 지우고 되돌릴 수 없음 |
-| 배운 낱말 | 받아쓴 글을 기록으로 저장할 때 그 글의 낱말을 배움. 자판으로 적은 낱말은 두 번째로 적을 때부터 글자로 저장하고, 처음에는 알아볼 수 없는 해시만 남김. 버린 글과 기록하지 않는 입력란의 글에서는 배우지 않음. 기록 하나를 지워도 남고, 설정의 "배운 낱말 지우기"로 따로 지움. 두는 기간을 "남기지 않음"으로 바꾸면 배운 낱말을 지우고 더 배우지 않음 |
+| 배운 낱말 | 받아쓴 글을 기록으로 저장할 때 그 글의 낱말을 배움. 자판으로 적은 낱말은 두 번째로 적을 때부터 글자로 저장하고, 처음에는 알아볼 수 없는 해시만 남김. 버린 글과 기록하지 않는 입력란의 글에서는 배우지 않음. 기록 하나를 지워도 남고, 설정의 "배운 낱말 지우기"로 따로 지움. 앱에 든 낱말 목록에서 사용자가 제안하지 않게 한 낱말도 함께 저장하고 함께 지움. 두는 기간을 "남기지 않음"으로 바꾸면 배운 낱말을 지우고 더 배우지 않음 |
 | 홈의 사용량 | 받아쓴 시간과 글자 수. 기록을 하나씩 지우거나 남기지 않아도 숫자는 남음 |
 
 ## 단어 타임스탬프
@@ -760,7 +762,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 | 경로 | 내용 |
 |---|---|
-| `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), NPU 결과 검증의 기준, 파일 받기 |
+| `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 글 다듬기와 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), 자판의 낱말 목록(`keys/lexicon/`, 만드는 도구는 `examples/lexicon/`), NPU 결과 검증의 기준, 파일 받기 |
 | `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), transcribe.cpp 호출(`cpp/`), 샘플 음성(`assets/`) |
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 화자 구분(`diar/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글 다듬기 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
 | `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
@@ -796,4 +798,6 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
 | QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |
 | Whisper large-v3-turbo의 NPU용 encoder | 원본 가중치 MIT, 변환본은 Qualcomm AI Hub Models의 배포 조건 | Qualcomm AI Hub Models `whisper_large_v3_turbo` release v0.70.0 |
+| 자판의 한국어 낱말 목록 (APK에 포함) | 공공누리 제1유형(출처 표시) | 국립국어원 ["현대 국어 사용 빈도 조사"](https://korean.go.kr/front/etcData/etcDataView.do?etc_seq=60)(2002)의 낱말과 빈도를 고르고, 직접 적은 낱말을 더함 |
+| 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`와 APK의 `assets/licenses/Apache-2.0.txt`에 있고, 앱의 "고급" 화면에서 열림 |
 | 앱 아이콘과 알림 아이콘 | Apache-2.0 | Material Icons |
