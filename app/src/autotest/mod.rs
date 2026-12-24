@@ -29,6 +29,9 @@ use crate::{audio::Playback, controller::Controller, platform};
 /// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
 const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
 
+/// 받아쓰거나 고른 글이 이만큼 기다려도 없으면 커서 앞의 글을 고친다.
+const FIX_NEARBY: Duration = Duration::from_secs(10);
+
 /// 음성 키보드에 샘플을 넣고 듣기 시작할 때까지 기다리는 시간.
 const KEYBOARD_START: Duration = Duration::from_secs(5);
 
@@ -151,7 +154,7 @@ fn fix(controller: &'static Controller, pcm: &[f32], run: &Dictation, orders: &s
         let mut playback = Some(Playback::new(pcm.to_vec(), run.realtime));
         let answer = answers.next();
         let started = Instant::now();
-        while !platform::fix_on_keyboard(&mut playback, order, answer) {
+        while !platform::fix_on_keyboard(&mut playback, order, answer, started.elapsed() > FIX_NEARBY) {
             if started.elapsed() > KEYBOARD_WAIT {
                 return Err("there was no text to fix".to_owned());
             }

@@ -32,6 +32,8 @@ pub enum Miss {
     Repeated(usize),
     /// 듣는 사이에 입력란의 글이 바뀌었다.
     Moved,
+    /// 고른 글도, 커서의 앞에 적힌 글도 없다.
+    Empty,
     /// 앱이 글을 알려 주지 않았거나, 글이 아닌 것이 섞여 있다.
     Unreadable,
     /// 입력란이 새 글을 받지 않아 원래의 글로 되돌렸다.
@@ -70,6 +72,7 @@ impl Miss {
             Self::Repeated(2) => "두 곳에 있어 바꾸지 않았습니다".to_owned(),
             Self::Repeated(count) => format!("{count}곳에 있어 바꾸지 않았습니다"),
             Self::Moved => "글이 바뀌어 그대로 두었습니다".to_owned(),
+            Self::Empty => "고칠 글이 없습니다".to_owned(),
             Self::Unreadable => "이 글은 고칠 수 없습니다".to_owned(),
             Self::Refused => "입력란이 새 글을 받지 않아 그대로 두었습니다".to_owned(),
             Self::Unanswered => "앱이 답하지 않습니다. 다시 눌러 주세요".to_owned(),
@@ -211,6 +214,36 @@ impl Fixing {
             return Err(Miss::Unreadable);
         }
         Self::new(Place::Selected, target, before)
+    }
+
+    /// [`Self::nearby`]에 넘길 글의 길이(UTF-16).
+    pub const NEAR: usize = rewrite::LONGEST * 2;
+
+    /// 고른 글도 받아쓴 글도 없을 때 고칠 글. 커서가 있는 줄의 처음부터 커서까지다.
+    ///
+    /// 언어 모델에 맡길 수 있는 길이보다 길면 문장의 처음부터 가져온다. 문장 하나가 그보다 길면 낱말의 처음부터다.
+    pub fn nearby(before: &str) -> Option<&str> {
+        // 그림이 있는 자리를 글로 바꾸면 그림이 없어진다. 맨 앞에는 반쪽만 읽은 이모지가 있을 수 있다.
+        let line = before.rsplit(['\n', OBJECT]).next()?.trim_start_matches('\u{fffd}').trim_start();
+        if line.trim().is_empty() {
+            return None;
+        }
+        let Some(extra) = line.chars().count().checked_sub(rewrite::LONGEST).filter(|extra| *extra > 0) else {
+            return Some(line);
+        };
+        let from = line.char_indices().nth(extra).map_or(0, |(at, _)| at);
+        let mut word = None;
+        let mut last = ' ';
+        for (at, c) in line.char_indices() {
+            if last.is_whitespace() && !c.is_whitespace() && at >= from {
+                if line[..at].trim_end().ends_with(['.', '?', '!', '…', '。', '？', '！']) {
+                    return Some(&line[at..]);
+                }
+                word.get_or_insert(at);
+            }
+            last = c;
+        }
+        Some(&line[word.unwrap_or(from)..])
     }
 
     fn new(place: Place, target: &str, before: &str) -> Result<Self, Miss> {
@@ -460,6 +493,36 @@ mod tests {
         assert!(fixing.stands("목요일 휴가, 목요일") && !fixing.stands("목요일") && !fixing.stands("목요일 휴가, "));
         // 그 사이에 글이 바뀌었으면 듣지 않는다.
         assert_eq!(Fixing::behind("목요일에 봐요.", "네. 목요일에").unwrap_err(), Miss::Moved);
+    }
+
+    #[test]
+    fn the_line_before_the_cursor_is_fixed_when_nothing_else_is() {
+        for (before, wanted) in [
+            ("내일 봐요", Some("내일 봐요")),
+            ("네.\n  내일 봐요. ", Some("내일 봐요. ")),
+            ("사진\u{fffc} 어때요?", Some("어때요?")),
+            ("naver.co", Some("naver.co")),
+            ("\u{fffd}내일", Some("내일")),
+            ("", None),
+            ("네.\n", None),
+            ("  ", None),
+            ("사진\u{fffc}", None),
+        ] {
+            assert_eq!(Fixing::nearby(before), wanted, "{before:?}");
+            if let Some(target) = wanted {
+                assert!(Fixing::behind(target, before).is_ok());
+            }
+        }
+        // 길면 문장의 처음부터, 문장이 길면 낱말의 처음부터, 띄어쓰기도 없으면 글자 수만큼 가져온다.
+        let sentence = format!("{}요. ", "가나 ".repeat(40));
+        let long = sentence.repeat(6);
+        let near = Fixing::nearby(&long).unwrap();
+        assert!(near.chars().count() <= rewrite::LONGEST && near.starts_with("가나 "));
+        assert_eq!(near, sentence.repeat(4));
+        let near = Fixing::nearby(&"가나 ".repeat(300)).map(str::to_owned).unwrap();
+        assert!(near.starts_with("가나 ") && near.chars().count() <= rewrite::LONGEST);
+        assert_eq!(Fixing::nearby(&"가".repeat(900)).unwrap().chars().count(), rewrite::LONGEST);
+        assert_eq!(Miss::Empty.text(), "고칠 글이 없습니다");
     }
 
     #[test]

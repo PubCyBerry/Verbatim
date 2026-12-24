@@ -576,7 +576,9 @@ impl Keys {
         let Some(&word) = self.suggestions.get(index) else { return &self.sheet.out };
         self.flush();
         let (previous, typed) = words::last_words(self.sheet.before());
-        self.memory.lock().learn_word(&word, previous, false);
+        if self.editor.learns {
+            self.memory.lock().learn_word(&word, previous, false);
+        }
         let length = typed.len();
         match word.strip_prefix(typed) {
             Some(rest) => self.sheet.swap(rest),
@@ -707,7 +709,7 @@ impl Keys {
             _ => None,
         };
         self.type_key(touch.key.code, chosen, now);
-        if chosen.is_none() && self.editor.suggest {
+        if chosen.is_none() && self.editor.learns {
             self.sample = touch.sample;
         }
     }
@@ -812,7 +814,7 @@ impl Keys {
             return;
         }
         let Editor { field, kind, raw, .. } = self.editor;
-        let sentence = kind == Kind::Text && !field.secret && !field.phrase && !raw;
+        let sentence = kind == Kind::Text && !field.phrase && !raw;
         let double = just.spaced.is_some_and(|at| now.saturating_sub(at) <= DOUBLE_SPACE);
         let after_word = |before: &str| {
             let word = before.strip_suffix(' ').and_then(|word| word.chars().next_back());
@@ -848,7 +850,7 @@ impl Keys {
     /// 조합 중인 글을 확정하고, 다 적은 낱말을 배운다.
     fn end_word(&mut self) {
         self.sheet.finish();
-        if !std::mem::take(&mut self.fresh) || !self.editor.suggest {
+        if !std::mem::take(&mut self.fresh) || !self.editor.learns {
             return;
         }
         let before = self.sheet.before();

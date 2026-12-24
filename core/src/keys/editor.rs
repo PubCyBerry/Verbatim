@@ -41,8 +41,10 @@ pub struct Editor {
     pub field: Field,
     pub kind: Kind,
     pub caps: Caps,
-    /// 낱말을 제안하고 배워도 되는지 여부.
+    /// 낱말을 제안해도 되는지 여부.
     pub suggest: bool,
+    /// 적은 낱말과 누른 자리를 배워도 되는지 여부.
+    pub learns: bool,
     /// 엔터가 줄바꿈이 아니라 보내기나 찾기인지 여부.
     pub submits: bool,
     /// 글을 읽을 수 없고 키 입력만 받는 곳인지 여부. 터미널이 여기에 든다.
@@ -100,11 +102,13 @@ impl Editor {
             Kind::Text if has(CAP_SENTENCES) => Caps::Sentences,
             _ => Caps::Never,
         };
+        let suggest = class == TEXT && kind == Kind::Text && !has(NO_SUGGESTIONS);
         Self {
             field,
             kind,
             caps,
-            suggest: class == TEXT && kind == Kind::Text && !field.secret && !has(NO_SUGGESTIONS),
+            suggest,
+            learns: suggest && !field.secret,
             submits: ime_options & NO_ENTER_ACTION == 0 && (GO..=PREVIOUS).contains(&(ime_options & ACTION)),
             raw: class == 0,
             latin: ime_options & FORCE_ASCII != 0 || matches!(kind, Kind::Url | Kind::Email | Kind::Password),
@@ -154,9 +158,12 @@ mod tests {
         let suggest = |input_type, ime_options| Editor::from_editor(input_type, ime_options).suggest;
         assert!(suggest(0x1, 0));
         assert!(suggest(0x1, 3));
-        for (input_type, ime_options) in [(0x81, 0), (0x12, 0), (0x8_0001, 0), (0x1, 0x0100_0000), (0x11, 0), (0, 0)] {
+        for (input_type, ime_options) in [(0x81, 0), (0x12, 0), (0x8_0001, 0), (0x11, 0), (0, 0)] {
             assert!(!suggest(input_type, ime_options), "{input_type:#x} {ime_options:#x}");
         }
+        // 기록하지 말라는 칸에서는 제안하되 배우지 않는다.
+        let editor = |ime_options| Editor::from_editor(0x1, ime_options);
+        assert!(editor(0).learns && editor(0x0100_0000).suggest && !editor(0x0100_0000).learns);
     }
 
     #[test]

@@ -663,6 +663,27 @@ fn typed_words_are_learned_except_in_secret() {
 }
 
 #[test]
+fn a_field_that_must_not_be_recorded_works_the_same_but_teaches_nothing() {
+    const UNRECORDED: i32 = 0x0100_0000;
+    let phone = Phone::open(PLAIN, 0, "");
+    phone.keys.memory.learn("회의록 회의록 hello hello");
+    let mut phone = Phone::with(phone.keys, PLAIN, UNRECORDED, "");
+    phone.keys.memory.take_changed();
+    phone.type_keys("ㅎㅗㅣ");
+    assert_eq!(phone.suggestions(), ["회의록"]);
+    phone.run(|keys| keys.pick(0));
+    // 0.6초 안에 두 번 누른다.
+    phone.press(Code::Space);
+    phone.now -= 700;
+    phone.press(Code::Space);
+    assert_eq!(phone.text(), "회의록. ");
+    phone.type_keys("ㅂㅣㅁㅣㄹ ㅂㅣㅁㅣㄹ ");
+    phone.run(|keys| keys.emoji("👍"));
+    phone.keys.leave();
+    assert!(phone.keys.memory.take_changed().is_none());
+}
+
+#[test]
 fn nothing_is_learned_from_text_while_paused() {
     let memory = Shared::default();
     memory.pause(true);

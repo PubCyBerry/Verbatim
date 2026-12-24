@@ -65,7 +65,7 @@ impl Rules {
     pub fn for_field(self, field: Field) -> Self {
         match field {
             // 비밀번호는 되풀이와 간투어처럼 보이는 말도 그대로 적어야 한다.
-            Field { secret: true, phrase: true, .. } => Self::NONE,
+            Field { password: true, .. } => Self::NONE,
             Field { phrase, lines, .. } => Self { layout: self.layout && lines && !phrase, ..self },
         }
     }
@@ -142,7 +142,12 @@ mod tests {
         assert_eq!(typed(field), "Hi Anna,\n\nMy number is 5.\n\nThanks,\nJack");
         assert_eq!(typed(Field { phrase: true, ..field }), "Hi Anna, my number is 5. Thanks, Jack.");
         assert_eq!(typed(Field::default()), "Hi Anna, my number is 5. Thanks, Jack.");
-        assert_eq!(typed(Field { secret: true, phrase: true, ..field }), letter);
+        assert_eq!(typed(Field { secret: true, password: true, phrase: true, ..field }), letter);
+        // 기록하지 말라는 칸은 남기지 않을 뿐이고 다듬는 것은 같다.
+        for phrase in [false, true] {
+            let field = Field { phrase, ..field };
+            assert_eq!(typed(Field { secret: true, ..field }), typed(field));
+        }
     }
 
     #[test]

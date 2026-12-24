@@ -2,6 +2,7 @@
 
 pub mod asking;
 pub mod card;
+pub mod completion;
 mod draw;
 pub mod fixing;
 pub mod moving;
@@ -75,6 +76,8 @@ impl Face {
 pub struct Field {
     /// 글을 남기면 안 되는 입력란인지 여부. 비밀번호를 적거나 앱이 기록하지 말라고 한 곳이다.
     pub secret: bool,
+    /// 비밀번호를 적는 곳인지 여부. 이때는 `secret`이기도 하다.
+    pub password: bool,
     /// 검색어나 주소처럼 문장이 아닌 글을 적는 곳인지 여부.
     pub phrase: bool,
     /// 여러 줄을 적을 수 있는지 여부.
@@ -141,6 +144,7 @@ impl Field {
         };
         Self {
             secret: password || ime_options & NO_LEARNING != 0,
+            password,
             phrase: password || short,
             lines,
             style,
@@ -798,7 +802,8 @@ mod tests {
 
     use SegmentState::{Done, Empty, Listening, Queued};
 
-    const SENTENCE: Field = Field { secret: false, phrase: false, lines: true, style: Style::Prose, chat: false };
+    const SENTENCE: Field =
+        Field { secret: false, password: false, phrase: false, lines: true, style: Style::Prose, chat: false };
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {
@@ -1630,6 +1635,10 @@ mod tests {
         assert_eq!(field(0x81, 0x6), (true, true));
         assert_eq!(field(0x12, 0x6), (true, true));
         assert_eq!(field(0x1, 0x0100_0006), (true, false));
+        // 기록하지 말라는 칸은 비밀번호를 적는 칸이 아니므로 말로 고칠 수 있다.
+        let password = |input_type, ime_options| Field::from_editor(input_type, ime_options).password;
+        assert!([0x81, 0x91, 0xe1, 0x12].into_iter().all(|input_type| password(input_type, 0x6)));
+        assert!(!password(0x1, 0x0100_0006) && !password(0x11, 0x0100_0002) && !password(0x2, 0x6));
     }
 
     #[test]
