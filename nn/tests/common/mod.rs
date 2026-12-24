@@ -36,7 +36,12 @@ impl Case {
         let mut cases: Vec<_> = dirs
             .filter_map(|entry| {
                 let dir = entry.ok()?.path();
+                // 다른 시험의 기준값이 든 폴더에는 이 파일이 없다.
                 let text = fs::read_to_string(dir.join("case.txt")).ok()?;
+                if !dir.join("result.txt").exists() {
+                    println!("skipped {}: no result.txt", dir.display());
+                    return None;
+                }
                 let mut fields = text.split_whitespace();
                 let model = models.join(fields.next()?);
                 let language = fields.next()?.to_owned();
@@ -44,7 +49,7 @@ impl Case {
                 let wav = fields.next().map(|path| root.join(path));
                 let mut ms = || fields.next()?.parse::<usize>().ok();
                 let range = ms().zip(ms());
-                dir.join("result.txt").exists().then_some(Self { dir, model, language, style, wav, range })
+                Some(Self { dir, model, language, style, wav, range })
             })
             .collect();
         cases.sort_by(|a, b| (&a.model, &a.dir).cmp(&(&b.model, &b.dir)));
@@ -96,7 +101,11 @@ impl Case {
 }
 
 /// 프레임마다 구한 상대 오차의 중앙값. 말이 없는 프레임은 정규화 때문에 값이 불안정해서 평균을 쓰지 않는다.
+///
+/// 기준값의 끝에는 빈 프레임이 하나 더 있을 수 있다. 그 밖에 길이가 다르면 비교하지 않은 프레임이 있는 것이므로 실패한다.
 pub fn relative_error(own: &[f32], reference: &[f32], width: usize) -> f64 {
+    let extra = reference.len().checked_sub(own.len());
+    assert!(extra == Some(0) || extra == Some(width), "{} values, {} in the reference", own.len(), reference.len());
     let square = |value: f32| f64::from(value) * f64::from(value);
     let mut errors: Vec<f64> = own
         .chunks_exact(width)

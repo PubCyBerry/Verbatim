@@ -50,7 +50,15 @@ impl Case {
             let language = (*language != "auto").then(|| (*language).to_owned());
             Some(Self { dir, model, language, wav: root.join(wav), range, vocabulary })
         };
-        let mut cases: Vec<_> = dirs.filter_map(|entry| read(entry.ok()?.path())).collect();
+        let read = |dir: PathBuf| {
+            let name = dir.display().to_string();
+            read(dir).or_else(|| {
+                println!("skipped {name}: no usable case.txt");
+                None
+            })
+        };
+        let mut cases: Vec<_> =
+            dirs.map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()).filter_map(read).collect();
         assert!(!cases.is_empty(), "no reference values");
         cases.sort_by(|a, b| a.dir.cmp(&b.dir));
         cases
@@ -118,7 +126,11 @@ fn the_encoder_and_the_decoder_give_the_same_values() {
         let t = &config.tokens;
         // 언어를 찾게 한 기준값은 고른 언어를 이름에서 읽는다. 침묵에는 정해진 언어가 없다.
         let detected = case.name().ends_with("auto").then(|| &case.name()[..2]);
-        let Some(language) = case.language.as_deref().or(detected) else { continue };
+        let Some(language) = case.language.as_deref().or(detected) else {
+            println!("{}: relative errors: encoder {encoder_error:.4}, decoder skipped: no language", case.name());
+            assert!(encoder_error < 0.15, "{}", case.name());
+            continue;
+        };
         let language = config.language(language).unwrap();
         prompt.extend([t.start, language, t.transcribe, t.no_timestamps]);
         let logits = case.floats("dec.logits_raw");
