@@ -381,7 +381,7 @@ fn a_long_press_opens_choices() {
     phone.down(0, Code::Char('n'));
     phone.wait(HOLD);
     let popup = phone.keys.popup().unwrap();
-    let x = popup.first.center().0 + popup.step;
+    let (x, now) = (popup.first.center().0 + popup.step, phone.now);
     phone.run(|keys| keys.up(0, x, 0.0, now));
     assert_eq!(phone.text(), "1빠Ñ");
 }
@@ -504,6 +504,20 @@ fn quick_typing_is_never_a_long_press() {
     phone.wait(HOLD - 1);
     phone.up(0, Code::Char('ㅂ'));
     assert_eq!(phone.text(), "ㅂ");
+}
+
+#[test]
+fn a_release_told_late_is_still_a_tap() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    let ((x, y), start) = (phone.point(Code::Char('ㅁ')), phone.now);
+    for (held, expected) in [(HOLD - 1, "ㅁ"), (HOLD, "ㅁ!")] {
+        phone.run(|keys| keys.down(0, x, y, start));
+        // 앱이 바빠 목록을 열고 나서야 손을 뗀 것을 안다. 뗀 시각은 시스템이 알려 준다.
+        phone.run(|keys| keys.tick(start + HOLD + 80));
+        assert!(phone.keys.popup().is_some());
+        phone.run(|keys| keys.up(0, x, y, start + held));
+        assert_eq!((phone.text().as_str(), phone.keys.popup()), (expected, None));
+    }
 }
 
 #[test]
