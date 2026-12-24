@@ -1,0 +1,264 @@
+//! 정리한 답에서 말한 사실이 바뀌거나 사라지거나 새로 생겼는지 본다. 그 밖의 고침은 모두 받아들인다.
+//!
+//! 두 글을 어간의 줄로 바꿔 차례대로 맞춘다. 말한 글에만 있는 것은 군말, 되풀이, 늘어놓는 말일 때만, 답에만 있는 것은 내용이 없는
+//! 말일 때만 괜찮다. 맞춘 자리마다 부정, 때, 부탁, 조건, 조사의 구실이 그대로인지 본다.
+//!
+//! 마음을 바꾼 말은 마지막에 정한 것만 남긴 줄을 규칙으로 먼저 만들고([`turns`]), 답이 그 가운데 하나와 맞는지 본다. 모델이 고른 것을 믿지
+//! 않으므로, 잊은 일을 더한 말을 지운 답은 받아들이지 않는다.
+//!
+//! 한 줄이나 한 문장만 걸렸으면 답을 버리지 않고 그것만 말한 글로 되돌린다([`restore`]).
+
+mod align;
+mod restore;
+mod spare;
+pub(super) mod stem;
+mod tok;
+mod turn;
+
+use super::{Fault, marks::same_signs, scope};
+use align::{judge, view};
+use tok::{Tok, read};
+use turn::{keeps_both, turns};
+
+/// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
+///
+/// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
+pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
+    let (said, answer) = (said.trim(), answer.trim());
+    if answer.is_empty() {
+        return Err(Fault::Empty);
+    }
+    if super::is_long(said) || super::is_long(answer) {
+        return Err(Fault::TooLong);
+    }
+    if said == answer {
+        return Ok(answer.to_owned());
+    }
+    if !lines && answer.lines().count() > said.lines().count() {
+        return Err(Fault::Layout);
+    }
+    // 일본어는 낱말을 띄어 쓰지 않아 이 방법으로 견줄 수 없다.
+    if said.contains(|c| ('ぁ'..='ヿ').contains(&c)) {
+        return super::check(said, answer).map(|()| answer.to_owned());
+    }
+    // 번호는 1부터 차례대로여야 한다.
+    let numbers = answer.lines().filter_map(|line| line.split_once(". ")?.0.trim().parse::<usize>().ok());
+    let numbers: Vec<usize> = numbers.collect();
+    let follows = |at: usize| numbers[at] == 1 || at > 0 && numbers[at] == numbers[at - 1] + 1;
+    let ordered = (0..numbers.len()).all(follows);
+    let marked = answer.lines().any(|line| line.trim_start().starts_with(['#', '>', '*', '|', '`']));
+    if marked || !ordered {
+        return Err(Fault::Layout);
+    }
+    let bare = |text: &str| {
+        text.lines()
+            .map(|line| tok::item(line).unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(": ", " ")
+            // 덧붙인 말을 괄호로 묶을 수 있다.
+            .replace(['(', ')'], "")
+            .trim_end_matches(':')
+            .to_owned()
+    };
+    if !same_signs(&bare(said), &bare(answer)) {
+        return Err(Fault::Symbol);
+    }
+    let (old, new) = (read(said), read(answer));
+    if new.is_empty() {
+        return Err(Fault::Empty);
+    }
+    let first = match judge(&view(&old, &new)) {
+        Ok(()) if keeps_both(&old, &new) => return Err(Fault::Mind),
+        Ok(()) => return settled(said, finish(answer, &old)),
+        Err(fault) => fault,
+    };
+    let (asked, kept) = (asked_first(&old, &new), turns(&old));
+    let mut views = Vec::new();
+    for kept in asked.iter().chain(&kept) {
+        let view = view(kept, &new);
+        if judge(&view).is_ok() {
+            return settled(said, finish(answer, &old));
+        }
+        views.push(view);
+    }
+    let turned = views.split_off(usize::from(asked.is_some()));
+    let mended = restore::restore(&view(&old, &new), views.first(), &turned, answer, &[]).ok_or(first)?;
+    settled(said, finish(&mended, &old))
+}
+
+/// 나누는 자리가 달라지지 않았는지 마지막으로 본 답. 걸린 줄이 분명하면 그 줄만 말한 글로 되돌려 다시 본다.
+fn settled(said: &str, answer: String) -> Result<String, Fault> {
+    let caught = scope::caught(said, &answer);
+    let Some(first) = caught.first() else { return Ok(answer) };
+    let fault = Fault::Scope(first.why);
+    // 이름만 남은 줄은 되돌려도 다음 줄에 있는 서술어가 붙지 않는다.
+    let lines: Option<Vec<usize>> =
+        caught.iter().map(|caught| caught.line.filter(|_| caught.why != "이어진 이름")).collect();
+    let Some(lines) = lines else { return Err(fault) };
+    let (old, new) = (read(said), read(&answer));
+    let Some(mended) = restore::restore(&view(&old, &new), None, &[], &answer, &lines) else { return Err(fault) };
+    let mended = finish(&mended, &old);
+    if scope::check(said, &mended).is_ok() { Ok(mended) } else { Err(fault) }
+}
+
+/// 끝에서 한 부탁을 머리글로 옮겨 적은 목록과 견줄 글. "휴지랑 세제 사다 줘"와 "사다 줘: / - 휴지 / - 세제"
+fn asked_first(old: &[Tok], new: &[Tok]) -> Option<Vec<Tok>> {
+    let first = new.iter().find(|tok| tok.item)?;
+    let at = old.iter().position(|tok| align::same(tok, first))?;
+    let verb = |tok: &Tok| tok.is_verb() || tok.denies() || tok.is(&["사", "사다", "갖다"]);
+    let asks = |tok: &Tok| tok.requests() || tok.denies() || tok.is(&["사기", "오기", "주문하기"]);
+    // 부탁 뒤에 다른 말을 더 했을 수 있다. "... 하나만 사다 줘 돈은 이따 줄게"
+    let end = (at..old.len()).find(|&i| old[i].closes() && asks(&old[i])).map(|i| i + 1)?;
+    let tail = old[..end].iter().rposition(|tok| !verb(tok)).map_or(0, |last| last + 1);
+    (at < tail && tail < end).then(|| [&old[..at], &old[tail..end], &old[at..tail], &old[end..]].concat())
+}
+
+/// 받아들인 답을 다듬는다.
+fn finish(answer: &str, said: &[Tok]) -> String {
+    let mut lines: Vec<String> = answer.lines().map(|line| line.trim_end().to_owned()).collect();
+    let items: Vec<usize> = (0..lines.len()).filter(|&i| tok::item(&lines[i]).is_some()).collect();
+    // 다른 항목을 "~기"로 맺었는데 "사고"로 끝난 항목.
+    let ends = |line: &str, tail: char| line.trim_end_matches(['.', ',']).ends_with(tail);
+    if items.iter().any(|&i| ends(&lines[i], '기')) {
+        for &i in &items {
+            let word = lines[i].split_whitespace().next_back().unwrap_or_default().trim_end_matches([',', '.']);
+            let verb = (0..said.len()).any(|at| {
+                let before = at.checked_sub(1).map(|at| &said[at]);
+                let deed = !restore::is_noun(word) || restore::acts(before, word);
+                said[at].core == word && said[at].ends_in(&["고"]) && deed
+            });
+            if verb && ends(&lines[i], '고') {
+                let kept = lines[i].trim_end_matches(['.', ',']).trim_end_matches('고').len();
+                lines[i].truncate(kept);
+                lines[i].push('기');
+            }
+        }
+    }
+    // 명사만 늘어놓은 목록의 마지막 항목에 붙은 부탁은 목록 아래로 내린다. "양파 두 개 사 와."
+    if let [others @ .., last] = &items[..]
+        && !others.is_empty()
+        && last + 1 == lines.len()
+    {
+        let words = |i: usize| read(&lines[i]);
+        // "메모지"처럼 동사의 끝과 겹치는 명사가 있으므로, 한 낱말이면 맺음말이 분명할 때만 동사로 본다.
+        let nouns = others.iter().all(|&i| {
+            let words = words(i);
+            let ends = |tok: &Tok| tok.is_verb() && (words.len() > 1 || tok.ends_in(&["고", "하기", "함"]));
+            words.last().is_some_and(|tok| !ends(tok))
+        });
+        let end = words(*last);
+        let asks = end.iter().position(|tok| tok.is_verb());
+        // "사 와"의 "사"는 혼자서는 동사로 보이지 않는다.
+        let asks = asks.map(|at| if at > 1 && end[at - 1].is(&["사"]) { at - 1 } else { at });
+        // "별도로 넣어 줘", "같이 주문해 주세요", "멀미하는 친구들은 멀미약 꼭 챙겨 주세요"의 부탁은 그 항목에만 걸린다.
+        let counts = |tok: &Tok| tok.value.is_some() || tok.josa().is_empty() && !tok.is(&["같이", "따로", "꼭"]);
+        let own = |at: usize| {
+            !counts(&end[at - 1])
+                || end[at - 1].ends_in(&["겨", "여", "해", "워", "려"])
+                || end[..at].iter().any(|tok| matches!(tok.josa(), "은" | "는" | "도"))
+        };
+        let tail = |at: usize| end[at..].iter().any(|tok| tok.requests()) && end[at..].len() < 4;
+        if let Some(at) = asks.filter(|&at| nouns && at > 0 && tail(at) && !own(at))
+            && let Some(cut) =
+                lines[*last].rfind(&end[at..].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>().join(" "))
+        {
+            let below = lines[*last][cut..].to_owned();
+            lines[*last].truncate(cut);
+            lines[*last] = lines[*last].trim_end().to_owned();
+            lines.push(below);
+        }
+    }
+    // 반말로 한 말에 붙은 "다음과 같아요"
+    if let Some(head) = lines.first_mut()
+        && let Some(at) = head.find(" 다음과 같")
+    {
+        let polite = said.iter().any(|tok| tok.level() == Some(true));
+        let has = head.trim_end_matches([':', '.']).ends_with(['요', '다']);
+        if has && !polite {
+            let kept = head[..at].trim_end_matches(['은', '는']).to_owned();
+            *head = kept + ":";
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_taken_only_when_the_facts_stay() {
+        let mut wrong = Vec::new();
+        for line in include_str!("../../tests/polish-facts.tsv").lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cells: Vec<String> = line.split('\t').map(|cell| cell.replace("\\n", "\n")).collect();
+            let [verdict, said, answer, rest @ ..] = &cells[..] else { panic!("three columns: {line}") };
+            let result = accept(said, answer, true);
+            let right = match (verdict.as_str(), &result) {
+                ("고침", Ok(text)) => rest.first() == Some(text),
+                ("받음", Ok(text)) => text == answer,
+                ("둠", Err(_)) => true,
+                _ => false,
+            };
+            if !right {
+                wrong.push(format!("{line}\n  {result:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    fn put(said: &str, answer: &str) -> String {
+        accept(said, answer, true).unwrap()
+    }
+
+    #[test]
+    fn small_slips_are_mended() {
+        assert_eq!(
+            put(
+                "오늘 할 일은 세탁소 들르고 감기약 사고 엄마한테 전화하는 거야.",
+                "오늘 할 일:\n1. 세탁소 들르기\n2. 감기약 사고\n3. 엄마한테 전화하기",
+            ),
+            "오늘 할 일:\n1. 세탁소 들르기\n2. 감기약 사기\n3. 엄마한테 전화하기",
+        );
+        assert_eq!(
+            put("장 볼 거 우유랑 식빵 그리고 양파 두 개 사 와.", "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개 사 와."),
+            "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개\n사 와.",
+        );
+        assert_eq!(
+            put(
+                "회의 때 쓸 거 물이랑 컵이랑 메모지 그리고 볼펜 열 자루 준비해 주세요.",
+                "회의 때 쓸 거:\n- 물\n- 컵\n- 메모지\n- 볼펜 열 자루 준비해 주세요.",
+            ),
+            "회의 때 쓸 거:\n- 물\n- 컵\n- 메모지\n- 볼펜 열 자루\n준비해 주세요.",
+        );
+        // 반말로 한 말에 높임말이 붙지 않게 한다.
+        assert_eq!(
+            put(
+                "이번 달 지출은 월세 60만 원 식비 40만 원 정도야.",
+                "이번 달 지출은 다음과 같아요:\n- 월세 60만 원\n- 식비 40만 원 정도"
+            ),
+            "이번 달 지출:\n- 월세 60만 원\n- 식비 40만 원 정도",
+        );
+    }
+
+    #[test]
+    fn a_field_without_lines_takes_only_one_line() {
+        let (said, answer) = ("살 거 우유랑 식빵이랑 계란.", "살 거:\n- 우유\n- 식빵\n- 계란");
+        assert!(accept(said, answer, true).is_ok());
+        assert_eq!(accept(said, answer, false), Err(Fault::Layout));
+        assert!(accept("음 내일 봐요.", "내일 봐요.", false).is_ok());
+    }
+
+    /// 확인은 답이 올 때마다 한다. 고쳐 말한 곳이 많은 긴 글도 오래 걸리지 않아야 한다.
+    #[test]
+    fn a_long_text_is_checked_quickly() {
+        let said = "내일은 회의실에서 자료를 확인하고 민수한테 보내고 아니다 지수한테 보내 줘. ".repeat(8);
+        let started = std::time::Instant::now();
+        let _ = accept(&said, &said.replace("회의실", "강의실"), true);
+        // 최적화하지 않은 빌드를 다른 시험과 함께 돌리면 몇 초가 걸린다. 경우의 수가 곱으로 늘어난 것만 잡는다.
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    }
+}

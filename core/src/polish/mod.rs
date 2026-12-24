@@ -6,10 +6,13 @@
 //! 두 글을 글자와 값의 줄로 바꿔, 전사한 글에서 낱말의 묶음을 빼면 다듬은 글이 되는지 본다. 새 낱말이나 달라진 낱말이 있으면 그런
 //! 방법이 없다. 뺀 묶음은 모두 까닭이 있어야 한다.
 
+mod facts;
 mod marks;
 pub(crate) mod mend;
 mod parts;
 mod prompt;
+mod scope;
+mod slip;
 mod spare;
 mod worth;
 
@@ -19,6 +22,7 @@ use crate::{
     refine::{Rules, refine},
     rewrite::check::{distance, jamo},
 };
+pub use facts::accept;
 pub use mend::mend;
 use parts::{Atom, Part, parts};
 pub use prompt::{opening, order};
@@ -52,6 +56,18 @@ pub enum Fault {
     Symbol,
     /// 줄을 나누거나 이었거나, 줄 앞에 목록의 표시를 붙였다.
     Layout,
+    /// "세 가지"라고 말했는데 항목의 수가 다르다.
+    Count,
+    /// 문장이 나뉘는 자리가 옮겨 갔다. "보냈거든요 어제. 확인해 보세요."와 "보냈거든요. 어제 확인해 보세요."
+    Moved,
+    /// 부정하는 말이 사라지거나 새로 생기거나, 걸려야 할 곳에 모두 걸리지 않는다.
+    Negation(String),
+    /// 때, 옮긴 말, 조건, 높임, 조사의 구실처럼 낱말에 붙은 뜻이 달라졌다. 달라진 뜻과 앞뒤의 낱말이다.
+    Meaning(&'static str, String, String),
+    /// 줄을 나누면서 끝말, 사람, 조건, 기한이 걸리는 자리가 달라졌다.
+    Scope(&'static str),
+    /// 마음을 바꾼 말에서 마지막에 정한 것만 남긴 답이 아니다.
+    Mind,
 }
 
 /// 입력란에 둘 글. 다듬은 글을 믿을 수 없으면 전사한 글이다.
