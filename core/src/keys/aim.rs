@@ -1,17 +1,18 @@
 //! 글자 키의 경계를 눌렀을 때 어느 키를 누르려던 것인지 고른다.
 //!
 //! 두 가지를 배운다. 글쇠마다 손가락이 닿는 자리가 키의 가운데에서 얼마나 치우치는지와, 앞의 글쇠 다음에 어느 글쇠를 누르는지다.
+//! 배운 것이 없을 때는 앱에 넣어 둔 [`first`]를 쓴다.
 //! 키의 안쪽을 누르면 배운 것과 상관없이 그 키다. 그래야 드문 글자도 겨눈 대로 적힌다.
 
 use serde::{Deserialize, Serialize};
 
-use super::{Board, Code, Key, Language, hangul};
+use super::{Board, Code, Key, Language, first, hangul};
 
 /// 글쇠의 수. 두벌식과 QWERTY의 글자는 같은 자리에 있어 치우침을 함께 배운다.
-const SLOTS: usize = 26;
+pub const SLOTS: usize = 26;
 /// 앞에 글자가 없을 때의 줄.
-const START: usize = SLOTS;
-const ROWS: usize = SLOTS + 1;
+pub const START: usize = SLOTS;
+pub const ROWS: usize = SLOTS + 1;
 
 /// 키의 너비와 높이를 1로 보고, 가운데에서 이 거리 안을 누르면 그 키다.
 const CORE: f32 = 0.3;
@@ -20,8 +21,8 @@ const SPREAD_X: f32 = 0.26;
 const SPREAD_Y: f32 = 0.24;
 /// 다음 글쇠의 가능성을 반영하는 정도. 1이면 배운 확률을 그대로 믿는다.
 const TRUST: f32 = 0.7;
-/// 배운 것이 적을 때 모든 글쇠가 같다고 보는 정도. 이 횟수만큼 고르게 눌렀다고 본다.
-const PRIOR: f32 = 40.0;
+/// 배운 것이 적을 때 앱에 넣어 둔 확률을 믿는 정도. 이 횟수만큼 그 확률대로 눌렀다고 본다.
+const PRIOR: f32 = 150.0;
 /// 치우침의 한계와, 새로 배운 것이 차지하는 비율의 한계를 정하는 횟수.
 const FARTHEST: f32 = 0.25;
 const SLOWEST: u16 = 60;
@@ -68,18 +69,18 @@ impl Aim {
         }
     }
 
-    /// 누른 키와, 글자를 적는 키면 배울 것. `guess`가 `false`면 자리만 본다.
+    /// 누른 키와, 글자를 적는 키면 배울 것. `before`는 커서 앞의 글자 둘이고 마지막 글자가 먼저다. `guess`가 `false`면 자리만 본다.
     pub fn pick(
         &self,
         board: &Board,
         (x, y): (f32, f32),
-        before: Option<char>,
+        before: [Option<char>; 2],
         guess: bool,
     ) -> Option<(Key, Option<Sample>)> {
         let mut hit = board.at(x, y)?;
         let super::Layer::Letters(language) = board.layer else { return Some((*hit, None)) };
         if guess
-            && before.and_then(last_slot).is_some()
+            && last_slots(language, before)[1] != START
             && let Some(letter) = under_digit(board, hit, (x, y))
         {
             hit = letter;
@@ -87,7 +88,6 @@ impl Aim {
         if slot(hit).is_none() {
             return Some((*hit, None));
         }
-        let before = before.and_then(last_slot).unwrap_or(START);
         let off = |key: &Key| {
             let (cx, cy) = key.rect.center();
             ((x - cx) / key.rect.w, (y - cy) / key.rect.h)
@@ -95,7 +95,8 @@ impl Aim {
         let (dx, dy) = off(hit);
         let mut chosen = *hit;
         if guess && (dx.abs() > CORE || dy.abs() > CORE) {
-            let row = self.row(language, before);
+            let before = last_slots(language, before);
+            let row = self.row(language, before[1]);
             let total = row.iter().map(|&n| f32::from(n)).sum::<f32>() + PRIOR;
             let mut best = f32::NEG_INFINITY;
             for key in board.keys() {
@@ -106,8 +107,11 @@ impl Aim {
                 let bias = self.biases[slot];
                 let trust = f32::from(bias.count) / f32::from(bias.count + DOUBT);
                 let (zx, zy) = ((dx - bias.x * trust) / SPREAD_X, (dy - bias.y * trust) / SPREAD_Y);
-                let likely = (f32::from(row[slot]) + PRIOR / SLOTS as f32) / total;
-                let score = TRUST * likely.ln() - (zx * zx + zy * zy) / 2.0;
+                // 배운 것은 바로 앞의 글쇠만 본다. 앱에 넣어 둔 것보다 그 글쇠를 얼마나 더 누르는지를, 앞의 글쇠 둘을 본 확률에 곱한다.
+                let one = first::after_one(language, before[1], slot);
+                let more = (f32::from(row[slot]) + PRIOR * one.exp()) / total;
+                let likely = first::after_two(language, before, slot) + more.ln() - one;
+                let score = TRUST * likely - (zx * zx + zy * zy) / 2.0;
                 if score > best {
                     (best, chosen) = (score, *key);
                 }
@@ -186,11 +190,28 @@ fn char_slot(c: char) -> Option<usize> {
     Some(usize::from(key.to_ascii_lowercase() - b'a'))
 }
 
-/// 글자를 적을 때 마지막에 누른 글쇠.
-fn last_slot(c: char) -> Option<usize> {
-    let mut last = c.to_ascii_lowercase();
-    hangul::strokes(c, |jamo| last = jamo);
-    char_slot(last)
+/// 커서 앞의 글자 둘을 적을 때 마지막에 누른 글쇠 둘. 나중에 누른 것이 뒤에 있다. 다른 언어의 글자는 없는 것으로 본다.
+fn last_slots(language: Language, before: [Option<char>; 2]) -> [usize; 2] {
+    let mut slots = [START; 2];
+    for c in before.into_iter().rev() {
+        let mut typed = false;
+        let mut push = |jamo| {
+            if let Some(slot) = char_slot(jamo) {
+                (slots, typed) = ([slots[1], slot], true);
+            }
+        };
+        match c {
+            Some(c) if language == Language::Hangul => {
+                hangul::strokes(c, push);
+            }
+            Some(c) if c.is_ascii_alphabetic() => push(c.to_ascii_lowercase()),
+            _ => {}
+        }
+        if !typed {
+            slots = [START; 2];
+        }
+    }
+    slots
 }
 
 #[cfg(test)]
@@ -217,36 +238,63 @@ mod tests {
         }
     }
 
-    fn board() -> Board {
-        Board::new(super::super::Layer::Letters(Language::Hangul), Kind::Text, false)
+    fn board(language: Language) -> Board {
+        Board::new(super::super::Layer::Letters(language), Kind::Text, false)
+    }
+
+    /// 낱말마다 누를 키와, 그 키를 누르면 커서 앞에 남는 글자.
+    fn words(language: Language, text: &str) -> Vec<Vec<(Key, char)>> {
+        let board = board(language);
+        let key = |c| *board.find(Code::Char(c)).unwrap();
+        let word = |word: &str| {
+            let mut keys = Vec::new();
+            for c in word.chars() {
+                match language {
+                    Language::Hangul => {
+                        hangul::strokes(c, |jamo| {
+                            let base = ('ㄱ'..='ㅣ').find(|&j| hangul::doubled(j) == jamo && j != jamo).unwrap_or(jamo);
+                            keys.push((key(base), jamo));
+                        });
+                    }
+                    Language::Latin => {
+                        let c = c.to_ascii_lowercase();
+                        keys.extend(c.is_ascii_lowercase().then(|| (key(c), c)));
+                    }
+                }
+            }
+            keys
+        };
+        text.split_whitespace().map(word).filter(|word| !word.is_empty()).collect()
     }
 
     /// 글을 치면서 잘못 누른 글쇠의 비율. 손가락은 (`bias.0`, `bias.1`)만큼 치우쳐 닿는다.
-    fn mistakes(aim: &mut Aim, bias: (f32, f32), guess: bool, noise: &mut Noise) -> f32 {
-        let board = board();
+    fn mistakes(
+        aim: &mut Aim,
+        language: Language,
+        words: &[Vec<(Key, char)>],
+        bias: (f32, f32),
+        guess: bool,
+        noise: &mut Noise,
+    ) -> f32 {
+        let board = board(language);
         let (mut wrong, mut all) = (0, 0);
-        for word in TEXT.split_whitespace() {
-            let mut before = None;
-            for c in word.chars() {
-                hangul::strokes(c, |jamo| {
-                    let base = ('ㄱ'..='ㅣ').find(|&j| hangul::doubled(j) == jamo && j != jamo).unwrap_or(jamo);
-                    let key = *board.find(Code::Char(base)).unwrap();
-                    let (x, y) = key.rect.center();
-                    let point = (
-                        x + (bias.0 + noise.normal() * SPREAD_X) * key.rect.w,
-                        y + (bias.1 + noise.normal() * SPREAD_Y) * key.rect.h,
-                    );
-                    let (picked, sample) = aim.pick(&board, point, before, guess).unwrap();
-                    all += 1;
-                    if picked == key {
-                        aim.learn(sample.unwrap());
-                    } else {
-                        wrong += 1;
-                    }
-                    before = Some(jamo);
-                });
+        for word in words {
+            let mut before = [None; 2];
+            for &(key, c) in word {
+                let (x, y) = key.rect.center();
+                let point = (
+                    x + (bias.0 + noise.normal() * SPREAD_X) * key.rect.w,
+                    y + (bias.1 + noise.normal() * SPREAD_Y) * key.rect.h,
+                );
+                all += 1;
+                // 자판의 위로 벗어나면 누른 키가 없다.
+                match aim.pick(&board, point, before, guess) {
+                    Some((picked, sample)) if picked == key => aim.learn(sample.unwrap()),
+                    _ => wrong += 1,
+                }
+                before = [Some(c), before[0]];
             }
-            aim.read(word);
+            aim.read(&word.iter().map(|&(_, c)| c).collect::<String>());
         }
         wrong as f32 / all as f32
     }
@@ -256,7 +304,11 @@ mod tests {
         for bias in [(0.0, 0.0), (0.12, 0.15), (-0.1, 0.1)] {
             let mut noise = Noise(7);
             let mut aim = Aim::default();
-            let mut runs = |guess| (0..20).map(|_| mistakes(&mut aim, bias, guess, &mut noise)).sum::<f32>() / 20.0;
+            let words = words(Language::Hangul, TEXT);
+            let mut runs = |guess| {
+                (0..20).map(|_| mistakes(&mut aim, Language::Hangul, &words, bias, guess, &mut noise)).sum::<f32>()
+                    / 20.0
+            };
             let plain = runs(false);
             runs(true);
             let learned = runs(true);
@@ -267,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_middle_of_a_key_is_always_that_key() {
-        let board = board();
+        let board = board(Language::Hangul);
         let mut aim = Aim::default();
         for _ in 0..200 {
             aim.read(TEXT);
@@ -276,7 +328,7 @@ mod tests {
             let (x, y) = key.rect.center();
             for (dx, dy) in [(0.0, 0.0), (0.29, 0.29), (-0.29, 0.29), (0.29, -0.29), (-0.29, -0.29)] {
                 let point = (x + dx * key.rect.w, y + dy * key.rect.h);
-                for before in [None, Some('ㅎ'), Some('가')] {
+                for before in [[None; 2], [Some('ㅎ'), None], [Some('가'), Some('나')]] {
                     assert_eq!(aim.pick(&board, point, before, true).unwrap().0, *key);
                 }
             }
@@ -291,7 +343,7 @@ mod tests {
             for digit in board.keys().iter().filter(|key| matches!(key.code, Code::Char('0'..='9'))) {
                 let (x, y) = digit.rect.center();
                 let at = |dy: f32| (x, y + dy * digit.rect.h);
-                let pick = |dy, before, guess| aim.pick(&board, at(dy), before, guess).unwrap();
+                let pick = |dy, before, guess| aim.pick(&board, at(dy), [before, None], guess).unwrap();
 
                 let (letter, sample) = pick(0.4, Some(before), true);
                 assert!(slot(&letter).is_some() && sample.is_some(), "{digit:?} {letter:?}");
@@ -312,17 +364,85 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_memory_picks_the_nearest_key() {
-        let (board, aim) = (board(), Aim::default());
-        for i in 0..100 {
-            for j in 0..75 {
-                let point = (i as f32 / 100.0 + 0.003, j as f32 / 100.0 + 0.003);
-                let (key, _) = aim.pick(&board, point, None, true).unwrap();
-                let near = board.at(point.0, point.1).unwrap();
-                // 줄마다 키가 반 칸씩 어긋나 있어 줄의 경계에서는 가운데가 더 가까운 다른 줄의 키일 수 있다.
-                assert!(key == *near || key.rect.y != near.rect.y, "{point:?} {key:?} {near:?}");
+    fn a_new_keyboard_already_makes_fewer_mistakes() {
+        for bias in [(0.0, 0.0), (0.12, 0.15), (-0.1, 0.1)] {
+            // 사람마다 처음 한 번 친 것을 모은다.
+            let words = words(Language::Hangul, TEXT);
+            let run = |guess| {
+                let once =
+                    |seed| mistakes(&mut Aim::default(), Language::Hangul, &words, bias, guess, &mut Noise(seed));
+                (1..40).map(once).sum::<f32>() / 39.0
+            };
+            let (plain, first) = (run(false), run(true));
+            println!("bias {bias:?}: {:.2}% -> {:.2}%", plain * 100.0, first * 100.0);
+            assert!(first < plain * 0.75, "{bias:?} {plain} {first}");
+        }
+    }
+
+    /// 파일의 글을 칠 때 틀리는 비율을 잰다. 앞의 절반은 배우는 데 쓰고, 뒤의 절반을 1,000타씩 나눠 새로 친다.
+    ///
+    /// ```text
+    /// AIM_HANGUL=<글> AIM_LATIN=<글> cargo test --release -p verbatim-core --lib aim::tests::measure -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "글이 든 파일이 있어야 한다"]
+    fn measure() {
+        const STROKES: usize = 1000;
+        let biases = [(0.0, 0.0), (0.12, 0.15), (-0.1, 0.1), (0.0, -0.12)];
+        for (language, name) in [(Language::Hangul, "AIM_HANGUL"), (Language::Latin, "AIM_LATIN")] {
+            let Ok(path) = std::env::var(name) else { continue };
+            let words = words(language, &std::fs::read_to_string(path).unwrap());
+            let (first, last) = words.split_at(words.len() / 2);
+            let mut parts = vec![Vec::new()];
+            for word in last {
+                if parts.last().unwrap().iter().map(Vec::len).sum::<usize>() >= STROKES {
+                    parts.push(Vec::new());
+                }
+                parts.last_mut().unwrap().push(word.clone());
+            }
+            // 1,000타가 되지 않는 끝은 버린다.
+            parts.pop();
+            for (name, guess, learned) in [("plain", false, false), ("new", true, false), ("learned", true, true)] {
+                let rate = |bias| {
+                    let mut aim = Aim::default();
+                    if learned {
+                        mistakes(&mut aim, language, first, bias, guess, &mut Noise(99));
+                    }
+                    let runs = (0..10 * parts.len()).map(|i| {
+                        let mut noise = Noise(1 + 7919 * i as u32);
+                        mistakes(&mut aim.clone(), language, &parts[i % parts.len()], bias, guess, &mut noise)
+                    });
+                    100.0 * runs.sum::<f32>() / (10 * parts.len()) as f32
+                };
+                let rates = biases.map(rate);
+                println!("{language:?} {name}: {rates:.2?} average {:.2}%", rates.iter().sum::<f32>() / 4.0);
             }
         }
+    }
+
+    #[test]
+    fn the_last_two_strokes_are_read() {
+        let slots = |language, before: &str| {
+            let mut last = before.chars().rev();
+            let name = |slot| if slot == START { '-' } else { char::from(b'a' + slot as u8) };
+            last_slots(language, [last.next(), last.next()]).map(name).iter().collect::<String>()
+        };
+        for (before, wanted) in [
+            ("", "--"),
+            ("ㄱ", "-r"),
+            ("가", "rk"),
+            ("간", "ks"),
+            ("않", "sg"),
+            ("가ㄴ", "ks"),
+            ("가 ", "--"),
+            (" ㄲ", "-r"),
+        ] {
+            assert_eq!(slots(Language::Hangul, before), wanted, "{before:?}");
+        }
+        for (before, wanted) in [("t", "-t"), ("Th", "th"), ("a h", "-h"), ("가h", "-h"), ("h.", "--")] {
+            assert_eq!(slots(Language::Latin, before), wanted, "{before:?}");
+        }
+        assert_eq!(slots(Language::Hangul, "ab"), "--");
     }
 
     #[test]
