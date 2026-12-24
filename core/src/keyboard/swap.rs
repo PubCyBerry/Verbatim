@@ -66,6 +66,8 @@ pub enum Landed {
     Untouched,
     /// 앱이 글을 받지 않았거나 잘랐다. 이 범위를 원래의 글로 바꾸면 되돌아온다.
     Broken(Range<usize>),
+    /// 앱이 글을 보내고 칸을 비웠다. 이 범위는 비운 칸에 들어간 새 글의 조각이다.
+    Gone(Range<usize>),
     /// 둘레의 글까지 바뀌어 어디를 고쳐야 할지 알 수 없다.
     Unknown,
 }
@@ -130,7 +132,17 @@ impl Swap {
         }
         let range = start..after.text.len() - tail.len();
         let to: Vec<u16> = self.to.encode_utf16().collect();
-        if after.text[range.clone()] == to { Landed::Whole } else { Landed::Broken(range) }
+        match () {
+            () if after.text[range.clone()] == to => Landed::Whole,
+            () if head.is_empty() && tail.is_empty() && self.is_cleared(&after.text) => Landed::Gone(range),
+            () => Landed::Broken(range),
+        }
+    }
+
+    /// 바꾸는 사이에 앱이 칸을 비운 뒤의 글인지 여부. 비운 칸에는 바꿀 자리가 없어 그 뒤에 넣은 글만 차례로 이어져 있다.
+    fn is_cleared(&self, after: &[u16]) -> bool {
+        let texts: Vec<Vec<u16>> = self.edits().into_iter().map(|(_, text)| text.encode_utf16().collect()).collect();
+        (0..=texts.len()).any(|sent| texts[sent..].concat() == after)
     }
 }
 
@@ -149,13 +161,27 @@ fn units(text: &str) -> usize {
 }
 
 /// `old`에서 달라지는 범위와, 그 자리에 넣을 글.
+///
+/// 줄바꿈만 넣지는 않는다. Chromium은 줄바꿈 하나를 Enter 키로 바꿔 보내므로 엔터로 보내는 칸에서는 글이 나간다.
 fn difference(old: &str, new: &str) -> (Range<usize>, String) {
     let same = |(a, b): &(char, char)| a == b;
-    let head: usize = old.chars().zip(new.chars()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let mut head: usize = old.chars().zip(new.chars()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
     let (rest, text) = (&old[head..], &new[head..]);
-    let tail: usize = rest.chars().rev().zip(text.chars().rev()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let mut tail: usize = rest.chars().rev().zip(text.chars().rev()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let breaks = |text: &str| !text.is_empty() && text.chars().all(|c| c == '\n');
+    // 바뀌지 않는 옆의 글자를 함께 넣는다. 앞의 글자가 없으면 뒤의 글자다.
+    while breaks(&new[head..new.len() - tail])
+        && let Some(c) = new[..head].chars().last()
+    {
+        head -= c.len_utf8();
+    }
+    while breaks(&new[head..new.len() - tail])
+        && let Some(c) = new[new.len() - tail..].chars().next()
+    {
+        tail -= c.len_utf8();
+    }
     let start = units(&old[..head]);
-    (start..start + units(&rest[..rest.len() - tail]), text[..text.len() - tail].to_owned())
+    (start..start + units(&old[head..old.len() - tail]), new[head..new.len() - tail].to_owned())
 }
 
 #[cfg(test)]
@@ -245,6 +271,56 @@ mod tests {
         // 문단은 따로 바꾼다. 뒤에서부터 바꿔야 앞의 자리가 밀리지 않는다.
         let paragraphs = edits("목요일\n\n그대로\n목요일", "금요일\n\n그대로\n금요일");
         assert_eq!(paragraphs, [(9..10, "금".to_owned()), (0..1, "금".to_owned())]);
+    }
+
+    /// 고치기 전과 고친 뒤의 글. 되돌릴 때는 거꾸로 바꾼다.
+    const LINES: [(&str, &str); 9] = [
+        ("문장. 문장.", "문장.\n문장."),
+        ("가 나 다", "가\n나\n다"),
+        ("가 나", "가\n\n나"),
+        ("가", "가\n"),
+        ("가", "\n가"),
+        ("가\n나", "가\n\n나"),
+        ("😀 나", "😀\n나"),
+        ("살 것은 우유 빵", "살 것은\n- 우유\n- 빵"),
+        ("첫째 청소 둘째 빨래", "1. 청소\n2. 빨래"),
+    ];
+
+    #[test]
+    fn a_line_break_is_never_written_alone() {
+        for (from, to) in LINES.into_iter().flat_map(|(from, to)| [(from, to), (to, from)]) {
+            let swap = swap(Place::Behind, from, to);
+            for (range, text) in swap.edits() {
+                assert!(text.is_empty() || text.contains(|c| c != '\n'), "{from:?} {to:?}: {range:?} {text:?}");
+            }
+            let before = seen(&format!("앞 {from}|"));
+            let after = run(&swap, &before, 100);
+            assert_eq!(String::from_utf16(&after.text).unwrap(), format!("앞 {to}"));
+            assert_eq!(swap.landed(2, &before, &after), Landed::Whole);
+        }
+        // 빈 칸에는 함께 넣을 글자가 없다.
+        assert_eq!(swap(Place::Behind, "", "\n").edits(), [(0..0, "\n".to_owned())]);
+    }
+
+    #[test]
+    fn a_text_that_was_sent_does_not_come_back() {
+        // 글을 읽은 뒤 바꾸기 전에 앱이 칸을 비웠다. 자리가 없으므로 넣은 글만 차례로 들어간다.
+        for (from, to) in LINES.into_iter().flat_map(|(from, to)| [(from, to), (to, from)]) {
+            let (swap, before) = (swap(Place::Behind, from, to), seen(&format!("{from}|")));
+            let edits = swap.edits();
+            for sent in 0..=edits.len() {
+                // 바꾸는 도중에 비웠으면 그 뒤에 넣은 것만 있다.
+                let rest: String = edits[sent..].iter().map(|(_, text)| text.as_str()).collect();
+                let after = seen(&format!("{rest}|"));
+                // 모두 새 글이면 바꾼 것과 구별할 수 없다.
+                let landed = if rest == to { Landed::Whole } else { Landed::Gone(0..units(&rest)) };
+                assert_eq!(swap.landed(0, &before, &after), landed, "{from:?} {to:?} {rest:?}");
+            }
+        }
+        // 글자 수를 제한한 칸이 끝을 자른 것은 되돌린다.
+        let longer = swap(Place::Behind, "목요일", "다음 주 금요일");
+        let before = seen("목요일|");
+        assert_eq!(longer.landed(0, &before, &run(&longer, &before, 5)), Landed::Broken(0..5));
     }
 
     #[test]
