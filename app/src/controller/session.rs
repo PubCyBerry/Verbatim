@@ -1309,6 +1309,42 @@ mod tests {
     }
 
     #[test]
+    fn words_discarded_while_they_are_refined_are_not_saved() {
+        let (controller, dir) = controller();
+        let (id, last) = long_dictation(controller);
+        while_refining(controller, last, || {
+            assert!(controller.in_use(), "the text is already refined");
+            controller.discard(Source::App);
+        });
+        assert!(saved(controller).is_empty() && !exists(record_file(&dir, id, "jsonl")));
+        assert!(after_restart(&dir).is_empty() && controller.view.segments().is_empty() && !controller.in_use());
+    }
+
+    #[test]
+    fn discarding_at_the_same_time_as_the_last_result_saves_nothing_discarded() {
+        // 새 기록이면 모두 없어지고, 이어 말한 기록이면 앞의 글만 남는다.
+        for resume in [false, true] {
+            let (controller, dir) = controller();
+            let kept = if resume { vec!["남는 글".to_owned()] } else { Vec::new() };
+            if resume {
+                dictate(controller, Source::App, 0, "남는 글");
+            }
+            for id in 1..=200 {
+                start(controller, resume, Source::App, true, id);
+                controller.start_segment(id);
+                stop(controller);
+                thread::scope(|scope| {
+                    scope.spawn(|| finish(controller, id, "버린 글"));
+                    scope.spawn(|| controller.discard(Source::App));
+                });
+                assert_eq!(saved(controller), kept, "{id}");
+                assert!(!controller.in_use());
+            }
+            assert_eq!(after_restart(&dir), kept);
+        }
+    }
+
+    #[test]
     fn the_app_keeps_working_until_its_last_words_are_ready() {
         for next in [Source::Keyboard, Source::App] {
             let (controller, _dir) = controller();
