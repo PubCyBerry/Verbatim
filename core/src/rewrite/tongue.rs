@@ -1,7 +1,7 @@
 //! 고칠 글이 어느 언어인지 알아낸다. 모델에게 그 언어로 쓰라고 말할 때 이름이 필요하다.
 
 /// `text`의 언어를 영어로 부르는 이름. 우리말이 섞였거나 알 수 없으면 `None`이다.
-pub(super) fn tongue(text: &str) -> Option<&'static str> {
+pub(crate) fn tongue(text: &str) -> Option<&'static str> {
     let has = |range: std::ops::RangeInclusive<char>| text.chars().any(|c| range.contains(&c));
     if has('가'..='힣') {
         return None;
