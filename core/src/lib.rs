@@ -27,6 +27,7 @@ pub mod record;
 pub mod refine;
 pub mod rewrite;
 pub mod sample;
+pub mod screenshot;
 pub mod settings;
 pub mod shown;
 pub mod speaker;

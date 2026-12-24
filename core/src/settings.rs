@@ -63,6 +63,8 @@ pub struct Settings {
     pub hangul: Hangul,
     /// 음성 키보드의 키를 밀거나 길게 누를 때의 동작과 진동.
     pub gestures: Gestures,
+    /// 찍은 화면을 클립보드에 넣을지 여부. 음성 키보드를 골라 두고 사진을 볼 수 있게 허용해야 동작한다.
+    pub screenshots: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             thinks: BTreeMap::new(),
             hangul: Hangul::default(),
             gestures: Gestures::default(),
+            screenshots: true,
         }
     }
 }
@@ -112,6 +115,7 @@ pub enum Change {
     Thinks(Model, bool),
     Hangul(Hangul),
     Gestures(Gestures),
+    Screenshots(bool),
 }
 
 impl Settings {
@@ -136,6 +140,7 @@ impl Settings {
             }
             Change::Hangul(v) => self.hangul = v,
             Change::Gestures(v) => self.gestures = v.fitted(),
+            Change::Screenshots(v) => self.screenshots = v,
         }
     }
 
@@ -219,6 +224,7 @@ impl Settings {
             thinks: d.thinks,
             hangul: d.hangul,
             gestures: d.gestures,
+            screenshots: d.screenshots,
         }
     }
 }
@@ -334,6 +340,7 @@ mod tests {
             thinks: BTreeMap::new(),
             hangul: Hangul::Qwerty,
             gestures: Gestures::default(),
+            screenshots: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");

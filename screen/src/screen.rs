@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use verbatim_core::{
-    ipc::Event,
+    ipc::{Command, Event},
     paint::{Colors, Face, LayerId, Letters, Rect},
 };
 
@@ -13,7 +13,7 @@ use crate::{
     item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
     layers::{Cause, Ids, News, Surface},
     nav::Turn,
-    page::{Lines, Measured, Page, PageName, Plan, Room},
+    page::{Lines, Measured, Page, PageName, Plan, Room, Window},
     pages,
     scroll::{Scroll, Trail},
     sheet,
@@ -307,6 +307,11 @@ impl Screen {
                 return;
             }
             Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: false }, now),
+            // 음성 키보드를 고른 사람에게 한 번만 묻는다. 다른 창이 열려 있으면 닫힌 뒤에 묻는다.
+            Event::State(state) if state.asks_for_images && self.windows.is_empty() => {
+                let explained = Act::Do(Order::Ask(Command::ExplainedImages));
+                self.run(vec![Act::Show(Window::AllowImages), explained], DOCK, now);
+            }
             _ => {}
         }
         self.change(Cause::Change);

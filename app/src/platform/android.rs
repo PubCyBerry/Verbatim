@@ -5,6 +5,7 @@ mod http;
 mod insets;
 mod keyboard;
 mod screen;
+mod screenshots;
 mod service;
 
 use std::{
@@ -423,6 +424,7 @@ fn permission_name(permission: Permission) -> &'static str {
     match permission {
         Permission::Microphone => "android.permission.RECORD_AUDIO",
         Permission::Notifications => "android.permission.POST_NOTIFICATIONS",
+        Permission::Images => "android.permission.READ_MEDIA_IMAGES",
     }
 }
 
@@ -449,18 +451,23 @@ pub fn ask_for(permissions: Vec<Permission>) {
     });
 }
 
+/// 지금까지 찍은 화면은 클립보드에 넣지 않는다.
+pub fn skip_screenshots() {
+    screenshots::skip();
+}
+
 /// 요청한 권한을 사용자가 허용하지 않았다. 시스템이 더는 묻지 않으면 앱의 시스템 설정을 연다.
 ///
 /// 시스템은 묻지 않고 거부했는지 알려 주지 않는다. 방금 마지막으로 거부한 사용자에게 바로 설정을 열지 않도록, 이유를
 /// 설명하라고 하지 않는 거부가 두 번 이어졌을 때 연다.
 pub fn on_denied(permission: Permission) {
-    static SILENT: AtomicBool = AtomicBool::new(false);
+    static SILENT: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
     on_ui_thread(move |env, activity| {
         let name = env.new_string(permission_name(permission))?;
         let signature = "(Ljava/lang/String;)Z";
         let method = "shouldShowRequestPermissionRationale";
         let silent = !env.call_method(activity, method, signature, &[(&name).into()])?.z()?;
-        if !SILENT.swap(silent, Ordering::Relaxed) || !silent {
+        if !SILENT[permission as usize].swap(silent, Ordering::Relaxed) || !silent {
             return Ok(());
         }
         let package = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;

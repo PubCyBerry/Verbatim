@@ -33,7 +33,7 @@ impl Class {
 }
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 18] = [
+pub const CLASSES: [Class; 19] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -49,6 +49,7 @@ pub const CLASSES: [Class; 18] = [
         name: "dev/verbatim/demo/VoiceKeyboard",
         parent: "android/inputmethodservice/InputMethodService",
         methods: &[
+            ("onCreate", "()V"),
             ("onCreateInputView", "()Landroid/view/View;"),
             ("onEvaluateFullscreenMode", "()Z"),
             ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
@@ -85,6 +86,13 @@ pub const CLASSES: [Class; 18] = [
         name: "dev/verbatim/demo/KeyTasks",
         interfaces: &["android/os/Handler$Callback", "android/content/ClipboardManager$OnPrimaryClipChangedListener"],
         methods: &[("handleMessage", "(Landroid/os/Message;)Z"), ("onPrimaryClipChanged", "()V")],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/ImagesObserver",
+        parent: "android/database/ContentObserver",
+        new: ("(Landroid/os/Handler;)V", "(Landroid/os/Handler;)V"),
+        methods: &[("onChange", "(ZLandroid/net/Uri;)V")],
         ..Class::PLAIN
     },
     Class {

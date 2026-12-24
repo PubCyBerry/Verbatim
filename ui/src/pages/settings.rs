@@ -8,6 +8,7 @@ use verbatim_core::{
     keyboard::Setup,
     keys::{Gestures, Hangul, Pace},
     record::Keep,
+    screenshot,
     settings::Change,
 };
 
@@ -31,6 +32,7 @@ pub fn SettingsPage() -> impl IntoView {
     let hangul = store.settings(|s| s.hangul);
     let keyboard = store.watch(|s| s.keyboard);
     let learned = store.watch(|s| s.learned);
+    let (sees_images, screenshots) = (store.watch(|s| s.sees_images), store.settings(|s| s.screenshots));
     let (choosing_language, choosing_keep) = (RwSignal::new(false), RwSignal::new(false));
     let choosing_hangul = RwSignal::new(false);
     let (clearing, forgetting) = (RwSignal::new(false), RwSignal::new(false));
@@ -88,6 +90,23 @@ pub fn SettingsPage() -> impl IntoView {
                         checked=store.settings(|s| s.drop_stop)
                         on_change=|on| bridge::change(Change::DropStop(on))
                     />
+                    {move || {
+                        let sees = sees_images.get();
+                        view! {
+                            <SwitchRow
+                                title="스크린샷을 클립보드에 저장"
+                                detail=screenshot::describe(sees)
+                                checked=Memo::new(move |_| screenshots.get() && sees)
+                                on_change=move |on| {
+                                    if sees {
+                                        bridge::change(Change::Screenshots(on));
+                                    } else {
+                                        bridge::send(Command::AllowImages);
+                                    }
+                                }
+                            />
+                        }
+                    }}
                     <Show when=move || learned.get()>
                         <Row title="배운 낱말 지우기" on_press=move || forgetting.set(true) />
                     </Show>

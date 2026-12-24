@@ -387,6 +387,10 @@ pub struct State {
     /// 언어 모델의 상태.
     pub writer: writer::Status,
     pub keyboard: Setup,
+    /// 찍은 화면을 알아차릴 수 있게 사진을 모두 볼 수 있는지 여부.
+    pub sees_images: bool,
+    /// 사진을 볼 수 있게 허용해 달라고 처음으로 물어야 하는지 여부.
+    pub asks_for_images: bool,
     /// 음성 키보드의 자판이 배운 낱말이 있는지 여부.
     pub learned: bool,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
@@ -431,6 +435,8 @@ impl State {
             models_dir: String::new(),
             writer: writer::Status::default(),
             keyboard: Setup::default(),
+            sees_images: false,
+            asks_for_images: false,
             learned: false,
             npu: None,
             npu_blocked: false,

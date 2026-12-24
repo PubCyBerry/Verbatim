@@ -144,6 +144,7 @@ fn windows() -> Vec<Window> {
         Window::Discard,
         Window::ClearRecords,
         Window::ForgetWords,
+        Window::AllowImages,
         Window::DeleteModel(catalog::DEFAULT),
         Window::DeleteNpu(catalog::DEFAULT),
     ]
@@ -489,4 +490,25 @@ fn what_was_said_can_be_selected() {
     rig.frame();
     assert_eq!(rig.screen.take_orders(), [Order::Select(None)]);
     assert!(rig.is_open());
+}
+
+#[test]
+fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
+    let asks = State { asks_for_images: true, ..state() };
+    let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
+    rig.screen.apply(Event::State(Box::new(asks.clone())), rig.now);
+    rig.settle();
+    assert_eq!(rig.screen.take_orders(), []);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.apply(Event::State(Box::new(asks.clone())), rig.now);
+    // 까닭을 보여 준 것이 저장되기 전에 상태가 한 번 더 와도 창은 하나만 연다.
+    rig.screen.apply(Event::State(Box::new(asks)), rig.now);
+    rig.settle();
+    assert_eq!(rig.screen.title(), "스크린샷을 클립보드에 넣을까요?");
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::ExplainedImages)]);
+    rig.tap("허용하기");
+    rig.settle();
+    assert!(!rig.is_open());
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowImages)));
 }
