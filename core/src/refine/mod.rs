@@ -12,6 +12,7 @@ mod layout;
 mod notation;
 mod repair;
 mod repeat;
+mod restate;
 pub(crate) mod value;
 pub(crate) mod words;
 
@@ -123,6 +124,10 @@ fn refine_run(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
         if rules.notation {
             notation::run(&mut doc);
         }
+        // "세 시"와 "3시"를 같은 모양으로 적은 뒤에 견준다.
+        if rules.repairs {
+            restate::run(&mut doc);
+        }
         if rules.layout {
             layout::run(&mut doc);
         }
@@ -174,6 +179,97 @@ mod tests {
                 assert_eq!(texts, ["네.", text, "가요."]);
             }
         }
+    }
+
+    #[test]
+    fn a_value_said_again_is_mended_with_its_place() {
+        let refined = |text: &str| refine(text, &[], None, Rules::ALL);
+        for (said, wanted) in [
+            ("분리수거는 수요일이야. 아니 목요일.", "분리수거는 목요일이야."),
+            ("회의는 세 시에 시작해. 아니 네 시.", "회의는 4시에 시작해."),
+            ("음, 회의는 삼월 사일이야. 아니 삼월 오일. 늦지 마.", "회의는 3월 5일이야. 늦지 마."),
+            ("분리수거는 수요일이야. 아니 목요일. 아니 금요일.", "분리수거는 금요일이야."),
+            ("요금은 이만 오천 원이야. 아니 육천 원.", "요금은 2만 5천 원이야. 아니 6천 원."),
+            // 부호로 적는 단위가 두 번 적히지 않는다.
+            ("할인은 50%. 아니 60%.", "할인은 60%."),
+            ("50% 할인이야. 아니 60%.", "60% 할인이야."),
+            ("할인율은 20%, 아니 30%야.", "할인율은 30%야."),
+            ("할인율은 20%, 아니 30%예요. 내일까지래요.", "할인율은 30%예요. 내일까지래요."),
+            ("이자는 3.5%, 아니 3.8%입니다.", "이자는 3.8%입니다."),
+            ("배터리가 50% 남았어. 아니 60%. 충전해.", "배터리가 60% 남았어. 충전해."),
+            ("오십 퍼센트 할인이야. 아니 육십 퍼센트.", "60% 할인이야."),
+        ] {
+            let Refined { text, edits, .. } = refined(said);
+            assert_eq!(text, wanted, "{said}");
+            // 고친 곳을 모두 되돌리면 말한 글이고, 모두 고치면 다듬은 글이다.
+            assert_eq!(apply(said, &edits), text);
+            assert_eq!(apply(said, []), said);
+            assert!(edits.windows(2).all(|pair| pair[0].end <= pair[1].start), "{edits:?}");
+            // 다시 다듬어도 같다.
+            assert_eq!(refined(&text).text, text);
+            assert_eq!(crate::polish::mend(&text), None);
+        }
+        // 단어의 시각은 바꾼 말의 자리에 남는다.
+        let word = |text: &str, start_ms| Word { text: text.to_owned(), start_ms, end_ms: start_ms + 100 };
+        let said = "회의는 수요일 3시야. 아니 목요일 4시. 늦지 마.";
+        let words: Vec<Word> = said.split(' ').zip(0..).map(|(text, i)| word(text, i * 100)).collect();
+        let Refined { text, words, .. } = refine(said, &words, None, Rules::ALL);
+        assert_eq!(text, "회의는 목요일 4시야. 늦지 마.");
+        assert_eq!(words.iter().map(|word| word.text.trim()).collect::<Vec<_>>().join(" "), text);
+        assert_eq!(words.last(), Some(&word("마.", 700)));
+        // 끄면 고치지 않는다.
+        let said = "분리수거는 수요일이야. 아니 목요일.";
+        assert_eq!(refine(said, &[], None, Rules { repairs: false, ..Rules::ALL }).text, said);
+        assert_eq!(refine(said, &[], None, Rules::NONE).text, said);
+        // 한 사람이 이어 말한 구간은 하나의 글로 본다. 다른 사람의 말은 함께 넘기지 않는다.
+        let piece = |text| Piece { text, words: &[], language: Some("ko") };
+        let texts: Vec<_> = refine_all(&[piece("분리수거는 수요일이야."), piece("아니 목요일. 늦지 마.")], Rules::ALL)
+            .into_iter()
+            .map(|r| r.text)
+            .collect();
+        assert_eq!(texts, ["분리수거는 목요일이야.", "늦지 마."]);
+        // 값의 뜻이 갈리면 그대로 둔다. 예전 규칙은 "2만 3만 원", "다음 주 내일"로 고쳤다.
+        for said in [
+            "요금은 2만 5천 원이야. 아니 3만 원.",
+            "요금은 2만 5천 원이야. 아니 6천 원.",
+            "120만 원 보냈어. 아니 30만 원.",
+            "35분 걸려. 아니 8분.",
+            "오전 11시에 봐. 아니 1시.",
+            "다음 주 월요일에 봐. 아니 내일.",
+            "수요일은 안 돼. 아니 목요일.",
+            "3시부터 5시까지야. 아니 6시.",
+        ] {
+            assert_eq!(refined(said).text, said);
+        }
+    }
+
+    #[test]
+    fn an_amount_is_replaced_as_a_whole_or_left_alone() {
+        for (said, wanted) in [
+            ("3만 5천 원, 아니 3만 6천 원 보냈어.", "3만 6천 원 보냈어."),
+            ("삼만 오천 원, 아니 사만 이천 원 보냈어.", "4만 2천 원 보냈어."),
+            ("30만 원, 아니 40만 원 보냈어.", "40만 원 보냈어."),
+            ("30만 원, 아니 120만 원 보냈어.", "120만 원 보냈어."),
+            ("8천 원, 아니 만 이천 원 냈어.", "1만 2천 원 냈어."),
+            ("2만 5천 원, 아니 26,000원 냈어.", "26,000원 냈어."),
+            ("12명, 아니 8명이 왔어.", "8명이 왔어."),
+        ] {
+            assert_eq!(refine(said, &[], None, Rules::ALL).text, wanted, "{said}");
+        }
+        for said in [
+            "3만 5천 원, 아니 4만 원 보냈어.",
+            "3만 5천 원 보냈어요. 아니 4만 원 보냈어요.",
+            "계약금은 1억 2천만 원, 아니 2억 원이에요.",
+            "2만 5천 원, 아니 6천 원 냈어.",
+            "2만 5천 원 아니 6천 원 냈어.",
+            "2천 5백만 원, 아니 30만 원이에요.",
+            "120만 원, 아니 30만 원 보냈어.",
+            "12만 원, 아니 3만 원 냈어.",
+        ] {
+            assert_eq!(refine(said, &[], None, Rules::ALL).text, said);
+        }
+        let said = "삼만 오천 원, 아니 사만 원 보냈어.";
+        assert_eq!(refine(said, &[], None, Rules::ALL).text, "3만 5천 원, 아니 4만 원 보냈어.");
     }
 
     #[test]

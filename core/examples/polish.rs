@@ -9,6 +9,8 @@
 //! `polish worth < 답.jsonl`: 모델에 묻지 않는 글(`polish::worth`)의 수와, 그래서 놓치는 고침의 수를 출력한다. 언어는 `language` 칸에서 읽는다.
 //! `polish worth show`는 놓치는 글과, 고칠 것이 없는데 묻는 글도 출력한다.
 //!
+//! `polish mend < 글.txt`: 한 줄에 하나씩 있는 글 가운데 `polish::mend`가 고친 것을 출력한다.
+//!
 //! `polish time`: 되풀이가 많은 글을 확인하는 데 걸리는 시간을 출력한다.
 //!
 //! `polish break < 글.txt`: 한 줄에 하나씩 있는 글의 낱말을 빼고, 바꾸고, 더한 틀린 답을 만들어, 받아들인 것을 모두 출력한다.
@@ -18,7 +20,7 @@ use std::{
     io::{Read, stdin},
 };
 
-use verbatim_core::polish::{check, worth};
+use verbatim_core::polish::{check, mend, worth};
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("time") {
@@ -27,6 +29,17 @@ fn main() {
     let mut text = String::new();
     stdin().read_to_string(&mut text).expect("standard input is UTF-8");
     let lines = text.lines().filter(|line| !line.is_empty() && !line.starts_with('#'));
+    if std::env::args().nth(1).as_deref() == Some("mend") {
+        let (mut all, mut changed) = (0, 0);
+        for line in lines {
+            all += 1;
+            if let Some(mended) = mend(line) {
+                changed += 1;
+                println!("  < {line}\n  > {mended}");
+            }
+        }
+        return println!("{changed} of {all} mended");
+    }
     if std::env::args().nth(1).as_deref() == Some("break") {
         return broken(&lines.map(|line| line.replace("\\n", "\n")).collect::<Vec<_>>());
     }

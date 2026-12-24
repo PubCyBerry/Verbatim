@@ -24,6 +24,8 @@ pub struct Part<'a> {
     pub start: usize,
     pub end: usize,
     pub value: Option<Value>,
+    /// 숫자로 적은 달과 날, "오전" 뒤의 시각. 앞뒤를 함께 읽어야 알 수 있어 `value`에는 없다.
+    pub date: Option<Value>,
     /// 뒤에서 말이 끊겼는지 여부.
     pub paused: bool,
     /// 문장이 끝났는지 여부.
@@ -86,7 +88,13 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
         } else {
             key.chars().map(Atom::Letter).collect()
         };
+        let date = fact.map(|fact| fact.value.clone()).filter(|value| {
+            let named = matches!(value, Value::Number { unit, .. } if ["월", "일", "날짜"].contains(&unit.as_str()))
+                || matches!(value, Value::Time { .. });
+            named && raw.starts_with(|c: char| c.is_ascii_digit())
+        });
         out.push(Part {
+            date,
             atoms,
             key,
             start,
@@ -104,15 +112,20 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
     out
 }
 
-/// 값과 뒤에 붙은 조사나 어미로 나눈다. 값으로 읽을지 분명하지 않으면 `None`이다.
-fn number(raw: &str, value: &Value, noted: &str) -> Option<Vec<Atom>> {
+/// `raw`에서 값 `value`를 적은 부분의 끝. "3시 반에"의 "3시 반"
+fn value_end(raw: &str, value: &Value) -> Option<usize> {
     let is_same = |text: &str| {
         let words = words(text);
         let facts = facts(&words);
         facts.len() == 1 && facts[0].value == *value && facts[0].from == 0 && facts[0].to == words.len()
     };
     let ends = raw.char_indices().map(|(at, c)| at + c.len_utf8());
-    let end = ends.into_iter().find(|&end| is_same(&raw[..end]))?;
+    ends.into_iter().find(|&end| is_same(&raw[..end]))
+}
+
+/// 값과 뒤에 붙은 조사나 어미로 나눈다. 값으로 읽을지 분명하지 않으면 `None`이다.
+fn number(raw: &str, value: &Value, noted: &str) -> Option<Vec<Atom>> {
+    let end = value_end(raw, value)?;
     let (written, tail) = raw.split_at(end);
     // "3만 5천"을 "5천 3만"으로 적어도 더한 값은 같다.
     let scale = |part: &str| if part.contains('억') { 2 } else { i32::from(part.contains('만')) };

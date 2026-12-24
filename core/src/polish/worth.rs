@@ -26,10 +26,31 @@ pub fn worth(text: &str, code: Option<&str>) -> bool {
     let spare = Spare::new(&text, &parts);
     let spares = (0..parts.len()).any(|from| (from + 1..=parts.len()).any(|to| spare.explains(&parts, from, to)));
     spares
+        || takes_back(&parts)
         || sentences(&text).any(|sentence| !sentence.ends_with('?') && is_question(sentence))
         || runs_on(&parts)
         || breaks_off(&parts)
         || (0..parts.len()).any(|at| is_misspaced(&parts, at))
+}
+
+/// 고쳐 말하는 신호가 말의 가운데에 있는지 여부. "가방은 큰 거로 가져와. 아니 작은 거."
+///
+/// 값만 다시 말한 것은 규칙이 고치지만, 다른 말로 고친 것은 언어 모델만 고칠 수 있다.
+fn takes_back(parts: &[Part]) -> bool {
+    parts.windows(3).any(|three| {
+        let [before, cue, after] = three else { return false };
+        let said = match cue.key.as_str() {
+            // "비밀번호를 아니", "내일이 아니"의 "아니"는 신호가 아니다.
+            "아니" => before.paused || !["이", "가", "을", "를"].contains(&before.josa()),
+            "아니다" | "아니지" | "정정" | "정정할게요" | "정정합니다" => {
+                before.paused || before.key == "아"
+            }
+            "잘못" => before.paused && after.key.starts_with("말했"),
+            _ => false,
+        };
+        // 물은 다음의 "아니"는 대답이다.
+        said && !before.asks && before.key != "아니"
+    })
 }
 
 /// 문장이 끝난 것 같은데 부호 없이 이어지는지 여부. "문은 열려 있습니다 그냥 들어오세요"
@@ -88,7 +109,8 @@ fn breaks_off(parts: &[Part]) -> bool {
         if !part.key.chars().any(is_hangul) {
             return at + 1 < parts.len() && is_open(part);
         }
-        let open = !part.josa().is_empty() && !may_end_clause(&part.key) || matches!(part.value, Some(Value::Day(_)));
+        let open = !part.josa().is_empty() && !may_end_clause(&part.key) && !is_whole(part)
+            || matches!(part.value, Some(Value::Day(_)));
         let joins = ["고", "서", "면", "는데", "지만", "려고", "니까", "며"].iter().any(|end| part.key.ends_with(end));
         // "남아 있는.", "제일 좋은."
         let describes = part.key.chars().count() > 1 && part.key.ends_with(['는', '던', '은', '운', '한']);
@@ -107,11 +129,45 @@ pub fn hangs(text: &str) -> bool {
     !marked && parts.last().is_some_and(is_open)
 }
 
+/// 끝이 조사처럼 보이지만 조사가 아닌 낱말인지 여부. "가져와"는 "가져"에 "와"가 붙은 말이 아니다. 애매하면 참이다.
+fn is_whole(part: &Part) -> bool {
+    #[rustfmt::skip]
+    const WORDS: &[&str] = &[
+        "대로", "스스로", "함부로", "거꾸로", "진짜로", "정말로", "따로", "바로", "서로", "새로", "별로", "걸로", "도로", "교차로", "활주로",
+        "함께", "저께", "사랑", "자랑", "아리랑", "여기까지",
+        "같이", "없이", "일찍이", "젊은이", "늙은이", "걸이", "꽂이", "떨이", "잡이", "놀이", "벌이", "돋이", "깎이", "집들이", "나들이", "맞이", "받이",
+        "말이", "살이", "길이", "높이", "깊이", "넓이", "먹이",
+        "산부인과", "정신과", "신경과", "청소년과", "문과", "학과", "결과", "효과", "성과", "만화가", "정치가", "저가",
+    ];
+    // "가져와"의 "가져"처럼 끝나는 낱말 가운데 이름인 것
+    #[rustfmt::skip]
+    const NAMES: &[&str] = &[
+        "엄마", "아빠", "회사", "의사", "기사", "여자", "남자", "의자", "날짜", "가스", "오빠", "누나", "강아지",
+    ];
+    const HOW: [&str; 11] = ["빨리", "이리", "저리", "그리", "자주", "다시", "늦게", "혼자", "금방", "들고", "타고"];
+    let key = part.key.as_str();
+    // "할께"는 "할게"를 잘못 적은 것이다.
+    let promise = key.strip_suffix('께').filter(|rest| !rest.ends_with('들')).and_then(|rest| rest.chars().last());
+    let promises = promise.is_some_and(|c| is_hangul(c) && (c as u32 - 0xac00) % 28 == 8);
+    if promises || WORDS.iter().any(|word| key.ends_with(word)) {
+        return true;
+    }
+    let Some(stem) = ["와", "가", "보다"].iter().find_map(|end| key.strip_suffix(end)) else { return false };
+    let Some(last) = stem.chars().last().filter(|c| is_hangul(*c)) else { return false };
+    // "가져", "돌아", "보내", "나"처럼 "ㅏ, ㅐ, ㅓ, ㅕ, ㅘ, ㅝ"로 끝나면 뒤에 "오다", "가다", "보다"가 올 수 있다.
+    let letter = last as u32 - 0xac00;
+    let joins = letter.is_multiple_of(28) && [0, 1, 4, 6, 9, 14].contains(&(letter / 28 % 21));
+    let pronoun = ["제", "내", "네", "누", "너", "저"].contains(&stem) || key == "나보다";
+    // "빨리와", "사들고와"
+    let how = HOW.iter().any(|word| stem.ends_with(word));
+    !pronoun && !NAMES.iter().any(|name| stem.ends_with(name)) && (joins || how)
+}
+
 /// 뒤에 말이 이어져야 하는 낱말인지 여부. 조사나 말끝처럼 보이는 명사가 많으므로 분명한 것만 고른다.
 fn is_open(part: &Part) -> bool {
-    const HANGING: [&str; 20] = [
+    const HANGING: [&str; 19] = [
         "on", "at", "in", "to", "for", "from", "with", "of", "by", "the", "a", "an", "and", "but", "or", "because",
-        "if", "my", "your", "is",
+        "if", "my", "your",
     ];
     let key = part.key.as_str();
     if key.is_ascii() {
@@ -131,12 +187,12 @@ fn is_open(part: &Part) -> bool {
         "보고", "광고", "창고", "재고", "참고", "냉장고", "독서", "부서", "순서", "보고서", "계약서", "견적서", "신청서", "이력서", "안내서", "도서", "문서", "비서",
         "냉면", "라면", "짜장면", "쫄면", "비빔면", "화면", "장면", "정면", "측면", "표면", "최고", "중고",
     ];
-    const PRONOUNS: [&str; 8] = ["제가", "내가", "네가", "누가", "저랑", "나랑", "너랑", "나와"];
+    const PRONOUNS: [&str; 7] = ["제가", "내가", "네가", "누가", "저랑", "나랑", "너랑"];
     #[rustfmt::skip]
     const JOINS: [&str; 16] = [
         "는데", "은데", "인데", "지만", "려고", "니까", "으면", "으며", "면서", "거나", "다가", "느라", "아서", "어서", "해서", "하고",
     ];
-    if NOUNS.iter().any(|noun| key.ends_with(noun)) {
+    if NOUNS.iter().any(|noun| key.ends_with(noun)) || is_whole(part) {
         return false;
     }
     let (stem, josa) = (part.stem(), part.josa());
@@ -216,6 +272,8 @@ mod tests {
             "벌써 도착했어?",
             "아주 아주 추웠다.",
             "맛이 아니라 가격이 중요하다.",
+            "내일 와? 아니 모레 가.",
+            "아니 그건 괜찮아.",
             "",
         ] {
             assert!(!worth(text, Some("ko")), "{text}");
@@ -267,6 +325,28 @@ mod tests {
         ] {
             assert!(!hangs(text), "{text}");
         }
+        // 이름 뒤의 조사는 그대로 끊긴 말이다.
+        #[rustfmt::skip]
+        let open = [
+            "친구와.", "엄마가.", "회사가.", "동생과.", "우유와.", "작년보다.", "나보다.", "엄마보다.", "선생님께.", "사람들이.", "버스로.",
+        ];
+        // 조사와 모양이 같은 말
+        #[rustfmt::skip]
+        let whole = [
+            "자료도 가져와.", "애들 데려와.", "얼른 돌아와.", "잘 다녀와.", "안으로 들어와.", "이제 내려와.", "이따 나와.", "여기로 올라와.", "우산 챙겨와.",
+            "간식 사와.", "나한테 보내와.", "빨리와.", "이거 가져가.", "먼저 들어가.", "이제 돌아가.", "그냥 지나가.", "비가 오나보다.", "그런가보다.", "네 마음대로.",
+            "있는 그대로.", "그걸로.", "친구랑 함께.", "그저께.", "내가 할께.", "늘 하던 것과 똑같이.", "오늘은 여기까지.", "주말에 집들이.", "먹고 싶은 건 계란말이.",
+            "내일은 산부인과.", "직업은 만화가.", "보나.", "하나.", "둘 중 하나.", "그건 아니고 별로.",
+        ];
+        let wrong: Vec<_> =
+            open.iter().filter(|text| !hangs(text)).chain(whole.iter().filter(|text| hangs(text))).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        // 묻지 않아도 되는 짧은 말
+        let asked: Vec<_> = ["자료도 가져와.", "이거 가져가.", "이제 내려와.", "잘 다녀와.", "네 마음대로 해."]
+            .into_iter()
+            .filter(|text| worth(text, Some("ko")))
+            .collect();
+        assert!(asked.is_empty(), "{asked:?}");
     }
 
     #[test]
@@ -284,6 +364,9 @@ mod tests {
             "저는 내일. 서울에 가요.",
             "냉장고에 남아 있는. 우유는 버려.",
             "제일 좋은. 자리로 줘.",
+            "가방은 큰 거로 가져와. 아니 작은 거.",
+            "책 세 권 가져와. 아니 네 권. 아니 다섯 권.",
+            "다음 역에서 내려. 이 번 아니 일 번 출구로 나와.",
             "영화는 6시에 시작해. 아니 7시에 시작해.",
             "생일 선물은. 생일 선물은 책으로 하자.",
             "먹을수 있는 만큼만 담으세요.",
