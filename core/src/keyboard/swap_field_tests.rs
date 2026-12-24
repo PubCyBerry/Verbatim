@@ -592,3 +592,21 @@ fn another_field_is_left_alone() {
         }
     }
 }
+
+/// 아무것도 넣기 전에 커서가 옮겨지고, 앱이 알려 준 글이 우연히 잘린 글처럼 보인다.
+#[test]
+fn a_text_that_only_looks_cut_is_left_alone() {
+    let old = ".🙂- 🙂- - ..";
+    for part in 0..3 {
+        for until in 0..12 {
+            for app in [App::Plain, App::Partial(12)] {
+                let (from, to) = ("🙂- - .".to_owned(), "🙂 - .".to_owned());
+                let swap = Swap { place: Place::Behind, from, to, end: None, before: Some(".🙂- ".to_owned()) };
+                let mut page = Page::new(app, old, 12, Event::Touch(part), until);
+                let done = run(&mut page, &swap);
+                let text = page.text();
+                assert!(text == old || text == ".🙂- 🙂 - ..", "{part} {until} {app:?}: {text:?} {done:?}");
+            }
+        }
+    }
+}
