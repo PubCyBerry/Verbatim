@@ -415,6 +415,7 @@ impl Keyboard {
     /// 화면의 방향이나 모드가 바뀌기 전의 키보드를 이어받는다. 받아쓰던 글은 같은 입력란에 이어 넣는다.
     fn succeed(&mut self, env: &mut JNIEnv, last: Self) -> JniResult<()> {
         self.scene.set_face(last.scene.face().clone(), 0);
+        self.scene.take_after(&last.scene, uptime());
         self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
@@ -1115,10 +1116,7 @@ impl Keyboard {
                 "tidy wrote: replaced={replaced} settled={settled} moved={moved} left={speaks} {counts:?}"
             );
             self.completion.write(now);
-            // 듣거나 전사하는 동안에는 끝난 뒤에 보여 준다.
-            if *self.scene.face() == Face::Ready {
-                self.show_undo();
-            }
+            self.show_undo();
         }
         let mut refused = false;
         for step in steps {
@@ -1448,8 +1446,7 @@ impl Keyboard {
         let typed = self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty());
         self.scene.set_undo(typed && !self.stale && !self.ours);
         let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
-        let ready = *self.scene.face() == Face::Ready;
-        self.scene.set_tidied(tidied && ready && !self.stale && !self.ours, uptime());
+        self.scene.set_tidied(tidied && !self.stale && !self.ours, uptime());
     }
 
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
@@ -1882,6 +1879,7 @@ impl Keyboard {
         // 한다.
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
         self.scene.open(editor, &before, cursor, enter, voice);
+        self.scene.wait_again(uptime());
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());
         }
@@ -1895,8 +1893,9 @@ impl Keyboard {
         if goes_on && fixed.last().is_some_and(|last| !last.undo.now().is_empty()) {
             self.fixed = fixed;
             self.check_fixed(env)?;
-            self.show_undo();
         }
+        // 받아쓴 글이 커서 앞에 그대로 있으면 화면을 돌린 뒤에도 지우거나 되돌릴 수 있다.
+        self.show_undo();
         if turned_away {
             self.miss(env, if turned || renewed { &Miss::Turned } else { &Miss::Moved })?;
         }
