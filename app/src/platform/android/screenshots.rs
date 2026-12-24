@@ -1,7 +1,8 @@
 //! 방금 찍은 화면을 클립보드에 넣는다.
 //!
 //! 기기의 사진 목록이 바뀔 때와 음성 키보드를 열 때 본다. 음성 키보드를 골라 두면 시스템이 이 프로세스를 켜 두므로 키보드가 닫혀
-//! 있어도 알아차린다. 그림의 내용은 읽지 않고, 폴더와 시각만 본다. 파일의 이름과 주소는 로그에 남기지 않는다.
+//! 있어도 알아차린다. 고를 때는 폴더와 시각만 본다. 넣은 그림은 버튼에 작게 보여 주려고만 열고, 메모리에만 둔다. 파일의 이름과 주소는
+//! 로그에 남기지 않는다.
 
 use std::{
     sync::{
@@ -15,7 +16,7 @@ use std::{
 use jni::{
     JNIEnv,
     errors::Result as JniResult,
-    objects::{JObject, JValue},
+    objects::{GlobalRef, JObject, JValue},
 };
 use verbatim_core::{
     keyboard::Setup,
@@ -31,6 +32,22 @@ const GATHER_MS: u64 = 250;
 
 /// 앞서 본 그림의 번호. 보는 동안 잡고 있어 같은 그림을 두 번 넣지 않는다.
 static LAST: Mutex<i64> = Mutex::new(0);
+
+/// 버튼에 보여 줄 작은 그림과, 그 그림이 클립보드에 들어간 시각(epoch ms).
+static PICTURE: Mutex<Option<(u64, GlobalRef)>> = Mutex::new(None);
+
+/// 작은 그림의 크기(픽셀). 세로로 긴 화면에서도 버튼을 채울 만큼이다.
+const PICTURE_SIZE: [i32; 2] = [192, 432];
+
+/// 클립보드에 `at`에 들어간 그림의 작은 그림(Bitmap).
+pub fn picture(at: u64) -> Option<GlobalRef> {
+    PICTURE.lock().unwrap().as_ref().filter(|(known, _)| *known == at).map(|(_, picture)| picture.clone())
+}
+
+/// 작은 그림을 버린다. `at`에 들어간 것은 남긴다.
+pub fn forget_pictures(at: Option<u64>) {
+    PICTURE.lock().unwrap().take_if(|(known, _)| Some(*known) != at);
+}
 
 /// 사진 목록이 바뀌면 알게 한다. 프로세스가 끝날 때까지 듣는다. 권한이 없어도 들을 수 있고, 볼 수 있는지는 볼 때마다 확인한다.
 pub fn listen(env: &mut JNIEnv, app: &JObject, handler: &JObject) -> JniResult<()> {
@@ -74,6 +91,12 @@ pub fn look() {
             Ok(Some(id)) => {
                 *last = id;
                 info!("Verbatim", "a screenshot was put on the clipboard");
+                // 오류의 글에는 그림의 주소가 있을 수 있어 적지 않는다.
+                match with_env(|env, context| shrink(env, context, id)) {
+                    Ok(picture) => *PICTURE.lock().unwrap() = Some(picture),
+                    Err(_) => error!("Verbatim", "screenshots: no small picture"),
+                }
+                keyboard::look_again();
             }
             Ok(None) => {}
             Err(e) => error!("Verbatim", "screenshots: {e}"),
@@ -163,12 +186,30 @@ fn copied_at(env: &mut JNIEnv, clipboard: &JObject) -> JniResult<u64> {
     Ok(env.call_method(&description, "getTimestamp", "()J", &[])?.j()?.max(0) as u64)
 }
 
-/// 그림의 주소를 클립보드에 넣는다. 붙여넣는 앱에는 시스템이 이 그림만 읽을 권한을 준다.
-fn put(env: &mut JNIEnv, context: &JObject, clipboard: &JObject, id: i64) -> JniResult<()> {
+/// 방금 클립보드에 넣은 그림을 작게 연다. 함께 돌려주는 값은 넣은 시각이다.
+fn shrink(env: &mut JNIEnv, context: &JObject, id: i64) -> JniResult<(u64, GlobalRef)> {
+    let clipboard = system_service(env, context, "clipboard")?;
+    let at = copied_at(env, &clipboard)?;
+    let uri = address(env, id)?;
+    let size = env.new_object("android/util/Size", "(II)V", &PICTURE_SIZE.map(JValue::Int))?;
+    let resolver = env.call_method(context, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+    let none = JObject::null();
+    let form = "(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;";
+    let arguments = [(&uri).into(), (&size).into(), (&none).into()];
+    let picture = env.call_method(&resolver, "loadThumbnail", form, &arguments)?.l()?;
+    Ok((at, env.new_global_ref(picture)?))
+}
+
+fn address<'a>(env: &mut JNIEnv<'a>, id: i64) -> JniResult<JObject<'a>> {
     let images = images(env)?;
     let form = "(Landroid/net/Uri;J)Landroid/net/Uri;";
     let arguments = [(&images).into(), JValue::Long(id)];
-    let uri = env.call_static_method("android/content/ContentUris", "withAppendedId", form, &arguments)?.l()?;
+    env.call_static_method("android/content/ContentUris", "withAppendedId", form, &arguments)?.l()
+}
+
+/// 그림의 주소를 클립보드에 넣는다. 붙여넣는 앱에는 시스템이 이 그림만 읽을 권한을 준다.
+fn put(env: &mut JNIEnv, context: &JObject, clipboard: &JObject, id: i64) -> JniResult<()> {
+    let uri = address(env, id)?;
     let resolver = env.call_method(context, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
     let label = env.new_string("스크린샷")?;
     let form = "(Landroid/content/ContentResolver;Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;";

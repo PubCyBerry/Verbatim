@@ -361,6 +361,83 @@ fn copied_text_is_pasted_with_one_press() {
     assert!(!shown(&scene));
 }
 
+#[test]
+fn a_new_screenshot_comes_before_the_words() {
+    let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
+    let words = |scene: &Scene| scene.nodes(0).iter().any(|node| matches!(node.target, Target::Suggestion(_)));
+    let typing = |learned: bool| {
+        let memory = Shared::default();
+        if learned {
+            memory.learn("회의록 회의록");
+        }
+        let mut scene = Scene::new(memory);
+        scene.resize(SHAPE);
+        scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+        let letter = key(&mut scene, Code::Char('ㅎ'));
+        press(&mut scene, letter, 0, 30);
+        assert_eq!((words(&scene), shown(&scene)), (learned, false));
+        scene
+    };
+    for learned in [false, true] {
+        // 낱말을 적다가 화면을 찍었다.
+        let mut scene = typing(learned);
+        scene.set_image(1, true, true);
+        assert!(shown(&scene) && !words(&scene));
+        // 다시 알려도 그대로다. 이어서 치면 제안에 자리를 내어 준다. 제안이 없으면 낱말을 적는 중이어도 있다.
+        scene.set_image(1, true, true);
+        assert!(shown(&scene));
+        let letter = key(&mut scene, Code::Char('ㅗ'));
+        press(&mut scene, letter, 100, 30);
+        scene.set_image(1, true, true);
+        assert_eq!((words(&scene), shown(&scene)), (learned, !learned));
+        // 또 찍으면 다시 먼저 보인다. 붙여넣으면 끝난다.
+        scene.set_image(2, true, true);
+        assert!(shown(&scene) && !words(&scene));
+        assert!(has(&press(&mut scene, Target::Paste, 5000, 30), &Order::Type(Action::Paste)));
+        scene.set_image(2, true, false);
+        assert!(!shown(&scene));
+        // 오래된 그림은 먼저 보이지 않는다.
+        let mut scene = typing(learned);
+        scene.set_image(3, false, false);
+        assert_eq!((words(&scene), shown(&scene)), (learned, !learned));
+    }
+}
+
+#[test]
+fn an_asking_notice_opens_the_app_once() {
+    let ask = |scene: &Scene| scene.nodes(0).into_iter().find(|node| node.target == Target::Ask);
+    for voice in [false, true] {
+        let mut scene = open(TEXT, voice);
+        scene.ask("사진을 허용해 주세요".to_owned(), 0);
+        assert_eq!(ask(&scene).expect("it can be pressed").label, "사진을 허용해 주세요");
+        assert!(has(&press(&mut scene, Target::Ask, 100, 30), &Order::OpenApp));
+        assert!(ask(&scene).is_none() && !scene.is_notifying());
+    }
+    // 글자를 치거나 시간이 지나면 치운다. 다른 알림은 누를 수 없다.
+    let mut scene = open(TEXT, false);
+    scene.ask("사진을 허용해 주세요".to_owned(), 0);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 100, 30);
+    assert!(!scene.is_notifying());
+    scene.ask("사진을 허용해 주세요".to_owned(), 0);
+    scene.tick(19_000);
+    assert!(scene.is_asking());
+    scene.tick(21_000);
+    assert!(!scene.is_asking());
+    // 같은 입력란을 다시 열어도 남은 시간만큼 이어서 보인다.
+    scene.ask("사진을 허용해 주세요".to_owned(), 0);
+    let ask_left = scene.take_ask(5000).expect("it is still shown");
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+    assert!(!scene.is_asking());
+    scene.ask_until(ask_left.0, ask_left.1);
+    assert!(scene.is_asking() && ask(&scene).is_some());
+    assert!(scene.take_ask(21_000).is_none() && !scene.is_notifying());
+    scene.notify("되돌릴 수 없습니다".to_owned(), 30_000);
+    assert_eq!(scene.take_ask(30_000), None);
+    assert!(scene.is_notifying());
+    assert!(ask(&scene).is_none());
+}
+
 /// 누른 자리를 `gap`(ms)마다 거듭 누르고, 그동안 한 일을 모은다. 앱이 할 일은 `answer`가 한다.
 fn tap_on(scene: &mut Scene, target: Target, times: u64, answer: impl Fn(&mut Scene, u64)) -> (Vec<Order>, u64) {
     const GAP: u64 = 400;
