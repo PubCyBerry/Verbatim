@@ -99,12 +99,12 @@ pub struct Script {
 }
 
 impl Script {
-    /// `changes`는 `찾을 글=>바꿀 글`이고, `|`로 나누면 차례로 바꾼다.
+    /// `changes`는 `찾을 글=>바꿀 글`이고, `|`로 나누면 차례로 바꾼다. 줄바꿈은 adb로 넘기기 어려우므로 바꿀 글에 `\n`으로 적는다.
     pub fn new(changes: &str, after_ms: i32) -> Self {
         let changes = changes.split('|').filter_map(|change| change.split_once("=>"));
         let changes = changes.filter(|(from, _)| !from.is_empty());
         Self {
-            changes: changes.map(|(from, to)| (from.to_owned(), to.to_owned())).collect(),
+            changes: changes.map(|(from, to)| (from.to_owned(), to.replace("\\n", "\n"))).collect(),
             after: Duration::from_millis(u64::try_from(after_ms).unwrap_or(0)),
         }
     }
@@ -246,6 +246,12 @@ mod tests {
         assert_eq!(script.after, Duration::from_millis(900));
         assert_eq!(script.answer("음 회의는 세 시. 아니 네 시에 해요."), "회의는 네 시에 해요.");
         assert_eq!(script.answer("고칠 것이 없어요."), "고칠 것이 없어요.");
+    }
+
+    #[test]
+    fn a_script_can_break_lines() {
+        let script = Script::new(r"우유랑 계란 사야 해.=>사야 할 것:\n- 우유\n- 계란", 0);
+        assert_eq!(script.answer("우유랑 계란 사야 해."), "사야 할 것:\n- 우유\n- 계란");
     }
 
     #[test]

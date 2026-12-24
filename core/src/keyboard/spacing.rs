@@ -5,7 +5,7 @@
 
 use super::BEFORE;
 use crate::{
-    refine::{item_number, list_end},
+    refine::{ListItem, is_dashed, item_number, list_end},
     text::{self, unspaced},
 };
 
@@ -20,8 +20,8 @@ pub const LIST: usize = 1024;
 pub struct Around {
     pub before: String,
     pub after: String,
-    /// 커서가 목록의 항목 끝이나 그 바로 아래의 빈 줄에 있으면 그 항목의 번호.
-    pub item: Option<usize>,
+    /// 커서가 목록의 항목 끝이나 그 바로 아래의 빈 줄에 있으면 그 항목. `- `로 시작하는 목록은 앱이 넣은 것만 센다.
+    pub item: Option<ListItem>,
     /// 입력란을 읽지 못해 마지막으로 넣은 글자만 아는지 여부.
     pub unread: bool,
 }
@@ -39,17 +39,28 @@ impl From<&str> for Around {
 }
 
 impl Around {
-    /// 입력란에서 읽은 글.
+    /// 입력란에서 읽은 글. 앱이 넣은 `- ` 목록은 [`Listing::read`](super::listing::Listing::read)로 알아낸다.
     pub fn new(before: String, after: String) -> Self {
-        // 뒤에 같은 줄의 글이 있으면 항목의 가운데다.
-        let at_end = after.trim_start_matches([' ', '\u{a0}']).chars().next().is_none_or(|next| next == '\n');
         // 빈 줄을 하나 두었으면 목록을 끝낸 것이고, 띄우거나 쉼표를 찍었으면 그 항목에 이어 적으려는 것이다.
         let line = before.strip_suffix('\n').unwrap_or(&before);
         let closed = !line.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-'));
-        let item = if at_end && closed { list_end(line) } else { None };
+        let item = list_end(line).filter(|item| closed && *item != ListItem::Dashed);
         let mut around = Self { before, after, item, unread: false };
+        around.item = around.item.filter(|_| around.is_at_end());
         around.trim();
         around
+    }
+
+    /// 커서가 줄의 끝에 있는지 여부. 뒤에 같은 줄의 글이 있으면 항목의 가운데다.
+    pub(super) fn is_at_end(&self) -> bool {
+        self.after.trim_start_matches([' ', '\u{a0}']).chars().next().is_none_or(|next| next == '\n')
+    }
+
+    /// 커서 앞에 손으로 친 글을 넣었다. 손으로 시작한 `- ` 목록은 세지 않는다.
+    pub fn push_typed(&mut self, text: &str) {
+        let item = self.item;
+        self.push(text);
+        self.item = self.item.filter(|now| *now != ListItem::Dashed || item == Some(ListItem::Dashed));
     }
 
     /// 커서 앞에 글을 넣었다.
@@ -62,7 +73,7 @@ impl Around {
     }
 
     /// `text`를 넣은 뒤의 [`Self::item`].
-    fn item_after(&self, text: &str) -> Option<usize> {
+    fn item_after(&self, text: &str) -> Option<ListItem> {
         let fresh = self.before.ends_with('\n');
         let (head, rest) = match text.split_once('\n') {
             _ if fresh => ("", text),
@@ -73,8 +84,11 @@ impl Around {
         if rest.is_empty() {
             return self.item.filter(|_| head.trim().is_empty()).or_else(|| list_end(text));
         }
-        // 이어서 다음 번호를 붙였으면 목록이 이어진다.
-        let next = |last: usize, line: &str| item_number(line).filter(|number| *number == last + 1);
+        // 이어서 다음 번호나 `- `를 붙였으면 목록이 이어진다.
+        let next = |last, line: &str| match last {
+            ListItem::Numbered(last) => item_number(line).filter(|number| *number == last + 1).map(ListItem::Numbered),
+            ListItem::Dashed => is_dashed(line).then_some(ListItem::Dashed),
+        };
         self.item.and_then(|item| rest.lines().try_fold(item, next)).or_else(|| list_end(text))
     }
 

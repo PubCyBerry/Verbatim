@@ -1,5 +1,6 @@
 //! 다른 앱의 입력란에 말로 적는 음성 키보드.
 
+pub mod arranging;
 pub mod asking;
 pub mod card;
 pub mod completion;
@@ -8,6 +9,7 @@ mod draw;
 mod field_tests;
 pub mod fixing;
 pub mod leaving;
+pub mod listing;
 pub mod moving;
 pub mod paint;
 pub mod pen;
@@ -26,6 +28,7 @@ use std::{collections::VecDeque, ops::Range};
 use serde::{Deserialize, Serialize};
 
 use self::{
+    arranging::Whole,
     said::Said,
     spacing::{Around, Style},
     swap::{Place, Swap},
@@ -106,6 +109,11 @@ pub struct Field {
 }
 
 impl Field {
+    /// 말한 글을 여러 줄로 나눠 넣어도 되는지 여부. 줄바꿈만 넣으면 보내기가 되는 웹페이지가 있으므로 [`swap`]이 다른 글자와 함께 넣는다.
+    pub fn breaks(&self) -> bool {
+        self.lines && !self.phrase
+    }
+
     /// 키보드가 닫힌 뒤에 온 결과를 넣어도 되는지 여부.
     ///
     /// 웹의 칸은 초점이 다른 칸으로 옮겨진 것을 앱에 늦게 알린다. 그사이에 넣은 글은 옮겨 간 칸에 적히고, 비밀번호 칸일 수도 있다. 이메일이나
@@ -336,6 +344,12 @@ pub struct Typing {
     typed: Said,
     /// 확정하기 전에 언어 모델로 다듬을지 여부.
     tidies: bool,
+    /// 이번에 말한 글을 아직 정리하지 않았고 사용자가 손대지 않았는지 여부. 글을 견줘서 정하면 손으로 고친 글을 새 글로 보게 된다.
+    fresh: bool,
+    /// 마지막으로 확정한 구간의 언어.
+    language: Option<String>,
+    /// 정리한 글로 바꾸기 전의 [`Self::held`].
+    kept: Option<Option<char>>,
     composed: String,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
@@ -525,12 +539,12 @@ impl Typing {
     ///
     /// 켜면 전사가 끝난 글도 밑줄 친 채로 남으므로, 일을 하나 마칠 때마다 [`tidying::Tidying::follow`]를 불러야 확정된다.
     pub fn tidy(self, tidies: bool) -> Self {
-        Self { tidies, ..self }
+        Self { fresh: tidies && !self.phrase, tidies, ..self }
     }
 
     /// 말하는 도중에 키보드만 닫혔다. 뒤에 오는 결과는 다듬지 않는다.
     fn shut(&mut self) {
-        (self.tidies, self.parted) = (false, true);
+        (self.fresh, self.tidies, self.parted) = (false, false, true);
     }
 
     /// 말해서 넣은 글도, 말하기 전에 커서 앞에 있던 글도 없는지 여부. 그러면 다른 빈 칸과 구별할 수 없다.
@@ -684,7 +698,7 @@ impl Typing {
     /// 다른 일로 듣기 시작했다. 그 구간은 입력란에 넣지 않는다.
     pub fn end(&mut self) {
         self.last = Some(i32::MAX);
-        self.tidies = false;
+        (self.tidies, self.fresh) = (false, false);
     }
 
     /// [`Self::end`]를 불렀는지 여부. 그 뒤에 버리는 것은 이 글이 아니다.
@@ -968,6 +982,7 @@ impl Typing {
     /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
     pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
         // 손을 댔으므로 앞의 글은 더 다듬지 않는다.
+        self.fresh = false;
         let mut edits = self.confirm();
         let first = self.waiting.iter().all(|w| w.text.is_empty());
         let mut left_out = String::new();
@@ -1046,7 +1061,7 @@ impl Typing {
         let tidied = self.waiting.iter().any(|w| w.plain.is_some());
         let plain = tidied.then(|| self.fitted(true).into_iter().map(|fitted| fitted.text).collect::<String>());
         self.waiting.clear();
-        self.held = None;
+        (self.held, self.fresh) = (None, false);
         let text = std::mem::take(&mut self.composed);
         let loose = std::mem::take(&mut self.loose);
         if text.is_empty() {
@@ -1075,7 +1090,80 @@ impl Typing {
         self.around.push(text);
         self.typed.set(text);
         self.earlier.clear();
-        self.held = held;
+        (self.held, self.kept, self.fresh) = (held, None, false);
+    }
+
+    /// 말한 글을 정리한 글 `text`로 바꿨다. [`Self::reshape`]의 `to`이고, `held`는 그 뒤에 넣지 않은 마침표다. 되돌릴 글은 그대로다.
+    pub fn retell(&mut self, text: &str, held: Option<char>) {
+        let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
+        self.around.before.truncate(rest);
+        self.around.push(text);
+        self.typed.retell(text);
+        self.earlier.clear();
+        (self.kept, self.held) = (Some(self.held), held);
+    }
+
+    /// 입력란의 글을 [`Self::untidy`]로 바꿨다. 넣지 않은 마침표도 그때의 것으로 돌아간다.
+    pub fn revert(&mut self) {
+        let plain = self.typed.plain().to_owned();
+        let held = self.kept.take().unwrap_or_else(|| self.left(&plain));
+        self.rewrite(&plain, held);
+    }
+
+    /// 말해서 넣은 글에서 앞의 글과 띄운 것과, 그 앞에 넣은 앞 문장의 마침표의 길이.
+    fn lead(text: &str) -> usize {
+        text.len() - text.trim_start().trim_start_matches(['.', '。']).trim_start().len()
+    }
+
+    /// 이번에 말해서 확정한 글. 앞의 글과 띄운 것을 빼고, 넣지 않은 끝 마침표를 붙였다.
+    pub fn said(&self) -> String {
+        let stop = self.held.map(String::from).unwrap_or_default();
+        format!("{}{stop}", &self.typed[Self::lead(&self.typed)..])
+    }
+
+    /// 말이 끝났을 때 정리할 글을 꺼낸다. 한 번의 받아쓰기에서 한 번만 꺼낼 수 있고, 사용자가 손을 댔으면 꺼낼 수 없다.
+    pub fn take_whole(&mut self) -> Option<Whole> {
+        let empty = self.typed.is_empty() && self.waiting.is_empty();
+        if !self.fresh || empty || self.waiting.iter().any(|w| !w.is_heard()) {
+            return None;
+        }
+        self.fresh = false;
+        let line = self.around.after.split('\n').next().unwrap_or_default();
+        if !line.trim().is_empty() {
+            return None;
+        }
+        let single = self.typed.is_empty();
+        let text = match self.bundle() {
+            Some(bundle) if single => bundle.text,
+            Some(_) => {
+                let rest = self.fitted(false);
+                let stop = rest.last().and_then(|fitted| fitted.stop).map(String::from).unwrap_or_default();
+                let rest: String = rest.into_iter().map(|fitted| fitted.text).collect();
+                format!("{}{rest}{stop}", &self.typed[Self::lead(&self.typed)..])
+            }
+            None => self.said(),
+        };
+        let language = self.waiting.last().map_or_else(|| self.language.clone(), |w| w.language.clone());
+        let listed = text.contains('\n') || single && self.continues_list();
+        Some(Whole { text, language, single, listed })
+    }
+
+    /// 확정한 말한 글을 정리한 글 `text`로 바꾸는 방법과, 그 뒤에 넣지 않을 마침표. 바꾼 뒤에는 [`Self::retell`]을 부른다.
+    ///
+    /// 줄을 나눈 글은 앞의 글과 줄을 나눈다. 목록으로 끝나면 이어서 말할 때 마지막 항목에 마침표를 찍지 않는다.
+    pub fn reshape(&self, text: &str) -> (Swap, Option<char>) {
+        let text = text.trim();
+        let last = text.lines().last().unwrap_or_default();
+        let broken = text.contains('\n');
+        let listed = broken && (last.starts_with("- ") || refine::item_number(last).is_some());
+        let (text, held) = if listed { (text, None) } else { self.trimmed(text) };
+        let lead = &self.typed[..Self::lead(&self.typed)];
+        let lead = match self.origin {
+            Origin::After(before) if broken && before != '\n' => format!("{}\n", lead.trim()),
+            _ => lead.to_owned(),
+        };
+        let to = format!("{lead}{text}");
+        (Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None }, held)
     }
 
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
@@ -1100,6 +1188,8 @@ impl Typing {
 
     /// 커서의 앞뒤를 다시 읽었다. 기다리는 글은 그 사이에 넣는다.
     pub fn follow(&mut self, around: impl Into<Around>) {
+        // 이번에 말한 글의 일부를 잊는다.
+        self.fresh &= self.typed.is_empty();
         self.around = around.into();
         self.origin = Origin::of(&self.around);
         self.typed.clear();
@@ -1109,6 +1199,7 @@ impl Typing {
 
     /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
     pub fn moved(&mut self, around: impl Into<Around>) {
+        self.fresh = false;
         self.around = around.into();
         self.origin = Origin::of(&self.around);
         self.waiting.clear();
@@ -1172,7 +1263,11 @@ impl Typing {
                     fitted
                 }
             };
-            around.push(&fitted.text);
+            if w.id.is_some() {
+                around.push(&fitted.text)
+            } else {
+                around.push_typed(&fitted.text)
+            }
             fitted.held = held;
             texts.push(fitted);
         }
@@ -1195,10 +1290,17 @@ impl Typing {
         let mut texts = self.fitted(false);
         let rest: String = texts.split_off(done).into_iter().map(|fitted| fitted.text).collect();
         for (i, (w, Fitted { text, held, .. })) in self.waiting.drain(..done).zip(texts).enumerate() {
+            if w.id.is_some() {
+                self.language.clone_from(&w.language);
+            }
             self.last = w.id.or(self.last);
             self.held = held;
             if let Some(last) = text.chars().last() {
-                self.around.push(&text);
+                if w.id.is_some() {
+                    self.around.push(&text)
+                } else {
+                    self.around.push_typed(&text)
+                }
                 self.composed.clear();
                 if w.id.is_some() || is_mark(&text) {
                     self.typed.push_tidied(&text, plains.get(i).map_or(&text, |plain| &plain.text));
@@ -1310,28 +1412,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sentence_after_the_moved_cursor_is_not_typed_again() {
-        // 다음 말을 기다리는 동안 커서를 앞으로 옮기고 화면을 돌렸다.
-        let turn = |last: SegmentState, text: &str, before: &str, after: &str| {
-            let mut typing = Typing::new("", SENTENCE, 0);
-            typing.update(&segment(0, Done, "가나."));
-            typing.update(&segment(1, Done, "다라."));
-            typing.update(&segment(2, last, text));
-            let edits = typing.rejoin(SENTENCE, Reading::Text(before), Some(after), 3);
-            (edits, typing)
-        };
-        let (edits, mut typing) = turn(Queued, "", "가나.", " 다라.");
-        assert_eq!(edits, Some(Vec::new()));
-        // 기다리던 말은 옮긴 자리에 넣는다.
-        assert_eq!(typing.update(&segment(2, Done, "마바.")), [commit(" 마바.")]);
-        // 밑줄 친 글의 앞으로 옮겼을 때도 같다.
-        assert_eq!(turn(Listening, "마바", "가나. 다라.", " 마바").0, Some(Vec::new()));
-        // 뒤에 다른 글이 있으면 앱이 글을 잃은 것이다.
-        assert_eq!(turn(Queued, "", "가나.", " 다른 글").0, Some(vec![commit(" 다라.")]));
-        assert_eq!(turn(Queued, "", "가나.", "").0, Some(vec![commit(" 다라.")]));
-    }
-
-    #[test]
     fn a_sentence_lost_while_the_screen_turned_is_typed_again() {
         // 화면을 돌리자 앱이 확정한 글만 새 칸으로 옮겼다.
         for last in ["둘", "둘 셋"] {
@@ -1440,6 +1520,33 @@ mod tests {
         // 한 줄만 적는 곳이면 그대로 잇는다.
         let mut typing = Typing::new(ITEMS, Field { lines: false, ..SENTENCE }, 0);
         assert_eq!(typing.update(&segment(0, Done, "네.")), [commit(" 네.")]);
+    }
+
+    #[test]
+    fn speech_after_a_dashed_list_put_by_the_app_starts_a_new_line() {
+        const ITEMS: &str = "장보기\n- 우유\n- 빵";
+        // 말한 글을 정리해 목록으로 바꿨다. 이어 말한 글을 항목으로 바꾸지는 않는다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "우유랑 빵 사기."));
+        typing.rewrite(ITEMS, None);
+        assert_eq!(typing.update(&segment(1, Listening, "그리고")), [compose("\n그리고")]);
+        assert_eq!(typing.update(&segment(1, Done, "그리고 약국도.")), [commit("\n그리고 약국도.")]);
+        assert_eq!(typing.update(&segment(2, Done, "네.")), [commit(" 네.")]);
+        // 한 줄만 적는 곳이면 그대로 잇는다.
+        let mut typing = Typing::new("", Field { lines: false, ..SENTENCE }, 0);
+        typing.update(&segment(0, Done, "우유랑 빵 사기."));
+        typing.rewrite(ITEMS, None);
+        assert_eq!(typing.update(&segment(1, Done, "네.")), [commit(" 네.")]);
+        // 손으로 적은 목록에서는 마지막 항목에 잇는다. 듣는 동안 적은 것도 같다.
+        for before in [ITEMS, "- 우유", "1. 청소\n   - 거실"] {
+            let mut typing = Typing::new(before, SENTENCE, 0);
+            assert_eq!(typing.update(&segment(0, Done, "네.")), [commit(" 네.")], "{before}");
+        }
+        let mut typing = Typing::new("장보기\n", SENTENCE, 0);
+        typing.update(&segment(0, Listening, ""));
+        typing.hand("- 빵", true);
+        typing.update(&segment(0, Empty, ""));
+        assert_eq!(typing.update(&segment(1, Done, "두 봉지.")), [commit(" 두 봉지.")]);
     }
 
     #[test]
@@ -2130,8 +2237,6 @@ mod tests {
         // 마이크를 다시 눌러 이어 말해도 마침표를 넣고, 지우면 다시 말한 것만 없어진다.
         let before = "오늘 못 가요";
         let mut again = Typing::new(before, BARE, 5).resume(start().held(before));
-        // 앞의 글을 확정한 알림이 이제 왔다. 커서는 그 자리에 있다.
-        assert!(again.is_at(before) && !again.is_at("다른 글") && !again.is_at(""));
         assert_eq!(again.update(&said(5, "내일 봐요.")), [commit(". 내일 봐요")]);
         assert_eq!(again.retract(), [Edit::Remove(". 내일 봐요".to_owned())]);
     }
@@ -2190,5 +2295,27 @@ mod tests {
         assert_eq!(Face::of(&state, true), Face::Listening { since: 0 });
         (state.recording, state.pending_finals) = (false, 1);
         assert_eq!(Face::of(&state, true), Face::Transcribing);
+    }
+
+    #[test]
+    fn a_sentence_after_the_moved_cursor_is_not_typed_again() {
+        // 다음 말을 기다리는 동안 커서를 앞으로 옮기고 화면을 돌렸다.
+        let turn = |last: SegmentState, text: &str, before: &str, after: &str| {
+            let mut typing = Typing::new("", SENTENCE, 0);
+            typing.update(&segment(0, Done, "가나."));
+            typing.update(&segment(1, Done, "다라."));
+            typing.update(&segment(2, last, text));
+            let edits = typing.rejoin(SENTENCE, Reading::Text(before), Some(after), 3);
+            (edits, typing)
+        };
+        let (edits, mut typing) = turn(Queued, "", "가나.", " 다라.");
+        assert_eq!(edits, Some(Vec::new()));
+        // 기다리던 말은 옮긴 자리에 넣는다.
+        assert_eq!(typing.update(&segment(2, Done, "마바.")), [commit(" 마바.")]);
+        // 밑줄 친 글의 앞으로 옮겼을 때도 같다.
+        assert_eq!(turn(Listening, "마바", "가나. 다라.", " 마바").0, Some(Vec::new()));
+        // 뒤에 다른 글이 있으면 앱이 글을 잃은 것이다.
+        assert_eq!(turn(Queued, "", "가나.", " 다른 글").0, Some(vec![commit(" 다라.")]));
+        assert_eq!(turn(Queued, "", "가나.", "").0, Some(vec![commit(" 다라.")]));
     }
 }

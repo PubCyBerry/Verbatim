@@ -138,6 +138,22 @@ impl Show {
             scene.set_copied(true);
             scene.set_fixable(true, false);
         });
+        let arrange = |scene: &mut Scene| {
+            scene.set_undo(true);
+            scene.set_copied(true);
+            scene.set_fixable(true, false);
+            scene.set_arranging(true, 0);
+            scene.tick(1000);
+        };
+        self.add("정리하는 중", 0x1, true, &[1000, 1060, 1120, 1180, 9000], arrange);
+        self.add("정리가 끝남", 0x1, true, &[2040, 2080, 2160], |scene| {
+            arrange(scene);
+            scene.set_arranging(false, 2000);
+        });
+        self.add("정리하는 중, 자동 감지", 0x1, true, late, |scene| {
+            scene.set_speech("자동 감지");
+            arrange(scene);
+        });
         self.add("고친 뒤 붙여넣기", 0x1, true, late, |scene| {
             scene.set_copied(true);
             scene.set_fixable(true, false);

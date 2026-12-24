@@ -27,11 +27,33 @@ pub fn run(doc: &mut Doc) {
     }
 }
 
+/// 말한 글 전체가 편지이거나 순서말로 늘어놓은 것이면 줄을 나눈 글.
+///
+/// 규칙은 구간마다 따로 적용되므로, 항목 사이에서 쉬었거나 인사말 뒤에서 쉰 것은 말이 끝난 뒤 글 전체에서만 알 수 있다. 이미 줄을 나눈
+/// 글은 다시 나누지 않는다. 긴 글을 문단으로 나누지도 않는다.
+pub fn relayout(text: &str) -> Option<String> {
+    if text.contains('\n') || !Doc::speaks(text, None) {
+        return None;
+    }
+    let piece = Piece { text, words: &[], language: None };
+    let mut doc = Doc::new(&[piece]);
+    if doc.tokens.is_empty() {
+        return None;
+    }
+    letter(&mut doc);
+    list(&mut doc);
+    if doc.tokens.iter().all(|token| token.lead == Break::None) {
+        return None;
+    }
+    doc.finish(&[piece]).pop().map(|refined| refined.text)
+}
+
 fn lead(token: &mut Token, lead: Break) {
     token.lead = lead;
 }
 
-const GREETINGS: [&str; 5] = ["hi", "hello", "hey", "dear", "안녕하세요"];
+const GREETINGS: [&str; 4] = ["hi", "hello", "hey", "dear"];
+const HELLOS: [&str; 2] = ["안녕하세요", "안녕하십니까"];
 const EVERYONE: [&str; 5] = ["everyone", "all", "team", "there", "folks"];
 #[rustfmt::skip]
 const CLOSINGS: [&[&str]; 13] = [
@@ -41,12 +63,34 @@ const CLOSINGS: [&[&str]; 13] = [
 /// 편지에서 보내는 사람의 이름 뒤에 쓰는 말.
 const SIGNED: [&str; 3] = ["드림", "올림", "배상"];
 
+/// "님"이 붙지 않지만 편지에서 부르는 사람.
+const KIN: [&str; 10] = ["이모", "고모", "삼촌", "이모부", "고모부", "할머니", "할아버지", "엄마", "아빠", "여러분"];
+/// 인사한 것을 옮긴 말. "선생님 안녕하세요 하고 들어갔어"는 편지가 아니다.
+const QUOTES: [&str; 5] = ["하고", "하며", "라고", "라는", "인사"];
+/// 편지를 맺는 고마움의 말.
+const THANKS: [&str; 5] = ["감사합니다", "고맙습니다", "감사드립니다", "감사해요", "고마워요"];
+/// 편지를 맺는 안부의 끝과, 그 문장에 함께 있어야 하는 말. "금요일까지 보내 주시기 바랍니다"는 맺음말이 아니다.
+#[rustfmt::skip]
+const WISHES: [&str; 11] = [
+    "바랍니다", "보내세요", "보내십시오", "되세요", "되십시오", "받으세요", "건강하세요", "조심하세요", "조심하십시오", "빕니다",
+    "기원합니다",
+];
+const WARM: [&str; 10] = ["건강", "행복", "평안", "편안", "좋은", "즐거운", "따뜻한", "새해", "복", "감기"];
+const MEETS: [&str; 2] = ["뵙겠습니다", "뵐게요"];
+/// 맺음말 한 문장의 가장 많은 낱말 수.
+const COURTESY: usize = 12;
+/// 서명이 없으면 본문이 이만큼(낱말)은 되어야 편지로 본다. 짧은 대화도 인사로 시작해 고마움으로 끝난다.
+const LETTER: usize = 20;
+/// 본문에 이보다 긴 문장(낱말)이 있으면 문장 부호 없이 이어진 글이다. 나누지 않고 두어야 언어 모델이 부호를 넣는다.
+const RUN_ON: usize = 35;
+
 /// 인사말과 맺음말이 모두 있으면 편지의 모양으로 나눈다. 결과는 본문의 자리.
 fn letter(doc: &mut Doc) -> (usize, usize) {
     let whole = (0, doc.tokens.len());
     let Some(body) = greeting(&doc.tokens) else { return whole };
-    let Some((closing, name)) = closing(&doc.tokens, body) else { return whole };
     let korean = has_hangul(&doc.tokens[0].key);
+    let end = if korean { korean_closing(&doc.tokens, body) } else { closing(&doc.tokens, body) };
+    let Some((closing, name)) = end else { return whole };
     if !korean {
         // "Hi Anna. My"처럼 적힌 부호도 편지의 모양에 맞춘다.
         doc.tokens[body - 1].set_tail(",", KIND);
@@ -57,8 +101,8 @@ fn letter(doc: &mut Doc) -> (usize, usize) {
         doc.tokens[closing].capitalize(KIND);
     }
     lead(&mut doc.tokens[body], Break::Blank);
-    lead(&mut doc.tokens[closing], Break::Blank);
     lead(&mut doc.tokens[name], Break::Line);
+    lead(&mut doc.tokens[closing], Break::Blank);
     (body, closing)
 }
 
@@ -71,17 +115,31 @@ fn is_name(token: &Token) -> bool {
 
 /// 인사말 다음의 자리.
 fn greeting(tokens: &[Token]) -> Option<usize> {
-    let first = tokens.first().filter(|t| t.among(&GREETINGS))?;
-    if first.is("안녕하세요") {
+    let first = tokens.first()?;
+    let called = |t: &Token| t.core.ends_with('님') || t.among(&KIN);
+    // "대성타일 오 과장님께. 안녕하세요, …"
+    let to = (0..=3).find(|&i| tokens.get(i).is_some_and(|t| t.core.ends_with("님께") && t.paused));
+    if let Some(to) = to.filter(|&i| tokens.get(i + 1).is_some_and(|t| t.among(&HELLOS))) {
+        return Some(to + 1);
+    }
+    // "박 과장님 안녕하세요." 사이에서 쉬었으면 다른 말이다.
+    let hello = (1..=3).find(|&i| tokens.get(i).is_some_and(|t| t.among(&HELLOS)));
+    if let Some(hello) = hello.filter(|&i| called(&tokens[i - 1]) && tokens[..i].iter().all(|t| !t.ends())) {
+        let next = tokens.get(hello + 1)?;
+        let quoted = !tokens[hello].paused && QUOTES.iter().any(|quote| next.key.starts_with(quote));
+        return (!quoted).then_some(hello + 1);
+    }
+    if first.among(&HELLOS) {
         if first.paused {
             // "안녕하세요. 김 부장님." 뒤까지 인사말이다.
             let named = (1..=3).find(|&i| tokens.get(i).is_some_and(|t| t.paused));
-            let named = named.filter(|&i| tokens[i].core.ends_with('님') || tokens[i].is("여러분"));
+            let named = named.filter(|&i| called(&tokens[i]));
             return Some(named.map_or(1, |i| i + 1));
         }
-        return (1..=3)
-            .find(|&i| tokens.get(i).is_some_and(|t| t.core.ends_with('님') || t.is("여러분")))
-            .map(|i| i + 1);
+        return (1..=3).find(|&i| tokens.get(i).is_some_and(called)).map(|i| i + 1);
+    }
+    if !first.among(&GREETINGS) {
+        return None;
     }
     let name = tokens.get(1).filter(|t| is_name(t) || t.among(&EVERYONE))?;
     let length = if name.paused { 2 } else { 3 };
@@ -89,17 +147,31 @@ fn greeting(tokens: &[Token]) -> Option<usize> {
     (last.paused && (length == 2 || is_name(last))).then_some(length)
 }
 
-/// 맺음말과 이름의 자리.
+/// 한국어 편지의 맺음말과, 줄을 나눌 서명의 자리. 서명만 있거나 맺음말만 있으면 두 자리가 같다.
+fn korean_closing(tokens: &[Token], body: usize) -> Option<(usize, usize)> {
+    let count = tokens.len();
+    // `end`에서 끝나는 문장의 첫 자리.
+    let start = |end: usize| (body + 1..end).rev().find(|&i| tokens[i - 1].ends());
+    let signed = tokens.last()?.among(&SIGNED);
+    let name = if signed { start(count).filter(|&at| (2..=4).contains(&(count - at)))? } else { count };
+    let courtesy = start(name).filter(|&at| is_courtesy(&tokens[at..name]));
+    let closing = courtesy.or(signed.then_some(name))?;
+    let long = |sentence: &[Token]| sentence.len() > RUN_ON;
+    let wordy = tokens[body..closing].split_inclusive(|t| t.ends()).any(long);
+    (!wordy && (signed || closing - body >= LETTER)).then_some((closing, if signed { name } else { closing }))
+}
+
+/// 고마움이나 안부를 전하며 편지를 맺는 문장인지 여부.
+fn is_courtesy(sentence: &[Token]) -> bool {
+    let Some(last) = sentence.last().filter(|_| sentence.len() <= COURTESY) else { return false };
+    let warm = || sentence.iter().any(|t| WARM.iter().any(|word| t.key.starts_with(word)));
+    last.among(&THANKS) || last.among(&WISHES) && warm() || last.among(&MEETS) && sentence.len() <= 3
+}
+
+/// 영어 편지의 맺음말과 이름의 자리.
 fn closing(tokens: &[Token], body: usize) -> Option<(usize, usize)> {
     let count = tokens.len();
     let starts = |at: usize| at > body && tokens[at - 1].ends();
-    let last = tokens.last()?;
-    if last.among(&SIGNED) {
-        let thanks = (body..count - 1).rev().take(5).find(|&i| tokens[i].is("감사합니다"))?;
-        // "봐 주셔서 감사합니다"는 문장 전체가 맺음말이다.
-        let start = (body..=thanks).rev().find(|&i| starts(i))?;
-        return (thanks + 1 < count - 1 && tokens[thanks].ends()).then_some((start, thanks + 1));
-    }
     (1..=2).find_map(|names| {
         let name = count.checked_sub(names)?;
         if !tokens[name..].iter().all(is_name) || tokens[name..count - 1].iter().any(|t| t.paused) {
@@ -379,19 +451,38 @@ pub fn item_number(line: &str) -> Option<usize> {
     line.split_once(". ").and_then(|(order, _)| order.parse().ok())
 }
 
-/// `text`가 번호를 붙인 목록으로 끝나면 마지막 항목의 번호.
-pub fn list_end(text: &str) -> Option<usize> {
-    let mut lines = text.trim_end().lines().rev();
-    let last = item_number(lines.next()?)?;
-    // 번호로 시작하는 줄이 하나뿐이면 목록이 아니다.
-    (last >= 2 && item_number(lines.next()?) == Some(last - 1)).then_some(last)
+/// 목록의 마지막 항목.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListItem {
+    /// 번호를 붙인 항목과 그 번호.
+    Numbered(usize),
+    /// `- `로 시작하는 항목.
+    Dashed,
 }
 
-/// 목록의 `last`번째 항목 뒤에 이어 말한 글 `next`를 새 줄에 놓을 모양.
+/// `- `로 시작하고 내용이 있는 줄인지 여부. 들여 쓴 것도 센다.
+pub fn is_dashed(line: &str) -> bool {
+    line.trim_start().strip_prefix("- ").is_some_and(|item| !item.trim().is_empty())
+}
+
+/// `text`가 목록으로 끝나면 그 마지막 항목.
+pub fn list_end(text: &str) -> Option<ListItem> {
+    let mut lines = text.trim_end().lines().rev();
+    let last = lines.next()?;
+    if is_dashed(last) {
+        return Some(ListItem::Dashed);
+    }
+    let last = item_number(last)?;
+    // 번호로 시작하는 줄이 하나뿐이면 목록이 아니다.
+    (last >= 2 && item_number(lines.next()?) == Some(last - 1)).then_some(ListItem::Numbered(last))
+}
+
+/// 목록의 항목 `last` 뒤에 이어 말한 글 `next`를 새 줄에 놓을 모양. `- `로 시작하는 목록 뒤에서는 그대로 둔다.
 ///
 /// `next`가 다음 순서의 표지로 시작하고, 표지 뒤를 끊어 말했거나 짧은 명사구만 말했으면 항목으로 바꾼다. "넷째, 운동."은 "4. 운동"이 된다. 아니면 그대로
 /// 둔다. "마지막으로"는 목록과 관계없는 말도 이끌므로 항목으로 보지 않는다. 표지만 말한 중간 결과도 그대로다.
-pub fn after_item(last: usize, next: &str) -> String {
+pub fn after_item(last: ListItem, next: &str) -> String {
+    let ListItem::Numbered(last) = last else { return next.to_owned() };
     let piece = Piece { text: next, words: &[], language: None };
     let mut doc = Doc::new(&[piece]);
     let tokens = &doc.tokens;
@@ -519,6 +610,105 @@ fn paragraphs(doc: &mut Doc, (start, end): (usize, usize)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_letter_or_ordered_list_is_split_into_lines() {
+        for (said, wanted) in [
+            (
+                "할 일은 세 가지예요. 첫째, 청소를 해요. 둘째, 빨래를 해요. 셋째, 장을 봐요.",
+                "할 일은 세 가지예요.\n1. 청소를 해요.\n2. 빨래를 해요.\n3. 장을 봐요.",
+            ),
+            ("첫째 우유, 둘째 빵, 셋째 달걀.", "1. 우유\n2. 빵\n3. 달걀"),
+            (
+                "Hi Anna, my number changed. Call me later. Thanks, Jack.",
+                "Hi Anna,\n\nMy number changed. Call me later.\n\nThanks,\nJack",
+            ),
+            (
+                "안녕하세요 김 부장님 자료 보내드립니다. 확인 부탁드립니다. 감사합니다. 이지은 드림",
+                "안녕하세요 김 부장님\n\n자료 보내드립니다. 확인 부탁드립니다.\n\n감사합니다.\n이지은 드림",
+            ),
+        ] {
+            assert_eq!(relayout(said).as_deref(), Some(wanted), "{said}");
+            // 쉬지 않고 말했을 때 규칙이 만드는 모양과 같다.
+            let rules = crate::refine::Rules { layout: true, ..crate::refine::Rules::NONE };
+            assert_eq!(crate::refine::refine(said, &[], None, rules).text, wanted);
+            // 나눈 글은 다시 나누지 않는다.
+            assert_eq!(relayout(wanted), None);
+        }
+        let long = "오늘은 날씨가 아주 좋아서 공원에 갔어요. ".repeat(12);
+        for said in [
+            "내일 봐요.",
+            "첫째는 학교에 갔고 둘째는 유치원에 갔어.",
+            "우유랑 계란이랑 식빵 사 와.",
+            "안녕하세요. 내일 회의는 3시입니다.",
+            "Um das Haus zu sehen, first, second, third.\nx",
+            long.trim(),
+            "",
+        ] {
+            assert_eq!(relayout(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn korean_letters_are_split_however_they_greet_and_close() {
+        const BODY: &str = "저는 경영학과 3학년 서지안입니다. 지난주에 독감에 걸려서 수업에 출석하지 못했습니다. 진단서를 첨부하오니 출석 \
+                            인정이 가능한지 여쭙고 싶습니다. 그날 나눠 주신 자료도 받을 수 있을지 궁금합니다.";
+        for hello in [
+            "교수님 안녕하세요.",
+            "교수님, 안녕하세요.",
+            "담임 선생님 안녕하십니까.",
+            "회원 여러분 안녕하십니까.",
+            "할머니 안녕하세요!",
+            "안녕하세요 박도윤 과장님",
+            "안녕하십니까, 박도윤 과장님.",
+            "대성타일 오 과장님께.",
+        ] {
+            let start = if hello.ends_with("께.") { "안녕하세요. " } else { "" };
+            for (close, lines) in [
+                ("감사합니다. 서지안 드림", "감사합니다.\n서지안 드림"),
+                (
+                    "바쁘신 와중에 읽어 주셔서 감사합니다. 서지안 올림.",
+                    "바쁘신 와중에 읽어 주셔서 감사합니다.\n서지안 올림.",
+                ),
+                (
+                    "새해에도 모두 건강하시기 바랍니다. 총무 오병근 드림.",
+                    "새해에도 모두 건강하시기 바랍니다.\n총무 오병근 드림.",
+                ),
+                ("늘 신경 써 주셔서 고맙습니다", "늘 신경 써 주셔서 고맙습니다"),
+                ("좋은 하루 보내세요.", "좋은 하루 보내세요."),
+            ] {
+                let said = format!("{hello} {start}{BODY} {close}");
+                let wanted = format!("{hello}\n\n{start}{BODY}\n\n{lines}");
+                assert_eq!(relayout(&said), Some(wanted), "{said}");
+            }
+            // 맺음말이 아닌 문장은 본문에 두고 서명만 나눈다.
+            let said = format!("{hello} {start}{BODY} 금요일까지 보내 주시기 바랍니다. 서지안 드림");
+            let wanted = format!("{hello}\n\n{start}{BODY} 금요일까지 보내 주시기 바랍니다.\n\n서지안 드림");
+            assert_eq!(relayout(&said), Some(wanted), "{said}");
+            // 맺음말도 서명도 없다.
+            assert_eq!(relayout(&format!("{hello} {start}{BODY}")), None);
+        }
+    }
+
+    #[test]
+    fn short_talks_and_quoted_greetings_are_not_letters() {
+        for said in [
+            "안녕하세요 사장님 오늘 몇 시까지 하세요? 감사합니다.",
+            "사장님 안녕하세요. 내일 저녁 7시에 네 명 예약되나요? 감사합니다.",
+            "안녕하세요. 저 202호인데요. 위층에서 물이 새요. 확인 좀 부탁드려요. 감사합니다.",
+            "팀장님 안녕하세요. 회의실 비었나요? 자리에 안 계셔서요. 저희 먼저 들어가 있을게요. 끝나면 불러 주세요. 감사합니다.",
+            "그 선생님 안녕하세요 인사도 안 받더라. 기분이 좀 그랬어. 그래도 수업은 잘하시더라고. 숙제도 별로 없고 친구들도 다 착해서 다음 \
+             주에도 갈 거야. 거기 가는 길도 이제 다 외웠어. 데려다줘서 고마워요.",
+            "부장님이 안녕하세요 하고 인사하셨는데 나는 못 들었어. 나중에 얘기하시더라고. 그래서 죄송하다고 했지. 웃으면서 괜찮다고 \
+             하셨어. 그래도 하루 종일 신경 쓰였어. 들어 줘서 고마워요.",
+            // 문장 부호 없이 이어진 편지는 언어 모델이 부호를 넣게 둔다.
+            "교수님 안녕하세요 경영학과 2학년 윤서진입니다 어제 독감 진단을 받아서 이번 주 목요일 수업에 출석하기 어려울 것 같습니다 \
+             진단서는 메일에 첨부했습니다 과제 제출을 다음 주 월요일까지 미뤄 주실 수 있을지 여쭙고 싶습니다 혹시 어려우시면 수요일 밤까지 \
+             낼 수 있도록 해 보겠습니다. 감사합니다. 윤서진 드림",
+        ] {
+            assert_eq!(relayout(said), None, "{said}");
+        }
+    }
 
     fn after_list(listed: &str, next: &str) -> Option<String> {
         list_end(listed).map(|last| after_item(last, next))

@@ -22,6 +22,9 @@ const BAR_WIDTH: f32 = 3.0;
 /// 새 판의 글자가 올라오는 거리(dp).
 const RISE: f32 = 6.0;
 
+/// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
+const ARRANGING: &str = "정리하는 중";
+
 /// 띄어쓰기를 미는 동안 두 언어의 이름이 떨어져 있는 거리(dp).
 const APART: f32 = 72.0;
 
@@ -82,6 +85,10 @@ impl Scene {
 
     fn caption(&self) -> Type {
         Type { size: self.sp(12.0), medium: true }
+    }
+
+    fn small(&self) -> Type {
+        Type { medium: false, ..self.caption() }
     }
 
     // 위의 줄 ------------------------------------------------------------------
@@ -539,7 +546,17 @@ impl Scene {
         // 막대가 작으면 안의 것도 함께 작아진다.
         let scale = (bar.h / self.dp(72.0)).min(1.0);
         let mic = self.inside(Inside::Mic, now) * shown;
-        canvas.icon(Icon::Mic, (x, y), self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(0.6), theme.on_ink.fade(mic));
+        let mut size = self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(0.6);
+        let mut above = 0.0;
+        let arranged = self.arranged.at(now).clamp(0.0, 1.0);
+        if arranged > 0.0 && self.voice() && canvas.width(ARRANGING, self.small()) <= bar.w - bar.h {
+            // 그림이 조금 작아지며 위로 비켜 준 뒤에 그 아래에 글이 나타난다. 사라질 때는 글이 먼저 없어져 둘이 겹치지 않는다.
+            above = self.dp(10.0) * scale * arranged;
+            size *= mix(1.0, 0.85, arranged);
+            let ink = theme.on_ink.fade(0.75 * part(arranged, 0.55, 1.0) * mic);
+            canvas.text(ARRANGING, (x, y + self.dp(18.0) * scale), Align::Center, self.small(), ink);
+        }
+        canvas.icon(Icon::Mic, (x, y - above), size, theme.on_ink.fade(mic));
 
         let busy = self.inside(Inside::Busy, now) * shown;
         if busy > 0.0 && self.thinks() {
