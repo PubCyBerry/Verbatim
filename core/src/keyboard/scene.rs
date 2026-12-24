@@ -1053,6 +1053,10 @@ impl Scene {
             return;
         }
         if matches!(face, Face::Listening { .. }) {
+            if self.asks {
+                // 말이 끝나면 그 자리에 지우기와 되돌리기가 나온다.
+                self.clear_notice();
+            }
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
             (self.tidied, self.held_back) = (false, None);
