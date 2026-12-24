@@ -23,6 +23,7 @@ const DRIVER_CALL: &str = "driver-call.json";
 const INTERRUPTED: &str = "driver-interrupted.json";
 const PANICKED: &str = "panicked.txt";
 const ASKED: &str = "asked-for-notifications.json";
+const EXPLAINED_IMAGES: &str = "explained-images.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -57,13 +58,8 @@ impl Prefs {
         Self { dir: dir.to_owned(), install: install.to_owned(), checks: Mutex::new(checks) }
     }
 
-    /// 저장한 설정이 없으면 0.6.1까지의 앱이 저장한 설정을 읽는다.
     pub fn settings(&self) -> Settings {
-        if let Some(settings) = read::<Settings>(&self.dir.join(SETTINGS)) {
-            return settings.upgrade();
-        }
-        let old = self.dir.with_file_name("shared_prefs").join("settings.xml");
-        fs::read_to_string(old).map(|xml| Settings::from_shared_prefs(&xml)).unwrap_or_default()
+        saved_settings(&self.dir)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -118,6 +114,15 @@ impl Prefs {
         first
     }
 
+    /// 사진을 왜 보려고 하는지 설명한 적이 있는지 여부.
+    pub fn explained_images(&self) -> bool {
+        self.dir.join(EXPLAINED_IMAGES).exists()
+    }
+
+    pub fn explain_images(&self) {
+        let _ = write(&self.dir.join(EXPLAINED_IMAGES), &true);
+    }
+
     /// 드라이버 코드를 실행하기 시작한다.
     pub fn enter(&self, call: &DriverCall) {
         let _ = write(&self.dir.join(DRIVER_CALL), &Unfinished { call: call.clone(), pid: process::id() });
@@ -170,6 +175,15 @@ impl Prefs {
             None => fs::remove_file(path),
         };
     }
+}
+
+/// `dir`에 저장한 설정. 저장한 것이 없으면 0.6.1까지의 앱이 저장한 설정을 읽는다.
+pub fn saved_settings(dir: &Path) -> Settings {
+    if let Some(settings) = read::<Settings>(&dir.join(SETTINGS)) {
+        return settings.upgrade();
+    }
+    let old = dir.with_file_name("shared_prefs").join("settings.xml");
+    fs::read_to_string(old).map(|xml| Settings::from_shared_prefs(&xml)).unwrap_or_default()
 }
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {

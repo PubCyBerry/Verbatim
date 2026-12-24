@@ -103,6 +103,15 @@ impl Controller {
 
     /// 앱이 다시 앞으로 나왔을 때 부른다. 녹음 권한을 요청한 뒤라면 사용자가 답한 것이다.
     pub fn on_resumed(&'static self) {
+        if self.asking_for_images.swap(false, Ordering::SeqCst) {
+            self.refresh_images();
+            if platform::allowed(Permission::Images) {
+                platform::skip_screenshots();
+            } else {
+                self.view.notice("모든 사진을 허용해야 스크린샷을 넣을 수 있습니다");
+                platform::on_denied(Permission::Images);
+            }
+        }
         let Some(resume) = self.asking.lock().unwrap().take() else { return };
         if platform::allowed(Permission::Microphone) {
             self.listen(resume);

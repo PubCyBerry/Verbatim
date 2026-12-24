@@ -18,6 +18,8 @@ pub enum Permission {
     Microphone,
     /// 앱이 가려진 동안의 상태와 멈춤 버튼을 보여 주는 알림.
     Notifications,
+    /// 기기의 모든 사진. 찍은 화면을 알아차리는 데 쓴다.
+    Images,
 }
 
 /// 앱이 쓰는 폴더.

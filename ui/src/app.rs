@@ -1,17 +1,23 @@
 //! 앱의 화면 전체. 지금 화면과 아래 막대, 알림을 둔다.
 
 use leptos::prelude::*;
-use verbatim_core::{ipc::Look, state::State};
+use verbatim_core::{
+    ipc::{Command, Look},
+    state::State,
+};
 
 use crate::{
     bridge,
     dock::Dock,
     motion,
     nav::{Nav, Page},
+    overlay::Confirm,
     stage::Stage,
     store::Store,
     toast::Toasts,
 };
+
+use verbatim_core::screenshot::ASK_FOR_IMAGES;
 
 #[component]
 pub fn App(store: Store) -> impl IntoView {
@@ -28,6 +34,14 @@ pub fn App(store: Store) -> impl IntoView {
         }
         recording
     });
+    // 음성 키보드를 고른 사람에게 한 번만 묻는다.
+    let (asks_for_images, asking) = (store.watch(|s| s.asks_for_images), RwSignal::new(false));
+    Effect::new(move || {
+        if asks_for_images.get() {
+            asking.set(true);
+            bridge::send(Command::ExplainedImages);
+        }
+    });
     let insets = move || {
         let Look { insets: [top, right, bottom, left], text, .. } = store.look.get();
         format!(
@@ -39,6 +53,13 @@ pub fn App(store: Store) -> impl IntoView {
         <style>{insets}</style>
         <Stage />
         <Dock />
+        <Confirm
+            open=asking
+            title="스크린샷을 클립보드에 넣을까요?"
+            text=ASK_FOR_IMAGES
+            action="허용하기"
+            on_confirm=|| bridge::send(Command::AllowImages)
+        />
         <Toasts top=Signal::derive(move || store.windows.with(Vec::is_empty)) />
     }
 }

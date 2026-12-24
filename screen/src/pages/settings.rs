@@ -1,6 +1,6 @@
 //! 설정.
 
-use verbatim_core::{catalog, ipc::Command, keyboard::Setup, settings::Change};
+use verbatim_core::{catalog, ipc::Command, keyboard::Setup, screenshot, settings::Change};
 
 use crate::{
     data::Data,
@@ -23,6 +23,7 @@ const CLEAR: u64 = 10;
 const TUNING: u64 = 11;
 const HANGUL: u64 = 12;
 const GESTURES: u64 = 13;
+const SCREENSHOTS: u64 = 14;
 
 #[derive(Default)]
 pub struct Settings {
@@ -62,6 +63,9 @@ impl Page for Settings {
                 Row::new(DROP_STOP, "끝 마침표 빼기")
                     .detail("말한 글의 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
+                Row::new(SCREENSHOTS, "스크린샷을 클립보드에 저장")
+                    .detail(screenshot::describe(state.sees_images))
+                    .switch(settings.screenshots && state.sees_images),
             ];
             if state.learned {
                 rows.push(Row::new(LEARNED, "배운 낱말 지우기").opens(Act::Show(Window::ForgetWords)));
@@ -85,8 +89,35 @@ impl Page for Settings {
             DIARIZE => (settings.diarize, Change::Diarize),
             NUMBER_ROW => (settings.number_row, Change::NumberRow),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
+            SCREENSHOTS if !data.state.sees_images => return flip(true, Command::AllowImages),
+            SCREENSHOTS => (settings.screenshots, Change::Screenshots),
             _ => return Vec::new(),
         };
         flip(!on, Command::Change(change(!on)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verbatim_core::state::State;
+
+    use super::*;
+    use crate::fake::FakeCalendar;
+
+    #[test]
+    fn the_screenshot_switch_asks_when_the_photos_cannot_be_seen() {
+        let mut data = Data::new(Box::new(FakeCalendar));
+        let mut press = |state: State| {
+            data.state = state;
+            Settings::default().act("row", SCREENSHOTS, &data, Time::ZERO)
+        };
+        let state = |on, sees_images| {
+            let settings = verbatim_core::settings::Settings { screenshots: on, ..Default::default() };
+            State { sees_images, ..State::new(settings) }
+        };
+        for on in [false, true] {
+            assert_eq!(press(state(on, false)), flip(true, Command::AllowImages));
+            assert_eq!(press(state(on, true)), flip(!on, Command::Change(Change::Screenshots(!on))));
+        }
     }
 }

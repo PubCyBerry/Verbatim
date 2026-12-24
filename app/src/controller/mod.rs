@@ -23,7 +23,7 @@ use std::{
 use verbatim_core::{
     catalog::Model,
     ipc::{Command, Event},
-    keyboard::Field,
+    keyboard::{Field, Setup},
     keys::Shared,
     record::{Keep, Source},
     settings::{Change, Settings},
@@ -35,7 +35,7 @@ use self::{engine::Engine, recording::Recording, session::Sessions, writer::Desk
 use crate::{
     files::{ModelFiles, remove_old_vad},
     learned::Learned,
-    platform::{self, Dirs},
+    platform::{self, Dirs, Permission},
     prefs::Prefs,
     records::Records,
     view::{Listener, View},
@@ -66,6 +66,8 @@ pub struct Controller {
     next_segment: AtomicI32,
     /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
     asking: Mutex<Option<bool>>,
+    /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
+    asking_for_images: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
     field: Mutex<Field>,
     /// 오래 쓰지 않아 모델을 닫아 두었는지 여부.
@@ -133,6 +135,7 @@ impl Controller {
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             asking: Mutex::default(),
+            asking_for_images: AtomicBool::default(),
             field: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
@@ -301,6 +304,16 @@ impl Controller {
     pub fn refresh_keyboard(&self) {
         let setup = platform::keyboard_setup();
         self.view.update(|s| s.keyboard = setup);
+        self.refresh_images();
+    }
+
+    /// 찍은 화면을 알아차릴 수 있는지 다시 읽는다. 음성 키보드를 골랐는데 볼 수 없으면 한 번만 까닭을 보여 주고 묻는다.
+    pub(super) fn refresh_images(&self) {
+        let (sees, explained) = (platform::allowed(Permission::Images), self.prefs.explained_images());
+        self.view.update(|s| {
+            s.sees_images = sees;
+            s.asks_for_images = s.settings.screenshots && !sees && !explained && s.keyboard == Setup::Chosen;
+        });
     }
 
     /// 지금까지 요청한 일이 모두 끝날 때까지 기다린다.
@@ -316,7 +329,13 @@ impl Controller {
             Command::Start { resume } => self.start_microphone(resume),
             Command::Stop => self.stop(),
             Command::Discard => self.discard(Source::App),
-            Command::Change(change) => self.change([change]),
+            Command::Change(change) => {
+                if change == Change::Screenshots(true) {
+                    platform::skip_screenshots();
+                }
+                self.change([change]);
+                self.refresh_images();
+            }
             Command::OpenRecord(id) => {
                 if let Some(record) = self.records.lock().unwrap().load(id) {
                     self.view.answer(Event::Record(Box::new(record)));
@@ -360,6 +379,15 @@ impl Controller {
             Command::RecheckNpu(model) => self.recheck_npu(model),
             Command::UnblockNpu => self.unblock_npu(),
             Command::SetUpKeyboard => platform::set_up_keyboard(),
+            Command::ExplainedImages => {
+                self.prefs.explain_images();
+                self.refresh_images();
+            }
+            Command::AllowImages => {
+                self.change([Change::Screenshots(true)]);
+                self.asking_for_images.store(true, Ordering::SeqCst);
+                platform::ask_for(vec![Permission::Images]);
+            }
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Feel(haptic) => platform::feel(haptic),
             Command::TryBuzz(level) => platform::try_buzz(level),

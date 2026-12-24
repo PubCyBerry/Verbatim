@@ -72,6 +72,10 @@ pub enum Command {
     UnblockNpu,
     /// 음성 키보드를 켜거나 고르는 시스템의 창을 연다.
     SetUpKeyboard,
+    /// 사진을 볼 수 있게 허용해 달라고 왜 묻는지 보여 주었다. 다시 보여 주지 않는다.
+    ExplainedImages,
+    /// 찍은 화면을 클립보드에 넣는 설정을 켜고, 사진을 볼 수 있게 허용해 달라고 시스템의 창으로 묻는다.
+    AllowImages,
     OpenUrl(String),
     /// 진동을 낸다.
     Feel(Haptic),

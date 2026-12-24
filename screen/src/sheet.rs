@@ -54,6 +54,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Discard
         | Window::ClearRecords
         | Window::ForgetWords
+        | Window::AllowImages
         | Window::DeleteModel(_)
         | Window::DeleteNpu(_) => {
             return Box::new(confirm::Confirm::new(window, data));

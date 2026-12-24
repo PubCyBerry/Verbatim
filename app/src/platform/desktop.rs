@@ -122,6 +122,8 @@ pub fn ask_for(_permissions: Vec<Permission>) {}
 
 pub fn on_denied(_permission: Permission) {}
 
+pub fn skip_screenshots() {}
+
 pub fn free_bytes(_path: &Path) -> u64 {
     u64::MAX
 }

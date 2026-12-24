@@ -1,9 +1,10 @@
-//! 되돌릴 수 없는 일을 하기 전에 묻는 대화 상자.
+//! 되돌릴 수 없는 일이나 권한이 필요한 일을 하기 전에 묻는 대화 상자.
 
 use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
+    screenshot::ASK_FOR_IMAGES,
 };
 
 use super::{HEAD, scrim};
@@ -48,6 +49,12 @@ impl Confirm {
                 "음성 키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
                 "지우기",
                 Command::ForgetWords,
+            ),
+            Window::AllowImages => (
+                "스크린샷을 클립보드에 넣을까요?".to_owned(),
+                ASK_FOR_IMAGES.to_owned(),
+                "허용하기",
+                Command::AllowImages,
             ),
             Window::DeleteModel(model) => {
                 let text = data.state.delete_note(model);

@@ -19,7 +19,7 @@ use std::{
 use jni::{
     JNIEnv,
     errors::Result as JniResult,
-    objects::{GlobalRef, JObject, JString, JValue},
+    objects::{GlobalRef, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint},
 };
 use verbatim_core::{
@@ -39,7 +39,7 @@ use verbatim_core::{
     },
     keys::{Action, Cursor, Editor, Hangul},
     record::Source,
-    rewrite,
+    rewrite, screenshot,
     settings::Change,
     state::{Segment, SegmentState, State},
     writer::{Reply, Status, Step},
@@ -50,7 +50,9 @@ use self::{
     buzz::{Buzzer, Feel},
     view::View,
 };
-use super::{APP, App, Permission, allowed, call_parent, describe, load_class, service, system_service, to_text};
+use super::{
+    APP, App, Permission, allowed, call_parent, describe, load_class, screenshots, service, system_service, to_text,
+};
 use crate::{audio::Playback, controller, prefs};
 
 const SERVICE: &str = "android/inputmethodservice/InputMethodService";
@@ -85,6 +87,8 @@ struct Keyboard {
     action: Option<i32>,
     /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
     ours: bool,
+    /// 이 입력란이 글 말고 받는 것의 종류. 예: `image/*`.
+    accepted: Vec<String>,
     /// 마지막으로 넣은 글의 끝 글자. 입력란을 읽을 수 없을 때 쓴다.
     tail: Cell<Option<char>>,
     /// 지금 받아쓰는 글. 입력란이 바뀌면 더 넣지 않는다.
@@ -178,13 +182,13 @@ pub(super) fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()>
     let looper = env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
     let signature = "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V";
     let handler = env.new_object("android/os/Handler", signature, &[(&looper).into(), (&callback).into()])?;
-    let _ = MAIN.set(Main { handler: env.new_global_ref(handler)? });
+    let _ = MAIN.set(Main { handler: env.new_global_ref(&handler)? });
     // 키보드가 닫힌 뒤에도 프로세스가 끝날 때까지 듣는다. 키보드의 context로 들으면 없어진 키보드가 메모리에 남는다.
     let app = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
     let clipboard = system_service(env, &app, "clipboard")?;
     let signature = "(Landroid/content/ClipboardManager$OnPrimaryClipChangedListener;)V";
     call(env, &clipboard, "addPrimaryClipChangedListener", signature, &[(&callback).into()])?;
-    Ok(())
+    screenshots::listen(env, &app, &handler)
 }
 
 /// `delay_ms` 뒤에 메인 스레드에서 실행한다. 늦추지 않은 일은 넘긴 순서대로 실행된다.
@@ -291,6 +295,7 @@ impl Keyboard {
             site: Site::default(),
             action: None,
             ours: false,
+            accepted: Vec::new(),
             tail: Cell::new(None),
             typing: None,
             leaving: Leaving::default(),
@@ -323,6 +328,7 @@ impl Keyboard {
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
         (self.turn, self.missed, self.link) = (last.turn, last.missed, last.link);
         self.dropped = last.dropped;
+        self.accepted = last.accepted;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
         (self.asking, self.question, self.proposal) = (last.asking, last.question, last.proposal);
@@ -558,11 +564,16 @@ impl Keyboard {
                 if done { Ok(()) } else { self.put(env, &connection, "commitText", "\n") }
             }
             Action::Keyboards => pick(env, &self.service),
-            Action::Paste => {
-                // android.R.id.paste
-                const PASTE: i32 = 0x0102_0022;
-                call(env, &connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])
-            }
+            Action::Paste => match copied(env, &self.service, &self.accepted)? {
+                Some(Copied::Image(kind)) => put_image(env, &self.service, &connection, &kind),
+                Some(Copied::Text) => {
+                    // android.R.id.paste
+                    const PASTE: i32 = 0x0102_0022;
+                    call(env, &connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])
+                }
+                // 누르는 사이에 클립보드가 바뀌었다. 받지 않는 칸에 붙여넣게 하면 그림의 주소가 글로 들어갈 수 있다.
+                None => Ok(()),
+            },
             // Scene이 받아 처리한다.
             Action::Voice | Action::VoiceEnd => Ok(()),
         }
@@ -621,7 +632,7 @@ impl Keyboard {
 
     /// 복사한 글이 있는지 본다. 종류만 읽고 내용은 읽지 않는다. 내용을 읽으면 시스템이 사용자에게 알린다.
     fn look_for_copied(&mut self, env: &mut JNIEnv) {
-        let copied = has_copied_text(env, &self.service).unwrap_or_else(|e| {
+        let copied = copied(env, &self.service, &self.accepted).map(|copied| copied.is_some()).unwrap_or_else(|e| {
             error!("Verbatim", "keyboard clipboard: {}", describe(env, e));
             false
         });
@@ -1443,6 +1454,7 @@ impl Keyboard {
         let package = env.get_field(info, "packageName", "Ljava/lang/String;")?.l()?;
         let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
         self.ours = package == PACKAGE;
+        self.accepted = accepted_kinds(env, info)?;
         let mut editor = Editor::from_editor(input_type, ime_options);
         editor.field.drops_stop = controller().view.settings().drop_stop;
         let site = Site { package, field_id, input_type, secret: editor.field.secret };
@@ -1605,21 +1617,83 @@ impl Keyboard {
     }
 }
 
-/// 복사한 것이 글인지 여부. 종류만 본다.
-fn has_copied_text(env: &mut JNIEnv, context: &JObject) -> JniResult<bool> {
+/// 클립보드에 있는 것.
+enum Copied {
+    Text,
+    /// 그림의 종류. 예: `image/png`.
+    Image(String),
+}
+
+/// 지금 입력란에 붙여넣을 수 있는 것. 종류만 보고 내용은 읽지 않는다. 내용을 읽으면 시스템이 클립보드를 읽었다고 사용자에게 알린다.
+/// `accepted`는 입력란이 받는 종류다.
+fn copied(env: &mut JNIEnv, context: &JObject, accepted: &[String]) -> JniResult<Option<Copied>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let form = "()Landroid/content/ClipDescription;";
     let description = env.call_method(&clipboard, "getPrimaryClipDescription", form, &[])?.l()?;
     if description.is_null() {
-        return Ok(false);
+        return Ok(None);
     }
-    for kind in ["text/plain", "text/html"] {
-        let kind = env.new_string(kind)?;
-        if env.call_method(&description, "hasMimeType", "(Ljava/lang/String;)Z", &[(&kind).into()])?.z()? {
-            return Ok(true);
+    let mut image = None;
+    for i in 0..env.call_method(&description, "getMimeTypeCount", "()I", &[])?.i()? {
+        let kind = env.call_method(&description, "getMimeType", "(I)Ljava/lang/String;", &[JValue::Int(i)])?.l()?;
+        let kind = to_text(env, &kind)?;
+        if kind == "text/plain" || kind == "text/html" {
+            return Ok(Some(Copied::Text));
+        }
+        if image.is_none() && kind.starts_with("image/") && screenshot::accepts(accepted, &kind) {
+            image = Some(Copied::Image(kind));
         }
     }
-    Ok(false)
+    Ok(image)
+}
+
+/// 입력란이 글 말고 받는 것의 종류.
+fn accepted_kinds(env: &mut JNIEnv, info: &JObject) -> JniResult<Vec<String>> {
+    let kinds = env.get_field(info, "contentMimeTypes", "[Ljava/lang/String;")?.l()?;
+    if kinds.is_null() {
+        return Ok(Vec::new());
+    }
+    let kinds = JObjectArray::from(kinds);
+    let mut accepted = Vec::new();
+    for i in 0..env.get_array_length(&kinds)? {
+        let kind = env.get_object_array_element(&kinds, i)?;
+        if !kind.is_null() {
+            accepted.push(to_text(env, &kind)?);
+        }
+    }
+    Ok(accepted)
+}
+
+/// 클립보드의 그림을 입력란에 넣는다. 입력란에는 이 그림만 읽을 권한을 준다.
+fn put_image(env: &mut JNIEnv, context: &JObject, connection: &JObject, kind: &str) -> JniResult<()> {
+    // InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+    const GRANT_READ: i32 = 1;
+    let clipboard = system_service(env, context, "clipboard")?;
+    let clip = env.call_method(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
+    if clip.is_null() {
+        return Ok(());
+    }
+    let form = "(I)Landroid/content/ClipData$Item;";
+    let item = env.call_method(&clip, "getItemAt", form, &[JValue::Int(0)])?.l()?;
+    let uri = env.call_method(&item, "getUri", "()Landroid/net/Uri;", &[])?.l()?;
+    if uri.is_null() {
+        return Ok(());
+    }
+    let (label, kind) = (env.new_string("그림")?, env.new_string(kind)?);
+    let kinds = env.new_object_array(1, "java/lang/String", &kind)?;
+    let form = "(Ljava/lang/CharSequence;[Ljava/lang/String;)V";
+    let arguments = [(&label).into(), (&kinds).into()];
+    let description = env.new_object("android/content/ClipDescription", form, &arguments)?;
+    let class = "android/view/inputmethod/InputContentInfo";
+    let form = "(Landroid/net/Uri;Landroid/content/ClipDescription;)V";
+    let content = env.new_object(class, form, &[(&uri).into(), (&description).into()])?;
+    let none = JObject::null();
+    let form = "(Landroid/view/inputmethod/InputContentInfo;ILandroid/os/Bundle;)Z";
+    let arguments = [(&content).into(), JValue::Int(GRANT_READ), (&none).into()];
+    if !env.call_method(connection, "commitContent", form, &arguments)?.z()? {
+        error!("Verbatim", "keyboard: the field refused the image");
+    }
+    Ok(())
 }
 
 /// 키를 누를 때의 진동을 이 세기로 한 번 낸다. 설정에서 고를 때 느껴 보게 한다.
@@ -1729,13 +1803,27 @@ pub fn fix(playback: &mut Option<Playback>, script: &str, answer: Option<&str>, 
     playback.is_none()
 }
 
-fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<'a>> {
+/// 시스템이 키보드의 서비스를 시작했다. 입력란을 누르기 전에도 스크린샷을 알아차리도록 여기서 듣기 시작한다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onCreate")]
+extern "system" fn on_create(mut env: JNIEnv, service: JObject) {
+    run_parent(&mut env, &service, "onCreate", "()V", &[]);
+    if let Err(e) = keep_app(&mut env, &service).and_then(|()| prepare_main(&mut env, &service)) {
+        error!("Verbatim", "keyboard: {}", describe(&mut env, e));
+    }
+}
+
+fn keep_app(env: &mut JNIEnv, service: &JObject) -> JniResult<()> {
     if APP.get().is_none() {
         let signature = "()Landroid/content/Context;";
         let context = env.call_method(service, "getApplicationContext", signature, &[])?.l()?;
         let app = App { vm: env.get_java_vm()?, context: env.new_global_ref(context)? };
         let _ = APP.set(app);
     }
+    Ok(())
+}
+
+fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<'a>> {
+    keep_app(env, service)?;
     let mut last = KEYBOARD.take();
     if let Some(last) = &mut last {
         // 조합하던 글을 확정해 두지 않으면 새 키보드가 처음 조합하는 글이 그 글을 덮는다. 마지막 낱말도 이때 배운다.
@@ -1770,6 +1858,8 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
             controller().abandon_typing();
         })
     });
+    // 프로세스가 끝나 있던 동안 찍은 것이 있을 수 있다.
+    screenshots::look();
     controller().set_keyboard(Some(Box::new(|event| {
         post(0, |env| {
             let listens = matches!(event, Event::Level(_));
