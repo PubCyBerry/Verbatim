@@ -1067,6 +1067,26 @@ fn a_field_without_text_gets_whole_syllables() {
 }
 
 #[test]
+fn a_text_put_in_place_of_the_speech_is_not_learned() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    dictate(&mut phone, "집 주소");
+    let at = phone.cursor.0;
+    phone.replace(at - 4, at, "가나동 다라마바");
+    phone.keys.rewritten("집 주소", "가나동 다라마바");
+    phone.notify();
+    phone.deliver();
+    // 끝 낱말에 이어 적거나, 띄고 다른 낱말을 적는다.
+    phone.type_keys("ㅅㅏ ㅎㅏㄴㅡㄹ ");
+    // 낱말은 두 번 적어야 글자로 남고, 한 입력란에서는 한 번만 센다.
+    phone.keys.leave();
+    phone.type_keys("ㅎㅏㄴㅡㄹ ");
+    assert_eq!(phone.text(), "가나동 다라마바사 하늘 하늘 ");
+    let kept = serde_json::to_string(phone.keys.memory.lock().memory()).unwrap();
+    assert!(kept.contains("하늘"), "a typed word is learned");
+    assert!(!["가나동", "다라마"].iter().any(|word| kept.contains(word)), "a part of the text is learned");
+}
+
+#[test]
 fn pasted_text_is_not_learned() {
     let mut phone = Phone::open(PLAIN, 0, "");
     for _ in 0..3 {

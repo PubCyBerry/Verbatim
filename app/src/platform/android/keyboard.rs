@@ -44,6 +44,7 @@ use verbatim_core::{
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
     keys::{Action, Cursor, Editor, Hangul, Swiped},
+    phrases::{self, Phrase},
     polish,
     record::Source,
     rewrite, screenshot,
@@ -68,6 +69,9 @@ const CLASS: &str = "dev.verbatim.demo.VoiceKeyboard";
 
 /// 마지막에 음성 판을 썼는지 여부를 적는 파일. 앱 내부 저장소에 둔다.
 const VOICE: &str = "keyboard-voice.json";
+
+/// 부르는 말을 자주 쓰는 글로 바꾸거나, 바꾼 것을 확인하려고 기다리는 가장 긴 시간(ms). 그동안 뒤에 말한 글을 넣지 않는다.
+const CALLING: u64 = 2000;
 
 thread_local! {
     /// 열려 있는 키보드. 메인 스레드에만 있다.
@@ -120,6 +124,12 @@ struct Keyboard {
     told: Option<String>,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
     unsure: Option<Unsure>,
+    /// 부르는 말을 확정했지만 아직 등록한 글로 바꾸지 못했으면 그것. 앱이 입력란을 다시 여느라 답하지 않았으면 다시 해 본다.
+    calling: Option<Calling>,
+    /// 등록한 글을 넣었지만 들어갔는지 읽지 못했으면, 더 기다리지 않는 시각. 그때까지 뒤에 말한 글을 넣지 않는다.
+    called: Option<u64>,
+    /// 자주 쓰는 글.
+    phrases: Vec<Phrase>,
     /// 이 입력란이 글 전체를 늦지 않게 알려 주는지 여부. 이번 받아쓰기에서 아직 읽어 보지 않았으면 `None`.
     whole: Option<bool>,
     /// 줄을 나눈 글을 받지 않은 앱의 패키지.
@@ -178,6 +188,16 @@ struct Reversible {
     held: Option<char>,
     /// 고친 글이 입력란에 들어간 것을 읽어서 확인했는지 여부.
     sure: bool,
+}
+
+/// 확정했지만 아직 등록한 글로 바꾸지 못한, 부르는 말.
+struct Calling {
+    /// 넣은 부르는 말.
+    from: String,
+    /// 등록한 글.
+    text: String,
+    /// 이때까지 바꾸지 못하면 말한 글로 둔다.
+    until: u64,
 }
 
 /// 정리한 글로 바꿨지만 들어갔는지 읽지 못한 것.
@@ -489,6 +509,9 @@ impl Keyboard {
             tidying: Tidying::default(),
             told: None,
             unsure: None,
+            calling: None,
+            called: None,
+            phrases: Vec::new(),
             whole: None,
             unlined: Vec::new(),
             unlined_page: false,
@@ -535,6 +558,7 @@ impl Keyboard {
         // 다듬던 글은 같은 칸이 열리면 이어 간다.
         (self.tidying, self.tidy_question) = (last.tidying, last.tidy_question);
         (self.unsure, self.unlined, self.unlined_page) = (last.unsure, last.unlined, last.unlined_page);
+        (self.calling, self.called) = (last.calling, last.called);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
         self.turn.begin(uptime());
         Ok(())
@@ -833,6 +857,11 @@ impl Keyboard {
         self.completion.select(cursor, uptime());
         self.pen.told(cursor.composed);
         self.release(env)?;
+        self.insert_called(env)?;
+        if self.called.is_some() || self.calling.is_some() {
+            // 등록한 글이 들어갔는지 아직 모르므로 커서가 옮겨졌는지도 알 수 없다.
+            return Ok(());
+        }
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
             let composed = typing.composed().to_owned();
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
@@ -1277,6 +1306,7 @@ impl Keyboard {
             return Ok(());
         }
         self.catch_up(env, false)?;
+        self.insert_called(env)?;
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         let partials = controller().view.settings().partials;
         let ear = Ear { listening, speaking: listening && !self.unheard.is_empty(), partials, end: self.room(env)? };
@@ -1368,11 +1398,7 @@ impl Keyboard {
                 Ok(())
             }
             Err(Miss::Refused) if swap.to.contains('\n') => {
-                if self.field.web {
-                    self.unlined_page = true;
-                } else {
-                    self.unlined.push(self.site.package.clone());
-                }
+                self.refuse_lines();
                 Ok(())
             }
             Err(_) => Ok(()),
@@ -1387,6 +1413,9 @@ impl Keyboard {
         let longer = || before.encode_utf16().count() >= BEFORE && to.ends_with(before);
         // 줄바꿈의 수를 다르게 읽어 주는 입력란이면, 다음에 찾을 글은 읽은 글이다.
         if let Some(text) = ending(before, &to).or_else(|| longer().then_some(to.as_str())) {
+            if self.called.is_some() {
+                return typing.inserted(text);
+            }
             typing.retell(text, held);
         }
     }
@@ -1753,6 +1782,7 @@ impl Keyboard {
             }
             return Ok(());
         }
+        self.insert_called(env)?;
         // 밑줄 친 글이 그대로 있지 않으면 앞의 글을 그 자리에 두고, 이 글은 커서의 자리에 새로 넣는다.
         self.grip(env)?;
         let Some(typing) = self.typing.as_ref().filter(|typing| typing.expects(segment.id)) else { return Ok(()) };
@@ -1792,6 +1822,9 @@ impl Keyboard {
             let around = self.around(env)?;
             self.typing.iter_mut().for_each(|typing| typing.follow(around.clone()));
         }
+        if self.call(env, segment)? {
+            return Ok(());
+        }
         self.warm(segment);
         let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
         let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
@@ -1799,6 +1832,96 @@ impl Keyboard {
             self.scene.landed(uptime());
         }
         Ok(())
+    }
+
+    /// 구간 전체가 자주 쓰는 글을 부르는 말이면 앞의 글을 확정하고 그 글을 넣는다. 부르는 말로 다루지 않았으면 `false`다.
+    fn call(&mut self, env: &mut JNIEnv, segment: &Segment) -> JniResult<bool> {
+        // 다듬으면 숫자의 표기나 간투어가 달라져 부르는 말과 다를 수 있으므로 말한 그대로의 글부터 본다.
+        let found = [segment.said(), segment.text.as_str()].iter().find_map(|said| phrases::find(&self.phrases, said));
+        let found = found.filter(|_| segment.state == SegmentState::Done && !self.field.password);
+        let Some(text) = found.map(|phrase| phrase.text.clone()) else { return Ok(false) };
+        let Some(edits) = self.typing.as_mut().and_then(|typing| typing.call(segment)) else { return Ok(false) };
+        self.write(env, edits)?;
+        let from = self.typing.as_ref().map(|typing| typing.typed().to_owned()).unwrap_or_default();
+        self.calling = Some(Calling { from, text, until: uptime() + CALLING });
+        self.insert_called(env)?;
+        self.scene.landed(uptime());
+        Ok(true)
+    }
+
+    /// 부르는 말을 자주 쓰는 글로 바꾼다. 넣은 것을 확인했거나 그만두었으면, 그동안 기다리던 뒤의 글을 이어 넣는다.
+    ///
+    /// 글을 넣을 때마다 입력란을 다시 여는 앱에서는 말을 확정한 직후에 읽지 못하므로 다시 열린 뒤에 바꾼다. 끝내 넣지 못하면 말한 글이
+    /// 남는다.
+    fn insert_called(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if let Some(until) = self.called {
+            if self.unsure.is_some() {
+                let before = self.text_before(env, BEFORE)?;
+                let mut typing = self.typing.take();
+                self.make_sure(typing.as_mut(), before.as_deref());
+                self.typing = typing;
+            }
+            if self.unsure.is_some() && uptime() < until {
+                return Ok(());
+            }
+            self.called = None;
+            return self.go_on(env);
+        }
+        let Some(calling) = self.calling.take() else { return Ok(()) };
+        let stands = !self.stale && uptime() <= calling.until;
+        let typing = self.typing.as_ref().filter(|typing| stands && typing.typed() == calling.from);
+        let Some(mut swap) = typing.and_then(|typing| typing.insertion(&calling.text, self.breaks())) else {
+            return self.go_on(env);
+        };
+        let mut done = self.swap(env, &swap)?;
+        if matches!(done, Err(Miss::Refused)) && swap.to.contains('\n') {
+            // 줄바꿈을 받지 않는 칸이다. 한 줄로 넣는다.
+            self.refuse_lines();
+            let flat = self.typing.as_ref().and_then(|typing| typing.insertion(&calling.text, false));
+            if let Some(flat) = flat {
+                swap = flat;
+                done = self.swap(env, &swap)?;
+            }
+        }
+        // 글의 내용은 로그에 적지 않는다.
+        info!("Verbatim", "phrase put: sure={:?}", done.as_ref().map(|done| done.sure).ok());
+        match done {
+            Ok(Swapped { text, sure, .. }) => {
+                // 등록한 글이 목록이어도 뒤에 말한 글을 그 항목으로 보지 않는다.
+                self.listing.forget(&self.site, &text);
+                if !sure {
+                    self.unsure = Some(Unsure { from: swap.from, to: text, held: None });
+                    self.called = Some(uptime() + CALLING);
+                    return Ok(());
+                }
+                self.scene.keys().rewritten(&swap.from, &text);
+                self.typing.iter_mut().for_each(|typing| typing.inserted(&text));
+                self.view.announce(env, "자주 쓰는 글을 넣었습니다")?;
+            }
+            Err(Miss::Unanswered) => {
+                self.calling = Some(calling);
+                return Ok(());
+            }
+            Err(_) => {}
+        }
+        self.go_on(env)
+    }
+
+    /// 자주 쓰는 글을 넣는 동안 기다리던 글을 넣는다.
+    fn go_on(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let edits = self.typing.as_mut().map(Typing::go_on).unwrap_or_default();
+        self.write(env, edits)?;
+        self.show_undo();
+        Ok(())
+    }
+
+    /// 이 입력란은 줄을 나눈 글을 받지 않는다.
+    fn refuse_lines(&mut self) {
+        if self.field.web {
+            self.unlined_page = true;
+        } else {
+            self.unlined.push(self.site.package.clone());
+        }
     }
 
     /// 말소리가 아니어서 구간이 없어졌다.
@@ -1844,6 +1967,7 @@ impl Keyboard {
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
+        (self.calling, self.called) = (None, None);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.stop_tidying();
@@ -1904,6 +2028,7 @@ impl Keyboard {
                 self.scene.keys().set_dictionary(&entries);
                 self.words = entries.into_iter().map(|entry| entry.word).collect();
             }
+            Event::Phrases(phrases) => self.phrases = phrases,
             _ => {}
         }
         self.follow(env)
@@ -2031,7 +2156,8 @@ impl Keyboard {
 
     /// 길게 누르기나 파형, 다듬던 글을 확정하는 일처럼 시간이 지나야 하는 일을 예약한다.
     fn arm(&mut self) {
-        let wakes = [self.scene.wake(), self.pen.next(&self.tidying)].into_iter().flatten().min();
+        let calls = self.called.or(self.calling.as_ref().map(|calling| calling.until + 1));
+        let wakes = [self.scene.wake(), self.pen.next(&self.tidying), calls].into_iter().flatten().min();
         let Some(at) = wakes.filter(|_| !self.closed) else { return self.armed = None };
         if self.armed == Some(at) {
             return;
