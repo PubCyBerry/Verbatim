@@ -61,7 +61,7 @@ fn main() -> Result<()> {
     let path = Path::new(model);
     let writer = writer(path)?;
     let started = Instant::now();
-    let mut chat = Chat::open(path, threads, store)?;
+    let mut chat = Chat::open_in(path, threads, store)?;
     if let Some(unsaved) = chat.unsaved() {
         unsaved.save()?;
     }

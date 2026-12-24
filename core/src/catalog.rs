@@ -49,6 +49,8 @@ pub struct WriterSpec {
     /// 답하는 동안 메모리에 올라와 있어야 하는 가중치와 계산에 쓰는 메모리. Galaxy S25에서 잰 값을 썼다. 파일에서 조금씩만 읽는
     /// 부분은 넣지 않는다. 다시 놓아 저장하는 가중치의 크기보다 작지 않다.
     pub working_bytes: u64,
+    /// 받은 파일로 만드는, 모델에 필요한 것이 모두 든 파일의 크기. 만들고 나면 받은 파일은 지운다.
+    pub bundle_bytes: u64,
     pub license: License,
 }
 
@@ -156,6 +158,14 @@ impl Model {
     /// 전사 모델만 id로 찾는다.
     pub fn transcriber_by_id(id: &str) -> Option<Self> {
         ALL.into_iter().find(|model| model.id == id)
+    }
+
+    /// `sha256`의 32바이트.
+    pub fn origin(&self) -> [u8; 32] {
+        let digits = self.sha256.as_bytes().as_chunks::<2>().0;
+        std::array::from_fn(|at| {
+            digits[at].iter().fold(0, |byte, &digit| byte << 4 | (digit as char).to_digit(16).unwrap() as u8)
+        })
     }
 
     /// 언어 모델만 id로 찾는다.
@@ -418,6 +428,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
         kind: Writer::Gemma4,
         thinking_seconds: (9, 14),
         working_bytes: 1666 * MIB,
+        bundle_bytes: 2_627_290_681,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,
@@ -448,6 +459,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
         kind: Writer::Lfm3,
         thinking_seconds: (5, 16),
         working_bytes: 1194 * MIB,
+        bundle_bytes: 1_113_122_695,
         license: License {
             name: "LFM Open License v1.0",
             terms: "연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없습니다.",
@@ -478,6 +490,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
         kind: Writer::Qwen3,
         thinking_seconds: (7, 31),
         working_bytes: 1339 * MIB,
+        bundle_bytes: 1_346_333_534,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,
@@ -508,6 +521,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
         kind: Writer::Raon1,
         thinking_seconds: (3, 8),
         working_bytes: 1372 * MIB,
+        bundle_bytes: 2_305_225_582,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,
@@ -608,6 +622,8 @@ mod tests {
         assert_eq!((ids.len(), files.len()), (models.len(), models.len()));
         assert!(models.iter().all(|m| m.sha256.len() == 64 && m.size_bytes > 0));
         // 이름으로 된 branch는 가리키는 파일이 바뀔 수 있다.
+        let gemma = Model::writer_by_id("gemma-4-e2b-q4_0").unwrap().origin();
+        assert_eq!((gemma[0], gemma[1], gemma[31]), (0xfa, 0x40, 0x34));
         let is_commit = |m: &Model| m.revision.len() == 40 && m.revision.bytes().all(|b| b.is_ascii_hexdigit());
         assert!(models.iter().all(is_commit));
     }

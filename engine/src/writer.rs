@@ -6,6 +6,7 @@ use verbatim_core::{
     rewrite::{Ask, Message, Role},
     writer::{Done, Failure, Step},
 };
+pub use verbatim_nn::{Origin, Unfit, chat::Keep, clean_prefixes, origin, unfinished};
 use verbatim_nn::{
     Unsaved,
     chat::{Chat, Listener, Piece, Question, Sampling, TooLong, Turn},
@@ -14,21 +15,26 @@ use verbatim_nn::{
 
 use crate::Result;
 
+/// 언어 모델을 열지 못한 이유.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// 받은 GGUF 대신 쓰는 파일이 맞지 않는다.
+    Unfit(Unfit),
+    Other(String),
+}
+
 pub struct Writer(Chat);
 
 impl Writer {
-    /// `store`는 다시 놓은 가중치를 두는 폴더다. 파일이 없으면 여는 동안 만든다.
-    pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
-        Chat::open(path, threads, store).map(Self).map_err(|e| e.to_string())
+    /// `path`는 받은 GGUF나 그것으로 만든 파일이다.
+    pub fn open(path: &Path, threads: usize, keep: &Keep) -> std::result::Result<Self, OpenError> {
+        Chat::open(path, threads, keep).map(Self).map_err(|e| match e.downcast_ref() {
+            Some(&unfit) => OpenError::Unfit(unfit),
+            None => OpenError::Other(e.to_string()),
+        })
     }
 
-    /// `store`에 이 모델의 가중치가 저장돼 있는지 여부.
-    pub fn is_saved(path: &Path, store: &Path) -> bool {
-        // 언어 모델에는 encoder가 없다.
-        verbatim_nn::is_saved(path, store, true)
-    }
-
-    /// 여는 동안 만든 가중치의 파일. 저장을 마쳐야 다음에도 쓸 수 있다.
+    /// 여는 동안 만들기 시작한 파일. 저장을 마치면 GGUF를 지워도 된다.
     pub fn unsaved(&self) -> Option<Unsaved> {
         self.0.unsaved()
     }

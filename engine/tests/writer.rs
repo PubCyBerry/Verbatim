@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use verbatim_core::rewrite::{self, LONGEST, Order, Role, Turn as Before, Writer as Kind};
 use verbatim_engine::writer::Writer;
-use verbatim_nn::chat::{Chat, Question, TooLong, Turn};
+use verbatim_nn::chat::{Chat, Keep, Question, TooLong, Turn};
 
 const MODELS: [(Kind, &str); 4] = [
     (Kind::Lfm3, "lfm3/LFM3-1.7B-QAD-Q4_0.gguf"),
@@ -50,7 +50,7 @@ fn order<'a>(target: &'a str, before: &'a [Before], writer: Kind, think: bool) -
 #[ignore = "needs model files"]
 fn the_longest_text_fits_in_every_model() {
     for (kind, file) in MODELS {
-        let chat = Chat::open(&path(file), 4, None).unwrap();
+        let chat = Chat::open_in(&path(file), 4, None).unwrap();
         for (name, text) in [("Korean", KOREAN), ("English", ENGLISH)] {
             for length in [275, LONGEST] {
                 let target = long(text, length);
@@ -90,7 +90,7 @@ fn the_longest_text_fits_in_every_model() {
 #[ignore = "needs model files"]
 fn the_longest_text_is_answered_after_an_earlier_order() {
     for (kind, file) in MODELS {
-        let mut writer = Writer::open(&path(file), 4, None).unwrap();
+        let mut writer = Writer::open(&path(file), 4, &Keep::default()).unwrap();
         let target = long(KOREAN, LONGEST);
         let ask = rewrite::ask(order(&target, &before(&target), kind, true)).unwrap();
         let done = writer.answer(&ask, &|| false, &mut |_| {}).unwrap().unwrap();

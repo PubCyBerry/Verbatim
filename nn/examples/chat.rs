@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     let thinking = Some(thinking.parse()?).filter(|&tokens: &usize| tokens > 0);
     let rounds = rest.first().map_or(Ok(3), |rounds| rounds.parse())?;
     let started = Instant::now();
-    let mut chat = Chat::open(Path::new(model), threads.parse()?, rest.get(1).map(Path::new))?;
+    let mut chat = Chat::open_in(Path::new(model), threads.parse()?, rest.get(1).map(Path::new))?;
     println!("open: {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
     if let Some(unsaved) = chat.unsaved() {
         let started = Instant::now();

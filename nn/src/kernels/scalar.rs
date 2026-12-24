@@ -107,8 +107,10 @@ pub unsafe fn mul1(packing: Packing, blocks: usize, panel: *const u8, x: *const 
             let lane = packing.read(panel, row);
             let dot: i32 = lane.values.iter().zip(&x[head..]).map(|(w, x)| i32::from(*w) * i32::from(*x as i8)).sum();
             *sum = (dot as f32).mul_add(f16_to_f32(lane.scale) * float(0), *sum);
-            if packing == Packing::Q4 {
-                *sum = f16_to_f32(lane.least).mul_add(float(4), *sum);
+            match packing {
+                Packing::Q4 => *sum = f16_to_f32(lane.least).mul_add(float(4), *sum),
+                Packing::S4 => *sum = f16_to_f32(lane.scale).mul_add(float(4), *sum),
+                _ => {}
             }
         }
     }
@@ -314,7 +316,7 @@ pub(super) use export;
 
 /// 본문을 `Cpu`의 표에 넣는다. `$feature`가 있으면 그 명령어로 컴파일한다.
 macro_rules! table {
-    ($vis:vis $table:ident, $name:literal, $mul1:path, $mul1_q4:path, $(#[$feature:meta])*) => {
+    ($vis:vis $table:ident, $name:literal, $mul1:path, $mul1_q4:path, $mul1_s4:path, $(#[$feature:meta])*) => {
         $vis static $table: $crate::kernels::cpu::Cpu = {
             use $crate::kernels::{scalar as body, vec};
             $crate::kernels::cpu::Cpu {
@@ -328,6 +330,10 @@ macro_rules! table {
                     $mul1_q4(n, w, x, out)
                 }),
                 mul4_q4: None,
+                mul1_s4: export!([$(#[$feature])*] mul1_s4(n: usize, w: *const u8, x: *const u8, out: *mut f32) {
+                    $mul1_s4(n, w, x, out)
+                }),
+                mul4_s4: None,
                 dot4: export!([$(#[$feature])*] dot4(n: usize, a: *const f32, step: usize, x: *const f32, out: *mut f32) {
                     body::dot4(n, a, step, x, out, |a| a)
                 }),
@@ -389,4 +395,10 @@ unsafe fn mul1_q4(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) 
     unsafe { mul1(Packing::Q4, blocks, panel, x, out) };
 }
 
-table!(pub SCALAR, "scalar", body::mul1_q8, body::mul1_q4,);
+#[inline(always)]
+unsafe fn mul1_s4(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) {
+    // SAFETY: 부르는 쪽이 보장한다.
+    unsafe { mul1(Packing::S4, blocks, panel, x, out) };
+}
+
+table!(pub SCALAR, "scalar", body::mul1_q8, body::mul1_q4, body::mul1_s4,);

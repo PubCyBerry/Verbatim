@@ -1,4 +1,4 @@
-//! 계산하기 좋게 다시 놓은 8비트 가중치.
+//! 계산하기 좋게 다시 놓은 가중치.
 //!
 //! # 형식 `q8x8`
 //!
@@ -32,10 +32,20 @@
 //!
 //! 입력 `c`, 행 `r`의 q는 `32 + (c % 16 / 8) × 64 + (r % 8) × 8 + c % 8` 바이트에 있고, `c % 32`가 16보다 작으면 아래,
 //! 아니면 위 4비트다.
+//!
+//! # 형식 `s4x8`
+//!
+//! `q4x8`에서 최솟값을 뺀 것이고 block이 144바이트다. 값은 `배율 × (q - 8)`이다. GGUF의 Q4_0에서 잃는 것 없이 옮긴다.
+//!
+//! ```text
+//! block(144바이트)
+//!   0..16    fp16 배율 8개
+//!   16..144  4비트 값 256개. `q4x8`과 같은 순서
+//! ```
 
 /// 파일로 저장한 가중치의 배치를 구별하는 이름. 아래의 배치나 양자화하는 방법을 바꾸면 번호를 올린다. 그러지 않으면 앱을
 /// 업데이트한 뒤에 옛 배치로 저장한 파일을 읽는다.
-pub const LAYOUT: &str = "q8x8 q4x8 1";
+pub const LAYOUT: &str = "q8x8 q4x8 s4x8 1";
 
 /// 배율 하나를 함께 쓰는 입력의 수. ggml의 Q8_0과 같다.
 pub const BLOCK: usize = 32;
@@ -48,13 +58,15 @@ pub enum Packing {
     Q8,
     /// `q4x8`
     Q4,
+    /// `s4x8`
+    S4,
 }
 
 /// block 하나의 한 행.
 pub struct Lane {
     /// fp16의 비트.
     pub scale: u16,
-    /// fp16의 비트. `Q8`에서는 쓰지 않는다.
+    /// fp16의 비트. `Q4`에서만 쓴다.
     pub least: u16,
     pub values: [i8; BLOCK],
 }
@@ -65,6 +77,7 @@ impl Packing {
         match self {
             Self::Q8 => 8,
             Self::Q4 => 4,
+            Self::S4 => 5,
         }
     }
 
@@ -72,6 +85,7 @@ impl Packing {
         match id {
             8 => Some(Self::Q8),
             4 => Some(Self::Q4),
+            5 => Some(Self::S4),
             _ => None,
         }
     }
@@ -81,6 +95,7 @@ impl Packing {
         match self {
             Self::Q8 => PANEL * 2 + PANEL * BLOCK,
             Self::Q4 => PANEL * 4 + PANEL * BLOCK / 2,
+            Self::S4 => PANEL * 2 + PANEL * BLOCK / 2,
         }
     }
 
@@ -94,6 +109,7 @@ impl Packing {
         match self {
             Self::Q8 => (PANEL * 2 + group * 64 + lane * 8, 0),
             Self::Q4 => (PANEL * 4 + group % 2 * 64 + lane * 8, group as u32 / 2 * 4),
+            Self::S4 => (PANEL * 2 + group % 2 * 64 + lane * 8, group as u32 / 2 * 4),
         }
     }
 
@@ -119,6 +135,6 @@ impl Packing {
                 *value = if self == Self::Q8 { byte.cast_signed() } else { (byte >> shift & 15).cast_signed() };
             }
         }
-        Lane { scale: half(lane), least: if self == Self::Q8 { 0 } else { half(PANEL + lane) }, values }
+        Lane { scale: half(lane), least: if self == Self::Q4 { half(PANEL + lane) } else { 0 }, values }
     }
 }

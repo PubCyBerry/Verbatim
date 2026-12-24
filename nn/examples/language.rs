@@ -19,7 +19,7 @@ fn main() -> Result<()> {
         return Err("usage: language <model.gguf> <threads> <folder> <instruction> <question> [thinking tokens]".into());
     };
     let started = Instant::now();
-    let mut chat = Chat::open(Path::new(model), threads.parse()?, Some(Path::new(store)))?;
+    let mut chat = Chat::open_in(Path::new(model), threads.parse()?, Some(Path::new(store)))?;
     if let Some(unsaved) = chat.unsaved() {
         unsaved.save()?;
     }

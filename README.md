@@ -459,13 +459,14 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 말로 시킨 대로 글을 고치는 데 쓸 언어 모델을 모델 목록의 "글 고치기"에서 받고 고릅니다. 고른 모델은 [음성 키보드](#음성-키보드)의 고치기 버튼이 규칙으로 처리하지 못한 지시에 씁니다. 키보드 없이 실행할 때는 [자동 시험](#자동-시험)의 `--es rewrite`를 씁니다. 네 개를 둔 이유와 시험한 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](docs/decisions/0012-choose-language-model-from-list.md)에 있습니다.
 
-| 모델 | 모델 크기 | 양자화 수준 | 모델 용량 | 답하기 전에 생각하기의 기본값 | 모델 카드 |
-|---|---|---|---|---|---|
-| Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 꺼짐 | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
-| LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 켜짐 | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
-| Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 켜짐 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
-| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
+| 모델 | 모델 크기 | 양자화 수준 | 받는 용량 | 쓰는 저장 공간 | 답하기 전에 생각하기의 기본값 | 모델 카드 |
+|---|---|---|---|---|---|---|
+| Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 2.63 GB | 꺼짐 | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
+| LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 1.11 GB | 켜짐 | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
+| Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 1.35 GB | 켜짐 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
+| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 2.31 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
 
+- 처음 열 때 받은 파일을 엔진이 바로 여는 파일로 바꾸고 받은 파일은 지움([기록](docs/decisions/0014-replace-downloaded-language-model.md)). 바꾸는 동안에는 두 파일이 함께 있으므로 받는 용량과 쓰는 저장 공간을 더한 만큼 비어 있어야 받을 수 있음
 - 모델을 누르면 받기 전에 라이선스의 이름과 조건, 전문의 링크가 나옴
 - "답하기 전에 생각하기"는 모델마다 따로 저장함. 켜면 까다로운 지시를 더 잘 따르지만 답이 늦어짐
 - 모델은 쓸 때만 열고, 쓰지 않거나 메모리가 모자라면 닫음([백그라운드 동작](#백그라운드-동작))
@@ -501,6 +502,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `bash nn/tests/reference.sh <모델 파일> <이름>` | 아래 두 시험의 기준값을 transcribe.cpp로 `models/nn-ref/`에 만듦. 앱의 샘플 음성 세 개를 모드와 구간을 바꿔 가며 씀. 중간 결과의 기준값은 `nn/tests/partials.sh`로 만듦 |
 | `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 기준값과 비교하는 시험. 기준값이 없으면 실패함 |
 | `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
+| `cargo test --release -p verbatim-nn --test bundle -- --ignored --test-threads 1` | 언어 모델 네 개를 받은 GGUF로 열 때와 바꾼 파일로 열 때의 답이 같은지 확인하는 시험. 모델 파일이 `models/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test chat -- --ignored --test-threads 1` | 언어 모델의 대화 형식이 공식 형식과 같은 토큰이 되는지, 초안이나 도중에 멈춘 것이 답을 바꾸지 않는지, 고르는 토큰이 transformers와 같은지 확인하는 시험. 저장해 둔 지시문의 상태로 시작해도 답이 같은지도 봄. `models/`에 언어 모델 네 개의 GGUF가, `models/nn-ref/`에 기준값이 있어야 함 |
 | `cargo test --release -p verbatim-nn --test lfm3 -- --ignored --test-threads 1` | LFM3에 토큰을 넣는 순서나 앞의 질문이 결과를 바꾸지 않는지 확인하는 시험. 모델 파일이 `models/lfm3/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test gemma4 -- --ignored --test-threads 1` | Gemma 4 E2B로 같은 것을 확인하고, 대화를 토큰으로 바꾼 결과를 원본과 비교하는 시험. 모델 파일이 `models/gemma-4-E2B-gguf/`에 있어야 함 |

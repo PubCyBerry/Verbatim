@@ -3,6 +3,8 @@
 //! 언어 모델은 전사 모델만큼 메모리를 쓰므로 쓸 때만 연다. 여닫기와 답하기는 스레드 하나가 순서대로 한다.
 
 use std::{
+    fs::File,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -13,13 +15,18 @@ use std::{
 
 use verbatim_core::{
     catalog::{self, Model},
+    inflate::sha256,
     rewrite::{self, Ask},
     settings::Change,
     writer::{Failure, Reply, Status, Step},
 };
-use verbatim_engine::{error, info, writer::Writer};
+use verbatim_engine::{
+    asr::Unsaved,
+    error, info,
+    writer::{Keep, OpenError, Unfit, Writer},
+};
 
-use super::{Controller, engine::ROOM_AFTER_SAVING};
+use super::{Controller, spawn, transfers::FREE_SPACE_MARGIN};
 use crate::platform;
 
 /// 마지막으로 쓴 뒤 이만큼 지나면 닫는다.
@@ -43,6 +50,10 @@ pub(super) struct Desk {
     /// 답을 기다리는 물음. 새로 물으면 앞의 것은 멈춘다.
     asked: Mutex<Option<Asked>>,
     next: AtomicU64,
+    /// 받은 파일을 작은 파일로 바꾸는 중인지 여부. 한 번에 하나만 한다.
+    pub(super) converting: AtomicBool,
+    /// 바꾸지 못한 모델.
+    given_up: Mutex<Option<Model>>,
 }
 
 struct Asked {
@@ -74,7 +85,14 @@ struct Open {
 impl Desk {
     pub(super) fn new() -> (Self, Receiver<Job>) {
         let (jobs, queue) = mpsc::channel();
-        (Self { jobs, asked: Mutex::default(), next: AtomicU64::new(1) }, queue)
+        let desk = Self {
+            jobs,
+            asked: Mutex::default(),
+            next: AtomicU64::new(1),
+            converting: AtomicBool::new(false),
+            given_up: Mutex::default(),
+        };
+        (desk, queue)
     }
 
     fn send(&self, job: Job) {
@@ -145,10 +163,17 @@ impl Controller {
         let _ = closed.recv();
     }
 
-    /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
-    pub(super) fn delete_writer(&self, model: Model) {
+    /// 모델을 닫고 파일을 지운다. 닫은 뒤 지우기 전에 기다리던 물음이 다시 열었을 수 있어, 지운 뒤에 한 번 더 닫는다.
+    fn close_and_delete(&self, model: Model) {
         self.close_writer();
         self.files.delete(model);
+        self.close_writer();
+    }
+
+    /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
+    pub(super) fn delete_writer(&self, model: Model) {
+        self.close_and_delete(model);
+        self.writer.given_up.lock().unwrap().take_if(|given_up| *given_up == model);
         self.view.update(|s| self.refresh_models(s));
         if self.view.settings().writer == model
             && let Some(other) = catalog::WRITERS.into_iter().find(|&other| self.files.installed(other))
@@ -294,12 +319,23 @@ impl Controller {
                 return Err(Failure::NoMemory);
             }
             let started = Instant::now();
-            let (path, packed) = (self.files.path(model), self.files.packed_dir(model));
-            // 공간이 모자라면 다시 놓은 가중치를 저장하지 않고 메모리에만 둔다.
-            let room = self.spare_space() >= needed + ROOM_AFTER_SAVING;
-            let store = (room || Writer::is_saved(&path, &packed)).then_some(&*packed);
             let threads = settings.threads.min(MAX_THREADS);
-            let writer = Writer::open(&path, threads, store).map_err(Failure::Broken)?;
+            let path = self.files.path(model);
+            let opened = self.open_file(model, &path, threads).or_else(|e| {
+                // 여는 사이에 바꾸기가 끝나 받은 파일이 지워졌으면 바꾼 파일로 연다.
+                let now = self.files.path(model);
+                if now == path { Err(e) } else { self.open_file(model, &now, threads) }
+            });
+            let writer = opened.map_err(|e| match e {
+                OpenError::Unfit(Unfit::Newer) => Failure::Newer,
+                OpenError::Unfit(Unfit::Outdated) => Failure::Outdated,
+                OpenError::Unfit(Unfit::Damaged) => {
+                    self.files.delete(model);
+                    self.view.update(|s| self.refresh_models(s));
+                    Failure::Damaged
+                }
+                OpenError::Other(e) => Failure::Broken(e),
+            })?;
             info!(
                 "Verbatim",
                 "writer opened: model={} threads={threads} in {}ms, rss={}MB",
@@ -307,24 +343,93 @@ impl Controller {
                 started.elapsed().as_millis(),
                 platform::rss_bytes() >> 20
             );
-            if let Some(unsaved) = writer.unsaved() {
-                self.save(unsaved, || {});
-            }
             *open = Some(Open { model, writer, used: Instant::now() });
         }
         Ok(open.as_mut().expect("the model was just opened"))
+    }
+
+    /// `path`의 파일로 연다. 받은 파일이면 열면서 작은 파일로 바꾸기 시작한다. 공간이 모자라면 이번에는 바꾸지 않는다.
+    fn open_file(&'static self, model: Model, path: &Path, threads: usize) -> Result<Writer, OpenError> {
+        let (bundle, prefixes) = (self.files.bundle(model), self.files.packed_dir(model));
+        let size = model.writer.map_or(0, |writer| writer.bundle_bytes);
+        let converts = path != bundle
+            && *self.writer.given_up.lock().unwrap() != Some(model)
+            && self.spare_space() >= size + FREE_SPACE_MARGIN
+            && !self.writer.converting.swap(true, Ordering::Relaxed);
+        let keep =
+            Keep { origin: Some(model.origin()), bundle: converts.then_some(&*bundle), prefixes: Some(&prefixes) };
+        let opened = Writer::open(path, threads, &keep);
+        match opened.as_ref().ok().and_then(Writer::unsaved) {
+            Some(unsaved) => self.convert(model, unsaved),
+            None if converts => self.writer.converting.store(false, Ordering::Relaxed),
+            None => {}
+        }
+        opened
+    }
+
+    /// 작은 파일을 마저 만들고 받은 파일을 지운다. 그동안에도 묻고 답할 수 있다. 실패하면 앱을 다시 시작한 뒤에 다시 만든다.
+    fn convert(&'static self, model: Model, unsaved: Unsaved) {
+        spawn("verbatim-convert", move || {
+            // 몇 GB를 읽고 쓰므로 받아쓰는 동안에는 시작하지 않는다.
+            drop(self.wait_for_dictation());
+            let (bytes, started) = (unsaved.bytes(), Instant::now());
+            // 받은 파일을 지우면 되돌릴 수 없으므로, 받은 뒤에 상하지 않았는지 먼저 확인한다. 상한 파일로 만든 것은 겉으로 멀쩡해 보인다.
+            let sum = File::open(self.files.received(model)).and_then(|file| sha256(file, || Ok(())));
+            let checked = started.elapsed().as_millis();
+            match sum {
+                Ok(sum) if sum == model.sha256 => match unsaved.save() {
+                    Ok(()) => {
+                        self.files.drop_received(model);
+                        let (id, ms) = (model.id, started.elapsed().as_millis());
+                        let last = bytes >> 20;
+                        info!(
+                            "Verbatim",
+                            "writer converted: model={id} last {last}MB in {ms}ms, checked in {checked}ms"
+                        );
+                    }
+                    Err(e) => self.give_up(model, &e.to_string()),
+                },
+                Ok(_) => {
+                    error!("Verbatim", "the received file of {} is damaged", model.id);
+                    drop(unsaved);
+                    self.close_and_delete(model);
+                    self.view.notice(Failure::Damaged.text());
+                }
+                Err(e) => self.give_up(model, &e.to_string()),
+            }
+            self.writer.converting.store(false, Ordering::Relaxed);
+            self.view.update(|s| self.refresh_models(s));
+        });
+    }
+
+    /// 열 때마다 몇 GB를 다시 쓰지 않도록, 앱을 다시 시작하거나 모델을 지울 때까지 바꾸지 않는다.
+    fn give_up(&self, model: Model, reason: &str) {
+        error!("Verbatim", "could not convert the writer: {reason}");
+        // 바꾸는 사이에 모델을 지운 것이면, 다시 받았을 때 바꿀 수 있어야 한다.
+        if !self.files.received(model).exists() {
+            return;
+        }
+        *self.writer.given_up.lock().unwrap() = Some(model);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        io::{Seek, SeekFrom, Write},
+        path::PathBuf,
+    };
 
     use tempfile::TempDir;
     use verbatim_core::rewrite::{Order, Writer as Kind};
 
     use super::*;
     use crate::platform::Dirs;
+
+    fn original(file: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(file)
+    }
 
     /// 저장소의 `models/<file>`을 언어 모델의 자리에 둔 제어부.
     fn start(models: &[(Model, &str)]) -> (&'static Controller, TempDir) {
@@ -340,8 +445,7 @@ mod tests {
         fs::create_dir_all(&dirs.files).unwrap();
         fs::create_dir_all(&dirs.models).unwrap();
         for (model, file) in models {
-            let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(file);
-            fs::hard_link(original, dirs.models.join(model.file_name)).expect("the model has been downloaded");
+            fs::hard_link(original(file), dirs.models.join(model.file_name)).expect("the model has been downloaded");
         }
         (Controller::start(dirs, "1.0.0"), temp)
     }
@@ -377,21 +481,19 @@ mod tests {
         assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
     }
 
-    /// 저장할 공간이 있는지 볼 때 쓰는 크기가 실제로 저장하는 크기보다 작으면, 저장한 뒤에 남겨 두기로 한 공간이 모자란다.
+    /// 바꿀 공간이 있는지 볼 때 쓰는 크기가 실제로 만드는 파일의 크기와 같다.
     #[test]
     #[ignore = "needs model files"]
-    fn saved_weights_are_not_larger_than_expected() {
+    fn converted_files_have_the_expected_sizes() {
         let folders = ["gemma-4-E2B-gguf", "lfm3", "qwen3-1.7b-gguf", "raon-1-nano-gguf"];
         for (model, folder) in catalog::WRITERS.into_iter().zip(folders) {
             let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(folder).join(model.file_name);
-            let writer = Writer::open(&path, 4, Some(temp.path())).unwrap();
+            let bundle = temp.path().join("model.bundle");
+            let keep = Keep { origin: Some(model.origin()), bundle: Some(&bundle), prefixes: None };
+            let writer = Writer::open(&path, 4, &keep).unwrap();
             writer.unsaved().unwrap().save().unwrap();
-            let files = fs::read_dir(temp.path()).unwrap().flatten();
-            let saved: u64 = files.map(|file| file.metadata().unwrap().len()).sum();
-            let expected = model.writer.unwrap().working_bytes;
-            println!("{}: saved {} MB, expected {} MB", model.id, saved >> 20, expected >> 20);
-            assert!(saved <= expected, "{}", model.id);
+            assert_eq!(fs::metadata(&bundle).unwrap().len(), model.writer.unwrap().bundle_bytes, "{}", model.id);
         }
     }
 
@@ -419,17 +521,62 @@ mod tests {
         controller.stop_writer(second);
         assert_eq!(replies.iter().collect::<Vec<_>>(), [Reply::Failed(Failure::Stopped)]);
 
-        let packed = |controller: &Controller| controller.view.read(|s| s.model(model).file.packed_bytes);
-        assert!(controller.view.wait_within(Duration::from_secs(60), |s| s.model(model).file.packed_bytes > 0));
-        controller.act(verbatim_core::ipc::Command::DeletePacked(model));
-        controller.settle();
-        assert_eq!(packed(controller), 0);
-        assert!(controller.files.installed(model) && !controller.files.packed_dir(model).exists());
+        // 여는 동안 만든 파일만 남고, 다음에는 그 파일로 연다.
+        let small = model.writer.unwrap().bundle_bytes;
+        assert!(controller.view.wait_within(Duration::from_secs(120), |s| s.model(model).file.own_bytes == small));
+        assert!(controller.files.bundled(model) && !controller.files.received(model).exists());
+        controller.close_writer();
+        let (_, replies) = ask(controller, &order(false));
+        let Some(Reply::Done(again)) = replies.iter().last() else { panic!("no answer from the small file") };
+        assert_eq!(again.text, done.text);
+
+        // 깨진 파일은 지우고 알린다.
+        controller.close_writer();
+        let bundle = controller.files.bundle(model);
+        let mut file = fs::File::options().write(true).open(&bundle).unwrap();
+        file.seek(SeekFrom::Start(1 << 20)).unwrap();
+        file.write_all(&[0xa5; 64]).unwrap();
+        drop(file);
+        let (_, replies) = ask(controller, &order(false));
+        assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::Damaged)));
+        assert!(!controller.files.installed(model) && !bundle.exists());
+        fs::hard_link(original("lfm3/LFM3-1.7B-QAD-Q4_0.gguf"), controller.files.received(model)).unwrap();
+        controller.view.update(|s| controller.refresh_models(s));
 
         controller.prepare_writer();
         controller.act(verbatim_core::ipc::Command::Delete(model));
         controller.settle();
         assert_eq!(controller.view.read(|s| (s.writer, s.writer_model())), (Status::Closed, None));
-        assert!(!controller.files.path(model).exists() && !controller.files.packed_dir(model).exists());
+        // 만드는 중에 지웠어도 만든 것이 남지 않는다.
+        while controller.writer.converting.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!controller.files.installed(model) && !controller.files.packed_dir(model).exists());
+        assert!(controller.writer.given_up.lock().unwrap().is_none());
+        assert_eq!(fs::read_dir(controller.files.dir()).unwrap().count(), 0);
+    }
+
+    /// 받은 뒤에 상한 파일로 만든 것은 쓰지 않고, 둘 다 지운 뒤 알린다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_received_file_that_went_bad_is_not_converted() {
+        let model = Model::writer_by_id("lfm3-1.7b-q4_0").unwrap();
+        let (controller, _temp) = start(&[]);
+        let path = controller.files.received(model);
+        fs::copy(original("lfm3/LFM3-1.7B-QAD-Q4_0.gguf"), &path).unwrap();
+        let mut file = fs::File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::End(-1000)).unwrap();
+        file.write_all(&[0x11; 4]).unwrap();
+        drop(file);
+        controller.view.update(|s| controller.refresh_models(s));
+        controller.change([Change::Writer(model)]);
+        controller.prepare_writer();
+        assert!(controller.view.wait_within(Duration::from_secs(120), |s| !s.model(model).file.installed));
+        while controller.writer.converting.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(fs::read_dir(controller.files.dir()).unwrap().count(), 0);
+        let (_, replies) = ask(controller, &order(false));
+        assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::NoModel)));
     }
 }

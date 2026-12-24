@@ -46,6 +46,12 @@ pub struct Done {
 pub enum Failure {
     /// 고른 모델이 기기에 없다.
     NoModel,
+    /// 모델 파일이 깨져 지웠다.
+    Damaged,
+    /// 모델 파일을 더 새로운 앱이 만들었다. 지우지 않는다.
+    Newer,
+    /// 모델 파일에 이 앱에 필요한 것이 없다.
+    Outdated,
     /// 모델을 열 메모리가 모자란다.
     NoMemory,
     /// 부르는 쪽이 멈췄거나, 받아쓰기를 시작했거나, 새로 물었거나, 모델을 바꾸거나 지웠다.
@@ -61,6 +67,9 @@ impl Failure {
     pub fn text(&self) -> &'static str {
         match self {
             Self::NoModel => "글을 고치는 모델이 없습니다. 모델 화면에서 받아 주세요",
+            Self::Damaged => "모델 파일이 깨져 지웠습니다. 모델 화면에서 다시 받아 주세요",
+            Self::Newer => "모델 파일이 이 앱보다 새로운 앱에서 만든 것입니다. 앱을 업데이트해 주세요",
+            Self::Outdated => "이 앱에서 쓸 수 없는 모델 파일입니다. 모델 화면에서 지우고 다시 받아 주세요",
             Self::NoMemory => "메모리가 모자라 모델을 열지 못했습니다. 다른 앱을 닫고 다시 해 주세요",
             Self::Stopped => "고치기를 멈췄습니다",
             Self::TooLong => "글이 길어 고치지 못했습니다. 나눠서 고쳐 주세요",

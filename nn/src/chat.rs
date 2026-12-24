@@ -6,7 +6,7 @@
 mod sampler;
 
 use std::{
-    fmt,
+    fmt, fs,
     num::NonZero,
     path::Path,
     thread::available_parallelism,
@@ -16,13 +16,13 @@ use std::{
 pub use sampler::Sampling;
 
 use crate::{
-    Result, gemma4,
+    Origin, Result, gemma4,
     generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
-    lfm3, prefix, qwen3, raon1,
+    lfm3, origin, prefix, qwen3, raon1,
     refine::SourceDraft,
-    store::{self, Unsaved},
+    store::Unsaved,
     text::unicode::major_class,
 };
 use sampler::Sampler;
@@ -170,6 +170,17 @@ pub struct Opened {
     pub format: Box<dyn Format>,
 }
 
+/// 모델을 열면서 만들거나 남겨 둘 것.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keep<'a> {
+    /// 받은 GGUF의 SHA-256. 만든 파일이면 거기에 적힌 것을 쓰므로 없어도 된다.
+    pub origin: Option<Origin>,
+    /// GGUF로 열 때 모델에 필요한 것이 모두 든 파일을 만들 자리. `origin`도 있어야 만든다. 저장 공간이 모자라면 주지 않는다.
+    pub bundle: Option<&'a Path>,
+    /// 읽어 둔 지시문의 상태를 두는 폴더.
+    pub prefixes: Option<&'a Path>,
+}
+
 pub struct Chat {
     gguf: Gguf,
     pools: Pools,
@@ -186,10 +197,15 @@ pub struct Chat {
 impl Chat {
     /// `threads`는 토큰을 여러 개 읽을 때 쓰는 스레드의 수다.
     ///
-    /// `store`는 다시 놓은 가중치를 두는 폴더다. 있으면 그 파일로 열고, 파일이 없으면 여는 동안 만들어 저장한다. 처음 열었으면
-    /// 연 뒤에 [`unsaved`](Self::unsaved)로 저장을 마친다.
-    pub fn open(path: &Path, threads: usize, store: Option<&Path>) -> Result<Self> {
-        let gguf = Gguf::open_stored(path, store)?.save_while_loading();
+    /// `path`는 받은 GGUF나 그것으로 만든 파일이다. 만든 파일을 열 수 없으면 오류는 [`Unfit`](crate::Unfit)이다.
+    pub fn open(path: &Path, threads: usize, keep: &Keep) -> Result<Self> {
+        let mut gguf = Gguf::open(path)?;
+        if let Some((to, origin)) = keep.bundle.zip(keep.origin) {
+            gguf = gguf.make_bundle(path, to, origin);
+        }
+        if let Some(dir) = keep.prefixes {
+            gguf = gguf.keep_prefixes(path, keep.origin, dir);
+        }
         let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
             gemma4::ARCHITECTURE => gemma4::open,
             lfm3::ARCHITECTURE => lfm3::open,
@@ -199,7 +215,8 @@ impl Chat {
         };
         let cores = available_parallelism().map_or(1, NonZero::get);
         let mut pools = Pools::with_few(threads, SINGLE.min(cores));
-        let Opened { model, format } = gguf.part(store::DECODER, &mut pools.many, |pool| open(&gguf, pool))?;
+        gguf.check(&mut pools.many)?;
+        let Opened { model, format } = open(&gguf, &mut pools.many)?;
         gguf.release();
         let is_word = |c| matches!(major_class(c), b'L' | b'N');
         let is_mark = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(is_word));
@@ -207,7 +224,19 @@ impl Chat {
         Ok(Self { gguf, pools, model, format, fixed: Vec::new(), fed: Vec::new(), marks })
     }
 
-    /// 여는 동안 만든 가중치의 파일. 저장을 마치면 다음부터 그 파일로 연다. 다른 스레드에서 해도 된다.
+    /// 도구와 시험에서 쓴다. `dir`이 있으면 거기에 만든 파일로 열고, 없으면 만들면서 연다. 같은 폴더에는 언제나 같은 모델을 둔다.
+    pub fn open_in(path: &Path, threads: usize, dir: Option<&Path>) -> Result<Self> {
+        let Some(dir) = dir else { return Self::open(path, threads, &Keep::default()) };
+        let bundle = dir.join("model.bundle");
+        let keep = Keep { origin: Some(Origin::default()), bundle: Some(&bundle), prefixes: Some(dir) };
+        if origin(&bundle).is_some() {
+            return Self::open(&bundle, threads, &keep);
+        }
+        fs::create_dir_all(dir)?;
+        Self::open(path, threads, &keep)
+    }
+
+    /// 여는 동안 만들기 시작한 파일. 저장을 마치면 다음부터 그 파일로 열 수 있고, GGUF는 지워도 된다. 다른 스레드에서 해도 된다.
     pub fn unsaved(&self) -> Option<Unsaved> {
         self.gguf.unsaved()
     }

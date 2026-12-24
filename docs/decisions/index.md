@@ -25,3 +25,5 @@
 * [앱의 화면을 WebView 없이 Android의 RenderNode에 직접 그림](0011-draw-screens-without-webview.md) - 화면의 배치와 움직임을 Rust로 정해 층마다 RenderNode에 그리고 WebView, Leptos, Tauri 2를 빼기로 한 결정, 견준 방법과 S25와 에뮬레이터에서 잰 값 (accepted)
 
 * [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](0012-choose-language-model-from-list.md) - 언어 모델에 맡길 일과 맡기지 않을 일, 앱의 목록에 둘 모델과 처음 권하는 모델, 생각의 한도, 답을 넣기 전의 확인을 정한 결정 (accepted)
+
+* [받은 언어 모델을 엔진의 파일 하나로 바꾸고 원본 삭제](0014-replace-downloaded-language-model.md) - 언어 모델이 저장 공간을 두 벌 쓰지 않도록 받은 GGUF를 엔진이 바로 여는 파일로 바꾸고 GGUF를 지우기로 한 결정, 파일의 형식과 다시 받아야 하는 때 (accepted)
