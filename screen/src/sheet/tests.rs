@@ -230,6 +230,34 @@ fn a_long_panel_scrolls_and_is_pulled_down_only_from_the_top() {
     assert!(!rig.is_open());
 }
 
+/// 내비게이션 버튼의 자리를 덮는 면. 덮지 않으면 `None`.
+fn foot(rig: &Rig) -> Option<Rect> {
+    let laid = rig.screen.laid(rig.now);
+    let foot = laid.iter().find(|laid| laid.item.id == Id::one("foot")).expect("the foot");
+    (!foot.item.look.is_empty()).then_some(foot.rect)
+}
+
+#[test]
+fn a_long_panel_keeps_its_words_off_the_navigation_buttons() {
+    for insets in [[24.0, 0.0, 16.0, 0.0], [24.0, 0.0, 48.0, 0.0]] {
+        let shape = Shape { insets, ..SHAPE };
+        let mut rig = Rig::new(Window::License, state(), shape, 1.0);
+        let cover = foot(&rig).expect("the panel scrolls");
+        assert_eq!((cover.y, cover.y + cover.h), (shape.height - insets[2] - BELOW, shape.height));
+        while rig.screen.scroll(true, rig.now) {
+            rig.settle();
+        }
+        let last = rig.named("Unless required by applicable law or agreed to in writing, software").rect;
+        assert!(last.y > 0.0 && last.y + last.h <= cover.y + 0.5, "{last:?} {cover:?}");
+        // 화면 키보드가 버튼의 자리를 덮는다.
+        rig.screen.resize(Shape { typing: true, insets: [24.0, 0.0, 300.0, 0.0], ..shape }, rig.now);
+        rig.settle();
+        assert_eq!(foot(&rig), None);
+    }
+    // 다 보이는 패널에는 가릴 글이 없다.
+    assert_eq!(foot(&Rig::new(Window::Keep, state(), SHAPE, 1.0)), None);
+}
+
 #[test]
 fn a_panel_pulled_a_little_comes_back() {
     let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
