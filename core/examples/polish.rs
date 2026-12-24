@@ -11,6 +11,8 @@
 //!
 //! `polish mend < 글.txt`: 한 줄에 하나씩 있는 글 가운데 `polish::mend`가 고친 것을 출력한다.
 //!
+//! 환경 변수 `WIDE`가 있으면 위의 것을 모두 넓은 확인(`polish::check_wide`)으로 잰다.
+//!
 //! `polish time`: 되풀이가 많은 글을 확인하는 데 걸리는 시간을 출력한다.
 //!
 //! `polish break < 글.txt`: 한 줄에 하나씩 있는 글의 낱말을 빼고, 바꾸고, 더한 틀린 답을 만들어, 받아들인 것을 모두 출력한다.
@@ -20,7 +22,11 @@ use std::{
     io::{Read, stdin},
 };
 
-use verbatim_core::polish::{check, mend, worth};
+use verbatim_core::polish::{Fault, accept, check, check_wide, mend, worth};
+
+fn judge(said: &str, tidied: &str) -> Result<(), Fault> {
+    if std::env::var_os("WIDE").is_some() { check_wide(said, tidied) } else { check(said, tidied) }
+}
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("time") {
@@ -66,7 +72,7 @@ fn main() {
         } else {
             "모델이 다르게 고침"
         };
-        let result = check(said, tidied);
+        let result = judge(said, tidied);
         let (what, why) = match &result {
             Ok(()) => ("받음", String::new()),
             Err(fault) => ("둠", format!("{fault:?}")),
@@ -113,7 +119,7 @@ fn score<'a>(lines: impl Iterator<Item = &'a str>, shows: bool) {
         let also = row["also"].as_array().into_iter().flatten().filter_map(|text| text.as_str().map(plain));
         let right: Vec<String> = also.chain([plain(&text("expected"))]).collect();
         let is_right = |text: &str| right.contains(&plain(text));
-        let (result, turned) = (check(&said, &tidied), plain(&said) != plain(&tidied));
+        let (result, turned) = (judge(&said, &tidied), plain(&said) != plain(&tidied));
         let kept = if result.is_ok() { &tidied } else { &said };
         let facts = [
             true,
@@ -154,7 +160,7 @@ fn asked<'a>(lines: impl Iterator<Item = &'a str>, shows: bool) {
         let right: Vec<String> = also.chain([plain(&text("expected"))]).collect();
         let (clean, asks) = (right.contains(&plain(&said)), worth(&said, Some(&text("language"))));
         // 물었다면 맞게 고쳐졌을 글이다.
-        let fixed = !clean && right.contains(&plain(&tidied)) && check(&said, &tidied).is_ok();
+        let fixed = !clean && right.contains(&plain(&tidied)) && judge(&said, &tidied).is_ok();
         let facts = [true, clean, clean && !asks, !clean, !clean && !asks, fixed && !asks, fixed];
         for (count, fact) in counts.iter_mut().zip(facts) {
             *count += usize::from(fact);
@@ -182,7 +188,7 @@ fn timed() {
         for (what, tidied) in [("맞는 답", many(word, count / 2)), ("틀린 답", format!("{} 끝", many(word, count / 2)))]
         {
             let started = std::time::Instant::now();
-            let result = check(&said, &tidied);
+            let result = judge(&said, &tidied);
             let checked = started.elapsed();
             worth(&said, Some("ko"));
             let all = started.elapsed();
@@ -192,6 +198,18 @@ fn timed() {
                 if result.is_ok() { "받음" } else { "둠" }
             );
         }
+    }
+    let items: Vec<String> = (1..=23).map(|at| format!("보고서 {at}번을 쓰고")).collect();
+    let said = format!("할 일은 {} 끝내는 거야.", items.join(" "));
+    let turned = format!("{} 3시에 만나자.", vec!["아 잠깐만, 4시에 만나자."; 24].join(" "));
+    for (name, said, tidied) in [
+        ("목록", &said, format!("할 일:\n- {}\n- 끝내기", items.join("\n- ").replace("쓰고", "쓰기"))),
+        ("섞은 목록", &said, format!("할 일:\n- 끝내기\n- {}", items.join("\n- ").replace("쓰고", "쓰기"))),
+        ("바꾼 말", &turned, "5시에 만나자.".to_owned()),
+    ] {
+        let started = std::time::Instant::now();
+        let result = accept(said, &tidied, true);
+        println!("{name}: {:.1?}, {result:?}", started.elapsed());
     }
 }
 
@@ -244,7 +262,7 @@ fn broken(texts: &[String]) {
             }
             let count = counts.entry(kind).or_default();
             count.1 += 1;
-            if check(said, &answer).is_ok() {
+            if judge(said, &answer).is_ok() {
                 count.0 += 1;
                 println!("{kind}\t{}\t{}", said.replace('\n', "\\n"), answer.replace('\n', "\\n"));
             }

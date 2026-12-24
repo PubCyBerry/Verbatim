@@ -227,7 +227,7 @@ impl Controller {
         code: Option<&str>,
         reply: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Option<u64> {
-        let order = polish::order(said, code)?;
+        let order = polish::order(said, polish::Tongue::of(said, code)?);
         let script = self.writer.script.lock().unwrap().clone();
         let query = match script {
             Some(script) => Query::Scripted { answer: script.answer(said), after: script.after },

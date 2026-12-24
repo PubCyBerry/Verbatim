@@ -8,15 +8,22 @@
 //!
 //! 한 줄이나 한 문장만 걸렸으면 답을 버리지 않고 그것만 말한 글로 되돌린다([`restore`]).
 
+use std::collections::HashSet;
+
 mod align;
+mod mirror;
+mod reason;
 mod restore;
+mod spans;
 mod spare;
 pub(super) mod stem;
 mod tok;
 mod turn;
+mod why;
 
 use super::{Fault, marks::same_signs, scope};
 use align::{judge, view};
+use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
@@ -24,6 +31,13 @@ use turn::{keeps_both, turns};
 ///
 /// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
 pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
+    let text = taken(said, answer, lines)?;
+    let held = spans::hold(said.trim(), &text).filter(|text| scope::check(said, text).is_ok());
+    Ok(held.unwrap_or(text))
+}
+
+/// 말한 사실이 그대로인 답. 대답이나 힘주어 한 말이 빠졌을 수 있다.
+fn taken(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     let (said, answer) = (said.trim(), answer.trim());
     if answer.is_empty() {
         return Err(Fault::Empty);
@@ -39,7 +53,7 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     }
     // 일본어는 낱말을 띄어 쓰지 않아 이 방법으로 견줄 수 없다.
     if said.contains(|c| ('ぁ'..='ヿ').contains(&c)) {
-        return super::check(said, answer).map(|()| answer.to_owned());
+        return super::check_wide(said, answer).map(|()| answer.to_owned());
     }
     // 번호는 1부터 차례대로여야 한다.
     let numbers = answer.lines().filter_map(|line| line.split_once(". ")?.0.trim().parse::<usize>().ok());
@@ -68,12 +82,30 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     if new.is_empty() {
         return Err(Fault::Empty);
     }
+    // 차례대로 할 일이 아닌 것에 번호를 붙이면 시킨 차례로 읽힌다.
+    let headed = answer.lines().next().is_some_and(|line| tok::item(line).is_none());
+    if !numbers.is_empty() && !headed && narrates(&old) {
+        return Err(Fault::Layout);
+    }
     let first = match judge(&view(&old, &new)) {
         Ok(()) if keeps_both(&old, &new) => return Err(Fault::Mind),
         Ok(()) => return settled(said, finish(answer, &old)),
         Err(fault) => fault,
     };
-    let (asked, kept) = (asked_first(&old, &new), turns(&old));
+    // 항목 하나만 되돌리면 "와"만 있는 항목이 된다.
+    if matches!(first, Fault::Meaning("이어진 일", ..)) {
+        return Err(first);
+    }
+    if loses_contrast(&old, &new) {
+        return Err(first);
+    }
+    let (asked, mut kept) = (asked_first(&old, &new), turns(&old));
+    kept.extend(restated(&old));
+    kept.extend(mirror::reasoned(&old));
+    // 같은 말을 여러 번 되풀이한 글에서는 같은 글이 여럿 나온다.
+    let mut seen = HashSet::new();
+    kept.retain(|kept| seen.insert(kept.iter().map(|tok| tok.raw.clone()).collect::<Vec<_>>()));
+    kept.retain(|kept| why::is_clear(&old, kept));
     let mut views = Vec::new();
     for kept in asked.iter().chain(&kept) {
         let view = view(kept, &new);
@@ -82,6 +114,13 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         }
         views.push(view);
     }
+    // 낱말을 빼기만 한 답은 까닭 없이 빠진 말만 되살린다.
+    if let Some(text) = spans::revive(said, answer)
+        && !keeps_both(&old, &read(&text))
+        && let Ok(text) = settled(said, finish(&text, &old))
+    {
+        return Ok(text);
+    }
     let turned = views.split_off(usize::from(asked.is_some()));
     let mended = restore::restore(&view(&old, &new), views.first(), &turned, answer, &[]).ok_or(first)?;
     settled(said, finish(&mended, &old))
@@ -89,6 +128,12 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
 
 /// 나누는 자리가 달라지지 않았는지 마지막으로 본 답. 걸린 줄이 분명하면 그 줄만 말한 글로 되돌려 다시 본다.
 fn settled(said: &str, answer: String) -> Result<String, Fault> {
+    let answer = mended(said, answer)?;
+    if splits_choice(&read(said), &read(&answer)) { Err(Fault::Scope("고르는 말")) } else { Ok(answer) }
+}
+
+/// 걸린 줄이 있으면 말한 글로 되돌린 답.
+fn mended(said: &str, answer: String) -> Result<String, Fault> {
     let caught = scope::caught(said, &answer);
     let Some(first) = caught.first() else { return Ok(answer) };
     let fault = Fault::Scope(first.why);
@@ -102,6 +147,52 @@ fn settled(said: &str, answer: String) -> Result<String, Fault> {
     if scope::check(said, &mended).is_ok() { Ok(mended) } else { Err(fault) }
 }
 
+/// 지난 일을 이야기했거나, 문장마다 다른 것을 하자고 한 말인지 여부. "늦잠 잤어. 버스를 놓쳤어.", "첫 화는 짧게 가자. 마지막 화는 나누자."
+fn narrates(old: &[Tok]) -> bool {
+    let ends: Vec<&Tok> = old.iter().filter(|tok| tok.closes()).collect();
+    !ends.is_empty() && ends.iter().all(|tok| tok.past()) || ends.iter().filter(|tok| tok.ends_in(&["자"])).count() > 1
+}
+
+/// "오늘 말고 내일 가도 되나요?"처럼 묻는 말에서 견준 말이 빠졌는지 여부. 빠지면 무엇 대신인지 묻는 뜻이 사라진다.
+fn loses_contrast(old: &[Tok], new: &[Tok]) -> bool {
+    let kept = new.iter().any(|tok| tok.is(&["말고", "대신"]));
+    !kept
+        && (1..old.len()).any(|at| {
+            let end = &old[align::sentence(old, at).end - 1];
+            let asked = end.mark == Some('?') || new.iter().any(|tok| tok.core == end.core && tok.mark == Some('?'));
+            old[at].is(&["말고"]) && !old[at].closes() && asked
+        })
+}
+
+/// "계란이나 식빵"처럼 둘 가운데 하나를 고르라는 말이 둘 다 하라는 말이 됐는지 여부.
+fn splits_choice(old: &[Tok], new: &[Tok]) -> bool {
+    // "유나", "하나"처럼 짧은 말의 "나"는 이름의 끝일 때가 많다.
+    let choice = |tok: &Tok| {
+        const SHORT: [&str; 6] = ["차나", "배나", "무나", "파나", "게나", "초나"];
+        let long = tok.core.chars().count() > 2 && tok.core.ends_with('나') || tok.is(&SHORT);
+        (long || tok.core.ends_with("이나"))
+            && !tok.is_verb()
+            // "금요일이구나"
+            && !tok.core.ends_with("구나")
+                        && !tok.is(&["바나나", "언제나", "누구나", "어디나", "어디에나", "얼마나", "하나나"])
+            && !matches!(tok.value, Some(crate::rewrite::facts::Value::Number { .. }))
+    };
+    let stem = |tok: &Tok| {
+        let core = tok.core.strip_suffix('나').unwrap_or(&tok.core);
+        core.strip_suffix('이').filter(|stem| !stem.is_empty()).unwrap_or(core).to_owned()
+    };
+    old.windows(2).filter(|two| choice(&two[0]) && !two[0].closes() && !two[1].is_verb()).any(|two| {
+        let first = stem(&two[0]);
+        let whole = |at: usize| {
+            let joined =
+                new[at].core == two[0].core || new.get(at + 1).is_some_and(|tok| tok.is(&["또는", "아니면", "혹은"]));
+            joined && !new[at].last && !new[at].closes()
+        };
+        let here: Vec<usize> = (0..new.len()).filter(|&at| new[at].core.starts_with(&first)).collect();
+        !here.is_empty() && !here.into_iter().any(whole)
+    })
+}
+
 /// 끝에서 한 부탁을 머리글로 옮겨 적은 목록과 견줄 글. "휴지랑 세제 사다 줘"와 "사다 줘: / - 휴지 / - 세제"
 fn asked_first(old: &[Tok], new: &[Tok]) -> Option<Vec<Tok>> {
     let first = new.iter().find(|tok| tok.item)?;
@@ -111,7 +202,13 @@ fn asked_first(old: &[Tok], new: &[Tok]) -> Option<Vec<Tok>> {
     // 부탁 뒤에 다른 말을 더 했을 수 있다. "... 하나만 사다 줘 돈은 이따 줄게"
     let end = (at..old.len()).find(|&i| old[i].closes() && asks(&old[i])).map(|i| i + 1)?;
     let tail = old[..end].iter().rposition(|tok| !verb(tok)).map_or(0, |last| last + 1);
-    (at < tail && tail < end).then(|| [&old[..at], &old[tail..end], &old[at..tail], &old[end..]].concat())
+    // 다음 문장의 부탁은 이 목록의 것이 아니다. "식빵 사와. 문 닫아 줘."
+    // "참치마요"도 끝만 보면 맺은 말이다.
+    let ends = |tok: &Tok| {
+        tok.mark.is_some_and(|mark| ".?!".contains(mark)) || tok.closes() && (asks(tok) || tok.ends_in(&["와"]))
+    };
+    let apart = at < tail && old[at..tail].iter().any(ends);
+    (at < tail && tail < end && !apart).then(|| [&old[..at], &old[tail..end], &old[at..tail], &old[end..]].concat())
 }
 
 /// 받아들인 답을 다듬는다.

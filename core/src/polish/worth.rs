@@ -7,7 +7,7 @@ use super::{
     is_long,
     marks::is_question,
     parts::{Part, parts},
-    prompt::language,
+    prompt::Tongue,
     spare::Spare,
     split,
 };
@@ -18,7 +18,7 @@ use crate::{
 
 /// 규칙이 다듬은 글 `text`에 언어 모델이 고칠 만한 것이 있는지 여부. `code`는 전사한 언어의 코드이고, 모르면 `None`이다.
 pub fn worth(text: &str, code: Option<&str>) -> bool {
-    if is_long(text) || language(text, code).is_none() {
+    if is_long(text) || Tongue::of(text, code).is_none() {
         return false;
     }
     let text = split(text);

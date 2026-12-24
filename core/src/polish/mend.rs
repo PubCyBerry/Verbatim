@@ -325,7 +325,12 @@ fn has_every_unit(old: &Value, new: &Value) -> bool {
 /// 금액이나 수를 `old`에서 `new`로 고쳤을 때, 어디까지 다시 말한 것인지 알 수 없는지 여부.
 pub fn is_partial(old: f64, new: f64) -> bool {
     let [old, new] = [old, new].map(|value| Value::Number { value: (value * 1000.0) as i64, unit: "원".to_owned() });
-    !has_every_unit(&old, &new) || is_smaller(&old, &new)
+    is_unsure(&old, &new)
+}
+
+/// 값을 `old`에서 `new`로 고쳤을 때, 어디까지 다시 말한 것인지 알 수 없는지 여부. 언어 모델이 고친 답도 같은 기준으로 가른다.
+pub fn is_unsure(old: &Value, new: &Value) -> bool {
+    !has_every_unit(old, new) || is_smaller(old, new)
 }
 
 /// 새 값의 자릿수가 앞 값보다 적은지 여부. 그러면 아랫자리만 다시 말한 것일 수 있다. "2만 5천 원. 아니 6천 원."은 2만 6천 원일 수도,
