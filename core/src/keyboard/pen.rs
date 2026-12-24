@@ -154,7 +154,7 @@ impl Pen {
     }
 
     /// 말한 글을 보이는 대로 두고 잊는다. 밑줄을 남기면 다음에 넣는 글이 그것을 덮는다.
-    fn leave<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
+    pub fn leave<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
         line.finish()?;
         typing.settle();
         self.seen = None;
@@ -610,6 +610,23 @@ mod tests {
         desk.hear(0, Done, "See you there.");
         desk.wait(5000);
         assert_eq!((desk.page.text.as_str(), desk.page.mark), ("SEE YOU THERE.", None));
+    }
+
+    #[test]
+    fn a_text_left_at_another_place_is_not_taken_for_what_is_said_next() {
+        // 읽지 못해 밑줄 없이 남은 "하나"가 있는데 사용자가 커서를 옮겼다. 다음에 말한 글은 같은 말로 시작해도 모두 넣는다.
+        let mut desk = Desk::new(Page::default());
+        desk.hear(0, Listening, "하나");
+        (desk.page.mark, desk.page.silent) = (None, true);
+        desk.typing.loosen();
+        desk.hear(0, Listening, "하나 둘");
+        assert_eq!((desk.page.text.as_str(), desk.pen.plain.as_str()), ("하나 둘", "하나"));
+        desk.page.silent = false;
+        desk.pen.leave(&mut desk.page, &mut desk.typing).unwrap();
+        desk.typing.follow("");
+        desk.page.send();
+        desk.hear(1, Listening, "하나 셋");
+        assert_eq!(desk.page.text, "하나 셋");
     }
 
     #[test]

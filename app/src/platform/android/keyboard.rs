@@ -709,11 +709,10 @@ impl Keyboard {
                 return Ok(());
             }
             // 사용자가 커서를 옮겼다. 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.
-            if let Some(typing) = &mut self.typing {
-                typing.settle();
-            }
-            if let Some(connection) = self.connection(env)? {
-                call(env, &connection, "finishComposingText", "()Z", &[])?;
+            if let Some(mut typing) = self.typing.take() {
+                let left = self.with_line(env, (), |pen, line| pen.leave(line, &mut typing));
+                self.typing = Some(typing);
+                left?;
             }
             self.stale = true;
         }
