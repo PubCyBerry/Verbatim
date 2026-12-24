@@ -10,6 +10,7 @@
 //!
 //! [`UI`]를 빌린 채로 시스템의 메서드를 부르지 않는다. 시스템이 그 안에서 다시 View를 부를 수 있다.
 
+mod measure;
 mod stage;
 mod text;
 
@@ -39,13 +40,14 @@ use verbatim_core::{
     paint::Colors,
 };
 use verbatim_engine::error;
-use verbatim_screen::{Calendar, Local, Next, Order, ROOT, Screen, Shape, Time, Touch, TouchKind, Widths};
+use verbatim_screen::{Calendar, Local, Next, Order, ROOT, Screen, Shape, Time, Touch, TouchKind};
 
 use super::{
     APP, App, call_parent, describe, insets, keyboard, load_class, match_system_bars, read_extras, system_service,
     to_text,
 };
 use crate::{CONTROLLER, controller, platform};
+use measure::Measuring;
 use stage::{Hand, Tools};
 
 const VIEW: &str = "android/view/View";
@@ -64,7 +66,7 @@ const SETTLED_MS: u64 = 3_000;
 /// 처음 보일 내용이 모일 때까지 기다리는 시간. 기다리지 않으면 빈 화면이 먼저 보인다.
 const FIRST_WAIT: Duration = Duration::from_millis(50);
 
-/// 이만큼 이어서 재거나 그리지 못하면 무엇이 바뀔 때까지 다시 그리지 않는다.
+/// 이만큼 이어서 그리지 못하면 무엇이 바뀔 때까지 다시 그리지 않는다.
 const MOST_RETRIES: u32 = 2;
 
 /// activity가 없어진 뒤 프로세스를 끝낼 때까지의 시간. 바로 이어서 새 activity가 열릴 수 있다.
@@ -116,8 +118,8 @@ struct Ui {
     placed: bool,
     /// 이어서 그리지 못한 프레임의 수.
     failures: u32,
-    /// 이어서 재지 못한 횟수. 재지 못한 뒤에도 프레임은 그릴 수 있으므로 따로 센다.
-    unmeasured: u32,
+    /// 다른 스레드에 맡긴 글의 폭.
+    measuring: Measuring,
 }
 
 impl Ui {
@@ -358,7 +360,7 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
                 reported: false,
                 placed: false,
                 failures: 0,
-                unmeasured: 0,
+                measuring: Measuring::default(),
             }
         }
     };
@@ -473,6 +475,11 @@ fn ended(env: &mut JNIEnv, activity: &JObject) -> JniResult<bool> {
 /// 제어부가 보낸 것을 받는다. 상태를 잡은 채로 불리므로 여기서 화면이나 제어부를 부르지 않는다.
 fn receive(event: Event) {
     INBOX.lock().unwrap().push(event);
+    wake();
+}
+
+/// UI 스레드가 다음 vsync에 모인 것을 받아 가게 한다. 아무 스레드에서나 부른다.
+fn wake() {
     if !WOKEN.swap(true, Ordering::SeqCst) {
         keyboard::post(0, |env| {
             WOKEN.store(false, Ordering::SeqCst);
@@ -506,6 +513,9 @@ fn draw(env: &mut JNIEnv, now: Time) -> JniResult<Option<(Next, bool)>> {
     let drawn = with_ui(|ui| {
         if ui.shape.width <= 0.0 || ui.shape.height <= 0.0 {
             return Ok(None);
+        }
+        for widths in ui.measuring.take(&ui.tools.fonts) {
+            ui.screen.measured(widths, now);
         }
         for event in std::mem::take(&mut *INBOX.lock().unwrap()) {
             ui.screen.apply(event, now);
@@ -584,29 +594,7 @@ fn follow(env: &mut JNIEnv) -> JniResult<()> {
         match order {
             Order::Ask(command) => ask(command),
             Order::Measure(texts) => {
-                with_ui(|ui| {
-                    let mut hand = Hand::new(env, &mut ui.tools);
-                    let measure = |(letters, face)| {
-                        let mut widths = Vec::new();
-                        verbatim_core::paint::Ruler::widths(&mut hand, &letters, face, &mut widths);
-                        Widths { letters, face, widths }
-                    };
-                    let widths = texts.into_iter().map(measure).collect();
-                    match hand.finish() {
-                        Ok(()) => {
-                            ui.unmeasured = 0;
-                            ui.screen.measured(widths, clock());
-                        }
-                        // 다시 배치하면 또 재 달라고 하므로, 이어서 재지 못하면 무엇이 바뀔 때까지 그만둔다.
-                        Err(e) if ui.unmeasured < MOST_RETRIES => {
-                            ui.unmeasured += 1;
-                            ui.start_over(env, "measure", e)?;
-                        }
-                        Err(e) => error!("Verbatim", "measure: {}", describe(env, e)),
-                    }
-                    JniResult::Ok(())
-                })
-                .unwrap_or(Ok(()))?;
+                with_ui(|ui| ui.measuring.ask(texts, &ui.tools.fonts));
             }
             Order::Copy(text) => copy(env, &text)?,
             Order::Feel(haptic) => platform::feel(haptic),

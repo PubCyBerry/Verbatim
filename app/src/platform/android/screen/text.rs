@@ -50,6 +50,15 @@ struct Block {
     tints: Vec<Tint>,
 }
 
+/// 같은 글꼴을 다른 스레드에서 만드는 데 필요한 것.
+#[derive(Clone)]
+pub struct Likeness {
+    setup: Setup,
+    /// 이 번호가 같으면 같은 글의 폭도 같다.
+    pub generation: u32,
+    display: Option<GlobalRef>,
+}
+
 pub struct Fonts {
     setup: Setup,
     generation: u32,
@@ -87,6 +96,20 @@ impl Fonts {
             set_color: env.get_method_id(PAINT, "setColor", "(I)V")?,
             run_advances: env.get_method_id(PAINT, "getTextRunAdvances", "([CIIIIZ[FI)F")?,
         })
+    }
+
+    pub fn likeness(&self) -> Likeness {
+        Likeness { setup: self.setup.clone(), generation: self.generation, display: self.display.clone() }
+    }
+
+    /// `likeness`와 같은 글꼴. 번호도 같다.
+    pub fn like(env: &mut JNIEnv, Likeness { setup, generation, display }: Likeness) -> JniResult<Self> {
+        Ok(Self { setup, generation, display, ..Self::new(env)? })
+    }
+
+    /// Java로 옮긴 글을 버린다.
+    pub fn drop_texts(&mut self) {
+        self.letters.clear();
     }
 
     /// 시스템의 글꼴 설정을 다시 읽는다. 달라졌으면 만들어 둔 글꼴을 버린다.
