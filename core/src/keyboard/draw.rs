@@ -44,7 +44,8 @@ pub(super) fn two_lines<'a>(
     room: f32,
     width: &mut dyn FnMut(&str, f32) -> f32,
 ) -> (f32, &'a str, &'a str) {
-    const SIZES: [f32; 3] = [12.0, 11.0, 10.0];
+    // 10보다 작은 것은 좁은 화면에서 글자를 키웠을 때만 쓴다. 그때도 키우지 않은 11보다 크다.
+    const SIZES: [f32; 5] = [12.0, 11.0, 10.0, 9.0, 8.5];
     let mut lines = (0.0, text, "");
     for size in SIZES {
         let (first, rest) = split_line(text, room, &mut |text| width(text, size));
@@ -89,17 +90,22 @@ impl Scene {
             self.draw_groups(canvas, room, now);
             return self.draw_emojis_button(canvas, room, now);
         }
+        if self.mic_above() {
+            let button = self.mic_button();
+            self.draw_touch(canvas, button, Target::Mic, now);
+            canvas.icon(Icon::Mic, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
+        }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
             return self.draw_caption(canvas, caption, now);
         }
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
         self.draw_emojis_button(canvas, room, now);
-
         if let Some((text, _)) = &self.notice {
-            let area = self.strip();
             let left = self.lead() + self.dp(4.0);
-            let room_for = Rect { x: left, w: area.x + area.w - self.dp(8.0) - left, ..area };
+            // 마이크 버튼에는 여백이 이미 있다.
+            let side = if self.mic_above() { 0.0 } else { self.dp(8.0) };
+            let room_for = Rect { x: left, w: self.tail() - side - left, ..self.strip() };
             return self.draw_lines(canvas, text, room_for, self.theme.ink_2.fade(room));
         }
         if self.paste_shown() {
@@ -148,7 +154,7 @@ impl Scene {
     /// 글을 고치는 동안의 위의 줄. 고칠 글의 끝부분과 글자 수를 보여 주다가, 말하면 들은 지시를 보여 준다. 언어 모델에 맡기면 지난
     /// 시간을 함께 보여 준다.
     fn draw_caption(&self, canvas: &mut dyn Canvas, caption: &Caption, now: u64) {
-        let strip = self.strip().inset(self.dp(2.0));
+        let strip = Rect { w: self.tail() - self.strip().x, ..self.strip() }.inset(self.dp(2.0));
         let mut room = Rect { x: strip.x + self.dp(10.0), w: strip.w - self.dp(20.0), ..strip };
         let (text, note, ink) = match caption {
             Caption::Said(text) => (text.clone(), None, self.theme.ink),

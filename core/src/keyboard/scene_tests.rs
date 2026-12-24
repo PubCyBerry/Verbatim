@@ -84,21 +84,124 @@ fn the_microphone_listens_when_it_is_touched() {
 }
 
 #[test]
-fn the_microphone_key_opens_the_voice_board() {
+fn the_microphone_above_the_letters_opens_the_voice_board() {
     let mut scene = open(TEXT, false);
-    let voice = key(&mut scene, Code::Voice);
-    let (x, y) = rect(&scene, voice, 0).center();
+    let (x, y) = rect(&scene, Target::Mic, 0).center();
     scene.down(0, x, y, 0);
-    assert!(has(&scene.take_orders(), &Order::Listen));
+    assert_eq!(scene.take_orders().iter().filter(|order| **order == Order::Listen).count(), 1);
     assert_eq!(scene.keys().board().layer, Layer::Voice);
     scene.up(0, x, y, 1000);
     assert!(has(&scene.take_orders(), &Order::Stop));
     // 받아쓸 수 없으면 듣지 않고 이유를 보여 준다.
     let mut scene = open(TEXT, false);
     scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
-    let voice = key(&mut scene, Code::Voice);
-    assert!(!has(&press(&mut scene, voice, 0, 30), &Order::Listen));
+    assert!(!has(&press(&mut scene, Target::Mic, 0, 30), &Order::Listen));
+    assert_eq!(scene.keys().board().layer, Layer::Voice);
     assert!(has(&press(&mut scene, Target::Mic, 500, 30), &Order::OpenApp));
+    // 화면 낭독기로 눌러도 같다. 조합하던 글자는 확정한 다음에 듣는다.
+    let mut scene = open(TEXT, false);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    scene.press(Target::Mic, 100);
+    let orders = scene.take_orders();
+    let at = |order: Order| orders.iter().position(|other| *other == order).expect("it was ordered");
+    assert!(at(Order::Type(Action::Finish)) < at(Order::Listen), "{orders:?}");
+    assert_eq!(scene.keys().board().layer, Layer::Voice);
+}
+
+#[test]
+fn tapping_the_microphone_twice_only_listens() {
+    // 음성 판에는 같은 자리에 말하는 언어의 버튼이 있다.
+    let mut scene = open(TEXT, false);
+    let (x, y) = rect(&scene, Target::Mic, 0).center();
+    for (now, listening) in [(0, false), (150, false), (400, true), (800, false)] {
+        if listening {
+            scene.set_face(LISTENING, now);
+        }
+        scene.down(0, x, y, now);
+        scene.up(0, x, y, now + 60);
+    }
+    assert_eq!(scene.take_orders().iter().filter(|order| **order == Order::Listen).count(), 1);
+    assert!(!scene.nodes(900).iter().any(|node| matches!(node.target, Target::Language(_))));
+    // 잠시 뒤에는 언어를 고를 수 있다.
+    scene.set_face(Face::Ready, 2000);
+    press(&mut scene, Target::Speech, 3000, 30);
+    assert!(scene.nodes(3100).iter().any(|node| matches!(node.target, Target::Language(_))));
+}
+
+type Change = Box<dyn Fn(&mut Scene)>;
+
+#[test]
+fn the_microphone_stays_at_the_end_of_the_strip() {
+    // 글, 비밀번호, 이메일, 주소, 여러 줄.
+    for input_type in [TEXT, 0x81, 0x21, 0x11, 0x2_0001] {
+        for (width, font) in [(320.0, 1.0), (360.0, 1.0), (360.0, 2.0), (412.0, 1.3), (780.0, 1.0)] {
+            let mut scene = open(input_type, false);
+            scene.resize(Shape { width, font, ..SHAPE });
+            let home = rect(&scene, Target::Mic, 0);
+            assert!((home.w - 44.0).abs() < 0.1 && home.y == 0.0 && home.x + home.w >= width.min(640.0) - 4.0);
+            let mut steps: Vec<Change> = vec![
+                Box::new(|scene| scene.set_copied(true)),
+                Box::new(|scene| scene.set_fixable(true, true)),
+                Box::new(|scene| scene.set_copied(false)),
+            ];
+            if input_type == TEXT {
+                steps.push(Box::new(|scene| {
+                    for c in "ㅎㅗㅣㅇㅡㅣ".chars() {
+                        let letter = key(scene, Code::Char(c));
+                        press(scene, letter, 0, 30);
+                    }
+                }));
+            }
+            steps.push(Box::new(|scene| scene.notify("알림".to_owned(), 0)));
+            for layer in [Code::Layer(Layer::Symbols), Code::Layer(Layer::More), Code::Letters] {
+                steps.push(Box::new(move |scene| {
+                    let next = key(scene, layer);
+                    press(scene, next, 0, 30);
+                }));
+            }
+            for step in steps {
+                step(&mut scene);
+                assert_eq!(rect(&scene, Target::Mic, 0), home, "{input_type:#x} {width} {font}");
+                // 같은 줄의 다른 것과 겹치지 않고, 윗줄에서 마지막에 읽는다.
+                let row: Vec<_> = scene.nodes(0).into_iter().filter(|node| node.rect.y < 44.0 && !node.types).collect();
+                assert_eq!(row.last().unwrap().target, Target::Mic);
+                let mut end = 0.0;
+                for node in &row {
+                    assert!(node.rect.x >= end - 0.1 && node.rect.w >= 40.0, "{width} {font}: {node:?} {end}");
+                    end = node.rect.x + node.rect.w;
+                }
+            }
+        }
+    }
+    // 숫자판과 이모지 판에는 없다. 천지인에는 판에 키가 있어 위의 줄에는 두지 않고, 기호 판에는 둔다.
+    let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Mic);
+    assert!(!shown(&open(0x2, false)));
+    let mut scene = open(TEXT, false);
+    press(&mut scene, Target::Emojis, 0, 30);
+    assert!(!shown(&scene));
+    let mut scene = open(TEXT, false);
+    scene.set_cheonjiin(true, 0);
+    assert!(!shown(&scene));
+    key(&mut scene, Code::Voice);
+    let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
+    press(&mut scene, symbols, 0, 30);
+    assert!(shown(&scene));
+}
+
+#[test]
+fn the_bar_grows_from_the_microphone() {
+    let mut scene = open(TEXT, false);
+    let home = rect(&scene, Target::Mic, 0);
+    let inside = |bar: Rect| bar.x >= home.x && bar.x + bar.w <= home.x + home.w && bar.y >= 0.0 && bar.h <= home.h;
+    assert!(inside(scene.bar(0)), "{:?}", scene.bar(0));
+    // 듣는 동안 글자 판을 열면 막대가 위의 줄에 앉고, 끝나면 버튼으로 돌아온다.
+    scene.set_face(LISTENING, 1000);
+    assert!(scene.bar(3000).w > SHAPE.width * 0.9);
+    assert!(!scene.nodes(3000).iter().any(|node| node.target == Target::Mic));
+    scene.set_face(Face::Ready, 4000);
+    assert!(inside(scene.bar(6000)), "{:?}", scene.bar(6000));
+    assert_eq!(rect(&scene, Target::Mic, 6000), home);
 }
 
 #[test]
@@ -181,6 +284,7 @@ fn the_hangul_board_changes_while_the_keyboard_is_open() {
     assert_eq!(scene.height(), height);
     // 숫자 화면과 음성 판에 다녀와도 천지인이다.
     for layer in [Code::Layer(Layer::Symbols), Code::Voice] {
+        // 천지인의 판에는 마이크 키가 있다.
         let away = key(&mut scene, layer);
         press(&mut scene, away, 2000, 30);
         let back = key(&mut scene, Code::Letters);
@@ -404,8 +508,7 @@ fn the_paste_button_leaves_room_on_narrow_screens_and_ignores_hidden_words() {
     scene.set_copied(true);
     let letter = key(&mut scene, Code::Char('ㅎ'));
     press(&mut scene, letter, 0, 30);
-    let voice = key(&mut scene, Code::Voice);
-    press(&mut scene, voice, 100, 30);
+    press(&mut scene, Target::Mic, 100, 30);
     scene.tick(2000);
     assert!(rect(&scene, Target::Paste, 2000).w > 0.0);
 }
@@ -1097,27 +1200,24 @@ fn listening_again_leaves_the_question() {
     scene.show_card(Some(card(true)), Some("이름을 확인해 주세요".to_owned()), 0);
     let letters = key(&mut scene, Code::Letters);
     press(&mut scene, letters, 100, 30);
-    let voice = key(&mut scene, Code::Voice);
-    let orders = press(&mut scene, voice, 1000, 30);
+    let orders = press(&mut scene, Target::Mic, 1000, 30);
     let at = |order: Order| orders.iter().position(|other| *other == order).expect("it was ordered");
     assert!(at(Order::Dismiss) < at(Order::Listen), "{orders:?}");
     // 묻지 않는 카드는 그대로다.
     let mut scene = open(TEXT, false);
-    let voice = key(&mut scene, Code::Voice);
-    assert!(!has(&press(&mut scene, voice, 1000, 30), &Order::Dismiss));
+    assert!(!has(&press(&mut scene, Target::Mic, 1000, 30), &Order::Dismiss));
 }
 
 #[test]
 fn the_reason_is_read_before_the_app_opens() {
     let mut scene = open(TEXT, false);
     scene.set_face(Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true }, 0);
-    let voice = key(&mut scene, Code::Voice);
-    for held in [30, 700] {
-        assert!(!has(&press(&mut scene, voice, 1000, held), &Order::OpenApp));
-        assert!(scene.nodes(3000).iter().any(|node| node.label.contains("마이크 권한이 필요합니다")));
-        assert!(has(&press(&mut scene, Target::Mic, 3000, 30), &Order::OpenApp));
+    for (start, held) in [(1000, 30), (11_000, 700)] {
+        assert!(!has(&press(&mut scene, Target::Mic, start, held), &Order::OpenApp));
+        assert!(scene.nodes(start + 2000).iter().any(|node| node.label.contains("마이크 권한이 필요합니다")));
+        assert!(has(&press(&mut scene, Target::Mic, start + 2000, 30), &Order::OpenApp));
         let letters = key(&mut scene, Code::Letters);
-        press(&mut scene, letters, 5000, 30);
+        press(&mut scene, letters, start + 4000, 30);
     }
 }
 
@@ -1136,9 +1236,11 @@ fn every_notice_fits_the_strip() {
         };
         text.chars().map(|c| wide(c) * size).sum::<f32>()
     };
-    let scene = open(TEXT, true);
-    let strip = scene.strip();
-    let room = strip.x + strip.w - 8.0 - scene.lead() - 4.0;
+    // 자판에서는 마이크 버튼의 왼쪽까지만 쓰므로 조금 작아질 수 있다.
+    let rooms = [(true, 8.0, 12.0), (false, 0.0, 11.0)].map(|(voice, side, least)| {
+        let scene = open(TEXT, voice);
+        (scene.tail() - side - scene.lead() - 4.0, least)
+    });
     let misses = [
         Miss::Silent,
         Miss::Unread,
@@ -1179,11 +1281,13 @@ fn every_notice_fits_the_strip() {
     ];
     let texts = misses.iter().map(Miss::text).chain(failures.iter().map(|failure| failure.text().to_owned()));
     for text in texts.chain(others.map(str::to_owned)) {
-        let (size, first, rest) = two_lines(&text, room, &mut width);
-        assert!(width(first, size) <= room && width(rest, size) <= room, "{room}: {first} / {rest}");
-        assert_eq!(format!("{first} {rest}").trim_end(), text);
-        // 할 일을 알리는 글은 작아지지 않는다.
-        assert!(size == 12.0 || text.contains("저장"), "{text}: {size}");
+        for (room, least) in rooms {
+            let (size, first, rest) = two_lines(&text, room, &mut width);
+            assert!(width(first, size) <= room && width(rest, size) <= room, "{room}: {first} / {rest}");
+            assert_eq!(format!("{first} {rest}").trim_end(), text);
+            // 할 일을 알리는 글은 작아지지 않는다.
+            assert!(size >= least || text.contains("저장"), "{text}: {size}");
+        }
     }
 }
 
