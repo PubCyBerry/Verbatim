@@ -15,8 +15,8 @@ use verbatim_nn::{
 
 use crate::{Result, info};
 
-/// 저절로 다듬은 글이 받아쓴 글보다 길어질 수 있는 토큰의 수. 다듬기는 글을 빼거나 부호를 붙일 뿐이다.
-const TIDY_ROOM: usize = 16;
+/// 저절로 다듬은 글이 받아쓴 글보다 길어질 수 있는 토큰의 수. 목록으로 답하면 줄마다 표시와 줄바꿈이 붙는다.
+const TIDY_ROOM: usize = 64;
 
 /// 언어 모델을 열지 못한 이유.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -40,11 +40,13 @@ okf_version: "0.2"
 
 * [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](decisions/0012-choose-language-model-from-list.md) - 언어 모델에 맡길 일과 맡기지 않을 일, 앱의 목록에 둘 모델과 처음 권하는 모델, 생각의 한도, 답을 넣기 전의 확인을 정한 결정 (superseded by ADR-0013)
 
-* [받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김](decisions/0013-tidy-dictation-with-language-model.md) - 말이 끝나면 언어 모델이 받아쓴 글을 묻지 않고 다듬게 한 결정과 답을 받아들이는 조건, 언어 모델에 맡길 일과 목록에 둘 모델 (accepted)
+* [받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김](decisions/0013-tidy-dictation-with-language-model.md) - 말이 끝나면 언어 모델이 받아쓴 글을 묻지 않고 다듬게 한 결정과 답을 받아들이는 조건, 언어 모델에 맡길 일과 목록에 둘 모델 (superseded by ADR-0017)
 
 * [받은 언어 모델을 엔진의 파일 하나로 바꾸고 원본 삭제](decisions/0014-replace-downloaded-language-model.md) - 언어 모델이 저장 공간을 두 벌 쓰지 않도록 받은 GGUF를 엔진이 바로 여는 파일로 바꾸고 GGUF를 지우기로 한 결정, 파일의 형식과 다시 받아야 하는 때 (accepted)
 
 * [시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림](decisions/0015-insert-doubtful-rewrites-and-tell.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정 (accepted)
+
+* [말이 끝나면 글 전체를 한 번 정리하고, 확신할 수 없는 답도 넣고 알림](decisions/0017-arrange-whole-dictation-once.md) - 받아쓴 글을 목록과 단계로 나누고 마지막에 정한 것만 남기도록 저절로 정리하는 범위와 때, 답을 받아들이는 조건, 확신할 수 없는 답을 다루는 방법을 정한 결정 (accepted)
 
 # docs/standards
 

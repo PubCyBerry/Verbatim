@@ -2,7 +2,7 @@
 type: Decision
 title: 받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김
 description: 말이 끝나면 언어 모델이 받아쓴 글을 묻지 않고 다듬게 한 결정과 답을 받아들이는 조건, 언어 모델에 맡길 일과 목록에 둘 모델
-status: accepted
+status: superseded by ADR-0017
 date: 2026-12-24
 tags: [language-model, keyboard, privacy]
 ---
@@ -155,5 +155,6 @@ ADR-0012에서 정한 것을 그대로 둔다. 언어 모델 네 개를 목록�
 
 ## 같이 보기
 
+- [ADR-0017](0017-arrange-whole-dictation-once.md): 이 기록을 대체한 결정.
 - [ADR-0012](0012-choose-language-model-from-list.md): 이 기록이 대체한 결정. 모델 네 개를 견준 값이 있다
 - [ADR-0008](0008-write-own-inference-engine.md): 언어 모델을 실행하는 엔진

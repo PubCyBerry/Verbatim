@@ -217,6 +217,9 @@ impl Controller {
         let vad_config = self.view.settings().vad_config();
         let first_id = self.next_segment.load(Ordering::Relaxed);
         let mut session = DictationSession::new(&mut vad, &vad_config, &engine.worker, &wishes, first_id, |event| {
+            if typing && matches!(event, SessionEvent::Closed { .. }) {
+                self.hold_writer();
+            }
             self.on_session(event);
         });
         let mut listen = || {
@@ -260,6 +263,9 @@ impl Controller {
                 );
                 // 다듬는 것은 구간이 확정된 뒤에 한다. 화면이 빠지는 말을 보여 주려면 그 말이 먼저 화면에 있어야 한다.
                 let (text, _) = self.correct(result.text, Vec::new());
+                if self.owner(id).is_some_and(|owner| owner.source == Source::Keyboard) {
+                    self.hear_tongue(&text, result.language.as_deref());
+                }
                 self.edit(id, |s| {
                     // 이미 확정된 구간의 늦은 중간 결과는 버린다.
                     if s.pending() {
@@ -295,6 +301,9 @@ impl Controller {
             owner.language = result.language;
         }
         let refined = self.refine(&said, &words, &owner);
+        if owner.source == Source::Keyboard {
+            self.hear_tongue(&refined.text, owner.language.as_deref());
+        }
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if failure.is_some() {
             (SegmentState::Failed, failure)

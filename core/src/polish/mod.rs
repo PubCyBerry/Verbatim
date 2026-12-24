@@ -15,6 +15,7 @@ mod prompt;
 mod scope;
 mod slip;
 mod spare;
+mod wide;
 mod worth;
 
 use std::collections::HashMap;
