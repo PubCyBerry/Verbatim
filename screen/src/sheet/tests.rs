@@ -1,5 +1,6 @@
 use verbatim_core::{
     catalog::{self, LANGUAGES},
+    check::DeviceCheck,
     dictionary::Entry,
     ipc::{Command, Event},
     paint::{Colors, Letters},
@@ -282,6 +283,31 @@ fn deleting_asks_first_and_tells_the_real_sizes() {
     assert_eq!(rig.screen.title(), "NPU용 encoder를 지울까요?");
     rig.tap("지우기");
     assert!(rig.screen.take_orders().contains(&deletes));
+}
+
+#[test]
+fn an_npu_file_that_is_not_used_can_be_deleted() {
+    let model = catalog::DEFAULT;
+    let file = |state: &mut State| {
+        let npu = state.model_mut(model).npu.as_mut().unwrap();
+        (npu.file.installed, npu.stored_bytes) = (true, 500_000_000);
+        npu.check = Some(DeviceCheck::failed("글이 다름"));
+    };
+    let mut failed = state();
+    failed.npu = Some("NPU".to_owned());
+    file(&mut failed);
+    let mut blocked = state();
+    (blocked.npu, blocked.npu_blocked) = (None, true);
+    file(&mut blocked);
+    for (state, checks_again) in [(failed, true), (blocked, false)] {
+        let mut rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
+        let names: Vec<_> = rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect();
+        assert_eq!(names.iter().any(|name| name == "다시 검증"), checks_again, "{names:?}");
+        assert!(names.iter().any(|name| name.contains("용량 500 MB")), "{names:?}");
+        rig.tap("지우기");
+        rig.settle();
+        assert_eq!(rig.screen.title(), "NPU용 encoder를 지울까요?");
+    }
 }
 
 #[test]

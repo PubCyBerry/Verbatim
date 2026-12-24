@@ -492,14 +492,40 @@ impl State {
         format!("파일 {all}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.")
     }
 
-    /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글.
+    /// 기기에 있는 NPU용 encoder를 지우는 버튼 옆에 적는 글. 없거나 받는 중이면 `None`.
+    pub fn npu_file_note(&self, model: Model) -> Option<String> {
+        let NpuState { file, stored_bytes, check } = self.model(model).npu.as_ref()?;
+        if !file.installed || file.transfer.is_some() {
+            return None;
+        }
+        let status = if self.npu.is_none() {
+            "NPU를 쓰지 않아 CPU로 실행합니다"
+        } else if check.as_ref().is_some_and(|check| !check.passed()) {
+            "검증에 실패해 CPU로 실행합니다"
+        } else {
+            "NPU로 실행합니다"
+        };
+        Some(format!("{status}. 용량 {}", fmt::bytes(*stored_bytes)))
+    }
+
+    /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글. 같은 파일을 NPU에서 쓰는 다른 모델이 있으면 함께 적는다.
     pub fn delete_npu_note(&self, model: Model) -> String {
         let bytes = self.model(model).npu.as_ref().map_or(0, |npu| npu.stored_bytes);
         let again = match model.npu.and_then(|npu| npu.download.as_ref()) {
             Some(source) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(source.compressed_bytes)),
             None => "다시 쓰려면 PC에서 변환해 넣어야 합니다.".to_owned(),
         };
-        format!("파일 {}를 지웁니다. {again}", fmt::bytes(bytes))
+        let shares = |other: &&ModelState| {
+            other.model != model && other.model.npu == model.npu && other.file.installed && other.fits_npu()
+        };
+        let others = self.models.iter().filter(|_| self.npu.is_some()).filter(shares);
+        let others: Vec<_> = others.map(|other| other.model.title()).collect();
+        let also = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" 함께 CPU로 바뀌는 모델: {}.", others.join(", "))
+        };
+        format!("파일 {}를 지웁니다. {again}{also}", fmt::bytes(bytes))
     }
 
     /// 받고 있는 파일들이 앞으로 더 쓸 저장 공간.
@@ -576,6 +602,37 @@ impl State {
 mod tests {
     use super::*;
     use crate::refine::Kind;
+
+    #[test]
+    fn an_npu_file_can_be_deleted_whenever_it_is_there() {
+        let shared = catalog::ALL.into_iter().filter(|model| {
+            model.npu.is_some() && catalog::ALL.iter().filter(|other| other.npu == model.npu).count() == 2
+        });
+        let [model, other] = shared.take(2).collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(model.npu, other.npu);
+        let mut state = State::new(Settings::default());
+        state.npu = Some("NPU".to_owned());
+        assert_eq!(state.npu_file_note(model), None);
+        for model in [model, other] {
+            let entry = state.model_mut(model);
+            entry.file.installed = true;
+            let npu = entry.npu.as_mut().unwrap();
+            (npu.file.installed, npu.stored_bytes) = (true, 500_000_000);
+        }
+        let also = format!("함께 CPU로 바뀌는 모델: {}.", other.title());
+        assert_eq!(state.npu_file_note(model).unwrap(), "NPU로 실행합니다. 용량 500 MB");
+        assert!(state.delete_npu_note(model).ends_with(&also), "{}", state.delete_npu_note(model));
+        // 다른 모델이 기기에 없거나 이미 CPU로 실행하면 적지 않는다.
+        state.model_mut(other).file.installed = false;
+        assert!(!state.delete_npu_note(model).contains(&also));
+        state.model_mut(other).file.installed = true;
+        state.model_mut(model).npu.as_mut().unwrap().check = Some(DeviceCheck::failed("wrong"));
+        assert_eq!(state.npu_file_note(model).unwrap(), "검증에 실패해 CPU로 실행합니다. 용량 500 MB");
+        assert!(state.delete_npu_note(model).ends_with(&also));
+        state.npu = None;
+        assert_eq!(state.npu_file_note(model).unwrap(), "NPU를 쓰지 않아 CPU로 실행합니다. 용량 500 MB");
+        assert!(!state.delete_npu_note(model).contains(&also));
+    }
 
     #[test]
     fn a_model_without_scores_hears_two_languages() {
