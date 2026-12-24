@@ -31,7 +31,8 @@ use memmap2::{Mmap, MmapOptions};
 
 use crate::{
     Result,
-    gguf::Reader,
+    bundle::{self, Origin},
+    gguf::{Reader, Remains, release},
     kernels::{LAYOUT, Matrix, Packing, Pool, Shared},
     prefix::{self, Place},
 };
@@ -82,7 +83,14 @@ struct Loading {
 }
 
 /// 아직 파일에 없는 가중치. 모델을 쓰는 동안 다른 스레드에서 저장할 수 있다. 저장하지 않고 버리면 여는 동안 쓴 파일도 지워진다.
-pub struct Unsaved {
+pub struct Unsaved(Rest);
+
+enum Rest {
+    Parts(Parts),
+    Bundle(Remains),
+}
+
+struct Parts {
     store: Arc<Store>,
     parts: Vec<Loading>,
 }
@@ -186,7 +194,7 @@ impl Store {
 
     pub(crate) fn unsaved(self: &Arc<Self>) -> Option<Unsaved> {
         let parts = std::mem::take(&mut self.state().unsaved);
-        (!parts.is_empty()).then(|| Unsaved { store: self.clone(), parts })
+        (!parts.is_empty()).then(|| Unsaved(Rest::Parts(Parts { store: self.clone(), parts })))
     }
 
     pub(crate) fn take_saved(&self) -> Vec<&'static str> {
@@ -219,7 +227,15 @@ pub fn is_saved(model: &Path, dir: &Path, external: bool) -> bool {
 ///
 /// 모델을 열기 전에, 저장하는 스레드가 없을 때 불러야 한다. 다시 열지 않는 모델의 옛 파일은 여기서만 지워진다.
 pub fn clean(model: &Path, dir: &Path) {
-    let stamp = stamp(model).ok();
+    clean_others(stamp(model).ok(), dir);
+}
+
+/// 언어 모델의 [`clean`]. 파일을 바꾸기 전과 뒤에 같은 지시문의 상태를 쓰므로 받은 GGUF의 SHA-256으로 가린다.
+pub fn clean_prefixes(origin: &Origin, dir: &Path) {
+    clean_others(Some(bundle_stamp(origin)), dir);
+}
+
+fn clean_others(stamp: Option<String>, dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.path();
         let known = PARTS.iter().any(|part| file == path(dir, part));
@@ -243,11 +259,20 @@ fn is_current(path: &Path, stamp: &str) -> bool {
 }
 
 /// 이 모델에서 만든 파일인지 확인하는 글.
-fn stamp(model: &Path) -> io::Result<String> {
+pub(crate) fn stamp(model: &Path) -> io::Result<String> {
+    if let Some(origin) = bundle::origin(model) {
+        return Ok(bundle_stamp(&origin));
+    }
     let data = fs::metadata(model)?;
     let modified = data.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let name = model.file_name().unwrap_or_default().to_string_lossy();
     Ok(format!("{LAYOUT}\n{name}\n{} bytes\nmodified {modified}", data.len()))
+}
+
+/// 파일 하나로 만든 모델을 알아보는 글. 만드는 동안 GGUF로 연 것과 만든 뒤에 연 것이 같다.
+pub(crate) fn bundle_stamp(origin: &Origin) -> String {
+    let origin: String = origin.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{LAYOUT}\nsha256 {origin}")
 }
 
 fn path(dir: &Path, part: &str) -> PathBuf {
@@ -259,16 +284,38 @@ fn new_path(dir: &Path, part: &str) -> PathBuf {
     dir.join(format!("{part}.new"))
 }
 
+impl From<Remains> for Unsaved {
+    fn from(remains: Remains) -> Self {
+        Self(Rest::Bundle(remains))
+    }
+}
+
 impl Unsaved {
     /// 앞으로 더 쓸 저장 공간. 표의 크기와 여는 동안 이미 쓴 것은 넣지 않는다.
     pub fn bytes(&self) -> u64 {
+        match &self.0 {
+            Rest::Parts(parts) => parts.bytes(),
+            Rest::Bundle(remains) => remains.bytes(),
+        }
+    }
+
+    /// 파일로 저장한다. 실패하면 만들던 파일을 지우고, 모델은 지금 있는 가중치를 계속 쓴다.
+    ///
+    /// 부분마다 저장한 것은 그 뒤에 모델의 `reopen`을 불러야 파일을 쓴다. 파일 하나로 만든 것은 모델이 이미 그 파일을 읽고 있다.
+    pub fn save(self) -> Result<()> {
+        match self.0 {
+            Rest::Parts(parts) => parts.save(),
+            Rest::Bundle(remains) => remains.save(),
+        }
+    }
+}
+
+impl Parts {
+    fn bytes(&self) -> u64 {
         self.parts.iter().flat_map(|part| &part.weights).map(|(_, matrix)| matrix.bytes().len() as u64).sum()
     }
 
-    /// 부분마다 파일로 저장한다. 모델은 그 뒤에 `reopen`을 불러야 파일을 쓴다.
-    ///
-    /// 실패하면 만들던 파일을 지운다. 모델은 메모리에 있는 가중치를 계속 쓴다.
-    pub fn save(self) -> Result<()> {
+    fn save(self) -> Result<()> {
         // 같은 모델을 두 곳에서 열었을 때 같은 이름의 파일을 함께 쓰지 않게 한다.
         static WRITING: Mutex<()> = Mutex::new(());
         let _writing = WRITING.lock().unwrap();
@@ -377,24 +424,13 @@ impl Packed {
     }
 }
 
-/// 파일에서 읽은 부분을 프로세스의 메모리에서 뺀다.
-fn release(map: &Mmap) {
-    // SAFETY: 파일을 읽기 전용으로 연결했으므로 버린 page는 다음에 읽을 때 같은 내용으로 돌아온다.
-    #[cfg(unix)]
-    let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
-    #[cfg(not(unix))]
-    let _ = map;
-}
-
 /// 행렬을 차례로 쓰고 내용의 값을 함께 구한다. [`finish`](Self::finish)로 마치지 않고 버리면 쓰던 파일을 지운다.
 struct Writer {
     path: PathBuf,
     file: File,
     entries: Vec<(String, Entry)>,
     at: usize,
-    /// 아직 값을 구하지 않은 내용. [`PART`]보다 짧다.
-    rest: Vec<u8>,
-    digest: u64,
+    digester: Digester,
     finished: bool,
 }
 
@@ -410,7 +446,7 @@ impl Writer {
     fn create(path: PathBuf) -> io::Result<Self> {
         let mut file = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
         file.write_all(&[0; COVERED])?;
-        Ok(Self { path, file, entries: Vec::new(), at: COVERED, rest: Vec::new(), digest: SEED, finished: false })
+        Ok(Self { path, file, entries: Vec::new(), at: COVERED, digester: Digester::default(), finished: false })
     }
 
     /// 행렬을 쓰고 파일에서의 위치를 돌려준다.
@@ -432,22 +468,10 @@ impl Writer {
         Ok((map, mapped.map_err(io::Error::other)?))
     }
 
-    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.file.write_all(bytes)?;
         self.at += bytes.len();
-        while self.rest.len() + bytes.len() >= PART {
-            let (now, later) = bytes.split_at(PART - self.rest.len());
-            let part = if self.rest.is_empty() {
-                digest_part(now)
-            } else {
-                self.rest.extend_from_slice(now);
-                digest_part(&self.rest)
-            };
-            self.rest.clear();
-            self.digest = join(self.digest, part);
-            bytes = later;
-        }
-        self.rest.extend_from_slice(bytes);
+        self.digester.add(bytes);
         Ok(())
     }
 
@@ -468,12 +492,9 @@ impl Writer {
             [entry.rows, entry.cols, entry.start].into_iter().for_each(|value| number(&mut bytes, value));
         }
         self.write(&bytes)?;
-        if !self.rest.is_empty() {
-            self.digest = join(self.digest, digest_part(&self.rest));
-        }
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(MAGIC)?;
-        self.file.write_all(&join(self.digest, table).to_le_bytes())?;
+        self.file.write_all(&join(std::mem::take(&mut self.digester).finish(), table).to_le_bytes())?;
         self.file.write_all(&table.to_le_bytes())?;
         // 이름을 바꾼 뒤에 전원이 꺼져도 내용이 빈 파일이 남지 않게 한다.
         self.file.sync_all()?;
@@ -491,6 +512,41 @@ const FACTOR: u64 = 0xd6e8_feb8_6659_fd93;
 
 fn join(digest: u64, part: u64) -> u64 {
     (digest.rotate_left(23) ^ part).wrapping_mul(FACTOR)
+}
+
+/// 차례로 넘긴 내용에서 [`digest`]와 같은 값을 구한다.
+pub(crate) struct Digester {
+    /// 아직 값을 구하지 않은 내용. [`PART`]보다 짧다.
+    rest: Vec<u8>,
+    digest: u64,
+}
+
+impl Default for Digester {
+    fn default() -> Self {
+        Self { rest: Vec::new(), digest: SEED }
+    }
+}
+
+impl Digester {
+    pub(crate) fn add(&mut self, mut bytes: &[u8]) {
+        while self.rest.len() + bytes.len() >= PART {
+            let (now, later) = bytes.split_at(PART - self.rest.len());
+            let part = if self.rest.is_empty() {
+                digest_part(now)
+            } else {
+                self.rest.extend_from_slice(now);
+                digest_part(&self.rest)
+            };
+            self.rest.clear();
+            self.digest = join(self.digest, part);
+            bytes = later;
+        }
+        self.rest.extend_from_slice(bytes);
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        if self.rest.is_empty() { self.digest } else { join(self.digest, digest_part(&self.rest)) }
+    }
 }
 
 /// 내용이 바뀌었는지 알아내는 값. 잘못 쓰이거나 상한 파일을 찾는 용도이고, 일부러 고친 것은 막지 않는다.
@@ -702,7 +758,7 @@ mod tests {
         drop(first);
         let gguf = folder.gguf();
         let weights = load(&gguf, &NAMES);
-        assert_eq!(gguf.unsaved().unwrap().parts[0].weights.len(), 2);
+        assert_eq!(gguf.unsaved().unwrap().bytes(), 2 * 2 * 2 * 272);
         assert_eq!(load(&folder.gguf(), &NAMES), weights);
     }
 

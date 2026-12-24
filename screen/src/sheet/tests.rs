@@ -250,12 +250,13 @@ fn a_panel_pulled_a_little_comes_back() {
 
 #[test]
 fn weights_kept_for_opening_are_counted_and_can_be_deleted_alone() {
-    let model = catalog::WRITERS[1];
+    let model = catalog::ALL[3];
     let mut state = state();
     let file = &mut state.model_mut(model).file;
     (file.installed, file.packed_bytes) = (true, 1_200_000_000);
+    let size = format!("용량 {}", verbatim_core::fmt::bytes(model.size_bytes + 1_200_000_000));
     let mut rig = Rig::new(Window::Model(model), state.clone(), SHAPE, 1.0);
-    assert!(rig.screen.nodes().iter().any(|placed| placed.node.name == "용량 2.25 GB"));
+    assert!(rig.screen.nodes().iter().any(|placed| placed.node.name == size));
     rig.tap("지우기 1.20 GB");
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::DeletePacked(model))));
 

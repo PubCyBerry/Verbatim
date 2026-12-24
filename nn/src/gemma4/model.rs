@@ -117,17 +117,19 @@ impl Gemma4 {
         let layers = layers.collect::<Result<Vec<_>>>()?;
         let sides = c.layers.len() * c.side;
         let side = Side {
-            table: gguf.table("per_layer_token_embd.weight", &[sides, c.vocab])?,
+            table: gguf.grid_table("per_layer_token_embd.weight", &[sides, c.vocab])?,
             project: pack(width, &[(sides, "per_layer_model_proj.weight".to_owned())])?,
             norm: gguf.floats("per_layer_proj_norm.weight", &[c.side])?.to_vec(),
         };
+        // 두 embedding은 6비트로 저장돼 있지만, 배포한 곳에서 4비트로 학습한 값이다. 원본과의 오차는 6비트보다 옮긴 것이 작다.
+        let embedding = gguf.grid_matrix(pool, width, &[(c.vocab, "token_embd.weight".to_owned())])?;
         let kept = |window: bool| {
             let owners = c.layers.iter().filter(|layer| layer.own && layer.window == window).count();
             Part { count: owners * c.kv_heads, width: c.head_widths[usize::from(window)] }
         };
         let [full, window] = [0, 1].map(|kind| Rope::new(c.thetas[kind], c.head_widths[kind]));
         Ok(Self {
-            embedding: pack(width, &[(c.vocab, "token_embd.weight".to_owned())])?,
+            embedding,
             norm: gguf.floats("output_norm.weight", &[width])?.to_vec(),
             side,
             layers,

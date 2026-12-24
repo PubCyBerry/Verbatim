@@ -49,18 +49,22 @@ const SUPER_Q4: usize = 2 + 2 + 12 + SUPER / 2;
 const BLOCK_Q4: usize = 2 + BLOCK / 2;
 
 impl Packing {
-    /// 원본이 모두 Q4_K나 Q4_0이면 4비트로 놓고, 아니면 8비트로 놓는다.
+    /// 원본이 모두 Q4_0이거나 Q4_K이면 4비트로 놓고, 아니면 8비트로 놓는다.
     pub fn of(sources: &[(usize, Source)]) -> Self {
+        if !sources.is_empty() && sources.iter().all(|(_, source)| matches!(source, Source::Q4_0(_))) {
+            return Self::S4;
+        }
         let is_q4 = |source: &Source| matches!(source, Source::Q4K(_) | Source::Q4_0(_));
         let all_q4 = !sources.is_empty() && sources.iter().all(|(_, source)| is_q4(source));
         if all_q4 { Self::Q4 } else { Self::Q8 }
     }
 
-    /// 양자화한 입력에서 block의 값 앞에 있는 바이트: f32 배율, 그리고 `Q4`에서는 배율을 곱한 값의 합.
+    /// 양자화한 입력에서 block의 값 앞에 있는 바이트: f32 배율, 그리고 4비트에서는 배율을 곱한 값의 합. `S4`의 가중치는 8을 빼야
+    /// 하므로 합에 -8도 곱해 둔다.
     const fn head(self) -> usize {
         match self {
             Self::Q8 => 4,
-            Self::Q4 => 8,
+            Self::Q4 | Self::S4 => 8,
         }
     }
 
@@ -106,6 +110,11 @@ impl Matrix {
     ///
     /// q, k, v처럼 같은 입력에 곱하는 행렬을 하나로 묶으면 입력을 한 번만 양자화한다.
     pub fn pack(pool: &mut Pool, cols: usize, sources: &[(usize, Source)]) -> crate::Result<Self> {
+        Self::pack_as(Packing::of(sources), pool, cols, sources)
+    }
+
+    /// [`pack`](Self::pack)과 같고 형식을 정한다. 4비트가 아닌 원본을 `S4`로 놓으면 [`regrid`]로 옮긴다.
+    pub fn pack_as(packing: Packing, pool: &mut Pool, cols: usize, sources: &[(usize, Source)]) -> crate::Result<Self> {
         let blocks = cols.div_ceil(BLOCK);
         let mut rows = 0;
         // 원본마다 첫 행의 번호.
@@ -128,7 +137,6 @@ impl Matrix {
             rows += count;
         }
 
-        let packing = Packing::of(sources);
         let mut data = Aligned(vec![0; packing.size(rows, cols) / size_of::<u128>()]);
         let out = Shared::new(data.bytes());
         let panel_bytes = blocks * packing.block();
@@ -189,7 +197,8 @@ impl Matrix {
         let panel = &self.bytes()[row / PANEL * panel_bytes..][..panel_bytes];
         for (out, block) in out[..self.cols].chunks_mut(BLOCK).zip(panel.chunks_exact(block)) {
             let lane = self.packing.read(block, row % PANEL);
-            let (scale, least) = (f16_to_f32(lane.scale), f16_to_f32(lane.least));
+            let scale = f16_to_f32(lane.scale);
+            let least = if self.packing == Packing::S4 { -8.0 * scale } else { f16_to_f32(lane.least) };
             out.iter_mut().zip(lane.values).for_each(|(out, value)| *out = f32::from(value) * scale + least);
         }
     }
@@ -242,6 +251,7 @@ impl Matrix {
         let (mul1, mul4) = match packing {
             Packing::Q8 => (cpu.mul1, cpu.mul4),
             Packing::Q4 => (cpu.mul1_q4, cpu.mul4_q4),
+            Packing::S4 => (cpu.mul1_s4, cpu.mul4_s4),
         };
         // 두세 행이 남으면 빈 행을 더해 `mul4`로 계산하는 편이 `mul1`을 여러 번 쓰는 것보다 빠르다.
         let groups = if mul4.is_some() { (n + 2) / GROUP } else { 0 };
@@ -311,7 +321,7 @@ impl Matrix {
 /// 원본의 행 `row`에서 `block`번째 값 32개를 읽는다. 모자라는 값은 0이다.
 fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: usize) -> Lane {
     match source {
-        Source::Q8_0(bytes) => {
+        Source::Q8_0(bytes) if packing == Packing::Q8 => {
             let (scale, values) = read_q8(bytes, row * cols.div_ceil(BLOCK) + block);
             return Lane { scale, least: 0, values };
         }
@@ -319,6 +329,10 @@ fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: 
             let source = &source[(row * cols / SUPER + block / 8) * SUPER_Q4..][..SUPER_Q4];
             let (scale, least, values) = read_q4k(source, block % 8);
             return Lane { scale: f32_to_f16(scale), least: f32_to_f16(least), values };
+        }
+        Source::Q4_0(source) if packing == Packing::S4 => {
+            let (scale, values) = read_q4(source, row * cols.div_ceil(BLOCK) + block);
+            return Lane { scale, least: 0, values };
         }
         Source::Q4_0(source) if packing == Packing::Q4 => {
             let (scale, values) = read_q4(source, row * cols.div_ceil(BLOCK) + block);
@@ -328,12 +342,41 @@ fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: 
         _ => {}
     }
     let values = read_values(source, cols, row, block);
+    if packing == Packing::S4 {
+        let (scale, values) = regrid(&values);
+        return Lane { scale, least: 0, values };
+    }
     let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
     let scale = f32_to_f16(max / 127.0);
     // 배율을 fp16으로 반올림한 뒤에 나누어야 되돌린 값이 원래 값에 가장 가깝다.
     let inverse = if f16_to_f32(scale) > 0.0 { 1.0 / f16_to_f32(scale) } else { 0.0 };
     let values = values.map(|value| (value * inverse).round_ties_even().clamp(-127.0, 127.0) as i8);
     Lane { scale, least: 0, values }
+}
+
+/// 값 32개를 가장 가까운 4비트 눈금 `배율 * (digit - 8)`로 옮긴다. 돌려주는 것은 fp16 배율과 0~15인 digit이다.
+///
+/// 4비트로 쓸 것을 정해 두고 학습한 가중치는 처음부터 이런 눈금 위에 있다. 그래서 더 많은 비트로 저장한 값에서도 그 눈금을 찾을 수
+/// 있다. 크기가 가장 큰 값은 7이나 -7, -8 가운데 하나이므로 세 경우를 모두 맞춰 보고 오차가 가장 작은 것을 고른다.
+pub(crate) fn regrid(values: &[f32; BLOCK]) -> (u16, [i8; BLOCK]) {
+    let max = values.iter().fold(0f32, |max, value| max.max(value.abs()));
+    let mut best = (0, [8; BLOCK]);
+    let mut least = values.iter().map(|value| value * value).sum::<f32>();
+    for scale in [max / 8.0, max / -8.0, max / 7.0] {
+        let digits = values.map(|value| (value / scale).round_ties_even().clamp(-8.0, 7.0));
+        let squares: f32 = digits.iter().map(|digit| digit * digit).sum();
+        if squares > 0.0 {
+            // 정한 digit에 가장 잘 맞는 배율.
+            let products: f32 = digits.iter().zip(values).map(|(digit, value)| digit * value).sum();
+            let scale = f32_to_f16(products / squares);
+            let exact = f16_to_f32(scale);
+            let error = digits.iter().zip(values).map(|(digit, value)| (digit * exact - value).powi(2)).sum::<f32>();
+            if error < least {
+                (best, least) = ((scale, digits.map(|digit| digit as i8 + 8)), error);
+            }
+        }
+    }
+    best
 }
 
 /// 원본의 행 `row`에서 `block`번째 값 32개를 f32로 읽는다. 모자라는 값은 0이다.
@@ -428,7 +471,8 @@ unsafe fn quantize(cpu: &Cpu, packing: Packing, x: &[f32], blocks: usize, to: *m
     for block in whole.len()..blocks {
         write(block, 1, last.as_ptr());
     }
-    if packing == Packing::Q4 {
+    if packing != Packing::Q8 {
+        let by = if packing == Packing::S4 { -8.0 } else { 1.0 };
         for block in 0..blocks {
             // SAFETY: 위에서 적은 자리를 읽고, 배율 다음의 자리에 쓴다.
             unsafe {
@@ -438,7 +482,7 @@ unsafe fn quantize(cpu: &Cpu, packing: Packing, x: &[f32], blocks: usize, to: *m
                     .map(|values| values.iter().map(|value| i32::from(*value)).sum::<i32>())
                     .sum();
                 let scale = at.add(lane * 4).cast::<f32>().read_unaligned();
-                at.add((lanes + lane) * 4).cast::<f32>().write_unaligned(sum as f32 * scale);
+                at.add((lanes + lane) * 4).cast::<f32>().write_unaligned(sum as f32 * scale * by);
             }
         }
     }
@@ -517,6 +561,30 @@ mod tests {
             }
             let matrix = Matrix::from_bytes(Packing::Q4, rows, cols, Arc::new(data), 0).unwrap();
             assert_same_bits(&matrix, n, &mut random);
+
+            // 최솟값이 없는 배치는 최솟값이 배율의 -8배인 것과 비트까지 같다.
+            let (mut with, mut without) =
+                [Packing::Q4, Packing::S4].map(|packing| Aligned(vec![0; packing.size(rows, cols) / 16])).into();
+            let blocks = without.bytes().as_chunks_mut::<{ Packing::S4.block() }>().0;
+            for (with, without) in with.bytes().as_chunks_mut::<{ Packing::Q4.block() }>().0.iter_mut().zip(blocks) {
+                without.iter_mut().for_each(|byte| *byte = random.next() as u8);
+                for (index, half) in without[..16].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    *half =
+                        ((random.next() as u16 & 0x8000) | (0x1000 + (random.next() % 0x1000) as u16)).to_le_bytes();
+                    with[index * 2..][..2].copy_from_slice(half);
+                    let least = -8.0 * f16_to_f32(u16::from_le_bytes(*half));
+                    with[16 + index * 2..][..2].copy_from_slice(&f32_to_f16(least).to_le_bytes());
+                }
+                with[32..].copy_from_slice(&without[16..]);
+            }
+            let with = Matrix::from_bytes(Packing::Q4, rows, cols, Arc::new(with), 0).unwrap();
+            let without = Matrix::from_bytes(Packing::S4, rows, cols, Arc::new(without), 0).unwrap();
+            assert_same_bits(&without, n, &mut random);
+            let mut x: Vec<f32> = (0..n * cols).map(|_| random.normal()).collect();
+            let bits = |matrix: &Matrix, x: &mut [f32]| -> Vec<u32> {
+                multiply(cpu(), matrix, 2, x, n).into_iter().map(f32::to_bits).collect()
+            };
+            assert_eq!(bits(&with, &mut x), bits(&without, &mut x));
         }
     }
 
@@ -585,7 +653,7 @@ mod tests {
             block[..2].copy_from_slice(&(sign | (0x1000 + (random.next() % 0x1000) as u16)).to_le_bytes());
         }
         let matrix = Matrix::pack(&mut Pool::new(2), cols, &[(rows, Source::Q4_0(&bytes))]).unwrap();
-        assert_eq!(matrix.packing(), Packing::Q4);
+        assert_eq!(matrix.packing(), Packing::S4);
         let mut row = vec![0f32; cols];
         for (index, bytes) in bytes.chunks(cols / BLOCK * BLOCK_Q4).enumerate() {
             matrix.row(index, &mut row);
@@ -619,6 +687,39 @@ mod tests {
             let source = if size == unpack::Q5K { Source::Q5K(&bytes) } else { Source::Q6K(&bytes) };
             let pack = |source| Matrix::pack(&mut Pool::new(2), cols, &[(rows, source)]).unwrap();
             assert_eq!(pack(source).bytes(), pack(Source::F32(&values)).bytes());
+        }
+    }
+
+    /// 6비트로 반올림한 값에서 원래의 4비트 눈금을 되찾는다.
+    #[test]
+    fn weights_on_a_four_bit_grid_are_found_again() {
+        let mut random = Random(8);
+        let (rows, cols) = (24, 256);
+        let (mut exact, mut rounded) = (Vec::new(), Vec::new());
+        for index in 0..rows * cols / BLOCK {
+            // 크기가 가장 큰 digit은 8이나 7이다. 배율은 음수일 수도 있고, 모두 0인 묶음도 있다.
+            let largest = 7 + index as i32 % 2;
+            let mut digits: [i32; BLOCK] = std::array::from_fn(|_| (random.next() % 15) as i32 - 7);
+            digits[random.next() as usize % BLOCK] = -largest;
+            let scale = [0.013, -0.0021, 0.4, 0.0][index % 4];
+            let values = digits.map(|digit| digit as f32 * scale);
+            exact.extend(values);
+            for part in values.as_chunks::<16>().0 {
+                let step = part.iter().fold(0f32, |max, value| max.max(value.abs())) / 31.0;
+                rounded.extend(part.map(|value| if step > 0.0 { (value / step).round() * step } else { 0.0 }));
+            }
+        }
+        let matrix = Matrix::pack_as(Packing::S4, &mut Pool::new(2), cols, &[(rows, Source::F32(&rounded))]).unwrap();
+        assert_eq!((matrix.packing(), matrix.bytes().len()), (Packing::S4, rows * cols / 32 * 18));
+        let mut row = vec![0f32; cols];
+        for index in 0..rows {
+            matrix.row(index, &mut row);
+            for (block, (own, exact)) in row.chunks(BLOCK).zip(exact[index * cols..].chunks(BLOCK)).enumerate() {
+                let largest = exact.iter().fold(0f32, |max, value| max.max(value.abs()));
+                for (a, b) in own.iter().zip(exact) {
+                    assert!((a - b).abs() <= 0.01 * largest, "{index} {block}: {a} {b}");
+                }
+            }
         }
     }
 

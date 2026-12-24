@@ -12,7 +12,7 @@ use verbatim_core::{
     inflate::{inflate_raw, sha256},
     state::FileState,
 };
-use verbatim_engine::{asr::Asr, error};
+use verbatim_engine::{asr::Asr, error, writer};
 
 use crate::platform;
 
@@ -20,6 +20,8 @@ const BAD_CHECKSUM: &str = "the SHA-256 is wrong";
 
 /// 다시 놓은 가중치를 두는 폴더의 확장자.
 const PACKED: &str = "packed";
+/// 언어 모델에 필요한 것이 모두 든 파일의 확장자.
+const BUNDLE: &str = "bundle";
 
 pub struct ModelFiles {
     /// 모델을 두는 폴더. `/sdcard/Android/data/dev.verbatim.demo/files/models`
@@ -32,9 +34,20 @@ impl ModelFiles {
             error!("Verbatim", "could not create {}: {e}", dir.display());
         }
         let files = Self { dir };
+        files.finish_bundles();
         files.clean_packed();
         files.clean_unpacked();
         files
+    }
+
+    /// 언어 모델의 파일을 바꾸다가 앱이 끝났으면 뒷정리를 한다. 다 만들지 못한 것은 지우고, 다 만들었으면 받은 파일을 지운다.
+    fn finish_bundles(&self) {
+        for model in catalog::WRITERS {
+            let _ = fs::remove_file(writer::unfinished(&self.bundle(model)));
+            if self.bundled(model) {
+                let _ = fs::remove_file(self.received(model));
+            }
+        }
     }
 
     /// 쓸 수 없게 된 가중치를 지운다. 앱을 업데이트해 형식이 바뀌었거나, 모델이 없거나, 쓰다가 앱이 끝난 것이다.
@@ -42,7 +55,11 @@ impl ModelFiles {
         for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|extension| extension == PACKED) {
-                Asr::clean(&path.with_extension(""), &path);
+                let writer = catalog::WRITERS.into_iter().find(|&model| self.packed_dir(model) == path);
+                match writer.filter(|&model| self.installed(model)) {
+                    Some(model) => writer::clean_prefixes(&model.origin(), &path),
+                    None => Asr::clean(&path.with_extension(""), &path),
+                }
             }
         }
     }
@@ -58,8 +75,30 @@ impl ModelFiles {
         &self.dir
     }
 
+    /// 모델을 여는 파일. 받은 파일이거나, 언어 모델이면 그것으로 만든 파일이다.
     pub fn path(&self, model: Model) -> PathBuf {
+        if self.bundled(model) { self.bundle(model) } else { self.received(model) }
+    }
+
+    /// 받은 그대로의 파일.
+    pub fn received(&self, model: Model) -> PathBuf {
         self.dir.join(model.file_name)
+    }
+
+    /// 언어 모델에 필요한 것이 모두 든 파일. 이것이 있으면 받은 파일은 없어도 된다.
+    pub fn bundle(&self, model: Model) -> PathBuf {
+        self.received(model).with_added_extension(BUNDLE)
+    }
+
+    /// 만든 파일이 있고, 이 앱이 받는 것과 같은 파일로 만든 것인지 여부.
+    pub fn bundled(&self, model: Model) -> bool {
+        model.writer.is_some() && writer::origin(&self.bundle(model)).is_some_and(|origin| origin == model.origin())
+    }
+
+    /// 만들기를 마친 뒤에 받은 파일을 지운다. 만드는 사이에 모델을 지웠으면 만든 것도 지운다.
+    pub fn drop_received(&self, model: Model) {
+        let unwanted = if self.received(model).exists() { self.received(model) } else { self.bundle(model) };
+        let _ = fs::remove_file(unwanted);
     }
 
     /// 엔진이 다시 놓은 가중치를 두는 폴더. 원본에서 다시 만들 수 있다.
@@ -72,14 +111,18 @@ impl ModelFiles {
     }
 
     pub fn installed(&self, model: Model) -> bool {
-        size(&self.path(model)) == model.size_bytes
+        self.bundled(model) || size(&self.received(model)) == model.size_bytes
     }
 
     pub fn state(&self, model: Model) -> FileState {
+        let (bundled, bundle) = (self.bundled(model), size(&self.bundle(model)));
         FileState {
             installed: self.installed(model),
+            own_bytes: size(&self.received(model)) + if bundled { bundle } else { 0 },
+            stray_bytes: if bundled { 0 } else { bundle },
             partial_bytes: size(&self.part(model)),
             packed_bytes: self.packed_bytes(model),
+            short_bytes: 0,
             transfer: None,
         }
     }
@@ -93,7 +136,8 @@ impl ModelFiles {
     }
 
     pub fn delete(&self, model: Model) {
-        let _ = fs::remove_file(self.path(model));
+        let _ = fs::remove_file(self.received(model));
+        let _ = fs::remove_file(self.bundle(model));
         let _ = fs::remove_file(self.part(model));
         self.delete_packed(model);
     }
@@ -101,6 +145,9 @@ impl ModelFiles {
     /// 받다 만 파일을 지운다.
     pub fn delete_part(&self, model: Model) {
         let _ = fs::remove_file(self.part(model));
+        if !self.bundled(model) {
+            let _ = fs::remove_file(self.bundle(model));
+        }
         if let Some(npu) = model.npu {
             let _ = fs::remove_file(self.npu_part(npu));
         }
@@ -164,7 +211,7 @@ impl ModelFiles {
             fs::remove_file(&part)?;
             return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
         }
-        settle(&part, &self.path(model))?;
+        settle(&part, &self.received(model))?;
         Ok(())
     }
 
@@ -289,6 +336,50 @@ mod tests {
         let files = ModelFiles::open(dir.path().to_owned());
         assert_eq!(files.npu_bytes(npu), "receivedencoder".len() as u64);
         assert!(part.exists() && folder.join(npu.file_name).exists());
+    }
+
+    #[test]
+    fn a_language_model_is_opened_from_its_bundle() {
+        let dir = tempdir().unwrap();
+        let model = catalog::DEFAULT_WRITER;
+        let files = ModelFiles::open(dir.path().to_owned());
+        let bundle = |origin: [u8; 32]| {
+            let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &origin].concat();
+            fs::write(files.bundle(model), start).unwrap();
+        };
+        // 0.8.0이 만든 가중치는 아직 바꾸지 않은 모델에서도 지워진다.
+        fs::write(files.received(model), "gguf").unwrap();
+        fs::create_dir(files.packed_dir(model)).unwrap();
+        fs::write(files.packed_dir(model).join("decoder.bin"), "0.8.0").unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        assert!(files.received(model).exists() && !files.packed_dir(model).exists());
+        fs::remove_file(files.received(model)).unwrap();
+
+        // 다른 파일로 만든 것은 쓰지 않는다.
+        bundle([0; 32]);
+        assert!(!files.installed(model) && files.path(model) == files.received(model));
+        // 지우지는 않고, 받다 만 파일과 함께 지울 수 있게 한다.
+        let files = ModelFiles::open(dir.path().to_owned());
+        assert_eq!((files.state(model).own_bytes, files.state(model).stray_bytes), (0, 64));
+        files.delete_part(model);
+        assert!(!files.bundle(model).exists());
+        bundle(model.origin());
+        assert!(files.installed(model) && files.path(model) == files.bundle(model));
+        assert_eq!((files.state(model).own_bytes, files.state(model).stray_bytes), (64, 0));
+        files.delete_part(model);
+        assert!(files.installed(model));
+
+        // 다 만든 뒤에 앱이 끝나 두 파일이 남았거나, 만들다가 끝나 조각이 남은 때.
+        fs::write(files.received(model), "gguf").unwrap();
+        fs::write(writer::unfinished(&files.bundle(model)), "half").unwrap();
+        fs::create_dir(files.packed_dir(model)).unwrap();
+        fs::write(files.packed_dir(model).join("decoder.bin"), "old format").unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        assert!(files.bundled(model) && fs::read_dir(dir.path()).unwrap().count() == 1);
+
+        // 만드는 사이에 모델을 지웠으면 만든 것도 지운다.
+        files.drop_received(model);
+        assert!(!files.installed(model));
     }
 
     #[test]

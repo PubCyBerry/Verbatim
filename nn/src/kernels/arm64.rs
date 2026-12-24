@@ -21,6 +21,8 @@ pub static NEON: Cpu = Cpu {
     mul4: None,
     mul1_q4: nn_mul1_q4_neon,
     mul4_q4: None,
+    mul1_s4: nn_mul1_s4_neon,
+    mul4_s4: None,
     dot4: nn_dot4,
     dot4_f16: nn_dot4_f16,
     axpy4: nn_axpy4,
@@ -38,9 +40,16 @@ pub static NEON: Cpu = Cpu {
     f32_to_f16: nn_f32_to_f16,
 };
 
-pub static DOTPROD: Cpu = Cpu { name: "dotprod", mul1: nn_mul1_dotprod, mul1_q4: nn_mul1_q4_dotprod, ..NEON };
+pub static DOTPROD: Cpu =
+    Cpu { name: "dotprod", mul1: nn_mul1_dotprod, mul1_q4: nn_mul1_q4_dotprod, mul1_s4: nn_mul1_s4_dotprod, ..NEON };
 
-pub static I8MM: Cpu = Cpu { name: "i8mm", mul4: Some(nn_mul4_i8mm), mul4_q4: Some(nn_mul4_q4_i8mm), ..DOTPROD };
+pub static I8MM: Cpu = Cpu {
+    name: "i8mm",
+    mul4: Some(nn_mul4_i8mm),
+    mul4_q4: Some(nn_mul4_q4_i8mm),
+    mul4_s4: Some(nn_mul4_s4_i8mm),
+    ..DOTPROD
+};
 
 /// 앞 block이 없을 때 4비트 커널이 앞 block으로 읽는 자리.
 #[repr(align(16))]
@@ -65,6 +74,9 @@ unsafe extern "C" {
     fn nn_mul1_q4_neon(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
     fn nn_mul1_q4_dotprod(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
     fn nn_mul4_q4_i8mm(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32, step: usize);
+    fn nn_mul1_s4_neon(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
+    fn nn_mul1_s4_dotprod(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32);
+    fn nn_mul4_s4_i8mm(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32, step: usize);
     fn nn_dot4(count: usize, rows: *const f32, step: usize, x: *const f32, out: *mut f32);
     fn nn_dot4_f16(count: usize, rows: *const u16, step: usize, x: *const f32, out: *mut f32);
     fn nn_axpy4(count: usize, rows: *const f32, step: usize, weights: *const f32, out: *mut f32);
@@ -497,25 +509,25 @@ global_asm!(
     .endm
 
 // x7, x8: 두 block의 입력 값, v8: 0x0f
-    .macro nn_mul1q_sdot a, b, c, d, e, f, g, h, offset, high
+    .macro nn_mul1q_sdot a, b, c, d, e, f, g, h, offset, high, data, step
     ld1r {{v0.2d}}, [x7], #8
     ld1r {{v1.2d}}, [x8], #8
-    ldp q2, q3, [x1, #(32 + \offset)]
+    ldp q2, q3, [x1, #(\data + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v\a\().4s, v2.16b, v0.16b
     sdot v\b\().4s, v3.16b, v0.16b
-    ldp q2, q3, [x1, #(64 + \offset)]
+    ldp q2, q3, [x1, #(\data + 32 + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v\c\().4s, v2.16b, v0.16b
     sdot v\d\().4s, v3.16b, v0.16b
-    ldp q2, q3, [x1, #(192 + \offset)]
+    ldp q2, q3, [x1, #(\step + \data + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v\e\().4s, v2.16b, v1.16b
     sdot v\f\().4s, v3.16b, v1.16b
-    ldp q2, q3, [x1, #(224 + \offset)]
+    ldp q2, q3, [x1, #(\step + \data + 32 + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v\g\().4s, v2.16b, v1.16b
@@ -532,14 +544,14 @@ global_asm!(
     fcvtl2 v5.4s, v4.8h
     fcvtl v4.4s, v4.4h
     .endm
-    .macro nn_mul1q_float3 a, b, c, d, e, f, g, h
+    .macro nn_mul1q_float3 a, b, c, d, e, f, g, h, step, least
     fmul v4.4s, v4.4s, v\b\().s[0]
     fmul v5.4s, v5.4s, v\b\().s[0]
-    ldr q\f, [x5, #160]
+    ldr q\f, [x5, #\step]
     ldr d\d, [x6, #40]
     fmla v6.4s, v\a\().4s, v4.4s
     fmla v7.4s, v\c\().4s, v5.4s
-    ldr q4, [x5, #16]
+    ldr q4, [x5, #\least]
     fcvtl2 v\h\().4s, v\f\().8h
     fcvtl v\f\().4s, v\f\().4h
     fcvtl2 v5.4s, v4.8h
@@ -547,10 +559,10 @@ global_asm!(
     fmla v6.4s, v4.4s, v\b\().s[1]
     fmla v7.4s, v5.4s, v\b\().s[1]
     .endm
-    .macro nn_mul1q_float4 a, b, c, d, e, f, g, h
+    .macro nn_mul1q_float4 a, b, c, d, e, f, g, h, step, least
     fmul v\f\().4s, v\f\().4s, v\d\().s[0]
     fmul v\h\().4s, v\h\().4s, v\d\().s[0]
-    ldr q4, [x5, #176]
+    ldr q4, [x5, #(\step + \least)]
     fmla v6.4s, v\e\().4s, v\f\().4s
     fmla v7.4s, v\g\().4s, v\h\().4s
     fcvtl2 v5.4s, v4.8h
@@ -558,46 +570,47 @@ global_asm!(
     fmla v6.4s, v4.4s, v\d\().s[1]
     fmla v7.4s, v5.4s, v\d\().s[1]
     .endm
-    .macro nn_mul1q_pair a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w
+    .macro nn_mul1q_pair a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w, data, step, least
     movi v2.4s, #0
     add x7, x2, #8
     add x8, x2, #48
     .irp i, \a, \b, \c, \d, \e, \f, \g, \h
     nn_copy \i, 2
     .endr
-    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 0
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 0, \data, \step
     nn_mul1_float1 \p, \q, \r, \s, \t, \u, \v, \w
-    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 0
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 0, \data, \step
     nn_mul1q_float2 \p, \q, \r, \s, \t, \u, \v, \w
-    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 1
-    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w
-    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 1
-    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 0, 1, \data, \step
+    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w, \step, \least
+    nn_mul1q_sdot \a, \b, \c, \d, \e, \f, \g, \h, 64, 1, \data, \step
+    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w, \step, \least
     mov x5, x1
     mov x6, x2
-    add x1, x1, #320
+    add x1, x1, #(2 * \step)
     add x2, x2, #80
     .endm
-    .macro nn_mul1q_flush p, q, r, s, t, u, v, w
+    .macro nn_mul1q_flush p, q, r, s, t, u, v, w, step, least
     nn_mul1_float1 \p, \q, \r, \s, \t, \u, \v, \w
     nn_mul1q_float2 \p, \q, \r, \s, \t, \u, \v, \w
-    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w
-    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w
+    nn_mul1q_float3 \p, \q, \r, \s, \t, \u, \v, \w, \step, \least
+    nn_mul1q_float4 \p, \q, \r, \s, \t, \u, \v, \w, \step, \least
     .endm
-    .macro nn_mul1q_single offset, high
+    .macro nn_mul1q_single offset, high, data
     ld1r {{v1.2d}}, [x7], #8
-    ldp q2, q3, [x1, #(32 + \offset)]
+    ldp q2, q3, [x1, #(\data + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v16.4s, v2.16b, v1.16b
     sdot v17.4s, v3.16b, v1.16b
-    ldp q2, q3, [x1, #(64 + \offset)]
+    ldp q2, q3, [x1, #(\data + 32 + \offset)]
     nn_nibble 2, \high, 8
     nn_nibble 3, \high, 8
     sdot v18.4s, v2.16b, v1.16b
     sdot v19.4s, v3.16b, v1.16b
     .endm
-    nn_begin nn_mul1_q4_dotprod
+    .macro nn_mul1q_kernel name, data, step, least
+    nn_begin \name
     str d8, [sp, #-16]!
     movi v8.16b, #15
     movi v6.4s, #0
@@ -611,26 +624,27 @@ global_asm!(
     adrp x5, {zeros}
     add x5, x5, :lo12:{zeros}
     mov x6, x5
-1:  nn_mul1q_pair 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+1:  nn_mul1q_pair 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, \data, \step, \least
     subs x9, x9, #1
     b.eq 2f
-    nn_mul1q_pair 24, 25, 26, 27, 28, 29, 30, 31, 16, 17, 18, 19, 20, 21, 22, 23
+    nn_mul1q_pair 24, 25, 26, 27, 28, 29, 30, 31, 16, 17, 18, 19, 20, 21, 22, 23, \data, \step, \least
     subs x9, x9, #1
     b.ne 1b
-    nn_mul1q_flush 24, 25, 26, 27, 28, 29, 30, 31
+    nn_mul1q_flush 24, 25, 26, 27, 28, 29, 30, 31, \step, \least
     b 3f
-2:  nn_mul1q_flush 16, 17, 18, 19, 20, 21, 22, 23
+2:  nn_mul1q_flush 16, 17, 18, 19, 20, 21, 22, 23, \step, \least
 3:  tbz x0, #0, 4f
     add x7, x2, #8
     .irp i, 16, 17, 18, 19
     nn_zero \i
     .endr
-    nn_mul1q_single 0, 0
-    nn_mul1q_single 64, 0
-    nn_mul1q_single 0, 1
-    nn_mul1q_single 64, 1
+    nn_mul1q_single 0, 0, \data
+    nn_mul1q_single 64, 0, \data
+    nn_mul1q_single 0, 1, \data
+    nn_mul1q_single 64, 1, \data
     ldr d0, [x2]
-    ldp q5, q21, [x1]
+    ldr q5, [x1]
+    ldr q21, [x1, #\least]
     addp v16.4s, v16.4s, v17.4s
     addp v18.4s, v18.4s, v19.4s
     fcvtl v4.4s, v5.4h
@@ -648,13 +662,16 @@ global_asm!(
 4:  stp q6, q7, [x3]
     ldr d8, [sp], #16
     ret
-    nn_end nn_mul1_q4_dotprod
+    nn_end \name
+    .endm
+    nn_mul1q_kernel nn_mul1_q4_dotprod, 32, 160, 16
+    nn_mul1q_kernel nn_mul1_s4_dotprod, 16, 144, 0
 
-    .macro nn_neon_groups_q4 x0, x1, high
-    ldp q4, q5, [x1, #32]
-    ldp q6, q7, [x1, #64]
-    ldp q24, q25, [x1, #96]
-    ldp q26, q27, [x1, #128]
+    .macro nn_neon_groups_q4 x0, x1, high, data
+    ldp q4, q5, [x1, #\data]
+    ldp q6, q7, [x1, #(\data + 32)]
+    ldp q24, q25, [x1, #(\data + 64)]
+    ldp q26, q27, [x1, #(\data + 96)]
     .irp i, 4, 5, 6, 7, 24, 25, 26, 27
     nn_nibble \i, \high, 10
     .endr
@@ -663,7 +680,8 @@ global_asm!(
     nn_neon_rows 20, 21, 6, 26, \x0, \x1
     nn_neon_rows 22, 23, 7, 27, \x0, \x1
     .endm
-    nn_begin nn_mul1_q4_neon
+    .macro nn_neon_q4_kernel name, data, step, least
+    nn_begin \name
     stp d8, d9, [sp, #-32]!
     str d10, [sp, #16]
     movi v10.16b, #15
@@ -679,9 +697,10 @@ global_asm!(
     dup v1.2d, v1.d[1]
     dup v2.2d, v3.d[0]
     dup v3.2d, v3.d[1]
-    nn_neon_groups_q4 0, 1, 0
-    nn_neon_groups_q4 2, 3, 1
-    ldp q31, q29, [x1], #160
+    nn_neon_groups_q4 0, 1, 0, \data
+    nn_neon_groups_q4 2, 3, 1, \data
+    ldr q29, [x1, #\least]
+    ldr q31, [x1], #\step
     addp v16.4s, v16.4s, v17.4s
     addp v18.4s, v18.4s, v19.4s
     addp v20.4s, v20.4s, v21.4s
@@ -706,11 +725,14 @@ global_asm!(
     ldr d10, [sp, #16]
     ldp d8, d9, [sp], #32
     ret
-    nn_end nn_mul1_q4_neon
+    nn_end \name
+    .endm
+    nn_neon_q4_kernel nn_mul1_q4_neon, 32, 160, 16
+    nn_neon_q4_kernel nn_mul1_s4_neon, 16, 144, 0
 
-// x7: 앞 block의 최솟값
-    .macro nn_mul4q_int a, b, c, d, offset, high
-    ldp q2, q3, [x1, #\offset]
+// x7: 앞 block의 최솟값. 최솟값이 없는 배치에서는 배율을 다시 읽는다
+    .macro nn_mul4q_int a, b, c, d, offset, high, data
+    ldp q2, q3, [x1, #(\data + \offset)]
     .if \high == 0
     movi v6.16b, #15
     .endif
@@ -740,36 +762,36 @@ global_asm!(
     fmla v\to_p\().4s, v6.4s, v2.4s
     fmla v\to_q\().4s, v6.4s, v3.4s
     .endm
-    .macro nn_mul4q_block a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w
+    .macro nn_mul4q_block a, b, c, d, e, f, g, h, p, q, r, s, t, u, v, w, data, step, least
     movi v3.4s, #0
     nn_mul4_prepare
     .irp i, \a, \b, \c, \d, \e, \f, \g, \h
     nn_copy \i, 3
     .endr
     ldp q0, q1, [x2, #32]
-    nn_mul4q_int \a, \b, \e, \f, 32, 0
+    nn_mul4q_int \a, \b, \e, \f, 0, 0, \data
     nn_mul4q_scale \p, \t
-    nn_mul4q_int \c, \d, \g, \h, 64, 0
+    nn_mul4q_int \c, \d, \g, \h, 32, 0, \data
     nn_mul4q_add \p, \t, 24, 28
     ldp q0, q1, [x2, #64]
-    nn_mul4q_int \a, \b, \e, \f, 96, 0
+    nn_mul4q_int \a, \b, \e, \f, 64, 0, \data
     nn_mul4q_scale \q, \u
-    nn_mul4q_int \c, \d, \g, \h, 128, 0
+    nn_mul4q_int \c, \d, \g, \h, 96, 0, \data
     nn_mul4q_add \q, \u, 25, 29
     ldp q0, q1, [x2, #96]
-    nn_mul4q_int \a, \b, \e, \f, 32, 1
+    nn_mul4q_int \a, \b, \e, \f, 0, 1, \data
     nn_mul4q_scale \r, \v
-    nn_mul4q_int \c, \d, \g, \h, 64, 1
+    nn_mul4q_int \c, \d, \g, \h, 32, 1, \data
     nn_mul4q_add \r, \v, 26, 30
     ldp q0, q1, [x2, #128]
-    nn_mul4q_int \a, \b, \e, \f, 96, 1
+    nn_mul4q_int \a, \b, \e, \f, 64, 1, \data
     nn_mul4q_scale \s, \w
-    nn_mul4q_int \c, \d, \g, \h, 128, 1
+    nn_mul4q_int \c, \d, \g, \h, 96, 1, \data
     nn_mul4q_add \s, \w, 27, 31
     mov x5, x1
     mov x6, x2
-    add x7, x1, #16
-    add x1, x1, #160
+    add x7, x1, #\least
+    add x1, x1, #\step
     add x2, x2, #160
     .endm
     .macro nn_mul4q_flush p, q, r, s, t, u, v, w
@@ -783,7 +805,8 @@ global_asm!(
     nn_mul4q_scale \s, \w
     nn_mul4q_add \s, \w, 27, 31
     .endm
-    nn_begin nn_mul4_q4_i8mm
+    .macro nn_mul4q_kernel name, data, step, least
+    nn_begin \name
     nn_mul4_enter
     cbz x0, 3f
     .irp i, 8, 9, 10, 11, 12, 13, 14, 15
@@ -793,10 +816,10 @@ global_asm!(
     add x5, x5, :lo12:{zeros}
     mov x6, x5
     add x7, x5, #16
-1:  nn_mul4q_block 16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15
+1:  nn_mul4q_block 16, 17, 18, 19, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15, \data, \step, \least
     subs x0, x0, #1
     b.eq 2f
-    nn_mul4q_block 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+    nn_mul4q_block 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, \data, \step, \least
     subs x0, x0, #1
     b.ne 1b
     nn_mul4q_flush 8, 9, 10, 11, 12, 13, 14, 15
@@ -804,7 +827,10 @@ global_asm!(
 2:  nn_mul4q_flush 16, 17, 18, 19, 20, 21, 22, 23
 3:  nn_mul4_leave
     ret
-    nn_end nn_mul4_q4_i8mm
+    nn_end \name
+    .endm
+    nn_mul4q_kernel nn_mul4_q4_i8mm, 32, 160, 16
+    nn_mul4q_kernel nn_mul4_s4_i8mm, 16, 144, 0
 
 // ---- attention ----
     .macro nn_dot4_body name, half

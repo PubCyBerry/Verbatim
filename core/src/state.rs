@@ -325,6 +325,15 @@ impl Wait {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileState {
     pub installed: bool,
+    /// 기기에 있는 모델 파일의 크기. 언어 모델은 받은 뒤에 작은 파일로 바꾸므로 받은 크기와 다르다. 다른 파일이면 0이다.
+    #[serde(default)]
+    pub own_bytes: u64,
+    /// 다른 파일로 만들었거나 끊겨서 쓸 수 없는 모델 파일의 크기.
+    #[serde(default)]
+    pub stray_bytes: u64,
+    /// 언어 모델을 작은 파일로 바꾸려면 더 비워야 하는 공간. 바꿨거나 공간이 있으면 0이다.
+    #[serde(default)]
+    pub short_bytes: u64,
     /// 받다 만 파일의 크기.
     pub partial_bytes: u64,
     /// 모델을 빨리 열려고 다시 놓아 저장한 가중치의 크기.
@@ -479,7 +488,9 @@ impl State {
 
     /// 이 모델이 쓰는 저장 공간. 받지 않은 모델이면 받을 파일의 크기다.
     pub fn stored_bytes(&self, model: Model) -> u64 {
-        model.size_bytes + self.model(model).file.packed_bytes
+        let file = &self.model(model).file;
+        let own = if file.installed && file.own_bytes > 0 { file.own_bytes } else { model.size_bytes };
+        own + file.packed_bytes
     }
 
     /// 이 모델이 쓰는 저장 공간을 적은 글. 받다 만 모델이면 받은 크기도 함께 적는다.
@@ -536,7 +547,11 @@ impl State {
 
     /// 받고 있는 파일들이 앞으로 더 쓸 저장 공간.
     pub fn incoming_bytes(&self) -> u64 {
-        let models = self.models.iter().filter_map(|entry| entry.file.transfer).map(Transfer::left).sum::<u64>();
+        let models = self.models.iter().filter_map(|entry| {
+            // 언어 모델은 다 받은 뒤에 작은 파일로 바꾸므로 그 파일의 공간도 든다.
+            Some(entry.file.transfer?.left() + entry.model.writer.map_or(0, |writer| writer.bundle_bytes))
+        });
+        let models = models.sum::<u64>();
         let mut seen = Vec::new();
         let npus = self.models.iter().filter_map(|entry| {
             let (npu, transfer) = (entry.model.npu?, entry.npu.as_ref()?.file.transfer?);
@@ -565,18 +580,32 @@ impl State {
         if files.iter().flatten().any(|file| file.transfer.is_some()) {
             return None;
         }
-        Some(files.iter().flatten().map(|file| file.partial_bytes).sum()).filter(|&bytes| bytes > 0)
+        Some(files.iter().flatten().map(|file| file.partial_bytes + file.stray_bytes).sum()).filter(|&bytes| bytes > 0)
+    }
+
+    /// 공간이 모자라 언어 모델을 작은 파일로 바꾸지 못하고 있을 때 적는 글.
+    pub fn space_note(&self, model: Model) -> Option<String> {
+        let short = self.model(model).file.short_bytes;
+        let small = model.writer.filter(|_| short > 0)?.bundle_bytes;
+        let gain = if small < model.size_bytes {
+            format!("이 모델이 {}로 줄고 여는 시간도 짧아집니다", fmt::bytes(small))
+        } else {
+            // 바꾼 파일이 받은 파일보다 조금 큰 모델도 있다.
+            "이 모델을 여는 시간이 짧아집니다".to_owned()
+        };
+        Some(format!("저장 공간 {}를 더 비우면 {gain}", fmt::bytes(short)))
     }
 
     /// 모델은 두고 지울 수 있는, 빨리 열기 위한 파일의 크기. 없거나 지금 전사에 쓰는 모델이면 `None`이다. 열려 있는 전사 모델은
-    /// 지우면 다시 열면서 바로 다시 만든다. 언어 모델은 쓸 때만 여니 고른 모델이어도 지울 수 있다.
+    /// 지우면 다시 열면서 바로 다시 만든다. 언어 모델은 파일 하나로 쓰고 따로 남는 것은 작으므로 언제나 `None`이다.
     pub fn spare_bytes(&self, model: Model) -> Option<u64> {
         let aligning = || self.ready().is_some_and(|ready| ready.words == WordSource::Aligner);
-        let open = self.settings.model == model
+        let kept = model.writer.is_some()
+            || self.settings.model == model
             || model.is_diarizer() && self.settings.diarize
             || model == catalog::ALIGNER && aligning();
         let file = &self.model(model).file;
-        Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !open)
+        Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !kept)
     }
 
     /// 고른 전사 모델이 언어를 자동으로 정할 때 알아보는 언어.
@@ -705,6 +734,9 @@ mod tests {
         state.model_mut(whisper).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
         let unpacked = whisper.npu.unwrap().download.as_ref().unwrap().size_bytes;
         assert_eq!(state.incoming_bytes(), 85 + unpacked);
+        state.model_mut(catalog::DEFAULT_WRITER).file.transfer = transfer(60, 100);
+        let bundle = catalog::DEFAULT_WRITER.writer.unwrap().bundle_bytes;
+        assert_eq!(state.incoming_bytes(), 125 + unpacked + bundle);
     }
 
     #[test]
@@ -717,11 +749,25 @@ mod tests {
             (file.installed, file.packed_bytes) = (true, 5);
             assert_eq!(state.stored_bytes(model), model.size_bytes + 5);
         }
+        // 쓸 수 없는 파일은 받다 만 파일과 함께 지울 수 있다.
+        state.model_mut(writer).file.stray_bytes = 7;
+        assert_eq!((state.part_bytes(writer), state.space_note(writer)), (Some(7), None));
+        state.model_mut(writer).file.short_bytes = 1_100_000_000;
+        assert_eq!(
+            state.space_note(writer).unwrap(),
+            "저장 공간 1.10 GB를 더 비우면 이 모델이 2.63 GB로 줄고 여는 시간도 짧아집니다"
+        );
+        let bigger = catalog::WRITERS[1];
+        state.model_mut(bigger).file.short_bytes = 361_000_000;
+        assert_eq!(state.space_note(bigger).unwrap(), "저장 공간 361 MB를 더 비우면 이 모델을 여는 시간이 짧아집니다");
+        // 작은 파일로 바꾼 언어 모델은 그 크기를 센다.
+        state.model_mut(writer).file.own_bytes = 100;
+        assert_eq!(state.stored_bytes(writer), 105);
         let spare = |state: &State| [used, other, writer, catalog::DIARIZER].map(|model| state.spare_bytes(model));
-        assert_eq!(spare(&state), [None, Some(5), Some(5), None]);
+        assert_eq!(spare(&state), [None, Some(5), None, None]);
         state.settings.diarize = false;
         state.settings.model = other;
-        assert_eq!(spare(&state), [Some(5), None, Some(5), Some(5)]);
+        assert_eq!(spare(&state), [Some(5), None, None, Some(5)]);
         // 고른 모델 대신 단어 타임스탬프를 구하느라 열려 있다.
         state.engine = Engine::Ready(Ready {
             model: other,

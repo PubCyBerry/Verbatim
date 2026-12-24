@@ -188,7 +188,7 @@ fn every_way_to_reach_a_token_gives_the_same_bits() {
 fn an_answer_does_not_depend_on_the_questions_before_it() {
     let source = "내일 오전 10시에 3층에서 만나자. 우산은 꼭 챙겨 와.";
     let users = ["오전을 오후로 바꿔 줘", "존댓말로 바꿔 줘"].map(|order| format!("글: {source}\n지시: {order}"));
-    let mut chat = Chat::open(&models("raon-1-nano-gguf/raon-1-nano-Q4_K_M.gguf"), 4, None).unwrap();
+    let mut chat = Chat::open_in(&models("raon-1-nano-gguf/raon-1-nano-Q4_K_M.gguf"), 4, None).unwrap();
     let ask = |chat: &mut Chat, user: usize, thinking: Option<usize>, aborted: &dyn Fn() -> bool| -> Answer {
         let turns = [Turn::System("Edit the Korean text. Output only the edited text."), Turn::User(&users[user])];
         let question = Question { turns: &turns, fixed: 1, thinking, source, limit: None, sampling: None, seed: 1 };

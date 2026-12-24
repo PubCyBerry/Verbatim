@@ -1134,8 +1134,16 @@ fn every_notice_fits_the_strip() {
         Miss::Late,
         Miss::Nothing,
     ];
-    let failures =
-        [Failure::NoModel, Failure::NoMemory, Failure::Stopped, Failure::TooLong, Failure::Broken(String::new())];
+    let failures = [
+        Failure::NoModel,
+        Failure::Damaged,
+        Failure::Newer,
+        Failure::Outdated,
+        Failure::NoMemory,
+        Failure::Stopped,
+        Failure::TooLong,
+        Failure::Broken(String::new()),
+    ];
     // 앱의 다른 곳에서 알리는 글. 키보드가 열려 있으면 여기에도 나온다.
     let others = [
         "마이크 권한이 없어 받아쓰기를 시작할 수 없습니다",

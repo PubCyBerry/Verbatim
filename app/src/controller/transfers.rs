@@ -18,7 +18,7 @@ use super::{Controller, Job, spawn};
 use crate::platform::{self, Permission};
 
 /// 파일을 받은 뒤에도 남아 있어야 하는 공간.
-const FREE_SPACE_MARGIN: u64 = 64 << 20;
+pub(super) const FREE_SPACE_MARGIN: u64 = 64 << 20;
 
 /// 받는 파일. NPU용 encoder는 양자화 수준만 다른 모델이 함께 쓴다.
 #[derive(Clone, Copy)]
@@ -77,9 +77,16 @@ impl Item {
 impl Controller {
     /// 모델마다 기기에 있는 파일과 NPU 확인 결과를 다시 읽는다. 받는 작업의 진행 상황은 그대로 둔다.
     pub(super) fn refresh_models(&self, state: &mut State) {
+        let free = platform::free_bytes(self.files.dir()).saturating_sub(state.incoming_bytes());
+        let converting = self.writer.converting.load(Ordering::Relaxed);
         for entry in &mut state.models {
             let transfer = entry.file.transfer;
             entry.file = FileState { transfer, ..self.files.state(entry.model) };
+            // 바꾸는 중이면 만들고 있는 파일이 이미 공간을 쓰고 있다.
+            let waiting = !converting && self.files.received(entry.model).exists();
+            if let Some(writer) = entry.model.writer.filter(|_| waiting) {
+                entry.file.short_bytes = shortage(writer.bundle_bytes, free).unwrap_or(0);
+            }
             if let (Some(npu), Some(state)) = (entry.model.npu, &mut entry.npu) {
                 let transfer = state.file.transfer;
                 state.file = FileState { transfer, ..self.files.npu_state(npu) };
@@ -96,7 +103,11 @@ impl Controller {
         let models = [Some(model), joined.then_some(catalog::DIARIZER)].into_iter().flatten();
         let wanted = models.filter(|&model| !self.is_moving(model.id) && !self.files.installed(model));
         let wanted: Vec<_> = wanted.map(|model| (model, self.files.state(model).partial_bytes)).collect();
-        if self.has_space(wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum()) {
+        // 언어 모델은 다 받은 뒤에 작은 파일로 바꾸므로, 두 파일이 함께 있는 동안의 공간이 필요하다.
+        let needed = |(model, done): &(Model, u64)| {
+            model.size_bytes.saturating_sub(*done) + model.writer.map_or(0, |writer| writer.bundle_bytes)
+        };
+        if self.has_space(wanted.iter().map(needed).sum()) {
             for (wanted, done) in wanted {
                 self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model);
             }

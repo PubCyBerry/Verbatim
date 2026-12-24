@@ -41,7 +41,7 @@ fn root() -> PathBuf {
 }
 
 fn open(file: &str, store: Option<&Path>) -> Chat {
-    Chat::open(&root().join("models").join(file), 4, store).unwrap()
+    Chat::open_in(&root().join("models").join(file), 4, store).unwrap()
 }
 
 /// 답과, 알려 준 조각을 이은 생각과 답.

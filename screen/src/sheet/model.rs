@@ -151,6 +151,10 @@ impl Body for Detail {
         stack.space(16.0, room);
         stack.facts(0, specs(state, model), room);
         stack.space(16.0, room);
+        if let Some(note) = state.space_note(model) {
+            stack.words(Id::one("space"), &note, CAPTION, room.colors.ink_2, room);
+            stack.space(16.0, room);
+        }
         let mut facts = vec![Fact::new("파라미터", fmt::params(model.params))];
         if model.memory_bytes > 0 {
             facts.push(Fact::new("메모리", fmt::bytes(model.memory_bytes)));
