@@ -9,6 +9,7 @@ use super::{
     BEFORE, Edit, Field, Reading, Typing,
     pen::{Grip, Line, Pen, Written},
     spacing::Around,
+    swap::{Paper, Seen, reach_end},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::state::{Segment, SegmentState};
@@ -21,6 +22,15 @@ enum App {
     Restless,
     /// 글을 알려 주지 않는다.
     Blind,
+    /// 줄마다 문단으로 나누는 웹의 편집기. 줄바꿈 하나를 둘로 읽어 주고, 커서는 넣은 글의 길이만큼만 옮겨 글의 끝보다 앞에 둔다.
+    Paragraphs,
+}
+
+impl App {
+    /// 이 앱의 입력란에 `text`를 넣었을 때 읽히는 글.
+    fn shows(self, text: &str) -> String {
+        if self == Self::Paragraphs { text.replace('\n', "\n\n") } else { text.to_owned() }
+    }
 }
 
 /// 앱이 알린 커서. 자리는 글자 수다. `composed`는 밑줄 친 글의 끝이고 없으면 `None`이다.
@@ -57,10 +67,11 @@ struct Input {
 impl Input {
     /// 앞뒤에 글이 있고 커서가 그 사이에 있는 입력란.
     fn new(app: App, (before, after): (&str, &str)) -> Self {
+        let lines = |text: &str| app.shows(text);
         Self {
             app,
-            text: before.chars().chain(after.chars()).collect(),
-            cursor: before.chars().count(),
+            text: lines(before).chars().chain(lines(after).chars()).collect(),
+            cursor: lines(before).chars().count(),
             underlined: None,
             loose: None,
             updates: VecDeque::new(),
@@ -100,11 +111,12 @@ impl Input {
 
     /// `range`를 `text`로 바꾸고 커서를 그 뒤에 둔다.
     fn replace(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
-        let new: Vec<char> = text.chars().collect();
+        let shorter = text.chars().count();
+        let new: Vec<char> = self.app.shows(text).chars().collect();
         let put = range.start..range.start + new.len();
         self.reopens |= self.app == App::Restless && self.text[range.clone()] != new[..];
         self.text.splice(range, new);
-        self.cursor = put.end;
+        self.cursor = put.start + shorter;
         self.loose = None;
         put
     }
@@ -186,8 +198,44 @@ fn done<T>(result: Result<T, Infallible>) -> T {
     value
 }
 
+/// 커서를 글의 끝으로 옮기는 데 쓰는 것만 있다.
+impl Paper for Input {
+    type Error = Infallible;
+
+    fn seen(&mut self) -> Result<Option<Seen>, Infallible> {
+        let answers = self.app != App::Blind && !self.cut && self.now >= self.silent;
+        let cursor = self.cursor as i32;
+        Ok(answers.then(|| Seen::new(&self.text(), 0, cursor, cursor)).flatten())
+    }
+
+    fn select(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
+        assert_eq!(start, end, "nothing is selected");
+        if !self.is_cut() && end as usize <= self.text.len() {
+            self.cursor = end as usize;
+            self.tell();
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, _: &str) -> Result<(), Infallible> {
+        panic!("the pen writes");
+    }
+
+    fn begin(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
 impl Line for Input {
     type Error = Infallible;
+
+    fn reach_end(&mut self, text: &str) -> Result<(), Infallible> {
+        reach_end(self, text)
+    }
 
     fn now(&self) -> u64 {
         self.now
@@ -409,8 +457,7 @@ impl Keyboard {
             if composed.is_empty() {
                 return self.compare();
             }
-            if told.composed == Some(told.cursor) || self.input.near().is_none_or(|before| before.ends_with(&composed))
-            {
+            if told.composed == Some(told.cursor) || done(self.pen.stays(&mut self.input, &composed)) {
                 return;
             }
             self.typing.settle();
@@ -1091,7 +1138,9 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
         }
         if !unread
             && let Some(back) = keyboard.untidy()
-            && !stops(plain.strip_suffix(around.1).unwrap_or(&plain)).trim_end().ends_with(stops(&back).trim_end())
+            && !stops(plain.strip_suffix(&app.shows(around.1)).unwrap_or(&plain))
+                .trim_end()
+                .ends_with(stops(&back).trim_end())
         {
             return wrong("untidying gives another text", &back);
         }
@@ -1128,7 +1177,7 @@ fn failures(rounds: u32, app: App, mix: Mix) -> Vec<String> {
 
 fn never_fails(mix: Mix) {
     // 글을 알려 주지 않는 앱이 칸을 비우면 알 길이 없다.
-    let apps = [App::Plain, App::Restless, App::Blind];
+    let apps = [App::Plain, App::Restless, App::Blind, App::Paragraphs];
     let blind = !matches!(mix, Mix::App | Mix::Silent | Mix::Cut);
     for app in apps.into_iter().filter(|app| blind || *app != App::Blind) {
         let found = failures(400, app, mix);
@@ -1190,5 +1239,41 @@ fn a_mark_typed_before_speaking_is_not_spoken_text() {
         }
         keyboard.hand("~", Hand::Commit);
         assert_eq!(keyboard.input.text(), "앞말 퓀~뒷말", "{told}");
+    }
+}
+
+/// 말한 목록은 줄이 나뉜 채 밑줄이 있는 동안 여러 번 바뀐다. 줄바꿈을 둘로 읽어 주는 칸에서도 말한 글이 모두 들어가고, 이어 말하거나 친 글은
+/// 그 뒤에 온다.
+#[test]
+fn a_spoken_list_is_not_cut_in_paragraphs() {
+    for app in [App::Plain, App::Paragraphs] {
+        for late in [false, true] {
+            let mut keyboard = Keyboard::new(app, FIELD, false, ("", ""));
+            let says = [
+                (0, SegmentState::Listening, "1. 보고서\n2. 장 보기"),
+                (0, SegmentState::Listening, "1. 보고서\n2. 장 보기\n3. 자료"),
+                (0, SegmentState::Listening, "1. 보고서\n2. 장 보기\n3. 자료 정리"),
+                (0, SegmentState::Done, "1. 보고서\n2. 장 보기\n3. 자료 정리하기"),
+                (1, SegmentState::Listening, "메일"),
+                (1, SegmentState::Done, "메일 보내기"),
+            ];
+            for (id, state, text) in says {
+                keyboard.next = id + 1;
+                let language = Some("ko".to_owned());
+                keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                // 커서 알림은 다음 말보다 먼저 오기도 하고 늦게 오기도 한다.
+                if !late {
+                    keyboard.wait(300);
+                }
+            }
+            keyboard.listening = false;
+            keyboard.wait(5000);
+            keyboard.hand("요", Hand::Commit);
+            let text = keyboard.input.text();
+            for said in ["보고서", "장 보기", "자료 정리하기", "메일 보내기"] {
+                assert_eq!(text.matches(said).count(), 1, "{app:?} {late}: {text:?}");
+            }
+            assert!(text.ends_with("요") && keyboard.input.cursor == text.chars().count(), "{app:?} {late}: {text:?}");
+        }
     }
 }
