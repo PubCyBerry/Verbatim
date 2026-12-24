@@ -585,7 +585,7 @@ mod tests {
     fn threads_may_leave_early() {
         let mut pool = Pool::new(4);
         for _ in 0..500 {
-            let stopped = AtomicBool::new(false);
+            let (stopped, done) = (AtomicBool::new(false), AtomicUsize::new(0));
             pool.run(&|worker| {
                 for phase in 0..10 {
                     worker.chunks(1, 1).for_each(|_| stopped.store(phase == 5, SeqCst));
@@ -593,10 +593,15 @@ mod tests {
                     if stopped.load(SeqCst) {
                         return;
                     }
-                    worker.chunks(8, 1).for_each(|_| assert!(phase < 5));
+                    worker.chunks(8, 1).for_each(|_| {
+                        assert!(phase < 5);
+                        done.fetch_add(1, Relaxed);
+                    });
                     worker.barrier();
                 }
             });
+            // 멈추기 전의 일은 빠짐없이 한 번씩 했다.
+            assert_eq!(done.load(Relaxed), 5 * 8);
         }
     }
 

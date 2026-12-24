@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn whatever_the_check_would_accept_is_asked() {
         let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-        let mut missed = Vec::new();
+        let (mut accepted, mut missed) = (0, Vec::new());
         for line in include_str!("../../tests/polish.tsv").lines() {
             let cells: Vec<String> = line.split('\t').map(|cell| cell.replace("\\n", "\n")).collect();
             let [wanted, said, tidied] = &cells[..] else { continue };
@@ -397,15 +397,14 @@ mod tests {
             let asks = tidied.matches(['?', '？']).count() > said.matches(['?', '？']).count();
             let turned = letters(tidied) != letters(&said) && shorter || asks;
             // 목록의 모양은 규칙이 먼저 맞추므로 묻지 않는다.
-            if wanted == "받음"
-                && turned
-                && !tidied.contains('\n')
-                && check(&said, tidied).is_ok()
-                && !worth(&said, Some("en"))
-            {
-                missed.push(said);
+            if wanted == "받음" && turned && !tidied.contains('\n') && check(&said, tidied).is_ok() {
+                accepted += 1;
+                if !worth(&said, Some("en")) {
+                    missed.push(said);
+                }
             }
         }
+        assert!(accepted > 0, "no answer was tried");
         assert!(missed.is_empty(), "{missed:#?}");
     }
 }
