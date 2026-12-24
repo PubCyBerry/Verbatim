@@ -418,6 +418,13 @@ impl Keyboard {
             Landed::Whole => return Ok(Ok((end(&swap.to), true))),
             Landed::Unknown => return Ok(Ok((end(&swap.to), false))),
             Landed::Untouched => return Ok(Err(Miss::Refused)),
+            Landed::Gone(range) => {
+                // 보낸 글을 되살리지 않고, 비운 칸에 들어간 조각만 지운다.
+                if !range.is_empty() {
+                    self.put_over(env, &connection, [after.at(range.start), after.at(range.end)], "")?;
+                }
+                return Ok(Err(Miss::Moved));
+            }
             Landed::Broken(range) => {
                 self.put_over(env, &connection, [after.at(range.start), after.at(range.end)], &swap.from)?;
             }
