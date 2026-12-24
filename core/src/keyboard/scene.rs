@@ -33,7 +33,7 @@ const LARGE: f32 = 600.0;
 const TALLEST: f32 = 0.4;
 
 /// 판의 아래에 비워 두는 높이(dp).
-const BELOW: f32 = 4.0;
+const BELOW: f32 = 5.0;
 
 /// 넓은 화면에서 고치기 버튼과 마이크 버튼의 사이(dp).
 const BESIDE: f32 = 24.0;
@@ -471,16 +471,20 @@ impl Scene {
         self.row() < self.dp(40.0)
     }
 
+    /// 숫자 줄이 있는 높은 판인지 여부.
+    fn tall(&self) -> bool {
+        self.number_row || self.kind == Kind::Password
+    }
+
+    /// 글자 줄의 높이.
     fn row(&self) -> f32 {
-        self.board().h / self.keys.board().rows as f32
+        self.board().h * Board::letter_row(self.tall())
     }
 
     /// 판의 높이. 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높여, 판을 바꿀 때 앱의 화면이 움직이지 않게 한다.
     fn board_height(&self) -> f32 {
-        let tall = self.number_row || self.kind == Kind::Password;
-        let height = self.dp(match (self.low(), tall) {
-            (false, false) => 208.0,
-            (false, true) => 230.0,
+        let height = self.dp(match (self.low(), self.tall()) {
+            (false, tall) => Board::height(tall),
             (true, false) => 156.0,
             (true, true) => 165.0,
         });
@@ -538,7 +542,7 @@ impl Scene {
     /// 음성 판에서 키가 없는 곳. 마이크 버튼이 놓인다.
     fn stage(&self) -> Rect {
         let board = self.board();
-        Rect { h: board.h / 2.0, ..board }
+        Rect { h: board.h - 2.0 * self.row(), ..board }
     }
 
     /// 막대가 가야 할 자리.

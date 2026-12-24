@@ -105,11 +105,18 @@ const BLANK: Key = Key { code: Code::Space, rect: Rect { x: 0.0, y: 0.0, w: 0.0,
 #[derive(Clone, Debug, PartialEq)]
 pub struct Board {
     pub layer: Layer,
-    /// 줄의 수. 화면은 여기에 맞춰 높이를 정한다.
+    /// 줄의 수.
     pub rows: usize,
+    /// 줄마다의 높이. 판의 높이를 1로 본다.
+    heights: [f32; MOST_ROWS],
     keys: [Key; MOST],
     len: usize,
 }
+
+/// 숫자 줄과 글자 줄의 높이(dp). 삼성 키보드를 재서 맞췄다. 손에 익은 자리를 눌러도 같은 글자가 들어간다.
+const NUMBER_ROW: f32 = 46.0;
+const LETTER_ROW: f32 = 52.0;
+const MOST_ROWS: usize = 5;
 
 /// 줄 하나의 너비. 글자 키 하나가 1이다.
 const COLUMNS: f32 = 10.0;
@@ -124,10 +131,38 @@ const MORE: [&str; 3] = ["`~\\|{}€£¥$", "°•§○●□■♥★※", "√
 const MORE_LOW: [&str; 3] = [SYMBOLS[0], "~`\\|{}€£¥$", "°•§√π©®"];
 
 impl Board {
+    /// 판의 높이(dp). 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높다.
+    pub const fn height(number_row: bool) -> f32 {
+        4.0 * LETTER_ROW + if number_row { NUMBER_ROW } else { 0.0 }
+    }
+
+    /// 글자 줄의 높이. 판의 높이를 1로 본다.
+    pub fn letter_row(number_row: bool) -> f32 {
+        LETTER_ROW / Self::height(number_row)
+    }
+
+    fn blank(layer: Layer, number_row: bool) -> Self {
+        let row = Self::letter_row(number_row);
+        let heights = match layer {
+            Layer::Letters(_) | Layer::Symbols | Layer::More if number_row => [1.0 - 4.0 * row, row, row, row, row],
+            // 위쪽은 화면이 그린다. 키가 있는 줄은 글자 판의 아랫줄과 같은 자리에 둔다.
+            Layer::Voice => [0.5 - row, 0.5 - row, row, row, 0.0],
+            Layer::Emoji => [(1.0 - row) / 3.0, (1.0 - row) / 3.0, (1.0 - row) / 3.0, row, 0.0],
+            _ => [0.25, 0.25, 0.25, 0.25, 0.0],
+        };
+        let rows = if heights[MOST_ROWS - 1] > 0.0 { MOST_ROWS } else { MOST_ROWS - 1 };
+        Self { layer, rows, heights, keys: [BLANK; MOST], len: 0 }
+    }
+
+    /// 줄이 시작하는 자리. 판의 높이를 1로 본다.
+    fn top(&self, row: usize) -> f32 {
+        self.heights[..row].iter().sum()
+    }
+
     /// `number_row`면 글자 판과 기호 판의 맨 위에 숫자 줄을 둔다.
     pub fn new(layer: Layer, kind: Kind, number_row: bool) -> Self {
-        let extra = usize::from(number_row && matches!(layer, Layer::Letters(_) | Layer::Symbols | Layer::More));
-        let mut board = Self { layer, rows: 4 + extra, keys: [BLANK; MOST], len: 0 };
+        let mut board = Self::blank(layer, number_row);
+        let extra = board.rows - 4;
         let (lines, side) = match layer {
             Layer::Letters(Language::Hangul) => (HANGUL, Code::Shift),
             Layer::Letters(Language::Latin) => (LATIN, Code::Shift),
@@ -187,7 +222,7 @@ impl Board {
         ];
         let extra = usize::from(number_row);
         let layer = Layer::Letters(Language::Hangul);
-        let mut board = Self { layer, rows: 4 + extra, keys: [BLANK; MOST], len: 0 };
+        let mut board = Self::blank(layer, number_row);
         if number_row {
             board.chars(0, DIGITS, None);
         }
@@ -233,16 +268,15 @@ impl Board {
     ///
     /// 이모지 판과 음성 판에서 화면이 그리는 위쪽을 누르면 `None`이다.
     pub fn at(&self, x: f32, y: f32) -> Option<&Key> {
-        let row = ((y * self.rows as f32) as usize).min(self.rows - 1);
-        let y = (row as f32 + 0.5) / self.rows as f32;
+        let row = (1..self.rows).find(|&next| y < self.top(next)).unwrap_or(self.rows) - 1;
+        let y = self.top(row) + self.heights[row] / 2.0;
         let gap = |key: &Key| (key.rect.x - x).max(x - key.rect.x - key.rect.w);
         let inside = |key: &&Key| key.rect.y < y && y < key.rect.y + key.rect.h;
         self.keys().iter().filter(inside).min_by(|a, b| gap(a).total_cmp(&gap(b)))
     }
 
     fn put(&mut self, row: usize, x: f32, w: f32, code: Code, hold: &'static [&'static str]) {
-        let h = 1.0 / self.rows as f32;
-        let rect = Rect { x: x / COLUMNS, y: row as f32 * h, w: w / COLUMNS, h };
+        let rect = Rect { x: x / COLUMNS, y: self.top(row), w: w / COLUMNS, h: self.heights[row] };
         self.keys[self.len] = Key { code, rect, hold };
         self.len += 1;
     }
@@ -468,7 +502,7 @@ mod tests {
                     let apart = x + w <= o.x + 1e-4 || o.x + o.w <= x + 1e-4 || y + h <= o.y + 1e-4;
                     assert!(apart || o.y + o.h <= y + 1e-4, "{key:?} {other:?}");
                     // 아랫줄의 쉼표, `/`, `@`는 글자 판과 같은 자리에 두므로 기호 판의 위의 줄에도 있을 수 있다.
-                    let bottom = (key.rect.y - (board.rows - 1) as f32 / board.rows as f32).abs() < 1e-4;
+                    let bottom = (key.rect.y - board.top(board.rows - 1)).abs() < 1e-4;
                     assert!(key.code != other.code || bottom && matches!(key.code, Code::Char(_)), "{key:?}");
                 }
             }
@@ -511,8 +545,9 @@ mod tests {
         assert_eq!(board.at(0.5, 0.4), None);
         assert_eq!(board.at(0.95, 0.9).unwrap().code, Code::Delete);
         let board = Board::new(Layer::Voice, Kind::Text, true);
-        assert_eq!((board.rows, board.at(0.5, 0.49)), (4, None));
-        assert_eq!(board.at(0.95, 0.51).unwrap().code, Code::Delete);
+        // 숫자 줄만큼 높아진 것은 마이크 버튼의 자리가 되고, 키가 있는 두 줄은 글자 판과 같은 자리에 있다.
+        assert_eq!((board.rows, board.at(0.5, 0.58)), (4, None));
+        assert_eq!(board.at(0.95, 0.6).unwrap().code, Code::Delete);
     }
 
     #[test]
@@ -542,7 +577,7 @@ mod tests {
                     }
                     // 글을 적는 것은 같은 글자다.
                     let bottom = |board: &Board| {
-                        let y = (board.rows - 1) as f32 / board.rows as f32;
+                        let y = board.top(board.rows - 1);
                         let keys = board.keys().iter().filter(|key| (key.rect.y - y).abs() < 1e-4);
                         keys.filter(|key| matches!(key.code, Code::Char(_))).copied().collect::<Vec<_>>()
                     };
@@ -556,7 +591,7 @@ mod tests {
                     let symbols = Board::new(Layer::Symbols, kind, numbers);
                     let symbols = if letters.layer == latin { symbols.with_dollar() } else { symbols };
                     let row = |board: &Board, at: usize| {
-                        let y = at as f32 / board.rows as f32;
+                        let y = board.top(at);
                         let keys = board.keys().iter().filter(|key| (key.rect.y - y).abs() < 1e-4);
                         keys.filter(|key| matches!(key.code, Code::Char(_))).copied().collect::<Vec<_>>()
                     };
@@ -576,6 +611,44 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_rows_are_where_samsung_has_them() {
+        // Galaxy S25에서 삼성 키보드의 줄마다 가운데가 화면 아래의 막대에서 떨어진 거리(dp). 숫자 줄부터 아래로.
+        const SAMSUNG: [f32; 5] = [236.5, 187.8, 135.7, 83.4, 31.2];
+        // 판의 아래에 두는 여백(dp).
+        const BELOW: f32 = 5.0;
+        let layers = [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More];
+        for layer in layers {
+            for numbers in [false, true] {
+                let (board, height) = (Board::new(layer, Kind::Text, numbers), Board::height(numbers));
+                let rows = &SAMSUNG[usize::from(!numbers)..];
+                assert_eq!(board.rows, rows.len());
+                for (row, &expected) in rows.iter().enumerate() {
+                    let middle = board.top(row) + board.heights[row] / 2.0;
+                    let from_below = (1.0 - middle) * height + BELOW;
+                    assert!((from_below - expected).abs() < 1.0, "{layer:?} {row}: {from_below} {expected}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_row_does_not_move_between_boards() {
+        for numbers in [false, true] {
+            let last = |layer| {
+                let board = Board::new(layer, Kind::Text, numbers);
+                (board.top(board.rows - 1), board.heights[board.rows - 1])
+            };
+            let letters = last(Layer::Letters(Language::Hangul));
+            for layer in [Layer::Symbols, Layer::More, Layer::Voice, Layer::Emoji] {
+                let (top, height) = last(layer);
+                assert!((top - letters.0).abs() < 1e-4 && (height - letters.1).abs() < 1e-4, "{layer:?} {numbers}");
+            }
+            let voice = Board::new(Layer::Voice, Kind::Text, numbers);
+            assert!((voice.top(2) - (1.0 - 2.0 * letters.1)).abs() < 1e-4);
         }
     }
 
