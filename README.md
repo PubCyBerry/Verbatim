@@ -474,7 +474,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 - 기본값은 S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 다른 모델의 정렬 모델로도 쓰이는 모델
 - 파일은 모두 [handy-computer](https://huggingface.co/handy-computer)가 공개한 GGUF 변환본
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
-- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행해 잰 값은 없음
+- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 1 GB를 1,000,000,000바이트로 센 값으로, 앱의 모델 목록과 같음. 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행해 잰 값은 없음
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
