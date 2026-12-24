@@ -413,6 +413,12 @@ fn long_text_is_measured_elsewhere_and_shown_at_once() {
     // 측정값이 길어 버튼 아래에 놓이므로 글도 한 줄만큼 내려간다.
     assert_eq!(rig.find("0번 문단"), Some((MARGIN, TOP + 16.0)));
     assert!(rig.screen.take_orders().is_empty());
+
+    // 글자의 크기가 바뀌면 앞서 받은 폭을 쓰지 않고 다시 맡긴다.
+    rig.stage.scale = 1.5;
+    rig.screen.resize(SHAPE, ms(rig.now));
+    rig.settle();
+    assert!(matches!(&rig.screen.take_orders()[..], [Order::Measure(texts)] if texts.len() == 200));
 }
 
 #[test]

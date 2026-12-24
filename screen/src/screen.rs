@@ -352,6 +352,8 @@ impl Screen {
         // 키보드가 열리고 닫히는 것은 움직임을 끝내지 않는다. 적는 칸이 있는 창은 올라오는 도중에 키보드가 열린다.
         let only_covered = Shape { insets: shape.insets, typing: shape.typing, ..self.shape } == shape;
         self.shape = shape;
+        // 글자의 크기나 글꼴도 바뀌었을 수 있다. 바뀌지 않았으면 배치한 글이 폭을 이미 갖고 있다.
+        self.measured.clear();
         self.change(if only_covered { Cause::Change } else { Cause::Still });
     }
 
