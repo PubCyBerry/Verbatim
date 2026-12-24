@@ -9,7 +9,7 @@ use super::{
     BEFORE, Edit, Field, Reading, Typing,
     pen::{Grip, Line, Pen, Written},
     spacing::Around,
-    swap::{Paper, Seen, reach_end},
+    swap::{Paper, Seen, reach_end, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::state::{Segment, SegmentState};
@@ -136,8 +136,13 @@ impl Input {
         if self.is_cut() {
             return;
         }
+        let again = self.underlined.is_some();
         let range = self.underlined.take().unwrap_or(self.cursor..self.cursor);
-        let put = self.replace(range, text);
+        let mut put = self.replace(range, text);
+        if again && self.app == App::Paragraphs {
+            // 밑줄 친 글을 다시 바꾸면 밑줄의 끝도 넣은 글의 길이만큼만 간다.
+            put.end = self.cursor;
+        }
         self.underlined = Some(put).filter(|put| underlined && !put.is_empty());
         self.tell();
     }
@@ -225,6 +230,14 @@ impl Paper for Input {
         panic!("the pen writes");
     }
 
+    fn underline(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
+        if !self.is_cut() {
+            self.underlined = Some(start as usize..end as usize);
+            self.tell();
+        }
+        Ok(())
+    }
+
     fn begin(&mut self) -> Result<(), Infallible> {
         Ok(())
     }
@@ -239,6 +252,10 @@ impl Line for Input {
 
     fn reach_end(&mut self, text: &str) -> Result<bool, Infallible> {
         reach_end(self, text)
+    }
+
+    fn underline_last_line(&mut self, text: &str) -> Result<bool, Infallible> {
+        underline_last_line(self, text)
     }
 
     fn now(&self) -> u64 {
@@ -1263,6 +1280,7 @@ fn a_spoken_list_is_not_cut_in_paragraphs() {
                 (0, SegmentState::Listening, "1. 보고서\n2. 장 보기"),
                 (0, SegmentState::Listening, "1. 보고서\n2. 장 보기\n3. 자료"),
                 (0, SegmentState::Listening, "1. 보고서\n2. 장 보기\n3. 자료 정리"),
+                (0, SegmentState::Listening, "1. 보고서\n2. 장 보기\n3. 자료 정돈"),
                 (0, SegmentState::Done, "1. 보고서\n2. 장 보기\n3. 자료 정리하기"),
                 (1, SegmentState::Listening, "메일"),
                 (1, SegmentState::Done, "메일 보내기"),
@@ -1280,9 +1298,10 @@ fn a_spoken_list_is_not_cut_in_paragraphs() {
             keyboard.wait(5000);
             keyboard.hand("요", Hand::Commit);
             let text = keyboard.input.text();
-            for said in ["보고서", "장 보기", "자료 정리하기", "메일 보내기"] {
-                assert_eq!(text.matches(said).count(), 1, "{app:?} {late}: {text:?}");
-            }
+            // 앞의 중간 결과가 남지 않는다.
+            let words = text.replace("\n\n", "\n").replace(['\n', '.'], " ");
+            let words: Vec<&str> = words.split_whitespace().collect();
+            assert_eq!(words.join(" "), "1 보고서 2 장 보기 3 자료 정리하기 메일 보내기요", "{app:?} {late}: {text:?}");
             assert!(text.ends_with("요") && keyboard.input.cursor == text.chars().count(), "{app:?} {late}: {text:?}");
         }
     }

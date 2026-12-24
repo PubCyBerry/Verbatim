@@ -101,6 +101,8 @@ pub trait Paper {
     fn select(&mut self, range: [i32; 2]) -> Result<(), Self::Error>;
     /// 고른 글을 `text`로 바꾼다.
     fn commit(&mut self, text: &str) -> Result<(), Self::Error>;
+    /// 밑줄을 `[처음, 끝]`으로 옮긴다. 글은 그대로다.
+    fn underline(&mut self, range: [i32; 2]) -> Result<(), Self::Error>;
     /// 여기부터 [`Self::end`]까지 한 일은 앱에 한 번에 보인다. 묶은 일을 끝날 때 몰아서 하는 앱이 있으므로 그 사이에는 읽지 않는다.
     fn begin(&mut self) -> Result<(), Self::Error>;
     fn end(&mut self) -> Result<(), Self::Error>;
@@ -393,6 +395,17 @@ pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> 
     if let Some(end) = seen.end_of(text) {
         paper.select([end; 2])?;
     }
+    Ok(true)
+}
+
+/// 방금 넣은 밑줄 친 글 `text`의 끝보다 커서가 앞에 있는 편집기에서는, 마지막 줄에만 밑줄을 두고 커서를 그 끝으로 옮긴다. 옮겼으면 `true`다.
+///
+/// 줄바꿈을 더 세는 편집기는 밑줄의 끝도 앞에 둔다. 그대로 두면 다음에 바꿀 때 끝 글자가 빠져 새 글의 뒤에 남는다.
+pub fn underline_last_line<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> {
+    let last = text.rsplit('\n').next().unwrap_or_default().encode_utf16().count() as i32;
+    let Some(end) = paper.seen()?.and_then(|seen| seen.end_of(text)).filter(|_| last > 0) else { return Ok(false) };
+    paper.underline([end - last, end])?;
+    paper.select([end; 2])?;
     Ok(true)
 }
 
