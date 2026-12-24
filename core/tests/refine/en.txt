@@ -204,3 +204,13 @@
 = The meeting is at noon, I mean, one.
 = She plays the piano, I mean, violin.
 = The train leaves at three, I mean, thirty.
+
+# "I mean" 뒤에 줄인 말로 새 절이 이어지면 쉼표를 남긴다. "um" 뒤의 말은 앞말에 이어지는 일이 많다
+< That was fun, I mean, I'd do it again.
+> That was fun, I'd do it again.
+< It works, I mean, we've tested it.
+> It works, we've tested it.
+< He told me, um, he'd call.
+> He told me he'd call.
+< Everything, um, you've said is true.
+> Everything you've said is true.

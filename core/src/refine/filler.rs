@@ -396,6 +396,7 @@ fn remove(doc: &mut Doc, at: usize, end: usize) {
     let last = &doc.tokens[end - 1];
     let (tail, comma) = (last.tail.clone(), last.paused);
     let ends = last.ends();
+    let means = last.is("mean");
     doc.cut(at..end, Kind::Filler);
     if starts {
         if let Some(next) = doc.tokens.get_mut(at).filter(|_| capital) {
@@ -405,7 +406,12 @@ fn remove(doc: &mut Doc, at: usize, end: usize) {
     }
     // 아직 빼지 않은 "like"는 건너뛴다.
     let next = doc.tokens[at.min(doc.tokens.len())..].iter().find(|t| !t.is("like"));
-    let opens = next.is_some_and(|next| next.among(&NEW_CLAUSE));
+    // "I mean"은 절 사이에 오므로 뒤의 "I'd", "we've"도 새 절을 연다. "he told me, um, he'd call"에서는 앞말에 이어진다.
+    let shortened = |next: &Token| {
+        let subjects = ["i", "we", "you", "he", "she", "they", "it", "that", "there"];
+        next.key.split_once('\'').is_some_and(|(subject, _)| subjects.contains(&subject))
+    };
+    let opens = next.is_some_and(|next| next.among(&NEW_CLAUSE) || means && shortened(next));
     // "Hey, um, quick update"의 쉼표는 부르는 말 때문에 있다.
     let calls = doc.tokens[at - 1].among(&[
         "hey", "hi", "hello", "well", "okay", "ok", "yes", "yeah", "no", "so", "first", "second", "third", "finally",
