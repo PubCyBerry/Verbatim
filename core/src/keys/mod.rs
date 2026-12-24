@@ -14,6 +14,7 @@ mod aim;
 mod cheonjiin;
 mod editor;
 pub mod emoji;
+mod first;
 mod gesture;
 mod hangul;
 mod layout;
@@ -331,7 +332,9 @@ impl Keys {
         self.touches.retain(|touch| touch.finger != finger);
         self.now = now;
         self.flush();
-        let before = self.sheet.glyph().or_else(|| self.sheet.before().chars().next_back());
+        let composed = self.sheet.composed();
+        let mut last = self.sheet.before().chars().chain(composed.chars()).rev();
+        let before = [last.next(), last.next()];
         let picked = self.memory.lock().memory().aim.pick(&self.board, (x, y), before, self.editor.suggest);
         let Some((key, sample)) = picked else { return &self.sheet.out };
         let state = match key.code {
