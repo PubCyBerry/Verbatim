@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// [`Settings::version`]의 지금 값.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.4;
 
@@ -146,6 +146,10 @@ impl Settings {
         // 알 수 없다.
         if self.version < 1 {
             self.diarize = Self::default().diarize;
+        }
+        // 숫자 줄도 같다. 글자 판과 기호 판의 줄 수를 맞추면서 기본값을 켜짐으로 바꿨다.
+        if self.version < 2 {
+            self.number_row = Self::default().number_row;
         }
         self.version = VERSION;
         self
@@ -342,6 +346,16 @@ mod tests {
         let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
         assert_eq!(read(r#"{"diarize":false,"clean":false}"#), Settings { clean: false, ..Settings::default() });
         let off = Settings { diarize: false, ..Settings::default() };
+        assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
+    }
+
+    #[test]
+    fn the_number_row_saved_by_an_older_app_is_turned_on_once() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
+        // 그 앱에서 끈 화자 구분은 그대로 둔다.
+        let kept = read(r#"{"version":1,"number_row":false,"diarize":false}"#);
+        assert_eq!(kept, Settings { diarize: false, ..Settings::default() });
+        let off = Settings { number_row: false, ..Settings::default() };
         assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
     }
 
