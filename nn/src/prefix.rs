@@ -95,6 +95,11 @@ fn is_prefix(path: &Path) -> bool {
     path.file_name().and_then(OsStr::to_str).is_some_and(|name| name.starts_with("prefix-") && name.ends_with(".bin"))
 }
 
+/// `tokens`를 읽은 상태의 파일이 있는지 여부. 쓸 수 있는 파일인지는 읽어 봐야 안다.
+pub(crate) fn exists(place: Place, tokens: &[u32]) -> bool {
+    path(place.dir, tokens).is_file()
+}
+
 /// `tokens`를 읽은 상태를 찾아 `load`에 넘긴다. 쓸 수 있는 파일이 없거나 `load`가 실패하면 false.
 pub(crate) fn read(place: Place, tokens: &[u32], pool: &mut Pool, load: impl FnOnce(&mut Saved) -> Option<()>) -> bool {
     let path = path(place.dir, tokens);

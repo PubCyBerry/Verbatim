@@ -51,6 +51,9 @@ pub struct Settings {
     pub keep: Keep,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
+    /// 음성 키보드에서 말이 끝나면 언어 모델이 저절로 다듬을지 여부. 다듬을 수 있는지는 [`State::tidies`](crate::state::State::tidies)로
+    /// 본다.
+    pub tidy: bool,
     /// 음성 키보드로 말한 글의 마지막 마침표를 넣지 않을지 여부. 0.8.0까지는 켜져 있어도 대화 앱에서만 뺐다.
     pub drop_stop: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
@@ -83,6 +86,7 @@ impl Default for Settings {
             min_silence_ms: 600,
             keep: Keep::default(),
             number_row: true,
+            tidy: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
@@ -109,6 +113,7 @@ pub enum Change {
     MinSilenceMs(u32),
     Keep(Keep),
     NumberRow(bool),
+    Tidy(bool),
     DropStop(bool),
     Writer(Model),
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
@@ -133,6 +138,7 @@ impl Settings {
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
             Change::NumberRow(v) => self.number_row = v,
+            Change::Tidy(v) => self.tidy = v,
             Change::DropStop(v) => self.drop_stop = v,
             Change::Writer(v) => self.writer = v,
             Change::Thinks(model, v) => {
@@ -219,6 +225,7 @@ impl Settings {
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
             number_row: d.number_row,
+            tidy: d.tidy,
             drop_stop: d.drop_stop,
             writer: d.writer,
             thinks: d.thinks,
@@ -335,6 +342,7 @@ mod tests {
             min_silence_ms: 900,
             keep: Keep::Week,
             number_row: true,
+            tidy: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),

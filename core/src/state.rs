@@ -434,6 +434,29 @@ pub struct State {
     pub candidates: Vec<String>,
 }
 
+/// 켜 두어도 말이 끝난 글을 저절로 다듬지 못하는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TidyNeed {
+    /// "글 다듬기"를 껐다.
+    Clean,
+    /// 이 일에 쓰는 언어 모델을 받지 않았다.
+    Download,
+    /// 다른 언어 모델을 골랐다.
+    Choose,
+}
+
+impl TidyNeed {
+    /// 설정의 줄에 적는 설명.
+    pub fn note(self) -> String {
+        let name = Model::tidier().name;
+        match self {
+            Self::Clean => "글 다듬기를 켜면 씁니다".to_owned(),
+            Self::Download => format!("{name}를 받으면 씁니다"),
+            Self::Choose => format!("{name}를 고르면 씁니다"),
+        }
+    }
+}
+
 impl State {
     pub fn new(settings: Settings) -> Self {
         Self {
@@ -479,6 +502,22 @@ impl State {
 
     pub fn model_mut(&mut self, model: Model) -> &mut ModelState {
         self.models.iter_mut().find(|m| m.model == model).expect("the list holds every model")
+    }
+
+    /// 음성 키보드에서 말이 끝난 글을 언어 모델이 저절로 다듬는지 여부.
+    pub fn tidies(&self) -> bool {
+        self.settings.tidy && self.tidy_need().is_none()
+    }
+
+    /// 켜 두어도 저절로 다듬지 못하는 까닭.
+    pub fn tidy_need(&self) -> Option<TidyNeed> {
+        let model = Model::tidier();
+        match () {
+            () if !self.settings.clean => Some(TidyNeed::Clean),
+            () if !self.model(model).file.installed => Some(TidyNeed::Download),
+            () if self.settings.writer != model => Some(TidyNeed::Choose),
+            () => None,
+        }
     }
 
     /// 고른 언어 모델. 기기에 없으면 `None`.
@@ -685,6 +724,27 @@ mod tests {
         assert_eq!(state.heard_names(), "한국어, English, 日本語");
         state.settings.model = catalog::ALL.into_iter().find(|model| !model.language_scores).unwrap();
         assert_eq!(state.heard_names(), "한국어, English");
+    }
+
+    #[test]
+    fn what_was_said_is_tidied_only_with_the_model_measured_for_it() {
+        let mut state = State::new(Settings::default());
+        assert!(state.settings.tidy && !state.tidies());
+        assert_eq!(state.tidy_need().unwrap().note(), "Gemma 4 E2B를 받으면 씁니다");
+        // 다른 언어 모델만 받았을 때도 받을 것을 알린다.
+        let other = Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap();
+        state.model_mut(other).file.installed = true;
+        state.settings.writer = other;
+        assert_eq!(state.tidy_need(), Some(TidyNeed::Download));
+        state.model_mut(Model::tidier()).file.installed = true;
+        assert_eq!(state.tidy_need().unwrap().note(), "Gemma 4 E2B를 고르면 씁니다");
+        state.settings.writer = Model::tidier();
+        assert!(state.tidies());
+        state.settings.clean = false;
+        assert!(!state.tidies());
+        assert_eq!(state.tidy_need(), Some(TidyNeed::Clean));
+        (state.settings.clean, state.settings.tidy) = (true, false);
+        assert!(!state.tidies() && state.tidy_need().is_none());
     }
 
     #[test]

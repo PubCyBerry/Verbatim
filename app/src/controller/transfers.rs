@@ -236,6 +236,8 @@ impl Controller {
                 if self.view.read(|s| s.writer_model().is_none()) {
                     self.change([Change::Writer(model)]);
                 }
+                // 지시문을 처음 읽는 데 오래 걸리므로 첫 받아쓰기 전에 읽어 둔다.
+                self.prepare_tidier();
             }
             Item::Model(model) => match self.view.read(|s| s.engine.clone()) {
                 Engine::Ready(ready) => {

@@ -10,6 +10,7 @@ use verbatim_core::{
     record::Keep,
     screenshot,
     settings::Change,
+    state::TidyNeed,
 };
 
 use crate::{
@@ -84,6 +85,7 @@ pub fn SettingsPage() -> impl IntoView {
                         on_change=|on| bridge::change(Change::NumberRow(on))
                     />
                     <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
+                    <TidyRow />
                     <SwitchRow
                         title="끝 마침표 빼기"
                         detail="말한 글의 마지막 마침표를 뺍니다"
@@ -151,6 +153,31 @@ pub fn SettingsPage() -> impl IntoView {
             action="지우기"
             on_confirm=|| bridge::send(Command::ForgetWords)
         />
+    }
+}
+
+/// 말이 끝나면 저절로 다듬기. 언어 모델이 없으면 받는 곳을 열고, 글 다듬기를 끄면 꺼진 모양으로 흐려진다.
+#[component]
+fn TidyRow() -> impl IntoView {
+    const TITLE: &str = "말이 끝나면 저절로 다듬기";
+    let (store, nav) = (store(), nav());
+    let need = store.watch(|s| s.tidy_need());
+    move || {
+        match need.get() {
+        None => view! {
+            <SwitchRow
+                title=TITLE
+                detail="언어 모델이 고쳐 말한 곳을 정리합니다"
+                checked=store.settings(|s| s.tidy)
+                on_change=|on| bridge::change(Change::Tidy(on))
+            />
+        }
+        .into_any(),
+        Some(need @ TidyNeed::Clean) => {
+            view! { <SwitchRow title=TITLE detail=need.note() checked=Memo::new(|_| false) disabled=true on_change=|_| () /> }.into_any()
+        }
+        Some(need) => view! { <Row title=TITLE detail=need.note() on_press=move || nav.open(Page::Models) /> }.into_any(),
+    }
     }
 }
 

@@ -126,6 +126,7 @@ pub fn SwitchRow(
     title: &'static str,
     #[prop(optional, into)] detail: Signal<String>,
     checked: Memo<bool>,
+    #[prop(optional)] disabled: bool,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoView {
     let detail = describe(detail);
@@ -134,6 +135,7 @@ pub fn SwitchRow(
             class="row"
             role="switch"
             aria-checked=move || checked.get().to_string()
+            disabled=disabled
             on:click=move |_| {
                 let on = !checked.get_untracked();
                 bridge::feel(if on { Haptic::On } else { Haptic::Off });

@@ -251,12 +251,25 @@ impl Chat {
         Ok(self.read_fixed(fixed, aborted))
     }
 
+    /// 이 앞부분을 읽어 두었거나 저장해 두었는지 여부. 아니면 [`answer`](Self::answer)가 처음부터 읽어야 해서 오래 걸린다.
+    pub fn is_prepared(&self, turns: &[Turn], thinking: bool) -> bool {
+        let mut fixed = Vec::new();
+        self.format.write(turns, true, thinking, &mut fixed);
+        self.fixed == fixed && self.fed.starts_with(&fixed)
+            || self.gguf.place().is_some_and(|place| prefix::exists(place, &fixed))
+    }
+
     /// 모델에 넣는 토큰. 모델이 말할 차례를 여는 것까지다.
     pub fn prompt(&self, turns: &[Turn], thinking: bool) -> Vec<u32> {
         let mut prompt = Vec::new();
         self.format.write(turns, true, thinking, &mut prompt);
         self.format.open(thinking, &mut prompt);
         prompt
+    }
+
+    /// `text`의 토큰 수.
+    pub fn count(&self, text: &str) -> usize {
+        self.format.encode(text).len()
     }
 
     /// 이 질문에서 실제로 생각할 수 있는 토큰의 수. 생각하지 않으면 `None`이고, 들어가지 않으면 오류는 [`TooLong`]이다.

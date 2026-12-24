@@ -22,11 +22,13 @@ pub struct Around {
     pub after: String,
     /// 커서가 목록의 항목 끝이나 그 바로 아래의 빈 줄에 있으면 그 항목의 번호.
     pub item: Option<usize>,
+    /// 입력란을 읽지 못해 마지막으로 넣은 글자만 아는지 여부.
+    pub unread: bool,
 }
 
 impl From<Option<char>> for Around {
     fn from(before: Option<char>) -> Self {
-        Self { before: before.map(String::from).unwrap_or_default(), ..Self::default() }
+        Self { before: before.map(String::from).unwrap_or_default(), unread: true, ..Self::default() }
     }
 }
 
@@ -45,7 +47,7 @@ impl Around {
         let line = before.strip_suffix('\n').unwrap_or(&before);
         let closed = !line.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-'));
         let item = if at_end && closed { list_end(line) } else { None };
-        let mut around = Self { before, after, item };
+        let mut around = Self { before, after, item, unread: false };
         around.trim();
         around
     }

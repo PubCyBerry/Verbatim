@@ -1,4 +1,4 @@
-//! 말로 시킨 대로 글을 고치는 언어 모델을 여닫고, 물은 것에 답한다.
+//! 말로 시킨 대로 글을 고치고 받아쓴 글을 저절로 다듬는 언어 모델을 여닫고, 물은 것에 답한다.
 //!
 //! 언어 모델은 전사 모델만큼 메모리를 쓰므로 쓸 때만 연다. 여닫기와 답하기는 스레드 하나가 순서대로 한다.
 
@@ -7,18 +7,22 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
+    thread,
     time::{Duration, Instant},
 };
 
 use verbatim_core::{
+    autotest::Script,
     catalog::{self, Model},
     inflate::sha256,
-    rewrite::{self, Ask},
+    polish,
+    rewrite::{self, Ask, Message},
     settings::Change,
-    writer::{Failure, Reply, Status, Step},
+    state::State,
+    writer::{Done, Failure, Reply, Status, Step},
 };
 use verbatim_engine::{
     asr::Unsaved,
@@ -50,6 +54,10 @@ pub(super) struct Desk {
     /// 답을 기다리는 물음. 새로 물으면 앞의 것은 멈춘다.
     asked: Mutex<Option<Asked>>,
     next: AtomicU64,
+    /// 넘겼지만 아직 시작하지 않은 일의 수.
+    waiting: AtomicUsize,
+    /// 저절로 다듬을 때 모델 대신 쓰는 답.
+    script: Mutex<Option<Script>>,
     /// 받은 파일을 작은 파일로 바꾸는 중인지 여부. 한 번에 하나만 한다.
     pub(super) converting: AtomicBool,
     /// 바꾸지 못한 모델.
@@ -58,21 +66,47 @@ pub(super) struct Desk {
 
 struct Asked {
     id: u64,
+    what: What,
     stop: Arc<AtomicBool>,
+}
+
+/// 언어 모델을 쓰는 일. 미리 읽어 두는 지시문이 서로 다르다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum What {
+    /// 사용자가 말로 시킨 대로 고치기. 저절로 다듬기보다 먼저 한다.
+    Fix,
+    /// 받아쓴 글을 저절로 다듬기.
+    Tidy,
+}
+
+pub(super) enum Query {
+    Fix(Box<Ask>),
+    Tidy {
+        said: String,
+        order: Message,
+    },
+    /// 자동 시험에서 모델 대신 정한 답을 정한 시간 뒤에 준다.
+    Scripted {
+        answer: String,
+        after: Duration,
+    },
 }
 
 pub(super) enum Job {
     /// 모델을 열고 지시문을 미리 읽는다.
-    Prepare,
+    Prepare(What),
     Ask {
         id: u64,
-        ask: Box<Ask>,
+        query: Query,
         since: Instant,
         stop: Arc<AtomicBool>,
         reply: OnReply,
     },
     /// 모델을 닫고 알린다.
     Close(Option<Sender<()>>),
+    /// 앞의 일이 끝났음을 알린다.
+    #[cfg(test)]
+    Barrier(Sender<()>),
 }
 
 /// 열려 있는 언어 모델.
@@ -82,6 +116,13 @@ struct Open {
     used: Instant,
 }
 
+impl Open {
+    /// 다듬는 지시문을 읽어 두지도 저장해 두지도 않았는지 여부.
+    fn is_unread(&self) -> bool {
+        !self.writer.is_prepared(&polish::opening(), false)
+    }
+}
+
 impl Desk {
     pub(super) fn new() -> (Self, Receiver<Job>) {
         let (jobs, queue) = mpsc::channel();
@@ -89,6 +130,8 @@ impl Desk {
             jobs,
             asked: Mutex::default(),
             next: AtomicU64::new(1),
+            waiting: AtomicUsize::default(),
+            script: Mutex::default(),
             converting: AtomicBool::new(false),
             given_up: Mutex::default(),
         };
@@ -96,13 +139,25 @@ impl Desk {
     }
 
     fn send(&self, job: Job) {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
         self.jobs.send(job).expect("the writer thread never ends");
     }
 
+    /// 앞서 물은 것을 멈추고 새로 맡긴다. `asked`의 lock을 잡은 채로 넘겨야 동시에 물어도 번호의 순서대로 답한다.
+    fn ask(&self, asked: &mut Option<Asked>, what: What, query: Query, reply: OnReply) -> u64 {
+        let stop = Arc::new(AtomicBool::new(false));
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Some(before) = asked.replace(Asked { id, what, stop: stop.clone() }) {
+            before.stop.store(true, Ordering::Relaxed);
+        }
+        self.send(Job::Ask { id, query, since: Instant::now(), stop, reply });
+        id
+    }
+
     /// `which`에 맞는 물음을 멈춘다.
-    fn stop(&self, which: impl FnOnce(u64) -> bool) {
+    fn stop(&self, which: impl FnOnce(&Asked) -> bool) {
         if let Some(asked) = &*self.asked.lock().unwrap()
-            && which(asked.id)
+            && which(asked)
         {
             asked.stop.store(true, Ordering::Relaxed);
         }
@@ -120,33 +175,88 @@ impl Desk {
 impl Controller {
     /// 곧 물을 것이므로 고른 언어 모델을 열고 지시문을 미리 읽는다. 이미 했거나 모델이 기기에 없으면 아무 일도 하지 않는다.
     pub fn prepare_writer(&self) {
-        self.writer.send(Job::Prepare);
+        self.writer.send(Job::Prepare(What::Fix));
+    }
+
+    /// 곧 받아쓴 글을 다듬을 것이므로 언어 모델을 열고 저장해 둔 지시문을 올린다. 저절로 다듬을 수 없으면 아무 일도 하지 않는다.
+    ///
+    /// 지시문을 처음 읽는 일은 오래 걸리고 전사와 CPU를 다투므로, 저장해 둔 것이 없으면 받아쓰기가 끝난 뒤에 읽는다.
+    pub fn prepare_tidier(&self) {
+        if self.writer.script.lock().unwrap().is_none() {
+            self.writer.send(Job::Prepare(What::Tidy));
+        }
+    }
+
+    /// 이 앱과 모델로 다듬는 지시문을 읽은 적이 없으면, 받아쓰지 않는 동안 한 번 읽어 저장한다. 하지 않으면 처음 하는 말을 다듬지
+    /// 못한다.
+    pub fn save_instruction(&self) {
+        if self.view.read(State::tidies) && !self.prefs.has_read_instruction(Model::tidier()) {
+            self.prepare_tidier();
+        }
+    }
+
+    /// 받아쓴 글을 저절로 다듬을 수 있는지 여부.
+    pub fn can_tidy(&self) -> bool {
+        self.writer.script.lock().unwrap().is_some() || self.view.read(State::tidies)
+    }
+
+    /// 저절로 다듬을 때 모델 대신 쓸 답을 정한다. `None`이면 다시 모델에 묻는다.
+    pub fn script_tidier(&self, script: Option<Script>) {
+        *self.writer.script.lock().unwrap() = script;
+    }
+
+    /// 받아쓴 글 `said`를 다듬게 하고 물음의 번호를 돌려준다. 앞서 다듬던 글은 멈춘다. `code`는 전사한 언어의 코드다.
+    ///
+    /// 다듬을 수 없거나 사용자가 시킨 일을 하고 있으면 `None`이고 `reply`를 부르지 않는다. `reply`는 언어 모델의 스레드에서 한 번
+    /// 부르고, 답을 끝까지 받지 못했으면 `None`을 넘긴다. 받은 답은 [`polish::check`]로 확인한 뒤에 쓴다.
+    pub fn ask_tidier(
+        &self,
+        said: &str,
+        code: Option<&str>,
+        reply: impl FnOnce(Option<String>) + Send + 'static,
+    ) -> Option<u64> {
+        let order = polish::order(said, code)?;
+        let script = self.writer.script.lock().unwrap().clone();
+        let query = match script {
+            Some(script) => Query::Scripted { answer: script.answer(said), after: script.after },
+            None if self.can_tidy() => Query::Tidy { said: said.to_owned(), order },
+            None => return None,
+        };
+        let mut asked = self.writer.asked.lock().unwrap();
+        if asked.as_ref().is_some_and(|asked| asked.what == What::Fix && !asked.stop.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let mut reply = Some(reply);
+        let on_reply = move |answer| {
+            let text = match answer {
+                Reply::Step(_) => return,
+                Reply::Done(done) => (!done.cut).then_some(done.text),
+                Reply::Failed(_) => None,
+            };
+            if let Some(reply) = reply.take() {
+                reply(text);
+            }
+        };
+        Some(self.writer.ask(&mut asked, What::Tidy, query, Box::new(on_reply)))
     }
 
     /// 고른 언어 모델에 묻고 물음의 번호를 돌려준다. 앞서 물은 것이 끝나지 않았으면 멈춘다.
     ///
     /// `reply`는 언제나 언어 모델의 스레드에서 부른다.
     pub fn ask_writer(&self, ask: &Ask, reply: impl FnMut(Reply) + Send + 'static) -> u64 {
-        let stop = Arc::new(AtomicBool::new(false));
         let mut asked = self.writer.asked.lock().unwrap();
-        let id = self.writer.next.fetch_add(1, Ordering::Relaxed);
-        if let Some(before) = asked.replace(Asked { id, stop: stop.clone() }) {
-            before.stop.store(true, Ordering::Relaxed);
-        }
-        // lock을 잡은 채로 넘겨야 동시에 물어도 번호의 순서대로 답한다.
-        let ask = Box::new(ask.clone());
-        self.writer.send(Job::Ask { id, ask, since: Instant::now(), stop, reply: Box::new(reply) });
-        id
+        self.writer.ask(&mut asked, What::Fix, Query::Fix(Box::new(ask.clone())), Box::new(reply))
     }
 
     /// 이 번호의 물음을 멈춘다. 이미 끝났거나 새로 물었으면 아무 일도 하지 않는다.
     pub fn stop_writer(&self, id: u64) {
-        self.writer.stop(|asked| asked == id);
+        self.writer.stop(|asked| asked.id == id);
     }
 
-    /// 받아쓰기가 CPU를 쓸 수 있도록 답하던 것을 멈춘다. 모델은 열어 둔다.
+    /// 받아쓰기가 CPU를 쓸 수 있도록 시킨 일을 멈춘다. 모델은 열어 둔다. 저절로 다듬기는 이어 말하는 동안에도 하므로 그것을 맡긴 쪽이
+    /// 멈춘다.
     pub(super) fn yield_writer(&self) {
-        self.writer.stop(|_| true);
+        self.writer.stop(|asked| asked.what == What::Fix);
     }
 
     /// 답하던 것을 멈추고 모델을 닫는다. 기다리지 않는다.
@@ -168,6 +278,8 @@ impl Controller {
         self.close_writer();
         self.files.delete(model);
         self.close_writer();
+        // 그 사이에 열린 모델이 지시문을 읽었다고 적었을 수 있으므로 닫은 뒤에 지운다.
+        self.prefs.forget_instruction();
     }
 
     /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
@@ -184,6 +296,8 @@ impl Controller {
 
     pub(super) fn run_writer(&'static self, queue: Receiver<Job>) {
         let mut open: Option<Open> = None;
+        // 다듬는 지시문을 아직 읽지 못했는지 여부.
+        let mut unread = false;
         loop {
             let next = if open.is_some() {
                 queue.recv_timeout(CHECK_EVERY)
@@ -191,8 +305,14 @@ impl Controller {
                 queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             let job = match next {
-                Ok(job) => job,
+                Ok(job) => {
+                    self.writer.waiting.fetch_sub(1, Ordering::Relaxed);
+                    job
+                }
                 Err(RecvTimeoutError::Timeout) => {
+                    if unread && let Some(open) = &mut open {
+                        unread = !self.read_tidier(open);
+                    }
                     let idle = open.as_ref().is_some_and(|open| open.used.elapsed() >= CLOSE_AFTER);
                     let short = platform::available_memory() < SPARE_MEMORY;
                     if idle || short {
@@ -204,9 +324,11 @@ impl Controller {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             match job {
-                Job::Prepare => self.prepare(&mut open),
-                Job::Ask { id, ask, since, stop, mut reply } => {
-                    let last = self.reply_to(&mut open, &ask, since, &stop, &mut reply);
+                Job::Prepare(What::Fix) => self.prepare(&mut open),
+                Job::Prepare(What::Tidy) => unread = self.open_tidier(&mut open),
+                Job::Ask { id, query, since, stop, mut reply } => {
+                    let last = self.reply_to(&mut open, &query, since, &stop, &mut reply);
+                    unread |= matches!(query, Query::Tidy { .. }) && open.as_ref().is_some_and(Open::is_unread);
                     if let Some(open) = &mut open {
                         open.used = Instant::now();
                     }
@@ -214,6 +336,8 @@ impl Controller {
                     self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
                     reply(last);
                 }
+                #[cfg(test)]
+                Job::Barrier(done) => done.send(()).unwrap(),
                 Job::Close(done) => {
                     self.close(&mut open);
                     if let Some(done) = done {
@@ -232,6 +356,54 @@ impl Controller {
         if open.take().is_some() {
             self.show_writer(Status::Closed);
         }
+    }
+
+    /// 저절로 다듬는 데 쓸 모델을 열고 저장해 둔 지시문을 올린다. 저장해 둔 것이 없어 읽어야 하면 true.
+    fn open_tidier(&'static self, open: &mut Option<Open>) -> bool {
+        if !self.view.read(State::tidies) {
+            return false;
+        }
+        self.show_writer(Status::Opening);
+        let unread = match self.open_writer(open) {
+            Ok(open) if open.is_unread() => true,
+            Ok(open) => !self.read_tidier(open),
+            Err(e) => {
+                error!("Verbatim", "could not open the writer: {e:?}");
+                false
+            }
+        };
+        self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
+        unread
+    }
+
+    /// 받아쓰거나 다른 일이 기다리지 않는 동안 다듬는 지시문을 읽어 저장한다. 다 읽었거나 읽을 수 없으면 true.
+    fn read_tidier(&self, open: &mut Open) -> bool {
+        let aborted = || self.writer.waiting.load(Ordering::Relaxed) > 0 || self.busy();
+        let started = Instant::now();
+        // 저장해 둔 것을 올리는 일은 금방 끝나므로 받아쓰는 동안에도 한다.
+        if open.is_unread() && aborted() {
+            return false;
+        }
+        let first = open.is_unread();
+        if first {
+            info!("Verbatim", "reading the instruction for tidying");
+        }
+        let read = match open.writer.prepare(&polish::opening(), false, &aborted) {
+            Ok(read) => read,
+            Err(e) => {
+                // 같은 오류가 날 것이므로 모델을 다시 열 때까지 하지 않는다.
+                error!("Verbatim", "could not read the instruction for tidying: {e}");
+                return true;
+            }
+        };
+        open.used = Instant::now();
+        let took = started.elapsed().as_millis();
+        info!("Verbatim", "writer prepared for tidying in {took}ms: first={first} finished={read}");
+        if read {
+            self.prefs.note_instruction(open.model);
+            self.view.update(|s| self.refresh_models(s));
+        }
+        read
     }
 
     fn prepare(&'static self, open: &mut Option<Open>) {
@@ -260,7 +432,7 @@ impl Controller {
     fn reply_to(
         &'static self,
         open: &mut Option<Open>,
-        ask: &Ask,
+        query: &Query,
         since: Instant,
         stop: &AtomicBool,
         reply: &mut OnReply,
@@ -268,6 +440,9 @@ impl Controller {
         let stopped = || stop.load(Ordering::Relaxed);
         if stopped() {
             return Reply::Failed(Failure::Stopped);
+        }
+        if let Query::Scripted { answer, after } = query {
+            return play_script(answer, *after, since, &stopped);
         }
         let chosen = self.view.settings().writer;
         if open.as_ref().is_none_or(|open| open.model != chosen) && self.files.installed(chosen) {
@@ -281,14 +456,25 @@ impl Controller {
                 return Reply::Failed(failure);
             }
         };
+        if matches!(query, Query::Tidy { .. }) && open.is_unread() {
+            // 지시문을 처음부터 읽으면 글을 확정할 때까지 답할 수 없다.
+            return Reply::Failed(Failure::Stopped);
+        }
         self.show_writer(Status::Busy);
-        match open.writer.answer(ask, &stopped, &mut |step| reply(Reply::Step(step))) {
+        let waited_ms = since.elapsed().as_millis();
+        let answer = match query {
+            Query::Tidy { said, order } => open.writer.tidy(&polish::opening(), order, said, &stopped),
+            Query::Fix(ask) => open.writer.answer(ask, &stopped, &mut |step| reply(Reply::Step(step))),
+            Query::Scripted { .. } => unreachable!("it was answered without the model"),
+        };
+        match answer {
             Ok(Some(mut done)) => {
                 let answered_ms = done.total_ms;
                 done.total_ms = since.elapsed().as_millis() as u64;
                 info!(
                     "Verbatim",
-                    "writer answered: model={} thinking={}ms answered={answered_ms}ms total={}ms cut={} rss={}MB",
+                    "writer answered: model={} thinking={}ms waited={waited_ms}ms answered={answered_ms}ms total={}ms \
+                     cut={} rss={}MB",
                     open.model.id,
                     done.thinking_ms,
                     done.total_ms,
@@ -331,6 +517,7 @@ impl Controller {
                 OpenError::Unfit(Unfit::Outdated) => Failure::Outdated,
                 OpenError::Unfit(Unfit::Damaged) => {
                     self.files.delete(model);
+                    self.prefs.forget_instruction();
                     self.view.update(|s| self.refresh_models(s));
                     Failure::Damaged
                 }
@@ -413,6 +600,19 @@ impl Controller {
     }
 }
 
+/// 모델 대신 정한 답을 물은 때부터 `after` 뒤에 준다.
+fn play_script(answer: &str, after: Duration, since: Instant, stopped: &dyn Fn() -> bool) -> Reply {
+    const STEP: Duration = Duration::from_millis(5);
+    while let Some(left) = after.checked_sub(since.elapsed()) {
+        if stopped() {
+            return Reply::Failed(Failure::Stopped);
+        }
+        thread::sleep(left.min(STEP));
+    }
+    let total_ms = since.elapsed().as_millis() as u64;
+    Reply::Done(Done { text: answer.to_owned(), again: false, cut: false, thinking_ms: 0, total_ms })
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -481,6 +681,140 @@ mod tests {
         assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
     }
 
+    /// "음"을 빼고 `ms` 뒤에 답하게 한다.
+    fn scripted(controller: &Controller, ms: i32) {
+        controller.script_tidier(Some(Script::new("음 =>", ms)));
+    }
+
+    fn tidy(controller: &'static Controller, said: &str) -> (Option<u64>, Receiver<Option<String>>) {
+        let (sender, answers) = mpsc::channel();
+        let id = controller.ask_tidier(said, Some("ko"), move |answer| {
+            let _ = sender.send(answer);
+        });
+        (id, answers)
+    }
+
+    #[test]
+    fn a_text_is_tidied_once_and_only_the_last_one() {
+        let (controller, _temp) = start(&[]);
+        // 모델이 없으면 묻지 않는다.
+        assert!(!controller.can_tidy());
+        controller.prepare_tidier();
+        let (id, answers) = tidy(controller, "음 네 시에 봐요.");
+        assert_eq!((id, answers.iter().count()), (None, 0));
+
+        scripted(controller, 100);
+        assert!(controller.can_tidy());
+        let (_, answers) = tidy(controller, "음 네 시에 봐요.");
+        assert_eq!(answers.iter().collect::<Vec<_>>(), [Some("네 시에 봐요.".to_owned())]);
+        // 새로 맡기면 앞의 것은 답하지 않고 끝난다.
+        let (_, before) = tidy(controller, "음 네 시에 봐요.");
+        let (id, answers) = tidy(controller, "음 네 시에 봐요. 음 본관에서요.");
+        assert_eq!(before.iter().collect::<Vec<_>>(), [None]);
+        assert_eq!(answers.iter().collect::<Vec<_>>(), [Some("네 시에 봐요. 본관에서요.".to_owned())]);
+        // 끝난 물음의 번호로 멈춰도 다음 물음은 그대로다.
+        let (_, answers) = tidy(controller, "고칠 것이 없어요.");
+        controller.stop_writer(id.unwrap());
+        assert_eq!(answers.iter().collect::<Vec<_>>(), [Some("고칠 것이 없어요.".to_owned())]);
+        // 다른 언어는 묻지 않는다.
+        assert_eq!(controller.ask_tidier("Guten Morgen.", Some("de"), |_| panic!("it was not asked")), None);
+    }
+
+    #[test]
+    fn what_the_user_asked_comes_before_tidying() {
+        let (controller, _temp) = start(&[]);
+        scripted(controller, 10_000);
+        let started = Instant::now();
+        let (_, answers) = tidy(controller, "음 네 시에 봐요.");
+        // 듣기 시작해도 다듬던 것은 이어 간다.
+        controller.yield_writer();
+        assert!(answers.recv_timeout(Duration::from_millis(100)).is_err());
+        let mut asked = controller.writer.asked.lock().unwrap();
+        // 답이 늦는 지시. 모델이 없으므로 정한 답을 쓴다.
+        let slow = Query::Scripted { answer: String::new(), after: Duration::from_secs(10) };
+        let fix = controller.writer.ask(&mut asked, What::Fix, slow, Box::new(|_| {}));
+        drop(asked);
+        assert_eq!(answers.iter().collect::<Vec<_>>(), [None]);
+        assert_eq!(tidy(controller, "음 네 시에 봐요.").0, None);
+        // 시킨 일을 멈췄으면 끝나기를 기다리지 않고 맡길 수 있다.
+        scripted(controller, 0);
+        controller.stop_writer(fix);
+        let (id, answers) = tidy(controller, "음 네 시에 봐요.");
+        assert!(id.is_some());
+        assert_eq!(answers.iter().collect::<Vec<_>>(), [Some("네 시에 봐요.".to_owned())]);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    /// 두 지시문을 번갈아 읽는 데 걸리는 시간과 다듬는 시간을 적는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn both_instructions_stay_ready() {
+        let model = Model::tidier();
+        let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
+        controller.change([Change::Writer(model)]);
+        assert!(controller.can_tidy());
+        let ready = |prepare: &dyn Fn()| {
+            let started = Instant::now();
+            prepare();
+            // 준비하는 일이 끝난 뒤에 답한다.
+            let (done, closed) = mpsc::channel();
+            controller.writer.send(Job::Barrier(done));
+            closed.recv().unwrap();
+            started.elapsed()
+        };
+        // 처음에는 여는 데서 끝내고 묻는 것도 거절한다. 한가해지면 읽는다.
+        ready(&|| controller.prepare_tidier());
+        let (_, answers) = tidy(controller, "내일 회의는 세 시. 아니 네 시에 본관에서 해요.");
+        assert_eq!(answers.recv().unwrap(), None);
+        // 읽는 도중에 다른 일이 오면 그만두고, 다음에 이어서 읽는다.
+        let is_read = || {
+            controller
+                .files
+                .packed_dir(model)
+                .read_dir()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|file| file.file_name().to_string_lossy().starts_with("prefix-"))
+        };
+        thread::sleep(CHECK_EVERY + Duration::from_secs(1));
+        println!("a job waited for {:?}", ready(&|| {}));
+        assert!(!is_read());
+        let started = Instant::now();
+        while !is_read() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the instruction was not read");
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("the instruction was read in {:?}", started.elapsed());
+        for round in 0..4 {
+            let tidying = ready(&|| controller.prepare_tidier());
+            let (_, answers) = tidy(controller, "내일 회의는 세 시. 아니 네 시에 본관에서 해요.");
+            let answer = answers.recv().unwrap().unwrap();
+            assert_eq!(polish::settle("내일 회의는 세 시. 아니 네 시에 본관에서 해요.", &answer), answer);
+            let fixing = ready(&|| controller.prepare_writer());
+            println!("round {round}: tidying {tidying:?}, fixing {fixing:?}, {answer}");
+        }
+
+        // 받은 파일로 열어 저장한 지시문을 바꾼 파일로 열어도 그대로 쓴다. 다시 읽었으면 파일도 새로 쓰인다.
+        let saved = || {
+            let files = controller.files.packed_dir(model).read_dir().unwrap().flatten().map(|file| file.path());
+            let mut files: Vec<_> = files.map(|path| (fs::read(&path).unwrap(), path)).collect();
+            files.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            files
+        };
+        let before = saved();
+        assert!(controller.view.wait_within(Duration::from_secs(180), |_| controller.files.bundled(model)));
+        while controller.writer.converting.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        controller.close_writer();
+        let reopened = ready(&|| controller.prepare_tidier());
+        let (_, answers) = tidy(controller, "내일 회의는 세 시. 아니 네 시에 본관에서 해요.");
+        assert!(answers.recv().unwrap().is_some());
+        println!("reopened from the small file in {reopened:?}");
+        assert!(!controller.files.received(model).exists() && saved() == before);
+    }
+
     /// 바꿀 공간이 있는지 볼 때 쓰는 크기가 실제로 만드는 파일의 크기와 같다.
     #[test]
     #[ignore = "needs model files"]
@@ -531,6 +865,7 @@ mod tests {
         assert_eq!(again.text, done.text);
 
         // 깨진 파일은 지우고 알린다.
+        controller.prefs.note_instruction(model);
         controller.close_writer();
         let bundle = controller.files.bundle(model);
         let mut file = fs::File::options().write(true).open(&bundle).unwrap();
@@ -540,6 +875,8 @@ mod tests {
         let (_, replies) = ask(controller, &order(false));
         assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::Damaged)));
         assert!(!controller.files.installed(model) && !bundle.exists());
+        // 저장한 지시문도 지워졌으므로 다시 받으면 다시 읽어야 한다.
+        assert!(!controller.prefs.has_read_instruction(model));
         fs::hard_link(original("lfm3/LFM3-1.7B-QAD-Q4_0.gguf"), controller.files.received(model)).unwrap();
         controller.view.update(|s| controller.refresh_models(s));
 

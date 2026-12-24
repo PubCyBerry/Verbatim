@@ -38,6 +38,15 @@ impl Said {
         }
     }
 
+    /// 마지막에 넣은 `last`의 앞에 `text`가 남아 있는 것을 알았다. 지울 때 함께 지운다.
+    pub fn insert(&mut self, text: &str, last: &str) {
+        for said in [&mut self.text, &mut self.plain] {
+            // 다듬기 전의 글은 `last`로 끝나지 않을 수 있다.
+            let at = said.strip_suffix(last).map_or(said.len(), str::len);
+            said.insert_str(at, text);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.plain.clear();

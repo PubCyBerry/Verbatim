@@ -1163,3 +1163,68 @@ fn every_notice_fits_the_strip() {
         assert!(size == 12.0 || text.contains("저장"), "{text}: {size}");
     }
 }
+
+#[test]
+fn a_tidied_text_is_reverted_before_it_is_removed() {
+    let undo = |scene: &Scene, now| scene.nodes(now).into_iter().find(|node| node.target == Target::Undo);
+    for copied in [false, true] {
+        let mut scene = open(TEXT, true);
+        scene.set_copied(copied);
+        scene.set_undo(true, 0);
+        let place = rect(&scene, Target::Undo, 0);
+        scene.set_tidied(true, 0);
+        // 이름만 바뀐다. 말하는 언어의 버튼은 그대로 있다.
+        let node = undo(&scene, 1000).expect("it can be reverted");
+        assert_eq!((node.rect, node.label.as_str()), (place, "다듬기 전의 글로 되돌리기"));
+        assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Speech));
+        // 거듭 눌러도 한 번만 되돌리고, 말한 글을 지우거나 붙여넣지 않는다.
+        let (orders, last) =
+            tap_on(&mut scene, Target::Undo, 5, |scene: &mut Scene, now: u64| scene.set_tidied(false, now));
+        assert_eq!(orders.iter().filter(|order| **order == Order::Untidy).count(), 1, "{orders:?}");
+        assert!(!orders.iter().any(|order| matches!(order, Order::Undo | Order::Unfix | Order::Type(_))), "{orders:?}");
+        // 그만 누르고 1초가 지나면 지우기가 나온다.
+        scene.tick(last + 900);
+        assert_eq!(undo(&scene, last + 900), None);
+        assert!(!scene.nodes(last + 900).iter().any(|node| node.target == Target::Paste));
+        assert!(scene.wake().is_some());
+        scene.tick(last + 1100);
+        let node = undo(&scene, last + 1100).expect("the speech can be removed");
+        assert_eq!((node.rect, node.label.as_str()), (place, "받아쓴 글 지우기"));
+        assert!(has(&press(&mut scene, Target::Undo, last + 1200, 30), &Order::Undo));
+    }
+}
+
+#[test]
+fn a_fix_by_order_is_reverted_before_the_tidying() {
+    let mut scene = open(TEXT, true);
+    scene.set_undo(true, 0);
+    scene.set_tidied(true, 0);
+    scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+    assert!(has(&press(&mut scene, Target::Undo, 1000, 30), &Order::Unfix));
+    scene.set_fixed(None, 1000);
+    assert!(has(&press(&mut scene, Target::Undo, 3000, 30), &Order::Untidy));
+    // 다시 받아쓰거나 다른 칸을 열면 되돌릴 수 없다.
+    scene.set_face(LISTENING, 4000);
+    scene.set_face(Face::Ready, 5000);
+    assert!(!scene.nodes(7000).iter().any(|node| node.target == Target::Undo));
+    scene.set_tidied(true, 7000);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
+    assert!(!scene.nodes(8000).iter().any(|node| node.target == Target::Undo));
+}
+
+#[test]
+fn a_tidied_text_that_goes_away_leaves_room_before_paste() {
+    // 커서를 옮겨 되돌릴 것과 지울 것이 함께 없어졌다.
+    let mut scene = open(TEXT, true);
+    scene.set_copied(true);
+    scene.set_undo(true, 0);
+    scene.set_tidied(true, 0);
+    let (x, y) = rect(&scene, Target::Undo, 1000).center();
+    scene.set_tidied(false, 1000);
+    scene.set_undo(false, 1000);
+    scene.down(0, x, y, 1050);
+    scene.up(0, x, y, 1090);
+    assert!(!has(&scene.take_orders(), &Order::Type(Action::Paste)));
+    scene.tick(2100);
+    assert!(has(&press(&mut scene, Target::Paste, 2200, 30), &Order::Type(Action::Paste)));
+}

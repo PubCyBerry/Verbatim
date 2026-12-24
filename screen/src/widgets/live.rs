@@ -86,6 +86,7 @@ pub struct Living {
 #[derive(Clone)]
 struct Switch {
     on: bool,
+    alpha: f32,
     place: Track,
     tint: Track,
     grip: Cell<Track>,
@@ -144,11 +145,15 @@ impl Live for Switch {
         let dp = |dp: f32| dp * self.density;
         let (part, tint, colors) = (self.place.at(now).at, self.tint.at(now).at, &self.colors);
         let (width, height) = (dp(SWITCH.0), dp(SWITCH.1));
-        painter.fill(Rect::new(0.0, 0.0, width, height), height / 2.0, colors.fill.mix(colors.ink, tint));
+        painter.fill(
+            Rect::new(0.0, 0.0, width, height),
+            height / 2.0,
+            colors.fill.mix(colors.ink, tint).fade(self.alpha),
+        );
         let center = (dp(SWITCH.1 / 2.0 + SWITCH_TRAVEL * part), height / 2.0);
-        let shadow = Shadow { drop: 1.0, blur: 3.0, color: Color(0x3d00_0000), edge: Color(0) };
+        let shadow = Shadow { drop: 1.0, blur: 3.0, color: Color(0x3d00_0000).fade(self.alpha), edge: Color(0) };
         let size = dp(SWITCH_KNOB) * self.grip.get().at(now).at;
-        knob(painter, center, size, WHITE.mix(colors.on_ink, tint), shadow);
+        knob(painter, center, size, WHITE.mix(colors.on_ink, tint).fade(self.alpha), shadow);
     }
 }
 
@@ -287,6 +292,7 @@ impl Living {
         &mut self,
         number: u64,
         on: bool,
+        alpha: f32,
         marks: Vec<Mark>,
         at: (f32, f32),
         room: &Room,
@@ -296,15 +302,16 @@ impl Living {
         let switch = self.switches.entry(number).or_insert_with(|| {
             let (place, tint) = (Track::rest(to), Track::rest(to));
             let (grip, version) = (Cell::new(Track::rest(1.0)), Cell::new(fresh()));
-            Rc::new(Switch { on, place, tint, grip, still, colors, density, version })
+            Rc::new(Switch { on, alpha, place, tint, grip, still, colors, density, version })
         });
-        if (switch.on, switch.still, switch.colors, switch.density) != (on, still, colors, density) {
+        if (switch.on, switch.alpha, switch.still, switch.colors, switch.density) != (on, alpha, still, colors, density)
+        {
             let next = Rc::make_mut(switch);
             if next.on != on {
                 send(&mut next.place, to, Way::Spring(SNAP), still, room.now);
                 send(&mut next.tint, to, Way::Ease(FADE_IN), still, room.now);
             }
-            (next.on, next.still, next.colors, next.density) = (on, still, colors, density);
+            (next.on, next.alpha, next.still, next.colors, next.density) = (on, alpha, still, colors, density);
             next.version = Cell::new(fresh());
         }
         let rect = Rect::new(at.0, at.1, room.dp(SWITCH.0), room.dp(SWITCH.1));

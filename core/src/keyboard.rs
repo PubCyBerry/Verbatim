@@ -4,10 +4,13 @@ pub mod asking;
 pub mod card;
 pub mod completion;
 mod draw;
+#[cfg(test)]
+mod field_tests;
 pub mod fixing;
 pub mod leaving;
 pub mod moving;
 pub mod paint;
+pub mod pen;
 mod said;
 pub mod scene;
 #[cfg(test)]
@@ -26,7 +29,11 @@ use self::{
     swap::{Place, Swap},
 };
 use crate::state::{Engine, Segment, SegmentState, State};
-use crate::{polish::hangs, refine, rewrite::check::sentences};
+use crate::{
+    polish::{self, hangs},
+    refine,
+    rewrite::check::sentences,
+};
 
 /// 시스템에서 음성 키보드를 쓸 수 있는지 여부.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,12 +272,11 @@ pub enum Edit {
 ///
 /// 확정된 글은 넣고 나면 고치지 않는다. 아직 바뀔 수 있는 글은 입력란이 밑줄을 그어 보여 주고, 다음 글이 오면 바꾼다.
 /// 말한 글이 확정되기 전에 손으로 친 글은 말한 글의 뒤에서 함께 기다린다.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Typing {
     /// 커서의 앞뒤에 있는 글.
     around: Around,
-    /// 말해서 넣은 글의 바로 앞에 있는 글자. 글의 맨 앞이면 `None`.
-    origin: Option<char>,
+    origin: Origin,
     /// 글의 끝에 마침표를 적지 않을지 여부.
     phrase: bool,
     /// 글 다듬기가 목록으로 나눌 수 있는 입력란인지 여부.
@@ -297,7 +303,7 @@ pub struct Typing {
 /// 화면을 돌리는 동안 앱이 옛 화면에 있던 글을 새 화면으로 옮긴다. 그 뒤에 옛 화면에 넣은 결과의 수보다 넉넉해야 한다.
 const EARLIER: usize = 8;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Waiting {
     /// 구간의 번호. 손으로 친 글이면 `None`.
     id: Option<i32>,
@@ -358,11 +364,39 @@ fn is_mark(text: &str) -> bool {
     matches!(text, "." | "," | "?" | "!" | "~" | "…" | ":")
 }
 
+/// 말해서 넣은 글의 바로 앞에 있는 것.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Origin {
+    #[default]
+    Start,
+    After(char),
+    /// 읽지 못해 모른다.
+    Unknown,
+}
+
+impl Origin {
+    fn of(around: &Around) -> Self {
+        match around.before.chars().last() {
+            Some(last) => Self::After(last),
+            None if around.unread => Self::Unknown,
+            None => Self::Start,
+        }
+    }
+
+    fn fits(self, last: Option<char>) -> bool {
+        match self {
+            Self::Start => last.is_none(),
+            Self::After(origin) => last == Some(origin),
+            Self::Unknown => true,
+        }
+    }
+}
+
 /// 커서 앞의 글 `before`가 `shown`으로 끝나고, 그 앞의 글자도 `origin`인지 여부. 다른 칸의 글이 우연히 같은 글로 끝날 수 있다.
-fn is_after(before: &str, shown: &str, origin: Option<char>) -> bool {
+fn is_after(before: &str, shown: &str, origin: Origin) -> bool {
     let whole = before.encode_utf16().count() < BEFORE;
     match before.strip_suffix(shown) {
-        Some(rest) => rest.chars().last() == origin || rest.is_empty() && !whole,
+        Some(rest) => origin.fits(rest.chars().last()) || rest.is_empty() && !whole,
         None => !whole && shown.ends_with(before),
     }
 }
@@ -399,20 +433,33 @@ pub struct Bundle {
 /// 마지막 문장과 그 앞의 글로 나눈다. 다듬은 글이면 다듬기 전의 글도 같은 문장으로 끝나야 나눌 수 있다.
 fn halves(whole: &Waiting) -> Option<(Waiting, Waiting)> {
     let sentence = sentences(&whole.text).last()?;
+    // "3.5"의 점에서 나누지 않는다.
+    let parted = |front: &str, back: &str| {
+        let ends = front.ends_with(['。', '？', '！'])
+            || front.ends_with(char::is_whitespace)
+            || back.starts_with(char::is_whitespace);
+        ends && !front.trim().is_empty() && !back.trim().is_empty()
+    };
     let front = |text: &str| {
         let front = text.trim_end().strip_suffix(sentence)?;
-        // "3.5"의 점에서 나누지 않는다.
-        let ends = front.ends_with(char::is_whitespace) || front.ends_with(['。', '？', '！']);
-        Some(front.trim_end().to_owned()).filter(|front| ends && !front.is_empty())
+        parted(front, sentence).then(|| front.trim_end().to_owned())
     };
     let text = front(&whole.text)?;
-    let plain = match &whole.plain {
-        Some(plain) => Some(front(plain)?),
-        None => None,
+    let (first, last) = match &whole.plain {
+        None => (None, None),
+        Some(plain) => match front(plain) {
+            Some(first) => (Some(first), None),
+            // 마지막 문장을 다듬었으면 그 앞이 그대로여야 한다.
+            None => {
+                let last = plain.strip_prefix(text.as_str()).filter(|last| parted(&text, last))?;
+                (None, Some(last.trim().to_owned()))
+            }
+        },
     };
     let mut before = Waiting::new(whole.id, &text, Stage::Heard);
-    before.plain = plain.filter(|plain| *plain != text);
+    before.plain = first.filter(|plain| *plain != text);
     let mut after = Waiting::new(whole.id, sentence, Stage::Heard);
+    after.plain = last;
     (after.merged, after.language) = (whole.merged.clone(), whole.language.clone());
     Some((before, after))
 }
@@ -423,7 +470,7 @@ impl Typing {
     /// 앞의 받아쓰기에서 말한 구간이 뒤늦게 확정되어도 넣지 않는다. 다른 입력란에 말한 글일 수 있다.
     pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
         let around = around.into();
-        let origin = around.before.chars().last();
+        let origin = Origin::of(&around);
         let Field { phrase, lines, style, drops_stop, .. } = field;
         let lines = lines && !phrase;
         Self { around, origin, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
@@ -469,6 +516,15 @@ impl Typing {
         match reading {
             Reading::Untouched => edits,
             Reading::Failed if shown.is_empty() => edits,
+            // 같은 칸인지 알 수 없다. 말하던 글을 버리지 않고, 보이던 글이 그대로 있는 것으로 보고 이어 간다.
+            Reading::Failed if composed.is_empty() => {
+                self.moved("");
+                edits
+            }
+            Reading::Failed => {
+                self.loose = !self.composed.is_empty();
+                vec![Edit::Settle]
+            }
             Reading::Text(before) | Reading::Told(before) if shown.is_empty() => {
                 self.follow(before);
                 edits
@@ -489,7 +545,7 @@ impl Typing {
                 self.loose = false;
                 Vec::new()
             }
-            Reading::Text(_) | Reading::Told(_) | Reading::Failed => {
+            Reading::Text(_) | Reading::Told(_) => {
                 self.last = self.last.max(Some(next - 1));
                 let before = if let Reading::Text(before) | Reading::Told(before) = reading { before } else { "" };
                 self.moved(before);
@@ -677,6 +733,24 @@ impl Typing {
         Some(Bundle { text: self.joined(0..count, false), last: last.id?, language: last.language.clone() })
     }
 
+    /// 묶음에서 값만 다시 말해 고친 곳을 규칙으로 고친 글. 고칠 것이 없으면 `None`이다.
+    ///
+    /// 끊긴 말의 뒤에는 마침표를 넣지 않는데, 마침표가 없으면 끊어 말한 것인지 규칙이 알 수 없다. 그 자리에 넣어 보고, 거기에서 고친 것이
+    /// 아니면 도로 뺀다.
+    pub fn mended(&self) -> Option<String> {
+        let pieces: Vec<String> = (0..self.heard()).map(|at| self.joined(at..at + 1, false)).collect();
+        let bare = self.bundle()?.text;
+        let mut mended = polish::mend(&pieces.join(" "))?;
+        for pair in pieces.windows(2) {
+            let next = pair[1].split_whitespace().next().unwrap_or_default();
+            let open = format!("{} {next}", pair[0].trim_end_matches(['.', '。']));
+            if bare.contains(&open) {
+                mended = mended.replacen(&format!("{} {next}", pair[0]), &open, 1);
+            }
+        }
+        (mended != bare).then_some(mended)
+    }
+
     /// 앞에 있는 목록을 이어 적고 있는지 여부.
     pub fn continues_list(&self) -> bool {
         self.lines && self.around.item.is_some()
@@ -786,6 +860,16 @@ impl Typing {
     /// 앞서 확정한 글의 알림이 늦게 온 것일 수 있으므로 알림을 받을 때가 아니라 글을 쓰기 직전에 부른다.
     pub fn loosen(&mut self) {
         self.loose |= !self.composed.is_empty();
+    }
+
+    /// 밑줄 친 글이었던 `text`를 지우지 못한 채 그 뒤에 새 글을 넣었다. `committed`는 그중 확정한 글이다. 말해서 넣은 글로 알아야
+    /// 같은 칸인지 알아보고, 지울 때 함께 지운다.
+    pub fn left_behind(&mut self, text: &str, committed: &str) {
+        // 새 글은 이 글이 없는 것으로 보고 띄어 썼으므로 `around`에는 더하지 않는다.
+        // 손으로 친 글이 사이에 들어갔으면 `text`는 말해서 넣은 글에 이어져 있지 않다.
+        if self.typed.ends_with(committed) {
+            self.typed.insert(text, committed);
+        }
     }
 
     /// 언어 모델이 바꾼 글을 다듬기 전의 글로 되돌리는 방법. 바꾼 것이 없으면 `None`이다.
@@ -955,7 +1039,7 @@ impl Typing {
     /// 커서의 앞뒤를 다시 읽었다. 기다리는 글은 그 사이에 넣는다.
     pub fn follow(&mut self, around: impl Into<Around>) {
         self.around = around.into();
-        self.origin = self.around.before.chars().last();
+        self.origin = Origin::of(&self.around);
         self.typed.clear();
         self.earlier.clear();
         self.held = None;
@@ -964,7 +1048,7 @@ impl Typing {
     /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
     pub fn moved(&mut self, around: impl Into<Around>) {
         self.around = around.into();
-        self.origin = self.around.before.chars().last();
+        self.origin = Origin::of(&self.around);
         self.waiting.clear();
         self.typed.clear();
         self.composed.clear();
@@ -1043,7 +1127,7 @@ impl Typing {
                     self.typed.push_tidied(&text, plains.get(i).map_or(&text, |plain| &plain.text));
                 } else {
                     self.typed.clear();
-                    self.origin = Some(last);
+                    self.origin = Origin::After(last);
                 }
                 edits.push(Edit::Commit(text));
             }
@@ -1142,23 +1226,6 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_off_text_is_continued_without_a_stop() {
-        let say = |texts: &[&str]| {
-            let mut typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
-            for (id, text) in (0..).zip(texts) {
-                typing.update(&segment(id, Done, text));
-            }
-            typing.typed().to_owned()
-        };
-        assert_eq!(say(&["저는 다음 주부터.", "재택근무라서 못 가요."]), "저는 다음 주부터 재택근무라서 못 가요");
-        assert_eq!(say(&["내일 봐요.", "네."]), "내일 봐요. 네");
-        // 말로 고친 글도 같다.
-        let typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
-        assert_eq!(typing.trimmed("저는 다음 주부터."), ("저는 다음 주부터", None));
-        assert_eq!(typing.trimmed("내일 봐요."), ("내일 봐요", Some('.')));
-    }
-
-    #[test]
     fn a_sentence_after_the_moved_cursor_is_not_typed_again() {
         // 다음 말을 기다리는 동안 커서를 앞으로 옮기고 화면을 돌렸다.
         let turn = |last: SegmentState, text: &str, before: &str, after: &str| {
@@ -1187,10 +1254,27 @@ mod tests {
             let mut typing = Typing::new("", SENTENCE, 0);
             typing.update(&segment(0, Done, "하나."));
             typing.update(&segment(1, Queued, "둘"));
-            assert_eq!(typing.rejoin(SENTENCE, Reading::Text("하나."), Some(""), 2), Some(vec![compose(" 둘")]));
+            assert_eq!(typing.rejoin(SENTENCE, Reading::Text("하나."), None, 2), Some(vec![compose(" 둘")]));
             assert_eq!(typing.update(&segment(1, Done, last)), [commit(&format!(" {last}"))]);
             assert_eq!(typing.typed(), format!("하나. {last}"));
         }
+    }
+
+    #[test]
+    fn a_broken_off_text_is_continued_without_a_stop() {
+        let say = |texts: &[&str]| {
+            let mut typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
+            for (id, text) in (0..).zip(texts) {
+                typing.update(&segment(id, Done, text));
+            }
+            typing.typed().to_owned()
+        };
+        assert_eq!(say(&["저는 다음 주부터.", "재택근무라서 못 가요."]), "저는 다음 주부터 재택근무라서 못 가요");
+        assert_eq!(say(&["내일 봐요.", "네."]), "내일 봐요. 네");
+        // 말로 고친 글도 같다.
+        let typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
+        assert_eq!(typing.trimmed("저는 다음 주부터."), ("저는 다음 주부터", None));
+        assert_eq!(typing.trimmed("내일 봐요."), ("내일 봐요", Some('.')));
     }
 
     #[test]
@@ -1664,12 +1748,9 @@ mod tests {
     fn a_field_without_our_text_gets_only_what_is_said_next() {
         // 0번은 확정됐거나 보여 주고 있고, 1번은 열렸지만 글이 없다.
         for state in [Done, Queued] {
-            for (reading, next) in [
-                (Reading::Text(""), "셋."),
-                (Reading::Text("다른 칸"), " 셋."),
-                (Reading::Text("동하나."), " 셋."),
-                (Reading::Failed, "셋."),
-            ] {
+            for (reading, next) in
+                [(Reading::Text(""), "셋."), (Reading::Text("다른 칸"), " 셋."), (Reading::Text("동하나."), " 셋.")]
+            {
                 let mut typing = Typing::new("", SENTENCE, 0);
                 typing.update(&segment(0, state, "하나."));
                 typing.update(&segment(1, Listening, ""));

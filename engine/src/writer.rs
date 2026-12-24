@@ -9,11 +9,14 @@ use verbatim_core::{
 pub use verbatim_nn::{Origin, Unfit, chat::Keep, clean_prefixes, origin, unfinished};
 use verbatim_nn::{
     Unsaved,
-    chat::{Chat, Listener, Piece, Question, Sampling, TooLong, Turn},
+    chat::{Answer, Chat, Listener, Piece, Question, Sampling, TooLong, Turn},
     generate::Stop,
 };
 
-use crate::Result;
+use crate::{Result, info};
+
+/// 저절로 다듬은 글이 받아쓴 글보다 길어질 수 있는 토큰의 수. 다듬기는 글을 빼거나 부호를 붙일 뿐이다.
+const TIDY_ROOM: usize = 16;
 
 /// 언어 모델을 열지 못한 이유.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,9 +42,14 @@ impl Writer {
         self.0.unsaved()
     }
 
-    /// 늘 같은 앞부분을 미리 읽는다. 이미 읽었으면 바로 끝난다.
-    pub fn prepare(&mut self, opening: &[Message], thinking: bool, aborted: &dyn Fn() -> bool) -> Result<()> {
-        self.0.prepare(&turns(opening), thinking, aborted).map(|_| ()).map_err(|e| e.to_string())
+    /// 늘 같은 앞부분을 미리 읽는다. 이미 읽었으면 바로 끝난다. 도중에 멈추면 false이고, 다시 부르면 이어서 읽는다.
+    pub fn prepare(&mut self, opening: &[Message], thinking: bool, aborted: &dyn Fn() -> bool) -> Result<bool> {
+        self.0.prepare(&turns(opening), thinking, aborted).map_err(|e| e.to_string())
+    }
+
+    /// 앞부분을 읽어 두었거나 저장해 두어서 바로 쓸 수 있는지 여부.
+    pub fn is_prepared(&self, opening: &[Message], thinking: bool) -> bool {
+        self.0.is_prepared(&turns(opening), thinking)
     }
 
     /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 시킨 문장의 수를 지키지
@@ -72,6 +80,39 @@ impl Writer {
         Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
     }
 
+    /// 받아쓴 글 `said`를 다듬는다. `opening`은 늘 같은 앞부분, `order`는 `said`가 든 물음이다. 생각하지 않고, 한 번만 묻는다.
+    /// 도중에 멈추면 `None`.
+    pub fn tidy(
+        &mut self,
+        opening: &[Message],
+        order: &Message,
+        said: &str,
+        aborted: &dyn Fn() -> bool,
+    ) -> std::result::Result<Option<Done>, Failure> {
+        let turns: Vec<Turn> = opening.iter().chain([order]).map(turn).collect();
+        let question = Question {
+            turns: &turns,
+            fixed: opening.len(),
+            thinking: None,
+            source: said,
+            limit: Some(self.0.count(said) + TIDY_ROOM),
+            sampling: Some(Sampling::GREEDY),
+            seed: 0,
+        };
+        let answer = self.0.answer(&question, &mut Listener { aborted, piece: &mut |_| {} }).map_err(failure)?;
+        let (times, tokens) = (answer.times, answer.tokens);
+        info!(
+            "Verbatim",
+            "writer tidied: stop={:?} reading={}ms answering={}ms tokens={} passes={}",
+            answer.stop,
+            times.reading.as_millis(),
+            times.answering.as_millis(),
+            tokens.answering,
+            answer.passes
+        );
+        Ok(done(answer))
+    }
+
     fn answer_once(
         &mut self,
         ask: &Ask,
@@ -93,18 +134,20 @@ impl Writer {
             }
         };
         let answer = self.0.answer(&question, &mut Listener { aborted, piece: &mut piece }).map_err(failure)?;
-        if answer.stop == Stop::Aborted {
-            return Ok(None);
-        }
-        let times = answer.times;
-        Ok(Some(Done {
-            text: answer.text,
-            again: false,
-            cut: answer.stop == Stop::Limit,
-            thinking_ms: times.thinking.as_millis() as u64,
-            total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,
-        }))
+        Ok(done(answer))
     }
+}
+
+/// 도중에 멈췄으면 `None`.
+fn done(answer: Answer) -> Option<Done> {
+    let times = answer.times;
+    (answer.stop != Stop::Aborted).then(|| Done {
+        text: answer.text,
+        again: false,
+        cut: answer.stop == Stop::Limit,
+        thinking_ms: times.thinking.as_millis() as u64,
+        total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,
+    })
 }
 
 fn failure(e: verbatim_nn::Error) -> Failure {
@@ -124,11 +167,14 @@ fn question<'a>(ask: &'a Ask, turns: &'a [Turn<'a>]) -> Question<'a> {
     }
 }
 
-fn turns<'a>(messages: &'a [Message]) -> Vec<Turn<'a>> {
-    let turn = |message: &'a Message| match message.role {
+fn turns(messages: &[Message]) -> Vec<Turn<'_>> {
+    messages.iter().map(turn).collect()
+}
+
+fn turn(message: &Message) -> Turn<'_> {
+    match message.role {
         Role::System => Turn::System(&message.text),
         Role::User => Turn::User(&message.text),
         Role::Assistant => Turn::Assistant { thought: message.thought, text: &message.text },
-    };
-    messages.iter().map(turn).collect()
+    }
 }

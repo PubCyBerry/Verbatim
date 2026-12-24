@@ -6,7 +6,8 @@
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
 //!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true] \
-//!     [--es fix <지시>] [--es answer <글>] [--ez oldEngine true]
+//!     [--es fix <지시>] [--es answer <글>] \
+//!     [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]] [--ez oldEngine true]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true] \
 //!     [--ez oldEngine true]
@@ -14,7 +15,7 @@
 //!     [--es writer lfm3-1.7b-q4_0] [--ez think true] [--ez prepare true] [--ei stopAfter 5]
 //! ```
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::{catalog::Model, settings::Change};
 
@@ -85,6 +86,32 @@ pub struct Dictation {
     /// 규칙이 `fix`를 읽지 못하면 언어 모델의 답 대신 쓰는 글. 3초 뒤에 온 것으로 한다. `|`로 나누면
     /// 지시마다 하나씩 쓴다.
     pub answer: Option<String>,
+    /// 받아쓴 글을 저절로 다듬을 때 언어 모델 대신 쓰는 답. `None`이면 모델에 묻는다.
+    pub tidy: Option<Script>,
+}
+
+/// 언어 모델 대신, 받은 글에서 정한 곳만 바꿔 정한 시간 뒤에 주는 답. 글을 나눠 맡겨도 맞는 답이 나온다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Script {
+    /// 찾을 글과 바꿀 글.
+    changes: Vec<(String, String)>,
+    pub after: Duration,
+}
+
+impl Script {
+    /// `changes`는 `찾을 글=>바꿀 글`이고, `|`로 나누면 차례로 바꾼다.
+    pub fn new(changes: &str, after_ms: i32) -> Self {
+        let changes = changes.split('|').filter_map(|change| change.split_once("=>"));
+        let changes = changes.filter(|(from, _)| !from.is_empty());
+        Self {
+            changes: changes.map(|(from, to)| (from.to_owned(), to.to_owned())).collect(),
+            after: Duration::from_millis(u64::try_from(after_ms).unwrap_or(0)),
+        }
+    }
+
+    pub fn answer(&self, said: &str) -> String {
+        self.changes.iter().fold(said.to_owned(), |text, (from, to)| text.replace(from, to))
+    }
 }
 
 /// 내장 샘플에서 잘라 낸 짧은 음성과 긴 음성을 번갈아 전사하면서 걸린 시간과 배터리 전력을 잰다.
@@ -125,6 +152,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             keyboard: flag("keyboard").unwrap_or(false),
             fix: text("fix").map(str::to_owned),
             answer: text("answer").map(str::to_owned),
+            tidy: text("tidy").map(|changes| Script::new(changes, int("tidyMs").unwrap_or(500))),
         })
     } else if let (Some(said), Some(target)) = (text("rewrite"), text("text")) {
         Run::Rewrite(Rewrite {
@@ -195,6 +223,7 @@ mod tests {
                     keyboard: false,
                     fix: None,
                     answer: None,
+                    tidy: None,
                 }),
                 device: None,
                 recheck: false,
@@ -202,6 +231,21 @@ mod tests {
                 changes: Vec::new(),
             },
         );
+    }
+
+    #[test]
+    fn a_script_changes_only_what_it_names() {
+        let extras = extras(&[
+            ("autotest", text("ko-26s")),
+            ("tidy", text("세 시. 아니 네 시에=>네 시에|음 =>")),
+            ("tidyMs", Extra::Int(900)),
+        ]);
+        let Some(Request { run: Run::Dictation(Dictation { tidy: Some(script), .. }), .. }) = parse(&extras) else {
+            panic!("it is a dictation with a script");
+        };
+        assert_eq!(script.after, Duration::from_millis(900));
+        assert_eq!(script.answer("음 회의는 세 시. 아니 네 시에 해요."), "회의는 네 시에 해요.");
+        assert_eq!(script.answer("고칠 것이 없어요."), "고칠 것이 없어요.");
     }
 
     #[test]

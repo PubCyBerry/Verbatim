@@ -60,6 +60,11 @@ impl WriterSpec {
         let (least, most) = self.thinking_seconds;
         format!("까다로운 지시를 더 잘 따릅니다. 세 문장을 고치는 데 보통 {least}~{most}초 걸립니다")
     }
+
+    /// 말이 끝난 글을 저절로 다듬는 데 쓰는 모델인지 여부. 다른 모델로는 이 일의 결과를 재지 않았다.
+    pub fn tidies(&self) -> bool {
+        self.kind == Writer::Gemma4
+    }
 }
 
 /// 받기 전에 보여 주는 라이선스.
@@ -158,6 +163,12 @@ impl Model {
     /// 전사 모델만 id로 찾는다.
     pub fn transcriber_by_id(id: &str) -> Option<Self> {
         ALL.into_iter().find(|model| model.id == id)
+    }
+
+    /// 말이 끝난 글을 저절로 다듬는 데 쓰는 언어 모델.
+    pub fn tidier() -> Self {
+        let tidies = |model: &Self| model.writer.is_some_and(WriterSpec::tidies);
+        WRITERS.into_iter().find(tidies).expect("one of the writers tidies")
     }
 
     /// `sha256`의 32바이트.
