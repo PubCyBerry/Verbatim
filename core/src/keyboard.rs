@@ -17,6 +17,8 @@ pub mod scene;
 mod scene_tests;
 pub mod spacing;
 pub mod swap;
+#[cfg(test)]
+mod swap_field_tests;
 pub mod tidying;
 
 use std::{collections::VecDeque, ops::Range};

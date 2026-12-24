@@ -39,6 +39,19 @@ impl Seen {
         self.at(self.selected.end)
     }
 
+    /// `expected`에서 고른 글과 같은 글이 같은 자리에서 골라졌는지 여부. 앱이 글의 일부만 알려 주면 겹치는 곳만 견준다.
+    fn agrees(&self, expected: &Self) -> bool {
+        let ends = |seen: &Self| [seen.offset + seen.selected.start, seen.offset + seen.selected.end];
+        let [start, end] = ends(expected);
+        let last = |seen: &Self| seen.offset + seen.text.len();
+        // 겹치는 곳이 없으면 뒤집힌 범위가 된다.
+        let both = self.offset.max(expected.offset)..last(self).min(last(expected)).min(end);
+        let part = |seen: &Self| seen.text[both.start - seen.offset..both.end - seen.offset].to_vec();
+        // 고른 글의 뒤는 앞서 넣은 글 때문에 줄바꿈의 수가 다를 수 있어 보지 않는다. 비운 칸에서도 처음과 끝은 고를 수 있다. 그 옆에 글이 있었으면 지금도 있어야 한다.
+        let beside = (self.offset < start || expected.offset == start) && (last(self) > end || last(expected) == end);
+        both.start <= both.end && ends(self) == [start, end] && beside && part(self) == part(expected)
+    }
+
     /// 입력란에서의 자리.
     pub fn at(&self, at: usize) -> i32 {
         i32::try_from(self.offset + at).unwrap_or(i32::MAX)
@@ -57,11 +70,71 @@ pub struct Swap {
     pub before: Option<String>,
 }
 
+/// 글을 바꿀 입력란.
+pub trait Paper {
+    type Error;
+    /// 글과 고른 범위를 읽는다. 앱이 알려 주지 않으면 `None`이다.
+    fn seen(&mut self) -> Result<Option<Seen>, Self::Error>;
+    /// `[처음, 끝]`을 고른다. 둘이 같으면 커서를 그 자리에 둔다.
+    fn select(&mut self, range: [i32; 2]) -> Result<(), Self::Error>;
+    /// 고른 글을 `text`로 바꾼다.
+    fn commit(&mut self, text: &str) -> Result<(), Self::Error>;
+    /// 여기부터 [`Self::end`]까지 한 일은 앱에 한 번에 보인다. 묶은 일을 끝날 때 몰아서 하는 앱이 있으므로 그 사이에는 읽지 않는다.
+    fn begin(&mut self) -> Result<(), Self::Error>;
+    fn end(&mut self) -> Result<(), Self::Error>;
+}
+
+/// [`Swap::put`]의 결과. 자리는 커서를 둔 곳이다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Put {
+    /// 새 글이 들어간 것을 읽어서 확인했다. 글은 다시 읽은 것이고 줄바꿈의 수가 넣은 글과 다를 수 있다.
+    Whole(i32, String),
+    /// 들어갔는지 읽지 못했다. 바꿀 글이 골라진 채 남아 있을 수 있으므로, 입력란을 다시 읽을 수 있을 때 [`Left::cursor`]로 푼다.
+    Unsure(i32, Left),
+    /// 바꿀 글이 제자리에 없어 바꾸지 않았다.
+    Moved,
+    /// 앱이 입력란을 알려 주지 않아 바꾸지 않았다.
+    Unanswered,
+    /// 앱이 새 글을 받지 않았다. 원래의 글이 있고 커서는 그 뒤에 있다.
+    Refused,
+    /// 바꾸는 사이에 앱이 칸을 비웠다. 글을 보냈을 수 있어 원래의 글을 다시 넣지 않았다.
+    Gone,
+}
+
+/// 끝까지 확인하지 못한 채 두고 온 입력란.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    from: String,
+    to: String,
+    /// 바꿀 글이 시작하는 자리.
+    start: i32,
+    /// 마지막으로 고른 범위.
+    chosen: [i32; 2],
+    /// 그 범위에 글을 넣었으면 커서가 있을 자리.
+    after: i32,
+}
+
+impl Left {
+    /// 다시 읽은 입력란 `seen`에서 커서를 둘 자리. 사용자가 커서를 옮겼거나 어떤 글이 있는지 알 수 없으면 `None`이다.
+    pub fn cursor(&self, seen: &Seen) -> Option<i32> {
+        let selected = [seen.at(seen.selected.start), seen.at(seen.selected.end)];
+        if selected != self.chosen && selected != [self.after; 2] {
+            return None;
+        }
+        let start = usize::try_from(self.start).ok()?.checked_sub(seen.offset)?;
+        let rest = seen.text.get(start..)?;
+        let length = |text: &String| match_lines(&text.encode_utf16().collect::<Vec<_>>(), rest)?.last().copied();
+        // 한 글이 다른 글로 시작하면 긴 것이 맞다.
+        let length = [&self.from, &self.to].into_iter().filter_map(length).max()?;
+        Some(seen.at(start + length)).filter(|end| selected != [*end; 2])
+    }
+}
+
 /// 바꾼 뒤의 입력란.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Landed {
-    /// 새 글이 그대로 들어갔다.
-    Whole,
+enum Landed {
+    /// 새 글이 이 범위에 들어갔다.
+    Whole(Range<usize>),
     /// 바뀐 것이 없다. 앱이 글을 받지 않았거나 아직 반영하지 않았다.
     Untouched,
     /// 앱이 글을 받지 않았거나 잘랐다. 이 범위를 원래의 글로 바꾸면 되돌아온다.
@@ -117,33 +190,187 @@ impl Swap {
         edits
     }
 
+    /// 입력란의 글을 바꾸고 커서를 그 뒤에 둔다. 새 글이 그대로 들어가지 않았으면 원래의 글로 되돌린다.
+    ///
+    /// 읽고 넣는 사이에 앱이 글을 보내거나 손가락이 커서를 옮길 수 있고, 고르라는 말을 듣지 않는 앱도 있다. 바꿀 글이 정말 골라졌는지 넣기
+    /// 직전에 읽어서 본다.
+    pub fn put<P: Paper>(&self, paper: &mut P) -> Result<Put, P::Error> {
+        let Some(before) = paper.seen()? else { return Ok(Put::Unanswered) };
+        let Some(start) = self.locate(&before) else { return Ok(Put::Moved) };
+        let end = |text: &str| before.at(start + units(text));
+        let mut expected = before.clone();
+        let mut left =
+            Left { from: self.from.clone(), to: self.to.clone(), start: before.at(start), chosen: [0; 2], after: 0 };
+        // 바꿀 글을 고르지 못해 멈췄으면 그때 읽은 것.
+        let mut halted = None;
+        let mut untouched = true;
+        let mut edits = self.edits().into_iter().peekable();
+        while let Some((range, text)) = edits.next() {
+            expected.selected = start + range.start..start + range.end;
+            left.chosen = [expected.selected.start, expected.selected.end].map(|at| expected.at(at));
+            left.after = expected.at(expected.selected.start + units(&text));
+            paper.select(left.chosen)?;
+            let seen = paper.seen()?;
+            if !seen.as_ref().is_some_and(|seen| seen.agrees(&expected)) {
+                halted = Some(seen);
+                break;
+            }
+            paper.begin()?;
+            paper.commit(&text)?;
+            if edits.peek().is_none() {
+                paper.select([end(&self.to); 2])?;
+            }
+            paper.end()?;
+            untouched = false;
+            expected.text.splice(expected.selected.clone(), text.encode_utf16());
+        }
+        let stopped = halted.is_some();
+        // 글이 바뀔 때 앱이 입력란을 다시 열면 이 연결로는 읽지 못한다.
+        let Some(after) = halted.map_or_else(|| paper.seen(), Ok)? else { return Ok(Put::Unsure(end(&self.to), left)) };
+        match self.landed(start, &before, &after) {
+            Landed::Whole(range) => {
+                let actual = after.at(range.end);
+                // 줄바꿈이 더 읽히는 칸에서는 커서를 둔 자리가 글의 끝이 아니다. 사용자가 옮긴 커서는 그대로 둔다.
+                if actual != end(&self.to)
+                    && after.selected == (after.selected.end..after.selected.end)
+                    && after.cursor() == end(&self.to)
+                {
+                    paper.select([actual; 2])?;
+                }
+                return Ok(Put::Whole(actual, String::from_utf16_lossy(&after.text[range])));
+            }
+            Landed::Unknown if stopped && untouched => return Ok(Put::Moved),
+            Landed::Unknown => return Ok(Put::Unsure(end(&self.to), left)),
+            Landed::Untouched if stopped && after.selected == before.selected => {
+                // 고르라는 말을 듣지 않는 앱이다. 늦게 듣는 앱이면 바꿀 글이 골라진 채 남으므로 처음에 골라져 있던 대로 돌려놓는다.
+                paper.select([before.at(before.selected.start), before.cursor()])?;
+                return Ok(Put::Refused);
+            }
+            // 사용자가 커서를 옮겼으면 그대로 둔다.
+            Landed::Untouched if stopped => return Ok(Put::Moved),
+            Landed::Untouched => {}
+            Landed::Gone(range) => {
+                if !range.is_empty() {
+                    put_over(paper, &after, range, "")?;
+                }
+                return Ok(Put::Gone);
+            }
+            Landed::Broken(range) => {
+                if !put_over(paper, &after, range, &self.from)? {
+                    return Ok(Put::Unsure(end(&self.to), left));
+                }
+            }
+        }
+        paper.select([end(&self.from); 2])?;
+        Ok(Put::Refused)
+    }
+
     /// 바꾸기 전의 글 `before`의 `start`에서 바꾼 뒤, 다시 읽은 글 `after`를 견준다.
-    pub fn landed(&self, start: usize, before: &Seen, after: &Seen) -> Landed {
+    fn landed(&self, start: usize, before: &Seen, after: &Seen) -> Landed {
         let (head, tail) = (&before.text[..start], &before.text[start + units(&self.from)..]);
         let around = after.offset == before.offset
             && after.text.len() >= head.len() + tail.len()
             && after.text.starts_with(head)
             && after.text.ends_with(tail);
-        if !around {
-            return Landed::Unknown;
-        }
-        if after.text == before.text {
+        if around && after.text == before.text {
             return Landed::Untouched;
         }
-        let range = start..after.text.len() - tail.len();
         let to: Vec<u16> = self.to.encode_utf16().collect();
-        match () {
-            () if after.text[range.clone()] == to => Landed::Whole,
-            () if head.is_empty() && tail.is_empty() && self.is_cleared(&after.text) => Landed::Gone(range),
-            () => Landed::Broken(range),
+        let whole = [head, &to, tail].concat();
+        if after.offset == before.offset
+            && let Some(places) = match_lines(&whole, &after.text)
+            && after.text[places[whole.len()]..].iter().all(|unit| *unit == BREAK)
+        {
+            return Landed::Whole(places[start]..places[start + to.len()]);
         }
+        if after.offset == 0 && self.is_cleared(&after.text) {
+            return Landed::Gone(0..after.text.len());
+        }
+        let beside = !head.is_empty() || !tail.is_empty();
+        if around && (beside || self.keeps(&after.text)) {
+            return Landed::Broken(start..after.text.len() - tail.len());
+        }
+        Landed::Unknown
+    }
+
+    /// 바꾼 자리의 글 `after`에, 바꾸지 않은 앞이나 뒤의 글이 남아 있는지 여부. 모두 바꿨으면 알 수 없으므로 참이다.
+    fn keeps(&self, after: &[u16]) -> bool {
+        let from: Vec<u16> = self.from.encode_utf16().collect();
+        let edits = self.edits();
+        let head = edits.last().map_or(0, |(range, _)| range.start);
+        let tail = edits.first().map_or(from.len(), |(range, _)| range.end);
+        let (head, tail) = (&from[..head], &from[tail..]);
+        head.is_empty() && tail.is_empty()
+            || !head.is_empty() && after.starts_with(head)
+            || !tail.is_empty() && after.ends_with(tail)
     }
 
     /// 바꾸는 사이에 앱이 칸을 비운 뒤의 글인지 여부. 비운 칸에는 바꿀 자리가 없어 그 뒤에 넣은 글만 차례로 이어져 있다.
     fn is_cleared(&self, after: &[u16]) -> bool {
         let texts: Vec<Vec<u16>> = self.edits().into_iter().map(|(_, text)| text.encode_utf16().collect()).collect();
-        (0..=texts.len()).any(|sent| texts[sent..].concat() == after)
+        (0..=texts.len()).any(|sent| (sent..=texts.len()).any(|last| texts[sent..last].concat() == after))
     }
+}
+
+const BREAK: u16 = b'\n' as u16;
+
+/// `seen`이 `text`로 시작하면, `text`의 자리마다 `seen`에서 맞는 자리. 마지막은 `text`가 끝나는 자리다.
+///
+/// 웹의 편집기는 줄을 문단으로 나누므로 줄바꿈 하나가 여럿으로 읽히거나 여럿이 하나로 읽힌다. 이어진 줄바꿈은 몇 개든 같다고 본다.
+fn match_lines(text: &[u16], seen: &[u16]) -> Option<Vec<usize>> {
+    let breaks = |units: &[u16]| units.iter().take_while(|unit| **unit == BREAK).count();
+    let mut places = Vec::with_capacity(text.len() + 1);
+    let mut at = 0;
+    while places.len() < text.len() {
+        let (rest, there) = (&text[places.len()..], &seen[at..]);
+        let (wanted, found) = (breaks(rest), breaks(there));
+        if wanted == 0 {
+            if there.first() != rest.first() {
+                return None;
+            }
+            places.push(at);
+            at += 1;
+            continue;
+        }
+        if found == 0 {
+            return None;
+        }
+        places.extend((0..wanted).map(|i| at + i.min(found)));
+        at += found;
+    }
+    places.push(at);
+    Some(places)
+}
+
+/// 커서 앞의 글 `head`가 `text`로 끝나면 그 부분. 줄바꿈의 수는 다를 수 있다.
+pub fn ending<'a>(head: &'a str, text: &str) -> Option<&'a str> {
+    let [back, wanted] = [head, text].map(|text| {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.reverse();
+        units
+    });
+    let length = *match_lines(&wanted, &back)?.last()?;
+    let mut rest = length;
+    let at = head.char_indices().rev().find_map(|(at, c)| {
+        rest = rest.checked_sub(c.len_utf16())?;
+        (rest == 0).then_some(at)
+    });
+    Some(&head[at.unwrap_or(head.len())..])
+}
+
+/// `seen`의 `range`를 `text`로 바꾼다. 그 글을 고르지 못했으면 바꾸지 않고 `false`를 돌려준다.
+fn put_over<P: Paper>(paper: &mut P, seen: &Seen, range: Range<usize>, text: &str) -> Result<bool, P::Error> {
+    let expected = Seen { selected: range, ..seen.clone() };
+    // 손가락이 커서를 옮겼으면 한 번 더 고른다.
+    for _ in 0..2 {
+        paper.select([expected.at(expected.selected.start), expected.at(expected.selected.end)])?;
+        if paper.seen()?.is_some_and(|now| now.agrees(&expected)) {
+            return paper.commit(text).map(|()| true);
+        }
+    }
+    // 늦게 반영하는 앱이면 골라진 채 남는다.
+    paper.select([expected.cursor(); 2])?;
+    Ok(false)
 }
 
 /// 커서 앞에서 읽은 글 `head`가 전에 읽은 글 `before`와 같은 자리의 것인지 여부. 둘 다 [`BEFORE`] 안팎까지 읽은 것이다.
@@ -296,7 +523,7 @@ mod tests {
             let before = seen(&format!("앞 {from}|"));
             let after = run(&swap, &before, 100);
             assert_eq!(String::from_utf16(&after.text).unwrap(), format!("앞 {to}"));
-            assert_eq!(swap.landed(2, &before, &after), Landed::Whole);
+            assert!(matches!(swap.landed(2, &before, &after), Landed::Whole(_)));
         }
         // 빈 칸에는 함께 넣을 글자가 없다.
         assert_eq!(swap(Place::Behind, "", "\n").edits(), [(0..0, "\n".to_owned())]);
@@ -313,7 +540,7 @@ mod tests {
                 let rest: String = edits[sent..].iter().map(|(_, text)| text.as_str()).collect();
                 let after = seen(&format!("{rest}|"));
                 // 모두 새 글이면 바꾼 것과 구별할 수 없다.
-                let landed = if rest == to { Landed::Whole } else { Landed::Gone(0..units(&rest)) };
+                let landed = if rest == to { Landed::Whole(0..units(to)) } else { Landed::Gone(0..units(&rest)) };
                 assert_eq!(swap.landed(0, &before, &after), landed, "{from:?} {to:?} {rest:?}");
             }
         }
@@ -324,11 +551,43 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_text_is_compared_where_both_are_seen() {
+        let part = |text: &str, offset, start, end| Seen::new(text, offset, start, end).unwrap();
+        let expected = part("내일 봐요 네", 0, 3, 5);
+        assert!(expected.agrees(&expected) && part("일 봐요 ", 1, 2, 4).agrees(&expected));
+        for other in [
+            part("내일 봐요 네", 0, 3, 4),
+            part("내일 가요 네", 0, 3, 5),
+            part("내일 봐요", 0, 3, 5),
+            part("", 0, 0, 0),
+            part("다른 글", 20, 0, 2),
+        ] {
+            assert!(!other.agrees(&expected), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn breaks_are_matched_however_many_are_read() {
+        let find = |text: &str, seen: &str| {
+            let [text, seen] = [text, seen].map(|text| text.encode_utf16().collect::<Vec<_>>());
+            match_lines(&text, &seen)
+        };
+        assert_eq!(find("가\n나", "가\n\n나다"), Some(vec![0, 1, 3, 4]));
+        assert_eq!(find("가\n\n나", "가\n나"), Some(vec![0, 1, 2, 2, 3]));
+        assert_eq!(find("가\n", "가\n\n"), Some(vec![0, 1, 3]));
+        for (text, seen) in [("가\n나", "가 나"), ("가나", "가\n나"), ("가나", "가"), ("가\n", "가")] {
+            assert_eq!(find(text, seen), None, "{text:?} {seen:?}");
+        }
+        assert_eq!(ending("네.\n\n가\n\n😀", "가\n😀"), Some("가\n\n😀"));
+        assert_eq!((ending("네.", ""), ending("네.\n나", "가\n나"), ending("", "가")), (Some(""), None, None));
+    }
+
+    #[test]
     fn a_text_the_app_cut_is_noticed() {
         let before = seen("회의는 |목요일| 세 시");
         let start = 4;
         let longer = swap(Place::Selected, "목요일", "다음 주 금요일");
-        assert_eq!(longer.landed(start, &before, &run(&longer, &before, 100)), Landed::Whole);
+        assert_eq!(longer.landed(start, &before, &run(&longer, &before, 100)), Landed::Whole(4..12));
         // 글자 수를 제한한 입력란이 끝을 잘랐다.
         let cut = run(&longer, &before, 12);
         let Landed::Broken(range) = longer.landed(start, &before, &cut) else { panic!("{cut:?}") };
