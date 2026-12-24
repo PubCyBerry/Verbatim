@@ -48,6 +48,9 @@ pub struct Options<'a> {
     /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 비어 있거나 첫째를 모델이 모르면 모델이 아는 모든 언어에서 모델이
     /// 정한다.
     pub candidates: &'a [String],
+    /// 후보에서 고를 때, 음성의 도중에 언어가 바뀌면 나눠서 전사할지 여부. 3초마다, 다른 언어의 낌새가 있으면 1초마다 3초의 음성을
+    /// encoder에 더 넣는다.
+    pub split: bool,
     pub style: Style,
     /// 단어 타임스탬프도 구할지 여부.
     pub words: bool,
@@ -88,9 +91,13 @@ pub struct Session {
     tokenizer: Tokenizer,
     labels: Labels,
     mel: Mel,
+    /// 음성의 일부만 계산할 때 쓴다. `mel`은 이어지는 음성에서 앞의 계산을 다시 쓴다.
+    part_mel: Mel,
     /// CPU용 encoder. `external`이 하지 못하는 음성이 들어올 때까지 읽지 않는다.
     encoder: Option<Encoder>,
     external: Option<Box<dyn ExternalEncoder>>,
+    /// 지금 전사에서 encoder에 넣은 샘플 수. 전사가 끝날 때 결과로 옮긴다.
+    samples: usize,
     /// `external`과 단어 타임스탬프에서 생긴 실패. 전사가 끝날 때 결과로 옮긴다.
     failures: Vec<String>,
     /// 마지막 encoder 실행을 `external`이 했는지 여부.
@@ -107,6 +114,15 @@ pub struct Session {
     encoded: Option<(Range<usize>, bool)>,
     /// 단어 경계 점수.
     scores: Vec<[f32; 2]>,
+    /// 지금 음성의 창마다 구한 언어의 점수와, 그때의 후보. 아직 보지 않은 창은 `None`이다.
+    windows: (Vec<u32>, Vec<Option<Vec<f32>>>),
+}
+
+/// 따로 전사할 조각.
+struct Part {
+    range: Range<usize>,
+    /// 정해진 언어가 있으면 그 후보의 자리.
+    language: Option<usize>,
 }
 
 impl Session {
@@ -128,11 +144,11 @@ impl Session {
         if mel.n_mels != config.encoder.mels || mel.hop != FRAME_MS * 16 {
             return Err("unsupported audio format of the model".into());
         }
-        let mel = Mel::new(mel)?;
         let encoder = if external.is_none() { Some(load_encoder(&gguf, &config, pool)?) } else { None };
         let session = Self {
             labels: Labels::load(&gguf, &tokenizer)?,
-            mel,
+            mel: Mel::new(mel.clone())?,
+            part_mel: Mel::new(mel)?,
             decoder: load_decoder(&gguf, &config, pool)?,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
@@ -141,6 +157,7 @@ impl Session {
             output: Output::default(),
             encoded: None,
             scores: Vec::new(),
+            windows: Default::default(),
             gguf,
             config,
             pools,
@@ -149,6 +166,7 @@ impl Session {
             external,
             on_external: false,
             failures: Vec::new(),
+            samples: 0,
         };
         session.gguf.release();
         Ok(session)
@@ -196,6 +214,8 @@ impl Session {
         self.output = Output::default();
         self.encoded = None;
         self.scores = Vec::new();
+        self.windows = Default::default();
+        self.part_mel.reset();
         self.decoder.trim();
         if let Some(encoder) = &mut self.encoder {
             encoder.trim();
@@ -226,11 +246,100 @@ impl Session {
 
     /// 언어 앞까지의 prompt를 넣고 언어를 고른다. 고른 언어의 자리와 점수 차를 돌려준다.
     fn listen(&mut self, prompt: &[u32], candidates: &[(&str, u32)], samples: usize) -> (usize, Option<f32>) {
+        let scores = self.scores_of(prompt, candidates);
+        let scores: Vec<_> = candidates.iter().zip(scores).map(|((code, _), score)| (*code, score)).collect();
+        language::choose(&scores, samples)
+    }
+
+    /// decoder가 읽고 있는 음성에서 후보마다의 점수.
+    fn scores_of(&mut self, prompt: &[u32], candidates: &[(&str, u32)]) -> Vec<f32> {
         let before = &prompt[..prompt.len() - 1];
         self.decoder.advance(self.pools.of(before.len()), before, None, before.len() - 1);
         let logits = self.decoder.logits(0);
-        let scores: Vec<_> = candidates.iter().map(|(code, token)| (*code, logits[*token as usize])).collect();
-        language::choose(&scores, samples)
+        candidates.iter().map(|(_, token)| logits[*token as usize]).collect()
+    }
+
+    /// 창 하나의 점수를 구해 둔다. 이미 구했으면 아무 일도 하지 않는다. 도중에 멈췄으면 false.
+    fn see(
+        &mut self,
+        pcm: &[f32],
+        index: usize,
+        prompt: &[u32],
+        candidates: &[(&str, u32)],
+        times: &mut Times,
+        stop: &AtomicBool,
+    ) -> Result<bool> {
+        if self.windows.1[index].is_some() {
+            return Ok(true);
+        }
+        let start = index * language::STEP;
+        if !self.encode(pcm, start..start + language::LONG, false, times, stop)? {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
+        self.windows.1[index] = Some(self.scores_of(prompt, candidates));
+        times.decoder += started.elapsed();
+        Ok(true)
+    }
+
+    /// 전사할 조각. 한 구간에서 언어가 바뀌면 바뀐 곳에서 나눈다. 도중에 멈췄으면 `None`.
+    ///
+    /// 창을 띄엄띄엄 먼저 보고, 한 언어가 뚜렷하지 않은 창이 있으면 그 옆도 본다. 앞의 전사에 이어지는 음성이면 그때 본 창은 다시 계산하지
+    /// 않는다.
+    fn parts(
+        &mut self,
+        pcm: &[f32],
+        prompt: &[u32],
+        candidates: &[(&str, u32)],
+        times: &mut Times,
+        stop: &AtomicBool,
+    ) -> Result<Option<Vec<Part>>> {
+        let whole = chunk::split(pcm);
+        let count = language::windows(pcm.len());
+        if whole.len() > 1 || candidates.len() < 2 || count < 2 {
+            return Ok(Some(whole.into_iter().map(|range| Part { range, language: None }).collect()));
+        }
+        let tokens: Vec<u32> = candidates.iter().map(|(_, token)| *token).collect();
+        if self.windows.0 != tokens {
+            self.windows = (tokens, Vec::new());
+        }
+        self.windows.1.resize(count, None);
+        let first: Vec<usize> = language::first_windows(count).collect();
+        for &index in &first {
+            if !self.see(pcm, index, prompt, candidates, times, stop)? {
+                return Ok(None);
+            }
+        }
+        let seen = |windows: &[Option<Vec<f32>>], index: usize| windows[index].clone().expect("the window was seen");
+        let scores: Vec<Vec<f32>> = first.iter().map(|&index| seen(&self.windows.1, index)).collect();
+        let usual = language::usual(&scores.iter().collect::<Vec<_>>());
+        // 뚜렷하지 않은 창의 옆을 차례로 본다. 다른 언어로 말한 곳은 그 둘레까지 모두 보게 된다.
+        let (mut near, mut done) = (first, vec![false; count]);
+        while let Some(index) = near.pop() {
+            if std::mem::replace(&mut done[index], true) {
+                continue;
+            }
+            if !self.see(pcm, index, prompt, candidates, times, stop)? {
+                return Ok(None);
+            }
+            if !language::is_clear(&seen(&self.windows.1, index), usual) {
+                near.extend([index.checked_sub(1), Some(index + 1).filter(|next| *next < count)].into_iter().flatten());
+            }
+        }
+        let changes = language::changes(&language::filled(&self.windows.1));
+        if changes.len() < 2 {
+            return Ok(Some(vec![Part { range: 0..pcm.len(), language: None }]));
+        }
+        let mut parts: Vec<Part> = Vec::new();
+        for (window, language) in changes {
+            let start = parts.last_mut().map_or(0, |Part { range, .. }| {
+                range.end = language::boundary(pcm, range.start, window);
+                range.end
+            });
+            parts.push(Part { range: start..pcm.len(), language: Some(language) });
+        }
+        Ok(Some(parts))
     }
 
     /// 16 kHz 음성을 글로 바꾼다. `stop`이 켜지면 그때까지 만든 글을 돌려준다.
@@ -239,11 +348,20 @@ impl Session {
         self.continue_from(pcm);
         self.history.use_prompt(&prompt);
         let mut out = Transcript::default();
+        self.samples = 0;
         let mut texts: Vec<String> = Vec::new();
         let candidates = if options.language.is_none() { self.candidates(options.candidates) } else { Vec::new() };
         // 지금 조각의 언어.
         let mut chosen: Option<(&str, u32)> = None;
-        for (index, part) in chunk::split(pcm).into_iter().enumerate() {
+        let listened = if options.split { &candidates[..] } else { &[] };
+        let Some(parts) = self.parts(pcm, &prompt, listened, &mut out.times, stop)? else {
+            out.stop = Stop::Aborted;
+            out.encoded = std::mem::take(&mut self.samples);
+            out.failures = std::mem::take(&mut self.failures);
+            return Ok(out);
+        };
+        let changed = parts.len() > 1 && parts.iter().any(|part| part.language.is_some());
+        for (index, Part { range: part, language: decided }) in parts.into_iter().enumerate() {
             // 마지막 조각이 mel 두 프레임보다 짧으면 전사할 말이 없다.
             if index > 0 && part.len() < 2 * FRAME_MS * 16 {
                 continue;
@@ -256,7 +374,16 @@ impl Session {
             let started = Instant::now();
             self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
             // 나눠서 전사할 때 끝에 남은 짧은 조각은 앞 조각의 언어를 따른다.
-            let known = chosen.filter(|_| part.len() < language::LONG).map(|(_, token)| token);
+            let known = match decided {
+                Some(place) => {
+                    let (code, token) = candidates[place];
+                    chosen = Some((code, token));
+                    // 이어지는 말은 마지막 언어를 따른다.
+                    out.chosen = Some(Chosen { language: code.to_owned(), lead: None });
+                    Some(token)
+                }
+                None => chosen.filter(|_| part.len() < language::LONG).map(|(_, token)| token),
+            };
             let mut rest = prompt.clone();
             if let Some(token) = known {
                 *rest.last_mut().expect("a prompt ends with the language") = token;
@@ -302,9 +429,10 @@ impl Session {
         }
         let unspaced = match options.language {
             Some(language) => unicode::is_unspaced(language),
-            None => unicode::is_chinese_or_japanese(&texts.concat()),
+            None => !changed && unicode::is_chinese_or_japanese(&texts.concat()),
         };
         out.text = texts.join(if unspaced { "" } else { " " });
+        out.encoded = std::mem::take(&mut self.samples);
         out.failures = std::mem::take(&mut self.failures);
         Ok(out)
     }
@@ -332,7 +460,10 @@ impl Session {
         }
         if !self.history.follow(pcm) {
             self.mel.reset();
+            self.windows.1.clear();
         }
+        // 구간은 말이 이어지는 동안 앞에서 나뉘기도 한다. 그 뒤에 다른 음성이 이어지면 남은 창은 틀린 것이 된다.
+        self.windows.1.truncate(language::windows(pcm.len()));
     }
 
     /// `pcm`에서 `part`의 mel과 encoder를 계산한다. 바로 앞에서 계산한 것이면 그대로 쓴다. 도중에 멈췄으면 false.
@@ -351,15 +482,14 @@ impl Session {
             return Ok(true);
         }
         self.encoded = None;
-        let (first, pcm) = (part.start == 0, &pcm[part.clone()]);
         let started = Instant::now();
-        if !first {
-            self.mel.reset();
+        let mel = if part.len() == pcm.len() { &mut self.mel } else { &mut self.part_mel };
+        if part.len() < pcm.len() {
+            mel.reset();
         }
-        let frames = self.mel.compute(pcm, pcm.len(), &mut self.features)?;
-        if !first {
-            self.mel.reset();
-        }
+        let pcm = &pcm[part.clone()];
+        self.samples += pcm.len();
+        let frames = mel.compute(pcm, pcm.len(), &mut self.features)?;
         times.mel += started.elapsed();
 
         let started = Instant::now();

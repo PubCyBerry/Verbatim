@@ -140,6 +140,9 @@ pub struct ModelSpec {
     pub word_timestamps: bool,
     /// 언어마다의 점수를 내는 모델인지 여부. 이런 모델은 휴대폰에 넣은 언어를 모두 알아본다.
     pub language_scores: bool,
+    /// 한 구간에서 말하는 언어가 바뀌면 나눠 받아쓸지 여부. 말하는 동안 1초마다 3초의 음성을 더 계산하므로 빠른 모델에서만
+    /// 켠다. Cohere Transcribe 2(2B)는 나누는 것은 맞지만, 이 계산만으로 말하는 시간을 다 써서 끈다.
+    pub language_split: bool,
     /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
     /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
     pub fixed_cost: bool,
@@ -332,6 +335,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     language_scores: true,
+    language_split: false,
     fixed_cost: false,
     npu: Some(&COHERE_NPU),
     writer: None,
@@ -353,6 +357,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     language_scores: true,
+    language_split: false,
     fixed_cost: false,
     npu: Some(&COHERE_NPU),
     writer: None,
@@ -374,6 +379,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     card: "CohereLabs/cohere-transcribe-2.0-nano",
     word_timestamps: true,
     language_scores: true,
+    language_split: true,
     fixed_cost: false,
     npu: Some(&COHERE_NANO_NPU),
     writer: None,
@@ -395,6 +401,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_1_7B_NPU),
     writer: None,
@@ -416,6 +423,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_1_7B_NPU),
     writer: None,
@@ -437,6 +445,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     card: "Qwen/Qwen3-ASR-0.6B",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: Some(&QWEN3_ASR_0_6B_NPU),
     writer: None,
@@ -459,6 +468,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     card: "openai/whisper-large-v3-turbo",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: true,
     npu: Some(&WHISPER_NPU),
     writer: None,
@@ -480,6 +490,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     card: "nvidia/Nemotron-3-Diarization",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: None,
     writer: None,
@@ -501,6 +512,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     card: "google/gemma-4-E2B-it",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -532,6 +544,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     card: "LiquidAI/LFM3-1.7B",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -563,6 +576,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     card: "Qwen/Qwen3-1.7B",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -594,6 +608,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     card: "KRAFTON/Raon-1-nano",
     word_timestamps: false,
     language_scores: false,
+    language_split: false,
     fixed_cost: false,
     npu: None,
     writer: Some(&WriterSpec {
@@ -692,6 +707,12 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn only_models_with_language_scores_split_a_segment() {
+        assert!(ALL.iter().all(|model| model.language_scores || !model.language_split));
+        assert!(DEFAULT.language_split);
+    }
 
     #[test]
     fn ids_and_files_are_unique() {
