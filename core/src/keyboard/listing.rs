@@ -49,6 +49,15 @@ impl Listing {
         }
     }
 
+    /// `site`에 넣은 `text`는 앱이 나눈 목록이 아니라 등록한 글이다. 그 뒤에 말한 글은 목록과 상관없다.
+    pub fn forget(&mut self, site: &Site, text: &str) {
+        // 번호로 시작하는 글이면 앞의 번호 목록에 말로 더한 항목처럼 보인다.
+        let numbered = item_number(text.trim_start()).is_some();
+        let known = self.lists.iter_mut().find(|(known, _)| known == site);
+        let kept = |put: &Put| put.end != tail(text) && !(numbered && put.item != ListItem::Dashed);
+        known.into_iter().for_each(|(_, ends)| ends.retain(kept));
+    }
+
     /// `site`에서 읽은, 커서 앞뒤의 글. 커서가 앱이 넣은 목록의 바로 뒤에 있으면 그것을 알린다.
     ///
     /// `before`는 더 짧게 자르지 않은 것이다. 말로 항목을 더한 번호 목록은 넣은 목록의 끝이 멀리 있다.
