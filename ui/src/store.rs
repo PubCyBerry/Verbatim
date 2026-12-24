@@ -134,10 +134,7 @@ impl Store {
     /// 바뀐 구간을 잠깐 모은다. 받아쓰기가 끝나면 앱이 다시 다듬은 구간을 하나씩 잇달아 보내는데, 올 때마다 보여 주면 그때마다
     /// 문단을 다시 나누고 글 전체를 다시 배치한다.
     fn wait(self, segment: Segment) {
-        self.waiting.update_value(|waiting| match waiting.iter_mut().find(|s| s.id == segment.id) {
-            Some(older) => *older = segment,
-            None => waiting.push(segment),
-        });
+        self.waiting.update_value(|waiting| gather(waiting, segment));
         // 뒤따라오는 구간이 있으면 조금 더 기다린다. 화면이 바쁘면 구간이 오는 간격도 길어진다.
         let now = Date::now();
         let since = match self.gathering.try_update_value(Option::take).flatten() {
@@ -205,7 +202,31 @@ impl Store {
     }
 }
 
+/// 모으는 구간에 넣는다. 같은 구간이 이미 있으면 새 내용만 남긴다.
+fn gather(waiting: &mut Vec<Segment>, segment: Segment) {
+    match waiting.iter_mut().find(|s| s.id == segment.id) {
+        Some(older) => *older = segment,
+        None => waiting.push(segment),
+    }
+}
+
 /// 지금 화면의 [`Store`].
 pub fn store() -> Store {
     expect_context()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_text_of_each_segment_is_shown() {
+        let mut waiting = Vec::new();
+        for (id, text) in [(1, "내일"), (2, "세 시"), (1, "내일 만나"), (3, "네"), (2, "3시"), (1, "내일 만나요.")]
+        {
+            gather(&mut waiting, Segment { id, text: text.to_owned(), ..Segment::default() });
+        }
+        let shown: Vec<_> = waiting.iter().map(|s| (s.id, s.text.as_str())).collect();
+        assert_eq!(shown, [(1, "내일 만나요."), (2, "3시"), (3, "네")]);
+    }
 }
