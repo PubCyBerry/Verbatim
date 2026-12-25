@@ -12,12 +12,19 @@ use super::{
     split,
 };
 use crate::{
+    guard::guard,
     refine::words::{is_hangul, may_end_clause, split_josa},
     rewrite::{check::sentences, facts::Value},
 };
 
 /// 규칙이 다듬은 글 `text`에 언어 모델이 고칠 만한 것이 있는지 여부. `code`는 전사한 언어의 코드이고, 모르면 `None`이다.
+///
+/// 말할 때마다 부른다. 도중에 panic이 나면 묻지 않는다.
 pub fn worth(text: &str, code: Option<&str>) -> bool {
+    guard(|| has_flaw(text, code)).unwrap_or(false)
+}
+
+fn has_flaw(text: &str, code: Option<&str>) -> bool {
     if is_long(text) || Tongue::of(text, code).is_none() {
         return false;
     }

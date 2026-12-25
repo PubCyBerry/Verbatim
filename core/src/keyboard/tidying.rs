@@ -12,6 +12,7 @@ use super::{
     swap::Swap,
 };
 use crate::{
+    guard::guard,
     polish::{self, Unsure},
     refine,
 };
@@ -81,7 +82,13 @@ impl Answer {
     /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부, `doubtful`은 확신할 수
     /// 없는 답도 넣고 알릴지([`Settings::doubtful`](crate::settings::Settings::doubtful)) 여부다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지
     /// 않는다.
+    ///
+    /// 확인하다 panic이 나면 답을 버린다. 말한 글이 그대로 남으므로 앱을 끝낼 일이 아니다.
     pub fn check(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
+        guard(|| Self::judge(asked, answer, lines, doubtful)).unwrap_or(Self::Refused)
+    }
+
+    fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         match answer.trim() {
             answer if answer == asked => Self::Same,
             answer => {

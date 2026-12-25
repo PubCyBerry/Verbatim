@@ -10,6 +10,7 @@ use super::{
     parts::{Part, parts},
 };
 use crate::{
+    guard::guard,
     refine::{
         Rules, refine,
         words::{fit_josa, has_hangul, same_josa},
@@ -31,7 +32,13 @@ const CUES: [&[&str]; 20] = [
 /// 이어 붙인 글에서 값만 다시 말해 고친 곳을 고친 글. 고칠 것이 없거나 분명하지 않으면 `None`이다.
 ///
 /// 규칙은 구간마다 따로 적용되므로, 쉬었다가 고쳐 말한 것은 두 구간을 이은 글에서만 알 수 있다.
+///
+/// 말할 때마다 부른다. 도중에 panic이 나면 고치지 않는다.
 pub fn mend(text: &str) -> Option<String> {
+    guard(|| mend_all(text)).flatten()
+}
+
+fn mend_all(text: &str) -> Option<String> {
     // "수요일이야. 아니 목요일. 아니 금요일."
     let mut mended = None;
     for _ in 0..5 {

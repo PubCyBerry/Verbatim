@@ -14,6 +14,7 @@ pub mod download;
 pub mod fingerprint;
 pub mod flow;
 pub mod fmt;
+pub mod guard;
 pub mod haptic;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inflate;

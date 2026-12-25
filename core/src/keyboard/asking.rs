@@ -3,7 +3,10 @@
 //! 모델은 부르는 쪽이 실행한다. 여기에서는 넘길 것을 만들고, 답이 오면 입력란의 글을 바꾸는 방법으로 옮긴다.
 
 use super::fixing::{Fixed, Miss, Unread};
-use crate::rewrite::{Ask, Order, Turn, Unfit, Writer, ask};
+use crate::{
+    guard::guard,
+    rewrite::{Ask, Order, Turn, Unfit, Writer, ask},
+};
 
 /// 모델이 열린 뒤 답을 기다리는 가장 긴 시간(ms). 답하기 전에 생각하는 모델은 더 기다린다.
 const LIMIT: u64 = 30_000;
@@ -100,7 +103,9 @@ impl Asking {
 
     /// 답이 왔다. `text`는 생각을 뺀 답이고, `again`은 한 번 더 물어서 받은 답인지 여부다. `summary`는 넣은 뒤에 보여 줄 짧은 글이다.
     pub fn answer(self, text: &str, again: bool, summary: String) -> Result<Proposal, Miss> {
-        let answer = if again { self.ask.answer_again(text) } else { self.ask.answer(text) };
+        // 확인하다 panic이 나면 고칠 글을 그대로 둔다.
+        let checked = guard(|| if again { self.ask.answer_again(text) } else { self.ask.answer(text) });
+        let Some(answer) = checked else { return Err(Miss::Failed("답을 확인하지 못했습니다".to_owned())) };
         if answer.change.parts.is_empty() {
             return Err(Miss::Unchanged);
         }
