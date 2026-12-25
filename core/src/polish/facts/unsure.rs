@@ -138,6 +138,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let told =
         told.or_else(|| known.then(|| restated(&old, &mut Judge::new(said, &bare, lines))).flatten().filter(sound));
     let told = told.or_else(|| revised(&old, &mut Judge::new(said, answer, lines)).filter(sound));
+    let told = told.or_else(|| evident(&old, &mut Judge::new(said, answer, lines)).filter(sound));
     let told = told.or_else(|| {
         let (text, dropped) = spans::replaced(said, answer)?;
         let sure =
@@ -1021,7 +1022,14 @@ fn as_said(old: &[Tok], range: Range<usize>) -> String {
         is_signal(old, *at) || denies_it(old, *at) || old[*at].is(&["아", "앗", "어", "음", "oh", "hmm", "ugh"])
     };
     let Some(from) = range.clone().find(|at| !edge(at)) else { return String::new() };
-    let to = range.rev().find(|at| !edge(at)).unwrap_or(from);
+    let end = range.end;
+    let mut to = range.rev().find(|at| !edge(at)).unwrap_or(from);
+    // "No, it's too small for that."의 "that"은 신호의 일부가 아니라 말의 끝이다. 신호는 처음부터 뗀다.
+    let starts =
+        |at: usize| cue(old, at).is_some() && !old[at].is(&["that"]) || denies_it(old, at) || is_signal_word(&old[at]);
+    while to + 1 < end && !old[to].closes() && !starts(to + 1) {
+        to += 1;
+    }
     let words = old[from..=to].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>().join(" ");
     words.trim_end_matches(['.', ',', '?', '!']).to_owned()
 }
@@ -1278,6 +1286,202 @@ fn called_back(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Ran
         && !inner(new)
         && !cares(rest)
         && !marks_both(old, first, why, next)
+}
+
+/// 앞에서 정한 것을 거두었다는 것이 말에 드러나고, 답이 새로 정한 말을 모두 남겼으면 넣을 글과 뺀 말.
+///
+/// "치킨 시킬까? 아니다 피자로 하자."처럼 거둔다는 신호가 있어야 한다. 하는 일의 낱말이 같은지와 까닭의 뜻은 묻지 않는다.
+fn evident(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
+    const LONGEST: usize = 60;
+    /// 앞에서 정한 말 가운데 답에 남긴 낱말의 수
+    const HEAD: usize = 5;
+    let new = read(judge.answer);
+    if old.len() > LONGEST || new.is_empty() {
+        return None;
+    }
+    let is_no = |at: usize| {
+        denies_it(old, at) && !old[at].is(&["아니면", "됐다", "됐어", "됐고"])
+            || old[at].is(&["아니요", "아뇨", "아니에요"])
+            || old[at].is(&["wait"]) && at > 0 && old[at - 1].is(&["no", "oh"])
+    };
+    // 새로 정한 말의 끝. 뒤에 까닭을 덧붙였으면 그 앞이다.
+    let ends = (1..=old.len()).rev().filter(|&end| end == old.len() || old[end - 1].closes() || opens(old, end));
+    for end in ends {
+        // 답의 끝과 똑같이 끝나야 한다.
+        if old[end - 1].core != new[new.len() - 1].core {
+            continue;
+        }
+        for start in (1..end).rev() {
+            if new.len() + 1 < end - start {
+                break;
+            }
+            if !new[new.len().saturating_sub(end - start)..]
+                .iter()
+                .zip(&old[start..end])
+                .all(|(new, old)| new.core == old.core || same(new, old))
+            {
+                continue;
+            }
+            let Some(told) = taken_back(old, start..end, &new, &is_no, judge, HEAD) else { continue };
+            return Some(told);
+        }
+    }
+    None
+}
+
+/// `next`가 새로 정한 말일 때 그 앞에서 거둔 말을 찾아 뺀 글.
+fn taken_back(
+    old: &[Tok],
+    next: Range<usize>,
+    new: &[Tok],
+    is_no: &dyn Fn(usize) -> bool,
+    judge: &mut Judge,
+    longest: usize,
+) -> Option<Unsure> {
+    let raw = |range: Range<usize>| old[range].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>();
+    let kept = new.len().checked_sub(next.len())?;
+    let head = old.iter().zip(new).take_while(|(old, new)| old.core == new.core).count().min(kept);
+    let first = sentence(old, head.min(next.start - 1)).start;
+    if head != kept || head - first.min(head) > longest {
+        return None;
+    }
+    let decides = |toks: &[Tok]| {
+        toks.iter().rev().find(|tok| !is_filler(tok) && !is_signal_word(tok)).is_some_and(|last| {
+            last.is_verb() && last.ends_in(&["게", "게요", "자", "래", "래요", "시다", "시죠", "하죠", "까", "까요"])
+        }) || toks[0].is(&["let's", "i'll", "we'll"])
+    };
+    // 앞에서 정한 말의 끝
+    let cut = (head.max(first + 1)..next.start).find(|&at| is_no(at))?;
+    let gap = (cut..next.start)
+        .filter(|&at| !(is_no(at) || is_signal(old, at) || is_filler(&old[at]) || is_signal_word(&old[at])));
+    let gap: Vec<Tok> = gap.map(|at| old[at].clone()).collect();
+    let (was, why, now) = (&old[first..cut], &old[cut..next.start], &old[next.clone()]);
+    let after = &old[next.end..];
+    // 앞에서 정한 바로 그 이름을 다시 부르는지 본다. "토요일은 …", "버스가 …", "거기 …"
+    let calls = |toks: &[Tok]| {
+        toks.iter().any(|tok| {
+            tok.starts_in(&["거기", "거긴", "그건", "그날", "그때", "그땐"])
+                || tok.is(&["it", "it's", "they", "they're", "that's"])
+                || !tok.is_verb()
+                    && is_item(tok)
+                    && was.iter().any(|old| !old.is_verb() && is_item(old) && old.stem() == tok.stem())
+        })
+    };
+    let more = |tok: &Tok| {
+        !is_named_do(tok) && tok.josa().ends_with('도')
+            || tok.is(&["또", "둘", "각각", "모두", "그리고", "also", "too", "both", "again", "and", "well"])
+    };
+    // 까닭 속의 "어제도"는 둘 다라는 말이 아니다.
+    let both = now.iter().any(more) || was.iter().any(more) || why.iter().any(|tok| tok.is(&["또", "그리고", "also"]));
+    let strange = now.iter().any(|tok| {
+        is_topic(tok)
+            && is_item(tok)
+            && !tok.is_verb()
+            && !is_plain_topic(tok)
+            && !was.iter().any(|old| old.stem() == tok.stem())
+    });
+    // 사이에 따로 시킨 일이 있으면 그것까지 빠진다.
+    let mut at = cut;
+    let mut tasks = false;
+    while at < next.start {
+        let end = sentence(old, at).end.min(next.start);
+        let repeats = old[at..end]
+            .iter()
+            .filter(|tok| is_item(tok) && !tok.is_verb())
+            .all(|tok| now.iter().any(|new| same(new, tok)));
+        tasks |= !repeats && (tells_to(old, &(at..end)) || old[at..end].iter().any(Tok::requests));
+        at = end;
+    }
+    // "아니 큰 소리로. 이모한테 인사해."의 신호는 어떻게 할지를 고친 것이다.
+    let aside = why.last().is_some_and(|last| last.closes() && !last.is_verb() && !last.is_surely_verb())
+        && why.iter().any(|tok| {
+            is_item(tok)
+                && !now.iter().any(|new| same(new, tok) || new.stem() == tok.stem() || tok.core.starts_with(new.stem()))
+        });
+    let english = now.iter().all(|tok| tok.core.is_ascii());
+    let sure = !(aside && !english) && (!english || decides(was) || same_act(was, now));
+    // 앞에서 정한 말은 맺은 말이어야 한다. "서울역에서 타고 아니 용산역에서 내리면 돼."
+    let whole = was.last().is_some_and(|last| last.closes() || last.requests() || asks(last)) || decides(was);
+    let lost = &old[head.max(first)..cut];
+    // "3시에 머리 염색해 줘. 아니다 4시에 해 줘."를 "4시에 해 줘."로 적으면 무엇을 하는지 빠진다.
+    let thin = now
+        .iter()
+        .all(|tok| tok.value.is_some() || is_filler(tok) || tok.requests() || tok.core.starts_with(['해', '하', '할']));
+    // "Let's Let's go", "운동화 구두 신고"
+    let before = (head > first).then(|| &old[head - 1]);
+    let doubled = before.is_some_and(|last| {
+        old[first..head].iter().any(|tok| tok.core == now[0].core)
+            || !is_topic(last)
+                && !english
+                && lost.first().is_some_and(|tok| {
+                    tok.is_verb() || tok.is_surely_verb() || now.iter().any(|new| new.core == tok.core)
+                })
+    });
+    // 마지막 말의 앞쪽을 빼고 적었으면 그 말은 답의 앞에 남아 있어야 한다. "I'll call you tonight, … I'll call tomorrow"
+    let clause = (cut..=next.start).rev().find(|&at| at == cut || opens(old, at) || is_no(at - 1)).unwrap_or(cut);
+    let continues = old[clause..next.start].iter().all(|tok| {
+        clause == cut
+            || is_filler(tok)
+            || tok.is(&["do", "it"])
+            || is_signal_word(tok)
+            || old[first..head].iter().any(|kept| kept.core == tok.core)
+    });
+    let topic = lost.iter().any(|tok| is_topic(tok) && is_item(tok) && !tok.is_verb() && !is_plain_topic(tok));
+    // 뒤에 덧붙인 말은 거둔 것을 두고 한 말일 때만 뺀다. "치킨은 어제 먹었잖아"
+    let trailing = after.is_empty() || calls(after) && !after.iter().any(Tok::requests) && !decides(after);
+    // "이모 불러 와. 아니요 저는 됐어요. 고모 불러 와."의 "아니요"는 다른 물음에 한 대답이다. 신호와 새로 정한 말의 사이에는 같은 말이나, 거둔
+    // 것을 두고 한 말만 올 수 있다.
+    let again = gap.iter().any(is_item)
+        && gap
+            .iter()
+            .filter(|tok| is_item(tok))
+            .all(|tok| now.iter().any(|new| same(new, tok) || new.stem() == named_stem(tok)));
+    let answered =
+        !gap.is_empty() && !again && !calls(&gap) && !old[first..head].iter().any(|kept| kept.core == gap[0].core);
+    if !sure
+        || answered
+        || !whole
+        || link(was).is_some()
+        || topic
+        || !lost.iter().any(|tok| is_item(tok) || tok.is(&["tonight", "today", "tomorrow"]))
+        || !(english && now[0].is(&["let's"]) && was[0].is(&["let's"]) || covers(lost, now))
+        || vague(was, now) && !(now.len() > 1 && matches!(now[now.len() - 2].josa(), "로" | "으로"))
+        || thin && lost.iter().any(|tok| is_item(tok) && tok.value.is_none())
+        || doubled
+        || now.len() == 1 && head == first && !now[0].is_verb() && !now[0].ends_in(&["요"])
+        || !continues
+        || now[..now.len() - 1].iter().any(Tok::closes)
+        || sentence(old, cut - 1).start != first
+        || !trailing
+        || both
+        || strange
+        || tasks
+        || cares(was)
+        || was.iter().any(|tok| is_condition(tok) || did(tok))
+        || now.iter().all(|tok| !is_item(tok) && !tok.core.is_ascii())
+        || order(was).is_some() && order(was) != order(now)
+    {
+        return None;
+    }
+    let text = judge.accepts([raw(0..head), raw(next.clone())].concat().join(" "))?;
+    // "Let's order … Let's get …"의 "Let's"는 뒤의 것이 남았다고 본다.
+    let shift =
+        (first..head).rev().zip((cut..next.start).rev()).take_while(|(a, b)| old[*a].core == old[*b].core).count();
+    let mut dropped = as_said(old, head - shift..next.start - shift);
+    if !after.is_empty() {
+        dropped = format!("{dropped}. {}", as_said(old, next.end..old.len()));
+    }
+    Some(Unsure { text, dropped })
+}
+
+/// "회색이요"의 "회색"
+fn named_stem(tok: &Tok) -> &str {
+    ["이요", "이에요", "예요", "요"].iter().find_map(|tail| tok.core.strip_suffix(tail)).unwrap_or(tok.stem())
+}
+
+/// 거둔다는 신호이거나 뜻 없이 멈춘 말인지 여부.
+fn is_signal_word(tok: &Tok) -> bool {
+    tok.is(&["아", "앗", "어", "음", "oh", "no", "wait", "에이"])
 }
 
 /// 새로 정한 말이 무엇을 할지 줄였는지 여부. "금요일에 청소할게 아니 토요일에 할게"를 "토요일에 할게"로 적으면 청소가 빠진다.
@@ -2838,9 +3042,14 @@ fn spoken(old: &[Tok], gone: &[bool], clauses: &[Range<usize>], dropped: &[usize
     }
     let texts = runs.into_iter().filter_map(|run| {
         // 낱말을 골라 이으면 "채식하는 분이 있잖아"의 "있잖아"나 "아니"가 빠진다. 뺀 자리의 처음부터 끝까지를 그대로 적는다.
+        let end = run.end;
         let mut words = run.filter(|&at| gone[at]);
         let first = words.next()?;
         let last = words.next_back().unwrap_or(first);
+        // "for that"의 "that"은 뜻이 없는 말이라 뺀 말로 세지 않았지만, 문장이 거기에서 끝나면 함께 적는다.
+        let rest = &old[last + 1..end];
+        let light = rest.iter().all(|tok| tok.is(&["that", "this", "it", "them", "there", "then"]));
+        let last = if light && old[end - 1].closes() { end - 1 } else { last };
         Some(as_said(old, first..last + 1)).filter(|text| !text.is_empty())
     });
     texts.collect::<Vec<_>>().join(". ")
@@ -3999,6 +4208,51 @@ mod tests {
                 "파일 이름은 여름 휴가 계획으로 해 줘. 파일 이름은 여름 여행 계획으로 해 줘.",
                 "파일 이름은 여름 휴가 계획으로 해 줘.",
             ),
+        ] {
+            assert_eq!(unsure(said, answer, true), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_last_word_of_a_reason_is_told() {
+        let (said, answer) =
+            ("Bring the blue tent. No, it's too small for that. Bring the green one.", "Bring the green one.");
+        let gone = "Bring the blue tent. No, it's too small for that";
+        assert_eq!(dropped(said, answer).as_deref(), Some(gone));
+        // 답에 남은 말은 적지 않는다.
+        let (said, answer) =
+            ("토요일에 이사할게 아니 일요일에 할게 트럭은 내가 부를게", "일요일에 이사할게. 트럭은 내가 부를게.");
+        assert_eq!(dropped(said, answer).as_deref(), Some("토요일에"));
+    }
+
+    #[test]
+    fn what_a_clear_signal_takes_back_is_told() {
+        for (said, answer, gone) in [
+            (
+                "파란색으로 할게요. 아 아니요, 회색이요. 회색으로 해주세요.",
+                "회색으로 해주세요.",
+                "파란색으로 할게요. 아 아니요, 회색이요",
+            ),
+            (
+                "치킨 시킬까? 아니다 피자로 하자 치킨은 어제 먹었잖아.",
+                "피자로 하자.",
+                "치킨 시킬까. 치킨은 어제 먹었잖아",
+            ),
+            ("오늘 운동 갈 거야. 아니다. 오늘은 쉬고 내일 갈래.", "오늘은 쉬고 내일 갈래.", "오늘 운동 갈 거야"),
+        ] {
+            assert_eq!(dropped(said, answer).as_deref(), Some(gone), "{said}");
+        }
+        for (said, answer) in [
+            // 다른 물음에 한 대답
+            ("이모 불러 와. 아니요 저는 됐어요. 고모 불러 와.", "고모 불러 와."),
+            ("할머니 모셔 와. 아니에요 혼자 갈 수 있어요. 할아버지 모셔 와.", "할아버지 모셔 와."),
+            // 맺지 않은 말, 함께 빠지는 물건과 때, 방법을 고친 신호
+            ("서울역에서 타고 아니 용산역에서 내리면 돼.", "용산역에서 내리면 돼."),
+            ("3시에 머리 염색해 줘. 아니다 4시에 해 줘.", "4시에 해 줘."),
+            ("내일 2시에 병원 앞에서 만나자. 아니 3시에 만나자.", "3시에 만나자."),
+            ("삼촌한테 인사해. 아니 큰 소리로. 이모한테 인사해.", "이모한테 인사해."),
+            ("커피 두 잔 주세요. 아 아니다 케이크도 하나 주세요.", "케이크도 하나 주세요."),
+            ("Put the sofa by the window. No, the sun will fade it. Put it by the door.", "Put Put it by the door."),
         ] {
             assert_eq!(unsure(said, answer, true), None, "{said}");
         }
