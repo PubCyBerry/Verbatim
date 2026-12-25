@@ -1,7 +1,7 @@
 //! 설정.
 
 use verbatim_core::{
-    catalog,
+    catalog::{self, Model},
     ipc::Command,
     keyboard::Setup,
     screenshot,
@@ -13,6 +13,7 @@ use crate::{
     data::Data,
     item::{Act, Order},
     page::{Page, PageName, Plan, Room, Window},
+    pages::models::row_of,
     stage::Time,
     widgets::{Living, Row, Stack, flip},
 };
@@ -126,7 +127,7 @@ fn tidy_row(state: &State) -> Row {
     match state.tidy_need() {
         None => row.detail("말한 글을 목록과 문단으로 정리합니다").switch(state.settings.tidy),
         Some(need @ TidyNeed::Clean) => row.detail(need.note()).switch(false).disabled(),
-        Some(need) => row.detail(need.note()).opens(Act::Open(PageName::Models)),
+        Some(need) => row.detail(need.note()).opens(Act::OpenAt(PageName::Models, row_of(Model::tidier()))),
     }
 }
 

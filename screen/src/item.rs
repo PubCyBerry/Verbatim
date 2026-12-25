@@ -215,6 +215,8 @@ pub enum Act {
     Do(Order),
     /// 받아쓰는 화면은 아래에서 올라오고, 하위 페이지는 옆에서 온다.
     Open(PageName),
+    /// 페이지를 열고 이 항목이 보이는 곳까지 스크롤해 둔다.
+    OpenAt(PageName, Id),
     /// 목록의 줄 `row`를 펼쳐 페이지를 연다. 줄은 페이지에서 고정되지 않은 첫 항목의 자리로 옮겨 가고, 돌아올 때는 거꾸로 접힌다.
     Unfold {
         page: PageName,

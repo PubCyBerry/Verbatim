@@ -153,11 +153,13 @@ pub struct Nav {
     path: RwSignal<Path>,
     /// 화면을 나가기 전에 먼저 닫을 것. 끝이 가장 나중에 연 것이다.
     layers: StoredValue<Vec<RwSignal<bool>>>,
+    /// 다음에 여는 화면에서 보일 곳까지 스크롤할 요소의 id.
+    seek: StoredValue<Option<&'static str>>,
 }
 
 impl Nav {
     pub fn new() -> Self {
-        Self { path: RwSignal::new(Path::new()), layers: StoredValue::default() }
+        Self { path: RwSignal::new(Path::new()), layers: StoredValue::default(), seek: StoredValue::default() }
     }
 
     pub fn page(self) -> Page {
@@ -172,6 +174,17 @@ impl Nav {
     /// `page`를 연다.
     pub fn open(self, page: Page) {
         self.go(page, if page == Page::Dictation { Turn::Rise } else { Turn::Deeper });
+    }
+
+    /// `page`를 열고 `id`인 요소가 보이는 곳까지 스크롤해 둔다.
+    pub fn open_at(self, page: Page, id: &'static str) {
+        self.seek.set_value(Some(id));
+        self.open(page);
+    }
+
+    /// [`Self::open_at`]에서 정한 요소의 id. 한 번만 준다.
+    pub fn sought(self) -> Option<&'static str> {
+        self.seek.try_update_value(Option::take).flatten()
     }
 
     /// 목록의 줄을 눌러 그 기록을 `page`에 연다.

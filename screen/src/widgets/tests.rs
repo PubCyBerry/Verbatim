@@ -408,6 +408,14 @@ fn tidying_tells_what_it_needs() {
     assert_eq!((row.node.name.as_str(), row.node.on), ("말이 끝나면 저절로 다듬기, Gemma 4 E2B를 받으면 씁니다", None));
     assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
     assert_eq!(rig.screen.page_name(), PageName::Models);
+    // 화면이 낮아도 받을 모델의 줄이 보인다. 앞 페이지로 돌아가 다시 열면 처음부터 보인다.
+    let mut rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
+    let row = rig.named(TITLE).clone();
+    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
+    rig.settle();
+    let model = verbatim_core::catalog::Model::tidier().title();
+    let shown = rig.named(&model).rect;
+    assert!(shown.y > SHAPE.insets[0] && shown.y + shown.h < SHAPE.height - 100.0, "{shown:?}");
 
     state.model_mut(verbatim_core::catalog::Model::tidier()).file.installed = true;
     let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);

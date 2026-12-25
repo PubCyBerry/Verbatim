@@ -17,7 +17,7 @@ use crate::{
     bridge,
     nav::{Page, nav},
     overlay::{Choices, Confirm, Sheet},
-    pages::dictation::LanguageSheet,
+    pages::{dictation::LanguageSheet, models::TIDIER},
     store::store,
     widgets::{
         Button, IconButton, Phase, Progress, Row, Section, SwitchRow, download_label, icon, phase_of, verifying,
@@ -189,7 +189,7 @@ fn TidyRow() -> impl IntoView {
         Some(need @ TidyNeed::Clean) => {
             view! { <SwitchRow title=TITLE detail=need.note() checked=Memo::new(|_| false) disabled=true on_change=|_| () /> }.into_any()
         }
-        Some(need) => view! { <Row title=TITLE detail=need.note() on_press=move || nav.open(Page::Models) /> }.into_any(),
+        Some(need) => view! { <Row title=TITLE detail=need.note() on_press=move || nav.open_at(Page::Models, TIDIER) /> }.into_any(),
     }
     }
 }

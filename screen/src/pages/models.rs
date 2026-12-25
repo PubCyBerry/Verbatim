@@ -52,6 +52,11 @@ impl Page for Models {
     }
 }
 
+/// `model`의 줄.
+pub fn row_of(model: Model) -> Id {
+    Id("model", catalog::every().position(|one| one == model).expect("every model is listed") as u64)
+}
+
 impl Models {
     /// 모델 하나의 줄. `lined`면 아래에 선을 긋는다.
     fn row(&mut self, model: Model, number: u64, lined: bool, data: &Data, stack: &mut Stack, room: &mut Room) {

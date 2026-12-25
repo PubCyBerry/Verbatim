@@ -88,6 +88,9 @@ fn find(root: &Element, selector: &str) -> Option<Element> {
     root.query_selector(selector).ok().flatten()
 }
 
+/// 찾아간 줄의 위에 남기는 폭(px). 줄이 속한 묶음의 제목이 함께 보인다.
+const ABOVE: i32 = 72;
+
 /// 이 기록의 줄에 적힌 글과 그 글의 위치. 화면에 보이지 않으면 `None`.
 fn row(page: &Element, record: u64) -> Option<(Element, f64)> {
     let row = find(page, &format!("[data-record=\"{record}\"]"))?;
@@ -104,6 +107,10 @@ fn turn(nav: Nav, main: &Element, leaving: Leaving) {
     }
     nav.remember(leaving.scroll);
     page.set_scroll_top(nav.scroll());
+    if let Some(row) = nav.sought().and_then(|id| find(&page, &format!("#{id}"))) {
+        let away = row.get_bounding_client_rect().top() - page.get_bounding_client_rect().top();
+        page.set_scroll_top(away as i32 - ABOVE);
+    }
     leaving.put_back(main);
     let turn = nav.turn();
     let _ = leaving.page.class_list().toggle_with_force("over", !turn.covers());
