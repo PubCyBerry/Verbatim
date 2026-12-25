@@ -708,6 +708,8 @@ mod tests {
         for (said, answer, dropped) in [
             ("거실 불 꺼 줘. 아 잠깐 안방 불 꺼 줘.", "안방 불 꺼 줘.", "거실 불 꺼 줘"),
             ("엄마한테 꽃 보내 줘. 잠깐만 아빠한테 꽃 보내 줘.", "아빠한테 꽃 보내 줘.", "엄마한테 꽃 보내 줘"),
+            ("2층 불 꺼 줘. 잠깐만 3층 불 꺼 줘.", "3층 불 꺼 줘.", "2층 불 꺼 줘"),
+            ("형한테 전화해. 아 잠깐 누나한테 전화해.", "누나한테 전화해.", "형한테 전화해"),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
             assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
@@ -715,8 +717,14 @@ mod tests {
             let both = said.replace("잠깐만", "잠깐만 그리고").replace("잠깐 ", "잠깐 그리고 ");
             assert_eq!(Answer::check(&both, answer, true, true), Answer::Refused, "{both}");
         }
-        let said = "우유 사 와. 아니 두유 사 와.";
-        assert_eq!(Answer::check(said, "두유 사 와.", true, true), Answer::Tidied("두유 사 와.".to_owned()));
+        // 거둔다고 했거나 때와 개수만 다시 말했다.
+        for (said, answer) in [
+            ("우유 사 와. 아니 두유 사 와.", "두유 사 와."),
+            ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘."),
+            ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()));
+        }
     }
 
     /// 버린 "약을"을 되살리면 "할머니가 약을 병원에 가셨어."가 알림 없이 들어간다.
