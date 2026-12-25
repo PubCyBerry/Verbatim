@@ -511,6 +511,9 @@ fn what_was_said_can_be_selected() {
     // 자리는 화면에서 잰 것이고, 셋째 문단은 빈 줄의 아래에 있다.
     let place = |block: usize| (selection.blocks[block].spots[0].rect.x, selection.blocks[block].spots[0].rect.y);
     assert_eq!((selection.blocks.len(), place(0), place(2)), (3, (said.x, said.y), (said.x, said.y + 48.0)));
+    // 손잡이는 패널의 밖으로 나가지 않는다.
+    let (from, to) = selection.seen;
+    assert!(HANDLE < from && from < said.y && to == SHAPE.height - SHAPE.insets[2], "{from} {to}");
     rig.touch(TouchKind::Up, at);
     assert!(rig.screen.copy_all());
     assert_eq!(rig.screen.take_orders(), [Order::Copy("음 내일 만나요\n\n음 그래요".to_owned())]);

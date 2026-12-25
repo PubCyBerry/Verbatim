@@ -247,7 +247,7 @@ impl Reading {
         }
         let scrolled = self.show(source, area, room);
         if let Some(at) = self.selecting.take() {
-            self.select(at, scrolled, room);
+            self.select(at, scrolled, (area.top, room.height - area.bottom), room);
         }
         self.place(source, scrolled, room, items);
         (origin + self.story.borrow().height() + room.dp(BELOW) + area.bottom, scrolled)
@@ -552,7 +552,7 @@ impl Reading {
     }
 
     /// 글의 `(x, y)`에 있는 낱말부터 고르게 한다.
-    fn select(&mut self, (x, y): (f32, f32), scrolled: f32, room: &mut Room) {
+    fn select(&mut self, (x, y): (f32, f32), scrolled: f32, seen: (f32, f32), room: &mut Room) {
         let story = self.story.borrow();
         let Some(hit) = story.at(x, y, room.ruler) else { return };
         let (left, top) = (Self::left(room), self.origin - room.top - scrolled);
@@ -574,7 +574,8 @@ impl Reading {
         let Some((block, word)) = first.filter(|(_, range)| !range.is_empty()) else { return };
         drop(story);
         self.selected = true;
-        room.order(Order::Select(Some(Selection { blocks, from: (block, word.start), to: (block, word.end) })));
+        let (from, to) = ((block, word.start), (block, word.end));
+        room.order(Order::Select(Some(Selection { blocks, from, to, seen })));
     }
 }
 

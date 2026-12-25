@@ -249,7 +249,8 @@ impl SaidText {
             blocks.push(TextBlock { letters: letters.clone(), face: BODY, spots });
         }
         let (block, word) = first.filter(|(_, word)| !word.is_empty())?;
-        Some(Selection { blocks, from: (block, word.start), to: (block, word.end) })
+        // 보이는 곳은 창이 안다.
+        Some(Selection { blocks, from: (block, word.start), to: (block, word.end), seen: (0.0, room.height) })
     }
 }
 
