@@ -1211,8 +1211,12 @@ fn called_back(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Ran
     let half = new[0].core.split(' ').next().is_some_and(|word| ["반", "반만"].contains(&word))
         && new.len() <= 2
         && (was.len() == 1 && was[0].value.is_some() || was.len() == 2 && was[0].is(&["한", "두", "세", "네"]));
-    // "거실 불 꺼 줘. 잠깐만 안방 불 꺼 줘."처럼 같은 이름을 꾸미는 말만 바꾸었다.
-    let name = |tok: &Tok| tok.value.is_none() && tok.josa().is_empty() && !tok.is_verb() && !tok.is_surely_verb();
+    // "거실 불 꺼 줘. 잠깐만 안방 불 꺼 줘."나 "2층 불 꺼 줘. 잠깐만 3층 불 꺼 줘."처럼 같은 이름을 꾸미는 말만 바꾸었다.
+    let floor =
+        |value: &Value| matches!(value, Value::Number { unit, .. } if ["층", "호", "호실"].contains(&unit.as_str()));
+    let name = |tok: &Tok| {
+        tok.value.as_ref().is_none_or(floor) && tok.josa().is_empty() && !tok.is_verb() && !tok.is_surely_verb()
+    };
     let owned = tail > 1
         && was.len() == 1
         && new.len() == 1

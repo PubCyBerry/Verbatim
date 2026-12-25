@@ -1371,13 +1371,19 @@ pub fn pauses(said: &str, answer: &str) -> Option<bool> {
         let before = &old[super::align::sentence(&old, from)];
         // "택배는 경비실에 놔 주세요. 잠깐만 현관에"와 "빨간색으로 할게요. 잠깐만요 검은색으로"는 하나를 고르는 말이라 고쳐 말한 것이다.
         let chosen = |tok: &Tok| matches!(tok.josa(), "은" | "는" | "로" | "으로");
-        if !old[from].requests() || before.iter().any(chosen) {
+        // "형한테 전화해. 아 잠깐 누나한테 전화해."
+        let whom = |tok: &Tok| matches!(tok.josa(), "한테" | "에게" | "께");
+        let told = old[from].ends_in(&["해"]) && before.iter().any(whom);
+        if !(old[from].requests() || told) || before.iter().any(chosen) {
             return None;
         }
         // "5시에 봐요. 아 잠깐만, 6시에 봐요."처럼 때만 다시 말한 것은 고쳐 말한 것이다.
-        let gone = before
-            .iter()
-            .any(|tok| tok.value.is_none() && !is_filler(tok) && !tok.is_verb() && !tok.requests() && !left(tok));
+        // "2층"은 때나 개수와 달리 어느 것인지를 가리킨다. "번"은 "두 번"처럼 개수일 때가 많아 넣지 않는다.
+        let which = |value: &Value| matches!(value, Value::Number { unit, .. } if ["층", "호", "호실"].contains(&unit.as_str()));
+        let gone = before.iter().any(|tok| match &tok.value {
+            Some(value) => which(value) && !new.iter().any(|new| new.value.as_ref() == Some(value)),
+            None => !is_filler(tok) && !tok.is_verb() && !tok.requests() && !left(tok),
+        });
         gone.then(|| old[at + 1..].iter().take(2).any(|tok| tok.is(&BOTH)))
     })
 }
