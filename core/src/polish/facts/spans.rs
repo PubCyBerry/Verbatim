@@ -1312,11 +1312,13 @@ fn states(word: &str) -> bool {
     named || NOUNS.iter().any(|noun| stem.ends_with(noun))
 }
 
+/// 꾸밈을 받아도 이름이 아니라 문장을 맺는 말. "자꾸 멈추는 것 같아요"
+pub const BOUND: [&str; 7] = ["것", "거", "게", "데", "때", "줄", "지"];
+
 /// 뒤의 이름이 다른 이름을 꾸미는 말의 주어인지 여부. "아이를 아이가 좋아하는 놀이터에 데려가"
 ///
 /// "세탁기를 세탁기가 자꾸 멈추는 것 같아요"의 "것"은 꾸밈을 받는 이름이 아니라 문장을 맺는 말이다.
 fn acts_inside(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
-    const BOUND: [&str; 7] = ["것", "거", "게", "데", "때", "줄", "지"];
     let subject = josa(&words[later[same - 1]], &words[said[*end]]);
     // 다음 문장의 말은 뒤의 이름과 상관없다. "버스가 정류장을 버스가 너무 추워. 에어컨 좀 줄여"
     let closes = |at: usize| words[at].raw.ends_with(['.', '?', '!']);
