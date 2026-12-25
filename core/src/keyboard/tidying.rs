@@ -91,16 +91,12 @@ impl Answer {
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
-        let found = Self::weigh(asked, &answer, lines, doubtful);
-        if found != Self::Refused {
-            return found;
-        }
-        // 한 낱말로 적힌 "사와"를 "사 와"로 띄어 쓴 답은 붙여서 확인하고, 띄어 쓴 대로 넣는다.
-        let Some((joined, apart)) = polish::join(asked, &answer) else { return found };
-        match Self::weigh(asked, &joined, lines, doubtful) {
-            Self::Tidied(text) => Self::Tidied(polish::part(&text, &apart)),
-            Self::Same => Self::Tidied(polish::part(&joined, &apart)),
-            Self::Unsure(told) => Self::Unsure(Unsure { text: polish::part(&told.text, &apart), ..told }),
+        // 띄어쓰기는 말한 글과 같게 되돌려 확인하고, 뜻이 달라지지 않는 것만 답대로 띄어 쓴다. "사와"와 "사 와"
+        let (plain, cuts) = polish::unspace(asked, &answer);
+        match Self::weigh(asked, &plain, lines, doubtful) {
+            Self::Same if !cuts.is_empty() => Self::Tidied(polish::respace(&plain, &cuts)),
+            Self::Tidied(text) => Self::Tidied(polish::respace(&text, &cuts)),
+            Self::Unsure(told) => Self::Unsure(Unsure { text: polish::respace(&told.text, &cuts), ..told }),
             found => found,
         }
     }
@@ -887,7 +883,7 @@ mod tests {
         assert_eq!(told.dropped, "두 개 사와. 냉장고 보니까 하나 남았네");
         // 띄어 쓴 것 말고 다른 것도 달라졌다.
         assert_eq!(Answer::check("우유 두 개 사와.", "우유 세 개 사 와.", true, true), Answer::Refused);
-        // 다른 띄어쓰기는 뜻을 바꾸므로 받지 않는다.
+        // 다른 띄어쓰기는 뜻을 바꾸므로 말한 대로 둔다.
         for (said, answer) in [
             ("일이만 원 차이면 그냥 좋은 거사.", "일이 만 원 차이면 그냥 좋은 거 사."),
             ("일이만 원이면 우유 사와.", "일이 만 원이면 우유 사 와."),
@@ -899,9 +895,14 @@ mod tests {
             ("이만 갈게.", "이 만 갈게."),
             ("너도 나와.", "너도 나 와."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+            let put = match Answer::check(said, answer, true, true) {
+                Answer::Same => said.to_owned(),
+                Answer::Tidied(text) => text,
+                found => panic!("{said}: {found:?}"),
+            };
+            assert_eq!(put.replace("사 와", "사와"), said);
         }
-        assert_eq!(Answer::check("밥은 안치기만 했어.", "밥은 안 치기만 했어.", true, true), Answer::Refused);
+        assert_eq!(Answer::check("밥은 안치기만 했어.", "밥은 안 치기만 했어.", true, true), Answer::Same);
         assert_eq!(Answer::check("우유 사와.", "우유 사지 마. 와.", true, true), Answer::Refused);
     }
 
