@@ -218,6 +218,28 @@ impl View<'_> {
             && said.iter().zip(NTH).all(|(&i, nth)| self.old[i].core == nth)
     }
 
+    /// "하나 수압, 둘 햇빛, 셋 층간 소음"에서 항목을 열며 센 말인지 여부. "사과 하나, 배 둘"은 이름 뒤에서 수를 말한 것이다.
+    fn counts_off(&self, at: usize) -> bool {
+        const COUNTS: [&[&str]; 5] = [&["하나"], &["둘"], &["셋", "세"], &["넷", "네"], &["다섯"]];
+        let old = self.old;
+        if !self.is_list() || !COUNTS.iter().any(|words| old[at].is(words)) {
+            return false;
+        }
+        let said: Vec<usize> = (0..old.len()).filter(|&i| COUNTS.iter().any(|words| old[i].is(words))).collect();
+        // "확인할 거 하나 수압"
+        let opens = said[0].checked_sub(1).is_none_or(|before| {
+            let before = &old[before];
+            before.mark.is_some() || is_thing(before) || announces(before) || matches!(before.josa(), "은" | "는")
+        });
+        let heads =
+            |&i: &usize| old[i].mark.is_none() && !old[i].last && old.get(i + 1).is_some_and(|next| !is_thing(next));
+        opens
+            && said.len() > 1
+            && said.len() == self.items.len()
+            && said.iter().zip(COUNTS).all(|(&i, words)| old[i].is(words))
+            && said.iter().all(heads)
+    }
+
     /// 여러 낱말로 된 군말을 빠져도 되는 말로 적는다.
     pub fn free_phrases(&self, free: &mut [bool]) {
         for phrase in PHRASES {
@@ -241,6 +263,9 @@ impl View<'_> {
         let old = self.old;
         let tok = &old[at];
         let (before, next) = (at.checked_sub(1).map(|i| &old[i]), old.get(at + 1));
+        if self.counts_off(at) {
+            return true;
+        }
         if is_filler(tok) {
             return self.is_empty_word(at);
         }
@@ -253,6 +278,12 @@ impl View<'_> {
             let placed = before.is_some_and(|tok| tok.is(&["the", "my", "your"])) && tok.core.is_ascii()
                 || tok.is(&["끝으로"]) && !self.starts(at)
                 || tok.starts_in(&NTH) && !matches!(tok.josa(), "" | "로" | "으로" | "은" | "는");
+            // "첫째 예방 접종해야 돼. 둘째 예방 접종해야 돼."의 "첫째"는 아이다.
+            let twin = |i: usize| {
+                let same = |by: usize| old.get(i + by).zip(old.get(at + by)).is_some_and(|(a, b)| a.core == b.core);
+                i != at && old[i].starts_in(&NTH) && same(1) && same(2)
+            };
+            let placed = placed || tok.starts_in(&NTH) && (0..old.len()).any(twin);
             let dated = placed || names_nth(tok, next) && !(tok.core.ends_with("번째") && self.counts_nth());
             return self.is_list() && !dated && (!tells || self.items.len() > 2)
                 || self.starts(at) && tok.is(&["일단", "우선", "then"]);

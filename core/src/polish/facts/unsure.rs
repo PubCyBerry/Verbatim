@@ -14,6 +14,7 @@ use super::{
     super::scope::caught,
     accept,
     align::{same, sentence, view},
+    spans::{self, brings_back},
     spare::{is_filler, light},
     tok::{Tok, read},
     turn::{Cue, adds, cue, is_generic, is_item, rivals},
@@ -49,7 +50,11 @@ pub struct Unsure {
 /// `answer`가 말한 것을 거둔 답일 수 있으면 넣을 글과 뺀 말. 확실한 답이나 뜻이 바뀐 답이면 `None`이다.
 pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let (said, answer) = (said.trim(), answer.trim());
-    if super::super::is_long(said) || super::super::is_long(answer) || said.contains(|c| ('ぁ'..='ヿ').contains(&c)) {
+    if read(said).is_empty()
+        || super::super::is_long(said)
+        || super::super::is_long(answer)
+        || said.contains(|c| ('ぁ'..='ヿ').contains(&c))
+    {
         return None;
     }
     let (old, new) = (floors(read(said)), read(answer));
@@ -81,8 +86,31 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         let pairs = |toks: &[Tok]| toks.windows(2).filter(|two| time(&two[0]) && time(&two[1])).count();
         pairs(&read(text)) > pairs(&old)
     };
+    // "병원은 내일 가자 … 병원은 모레 가자"를 "내일 모레 가자"로 이으면 말하지 않은 때가 된다.
+    // "수요일 오전 10시로"의 "오전"은 앞의 날에 붙는다.
+    let half = |tok: &Tok| tok.starts_in(&["오전", "오후", "아침", "점심", "저녁", "밤", "새벽", "낮"]);
+    let days = |near: &[Tok]| near.iter().all(|tok| matches!(tok.value, Some(Value::Day(_))));
+    let joins = |text: &str| {
+        read(text).windows(2).any(|near| {
+            let spoken = |old: &[Tok]| old[0].core == near[0].core && old[1].core == near[1].core;
+            days(near) && !half(&near[1]) && !old.windows(2).any(spoken)
+        })
+    };
+    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺐다고 알리는 때는 괜찮다.
+    let settled = |told: &Unsure| {
+        let (new, gone) = (read(&told.text), read(&told.dropped));
+        let when = |tok: &&Tok| tok.is(&["지금", "이따", "이따가", "아까", "방금", "요즘"]);
+        // "지금 청소하자 … 아까 청소하자"에서 "아까"만 빠지고 뒤의 "청소하자"가 남은 답
+        let hangs = gone.last().filter(when).is_some_and(|last| {
+            let next = old.iter().rposition(|tok| tok.core == last.core).and_then(|at| old.get(at + 1));
+            next.is_some_and(|next| new.iter().any(|tok| tok.core == next.core))
+        });
+        !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
+    };
     let sound = |told: &Unsure| {
         !also
+            && !joins(&told.text)
+            && settled(told)
             && !sighs(&told.dropped)
             && !twice(&told.text)
             && !leaves_old(&old, &told.dropped)
@@ -107,6 +135,12 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let told =
         told.or_else(|| known.then(|| restated(&old, &mut Judge::new(said, &bare, lines))).flatten().filter(sound));
     let told = told.or_else(|| revised(&old, &mut Judge::new(said, answer, lines)).filter(sound));
+    let told = told.or_else(|| {
+        let (text, dropped) = spans::replaced(said, answer)?;
+        let sure =
+            accept(said, answer, lines).is_ok_and(|text| same_letters(&text, answer) || brings_back(&text, answer));
+        (!sure).then_some(Unsure { text, dropped })
+    });
     told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
 }
 
@@ -796,7 +830,7 @@ impl<'a> Judge<'a> {
 
     fn passes(&self, text: &str, answer: &str) -> Option<String> {
         let found = accept(&ended(text.to_owned(), self.said), answer, self.lines).ok();
-        found.filter(|found| same_letters(found, answer))
+        found.filter(|found| stands_for(self.said, found, answer))
     }
 
     /// 낱말이 답과 비슷한지 여부. [`accept`]는 군말과 조사와 말끝이 다른 것만 받으므로, 첫 글자까지 다른 낱말은 거의 없다.
@@ -1911,7 +1945,7 @@ fn decide(said: &str, old: &[Tok], answer: &str, lines: bool, told: Option<Range
     // 뺀 말과 신호가 없는 글로 다시 확인한다.
     let text = kept(old, &clauses, &taken).into_iter().find_map(|rest| {
         // 걸린 문장을 되돌린 글이면 모델의 답이 아니다.
-        accept(&ended(rest, said), answer, lines).ok().filter(|text| same_letters(text, answer))
+        accept(&ended(rest, said), answer, lines).ok().filter(|text| stands_for(said, text, answer))
     })?;
     // 할 일이나 조건이 사라지지 않았는지는 말한 글과 견주어야 안다.
     // 까닭인 줄 안 문장은 할 일이 아니다. "배추가 늦게 온대"
@@ -2698,6 +2732,26 @@ fn objects(toks: &[Tok]) -> bool {
         two[0].is(&["비", "눈", "비가", "눈이"]) && two[1].starts_in(&["오", "온", "와", "올"]) && !two[1].supposes()
     });
     booked || wet || more || (0..toks.len()).any(|at| firm(at) && (toks[at].is(&WHOLE) || toks[at].starts_in(&HEADS)))
+}
+
+/// 확인한 글 `text`가 모델의 답이거나, 답에서 빠진 "우리"나 부르는 말만 되살린 것인지 여부. "지하철 타자."와 "우리 지하철 타자."
+///
+/// 되살린 글은 `said`에서 말한 문장 하나와 같아야 한다. 때를 말한 "이따"가 빠진 답은 무엇을 정했는지 알 수 없어 받지 않는다.
+fn stands_for(said: &str, text: &str, answer: &str) -> bool {
+    if same_letters(text, answer) {
+        return true;
+    }
+    let spelled = |toks: Vec<Tok>| toks.into_iter().filter(|tok| !is_filler(tok)).collect::<Vec<_>>();
+    let (old, new) = (spelled(read(said)), spelled(read(text)));
+    let whole = (0..(old.len() + 1).saturating_sub(new.len())).any(|at| {
+        let same = old[at..].iter().zip(&new).all(|(old, new)| old.core == new.core);
+        let begins = at == 0 || old[at - 1].closes() || old[at - 1].is_surely_verb();
+        let ends = at + new.len() == old.len() || old[at + new.len() - 1].closes();
+        same && begins && ends
+    });
+    let first = new.first().is_some_and(|tok| tok.is(&["우리", "여보", "자기야", "얘들아", "애들아"]));
+    let rest = new.iter().skip(1).map(|tok| tok.raw.as_str()).collect::<Vec<_>>().join(" ");
+    whole && first && same_letters(&rest, answer)
 }
 
 /// 글자와 숫자가 같은 글인지 여부.
