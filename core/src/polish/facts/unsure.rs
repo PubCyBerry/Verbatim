@@ -554,13 +554,28 @@ fn restarts(old: &[Tok], first: &Range<usize>, next: &Range<usize>) -> bool {
     let count = |toks: &[Tok]| !toks.is_empty() && toks.iter().all(is_count);
     let way = |toks: &[Tok]| toks.iter().any(|tok| matches!(tok.josa(), "로" | "으로"));
     let again = was.first().zip(now.first()).is_some_and(|(was, now)| was.core == now.core);
+    // "파일 이름은 여름 휴가 계획으로 해 줘. 파일 이름은 여름 여행 계획으로 해 줘."처럼 이름의 가운데만 바꾸었다.
+    let same_head = was.iter().zip(now).take_while(|(was, now)| was.core == now.core).count();
+    let within = |toks: &[Tok], own: &[Tok]| {
+        let end = toks.iter().rposition(|tok| matches!(tok.josa(), "로" | "으로"));
+        !own.is_empty()
+            && end
+                .is_some_and(|end| own.iter().all(|tok| toks[same_head..=end].iter().any(|word| word.core == tok.core)))
+    };
+    let renamed = was[..same_head].iter().any(|tok| is_topic(tok) && is_item(tok))
+        && was.iter().any(|tok| tok.stem_is(&["이름", "제목", "파일명", "별명", "주제"]))
+        && within(was, &gone)
+        && within(now, &put);
     let points =
         was.iter().take(3).any(|tok| tok.is(&["it", "them"])) && now.iter().take(3).any(|tok| tok.is(&["it", "them"]));
     again
         && same_act(was, now)
         && !cares(was)
         && !marks_both(old, first, &(next.start..next.start), next)
-        && (count(&gone) && count(&put) || is_topic(&was[0]) && way(&gone) && way(&put) || points && gone.len() < 3)
+        && (count(&gone) && count(&put)
+            || is_topic(&was[0]) && way(&gone) && way(&put)
+            || renamed
+            || points && gone.len() < 3)
 }
 
 /// 개수를 말한 낱말인지 여부. "3번", "2층", "첫째"는 어느 것인지를 가리킨다.
@@ -3845,6 +3860,31 @@ mod tests {
             ("설탕 두 스푼 넣어. 아 잠깐 소금 반 스푼 넣어.", "소금 반 스푼 넣어."),
             ("설탕 두 스푼 넣어. 아 잠깐 반 스푼만 넣어.", "반 스푼만 넣어."),
             ("김 부장님께 보내 주세요. 또 박 차장님께 보내 주세요.", "박 차장님께 보내 주세요."),
+        ] {
+            assert_eq!(unsure(said, answer, true), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_name_given_again_replaces_the_first() {
+        for (said, answer) in [
+            (
+                "파일 이름은 여름 휴가 계획으로 해 줘. 파일 이름은 여름 여행 계획으로 해 줘.",
+                "파일 이름은 여름 여행 계획으로 해 줘.",
+            ),
+            ("제목은 봄 소풍 안내로 해 줘. 제목은 봄 운동회 안내로 해 줘.", "제목은 봄 운동회 안내로 해 줘."),
+        ] {
+            assert_eq!(unsure(said, answer, true).map(|unsure| unsure.text).as_deref(), Some(answer), "{said}");
+        }
+        for (said, answer) in [
+            (
+                "파일 이름은 여름 휴가 계획으로 해 줘. 폴더 이름은 여름 여행 계획으로 해 줘.",
+                "폴더 이름은 여름 여행 계획으로 해 줘.",
+            ),
+            (
+                "파일 이름은 여름 휴가 계획으로 해 줘. 파일 이름은 여름 여행 계획으로 해 줘.",
+                "파일 이름은 여름 휴가 계획으로 해 줘.",
+            ),
         ] {
             assert_eq!(unsure(said, answer, true), None, "{said}");
         }
