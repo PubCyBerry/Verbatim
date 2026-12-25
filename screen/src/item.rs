@@ -1,6 +1,6 @@
 //! 화면에 놓인 것 하나와, 그것을 누르면 하는 일.
 
-use std::{fmt, rc::Rc};
+use std::{fmt, rc::Rc, time::Duration};
 
 use verbatim_core::{
     haptic::Haptic,
@@ -269,6 +269,8 @@ pub struct Field {
     pub above: f32,
     /// 나타날 때 바로 키보드를 열지 여부.
     pub opens: bool,
+    /// 적은 글과 커서를 이만큼 뒤에 보인다. 키보드는 기다리지 않고 연다.
+    pub waits: Duration,
 }
 
 /// 화면 키보드의 완료 버튼.

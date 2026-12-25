@@ -258,9 +258,9 @@ impl Default for Dock {
     }
 }
 
-/// 스스로 움직이는 것. 나타나고 옮겨 가는 것을 화면에 맡기지 않는다.
+/// 스스로 움직이는 것. 화면에는 화면 키보드에 자리를 비켜 주고 돌아올 때의 투명도만 맡긴다.
 fn fixed(item: Item) -> Item {
-    Item { glides: false, enter: Enter::None, ..item.pinned() }
+    Item { glides: false, enter: Enter::Fade, ..item.pinned() }
 }
 
 impl Page for Dock {

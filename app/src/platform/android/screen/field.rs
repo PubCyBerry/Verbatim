@@ -2,7 +2,10 @@
 //!
 //! 한글의 조합, 커서, 붙여넣기, 자동 완성은 시스템이 한다. 칸의 바탕과 안내 글은 화면이 그리므로 `EditText`에는 글만 보인다.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use jni::{
     JNIEnv,
@@ -10,6 +13,7 @@ use jni::{
     objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jint},
 };
+use verbatim_core::spring::FADE_OUT;
 use verbatim_screen::{Field, Keys};
 
 use super::{
@@ -92,6 +96,9 @@ pub fn apply(env: &mut JNIEnv, field: Option<Field>) -> JniResult<()> {
     }
     if is_new || last.as_ref().is_none_or(|last| last.rect != field.rect) {
         place(env, &view, &field)?;
+    }
+    if is_new {
+        appear(env, &view, field.waits)?;
     }
     set_shown(env, &view, true)?;
     // 같은 것을 다시 받았으면 그 칸을 다시 누른 것이다. 닫힌 키보드를 연다.
@@ -183,6 +190,25 @@ fn place(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<()> {
     resize(env, view, (rect.w.round() as i32, rect.h.round() as i32))?;
     call(env, view, "setTranslationX", "(F)V", &[JValue::Float(rect.x.round())])?;
     call(env, view, "setTranslationY", "(F)V", &[JValue::Float(rect.y.round())])
+}
+
+/// `waits`가 지난 뒤에 드러낸다. 보이지 않는 동안에도 초점을 받고 글을 적을 수 있다.
+fn appear(env: &mut JNIEnv, view: &JObject, waits: Duration) -> JniResult<()> {
+    const ANIMATOR: &str = "()Landroid/view/ViewPropertyAnimator;";
+    let animator = env.call_method(view, "animate", ANIMATOR, &[])?.l()?;
+    // 앞의 칸을 드러내던 중이었을 수 있다.
+    call(env, &animator, "cancel", "()V", &[])?;
+    let hidden = !waits.is_zero();
+    call(env, view, "setAlpha", "(F)V", &[JValue::Float(if hidden { 0.0 } else { 1.0 })])?;
+    if !hidden {
+        return Ok(());
+    }
+    for (method, time) in [("setStartDelay", waits), ("setDuration", FADE_OUT)] {
+        let time = JValue::Long(time.as_millis() as i64);
+        env.call_method(&animator, method, "(J)Landroid/view/ViewPropertyAnimator;", &[time])?;
+    }
+    env.call_method(&animator, "alpha", "(F)Landroid/view/ViewPropertyAnimator;", &[JValue::Float(1.0)])?;
+    Ok(())
 }
 
 fn show_keyboard(env: &mut JNIEnv, view: &JObject, on: bool) -> JniResult<()> {

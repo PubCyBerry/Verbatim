@@ -362,3 +362,72 @@ fn speed() {
         rig.screen.frame(ms(rig.now), &mut rig.stage);
     });
 }
+
+/// `word`가 든 글이 있는 층의 가장 큰 불투명도.
+fn strongest(rig: &Rig, word: &str) -> f32 {
+    fn has(marks: &[Mark], word: &str) -> bool {
+        marks.iter().any(|mark| match mark {
+            Mark::Glyphs { text, .. } => String::from_utf16_lossy(text.units()).contains(word),
+            Mark::Posed { marks, .. } => has(marks, word),
+            _ => false,
+        })
+    }
+    let shown = rig.stage.placed().into_iter().filter(|(_, marks)| has(marks, word));
+    shown.map(|(pose, _)| pose.alpha).fold(0.0, f32::max)
+}
+
+#[test]
+fn one_of_the_two_pages_can_always_be_seen() {
+    let mut rig = Rig::new(records(12));
+    let rows = |rig: &Rig| strongest(rig, "번 ");
+    assert_eq!(rows(&rig), 1.0);
+    rig.screen.go(Act::Open(PageName::Models), ms(rig.now));
+    let mut least = f32::MAX;
+    for _ in 0..40 {
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+        let (old, new) = (rows(&rig), strongest(&rig, "모델"));
+        // 두 페이지를 겹쳐 그렸을 때 바탕이 가려지는 만큼.
+        least = least.min(1.0 - (1.0 - old) * (1.0 - new));
+        rig.now += 8;
+    }
+    assert!(least > 0.55, "{least}");
+    assert_eq!(rows(&rig), 0.0);
+}
+
+#[test]
+fn the_cursor_waits_until_the_search_is_spread_under_it() {
+    let mut rig = Rig::new(records(12));
+    rig.tap("찾기");
+    let start = rig.now - 20;
+    rig.screen.frame(ms(rig.now), &mut rig.stage);
+    let orders = rig.screen.take_orders();
+    let field = orders.iter().find_map(|order| if let Order::Edit(field) = order { field.clone() } else { None });
+    let field = field.expect("the keyboard opens at once");
+    assert_eq!(field.waits, SPREADS);
+    rig.now = start + SPREADS.as_millis() as u64;
+    rig.screen.frame(ms(rig.now), &mut rig.stage);
+    let surface = rig.screen.colors().surface;
+    let left = rig.stage.placed().into_iter().flat_map(|(pose, marks)| marks.into_iter().map(move |mark| (pose, mark)));
+    let left = left.filter_map(|(pose, mark)| match mark {
+        Mark::Fill { rect, color, .. } if color == surface && rect.h == field.rect.h => Some(pose.x + rect.x),
+        _ => None,
+    });
+    let left = left.fold(f32::MAX, f32::min);
+    assert!(left <= field.rect.x, "{left} is right of {}", field.rect.x);
+}
+
+#[test]
+fn the_bar_fades_when_the_keyboard_opens() {
+    let mut rig = Rig::new(records(3));
+    let tabs = |rig: &Rig| strongest(rig, "사전");
+    assert_eq!(tabs(&rig), 1.0);
+    for (typing, end) in [(true, 0.0), (false, 1.0)] {
+        rig.screen.resize(Shape { typing, ..SHAPE }, ms(rig.now));
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+        rig.now += 40;
+        rig.screen.frame(ms(rig.now), &mut rig.stage);
+        assert!((0.05..0.95).contains(&tabs(&rig)), "typing: {typing}, {}", tabs(&rig));
+        rig.settle();
+        assert_eq!(tabs(&rig), end);
+    }
+}

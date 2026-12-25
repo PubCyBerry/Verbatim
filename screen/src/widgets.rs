@@ -10,6 +10,8 @@ mod row;
 #[cfg(test)]
 mod tests;
 
+use std::time::Duration;
+
 use verbatim_core::{
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
     wrap::{self, wrap},
@@ -334,6 +336,7 @@ impl Input<'_> {
             private: self.private,
             above,
             opens: self.opens,
+            waits: Duration::ZERO,
         });
         [back, item]
     }

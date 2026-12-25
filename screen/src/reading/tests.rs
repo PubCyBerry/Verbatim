@@ -578,3 +578,42 @@ fn the_head_grows_with_the_letters() {
         }
     }
 }
+
+#[test]
+fn the_dot_starts_an_empty_paragraph_where_its_text_will() {
+    let accent = Colors::LIGHT.accent;
+    let dot = |rig: &Rig| {
+        let all = rig.stage.placed().into_iter();
+        let mut dots = all
+            .filter(|(_, marks)| marks.iter().any(|mark| matches!(mark, Mark::Fill { color, .. } if *color == accent)));
+        dots.find(|(pose, _)| pose.y > TOP && pose.y < 600.0).map(|(pose, _)| pose.x)
+    };
+    let mut rig = Rig::dictating(vec![segment(0, "첫 문단입니다.")], true);
+    let text = rig.find("첫").unwrap().0;
+    let after = dot(&rig).unwrap();
+    assert!(after > text + 20.0);
+    rig.send(Event::Segment(Box::new(Segment { started_at: 60_000, ..listening(1, "") })));
+    rig.settle();
+    assert!(dot(&rig).is_some_and(|x| (x - text).abs() < 1.0), "{:?} {text}", dot(&rig));
+}
+
+#[test]
+fn the_text_is_below_the_head_at_once_when_the_screen_turns() {
+    let tall = Shape { insets: [48.0, 0.0, 16.0, 0.0], ..SHAPE };
+    let wide = Shape { width: 800.0, height: 360.0, insets: [24.0, 0.0, 16.0, 48.0], ..SHAPE };
+    // 앱은 화면의 크기와 막대가 가리는 폭을 따로 받는다. 어느 것이 먼저 올지는 정해져 있지 않다.
+    for insets_first in [false, true] {
+        let mut rig = Rig::dictating(vec![segment(0, "첫 문단입니다."), listening(1, "말하는 중")], true);
+        let mut last = SHAPE;
+        for shape in [tall, wide, tall] {
+            let (size, insets) = if insets_first { (last, shape.insets) } else { (shape, last.insets) };
+            for shape in [Shape { insets, ..size }, shape] {
+                rig.screen.resize(shape, ms(rig.now));
+                rig.frame();
+                assert_eq!(rig.find("첫").unwrap().1, shape.insets[0] + 60.0 + ABOVE);
+            }
+            rig.settle();
+            last = shape;
+        }
+    }
+}

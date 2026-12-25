@@ -426,7 +426,8 @@ impl Surface {
             },
             Turn::Sink | Turn::Fold(_) | Turn::Drop => {}
         }
-        self.moves.alpha = Track::new(0.0, 1.0, Way::Ease(FADE_IN), now + FADE_OUT / 2);
+        // 떠나는 페이지와 함께 바뀌어야 그 사이에 바탕만 보이는 때가 없다.
+        self.moves.alpha = Track::new(0.0, 1.0, Way::Ease(FADE_IN), now);
     }
 
     /// 페이지가 사라진다.
