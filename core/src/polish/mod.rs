@@ -31,7 +31,7 @@ use crate::{
 pub use facts::{Unsure, accept, unsure};
 pub(crate) use facts::{brings_back, later, paused, relink, same_letters};
 pub use mend::mend;
-pub use notation::{keep_short, respell};
+pub use notation::{keep_open, keep_short, respell};
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};
 pub use spacing::{respace, unspace};
