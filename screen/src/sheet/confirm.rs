@@ -64,7 +64,10 @@ impl Confirm {
                 let text = data.state.delete_npu_note(model);
                 ("NPU용 encoder를 지울까요?".to_owned(), text, "지우기", Command::DeleteNpu(model))
             }
-            _ => ("받아쓴 글을 버릴까요?".to_owned(), String::new(), "버리기", Command::Discard),
+            _ => {
+                let (title, text) = data.state.discarding(&data.segments).unwrap_or(("받아쓴 글을 버릴까요?", ""));
+                (title.to_owned(), text.to_owned(), "버리기", Command::Discard)
+            }
         };
         let discards = command == Command::Discard && data.state.recording;
         Self { title, text, action, command, discards }

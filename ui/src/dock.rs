@@ -11,7 +11,7 @@ use verbatim_core::{
     fmt,
     haptic::Haptic,
     ipc::Command,
-    state::{Engine, State},
+    state::{Engine, Segment, State},
 };
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
@@ -175,6 +175,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     };
 
     let discarding = RwSignal::new(false);
+    let asking = RwSignal::new(("", ""));
     // 묻는 동안 듣기가 끝나면 글이 이미 저장되므로 버릴 것이 없다.
     Effect::new(move || {
         if !recording.get() {
@@ -191,10 +192,15 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     };
     let cancel = move |event: MouseEvent| {
         ended.set_value(event.time_stamp());
-        let said = store
-            .pieces
-            .with_untracked(|pieces| pieces.iter().any(|p| p.segment.with_untracked(|s| !s.text.is_empty())));
-        if said { discarding.set(true) } else { discard() }
+        let segments: Vec<Segment> =
+            store.pieces.with_untracked(|pieces| pieces.iter().map(|p| p.segment.get_untracked()).collect());
+        match store.read(|s| s.discarding(&segments)) {
+            Some(words) => {
+                asking.set(words);
+                discarding.set(true);
+            }
+            None => discard(),
+        }
     };
 
     let face = Memo::new(move |_| match (recording.get(), wide.get()) {
@@ -264,7 +270,10 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
                 <button class="mic t-head" on:click=click><Icon path=icon::MIC />"이어서 말하기"</button>
             </FaceBox>
         </div>
-        <Confirm open=discarding title="받아쓴 글을 버릴까요?" action="버리기" on_confirm=discard />
+        <Confirm open=discarding title=Signal::derive(move || asking.get().0.to_owned())
+            text=Signal::derive(move || asking.get().1.to_owned())
+            action="버리기"
+            on_confirm=discard />
     }
 }
 

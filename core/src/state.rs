@@ -665,6 +665,22 @@ impl State {
         names.join(", ")
     }
 
+    /// 듣던 글을 버리기 전에 묻는 말. 제목과 설명이고, 마이크를 켠 뒤에 말한 글이 없으면 물을 것도 없다. `segments`는 받아쓰고 있는 기록의
+    /// 모든 구간이다.
+    pub fn discarding<'a>(
+        &self,
+        segments: impl IntoIterator<Item = &'a Segment>,
+    ) -> Option<(&'static str, &'static str)> {
+        let (new, old): (Vec<_>, Vec<_>) = segments
+            .into_iter()
+            .filter(|segment| !segment.text.is_empty())
+            .partition(|segment| segment.started_at >= self.recording_since);
+        (!new.is_empty()).then_some(match old.is_empty() {
+            true => ("받아쓴 글을 버릴까요?", ""),
+            false => ("이번에 말한 글을 버릴까요?", "이어서 말하기 전의 글은 남습니다."),
+        })
+    }
+
     /// 앱의 화면에서 받아쓰고 있는지 여부.
     pub fn dictating(&self) -> bool {
         self.recording && !self.typing()
@@ -690,6 +706,17 @@ impl State {
 mod tests {
     use super::*;
     use crate::refine::Kind;
+
+    #[test]
+    fn only_words_said_after_the_microphone_was_turned_on_are_asked_about() {
+        let state = State { recording_since: 100, ..State::new(Settings::default()) };
+        let said = |started_at, text: &str| Segment { started_at, text: text.to_owned(), ..Segment::default() };
+        let title = |segments: &[Segment]| state.discarding(segments).map(|(title, _)| title);
+        assert_eq!(title(&[]), None);
+        assert_eq!(title(&[said(50, "앞서 한 말."), said(100, "")]), None);
+        assert_eq!(title(&[said(100, "네.")]), Some("받아쓴 글을 버릴까요?"));
+        assert_eq!(title(&[said(50, "앞서 한 말."), said(120, "네.")]), Some("이번에 말한 글을 버릴까요?"));
+    }
 
     #[test]
     fn an_npu_file_can_be_deleted_whenever_it_is_there() {

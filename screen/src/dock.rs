@@ -289,8 +289,8 @@ impl Page for Dock {
                 self.ended = Some(now);
                 vec![ask(Command::Stop), feel(Haptic::Done)]
             }
-            // 보이는 글이 있으면 먼저 묻는다. 묻는 동안 듣기가 끝나면 창이 스스로 닫힌다.
-            "discard" if data.segments.iter().any(|segment| !segment.text.is_empty()) => {
+            // 이번에 말한 글이 있으면 먼저 묻는다. 묻는 동안 듣기가 끝나면 창이 스스로 닫힌다.
+            "discard" if data.state.discarding(&data.segments).is_some() => {
                 vec![Act::Show(Window::Discard)]
             }
             "discard" => {

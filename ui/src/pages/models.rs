@@ -24,6 +24,9 @@ use crate::{
 /// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
 const NPU_GUIDE_URL: &str = "https://github.com/PubCyBerry/Verbatim/blob/main/tools/npu/README.md";
 
+/// 받아쓴 글을 저절로 다듬는 모델의 줄.
+pub const TIDIER: &str = "tidier";
+
 #[component]
 pub fn ModelsPage() -> impl IntoView {
     let nav = nav();
@@ -95,7 +98,7 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
         _ => view! { <Specs model device /> }.into_any(),
     };
     view! {
-        <button on:click=move |_| opened.set(Some(model))>
+        <button id=(model == Model::tidier()).then_some(TIDIER) on:click=move |_| opened.set(Some(model))>
             <span class="line">
                 <span class="meta grow">
                     <span class="t-head">{model.name}</span>

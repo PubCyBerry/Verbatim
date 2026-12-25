@@ -198,6 +198,11 @@ impl Store {
         Memo::new(move |_| self.state.with(&read))
     }
 
+    /// 지금의 상태에서 한 번만 읽는다.
+    pub fn read<T>(self, read: impl FnOnce(&State) -> T) -> T {
+        self.state.with_untracked(read)
+    }
+
     pub fn settings<T>(self, read: impl Fn(&Settings) -> T + Send + Sync + 'static) -> Memo<T>
     where
         T: PartialEq + Send + Sync + 'static,

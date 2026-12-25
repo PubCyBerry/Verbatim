@@ -114,7 +114,9 @@ fn ready() -> Engine {
 }
 
 fn said(text: &str) -> Event {
-    Event::Segment(Box::new(Segment { text: text.to_owned(), state: SegmentState::Done, ..Segment::default() }))
+    let started_at = FakeCalendar.now();
+    let state = SegmentState::Done;
+    Event::Segment(Box::new(Segment { text: text.to_owned(), state, started_at, ..Segment::default() }))
 }
 
 const START: [Order; 2] = [Order::Ask(Command::Start { resume: false }), Order::Feel(Haptic::Start)];
@@ -211,6 +213,17 @@ fn discarding_asks_only_when_something_was_said() {
     rig.frame(2000);
     assert_eq!(rig.tap(rig.at("버리기"), 2000), []);
     assert_eq!(rig.screen.page_name(), PageName::Dictation);
+
+    // 이어 말하기 전의 글만 있으면 묻지 않는다.
+    let mut rig = Rig::new(SHAPE);
+    rig.listen(true, 1000);
+    let mut old = said("앞서 한 말.");
+    if let Event::Segment(segment) = &mut old {
+        segment.started_at = 1;
+    }
+    rig.apply(old, 1500);
+    rig.frame(2000);
+    assert_eq!(rig.tap(rig.at("버리기"), 2000), discard);
 }
 
 #[test]
