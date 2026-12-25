@@ -92,7 +92,7 @@ impl Page for Tuning {
         }
         stack.group("실행", rows, living, room);
         let row = Row::new(NEW_SCREEN, "새 화면 써 보기")
-            .detail("움직임과 모양을 새로 만든 화면입니다. 기록 찾기, 사전에 적기, 화자 이름 붙이기는 아직 되지 않습니다. 바꾸면 앱이 닫힙니다");
+            .detail("움직임과 모양을 새로 만든 화면입니다. 바꾸면 앱이 닫힙니다");
         stack.group("", vec![row.switch(state.new_screen)], living, room);
 
         stack.space(24.0, room);
