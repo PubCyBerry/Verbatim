@@ -647,7 +647,8 @@ fn a_repeated_text_that_is_cut_is_not_taken_for_whole() {
 /// 잘린 글을 되돌리려고 골랐을 때 끊긴다. 골라진 채 남으면 다음에 넣는 글이 그것을 모두 덮는다.
 #[test]
 fn a_cut_text_does_not_stay_selected_when_the_connection_is_cut() {
-    for (around, tail) in [8, 12, 20].into_iter().flat_map(|around| ["", " 뒤에 있던 글"].map(|tail| (around, tail)))
+    for (around, tail) in
+        [8, 12, 20, 60].into_iter().flat_map(|around| ["", " 뒤에 있던 글"].map(|tail| (around, tail)))
     {
         for until in 0..40 {
             let (page, done) = put_long(around, tail, LONG, 24, (Event::Reopen, until));

@@ -575,7 +575,10 @@ impl Swap {
                 // 달라진 곳만 바꾼다. 웹의 편집기는 읽은 줄바꿈을 다시 넣으면 문단을 더 나눈다.
                 let now = String::from_utf16_lossy(&after.text[range.clone()]);
                 let (part, text) = difference(&now, &self.from);
-                if !put_over(paper, &after, range.start + part.start..range.start + part.end, &text)? {
+                let part = range.start + part.start..range.start + part.end;
+                // 되돌리는 사이에 끊기면 고른 채 남는다.
+                left.spots.push([after.at(part.start), after.at(part.end)]);
+                if !put_over(paper, &after, part, &text)? {
                     return Ok(Put::Unsure(end(&self.to), Box::new(left)));
                 }
                 refused = if cut { Put::Cut } else { Put::Refused };
