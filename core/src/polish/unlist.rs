@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use super::facts::{is_request, is_said_in_vain, item};
+use super::facts::{goes_on, is_request, is_said_in_vain, item};
 
 /// 목록으로 나누는 가장 적은 항목의 수
 const FEWEST: usize = 3;
@@ -33,6 +33,17 @@ pub fn straddles(said: &str, answer: &str, text: &str) -> bool {
             let (Some(from), Some(to)) = (place(two[0]), place(two[1])) else { return false };
             from + 1 < to && words[from + 1..to].iter().any(|word| word.ends_with(['.', '?', '!']))
         })
+    })
+}
+
+/// 할 일이 목록의 제목이 되었는지 여부. "달걀 걷어서 닦고:"
+///
+/// "버그가 3개 있는데:"는 운을 떼는 말이라 제목으로 알맞고, "재고"와 "광고"는 이름이다.
+pub fn is_led_by_task(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    lines.windows(2).any(|two| {
+        let title = two[0].trim_end().strip_suffix(':').filter(|_| item(two[0]).is_none() && item(two[1]).is_some());
+        title.and_then(|title| title.split_whitespace().next_back()).is_some_and(goes_on)
     })
 }
 
@@ -125,6 +136,15 @@ mod tests {
             ("청소하고 빨래해.", "청소하고 빨래해."),
         ] {
             assert!(!is_short_list(said, text), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_task_is_not_a_title() {
+        assert!(is_led_by_task("달걀 걷어서 닦고:\n1. 10개씩 담기\n2. 스티커 붙이기\n3. 창고에 넣기"));
+        for title in ["재고:", "퇴근하실 때 할 일:", "출근하면:", "마트 가서:", "신문 광고:", "버그가 3개 있는데:"]
+        {
+            assert!(!is_led_by_task(&format!("{title}\n- 하나\n- 둘\n- 셋")), "{title}");
         }
     }
 

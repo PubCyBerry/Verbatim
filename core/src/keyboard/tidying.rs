@@ -91,7 +91,7 @@ impl Answer {
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
-        if polish::is_short_list(asked, &answer) {
+        if polish::is_short_list(asked, &answer) || polish::is_led_by_task(&answer) {
             return Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful);
         }
         // 확인하면서 되살린 말 때문에 항목이 줄거나 한 항목에 두 문장이 섞일 수 있다.

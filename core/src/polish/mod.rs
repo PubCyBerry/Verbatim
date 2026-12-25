@@ -36,7 +36,7 @@ use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};
 pub use spacing::{respace, unspace};
 use spare::Spare;
-pub use unlist::{is_short_list, straddles, unlist};
+pub use unlist::{is_led_by_task, is_short_list, straddles, unlist};
 pub use worth::{hangs, worth};
 
 /// 다듬을 가장 긴 글의 낱말과 글자의 수. 말 한 번에 이보다 길게 이어지는 일은 드물고, 길면 확인에 시간이 걸린다.

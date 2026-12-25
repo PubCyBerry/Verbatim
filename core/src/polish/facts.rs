@@ -103,6 +103,11 @@ pub(super) fn is_said_in_vain(word: &str) -> bool {
     !toks.is_empty() && toks.iter().all(|tok| tok.is(&PAUSES))
 }
 
+/// 다음 할 일로 이어지는 동사인지 여부. "닦고"
+pub(super) fn goes_on(word: &str) -> bool {
+    read(word).last().is_some_and(|tok| tok.is_verb() && tok.ends_in(&["고"]))
+}
+
 /// 부탁으로 맺은 낱말인지 여부. "줘", "주세요"
 pub(super) fn is_request(word: &str) -> bool {
     read(word).last().is_some_and(Tok::requests)
