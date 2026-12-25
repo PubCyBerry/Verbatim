@@ -85,7 +85,9 @@ fn approximate(doc: &Doc, at: usize) -> Option<Range<usize>> {
 
 fn native_range(doc: &Doc, at: usize) -> Option<Range<usize>> {
     let tokens = &doc.tokens;
-    let (first, second) = (&*tokens[at].core, &*tokens[at + 1].core);
+    let (whole, second) = (&*tokens[at].core, &*tokens[at + 1].core);
+    // "열두 세 명"의 앞의 수
+    let first = TENS.iter().find_map(|tens| whole.strip_prefix(tens)).filter(|ones| !ones.is_empty()).unwrap_or(whole);
     let &(_, name) = NATIVE.iter().find(|(a, b)| *a == first && second.starts_with(b))?;
     let joined = &second[name.len()..];
     let unit = match joined {
@@ -100,11 +102,11 @@ fn native_range(doc: &Doc, at: usize) -> Option<Range<usize>> {
         return None;
     }
     // "한 두 시"는 "약 두 시"일 수도 있고, "한 두 번째"는 "두 번째쯤"일 수도 있다.
-    if first == "한" && (unit.starts_with('시') || unit.starts_with("번째")) {
+    if whole == "한" && (unit.starts_with('시') || unit.starts_with("번째")) {
         return None;
     }
     // "네 다섯 명이요"의 "네"는 대답일 수 있다.
-    if first == "네" && doc.starts_sentence(at) {
+    if whole == "네" && doc.starts_sentence(at) {
         return None;
     }
     let before = at.checked_sub(1).filter(|_| follows(tokens, at)).map(|i| &*tokens[i].core);
