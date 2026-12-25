@@ -2275,7 +2275,10 @@ impl Keyboard {
         let untouched = renewed && same;
         self.link = link.map(|link| env.new_global_ref(link)).transpose()?;
         // 화면을 돌린 뒤 새로 만든 칸을 다시 연 것으로 알리는 앱도 있다.
-        let restless = !untouched && !self.turn.is_first() && again;
+        let first = !untouched && self.turn.is_first();
+        let restless = !untouched && !first && again;
+        // 앱이 화면을 늦게 만들면 그사이에 보낸 글은 옛 연결로 가서 없어진다.
+        let renews = first && again && turned && !parted;
         let (site, mut editor, ime_options) = read_site(env, info)?;
         let mut value = |name: &str| env.get_field(info, name, "I")?.i();
         let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
@@ -2327,7 +2330,7 @@ impl Keyboard {
         let mut typing = typing;
         self.make_sure(typing.as_mut(), read.as_deref());
         // 앱이 답하지 않으면 또 기다리지 않는다.
-        let rejoins = typing.is_some() && (parted || !again) && !untouched && !told;
+        let rejoins = typing.is_some() && (parted || !again || renews) && !untouched && !told;
         let after = match rejoins {
             true => self.text_near(env, "getTextAfterCursor", BEFORE).unwrap_or_else(|e| skip(env, e)),
             false => None,
@@ -2346,6 +2349,7 @@ impl Keyboard {
                 typing.restless();
             }
             let edits = match again && !parted || untouched {
+                true if renews => typing.renew(self.field, reading, after.as_deref(), next),
                 true => typing.reopen(self.field, reading, next),
                 false => typing.rejoin(self.field, reading, after.as_deref(), next)?,
             };

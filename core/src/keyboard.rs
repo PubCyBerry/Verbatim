@@ -680,6 +680,30 @@ impl Typing {
         }
     }
 
+    /// 앞서 넣은 글의 하나가 커서 앞에 있는지 여부. 넣은 글이 하나도 없으면, 웹페이지에서 옮겨 간 다른 빈 칸과 구별할 수 없다.
+    fn is_partly_there(&self, before: &str) -> bool {
+        let there = |text: &str| !text.is_empty() && is_after(before, text, self.origin);
+        there(&self.typed) || self.earlier.iter().any(|(typed, composed)| there(&format!("{typed}{composed}")))
+    }
+
+    /// 화면을 돌린 뒤 앱이 새로 만든 칸을 다시 연 것으로 알렸다. `after`는 [`Self::rejoin`]과 같다.
+    ///
+    /// 앱이 화면을 늦게 만들면 그사이에 보낸 글은 옛 연결로 가서 없어진다. 넣은 글이 커서 앞에 없다고 버리기 전에, 그 앞까지 넣은 글이
+    /// 있으면 이어 간다. 글이 바뀔 때마다 다시 여는 앱에서는 다시 넣으면 또 열려 뒤의 말을 잃을 수 있으므로 하지 않는다. 웹페이지는
+    /// 옮겨 간 다른 칸도 같은 칸으로 알리고, 두 칸의 글이 우연히 같을 수 있어 하지 않는다. [`Field::waits`]와 같다.
+    pub fn renew(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Vec<Edit> {
+        if let Reading::Text(before) | Reading::Told(before) = reading
+            && field.waits()
+            && !self.restless
+            && !self.is_untouched(before)
+            && self.is_partly_there(before)
+            && let Some(edits) = self.rejoin(field, reading, after, next)
+        {
+            return edits;
+        }
+        self.reopen(field, reading, next)
+    }
+
     /// 화면을 돌린 뒤 앱이 새로 만든 칸을 열었다. [`Site`]의 값이 모두 같을 때만 부른다. 받아쓰던 칸이 아니면 `None`이다.
     ///
     /// 앱이 같은 칸이라고 알리지 않았으므로 [`Self::reopen`]과 달리, 넣은 글이 없으면 커서 앞이 받아쓰기 전과 같은지도 본다.
