@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use verbatim_core::{
+    guard::guard,
     rewrite::{Ask, Message, Role},
     writer::{Done, Failure, Step},
 };
@@ -67,7 +68,8 @@ impl Writer {
         }
         let ask = shorter.as_ref().unwrap_or(ask);
         let Some(first) = self.answer_once(ask, aborted, on_step)? else { return Ok(None) };
-        let Some(again) = ask.again(&first.text) else { return Ok(Some(first)) };
+        // 다시 물을지 정하다 panic이 나면 처음의 답을 쓴다. 그 답은 넣기 전에 다시 확인한다.
+        let Some(again) = guard(|| ask.again(&first.text)).flatten() else { return Ok(Some(first)) };
         let second = match self.answer_once(&again, aborted, on_step) {
             Ok(Some(second)) => second,
             Ok(None) => return Ok(None),
@@ -75,8 +77,8 @@ impl Writer {
             Err(_) => return Ok(Some(first)),
         };
         let (thinking_ms, total_ms) = (first.thinking_ms + second.thinking_ms, first.total_ms + second.total_ms);
-        let chosen =
-            if ask.better(&first.text, &second.text) == second.text { Done { again: true, ..second } } else { first };
+        let better = guard(|| ask.better(&first.text, &second.text) == second.text).unwrap_or(false);
+        let chosen = if better { Done { again: true, ..second } } else { first };
         Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
     }
 
