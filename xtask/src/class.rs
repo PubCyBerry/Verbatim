@@ -33,7 +33,7 @@ impl Class {
 }
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 19] = [
+pub const CLASSES: [Class; 22] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -117,6 +117,42 @@ pub const CLASSES: [Class; 19] = [
             ("onConfigurationChanged", "(Landroid/content/res/Configuration;)V"),
             ("onApplyWindowInsets", "(Landroid/view/WindowInsets;)Landroid/view/WindowInsets;"),
             ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+            ("dispatchHoverEvent", "(Landroid/view/MotionEvent;)Z"),
+            ("getAccessibilityNodeProvider", "()Landroid/view/accessibility/AccessibilityNodeProvider;"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/ScreenNodes",
+        parent: "android/view/accessibility/AccessibilityNodeProvider",
+        methods: &[
+            ("createAccessibilityNodeInfo", "(I)Landroid/view/accessibility/AccessibilityNodeInfo;"),
+            ("performAction", "(IILandroid/os/Bundle;)Z"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/FieldText",
+        parent: "android/widget/EditText",
+        interfaces: &["android/widget/TextView$OnEditorActionListener"],
+        new: ("(Landroid/content/Context;)V", "(Landroid/content/Context;)V"),
+        methods: &[
+            ("onTextChanged", "(Ljava/lang/CharSequence;III)V"),
+            ("onEditorAction", "(Landroid/widget/TextView;ILandroid/view/KeyEvent;)Z"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/CoverText",
+        parent: "android/widget/TextView",
+        interfaces: &["android/view/ActionMode$Callback"],
+        new: ("(Landroid/content/Context;)V", "(Landroid/content/Context;)V"),
+        methods: &[
+            ("onTextContextMenuItem", "(I)Z"),
+            ("onCreateActionMode", "(Landroid/view/ActionMode;Landroid/view/Menu;)Z"),
+            ("onPrepareActionMode", "(Landroid/view/ActionMode;Landroid/view/Menu;)Z"),
+            ("onActionItemClicked", "(Landroid/view/ActionMode;Landroid/view/MenuItem;)Z"),
+            ("onDestroyActionMode", "(Landroid/view/ActionMode;)V"),
         ],
         ..Class::PLAIN
     },

@@ -10,7 +10,9 @@
 //!
 //! [`UI`]를 빌린 채로 시스템의 메서드를 부르지 않는다. 시스템이 그 안에서 다시 View를 부를 수 있다.
 
+mod field;
 mod measure;
+mod selection;
 mod stage;
 mod text;
 
@@ -40,11 +42,14 @@ use verbatim_core::{
     paint::Colors,
 };
 use verbatim_engine::error;
-use verbatim_screen::{Calendar, Local, Next, Order, ROOT, Screen, Shape, Time, Touch, TouchKind};
+use verbatim_screen::{
+    Calendar, Gesture, Local, Next, Order, Placed, ROOT, Role, Screen, Shape, Time, Touch, TouchKind,
+};
 
 use super::{
-    APP, App, call_parent, describe, insets, keyboard, load_class, match_system_bars, read_extras, system_service,
-    to_text,
+    APP, App, call_parent, describe, insets, keyboard, load_class, match_system_bars, read_extras,
+    reader::{self, Check, Entry, Focus},
+    system_service, to_text,
 };
 use crate::{CONTROLLER, controller, platform};
 use measure::Measuring;
@@ -114,6 +119,12 @@ struct Ui {
     waiting: bool,
     /// 처음 그린 것을 시스템에 알렸는지 여부.
     reported: bool,
+    /// 화면 낭독기에 항목을 알리는 객체와, 마지막으로 알린 항목.
+    nodes: GlobalRef,
+    entries: Vec<Entry>,
+    /// 마지막으로 알린 페이지나 창의 이름.
+    title: String,
+    focus: Focus,
     /// 시스템이 View를 그린 적이 있는지 여부.
     placed: bool,
     /// 이어서 그리지 못한 프레임의 수.
@@ -331,11 +342,16 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
     let (tick, alarm) = (env.new_object(&class, "()V", &[])?, env.new_object(&class, "()V", &[])?);
     let form = "()Landroid/view/Choreographer;";
     let choreographer = env.call_static_method("android/view/Choreographer", "getInstance", form, &[])?.l()?;
+    let class = load_class(env, activity, "dev.verbatim.demo.ScreenNodes")?;
+    let nodes = env.new_object(class, "()V", &[])?;
+    // View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    call(env, &view, "setImportantForAccessibility", "(I)V", &[JValue::Int(1)])?;
     let (view, tick, alarm) = (env.new_global_ref(view)?, env.new_global_ref(tick)?, env.new_global_ref(alarm)?);
+    let nodes = env.new_global_ref(nodes)?;
     let choreographer = env.new_global_ref(choreographer)?;
     let last = UI.take();
     let ui = match last {
-        Some(last) => Ui { view: view.clone(), choreographer, tick, alarm, waiting: false, ..last },
+        Some(last) => Ui { view: view.clone(), choreographer, tick, alarm, nodes, waiting: false, ..last },
         None => {
             let shape = Shape {
                 width: 0.0,
@@ -361,11 +377,14 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
                 placed: false,
                 failures: 0,
                 measuring: Measuring::default(),
+                nodes,
+                entries: Vec::new(),
+                title: String::new(),
+                focus: Focus::default(),
             }
         }
     };
     UI.set(Some(ui));
-    configure(env, activity)?;
     if !first {
         // 앞 View에서 손가락을 뗀 것은 받지 않으므로 여기서 끝낸다. 마이크를 누르고 있었으면 듣기를 멈추는 일이 나온다.
         with_ui(|ui| ui.screen.cancel_touch(clock()));
@@ -373,7 +392,38 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
         // 새 View는 막대가 가리는 폭과 크기를 다시 받는다.
         wait_vsync(env)?;
     }
-    env.call_method(activity, "setContentView", "(Landroid/view/View;)V", &[view.as_obj().into()])?.v()
+    let frame = env.new_object("android/widget/FrameLayout", "(Landroid/content/Context;)V", &[activity.into()])?;
+    put_in(env, &frame, &view, -1)?;
+    call(env, activity, "setContentView", "(Landroid/view/View;)V", &[(&frame).into()])?;
+    // 막대의 색을 정하려면 창에 내용이 있어야 한다.
+    configure(env, activity)?;
+    selection::open(env, activity, &frame)?;
+    field::open(env, activity, &frame)
+}
+
+fn call(env: &mut JNIEnv, object: &JObject, name: &str, form: &str, arguments: &[JValue]) -> JniResult<()> {
+    env.call_method(object, name, form, arguments).map(drop)
+}
+
+/// `frame`의 `index`번째에 넣는다. -1이면 맨 뒤이고, 뒤에 있는 것이 위에 보인다.
+fn put_in(env: &mut JNIEnv, frame: &JObject, view: &JObject, index: i32) -> JniResult<()> {
+    call(env, frame, "addView", "(Landroid/view/View;I)V", &[view.into(), JValue::Int(index)])
+}
+
+fn set_shown(env: &mut JNIEnv, view: &JObject, on: bool) -> JniResult<()> {
+    // View.VISIBLE, GONE
+    call(env, view, "setVisibility", "(I)V", &[JValue::Int(if on { 0 } else { 8 })])
+}
+
+/// [`put_in`]으로 넣은 것의 크기를 정한다.
+fn resize(env: &mut JNIEnv, view: &JObject, (width, height): (i32, i32)) -> JniResult<()> {
+    const PARAMS: &str = "android/widget/FrameLayout$LayoutParams";
+    let size = env.new_object(PARAMS, "(II)V", &[JValue::Int(width), JValue::Int(height)])?;
+    call(env, view, "setLayoutParams", "(Landroid/view/ViewGroup$LayoutParams;)V", &[(&size).into()])
+}
+
+fn colors() -> Colors {
+    if with_ui(|ui| ui.shape.dark) == Some(true) { Colors::DARK } else { Colors::LIGHT }
 }
 
 /// 화면이 보이는지를 제어부에 넘긴다. 넘기는 사이에 UI 스레드가 새 값을 넘겼으면 이전 값으로 덮어썼을 수 있으므로 다시 넘긴다.
@@ -466,6 +516,8 @@ fn ended(env: &mut JNIEnv, activity: &JObject) -> JniResult<bool> {
     if open == 0 {
         let ui = UI.take();
         LEFT.set(ui.map(|ui| ui.screen));
+        field::release();
+        selection::release();
     }
     let finishing = env.call_method(activity, "isFinishing", "()Z", &[])?.z()?;
     let changing = env.call_method(activity, "isChangingConfigurations", "()Z", &[])?.z()?;
@@ -543,7 +595,8 @@ fn step(env: &mut JNIEnv, now: Time) -> JniResult<()> {
         report();
     }
     schedule(env, next)?;
-    follow(env)
+    follow(env)?;
+    read(env)
 }
 
 /// 처음 제대로 그린 것이 화면에 놓였으면 시스템에 알린다. 시스템은 앱을 연 때부터 걸린 시간을 logcat에 남긴다.
@@ -599,8 +652,9 @@ fn follow(env: &mut JNIEnv) -> JniResult<()> {
             Order::Copy(text) => copy(env, &text)?,
             Order::Feel(haptic) => platform::feel(haptic),
             Order::Leave => platform::leave(),
-            // 입력란과 글 고르기는 아직 없다.
-            Order::Edit(_) | Order::Select(_) | Order::SlideSelection(_) => {}
+            Order::Edit(field) => field::apply(env, field)?,
+            Order::Select(selection) => selection::apply(env, selection)?,
+            Order::SlideSelection(by) => selection::slide(env, by)?,
         }
     }
     wait_vsync(env)
@@ -663,7 +717,8 @@ fn configure(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
     let form = "(Landroid/graphics/drawable/Drawable;)V";
     env.call_method(&window, "setBackgroundDrawable", form, &[(&drawable).into()])?;
-    match_system_bars(env, activity)
+    match_system_bars(env, activity)?;
+    field::restyle(env)
 }
 
 /// `object`가 지금 화면의 `part`인지 여부. 앱을 잇따라 열면 새 activity가 보인 뒤에도 앞 activity의 View와 vsync가 잠깐 불린다. 그것을
@@ -757,7 +812,10 @@ fn show_on(env: &mut JNIEnv, canvas: &JObject) -> JniResult<()> {
     if let Some((next, _)) = next {
         schedule(env, next)?;
     }
-    follow(env)
+    follow(env)?;
+    // 시스템에 그리는 도중에 알리지 않는다.
+    keyboard::post(0, read);
+    Ok(())
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_onTouchEvent")]
@@ -818,4 +876,119 @@ fn shown_at(env: &mut JNIEnv, data: &JObject) -> JniResult<Time> {
     let line = env.call_method(data, "getPreferredFrameTimeline", form, &[])?.l()?;
     let at = env.call_method(&line, "getExpectedPresentationTimeNanos", "()J", &[])?.j()?;
     Ok(Duration::from_nanos(at.max(0) as u64))
+}
+
+// 화면 낭독기 --------------------------------------------------------------
+
+fn entry(placed: &Placed) -> Entry {
+    let Placed { key, rect, node, clicks, holds } = placed;
+    let class = match node.role {
+        Role::Text | Role::Heading => "android.widget.TextView",
+        Role::Button | Role::Tab | Role::Link => "android.widget.Button",
+        Role::Switch => "android.widget.Switch",
+        Role::Radio => "android.widget.RadioButton",
+        Role::Field => "android.widget.EditText",
+        Role::Slider => "android.widget.SeekBar",
+        Role::Progress => "android.widget.ProgressBar",
+    };
+    let check = match (node.on, node.role) {
+        (None, _) => Check::None,
+        (Some(on), Role::Tab) => Check::Selected(on),
+        (Some(on), _) => Check::Checked(on),
+    };
+    Entry {
+        class,
+        is_text: matches!(node.role, Role::Text | Role::Heading),
+        value: node.value.clone(),
+        check,
+        heading: node.role == Role::Heading,
+        enabled: node.enabled,
+        clicks: *clicks,
+        holds: *holds,
+        range: node.range,
+        live: node.live,
+        ..Entry::button(*key, *rect, node.name.clone())
+    }
+}
+
+/// 화면에 보이는 것이 바뀌었으면 화면 낭독기에 알린다.
+fn read(env: &mut JNIEnv) -> JniResult<()> {
+    let told = with_ui(|ui| {
+        let entries: Vec<_> = ui.screen.nodes().iter().map(entry).collect();
+        if ui.entries != entries {
+            ui.focus.spoke(&ui.entries, &entries);
+            ui.focus.changed(|| entries.clone());
+            ui.entries = entries;
+        }
+        let title = (ui.title != ui.screen.title()).then(|| ui.screen.title().to_owned());
+        if let Some(title) = &title {
+            ui.title.clone_from(title);
+        }
+        (ui.view.clone(), ui.focus.take(), title)
+    });
+    let Some((view, told, title)) = told else { return Ok(()) };
+    if let Some(title) = title {
+        // 이름이 바뀌면 시스템이 새 화면이 열린 것으로 알린다.
+        let title = env.new_string(title)?;
+        call(env, &view, "setAccessibilityPaneTitle", "(Ljava/lang/CharSequence;)V", &[(&title).into()])?;
+    }
+    reader::tell(env, &view, &told)
+}
+
+#[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_dispatchHoverEvent")]
+extern "system" fn on_hover(mut env: JNIEnv, view: JObject, event: JObject) -> jboolean {
+    if !is_shown(&mut env, &view) {
+        return 1;
+    }
+    let done = hover(&mut env, &event);
+    check(&mut env, "dispatchHoverEvent", done);
+    1
+}
+
+fn hover(env: &mut JNIEnv, event: &JObject) -> JniResult<()> {
+    // MotionEvent.ACTION_HOVER_EXIT
+    const EXIT: i32 = 10;
+    let action = env.call_method(event, "getActionMasked", "()I", &[])?.i()?;
+    let x = env.call_method(event, "getX", "()F", &[])?.f()?;
+    let y = env.call_method(event, "getY", "()F", &[])?.f()?;
+    with_ui(|ui| ui.focus.hover(&ui.entries, (action != EXIT).then_some((x, y))));
+    read(env)
+}
+
+#[unsafe(export_name = "Java_dev_verbatim_demo_ScreenView_getAccessibilityNodeProvider")]
+extern "system" fn node_provider(env: JNIEnv, _: JObject) -> jobject {
+    // 시스템이 다른 일을 하는 도중에 물을 수 있으므로 화면을 빌리지 못하면 다음에 답한다.
+    let nodes = UI.with(|ui| ui.try_borrow().ok()?.as_ref().map(|ui| ui.nodes.clone()));
+    nodes.and_then(|nodes| env.new_local_ref(nodes.as_obj()).ok()).unwrap_or_default().into_raw()
+}
+
+#[unsafe(export_name = "Java_dev_verbatim_demo_ScreenNodes_createAccessibilityNodeInfo")]
+extern "system" fn create_node(mut env: JNIEnv, _: JObject, id: jint) -> jobject {
+    let known = with_ui(|ui| (ui.view.clone(), ui.entries.clone(), ui.focus.is_on(id)));
+    let Some((view, entries, focused)) = known else { return JObject::null().into_raw() };
+    let made = reader::node_info(&mut env, &view, &entries, id, focused, true).unwrap_or_else(|e| {
+        error!("Verbatim", "createAccessibilityNodeInfo: {}", describe(&mut env, e));
+        None
+    });
+    made.unwrap_or_default().into_raw()
+}
+
+#[unsafe(export_name = "Java_dev_verbatim_demo_ScreenNodes_performAction")]
+extern "system" fn perform(mut env: JNIEnv, _: JObject, id: jint, action: jint, _: JObject) -> jboolean {
+    let done = with_ui(|ui| {
+        let Ui { screen, entries, focus, .. } = ui;
+        focus.perform(entries, id, action, || match action {
+            reader::FORWARD | reader::BACKWARD if id == reader::HOST => {
+                screen.scroll(action == reader::FORWARD, clock())
+            }
+            reader::CLICK => screen.perform(id, Gesture::Click, clock()),
+            reader::HOLD => screen.perform(id, Gesture::Hold, clock()),
+            reader::FORWARD => screen.perform(id, Gesture::More, clock()),
+            reader::BACKWARD => screen.perform(id, Gesture::Less, clock()),
+            _ => false,
+        })
+    });
+    let told = follow(&mut env).and_then(|()| wait_vsync(&mut env)).and_then(|()| read(&mut env));
+    check(&mut env, "performAction", told);
+    done.unwrap_or(false).into()
 }

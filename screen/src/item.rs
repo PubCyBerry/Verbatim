@@ -263,6 +263,8 @@ pub struct Field {
     pub name: String,
     pub face: Face,
     pub keys: Keys,
+    /// 여러 줄을 적는 칸에서 글의 위에 비우는 높이. 한 줄이면 가운데에 놓으므로 쓰지 않는다.
+    pub above: f32,
     /// 나타날 때 바로 키보드를 열지 여부.
     pub opens: bool,
 }

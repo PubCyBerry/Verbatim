@@ -45,6 +45,7 @@ pub struct Entry {
     /// 이름을 보이는 글로 알릴지 여부. 아니면 그림의 설명으로 알린다.
     pub is_text: bool,
     pub value: Option<String>,
+    pub check: Check,
     pub heading: bool,
     pub enabled: bool,
     pub clicks: bool,
@@ -59,6 +60,16 @@ pub struct Entry {
     pub more: Option<(i32, &'static str)>,
 }
 
+/// 켜졌는지를 알리는 방법.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    None,
+    /// 켜고 끄거나 여럿 가운데 고르는 것.
+    Checked(bool),
+    /// 지금 보고 있는 탭.
+    Selected(bool),
+}
+
 impl Entry {
     /// 누르는 버튼.
     pub fn button(id: i32, rect: Rect, name: String) -> Self {
@@ -69,6 +80,7 @@ impl Entry {
             name,
             is_text: false,
             value: None,
+            check: Check::None,
             heading: false,
             enabled: true,
             clicks: true,
@@ -107,6 +119,17 @@ impl Focus {
             (self.focused, self.hovered) = (self.focused.filter(here), self.hovered.filter(here));
         }
         self.told.push(Told::Content);
+    }
+
+    /// 초점이 없어도 읽을 것 가운데 새로 생기거나 바뀐 것을 알린다.
+    pub fn spoke(&mut self, before: &[Entry], now: &[Entry]) {
+        let news = now.iter().filter(|entry| {
+            entry.live
+                && !before
+                    .iter()
+                    .any(|old| old.id == entry.id && (&old.name, &old.value) == (&entry.name, &entry.value))
+        });
+        self.told.extend(news.map(|entry| Told::One(CONTENT_CHANGED, entry.clone())));
     }
 
     /// 화면을 더듬는 손가락이 `at`에 있다. 화면을 떠났으면 `None`.
@@ -286,12 +309,20 @@ pub fn node_info<'a>(
         let rect = env.new_object("android/graphics/Rect", "(IIII)V", &sides)?;
         call(env, &info, method, "(Landroid/graphics/Rect;)V", &[(&rect).into()])?;
     }
+    let (checkable, checked, selected) = match entry.check {
+        Check::None => (false, false, false),
+        Check::Checked(on) => (true, on, false),
+        Check::Selected(on) => (false, false, on),
+    };
     for (method, on) in [
         ("setEnabled", entry.enabled),
         ("setVisibleToUser", true),
         ("setClickable", entry.clicks),
         ("setLongClickable", entry.holds),
         ("setFocusable", true),
+        ("setCheckable", checkable),
+        ("setChecked", checked),
+        ("setSelected", selected),
         ("setHeading", entry.heading),
         ("setAccessibilityFocused", focused),
         ("setTextEntryKey", entry.types),
