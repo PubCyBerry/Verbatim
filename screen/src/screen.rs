@@ -248,6 +248,8 @@ pub struct Screen {
     orders: Vec<Order>,
     lines: Lines,
     measured: Measured,
+    /// [`Self::set_heard`]
+    heard: bool,
     /// 글을 고르는 동안, 마지막으로 알린 스크롤한 자리.
     selecting: Option<f32>,
     nodes: Vec<Placed>,
@@ -286,6 +288,7 @@ impl Screen {
             orders: Vec::new(),
             lines: Lines::default(),
             measured: Measured::new(),
+            heard: true,
             selecting: None,
             nodes: Vec::new(),
             read_at: 0.0,
@@ -956,6 +959,13 @@ impl Screen {
         true
     }
 
+    /// 화면 낭독기가 켜져 있는지 여부. 꺼져 있으면 [`Self::nodes`]를 만들지 않는다. 처음에는 켜져 있는 것으로 본다.
+    pub fn set_heard(&mut self, on: bool, now: Time) {
+        if std::mem::replace(&mut self.heard, on) != on {
+            self.read(now);
+        }
+    }
+
     /// 화면에 보이는 것. 화면 낭독기가 읽는 순서다.
     pub fn nodes(&self) -> &[Placed] {
         &self.nodes
@@ -1089,7 +1099,7 @@ impl Screen {
         nodes.clear();
         // 창이 열려 있으면 뒤에 있는 것은 읽지 않는다.
         let places = if self.windows.is_empty() { self.places() } else { vec![self.scrolls(), TOAST] };
-        for board in places.into_iter().filter_map(|place| self.board(place)) {
+        for board in places.into_iter().filter(|_| self.heard).filter_map(|place| self.board(place)) {
             let items = board.surface.items().map(|(item, _)| item).enumerate();
             let covers: Vec<_> = items.filter(|(_, item)| item.pinned && item.solid).collect();
             nodes.extend(board.surface.items().enumerate().filter_map(|(place, (item, layer))| {
