@@ -412,6 +412,10 @@ struct Way {
 /// 묶음을 뺄 방법들. "저기 저기요"에서 고쳐 말하기 시작한 "저기"만 빼는 것도 본다. 그 밖에는 묶음을 쪼개지 않는다. "아파 가지고"에서 "가지고"만
 /// 남으면 말이 되지 않는다.
 fn ways(words: &[Word], kept: &[bool], run: &Range<usize>, swaps: bool) -> Vec<Way> {
+    if lists_names(words, kept, run) {
+        let swap = Way { part: run.clone().collect(), excused: true };
+        return if swaps && swapped(words, kept, run) { vec![swap] } else { Vec::new() };
+    }
     // 끝에서 앞의 말을 다시 한 것과, 버리고 새로 시작한 말은 대답이나 하는 사람이 들어 있어도 뺄 수 있다.
     if ends_again(words, kept, run)
         || starts_over(words, kept, run)
@@ -903,6 +907,36 @@ fn alike(a: &Word, b: &Word) -> bool {
             && (one.stem() == other.stem() || KIDS.contains(&one.stem()) && KIDS.contains(&other.stem()))
 }
 
+/// 이어진 두 영어 문장을 하나로 붙인 문장이 있는지 여부. "Meet me at the library. The library closes at five."와
+/// "Meet me at the library closes at five."
+///
+/// 한국어는 조사와 말끝이 달라 [`faults`]가 막는다.
+pub fn splices(said: &str, answer: &str) -> bool {
+    let sentences = |text: &str| -> Vec<Vec<String>> {
+        let parts = text.split_inclusive(['.', '?', '!', '\n']).map(|part| part.split_whitespace().map(letters));
+        parts
+            .map(|part| part.filter(|word| !word.is_empty()).collect::<Vec<_>>())
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    let (old, new) = (sentences(said), sentences(answer));
+    old.windows(2).any(|pair| {
+        let [one, two] = pair else { return false };
+        let Some(name) = one.last().filter(|name| name.is_ascii()) else { return false };
+        // "Oh, the library closes"
+        // "Order ten chairs. Actually make it twelve chairs."처럼 그 이름으로 끝난 문장은 앞의 것을 고친 것이다.
+        if !two[..two.len() - 1].iter().take(5).any(|word| word == name) {
+            return false;
+        }
+        new.iter().filter(|joined| *joined != one && *joined != two).any(|joined| {
+            (one.len().saturating_sub(2).max(1)..=one.len()).any(|end| {
+                let rest = joined.strip_prefix(&one[..end]).filter(|rest| !rest.is_empty());
+                rest.is_some_and(|rest| two.ends_with(rest))
+            })
+        })
+    })
+}
+
 /// 말하는 사람을 넓혀 다시 말한 짝.
 const WIDER: [(&str, &str); 4] = [("제가", "저희가"), ("내가", "우리가"), ("저는", "저희는"), ("나는", "우리는")];
 
@@ -947,7 +981,10 @@ fn opening(words: &[Word], kept: &[bool], run: &Range<usize>) -> Option<Opening>
         && bare(one)
         && !bare(two)
         && !said.iter().any(|&at| alike(&words[at], &words[two]))
-        && !(said.len() > 1 && later.iter().any(|&at| words[at].letters == words[said[said.len() - 1]].letters))
+        // "청소기가 자꾸 청소기 전원이 자꾸"는 고쳐 말한 것이고, "친구가 결혼을, 친구 동생이 결혼을"은 사람이 다르다.
+        && !(said.len() > 1
+            && !read(words[said[0]].raw).iter().any(is_person)
+            && later.iter().any(|&at| words[at].letters == words[said[said.len() - 1]].letters))
     {
         return None;
     }
@@ -1114,6 +1151,31 @@ fn cut_off(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         let past = read(words[last].raw).iter().any(Tok::past);
         !finished(&words[last]) || !past && !later.iter().any(turns)
     }
+}
+
+/// "아이스크림 하나, 아이스크림 케이크 하나"처럼 쉼표로 끊은 토막이 조사 없는 이름뿐이고, 뒤에 그대로 이어지지 않는지 여부.
+fn lists_names(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    let Some(Opening { said, later, .. }) = opening(words, kept, run) else { return false };
+    // "하나"의 "나"는 조사가 아니고, "민지"는 동사와 끝이 같다.
+    let named = |&at: &usize| {
+        let last = at == said[said.len() - 1];
+        read(words[at].raw).iter().all(|tok| {
+            let acts = last && (tok.is_verb() || tok.is_surely_verb());
+            tok.value.is_some() || tok.josa().is_empty() && !acts && !tok.core.is_ascii()
+        })
+    };
+    let along = said.iter().zip(&later).all(|(a, b)| words[*a].letters == words[*b].letters);
+    said.len() > 1
+        && words[run.end - 1].raw.ends_with(',')
+        && said.iter().all(named)
+        && finished_name(&words[said[said.len() - 1]])
+        && !along
+}
+
+/// 도중에 끊긴 동사가 아닌 이름이나 수인지 여부. "재밌"과 "괜찮"은 끊긴 것이다.
+fn finished_name(word: &Word) -> bool {
+    let last = word.letters.chars().last().filter(|c| ('가'..='힣').contains(c));
+    !last.is_some_and(|c| matches!((c as u32 - 0xac00) % 28, 6 | 18 | 20))
 }
 
 /// 끊긴 토막의 낱말 `at`이 뒤의 문장 `later`에 있는지 여부. `last`이면 토막의 마지막 낱말이라 도중에 끊겼을 수 있다.
@@ -1702,6 +1764,14 @@ mod tests {
     fn two_sentences_are_not_joined_into_one() {
         for (said, answers) in [
             (
+                "Meet me at the library. The library closes at five.",
+                ["Meet me at the library closes at five.", "Meet me at The library closes at five."],
+            ),
+            (
+                "I talked to Sam. Sam wants to leave early.",
+                ["I talked to Sam wants to leave early.", "I talked Sam wants to leave early."],
+            ),
+            (
                 "Meet me at the library. Oh, the library closes at five. Meet me at the cafe.",
                 ["Meet me at the library.", "The library closes at five."],
             ),
@@ -1716,8 +1786,9 @@ mod tests {
         ] {
             let sentence = |text: &str| letters(&text.replace("oh", "").replace("Oh", "").replace('아', ""));
             for answer in answers {
-                let whole = accept(said, answer, true).is_ok_and(|text| sentence(&text) != sentence(said));
-                assert!(!whole, "{said} {answer}");
+                let texts = [accept(said, answer, true).ok(), unsure(said, answer, true).map(|told| told.text)];
+                let whole = texts.iter().flatten().all(|text| sentence(text) == sentence(said));
+                assert!(whole, "{said} {answer}");
             }
         }
     }
@@ -1752,6 +1823,16 @@ mod tests {
             assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
         }
         for (said, answer) in [
+            ("아이스크림 하나, 아이스크림 케이크 하나 주세요.", "아이스크림 케이크 하나 주세요."),
+            ("민지 결혼, 민지 결혼식 둘 다 축하해.", "민지 결혼식 둘 다 축하해."),
+            ("친구가 결혼을, 친구 동생이 결혼을 한대.", "친구 동생이 결혼을 한대."),
+            ("우리 팀, 우리 팀장님 다 오신대.", "우리 팀장님 다 오신대."),
+            ("민수 와? 민수 와서 좀 도와 달라고 해.", "민수 와서 좀 도와 달라고 해."),
+            ("이거 사. 이거 사면 하나 더 준대.", "이거 사면 하나 더 준대."),
+            ("사진 3장에서 4장 보내 줘", "사진 3장과 4장 보내 줘."),
+            ("사진 3~4장 보내 줘", "사진 3장과 4장 보내 줘."),
+            ("사진 3장과 4장 보내 줘", "사진 3장에서 4장 보내 줘."),
+            ("우유랑 빵 사 와", "우유나 빵 사 와."),
             ("이번 달 월세를 이번 달 관리비를 아직 안 냈어", "이번 달 월세랑 이번 달 관리비를 아직 안 냈어."),
             ("일찍 가, 일찍 가야 자리 있어", "일찍 가야 자리 있어."),
             ("너 먼저 가. 너 먼저 가면 나는 버스 탈게.", "너 먼저 가면 나는 버스 탈게."),

@@ -110,6 +110,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let sound = |told: &Unsure| {
         !also
             && !joins(&told.text)
+            && !spans::splices(said, &told.text)
             && settled(told)
             && !sighs(&told.dropped)
             && !twice(&told.text)
