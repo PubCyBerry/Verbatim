@@ -5,6 +5,7 @@ use std::ops::Range;
 use super::{
     Piece,
     doc::{Doc, Token},
+    range::is_beside,
     words::{has_hangul, is_value_tail, may_end_clause, split_josa},
 };
 
@@ -261,6 +262,9 @@ pub struct Measure {
 pub fn measure(tokens: &[Token], at: usize) -> Option<Measure> {
     let first = &*tokens[at].core;
     let start = first.chars().next()?;
+    if is_beside(tokens, at) {
+        return None;
+    }
     if is_sino(start)
         && let Some(found) = sino_measure(tokens, at)
     {
@@ -305,7 +309,7 @@ pub fn measure(tokens: &[Token], at: usize) -> Option<Measure> {
 /// 붙여 쓴 "두시", "세시"가 시각인지 여부. "넣어 두시면", "힘이 세시네요"의 "시"는 상대를 높이는 말이다.
 ///
 /// "두시면 될까요"처럼 어느 쪽인지 알 수 없으면 시각으로 보지 않는다. 말한 대로 남을 뿐이다.
-fn tells_time(rest: &str, before: Option<&Token>) -> bool {
+pub fn tells_time(rest: &str, before: Option<&Token>) -> bool {
     #[rustfmt::skip]
     const AFTER: [&str; 20] = [
         "에", "쯤", "까지", "부터", "경", "반", "정각", "전", "후", "이", "인", "입", "예", "야", "로", "만", "가", "보다", "마다",

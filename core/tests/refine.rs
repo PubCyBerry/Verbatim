@@ -161,6 +161,43 @@ fn any_mix_of_words_is_handled() {
     }
 }
 
+/// 나란한 두 수의 뒤만 숫자로 바꾸지 않는다. "두 3개"
+#[test]
+fn two_numbers_are_never_changed_by_half() {
+    const NATIVE: [&str; 10] = ["한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"];
+    const SINO: [&str; 9] = ["일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+    const COUNTED: [&str; 14] =
+        ["개", "명", "시", "시간", "번", "마리", "살", "잔", "권", "장", "대", "배", "통", "분기"];
+    #[rustfmt::skip]
+    const MEASURED: [&str; 24] = [
+        "분", "초", "년", "월", "일", "주", "층", "호선", "학년", "분기", "퍼센트", "미터", "킬로", "원", "만 원", "만원", "십 분", "십분",
+        "백 명", "천 원", "도", "점", "회", "번",
+    ];
+    const AROUND: [(&str, &str); 4] =
+        [("", " 있어."), ("그건 ", "쯤이야."), ("그건 약 ", "만 돼."), ("그건 ", " 아니 여덟 개야.")];
+    let mut wrong = Vec::new();
+    for (numbers, units) in [(&NATIVE[..], &COUNTED[..]), (&SINO[..], &MEASURED[..])] {
+        for (at, first) in numbers.iter().enumerate() {
+            for (next, second) in numbers.iter().enumerate().filter(|(next, _)| *next != at) {
+                // 다른 말일 수 있는 것은 바로 다음 수가 이어질 때만 수로 본다. "한 세 시", "네 세 개요", "이 오 분"
+                if matches!(*first, "한" | "네" | "이" | "일" | "오") && next != at + 1 {
+                    continue;
+                }
+                let said = units.iter().flat_map(|unit| [format!("{second} {unit}"), format!("{second}{unit}")]);
+                for said in said.flat_map(|said| AROUND.map(|(before, after)| format!("{before}{first} {said}{after}")))
+                {
+                    let got = refine(&said, &[], Some("ko"), Rules::ALL).text;
+                    let alone = format!("{first} ");
+                    if got.split(&alone).skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
+                        wrong.push(format!("{said} -> {got}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// `cargo test --release -p verbatim-core --test refine -- --ignored --nocapture`
 #[test]
 #[ignore = "measures the speed"]

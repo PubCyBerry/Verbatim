@@ -10,6 +10,7 @@ mod edit;
 mod filler;
 mod layout;
 mod notation;
+mod range;
 mod repair;
 mod repeat;
 mod restate;
@@ -110,6 +111,10 @@ fn refine_run(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
     if rules != Rules::NONE {
         if rules.fillers {
             filler::sounds(&mut doc);
+        }
+        // 고쳐 말한 값을 찾기 전에 붙여야 어림수의 반만 바꾸지 않는다. "두 세 개 아니 네 개"
+        if rules.notation {
+            range::run(&mut doc);
         }
         if rules.repairs {
             repair::run(&mut doc);
