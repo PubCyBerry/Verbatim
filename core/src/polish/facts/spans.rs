@@ -1282,14 +1282,37 @@ fn owns(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
         && !busy
 }
 
+/// 남의 말을 옮긴 낱말 가운데, 뒤의 이름이 그 일을 하는 사람이라 앞의 이름을 빼도 뜻이 남는 것인지 여부. 옮긴 말이 아니면 참이다.
+///
+/// "내일 휴가시래요"는 사실을 옮긴 말이고, "언니는 놔두고 먹으래"는 언니가 시킨 말이라 앞의 "언니가"가 있어야 누가 말했는지 안다.
+fn states(word: &str) -> bool {
+    // 받침이 없는 이름은 "가래"의 "가"처럼 동사로도 읽힌다. 아는 이름이 아니면 시킨 말로 본다.
+    const NOUNS: [&str; 13] =
+        ["휴가", "무료", "유료", "감기", "공짜", "회의", "반차", "연차", "최고", "여기", "거기", "아파트", "가수"];
+    let bare = word.strip_suffix('요').unwrap_or(word);
+    if NOT_TOLD.contains(&word) {
+        return true;
+    }
+    if ["다고", "라고", "자고", "냐고", "재", "냬"].iter().any(|tail| bare.ends_with(tail)) {
+        return false;
+    }
+    let Some(stem) = bare.strip_suffix('래') else { return true };
+    let stem = stem.strip_suffix('시').unwrap_or(stem);
+    // "외근이"와 달리 "약을 먹이래"는 시킨 말이다.
+    const VERBS: [&str; 9] = ["먹이", "붙이", "줄이", "높이", "움직이", "보이", "끓이", "숙이", "들이"];
+    let named = stem.ends_with('이') && !VERBS.iter().any(|verb| stem.ends_with(verb));
+    named || NOUNS.iter().any(|noun| stem.ends_with(noun))
+}
+
+/// "빼고 가재"처럼 옮긴 말과 끝이 같은 이름
+const NOT_TOLD: [&str; 5] = ["현재", "소재", "자재", "교재", "존재"];
+
 /// 어떤 사람이 자기 일을 말한 것을 옮겼는지 여부. "형이 형은 안 간다고 했어", "민지가 민지는 그날 바쁘대"
 fn quotes(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     let josa = |at: usize| split_josa(&words[at].letters).1;
     let told = |at: &usize| {
         let word = words[*at].letters.as_str();
-        // "빼고 가재"와 달리 "현재"는 이름이다.
-        let noun = ["현재", "소재", "자재", "교재", "존재"].contains(&word);
-        !noun
+        !NOT_TOLD.contains(&word)
             && ["다고", "라고", "자고", "냐고", "대", "대요", "래", "래요", "재", "재요", "냬", "냬요"]
                 .iter()
                 .any(|tail| word.ends_with(tail))
@@ -1326,7 +1349,9 @@ fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     const POINTS: [&str; 12] = ["이", "그", "저", "우리", "저희", "내", "네", "제", "이번", "다음", "지난", "지난번"];
     let content = later[..*same].iter().filter(|&&at| !POINTS.contains(&words[at].letters.as_str())).count();
     let short = content < 2 && later.len() < same + 2;
-    if leaves || stays || modifies || both || short || quotes(words, &found) {
+    // "과장님이 과장님은 내일 휴가시래요"는 고쳐 시작한 말로도 읽힌다.
+    let reports = later.iter().any(|&at| !states(&words[at].letters));
+    if leaves || stays || modifies || both || short || reports && quotes(words, &found) {
         return false;
     }
     let left = |at: usize| later.iter().any(|&other| renames(&words[at], &words[other]));
@@ -2071,6 +2096,12 @@ mod tests {
             ("그 계약서를 제가 계약서는 내일 보내겠습니다.", "계약서는 내일 보내겠습니다.", "그 계약서를 제가"),
             ("영화 표를 영화 시간을 좀 알아봐 줄래?", "영화 시간을 좀 알아봐 줄래?", "영화 표를"),
             ("Can you see if, can you see when it opens?", "Can you see when it opens?", "Can you see if"),
+            ("누나가 누나는 고기 안 먹는대.", "누나는 고기 안 먹는대.", "누나가"),
+            ("팀장님이 팀장님은 내일 못 오신대요.", "팀장님은 내일 못 오신대요.", "팀장님이"),
+            ("민지가 민지는 그날 바쁘대.", "민지는 그날 바쁘대.", "민지가"),
+            ("과장님이 과장님은 내일 휴가시래요.", "과장님은 내일 휴가시래요.", "과장님이"),
+            ("과장님이 과장님은 현재 외근 중이시래요.", "과장님은 현재 외근 중이시래요.", "과장님이"),
+            ("부장님이 부장님은 오늘 외근이시래요.", "부장님은 오늘 외근이시래요.", "부장님이"),
             ("동생이 숙제를 동생은 숙제를 벌써 다 했어.", "동생이 숙제를 벌써 다 했어.", "숙제를 동생은"),
             ("제가 회의를 제가 면담을 잡았어요.", "제가 면담을 잡았어요.", "제가 회의를"),
             ("비행기가 두 비행기가 한 시간 늦어진 때.", "비행기가 한 시간 늦어진 때.", "비행기가 두"),
@@ -2086,9 +2117,10 @@ mod tests {
             ("가게에서 가게 사장님이 직접 구워 줘.", "가게 사장님이 직접 구워 줘."),
             ("형이 형은 안 간다고 했어.", "형은 안 간다고 했어."),
             ("지수가 지수는 안 부르냬.", "지수는 안 부르냬."),
+            ("팀장님이 팀장님은 기다리지 말고 먼저 가래요.", "팀장님은 기다리지 말고 먼저 가래요."),
+            ("할머니가 할머니는 신경 쓰지 말래.", "할머니는 신경 쓰지 말래."),
+            ("엄마가 엄마는 나중에 드신대 먼저 먹으래.", "엄마는 나중에 드신대 먼저 먹으래."),
             ("동생이 동생은 빼고 가재.", "동생은 빼고 가재."),
-            ("누나가 누나는 고기 안 먹는대.", "누나는 고기 안 먹는대."),
-            ("팀장님이 팀장님은 내일 못 오신대요.", "팀장님은 내일 못 오신대요."),
             ("학교에서 학교 선생님이 전화하셨어.", "학교 선생님이 전화하셨어."),
             ("우리 동네에서 우리 동네 빵집이 제일 맛있어.", "우리 동네 빵집이 제일 맛있어."),
             ("아빠가 아빠는 늦는다고 먼저 먹으래.", "아빠는 늦는다고 먼저 먹으래."),
@@ -2106,7 +2138,6 @@ mod tests {
             ("축구 경기를 축구 경기 중계로 봤어.", "축구 경기 중계로 봤어."),
             ("형이 이번에 형 이사가 이번 토요일이야.", "형 이사가 이번 토요일이야."),
             ("동생한테 동생 옷 좀 갖다줘.", "동생 옷 좀 갖다줘."),
-            ("민지가 민지는 그날 바쁘대.", "민지는 그날 바쁘대."),
             ("가방에 가방 끈도 넣어 줘.", "가방 끈도 넣어 줘."),
             ("네가 네 방 치워.", "네 방 치워."),
             ("집에서 집으로 바로 보내 주세요.", "집으로 바로 보내 주세요."),
