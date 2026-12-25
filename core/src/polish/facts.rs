@@ -90,7 +90,8 @@ fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         return Err(Fault::Layout);
     }
     let held = spans::hold(said.trim(), &text).map_err(Fault::Removed)?.filter(|text| scope::check(said, text).is_ok());
-    Ok(held.unwrap_or(text))
+    let text = held.unwrap_or(text);
+    Ok(spans::unpaired(said, &text).unwrap_or(text))
 }
 
 /// 머뭇거리며 끼운 낱말인지 여부. "음", "뭐지"

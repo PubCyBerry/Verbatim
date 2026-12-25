@@ -787,6 +787,28 @@ mod tests {
         }
     }
 
+    /// 첫째와 둘째는 실제 모델의 답이다.
+    #[test]
+    fn a_link_that_adds_is_not_left_in_half() {
+        for (said, answer, put) in [
+            (
+                "결혼식 축의금 봉투에 넣어 두기. 아니 그리고 식권도 2장 꼭 받자.",
+                "결혼식 축의금 봉투에 넣어 두기. 식권도 2장 꼭 받자.",
+                "결혼식 축의금 봉투에 넣어 두기. 식권도 2장 꼭 받자.",
+            ),
+            (
+                "화분 3개는 가게 앞으로 빼 놔. 아니 그리고 물은 낮에 주지 말고 해 지고 나서 줘.",
+                "화분 3개는 가게 앞으로 빼 놔. 물은 해 지고 나서 줘.",
+                "화분 3개는 가게 앞으로 빼 놔. 물은 낮에 주지 말고 해 지고 나서 줘.",
+            ),
+            ("갈 거야? 아니 그리고 나 바빠.", "갈 거야? 나 바빠.", "갈 거야? 아니 나 바빠."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(put.to_owned()));
+        }
+        let (said, answer) = ("축의금 봉투에 넣어 둬. 아니 그리고 식권도 2장 꼭 받자.", "식권도 2장 꼭 받자.");
+        assert_eq!(Answer::check(said, answer, true, true), Answer::Refused);
+    }
+
     /// 버린 "약을"을 되살리면 "할머니가 약을 병원에 가셨어."가 알림 없이 들어간다.
     #[test]
     fn a_dropped_object_is_told_and_not_put_back() {
