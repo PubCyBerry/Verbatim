@@ -1,6 +1,11 @@
 //! 말한 글과 모델의 답을 아무렇게나 섞어도 답의 확인이 멈추지 않는지 본다. 받을지 말지는 보지 않는다.
 //!
-//! 앱의 release 빌드는 panic이 나면 꺼진다. 더 많이 섞으려면 `ROUNDS=200000 cargo test --release -p verbatim-core --test polish_mixed`를 쓴다.
+//! 앱의 release 빌드는 확인하다 panic이 나면 답을 버린다(`verbatim_core::guard`). 그러면 이 시험이 결함을 볼 수 없으므로, 더 많이 섞을 때는
+//! 잡지 않게 하고 빠르게 돌린다.
+//!
+//! ```text
+//! ROUNDS=200000 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release -p verbatim-core --test polish_mixed
+//! ```
 
 use std::{env, panic, str::FromStr};
 
@@ -66,6 +71,9 @@ fn number<T: FromStr>(name: &str, default: T) -> T {
 
 #[test]
 fn no_mixed_answer_stops_the_check() {
+    if !cfg!(debug_assertions) {
+        panic!("the check hides its panics in this build: set debug assertions as told above");
+    }
     // 길면 한 번에 오래 걸리므로 짧은 것만 섞는다.
     const LONGEST: usize = 160;
     let pairs: Vec<(String, String)> = [include_str!("polish-facts.tsv"), include_str!("polish-mind.tsv")]
