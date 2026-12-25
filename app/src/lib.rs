@@ -11,6 +11,7 @@ mod controller;
 mod driver;
 mod files;
 mod learned;
+mod panics;
 mod platform;
 mod prefs;
 mod records;

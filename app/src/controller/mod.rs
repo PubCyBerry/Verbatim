@@ -103,8 +103,8 @@ impl Controller {
     /// 제어부를 만들고 모델을 열기 시작한다. 제어부는 프로세스가 끝날 때까지 없어지지 않는다.
     pub fn start(dirs: Dirs, app_version: &str) -> &'static Self {
         let prefs = Prefs::open(&dirs.files, &dirs.native_libs, app_version);
-        // panic이 앱을 끝내지 않는 빌드에서 적으면 그 뒤에 난 드라이버의 오류까지 panic으로 보게 된다.
-        if cfg!(panic = "abort") {
+        // panic이 앱을 끝내지 않는 PC에서 적으면 그 뒤에 난 드라이버의 오류까지 panic으로 보게 된다.
+        if cfg!(target_os = "android") {
             prefs.record_panics();
         }
         let records = Mutex::new(Records::open(&dirs.files));
