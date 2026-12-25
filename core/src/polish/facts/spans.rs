@@ -1560,7 +1560,21 @@ pub fn drops_detail(said: &str, answer: &str) -> bool {
     if words.iter().any(|word| word.letters.is_empty()) {
         return false;
     }
-    let loses = |kept: &Vec<bool>| runs(kept).iter().any(|run| loses_detail(&words, kept, run));
+    // "마감은 20일입니다. 마감은 22일입니다."의 "20일입니다"는 뒤의 "마감은"을 꾸미지 않고, 같은 화제를 다시 정한 것이다.
+    // "음식은 배달시킬게. 음식은 7시쯤 와."는 화제가 같아도 두 가지를 말했다. 다시 정한 말은 끝이 같거나 사이에 까닭이 있다.
+    let closes = |at: &usize| words[*at].raw.ends_with(['.', '?', '!']);
+    let bare = |at: usize| words[at].letters.trim_start_matches(|c: char| c.is_ascii_digit()).to_owned();
+    let ended = |run: &Range<usize>| {
+        let topic = matches!(split_josa(&words[run.start].letters).1, "은" | "는");
+        let ends: Vec<usize> = run.clone().filter(closes).collect();
+        let again = ends.first().is_some_and(|&first| {
+            let last = (run.end..words.len()).find(closes).unwrap_or(words.len() - 1);
+            let (one, two) = (bare(first), bare(last));
+            one.ends_with(&two) || two.ends_with(&one)
+        });
+        topic && (ends.len() > 1 || again)
+    };
+    let loses = |kept: &Vec<bool>| runs(kept).iter().any(|run| !ended(run) && loses_detail(&words, kept, run));
     subsets(&words, &letters(answer)).first().is_some_and(loses)
 }
 
