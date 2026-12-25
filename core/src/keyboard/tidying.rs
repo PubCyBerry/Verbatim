@@ -662,6 +662,63 @@ mod tests {
     }
 
     #[test]
+    fn a_word_brought_back_does_not_refuse_a_doubtful_answer() {
+        for (said, answer, text, dropped) in [
+            (
+                "우리 버스 타자 아 막히겠다 우리 지하철 타자",
+                "지하철 타자.",
+                "우리 지하철 타자.",
+                "우리 버스 타자 아 막히겠다",
+            ),
+            (
+                "우리 부산 가자 아 너무 멀다 우리 강릉 가자",
+                "강릉 가자.",
+                "우리 강릉 가자.",
+                "우리 부산 가자 아 너무 멀다",
+            ),
+        ] {
+            let told = Unsure { text: text.to_owned(), dropped: dropped.to_owned() };
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
+            assert_eq!(Answer::check(said, answer, true, false), Answer::Refused);
+        }
+    }
+
+    /// 되살린 말과 답에 남은 말을 이어 말하지 않은 문장을 만들지 않는다.
+    #[test]
+    fn a_time_is_not_brought_back_into_another_sentence() {
+        for (said, answer) in [
+            ("지금 청소하자 아 손님 오시네 이따 청소하자", "지금 청소하자."),
+            ("이따 청소하자 아 손님 오시네 지금 청소하자", "이따 청소하자."),
+            ("우리 지금 보자 아 바쁘네 우리 이따 보자", "우리 지금 보자."),
+            ("지금 갈게 아 비 오네 이따 내가 갈게", "갈게."),
+            ("지금 갈게 아 비 오네 이따 갈게", "갈게."),
+            ("우리 지금 가자 아 비 오네 우리 이따 가자", "우리 가자."),
+            ("병원은 내일 가자 아 안 되겠다 모레 가자", "병원은 내일 모레 가자."),
+            ("지금 보자 아 바쁘네 이따 우리 집에서 보자", "집에서 보자."),
+        ] {
+            let put = Answer::check(said, answer, true, true);
+            let spoken = matches!(&put, Answer::Tidied(text) if polish::same_letters(text, said));
+            assert!(put == Answer::Refused || spoken, "{said} {put:?}");
+        }
+    }
+
+    /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.
+    #[test]
+    fn a_time_taken_back_is_told() {
+        for (said, answer, dropped) in [
+            (
+                "우리 이따 만나자 아 나 오늘 야근이네 내일 만나자",
+                "우리 내일 만나자.",
+                "이따 만나자 아 나 오늘 야근이네",
+            ),
+            ("요즘 아니 작년부터 허리가 안 좋아요", "작년부터 허리가 안 좋아요.", "요즘"),
+        ] {
+            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
+        }
+    }
+
+    #[test]
     fn a_link_to_the_text_before_stays() {
         let (said, answer) = ("그리고 저녁에는 다 같이 밥 먹으러 가자.", "저녁에는 다 같이 밥 먹으러 가자.");
         // 밑줄이 있을 때 온 답과, 확정한 뒤에 온 답
@@ -689,6 +746,9 @@ mod tests {
         for (said, answer) in [
             ("자 그럼 회의 시작하겠습니다 다들 앉아 주세요", "자 그럼 회의 시작하겠습니다. 다들 앉아 주세요."),
             ("아 근데 내일은 안 될 것 같아 모레 보자", "아, 근데 내일은 안 될 것 같아. 모레 보자."),
+            ("어 그럼 저는 4시쯤 갈게요 먼저 드세요", "어, 그럼 저는 4시쯤 갈게요. 먼저 드세요."),
+            ("음 그래서 저는 안 가기로 했어요 미안해요", "음, 그래서 저는 안 가기로 했어요. 미안해요."),
+            ("네 그럼 내일 뵙겠습니다 조심히 들어가세요", "네, 그럼 내일 뵙겠습니다. 조심히 들어가세요."),
         ] {
             let mut desk = Desk::after("점심은 각자 먹자. ", prose());
             desk.say(0, said, 1000);
@@ -718,6 +778,7 @@ mod tests {
         assert_eq!(put("그리고 우유랑 빵", "- 우유\n- 빵"), None);
         let list = put("그리고 장 볼 거 우유랑 빵", "장 볼 거:\n- 우유\n- 빵");
         assert_eq!(list.as_deref(), Some("그리고 장 볼 거:\n- 우유\n- 빵"));
+        assert_eq!(put("아 그럼 네 시작할게요.", "네, 그럼 시작할게요."), None);
         // 답의 맨 앞에 "자"나 "아"가 남아도 두 번 넣지 않는다.
         for text in [
             "그래서 내일은 안 돼.",
@@ -725,6 +786,12 @@ mod tests {
             "아, 근데 내일은 안 돼.",
             "아, 그리고 우유도 사 와.",
             "그 근데 내일은 안 돼.",
+            "어 그럼 내일 봬요.",
+            "음, 그래서 못 갔어.",
+            "네, 그럼 내일 뵙겠습니다.",
+            // 붙여 적은 답
+            "자,그럼 회의 시작하겠습니다.",
+            "그…그래서 못 갔어.",
         ] {
             assert_eq!(put(text, text), None, "{text}");
         }

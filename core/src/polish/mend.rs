@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use super::{
+    facts::trim,
     marks::is_question,
     parts::{Part, parts},
 };
@@ -29,7 +30,7 @@ const CUES: [&[&str]; 20] = [
     &["잘못", "말했다"], &["잘못", "말했네"],
 ];
 
-/// 이어 붙인 글에서 값만 다시 말해 고친 곳을 고친 글. 고칠 것이 없거나 분명하지 않으면 `None`이다.
+/// 이어 붙인 글에서 값만 다시 말해 고친 곳과, 하던 말을 버리고 다시 시작한 곳을 고친 글. 고칠 것이 없거나 분명하지 않으면 `None`이다.
 ///
 /// 규칙은 구간마다 따로 적용되므로, 쉬었다가 고쳐 말한 것은 두 구간을 이은 글에서만 알 수 있다.
 ///
@@ -45,7 +46,7 @@ fn mend_all(text: &str) -> Option<String> {
         let Some(next) = once(mended.as_deref().unwrap_or(text)) else { break };
         mended = Some(next);
     }
-    mended
+    trim(mended.as_deref().unwrap_or(text)).or(mended)
 }
 
 /// 글에서 고칠 곳. 자리는 바이트로 센다.

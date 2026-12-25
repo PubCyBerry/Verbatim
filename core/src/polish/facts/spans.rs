@@ -7,9 +7,10 @@ use std::{collections::HashSet, ops::Range};
 
 use super::{
     align::{At, faults, view},
-    spare::{describes, is_doing, is_filler},
+    spare::{describes, is_doing, is_filler, is_person},
     tok::{Tok, read},
 };
+use crate::{refine::words::split_josa, rewrite::facts::Value};
 
 /// 되풀이한 말은 어느 것을 뺐는지에 따라 여러 가지로 맞는다. 그 가운데 볼 수.
 const MOST: usize = 6;
@@ -49,6 +50,19 @@ fn letters(text: &str) -> String {
 
 /// 까닭 없이 빠진 말을 되살린 답. 답이 낱말을 빼기만 한 것이 아니거나, 뺄 수 있는 말이 하나도 없으면 `None`이다.
 pub fn revive(said: &str, answer: &str) -> Option<String> {
+    pick(said, answer, false).map(|(_, text)| text)
+}
+
+/// 앞의 말의 자리에 다른 말을 넣어 다시 말한 글에서 앞의 말을 뺀 답이면, 그 답과 뺀 말. "회사 앞에, 회사 근처에 새로 생긴"
+///
+/// 늘어놓은 말과 모양이 같을 수 있어 조용히 넣지 않는다.
+pub fn replaced(said: &str, answer: &str) -> Option<(String, String)> {
+    let (gone, text) = pick(said, answer, true)?;
+    (letters(&text) == letters(answer) && !gone.is_empty()).then_some((text, gone))
+}
+
+/// 뺄 수 있는 묶음을 가장 많이 뺀 답과, 다른 말로 바꿔 말해 뺀 말. `swaps`이면 바꿔 말한 것도 뺀다.
+fn pick(said: &str, answer: &str, swaps: bool) -> Option<(String, String)> {
     if said.lines().count() != 1 || answer.lines().count() != 1 || super::tok::item(answer).is_some() {
         return None;
     }
@@ -59,18 +73,59 @@ pub fn revive(said: &str, answer: &str) -> Option<String> {
     let target = letters(answer);
     let found = subsets(&words, &target);
     let mut checks = CHECKS;
-    let mut best: Option<(usize, String)> = None;
+    let mut best: Option<(usize, String, Vec<bool>)> = None;
     for kept in found {
-        let Some((gone, text)) = settle(&words, &kept, answer, &mut checks) else { continue };
-        if best.as_ref().is_none_or(|(most, _)| gone > *most) {
-            best = Some((gone, text));
+        let Some((gone, text)) = settle(&words, &kept, answer, &mut checks, swaps) else { continue };
+        if best.as_ref().is_none_or(|(most, ..)| gone > *most) {
+            best = Some((gone, text, kept));
         }
     }
-    best.map(|(_, text)| text)
+    let (_, text, kept) = best?;
+    let gone = runs(&kept).into_iter().filter(|run| swaps && swapped(&words, &kept, run)).flatten();
+    let gone: Vec<&str> = gone.map(|at| words[at].raw).collect();
+    Some((gone.join(" ").trim_end_matches([',', '.', '?', '!', '…']).to_owned(), text))
+}
+
+/// 답에 남지 않은 낱말의 묶음들.
+fn runs(kept: &[bool]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for at in (0..kept.len()).filter(|&at| !kept[at]) {
+        match runs.last_mut() {
+            Some(run) if run.end == at => run.end += 1,
+            _ => runs.push(at..at + 1),
+        }
+    }
+    runs
 }
 
 /// 받아들인 답에서 빠진, 뜻이 있는 말을 되살린 글. 그런 말이 없으면 `None`이다.
-pub fn hold(said: &str, answer: &str) -> Option<String> {
+///
+/// 되살리면 말하지 않은 문장이 되는 때가 빠졌으면 그 말을 `Err`로 돌려준다. 언제인지가 거꾸로 남은 답이다.
+pub fn hold(said: &str, answer: &str) -> Result<Option<String>, String> {
+    let words: Vec<Word> = said.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
+    let one = said.lines().count() == 1 && answer.lines().count() == 1 && super::tok::item(answer).is_none();
+    if !one || words.iter().any(|word| word.letters.is_empty()) {
+        return Ok(brought_back(said, answer));
+    }
+    let timed = |at: usize| words[at].letters == "지금" || WHEN.contains(&words[at].letters.as_str());
+    let astray = |kept: &Vec<bool>| {
+        (0..words.len()).find(|&at| {
+            timed(at)
+                && !kept[at]
+                && needed(&words, kept, at)
+                && !fits_back(&words, kept, at)
+                && next_of(&words, at).is_some_and(|at| kept[at])
+        })
+    };
+    let found: Vec<Option<usize>> = subsets(&words, &letters(answer)).iter().map(astray).collect();
+    // 되풀이한 말은 여러 가지로 맞으므로, 하나라도 말한 문장이면 된다.
+    match found.iter().min().copied().flatten() {
+        Some(at) => Err(words[at].raw.to_owned()),
+        None => Ok(brought_back(said, answer)),
+    }
+}
+
+fn brought_back(said: &str, answer: &str) -> Option<String> {
     let words: Vec<Word> = said.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
     let word = |at: usize| words[at].letters.as_str();
     if !(0..words.len()).any(|at| is_held(word(at))) || words.iter().any(|word| word.letters.is_empty()) {
@@ -83,7 +138,10 @@ pub fn hold(said: &str, answer: &str) -> Option<String> {
     let taken_back = faults(&view(&old, &read(answer))).len();
     let lost = |kept: &[bool]| {
         let lost = |&at: &usize| {
-            !kept[at] && needed(&words, kept, at) && (taken_back == 0 || next_of(&words, at).is_some_and(|at| kept[at]))
+            !kept[at]
+                && needed(&words, kept, at)
+                && fits_back(&words, kept, at)
+                && (taken_back == 0 || next_of(&words, at).is_some_and(|at| kept[at]))
         };
         (0..words.len()).filter(lost).collect::<Vec<_>>()
     };
@@ -110,7 +168,9 @@ pub fn relink<'a>(said: &'a str, answer: &str) -> Option<(&'a str, String)> {
     // "자 그럼 시작하겠습니다"의 "자"는 답에도 남을 수 있다.
     let lead: usize = answer.split_inclusive(char::is_whitespace).take_while(|word| sounds(word)).map(str::len).sum();
     let (lead, rest) = answer.split_at(lead);
-    let kept = rest.split_whitespace().next().is_none_or(links);
+    // "네 그럼 시작할게요"처럼 다른 말의 뒤로 옮겨 적기도 한다.
+    let mut spelled = answer.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let kept = links(rest.split_whitespace().next()?) || spelled.by_ref().take(4).any(|word| word == letters(link));
     (!kept && super::tok::item(answer).is_none()).then(|| (link, format!("{lead}{link} {rest}")))
 }
 
@@ -178,6 +238,20 @@ fn needed(words: &[Word], kept: &[bool], at: usize) -> bool {
     }
 }
 
+/// 빠진 낱말 `at`을 되살려도 말한 문장 그대로인지 여부.
+///
+/// "지금 청소하자 아 손님 오시네 이따 청소하자"의 답이 "지금 청소하자."이면, "이따"를 되살린 "지금 이따 청소하자."는 말하지 않은 문장이다.
+fn fits_back(words: &[Word], kept: &[bool], at: usize) -> bool {
+    let before = |at: usize| (0..at).rev().find(|&at| !is_plain_filler(&words[at]));
+    let Some(prev) = before(at).filter(|&prev| !kept[prev]) else { return true };
+    // 앞의 말이 함께 빠졌으면, 답은 앞 문장이 끝난 곳에서 이어져야 한다.
+    let left = (0..prev).rev().find(|&at| kept[at]);
+    // "늘리는 거 저는 찬성이에요"의 "거"를 "것에"로 바꿔 적은 답
+    let reworded =
+        ME.contains(&words[at].letters.as_str()) && !closes(&words[prev]) && left.is_some() && left == before(prev);
+    reworded || left.is_none_or(|left| closes(&words[left]))
+}
+
 /// 군말이 아니라 뒤의 동사를 꾸미는 "막"인지 여부. "지금 막 나가려던", "이제 막 도착했어", "막 뛰어다녀서"
 fn rushes(words: &[Word], kept: &[bool], at: usize) -> bool {
     let Some(next) = words.get(at + 1).filter(|_| kept[at + 1]) else { return false };
@@ -220,7 +294,9 @@ fn put_back(words: &[Word], answer: &str) -> Option<String> {
     let kept: Vec<bool> = places.iter().map(Option::is_some).collect();
     let mut text = answer.to_owned();
     // "제가 지금 이동 중이라서 제가 다시"에서는 앞의 것만 되살린다.
-    let me = (0..words.len()).find(|&at| ME.contains(&words[at].letters.as_str()) && needed(words, &kept, at));
+    let me = (0..words.len()).find(|&at| {
+        ME.contains(&words[at].letters.as_str()) && needed(words, &kept, at) && fits_back(words, &kept, at)
+    });
     for at in (0..words.len()).rev() {
         let mine = ME.contains(&words[at].letters.as_str());
         if mine && me != Some(at)
@@ -232,6 +308,10 @@ fn put_back(words: &[Word], answer: &str) -> Option<String> {
         }
         let Some(next) = next_of(words, at) else { continue };
         let Some(place) = places[next] else { continue };
+        // "지금 물 끓이고 이따 면 넣어"를 나눈 "2. 면 넣기"의 앞에는 되살려도 말한 그대로다.
+        if !firsts.contains(&place) && !fits_back(words, &kept, at) {
+            continue;
+        }
         let before = (0..at).rev().find(|&before| !is_plain_filler(&words[before]));
         // 답이 그 사이에 다른 말을 적었으면 자리를 알 수 없다.
         let follows = before.is_none_or(|before| match places[before] {
@@ -331,9 +411,14 @@ struct Way {
 
 /// 묶음을 뺄 방법들. "저기 저기요"에서 고쳐 말하기 시작한 "저기"만 빼는 것도 본다. 그 밖에는 묶음을 쪼개지 않는다. "아파 가지고"에서 "가지고"만
 /// 남으면 말이 되지 않는다.
-fn ways(words: &[Word], kept: &[bool], run: &Range<usize>) -> Vec<Way> {
+fn ways(words: &[Word], kept: &[bool], run: &Range<usize>, swaps: bool) -> Vec<Way> {
     // 끝에서 앞의 말을 다시 한 것과, 버리고 새로 시작한 말은 대답이나 하는 사람이 들어 있어도 뺄 수 있다.
-    if ends_again(words, kept, run) || starts_over(words, kept, run) || breaks_off(words, kept, run) {
+    if ends_again(words, kept, run)
+        || starts_over(words, kept, run)
+        || breaks_off(words, kept, run)
+        || cut_off(words, kept, run)
+        || swaps && swapped(words, kept, run)
+    {
         return vec![Way { part: run.clone().collect(), excused: true }];
     }
     // "병원에서 약을 병원에서 하루 세 번 먹으래"에서는 다시 한 "병원에서"만 뺀다. "약을"은 뒤에 없는 말이다.
@@ -349,17 +434,24 @@ fn ways(words: &[Word], kept: &[bool], run: &Range<usize>) -> Vec<Way> {
     });
     // "나한테 좀 그 메일로"에서 "나한테"를 되살릴 때 군말까지 되살리지 않는다.
     #[rustfmt::skip]
-    const HEMS: [&str; 17] = [
-        "음", "어", "그", "뭐", "뭐지", "뭐냐", "뭐더라", "뭐랄까", "이제", "막", "좀", "그러니까", "그니까", "저기", "있잖아", "있잖아요", "그게",
+    const HEMS: [&str; 18] = [
+        "음", "어", "그", "뭐", "뭐지", "뭐냐", "뭐더라", "뭐랄까", "이제", "막", "좀", "그러니까", "그니까", "저기", "있잖아", "있잖아요", "그게", "그냥",
     ];
     let hems = |at: usize| HEMS.contains(&words[at].letters.as_str());
     // "그 상자를"의 "그"와 "뭐 먹을까"의 "뭐"는 군말이 아닐 수 있다.
     let points = |at: usize| ["그", "뭐"].contains(&words[at].letters.as_str()) && at + 1 < run.end && !hems(at + 1);
     let part: Vec<usize> = run.clone().filter(|&at| hems(at) && !points(at)).collect();
     // "나 그 저기 어제", "그 뭐냐"는 할 말을 찾은 것이다. "저기 좀 놔 주세요"의 "저기"는 곳을 말한 것이다.
+    let next = |at: usize| words.get(at + 1).and_then(|word| read(word.raw).into_iter().next());
     let excused = part.windows(2).any(|pair| {
+        let after = next(pair[1]);
+        // "그 저기 있는 상자"의 "저기"는 곳을 말한 것이고, "저기 그 내일"의 "그"는 때를 꾸미지 않는다.
+        let points = after.as_ref().is_some_and(describes);
+        let timed = after.is_some_and(|tok| matches!(tok.value, Some(Value::Day(_) | Value::Time { .. })));
         let pair = [pair[0], pair[1]].map(|at| words[at].letters.as_str());
-        pair == ["그", "저기"] || pair.iter().any(|word| ["뭐지", "뭐냐", "뭐더라", "뭐랄까"].contains(word))
+        pair == ["그", "저기"] && !points
+            || pair == ["저기", "그"] && timed
+            || pair.iter().any(|word| ["뭐지", "뭐냐", "뭐더라", "뭐랄까"].contains(word))
     });
     // 길게 빠진 말은 군말을 가려도 모델의 답과 멀어진다.
     let short = run.len() - part.len() < 3 && !run.clone().any(|at| words[at].raw.ends_with(['.', '?', '!']));
@@ -368,14 +460,8 @@ fn ways(words: &[Word], kept: &[bool], run: &Range<usize>) -> Vec<Way> {
 }
 
 /// 빼도 되는 묶음만 뺀 글과, 뺀 낱말의 수.
-fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize) -> Option<(usize, String)> {
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for at in (0..words.len()).filter(|&at| !kept[at]) {
-        match runs.last_mut() {
-            Some(run) if run.end == at => run.end += 1,
-            _ => runs.push(at..at + 1),
-        }
-    }
+fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize, swaps: bool) -> Option<(usize, String)> {
+    let runs = runs(kept);
     // 고쳐 말한다는 신호를 따른 답은 어디까지 거둔 것인지 따로 본다.
     #[rustfmt::skip]
     const TURNS: [&str; 22] = [
@@ -385,7 +471,12 @@ fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize) -> Op
         return None;
     }
     // 묶음마다 뺄 방법을 큰 것부터 하나씩 시험한다. 마지막은 모두 되살리는 것이다.
-    let ways: Vec<Vec<Way>> = runs.iter().map(|run| ways(words, kept, run)).collect();
+    // "Meet me at the library. Oh, the library closes at five."에서 ". Oh, the library"를 되풀이로 빼면 두 문장이 하나로 붙는다.
+    let apart = |way: &Way| {
+        way.part.first().zip(way.part.last()).is_none_or(|(&from, &to)| stays_inside(words, &(from..to + 1)))
+    };
+    let ways: Vec<Vec<Way>> =
+        runs.iter().map(|run| ways(words, kept, run, swaps).into_iter().filter(apart).collect()).collect();
     let mut tried = vec![0; runs.len()];
     loop {
         *checks = checks.checked_sub(1)?;
@@ -405,6 +496,18 @@ fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize) -> Op
         let new = read(&text);
         let faults = faults(&view(&said, &new));
         if faults.is_empty() {
+            // 영어는 조사가 없어, 되풀이한 이름을 빼고 뒤의 말만 되살리면 두 문장이 하나로 붙는다. "Meet me at the library closes at five"
+            let spoken = |at: usize| words[at].letters.is_ascii() && !is_plain_filler(&words[at]);
+            let back = (0..words.len()).any(|at| !kept[at] && !out[at] && spoken(at));
+            // "I I think"의 "I"는 더듬은 것이다. "Call Tom, Tom is asleep"의 "Tom"은 두 문장에 있다.
+            const SHORT: [&str; 12] = ["i", "we", "you", "he", "she", "it", "they", "the", "a", "to", "is", "and"];
+            let stutters = |at: usize| {
+                let word = words[at].letters.as_str();
+                SHORT.contains(&word) && words.get(at + 1).is_some_and(|next| next.letters == word && !out[at + 1])
+            };
+            if back && (0..words.len()).any(|at| out[at] && spoken(at) && !stutters(at)) {
+                return None;
+            }
             let gone = out.iter().filter(|out| **out).count();
             return (gone > 0).then_some((gone, text));
         }
@@ -445,7 +548,10 @@ fn stays_inside(words: &[Word], part: &Range<usize>) -> bool {
     let closes = |at: usize| words[at].raw.ends_with(['.', '?', '!']);
     part.end == words.len()
         || !part.clone().any(closes)
-        || closes(part.end - 1) && (part.start == 0 || closes(part.start - 1))
+        || closes(part.end - 1) && {
+            let before = (0..part.start).rev().find(|&at| !is_plain_filler(&words[at]));
+            before.is_none_or(|at| words[at].raw.ends_with(MARKS))
+        }
 }
 
 /// 문장을 맺은 뒤에 앞에서 한 말을 다시 하고 끝났는지 여부. "식후에 드셔야 돼요 식후에 드셔야 돼요 그 약은", "내리면 돼 응 다음 정류장에서"
@@ -551,9 +657,13 @@ fn starts_over(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     let (Some(&first), Some(&last)) = (said.first(), said.last()) else { return false };
     let single = |at: usize| read(words[at].raw).into_iter().next().filter(|tok| tok.value.is_none());
     // "Is it is it okay"
-    let valued = |at: usize| read(words[at].raw).iter().any(|tok| tok.value.is_some());
+    // 때는 두 번 말해도 하나지만 "두 개 두 개"는 네 개일 수 있다.
+    let counted = |at: usize| {
+        let timed = |value: &Value| matches!(value, Value::Day(_) | Value::Time { .. });
+        read(words[at].raw).iter().any(|tok| tok.value.as_ref().is_some_and(|value| !timed(value)))
+    };
     let follows = |len: usize| (0..len).all(|i| kept.get(next + i) == Some(&true) && word(said[i]) == word(next + i));
-    let doubled = said.len() > 1 && next == run.end && follows(said.len()) && !said.iter().any(|&at| valued(at));
+    let doubled = said.len() > 1 && next == run.end && follows(said.len()) && !said.iter().any(|&at| counted(at));
     // "숙제를 숙제가 너무 많다고 하셔서", "다음 정거장이 다음 정거장에서"
     let same = follows(said.len() - 1);
     let begin = next;
@@ -567,6 +677,13 @@ fn starts_over(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         })
         // "편지를 편지가 든 봉투에 넣어 줘"의 "편지가"는 봉투를 꾸미는 말에 든다.
         && !words.get(next + 1).and_then(|word| read(word.raw).into_iter().next()).is_some_and(|tok| describes(&tok));
+    // "이번 주말은 이번 주말에는". 화제를 두 번 말했으므로 조사만 고친 것이다.
+    let retopic = same
+        && said.len() > 1
+        && next < words.len()
+        && kept[next]
+        && restated_topic(words, last, next)
+        && split_josa(word(next)).1.ends_with('는');
     let next = begin;
 
     // "이거 환 환불도 되나요", "언제 언제쯤 도착할까요"
@@ -587,7 +704,10 @@ fn starts_over(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     };
     // "시간 되 시간 괜찮으시면"
     const BROKEN: [&str; 9] = ["되", "하", "있", "없", "같", "않", "좋", "많", "괜"];
-    let broken = said.len() == 2 && word(first) == word(next) && BROKEN.contains(&word(last));
+    // 음성 인식은 "시간 되"를 "시간 돼,"로 적는다. 뒤에서 조건으로 다시 말했으면 묻다가 만 것이다.
+    let supposed =
+        || word(last) == "돼" && read(words.get(next + 1).map_or("", |word| word.raw)).iter().any(Tok::supposes);
+    let broken = said.len() == 2 && word(first) == word(next) && (BROKEN.contains(&word(last)) || supposed());
     // "문을 아 오늘 정기 휴무래"처럼 목적어를 쓸 수 없는 말로 맺었을 때만 본다. "우유를 음 사 와"의 "우유를"은 버린 말이 아니다.
     const SHUT: [&str; 7] = ["휴무", "휴일", "휴가", "마감", "품절", "매진", "공사"];
     const TOLD: [&str; 10] = ["래", "래요", "이래", "네", "네요", "이네", "야", "이야", "예요", "이에요"];
@@ -604,7 +724,9 @@ fn starts_over(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         ["the", "a", "an", "to", "my", "your", "of", "for", "and", "with", "is", "are", "in", "at"];
     const STARTS: [&str; 10] = ["the", "my", "it", "we", "they", "he", "she", "i", "this", "anyway"];
     let begins = begins_at(words, run.start);
-    let open = OPEN.contains(&word(last)) && begins && run.len() > 2;
+    // "Call the dentist and call the bank"의 앞은 맺은 말이다. "Go to the and go to the bank"는 맺지 못했다.
+    let joined = word(last) == "and" && !(last > 0 && OPEN.contains(&word(last - 1)));
+    let open = OPEN.contains(&word(last)) && begins && run.len() > 2 && !joined;
     let twice = open
         && word(first) == word(next)
         && first + 1 < last
@@ -624,18 +746,37 @@ fn starts_over(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
             ["말씀드리려던" | "말하려던" | "하려던", "게" | "건" | "거는" | "말은"] | ["어디", "보자"]
         );
     // "이번에 이번 주는"의 "이번"은 혼자 쓰지 않고 뒤의 말을 꾸민다.
+    // "창문을 좀 창문 좀 닫아 줄래". "친구를 친구 집에 데려다줬어"의 뒤의 "친구"는 집을 꾸민다.
+    let bare = said.len() == 1
+        && begin == run.end
+        && single(first).is_some_and(|tok| matches!(tok.josa(), "을" | "를") && tok.stem() == word(begin))
+        && words.get(begin + 1).is_some_and(|word| {
+            word.letters == "좀" || read(word.raw).iter().all(|tok| tok.is_verb() || tok.is_surely_verb())
+        });
     let points = said.len() == 1
         && begin == run.end
         && ["이번", "다음", "지난번", "저번"].contains(&word(begin))
         && single(first).is_some_and(|tok| tok.stem() == word(begin) && !tok.josa().is_empty());
-    // "제가 저희가 내일까지"
-    let widens = said.len() == 1
-        && begin == run.end
-        && matches!(
-            (word(first), word(begin)),
-            ("제가", "저희가") | ("내가", "우리가") | ("저는", "저희는") | ("나는", "우리는")
-        );
-    points || doubled || widens || swaps || stutters || asked || broken || dropped || twice || anew || opens
+    // "I was going to we should probably book"
+    let to = begins && last + 1 == run.end && said.len() > 2 && word(last) == "to";
+    let to = to && {
+        // "I'll"
+        let subject = words[begin].raw.split(['\'', '’']).next().unwrap_or_default().to_lowercase();
+        ["we", "i", "he", "she", "they"].contains(&subject.as_str())
+    };
+    retopic
+        || to
+        || points
+        || bare
+        || doubled
+        || swaps
+        || stutters
+        || asked
+        || broken
+        || dropped
+        || twice
+        || anew
+        || opens
 }
 
 /// 하던 말을 맺지 않고 같은 낱말부터 다시 말했는지 여부. "차가 너무 막 차가 막혀서", "저는 괜찮 저는 아무 때나 괜찮습니다"
@@ -649,8 +790,13 @@ fn breaks_off(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     if said.len() < 2
         || said.len() > 5
         || next >= words.len()
-        || run.clone().any(|at| words[at].raw.ends_with([',', '.', '?', '!']))
+        || (run.start..next - 1).any(|at| words[at].raw.ends_with(MARKS))
     {
+        return false;
+    }
+    // 음성 인식은 끊긴 말의 뒤에도 부호를 붙인다. "저는 괜찮. 저는 아무 때나"
+    let marked = words[next - 1].raw.ends_with(MARKS);
+    if marked && !word(next - 1).is_ascii() && finished(&words[next - 1]) {
         return false;
     }
     // 다시 말한 낱말의 수
@@ -669,12 +815,14 @@ fn breaks_off(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         return false;
     }
     if word(last).is_ascii() {
-        const OPEN: [&str; 16] = [
-            "should", "want", "was", "were", "the", "a", "an", "to", "my", "your", "of", "for", "and", "with", "is",
-            "are",
+        const OPEN: [&str; 18] = [
+            "should", "could", "would", "want", "was", "were", "the", "a", "an", "to", "my", "your", "of", "for",
+            "and", "with", "is", "are",
         ];
+        let joined = word(last) == "and" && !OPEN.contains(&word(last - 1));
         return begins_at(words, run.start)
             && OPEN.contains(&word(last))
+            && !joined
             && !said.iter().any(|&at| ["who", "that", "which", "where"].contains(&word(at)));
     }
     let later: Vec<Tok> = (after..words.len().min(after + 6)).filter(|&at| kept[at]).filter_map(single).collect();
@@ -697,18 +845,405 @@ fn breaks_off(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         && word(last).chars().count() == 1
         && describes(&Tok { last: false, ends: false, ..end.clone() });
     // "집에 가면 집에 도착하면"
-    let ending =
-        |tok: &Tok| ["면", "서", "는데", "니까"].into_iter().find(|tail| tok.core.ends_with(tail) && tok.is_verb());
+    let ending = |tok: &Tok| LINKS.into_iter().find(|tail| tok.core.ends_with(tail) && tok.is_verb());
     // "내가 먼저 가서 내가 가서"의 "먼저"는 뒤에 없는 말이다.
     let whole = rest[..rest.len() - 1].iter().all(|&at| later.iter().any(|tok| tok.core == word(at)));
-    let again = whole && ending(&end).is_some() && later.iter().find_map(ending) == ending(&end);
+    // "내일 가면 내일 오면 연락할게"
+    let dated = said[..len].iter().any(|&at| read(words[at].raw).iter().any(|tok| tok.value.is_some()));
+    let again = whole && !dated && ending(&end).is_some() && later.iter().find_map(ending) == ending(&end);
     // "화장실 불이 화장실 전등이", "회사 앞에 회사 근처에"
     // "책상 위에 책상 밑에 다 찾아봐"는 늘어놓은 것이다.
     let all = later.iter().any(|tok| tok.is(&["다", "둘", "모두", "전부", "각각"]));
     let place = !all && !end.is_verb() && matches!(end.josa(), "이" | "가" | "에") && begin.josa() == end.josa();
     // "재밌"의 받침은 지난 일을 말한 것이 아니다.
     let past = rest.iter().any(|&at| read(words[at].raw).iter().any(Tok::past));
-    cut || !past && (how || open || again || place)
+    // 부호로 끊었으면 늘어놓은 것일 수 있다. [`swapped`]가 본다.
+    let linked = LINKS.iter().any(|tail| word(last).ends_with(tail)) && word(last) != "하려고";
+    // "어제 산, 어제 사 온 귤이". "화장실 불, 화장실 환풍기"의 "불"은 이름이다.
+    let syllable = |c: Option<char>| c.filter(|c| ('가'..='힣').contains(c)).map(|c| (c as u32 - 0xac00) / 28);
+    let bare = syllable(word(last).chars().last());
+    // "비가 올. 비가 많이 오면"의 "올"은 "오면"을 말하다 만 것이다.
+    let marks = |tok: Option<Tok>| tok.is_none_or(|tok| !tok.josa().is_empty());
+    let resumed = || {
+        said[..said.len() - 1].iter().any(|&at| marks(single(at)))
+            && later.iter().take(3).any(|tok| syllable(tok.core.chars().next()) == bare && tok.josa().is_empty())
+    };
+    cut || !past
+        && (how && !marked || open && (!marked || resumed()) || again && !(marked && linked) || place && !marked)
+}
+
+/// 말끝에 붙는 부호.
+const MARKS: [char; 5] = [',', '.', '?', '!', '…'];
+
+/// 뒤의 말로 이어지는 말끝.
+const LINKS: [&str; 5] = ["면", "서", "는데", "니까", "려고"];
+
+/// 부호를 떼고 보아도 문장을 맺은 말인지 여부. "먹었어."는 맺었고 "괜찮.", "하려고."는 맺지 않았다.
+fn finished(word: &Word) -> bool {
+    let bare = Word { raw: word.raw.trim_end_matches(MARKS), letters: word.letters.clone() };
+    let links = LINKS.iter().any(|tail| word.letters.ends_with(tail));
+    // "재밌"은 "재밌더라"를 말하다 만 것이다.
+    let last = word.letters.chars().last().filter(|c| ('가'..='힣').contains(c));
+    let broken = last.is_some_and(|c| (c as u32 - 0xac00) % 28 == 20);
+    let ends = closes(&bare) || word.letters.ends_with(['혀', '켜', '려']);
+    ends && !links && !broken && word.letters.chars().count() > 1
+}
+
+/// 같은 아이를 가리키는 말.
+const KIDS: [&str; 4] = ["아이", "애", "애기", "아기"];
+
+/// 조사만 다를 수 있는 같은 이름인지 여부.
+fn alike(a: &Word, b: &Word) -> bool {
+    let (one, other) = (read(a.raw), read(b.raw));
+    let ([one], [other]) = (&one[..], &other[..]) else { return false };
+    let named = |tok: &Tok| tok.value.is_none() && !tok.is_verb() && !tok.stem().is_empty();
+    a.letters == b.letters
+        || named(one)
+            && named(other)
+            && (one.stem() == other.stem() || KIDS.contains(&one.stem()) && KIDS.contains(&other.stem()))
+}
+
+/// 말하는 사람을 넓혀 다시 말한 짝.
+const WIDER: [(&str, &str); 4] = [("제가", "저희가"), ("내가", "우리가"), ("저는", "저희는"), ("나는", "우리는")];
+
+/// "제가 저희가 내일까지"에서 "제가"만 빠졌는지 여부. 온전한 말일 수도 있어 조용히 받지 않는다.
+pub fn drops_doer(said: &str, answer: &str) -> bool {
+    let spelled = |text: &str| -> Vec<String> { text.split_whitespace().map(letters).collect() };
+    let new = spelled(answer);
+    spelled(said).windows(2).any(|pair| {
+        let known = WIDER.contains(&(pair[0].as_str(), pair[1].as_str()));
+        known && !new.contains(&pair[0]) && new.contains(&pair[1])
+    })
+}
+
+/// 부호로 끊은 앞의 토막 `run`과, 같은 이름부터 다시 시작한 뒤의 문장.
+struct Opening {
+    /// 토막의 낱말. 군말은 뺀다.
+    said: Vec<usize>,
+    /// 뒤의 문장에 남은 낱말.
+    later: Vec<usize>,
+    marked: bool,
+}
+
+fn opening(words: &[Word], kept: &[bool], run: &Range<usize>) -> Option<Opening> {
+    let filler = |at: usize| is_plain_filler(&words[at]);
+    let said: Vec<usize> = run.clone().filter(|&at| !filler(at)).collect();
+    let inner = (run.start..run.end - 1).any(|at| words[at].raw.ends_with(MARKS));
+    let begins = (0..run.start).rev().find(|&at| !filler(at)).is_none_or(|at| words[at].raw.ends_with(MARKS));
+    let one = |next: &Word| {
+        let pair = (words[said[0]].letters.as_str(), next.letters.as_str());
+        alike(&words[said[0]], next) || matches!(pair, ("제가", "저희가") | ("내가", "우리가"))
+    };
+    let again = said.len() == 1 && words.get(run.end).is_some_and(one);
+    if run.end >= words.len() || said.is_empty() || said.len() > 6 || inner || !begins && !again {
+        return None;
+    }
+    let end = (run.end..words.len()).find(|&at| begins_at(words, at + 1)).unwrap_or(words.len() - 1);
+    let later: Vec<usize> = (run.end..=end.min(run.end + 8)).filter(|&at| kept[at] && !filler(at)).collect();
+    // "동생이, 동생 친구가 왔어"의 뒤의 "동생"은 친구를 꾸민다.
+    let bare = |at: usize| read(words[at].raw).iter().all(|tok| tok.josa().is_empty());
+    if let [one, two, ..] = later[..]
+        && !bare(said[0])
+        && bare(one)
+        && !bare(two)
+        && !said.iter().any(|&at| alike(&words[at], &words[two]))
+        && !(said.len() > 1 && later.iter().any(|&at| words[at].letters == words[said[said.len() - 1]].letters))
+    {
+        return None;
+    }
+    Some(Opening { said, later, marked: words[run.end - 1].raw.ends_with(MARKS) })
+}
+
+/// "이 앱은 이 앱에서"처럼 화제 `one`에 다른 조사를 붙여 다시 말한 것이 `two`인지 여부.
+fn restated_topic(words: &[Word], one: usize, two: usize) -> bool {
+    let (one, two) = (split_josa(&words[one].letters), split_josa(&words[two].letters));
+    matches!(one.1, "은" | "는") && !two.1.is_empty() && one.0 == two.0
+}
+
+/// 하던 말을 맺지 않고 같은 낱말부터 다시 말한 곳에서 앞의 토막을 뺀 글. "문서를 첨부, 문서를 다시 첨부해서 보냅니다."
+///
+/// 모델의 답 없이 고치므로, 뺀 말이 뒤에 모두 있거나 같은 자리에서 바뀐 것이 분명할 때만 한다.
+pub fn trim(text: &str) -> Option<String> {
+    let mut trimmed = None;
+    // 한 번에 하나씩 뺀다.
+    for _ in 0..5 {
+        let Some(next) = trim_once(trimmed.as_deref().unwrap_or(text)) else { break };
+        trimmed = Some(next);
+    }
+    trimmed
+}
+
+fn trim_once(text: &str) -> Option<String> {
+    if text.contains('\n') {
+        return None;
+    }
+    let words: Vec<Word> = text.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
+    if words.iter().any(|word| word.letters.is_empty()) {
+        return None;
+    }
+    let run = (1..words.len()).find_map(|end| {
+        let starts = (end.saturating_sub(6)..end).filter(|&at| at == 0 || words[at - 1].raw.ends_with(MARKS));
+        // 입력란을 다루는 스레드에서 부르므로, 부호가 붙었고 같은 말이 다시 나온 곳만 자세히 본다.
+        let marked = words[end - 1].raw.ends_with(MARKS);
+        let near = &words[end..words.len().min(end + 4)];
+        let again =
+            |from: usize| words[from..end].iter().any(|word| near.iter().any(|next| next.letters == word.letters));
+        starts.filter(|&from| marked && again(from)).map(|from| from..end).find(|run| is_abandoned(&words, run))
+    })?;
+    let at = |word: &Word| word.raw.as_ptr() as usize - text.as_ptr() as usize;
+    let (from, to) = (at(&words[run.start]), at(&words[run.end]));
+    let mut rest = text[to..].to_owned();
+    if words[run.start].raw.starts_with(|c: char| c.is_ascii_uppercase())
+        && rest.starts_with(|c: char| c.is_ascii_lowercase())
+    {
+        rest[..1].make_ascii_uppercase();
+    }
+    Some(format!("{}{rest}", &text[..from]))
+}
+
+/// 혼자서는 뜻이 없어 뒤의 말이 있어야 하는 부사.
+#[rustfmt::skip]
+const ADVERBS: [&str; 14] =
+    ["너무", "자꾸", "아직", "다시", "빨리", "벌써", "이미", "많이", "계속", "진짜", "정말", "거의", "안", "못"];
+
+const ASKS: [&str; 9] = ["어디", "어떻게", "왜", "언제", "누구", "누가", "뭐", "무슨", "얼마"];
+
+/// 부호로 끊은 토막 `run`이 버린 말인지 여부.
+///
+/// 모델의 답도 알림도 없이 빼므로, 낱말이 도중에 끊겼거나 토막의 말이 바로 뒤에 모두 그대로 있을 때만 그렇다고 본다.
+fn is_abandoned(words: &[Word], run: &Range<usize>) -> bool {
+    let kept: Vec<bool> = (0..words.len()).map(|at| !run.contains(&at)).collect();
+    let word = |at: usize| words[at].letters.as_str();
+    let Some(Opening { said, later, marked }) = opening(words, &kept, run) else { return false };
+    let (last, led) = (said[said.len() - 1], said.len() - 1);
+    // "사과 하나, 사과 주스 하나"처럼 사이에 다른 말이 끼지 않고 처음부터 이어져야 한다.
+    let along = later.len() > said.len() && said[..led].iter().zip(&later).all(|(a, b)| word(*a) == word(*b));
+    if !marked || !along {
+        return false;
+    }
+    if word(last).is_ascii() {
+        // "I can. I can do it."의 "I can."은 온전한 대답이다.
+        // "Do you want to?"와 "Take one,"도 온전한 말일 수 있다.
+        const OPEN: [&str; 9] = ["the", "a", "an", "is", "are", "was", "there", "my", "your"];
+        return led > 0
+            && words[last].raw.ends_with(',')
+            && OPEN.contains(&word(last))
+            && word(last) == word(later[led]);
+    }
+    let toks = |at: usize| read(words[at].raw);
+    let marks = |at: usize| toks(at).iter().any(|tok| !tok.josa().is_empty());
+    if LINKS.iter().any(|tail| word(last).ends_with(tail)) || finished(&words[last]) || is_whole_verb(word(last)) {
+        return false;
+    }
+    let near = || later[led..].iter().copied().take(3).enumerate();
+    // "문서를 첨부, 문서를 다시 첨부해서", "비가 올. 비가 많이 오면"
+    let root = |c: Option<char>| c.filter(|c| ('가'..='힣').contains(c)).map(|c| (c as u32 - 0xac00) / 28);
+    let single = word(last).chars().count() == 1;
+    let coda = word(last).chars().last().filter(|c| ('가'..='힣').contains(c)).map_or(0, |c| (c as u32 - 0xac00) % 28);
+    // "재밌", "없", "괜찮"으로 끝나는 이름은 없다.
+    let broken = matches!(coda, 6 | 18 | 20);
+    let stands = led > 0 && said[..led].iter().any(|&at| marks(at) || toks(at).iter().any(|tok| tok.value.is_some()));
+    let cut = (broken || stands)
+        && near().any(|(_, at)| {
+            let (now, begun) = (word(at), word(at).strip_prefix(word(last)));
+            let acts = toks(at).iter().any(|tok| tok.is_verb() || tok.is_surely_verb() || tok.requests());
+            // "일찍 가, 일찍 가야 자리 있어"
+            let turns = toks(at).iter().any(Tok::supposes) || now.ends_with(['야', '도']) || now.ends_with("니까");
+            let resumed =
+                single && matches!(coda, 4 | 8) && root(now.chars().next()) == root(word(last).chars().next());
+            !turns && begun.is_some_and(|rest| !rest.is_empty()) && acts || resumed && now != word(last) && !marks(at)
+        });
+    // "고양이가 밥을, 고양이가 어제부터 밥을 안 먹어"
+    let same = near().any(|(gap, at)| {
+        let before = at.checked_sub(1).map(toks).unwrap_or_default();
+        // "우리 형이, 우리 작은 형이"의 "작은"은 다른 사람을 말한다.
+        let plain = gap == 0
+            || before
+                .iter()
+                .all(|tok| tok.value.is_some() || !tok.josa().is_empty() && !describes(tok) || tok.is(&ADVERBS));
+        // "왜? 왜 안 와?"는 두 번 물은 것이다.
+        let loose = led > 0 && (ADVERBS.contains(&word(last)) || ASKS.contains(&word(last)));
+        // "조금만, 조금만 더 기다려 줘"처럼 낱말 하나를 되풀이한 것은 힘주어 말한 것일 수 있다.
+        plain && word(at) == word(last) && (marks(last) && led > 0 || loose)
+            || loose && ASKS.contains(&word(last)) && gap == 0 && word(at).starts_with(word(last))
+    });
+    cut || same
+}
+
+/// "가", "사"처럼 한 글자로 온전히 시키거나 말하는 동사인지 여부.
+pub fn is_whole_verb(word: &str) -> bool {
+    #[rustfmt::skip]
+    const VERBS: [&str; 26] = [
+        "가", "와", "사", "자", "봐", "해", "써", "줘", "꺼", "켜", "내", "타", "놔", "둬", "빼", "떠", "서", "펴", "쳐", "져", "깨", "나", "돼", "커", "매", "펴",
+    ];
+    VERBS.contains(&word)
+}
+
+/// 부호로 끊은 앞의 토막에 있던 말이 뒤의 문장에 모두 있는지 여부. "이거 어떻게? 이거 환불은 어디서 해요?"
+fn cut_off(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    let Some(Opening { said, later, marked }) = opening(words, kept, run) else { return false };
+    let (first, last) = (said[0], said[said.len() - 1]);
+    let begins = later.iter().take(2).any(|&at| alike(&words[first], &words[at]));
+    // "아이가 자꾸 애가 밤에"
+    let renamed = begins && later.iter().all(|&at| words[at].letters != words[first].letters) && said.len() > 1 && {
+        read(words[first].raw).first().is_some_and(|tok| KIDS.contains(&tok.stem()))
+    };
+    // "청소기가 자꾸 청소기 전원이 자꾸 꺼져요"
+    let twice = said.len() > 1
+        && later.first().is_some_and(|&at| alike(&words[first], &words[at]))
+        && !finished(&words[last])
+        // "형이 계속 형 친구가 계속 부른다고"
+        && !read(words[first].raw).iter().any(is_person)
+        && later.iter().any(|&at| words[at].letters == words[last].letters)
+        && said.iter().all(|&at| later.iter().any(|&other| alike(&words[at], &words[other])));
+    if !begins || !marked && !renamed && !twice || words[last].letters.is_ascii() {
+        return false;
+    }
+    // "이 반은, 이 반에서 제일 시끄러워"는 두 번 시작한 말이 아니다.
+    let topic = split_josa(&words[last].letters);
+    let placed = |&at: &usize| {
+        let other = split_josa(&words[at].letters);
+        other.0 == topic.0 && ["에서", "에", "라서", "이라서"].contains(&other.1)
+    };
+    if matches!(topic.1, "은" | "는" | "이" | "가") && later.iter().any(placed) {
+        return false;
+    }
+    begins && said.iter().all(|&at| covered(words, &later, at, at == last)) && {
+        // "문 열어. 문 열어 놓으면 안 돼."
+        let turns = |at: &usize| read(words[*at].raw).iter().any(|tok| tok.denies() || tok.supposes());
+        let past = read(words[last].raw).iter().any(Tok::past);
+        !finished(&words[last]) || !past && !later.iter().any(turns)
+    }
+}
+
+/// 끊긴 토막의 낱말 `at`이 뒤의 문장 `later`에 있는지 여부. `last`이면 토막의 마지막 낱말이라 도중에 끊겼을 수 있다.
+fn covered(words: &[Word], later: &[usize], at: usize, last: bool) -> bool {
+    let word = words[at].letters.as_str();
+    let same = later.iter().any(|&other| alike(&words[at], &words[other]));
+    let whole = is_whole_verb(word);
+    // "우리 팀, 우리 팀장님"의 "팀장님"은 다른 이름이다.
+    let grows = |other: usize| {
+        let next = &words[other];
+        next.letters.starts_with(word) && {
+            let toks = read(next.raw);
+            toks.iter().any(|tok| tok.is_verb() || tok.is_surely_verb() || tok.requests())
+                || word.chars().count() == 1
+                    && at > 0
+                    && read(words[at - 1].raw).iter().any(|tok| !tok.josa().is_empty())
+        }
+    };
+    let begun = last && !whole && later.iter().any(|&other| grows(other));
+    same || begun
+}
+
+/// 뒤에 없지만 혼자서는 뜻이 온전하지 않은 말인지 여부. "이거 어떻게? 이거 환불은 어디서 해요?", "화면이 안, 화면이 자꾸"
+fn is_loose(words: &[Word], later: &[usize], at: usize) -> bool {
+    let word = words[at].letters.as_str();
+    let asks = |at: &usize| ASKS.iter().any(|ask| words[*at].letters.starts_with(ask));
+    ADVERBS.contains(&word) || ASKS.contains(&word) && later.iter().any(asks)
+}
+
+/// 앞의 토막의 마지막 말을 같은 자리의 다른 말로 바꿔 다시 말했는지 여부. "세탁기 버튼이, 세탁기 전원이", "냉장고에 냉동실에"
+fn swapped(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    let Some(Opening { said, later, marked }) = opening(words, kept, run) else { return false };
+    let single = |at: usize| read(words[at].raw).into_iter().next().filter(|tok| tok.value.is_none());
+    let (first, last) = (said[0], said[said.len() - 1]);
+    // "Could you send me could you email me the photos"
+    if words[last].letters.is_ascii() {
+        const WHOM: [&str; 8] = ["me", "him", "her", "them", "us", "it", "up", "out"];
+        let same = said.iter().zip(&later).take_while(|(a, b)| words[**a].letters == words[**b].letters).count();
+        return begins_at(words, run.start)
+            && same > 1
+            && (1..4).contains(&(said.len() - same))
+            && WHOM.contains(&words[last].letters.as_str());
+    }
+    // "제가 저희가 내일까지"
+    let next = later.first().map_or("", |&at| words[at].letters.as_str());
+    if said.len() == 1 && WIDER.contains(&(words[last].letters.as_str(), next)) {
+        // "내가 우리가 이길 거라고 했잖아"의 "내가"는 말한 사람이다.
+        let quotes = |at: usize| ["라고", "다고", "자고", "냐고"].iter().any(|tail| words[at].letters.ends_with(tail));
+        return !(run.end..words.len()).any(quotes);
+    }
+    // "그 식당 맛있. 그 식당 예약이 다 찼대"
+    let coda = words[last].letters.chars().last().filter(|c| ('가'..='힣').contains(c));
+    let broken = coda.is_some_and(|c| matches!((c as u32 - 0xac00) % 28, 6 | 18 | 20));
+    // "화면이 안, 화면이 자꾸 꺼져요"
+    let begins = later.first().is_some_and(|&at| alike(&words[first], &words[at]));
+    let loose = |at: usize| covered(words, &later, at, at == last) || is_loose(words, &later, at);
+    // "회의실을 잡. 회의실 예약해 놨으니까"
+    let verbless = words[last].letters.chars().count() == 1
+        && !is_whole_verb(&words[last].letters)
+        && read(words[last].raw).iter().all(|tok| tok.value.is_none() && tok.josa().is_empty())
+        && said.len() > 1
+        && split_josa(&words[said[said.len() - 2]].letters).1.ends_with(['을', '를']);
+    if marked && begins && said.len() > 1 && (broken || verbless) {
+        return true;
+    }
+    if marked && begins && said.len() > 1 && is_loose(words, &later, last) && said.iter().all(|&at| loose(at)) {
+        return true;
+    }
+    let Some(end) = single(last) else { return false };
+    #[rustfmt::skip]
+    const TIMES: [&str; 14] = [
+        "아침", "점심", "저녁", "낮", "밤", "새벽", "주말", "평일", "나중", "때문", "덕분", "전", "후", "중",
+    ];
+    let place = |tok: &Tok| matches!(tok.josa(), "에" | "에서") && !TIMES.contains(&tok.stem());
+    // "학교 앞에, 학교 뒤에 다 찾아봤어"는 늘어놓은 것이다.
+    let both = later.iter().any(|&at| {
+        let word = words[at].letters.as_str();
+        ["다", "둘", "모두", "전부", "각각", "둘다", "같이", "함께"].contains(&word)
+            || word.ends_with('씩')
+            || word.starts_with("나눠")
+            || word.starts_with("나누")
+    });
+    if both || finished(&words[last]) && !end.ends_in(&["는데"]) || end.denies() {
+        return false;
+    }
+    // "공항까지 가는데 공항까지 얼마나 걸릴까요". "병원에 가는데 병원에 주차장이 없대"는 할 일을 말한 것이다.
+    if said.len() == 2 && end.ends_in(&["는데"]) {
+        let asks =
+            |at: &usize| ["얼마", "몇", "어떻게", "뭐", "언제"].iter().any(|ask| words[*at].letters.starts_with(ask));
+        let same = words[first].letters == later.first().map_or("", |&at| words[at].letters.as_str());
+        return same && words[first].letters.ends_with("까지") && (run.end..words.len()).any(|at| asks(&at));
+    }
+    if said.len() == 1 {
+        let next = later.first().and_then(|&at| single(at));
+        // "신발이 신발을 환불하려고"
+        let thing = next.as_ref().is_some_and(|next| {
+            matches!((end.josa(), next.josa()), ("이" | "가", "을" | "를"))
+                && end.stem() == next.stem()
+                && !is_person(&end)
+        });
+        // "고양이가 고양이를 물었어"는 온전한 말이다. "어제 산 신발이 신발을 환불하려고"는 앞의 "산"이 꾸미는 말도 이어진다.
+        let modified = run.start > 0 && kept[run.start - 1] && read(words[run.start - 1].raw).iter().all(describes);
+        if thing {
+            return modified || later.len() > 2;
+        }
+        return later.len() > 2
+            && place(&end)
+            && next.is_some_and(|next| place(&next) && next.josa() == end.josa() && next.stem() != end.stem());
+    }
+    // "화장실 불, 화장실 환풍기 꺼 줘"
+    let listed = marked
+        && words[run.end - 1].raw.ends_with(',')
+        && begins
+        && later.len() > 2
+        && said.len() == 2
+        && single(first).is_some_and(|tok| tok.josa().is_empty())
+        && end.josa().is_empty()
+        && !end.is_verb();
+    if listed {
+        return true;
+    }
+    let rest = said[..said.len() - 1].iter().all(|&at| covered(words, &later, at, false));
+    let slot =
+        later.iter().skip(1).filter_map(|&at| single(at)).any(|tok| {
+            !tok.is_verb() && !tok.josa().is_empty() && tok.josa() == end.josa() && tok.stem() != end.stem()
+        });
+    // "컵이 책상, 컵이 식탁 위에 있어요"
+    let subject = single(first).is_some_and(|tok| matches!(tok.josa(), "이" | "가"));
+    let named = marked && words[run.end - 1].raw.ends_with(',') && subject && end.josa().is_empty() && !end.is_verb();
+    begins && rest && (slot && matches!(end.josa(), "이" | "가" | "에" | "에서") || named)
 }
 
 /// 묶음에서 바로 앞의 목적어를 사이에 두고 다시 한 낱말. 목적어가 묶음에 들었으면 그것은 남긴다.
@@ -846,12 +1381,43 @@ fn repeats(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     let opens = ["basically", "what im trying to say is", "basically what im trying to say is"]
         .contains(&spoken.join(" ").as_str())
         && before.is_none();
-    asks || replies || calls || so || same || opens || echoes(words, kept, &said, after)
+    // "회의 시간을 회의를 좀 늦출 수 있을까요"
+    let object = |at: usize| word(at).strip_suffix(['을', '를']);
+    let wider = match said[..] {
+        [at] if before.is_some_and(|before| before > 0 && kept[before - 1] && object(before).is_some()) => {
+            // "책 제목을 책을 다 읽고 적어 줘"의 "책을"은 읽을 것이다.
+            let joins = |at: usize| {
+                read(words[at].raw).iter().any(|tok| tok.is_verb() && !closes(&words[at]) || tok.ends_in(&["고", "서"]))
+            };
+            let one = !(at + 1..words.len()).take(5).any(joins);
+            one && before.is_some_and(|before| object(at) == Some(word(before - 1)))
+        }
+        _ => false,
+    };
+    // "우산 챙겨 우산 오후에 비 온대". 때 앞의 이름은 때를 꾸미지 않는다.
+    let timed = after.is_some_and(|at| {
+        let tok = read(words[at].raw).into_iter().next();
+        tok.is_some_and(|tok| matches!(tok.value, Some(Value::Day(_) | Value::Time { .. })))
+    });
+    let named = |at: usize| {
+        read(words[at].raw).iter().all(|tok| tok.value.is_none() && tok.josa().is_empty() && !tok.is_verb())
+    };
+    let recalls = match said[..] {
+        [at] => {
+            timed
+                && named(at)
+                && before.is_some_and(|before| closes(&words[before]) && !words[before].letters.is_ascii())
+                && (at.saturating_sub(4)..at).any(|other| kept[other] && word(other) == word(at))
+        }
+        _ => false,
+    };
+    wider || recalls || asks || replies || calls || so || same || opens || echoes(words, kept, &said, after)
 }
 
 /// 짧은 말을 사이에 두고 같은 낱말을 되풀이했는지 여부. "서버가 지금 서버가 내려가 있거든", "하얗게 이렇게 하얗게"
 fn echoes(words: &[Word], kept: &[bool], said: &[usize], after: Option<usize>) -> bool {
-    const BETWEEN: [&str; 8] = ["지금", "이제", "아까", "좀", "막", "이렇게", "그렇게", "계속"];
+    const BETWEEN: [&str; 12] =
+        ["이미", "벌써", "지금", "이제", "아까", "좀", "막", "이렇게", "그렇게", "계속", "너무", "자꾸"];
     const NOUNS: [&str; 6] = ["가게", "무게", "집게", "지게", "성게", "멍게"];
     let [at] = said[..] else { return false };
     let word = words[at].letters.as_str();
@@ -859,7 +1425,12 @@ fn echoes(words: &[Word], kept: &[bool], said: &[usize], after: Option<usize>) -
     let [tok] = &toks[..] else { return false };
     let marked = !tok.josa().is_empty() || word.ends_with('게') && !NOUNS.contains(&word);
     let twin = |other: &usize| kept[*other] && words[*other].letters == word;
-    let light = |at: usize| BETWEEN.contains(&words[at].letters.as_str()) || read(words[at].raw).iter().all(is_filler);
+    // "내가 어제 이미 내가 주문했어"
+    let light = |at: usize| {
+        let timed = |tok: &Tok| tok.josa().is_empty() && matches!(tok.value, Some(Value::Day(_)));
+        BETWEEN.contains(&words[at].letters.as_str())
+            || read(words[at].raw).iter().all(|tok| is_filler(tok) || timed(tok))
+    };
     let near = |other: usize| {
         let between = if other < at { other + 1..at } else { at + 1..other };
         between.len() < 3 && between.clone().all(light)
@@ -936,7 +1507,7 @@ fn write(words: &[Word], kept: &[bool], out: &[bool], answer: &str) -> Option<St
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Word, letters, subsets};
+    use super::{Word, letters, subsets, trim};
     use crate::polish::{accept, unsure};
 
     fn word(raw: &str) -> Word<'_> {
@@ -958,6 +1529,8 @@ mod tests {
                 "이번 배포는 전체 사용자 20%로 시작하죠. 연휴 전이라 좀 불안한데, 5%로 시작하죠.",
                 "이번 배포는 5%로 시작하죠.",
             ),
+            ("", "빨리빨리\n- 준비하고\n- 나와"),
+            ("...", "나와."),
             ("장 볼 거 두부 콩나물 2~3개를 간장", "장 볼 거 두부 콩나물 2~3개를"),
             ("오늘까지 신청하면 할인되고 2~3개를 내일부터는 정가래요", "신청하면 할인되고 2~3개를 내일부터는"),
             ("Feed the cat. Wait, the cat likes it. Feed the dog.", "Feed the cat.\n- Wait, the cat likes dog.\n- the"),
@@ -968,6 +1541,238 @@ mod tests {
         ] {
             let _ = accept(said, answer, true);
             let _ = unsure(said, answer, true);
+        }
+    }
+
+    /// 음성 인식은 끊긴 말의 뒤에도 부호를 붙인다.
+    #[test]
+    fn a_broken_start_with_a_mark_is_dropped() {
+        let wrong = wrong(&[
+            (
+                "시간 돼, 시간 괜찮으시면 내일 잠깐 뵐 수 있을까요?",
+                "시간 괜찮으시면 내일 잠깐 뵐 수 있을까요?",
+                "시간 괜찮으시면 내일 잠깐 뵐 수 있을까요?",
+            ),
+            ("저는 괜찮. 저는 아무 때나 괜찮습니다.", "저는 아무 때나 괜찮습니다.", "저는 아무 때나 괜찮습니다."),
+            ("그 영화 재밌. 그 영화 생각보다 재밌더라.", "그 영화 생각보다 재밌더라.", "그 영화 생각보다 재밌더라."),
+            (
+                "문서를 첨부, 문서를 다시 첨부해서 보냅니다.",
+                "문서를 다시 첨부해서 보냅니다.",
+                "문서를 다시 첨부해서 보냅니다.",
+            ),
+            (
+                "아이가 자꾸 애가 밤에 자꾸 깨서 걱정이에요.",
+                "애가 밤에 자꾸 깨서 걱정이에요.",
+                "애가 밤에 자꾸 깨서 걱정이에요.",
+            ),
+            ("엄마가 병원에, 엄마가 오늘 병원에 가신대.", "엄마가 오늘 병원에 가신대.", "엄마가 오늘 병원에 가신대."),
+            (
+                "예약을 하려고. 예약을 취소하려고 하는데요.",
+                "예약을 취소하려고 하는데요.",
+                "예약을 취소하려고 하는데요.",
+            ),
+            (
+                "차가 너무 막 차가 막혀서 늦을 것 같아",
+                "차가 너무 막혀서 늦을 것 같아.",
+                "차가 너무 막혀서 늦을 것 같아.",
+            ),
+            ("창문을 좀 창문 좀 닫아 줄래", "창문 좀 닫아 줄래?", "창문 좀 닫아 줄래?"),
+            (
+                "I think we should, I think it's better to leave early.",
+                "I think it's better to leave early.",
+                "I think it's better to leave early.",
+            ),
+            (
+                "이번 주말은 이번 주말에는 집에서 쉴 거야",
+                "이번 주말에는 집에서 쉴 거야.",
+                "이번 주말에는 집에서 쉴 거야.",
+            ),
+            (
+                "주말에 시간 되면 주말에 시간 되면 같이 영화 보러 갈래",
+                "주말에 시간 되면 같이 영화 보러 갈래?",
+                "주말에 시간 되면 같이 영화 보러 갈래?",
+            ),
+            ("우산 챙겨 우산 오후에 비 온대", "우산 챙겨. 오후에 비 온대.", "우산 챙겨. 오후에 비 온대."),
+            (
+                "혹시 내일 회의 시간을 회의를 좀 늦출 수 있을까요",
+                "혹시 내일 회의 시간을 좀 늦출 수 있을까요?",
+                "혹시 내일 회의 시간을 좀 늦출 수 있을까요?",
+            ),
+            (
+                "그거는 내가 어제 이미 내가 주문했어",
+                "그거는 내가 어제 이미 주문했어.",
+                "그거는 내가 어제 이미 주문했어.",
+            ),
+            ("청소기가 자꾸 청소기 전원이 자꾸 꺼져요", "청소기 전원이 자꾸 꺼져요.", "청소기 전원이 자꾸 꺼져요."),
+            (
+                "I was going to we should probably book the hotel tonight",
+                "We should probably book the hotel tonight.",
+                "We should probably book the hotel tonight.",
+            ),
+            // 뒤에 없는 내용은 남는다.
+            ("책 제목을 책을 다 읽고 적어 줘", "책 제목을 다 읽고 적어 줘.", "책 제목을 책을 다 읽고 적어 줘"),
+            ("우산 챙겨 우산 꽂이에 있어", "우산 챙겨. 꽂이에 있어.", "우산 챙겨 우산 꽂이에 있어"),
+            (
+                "형이 계속 형 친구가 계속 부른다고 했어",
+                "형 친구가 계속 부른다고 했어.",
+                "형이 계속 형 친구가 계속 부른다고 했어",
+            ),
+            ("내일 가면 내일 오면 연락할게", "내일 오면 연락할게.", "내일 가면 내일 오면 연락할게"),
+            ("그 저기 있는 그 상자 좀 가져와", "있는 상자 가져와.", "그 저기 있는 상자 가져와."),
+            ("저기 그 내일 회의 몇 시예요", "내일 회의 몇 시예요?", "내일 회의 몇 시예요?"),
+            ("점심 먹었어. 점심 먹고 약도 먹었어.", "점심 먹고 약도 먹었어.", "점심 먹었어. 점심 먹고 약도 먹었어."),
+            ("컴퓨터 꺼. 컴퓨터 끄면 자료 날아가?", "컴퓨터 끄면 자료 날아가?", "컴퓨터 꺼. 컴퓨터 끄면 자료 날아가?"),
+            (
+                "예약을 하려고요. 예약을 두 명으로 해 주세요.",
+                "예약을 해 주세요.",
+                "예약을 하려고요. 예약을 두 명으로 해 주세요.",
+            ),
+            ("이거 어때? 이거 살까?", "이거 살까?", "이거 어때? 이거 살까?"),
+            ("친구를 친구 집에 데려다줬어", "친구 집에 데려다줬어.", "친구를 친구 집에 데려다줬어"),
+            ("지갑은 가방에, 지갑 안에 카드 있어.", "지갑 안에 카드 있어.", "지갑은 가방에, 지갑 안에 카드 있어."),
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_broken_start_is_dropped_without_the_model() {
+        for (said, want) in [
+            ("차가 없, 차가 없어서 못 가.", "차가 없어서 못 가."),
+            ("비가 올. 비가 많이 오면 그냥 집에 있자.", "비가 많이 오면 그냥 집에 있자."),
+            (
+                "회의 끝났어. 강아지가 밥을, 강아지가 어제부터 밥을 안 먹어.",
+                "회의 끝났어. 강아지가 어제부터 밥을 안 먹어.",
+            ),
+            ("Is there, is there any coffee left?", "Is there any coffee left?"),
+            ("문서를 첨부, 문서를 다시 첨부해서 보냅니다.", "문서를 다시 첨부해서 보냅니다."),
+            ("저는 괜찮. 저는 아무 때나 괜찮습니다.", "저는 아무 때나 괜찮습니다."),
+            ("그 영화 재밌. 그 영화 생각보다 재밌더라.", "그 영화 생각보다 재밌더라."),
+            ("어제 산, 어제 사 온 귤이 벌써 물렀어.", "어제 사 온 귤이 벌써 물렀어."),
+        ] {
+            assert_eq!(trim(said).as_deref(), Some(want), "{said}");
+        }
+        for said in [
+            "사과, 사과 주스, 사과 식초 사 와.",
+            "너 먼저 가. 너 먼저 가면 나는 버스 탈게.",
+            "전화 줘. 전화 줘도 못 받을 수 있어.",
+            "민수 와? 민수 와서 좀 도와 달라고 해.",
+            "조금만, 조금만 더 기다려 줘.",
+            "Take one, take one more for later.",
+            "Do you want to? Do you want to go home?",
+            "나는 우리는 다르다고 생각해.",
+            "우리 팀, 우리 팀장님 다 오신대.",
+            "문제는 돈. 문제는 시간도 없다는 거야.",
+            "거실 창문이, 거실 문이 열려 있어.",
+            "사과 하나, 사과 주스 하나 주세요.",
+            "빨간 거 하나, 빨간 거 말고 파란 거 하나.",
+            "일찍 가, 일찍 가야 자리 있어.",
+            "민수가 먼저, 민수가 나중에 간대.",
+            "우리 형이, 우리 작은 형이 데리러 갈 거야.",
+            "내가 우리가 이길 거라고 했잖아.",
+            "제가 저희가 내일까지 견적을 보내드릴게요.",
+            "시간 돼, 시간 괜찮으시면 내일 잠깐 뵐 수 있을까요?",
+            "왜? 왜 안 와?",
+            "화장실 불이, 화장실 전등이 나갔는데 언제 고쳐 주실 수 있어요?",
+            "화장실 불, 화장실 환풍기 꺼 줘.",
+            "이 반은, 이 반에서 제일 시끄러워.",
+            "불을 켜면, 불을 끄면 안 보여.",
+            "고기 두 근, 고기 양념 사 와.",
+            "딸기 우유, 딸기 맛 우유 사 와.",
+            "저녁은 언제? 저녁은 뭐 먹어?",
+            "이거 어때? 이거 살까?",
+            "점심 먹었어. 점심 먹고 약도 먹었어.",
+            "서류를 보냈어요. 서류를 확인해 주세요.",
+            "내일 3시에, 내일 비 온대.",
+            "집에 가면, 집에 도착하면 약 먹고 전화해.",
+            "학교 앞에, 학교 뒤에 다 찾아봤어.",
+            "거실 불이, 거실 창문이 다 고장 났어.",
+            "문 열어. 문 빨리 열어.",
+            "We need to pay rent, we have to buy milk.",
+            "Did you eat? Did you take your pills?",
+            "I can. I can do it.",
+            "차가 막혀, 차가 너무 막혀.",
+            "제가 저희 팀을 맡았어요.",
+        ] {
+            assert_eq!(trim(said), None, "{said}");
+        }
+    }
+
+    /// 되풀이한 이름을 빼고 뒤의 말만 되살리면 "Meet me at the library closes at five."가 된다.
+    #[test]
+    fn two_sentences_are_not_joined_into_one() {
+        for (said, answers) in [
+            (
+                "Meet me at the library. Oh, the library closes at five. Meet me at the cafe.",
+                ["Meet me at the library.", "The library closes at five."],
+            ),
+            (
+                "Book the window seat oh the window seat is taken book the aisle seat",
+                ["Book the window seat.", "The window seat is taken. Book the aisle seat."],
+            ),
+            (
+                "도서관에서 만나자. 아 도서관은 일찍 닫네. 카페에서 만나자.",
+                ["도서관에서 만나자.", "도서관은 일찍 닫네."],
+            ),
+        ] {
+            let sentence = |text: &str| letters(&text.replace("oh", "").replace("Oh", "").replace('아', ""));
+            for answer in answers {
+                let whole = accept(said, answer, true).is_ok_and(|text| sentence(&text) != sentence(said));
+                assert!(!whole, "{said} {answer}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_said_again_as_another_is_told() {
+        for (said, answer, dropped) in [
+            ("회의실을 잡. 회의실 예약해 놨으니까 바로 가", "회의실 예약해 놨으니까 바로 가.", "회의실을 잡"),
+            ("이거 어떻게? 이거 환불은 어디서 해요?", "이거 환불은 어디서 해요?", "이거 어떻게"),
+            ("화면이 안, 화면이 자꾸 꺼져요.", "화면이 자꾸 꺼져요.", "화면이 안"),
+            ("그 식당 맛있. 그 식당 예약이 다 찼대.", "그 식당 예약이 다 찼대.", "그 식당 맛있"),
+            ("제가 저희가 내일까지 견적을 보내드릴게요.", "저희가 내일까지 견적을 보내드릴게요.", "제가"),
+            ("화장실 불, 화장실 환풍기 꺼 줘.", "화장실 환풍기 꺼 줘.", "화장실 불"),
+            ("회사 앞에, 회사 근처에 새로 생긴 국숫집 가 봤어?", "회사 근처에 새로 생긴 국숫집 가 봤어?", "회사 앞에"),
+            (
+                "화장실 불이, 화장실 전등이 나갔는데 언제 고쳐 주실 수 있어요?",
+                "화장실 전등이 나갔는데 언제 고쳐 주실 수 있어요?",
+                "화장실 불이",
+            ),
+            ("냉장고에 냉동실에 만두 있으니까 데워 먹어", "냉동실에 만두 있으니까 데워 먹어.", "냉장고에"),
+            ("컵이 책상, 컵이 식탁 위에 있어요.", "컵이 식탁 위에 있어요.", "컵이 책상"),
+            ("어제 산 신발이 신발을 환불하려고 하는데요", "어제 산 신발을 환불하려고 하는데요.", "신발이"),
+            ("공항까지 가는데 공항까지 얼마나 걸릴까요", "공항까지 얼마나 걸릴까요?", "공항까지 가는데"),
+            (
+                "Could you send me could you email me the photos from Saturday",
+                "Could you email me the photos from Saturday?",
+                "Could you send me",
+            ),
+        ] {
+            assert!(accept(said, answer, true).is_err(), "{said}");
+            let told = unsure(said, answer, true).unwrap_or_else(|| panic!("{said}"));
+            assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+        for (said, answer) in [
+            ("이번 달 월세를 이번 달 관리비를 아직 안 냈어", "이번 달 월세랑 이번 달 관리비를 아직 안 냈어."),
+            ("일찍 가, 일찍 가야 자리 있어", "일찍 가야 자리 있어."),
+            ("너 먼저 가. 너 먼저 가면 나는 버스 탈게.", "너 먼저 가면 나는 버스 탈게."),
+            ("전화 줘. 전화 줘도 못 받을 수 있어.", "전화 줘도 못 받을 수 있어."),
+            ("Call the dentist and call the bank too", "call the bank too."),
+            ("Buy milk and buy bread", "Buy bread."),
+            ("내가 우리가 이길 거라고 했잖아.", "우리가 이길 거라고 했잖아."),
+            ("학교 앞에, 학교 뒤에 다 찾아봤어.", "학교 뒤에 다 찾아봤어."),
+            ("현관에, 신발장에 다 놔뒀어.", "신발장에 다 놔뒀어."),
+            ("불을 켜면, 불을 끄면 안 보여", "불을 끄면 안 보여."),
+            ("이 반은, 이 반에서 제일 시끄러워", "이 반에서 제일 시끄러워."),
+            ("이 반은 이 반에서 제일 시끄러워", "이 반에서 제일 시끄러워."),
+            ("냉장고에, 냉동실에 나눠서 넣어 줘.", "냉동실에 나눠서 넣어 줘."),
+            ("창고에, 지하실에 하나씩 놔둬.", "지하실에 하나씩 놔둬."),
+            ("노트북이 비싸. 노트북이 갑자기 꺼졌어.", "노트북이 갑자기 꺼졌어."),
+            ("컵은 책상에, 접시는 식탁 위에 있어요.", "접시는 식탁 위에 있어요."),
+            ("고양이가 고양이를 물었어", "고양이를 물었어."),
+            ("이 집은 이 집이 아니야", "이 집이 아니야."),
+            ("병원에 가는데 병원에 주차장이 없대", "병원에 주차장이 없대."),
+        ] {
+            assert!(accept(said, answer, true).is_err() && unsure(said, answer, true).is_none(), "{said}");
         }
     }
 

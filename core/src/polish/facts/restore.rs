@@ -450,7 +450,9 @@ fn tail(view: &View, unit: &Unit, span: &Range<usize>) -> Option<usize> {
     let mine = |i: &usize| view.to_new[*i].is_some_and(|j| unit.toks.contains(&j));
     let end = span.clone().rev().find(mine)? + 1;
     let whole = (span.start..end).all(|i| mine(&i) || view.is_spare(i));
-    let sums = view.old.get(end).is_some_and(|tok| tok.is(&["이거", "이렇게", "이것들"]));
+    // "이 세 가지는 꼭 봐"
+    let counted = view.old.get(end + 1).is_some_and(|tok| matches!(tok.value, Some(Value::Number { .. })));
+    let sums = view.old.get(end).is_some_and(|tok| tok.is(&["이거", "이렇게", "이것들"]) || tok.is(&["이"]) && counted);
     (whole && sums && end < span.end).then_some(end)
 }
 

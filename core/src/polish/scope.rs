@@ -487,6 +487,8 @@ fn hangs_on((line, said): (&Line, &[Part]), (next, after): (&Line, &[Part]), tim
             let key = part.key.as_str();
             // "쓰고 나면"은 차례를 말한 것이다.
             (key.ends_with('면') && key != "나면" || key.ends_with("니까"))
+                // "면 넣기"의 "면"은 국수다.
+                && key != "면"
                 && !["라면", "냉면", "화면", "장면", "측면", "비빔면", "짜장면"].iter().any(|noun| key.ends_with(noun))
                 || ["if", "when", "unless", "once"].contains(&key)
                     && parts[..parts.len() - 1].iter().any(|part| part.paused)

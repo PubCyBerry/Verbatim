@@ -32,13 +32,17 @@ use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
-pub use spans::{brings_back, relink};
+pub use spans::{brings_back, relink, trim};
 pub use unsure::{Unsure, same_letters, unsure};
 
 /// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
 ///
 /// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
 pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
+    // 규칙이 "어 어"를 모두 뺀 글
+    if read(said).is_empty() {
+        return Err(Fault::Empty);
+    }
     let text = match taken(said, answer, lines) {
         // 걸린 문장을 되돌리면서 물음표가 마침표가 된 것
         Ok(text) if text.ends_with('.') && answer.trim().ends_with('?') && !said.contains('?') => {
@@ -47,7 +51,21 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         Ok(text) => text,
         Err(fault) => unasked(said, answer, lines).ok_or(fault)?,
     };
-    let held = spans::hold(said.trim(), &text).filter(|text| scope::check(said, text).is_ok());
+    if let Some(order) = drops_order(&read(said), &read(&text)) {
+        return Err(Fault::Removed(order));
+    }
+    if let Some(name) = joins_names(&read(said), &read(&text)) {
+        return Err(Fault::Added(name));
+    }
+    if spans::drops_doer(said, &text) {
+        return Err(Fault::Removed("제가".to_owned()));
+    }
+    // 차례를 센 말을 빼서 두 항목이 같아졌으면 그 말에 뜻이 있었던 것이다.
+    let mut items = HashSet::new();
+    if !text.lines().filter_map(tok::item).all(|item| items.insert(item)) {
+        return Err(Fault::Layout);
+    }
+    let held = spans::hold(said.trim(), &text).map_err(Fault::Removed)?.filter(|text| scope::check(said, text).is_ok());
     Ok(held.unwrap_or(text))
 }
 
@@ -196,6 +214,42 @@ fn mended(said: &str, answer: String) -> Result<String, Fault> {
 fn narrates(old: &[Tok]) -> bool {
     let ends: Vec<&Tok> = old.iter().filter(|tok| tok.closes()).collect();
     !ends.is_empty() && ends.iter().all(|tok| tok.past()) || ends.iter().filter(|tok| tok.ends_in(&["자"])).count() > 1
+}
+
+/// 다른 조사가 붙은 이름을 "랑"으로 이어 둘 다라는 말로 바꿨으면 그 낱말. "월세를 관리비를 안 냈어"는 고쳐 말한 것일 수 있는데, "월세랑 관리비를"은
+/// 둘 다 안 냈다는 말이다.
+fn joins_names(old: &[Tok], new: &[Tok]) -> Option<String> {
+    let joins = |tok: &Tok| matches!(tok.josa(), "랑" | "이랑" | "하고" | "와" | "과");
+    let added = new.iter().find(|tok| {
+        let mut twins = old.iter().filter(|old| old.stem() == tok.stem() && old.value.is_none()).peekable();
+        joins(tok) && twins.peek().is_some() && twins.all(|old| !old.josa().is_empty() && !joins(old))
+    })?;
+    Some(added.raw.clone())
+}
+
+/// 맺은 말이 빠지고 그 동사가 조건에만 남았으면 빠진 말. "컴퓨터 꺼. 컴퓨터 끄면 자료 날아가?"
+fn drops_order(old: &[Tok], new: &[Tok]) -> Option<String> {
+    // "시간 돼? 시간 되시면 전화 주세요."는 묻다가 고쳐 말한 것이다.
+    // "일찍 가, 일찍 가야 자리 있어"
+    let orders = |tok: &Tok| tok.mark == Some(',') && (tok.requests() || spans::is_whole_verb(&tok.core));
+    let ends =
+        |tok: &Tok| (matches!(tok.mark, Some('.' | '!')) || orders(tok)) && !tok.supposes() && tok.value.is_none();
+    // "전화 줘. 전화 줘도 못 받을 수 있어."
+    let alike = |a: &Tok, b: &Tok| {
+        stem::kin(&a.core, &b.core) || (a.is_verb() || a.requests()) && a.core != b.core && b.core.starts_with(&a.core)
+    };
+    let supposed = |tok: &Tok, next: Option<&Tok>| {
+        tok.supposes()
+            || tok.ends_in(&["면", "줘도", "가도", "와도", "어도", "아도", "여도", "해도", "야"])
+            || next.is_some_and(|next| next.is(&["나면"]))
+    };
+    let order = (0..old.len().saturating_sub(1)).find(|&at| {
+        let near = &old[at + 1..old.len().min(at + 5)];
+        let twin = near.iter().enumerate().any(|(i, tok)| alike(&old[at], tok) && supposed(tok, near.get(i + 1)));
+        let left = || new.iter().enumerate().filter(|(_, tok)| alike(&old[at], tok));
+        ends(&old[at]) && twin && left().count() > 0 && left().all(|(i, tok)| supposed(tok, new.get(i + 1)))
+    })?;
+    Some(old[order].raw.clone())
 }
 
 /// 못마땅해하며 말을 돌린 "에이"만 빼고 앞뒤를 모두 남겼는지 여부. "큰 거로 하나, 에이, 작은 거로 세 개 가져와."에서 "에이"가 빠지면 둘 다 가져오라는
