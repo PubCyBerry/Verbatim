@@ -55,55 +55,6 @@ pub fn respell(said: &str, answer: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// "와"를 띄어 쓸 수 있는 말. "사 와", "가져 와"
-///
-/// 다른 띄어쓰기는 뜻을 바꾼다. "일이만 원"과 "일이 만 원", "잘못 보냈어"와 "잘 못 보냈어"
-const COMES: [&str; 9] = ["사", "가져", "데려", "들러", "챙겨", "찾아", "받아", "빌려", "모셔"];
-
-/// [`COMES`]의 뒤에 오는 말.
-const COMING: [&str; 8] = ["와", "와요", "와서", "와라", "와줘", "올게", "올게요", "오세요"];
-
-/// 말한 글에서 [`COMES`]와 [`COMING`]을 붙여 적은 것을 `answer`가 둘로 띄어 썼으면, 붙인 글과 띄어 쓴 두 낱말들. "사와"와 "사 와"
-pub fn join(said: &str, answer: &str) -> Option<(String, Vec<(String, String)>)> {
-    let whole: Vec<String> = said.split_whitespace().map(letters).collect();
-    let mut apart = Vec::new();
-    let lines = answer.split('\n').map(|line| {
-        let mut out: Vec<String> = Vec::new();
-        for word in line.split(' ') {
-            if let Some(last) = out.last_mut()
-                && COMES.contains(&last.as_str())
-                && COMING.contains(&letters(word).as_str())
-                && whole.contains(&(last.clone() + &letters(word)))
-            {
-                apart.push((last.clone(), letters(word)));
-                last.push_str(word);
-                continue;
-            }
-            out.push(word.to_owned());
-        }
-        out.join(" ")
-    });
-    let joined = lines.collect::<Vec<_>>().join("\n");
-    (!apart.is_empty()).then_some((joined, apart))
-}
-
-/// [`join`]으로 붙인 낱말을 도로 띄어 쓴 글.
-pub fn part(text: &str, apart: &[(String, String)]) -> String {
-    let split = |word: &str| {
-        let (first, _) = apart.iter().find(|(first, second)| letters(word) == format!("{first}{second}"))?;
-        let (first, second) = word.split_at_checked(first.len())?;
-        Some(format!("{first} {second}"))
-    };
-    let lines = text.split('\n').map(|line| {
-        line.split(' ').map(|word| split(word).unwrap_or_else(|| word.to_owned())).collect::<Vec<_>>().join(" ")
-    });
-    lines.collect::<Vec<_>>().join("\n")
-}
-
-fn letters(word: &str) -> String {
-    word.chars().filter(|letter| letter.is_alphanumeric()).collect()
-}
-
 /// `word`와 그 뒤의 `next`가 적은 수를 말한 글의 표기로 바꾼 것과, 쓴 낱말의 수.
 fn respelled(said: &[&str], word: &str, next: &str) -> Option<(String, usize)> {
     if let Some((first, Some(second), rest)) = figures(word) {

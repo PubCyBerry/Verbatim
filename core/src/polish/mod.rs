@@ -16,6 +16,7 @@ mod parts;
 mod prompt;
 mod scope;
 mod slip;
+mod spacing;
 mod spare;
 mod wide;
 mod worth;
@@ -29,9 +30,10 @@ use crate::{
 pub use facts::{Unsure, accept, unsure};
 pub(crate) use facts::{brings_back, relink, same_letters};
 pub use mend::mend;
-pub use notation::{join, part, respell};
+pub use notation::respell;
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};
+pub use spacing::{respace, unspace};
 use spare::Spare;
 pub use worth::{hangs, worth};
 
