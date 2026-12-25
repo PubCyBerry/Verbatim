@@ -28,8 +28,9 @@ opt-level = "s"
 codegen-units = 1
 lto = "thin"
 strip = true
-# thread 하나가 panic으로 끝나면 앱이 멈춘 채 남는다. 앱을 끝내면 다음 실행에서 되돌리는 기록이 동작한다.
-panic = "abort"
+# panic이 나면 앱의 hook(app/src/panics.rs)이 앱을 끝낸다. "abort"로 정하면 버려도 되는 일(core/src/guard.rs)에서 난 panic도 앱을 끝내고,
+# 글이 들어 있을 수 있는 메시지를 표준 라이브러리가 시스템의 로그에 넘긴다.
+panic = "unwind"
 
 # 계산을 하는 crate를 더하면 여기에도 적는다.
 [profile.release.package]
@@ -43,6 +44,7 @@ verbatim-nn.opt-level = 3
 # 계산이 많은 개발용 도구. 앱과 달리 빌드 시간을 줄인다.
 [profile.tool]
 inherits = "release"
+panic = "abort"
 opt-level = 3
 codegen-units = 16
 lto = false
@@ -50,6 +52,7 @@ lto = false
 # 화면(ui)을 WASM으로 빌드할 때 쓴다.
 [profile.wasm]
 inherits = "release"
+panic = "abort"
 opt-level = "z"
 strip = "debuginfo"
 lto = true

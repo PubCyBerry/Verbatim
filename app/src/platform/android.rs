@@ -52,6 +52,7 @@ use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS},
     controller,
     driver::Exit,
+    panics,
 };
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
@@ -59,6 +60,13 @@ static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
 
 /// 자동 시험을 실행할 때 쓰는 activity의 이름. adb와 시스템만 열 수 있다(app/android/AndroidManifest.xml).
 const AUTOTEST: &str = "dev.verbatim.demo.Autotest";
+
+/// 시스템이 이 라이브러리를 읽었다. 다른 함수보다 먼저 불리므로, 제어부를 만들기 전에 난 panic도 앱을 끝낸다.
+#[unsafe(export_name = "JNI_OnLoad")]
+extern "system" fn on_load(_: *mut jni::sys::JavaVM, _: *mut std::ffi::c_void) -> jni::sys::jint {
+    panics::end_the_app();
+    jni::sys::JNI_VERSION_1_6
+}
 
 /// 프로세스가 끝날 때까지 바뀌지 않는 JavaVM과 application context.
 struct App {
