@@ -860,7 +860,7 @@ impl Keyboard {
         let read = read.or_else(|| self.input.told());
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);
         let edits = match self.restarts {
-            true => Some(self.typing.reopen(self.field, reading, self.next)),
+            true => Some(self.typing.renew(self.field, reading, after.as_deref(), self.next)),
             false => self.typing.rejoin(self.field, reading, after.as_deref(), self.next),
         };
         let goes_on = edits.is_some();
@@ -2797,6 +2797,103 @@ fn a_called_text_is_not_cut_when_a_text_put_twice_is_taken_out() {
                 let why = format!("{app:?} {silence} name_first={name_first}: {text:?}");
                 assert_eq!(text.matches(&app.shows(ADDRESS)).count() + text.matches(NAME).count(), 1, "{why}");
                 assert_eq!(text.matches("내일 저녁에 만").count(), 1, "{why}");
+            }
+        }
+    }
+}
+
+/// 화면을 늦게 만드는 앱에서 돌리는 사이에 보낸 글은 옛 연결로 가서 없어진다. 앱이 다시 연 것으로 알려도 이어 넣는다.
+#[test]
+fn text_sent_to_the_old_field_is_put_again() {
+    let mut wrong = Vec::new();
+    // 글이 바뀔 때마다 다시 여는 앱에서는 다시 넣으면 또 열려 뒤의 말을 잃을 수 있어 하지 않는다.
+    // 웹은 옮겨 간 다른 칸과 구별할 수 없어 하지 않는다.
+    for before in ["", "앞말", "앞말\n", PUT_NUMBERS] {
+        for (first, lost) in [(false, false), (true, false), (true, true)] {
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, false, (before, ""));
+            keyboard.restarts = true;
+            let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                keyboard.next = keyboard.next.max(id + 1);
+                keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+                keyboard.tidy();
+            };
+            keyboard.start();
+            keyboard.next = 0;
+            if first {
+                hear(&mut keyboard, 0, SegmentState::Done, "룀리 저녁에 봐요.");
+            }
+            hear(&mut keyboard, 1, SegmentState::Listening, "룁리");
+            keyboard.close(false);
+            // 키보드의 화면은 새로 만들었지만 연결은 아직 옛 입력란의 것이다.
+            (keyboard.closed, keyboard.input.cut) = (false, true);
+            hear(&mut keyboard, 1, SegmentState::Queued, "룁리 저녁");
+            if lost {
+                hear(&mut keyboard, 1, SegmentState::Done, "룁리 저녁에 봐요.");
+            }
+            keyboard.input.cut = false;
+            keyboard.turn();
+            keyboard.tidy();
+            if !lost {
+                hear(&mut keyboard, 1, SegmentState::Done, "룁리 저녁에 봐요.");
+            }
+            hear(&mut keyboard, 2, SegmentState::Done, "룂리 저녁에 봐요.");
+            keyboard.wait(3000);
+            let text = keyboard.input.text();
+            let once =
+                |id: &str| (text.matches(id).count(), text.matches(&format!("{id} 저녁에 봐요")).count()) == (1, 1);
+            if !once("룁리") || !once("룂리") || first && !once("룀리") {
+                wrong.push(format!("{before:?} first={first} lost={lost}: {text:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} cases\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 화면을 돌린 뒤 같은 페이지의 다른 칸을 눌렀다. 웹은 다른 칸도 같은 칸으로 알린다. 앞의 칸에서 한 말이 들어가지 않아야 한다.
+#[test]
+fn said_text_does_not_go_to_another_field_after_a_turn() {
+    let web = Field { web: true, ..FIELD };
+    // 이메일을 적는 칸은 웹의 것인지 알 수 없다.
+    let email = Field { phrase: true, ..FIELD };
+    for (app, field) in [(App::Plain, FIELD), (App::Plain, web), (App::Plain, email), (App::Paragraphs, web)] {
+        for before in ["", "앞말", "앞말\n"] {
+            for other in ["", "앞말", "앞말\n", "다른 글", "모레"] {
+                for (middle, silence) in [(false, 0), (true, 0), (false, 400), (true, 400)] {
+                    // 웹이 아니면 새 칸에 중간 결과와 똑같은 글이 있을 때는 구별할 수 없다.
+                    if field.waits() && other == "모레" {
+                        continue;
+                    }
+                    let mut keyboard = Keyboard::new(app, field, false, (before, ""));
+                    keyboard.restarts = true;
+                    keyboard.next = 1;
+                    let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                        keyboard.next = keyboard.next.max(id + 1);
+                        keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+                        keyboard.tidy();
+                    };
+                    keyboard.start();
+                    hear(&mut keyboard, 0, SegmentState::Listening, "내일");
+                    hear(&mut keyboard, 0, SegmentState::Queued, "내일 저녁");
+                    hear(&mut keyboard, 0, SegmentState::Done, "내일 저녁에 봐요.");
+                    if middle {
+                        hear(&mut keyboard, 1, SegmentState::Listening, "모레");
+                        hear(&mut keyboard, 1, SegmentState::Queued, "모레 만나");
+                    }
+                    keyboard.close(false);
+                    keyboard.wait(3000);
+                    keyboard.input.text = app.shows(other).chars().collect();
+                    keyboard.input.cursor = keyboard.input.text.len();
+                    keyboard.input.silent = keyboard.input.now + silence;
+                    keyboard.turn();
+                    keyboard.tidy();
+                    keyboard.wait(4000);
+                    let text = keyboard.input.text();
+                    let case = format!(
+                        "{app:?} waits={} {before:?} -> {other:?} middle={middle} silence={silence}",
+                        field.waits()
+                    );
+                    assert_eq!(text, app.shows(other), "{case}");
+                }
             }
         }
     }
