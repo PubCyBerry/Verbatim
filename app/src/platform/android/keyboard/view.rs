@@ -19,7 +19,10 @@ use super::{
     pen::{Pen, Tools},
     with_keyboard,
 };
-use crate::platform::android::{describe, load_class, system_service};
+use crate::platform::android::{
+    describe, load_class,
+    reader::{self, Entry, Focus},
+};
 use verbatim_engine::error;
 
 /// Android가 만든 View와, 부를 때마다 찾지 않으려고 미리 찾아 둔 메서드.
@@ -31,19 +34,7 @@ pub struct View {
     invalidate: JMethodID,
     next_frame: JMethodID,
     drawing_time: JMethodID,
-    /// 화면 낭독기가 가리키는 것과 손가락이 닿아 있는 것의 번호.
-    focused: Option<i32>,
-    hovered: Option<i32>,
-    /// 화면 낭독기에 아직 알리지 않은 일.
-    told: Vec<Told>,
-}
-
-/// 화면 낭독기에 알릴 일.
-enum Told {
-    /// `AccessibilityEvent`의 종류와 그 일이 일어난 키.
-    Key(i32, Node),
-    /// 읽을 것이 바뀌었다.
-    Content,
+    focus: Focus,
 }
 
 /// `MotionEvent`의 메서드.
@@ -116,9 +107,7 @@ impl View {
             nodes: env.new_global_ref(nodes)?,
             tools: Tools::new(env)?,
             event: Event::find(env)?,
-            focused: None,
-            hovered: None,
-            told: Vec::new(),
+            focus: Focus::default(),
         })
     }
 
@@ -143,13 +132,7 @@ impl View {
 
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
     pub fn changed(&mut self, scene: &Scene) {
-        // 시스템도 초점을 기억하므로, 초점이 있던 키가 없어졌을 때만 지운다.
-        if self.focused.is_some() || self.hovered.is_some() {
-            let nodes = scene.nodes(super::uptime());
-            let here = |id: &i32| nodes.iter().any(|node| node.target.id() == *id);
-            (self.focused, self.hovered) = (self.focused.filter(here), self.hovered.filter(here));
-        }
-        self.told.push(Told::Content);
+        self.focus.changed(|| entries(scene));
     }
 
     /// 화면 낭독기가 `text`를 읽게 한다.
@@ -157,12 +140,6 @@ impl View {
         let text = env.new_string(text)?;
         call(env, &self.view, "announceForAccessibility", "(Ljava/lang/CharSequence;)V", &[(&text).into()])
     }
-}
-
-/// 화면 낭독기처럼 화면의 내용을 읽는 서비스가 켜져 있는지 여부.
-fn reads_aloud(env: &mut JNIEnv, service: &JObject) -> JniResult<bool> {
-    let manager = system_service(env, service, "accessibility")?;
-    env.call_method(&manager, "isEnabled", "()Z", &[])?.z()
 }
 
 /// 화면의 크기와 배율을 읽는다. 폭과 시스템이 가리는 폭은 배치할 때 정해진다. 함께 돌려주는 값은 어두운 모드인지 여부다.
@@ -200,45 +177,17 @@ pub fn match_bar(env: &mut JNIEnv, service: &JObject, dark: bool) -> JniResult<(
     call(env, &bars, "setSystemBarsAppearance", "(II)V", &looks)
 }
 
-/// 모아 둔 일을 화면 낭독기에 알린다.
-///
-/// 시스템은 알림을 받는 도중에 다시 View에 키의 내용을 묻는다. 키보드를 빌린 채로 알리면 답하지 못해 초점을 잃는다.
+/// 모아 둔 일을 화면 낭독기에 알린다. 키보드를 빌린 채로 부르지 않는다.
 pub fn report(env: &mut JNIEnv) {
     let told = super::KEYBOARD.with(|keyboard| {
         let mut keyboard = keyboard.try_borrow_mut().ok()?;
-        let keyboard = keyboard.as_mut().filter(|keyboard| !keyboard.view.told.is_empty())?;
-        let told = std::mem::take(&mut keyboard.view.told);
-        Some((keyboard.view.view.clone(), keyboard.service.clone(), told))
+        let view = &mut keyboard.as_mut()?.view;
+        Some((view.view.clone(), view.focus.take()))
     });
-    let Some((view, service, told)) = told else { return };
-    let sent = env.with_local_frame(64, |env| {
-        if reads_aloud(env, &service)? {
-            told.iter().try_for_each(|told| tell(env, &view, &service, told))?;
-        }
-        Ok(())
-    });
-    if let Err(e) = sent {
+    let Some((view, told)) = told.filter(|(_, told)| !told.is_empty()) else { return };
+    if let Err(e) = reader::tell(env, &view, &told) {
         error!("Verbatim", "keyboard: {}", describe(env, e));
     }
-}
-
-fn tell(env: &mut JNIEnv, view: &GlobalRef, service: &GlobalRef, told: &Told) -> JniResult<()> {
-    const EVENT: &str = "android/view/accessibility/AccessibilityEvent";
-    let (kind, node) = match told {
-        // AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        Told::Content => return call(env, view, "sendAccessibilityEvent", "(I)V", &[JValue::Int(0x800)]),
-        Told::Key(kind, node) => (*kind, node),
-    };
-    let event = env.call_static_method(EVENT, "obtain", format!("(I)L{EVENT};"), &[JValue::Int(kind)])?.l()?;
-    let source = [view.into(), JValue::Int(node.target.id())];
-    call(env, &event, "setSource", "(Landroid/view/View;I)V", &source)?;
-    describe_node(env, service, &event, node)?;
-    let parent = env.call_method(view, "getParent", "()Landroid/view/ViewParent;", &[])?.l()?;
-    if parent.is_null() {
-        return Ok(());
-    }
-    let form = format!("(Landroid/view/View;L{EVENT};)Z");
-    call(env, &parent, "requestSendAccessibilityEvent", &form, &[view.into(), (&event).into()])
 }
 
 /// 움직임을 줄이도록 설정했는지 여부.
@@ -358,38 +307,13 @@ extern "system" fn on_touch(mut env: JNIEnv, this: JObject, event: JObject) -> j
 
 // 화면 낭독기 --------------------------------------------------------------
 
-/// AccessibilityNodeProvider.HOST_VIEW_ID
-const HOST: i32 = -1;
-
-/// AccessibilityEvent.TYPE_*
-const CLICKED: i32 = 0x1;
-const HOVER_ENTER: i32 = 0x80;
-const HOVER_EXIT: i32 = 0x100;
-const FOCUSED: i32 = 0x8000;
-const UNFOCUSED: i32 = 0x1_0000;
-
-fn find_node(scene: &Scene, id: i32) -> Option<Node> {
-    scene.nodes(super::uptime()).into_iter().find(|node| node.target.id() == id)
-}
-
-impl Keyboard {
-    /// View 안의 키에서 일어난 일을 화면 낭독기에 알리게 한다.
-    fn tell(&mut self, kind: i32, id: i32) {
-        let node = find_node(&self.scene, id);
-        self.view.told.extend(node.map(|node| Told::Key(kind, node)));
-    }
-}
-
-/// `AccessibilityEvent`와 `AccessibilityNodeInfo`에 함께 있는 것을 적는다.
-fn describe_node(env: &mut JNIEnv, service: &JObject, object: &JObject, node: &Node) -> JniResult<()> {
-    const TEXT: &str = "(Ljava/lang/CharSequence;)V";
-    let package = env.call_method(service, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
-    call(env, object, "setPackageName", TEXT, &[(&package).into()])?;
-    for (method, text) in [("setClassName", "android.widget.Button"), ("setContentDescription", &node.label)] {
-        let text = env.new_string(text)?;
-        call(env, object, method, TEXT, &[(&text).into()])?;
-    }
-    Ok(())
+fn entries(scene: &Scene) -> Vec<Entry> {
+    let entry = |node: Node| Entry {
+        types: node.types,
+        more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
+        ..Entry::button(node.target.id(), node.rect, node.label)
+    };
+    scene.nodes(super::uptime()).into_iter().map(entry).collect()
 }
 
 /// 화면 낭독기를 켜고 손가락으로 화면을 더듬는 중이다. 손가락 아래의 키를 읽게 한다.
@@ -401,17 +325,7 @@ extern "system" fn on_hover(mut env: JNIEnv, _: JObject, event: JObject) -> jboo
         let methods = keyboard.view.event;
         let action = Event::int(env, &event, methods.action, &[])?;
         let (_, x, y) = methods.finger(env, &event, 0)?;
-        let nodes = if action == EXIT { Vec::new() } else { keyboard.scene.nodes(super::uptime()) };
-        let next = nodes.iter().find(|node| node.rect.contains(x, y)).map(|node| node.target.id());
-        let last = std::mem::replace(&mut keyboard.view.hovered, next);
-        if last != next {
-            if let Some(id) = next {
-                keyboard.tell(HOVER_ENTER, id);
-            }
-            if let Some(id) = last {
-                keyboard.tell(HOVER_EXIT, id);
-            }
-        }
+        keyboard.view.focus.hover(&entries(&keyboard.scene), (action != EXIT).then_some((x, y)));
         Ok(())
     });
     1
@@ -432,7 +346,9 @@ extern "system" fn node_provider<'a>(env: JNIEnv<'a>, _: JObject<'a>) -> JObject
 extern "system" fn create_node<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, id: jint) -> JObject<'a> {
     let mut made = None;
     with_keyboard(&mut env, |keyboard, env| {
-        made = keyboard.node_info(env, id)?.map(|info| env.new_global_ref(info)).transpose()?;
+        let View { view, focus, .. } = &keyboard.view;
+        let info = reader::node_info(env, view, &entries(&keyboard.scene), id, focus.is_on(id), false)?;
+        made = info.map(|info| env.new_global_ref(info)).transpose()?;
         Ok(())
     });
     let Some(made) = made else { return JObject::null() };
@@ -442,98 +358,25 @@ extern "system" fn create_node<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, id: jint
 /// 띄어쓰기에 더한 "한/영 바꾸기"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
 const SWITCH: i32 = 0x7f0f_0001;
 
-impl Keyboard {
-    fn node_info<'a>(&self, env: &mut JNIEnv<'a>, id: i32) -> JniResult<Option<JObject<'a>>> {
-        const INFO: &str = "android/view/accessibility/AccessibilityNodeInfo";
-        // AccessibilityNodeInfo.ACTION_CLICK, ACTION_ACCESSIBILITY_FOCUS, ACTION_CLEAR_ACCESSIBILITY_FOCUS
-        const ACTIONS: [i32; 3] = [16, 64, 128];
-        let view = &self.view.view;
-        let nodes = self.scene.nodes(super::uptime());
-        if id == HOST {
-            let form = format!("(Landroid/view/View;)L{INFO};");
-            let info = env.call_static_method(INFO, "obtain", form, &[view.into()])?.l()?;
-            call(env, view, "onInitializeAccessibilityNodeInfo", &format!("(L{INFO};)V"), &[(&info).into()])?;
-            for node in nodes {
-                let child = [view.into(), JValue::Int(node.target.id())];
-                call(env, &info, "addChild", "(Landroid/view/View;I)V", &child)?;
-            }
-            return Ok(Some(info));
-        }
-        let Some(node) = nodes.into_iter().find(|node| node.target.id() == id) else { return Ok(None) };
-        let form = format!("(Landroid/view/View;I)L{INFO};");
-        let info = env.call_static_method(INFO, "obtain", form, &[view.into(), JValue::Int(id)])?.l()?;
-        describe_node(env, &self.service, &info, &node)?;
-        call(env, &info, "setParent", "(Landroid/view/View;)V", &[view.into()])?;
-
-        let corner = env.new_int_array(2)?;
-        call(env, view, "getLocationOnScreen", "([I)V", &[(&corner).into()])?;
-        let mut origin = [0; 2];
-        env.get_int_array_region(&corner, 0, &mut origin)?;
-        let sides = [node.rect.x, node.rect.y, node.rect.x + node.rect.w, node.rect.y + node.rect.h];
-        let sides = sides.map(|side| side.round() as i32);
-        let [left, top, right, bottom] = sides;
-        for (method, [x, y]) in [("setBoundsInParent", [0, 0]), ("setBoundsInScreen", origin)] {
-            let sides = [left + x, top + y, right + x, bottom + y].map(JValue::Int);
-            let rect = env.new_object("android/graphics/Rect", "(IIII)V", &sides)?;
-            call(env, &info, method, "(Landroid/graphics/Rect;)V", &[(&rect).into()])?;
-        }
-        let focused = self.view.focused == Some(id);
-        for (method, on) in [
-            ("setEnabled", true),
-            ("setVisibleToUser", true),
-            ("setClickable", true),
-            ("setFocusable", true),
-            ("setAccessibilityFocused", focused),
-            // 화면 낭독기의 설정에 따라 손을 떼는 것만으로 글자를 넣게 한다.
-            ("setTextEntryKey", node.types),
-        ] {
-            call(env, &info, method, "(Z)V", &[JValue::Bool(on.into())])?;
-        }
-        for action in ACTIONS {
-            call(env, &info, "addAction", "(I)V", &[JValue::Int(action)])?;
-        }
-        if node.switches {
-            const ACTION: &str = "android/view/accessibility/AccessibilityNodeInfo$AccessibilityAction";
-            let name = env.new_string("한/영 바꾸기")?;
-            let arguments = [JValue::Int(SWITCH), (&name).into()];
-            let action = env.new_object(ACTION, "(ILjava/lang/CharSequence;)V", &arguments)?;
-            call(env, &info, "addAction", &format!("(L{ACTION};)V"), &[(&action).into()])?;
-        }
-        Ok(Some(info))
-    }
-
-    fn perform(&mut self, env: &mut JNIEnv, id: i32, action: i32) -> JniResult<bool> {
-        match action {
-            16 => {
-                let Some(node) = find_node(&self.scene, id) else { return Ok(false) };
-                self.tell(CLICKED, id);
-                self.scene.press(node.target, super::uptime());
-                self.follow(env)?;
-            }
-            SWITCH => {
-                self.scene.switch_language(super::uptime());
-                self.follow(env)?;
-            }
-            64 if self.view.focused != Some(id) => {
-                self.view.focused = Some(id);
-                self.tell(FOCUSED, id);
-            }
-            128 if self.view.focused == Some(id) => {
-                self.view.focused = None;
-                self.tell(UNFOCUSED, id);
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-}
-
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyNodes_performAction")]
 extern "system" fn perform_action(mut env: JNIEnv, _: JObject, id: jint, action: jint, _: JObject) -> jboolean {
     let mut done = false;
     with_keyboard(&mut env, |keyboard, env| {
-        done = keyboard.perform(env, id, action)?;
-        Ok(())
+        let entries = entries(&keyboard.scene);
+        let Keyboard { view, scene, .. } = keyboard;
+        done = view.focus.perform(&entries, id, action, || {
+            if action == SWITCH {
+                scene.switch_language(super::uptime());
+                return true;
+            }
+            if action != reader::CLICK {
+                return false;
+            }
+            let target =
+                scene.nodes(super::uptime()).into_iter().map(|node| node.target).find(|target| target.id() == id);
+            target.inspect(|target| scene.press(*target, super::uptime())).is_some()
+        });
+        if done && matches!(action, reader::CLICK | SWITCH) { keyboard.follow(env) } else { Ok(()) }
     });
     done.into()
 }
