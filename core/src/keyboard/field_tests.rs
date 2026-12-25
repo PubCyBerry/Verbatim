@@ -985,7 +985,7 @@ impl Keyboard {
             done(self.pen.catch_up(&mut self.input, true));
         }
         self.grip();
-        if self.typing.speaks() {
+        if self.typing.speaks() || self.typing.withholds() {
             let edits = match hand {
                 Hand::Commit => Some(self.typing.hand(text, true)),
                 Hand::Compose => Some(self.typing.hand(text, false)),
@@ -2893,6 +2893,33 @@ fn said_text_does_not_go_to_another_field_after_a_turn() {
                         field.waits()
                     );
                     assert_eq!(text, app.shows(other), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// 부르는 말 바로 뒤에 글자를 친 뒤, 등록한 글로 바꾸지 못한 채 글자를 더 친다. 먼저 친 글자가 남아야 한다.
+#[test]
+fn letters_typed_after_a_call_are_not_dropped_by_the_next_letter() {
+    for app in [App::Plain, App::Paragraphs] {
+        for before in ["", "앞말.", "앞말\n"] {
+            for hand in [Hand::Commit, Hand::Compose] {
+                for silence in [0, 400, 1000] {
+                    let mut calls = Calls::new(app, FIELD, true, (before, ""), "가나은행 123-45");
+                    calls.keyboard.next = 1;
+                    calls.hear(0, SegmentState::Listening, "우리 집");
+                    calls.hear(0, SegmentState::Queued, "우리 집");
+                    calls.keyboard.voice = false;
+                    calls.keyboard.hand("네", Hand::Commit);
+                    calls.keyboard.tidy();
+                    calls.keyboard.input.silent = calls.keyboard.input.now + silence;
+                    calls.hear(0, SegmentState::Done, &format!("{NAME}."));
+                    calls.keyboard.hand("요", hand);
+                    calls.keyboard.tidy();
+                    calls.keyboard.wait(5000);
+                    let text = calls.text();
+                    assert!(text.ends_with("네요"), "{app:?} {before:?} {hand:?} silence={silence}: {text:?}");
                 }
             }
         }

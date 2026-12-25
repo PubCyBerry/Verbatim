@@ -759,8 +759,8 @@ impl Keyboard {
         }
         let mut action = action;
         self.grip(env)?;
-        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks()) {
-            // 말한 글이 아직 확정되지 않았으므로 손으로 친 글을 그 뒤에 줄 세운다.
+        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks() || typing.withholds()) {
+            // 말한 글이 아직 확정되지 않았거나 등록한 글로 바꾸는 중이므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match action {
                 Action::Commit(_) | Action::Compose(_) => {
                     let (text, done) = text_of(&action).expect("both carry text");
