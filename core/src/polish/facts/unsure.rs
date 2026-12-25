@@ -116,6 +116,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
             && !sighs(&told.dropped)
             && !twice(&told.text)
             && !leaves_old(&old, &told.dropped)
+            && !mixes(&old, &told.dropped)
             && !answers(&old, &told.text)
             && !swaps_doer(&old, &told.text)
             && !forgets(&old, &told.text)
@@ -160,14 +161,12 @@ fn exactly(said: &str, dropped: String) -> String {
     find(&dropped).unwrap_or_else(parts)
 }
 
-/// 거둔 값이 답에 남았는지 여부. 뺀 말이 앞 절의 동사부터 시작하고, 새로 정한 말도 같은 동사로 끝난다.
-///
-/// "주유는 시장 옆에서 해. 거기 공사 중이더라. 다리 건너서 해."를 "주유는 시장 옆에서 해."로 줄이면 새로 정한 말이 빠지고, "토요일에 보자.
-/// 그날 결혼식 있네. 일요일에 보자."를 "토요일에 일요일에 보자."로 줄이면 둘이 함께 남는다.
-fn leaves_old(old: &[Tok], dropped: &str) -> bool {
-    /// 새로 정한 값의 낱말 수
-    const LONGEST: usize = 3;
-    let bare = |text: &str| text.chars().filter(|letter| letter.is_alphanumeric()).collect::<String>();
+fn bare(text: &str) -> String {
+    text.chars().filter(|letter| letter.is_alphanumeric()).collect()
+}
+
+/// `dropped`가 앞 문장의 가운데부터 이어서 뺀 말이면 그 자리.
+fn cut_within(old: &[Tok], dropped: &str) -> Option<(usize, usize)> {
     let words: Vec<String> = old.iter().map(|tok| bare(&tok.raw)).collect();
     let dropped = bare(dropped);
     let found = (1..old.len()).filter(|&from| !old[from - 1].closes()).find_map(|from| {
@@ -179,7 +178,52 @@ fn leaves_old(old: &[Tok], dropped: &str) -> bool {
         }
         Some((from, end))
     });
-    let Some((from, end)) = found.filter(|(from, end)| from < end) else { return false };
+    found.filter(|(from, end)| from < end)
+}
+
+/// 앞 문장의 이름과 뒤 문장의 값이 섞였는지 여부. "우리 팀 이름은 별로 하자. 상대 팀 이름은 달로 하자."를 "우리 팀 이름은 달로 하자."로 줄이면
+/// 누구의 것인지가 바뀐다.
+///
+/// 뺀 말이 앞 문장의 뒤와 뒤 문장의 앞에 걸쳤을 때, 뒤 문장에서 뺀 말은 앞 문장에서 남긴 말을 다시 부른 것이어야 한다.
+fn mixes(old: &[Tok], dropped: &str) -> bool {
+    let Some((from, end)) = cut_within(old, dropped) else { return false };
+    let ends = |at: usize| {
+        let tok = &old[at];
+        tok.closes()
+            || tok.is_verb()
+            || tok.is_surely_verb()
+            || tok.requests()
+            || is_signal(old, at)
+            || tok.ends_in(&["이라", "라서", "니까", "어서", "아서"])
+            || at + 1 < old.len() && follows_reason(old, at + 1)
+    };
+    let kept = &old[sentence(old, from).start..from];
+    // "상대"는 동사의 끝처럼 보인다. 뒤에 "팀 이름은"이 똑같이 이어지면 그 앞의 말이 누구의 것인지를 가른다.
+    let owner = &old[end - 1];
+    let other = |two: &[Tok]| old.get(end).is_some_and(|next| two[1].core == next.core) && two[0].core != owner.core;
+    // "네 이름은"의 "네"는 대답이 아니다.
+    let answers = is_filler(owner) && !owner.is(&["네"]);
+    // "내 이름은 … 네 이름은"에서는 "이름은"부터 뺀 것일 수도 있다.
+    let topic = old.get(end).is_some_and(|next| is_topic(next) && next.core == old[from].core);
+    let named = if topic { &old[sentence(old, from).start..=from] } else { kept };
+    if !owner.closes() && !is_signal(old, end - 1) && !answers && named.windows(2).any(other) {
+        return true;
+    }
+    let Some(last) = (from..end).rev().find(|&at| ends(at)) else { return false };
+    old[last + 1..end].iter().any(|tok| {
+        is_item(tok) && !is_filler(tok) && !kept.iter().any(|was| same(was, tok) || was.stem() == tok.stem())
+    })
+}
+
+/// 거둔 값이 답에 남았는지 여부. 뺀 말이 앞 절의 동사부터 시작하고, 새로 정한 말도 같은 동사로 끝난다.
+///
+/// "주유는 시장 옆에서 해. 거기 공사 중이더라. 다리 건너서 해."를 "주유는 시장 옆에서 해."로 줄이면 새로 정한 말이 빠지고, "토요일에 보자.
+/// 그날 결혼식 있네. 일요일에 보자."를 "토요일에 일요일에 보자."로 줄이면 둘이 함께 남는다.
+fn leaves_old(old: &[Tok], dropped: &str) -> bool {
+    /// 새로 정한 값의 낱말 수
+    const LONGEST: usize = 3;
+    let Some((from, end)) = cut_within(old, dropped) else { return false };
+    let words: Vec<String> = old.iter().map(|tok| bare(&tok.raw)).collect();
     let acts = |tok: &Tok| tok.closes() || tok.is_verb() || tok.is_surely_verb() || tok.requests();
     let Some(verb) = (from..end).find(|&at| acts(&old[at])).map(|at| &words[from..=at]) else { return false };
     // 뺀 말이 값부터 시작하면 앞의 값은 답에 없다.
@@ -3958,6 +4002,19 @@ mod tests {
         ] {
             assert_eq!(unsure(said, answer, true), None, "{said}");
         }
+    }
+
+    #[test]
+    fn the_name_of_one_does_not_take_the_value_of_another() {
+        for (said, answer) in [
+            ("우리 팀 이름은 별로 하자. 상대 팀 이름은 달로 하자.", "우리 팀 이름은 달로 하자."),
+            ("내 이름은 별로 하자. 그건 좀 그렇네. 네 이름은 달로 하자.", "내 이름은 달로 하자."),
+            ("형 방 벽지는 하얀색으로 하자. 누나 방 벽지는 노란색으로 하자.", "형 방 벽지는 노란색으로 하자."),
+        ] {
+            assert_eq!(unsure(said, answer, true), None, "{said}");
+        }
+        let (said, answer) = ("선물은 향수로 하자. 선물은 목도리로 하자.", "선물은 목도리로 하자.");
+        assert!(unsure(said, answer, true).is_some(), "{said}");
     }
 
     #[test]
