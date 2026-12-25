@@ -303,8 +303,8 @@ fn the_caret_follows_the_last_word() {
     let mut flow = paragraph(vec![pending(1, "다음")]);
     assert_eq!(flow.caret(ms(0)), Caret { x: 40.0, y: 0.0, scale: 1.0, alpha: 1.0 });
     show(&mut flow, vec![pending(1, "다음 주")], 0);
-    assert_eq!(flow.caret(ms(0)).x, 40.0);
-    assert_eq!(flow.caret(ms(600)).x, 65.0);
+    // 새 낱말이 나타나는 자리를 지나지 않는다.
+    assert_eq!(flow.caret(ms(0)), Caret { x: 65.0, y: 0.0, scale: 1.0, alpha: 1.0 });
     show(&mut flow, vec![pending(1, "다음 주 발표 자료는 목요일까지 만들게요")], 1000);
     let moved = flow.caret(ms(1000));
     assert_eq!((moved.x, moved.alpha), (80.0, 0.0));

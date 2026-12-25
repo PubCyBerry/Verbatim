@@ -9,6 +9,7 @@
       /* hidden이면 화면 밖의 입력란에 초점이 갈 때 브라우저가 canvas를 밀어 올린다. */
       #stage { position: relative; flex: none; overflow: clip; }
       #screen { display: block; touch-action: none; }
+      @keyframes show { from { opacity: 0; } }
       #field { position: absolute; box-sizing: border-box; padding: 0; border: 0; outline: 0; background: none; color: #808692; font-family: system-ui, sans-serif; }
       #tools { display: grid; gap: 12px; width: 280px; }
       #tools label { display: flex; gap: 8px; align-items: center; }

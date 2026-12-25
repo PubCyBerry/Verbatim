@@ -522,8 +522,14 @@ impl Paragraph {
     fn move_caret(&mut self, unfolding: bool, Beat { now, start, sunk }: Beat) {
         let mut next = self.caret_at_rest();
         let (old, new) = (self.caret.target(), next.target());
-        if unfolding || stays(old, new, sunk, self.size.em) {
-            self.caret.x.go(new.0, SNAP_WAY, start, now);
+        // 앞으로 갈 때 지나는 자리에는 새 글이 나타난다. 미끄러지면 글자와 겹치므로 바로 옮긴다.
+        let ahead = !unfolding && new.0 > old.0 && stays(old, new, sunk, f32::INFINITY);
+        if unfolding || ahead || stays(old, new, sunk, self.size.em) {
+            if ahead && start <= now {
+                self.caret.x = Track::rest(new.0);
+            } else {
+                self.caret.x.go(new.0, SNAP_WAY, start, now);
+            }
             self.caret.y.go(new.1, if unfolding { SNAP_WAY } else { GLIDE_WAY }, start, now);
         } else {
             next.rise(self.size.em, start);

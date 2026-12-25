@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    time::Duration,
 };
 
 use verbatim_core::{
@@ -39,6 +40,9 @@ const OUT: f32 = 12.0;
 
 /// 미리 보기의 가장 많은 줄 수.
 const MOST: usize = 2;
+
+/// 찾기를 누르고 바탕이 글을 적는 자리까지 펼쳐지는 시간.
+const SPREADS: Duration = Duration::from_millis(170);
 
 /// 목록의 한 줄.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +214,7 @@ impl History {
                 private: false,
                 above: 0.0,
                 opens: true,
+                waits: if room.reduced { Duration::ZERO } else { SPREADS },
             });
             stack.items.push(field.node(Role::Field, "기록 찾기"));
         }

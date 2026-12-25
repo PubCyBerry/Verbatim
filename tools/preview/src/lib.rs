@@ -16,6 +16,7 @@ use js_sys::Date;
 use verbatim_core::{
     ipc::{Command, Event},
     paint::{Color, Rect, Ruler},
+    spring::FADE_OUT,
 };
 use verbatim_screen::{
     Act, Calendar, Field, Local, Next, Order, Placed, Screen, Shape, Time, Touch, TouchKind, Widths,
@@ -519,7 +520,7 @@ fn typing(on: bool) {
 /// 화면이 정한 자리에 입력란을 놓는다.
 fn edit(field: Option<Field>) {
     let input = element::<HtmlInputElement>("field");
-    let Some(Field { rect, text, name, face, .. }) = field else { return input.set_hidden(true) };
+    let Some(Field { rect, text, name, face, waits, .. }) = field else { return input.set_hidden(true) };
     let style = input.style();
     let kind = face.style.value();
     let options = Options::read();
@@ -539,6 +540,11 @@ fn edit(field: Option<Field>) {
     if input.hidden() {
         input.set_value(&text);
         input.set_hidden(false);
+        // 빠르기에 맞춰 앱과 같은 때에 드러낸다.
+        let slow = PACE.get().slow;
+        let [fade, waits] = [FADE_OUT, waits].map(|time| time.as_secs_f64() * slow);
+        let shows = if waits > 0.0 { format!("show {fade}s {waits}s backwards") } else { "none".to_owned() };
+        let _ = style.set_property("animation", &shows);
         let _ = input.focus();
     }
 }

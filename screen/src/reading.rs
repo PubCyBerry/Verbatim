@@ -111,6 +111,8 @@ pub struct Reading {
     stale: bool,
     /// 한 번이라도 보여 주었는지 여부. 처음부터 있던 글은 움직이지 않는다.
     opened: bool,
+    /// 마지막으로 배치한 화면의 폭과 상태 표시줄의 높이.
+    frame: (f32, f32),
     /// 마지막으로 배치한 폭과 글꼴.
     laid: Option<(f32, Metrics)>,
     /// 다른 스레드가 재기를 기다리는 글.
@@ -142,6 +144,7 @@ impl Reading {
             as_it_was: false,
             stale: true,
             opened: false,
+            frame: (0.0, 0.0),
             laid: None,
             waiting: None,
             cast: Cast::default(),
@@ -237,11 +240,13 @@ impl Reading {
     pub fn lay(&mut self, source: Source, area: Area, room: &mut Room, items: &mut Vec<Item>) -> (f32, f32) {
         let origin = area.top + room.dp(ABOVE);
         let moved = origin - self.origin;
+        let frame = (room.width, room.insets[0]);
+        let turned = std::mem::replace(&mut self.frame, frame) != frame;
         if moved != 0.0 {
-            // 화자의 목록이 생겨 글이 내려가면 있던 자리에서 이어서 옮긴다.
+            // 화자의 목록이 생겨 글이 내려가면 있던 자리에서 이어서 옮긴다. 화면을 돌려 달라진 것은 바로 옮긴다.
             let Place { at, velocity } = self.lift.at(room.now);
             let from = Place { at: at - moved, velocity };
-            let still = !self.opened || room.reduced;
+            let still = !self.opened || room.reduced || turned;
             self.lift = if still { Track::rest(0.0) } else { Track::launch(from, 0.0, Way::Spring(GLIDE), room.now) };
             self.origin = origin;
         }
@@ -926,7 +931,8 @@ impl Live for Dot {
             None => self.caret(now).map_or((0.0, 0.0), |caret| (caret.x, caret.y)),
         };
         // 줄의 끝에 자리가 없으면 화면 옆의 여백에 둔다. 다음 줄로 넘기면 말이 이어질 때마다 줄 사이를 뛰어다닌다.
-        let x = (x + self.offset.0).min(self.width + self.size / 3.0);
+        // 빈 줄에는 떨어질 글이 없으므로 줄의 처음에 둔다.
+        let x = (x + self.offset.0.min(x)).min(self.width + self.size / 3.0);
         let until = if story.moves(now) || now < self.ride.lift.end() { Time::MAX } else { Time::ZERO };
         ((x, y + self.offset.1 + lift), until)
     }
