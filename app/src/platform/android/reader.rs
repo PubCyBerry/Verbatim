@@ -132,6 +132,11 @@ impl Focus {
         self.told.extend(news.map(|entry| Told::One(CONTENT_CHANGED, entry.clone())));
     }
 
+    /// 초점이 없어도 `entry`를 읽게 한다. 같은 글을 다시 알려도 읽는다.
+    pub fn speak(&mut self, entry: Entry) {
+        self.told.push(Told::One(CONTENT_CHANGED, entry));
+    }
+
     /// 화면을 더듬는 손가락이 `at`에 있다. 화면을 떠났으면 `None`.
     pub fn hover(&mut self, entries: &[Entry], at: Option<(f32, f32)>) {
         // 뒤에 적은 것이 위에 있다.

@@ -12,7 +12,10 @@ use jni::{
     signature::{Primitive, ReturnType},
     sys::{jboolean, jint, jvalue},
 };
-use verbatim_core::keyboard::scene::{Node, Scene, Shape};
+use verbatim_core::{
+    keyboard::scene::{Node, Scene, Shape},
+    paint::Rect,
+};
 
 use super::{
     Keyboard, call,
@@ -35,6 +38,8 @@ pub struct View {
     next_frame: JMethodID,
     drawing_time: JMethodID,
     focus: Focus,
+    /// 화면 낭독기에 알리는 글과, 이때까지 항목으로 둔다는 시각.
+    said: Option<(String, u64)>,
 }
 
 /// `MotionEvent`의 메서드.
@@ -108,6 +113,7 @@ impl View {
             tools: Tools::new(env)?,
             event: Event::find(env)?,
             focus: Focus::default(),
+            said: None,
         })
     }
 
@@ -132,13 +138,19 @@ impl View {
 
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
     pub fn changed(&mut self, scene: &Scene) {
-        self.focus.changed(|| entries(scene));
+        let said = self.said.as_ref();
+        self.focus.changed(|| entries(scene, said));
     }
 
-    /// 화면 낭독기가 `text`를 읽게 한다.
-    pub fn announce(&self, env: &mut JNIEnv, text: &str) -> JniResult<()> {
-        let text = env.new_string(text)?;
-        call(env, &self.view, "announceForAccessibility", "(Ljava/lang/CharSequence;)V", &[(&text).into()])
+    /// 화면 낭독기가 `text`를 읽게 한다. 초점이 없어도 읽는 항목을 잠시 두고, 그 글이 바뀌었다고 알린다.
+    pub fn announce(&mut self, text: &str) {
+        self.focus.speak(note(text.to_owned()));
+        self.said = Some((text.to_owned(), super::uptime() + STAYS));
+    }
+
+    /// 화면 낭독기가 읽을 항목.
+    fn entries(&self, scene: &Scene) -> Vec<Entry> {
+        entries(scene, self.said.as_ref())
     }
 }
 
@@ -307,13 +319,29 @@ extern "system" fn on_touch(mut env: JNIEnv, this: JObject, event: JObject) -> j
 
 // 화면 낭독기 --------------------------------------------------------------
 
-fn entries(scene: &Scene) -> Vec<Entry> {
+/// 알리는 글을 읽는 항목의 번호. 자판의 항목이 쓰는 번호보다 크다.
+const NOTE: i32 = 1_000_000;
+
+/// 알리는 글을 항목으로 두는 시간(ms). 화면 낭독기는 알림을 받은 뒤에 항목의 내용을 다시 묻는다.
+const STAYS: u64 = 5000;
+
+/// 알리는 글을 읽는 항목. 보이지 않으므로 자리는 왼쪽 위의 한 점이다.
+fn note(text: String) -> Entry {
+    let class = "android.widget.TextView";
+    let corner = Rect::new(0.0, 0.0, 1.0, 1.0);
+    Entry { class, is_text: true, clicks: false, live: true, ..Entry::button(NOTE, corner, text) }
+}
+
+fn entries(scene: &Scene, said: Option<&(String, u64)>) -> Vec<Entry> {
+    let now = super::uptime();
     let entry = |node: Node| Entry {
         types: node.types,
         more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
         ..Entry::button(node.target.id(), node.rect, node.label)
     };
-    scene.nodes(super::uptime()).into_iter().map(entry).collect()
+    // 손가락 아래에서는 뒤에 적은 것이 먼저 잡히므로, 키를 가리지 않게 맨 앞에 둔다.
+    let note = said.filter(|(_, until)| now < *until).map(|(text, _)| note(text.clone()));
+    note.into_iter().chain(scene.nodes(now).into_iter().map(entry)).collect()
 }
 
 /// 화면 낭독기를 켜고 손가락으로 화면을 더듬는 중이다. 손가락 아래의 키를 읽게 한다.
@@ -325,7 +353,8 @@ extern "system" fn on_hover(mut env: JNIEnv, _: JObject, event: JObject) -> jboo
         let methods = keyboard.view.event;
         let action = Event::int(env, &event, methods.action, &[])?;
         let (_, x, y) = methods.finger(env, &event, 0)?;
-        keyboard.view.focus.hover(&entries(&keyboard.scene), (action != EXIT).then_some((x, y)));
+        let entries = keyboard.view.entries(&keyboard.scene);
+        keyboard.view.focus.hover(&entries, (action != EXIT).then_some((x, y)));
         Ok(())
     });
     1
@@ -347,7 +376,7 @@ extern "system" fn create_node<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, id: jint
     let mut made = None;
     with_keyboard(&mut env, |keyboard, env| {
         let View { view, focus, .. } = &keyboard.view;
-        let info = reader::node_info(env, view, &entries(&keyboard.scene), id, focus.is_on(id), false)?;
+        let info = reader::node_info(env, view, &keyboard.view.entries(&keyboard.scene), id, focus.is_on(id), false)?;
         made = info.map(|info| env.new_global_ref(info)).transpose()?;
         Ok(())
     });
@@ -362,7 +391,7 @@ const SWITCH: i32 = 0x7f0f_0001;
 extern "system" fn perform_action(mut env: JNIEnv, _: JObject, id: jint, action: jint, _: JObject) -> jboolean {
     let mut done = false;
     with_keyboard(&mut env, |keyboard, env| {
-        let entries = entries(&keyboard.scene);
+        let entries = keyboard.view.entries(&keyboard.scene);
         let Keyboard { view, scene, .. } = keyboard;
         done = view.focus.perform(&entries, id, action, || {
             if action == SWITCH {
