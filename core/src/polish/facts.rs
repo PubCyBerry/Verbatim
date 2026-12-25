@@ -59,6 +59,9 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     if spans::splices(said, &text) {
         return Err(Fault::Removed("두 문장".to_owned()));
     }
+    if spans::pauses(said, &text).is_some() {
+        return Err(Fault::Mind);
+    }
     if let Some(name) = joins_names(&read(said), &read(&text)) {
         return Err(Fault::Added(name));
     }
