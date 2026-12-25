@@ -331,8 +331,6 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
         thread::spawn(move || controller().run_autotest(&extras));
     }
     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-    // 창의 View는 처음 물을 때 생기고, 그 전에는 막대의 색을 바꿀 수 없다.
-    env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?;
     // 세 버튼 내비게이션에서 시스템이 막대에 까는 반투명한 면을 없앤다.
     env.call_method(&window, "setNavigationBarContrastEnforced", "(Z)V", &[JValue::Bool(0)])?;
 

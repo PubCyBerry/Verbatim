@@ -400,7 +400,7 @@ pub fn TuningPage() -> impl IntoView {
             <Section>
                 <SwitchRow
                     title="새 화면 써 보기"
-                    detail="움직임과 모양을 새로 만든 화면입니다. 기록 찾기, 사전에 적기, 화자 이름 붙이기는 아직 되지 않습니다. 바꾸면 앱이 닫힙니다"
+                    detail="움직임과 모양을 새로 만든 화면입니다. 바꾸면 앱이 닫힙니다"
                     checked=new_screen
                     on_change=|on| bridge::send(Command::UseNewScreen(on))
                 />
