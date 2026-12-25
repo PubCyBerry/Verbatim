@@ -987,7 +987,7 @@ impl Keyboard {
         // 앞에서 한 번 늦게 답했을 뿐일 수 있으므로 다시 재어 본다.
         self.whole.take_if(|whole| !*whole);
         let around = self.around(env)?;
-        let saved = !self.field.secret && sample.is_none();
+        let saved = self.field.keeps(self.ours) && sample.is_none();
         controller().type_into(self.field);
         if let Some(first) = controller().listen_for_keyboard(saved, sample) {
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
@@ -2218,6 +2218,7 @@ impl Keyboard {
         let mut value = |name: &str| env.get_field(info, name, "I")?.i();
         let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
         self.ours = site.package == PACKAGE;
+        editor.learns &= editor.field.keeps(self.ours);
         editor.field.drops_stop = controller().view.settings().drop_stop;
         self.accepted = if editor.field.password { Vec::new() } else { accepted_kinds(env, info)? };
         let mut stays = self.site.stays(&site, again || turned);

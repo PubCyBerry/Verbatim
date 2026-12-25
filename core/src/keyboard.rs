@@ -115,6 +115,14 @@ impl Field {
         self.lines && !self.phrase
     }
 
+    /// 적은 글을 기록에 남기고 낱말을 배워도 되는지 여부. `ours`는 이 앱의 입력란인지 여부다. 사전의 단어나 찾는 말은 기록으로 쌓일 까닭이
+    /// 없고, 자주 쓰는 글에는 주소나 계좌가 있을 수 있다.
+    ///
+    /// 이 앱의 칸을 [`Self::secret`]으로 보지는 않는다. 그런 칸으로 옮기면 다른 앱에서 방금 말한 글까지 버린다.
+    pub fn keeps(&self, ours: bool) -> bool {
+        !self.secret && !ours
+    }
+
     /// 키보드가 닫힌 뒤에 온 결과를 넣어도 되는지 여부.
     ///
     /// 웹의 칸은 초점이 다른 칸으로 옮겨진 것을 앱에 늦게 알린다. 그사이에 넣은 글은 옮겨 간 칸에 적히고, 비밀번호 칸일 수도 있다. 이메일이나
@@ -2421,6 +2429,15 @@ mod tests {
         let mut typing = Typing::new("", Field { phrase: true, ..SENTENCE }, 0);
         assert_eq!(typing.update(&segment(0, Done, "강남역 맛집.")), [commit("강남역 맛집")]);
         assert_eq!(typing.update(&segment(1, Done, "주차 되나요?")), [commit(" 주차 되나요?")]);
+    }
+
+    #[test]
+    fn what_is_written_in_our_own_fields_is_not_kept() {
+        let field = |ime_options| Field::from_editor(0x1, ime_options);
+        assert!(field(0).keeps(false) && !field(0).keeps(true));
+        assert!(!field(0x0100_0000).keeps(false) && !Field::from_editor(0x81, 0).keeps(false));
+        // 옮겨 온 칸이 이 앱의 것이라고 앞에서 말한 글을 버리지는 않는다.
+        assert!(!field(0).secret);
     }
 
     #[test]
