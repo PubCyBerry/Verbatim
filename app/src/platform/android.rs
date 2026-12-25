@@ -410,11 +410,14 @@ pub fn new_screen() -> bool {
 /// 다음에 열 때 쓸 화면을 정하고 앱을 끝낸다. 음성 키보드를 골라 두면 앱을 닫아도 프로세스가 남아 화면이 바뀌지 않으므로 직접
 /// 끝낸다.
 pub fn use_new_screen(on: bool) -> io::Result<()> {
+    /// 스위치가 바뀐 것이 보일 시간.
+    const SWITCHING: Duration = Duration::from_millis(200);
     /// 앱이 닫히는 것이 보일 시간.
     const CLOSING: Duration = Duration::from_millis(300);
     screen::choose(&dirs().files, on)?;
-    on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[]).map(drop));
     thread::spawn(|| {
+        thread::sleep(SWITCHING);
+        on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[]).map(drop));
         thread::sleep(CLOSING);
         exit();
     });
