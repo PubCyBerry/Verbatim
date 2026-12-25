@@ -782,11 +782,17 @@ impl View<'_> {
     fn starts_anew(&self, first: usize, last: usize) -> bool {
         let old = self.old;
         let subject = |tok: &Tok| matches!(tok.josa(), "이" | "가" | "께서");
-        if old[first].value.is_some() || !subject(&old[first]) {
+        // "학교에 학교 버스로 와"의 뒤의 "학교"도 버스를 꾸민다.
+        let place = |tok: &Tok| matches!(tok.josa(), "을" | "를" | "에" | "에서" | "로" | "으로" | "한테" | "에게");
+        if old[first].value.is_some() || !subject(&old[first]) && !place(&old[first]) {
+            return false;
+        }
+        // "경비실에 아 경비실 문 닫았지 현관 앞에"의 "아"는 앞의 말을 버렸다는 말이다.
+        if old[first + 1..last].iter().any(|tok| tok.is(&["아", "앗", "아니", "아차", "참"])) {
             return false;
         }
         let Some(next) = old.get(last + 1) else { return false };
-        let owner = old[last].core == old[first].stem() && !next.is_verb() && !light(next);
+        let owner = old[last].core == old[first].stem() && !next.is_verb() && !light(next) && !subject(next);
         owner && next.value.is_none() || subject(&old[last]) && last > first + 1 && describes(next) && !next.closes()
     }
 

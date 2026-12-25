@@ -330,6 +330,18 @@ impl View<'_> {
                 free[i] = false;
             }
         }
+        // "에이 동 앞으로 와"의 "에이"는 군말이 아니라 A를 적은 것이다.
+        const NAMED: [&str; 14] =
+            ["동", "반", "팀", "조", "관", "급", "형", "홀", "코스", "블록", "구역", "타입", "석", "등급"];
+        for i in 0..old.len().saturating_sub(1) {
+            let named = NAMED.contains(&old[i + 1].stem()) || NAMED.contains(&old[i + 1].core.as_str());
+            if old[i].is(&["에이"]) && old[i].mark.is_none() && named && self.to_new[i].is_none() {
+                found.add(At::Old(i), Fault::Removed(old[i].raw.clone()));
+                if found.enough() {
+                    return;
+                }
+            }
+        }
         // "가지 말라고 했는데 또 갔어"를 "가지 말라고 했는데."에서 맺으면 한 일이 사라진다.
         for i in 1..old.len() {
             let verb = |tok: &Tok| tok.is_verb() || tok.is_surely_verb();
@@ -479,6 +491,11 @@ impl View<'_> {
         // "하지 말라고 했는데 또 했어"의 "했어"가 "했는데."와 맞은 것
         let trails = |tok: &Tok| tok.ends_in(&["는데", "은데", "지만", "니까"]);
         if old.closes() && new.closes() && new.mark != Some(':') && old.is_verb() && trails(new) && !trails(old) {
+            return Some("맺음말");
+        }
+        // "배포가 있어서요"는 형편을 말한 것이고 "배포하기"는 할 일이다.
+        let there = self.old.get(at + 1).is_some_and(|next| next.starts_in(&["있", "없"]));
+        if new.item && matches!(old.josa(), "이" | "가") && there && new.ends_in(&["하기", "함"]) {
             return Some("맺음말");
         }
         // "가도 돼"는 해도 되는 일이고 "가야 돼"는 해야 하는 일이다. "가면 돼"도 꼭 해야 한다는 말이 아니다.

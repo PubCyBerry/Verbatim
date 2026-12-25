@@ -30,6 +30,7 @@ pub fn worth(text: &str, code: Option<&str>) -> bool {
         || sentences(&text).any(|sentence| !sentence.ends_with('?') && is_question(sentence))
         || runs_on(&parts)
         || breaks_off(&parts)
+        || echoes(&parts)
         || (0..parts.len()).any(|at| is_misspaced(&parts, at))
 }
 
@@ -126,7 +127,24 @@ pub fn hangs(text: &str) -> bool {
     let text = split(text.trim_end());
     let parts = parts(&text);
     let marked = text.trim_end().ends_with(['?', '!', '…', '"', '”', ')']);
-    !marked && parts.last().is_some_and(is_open)
+    !marked && parts.last().is_some_and(is_open) && !echoes(&parts)
+}
+
+/// 문장을 맺은 뒤에 앞에서 한 말을 다시 하고 끝났는지 여부. "회식은 다음 주로 미뤄졌대요 다음 주로"는 뒤에 이어질 말이 없다.
+fn echoes(parts: &[Part]) -> bool {
+    const REPLIES: [&str; 4] = ["응", "네", "예", "어"];
+    // "와"와 "가"는 조사로도 읽힌다.
+    const SHORT: [&str; 10] = ["돼", "와", "가", "해", "줘", "봐", "써", "사", "만나", "나와"];
+    (1..=6.min(parts.len() / 2)).any(|len| {
+        let from = parts.len() - len;
+        let last = &parts[from..];
+        let end = (0..from).rev().find(|&at| !REPLIES.contains(&parts[at].key.as_str()));
+        let ended = end.is_some_and(|at| {
+            SHORT.contains(&parts[at].key.as_str()) || may_end_clause(&parts[at].key) && parts[at].josa().is_empty()
+        });
+        let same = |said: &[Part]| said.iter().zip(last).all(|(a, b)| a.key == b.key);
+        ended && last.iter().any(|part| !part.josa().is_empty() || len > 1) && parts[..from].windows(len).any(same)
+    })
 }
 
 /// 끝이 조사처럼 보이지만 조사가 아닌 낱말인지 여부. "가져와"는 "가져"에 "와"가 붙은 말이 아니다. 애매하면 참이다.

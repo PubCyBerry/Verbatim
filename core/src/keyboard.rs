@@ -1268,6 +1268,17 @@ impl Typing {
         format!("{}{stop}", &self.typed[Self::lead(&self.typed)..])
     }
 
+    /// 말한 글의 앞에 다른 글이 있는지 여부. `settled`이면 확정한 글 전체의 앞이고, 아니면 다듬기를 기다리는 글의 앞이다.
+    pub fn has_text_before(&self, settled: bool) -> bool {
+        let before = &self.around.before;
+        if !settled {
+            return !before.trim().is_empty();
+        }
+        // 말한 글이 길면 그 앞은 적어 두지 않아 바로 앞의 글자만 안다.
+        let known = before.strip_suffix(&*self.typed).map(|before| !before.trim().is_empty());
+        known.unwrap_or(matches!(self.origin, Origin::After(_)))
+    }
+
     /// 말이 끝났을 때 정리할 글을 꺼낸다. 한 번의 받아쓰기에서 한 번만 꺼낼 수 있고, 사용자가 손을 댔으면 꺼낼 수 없다.
     pub fn take_whole(&mut self) -> Option<Whole> {
         if self.sealed.is_some() && !self.waiting.is_empty() && self.waiting.iter().all(Waiting::is_heard) {

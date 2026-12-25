@@ -24,8 +24,8 @@ use crate::{
     refine::{Rules, refine},
     rewrite::check::{distance, jamo},
 };
-pub(crate) use facts::same_letters;
 pub use facts::{Unsure, accept, unsure};
+pub(crate) use facts::{brings_back, relink, same_letters};
 pub use mend::mend;
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};

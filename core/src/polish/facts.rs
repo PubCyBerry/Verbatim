@@ -22,21 +22,60 @@ mod turn;
 mod unsure;
 mod why;
 
-use super::{Fault, marks::same_signs, scope};
+use super::{
+    Fault,
+    marks::{is_question, same_signs},
+    scope,
+};
 use align::{judge, view};
 use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
+pub use spans::{brings_back, relink};
 pub use unsure::{Unsure, same_letters, unsure};
 
 /// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
 ///
 /// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
 pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
-    let text = taken(said, answer, lines)?;
+    let text = match taken(said, answer, lines) {
+        // 걸린 문장을 되돌리면서 물음표가 마침표가 된 것
+        Ok(text) if text.ends_with('.') && answer.trim().ends_with('?') && !said.contains('?') => {
+            Some(remarked(&text)).filter(|marked| !loses_contrast(&read(said), &read(marked))).unwrap_or(text)
+        }
+        Ok(text) => text,
+        Err(fault) => unasked(said, answer, lines).ok_or(fault)?,
+    };
     let held = spans::hold(said.trim(), &text).filter(|text| scope::check(said, text).is_ok());
     Ok(held.unwrap_or(text))
+}
+
+/// 물음표를 붙여서 받지 않은 답이면 끝의 물음표를 떼고 다시 본 글.
+fn unasked(said: &str, answer: &str, lines: bool) -> Option<String> {
+    let bare = answer.trim().strip_suffix('?').filter(|_| !said.contains('?'))?;
+    let text = remarked(&taken(said, &format!("{bare}."), lines).ok()?);
+    // 묻는 말에서 견준 말이 빠졌는지는 물음표가 있어야 안다.
+    (!loses_contrast(&read(said), &read(&text))).then_some(text)
+}
+
+/// 모델이 끝에 물음표를 붙인 글 `text`의 끝을 고친 글. "가 줄 수 있어"처럼 묻는 말로 읽히면 물음표를 둔다. 모르면 끝의 부호를 적지 않는다.
+/// 물음에 마침표를 붙이면 대답으로 읽힌다.
+fn remarked(text: &str) -> String {
+    #[rustfmt::skip]
+    const WHICH: [&str; 18] = [
+        "언제", "어디", "어디서", "어디로", "몇", "얼마", "얼마나", "누가", "왜", "무슨", "어느", "어떻게", "뭐", "뭘", "무엇", "누구", "어때", "어떤",
+    ];
+    #[rustfmt::skip]
+    const ASKS: [&str; 17] = [
+        "줄 수 있어", "주실 수 있어요", "줄 수 있어요", "줄래", "주실래요", "뭐야", "뭐예요", "누구야", "누구예요", "어디야", "어디예요", "언제야", "언제예요", "얼마야", "얼마예요", "몇 시야", "몇 시예요",
+    ];
+    let last = text.trim_end_matches('.');
+    let from = last.rfind(['.', '?', '!', '\n']).map_or(0, |at| at + 1);
+    let asks = is_question(&last[from..]) || ASKS.iter().any(|end| last.ends_with(end))
+        // 모델이 물음표를 붙였고 묻는 낱말이 있으면 묻는 말이다. "전등이 나갔는데 언제 와요"
+        || last[from..].split_whitespace().any(|word| WHICH.contains(&word));
+    if asks { format!("{last}?") } else { last.to_owned() }
 }
 
 /// 말한 사실이 그대로인 답. 대답이나 힘주어 한 말이 빠졌을 수 있다.
@@ -91,7 +130,7 @@ fn taken(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         return Err(Fault::Layout);
     }
     let first = match judge(&view(&old, &new)) {
-        Ok(()) if keeps_both(&old, &new) => return Err(Fault::Mind),
+        Ok(()) if keeps_both(&old, &new) || sighs(&old, &new) => return Err(Fault::Mind),
         Ok(()) => return settled(said, finish(answer, &old)),
         Err(fault) => fault,
     };
@@ -99,7 +138,7 @@ fn taken(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     if matches!(first, Fault::Meaning("이어진 일", ..)) {
         return Err(first);
     }
-    if loses_contrast(&old, &new) {
+    if loses_contrast(&old, &new) || sighs(&old, &new) {
         return Err(first);
     }
     let (asked, mut kept) = (asked_first(&old, &new), turns(&old));
@@ -116,6 +155,9 @@ fn taken(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
             return settled(said, finish(answer, &old));
         }
         views.push(view);
+    }
+    if spans::moves_late(said, answer) {
+        return Ok(answer.to_owned());
     }
     // 낱말을 빼기만 한 답은 까닭 없이 빠진 말만 되살린다.
     if let Some(text) = spans::revive(said, answer)
@@ -154,6 +196,15 @@ fn mended(said: &str, answer: String) -> Result<String, Fault> {
 fn narrates(old: &[Tok]) -> bool {
     let ends: Vec<&Tok> = old.iter().filter(|tok| tok.closes()).collect();
     !ends.is_empty() && ends.iter().all(|tok| tok.past()) || ends.iter().filter(|tok| tok.ends_in(&["자"])).count() > 1
+}
+
+/// 못마땅해하며 말을 돌린 "에이"만 빼고 앞뒤를 모두 남겼는지 여부. "큰 거로 하나, 에이, 작은 거로 세 개 가져와."에서 "에이"가 빠지면 둘 다 가져오라는
+/// 말이 된다.
+fn sighs(old: &[Tok], new: &[Tok]) -> bool {
+    let sigh = |tok: &Tok| tok.is(&["에이", "에잇"]);
+    // "무거우니까 에이 그냥 휴지로 하자"의 "에이"는 까닭 뒤에서 한 말이다.
+    let inner = old.windows(3).any(|near| sigh(&near[1]) && !near[0].is_verb() && !near[0].is_surely_verb());
+    inner && !new.iter().any(sigh)
 }
 
 /// "오늘 말고 내일 가도 되나요?"처럼 묻는 말에서 견준 말이 빠졌는지 여부. 빠지면 무엇 대신인지 묻는 뜻이 사라진다.
