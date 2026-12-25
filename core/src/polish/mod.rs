@@ -11,6 +11,7 @@ mod cue;
 mod facts;
 mod marks;
 pub(crate) mod mend;
+mod notation;
 mod parts;
 mod prompt;
 mod scope;
@@ -28,6 +29,7 @@ use crate::{
 pub use facts::{Unsure, accept, unsure};
 pub(crate) use facts::{brings_back, relink, same_letters};
 pub use mend::mend;
+pub use notation::respell;
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};
 use spare::Spare;

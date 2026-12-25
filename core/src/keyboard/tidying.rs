@@ -89,7 +89,9 @@ impl Answer {
     }
 
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
-        match answer.trim() {
+        // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
+        let answer = polish::respell(asked, answer.trim());
+        match answer.as_str() {
             answer if answer == asked => Self::Same,
             answer => {
                 let sure = polish::accept(asked, answer, lines).ok();
@@ -734,6 +736,24 @@ mod tests {
         desk.follow(ON, 2400);
         assert_eq!(desk.shown(), (TWICE, ""));
         assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn a_number_goes_in_as_it_was_said() {
+        for (said, answer, text) in [
+            ("그 두세 시간쯤 걸려요", "2~3시간쯤 걸려요.", "두세 시간쯤 걸려요."),
+            ("화요일에 2~3시간 비어 있어요", "화요일에 두세 시간 비어 있어요.", "화요일에 2~3시간 비어 있어요."),
+            ("표 3장 예매해 줘", "표 세 장 예매해 줘.", "표 3장 예매해 줘."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(text.to_owned()));
+        }
+        assert_eq!(Answer::check("표 3장 예매해 줘", "표 네 장 예매해 줘.", true, true), Answer::Refused);
+        // 알림에는 말한 그대로 적는다.
+        let said = "회의는 3시~5시로 잡아 줘 아 그때 손님 오시네 4시~6시로 잡아 줘";
+        let Answer::Unsure(told) = Answer::check(said, "회의는 4시~6시로 잡아 줘.", true, true) else {
+            panic!("{said}")
+        };
+        assert_eq!(told.dropped, "3시~5시로 잡아 줘 아 그때 손님 오시네");
     }
 
     #[test]
