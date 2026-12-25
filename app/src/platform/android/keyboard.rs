@@ -2353,11 +2353,13 @@ impl Keyboard {
                 true => typing.reopen(self.field, reading, next),
                 false => typing.rejoin(self.field, reading, after.as_deref(), next)?,
             };
-            if let Some(before) = read.as_deref().filter(|_| untouched && !told && self.stale)
-                && !typing.speaks()
-            {
+            if let Some(before) = read.as_deref().filter(|_| untouched && !told) {
                 // 앱이 화면을 다시 만들면 이 글로 같은 칸인지 알아본다.
-                typing.follow(before);
+                if self.stale && !typing.speaks() {
+                    typing.follow(before);
+                } else {
+                    typing.recall(before);
+                }
             }
             // 커서 뒤는 읽지 않았으므로 다음에 말한 글을 새 자리에 넣을 때 앞뒤를 다시 읽는다.
             self.stale |= typing.typed().is_empty() && typing.composed().is_empty();

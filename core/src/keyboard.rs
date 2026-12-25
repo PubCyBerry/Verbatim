@@ -1160,6 +1160,18 @@ impl Typing {
         }
     }
 
+    /// 화면을 돌리기 전에 같은 입력란에서 읽은 커서 앞의 글 `before`로, 일부만 아는 앞의 글을 채운다.
+    ///
+    /// 말한 글에 글자를 이어 치면 말해서 넣은 글이 남지 않아 앞의 글로 같은 칸인지 본다. 일부만 알면 다른 칸으로 보고 듣기를 멈춘다. 앞의
+    /// 글자 하나만 알면 우연히 같을 수 있어 채우지 않는다.
+    pub fn recall(&mut self, before: &str) {
+        let known = &self.around.before;
+        let alone = self.typed.is_empty() && self.composed.is_empty();
+        if alone && self.around.unread && known.chars().nth(1).is_some() && ending(before, known).is_some() {
+            self.around.learn(before.to_owned());
+        }
+    }
+
     /// 짐작한 대로 둔다.
     pub fn guess(&mut self) {
         self.around.settled = true;
