@@ -926,6 +926,8 @@ impl Keyboard {
         }
         if hand != Hand::Finish {
             self.touch();
+            // 앱의 `act`와 같다.
+            self.release();
             done(self.pen.catch_up(&mut self.input, true));
         }
         self.grip();
@@ -2421,6 +2423,19 @@ fn a_called_text_that_does_not_fit_leaves_what_was_said() {
         calls.end();
         assert_eq!(calls.text(), format!("앞말. {NAME}"), "{app:?}");
     }
+    // 앱이 글의 일부만 알려 주어 넣은 글의 처음이 보이지 않아도 같다. 줄바꿈을 더 세는 편집기에서는 글자 수를 제한하는 일이 없다.
+    for app in [App::Plain, App::Restless] {
+        for (limit, window) in (30..45).flat_map(|limit| [12, 20, 24].map(|window| (limit, window))) {
+            let mut calls = Calls::new(app, FIELD, true, ("앞말.", ""), ADDRESS);
+            (calls.keyboard.input.limit, calls.keyboard.input.window) = (limit, window);
+            calls.say(0, NAME);
+            calls.end();
+            let text = calls.text();
+            let whole = format!("앞말. {ADDRESS}");
+            let wanted = if whole.chars().count() > limit { format!("앞말. {NAME}") } else { whole };
+            assert_eq!(text.trim_end_matches('.'), wanted.trim_end_matches('.'), "{app:?} {limit} {window}");
+        }
+    }
     // 줄바꿈을 받지 않는 칸에는 한 줄로 넣는다.
     let line = "서울시 가나구 다라로 1. - 101동  202호 문 앞에 두세요.";
     for (lines, rejects) in [(false, false), (true, true)] {
@@ -2581,3 +2596,20 @@ fn numbers_in_a_called_text_are_not_a_list_put_by_the_app() {
 
 #[path = "review_tests.rs"]
 mod review;
+
+/// "지우기"를 누른다. 앱의 `take_back`과 같다.
+fn take_back(keyboard: &mut Keyboard) {
+    keyboard.grip();
+    let mut typing = std::mem::take(&mut keyboard.typing);
+    let edits = std::mem::take(&mut typing).retract();
+    done(keyboard.pen.write(&mut keyboard.input, &mut typing, edits));
+    // 앱은 다음에 말할 때 받아쓰기를 새로 만든다.
+    let around = keyboard.input.around(&keyboard.listing);
+    let tidies = keyboard.tidies && keyboard.input.app != App::Blind;
+    keyboard.typing = Typing::new(around, keyboard.field, 0).tidy(tidies);
+    keyboard.stale = false;
+    keyboard.wait(300);
+}
+
+#[path = "review_calls_tests.rs"]
+mod calls_review;

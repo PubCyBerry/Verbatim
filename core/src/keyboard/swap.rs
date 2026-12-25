@@ -83,6 +83,20 @@ impl Seen {
         self.text.len() > at || self.selected.end >= at
     }
 
+    /// 앞에 `head`가 있던 자리의 `from`을 `to`로 바꾼 뒤, 새 글의 처음이 보이지 않아도 커서 앞뒤에 보이는 글로 찾은 새 글의 끝.
+    ///
+    /// 커서는 그 끝이나 조금 앞에 있다. 줄바꿈을 더 세는 편집기는 넣은 글의 길이만큼만 커서를 옮기고, 끝의 글자가 같으면 그 앞까지만 바꾼다.
+    /// 보이는 글이 바꾸기 전의 글로도 읽히면 알 수 없다.
+    fn tail_of(&self, head: &[u16], [from, to]: [&str; 2], tail: &[u16]) -> Option<usize> {
+        let Range { start, end } = self.selected;
+        let [was, now] = [from, to].map(|text| [head, &text.encode_utf16().collect::<Vec<_>>()].concat());
+        let ends = |at: &usize| {
+            let (before, rest) = self.text.split_at(*at);
+            ends_alike(before, &now) && !ends_alike(before, &was) && goes_on(rest, tail)
+        };
+        (start == end).then(|| (end..=self.text.len().min(end + units(to))).find(ends)).flatten()
+    }
+
     /// 입력란에서의 자리.
     pub fn at(&self, at: usize) -> i32 {
         i32::try_from(self.offset + at).unwrap_or(i32::MAX)
@@ -172,7 +186,7 @@ impl Left {
     /// 글이 모두 바뀌었거나 그대로면 커서를 그 끝에 둔다. 여러 줄 가운데 일부만 바뀌었으면 나머지를 바꾸고, 새 글이 잘렸으면 처음의 글로
     /// 되돌린다. 바꾸던 자리에 커서가 없으면 그 사이에 사용자가 손을 댄 것이므로 아무것도 하지 않는다.
     pub fn settle<P: Paper>(mut self, paper: &mut P, seen: &Seen) -> Result<(bool, Option<Self>), P::Error> {
-        let Some((start, there)) = self.place(seen) else { return Ok((false, None)) };
+        let Some((start, there)) = self.place(seen) else { return self.settle_by_tail(paper, seen) };
         let swap = |from: &str, to: &str, end: Option<i32>| Swap {
             place: Place::Behind,
             from: from.to_owned(),
@@ -180,7 +194,9 @@ impl Left {
             end,
             before: None,
         };
-        let Some(found) = swap(&self.from, &self.to, None).found(there, &self.tail) else { return Ok((false, None)) };
+        let Some(found) = swap(&self.from, &self.to, None).found(there, &self.tail) else {
+            return self.settle_by_tail(paper, seen);
+        };
         let (length, to) = match found {
             // 이어서 하던 것이면 하나도 바뀌지 않은 글도 처음의 글이 아니다.
             There::Old(length) if self.tries > 0 => (length, Some(&self.to)),
@@ -205,6 +221,10 @@ impl Left {
                 let left = if again.cursor() == end { self.settle(paper, &again)?.1 } else { None };
                 return Ok((true, left));
             }
+            if !seen.selected.is_empty() && paper.seen()?.is_none() {
+                // 푸는 사이에 또 끊겼으면 골라진 채 남아 있을 수 있다.
+                return Ok((true, Some(self)));
+            }
         }
         let Some(to) = to.filter(|_| self.tries < MOST_TRIES) else { return Ok((true, None)) };
         let now = String::from_utf16_lossy(&there[..length]);
@@ -224,7 +244,78 @@ impl Left {
         };
         Ok((true, left))
     }
+
+    /// 앱이 글의 일부만 알려 주어 바꾸던 자리가 보이지 않으면, 커서 가까이에 보이는 새 글의 끝에 커서를 둔다.
+    fn settle_by_tail<P: Paper>(mut self, paper: &mut P, seen: &Seen) -> Result<(bool, Option<Self>), P::Error> {
+        let ours = self.spots.iter().any(|spot| seen.selects(spot.map(|at| usize::try_from(at).unwrap_or_default())));
+        if ours && !seen.selected.is_empty() {
+            // 바꾸려고 고른 채 끊겼다. 그대로 두면 다음에 넣는 글이 그것을 덮는다. 푼 뒤에 다시 읽어 정한다.
+            paper.select([seen.cursor(); 2])?;
+            self.tries += 1;
+            let left = match paper.seen()? {
+                Some(again) if again.selected.is_empty() => self.settle_by_tail(paper, &again)?.1,
+                None if self.tries < MOST_TRIES => Some(self),
+                _ => None,
+            };
+            return Ok((true, left));
+        }
+        // 되풀이되는 글이 잘리면 잘린 끝도 새 글의 끝과 같다.
+        let ends =
+            |at: &usize| ours && usize::try_from(seen.at(*at) - self.start).is_ok_and(|at| at >= units(&self.to));
+        if let Some(at) = seen.tail_of(&self.head, [&self.from, &self.to], &self.tail).filter(ends) {
+            if seen.selected.end != at {
+                paper.select([seen.at(at); 2])?;
+            }
+            return Ok((true, None));
+        }
+        Ok(match self.take_out_cut(paper, seen)? {
+            Some(done) => (done, None),
+            None if self.tries < MOST_TRIES => (true, Some(Self { tries: self.tries + 1, ..self })),
+            None => (true, None),
+        })
+    }
+
+    /// 바꾸던 자리가 보이지 않아도 커서 앞의 글이 잘린 새 글이면, 그것을 골라 읽어 보고 처음의 글로 되돌린다. 되돌렸는지를 돌려준다.
+    ///
+    /// 앱이 답하지 않으면 `None`이다. 고른 채 남아 있을 수 있으므로 [`Self::settle`]로 마무리해야 한다.
+    fn take_out_cut<P: Paper>(&mut self, paper: &mut P, seen: &Seen) -> Result<Option<bool>, P::Error> {
+        let to: Vec<u16> = self.to.encode_utf16().collect();
+        let before = &seen.text[..seen.selected.end];
+        let cut = |size: usize| ends_alike(before, &[&self.head, &to[..size]].concat());
+        if !seen.selected.is_empty() || !(ALIKE..to.len()).any(cut) {
+            return Ok(Some(false));
+        }
+        // 고른 글이 새 글의 앞부분이고 바로 뒤에 원래 있던 글이 이어질 때만 되돌린다. 사용자가 새 글의 가운데로 커서를 옮겼을 수 있다.
+        let chosen = [self.start, seen.cursor()];
+        self.spots.extend([chosen, [chosen[1]; 2]]);
+        paper.select(chosen)?;
+        let Some(now) = paper.seen()? else { return Ok(None) };
+        // 되풀이되는 글은 여러 곳에서 잘린 것처럼 보이므로, 길이는 고른 글을 보고 안다.
+        let chosen_text = &now.text[now.selected.clone()];
+        let part = |size| match_lines(&to[..size], chosen_text).is_some_and(|places| places[size] == chosen_text.len());
+        let whole = now.at(now.selected.start) == chosen[0]
+            && now.cursor() == chosen[1]
+            && goes_on(&now.text[now.selected.end..], &self.tail)
+            && (ALIKE..to.len()).any(part);
+        if !whole {
+            paper.select([chosen[1]; 2])?;
+            return Ok(Some(false));
+        }
+        paper.commit(&self.was)?;
+        if paper.seen()?.is_none() {
+            // 넣기 직전에 끊겼으면 잘린 글이 골라진 채 남아 있다. 이제부터 할 일은 잘린 글을 처음의 글로 바꾸는 것이다.
+            self.from = String::from_utf16_lossy(&now.text[now.selected]);
+            self.to = self.was.clone();
+            self.spots.push([self.start + i32::try_from(units(&self.was)).unwrap_or_default(); 2]);
+            self.tries += 1;
+            return Ok(None);
+        }
+        Ok(Some(true))
+    }
 }
+
+/// [`ends_alike`]가 같은 글로 보는 데 필요한, 줄바꿈이 아닌 글의 길이(UTF-16).
+const ALIKE: usize = 8;
 
 /// 바꾸던 자리에 지금 있는 글. 길이는 읽은 글에서 센 것이다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,6 +512,27 @@ impl Swap {
             (landed, after) = (self.landed(start, &before, &again, all), again);
             returned = !left_alone && after.cursor() == at;
         }
+        if !stopped
+            && matches!(landed, Landed::Unknown | Landed::Short(_))
+            && let Some(at) = after.tail_of(&left.head, [&self.from, &self.to], &left.tail)
+            // 되풀이되는 글이 잘리면 잘린 끝도 새 글의 끝과 같다.
+            && after.at(at) >= end(&self.to)
+        {
+            let actual = after.at(at);
+            if returned {
+                paper.select(back)?;
+            } else if after.cursor() != actual {
+                paper.select([actual; 2])?;
+            }
+            return Ok(Put::Whole(actual, self.to.clone()));
+        }
+        if !stopped && !returned && matches!(landed, Landed::Unknown | Landed::Short(_)) {
+            match left.take_out_cut(paper, &after)? {
+                Some(true) => return Ok(Put::Cut),
+                Some(false) => {}
+                None => return Ok(Put::Unsure(end(&self.to), Box::new(left))),
+            }
+        }
         returned &= matches!(landed, Landed::Whole(_) | Landed::Unknown | Landed::Short(_));
         if returned {
             // 사용자가 옮긴 커서는 그대로 둔다.
@@ -530,12 +642,8 @@ impl Swap {
 
     /// 바꾸던 자리에서 시작하는 글 `there`가 어디까지 바뀐 것인지 찾는다. `tail`은 바꿀 글의 뒤에 있던 글이다.
     fn found(&self, there: &[u16], tail: &[u16]) -> Option<There> {
-        // 뒤에는 있던 글이 이어져야 한다. 앱이 글의 일부만 알려 주면 어느 쪽이든 먼저 끝날 수 있고, 끝에 줄바꿈이 더 읽히는 앱도 있다.
-        let goes_on = |rest: &[u16]| match rest.strip_prefix(tail) {
-            Some(more) => !tail.is_empty() || more.iter().all(|unit| *unit == BREAK),
-            None => !rest.is_empty() && tail.starts_with(rest),
-        };
-        let places = |text: &[u16]| match_lines(text, there).filter(|places| goes_on(&there[places[text.len()]..]));
+        let places =
+            |text: &[u16]| match_lines(text, there).filter(|places| goes_on(&there[places[text.len()]..], tail));
         let length = |text: &[u16]| places(text).map(|places| places[text.len()]);
         let utf16 = |text: &str| text.encode_utf16().collect::<Vec<_>>();
         if let Some(length) = length(&utf16(&self.to)) {
@@ -591,6 +699,15 @@ impl Swap {
 
 const BREAK: u16 = b'\n' as u16;
 
+/// 바꾼 글의 뒤에서 읽은 `rest`가 바꾸기 전에 뒤에 있던 글 `tail`인지 여부. 앱이 글의 일부만 알려 주면 어느 쪽이든 먼저 끝날 수 있고, 끝에
+/// 줄바꿈이 더 읽히는 앱도 있다.
+fn goes_on(rest: &[u16], tail: &[u16]) -> bool {
+    match rest.strip_prefix(tail) {
+        Some(more) => !tail.is_empty() || more.iter().all(|unit| *unit == BREAK),
+        None => !rest.is_empty() && tail.starts_with(rest),
+    }
+}
+
 /// `seen`이 `text`로 시작하면, `text`의 자리마다 `seen`에서 맞는 자리. 마지막은 `text`가 끝나는 자리다.
 ///
 /// 웹의 편집기는 줄을 문단으로 나누므로 줄바꿈 하나가 여럿으로 읽히거나 여럿이 하나로 읽힌다. 이어진 줄바꿈은 몇 개든 같다고 본다.
@@ -617,6 +734,26 @@ fn match_lines(text: &[u16], seen: &[u16]) -> Option<Vec<usize>> {
     }
     places.push(at);
     Some(places)
+}
+
+/// `seen`과 `text`를 끝에서부터 견줘, 어느 한쪽이 끝날 때까지 같은지 여부. 이어진 줄바꿈은 몇 개든 같다고 본다. `text`의 처음까지 보이지
+/// 않으면 [`ALIKE`]보다 짧은 글은 믿지 않는다.
+fn ends_alike(seen: &[u16], text: &[u16]) -> bool {
+    let breaks = |units: &[u16]| units.iter().rev().take_while(|unit| **unit == BREAK).count();
+    let (mut seen, mut text, mut same) = (seen, text, 0);
+    loop {
+        let (Some((a, before_a)), Some((b, before_b))) = (seen.split_last(), text.split_last()) else {
+            return text.is_empty() || same >= ALIKE;
+        };
+        if a != b {
+            return false;
+        }
+        if *a == BREAK {
+            (seen, text) = (&seen[..seen.len() - breaks(seen)], &text[..text.len() - breaks(text)]);
+        } else {
+            (seen, text, same) = (before_a, before_b, same + 1);
+        }
+    }
 }
 
 /// 커서 앞의 글 `head`가 `text`로 끝나면 그 부분. 줄바꿈의 수는 다를 수 있다.
