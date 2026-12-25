@@ -427,7 +427,12 @@ impl Controller {
         let opening = self.view.read(|s| matches!(s.engine, state::Engine::Loading { .. }) || s.benchmarking);
         if opening || self.busy() || !self.view.work().idle() {
             self.view.notice("하던 일이 끝난 뒤에 바꿀 수 있습니다");
-        } else if let Err(e) = platform::use_new_screen(on) {
+            return;
+        }
+        // 앱이 닫히기까지 시간이 걸리므로 스위치를 먼저 바꾼다.
+        self.view.update(|s| s.new_screen = on);
+        if let Err(e) = platform::use_new_screen(on) {
+            self.view.update(|s| s.new_screen = !on);
             self.cannot_save("설정", "공간을 비운 뒤 다시 바꿔 주세요", &e);
         }
     }
