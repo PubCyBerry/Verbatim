@@ -618,3 +618,52 @@ fn a_text_that_only_looks_cut_is_left_alone() {
         }
     }
 }
+
+/// 알려 주는 범위보다 긴 새 글.
+const LONG: &str = "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허";
+
+fn put_long(around: usize, tail: &str, to: &str, limit: usize, event: (Event, usize)) -> (Page, Put) {
+    let mut page = Page::new(App::Partial(around), &format!("음{tail}"), 1, event.0, event.1);
+    page.limit = units(tail).len() + limit;
+    let swap = Swap { place: Place::Behind, from: "음".to_owned(), to: to.to_owned(), end: None, before: None };
+    let done = run(&mut page, &swap);
+    (page, done)
+}
+
+#[test]
+fn a_repeated_text_that_is_cut_is_not_taken_for_whole() {
+    let twice = LONG.repeat(2);
+    for to in ["안녕하세요 여러분 안녕하세요 여러분 안녕하세요 여러분", &twice] {
+        for (around, tail) in [8, 12, 20].into_iter().flat_map(|around| ["", " 뒤", "\n뒤"].map(|tail| (around, tail)))
+        {
+            for limit in 1..units(to).len() {
+                let (page, done) = put_long(around, tail, to, limit, (Event::Nothing, usize::MAX));
+                assert!(!matches!(done, Put::Whole(..)), "{around} {tail:?} {limit}: {:?} {done:?}", page.text());
+            }
+        }
+    }
+}
+
+/// 잘린 글을 되돌리려고 골랐을 때 끊긴다. 골라진 채 남으면 다음에 넣는 글이 그것을 모두 덮는다.
+#[test]
+fn a_cut_text_does_not_stay_selected_when_the_connection_is_cut() {
+    for (around, tail) in [8, 12, 20].into_iter().flat_map(|around| ["", " 뒤에 있던 글"].map(|tail| (around, tail)))
+    {
+        for until in 0..40 {
+            let (page, done) = put_long(around, tail, LONG, 24, (Event::Reopen, until));
+            let Put::Unsure(_, left) = &done else { continue };
+            // 마무리하는 사이에 한 번 더 끊긴다.
+            for later in 0..20 {
+                let (mut page, left) = (page.clone(), left.clone());
+                (page.cut, page.event, page.until) = (false, Event::Nothing, usize::MAX);
+                let Some(seen) = page.read() else { continue };
+                (page.calls, page.until, page.event) = (0, later, Event::Reopen);
+                let Ok((_, next)) = left.settle(&mut page, &seen);
+                if let Some(next) = next {
+                    page.open_again(Put::Unsure(0, Box::new(next)));
+                }
+                assert!(page.selected.is_empty(), "{around} {tail:?} {until} {later}: {:?}", page.text());
+            }
+        }
+    }
+}

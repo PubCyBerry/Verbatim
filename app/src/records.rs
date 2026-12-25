@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
     dictionary::Entry,
-    phrases::Phrase,
+    phrases::{Phrase, without_edge_lines},
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
     speaker::Cast,
@@ -258,7 +258,8 @@ impl Records {
     }
 
     /// 자주 쓰는 글을 넣거나, 부르는 말이 원래 `call`이던 것을 고친다.
-    pub fn save_phrase(&mut self, call: Option<&str>, phrase: Phrase) -> io::Result<()> {
+    pub fn save_phrase(&mut self, call: Option<&str>, mut phrase: Phrase) -> io::Result<()> {
+        phrase.text = without_edge_lines(&phrase.text).to_owned();
         self.phrases.retain(|p| Some(p.call.as_str()) != call && p.call != phrase.call);
         self.phrases.insert(0, phrase);
         write(&self.dir.join(PHRASES), &self.phrases)
@@ -589,11 +590,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
         let phrase = |call: &str, text: &str| Phrase { call: call.to_owned(), text: text.to_owned() };
-        let lines = "가온로 1\n\n  2층\n";
+        let lines = "  가온로 1\n\n  2층";
         records.save_phrase(None, phrase("집 주소", "예전 주소")).unwrap();
         records.save_phrase(None, phrase("인사", "안녕하세요")).unwrap();
-        records.save_phrase(Some("집 주소"), phrase("우리 집", lines)).unwrap();
-        // 다시 열어도 줄바꿈과 공백까지 남는다.
+        records.save_phrase(Some("집 주소"), phrase("우리 집", &format!("\n{lines}\n\n"))).unwrap();
+        // 처음과 끝의 빈 줄은 뗀다. 다시 열어도 줄바꿈과 공백까지 남는다.
         let mut records = Records::open(dir.path());
         assert!(records.phrases == [phrase("우리 집", lines), phrase("인사", "안녕하세요")]);
         records.delete_phrase("우리 집").unwrap();

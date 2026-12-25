@@ -52,6 +52,19 @@ fn key(text: &str) -> String {
     end.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+/// 처음과 끝의 빈 줄을 뗀 글. 줄 앞의 공백은 그대로 둔다.
+///
+/// 빈 줄로 시작하거나 끝나는 글은 입력란마다 다르게 들어가, 뒤에 말한 글을 이어 넣거나 되돌리지 못하는 앱이 있다.
+pub fn without_edge_lines(text: &str) -> &str {
+    let written = text.trim_end_matches(['\n', '\r']);
+    let written = match written.rfind('\n') {
+        Some(at) if written[at..].trim().is_empty() => return without_edge_lines(&written[..at]),
+        _ => written,
+    };
+    let start = written.find(|c: char| !c.is_whitespace()).unwrap_or(written.len());
+    &written[written[..start].rfind('\n').map_or(0, |at| at + 1)..]
+}
+
 /// `said` 전체가 부르는 말인 것. `said`에는 구간 하나의 글을 넘긴다.
 pub fn find<'a>(phrases: &'a [Phrase], said: &str) -> Option<&'a Phrase> {
     let said = key(said);
@@ -71,6 +84,20 @@ pub fn check(phrases: &[Phrase], original: Option<&str>, call: &str) -> Option<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_lines_are_left_out_at_both_ends_only() {
+        for (text, wanted) in [
+            ("가\n나", "가\n나"),
+            ("\n \n  가\n\n  나 \n \r\n\n", "  가\n\n  나 "),
+            ("가\r\n나\r\n", "가\r\n나"),
+            ("  가  ", "  가  "),
+            ("\n \n", ""),
+            ("", ""),
+        ] {
+            assert_eq!(without_edge_lines(text), wanted, "{text:?}");
+        }
+    }
 
     fn phrases(calls: &[&str]) -> Vec<Phrase> {
         calls.iter().map(|call| Phrase { call: (*call).to_owned(), text: format!("{call}의 글") }).collect()

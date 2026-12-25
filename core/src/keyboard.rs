@@ -35,6 +35,7 @@ use self::{
 };
 use crate::state::{Engine, Segment, SegmentState, State};
 use crate::{
+    phrases::without_edge_lines,
     polish::{self, hangs},
     refine,
     rewrite::check::sentences,
@@ -868,6 +869,7 @@ impl Typing {
         }
         let lead = &self.typed[..Self::lead(&self.typed)];
         let trail = &self.typed[self.typed.trim_end().len()..];
+        let text = without_edge_lines(text);
         let flat = || text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
         let text = if breaks { text.replace("\r\n", "\n") } else { flat() };
         let to = format!("{lead}{text}{trail}");
