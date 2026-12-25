@@ -663,7 +663,8 @@ impl Keyboard {
         self.show_undo();
         let Some(connection) = connection else { return self.miss(env, &Miss::Moved) };
         self.put(env, &connection, "commitText", text)?;
-        self.view.announce(env, "되돌렸습니다")
+        self.view.announce("되돌렸습니다");
+        Ok(())
     }
 
     /// 커서의 앞뒤에 있는 글. 읽지 못하면 마지막으로 넣은 글자만 안다.
@@ -1136,7 +1137,7 @@ impl Keyboard {
     fn miss(&mut self, env: &mut JNIEnv, miss: &Miss) -> JniResult<()> {
         self.put_back(env)?;
         let text = miss.text();
-        self.view.announce(env, &text)?;
+        self.view.announce(&text);
         self.scene.notify(text, uptime());
         Ok(())
     }
@@ -1284,7 +1285,7 @@ impl Keyboard {
         let before = self.typing.as_ref().and_then(Typing::unsaid);
         self.rewrite(dictated, &text, held);
         self.selected = None;
-        self.view.announce(env, &done.summary)?;
+        self.view.announce(&done.summary);
         self.fixed.push(Reversible {
             turn: done.turn(),
             undo: done.undo.lands(text, end),
@@ -1347,7 +1348,7 @@ impl Keyboard {
             }
         }
         self.scene.set_arranging(self.tidying.arranges(), uptime());
-        self.tell_dropped(env)?;
+        self.tell_dropped()?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
     }
@@ -1391,7 +1392,8 @@ impl Keyboard {
                 self.scene.keys().rewritten(&swap.from, &text);
                 self.typing.iter_mut().for_each(|typing| typing.retell(&text, held));
                 self.show_undo();
-                self.view.announce(env, "정리했습니다")
+                self.view.announce("정리했습니다");
+                Ok(())
             }
             Ok(Swapped { text, .. }) => {
                 self.unsure = Some(Unsure { from: swap.from.clone(), to: text, held });
@@ -1494,7 +1496,12 @@ impl Keyboard {
                     typing.revert();
                 }
                 self.show_undo();
-                if sure { self.view.announce(env, "되돌렸습니다") } else { self.miss(env, &Miss::Unsure) }
+                if sure {
+                    self.view.announce("되돌렸습니다");
+                    Ok(())
+                } else {
+                    self.miss(env, &Miss::Unsure)
+                }
             }
             Err(miss) => {
                 self.show_undo();
@@ -1636,7 +1643,7 @@ impl Keyboard {
         if self.insert(env, proposal.fixed, held)? {
             self.scene.show_card(Some(card), uptime());
             if let Some(note) = &note {
-                self.view.announce(env, note)?;
+                self.view.announce(note);
             }
             self.buzz(env, Feel::Haptic(Haptic::Done))?;
         }
@@ -1702,7 +1709,8 @@ impl Keyboard {
         if !sure {
             return self.miss(env, &Miss::Unsure);
         }
-        self.view.announce(env, "되돌렸습니다")
+        self.view.announce("되돌렸습니다");
+        Ok(())
     }
 
     /// 입력란의 글을 `text`로 바꿨다. `dictated`면 이번에 받아쓴 글을 바꾼 것이다. `held`는 그 뒤에 넣지 않은 마침표다.
@@ -1718,7 +1726,7 @@ impl Keyboard {
     }
 
     /// 거둔 말인지 확신할 수 없는 채로 뺀 말을 카드로 알린다. 그 글이 입력란에 있고 되돌릴 수 있는 동안만 둔다.
-    fn tell_dropped(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+    fn tell_dropped(&mut self) -> JniResult<()> {
         self.show_undo();
         let (ready, voice) = (*self.scene.face() == Face::Ready, self.scene.choice());
         let pencil = self.fixing.is_some() || self.asking.is_some() || !self.fixed.is_empty();
@@ -1732,7 +1740,8 @@ impl Keyboard {
         if voice == Some(true) {
             self.scene.show_card(Some(card), uptime());
         }
-        self.view.announce(env, &note)
+        self.view.announce(&note);
+        Ok(())
     }
 
     /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
@@ -1896,7 +1905,7 @@ impl Keyboard {
                 }
                 self.scene.keys().rewritten(&swap.from, &text);
                 self.typing.iter_mut().for_each(|typing| typing.inserted(&text));
-                self.view.announce(env, "자주 쓰는 글을 넣었습니다")?;
+                self.view.announce("자주 쓰는 글을 넣었습니다");
             }
             Err(Miss::Unanswered) => {
                 self.calling = Some(calling);
@@ -2056,9 +2065,9 @@ impl Keyboard {
             Face::Ready if fixed => {}
             Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
                 self.show_undo();
-                self.view.announce(env, "받아쓰기를 마쳤습니다")?;
+                self.view.announce("받아쓰기를 마쳤습니다");
             }
-            Face::Blocked { reason, .. } => self.view.announce(env, reason)?,
+            Face::Blocked { reason, .. } => self.view.announce(reason),
             _ => {}
         }
         self.scene.set_face(face, uptime());
