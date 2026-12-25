@@ -702,6 +702,20 @@ mod tests {
         }
     }
 
+    /// 버린 "약을"을 되살리면 "할머니가 약을 병원에 가셨어."가 알림 없이 들어간다.
+    #[test]
+    fn a_dropped_object_is_told_and_not_put_back() {
+        for (said, answer, dropped) in [
+            ("할머니가 약을 할머니가 병원에 가셨어.", "할머니가 병원에 가셨어.", "할머니가 약을"),
+            ("고양이가 사료를 고양이가 다 엎었어.", "고양이가 다 엎었어.", "고양이가 사료를"),
+            ("동생이 숙제를 동생이 직접 했대.", "동생이 직접 했대.", "동생이 숙제를"),
+            ("민수가 문을 민수가 먼저 열었어.", "민수가 먼저 열었어.", "민수가 문을"),
+        ] {
+            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
+        }
+    }
+
     /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.
     #[test]
     fn a_time_taken_back_is_told() {

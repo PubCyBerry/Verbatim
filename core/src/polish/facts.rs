@@ -62,6 +62,9 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     if let Some(name) = joins_names(&read(said), &read(&text)) {
         return Err(Fault::Added(name));
     }
+    if spans::drops_owner(said, &text) {
+        return Err(Fault::Removed("앞의 말".to_owned()));
+    }
     if spans::drops_doer(said, &text) {
         return Err(Fault::Removed("제가".to_owned()));
     }
