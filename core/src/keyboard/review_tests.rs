@@ -799,3 +799,23 @@ fn long_numbers_go_on_in_paragraphs() {
         assert_eq!(keyboard.input.text(), app.shows(&format!("{list}\n3. 우유\n4. 달걀")), "{app:?}");
     }
 }
+
+/// 문단으로 나누는 편집기에서 읽은 글의 줄 수(빈 줄까지)가 새 글의 줄 수와 우연히 같아도, 줄 사이는 다른 줄과 같다.
+#[test]
+fn a_text_with_as_many_lines_as_what_is_read_keeps_its_breaks() {
+    let texts = ["가나 다라\n마바", "가나 다라\n마바\n사아", "가나\n마바"];
+    let news = ["하나", "하나\n둘", "하나\n둘\n셋", "하나\n둘\n셋\n넷", "하나\n둘\n셋\n넷\n다섯", "가나\n둘\n마바"];
+    for app in [App::Plain, App::Paragraphs] {
+        for before in ["", "앞말"] {
+            for (from, to) in texts.iter().flat_map(|from| news.map(|to| (from, to))) {
+                let lead = if before.is_empty() { "" } else { "\n" };
+                let mut input = Input::new(app, (&format!("{before}{lead}{from}"), "\n뒷말"));
+                let [from, to] = [from, to].map(|text| format!("{lead}{text}"));
+                let swap = Swap { place: Place::Behind, from, to, end: None, before: None };
+                let put = done(swap.put(&mut input));
+                assert!(matches!(put, Put::Whole(..)), "{app:?} {swap:?} {put:?}");
+                assert_eq!(input.text(), app.shows(&format!("{before}{}\n뒷말", swap.to)), "{app:?} {swap:?}");
+            }
+        }
+    }
+}
