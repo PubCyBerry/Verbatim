@@ -546,7 +546,7 @@ impl Keyboard {
         self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
-        (self.turn, self.missed, self.link) = (last.turn, last.missed, last.link);
+        (self.turn, self.missed, self.link, self.readable) = (last.turn, last.missed, last.link, last.readable);
         self.dropped = last.dropped;
         self.accepted = last.accepted;
         self.listing = last.listing;
@@ -1308,6 +1308,7 @@ impl Keyboard {
         }
         self.catch_up(env, false)?;
         self.insert_called(env)?;
+        self.undouble(env)?;
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         let partials = controller().view.settings().partials;
         let ear = Ear { listening, speaking: listening && !self.unheard.is_empty(), partials, end: self.room(env)? };
@@ -1360,7 +1361,9 @@ impl Keyboard {
         // 글자 판이 열려 있어도 정리한다. 손으로 고치기 시작하면 말한 글이 그대로가 아니므로 그만둔다.
         let ended = *self.scene.face() == Face::Ready && self.scene.choice().is_some();
         let spoke = self.typing.as_ref().is_some_and(|typing| typing.speaks() || !typing.typed().is_empty());
-        if !ended || !open || pencil || !spoke {
+        // 두 번 적힌 채로 정리하면 언어 모델이 같은 글을 두 번 받는다.
+        let doubled = self.typing.as_ref().is_some_and(Typing::is_doubled);
+        if !ended || !open || pencil || !spoke || doubled {
             return Ok(None);
         }
         if self.whole.is_none() {
@@ -1420,6 +1423,42 @@ impl Keyboard {
             }
             typing.retell(text, held);
         }
+    }
+
+    /// 앱이 답하지 않을 때 두 번 적힌 글에서 앞의 것을 지운다.
+    fn undouble(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let busy = self.stale || self.ours || self.selected.is_some() || self.unsure.is_some();
+        if busy || self.calling.is_some() || self.fixing.is_some() || self.asking.is_some() {
+            self.pen.stop_undoubling();
+            return Ok(());
+        }
+        let Some(mut typing) = self.typing.take_if(|typing| typing.is_doubled()) else {
+            self.pen.stop_undoubling();
+            return Ok(());
+        };
+        if !self.readable {
+            // 늘 읽을 수 없는 칸에서는 기다려도 확인하지 못한다.
+            typing.leave_doubled();
+        }
+        let swap = self.with_line(env, None, |pen, line| pen.undouble(line, &mut typing));
+        self.typing = Some(typing);
+        let Some(swap) = swap? else { return Ok(()) };
+        let done = self.swap(env, &swap)?;
+        info!("Verbatim", "keyboard: took out a text put twice: {:?}", done.as_ref().map(|done| done.sure).ok());
+        match done {
+            Ok(Swapped { text, sure: true, .. }) => {
+                self.scene.keys().rewritten(&swap.from, &text);
+                self.typing.iter_mut().for_each(Typing::undoubled);
+                self.show_undo();
+            }
+            // 지웠는지는 다시 읽어 안다.
+            Ok(_) | Err(Miss::Unanswered) => {}
+            Err(_) => self.typing.iter_mut().for_each(Typing::leave_doubled),
+        }
+        if self.unsure.is_some() || !self.typing.as_ref().is_some_and(Typing::is_doubled) {
+            self.pen.stop_undoubling();
+        }
+        Ok(())
     }
 
     /// 언어 모델에 `text`를 다듬게 한다. 맡지 않으면 `false`이고, 답하지 못한 것으로 적는다.
@@ -2223,6 +2262,8 @@ impl Keyboard {
         // 키보드의 화면만 새로 만들었다. 앱이 화면을 다시 만드는 중이라 입력란이 답하지 못할 수 있다.
         let untouched = renewed && same;
         self.link = link.map(|link| env.new_global_ref(link)).transpose()?;
+        // 화면을 돌린 뒤 새로 만든 칸을 다시 연 것으로 알리는 앱도 있다.
+        let restless = !untouched && !self.turn.is_first() && again;
         let (site, mut editor, ime_options) = read_site(env, info)?;
         let mut value = |name: &str| env.get_field(info, name, "I")?.i();
         let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
@@ -2266,6 +2307,7 @@ impl Keyboard {
         let read = self.text_before(env, BEFORE).unwrap_or_else(|e| skip(env, e));
         // 읽지 못했으면 앱이 입력란을 열면서 알려 준 글을 쓴다.
         let told = read.is_none();
+        self.readable |= !told;
         let read = match read {
             None => self.initial_text(env, info)?,
             read => read,
@@ -2288,6 +2330,9 @@ impl Keyboard {
                 None => Reading::Failed,
             };
             let next = controller().next_typed();
+            if restless {
+                typing.restless();
+            }
             let edits = match again && !parted || untouched {
                 true => typing.reopen(self.field, reading, next),
                 false => typing.rejoin(self.field, reading, after.as_deref(), next)?,

@@ -5,7 +5,7 @@
 
 use super::{
     BEFORE, Edit, Typing,
-    swap::ending,
+    swap::{Swap, ending},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::state::Segment;
@@ -113,6 +113,8 @@ pub struct Pen {
     answer: Option<(u64, Answer)>,
     /// 다듬은 글을 넣으려다 입력란을 읽지 못한 시각과, 다시 해 볼 시각.
     unread: Option<(u64, u64)>,
+    /// 두 번 적힌 글을 지우려고 입력란을 다시 읽어 볼 시각과, 그만둘 시각.
+    doubled: Option<(u64, u64)>,
 }
 
 fn units(text: &str) -> usize {
@@ -136,7 +138,7 @@ impl Pen {
         self.plain.clear();
         self.lined.clear();
         self.above.clear();
-        self.short = None;
+        (self.short, self.doubled) = (None, None);
     }
 
     /// 시스템이 커서를 알렸다. `composed`는 밑줄 친 글의 끝이고, 없으면 음수다.
@@ -199,6 +201,40 @@ impl Pen {
             self.short = Some((text, now + RETRY, until));
         }
         Ok(())
+    }
+
+    /// 앱이 답하지 않을 때 넣느라 두 번 적힌 글에서, 앞의 것을 지울 때가 되었으면 지우는 방법. 일을 하나 마칠 때마다 부른다.
+    ///
+    /// 적힌 글이 커서 앞에 정확히 그대로 있을 때만 지운다. 그사이에 고치거나 보냈거나 다른 글이 있으면 그대로 둔다.
+    pub fn undouble<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<Option<Swap>, L::Error> {
+        if !typing.is_doubled() {
+            self.doubled = None;
+            return Ok(None);
+        }
+        let now = line.now();
+        let (again, until) = *self.doubled.get_or_insert((now, now + LATEST));
+        if now < again.max(self.rests_until) {
+            return Ok(None);
+        }
+        let length = units(typing.typed()) + units(typing.composed());
+        let before = self.read(line, length * 2 + AROUND)?;
+        let now = line.now();
+        // 늦게 답하는 앱에서는 바꾸는 동안 키보드가 멈춘다. 쉬었다가 다시 한다.
+        let swap = before.filter(|_| !self.rests(now)).and_then(|before| typing.undoubling(&before));
+        if swap.is_some() {
+            line.finish()?;
+            typing.loosen();
+            (self.seen, self.held) = (None, None);
+        } else if now >= until {
+            typing.leave_doubled();
+        }
+        self.doubled = typing.is_doubled().then_some((now + RETRY, until));
+        Ok(swap)
+    }
+
+    /// 지금은 두 번 적힌 글을 지울 수 없다. 지울 수 있게 되면 [`Self::undouble`]이 시각을 다시 정한다.
+    pub fn stop_undoubling(&mut self) {
+        self.doubled = None;
     }
 
     /// 답이 늦은 앱이라 입력란을 읽지 않고 쉬는 중인지 여부.
@@ -560,7 +596,7 @@ impl Pen {
     pub fn next(&self, tidying: &Tidying) -> Option<u64> {
         let next = self.unread.map(|(_, again)| again).or_else(|| tidying.next());
         let short = self.short.as_ref().map(|(_, again, _)| (*again).max(self.rests_until));
-        next.into_iter().chain(short).min()
+        next.into_iter().chain(short).chain(self.doubled.map(|(again, _)| again.max(self.rests_until))).min()
     }
 }
 

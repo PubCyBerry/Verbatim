@@ -52,6 +52,13 @@ thread_local! {
 const PUT_LIST: &str = "할 일\n- 보고서\n- 장 보기";
 const PUT_NUMBERS: &str = "할 일\n1. 보고서\n2. 장 보기";
 
+thread_local! {
+    /// 앱이 답하지 않을 때, 입력란을 열면서 알려 준 글을 쓰는지 여부. 앱의 `initial_text`다.
+    static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 두 번 적힌 글을 지우는지 여부. 끈 때와 견주어 지우는 일이 다른 글을 잃게 하지 않는지 본다.
+    static MENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 struct Input {
     app: App,
     text: Vec<char>,
@@ -123,6 +130,12 @@ impl Input {
 
     fn near(&mut self) -> Option<String> {
         done(self.before(BEFORE))
+    }
+
+    /// 앱이 입력란을 열면서 알려 준 글. 앱이 답하지 않아도 안다.
+    fn told(&self) -> Option<String> {
+        let from = self.cursor.saturating_sub(BEFORE);
+        (TOLD.get() && self.app != App::Blind).then(|| self.text[from..self.cursor].iter().collect())
     }
 
     fn around(&mut self, listing: &Listing) -> Around {
@@ -389,6 +402,10 @@ struct Keyboard {
     before: Option<(String, Option<char>)>,
     /// 넣은 목록.
     listing: Listing,
+    /// 두 번 적힌 글을 그대로 두게 되었는지 여부. 지우기 전에 마이크를 다시 눌렀거나 앱이 같은 칸을 다시 열었다.
+    left_doubled: bool,
+    /// 화면을 돌린 뒤 새로 만든 칸을, 앱이 같은 칸을 다시 연 것으로 알리는지 여부.
+    restarts: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -435,6 +452,8 @@ impl Keyboard {
             arranged: 0,
             before: None,
             listing,
+            left_doubled: false,
+            restarts: false,
             broken: None,
         }
     }
@@ -448,8 +467,9 @@ impl Keyboard {
         }
         done(self.pen.catch_up(&mut self.input, false));
         self.insert_called();
+        self.undouble();
         let speaking = self.listening && !self.unheard.is_empty();
-        let ends = !self.listening && self.pending.is_empty();
+        let ends = !self.listening && self.pending.is_empty() && !self.typing.is_doubled();
         self.ended = self.ended.filter(|_| ends).or(ends.then_some(self.input.now));
         // 커서가 말한 글의 뒤에 없으면 정리하지 않는다.
         let end = (ends && !self.stale).then_some(Room { lines: self.field.breaks() && !self.refused });
@@ -472,6 +492,28 @@ impl Keyboard {
                 Step::Stop => self.question = None,
                 Step::Write { .. } => panic!("the pen writes"),
             }
+        }
+        self.settle_down();
+    }
+
+    /// 앱이 답하지 않을 때 두 번 적힌 글에서 앞의 것을 지운다.
+    fn undouble(&mut self) {
+        if self.stale || self.unsure.is_some() || self.calling.is_some() || self.input.chosen.is_some() {
+            return self.pen.stop_undoubling();
+        }
+        if self.input.app == App::Blind || !MENDS.get() {
+            self.typing.leave_doubled();
+        }
+        let Some(swap) = done(self.pen.undouble(&mut self.input, &mut self.typing)) else { return };
+        match self.swap(&swap) {
+            Ok((_, true)) => self.typing.undoubled(),
+            // 지웠는지는 다시 읽어 안다.
+            Ok((_, false)) => {}
+            Err(Put::Unanswered) => {}
+            Err(_) => self.typing.leave_doubled(),
+        }
+        if !self.typing.is_doubled() || self.unsure.is_some() {
+            self.pen.stop_undoubling();
         }
         self.settle_down();
     }
@@ -720,13 +762,15 @@ impl Keyboard {
 
     /// 앱이 같은 칸을 다시 열었다.
     fn reopen(&mut self) {
+        self.left_doubled = true;
         self.composing.clear();
         self.input.snapped = false;
         self.pen.open(Some(&mut self.typing));
         self.release();
         self.make_sure();
-        let before = self.input.near();
+        let before = self.input.near().or_else(|| self.input.told());
         let reading = before.as_deref().map_or(Reading::Failed, Reading::Text);
+        self.typing.restless();
         let edits = self.typing.reopen(self.field, reading, self.next);
         self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
         done(self.pen.write(&mut self.input, &mut self.typing, edits));
@@ -808,8 +852,12 @@ impl Keyboard {
         self.make_sure();
         let read = self.input.near();
         let after = read.is_some().then(|| self.input.after());
+        let read = read.or_else(|| self.input.told());
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);
-        let edits = self.typing.rejoin(self.field, reading, after.as_deref(), self.next);
+        let edits = match self.restarts {
+            true => Some(self.typing.reopen(self.field, reading, self.next)),
+            false => self.typing.rejoin(self.field, reading, after.as_deref(), self.next),
+        };
         let goes_on = edits.is_some();
         match edits {
             Some(edits) => {
@@ -835,6 +883,7 @@ impl Keyboard {
 
     /// 마이크를 누른다.
     fn start(&mut self) {
+        self.left_doubled |= self.typing.is_doubled();
         self.finish_hand();
         self.confirm();
         done(self.pen.catch_up(&mut self.input, true));
@@ -989,6 +1038,8 @@ enum Mix {
     End,
     /// 말하고 치는 동안 앱이 한동안 읽기에 답하지 않는다.
     Silent,
+    /// 답하지 않는 시간이 늘 짧고, 손으로 치지 않는다. 두 번 적힌 글이 끝까지 남으면 안 된다.
+    Brief,
     /// 거기에 더해, 앱이 입력란을 다시 여는 사이에 연결이 끊긴다.
     Cut,
 }
@@ -1007,7 +1058,7 @@ impl Mix {
             Self::Speech => &[&SPEECH],
             Self::User => &[&SPEECH, &USER],
             Self::App => &[&SPEECH, &USER, &[12, 13]],
-            Self::Silent => &[&SPEECH, &[22, 22]],
+            Self::Silent | Self::Brief => &[&SPEECH, &[22, 22]],
             Self::Cut => &[&SPEECH, &[22, 23, 23]],
         };
         let steps = more.concat();
@@ -1203,6 +1254,9 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 keyboard.start();
             }
             keyboard.tidy();
+        }
+        if mix == Mix::Brief && matches!(step, 7 | 8) {
+            continue;
         }
         match step {
             // 말한다. 앞의 구간은 닫혀 전사를 기다린다. 구간은 한 번에 하나만 듣고, 전사는 말한 순서대로 끝난다.
@@ -1462,8 +1516,9 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 call(&mut keyboard, Call::Finish);
                 keyboard.close(forgets);
             }
+            22 if mix == Mix::Brief && keyboard.input.now < keyboard.input.silent + 2000 => continue,
             22 => {
-                let time = [100, 400, 2000][dice.pick(3) as usize];
+                let time = [100, 400, if mix == Mix::Brief { 1200 } else { 2000 }][dice.pick(3) as usize];
                 log.push(format!("the app does not answer for {time} ms"));
                 keyboard.input.silent = keyboard.input.now + time;
                 unread = true;
@@ -1580,7 +1635,23 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             }
         }
     }
-    if matches!(mix, Mix::Speech | Mix::Silent) {
+    if mix == Mix::Brief && !stopped && (!keyboard.closed || keyboard.turn()) {
+        keyboard.tidy();
+        keyboard.wait(5000);
+        let text = keyboard.input.text();
+        for one in &said {
+            let count = text.matches(&one.partial()).count();
+            let lost = one.done && !one.disturbed && count == 0;
+            if count > 1 && !keyboard.left_doubled || lost {
+                let id = one.id;
+                return Err(format!(
+                    "segment {id} is there {count} times at the end\n{text:?}\nseed {seed} {app:?}\n{}",
+                    log.join("\n")
+                ));
+            }
+        }
+    }
+    if matches!(mix, Mix::Speech | Mix::Silent | Mix::Brief) {
         // 다시 여는 앱에서는 확정한 글의 뒤에 넣지 않은 마침표를 잊을 수 있다.
         let stops = |text: &str| match app {
             _ if unread || turned && !around.1.is_empty() => text.replace(['.', ' '], ""),
@@ -1658,7 +1729,7 @@ fn failures(rounds: u32, app: App, mix: Mix) -> Vec<String> {
 fn never_fails(mix: Mix) {
     // 글을 알려 주지 않는 앱이 칸을 비우면 알 길이 없다.
     let apps = [App::Plain, App::Restless, App::Blind, App::Paragraphs];
-    let blind = !matches!(mix, Mix::App | Mix::End | Mix::Silent | Mix::Cut);
+    let blind = !matches!(mix, Mix::App | Mix::End | Mix::Silent | Mix::Brief | Mix::Cut);
     for app in apps.into_iter().filter(|app| blind || *app != App::Blind) {
         let found = failures(400, app, mix);
         assert!(found.is_empty(), "{}", found.join("\n\n"));
@@ -1690,6 +1761,15 @@ fn an_untouched_text_is_arranged_once_after_the_end() {
 #[test]
 fn nothing_is_lost_while_the_app_does_not_answer() {
     never_fails(Mix::Silent);
+}
+
+#[test]
+fn nothing_stays_typed_twice_when_the_app_answers_again() {
+    // 앱이 같은 칸을 다시 열면 두 번 적힌 채로 둔다. 그런 순서는 가려내므로 거듭 다시 여는 앱에서는 볼 것이 없다.
+    for app in [App::Plain, App::Paragraphs] {
+        let found = failures(400, app, Mix::Brief);
+        assert!(found.is_empty(), "{}", found.join("\n\n"));
+    }
 }
 
 #[test]
@@ -2617,3 +2697,102 @@ fn take_back(keyboard: &mut Keyboard) {
 
 #[path = "review_calls_tests.rs"]
 mod calls_review;
+
+#[path = "doubled_tests.rs"]
+mod doubled;
+
+/// 밑줄이 풀린 뒤 앱이 답하지 않는 사이에 결과가 온다. `act`를 하고 앱이 다시 답한 뒤의 글과, 한 직후의 글이다.
+fn put_in_silence(app: App, turns: u32, [tidies, restarts]: [bool; 2], silence: u64, act: &str) -> [String; 2] {
+    let mut keyboard = Keyboard::new(app, FIELD, tidies, ("앞말\n", ""));
+    keyboard.restarts = restarts;
+    keyboard.next = 100;
+    let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+        let language = Some("ko".to_owned());
+        keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+        keyboard.tidy();
+    };
+    hear(&mut keyboard, 0, SegmentState::Queued, "첫째");
+    hear(&mut keyboard, 0, SegmentState::Done, "첫째 문장을 말했어요.");
+    hear(&mut keyboard, 1, SegmentState::Queued, "아직");
+    for _ in 0..turns {
+        keyboard.close(false);
+        assert!(keyboard.turn());
+        keyboard.tidy();
+    }
+    keyboard.input.silent = keyboard.input.now + silence;
+    hear(&mut keyboard, 1, SegmentState::Done, "둘째 문장을 말했어요.");
+    match act {
+        "type" => keyboard.hand("뷁", Hand::Commit),
+        "send" => drop(keyboard.input.clear()),
+        "move" => keyboard.input.touch(1),
+        "change" => {
+            // 앱이나 다른 키보드가 가운데를 고쳤다.
+            let at = keyboard.input.text().chars().position(|c| c == '아').expect("a partial is left");
+            keyboard.input.text[at] = '나';
+        }
+        "close" => keyboard.part(),
+        _ => {}
+    }
+    let then = keyboard.input.text();
+    keyboard.wait(5000);
+    [then, keyboard.input.text()].map(|text| text.replace("\n\n", "\n"))
+}
+
+#[test]
+fn a_text_put_twice_is_taken_out_when_the_app_answers() {
+    const WHOLE: &str = "앞말\n첫째 문장을 말했어요. 둘째 문장을 말했어요";
+    for (app, turns) in [(App::Plain, 0), (App::Plain, 1), (App::Restless, 0), (App::Paragraphs, 1)] {
+        for ways in [[false, false], [true, false], [false, true], [true, true]] {
+            for silence in [350, 1000, 4000] {
+                let case = format!("{app:?} turns={turns} tidies,restarts={ways:?} silence={silence}");
+                // 답하지 않는 동안에도 말한 글은 입력란에 있다.
+                let [then, text] = put_in_silence(app, turns, ways, silence, "nothing");
+                assert!(then.contains("둘째 문장을 말했어"), "{case}: {then:?}");
+                if app == App::Restless {
+                    // 앞의 것을 지우면 또 다시 열려 뒤에 말한 글을 잃을 수 있다.
+                    assert_eq!(text, then, "{case}");
+                    continue;
+                }
+                assert_eq!(text, WHOLE, "{case}");
+                if (app, turns) == (App::Plain, 0) {
+                    continue;
+                }
+                for act in ["type", "send", "move", "change", "close"] {
+                    let [then, text] = put_in_silence(app, turns, ways, silence, act);
+                    assert_eq!(text, then, "{case} {act}: a touched text is changed");
+                }
+            }
+        }
+    }
+}
+
+/// 답하지 않는 동안 부르는 말이 오거나, 부르는 말을 넣은 뒤에 두 번 적힌다. 등록한 글은 그대로여야 한다.
+#[test]
+fn a_called_text_is_not_cut_when_a_text_put_twice_is_taken_out() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for silence in [350, 1000] {
+            for name_first in [false, true] {
+                let mut calls = Calls::new(app, FIELD, true, ("앞말\n", ""), ADDRESS);
+                let spoken = if name_first {
+                    [NAME, "내일 저녁에 만나요."]
+                } else {
+                    ["내일 저녁에 만나요.", NAME]
+                };
+                calls.hear(0, SegmentState::Queued, "아직");
+                calls.hear(1, SegmentState::Queued, "이제");
+                calls.keyboard.close(false);
+                assert!(calls.keyboard.turn());
+                calls.keyboard.tidy();
+                calls.keyboard.input.silent = calls.keyboard.input.now + silence;
+                calls.hear(0, SegmentState::Done, spoken[0]);
+                calls.hear(1, SegmentState::Done, spoken[1]);
+                calls.keyboard.wait(5000);
+                calls.end();
+                let text = calls.text();
+                let why = format!("{app:?} {silence} name_first={name_first}: {text:?}");
+                assert_eq!(text.matches(&app.shows(ADDRESS)).count() + text.matches(NAME).count(), 1, "{why}");
+                assert_eq!(text.matches("내일 저녁에 만").count(), 1, "{why}");
+            }
+        }
+    }
+}
