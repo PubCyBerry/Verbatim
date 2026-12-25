@@ -1521,6 +1521,19 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
+/// "우유 사 와. 우유 말고 두유도 사 와."에서 앞의 우유가 빠졌는지 여부. "말고"의 뒤에 "도"가 있으면 하나를 더하는 말이라 둘 다 필요하다.
+pub fn drops_other(said: &str, answer: &str) -> bool {
+    let (old, new) = (read(said), read(answer));
+    let same = |a: &Tok, b: &Tok| super::align::same(a, b) || !a.stem().is_empty() && a.stem() == b.stem();
+    (2..old.len()).filter(|&at| old[at].is(&["말고"])).any(|at| {
+        let name = &old[at - 1];
+        let more = old[at + 1..].iter().take(3).any(|tok| tok.josa() == "도" && !super::unsure::is_named_do(tok));
+        // "우유 말고 두유도 사 와."의 "우유"는 앞에서 말한 우유가 아니다.
+        let kept = |i: usize| same(&new[i], name) && !new.get(i + 1).is_some_and(|next| next.is(&["말고"]));
+        more && old[..at - 1].iter().any(|tok| same(tok, name)) && !(0..new.len()).any(kept)
+    })
+}
+
 /// "아니 그리고"에서 "그리고"만 빠지고 남은 "아니"를 뺀 글. 그대로 두면 "아니 식권도 2장 꼭 받자"가 되어 앞의 말을 물리는 것으로 읽힌다.
 ///
 /// 물음 뒤의 "아니"는 대답일 수 있어 두고, 둘 다 남았으면 말한 그대로다.
