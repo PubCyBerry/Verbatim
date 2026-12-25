@@ -152,7 +152,8 @@ fn turn(nav: Nav, main: &Element, leaving: Leaving) {
             }
         }
     }
-    animate(&page, "opacity", "0", "1", Motion::fade(FADE_IN).after(FADE_OUT / 2));
+    // 떠나는 화면과 함께 바뀌어야 그 사이에 바탕만 보이는 때가 없다.
+    animate(&page, "opacity", "0", "1", Motion::fade(FADE_IN));
     let fading = animate(old, "opacity", &leaving.opacity, "0", Motion::fade(FADE_OUT).held());
     when_done(fading.as_ref(), move || leaving.page.remove());
 }
