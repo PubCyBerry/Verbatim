@@ -139,7 +139,7 @@ pub fn is_sound(said: &str, old: &[Tok], told: &Unsure) -> bool {
     };
     !also
         && !joins(&told.text)
-        && spans::pauses(said, &told.text) != Some(true)
+        && spans::pauses(said, &told.text).is_none_or(|(_, both)| !both)
         && !spans::splices(said, &told.text)
         && settled(told)
         && !sighs(&told.dropped)

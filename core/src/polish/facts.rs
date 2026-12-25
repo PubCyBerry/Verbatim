@@ -43,6 +43,19 @@ pub use unsure::{Unsure, same_letters, unsure};
 ///
 /// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
 pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
+    let text = settle(said, answer, lines)?;
+    if spans::pauses(said, &text).is_some() { Err(Fault::Mind) } else { Ok(text) }
+}
+
+/// "잠깐" 앞에서 맺은 말이 빠진 것 말고는 조용히 넣어도 되는 답이면, 넣을 글과 뺀 말.
+pub fn paused(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
+    let text = settle(said, answer, lines).ok()?;
+    let (dropped, both) = spans::pauses(said, &text)?;
+    (!both).then_some(Unsure { text, dropped })
+}
+
+/// 말한 사실이 그대로인 답. "잠깐" 앞의 맺은 말은 빠졌을 수 있다.
+fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     // 규칙이 "어 어"를 모두 뺀 글
     if read(said).is_empty() {
         return Err(Fault::Empty);
@@ -60,9 +73,6 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     }
     if spans::splices(said, &text) {
         return Err(Fault::Removed("두 문장".to_owned()));
-    }
-    if spans::pauses(said, &text).is_some() {
-        return Err(Fault::Mind);
     }
     if let Some(name) = joins_names(&read(said), &read(&text)) {
         return Err(Fault::Added(name));

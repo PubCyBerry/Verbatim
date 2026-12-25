@@ -105,7 +105,10 @@ impl Answer {
         match answer {
             answer if answer == asked => Self::Same,
             answer => {
-                let sure = polish::accept(asked, answer, lines).ok();
+                let found = polish::accept(asked, answer, lines);
+                // "잠깐" 앞의 말이 빠진 것뿐인지는 그 까닭으로 막혔을 때만 다시 본다. 긴 글은 확인에 시간이 걸린다.
+                let minded = found == Err(polish::Fault::Mind);
+                let sure = found.ok();
                 // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
                 if doubtful
                     && sure
@@ -118,7 +121,10 @@ impl Answer {
                 // 모델의 답과 다른 글을 넣으려 하면, 두 번 말한 것 가운데 뒤의 것을 남긴 답인지 본다.
                 if doubtful
                     && sure.as_deref().is_none_or(|text| !polish::same_letters(text, answer))
-                    && let Some(unsure) = polish::later(asked, answer, lines)
+                    && let Some(unsure) = minded
+                        .then(|| polish::paused(asked, answer, lines))
+                        .flatten()
+                        .or_else(|| polish::later(asked, answer, lines))
                 {
                     return Self::Unsure(unsure);
                 }
@@ -722,13 +728,46 @@ mod tests {
             let both = said.replace("잠깐만", "잠깐만 그리고").replace("잠깐 ", "잠깐 그리고 ");
             assert_eq!(Answer::check(&both, answer, true, true), Answer::Refused, "{both}");
         }
-        // 거둔다고 했거나 때와 개수만 다시 말했다.
+        // 때와 개수만 다시 말했어도, 부호가 없어도 알린다.
+        for (said, answer, dropped) in [
+            ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘.", "5시에 와 줘"),
+            ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘.", "두 번 줘"),
+            ("7시에 깨워 줘 잠깐 7시 30분에 깨워 줘", "7시 30분에 깨워 줘.", "7시에 깨워 줘"),
+            ("케이크는 딸기로 하고 잠깐만 초코로 해 줘.", "케이크는 초코로 해 줘.", "딸기로 하고"),
+            (
+                "회의는 수요일 2시에 하시죠 아 잠깐만요 수요일은 제가 외근이라 목요일 2시로 할게요",
+                "회의는 목요일 2시에 하시죠.",
+                "수요일 2시에 하시죠",
+            ),
+            ("소품으로 우산 사 줘 아니 근데 소품으로 모자 사 줘", "소품으로 모자 사 줘.", "소품으로 우산 사 줘"),
+        ] {
+            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told), "{said}");
+        }
+        // 둘 다 하라는 말이 뒤에 있다. 첫째와 둘째는 실제 모델의 답이다.
+        for (said, answer) in [
+            (
+                "1조 발표 영상 찍어 줘 잠깐만 3조 발표 영상 찍어 줘야겠다 둘 다 피드백 준대.",
+                "3조 발표 영상 찍어 줘야겠다. 둘 다 피드백 준대.",
+            ),
+            (
+                "소품으로 우산 사 줘 아니 근데 소품으로 모자 사야 되잖아 그것까지 부탁할게",
+                "소품으로 모자 사야 되잖아. 그것까지 부탁할게.",
+            ),
+            ("엄마한테 꽃 보내 줘. 아니다 그리고 아빠한테 꽃 보내 줘.", "아빠한테 꽃 보내 줘."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+        }
+        // 뒤의 것을 버린 답이다. 빠진 말이 신호의 뒤에만 있다.
+        let said = "케이크는 딸기로 하고 잠깐만 초코로 해 줘";
+        assert_eq!(Answer::check(said, "케이크는 딸기로 해 줘.", true, true), Answer::Refused);
+        // 분명히 거두었거나, 이름만 바꾸었거나, "잠깐"이 신호가 아니다.
         for (said, answer) in [
             ("우유 사 와. 아니 두유 사 와.", "두유 사 와."),
-            ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘."),
-            ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘."),
+            ("2번 출구 잠깐 4번 출구로 나와", "4번 출구로 나와."),
+            ("혹시 시간 되 시간 괜찮으시면 잠깐 통화할 수 있을까요", "혹시 시간 괜찮으시면 잠깐 통화할 수 있을까요?"),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()));
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
