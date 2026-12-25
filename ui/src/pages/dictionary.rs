@@ -140,6 +140,7 @@ fn PhraseSheet(editing: RwSignal<Option<Phrase>>) -> impl IntoView {
                             type="text"
                             autofocus=is_new
                             placeholder="예: 집 주소"
+                            autocomplete="off"
                             prop:value=call
                             on:input=move |event| call.set(event_target_value(&event))
                         />
@@ -151,6 +152,7 @@ fn PhraseSheet(editing: RwSignal<Option<Phrase>>) -> impl IntoView {
                     <span class="field lines">
                         <textarea
                             rows="4"
+                            autocomplete="off"
                             prop:value=text
                             on:input=move |event| text.set(event_target_value(&event))
                         />

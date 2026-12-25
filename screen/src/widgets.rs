@@ -272,6 +272,8 @@ pub struct Input<'a> {
     pub keys: Keys,
     /// 나타날 때 바로 키보드를 열지 여부.
     pub opens: bool,
+    /// [`Field::private`]와 같다.
+    pub private: bool,
 }
 
 impl Input<'_> {
@@ -323,7 +325,16 @@ impl Input<'_> {
         let mut item = Item::new(id, rect, look).node(Role::Field, self.name);
         item.enter = Enter::None;
         let (text, name) = (self.value.to_owned(), self.name.to_owned());
-        item.field = Some(Field { rect, text, name, face: BODY, keys: self.keys, above, opens: self.opens });
+        item.field = Some(Field {
+            rect,
+            text,
+            name,
+            face: BODY,
+            keys: self.keys,
+            private: self.private,
+            above,
+            opens: self.opens,
+        });
         [back, item]
     }
 }

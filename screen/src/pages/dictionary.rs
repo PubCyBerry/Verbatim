@@ -125,10 +125,10 @@ impl WordForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
-        input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new), &mut stack, room);
+        input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new, false), &mut stack, room);
         stack.space(16.0, room);
         let hint = ("다르게 적히는 말", "예: 헥사곤, 핵사곤");
-        input(HEARD, hint, &self.heard, (Keys::Done, false), &mut stack, room);
+        input(HEARD, hint, &self.heard, (Keys::Done, false, false), &mut stack, room);
         stack.space(16.0, room);
 
         saves(!new, self.entry().is_some(), &mut stack, room);
@@ -169,12 +169,12 @@ pub fn saves(old: bool, ready: bool, stack: &mut Stack, room: &mut Room) {
     stack.y += height;
 }
 
-/// 이름이 위에 있는 칸.
+/// 이름이 위에 있는 칸. 셋은 완료 버튼, 바로 열지 여부, [`Input::private`]다.
 pub fn input(
     id: Id,
     (name, hint): (&str, &str),
     value: &str,
-    (keys, opens): (Keys, bool),
+    (keys, opens, private): (Keys, bool, bool),
     stack: &mut Stack,
     room: &mut Room,
 ) {
@@ -182,7 +182,7 @@ pub fn input(
     let label = text(Id("label", number), name, (room.dp(4.0), stack.y), CAPTION, color, room);
     stack.y += label.rect.h + room.dp(8.0);
     stack.items.push(label);
-    let input = Input { name, hint, value, keys, opens }.place(id, number, (0.0, stack.y, stack.width), room);
+    let input = Input { name, hint, value, keys, opens, private }.place(id, number, (0.0, stack.y, stack.width), room);
     stack.y += input[0].rect.h;
     stack.items.extend(input);
 }

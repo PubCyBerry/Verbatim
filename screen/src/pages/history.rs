@@ -207,6 +207,7 @@ impl History {
                 name: "기록 찾기".to_owned(),
                 face: BODY,
                 keys: Keys::Search,
+                private: false,
                 above: 0.0,
                 opens: true,
             });

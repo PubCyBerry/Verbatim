@@ -40,7 +40,8 @@ impl Body for Naming {
         let mut stack = Stack::within(width);
         stack.space(16.0, room);
         let hint = speaker_name(&[], self.speaker);
-        let input = Input { name: TITLE, hint: &hint, value: &self.draft, keys: Keys::Done, opens: true };
+        let input =
+            Input { name: TITLE, hint: &hint, value: &self.draft, keys: Keys::Done, opens: true, private: false };
         let input = input.place(Id::one("name"), 0, (0.0, stack.y, width), room);
         stack.y += input[0].rect.h;
         stack.items.extend(input);

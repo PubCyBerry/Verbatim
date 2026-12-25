@@ -45,6 +45,10 @@ pub fn open(env: &mut JNIEnv, activity: &JObject, frame: &JObject) -> JniResult<
     call(env, &view, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[(&nothing).into()])?;
     let form = "(Landroid/widget/TextView$OnEditorActionListener;)V";
     call(env, &view, "setOnEditorActionListener", form, &[(&view).into()])?;
+    // View.IMPORTANT_FOR_AUTOFILL_NO, IMPORTANT_FOR_CONTENT_CAPTURE_NO. 이 앱에는 자동 완성 서비스가 채울 칸이 없다.
+    for method in ["setImportantForAutofill", "setImportantForContentCapture"] {
+        call(env, &view, method, "(I)V", &[JValue::Int(2)])?;
+    }
     set_shown(env, &view, false)?;
     put_in(env, frame, &view, -1)?;
     let view = env.new_global_ref(view)?;
@@ -123,6 +127,8 @@ fn write(env: &mut JNIEnv, view: &JObject, text: &str) -> JniResult<()> {
 fn dress(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<()> {
     // EditorInfo.IME_FLAG_NO_FULLSCREEN. 가로 화면에서 키보드가 화면 전체를 덮지 않게 한다.
     const NO_FULLSCREEN: i32 = 0x200_0000;
+    // EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING. 키보드가 적은 글을 배우거나 기록하지 않게 한다.
+    const PRIVATE: i32 = 0x100_0000;
     // InputType.TYPE_CLASS_TEXT, TYPE_TEXT_FLAG_MULTI_LINE
     const TEXT: i32 = 1;
     const LINES: i32 = 0x2_0000;
@@ -139,7 +145,8 @@ fn dress(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<()> {
         // IME_ACTION_NONE | IME_FLAG_NO_ENTER_ACTION
         Keys::Enter => 1 | 0x4000_0000,
     };
-    call(env, view, "setImeOptions", "(I)V", &[JValue::Int(action | NO_FULLSCREEN)])?;
+    let private = if field.private { PRIVATE } else { 0 };
+    call(env, view, "setImeOptions", "(I)V", &[JValue::Int(action | NO_FULLSCREEN | private)])?;
     let kind = if lines { TEXT | LINES } else { TEXT };
     quietly(|| {
         call(env, view, "setInputType", "(I)V", &[JValue::Int(kind)])?;
