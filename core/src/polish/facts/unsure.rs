@@ -85,6 +85,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         !also
             && !sighs(&told.dropped)
             && !twice(&told.text)
+            && !leaves_old(&old, &told.dropped)
             && !answers(&old, &told.text)
             && !swaps_doer(&old, &told.text)
             && !forgets(&old, &told.text)
@@ -121,6 +122,40 @@ fn exactly(said: &str, dropped: String) -> String {
     // 이어지지 않은 두 토막은 따로 찾는다.
     let parts = || dropped.split(". ").map(|part| find(part).unwrap_or(part.to_owned())).collect::<Vec<_>>().join(". ");
     find(&dropped).unwrap_or_else(parts)
+}
+
+/// 거둔 값이 답에 남았는지 여부. 뺀 말이 앞 절의 동사부터 시작하고, 새로 정한 말도 같은 동사로 끝난다.
+///
+/// "주유는 시장 옆에서 해. 거기 공사 중이더라. 다리 건너서 해."를 "주유는 시장 옆에서 해."로 줄이면 새로 정한 말이 빠지고, "토요일에 보자.
+/// 그날 결혼식 있네. 일요일에 보자."를 "토요일에 일요일에 보자."로 줄이면 둘이 함께 남는다.
+fn leaves_old(old: &[Tok], dropped: &str) -> bool {
+    /// 새로 정한 값의 낱말 수
+    const LONGEST: usize = 3;
+    let bare = |text: &str| text.chars().filter(|letter| letter.is_alphanumeric()).collect::<String>();
+    let words: Vec<String> = old.iter().map(|tok| bare(&tok.raw)).collect();
+    let dropped = bare(dropped);
+    let found = (1..old.len()).filter(|&from| !old[from - 1].closes()).find_map(|from| {
+        let mut rest = dropped.as_str();
+        let mut end = from;
+        while !rest.is_empty() {
+            rest = rest.strip_prefix(words.get(end)?.as_str())?;
+            end += 1;
+        }
+        Some((from, end))
+    });
+    let Some((from, end)) = found.filter(|(from, end)| from < end) else { return false };
+    let acts = |tok: &Tok| tok.closes() || tok.is_verb() || tok.is_surely_verb() || tok.requests();
+    let Some(verb) = (from..end).find(|&at| acts(&old[at])).map(|at| &words[from..=at]) else { return false };
+    // 뺀 말이 값부터 시작하면 앞의 값은 답에 없다.
+    let same_role = |new: &Tok| {
+        let was = &old[from - 1];
+        let role = same_josa(was.josa());
+        was.core == new.core || role == same_josa(new.josa()) && !matches!(role, "" | "는" | "도" | "의")
+    };
+    (0..=LONGEST).any(|size| {
+        words.get(end + size..).is_some_and(|rest| rest.starts_with(verb))
+            && (size == 0 || same_role(&old[end + size - 1]))
+    })
 }
 
 /// 묻고 답한 말이나, 시키고 물은 말에서 앞의 말이 빠졌는지 여부. "밥 먹었어? 아니 아직 안 먹었어."
@@ -686,12 +721,18 @@ fn reframed(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<
     // "로"는 하나를 고르는 말이다.
     let picks = rest.iter().any(|tok| matches!(tok.josa(), "로" | "으로"))
         && now.iter().any(|tok| matches!(tok.josa(), "로" | "으로"));
+    // "3시에 데리러 와. 수업이 늦게 끝난대. 4시에 데리러 와."처럼 오라고 한 때만 바꾸었다.
+    let comes = |toks: &[Tok]| {
+        let end = if toks.last().is_some_and(|tok| tok.requests() && !tok.is(&["와", "와요"])) { 2 } else { 1 };
+        toks.iter().rev().take(end).any(|tok| tok.is(&["와", "와요", "오세요"]))
+    };
     topic(was) && (picks || settled(now))
         || recount
         || mine(was) && mine(now) && (once(now) || person)
         || settled(was) && settled(now) && (hinted || now.iter().any(|tok| tok.starts_in(&["앉"])))
         || mine(was) && mine(now) && (topic(was) || placed || english || bars(&old[why.clone()]))
         || hinted && placed && !tends(was) && !english
+        || comes(was) && comes(now) && rest.iter().any(is_when)
 }
 
 /// 앞에서 정한 말을 맺은 모양.
@@ -3749,6 +3790,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_old_value_is_not_kept() {
+        // 거꾸로 거둔 것을 남기고 새로 정한 것을 뺀 답과, 둘이 함께 남은 답
+        for (said, answer) in [
+            ("주유는 시장 옆에서 해. 어 거기 지금 공사 중이더라. 다리 건너서 해.", "주유는 시장 옆에서 해."),
+            ("보고서는 제가 오늘까지 쓸게요. 오늘은 회의가 많네요. 내일까지 쓸게요.", "보고서는 제가 오늘까지 쓸게요."),
+            ("토요일에 보자. 아, 그날 결혼식 있네. 일요일에 보자.", "토요일에 일요일에 보자."),
+            ("택시로 가자. 택시는 안 잡히겠다. 지하철로 가자.", "택시로 지하철로 가자."),
+            ("수지한테 맡기자. 수지는 휴가지. 재민이한테 맡기자.", "수지한테 재민이한테 맡기자."),
+        ] {
+            assert_eq!(unsure(said, answer, true), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_one_value() {
+        for said in [
+            "사과 두 개에서 세 개만 사와.",
+            "사과 두 개부터 세 개까지만 사와.",
+            "사과 두 개나 세 개만 사와.",
+            "사과 두 개 내지 세 개만 사와.",
+            "사과 두 개 아니면 세 개만 사와.",
+        ] {
+            assert_eq!(unsure(said, "사과 세 개만 사와.", true), None, "{said}");
+            assert!(accept(said, "사과 세 개만 사와.", true).is_err(), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_time_to_come_said_again_is_a_revision() {
+        for (said, answer) in [
+            ("3시에 데리러 와. 수업이 늦게 끝난대. 4시에 데리러 와.", "4시에 데리러 와."),
+            ("배달은 금요일에 와 주세요. 금요일은 집이 비어요. 토요일에 와 주세요.", "배달은 토요일에 와 주세요."),
+        ] {
+            assert_eq!(unsure(said, answer, true).map(|unsure| unsure.text).as_deref(), Some(answer), "{said}");
+        }
+        let both = "월요일에 와. 약 받아야지. 목요일에도 와.";
+        assert_eq!(unsure(both, "목요일에도 와.", true), None);
     }
 
     #[test]
