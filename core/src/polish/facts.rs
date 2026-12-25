@@ -10,6 +10,8 @@
 
 use std::collections::HashSet;
 
+use crate::rewrite::facts::Value;
+
 mod align;
 mod mirror;
 mod reason;
@@ -53,6 +55,9 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     };
     if let Some(order) = drops_order(&read(said), &read(&text)) {
         return Err(Fault::Removed(order));
+    }
+    if spans::splices(said, &text) {
+        return Err(Fault::Removed("두 문장".to_owned()));
     }
     if let Some(name) = joins_names(&read(said), &read(&text)) {
         return Err(Fault::Added(name));
@@ -216,15 +221,38 @@ fn narrates(old: &[Tok]) -> bool {
     !ends.is_empty() && ends.iter().all(|tok| tok.past()) || ends.iter().filter(|tok| tok.ends_in(&["자"])).count() > 1
 }
 
-/// 다른 조사가 붙은 이름을 "랑"으로 이어 둘 다라는 말로 바꿨으면 그 낱말. "월세를 관리비를 안 냈어"는 고쳐 말한 것일 수 있는데, "월세랑 관리비를"은
-/// 둘 다 안 냈다는 말이다.
+/// 말한 글에 없던 "랑"으로 이어 둘 다라는 말로 바꿨거나, 둘 다라는 말을 범위나 고르는 말로 바꿨으면 그 낱말.
+///
+/// "월세를 관리비를 안 냈어"는 고쳐 말한 것일 수 있는데 "월세랑 관리비를"은 둘 다라는 말이고, "3장에서 4장"은 서너 장인데 "3장과 4장"은 일곱 장이다.
 fn joins_names(old: &[Tok], new: &[Tok]) -> Option<String> {
-    let joins = |tok: &Tok| matches!(tok.josa(), "랑" | "이랑" | "하고" | "와" | "과");
-    let added = new.iter().find(|tok| {
-        let mut twins = old.iter().filter(|old| old.stem() == tok.stem() && old.value.is_none()).peekable();
-        joins(tok) && twins.peek().is_some() && twins.all(|old| !old.josa().is_empty() && !joins(old))
+    let joins = |tok: &Tok| {
+        tok.ends_in(&["랑", "하고", "와", "과"]) && matches!(tok.josa(), "랑" | "이랑" | "하고" | "와" | "과")
+    };
+    let ranges = |tok: &Tok| matches!(tok.josa(), "에서" | "나" | "이나" | "부터");
+    let same = |a: &Tok, b: &Tok| match (&a.value, &b.value) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a.stem() == b.stem(),
+        _ => false,
+    };
+    let changed = new.iter().enumerate().find(|(at, tok)| {
+        let twins: Vec<usize> = (0..old.len()).filter(|&i| same(&old[i], tok)).collect();
+        // "월요일 화요일에 쉬어"는 이틀을 말한 것이다.
+        let counts = |tok: &Tok| matches!(tok.value, Some(Value::Number { .. }));
+        let valued = |next: Option<&Tok>| next.is_some_and(counts);
+        // "커피 아니면 차", "세 장 네 장"
+        let chosen = |i: usize| {
+            let next = old.get(i + 1);
+            next.is_some_and(|next| next.is(&["아니면", "또는", "혹은", "내지", "or"])) || counts(tok) && valued(next)
+        };
+        // "하나"의 "나"는 조사가 아니다.
+        let marked = |tok: &Tok| !tok.josa().is_empty() && !tok.ends_in(&["하나"]);
+        let parted = |i: usize| !joins(&old[i]) && (marked(&old[i]) || chosen(i));
+        // "우유랑 빵"과 "우유나 빵"
+        let picks = ranges(tok) && (tok.josa() != "에서" || new.get(at + 1).is_some_and(|next| next.value.is_some()));
+        !twins.is_empty()
+            && (joins(tok) && twins.iter().all(|&i| parted(i)) || picks && twins.iter().all(|&i| joins(&old[i])))
     })?;
-    Some(added.raw.clone())
+    Some(changed.1.raw.clone())
 }
 
 /// 맺은 말이 빠지고 그 동사가 조건에만 남았으면 빠진 말. "컴퓨터 꺼. 컴퓨터 끄면 자료 날아가?"
@@ -243,6 +271,18 @@ fn drops_order(old: &[Tok], new: &[Tok]) -> Option<String> {
             || tok.ends_in(&["면", "줘도", "가도", "와도", "어도", "아도", "여도", "해도", "야"])
             || next.is_some_and(|next| next.is(&["나면"]))
     };
+    // "민수 와? 민수 와서 좀 도와 달라고 해."
+    let asked = (0..old.len().saturating_sub(1)).find(|&at| {
+        let leads = |tok: &Tok| alike(&old[at], tok) && tok.ends_in(&["서", "도", "야"]);
+        let left = || new.iter().filter(|tok| alike(&old[at], tok));
+        old[at].mark == Some('?')
+            && old[at + 1..old.len().min(at + 5)].iter().any(leads)
+            && left().count() > 0
+            && left().all(leads)
+    });
+    if let Some(at) = asked {
+        return Some(old[at].raw.clone());
+    }
     let order = (0..old.len().saturating_sub(1)).find(|&at| {
         let near = &old[at + 1..old.len().min(at + 5)];
         let twin = near.iter().enumerate().any(|(i, tok)| alike(&old[at], tok) && supposed(tok, near.get(i + 1)));
