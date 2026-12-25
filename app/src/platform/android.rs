@@ -4,6 +4,7 @@ mod activity;
 mod http;
 mod insets;
 mod keyboard;
+mod reader;
 mod screen;
 mod screenshots;
 mod service;
