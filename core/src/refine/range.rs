@@ -1,7 +1,8 @@
-//! 나란한 두 수로 말한 어림수. 음성 모델이 "두 세 개"처럼 띄어 적은 것을 "두세 개"로 붙인다.
+//! 음성 모델이 띄어 적은 수. 나란한 두 수로 말한 어림수 "두 세 개"는 "두세 개"로, 한 수인 "스물 다섯 명"은 "스물다섯 명"으로 붙인다.
 //!
-//! 띄어 둔 채로 다른 규칙에 넘기면 뒤의 수만 읽어 "두 3개"가 된다. 어림수인지 갈리지 않으면 붙이지 않고, 그때는
-//! [`is_beside`]가 뒤의 수도 읽지 못하게 막아 말한 글이 그대로 남는다.
+//! 띄어 둔 채로 다른 규칙에 넘기면 뒤의 수만 읽어 "두 3개", "이 십 1만 원"이 된다. 어떻게 읽을지 갈리지 않으면 붙이지 않고, 그때는
+//! [`is_beside`]가 뒤의 수도 읽지 못하게 막아 말한 글이 그대로 남는다. 한자어 수는 [`measure`](super::value::measure)가 띄어 적힌
+//! 채로 이어 읽는다.
 
 use std::ops::Range;
 
@@ -56,10 +57,32 @@ const LARGE: [&str; 20] = [
 /// 단위가 없어도 앞의 수가 어림수임을 알려 주는 말. "이삼 억 정도"
 const ABOUT: [&str; 5] = ["정도", "이상", "가량", "안팎", "넘"];
 
-/// 띄어 적힌 어림수를 붙인다.
+/// "이십 일 층"처럼 앞의 "일"이 날이 아니라 수임을 알려 주는 말.
+#[rustfmt::skip]
+const AFTER_ONE: [&str; 38] = [
+    "퍼센트포인트", "퍼센트", "밀리미터", "센티미터", "킬로미터", "킬로그램", "밀리그램", "킬로와트", "킬로바이트", "메가바이트", "기가바이트",
+    "테라바이트", "밀리리터", "센티", "킬로", "리터", "미터", "그램", "페이지", "개월", "호선", "인분", "학년", "교시", "분기", "층", "번지",
+    "번", "호", "쪽", "년", "월", "명", "개", "초", "세기", "세대", "평",
+];
+
+/// 앞의 "일"이 날인지 수인지 알 수 없는 말. "이십 일 분"은 21분일 수도 있고 20일 치일 수도 있다.
+#[rustfmt::skip]
+const AFTER_EITHER: [&str; 26] = [
+    "분", "시", "회", "대", "장", "권", "잔", "세", "병", "통", "마리", "건", "곳", "조각", "판", "팩", "주", "프로", "점", "원", "가구", "배", "살", "줄", "도", "가지",
+];
+
+/// 십, 백, 천 뒤에 떨어져 있는 "일"의 뜻.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum One {
+    Day,
+    Number,
+    Either,
+}
+
+/// 띄어 적힌 수를 붙인다.
 pub fn run(doc: &mut Doc) {
     doc.sweep(|doc, at| {
-        let Some(range) = approximate(doc, at) else { return at + 1 };
+        let Some(range) = approximate(doc, at).or_else(|| tens_range(&doc.tokens, at)) else { return at + 1 };
         let (start, text) = (range.start, doc.tokens[range.clone()].iter().map(|t| &*t.core).collect());
         doc.merge(range, text, Kind::Notation);
         start + 1
@@ -117,6 +140,25 @@ fn native_range(doc: &Doc, at: usize) -> Option<Range<usize>> {
         Some(number) if is_bare(number) && (first == "대" || !matches!(number, "한" | "이" | "일")) => None,
         _ => Some(at..at + 2),
     }
+}
+
+/// "스물 다섯 명"처럼 십의 자리와 일의 자리를 띄어 적은 고유어 수.
+fn tens_range(tokens: &[Token], at: usize) -> Option<Range<usize>> {
+    let tens = TENS.iter().find(|tens| tokens[at].core == **tens)?;
+    let second = &*tokens.get(at + 1).filter(|_| follows(tokens, at + 1))?.core;
+    let (ones, joined) = native(second).filter(|&(value, _)| value < 10)?;
+    let (unit, names) = match joined {
+        "" => (&*tokens.get(at + 2).filter(|_| follows(tokens, at + 2))?.core, &COUNTERS[..]),
+        _ => (joined, &COUNTERS_JOINED[..]),
+    };
+    // "백 스물 다섯 명"
+    if is_beside(tokens, at) {
+        return None;
+    }
+    // "열"은 몸의 열일 수 있다. "열 세 시간 동안 났어"
+    let timed = unit.starts_with('시') || unit.starts_with('번');
+    let fever = *tens == "열" && timed && (!unit.starts_with('시') || unit.starts_with("시간") || ones > 2);
+    (is_unit(unit, names) && !fever).then_some(at..at + 2)
 }
 
 fn sino_range(doc: &Doc, at: usize) -> Option<Range<usize>> {
@@ -191,7 +233,52 @@ fn is_bare(text: &str) -> bool {
     native(text).is_some_and(|(_, rest)| rest.is_empty()) || sino(text).is_some()
 }
 
-/// `at`의 수가 바로 앞에 떨어져 있는 수에 이어지는지 여부. 그러면 뒤의 수만 따로 읽을 수 없다. "스물 세 명", "삼 사 분기"
+/// `start`에서 시작해 십, 백, 천으로 끝난 수의 뒤에 있는 `at`의 "일"을 뒤의 말로 가린다. "이십 일 층", "이십 일 회의"
+pub fn one(tokens: &[Token], start: usize, at: usize) -> One {
+    let Some(next) = tokens.get(at + 1).filter(|_| follows(tokens, at + 1)) else { return One::Day };
+    let twice = next.core.starts_with('일') && is_unit(&next.core, &["일"]);
+    // "삼월 이십 일 명단"은 달의 뒤이고, "이십 일 쪽지"의 "쪽"은 단위가 아니다.
+    let dated = follows(tokens, start) && tokens[start - 1].core.ends_with('월');
+    let word = next.core.ends_with('지') && next.core != "번지" && !next.core.ends_with("이지");
+    if (dated || word) && !twice {
+        return One::Day;
+    }
+    let after = tokens.get(at + 2).filter(|_| follows(tokens, at + 2));
+    if twice || is_unit(&next.core, &AFTER_ONE) {
+        return One::Number;
+    }
+    let other = match &*next.core {
+        // "이십 일 세 시"의 "세"는 다음 수이고, "이십 일 장 봐", "이십 일 살 거야", "이십 일 가지 마"의 말은 단위가 아니다.
+        "세" => after.is_some_and(|t| is_unit(&t.core, &COUNTERS)),
+        "장" => after.is_some_and(|t| t.core.starts_with(['보', '봐', '봤'])),
+        "살" | "줄" | "도" | "가지" | "가지고" => true,
+        // "이십 일 회의", "이십 일 배로 가"
+        core => core.ends_with('의') || core.ends_with('로') && core != "프로" && !core.ends_with("으로"),
+    };
+    if !other && is_unit(&next.core, &AFTER_EITHER) { One::Either } else { One::Day }
+}
+
+/// "이삼"처럼 붙여 적은 어림수인지 여부.
+fn is_range(text: &str) -> bool {
+    let digits: Option<Vec<u64>> = text.chars().map(digit).collect();
+    digits.is_some_and(|digits| matches!(digits[..], [low, high] if low + 1 == high))
+}
+
+/// 한글로 적힌 수의 값. 수가 아니면 `None`이고, "두세", "이삼"처럼 값이 하나가 아니면 `Some(None)`이다.
+pub fn number_word(text: &str) -> Option<Option<u64>> {
+    const NAMES: [(&str, u64); 4] = [("하나", 1), ("둘", 2), ("셋", 3), ("넷", 4)];
+    if let Some((_, value)) = NAMES.iter().find(|(name, _)| *name == text) {
+        return Some(Some(*value));
+    }
+    let ones = TENS.iter().find_map(|tens| text.strip_prefix(tens)).unwrap_or(text);
+    let places = text.trim_end_matches(|c| is_sino(c) && digit(c).is_none());
+    if NATIVE.iter().any(|(a, b)| ones.strip_prefix(a) == Some(b)) || is_range(places) {
+        return Some(None);
+    }
+    sino(text).or_else(|| native(text).filter(|(_, rest)| rest.is_empty()).map(|(value, _)| value)).map(Some)
+}
+
+/// `at`의 수가 바로 앞에 떨어져 있는 수에 이어지는지 여부. 그러면 뒤의 수만 따로 읽을 수 없다. "삼 사 분기", "이 십 만 원"
 pub fn is_beside(tokens: &[Token], at: usize) -> bool {
     let Some(before) = at.checked_sub(1).map(|i| &tokens[i]).filter(|_| tokens[at].head.is_empty()) else {
         return false;
@@ -203,6 +290,11 @@ pub fn is_beside(tokens: &[Token], at: usize) -> bool {
         _ => return false,
     };
     if let Some((value, _)) = native(now) {
+        // "백 스물다섯 명", "백스물 다섯 명"
+        let ones = last.trim_start_matches(|c| is_sino(c) && digit(c).is_none());
+        if !paused && ones.len() < last.len() && last != "만" && (ones.is_empty() || TENS.contains(&ones)) {
+            return true;
+        }
         let Some((other, "")) = native(last) else {
             return last == "대" && now.starts_with("여섯") && !counted(tokens, at - 1);
         };
@@ -214,22 +306,33 @@ pub fn is_beside(tokens: &[Token], at: usize) -> bool {
             _ => next || !paused,
         };
     }
-    let Some(value) = now.chars().next().and_then(digit) else { return false };
+    let Some(start) = now.chars().next().filter(|c| is_sino(*c)) else { return false };
     // "구이 이인분"의 "구이"는 수가 아니다.
-    if sino(last).is_none() {
+    if sino(last).is_none() && !is_range(last) {
         return false;
     }
+    let Some(value) = digit(start) else {
+        // "이 십 만 원"의 "만 원"만 읽지 않는다.
+        let word = match last {
+            "일" => has_owner(tokens, at - 1),
+            // "만 십구 세"의 "만"은 수가 아니다.
+            "만" => !is_beside(tokens, at - 1),
+            _ => last == "조",
+        };
+        return !paused && !word;
+    };
     let next = lone_digit(last).is_some_and(|other| other + 1 == value);
     match last {
         // 하는 일, 가리키는 말, 감탄하는 말, 나이의 "만"일 수 있다.
         "일" => next && !has_owner(tokens, at - 1),
-        "이" | "오" | "만" | "조" => next,
+        "만" => is_beside(tokens, at - 1),
+        "이" | "오" | "조" => next,
         _ => next || !paused,
     }
 }
 
 /// `at`의 "일"이 앞의 말이 꾸미는, 하는 일인지 여부. "할 일 이십 개"
-fn has_owner(tokens: &[Token], at: usize) -> bool {
+pub fn has_owner(tokens: &[Token], at: usize) -> bool {
     #[rustfmt::skip]
     const OWNERS: [&str; 17] = [
         "할", "한", "하는", "하던", "했던", "볼", "맡은", "시킨", "남은", "그", "이", "저", "내", "제", "우리", "회사", "집안",

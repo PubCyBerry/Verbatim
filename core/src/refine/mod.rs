@@ -10,6 +10,7 @@ mod edit;
 mod filler;
 mod layout;
 mod notation;
+mod pair;
 mod range;
 mod repair;
 mod repeat;

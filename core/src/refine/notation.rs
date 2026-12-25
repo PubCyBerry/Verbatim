@@ -4,6 +4,7 @@ use super::{
     Piece,
     doc::{Doc, Token},
     edit::Kind,
+    pair,
     range::is_beside,
     value::{commas, digit, english_number, is_month, is_sino, measure, ordinal, sino, small_number, split_unit},
     words::{is_hangul, is_value_tail, split_josa},
@@ -278,8 +279,11 @@ fn amount(tokens: &[Token], at: usize) -> Option<Written> {
     if tokens[at].tail.starts_with('%') {
         return None;
     }
-    let found = measure(tokens, at)?;
+    let Some(found) = measure(tokens, at) else { return written(1, pair::first(tokens, at)?) };
     let text = found.written(tokens, at)?;
+    if !found.is_written() && pair::is_half(tokens, at, &found) {
+        return None;
+    }
     let after = at + found.len;
     // 이어서 센 값 가운데 읽지 못한 것이 있으면 모두 말한 대로 둔다. "일 층 이 층 삼 층"
     let open = |at: usize| tokens[at - 1].tail.is_empty();
