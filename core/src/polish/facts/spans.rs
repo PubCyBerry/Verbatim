@@ -1287,7 +1287,12 @@ fn quotes(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     let josa = |at: usize| split_josa(&words[at].letters).1;
     let told = |at: &usize| {
         let word = words[*at].letters.as_str();
-        ["다고", "라고", "자고", "냐고", "대", "대요", "래", "래요"].iter().any(|tail| word.ends_with(tail))
+        // "빼고 가재"와 달리 "현재"는 이름이다.
+        let noun = ["현재", "소재", "자재", "교재", "존재"].contains(&word);
+        !noun
+            && ["다고", "라고", "자고", "냐고", "대", "대요", "래", "래요", "재", "재요", "냬", "냬요"]
+                .iter()
+                .any(|tail| word.ends_with(tail))
     };
     matches!(josa(said[*end]), "이" | "가")
         && matches!(josa(later[same - 1]), "은" | "는")
@@ -2080,6 +2085,8 @@ mod tests {
             ("우리 집에서 우리 집 강아지가 제일 커.", "우리 집 강아지가 제일 커."),
             ("가게에서 가게 사장님이 직접 구워 줘.", "가게 사장님이 직접 구워 줘."),
             ("형이 형은 안 간다고 했어.", "형은 안 간다고 했어."),
+            ("지수가 지수는 안 부르냬.", "지수는 안 부르냬."),
+            ("동생이 동생은 빼고 가재.", "동생은 빼고 가재."),
             ("누나가 누나는 고기 안 먹는대.", "누나는 고기 안 먹는대."),
             ("팀장님이 팀장님은 내일 못 오신대요.", "팀장님은 내일 못 오신대요."),
             ("학교에서 학교 선생님이 전화하셨어.", "학교 선생님이 전화하셨어."),
