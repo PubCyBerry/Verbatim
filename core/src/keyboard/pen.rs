@@ -115,6 +115,8 @@ pub struct Pen {
     unread: Option<(u64, u64)>,
     /// 두 번 적힌 글을 지우려고 입력란을 다시 읽어 볼 시각과, 그만둘 시각.
     doubled: Option<(u64, u64)>,
+    /// 짐작한 앞의 글을 바로잡으려고 다시 읽어 볼 시각과, 짐작한 시각.
+    guessed: Option<(u64, u64)>,
 }
 
 fn units(text: &str) -> usize {
@@ -138,7 +140,7 @@ impl Pen {
         self.plain.clear();
         self.lined.clear();
         self.above.clear();
-        (self.short, self.doubled) = (None, None);
+        (self.short, self.doubled, self.guessed) = (None, None, None);
     }
 
     /// 시스템이 커서를 알렸다. `composed`는 밑줄 친 글의 끝이고, 없으면 음수다.
@@ -201,6 +203,33 @@ impl Pen {
             self.short = Some((text, now + RETRY, until));
         }
         Ok(())
+    }
+
+    /// 앱이 답하지 않아 말한 글의 앞에 있는 글을 짐작했으면, 앱이 다시 답할 때 바로잡는다. 일을 하나 마칠 때마다 부른다.
+    pub fn learn<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
+        if !typing.is_guessing() {
+            self.guessed = None;
+            return Ok(());
+        }
+        let now = line.now();
+        let (again, since) = *self.guessed.get_or_insert((now, now));
+        if now < again.max(self.rests_until) {
+            return Ok(());
+        }
+        let shown = format!("{}{}", typing.typed(), typing.composed());
+        match self.read(line, span(&shown) + BEFORE)? {
+            Some(before) => typing.learn(&before),
+            None if now >= since + LATEST => typing.guess(),
+            None => {}
+        }
+        // 늘 답하지 않는 칸에서 거듭 읽지 않게 점점 뜸하게 본다.
+        self.guessed = typing.is_guessing().then(|| (now + (now - since).max(RETRY), since));
+        Ok(())
+    }
+
+    /// 커서가 말한 글의 뒤에 있지 않아 바로잡을 수 없다. 바로잡을 수 있게 되면 [`Self::learn`]이 시각을 다시 정한다.
+    pub fn stop_learning(&mut self) {
+        self.guessed = None;
     }
 
     /// 앱이 답하지 않을 때 넣느라 두 번 적힌 글에서, 앞의 것을 지울 때가 되었으면 지우는 방법. 일을 하나 마칠 때마다 부른다.
@@ -596,7 +625,8 @@ impl Pen {
     pub fn next(&self, tidying: &Tidying) -> Option<u64> {
         let next = self.unread.map(|(_, again)| again).or_else(|| tidying.next());
         let short = self.short.as_ref().map(|(_, again, _)| (*again).max(self.rests_until));
-        next.into_iter().chain(short).chain(self.doubled.map(|(again, _)| again.max(self.rests_until))).min()
+        let later = [self.doubled, self.guessed].into_iter().flatten().map(|(again, _)| again.max(self.rests_until));
+        next.into_iter().chain(short).chain(later).min()
     }
 }
 

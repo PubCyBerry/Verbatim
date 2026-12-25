@@ -707,6 +707,17 @@ impl Keyboard {
         if self.pen.is_short() { self.with_line(env, (), |pen, line| pen.catch_up(line, last)) } else { Ok(()) }
     }
 
+    /// 앱이 답하지 않아 짐작한, 말한 글의 앞에 있는 글을 앱이 다시 답할 때 바로잡는다.
+    fn learn(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(mut typing) = self.typing.take_if(|typing| !self.stale && typing.is_guessing()) else {
+            self.pen.stop_learning();
+            return Ok(());
+        };
+        let learned = self.with_line(env, (), |pen, line| pen.learn(line, &mut typing));
+        self.typing = Some(typing);
+        learned
+    }
+
     /// 밑줄 친 글이 그대로 있는지 읽는다. 말한 글이나 손으로 조합하는 글을 바꾸기 직전에 부른다. 그대로 있지 않으면 그 글을 잊고,
     /// 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
     fn grip(&mut self, env: &mut JNIEnv) -> JniResult<()> {
@@ -1307,6 +1318,7 @@ impl Keyboard {
             return Ok(());
         }
         self.catch_up(env, false)?;
+        self.learn(env)?;
         self.insert_called(env)?;
         self.undouble(env)?;
         let listening = matches!(self.scene.face(), Face::Listening { .. });

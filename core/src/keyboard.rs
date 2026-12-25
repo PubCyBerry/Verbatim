@@ -1104,6 +1104,38 @@ impl Typing {
         }
     }
 
+    /// 앱이 답하지 않아, 말한 글의 앞에 있는 글을 짐작하고 있는지 여부.
+    ///
+    /// 두 번 적힌 글이 있으면 앞의 것이 곧 지워지므로, 그 뒤에 바로잡는다.
+    pub fn is_guessing(&self) -> bool {
+        self.around.unread
+            && !self.around.settled
+            && !self.is_doubled()
+            && !(self.typed.is_empty() && self.composed.is_empty())
+    }
+
+    /// 짐작했던 앞의 글을 바로잡는다. `before`는 말한 글보다 [`BEFORE`]만큼 길게 읽은, 커서 앞의 글이다.
+    ///
+    /// 짐작이 틀린 채로 화면을 돌리면 다른 칸으로 보고 말한 글을 버린다. 말한 글이 커서 앞에 그대로 있지 않으면 알 수 없으므로 그만둔다.
+    pub fn learn(&mut self, before: &str) {
+        let shown = format!("{}{}", &*self.typed, self.composed);
+        let Some(there) = ending(before, &shown) else { return self.guess() };
+        let rest = &before[..before.len() - there.len()];
+        self.origin = Origin::of(&rest.into());
+        let guessed = self.around.clone();
+        self.around.learn(format!("{rest}{}", &*self.typed));
+        // 이미 넣은 글의 띄어쓰기가 달라지면 입력란의 글과 어긋난다. 그대로 다시 열리면 찾지 못해 버리므로 바로 앞의 글자만 바로잡는다.
+        if self.fitted(false).iter().map(|fitted| fitted.text.as_str()).collect::<String>() != self.composed {
+            self.around = guessed;
+            self.guess();
+        }
+    }
+
+    /// 짐작한 대로 둔다.
+    pub fn guess(&mut self) {
+        self.around.settled = true;
+    }
+
     /// 지우지 못해 두 번 적힌 글이 있는지 여부.
     pub fn is_doubled(&self) -> bool {
         self.typed.is_doubled()
