@@ -1521,6 +1521,26 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
+/// "아니 그리고"에서 "그리고"만 빠지고 남은 "아니"를 뺀 글. 그대로 두면 "아니 식권도 2장 꼭 받자"가 되어 앞의 말을 물리는 것으로 읽힌다.
+///
+/// 물음 뒤의 "아니"는 대답일 수 있어 두고, 둘 다 남았으면 말한 그대로다.
+pub fn unpaired(said: &str, text: &str) -> Option<String> {
+    let words: Vec<(&str, String)> = said.split_whitespace().map(|raw| (raw, letters(raw))).collect();
+    let mut out = text.to_owned();
+    for at in 1..words.len().saturating_sub(2) {
+        if words[at].1 != "아니" || words[at + 1].1 != "그리고" || words[at - 1].0.ends_with('?') {
+            continue;
+        }
+        let from = |piece: &str| piece.as_ptr() as usize - out.as_ptr() as usize;
+        let spoken: Vec<&str> = out.split_whitespace().collect();
+        let left = spoken.windows(2).find(|two| letters(two[0]) == "아니" && letters(two[1]) == words[at + 2].1);
+        if let Some(range) = left.map(|two| from(two[0])..from(two[1])) {
+            out.replace_range(range, "");
+        }
+    }
+    (out != text).then_some(out)
+}
+
 /// 자세히 다시 말한 쪽을 뺀 답인지 여부. [`loses_detail`]
 pub fn drops_detail(said: &str, answer: &str) -> bool {
     let words: Vec<Word> = said.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
