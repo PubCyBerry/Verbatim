@@ -9,15 +9,18 @@ use std::ops::Range;
 
 use super::{
     align::same as kin,
-    spans::{drops_detail, drops_owner},
-    spare::is_filler,
+    spans::{BOUND, drops_detail, drops_owner},
+    spare::{ADVERBS, describes, is_filler},
     tok::{Tok, item, read},
-    turn::{Cue, cue},
+    turn::{Cue, cue, is_item},
     unsure::{Unsure, cares, is_sound},
 };
+use crate::rewrite::facts::Value;
 
 /// 맞춰 볼 때 한 번에 묶는 낱말의 수. "사 와"와 "사와"
 const SHAPES: [(usize, usize); 6] = [(1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (2, 2)];
+/// 되풀이한 말을 찾을 앞의 낱말 수
+const NEAR: usize = 4;
 /// "말고" 뒤의 새로 정한 말의 낱말 수
 const LONGEST: usize = 3;
 /// 첫머리로 보는, 앞에 남은 낱말의 수
@@ -114,6 +117,62 @@ fn gone(said: &[Word], kept: &[bool]) -> Vec<Vec<usize>> {
     runs
 }
 
+/// 뺀 말이 약이나 돌봄인지 여부. 때마다 하라는 말일 수 있다.
+fn cares_for(words: &[Word], kept: &[bool]) -> bool {
+    let gone: Vec<Tok> = (0..words.len()).filter(|&at| !kept[at]).filter_map(|at| words[at].tok.clone()).collect();
+    cares(&gone)
+}
+
+/// 뺀 낱말이 모두 바로 앞에서 한 말의 되풀이인지 여부. "애들이 아직 애들이 안 일어났어"의 뒤의 "애들이"를 빼도 잃는 말이 없다.
+///
+/// 사이에 "아직", "요즘"처럼 때나 정도를 말한 것만 있어야 한다. "이모가 반찬을 이모가 허리를 다치셨대"의 "반찬을"은 버린 말이라, 뒤의 "이모가"만
+/// 빼면 말하지 않은 문장이 된다.
+fn repeats(words: &[Word], kept: &[bool]) -> bool {
+    let tok = |at: usize| words[at].tok.as_ref();
+    let subject = |at: usize| tok(at).is_some_and(|tok| matches!(tok.josa(), "이" | "가" | "은" | "는" | "께서"));
+    let when = |tok: &Tok| {
+        matches!(tok.value, Some(Value::Day(_) | Value::Time { .. }))
+            || tok.is(&ADVERBS)
+            || tok.value.is_none() && tok.josa().is_empty() && !tok.is_verb() && !is_item(tok)
+    };
+    // "우리 애가 요즘 우리 애가"처럼 이어진 이름은 한 덩어리로 찾는다.
+    let twin = |run: &[usize]| {
+        let left: Vec<usize> = (0..run[0]).filter(|&i| kept[i] && !words[i].is_filler()).collect();
+        let near = left.len().saturating_sub(run.len() + NEAR);
+        left[near..].windows(run.len()).enumerate().any(|(from, other)| {
+            let alike = run.iter().zip(other).all(|(&at, &before)| {
+                words[at].letters == words[before].letters
+                    || subject(at) && subject(before) && same(&words[at], &words[before])
+            });
+            let between = &left[near + from + run.len()..];
+            let closed = other.iter().any(|&i| words[i].closes());
+            alike && !closed && between.iter().all(|&i| !words[i].closes() && tok(i).is_some_and(when))
+        })
+    };
+    // "동생이 어제 동생이 만든 빵을 들고 왔어"의 뒤의 "동생이"는 빵을 만든 사람이다.
+    let acts = |at: usize| {
+        let next: Vec<usize> = (at + 1..words.len()).filter(|&i| kept[i] && !words[i].is_filler()).take(4).collect();
+        next.windows(2).take_while(|two| !words[two[0]].closes()).any(|two| {
+            let (Some(verb), Some(head)) = (tok(two[0]), tok(two[1])) else { return false };
+            let bound = BOUND.iter().any(|word| head.core == *word || head.stem() == *word)
+                || head.starts_in(&["것", "거야", "거예", "건데"]);
+            !bound && describes(verb) && is_item(head) && !describes(head) && !head.denies()
+        })
+    };
+    let spoken: Vec<Vec<usize>> = gone(words, kept)
+        .into_iter()
+        .map(|run| run.into_iter().filter(|&at| !words[at].is_filler()).collect::<Vec<_>>())
+        .filter(|run| !run.is_empty())
+        .collect();
+    // 영어는 조사가 없어 구실을 알 수 없다. "Tom told Amy that Amy won"
+    let named = |at: usize| {
+        let plain = tok(at).is_some_and(|tok| tok.value.is_none() && !tok.is_verb() && !tok.is_surely_verb());
+        words[at].means() && plain && !words[at].letters.is_ascii()
+    };
+    !spoken.is_empty()
+        && spoken.iter().all(|run| run.iter().all(|&at| named(at)) && twin(run) && !acts(run[run.len() - 1]))
+}
+
 /// 앞에서 말한 것을 "말고"로 다시 불러 바꾼 답이면 그 답과 뺀 말. "당근은 2박스 주세요. 아 2박스 말고 1박스만요."
 ///
 /// 앞의 말에서 그것만 새로 정한 말로 바꾼 글을 만들어, 답이 그 글과 같을 때만 받는다.
@@ -178,14 +237,14 @@ pub fn later(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         .map(|run| words[run[0]..=run[run.len() - 1]].iter().map(|word| word.raw).collect::<Vec<_>>().join(" "))
         .map(|run| run.trim_end_matches([',', '.', '?', '!', '…']).to_owned())
         .collect();
-    let sound = ends
-        && told.len() == 1
+    let sound = !told.is_empty()
         && !drops_denial(&words, &kept)
         && !splits_range(said, &kept)
-        && runs.iter().all(|run| replaced(&words, &kept, run));
+        && (kept.last() == Some(&true) && repeats(&words, &kept) && !cares_for(&words, &kept)
+            || ends && told.len() == 1 && runs.iter().all(|run| replaced(&words, &kept, run)));
     let asks = answer.ends_with('?') && !said.contains('?');
     let text = if asks { super::remarked(answer) } else { answer.to_owned() };
-    let told = sound.then(|| Unsure { text, dropped: told.concat() })?;
+    let told = sound.then(|| Unsure { text, dropped: told.join(". ") })?;
     is_sound(said, &read(said), &told).then_some(told)
 }
 
@@ -359,6 +418,40 @@ mod tests {
         ] {
             let told = later(said, answer, true).unwrap_or_else(|| panic!("{said}"));
             assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+    }
+
+    #[test]
+    fn a_word_said_twice_nearby_may_go() {
+        // 모두 실제 모델의 답이다.
+        for (said, answer, dropped) in [
+            ("애들이 아직 애들이 안 일어났어.", "애들이 아직 안 일어났어.", "애들이"),
+            ("우리 애가 요즘 우리 애가 밥을 잘 안 먹어요.", "우리 애가 요즘 밥을 잘 안 먹어요.", "우리 애가"),
+            ("그 가방은, 그 가방이 어제 산 거야.", "그 가방은 어제 산 거야.", "그 가방이"),
+            ("노래 제목은 제목이 뭐였지?", "노래 제목은 뭐였지?", "제목이"),
+            ("소설 주인공은, 주인공이 시계 수리공이면 어떨까?", "소설 주인공은 시계 수리공이면 어떨까?", "주인공이"),
+            ("혹시 내일 혹시 시간 되시면 같이 점심 드실래요?", "혹시 내일 시간 되시면 같이 점심 드실래요?", "혹시"),
+        ] {
+            let told = later(said, answer, true).unwrap_or_else(|| panic!("{said}"));
+            assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+        // 빼면 말하지 않은 문장이 되거나, 무엇의 것인지가 사라진다. 처음 넷은 실제 모델의 답이다.
+        for (said, answer) in [
+            ("이모가 반찬을 이모가 허리를 다치셨대.", "이모가 반찬을 허리를 다치셨대."),
+            ("과장님이 거래처랑 과장님이 오늘 휴가세요.", "과장님이 거래처랑 오늘 휴가세요."),
+            ("동생이 어제 동생이 만든 빵을 들고 왔어.", "동생이 어제 만든 빵을 들고 왔어."),
+            ("아이가 아이 신발을 혼자 신었어요.", "아이가 신발을 혼자 신었어요."),
+            ("사과 두 개 사과 주스 하나 사 와.", "사과 두 개 주스 하나 사 와."),
+            ("Tom told Amy that Amy won.", "Tom told Amy that won."),
+            ("엄마 생일 선물 아빠 생일 선물 사야 돼.", "엄마 생일 선물 아빠 사야 돼."),
+            ("큰 방 불 끄고 작은 방 불 켜 줘.", "큰 방 불 끄고 작은 켜 줘."),
+            ("민지 엄마랑 수지 엄마가 같이 온대.", "민지 수지 엄마가 같이 온대."),
+            ("사과 두 개 배 두 개 사 와.", "사과 두 개 배 사 와."),
+            ("작은 컵은 위에 큰 컵은 아래에 놔.", "작은 컵은 위에 큰 아래에 놔."),
+            ("수박은 큰 수박보다 작은 수박이 더 달더라.", "수박은 큰 작은 수박이 더 달더라."),
+            ("아침에 약 저녁에 약 꼭 챙겨 드려.", "아침에 약 저녁에 꼭 챙겨 드려."),
+        ] {
+            assert_eq!(later(said, answer, true), None, "{said}");
         }
     }
 
