@@ -961,7 +961,7 @@ impl Typing {
 
     /// 앞에 있는 목록의 다음 항목을 적고 있는지 여부.
     pub fn continues_list(&self) -> bool {
-        self.lines && self.around.item.is_some() && self.bundle().is_none_or(|bundle| is_item(&bundle.text))
+        self.lines && self.around.last_item().is_some() && self.bundle().is_none_or(|bundle| is_item(&bundle.text))
     }
 
     /// 기다리는 글의 이 범위를 끝 마침표까지 붙여 이은 것.
@@ -1287,7 +1287,7 @@ impl Typing {
         };
         let language = self.waiting.last().map_or_else(|| self.language.clone(), |w| w.language.clone());
         // 말이 끝난 것을 알기 전에 확정했으면 목록의 뒤라는 것은 앞에 넣은 줄바꿈으로 안다.
-        let after = if single { self.lines && self.around.item.is_some() } else { self.typed.starts_with('\n') };
+        let after = if single { self.lines && self.around.last_item().is_some() } else { self.typed.starts_with('\n') };
         let listed = text.contains('\n') || after && is_item(&text);
         Some(Whole { text, language, single, listed })
     }
@@ -1398,7 +1398,7 @@ impl Typing {
                     let mut lead = held.map(String::from).unwrap_or_default();
                     // 목록이 끝난 뒤의 글과 다음 항목은 새 줄에서 시작한다. 부르는 말은 항목이 아니다.
                     let after = |last| if w.calls { text.to_owned() } else { refine::after_item(last, text) };
-                    let listed = around.item.filter(|_| self.lines).map(after);
+                    let listed = around.last_item().filter(|_| self.lines).map(after);
                     if listed.is_some() && !around.before.ends_with('\n') {
                         lead.push('\n');
                     }
