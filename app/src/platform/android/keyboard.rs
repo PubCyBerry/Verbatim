@@ -1857,6 +1857,7 @@ impl Keyboard {
         }
         if new && silent && segment.state != SegmentState::Queued {
             // 아직 넣을 글이 없다. 키를 누르는 소리에도 구간이 열린다.
+            self.typing.iter_mut().for_each(|typing| typing.open(segment.id, &self.composing));
             return Ok(());
         }
         if new && silent && !self.composing.is_empty() {
@@ -1868,7 +1869,7 @@ impl Keyboard {
                 self.typing.iter_mut().for_each(|typing| typing.adopt(&self.composing, around.clone()));
                 self.stale = false;
             }
-        } else if new {
+        } else if new || !silent && self.typing.as_mut().is_some_and(|typing| typing.put_hand_first(segment.id)) {
             self.finish_hand(env)?;
         }
         if !silent && self.typing.as_ref().is_some_and(|typing| typing.holds() && typing.composed().is_empty()) {
