@@ -833,8 +833,12 @@ impl Keyboard {
         self.release();
         self.make_sure();
         let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
-        if let Some(before) = self.input.near().filter(|_| self.stale && !self.typing.speaks()) {
-            self.typing.follow(before.as_str());
+        if let Some(before) = self.input.near() {
+            if self.stale && !self.typing.speaks() {
+                self.typing.follow(before.as_str());
+            } else {
+                self.typing.recall(&before);
+            }
         }
         self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
         self.write(edits);
@@ -2920,6 +2924,44 @@ fn letters_typed_after_a_call_are_not_dropped_by_the_next_letter() {
                     calls.keyboard.wait(5000);
                     let text = calls.text();
                     assert!(text.ends_with("네요"), "{app:?} {before:?} {hand:?} silence={silence}: {text:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 앱이 답하지 않는 동안 말하기 시작해 앞의 글을 일부만 안다. 말한 글에 글자를 이어 치고 화면을 돌려도 듣기가 이어져야 한다.
+#[test]
+fn a_turn_after_typing_does_not_stop_when_the_text_before_is_partly_known() {
+    for app in [App::Plain, App::Paragraphs] {
+        for before in ["앞말", "앞말\n", "할 일은 이것입니다."] {
+            for said in ["우리 집 주소.", "우리 집에 가요."] {
+                for (waits, hand) in [(0, Hand::Commit), (1500, Hand::Commit), (1500, Hand::Compose)] {
+                    let mut calls = Calls::new(app, FIELD, true, (before, ""), "가나은행 123-45");
+                    calls.keyboard.next = 1;
+                    // 앞의 글을 고쳐 다음에 말할 때 다시 읽게 한다. 그때 앱이 답하지 않는다.
+                    calls.keyboard.stale = true;
+                    calls.keyboard.input.silent = calls.keyboard.input.now + 400;
+                    calls.hear(0, SegmentState::Listening, "우리 집");
+                    calls.keyboard.voice = false;
+                    calls.keyboard.hand("네", hand);
+                    calls.keyboard.tidy();
+                    calls.hear(0, SegmentState::Done, said);
+                    calls.keyboard.next = 2;
+                    calls.hear(1, SegmentState::Listening, "");
+                    calls.hear(1, SegmentState::Queued, "");
+                    calls.keyboard.wait(500);
+                    calls.keyboard.tidy();
+                    calls.keyboard.wait(waits);
+                    calls.keyboard.close(false);
+                    calls.keyboard.wait(100);
+                    let goes_on = calls.keyboard.turn();
+                    calls.keyboard.tidy();
+                    calls.hear(1, SegmentState::Done, "내일 만나요.");
+                    calls.keyboard.wait(3000);
+                    let text = calls.text();
+                    let case = format!("{app:?} {before:?} {said:?} waits={waits} {hand:?}: {text:?}");
+                    assert!(goes_on && text.contains("내일 만나요"), "goes_on={goes_on} {case}");
                 }
             }
         }
