@@ -2090,8 +2090,13 @@ impl Scene {
             self.add_bar(&mut nodes);
         }
         if self.emojis_open() {
+            // 밀면 위아래의 버튼 밑으로 들어간다. 그 자리에서는 버튼을 읽어야 한다.
+            let Rect { y: top, h: height, .. } = self.emoji_area();
             for (i, rect) in self.emojis(now) {
-                nodes.add_key(Target::Emoji(i), rect, self.emoji(i));
+                let (from, to) = (rect.y.max(top), (rect.y + rect.h).min(top + height));
+                if from < to {
+                    nodes.add_key(Target::Emoji(i), Rect { y: from, h: to - from, ..rect }, self.emoji(i));
+                }
             }
         }
         for (i, key) in self.keys.board().keys().iter().enumerate() {

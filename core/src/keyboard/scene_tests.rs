@@ -753,6 +753,31 @@ fn the_language_list_covers_the_board() {
 }
 
 #[test]
+fn an_emoji_under_a_button_is_not_read_in_its_place() {
+    let mut scene = open(TEXT, false);
+    press(&mut scene, Target::Emojis, 0, 30);
+    let (x, y) = rect(&scene, Target::Emoji(20), 1000).center();
+    let mut partly = false;
+    // 칸의 높이를 넘게 조금씩 민다.
+    for by in 1..=60 {
+        scene.down(0, x, y, 1000 * by);
+        for step in 1..=10 {
+            scene.drag(0, x, y - (by * step) as f32 / 10.0, 1000 * by + 20 * step);
+        }
+        scene.cancel(1000 * by + 300);
+        let nodes = scene.nodes(1000 * by + 900);
+        let (emojis, others): (Vec<_>, Vec<_>) = nodes.iter().partition(|node| matches!(node.target, Target::Emoji(_)));
+        assert!(!emojis.is_empty());
+        partly |= emojis.iter().any(|node| node.rect.h < node.rect.w - 1.0);
+        for (emoji, other) in emojis.iter().flat_map(|emoji| others.iter().map(move |other| (emoji.rect, other))) {
+            let below = other.rect.y + other.rect.h - 0.01 <= emoji.y || emoji.y + emoji.h - 0.01 <= other.rect.y;
+            assert!(below, "{by}: {emoji:?} is under {other:?}");
+        }
+    }
+    assert!(partly, "no emoji went under a button");
+}
+
+#[test]
 fn emojis_open_with_one_press_and_the_same_place_goes_back() {
     let layer = |scene: &mut Scene| scene.keys().board().layer;
     for voice in [false, true] {
