@@ -28,7 +28,7 @@ use crate::{
     rewrite::check::{distance, jamo},
 };
 pub use facts::{Unsure, accept, unsure};
-pub(crate) use facts::{brings_back, relink, same_letters};
+pub(crate) use facts::{brings_back, later, relink, same_letters};
 pub use mend::mend;
 pub use notation::respell;
 use parts::{Atom, Part, parts};

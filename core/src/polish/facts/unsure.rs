@@ -68,59 +68,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         None => (answer.to_owned(), None),
     };
     let bare = without_aside(&old, &bare).unwrap_or(bare);
-    // 모델이 뒤로 옮겨 적은 말이 앞의 일을 해야 하는 까닭이면 두 번 다 하라는 말이다. "연습은 목요일에 하자. 월요일은 체육관이 비어."
-    // "오후 3시에도 주세요"는 앞의 때에도 달라는 말이다.
-    let last = old.len().checked_sub(1).map_or(0, |at| sentence(&old, at).start);
-    // "점심에도 면 먹었으니까 그냥 비빔밥 먹자"의 "에도"는 까닭에 있다.
-    let last =
-        (last..old.len()).rev().find(|&at| old[at].ends_in(&["니까", "서", "지", "네"])).map_or(last, |at| at + 1);
-    let also = old[last..].iter().any(|tok| {
-        let word = tok.raw.trim_end_matches([',', '.', '!', '?']);
-        ["에도", "한테도", "에게도", "께도", "로도", "서도"].iter().any(|tail| word.ends_with(tail))
-    });
-    // "큰 거로 하나, 에이, 작은 거로 3개"에서 "에이"만 뺀 답은 무엇을 거두었는지 알리지 못한다.
-    let sighs = |dropped: &str| read(dropped).iter().all(|tok| tok.is(&["에이", "아이고", "아", "앗", "어", "음"]));
-    // "아침 9시 10시에 전화 주세요"처럼 거둔 때와 새 때가 함께 남은 답
-    let twice = |text: &str| {
-        let time = |tok: &Tok| matches!(tok.value, Some(Value::Time { .. }));
-        let pairs = |toks: &[Tok]| toks.windows(2).filter(|two| time(&two[0]) && time(&two[1])).count();
-        pairs(&read(text)) > pairs(&old)
-    };
-    // "병원은 내일 가자 … 병원은 모레 가자"를 "내일 모레 가자"로 이으면 말하지 않은 때가 된다.
-    // "수요일 오전 10시로"의 "오전"은 앞의 날에 붙는다.
-    let half = |tok: &Tok| tok.starts_in(&["오전", "오후", "아침", "점심", "저녁", "밤", "새벽", "낮"]);
-    let days = |near: &[Tok]| near.iter().all(|tok| matches!(tok.value, Some(Value::Day(_))));
-    let joins = |text: &str| {
-        read(text).windows(2).any(|near| {
-            let spoken = |old: &[Tok]| old[0].core == near[0].core && old[1].core == near[1].core;
-            days(near) && !half(&near[1]) && !old.windows(2).any(spoken)
-        })
-    };
-    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺐다고 알리는 때는 괜찮다.
-    let settled = |told: &Unsure| {
-        let (new, gone) = (read(&told.text), read(&told.dropped));
-        let when = |tok: &&Tok| tok.is(&["지금", "이따", "이따가", "아까", "방금", "요즘"]);
-        // "지금 청소하자 … 아까 청소하자"에서 "아까"만 빠지고 뒤의 "청소하자"가 남은 답
-        let hangs = gone.last().filter(when).is_some_and(|last| {
-            let next = old.iter().rposition(|tok| tok.core == last.core).and_then(|at| old.get(at + 1));
-            next.is_some_and(|next| new.iter().any(|tok| tok.core == next.core))
-        });
-        !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
-    };
-    let sound = |told: &Unsure| {
-        !also
-            && !joins(&told.text)
-            && spans::pauses(said, &told.text) != Some(true)
-            && !spans::splices(said, &told.text)
-            && settled(told)
-            && !sighs(&told.dropped)
-            && !twice(&told.text)
-            && !leaves_old(&old, &told.dropped)
-            && !mixes(&old, &told.dropped)
-            && !answers(&old, &told.text)
-            && !swaps_doer(&old, &told.text)
-            && !forgets(&old, &told.text)
-    };
+    let sound = |told: &Unsure| is_sound(said, &old, told);
     let known = why.as_ref().is_none_or(|why| withdraws(&old, why));
     let told = known.then(|| decide(said, &old, &bare, lines, why)).flatten().filter(sound);
     // "케이크는 초코로 아 아니다 딸기로 하자 애들이 좋아하니까"처럼 까닭을 뒤에 덧붙인 말은 까닭을 떼고 본다.
@@ -146,6 +94,61 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         (!sure).then_some(Unsure { text, dropped })
     });
     told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
+}
+
+/// 넣고 알릴 답 `told`가 말하지 않은 때를 만들거나, 둘 다 하라는 표시가 있는 말에서 하나를 빼지 않았는지 여부.
+pub fn is_sound(said: &str, old: &[Tok], told: &Unsure) -> bool {
+    // 모델이 뒤로 옮겨 적은 말이 앞의 일을 해야 하는 까닭이면 두 번 다 하라는 말이다. "연습은 목요일에 하자. 월요일은 체육관이 비어."
+    // "오후 3시에도 주세요"는 앞의 때에도 달라는 말이다.
+    let last = old.len().checked_sub(1).map_or(0, |at| sentence(old, at).start);
+    // "점심에도 면 먹었으니까 그냥 비빔밥 먹자"의 "에도"는 까닭에 있다.
+    let last =
+        (last..old.len()).rev().find(|&at| old[at].ends_in(&["니까", "서", "지", "네"])).map_or(last, |at| at + 1);
+    let also = old[last..].iter().any(|tok| {
+        let word = tok.raw.trim_end_matches([',', '.', '!', '?']);
+        ["에도", "한테도", "에게도", "께도", "로도", "서도"].iter().any(|tail| word.ends_with(tail))
+    });
+    // "큰 거로 하나, 에이, 작은 거로 3개"에서 "에이"만 뺀 답은 무엇을 거두었는지 알리지 못한다.
+    let sighs = |dropped: &str| read(dropped).iter().all(|tok| tok.is(&["에이", "아이고", "아", "앗", "어", "음"]));
+    // "아침 9시 10시에 전화 주세요"처럼 거둔 때와 새 때가 함께 남은 답
+    let twice = |text: &str| {
+        let time = |tok: &Tok| matches!(tok.value, Some(Value::Time { .. }));
+        let pairs = |toks: &[Tok]| toks.windows(2).filter(|two| time(&two[0]) && time(&two[1])).count();
+        pairs(&read(text)) > pairs(old)
+    };
+    // "병원은 내일 가자 … 병원은 모레 가자"를 "내일 모레 가자"로 이으면 말하지 않은 때가 된다.
+    // "수요일 오전 10시로"의 "오전"은 앞의 날에 붙는다.
+    let half = |tok: &Tok| tok.starts_in(&["오전", "오후", "아침", "점심", "저녁", "밤", "새벽", "낮"]);
+    let days = |near: &[Tok]| near.iter().all(|tok| matches!(tok.value, Some(Value::Day(_))));
+    let joins = |text: &str| {
+        read(text).windows(2).any(|near| {
+            let spoken = |old: &[Tok]| old[0].core == near[0].core && old[1].core == near[1].core;
+            days(near) && !half(&near[1]) && !old.windows(2).any(spoken)
+        })
+    };
+    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺐다고 알리는 때는 괜찮다.
+    let settled = |told: &Unsure| {
+        let (new, gone) = (read(&told.text), read(&told.dropped));
+        let when = |tok: &&Tok| tok.is(&["지금", "이따", "이따가", "아까", "방금", "요즘"]);
+        // "지금 청소하자 … 아까 청소하자"에서 "아까"만 빠지고 뒤의 "청소하자"가 남은 답
+        let hangs = gone.last().filter(when).is_some_and(|last| {
+            let next = old.iter().rposition(|tok| tok.core == last.core).and_then(|at| old.get(at + 1));
+            next.is_some_and(|next| new.iter().any(|tok| tok.core == next.core))
+        });
+        !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
+    };
+    !also
+        && !joins(&told.text)
+        && spans::pauses(said, &told.text) != Some(true)
+        && !spans::splices(said, &told.text)
+        && settled(told)
+        && !sighs(&told.dropped)
+        && !twice(&told.text)
+        && !leaves_old(old, &told.dropped)
+        && !mixes(old, &told.dropped)
+        && !answers(old, &told.text)
+        && !swaps_doer(old, &told.text)
+        && !forgets(old, &told.text)
 }
 
 /// `dropped`를 말한 글에 적힌 그대로 잘라 온 것. "3시~5시"의 "~"처럼 낱말로 나누면서 사라진 부호가 남는다.
@@ -2444,7 +2447,7 @@ fn describes(clause: &[Tok]) -> bool {
 }
 
 /// 하루에 여러 번 하는, 한 번이라도 빠지면 해로운 일인지 여부. 거둔다는 신호가 없으면 때마다 하라는 말로 본다.
-fn cares(clause: &[Tok]) -> bool {
+pub fn cares(clause: &[Tok]) -> bool {
     #[rustfmt::skip]
     const CARES: [&str; 28] = [
         "약", "알약", "물약", "가루약", "혈압약", "당뇨약", "감기약", "안약", "연고", "주사", "인슐린", "혈당", "혈압", "체온", "강아지", "고양이", "사료", "분유", "이유식", "기저귀", "젖병", "알람", "환기", "보습제", "선크림", "로션", "분리수거", "재활용",

@@ -1514,6 +1514,16 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
+/// 자세히 다시 말한 쪽을 뺀 답인지 여부. [`loses_detail`]
+pub fn drops_detail(said: &str, answer: &str) -> bool {
+    let words: Vec<Word> = said.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
+    if words.iter().any(|word| word.letters.is_empty()) {
+        return false;
+    }
+    let loses = |kept: &Vec<bool>| runs(kept).iter().any(|run| loses_detail(&words, kept, run));
+    subsets(&words, &letters(answer)).first().is_some_and(loses)
+}
+
 /// 뒤의 이름을 꾸미는 말만 남기고 앞의 말을 조용히 뺐는지 여부. "우리 집에서 우리 집 강아지가 제일 커"
 pub fn drops_owner(said: &str, answer: &str) -> bool {
     if said.lines().count() != 1 || answer.lines().count() != 1 {

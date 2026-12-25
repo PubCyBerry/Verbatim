@@ -115,6 +115,13 @@ impl Answer {
                 {
                     return Self::Unsure(unsure);
                 }
+                // 모델의 답과 다른 글을 넣으려 하면, 두 번 말한 것 가운데 뒤의 것을 남긴 답인지 본다.
+                if doubtful
+                    && sure.as_deref().is_none_or(|text| !polish::same_letters(text, answer))
+                    && let Some(unsure) = polish::later(asked, answer, lines)
+                {
+                    return Self::Unsure(unsure);
+                }
                 sure.map_or(Self::Refused, Self::Tidied)
             }
         }
@@ -694,7 +701,9 @@ mod tests {
         ] {
             let put = Answer::check(said, answer, true, true);
             let spoken = matches!(&put, Answer::Tidied(text) if polish::same_letters(text, said));
-            assert!(put == Answer::Refused || spoken, "{said} {put:?}");
+            // 뺀 때를 알리며 모델의 답을 그대로 넣는 것은 괜찮다.
+            let told = matches!(&put, Answer::Unsure(told) if told.text == answer && told.dropped.contains("이따"));
+            assert!(put == Answer::Refused || spoken || told, "{said} {put:?}");
         }
     }
 
