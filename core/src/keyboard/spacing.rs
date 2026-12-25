@@ -24,6 +24,8 @@ pub struct Around {
     pub item: Option<ListItem>,
     /// 입력란을 읽지 못해 마지막으로 넣은 글자만 아는지 여부.
     pub unread: bool,
+    /// 읽지 못한 채로 두기로 했는지 여부. 모르는 것은 그대로이므로 [`Self::unread`]는 지우지 않는다.
+    pub settled: bool,
 }
 
 impl From<Option<char>> for Around {
@@ -44,7 +46,7 @@ impl Around {
         // 빈 줄을 하나 두었으면 목록을 끝낸 것이고, 띄우거나 쉼표를 찍었으면 그 항목에 이어 적으려는 것이다.
         let line = before.strip_suffix('\n').unwrap_or(&before);
         let item = list_end(line).filter(|item| is_closed(line) && *item != ListItem::Dashed);
-        let mut around = Self { before, after, item, unread: false };
+        let mut around = Self { before, after, item, unread: false, settled: false };
         around.item = around.item.filter(|_| around.is_at_end());
         around.trim();
         around
@@ -78,6 +80,12 @@ impl Around {
             self.item = self.item_after(text);
         }
         self.before += text;
+        self.trim();
+    }
+
+    /// 읽지 못해 짐작했던 커서 앞의 글이 `before`인 것을 알았다. 그 뒤에 넣은 글까지 읽은 것이다.
+    pub(super) fn learn(&mut self, before: String) {
+        (self.before, self.unread, self.settled) = (before, false, false);
         self.trim();
     }
 

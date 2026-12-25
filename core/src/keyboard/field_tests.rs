@@ -466,6 +466,11 @@ impl Keyboard {
             return;
         }
         done(self.pen.catch_up(&mut self.input, false));
+        if self.stale {
+            self.pen.stop_learning();
+        } else {
+            done(self.pen.learn(&mut self.input, &mut self.typing));
+        }
         self.insert_called();
         self.undouble();
         let speaking = self.listening && !self.unheard.is_empty();
@@ -2796,3 +2801,6 @@ fn a_called_text_is_not_cut_when_a_text_put_twice_is_taken_out() {
         }
     }
 }
+
+#[path = "review_origin_tests.rs"]
+mod origin_review;
