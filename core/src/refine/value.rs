@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::{
     Piece,
     doc::{Doc, Token},
-    range::is_beside,
+    range::{self, One, has_owner, is_beside},
     words::{has_hangul, is_value_tail, may_end_clause, split_josa},
 };
 
@@ -236,6 +236,15 @@ pub fn split_unit(text: &str) -> Option<(&'static Unit, &str)> {
         .find_map(|unit| text.strip_prefix(unit.name).filter(|rest| is_value_tail(rest)).map(|rest| (unit, rest)))
 }
 
+/// 단위로 끝나는 글을 그 앞의 글과 단위로 나눈다. "두 개"를 붙여 적은 "두개"
+pub fn unit_name(text: &str) -> Option<(&str, &'static str)> {
+    let (at, unit) = text.char_indices().find_map(|(at, _)| {
+        let unit = UNITS.iter().find(|unit| text[at..].strip_prefix(unit.name).is_some_and(is_value_tail))?;
+        Some((at, unit.name))
+    })?;
+    Some((&text[..at], unit))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spoken {
     Digits,
@@ -321,6 +330,10 @@ pub fn tells_time(rest: &str, before: Option<&Token>) -> bool {
 }
 
 fn sino_measure(tokens: &[Token], at: usize) -> Option<Measure> {
+    // "할 일 십 이 개"의 "일"은 수가 아니다.
+    if tokens[at].is("일") && has_owner(tokens, at) {
+        return None;
+    }
     let mut number = String::new();
     for i in at..tokens.len() {
         let core = &*tokens[i].core;
@@ -337,10 +350,17 @@ fn sino_measure(tokens: &[Token], at: usize) -> Option<Measure> {
             })
         };
         let unit_at = |i: usize| tokens.get(i).and_then(|t| split_unit(&t.core));
+        // "이십 일 일에", "이십 일 층"의 앞에 있는 "일"은 단위가 아니라 수다.
+        let one = match core == "일" && number.ends_with(['십', '백', '천', '만']) {
+            true => range::one(tokens, at, i),
+            false => One::Day,
+        };
+        if one == One::Either {
+            return None;
+        }
         if !number.is_empty()
             && let Some((unit, rest)) = split_unit(core)
-            // "이십 일 일에"의 앞에 있는 "일"은 단위가 아니라 수다.
-            && !(core == "일" && unit_at(i + 1).is_some_and(|(unit, _)| unit.name == "일"))
+            && one == One::Day
             && let Some(found) = make(&number, unit, rest, false)
         {
             return Some(found);
@@ -420,6 +440,27 @@ impl Measure {
         Some(format!("{number}{gap}{}{}", self.unit.written, self.rest))
     }
 
+    pub fn name(&self) -> &'static str {
+        self.unit.name
+    }
+
+    pub fn rest(&self) -> &str {
+        &self.rest
+    }
+
+    pub fn value(&self) -> u64 {
+        self.value
+    }
+
+    /// 이미 숫자로 적힌 수인지 여부.
+    pub fn is_written(&self) -> bool {
+        self.spoken == Spoken::Digits
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.spoken == Spoken::Native
+    }
+
     /// 크기가 아니라 이름처럼 쓰는 수인지 여부. 쉼표를 넣지 않는다.
     fn is_label(&self) -> bool {
         matches!(self.unit.name, "년" | "호" | "번" | "페이지" | "쪽")
@@ -483,10 +524,10 @@ impl Measure {
         let spans = next.is_some_and(|t| t.among(&SPANS));
         let next_is = |starts: &[&str]| next.is_some_and(|t| starts.iter().any(|start| t.key.starts_with(start)));
         let dated = matches!(self.rest.as_str(), "" | "에" | "에는" | "부터" | "까지" | "입니다" | "이에요" | "날");
-        // "조 원"은 이름일 수 있고, "만 이십 세"의 "만"은 수가 아니다.
+        // "조 원"은 이름일 수 있고, "만 이십 세", "만 오 년"의 "만"은 수가 아니다. "만 오천 명"의 "만"은 수다.
+        let full = first == "만" && matches!(name, "세" | "살" | "년" | "개월" | "주" | "주일" | "일" | "시간");
         let team = (at..at + self.len).any(|i| tokens[i].is("조"));
-        if matches!(self.number.as_str(), "조" | "억") || team || first == "만" && self.len > 2 && usage != Use::Money
-        {
+        if matches!(self.number.as_str(), "조" | "억") || team || full && self.len > 2 && self.value % 10_000 < 1000 {
             return false;
         }
         // "일주일"은 말한 대로 적고, "삼십일도"는 "30일도"일 수 있다.
@@ -495,11 +536,14 @@ impl Measure {
         {
             return false;
         }
+        // "이 십 오 분"처럼 한 글자씩 띄어 적은 수의 "이"는 가리키는 말이 아니다. "이 십 분"과 "이 십오 분"은 어느 쪽인지 알 수 없다.
+        let placed = tokens.get(at + 1).is_some_and(|t| t.among(&["십", "백", "천", "만", "억"]));
+        let spaced = first == "이" && placed && self.number.chars().filter(|&c| digit(c).is_some()).count() > 1;
         match usage {
             // "오월 이 일 때문에"의 "이 일"은 가리키는 말이다.
             Use::Day if first == "이" && next_is(&["때문", "덕분"]) => return false,
             Use::Day if before.is_some_and(|t| t.core.ends_with('월') || t.core.ends_with("일부터")) => {
-                return self.value <= 31 && (first != "이" || dated);
+                return self.value <= 31 && (first != "이" || dated || spaced);
             }
             // "오 박 육 일"
             Use::Day if before.is_some_and(|t| t.core.ends_with('박')) => return self.value <= 31,
@@ -519,7 +563,7 @@ impl Measure {
             _ => {}
         }
         // "이 분", "이 페이지"의 "이"는 가리키는 말일 수 있다.
-        if first == "이" {
+        if first == "이" && !spaced {
             // "이 밀리그램이라는 단위는 뭐예요?"
             if self.rest.ends_with("라는") || next_is(&["무슨", "뭐", "무엇", "뜻"]) {
                 return false;
@@ -562,6 +606,14 @@ impl Measure {
             }
             "대" | "장" | "통" | "줄" => return false,
             _ => {}
+        }
+        // "사 십 이 점 일 구 오"의 "점"은 점수가 아니다.
+        let lone = |at: usize| tokens.get(at).is_some_and(|t| sino(&t.core).is_some_and(|value| value < 10));
+        if name == "점" && next.is_some() && lone(at + self.len) && {
+            let after = at + self.len + 1;
+            lone(after) || tokens.get(after).is_some_and(|t| split_unit(&t.core).is_some())
+        } {
+            return false;
         }
         match usage {
             Use::Money | Use::Count | Use::Hours => self.value >= 10,

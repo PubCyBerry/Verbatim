@@ -198,6 +198,103 @@ fn two_numbers_are_never_changed_by_half() {
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// 두 수를 이어 한 덩이로 말한 것은 모두 숫자로 적거나 모두 말한 대로 둔다. "두 개에서 3개"
+#[test]
+fn a_spoken_range_is_changed_whole_or_not_at_all() {
+    #[rustfmt::skip]
+    const NATIVE: [&str; 14] = [
+        "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열두", "열다섯", "스무", "서른",
+    ];
+    #[rustfmt::skip]
+    const SINO: [&str; 16] = [
+        "일", "이", "삼", "사", "오", "육", "칠", "팔", "구", "십", "십오", "이십", "이십오", "삼십", "백", "이백",
+    ];
+    const COUNTED: [&str; 11] = ["개", "명", "시", "시간", "마리", "살", "잔", "권", "장", "대", "배"];
+    #[rustfmt::skip]
+    const MEASURED: [&str; 16] = [
+        "분", "초", "년", "월", "일", "층", "번", "학년", "퍼센트", "미터", "킬로", "개월", "원", "만 원", "점", "회",
+    ];
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for (numbers, units) in [(&NATIVE[..], &COUNTED[..]), (&SINO[..], &MEASURED[..])] {
+        for (at, low) in numbers.iter().enumerate() {
+            for high in &numbers[at + 1..] {
+                for unit in units {
+                    let ends = |text: &str| !(text.chars().last().unwrap() as u32 - 0xac00).is_multiple_of(28);
+                    let or = |text: &str| if ends(text) { "이나" } else { "나" };
+                    for gap in ["", " "] {
+                        let high = format!("{high}{gap}{unit}");
+                        for said in [
+                            format!("{low}{gap}{unit}에서 {high} 정도야."),
+                            format!("{low}{gap}{unit}부터 {high}까지야."),
+                            format!("{low}{gap}{unit}{} {high}면 돼.", or(unit)),
+                            format!("{low}{gap}{unit} 내지 {high}면 돼."),
+                            format!("{low}{gap}{unit} 아니면 {high} 줘."),
+                            format!("{low}{gap}{unit}, {high} 줘."),
+                            format!("{high}, {low}{gap}{unit} 줘."),
+                            format!("{low}에서 {high} 정도야."),
+                            format!("{low}{} {high}면 돼.", or(low)),
+                            format!("{low} 내지 {high}면 돼."),
+                        ] {
+                            let got = refine(&said, &[], Some("ko"), Rules::ALL).text;
+                            let count = got
+                                .split_whitespace()
+                                .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+                                .count();
+                            read += usize::from(count == 2);
+                            if count == 1 {
+                                wrong.push(format!("{said} -> {got}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(read > 5000, "only {read} are read");
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong[..wrong.len().min(60)].join("\n"));
+}
+
+/// 한 글자씩 띄어 적은 수는 그 수로 읽거나 말한 대로 둔다. "이 십 일 층"이 "20일 층"이 되면 안 된다.
+#[test]
+fn a_number_spaced_out_is_read_whole_or_not_at_all() {
+    const DIGITS: [&str; 10] = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for number in 11..10_000usize {
+        let places = [(1000, "천"), (100, "백"), (10, "십"), (1, "")];
+        let mut words = Vec::new();
+        for (place, name) in places {
+            let digit = number / place % 10;
+            // 앞의 "일"은 말하지 않는다. "백 이 십"
+            if digit > 0 && (digit > 1 || place == 1) {
+                words.push(DIGITS[digit]);
+            }
+            if digit > 0 && place > 1 {
+                words.push(name);
+            }
+        }
+        let spaced = words.join(" ");
+        for unit in ["층", "명", "번", "년", "퍼센트", "킬로", "개", "대", "분", "회"] {
+            // 단위마다 모두 보면 오래 걸린다.
+            if number > 200 && number % 11 != unit.len() {
+                continue;
+            }
+            for (before, after) in [("", "이야."), ("그건 ", "으로 해.")] {
+                let said = format!("{before}{spaced} {unit}{after}");
+                let got = refine(&said, &[], Some("ko"), Rules::ALL).text;
+                let digits: String = got.chars().filter(char::is_ascii_digit).collect();
+                read += usize::from(!digits.is_empty());
+                if !digits.is_empty() && digits != number.to_string() || digits.is_empty() && got != said {
+                    wrong.push(format!("{said} -> {got}"));
+                }
+            }
+        }
+    }
+    assert!(read > 5000, "only {read} are read");
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong[..wrong.len().min(60)].join("\n"));
+}
+
 /// `cargo test --release -p verbatim-core --test refine -- --ignored --nocapture`
 #[test]
 #[ignore = "measures the speed"]
