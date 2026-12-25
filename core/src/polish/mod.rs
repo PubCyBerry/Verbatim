@@ -7,6 +7,7 @@
 //! 방법이 없다. 뺀 묶음은 모두 까닭이 있어야 한다.
 
 mod change;
+mod cue;
 mod facts;
 mod marks;
 pub(crate) mod mend;

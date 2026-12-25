@@ -3,7 +3,7 @@
 //! 모델에는 규칙([`refine`](crate::refine))이 먼저 다듬은 글을 끝의 마침표까지 넘긴다. 규칙 없이 넘기면 숫자를 틀리고, 마침표가 없으면
 //! 모델이 붙인다. 입력란의 앞에 있는 글은 넘기지 않는다. 답에 그 글까지 다시 적는 일이 있다.
 
-use super::wide;
+use super::{cue::revises, wide};
 use crate::rewrite::{Message, Role, tongue::tongue};
 
 /// 다듬는 품질을 잰 언어. 지시문이 언어마다 다르다.
@@ -72,7 +72,7 @@ pub fn opening(tongue: Tongue) -> Vec<Message> {
                 let own = Tongue::of(said, Some("en")).expect("the examples are in the languages that were measured");
                 narrow(own, said)
             }
-            _ => order(said, tongue).text,
+            _ => plain(said),
         };
         [message(Role::User, shown), message(Role::Assistant, (*tidied).to_owned())]
     });
@@ -80,12 +80,24 @@ pub fn opening(tongue: Tongue) -> Vec<Message> {
 }
 
 /// [`opening`]의 뒤에 넘길 것. `said`는 규칙이 다듬은 글이고, `tongue`은 [`Tongue::of`]가 알아낸 그 글의 언어다.
+///
+/// 한국어로 말하다가 마음을 바꾼 신호가 있으면 뒤에 안내를 한 줄 붙인다. 영어에서는 답이 나아지지 않았다. 앞부분은 그대로이므로 미리
+/// 읽어 둔 것을 쓴다.
 pub fn order(said: &str, tongue: Tongue) -> Message {
     let text = match tongue {
-        Tongue::Korean | Tongue::English => format!("Message:\n{said}"),
+        Tongue::Korean if revises(said) => format!("{}\n\n{NOTE}", plain(said)),
+        Tongue::Korean | Tongue::English => plain(said),
         Tongue::Japanese => narrow(tongue, said),
     };
     message(Role::User, text)
+}
+
+/// 바꾼 말을 한 문장으로 적게 하는 안내. 모든 글에 붙이면 목록과 단계를 나누지 않는다. "둘 다 하라는 말이면 둘 다 남겨라"를 더하면 효과가 없다.
+const NOTE: &str = "(Note: if the speaker changed an earlier choice, write that sentence once, starting with the same topic \
+     (~은/는) and ending with the final choice. Leave out the old choice.)";
+
+fn plain(said: &str) -> String {
+    format!("Message:\n{said}")
 }
 
 fn message(role: Role, text: String) -> Message {
@@ -178,6 +190,20 @@ mod tests {
 
     fn refused(prompt: &Prompt, fits: impl Fn(&str, &str) -> bool) -> Vec<&'static str> {
         prompt.shots.iter().filter(|(said, tidied)| !fits(said, tidied)).map(|(said, _)| *said).collect()
+    }
+
+    /// 앞부분은 미리 읽어 두므로 안내가 들어가면 안 된다. 신호가 있는 보기도 안내 없이 보여 준다.
+    #[test]
+    fn the_note_follows_only_a_change_of_mind() {
+        let changed = "소풍은 동물원으로 가요. 잠깐 지난가을에도 거기 갔네요. 식물원으로 가요.";
+        let text = order(changed, Tongue::Korean).text;
+        assert_eq!(text, format!("Message:\n{changed}\n\n{NOTE}"));
+        assert_eq!(order("내일 봐요.", Tongue::Korean).text, "Message:\n내일 봐요.");
+        assert!(!order("明日、いや、wait, 明後日です。", Tongue::Japanese).text.contains(NOTE));
+        for tongue in Tongue::ALL {
+            assert!(opening(tongue).iter().all(|message| !message.text.contains(NOTE)));
+        }
+        assert!(wide::KOREAN.shots.iter().any(|(said, _)| revises(said)));
     }
 
     /// 모델은 보기대로 답하므로, 확인이 막는 보기는 맞게 고쳐도 버려진다.
