@@ -37,6 +37,7 @@ use turn::{keeps_both, turns};
 
 pub use later::later;
 pub use spans::{brings_back, relink, trim};
+pub(super) use tok::item;
 pub use unsure::{Unsure, same_letters, unsure};
 
 /// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
@@ -90,6 +91,21 @@ fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     }
     let held = spans::hold(said.trim(), &text).map_err(Fault::Removed)?.filter(|text| scope::check(said, text).is_ok());
     Ok(held.unwrap_or(text))
+}
+
+/// 머뭇거리며 끼운 낱말인지 여부. "음", "뭐지"
+///
+/// "그리고", "또", "이렇게"처럼 앞뒤의 말을 잇는 것은 아니다. "아"는 "아 참"처럼 뒤의 말과 함께 뜻을 갖는다.
+pub(super) fn is_said_in_vain(word: &str) -> bool {
+    const PAUSES: [&str; 13] =
+        ["음", "어", "흠", "저기", "뭐지", "뭐냐", "그니까", "그러니까", "그", "좀", "um", "uh", "hmm"];
+    let toks = read(word);
+    !toks.is_empty() && toks.iter().all(|tok| tok.is(&PAUSES))
+}
+
+/// 부탁으로 맺은 낱말인지 여부. "줘", "주세요"
+pub(super) fn is_request(word: &str) -> bool {
+    read(word).last().is_some_and(Tok::requests)
 }
 
 /// 물음표를 붙여서 받지 않은 답이면 끝의 물음표를 떼고 다시 본 글.

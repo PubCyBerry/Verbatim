@@ -91,8 +91,23 @@ impl Answer {
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
+        if polish::is_short_list(asked, &answer) {
+            return Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful);
+        }
+        // 확인하면서 되살린 말 때문에 항목이 줄거나 한 항목에 두 문장이 섞일 수 있다.
+        match Self::spaced(asked, &answer, lines, doubtful) {
+            Self::Tidied(text) | Self::Unsure(Unsure { text, .. })
+                if polish::is_short_list(asked, &text) || polish::straddles(asked, &answer, &text) =>
+            {
+                Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful)
+            }
+            found => found,
+        }
+    }
+
+    fn spaced(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // 띄어쓰기는 말한 글과 같게 되돌려 확인하고, 뜻이 달라지지 않는 것만 답대로 띄어 쓴다. "사와"와 "사 와"
-        let (plain, cuts) = polish::unspace(asked, &answer);
+        let (plain, cuts) = polish::unspace(asked, answer);
         match Self::weigh(asked, &plain, lines, doubtful) {
             Self::Same if !cuts.is_empty() => Self::Tidied(polish::respace(&plain, &cuts)),
             Self::Tidied(text) => Self::Tidied(polish::respace(&text, &cuts)),
@@ -912,6 +927,17 @@ mod tests {
         desk.follow(ON, 2400);
         assert_eq!(desk.shown(), (TWICE, ""));
         assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn two_things_to_do_stay_a_sentence() {
+        let said = "내일 단체 손님 와. 숟가락은 창고에서 꺼내 놓고 물컵도 한 번 더 헹궈 놔 줘.";
+        let answer = "내일 단체 손님 와.\n- 숟가락은 창고에서 꺼내 놓기\n- 물컵도 한 번 더 헹구기";
+        assert_eq!(Answer::check(said, answer, true, true), Answer::Same);
+        let said = "음 침대 시트 걷어 줘 그리고 열쇠는 식탁에 놔 줘";
+        let answer = "- 침대 시트 걷기\n- 열쇠는 식탁에 놓기";
+        let put = "침대 시트 걷어 줘 그리고 열쇠는 식탁에 놔 줘";
+        assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(put.to_owned()));
     }
 
     #[test]
