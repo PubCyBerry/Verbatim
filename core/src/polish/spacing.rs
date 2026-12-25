@@ -21,7 +21,7 @@ const HELPS: [&str; 46] = [
 ];
 
 /// [`HELPS`]의 앞에 오는 한 글자 동사. "내놔"와 "내 놔"는 다른 말이다.
-const DEEDS: [&str; 9] = ["해", "사", "써", "꺼", "켜", "봐", "빼", "떼", "가"];
+const DEEDS: [&str; 10] = ["해", "와", "사", "써", "꺼", "켜", "봐", "빼", "떼", "가"];
 
 /// 앞의 동사가 꾸미는 말. "할 때", "먹을 거야"
 #[rustfmt::skip]
@@ -39,8 +39,12 @@ const UNITS: [&str; 12] = ["개", "명", "잔", "병", "시간", "마리", "그�
 
 /// 뜻을 바꾸지 않고 띄어 쓸 수 있는 두 말.
 #[rustfmt::skip]
-const PAIRS: [(&str, &[&str]); 5] = [
-    ("안", &["돼", "돼요", "됩니다", "되면", "해", "해요", "해도", "할래", "할게", "할게요"]),
+const PAIRS: [(&str, &[&str]); 8] = [
+    // "안치기만"과 "안방", "못생겼어"는 다른 말이므로 뒤가 온전한 동사일 때만 띄운다.
+    ("안", &["돼", "돼요", "됩니다", "되면", "되는", "된", "된다", "된다는", "됐어", "해", "해요", "해도", "했어", "할래", "할게", "할게요", "와", "와요", "왔어", "갔어"]),
+    ("못", &["가", "가요", "갔어", "와", "와요", "왔어", "해", "해요", "했어", "하겠어", "하겠어요"]),
+    ("장", &["보는", "보러", "보고"]),
+    ("온", &["지"]),
     ("이번", &["주", "주에", "주말", "주말에", "달", "달에"]),
     ("다음", &["주", "주에", "달", "달에"]),
     ("집", &["앞", "앞에", "앞에서", "앞으로", "근처", "근처에"]),
@@ -129,6 +133,8 @@ fn as_said(said: &[(String, bool)], words: &[&str], cuts: &mut Cuts) -> Option<(
     let whole: String = parts[..used].concat();
     // "5,500원"의 쉼표는 그대로 둔다.
     let raw = words[..used].concat();
+    // 뒤에 따로 말한 낱말. "갈아줄수 있어"
+    let after = words.get(used).map(|word| letters(word));
     if run.len() == 1 {
         let mut count = 0;
         let at = |part: &String| {
@@ -136,17 +142,15 @@ fn as_said(said: &[(String, bool)], words: &[&str], cuts: &mut Cuts) -> Option<(
             count
         };
         let ends: Vec<usize> = parts[..used - 1].iter().map(at).collect();
-        let kept: Vec<usize> = (1..used)
-            .filter(|&i| may_part(&parts[i - 1], &parts[i], parts.get(i + 1).filter(|_| i + 1 < used)))
-            .map(|i| ends[i - 1])
-            .collect();
-        if !kept.is_empty() && !cuts.iter().any(|(word, _)| *word == whole) {
-            cuts.push((whole.clone(), kept));
+        // 한 자리라도 받지 않는 것이면 모두 되돌린다. "만두세개"를 "만 두세 개"로 띄운 답에서 "만두세 개"가 되지 않게 한다.
+        let known = (1..used).all(|at| may_part(&parts[..used], at, after.as_deref()));
+        if known && !cuts.iter().any(|(word, _)| *word == whole) {
+            cuts.push((whole.clone(), ends));
         }
         return Some((raw, used));
     }
     // 띄어 말한 것을 붙인 답도 뜻이 달라질 수 있다. "이 만 원"과 "이만 원"
-    if used == 1 && run.windows(2).all(|two| may_join(&two[0], &two[1])) {
+    if used == 1 && (is_number(&run) || run.windows(2).all(|two| may_join(&two[0], &two[1]))) {
         return None;
     }
     let mut count = 0;
@@ -180,8 +184,10 @@ fn spelled(said: &[(String, bool)], whole: &str) -> Option<Vec<String>> {
     })
 }
 
-/// 붙여 적은 `left`와 `right`를 띄어 써도 뜻이 같은지 여부. `after`는 같은 낱말 안에서 그 뒤에 띄어 쓴 말이다.
-fn may_part(left: &str, right: &str, after: Option<&String>) -> bool {
+/// 붙여 적은 낱말을 나눈 `parts`에서 `at`번째의 앞을 띄어 써도 뜻이 같은지 여부. `following`은 그 뒤에 따로 말한 낱말이다.
+fn may_part(parts: &[String], at: usize, following: Option<&str>) -> bool {
+    let (left, right) = (parts[at - 1].as_str(), parts[at].as_str());
+    let after = parts.get(at + 1).map(String::as_str).or(following);
     let last = left.chars().last();
     let size = left.chars().count();
     let vowel = last.filter(|c| is_syllable(*c)).map(|c| (c as u32 - '가' as u32) % 588);
@@ -193,23 +199,77 @@ fn may_part(left: &str, right: &str, after: Option<&String>) -> bool {
             word.strip_prefix(unit).is_some_and(|rest| ["", "만", "에", "로", "요", "쯤", "정도"].contains(&rest))
         })
     };
+    // "몇시예요", "몇명이나"
+    let asked = |word: &str| {
+        const ENDS: [&str; 12] =
+            ["", "에", "이나", "이야", "이에요", "예요", "에요", "야", "까지", "부터", "쯤", "으로"];
+        let more = ["번", "분", "층", "호", "살", "년", "인분"];
+        UNITS.iter().chain(&more).any(|unit| word.strip_prefix(unit).is_some_and(|rest| ENDS.contains(&rest)))
+    };
+    // "두부두모"처럼 이름과 수와 단위를 모두 붙여 적은 것. 이름이 앞에 있으면 단위인 것이 분명하다.
+    let measure = |word: &str| {
+        const MORE: [&str; 13] = ["모", "단", "판", "통", "팩", "캔", "컵", "포기", "송이", "박스", "상자", "봉", "근"];
+        const ENDS: [&str; 7] = ["", "만", "이랑", "랑", "하고", "이요", "요"];
+        UNITS.iter().chain(&MORE).any(|unit| word.strip_prefix(unit).is_some_and(|rest| ENDS.contains(&rest)))
+    };
+    let named = |at: usize| {
+        at > 0
+            && parts[at - 1].chars().count() > 1
+            && ONES.contains(&parts[at].as_str())
+            && parts.get(at + 1).is_some_and(|unit| measure(unit))
+    };
+    let counted = named(at) || named(at - 1);
     COMES.contains(&left) && COMING.contains(&right)
         || linked && (size > 1 || DEEDS.contains(&left)) && HELPS.contains(&right)
         || modifies && THINGS.contains(&right)
         || modifies && right == "수" && after.is_some_and(|next| next.starts_with(['있', '없']))
         || left == "수" && right.starts_with(['있', '없'])
         || ONES.contains(&left) && unit(right)
+        || left == "몇" && asked(right)
         || ["천", "만", "백"].iter().any(|scale| left.ends_with(scale))
             && ["원", "원만", "원에", "원이야", "원이에요"].contains(&right)
         || right == "좀" && size > 1
-        || PAIRS.iter().any(|(first, seconds)| *first == left && seconds.contains(&right))
+        || counted
+        || right.strip_prefix('씨').is_some_and(|rest| ["", "가", "는", "한테", "랑", "도"].contains(&rest))
+            && size > 1
+            && !["아저", "아가", "마음"].contains(&left)
+        // "잘못했어"의 "못"은 낱말의 처음이 아니다.
+        || at == 1 && PAIRS.iter().any(|(first, seconds)| *first == left && seconds.contains(&right))
+}
+
+/// 한 자씩 띄어 적힌 한 수인지 여부. "이 십 명", "백 육 십"
+///
+/// "이 백 명", "이 천 원", "이 만 원"의 "이"는 가리키는 말일 수 있고, "삼 사 일"은 어림수다.
+fn is_number(run: &[String]) -> bool {
+    const ENDS: [&str; 10] = ["에서", "에", "까지", "부터", "정도", "쯤", "으로", "은", "이", "이야"];
+    let mut run = run.to_vec();
+    // "백 육 십에서"
+    if let Some(last) = run.last_mut()
+        && let Some(bare) = ENDS.iter().find_map(|end| last.strip_suffix(end)).filter(|bare| bare.chars().count() == 1)
+    {
+        *last = bare.to_owned();
+    }
+    let digit = |word: &str| "일이삼사오육칠팔구".contains(word);
+    let scale = |word: &str| ["십", "백", "천"].contains(&word);
+    let points = run[0] == "이" && ["백", "천"].contains(&run[1].as_str());
+    !points
+        && run.iter().all(|word| word.chars().count() == 1 && (digit(word) || scale(word)))
+        && run.iter().any(|word| scale(word))
+        && !run.windows(2).any(|two| digit(&two[0]) && digit(&two[1]))
 }
 
 /// 띄어 말한 `left`와 `right`가 본디 한 낱말인지 여부. "맛 있게", "그 때"
 ///
 /// "확인할 게 있어"와 "확인할게"는 다른 말이므로 "게"는 붙이지 않는다.
 fn may_join(left: &str, right: &str) -> bool {
-    ["맛", "멋", "재미"].contains(&left) && right.starts_with(['있', '없'])
+    // "하다"가 붙어 한 낱말이 되는 말
+    #[rustfmt::skip]
+    const NAMES: [&str; 14] = [
+        "생각", "전화", "예약", "주문", "확인", "연락", "준비", "부탁", "청소", "출발", "시작", "결제", "취소", "정리",
+    ];
+    NAMES.contains(&left) && right.starts_with(['하', '해', '했', '할', '합'])
+        || ["입니다", "입니까", "이에요", "예요"].contains(&right)
+        || ["맛", "멋", "재미"].contains(&left) && right.starts_with(['있', '없'])
         || ["그", "이"].contains(&left) && right.starts_with('때')
 }
 
@@ -262,6 +322,31 @@ mod tests {
             ("내가 할수있어.", "내가 할 수 있어.", "내가 할 수 있어."),
             ("갈때 전화해줘", "갈 때 전화해 줘.", "갈 때 전화해 줘."),
             ("사과 두개만 사와", "사과 두 개만 사 와.", "사과 두 개만 사 와."),
+            ("지금 몇시예요?", "지금 몇 시예요?", "지금 몇 시예요?"),
+            ("전구 갈아줄수 있어?", "전구 갈아줄 수 있어?", "전구 갈아줄 수 있어?"),
+            ("그건 품절 입니다.", "그건 품절입니다.", "그건 품절입니다."),
+            ("그렇게 생각 하지 마.", "그렇게 생각하지 마.", "그렇게 생각하지 마."),
+            ("이 십 명 와.", "이십 명 와.", "이십 명 와."),
+            ("백 육 십 원.", "백육십 원.", "백육십 원."),
+            ("키는 백 육 십에서 멈췄어.", "키는 백육십에서 멈췄어.", "키는 백육십에서 멈췄어."),
+            ("삼 사 일 걸려.", "삼사 일 걸려.", "삼 사 일 걸려."),
+            ("이 백 명이 다 우리 손님이야.", "이백 명이 다 우리 손님이야.", "이 백 명이 다 우리 손님이야."),
+            ("이 백 육 십 명이야.", "이백육십 명이야.", "이 백 육 십 명이야."),
+            ("이 천 원짜리 줘.", "이천 원짜리 줘.", "이 천 원짜리 줘."),
+            ("두부두모랑 우유한통 사와.", "두부 두 모랑 우유 한 통 사 와.", "두부 두 모랑 우유 한 통 사 와."),
+            ("나는 못가.", "나는 못 가.", "나는 못 가."),
+            ("그건 안되는 거야.", "그건 안 되는 거야.", "그건 안 되는 거야."),
+            ("민지씨한테 물어봐.", "민지 씨한테 물어봐.", "민지 씨한테 물어봐."),
+            ("장보러 가자.", "장 보러 가자.", "장 보러 가자."),
+            // "못"과 "안"이 낱말의 일부인 말과, 띄우면 다른 말이 되는 수
+            ("파일을 잘못했어.", "파일을 잘 못 했어.", "파일을 잘못했어."),
+            ("걔 못생겼어.", "걔 못 생겼어.", "걔 못생겼어."),
+            ("안방 치워.", "안 방 치워.", "안방 치워."),
+            ("천장 봐.", "천 장 봐.", "천장 봐."),
+            ("두부 사.", "두 부 사.", "두부 사."),
+            ("삼일 운동.", "삼 일 운동.", "삼일 운동."),
+            ("만두세개 줘.", "만 두세 개 줘.", "만두세개 줘."),
+            ("아저씨 와.", "아저 씨 와.", "아저씨 와."),
             ("맛 있게 먹어.", "맛있게 먹어.", "맛있게 먹어."),
             ("그건 안돼.", "그건 안 돼.", "그건 안 돼."),
         ] {
