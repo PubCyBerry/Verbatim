@@ -1205,14 +1205,135 @@ fn is_loose(words: &[Word], later: &[usize], at: usize) -> bool {
     ADVERBS.contains(&word) || ASKS.contains(&word) && later.iter().any(asks)
 }
 
+/// 부호 없이 이어진 토막 `run`의 첫 이름이 바로 뒤에서 다시 나온 것.
+struct Again {
+    /// 토막의 낱말과 뒤의 낱말. 군말은 뺀다.
+    said: Vec<usize>,
+    later: Vec<usize>,
+    /// 처음부터 같은 이름이 이어진 수.
+    same: usize,
+}
+
+fn again(words: &[Word], kept: &[bool], run: &Range<usize>) -> Option<Again> {
+    let plain = |at: &usize| !is_plain_filler(&words[*at]);
+    let said: Vec<usize> = run.clone().filter(plain).collect();
+    let later: Vec<usize> = (run.end..words.len()).filter(|&at| kept[at]).filter(plain).take(8).collect();
+    let same = said.iter().zip(&later).take_while(|(a, b)| alike(&words[**a], &words[**b])).count();
+    let whole = !run.clone().any(|at| words[at].raw.ends_with(MARKS));
+    (whole && same > 0 && said.len() < 7 && later.len() > same).then_some(Again { said, later, same })
+}
+
+/// 다시 나온 이름이 조사 없이 뒤의 다른 이름을 꾸미는지 여부. "동생한테 동생 옷 좀 갖다줘"의 앞의 "동생한테"는 버린 말이 아니다.
+fn owns(words: &[Word], Again { said, later, same }: &Again) -> bool {
+    let josa = |at: usize| read(words[at].raw).first().map(|tok| tok.josa().to_owned()).unwrap_or_default();
+    // "모임에서 모임 끝나고", "산 거를 산 거 중에"
+    const AFTER: [&str; 10] = ["끝나고", "끝나면", "끝나서", "중에", "중에서", "때", "때문에", "전에", "후에", "뒤에"];
+    let next = &words[later[*same]];
+    let acts = is_whole_verb(&next.letters) || read(next.raw).iter().any(|tok| tok.is_verb() || tok.is_surely_verb());
+    // "거실 불을 거실 불 좀 꺼 줘", "할머니께 할머니 댁에"
+    let apart = words.get(later[same - 1] + 1).is_some_and(is_plain_filler)
+        || next.letters.starts_with('댁') && matches!(&*josa(said[same - 1]), "께" | "한테" | "에게");
+    !josa(said[same - 1]).is_empty()
+        && josa(later[same - 1]).is_empty()
+        && read(words[later[same - 1]].raw).iter().all(|tok| tok.value.is_none())
+        && !acts
+        && !apart
+        // "이번에 이번 주는"
+        && !["이번", "다음", "지난번", "저번"].contains(&words[later[same - 1]].letters.as_str())
+        && !AFTER.contains(&next.letters.as_str())
+}
+
+/// 어떤 사람이 자기 일을 말한 것을 옮겼는지 여부. "형이 형은 안 간다고 했어", "민지가 민지는 그날 바쁘대"
+fn quotes(words: &[Word], Again { said, later, same }: &Again) -> bool {
+    let josa = |at: usize| split_josa(&words[at].letters).1;
+    let told = |at: &usize| {
+        let word = words[*at].letters.as_str();
+        ["다고", "라고", "자고", "냐고", "대", "대요", "래", "래요"].iter().any(|tail| word.ends_with(tail))
+    };
+    matches!(josa(said[same - 1]), "이" | "가")
+        && matches!(josa(later[same - 1]), "은" | "는")
+        && later[*same..].iter().any(told)
+}
+
+/// 맺지 않은 토막의 첫 이름부터 다시 말했는지 여부. "화분이 화분을 어디로 옮겼는지", "계약금을 언제 계약금은 언제까지"
+///
+/// "친구가 친구를 데려왔어"처럼 둘 다 필요한 말과 모양이 같으므로 알리지 않고는 빼지 않는다.
+fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    let Some(found) = again(words, kept, run) else { return false };
+    if owns(words, &found) {
+        return false;
+    }
+    let Again { said, later, same } = &found;
+    let toks = |at: usize| read(words[at].raw);
+    let josa = |at: usize| toks(at).first().map(|tok| tok.josa().to_owned()).unwrap_or_default();
+    let (one, two) = (josa(said[same - 1]), josa(later[same - 1]));
+    // "집에서 집으로"는 떠나는 곳과 가는 곳이고, "이 반은 이 반에서"는 온전한 말이다.
+    let leaves = matches!(&*one, "에서" | "부터") && matches!(&*two, "로" | "으로" | "까지" | "에");
+    let stays = matches!(&*one, "은" | "는" | "이" | "가") && matches!(&*two, "에서" | "라서" | "이라서");
+    // "형이 책을 형이 산 책을"의 뒤의 "형이"는 책을 산 사람이다.
+    let modifies = words[said[same - 1]].letters == words[later[same - 1]].letters
+        && toks(later[*same]).iter().any(|tok| describes(tok) && tok.josa().is_empty());
+    let both = later.iter().any(|&at| {
+        let word = words[at].letters.as_str();
+        ["둘", "모두", "전부", "각각", "같이", "함께"].contains(&word) || word.ends_with('씩')
+    });
+    // "고양이가 고양이를 물었어"는 온전한 말이다. 길면 다시 시작한 것일 때가 많다.
+    let short = later.len() < same + 2;
+    // "고양이가 사료를 고양이 사료에 섞어 줬어"의 "고양이가"도 버린 말이다. 가운데만 빼고 그것을 남기면 누가 했는지가 뒤집힌다.
+    // "누나가 이번에 누나는 이번에 못 온대"는 앞뒤가 모두 하는 쪽이라 뒤집히지 않는다. "고양이"는 "고양"에 "이"가 붙은 것으로도 읽혀, 앞부분이
+    // 같은지를 먼저 본다.
+    let doer = |at: usize| matches!(split_josa(&words[at].letters).1, "이" | "가" | "은" | "는" | "께서");
+    let named = |at: usize, other: usize| {
+        let (one, two) = (words[at].letters.as_str(), words[other].letters.as_str());
+        let bare = two.chars().count() > 1 && one.starts_with(two);
+        one != two && (bare || alike(&words[at], &words[other]) && !(doer(at) && doer(other)))
+    };
+    let stale = (0..run.start)
+        .rev()
+        .take_while(|&at| !words[at].raw.ends_with(['.', '?', '!']))
+        .filter(|&at| kept[at])
+        .take(4)
+        .any(|at| said.iter().any(|&other| named(at, other)));
+    if leaves || stays || modifies || both || short || stale || quotes(words, &found) {
+        return false;
+    }
+    let left = |at: usize| later.iter().any(|&other| alike(&words[at], &words[other]));
+    let open = said.iter().all(|&at| {
+        // "아까"는 동사와 끝이 같고, "책을 샀는데 책을"의 "샀는데"는 따로 있었던 일이다.
+        let acts = finished(&words[at]) || LINKS.iter().any(|tail| words[at].letters.ends_with(tail));
+        (left(at) || !acts)
+            && toks(at).iter().all(|tok| {
+                let place = matches!(tok.josa(), "에" | "에서" | "로" | "으로" | "까지" | "부터" | "한테" | "께");
+                !tok.denies() && !tok.requests() && !tok.supposes() && (left(at) || tok.value.is_none() && !place)
+            })
+    });
+    // 이름만 되풀이했으면 앞의 이름에 조사가 있거나, 뒤에 버린 말이 더 있어야 한다. "사과 사과 주스"
+    let marked = said[..*same].iter().any(|&at| !josa(at).is_empty());
+    // "영화 표를 영화 시간을 좀 알아봐"
+    let slot = || {
+        let role = |at: usize| match josa(at).as_str() {
+            "를" => "을".to_owned(),
+            "가" => "이".to_owned(),
+            other => other.to_owned(),
+        };
+        let pair = said.get(*same).zip(later.get(*same));
+        pair.is_some_and(|(&a, &b)| !josa(a).is_empty() && role(a) == role(b)) && said.len() == same + 1
+    };
+    open && (marked || slot())
+}
+
 /// 앞의 토막의 마지막 말을 같은 자리의 다른 말로 바꿔 다시 말했는지 여부. "세탁기 버튼이, 세탁기 전원이", "냉장고에 냉동실에"
 fn swapped(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    if !words[run.end - 1].raw.ends_with(MARKS) && resumes(words, kept, run) {
+        return true;
+    }
     let Some(Opening { said, later, marked }) = opening(words, kept, run) else { return false };
     let single = |at: usize| read(words[at].raw).into_iter().next().filter(|tok| tok.value.is_none());
     let (first, last) = (said[0], said[said.len() - 1]);
     // "Could you send me could you email me the photos"
     if words[last].letters.is_ascii() {
-        const WHOM: [&str; 8] = ["me", "him", "her", "them", "us", "it", "up", "out"];
+        const WHOM: [&str; 13] =
+            ["me", "him", "her", "them", "us", "it", "up", "out", "if", "when", "where", "what", "how"];
         let same = said.iter().zip(&later).take_while(|(a, b)| words[**a].letters == words[**b].letters).count();
         return begins_at(words, run.start)
             && same > 1
@@ -1756,6 +1877,41 @@ mod tests {
             "제가 저희 팀을 맡았어요.",
         ] {
             assert_eq!(trim(said), None, "{said}");
+        }
+    }
+
+    /// 부호 없이 같은 이름으로 다시 시작한 말. 둘 다 필요한 말과 모양이 같아 조용히는 받지 않는다.
+    #[test]
+    fn a_name_started_again_without_a_mark_is_told() {
+        for (said, answer, dropped) in [
+            ("화분이 화분을 어디로 옮겼는지 모르겠네.", "화분을 어디로 옮겼는지 모르겠네.", "화분이"),
+            ("우리 이모가 우리 이모께서 보내 주신 거예요.", "우리 이모께서 보내 주신 거예요.", "우리 이모가"),
+            ("계약금을 언제 계약금은 언제까지 내면 되나요?", "계약금은 언제까지 내면 되나요?", "계약금을 언제"),
+            ("아까 산 거를 아까 산 거 중에 뭐가 제일 비쌌어?", "아까 산 거 중에 뭐가 제일 비쌌어?", "아까 산 거를"),
+            ("그 계약서를 제가 계약서는 내일 보내겠습니다.", "계약서는 내일 보내겠습니다.", "그 계약서를 제가"),
+            ("영화 표를 영화 시간을 좀 알아봐 줄래?", "영화 시간을 좀 알아봐 줄래?", "영화 표를"),
+            ("Can you see if, can you see when it opens?", "Can you see when it opens?", "Can you see if"),
+            ("동생이 숙제를 동생은 숙제를 벌써 다 했어.", "동생이 숙제를 벌써 다 했어.", "숙제를 동생은"),
+        ] {
+            assert!(accept(said, answer, true).is_err(), "{said}");
+            let told = unsure(said, answer, true).unwrap_or_else(|| panic!("{said}"));
+            assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+        // 뒤의 이름이 다른 이름을 꾸미거나, 때나 곳이 뒤에 없거나, 떠나는 곳과 가는 곳이다.
+        for (said, answer) in [
+            ("형이 이번에 형 이사가 이번 토요일이야.", "형 이사가 이번 토요일이야."),
+            ("동생한테 동생 옷 좀 갖다줘.", "동생 옷 좀 갖다줘."),
+            ("민지가 민지는 그날 바쁘대.", "민지는 그날 바쁘대."),
+            ("가방에 가방 끈도 넣어 줘.", "가방 끈도 넣어 줘."),
+            ("네가 네 방 치워.", "네 방 치워."),
+            ("집에서 집으로 바로 보내 주세요.", "집으로 바로 보내 주세요."),
+            ("어제 우리가 우리 지난주에 산 거 어디 있어?", "우리 지난주에 산 거 어디 있어?"),
+            ("책을 샀는데 책을 잃어버렸어.", "책을 잃어버렸어."),
+            // 버린 시작인 "고양이가"를 남기면 고양이에게 준 것이 고양이가 섞은 것이 된다.
+            ("고양이가 사료를 고양이 사료에 섞어 줬어.", "고양이가 사료에 섞어 줬어."),
+            ("아이가 어제 장화를 아이 장화에 이름을 써 뒀어.", "아이가 어제 장화에 이름을 써 뒀어."),
+        ] {
+            assert!(accept(said, answer, true).is_err() && unsure(said, answer, true).is_none(), "{said}");
         }
     }
 
