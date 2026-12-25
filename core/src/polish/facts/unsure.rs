@@ -207,6 +207,7 @@ fn revised(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
     if old.len() > LONGEST {
         return None;
     }
+    let count = |text: &str| text.chars().filter(|letter| letter.is_alphanumeric()).count();
     let last = sentence(old, old.len().checked_sub(1)?).start;
     // 신호만 있는 문장도 신호다. "다시 정정할게요. 2만 5천 원씩이에요."
     let mut lead = last;
@@ -312,6 +313,10 @@ fn revised(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
                         if verb.is_empty() || verb.ends_with(['.', '?', '!']) { verb } else { format!("{verb}.") };
                     let text = [front.clone(), value.join(" "), verb, middle.join(" ")].join(" ");
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    // 값 하나만 바꾼 글이므로 길이가 답과 크게 다르면 답이 아니다. 같은 말을 되풀이한 글에서 이런 후보가 많이 나온다.
+                    if count(&text).abs_diff(count(judge.answer)) > 70 {
+                        continue;
+                    }
                     if let Some(text) = judge.accepts(text) {
                         let dropped = raw(first.start + at..first.start + at + size).join(" ");
                         return Some(Unsure { text, dropped: dropped.trim_end_matches(['.', ',']).to_owned() });
@@ -702,64 +707,96 @@ enum Left {
     Whole,
 }
 
-/// 다시 만든 글이 모델의 답인지 [`accept`]로 확인하는 것. 같은 말을 되풀이한 글에서는 후보가 많아 확인을 아낀다.
+/// 다시 만든 글이 모델의 답인지 [`accept`]로 확인하는 것. [`accept`]는 글이 길수록 오래 걸리므로, 답일 수 없는 글을 먼저 버린다.
 struct Judge<'a> {
     said: &'a str,
     answer: &'a str,
     lines: bool,
-    /// 답의 글자마다의 수
-    letters: HashMap<char, i32>,
+    /// 답에 있는 낱말의 첫 글자와 그 수
+    words: HashMap<String, usize>,
     /// 이미 확인해 답이 아니었던 글
     tried: HashSet<String>,
-    /// 더 확인할 수 있는 횟수
-    left: usize,
 }
 
 impl<'a> Judge<'a> {
     fn new(said: &'a str, answer: &'a str, lines: bool) -> Self {
-        // 보통의 말에서는 몇 번이면 끝난다. 확인 한 번의 시간은 글이 길수록 늘어나므로 긴 글에서는 적게 한다.
-        let most = (400 / said.split_whitespace().count().max(1)).clamp(6, 24);
-        Self { said, answer, lines, letters: letters(answer), tried: HashSet::new(), left: most }
+        Self { said, answer, lines, words: initials(answer), tried: HashSet::new() }
     }
 
     /// `text`를 답으로 볼 수 있으면 넣을 글.
     fn accepts(&mut self, text: String) -> Option<String> {
-        if self.left == 0 || !self.resembles(&text) || self.tried.contains(&text) {
+        if self.tried.contains(&text) {
             return None;
         }
-        self.left -= 1;
-        let found = accept(&ended(text.clone(), self.said), self.answer, self.lines).ok();
-        let found = found.filter(|found| same_letters(found, self.answer));
+        let (part, whole) = apart(&text, self.answer);
+        let found = (self.resembles(&text) && (part.0 == whole.0 || self.passes(part.0, part.1).is_some()))
+            .then(|| self.passes(whole.0, whole.1))
+            .flatten();
         if found.is_none() {
             self.tried.insert(text);
         }
         found
     }
 
-    /// 글자가 답과 비슷한지 여부. 군말, 조사, 말끝, 수의 표기만큼은 달라도 된다.
+    fn passes(&self, text: &str, answer: &str) -> Option<String> {
+        let found = accept(&ended(text.to_owned(), self.said), answer, self.lines).ok();
+        found.filter(|found| same_letters(found, answer))
+    }
+
+    /// 낱말이 답과 비슷한지 여부. [`accept`]는 군말과 조사와 말끝이 다른 것만 받으므로, 첫 글자까지 다른 낱말은 거의 없다.
     fn resembles(&self, text: &str) -> bool {
-        let mut rest = self.letters.clone();
-        for (letter, count) in letters(text) {
-            *rest.entry(letter).or_default() -= count;
-        }
-        let apart: i32 = rest.values().map(|count| count.abs()).sum();
-        // 한쪽에만 있는 낱말. 하나쯤은 표기가 달라진 것일 수 있다. "티비"와 "TV"
-        let only = |from: &str, to: &str| {
-            let starts = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>();
-            let known: HashSet<String> = to.split_whitespace().map(starts).collect();
-            let words = from.split_whitespace().map(starts);
-            words.filter(|word| word.chars().all(char::is_alphabetic) && !known.contains(word)).count()
-        };
-        apart <= 24 && only(self.answer, text) <= 2 && only(text, self.answer) <= 2
+        let words = initials(text);
+        let gone = words.keys().filter(|word| !self.words.contains_key(*word)).count();
+        let added: usize =
+            self.words.iter().map(|(word, count)| count.saturating_sub(*words.get(word).unwrap_or(&0))).sum();
+        // 첫 글자만 우연히 같은 낱말도 있다.
+        let known = heads(self.answer);
+        gone <= 1 && added <= 2 && heads(text).difference(&known).count() <= 2
     }
 }
 
-fn letters(text: &str) -> HashMap<char, i32> {
+/// 빈칸과 "~"로 나눈 낱말. "4시~6시로"는 두 낱말로 읽은 것과 같다.
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c == '~').filter(|word| !word.is_empty())
+}
+
+/// 낱말의 처음 두 글자. 수는 빼고 본다.
+fn heads(text: &str) -> HashSet<String> {
+    let head = |word: &str| word.chars().filter(|letter| letter.is_alphanumeric()).take(2).collect::<String>();
+    parts(text).map(head).filter(|head| head.chars().all(char::is_alphabetic)).collect()
+}
+
+/// 낱말의 첫 글자와 그 수. 수는 낱말 전체를 본다.
+fn initials(text: &str) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
-    for letter in text.chars().filter(|letter| letter.is_alphanumeric()) {
-        *counts.entry(letter).or_default() += 1;
+    for word in parts(text) {
+        let mut letters = word.chars().filter(|letter| letter.is_alphanumeric()).flat_map(char::to_lowercase);
+        let Some(first) = letters.next() else { continue };
+        let word =
+            if first.is_ascii_digit() { std::iter::once(first).chain(letters).collect() } else { first.to_string() };
+        *counts.entry(word).or_default() += 1;
     }
     counts
+}
+
+/// 앞과 뒤에서 똑같은 문장을 뗀 두 글과, 떼지 않은 두 글.
+fn apart<'a>(text: &'a str, answer: &'a str) -> ((&'a str, &'a str), (&'a str, &'a str)) {
+    let whole = (text, answer);
+    let closes = |at: usize| text[..at].trim_end().ends_with(['.', '?', '!']);
+    let same = text.bytes().zip(answer.bytes()).take_while(|(a, b)| a == b).count();
+    let from = (0..=same).rev().find(|&at| text.is_char_boundary(at) && text[at..].starts_with(' ') && closes(at));
+    let (text, answer) = from.map_or(whole, |at| (&text[at..], &answer[at..]));
+    let same = text.bytes().rev().zip(answer.bytes().rev()).take_while(|(a, b)| a == b).count();
+    let ends = |back: &usize| {
+        let at = text.len() - back;
+        text.is_char_boundary(at)
+            && text[at..].starts_with(' ')
+            && text[..at].ends_with(['.', '?', '!'])
+            && answer[..answer.len() - back].ends_with(['.', '?', '!'])
+    };
+    let back = (0..=same).rev().find(ends).unwrap_or(0);
+    let part = (text[..text.len() - back].trim(), answer[..answer.len() - back].trim());
+    if part.0.is_empty() || part.1.is_empty() { (whole, whole) } else { (part, whole) }
 }
 
 /// 답이 앞의 화제와 마지막에 정한 말의 전부일 때, 앞에서 정한 것을 거두었다고 볼 수 있으면 넣을 글과 뺀 말.
@@ -3651,25 +3688,64 @@ mod tests {
 
     #[test]
     fn a_decision_said_again_and_again_does_not_hold_the_model() {
-        // 38낱말, 39낱말, 57낱말쯤이면 길이로 거르는 데에 걸리지 않아 후보가 가장 많다.
+        // 확인은 언어 모델의 스레드에서 한다. 길이로 거르는 자리의 바로 아래에서 후보가 가장 많으므로 여러 길이를 본다.
         // 최적화하지 않은 빌드에서는 컴퓨터마다 몇 배씩 달라, 끝나지 않는 것만 잡는다.
-        let most = if cfg!(debug_assertions) { Duration::from_secs(60) } else { Duration::from_millis(400) };
-        for (unit, count) in [
-            ("4시에 가자. 아니 5시에 가자.", 11),
-            ("4시에 가자. 아니 5시에 가자.", 7),
-            ("아니 4시에", 18),
-            ("월요일에 할까 아", 12),
-            ("음 그러니까", 18),
-            ("카페로 가자. 거기 문 닫았대.", 7),
+        let most = Duration::from_millis(if cfg!(debug_assertions) { 60_000 } else { 400 });
+        for unit in [
+            "4시에 가자. 아니 5시에 가자.",
+            "아니 4시에",
+            "월요일에 할까 아",
+            "음 그러니까",
+            "카페로 가자. 거기 문 닫았대.",
         ] {
-            let part = |count: usize| vec![unit; count].join(" ");
-            for tail in ["", " 그래요.", " 5시에 만나자."] {
-                let said = format!("할 일은 {}{tail}", part(count));
-                for answer in [part(1), part(count / 2), part(count - 1)] {
-                    let answer = format!("할 일은 {answer}{tail}");
+            for words in [20, 38, 40, 57, 60, 80, 97] {
+                let count = words / unit.split(' ').count();
+                let part = |count: usize| vec![unit; count].join(" ");
+                for tail in ["", " 5시에 만나자."] {
+                    let said = format!("할 일은 {}{tail}", part(count));
+                    for answer in [part(1), part(count / 2), part(count - 1)] {
+                        let answer = format!("할 일은 {answer}{tail}");
+                        let start = Instant::now();
+                        let _ = unsure(&said, &answer, true);
+                        assert!(start.elapsed() < most, "{unit} x{count}: {:?}, {answer}", start.elapsed());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_plain_dictation_does_not_hold_the_model() {
+        let parts = [
+            "내일 회의는 3시에 하자.",
+            "자료는 민수가 가져오기로 했어.",
+            "점심은 역 앞에서 먹자.",
+            "아니 비가 온다니까 회사 안에서 먹자.",
+            "표는 두 장 사 줘.",
+            "아 맞다 지수도 온대.",
+            "세 장 사 줘.",
+            "출발은 9시에 할까 했는데 길이 막히니까 8시에 하자.",
+            "짐은 차에 실어 둘게.",
+            "아 차는 정비소에 있지.",
+            "택시 부를게.",
+            "인원은 여섯 명이에요.",
+            "아니다 일곱 명으로 할게요.",
+            "장소는 고깃집으로 할게요.",
+            "아, 장소는 횟집으로 바꿀게요.",
+        ];
+        let most = Duration::from_millis(if cfg!(debug_assertions) { 60_000 } else { 200 });
+        for size in [4, 8, 12] {
+            for skip in 0..size {
+                let list: Vec<&str> = parts.iter().cycle().take(size).copied().collect();
+                let rest: Vec<&str> =
+                    list.iter().enumerate().filter(|(at, _)| *at != skip).map(|(_, part)| *part).collect();
+                for (said, answer) in [
+                    (list.join(" "), rest.join(" ")),
+                    (list.join(" ").replace(['.', ','], ""), rest.join(" ").replace(['.', ','], "")),
+                ] {
                     let start = Instant::now();
                     let _ = unsure(&said, &answer, true);
-                    assert!(start.elapsed() < most, "{unit} x{count}: {:?}, {answer}", start.elapsed());
+                    assert!(start.elapsed() < most, "{:?}, {answer}", start.elapsed());
                 }
             }
         }
