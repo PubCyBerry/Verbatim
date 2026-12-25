@@ -4,6 +4,7 @@ use super::{
     Piece,
     doc::{Doc, Token},
     edit::Kind,
+    range::is_beside,
     value::{commas, digit, english_number, is_month, is_sino, measure, ordinal, sino, small_number, split_unit},
     words::{is_hangul, is_value_tail, split_josa},
 };
@@ -235,7 +236,7 @@ fn american_phone(tokens: &[Token], at: usize) -> Option<Written> {
 
 /// "삼 점 오 퍼센트"
 fn decimal(tokens: &[Token], at: usize) -> Option<Written> {
-    tokens.get(at + 1).filter(|t| t.is("점") && t.tail.is_empty())?;
+    tokens.get(at + 1).filter(|t| t.is("점") && t.tail.is_empty() && !is_beside(tokens, at))?;
     let whole = &*tokens[at].core;
     let whole = match whole {
         "영" | "공" => 0,
@@ -301,6 +302,9 @@ fn amount(tokens: &[Token], at: usize) -> Option<Written> {
 
 /// "삼 분의 일", "삼분의 일"
 fn portion(tokens: &[Token], at: usize) -> Option<Written> {
+    if is_beside(tokens, at) {
+        return None;
+    }
     let first = &tokens[at];
     let (below, len) = match first.core.strip_suffix("분의") {
         Some(number) => (sino(number)?, 1),
