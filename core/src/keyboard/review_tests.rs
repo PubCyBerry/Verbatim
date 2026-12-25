@@ -820,6 +820,41 @@ fn a_text_with_as_many_lines_as_what_is_read_keeps_its_breaks() {
     }
 }
 
+/// 말로 더한 번호 항목의 끝에 손으로 글자를 이어 친 뒤 다시 말한다. 앞의 말에 밑줄이 있든 없든 새 줄에서 시작한다.
+#[test]
+fn speech_after_a_typed_item_starts_a_new_line_whenever_it_was_typed() {
+    let item = format!("{PUT_NUMBERS}\n3. 우유");
+    for app in [App::Plain, App::Paragraphs] {
+        for settled in [false, true] {
+            // 쉼표나 띄어쓰기를 쳤으면 그 항목에 이어 말하려는 것이다. 그 뒤에 글자를 더 치면 다시 항목의 끝이다.
+            for (typed, said, last) in [
+                ("도", "내일은 병원에 가요.", "도\n내일은 병원에 가요"),
+                ("도", "넷째, 달걀.", "도\n4. 달걀"),
+                (", 빵", "내일은 병원에 가요.", ", 빵\n내일은 병원에 가요"),
+                (", ", "식빵.", ", 식빵"),
+                (" ", "두 팩.", " 두 팩"),
+            ] {
+                let mut keyboard = Keyboard::new(app, FIELD, true, (PUT_NUMBERS, ""));
+                keyboard.start();
+                keyboard.next = 2;
+                hear(&mut keyboard, 0, "셋째, 우유.");
+                if settled {
+                    keyboard.wait(3000);
+                }
+                assert_ne!(keyboard.typing.speaks(), settled);
+                for letter in typed.chars() {
+                    keyboard.hand(&letter.to_string(), Hand::Commit);
+                }
+                keyboard.wait(100);
+                hear(&mut keyboard, 1, said);
+                keyboard.wait(3000);
+                let whole = app.shows(&format!("{item}{last}"));
+                assert_eq!(keyboard.input.text().trim_end_matches('.'), whole, "{app:?} settled={settled}");
+            }
+        }
+    }
+}
+
 /// 확정하지 않은 글이 여러 줄일 때 화면을 돌리고, 앱이 밑줄 친 글을 옮기지 않는다. 웹의 편집기에서는 밑줄이 마지막 줄에만 있어 윗줄은 남는다.
 #[test]
 fn turning_keeps_a_text_of_several_lines() {

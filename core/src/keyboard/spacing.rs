@@ -43,8 +43,7 @@ impl Around {
     pub fn new(before: String, after: String) -> Self {
         // 빈 줄을 하나 두었으면 목록을 끝낸 것이고, 띄우거나 쉼표를 찍었으면 그 항목에 이어 적으려는 것이다.
         let line = before.strip_suffix('\n').unwrap_or(&before);
-        let closed = !line.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-'));
-        let item = list_end(line).filter(|item| closed && *item != ListItem::Dashed);
+        let item = list_end(line).filter(|item| is_closed(line) && *item != ListItem::Dashed);
         let mut around = Self { before, after, item, unread: false };
         around.item = around.item.filter(|_| around.is_at_end());
         around.trim();
@@ -60,7 +59,17 @@ impl Around {
     pub fn push_typed(&mut self, text: &str) {
         let item = self.item;
         self.push(text);
-        self.item = self.item.filter(|now| *now != ListItem::Dashed || item == Some(ListItem::Dashed));
+        self.item = match item {
+            // 번호를 붙인 항목에 이어 친 글도 그 항목이다. 입력란을 다시 읽어도 그렇게 읽힌다.
+            Some(ListItem::Numbered(_)) if !text.contains('\n') => item,
+            _ => self.item.filter(|now| *now != ListItem::Dashed || item == Some(ListItem::Dashed)),
+        };
+    }
+
+    /// 커서가 목록의 마지막 항목 바로 뒤에 있으면 그 항목. 번호를 붙인 항목에 손으로 쉼표나 띄어쓰기를 쳐서 이어 적으려는 것이면 `None`이다.
+    pub fn last_item(&self) -> Option<ListItem> {
+        let closed = is_closed(self.before.strip_suffix('\n').unwrap_or(&self.before));
+        self.item.filter(|item| closed || *item == ListItem::Dashed)
     }
 
     /// 커서 앞에 글을 넣었다.
@@ -98,6 +107,11 @@ impl Around {
             self.before.drain(..cut);
         }
     }
+}
+
+/// 목록의 줄 `line`이 끝났는지 여부. 띄우거나 쉼표를 찍었으면 그 항목에 이어 적으려는 것이다.
+fn is_closed(line: &str) -> bool {
+    !line.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-'))
 }
 
 /// 입력란에 적는 글의 띄어쓰기.
