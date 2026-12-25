@@ -214,12 +214,14 @@ pub const HELD: u64 = 2000;
 pub struct Turn {
     turned: Option<u64>,
     closed: Option<u64>,
+    /// 화면을 돌린 뒤 앱이 아직 입력란을 열지 않았는지 여부.
+    expects: bool,
 }
 
 impl Turn {
     /// 키보드의 화면을 새로 만들었다.
     pub fn begin(&mut self, now: u64) {
-        self.turned = Some(now);
+        (self.turned, self.expects) = (Some(now), true);
     }
 
     fn recent(&self, now: u64) -> bool {
@@ -248,6 +250,11 @@ impl Turn {
     pub fn open(&mut self, now: u64) -> bool {
         let waited = self.closed.take().is_none_or(|closed| now.saturating_sub(closed) < HELD);
         waited && self.recent(now)
+    }
+
+    /// 앱이 입력란을 열었다. 화면을 돌린 뒤 처음 연 것이면 `true`다.
+    pub fn is_first(&mut self) -> bool {
+        std::mem::take(&mut self.expects)
     }
 }
 
@@ -364,6 +371,8 @@ pub struct Typing {
     loose: bool,
     /// 말하는 도중에 키보드만 닫혔는지 여부. 다시 열면 `false`가 된다.
     parted: bool,
+    /// 화면을 돌리지 않았는데 앱이 받아쓰던 칸을 다시 열었는지 여부.
+    restless: bool,
     /// `typed`가 등록한 글이면, 뒤에 말한 글을 정리해도 되는지 여부. 등록한 글은 되돌릴 수만 있고, 뒤에 말한 글과 함께 정리하지 않는다.
     sealed: Option<bool>,
     /// 부르는 말을 등록한 글로 바꾸는 동안이라, 뒤의 글을 넣지 않고 기다리는지 여부. [`Self::go_on`]이나 손을 댄 것이 끝낸다.
@@ -581,6 +590,7 @@ impl Typing {
     /// 말하는 도중에 키보드만 닫혔다. 뒤에 오는 결과는 다듬지 않는다.
     fn shut(&mut self) {
         (self.fresh, self.tidies, self.halted, self.parted) = (false, false, false, true);
+        self.leave_doubled();
     }
 
     /// 말해서 넣은 글도, 말하기 전에 커서 앞에 있던 글도 없는지 여부. 그러면 다른 빈 칸과 구별할 수 없다.
@@ -621,6 +631,9 @@ impl Typing {
         match reading {
             Reading::Untouched => edits,
             Reading::Failed if shown.is_empty() => edits,
+            // 앱이 다시 답하면 글이 정확히 그대로 있는지 보고 앞의 것을 지운다. 그때까지 기억한다. 부르는 말을 바꾸던 중이면 뒤의 글이 기다리고
+            // 있으므로 잊고 이어 간다.
+            Reading::Failed if composed.is_empty() && self.is_doubled() && !self.halted => edits,
             // 같은 칸인지 알 수 없다. 말하던 글을 버리지 않고, 보이던 글이 그대로 있는 것으로 보고 이어 간다.
             Reading::Failed if composed.is_empty() => {
                 self.moved("");
@@ -1085,7 +1098,58 @@ impl Typing {
         // 손으로 친 글이 사이에 들어갔으면 `text`는 말해서 넣은 글에 이어져 있지 않다.
         if self.typed.ends_with(committed) {
             self.typed.insert(text, committed);
+            if self.restless {
+                self.leave_doubled();
+            }
         }
+    }
+
+    /// 지우지 못해 두 번 적힌 글이 있는지 여부.
+    pub fn is_doubled(&self) -> bool {
+        self.typed.is_doubled()
+    }
+
+    /// 두 번 적힌 글에서 앞의 것을 지우는 방법. `before`는 말한 글보다 길게 읽은, 커서 앞의 글이다. 말한 글이 커서 앞에 정확히 그대로 있지 않으면 `None`이고, 그대로
+    /// 둔다.
+    ///
+    /// 아직 확정하지 않은 글도 함께 본다. 있으면 밑줄을 풀고 [`Self::loosen`]을 부른 다음 지운다.
+    pub fn undoubling(&mut self, before: &str) -> Option<Swap> {
+        if !self.is_doubled() {
+            return None;
+        }
+        let Some(there) = ending(before, &format!("{}{}", &*self.typed, self.composed)) else {
+            // 지웠지만 앱이 답하지 않아 확인하지 못했을 수 있다. 그 앞의 글자까지 같아야 지운 것이다.
+            if is_after(before, &format!("{}{}", self.typed.single(), self.composed), self.origin) {
+                self.undoubled();
+            } else {
+                self.leave_doubled();
+            }
+            return None;
+        };
+        // 답하지 않는 동안에는 바로 앞의 글자를 짐작했다. 틀린 채로 두면 지운 뒤 다시 열린 입력란을 다른 칸으로 본다.
+        self.origin = Origin::of(&before[..before.len() - there.len()].into());
+        // 앞에 있는 글은 건드리지 않는다. 줄바꿈의 수가 아는 것과 다를 수 있어, 읽은 글에서 도려낸다.
+        let (tail, drops) = self.typed.doubled_tail();
+        let from = ending(before, &format!("{tail}{}", self.composed))?;
+        let to = said::cut(from, &format!("{tail}{}", self.composed), &drops);
+        Some(Swap { place: Place::Behind, from: from.to_owned(), to, end: None, before: None })
+    }
+
+    /// 앞의 것을 지웠다. `around`에는 처음부터 넣지 않았다.
+    pub fn undoubled(&mut self) {
+        self.typed.mend();
+    }
+
+    /// 화면을 돌리지 않았는데 앱이 받아쓰던 칸을 다시 열었다. 글이 바뀔 때마다 다시 여는 앱이면 앞의 글을 지울 때 또 다시 열리고, 그사이에 오는
+    /// 말을 잃을 수 있다. 그래서 두 번 적힌 채로 둔다.
+    pub fn restless(&mut self) {
+        self.restless = true;
+        self.leave_doubled();
+    }
+
+    /// 두 번 적힌 채로 둔다.
+    pub fn leave_doubled(&mut self) {
+        self.typed.leave_doubled();
     }
 
     /// 언어 모델이 바꾼 글을 다듬기 전의 글로 되돌리는 방법. 바꾼 것이 없으면 `None`이다.
