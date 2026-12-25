@@ -110,6 +110,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let sound = |told: &Unsure| {
         !also
             && !joins(&told.text)
+            && spans::pauses(said, &told.text) != Some(true)
             && !spans::splices(said, &told.text)
             && settled(told)
             && !sighs(&told.dropped)
@@ -1210,11 +1211,21 @@ fn called_back(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Ran
     let half = new[0].core.split(' ').next().is_some_and(|word| ["반", "반만"].contains(&word))
         && new.len() <= 2
         && (was.len() == 1 && was[0].value.is_some() || was.len() == 2 && was[0].is(&["한", "두", "세", "네"]));
+    // "거실 불 꺼 줘. 잠깐만 안방 불 꺼 줘."처럼 같은 이름을 꾸미는 말만 바꾸었다.
+    let name = |tok: &Tok| tok.value.is_none() && tok.josa().is_empty() && !tok.is_verb() && !tok.is_surely_verb();
+    let owned = tail > 1
+        && was.len() == 1
+        && new.len() == 1
+        && name(gone)
+        && name(put)
+        && !now[new.len()].is_verb()
+        && !now[new.len()].is_surely_verb()
+        && !now[new.len()].requests();
     let inner = |toks: &[Tok]| toks[..toks.len() - 1].iter().any(|tok| !role(tok).is_empty());
     only && stops
         && tail > 0
         && was.len().max(new.len()) <= LONGEST
-        && (placed || shared || half)
+        && (placed || shared || half || owned)
         && !inner(was)
         && !inner(new)
         && !cares(rest)
