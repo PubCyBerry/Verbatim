@@ -840,6 +840,21 @@ fn touch(env: &mut JNIEnv, event: &JObject) -> JniResult<()> {
         3 => (TouchKind::Cancel, 0..1),
         _ => return Ok(()),
     };
+    if kind == TouchKind::Move {
+        // 한 프레임 사이에 움직인 것은 마지막 이벤트에 묶여 온다. 빼면 던지는 속도가 어긋난다.
+        for past in 0..env.call_method(event, "getHistorySize", "()I", &[])?.i()? {
+            let form = "(I)J";
+            let at = env.call_method(event, "getHistoricalEventTime", form, &[JValue::Int(past)])?.j()?;
+            for finger in 0..count {
+                let which = [JValue::Int(finger), JValue::Int(past)];
+                let pointer = env.call_method(event, "getPointerId", "(I)I", &which[..1])?.i()?;
+                let x = env.call_method(event, "getHistoricalX", "(II)F", &which)?.f()?;
+                let y = env.call_method(event, "getHistoricalY", "(II)F", &which)?.f()?;
+                let at = Duration::from_millis(at as u64);
+                with_ui(|ui| ui.screen.touch(Touch { kind, pointer, x, y, at }));
+            }
+        }
+    }
     let at = Duration::from_millis(env.call_method(event, "getEventTime", "()J", &[])?.j()? as u64);
     for finger in fingers {
         let finger = [JValue::Int(finger)];
