@@ -296,8 +296,10 @@ impl Swap {
     /// 웹의 편집기는 줄바꿈을 다시 넣으면 문단을 더 나누므로, 줄의 수가 같으면 줄마다 따로 바꾼다.
     pub fn edits(&self) -> Vec<(Range<usize>, String)> {
         let (old, new): (Vec<_>, Vec<_>) = (self.from.split('\n').collect(), self.to.split('\n').collect());
-        if old.len() != new.len() {
-            return vec![difference(&self.from, &self.to)];
+        // 줄바꿈을 둘로 읽어 주는 칸에서는 빈 줄이 읽혀 줄의 수가 우연히 같을 수 있다. 빈 줄의 자리까지 같아야 같은 줄끼리 짝이 맞는다.
+        let paired = |(old, new): (&&str, &&str)| old.is_empty() == new.is_empty();
+        if old.len() != new.len() || !old.iter().zip(&new).all(paired) {
+            return vec![around_breaks(&self.from, &self.to)];
         }
         let mut at = 0;
         let mut edits = Vec::new();
@@ -683,6 +685,21 @@ pub fn follows(head: &str, before: &str) -> bool {
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// [`difference`]와 같지만, 이어진 줄바꿈의 가운데에서 나누지 않는다. 줄바꿈 하나를 둘로 읽어 주는 칸에 하나만 남기면 줄 사이가 달라진다.
+fn around_breaks(from: &str, to: &str) -> (Range<usize>, String) {
+    let (range, _) = difference(from, to);
+    let [from, to] = [from, to].map(|text| text.encode_utf16().collect::<Vec<_>>());
+    let inside = |at: usize| at > 0 && from[at - 1] == BREAK && from.get(at) == Some(&BREAK);
+    let (mut start, mut end) = (range.start, range.end);
+    while inside(start) {
+        start -= 1;
+    }
+    while inside(end) {
+        end += 1;
+    }
+    (start..end, String::from_utf16_lossy(&to[start..to.len() - (from.len() - end)]))
 }
 
 /// `old`에서 달라지는 범위와, 그 자리에 넣을 글.
