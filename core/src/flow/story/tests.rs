@@ -476,3 +476,31 @@ fn a_paragraph_that_only_moves_keeps_its_drawing() {
     }
     assert_eq!(whole, apart);
 }
+
+#[test]
+fn turning_the_screen_and_back_keeps_the_place() {
+    let long = "오늘 회의는 세 시에 시작하고 네 시에 끝납니다 모두 늦지 않게 와 주세요 ".repeat(6);
+    let paragraphs: Vec<_> = (0..12).map(|i| vec![part(i, long.trim_end())]).collect();
+    let show = |story: &mut Story, width: f32, height: f32, top: f32| {
+        let view = View { top, height, ..TOP };
+        top + story.show(blocks(&paragraphs), &mut Fixed::default(), FACE, width, view, ms(0))
+    };
+    let mut story = story(&paragraphs, TOP);
+    let end = story.height() - TOP.height;
+    // 줄의 가운데에서 멈춘 곳과 맨 끝을 함께 본다. 넓은 줄에서는 끝까지 스크롤해도 읽던 줄이 맨 위에 오지 않는다.
+    for from in [0.0, 100.0, 1_010.0, 2_345.0, end - 40.0, end] {
+        let mut top = from;
+        for _ in 0..3 {
+            for (width, height) in [(730.0, 200.0), (SIZE.width, TOP.height)] {
+                top = show(&mut story, width, height, top);
+            }
+            assert!((top - from).abs() < 0.5, "{from} became {top}");
+        }
+    }
+    // 돌린 뒤에 스크롤했으면 그 자리를 따른다.
+    let wide = show(&mut story, 730.0, 200.0, 1_010.0) + 320.0;
+    let read = story.first_line(wide).unwrap();
+    let back = show(&mut story, SIZE.width, TOP.height, wide);
+    let now = story.first_line(back).unwrap();
+    assert!(now.0 == read.0 && now.2 <= read.2 && read.2 - now.2 < 25, "{read:?} became {now:?}");
+}

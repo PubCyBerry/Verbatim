@@ -208,6 +208,19 @@ struct New {
     changes: Vec<Option<(Shown, Change, usize)>>,
 }
 
+/// 줄을 다시 나눠도 제자리에 두는 글자.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    /// 글자가 있는 문단.
+    key: Key,
+    /// 문단의 글에서의 자리.
+    at: usize,
+    /// 화면의 위에서 글자가 있는 줄까지의 거리.
+    below: f32,
+    /// 그때 화면의 위.
+    top: f32,
+}
+
 /// 문단 여럿으로 된 글과 그 움직임.
 #[derive(Clone, Debug)]
 pub struct Story {
@@ -219,6 +232,8 @@ pub struct Story {
     leaving: Vec<Bit>,
     /// 다른 줄로 옮긴 듣는 점이 있던 자리와 그 불투명도.
     left: Option<(Caret, Track)>,
+    /// 마지막으로 줄을 다시 나눌 때 제자리에 둔 글자.
+    held: Option<Held>,
     /// 움직이지 않고 바로 바꿀지 여부. 시스템의 움직임을 줄이는 설정을 따른다.
     pub reduced: bool,
     beat: Duration,
@@ -235,7 +250,17 @@ impl Story {
     pub fn new() -> Self {
         let (beat, until) = (Duration::ZERO, Duration::ZERO);
         let size = Size { width: 0.0, em: 0.0, line: 0.0 };
-        Self { font: None, size, paras: Vec::new(), leaving: Vec::new(), left: None, reduced: false, beat, until }
+        Self {
+            font: None,
+            size,
+            paras: Vec::new(),
+            leaving: Vec::new(),
+            left: None,
+            held: None,
+            reduced: false,
+            beat,
+            until,
+        }
     }
 
     /// `blocks`를 보여 주려면 재야 하는 글. 많으면 다른 스레드에서 재고 그 값을 주는 [`Ruler`]로 [`Self::show`]를 부른다.
@@ -278,8 +303,7 @@ impl Story {
         let same_font = self.measured_with(face, metrics);
         let resized = !self.paras.is_empty() && !(same_font && self.size == size);
         let still = resized || self.reduced;
-        let read = self.first_line(view.top).filter(|_| resized);
-        let old_line = self.size.line;
+        let read = resized.then(|| self.read_line(view.top)).flatten();
         (self.font, self.size) = (Some((face, metrics)), size);
         let mut old: Vec<Option<Para>> = std::mem::take(&mut self.paras).into_iter().map(Some).collect();
         for para in old.iter_mut().flatten() {
@@ -359,15 +383,21 @@ impl Story {
         }
         let anchor = match read {
             // 줄이 다시 나뉘었으면 맨 위에 보이던 줄의 첫 글자가 있는 줄을 그 자리에 둔다.
-            Some((index, line, at)) => news.iter().find(|new| new.same == Some(index)).map(|new| {
-                let inside = new.laid.as_ref().map_or(0.0, |laid| line_top(&laid.layout, at, size));
-                new.y + inside - (old_places[index].0 + line as f32 * old_line)
-            }),
+            Some(Held { key, at, below, .. }) => {
+                let new = news.iter().find(|new| new.same.is_some_and(|i| home.get(&key) == Some(&i)));
+                new.map(|new| {
+                    let inside = new.laid.as_ref().map_or(0.0, |laid| line_top(&laid.layout, at, size));
+                    new.y + inside - below - view.top
+                })
+            }
             None => anchor(&news, &old_places, size, view),
         };
         let anchor = anchor.unwrap_or(0.0);
         let scrolled = view.within(view.top + anchor, total) - view.top;
         let view = View { top: view.top + scrolled, ..view };
+        if resized {
+            self.held = read.map(|held| Held { top: view.top, ..held });
+        }
 
         let start = if strikes { now + STRIKE } else { self.beat.max(now) };
         let waiting = self.beat > now;
@@ -483,6 +513,17 @@ impl Story {
         let ends = self.paras.iter().map(Para::end).chain(self.leaving.iter().map(Bit::end)).chain(left);
         self.until = ends.max().unwrap_or_default();
         scrolled
+    }
+
+    /// 줄을 다시 나눌 때 제자리에 둘 글자. 앞서 다시 나눈 뒤로 스크롤하지 않았으면 그때의 글자를 그대로 쓴다. 넓은 줄의 첫
+    /// 글자로 바꾸면 화면을 돌렸다가 되돌릴 때 읽던 자리가 밀린다.
+    fn read_line(&self, top: f32) -> Option<Held> {
+        if let Some(held) = self.held.filter(|held| (held.top - top).abs() < 0.5) {
+            return Some(held);
+        }
+        let (index, line, at) = self.first_line(top)?;
+        let para = &self.paras[index];
+        Some(Held { key: para.key()?, at, below: para.y.target() + line as f32 * self.size.line - top, top })
     }
 
     /// `top`에서 시작하는 화면에 처음으로 다 보이는 줄. 문단의 차례, 그 문단에서 몇 번째 줄인지, 그 줄의 첫 글자.
