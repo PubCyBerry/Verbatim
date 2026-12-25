@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use crate::rewrite::facts::Value;
 
 mod align;
+mod later;
 mod mirror;
 mod reason;
 mod restore;
@@ -34,6 +35,7 @@ use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
+pub use later::later;
 pub use spans::{brings_back, relink, trim};
 pub use unsure::{Unsure, same_letters, unsure};
 
