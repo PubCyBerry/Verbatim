@@ -1413,40 +1413,47 @@ fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     open && (marked || slot())
 }
 
-/// "거실 불 꺼 줘. 아 잠깐 안방 불 꺼 줘."처럼 멈추는 신호만 있는데 앞 문장의 말이 빠졌는지 여부. `Some(true)`이면 신호 뒤에 "그리고"가 있어 둘 다
-/// 하라는 말이다.
+/// 하나를 더할 때도 쓰는 신호 앞에서 맺은 말이 답에서 빠졌으면, 뺀 말과 둘 다 하라는 표시가 뒤에 있는지 여부.
 ///
-/// "아니다"와 달리 "잠깐"은 앞의 말을 거둔 것인지 보탠 것인지 알 수 없다.
-pub fn pauses(said: &str, answer: &str) -> Option<bool> {
-    const STOPS: [&str; 6] = ["잠깐", "잠깐만", "잠깐만요", "잠시만", "잠시만요", "가만"];
-    const TURNS: [&str; 6] = ["아니", "아니다", "아니야", "아냐", "취소", "정정"];
-    const BOTH: [&str; 3] = ["그리고", "또", "그리고또"];
+/// "아니다"와 달리 "잠깐"과 "아니 근데"는 앞의 말을 거둔 것인지 보탠 것인지 알 수 없다. "거실 불 꺼 줘 아 잠깐 안방 불 꺼 줘"
+pub fn pauses(said: &str, answer: &str) -> Option<(String, bool)> {
+    const STOPS: [&str; 7] = ["잠깐", "잠깐만", "잠깐만요", "잠시만", "잠시만요", "가만", "wait"];
+    const TURNS: [&str; 7] = ["아니", "아니다", "아니야", "아냐", "취소", "정정", "no"];
+    const MORE: [&str; 4] = ["근데", "그런데", "그리고", "또"];
     let (old, new) = (read(said), read(answer));
-    let left = |tok: &Tok| new.iter().any(|new| new.core == tok.core || new.stem() == tok.stem());
-    (1..old.len()).filter(|&at| old[at].is(&STOPS)).find_map(|at| {
+    let left = |tok: &Tok| {
+        new.iter().any(|new| super::align::same(tok, new) || !tok.stem().is_empty() && new.stem() == tok.stem())
+    };
+    // "아니 근데"와 "아니 그리고". "아니다"는 거두는 말이지만 "아니다 그리고"는 하나를 더하는 말이다.
+    let adds = |at: usize| {
+        let more = |words: &[&str]| old.get(at + 1).is_some_and(|next| next.is(words));
+        old[at].is(&["아니"]) && more(&MORE) || old[at].is(&TURNS) && more(&["그리고", "또"])
+    };
+    (1..old.len()).filter(|&at| old[at].is(&STOPS) || adds(at)).find_map(|at| {
         let from = (0..at).rev().find(|&at| !is_filler(&old[at]))?;
         let next = old.get(at + 1)?;
-        let turned = next.is(&TURNS) || old[from].is(&TURNS);
-        if turned || !old[from].closes() || old[from].is(&STOPS) {
+        // "Oh wait never mind"는 거둔다는 말이다.
+        let quits = next.is(&["never", "scratch"]);
+        let turned = quits || !adds(at) && (next.is(&TURNS) || old[from].is(&TURNS)) || old[from].is(&STOPS);
+        // "2번 출구 잠깐 4번 출구"는 이름만 바꾸었다.
+        let last = &old[from];
+        let whole = last.closes() || last.requests() || last.promises() || last.is_verb() || last.is_surely_verb();
+        // "시간 괜찮으시면 잠깐 통화할 수 있을까요"의 "잠깐"은 짧게라는 뜻이다.
+        if turned || !whole || last.supposes() {
             return None;
         }
-        let before = &old[super::align::sentence(&old, from)];
-        // "택배는 경비실에 놔 주세요. 잠깐만 현관에"와 "빨간색으로 할게요. 잠깐만요 검은색으로"는 하나를 고르는 말이라 고쳐 말한 것이다.
-        let chosen = |tok: &Tok| matches!(tok.josa(), "은" | "는" | "로" | "으로");
-        // "형한테 전화해. 아 잠깐 누나한테 전화해."
-        let whom = |tok: &Tok| matches!(tok.josa(), "한테" | "에게" | "께");
-        let told = old[from].ends_in(&["해"]) && before.iter().any(whom);
-        if !(old[from].requests() || told) || before.iter().any(chosen) {
-            return None;
-        }
-        // "5시에 봐요. 아 잠깐만, 6시에 봐요."처럼 때만 다시 말한 것은 고쳐 말한 것이다.
-        // "2층"은 때나 개수와 달리 어느 것인지를 가리킨다. "번"은 "두 번"처럼 개수일 때가 많아 넣지 않는다.
-        let which = |value: &Value| matches!(value, Value::Number { unit, .. } if ["층", "호", "호실"].contains(&unit.as_str()));
-        let gone = before.iter().any(|tok| match &tok.value {
-            Some(value) => which(value) && !new.iter().any(|new| new.value.as_ref() == Some(value)),
-            None => !is_filler(tok) && !tok.is_verb() && !tok.requests() && !left(tok),
+        // "딸기로 하고 잠깐만 초코로 해 줘"는 한 문장이라 신호의 뒤까지 이어진다.
+        let before = super::align::sentence(&old, from).start..from + 1;
+        // "그래서"만 빠진 것은 맺은 말이 빠진 것이 아니다.
+        let means = |at: usize| super::turn::is_item(&old[at]) || at == from && !old[at].requests();
+        let first = before.clone().find(|&at| means(at) && !left(&old[at]))?;
+        let dropped = old[first..=from].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>().join(" ");
+        let both = old[at + 1..].iter().enumerate().any(|(near, tok)| {
+            near < 2 && tok.is(&["그리고", "또"])
+                || tok.is(&["둘", "둘다", "모두", "각각", "both"])
+                || ["그것", "그거", "이것", "이거"].contains(&tok.stem()) && matches!(tok.josa(), "까지" | "도")
         });
-        gone.then(|| old[at + 1..].iter().take(2).any(|tok| tok.is(&BOTH)))
+        Some((dropped.trim_end_matches(MARKS).to_owned(), both))
     })
 }
 
