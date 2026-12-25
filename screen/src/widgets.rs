@@ -323,7 +323,7 @@ impl Input<'_> {
         let mut item = Item::new(id, rect, look).node(Role::Field, self.name);
         item.enter = Enter::None;
         let (text, name) = (self.value.to_owned(), self.name.to_owned());
-        item.field = Some(Field { rect, text, name, face: BODY, keys: self.keys, opens: self.opens });
+        item.field = Some(Field { rect, text, name, face: BODY, keys: self.keys, above, opens: self.opens });
         [back, item]
     }
 }

@@ -75,6 +75,18 @@ pub struct Fonts {
     run_advances: JMethodID,
 }
 
+/// `TextView`가 화면의 글과 같은 글꼴, 크기, 자간을 쓰게 한다. 글을 넣기 전에 부른다.
+pub fn dress(env: &mut JNIEnv, view: &JObject, face: Face) -> JniResult<()> {
+    let Some(brush) = super::with_ui(|ui| ui.tools.fonts.brush(env, face)).transpose()? else { return Ok(()) };
+    // setTypeface는 시스템의 "굵은 글꼴"을 한 번 더 더하므로 Paint를 그대로 옮긴다.
+    let paint = env.call_method(view, "getPaint", "()Landroid/text/TextPaint;", &[])?.l()?;
+    env.call_method(&paint, "set", "(Landroid/text/TextPaint;)V", &[brush.as_obj().into()])?;
+    for method in ["setIncludeFontPadding", "setFallbackLineSpacing"] {
+        env.call_method(view, method, "(Z)V", &[JValue::Bool(0)])?;
+    }
+    Ok(())
+}
+
 /// 화면은 이 구조체보다 오래 남아 번호가 같으면 앞서 잰 폭을 다시 쓰므로, 프로세스에서 같은 번호를 두 번 쓰지 않는다.
 fn next_generation() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -208,6 +220,11 @@ impl Fonts {
         let line = (kind.line * em / kind.size).round();
         let metrics = Metrics { em, line, baseline: ((line - up - down) / 2.0).round(), fonts: self.generation };
         Ok(Font { paint: env.new_global_ref(paint)?, color: Color(0xff00_0000), metrics })
+    }
+
+    /// 시스템의 View가 화면의 글과 같은 모양을 쓰게 할 때 넘기는 Paint.
+    fn brush(&mut self, env: &mut JNIEnv, face: Face) -> JniResult<GlobalRef> {
+        self.font(env, face).map(|font| font.paint.clone())
     }
 
     pub fn metrics(&mut self, env: &mut JNIEnv, face: Face) -> JniResult<Metrics> {
