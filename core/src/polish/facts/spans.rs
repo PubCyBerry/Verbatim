@@ -1304,6 +1304,26 @@ fn states(word: &str) -> bool {
     named || NOUNS.iter().any(|noun| stem.ends_with(noun))
 }
 
+/// 뒤의 이름이 다른 이름을 꾸미는 말의 주어인지 여부. "아이를 아이가 좋아하는 놀이터에 데려가"
+///
+/// "세탁기를 세탁기가 자꾸 멈추는 것 같아요"의 "것"은 꾸밈을 받는 이름이 아니라 문장을 맺는 말이다.
+fn acts_inside(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
+    const BOUND: [&str; 7] = ["것", "거", "게", "데", "때", "줄", "지"];
+    let subject = josa(&words[later[same - 1]], &words[said[*end]]);
+    // 다음 문장의 말은 뒤의 이름과 상관없다. "버스가 정류장을 버스가 너무 추워. 에어컨 좀 줄여"
+    let closes = |at: usize| words[at].raw.ends_with(['.', '?', '!']);
+    let mut inner = later[*same..].windows(2).take(3).take_while(|pair| !closes(pair[0]));
+    matches!(&*subject, "이" | "가")
+        && inner.any(|pair| {
+            let head = words[pair[1]].letters.as_str();
+            let bound = BOUND.iter().any(|word| head == *word || split_josa(head).0 == *word);
+            let shapes = |at: usize| read(words[at].raw).iter().any(describes);
+            // "한 시간 늦어진대"의 "시간"은 끝이 꾸미는 말과 같은 이름이다. 그 뒤에는 이름이 아니라 동사가 온다.
+            let acts = read(words[pair[1]].raw).iter().any(|tok| tok.is_verb() || tok.is_surely_verb());
+            !bound && !acts && shapes(pair[0]) && !shapes(pair[1])
+        })
+}
+
 /// "빼고 가재"처럼 옮긴 말과 끝이 같은 이름
 const NOT_TOLD: [&str; 5] = ["현재", "소재", "자재", "교재", "존재"];
 
@@ -1327,7 +1347,11 @@ fn quotes(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
 /// "친구가 친구를 데려왔어"처럼 둘 다 필요한 말과 모양이 같으므로 알리지 않고는 빼지 않는다.
 fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
     let Some(found) = again(words, kept, run) else { return false };
-    if owns(words, &found) || keeps_start(words, kept, run) || loses_detail(words, kept, run) {
+    if owns(words, &found)
+        || acts_inside(words, &found)
+        || keeps_start(words, kept, run)
+        || loses_detail(words, kept, run)
+    {
         return false;
     }
     let Again { said, later, same, end } = &found;
@@ -1503,7 +1527,9 @@ pub fn drops_owner(said: &str, answer: &str) -> bool {
                     let speaker = || read(words[found.said[found.same - 1]].raw).first().is_some_and(is_person);
                     found.said.len() == found.same
                         && run.len() == found.same
-                        && (quotes(&words, &found) && speaker() || owns(&words, &found) && !narrows(&words, &found))
+                        && (quotes(&words, &found) && speaker()
+                            || acts_inside(&words, &found)
+                            || owns(&words, &found) && !narrows(&words, &found))
                 })
         })
     };
@@ -2105,6 +2131,7 @@ mod tests {
             ("동생이 숙제를 동생은 숙제를 벌써 다 했어.", "동생이 숙제를 벌써 다 했어.", "숙제를 동생은"),
             ("제가 회의를 제가 면담을 잡았어요.", "제가 면담을 잡았어요.", "제가 회의를"),
             ("비행기가 두 비행기가 한 시간 늦어진 때.", "비행기가 한 시간 늦어진 때.", "비행기가 두"),
+            ("비행기가 두 비행기가 한 시간 늦어진대.", "비행기가 한 시간 늦어진대.", "비행기가 두"),
             ("형한테 책을 형에게 책을 지난주에 빌려줬어.", "형한테 책을 지난주에 빌려줬어.", "책을 형에게"),
         ] {
             assert!(accept(said, answer, true).is_err(), "{said}");
@@ -2145,6 +2172,9 @@ mod tests {
             ("책을 샀는데 책을 잃어버렸어.", "책을 잃어버렸어."),
             ("친구한테 친구 중이염 약 좀 갖다줘.", "친구 중이염 약 좀 갖다줘."),
             ("식당에서 식당 중이층에 자리를 잡았어.", "식당 중이층에 자리를 잡았어."),
+            // 뒤의 이름은 다른 이름을 꾸미는 말의 주어다.
+            ("아이를 아이가 좋아하는 놀이터에 데려가.", "아이가 좋아하는 놀이터에 데려가."),
+            ("사진을 사진이 들어 있는 봉투에 같이 넣어 줘.", "사진이 들어 있는 봉투에 같이 넣어 줘."),
             // 버린 시작인 "고양이가"를 남기면 고양이에게 준 것이 고양이가 섞은 것이 된다.
             ("고양이가 사료를 고양이 사료에 섞어 줬어.", "고양이가 사료에 섞어 줬어."),
             ("아이가 어제 장화를 아이 장화에 이름을 써 뒀어.", "아이가 어제 장화에 이름을 써 뒀어."),
