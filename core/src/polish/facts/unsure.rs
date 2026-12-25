@@ -75,18 +75,52 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     });
     // "큰 거로 하나, 에이, 작은 거로 3개"에서 "에이"만 뺀 답은 무엇을 거두었는지 알리지 못한다.
     let sighs = |dropped: &str| read(dropped).iter().all(|tok| tok.is(&["에이", "아이고", "아", "앗", "어", "음"]));
+    // "아침 9시 10시에 전화 주세요"처럼 거둔 때와 새 때가 함께 남은 답
+    let twice = |text: &str| {
+        let time = |tok: &Tok| matches!(tok.value, Some(Value::Time { .. }));
+        let pairs = |toks: &[Tok]| toks.windows(2).filter(|two| time(&two[0]) && time(&two[1])).count();
+        pairs(&read(text)) > pairs(&old)
+    };
     let sound = |told: &Unsure| {
         !also
             && !sighs(&told.dropped)
+            && !twice(&told.text)
             && !answers(&old, &told.text)
             && !swaps_doer(&old, &told.text)
             && !forgets(&old, &told.text)
     };
     let known = why.as_ref().is_none_or(|why| withdraws(&old, why));
     let told = known.then(|| decide(said, &old, &bare, lines, why)).flatten().filter(sound);
+    // "케이크는 초코로 아 아니다 딸기로 하자 애들이 좋아하니까"처럼 까닭을 뒤에 덧붙인 말은 까닭을 떼고 본다.
+    let ends =
+        new.last().and_then(|last| old.iter().rposition(|tok| tok.core == last.core)).map_or(old.len(), |at| at + 1);
+    let added = old.last().is_some_and(|last| last.ends_in(&["니까", "니까요", "거든", "거든요", "서요"]))
+        && ends > 1
+        && ends < old.len()
+        && !old[ends..].iter().any(|tok| tok.requests() || tok.value.is_some());
+    let told = told.or_else(|| {
+        let cut = added.then(|| restated(&old[..ends], &mut Judge::new(said, &bare, lines))).flatten()?;
+        let dropped = format!("{}. {}", cut.dropped, as_said(&old, ends..old.len()));
+        Some(Unsure { dropped, ..cut }).filter(sound)
+    });
     let told =
         told.or_else(|| known.then(|| restated(&old, &mut Judge::new(said, &bare, lines))).flatten().filter(sound));
-    told.or_else(|| revised(&old, &mut Judge::new(said, answer, lines)).filter(sound))
+    let told = told.or_else(|| revised(&old, &mut Judge::new(said, answer, lines)).filter(sound));
+    told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
+}
+
+/// `dropped`를 말한 글에 적힌 그대로 잘라 온 것. "3시~5시"의 "~"처럼 낱말로 나누면서 사라진 부호가 남는다.
+fn exactly(said: &str, dropped: String) -> String {
+    let letters: Vec<(usize, char)> = said.char_indices().filter(|(_, letter)| letter.is_alphanumeric()).collect();
+    let find = |part: &str| {
+        let wanted: Vec<char> = part.chars().filter(|letter| letter.is_alphanumeric()).collect();
+        let run = letters.windows(wanted.len().max(1)).find(|run| run.iter().map(|(_, letter)| letter).eq(&wanted))?;
+        let (last, letter) = run[run.len() - 1];
+        Some(said[run[0].0..last + letter.len_utf8()].to_owned())
+    };
+    // 이어지지 않은 두 토막은 따로 찾는다.
+    let parts = || dropped.split(". ").map(|part| find(part).unwrap_or(part.to_owned())).collect::<Vec<_>>().join(". ");
+    find(&dropped).unwrap_or_else(parts)
 }
 
 /// 묻고 답한 말이나, 시키고 물은 말에서 앞의 말이 빠졌는지 여부. "밥 먹었어? 아니 아직 안 먹었어."
@@ -119,7 +153,10 @@ fn swaps_doer(old: &[Tok], text: &str) -> bool {
     let last = old.last().is_some_and(|tok| tok.requests() || tok.ends_in(&["줘", "주세요", "줘요"]));
     // "내가 엄마한테 물어볼게"를 "엄마한테 물어봐"로 적은 답
     let mine = old.last().is_some_and(promises) && old.iter().any(|tok| tok.is(&["내가", "제가"]));
-    last && new.last().is_some_and(|tok| promises(tok) && !tok.requests())
+    // "금요일 3시로 부탁드려요"를 앞에서 한 말대로 "할게요"로 맺은 답은 하는 사람이 바뀌지 않는다.
+    let polite = old.last().is_some_and(|tok| tok.starts_in(&["부탁"]))
+        && new.last().is_some_and(|tok| tok.is(&["할게요", "할게"]) && old.iter().any(|said| said.core == tok.core));
+    last && !polite && new.last().is_some_and(|tok| promises(tok) && !tok.requests())
         || mine && new.last().is_some_and(|tok| !promises(tok) && tok.ends_in(&["봐", "줘", "해", "라", "주세요"]))
 }
 
@@ -318,17 +355,29 @@ fn asks_both(old: &[Tok]) -> bool {
     adds(old)
         || starts == 1
         || ["먼저", "우선", "first"].iter().any(|word| old.iter().filter(|tok| tok.is(&[word])).count() == 1)
-        || old.iter().enumerate().any(|(at, tok)| {
+        || old.iter().enumerate().filter(|(_, tok)| !tok.raw.starts_with("하나만")).any(|(at, tok)| {
             // "버스 타고 갈게"의 "타고"는 어떻게 가는지를 말한다.
             let manner = !tok.closes() && old.get(at + 1).is_some_and(|next| next.is_verb() || next.is_surely_verb());
             let goes_on = tok.ends_in(&["고", "고요"])
                 && !tok.ends_in(&["려고", "라고", "다고", "자고", "냐고", "더라고", "더라고요", "려고요"])
                 && (tok.is_verb() || tok.is_surely_verb() || tok.closes());
+            // "그다음 거 타고 갈게"의 "그다음"은 차례가 아니라 무엇인지를 말한다.
+            let which = old.get(at + 1).is_some_and(|next| next.starts_in(&["거", "걸", "것", "차", "주", "달"]));
             goes_on && !manner
-                || tok.is(&["하나", "하나는", "번", "그다음", "그다음에", "또", "번갈아", "each", "another", "then"])
+                || tok.is(&["그다음"]) && !which
+                || tok.is(&["하나", "하나는", "번", "그다음에", "또", "번갈아", "each", "another", "then"])
                 || tok.ends_in(&["마다"])
                 || tok.starts_in(&["매일", "매주", "매달", "매년", "매번"])
         })
+}
+
+/// 앞에서 정한 말과 다시 정한 말에 둘 다 시켰다는 표시가 있는지 여부. 사이의 까닭에 있는 "도"와 "하나"는 표시가 아니다. "이모네도 부르기로
+/// 했지", "냉장고 보니까 하나 남았네"
+fn marks_both(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<usize>) -> bool {
+    let mut said = [&old[first.clone()], &old[next.clone()]].concat();
+    said.retain(|tok| !is_named_do(tok));
+    asks_both(&said)
+        || old[why.clone()].iter().any(|tok| tok.is(&["또", "각각", "번갈아", "둘", "모두", "그다음에", "그리고"]))
 }
 
 /// 하루에 되풀이하는 때로 바꾸었는지 여부. "아침에 … 저녁에"
@@ -382,11 +431,126 @@ fn replaced(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<
         && decides(now, last)
         && !last.is(&["그래", "그래요"])
         && now.len() > 1
-        && !was.iter().any(Tok::supposes)
-        && !old[why.clone()].iter().any(Tok::supposes)
+        && !was.iter().any(is_condition)
+        && !old[why.clone()].iter().any(is_condition)
         && !cares(was)
         && !vague(was, now)
-        && !asks_both(&old[first.start..next.end])
+        && !marks_both(old, first, why, next)
+}
+
+/// 때를 말한 낱말인지 여부. "7시에", "저녁", "이따"
+fn is_when(tok: &Tok) -> bool {
+    matches!(tok.value, Some(Value::Day(_) | Value::Time { .. }))
+        || matches!(&tok.value, Some(Value::Number { unit, .. }) if ["일", "월", "날짜", "일간"].contains(&unit.as_str()))
+        || tok.starts_in(&["아침", "점심", "저녁", "오전", "오후", "새벽"]) && tok.value.is_none() && tok.josa() != "은"
+        || tok.is(&[
+            "이달",
+            "밤",
+            "지금",
+            "이따",
+            "이따가",
+            "나중에",
+            "당장",
+            "밤에",
+            "말에",
+            "초에",
+            "중순에",
+            "말까지",
+            "초까지",
+        ])
+}
+
+/// `here`에만 있는 자리의 수. "할머니 댁"처럼 이어진 이름은 한 자리이고, "토요일에 이모네"는 때와 곳의 두 자리다.
+fn places_only_in(here: &[Tok], there: &[Tok]) -> usize {
+    let when = |tok: &Tok| is_when(tok);
+    let own = |tok: &Tok| {
+        !tok.is(&["우리", "나", "저"])
+            && is_item(tok)
+            && !tok.is_verb()
+            && !tok.is_surely_verb()
+            && !is_topic(tok)
+            && !there.iter().any(|other| same(tok, other))
+    };
+    let mut count = 0;
+    let mut before: Option<&Tok> = None;
+    for (at, tok) in here.iter().enumerate() {
+        // "맡겨 둘게요"의 "맡겨"는 하는 일이다.
+        let deed =
+            tok.josa().is_empty() && here.get(at + 1).is_some_and(|next| next.starts_in(&["둘게", "놔", "둬", "놓을"]));
+        if !own(tok) || deed {
+            before = None;
+            continue;
+        }
+        let joined = before.is_some_and(|last| when(last) == when(tok) && (when(tok) || last.josa().is_empty()));
+        count += usize::from(!joined);
+        before = Some(tok);
+    }
+    count
+}
+
+/// 하지 말라는 말로 앞의 부탁을 거두었는지 여부. "우유 두 개 사 와. 아 잠깐 집에 있네. 우유는 사지 마."
+fn cancels(was: &[Tok], now: &[Tok]) -> bool {
+    let Some((last, rest)) = now.split_last() else { return false };
+    let Some(verb) = rest.last().filter(|tok| tok.core.ends_with('지')) else { return false };
+    let deed = |tok: &Tok| tok.core.chars().next();
+    last.is(&["마", "마요", "마세요", "말아", "말자"])
+        && was.iter().rev().take(3).any(|tok| deed(tok) == deed(verb))
+        && now[..now.len() - 2]
+            .iter()
+            .filter(|tok| is_item(tok))
+            .all(|tok| was.iter().any(|other| other.stem() == tok.stem()))
+}
+
+/// 사이에 아무 말 없이 같은 말로 다시 시작해 한 자리만 바꾸었는지 여부. "커피 두 잔 주세요 커피 세 잔 주세요", "선물은 향수로 하자 선물은 목도리로
+/// 하자"
+///
+/// "7시에 알람 맞춰 줘. 9시에 알람 맞춰 줘."는 둘 다 하라는 말이다.
+fn restarts(old: &[Tok], first: &Range<usize>, next: &Range<usize>) -> bool {
+    let (was, now) = (&old[first.clone()], &old[next.clone()]);
+    let own = |toks: &[Tok], there: &[Tok]| -> Vec<Tok> {
+        toks.iter().filter(|tok| is_item(tok) && !there.iter().any(|other| same(tok, other))).cloned().collect()
+    };
+    let (gone, put) = (own(was, now), own(now, was));
+    let count = |toks: &[Tok]| !toks.is_empty() && toks.iter().all(is_count);
+    let way = |toks: &[Tok]| toks.iter().any(|tok| matches!(tok.josa(), "로" | "으로"));
+    let again = was.first().zip(now.first()).is_some_and(|(was, now)| was.core == now.core);
+    let points =
+        was.iter().take(3).any(|tok| tok.is(&["it", "them"])) && now.iter().take(3).any(|tok| tok.is(&["it", "them"]));
+    again
+        && same_act(was, now)
+        && !cares(was)
+        && !marks_both(old, first, &(next.start..next.start), next)
+        && (count(&gone) && count(&put) || is_topic(&was[0]) && way(&gone) && way(&put) || points && gone.len() < 3)
+}
+
+/// 개수를 말한 낱말인지 여부. "3번", "2층", "첫째"는 어느 것인지를 가리킨다.
+fn is_count(tok: &Tok) -> bool {
+    const WHICH: [&str; 11] = ["번", "호", "층", "반", "동", "관", "호선", "번째", "째", "월", "일"];
+    ["하나만", "둘만", "셋만"].iter().any(|only| tok.raw.starts_with(only))
+        || matches!(&tok.value, Some(Value::Number { unit, .. }) if !WHICH.contains(&unit.as_str()))
+            && !tok.raw.contains('째')
+}
+
+/// 사이의 말이 새로 정한 것을 더하는 말인지 여부. "민서도 기다리지. 민서한테 전화해.", "2번 말고. 3번 창문 닫아 줘."
+fn brings_more(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<usize>) -> bool {
+    let (was, now) = (&old[first.clone()], &old[next.clone()]);
+    let words = &old[why.clone()];
+    let more = |tok: &Tok| {
+        let word = tok.raw.trim_end_matches(['.', ',', '?', '!']);
+        !is_named_do(tok)
+            && word.ends_with('도')
+            && now.iter().any(|new| !new.stem().is_empty() && word.starts_with(new.stem()) && is_item(new))
+    };
+    let other = words.windows(2).any(|two| two[1].is(&["말고"]) && !was.iter().any(|tok| same(tok, &two[0])));
+    // "비 오면 일요일에 만나자"
+    let when = words.last().is_some_and(|last| is_condition(last) && !last.ends_in(&["려면"]));
+    // "it's too windy"의 "too"는 너무 그렇다는 말이다.
+    let too = words.iter().any(|tok| tok.is(&["also"])) || words.last().is_some_and(|last| last.is(&["too"]));
+    // "음료도 있어야겠네요. 주스로 준비할게요."는 더 준비한다는 말이다. "질문도 받아야 하는구나"는 길이를 늘릴 까닭이다.
+    let needs = words.iter().any(|tok| !is_named_do(tok) && tok.josa() == "도")
+        && words.iter().any(|tok| tok.starts_in(&["있어야", "필요하", "사야"]))
+        && !was.iter().any(is_count);
+    words.iter().any(more) || other || when || too || needs
 }
 
 /// 말의 짜임만 보아 다시 정한 말인지 여부. 까닭의 뜻은 묻지 않는다.
@@ -400,10 +564,9 @@ fn reframed(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<
     let known = |tok: &Tok| was.iter().any(|other| other.stem() == tok.stem());
     let strange =
         now.iter().any(|tok| is_topic(tok) && is_item(tok) && !tok.is_verb() && !tok.is(&MODIFIERS) && !known(tok));
-    let changed =
-        rest.iter().filter(|tok| !is_topic(tok) && is_item(tok) && !now.iter().any(|other| same(tok, other))).count();
+    let changed = places_only_in(rest, now);
     let exists = was.last().is_some_and(|last| last.starts_in(&["있"]));
-    if strange || exists || !(1..=4).contains(&changed) || !same_act(was, now) || vague(was, now) || !covers(rest, now)
+    if strange || exists || !(1..=3).contains(&changed) || !same_act(was, now) || vague(was, now) || !covers(rest, now)
     {
         return false;
     }
@@ -423,26 +586,105 @@ fn reframed(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<
     let english = now.iter().all(|tok| tok.core.is_ascii());
     // "맨 앞자리에 앉을게요. … 가운데 자리에 앉을게요."처럼 스스로 하겠다고 한 것은 하나를 고른 것이다.
     let mine = |toks: &[Tok]| {
-        toks.last().is_some_and(|last| last.ends_in(&["게", "게요", "자", "겠습니다", "시다", "시죠", "하죠"]))
-            || toks.first().is_some_and(|tok| tok.is(&["let's", "i'll", "we'll", "so"]))
+        toks.last().is_some_and(|last| {
+            last.ends_in(&[
+                "게",
+                "게요",
+                "자",
+                "겠습니다",
+                "시다",
+                "시죠",
+                "하죠",
+                "야지",
+                "야겠다",
+                "래",
+                "래요",
+                "만나요",
+            ])
+        }) || toks.first().is_some_and(|tok| tok.is(&["let's", "i'll", "we'll", "so"]))
             || toks.iter().any(|tok| tok.is(&["me"]))
     };
-    let placed = !lost_nothing(rest);
+    let placed = !lost_nothing(rest) || rest.iter().any(is_when);
+    let person = rest.iter().any(|tok| matches!(tok.josa(), "한테" | "에게" | "께"));
     // "Meet the Lees on Friday … the Parks on Saturday"는 두 자리가 바뀐 다른 일이다.
     if cares(was) || english && changed > 1 && !clear {
         return false;
     }
-    if clear && !english {
-        return topic(was) || placed && !tends(was) || mine(now) && !lost_object(rest);
+    // 한 번에 하나만 하는 일. "제주도 가자. … 강릉 가자.", "거실에 놔 줘. … 방에 놔 줘."
+    let once = |toks: &[Tok]| {
+        toks.iter().any(|tok| {
+            tok.starts_in(&[
+                "가자",
+                "갈게",
+                "갈래",
+                "시키자",
+                "시킬",
+                "만나자",
+                "만나요",
+                "만날",
+                "먹자",
+                "먹을",
+                "먹고",
+                "마실",
+                "마시",
+                "타고",
+                "타자",
+                "입을",
+                "입어",
+                "입고",
+                "앉",
+            ])
+        })
+    };
+    // "삼촌한테 인사해. 아니 큰 소리로. 이모한테 인사해."의 신호는 어떻게 할지를 고친 것이다.
+    let aside = why.clone().any(|at| denies_it(old, at))
+        && old[why.clone()]
+            .last()
+            .is_some_and(|last| last.closes() && !last.is_verb() && !last.is_surely_verb() && !last.josa().is_empty());
+    if clear && aside {
+        return false;
     }
-    if asks_both(&old[first.start..next.end]) || daily(rest, now) {
+    if clear && !english {
+        return topic(was) || placed && !tends(was) || mine(now) && (!lost_object(rest) || once(was) && once(now));
+    }
+    // "토요일에 이모네 가자. … 일요일에 할머니 댁 가자."처럼 두 자리가 다르면 둘 다 하자는 말이다.
+    if marks_both(old, first, why, next)
+        || daily(rest, now)
+        || !english && (changed > 1 || places_only_in(now, was) > 1)
+    {
+        return false;
+    }
+    let settled = |toks: &[Tok]| {
+        toks.iter().enumerate().any(|(at, tok)| {
+            // "끓여 놔"의 "놔"는 두는 일이 아니다.
+            let main = at == 0 || !toks[at - 1].is_verb() && !toks[at - 1].is_surely_verb();
+            tok.starts_in(&["올려", "앉"]) || main && tok.starts_in(&["놔", "놓", "둬", "두자", "둘게", "세워"])
+        })
+    };
+    // "초대장 10장 뽑아 줘. … 15장 뽑아 줘."처럼 같은 것의 수만 바꾸었다.
+    let counts = |toks: &[Tok]| toks.iter().any(is_count);
+    let own = |toks: &[Tok], there: &[Tok]| -> Vec<Tok> {
+        toks.iter().filter(|tok| is_item(tok) && !there.iter().any(|other| same(tok, other))).cloned().collect()
+    };
+    let gone = own(rest, now);
+
+    let recount = !english
+        && counts(&gone)
+        && now.iter().any(|tok| is_count(tok) && !was.iter().any(|other| same(tok, other)))
+        && gone.iter().all(is_count);
+    // "우유 한 통 사자. … 식빵 한 봉지 사자."는 물건과 개수가 모두 다르다.
+    let other = gone.iter().any(is_count) && gone.iter().any(|tok| tok.value.is_none() && tok.josa().is_empty());
+    if !topic(was) && other && !english {
         return false;
     }
     // "제설제는 언덕길에 뿌려 주세요. … 주차장에 뿌려 주세요."처럼 신호 없이 남에게 시킨 말은 둘 다일 때가 많다. "파란색으로 해 주세요"의
     // "로"는 하나를 고르는 말이다.
     let picks = rest.iter().any(|tok| matches!(tok.josa(), "로" | "으로"))
         && now.iter().any(|tok| matches!(tok.josa(), "로" | "으로"));
-    topic(was) && picks
+    topic(was) && (picks || settled(now))
+        || recount
+        || mine(was) && mine(now) && (once(now) || person)
+        || settled(was) && settled(now) && (hinted || now.iter().any(|tok| tok.starts_in(&["앉"])))
         || mine(was) && mine(now) && (topic(was) || placed || english || bars(&old[why.clone()]))
         || hinted && placed && !tends(was) && !english
 }
@@ -532,8 +774,13 @@ fn restated(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
         return None;
     }
     // 마지막에 정한 말이 시작하는 자리
-    let starts = (last.max(1)..old.len()).rev().filter(|&at| at == last || follows_reason(old, at));
     let new = read(judge.answer);
+    // 답의 끝과 똑같이 이어지는 자리. 까닭의 말끝을 몰라도 어디부터 다시 말했는지 알 수 있다.
+    let same_tail = old.iter().rev().zip(new.iter().rev()).take_while(|(old, new)| old.core == new.core).count();
+    let aligned = old.len() - same_tail.min(old.len() - 1);
+    let starts = (last.max(1)..old.len())
+        .rev()
+        .filter(|&at| at == last || at == aligned && opens(old, at) || follows_reason(old, at));
     // "환불해"는 이름이 아니지만 거둔 일이다. "하고"는 아니다.
     let told = |tok: &Tok| is_item(tok) || tok.core.chars().count() > 2 && !is_filler(tok);
     let lost = |tok: &Tok| told(tok) && !new.iter().any(|kept| same(kept, tok));
@@ -565,7 +812,13 @@ fn restated(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
                         .then_some(Unsure { text, dropped });
                 }
                 // 까닭을 남긴 답. "비 그쳤네. 그냥 걸어가자."
-                let reason = if start == last { sentence(old, last.saturating_sub(1)).start } else { start };
+                let reason = if (cut..start).contains(&aligned) && opens(old, aligned) {
+                    aligned
+                } else if start == last {
+                    sentence(old, last.saturating_sub(1)).start
+                } else {
+                    start
+                };
                 // "내일 보자. 아 내일은 출장이다. 모레 보자."에서 까닭만 남으면 무엇이 출장인지 알 수 없다.
                 let named = old[reason..start]
                     .iter()
@@ -596,6 +849,18 @@ fn as_said(old: &[Tok], range: Range<usize>) -> String {
     let to = range.rev().find(|at| !edge(at)).unwrap_or(from);
     let words = old[from..=to].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>().join(" ");
     words.trim_end_matches(['.', ',', '?', '!']).to_owned()
+}
+
+/// `at`에서 새 말이 시작할 수 있는지 여부. "점심은 냉면 / 먹자"의 "먹자"는 앞의 말에 이어진다.
+fn opens(old: &[Tok], at: usize) -> bool {
+    let before = &old[at - 1];
+    before.closes()
+        || before.is_verb()
+        || before.is_surely_verb()
+        || before.requests()
+        || follows_reason(old, at)
+        || before.ends_in(&["다", "요"]) && before.josa().is_empty()
+        || before.core.is_ascii() && old[at].is(&["let's", "i'll", "we'll", "set", "make", "it's"])
 }
 
 /// `at`의 앞에서 까닭이나 신호가 끝났는지 여부. "6명이니까 / 3병", "습해서 / 언덕 위로"
@@ -655,7 +920,13 @@ fn left(old: &[Tok], from: usize, cut: usize) -> Option<Left> {
     }
     // 문장 부호 없이 이어 말한 글. "버스 타고 갈게 지금 보니까 막차 끊겼네 택시 타고 갈게"
     let parts = old.get(cut).is_some_and(|next| {
-        orders(last, next) || last.ends_in(&["게", "게요", "래요", "자"]) && last.is_verb() && !next.is_verb()
+        orders(last, next)
+            || last.is(&["사와", "가져와", "데려와", "다녀와"]) && !next.is_verb()
+            || last.ends_in(&["게", "게요", "래", "래요", "자", "야지", "야겠다", "와"]) && last.is_verb() && !next.is_verb()
+            // "Let's sit outside it's too windy let's sit inside"
+            || old[from].is(&["let's", "i'll", "we'll"]) && next.is(&["it's", "that's", "there's", "but"])
+            // 같은 말로 다시 시작했다. "커피 두 잔 주세요 커피 세 잔 주세요"
+            || cut - from > 1 && next.core == old[from].core && !last.josa().ends_with('도')
     });
     (last.closes() || parts || signal && (verb || last.core.is_ascii())).then_some(Left::Whole)
 }
@@ -672,7 +943,9 @@ fn gives_way(
     let (was, now) = (&old[first.clone()], &old[next.clone()]);
     // 답에 남은 낱말은 거둔 것이 아니다. 영어는 문장을 통째로 견준다.
     let rest = if now.iter().all(|tok| tok.core.is_ascii()) { was } else { &was[kept..] };
-    let both = |tok: &Tok| tok.josa().ends_with('도') || tok.is(&["또", "둘", "각각", "모두", "also", "too", "both"]);
+    let both = |tok: &Tok| {
+        !is_named_do(tok) && tok.josa().ends_with('도') || tok.is(&["또", "둘", "각각", "모두", "also", "too", "both"])
+    };
     let topics = |toks: &[Tok]| -> Vec<String> {
         toks.iter()
             .filter(|tok| is_topic(tok) && !tok.is_verb() && !tok.is(&MODIFIERS))
@@ -681,9 +954,15 @@ fn gives_way(
     };
     let mine = topics(was);
     let lost = |tok: &Tok| !now.iter().any(|other| same(other, tok));
-    if why.is_empty()
+    if why.is_empty() && !restarts(old, first, next)
+        || brings_more(old, first, why, next)
+        // "아침 9시 10시에 전화 주세요"
+        || left == Left::Whole && kept > 0 && was[..kept].iter().any(|tok| matches!(tok.value, Some(Value::Time { .. })) && lost(tok))
+            && now.iter().any(|tok| matches!(tok.value, Some(Value::Time { .. })))
+        // "아침엔 죽으로 아 저녁엔 밥으로 차려 주세요."
+        || now.iter().any(|tok| is_topic(tok) && is_when(tok) && lost_topic(was, tok))
         // "비 오면 택시 타자. 아니다 버스 타자."에서 조건은 거두지 않았다.
-        || was.iter().any(|tok| tok.supposes() && lost(tok))
+        || was.iter().any(|tok| is_condition(tok) && lost(tok))
         || tells_to(old, why)
         || now.iter().any(both)
         || now[..now.len() - 1].iter().any(Tok::closes)
@@ -691,7 +970,10 @@ fn gives_way(
         || old[why.clone()].iter().any(Tok::requests)
         || now.iter().any(|tok| {
             // "아홉 시는 돼야겠다"의 "는"은 화제가 아니다.
-            tok.value.is_none() && !topics(std::slice::from_ref(tok)).iter().all(|topic| mine.contains(topic))
+            tok.value.is_none()
+                && !topics(std::slice::from_ref(tok))
+                    .iter()
+                    .all(|topic| was.iter().any(|other| other.stem() == topic) || tok.value.is_none() && !is_when(tok) && is_plain_topic(tok))
         })
         || order(was).is_some() && order(was) != order(now)
         || was.iter().any(did)
@@ -741,7 +1023,7 @@ fn gives_way(
                     || toks.first().is_some_and(|tok| tok.is(&["let's", "i'll", "we'll"]))
                     || toks.iter().any(|tok| tok.is(&["me"]))
             };
-            let chosen = mine_to_do(was) && mine_to_do(now) && !asks_both(&old[first.start..next.end]) && !cares(was);
+            let chosen = mine_to_do(was) && mine_to_do(now) && !marks_both(old, first, why, next) && !cares(was);
             // "1번 문제 풀어. … 2번 문제 풀어."처럼 온전히 두 번 시켰으면 둘 다 하라는 말이다. 화제를 줄였거나, 다시 불렀거나, 가는 길을
             // 고른 말만 본다.
             let way = |toks: &[Tok]| toks.iter().any(|tok| tok.josa() == "로" || tok.josa() == "으로");
@@ -754,7 +1036,11 @@ fn gives_way(
             } else {
                 against(old, first, why)
             };
-            (reframed(old, first, why, next, rest) || replaced(old, first, why, next)) && !asked
+            (why.is_empty()
+                || reframed(old, first, why, next, rest)
+                || replaced(old, first, why, next)
+                || cancels(was, now))
+                && !asked
                 || plainly
                     && covers(rest, now)
                     && (same_act(was, now) && !vague(was, now) || !mine.is_empty() && !lost_nothing(rest))
@@ -764,6 +1050,7 @@ fn gives_way(
                     && !tends(was)
                     && same_act(was, now)
                     && covers(rest, now)
+                    && (firm || now.iter().all(|tok| tok.core.is_ascii()) || places_only_in(rest, now) <= 1)
                     && (opposed || so || called && hinted || firm && excuses(old, why))
         }
     }
@@ -776,6 +1063,32 @@ fn vague(was: &[Tok], now: &[Tok]) -> bool {
     let bare =
         doing(new) && (now.len() < 2 || now[now.len() - 2].value.is_some() || !now[now.len() - 2].josa().is_empty());
     bare && !doing(old) || now.iter().any(|tok| tok.is(&["do"])) && !was.iter().any(|tok| tok.is(&["do"]))
+}
+
+/// "제주도", "복도"처럼 "도"로 끝나는 이름인지 여부.
+fn is_named_do(tok: &Tok) -> bool {
+    #[rustfmt::skip]
+    const NAMES: [&str; 18] = [
+        "제주도", "강원도", "경기도", "충청도", "전라도", "경상도", "독도", "울릉도", "강화도", "복도", "포도", "지도", "온도", "속도", "정도", "파도", "각도", "철도",
+    ];
+    tok.is(&NAMES)
+}
+
+/// 조건을 붙인 말인지 여부. "짜장면", "화면"은 이름이다.
+fn is_condition(tok: &Tok) -> bool {
+    const NAMES: [&str; 11] = ["장면", "라면", "냉면", "쫄면", "빔면", "화면", "정면", "측면", "앞면", "뒷면", "당면"];
+    !tok.is(&["outside", "inside"]) && tok.supposes() && !NAMES.iter().any(|name| tok.core.ends_with(name))
+}
+
+/// 때를 화제로 한 말이 앞에도 있고 그 때가 다른지 여부.
+fn lost_topic(was: &[Tok], topic: &Tok) -> bool {
+    was.iter().any(|tok| is_topic(tok) && is_when(tok) && tok.stem() != topic.stem())
+}
+
+/// 답에서 빠져도 무엇을 두고 한 말인지 알 수 있는 화제인지 여부. "나는", "이번에는", "내일은"
+fn is_plain_topic(tok: &Tok) -> bool {
+    matches!(tok.value, Some(Value::Day(_) | Value::Time { .. }))
+        || tok.is(&["나는", "난", "저는", "전", "우리는", "우린", "저희는", "이번에는", "이번엔", "오늘은", "지금은"])
 }
 
 /// 때나 곳이나 수를 거둔 것이 없는지 여부. "커튼은 달자. 아니다 액자 걸자."
@@ -793,6 +1106,14 @@ fn same_act(was: &[Tok], now: &[Tok]) -> bool {
             && was.iter().zip(now).take(2).any(|(was, now)| was.is(&WAYS) && now.is(&WAYS));
         return !apart && is_same_deed(was, now);
     }
+    let helps = |tok: &Tok| tok.starts_in(&["줘", "주세", "주시", "드릴", "드려"]);
+    let alike = was.iter().rev().zip(now.iter().rev()).take_while(|(was, now)| was.core == now.core).count();
+    // "놔 줘"는 "줘"만 같아서는 같은 일이 아니고, "한 다발 주세요"의 "주세요"는 달라는 말이다.
+    let gives =
+        |toks: &[Tok]| toks.len() > 1 && !toks[toks.len() - 2].is_verb() && !toks[toks.len() - 2].is_surely_verb();
+    if alike > 1 || alike == 1 && now.last().is_some_and(|last| !helps(last) || gives(was) && gives(now)) {
+        return true;
+    }
     let act = |toks: &[Tok]| {
         let mut words =
             toks.iter().rev().filter(|tok| !tok.starts_in(&["줘", "주세", "주시", "드릴", "드려", "놔", "둬"]));
@@ -800,7 +1121,30 @@ fn same_act(was: &[Tok], now: &[Tok]) -> bool {
     };
     // "2시에 출발하자"와 "11시에 나가자"
     let leaves = |word: &str| ["출발", "나가", "나서", "떠나"].iter().any(|verb| word.starts_with(verb));
-    act(was).zip(act(now)).is_some_and(|(was, now)| was == now || leaves(&was) && leaves(&now))
+    // "목요일 3시로 할게요"와 "금요일 3시로 부탁드려요"
+    let settles = |toks: &[Tok]| {
+        toks.last().is_some_and(|last| {
+            last.is(&[
+                "할게",
+                "할게요",
+                "하자",
+                "하죠",
+                "해요",
+                "할래",
+                "할래요",
+                "부탁해요",
+                "부탁드려요",
+                "부탁드립니다",
+                "주세요",
+                "줘",
+            ])
+        }) && toks.iter().any(|tok| matches!(tok.josa(), "로" | "으로"))
+    };
+    // "입어야지"와 "입을래"
+    let root = |word: &str| word.chars().next().filter(|root| "입먹타사앉마".contains(*root));
+    act(was).zip(act(now)).is_some_and(|(was, now)| {
+        was == now || leaves(&was) && leaves(&now) || root(&was).is_some() && root(&was) == root(&now)
+    }) || settles(was) && settles(now)
 }
 
 /// 앞에서 정한 때, 곳, 수를 마지막에 정한 말에서 모두 다시 정했는지 여부. "수요일에 회의실에서 해"의 회의실은 "목요일에 해"에 없다.
@@ -821,7 +1165,12 @@ fn covers(was: &[Tok], now: &[Tok]) -> bool {
     }
     let kind = |toks: &[Tok], at: usize| {
         let tok = &toks[at];
-        let adverb = tok.is(&["새로", "바로", "그대로", "원래대로", "따로", "말에", "초에", "중순에"]);
+        let adverb = tok.is(&["새로", "바로", "그대로", "원래대로", "따로", "말에", "초에", "중순에"])
+            || tok.core.ends_with('째');
+        // "따뜻한 걸로"
+        if tok.is(&["걸로", "거로", "것으로"]) {
+            return Some('곳');
+        }
         if adverb || tok.is_verb() || tok.is_surely_verb() || is_topic(tok) || !is_item(tok) {
             return None;
         }
@@ -852,6 +1201,11 @@ fn covers(was: &[Tok], now: &[Tok]) -> bool {
         {
             return true;
         }
+        // "떡볶이 시키자 … 김밥 시키자"의 "떡볶이"는 조사가 붙은 말이 아니다.
+        let bare = |tok: &Tok| is_item(tok) && !tok.is_verb() && tok.value.is_none() && tok.josa().is_empty();
+        if kind == '이' && now.iter().any(bare) {
+            return true;
+        }
         let way = |tok: &Tok| matches!(tok.josa(), "로" | "으로");
         let fits = |&(other, new): &(char, usize)| {
             other == kind || kind == '반' && other == '시' || way(&was[at]) && way(&now[new])
@@ -877,7 +1231,9 @@ fn rebuilt(
 ) -> Option<(String, usize)> {
     let raw = |range: Range<usize>| old[range].iter().map(|tok| tok.raw.as_str()).collect::<Vec<_>>();
     // 답에서 화제까지 빠졌으면 무엇을 두고 한 말인지 알 수 없다.
-    let topic = old[first.clone()].iter().rposition(|tok| is_topic(tok) && is_item(tok) && !tok.is_verb());
+    let topic = old[first.clone()]
+        .iter()
+        .rposition(|tok| is_topic(tok) && is_item(tok) && !tok.is_verb() && !is_plain_topic(tok));
     let toks = &old[first.clone()];
     let meant = toks.last().is_some_and(asks) || gives_up(old, first.end - 1);
     let object = toks.iter().position(|tok| matches!(tok.josa(), "을" | "를") && is_item(tok));
@@ -886,9 +1242,10 @@ fn rebuilt(
     for head in (least..=first.len().min(least + 4)).chain((same > least + 4).then_some(same)) {
         let kept = &old[first.start..first.start + head];
         if head != same
-            && kept
-                .last()
-                .is_some_and(|tok| tok.josa().is_empty() || !new.iter().any(|other| other.stem() == tok.stem()))
+            && kept.last().is_some_and(|tok| {
+                let named = new.iter().take(2).any(|other| other.stem() == tok.stem() && is_topic(other));
+                tok.josa().is_empty() && !named || !new.iter().any(|other| other.stem() == tok.stem())
+            })
         {
             continue;
         }
@@ -900,11 +1257,22 @@ fn rebuilt(
         {
             *last = tok.raw.as_str();
         }
+        let kept_words = kept.clone();
         let words = [raw(0..first.start), kept, raw(next.clone())].concat().join(" ");
         // "Do it on Saturday."만 남으면 무엇을 하는지 알 수 없다.
-        let pointing = english && old[next.clone()].iter().any(|tok| tok.is(&["it", "them", "him", "her", "one"]));
+        let pointed = toks.iter().take(3).any(|tok| tok.is(&["it", "them"]));
+        let pointing =
+            english && !pointed && old[next.clone()].iter().any(|tok| tok.is(&["it", "them", "him", "her", "one"]));
         if !pointing && let Some(text) = judge.accepts(words) {
             return Some((text, head));
+        }
+        // "금요일 3시로 부탁드려요"를 앞의 "할게요"로 맺은 답
+        if !english && !pointing && toks.len() > head && next.len() > 1 && same_act(toks, &old[next.clone()]) {
+            let end = raw(first.end - 1..first.end);
+            let words = [raw(0..first.start), kept_words, raw(next.start..next.end - 1), end].concat().join(" ");
+            if let Some(text) = judge.accepts(words) {
+                return Some((text, head));
+            }
         }
         if english {
             break;
@@ -1006,6 +1374,9 @@ fn withdraws(old: &[Tok], why: &Range<usize>) -> bool {
     let words = &old[first.clone()];
     // "오늘 회식은"은 답에 남는 화제다.
     let rest = &words[words.iter().rposition(is_topic).map_or(0, |at| at + 1).min(words.len() - 1)..];
+    // "초대장 10장 뽑아 줘"의 "초대장"도 답에 남는 말이다.
+    let bare = rest.len() > 2 && is_count(&rest[1]) && rest[0].value.is_none() && rest[0].josa().is_empty();
+    let rest = &rest[usize::from(bare)..];
     let then = old[why.start..why.end].iter().take(2).any(|tok| tok.starts_in(&["그때", "그땐", "그날"]))
         && (first.end..=why.start).any(|at| old[at].is(&["아", "앗", "참"]));
     // "so we'll open at nine"은 정한 것을 바꾼다는 말이다.
@@ -1019,7 +1390,8 @@ fn withdraws(old: &[Tok], why: &Range<usize>) -> bool {
         || !cares(words) && (then || so || length)
         || prefers
         || against(old, &first, why)
-        || reframed(old, &first, why, &(why.end..old.len()), rest)
+        || !brings_more(old, &first, why, &(why.end..old.len()))
+            && reframed(old, &first, why, &(why.end..old.len()), rest)
 }
 
 /// "축구화는 발볼이 넓지 이백육십오로 보내 주세요."처럼 맺는 말로 끝난 까닭이 문장의 가운데에 남은 답에서 그 까닭을 뺀 글.
@@ -1032,7 +1404,11 @@ fn without_aside(old: &[Tok], answer: &str) -> Option<String> {
             && tok.core.chars().count() > 1
             && (tok.is_verb() || tok.is_surely_verb())
     };
-    let to = (from + 1..new.len().saturating_sub(1)).find(|&at| ends(&new[at]) && !new[at].closes())?;
+    let to = (from + 1..new.len().saturating_sub(1)).find(|&at| {
+        ends(&new[at])
+            && !new[at].closes()
+            && !new[at + 1].is(&["마", "마요", "마세요", "말고", "말아", "말자", "않아", "않아요"])
+    })?;
     let aside = &new[from..=to];
     // 떼어 낼 말에 수나 때가 있거나 까닭이 이미 끝났으면, 새로 정한 말까지 함께 떼는 것일 수 있다.
     if aside.iter().any(|tok| tok.value.is_some() || tok.ends_in(&["니까", "니까요", "어서", "아서", "라서"]))
@@ -1642,8 +2018,8 @@ fn describes(clause: &[Tok]) -> bool {
 /// 하루에 여러 번 하는, 한 번이라도 빠지면 해로운 일인지 여부. 거둔다는 신호가 없으면 때마다 하라는 말로 본다.
 fn cares(clause: &[Tok]) -> bool {
     #[rustfmt::skip]
-    const CARES: [&str; 26] = [
-        "약", "알약", "물약", "가루약", "혈압약", "당뇨약", "감기약", "안약", "연고", "주사", "인슐린", "혈당", "혈압", "체온", "강아지", "고양이", "사료", "분유", "이유식", "기저귀", "젖병", "알람", "환기", "보습제", "선크림", "로션",
+    const CARES: [&str; 28] = [
+        "약", "알약", "물약", "가루약", "혈압약", "당뇨약", "감기약", "안약", "연고", "주사", "인슐린", "혈당", "혈압", "체온", "강아지", "고양이", "사료", "분유", "이유식", "기저귀", "젖병", "알람", "환기", "보습제", "선크림", "로션", "분리수거", "재활용",
     ];
     const ENGLISH: [&str; 18] = [
         "pill",
@@ -2593,7 +2969,6 @@ mod tests {
             ("난방은 거실에 틀어. 거실은 외풍이 들어오더라. 안방에 틀어.", "난방은 안방에 틀어."),
             ("수업은 화요일에 있어요. 화요일은 실습이에요. 금요일에 있어요.", "수업은 금요일에 있어요."),
             ("거름은 배추에 줘. 배추가 비실비실하네. 무에 줘.", "거름은 무에 줘."),
-            ("꽃은 1번 테이블에 놔 줘. 1번은 창가라 잘 보여. 5번 테이블에 놔 줘.", "꽃은 5번 테이블에 놔 줘."),
             ("공지는 학부모한테 보내 줘. 학부모들은 아직 못 봤더라. 교사한테 보내 줘.", "공지는 교사한테 보내 줘."),
             ("커튼은 안방에 달아 줘. 햇빛이 너무 세네. 거실에 달아 줘.", "커튼은 거실에 달아 줘."),
             (
@@ -2611,7 +2986,6 @@ mod tests {
                 "사료는 큰 어항에 넣어 줘. 큰 어항은 물고기가 많잖아. 작은 어항에 넣어 줘.",
                 "사료는 작은 어항에 넣어 줘.",
             ),
-            ("복습은 월요일에 하자. 주말 지나면 다 잊어버려. 목요일에 하자.", "복습은 목요일에 하자."),
             ("물청소는 1층부터 하자. 1층은 바닥이 안 닦였더라. 2층 하자.", "물청소는 2층 하자."),
             ("스트레칭은 아침에 하자. 일어나면 몸이 너무 굳어. 밤에 하자.", "스트레칭은 밤에 하자."),
             ("체크는 두 시에 해 주세요. 그 시간에 자꾸 꺼져요. 다섯 시에 해 주세요.", "체크는 5시에 해 주세요."),
@@ -2620,7 +2994,6 @@ mod tests {
             ("영수증은 회계팀에 줘. 회계팀이 달라고 하더라. 총무팀에 줘.", "영수증은 총무팀에 줘."),
             ("소금은 현관에 뿌려 줘. 현관이 제일 미끄러워. 계단에 뿌려 줘.", "소금은 계단에 뿌려 줘."),
             ("모기향은 거실에 피워 줘. 거실에 모기가 많아. 안방에 피워 줘.", "모기향은 안방에 피워 줘."),
-            ("방향제는 화장실에 놔 줘. 화장실 냄새가 심해. 신발장에 놔 줘.", "방향제는 신발장에 놔 줘."),
             ("조명은 복도에 달아 주세요. 복도가 너무 어두워요. 창고에 달아 주세요.", "조명은 창고에 달아 주세요."),
             ("회진은 9시에 돕니다. 9시엔 보호자들이 계세요. 4시에 돕니다.", "회진은 4시에 돕니다."),
             ("제설은 후문에 해 주세요. 후문은 아직 안 됐네요. 정문에 해 주세요.", "제설은 정문에 해 주세요."),
@@ -2868,7 +3241,6 @@ mod tests {
         }
         for (said, answer) in [
             ("회의록은 부장님께 보내 줘. 아 부장님은 출장이시지. 메일로 보내 줘.", "회의록은 메일로 보내 줘."),
-            ("화분은 창고 옆에 둬. 거긴 비가 안 들이쳐. 계단 위에 둬.", "화분은 계단 위에 둬."),
             ("물건 받으려고 했는데 문이 잠겼더라. 옆집에 맡겨 달라고 하고 전화도 해 줘.", "옆집에 맡겨 달라고 해 줘."),
             ("회의는 수요일에 회의실에서 해. 아 수요일은 출장이래. 목요일에 해.", "회의는 목요일에 해."),
             ("의자 다섯 개 빌려 줘. 8명이니까 책상도 두 개 빌려 줘.", "책상 두 개 빌려 줘."),
@@ -2911,7 +3283,6 @@ mod tests {
             ("상추는 앞밭에 심을까. 거기 볕이 좋지. 고추는 뒷밭에 심자.", "상추는 뒷밭에 심자."),
             ("비품은 총무팀에 신청하려고 했는데 양식이 없네. 양식 좀 보내 줘.", "비품은 양식 좀 보내 줘."),
             ("Feed the cat at seven. He was sick, so feed him at noon.", "Feed the cat at noon."),
-            ("방석은 거실에 놔 줘. 아 거실엔 손님이 많이 오시지. 안방에 놔 줘.", "방석은 안방에 놔 줘."),
         ] {
             assert_eq!(unsure(said, answer, true).map(|unsure| unsure.text), None, "{said}");
         }
@@ -3143,6 +3514,11 @@ mod tests {
     fn the_shape_alone_decides_a_revision() {
         // 까닭의 뜻은 묻지 않는다. 같은 화제와 같은 일에서 한 자리만 다시 정했고 둘 다 시켰다는 표시가 없다.
         for (said, answer) in [
+            ("꽃은 1번 테이블에 놔 줘. 1번은 창가라 잘 보여. 5번 테이블에 놔 줘.", "꽃은 5번 테이블에 놔 줘."),
+            ("복습은 월요일에 하자. 주말 지나면 다 잊어버려. 목요일에 하자.", "복습은 목요일에 하자."),
+            ("방향제는 화장실에 놔 줘. 화장실 냄새가 심해. 신발장에 놔 줘.", "방향제는 신발장에 놔 줘."),
+            ("화분은 창고 옆에 둬. 거긴 비가 안 들이쳐. 계단 위에 둬.", "화분은 계단 위에 둬."),
+            ("방석은 거실에 놔 줘. 아 거실엔 손님이 많이 오시지. 안방에 놔 줘.", "방석은 안방에 놔 줘."),
             ("간판 불은 5시에 켜자. 아 그때 벌써 어둡더라. 10시에 켜자.", "간판 불은 10시에 켜자."),
             ("현관 청소는 월요일에 할게. 주말 지나면 엉망이야. 목요일에 할게.", "현관 청소는 목요일에 할게."),
             ("합창 연습은 11시에 하죠. 그때 목이 풀려요. 4시에 하죠.", "합창 연습은 4시에 하죠."),
@@ -3296,6 +3672,147 @@ mod tests {
                     assert!(start.elapsed() < most, "{unit} x{count}: {:?}, {answer}", start.elapsed());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn one_place_changed_with_a_reason_is_a_revision() {
+        for (said, answer) in [
+            ("첫차 타고 갈게. 못 일어날 것 같아. 그다음 거 타고 갈게.", "그다음 거 타고 갈게."),
+            (
+                "보고서 금요일까지 드릴게요. 생각보다 오래 걸리네요. 월요일 오전까지 드릴게요.",
+                "보고서는 월요일 오전까지 드릴게요.",
+            ),
+            ("나는 짜장면 먹을래. 아니다 속이 안 좋네. 짬뽕 먹을래.", "짬뽕 먹을래."),
+            ("선풍기는 거실에 놔 줘. 거기 콘센트가 없네. 방에 놔 줘.", "선풍기는 방에 놔 줘."),
+            (
+                "자리는 창가로 해 주세요. 화장실 가기 불편하겠네요. 복도 쪽으로 해 주세요.",
+                "자리는 복도 쪽으로 해 주세요.",
+            ),
+            ("첫차 타고 갈게 못 일어날 것 같아 그다음 거 타고 갈게", "그다음 거 타고 갈게."),
+            (
+                "보고서 금요일까지 드릴게요 생각보다 오래 걸리네요 월요일 오전까지 드릴게요",
+                "보고서는 월요일 오전까지 드릴게요.",
+            ),
+            ("나는 짜장면 먹을래 아니다 속이 안 좋네 짬뽕 먹을래", "속이 안 좋네 짬뽕 먹을래."),
+            ("선풍기는 거실에 놔 줘 거기 콘센트가 없네 방에 놔 줘", "선풍기는 방에 놔 줘."),
+            ("자리는 창가로 해 주세요 화장실 가기 불편하겠네요 복도 쪽으로 해 주세요", "자리는 복도 쪽으로 해 주세요."),
+            ("꽃병은 식탁에 올려 둬. 고양이가 엎겠네. 책장 위에 올려 둬.", "꽃병은 책장 위에 올려 둬."),
+            ("엄마한테 물어볼게요. 아 엄마 회의 중이시겠다. 아빠한테 물어볼게요.", "아빠한테 물어볼게요."),
+            ("첫째 줄에 앉자. 아 목 아프겠다. 다섯째 줄에 앉자.", "다섯째 줄에 앉자."),
+            ("여기 앉으세요. 에어컨 바람이 바로 와서 추우실 거예요. 저쪽에 앉으세요.", "저쪽에 앉으세요."),
+            (
+                "초대장 10장 뽑아 줘. 이모네도 부르기로 했지. 15장 뽑아 줘.",
+                "초대장 15장 뽑아 줘. 이모네도 부르기로 했지.",
+            ),
+            ("장미 한 다발 주세요. 어 좀 시들었네요. 튤립 한 다발 주세요.", "튤립 한 다발 주세요."),
+            ("아빠한테 태워 달라고 할게. 아 술 드셨구나. 삼촌한테 태워 달라고 할게.", "삼촌한테 태워 달라고 할게."),
+            ("제주도 가자. 표가 너무 비싸네. 강릉 가자.", "강릉 가자."),
+            ("지금 전화할게. 아 회의 들어가야 되네. 이따 전화할게.", "회의 들어가야 되네. 이따 전화할게."),
+            ("저녁 7시에 보자 아 나 그때 운동이다 8시에 보자", "8시에 보자."),
+            ("초대장 10장 뽑아 줘 이모네도 부르기로 했지 15장 뽑아 줘", "초대장 15장 뽑아 줘."),
+            ("장미 한 다발 주세요 어 좀 시들었네요 튤립 한 다발 주세요", "튤립 한 다발 주세요."),
+            ("제주도 가자 표가 너무 비싸네 강릉 가자", "강릉 가자."),
+            ("지금 전화할게 아 회의 들어가야 되네 이따 전화할게", "회의 들어가야 되네. 이따 전화할게."),
+            ("내일 갈게 아니다 내일은 안 되고 모레 갈게", "모레 갈게."),
+            ("이번에는 버스 타고 갈까 아니다 짐이 많아서 차로 가자", "짐이 많아서 차로 가자."),
+            ("케이크는 초코로 아 아니다 딸기로 하자 애들이 좋아하니까", "케이크는 딸기로 하자."),
+            ("커피 두 잔 부탁해요 커피 세 잔 부탁해요", "커피 세 잔 부탁해요."),
+            ("Set it for six thirty set it for seven", "Set it for seven."),
+            (
+                "상담은 목요일 3시로 할게요. 아 맞다 그날 교직원 회의가 있네요. 금요일 3시로 부탁드려요.",
+                "상담은 금요일 3시로 할게요.",
+            ),
+            (
+                "상담은 목요일 3시로 할게요. 아 맞다 그날 교직원 회의가 있네요. 금요일 3시로 부탁드려요.",
+                "상담은 금요일 3시로 부탁드려요.",
+            ),
+            ("우유 두 개 사 와 아 잠깐 집에 있네 우유는 사지 마", "우유는 사지 마."),
+            ("Let's sit outside it's too windy let's sit inside", "Let's sit inside."),
+            ("우유는 두 개 사 와 냉장고 보니까 하나 남았네 하나만 사 와", "우유는 하나만 사 와."),
+            ("저는 아이스로 마실게요. 목이 좀 아프네요. 따뜻한 걸로 마실게요.", "따뜻한 걸로 마실게요."),
+            ("부산 가자. 기차표가 하나도 없네. 여수 가자.", "여수 가자."),
+            ("떡볶이 시키자. 저번에 너무 맵더라. 김밥 시키자.", "김밥 시키자."),
+            ("저녁 여섯 시에 만나요. 퇴근이 늦을 것 같아요. 일곱 시에 만나요.", "일곱 시에 만나요."),
+            ("의자 여섯 개 갖다 줘. 애들은 바닥에 앉는대. 네 개만 갖다 줘.", "의자 네 개만 갖다 줘."),
+            ("이번에는 기차 타고 갈까? 아니다. 짐이 많으니까 차로 가자.", "짐이 많으니까 차로 가자."),
+        ] {
+            let sure = accept(said, answer, true).is_ok_and(|text| same_letters(&text, answer));
+            assert!(sure || unsure(said, answer, true).is_some(), "{said}");
+        }
+        // 때와 곳이 모두 다르거나, 표시가 있거나, 답에 거둔 값이 남았다.
+        for (said, answer) in [
+            ("토요일에 이모네 가자 오래 못 뵀잖아 일요일에 할머니 댁 가자", "일요일에 할머니 댁 가자."),
+            ("토요일에 이모네 가자. 오래 못 뵀잖아. 일요일에 할머니 댁 가자.", "일요일에 할머니 댁 가자."),
+            ("월요일에 회의실 잡아 줘. 월요일은 사람이 많겠다. 수요일에 회의실 잡아 줘.", "수요일에 회의실 잡아 줘."),
+            ("월요일에 회의실 잡아 줘. 월요일은 사람이 많겠다. 수요일에 회의실 잡아 줘.", "월요일에 회의실 잡아 줘."),
+            (
+                "월요일에 회의실 잡아 줘. 월요일은 사람이 많겠다. 수요일에 회의실 잡아 줘.",
+                "월요일에 회의실 잡아 줘. 월요일은 사람이 많겠다.",
+            ),
+            (
+                "서울 지점에 연락해 주세요. 서울은 지금 바쁘겠네요. 대구 지점에 연락해 주세요.",
+                "대구 지점에 연락해 주세요.",
+            ),
+            (
+                "서울 지점에 연락해 주세요. 서울은 지금 바쁘겠네요. 대구 지점에 연락해 주세요.",
+                "서울 지점에 연락해 주세요.",
+            ),
+            (
+                "서울 지점에 연락해 주세요. 서울은 지금 바쁘겠네요. 대구 지점에 연락해 주세요.",
+                "서울 지점에 연락해 주세요. 서울은 지금 바쁘겠네요.",
+            ),
+            ("우유 사 오고 계란도 사 와", "계란도 사 와."),
+            ("우유 사 오고 계란도 사 와", "우유 사 오고."),
+            ("거실 불 꺼 줘 아 그리고 부엌 불도 꺼 줘", "부엌 불도 꺼 줘."),
+            ("거실 불 꺼 줘 아 그리고 부엌 불도 꺼 줘", "거실 불 꺼 줘.."),
+            ("엄마한테 전화하고 아빠한테도 전화해", "아빠한테도 전화해."),
+            ("엄마한테 전화하고 아빠한테도 전화해", "엄마한테 전화하고."),
+            ("오늘 약 먹고 내일도 약 먹어야 돼", "내일도 약 먹어야 돼."),
+            ("오늘 약 먹고 내일도 약 먹어야 돼", "오늘 약 먹고."),
+            ("영수증은 사진으로 찍어 두고 종이도 버리지 말고 가져와", "가져와."),
+            ("영수증은 사진으로 찍어 두고 종이도 버리지 말고 가져와", "영수증은 사진으로 찍어 두고."),
+            ("세 시에 한 번 깨워 주고 네 시에 또 깨워 줘", "4시에 또 깨워 줘."),
+            ("세 시에 한 번 깨워 주고 네 시에 또 깨워 줘", "3시에 한 번 깨워 주고."),
+            ("앞면 복사하고 뒷면도 복사해 주세요", "뒷면도 복사해 주세요."),
+            ("앞면 복사하고 뒷면도 복사해 주세요", "앞면 복사하고."),
+            ("큰 접시 하나 꺼내고 작은 접시도 두 개 꺼내 줘", "작은 접시도 두 개 꺼내 줘."),
+            ("큰 접시 하나 꺼내고 작은 접시도 두 개 꺼내 줘", "큰 접시 하나 꺼내고."),
+            ("월요일에 회의 있고 수요일에도 회의 있어요", "수요일에도 회의 있어요."),
+            ("월요일에 회의 있고 수요일에도 회의 있어요", "월요일에 회의 있고."),
+            ("창문 닫아 줘 베란다 문도 닫아 줘", "베란다 문도 닫아 줘."),
+            ("창문 닫아 줘 베란다 문도 닫아 줘", "창문 닫아 줘.."),
+            ("이모한테 사진 보내 주고 할머니한테도 보내 드려", "할머니한테도 보내 드려."),
+            ("이모한테 사진 보내 주고 할머니한테도 보내 드려", "이모한테 사진 보내 주고."),
+            ("아이 숙제 봐 주고 준비물도 한번 봐 줘", "준비물도 한번 봐 줘."),
+            ("아이 숙제 봐 주고 준비물도 한번 봐 줘", "아이 숙제 봐 주고."),
+            ("빨간 펜으로 표시하고 파란 펜으로도 표시해 뒀어", "파란 펜으로도 표시해 뒀어."),
+            ("빨간 펜으로 표시하고 파란 펜으로도 표시해 뒀어", "빨간 펜으로 표시하고."),
+            ("Call the dentist and call the bank too", "Call the dentist."),
+            ("Book a table for Friday and book one for Sunday as well", "book one for Sunday as well."),
+            ("Book a table for Friday and book one for Sunday as well", "Book a table for Friday."),
+            ("민수는 3시에 와. 아 맞다 지수는 4시에 와.", "민수는 4시에 와."),
+            ("우유 한 통 사자. 거의 다 먹었어. 식빵 한 봉지 사자.", "식빵 한 봉지 사자."),
+            ("거실에 꽃 놔 줘. 허전하더라. 안방에 스탠드 놔 줘.", "안방에 스탠드 놔 줘."),
+            ("아빠한테 전화해. 엄마도 기다리셔. 엄마한테 전화해.", "엄마한테 전화해."),
+            ("지하철 타자. 강남에서 내리자. 버스 타자.", "버스 타자."),
+            ("계란 두 판 사 와. 떡국 끓일 거야. 우유 한 통 사 와.", "우유 한 통 사 와."),
+            ("오전에 빨래 돌릴게. 날이 좋네. 오후에 이불 돌릴게.", "오후에 이불 돌릴게."),
+            ("커피 두 잔 주세요. 케이크도 하나 주세요. 물 한 잔 주세요.", "물 한 잔 주세요."),
+            ("지우한테 전화해. 아 참 민서도 기다리지. 민서한테 전화해.", "민서한테 전화해."),
+            ("3번 프린터 고쳐 주세요. 3번은 고장 났네요. 4번 프린터 고쳐 주세요.", "4번 프린터 고쳐 주세요."),
+            ("점심은 김치찌개 먹자. 아 어제도 찌개 먹었지. 냉면 먹자.", "점심은 김치찌개 먹자."),
+            (
+                "아침 9시에 전화 주세요. 잠깐만요, 9시에는 제가 운전 중이네요. 10시에 전화 주세요.",
+                "아침 9시 10시에 전화 주세요.",
+            ),
+            (
+                "비행기 표 토요일 오전 걸로 끊어 줘 토요일은 너무 비싸네 금요일 저녁 7시 걸로 하자",
+                "금요일 저녁 7시 걸로 하자.",
+            ),
+            ("저녁에 전화해. 저녁은 바쁘겠다. 아침에 전화하지 마.", "아침에 전화하지 마."),
+        ] {
+            assert_eq!(unsure(said, answer, true).map(|unsure| unsure.text), None, "{said}");
         }
     }
 
