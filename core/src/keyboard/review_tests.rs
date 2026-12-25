@@ -819,3 +819,35 @@ fn a_text_with_as_many_lines_as_what_is_read_keeps_its_breaks() {
         }
     }
 }
+
+/// 확정하지 않은 글이 여러 줄일 때 화면을 돌리고, 앱이 밑줄 친 글을 옮기지 않는다. 웹의 편집기에서는 밑줄이 마지막 줄에만 있어 윗줄은 남는다.
+#[test]
+fn turning_keeps_a_text_of_several_lines() {
+    let long = format!("{}\n{PUT_NUMBERS}", "앞에 적어 둔 글이 조금 있습니다. ".repeat(4).trim_end());
+    for app in [App::Plain, App::Paragraphs] {
+        for list in [PUT_NUMBERS, &long] {
+            for forgets in [false, true] {
+                let mut keyboard = Keyboard::new(app, FIELD, true, (list, ""));
+                let text = keyboard.input.text();
+                keyboard.listing.put(&Site::default(), &text);
+                keyboard.start();
+                keyboard.next = 2;
+                let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                    keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+                    keyboard.tidy();
+                };
+                hear(&mut keyboard, 0, SegmentState::Queued, "");
+                hear(&mut keyboard, 1, SegmentState::Listening, "내일은");
+                hear(&mut keyboard, 0, SegmentState::Done, "셋째, 우유.");
+                assert!(keyboard.typing.composed().trim_start().contains('\n'), "{:?}", keyboard.typing.composed());
+                keyboard.close(forgets);
+                keyboard.wait(300);
+                assert!(keyboard.turn(), "{app:?} {forgets}");
+                hear(&mut keyboard, 1, SegmentState::Done, "내일은 병원에 가요.");
+                keyboard.wait(3000);
+                let whole = app.shows(&format!("{list}\n3. 우유\n내일은 병원에 가요"));
+                assert_eq!(keyboard.input.text().trim_end_matches('.'), whole, "{app:?} {forgets}");
+            }
+        }
+    }
+}

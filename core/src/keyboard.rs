@@ -673,24 +673,22 @@ impl Typing {
         if std::mem::take(&mut self.parted) && !self.is_untouched(before) {
             return None;
         }
-        // 줄마다 문단으로 나누는 웹의 편집기에서는 마지막 줄에만 밑줄을 둔다. 앱이 밑줄 친 글을 옮기지 않으면 그 앞의 줄바꿈만 남는다.
-        let line = self.composed.trim_start_matches('\n');
+        // 줄마다 문단으로 나누는 웹의 편집기에서는 마지막 줄에만 밑줄을 둔다. 앱이 밑줄 친 글을 옮기지 않으면 그 앞의 줄들만 남는다.
+        let (above, line) = self.composed.split_at(self.composed.rfind('\n').map_or(0, |at| at + 1));
         let there =
             after.is_some_and(|after| !after.is_empty() && (after.starts_with(line) || line.starts_with(after)));
-        let gap = &before[before.trim_end_matches('\n').len()..];
-        if line.len() == self.composed.len() || there || gap.is_empty() {
-            return self.join(field, reading, after, next);
-        }
-        let gap = gap.to_owned();
+        let gap = ending(before, above).filter(|gap| !there && !gap.is_empty());
+        let Some(gap) = gap.map(str::to_owned) else { return self.join(field, reading, after, next) };
         let whole = before.encode_utf16().count() < BEFORE;
-        let left = before.trim_end_matches('\n');
-        // 줄바꿈을 빼면 짧아져 글 전체를 읽은 것으로 보인다. 아는 글의 끝부분이면 아는 글로 이어 간다.
-        let known = Some(&self.around.before).filter(|known| !whole && known.ends_with(left)).cloned();
+        let left = &before[..before.len() - gap.len()];
+        // 남은 줄을 빼면 짧아져 글 전체를 읽은 것으로 보인다. 아는 글의 끝부분이면 아는 글로 이어 간다.
+        let is_end = |known: &&String| !whole && one_break(known).ends_with(&one_break(left));
+        let known = Some(&self.around.before).filter(is_end).cloned();
         let edits = self.join(field, Reading::Text(known.as_deref().unwrap_or(left)), after, next)?;
         Some([Edit::Remove(gap)].into_iter().chain(edits).collect())
     }
 
-    /// [`Self::rejoin`]에서 남은 줄바꿈을 뺀 글로 이어 간다.
+    /// [`Self::rejoin`]에서 확정하지 않은 채 남은 줄을 뺀 글로 이어 간다.
     fn join(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
         let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
         let known = &self.around.before;

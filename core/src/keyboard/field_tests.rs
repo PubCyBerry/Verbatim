@@ -1111,19 +1111,22 @@ impl Dice {
     }
 }
 
-/// 저절로 일어난 일이 밑줄이 없던 글을 바꾸지 않았는지 본다.
-fn only_the_soft_part_changed(before: &Input, after: &Input) -> bool {
+/// 저절로 일어난 일이 확정한 글을 바꾸지 않았는지 본다. `composed`는 그때까지 확정하지 않은 글이다.
+fn only_the_soft_part_changed(before: &Input, composed: &str, after: &Input) -> bool {
     let kept = |range: Range<usize>| {
         let (head, tail) = (&before.text[..range.start], &before.text[range.end..]);
         after.text.len() >= head.len() + tail.len() && after.text.starts_with(head) && after.text.ends_with(tail)
     };
     let at_cursor = kept(before.cursor..before.cursor);
-    // 문단으로 나누는 편집기에서는 마지막 줄에만 밑줄을 두므로, 그 앞의 줄바꿈도 아직 확정하지 않은 것이다.
-    let head = |start: usize| match before.app {
-        App::Paragraphs => before.text[..start].iter().rposition(|c| *c != '\n').map_or(0, |at| at + 1),
-        _ => start,
+    // 문단으로 나누는 편집기에서는 마지막 줄에만 밑줄을 두므로, 그 앞의 줄들도 아직 확정하지 않은 것이다.
+    let length = before.app.shows(composed).chars().count();
+    let above = |range: &Range<usize>| {
+        let start = range.end.saturating_sub(length);
+        before.app == App::Paragraphs
+            && before.text[start..range.end].iter().collect::<String>() == before.app.shows(composed)
+            && kept(start..range.end)
     };
-    let soft = |range: &Range<usize>| kept(range.clone()) || kept(head(range.start)..range.end);
+    let soft = |range: &Range<usize>| kept(range.clone()) || above(range);
     at_cursor || [&before.underlined, &before.loose].into_iter().flatten().any(soft)
 }
 
@@ -1165,6 +1168,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             updates: VecDeque::new(),
             ..keyboard.input
         };
+        let composed = keyboard.typing.composed().to_owned();
         let (mut by_itself, mut disturbs) = (true, false);
         let arranged = keyboard.arranged;
         let mut call = |keyboard: &mut Keyboard, call: Call| {
@@ -1502,7 +1506,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             && !unread
             && keyboard.arranged == arranged
             && app != App::Restless
-            && !only_the_soft_part_changed(&known, &keyboard.input)
+            && !only_the_soft_part_changed(&known, &composed, &keyboard.input)
         {
             return wrong(format!("a settled text changed by itself: {:?}", known.text()));
         }
