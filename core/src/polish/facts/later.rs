@@ -18,6 +18,8 @@ use super::{
 
 /// 맞춰 볼 때 한 번에 묶는 낱말의 수. "사 와"와 "사와"
 const SHAPES: [(usize, usize); 6] = [(1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (2, 2)];
+/// "말고" 뒤의 새로 정한 말의 낱말 수
+const LONGEST: usize = 3;
 /// 첫머리로 보는, 앞에 남은 낱말의 수
 const HEAD: usize = 4;
 
@@ -45,6 +47,11 @@ impl Word<'_> {
 
     fn means(&self) -> bool {
         !self.is_filler() && self.turns().is_none() && !self.is(&["말고"])
+    }
+
+    /// 앞뒤의 문장 부호만 뗀 것. "20%"와 "20", "1.5"와 "15"는 글자가 같고 값이 다르다.
+    fn signed(&self) -> String {
+        self.raw.trim_matches(['.', ',', '?', '!', '…']).to_lowercase()
     }
 
     fn closes(&self) -> bool {
@@ -107,6 +114,40 @@ fn gone(said: &[Word], kept: &[bool]) -> Vec<Vec<usize>> {
     runs
 }
 
+/// 앞에서 말한 것을 "말고"로 다시 불러 바꾼 답이면 그 답과 뺀 말. "당근은 2박스 주세요. 아 2박스 말고 1박스만요."
+///
+/// 앞의 말에서 그것만 새로 정한 말로 바꾼 글을 만들어, 답이 그 글과 같을 때만 받는다.
+pub fn instead(said: &str, answer: &str) -> Option<Unsure> {
+    let words = words(said);
+    let join = |words: &[Word]| words.iter().map(Word::signed).collect::<String>();
+    let target = join(&self::words(answer));
+    (2..words.len().saturating_sub(1)).filter(|&at| words[at].is(&["말고"])).find_map(|at| {
+        let from = (0..at - 1).rev().find(|&i| words[i].closes()).map_or(0, |i| i + 1);
+        let end = (at + 1..words.len()).find(|&i| words[i].closes()).unwrap_or(words.len() - 1) + 1;
+        let put = &words[at + 1..end];
+        if put.len() > LONGEST || from == 0 || words[from..at - 1].iter().any(|word| !word.is_filler()) {
+            return None;
+        }
+        let new = join(put);
+        let new = ["이에요", "이요", "요"].iter().find_map(|tail| new.strip_suffix(tail)).unwrap_or(&new).to_owned();
+        // "우유 말고 두유도 사 와"와 "빵 말고 다른 것도 있어요?"는 바꾼 말이 아니다. "튤립으로요"는 "요"를 떼고 읽어야 이름이다.
+        let polite = put.last().is_some_and(|word| word.letters.ends_with('요'));
+        let last = put.last()?.signed().len().checked_sub(join(put).len() - new.len())?;
+        let last = read(&new[new.len() - last..]).into_iter().next()?;
+        let named = |tok: &Tok| tok.josa() != "도" && !tok.requests() && (tok.value.is_some() || !tok.is_verb());
+        let others = put[..put.len() - 1].iter().all(|word| word.tok.as_ref().is_some_and(named));
+        if !others || !named(&last) || !polite && last.josa().is_empty() {
+            return None;
+        }
+        let old = (0..from).rev().find(|&i| words[i].means() && same(&words[i], &words[at - 1]))?;
+        let josa = words[old].tok.as_ref().map(|tok| tok.josa().to_owned()).unwrap_or_default();
+        let whole = |new: String| join(&words[..old]) + &new + &join(&words[old + 1..from]) + &join(&words[end..]);
+        let fits = whole(new.clone()) == target || whole(new + &josa) == target;
+        let dropped = words[old].raw.trim_end_matches([',', '.', '?', '!']).to_owned();
+        fits.then(|| Unsure { text: answer.trim().to_owned(), dropped })
+    })
+}
+
 /// 모델이 빼기만 한 답 `answer`를 넣고 알려도 되면 그 답과 뺀 말.
 pub fn later(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let (said, answer) = (said.trim(), answer.trim());
@@ -117,12 +158,13 @@ pub fn later(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     if drops_owner(said, answer) || drops_detail(said, answer) {
         return None;
     }
+    if let Some(told) = instead(said, answer) {
+        return Some(told);
+    }
     let (words, left) = (words(said), words(answer));
     let kept = kept(&words, &left)?;
-    // "20%"를 "20"으로, "1.5"를 "15"로 적으면 글자는 같고 값이 다르다.
-    let signed = |word: &Word| word.raw.trim_matches(['.', ',', '?', '!', '…']).to_lowercase();
-    let spelled: String = words.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(word, _)| signed(word)).collect();
-    if spelled != left.iter().map(signed).collect::<String>() {
+    let spelled: String = words.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(word, _)| word.signed()).collect();
+    if spelled != left.iter().map(Word::signed).collect::<String>() {
         return None;
     }
     let runs = gone(&words, &kept);
@@ -317,6 +359,29 @@ mod tests {
         ] {
             let told = later(said, answer, true).unwrap_or_else(|| panic!("{said}"));
             assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+    }
+
+    /// 셋 다 실제 모델의 답이다.
+    #[test]
+    fn what_is_called_back_with_instead_is_changed() {
+        for (said, answer, dropped) in [
+            ("당근은 2박스 주세요. 아 2박스 말고 1박스만요.", "당근은 1박스만 주세요.", "2박스"),
+            ("꽃은 장미로 해 주세요. 장미 말고 튤립으로요.", "꽃은 튤립으로 해 주세요.", "장미로"),
+            ("택배는 경비실에 맡겨 주세요. 경비실 말고 문 앞에요.", "택배는 문 앞에 맡겨 주세요.", "경비실에"),
+        ] {
+            let told = later(said, answer, true).unwrap_or_else(|| panic!("{said}"));
+            assert_eq!((told.text.as_str(), told.dropped.as_str()), (answer, dropped));
+        }
+        for (said, answer) in [
+            ("빵 하나 주세요. 빵 말고 다른 것도 있어요?", "다른 것 하나 주세요."),
+            ("거실 청소해 줘. 거실 말고 안방도 해 줘.", "안방 청소해 줘."),
+            ("당근은 2박스 주세요. 아 2박스 말고 1박스만요.", "당근은 2박스만 주세요."),
+            ("당근은 2박스 주세요. 아 3박스 말고 1박스만요.", "당근은 1박스만 주세요."),
+            ("할인은 10%로 해 줘. 10% 말고 20%요.", "할인은 20로 해 줘."),
+            ("꽃은 장미로 해 줘. 장미 말고 튤립이 요.", "꽃은 튤립으로 해 줘."),
+        ] {
+            assert_eq!(later(said, answer, true), None, "{said}");
         }
     }
 
