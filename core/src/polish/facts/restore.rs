@@ -84,6 +84,15 @@ pub fn restore(whole: &View, asked: Option<&View>, kept: &[View], answer: &str, 
         let (spans, bad) = broken(&view, &units, &forced)?;
         forced = Vec::new();
         if !bad.contains(&true) {
+            // 거둔 말을 뺀 글로 되돌리면 "핫픽스 오늘."처럼 하는 일이 없는 문장이 남을 수 있다.
+            let turned = !std::ptr::eq(base, whole.old);
+            let stub = |piece: &Piece| {
+                let ends = |tok: &Tok| tok.is_verb() || tok.is_surely_verb() || tok.level().is_some() || tok.requests();
+                piece.done && piece.kind == Kind::Sentence && !read(&piece.text).last().is_some_and(ends)
+            };
+            if turned && pieces.iter().any(stub) {
+                return None;
+            }
             // 모두 되돌렸으면 말한 글과 다르지 않다. 목록은 나눈 것만으로도 쓸모가 있다.
             let listed = units.iter().any(|unit| unit.kind == Kind::Item);
             return (listed || pieces.iter().any(|piece| !piece.done)).then_some(text);

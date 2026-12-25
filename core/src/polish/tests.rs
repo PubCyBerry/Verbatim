@@ -169,3 +169,20 @@ fn a_word_never_moves_to_the_next_sentence() {
     assert_eq!(check("저는 내일. 서울에 가요.", "저는 내일 서울에 가요."), Ok(()));
     assert_eq!(check("문은 열려 있습니다 그냥 들어오세요.", "문은 열려 있습니다. 그냥 들어오세요."), Ok(()));
 }
+
+#[test]
+fn a_sentence_ended_by_an_echo_is_whole() {
+    for text in [
+        "회식은 다음 주로 미뤄졌대요 다음 주로",
+        "강아지 산책은 내가 시켰어 강아지 산책은",
+        "오늘까지 내야 돼 오늘까지",
+        "버스가 안 와 버스가",
+        "다음 정류장에서 내리면 돼 응 다음 정류장에서",
+    ] {
+        assert!(worth(text, Some("ko")) && !hangs(text), "{text}");
+    }
+    // 뒤에 말이 이어진다.
+    for text in ["저는 다음 주부터", "형은 내일 가고 누나는", "우유는 샀어 계란은"] {
+        assert!(hangs(text), "{text}");
+    }
+}
