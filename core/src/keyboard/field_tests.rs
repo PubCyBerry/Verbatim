@@ -934,6 +934,7 @@ impl Keyboard {
             self.unheard.push(segment.id);
         }
         if new && silent && segment.state != SegmentState::Queued {
+            self.typing.open(segment.id, &self.composing);
             return;
         }
         if new && silent && !self.composing.is_empty() {
@@ -944,7 +945,7 @@ impl Keyboard {
                 self.typing.adopt(&self.composing, around);
                 self.stale = false;
             }
-        } else if new {
+        } else if new || !silent && self.typing.put_hand_first(segment.id) {
             self.finish_hand();
         }
         if !silent && self.typing.holds() && self.typing.composed().is_empty() {
@@ -2963,6 +2964,98 @@ fn a_turn_after_typing_does_not_stop_when_the_text_before_is_partly_known() {
                     let case = format!("{app:?} {before:?} {said:?} waits={waits} {hand:?}: {text:?}");
                     assert!(goes_on && text.contains("내일 만나요"), "goes_on={goes_on} {case}");
                 }
+            }
+        }
+    }
+}
+
+/// 글자를 다 치고 쉰 뒤에 말한다. 중간 결과 없이 최종 결과만 와도, 다 친 글자는 말한 글의 앞에 있어야 한다.
+#[test]
+fn a_word_typed_before_speaking_stays_before_the_speech() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for (whole, put) in [("우리 집에 가요.", "우리 집에 가요"), ("우리 집 주소.", "가나은행 123-45")]
+        {
+            for second in [false, true] {
+                for (partials, wait) in [(false, 100), (false, 3000), (true, 100), (true, 3000)] {
+                    let mut calls = Calls::new(app, FIELD, true, ("앞말 ", ""), "가나은행 123-45");
+                    calls.keyboard.voice = false;
+                    let id = i32::from(second);
+                    if second {
+                        calls.keyboard.next = 1;
+                        calls.hear(0, SegmentState::Queued, "");
+                        calls.hear(0, SegmentState::Done, "내일 만나요.");
+                    }
+                    calls.keyboard.next = id + 1;
+                    calls.keyboard.hand("안", Hand::Commit);
+                    calls.keyboard.hand("녕", Hand::Compose);
+                    calls.keyboard.tidy();
+                    calls.keyboard.wait(wait);
+                    calls.hear(id, SegmentState::Listening, "");
+                    calls.hear(id, SegmentState::Queued, "");
+                    calls.keyboard.wait(200);
+                    if partials {
+                        calls.hear(id, SegmentState::Queued, "우리 집");
+                    }
+                    calls.hear(id, SegmentState::Done, whole);
+                    calls.keyboard.wait(3000);
+                    let text = calls.text();
+                    let case = format!("{app:?} {whole:?} second={second} partials={partials} wait={wait}: {text:?}");
+                    assert!(text.contains(&format!("안녕 {put}")), "{case}");
+                    assert!(calls.keyboard.composing.is_empty(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// 키를 누르는 소리에도 구간이 열린다. 그 뒤로 글자를 이어 쳤으면 아직 치는 중이므로 끊지 않고 말한 글의 뒤에 둔다. 말이 아니었으면
+/// 글자만 남는다.
+#[test]
+fn a_letter_typed_on_after_the_segment_opened_is_not_cut() {
+    for app in [App::Plain, App::Paragraphs] {
+        for whole in ["우리 집에 가요.", ""] {
+            let mut calls = Calls::new(app, FIELD, true, ("앞말", ""), "가나은행 123-45");
+            calls.keyboard.voice = false;
+            calls.keyboard.next = 1;
+            calls.keyboard.hand("ㄷ", Hand::Compose);
+            calls.keyboard.tidy();
+            calls.hear(0, SegmentState::Queued, "");
+            calls.keyboard.hand("도", Hand::Compose);
+            calls.keyboard.tidy();
+            let state = if whole.is_empty() { SegmentState::Empty } else { SegmentState::Done };
+            calls.hear(0, state, whole);
+            assert_eq!(calls.keyboard.composing, "도", "{app:?} {whole:?}");
+            calls.keyboard.wait(3000);
+            let expected = if whole.is_empty() { "앞말도" } else { "앞말 우리 집에 가요도" };
+            assert_eq!(calls.text(), expected, "{app:?} {whole:?}");
+        }
+    }
+}
+
+/// 말하는 도중에 친 글자는, 구간의 글을 기다리는 동안 키를 더 누르지 않았어도 말한 글의 뒤에 남고 조합도 이어진다.
+#[test]
+fn a_letter_typed_while_speaking_stays_behind_the_speech() {
+    for app in [App::Plain, App::Paragraphs] {
+        for before in ["", "ㅋ"] {
+            for (whole, put) in [("우리 집에 가요.", "앞말 우리 집에 가요"), ("", "앞말")] {
+                let mut calls = Calls::new(app, FIELD, true, ("앞말", ""), "가나은행 123-45");
+                calls.keyboard.voice = false;
+                calls.keyboard.next = 1;
+                if !before.is_empty() {
+                    calls.keyboard.hand(before, Hand::Compose);
+                    calls.keyboard.tidy();
+                }
+                calls.hear(0, SegmentState::Listening, "");
+                calls.keyboard.hand("코", Hand::Compose);
+                calls.keyboard.tidy();
+                calls.hear(0, SegmentState::Queued, "");
+                calls.keyboard.wait(200);
+                let state = if whole.is_empty() { SegmentState::Empty } else { SegmentState::Done };
+                calls.hear(0, state, whole);
+                let case = format!("{app:?} before={before:?} {whole:?}");
+                assert_eq!(calls.keyboard.composing, "코", "{case}");
+                calls.keyboard.wait(3000);
+                assert_eq!(calls.text(), format!("{put}코"), "{case}");
             }
         }
     }

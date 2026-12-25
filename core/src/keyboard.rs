@@ -377,6 +377,8 @@ pub struct Typing {
     sealed: Option<bool>,
     /// 부르는 말을 등록한 글로 바꾸는 동안이라, 뒤의 글을 넣지 않고 기다리는지 여부. [`Self::go_on`]이나 손을 댄 것이 끝낸다.
     halted: bool,
+    /// 마지막으로 소리가 나기 시작한 구간과, 그때 손으로 조합하던 글.
+    opened: Option<(i32, String)>,
     /// 먼저 보여 준 `typed`와 `composed`. 새것부터 [`EARLIER`]개까지 있다.
     earlier: VecDeque<(String, String)>,
 }
@@ -400,6 +402,8 @@ struct Waiting {
     language: Option<String>,
     /// 등록한 글을 부르는 말인지 여부. 앞의 글과 따로 넣는다.
     calls: bool,
+    /// 이 구간이 열리기 전부터 조합하고 있는 글이면 그 구간의 번호.
+    leads: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,7 +419,17 @@ enum Stage {
 impl Waiting {
     fn new(id: Option<i32>, text: &str, stage: Stage) -> Self {
         let text = text.to_owned();
-        Self { id, text, stage, listening: false, merged: Vec::new(), plain: None, language: None, calls: false }
+        Self {
+            id,
+            text,
+            stage,
+            listening: false,
+            merged: Vec::new(),
+            plain: None,
+            language: None,
+            calls: false,
+            leads: None,
+        }
     }
 
     /// 손으로 친 글. `done`이 아니면 조합하고 있다.
@@ -826,6 +840,14 @@ impl Typing {
         self.held
     }
 
+    /// 구간 `id`에 소리가 나기 시작했고, 아직 글은 없다. `composing`은 그때 손으로 조합하던 글이다. 그 뒤로 키를 눌렀으면 구간보다 먼저 친
+    /// 글자가 아니다.
+    pub fn open(&mut self, id: i32, composing: &str) {
+        if self.opened.as_ref().is_none_or(|(last, _)| *last < id) {
+            self.opened = Some((id, composing.to_owned()));
+        }
+    }
+
     /// 구간이 생겼거나 바뀌었다.
     pub fn update(&mut self, segment: &Segment) -> Vec<Edit> {
         if !self.expects(segment.id) {
@@ -863,6 +885,14 @@ impl Typing {
                     // 조합하던 글을 그대로 두면 뒤에 말한 글이 확정되지 못한다.
                     self.waiting.iter_mut().filter(|w| w.id.is_none()).for_each(|w| w.stage = Stage::Done);
                 }
+                let opened = self.opened.as_ref().filter(|(id, _)| *id == segment.id);
+                let typed_first = |hand: &Waiting| opened.is_none_or(|(_, composing)| *composing == hand.text);
+                if let Some(hand) =
+                    self.waiting.get_mut(at).filter(|w| at + 1 == end && w.id.is_none() && typed_first(w))
+                {
+                    // 이 구간이 열리기 전부터 조합하던 글이다. 글자를 더 치면 새로 적으므로 이 표시도 없어진다.
+                    hand.leads.get_or_insert(segment.id);
+                }
                 self.waiting.insert(at, waiting);
             }
         }
@@ -872,6 +902,22 @@ impl Typing {
         }
         let edits = self.flush();
         self.part(edits)
+    }
+
+    /// 글이 없던 구간 `id`에 글이 왔을 때, 그 구간이 열리기 전에 다 친 글자를 그 앞으로 옮기고 조합을 끝낸다. 옮겼으면 `true`이고, 자판의
+    /// 조합도 끝내야 한다.
+    ///
+    /// 키를 누르는 소리에도 구간이 열리므로 조합하는 글을 끊지 않고 구간의 자리를 그 앞에 잡아 둔다. 그 뒤로 키를 더 누르지 않았으면 다 친
+    /// 글자이므로 말한 글보다 앞에 있어야 한다.
+    pub fn put_hand_first(&mut self, id: i32) -> bool {
+        let Some(first) = self.waiting.last().and_then(|last| last.leads).filter(|first| *first <= id) else {
+            return false;
+        };
+        let Some(at) = self.waiting.iter().position(|w| w.id.is_some_and(|id| id >= first)) else { return false };
+        let Some(mut hand) = self.waiting.pop() else { return false };
+        (hand.stage, hand.leads) = (Stage::Done, None);
+        self.waiting.insert(at, hand);
+        true
     }
 
     /// 이 구간 전체가 등록한 글을 부르는 말이다. 앞의 글을 모두 확정하고 이 말만 따로 넣는다. [`Self::insertion`]으로 등록한 글로 바꾼 뒤
