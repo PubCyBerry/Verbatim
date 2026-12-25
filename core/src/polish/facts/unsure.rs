@@ -138,6 +138,7 @@ pub fn is_sound(said: &str, old: &[Tok], told: &Unsure) -> bool {
         !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
     };
     !also
+        && !spans::drops_other(said, &told.text)
         && !joins(&told.text)
         && spans::pauses(said, &told.text).is_none_or(|(_, both)| !both)
         && !spans::splices(said, &told.text)
@@ -1497,7 +1498,7 @@ fn vague(was: &[Tok], now: &[Tok]) -> bool {
 }
 
 /// "제주도", "복도"처럼 "도"로 끝나는 이름인지 여부.
-fn is_named_do(tok: &Tok) -> bool {
+pub fn is_named_do(tok: &Tok) -> bool {
     #[rustfmt::skip]
     const NAMES: [&str; 18] = [
         "제주도", "강원도", "경기도", "충청도", "전라도", "경상도", "독도", "울릉도", "강화도", "복도", "포도", "지도", "온도", "속도", "정도", "파도", "각도", "철도",
