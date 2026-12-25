@@ -354,7 +354,7 @@ impl Living {
         let tall = room.dp(REACH);
         let rect = Rect { y: rail.y - ((tall - rail.h) / 2.0).round(), h: tall, ..rail };
         let mut item = Item::new(Id("slider", number), rect, Look::Live(slide.rail.clone()));
-        (item.grab, item.bleed) = (Grab::Any, room.dp(8.0));
+        (item.grab, item.bleed) = (Grab::Tap, room.dp(8.0));
         let range = (slider.min as f32, slider.max as f32, slide.draft as f32);
         let value = Some((slider.show)(slide.draft));
         item.node = Some(Node { value, range: Some(range), ..Node::new(Role::Slider, name) });

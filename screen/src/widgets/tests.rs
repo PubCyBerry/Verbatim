@@ -165,7 +165,9 @@ fn a_slider_is_applied_once_when_the_finger_leaves() {
     let mut rig = Rig::new(PageName::Tuning, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
     let Placed { rect: Rect { x, w, .. }, .. } = *rig.named("CPU 스레드 수");
     let y = rig.named("CPU 스레드 수").rect.center().1;
-    rig.touch(TouchKind::Down, (x + w - 1.0, y));
+    rig.touch(TouchKind::Down, (x + w - 40.0, y));
+    assert_eq!(rig.screen.take_orders(), []);
+    rig.touch(TouchKind::Move, (x + w - 1.0, y));
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
     assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("8"));
     rig.touch(TouchKind::Move, (x + 1.0, y));
@@ -176,6 +178,30 @@ fn a_slider_is_applied_once_when_the_finger_leaves() {
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Change(Change::Threads(1)))]);
     rig.settle();
     assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("1"));
+}
+
+#[test]
+fn a_slider_takes_a_tap_but_not_a_scroll_over_it() {
+    let mut rig = Rig::new(PageName::Tuning, full(), SHAPE, 1.0);
+    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named("CPU 스레드 수");
+    let y = rig.named("CPU 스레드 수").rect.center().1;
+    let value = |rig: &Rig| rig.named("CPU 스레드 수").node.value.clone();
+    let before = value(&rig);
+    // 막대 위에서 위로 민다. 페이지가 움직이고 값은 그대로다.
+    rig.touch(TouchKind::Down, (x + 1.0, y));
+    rig.touch(TouchKind::Move, (x + 1.0, y - 60.0));
+    rig.touch(TouchKind::Up, (x + 1.0, y - 60.0));
+    rig.settle();
+    assert_eq!(value(&rig), before);
+    let moved = rig.named("CPU 스레드 수").rect.center().1;
+    assert!(moved < y, "the page did not scroll: {y} -> {moved}");
+    let changed =
+        |rig: &mut Rig| rig.screen.take_orders().into_iter().filter(|order| matches!(order, Order::Ask(_))).count();
+    assert_eq!(changed(&mut rig), 0);
+    rig.touch(TouchKind::Down, (x + w - 1.0, moved));
+    rig.touch(TouchKind::Up, (x + w - 1.0, moved));
+    assert_eq!(value(&rig).as_deref(), Some("8"));
+    assert_eq!(changed(&mut rig), 1);
 }
 
 #[test]

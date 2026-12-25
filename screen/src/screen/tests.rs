@@ -271,7 +271,8 @@ fn scrolling_only_moves_what_is_there() {
     rig.swipe((100.0, 700.0), (0.0, -100.0), 60);
     rig.frame();
     let top = rig.screen.pages[0].board.scroll.at(ms(rig.now));
-    assert!((top - 100.0 * 5.0 / 6.0).abs() < 0.01, "{top}");
+    // 누른 것인지 알아보느라 기다린 8 dp를 뺀 만큼이다.
+    assert!((top - 92.0).abs() < 0.01, "{top}");
     // 눌린 면을 만들고 줄의 차례에 넣는 데 세 번을 그린다.
     assert!(rig.stage.drawn - drawn <= 3, "{} layers were drawn", rig.stage.drawn - drawn);
 }
@@ -378,11 +379,11 @@ fn a_window_catches_touches_and_follows_the_finger() {
         rig.touch(TouchKind::Move, 50.0, y);
         rig.frame();
     }
-    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(540.0));
+    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(552.0));
     rig.now += 200;
     rig.touch(TouchKind::Up, 50.0, 580.0);
     rig.frame();
-    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(540.0));
+    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(552.0));
     rig.settle();
     assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(500.0));
     // 돌아가는 도중에 다시 잡아도 튀지 않는다.
@@ -394,7 +395,7 @@ fn a_window_catches_touches_and_follows_the_finger() {
     rig.touch(TouchKind::Down, 50.0, 610.0);
     rig.touch(TouchKind::Move, 50.0, 620.0);
     rig.frame();
-    assert!((rig.find(PANEL).unwrap().y - before).abs() <= 1.0);
+    assert!((rig.find(PANEL).unwrap().y - before).abs() <= 2.5);
     rig.touch(TouchKind::Up, 50.0, 620.0);
     rig.settle();
     // 던지면 닫힌다.
@@ -576,7 +577,7 @@ fn a_long_window_scrolls_and_is_pulled_down_only_from_its_top() {
         rig.touch(TouchKind::Move, 50.0, y);
         rig.frame();
     }
-    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(520.0));
+    assert_eq!(rig.find(PANEL).map(|pose| pose.y), Some(532.0));
 }
 
 #[test]
@@ -841,6 +842,26 @@ fn the_field_goes_away_when_its_window_closes_right_after_moving_to_it() {
     rig.settle();
     assert!(rig.screen.windows.is_empty());
     assert!(rig.screen.take_orders().contains(&Order::Edit(None)));
+}
+
+#[test]
+fn a_swipe_that_comes_in_one_event_still_scrolls() {
+    // 프레임이 늦으면 멀리 민 것이 이벤트 하나로 온다. 나눠서 온 것과 같은 만큼 움직여야 한다.
+    let tops = [1, 2, 6, 24].map(|parts| {
+        let mut rig = Rig::new(200);
+        rig.settle();
+        rig.touch(TouchKind::Down, 100.0, 700.0);
+        for part in 1..=parts {
+            rig.now += 600 / parts;
+            rig.touch(TouchKind::Move, 100.0, 700.0 - 300.0 * part as f32 / parts as f32);
+        }
+        // 멈췄다가 떼면 던지지 않는다.
+        rig.now += 200;
+        rig.touch(TouchKind::Up, 100.0, 400.0);
+        rig.settle();
+        rig.screen.pages[0].board.scroll.at(ms(rig.now))
+    });
+    assert!(tops.iter().all(|top| (top - 292.0).abs() < 0.01), "{tops:?}");
 }
 
 #[test]

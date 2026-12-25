@@ -425,7 +425,6 @@ impl Screen {
         let caught = caught && on.is_none_or(|(place, _)| place == scrolls);
         let doing = match grab {
             _ if caught => Doing::Nothing,
-            Some((place, id, Grab::Any)) => Doing::Dragging(place, id),
             _ => Doing::Pressing,
         };
         let finger = Finger {
@@ -447,9 +446,6 @@ impl Screen {
             }
             self.ids = ids;
         }
-        if let Doing::Dragging(place, id) = doing {
-            self.dragged(place, id, &finger, (0.0, 0.0), false, now);
-        }
         self.finger = Some(finger);
         if let (Some(act), Some((place, id)), Doing::Pressing) = (act, on, doing) {
             if let Some(finger) = &mut self.finger {
@@ -469,9 +465,9 @@ impl Screen {
             // 내용이 긴 패널은 맨 위를 보고 있을 때만 끌어내린다. 아니면 내용을 민다.
             let scrolls = |place| self.board(place).is_some_and(|board| board.scroll.goes(-by.1, now));
             let grabbed = finger.grab.filter(|&(place, _, grab)| match grab {
-                Grab::Across => across,
+                Grab::Across | Grab::Tap => across,
                 Grab::Down => !across && !scrolls(place),
-                Grab::None | Grab::Any => false,
+                Grab::None => false,
             });
             self.release(&finger, now);
             if self.selecting.is_some() && grabbed.is_some_and(|(.., grab)| grab == Grab::Down) {
@@ -483,8 +479,13 @@ impl Screen {
                 None if !across => Doing::Scrolling(self.scrolls()),
                 None => Doing::Nothing,
             };
-            // 넘은 만큼 갑자기 옮기지 않고 지금 자리에서 시작한다.
-            (finger.from, finger.last) = (at, at);
+            // 누른 것인지 알아보느라 기다린 만큼만 뺀다. 프레임이 늦으면 멀리 민 것이 한 번에 오므로, 지금 자리에서 시작하면 그만큼 사라진다.
+            let slop = SLOP * self.shape.density;
+            let from = match across {
+                true => (finger.from.0 + slop.copysign(by.0), at.1),
+                false => (at.0, finger.from.1 + slop.copysign(by.1)),
+            };
+            (finger.from, finger.last) = (from, from);
         }
         let step = finger.last.1 - at.1;
         finger.last = at;
@@ -504,7 +505,7 @@ impl Screen {
 
     fn lift(&mut self, at: (f32, f32), now: Time) {
         // 빠르게 밀면 움직인 것을 알리는 이벤트가 오지 않을 수 있다. 멀리서 뗐으면 누른 것이 아니다.
-        if self.finger.as_ref().is_some_and(|finger| finger.doing == Doing::Pressing) {
+        if self.finger.as_ref().is_some_and(|finger| finger.doing == Doing::Pressing || finger.last != at) {
             self.drag(at, now);
         }
         // 누르고 있던 시간은 이벤트의 시각으로 잰다. 프레임이 늦어 길게 누른 것을 아직 처리하지 못했을 수 있다.
@@ -515,6 +516,12 @@ impl Screen {
         match finger.doing {
             // 글을 고르는 중에 짧게 누르면 고르기만 끝낸다.
             Doing::Pressing if self.selecting.is_some() => self.unselect(),
+            Doing::Pressing if let Some((place, id, Grab::Tap)) = finger.grab => {
+                finger.last = at;
+                // 값이 바뀐 것을 알린 다음 끝낸다.
+                self.dragged(place, id, &finger, (0.0, 0.0), false, now);
+                self.dragged(place, id, &finger, (0.0, 0.0), true, now);
+            }
             Doing::Pressing => {
                 if let Some((place, id)) = finger.on {
                     self.click(place, id, Some(at), now);
