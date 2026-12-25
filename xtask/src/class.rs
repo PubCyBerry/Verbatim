@@ -125,7 +125,9 @@ pub const CLASSES: [Class; 22] = [
     Class {
         name: "dev/verbatim/demo/ScreenNodes",
         parent: "android/view/accessibility/AccessibilityNodeProvider",
+        interfaces: &["android/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener"],
         methods: &[
+            ("onAccessibilityStateChanged", "(Z)V"),
             ("createAccessibilityNodeInfo", "(I)Landroid/view/accessibility/AccessibilityNodeInfo;"),
             ("performAction", "(IILandroid/os/Bundle;)Z"),
         ],

@@ -44,3 +44,18 @@ fn the_fake_calendar_reads_dates() {
     assert_eq!(local(0), Local { year: 1970, month: 1, day: 1, hour: 0, minute: 0, days: 0 });
     assert_eq!((local(951_782_400_000).month, local(951_782_400_000).day), (2, 29));
 }
+
+#[test]
+fn nothing_is_listed_while_no_one_reads() {
+    let (mut screen, mut stage) = (Screen::new(Box::new(FakeCalendar), SHAPE), FakeStage::new());
+    screen.frame(Time::ZERO, &mut stage);
+    let names = |screen: &Screen| screen.nodes().iter().map(|placed| placed.node.name.clone()).collect::<Vec<_>>();
+    let before = names(&screen);
+    screen.set_heard(false, Time::ZERO);
+    screen.resize(Shape { width: 400.0, ..SHAPE }, Time::ZERO);
+    screen.frame(Time::ZERO, &mut stage);
+    assert!(screen.nodes().is_empty());
+    // 켜면 다음 프레임을 기다리지 않는다.
+    screen.set_heard(true, Time::ZERO);
+    assert_eq!(names(&screen), before);
+}

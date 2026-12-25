@@ -342,6 +342,7 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
     let choreographer = env.call_static_method("android/view/Choreographer", "getInstance", form, &[])?.l()?;
     let class = load_class(env, activity, "dev.verbatim.demo.ScreenNodes")?;
     let nodes = env.new_object(class, "()V", &[])?;
+    listen(env, activity, &nodes)?;
     // View.IMPORTANT_FOR_ACCESSIBILITY_YES
     call(env, &view, "setImportantForAccessibility", "(I)V", &[JValue::Int(1)])?;
     let (view, tick, alarm) = (env.new_global_ref(view)?, env.new_global_ref(tick)?, env.new_global_ref(alarm)?);
@@ -909,8 +910,48 @@ fn entry(placed: &Placed) -> Entry {
     }
 }
 
+/// 화면 낭독기처럼 화면을 읽는 서비스가 켜져 있는지 여부. 켜고 끌 때 시스템이 알린다.
+static HEARD: AtomicBool = AtomicBool::new(false);
+
+/// 켜고 끄는 것을 앞으로 알리게 한다. 처음 부를 때만 등록한다.
+fn listen(env: &mut JNIEnv, activity: &JObject, nodes: &JObject) -> JniResult<()> {
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+    HEARD.store(reader::reads_aloud(env, activity)?, Ordering::SeqCst);
+    if LISTENING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let manager = system_service(env, activity, "accessibility")?;
+    let form = "(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z";
+    call(env, &manager, "addAccessibilityStateChangeListener", form, &[nodes.into()])
+}
+
+impl Ui {
+    /// 읽을 것을 다시 만든다. 꺼져 있는 동안 바뀐 것은 새로 생긴 것으로 알리지 않는다.
+    fn catch_up(&mut self) {
+        self.screen.set_heard(true, clock());
+        self.entries = self.screen.nodes().iter().map(entry).collect();
+    }
+}
+
+#[unsafe(export_name = "Java_dev_verbatim_demo_ScreenNodes_onAccessibilityStateChanged")]
+extern "system" fn on_reader(_: JNIEnv, _: JObject, on: jboolean) {
+    HEARD.store(on != 0, Ordering::SeqCst);
+    with_ui(|ui| {
+        ui.focus = Focus::default();
+        if on != 0 {
+            ui.catch_up();
+            ui.focus.changed(Vec::new);
+        }
+    });
+    keyboard::post(0, read);
+}
+
 /// 화면에 보이는 것이 바뀌었으면 화면 낭독기에 알린다.
 fn read(env: &mut JNIEnv) -> JniResult<()> {
+    if !HEARD.load(Ordering::SeqCst) {
+        with_ui(|ui| ui.screen.set_heard(false, clock()));
+        return Ok(());
+    }
     let told = with_ui(|ui| {
         let entries: Vec<_> = ui.screen.nodes().iter().map(entry).collect();
         if ui.entries != entries {
@@ -962,7 +1003,13 @@ extern "system" fn node_provider(env: JNIEnv, _: JObject) -> jobject {
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_ScreenNodes_createAccessibilityNodeInfo")]
 extern "system" fn create_node(mut env: JNIEnv, _: JObject, id: jint) -> jobject {
-    let known = with_ui(|ui| (ui.view.clone(), ui.entries.clone(), ui.focus.is_on(id)));
+    let known = with_ui(|ui| {
+        // 꺼져 있어도 화면의 글을 묻는 서비스가 있다.
+        if !HEARD.load(Ordering::SeqCst) {
+            ui.catch_up();
+        }
+        (ui.view.clone(), ui.entries.clone(), ui.focus.is_on(id))
+    });
     let Some((view, entries, focused)) = known else { return JObject::null().into_raw() };
     let made = reader::node_info(&mut env, &view, &entries, id, focused, true).unwrap_or_else(|e| {
         error!("Verbatim", "createAccessibilityNodeInfo: {}", describe(&mut env, e));
