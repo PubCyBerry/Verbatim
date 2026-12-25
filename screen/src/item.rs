@@ -287,6 +287,8 @@ pub struct Selection {
     /// 고른 곳의 처음과 끝. 문단의 차례와 그 문단의 글에서의 자리(UTF-16)다.
     pub from: (usize, usize),
     pub to: (usize, usize),
+    /// 글이 보이는 곳의 위와 아래. 손잡이와 메뉴는 이 밖에서 보이지 않는다.
+    pub seen: (f32, f32),
 }
 
 /// 고를 수 있는 문단 하나.

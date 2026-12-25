@@ -373,6 +373,9 @@ fn a_long_press_selects_the_word_and_holds_the_text() {
     let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
     assert_eq!((selection.from, selection.to), ((0, 3), (0, 6)));
     assert_eq!((selection.blocks[0].spots[0].rect.x, selection.blocks[0].spots[0].rect.y), (MARGIN, TOP));
+    // 손잡이는 위의 버튼과 아래의 막대에 겹치지 않는다.
+    let (from, to) = selection.seen;
+    assert!(SHAPE.insets[0] < from && from <= TOP && TOP < to && to < SHAPE.height - SHAPE.insets[2]);
     rig.touch(TouchKind::Up, MARGIN + 60.0, TOP + 10.0);
     // 고르는 동안 온 글은 고르기가 끝나면 보여 준다.
     rig.send(Event::Segment(Box::new(segment(1, "내일 만나요."))));

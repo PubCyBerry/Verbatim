@@ -19,6 +19,8 @@ use super::{
 };
 
 struct Overlay {
+    /// 글이 보이는 곳만큼의 틀. 시스템은 이 밖으로 나간 손잡이와 메뉴를 숨긴다.
+    band: GlobalRef,
     view: GlobalRef,
     held: Option<Held>,
     /// 떠 있는 메뉴.
@@ -47,9 +49,11 @@ pub fn open(env: &mut JNIEnv, activity: &JObject, frame: &JObject) -> JniResult<
     let none = env.get_static_field(CLASSIFIER, "NO_OP", format!("L{CLASSIFIER};"))?.l()?;
     call(env, &view, "setTextClassifier", &format!("(L{CLASSIFIER};)V"), &[(&none).into()])?;
     set_shown(env, &view, false)?;
-    put_in(env, frame, &view, 0)?;
-    let view = env.new_global_ref(view)?;
-    OVERLAY.set(Some(Overlay { view, held: None, menu: None }));
+    let band = env.new_object("android/widget/FrameLayout", "(Landroid/content/Context;)V", &[activity.into()])?;
+    put_in(env, &band, &view, 0)?;
+    put_in(env, frame, &band, 0)?;
+    let (band, view) = (env.new_global_ref(band)?, env.new_global_ref(view)?);
+    OVERLAY.set(Some(Overlay { band, view, held: None, menu: None }));
     with_ui(|ui| ui.screen.deselected(clock()));
     Ok(())
 }
@@ -62,13 +66,13 @@ pub fn release() {
 /// 화면이 시킨 대로 고르기를 시작하거나 끝낸다.
 pub fn apply(env: &mut JNIEnv, selection: Option<Selection>) -> JniResult<()> {
     let Some(view) = view() else { return Ok(()) };
-    let Some(Selection { blocks, from, to }) = selection else { return close(env) };
+    let Some(Selection { blocks, from, to, seen }) = selection else { return close(env) };
     let same = OVERLAY.with_borrow(|overlay| {
         overlay.as_ref().and_then(|overlay| overlay.held.as_ref()).is_some_and(|held| held.blocks == blocks)
     });
     if !same {
         let Some(cover) = Cover::new(&blocks) else { return close(env) };
-        lay(env, &view, &blocks, &cover)?;
+        lay(env, &view, &blocks, &cover, seen)?;
         let held = Held { blocks, cover };
         OVERLAY.with_borrow_mut(|overlay| overlay.as_mut().expect("it has a view").held = Some(held));
     }
@@ -91,7 +95,12 @@ fn view() -> Option<GlobalRef> {
 }
 
 /// 글을 넣고 화면의 글과 같은 자리에 놓는다.
-fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover) -> JniResult<()> {
+fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (from, to): (f32, f32)) -> JniResult<()> {
+    if let Some(band) = OVERLAY.with_borrow(|overlay| overlay.as_ref().map(|overlay| overlay.band.clone())) {
+        // ViewGroup.LayoutParams.MATCH_PARENT
+        resize(env, &band, (-1, (to - from).round() as i32))?;
+        call(env, &band, "setTranslationY", "(F)V", &[JValue::Float(from)])?;
+    }
     let face = blocks[0].face;
     text::dress(env, view, face)?;
     call(env, view, "setTextColor", "(I)V", &[JValue::Int(0)])?;
@@ -114,7 +123,7 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover) ->
     let layout = env.call_method(view, "getLayout", "()Landroid/text/Layout;", &[])?.l()?;
     let theirs = env.call_method(&layout, "getLineBaseline", "(I)I", &[JValue::Int(0)])?.i()?;
     let ours = with_ui(|ui| ui.tools.fonts.metrics(env, face)).transpose()?.map_or(0.0, |metrics| metrics.baseline);
-    let top = cover.top as f32 + ours - theirs as f32;
+    let top = cover.top as f32 + ours - theirs as f32 - from;
     call(env, view, "setTranslationX", "(F)V", &[JValue::Float(cover.left)])?;
     call(env, view, "setTranslationY", "(F)V", &[JValue::Float(top)])
 }

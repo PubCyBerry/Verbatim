@@ -750,7 +750,8 @@ fn words_can_be_selected_in_a_window() {
     impl Page for Talk {
         fn lay(&mut self, _: &Data, room: &mut Room) -> Plan {
             if std::mem::take(&mut self.1) {
-                let selection = crate::item::Selection { blocks: Vec::new(), from: (0, 0), to: (0, 1) };
+                let selection =
+                    crate::item::Selection { blocks: Vec::new(), from: (0, 0), to: (0, 1), seen: (0.0, 1.0) };
                 room.order(Order::Select(Some(selection)));
             }
             let mut panel = Item::new(Id::one("panel"), Rect::new(0.0, 500.0, room.width, 300.0), Look::none());
