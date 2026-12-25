@@ -1,5 +1,8 @@
 //! 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 운영체제와 네이티브 라이브러리에 의존하는 코드는 두지 않는다.
 
+// 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
+
 pub mod audio;
 pub mod autotest;
 pub mod catalog;

@@ -1,6 +1,8 @@
 //! Verbatim 앱. 화면(WebView)과 받아쓰기 엔진을 잇는다.
 
 // PC용 빌드에는 Android에서만 부르는 함수가 있다. 쓰지 않는 코드는 Android용 빌드가 찾는다.
+// 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 mod audio;

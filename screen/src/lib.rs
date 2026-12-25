@@ -4,6 +4,9 @@
 //! 그리는 곳은 [`Stage`]를, 앱은 [`Screen`]의 함수와 [`Order`]를 쓴다. 자리와 크기의 단위는 px이고, 디자인의 값은 [`Room::dp`]로
 //! 바꾼다.
 
+// 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
+
 pub mod cover;
 pub mod data;
 pub mod dock;

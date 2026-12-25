@@ -27,6 +27,7 @@ pub fn write(level: Level, tag: &str, message: &str) {
 }
 
 #[cfg(not(target_os = "android"))]
+#[allow(clippy::print_stderr)]
 pub fn write(level: Level, tag: &str, message: &str) {
     eprintln!("{level:?} {tag}: {message}");
 }
