@@ -3,6 +3,8 @@
 //! "2~3시간"을 "두세 시간"으로, "3장"을 "세 장"으로 적은 답은 같은 수를 적은 것이다. 그대로 두면 말한 수가 빠진 답으로 보여 막히거나, 말한 것과 다른
 //! 표기가 들어간다.
 
+use super::facts::item;
+
 /// 어림수와, 그 두 수.
 const ABOUT: [(&str, &str, &str); 10] = [
     ("한두", "1", "2"),
@@ -51,6 +53,48 @@ pub fn respell(said: &str, answer: &str) -> String {
             at += used;
         }
         out.join(" ")
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// 말한 글의 한 글자 낱말에 글자를 붙여 다른 낱말로 만든 `answer`를 말한 대로 되돌린 글. "오 주임은"과 "오고 주임은"
+///
+/// 앞뒤의 낱말이 말한 글과 같을 때만 되돌린다. 항목은 "빵 사"를 "빵 사기"로 맺을 수 있으므로 그대로 둔다.
+pub fn keep_short(said: &str, answer: &str) -> String {
+    let letters = |word: &str| word.chars().filter(|letter| letter.is_alphanumeric()).collect::<String>();
+    let words: Vec<String> = said.split_whitespace().map(letters).collect();
+    let lines = answer.split('\n').map(|line| {
+        if item(line).is_some() {
+            return line.to_owned();
+        }
+        let raw: Vec<&str> = line.split(' ').collect();
+        let bare: Vec<String> = raw.iter().map(|word| letters(word)).collect();
+        // "뭐라고 했"의 "했"은 하다 끊긴 말이라 모델이 맺을 수 있다.
+        let whole =
+            |letter: char| ('가'..='힣').contains(&letter) && !matches!((letter as u32 - '가' as u32) % 28, 18 | 20);
+        let short = |at: usize| {
+            let grown = |word: &String| {
+                word.chars().count() == 1
+                    && word.starts_with(whole)
+                    && bare[at].len() > word.len()
+                    && bare[at].starts_with(word.as_str())
+            };
+            let near = |from: usize| {
+                let before = from.checked_sub(1).map(|i| &words[i]) == at.checked_sub(1).map(|i| &bare[i]);
+                before && words.get(from + 1) == bare.get(at + 1)
+            };
+            (!words.contains(&bare[at])).then(|| (0..words.len()).find(|&from| grown(&words[from]) && near(from)))?
+        };
+        let kept = (0..raw.len()).map(|at| match short(at) {
+            Some(from) => {
+                // 뒤에 붙은 부호는 답의 것이다.
+                let end = raw[at].trim_end_matches(char::is_alphanumeric).len();
+                let mark = if end == raw[at].len() { raw[at].trim_start_matches(char::is_alphanumeric) } else { "" };
+                format!("{}{mark}", words[from])
+            }
+            None => raw[at].to_owned(),
+        });
+        kept.collect::<Vec<_>>().join(" ")
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -119,6 +163,25 @@ fn unit_of(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_of_one_letter_stays_as_said() {
+        for (said, answer, text) in [
+            (
+                "정 대리는 접수 맡고 오 주임은 안내 맡아.",
+                "정 대리는 접수 맡고 오고 주임은 안내 맡아.",
+                "정 대리는 접수 맡고 오 주임은 안내 맡아.",
+            ),
+            ("이 과장님께 보내.", "이가 과장님께 보내.", "이 과장님께 보내."),
+            ("빨리 와", "빨리 와서!", "빨리 와!"),
+            ("뭐라고 했 아니야 됐어", "뭐라고 했어? 아니야 됐어", "뭐라고 했어? 아니야 됐어"),
+            // 앞뒤가 달라졌거나 항목이면 그대로 둔다.
+            ("음 빵 사", "- 빵 사기", "- 빵 사기"),
+            ("밥 안 먹어.", "밥을 먹지 않아.", "밥을 먹지 않아."),
+        ] {
+            assert_eq!(keep_short(said, answer), text, "{said}");
+        }
+    }
 
     #[test]
     fn a_number_written_another_way_is_written_as_it_was_said() {

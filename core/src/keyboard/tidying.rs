@@ -91,6 +91,7 @@ impl Answer {
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
+        let answer = polish::keep_short(asked, &answer);
         if polish::is_short_list(asked, &answer) || polish::is_led_by_task(&answer) {
             return Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful);
         }
