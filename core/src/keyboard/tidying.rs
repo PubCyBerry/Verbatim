@@ -735,10 +735,21 @@ mod tests {
             ("고양이가 사료를 고양이가 다 엎었어.", "고양이가 다 엎었어.", "고양이가 사료를"),
             ("동생이 숙제를 동생이 직접 했대.", "동생이 직접 했대.", "동생이 숙제를"),
             ("민수가 문을 민수가 먼저 열었어.", "민수가 먼저 열었어.", "민수가 문을"),
+            (
+                "버스가 정류장을 버스가 너무 추워. 에어컨 좀 줄여 달라고 할까?",
+                "버스가 너무 추워. 에어컨 좀 줄여 달라고 할까?",
+                "버스가 정류장을",
+            ),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
             assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
+            // 알리지 않기로 했으면 말한 그대로 남는다.
+            let quiet = Answer::check(said, answer, true, false);
+            assert!(quiet == Answer::Refused || quiet == Answer::Tidied(said.to_owned()), "{quiet:?}");
         }
+        let said = "혹시 들었어? 수진이가 회사를 수진이가 쌍둥이래.";
+        let found = Answer::check(said, "혹시 들었어? 수진이가 쌍둥이래.", true, true);
+        assert!(!format!("{found:?}").contains("수진이가 회사를 쌍둥이래"), "{found:?}");
     }
 
     /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.

@@ -512,6 +512,14 @@ fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize, swaps
             if back && (0..words.len()).any(|at| out[at] && spoken(at) && !stutters(at)) {
                 return None;
             }
+            // 모델이 한 덩어리로 뺀 "약을 할머니가"에서 "할머니가"만 빼고 "약을"을 되살리면, 말하지도 답하지도 않은 "할머니가 약을 병원에 가셨어"가 된다.
+            let means = |at: &usize| !words[*at].letters.is_ascii() && !is_plain_filler(&words[*at]);
+            let torn = |run: &Range<usize>| {
+                run.clone().filter(means).any(|at| out[at]) && run.clone().filter(means).any(|at| !out[at])
+            };
+            if runs.iter().any(torn) {
+                return None;
+            }
             let gone = out.iter().filter(|out| **out).count();
             return (gone > 0).then_some((gone, text));
         }
@@ -2465,11 +2473,11 @@ mod tests {
                 "혹시 어제 주문한 거 취소되나요?",
             ),
             ("이번에 이번 주는 바빠서 못 가", "이번 주는 바빠서 못 가.", "이번 주는 바빠서 못 가."),
-            // "약을"은 뒤에 없는 말이라 남긴다.
+            // "약을"만 되살리면 말하지도 답하지도 않은 문장이 된다.
             (
                 "병원에서 약을 병원에서 하루 세 번 먹으래",
                 "병원에서 하루 세 번 먹으래.",
-                "병원에서 약을 하루 세 번 먹으래.",
+                "병원에서 약을 병원에서 하루 세 번 먹으래",
             ),
             ("회사에 회사 차로 갔어", "회사 차로 갔어.", "회사에 회사 차로 갔어"),
             // 늘어놓았거나 맺은 말이다.
