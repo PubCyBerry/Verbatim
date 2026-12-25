@@ -200,16 +200,22 @@ fn settle(words: &[Word], kept: &[bool], answer: &str, checks: &mut usize) -> Op
             let gone = out.iter().filter(|out| **out).count();
             return (gone > 0).then_some((gone, text));
         }
-        // 값은 여러 낱말이 한 토막이다.
-        let mut ends = Vec::new();
-        for tok in &said {
-            ends.push(ends.last().unwrap_or(&0) + tok.raw.split_whitespace().count());
-        }
+        // 값은 여러 낱말이 한 토막이고 "2~3개"는 한 낱말이 두 토막이라, 글자의 자리로 맞춘다.
+        let ends = |lens: Vec<usize>| -> Vec<usize> {
+            let sums = lens.into_iter().scan(0, |sum, len| {
+                *sum += len;
+                Some(*sum)
+            });
+            sums.collect()
+        };
+        let toks = ends(said.iter().map(|tok| letters(&tok.raw).len()).collect());
+        let spoken = ends(left.iter().map(|&at| words[at].letters.len()).collect());
+        let start = |ends: &[usize], at: usize| at.checked_sub(1).map_or(0, |at| ends[at]);
         let hit = |run: &Range<usize>, way: Option<&Way>| {
             faults.iter().any(|(at, _)| {
                 let At::Old(at) = *at else { return false };
-                let from = at.checked_sub(1).map_or(0, |at| ends[at]);
-                way.is_some() && left[from..ends[at]].iter().any(|at| run.contains(at))
+                let inside = |i: &usize| start(&spoken, *i) < toks[at] && start(&toks, at) < spoken[*i];
+                way.is_some() && (0..left.len()).filter(inside).any(|i| run.contains(&left[i]))
             })
         };
         let mut moved = false;
@@ -399,6 +405,27 @@ mod tests {
         let taken = |said: &str, answer: &str| accept(said, answer, true).unwrap_or_else(|_| said.to_owned());
         let texts = cases.iter().map(|(said, answer, want)| (taken(said, answer), want));
         texts.filter(|(text, want)| text != *want).map(|(text, want)| format!("{text}\n  {want}")).collect()
+    }
+
+    /// 앱은 panic이 나면 꺼진다.
+    #[test]
+    fn values_with_marks_do_not_stop_the_app() {
+        for (said, answer) in [
+            (
+                "이번 배포는 전체 사용자 20%로 시작하죠. 연휴 전이라 좀 불안한데, 5%로 시작하죠.",
+                "이번 배포는 5%로 시작하죠.",
+            ),
+            ("장 볼 거 두부 콩나물 2~3개를 간장", "장 볼 거 두부 콩나물 2~3개를"),
+            ("오늘까지 신청하면 할인되고 2~3개를 내일부터는 정가래요", "신청하면 할인되고 2~3개를 내일부터는"),
+            ("Feed the cat. Wait, the cat likes it. Feed the dog.", "Feed the cat.\n- Wait, the cat likes dog.\n- the"),
+            (
+                "①은 숙제 봐 줘. 동생은 혼자 못 하겠대. 사촌 숙제 봐 줘. 010-1234-5678로",
+                "①은 봐 줘.\n- 동생은 혼자 못 010-1234-5678로 사촌 숙제 봐 줘.\n- 하겠대.",
+            ),
+        ] {
+            let _ = accept(said, answer, true);
+            let _ = unsure(said, answer, true);
+        }
     }
 
     #[test]
