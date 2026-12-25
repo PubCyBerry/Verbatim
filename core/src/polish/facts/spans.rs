@@ -1212,29 +1212,31 @@ struct Again {
     later: Vec<usize>,
     /// 처음부터 같은 이름이 이어진 수.
     same: usize,
+    /// 토막에서 마지막으로 이어진 이름의 자리.
+    end: usize,
 }
 
-fn again(words: &[Word], kept: &[bool], run: &Range<usize>) -> Option<Again> {
+fn again(words: &[Word], kept: &[bool], run: &Range<usize>, same: fn(&Word, &Word) -> bool) -> Option<Again> {
     let plain = |at: &usize| !is_plain_filler(&words[*at]);
     let said: Vec<usize> = run.clone().filter(plain).collect();
     let later: Vec<usize> = (run.end..words.len()).filter(|&at| kept[at]).filter(plain).take(8).collect();
-    let same = said.iter().zip(&later).take_while(|(a, b)| alike(&words[**a], &words[**b])).count();
+    let same = said.iter().zip(&later).take_while(|(a, b)| same(&words[**a], &words[**b])).count();
     let whole = !run.clone().any(|at| words[at].raw.ends_with(MARKS));
-    (whole && same > 0 && said.len() < 7 && later.len() > same).then_some(Again { said, later, same })
+    (whole && same > 0 && said.len() < 7 && later.len() > same).then(|| Again { said, later, same, end: same - 1 })
 }
 
 /// 다시 나온 이름이 조사 없이 뒤의 다른 이름을 꾸미는지 여부. "동생한테 동생 옷 좀 갖다줘"의 앞의 "동생한테"는 버린 말이 아니다.
-fn owns(words: &[Word], Again { said, later, same }: &Again) -> bool {
-    let josa = |at: usize| read(words[at].raw).first().map(|tok| tok.josa().to_owned()).unwrap_or_default();
+fn owns(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
+    let (first, again) = (&words[said[*end]], &words[later[same - 1]]);
     // "모임에서 모임 끝나고", "산 거를 산 거 중에"
     const AFTER: [&str; 10] = ["끝나고", "끝나면", "끝나서", "중에", "중에서", "때", "때문에", "전에", "후에", "뒤에"];
     let next = &words[later[*same]];
     let acts = is_whole_verb(&next.letters) || read(next.raw).iter().any(|tok| tok.is_verb() || tok.is_surely_verb());
     // "거실 불을 거실 불 좀 꺼 줘", "할머니께 할머니 댁에"
     let apart = words.get(later[same - 1] + 1).is_some_and(is_plain_filler)
-        || next.letters.starts_with('댁') && matches!(&*josa(said[same - 1]), "께" | "한테" | "에게");
-    !josa(said[same - 1]).is_empty()
-        && josa(later[same - 1]).is_empty()
+        || next.letters.starts_with('댁') && matches!(&*josa(first, again), "께" | "한테" | "에게");
+    !josa(first, again).is_empty()
+        && josa(again, first).is_empty()
         && read(words[later[same - 1]].raw).iter().all(|tok| tok.value.is_none())
         && !acts
         && !apart
@@ -1244,7 +1246,7 @@ fn owns(words: &[Word], Again { said, later, same }: &Again) -> bool {
 }
 
 /// 어떤 사람이 자기 일을 말한 것을 옮겼는지 여부. "형이 형은 안 간다고 했어", "민지가 민지는 그날 바쁘대"
-fn quotes(words: &[Word], Again { said, later, same }: &Again) -> bool {
+fn quotes(words: &[Word], Again { said, later, same, .. }: &Again) -> bool {
     let josa = |at: usize| split_josa(&words[at].letters).1;
     let told = |at: &usize| {
         let word = words[*at].letters.as_str();
@@ -1259,11 +1261,11 @@ fn quotes(words: &[Word], Again { said, later, same }: &Again) -> bool {
 ///
 /// "친구가 친구를 데려왔어"처럼 둘 다 필요한 말과 모양이 같으므로 알리지 않고는 빼지 않는다.
 fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
-    let Some(found) = again(words, kept, run) else { return false };
-    if owns(words, &found) {
+    let Some(found) = again(words, kept, run, alike) else { return false };
+    if owns(words, &found) || keeps_start(words, kept, run) || loses_detail(words, kept, run) {
         return false;
     }
-    let Again { said, later, same } = &found;
+    let Again { said, later, same, .. } = &found;
     let toks = |at: usize| read(words[at].raw);
     let josa = |at: usize| toks(at).first().map(|tok| tok.josa().to_owned()).unwrap_or_default();
     let (one, two) = (josa(said[same - 1]), josa(later[same - 1]));
@@ -1320,6 +1322,119 @@ fn resumes(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
         pair.is_some_and(|(&a, &b)| !josa(a).is_empty() && role(a) == role(b)) && said.len() == same + 1
     };
     open && (marked || slot())
+}
+
+/// `word`가 `tok`에서 조사를 뗀 이름인지 여부. "회의"와 "휴가"는 조사가 붙은 것으로, "보일러"는 동사로 읽지만 "회의를", "휴가를", "보일러가"가 있으면 이름이다.
+fn is_stem(word: &str, tok: &Tok) -> bool {
+    tok.value.is_none() && !tok.josa().is_empty() && tok.stem() == word
+}
+
+/// [`alike`]에, 이름의 끝을 조사나 동사로 읽는 것까지 본 것. 넣고 알리는 쪽에서만 쓴다.
+fn renames(a: &Word, b: &Word) -> bool {
+    let stem = |word: &Word, twin: &Word| read(twin.raw).first().is_some_and(|tok| is_stem(&word.letters, tok));
+    alike(a, b) || stem(a, b) || stem(b, a)
+}
+
+/// 낱말 `word`의 조사. 같은 이름에 조사가 붙은 `twin`이 있으면 이름의 끝을 조사로 읽지 않는다.
+fn josa(word: &Word, twin: &Word) -> String {
+    if read(twin.raw).first().is_some_and(|tok| is_stem(&word.letters, tok)) {
+        return String::new();
+    }
+    read(word.raw).first().map(|tok| tok.josa().to_owned()).unwrap_or_default()
+}
+
+/// 버린 시작을 남기고 가운데를 뺐는지 여부. "고양이가 사료를 고양이 사료에 섞어 줬어"를 "고양이가 사료에 섞어 줬어"로 적으면 누가 했는지가 바뀐다.
+///
+/// 앞에 남은 말과 같은 이름이 뺀 토막 안에 다른 모양으로 있고 토막의 첫 이름이 바로 뒤에서 다시 나오면, 앞의 말도 버린 것이다.
+/// "등산은 아 맞다 등산 취소됐지"처럼 이름 하나만 되풀이한 말은 앞의 것을 남겨도 뜻이 같다.
+fn keeps_start(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    // "누나가 이번에 누나는 이번에 못 온대"는 앞뒤가 모두 하는 쪽이고 "형한테 책을 형에게 책을"은 모두 받는 쪽이라 뜻이 바뀌지 않는다.
+    let role = |at: usize, twin: usize| match josa(&words[at], &words[twin]).as_str() {
+        "이" | "가" | "은" | "는" | "께서" => "가".to_owned(),
+        "에게" | "께" => "한테".to_owned(),
+        josa => josa.to_owned(),
+    };
+    let named = |at: usize, other: usize| renames(&words[at], &words[other]) && role(at, other) != role(other, at);
+    let spoken: Vec<usize> = run.clone().filter(|&at| !is_plain_filler(&words[at])).collect();
+    let Some((&first, rest)) = spoken.split_first() else { return false };
+    let again = (run.end..words.len())
+        .find(|&at| !is_plain_filler(&words[at]))
+        .is_some_and(|next| words[first].letters == words[next].letters || renames(&words[first], &words[next]));
+    again
+        && (0..run.start)
+            .rev()
+            .take_while(|&at| !words[at].raw.ends_with(['.', '?', '!']))
+            .filter(|&at| kept[at])
+            .take(4)
+            .any(|at| rest.iter().any(|&other| named(at, other)))
+}
+
+/// 자세히 다시 말한 쪽을 뺐는지 여부. "문의를 고객 문의를 제가 정리할게요"를 "문의를 제가 정리할게요"로 적으면 "고객"을 잃는다.
+fn loses_detail(words: &[Word], kept: &[bool], run: &Range<usize>) -> bool {
+    let same = |at: usize, with: usize| words[at].letters == words[with].letters || renames(&words[with], &words[at]);
+    let josa = |at: usize| read(words[at].raw).first().map(|tok| tok.josa().to_owned()).unwrap_or_default();
+    // "할머니가 약을 할머니가 병원에 가셨어"의 "약을"은 뒤의 "할머니가"를 꾸미지 않는다. 막으면 되살린 "약을"이 "병원에" 앞에 들어간다.
+    let shapes = |at: usize| josa(at).is_empty() || read(words[at].raw).iter().any(describes);
+    // "비행기가 두 비행기가 한 시간 늦어진대"의 "두"는 "한"으로 고친 수다.
+    let count = |at: usize| ["한", "두", "세", "네", "다섯", "여섯"].contains(&words[at].letters.as_str());
+    let recounted = |at: usize| count(at) && (run.end..words.len()).any(|with| kept[with] && count(with));
+    let loses = |before: usize, spoken: &[usize], last: usize| {
+        same(last, before)
+            && spoken.iter().any(|&at| {
+                !same(at, before)
+                    && shapes(at)
+                    && !recounted(at)
+                    && !(0..run.start).chain(run.end..words.len()).any(|with| kept[with] && same(at, with))
+            })
+    };
+    let spoken: Vec<usize> = run.clone().filter(|&at| !is_plain_filler(&words[at])).collect();
+    let before = (0..run.start).rev().find(|&at| !is_plain_filler(&words[at])).filter(|&at| kept[at]);
+    let next = (run.end..words.len()).find(|&at| !is_plain_filler(&words[at])).filter(|&at| kept[at]);
+    let earlier = before.zip(spoken.split_last()).is_some_and(|(before, (&last, rest))| loses(before, rest, last));
+    // 두 말의 글자가 같으면 앞의 것을 뺐다고 보아도 답이 같다. "저희 집이 저희 동네가"의 "저희"는 꾸미는 말이라 보지 않는다.
+    let later = next.zip(spoken.split_first()).is_some_and(|(next, (&first, rest))| {
+        words[first].letters == words[next].letters && !josa(first).is_empty() && loses(first, rest, next)
+    });
+    earlier || later
+}
+
+/// 앞의 말을 좁혀 다시 말한 것인지 여부. "관리비가 관리비 고지서가 안 왔어요", "이번 주까지 이번 주 안으로 연락드릴게요"
+fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
+    let tok = |at: usize| read(words[at].raw).into_iter().next();
+    let subject = |at: usize| tok(at).is_some_and(|tok| matches!(tok.josa(), "이" | "가"));
+    let person = tok(said[*end]).is_some_and(|tok| is_person(&tok));
+    let dated = said[..=*end].iter().any(|&at| ["이번", "다음", "지난"].contains(&words[at].letters.as_str()));
+    dated || !person && subject(said[*end]) && subject(later[*same])
+}
+
+/// 뒤의 이름을 꾸미는 말만 남기고 앞의 말을 조용히 뺐는지 여부. "우리 집에서 우리 집 강아지가 제일 커"
+pub fn drops_owner(said: &str, answer: &str) -> bool {
+    if said.lines().count() != 1 || answer.lines().count() != 1 {
+        return false;
+    }
+    let words: Vec<Word> = said.split_whitespace().map(|raw| Word { raw, letters: letters(raw) }).collect();
+    if words.iter().any(|word| word.letters.is_empty()) {
+        return false;
+    }
+    let drops = |kept: &Vec<bool>| {
+        runs(kept).iter().any(|run| {
+            if keeps_start(&words, kept, run) {
+                return true;
+            }
+            // "청소기가 자꾸 청소기 전원이 자꾸"나 "정 과장님한테 아 정 과장님 휴직 중이시지"는 다시 시작한 것이다.
+            run.end < words.len()
+                && again(&words, kept, run, renames).is_some_and(|found| {
+                    // "지하철이 지하철은 파업이래"의 지하철은 말한 쪽이 아니다.
+                    let speaker = || read(words[found.said[found.same - 1]].raw).first().is_some_and(is_person);
+                    found.said.len() == found.same
+                        && run.len() == found.same
+                        && (quotes(&words, &found) && speaker() || owns(&words, &found) && !narrows(&words, &found))
+                })
+        })
+    };
+    let found = subsets(&words, &letters(answer));
+    // 되풀이한 말은 뒤의 것이 남은 것을 먼저 찾는다.
+    found.first().is_some_and(drops)
 }
 
 /// 앞의 토막의 마지막 말을 같은 자리의 다른 말로 바꿔 다시 말했는지 여부. "세탁기 버튼이, 세탁기 전원이", "냉장고에 냉동실에"
@@ -1892,6 +2007,8 @@ mod tests {
             ("영화 표를 영화 시간을 좀 알아봐 줄래?", "영화 시간을 좀 알아봐 줄래?", "영화 표를"),
             ("Can you see if, can you see when it opens?", "Can you see when it opens?", "Can you see if"),
             ("동생이 숙제를 동생은 숙제를 벌써 다 했어.", "동생이 숙제를 벌써 다 했어.", "숙제를 동생은"),
+            ("제가 회의를 제가 면담을 잡았어요.", "제가 면담을 잡았어요.", "제가 회의를"),
+            ("비행기가 두 비행기가 한 시간 늦어진 때.", "비행기가 한 시간 늦어진 때.", "비행기가 두"),
         ] {
             assert!(accept(said, answer, true).is_err(), "{said}");
             let told = unsure(said, answer, true).unwrap_or_else(|| panic!("{said}"));
@@ -1907,6 +2024,15 @@ mod tests {
             ("집에서 집으로 바로 보내 주세요.", "집으로 바로 보내 주세요."),
             ("어제 우리가 우리 지난주에 산 거 어디 있어?", "우리 지난주에 산 거 어디 있어?"),
             ("책을 샀는데 책을 잃어버렸어.", "책을 잃어버렸어."),
+            ("학교에서 학교 선생님이 전화하셨어.", "학교 선생님이 전화하셨어."),
+            ("우리 동네에서 우리 동네 빵집이 제일 맛있어.", "우리 동네 빵집이 제일 맛있어."),
+            ("아빠가 아빠는 늦는다고 먼저 먹으래.", "아빠는 늦는다고 먼저 먹으래."),
+            ("팀장님이 팀장님은 내일 못 오신대요.", "팀장님은 내일 못 오신대요."),
+            ("친구한테 친구 중이염 약 좀 갖다줘.", "친구 중이염 약 좀 갖다줘."),
+            ("식당에서 식당 중이층에 자리를 잡았어.", "식당 중이층에 자리를 잡았어."),
+            // 꾸미는 말을 잃는다.
+            ("예약을 저녁 예약을 두 명 더 늘려 주세요.", "예약을 두 명 더 늘려 주세요."),
+            ("고양이 밥을 고양이가 밥을 다 먹었어.", "고양이 밥을 다 먹었어."),
             // 버린 시작인 "고양이가"를 남기면 고양이에게 준 것이 고양이가 섞은 것이 된다.
             ("고양이가 사료를 고양이 사료에 섞어 줬어.", "고양이가 사료에 섞어 줬어."),
             ("아이가 어제 장화를 아이 장화에 이름을 써 뒀어.", "아이가 어제 장화에 이름을 써 뒀어."),
