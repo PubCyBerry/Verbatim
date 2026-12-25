@@ -91,7 +91,22 @@ impl Answer {
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
-        match answer.as_str() {
+        let found = Self::weigh(asked, &answer, lines, doubtful);
+        if found != Self::Refused {
+            return found;
+        }
+        // 한 낱말로 적힌 "사와"를 "사 와"로 띄어 쓴 답은 붙여서 확인하고, 띄어 쓴 대로 넣는다.
+        let Some((joined, apart)) = polish::join(asked, &answer) else { return found };
+        match Self::weigh(asked, &joined, lines, doubtful) {
+            Self::Tidied(text) => Self::Tidied(polish::part(&text, &apart)),
+            Self::Same => Self::Tidied(polish::part(&joined, &apart)),
+            Self::Unsure(told) => Self::Unsure(Unsure { text: polish::part(&told.text, &apart), ..told }),
+            found => found,
+        }
+    }
+
+    fn weigh(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
+        match answer {
             answer if answer == asked => Self::Same,
             answer => {
                 let sure = polish::accept(asked, answer, lines).ok();
@@ -736,6 +751,41 @@ mod tests {
         desk.follow(ON, 2400);
         assert_eq!(desk.shown(), (TWICE, ""));
         assert_eq!(desk.tidying.dropped(&desk.typing), None);
+    }
+
+    #[test]
+    fn a_word_said_whole_may_be_put_in_apart() {
+        for (said, answer) in [
+            ("우유 사고 계란도 사와.", "우유 사고 계란도 사 와."),
+            ("어디 보자. 감자 두 개랑 양파 하나만 사와.", "감자 두 개랑 양파 하나만 사 와."),
+            ("음 책 좀 가져와", "책 좀 가져 와."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
+        }
+        let said = "우유는 두 개 사와. 냉장고 보니까 하나 남았네. 하나만 사와.";
+        let Answer::Unsure(told) = Answer::check(said, "우유는 하나만 사 와.", true, true) else {
+            panic!("{said}")
+        };
+        assert_eq!(told.text, "우유는 하나만 사 와.");
+        assert_eq!(told.dropped, "두 개 사와. 냉장고 보니까 하나 남았네");
+        // 띄어 쓴 것 말고 다른 것도 달라졌다.
+        assert_eq!(Answer::check("우유 두 개 사와.", "우유 세 개 사 와.", true, true), Answer::Refused);
+        // 다른 띄어쓰기는 뜻을 바꾸므로 받지 않는다.
+        for (said, answer) in [
+            ("일이만 원 차이면 그냥 좋은 거사.", "일이 만 원 차이면 그냥 좋은 거 사."),
+            ("일이만 원이면 우유 사와.", "일이 만 원이면 우유 사 와."),
+            ("삼사일 걸려요.", "삼 사일 걸려요."),
+            ("두세시에 와.", "두 세시에 와."),
+            ("이삼백 명 왔어요.", "이 삼백 명 왔어요."),
+            ("오륙천 원이에요.", "오 륙천 원이에요."),
+            ("파일을 잘못 보냈어.", "파일을 잘 못 보냈어."),
+            ("이만 갈게.", "이 만 갈게."),
+            ("너도 나와.", "너도 나 와."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+        }
+        assert_eq!(Answer::check("밥은 안치기만 했어.", "밥은 안 치기만 했어.", true, true), Answer::Refused);
+        assert_eq!(Answer::check("우유 사와.", "우유 사지 마. 와.", true, true), Answer::Refused);
     }
 
     #[test]

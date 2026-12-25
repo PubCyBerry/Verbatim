@@ -29,7 +29,7 @@ use crate::{
 pub use facts::{Unsure, accept, unsure};
 pub(crate) use facts::{brings_back, relink, same_letters};
 pub use mend::mend;
-pub use notation::respell;
+pub use notation::{join, part, respell};
 use parts::{Atom, Part, parts};
 pub use prompt::{Tongue, opening, order};
 use spare::Spare;
