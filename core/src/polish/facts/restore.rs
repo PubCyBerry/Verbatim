@@ -223,8 +223,9 @@ fn broken(view: &View, units: &[Unit], forced: &[bool]) -> Option<(Vec<Range<usi
     // "현관 전등하고 안방 문손잡이예요"의 "안방"과 "문손잡이"를 다른 항목으로 나눈 것. 다른 곳은 "하고"나 "랑"으로 끊어 말했다.
     let item = |at: usize| units[at].kind == Kind::Item && units[at + 1].kind == Kind::Item;
     let cut = |at: usize| cuts(view.old, spans[at + 1].start);
-    let pairs: Vec<usize> =
-        (0..units.len().saturating_sub(1)).filter(|&at| item(at) && spans[at + 1].start > 0).collect();
+    // 말한 것이 없는 마지막 항목의 자리는 글의 끝이라 나눌 곳이 없다.
+    let within = |at: usize| (1..view.old.len()).contains(&spans[at + 1].start);
+    let pairs: Vec<usize> = (0..units.len().saturating_sub(1)).filter(|&at| item(at) && within(at)).collect();
     if pairs.iter().any(|&at| cut(at) > 1) && pairs.iter().any(|&at| bad[at] && bad[at + 1] && cut(at) == 0) {
         return None;
     }
