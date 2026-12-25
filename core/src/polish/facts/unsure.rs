@@ -860,7 +860,9 @@ fn restated(old: &[Tok], judge: &mut Judge) -> Option<Unsure> {
         .rev()
         .filter(|&at| at == last || at == aligned && opens(old, at) || follows_reason(old, at));
     // "환불해"는 이름이 아니지만 거둔 일이다. "하고"는 아니다.
-    let told = |tok: &Tok| is_item(tok) || tok.core.chars().count() > 2 && !is_filler(tok);
+    // "한 숟갈"을 "반 숟갈"로 바꾸면 "한"만 없어진다.
+    let number = |tok: &Tok| tok.is(&["한", "두", "세", "네"]);
+    let told = |tok: &Tok| is_item(tok) || number(tok) || tok.core.chars().count() > 2 && !is_filler(tok);
     let lost = |tok: &Tok| told(tok) && !new.iter().any(|kept| same(kept, tok));
     for start in starts {
         let mut from = start;
@@ -1117,7 +1119,8 @@ fn gives_way(
             (why.is_empty()
                 || reframed(old, first, why, next, rest)
                 || replaced(old, first, why, next)
-                || cancels(was, now))
+                || cancels(was, now)
+                || called_back(old, first, why, next, rest))
                 && !asked
                 || plainly
                     && covers(rest, now)
@@ -1132,6 +1135,40 @@ fn gives_way(
                     && (opposed || so || called && hinted || firm && excuses(old, why))
         }
     }
+}
+
+/// 사이에 멈추는 신호만 있고, 같은 말의 한 자리만 바꾸어 다시 말했는지 여부. "설탕 두 스푼 넣어. 아 잠깐 반 스푼만 넣어."
+///
+/// 앞뒤에서 같은 낱말을 떼고 남은 것만 본다. 단위나 이름을 몰라도 알 수 있다.
+fn called_back(old: &[Tok], first: &Range<usize>, why: &Range<usize>, next: &Range<usize>, rest: &[Tok]) -> bool {
+    const STOPS: [&str; 6] = ["잠깐", "잠깐만", "잠깐만요", "잠시만", "잠시만요", "가만"];
+    /// 바꾼 자리의 낱말 수
+    const LONGEST: usize = 3;
+    let now = &old[next.clone()];
+    let only = why.clone().all(|at| is_signal(old, at) || is_filler(&old[at]) || denies_it(old, at));
+    let stops = why.clone().any(|at| old[at].is(&STOPS) || denies_it(old, at));
+    let tail = rest.iter().rev().zip(now.iter().rev()).take_while(|(was, now)| was.core == now.core).count();
+    let (was, new) = (&rest[..rest.len() - tail], &now[..now.len() - tail]);
+    let (Some(gone), Some(put)) = (was.last(), new.last()) else { return false };
+    let role = |tok: &Tok| match same_josa(tok.josa()) {
+        "로" | "에" | "에서" | "한테" | "에게" | "께" => tok.josa().to_owned(),
+        _ => String::new(),
+    };
+    // "이모네 집으로"를 "고모네 집으로"로 바꾸면 조사는 같은 낱말에 붙어 있다.
+    let shared = tail > 1 && !role(&now[new.len()]).is_empty();
+    let placed = !role(gone).is_empty() && same_josa(gone.josa()) == same_josa(put.josa());
+    let half = new[0].core.split(' ').next().is_some_and(|word| ["반", "반만"].contains(&word))
+        && new.len() <= 2
+        && (was.len() == 1 && was[0].value.is_some() || was.len() == 2 && was[0].is(&["한", "두", "세", "네"]));
+    let inner = |toks: &[Tok]| toks[..toks.len() - 1].iter().any(|tok| !role(tok).is_empty());
+    only && stops
+        && tail > 0
+        && was.len().max(new.len()) <= LONGEST
+        && (placed || shared || half)
+        && !inner(was)
+        && !inner(new)
+        && !cares(rest)
+        && !marks_both(old, first, why, next)
 }
 
 /// 새로 정한 말이 무엇을 할지 줄였는지 여부. "금요일에 청소할게 아니 토요일에 할게"를 "토요일에 할게"로 적으면 청소가 빠진다.
@@ -3789,6 +3826,27 @@ mod tests {
                     assert!(start.elapsed() < most, "{:?}, {answer}", start.elapsed());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_word_that_stops_calls_back_the_place_before_it() {
+        for (said, answer) in [
+            ("설탕 두 스푼 넣어. 아 잠깐 반 스푼만 넣어.", "설탕 반 스푼만 넣어."),
+            ("소금 한 숟갈 넣어 줘. 아니다. 반 숟갈만 넣어 줘.", "소금 반 숟갈만 넣어 줘."),
+            ("고기 한 근 주세요. 아 잠깐만 반 근만 주세요.", "고기 반 근만 주세요."),
+            ("이모네 집으로 와. 아 잠깐 고모네 집으로 와.", "고모네 집으로 와."),
+            ("김 부장님께 보내 주세요. 아 잠깐만요. 박 차장님께 보내 주세요.", "박 차장님께 보내 주세요."),
+        ] {
+            assert_eq!(unsure(said, answer, true).map(|unsure| unsure.text).as_deref(), Some(answer), "{said}");
+        }
+        for (said, answer) in [
+            ("엄마한테 전화해 줘. 아 잠깐 아빠한테도 전화해 줘.", "아빠한테도 전화해 줘."),
+            ("설탕 두 스푼 넣어. 아 잠깐 소금 반 스푼 넣어.", "소금 반 스푼 넣어."),
+            ("설탕 두 스푼 넣어. 아 잠깐 반 스푼만 넣어.", "반 스푼만 넣어."),
+            ("김 부장님께 보내 주세요. 또 박 차장님께 보내 주세요.", "박 차장님께 보내 주세요."),
+        ] {
+            assert_eq!(unsure(said, answer, true), None, "{said}");
         }
     }
 
