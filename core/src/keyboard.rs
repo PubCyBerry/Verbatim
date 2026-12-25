@@ -941,6 +941,11 @@ impl Typing {
         self.part(edits)
     }
 
+    /// 손으로 친 글이, 등록한 글로 바꾸기를 기다리느라 입력란에서 빠져 있는지 여부.
+    pub fn withholds(&self) -> bool {
+        self.halted && self.waiting.iter().any(|w| w.id.is_none() && !w.text.is_empty())
+    }
+
     /// 여기부터 새 글로 본다. 앞에 넣은 글은 더 되돌리거나 정리하지 않는다.
     fn begin(&mut self) {
         if let Some(fresh) = self.sealed.take() {
