@@ -99,6 +99,40 @@ pub fn keep_short(said: &str, answer: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// 문장을 맺지 않는 한 글자 낱말의 뒤에 `answer`가 새로 찍은 부호를 뺀 글. "두고 오 선생님 댁은"과 "두고 오. 선생님 댁은"
+///
+/// 글자가 같아 확인이 거르지 못한다. 성에 부르는 말이 이어지면 쉼표도 뺀다.
+pub fn keep_open(said: &str, answer: &str) -> String {
+    /// 한 글자로 문장을 맺거나 대답이 되는 말
+    #[rustfmt::skip]
+    const ENDS: [&str; 41] = [
+        "마", "서", "껴", "져", "둠", "끝", "더", "줘", "돼", "와", "봐", "놔", "둬", "가", "해", "사", "써", "켜", "꺼", "떠", "자", "타", "펴", "빼", "내", "대", "쳐", "함", "됨", "임", "야", "네", "예", "응", "어", "아", "음", "참", "뭐", "왜", "나",
+    ];
+    #[rustfmt::skip]
+    const TITLES: [&str; 26] = [
+        "선생", "주임", "대리", "과장", "부장", "차장", "사장", "팀장", "실장", "소장", "원장", "반장", "회장", "점장", "여사", "교수", "기사", "간호사", "대표", "이사님", "사원", "박사", "감독", "코치", "총무", "씨",
+    ];
+    let letters = |word: &str| word.chars().filter(|letter| letter.is_alphanumeric()).collect::<String>();
+    let words: Vec<&str> = said.split_whitespace().collect();
+    // 말한 글에서 부호 없이 이어진 두 낱말
+    let ran_on = |word: &str, next: &str| words.windows(2).any(|two| two[0] == word && letters(two[1]) == next);
+    let lines = answer.split('\n').map(|line| {
+        let raw: Vec<&str> = line.split(' ').collect();
+        let kept = (0..raw.len()).map(|at| {
+            let bare = raw[at].trim_end_matches(['.', '?', '!', ',']);
+            let one = bare.chars().count() == 1 && bare.starts_with(|letter| ('가'..='힣').contains(&letter));
+            let Some(next) = raw.get(at + 1).map(|next| letters(next)).filter(|_| one && bare != raw[at]) else {
+                return raw[at];
+            };
+            let called = TITLES.iter().any(|title| next.starts_with(title));
+            let ended = !raw[at].ends_with(',') && !ENDS.contains(&bare);
+            if (called || ended) && ran_on(bare, &next) { bare } else { raw[at] }
+        });
+        kept.collect::<Vec<_>>().join(" ")
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// `word`와 그 뒤의 `next`가 적은 수를 말한 글의 표기로 바꾼 것과, 쓴 낱말의 수.
 fn respelled(said: &[&str], word: &str, next: &str) -> Option<(String, usize)> {
     if let Some((first, Some(second), rest)) = figures(word) {
@@ -163,6 +197,29 @@ fn unit_of(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_family_name_does_not_end_a_sentence() {
+        for (said, answer, text) in [
+            (
+                "문 앞에 두고 오 선생님 댁은 맡겨 줘.",
+                "문 앞에 두고 오. 선생님 댁은 맡겨 줘.",
+                "문 앞에 두고 오 선생님 댁은 맡겨 줘.",
+            ),
+            ("접수 맡고 이 주임은 안내해.", "접수 맡고 이? 주임은 안내해.", "접수 맡고 이 주임은 안내해."),
+            ("불 꺼 줘 하 대리는 내일 와.", "불 꺼 줘. 하, 대리는 내일 와.", "불 꺼 줘. 하 대리는 내일 와."),
+            // 맺은 말과 말한 글에 있던 부호
+            ("불 꺼 줘 내일 봐", "불 꺼 줘. 내일 봐.", "불 꺼 줘. 내일 봐."),
+            ("말하지 마 화낼 것 같아", "말하지 마. 화낼 것 같아.", "말하지 마. 화낼 것 같아."),
+            ("말하지 마 화낼 것 같아", "말하지 마, 화낼 것 같아.", "말하지 마, 화낼 것 같아."),
+            ("내일 못 가 내일 출근해야 돼", "내일 못 가. 내일 출근해야 돼.", "내일 못 가. 내일 출근해야 돼."),
+            ("잘 자 내일 연락할게.", "잘 자. 내일 연락할게.", "잘 자. 내일 연락할게."),
+            ("아 대리님 오셨네", "아, 그 대리님 오셨네.", "아, 그 대리님 오셨네."),
+            ("두고 오. 선생님은 내일 와.", "두고 오. 선생님은 내일 와.", "두고 오. 선생님은 내일 와."),
+        ] {
+            assert_eq!(keep_open(said, answer), text, "{said}");
+        }
+    }
 
     #[test]
     fn a_word_of_one_letter_stays_as_said() {
