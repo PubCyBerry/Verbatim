@@ -80,13 +80,13 @@ impl PhraseForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
-        input(CALL, ("부르는 말", "예: 집 주소"), &self.call, (Keys::Next, new), &mut stack, room);
+        input(CALL, ("부르는 말", "예: 집 주소"), &self.call, (Keys::Next, new, true), &mut stack, room);
         if let Some(problem) = self.problem.filter(|problem| problem.shown(&self.text)) {
             stack.space(4.0, room);
             stack.words(Id::one("problem"), problem.note(), CAPTION, room.colors.danger, room);
         }
         stack.space(16.0, room);
-        input(TEXT, ("넣을 글", ""), &self.text, (Keys::Enter, false), &mut stack, room);
+        input(TEXT, ("넣을 글", ""), &self.text, (Keys::Enter, false, true), &mut stack, room);
         stack.space(16.0, room);
         saves(!new, self.phrase().is_some(), &mut stack, room);
         (stack.items, stack.y)
@@ -148,6 +148,27 @@ mod tests {
         assert_eq!(names, ["자주 쓰는 글", "자주 쓰는 글 넣기", "인사", "계좌"]);
         let shown = nodes[2].value.as_deref().unwrap();
         assert!(shown.starts_with("첫 줄 둘째 줄 긴 글") && shown.ends_with('…'), "{shown}");
+    }
+
+    #[test]
+    fn keyboards_do_not_learn_what_is_written() {
+        let shape = Shape {
+            width: 360.0,
+            height: 800.0,
+            density: 1.0,
+            insets: [24.0, 0.0, 16.0, 0.0],
+            typing: false,
+            dark: false,
+            reduced: true,
+        };
+        let (mut screen, mut stage) = (Screen::new(Box::new(FakeCalendar), shape), FakeStage::new());
+        screen.go(Act::Show(Window::Phrase(None)), Time::ZERO);
+        screen.frame(Time::ZERO, &mut stage);
+        let fields = screen.laid(Time::ZERO).iter().filter_map(|laid| laid.item.field.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            fields.iter().map(|field| (field.keys, field.private)).collect::<Vec<_>>(),
+            [(Keys::Next, true), (Keys::Enter, true)]
+        );
     }
 
     #[test]
