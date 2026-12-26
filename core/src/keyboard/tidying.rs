@@ -1448,7 +1448,7 @@ mod tests {
         // 다른 글이 있는 칸이면 잊는다. 늦게 온 답도 넣지 않는다.
         let mut desk = Desk::new(prose());
         desk.say(0, FIRST, 1000);
-        assert_eq!(desk.typing.reopen(prose(), Reading::Text("다른 글"), 1), []);
+        assert_eq!(desk.typing.reopen(prose(), Reading::Text("다른 글"), 1), [Edit::Settle]);
         (desk.fixed, desk.composed) = ("다른 글".to_owned(), String::new());
         desk.follow(ON, 1400);
         desk.answer(1, Some(TIDIED), 1500);

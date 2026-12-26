@@ -774,7 +774,9 @@ impl Keyboard {
     /// 앱이 같은 칸을 다시 열었다.
     fn reopen(&mut self) {
         self.left_doubled = true;
-        self.composing.clear();
+        if !std::mem::take(&mut self.composing).is_empty() && self.typing.composed().is_empty() {
+            self.input.end();
+        }
         self.input.snapped = false;
         self.pen.open(Some(&mut self.typing));
         self.release();
@@ -3145,4 +3147,101 @@ fn speech_of_an_abandoned_field_is_not_put() {
         let gap = if other.is_empty() { "" } else { " " };
         assert_eq!(keyboard.input.text(), format!("{other}{gap}셋째 저녁에 봐요"), "tidies={tidies}");
     }
+}
+
+/// 글자를 조합하는 중에 앱이 칸을 다시 열었다. 밑줄을 풀었든 그대로 두었든 그 글자가 남고, 말한 글도 두 번 적히지 않는다.
+#[test]
+fn a_letter_composed_before_the_field_is_reopened_is_kept() {
+    for web in [false, true] {
+        for loosens in [false, true] {
+            for speech in ["", "하나 저녁"] {
+                for tidies in [false, true] {
+                    let field = Field { web, ..FIELD };
+                    let mut keyboard = Keyboard::new(App::Plain, field, tidies, ("앞말 ", ""));
+                    keyboard.start();
+                    keyboard.next = 0;
+                    let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                        keyboard.next = 1;
+                        keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), ..Segment::default() });
+                        keyboard.tidy();
+                    };
+                    if !speech.is_empty() {
+                        hear(&mut keyboard, SegmentState::Listening, speech);
+                    }
+                    keyboard.hand("ㄱ", Hand::Compose);
+                    keyboard.wait(100);
+                    if loosens {
+                        keyboard.input.loosen();
+                    }
+                    keyboard.reopen();
+                    keyboard.hand("ㅏ", Hand::Compose);
+                    if !speech.is_empty() {
+                        hear(&mut keyboard, SegmentState::Done, "하나 저녁에 봐요.");
+                    }
+                    keyboard.finish_hand();
+                    keyboard.wait(3000);
+                    let text = keyboard.input.text();
+                    let case = format!("web={web} loosens={loosens} speech={speech:?} tidies={tidies}: {text:?}");
+                    let once = |word: &str| text.matches(word).count() == 1;
+                    assert!(once("앞말") && once("ㄱ") && once("ㅏ"), "{case}");
+                    assert!(speech.is_empty() || once("하나 저녁"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// 칸이 다시 열리는 순간에 친 글자가 옛 연결로 가서 없어졌다. 칸에는 그 전의 글이 밑줄 친 채 남아 있다. 그 글을 다음에 넣는 글이 덮지 않는다.
+#[test]
+fn a_text_left_underlined_when_the_last_letter_is_lost_is_kept() {
+    for speech in ["", "하나"] {
+        for tidies in [false, true] {
+            let mut keyboard = Keyboard::new(App::Plain, Field { web: true, ..FIELD }, tidies, ("앞말 ", ""));
+            keyboard.start();
+            keyboard.next = 0;
+            let hear = |keyboard: &mut Keyboard, id: i32, state, text: &str| {
+                keyboard.next = keyboard.next.max(id + 1);
+                keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+                keyboard.tidy();
+            };
+            if !speech.is_empty() {
+                hear(&mut keyboard, 0, SegmentState::Listening, speech);
+            }
+            keyboard.hand("ㄱ", Hand::Compose);
+            let input = &keyboard.input;
+            let before = (input.text.clone(), input.cursor, input.underlined.clone());
+            keyboard.hand("가", Hand::Compose);
+            (keyboard.input.text, keyboard.input.cursor, keyboard.input.underlined) = before;
+            keyboard.reopen();
+            hear(&mut keyboard, 1, SegmentState::Done, "둘째 저녁에 봐요.");
+            keyboard.wait(3000);
+            let text = keyboard.input.text();
+            for word in ["앞말", speech, "ㄱ", "둘째 저녁에 봐요"] {
+                assert!(word.is_empty() || text.matches(word).count() == 1, "{speech:?} tidies={tidies}: {text:?}");
+            }
+        }
+    }
+}
+
+/// 칸이 다시 열리는 순간에 확정한 글이 옛 연결로 가서 없어졌다. 밑줄 친 채 남은 중간 결과를 다음 글이 덮지 않는다.
+#[test]
+fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
+    let mut keyboard = Keyboard::new(App::Plain, Field { web: true, ..FIELD }, false, ("앞말 ", ""));
+    keyboard.start();
+    keyboard.next = 0;
+    let hear = |keyboard: &mut Keyboard, id: i32, state, text: &str| {
+        keyboard.next = keyboard.next.max(id + 1);
+        keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+    };
+    hear(&mut keyboard, 0, SegmentState::Listening, "하나 저녁에");
+    let input = &keyboard.input;
+    let before = (input.text.clone(), input.cursor, input.underlined.clone());
+    assert!(before.2.is_some());
+    hear(&mut keyboard, 0, SegmentState::Done, "하나 저녁에 봐요.");
+    (keyboard.input.text, keyboard.input.cursor, keyboard.input.underlined) = before;
+    keyboard.reopen();
+    hear(&mut keyboard, 1, SegmentState::Done, "둘째예요.");
+    keyboard.wait(3000);
+    let text = keyboard.input.text();
+    assert!(text.starts_with("앞말 하나 저녁에") && text.matches("둘째예요").count() == 1, "{text:?}");
 }
