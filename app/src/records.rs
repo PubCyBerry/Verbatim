@@ -21,7 +21,7 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use crate::prefs::{read, write};
+use crate::prefs::{read, read_kept, replace, save};
 
 const USAGE: &str = "usage.json";
 const DICTIONARY: &str = "dictionary.json";
@@ -72,8 +72,8 @@ impl Records {
         }
         let mut records = Self {
             usage: read(&dir.join(USAGE)).unwrap_or_default(),
-            dictionary: read(&dir.join(DICTIONARY)).unwrap_or_default(),
-            phrases: read(&dir.join(PHRASES)).unwrap_or_default(),
+            dictionary: read_kept(&dir.join(DICTIONARY)).unwrap_or_default(),
+            phrases: read_kept(&dir.join(PHRASES)).unwrap_or_default(),
             dir: dir.to_owned(),
             folder,
             kept: BTreeMap::new(),
@@ -148,7 +148,7 @@ impl Records {
         if usage.audio_ms > 0 {
             self.usage.push(usage);
         }
-        write(&self.dir.join(USAGE), &self.usage)
+        save(&self.dir.join(USAGE), &self.usage)
     }
 
     fn remove(&mut self, id: u64) -> io::Result<()> {
@@ -164,9 +164,7 @@ impl Records {
         for segment in &record.segments {
             text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
         }
-        let new = path.with_extension("tmp");
-        let written = fs::write(&new, text).and_then(|()| fs::rename(&new, &path));
-        report(&path, written).inspect_err(|_| drop(fs::remove_file(&new)))?;
+        replace(&path, text.as_bytes(), true)?;
         self.keep(record);
         Ok(())
     }
@@ -245,7 +243,7 @@ impl Records {
         self.unlisted.clear();
         self.trashed = None;
         self.usage.clear();
-        write(&self.dir.join(USAGE), &self.usage)
+        save(&self.dir.join(USAGE), &self.usage)
     }
 
     /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다. 이미 있던 다른 항목과 단어가 같아지면 두 항목의 다른 표기를 합친다.
@@ -261,12 +259,12 @@ impl Records {
         }
         self.dictionary.retain(|e| Some(e.word.as_str()) != word && e.word != entry.word);
         self.dictionary.insert(0, entry);
-        write(&self.dir.join(DICTIONARY), &self.dictionary)
+        save(&self.dir.join(DICTIONARY), &self.dictionary)
     }
 
     pub fn delete_word(&mut self, word: &str) -> io::Result<()> {
         self.dictionary.retain(|e| e.word != word);
-        write(&self.dir.join(DICTIONARY), &self.dictionary)
+        save(&self.dir.join(DICTIONARY), &self.dictionary)
     }
 
     /// 자주 쓰는 글을 넣거나, 부르는 말이 원래 `call`이던 것을 고친다.
@@ -274,12 +272,12 @@ impl Records {
         phrase.text = without_edge_lines(&phrase.text).to_owned();
         self.phrases.retain(|p| Some(p.call.as_str()) != call && p.call != phrase.call);
         self.phrases.insert(0, phrase);
-        write(&self.dir.join(PHRASES), &self.phrases)
+        save(&self.dir.join(PHRASES), &self.phrases)
     }
 
     pub fn delete_phrase(&mut self, call: &str) -> io::Result<()> {
         self.phrases.retain(|p| p.call != call);
-        write(&self.dir.join(PHRASES), &self.phrases)
+        save(&self.dir.join(PHRASES), &self.phrases)
     }
 
     fn path(&self, id: u64) -> PathBuf {
