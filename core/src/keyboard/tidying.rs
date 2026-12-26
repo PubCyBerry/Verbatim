@@ -820,15 +820,22 @@ mod tests {
 
     /// 첫째는 실제 모델의 답이다.
     #[test]
-    fn a_word_cut_to_one_letter_is_refused() {
+    fn a_verb_cut_to_its_stem_is_refused() {
         for (said, answer) in [
             (
                 "비 오기 전에 널어 둔 깨 걷고 비 오면 하우스 옆창 내려.",
                 "비 오기 전에 널 둔 깨 걷고 비 오면 하우스 옆창 내려.",
             ),
             ("미리 썰어 놓은 파 좀 가져와.", "미리 썰 놓은 파 좀 가져와."),
+            ("명단 만들어 놔.", "명단 만들 놔."),
         ] {
             assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+        }
+        for (said, answer) in [
+            ("스티커는 떼어 놓고 버려 줘.", "스티커는 떼 놓고 버려 줘."),
+            ("이불은 개어 놓고 나가.", "이불은 개 놓고 나가."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
