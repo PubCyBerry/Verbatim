@@ -175,6 +175,8 @@ struct Keyboard {
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
     renewed: bool,
     turn: Turn,
+    /// 화면을 돌려 닫힐 때 받아쓰거나 고치는 중이었는지 여부. 그때만 키보드를 다시 보여 달라고 한다.
+    busy: bool,
     /// 화면을 돌려 입력란이 닫힐 때 듣던 지시를 버렸고, 아직 알리지 않았는지 여부.
     dropped: bool,
     watch: Watch,
@@ -558,6 +560,7 @@ impl Keyboard {
             stale: false,
             renewed: false,
             turn: Turn::default(),
+            busy: false,
             dropped: false,
             watch: Watch::default(),
             missed: Vec::new(),
@@ -2129,6 +2132,12 @@ impl Keyboard {
             && env.call_method(&self.view.view, "isShown", "()Z", &[])?.z()?)
     }
 
+    /// 받아쓰던 칸으로 보이는지 여부. 번호를 주지 않는 앱의 다른 칸은 안내 글로 가린다.
+    fn is_same_field(&self, env: &mut JNIEnv, editor: &JObject) -> JniResult<bool> {
+        let (site, ..) = read_site(env, editor)?;
+        Ok(self.site.stays(&site, true) && self.hint == read_hint(env, editor)?)
+    }
+
     /// 입력란을 떠나기 전에, 돌아와 이어 말할 때 넣을 마침표를 기억한다.
     fn leave(&mut self) {
         if let Some(mut typing) = self.typing.clone() {
@@ -2928,6 +2937,18 @@ extern "system" fn on_start_input(mut env: JNIEnv, service: JObject, editor: JOb
             close(&mut env, Closing::Now);
         }
     }
+    if peek(|keyboard| keyboard.busy && keyboard.turn.waits()) == Some(true) {
+        let mut stays = false;
+        with_keyboard(&mut env, |keyboard, env| {
+            // 글이 바뀔 때마다 입력란을 다시 여는 앱은 사용자가 키보드를 닫은 뒤에도 이것을 부른다.
+            let restless = keyboard.typing.as_ref().is_some_and(Typing::is_restless);
+            stays = !(restarting != 0 && restless) && keyboard.is_same_field(env, &editor)?;
+            Ok(())
+        });
+        if stays {
+            show_again();
+        }
+    }
     let arguments = [JValue::Object(&editor), JValue::Bool(restarting)];
     run_parent(&mut env, &service, "onStartInput", "(Landroid/view/inputmethod/EditorInfo;Z)V", &arguments);
 }
@@ -3067,6 +3088,8 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         let tells = keyboard.fixing.is_some() || keyboard.scene.is_notifying();
         let busy = keyboard.typing.is_some() || keyboard.asking.is_some() || tells;
         waits = turning && busy && keyboard.parting.is_none() && keyboard.turn.close(uptime());
+        let hears = matches!(keyboard.scene.face(), Face::Listening { .. } | Face::Transcribing);
+        keyboard.busy = waits && (hears || keyboard.asking.is_some());
         if waits && keyboard.end_fixing().is_some() {
             keyboard.dropped = true;
             controller().stop_typing();
@@ -3095,12 +3118,10 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         finished
     });
     if waits {
-        return post(HELD, |env| {
-            if peek(|keyboard| keyboard.turn.lapsed(uptime())) == Some(true) {
-                close(env, Closing::Now);
-            }
-            Ok(())
-        });
+        // 새 칸에 보인 뒤에 닫혔으면(`false`) 다시 나오지 않는다. 시스템이 그렇게 닫는 버전이 있는지는 기기에서 이 줄로 안다.
+        let before = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
+        info!("Verbatim", "keyboard: closed after a turn, {closing:?}, before the new field={before}");
+        return wait_for_turn();
     }
     if let Some(parting) = parting {
         post(parting.until().saturating_sub(uptime()), move |env| {
@@ -3114,6 +3135,50 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     }
     // 키보드의 화면이 없어도 듣고 있을 수 있다.
     controller().stop_typing();
+}
+
+/// 화면을 돌려 닫힌 입력란이 [`HELD`] 안에 다시 열리지 않으면 멈춘다.
+fn wait_for_turn() {
+    post(HELD, |env| {
+        if peek(|keyboard| keyboard.turn.lapsed(uptime())) == Some(true) {
+            close(env, Closing::Now);
+        }
+        Ok(())
+    });
+}
+
+/// 화면이 다시 만들어진 뒤 시스템이 키보드를 닫은 채로 두는 첫 버전. 그보다 낮은 버전에서 닫힌 것은 앱이 숨긴 것이므로 그대로 둔다.
+///
+/// 낮은 버전의 에뮬레이터에서 시험하려면 이 값을 낮추고, 다시 만들 때 키보드를 숨기는(`stateAlwaysHidden`) 앱에서 화면을 돌린다.
+const LEAVES_HIDDEN: i32 = 37;
+
+/// 받아쓰는 도중에 화면을 돌렸는데 시스템이 키보드를 닫은 채로 두면 다시 보여 달라고 한다. 보이면 `onStartInputView`에서 이어 간다.
+///
+/// 앱이 받아쓰던 칸을 열었을 때 부른다.
+fn show_again() {
+    /// 시스템이 스스로 보여 줄 때까지 기다리는 시간(ms).
+    const SOON: u64 = 100;
+    if peek(|keyboard| keyboard.busy && !keyboard.ours && keyboard.turn.misses_keyboard()) != Some(true) {
+        return;
+    }
+    post(SOON, |env| {
+        if env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()? < LEAVES_HIDDEN {
+            return Ok(());
+        }
+        with_keyboard(env, |keyboard, env| {
+            // 기다리는 사이에 시스템이 보여 주었거나, 이미 부탁했거나, 다른 칸이나 다른 앱으로 옮겨 갔을 수 있다.
+            let form = "()Landroid/view/inputmethod/EditorInfo;";
+            let editor = env.call_method(&keyboard.service, "getCurrentInputEditorInfo", form, &[])?.l()?;
+            if !keyboard.turn.misses_keyboard() || editor.is_null() || !keyboard.is_same_field(env, &editor)? {
+                return Ok(());
+            }
+            keyboard.turn.ask(uptime());
+            info!("Verbatim", "keyboard: asking to be shown after a turn");
+            call(env, &keyboard.service, "requestShowSelf", "(I)V", &[JValue::Int(0)])
+        });
+        wait_for_turn();
+        Ok(())
+    });
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onFinishInputView")]
