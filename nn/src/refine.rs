@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::{
     Result,
     decoder::Decoder,
-    generate::{Draft, Limits, Model, Pools, Repeats, Stop, generate},
+    generate::{Draft, Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     kernels::Pool,
     pace::{AHEAD, Cost, Paced},
@@ -92,7 +92,7 @@ impl Refiner {
         let mut draft = SourceDraft::new(&source, &self.marks);
         let mut draft = Paced::new(&mut draft, &mut self.cost, source.len());
         let start = [self.sections[2]];
-        let limits = Limits { tokens: limit, repeats: Repeats::Keep };
+        let limits = Limits { tokens: limit, stop_repeats: false };
         let out = generate(&mut self.decoder, &mut self.pools, &start, None, &mut draft, limits, aborted);
         Ok(Refined { text: self.tokenizer.decode(&out.tokens), stop: out.stop, tokens: out.tokens, passes: out.passes })
     }

@@ -15,7 +15,7 @@ use crate::{
     audio::{Mel, MelConfig},
     decoder::{Decoder, DecoderConfig, Names},
     draft::Previous,
-    generate::{Insert, Limits, Model, Pools, Repeats, Stop, generate},
+    generate::{Insert, Limits, Model, Pools, Stop, generate},
     gguf::Gguf,
     history::History,
     kernels::Pool,
@@ -277,7 +277,7 @@ impl Session {
         self.decoder.truncate(0);
         let mut draft = Previous::new(self.history.draft(0));
         let insert = Insert { at: before.len(), rows: &self.embedded };
-        let limits = Limits { tokens: prompt.len() + output, repeats: Repeats::Stop };
+        let limits = Limits { tokens: prompt.len() + output, stop_repeats: true };
         let aborted = || stop.load(Ordering::Relaxed);
         let generated =
             generate(&mut self.decoder, &mut self.pools, &prompt, Some(insert), &mut draft, limits, &aborted);

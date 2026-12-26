@@ -4,7 +4,7 @@
 //! 올 것 같은 토큰을 함께 넣고, decoder가 고른 토큰과 같은 데까지 한 번에 받아들인다. 다르면 거기서부터 decoder가 고른
 //! 토큰으로 이어 가므로 결과는 초안과 상관없이 하나씩 실행한 것과 같다.
 
-use crate::{kernels::Pool, prefix::Saved};
+use crate::{draft::Previous, kernels::Pool, prefix::Saved};
 
 /// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
 #[derive(Clone, Copy)]
@@ -135,18 +135,8 @@ pub struct Generated {
 pub struct Limits {
     /// 상태와 prompt와 글을 합한 토큰 수의 한도. 모델의 한도보다 크면 모델의 한도를 쓴다.
     pub tokens: usize,
-    pub repeats: Repeats,
-}
-
-/// 모델이 같은 말을 되풀이할 때 하는 일.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Repeats {
-    /// 되풀이도 글이다.
-    Keep,
-    /// 한도에 닿았을 때만 찾아, 되풀이가 시작된 곳에서 자른다. 정말 여러 번 말한 것은 한도에 닿지 않으므로 그대로 남는다.
-    CutAtLimit,
-    /// 쓰는 도중에 찾아 멈춘다.
-    Stop,
+    /// 같은 말을 되풀이하면 멈출지 여부.
+    pub stop_repeats: bool,
 }
 
 /// 점수에서 다음 토큰을 뽑는 함수.
@@ -221,7 +211,7 @@ pub fn generate_with(
             }
             out.tokens.push(next);
             (watch.heard)(next);
-            if limits.repeats == Repeats::Stop
+            if limits.stop_repeats
                 && let Some(block) = repeating_block(&out.tokens, &WHILE_WRITING)
             {
                 drop_repeats(&mut out.tokens, block);
@@ -229,18 +219,10 @@ pub fn generate_with(
                 return out;
             }
             if start + out.tokens.len() >= limit {
-                match limits.repeats {
-                    Repeats::Keep => {}
-                    Repeats::CutAtLimit => {
-                        if cut_repeats(&mut out.tokens) {
-                            out.stop = Stop::Repeated;
-                        }
-                    }
-                    Repeats::Stop => {
-                        if let Some(block) = repeating_block(&out.tokens, &AT_THE_LIMIT) {
-                            drop_repeats(&mut out.tokens, block);
-                        }
-                    }
+                if limits.stop_repeats
+                    && let Some(block) = repeating_block(&out.tokens, &AT_THE_LIMIT)
+                {
+                    drop_repeats(&mut out.tokens, block);
                 }
                 return out;
             }
@@ -258,7 +240,7 @@ pub fn generate_with(
 }
 
 /// 끝에서 같은 묶음이 이어질 때 되풀이로 보는 기준. 짧은 묶음은 강조나 노래일 수 있어서 더 여러 번 이어져야 한다.
-struct Rule {
+struct Repeats {
     longest: usize,
     copies: usize,
     /// 이만큼의 토큰에 걸쳐 이어져야 한다.
@@ -269,12 +251,12 @@ struct Rule {
 }
 
 /// 쓰는 도중에 멈추는 기준. 멈추면 뒤의 말을 잃으므로 엄하게 본다.
-const WHILE_WRITING: Rule = Rule { longest: 128, copies: 8, least: 64, enough: 192, fewest: 4 };
+const WHILE_WRITING: Repeats = Repeats { longest: 128, copies: 8, least: 64, enough: 192, fewest: 4 };
 /// 이미 한도에 닿아 멈춘 글에서 되풀이한 끝을 지우는 기준.
-const AT_THE_LIMIT: Rule = Rule { longest: 256, copies: 3, least: 32, enough: 768, fewest: 3 };
+const AT_THE_LIMIT: Repeats = Repeats { longest: 256, copies: 3, least: 32, enough: 768, fewest: 3 };
 
 /// 글의 끝에서 되풀이되는 묶음의 길이.
-fn repeating_block(tokens: &[u32], rule: &Rule) -> Option<usize> {
+fn repeating_block(tokens: &[u32], rule: &Repeats) -> Option<usize> {
     (1..=rule.longest).find(|&block| {
         let span = (rule.copies * block).max(rule.least).min(rule.enough);
         let span = block * span.div_ceil(block).max(rule.fewest);
@@ -292,15 +274,112 @@ fn drop_repeats(tokens: &mut Vec<u32>, block: usize) {
     }
 }
 
-/// 처음으로 되풀이한 곳에서 묶음을 하나만 남기고 그 뒤를 모두 버린다. 되풀이하다가 조금씩 달라지는 글은 끝만 보아서는 찾지 못한다. 되풀이가
-/// 없으면 false.
-fn cut_repeats(tokens: &mut Vec<u32>) -> bool {
-    let found = (AT_THE_LIMIT.least..=tokens.len())
-        .find_map(|end| repeating_block(&tokens[..end], &AT_THE_LIMIT).map(|block| (end, block)));
-    let Some((end, block)) = found else { return false };
-    tokens.truncate(end);
-    drop_repeats(tokens, block);
-    true
+/// 한도에 닿은 글에서 처음으로 되풀이한 곳. 되풀이하다가 조금씩 달라지는 글은 끝만 보아서는 찾지 못한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Loop {
+    /// 되풀이하는 묶음이 처음 나온 자리.
+    first: usize,
+    block: usize,
+    /// 똑같이 되풀이한 부분의 끝.
+    end: usize,
+}
+
+impl Loop {
+    fn find(tokens: &[u32]) -> Option<Self> {
+        let (found, block) = (AT_THE_LIMIT.least..=tokens.len())
+            .find_map(|end| repeating_block(&tokens[..end], &AT_THE_LIMIT).map(|block| (end, block)))?;
+        let same = |at: usize| tokens[at] == tokens[at - block];
+        let first = (block..found).rev().find(|&at| !same(at)).map_or(0, |at| at + 1 - block);
+        let end = (found..tokens.len()).find(|&at| !same(at)).unwrap_or(tokens.len());
+        Some(Self { first, block, end })
+    }
+
+    /// `at`에서 되풀이를 떠난 글에서 묶음을 하나만 남긴다.
+    fn leave(self, tokens: &[u32], at: usize) -> Vec<u32> {
+        let once = self.first + self.block;
+        let rest = (at - once) % self.block;
+        [&tokens[..once], &tokens[at - rest..at]].concat()
+    }
+}
+
+/// 되풀이를 떠나 다시 쓰는 횟수의 한도.
+const ESCAPES: usize = 2;
+
+/// 되풀이에 빠져 한도에 닿은 글을 고친다. `start`는 글을 쓰기 전에 모델의 상태에 있던 토큰의 수이고, 글을 쓴 뒤에 바로 부른다.
+///
+/// 되풀이하는 동안에도 모델은 음성을 따라가므로, 되풀이한 말이 끝난 곳에서는 뒤에 이어지는 말의 점수가 되풀이하는 말에 가까워진다. 가장 가까운
+/// 자리로 돌아가 그 말을 고르고 이어 쓴다. 되풀이한 묶음은 하나만 남긴다. 그래도 글을 끝내지 못하면 되풀이하기 전까지만 남긴다.
+///
+/// 되풀이한 횟수는 알 수 없어 이어진 숫자는 틀릴 수 있으므로, 끝까지 썼어도 [`Stop::Repeated`]로 끝난 글이다.
+pub fn leave_repeats(
+    model: &mut dyn Model,
+    pools: &mut Pools,
+    mut start: usize,
+    limits: Limits,
+    generated: &mut Generated,
+    aborted: &dyn Fn() -> bool,
+) {
+    let Some(mut found) = Loop::find(&generated.tokens).filter(|_| generated.stop == Stop::Limit) else { return };
+    let room = limits.tokens - start;
+    let mut tokens = std::mem::take(&mut generated.tokens);
+    generated.tokens = tokens[..found.first + found.block].to_vec();
+    generated.stop = Stop::Repeated;
+    let mut text = Vec::new();
+    for _ in 0..ESCAPES {
+        let (at, next) = way_out(model, pools, start, &tokens, found, &mut generated.passes);
+        if next == model.end() {
+            // 뒤에 한 말이 정말 없는지는 알 수 없다.
+            return;
+        }
+        text.extend(found.leave(&tokens, at));
+        start = model.truncate(start + at);
+        let limits = Limits { tokens: start + 1 + room, ..limits };
+        let more = generate(model, pools, &[next], None, &mut Previous::new(&[]), limits, aborted);
+        generated.passes += more.passes;
+        tokens = [&[next], &more.tokens[..]].concat();
+        match (more.stop, Loop::find(&tokens)) {
+            (Stop::End, None) => {
+                generated.tokens = [text, tokens].concat();
+                return;
+            }
+            (Stop::Limit, Some(again)) => found = again,
+            (Stop::Aborted, _) => {
+                generated.stop = Stop::Aborted;
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// 되풀이하는 말이 아닌 토큰의 점수가 가장 가까운 자리와 그 토큰.
+fn way_out(
+    model: &mut dyn Model,
+    pools: &mut Pools,
+    start: usize,
+    tokens: &[u32],
+    found: Loop,
+    passes: &mut usize,
+) -> (usize, u32) {
+    // 앞의 토큰까지 넣은 뒤에 다음 토큰의 점수가 나온다.
+    let mut at = found.first + found.block;
+    model.truncate(start + at - 1);
+    let mut best = (f32::INFINITY, at, tokens[at]);
+    for part in tokens[at - 1..found.end - 1].chunks(SCORED) {
+        model.advance(pools.of(part.len()), part, None, 0);
+        *passes += 1;
+        for index in 0..part.len() {
+            let (logits, said) = (model.logits(index), tokens[at]);
+            let others = (0..).zip(logits).filter(|(token, _)| *token != said);
+            let (other, score) = others.max_by(|a, b| a.1.total_cmp(b.1)).expect("the vocabulary has many tokens");
+            let gap = logits[said as usize] - score;
+            if gap < best.0 {
+                best = (gap, at, other);
+            }
+            at += 1;
+        }
+    }
+    (best.1, best.2)
 }
 
 #[cfg(test)]
@@ -324,17 +403,92 @@ mod tests {
     }
 
     #[test]
-    fn text_at_the_limit_is_cut_where_it_starts_to_repeat() {
-        let mut same = [&[1, 2, 3][..], &[7, 8].repeat(40)].concat();
-        assert!(cut_repeats(&mut same));
-        assert_eq!(same, [1, 2, 3, 7, 8]);
+    fn a_loop_is_found_where_it_starts_and_leaves_one_copy() {
+        let same = [&[1, 2, 3][..], &[7, 8].repeat(40)].concat();
+        assert_eq!(Loop::find(&same), Some(Loop { first: 3, block: 2, end: 83 }));
         // 되풀이가 도중에 달라져 끝에서는 보이지 않는 글.
-        let mut changed = [&[1, 2, 3][..], &[7, 8].repeat(20), &[9, 7, 8, 8, 9, 7]].concat();
+        let changed = [&[1, 2, 3][..], &[7, 8].repeat(20), &[9, 7, 8, 8, 9, 7]].concat();
         assert!(repeating_block(&changed, &AT_THE_LIMIT).is_none());
-        assert!(cut_repeats(&mut changed));
-        assert_eq!(changed, [1, 2, 3, 7, 8]);
-        let mut plain: Vec<u32> = (0..100).collect();
-        assert!(!cut_repeats(&mut plain));
-        assert_eq!(plain.len(), 100);
+        let found = Loop::find(&changed).unwrap();
+        assert_eq!(found, Loop { first: 3, block: 2, end: 43 });
+        assert_eq!(found.leave(&changed, 5), [1, 2, 3, 7, 8]);
+        assert_eq!(found.leave(&changed, 21), [1, 2, 3, 7, 8]);
+        // 묶음의 가운데에서 떠나면 말하던 데까지 남긴다.
+        assert_eq!(found.leave(&changed, 22), [1, 2, 3, 7, 8, 7]);
+        assert_eq!(Loop::find(&[5].repeat(40)), Some(Loop { first: 0, block: 1, end: 40 }));
+        assert_eq!(Loop::find(&(0..100).collect::<Vec<_>>()), None);
+    }
+
+    /// "1 2"를 쓰고 9를 `said`번 말한 뒤 "3 4"를 말한 음성. 되풀이에 빠지면 9를 끝없이 쓴다.
+    struct Stuck {
+        said: usize,
+        fed: Vec<u32>,
+        logits: Vec<Vec<f32>>,
+        best: Vec<u32>,
+        /// 뒤에 말한 것이 있는지 여부.
+        more: bool,
+    }
+
+    impl Model for Stuck {
+        fn advance(&mut self, _: &mut Pool, tokens: &[u32], _: Option<Insert>, from: usize) -> &[u32] {
+            self.logits.clear();
+            for &token in tokens {
+                self.fed.push(token);
+                let nines = self.fed.iter().filter(|&&token| token == 9).count();
+                let after = if self.more { 3 } else { 0 };
+                let mut logits = vec![0.0; 10];
+                match token {
+                    7 => logits[1] = 5.0,
+                    1 => logits[2] = 5.0,
+                    3 => logits[4] = 5.0,
+                    4 => logits[0] = 5.0,
+                    _ => (logits[9], logits[after]) = (9.0, 8.0 - nines.abs_diff(self.said) as f32 / 100.0),
+                }
+                self.logits.push(logits);
+            }
+            self.logits.drain(..from);
+            let best = |logits: &Vec<f32>| (0..10).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap() as u32;
+            self.best = self.logits.iter().map(best).collect();
+            &self.best
+        }
+        fn truncate(&mut self, len: usize) -> usize {
+            self.fed.truncate(len);
+            self.fed.len()
+        }
+        fn rewind(&self) -> usize {
+            usize::MAX
+        }
+        fn len(&self) -> usize {
+            self.fed.len()
+        }
+        fn max_tokens(&self) -> usize {
+            500
+        }
+        fn end(&self) -> u32 {
+            0
+        }
+        fn logits(&self, index: usize) -> &[f32] {
+            &self.logits[index]
+        }
+        fn save_state(&self, _: &mut Vec<u8>) {}
+        fn load_state(&mut self, _: usize, _: &mut Saved) -> Option<()> {
+            None
+        }
+        fn trim(&mut self) {}
+        fn memory(&self) -> Vec<(&'static str, usize)> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn words_after_a_loop_are_written() {
+        for (more, text) in [(true, &[1, 2, 9, 3, 4][..]), (false, &[1, 2, 9][..])] {
+            let mut model = Stuck { said: 21, fed: Vec::new(), logits: Vec::new(), best: Vec::new(), more };
+            let (mut pools, limits) = (Pools::new(1), Limits { tokens: 100, stop_repeats: false });
+            let mut out = generate(&mut model, &mut pools, &[7], None, &mut Previous::new(&[]), limits, &|| false);
+            assert_eq!((out.stop, out.tokens.len()), (Stop::Limit, 99));
+            leave_repeats(&mut model, &mut pools, 1, limits, &mut out, &|| false);
+            assert_eq!((&out.tokens[..], out.stop), (text, Stop::Repeated));
+        }
     }
 }
