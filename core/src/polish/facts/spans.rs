@@ -1523,18 +1523,20 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
-/// 낱말이 같은 말의 앞에서 한 글자로 잘렸으면 그 낱말. "널어 둔 깨"를 "널 둔 깨"로 적으면 말이 되지 않는다.
+/// 같은 말의 앞에서 활용이 줄기만 남기고 잘렸으면 그 낱말. "널어 둔 깨"를 "널 둔 깨"로 적으면 말이 되지 않는다.
 ///
 /// "갈아 놔라"를 "갈아 놔"로, "두 장이고"를 "두 장"으로 맺은 것은 말이 된다.
 pub fn cuts_word(said: &str, answer: &str) -> Option<String> {
     let spelled = |text: &str| -> Vec<String> { text.split_whitespace().map(letters).collect() };
     let (old, new) = (spelled(said), spelled(answer));
     let hangul = |word: &str| word.chars().all(|c| ('가'..='힣').contains(&c));
-    let short = |word: &String| word.chars().count() == 1 && hangul(word) && !old.contains(word);
+    // "떼어"와 "개어"는 "떼"와 "개"로 줄여 적는다.
+    let shortens = |stem: &str| stem.chars().last().is_some_and(|c| matches!((c as u32 - 0xac00) % 588, 28 | 140));
+    let short = |word: &String| !word.is_empty() && hangul(word) && !old.contains(word);
     new.windows(2).filter(|two| short(&two[0]) && !two[1].is_empty()).find_map(|two| {
         let whole = old.windows(2).find(|next| {
             let rest = next[0].strip_prefix(two[0].as_str()).unwrap_or_default();
-            next[1] == two[1] && ["어", "아", "여"].contains(&rest)
+            next[1] == two[1] && ["어", "아", "여"].contains(&rest) && !(rest == "어" && shortens(&two[0]))
         })?;
         Some(whole[0].clone())
     })
