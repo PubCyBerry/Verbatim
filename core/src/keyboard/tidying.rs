@@ -1925,8 +1925,12 @@ mod tests {
         let done = |field: Field, before: &str, after: &str, tidies: bool| {
             let around = super::super::Around::new(before.to_owned(), after.to_owned());
             let mut typing = Typing::new(around, field, 0).tidy(tidies);
+            let opens = typing.can_tidy();
             typing.update(&Segment { id: 0, state: Done, text: FIRST.to_owned(), ..Segment::default() });
-            typing.bundle().is_none() && !typing.speaks()
+            let done = typing.bundle().is_none() && !typing.speaks();
+            // 다듬지 않을 글을 말하는 동안에는 언어 모델을 열지 않는다.
+            assert_eq!(opens, !done);
+            done
         };
         assert!(!done(prose(), "", "", true) && !done(prose(), "네. ", "\n다음 줄", true));
         assert!(done(prose(), "", "", false));
