@@ -7,7 +7,7 @@ use verbatim_core::{
     rewrite::{Ask, Message, Role},
     writer::{Done, Failure, Step},
 };
-pub use verbatim_nn::{Large, Origin, Unfit, chat::Keep, check_large, clean_prefixes, origin, unfinished};
+pub use verbatim_nn::{Large, Origin, Unfit, chat::Keep, check_large, clean_prefixes, evict, origin, unfinished};
 use verbatim_nn::{
     Unsaved,
     chat::{Answer, Chat, Listener, Piece, Question, Sampling, TooLong, Turn},

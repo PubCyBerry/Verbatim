@@ -27,7 +27,7 @@ use verbatim_core::{
 use verbatim_engine::{
     asr::Unsaved,
     error, info,
-    writer::{Keep, Large, OpenError, Unfit, Writer, check_large},
+    writer::{Keep, Large, OpenError, Unfit, Writer, check_large, evict},
 };
 
 use super::{Controller, session, spawn, transfers::FREE_SPACE_MARGIN};
@@ -492,7 +492,7 @@ impl Controller {
                     self.load_tidier(open, tongue);
                 }
             }
-            Err(e) => error!("Verbatim", "could not open the writer: {e:?}"),
+            Err(failure) => self.tell_unopened(&failure),
         }
         self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
     }
@@ -555,7 +555,7 @@ impl Controller {
             return;
         }
         self.show_writer(Status::Opening);
-        let prepared = self.open_writer(open).and_then(|open| {
+        let prepared = self.open_writer(open).inspect_err(|failure| self.tell_unopened(failure)).and_then(|open| {
             let started = Instant::now();
             let think = self.view.settings().thinks(open.model);
             let opening = open.model.writer.map(|writer| rewrite::opening(writer.kind, think)).unwrap_or_default();
@@ -596,7 +596,11 @@ impl Controller {
         let open = match self.open_writer(open) {
             Ok(open) => open,
             Err(failure) => {
-                error!("Verbatim", "could not open the writer: {failure:?}");
+                match query {
+                    // 저절로 다듬는 쪽은 까닭을 보여 주지 않는다.
+                    Query::Tidy { .. } => self.tell_unopened(&failure),
+                    _ => error!("Verbatim", "could not open the writer: {failure:?}"),
+                }
                 return Reply::Failed(failure);
             }
         };
@@ -638,6 +642,14 @@ impl Controller {
         }
     }
 
+    /// 답을 기다리는 곳이 없을 때 열지 못했다. 파일을 지웠으면 알리고, 아니면 로그에만 적는다.
+    fn tell_unopened(&self, failure: &Failure) {
+        error!("Verbatim", "could not open the writer: {failure:?}");
+        if *failure == Failure::Damaged {
+            self.view.notice(failure.text());
+        }
+    }
+
     /// 고른 언어 모델이 열려 있게 한다.
     fn open_writer<'a>(&'static self, open: &'a mut Option<Open>) -> Result<&'a mut Open, Failure> {
         let settings = self.view.settings();
@@ -659,16 +671,14 @@ impl Controller {
                 let now = self.files.path(model);
                 if now == path { Err(e) } else { self.open_file(model, &now, threads) }
             });
+            let opened = match opened {
+                Err(OpenError::Unfit(Unfit::Damaged)) => self.open_again(model, threads)?,
+                opened => opened,
+            };
             let writer = opened.map_err(|e| match e {
                 OpenError::Unfit(Unfit::Newer) => Failure::Newer,
                 OpenError::Unfit(Unfit::Outdated) => Failure::Outdated,
-                OpenError::Unfit(Unfit::Damaged) => {
-                    self.files.delete(model);
-                    self.prefs.forget_instruction();
-                    self.prefs.forget_writer_check(model);
-                    self.view.update(|s| self.refresh_models(s));
-                    Failure::Damaged
-                }
+                OpenError::Unfit(Unfit::Damaged) => Failure::Damaged,
                 OpenError::Other(e) => Failure::Broken(e),
             })?;
             info!(
@@ -681,6 +691,42 @@ impl Controller {
             *open = Some(Open { model, writer, used: Instant::now() });
         }
         Ok(open.as_mut().expect("the model was just opened"))
+    }
+
+    /// 깨진 것으로 읽힌 파일을 저장 장치에서 다시 읽어 연다. 메모리에 있던 사본만 상했을 수 있기 때문이다. 또 깨진 것으로 읽히면 지운다.
+    ///
+    /// 메모리에서 비우지 못했으면 같은 사본을 다시 읽은 것일 수 있으므로 지우지 않고, 상했을 수 있다고 한 번 알린다.
+    fn open_again(&'static self, model: Model, threads: usize) -> Result<Result<Writer, OpenError>, Failure> {
+        let path = self.files.bundle(model);
+        let evicted = evict(&path).unwrap_or_else(|e| {
+            error!("Verbatim", "could not evict the file of {}: {e}", model.id);
+            false
+        });
+        let opened = self.open_file(model, &path, threads);
+        let damaged = matches!(opened, Err(OpenError::Unfit(Unfit::Damaged)));
+        error!("Verbatim", "the file of {} was read as damaged: evicted={evicted} again={damaged}", model.id);
+        if damaged && !evicted {
+            // 다음에 열리면 답한 뒤에 바로 확인해서 알린 것을 지운다.
+            self.suspect(model, 0);
+            return Err(Failure::Broken("the file was read as damaged, but maybe not from the storage".to_owned()));
+        }
+        if damaged {
+            self.files.delete(model);
+            self.prefs.forget_instruction();
+            self.prefs.forget_writer_check(model);
+            self.view.update(|s| self.refresh_models(s));
+        }
+        Ok(opened)
+    }
+
+    /// 파일이 상한 것으로 보인다고 `at`에 적고, 전에 알리지 않았으면 알린다.
+    fn suspect(&self, model: Model, at: u64) {
+        let told = self.prefs.writer_check(model).is_some_and(|check| check.suspect);
+        self.prefs.note_writer_check(model, WriterCheck { at, suspect: true });
+        self.view.update(|s| self.refresh_models(s));
+        if !told {
+            self.view.notice(SUSPECT);
+        }
     }
 
     /// `path`의 파일로 연다. 받은 파일이면 열면서 작은 파일로 바꾸기 시작한다. 공간이 모자라면 이번에는 바꾸지 않는다.
@@ -796,12 +842,7 @@ impl Controller {
         if damaged != Some(true) || !self.files.bundled(model) {
             return Ok(false);
         }
-        let told = self.prefs.writer_check(model).is_some_and(|check| check.suspect);
-        self.prefs.note_writer_check(model, WriterCheck { at: session::now(), suspect: true });
-        self.view.update(|s| self.refresh_models(s));
-        if !told {
-            self.view.notice(SUSPECT);
-        }
+        self.suspect(model, session::now());
         Ok(true)
     }
 
@@ -992,6 +1033,77 @@ mod tests {
         assert_eq!(desk.next_unread(), Some(Unread { tongue: Tongue::Korean, now: false }));
         desk.forget_unread(Tongue::Korean);
         assert_eq!(desk.next_unread(), None);
+    }
+
+    /// 크기와 머리만 맞고 봉인이 틀린 파일을 언어 모델의 자리에 둔 제어부와, 화면이 받는 알림.
+    fn start_damaged() -> (&'static Controller, TempDir, Arc<Mutex<Vec<String>>>) {
+        let model = Model::tidier();
+        let (controller, temp) = start(&[]);
+        let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &model.origin()].concat();
+        fs::write(controller.files.bundle(model), start).unwrap();
+        controller.view.update(|s| controller.refresh_models(s));
+        controller.change([Change::Writer(model)]);
+        assert!(controller.can_tidy());
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
+                sink.lock().unwrap().push(text);
+            }
+        }));
+        controller.set_visible(true);
+        (controller, temp, notices)
+    }
+
+    /// 앞에서 맡긴 일이 끝날 때까지 기다린다.
+    fn finish_jobs(controller: &Controller) {
+        let (done, finished) = mpsc::channel();
+        controller.writer.send(Job::Barrier(done));
+        finished.recv().unwrap();
+    }
+
+    #[test]
+    fn a_damaged_model_is_deleted_and_told_once() {
+        let ways: [fn(&'static Controller); 3] = [
+            |controller| controller.prepare_tidier(),
+            |controller| controller.prepare_writer(),
+            |controller| assert_eq!(tidy(controller, "음 네 시에 봐요.").1.iter().collect::<Vec<_>>(), [None]),
+        ];
+        for open in ways {
+            let (controller, _temp, notices) = start_damaged();
+            open(controller);
+            controller.prepare_writer();
+            finish_jobs(controller);
+            assert_eq!(*notices.lock().unwrap(), [Failure::Damaged.text()]);
+            assert!(!controller.files.bundle(Model::tidier()).exists() && !controller.can_tidy());
+            assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
+        }
+        // 연필로 물었으면 답으로 알리므로 따로 알리지 않는다.
+        let (controller, _temp, notices) = start_damaged();
+        let (_, replies) = ask(controller, &order(false));
+        assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::Damaged)));
+        assert!(notices.lock().unwrap().is_empty() && !controller.files.installed(Model::tidier()));
+    }
+
+    /// 파일이 메모리에 남아 있으면 저장 장치에서 다시 읽은 것이 아니다.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_model_that_may_be_damaged_only_in_memory_is_kept() {
+        let model = Model::tidier();
+        let (controller, _temp, notices) = start_damaged();
+        let bundle = controller.files.bundle(model);
+        // 메모리에만 있는 파일이라 비워지지 않는다.
+        let memory = tempfile::tempdir_in("/dev/shm").unwrap();
+        let kept = memory.path().join("model.bundle");
+        fs::copy(&bundle, &kept).unwrap();
+        fs::remove_file(&bundle).unwrap();
+        std::os::unix::fs::symlink(&kept, &bundle).unwrap();
+        for _ in 0..2 {
+            controller.prepare_tidier();
+            finish_jobs(controller);
+            assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
+            assert!(bundle.exists() && controller.view.read(|s| s.model(model).file.suspect));
+        }
     }
 
     #[test]
