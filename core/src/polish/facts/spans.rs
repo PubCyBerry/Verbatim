@@ -1542,6 +1542,15 @@ pub fn cuts_word(said: &str, answer: &str) -> Option<String> {
     })
 }
 
+/// "두유도", "관리실에도"처럼 하나를 더하는 "도"가 붙은 말인지 여부.
+///
+/// "물이라도"는 덜 좋은 것을 고른 말이고, "늦더라도"와 "오는데도"는 동사다. "문자라도"와 "바빠도"는 "카메라도", "오빠도"와 모양이 같아 가리지 않는다.
+fn adds_one(tok: &Tok) -> bool {
+    let even = tok.ends_in(&["이라도", "에라도", "더라도", "는데도"]);
+    let acts = tok.is_verb() || tok.is_surely_verb() || tok.supposes();
+    tok.josa().ends_with('도') && !even && !acts && !super::unsure::is_named_do(tok)
+}
+
 /// 앞에서 말한 것을 "말고", "외에", "빼고"로 다시 부른 글에서 앞의 것이 답에서 빠졌으면, 뺀 말과 하나를 더한다는 표시가 있는지 여부.
 ///
 /// "우유 말고 두유 사 와"는 우유를 물리는 말로도 우유에 더하는 말로도 쓰인다. "아니 우유 말고"처럼 거두는 말이 따로 있으면 물린 것이다.
@@ -1571,10 +1580,13 @@ pub fn recalls(said: &str, answer: &str) -> Option<(String, bool)> {
             (0..at - 1).rev().find(|&i| same(&old[i], name) && gone(&old[i]))?
         };
         let withdrawn = old[first..at].iter().any(|tok| tok.is(&["아니", "아니다", "아니야", "아냐", "취소", "정정"]));
-        let more = (at..super::align::sentence(&old, at).end).any(|i| {
+        // "가위 말고 칼 가져와 그리고 테이프도"처럼 받아쓴 글에 부호가 없으면, 모델이 문장을 나눈 곳까지 본다.
+        let end = super::align::sentence(&old, at).end;
+        let parted = |tok: &Tok| new.iter().any(|new| new.stops() && new.core == tok.core);
+        let end = (at + 1..end).find(|&i| parted(&old[i])).map_or(end, |i| i + 1);
+        let more = (at..end).any(|i| {
             let tok = &old[i];
-            let too =
-                tok.josa().ends_with('도') && !super::unsure::is_named_do(tok) && !tok.is_verb() || tok.is(&["말고도"]);
+            let too = adds_one(tok) || tok.is(&["말고도"]);
             if withdrawn {
                 return too && i <= at + 3;
             }
