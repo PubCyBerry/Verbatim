@@ -25,9 +25,9 @@ enum Act {
 const ACTS: [Act; 8] = [Act::Say, Act::Answer, Act::Type, Act::Send, Act::Finish, Act::Close, Act::Turn, Act::Wait];
 
 /// 거둔 곳과 새로 정한 곳. 둘째 말에는 거둔 것이 없다.
-const PLACES: [Option<(&str, &str)>; 3] = [Some(("은행", "우체국")), None, Some(("서점", "약국"))];
+pub(super) const PLACES: [Option<(&str, &str)>; 3] = [Some(("은행", "우체국")), None, Some(("서점", "약국"))];
 
-fn spoken(at: usize) -> String {
+pub(super) fn spoken(at: usize) -> String {
     match PLACES[at % PLACES.len()] {
         Some((old, new)) => format!("음 {old}에 가 줘. {old}은 닫았겠다. {new}에 가 줘."),
         None => "음 내일은 집에 있을 거야.".to_owned(),
@@ -35,7 +35,7 @@ fn spoken(at: usize) -> String {
 }
 
 /// 거둔 말을 뺀 답.
-fn reply(asked: &str) -> Answer {
+pub(super) fn reply(asked: &str) -> Answer {
     let (mut text, mut dropped) = (asked.replace("음 내일은", "내일은"), Vec::new());
     for (old, new) in PLACES.into_iter().flatten() {
         let gone = format!("{old}에 가 줘. {old}은 닫았겠다");

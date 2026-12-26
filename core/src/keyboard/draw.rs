@@ -111,7 +111,7 @@ impl Scene {
         self.draw_touch(canvas, self.app(), Target::App, now);
         canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
         self.draw_emojis_button(canvas, room, now);
-        if let Some((text, _)) = &self.notice {
+        if let Some(text) = self.notice_shown() {
             let left = self.lead() + self.dp(4.0);
             // 마이크 버튼에는 여백이 이미 있다.
             let side = if self.mic_above() { 0.0 } else { self.dp(8.0) };

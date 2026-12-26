@@ -1961,7 +1961,7 @@ impl Keyboard {
         let Some((dropped, undo)) = told else { return Ok(()) };
         let card = Card::dropped(&undo.to, &undo.from, &dropped);
         let note = card.note.clone().unwrap_or_default();
-        self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)));
+        self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)), uptime());
         self.told = Some(dropped);
         if voice == Some(true) {
             self.scene.show_card(Some(card), uptime());
@@ -2000,12 +2000,12 @@ impl Keyboard {
         self.scene.set_tidied(undoes, uptime());
         // 넣고 확인하지 못한 글은 되돌릴 수 없다.
         let landing = matches!(self.told_about(), Some(Cow::Owned(typing)) if typing.untidy().is_some());
-        self.scene.set_landing(landing && !self.stale && !self.ours);
+        self.scene.set_landing(landing && !self.stale && !self.ours, uptime());
         // 되돌렸거나 손을 댔거나 고치기 버튼으로 고쳤으면, 뺐다고 알린 카드를 치운다.
         let dropped = self.told_about().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(&typing));
         if self.told.is_some() && (self.told != dropped || !self.fixed.is_empty()) {
             self.told = None;
-            self.scene.set_tidied_note(None);
+            self.scene.set_tidied_note(None, uptime());
             self.scene.drop_card(uptime());
         }
     }
