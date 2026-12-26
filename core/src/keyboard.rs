@@ -381,6 +381,21 @@ pub struct Typing {
     opened: Option<(i32, String)>,
     /// 먼저 보여 준 `typed`와 `composed`. 새것부터 [`EARLIER`]개까지 있다.
     earlier: VecDeque<(String, String)>,
+    /// 화면을 돌리기 직전의 입력란.
+    turned: Option<Turned>,
+    /// [`Self::strange`]. 칸이 한 번 열릴 때까지만 기억한다.
+    strange: bool,
+}
+
+/// 화면을 돌리기 직전의 입력란. 돌린 뒤에 열린 칸의 글이 이와 같으면 받아쓰던 칸이고, 그 뒤에 넣은 글은 옛 입력란으로 가서 없어진 것이다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Turned {
+    /// 커서 앞의 글.
+    before: String,
+    /// 그때의 [`Typing::composed`].
+    composed: String,
+    /// 그 뒤에 확정한 글.
+    put: String,
 }
 
 /// 화면을 돌리는 동안 앱이 옛 화면에 있던 글을 새 화면으로 옮긴다. 그 뒤에 옛 화면에 넣은 결과의 수보다 넉넉해야 한다.
@@ -637,7 +652,7 @@ impl Typing {
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-        (self.style, self.drops_stop) = (field.style, field.drops_stop);
+        (self.style, self.drops_stop, self.strange) = (field.style, field.drops_stop, false);
         let composed = self.composed.clone();
         let (typed, origin) = (self.typed.to_string(), self.origin);
         let shown = format!("{typed}{composed}");
@@ -710,11 +725,12 @@ impl Typing {
             && field.waits()
             && !self.restless
             && !self.is_untouched(before)
-            && self.is_partly_there(before)
+            && (self.is_partly_there(before) || self.is_as_turned(before, after))
             && let Some(edits) = self.rejoin(field, reading, after, next)
         {
             return edits;
         }
+        (self.turned, self.strange) = (None, false);
         self.reopen(field, reading, next)
     }
 
@@ -728,6 +744,18 @@ impl Typing {
     /// `after`는 커서 뒤의 글이고 [`BEFORE`]까지 읽는다. 읽지 못했으면 `None`이다. 말해서 넣은 글이 거기에 있으면 글이 없어진 것이 아니라
     /// 사용자가 커서를 그 앞으로 옮긴 것이다. 다시 넣으면 같은 글이 두 번 적힌다.
     pub fn rejoin(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
+        if std::mem::take(&mut self.strange)
+            && !matches!(reading, Reading::Text(before) | Reading::Told(before) if self.is_partly_there(before))
+        {
+            return None;
+        }
+        let edits = self.find(field, reading, after, next);
+        // 새 칸이 열렸으므로 돌리기 직전과는 한 번만 견준다.
+        self.turned = None;
+        edits
+    }
+
+    fn find(&mut self, field: Field, reading: Reading, after: Option<&str>, next: i32) -> Option<Vec<Edit>> {
         let (Reading::Text(before) | Reading::Told(before)) = reading else { return None };
         if std::mem::take(&mut self.parted) && !self.is_untouched(before) {
             return None;
@@ -737,7 +765,10 @@ impl Typing {
         let there =
             after.is_some_and(|after| !after.is_empty() && (after.starts_with(line) || line.starts_with(after)));
         let gap = ending(before, above).filter(|gap| !there && !gap.is_empty());
-        let Some(gap) = gap.map(str::to_owned) else { return self.join(field, reading, after, next) };
+        let Some(gap) = gap.map(str::to_owned) else {
+            let edits = self.join(field, reading, after, next);
+            return edits.or_else(|| self.put_again(field, before, after));
+        };
         let whole = before.encode_utf16().count() < BEFORE;
         let left = &before[..before.len() - gap.len()];
         // 남은 줄을 빼면 짧아져 글 전체를 읽은 것으로 보인다. 아는 글의 끝부분이면 아는 글로 이어 간다.
@@ -745,6 +776,78 @@ impl Typing {
         let known = Some(&self.around.before).filter(is_end).cloned();
         let edits = self.join(field, Reading::Text(known.as_deref().unwrap_or(left)), after, next)?;
         Some([Edit::Remove(gap)].into_iter().chain(edits).collect())
+    }
+
+    /// 화면을 돌린 직후, 앱이 화면을 다시 만들기 전에 읽은 커서 앞의 글이 `before`다. 새로 만든 칸이 이 칸인지 [`Self::rejoin`]에서 견준다.
+    ///
+    /// `named`는 칸에 번호와 안내 글이 있는지 여부다. 빈 칸은 글로 가릴 수 없으므로 하나라도 없으면 견주지 않는다. 웹의 칸은 옮겨 간 다른
+    /// 칸도 같은 칸으로 알리므로 견주지 않는다.
+    ///
+    /// 앱이 화면을 바로 닫아 읽지 못했으면 `before`는 `None`이다. 그때까지 알던 글로 대신한다. 커서를 옮기거나 글을 고쳤는데 아직 읽지
+    /// 못했으면 부르지 않는다.
+    pub fn turn(&mut self, field: Field, before: Option<&str>, named: bool) {
+        let known = || (!self.around.unread).then(|| format!("{}{}", self.around.before, self.composed));
+        let before = before.map(str::to_owned).or_else(known);
+        // 커서가 말한 글의 뒤에 있지 않으면 새 칸의 어디에 이어 넣을지 알 수 없다.
+        let shown = format!("{}{}", &*self.typed, self.composed);
+        self.turned = before
+            .filter(|before| field.waits() && (named || !before.is_empty()) && ending(before, &shown).is_some())
+            .map(|before| Turned { before: one_break(&before), composed: self.composed.clone(), put: String::new() });
+    }
+
+    /// 화면을 돌린 뒤 열린 칸이 받아쓰던 칸이 아니다. 안내 글이 다르면 번호와 글이 같아도 다른 칸이다.
+    ///
+    /// 말한 글이 새 칸에 있으면 그 글로 가리지만, 없으면 [`Self::rejoin`]이 이어 가지 않는다.
+    pub fn strange(&mut self) {
+        (self.turned, self.strange) = (None, true);
+    }
+
+    /// 입력란이 커서를 알려 왔다. 화면을 돌린 뒤에 넣은 글이 있으면 옛 입력란이 그대로 있고 글도 거기에 들어간 것이므로, 다시 넣을 것이 없다.
+    pub fn stand(&mut self) {
+        let went_on = |turned: &Turned| !turned.put.is_empty() || turned.composed != self.composed;
+        if self.turned.as_ref().is_some_and(went_on) {
+            self.turned = None;
+        }
+    }
+
+    /// 커서 앞뒤의 글이 화면을 돌리기 직전과 같은지 여부. 커서 앞이 비었으면 뒤도 비어 있어야 한다.
+    fn is_as_turned(&self, before: &str, after: Option<&str>) -> bool {
+        self.turned.as_ref().is_some_and(|turned| {
+            // 아는 글이 읽는 길이보다 길 수 있다.
+            let whole = before.encode_utf16().count() < BEFORE;
+            let before = one_break(before);
+            let same = turned.before == before || !whole && turned.before.ends_with(&before);
+            same && (!before.is_empty() || after == Some(""))
+        })
+    }
+
+    /// 화면을 돌린 뒤에 넣은 글이 옛 입력란으로 가서 모두 없어졌으면 새 칸에 다시 넣는다. 돌리기 직전과 글이 다르면 `None`이다.
+    fn put_again(&mut self, field: Field, before: &str, after: Option<&str>) -> Option<Vec<Edit>> {
+        self.is_as_turned(before, after).then_some(())?;
+        self.adapt(field);
+        let Turned { composed, put, .. } = self.turned.take()?;
+        let left = &before[..before.len() - ending(before, &composed)?.len()];
+        let whole = format!("{left}{put}");
+        if let Some(typed) = ending(&whole, &self.typed) {
+            // 옛 입력란이 답하지 않아 앞의 글을 짐작했거나, 글을 보낸 것을 모르고 넣었을 수 있다. 그대로 두면 다음에 돌릴 때 다른 칸으로 본다.
+            self.origin = Origin::of(&whole[..whole.len() - typed.len()].into());
+            self.around.learn(whole.clone());
+        }
+        Some(self.retake(composed, put))
+    }
+
+    /// 새로 만든 칸에 맞춘다. 손으로 조합하던 글도 확정한다. 그 글은 [`Self::retake`]에서 함께 넣는다.
+    fn adapt(&mut self, field: Field) {
+        (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
+        (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
+        self.finish_hand();
+    }
+
+    /// 새 칸에 확정하지 않은 `composed`까지만 있다. 그 자리에 그 뒤로 확정한 글 `put`과 지금 보일 글을 넣는다.
+    fn retake(&self, composed: String, put: String) -> Vec<Edit> {
+        let edits = [Edit::Retake(composed), Edit::Commit(put), Edit::Compose(self.composed.clone())];
+        let empty = |edit: &Edit| matches!(edit, Edit::Retake(text) | Edit::Commit(text) | Edit::Compose(text) if text.is_empty());
+        edits.into_iter().filter(|edit| !empty(edit)).collect()
     }
 
     /// [`Self::rejoin`]에서 확정하지 않은 채 남은 줄을 뺀 글로 이어 간다.
@@ -781,17 +884,8 @@ impl Typing {
                 return Some(Vec::new());
             }
             let (known, composed) = (typed.len(), composed.clone());
-            (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-            (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
-            // 손으로 조합하던 글도 확정한다. 그 글은 아래에서 함께 넣는다.
-            self.finish_hand();
-            let edits = [
-                Edit::Retake(composed),
-                Edit::Commit(self.typed[known..].to_owned()),
-                Edit::Compose(self.composed.clone()),
-            ];
-            let empty = |edit: &Edit| matches!(edit, Edit::Retake(text) | Edit::Commit(text) | Edit::Compose(text) if text.is_empty());
-            return Some(edits.into_iter().filter(|edit| !empty(edit)).collect());
+            self.adapt(field);
+            return Some(self.retake(composed, self.typed[known..].to_owned()));
         }
         if is_past(&self.typed) {
             self.leave(before);
@@ -1663,6 +1757,7 @@ impl Typing {
                     self.sealed = None;
                     self.origin = Origin::After(last);
                 }
+                self.turned.iter_mut().for_each(|turned| turned.put.push_str(&text));
                 edits.push(Edit::Commit(text));
             }
         }
