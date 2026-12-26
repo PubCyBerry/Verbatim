@@ -46,7 +46,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위. 앱과 음성 키보드가 모두 보이지 않으면 네 단위(128 ms)를 한 번에 읽음 |
 | VAD | Silero VAD v6.2 (APK 내장, 1.0 MB) | 음성 확률 0.4 이상에서 음성 시작, 0.25 미만이면 침묵 |
 | 구간 분할 | `core/src/vad.rs` | 침묵 600 ms에서 닫음, 앞 250 ms와 뒤 200 ms 덧붙임, 250 ms 미만 발화는 버림 |
-| 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 29초에는 150 ms. 29초가 되면 3초 전부터 1초 전까지 가운데 음성 확률이 가장 낮은 자리에서 강제 분할 |
+| 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 29초에는 150 ms. 그런 쉼 바로 뒤에 한 250 ms 미만 발화는 버리지 않고 같은 구간에 넣음. 29초가 되면 3초 전부터 1초 전까지 가운데 음성 확률이 가장 낮은 자리에서 강제 분할 |
 | 전사 | `nn/` | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
 | 글 다듬기 | `core/src/refine/`. clean 모드가 있는 모델은 전사할 때 함께 사용 | 켜짐 |
 | 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |

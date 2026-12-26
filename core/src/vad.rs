@@ -26,7 +26,8 @@ pub struct VadConfig {
     pub post_roll_ms: u32,
     /// 구간이 이 길이를 넘으면 구간을 닫는 데 필요한 침묵 길이를 줄이기 시작한다.
     /// [`max_speech_ms`](Self::max_speech_ms)에 가까워질수록 짧은 쉼에서도 닫히고,
-    /// [`max_speech_ms`](Self::max_speech_ms)에서는 [`soft_max_silence_ms`](Self::soft_max_silence_ms)만 있으면 닫힌다.
+    /// [`max_speech_ms`](Self::max_speech_ms)에서는 [`soft_max_silence_ms`](Self::soft_max_silence_ms)만 있으면 닫힌다. 그렇게 닫을
+    /// 쉼의 뒤에 이어진 말이 [`min_speech_ms`](Self::min_speech_ms)보다 짧으면 버리지 않고 앞의 구간에 넣는다.
     pub soft_max_speech_ms: u32,
     pub soft_max_silence_ms: u32,
     /// 쉼이 없어도 이 길이에서 구간을 강제로 나눈다. 나누는 자리는 그 앞의 조용한 곳이다.
@@ -80,6 +81,8 @@ struct Open {
     /// 첫 발화 프레임의 위치.
     onset: u64,
     silence_start: Option<u64>,
+    /// 여기서 나눠도 되는 쉼이 시작된 위치와, 그 뒤에 말이 이어진 위치.
+    pause: Option<(u64, u64)>,
 }
 
 /// 프레임별 음성 확률을 받아 발화 구간을 만든다. Silero의 `get_speech_timestamps`와 같은
@@ -162,6 +165,7 @@ impl VadSegmenter {
             self.recent.pop_front();
         }
 
+        let required = self.open.map_or(0, |open| self.required_silence(frame_start - open.start));
         let Some(open) = &mut self.open else {
             if prob < self.threshold {
                 return Vec::new();
@@ -171,21 +175,31 @@ impl VadSegmenter {
         };
 
         if prob >= self.threshold {
-            open.silence_start = None;
+            if let Some(silence) = open.silence_start.take() {
+                let length = frame_start - open.start;
+                if frame_start - silence >= required || length >= self.hard_max {
+                    open.pause = Some((silence, frame_start));
+                }
+            }
         } else if prob < self.neg_threshold && open.silence_start.is_none() {
             open.silence_start = Some(frame_start);
         }
 
         let open = *open;
         let length = frame_end - open.start;
-        match open.silence_start {
-            Some(silence) if frame_end - silence >= self.required_silence(length) => {
-                vec![self.close(open, silence, frame_end, false)]
+        // 쉼이나 짧은 말이 끝나기를 기다릴 수 있는 길이.
+        let full = length >= self.hard_max + self.min_speech;
+        match (open.silence_start, open.pause) {
+            (Some(silence), _) if full || frame_end - silence >= self.min_silence => {
+                vec![self.close(open, silence, frame_end, full)]
             }
-            // 짧은 쉼 한가운데라면 그 쉼에서 닫는다.
-            Some(silence) if length >= self.hard_max => vec![self.close(open, silence, frame_end, true)],
+            // 앞의 쉼에서 닫는다. 이어진 말이 짧게 끝날 수 있는 동안에는 기다린다.
+            (None, Some((silence, onset))) if full || frame_end - onset >= self.min_speech => {
+                let end = self.close(open, silence, onset, length >= self.hard_max);
+                vec![end, self.open(onset, onset.saturating_sub(self.pre_roll).max(self.last_end))]
+            }
             // 쉼 없이 말이 이어지는 경우: 조금 전의 조용한 곳에서 자르고 거기서 다음 구간을 연다.
-            None if length >= self.hard_max => {
+            (None, None) if length >= self.hard_max => {
                 let at = self.quietest();
                 self.last_end = at;
                 self.last_speech_end = Some(at);
@@ -203,7 +217,7 @@ impl VadSegmenter {
         Some(self.close(open, end, total_samples.max(end), false))
     }
 
-    /// 길이가 `length`인 구간을 닫는 데 필요한 침묵 길이. 긴 구간일수록 짧아진다.
+    /// 길이가 `length`인 구간을 나누는 데 필요한 침묵 길이. 긴 구간일수록 짧아진다.
     fn required_silence(&self, length: u64) -> u64 {
         let range = self.hard_max - self.soft_max;
         let over = length.saturating_sub(self.soft_max).min(range);
@@ -222,7 +236,7 @@ impl VadSegmenter {
     fn open(&mut self, onset: u64, start: u64) -> VadEvent {
         let id = self.next_id;
         self.next_id += 1;
-        self.open = Some(Open { id, start, onset, silence_start: None });
+        self.open = Some(Open { id, start, onset, silence_start: None, pause: None });
         let follows = self.last_speech_end.is_some_and(|end| onset - end < self.min_silence);
         VadEvent::Start { id, start, follows }
     }
@@ -468,13 +482,44 @@ mod tests {
     fn long_segment_closes_on_a_short_pause_near_max_length() {
         let mut run = Run::new();
         run.feed(0.9, frames(run.config.max_speech_ms) - frames(1_000));
-        // 최대 길이 1초 전에는 평소의 절반보다 짧은 침묵으로도 닫힌다.
+        // 최대 길이 1초 전에는 평소의 절반보다 짧은 침묵에서도 나뉜다. 이어진 말이 버릴 만큼 짧지 않은 것을 보고 닫는다.
         run.feed(0.0, frames(run.config.min_silence_ms) / 2);
+        run.feed(0.9, frames(run.config.min_speech_ms));
+        assert!(run.ends().is_empty());
+        run.feed(0.9, 1);
 
-        assert!(!run.segmenter.in_speech());
+        assert_eq!(run.segmenter.current().map(|(id, _)| id), Some(1));
         let (start, end, forced) = run.ends()[0];
         assert!(!forced);
         assert!(end - start < ms_to_samples(run.config.max_speech_ms));
+    }
+
+    #[test]
+    fn a_short_word_after_a_short_pause_stays_in_the_long_segment() {
+        let config = VadConfig::default();
+        // 말의 길이, 쉼, 짧은 말. 마지막 둘은 최대 길이에 닿을 때 쉬고 있거나 짧은 말을 하고 있다.
+        for (speech, pause, word) in
+            [(22_000, 384, 224), (28_000, 200, 100), (28_800, 224, 64), (28_600, 300, 224), (28_900, 160, 96)]
+        {
+            for stopped in [false, true] {
+                let mut run = Run::new();
+                let (speech, pause, word) = (frames(speech), frames(pause), frames(word));
+                run.feed(0.9, speech);
+                run.feed(0.0, pause);
+                run.feed(0.9, word);
+                let said = (speech + pause + word) * FRAME;
+                if stopped {
+                    run.flush(said);
+                } else {
+                    run.feed(0.0, 40);
+                }
+                let ends = run.ends();
+                assert_eq!(ends.len(), 1, "{speech} {pause} {word}");
+                assert!(ends[0].1 >= said, "{speech} {pause} {word}");
+                assert!(!run.events.iter().any(|event| matches!(event, VadEvent::Discard { .. })));
+                assert!(ends[0].1 <= ms_to_samples(config.max_speech_ms + config.min_speech_ms) + FRAME);
+            }
+        }
     }
 
     #[test]
