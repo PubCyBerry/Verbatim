@@ -1,0 +1,183 @@
+//! 뺀 말을 알리는지 본다. 할 일이 빠진 글이 입력란에 있거나 나갔는데 한 번도 알리지 않은 순서가 없어야 한다.
+
+use super::*;
+use crate::polish::Unsure;
+
+/// 하는 일. 처음에는 늘 말한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Say,
+    Answer,
+    /// 글자를 하나 친다.
+    Type,
+    /// 앱의 보내기를 눌러 칸이 빈다.
+    Send,
+    /// "완료"를 누른다.
+    Finish,
+    /// 키보드를 닫는다.
+    Close,
+    /// 화면을 돌린다.
+    Turn,
+    /// 말없이 1.5초가 지난다.
+    Wait,
+}
+
+const ACTS: [Act; 8] = [Act::Say, Act::Answer, Act::Type, Act::Send, Act::Finish, Act::Close, Act::Turn, Act::Wait];
+
+/// 거둔 곳과 새로 정한 곳. 둘째 말에는 거둔 것이 없다.
+const PLACES: [Option<(&str, &str)>; 3] = [Some(("은행", "우체국")), None, Some(("서점", "약국"))];
+
+fn spoken(at: usize) -> String {
+    match PLACES[at % PLACES.len()] {
+        Some((old, new)) => format!("음 {old}에 가 줘. {old}은 닫았겠다. {new}에 가 줘."),
+        None => "음 내일은 집에 있을 거야.".to_owned(),
+    }
+}
+
+/// 거둔 말을 뺀 답.
+fn reply(asked: &str) -> Answer {
+    let (mut text, mut dropped) = (asked.replace("음 내일은", "내일은"), Vec::new());
+    for (old, new) in PLACES.into_iter().flatten() {
+        let gone = format!("{old}에 가 줘. {old}은 닫았겠다");
+        if text.contains(&format!("{gone}. {new}")) {
+            text = text.replace(&format!("음 {gone}. "), "").replace(&format!("{gone}. "), "");
+            dropped.push(gone);
+        }
+    }
+    match dropped.is_empty() {
+        true if text == asked => Answer::Same,
+        true => Answer::Tidied(text),
+        false => Answer::Unsure(Unsure { text, dropped: dropped.join(" ") }),
+    }
+}
+
+struct Watch {
+    keyboard: Keyboard,
+    said: usize,
+    /// 지금까지 알린 말.
+    told: String,
+}
+
+impl Watch {
+    /// 앱의 `tell_dropped`와 같다. 듣거나 전사하는 동안과, 손을 댄 뒤에는 알리지 않는다.
+    fn tell(&mut self) {
+        let keyboard = &self.keyboard;
+        if !keyboard.listening && keyboard.pending.is_empty() && !keyboard.stale && !keyboard.closed {
+            self.told += &keyboard.tidying.dropped(&keyboard.typing).unwrap_or_default();
+        }
+    }
+
+    /// `text`에서 빠졌는데 알리지 않은 말이 있는지 여부.
+    fn hides(&self, text: &str) -> bool {
+        let places = PLACES.into_iter().take(self.said).flatten();
+        places.into_iter().any(|(old, new)| text.contains(new) && !text.contains(old) && !self.told.contains(old))
+    }
+
+    fn act(&mut self, act: Act) -> Result<(), &'static str> {
+        let keyboard = &mut self.keyboard;
+        match act {
+            Act::Say if keyboard.listening && self.said < PLACES.len() => {
+                let id = keyboard.next;
+                keyboard.next += 1;
+                for state in [SegmentState::Listening, SegmentState::Queued, SegmentState::Done] {
+                    let text = spoken(self.said);
+                    keyboard.hear(&Segment { id, state, text, language: Some("ko".to_owned()), ..Segment::default() });
+                    keyboard.tidy();
+                    keyboard.wait(100);
+                }
+                self.said += 1;
+            }
+            Act::Answer => {
+                let Some((number, asked)) = keyboard.question.clone() else { return Err("nothing is asked") };
+                keyboard.answer(number, reply(&asked));
+            }
+            Act::Type => {
+                keyboard.tidying.forget();
+                keyboard.voice = false;
+                keyboard.hand("퓁", Hand::Commit);
+                keyboard.tidy();
+            }
+            Act::Send if !keyboard.input.text.is_empty() => {
+                let sent = keyboard.input.clear();
+                keyboard.wait(100);
+                if self.hides(&sent) {
+                    return Err("it is sent");
+                }
+            }
+            Act::Finish if keyboard.listening => {
+                keyboard.listening = false;
+                keyboard.tidy();
+            }
+            Act::Turn => {
+                keyboard.close(false);
+                keyboard.wait(100);
+                if !keyboard.turn() {
+                    let text = keyboard.input.text();
+                    return Err(if self.hides(&text) { "it stays" } else { "it stops" });
+                }
+                keyboard.tidy();
+            }
+            Act::Wait => keyboard.wait(1500),
+            Act::Close => {
+                let text = keyboard.input.text();
+                return Err(if self.hides(&text) { "it is closed" } else { "the end" });
+            }
+            _ => return Err("nothing to do"),
+        }
+        self.tell();
+        Ok(())
+    }
+}
+
+/// 할 일이 빠진 것을 알리지 않은 순서와, 뺀 말을 알린 순서의 수.
+fn watch(app: App, length: usize) -> (Vec<String>, usize) {
+    let (mut hidden, mut told) = (Vec::new(), 0);
+    let mut order = vec![0; length];
+    loop {
+        let mut watch = Watch { keyboard: Keyboard::new(app, FIELD, true, ("", "")), said: 0, told: String::new() };
+        watch.act(Act::Say).expect("it listens");
+        let mut done = vec![Act::Say];
+        let mut end = None;
+        for at in &order {
+            done.push(ACTS[*at]);
+            if let Err(why) = watch.act(ACTS[*at]) {
+                end = Some(why);
+                break;
+            }
+        }
+        if end.is_none() {
+            // 말을 마치고 답을 모두 받는다.
+            for act in [Act::Finish, Act::Answer, Act::Answer, Act::Wait] {
+                let _ = watch.act(act);
+            }
+            end = watch.hides(&watch.keyboard.input.text()).then_some("it stays");
+        }
+        told += usize::from(!watch.told.is_empty());
+        if let Some(why @ ("it is sent" | "it is closed" | "it stays")) = end {
+            hidden.push(format!("{why}: {done:?} {:?}", watch.keyboard.input.text()));
+        }
+        // 일찍 끝난 순서의 뒤는 달라도 같은 순서다.
+        let last = done.len() - 2;
+        order[last + 1..].fill(0);
+        let Some(at) = (0..=last).rev().find(|at| order[*at] + 1 < ACTS.len()) else { return (hidden, told) };
+        order[at] += 1;
+        order[at + 1..].fill(0);
+    }
+}
+
+#[test]
+fn nothing_is_left_out_without_telling_in_any_order() {
+    let length = std::env::var("LENGTH").ok().and_then(|text| text.parse().ok()).unwrap_or(4);
+    let mut report = String::new();
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        let (hidden, told) = watch(app, length);
+        assert!(told > 0, "{app:?}");
+        if !hidden.is_empty() {
+            let kinds = ["it is sent", "it is closed", "it stays"]
+                .map(|kind| hidden.iter().filter(|one| one.starts_with(kind)).count());
+            report +=
+                &format!("{app:?}: {kinds:?} of {} told\n  {}\n", told, hidden[..hidden.len().min(6)].join("\n  "));
+        }
+    }
+    assert!(report.is_empty(), "sent, closed, stays\n{report}");
+}
