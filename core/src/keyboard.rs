@@ -717,7 +717,8 @@ impl Typing {
                 self.last = self.last.max(Some(next - 1));
                 let before = if let Reading::Text(before) | Reading::Told(before) = reading { before } else { "" };
                 self.moved(before);
-                Vec::new()
+                // 다시 열리는 순간에 넣은 글이 옛 연결로 가서 없어졌으면, 그 전의 글이 밑줄 친 채 남아 있다. 두면 다음에 넣는 글이 덮는다.
+                vec![Edit::Settle]
             }
         }
     }
@@ -2451,7 +2452,8 @@ mod tests {
                 let mut typing = Typing::new("", SENTENCE, 0);
                 typing.update(&segment(0, state, "하나."));
                 typing.update(&segment(1, Listening, ""));
-                assert_eq!(typing.reopen(SENTENCE, reading, 2), [], "{reading:?}");
+                // 글을 넣지 않고 밑줄만 푼다.
+                assert_eq!(typing.reopen(SENTENCE, reading, 2), [Edit::Settle], "{reading:?}");
                 assert_eq!(typing.composed(), "");
                 assert_eq!(typing.update(&segment(0, Done, "하나.")), []);
                 assert_eq!(typing.update(&segment(1, Done, "둘.")), []);

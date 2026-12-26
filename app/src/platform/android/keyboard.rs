@@ -2417,7 +2417,14 @@ impl Keyboard {
             // 키보드의 화면만 새로 만들었으면 `info`에 있는 것은 입력란을 처음 열 때의 커서다.
             self.selected = length(cursor);
         }
-        self.composing.clear();
+        let composes = !std::mem::take(&mut self.composing).is_empty();
+        if again && composes && typing.as_ref().is_none_or(|typing| typing.composed().is_empty()) {
+            // 칸을 다시 열면서 밑줄을 풀지 않는 앱이 있다. 자판은 처음부터 다시 조합하므로, 두면 다음에 친 글자가 그 글자를 덮는다. 말한 글과
+            // 한 밑줄이면 받아쓰던 글이 맡는다.
+            if let Some(connection) = self.connection(env)? {
+                call(env, &connection, "finishComposingText", "()Z", &[])?;
+            }
+        }
         // 입력란이 그대로이거나, 글이 바뀔 때마다 입력란을 다시 여는 앱이면 이어 간다. 다른 칸이면 지시를 버린다.
         let goes_on = (again || untouched) && stays;
         let dropped = fixing.is_some() && !goes_on || waited;
