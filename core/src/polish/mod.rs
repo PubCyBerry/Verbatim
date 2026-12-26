@@ -28,8 +28,10 @@ use crate::{
     refine::{Rules, refine},
     rewrite::check::{distance, jamo},
 };
-pub use facts::{Unsure, accept, unsure};
-pub(crate) use facts::{brings_back, later, paused, relink, same_letters};
+pub(crate) use facts::relink;
+#[cfg(test)]
+pub(crate) use facts::same_letters;
+pub use facts::{Kept, Unsure, accept, weigh};
 pub use mend::mend;
 pub use notation::{keep_open, keep_short, respell};
 use parts::{Atom, Part, parts};

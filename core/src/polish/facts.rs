@@ -10,9 +10,8 @@
 
 use std::collections::HashSet;
 
-use crate::rewrite::facts::Value;
-
 mod align;
+mod last;
 mod later;
 mod mirror;
 mod reason;
@@ -35,28 +34,64 @@ use reason::restated;
 use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
-pub use later::later;
-pub use spans::{brings_back, relink, trim};
+pub use spans::{relink, trim};
 pub(super) use tok::item;
-pub use unsure::{Unsure, same_letters, unsure};
+use unsure::unsure;
+pub use unsure::{Unsure, same_letters};
 
-/// 입력란에 넣을 글. 말한 사실이 답과 다르면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
+/// 입력란에 넣기로 한 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// 조용히 넣을 글.
+    Sure(String),
+    /// 넣고 뺀 말을 알릴 글.
+    Told(Unsure),
+}
+
+/// 모델의 답 `answer`를 보고 `said` 대신 넣을 글을 정한다. `lines`는 줄을 나눌 수 있는 칸인지, `doubtful`은 확신할 수 없는 글도 넣고 알릴지 여부다.
+///
+/// 어느 길로 정한 글이든 [`last::check`]를 지나야 넣는다.
+pub fn weigh(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+    let first = first(said, answer, lines);
+    if !doubtful {
+        return first.and_then(|kept| if matches!(kept, Kept::Sure(_)) { Ok(kept) } else { Err(Fault::Mind) });
+    }
+    // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
+    let sure = if let Ok(Kept::Sure(text)) = &first { Some(text.as_str()) } else { None };
+    let as_answered = sure.is_some_and(|text| same_letters(text, answer));
+    if !as_answered
+        && !sure.is_some_and(|text| spans::brings_back(text, answer))
+        && let Some(told) = unsure(said, answer, lines)
+    {
+        return Ok(Kept::Told(told));
+    }
+    // 모델의 답과 다른 글을 넣으려 하면, 두 번 말한 것 가운데 뒤의 것을 남긴 답인지 본다.
+    if !as_answered
+        && !matches!(first, Ok(Kept::Told(_)))
+        && let Some(told) = later::later(said, answer, lines)
+    {
+        return Ok(Kept::Told(told));
+    }
+    first
+}
+
+/// 조용히 넣을 글. 말한 사실이 답과 다르거나 뺀 말을 알려야 하면 그 까닭이다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
 ///
 /// 걸린 줄이나 문장은 말한 글로 되돌리고, 맺지 않은 항목처럼 작은 것은 고쳐서 돌려준다.
 pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
-    let text = settle(said, answer, lines)?;
-    if spans::pauses(said, &text).or_else(|| spans::recalls(said, &text)).is_some() {
-        Err(Fault::Mind)
-    } else {
-        Ok(text)
+    match first(said, answer, lines)? {
+        Kept::Sure(text) => Ok(text),
+        Kept::Told(_) => Err(Fault::Mind),
     }
 }
 
-/// "잠깐" 앞에서 맺은 말이나 "말고"로 다시 부른 말이 빠진 것 말고는 조용히 넣어도 되는 답이면, 넣을 글과 뺀 말.
-pub fn paused(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
-    let text = settle(said, answer, lines).ok()?;
-    let (dropped, both) = spans::pauses(said, &text).or_else(|| spans::recalls(said, &text))?;
-    (!both).then_some(Unsure { text, dropped })
+/// 말한 사실이 그대로인 답. 맺은 말이 빠졌으면 알릴 글이다.
+fn first(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
+    let text = settle(said, answer, lines)?;
+    Ok(match last::check(said, &read(said), &text, None)? {
+        Some(dropped) => Kept::Told(Unsure { text, dropped }),
+        None => Kept::Sure(text),
+    })
 }
 
 /// 말한 사실이 그대로인 답. "잠깐" 앞의 맺은 말이나 "말고"로 다시 부른 말은 빠졌을 수 있다.
@@ -73,26 +108,8 @@ fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         Ok(text) => text,
         Err(fault) => unasked(said, answer, lines).ok_or(fault)?,
     };
-    if let Some(order) = drops_order(&read(said), &read(&text)) {
-        return Err(Fault::Removed(order));
-    }
-    if let Some(word) = spans::cuts_word(said, &text) {
-        return Err(Fault::Removed(word));
-    }
-    if spans::drops_other(said, &text) {
-        return Err(Fault::Removed("앞의 말".to_owned()));
-    }
-    if spans::splices(said, &text) {
-        return Err(Fault::Removed("두 문장".to_owned()));
-    }
-    if let Some(name) = joins_names(&read(said), &read(&text)) {
-        return Err(Fault::Added(name));
-    }
     if spans::drops_owner(said, &text) {
         return Err(Fault::Removed("앞의 말".to_owned()));
-    }
-    if spans::drops_doer(said, &text) {
-        return Err(Fault::Removed("제가".to_owned()));
     }
     // 차례를 센 말을 빼서 두 항목이 같아졌으면 그 말에 뜻이 있었던 것이다.
     let mut items = HashSet::new();
@@ -267,77 +284,6 @@ fn narrates(old: &[Tok]) -> bool {
     !ends.is_empty() && ends.iter().all(|tok| tok.past()) || ends.iter().filter(|tok| tok.ends_in(&["자"])).count() > 1
 }
 
-/// 말한 글에 없던 "랑"으로 이어 둘 다라는 말로 바꿨거나, 둘 다라는 말을 범위나 고르는 말로 바꿨으면 그 낱말.
-///
-/// "월세를 관리비를 안 냈어"는 고쳐 말한 것일 수 있는데 "월세랑 관리비를"은 둘 다라는 말이고, "3장에서 4장"은 서너 장인데 "3장과 4장"은 일곱 장이다.
-fn joins_names(old: &[Tok], new: &[Tok]) -> Option<String> {
-    let joins = |tok: &Tok| {
-        tok.ends_in(&["랑", "하고", "와", "과"]) && matches!(tok.josa(), "랑" | "이랑" | "하고" | "와" | "과")
-    };
-    let ranges = |tok: &Tok| matches!(tok.josa(), "에서" | "나" | "이나" | "부터");
-    let same = |a: &Tok, b: &Tok| match (&a.value, &b.value) {
-        (Some(a), Some(b)) => a == b,
-        (None, None) => a.stem() == b.stem(),
-        _ => false,
-    };
-    let changed = new.iter().enumerate().find(|(at, tok)| {
-        let twins: Vec<usize> = (0..old.len()).filter(|&i| same(&old[i], tok)).collect();
-        // "월요일 화요일에 쉬어"는 이틀을 말한 것이다.
-        let counts = |tok: &Tok| matches!(tok.value, Some(Value::Number { .. }));
-        let valued = |next: Option<&Tok>| next.is_some_and(counts);
-        // "커피 아니면 차", "세 장 네 장"
-        let chosen = |i: usize| {
-            let next = old.get(i + 1);
-            next.is_some_and(|next| next.is(&["아니면", "또는", "혹은", "내지", "or"])) || counts(tok) && valued(next)
-        };
-        // "하나"의 "나"는 조사가 아니다.
-        let marked = |tok: &Tok| !tok.josa().is_empty() && !tok.ends_in(&["하나"]);
-        let parted = |i: usize| !joins(&old[i]) && (marked(&old[i]) || chosen(i));
-        // "우유랑 빵"과 "우유나 빵"
-        let picks = ranges(tok) && (tok.josa() != "에서" || new.get(at + 1).is_some_and(|next| next.value.is_some()));
-        !twins.is_empty()
-            && (joins(tok) && twins.iter().all(|&i| parted(i)) || picks && twins.iter().all(|&i| joins(&old[i])))
-    })?;
-    Some(changed.1.raw.clone())
-}
-
-/// 맺은 말이 빠지고 그 동사가 조건에만 남았으면 빠진 말. "컴퓨터 꺼. 컴퓨터 끄면 자료 날아가?"
-fn drops_order(old: &[Tok], new: &[Tok]) -> Option<String> {
-    // "시간 돼? 시간 되시면 전화 주세요."는 묻다가 고쳐 말한 것이다.
-    // "일찍 가, 일찍 가야 자리 있어"
-    let orders = |tok: &Tok| tok.mark == Some(',') && (tok.requests() || spans::is_whole_verb(&tok.core));
-    let ends =
-        |tok: &Tok| (matches!(tok.mark, Some('.' | '!')) || orders(tok)) && !tok.supposes() && tok.value.is_none();
-    // "전화 줘. 전화 줘도 못 받을 수 있어."
-    let alike = |a: &Tok, b: &Tok| {
-        stem::kin(&a.core, &b.core) || (a.is_verb() || a.requests()) && a.core != b.core && b.core.starts_with(&a.core)
-    };
-    let supposed = |tok: &Tok, next: Option<&Tok>| {
-        tok.supposes()
-            || tok.ends_in(&["면", "줘도", "가도", "와도", "어도", "아도", "여도", "해도", "야"])
-            || next.is_some_and(|next| next.is(&["나면"]))
-    };
-    // "민수 와? 민수 와서 좀 도와 달라고 해."
-    let asked = (0..old.len().saturating_sub(1)).find(|&at| {
-        let leads = |tok: &Tok| alike(&old[at], tok) && tok.ends_in(&["서", "도", "야"]);
-        let left = || new.iter().filter(|tok| alike(&old[at], tok));
-        old[at].mark == Some('?')
-            && old[at + 1..old.len().min(at + 5)].iter().any(leads)
-            && left().count() > 0
-            && left().all(leads)
-    });
-    if let Some(at) = asked {
-        return Some(old[at].raw.clone());
-    }
-    let order = (0..old.len().saturating_sub(1)).find(|&at| {
-        let near = &old[at + 1..old.len().min(at + 5)];
-        let twin = near.iter().enumerate().any(|(i, tok)| alike(&old[at], tok) && supposed(tok, near.get(i + 1)));
-        let left = || new.iter().enumerate().filter(|(_, tok)| alike(&old[at], tok));
-        ends(&old[at]) && twin && left().count() > 0 && left().all(|(i, tok)| supposed(tok, new.get(i + 1)))
-    })?;
-    Some(old[order].raw.clone())
-}
-
 /// 못마땅해하며 말을 돌린 "에이"만 빼고 앞뒤를 모두 남겼는지 여부. "큰 거로 하나, 에이, 작은 거로 세 개 가져와."에서 "에이"가 빠지면 둘 다 가져오라는
 /// 말이 된다.
 fn sighs(old: &[Tok], new: &[Tok]) -> bool {
@@ -492,9 +438,8 @@ mod tests {
                 ("고침", Ok(text)) => rest.first() == Some(text),
                 ("받음", Ok(text)) => text == answer,
                 ("둠", Err(_)) => true,
-                ("알림", Err(_)) => unsure(said, answer, true)
-                    .or_else(|| paused(said, answer, true))
-                    .is_some_and(|told| told.text == *answer),
+                ("알림", Err(_)) => weigh(said, answer, true, true)
+                    .is_ok_and(|kept| matches!(kept, Kept::Told(told) if told.text == *answer)),
                 _ => false,
             };
             if !right {
