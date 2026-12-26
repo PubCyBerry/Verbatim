@@ -333,7 +333,11 @@ where
     let options = StoredValue::new(options);
     // 앱이 답하기 전에 고른 값에 바로 표시한다.
     let picked = RwSignal::new(chosen.get_untracked());
-    Effect::new(move || picked.set(chosen.get()));
+    Effect::new(move || {
+        // 고른 뒤 묻는 창에서 취소했으면 표시가 남아 있다.
+        open.track();
+        picked.set(chosen.get());
+    });
     view! {
         <Sheet open title>
             <div class="list" role="radiogroup" aria-label=title>

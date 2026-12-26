@@ -9,7 +9,7 @@ use verbatim_core::{
     ipc::{Command, Event, Level},
     keyboard::Setup,
     phrases::Phrase,
-    record::{Record, Source, Usage},
+    record::{Keep, Record, Source, Usage},
     refine,
     settings::Settings,
     speaker::{SpeakerTurn, Word},
@@ -86,7 +86,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 9] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 20] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 21] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -96,6 +96,7 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 20] {
         ("phrase", "자주 쓰는 글 고치기", Window::Phrase(Some("집 주소".to_owned()))),
         ("language", "언어", Window::Language),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
+        ("shorten", "지난 기록 지우기", Window::Shorten(Keep::Never)),
         ("hangul", "한글 자판", Window::Hangul),
         ("pace", "지우기 속도", Window::Pace),
         ("switch", "언어 변경 방법", Window::Switch),

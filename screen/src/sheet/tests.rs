@@ -4,7 +4,7 @@ use verbatim_core::{
     dictionary::Entry,
     ipc::{Command, Event},
     paint::{Colors, Letters},
-    record::{Keep, Record},
+    record::{Keep, Record, Summary},
     refine::{Edit, Kind},
     settings::{Change, Settings},
     speaker::Word,
@@ -13,6 +13,7 @@ use verbatim_core::{
 
 use super::*;
 use crate::{
+    Calendar,
     fake::{FakeCalendar, FakeStage},
     mark::Mark,
     screen::{Gesture, Placed, Screen, Shape, Touch, TouchKind},
@@ -147,6 +148,7 @@ fn windows() -> Vec<Window> {
         Window::Discard,
         Window::ClearRecords,
         Window::ForgetWords,
+        Window::Shorten(Keep::Day),
         Window::AllowImages,
         Window::DeleteModel(catalog::DEFAULT),
         Window::DeleteNpu(catalog::DEFAULT),
@@ -546,4 +548,39 @@ fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
     rig.settle();
     assert!(!rig.is_open());
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowImages)));
+}
+
+#[test]
+fn a_shorter_time_asks_before_it_deletes_records() {
+    let now = FakeCalendar.now();
+    let old = Summary { id: now - 3 * 86_400_000, preview: "사흘 전".to_owned(), ..Summary::default() };
+    let open = || {
+        let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
+        rig.screen.apply(Event::Records(vec![old.clone()]), rig.now);
+        rig.settle();
+        rig.screen.take_orders();
+        rig
+    };
+    // 지워지는 기록이 없으면 묻지 않는다.
+    let mut rig = open();
+    rig.tap(Keep::Week.label());
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Keep(Keep::Week)))));
+
+    let mut rig = open();
+    rig.tap(Keep::Day.label());
+    rig.settle();
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
+    assert_eq!(rig.screen.title(), "기록 1개를 지울까요?");
+    rig.tap("취소");
+    rig.settle();
+    assert!(rig.screen.take_orders().is_empty() && !rig.is_open());
+
+    let mut rig = open();
+    rig.tap(Keep::Never.label());
+    rig.settle();
+    rig.tap("지우기");
+    let change = Order::Ask(Command::Change(Change::Keep(Keep::Never)));
+    assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick), Order::Feel(Haptic::Discard), change]);
+    rig.settle();
+    assert!(!rig.is_open());
 }
