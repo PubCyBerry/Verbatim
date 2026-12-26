@@ -34,6 +34,11 @@ impl Seen {
         (end <= text.len()).then_some(Self { text, offset: offset?, selected: start..end })
     }
 
+    /// 알려 준 글.
+    pub fn text(&self) -> String {
+        String::from_utf16_lossy(&self.text)
+    }
+
     /// 선택한 범위의 끝. 선택하지 않았으면 커서의 자리다.
     pub fn cursor(&self) -> i32 {
         self.at(self.selected.end)

@@ -34,6 +34,7 @@ use verbatim_core::{
         arranging::Room,
         asking::{self, Asking, Model, Proposal},
         card::{Card, Told},
+        caret::{Caret, PLACING, Spot},
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
@@ -100,6 +101,12 @@ struct Keyboard {
     site: Site,
     /// 입력란의 안내 글과 이름. 번호가 같은 칸을 가린다.
     hint: String,
+    /// 웹의 칸에서, 말한 글이 아직 보이지 않을 때 받은 커서의 자리와 그때 칸에 있던 글.
+    spot: Option<Spot>,
+    /// 커서의 자리를 알려 달라고 했는지 여부.
+    placed: bool,
+    /// 다시 열린 웹의 칸이 받아쓰던 칸인지, 커서의 자리가 오기를 기다린다. 그동안 온 결과는 `missed`에 둔다.
+    placing: Option<Placing>,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
     action: Option<i32>,
     /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
@@ -512,6 +519,9 @@ impl Keyboard {
             field: Field::default(),
             site: Site::default(),
             hint: String::new(),
+            spot: None,
+            placed: false,
+            placing: None,
             action: None,
             ours: false,
             accepted: Vec::new(),
@@ -1031,6 +1041,71 @@ impl Keyboard {
             self.unheard.clear();
         }
         Ok(())
+    }
+
+    /// 웹의 칸에서 말한 글이 아직 보이지 않으면 커서의 자리를 알려 달라고 하고, 보이면 그만 받는다.
+    fn watch_caret(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        // 듣는 것도 기다리는 결과도 없으면 받지 않는다. 우리 앱의 칸은 키보드와 같은 스레드라, 물어보면 답을 기다리다 멈춘다.
+        let hears = matches!(self.scene.face(), Face::Listening { .. } | Face::Transcribing) || self.placing.is_some();
+        let unseen = self.typing.as_ref().is_some_and(Typing::is_unseen);
+        let wants = self.field.web && !self.ours && hears && unseen;
+        if wants == self.placed {
+            return Ok(());
+        }
+        // InputConnection.CURSOR_UPDATE_IMMEDIATE, CURSOR_UPDATE_MONITOR, CURSOR_UPDATE_FILTER_INSERTION_MARKER
+        const WATCH: i32 = 1 | 2 | 1 << 4;
+        let Some(connection) = self.connection(env)? else { return Ok(()) };
+        let flags = JValue::Int(if wants { WATCH } else { 0 });
+        // 받아 주지 않는 앱에서는 자리가 오지 않는다. 그러면 다시 열린 칸을 받아쓰던 칸으로 본다.
+        call(env, &connection, "requestCursorUpdates", "(I)Z", &[flags])?;
+        self.placed = wants;
+        if !wants {
+            self.spot = None;
+        }
+        Ok(())
+    }
+
+    /// 커서의 자리를 알려 왔다.
+    fn see_caret(&mut self, env: &mut JNIEnv, caret: Caret) -> JniResult<()> {
+        let known = self.spot.as_mut().map(|spot| spot.caret = caret).is_some();
+        if !known {
+            let text = self.whole_text(env)?.unwrap_or_default();
+            self.spot = Some(Spot { caret, text });
+        }
+        let Some(placing) = self.placing.take() else { return Ok(()) };
+        // 읽다가 오류가 나도 붙들어 둔 결과를 잃지 않게 한다.
+        let same = placing.was.is_same(caret, || self.whole_text(env)).unwrap_or_else(|e| {
+            error!("Verbatim", "keyboard: {}", describe(env, e));
+            true
+        });
+        self.settle_place(env, &placing, same)
+    }
+
+    /// 커서의 자리를 더 기다리지 않고 받아쓰던 칸으로 본다.
+    fn end_placing(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        match self.placing.take() {
+            Some(placing) => self.settle_place(env, &placing, true),
+            None => Ok(()),
+        }
+    }
+
+    /// 칸에 있는 글 전체. 읽을 수 없으면 `None`이다.
+    fn whole_text(&self, env: &mut JNIEnv) -> JniResult<Option<String>> {
+        let Some(connection) = self.connection(env)? else { return Ok(None) };
+        Ok(read_whole(env, &connection)?.map(|seen| seen.text()))
+    }
+
+    /// 다시 열린 칸이 받아쓰던 칸인지 정해졌다. 기다리는 동안 온 결과를 처리한다.
+    fn settle_place(&mut self, env: &mut JNIEnv, placing: &Placing, same: bool) -> JniResult<()> {
+        if !same && let Some(typing) = &mut self.typing {
+            typing.abandon(placing.next);
+            // 버린 구간의 결과는 처리하지 않으므로, 두면 듣기가 끝날 때까지 말하는 중으로 본다.
+            self.unheard.retain(|id| *id >= placing.next);
+        }
+        for event in std::mem::take(&mut self.missed) {
+            self.on_event(env, event)?;
+        }
+        self.follow(env)
     }
 
     /// 받아썼거나, 고쳤거나, 고른 글이 있는지 여부. 고른 글은 버튼을 누를 때 읽는다.
@@ -2050,6 +2125,7 @@ impl Keyboard {
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
+        (self.spot, self.placing) = (None, None);
         (self.calling, self.called) = (None, None);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
@@ -2098,7 +2174,9 @@ impl Keyboard {
     fn on_event(&mut self, env: &mut JNIEnv, event: Event) -> JniResult<()> {
         let now = uptime();
         match event {
-            Event::Segment(_) | Event::Dropped(_) if self.turn.waits() => self.missed.push(event),
+            Event::Segment(_) | Event::Dropped(_) if self.turn.waits() || self.placing.is_some() => {
+                self.missed.push(event)
+            }
             Event::State(state) => self.on_state(env, &state)?,
             Event::Segment(segment) => self.hear(env, &segment)?,
             Event::Dropped(id) => self.unhear(env, id)?,
@@ -2170,10 +2248,18 @@ impl Keyboard {
             revive::batch(true);
         }
         for order in orders {
+            // 마이크를 다시 누르면 붙들어 둔 결과를 넣을 곳이 없어진다. 그 전에 넣는다.
+            if !matches!(order, Order::Type(_) | Order::Tap(_) | Order::Feel(_)) {
+                self.end_placing(env)?;
+            }
             self.obey(env, order)?;
         }
         if batch.is_some() {
             revive::stumble("batch");
+        }
+        if typed > 0 {
+            // 글자를 치면 커서의 자리가 달라져 더 가릴 수 없다. 붙들어 둔 말을 먼저 넣으면 자판의 조합이 끝나 방금 친 글자가 없어진다.
+            self.end_placing(env)?;
         }
         if let Some(connection) = &batch {
             revive::batch(false);
@@ -2183,6 +2269,8 @@ impl Keyboard {
         if typed > 0 {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
             self.check_target(env)?;
+            // 친 글자만큼 커서가 옮겨 갔다. 앞의 자리와 견주면 같은 칸도 다른 칸으로 보인다.
+            (self.spot, self.placed) = (None, false);
         }
         // 고칠 글이 없으면 누를 때 알린다. 입력란에 따라 버튼이 있다가 없으면 까닭을 알 수 없다.
         self.scene.set_fixable(!self.field.password, self.selected.is_some());
@@ -2196,6 +2284,7 @@ impl Keyboard {
             self.view.changed(&self.scene);
         }
         revive::remember(self.scene.choice());
+        self.watch_caret(env)?;
         self.arm();
         Ok(())
     }
@@ -2289,6 +2378,9 @@ impl Keyboard {
         let ended = self.end_asking(env);
         let (fixing, fixed) = (self.end_fixing(), std::mem::take(&mut self.fixed));
         let missed = std::mem::take(&mut self.missed);
+        // 자리가 오기 전에 또 다시 열었으면 처음의 자리와 견준다.
+        let was = self.placing.take().map(|placing| placing.was).or(self.spot.take());
+        self.placed = false;
         let renewed = std::mem::take(&mut self.renewed);
         // 마지막 결과를 기다리는 사이에 다시 열었으면 화면을 돌린 것처럼, 글이 그대로 있는지 보고 이어 간다.
         let turned = self.turn.open(uptime());
@@ -2463,6 +2555,18 @@ impl Keyboard {
             self.miss(env, if turned || renewed { &Miss::Turned } else { &Miss::Moved })?;
         }
         self.check_target(env)?;
+        // 화면을 돌리면 같은 칸도 자리가 달라진다.
+        let unseen = self.field.web && !self.ours && self.typing.as_ref().is_some_and(Typing::is_unseen);
+        if let Some(was) = was.filter(|_| restless && !turned && unseen) {
+            let since = uptime();
+            self.placing = Some(Placing { was, next: controller().next_typed(), since });
+            Self::later(PLACING, move |keyboard, env| {
+                match keyboard.placing.take_if(|placing| placing.since == since) {
+                    Some(placing) => keyboard.settle_place(env, &placing, true),
+                    None => Ok(()),
+                }
+            });
+        }
         for event in missed {
             self.on_event(env, event)?;
         }
@@ -2862,6 +2966,29 @@ fn is_lost(env: &mut JNIEnv) -> bool {
     lost
 }
 
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateCursorAnchorInfo")]
+extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, info: JObject) {
+    with_keyboard(&mut env, |keyboard, env| match read_caret(env, &info)? {
+        Some(caret) if keyboard.placed => keyboard.see_caret(env, caret),
+        _ => Ok(()),
+    });
+}
+
+/// 화면에서 커서가 있는 자리.
+fn read_caret(env: &mut JNIEnv, info: &JObject) -> JniResult<Option<Caret>> {
+    let mut read = |name: &str| env.call_method(info, name, "()F", &[])?.f();
+    let x = read("getInsertionMarkerHorizontal")?;
+    let (top, bottom) = (read("getInsertionMarkerTop")?, read("getInsertionMarkerBottom")?);
+    let points = env.new_float_array(4)?;
+    env.set_float_array_region(&points, 0, &[x, top, x, bottom])?;
+    let matrix = env.call_method(info, "getMatrix", "()Landroid/graphics/Matrix;", &[])?.l()?;
+    call(env, &matrix, "mapPoints", "([F)V", &[JValue::Object(&points)])?;
+    let mut points_on_screen = [0.0; 4];
+    env.get_float_array_region(&points, 0, &mut points_on_screen)?;
+    let [x, top, _, bottom] = points_on_screen;
+    Ok(Caret::new(x, top, bottom))
+}
+
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateSelection")]
 extern "system" fn on_update_selection(
     mut env: JNIEnv,
@@ -2876,6 +3003,16 @@ extern "system" fn on_update_selection(
     let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
     run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
     with_keyboard(&mut env, |keyboard, env| keyboard.select(env, Cursor { start, end, composed: composed_end }));
+}
+
+/// 다시 열린 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
+#[derive(Debug)]
+struct Placing {
+    /// 다시 열리기 전의 칸.
+    was: Spot,
+    /// 다시 열릴 때, 다음에 열릴 구간의 번호.
+    next: i32,
+    since: u64,
 }
 
 /// 키보드가 닫히는 까닭.
@@ -2898,6 +3035,8 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         return;
     }
     let turning = closing != Closing::Now;
+    // 닫힌 뒤에는 커서의 자리가 오지 않으므로 더 기다리지 않는다.
+    with_keyboard(env, |keyboard, env| keyboard.end_placing(env));
     let mut waits = false;
     with_keyboard(env, |keyboard, _| {
         // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.
