@@ -135,8 +135,18 @@ pub struct Generated {
 pub struct Limits {
     /// 상태와 prompt와 글을 합한 토큰 수의 한도. 모델의 한도보다 크면 모델의 한도를 쓴다.
     pub tokens: usize,
-    /// 같은 말을 되풀이하면 멈출지 여부.
-    pub stop_repeats: bool,
+    pub repeats: Repeats,
+}
+
+/// 모델이 같은 말을 되풀이할 때 하는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeats {
+    /// 되풀이도 글이다.
+    Keep,
+    /// 한도에 닿았을 때만 찾아, 되풀이가 시작된 곳에서 자른다. 정말 여러 번 말한 것은 한도에 닿지 않으므로 그대로 남는다.
+    CutAtLimit,
+    /// 쓰는 도중에 찾아 멈춘다.
+    Stop,
 }
 
 /// 점수에서 다음 토큰을 뽑는 함수.
@@ -211,7 +221,7 @@ pub fn generate_with(
             }
             out.tokens.push(next);
             (watch.heard)(next);
-            if limits.stop_repeats
+            if limits.repeats == Repeats::Stop
                 && let Some(block) = repeating_block(&out.tokens, &WHILE_WRITING)
             {
                 drop_repeats(&mut out.tokens, block);
@@ -219,10 +229,18 @@ pub fn generate_with(
                 return out;
             }
             if start + out.tokens.len() >= limit {
-                if limits.stop_repeats
-                    && let Some(block) = repeating_block(&out.tokens, &AT_THE_LIMIT)
-                {
-                    drop_repeats(&mut out.tokens, block);
+                match limits.repeats {
+                    Repeats::Keep => {}
+                    Repeats::CutAtLimit => {
+                        if cut_repeats(&mut out.tokens) {
+                            out.stop = Stop::Repeated;
+                        }
+                    }
+                    Repeats::Stop => {
+                        if let Some(block) = repeating_block(&out.tokens, &AT_THE_LIMIT) {
+                            drop_repeats(&mut out.tokens, block);
+                        }
+                    }
                 }
                 return out;
             }
@@ -240,7 +258,7 @@ pub fn generate_with(
 }
 
 /// 끝에서 같은 묶음이 이어질 때 되풀이로 보는 기준. 짧은 묶음은 강조나 노래일 수 있어서 더 여러 번 이어져야 한다.
-struct Repeats {
+struct Rule {
     longest: usize,
     copies: usize,
     /// 이만큼의 토큰에 걸쳐 이어져야 한다.
@@ -251,12 +269,12 @@ struct Repeats {
 }
 
 /// 쓰는 도중에 멈추는 기준. 멈추면 뒤의 말을 잃으므로 엄하게 본다.
-const WHILE_WRITING: Repeats = Repeats { longest: 128, copies: 8, least: 64, enough: 192, fewest: 4 };
+const WHILE_WRITING: Rule = Rule { longest: 128, copies: 8, least: 64, enough: 192, fewest: 4 };
 /// 이미 한도에 닿아 멈춘 글에서 되풀이한 끝을 지우는 기준.
-const AT_THE_LIMIT: Repeats = Repeats { longest: 256, copies: 3, least: 32, enough: 768, fewest: 3 };
+const AT_THE_LIMIT: Rule = Rule { longest: 256, copies: 3, least: 32, enough: 768, fewest: 3 };
 
 /// 글의 끝에서 되풀이되는 묶음의 길이.
-fn repeating_block(tokens: &[u32], rule: &Repeats) -> Option<usize> {
+fn repeating_block(tokens: &[u32], rule: &Rule) -> Option<usize> {
     (1..=rule.longest).find(|&block| {
         let span = (rule.copies * block).max(rule.least).min(rule.enough);
         let span = block * span.div_ceil(block).max(rule.fewest);
@@ -272,6 +290,17 @@ fn drop_repeats(tokens: &mut Vec<u32>, block: usize) {
     {
         tokens.truncate(start + block);
     }
+}
+
+/// 처음으로 되풀이한 곳에서 묶음을 하나만 남기고 그 뒤를 모두 버린다. 되풀이하다가 조금씩 달라지는 글은 끝만 보아서는 찾지 못한다. 되풀이가
+/// 없으면 false.
+fn cut_repeats(tokens: &mut Vec<u32>) -> bool {
+    let found = (AT_THE_LIMIT.least..=tokens.len())
+        .find_map(|end| repeating_block(&tokens[..end], &AT_THE_LIMIT).map(|block| (end, block)));
+    let Some((end, block)) = found else { return false };
+    tokens.truncate(end);
+    drop_repeats(tokens, block);
+    true
 }
 
 #[cfg(test)]
@@ -292,5 +321,20 @@ mod tests {
         assert_eq!(repeating_block(&text(&[7], 64), &WHILE_WRITING), Some(1));
         assert_eq!(repeating_block(&text(&phrase, 4), &AT_THE_LIMIT), Some(10));
         assert_eq!(repeating_block(&text(&phrase, 3), &AT_THE_LIMIT), None);
+    }
+
+    #[test]
+    fn text_at_the_limit_is_cut_where_it_starts_to_repeat() {
+        let mut same = [&[1, 2, 3][..], &[7, 8].repeat(40)].concat();
+        assert!(cut_repeats(&mut same));
+        assert_eq!(same, [1, 2, 3, 7, 8]);
+        // 되풀이가 도중에 달라져 끝에서는 보이지 않는 글.
+        let mut changed = [&[1, 2, 3][..], &[7, 8].repeat(20), &[9, 7, 8, 8, 9, 7]].concat();
+        assert!(repeating_block(&changed, &AT_THE_LIMIT).is_none());
+        assert!(cut_repeats(&mut changed));
+        assert_eq!(changed, [1, 2, 3, 7, 8]);
+        let mut plain: Vec<u32> = (0..100).collect();
+        assert!(!cut_repeats(&mut plain));
+        assert_eq!(plain.len(), 100);
     }
 }

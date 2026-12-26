@@ -21,7 +21,7 @@ use verbatim_nn::{
     cohere::{Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Scores, Session},
     decoder::Decoder,
     draft::Previous,
-    generate::{Limits, Model, Pools, Stop, generate},
+    generate::{Limits, Model, Pools, Repeats, Stop, generate},
     gguf::Gguf,
     is_saved,
     kernels::Pool,
@@ -30,7 +30,7 @@ use verbatim_nn::{
 };
 
 const THREADS: usize = 4;
-const LIMITS: Limits = Limits { tokens: usize::MAX, stop_repeats: false };
+const LIMITS: Limits = Limits { tokens: usize::MAX, repeats: Repeats::Keep };
 
 fn cohere_cases() -> Vec<Case> {
     Case::of("cohere")

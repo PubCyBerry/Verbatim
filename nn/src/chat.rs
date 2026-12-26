@@ -17,7 +17,7 @@ pub use sampler::Sampling;
 
 use crate::{
     Origin, Result, gemma4,
-    generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
+    generate::{Draft, Generated, Limits, Model, Pick, Pools, Repeats, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
     lfm3,
@@ -470,7 +470,7 @@ impl Chat {
         let greedy = sampler.is_greedy();
         let mut pick = |logits: &[f32]| sampler.pick(logits);
         let pick: Option<Pick> = if greedy { None } else { Some(&mut pick) };
-        let limits = Limits { tokens: prompt.len() + limit, stop_repeats: false };
+        let limits = Limits { tokens: prompt.len() + limit, repeats: Repeats::Keep };
         let watch = Watch { aborted, ends, pick, heard: &mut hear };
         let out = generate_with(&mut *self.model, &mut self.pools, last, None, draft, limits, watch);
         self.fed = [prompt, &out.tokens].concat();
