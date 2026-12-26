@@ -39,6 +39,8 @@ pub struct Store {
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
     pub found: RwSignal<Option<Vec<u64>>>,
     pub toast: RwSignal<Option<Toast>>,
+    /// 되돌린 글을 보여 주려고 받아쓰는 화면을 다시 연 횟수.
+    pub reopened: RwSignal<u32>,
     /// 화면 위에 열려 있는 창. 끝이 맨 위의 것이다.
     pub windows: RwSignal<Vec<RwSignal<bool>>>,
     pub look: RwSignal<Look>,
@@ -91,6 +93,7 @@ impl Store {
             record: RwSignal::default(),
             found: RwSignal::default(),
             toast: RwSignal::default(),
+            reopened: RwSignal::default(),
             windows: RwSignal::default(),
             look: RwSignal::default(),
             shown: StoredValue::default(),
@@ -132,6 +135,7 @@ impl Store {
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
             Event::Look(look) => self.look.set(look),
             Event::Back => bridge::press_back(),
+            Event::Reopen => self.reopened.update(|count| *count += 1),
         }
     }
 

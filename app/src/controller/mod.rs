@@ -213,6 +213,8 @@ impl Controller {
         self.follow_user();
         if visible {
             self.tidy_records();
+        } else {
+            self.drop_trashed();
         }
     }
 
@@ -374,11 +376,7 @@ impl Controller {
                 }
             }
             Command::DeleteRecord(id) => self.delete_record(id),
-            Command::RestoreRecord => {
-                let restored = self.records.lock().unwrap().restore();
-                restored.unwrap_or_else(|_| self.view.notice("기록을 되돌리지 못했습니다"));
-                self.show_records();
-            }
+            Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {
                 self.clear_records();
                 self.forget_words();

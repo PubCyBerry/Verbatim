@@ -10,7 +10,8 @@
 use std::{
     io,
     sync::MutexGuard,
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use verbatim_core::{
@@ -21,8 +22,11 @@ use verbatim_core::{
     state::{Segment, SegmentState, Session, refine_all, switch_said},
 };
 
-use super::{Controller, engine::Engine};
+use super::{Controller, engine::Engine, spawn};
 use crate::records::set_name;
+
+/// 파일이 없는 글을 지운 뒤 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
+const UNDO: Duration = Duration::from_secs(60);
 
 /// 받아쓰기가 끝난 글 전체를 다듬었는지 여부.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +90,20 @@ impl Dictation {
         Session { record, source, names: names.clone() }
     }
 
+    /// 지운 뒤에 되돌릴 수 있게 전사를 마친 구간만 남긴다. 되돌릴 글이 없으면 `None`.
+    fn restorable(mut self) -> Option<Self> {
+        self.record.segments.retain(|s| s.state == SegmentState::Done);
+        for segment in &mut self.record.segments {
+            (segment.aligning, segment.labeling) = (false, false);
+        }
+        self.since = self.record.segments.last()?.id + 1;
+        self.listening = false;
+        if self.refining != Refining::Done {
+            self.refining = Refining::Needed;
+        }
+        Some(self)
+    }
+
     /// 전사를 마친 구간의 음성 길이와 걸린 시간의 합.
     fn totals(&self) -> (u64, u64) {
         let done = self.record.segments.iter().filter(|s| !s.pending());
@@ -112,6 +130,9 @@ pub struct Sessions {
     typing: Option<Dictation>,
     /// 새 받아쓰기에 자리를 내준 뒤에도 전사나 저장이 남아 있는 받아쓰기.
     closing: Vec<Dictation>,
+    /// 마지막에 지운 받아쓰기. 파일이 없어 [`Records`]가 되돌릴 수 없을 때만 있다. 남기지 않기로 한 글일 수 있으므로 새로 말하기
+    /// 시작하거나, 앱이 가려지거나, [`UNDO`]가 지나면 버린다.
+    trashed: Option<Dictation>,
     /// 마지막으로 만든 기록의 번호.
     last_id: u64,
     /// 마지막으로 글 전체를 다듬기 시작한 것의 번호.
@@ -185,6 +206,7 @@ impl Controller {
     pub(super) fn begin(&self, resume: bool, source: Source, saved: bool, first_segment: i32) {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
+        sessions.trashed = None;
         let fits = |live: &Dictation| {
             let expired = keep != Keep::Never && keep.expired(live.record.spoken_at(), now());
             resume && live.saved == saved && !expired
@@ -463,15 +485,54 @@ impl Controller {
         }
     }
 
-    pub(super) fn delete_record(&self, id: u64) {
-        let _sessions = self.forget(|record| record == id);
+    pub(super) fn delete_record(&'static self, id: u64) {
+        let mut sessions = self.forget(|record| record == id);
         let removed = self.records.lock().unwrap().delete(id);
-        removed.unwrap_or_else(|e| self.cannot_remove(&e));
+        if !matches!(removed, Ok(false)) {
+            sessions.trashed = None;
+        }
+        if let Some(trashed) = &sessions.trashed {
+            let id = trashed.record.id;
+            spawn("verbatim-undo", move || {
+                thread::sleep(UNDO);
+                self.sessions.lock().unwrap().trashed.take_if(|trashed| trashed.record.id == id);
+            });
+        }
+        removed.map(drop).unwrap_or_else(|e| self.cannot_remove(&e));
+        self.show_records();
+    }
+
+    /// 되돌리려고 들고 있던, 파일이 없는 글을 버린다.
+    pub(super) fn drop_trashed(&self) {
+        self.sessions.lock().unwrap().trashed = None;
+    }
+
+    /// 마지막에 지운 기록을 되돌린다. 저장하지 않은 글은 목록에 없으므로 받아쓰는 화면을 다시 연다.
+    pub(super) fn restore_record(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(trashed) = sessions.trashed.take() {
+            if sessions.live.is_none() {
+                sessions.live = Some(trashed);
+                self.show(&mut sessions, Source::App);
+                self.finish(sessions);
+                return self.view.answer(Event::Reopen);
+            }
+            if trashed.changed {
+                // 듣는 중이라 보여 줄 수는 없지만, 저장하지 못했던 글이면 다시 저장한다.
+                sessions.closing.push(trashed);
+                return self.finish(sessions);
+            }
+        }
+        drop(sessions);
+        if !matches!(self.records.lock().unwrap().restore(), Ok(true)) {
+            self.view.notice("기록을 되돌리지 못했습니다");
+        }
         self.show_records();
     }
 
     pub(super) fn clear_records(&self) {
-        let _sessions = self.forget(|_| true);
+        let mut sessions = self.forget(|_| true);
+        sessions.trashed = None;
         let removed = self.records.lock().unwrap().clear();
         removed.unwrap_or_else(|e| self.cannot_remove(&e));
         self.show_records();
@@ -479,27 +540,30 @@ impl Controller {
 
     /// 지우는 기록의 받아쓰기를 없애고 남은 전사를 취소한다. 지금 듣고 있으면 말하는 중인 구간부터 새 기록에 이어 받아쓴다.
     ///
-    /// 돌려준 lock은 기록 파일을 지울 때까지 잡고 있어야 한다. 먼저 놓으면 새 기록에 덧붙인 글까지 지울 수 있다.
+    /// 지운 받아쓰기는 `trashed`에 남긴다. 돌려준 lock은 기록 파일을 지울 때까지 잡고 있어야 한다. 먼저 놓으면 새 기록에 덧붙인 글까지 지울 수 있다.
     fn forget(&self, deleted: impl Fn(u64) -> bool) -> MutexGuard<'_, Sessions> {
         let engine = self.engine.read().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.closing.retain(|d| {
-            let deleted = deleted(d.record.id);
-            if deleted {
-                cancel(engine.as_ref(), &d.record.segments);
-            }
-            !deleted
-        });
+        sessions.trashed = None;
+        for dictation in sessions.closing.extract_if(.., |d| deleted(d.record.id)).collect::<Vec<_>>() {
+            cancel(engine.as_ref(), &dictation.record.segments);
+            sessions.trashed = dictation.restorable();
+        }
         for source in [Source::App, Source::Keyboard] {
-            let Some(latest) = sessions.latest(source).take_if(|latest| deleted(latest.record.id)) else { continue };
-            let (speaking, said): (Vec<_>, Vec<_>) = latest
-                .record
-                .segments
+            let latest = sessions.latest(source).take_if(|latest| deleted(latest.record.id));
+            let Some(mut latest) = latest else { continue };
+            let (listening, saved, since) = (latest.listening, latest.saved, latest.since);
+            let (speaking, said): (Vec<_>, Vec<_>) = std::mem::take(&mut latest.record.segments)
                 .into_iter()
-                .partition(|s| latest.listening && s.state == SegmentState::Listening);
+                .partition(|s| listening && s.state == SegmentState::Listening);
             cancel(engine.as_ref(), &said);
-            if latest.listening {
-                self.open(&mut sessions, source, latest.saved, latest.since, speaking);
+            latest.record.segments = said;
+            // 음성 키보드의 글은 앱의 화면에서 볼 곳이 없다.
+            if source == Source::App {
+                sessions.trashed = latest.restorable();
+            }
+            if listening {
+                self.open(&mut sessions, source, saved, since, speaking);
             } else {
                 self.show(&mut sessions, source);
             }
@@ -1120,6 +1184,67 @@ mod tests {
         controller.delete_record(id);
         controller.act(Command::RestoreRecord);
         assert!(saved(controller).is_empty());
+    }
+
+    #[test]
+    fn undo_brings_back_words_that_were_never_saved() {
+        let (controller, dir) = controller();
+        let opened = Arc::new(Mutex::new(0));
+        let count = opened.clone();
+        controller
+            .view
+            .attach(Box::new(move |event| *count.lock().unwrap() += i32::from(matches!(event, Event::Reopen))));
+        controller.set_visible(true);
+        controller.change([Change::Keep(Keep::Never)]);
+        let id = dictate(controller, Source::App, 0, "남기지 않은 글");
+        controller.delete_record(id);
+        assert!(shown(controller).is_empty());
+        controller.act(Command::RestoreRecord);
+        assert_eq!((shown(controller), *opened.lock().unwrap()), (vec![0], 1));
+        assert_eq!(controller.view.segments()[0].text, "남기지 않은 글");
+        // 되돌려도 남기지 않고, 이어서 말할 수 있다.
+        assert!(saved(controller).is_empty() && after_restart(&dir).is_empty());
+        assert_eq!(start(controller, true, Source::App, true, 1), id);
+        stop(controller);
+
+        // 두 번 되돌리거나, 새로 말하기 시작한 뒤에는 되돌리지 않는다.
+        controller.act(Command::RestoreRecord);
+        assert_eq!(*opened.lock().unwrap(), 1);
+        controller.delete_record(id);
+        let next = dictate(controller, Source::App, 2, "새 글");
+        controller.act(Command::RestoreRecord);
+        assert_eq!((shown(controller), *opened.lock().unwrap()), (vec![2], 1));
+        controller.delete_record(next);
+        controller.set_visible(false);
+        assert!(controller.sessions.lock().unwrap().trashed.is_none());
+        controller.set_visible(true);
+        let last = dictate(controller, Source::App, 3, "마지막 글");
+        controller.delete_record(last);
+        controller.act(Command::ClearRecords);
+        controller.act(Command::RestoreRecord);
+        assert!(shown(controller).is_empty());
+    }
+
+    #[test]
+    fn undo_saves_again_what_could_not_be_saved() {
+        let (controller, dir) = controller();
+        let folder = dir.path().join("files/records");
+        fs::remove_dir_all(&folder).unwrap();
+        let id = dictate(controller, Source::App, 0, "저장하지 못한 글");
+        assert!(saved(controller).is_empty());
+        controller.delete_record(id);
+        fs::create_dir_all(&folder).unwrap();
+        controller.act(Command::RestoreRecord);
+        assert_eq!((shown(controller), saved(controller)), (vec![0], vec!["저장하지 못한 글".to_owned()]));
+        assert_eq!(after_restart(&dir), ["저장하지 못한 글"]);
+    }
+
+    #[test]
+    fn undo_that_brings_nothing_back_says_so() {
+        let (controller, _dir) = controller();
+        let notices = notices(controller);
+        controller.act(Command::RestoreRecord);
+        assert_eq!(*notices.lock().unwrap(), ["기록을 되돌리지 못했습니다"]);
     }
 
     #[test]
