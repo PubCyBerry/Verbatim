@@ -11,6 +11,7 @@ mod revive;
 mod view;
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
@@ -1871,14 +1872,23 @@ impl Keyboard {
         }
     }
 
+    /// 뺀 말을 알릴 때 보는 받아쓰기. 정리한 글을 넣고 아직 읽지 못했으면 들어간 것으로 본다. 읽어 보니 들어가지 않았으면 알림을 거둔다.
+    fn told_about(&self) -> Option<Cow<'_, Typing>> {
+        let typing = self.typing.as_ref()?;
+        let unsure = self.unsure.as_ref().filter(|_| self.called.is_none());
+        let put = unsure.and_then(|Unsure { from, to, held }| typing.putting(from, to, *held));
+        Some(put.map_or(Cow::Borrowed(typing), Cow::Owned))
+    }
+
     /// 거둔 말인지 확신할 수 없는 채로 뺀 말을 카드로 알린다. 그 글이 입력란에 있고 되돌릴 수 있는 동안만 둔다.
     fn tell_dropped(&mut self) -> JniResult<()> {
         self.show_undo();
         let (ready, voice) = (*self.scene.face() == Face::Ready, self.scene.choice());
         let pencil = self.fixing.is_some() || self.asking.is_some() || !self.fixed.is_empty();
         let open = ready && voice.is_some() && !pencil && !self.stale && !self.ours && self.told.is_none();
-        let Some(typing) = self.typing.as_ref().filter(|_| open) else { return Ok(()) };
-        let (Some(dropped), Some(undo)) = (self.tidying.dropped(typing), typing.untidy()) else { return Ok(()) };
+        let about = self.told_about().filter(|_| open);
+        let told = about.and_then(|typing| Some((self.tidying.dropped(&typing)?, typing.untidy()?)));
+        let Some((dropped, undo)) = told else { return Ok(()) };
         let card = Card::dropped(&undo.to, &undo.from, &dropped);
         let note = card.note.clone().unwrap_or_default();
         self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)));
@@ -1910,7 +1920,7 @@ impl Keyboard {
         let undoes = tidied && !self.stale && !self.ours || self.lost.is_some();
         self.scene.set_tidied(undoes, uptime());
         // 되돌렸거나 손을 댔거나 고치기 버튼으로 고쳤으면, 뺐다고 알린 카드를 치운다.
-        let dropped = self.typing.as_ref().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(typing));
+        let dropped = self.told_about().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(&typing));
         if self.told.is_some() && (self.told != dropped || !self.fixed.is_empty()) {
             self.told = None;
             self.scene.set_tidied_note(None);

@@ -56,6 +56,8 @@ struct Watch {
     said: usize,
     /// 지금까지 알린 말.
     told: String,
+    /// "완료" 뒤에 글이 바뀌면 입력란을 늦게 다시 여는 앱인지 여부.
+    late: bool,
 }
 
 impl Watch {
@@ -63,7 +65,10 @@ impl Watch {
     fn tell(&mut self) {
         let keyboard = &self.keyboard;
         if !keyboard.listening && keyboard.pending.is_empty() && !keyboard.stale && !keyboard.closed {
-            self.told += &keyboard.tidying.dropped(&keyboard.typing).unwrap_or_default();
+            // 앱의 `told_about`과 같다.
+            let unsure = keyboard.unsure.as_ref().filter(|_| !keyboard.called);
+            let put = unsure.and_then(|(swap, held)| keyboard.typing.putting(&swap.from, &swap.to, *held));
+            self.told += &keyboard.tidying.dropped(put.as_ref().unwrap_or(&keyboard.typing)).unwrap_or_default();
         }
     }
 
@@ -105,10 +110,11 @@ impl Watch {
                 }
             }
             Act::Finish if keyboard.listening => {
-                keyboard.listening = false;
+                (keyboard.listening, keyboard.late) = (false, self.late);
                 keyboard.tidy();
             }
             Act::Turn => {
+                keyboard.late = false;
                 keyboard.close(false);
                 keyboard.wait(100);
                 if !keyboard.turn() {
@@ -117,7 +123,13 @@ impl Watch {
                 }
                 keyboard.tidy();
             }
-            Act::Wait => keyboard.wait(1500),
+            Act::Wait => {
+                keyboard.late = false;
+                keyboard.settle_down();
+                keyboard.tidy();
+                keyboard.wait(1500);
+                keyboard.late = self.late && !keyboard.listening;
+            }
             Act::Close => {
                 let text = keyboard.input.text();
                 return Err(if self.hides(&text) { "it is closed" } else { "the end" });
@@ -130,11 +142,12 @@ impl Watch {
 }
 
 /// 할 일이 빠진 것을 알리지 않은 순서와, 뺀 말을 알린 순서의 수.
-fn watch(app: App, length: usize) -> (Vec<String>, usize) {
+fn watch(app: App, late: bool, length: usize) -> (Vec<String>, usize) {
     let (mut hidden, mut told) = (Vec::new(), 0);
     let mut order = vec![0; length];
     loop {
-        let mut watch = Watch { keyboard: Keyboard::new(app, FIELD, true, ("", "")), said: 0, told: String::new() };
+        let mut watch =
+            Watch { keyboard: Keyboard::new(app, FIELD, true, ("", "")), said: 0, told: String::new(), late };
         watch.act(Act::Say).expect("it listens");
         let mut done = vec![Act::Say];
         let mut end = None;
@@ -169,14 +182,18 @@ fn watch(app: App, length: usize) -> (Vec<String>, usize) {
 fn nothing_is_left_out_without_telling_in_any_order() {
     let length = std::env::var("LENGTH").ok().and_then(|text| text.parse().ok()).unwrap_or(4);
     let mut report = String::new();
-    for app in [App::Plain, App::Restless, App::Paragraphs] {
-        let (hidden, told) = watch(app, length);
-        assert!(told > 0, "{app:?}");
+    let apps = [(App::Plain, false), (App::Restless, false), (App::Restless, true), (App::Paragraphs, false)];
+    for (app, late) in apps {
+        let (hidden, told) = watch(app, late, length);
+        assert!(told > 0, "{app:?} {late}");
         if !hidden.is_empty() {
             let kinds = ["it is sent", "it is closed", "it stays"]
                 .map(|kind| hidden.iter().filter(|one| one.starts_with(kind)).count());
-            report +=
-                &format!("{app:?}: {kinds:?} of {} told\n  {}\n", told, hidden[..hidden.len().min(6)].join("\n  "));
+            report += &format!(
+                "{app:?} {late}: {kinds:?} of {} told\n  {}\n",
+                told,
+                hidden[..hidden.len().min(6)].join("\n  ")
+            );
         }
     }
     assert!(report.is_empty(), "sent, closed, stays\n{report}");

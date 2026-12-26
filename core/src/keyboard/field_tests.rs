@@ -410,6 +410,8 @@ struct Keyboard {
     named: bool,
     /// 화면을 돌린 뒤 열리는 칸의 안내 글이 다른지 여부.
     strange: bool,
+    /// 앱이 글이 바뀐 입력란을 아직 다시 열지 않는지 여부.
+    late: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -460,6 +462,7 @@ impl Keyboard {
             restarts: false,
             named: true,
             strange: false,
+            late: false,
             broken: None,
         }
     }
@@ -758,7 +761,7 @@ impl Keyboard {
             self.input.loose = Some(self.input.cursor.saturating_sub(length)..self.input.cursor);
         }
         for round in 0.. {
-            if !std::mem::take(&mut self.input.reopens) {
+            if self.late || !std::mem::take(&mut self.input.reopens) {
                 break;
             }
             assert!(round < 20, "the field is reopened forever");
