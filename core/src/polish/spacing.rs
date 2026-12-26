@@ -171,6 +171,9 @@ fn as_said(said: &[(String, bool)], words: &[&str], cuts: &mut Cuts) -> Option<(
     // 뒤에 따로 말한 낱말. "갈아줄수 있어". "내가 갈게. 있어요 거기"처럼 문장이 끝났으면 이어진 말이 아니다.
     let next = words.get(used).map(|word| letters(word)).unwrap_or_default();
     let after = Some(next.clone()).filter(|next| is_bare(words[used - 1]) && !next.is_empty());
+    // "이거 줄게. 많아 봐야 두 개야."의 "많아"는 줄 것이 많다는 말이 아니다.
+    let at_most = words.get(used + 1).is_some_and(|word| word.starts_with("봐야") || word.starts_with("봤자"));
+    let after = after.filter(|next| !(at_most && next == "많아"));
     let marked = !is_bare(words[used - 1]);
     let known = |cuts: &Cuts| cuts.iter().any(|cut| cut.whole == whole && cut.next == next && cut.marked == marked);
     if run.len() == 1 {
@@ -325,7 +328,8 @@ fn spells(left: &str, right: &str, after: Option<&str>, inside: bool) -> bool {
         || long && left.ends_with('지') && ["말고", "마", "마요", "마세요", "말자", "말아", "말아요"].contains(&right)
         // "신청해야 되니까", "가야 돼"
         || long && left.ends_with('야') && right.starts_with(['되', '돼', '된', '될', '됩', '됐'])
-        || CARRIES.contains(&left) && MOVES.contains(&right)
+        // "타고가 뭐야"의 "가"는 조사다.
+        || CARRIES.contains(&left) && MOVES.contains(&right) && !(right == "가" && after.is_some_and(|next| next.starts_with(['뭐', '무'])))
         // "들어 놓을 것", "나와 줄 수"
         || linked && long && inside && ["놓을", "둘", "줄", "볼"].contains(&right)
 }
@@ -387,10 +391,13 @@ fn may_join(left: &str, right: &str, before: Option<&str>, next: &str) -> bool {
     let counts = left.starts_with(|c: char| c.is_ascii_digit());
     // "유통기한 지난 달에"와 "한참 지난 주에"는 지나갔다는 말이다. 앞의 말이 그런 뜻일 수 없을 때만 붙인다.
     #[rustfmt::skip]
-    const BEFORE: [&str; 20] = [
-        "제가", "내가", "네가", "저희가", "우리가", "저는", "나는", "저희는", "우리는", "난", "전", "저", "나", "그럼", "근데", "그리고", "아", "음", "어", "혹시",
+    const BEFORE: [&str; 18] = [
+        "제가", "내가", "네가", "저희가", "우리가", "저는", "나는", "저희는", "우리는", "난", "전", "그럼", "근데", "그리고", "아", "음", "어", "혹시",
     ];
+    // "나 지난 달 보고 빌었어"의 "나"는 달을 보고 빈 사람이다.
     let lately = before.is_none_or(|word| BEFORE.contains(&word));
+    // "동생이 하나 씩 웃더라"의 "씩"은 웃는 모양이다.
+    let grins = next.starts_with("웃");
     // "3개 까지 마"
     let peels = next.starts_with(['마', '말', '않', '못']);
     NAMES.contains(&left) && right.starts_with(['하', '해', '했', '할', '합'])
@@ -400,7 +407,7 @@ fn may_join(left: &str, right: &str, before: Option<&str>, next: &str) -> bool {
         // "6시 쯤", "지난 주에"
         || ["쯤", "쯤에"].contains(&right)
         // "귤 까지 마"는 까지 말라는 말이고 "민지가 씩 웃었어"의 "씩"은 웃는 모양이다. 수와 때의 뒤에서만 붙인다.
-        || right == "씩" && (counts || ["하나", "둘", "셋", "넷", "조금"].contains(&left))
+        || right == "씩" && !grins && (counts || ["하나", "둘", "셋", "넷", "조금"].contains(&left))
         || ["까지", "부터"].contains(&right) && counts && !peels
         || left == "지난" && lately && right.strip_prefix(['주', '달']).is_some_and(|rest| ["", "에", "에는", "부터", "까지", "도"].contains(&rest))
 }
@@ -512,7 +519,13 @@ mod tests {
                 "내가 갈게. 있어요 거기. 금방 갈 게 있어요.",
                 "내가 갈게. 있어요 거기. 금방 갈 게 있어요.",
             ),
+            ("너한테 줄게 많아.", "너한테 줄 게 많아.", "너한테 줄 게 많아."),
+            ("하나 씩 줘.", "하나씩 줘.", "하나씩 줘."),
             // 띄우면 다른 말이 되는 것
+            ("나 지난 달 보고 빌었어.", "나 지난달 보고 빌었어.", "나 지난 달 보고 빌었어."),
+            ("동생이 하나 씩 웃더라.", "동생이 하나씩 웃더라.", "동생이 하나 씩 웃더라."),
+            ("타고가 뭐야.", "타고 가 뭐야.", "타고가 뭐야."),
+            ("이거 줄게 많아 봐야 두 개야.", "이거 줄 게 많아 봐야 두 개야.", "이거 줄게 많아 봐야 두 개야."),
             (
                 "내가 할게. 근데 지금은 할게 있어서 못 가.",
                 "내가 할게. 근데 지금은 할 게 있어서 못 가.",
