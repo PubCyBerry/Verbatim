@@ -355,6 +355,8 @@ pub struct Scene {
     ended: Option<u64>,
     /// 알림과 그것을 치울 시각.
     pub(super) notice: Option<(String, u64)>,
+    /// 듣는 막대나 지시에 가려, 말이 끝난 뒤에 보일 알림.
+    later: Option<String>,
 
     /// 막대의 왼쪽, 위, 폭, 높이.
     bar: [Moving; 4],
@@ -445,6 +447,7 @@ impl Scene {
             started: None,
             ended: None,
             notice: None,
+            later: None,
             bar: [none; 4],
             shown: none,
             insides: [none; 4],
@@ -611,9 +614,14 @@ impl Scene {
         }
     }
 
+    /// 듣고 있거나 전사하고 있는지 여부.
+    fn hears(&self) -> bool {
+        matches!(self.face, Face::Listening { .. } | Face::Transcribing)
+    }
+
     /// 자판에서 듣고 있거나 전사하고 있어 위의 줄에 막대가 있는지 여부.
     pub(super) fn docked(&self) -> bool {
-        !self.voice() && (matches!(self.face, Face::Listening { .. } | Face::Transcribing) || self.thinks())
+        !self.voice() && (self.hears() || self.thinks())
     }
 
     pub(super) fn bar(&self, now: u64) -> Rect {
@@ -1064,6 +1072,7 @@ impl Scene {
     pub fn take_after(&mut self, last: &Self, now: u64) {
         (self.clear, self.held_back, self.undone) = (last.clear, last.held_back, last.undone);
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
+        self.later = last.later.clone();
         if last.asks {
             (self.notice, self.asks) = (last.notice.clone(), true);
         }
@@ -1097,7 +1106,7 @@ impl Scene {
         if !self.listening() {
             self.started = matches!(face, Face::Listening { .. }).then_some(now);
         }
-        let heard = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
+        let heard = self.hears();
         if face != Face::Transcribing {
             self.settling = (heard && face == Face::Ready).then_some(now + SETTLE);
         }
@@ -1108,6 +1117,11 @@ impl Scene {
         self.face = face;
         self.renamed = true;
         self.place_bar(false, now);
+        if !self.hears()
+            && let Some(text) = self.later.take()
+        {
+            self.notify(text, now);
+        }
     }
 
     pub fn face(&self) -> &Face {
@@ -1312,8 +1326,9 @@ impl Scene {
         self.notice.take().map(|(text, _)| text)
     }
 
+    /// 보이고 있거나 말이 끝나면 보일 알림이 있는지 여부.
     pub fn is_notifying(&self) -> bool {
-        self.notice.is_some()
+        self.notice.is_some() || self.later.is_some()
     }
 
     /// 앞의 알림을 치운다.
@@ -1348,6 +1363,15 @@ impl Scene {
     pub fn notify(&mut self, text: String, now: u64) {
         (self.notice, self.asks) = (Some((text, now + NOTICE)), false);
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 앱의 다른 곳에서 알리는 글을 보인다. 말하는 동안 가려 보이지 않으면 말이 끝난 뒤에 보인다.
+    pub fn tell(&mut self, text: String, now: u64) {
+        if self.hears() && (self.docked() || self.fixing.is_some()) {
+            self.later = Some(text);
+        } else {
+            self.notify(text, now);
+        }
     }
 
     pub fn level(&mut self, level: Level, now: u64) {
