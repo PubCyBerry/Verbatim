@@ -1998,6 +1998,9 @@ impl Keyboard {
         let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
         let undoes = tidied && !self.stale && !self.ours || self.lost.is_some();
         self.scene.set_tidied(undoes, uptime());
+        // 넣고 확인하지 못한 글은 되돌릴 수 없다.
+        let landing = matches!(self.told_about(), Some(Cow::Owned(typing)) if typing.untidy().is_some());
+        self.scene.set_landing(landing && !self.stale && !self.ours);
         // 되돌렸거나 손을 댔거나 고치기 버튼으로 고쳤으면, 뺐다고 알린 카드를 치운다.
         let dropped = self.told_about().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(&typing));
         if self.told.is_some() && (self.told != dropped || !self.fixed.is_empty()) {

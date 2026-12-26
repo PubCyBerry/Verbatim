@@ -194,7 +194,7 @@ impl Scene {
     /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.
     fn draw_arranging(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let arranged = self.arranged.at(now).clamp(0.0, 1.0);
-        if arranged <= 0.0 || self.undo_shown() || !self.suggested.is_empty() {
+        if arranged <= 0.0 || self.undo_placed() || !self.suggested.is_empty() {
             return;
         }
         let button = self.undo_button();

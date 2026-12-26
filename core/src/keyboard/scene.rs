@@ -330,6 +330,8 @@ pub struct Scene {
     fixed: Option<String>,
     /// 저절로 다듬은 글이 있어, 다듬기 전의 글로 되돌릴 수 있는지 여부.
     tidied: bool,
+    /// 정리한 글을 넣고 아직 확인하지 못했는지 여부. 되돌리기 버튼의 자리를 비워 둔다.
+    landing: bool,
     /// 저절로 다듬으며 뺀 말을 알리는 글. 자판에서 되돌리기 버튼의 옆에 보인다.
     tidied_note: Option<Told>,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
@@ -438,6 +440,7 @@ impl Scene {
             fixing: None,
             fixed: None,
             tidied: false,
+            landing: false,
             tidied_note: None,
             held_back: None,
             arranging: None,
@@ -702,7 +705,7 @@ impl Scene {
 
     /// 말하는 언어를 고르는 버튼. 받아쓴 글을 지우는 버튼이 있으면 그 옆에 남는 폭까지만 쓴다.
     pub(super) fn speech_button(&self) -> Rect {
-        let (strip, before) = (self.strip(), if self.undo_shown() { self.undo_button() } else { self.paste_button() });
+        let (strip, before) = (self.strip(), if self.undo_placed() { self.undo_button() } else { self.paste_button() });
         let end = strip.x + strip.w;
         let w = self.speech_width().min(end - before.x - before.w);
         Rect { x: end - w, w, ..strip }
@@ -724,8 +727,8 @@ impl Scene {
         let fits = match self.voice() {
             true => room >= 2.0 * self.named(),
             // 고치기 버튼은 글을 골랐을 때만, 되돌리기 버튼은 고르지 않았을 때만 있다.
-            false if self.undo_shown() && self.tidied_note.is_some() => false,
-            false if self.undo_shown() => self.tail() - x >= 2.0 * self.named(),
+            false if self.undo_placed() && self.tidied_note.is_some() => false,
+            false if self.undo_placed() => self.tail() - x >= 2.0 * self.named(),
             false => self.tail() - self.dp(44.0) - x >= self.named(),
         };
         Rect { x, w: if fits { self.named() } else { self.dp(44.0) }, ..strip }
@@ -768,7 +771,7 @@ impl Scene {
 
     /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다.
     pub(super) fn suggestions_shown(&self) -> bool {
-        !self.paste_shown() && !self.undo_shown() && self.undone.is_none()
+        !self.paste_shown() && !self.undo_placed() && self.undone.is_none()
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -847,14 +850,21 @@ impl Scene {
         // 글꼴을 재지 않고 넉넉하게 어림한다. 한글과 한자는 로마자보다 넓다.
         let letter = |c| if c < '\u{2e80}' { 0.6 } else { 1.0 };
         let name = self.speech.chars().map(letter).sum::<f32>() * self.sp(14.0);
-        let fits = !self.undo_shown() || self.dp(SPEECH_END) + name <= self.speech_button().w;
+        let fits = !self.undo_placed() || self.dp(SPEECH_END) + name <= self.speech_button().w;
         self.voice() && self.fixed.is_none() && self.notice.is_none() && fits
     }
 
-    /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다.
+    /// 지우기나 되돌리기 버튼이 보이는지 여부.
     pub(super) fn undo_shown(&self) -> bool {
+        self.undo_placed() && !self.landing
+    }
+
+    /// 지우기나 되돌리기 버튼이 있거나, 되돌리기 버튼이 나올 자리를 비워 두었는지 여부.
+    ///
+    /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다.
+    pub(super) fn undo_placed(&self) -> bool {
         let speaking = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
-        let undone = self.undo || self.tidied || self.fixed.is_some();
+        let undone = self.undo || self.tidied || self.landing || self.fixed.is_some();
         // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
         let here = self.voice() || self.untidies() && !self.chosen;
         undone && here && !speaking && self.held_back.is_none() && self.notice.is_none()
@@ -1053,7 +1063,7 @@ impl Scene {
         (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
-        (self.card, self.tidied, self.tidied_note) = (None, false, None);
+        (self.card, self.tidied, self.landing, self.tidied_note) = (None, false, false, None);
         self.arranging = None;
         self.arranged.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
@@ -1101,7 +1111,7 @@ impl Scene {
             }
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
-            (self.tidied, self.tidied_note, self.held_back) = (false, None, None);
+            (self.tidied, self.landing, self.tidied_note, self.held_back) = (false, false, None, None);
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
@@ -1171,14 +1181,25 @@ impl Scene {
             self.hold_back(now);
         }
         self.tidied = tidied;
-        self.tidied_note.take_if(|_| !tidied);
+        self.tidied_note.take_if(|_| !tidied && !self.landing);
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 정리한 글을 넣고 아직 확인하지 못했는지 알린다. 뺀 말은 그 전에도 알리지만, 되돌릴 수 있게 될 때까지 버튼의 자리를 비워 둔다.
+    ///
+    /// 그 자리에 지우기 버튼을 두면 되돌리려던 손가락이 말한 글을 모두 지운다. 끝내 확인하지 못하면 알림만 남는다.
+    pub fn set_landing(&mut self, landing: bool) {
+        if self.landing != landing {
+            self.landing = landing;
+            self.tidied_note.take_if(|_| !self.tidied && !landing);
+            (self.dirty, self.renamed) = (true, true);
+        }
     }
 
     /// 저절로 다듬으며 뺀 말을 정한다. 자판에서 되돌리기 버튼과 함께 보이고 함께
     /// 없어진다. 음성 판에서는 카드로 알리므로 보이지 않는다.
     pub fn set_tidied_note(&mut self, note: Option<Told>) {
-        let note = note.filter(|_| self.tidied);
+        let note = note.filter(|_| self.tidied || self.landing);
         if self.tidied_note != note {
             self.tidied_note = note;
             (self.dirty, self.renamed) = (true, true);
@@ -1187,7 +1208,7 @@ impl Scene {
 
     /// 자판에 보이는, 뺀 말을 알리는 글과 그 자리.
     pub(super) fn note_shown(&self) -> Option<(&Told, Rect)> {
-        let note = self.tidied_note.as_ref().filter(|_| !self.voice() && self.undo_shown())?;
+        let note = self.tidied_note.as_ref().filter(|_| !self.voice() && self.undo_placed())?;
         let undo = self.undo_button();
         let x = undo.x + undo.w + self.dp(4.0);
         Some((note, Rect { x, w: self.tail() - x, ..undo }))
@@ -1218,7 +1239,7 @@ impl Scene {
 
     /// 누르면 다듬기 전의 글로 돌아가는지 여부. 연필로 고친 것이 있으면 그것부터 되돌린다.
     fn untidies(&self) -> bool {
-        self.tidied && self.fixed.is_none()
+        (self.tidied || self.landing) && self.fixed.is_none()
     }
 
     /// 되돌리기 버튼이면 참, 받아쓴 글을 지우는 버튼이면 거짓.

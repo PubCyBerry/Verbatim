@@ -1605,6 +1605,43 @@ fn a_dropped_part_is_told_beside_the_revert_button_on_the_letter_board() {
     assert_eq!(find(&scene, Target::Card), None);
 }
 
+/// 정리한 글을 넣고 확인하기 전에는 뺀 말만 알린다. 되돌리기가 나올 자리를 눌러도 말한 글을 지우지 않는다.
+#[test]
+fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
+    let find = |scene: &Scene, target| scene.nodes(1000).into_iter().find(|node| node.target == target);
+    let note = Told::new("은행에 가", "은행에 가. 우체국에 가.");
+    for (voice, font, lands) in [false, true]
+        .into_iter()
+        .flat_map(|voice| [(1.0, true), (1.0, false), (1.3, true)].map(|(font, lands)| (voice, font, lands)))
+    {
+        let mut scene = open(TEXT, voice);
+        scene.resize(Shape { width: 320.0, font, ..SHAPE });
+        scene.set_undo(true);
+        assert_eq!(find(&scene, Target::Undo).is_some(), voice);
+        scene.set_landing(true);
+        scene.set_tidied_note(Some(note.clone()));
+        assert_eq!(find(&scene, Target::Undo), None);
+        let told = find(&scene, Target::Card);
+        assert_eq!(told.is_some(), !voice);
+        let (x, y) = scene.undo_button().center();
+        scene.down(0, x, y, 1000);
+        scene.up(0, x, y, 1030);
+        assert!(!scene.take_orders().iter().any(|order| !matches!(order, Order::Tap(_))), "{voice} {font}");
+        if lands {
+            // 확인하면 알림은 그 자리에 있고 비워 둔 자리에 버튼이 나온다.
+            scene.set_tidied(true, 1000);
+            scene.set_landing(false);
+            assert_eq!(find(&scene, Target::Card), told);
+            let undo = find(&scene, Target::Undo).expect("it can be reverted");
+            assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "다듬기 전의 글로 되돌리기"));
+        } else {
+            // 들어가지 않았으면 알림을 거둔다. 말한 글은 전처럼 지울 수 있다.
+            scene.set_landing(false);
+            assert_eq!((find(&scene, Target::Card), find(&scene, Target::Undo).is_some()), (None, voice));
+        }
+    }
+}
+
 #[test]
 fn a_text_tidied_while_listening_can_be_reverted_afterwards() {
     let undo = |scene: &Scene, now| scene.nodes(now).into_iter().find(|node| node.target == Target::Undo);
