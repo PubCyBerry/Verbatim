@@ -1568,8 +1568,9 @@ pub fn recalls(said: &str, answer: &str) -> Option<(String, bool)> {
     let gone = |tok: &Tok| count(&new, tok) < count(&old, tok);
     (2..old.len()).filter(|&at| calls(Some(&old[at]))).find_map(|at| {
         let name = &old[at - 1];
-        // "먹지 말고"는 하지 말라는 말이다.
-        if name.ends_in(&["지"]) && name.is_verb() {
+        // "먹지 말고"는 하지 말라는 말이다. "가지 사 와 가지 말고"의 "가지"는 앞에서 말한 이름이다.
+        let named = (0..at - 1).any(|i| old[i].stem() == name.core && !old[i + 1].starts_in(&["말", "마", "않", "못"]));
+        if name.ends_in(&["지"]) && name.is_verb() && !named {
             return None;
         }
         // "그거 말고"는 바로 앞의 문장에서 말한 것을 부른다.
