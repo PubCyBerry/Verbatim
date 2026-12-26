@@ -15,6 +15,7 @@ const KIND: Kind = Kind::Notation;
 pub fn run(doc: &mut Doc) {
     doc.sweep(spell);
     commas_and_questions(doc);
+    questions(doc);
     capitals(doc);
 }
 
@@ -658,6 +659,31 @@ fn commas_and_questions(doc: &mut Doc) {
     }
 }
 
+/// 말끝만으로 묻는 말인 문장의 마침표를 물음표로 적는다. "될까요.", "주시겠습니까.", "되나요."
+///
+/// 음성 모델이 묻는 말의 끝에 마침표를 적는 때가 있다. "있어", "올래"처럼 억양으로 묻는 말은 글만 보고 알 수 없어 그대로 둔다.
+fn questions(doc: &mut Doc) {
+    for token in doc.tokens.iter_mut().filter(|token| token.tail == ".") {
+        if is_question_end(&token.key) {
+            token.set_tail("?", KIND);
+        }
+    }
+}
+
+/// 묻는 말에만 쓰는 말끝인지 여부.
+fn is_question_end(key: &str) -> bool {
+    let last = |tail: &str| {
+        let c = key.strip_suffix(tail)?.chars().last().filter(|c| is_hangul(*c))?;
+        Some((c as u32 - '가' as u32) % 28)
+    };
+    // "뭐랄까요"는 머뭇거리는 말이고, "많으니까요"는 까닭이다.
+    last("까요") == Some(8) && !key.ends_with("뭐랄까요")
+        || last("니까") == Some(17)
+        // "있나요", "만났나요". "열이 나요"와 "만나요"는 묻는 말이 아니고 "하나요"는 개수일 수 있다.
+        || matches!(last("나요"), Some(18 | 20))
+        || ["되나요", "건가요", "인가요", "던가요", "주시겠어요", "실래요"].iter().any(|end| key.ends_with(end))
+}
+
 /// 영어 문장의 첫 글자와 "I"를 대문자로 적는다.
 fn capitals(doc: &mut Doc) {
     // 한국어 문장에 섞인 영어 낱말은 문장의 처음이어도 말한 대로 둔다.
@@ -675,5 +701,56 @@ fn capitals(doc: &mut Doc) {
             }
         }
         at = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_known_by_its_ending() {
+        for key in [
+            "될까요",
+            "있을까요",
+            "가능하실까요",
+            "합니까",
+            "주시겠습니까",
+            "바쁩니까",
+            "있나요",
+            "없나요",
+            "만났나요",
+            "되나요",
+            "건가요",
+            "주시겠어요",
+            "하실래요",
+        ] {
+            assert!(is_question_end(key), "{key}");
+        }
+        for key in [
+            "나요",
+            "만나요",
+            "끝나요",
+            "하나요",
+            "일어나요",
+            "가요",
+            "나가요",
+            "전문가요",
+            "뭐랄까요",
+            "많으니까",
+            "추우니까",
+            "따로니까",
+            "수요일이라니까",
+            "니까요",
+            "아까",
+            "피곤하시겠어요",
+            "갈래요",
+            "이래요",
+            "까요",
+            "맞죠",
+            "있어요",
+        ] {
+            assert!(!is_question_end(key), "{key}");
+        }
     }
 }
