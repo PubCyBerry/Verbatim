@@ -1542,36 +1542,77 @@ pub fn cuts_word(said: &str, answer: &str) -> Option<String> {
     })
 }
 
-/// 앞에서 말한 것을 다시 부르며 하나를 더하는 말에서 앞의 것이 빠졌는지 여부. "우유 사 와. 우유 말고 두유도 사 와."
+/// 앞에서 말한 것을 "말고", "외에", "빼고"로 다시 부른 글에서 앞의 것이 답에서 빠졌으면, 뺀 말과 하나를 더한다는 표시가 있는지 여부.
 ///
-/// "말고"만으로는 앞의 것을 물리는 말이지만, 뒤에 "도", "까지", "또", "추가로"가 있으면 둘 다 필요하다. "약이랑 별개로"도 같다.
-pub fn drops_other(said: &str, answer: &str) -> bool {
+/// "우유 말고 두유 사 와"는 우유를 물리는 말로도 우유에 더하는 말로도 쓰인다. "아니 우유 말고"처럼 거두는 말이 따로 있으면 물린 것이다.
+pub fn recalls(said: &str, answer: &str) -> Option<(String, bool)> {
     let (old, new) = (read(said), read(answer));
     let same = |a: &Tok, b: &Tok| super::align::same(a, b) || !a.stem().is_empty() && a.stem() == b.stem();
+    let calls =
+        |tok: Option<&Tok>| tok.is_some_and(|tok| tok.starts_in(&["말고"]) || tok.is(&["외에", "외에도", "빼고"]));
+    // "우유 말고 두유도 사 와."의 "우유"는 앞에서 말한 우유가 아니다. 되풀이한 낱말은 하나로 센다.
+    let count = |toks: &[Tok], name: &Tok| {
+        let named =
+            |at: usize| same(&toks[at], name) && !toks.get(at + 1).is_some_and(|next| next.core == toks[at].core);
+        (0..toks.len()).filter(|&at| named(at) && !calls(toks.get(at + 1))).count()
+    };
+    let gone = |tok: &Tok| count(&new, tok) < count(&old, tok);
+    (2..old.len()).filter(|&at| calls(Some(&old[at]))).find_map(|at| {
+        let name = &old[at - 1];
+        // "먹지 말고"는 하지 말라는 말이다.
+        if name.ends_in(&["지"]) && name.is_verb() {
+            return None;
+        }
+        // "그거 말고"는 바로 앞의 문장에서 말한 것을 부른다.
+        let first = if ["그거", "그것", "이거", "이것", "저거"].contains(&name.stem()) {
+            super::align::sentence(&old, at - 2)
+                .find(|&i| i < at - 1 && super::turn::is_item(&old[i]) && gone(&old[i]))?
+        } else {
+            (0..at - 1).rev().find(|&i| same(&old[i], name) && gone(&old[i]))?
+        };
+        let withdrawn = old[first..at].iter().any(|tok| tok.is(&["아니", "아니다", "아니야", "아냐", "취소", "정정"]));
+        let more = (at..super::align::sentence(&old, at).end).any(|i| {
+            let tok = &old[i];
+            let too =
+                tok.josa().ends_with('도') && !super::unsure::is_named_do(tok) && !tok.is_verb() || tok.is(&["말고도"]);
+            if withdrawn {
+                return too && i <= at + 3;
+            }
+            too || tok.ends_in(&["까지", "마저", "뿐만"]) || tok.is(&["또", "더", "추가로"])
+        });
+        if withdrawn && !more {
+            return None;
+        }
+        // "빨간 거 하나, 빨간 거 말고"는 "빨간 거"를 다시 부른 말이다.
+        let lead =
+            (1..=first).take_while(|&n| at - 1 - n > first && old[first - n].core == old[at - 1 - n].core).count();
+        let end = super::align::sentence(&old, first).end.min(at - 1 - lead);
+        let first = first - lead;
+        let dropped: Vec<&str> =
+            old[first..end].iter().take_while(|tok| gone(tok)).map(|tok| tok.raw.as_str()).collect();
+        Some((dropped.join(" ").trim_end_matches(MARKS).to_owned(), more))
+    })
+}
+
+/// 앞에서 말한 것에 하나를 더하는 말에서 앞의 것이 빠졌는지 여부. "우유 사 와. 우유 말고 두유도 사 와.", "약 사 와. 약이랑 별개로 파스 사 와."
+pub fn drops_other(said: &str, answer: &str) -> bool {
+    let (old, new) = (read(said), read(answer));
     // "Not just mom"의 "just"를 군말로 빼면 뜻이 뒤집힌다.
     let only = |toks: &[Tok]| toks.windows(2).filter(|two| two[0].is(&["not"]) && two[1].is(&["just", "only"])).count();
     if only(&new) < only(&old) && new.iter().filter(|tok| tok.is(&["not"])).count() >= only(&old) {
         return true;
     }
-    // "10시 말고 11시까지"와 "서울역 말고 용산역까지 와"는 때와 곳을 바꾼 말이고, "더 시원한 거"의 "더"는 견주는 말이다.
-    let more = |at: usize, moves: bool| {
-        let tok = &old[at];
-        let adds = tok.josa() == "도" || tok.josa() == "까지" && tok.value.is_none() && !moves;
-        let another = tok.is(&["더"]) && (old[at - 1].is(&["하나", "하루"]) || old[at - 1].value.is_some());
-        adds && !super::unsure::is_named_do(tok) || another || tok.is(&["또", "추가로"])
+    let same = |a: &Tok, b: &Tok| super::align::same(a, b) || !a.stem().is_empty() && a.stem() == b.stem();
+    // "소스는 소스 따로 주세요"의 "따로"는 더하는 말이 아니다.
+    let beside = |at: usize| {
+        old[at].is(&["별개로", "따로"]) && matches!(old[at - 1].josa(), "랑" | "이랑" | "하고" | "과" | "와")
     };
-    (2..old.len()).any(|at| {
-        let name = &old[at - 1];
-        let moves =
-            old[..at - 1].iter().any(|tok| same(tok, name) && matches!(tok.josa(), "로" | "으로" | "에" | "까지"));
-        let calls = old[at].is(&["말고"]) && (at + 1..old.len()).take(3).any(|next| more(next, moves));
-        if !calls && !old[at].is(&["별개로", "따로"]) {
-            return false;
-        }
-        // "우유 말고 두유도 사 와."의 "우유"는 앞에서 말한 우유가 아니다.
-        let kept = |i: usize| same(&new[i], name) && !new.get(i + 1).is_some_and(|next| next.core == old[at].core);
-        old[..at - 1].iter().any(|tok| same(tok, name)) && !(0..new.len()).any(kept)
-    })
+    let apart = (2..old.len()).filter(|&at| beside(at)).any(|at| {
+        let kept =
+            |i: usize| same(&new[i], &old[at - 1]) && !new.get(i + 1).is_some_and(|next| next.core == old[at].core);
+        old[..at - 1].iter().any(|tok| same(tok, &old[at - 1])) && !(0..new.len()).any(kept)
+    });
+    apart || recalls(said, answer).is_some_and(|(_, more)| more)
 }
 
 /// "아니 그리고"에서 "그리고"만 빠지고 남은 "아니"를 뺀 글. 그대로 두면 "아니 식권도 2장 꼭 받자"가 되어 앞의 말을 물리는 것으로 읽힌다.

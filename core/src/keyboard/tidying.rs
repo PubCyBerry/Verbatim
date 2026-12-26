@@ -787,34 +787,51 @@ mod tests {
         }
     }
 
-    /// 모두 실제 모델의 답이다. 앞을 빼면 우유를 사지 말라는 말이 된다.
+    /// 앞을 빼면 우유를 사지 말라는 말이 된다.
     #[test]
-    fn one_more_thing_does_not_drop_the_first() {
+    fn a_thing_called_back_is_never_dropped_without_telling() {
         for (said, answer) in [
             ("우유 사 와. 우유 말고 두유도 사 와.", "우유 말고 두유도 사 와."),
             ("고기 구워 줘. 고기 말고 채소도 구워 줘.", "고기 말고 채소도 구워 줘."),
             ("민수도 와. 민수 말고 지수도 와.", "지수도 와."),
-            ("빵 사 와. 빵 말고 또 잼 사 와.", "빵 말고 잼 사 와."),
+            ("우유 사 와. 우유 말고 또 두유 사 와.", "우유 말고 두유 사 와."),
+            ("우유 사 와. 우유 말고 두유 하나 더 사 와.", "우유 말고 두유 하나 더 사 와."),
+            ("셔츠 다려 줘. 셔츠 말고 바지까지 다려 줘.", "셔츠 말고 바지까지 다려 줘."),
+            ("청소 좀 해 줘. 청소 말고 빨래까지 부탁해.", "청소 말고 빨래까지 부탁해."),
             ("형 불러. 형 말고 누나까지 불러.", "누나까지 불러."),
             ("김밥 싸 줘. 김밥 말고 추가로 유부초밥 싸 줘.", "김밥 말고 추가로 유부초밥 싸 줘."),
             ("약 사 와. 약이랑 별개로 파스 사 와.", "약이랑 별개로 파스 사 와."),
             ("월요일에 와 줘. 월요일 말고 하루 더 목요일에 와 줘.", "목요일에 와 줘."),
             ("Call mom. Not just mom, call dad too.", "Call mom. Call dad too."),
+            // 지은 답이다.
+            ("우유 사 와. 우유 말고도 두유 사 와.", "두유 사 와."),
+            ("셔츠 다려 줘. 셔츠 말고 저 회색 긴 바지도 다려 줘.", "셔츠 말고 저 회색 긴 바지도 다려 줘."),
+            ("셔츠 다려 줘. 그거 말고 바지도 다려 줘.", "그거 말고 바지도 다려 줘."),
+            ("우유 사 와. 우유 외에 두유도 사 와.", "우유 외에 두유도 사 와."),
+            ("경비실에 말해 줘. 경비실 말고 관리실에도 말해 줘.", "경비실 말고 관리실에도 말해 줘."),
+            ("우유 사 와. 우유 빼고 두유도 사 와.", "우유 빼고 두유도 사 와."),
         ] {
             assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
         }
-        let (said, answer) = ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요.");
-        assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()));
-    }
-
-    #[test]
-    fn a_better_one_or_another_place_replaces_the_first() {
-        for (said, answer) in [
-            ("커피 사 와. 커피 말고 더 시원한 거 사 와.", "더 시원한 거 사 와."),
-            ("서울역으로 와. 서울역 말고 용산역까지 와.", "용산역까지 와."),
+        for (said, answer, dropped) in [
+            ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요.", "월요일에 갈게요. 월요일 말고"),
+            ("우유 사 와. 우유 말고 두유 사 와.", "우유 말고 두유 사 와.", "우유 사 와"),
+            ("3시에 보자. 3시 말고 4시에 보자.", "4시에 보자.", "3시에 보자. 3시 말고"),
+            ("빨간 거 하나, 빨간 거 말고 파란 거 하나.", "파란 거 하나.", "빨간 거 하나"),
+            ("강릉 가자. 강릉 말고 제주도 가자.", "제주도 가자.", "강릉 가자. 강릉 말고"),
         ] {
-            let checked = Answer::check(said, answer, true, true);
-            assert!(matches!(checked, Answer::Unsure { .. }), "{said}: {checked:?}");
+            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told), "{said}");
+            assert_eq!(Answer::check(said, answer, true, false), Answer::Refused, "{said}");
+        }
+        // 거두는 말이 따로 있거나 둘 다 남았다.
+        for (said, answer) in [
+            ("우유 사 와. 아니 우유 말고 두유 사 와.", "두유 사 와."),
+            ("의자 닦아 줘. 의자 말고 책상도 닦아 줘.", "의자 닦아 줘. 의자 말고 책상도 닦아 줘!"),
+            ("국은 국 따로 담아 줘.", "국은 따로 담아 줘."),
+            ("사과는 사과 따로 담아 줘.", "사과는 따로 담아 줘."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
