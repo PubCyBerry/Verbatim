@@ -2512,9 +2512,10 @@ impl Keyboard {
             self.selected = length(cursor);
         }
         let composes = !std::mem::take(&mut self.composing).is_empty();
-        if again && composes && typing.as_ref().is_none_or(|typing| typing.composed().is_empty()) {
+        let spoken = typing.as_ref().is_some_and(|typing| !typing.composed().is_empty());
+        if again && (!stays || composes && !spoken) {
             // 칸을 다시 열면서 밑줄을 풀지 않는 앱이 있다. 자판은 처음부터 다시 조합하므로, 두면 다음에 친 글자가 그 글자를 덮는다. 말한 글과
-            // 한 밑줄이면 받아쓰던 글이 맡는다.
+            // 한 밑줄이면 받아쓰던 글이 맡는다. 입력 종류가 바뀌어 받아쓰던 글을 버릴 때는 여기에서 푼다.
             if let Some(connection) = self.connection(env)? {
                 call(env, &connection, "finishComposingText", "()Z", &[])?;
             }
