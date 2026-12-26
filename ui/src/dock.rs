@@ -118,7 +118,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             true
         }
         Engine::Loading { .. } => {
-            store.toast.set(Some(Toast { text: "모델을 여는 중입니다".to_owned(), undo: false }));
+            store.toast.set(Some(Toast { text: "모델을 여는 중입니다".to_owned(), undo: None }));
             false
         }
         Engine::NoModel | Engine::Failed(_) => {

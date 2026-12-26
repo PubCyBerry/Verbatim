@@ -98,7 +98,7 @@ impl Page for Dictation {
             // 간투어만 말해 다듬은 글이 비었을 때도 보여 줄 것이 없다.
             let failed = data.segments.iter().any(|segment| segment.state == SegmentState::Failed);
             // 받아쓰지 못한 까닭을 이미 알렸으면 덮지 않는다.
-            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: false };
+            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: None };
             return (!failed && !self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
         }
         Vec::new()
@@ -140,13 +140,13 @@ impl Paper {
                 let done = if as_it_was { "말한 그대로 복사했습니다" } else { "모두 복사했습니다" };
                 vec![
                     Act::Do(Order::Copy(source.whole_text(as_it_was))),
-                    Act::Notice { text: done.to_owned(), undo: false },
+                    Act::Notice { text: done.to_owned(), undo: None },
                     Act::Do(Order::Feel(Haptic::Tick)),
                 ]
             }
             "delete" => vec![
                 Act::Do(Order::Ask(Command::DeleteRecord(record))),
-                Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: true },
+                Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) },
                 Act::Do(Order::Feel(Haptic::Discard)),
                 Act::Drop,
             ],

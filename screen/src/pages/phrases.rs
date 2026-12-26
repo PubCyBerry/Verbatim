@@ -6,7 +6,7 @@ use verbatim_core::{
     phrases::{Phrase, Problem, check},
 };
 
-use super::dictionary::{input, note, row, saves};
+use super::dictionary::{input, note, removed, row, saves};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Order, Role},
@@ -43,8 +43,8 @@ pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
 
 /// 자주 쓰는 글을 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
 pub struct PhraseForm {
-    /// 원래 부르는 말. 새로 넣는 글이면 `None`.
-    original: Option<String>,
+    /// 원래 글. 새로 넣는 글이면 `None`.
+    original: Option<Phrase>,
     call: String,
     text: String,
     /// 부르는 말로 쓸 수 없는 까닭.
@@ -59,10 +59,9 @@ const TEXT: Id = Id::one("text-field");
 impl PhraseForm {
     pub fn new(call: Option<String>, data: &Data) -> Self {
         let known = data.phrases.clone();
-        let phrase = call.as_ref().and_then(|call| known.iter().find(|phrase| phrase.call == *call));
-        let original = phrase.map(|phrase| phrase.call.clone());
-        let Phrase { call, text } = phrase.cloned().unwrap_or_default();
-        let problem = check(&known, original.as_deref(), &call);
+        let original = call.and_then(|call| known.iter().find(|phrase| phrase.call == call)).cloned();
+        let Phrase { call, text } = original.clone().unwrap_or_default();
+        let problem = check(&known, original.as_ref().map(|old| old.call.as_str()), &call);
         Self { original, call, text, problem, known }
     }
 
@@ -95,7 +94,7 @@ impl PhraseForm {
     pub fn typed(&mut self, field: Id, text: &str) {
         let value = if field == CALL { &mut self.call } else { &mut self.text };
         text.clone_into(value);
-        self.problem = check(&self.known, self.original.as_deref(), &self.call);
+        self.problem = check(&self.known, self.original.as_ref().map(|old| old.call.as_str()), &self.call);
     }
 
     /// 키보드의 완료 버튼. 넣을 글의 칸에서는 줄을 바꾸므로 부르지 않는다.
@@ -105,8 +104,13 @@ impl PhraseForm {
 
     pub fn act(&self, name: &str) -> Vec<Act> {
         let command = match (name, self.phrase(), &self.original) {
-            ("save", Some(phrase), call) => Command::SavePhrase { call: call.clone(), phrase },
-            ("delete", _, Some(call)) => Command::DeletePhrase(call.clone()),
+            ("save", Some(phrase), old) => {
+                Command::SavePhrase { call: old.as_ref().map(|old| old.call.clone()), phrase }
+            }
+            ("delete", _, Some(phrase)) => {
+                let undo = Command::SavePhrase { call: None, phrase: phrase.clone() };
+                return removed(Command::DeletePhrase(phrase.call.clone()), "자주 쓰는 글을 뺐습니다", undo);
+            }
             _ => return Vec::new(),
         };
         vec![Act::Do(Order::Ask(command)), Act::Back]
@@ -209,6 +213,10 @@ mod tests {
         form.typed(TEXT, "2");
         let save = Command::SavePhrase { call: Some("계좌".to_owned()), phrase: phrase("계좌", "2") };
         assert!(form.act("save")[0] == Act::Do(Order::Ask(save)));
-        assert_eq!(form.act("delete"), [Act::Do(Order::Ask(Command::DeletePhrase("계좌".to_owned()))), Act::Back]);
+        // 되돌리면 창에서 고치던 글이 아니라 있던 글이 돌아온다.
+        let undo = Command::SavePhrase { call: None, phrase: phrase("계좌", "1") };
+        let delete = Act::Do(Order::Ask(Command::DeletePhrase("계좌".to_owned())));
+        let notice = Act::Notice { text: "자주 쓰는 글을 뺐습니다".to_owned(), undo: Some(undo) };
+        assert_eq!(form.act("delete"), [delete, Act::Back, notice]);
     }
 }

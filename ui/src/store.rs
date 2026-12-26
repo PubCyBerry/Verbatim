@@ -6,7 +6,7 @@ use js_sys::Date;
 use leptos::prelude::*;
 use verbatim_core::{
     dictionary::Entry,
-    ipc::{Event, Look},
+    ipc::{Command, Event, Look},
     phrases::Phrase,
     record::{Record, Summary, Usage},
     settings::Settings,
@@ -76,8 +76,8 @@ impl From<Segment> for Piece {
 #[derive(Clone, PartialEq)]
 pub struct Toast {
     pub text: String,
-    /// 지운 기록을 되돌리는 버튼을 함께 보여 줄지 여부.
-    pub undo: bool,
+    /// 있으면 "되돌리기"를 함께 보여 주고, 누르면 이것을 앱에 보낸다.
+    pub undo: Option<Command>,
 }
 
 impl Store {
@@ -132,7 +132,7 @@ impl Store {
             Event::Found(found) => self.found.set(Some(found)),
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Phrases(phrases) => self.phrases.set(phrases),
-            Event::Notice(text) => self.toast.set(Some(Toast { text, undo: false })),
+            Event::Notice(text) => self.toast.set(Some(Toast { text, undo: None })),
             Event::Look(look) => self.look.set(look),
             Event::Back => bridge::press_back(),
             Event::Reopen => self.reopened.update(|count| *count += 1),

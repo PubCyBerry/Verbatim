@@ -95,8 +95,8 @@ pub fn row(
 
 /// 단어를 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
 pub struct WordForm {
-    /// 원래 단어. 새로 넣는 단어면 `None`.
-    original: Option<String>,
+    /// 원래 항목. 새로 넣는 단어면 `None`.
+    original: Option<Entry>,
     word: String,
     heard: String,
 }
@@ -106,9 +106,9 @@ const HEARD: Id = Id::one("heard-field");
 
 impl WordForm {
     pub fn new(word: Option<String>, data: &Data) -> Self {
-        let entry = word.as_ref().and_then(|word| data.dictionary.iter().find(|entry| entry.word == *word));
-        let entry = entry.cloned().unwrap_or_default();
-        Self { original: word.filter(|_| !entry.word.is_empty()), word: entry.word, heard: entry.heard.join(", ") }
+        let original = word.and_then(|word| data.dictionary.iter().find(|entry| entry.word == word)).cloned();
+        let entry = original.clone().unwrap_or_default();
+        Self { original, word: entry.word, heard: entry.heard.join(", ") }
     }
 
     pub fn title(&self) -> &'static str {
@@ -147,12 +147,20 @@ impl WordForm {
 
     pub fn act(&self, name: &str) -> Vec<Act> {
         let command = match (name, self.entry(), &self.original) {
-            ("save", Some(entry), word) => Command::SaveWord { word: word.clone(), entry },
-            ("delete", _, Some(word)) => Command::DeleteWord(word.clone()),
+            ("save", Some(entry), old) => Command::SaveWord { word: old.as_ref().map(|old| old.word.clone()), entry },
+            ("delete", _, Some(entry)) => {
+                let undo = Command::SaveWord { word: None, entry: entry.clone() };
+                return removed(Command::DeleteWord(entry.word.clone()), "단어를 뺐습니다", undo);
+            }
             _ => return Vec::new(),
         };
         vec![Act::Do(Order::Ask(command)), Act::Back]
     }
+}
+
+/// `delete`로 항목을 빼고 창을 닫는다. 되돌릴 수 있으므로 묻지 않고, 알림에서 되돌리면 `undo`를 시킨다.
+pub fn removed(delete: Command, text: &str, undo: Command) -> Vec<Act> {
+    vec![Act::Do(Order::Ask(delete)), Act::Back, Act::Notice { text: text.to_owned(), undo: Some(undo) }]
 }
 
 /// 창의 아래에 놓는 "빼기"와 "저장". 새로 넣는 것이면 "빼기"가 없다.

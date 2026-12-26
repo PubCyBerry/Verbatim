@@ -129,7 +129,7 @@ impl Dock {
                 vec![ask(Command::Start { resume: self.wide() }), feel(Haptic::Start)]
             }
             Engine::Loading { .. } => {
-                vec![Act::Notice { text: "모델을 여는 중입니다".to_owned(), undo: false }]
+                vec![Act::Notice { text: "모델을 여는 중입니다".to_owned(), undo: None }]
             }
             Engine::NoModel | Engine::Failed(_) => vec![Act::Open(PageName::Models)],
         }
