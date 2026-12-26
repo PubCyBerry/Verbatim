@@ -116,7 +116,7 @@ impl Card {
         {
             last.was.insert(0, ' ');
         }
-        Self::new(&change).with_note(Some(note))
+        Self::new(&around(change, dropped)).with_note(Some(note))
     }
 
     pub fn with_note(self, note: Option<String>) -> Self {
@@ -233,6 +233,33 @@ pub fn window(lines: &[Line], count: usize) -> Range<usize> {
     start..(start + count).min(lines.len())
 }
 
+/// 카드에 넣을 글이 이보다 길면(글자) 뺀 말의 둘레만 넣는다. 카드에는 몇 줄만 보이는데 그릴 때마다 모든 낱말의 폭을 잰다.
+const LONGEST: usize = 600;
+
+/// 뺀 말의 앞에 남기는 글과 뒤에 남기는 글의 길이(글자).
+const BESIDE: [usize; 2] = [150, 300];
+
+/// 글이 길면 `dropped`를 뺀 곳의 둘레만 남긴 것.
+fn around(change: Change, dropped: &str) -> Change {
+    let Change { text, parts } = &change;
+    if text.chars().count() <= LONGEST {
+        return change;
+    }
+    let told = parts.iter().find(|part| part.was.contains(dropped));
+    let Some(told) = told.or_else(|| parts.iter().max_by_key(|part| part.was.len())) else { return change };
+    let (head, tail) = (&text[..told.now.start], &text[told.now.end..]);
+    let start = head.char_indices().rev().nth(BESIDE[0]).map_or(0, |(at, _)| at);
+    let start = head[start..].find(char::is_whitespace).filter(|_| start > 0).map_or(start, |at| start + at + 1);
+    let end = tail.char_indices().nth(BESIDE[1]).map_or(tail.len(), |(at, _)| at);
+    let end = tail[..end].rfind(char::is_whitespace).filter(|_| end < tail.len()).unwrap_or(end) + told.now.end;
+    // 끝에 걸친 곳은 뺀다.
+    let start = parts.iter().filter(|part| part.now.start < start).map(|part| part.now.end).fold(start, usize::max);
+    let end = parts.iter().filter(|part| part.now.end > end).map(|part| part.now.start).fold(end, usize::min);
+    let inside = parts.iter().filter(|part| start <= part.now.start && part.now.end <= end);
+    let parts = inside.map(|part| Part { was: part.was.clone(), now: part.now.start - start..part.now.end - start });
+    Change { parts: parts.collect(), text: text[start..end].to_owned() }
+}
+
 /// `was`에서 알림에 적은 `dropped`나 이어진 문장들을 통째로 뺀 것으로 본 바뀐 곳. 둘 다 없으면 `None`이다.
 ///
 /// [`diff`]는 앞뒤가 같은 글에서 "3시에 만나자. 우리 내일 저녁"처럼 두 문장에 걸친 자리를 고르기도 한다. 알림에 적은 말과 줄을 그은 곳이
@@ -249,16 +276,33 @@ fn whole(was: &str, now: &str, dropped: &str) -> Option<Change> {
         let after = was[end..].trim_start_matches(['.', '?', '!', '。', ',']).trim_start();
         at..was.len() - after.len()
     });
-    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-    let kept = letters(now);
+    // 글자와 숫자만 견준다. 빼고 남은 글을 후보마다 만들지 않고, 앞뒤에서 같은 글자의 수로 안다.
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<char>>();
+    let (said, kept) = (letters(was), letters(now));
+    let ahead = said.iter().zip(&kept).take_while(|(a, b)| a == b).count();
+    let behind = said.iter().rev().zip(kept.iter().rev()).take_while(|(a, b)| a == b).count();
+    let mut count = 0;
+    let counts: Vec<usize> = was
+        .char_indices()
+        .flat_map(|(_, c)| {
+            let before = std::iter::repeat_n(count, c.len_utf8());
+            count += usize::from(c.is_alphanumeric());
+            before
+        })
+        .collect();
+    let count = |at: usize| counts.get(at).copied().unwrap_or(said.len());
+    let leaves_kept = |gone: &Range<usize>| {
+        let (from, to) = (count(gone.start), count(gone.end));
+        said.len() - (to - from) == kept.len() && from <= ahead && said.len() - to <= behind
+    };
     // 앞 문장의 동사를 이어 쓴 답은 뺀 것 말고도 다르다. "지훈이한테 열쇠 맡겨. … 수빈이한테 맡겨."를 "수빈이한테 열쇠 맡겨."로
     // 적으면 "열쇠"는 새 말이다.
     let tries = told.clone().chain(runs).map(|gone| (gone, true)).chain(told.map(|gone| (gone, false)));
     tries.into_iter().find_map(|(gone, exact)| {
-        let rest = [&was[..gone.start], &was[gone.end..]].concat();
-        if gone.is_empty() || exact && letters(&rest) != kept {
+        if gone.is_empty() || exact && !leaves_kept(&gone) {
             return None;
         }
+        let rest = [&was[..gone.start], &was[gone.end..]].concat();
         let mut change = diff(rest.trim_end(), now.to_owned());
         // 뺀 자리의 앞에서 바뀐 문장 부호만큼 밀린다.
         let (mut at, mut before, mut old, mut new) = (gone.start, 0, 0, 0);
@@ -313,6 +357,60 @@ mod tests {
     fn card(text: &str, parts: &[(&str, Range<usize>)]) -> Card {
         let parts = parts.iter().map(|(was, now)| Part { was: (*was).to_owned(), now: now.clone() }).collect();
         Card { text: text.to_owned(), parts, note: None }
+    }
+
+    /// `count`개의 문장을 말하며 할 일 하나를 거두고 군말도 뺀 글.
+    fn long(count: usize, fillers: usize) -> (String, String, &'static str) {
+        const GONE: &str = "은행에 가 줘. 은행은 닫았겠다";
+        let (mut was, mut now) = (String::new(), String::new());
+        for n in 0..count {
+            let one = format!("{n}번째 줄에는 창고에 있는 상자를 {}개 옮겼다고 적어 두었어. ", n * 7 % 90 + 2);
+            was += if n % fillers == fillers / 2 { "음 " } else { "" };
+            was += &one;
+            now += &one;
+            if n == count / 2 {
+                was += &format!("{GONE}. ");
+                for text in [&mut was, &mut now] {
+                    text.push_str("우체국에 가 줘. ");
+                }
+            }
+        }
+        (was, now, GONE)
+    }
+
+    #[test]
+    #[ignore = "measures the speed"]
+    fn long_speed() {
+        for (count, fillers) in [(20, 7), (150, 7), (200, 7), (360, 7), (360, 1000)] {
+            let (was, now, gone) = long(count, fillers);
+            let since = std::time::Instant::now();
+            let card = Card::dropped(&was, &now, gone);
+            println!(
+                "{count} sentences, {} letters: {:?}, {} parts",
+                was.chars().count(),
+                since.elapsed(),
+                card.parts.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_shown_around_what_was_left_out() {
+        for fillers in [7, 1000] {
+            for count in [1, 5, 40, 360] {
+                let (was, now, gone) = long(count, fillers);
+                let card = Card::dropped(&was, &now, gone);
+                assert_eq!(card.note.as_deref(), Some("\"은행에 가 줘. 은행은 닫았겠다\"를 뺐습니다"));
+                assert!(card.text.chars().count() <= LONGEST && now.contains(&card.text), "{count} {fillers}");
+                assert_eq!(card.parts.iter().filter(|part| part.was.contains(gone)).count(), 1, "{count} {fillers}");
+                // 바뀐 곳을 앞의 말로 바꾸면 말한 글의 일부다.
+                let mut back = card.text.clone();
+                for part in card.parts.iter().rev() {
+                    back.replace_range(part.now.clone(), &part.was);
+                }
+                assert!(was.contains(back.trim()), "{count} {fillers}: {back:?}");
+            }
+        }
     }
 
     /// 한 글자의 폭이 1일 때의 줄. 새로 넣은 말은 `[]`, 뺀 말은 `()`로 묶는다.
