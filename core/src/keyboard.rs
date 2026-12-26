@@ -217,12 +217,14 @@ pub struct Turn {
     closed: Option<u64>,
     /// 화면을 돌린 뒤 앱이 아직 입력란을 열지 않았는지 여부.
     expects: bool,
+    /// 키보드를 다시 보여 달라고 했는지 여부. 돌릴 때마다 한 번만 한다.
+    asked: bool,
 }
 
 impl Turn {
     /// 키보드의 화면을 새로 만들었다.
     pub fn begin(&mut self, now: u64) {
-        (self.turned, self.expects) = (Some(now), true);
+        (self.turned, self.expects, self.asked) = (Some(now), true, false);
     }
 
     fn recent(&self, now: u64) -> bool {
@@ -256,6 +258,20 @@ impl Turn {
     /// 앱이 입력란을 열었다. 화면을 돌린 뒤 처음 연 것이면 `true`다.
     pub fn is_first(&mut self) -> bool {
         std::mem::take(&mut self.expects)
+    }
+
+    /// 앱이 받아쓰던 칸을 열었는데 키보드가 보이지 않으면, 다시 보여 달라고 해야 하는지 여부.
+    ///
+    /// Android 17부터는 앱이 화면을 다시 만들면 시스템이 키보드를 닫은 채로 둔다. 새 칸이 열리기 전에 닫힌 것만 그렇게 본다. 새 칸에
+    /// 보였다가 닫힌 것은 사용자가 닫은 것일 수 있다. 앱이 답하지 않는 동안 키보드가 멈추면 그 사이의 시간이 짧게 재어지므로 시간으로는
+    /// 가리지 못한다.
+    pub fn misses_keyboard(&self) -> bool {
+        self.waits() && self.expects && !self.asked
+    }
+
+    /// 키보드를 다시 보여 달라고 했다. 그때부터 다시 기다린다.
+    pub fn ask(&mut self, now: u64) {
+        (self.closed, self.asked) = (Some(now), true);
     }
 }
 
@@ -1386,6 +1402,11 @@ impl Typing {
         self.leave_doubled();
     }
 
+    /// 글이 바뀔 때마다 입력란을 다시 여는 앱인지 여부.
+    pub fn is_restless(&self) -> bool {
+        self.restless
+    }
+
     /// 두 번 적힌 채로 둔다.
     pub fn leave_doubled(&mut self) {
         self.typed.leave_doubled();
@@ -2404,6 +2425,39 @@ mod tests {
         typing.update(&segment(0, Listening, "네"));
         typing.update(&segment(0, Done, "네, 가요."));
         assert_eq!(typing.rejoin(SENTENCE, Reading::Text("다른 칸의 네"), None, 1), None);
+    }
+
+    #[test]
+    fn the_keyboard_is_asked_back_only_when_it_was_hidden_before_the_new_field() {
+        let turned = || {
+            let mut turn = Turn::default();
+            turn.begin(1000);
+            turn
+        };
+        // 닫힌 뒤에 새 칸이 열렸다. 한 번만 부탁하고, 그때부터 다시 기다린다.
+        let mut turn = turned();
+        assert!(!turn.misses_keyboard());
+        assert!(turn.close(1200) && turn.misses_keyboard());
+        turn.ask(1600);
+        assert!(!turn.misses_keyboard() && !turn.lapsed(1600 + HELD - 1) && turn.lapsed(1600 + HELD));
+        assert!(!turn.open(1600 + HELD));
+        // 새 칸에 보인 뒤에 닫혔으면 아무리 빨라도 사용자가 닫은 것일 수 있다.
+        let mut turn = turned();
+        turn.close(1200);
+        assert!(turn.open(1500) && turn.is_first() && turn.close(1501) && !turn.misses_keyboard());
+        // 시스템이 다시 보여 주었거나, 돌리지 않았다.
+        let mut turn = turned();
+        turn.close(1200);
+        turn.open(1300);
+        assert!(!turn.misses_keyboard());
+        let mut turn = Turn::default();
+        assert!(!turn.close(1200) && !turn.misses_keyboard());
+        // 다시 돌리면 다시 부탁할 수 있다.
+        let mut turn = turned();
+        turn.close(1200);
+        turn.ask(1300);
+        turn.begin(1400);
+        assert!(turn.close(1500) && turn.misses_keyboard());
     }
 
     #[test]
