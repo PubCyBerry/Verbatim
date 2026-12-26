@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     panic,
     path::{Path, PathBuf},
@@ -164,7 +164,7 @@ impl Prefs {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
-        write(&self.dir.join(SETTINGS), settings)
+        save(&self.dir.join(SETTINGS), settings)
     }
 
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부. 앱을 다시 설치하거나 업데이트했으면 다시 찾는다.
@@ -299,7 +299,7 @@ impl Prefs {
 
 /// `dir`에 저장한 설정. 저장한 것이 없으면 0.6.1까지의 앱이 저장한 설정을 읽는다.
 pub fn saved_settings(dir: &Path) -> Settings {
-    if let Some(settings) = read::<Settings>(&dir.join(SETTINGS)) {
+    if let Some(settings) = read_kept::<Settings>(&dir.join(SETTINGS)) {
         return settings.upgrade();
     }
     let old = dir.with_file_name("shared_prefs").join("settings.xml");
@@ -313,13 +313,53 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&text).inspect_err(|e| error!("Verbatim", "{}: {}", path.display(), place(e))).ok()
 }
 
+/// [`read`]와 같고, 읽을 수 없는 파일은 이름을 바꿔 남겨 둔다. 그대로 두면 다음에 저장할 때 덮어쓴다.
+///
+/// 배운 낱말과 사용량에는 쓰지 않는다. 사용자가 지운 뒤에도 남긴 파일에 그 내용이 남는다.
+pub fn read_kept<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let value = read(path);
+    // 빈 파일에는 남길 것이 없다.
+    if value.is_none() && fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+        let names = (1..).map(|number| path.with_extension(format!("unreadable-{number}")));
+        let aside = names.into_iter().find(|name| !name.exists()).expect("the names never end");
+        error!("Verbatim", "keeping {} as {}", path.display(), aside.display());
+        let _ = fs::rename(path, aside);
+    }
+    value
+}
+
 /// 쓰는 도중에 프로세스가 죽어도 앞의 내용이 남도록 다른 파일에 쓴 뒤 이름을 바꾼다. 실패하면 로그도 남긴다.
+///
+/// 저장한 직후에 휴대폰이 강제로 꺼지면 빈 파일이 남을 수 있다. 사용자가 만든 것은 [`save`]로 쓴다.
 pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let text = serde_json::to_vec(value).expect("the value has only string keys");
+    replace(path, &to_json(value), false)
+}
+
+/// [`write`]와 같고, 내용이 저장 장치에 다 옮겨진 뒤에 이름을 바꾼다. 오래 걸릴 수 있으므로 메인 스레드에서 부르지 않는다.
+pub fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    replace(path, &to_json(value), true)
+}
+
+fn to_json(value: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(value).expect("the value has only string keys")
+}
+
+/// 파일의 내용을 `text`로 바꾼다. `synced`이면 휴대폰이 바로 꺼져도 앞의 내용이나 새 내용이 온전히 남는다.
+pub fn replace(path: &Path, text: &[u8], synced: bool) -> io::Result<()> {
     let new = path.with_extension("tmp");
-    fs::write(&new, text)
-        .and_then(|()| fs::rename(&new, path))
-        .inspect_err(|e| error!("Verbatim", "could not save {}: {e}", path.display()))
+    let write = || {
+        let mut file = File::create(&new)?;
+        file.write_all(text)?;
+        if synced {
+            file.sync_all()?;
+        }
+        drop(file);
+        fs::rename(&new, path)
+    };
+    write().inspect_err(|e| {
+        error!("Verbatim", "could not save {}: {e}", path.display());
+        let _ = fs::remove_file(&new);
+    })
 }
 
 #[cfg(test)]
@@ -331,6 +371,25 @@ mod tests {
 
     use super::*;
     use crate::panics::HOOK;
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_set_aside() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("dictionary.json");
+        for (number, broken) in [(1, "[{\"word\":\"Hexa"), (2, "\0\0\0\0")] {
+            fs::write(&path, broken).unwrap();
+            assert_eq!(read_kept::<Vec<u32>>(&path), None);
+            save(&path, &[number]).unwrap();
+            assert_eq!(read_kept::<Vec<u32>>(&path), Some(vec![number]));
+            let aside = dir.path().join(format!("dictionary.unreadable-{number}"));
+            assert_eq!(fs::read_to_string(aside).unwrap(), broken);
+        }
+        // 없거나 빈 파일에는 남길 것이 없다.
+        fs::write(&path, "").unwrap();
+        assert_eq!(read_kept::<Vec<u32>>(&path), None);
+        assert_eq!(read_kept::<Vec<u32>>(&dir.path().join("none.json")), None);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
 
     #[test]
     fn the_keyboard_tells_of_images_once_and_the_app_explains_again() {

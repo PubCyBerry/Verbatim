@@ -15,6 +15,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -2624,7 +2625,8 @@ impl Keyboard {
                 error!("Verbatim", "keyboard: {e}");
             }
         }
-        controller().save_learned();
+        // 저장 장치에 다 옮겨질 때까지 기다리므로 메인 스레드에서 하지 않는다.
+        thread::spawn(|| controller().save_learned());
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
 
 use verbatim_core::keys::{Memory, Shared};
 
-use crate::prefs::{read, write};
+use crate::prefs::{read, save};
 
 const LEARNED: &str = "learned.json";
 
@@ -35,7 +35,7 @@ impl Learned {
     pub fn save(&self) -> io::Result<()> {
         let path = self.path.lock().unwrap();
         let Some(memory) = self.memory.take_changed() else { return Ok(()) };
-        write(&path, &memory).inspect_err(|_| self.memory.touch())
+        save(&path, &memory).inspect_err(|_| self.memory.touch())
     }
 }
 
