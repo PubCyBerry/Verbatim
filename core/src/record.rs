@@ -38,11 +38,17 @@ pub struct Record {
 }
 
 impl Record {
+    /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다.
+    pub fn spoken_at(&self) -> u64 {
+        self.segments.iter().map(|segment| segment.started_at + segment.audio_ms).fold(self.id, u64::max)
+    }
+
     pub fn summary(&self) -> Summary {
         let cast = Cast::of(&self.segments);
         let text = prose::paragraphs(&self.segments, &cast).iter().map(|p| p.text()).collect::<Vec<_>>().join(" ");
         Summary {
             id: self.id,
+            spoken_at: self.spoken_at(),
             source: self.source,
             preview: text.chars().take(PREVIEW_CHARS).collect(),
             chars: text.chars().filter(|c| !c.is_whitespace()).count(),
@@ -67,6 +73,8 @@ pub fn speaker_name(names: &[(i32, String)], speaker: i32) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Summary {
     pub id: u64,
+    /// 마지막으로 말을 마친 시각(epoch ms).
+    pub spoken_at: u64,
     pub source: Source,
     pub preview: String,
     /// 공백을 뺀 글자의 수.
@@ -102,7 +110,7 @@ impl Keep {
         }
     }
 
-    /// `at`에 시작한 기록을 `now`에 지워야 하는지 여부(epoch ms).
+    /// `at`에 마지막으로 말한 기록을 `now`에 지워야 하는지 여부(epoch ms).
     pub fn expired(self, at: u64, now: u64) -> bool {
         let days = match self {
             Self::Forever => return false,
@@ -117,7 +125,7 @@ impl Keep {
     /// 두는 기간을 이것으로 바꾸기 전에 묻는 말. 제목과 설명이고, 지워지는 것이 없으면 물을 것도 없다. `learned`는 배운 낱말이
     /// 있는지 여부.
     pub fn asking(self, records: &[Summary], learned: bool, now: u64) -> Option<(String, String)> {
-        let count = records.iter().filter(|record| self.expired(record.id, now)).count();
+        let count = records.iter().filter(|record| self.expired(record.spoken_at, now)).count();
         let words = self == Self::Never && learned;
         let what = match (self, count, words) {
             (_, 0, false) => return None,
@@ -197,7 +205,7 @@ mod tests {
     #[test]
     fn a_shorter_time_asks_only_when_something_is_deleted() {
         let now = 100 * DAY_MS;
-        let records = [1, 5, 20].map(|days| Summary { id: now - days * DAY_MS, ..Summary::default() });
+        let records = [1, 5, 20].map(|days| Summary { spoken_at: now - days * DAY_MS, ..Summary::default() });
         let ask = |keep: Keep, learned| keep.asking(&records, learned, now);
         assert_eq!(ask(Keep::Forever, true), None);
         assert_eq!(ask(Keep::Month, true), None);

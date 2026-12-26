@@ -553,7 +553,7 @@ fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
 #[test]
 fn a_shorter_time_asks_before_it_deletes_records() {
     let now = FakeCalendar.now();
-    let old = Summary { id: now - 3 * 86_400_000, preview: "사흘 전".to_owned(), ..Summary::default() };
+    let old = Summary { spoken_at: now - 3 * 86_400_000, preview: "사흘 전".to_owned(), ..Summary::default() };
     let open = || {
         let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
         rig.screen.apply(Event::Records(vec![old.clone()]), rig.now);

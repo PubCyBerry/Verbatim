@@ -56,8 +56,8 @@ pub struct Records {
     kept: BTreeMap<u64, Kept>,
     /// 전사를 마친 구간이 없어 목록에 넣지 않은 파일. 받아쓰는 도중에 앱이 종료되면 남는다.
     unlisted: Vec<u64>,
-    /// 마지막에 지운 기록. 파일은 다음에 다른 기록을 지울 때까지 남겨 둔다.
-    trashed: Option<u64>,
+    /// 마지막에 지운 기록과 마지막으로 말한 시각. 파일은 다음에 다른 기록을 지울 때까지 남겨 둔다.
+    trashed: Option<(u64, u64)>,
     pub usage: Vec<Usage>,
     pub dictionary: Vec<Entry>,
     pub phrases: Vec<Phrase>,
@@ -195,21 +195,21 @@ impl Records {
         let path = self.path(id);
         if path.exists() {
             report(&path, fs::rename(&path, self.trash(id)))?;
-            self.trashed = Some(id);
+            self.trashed = Some((id, self.kept.get(&id).map_or(id, |kept| kept.summary.spoken_at)));
         }
         self.kept.remove(&id);
         Ok(())
     }
 
     fn empty_trash(&mut self) {
-        if let Some(old) = self.trashed.take() {
+        if let Some((old, _)) = self.trashed.take() {
             let _ = fs::remove_file(self.trash(old));
         }
     }
 
     /// 마지막에 지운 기록을 되돌린다.
     pub fn restore(&mut self) -> io::Result<()> {
-        let Some(id) = self.trashed else { return Ok(()) };
+        let Some((id, _)) = self.trashed else { return Ok(()) };
         report(&self.path(id), fs::rename(self.trash(id), self.path(id)))?;
         self.trashed = None;
         if let Some(record) = self.load(id).filter(|r| !r.segments.is_empty()) {
@@ -220,15 +220,17 @@ impl Records {
 
     /// 두는 기간이 지난 기록을 지운다. `except`는 아직 받아쓰고 있는 기록. 목록에서 지운 것이 있으면 true.
     pub fn expire(&mut self, keep: Keep, now: u64, except: &[u64]) -> bool {
-        if self.trashed.is_some_and(|id| keep.expired(id, now)) {
+        if self.trashed.is_some_and(|(_, spoken_at)| keep.expired(spoken_at, now)) {
             self.empty_trash();
         }
-        let expired = |id: &u64| keep.expired(*id, now) && !except.contains(id);
-        let old: Vec<u64> = self.kept.keys().copied().filter(expired).collect();
+        let old = self.kept.values().map(|kept| &kept.summary);
+        let old = old.filter(|summary| keep.expired(summary.spoken_at, now) && !except.contains(&summary.id));
+        let old: Vec<u64> = old.map(|summary| summary.id).collect();
         for id in &old {
             let _ = fs::remove_file(self.path(*id));
             self.kept.remove(id);
         }
+        let expired = |id: &u64| keep.expired(*id, now) && !except.contains(id);
         let unlisted = std::mem::take(&mut self.unlisted);
         self.unlisted =
             unlisted.into_iter().filter(|id| !expired(id) || remove_if_exists(&self.path(*id)).is_err()).collect();
