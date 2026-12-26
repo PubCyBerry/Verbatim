@@ -1582,6 +1582,11 @@ impl Typing {
         known.unwrap_or(matches!(self.origin, Origin::After(_)))
     }
 
+    /// 이번에 말한 글 전체를 [`Self::take_whole`]로 한 번 더 꺼내게 한다. 그 사이에 손을 대면 꺼내지 않는다.
+    fn whole_again(&mut self) {
+        self.fresh = true;
+    }
+
     /// 말이 끝났을 때 정리할 글을 꺼낸다. 한 번의 받아쓰기에서 한 번만 꺼낼 수 있고, 사용자가 손을 댔으면 꺼낼 수 없다.
     pub fn take_whole(&mut self) -> Option<Whole> {
         if self.sealed.is_some() && !self.waiting.is_empty() && self.waiting.iter().all(Waiting::is_heard) {

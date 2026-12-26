@@ -5,10 +5,12 @@
 //!
 //! 말이 끝나면 이번에 말한 글 전체를 한 번 정리한다. 모두 밑줄 친 글이면 그대로 두고 답을 기다리고, 앞의 글을 이미 확정했으면 나머지도
 //! 확정하고 기다렸다가 한 번에 바꾼다.
+//!
+//! 무엇을 뺐는지 알려야 하는 답은 말이 끝나기 전에는 넣지 않는다. 듣는 동안에는 알릴 자리가 없고, 그대로 보내면 할 일이 빠진 글이 나간다.
 
 use super::{
     Edit, Typing,
-    arranging::{self, Arranging, Room},
+    arranging::{self, Arranging, Room, Whole},
     one_break,
     swap::Swap,
 };
@@ -69,7 +71,7 @@ pub struct Ear {
 pub enum Answer {
     /// 다듬은 글. 믿을 수 있는지 확인했다.
     Tidied(String),
-    /// 말한 것을 거둔 것인지 확신할 수 없는 글. 넣고, 무엇을 뺐는지 알린다.
+    /// 말한 것을 거둔 것인지 확신할 수 없는 글. 말이 끝나면 넣고, 무엇을 뺐는지 알린다.
     Unsure(Unsure),
     /// 고칠 것이 없다.
     Same,
@@ -141,6 +143,16 @@ struct Doubt {
     dropped: String,
 }
 
+/// 말이 끝나면 넣을 답.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Held {
+    /// 답을 받을 때 그 앞에 확정해 둔 말한 글.
+    before: String,
+    /// 말한 글 전체에서 맡긴 글이 시작하는 자리. 말이 끝난 뒤에 정한다.
+    at: usize,
+    doubt: Doubt,
+}
+
 /// 지금까지 맡긴 것과 답의 수.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -181,6 +193,10 @@ pub struct Tidying {
     mended: Option<String>,
     /// 말하는 동안 온, 줄을 나눈 답과 그 원래 글. 말이 끝났을 때 글이 그대로면 쓴다.
     lined: Option<(String, String)>,
+    /// 말하는 동안 온, 뺀 말을 알려야 하는 답. 말이 끝났을 때 글이 그대로면 넣고 알린다.
+    held: Vec<Held>,
+    /// `held`를 넣게 한 때와 그때의 확정한 글. 넣은 뒤에 글 전체를 묻는다.
+    putting: Option<(u64, String)>,
     /// 답을 받아 넣었거나 그대로 두기로 한 글.
     answered: Option<String>,
     /// 말한 것을 뺐는지 확신할 수 없는 채로 넣은 글.
@@ -291,7 +307,19 @@ impl Tidying {
         if self.ear.listening || self.unheard.is_some() {
             return;
         }
+        if let Some((since, typed)) = &self.putting
+            && *since == now
+            && typing.typed() == typed
+        {
+            // 넣게 하고 아직 넣기 전이다.
+            self.next = Some(now + 1);
+            return;
+        }
+        self.putting = None;
         let Some(whole) = typing.take_whole() else { return };
+        if self.put_held(typing, &whole, room, now, steps) {
+            return;
+        }
         let lined = self.lined.take().filter(|(said, _)| *said == whole.text).map(|(_, lined)| lined);
         let ruled = if whole.listed { None } else { refine::relayout(&whole.text) };
         if let Some(text) = ruled.or(lined).filter(|_| room.lines) {
@@ -321,6 +349,52 @@ impl Tidying {
                 self.asked = Some(Asked { number, last, text: whole.text, until: now + LIMIT, ended: Some(now) });
             }
         }
+    }
+
+    /// 말하는 동안 받아 둔 답을 넣는다. 넣을 것이 없으면 `false`다.
+    fn put_held(&mut self, typing: &mut Typing, whole: &Whole, room: Room, now: u64, steps: &mut Vec<Step>) -> bool {
+        let mut held = std::mem::take(&mut self.held);
+        if whole.listed {
+            return false;
+        }
+        // 그 사이에 앞의 글이 달라졌으면 어디에 있던 글인지 모른다.
+        let typed = typing.typed();
+        held.retain(|held| typed.starts_with(&held.before));
+        held.iter_mut().for_each(|held| held.at = held.before.len().saturating_sub(Typing::lead(typed)));
+        let mut again = false;
+        let text = if let Some(at) = held.iter().position(|held| held.at == 0 && held.doubt.was == whole.text) {
+            let mut one = held.swap_remove(at);
+            let doubt = &mut one.doubt;
+            if room.lines
+                && let Some(lines) = refine::relayout(&doubt.now)
+            {
+                doubt.now = lines;
+            } else if !room.lines && doubt.now.contains('\n') {
+                return false;
+            }
+            let text = doubt.now.clone();
+            held = vec![one];
+            text
+        } else {
+            // 글의 일부에 줄을 나눈 답은 앞뒤의 말과 맞지 않는다.
+            held.retain(|held| !held.doubt.now.contains('\n'));
+            let text = merge(&whole.text, &mut held);
+            if held.is_empty() {
+                return false;
+            }
+            typing.whole_again();
+            self.next = Some(now);
+            again = true;
+            text
+        };
+        self.stop(steps);
+        write(steps, typing, true, Typing::confirm);
+        self.putting = again.then(|| (now, typing.typed().to_owned()));
+        for Held { doubt: Doubt { was, now, dropped }, .. } in held {
+            self.doubt(&was, &now, Some(dropped));
+        }
+        self.put(typing, &text, steps);
+        true
     }
 
     fn ask(&mut self, text: &str, language: Option<String>, steps: &mut Vec<Step>) -> u64 {
@@ -392,12 +466,25 @@ impl Tidying {
             }
             answer => answer,
         };
+        let mut steps = Vec::new();
+        if let (Answer::Tidied(text), Some(asked), None) = (&answer, &asked, self.ear.end)
+            && let Some(dropped) = dropped.take()
+        {
+            if self.asked_text(typing, asked).is_some() {
+                // 이어 말한 글까지 다시 물은 답이 앞의 답을 대신한다.
+                self.held.retain(|held| held.before != typing.typed());
+                let doubt = Doubt { was: asked.text.clone(), now: text.clone(), dropped };
+                self.held.push(Held { before: typing.typed().to_owned(), at: 0, doubt });
+                self.settled = Some(asked.text.clone());
+            }
+            steps.extend(self.follow(typing, self.ear, now));
+            return steps;
+        }
         if let Answer::Tidied(text) = &answer
             && let Some(was) = was
         {
             self.doubt(was, text, dropped);
         }
-        let mut steps = Vec::new();
         let end = self.ear.end;
         let fits = |text: &str| end.is_some_and(|room| room.lines || !text.contains('\n'));
         if let Some(arranging) = arranging
@@ -456,7 +543,7 @@ impl Tidying {
     /// `was`의 자리에 `now`를 넣으려고 한다. `dropped`는 거둔 것인지 확신할 수 없는 채로 뺀 말이다.
     fn doubt(&mut self, was: &str, now: &str, dropped: Option<String>) {
         // 다듬은 글을 다시 다듬어도 앞에서 뺀 말은 빠진 채다. 넣지 못할 수 있으므로 앞의 것도 남긴다.
-        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| holds(was, &doubt.now)).cloned().collect();
+        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| times(was, &doubt.now) > 0).cloned().collect();
         self.doubts.extend(again.into_iter().map(|doubt| Doubt { now: now.to_owned(), ..doubt }));
         self.doubts.extend(dropped.map(|dropped| Doubt { was: was.to_owned(), now: now.to_owned(), dropped }));
     }
@@ -465,17 +552,19 @@ impl Tidying {
     ///
     /// 넣지 못했거나, 되돌렸거나, 손을 댄 뒤에는 `None`이다.
     pub fn dropped(&self, typing: &Typing) -> Option<String> {
-        typing.untidy()?;
-        let typed = typing.typed();
-        let stands = |doubt: &&Doubt| holds(typed, &doubt.now) && !holds(typed, &doubt.was);
+        let (typed, plain) = (typing.typed(), typing.untidy()?.to);
+        // 같은 말을 또 했으면 하나를 뺀 뒤에도 남아 있다.
+        let left = |was: &str| times(typed, was) > 0 && times(typed, was) >= times(&plain, was);
+        let stands = |doubt: &&Doubt| times(typed, &doubt.now) > 0 && !left(&doubt.was);
         let mut dropped: Vec<&str> = self.doubts.iter().filter(stands).map(|doubt| doubt.dropped.as_str()).collect();
         dropped.dedup();
         (!dropped.is_empty()).then(|| dropped.join(" "))
     }
 
-    /// 뺀 말을 더 알리지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
+    /// 뺀 말을 더 알리지 않고, 알려야 하는 답은 넣지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
     pub fn forget(&mut self) {
         self.doubts.clear();
+        self.held.clear();
     }
 
     /// 맡긴 구간들의 글이 맡길 때와 같으면 그 글.
@@ -509,11 +598,35 @@ impl Tidying {
     }
 }
 
-/// `text`에 `part`가 있는지 여부. 끝 마침표와 이어진 줄바꿈의 수, 대소문자는 보지 않는다.
+/// `text`에 `part`가 있는 횟수. 끝 마침표와 이어진 줄바꿈의 수, 대소문자는 보지 않는다.
 ///
 /// 웹의 편집기는 줄바꿈 하나를 둘로 읽어 주고, 문장의 가운데에 넣은 글은 소문자로 시작할 수 있다.
-fn holds(text: &str, part: &str) -> bool {
-    one_break(text).to_lowercase().contains(&one_break(bare(part)).to_lowercase())
+fn times(text: &str, part: &str) -> usize {
+    one_break(text).to_lowercase().matches(&one_break(bare(part)).to_lowercase()).count()
+}
+
+/// 말한 글 전체 `text`에서 `held`의 글을 차례대로 답으로 바꾼 글. `held`에는 바꾼 것만 남긴다.
+///
+/// 같은 말을 또 했을 수 있으므로 그 답을 받은 자리에 있는 글만 바꾼다.
+fn merge(text: &str, held: &mut Vec<Held>) -> String {
+    let (mut merged, mut done) = (String::new(), 0);
+    held.retain(|Held { at, doubt, .. }| {
+        // 이어 말하면 앞 문장의 끝 마침표가 달라질 수 있다.
+        let (was, now) = (bare(&doubt.was), bare(&doubt.now));
+        let Some(start) = text.get(*at..).and_then(|rest| rest.find(was)).map(|found| at + found) else { return false };
+        let after = &text[start + was.len()..];
+        let moved = text[*at..start].contains(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric);
+        if moved || start < done {
+            return false;
+        }
+        merged += &text[done..start];
+        merged += now;
+        // 답이 물음표로 끝나면 마침표를 겹쳐 적지 않는다.
+        let rest = if now.ends_with(char::is_alphanumeric) { after } else { after.trim_start_matches(['.', '。']) };
+        done = text.len() - rest.len();
+        true
+    });
+    merged + &text[done..]
 }
 
 /// 끝 마침표를 뺀 글. 끝 마침표는 입력란에 넣지 않을 수 있다.
@@ -668,8 +781,12 @@ mod tests {
         let mut desk = Desk::new(prose());
         desk.say(0, TWICE, 1000);
         desk.answer(1, Some(ONCE), 1900);
-        assert_eq!(desk.shown(), ("", ONCE));
+        // 듣는 동안에는 알릴 수 없으므로 말한 그대로 둔다.
+        assert_eq!(desk.shown(), ("", TWICE));
         desk.follow(ON, 2400);
+        assert_eq!(desk.shown(), (TWICE, ""));
+        assert_eq!((desk.typing.untidy(), desk.tidying.dropped(&desk.typing)), (None, None));
+        desk.follow(END, 6000);
         assert_eq!(desk.shown(), (ONCE, ""));
         assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
         // 말한 그대로 돌아가고, 그러면 알릴 것이 없다.
@@ -1129,14 +1246,102 @@ mod tests {
         desk.answer(1, Some(ONCE), 1900);
         desk.say(1, "음 소포도 부쳐 줘.", 2600);
         let (number, asked) = desk.asks.last().cloned().unwrap();
-        assert_eq!((number, asked.as_str()), (2, "우체국에 가 줘. 음 소포도 부쳐 줘."));
+        assert_eq!((number, asked), (2, format!("{TWICE} 음 소포도 부쳐 줘.")));
         desk.answer(2, Some("우체국에 가 줘. 소포도 부쳐 줘."), 3000);
         desk.follow(ON, 5000);
         assert_eq!(desk.shown().1, "");
+        desk.follow(END, 5400);
+        assert_eq!(desk.fixed, "우체국에 가 줘. 소포도 부쳐 줘.");
+        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("음 은행에 가 줘. 은행은 닫았겠다"));
+    }
+
+    #[test]
+    fn a_doubtful_part_is_put_at_the_end_and_the_whole_is_asked() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        desk.answer(1, Some(ONCE), 1900);
+        desk.follow(ON, 2400);
+        desk.say(1, "너는 언제 집에 와.", 9000);
+        desk.follow(END, 9400);
+        let put = format!("{ONCE} 너는 언제 집에 와.");
+        assert_eq!(desk.shown(), (put.as_str(), ""));
+        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
+        // 바뀐 글 전체를 한 번 묻고, 그 답을 넣은 뒤에도 뺀 말을 알 수 있다.
+        assert_eq!(desk.tidying.next(), Some(9400));
+        desk.follow(END, 9400);
+        let (number, asked) = desk.asks.last().cloned().unwrap();
+        assert_eq!(asked, put);
+        desk.answer(number, Some("우체국에 가 줘. 너는 언제 집에 와?"), 9900);
+        assert_eq!(desk.fixed, "우체국에 가 줘. 너는 언제 집에 와?");
+        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
+        assert_eq!(desk.typing.untidy().unwrap().to, format!("{TWICE} 너는 언제 집에 와."));
+        let asks = desk.asks.len();
+        desk.follow(END, 20_000);
+        assert_eq!(desk.asks.len(), asks);
+    }
+
+    #[test]
+    fn a_doubtful_answer_is_not_put_after_a_touch() {
+        for hand in [false, true] {
+            let mut desk = Desk::new(prose());
+            desk.say(0, TWICE, 1000);
+            desk.answer(1, Some(ONCE), 1900);
+            desk.tidying.forget();
+            if hand {
+                let edits = desk.typing.hand("가", true);
+                desk.edit(edits);
+            }
+            desk.follow(END, 2600);
+            assert!(format!("{}{}", desk.fixed, desk.composed).starts_with(TWICE), "{hand} {:?}", desk.shown());
+            assert_eq!(desk.tidying.dropped(&desk.typing), None);
+        }
+    }
+
+    #[test]
+    fn answers_are_merged_into_the_whole_text() {
+        let merged = |text: &str, held: &[(usize, &str, &str)]| {
+            let held = held.iter().map(|&(at, was, now)| {
+                let doubt = Doubt { was: was.to_owned(), now: now.to_owned(), dropped: String::new() };
+                Held { before: String::new(), at, doubt }
+            });
+            let mut held: Vec<Held> = held.collect();
+            (merge(text, &mut held), held.len())
+        };
+        let (was, now) = ("은행에 가. 아니 약국에 가.", "약국에 가.");
+        let twice = format!("{was} {was}");
+        for (text, held, wanted, count) in [
+            ("응. 은행에 가. 아니 약국에 가. 끝.", vec![("응".len(), was, now)], "응. 약국에 가. 끝.", 1),
+            ("은행에 가. 아니 약국에 가, 끝.", vec![(0, was, now)], "약국에 가, 끝.", 1),
+            // 그 자리에 그 글이 없다.
+            ("수은행에 가. 아니 약국에 가.", vec![(0, was, now)], "수은행에 가. 아니 약국에 가.", 0),
+            ("응. 은행에 가. 아니 약국에 가.", vec![(0, was, now)], "응. 은행에 가. 아니 약국에 가.", 0),
+            (&twice, vec![(was.len(), was, now)], "은행에 가. 아니 약국에 가. 약국에 가.", 1),
+            (&twice, vec![(0, was, now), (was.len(), was, now)], "약국에 가. 약국에 가.", 2),
+            ("갔어. 왔어.", vec![(0, "갔어.", "갔어?"), ("갔어.".len(), "왔어.", "왔어?")], "갔어? 왔어?", 2),
+        ] {
+            assert_eq!(merged(text, &held), (wanted.to_owned(), count), "{text}");
+        }
+    }
+
+    /// 앞의 답은 버렸고, 같은 말을 또 해서 온 답은 받았다.
+    #[test]
+    fn a_doubtful_answer_changes_only_what_it_was_asked_about() {
+        const AGAIN: &str = "은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘.";
+        let mut desk = Desk::new(prose());
+        desk.say(0, TWICE, 1000);
+        let steps = desk.tidying.answered(&mut desk.typing, 1, Answer::Refused, 1900);
+        desk.take(steps);
+        desk.follow(ON, 4000);
+        assert_eq!(desk.shown(), (TWICE, ""));
+        desk.say(1, &format!("음 {AGAIN}"), 9000);
+        let number = desk.asks.last().unwrap().0;
+        assert_eq!(number, 2);
+        desk.answer(number, Some(ONCE), 9400);
+        desk.follow(END, 9500);
+        assert_eq!(desk.fixed, format!("{TWICE} {ONCE}"));
         assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
     }
 
-    /// 넣은 글이 줄바꿈의 수나 첫 글자의 대소문자만 다르게 읽혀도 뺀 말을 알린다.
     #[test]
     fn a_dropped_word_is_told_in_a_text_read_differently() {
         for (before, said, text, dropped, read) in [
