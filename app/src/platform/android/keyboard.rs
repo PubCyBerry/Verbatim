@@ -2646,6 +2646,8 @@ impl Keyboard {
         let ask = self.scene.take_ask(uptime());
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
         self.scene.open(editor, &before, cursor, enter, voice);
+        // 뺀 말의 알림도 없어졌다. 그 글이 그대로 있으면 다시 알린다.
+        self.told = None;
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());
