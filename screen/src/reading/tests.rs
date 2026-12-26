@@ -617,3 +617,27 @@ fn the_text_is_below_the_head_at_once_when_the_screen_turns() {
         }
     }
 }
+
+#[test]
+fn a_text_that_was_cut_short_says_so_below_it() {
+    let cut =
+        |id: i32, text: &str| Segment { note: Some("출력이 중간에 끊김".to_owned()), ..segment(id, text) };
+    let rows = |rig: &Rig| {
+        let mut rows: Vec<_> = rig.texts().into_iter().filter(|(.., y)| *y > TOP).map(|(t, _, y)| (t, y)).collect();
+        rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rows
+    };
+    let whole = Rig::dictating(vec![segment(0, "카드 번호는 1234"), segment(1, "다음 말")], false);
+    assert!(rows(&whole).iter().all(|(text, _)| text != CUT_SHORT));
+    let rig = Rig::dictating(vec![cut(0, "카드 번호는 1234"), segment(1, "다음 말")], false);
+    let texts = rows(&rig);
+    let at = |word: &str| texts.iter().find(|(text, _)| text.contains(word)).unwrap_or_else(|| panic!("{texts:?}")).1;
+    assert!(at("1234") < at(CUT_SHORT) && at(CUT_SHORT) + 10.0 < at("다음"), "{texts:?}");
+    // 맨 끝에 있어도 막대에 가리지 않는다.
+    let mut all: Vec<_> = (0..30).map(|i| Segment { started_at: i as u64 * 10_000, ..segment(i, "말") }).collect();
+    all.push(Segment { started_at: 400_000, ..cut(30, "카드 번호는 1234") });
+    let rig = Rig::dictating(all, true);
+    let texts = rows(&rig);
+    let at = texts.iter().find(|(text, _)| text == CUT_SHORT).unwrap_or_else(|| panic!("{texts:?}")).1;
+    assert!(at < 800.0 - 16.0 - 12.0 - 64.0, "{at} is behind the bar");
+}

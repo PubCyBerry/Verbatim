@@ -801,6 +801,7 @@ main::after {
 .para + .para { margin-top: var(--s5); }
 .para + .para.close { margin-top: 0; }
 .para > .speaker { height: 24px; }
+.para > .cut-short { display: block; margin-top: var(--s1); }
 
 .para > p {
   font-size: 20px;

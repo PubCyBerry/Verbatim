@@ -1211,6 +1211,46 @@ fn a_card_stays_inside_every_screen() {
 }
 
 #[test]
+fn a_notice_can_wait_until_what_is_shown_was_read() {
+    let until = |scene: &Scene| scene.notice.as_ref().map(|(_, until)| *until);
+    let text = || "뒤가 빠졌거나 틀렸을 수 있습니다".to_owned();
+    // 보이는 것이 없으면 바로 보인다.
+    let mut scene = open(TEXT, true);
+    scene.tell_after(text(), 1000);
+    assert_eq!(until(&scene), Some(5000));
+    // 뺀 말을 알리는 카드가 먼저다.
+    let mut scene = open(TEXT, true);
+    scene.show_card(Some(card()), 0);
+    scene.tell_after(text(), 1000);
+    assert_eq!((until(&scene), scene.wake()), (None, Some(5000)));
+    scene.tick(5000);
+    assert_eq!(until(&scene), Some(9000));
+    scene.tick(9000);
+    assert!(!scene.is_notifying());
+    // 앞의 알림이 있으면 그 뒤에 보인다.
+    scene.notify("앞의 알림".to_owned(), 10_000);
+    scene.tell_after(text(), 11_000);
+    scene.tick(14_000);
+    assert_eq!(scene.take_notice(), Some(text()));
+    // 기다리는 동안 다시 말하면 말이 끝난 뒤에 보이고, 다른 입력란이 열리면 버린다.
+    let mut scene = open(TEXT, false);
+    scene.set_tidied(true, 0);
+    scene.set_tidied_note(Some(Told::new("은행에 가", "은행에 가. 우체국에 가.")));
+    scene.tell_after(text(), 1000);
+    assert_eq!(until(&scene), None);
+    scene.set_face(Face::Listening { since: 0 }, 2000);
+    scene.tick(5000);
+    assert_eq!(until(&scene), None);
+    scene.set_face(Face::Ready, 8000);
+    assert_eq!(until(&scene), Some(12_000));
+    scene.show_card(Some(card()), 13_000);
+    scene.clear_notice();
+    scene.tell_after(text(), 13_000);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
+    assert!(!scene.is_notifying());
+}
+
+#[test]
 fn a_note_is_read_with_the_text() {
     let mut scene = open(TEXT, true);
     scene.show_card(Some(card().with_note(Some("이름을 확인해 주세요".to_owned()))), 0);

@@ -54,7 +54,7 @@ use verbatim_core::{
     record::Source,
     rewrite, screenshot,
     settings::Change,
-    state::{Segment, SegmentState, State},
+    state::{CUT_SHORT, Segment, SegmentState, State},
     writer::{Reply, Status, Step},
 };
 use verbatim_engine::{error, info};
@@ -133,6 +133,8 @@ struct Keyboard {
     question: Option<u64>,
     /// 말이 끝난 글을 저절로 다듬는 일.
     tidying: Tidying,
+    /// 뒤가 빠졌거나 틀렸을 수 있는 구간을 넣었고, 아직 알리지 않았는지 여부.
+    cut_short: bool,
     /// 저절로 다듬으며 뺐다고 카드로 알리고 있는 말.
     told: Option<String>,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
@@ -538,6 +540,7 @@ impl Keyboard {
             asking: None,
             question: None,
             tidying: Tidying::default(),
+            cut_short: false,
             told: None,
             unsure: None,
             calling: None,
@@ -1459,6 +1462,7 @@ impl Keyboard {
         }
         self.scene.set_arranging(self.tidying.arranges(), uptime());
         self.tell_dropped()?;
+        self.tell_cut_short();
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
     }
@@ -1906,6 +1910,15 @@ impl Keyboard {
         Ok(())
     }
 
+    /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었음을 말이 끝난 뒤 한 번 알린다. 정리한 글이 들어가고, 뺀 말을 알린 다음이다.
+    fn tell_cut_short(&mut self) {
+        let settled = *self.scene.face() == Face::Ready && self.tidying.next().is_none();
+        if settled && self.fixing.is_none() && self.asking.is_none() && std::mem::take(&mut self.cut_short) {
+            self.scene.tell_after(CUT_SHORT.to_owned(), uptime());
+            self.view.announce(CUT_SHORT);
+        }
+    }
+
     /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
     fn keep(&mut self) {
         self.fixed.clear();
@@ -2002,6 +2015,7 @@ impl Keyboard {
             return Ok(());
         }
         self.warm(segment);
+        self.cut_short |= segment.cut_short() && !silent;
         revive::stumble("hear");
         let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
         let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
@@ -2151,7 +2165,7 @@ impl Keyboard {
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
         (self.spot, self.placing) = (None, None);
-        (self.calling, self.called) = (None, None);
+        (self.calling, self.called, self.cut_short) = (None, None, false);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.stop_tidying();

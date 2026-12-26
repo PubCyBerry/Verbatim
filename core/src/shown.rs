@@ -67,25 +67,38 @@ pub struct Outline {
     pub close: bool,
     /// 구간의 번호와 그 구간 안에서 몇 번째 조각인지.
     pub parts: Vec<(i32, usize)>,
+    /// 끝의 구간이 [`Segment::cut_short`]여서 그 아래에 알릴지 여부.
+    pub cut_short: bool,
 }
 
-/// 구간들을 문단으로 묶는다.
+/// 구간들을 문단으로 묶는다. 뒤가 빠졌을 수 있는 구간의 아래에 알릴 수 있게 그 구간에서 문단을 나눈다.
 pub fn outline(segments: &[&Segment], cast: &Cast, as_it_was: bool) -> Vec<Outline> {
     let shown = |segment: &&'_ Segment| if as_it_was { as_said(segment).into_owned() } else { (*segment).clone() };
     let segments: Vec<_> = segments.iter().map(shown).collect();
     // 글 다듬기가 앞 구간과 줄을 나눈 구간.
     let broken: HashSet<_> = segments.iter().filter(|s| s.text.starts_with('\n')).map(|s| s.id).collect();
+    // 뒤가 빠졌을 수 있는 구간의 마지막 조각. 구간의 도중에 화자가 바뀌면 조각이 여럿이다.
+    let cut = segments.iter().filter(|s| s.cut_short());
+    let ends: HashSet<_> = cut.map(|s| (s.id, prose::runs(s, cast).len().saturating_sub(1))).collect();
     let mut before = None;
     let outline = |paragraph: prose::Paragraph| {
         let parts: Vec<_> = paragraph.parts.iter().map(|part| (part.segment, part.run)).collect();
-        let speaker = paragraph.speaker.filter(|&speaker| before != Some(speaker));
+        let mut speaker = paragraph.speaker.filter(|&speaker| before != Some(speaker));
         before = paragraph.speaker;
         let (id, run) = parts[0];
         // 빈 줄 없이 나눈 줄은 목록처럼 이어진 글이다.
-        let close = !paragraph.blank && run == 0 && broken.contains(&id);
-        Outline { key: parts[0], speaker, close, parts }
+        let mut close = !paragraph.blank && run == 0 && broken.contains(&id);
+        let split: Vec<_> = parts.split_inclusive(|part| ends.contains(part)).collect();
+        let split = split.into_iter().map(|parts| Outline {
+            key: parts[0],
+            speaker: speaker.take(),
+            close: std::mem::take(&mut close),
+            parts: parts.to_vec(),
+            cut_short: parts.last().is_some_and(|part| ends.contains(part)),
+        });
+        split.collect::<Vec<_>>()
     };
-    prose::paragraphs(&segments, cast).into_iter().map(outline).collect()
+    prose::paragraphs(&segments, cast).into_iter().flat_map(outline).collect()
 }
 
 /// 글 다듬기가 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
@@ -128,6 +141,27 @@ mod tests {
         };
         segment.set_refined(refine(said, words, Some("ko"), Rules::ALL));
         segment
+    }
+
+    #[test]
+    fn a_text_that_was_cut_short_ends_its_paragraph() {
+        let segment = |id: i32, note: Option<&str>| Segment {
+            id,
+            state: SegmentState::Done,
+            text: format!("{id}번 말."),
+            note: note.map(str::to_owned),
+            ..Segment::default()
+        };
+        let mut all = [segment(0, None), segment(1, Some("끊김")), segment(2, None), segment(3, Some("끊김"))];
+        let shown = |all: &[Segment]| {
+            let outline = outline(&all.iter().collect::<Vec<_>>(), &Cast::default(), false);
+            outline.into_iter().map(|o| (o.key, o.parts.len(), o.cut_short)).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&all), [((0, 0), 2, true), ((2, 0), 2, true)]);
+        // 쓸 수 없는 글의 까닭은 다른 곳에서 알린다.
+        all[1].state = SegmentState::Failed;
+        all[3].note = None;
+        assert_eq!(shown(&all), [((0, 0), 3, false)]);
     }
 
     #[test]
