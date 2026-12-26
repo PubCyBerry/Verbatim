@@ -186,7 +186,7 @@ impl Controller {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         let fits = |live: &Dictation| {
-            let expired = keep != Keep::Never && keep.expired(live.record.id, now());
+            let expired = keep != Keep::Never && keep.expired(live.record.spoken_at(), now());
             resume && live.saved == saved && !expired
         };
         let latest = sessions.latest(source);
@@ -1341,6 +1341,7 @@ mod tests {
         let mut records = controller.records.lock().unwrap();
         records.save(&Record { id: record.id, ..Record::default() }).unwrap();
         record.id = old;
+        record.segments.iter_mut().for_each(|segment| segment.started_at = old);
         records.save(record).unwrap();
         old
     }
@@ -1371,6 +1372,14 @@ mod tests {
         assert_eq!((saved(controller), after_restart(&dir)), (vec!["앞의 글".to_owned()], vec!["앞의 글".to_owned()]));
         stop(controller);
         finish(controller, 1, "뒤의 글");
+        controller.tidy_records();
+        // 두는 기간은 마지막으로 말한 때부터 센다.
+        assert_eq!(saved(controller), ["앞의 글 뒤의 글"]);
+        assert_eq!(after_restart(&dir), ["앞의 글 뒤의 글"]);
+        for segment in &mut controller.sessions.lock().unwrap().live.as_mut().unwrap().record.segments {
+            segment.started_at = old;
+        }
+        controller.sessions.lock().unwrap().live.as_mut().unwrap().changed = true;
         controller.tidy_records();
         assert!(saved(controller).is_empty());
     }
