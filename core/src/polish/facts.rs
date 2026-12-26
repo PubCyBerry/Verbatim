@@ -27,7 +27,7 @@ mod why;
 
 use super::{
     Fault,
-    marks::{is_question, same_signs},
+    marks::{is_question, may_ask, same_signs},
     scope,
 };
 use align::{judge, view};
@@ -136,10 +136,6 @@ fn unasked(said: &str, answer: &str, lines: bool) -> Option<String> {
 /// 물음에 마침표를 붙이면 대답으로 읽힌다.
 fn remarked(text: &str) -> String {
     #[rustfmt::skip]
-    const WHICH: [&str; 18] = [
-        "언제", "어디", "어디서", "어디로", "몇", "얼마", "얼마나", "누가", "왜", "무슨", "어느", "어떻게", "뭐", "뭘", "무엇", "누구", "어때", "어떤",
-    ];
-    #[rustfmt::skip]
     const ASKS: [&str; 17] = [
         "줄 수 있어", "주실 수 있어요", "줄 수 있어요", "줄래", "주실래요", "뭐야", "뭐예요", "누구야", "누구예요", "어디야", "어디예요", "언제야", "언제예요", "얼마야", "얼마예요", "몇 시야", "몇 시예요",
     ];
@@ -147,7 +143,7 @@ fn remarked(text: &str) -> String {
     let from = last.rfind(['.', '?', '!', '\n']).map_or(0, |at| at + 1);
     let asks = is_question(&last[from..]) || ASKS.iter().any(|end| last.ends_with(end))
         // 모델이 물음표를 붙였고 묻는 낱말이 있으면 묻는 말이다. "전등이 나갔는데 언제 와요"
-        || last[from..].split_whitespace().any(|word| WHICH.contains(&word));
+        || may_ask(&last[from..]);
     if asks { format!("{last}?") } else { last.to_owned() }
 }
 
