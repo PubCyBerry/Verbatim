@@ -34,7 +34,7 @@ pub fn DictationPage() -> impl IntoView {
     Effect::new(move |before: Option<bool>| {
         let working = working.get();
         if before == Some(true) && !working && store.pieces.with_untracked(Vec::is_empty) {
-            store.toast.set(Some(Toast { text: "들린 말이 없습니다".to_owned(), undo: false }));
+            store.toast.set(Some(Toast { text: "들린 말이 없습니다".to_owned(), undo: None }));
             nav.back();
         }
         working
@@ -166,7 +166,9 @@ fn DeleteRecord(record: Memo<u64>) -> impl IntoView {
     let (store, nav) = (store(), nav());
     let delete = move || {
         bridge::send(Command::DeleteRecord(record.get_untracked()));
-        store.toast.set(Some(Toast { text: "기록을 지웠습니다".to_owned(), undo: true }));
+        store
+            .toast
+            .set(Some(Toast { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) }));
         bridge::feel(Haptic::Discard);
         nav.drop_back();
     };

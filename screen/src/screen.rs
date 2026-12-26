@@ -315,7 +315,7 @@ impl Screen {
                 }
                 return;
             }
-            Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: false }, now),
+            Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: None }, now),
             Event::Reopen => self.run(vec![Act::Open(PageName::Dictation)], DOCK, now),
             // 음성 키보드를 고른 사람에게 한 번만 묻는다. 다른 창이 열려 있으면 닫힌 뒤에 묻는다.
             Event::State(state) if state.asks_for_images && self.windows.is_empty() => {

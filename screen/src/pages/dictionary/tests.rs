@@ -79,5 +79,9 @@ fn a_known_word_can_be_changed_or_removed() {
     let word = Some("Hexagon".to_owned());
     let saved = Command::SaveWord { word: word.clone(), entry: entry("Hexagon NPU", &["헥사곤"]) };
     assert_eq!(form.act("save")[0], Act::Do(Order::Ask(saved)));
-    assert_eq!(form.act("delete"), [Act::Do(Order::Ask(Command::DeleteWord("Hexagon".to_owned()))), Act::Back]);
+    // 되돌리면 창에서 고치던 단어가 아니라 있던 단어가 돌아온다.
+    let undo = Command::SaveWord { word: None, entry: entry("Hexagon", &["헥사곤"]) };
+    let delete = Act::Do(Order::Ask(Command::DeleteWord("Hexagon".to_owned())));
+    let notice = Act::Notice { text: "단어를 뺐습니다".to_owned(), undo: Some(undo) };
+    assert_eq!(form.act("delete"), [delete, Act::Back, notice]);
 }

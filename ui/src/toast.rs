@@ -5,7 +5,6 @@ use std::time::Duration;
 use leptos::{ev::PointerEvent, html::Div, prelude::*};
 use verbatim_core::{
     haptic::Haptic,
-    ipc::Command,
     spring::{GLIDE, SNAP, throw},
 };
 use wasm_bindgen::JsCast;
@@ -74,7 +73,9 @@ pub fn Toasts(#[prop(into)] top: Signal<bool>) -> impl IntoView {
     // 사라지는 동안에도 글을 보여 준다.
     let last = Memo::new(move |last: Option<&_>| mine.get().or_else(|| last.cloned().flatten()));
     let undo = move || {
-        bridge::send(Command::RestoreRecord);
+        if let Some(undo) = toast.get_untracked().and_then(|toast| toast.undo) {
+            bridge::send(undo);
+        }
         toast.set(None);
     };
 
@@ -130,7 +131,7 @@ pub fn Toasts(#[prop(into)] top: Signal<bool>) -> impl IntoView {
             >
                 <div class="line" node_ref=text>
                     <span class="grow">{move || last.get().map(|toast| toast.text)}</span>
-                    <Show when=move || last.with(|last| last.as_ref().is_some_and(|toast| toast.undo))>
+                    <Show when=move || last.with(|last| last.as_ref().is_some_and(|toast| toast.undo.is_some()))>
                         <Button text="되돌리기" class="small undo" on_press=undo />
                     </Show>
                 </div>

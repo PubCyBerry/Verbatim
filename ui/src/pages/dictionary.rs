@@ -13,7 +13,7 @@ use crate::{
     overlay::Sheet,
     reading::follow,
     rows::watch_rows,
-    store::store,
+    store::{Toast, store},
     widgets::{Button, IconButton, Submit, icon},
 };
 
@@ -89,7 +89,7 @@ fn Phrases() -> impl IntoView {
 #[component]
 fn PhraseSheet(editing: RwSignal<Option<Phrase>>) -> impl IntoView {
     let open = follow(editing);
-    let known = store().phrases;
+    let (known, toast) = (store().phrases, store().toast);
     let (call, text) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     // 원래 부르는 말. 새로 넣는 글이면 비어 있다.
     let original = RwSignal::new(String::new());
@@ -116,8 +116,11 @@ fn PhraseSheet(editing: RwSignal<Option<Phrase>>) -> impl IntoView {
         open.set(false);
     };
     let delete = move || {
-        bridge::send(Command::DeletePhrase(untrack(original).unwrap_or_default()));
+        let Some(phrase) = editing.get_untracked() else { return };
+        bridge::send(Command::DeletePhrase(phrase.call.clone()));
         open.set(false);
+        let undo = Some(Command::SavePhrase { call: None, phrase });
+        toast.set(Some(Toast { text: "자주 쓰는 글을 뺐습니다".to_owned(), undo }));
     };
     view! {
         <Sheet
@@ -171,6 +174,7 @@ fn PhraseSheet(editing: RwSignal<Option<Phrase>>) -> impl IntoView {
 #[component]
 fn EntrySheet(editing: RwSignal<Option<Entry>>) -> impl IntoView {
     let open = follow(editing);
+    let toast = store().toast;
     let (word, heard) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     // 원래 단어. 새로 넣는 단어면 비어 있다.
     let original = RwSignal::new(String::new());
@@ -195,8 +199,11 @@ fn EntrySheet(editing: RwSignal<Option<Entry>>) -> impl IntoView {
         open.set(false);
     };
     let delete = move || {
-        bridge::send(Command::DeleteWord(original.get_untracked()));
+        let Some(entry) = editing.get_untracked() else { return };
+        bridge::send(Command::DeleteWord(entry.word.clone()));
         open.set(false);
+        let undo = Some(Command::SaveWord { word: None, entry });
+        toast.set(Some(Toast { text: "단어를 뺐습니다".to_owned(), undo }));
     };
     let input = |label: &'static str, placeholder: &'static str, value: RwSignal<String>, first: Signal<bool>| {
         view! {

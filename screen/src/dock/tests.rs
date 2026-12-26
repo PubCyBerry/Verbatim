@@ -400,7 +400,7 @@ fn a_notice_is_put_away_by_a_swipe() {
 #[test]
 fn a_deleted_record_can_be_restored_from_the_notice() {
     let mut rig = Rig::new(SHAPE);
-    rig.screen.go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: true }, ms(1000));
+    rig.screen.go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) }, ms(1000));
     rig.frame(1000);
     rig.frame(1600);
     let undo = rig.find("되돌리기").unwrap().rect;
@@ -413,7 +413,7 @@ fn a_deleted_record_can_be_restored_from_the_notice() {
 fn a_notice_is_seen_and_used_over_a_window() {
     // 창의 버튼은 아래쪽에 있으므로 창이 열려 있는 동안에는 알림을 위쪽에 놓는다.
     let mut rig = Rig::new(SHAPE);
-    let notice = Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: true };
+    let notice = Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) };
     rig.screen.go(notice.clone(), ms(1000));
     rig.frame(1000);
     rig.frame(1600);
@@ -489,7 +489,8 @@ fn everything_fits_with_large_letters_and_narrow_screens() {
             rig.stage.scale = scale;
             // 화면 아래로 이어지는 내용이 없는 페이지.
             rig.screen.go(Act::Open(PageName::History), ms(100));
-            rig.screen.go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: true }, ms(100));
+            rig.screen
+                .go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) }, ms(100));
             for (listening, now) in [(false, 1000), (true, 2000)] {
                 rig.listen(listening, now);
                 rig.frame(now + 1000);

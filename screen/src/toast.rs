@@ -33,11 +33,11 @@ const LOWEST: f32 = 48.0;
 const ABOVE: f32 = 32.0;
 const BELOW_TOP: f32 = 16.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
-    /// 지운 기록을 되돌리는 버튼을 함께 보여 줄지 여부.
-    pub undo: bool,
+    /// 있으면 "되돌리기"를 함께 보여 주고, 누르면 이것을 앱에 시킨다.
+    pub undo: Option<Command>,
 }
 
 #[derive(Default)]
@@ -80,7 +80,7 @@ impl Page for Toast {
         let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(WIDEST));
         let left = (room.insets[3] + (room.width - room.insets[1] - room.insets[3] - width) / 2.0).round();
         let (start, end, pad) = (room.dp(20.0), room.dp(16.0), room.dp(12.0));
-        let undo = notice.undo.then(|| Words::single("되돌리기", LABEL, room));
+        let undo = notice.undo.as_ref().map(|_| Words::single("되돌리기", LABEL, room));
         let taken = undo.as_ref().map_or(0.0, |undo| undo.width() + room.dp(16.0));
         let words = Words::new(&notice.text, LABEL, width - start - end - taken, room);
         let height = (words.height() + 2.0 * pad).max(room.dp(LOWEST));
@@ -127,8 +127,9 @@ impl Page for Toast {
         if name != "undo" {
             return Vec::new();
         }
+        let undo = self.notice.take().and_then(|notice| notice.undo);
         self.clear();
-        vec![Act::Do(Order::Ask(Command::RestoreRecord))]
+        undo.map(|undo| Act::Do(Order::Ask(undo))).into_iter().collect()
     }
 
     fn woke(&mut self, _: &Data, _: Time) -> Vec<Act> {
