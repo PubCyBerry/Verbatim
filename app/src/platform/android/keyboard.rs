@@ -1016,6 +1016,59 @@ impl Keyboard {
             // 늦게 온 일이다. 닫힌 키보드로는 듣지 않는다.
             return Ok(());
         }
+        // 사용자는 누르자마자 말한다. 앱이 늦게 답하면 입력란을 읽는 데 2초까지 걸리므로 마이크부터 켠다. 말한 글은 이 스레드에 넘겨져
+        // 이 함수가 끝난 뒤에 온다.
+        let saved = self.field.keeps(self.ours) && sample.is_none();
+        controller().type_into(self.field);
+        let first = controller().listen_for_keyboard(saved, sample);
+        let since = uptime();
+        let around = self.make_room(env).inspect_err(|_| {
+            if first.is_some() {
+                // 어디에 적을지 알 수 없다. 앞에서 받아쓰던 글에 이어 적지 않게 한다.
+                controller().abandon_typing();
+            }
+        })?;
+        if let Some(first) = first {
+            // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
+            let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
+            let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
+            // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
+            let free = self.asking.is_none();
+            let tidies = self.readable && free && controller().can_tidy();
+            self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
+            revive::hush();
+            self.tidying.speak(controller().view.settings().language.as_deref());
+            (self.stale, self.warmed) = (false, tidies.then_some(false));
+            self.unheard.clear();
+            if self.field.web && !self.ours && uptime() - since > SLOW {
+                // 앱이 답하지 않는 동안 다른 칸으로 옮겼을 수 있다. 그동안 들은 말은 칸이 다시 열리는지 본 뒤에 넣는다.
+                // 앞의 받아쓰기에서 받은 자리는 쓰지 않고 다시 묻는다.
+                (self.spot, self.placed) = (None, false);
+                self.place(None);
+            }
+        }
+        Ok(())
+    }
+
+    /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 다시 열리기 전의 칸이다.
+    fn place(&mut self, was: Option<Spot>) {
+        let since = uptime();
+        // 듣기 시작한 앱은 아직 멈춰 있을 수 있어 더 오래 기다린다.
+        let limit = if was.is_some() { PLACING } else { STUCK };
+        self.placing = Some(Placing { was, next: controller().next_typed(), since });
+        Self::settle_later(limit, since);
+    }
+
+    /// `since`에 기다리기 시작한 것이 `limit`(ms) 뒤에도 정해지지 않았으면 받아쓰던 칸으로 본다.
+    fn settle_later(limit: u64, since: u64) {
+        Self::later(limit, move |keyboard, env| match keyboard.placing.take_if(|placing| placing.since == since) {
+            Some(placing) => keyboard.settle_place(env, &placing, true),
+            None => Ok(()),
+        });
+    }
+
+    /// 앞에서 적던 글을 마무리하고, 새로 말한 글이 들어갈 커서의 앞뒤를 읽는다.
+    fn make_room(&mut self, env: &mut JNIEnv) -> JniResult<Around> {
         self.finish_hand(env)?;
         // 새로 말한 글은 밑줄 친 글을 덮으므로 다듬던 글을 먼저 확정한다.
         self.confirm(env)?;
@@ -1032,23 +1085,7 @@ impl Keyboard {
         self.lost = None;
         // 앞에서 한 번 늦게 답했을 뿐일 수 있으므로 다시 재어 본다.
         self.whole.take_if(|whole| !*whole);
-        let around = self.around(env)?;
-        let saved = self.field.keeps(self.ours) && sample.is_none();
-        controller().type_into(self.field);
-        if let Some(first) = controller().listen_for_keyboard(saved, sample) {
-            // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
-            let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
-            let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
-            // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
-            let free = self.asking.is_none();
-            let tidies = self.readable && free && controller().can_tidy();
-            self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
-            revive::hush();
-            self.tidying.speak(controller().view.settings().language.as_deref());
-            (self.stale, self.warmed) = (false, tidies.then_some(false));
-            self.unheard.clear();
-        }
-        Ok(())
+        self.around(env)
     }
 
     /// 웹의 칸에서 말한 글이 아직 보이지 않으면 커서의 자리를 알려 달라고 하고, 보이면 그만 받는다.
@@ -1081,8 +1118,16 @@ impl Keyboard {
             self.spot = Some(Spot { caret, text });
         }
         let Some(placing) = self.placing.take() else { return Ok(()) };
+        let Some(was) = &placing.was else {
+            // 멈춰 있던 앱이 다른 칸으로 옮겼으면, 칸이 다시 열리기 전에 새 칸의 자리가 먼저 올 수 있다.
+            if !known {
+                Self::settle_later(PLACING, placing.since);
+            }
+            self.placing = Some(placing);
+            return Ok(());
+        };
         // 읽다가 오류가 나도 붙들어 둔 결과를 잃지 않게 한다.
-        let same = placing.was.is_same(caret, || self.whole_text(env)).unwrap_or_else(|e| {
+        let same = was.is_same(caret, || self.whole_text(env)).unwrap_or_else(|e| {
             error!("Verbatim", "keyboard: {}", describe(env, e));
             true
         });
@@ -1105,15 +1150,22 @@ impl Keyboard {
 
     /// 다시 열린 칸이 받아쓰던 칸인지 정해졌다. 기다리는 동안 온 결과를 처리한다.
     fn settle_place(&mut self, env: &mut JNIEnv, placing: &Placing, same: bool) -> JniResult<()> {
-        if !same && let Some(typing) = &mut self.typing {
-            typing.abandon(placing.next);
-            // 버린 구간의 결과는 처리하지 않으므로, 두면 듣기가 끝날 때까지 말하는 중으로 본다.
-            self.unheard.retain(|id| *id >= placing.next);
+        if !same {
+            self.abandon(placing.next);
         }
         for event in std::mem::take(&mut self.missed) {
             self.on_event(env, event)?;
         }
         self.follow(env)
+    }
+
+    /// 번호가 `next`보다 앞선 구간의 말을 넣지 않는다.
+    fn abandon(&mut self, next: i32) {
+        if let Some(typing) = &mut self.typing {
+            typing.abandon(next);
+            // 버린 구간의 결과는 처리하지 않으므로, 두면 듣기가 끝날 때까지 말하는 중으로 본다.
+            self.unheard.retain(|id| *id >= next);
+        }
     }
 
     /// 받아썼거나, 고쳤거나, 고른 글이 있는지 여부. 고른 글은 버튼을 누를 때 읽는다.
@@ -2418,7 +2470,10 @@ impl Keyboard {
         let (fixing, fixed) = (self.end_fixing(), std::mem::take(&mut self.fixed));
         let missed = std::mem::take(&mut self.missed);
         // 자리가 오기 전에 또 다시 열었으면 처음의 자리와 견준다.
-        let was = self.placing.take().map(|placing| placing.was).or(self.spot.take());
+        let placing = self.placing.take();
+        // 듣기 시작한 칸의 자리를 알기 전이다.
+        let unplaced = placing.as_ref().is_some_and(|placing| placing.was.is_none());
+        let was = placing.and_then(|placing| placing.was).or(self.spot.take());
         self.placed = false;
         let renewed = std::mem::take(&mut self.renewed);
         // 마지막 결과를 기다리는 사이에 다시 열었으면 화면을 돌린 것처럼, 글이 그대로 있는지 보고 이어 간다.
@@ -2603,15 +2658,13 @@ impl Keyboard {
         self.check_target(env)?;
         // 화면을 돌리면 같은 칸도 자리가 달라진다.
         let unseen = self.field.web && !self.ours && self.typing.as_ref().is_some_and(Typing::is_unseen);
-        if let Some(was) = was.filter(|_| restless && !turned && unseen) {
-            let since = uptime();
-            self.placing = Some(Placing { was, next: controller().next_typed(), since });
-            Self::later(PLACING, move |keyboard, env| {
-                match keyboard.placing.take_if(|placing| placing.since == since) {
-                    Some(placing) => keyboard.settle_place(env, &placing, true),
-                    None => Ok(()),
-                }
-            });
+        if restless && !turned && unseen {
+            if unplaced {
+                // 같은 칸인지 알 수 없다. 앞의 칸에서 한 말일 수 있으므로 넣지 않는다.
+                self.abandon(controller().next_typed());
+            } else if was.is_some() {
+                self.place(was);
+            }
         }
         for event in missed {
             self.on_event(env, event)?;
@@ -3064,12 +3117,15 @@ extern "system" fn on_update_selection(
     with_keyboard(&mut env, |keyboard, env| keyboard.select(env, Cursor { start, end, composed: composed_end }));
 }
 
+/// 멈춰 있던 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms).
+const STUCK: u64 = 2000;
+
 /// 다시 열린 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
 #[derive(Debug)]
 struct Placing {
-    /// 다시 열리기 전의 칸.
-    was: Spot,
-    /// 다시 열릴 때, 다음에 열릴 구간의 번호.
+    /// 다시 열리기 전의 칸. 듣기 시작한 칸의 자리를 처음 기다리는 중이면 `None`이다.
+    was: Option<Spot>,
+    /// 기다리기 시작할 때, 다음에 열릴 구간의 번호.
     next: i32,
     since: u64,
 }
