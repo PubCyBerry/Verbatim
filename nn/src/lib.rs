@@ -50,7 +50,7 @@ pub mod transcript;
 mod unpack;
 pub mod whisper;
 
-pub use bundle::{Large, Origin, Suspect, Unfit, check_large, origin, unfinished};
+pub use bundle::{Large, Origin, Suspect, Unfit, check_large, evict, origin, unfinished};
 pub use store::{Unsaved, clean, clean_prefixes, is_saved};
 
 /// 오류. 모델 파일이 잘못되었거나 입력이 맞지 않는 이유를 담는다.

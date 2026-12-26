@@ -160,6 +160,43 @@ impl Suspect {
     }
 }
 
+/// 다음에는 저장 장치에서 읽도록 파일을 메모리에서 비운다. 모두 비워졌으면 true.
+///
+/// 이 파일로 연 모델이 있으면 비워지지 않는다. 비워졌는지 알 수 없는 PC에서는 비워진 것으로 본다.
+pub fn evict(path: &Path) -> io::Result<bool> {
+    let file = File::open(path)?;
+    // 방금 닫은 모델이 쓰던 부분이나 막 쓴 파일은 바로 비워지지 않는다.
+    for _ in 0..10 {
+        forget(&file, 0, 0);
+        if !is_cached(&file)? {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
+/// 파일의 일부라도 메모리에 있는지 여부. 쓸 수 없는 파일은 kernel이 모두 있다고 답한다.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn is_cached(file: &File) -> io::Result<bool> {
+    // SAFETY: 내용은 읽지 않고 주소만 넘긴다.
+    let map = unsafe { Mmap::map(file)? };
+    // SAFETY: 포인터를 받지 않는다.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let mut pages = vec![0u8; map.len().div_ceil(page)];
+    // SAFETY: map은 살아 있고, pages에는 그 범위의 page마다 한 자리가 있다.
+    if unsafe { libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), pages.as_mut_ptr().cast()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // 값의 마지막 bit만 정해져 있다.
+    Ok(pages.iter().any(|page| page & 1 == 1))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn is_cached(_file: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// 파일의 `range`가 `check`를 구한 때와 같은지 여부. 저장 장치가 읽지 못한 것도 다른 것으로 본다. 멈췄으면 `None`이다.
 fn is_same(file: &mut File, range: &Range<usize>, check: u64, go_on: &dyn Fn() -> bool) -> io::Result<Option<bool>> {
     /// 저장 장치의 오류. 상한 자리는 조용히 바뀌는 대신 이 오류를 낸다.
@@ -683,6 +720,23 @@ mod tests {
         // 표가 다른 것은 열 때 다룬다.
         spoil(20);
         assert!(check_above(&folder.bundle(), SIZE, &|| true).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_in_use_is_not_evicted() {
+        let folder = Folder::new();
+        folder.make();
+        let file = File::open(folder.bundle()).unwrap();
+        file.sync_all().unwrap();
+        // SAFETY: 시험하는 동안 파일을 고치지 않는다.
+        let map = unsafe { Mmap::map(&file).unwrap() };
+        assert!(map.starts_with(MAGIC));
+        assert!(!evict(&folder.bundle()).unwrap());
+        drop(map);
+        assert!(evict(&folder.bundle()).unwrap() && !is_cached(&file).unwrap());
+        fs::read(folder.bundle()).unwrap();
+        assert!(is_cached(&file).unwrap());
     }
 
     #[test]
