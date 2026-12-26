@@ -23,7 +23,7 @@ use verbatim_core::{
     shown::{Outline, as_said, outline, part_text, removed_words},
     speaker::Cast,
     spring::{GLIDE, Place},
-    state::Segment,
+    state::{CUT_SHORT, Segment},
     words::tokens,
 };
 
@@ -31,7 +31,7 @@ use crate::{
     item::{Act, Drag, Enter, Grab, Id, Item, Live, Look, Node, Order, Press, Role, Selection, TextBlock},
     page::{Measured, Room, Window},
     stage::{Next, Time},
-    widgets::shortened,
+    widgets::{Side, Words, shortened},
 };
 
 /// 글자의 모양.
@@ -42,6 +42,9 @@ const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
 /// 글의 위와 아래에 두는 빈 곳(dp).
 const ABOVE: f32 = 16.0;
 const BELOW: f32 = 32.0;
+
+/// 글과, 뒤가 빠졌을 수 있다고 알리는 글의 사이(dp).
+const CUT: f32 = 4.0;
 
 /// 문단 사이와 화자의 이름이 차지하는 높이(dp).
 const GAP: f32 = 20.0;
@@ -119,6 +122,8 @@ pub struct Reading {
     waiting: Option<Vec<Block>>,
     cast: Cast,
     outline: Vec<Outline>,
+    /// 뒤가 빠졌을 수 있는 구간의 아래에 적는 글. 그런 구간이 없으면 `None`.
+    cut_short: Option<Rc<Words>>,
     /// 내용에서 글이 시작하는 자리와, 그 자리가 바뀔 때 이어서 옮겨 가는 거리.
     origin: f32,
     lift: Track,
@@ -149,6 +154,7 @@ impl Reading {
             waiting: None,
             cast: Cast::default(),
             outline: Vec::new(),
+            cut_short: None,
             origin: 0.0,
             lift: Track::rest(0.0),
             lines: Vec::new(),
@@ -255,7 +261,19 @@ impl Reading {
             self.select(at, scrolled, (area.top, room.height - area.bottom), room);
         }
         self.place(source, scrolled, room, items);
-        (origin + self.story.borrow().height() + room.dp(BELOW) + area.bottom, scrolled)
+        let end = self.story.borrow().height() + self.tail(room);
+        (origin + end + room.dp(BELOW) + area.bottom, scrolled)
+    }
+
+    /// 뒤가 빠졌을 수 있다고 알리는 글이 `index`번째 문단의 아래에서 차지하는 높이.
+    fn cut_height(&self, index: usize, room: &Room) -> f32 {
+        let cut = self.outline.get(index).is_some_and(|outline| outline.cut_short);
+        self.cut_short.as_ref().filter(|_| cut).map_or(0.0, |words| room.dp(CUT) + words.height())
+    }
+
+    /// 맨 끝의 문단 아래에 알리는 글의 높이.
+    fn tail(&self, room: &Room) -> f32 {
+        self.outline.len().checked_sub(1).map_or(0.0, |last| self.cut_height(last, room))
     }
 
     fn width(room: &mut Room) -> f32 {
@@ -302,7 +320,7 @@ impl Reading {
             top,
             height: room.height - area.top - area.bottom,
             above: self.origin - area.top,
-            below: room.dp(BELOW),
+            below: self.tail(room) + room.dp(BELOW),
             at_end: self.follow_end && room.at_end,
         };
         let now = room.now;
@@ -316,6 +334,9 @@ impl Reading {
         let name_height = Self::name_height(room);
         self.cast = Cast::of(source.segments);
         self.outline = outline(&source.segments.iter().collect::<Vec<_>>(), &self.cast, self.as_it_was);
+        let cut = self.outline.iter().any(|outline| outline.cut_short);
+        let width = Self::width(room);
+        self.cut_short = cut.then(|| Rc::new(Words::new(CUT_SHORT, CAPTION, width, room)));
         let known: HashMap<i32, &Segment> = source.segments.iter().map(|segment| (segment.id, segment)).collect();
         let block = |(i, Outline { speaker, close, parts, .. }): (usize, &Outline)| {
             let part = |&(id, run): &Key| {
@@ -330,9 +351,10 @@ impl Reading {
                 }
             };
             let gap = if i == 0 || *close { 0.0 } else { room.dp(GAP) };
+            let above = i.checked_sub(1).map_or(0.0, |above| self.cut_height(above, room));
             let name = if speaker.is_some() { name_height } else { 0.0 };
             let text = Text::new(parts.iter().map(part).collect());
-            Block { text, gap: gap + name, han: han(known[&parts[0].0]) }
+            Block { text, gap: gap + above + name, han: han(known[&parts[0].0]) }
         };
         self.outline.iter().enumerate().map(block).collect()
     }
@@ -364,6 +386,14 @@ impl Reading {
                 Item::new(Id("para", number), Rect::new(left, top, width, height), Look::Live(Rc::new(look)));
             (item.glides, item.enter, item.bleed) = (false, Enter::None, metrics.line);
             items.push(item);
+            if let Some(words) = self.cut_short.clone().filter(|_| self.outline.get(index).is_some_and(|o| o.cut_short))
+            {
+                let rect = Rect::new(left, top + height + room.dp(CUT), width, words.height());
+                let look = CutShort { ride: ride(index), words, width, ink: room.colors.ink_2 };
+                let mut item = Item::new(Id("cut-short", number), rect, Look::Live(Rc::new(look)));
+                (item.glides, item.enter) = (false, Enter::Fade);
+                items.push(item.node(Role::Text, CUT_SHORT));
+            }
             self.touches(&story, index, (left, origin), source, room, items);
         }
         let until = story.orphans_until();
@@ -856,6 +886,32 @@ impl Live for Name {
         painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
         let baseline = (height - metrics.line) / 2.0 + metrics.baseline;
         painter.glyphs(&self.letters, 0..self.letters.units().len(), dot + gap, baseline, LABEL, self.ink);
+    }
+
+    fn shift(&self, now: Time) -> ((f32, f32), Time) {
+        self.ride.shift(now)
+    }
+}
+
+/// 뒤가 빠졌을 수 있는 구간의 아래에 알리는 글.
+struct CutShort {
+    ride: Ride,
+    words: Rc<Words>,
+    width: f32,
+    ink: Color,
+}
+
+impl Live for CutShort {
+    fn version(&self) -> u64 {
+        u64::from(self.ink.0)
+    }
+
+    fn next(&self, _: Time) -> Next {
+        Next::Rest
+    }
+
+    fn draw(&self, _: Time, painter: &mut dyn Painter) {
+        self.words.draw(painter, (0.0, 0.0), self.width, Side::Start, self.ink);
     }
 
     fn shift(&self, now: Time) -> ((f32, f32), Time) {

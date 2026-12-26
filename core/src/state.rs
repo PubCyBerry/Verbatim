@@ -53,6 +53,9 @@ impl Said {
     }
 }
 
+/// [`Segment::cut_short`]인 글에 붙여 알리는 말.
+pub const CUT_SHORT: &str = "뒤가 빠졌거나 틀렸을 수 있습니다";
+
 /// VAD가 나눈 구간 하나. 기록 파일에도 저장하므로, 없는 필드는 기본값으로 읽는다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +65,7 @@ pub struct Segment {
     pub text: String,
     pub audio_ms: u64,
     pub wall_ms: u64,
+    /// 글을 쓸 수 없거나 끝까지 받지 못한 까닭. 온전히 받아쓴 글이면 `None`.
     pub note: Option<String>,
     /// 구간이 열린 시각(epoch ms).
     pub started_at: u64,
@@ -88,6 +92,11 @@ impl Segment {
 
     pub fn rtfx(&self) -> f64 {
         fmt::rtfx(self.audio_ms, self.wall_ms)
+    }
+
+    /// 모델이 되풀이에 빠졌거나 한도에 닿아 멈춘 글인지 여부. 온전해 보여도 뒤가 없거나 숫자가 틀릴 수 있다.
+    pub fn cut_short(&self) -> bool {
+        self.state == SegmentState::Done && self.note.is_some()
     }
 
     /// 말한 그대로의 글.

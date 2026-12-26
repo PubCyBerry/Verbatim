@@ -8,7 +8,7 @@ use verbatim_core::{
     shown::{self, Outline, is_removed, part_text, removed_words},
     speaker::{Cast, Word},
     spring::{FADE_OUT, GLIDE, SNAP},
-    state::{Said, Segment},
+    state::{CUT_SHORT, Said, Segment},
     words::{Token, concat, tokens},
 };
 
@@ -94,6 +94,7 @@ pub fn Reading(
         let speaker = Memo::new(move |_| this.with(|o| o.as_ref().and_then(|o| o.speaker)));
         let close = move || this.with(|o| o.as_ref().is_some_and(|o| o.close));
         let parts = move || this.with(|o| o.as_ref().map(|o| o.parts.clone())).unwrap_or_default();
+        let cut_short = Memo::new(move |_| this.with(|o| o.as_ref().is_some_and(|o| o.cut_short)));
         let last = Memo::new(move |_| live.get() && outline.with(|all| all.last().is_some_and(|o| o.key == key)));
         view! {
             <div class="para" class:close=close>
@@ -102,6 +103,7 @@ pub fn Reading(
                     <For each=parts key=|part| *part children=move |part| view! { <Part text part /> " " } />
                     <Show when=move || last.get()><Caret /></Show>
                 </p>
+                <Show when=move || cut_short.get()><span class="cut-short t-caption ink-2">{CUT_SHORT}</span></Show>
             </div>
         }
     };

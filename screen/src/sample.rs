@@ -236,6 +236,10 @@ impl App {
         let lines: Vec<(i32, &str)> =
             said.cycle().take(60).enumerate().map(|(i, text)| (i as i32 % 8 + 1, text)).collect();
         let mut first = record(now - 60_000, Source::App, &lines);
+        // 뒤가 빠졌을 수 있는 구간은 가운데와 맨 끝에 있을 수 있다.
+        for segment in [1, 59] {
+            first.segments[segment].note = Some("출력이 중간에 끊김".to_owned());
+        }
         first.names = NAMES.iter().enumerate().map(|(i, name)| (i as i32 + 1, (*name).to_owned())).collect();
         // 띄어쓰기가 없어 줄을 나눌 곳이 없는 글.
         let unbroken = "가나다라마바사아자차카타파하".repeat(8);

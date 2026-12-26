@@ -357,6 +357,8 @@ pub struct Scene {
     pub(super) notice: Option<(String, u64)>,
     /// 듣는 막대나 지시에 가려, 말이 끝난 뒤에 보일 알림.
     later: Option<String>,
+    /// 지금 보이는 것을 읽을 시간을 준 뒤에 보일 알림과 그 시각.
+    after: Option<(String, u64)>,
 
     /// 막대의 왼쪽, 위, 폭, 높이.
     bar: [Moving; 4],
@@ -448,6 +450,7 @@ impl Scene {
             ended: None,
             notice: None,
             later: None,
+            after: None,
             bar: [none; 4],
             shown: none,
             insides: [none; 4],
@@ -1047,7 +1050,7 @@ impl Scene {
         self.touched.clear();
         self.behind = None;
         (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
-        self.asks = false;
+        (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
         (self.card, self.tidied, self.tidied_note) = (None, false, None);
@@ -1072,7 +1075,7 @@ impl Scene {
     pub fn take_after(&mut self, last: &Self, now: u64) {
         (self.clear, self.held_back, self.undone) = (last.clear, last.held_back, last.undone);
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
-        self.later = last.later.clone();
+        (self.later, self.after) = (last.later.clone(), last.after.clone());
         if last.asks {
             (self.notice, self.asks) = (last.notice.clone(), true);
         }
@@ -1328,7 +1331,7 @@ impl Scene {
 
     /// 보이고 있거나 말이 끝나면 보일 알림이 있는지 여부.
     pub fn is_notifying(&self) -> bool {
-        self.notice.is_some() || self.later.is_some()
+        self.notice.is_some() || self.later.is_some() || self.after.is_some()
     }
 
     /// 앞의 알림을 치운다.
@@ -1371,6 +1374,16 @@ impl Scene {
             self.later = Some(text);
         } else {
             self.notify(text, now);
+        }
+    }
+
+    /// 지금 보이는 알림이나 뺀 말을 알리는 글이 있으면 그것을 읽을 시간을 준 뒤에 보인다. 바로 보이면 그 글과 되돌리기 버튼을 가린다.
+    pub fn tell_after(&mut self, text: String, now: u64) {
+        let notice = self.notice.as_ref().map(|(_, until)| *until);
+        let dropped = self.tidied_note.is_some() || self.card.is_some();
+        match notice.or(dropped.then_some(now + NOTICE)) {
+            Some(at) => self.after = Some((text, at)),
+            None => self.tell(text, now),
         }
     }
 
@@ -1578,6 +1591,7 @@ impl Scene {
             self.arranging,
             forget,
             notice,
+            self.after.as_ref().map(|(_, at)| *at),
         ]
         .into_iter()
         .flatten()
@@ -1613,6 +1627,9 @@ impl Scene {
         if due(self.notice.as_ref().map(|(_, until)| *until)) {
             self.notice = None;
             (self.dirty, self.renamed) = (true, true);
+        }
+        if let Some((text, _)) = self.after.take_if(|(_, at)| *at <= now) {
+            self.tell(text, now);
         }
         if due(self.settling) {
             (self.settling, self.ordered) = (None, false);
