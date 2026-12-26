@@ -3,6 +3,7 @@
 pub mod arranging;
 pub mod asking;
 pub mod card;
+pub mod caret;
 pub mod completion;
 mod draw;
 #[cfg(test)]
@@ -620,6 +621,18 @@ impl Typing {
     fn shut(&mut self) {
         (self.fresh, self.tidies, self.halted, self.parted) = (false, false, false, true);
         self.leave_doubled();
+    }
+
+    /// 말해서 넣었거나 보이는 글이 하나도 없는지 여부. 이때는 다시 열린 칸이 받아쓰던 칸인지 글로 가릴 수 없다.
+    pub fn is_unseen(&self) -> bool {
+        self.typed.is_empty() && self.composed.is_empty()
+    }
+
+    /// 다시 열린 칸이 받아쓰던 칸이 아니었다. 그 전에 열린 구간의 말은 앞의 칸에서 한 것이므로 넣지 않는다. `next`는 칸이 다시 열릴 때
+    /// 다음에 열릴 구간의 번호였다.
+    pub fn abandon(&mut self, next: i32) {
+        self.last = self.last.max(Some(next - 1));
+        self.waiting.retain(|w| w.id.is_none_or(|id| id >= next));
     }
 
     /// 말해서 넣은 글도, 말하기 전에 커서 앞에 있던 글도 없는지 여부. 그러면 다른 빈 칸과 구별할 수 없다.

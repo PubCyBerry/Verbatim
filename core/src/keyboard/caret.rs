@@ -1,0 +1,95 @@
+//! 커서가 화면의 어디에 있는지.
+//!
+//! 웹페이지에서는 다른 칸으로 옮겨도, 스크립트가 같은 칸을 다시 열어도 똑같이 같은 칸을 다시 연 것으로 알린다. 번호와 안내 글도 같다. 말한 글이
+//! 아직 보이지 않으면 글로도 가릴 수 없으므로 커서의 자리로 가린다.
+
+/// 다시 열린 칸의 커서 자리를 기다리는 시간(ms). 오지 않으면 받아쓰던 칸으로 본다.
+pub const PLACING: u64 = 500;
+
+/// 화면에서 커서가 있는 자리(px).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    x: f32,
+    top: f32,
+    height: f32,
+}
+
+impl Caret {
+    /// 커서가 화면에 없어 자리를 모르면 `None`이다.
+    pub fn new(x: f32, top: f32, bottom: f32) -> Option<Self> {
+        let height = bottom - top;
+        (x.is_finite() && top.is_finite() && height.is_finite() && height > 0.0).then_some(Self { x, top, height })
+    }
+
+    /// 같은 칸의 커서인지 여부. 나란히 놓인 칸은 높이가 같으므로 가로도 본다.
+    pub fn is_same(self, other: Self) -> bool {
+        let near = self.height.min(other.height) / 2.0;
+        (self.x - other.x).abs() < near && (self.top - other.top).abs() < near
+    }
+}
+
+/// 받아쓰던 칸을 알아볼 표시. 말한 글이 보이기 전의 커서 자리와, 칸에 있던 글 전체다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub caret: Caret,
+    /// 읽지 못했으면 비어 있다.
+    pub text: String,
+}
+
+impl Spot {
+    /// 다시 열린 칸이 이 칸인지 여부. `text`는 다시 열린 칸의 글 전체이고, 자리가 다를 때만 읽는다.
+    ///
+    /// 스크립트가 칸을 새로 만들어 끼우면 커서가 글의 처음이나 끝으로 가고, 페이지에 줄이 끼어들면 칸이 밀린다. 글이 그대로면 같은 칸이다.
+    /// 빈 칸은 글로 가릴 수 없다.
+    pub fn is_same<E>(&self, caret: Caret, text: impl FnOnce() -> Result<Option<String>, E>) -> Result<bool, E> {
+        if self.caret.is_same(caret) {
+            return Ok(true);
+        }
+        Ok(!self.text.is_empty() && text()?.is_some_and(|text| text == self.text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caret(x: f32, top: f32) -> Caret {
+        Caret::new(x, top, top + 61.0).unwrap()
+    }
+
+    #[test]
+    fn a_field_is_told_by_where_its_cursor_is() {
+        let first = caret(10.0, 335.0);
+        assert!(first.is_same(caret(10.0, 335.0)));
+        // 배율을 곱하면서 생기는 오차
+        assert!(first.is_same(caret(10.4, 336.0)));
+        assert!(!first.is_same(caret(10.0, 545.0)), "아래의 칸");
+        assert!(!first.is_same(caret(551.0, 335.0)), "옆의 칸");
+    }
+
+    #[test]
+    fn a_cursor_off_the_screen_has_no_caret() {
+        assert_eq!(Caret::new(f32::NAN, f32::NAN, f32::NAN), None);
+        assert_eq!(Caret::new(1.0, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_field_moved_with_its_text_is_the_same_field() {
+        let is_same = |was: &str, there: Caret, now: Option<&str>| {
+            let spot = Spot { caret: caret(300.0, 335.0), text: was.to_owned() };
+            spot.is_same::<()>(there, || Ok(now.map(str::to_owned))).unwrap()
+        };
+        // 커서가 글의 처음으로 갔거나, 칸이 밀렸다.
+        assert!(is_same("앞말", caret(10.0, 335.0), Some("앞말")));
+        assert!(is_same("앞말", caret(300.0, 495.0), Some("앞말")));
+        assert!(!is_same("앞말", caret(10.0, 545.0), Some("다른 글")));
+        assert!(!is_same("앞말", caret(10.0, 545.0), None), "읽지 못함");
+        assert!(!is_same("", caret(300.0, 545.0), Some("")), "빈 칸");
+    }
+
+    #[test]
+    fn the_text_is_not_read_when_the_place_is_the_same() {
+        let spot = Spot { caret: caret(10.0, 335.0), text: "앞말".to_owned() };
+        assert_eq!(spot.is_same(caret(10.0, 335.0), || Err(())), Ok(true));
+    }
+}

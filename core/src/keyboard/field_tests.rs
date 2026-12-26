@@ -3116,3 +3116,33 @@ mod origin_review;
 
 #[path = "turned_tests.rs"]
 mod turned;
+
+/// 웹에서 말한 글이 보이기 전에 다른 칸으로 옮겼다. 앞의 칸에서 한 말은 넣지 않고, 옮긴 뒤에 한 말은 넣는다.
+#[test]
+fn speech_of_an_abandoned_field_is_not_put() {
+    for (tidies, other) in [(false, ""), (true, ""), (false, "다른 글"), (true, "다른 글")] {
+        let mut keyboard = Keyboard::new(App::Plain, Field { web: true, ..FIELD }, tidies, ("앞말", ""));
+        keyboard.start();
+        keyboard.next = 0;
+        let hear = |keyboard: &mut Keyboard, id: i32, state, text: &str| {
+            keyboard.next = keyboard.next.max(id + 1);
+            keyboard.hear(&Segment { id, state, text: text.to_owned(), ..Segment::default() });
+        };
+        // 하나는 다 말했고, 하나는 말하는 중이다.
+        hear(&mut keyboard, 0, SegmentState::Queued, "");
+        hear(&mut keyboard, 1, SegmentState::Listening, "");
+        assert!(keyboard.typing.is_unseen());
+        let next = keyboard.next;
+        keyboard.input = Input { now: keyboard.input.now, ..Input::new(App::Plain, (other, "")) };
+        keyboard.reopen();
+        hear(&mut keyboard, 2, SegmentState::Listening, "");
+        keyboard.typing.abandon(next);
+        for (id, text) in [(0, "하나 저녁에 봐요."), (1, "둘째 저녁에 봐요."), (2, "셋째 저녁에 봐요.")]
+        {
+            hear(&mut keyboard, id, SegmentState::Done, text);
+        }
+        keyboard.wait(3000);
+        let gap = if other.is_empty() { "" } else { " " };
+        assert_eq!(keyboard.input.text(), format!("{other}{gap}셋째 저녁에 봐요"), "tidies={tidies}");
+    }
+}

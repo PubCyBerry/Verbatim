@@ -55,6 +55,7 @@ pub const CLASSES: [Class; 22] = [
             ("onStartInput", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
             ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
             ("onUpdateSelection", "(IIIIII)V"),
+            ("onUpdateCursorAnchorInfo", "(Landroid/view/inputmethod/CursorAnchorInfo;)V"),
             ("onFinishInputView", "(Z)V"),
             ("onFinishInput", "()V"),
             ("onDestroy", "()V"),
