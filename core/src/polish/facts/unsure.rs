@@ -92,7 +92,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         let (text, dropped) = spans::replaced(said, answer)?;
         let sure =
             accept(said, answer, lines).is_ok_and(|text| same_letters(&text, answer) || brings_back(&text, answer));
-        (!sure).then_some(Unsure { text, dropped })
+        Some(Unsure { text, dropped }).filter(|told| !sure && sound(told))
     });
     told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
 }
