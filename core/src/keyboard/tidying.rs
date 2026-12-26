@@ -794,11 +794,28 @@ mod tests {
             ("우유 사 와. 우유 말고 두유도 사 와.", "우유 말고 두유도 사 와."),
             ("고기 구워 줘. 고기 말고 채소도 구워 줘.", "고기 말고 채소도 구워 줘."),
             ("민수도 와. 민수 말고 지수도 와.", "지수도 와."),
+            ("빵 사 와. 빵 말고 또 잼 사 와.", "빵 말고 잼 사 와."),
+            ("형 불러. 형 말고 누나까지 불러.", "누나까지 불러."),
+            ("김밥 싸 줘. 김밥 말고 추가로 유부초밥 싸 줘.", "김밥 말고 추가로 유부초밥 싸 줘."),
+            ("약 사 와. 약이랑 별개로 파스 사 와.", "약이랑 별개로 파스 사 와."),
+            ("월요일에 와 줘. 월요일 말고 하루 더 목요일에 와 줘.", "목요일에 와 줘."),
+            ("Call mom. Not just mom, call dad too.", "Call mom. Call dad too."),
         ] {
             assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
         }
         let (said, answer) = ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요.");
         assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()));
+    }
+
+    #[test]
+    fn a_better_one_or_another_place_replaces_the_first() {
+        for (said, answer) in [
+            ("커피 사 와. 커피 말고 더 시원한 거 사 와.", "더 시원한 거 사 와."),
+            ("서울역으로 와. 서울역 말고 용산역까지 와.", "용산역까지 와."),
+        ] {
+            let checked = Answer::check(said, answer, true, true);
+            assert!(matches!(checked, Answer::Unsure { .. }), "{said}: {checked:?}");
+        }
     }
 
     /// 첫째와 둘째는 실제 모델의 답이다.
