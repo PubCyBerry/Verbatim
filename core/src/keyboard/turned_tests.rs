@@ -318,3 +318,37 @@ fn a_partial_result_does_not_go_to_the_next_blank_field() {
         assert_eq!(keyboard.input.text(), "", "{before:?}");
     }
 }
+
+/// 화면을 돌린 뒤 앱이 새 칸을 열기 전에 글자를 조합하고, 그 앞의 말의 결과가 온다. 새 칸에는 그 전까지의 글만 있다. 말과 글자를 모두 넣는다.
+#[test]
+fn a_letter_composed_while_turning_is_put_with_the_speech() {
+    for restarts in [false, true] {
+        for tidies in [false, true] {
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, tidies, ("앞말", ""));
+            keyboard.restarts = restarts;
+            keyboard.start();
+            keyboard.next = 0;
+            hear(&mut keyboard, 0, SegmentState::Done, "하나 저녁에 봐요.");
+            hear(&mut keyboard, 1, SegmentState::Queued, "");
+            let text = keyboard.input.text.clone();
+            keyboard.close(false);
+            keyboard.closed = false;
+            keyboard.voice = false;
+            keyboard.hand("퓁", Hand::Compose);
+            keyboard.tidy();
+            hear(&mut keyboard, 1, SegmentState::Done, "둘째 저녁에 봐요.");
+            keyboard.input = Input { now: keyboard.input.now, ..Input::new(App::Plain, ("", "")) };
+            (keyboard.input.cursor, keyboard.input.text) = (text.len(), text);
+            assert!(keyboard.turn(), "restarts={restarts} tidies={tidies}: it stops");
+            keyboard.tidy();
+            keyboard.wait(3000);
+            let text = keyboard.input.text();
+            let words = ["앞말", "하나 저녁에 봐요", "둘째 저녁에 봐요", "퓁"];
+            let places = words.map(|word| (text.matches(word).count() == 1).then(|| text.find(word)).flatten());
+            assert!(
+                places.iter().all(Option::is_some) && places.is_sorted(),
+                "restarts={restarts} tidies={tidies}: {text:?}"
+            );
+        }
+    }
+}

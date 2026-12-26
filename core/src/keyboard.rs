@@ -837,10 +837,13 @@ impl Typing {
     }
 
     /// 새로 만든 칸에 맞춘다. 손으로 조합하던 글도 확정한다. 그 글은 [`Self::retake`]에서 함께 넣는다.
-    fn adapt(&mut self, field: Field) {
+    ///
+    /// 돌려주는 것은 그때 확정한 글이다. 손으로 친 글을 확정하면 `typed`가 비므로, 그 글은 여기에서만 알 수 있다.
+    fn adapt(&mut self, field: Field) -> String {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
         (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
-        self.finish_hand();
+        let edits = self.finish_hand();
+        edits.iter().filter_map(|edit| if let Edit::Commit(text) = edit { Some(text.as_str()) } else { None }).collect()
     }
 
     /// 새 칸에 확정하지 않은 `composed`까지만 있다. 그 자리에 그 뒤로 확정한 글 `put`과 지금 보일 글을 넣는다.
@@ -883,9 +886,9 @@ impl Typing {
                 self.leave(before);
                 return Some(Vec::new());
             }
-            let (known, composed) = (typed.len(), composed.clone());
-            self.adapt(field);
-            return Some(self.retake(composed, self.typed[known..].to_owned()));
+            let (put, composed) = (self.typed[typed.len()..].to_owned(), composed.clone());
+            let put = put + &self.adapt(field);
+            return Some(self.retake(composed, put));
         }
         if is_past(&self.typed) {
             self.leave(before);
