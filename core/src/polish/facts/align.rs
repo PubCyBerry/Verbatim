@@ -472,8 +472,7 @@ impl View<'_> {
             let words = self.old[sentence(self.old, at).start..=at].iter();
             let words: Vec<_> = words.map(|tok| tok.raw.trim_end_matches(['.', '!'])).collect();
             let invites = old.ends_in(&["죠", "지요"]) || old.starts_in(&["어떠", "어때"]);
-            let asked = old.ends_in(&["래요", "더라"])
-                || old.mark.is_none() && invites
+            let asked = old.mark.is_none() && invites
                 || old.mark.is_none() && english_question(&self.old[at.saturating_sub(12)..=at]);
             if !asked && !is_question(&words.join(" ")) {
                 return Some(Fault::Question);
