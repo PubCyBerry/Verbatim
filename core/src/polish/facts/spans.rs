@@ -1569,7 +1569,13 @@ pub fn recalls(said: &str, answer: &str) -> Option<(String, bool)> {
     (2..old.len()).filter(|&at| calls(Some(&old[at]))).find_map(|at| {
         let name = &old[at - 1];
         // "먹지 말고"는 하지 말라는 말이다. "가지 사 와 가지 말고"의 "가지"는 앞에서 말한 이름이다.
-        let named = (0..at - 1).any(|i| old[i].stem() == name.core && !old[i + 1].starts_in(&["말", "마", "않", "못"]));
+        // "도라지 말려 줘"의 "말려"와 "가지 마늘 넣고"의 "마늘"은 하지 말라는 말이 아니다.
+        #[rustfmt::skip]
+        const STOPS: [&str; 16] = [
+            "마", "마라", "마요", "마세요", "마시고", "마십시오", "말고", "말고요", "말자", "말아", "말아요", "말아라", "말라고", "말라니까", "말라", "말게",
+        ];
+        let stops = |tok: &Tok| tok.is(&STOPS) || tok.starts_in(&["않", "못"]);
+        let named = (0..at - 1).any(|i| old[i].stem() == name.core && !stops(&old[i + 1]));
         if name.ends_in(&["지"]) && name.is_verb() && !named {
             return None;
         }
