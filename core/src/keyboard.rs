@@ -1582,6 +1582,17 @@ impl Typing {
         known.unwrap_or(matches!(self.origin, Origin::After(_)))
     }
 
+    /// `from`을 `to`로 바꿔 넣었지만 아직 읽지 못했을 때, 들어간 것으로 본 받아쓰기. 그 사이에 글이 달라졌으면 `None`이다.
+    ///
+    /// 뺀 말은 확인하기 전에 알린다. 들어가지 않은 것을 잠깐 알리는 것이 빠진 것을 알리지 않는 것보다 낫다.
+    pub fn putting(&self, from: &str, to: &str, held: Option<char>) -> Option<Self> {
+        (self.typed() == from).then(|| {
+            let mut typing = self.clone();
+            typing.retell(to, held);
+            typing
+        })
+    }
+
     /// 이번에 말한 글 전체를 [`Self::take_whole`]로 한 번 더 꺼내게 한다. 그 사이에 손을 대면 꺼내지 않는다.
     fn whole_again(&mut self) {
         self.fresh = true;
