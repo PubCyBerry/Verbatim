@@ -96,6 +96,8 @@ struct Keyboard {
     /// 지금 적는 입력란.
     field: Field,
     site: Site,
+    /// 입력란의 안내 글과 이름. 번호가 같은 칸을 가린다.
+    hint: String,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
     action: Option<i32>,
     /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
@@ -495,6 +497,7 @@ impl Keyboard {
             folder,
             field: Field::default(),
             site: Site::default(),
+            hint: String::new(),
             action: None,
             ours: false,
             accepted: Vec::new(),
@@ -547,7 +550,7 @@ impl Keyboard {
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
         (self.turn, self.missed, self.link, self.readable) = (last.turn, last.missed, last.link, last.readable);
-        self.dropped = last.dropped;
+        (self.dropped, self.hint) = (last.dropped, last.hint);
         self.accepted = last.accepted;
         self.listing = last.listing;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
@@ -868,6 +871,7 @@ impl Keyboard {
         }
         self.completion.select(cursor, uptime());
         self.pen.told(cursor.composed);
+        self.typing.iter_mut().for_each(Typing::stand);
         self.release(env)?;
         self.insert_called(env)?;
         if self.called.is_some() || self.calling.is_some() {
@@ -1831,6 +1835,11 @@ impl Keyboard {
         Ok(())
     }
 
+    /// 이 칸을 다른 칸과 가릴 수 있는지 여부. View.NO_ID이거나 앱이 적지 않은 번호로는 가릴 수 없다.
+    fn is_named(&self) -> bool {
+        !matches!(self.site.field_id, -1 | 0) && !self.hint.is_empty()
+    }
+
     /// 말한 글이 바뀌었다.
     fn hear(&mut self, env: &mut JNIEnv, segment: &Segment) -> JniResult<()> {
         if let Some(fixing) = self.fixing.as_mut().filter(|fixing| fixing.owns(segment.id)) {
@@ -2289,6 +2298,9 @@ impl Keyboard {
         self.accepted = if editor.field.password { Vec::new() } else { accepted_kinds(env, info)? };
         let mut stays = self.site.stays(&site, again || turned);
         (self.site, self.field) = (site, editor.field);
+        let hint = read_hint(env, info)?;
+        let strange = self.hint != hint;
+        self.hint = hint;
         if !untouched {
             // 키보드의 화면만 새로 만들었으면 `info`에 있는 것은 입력란을 처음 열 때의 커서다.
             self.selected = length(cursor);
@@ -2349,6 +2361,9 @@ impl Keyboard {
             if restless {
                 typing.restless();
             }
+            if strange && !untouched {
+                typing.strange();
+            }
             let edits = match again && !parted || untouched {
                 true if renews => typing.renew(self.field, reading, after.as_deref(), next),
                 true => typing.reopen(self.field, reading, next),
@@ -2361,6 +2376,10 @@ impl Keyboard {
                 } else {
                     typing.recall(before);
                 }
+            }
+            if untouched && (!told || !self.stale) {
+                let named = self.is_named();
+                typing.turn(self.field, read.as_deref().filter(|_| !told), named);
             }
             // 커서 뒤는 읽지 않았으므로 다음에 말한 글을 새 자리에 넣을 때 앞뒤를 다시 읽는다.
             self.stale |= typing.typed().is_empty() && typing.composed().is_empty();
@@ -2709,6 +2728,20 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onEvaluateFullscreenMode")]
 extern "system" fn on_evaluate_fullscreen_mode(_: JNIEnv, _: JObject) -> jboolean {
     0
+}
+
+/// 입력란의 안내 글과 이름. 둘 다 없으면 비어 있다.
+fn read_hint(env: &mut JNIEnv, info: &JObject) -> JniResult<String> {
+    let mut hint = String::new();
+    for name in ["hintText", "label"] {
+        let text = env.get_field(info, name, "Ljava/lang/CharSequence;")?.l()?;
+        if !text.is_null() {
+            let text = env.call_method(&text, "toString", "()Ljava/lang/String;", &[])?.l()?;
+            hint += &to_text(env, &text)?;
+        }
+        hint.push('\n');
+    }
+    Ok(if hint.trim().is_empty() { String::new() } else { hint })
 }
 
 /// 입력란을 구별하는 값과 그 종류, `imeOptions`.

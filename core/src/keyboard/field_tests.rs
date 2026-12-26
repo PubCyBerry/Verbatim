@@ -406,6 +406,10 @@ struct Keyboard {
     left_doubled: bool,
     /// 화면을 돌린 뒤 새로 만든 칸을, 앱이 같은 칸을 다시 연 것으로 알리는지 여부.
     restarts: bool,
+    /// 앱이 칸마다 다른 번호를 주는지 여부.
+    named: bool,
+    /// 화면을 돌린 뒤 열리는 칸의 안내 글이 다른지 여부.
+    strange: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -454,6 +458,8 @@ impl Keyboard {
             listing,
             left_doubled: false,
             restarts: false,
+            named: true,
+            strange: false,
             broken: None,
         }
     }
@@ -800,6 +806,7 @@ impl Keyboard {
 
     fn see(&mut self, told: Told) {
         self.pen.told(told.composed.map_or(-1, |end| end as i32));
+        self.typing.stand();
         self.release();
         self.insert_called();
         if self.called || self.calling.is_some() {
@@ -833,12 +840,16 @@ impl Keyboard {
         self.release();
         self.make_sure();
         let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
-        if let Some(before) = self.input.near() {
+        let read = self.input.near();
+        if let Some(before) = &read {
             if self.stale && !self.typing.speaks() {
                 self.typing.follow(before.as_str());
             } else {
-                self.typing.recall(&before);
+                self.typing.recall(before);
             }
+        }
+        if read.is_some() || !self.stale {
+            self.typing.turn(self.field, read.as_deref(), self.named);
         }
         self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
         self.write(edits);
@@ -863,6 +874,9 @@ impl Keyboard {
         let after = read.is_some().then(|| self.input.after());
         let read = read.or_else(|| self.input.told());
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);
+        if self.strange {
+            self.typing.strange();
+        }
         let edits = match self.restarts {
             true => Some(self.typing.renew(self.field, reading, after.as_deref(), self.next)),
             false => self.typing.rejoin(self.field, reading, after.as_deref(), self.next),
@@ -3063,3 +3077,6 @@ fn a_letter_typed_while_speaking_stays_behind_the_speech() {
 
 #[path = "review_origin_tests.rs"]
 mod origin_review;
+
+#[path = "turned_tests.rs"]
+mod turned;
