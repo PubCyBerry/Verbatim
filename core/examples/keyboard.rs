@@ -178,7 +178,7 @@ impl Show {
                     scene.set_number_row(true);
                     scene.set_copied(copied);
                     scene.set_tidied(true, 0);
-                    scene.set_tidied_note(Some(Told::new(dropped, now)));
+                    scene.set_tidied_note(Some(Told::new(dropped, now)), 0);
                 });
             }
         }

@@ -86,6 +86,8 @@ struct Input {
     rejects: bool,
     /// 글이 바뀌어 입력란을 다시 여는 사이라, 확정한 글을 바꾸던 연결이 끊겼는지 여부.
     snapped: bool,
+    /// 다음에 확정하는 글이 들어가지 않고 연결이 끊기는지 여부.
+    loses: bool,
     /// 줄바꿈만 넣었는지 여부. 웹의 대화 입력란에서는 엔터 키가 된다.
     broke: bool,
     /// 키보드가 마지막으로 넣은 글자. 읽지 못할 때 앞의 글로 본다.
@@ -117,6 +119,7 @@ impl Input {
             chosen: None,
             rejects: false,
             snapped: false,
+            loses: false,
             broke: false,
             tail: before.chars().last().filter(|_| app != App::Blind),
             limit: usize::MAX,
@@ -330,6 +333,10 @@ impl Paper for Input {
 
     fn commit(&mut self, text: &str) -> Result<(), Infallible> {
         self.broke |= !text.is_empty() && text.chars().all(|c| c == '\n');
+        if std::mem::take(&mut self.loses) {
+            (self.snapped, self.reopens) = (true, true);
+            return Ok(());
+        }
         if self.snapped || self.is_cut() || self.rejects && text.contains('\n') {
             return Ok(());
         }
@@ -412,6 +419,8 @@ struct Keyboard {
     strange: bool,
     /// 앱이 글이 바뀐 입력란을 아직 다시 열지 않는지 여부.
     late: bool,
+    /// 앱이 같은 칸을 다시 열었는지 여부.
+    opened: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -463,6 +472,7 @@ impl Keyboard {
             named: true,
             strange: false,
             late: false,
+            opened: false,
             broken: None,
         }
     }
@@ -777,6 +787,7 @@ impl Keyboard {
     /// 앱이 같은 칸을 다시 열었다.
     fn reopen(&mut self) {
         self.left_doubled = true;
+        self.opened = true;
         if !std::mem::take(&mut self.composing).is_empty() && self.typing.composed().is_empty() {
             self.input.end();
         }
@@ -3249,5 +3260,7 @@ fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
     assert!(text.starts_with("앞말 하나 저녁에") && text.matches("둘째예요").count() == 1, "{text:?}");
 }
 
+#[path = "seen_tests.rs"]
+mod seen;
 #[path = "told_tests.rs"]
 mod told;
