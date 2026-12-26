@@ -1881,11 +1881,10 @@ impl Keyboard {
         } else if new || !silent && self.typing.as_mut().is_some_and(|typing| typing.put_hand_first(segment.id)) {
             self.finish_hand(env)?;
         }
-        if !silent && self.typing.as_ref().is_some_and(|typing| typing.holds() && typing.composed().is_empty()) {
+        if !silent && !self.stale && self.typing.as_ref().is_some_and(Typing::needs_look) {
             // 보낸 뒤 비워졌거나 커서를 옮긴 것을 시스템이 아직 알리지 않았을 수 있다.
             let before = self.text_before(env, BEFORE)?;
-            let there = before.zip(self.typing.as_ref()).is_some_and(|(before, typing)| typing.held(&before).is_some());
-            self.stale |= !there;
+            self.stale = self.typing.as_ref().is_some_and(|typing| typing.has_left(before.as_deref()));
         }
         if self.stale && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
             self.stale = false;

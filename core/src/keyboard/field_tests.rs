@@ -962,9 +962,9 @@ impl Keyboard {
         } else if new || !silent && self.typing.put_hand_first(segment.id) {
             self.finish_hand();
         }
-        if !silent && self.typing.holds() && self.typing.composed().is_empty() {
-            let there = self.input.near().is_some_and(|before| self.typing.held(&before).is_some());
-            self.stale |= !there;
+        if !silent && !self.stale && self.typing.needs_look() {
+            let before = self.input.near();
+            self.stale = self.typing.has_left(before.as_deref());
         }
         if self.stale && self.typing.composed().is_empty() {
             self.stale = false;
@@ -3070,6 +3070,40 @@ fn a_letter_typed_while_speaking_stays_behind_the_speech() {
                 assert_eq!(calls.keyboard.composing, "코", "{case}");
                 calls.keyboard.wait(3000);
                 assert_eq!(calls.text(), format!("{put}코"), "{case}");
+            }
+        }
+    }
+}
+
+/// 글을 보내 비워진 것을 시스템이 알리기 전에 다음 말이 온다. 등록한 글이나 물음표로 끝난 말을 보낸 뒤에도 빈 칸의 처음부터 적어야 한다.
+#[test]
+fn speech_starts_over_after_sending_even_before_the_cursor_is_told() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for first in ["우리 집 주소.", "내일 만나요.", "내일 만나요?"] {
+            for told in [false, true] {
+                for partials in [false, true] {
+                    let mut calls = Calls::new(app, FIELD, true, ("", ""), "가나은행 123-45");
+                    calls.keyboard.voice = false;
+                    calls.keyboard.next = 1;
+                    calls.say(0, first);
+                    calls.keyboard.wait(5000);
+                    calls.keyboard.touch();
+                    calls.keyboard.input.clear();
+                    if told {
+                        calls.keyboard.wait(300);
+                    }
+                    for (id, whole) in [(1, "네 저녁에 봐요."), (2, "그럼 저녁에 봐요.")] {
+                        calls.keyboard.next = id + 1;
+                        let part = if partials { whole.split(' ').next().unwrap_or_default() } else { "" };
+                        calls.hear(id, SegmentState::Listening, "");
+                        calls.hear(id, SegmentState::Listening, part);
+                        calls.hear(id, SegmentState::Queued, part);
+                        calls.hear(id, SegmentState::Done, whole);
+                        calls.keyboard.wait(3000);
+                    }
+                    let case = format!("{app:?} {first:?} told={told} partials={partials}");
+                    assert_eq!(calls.text(), "네 저녁에 봐요. 그럼 저녁에 봐요", "{case}");
+                }
             }
         }
     }

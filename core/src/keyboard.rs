@@ -1658,6 +1658,24 @@ impl Typing {
         is_after(before, &self.typed, self.origin)
     }
 
+    /// 새로 말한 글을 넣기 전에 커서 앞을 읽어, 앞서 넣은 글이 거기에 있는지 봐야 하는지 여부.
+    ///
+    /// 글을 보내 비워졌거나 커서를 옮긴 것을 시스템이 늦게 알릴 수 있다. 앱이 답하지 않아 넣은 글을 짐작하고 있으면 견줄 수 없다.
+    pub fn needs_look(&self) -> bool {
+        let known = !self.typed.is_empty() && !self.is_guessing() && !self.is_doubled();
+        self.composed.is_empty() && (self.holds() || known)
+    }
+
+    /// [`Self::needs_look`]일 때 읽은 커서 앞의 글이 `before`이면, 앞서 넣은 글의 뒤를 떠났는지 여부. 읽지 못했으면 `None`이다.
+    pub fn has_left(&self, before: Option<&str>) -> bool {
+        match before {
+            // 상관없는 글에 마침표가 찍히지 않게 한다.
+            _ if self.holds() => before.and_then(|before| self.held(before)).is_none(),
+            Some(before) => !self.is_at(before),
+            None => false,
+        }
+    }
+
     /// 커서 앞의 글이 `before`일 때, 보이던 글까지 모두 그대로 있고 커서가 그 뒤에 있는지 여부. 아직 넣은 글이 없으면 커서 앞이 받아쓰기
     /// 전과 같은지 본다.
     fn is_untouched(&self, before: &str) -> bool {
