@@ -248,8 +248,17 @@ impl Records {
         write(&self.dir.join(USAGE), &self.usage)
     }
 
-    /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
-    pub fn save_word(&mut self, word: Option<&str>, entry: Entry) -> io::Result<()> {
+    /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다. 이미 있던 다른 항목과 단어가 같아지면 두 항목의 다른 표기를 합친다.
+    pub fn save_word(&mut self, word: Option<&str>, mut entry: Entry) -> io::Result<()> {
+        if word != Some(entry.word.as_str())
+            && let Some(same) = self.dictionary.iter().find(|e| e.word == entry.word)
+        {
+            for heard in std::mem::replace(&mut entry.heard, same.heard.clone()) {
+                if !entry.heard.contains(&heard) {
+                    entry.heard.push(heard);
+                }
+            }
+        }
         self.dictionary.retain(|e| Some(e.word.as_str()) != word && e.word != entry.word);
         self.dictionary.insert(0, entry);
         write(&self.dir.join(DICTIONARY), &self.dictionary)
@@ -602,6 +611,27 @@ mod tests {
         assert!(records.phrases == [phrase("우리 집", lines), phrase("인사", "안녕하세요")]);
         records.delete_phrase("우리 집").unwrap();
         assert!(Records::open(dir.path()).phrases == [phrase("인사", "안녕하세요")]);
+    }
+
+    #[test]
+    fn a_word_put_in_again_keeps_its_other_spellings() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let entry = |word: &str, heard: &[&str]| Entry {
+            word: word.to_owned(),
+            heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
+        };
+        records.save_word(None, entry("Hexagon", &["헥사곤"])).unwrap();
+        records.save_word(None, entry("Hexagon", &["핵사곤", "헥사곤", "핵사곤"])).unwrap();
+        assert_eq!(records.dictionary, [entry("Hexagon", &["헥사곤", "핵사곤"])]);
+        // 다른 단어의 이름을 이미 있는 단어로 바꿔도 같다.
+        records.save_word(None, entry("Hexagone", &["엑사곤"])).unwrap();
+        records.save_word(Some("Hexagone"), entry("Hexagon", &["엑사곤"])).unwrap();
+        assert_eq!(records.dictionary, [entry("Hexagon", &["헥사곤", "핵사곤", "엑사곤"])]);
+        // 그 단어를 열어 고칠 때는 뺀 표기가 되살아나지 않는다.
+        records.save_word(Some("Hexagon"), entry("Hexagon", &["헥사곤"])).unwrap();
+        assert_eq!(records.dictionary, [entry("Hexagon", &["헥사곤"])]);
+        assert_eq!(Records::open(dir.path()).dictionary, records.dictionary);
     }
 
     #[test]
