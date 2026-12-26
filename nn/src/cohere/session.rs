@@ -23,7 +23,7 @@ use crate::{
     audio::{Mel, MelConfig},
     decoder::Decoder,
     draft::Previous,
-    generate::{Limits, Model, Pools, Repeats, Stop, generate},
+    generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
     gguf::Gguf,
     history::History,
     kernels::Pool,
@@ -273,8 +273,10 @@ impl Session {
             let mut draft = Previous::new(self.history.draft(index));
             // 빠르게 말한 글도 이 한도의 절반쯤이다. 닿으면 같은 말을 되풀이하고 있는 것이다.
             let output = MIN_OUTPUT + part.len() * OUTPUT_PER_SECOND / 16_000;
-            let limits = Limits { tokens: prompt.len() + output, repeats: Repeats::CutAtLimit };
-            let generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
+            let limits = Limits { tokens: prompt.len() + output, stop_repeats: false };
+            let start = self.decoder.len() + rest.len();
+            let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
+            leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
             self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
