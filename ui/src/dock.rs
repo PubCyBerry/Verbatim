@@ -11,7 +11,7 @@ use verbatim_core::{
     fmt,
     haptic::Haptic,
     ipc::Command,
-    state::{Engine, Segment, State},
+    state::{Engine, Segment, State, Unheard},
 };
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
@@ -96,6 +96,7 @@ enum Face {
 fn Pill(wide: Memo<bool>) -> impl IntoView {
     let (store, nav) = (store(), nav());
     let recording = store.watch(State::dictating);
+    let unheard = store.watch(|s| s.unheard);
     let transcribing = store.watch(State::transcribing);
     let engine = store.watch(|s| s.engine.clone());
     let loading = Memo::new(move |_| engine.with(|engine| matches!(engine, Engine::Loading { .. })));
@@ -257,7 +258,9 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             </FaceBox>
             <FaceBox on=on(Face::Live)>
                 <button class="round press" aria-label="버리기" on:click=cancel><Icon path=icon::CLOSE /></button>
-                {wave_in(Face::Live)}
+                <Show when=move || unheard.get().is_some() fallback=move || wave_in(Face::Live)>
+                    <span class="grow t-caption">{move || unheard.get().map(Unheard::text)}</span>
+                </Show>
                 <Elapsed />
                 <button class="round done press" aria-label="완료" on:click=finish>
                     <Icon path=icon::CHECK />

@@ -23,7 +23,7 @@ use verbatim_core::{
     shown::{Outline, as_said, outline, part_text, removed_words},
     speaker::Cast,
     spring::{GLIDE, Place},
-    state::{CUT_SHORT, Segment},
+    state::{CUT_SHORT, Segment, Unheard},
     words::tokens,
 };
 
@@ -73,6 +73,8 @@ pub struct Source<'a> {
     pub names: &'a [(i32, String)],
     /// 듣고 있는지 여부. 새로 생긴 글이 움직이며 나타나고, 글의 끝에 점을 둔다.
     pub live: bool,
+    /// 듣고 있지만 들리지 않는 까닭.
+    pub unheard: Option<Unheard>,
 }
 
 impl Source<'_> {
@@ -411,7 +413,8 @@ impl Reading {
             items.push(item);
         }
         if source.live {
-            self.listen((left, width), metrics, room, items);
+            let text = source.unheard.map_or("듣고 있습니다", Unheard::text);
+            self.listen((left, width), metrics, text, room, items);
         }
     }
 
@@ -473,15 +476,15 @@ impl Reading {
         item.node(Role::Text, name)
     }
 
-    /// 듣는 동안 글의 끝에 두는 점. 글이 없으면 듣고 있음을 글로도 알린다.
-    fn listen(&self, (left, width): (f32, f32), metrics: Metrics, room: &mut Room, items: &mut Vec<Item>) {
+    /// 듣는 동안 글의 끝에 두는 점. 글이 없으면 그 자리에 `text`를 적는다.
+    fn listen(&self, (left, width): (f32, f32), metrics: Metrics, text: &str, room: &mut Room, items: &mut Vec<Item>) {
         let mut silent = None;
         if self.outline.is_empty() {
-            let line = room.line("듣고 있습니다", PROSE);
+            let line = room.line(text, PROSE);
             let (all, color) = (0..line.letters.units().len(), room.colors.ink_3);
             let look = Look::paint(|painter| painter.glyphs(&line.letters, all, 0.0, metrics.baseline, PROSE, color));
             let rect = Rect::new(left, self.origin, line.width, metrics.line);
-            let mut item = Item::new(Id::one("silent"), rect, look).node(Role::Text, "듣고 있습니다");
+            let mut item = Item::new(Id::one("silent"), rect, look).node(Role::Text, text);
             item.enter = Enter::Fade;
             items.push(item);
             silent = Some(line.width);

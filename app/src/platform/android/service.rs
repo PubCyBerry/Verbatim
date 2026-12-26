@@ -36,7 +36,7 @@ const DATA_SYNC: i32 = 1;
 const MICROPHONE: i32 = 128;
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
-    work: Work { listening: false, transcribing: false, receiving: None, waiting: None },
+    work: Work { listening: false, unheard: None, transcribing: false, receiving: None, waiting: None },
     listening_since: 0,
     running: None,
 });

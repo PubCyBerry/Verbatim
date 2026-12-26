@@ -1,11 +1,13 @@
 //! 화면이 꺼지거나 다른 앱으로 넘어가도 이어 가는 일.
 
-use crate::state::{State, Transfer, Wait};
+use crate::state::{State, Transfer, Unheard, Wait};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// 마이크로 듣는 중.
     pub listening: bool,
+    /// 듣는 중이지만 들리지 않는 까닭.
+    pub unheard: Option<Unheard>,
     /// 들은 음성을 전사하거나 단어 타임스탬프와 화자를 구하는 중.
     pub transcribing: bool,
     /// 받고 있는 파일 전체의 진행률(%).
@@ -21,8 +23,10 @@ impl Work {
         let transfers: Vec<Transfer> = files.filter_map(|file| file.transfer).collect();
         let sum = |bytes: fn(&Transfer) -> u64| transfers.iter().map(bytes).sum::<u64>();
         let percent = || (sum(|t| t.done_bytes) * 100 / sum(|t| t.total_bytes).max(1)).min(100) as u8;
+        let listening = state.dictating() && !state.replaying;
         Self {
-            listening: state.dictating() && !state.replaying,
+            listening,
+            unheard: state.unheard.filter(|_| listening),
             transcribing: state.finishing || (state.replaying && !state.typing()),
             receiving: (!transfers.is_empty()).then(percent),
             waiting: transfers.iter().map(|transfer| transfer.waiting).reduce(|a, b| a.and(b)).flatten(),
@@ -36,6 +40,7 @@ impl Work {
     /// 알림의 제목.
     pub fn title(self) -> String {
         match self {
+            Self { unheard: Some(why), .. } => why.text().to_owned(),
             Self { listening: true, .. } => "듣는 중".to_owned(),
             Self { transcribing: true, .. } => "전사 중".to_owned(),
             _ => self.progress().unwrap_or_default(),
@@ -61,6 +66,20 @@ mod tests {
     #[test]
     fn an_app_that_only_shows_a_screen_has_no_work() {
         let state = State::new(Settings::default());
+        assert!(Work::of(&state).idle());
+    }
+
+    #[test]
+    fn the_notification_says_why_nothing_is_heard() {
+        let mut state = State::new(Settings::default());
+        (state.recording, state.unheard) = (true, Some(Unheard::Taken));
+        let work = Work::of(&state);
+        assert!(work.listening);
+        assert_eq!(work.title(), "다른 앱이 마이크 쓰는 중");
+        state.unheard = None;
+        assert_eq!(Work::of(&state).title(), "듣는 중");
+        // 음성 키보드가 듣는 동안에는 알림이 없다.
+        (state.by, state.unheard) = (Source::Keyboard, Some(Unheard::Taken));
         assert!(Work::of(&state).idle());
     }
 

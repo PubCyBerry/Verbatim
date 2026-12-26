@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use verbatim_core::audio::{CHUNK_SAMPLES, SAMPLE_RATE};
+use verbatim_core::{
+    audio::{CHUNK_SAMPLES, SAMPLE_RATE},
+    state::Unheard,
+};
 
 /// 보고 있는 사람이 없을 때 한 번에 읽는 조각의 수(128 ms). CPU가 깨어나는 횟수를 줄인다.
 pub const HIDDEN_CHUNKS: usize = 4;
@@ -14,6 +17,11 @@ pub const HIDDEN_CHUNKS: usize = 4;
 pub trait AudioSource {
     /// 조각 `chunks`개가 준비될 때까지 기다린다. `chunks`는 [`HIDDEN_CHUNKS`]까지다. 입력이 끝났으면 `None`.
     fn next(&mut self, chunks: usize) -> Result<Option<Vec<f32>>, String>;
+
+    /// 시스템이 소리 대신 무음을 주고 있으면 그 까닭.
+    fn unheard(&self) -> Option<Unheard> {
+        None
+    }
 }
 
 /// 음성 파일을 마이크처럼 흘려보내는 입력.

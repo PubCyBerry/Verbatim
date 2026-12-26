@@ -3,7 +3,7 @@ use verbatim_core::{
     refine::{Rules, refine},
     settings::Settings,
     speaker::SpeakerTurn,
-    state::{SegmentState, Session, State},
+    state::{SegmentState, Session, State, Unheard},
 };
 
 use super::*;
@@ -210,6 +210,14 @@ fn a_paragraph_that_is_pushed_down_is_not_drawn_again() {
 fn listening_follows_the_end_and_shows_the_dot() {
     let mut rig = Rig::dictating(Vec::new(), true);
     assert_eq!(rig.find("듣고 있습니다"), Some((MARGIN, TOP)));
+    let session = Session { record: 1_798_016_400_000, ..Session::default() };
+    let heard = State { recording: true, session: Some(session), ..State::new(Settings::default()) };
+    rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Taken), ..heard.clone() })));
+    rig.settle();
+    assert_eq!(rig.find("듣고 있습니다"), None);
+    assert_eq!(rig.find("다른 앱이 마이크 쓰는 중"), Some((MARGIN, TOP)));
+    rig.send(Event::State(Box::new(heard)));
+    rig.settle();
     let mut all = Vec::new();
     for i in 1..=40 {
         let started_at = i as u64 * 10_000;
