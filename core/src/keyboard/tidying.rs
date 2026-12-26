@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     guard::guard,
-    polish::{self, Unsure},
+    polish::{self, Kept, Unsure},
     refine,
 };
 
@@ -118,34 +118,13 @@ impl Answer {
     }
 
     fn weigh(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
-        match answer {
-            answer if answer == asked => Self::Same,
-            answer => {
-                let found = polish::accept(asked, answer, lines);
-                // "잠깐" 앞의 말이 빠진 것뿐인지는 그 까닭으로 막혔을 때만 다시 본다. 긴 글은 확인에 시간이 걸린다.
-                let minded = found == Err(polish::Fault::Mind);
-                let sure = found.ok();
-                // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
-                if doubtful
-                    && sure
-                        .as_deref()
-                        .is_none_or(|text| !polish::same_letters(text, answer) && !polish::brings_back(text, answer))
-                    && let Some(unsure) = polish::unsure(asked, answer, lines)
-                {
-                    return Self::Unsure(unsure);
-                }
-                // 모델의 답과 다른 글을 넣으려 하면, 두 번 말한 것 가운데 뒤의 것을 남긴 답인지 본다.
-                if doubtful
-                    && sure.as_deref().is_none_or(|text| !polish::same_letters(text, answer))
-                    && let Some(unsure) = minded
-                        .then(|| polish::paused(asked, answer, lines))
-                        .flatten()
-                        .or_else(|| polish::later(asked, answer, lines))
-                {
-                    return Self::Unsure(unsure);
-                }
-                sure.map_or(Self::Refused, Self::Tidied)
-            }
+        if answer == asked {
+            return Self::Same;
+        }
+        match polish::weigh(asked, answer, lines, doubtful) {
+            Ok(Kept::Sure(text)) => Self::Tidied(text),
+            Ok(Kept::Told(told)) => Self::Unsure(told),
+            Err(_) => Self::Refused,
         }
     }
 }

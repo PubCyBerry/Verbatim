@@ -9,11 +9,12 @@ use std::ops::Range;
 
 use super::{
     align::same as kin,
+    last::check,
     spans::{BOUND, drops_detail, drops_owner},
     spare::{ADVERBS, describes, is_filler},
     tok::{Tok, item, read},
     turn::{Cue, cue, is_item},
-    unsure::{Unsure, cares, is_sound},
+    unsure::{Unsure, cares},
 };
 use crate::rewrite::facts::Value;
 
@@ -251,7 +252,7 @@ pub fn later(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
     let asks = answer.ends_with('?') && !said.contains('?');
     let text = if asks { super::remarked(answer) } else { answer.to_owned() };
     let told = sound.then(|| Unsure { text, dropped: told.join(". ") })?;
-    is_sound(said, &read(said), &told).then_some(told)
+    check(said, &read(said), &told.text, Some(&told.dropped)).is_ok().then_some(told)
 }
 
 /// "두 개에서 세 개만"처럼 수나 때의 범위에서 앞의 것만 빠졌는지 여부. 고쳐 말한 것이 아니라 하나의 값이다.

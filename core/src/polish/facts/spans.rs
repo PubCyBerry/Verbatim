@@ -2067,7 +2067,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Word, letters, subsets, trim};
-    use crate::polish::{accept, unsure};
+    use crate::polish::{accept, facts::unsure::unsure};
 
     fn word(raw: &str) -> Word<'_> {
         Word { raw, letters: letters(raw) }

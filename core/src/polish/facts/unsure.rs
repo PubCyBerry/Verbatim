@@ -14,6 +14,7 @@ use super::{
     super::scope::caught,
     accept,
     align::{same, sentence, view},
+    last::check,
     spans::{self, brings_back},
     spare::{is_filler, light},
     tok::{Tok, read},
@@ -68,7 +69,7 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         None => (answer.to_owned(), None),
     };
     let bare = without_aside(&old, &bare).unwrap_or(bare);
-    let sound = |told: &Unsure| is_sound(said, &old, told);
+    let sound = |told: &Unsure| check(said, &old, &told.text, Some(&told.dropped)).is_ok();
     let known = why.as_ref().is_none_or(|why| withdraws(&old, why));
     let told = known.then(|| decide(said, &old, &bare, lines, why)).flatten().filter(sound);
     // "케이크는 초코로 아 아니다 딸기로 하자 애들이 좋아하니까"처럼 까닭을 뒤에 덧붙인 말은 까닭을 떼고 본다.
@@ -94,62 +95,6 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         (!sure).then_some(Unsure { text, dropped })
     });
     told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
-}
-
-/// 넣고 알릴 답 `told`가 말하지 않은 때를 만들거나, 둘 다 하라는 표시가 있는 말에서 하나를 빼지 않았는지 여부.
-pub fn is_sound(said: &str, old: &[Tok], told: &Unsure) -> bool {
-    // 모델이 뒤로 옮겨 적은 말이 앞의 일을 해야 하는 까닭이면 두 번 다 하라는 말이다. "연습은 목요일에 하자. 월요일은 체육관이 비어."
-    // "오후 3시에도 주세요"는 앞의 때에도 달라는 말이다.
-    let last = old.len().checked_sub(1).map_or(0, |at| sentence(old, at).start);
-    // "점심에도 면 먹었으니까 그냥 비빔밥 먹자"의 "에도"는 까닭에 있다.
-    let last =
-        (last..old.len()).rev().find(|&at| old[at].ends_in(&["니까", "서", "지", "네"])).map_or(last, |at| at + 1);
-    let also = old[last..].iter().any(|tok| {
-        let word = tok.raw.trim_end_matches([',', '.', '!', '?']);
-        ["에도", "한테도", "에게도", "께도", "로도", "서도"].iter().any(|tail| word.ends_with(tail))
-    });
-    // "큰 거로 하나, 에이, 작은 거로 3개"에서 "에이"만 뺀 답은 무엇을 거두었는지 알리지 못한다.
-    let sighs = |dropped: &str| read(dropped).iter().all(|tok| tok.is(&["에이", "아이고", "아", "앗", "어", "음"]));
-    // "아침 9시 10시에 전화 주세요"처럼 거둔 때와 새 때가 함께 남은 답
-    let twice = |text: &str| {
-        let time = |tok: &Tok| matches!(tok.value, Some(Value::Time { .. }));
-        let pairs = |toks: &[Tok]| toks.windows(2).filter(|two| time(&two[0]) && time(&two[1])).count();
-        pairs(&read(text)) > pairs(old)
-    };
-    // "병원은 내일 가자 … 병원은 모레 가자"를 "내일 모레 가자"로 이으면 말하지 않은 때가 된다.
-    // "수요일 오전 10시로"의 "오전"은 앞의 날에 붙는다.
-    let half = |tok: &Tok| tok.starts_in(&["오전", "오후", "아침", "점심", "저녁", "밤", "새벽", "낮"]);
-    let days = |near: &[Tok]| near.iter().all(|tok| matches!(tok.value, Some(Value::Day(_))));
-    let joins = |text: &str| {
-        read(text).windows(2).any(|near| {
-            let spoken = |old: &[Tok]| old[0].core == near[0].core && old[1].core == near[1].core;
-            days(near) && !half(&near[1]) && !old.windows(2).any(spoken)
-        })
-    };
-    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺐다고 알리는 때는 괜찮다.
-    let settled = |told: &Unsure| {
-        let (new, gone) = (read(&told.text), read(&told.dropped));
-        let when = |tok: &&Tok| tok.is(&["지금", "이따", "이따가", "아까", "방금", "요즘"]);
-        // "지금 청소하자 … 아까 청소하자"에서 "아까"만 빠지고 뒤의 "청소하자"가 남은 답
-        let hangs = gone.last().filter(when).is_some_and(|last| {
-            let next = old.iter().rposition(|tok| tok.core == last.core).and_then(|at| old.get(at + 1));
-            next.is_some_and(|next| new.iter().any(|tok| tok.core == next.core))
-        });
-        !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
-    };
-    !also
-        && !spans::drops_other(said, &told.text)
-        && !joins(&told.text)
-        && spans::pauses(said, &told.text).is_none_or(|(_, both)| !both)
-        && !spans::splices(said, &told.text)
-        && settled(told)
-        && !sighs(&told.dropped)
-        && !twice(&told.text)
-        && !leaves_old(old, &told.dropped)
-        && !mixes(old, &told.dropped)
-        && !answers(old, &told.text)
-        && !swaps_doer(old, &told.text)
-        && !forgets(old, &told.text)
 }
 
 /// `dropped`를 말한 글에 적힌 그대로 잘라 온 것. "3시~5시"의 "~"처럼 낱말로 나누면서 사라진 부호가 남는다.
@@ -190,7 +135,7 @@ fn cut_within(old: &[Tok], dropped: &str) -> Option<(usize, usize)> {
 /// 누구의 것인지가 바뀐다.
 ///
 /// 뺀 말이 앞 문장의 뒤와 뒤 문장의 앞에 걸쳤을 때, 뒤 문장에서 뺀 말은 앞 문장에서 남긴 말을 다시 부른 것이어야 한다.
-fn mixes(old: &[Tok], dropped: &str) -> bool {
+pub fn mixes(old: &[Tok], dropped: &str) -> bool {
     let Some((from, end)) = cut_within(old, dropped) else { return false };
     let ends = |at: usize| {
         let tok = &old[at];
@@ -224,7 +169,7 @@ fn mixes(old: &[Tok], dropped: &str) -> bool {
 ///
 /// "주유는 시장 옆에서 해. 거기 공사 중이더라. 다리 건너서 해."를 "주유는 시장 옆에서 해."로 줄이면 새로 정한 말이 빠지고, "토요일에 보자.
 /// 그날 결혼식 있네. 일요일에 보자."를 "토요일에 일요일에 보자."로 줄이면 둘이 함께 남는다.
-fn leaves_old(old: &[Tok], dropped: &str) -> bool {
+pub fn leaves_old(old: &[Tok], dropped: &str) -> bool {
     /// 새로 정한 값의 낱말 수
     const LONGEST: usize = 3;
     let Some((from, end)) = cut_within(old, dropped) else { return false };
@@ -246,7 +191,7 @@ fn leaves_old(old: &[Tok], dropped: &str) -> bool {
 /// 묻고 답한 말이나, 시키고 물은 말에서 앞의 말이 빠졌는지 여부. "밥 먹었어? 아니 아직 안 먹었어."
 ///
 /// "갈까?"처럼 하자고 하는 물음은 거둘 수 있다.
-fn answers(old: &[Tok], text: &str) -> bool {
+pub fn answers(old: &[Tok], text: &str) -> bool {
     let new = read(text);
     let asked = |tok: &Tok| tok.raw.ends_with('?') && !asks(tok);
     let Some(last) = old.last() else { return false };
@@ -267,7 +212,7 @@ fn answers(old: &[Tok], text: &str) -> bool {
 }
 
 /// 부탁이 약속으로 바뀌었는지 여부. "수현이가 도와줘"를 "수현이가 도와줄게"로 적으면 누가 하는지가 바뀐다.
-fn swaps_doer(old: &[Tok], text: &str) -> bool {
+pub fn swaps_doer(old: &[Tok], text: &str) -> bool {
     let new = read(text);
     let promises = |tok: &Tok| tok.ends_in(&["게", "게요"]) && (tok.is_verb() || tok.is_surely_verb());
     let last = old.last().is_some_and(|tok| tok.requests() || tok.ends_in(&["줘", "주세요", "줘요"]));
@@ -290,7 +235,7 @@ fn denies_it(old: &[Tok], at: usize) -> bool {
 /// 거두지 않은 말까지 빠졌는지 여부. "삼겹살로 사자. 두 근이면 되겠지. 아냐, 목살로 사자."의 "두 근"은 거두지 않았다.
 ///
 /// 앞에서 정한 말과 거둔다는 신호의 사이에 따로 선 문장이고 까닭이 아니면, 답에 남아 있어야 한다.
-fn forgets(old: &[Tok], text: &str) -> bool {
+pub fn forgets(old: &[Tok], text: &str) -> bool {
     let new = read(text);
     let Some(signal) = (1..old.len()).rev().find(|&at| old[at - 1].closes() && denies_it(old, at)) else {
         return false;
