@@ -1669,7 +1669,10 @@ impl Keyboard {
         });
         let script = self.answer.take();
         let scripted = script.as_ref().map(|_| (Model { writer: rewrite::Writer::Lfm3, think: false }, "시험"));
-        let Some((model, name)) = scripted.or(chosen) else { return self.miss(env, &unread.miss()) };
+        let Some((model, name)) = scripted.or(chosen) else {
+            // 듣는 동안 깨진 모델을 지웠다고 알렸으면, 모델을 받으라는 글로 덮지 않는다.
+            return if self.scene.is_notifying() { self.put_back(env) } else { self.miss(env, &unread.miss()) };
+        };
         let turns: Vec<rewrite::Turn> = self.fixed.iter().map(|fixed| fixed.turn.clone()).collect();
         let since = uptime();
         let stop = match (unread.place(), &self.typing) {
@@ -2196,7 +2199,7 @@ impl Keyboard {
             Event::Level(level) => self.scene.level(level, now),
             Event::Notice(text) => {
                 self.fixing.iter_mut().for_each(Fixing::tell);
-                self.scene.notify(text, now);
+                self.scene.tell(text, now);
             }
             Event::Dictionary(entries) => {
                 self.scene.keys().set_dictionary(&entries);

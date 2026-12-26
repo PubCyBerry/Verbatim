@@ -1231,6 +1231,35 @@ fn a_notice_can_outlive_the_field_that_showed_it() {
 }
 
 #[test]
+fn a_notice_hidden_while_listening_is_shown_afterwards() {
+    let listening = Face::Listening { since: 0 };
+    // 자판에서는 막대가 가린다. 음성 판에서는 가리지 않으므로 바로 보인다.
+    for (voice, at) in [(false, 9000), (true, 1000)] {
+        let mut scene = open(TEXT, voice);
+        scene.set_face(listening.clone(), 0);
+        scene.tell("모델 파일이 깨져 지웠습니다".to_owned(), 1000);
+        assert!(scene.is_notifying());
+        assert_eq!(scene.notice.as_ref().map(|(_, until)| *until), voice.then_some(at + 4000));
+        scene.set_face(Face::Transcribing, 8000);
+        scene.set_face(Face::Ready, 9000);
+        assert_eq!(scene.notice.as_ref().map(|(_, until)| *until), Some(at + 4000));
+        // 한 번만 보인다.
+        scene.clear_notice();
+        scene.set_face(listening.clone(), 20_000);
+        scene.set_face(Face::Ready, 21_000);
+        assert!(!scene.is_notifying());
+    }
+    // 고칠 말을 듣는 동안에는 음성 판에서도 가린다.
+    let mut scene = open(TEXT, true);
+    scene.set_face(listening, 0);
+    scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 0);
+    scene.tell("모델 파일이 깨져 지웠습니다".to_owned(), 1000);
+    assert_eq!(scene.take_notice(), None);
+    scene.set_face(Face::Ready, 9000);
+    assert!(scene.take_notice().is_some());
+}
+
+#[test]
 fn a_field_opened_again_does_not_keep_thinking() {
     let mut scene = open(TEXT, true);
     scene.think("공손하게".to_owned(), 0);
