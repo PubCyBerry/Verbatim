@@ -57,6 +57,8 @@ struct Dictation {
     private: bool,
     /// 마이크가 켜져 있는지 여부.
     listening: bool,
+    /// 버리려고 녹음이 끝나기를 기다리는 중인지 여부. 녹음이 끝날 때 저장하고 배우지 않게 한다.
+    discarding: bool,
     /// 저장한 뒤에 바뀌었는지 여부.
     changed: bool,
     /// 저장하지 못했음을 사용자에게 알렸는지 여부.
@@ -67,9 +69,11 @@ struct Dictation {
 }
 
 impl Dictation {
-    /// 듣고 있거나 결과를 기다리는 구간이 있는지 여부.
+    /// 듣고 있거나, 버리는 중이거나, 결과를 기다리는 구간이 있는지 여부.
     fn waiting(&self) -> bool {
-        self.listening || self.record.segments.iter().any(|s| s.pending() || s.aligning || s.labeling)
+        self.listening
+            || self.discarding
+            || self.record.segments.iter().any(|s| s.pending() || s.aligning || s.labeling)
     }
 
     /// 저장하기 전에 할 일이 남았는지 여부.
@@ -229,8 +233,18 @@ impl Controller {
         sessions.last_id = now().max(sessions.last_id + 1);
         let record = Record { id: sessions.last_id, source, names: Vec::new(), segments };
         let private = source == Source::Keyboard && !saved && !self.view.read(|s| s.replaying);
-        let (listening, changed, warned, unlearned, refining) = (true, false, false, 0, Refining::Done);
-        let latest = Dictation { record, since, saved, private, listening, changed, warned, unlearned, refining };
+        let latest = Dictation {
+            record,
+            since,
+            saved,
+            private,
+            listening: true,
+            discarding: false,
+            changed: false,
+            warned: false,
+            unlearned: 0,
+            refining: Refining::Done,
+        };
         *sessions.latest(source) = Some(latest);
         self.show(sessions, source);
     }
@@ -404,7 +418,8 @@ impl Controller {
 
     /// 남은 일이 달라졌음을 알린다.
     fn report_left(&self, sessions: &Sessions) {
-        let finishing = sessions.all().any(|d| d.record.source == Source::App && !d.listening && d.busy());
+        let finishes = |d: &Dictation| d.record.source == Source::App && !d.listening && !d.discarding && d.busy();
+        let finishing = sessions.all().any(finishes);
         if self.view.read(|s| s.finishing) != finishing {
             self.view.update(|s| s.finishing = finishing);
         }
@@ -422,12 +437,17 @@ impl Controller {
         // 버리는 동안 새로 시작하지 못하도록 끝까지 잡고 있는다.
         let mut recording = self.recording.lock().unwrap();
         if let Some(recording) = recording.take_if(|_| self.view.read(|s| s.by == source)) {
+            // 녹음 스레드는 끝나면서 다 된 글을 저장하고 배운다.
+            if let Some(latest) = self.sessions.lock().unwrap().latest(source) {
+                latest.discarding = true;
+            }
             recording.finish();
         }
         let engine = self.engine.read().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let slot = sessions.latest(source);
         let Some(latest) = slot else { return };
+        latest.discarding = false;
         let since = latest.since;
         let (left, said) = std::mem::take(&mut latest.record.segments).into_iter().partition(|s| s.id < since);
         latest.record.segments = left;

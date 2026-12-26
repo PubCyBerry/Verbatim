@@ -418,20 +418,83 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use std::{thread, time::Duration};
+    use std::{fs, thread, time::Duration};
 
-    use tempfile::tempdir;
+    use tempfile::{TempDir, tempdir};
 
     use super::*;
     use crate::platform::Dirs;
 
-    #[test]
-    fn closing_the_keyboard_stops_only_what_it_started() {
+    fn controller() -> (&'static Controller, TempDir) {
         let dir = tempdir().unwrap();
         let folder = |name: &str| dir.path().join(name);
         let (files, external) = (folder("files"), folder("external"));
         let dirs = Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
-        let controller = Controller::start(dirs, "1.0.0");
+        (Controller::start(dirs, "1.0.0"), dir)
+    }
+
+    /// 마이크를 켜고 `texts`를 차례로 말한다. 모두 전사했고 마이크는 켜져 있다. 멈추면 [`Controller::record`]의 스레드처럼 끝난다.
+    fn dictate(controller: &'static Controller, source: Source, first: i32, texts: &[&str]) {
+        controller.begin(first > 0, source, true, first);
+        controller.view.update(|s| s.recording = true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let thread = spawn("test", move || {
+            while !signal.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            controller.end();
+            controller.view.update(|s| s.recording = false);
+        });
+        *controller.recording.lock().unwrap() = Some(Recording { stop, thread });
+        for (id, text) in (first..).zip(texts) {
+            controller.start_segment(id);
+            controller.edit(id, |s| (s.state, s.text) = (SegmentState::Done, (*text).to_owned()));
+        }
+    }
+
+    #[test]
+    fn nothing_is_learned_from_words_discarded_while_listening() {
+        type Discard = fn(&Controller);
+        let ways: [(Source, Discard); 3] = [
+            (Source::App, |controller| controller.discard(Source::App)),
+            (Source::Keyboard, |controller| controller.discard(Source::Keyboard)),
+            (Source::Keyboard, Controller::abandon_typing),
+        ];
+        for (source, discard) in ways {
+            let (controller, dir) = controller();
+            let learned = || fs::read_to_string(dir.path().join("files/learned.json")).unwrap_or_default();
+            dictate(controller, source, 0, &["버리는 참새"]);
+            discard(controller);
+            assert!(controller.saved_records().is_empty() && !controller.busy(), "{source:?}");
+            assert!(!learned().contains("참새") && !controller.learned.memory.has_words(), "{source:?}: {}", learned());
+
+            // 버린 뒤에 말한 글은 전처럼 저장하고 배운다.
+            dictate(controller, source, 0, &["남기는 제비"]);
+            controller.recording.lock().unwrap().take().unwrap().finish();
+            assert_eq!(controller.saved_records().len(), 1, "{source:?}");
+            assert!(learned().contains("제비"), "{source:?}: {}", learned());
+        }
+    }
+
+    #[test]
+    fn earlier_words_stay_when_what_was_said_after_them_is_discarded() {
+        let (controller, dir) = controller();
+        dictate(controller, Source::App, 0, &["남기는 제비"]);
+        controller.recording.lock().unwrap().take().unwrap().finish();
+        dictate(controller, Source::App, 1, &["버리는 참새"]);
+        controller.discard(Source::App);
+        let records = controller.saved_records();
+        let texts: Vec<_> = records.iter().flat_map(|record| &record.segments).map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["남기는 제비"]);
+        let learned = fs::read_to_string(dir.path().join("files/learned.json")).unwrap();
+        assert!(learned.contains("제비") && !learned.contains("참새"), "{learned}");
+        assert!(!controller.busy());
+    }
+
+    #[test]
+    fn closing_the_keyboard_stops_only_what_it_started() {
+        let (controller, _dir) = controller();
         for (source, stopped) in [(Source::App, false), (Source::Keyboard, true)] {
             let stop = Arc::new(AtomicBool::new(false));
             let signal = stop.clone();
