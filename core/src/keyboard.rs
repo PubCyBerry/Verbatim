@@ -1119,13 +1119,22 @@ impl Typing {
         self.waiting.iter().any(|w| w.covers(id))
     }
 
+    /// 여기에 말한 글을 언어 모델로 다듬을 수 있는지 여부. 커서 뒤에 같은 줄의 글이 있으면 문장의 일부만 말한 것이므로 다듬지 않는다.
+    pub fn can_tidy(&self) -> bool {
+        self.tidies && !self.phrase && self.ends_line()
+    }
+
+    /// 커서 뒤의 같은 줄에 글이 없는지 여부.
+    fn ends_line(&self) -> bool {
+        self.around.after.split('\n').next().unwrap_or_default().trim().is_empty()
+    }
+
     /// 방금 전사한 글 `text`를 확정하지 않고 다듬기를 기다릴지 여부. `known`은 이 구간의 자리다.
     ///
-    /// 뒤에 손으로 친 글이 있으면 사용자가 이미 이어 적은 것이고, 커서 뒤에 같은 줄의 글이 있으면 문장의 일부만 말한 것이다.
+    /// 뒤에 손으로 친 글이 있으면 사용자가 이미 이어 적은 것이다.
     fn keeps_for_tidying(&self, known: Option<usize>, text: &str) -> bool {
-        let line = self.around.after.split('\n').next().unwrap_or_default();
         let typed_after = known.is_some_and(|at| self.waiting[at..].iter().any(|w| w.id.is_none()));
-        self.tidies && !self.phrase && !text.is_empty() && line.trim().is_empty() && !typed_after
+        self.can_tidy() && !text.is_empty() && !typed_after
     }
 
     /// 다듬기를 기다리는, 맨 앞부터 이어진 구간의 수.
@@ -1583,8 +1592,7 @@ impl Typing {
             return None;
         }
         self.fresh = false;
-        let line = self.around.after.split('\n').next().unwrap_or_default();
-        if !line.trim().is_empty() {
+        if !self.ends_line() {
             return None;
         }
         let single = self.typed.is_empty();

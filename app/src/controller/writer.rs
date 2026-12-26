@@ -266,7 +266,7 @@ impl Controller {
     /// 저절로 다듬을 말의 구간이 끝났음을 알린다. 고칠 것이 없는 말을 길게 하는 동안 모델이 닫히면, 말이 끝나고 글 전체를 물을 때 처음부터
     /// 다시 열어야 한다.
     pub(super) fn hold_writer(&self) {
-        if self.view.read(State::tidies) {
+        if self.view.read(State::tidies) && !self.field.lock().unwrap().phrase {
             *self.writer.heard.lock().unwrap() = Instant::now();
         }
     }
@@ -295,7 +295,8 @@ impl Controller {
         }
     }
 
-    /// 음성 키보드로 말한 글 `said`에서 언어를 알아 둔다. 그 언어의 지시문을 읽은 적이 없으면 말하는 동안 읽기 시작한다.
+    /// 음성 키보드로 말한 글 `said`에서 언어를 알아 둔다. 그 언어의 지시문을 읽은 적이 없으면 말하는 동안 읽기 시작한다. 검색창처럼
+    /// 다듬지 않는 칸에 말할 때는 모델을 열지 않으려고 읽지 않는다.
     pub(super) fn hear_tongue(&self, said: &str, code: Option<&str>) {
         if said.chars().count() < LEAST_HEARD || !self.view.read(State::tidies) {
             return;
@@ -304,7 +305,8 @@ impl Controller {
         if self.writer.spoken.lock().unwrap().replace(tongue) != Some(tongue) {
             self.prefs.note_spoken(code_of(tongue));
         }
-        if !self.prefs.has_read_instruction(Model::tidier(), tongue) && self.writer.want(tongue, true) {
+        let unread = !self.field.lock().unwrap().phrase && !self.prefs.has_read_instruction(Model::tidier(), tongue);
+        if unread && self.writer.want(tongue, true) {
             self.prepare_tidier();
         }
     }
@@ -903,6 +905,7 @@ mod tests {
     use tempfile::TempDir;
     use verbatim_core::{
         ipc::Event,
+        keyboard::Field,
         record::Source,
         rewrite::{Order, Writer as Kind},
     };
@@ -1104,6 +1107,30 @@ mod tests {
             assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
             assert!(bundle.exists() && controller.view.read(|s| s.model(model).file.suspect));
         }
+    }
+
+    #[test]
+    fn words_that_will_not_be_tidied_neither_open_nor_hold_the_model() {
+        let model = Model::tidier();
+        let (controller, _temp) = start(&[]);
+        // 크기와 머리만 맞는 파일이다. 받은 것으로 보이지만 열리지는 않는다.
+        let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &model.origin()].concat();
+        fs::write(controller.files.bundle(model), start).unwrap();
+        controller.view.update(|s| controller.refresh_models(s));
+        controller.change([Change::Writer(model), Change::Language(None)]);
+        assert!(controller.can_tidy());
+        let heard = || *controller.writer.heard.lock().unwrap();
+        let before = heard();
+        let speak = |field: Field| {
+            controller.type_into(field);
+            controller.hold_writer();
+            controller.hear_tongue("The meeting is on Monday.", Some("en"));
+            (heard() > before, controller.writer.next_unread())
+        };
+        assert_eq!(speak(Field { phrase: true, ..Field::default() }), (false, None));
+        // 말한 언어는 안다.
+        assert_eq!(controller.usual_tongue(), Some(Tongue::English));
+        assert_eq!(speak(Field::default()), (true, Some(Unread { tongue: Tongue::English, now: true })));
     }
 
     #[test]

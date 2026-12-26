@@ -1616,11 +1616,13 @@ impl Keyboard {
         Ok(())
     }
 
-    /// 말하고 있는 글이 다듬을 만해 보이면 언어 모델을 연다. "네"처럼 짧은 말에는 열지 않는다.
+    /// 말하고 있는 글이 다듬을 만해 보이면 언어 모델을 연다. "네"처럼 짧은 말이나, 검색창처럼 다듬지 않는 자리에 하는 말에는 열지
+    /// 않는다.
     fn warm(&mut self, segment: &Segment) {
         const WORDS: usize = 3;
         let long = || segment.text.split_whitespace().count() > WORDS;
-        if self.warmed == Some(false) && (long() || polish::worth(&segment.text, segment.language.as_deref())) {
+        let used = self.typing.as_ref().is_some_and(Typing::can_tidy);
+        if self.warmed == Some(false) && used && (long() || polish::worth(&segment.text, segment.language.as_deref())) {
             self.warmed = Some(true);
             controller().prepare_tidier();
         }
