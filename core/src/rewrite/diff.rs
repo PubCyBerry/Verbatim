@@ -49,8 +49,41 @@ fn pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// 차례를 지키며 가장 많이 남은 조각의 자리. 공백보다 낱말이 남는 것을 앞세운다.
+/// 표를 한 번에 만드는 가장 큰 넓이. 더 넓으면 앞에서부터 나눠 견준다.
+const WIDEST: usize = 1_000_000;
+
+/// 나눠 견줄 때 한 번에 보는 조각의 수와, 맞춘 자리를 믿는 데 필요한 이어진 조각의 수.
+const CHUNK: usize = 256;
+const RUN: usize = 6;
+
+/// 차례를 지키며 남은 조각의 자리. 글이 길지 않으면 가장 많이 남긴 것이다.
 fn common(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    let (mut i, mut j, mut found) = (0, 0, Vec::new());
+    loop {
+        // 첫 조각이 같으면 그것을 맞추는 것이 늘 가장 많이 남긴다.
+        while i < old.len() && j < new.len() && old[i] == new[j] {
+            found.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        }
+        let (rest, there) = (&old[i..], &new[j..]);
+        let whole = rest.len() * there.len() <= WIDEST;
+        let size = |pieces: &[&str]| if whole { pieces.len() } else { pieces.len().min(CHUNK) };
+        let same = most(&rest[..size(rest)], &there[..size(there)]);
+        if whole {
+            found.extend(same.into_iter().map(|(a, b)| (i + a, j + b)));
+            return found;
+        }
+        let follows = |pair: &[(usize, usize)]| pair[1] == (pair[0].0 + 1, pair[0].1 + 1);
+        // 다시 이어지는 곳이 없으면 나머지는 모두 바뀐 것으로 본다.
+        let Some(at) = same.windows(RUN).position(|run| run.windows(2).all(follows)) else { return found };
+        found.extend(same[..at + RUN].iter().map(|(a, b)| (i + a, j + b)));
+        let (a, b) = same[at + RUN - 1];
+        (i, j) = (i + a + 1, j + b + 1);
+    }
+}
+
+/// 차례를 지키며 가장 많이 남은 조각의 자리. 공백보다 낱말이 남는 것을 앞세운다.
+fn most(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let wide = new.len() + 1;
     let mut best = vec![0_u32; (old.len() + 1) * wide];
     let worth = |piece: &str| if piece.trim().is_empty() { 1 } else { 1_000 };
@@ -104,6 +137,26 @@ mod tests {
         assert_eq!(back, was);
         assert!(change.parts.windows(2).all(|pair| pair[0].now.end <= pair[1].now.start));
         change.parts.iter().map(|part| format!("{}>{}", part.was, &now[part.now.clone()])).collect()
+    }
+
+    #[test]
+    fn a_long_text_is_compared_in_parts() {
+        let sentence = |n: usize| format!("{n}번째 상자를 창고로 {}개 옮겼어. ", n % 9);
+        let (mut was, mut now, mut wanted) = (String::new(), String::new(), Vec::new());
+        for n in 0..500 {
+            let one = sentence(n);
+            if n % 50 == 20 {
+                was += "음 ";
+                wanted.push("음 >".to_owned());
+            }
+            was += &one;
+            now += &one;
+        }
+        assert!(pieces(&was).len() * pieces(&now).len() > WIDEST);
+        assert_eq!(show(&was, &now), wanted);
+        // 다시 이어지지 않으면 나머지를 한 곳으로 본다.
+        let other: String = (0..500).map(|n| format!("{n}: 전혀 다른 말. ")).collect();
+        assert_eq!(show(&was, &other).len(), 1);
     }
 
     #[test]
