@@ -867,6 +867,8 @@ impl Keyboard {
     /// 앱이 새로 만든 화면에서 같은 칸이 열린다. 받아쓰던 칸인지 알 수 없어 멈추었으면 `false`다.
     fn turn(&mut self) -> bool {
         self.closed = false;
+        // 앱의 `open_field`와 같다.
+        self.composing.clear();
         self.pen.open(Some(&mut self.typing));
         self.release();
         self.make_sure();
