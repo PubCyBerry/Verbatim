@@ -52,6 +52,7 @@ pub const CLASSES: [Class; 22] = [
             ("onCreate", "()V"),
             ("onCreateInputView", "()Landroid/view/View;"),
             ("onEvaluateFullscreenMode", "()Z"),
+            ("onConfigureWindow", "(Landroid/view/Window;ZZ)V"),
             ("onStartInput", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
             ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
             ("onUpdateSelection", "(IIIIII)V"),
