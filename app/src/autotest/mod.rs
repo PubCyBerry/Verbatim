@@ -19,7 +19,7 @@ use verbatim_core::{
     fmt,
     sample::Sample,
     speaker,
-    state::{Ready, Segment, SegmentState, WordSource},
+    state::{Ready, Segment, SegmentState, State, WordSource},
     text,
 };
 use verbatim_engine::{error, info, samples};
@@ -61,11 +61,16 @@ fn play_on_keyboard(controller: &Controller, playback: &Playback) -> Result<(), 
     while let Some(left) = KEYBOARD_WAIT.checked_sub(since.elapsed()) {
         controller.view.wait_for_keyboard(left).ok_or("the voice keyboard did not open")?;
         platform::play_on_keyboard(playback.clone());
-        if controller.view.wait_within(KEYBOARD_START, |state| state.replaying && state.typing()) {
+        if controller.view.wait_within(KEYBOARD_START, hears_sample) {
             return Ok(());
         }
     }
     Err("the voice keyboard did not listen".to_owned())
+}
+
+/// 음성 키보드가 샘플을 듣고 있는지 여부. 받아쓰기를 여는 동안에는 `replaying`이 먼저 켜지고, 다 연 뒤에 `recording`이 켜진다.
+pub fn hears_sample(state: &State) -> bool {
+    state.recording && state.replaying && state.typing()
 }
 
 /// 샘플 음성을 받아쓰기에 넣고 결과를 적는다.

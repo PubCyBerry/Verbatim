@@ -436,7 +436,7 @@ mod tests {
     use tempfile::{TempDir, tempdir};
 
     use super::*;
-    use crate::platform::Dirs;
+    use crate::{autotest::hears_sample, platform::Dirs};
 
     fn controller() -> (&'static Controller, TempDir) {
         let dir = tempdir().unwrap();
@@ -503,6 +503,17 @@ mod tests {
         let learned = fs::read_to_string(dir.path().join("files/learned.json")).unwrap();
         assert!(learned.contains("제비") && !learned.contains("참새"), "{learned}");
         assert!(!controller.busy());
+    }
+
+    #[test]
+    fn an_automatic_test_waits_until_the_keyboard_is_recording() {
+        let (controller, _dir) = controller();
+        // 녹음을 시작하는 [`Controller::record`]의 차례다. 받아쓰기를 여는 동안에는 아직 녹음하지 않는다.
+        controller.view.update(|s| s.replaying = true);
+        controller.begin(false, Source::Keyboard, false, 0);
+        assert!(!controller.view.read(hears_sample));
+        controller.view.update(|s| s.recording = true);
+        assert!(controller.view.read(hears_sample));
     }
 
     #[test]
