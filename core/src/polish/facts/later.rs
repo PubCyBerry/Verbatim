@@ -374,8 +374,13 @@ fn replaced(words: &[Word], kept: &[bool], run: &[usize]) -> bool {
         return false;
     }
     // "김밥은 쌌어. 날이 덥네. 김밥은 아이스박스에 넣어 줘."의 앞말은 이미 한 일이라 다시 정할 수 없다.
-    let did = run.iter().find(|&&at| words[at].closes()).and_then(|&at| words[at].tok.as_ref()).is_some_and(Tok::past);
-    if did && !turned {
+    // "여분 앞치마는 서랍에 뒀어요. 여분 앞치마는 사물함에 뒀어요."처럼 머리와 끝말이 같으면 지난 일이라도 고쳐 말한 것이다.
+    let close = run.iter().copied().find(|&at| words[at].closes());
+    let did = close.and_then(|at| words[at].tok.as_ref()).is_some_and(Tok::past);
+    let last = (to + 1..words.len()).find(|&at| words[at].closes()).unwrap_or(words.len() - 1);
+    let framed = headed || after.first().is_some_and(|&at| words[at].letters == words[body[0]].letters);
+    let same_end = close.is_some_and(|at| words[at].letters == words[last].letters);
+    if did && !turned && !(framed && same_end) {
         return false;
     }
     // 약과 돌봄은 한 번이라도 빠지면 해롭다. 거둔다고 하지 않았으면 때마다 하라는 말로 본다.
@@ -498,6 +503,11 @@ mod tests {
                 "돌잔치는 1층 안쪽 자리로 잡아 놓을게요.",
                 "2층 방으로 잡아 놓을게요. 거기가 지금 에어컨이 고장이라",
             ),
+            (
+                "여분 앞치마는 서랍에 뒀어요. 여분 앞치마는 사물함에 뒀어요.",
+                "여분 앞치마는 사물함에 뒀어요.",
+                "여분 앞치마는 서랍에 뒀어요",
+            ),
             ("2층 회의실로 오세요. 5층 회의실로 오세요.", "5층 회의실로 오세요.", "2층 회의실로 오세요"),
             // 약이 아니다.
             ("3시로 예약 넣어 줘. 4시로 예약 넣어 줘.", "4시로 예약 넣어 줘.", "3시로 예약 넣어 줘"),
@@ -528,6 +538,8 @@ mod tests {
             ("김밥은 쌌어. 날이 덥네. 김밥은 아이스박스에 넣어 줘.", "김밥은 아이스박스에 넣어 줘."),
             ("물은 끓였어. 물은 식혀서 병에 담아 줘.", "물은 식혀서 병에 담아 줘."),
             ("아이는 자고 있어. 아이는 7시에 깨워 줘.", "아이는 7시에 깨워 줘."),
+            ("아침에는 빵을 먹었어. 저녁에는 밥을 먹었어.", "저녁에는 밥을 먹었어."),
+            ("순자 이모가 순자 이모네 경운기 써도 된대.", "순자 이모가 경운기 써도 된대."),
             ("집에서 집으로 바로 보내 주세요.", "집으로 바로 보내 주세요."),
             ("수박은 큰 수박보다 작은 수박이 더 달더라.", "큰 수박보다 작은 수박이 더 달더라."),
             ("예약을 저녁 예약을 두 명 더 늘려 주세요", "예약을 두 명 더 늘려 주세요."),
