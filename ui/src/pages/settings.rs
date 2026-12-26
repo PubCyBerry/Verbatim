@@ -14,7 +14,7 @@ use verbatim_core::{
 };
 
 use crate::{
-    bridge,
+    bridge, calendar,
     nav::{Page, nav},
     overlay::{Choices, Confirm, Sheet},
     pages::{dictation::LanguageSheet, models::TIDIER},
@@ -37,6 +37,15 @@ pub fn SettingsPage() -> impl IntoView {
     let (choosing_language, choosing_keep) = (RwSignal::new(false), RwSignal::new(false));
     let choosing_hangul = RwSignal::new(false);
     let (clearing, forgetting) = (RwSignal::new(false), RwSignal::new(false));
+    // 바꾸면 지난 기록이 지워지는 기간과, 그 전에 묻는 말.
+    let (shortening, shorter) = (RwSignal::new(false), RwSignal::new((Keep::default(), String::new(), String::new())));
+    let choose_keep = move |keep: Keep| {
+        let learned = store.read(|s| s.learned);
+        let asking = store.records.with_untracked(|records| keep.asking(records, learned, calendar::now()));
+        let Some((title, text)) = asking else { return bridge::change(Change::Keep(keep)) };
+        shorter.set((keep, title, text));
+        shortening.set(true);
+    };
     let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
     let boards = Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec();
     view! {
@@ -143,7 +152,14 @@ pub fn SettingsPage() -> impl IntoView {
             title="기록을 두는 기간"
             options=keeps
             chosen=keep
-            on_choose=|keep| bridge::change(Change::Keep(keep))
+            on_choose=choose_keep
+        />
+        <Confirm
+            open=shortening
+            title=Signal::derive(move || shorter.with(|(_, title, _)| title.clone()))
+            text=Signal::derive(move || shorter.with(|(.., text)| text.clone()))
+            action="지우기"
+            on_confirm=move || bridge::change(Change::Keep(shorter.with_untracked(|(keep, ..)| *keep)))
         />
         <Choices
             open=choosing_hangul

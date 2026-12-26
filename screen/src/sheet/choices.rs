@@ -16,7 +16,7 @@ use super::Body;
 use crate::{
     data::Data,
     item::{Act, Id, Item, Order},
-    page::Room,
+    page::{Room, Window},
     stage::Time,
     widgets::choice,
 };
@@ -31,6 +31,8 @@ pub struct Choices<T> {
     detail: fn(&State) -> String,
     read: fn(&Settings) -> T,
     change: fn(&Settings, T) -> Change,
+    /// 이 값으로 바꾸면 되돌릴 수 없어 먼저 물어야 할 때 여는 창.
+    asks: fn(&Data, &T) -> Option<Window>,
     /// 방금 고른 값. 앱이 답하기 전에 바로 표시한다.
     picked: Option<T>,
     closes: Option<Time>,
@@ -43,6 +45,7 @@ pub fn language() -> Choices<Option<String>> {
         detail: State::heard_names,
         read: |settings| settings.language.clone(),
         change: |_, value| Change::Language(value),
+        asks: |_, _| None,
         picked: None,
         closes: None,
     }
@@ -55,6 +58,10 @@ pub fn keep() -> Choices<Keep> {
         detail: |_| String::new(),
         read: |settings| settings.keep,
         change: |_, value| Change::Keep(value),
+        asks: |data, &keep| {
+            let asks = keep.asking(&data.records, data.state.learned, data.calendar.now()).is_some();
+            asks.then_some(Window::Shorten(keep))
+        },
         picked: None,
         closes: None,
     }
@@ -67,6 +74,7 @@ pub fn hangul() -> Choices<Hangul> {
         detail: |_| String::new(),
         read: |settings| settings.hangul,
         change: |_, value| Change::Hangul(value),
+        asks: |_, _| None,
         picked: None,
         closes: None,
     }
@@ -79,6 +87,7 @@ pub fn switch() -> Choices<Switch> {
         detail: |_| String::new(),
         read: |settings| settings.gestures.switch,
         change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
+        asks: |_, _| None,
         picked: None,
         closes: None,
     }
@@ -91,6 +100,7 @@ pub fn pace() -> Choices<Pace> {
         detail: |_| String::new(),
         read: |settings| settings.gestures.erase,
         change: |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),
+        asks: |_, _| None,
         picked: None,
         closes: None,
     }
@@ -123,10 +133,14 @@ impl<T: Clone + PartialEq> Body for Choices<T> {
 
     fn act(&mut self, _: &'static str, number: u64, data: &Data, now: Time) -> Vec<Act> {
         let Some((value, _)) = self.options.get(number as usize) else { return Vec::new() };
-        self.closes = Some(now + CHOSEN);
         if *value == self.chosen(data) {
+            self.closes = Some(now + CHOSEN);
             return Vec::new();
         }
+        if let Some(window) = (self.asks)(data, value) {
+            return vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Back, Act::Show(window)];
+        }
+        self.closes = Some(now + CHOSEN);
         self.picked = Some(value.clone());
         let change = Command::Change((self.change)(&data.state.settings, value.clone()));
         vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(change))]

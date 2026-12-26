@@ -5,6 +5,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::Rect,
     screenshot::ASK_FOR_IMAGES,
+    settings::Change,
 };
 
 use super::{HEAD, scrim};
@@ -50,6 +51,11 @@ impl Confirm {
                 "지우기",
                 Command::ForgetWords,
             ),
+            Window::Shorten(keep) => {
+                let asking = keep.asking(&data.records, data.state.learned, data.calendar.now());
+                let (title, text) = asking.unwrap_or_else(|| ("지난 기록을 지울까요?".to_owned(), String::new()));
+                (title, text, "지우기", Command::Change(Change::Keep(keep)))
+            }
             Window::AllowImages => (
                 "스크린샷을 클립보드에 넣을까요?".to_owned(),
                 ASK_FOR_IMAGES.to_owned(),

@@ -113,6 +113,26 @@ impl Keep {
         };
         now.saturating_sub(at) >= days * DAY_MS
     }
+
+    /// 두는 기간을 이것으로 바꾸기 전에 묻는 말. 제목과 설명이고, 지워지는 것이 없으면 물을 것도 없다. `learned`는 배운 낱말이
+    /// 있는지 여부.
+    pub fn asking(self, records: &[Summary], learned: bool, now: u64) -> Option<(String, String)> {
+        let count = records.iter().filter(|record| self.expired(record.id, now)).count();
+        let words = self == Self::Never && learned;
+        let what = match (self, count, words) {
+            (_, 0, false) => return None,
+            (_, 0, true) => "음성 키보드가 제안하려고 배운 낱말을 모두".to_owned(),
+            (Self::Never, _, true) => "지금까지의 기록과 배운 낱말을 모두".to_owned(),
+            (Self::Never, _, false) => "지금까지의 기록을 모두".to_owned(),
+            _ => format!("{}이 지난 기록을", self.label()),
+        };
+        let title = if count == 0 {
+            "배운 낱말을 지울까요?".to_owned()
+        } else {
+            format!("기록 {count}개를 지울까요?")
+        };
+        Some((title, format!("{what} 지웁니다. 되돌릴 수 없습니다.")))
+    }
 }
 
 /// 받아쓰기 한 번의 사용량. 기록을 지워도 남고 글은 들어 있지 않다.
@@ -173,6 +193,27 @@ impl Week {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shorter_time_asks_only_when_something_is_deleted() {
+        let now = 100 * DAY_MS;
+        let records = [1, 5, 20].map(|days| Summary { id: now - days * DAY_MS, ..Summary::default() });
+        let ask = |keep: Keep, learned| keep.asking(&records, learned, now);
+        assert_eq!(ask(Keep::Forever, true), None);
+        assert_eq!(ask(Keep::Month, true), None);
+        let (title, text) = ask(Keep::Week, true).unwrap();
+        assert_eq!(
+            (title.as_str(), text.as_str()),
+            ("기록 1개를 지울까요?", "7일이 지난 기록을 지웁니다. 되돌릴 수 없습니다.")
+        );
+        assert_eq!(ask(Keep::Day, false).unwrap().0, "기록 3개를 지울까요?");
+        let (title, text) = ask(Keep::Never, true).unwrap();
+        assert!(title == "기록 3개를 지울까요?" && text.contains("배운 낱말"));
+        assert!(!ask(Keep::Never, false).unwrap().1.contains("배운 낱말"));
+        // 기록이 없어도 배운 낱말은 지워진다.
+        assert_eq!(Keep::Never.asking(&[], true, now).unwrap().0, "배운 낱말을 지울까요?");
+        assert_eq!(Keep::Never.asking(&[], false, now), None);
+    }
     use crate::speaker::{SpeakerTurn, Word};
 
     fn segment(id: i32, state: SegmentState, text: &str) -> Segment {

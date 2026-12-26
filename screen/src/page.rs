@@ -6,6 +6,7 @@ use verbatim_core::{
     catalog::Model,
     ipc::Event,
     paint::{Colors, Face, Letters, Metrics, Rect, Ruler, Style},
+    record::Keep,
 };
 
 use crate::{
@@ -50,6 +51,8 @@ pub enum Window {
     Language,
     /// 기록을 남겨 둘 기간.
     Keep,
+    /// 이 기간으로 바꾸며 지난 기록을 지울지 묻는다.
+    Shorten(Keep),
     /// 음성 키보드의 한글 자판.
     Hangul,
     /// 지우기를 누르고 있을 때의 빠르기.

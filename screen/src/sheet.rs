@@ -58,6 +58,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Discard
         | Window::ClearRecords
         | Window::ForgetWords
+        | Window::Shorten(_)
         | Window::AllowImages
         | Window::DeleteModel(_)
         | Window::DeleteNpu(_) => {
