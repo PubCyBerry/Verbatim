@@ -818,6 +818,20 @@ mod tests {
         }
     }
 
+    /// 첫째는 실제 모델의 답이다.
+    #[test]
+    fn a_word_cut_to_one_letter_is_refused() {
+        for (said, answer) in [
+            (
+                "비 오기 전에 널어 둔 깨 걷고 비 오면 하우스 옆창 내려.",
+                "비 오기 전에 널 둔 깨 걷고 비 오면 하우스 옆창 내려.",
+            ),
+            ("미리 썰어 놓은 파 좀 가져와.", "미리 썰 놓은 파 좀 가져와."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+        }
+    }
+
     /// 첫째와 둘째는 실제 모델의 답이다.
     #[test]
     fn a_link_that_adds_is_not_left_in_half() {

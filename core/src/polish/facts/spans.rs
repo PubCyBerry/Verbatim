@@ -1523,6 +1523,23 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
+/// 낱말이 같은 말의 앞에서 한 글자로 잘렸으면 그 낱말. "널어 둔 깨"를 "널 둔 깨"로 적으면 말이 되지 않는다.
+///
+/// "갈아 놔라"를 "갈아 놔"로, "두 장이고"를 "두 장"으로 맺은 것은 말이 된다.
+pub fn cuts_word(said: &str, answer: &str) -> Option<String> {
+    let spelled = |text: &str| -> Vec<String> { text.split_whitespace().map(letters).collect() };
+    let (old, new) = (spelled(said), spelled(answer));
+    let hangul = |word: &str| word.chars().all(|c| ('가'..='힣').contains(&c));
+    let short = |word: &String| word.chars().count() == 1 && hangul(word) && !old.contains(word);
+    new.windows(2).filter(|two| short(&two[0]) && !two[1].is_empty()).find_map(|two| {
+        let whole = old.windows(2).find(|next| {
+            let rest = next[0].strip_prefix(two[0].as_str()).unwrap_or_default();
+            next[1] == two[1] && ["어", "아", "여"].contains(&rest)
+        })?;
+        Some(whole[0].clone())
+    })
+}
+
 /// 앞에서 말한 것을 다시 부르며 하나를 더하는 말에서 앞의 것이 빠졌는지 여부. "우유 사 와. 우유 말고 두유도 사 와."
 ///
 /// "말고"만으로는 앞의 것을 물리는 말이지만, 뒤에 "도", "까지", "또", "추가로"가 있으면 둘 다 필요하다. "약이랑 별개로"도 같다.
