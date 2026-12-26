@@ -888,3 +888,11 @@ fn a_finger_lifted_far_away_has_not_tapped() {
     rig.touch(TouchKind::Up, 105.0, 605.0);
     assert!(!rig.seen().is_empty());
 }
+
+#[test]
+fn words_that_are_not_listed_open_again_when_they_are_brought_back() {
+    let mut screen = Screen::new(Box::new(crate::fake::FakeCalendar), SHAPE);
+    assert_eq!(screen.page_name(), PageName::Home);
+    screen.apply(Event::Reopen, ms(0));
+    assert_eq!(screen.page_name(), PageName::Dictation);
+}

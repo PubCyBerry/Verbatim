@@ -189,16 +189,17 @@ impl Records {
         Ok(Some(record))
     }
 
-    /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다.
-    pub fn delete(&mut self, id: u64) -> io::Result<()> {
+    /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다. 파일이 있었는지 돌려준다.
+    pub fn delete(&mut self, id: u64) -> io::Result<bool> {
         self.empty_trash();
         let path = self.path(id);
-        if path.exists() {
+        let exists = path.exists();
+        if exists {
             report(&path, fs::rename(&path, self.trash(id)))?;
             self.trashed = Some((id, self.kept.get(&id).map_or(id, |kept| kept.summary.spoken_at)));
         }
         self.kept.remove(&id);
-        Ok(())
+        Ok(exists)
     }
 
     fn empty_trash(&mut self) {
@@ -207,15 +208,15 @@ impl Records {
         }
     }
 
-    /// 마지막에 지운 기록을 되돌린다.
-    pub fn restore(&mut self) -> io::Result<()> {
-        let Some((id, _)) = self.trashed else { return Ok(()) };
+    /// 마지막에 지운 기록을 되돌린다. 되돌릴 것이 없으면 false.
+    pub fn restore(&mut self) -> io::Result<bool> {
+        let Some((id, _)) = self.trashed else { return Ok(false) };
         report(&self.path(id), fs::rename(self.trash(id), self.path(id)))?;
         self.trashed = None;
         if let Some(record) = self.load(id).filter(|r| !r.segments.is_empty()) {
             self.keep(&record);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// 두는 기간이 지난 기록을 지운다. `except`는 아직 받아쓰고 있는 기록. 목록에서 지운 것이 있으면 true.
