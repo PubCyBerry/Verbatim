@@ -1523,16 +1523,35 @@ fn narrows(words: &[Word], Again { said, later, same, end }: &Again) -> bool {
     dated || !person && subject(said[*end]) && subject(later[*same])
 }
 
-/// "우유 사 와. 우유 말고 두유도 사 와."에서 앞의 우유가 빠졌는지 여부. "말고"의 뒤에 "도"가 있으면 하나를 더하는 말이라 둘 다 필요하다.
+/// 앞에서 말한 것을 다시 부르며 하나를 더하는 말에서 앞의 것이 빠졌는지 여부. "우유 사 와. 우유 말고 두유도 사 와."
+///
+/// "말고"만으로는 앞의 것을 물리는 말이지만, 뒤에 "도", "까지", "또", "추가로"가 있으면 둘 다 필요하다. "약이랑 별개로"도 같다.
 pub fn drops_other(said: &str, answer: &str) -> bool {
     let (old, new) = (read(said), read(answer));
     let same = |a: &Tok, b: &Tok| super::align::same(a, b) || !a.stem().is_empty() && a.stem() == b.stem();
-    (2..old.len()).filter(|&at| old[at].is(&["말고"])).any(|at| {
+    // "Not just mom"의 "just"를 군말로 빼면 뜻이 뒤집힌다.
+    let only = |toks: &[Tok]| toks.windows(2).filter(|two| two[0].is(&["not"]) && two[1].is(&["just", "only"])).count();
+    if only(&new) < only(&old) && new.iter().filter(|tok| tok.is(&["not"])).count() >= only(&old) {
+        return true;
+    }
+    // "10시 말고 11시까지"와 "서울역 말고 용산역까지 와"는 때와 곳을 바꾼 말이고, "더 시원한 거"의 "더"는 견주는 말이다.
+    let more = |at: usize, moves: bool| {
+        let tok = &old[at];
+        let adds = tok.josa() == "도" || tok.josa() == "까지" && tok.value.is_none() && !moves;
+        let another = tok.is(&["더"]) && (old[at - 1].is(&["하나", "하루"]) || old[at - 1].value.is_some());
+        adds && !super::unsure::is_named_do(tok) || another || tok.is(&["또", "추가로"])
+    };
+    (2..old.len()).any(|at| {
         let name = &old[at - 1];
-        let more = old[at + 1..].iter().take(3).any(|tok| tok.josa() == "도" && !super::unsure::is_named_do(tok));
+        let moves =
+            old[..at - 1].iter().any(|tok| same(tok, name) && matches!(tok.josa(), "로" | "으로" | "에" | "까지"));
+        let calls = old[at].is(&["말고"]) && (at + 1..old.len()).take(3).any(|next| more(next, moves));
+        if !calls && !old[at].is(&["별개로", "따로"]) {
+            return false;
+        }
         // "우유 말고 두유도 사 와."의 "우유"는 앞에서 말한 우유가 아니다.
-        let kept = |i: usize| same(&new[i], name) && !new.get(i + 1).is_some_and(|next| next.is(&["말고"]));
-        more && old[..at - 1].iter().any(|tok| same(tok, name)) && !(0..new.len()).any(kept)
+        let kept = |i: usize| same(&new[i], name) && !new.get(i + 1).is_some_and(|next| next.core == old[at].core);
+        old[..at - 1].iter().any(|tok| same(tok, name)) && !(0..new.len()).any(kept)
     })
 }
 
