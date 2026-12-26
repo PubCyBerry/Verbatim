@@ -1381,6 +1381,7 @@ fn every_notice_fits_the_strip() {
     let failures = [
         Failure::NoModel,
         Failure::Damaged,
+        Failure::Suspect,
         Failure::Newer,
         Failure::Outdated,
         Failure::NoMemory,
