@@ -72,6 +72,9 @@ fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     if let Some(order) = drops_order(&read(said), &read(&text)) {
         return Err(Fault::Removed(order));
     }
+    if let Some(word) = spans::cuts_word(said, &text) {
+        return Err(Fault::Removed(word));
+    }
     if spans::drops_other(said, &text) {
         return Err(Fault::Removed("앞의 말".to_owned()));
     }
