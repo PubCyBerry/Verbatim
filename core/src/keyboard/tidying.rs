@@ -9,6 +9,7 @@
 use super::{
     Edit, Typing,
     arranging::{self, Arranging, Room},
+    one_break,
     swap::Swap,
 };
 use crate::{
@@ -455,7 +456,7 @@ impl Tidying {
     /// `was`의 자리에 `now`를 넣으려고 한다. `dropped`는 거둔 것인지 확신할 수 없는 채로 뺀 말이다.
     fn doubt(&mut self, was: &str, now: &str, dropped: Option<String>) {
         // 다듬은 글을 다시 다듬어도 앞에서 뺀 말은 빠진 채다. 넣지 못할 수 있으므로 앞의 것도 남긴다.
-        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| was.contains(bare(&doubt.now))).cloned().collect();
+        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| holds(was, &doubt.now)).cloned().collect();
         self.doubts.extend(again.into_iter().map(|doubt| Doubt { now: now.to_owned(), ..doubt }));
         self.doubts.extend(dropped.map(|dropped| Doubt { was: was.to_owned(), now: now.to_owned(), dropped }));
     }
@@ -465,8 +466,8 @@ impl Tidying {
     /// 넣지 못했거나, 되돌렸거나, 손을 댄 뒤에는 `None`이다.
     pub fn dropped(&self, typing: &Typing) -> Option<String> {
         typing.untidy()?;
-        let stands =
-            |doubt: &&Doubt| typing.typed().contains(bare(&doubt.now)) && !typing.typed().contains(bare(&doubt.was));
+        let typed = typing.typed();
+        let stands = |doubt: &&Doubt| holds(typed, &doubt.now) && !holds(typed, &doubt.was);
         let mut dropped: Vec<&str> = self.doubts.iter().filter(stands).map(|doubt| doubt.dropped.as_str()).collect();
         dropped.dedup();
         (!dropped.is_empty()).then(|| dropped.join(" "))
@@ -508,6 +509,13 @@ impl Tidying {
     }
 }
 
+/// `text`에 `part`가 있는지 여부. 끝 마침표와 이어진 줄바꿈의 수, 대소문자는 보지 않는다.
+///
+/// 웹의 편집기는 줄바꿈 하나를 둘로 읽어 주고, 문장의 가운데에 넣은 글은 소문자로 시작할 수 있다.
+fn holds(text: &str, part: &str) -> bool {
+    one_break(text).to_lowercase().contains(&one_break(bare(part)).to_lowercase())
+}
+
 /// 끝 마침표를 뺀 글. 끝 마침표는 입력란에 넣지 않을 수 있다.
 fn bare(text: &str) -> &str {
     text.trim().trim_end_matches(['.', '。'])
@@ -538,6 +546,8 @@ mod tests {
     struct Desk {
         typing: Typing,
         tidying: Tidying,
+        /// 입력란이 줄바꿈 하나를 둘로 읽어 주는지 여부.
+        doubles: bool,
         /// 확정한 글과 밑줄 친 글.
         fixed: String,
         composed: String,
@@ -554,6 +564,7 @@ mod tests {
             Self {
                 typing: Typing::new(before, field, 0).tidy(true),
                 tidying: Tidying::default(),
+                doubles: false,
                 fixed: before.to_owned(),
                 composed: String::new(),
                 asks: Vec::new(),
@@ -587,9 +598,11 @@ mod tests {
                 match step {
                     Step::Put { swap, held } => {
                         assert_eq!(self.composed, "");
+                        // 앱은 다시 읽은 글을 넘긴다.
+                        let put = if self.doubles { swap.to.replace('\n', "\n\n") } else { swap.to };
                         self.fixed =
-                            format!("{}{}", self.fixed.strip_suffix(&swap.from).expect("the text is there"), swap.to);
-                        self.typing.retell(&swap.to, held);
+                            format!("{}{put}", self.fixed.strip_suffix(&swap.from).expect("the text is there"));
+                        self.typing.retell(&put, held);
                     }
                     Step::Ask { number, text, .. } => self.asks.push((number, text)),
                     Step::Stop => self.stops += 1,
@@ -1121,6 +1134,40 @@ mod tests {
         desk.follow(ON, 5000);
         assert_eq!(desk.shown().1, "");
         assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
+    }
+
+    /// 넣은 글이 줄바꿈의 수나 첫 글자의 대소문자만 다르게 읽혀도 뺀 말을 알린다.
+    #[test]
+    fn a_dropped_word_is_told_in_a_text_read_differently() {
+        for (before, said, text, dropped, read) in [
+            (
+                "",
+                "음 안녕하세요. 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘. 감사합니다.",
+                "안녕하세요.\n우체국에 가 줘.\n감사합니다.",
+                "은행에 가 줘. 은행은 닫았겠다",
+                "안녕하세요.\n\n우체국에 가 줘.\n\n감사합니다.",
+            ),
+            (
+                "I think ",
+                "Um the red one is ours. It looks old. The blue one is ours.",
+                "The blue one is ours.",
+                "the red one is ours. It looks old",
+                "I think the blue one is ours.",
+            ),
+        ] {
+            let mut desk = Desk::after(before, prose());
+            desk.doubles = true;
+            desk.say(0, said, 1000);
+            desk.follow(END, 1400);
+            let number = desk.asks.last().unwrap().0;
+            let told = Unsure { text: text.to_owned(), dropped: dropped.to_owned() };
+            let steps = desk.tidying.answered(&mut desk.typing, number, Answer::Unsure(told), 1900);
+            desk.take(steps);
+            assert_eq!(desk.fixed.trim_end_matches('.'), read.trim_end_matches('.'));
+            assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some(dropped));
+            desk.typing.revert();
+            assert_eq!(desk.tidying.dropped(&desk.typing), None);
+        }
     }
 
     #[test]
