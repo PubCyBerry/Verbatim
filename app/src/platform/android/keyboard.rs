@@ -1045,20 +1045,22 @@ impl Keyboard {
             self.tidying.speak(controller().view.settings().language.as_deref());
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
+            // 듣는 동안에는 칸의 글도 함께 알아야 하므로 자리를 다시 묻는다. 그 전에 앱이 멈추면 듣기 전의 자리와 견준다.
+            self.placed = false;
+            self.spot.iter_mut().for_each(|spot| spot.text.clear());
             if self.field.web && !self.ours && uptime() - since > SLOW {
-                // 앱이 답하지 않는 동안 다른 칸으로 옮겼을 수 있다. 그동안 들은 말은 칸이 다시 열리는지 본 뒤에 넣는다.
-                // 앞의 받아쓰기에서 받은 자리는 쓰지 않고 다시 묻는다.
-                (self.spot, self.placed) = (None, false);
-                self.place(None);
+                // 앱이 답하지 않는 동안 다른 칸으로 옮겼을 수 있다. 그동안 들은 말은 듣기 전의 자리와 견준 뒤에 넣는다.
+                let was = self.spot.take();
+                self.place(was, false);
             }
         }
         Ok(())
     }
 
-    /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 다시 열리기 전의 칸이다.
-    fn place(&mut self, was: Option<Spot>) {
+    /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 받아쓰던 칸이다.
+    fn place(&mut self, was: Option<Spot>, reopened: bool) {
         let since = uptime();
-        self.placing = Some(Placing { was, next: controller().next_typed(), since });
+        self.placing = Some(Placing { was, reopened, next: controller().next_typed(), since });
         Self::settle_later(STUCK, since);
     }
 
@@ -1094,12 +1096,19 @@ impl Keyboard {
         self.around(env)
     }
 
-    /// 웹의 칸에서 말한 글이 아직 보이지 않으면 커서의 자리를 알려 달라고 하고, 보이면 그만 받는다.
+    /// 듣고 있거나 기다리는 결과가 있는지 여부.
+    fn hears(&self) -> bool {
+        matches!(self.scene.face(), Face::Listening { .. } | Face::Transcribing) || self.placing.is_some()
+    }
+
+    /// 웹의 칸에서 커서의 자리를 알려 달라고 한다. 말한 글이 보이면 그 글로 가릴 수 있으므로 그만 받는다.
+    ///
+    /// 마이크를 누를 때 앱이 멈춰 있으면 그때는 물어도 답이 없으므로, 듣지 않는 동안에도 받아 둔다.
     fn watch_caret(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        // 듣는 것도 기다리는 결과도 없으면 받지 않는다. 우리 앱의 칸은 키보드와 같은 스레드라, 물어보면 답을 기다리다 멈춘다.
-        let hears = matches!(self.scene.face(), Face::Listening { .. } | Face::Transcribing) || self.placing.is_some();
         let unseen = self.typing.as_ref().is_some_and(Typing::is_unseen);
-        let wants = self.field.web && !self.ours && hears && unseen;
+        let useful = if self.hears() { unseen } else { !self.closed && !self.field.password };
+        // 우리 앱의 칸은 키보드와 같은 스레드라, 물어보면 답을 기다리다 멈춘다.
+        let wants = self.field.web && !self.ours && useful;
         if wants == self.placed {
             return Ok(());
         }
@@ -1118,30 +1127,38 @@ impl Keyboard {
 
     /// 커서의 자리를 알려 왔다.
     fn see_caret(&mut self, env: &mut JNIEnv, caret: Caret) -> JniResult<()> {
-        let known = self.spot.as_mut().map(|spot| spot.caret = caret).is_some();
-        if !known {
-            let text = self.whole_text(env)?.unwrap_or_default();
-            self.spot = Some(Spot { caret, text });
-        }
-        let Some(placing) = self.placing.take() else { return Ok(()) };
-        let Some(was) = &placing.was else {
-            // 멈춰 있던 앱이 다른 칸으로 옮겼으면, 칸이 다시 열리기 전에 새 칸의 자리가 먼저 올 수 있다.
-            if !known {
-                Self::settle_later(PLACING, placing.since);
+        let mut text = String::new();
+        if self.hears() {
+            // 글자를 칠 때마다 칸의 글을 읽으면 자판이 느려지므로 듣는 동안에만 한 번 읽는다.
+            text = self.spot.take().map(|spot| spot.text).unwrap_or_default();
+            if text.is_empty() {
+                text = self.whole_text(env)?.unwrap_or_default();
             }
-            self.placing = Some(placing);
-            return Ok(());
-        };
+        }
+        self.spot = Some(Spot { caret, text });
+        let Some(placing) = self.placing.take() else { return Ok(()) };
+        // 다른 칸으로 옮겼으면 다시 연 것부터 알려 온다. 아직 알리지 않았으면 듣기 시작한 칸의 자리다.
+        let Some(was) = &placing.was else { return self.settle_place(env, &placing, true) };
         // 읽다가 오류가 나도 붙들어 둔 결과를 잃지 않게 한다.
         let same = was.is_same(caret, || self.whole_text(env)).unwrap_or_else(|e| {
             error!("Verbatim", "keyboard: {}", describe(env, e));
             true
         });
+        if !same && !placing.reopened {
+            // 페이지가 밀렸거나, 옮긴 것을 앱이 아직 알리지 않았다.
+            Self::settle_later(PLACING, placing.since);
+            self.placing = Some(placing);
+            return Ok(());
+        }
         self.settle_place(env, &placing, same)
     }
 
     /// 앱이 답했지만 커서가 화면에 없어 자리를 모른다. 멈춰 있지는 않으므로 오래 기다리지 않는다.
-    fn miss_caret(&self) {
+    fn miss_caret(&mut self) {
+        if !self.hears() {
+            // 듣기 시작할 때의 자리가 아니게 됐다.
+            self.spot = None;
+        }
         if let Some(placing) = self.placing.as_ref().filter(|placing| placing.was.is_some()) {
             Self::settle_later(PLACING, placing.since);
         }
@@ -2354,17 +2371,30 @@ impl Keyboard {
             call(env, connection, "beginBatchEdit", "()Z", &[])?;
             revive::batch(true);
         }
+        // 기다리는 동안 글자를 쳤는지 여부. 조합하던 글자를 끝내고 마이크를 누르면 한 묶음이라, 새로 시작한 기다림은 끝내지 않는다.
+        let mut moved = false;
+        let letters = orders.iter().any(|order| matches!(order, Order::Type(action) if *action != Action::Finish));
         for order in orders {
-            // 마이크를 다시 누르면 붙들어 둔 결과를 넣을 곳이 없어진다. 그 전에 넣는다.
-            if !matches!(order, Order::Type(_) | Order::Tap(_) | Order::Feel(_)) {
-                self.end_placing(env)?;
+            match &order {
+                Order::Tap(_) | Order::Feel(_) => {}
+                Order::Type(action) => {
+                    moved = true;
+                    if *action != Action::Finish {
+                        self.spot = None;
+                    }
+                }
+                _ => {
+                    // 마이크를 다시 누르면 붙들어 둔 결과를 넣을 곳이 없어진다. 그 전에 넣는다.
+                    self.end_placing(env)?;
+                    moved = false;
+                }
             }
             self.obey(env, order)?;
         }
         if batch.is_some() {
             revive::stumble("batch");
         }
-        if typed > 0 {
+        if moved {
             // 글자를 치면 커서의 자리가 달라져 더 가릴 수 없다. 붙들어 둔 말을 먼저 넣으면 자판의 조합이 끝나 방금 친 글자가 없어진다.
             self.end_placing(env)?;
         }
@@ -2376,8 +2406,12 @@ impl Keyboard {
         if typed > 0 {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
             self.check_target(env)?;
-            // 친 글자만큼 커서가 옮겨 갔다. 앞의 자리와 견주면 같은 칸도 다른 칸으로 보인다.
-            (self.spot, self.placed) = (None, false);
+        }
+        if letters {
+            // 친 글자만큼 커서가 옮겨 갔다. 앞의 자리와 견주면 같은 칸도 다른 칸으로 보인다. 듣지 않는 동안에는 다시 묻지 않아도 새 자리가
+            // 온다.
+            self.spot = None;
+            self.placed &= !self.hears();
         }
         // 고칠 글이 없으면 누를 때 알린다. 입력란에 따라 버튼이 있다가 없으면 까닭을 알 수 없다.
         self.scene.set_fixable(!self.field.password, self.selected.is_some());
@@ -2682,7 +2716,7 @@ impl Keyboard {
                 // 같은 칸인지 알 수 없다. 앞의 칸에서 한 말일 수 있으므로 넣지 않는다.
                 self.abandon(controller().next_typed());
             } else if was.is_some() {
-                self.place(was);
+                self.place(was, true);
             }
         }
         for event in missed {
@@ -3143,11 +3177,13 @@ extern "system" fn on_update_selection(
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
 const STUCK: u64 = 2000;
 
-/// 다시 열린 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
+/// 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
 #[derive(Debug)]
 struct Placing {
-    /// 다시 열리기 전의 칸. 듣기 시작한 칸의 자리를 처음 기다리는 중이면 `None`이다.
+    /// 받아쓰던 칸. 듣기 전에 앱이 자리를 알려 준 적이 없으면 `None`이다.
     was: Option<Spot>,
+    /// 칸이 다시 열렸는지 여부. 듣기 시작한 앱이 멈춰 있어 기다리는 중이면 거짓이다.
+    reopened: bool,
     /// 기다리기 시작할 때, 다음에 열릴 구간의 번호.
     next: i32,
     since: u64,
