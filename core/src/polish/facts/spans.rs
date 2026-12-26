@@ -1617,11 +1617,18 @@ pub fn drops_other(said: &str, answer: &str) -> bool {
 
 /// "아니 그리고"에서 "그리고"만 빠지고 남은 "아니"를 뺀 글. 그대로 두면 "아니 식권도 2장 꼭 받자"가 되어 앞의 말을 물리는 것으로 읽힌다.
 ///
-/// 물음 뒤의 "아니"는 대답일 수 있어 두고, 둘 다 남았으면 말한 그대로다.
-pub fn unpaired(said: &str, text: &str) -> Option<String> {
+/// 물음 뒤의 "아니"는 대답일 수 있어 두고, 둘 다 남았으면 말한 그대로다. 받아쓴 글에는 물음표가 없을 수 있어 모델의 답 `answer`에서도 본다.
+pub fn unpaired(said: &str, answer: &str, text: &str) -> Option<String> {
     let words: Vec<(&str, String)> = said.split_whitespace().map(|raw| (raw, letters(raw))).collect();
     let mut out = text.to_owned();
+    let asked: Vec<&str> = answer.split_whitespace().collect();
+    let replies = |next: &str| {
+        asked.windows(3).any(|near| near[0].ends_with('?') && letters(near[1]) == "아니" && letters(near[2]) == next)
+    };
     for at in 1..words.len().saturating_sub(2) {
+        if replies(&words[at + 2].1) {
+            continue;
+        }
         if words[at].1 != "아니" || words[at + 1].1 != "그리고" || words[at - 1].0.ends_with('?') {
             continue;
         }
