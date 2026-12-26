@@ -1053,16 +1053,17 @@ impl Keyboard {
     /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 다시 열리기 전의 칸이다.
     fn place(&mut self, was: Option<Spot>) {
         let since = uptime();
-        // 듣기 시작한 앱은 아직 멈춰 있을 수 있어 더 오래 기다린다.
-        let limit = if was.is_some() { PLACING } else { STUCK };
         self.placing = Some(Placing { was, next: controller().next_typed(), since });
-        Self::settle_later(limit, since);
+        Self::settle_later(STUCK, since);
     }
 
     /// `since`에 기다리기 시작한 것이 `limit`(ms) 뒤에도 정해지지 않았으면 받아쓰던 칸으로 본다.
     fn settle_later(limit: u64, since: u64) {
         Self::later(limit, move |keyboard, env| match keyboard.placing.take_if(|placing| placing.since == since) {
-            Some(placing) => keyboard.settle_place(env, &placing, true),
+            Some(placing) => {
+                info!("Verbatim", "keyboard: stopped waiting to tell the field after {} ms", uptime() - since);
+                keyboard.settle_place(env, &placing, true)
+            }
             None => Ok(()),
         });
     }
@@ -1132,6 +1133,13 @@ impl Keyboard {
             true
         });
         self.settle_place(env, &placing, same)
+    }
+
+    /// 앱이 답했지만 커서가 화면에 없어 자리를 모른다. 멈춰 있지는 않으므로 오래 기다리지 않는다.
+    fn miss_caret(&self) {
+        if let Some(placing) = self.placing.as_ref().filter(|placing| placing.was.is_some()) {
+            Self::settle_later(PLACING, placing.since);
+        }
     }
 
     /// 커서의 자리를 더 기다리지 않고 받아쓰던 칸으로 본다.
@@ -3083,6 +3091,10 @@ fn is_lost(env: &mut JNIEnv) -> bool {
 extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, info: JObject) {
     with_keyboard(&mut env, |keyboard, env| match read_caret(env, &info)? {
         Some(caret) if keyboard.placed => keyboard.see_caret(env, caret),
+        None if keyboard.placed => {
+            keyboard.miss_caret();
+            Ok(())
+        }
         _ => Ok(()),
     });
 }
@@ -3118,7 +3130,7 @@ extern "system" fn on_update_selection(
     with_keyboard(&mut env, |keyboard, env| keyboard.select(env, Cursor { start, end, composed: composed_end }));
 }
 
-/// 멈춰 있던 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms).
+/// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
 const STUCK: u64 = 2000;
 
 /// 다시 열린 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
