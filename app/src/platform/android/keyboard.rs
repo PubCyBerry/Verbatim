@@ -45,7 +45,7 @@ use verbatim_core::{
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
         spacing::{AFTER, Around, LIST},
-        swap::{Left, Paper, Place, Put, Seen, Swap, ending, reach_end, underline_last_line},
+        swap::{Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_last_line},
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
     keys::{Action, Cursor, Editor, Hangul, Swiped},
@@ -275,6 +275,11 @@ impl Line for Connected<'_, '_> {
 
     fn underline_last_line(&mut self, text: &str) -> JniResult<bool> {
         underline_last_line(self, text)
+    }
+
+    fn pick_behind(&mut self, before: &str, text: &str) -> JniResult<Option<bool>> {
+        self.begin()?;
+        pick_behind(self, before, text)
     }
 
     fn now(&self) -> u64 {

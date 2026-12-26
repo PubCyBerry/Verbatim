@@ -683,6 +683,15 @@ impl Typing {
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
         (self.style, self.drops_stop, self.strange) = (field.style, field.drops_stop, false);
+        // 글이 바뀔 때마다 다시 여는 앱에서는 짐작한 앞의 글을 바로잡기 전에 다시 열린다. 틀린 짐작으로 찾으면 말한 글을 찾지 못한다.
+        // 말한 글이 읽은 글보다 길면 여기에서는 알 수 없으므로 나중에 길게 읽어 바로잡게 둔다.
+        if let Reading::Text(before) = reading
+            && self.restless
+            && self.is_guessing()
+            && ending(before, &format!("{}{}", &*self.typed, self.composed)).is_some()
+        {
+            self.learn(before);
+        }
         let composed = self.composed.clone();
         let (typed, origin) = (self.typed.to_string(), self.origin);
         let shown = format!("{typed}{composed}");
