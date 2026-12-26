@@ -34,6 +34,9 @@ use crate::{
 /// 가중치를 저장한 뒤에도 남아 있어야 하는 공간. 여는 시간을 줄이려고 저장하는 것이므로 사용자가 쓸 공간을 넉넉히 남긴다.
 pub(super) const ROOM_AFTER_SAVING: u64 = 1 << 30;
 
+/// 확인을 통과한 모델을 NPU로 잇달아 이만큼 열지 못하면 실패로 저장하고 더 시도하지 않는다.
+const MOST_MISSES: u32 = 3;
+
 /// 열려 있는 전사 모델과 그 모델로 받아쓰는 데 필요한 것.
 ///
 /// 전사 스레드가 모델을 쓰고 있으므로 `worker`를 먼저 정리해야 한다. 필드는 적은 순서대로 정리된다.
@@ -224,12 +227,12 @@ impl Controller {
             "Verbatim",
             "the NPU failed while transcribing: model={} continues on the CPU, threads={threads}", model.id
         );
-        self.prefs.remove_check(model);
+        self.prefs.doubt_check(model);
         self.view.update(|s| self.refresh_models(s));
         Some(threads)
     }
 
-    /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU로 열지 못하거나 결과가 틀리면 그 사실을 저장하고 CPU로 연다.
+    /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU로 열지 못하거나 결과가 틀리면 CPU로 연다.
     fn open_model(&'static self, settings: &Settings, on_npu: bool) -> Result<(Asr, u64), String> {
         let model = settings.model;
         let mut started = Instant::now();
@@ -245,8 +248,7 @@ impl Controller {
                 }
                 Err(e) => {
                     error!("Verbatim", "could not load on the NPU, falling back to CPU: {e}");
-                    self.save_check(model, DeviceCheck::failed("모델을 열지 못함"));
-                    self.view.notice("NPU로 모델을 열지 못해 CPU로 열었습니다");
+                    self.miss_npu(model);
                 }
             }
             started = Instant::now();
@@ -254,6 +256,22 @@ impl Controller {
         self.preload(model, false)?;
         let asr = self.open_asr(model, settings.threads, Placement::Cpu)?;
         Ok((asr, millis(started)))
+    }
+
+    /// NPU로 모델을 열지 못했다. 확인을 통과한 적이 있으면 메모리가 잠깐 모자랐거나 NPU가 다시 시작했을 수 있으므로, 잇달아
+    /// [`MOST_MISSES`]번이 되기 전에는 실패로 저장하지 않고 다음에 열 때 다시 시도한다. 처음과 실패로 저장할 때만 알린다.
+    fn miss_npu(&self, model: Model) {
+        let count = self.prefs.count_miss(model);
+        info!("Verbatim", "could not open {} on the NPU: {count:?} in a row, of {MOST_MISSES}", model.id);
+        if count.is_none_or(|count| count >= MOST_MISSES) {
+            self.save_check(model, DeviceCheck::failed("모델을 열지 못함"));
+        }
+        self.view.notice(match count {
+            None => "NPU로 모델을 열지 못해 CPU로 열었습니다",
+            Some(1) => "이번에는 NPU로 모델을 열지 못해 CPU로 열었습니다",
+            Some(MOST_MISSES) => "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증할 수 있습니다",
+            Some(_) => return,
+        });
     }
 
     fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
@@ -333,6 +351,7 @@ impl Controller {
     /// NPU로 연 모델이 올바른 결과를 내는지 확인한다. 통과한 적이 있으면 다시 확인하지 않는다.
     fn verify(&self, model: Model, asr: &mut Asr) -> bool {
         if self.prefs.check(model).is_some_and(|check| check.passed()) {
+            self.prefs.clear_misses(model);
             return true;
         }
         self.view.update(|s| s.engine = state::Engine::Loading { model, checking: true });
@@ -476,7 +495,10 @@ fn millis(since: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, mem};
+
     use tempfile::tempdir;
+    use verbatim_core::ipc::Event;
 
     use super::*;
     use crate::platform::Dirs;
@@ -496,6 +518,50 @@ mod tests {
             }
         }
         assert!(limited > 0, "no model has a limit");
+    }
+
+    #[test]
+    fn a_checked_model_is_tried_on_the_npu_again_until_it_fails_in_a_row() {
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, external, models) = (folder("files"), folder("external"), folder("models"));
+        fs::create_dir_all(&models).unwrap();
+        let controller = Controller::start(Dirs { files, external, models, native_libs: folder("libs") }, "1.0.0");
+        controller.settle();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
+                sink.lock().unwrap().push(text);
+            }
+        }));
+        controller.set_visible(true);
+        controller.settle();
+        let told = || mem::take(&mut *notices.lock().unwrap()).len();
+        let model = catalog::DEFAULT;
+        let settings = Settings { model, ..Settings::default() };
+        // 읽을 수 없는 파일이라 NPU로도 CPU로도 열지 못한다.
+        fs::write(controller.files.path(model), b"not a model").unwrap();
+        let open = || assert!(controller.open_model(&settings, true).is_err());
+        let passed = || controller.prefs.check(model).map(|check| check.passed());
+        told();
+
+        controller.save_check(model, DeviceCheck::default());
+        let tries: Vec<_> = (0..MOST_MISSES).map(|_| (open(), passed(), told())).collect();
+        assert_eq!(tries, [((), Some(true), 1), ((), Some(true), 0), ((), Some(false), 1)]);
+        let listed = controller.view.read(|s| s.model(model).npu.as_ref().unwrap().check.clone());
+        assert!(!listed.unwrap().passed());
+
+        // 전사하다가 실패해 결과를 지운 모델도 통과한 적이 있는 모델이다.
+        controller.save_check(model, DeviceCheck::default());
+        controller.prefs.doubt_check(model);
+        let tries: Vec<_> = (0..MOST_MISSES).map(|_| (open(), passed(), told())).collect();
+        assert_eq!(tries, [((), None, 1), ((), None, 0), ((), Some(false), 1)]);
+
+        // 통과한 적이 없는 모델은 바로 실패로 저장한다. "다시 검증"을 눌러도 같다.
+        controller.prefs.remove_check(model);
+        open();
+        assert_eq!((passed(), told()), (Some(false), 1));
     }
 
     #[test]

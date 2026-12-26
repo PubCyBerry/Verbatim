@@ -43,6 +43,9 @@ struct Checks {
     /// 확인한 NPU용 파일을 구별하는 값. key는 모델의 id.
     #[serde(default)]
     files: BTreeMap<String, String>,
+    /// 확인을 통과한 적이 있는 모델을 NPU로 잇달아 열지 못한 횟수. key는 모델의 id.
+    #[serde(default)]
+    misses: BTreeMap<String, u32>,
 }
 
 /// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인한 결과.
@@ -184,6 +187,7 @@ impl Prefs {
     pub fn save_check(&self, model: &str, check: DeviceCheck) {
         let mut checks = self.checks.lock().unwrap();
         checks.results.insert(model.to_owned(), check);
+        checks.misses.remove(model);
         let _ = write(&self.dir.join(CHECKS), &*checks);
     }
 
@@ -195,6 +199,7 @@ impl Prefs {
         }
         checks.files.insert(model.id.to_owned(), stamp);
         checks.results.remove(model.id);
+        checks.misses.remove(model.id);
         let _ = write(&self.dir.join(CHECKS), &*checks);
         true
     }
@@ -202,7 +207,39 @@ impl Prefs {
     pub fn remove_check(&self, model: Model) {
         let mut checks = self.checks.lock().unwrap();
         checks.results.remove(model.id);
+        checks.misses.remove(model.id);
         let _ = write(&self.dir.join(CHECKS), &*checks);
+    }
+
+    /// 다음에 열 때 다시 확인하도록 결과를 지우고, 통과한 적이 있다는 것은 남긴다.
+    pub fn doubt_check(&self, model: Model) {
+        let mut checks = self.checks.lock().unwrap();
+        if checks.results.remove(model.id).is_some_and(|check| check.passed()) {
+            checks.misses.entry(model.id.to_owned()).or_default();
+        }
+        let _ = write(&self.dir.join(CHECKS), &*checks);
+    }
+
+    /// NPU로 열지 못했다고 적고, 잇달아 몇 번째인지 돌려준다. 확인을 통과한 적이 없는 모델이면 적지 않고 `None`.
+    pub fn count_miss(&self, model: Model) -> Option<u32> {
+        let mut checks = self.checks.lock().unwrap();
+        let passed = checks.results.get(model.id).is_some_and(DeviceCheck::passed);
+        if !passed && !checks.misses.contains_key(model.id) {
+            return None;
+        }
+        let misses = checks.misses.entry(model.id.to_owned()).or_default();
+        *misses += 1;
+        let count = *misses;
+        let _ = write(&self.dir.join(CHECKS), &*checks);
+        Some(count)
+    }
+
+    /// NPU로 열었으므로 열지 못한 횟수를 지운다.
+    pub fn clear_misses(&self, model: Model) {
+        let mut checks = self.checks.lock().unwrap();
+        if checks.misses.remove(model.id).is_some() {
+            let _ = write(&self.dir.join(CHECKS), &*checks);
+        }
     }
 
     /// 알림 권한을 요청한 적이 없으면 요청한 것으로 적고 true를 돌려준다.
@@ -512,8 +549,36 @@ mod tests {
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
         assert!(!prefs.note_npu_files(model, "encoder_0.bin 5 1".to_owned()));
         assert!(prefs.check(model).is_some());
+        assert_eq!(prefs.count_miss(model), Some(1));
         assert!(prefs.note_npu_files(model, "encoder_0.bin 5 2".to_owned()));
-        assert_eq!(prefs.check(model), None);
+        assert_eq!((prefs.check(model), prefs.count_miss(model)), (None, None));
+    }
+
+    #[test]
+    fn misses_are_counted_only_after_a_passed_check() {
+        let dir = tempdir().unwrap();
+        let model = catalog::DEFAULT;
+        let open = || Prefs::open(dir.path(), Path::new("a"), "1.0.0");
+        let prefs = open();
+        assert_eq!(prefs.count_miss(model), None);
+        prefs.save_check(model.id, DeviceCheck::failed("wrong"));
+        assert_eq!(prefs.count_miss(model), None);
+        prefs.doubt_check(model);
+        assert_eq!(prefs.count_miss(model), None);
+
+        // 앱을 다시 시작해도 이어서 세고, 한 번 열면 처음부터 센다.
+        prefs.save_check(model.id, DeviceCheck::default());
+        assert_eq!((prefs.count_miss(model), open().count_miss(model)), (Some(1), Some(2)));
+        let prefs = open();
+        prefs.clear_misses(model);
+        assert_eq!(open().count_miss(model), Some(1));
+
+        // 전사하다가 실패해 결과를 지웠어도 통과한 적이 있는 모델이다.
+        let prefs = open();
+        prefs.doubt_check(model);
+        assert_eq!((prefs.check(model), prefs.count_miss(model)), (None, Some(2)));
+        prefs.remove_check(model);
+        assert_eq!(open().count_miss(model), None);
     }
 
     #[test]
