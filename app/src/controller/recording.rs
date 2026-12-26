@@ -215,8 +215,8 @@ impl Controller {
         let typing = kind == Source::Keyboard;
         let wishes = || {
             let settings = self.view.settings();
-            // 화면이 가려져 있으면 중간 결과를 볼 사람이 없다.
-            let partials = settings.partials && self.view.visible();
+            // 말한 글이 나오는 곳을 보고 있지 않으면 중간 결과를 볼 사람이 없다.
+            let partials = settings.partials && self.view.watches(kind);
             Wishes { partials, options: self.options(settings, typing) }
         };
         let vad_config = self.view.settings().vad_config();
@@ -229,7 +229,7 @@ impl Controller {
         });
         let mut listen = || {
             while !stop.load(Ordering::Relaxed) {
-                let chunks = if self.view.visible() { 1 } else { HIDDEN_CHUNKS };
+                let chunks = if self.view.watches(kind) { 1 } else { HIDDEN_CHUNKS };
                 match source.next(chunks)? {
                     Some(chunk) => session.feed(&chunk)?,
                     None => break,

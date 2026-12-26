@@ -7,6 +7,7 @@ use std::{
 
 use verbatim_core::{
     ipc::{Event, Level, Look},
+    record::Source,
     settings::Settings,
     state::{Segment, State},
     work::Work,
@@ -172,6 +173,15 @@ impl View {
     pub fn visible(&self) -> bool {
         let data = self.lock();
         data.visible || data.keyboard.is_some()
+    }
+
+    /// `source`에서 하는 받아쓰기를 사용자가 보고 있는지 여부. 앱에서 말한 글은 앱의 화면에만, 음성 키보드로 말한 글은 음성 키보드에만 나온다.
+    pub fn watches(&self, source: Source) -> bool {
+        let data = self.lock();
+        match source {
+            Source::App => data.visible,
+            Source::Keyboard => data.keyboard.is_some(),
+        }
     }
 
     /// 화면이 가려져도 이어 가는 일.
@@ -463,8 +473,13 @@ mod tests {
         let view = View::new(State::new(Settings::default()));
         assert!(!view.visible());
         view.set_keyboard(Some(Box::new(|_| {})));
+        assert!(view.watches(Source::Keyboard) && !view.watches(Source::App));
         assert!(view.visible());
+        view.set_visible(true);
+        assert!(view.watches(Source::Keyboard) && view.watches(Source::App));
+        view.set_visible(false);
         view.set_keyboard(None);
+        assert!(!view.watches(Source::Keyboard));
         assert!(!view.visible());
     }
 
