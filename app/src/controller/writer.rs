@@ -54,7 +54,7 @@ const SPARE_MEMORY: u64 = 512 << 20;
 /// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인하는 간격.
 const CHECK_FILE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// 그 확인을 멈춘 뒤 다시 시작할 때까지 쉬는 시간. 짧게 끊어 계속 말하면 읽다가 멈추기를 되풀이한다.
+/// 그 확인을 멈췄거나 깨진 것으로 보이는 파일을 연 뒤 다시 할 때까지 쉬는 시간. 짧게 끊어 계속 말하면 읽다가 멈추기를 되풀이한다.
 const REST: Duration = Duration::from_secs(10 * 60);
 
 /// 언어 모델이 쓰는 스레드 수의 상한. Galaxy S25에서 잰 시간은 모두 이 값으로 잰 것이다.
@@ -85,6 +85,8 @@ pub(super) struct Desk {
     checking: AtomicBool,
     /// 마지막으로 확인한 모델과, 다시 확인하지 않고 쉬는 때의 끝.
     resting: Mutex<Option<(Model, Instant)>>,
+    /// 깨진 것으로 읽혔지만 지우지 않은 모델과, 다시 열어 보지 않는 때의 끝.
+    spoiled: Mutex<Option<(Model, Instant)>>,
     /// 바꾸지 못한 모델.
     given_up: Mutex<Option<Model>>,
 }
@@ -165,6 +167,7 @@ impl Desk {
             || self.unread.is_poisoned()
             || self.script.is_poisoned()
             || self.resting.is_poisoned()
+            || self.spoiled.is_poisoned()
             || self.given_up.is_poisoned()
     }
 
@@ -182,6 +185,7 @@ impl Desk {
             converting: AtomicBool::new(false),
             checking: AtomicBool::new(false),
             resting: Mutex::default(),
+            spoiled: Mutex::default(),
             given_up: Mutex::default(),
         };
         (desk, queue)
@@ -398,6 +402,7 @@ impl Controller {
         // 그 사이에 열린 모델이 지시문을 읽었다고 적었을 수 있으므로 닫은 뒤에 지운다.
         self.prefs.forget_instruction();
         self.prefs.forget_writer_check(model);
+        *self.writer.spoiled.lock().unwrap() = None;
     }
 
     /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
@@ -661,6 +666,10 @@ impl Controller {
             if !self.files.installed(model) {
                 return Err(Failure::NoModel);
             }
+            let waits = |&(spoiled, until): &(Model, Instant)| spoiled == model && Instant::now() < until;
+            if self.writer.spoiled.lock().unwrap().as_ref().is_some_and(waits) {
+                return Err(Failure::Suspect);
+            }
             let needed = model.writer.map_or(model.size_bytes, |writer| writer.working_bytes);
             if platform::available_memory() < needed + SPARE_MEMORY {
                 return Err(Failure::NoMemory);
@@ -710,7 +719,8 @@ impl Controller {
         if damaged && !evicted {
             // 다음에 열리면 답한 뒤에 바로 확인해서 알린 것을 지운다.
             self.suspect(model, 0);
-            return Err(Failure::Broken("the file was read as damaged, but maybe not from the storage".to_owned()));
+            *self.writer.spoiled.lock().unwrap() = Some((model, Instant::now() + REST));
+            return Err(Failure::Suspect);
         }
         if damaged {
             self.files.delete(model);
@@ -1107,6 +1117,14 @@ mod tests {
             assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
             assert!(bundle.exists() && controller.view.read(|s| s.model(model).file.suspect));
         }
+        // 말할 때마다 다시 읽지 않는다.
+        let until = *controller.writer.spoiled.lock().unwrap();
+        let (_, replies) = ask(controller, &order(false));
+        assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::Suspect)));
+        assert!(until.is_some() && *controller.writer.spoiled.lock().unwrap() == until);
+        // 지우고 다시 받으면 바로 연다.
+        controller.delete_writer(model);
+        assert!(controller.writer.spoiled.lock().unwrap().is_none() && !bundle.exists());
     }
 
     #[test]

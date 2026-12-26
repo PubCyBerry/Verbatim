@@ -162,9 +162,13 @@ impl Suspect {
 
 /// 다음에는 저장 장치에서 읽도록 파일을 메모리에서 비운다. 모두 비워졌으면 true.
 ///
-/// 이 파일로 연 모델이 있으면 비워지지 않는다. 비워졌는지 알 수 없는 PC에서는 비워진 것으로 본다.
+/// 이 파일로 연 모델이 있으면 비워지지 않는다. FUSE에서는 비워졌는지 알 수 없어 false다. Linux가 아닌 PC에서는 비워진 것으로 본다.
 pub fn evict(path: &Path) -> io::Result<bool> {
     let file = File::open(path)?;
+    if is_layered(&file)? {
+        forget(&file, 0, 0);
+        return Ok(false);
+    }
     // 방금 닫은 모델이 쓰던 부분이나 막 쓴 파일은 바로 비워지지 않는다.
     for _ in 0..10 {
         forget(&file, 0, 0);
@@ -173,6 +177,29 @@ pub fn evict(path: &Path) -> io::Result<bool> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    Ok(false)
+}
+
+/// 다른 파일 시스템의 위에 있는 FUSE의 파일인지 여부. 기기에 따라 Android의 외부 저장소가 그렇다. 그 아래의 파일이 메모리에 있어도 앱은
+/// 비우지도 알지도 못한다.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn is_layered(file: &File) -> io::Result<bool> {
+    use std::{mem::MaybeUninit, os::fd::AsRawFd};
+    // linux/magic.h의 FUSE_SUPER_MAGIC
+    const FUSE: i64 = 0x6573_5546;
+    let mut stat = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: 열린 파일의 번호와 쓸 수 있는 자리를 넘긴다. 0을 돌려주면 stat이 채워져 있다.
+    let stat = unsafe {
+        if libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stat.assume_init()
+    };
+    Ok(stat.f_type as i64 == FUSE)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn is_layered(_file: &File) -> io::Result<bool> {
     Ok(false)
 }
 
