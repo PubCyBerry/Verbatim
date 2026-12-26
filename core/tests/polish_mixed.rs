@@ -52,6 +52,10 @@ impl Dice {
     /// 글자 몇 개를 빼거나, [`ODD`]의 것을 끼우거나, 되풀이하거나, 대문자로 바꾼다.
     fn spoil(&mut self, text: &str) -> String {
         let mut letters: Vec<String> = text.chars().map(String::from).collect();
+        // 낱말이 모두 빠지면 빈 글이 온다.
+        if letters.is_empty() {
+            return String::new();
+        }
         for _ in 0..self.pick(4) {
             let at = self.pick(letters.len());
             match self.pick(5) {
