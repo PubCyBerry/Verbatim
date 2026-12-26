@@ -104,6 +104,11 @@ impl View {
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
+    /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부.
+    pub fn is_broken(&self) -> bool {
+        self.data.is_poisoned()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Data> {
         self.data.lock().unwrap()
     }

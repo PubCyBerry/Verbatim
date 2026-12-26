@@ -7,6 +7,7 @@
 
 mod buzz;
 mod pen;
+mod revive;
 mod view;
 
 use std::{
@@ -25,6 +26,7 @@ use jni::{
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
+    guard::guard,
     haptic::Haptic,
     ipc::Event,
     keyboard::{
@@ -236,6 +238,7 @@ impl Connected<'_, '_> {
         if !self.batched {
             self.call("beginBatchEdit")?;
             self.batched = true;
+            revive::batch(true);
         }
         Ok(())
     }
@@ -312,7 +315,11 @@ impl Paper for Connected<'_, '_> {
     }
 
     fn end(&mut self) -> JniResult<()> {
-        if std::mem::take(&mut self.batched) { self.call("endBatchEdit") } else { Ok(()) }
+        if !std::mem::take(&mut self.batched) {
+            return Ok(());
+        }
+        revive::batch(false);
+        self.call("endBatchEdit")
     }
 }
 
@@ -421,18 +428,25 @@ pub fn after_main(run: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// 열려 있는 키보드로 `run`을 실행한다.
+/// 열려 있는 키보드로 `run`을 실행한다. 도중에 panic이 나면 키보드를 버리고 새로 만든다.
 fn with_keyboard(env: &mut JNIEnv, run: impl FnOnce(&mut Keyboard, &mut JNIEnv) -> JniResult<()>) {
-    let result = KEYBOARD.with(|keyboard| match keyboard.try_borrow_mut() {
-        Ok(mut keyboard) => keyboard.as_mut().map_or(Ok(()), |keyboard| run(keyboard, env)),
-        // 키보드가 부른 시스템의 함수가 다시 키보드를 불렀다.
-        Err(_) => {
-            error!("Verbatim", "keyboard: called while busy");
-            Ok(())
-        }
+    let result = guard(|| {
+        KEYBOARD.with(|keyboard| match keyboard.try_borrow_mut() {
+            Ok(mut keyboard) => keyboard.as_mut().map_or(Ok(()), |keyboard| {
+                revive::begin();
+                run(keyboard, env)
+            }),
+            // 키보드가 부른 시스템의 함수가 다시 키보드를 불렀다.
+            Err(_) => {
+                error!("Verbatim", "keyboard: called while busy");
+                Ok(())
+            }
+        })
     });
-    if let Err(e) = result {
-        error!("Verbatim", "keyboard: {}", describe(env, e));
+    match result {
+        Some(Ok(())) => {}
+        Some(Err(e)) => error!("Verbatim", "keyboard: {}", describe(env, e)),
+        None => return revive::replace(env),
     }
     view::report(env);
 }
@@ -697,9 +711,7 @@ impl Keyboard {
             let Some(connection) = self.connection(env)? else { return Ok(closed) };
             let mut line = Connected { env, connection, ours: self.ours, tail: &self.tail, batched: false };
             let result = run(&mut self.pen, &mut line)?;
-            if line.batched {
-                line.call("endBatchEdit")?;
-            }
+            Paper::end(&mut line)?;
             Ok(result)
         })
     }
@@ -1013,6 +1025,7 @@ impl Keyboard {
             let free = self.asking.is_none();
             let tidies = self.readable && free && controller().can_tidy();
             self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
+            revive::hush();
             self.tidying.speak(controller().view.settings().language.as_deref());
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
@@ -1895,6 +1908,7 @@ impl Keyboard {
             return Ok(());
         }
         self.warm(segment);
+        revive::stumble("hear");
         let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
         let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
         if self.write(env, edits)? == Written::Committed || heard {
@@ -2153,11 +2167,16 @@ impl Keyboard {
         let batch = if typed > 1 { self.connection(env)? } else { None };
         if let Some(connection) = &batch {
             call(env, connection, "beginBatchEdit", "()Z", &[])?;
+            revive::batch(true);
         }
         for order in orders {
             self.obey(env, order)?;
         }
+        if batch.is_some() {
+            revive::stumble("batch");
+        }
         if let Some(connection) = &batch {
+            revive::batch(false);
             call(env, connection, "endBatchEdit", "()Z", &[])?;
         }
         self.tidy(env)?;
@@ -2176,6 +2195,7 @@ impl Keyboard {
         if self.scene.take_renamed() {
             self.view.changed(&self.scene);
         }
+        revive::remember(self.scene.choice());
         self.arm();
         Ok(())
     }
@@ -2263,6 +2283,7 @@ impl Keyboard {
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         self.leave();
         let typing = self.typing.take();
+        revive::stumble("open");
         // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
         let waited = self.asking.is_some() || std::mem::take(&mut self.dropped);
         let ended = self.end_asking(env);
@@ -2646,7 +2667,13 @@ pub fn play(playback: Playback) {
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onCreateInputView")]
 extern "system" fn on_create_input_view<'a>(mut env: JNIEnv<'a>, service: JObject<'a>) -> JObject<'a> {
-    match create(&mut env, &service) {
+    let doing = peek(revive::Doing::of).unwrap_or_default();
+    let root = guard(|| create(&mut env, &service)).unwrap_or_else(|| {
+        // 이어받던 키보드는 이미 버렸다. 앞의 것 없이 만들다가 또 panic이 나면 앱이 끝난다.
+        revive::give_up(&mut env, &service, &doing);
+        create(&mut env, &service)
+    });
+    match root {
         Ok(root) => root,
         Err(e) => {
             error!("Verbatim", "keyboard: {}", describe(&mut env, e));
@@ -2700,9 +2727,10 @@ fn keep_app(env: &mut JNIEnv, service: &JObject) -> JniResult<()> {
     Ok(())
 }
 
-fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<'a>> {
+fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject) -> JniResult<JObject<'a>> {
     keep_app(env, service)?;
     let mut last = KEYBOARD.take();
+    revive::stumble("create");
     if let Some(last) = &mut last {
         // 조합하던 글을 확정해 두지 않으면 새 키보드가 처음 조합하는 글이 그 글을 덮는다. 마지막 낱말도 이때 배운다.
         if let Err(e) = last.finish_hand(env) {
@@ -2719,6 +2747,7 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject<'a>) -> JniResult<JObject<
         keyboard.succeed(env, last).inspect_err(|_| controller().stop_typing())?;
     }
     let root = env.new_local_ref(keyboard.view.view.as_obj())?;
+    revive::made(&mut keyboard);
     KEYBOARD.set(Some(keyboard));
     Ok(root)
 }
@@ -2777,15 +2806,21 @@ extern "system" fn on_start_input(mut env: JNIEnv, service: JObject, editor: JOb
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onStartInputView")]
 extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObject, restarting: jboolean) {
-    with_keyboard(&mut env, |keyboard, env| keyboard.view.request_insets(env));
-    with_keyboard(&mut env, |keyboard, env| {
+    enter(&mut env, &editor, restarting != 0);
+}
+
+/// 보이는 키보드로 입력란을 연다.
+fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
+    with_keyboard(env, |keyboard, env| keyboard.view.request_insets(env));
+    with_keyboard(env, |keyboard, env| {
         // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
-        keyboard.open_field(env, &editor, restarting != 0).inspect_err(|_| {
+        keyboard.open_field(env, editor, restarting).inspect_err(|_| {
             (keyboard.typing, keyboard.fixing) = (None, None);
             controller().stop_typing();
             controller().abandon_typing();
         })
     });
+    revive::tell(env);
     // 프로세스가 끝나 있던 동안 찍은 것이 있을 수 있다.
     screenshots::look();
     controller().set_keyboard(Some(Box::new(|event| {
@@ -2814,6 +2849,9 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
 
 /// 키보드의 화면이 없거나 한동안 보이지 않았는지 여부. 듣는 동안 입력의 크기가 올 때마다 묻는다.
 fn is_lost(env: &mut JNIEnv) -> bool {
+    if revive::is_replacing() {
+        return false;
+    }
     let mut lost = true;
     with_keyboard(env, |keyboard, env| {
         // 물을 수 없으면 보이지 않는 것으로 센다.
@@ -2936,6 +2974,7 @@ extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     // 듣는 중에 다른 키보드로 바꾸면 onFinishInputView보다 먼저 올 수 있다.
     close(&mut env, Closing::Now);
     KEYBOARD.set(None);
+    revive::forget();
     run_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }
 

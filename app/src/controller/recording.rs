@@ -145,10 +145,15 @@ impl Controller {
     /// 옮긴 뒤 이 함수를 부르기까지의 시간은 앱과 시스템이 정한다. 그 사이에 말한 비밀번호가 이미 확정된 구간에 들어 있을 수 있어,
     /// 확정된 구간도 남기지 않는다. 이미 끝난 받아쓰기의 기록은 그대로 둔다.
     pub fn abandon_typing(&self) {
-        let recording = self.view.read(|s| s.typing() && s.recording);
-        if recording || self.view.typed().iter().any(|segment| segment.pending()) {
+        if self.is_typing() {
             self.discard(Source::Keyboard);
         }
+    }
+
+    /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부.
+    pub fn is_typing(&self) -> bool {
+        let recording = self.view.read(|s| s.typing() && s.recording);
+        recording || self.view.typed().iter().any(|segment| segment.pending())
     }
 
     /// 음성 키보드의 받아쓰기에서 다음에 열릴 구간의 번호.

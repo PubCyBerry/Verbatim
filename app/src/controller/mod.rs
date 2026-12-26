@@ -222,6 +222,24 @@ impl Controller {
         self.view.update(|s| s.candidates = candidates);
     }
 
+    /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 그대로 두면 그 lock을 다음에 잡는 스레드에서 다시 panic이 난다.
+    /// 새 lock을 더하면 여기에도 넣는다.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn is_broken(&self) -> bool {
+        self.view.is_broken()
+            || self.prefs.is_broken()
+            || self.learned.is_broken()
+            || self.writer.is_broken()
+            || self.records.is_poisoned()
+            || self.sessions.is_poisoned()
+            || self.engine.is_poisoned()
+            || self.labeler.is_poisoned()
+            || self.recording.is_poisoned()
+            || self.asking.is_poisoned()
+            || self.field.is_poisoned()
+            || self.transfers.is_poisoned()
+    }
+
     /// 음성 키보드가 열렸거나 닫혔다.
     pub fn set_keyboard(&self, listener: Option<Listener>) {
         let open = listener.is_some();

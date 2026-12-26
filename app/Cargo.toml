@@ -9,6 +9,11 @@ publish.workspace = true
 name = "verbatim"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# 음성 키보드에서 일부러 panic을 내는 스위치. 시험할 때만 켜고, 배포하는 APK에는 넣지 않는다. 쓰는 방법은
+# `src/platform/android/keyboard/revive.rs`에 있다.
+panic-switch = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

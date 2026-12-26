@@ -26,6 +26,11 @@ impl Learned {
         Self { memory, path: Mutex::new(path) }
     }
 
+    /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 새 lock을 더하면 여기에도 넣는다.
+    pub fn is_broken(&self) -> bool {
+        self.memory.is_broken() || self.path.is_poisoned()
+    }
+
     /// 바뀐 것이 있으면 저장한다. 저장하지 못한 것은 다음에 다시 저장한다.
     pub fn save(&self) -> io::Result<()> {
         let path = self.path.lock().unwrap();
