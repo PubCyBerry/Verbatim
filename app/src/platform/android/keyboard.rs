@@ -3015,6 +3015,40 @@ extern "system" fn on_evaluate_fullscreen_mode(_: JNIEnv, _: JObject) -> jboolea
     0
 }
 
+/// 창을 화면 전체의 높이로 두고 키보드를 아래에 붙인다.
+///
+/// 화면을 돌린 직후에는 앱이 키보드의 앞의 높이를 받는다. 창이 키보드의 높이만큼이면 세로의 높이가 가로 화면을 거의 다 덮어, 높이가 0이 된
+/// 입력란이 초점을 잃고 키보드가 닫힌다. 창의 나머지는 비어 있어, 누르면 뒤의 앱에 닿는다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onConfigureWindow")]
+extern "system" fn on_configure_window(
+    mut env: JNIEnv,
+    _: JObject,
+    window: JObject,
+    _fullscreen: jboolean,
+    _candidates: jboolean,
+) {
+    if let Err(e) = fill_screen(&mut env, &window) {
+        error!("Verbatim", "keyboard: {}", describe(&mut env, e));
+    }
+}
+
+fn fill_screen(env: &mut JNIEnv, window: &JObject) -> JniResult<()> {
+    const MATCH_PARENT: i32 = -1;
+    // Gravity.BOTTOM
+    const BOTTOM: i32 = 80;
+    let area = env.get_static_field("android/R$id", "inputArea", "I")?.i()?;
+    let area = env.call_method(window, "findViewById", "(I)Landroid/view/View;", &[JValue::Int(area)])?.l()?;
+    if area.is_null() {
+        // 제조사가 틀을 바꿨으면 창을 그대로 둔다. 키보드가 화면의 위에 붙는 것보다 낫다.
+        error!("Verbatim", "keyboard: the window has no input area");
+        return Ok(());
+    }
+    // 시스템의 틀은 위에서부터 놓는다.
+    let frame = env.call_method(&area, "getParent", "()Landroid/view/ViewParent;", &[])?.l()?;
+    call(env, &frame, "setGravity", "(I)V", &[JValue::Int(BOTTOM)])?;
+    call(env, window, "setLayout", "(II)V", &[JValue::Int(MATCH_PARENT); 2])
+}
+
 /// 입력란의 안내 글과 이름. 둘 다 없으면 비어 있다.
 fn read_hint(env: &mut JNIEnv, info: &JObject) -> JniResult<String> {
     let mut hint = String::new();
