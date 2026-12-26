@@ -139,6 +139,9 @@ fn repeats(words: &[Word], kept: &[bool]) -> bool {
     let twin = |run: &[usize]| {
         let left: Vec<usize> = (0..run[0]).filter(|&i| kept[i] && !words[i].is_filler()).collect();
         let near = left.len().saturating_sub(run.len() + NEAR);
+        // "그 가게는 그 가게가"에서 "가게가"만 빼면 "그"가 홀로 남는다.
+        let before = |at: usize| at.checked_sub(1).map(|i| words[i].letters.as_str());
+        let alone = |at: usize| run[0] > 0 && kept[run[0] - 1] && before(run[0]) == before(at);
         left[near..].windows(run.len()).enumerate().any(|(from, other)| {
             let alike = run.iter().zip(other).all(|(&at, &before)| {
                 words[at].letters == words[before].letters
@@ -146,7 +149,10 @@ fn repeats(words: &[Word], kept: &[bool]) -> bool {
             });
             let between = &left[near + from + run.len()..];
             let closed = other.iter().any(|&i| words[i].closes());
-            alike && !closed && between.iter().all(|&i| !words[i].closes() && tok(i).is_some_and(when))
+            alike
+                && !closed
+                && !alone(other[0])
+                && between.iter().all(|&i| !words[i].closes() && tok(i).is_some_and(when))
         })
     };
     // "동생이 어제 동생이 만든 빵을 들고 왔어"의 뒤의 "동생이"는 빵을 만든 사람이다.
@@ -447,6 +453,8 @@ mod tests {
             ("동생이 어제 동생이 만든 빵을 들고 왔어.", "동생이 어제 만든 빵을 들고 왔어."),
             ("아이가 아이 신발을 혼자 신었어요.", "아이가 신발을 혼자 신었어요."),
             ("사과 두 개 사과 주스 하나 사 와.", "사과 두 개 주스 하나 사 와."),
+            ("그 가게는 그 가게가 일찍 닫는대.", "그 가게는 그 일찍 닫는대."),
+            ("요즘 형이 요즘 형이 바쁘대.", "요즘 형이 요즘 바쁘대."),
             ("Tom told Amy that Amy won.", "Tom told Amy that won."),
             ("엄마 생일 선물 아빠 생일 선물 사야 돼.", "엄마 생일 선물 아빠 사야 돼."),
             ("큰 방 불 끄고 작은 방 불 켜 줘.", "큰 방 불 끄고 작은 켜 줘."),
