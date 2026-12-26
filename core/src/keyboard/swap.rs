@@ -792,6 +792,28 @@ pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> 
     Ok(true)
 }
 
+/// 커서 바로 앞의 글이 `text`면 그 글을 고른다. 다른 글이거나 앱이 고르지 않으면 거짓을, 읽지 못했으면 `None`을 돌려준다.
+///
+/// `before`는 방금 읽은 커서 앞의 글이다. 자리를 읽으며 그 글이 그대로인지 다시 보고 고른 뒤에도 확인하므로, 앱이 글의 모양을 바꿨거나 그사이에
+/// 커서가 옮겨졌으면 다른 글을 고르지 않는다.
+pub fn pick_behind<P: Paper>(paper: &mut P, before: &str, text: &str) -> Result<Option<bool>, P::Error> {
+    let Some(seen) = paper.seen()? else { return Ok(None) };
+    let head = String::from_utf16_lossy(&seen.text[..seen.selected.end]);
+    // 앱이 글의 일부만 알려 주면 겹치는 만큼만 견준다.
+    let same = seen.selected.is_empty() && (head.ends_with(before) || before.ends_with(&head) && !head.is_empty());
+    let Some(there) = ending(before, text).filter(|there| same && !there.is_empty()) else { return Ok(Some(false)) };
+    let end = seen.cursor();
+    let start = end - i32::try_from(units(there)).unwrap_or(end);
+    paper.select([start, end])?;
+    let picked =
+        paper.seen()?.is_some_and(|now| [now.at(now.selected.start), now.at(now.selected.end)] == [start, end]);
+    if !picked {
+        // 늦게 반영하는 앱이면 골라진 채 남는다.
+        paper.select([end; 2])?;
+    }
+    Ok(Some(picked))
+}
+
 /// 방금 넣은 밑줄 친 글 `text`의 끝보다 커서가 앞에 있는 편집기에서는, 마지막 줄에만 밑줄을 두고 커서를 그 끝으로 옮긴다. 옮겼으면 `true`다.
 ///
 /// 줄바꿈을 더 세는 편집기는 밑줄의 끝도 앞에 둔다. 그대로 두면 다음에 바꿀 때 끝 글자가 빠져 새 글의 뒤에 남는다.

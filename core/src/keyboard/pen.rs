@@ -51,6 +51,8 @@ pub trait Line {
     /// 줄바꿈을 더 세는 편집기에서는 방금 넣은 `text`의 마지막 줄에만 밑줄을 둔다.
     /// [`underline_last_line`](super::swap::underline_last_line)을 부른다.
     fn underline_last_line(&mut self, text: &str) -> Result<bool, Self::Error>;
+    /// 커서 바로 앞의 글이 `text`면 그 글을 고른다. `before`는 방금 읽은 커서 앞의 글이다. [`pick_behind`](super::swap::pick_behind)를 부른다.
+    fn pick_behind(&mut self, before: &str, text: &str) -> Result<Option<bool>, Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -314,6 +316,11 @@ impl Pen {
     ///
     /// 읽지 못했을 때는 글을 버리지 않는다. 이미 적힌 글의 뒤에 더할 수 있으면 더하고, 아니면 두 번 적히더라도 넣는다.
     pub fn write<L: Line>(&mut self, line: &mut L, typing: &mut Typing, edits: Vec<Edit>) -> Result<Written, L::Error> {
+        if typing.is_restless()
+            && let Some(written) = self.write_at_once(line, typing, &edits)?
+        {
+            return Ok(written);
+        }
         let mut written = Written::Kept;
         let mut composes = false;
         let held = self.held.take();
@@ -400,6 +407,116 @@ impl Pen {
             self.look(line, typing.composed())?;
         }
         Ok(written)
+    }
+
+    /// 글이 바뀔 때마다 입력란을 다시 여는 앱에서, 여러 번 바꿀 일을 한 번에 바꾼다. 처음 바꾼 뒤에 보낸 것은 버려지므로, 지우고 나서 넣으면
+    /// 말한 글이 없어진다.
+    ///
+    /// 바꿀 글이 커서 앞에 그대로 있지 않거나 한 번만 바꾸면 되는 일이면, 아무것도 하지 않고 `None`을 돌려준다.
+    fn write_at_once<L: Line>(
+        &mut self,
+        line: &mut L,
+        typing: &mut Typing,
+        edits: &[Edit],
+    ) -> Result<Option<Written>, L::Error> {
+        let (mut old, mut new, mut composed) = (String::new(), String::new(), "");
+        let (mut commits, mut removes) = (false, false);
+        // 밑줄만 없애는 것은 글을 바꾸지 않는다.
+        let settles = edits.first() == Some(&Edit::Settle);
+        let edits = &edits[usize::from(settles)..];
+        for edit in edits {
+            match edit {
+                Edit::Retake(text) if old.is_empty() && new.is_empty() => old.clone_from(text),
+                Edit::Remove(text) if new.is_empty() => {
+                    old.insert_str(0, text);
+                    removes = true;
+                }
+                Edit::Commit(text) if composed.is_empty() => {
+                    new += text;
+                    commits = true;
+                }
+                Edit::Compose(text) if composed.is_empty() => {
+                    new += text;
+                    composed = text;
+                }
+                _ => return Ok(None),
+            }
+        }
+        if edits.len() < 2 || !self.plain.is_empty() || !self.above.is_empty() {
+            return Ok(None);
+        }
+        if settles {
+            line.finish()?;
+            let text = std::mem::take(&mut self.lined);
+            self.reach_end(line, &text)?;
+        }
+        // 앞서 확정한 글의 끝에 커서를 두지 못했으면 새 글이 끝 글자의 앞에 들어간다.
+        self.catch_up(line, true)?;
+        let found = if old.is_empty() { Some(true) } else { self.pick(line, &old)? };
+        let put = match found {
+            Some(true) => new.clone(),
+            Some(false) => return Ok(None),
+            None if removes => return Ok(None),
+            // 앱이 답하지 않아 지울 수 없다. 이미 적힌 만큼은 빼고, 이어지지 않으면 두 번 적히더라도 모두 넣는다.
+            None => {
+                line.finish()?;
+                let (mut there, mut put, mut left) = (old.as_str(), String::new(), None);
+                for edit in edits {
+                    let (Edit::Commit(text) | Edit::Compose(text)) = edit else { continue };
+                    let commit = matches!(edit, Edit::Commit(_));
+                    if let Some(rest) = there.strip_prefix(text.as_str()).filter(|_| commit) {
+                        there = rest;
+                        continue;
+                    }
+                    if !text.starts_with(there) {
+                        left = Some((std::mem::take(&mut there), String::new()));
+                    }
+                    if let Some((_, committed)) = left.as_mut().filter(|_| commit) {
+                        committed.push_str(text);
+                    }
+                    put.push_str(&text[there.len()..]);
+                    there = "";
+                }
+                if let Some((behind, committed)) = left {
+                    typing.left_behind(behind, &committed);
+                }
+                put
+            }
+        };
+        (self.held, self.seen, self.short, self.bare) = (None, None, None, false);
+        self.lined.clear();
+        if composed.is_empty() {
+            line.commit(&put)?;
+            self.reach_end(line, &new)?;
+        } else {
+            line.compose(&put)?;
+            // 줄바꿈을 더 세는 편집기에서는 커서가 넣은 글의 끝에 있지 않다.
+            let moved = put.contains('\n') && line.underline_last_line(&put)?;
+            if composed.contains('\n') {
+                composed.clone_into(&mut self.lined);
+            }
+            if let Some(at) = composed.rfind('\n').filter(|_| moved) {
+                composed[..=at].clone_into(&mut self.above);
+            }
+            if commits || put != new {
+                // 확정한 글에 밑줄이 남아 있으면 다음에 넣는 글이 그것을 덮는다.
+                line.finish()?;
+                self.above.clear();
+                typing.loosen();
+            }
+        }
+        Ok(Some(if commits { Written::Committed } else { Written::Kept }))
+    }
+
+    /// 커서 바로 앞의 글이 `text`면 그 글을 골라, 다음에 넣는 글이 그것을 바꾸게 한다. 읽지 못했으면 `None`이다.
+    fn pick<L: Line>(&mut self, line: &mut L, text: &str) -> Result<Option<bool>, L::Error> {
+        let Some(before) = self.read(line, span(text))? else { return Ok(None) };
+        if ending(&before, text).is_none() {
+            return Ok(Some(false));
+        }
+        // 밑줄이 남아 있으면 고른 글이 아니라 밑줄 친 글을 바꾼다.
+        line.finish()?;
+        line.pick_behind(&before, text)
     }
 
     /// `text`가 `plain`에 이어지지 않으면 `plain`을 꺼낸다. 지울 수 없으므로 입력란에 남고, `text`는 그 뒤에 들어간다.
@@ -692,6 +809,10 @@ mod tests {
 
         fn underline_last_line(&mut self, _: &str) -> Result<bool, Infallible> {
             Ok(false)
+        }
+
+        fn pick_behind(&mut self, _: &str, _: &str) -> Result<Option<bool>, Infallible> {
+            Ok(Some(false))
         }
 
         fn now(&self) -> u64 {

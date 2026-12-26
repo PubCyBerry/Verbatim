@@ -11,7 +11,7 @@ use super::{
     listing::Listing,
     pen::{Grip, Line, Pen, Written},
     spacing::{Around, LIST},
-    swap::{Left, Paper, Place, Put, Seen, Swap, reach_end, underline_last_line},
+    swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::state::{Segment, SegmentState};
@@ -33,6 +33,16 @@ impl App {
     fn shows(self, text: &str) -> String {
         if self == Self::Paragraphs { text.replace('\n', "\n\n") } else { text.to_owned() }
     }
+}
+
+/// 입력란이 키보드의 말을 다르게 다루는 방식.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Habit {
+    None,
+    /// 키보드가 범위를 고르거나 밑줄을 옮겨도 따르지 않는다.
+    Stubborn,
+    /// 띄어쓰기를 하이픈으로 바꾼다.
+    Hyphens,
 }
 
 /// 앱이 알린 커서. 자리는 글자 수다. `composed`는 밑줄 친 글의 끝이고 없으면 `None`이다.
@@ -57,6 +67,8 @@ thread_local! {
     static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 두 번 적힌 글을 지우는지 여부. 끈 때와 견주어 지우는 일이 다른 글을 잃게 하지 않는지 본다.
     static MENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// 입력란이 키보드의 말을 다르게 다루는 방식.
+    static HABIT: std::cell::Cell<Habit> = const { std::cell::Cell::new(Habit::None) };
 }
 
 struct Input {
@@ -84,8 +96,6 @@ struct Input {
     chosen: Option<Range<usize>>,
     /// 줄을 나눈 글을 거절하는지 여부.
     rejects: bool,
-    /// 글이 바뀌어 입력란을 다시 여는 사이라, 확정한 글을 바꾸던 연결이 끊겼는지 여부.
-    snapped: bool,
     /// 다음에 확정하는 글이 들어가지 않고 연결이 끊기는지 여부.
     loses: bool,
     /// 줄바꿈만 넣었는지 여부. 웹의 대화 입력란에서는 엔터 키가 된다.
@@ -118,7 +128,6 @@ impl Input {
             touched: false,
             chosen: None,
             rejects: false,
-            snapped: false,
             loses: false,
             broke: false,
             tail: before.chars().last().filter(|_| app != App::Blind),
@@ -161,6 +170,9 @@ impl Input {
     fn replace(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
         let shorter = text.chars().count();
         let mut new: Vec<char> = self.app.shows(text).chars().collect();
+        if HABIT.get() == Habit::Hyphens {
+            new.iter_mut().filter(|c| **c == ' ').for_each(|c| *c = '-');
+        }
         new.truncate(self.limit.saturating_sub(self.text.len() - range.len()));
         let shorter = shorter.min(new.len());
         let put = range.start..range.start + new.len();
@@ -172,9 +184,11 @@ impl Input {
     }
 
     /// 연결이 끊겼는지 여부. 쓰기 직전에 부르며, 끊겼으면 버린 것으로 적는다.
+    ///
+    /// 글이 바뀌자마자 입력란을 다시 여는 앱에서는 다시 열릴 때까지 앞의 연결로 하는 일이 모두 버려진다.
     fn is_cut(&mut self) -> bool {
         self.dropped |= self.cut;
-        self.cut
+        self.cut || self.reopens
     }
 
     /// `commitText`와 `setComposingText`.
@@ -185,7 +199,8 @@ impl Input {
             return;
         }
         let again = self.underlined.is_some();
-        let range = self.underlined.take().unwrap_or(self.cursor..self.cursor);
+        let chosen = self.chosen.take();
+        let range = self.underlined.take().or(chosen).unwrap_or(self.cursor..self.cursor);
         let mut put = self.replace(range, text);
         if again && self.app == App::Paragraphs {
             // 밑줄 친 글을 다시 바꾸면 밑줄의 끝도 넣은 글의 길이만큼만 간다.
@@ -266,6 +281,10 @@ impl Line for Input {
         underline_last_line(self, text)
     }
 
+    fn pick_behind(&mut self, before: &str, text: &str) -> Result<Option<bool>, Infallible> {
+        pick_behind(self, before, text)
+    }
+
     fn now(&self) -> u64 {
         self.now
     }
@@ -275,7 +294,7 @@ impl Line for Input {
         let mut left = units;
         let fits = |c: &&char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
         let from = self.cursor - self.text[..self.cursor].iter().rev().take_while(fits).count();
-        let answers = self.app != App::Blind && !self.cut && self.now >= self.silent;
+        let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
         Ok(answers.then(|| self.text[from..self.cursor].iter().collect()))
     }
 
@@ -306,7 +325,7 @@ impl Paper for Input {
 
     fn seen(&mut self) -> Result<Option<Seen>, Infallible> {
         self.now += self.slow;
-        let answers = self.app != App::Blind && !self.cut && !self.snapped && self.now >= self.silent;
+        let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
         let Range { start, end } = self.chosen.clone().unwrap_or(self.cursor..self.cursor);
         let from = start.saturating_sub(self.window);
         let to = end.saturating_add(self.window).min(self.text.len());
@@ -316,7 +335,7 @@ impl Paper for Input {
 
     fn select(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
         let (start, end) = (start as usize, end as usize);
-        if !self.snapped && !self.is_cut() && end <= self.text.len() {
+        if !self.is_cut() && end <= self.text.len() && HABIT.get() != Habit::Stubborn {
             (self.cursor, self.chosen) = (end, Some(start..end).filter(|range| !range.is_empty()));
             self.tell();
         }
@@ -324,7 +343,7 @@ impl Paper for Input {
     }
 
     fn underline(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
-        if !self.is_cut() {
+        if !self.is_cut() && HABIT.get() != Habit::Stubborn {
             self.underlined = Some(start as usize..end as usize);
             self.tell();
         }
@@ -334,16 +353,15 @@ impl Paper for Input {
     fn commit(&mut self, text: &str) -> Result<(), Infallible> {
         self.broke |= !text.is_empty() && text.chars().all(|c| c == '\n');
         if std::mem::take(&mut self.loses) {
-            (self.snapped, self.reopens) = (true, true);
+            self.reopens = true;
             return Ok(());
         }
-        if self.snapped || self.is_cut() || self.rejects && text.contains('\n') {
+        if self.is_cut() || self.rejects && text.contains('\n') {
             return Ok(());
         }
         let range = self.chosen.take().unwrap_or(self.cursor..self.cursor);
         self.replace(range, text);
         self.tell();
-        self.snapped = self.reopens;
         Ok(())
     }
 
@@ -632,7 +650,6 @@ impl Keyboard {
         // 앱이 입력란을 다시 여느라 연결이 끊겼으면 다시 열린 뒤에 바꾼다.
         let lost = done(self.pen.write(&mut self.input, &mut self.typing, edits)) == Written::Lost;
         self.stale |= lost;
-        self.input.snapped = self.input.reopens;
         self.calling = Some((self.typing.typed().to_owned(), text.to_owned(), self.input.now + 2000));
         self.insert_called();
         self.settle_down();
@@ -791,7 +808,6 @@ impl Keyboard {
         if !std::mem::take(&mut self.composing).is_empty() && self.typing.composed().is_empty() {
             self.input.end();
         }
-        self.input.snapped = false;
         self.pen.open(Some(&mut self.typing));
         self.release();
         self.make_sure();
@@ -2256,7 +2272,6 @@ impl Keyboard {
     fn restart(&mut self) {
         if std::mem::take(&mut self.input.reopens) {
             self.input.loosen();
-            self.input.snapped = false;
         }
     }
 }
@@ -3264,3 +3279,106 @@ fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
 mod seen;
 #[path = "told_tests.rs"]
 mod told;
+
+/// 글이 바뀌자마자 다시 여는 칸에서는 처음 바꾼 뒤에 보낸 것이 버려진다. 말한 글과 정리한 글과 되돌린 글이 모두 남아야 한다.
+#[test]
+fn speech_stays_in_a_field_reopened_at_every_change() {
+    for partials in [false, true] {
+        for around in [("", ""), ("앞말 ", ""), ("앞말\n", "\n뒷말")] {
+            let mut keyboard = Keyboard::new(App::Restless, FIELD, true, around);
+            keyboard.start();
+            keyboard.next = 0;
+            for id in 0..3 {
+                let said = Said::new(id, false);
+                keyboard.next = id + 1;
+                for (state, text) in [
+                    (SegmentState::Listening, said.partial()),
+                    (SegmentState::Queued, said.partial()),
+                    (SegmentState::Done, said.heard()),
+                ] {
+                    let text = if partials || state == SegmentState::Done { text } else { String::new() };
+                    keyboard.hear(&Segment { id, state, text, language: Some("ko".to_owned()), ..Segment::default() });
+                    keyboard.tidy();
+                }
+            }
+            let why = format!("partials={partials} {around:?}");
+            let spoken = keyboard.input.text();
+            let count = |text: &str, ending: char| {
+                (0..3)
+                    .filter(|id| text.matches(&format!("{}{ending}", Said::new(*id, false).partial())).count() == 1)
+                    .count()
+            };
+            assert_eq!(count(&spoken, '나'), 3, "{why}: {spoken:?}");
+            keyboard.listening = false;
+            keyboard.tidy();
+            for _ in 0..4 {
+                if let Some((number, asked)) = keyboard.question.clone() {
+                    keyboard.answer(number, Answer::Tidied(tidied(&asked)));
+                }
+                keyboard.wait(3000);
+            }
+            let arranged = keyboard.input.text();
+            assert_eq!(count(&arranged, '다'), 3, "{why}: {arranged:?}");
+            assert!(keyboard.untidy().is_some(), "{why}");
+            let back = keyboard.input.text();
+            assert_eq!(count(&back, '나'), 3, "{why}: {back:?}");
+            assert!(back.starts_with(around.0.trim_end()) && back.ends_with(around.1), "{why}: {back:?}");
+        }
+    }
+}
+
+/// 범위를 고르지 못하거나 글의 모양이 달라진 칸에서는 자리가 어긋날 수 있다. 앞뒤에 있던 글은 덮지 않는다.
+#[test]
+fn a_field_with_its_own_habits_keeps_the_text_around() {
+    for habit in [Habit::Stubborn, Habit::Hyphens] {
+        HABIT.set(habit);
+        for app in [App::Plain, App::Restless] {
+            for mix in [Mix::Speech, Mix::User, Mix::App, Mix::End, Mix::Silent, Mix::Cut] {
+                for seed in 0..200_u32 {
+                    let Err(why) = play(seed.wrapping_mul(2_654_435_761), app, FIELD, mix) else { continue };
+                    assert!(!why.starts_with("the text around is changed"), "{habit:?} {mix:?}\n{why}");
+                }
+            }
+        }
+    }
+    HABIT.set(Habit::None);
+}
+
+/// 앞의 글을 잘못 짐작한 채 한 번에 읽는 것보다 길게 말하면, 다시 열릴 때 읽은 글로는 짐작을 바로잡을 수 없다. 나중에 길게 읽어 바로잡게 둔다.
+#[test]
+fn a_wrong_guess_before_a_long_speech_is_mended_later() {
+    let mut keyboard = Keyboard::new(App::Restless, FIELD, true, ("앞말\n", ""));
+    keyboard.input.tail = Some('가');
+    keyboard.input.silent = u64::MAX;
+    keyboard.start();
+    let long = format!("{}나.", "긴 말을 이어서 ".repeat(12));
+    assert!(long.encode_utf16().count() > BEFORE);
+    let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+        keyboard.next = id + 1;
+        let language = Some("ko".to_owned());
+        keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+        keyboard.tidy();
+    };
+    keyboard.next = 0;
+    hear(&mut keyboard, 0, SegmentState::Listening, "긴");
+    hear(&mut keyboard, 0, SegmentState::Queued, "긴");
+    hear(&mut keyboard, 0, SegmentState::Done, &long);
+    // 앱이 다시 답하자마자 다음 말이 와서, 바로잡기 전에 다시 열린다.
+    keyboard.input.silent = 0;
+    hear(&mut keyboard, 1, SegmentState::Listening, "둘");
+    hear(&mut keyboard, 1, SegmentState::Queued, "둘");
+    hear(&mut keyboard, 1, SegmentState::Done, "둘째예요.");
+    keyboard.listening = false;
+    keyboard.tidy();
+    for _ in 0..4 {
+        if let Some((number, _)) = keyboard.question.clone() {
+            keyboard.answer(number, Answer::Tidied("짧다.".to_owned()));
+        }
+        keyboard.wait(3000);
+    }
+    let text = keyboard.input.text();
+    assert!(text.starts_with("앞말\n") && text.contains("짧다") && !text.contains("긴 말"), "{text:?}");
+    keyboard.reopen();
+    assert!(keyboard.untidy().is_some(), "{:?}", keyboard.input.text());
+    assert!(keyboard.input.text().contains("긴 말"), "{:?}", keyboard.input.text());
+}
