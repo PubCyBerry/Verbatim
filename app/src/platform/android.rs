@@ -142,6 +142,21 @@ fn system_service<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> Jn
     env.call_method(context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()
 }
 
+const FILES_DIR: &str = "(Ljava/lang/String;)Ljava/io/File;";
+
+/// 모델을 둔 공유 저장소가 연결돼 있는지 여부. 연결돼 있으면 앱의 폴더도 만든다.
+pub fn storage_ready() -> bool {
+    let folder = with_env(|env, context| {
+        let none = JObject::null();
+        let folder = env.call_method(context, "getExternalFilesDir", FILES_DIR, &[(&none).into()])?.l()?;
+        Ok(!folder.is_null())
+    });
+    folder.unwrap_or_else(|e| {
+        error!("Verbatim", "getExternalFilesDir: {e}");
+        false
+    })
+}
+
 pub fn dirs() -> Dirs {
     with_env(|env, context| {
         let mut folder = |method: &str, signature: &str, arguments: &[JValue]| -> JniResult<Option<PathBuf>> {
@@ -150,12 +165,22 @@ pub fn dirs() -> Dirs {
         };
         let files = folder("getFilesDir", "()Ljava/io/File;", &[])?.unwrap_or_default();
         let none = JObject::null();
-        let external = folder("getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[(&none).into()])?;
+        let external = folder("getExternalFilesDir", FILES_DIR, &[(&none).into()])?;
         let app = env.call_method(context, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[])?.l()?;
         let native_libs = env.get_field(&app, "nativeLibraryDir", "Ljava/lang/String;")?.l()?;
         let native_libs = to_text(env, &native_libs)?.into();
-        // 외부 저장소를 쓸 수 없는 기기에서는 내부 저장소에 둔다.
-        let external = external.unwrap_or_else(|| files.clone());
+        let external = match external {
+            Some(external) => external,
+            // 휴대폰을 켠 직후처럼 공유 저장소가 아직 연결되지 않았다. 연결되면 생길 폴더는 정해져 있다.
+            None => {
+                let environment = "android/os/Environment";
+                let root =
+                    env.call_static_method(environment, "getExternalStorageDirectory", "()Ljava/io/File;", &[])?;
+                let name = env.call_method(context, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+                let root = PathBuf::from(to_text(env, &root.l()?)?);
+                root.join("Android/data").join(to_text(env, &name)?).join("files")
+            }
+        };
         Ok(Dirs { files, models: external.join("models"), external, native_libs })
     })
     .expect("the application context has its folders")

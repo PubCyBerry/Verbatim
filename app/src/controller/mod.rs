@@ -17,7 +17,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use verbatim_core::{
@@ -159,6 +159,7 @@ impl Controller {
 
     fn run_jobs(&'static self, queue: Receiver<Job>) {
         self.init_runtime();
+        self.wait_for_storage();
         loop {
             let hidden = !self.view.visible() && self.engine.read().unwrap().is_some();
             let next = if hidden {
@@ -191,6 +192,26 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// 모델을 둔 저장소가 연결될 때까지 기다린다. 휴대폰을 켜고 잠금을 푼 직후에는 아직 연결되지 않았을 수 있고, 그때 보면 받은 모델이 하나도
+    /// 없는 것으로 보인다.
+    fn wait_for_storage(&self) {
+        if platform::storage_ready() {
+            return;
+        }
+        let started = Instant::now();
+        info!("Verbatim", "waiting for the shared storage");
+        self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
+        let mut pause = Duration::from_millis(100);
+        while !platform::storage_ready() {
+            thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_secs(1));
+        }
+        info!("Verbatim", "the shared storage is ready after {}ms", started.elapsed().as_millis());
+        // 처음에 하지 못한 뒷정리를 한다.
+        ModelFiles::open(self.dirs.models.clone());
+        self.view.update(|s| self.refresh_models(s));
     }
 
     fn send(&self, job: Job) {

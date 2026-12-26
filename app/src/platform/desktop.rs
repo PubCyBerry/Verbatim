@@ -44,6 +44,10 @@ pub fn dirs() -> Dirs {
     Dirs { files, external: root.clone(), models: "models".into(), native_libs: root }
 }
 
+pub fn storage_ready() -> bool {
+    true
+}
+
 pub fn languages() -> Vec<String> {
     language::candidates(["ko-KR"])
 }
