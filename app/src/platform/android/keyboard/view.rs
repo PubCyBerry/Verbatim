@@ -214,6 +214,7 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
         // SAFETY: getDrawingTime()은 long을 돌려준다.
         let now = unsafe { env.call_method_unchecked(&view.view, view.drawing_time, LONG, &[])?.j()? } as u64;
         let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        super::revive::stumble("draw");
         let mut pen = Pen::new(env, &canvas, &mut view.tools);
         scene.draw(&mut pen, now, clock);
         pen.finish()?;
@@ -281,6 +282,7 @@ extern "system" fn on_touch(mut env: JNIEnv, this: JObject, event: JObject) -> j
         const POINTER_UP: i32 = 6;
         // MotionEvent.FLAG_CANCELED. 시스템이 손바닥으로 본 손가락에 붙인다.
         const CANCELED: i32 = 0x20;
+        super::revive::stumble("touch");
         let methods = keyboard.view.event;
         let now = methods.time(env, &event)?;
         let action = Event::int(env, &event, methods.action, &[])?;

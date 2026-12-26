@@ -45,6 +45,11 @@ impl Shared {
         self.0.lock().unwrap()
     }
 
+    /// 바꾸던 도중에 panic이 나서 더 쓸 수 없는지 여부.
+    pub fn is_broken(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     /// 받아쓴 글에서 낱말을 배운다.
     pub fn learn(&self, text: &str) {
         let mut inner = self.lock();

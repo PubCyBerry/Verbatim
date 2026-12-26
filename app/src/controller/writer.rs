@@ -157,6 +157,17 @@ impl Open {
 }
 
 impl Desk {
+    /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 새 lock을 더하면 여기에도 넣는다.
+    pub(super) fn is_broken(&self) -> bool {
+        self.asked.is_poisoned()
+            || self.heard.is_poisoned()
+            || self.spoken.is_poisoned()
+            || self.unread.is_poisoned()
+            || self.script.is_poisoned()
+            || self.resting.is_poisoned()
+            || self.given_up.is_poisoned()
+    }
+
     pub(super) fn new() -> (Self, Receiver<Job>) {
         let (jobs, queue) = mpsc::channel();
         let desk = Self {

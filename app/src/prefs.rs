@@ -256,6 +256,11 @@ impl Prefs {
         unfinished
     }
 
+    /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부.
+    pub fn is_broken(&self) -> bool {
+        self.checks.is_poisoned()
+    }
+
     /// 이제부터 앱을 끝내는 panic이 나면 끝나기 전에 이 프로세스의 번호를 적는다.
     pub fn record_panics(&self) {
         let path = self.dir.join(PANICKED);
