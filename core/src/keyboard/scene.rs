@@ -2153,11 +2153,14 @@ impl Scene {
         match self.face {
             Face::Ready if self.thinks() => nodes.add(Target::Cease, bar, "생각하는 중. 멈추기"),
             Face::Ready => nodes.add(Target::Mic, bar, "받아쓰기 시작"),
-            Face::Listening { .. } => {
+            Face::Listening { unheard, .. } => {
                 let [discard, done] = self.end_zones();
                 nodes.add(Target::Discard, discard, "버리기");
                 let name = if self.fixing.is_some() { "지시 완료" } else { "받아쓰기 완료" };
-                nodes.add(Target::Done, done, name);
+                match unheard {
+                    Some(why) => nodes.add(Target::Done, done, &format!("{}. {name}", why.text())),
+                    None => nodes.add(Target::Done, done, name),
+                }
             }
             Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
             Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),

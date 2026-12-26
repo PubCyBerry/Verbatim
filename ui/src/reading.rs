@@ -8,7 +8,7 @@ use verbatim_core::{
     shown::{self, Outline, is_removed, part_text, removed_words},
     speaker::{Cast, Word},
     spring::{FADE_OUT, GLIDE, SNAP},
-    state::{CUT_SHORT, Said, Segment},
+    state::{CUT_SHORT, Said, Segment, Unheard},
     words::{Token, concat, tokens},
 };
 
@@ -21,7 +21,7 @@ use crate::{
     motion::{Motion, animate, fade_in, on_mount, slide},
     overlay::Sheet,
     shuffle::follow_text,
-    store::Piece,
+    store::{Piece, store},
     widgets::{Button, Fact, Submit},
 };
 
@@ -107,6 +107,8 @@ pub fn Reading(
             </div>
         }
     };
+    let unheard = store().watch(|s| s.unheard);
+    let listening = move || unheard.get().map_or("듣고 있습니다", Unheard::text);
     let silent = move || live.get() && outline.with(Vec::is_empty);
     view! {
         <Speakers text />
@@ -115,7 +117,7 @@ pub fn Reading(
                 <div class="prose" node_ref=body>
                     <For each=move || outline.get() key=|o| o.key children=paragraph />
                     <Show when=silent>
-                        <div class="para appear"><p><span class="part pending">"듣고 있습니다"</span><Caret /></p></div>
+                        <div class="para appear"><p><span class="part pending">{listening}</span><Caret /></p></div>
                     </Show>
                 </div>
             </div>

@@ -14,6 +14,7 @@ use verbatim_core::{
     },
     keys::{Code, Cursor, Editor, Gestures, Layer, Shared, Switch},
     rewrite::Part,
+    state::Unheard,
 };
 
 struct Svg {
@@ -123,6 +124,13 @@ impl Show {
         let late = &[9000][..];
         self.add("음성", 0x1, true, late, |_| {});
         self.add("듣는 중", 0x1, true, &[1040, 1120, 1240, 5000], |scene| listen(scene, 1000));
+        let unheard = |why| {
+            move |scene: &mut Scene| {
+                scene.set_face(Face::Listening { since: 1000, unheard: Some(why) }, 0);
+            }
+        };
+        self.add("들리지 않음", 0x1, true, late, unheard(Unheard::Taken));
+        self.add("자판에서 들리지 않음", 0x1, false, late, unheard(Unheard::Blocked));
         self.add("전사 중", 0x1, true, late, |scene| scene.set_face(Face::Transcribing, 0));
         let blocked = |reason, fix| move |scene: &mut Scene| scene.set_face(Face::Blocked { reason, fix }, 0);
         self.add("막힘", 0x1, true, late, blocked("받아쓰기 모델이 필요합니다", true));
@@ -344,7 +352,7 @@ fn swipe(scene: &mut Scene, dx: f32) -> (f32, f32) {
 }
 
 fn listen(scene: &mut Scene, now: u64) {
-    scene.set_face(Face::Listening { since: 1000 }, now);
+    scene.set_face(Face::Listening { since: 1000, unheard: None }, now);
     for i in 0..60 {
         let loud = ((i as f32 * 0.9).sin() * 0.5 + 0.5) * ((i as f32 * 0.23).sin() * 0.5 + 0.5);
         scene.level(Level { db: -56.0 + loud * 42.0, voice: loud > 0.12 }, now);

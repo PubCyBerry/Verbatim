@@ -34,7 +34,7 @@ use self::{
     spacing::{Around, Style},
     swap::{Place, Swap, ending},
 };
-use crate::state::{Engine, Segment, SegmentState, State};
+use crate::state::{Engine, Segment, SegmentState, State, Unheard};
 use crate::{
     phrases::without_edge_lines,
     polish::{self, hangs},
@@ -62,9 +62,10 @@ pub enum Setup {
 pub enum Face {
     /// 누르면 받아쓴다.
     Ready,
-    /// `since`는 듣기 시작한 시각(epoch ms).
+    /// `since`는 듣기 시작한 시각(epoch ms), `unheard`는 듣고 있지만 들리지 않는 까닭.
     Listening {
         since: u64,
+        unheard: Option<Unheard>,
     },
     Transcribing,
     /// 받아쓸 수 없는 이유. `fix`면 앱을 열어 해결할 수 있다.
@@ -80,7 +81,7 @@ impl Face {
         let blocked = |reason, fix| Self::Blocked { reason, fix };
         let ours = state.typing();
         match &state.engine {
-            _ if state.recording && ours => Self::Listening { since: state.recording_since },
+            _ if state.recording && ours => Self::Listening { since: state.recording_since, unheard: state.unheard },
             _ if state.recording => blocked("앱에서 받아쓰는 중입니다", false),
             _ if state.pending_finals > 0 && ours => Self::Transcribing,
             _ if !allowed => blocked("마이크 권한이 필요합니다", true),
@@ -2887,7 +2888,9 @@ mod tests {
         state.recording = true;
         assert_eq!(reason(&state, true), ("앱에서 받아쓰는 중입니다", false));
         state.by = Source::Keyboard;
-        assert_eq!(Face::of(&state, true), Face::Listening { since: 0 });
+        assert_eq!(Face::of(&state, true), Face::Listening { since: 0, unheard: None });
+        state.unheard = Some(Unheard::Taken);
+        assert_eq!(Face::of(&state, true), Face::Listening { since: 0, unheard: Some(Unheard::Taken) });
         (state.recording, state.pending_finals) = (false, 1);
         assert_eq!(Face::of(&state, true), Face::Transcribing);
     }

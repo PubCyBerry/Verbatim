@@ -425,6 +425,8 @@ pub struct State {
     pub by: Source,
     /// 듣기 시작한 시각(epoch ms).
     pub recording_since: u64,
+    /// 듣고 있지만 시스템이 소리 대신 무음을 주는 까닭. 소리가 들리면 `None`.
+    pub unheard: Option<Unheard>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
     /// adb로 실행한 성능 측정이 진행 중인지 여부.
@@ -444,6 +446,25 @@ pub struct State {
     pub new_screen: bool,
     /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 모델에 따라 이 가운데 앞의 것만 쓴다([`State::heard_languages`]). 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     pub candidates: Vec<String>,
+}
+
+/// 시스템이 마이크의 소리 대신 무음을 주는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unheard {
+    /// 통화나 다른 앱이 마이크를 쓴다.
+    Taken,
+    /// 기기의 마이크 접근을 꺼 두었거나, 시스템이 이 앱에 마이크를 주지 않는다.
+    Blocked,
+}
+
+impl Unheard {
+    /// "듣는 중"과 파형의 자리에 적는 글.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Taken => "다른 앱이 마이크 쓰는 중",
+            Self::Blocked => "마이크를 쓸 수 없음",
+        }
+    }
 }
 
 /// 켜 두어도 말이 끝난 글을 저절로 다듬지 못하는 까닭.
@@ -488,6 +509,7 @@ impl State {
             recording: false,
             by: Source::App,
             recording_since: 0,
+            unheard: None,
             replaying: false,
             benchmarking: false,
             pending_finals: 0,

@@ -18,7 +18,7 @@ use crate::{
 const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
 const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 const TEXT: i32 = 0x1;
-const LISTENING: Face = Face::Listening { since: 0 };
+const LISTENING: Face = Face::Listening { since: 0, unheard: None };
 
 fn open(input_type: i32, voice: bool) -> Scene {
     let mut scene = Scene::new(Memory::default());
@@ -1238,7 +1238,7 @@ fn a_notice_can_wait_until_what_is_shown_was_read() {
     scene.set_tidied_note(Some(Told::new("은행에 가", "은행에 가. 우체국에 가.")));
     scene.tell_after(text(), 1000);
     assert_eq!(until(&scene), None);
-    scene.set_face(Face::Listening { since: 0 }, 2000);
+    scene.set_face(Face::Listening { since: 0, unheard: None }, 2000);
     scene.tick(5000);
     assert_eq!(until(&scene), None);
     scene.set_face(Face::Ready, 8000);
@@ -1272,7 +1272,7 @@ fn a_notice_can_outlive_the_field_that_showed_it() {
 
 #[test]
 fn a_notice_hidden_while_listening_is_shown_afterwards() {
-    let listening = Face::Listening { since: 0 };
+    let listening = Face::Listening { since: 0, unheard: None };
     // 자판에서는 막대가 가린다. 음성 판에서는 가리지 않으므로 바로 보인다.
     for (voice, at) in [(false, 9000), (true, 1000)] {
         let mut scene = open(TEXT, voice);

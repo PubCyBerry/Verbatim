@@ -187,11 +187,14 @@ impl Dock {
             pressed: self.touched,
         };
         let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
+        let elapsed = Words::single(&self.elapsed, DIGITS, room);
+        let unheard = data.state.unheard.filter(|_| data.state.dictating());
         let texts = Texts {
             tabs: TABS.map(|(_, _, name)| Words::single(name, CAPTION, room)),
             transcribing: Words::single("전사 중", HEAD, room),
             resume: Words::single("이어서 말하기", HEAD, room),
-            elapsed: Words::single(&self.elapsed, DIGITS, room),
+            unheard: unheard.map(|why| Words::new(why.text(), CAPTION, frame.middle(&elapsed), room)),
+            elapsed,
         };
         let bar = match &mut self.bar {
             Some(bar) => {
@@ -221,6 +224,8 @@ impl Dock {
         pill.solid = wide;
         if face == Face::Transcribing {
             pill = pill.node(Role::Text, "전사 중");
+        } else if let Some(why) = unheard.filter(|_| face == Face::Live) {
+            pill = pill.node(Role::Text, why.text());
         }
         items.push(pill);
         let round = room.dp(ROUND);

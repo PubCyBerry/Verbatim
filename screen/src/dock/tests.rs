@@ -4,7 +4,7 @@ use verbatim_core::{
     ipc::Level,
     record::Source,
     settings::Settings,
-    state::{Ready, Segment, SegmentState, State, WordSource},
+    state::{Ready, Segment, SegmentState, State, Unheard, WordSource},
 };
 
 use super::*;
@@ -196,6 +196,23 @@ fn listening_goes_on_when_another_page_is_open() {
     // 듣는 중에 마이크의 자리를 누르면 멈추지 않고 받아쓰는 페이지로 돌아간다.
     assert_eq!(rig.tap(rig.at("받아쓰는 화면 열기"), 3000), []);
     assert_eq!(rig.screen.page_name(), PageName::Dictation);
+}
+
+#[test]
+fn the_bar_says_why_nothing_is_heard() {
+    let mut rig = Rig::new(SHAPE);
+    rig.listen(true, 1000);
+    rig.state.unheard = Some(Unheard::Taken);
+    rig.tell(2000);
+    rig.frame(3000);
+    rig.at("다른 앱이 마이크 쓰는 중");
+    // 그동안에도 끝내거나 버릴 수 있다.
+    rig.at("버리기");
+    rig.at("완료");
+    rig.state.unheard = None;
+    rig.tell(4000);
+    rig.frame(5000);
+    assert!(rig.find("다른 앱이 마이크 쓰는 중").is_none());
 }
 
 #[test]

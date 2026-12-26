@@ -6,6 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use verbatim_core::{
@@ -35,6 +36,9 @@ use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS, Playback},
     platform::{self, Microphone, Permission},
 };
+
+/// 들리지 않는 까닭이 있는지 보는 간격.
+const CHECK: Duration = Duration::from_secs(1);
 
 /// 진행 중이거나 끝난 녹음 한 번.
 pub struct Recording {
@@ -194,7 +198,7 @@ impl Controller {
             }
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
-            self.view.update(|s| (s.recording, s.replaying) = (false, false));
+            self.view.update(|s| (s.recording, s.replaying, s.unheard) = (false, false, None));
         });
         *current = Some(Recording { stop, thread });
         Some(first)
@@ -227,8 +231,17 @@ impl Controller {
             }
             self.on_session(event);
         });
+        let (mut checked, mut last) = (Instant::now(), None);
         let mut listen = || {
             while !stop.load(Ordering::Relaxed) {
+                if checked.elapsed() >= CHECK {
+                    checked = Instant::now();
+                    let unheard = source.unheard();
+                    if unheard != last {
+                        last = unheard;
+                        self.view.update(|s| s.unheard = unheard);
+                    }
+                }
                 let chunks = if self.view.watches(kind) { 1 } else { HIDDEN_CHUNKS };
                 match source.next(chunks)? {
                     Some(chunk) => session.feed(&chunk)?,

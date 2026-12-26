@@ -48,7 +48,8 @@ impl Dictation {
 
     fn source(data: &Data) -> Source<'_> {
         let names = data.state.session.as_ref().map_or(&[][..], |session| &session.names);
-        Source { record: Self::record(data), segments: &data.segments, names, live: data.state.dictating() }
+        let (live, unheard) = (data.state.dictating(), data.state.unheard);
+        Source { record: Self::record(data), segments: &data.segments, names, live, unheard }
     }
 
     fn record(data: &Data) -> u64 {

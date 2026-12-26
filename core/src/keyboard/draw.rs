@@ -646,7 +646,7 @@ impl Scene {
         }
     }
 
-    /// 듣는 동안의 막대. 왼쪽부터 버리기, 파형, 시간, 완료다.
+    /// 듣는 동안의 막대. 왼쪽부터 버리기, 파형, 시간, 완료다. 들리지 않으면 파형과 시간의 자리에 까닭을 적는다.
     fn draw_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64, clock: u64) {
         let theme = &self.theme;
         let y = bar.center().1;
@@ -662,15 +662,21 @@ impl Scene {
             canvas.icon(icon, rect.center(), (rect.h * 0.52).min(self.dp(24.0)), ink.fade(fade));
         }
 
-        let since = if let Face::Listening { since } = self.face { since } else { clock };
-        let time = fmt::clock(clock.saturating_sub(since));
+        let (since, unheard) = match self.face {
+            Face::Listening { since, unheard } => (since, unheard),
+            _ => (clock, None),
+        };
         let gap = self.dp(12.0);
-        let right = done.x - gap;
+        let (left, right) = (discard.x + discard.w + gap, done.x - gap);
+        if let Some(why) = unheard {
+            let room = Rect { x: left, w: right - left, ..bar };
+            return self.draw_lines(canvas, why.text(), room, theme.on_pill.fade(fade));
+        }
+        let time = fmt::clock(clock.saturating_sub(since));
         canvas.text(&time, (right, y), Align::End, self.caption(), theme.on_pill_2.fade(fade));
         // 시간의 자릿수가 바뀔 때 파형이 밀리지 않게 가장 넓은 시간의 폭을 비워 둔다.
         let right = right - canvas.width("00:00", self.caption()) - gap;
 
-        let left = discard.x + discard.w + gap;
         let size = self.dp(6.0 + 4.0 * self.wave.loudness);
         let dot = left + self.dp(5.0);
         canvas.round_rect(Rect::new(dot - size / 2.0, y - size / 2.0, size, size), size, self.live_ink().fade(fade));

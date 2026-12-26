@@ -112,6 +112,8 @@ pub struct Texts {
     pub transcribing: Words,
     pub resume: Words,
     pub elapsed: Words,
+    /// 듣고 있지만 들리지 않는 까닭. 파형의 자리에 적는다.
+    pub unheard: Option<Words>,
 }
 
 /// 막대가 보여 줄 것.
@@ -192,6 +194,16 @@ impl Frame {
     pub fn tab(&self, index: usize) -> (f32, f32) {
         let width = (self.width / self.density - 2.0 * PAD - GAP) / 4.0;
         (width, PAD + width * index as f32 + if index > 1 { GAP } else { 0.0 })
+    }
+
+    /// 듣는 막대에서 시간에 주는 폭.
+    fn clock(&self, elapsed: &Words) -> f32 {
+        (40.0 * self.density).max(elapsed.width() + 8.0 * self.density)
+    }
+
+    /// 다 늘어난 막대에서 버리기와 시간 사이의 폭.
+    pub fn middle(&self, elapsed: &Words) -> f32 {
+        self.width - 2.0 * (2.0 * EDGE + ROUND) * self.density - self.clock(elapsed)
     }
 }
 
@@ -360,10 +372,15 @@ impl Bar {
         self.draw_wave(away, self.face(Face::Away, now), ground, ink, now, painter);
 
         // 글자를 키우거나 오래 들으면 시간이 넓어지고, 그만큼 파형이 좁아진다.
-        let room = self.dp(40.0).max(self.texts.elapsed.width() + self.dp(8.0));
+        let room = self.frame.clock(&self.texts.elapsed);
         let (side, live) = (self.dp(2.0 * EDGE + ROUND), self.face(Face::Live, now));
         let (left, right) = (pill.x + side, pill.x + pill.w - side - room);
-        self.draw_wave(Rect::new(left, 0.0, right - left, tall), live, ground, ink, now, painter);
+        match &self.texts.unheard {
+            Some(why) => {
+                why.draw(painter, (left, cy - why.height() / 2.0), right - left, Side::Start, ink.fade(live));
+            }
+            None => self.draw_wave(Rect::new(left, 0.0, right - left, tall), live, ground, ink, now, painter),
+        }
         if right >= left {
             let words = &self.texts.elapsed;
             let color = self.frame.colors.on_pill_2.fade(live);

@@ -25,7 +25,7 @@ impl Record {
     fn source(id: u64, data: &Data) -> Source<'_> {
         let record = data.record.as_ref().filter(|record| record.id == id);
         let (segments, names) = record.map_or((&[][..], &[][..]), |record| (&record.segments, &record.names));
-        Source { record: id, segments, names, live: false }
+        Source { record: id, segments, names, live: false, unheard: None }
     }
 }
 

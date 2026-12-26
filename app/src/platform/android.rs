@@ -36,6 +36,7 @@ use verbatim_core::{
     autotest::{Extra, Extras},
     haptic::Haptic,
     language,
+    state::Unheard,
 };
 use verbatim_engine::{error, info};
 
@@ -702,6 +703,28 @@ impl AudioSource for Microphone {
             Ok(if read < 0 { Err(read) } else { Ok(samples) })
         })?;
         samples.map(Some).map_err(|code| format!("마이크 읽기 오류 ({code})"))
+    }
+
+    fn unheard(&self) -> Option<Unheard> {
+        let asked = with_env(|env, context| {
+            let form = "()Landroid/media/AudioRecordingConfiguration;";
+            let own = env.call_method(&self.record, "getActiveRecordingConfiguration", form, &[])?.l()?;
+            if own.is_null() || !env.call_method(&own, "isClientSilenced", "()Z", &[])?.z()? {
+                return Ok(None);
+            }
+            // AudioManager.MODE_NORMAL. 전화나 인터넷 통화를 하는 동안에는 다른 값이다.
+            const NORMAL: i32 = 0;
+            let manager = system_service(env, context, "audio")?;
+            let calling = env.call_method(&manager, "getMode", "()I", &[])?.i()? != NORMAL;
+            // 다른 앱의 녹음도 함께 센다. 누구의 것인지는 알려 주지 않는다.
+            let all = env.call_method(&manager, "getActiveRecordingConfigurations", "()Ljava/util/List;", &[])?.l()?;
+            let others = env.call_method(&all, "size", "()I", &[])?.i()? > 1;
+            Ok(Some(if calling || others { Unheard::Taken } else { Unheard::Blocked }))
+        });
+        asked.unwrap_or_else(|e| {
+            error!("Verbatim", "silenced microphone: {e}");
+            None
+        })
     }
 }
 
