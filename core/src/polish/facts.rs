@@ -108,9 +108,6 @@ fn settle(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
         Ok(text) => text,
         Err(fault) => unasked(said, answer, lines).ok_or(fault)?,
     };
-    if spans::drops_owner(said, &text) {
-        return Err(Fault::Removed("앞의 말".to_owned()));
-    }
     // 차례를 센 말을 빼서 두 항목이 같아졌으면 그 말에 뜻이 있었던 것이다.
     let mut items = HashSet::new();
     if !text.lines().filter_map(tok::item).all(|item| items.insert(item)) {

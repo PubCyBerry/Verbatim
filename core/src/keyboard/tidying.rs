@@ -766,6 +766,13 @@ mod tests {
         }
     }
 
+    /// 답에서 빠진 "우리"를 되살리면 "우리 집에서"가 조용히 빠진 글이 된다. 지은 답이다.
+    #[test]
+    fn what_is_put_back_is_checked_again() {
+        let said = "우리 집에서 우리 집 강아지가 제일 커.";
+        assert_eq!(Answer::check(said, "집 강아지가 제일 커.", true, true), Answer::Refused);
+    }
+
     /// 앞을 빼면 우유를 사지 말라는 말이 된다.
     #[test]
     fn a_thing_called_back_is_never_dropped_without_telling() {
