@@ -38,6 +38,9 @@ pub fn check(said: &str, old: &[Tok], text: &str, dropped: Option<&str>) -> Resu
     if let Some(order) = drops_order(old, &new) {
         return Err(Fault::Removed(order));
     }
+    if spans::drops_owner(said, text) {
+        return Err(Fault::Removed("앞의 말".to_owned()));
+    }
     if spans::drops_doer(said, text) {
         return Err(Fault::Removed("제가".to_owned()));
     }
