@@ -375,7 +375,8 @@ fn count_lines(text: &str, width: f32, room: &mut Room) -> usize {
 struct Preview {
     text: String,
     letters: Letters,
-    lines: Vec<Range<usize>>,
+    /// 줄마다의 범위와 왼쪽.
+    lines: Vec<(Range<usize>, f32)>,
     /// 말줄임표와 그 왼쪽.
     more: Option<(Letters, f32)>,
     metrics: Metrics,
@@ -389,10 +390,13 @@ impl Preview {
         let mut widths = Vec::new();
         room.ruler.widths(&letters, BODY, &mut widths);
         let all = wrap(&text, &widths, width);
-        let mut lines: Vec<_> = all.iter().take(MOST).map(|line| line.start..line.end).collect();
+        // 오른쪽에서 왼쪽으로 쓰는 글은 받아쓴 글처럼 오른쪽에 맞춘다.
+        let leftward = letters.leftward();
+        let left = |wide: f32| if leftward { width - wide } else { 0.0 };
+        let mut lines: Vec<_> = all.iter().take(MOST).map(|line| (line.start..line.end, left(line.width))).collect();
         let mut more = None;
         if all.len() > MOST
-            && let Some(last) = lines.last_mut()
+            && let Some((last, at)) = lines.last_mut()
         {
             let dots = room.line("…", BODY);
             let mut wide: f32 = widths[last.clone()].iter().sum();
@@ -401,15 +405,16 @@ impl Preview {
                 last.end -= 1;
                 wide -= widths[last.end];
             }
-            more = Some((dots.letters, wide));
+            *at = left(wide);
+            more = Some((dots.letters, if leftward { *at - dots.width } else { wide }));
         }
         Self { text, letters, lines, more, metrics }
     }
 
     fn draw(&self, painter: &mut dyn Painter, at: (f32, f32), color: Color) {
-        for (i, line) in self.lines.iter().enumerate() {
+        for (i, (line, left)) in self.lines.iter().enumerate() {
             let baseline = at.1 + self.metrics.line * i as f32 + self.metrics.baseline;
-            painter.glyphs(&self.letters, line.clone(), at.0, baseline, BODY, color);
+            painter.glyphs(&self.letters, line.clone(), at.0 + left, baseline, BODY, color);
             if let Some((dots, left)) = self.more.as_ref().filter(|_| i + 1 == self.lines.len()) {
                 painter.glyphs(dots, 0..dots.units().len(), at.0 + left, baseline, BODY, color);
             }

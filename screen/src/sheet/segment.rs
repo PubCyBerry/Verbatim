@@ -5,7 +5,7 @@ use std::{iter, ops::Range};
 use verbatim_core::{
     fmt,
     ipc::Command,
-    paint::{Face, Letters, Metrics, Rect, Spot},
+    paint::{Face, Letters, Metrics, Rect, Spot, Tint},
     shown::is_removed,
     state::{Said, Segment},
     wrap::wrap,
@@ -116,6 +116,9 @@ impl Body for Detail {
 fn place_words(segment: &Segment, stack: &mut Stack, room: &mut Room) {
     let (across, down) = (room.dp(16.0), room.dp(12.0));
     let (ink, faint) = (room.colors.ink, room.colors.ink_3);
+    // 단어도 글을 쓰는 방향대로 놓는다.
+    let leftward = Letters::from(segment.text.as_str()).leftward();
+    let side = if leftward { Side::End } else { Side::Start };
     let (mut x, mut tall) = (0.0, 0.0);
     for (i, word) in segment.words.iter().enumerate() {
         let seconds = format!("{:.2}", word.start_ms as f64 / 1e3);
@@ -126,10 +129,11 @@ fn place_words(segment: &Segment, stack: &mut Stack, room: &mut Room) {
             (x, stack.y, tall) = (0.0, stack.y + tall + down, 0.0);
         }
         let look = Look::paint(|painter| {
-            text.draw(painter, (0.0, 0.0), width, Side::Start, ink);
-            time.draw(painter, (0.0, text.height()), width, Side::Start, faint);
+            text.draw(painter, (0.0, 0.0), width, side, ink);
+            time.draw(painter, (0.0, text.height()), width, side, faint);
         });
-        let item = Item::new(Id("word", i as u64), Rect::new(x, stack.y, width, height), look);
+        let left = if leftward { stack.width - x - width } else { x };
+        let item = Item::new(Id("word", i as u64), Rect::new(left, stack.y, width, height), look);
         stack.items.push(item.node(Role::Text, format!("{}, {seconds}초", word.text)));
         (x, tall) = (x + width + across, f32::max(tall, height));
     }
@@ -149,8 +153,11 @@ struct Piece {
 struct Paragraph {
     letters: Letters,
     widths: Vec<f32>,
-    /// 줄마다의 범위와, 줄을 그었는지에 따라 나눈 글.
+    /// 줄마다의 범위와, 줄을 그었는지에 따라 나눈 글. 시스템이 줄을 나누는 글에는 없다.
     lines: Vec<(Range<usize>, Vec<Piece>)>,
+    /// 시스템이 줄을 나누는 글에서, 줄을 그었는지에 따라 나눈 범위.
+    parts: Vec<(Range<usize>, bool)>,
+    height: f32,
 }
 
 /// 말한 그대로의 글. 글 다듬기가 뺀 말은 흐리게 적고 줄을 긋는다.
@@ -164,17 +171,30 @@ impl SaidText {
     fn new(said: &Said, width: f32, room: &mut Room) -> Self {
         let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
         let removed: Vec<_> = removed.map(|edit| edit.start..edit.end).collect();
+        let metrics = room.metrics(BODY);
         let mut paragraphs = Vec::new();
         let mut start = 0;
         for text in said.text.split('\n') {
             let letters = Letters::from(text);
-            let mut widths = Vec::new();
-            room.ruler.widths(&letters, BODY, &mut widths);
             let struck = |(at, letter): (usize, char)| {
                 let within = removed.iter().any(|range| range.contains(&(start + at)));
                 iter::repeat_n(within, letter.len_utf16())
             };
             let struck: Vec<bool> = text.char_indices().flat_map(struck).collect();
+            start += text.len() + 1;
+            let mut widths = Vec::new();
+            if letters.by_system() {
+                let mut end = 0;
+                let part = |part: &[bool]| {
+                    end += part.len();
+                    (end - part.len()..end, part[0])
+                };
+                let parts = struck.chunk_by(|a, b| a == b).map(part).collect();
+                let height = room.ruler.block(&letters, width, BODY).height;
+                paragraphs.push(Paragraph { letters, widths, lines: Vec::new(), parts, height });
+                continue;
+            }
+            room.ruler.widths(&letters, BODY, &mut widths);
             let mut lines: Vec<_> = wrap(text, &widths, width + 0.5)
                 .into_iter()
                 .map(|line| (line.start..line.end, pieces(line.start..line.end, &struck, &letters, &widths)))
@@ -183,14 +203,14 @@ impl SaidText {
                 // 빈 줄도 한 줄의 높이를 차지한다.
                 lines.push((0..0, Vec::new()));
             }
-            paragraphs.push(Paragraph { letters, widths, lines });
-            start += text.len() + 1;
+            let height = metrics.line * lines.len() as f32;
+            paragraphs.push(Paragraph { letters, widths, lines, parts: Vec::new(), height });
         }
-        Self { paragraphs, width, metrics: room.metrics(BODY) }
+        Self { paragraphs, width, metrics }
     }
 
     fn height(&self) -> f32 {
-        self.metrics.line * self.paragraphs.iter().map(|paragraph| paragraph.lines.len()).sum::<usize>() as f32
+        self.paragraphs.iter().map(|paragraph| paragraph.height).sum()
     }
 
     /// 글이 한 줄이어도 누르기 쉽게 위아래로 넓히는 폭.
@@ -205,6 +225,17 @@ impl SaidText {
         let mut y = out;
         let look = Look::paint(|painter| {
             for paragraph in &self.paragraphs {
+                if !paragraph.parts.is_empty() {
+                    let tint = |(range, strike): &(Range<usize>, bool)| Tint {
+                        range: range.clone(),
+                        color: if *strike { colors.ink_3 } else { colors.ink },
+                        strike: *strike,
+                    };
+                    let tints: Vec<_> = paragraph.parts.iter().map(tint).collect();
+                    painter.block(&paragraph.letters, self.width, (0.0, y), BODY, &tints);
+                    y += paragraph.height;
+                    continue;
+                }
                 for (_, pieces) in &paragraph.lines {
                     for Piece { range, left, width, struck } in pieces {
                         let color = if *struck { colors.ink_3 } else { colors.ink };
@@ -225,13 +256,22 @@ impl SaidText {
     }
 
     /// `at`에 있는 낱말부터 고른다. `at`은 항목의 왼쪽 위에서, 돌려주는 자리는 내용의 왼쪽 위에서 잰다.
-    fn select(&self, (x, y): (f32, f32), top: f32, room: &Room) -> Option<Selection> {
+    fn select(&self, (x, y): (f32, f32), top: f32, room: &mut Room) -> Option<Selection> {
         let high = self.metrics.line;
         // 글의 위아래에 넓힌 곳을 누르면 가까운 줄을 누른 것이다.
         let at = (x, (y - self.out(room)).clamp(0.0, self.height() - 1.0));
         let (mut blocks, mut first, mut y) = (Vec::new(), None, 0.0);
-        for Paragraph { letters, widths, lines } in &self.paragraphs {
+        for Paragraph { letters, widths, lines, height, .. } in &self.paragraphs {
             let mut spots = Vec::new();
+            if letters.by_system() {
+                if (y..y + height).contains(&at.1) {
+                    let hit = room.ruler.block_letter(letters, self.width, BODY, (at.0, at.1 - y)).start;
+                    first = Some((blocks.len(), word_at(letters.units(), hit)));
+                }
+                room.ruler.block_spots(letters, self.width, BODY, 0..letters.units().len(), &mut spots);
+                spots.iter_mut().for_each(|spot| spot.rect = spot.rect.shifted(0.0, top + y));
+                y += height;
+            }
             for (line, (range, _)) in lines.iter().enumerate() {
                 if (y..y + high).contains(&at.1) {
                     let mut right = 0.0;

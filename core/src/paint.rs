@@ -11,7 +11,11 @@ use std::{
     },
 };
 
-pub use crate::keyboard::paint::{Color, Icon, Rect, Step};
+use crate::bidi::Levels;
+pub use crate::{
+    bidi::Run,
+    keyboard::paint::{Color, Icon, Rect, Step},
+};
 
 /// 앱의 색. 쓰임새는 `docs/standards/design.md`의 "색"에 있고, 값은 `ui/style.css`의 토큰과 같다.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,17 +243,16 @@ pub struct Tint {
 pub struct Letters {
     id: u64,
     units: Arc<[u16]>,
-    by_system: bool,
+    /// 오른쪽에서 왼쪽으로 쓰는 글자가 있을 때만 있다. 그릴 때마다 가리지 않게 글과 함께 둔다.
+    levels: Option<Arc<Levels>>,
 }
 
 impl Letters {
     pub fn new(units: impl Into<Arc<[u16]>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let units = units.into();
-        // 히브리 문자부터 아랍 문자의 확장까지와, 그 글자들의 모양을 따로 둔 자리.
-        let right_to_left = |unit: &u16| matches!(unit, 0x0590..0x0900 | 0xfb1d..0xfe00 | 0xfe70..0xfeff);
-        let by_system = units.iter().any(right_to_left);
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), units, by_system }
+        let levels = Levels::new(&units).map(Arc::new);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), units, levels }
     }
 
     /// 같으면 글도 같다. 그리는 쪽이 자기 형식으로 바꿔 둔 글을 다시 쓸 수 있다.
@@ -263,7 +266,26 @@ impl Letters {
 
     /// 오른쪽에서 왼쪽으로 쓰는 글자가 들어 있어 줄 나누기와 그리기를 시스템에 맡기는 글인지 여부.
     pub fn by_system(&self) -> bool {
-        self.by_system
+        self.levels.is_some()
+    }
+
+    /// 오른쪽에서 왼쪽으로 쓰는 문단인지 여부. 처음 나오는 글자의 방향을 따른다.
+    pub fn leftward(&self) -> bool {
+        self.leftward_at(0)
+    }
+
+    /// `at`이 있는 문단을 오른쪽에서 왼쪽으로 쓰는지 여부. 글에 줄바꿈이 있으면 문단마다 다를 수 있다.
+    pub fn leftward_at(&self, at: usize) -> bool {
+        self.levels.as_ref().is_some_and(|levels| levels.base(at) == 1)
+    }
+
+    /// 한 줄에 놓이는 `range`를 왼쪽부터 놓을 조각으로 나눈다. 기기와 미리 보는 도구는 이것이 정한 방향으로만 그린다.
+    pub fn runs(&self, range: Range<usize>) -> impl Iterator<Item = Run> + use<> {
+        let (one, many) = match &self.levels {
+            None => (Some(Run { range, backwards: false }), Vec::new()),
+            Some(levels) => (None, levels.runs(&self.units, range)),
+        };
+        one.into_iter().chain(many)
     }
 }
 
@@ -340,7 +362,8 @@ pub trait Painter {
     /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다. `turn`은 시계 방향으로 돌린 정도(도).
     fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, turn: f32, color: Color);
 
-    /// `text`의 `range`를 한 줄로 그린다. `range` 밖의 글자도 모양을 정하는 데 쓴다.
+    /// `text`의 `range`를 한 줄로 그린다. `range` 밖의 글자도 모양을 정하는 데 쓴다. [`Letters::runs`]의 조각마다 그 방향으로
+    /// 그려야 한다.
     fn glyphs(&mut self, text: &Letters, range: Range<usize>, left: f32, baseline: f32, face: Face, color: Color);
 
     /// 시스템이 줄을 나눠 그리는 글. `at`은 왼쪽 위다. `tints`는 글 전체를 앞에서부터 겹치지 않게 나눈다.

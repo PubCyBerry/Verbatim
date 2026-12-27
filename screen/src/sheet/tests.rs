@@ -503,6 +503,43 @@ fn buttons_that_do_not_fit_beside_each_other_are_stacked() {
 }
 
 #[test]
+fn a_segment_written_backwards_is_placed_from_the_right() {
+    let mut rig = Rig::new(Window::Segment { record: RECORD, segment: 3 }, state(), SHAPE, 1.0);
+    let mut record = record();
+    let segment = &mut record.segments[0];
+    let said = segment.said.as_mut().unwrap();
+    segment.text = "مرحبا بكم".to_owned();
+    said.text = "آه مرحبا بكم".to_owned();
+    said.edits = vec![Edit { start: 0, end: "آه ".len(), text: String::new(), kind: Kind::Filler }];
+    for (word, text) in segment.words.iter_mut().zip(["مرحبا", "بكم"]) {
+        word.text = text.to_owned();
+    }
+    segment.words.truncate(2);
+    rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+    rig.settle();
+
+    // 뺀 말만 흐리게 적고 줄을 긋는다.
+    let tints = rig.stage.picture().into_iter().flat_map(|(_, marks)| marks).find_map(|mark| match mark {
+        Mark::Block { tints, .. } => Some(tints),
+        _ => None,
+    });
+    let tints: Vec<_> = tints.unwrap().into_iter().map(|tint| (tint.range, tint.strike)).collect();
+    assert_eq!(tints, [(0..3, true), (3..12, false)]);
+    let (said, first, second) = (rig.named("آه").rect, rig.named("مرحبا,").rect, rig.named("بكم,").rect);
+    assert_eq!(first.x + first.w, said.x + said.w);
+    assert!(second.x + second.w < first.x && second.y == first.y, "{first:?} {second:?}");
+
+    let at = said.center();
+    rig.touch(TouchKind::Down, at);
+    rig.now += Time::from_millis(600);
+    rig.frame();
+    let orders = rig.screen.take_orders();
+    let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
+    assert_eq!((selection.from, selection.to), ((0, 0), (0, 2)));
+    assert_eq!(selection.blocks[0].spots[0].rect.y, said.y + (said.h - 24.0) / 2.0);
+}
+
+#[test]
 fn what_was_said_can_be_selected() {
     let window = Window::Segment { record: RECORD, segment: 3 };
     let mut rig = Rig::new(window, state(), SHAPE, 1.0);

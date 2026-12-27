@@ -11,8 +11,8 @@ use std::{
 
 use js_sys::{Array, Intl, Object, Reflect};
 use verbatim_core::paint::{
-    Bounds, Color, Face, Han, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Shadow, Spot, Step,
-    Tint,
+    Bounds, Color, Face, Han, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Run, Shadow, Spot,
+    Step, Tint,
 };
 use verbatim_screen::{Mark, ROOT, Stage, record};
 use wasm_bindgen::{JsCast, JsValue};
@@ -199,7 +199,7 @@ impl Ruler for Canvas {
     fn block(&mut self, text: &Letters, width: f32, face: Face) -> Bounds {
         let (rows, line) = (self.rows(text, width, face), self.metrics(face).line);
         let last = rows.last().map_or(0.0, |(_, long)| *long);
-        let end = if leftward(text) { width - last } else { last };
+        let end = if text.leftward() { width - last } else { last };
         Bounds { height: rows.len() as f32 * line, end: (end, (rows.len() - 1) as f32 * line) }
     }
 
@@ -209,7 +209,7 @@ impl Ruler for Canvas {
         let row = ((at.1 / line).max(0.0) as usize).min(rows.len() - 1);
         let (range, long) = rows[row].clone();
         // 줄이 시작하는 쪽에서 잰 거리.
-        let along = if leftward(text) { width - at.0 } else { at.0 };
+        let along = if text.leftward() { width - at.0 } else { at.0 };
         let (mut start, mut before) = (range.start, 0.0);
         for cluster in self.clusters(&string(&text.units()[range.clone()])) {
             let end = start + cluster.encode_utf16().count();
@@ -232,7 +232,7 @@ impl Ruler for Canvas {
             }
             let upto = |end: usize| self.measure(&string(&text.units()[row.start..end]));
             let (from, to) = (upto(part.start), upto(part.end));
-            let left = if leftward(text) { width - to } else { from };
+            let left = if text.leftward() { width - to } else { from };
             out.push(Spot { range: part, line, rect: Rect::new(left, line as f32 * high, to - from, high) });
         }
     }
@@ -288,7 +288,7 @@ impl Canvas {
                 self.use_face(face);
                 let long = self.measure(&string(&text.units()[row.clone()]));
                 let rect = rect.shifted(at.0, at.1);
-                let left = at.0 + if leftward(&text) { width - long } else { 0.0 };
+                let left = at.0 + if text.leftward() { width - long } else { 0.0 };
                 let base = rect.y + baseline;
                 let mut marks =
                     vec![Mark::Glyphs { text: text.clone(), range: row, left, baseline: base, face, color }];
@@ -444,9 +444,21 @@ impl Painter for Brush<'_> {
         use_face(&self.context, face, self.density * self.text);
         self.context.set_fill_style_str(&css(color));
         self.context.set_text_align("left");
-        set(&self.context, "direction", if leftward(text) { "rtl" } else { "ltr" });
-        let text = string(&text.units()[range]);
-        let _ = self.context.fill_text(text.trim_end_matches('\n'), left.into(), baseline.into());
+        let mut left = f64::from(left);
+        for Run { range, backwards } in text.runs(range) {
+            set(&self.context, "direction", if backwards { "rtl" } else { "ltr" });
+            let run = string(&text.units()[range]);
+            let (whole, shown) = (run.trim_end_matches('\n'), run.trim_end());
+            if !text.by_system() {
+                let _ = self.context.fill_text(whole, left, baseline.into());
+                continue;
+            }
+            let wide = |text: &str| self.context.measure_text(text).map_or(0.0, |metrics| metrics.width());
+            // 끝의 공백까지 그리면 Chrome이 오른쪽에서 쓰는 줄의 첫 글자를 빠뜨릴 때가 있다.
+            let space = if backwards { wide(whole) - wide(shown) } else { 0.0 };
+            let _ = self.context.fill_text(shown, left + space, baseline.into());
+            left += wide(whole);
+        }
     }
 
     fn block(&mut self, _: &Letters, _: f32, _: (f32, f32), _: Face, _: &[Tint]) {
@@ -496,15 +508,6 @@ fn use_face(context: &CanvasRenderingContext2d, face: Face, scale: f32) {
     // 글자마다 잰 폭의 합과 한 줄로 그린 폭이 같아야 한다.
     set(context, "fontKerning", "none");
     set(context, "textRendering", "optimizeSpeed");
-}
-
-/// 오른쪽에서 왼쪽으로 쓰는 문단인지 여부. 시스템처럼 처음 나오는 글자의 방향을 따른다.
-fn leftward(text: &Letters) -> bool {
-    text.by_system()
-        && string(text.units())
-            .chars()
-            .find(|c| c.is_alphabetic())
-            .is_some_and(|c| Letters::from(&*c.to_string()).by_system())
 }
 
 fn css(Color(color): Color) -> String {

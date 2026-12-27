@@ -86,6 +86,37 @@ fn list_marks_keep_their_distance_from_the_text() {
 }
 
 #[test]
+fn rows_written_backwards_are_measured_from_the_right() {
+    let mut arabic = block(0.0, 0.0, &["شغل الآن", "Wi-Fi ثم"]);
+    // 폭 300에서 오른쪽에 맞춘 줄.
+    arabic.spots.iter_mut().for_each(|spot| spot.rect.x = 300.0 - spot.rect.w);
+    let blocks = [arabic, block(80.0, 0.0, &["Hello مرحبا"])];
+    let cover = Cover::new(&blocks).unwrap();
+    // 로마자로 시작하는 줄도 앞에 둔 글자 때문에 오른쪽에서 시작한다.
+    assert_eq!(shown(&cover), "\u{200f}شغل الآن\n\u{200f}Wi-Fi ثم\n\n\u{200e}Hello مرحبا");
+    let rows: Vec<_> = cover.rows.iter().map(|row| (row.indent, row.leftward)).collect();
+    assert_eq!(rows, [(0, true), (0, true), (0, false), (0, false)]);
+    let (from, to) = (cover.place((0, 9)), cover.place((0, 14)));
+    assert_eq!(cover.text(&blocks, from..to), "Wi-Fi");
+    assert_eq!(cover.text(&blocks, 0..cover.units.len()), "شغل الآن Wi-Fi ثم\nHello مرحبا");
+}
+
+#[test]
+fn mixed_directions_are_not_a_list_mark() {
+    let mut mixed = block(0.0, 0.0, &["شغل Wi-Fi الآن"]);
+    let whole = mixed.spots[0].clone();
+    let part = |range: std::ops::Range<usize>, x: f32| Spot {
+        rect: Rect { x, w: range.len() as f32 * 10.0, ..whole.rect },
+        range,
+        ..whole.clone()
+    };
+    mixed.spots = vec![part(0..4, 100.0), part(4..9, 50.0), part(9..14, 0.0)];
+    let cover = Cover::new(&[mixed]).unwrap();
+    assert_eq!(shown(&cover), "\u{200f}شغل Wi-Fi الآن");
+    assert_eq!((cover.rows[0].tab, cover.rows[0].indent), (None, 0));
+}
+
+#[test]
 fn nothing_to_select_makes_no_cover() {
     assert_eq!(Cover::new(&[]), None);
     assert_eq!(Cover::new(&[TextBlock { spots: Vec::new(), ..block(0.0, 0.0, &["가"]) }]), None);
