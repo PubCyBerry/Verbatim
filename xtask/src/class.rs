@@ -157,6 +157,8 @@ pub const CLASSES: [Class; 22] = [
             ("onPrepareActionMode", "(Landroid/view/ActionMode;Landroid/view/Menu;)Z"),
             ("onActionItemClicked", "(Landroid/view/ActionMode;Landroid/view/MenuItem;)Z"),
             ("onDestroyActionMode", "(Landroid/view/ActionMode;)V"),
+            ("dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+            ("dispatchHoverEvent", "(Landroid/view/MotionEvent;)Z"),
         ],
         ..Class::PLAIN
     },

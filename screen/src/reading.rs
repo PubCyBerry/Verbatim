@@ -618,7 +618,7 @@ impl Reading {
         drop(story);
         self.selected = true;
         let (from, to) = ((block, word.start), (block, word.end));
-        room.order(Order::Select(Some(Selection { blocks, from, to, seen })));
+        room.order(Order::Select(Some(Selection { blocks, from, to, seen, panel: None })));
     }
 }
 

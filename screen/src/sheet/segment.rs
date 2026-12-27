@@ -290,7 +290,8 @@ impl SaidText {
         }
         let (block, word) = first.filter(|(_, word)| !word.is_empty())?;
         // 보이는 곳은 창이 안다.
-        Some(Selection { blocks, from: (block, word.start), to: (block, word.end), seen: (0.0, room.height) })
+        let (from, to) = ((block, word.start), (block, word.end));
+        Some(Selection { blocks, from, to, seen: (0.0, room.height), panel: None })
     }
 }
 

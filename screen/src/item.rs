@@ -5,7 +5,7 @@ use std::{fmt, rc::Rc, time::Duration};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
-    paint::{Face, Letters, Painter, Rect, Spot},
+    paint::{Color, Face, Letters, Painter, Rect, Spot},
 };
 
 use crate::{
@@ -296,6 +296,8 @@ pub struct Selection {
     pub to: (usize, usize),
     /// 글이 보이는 곳의 위와 아래. 손잡이와 메뉴는 이 밖에서 보이지 않는다.
     pub seen: (f32, f32),
+    /// 글이 창처럼 불투명한 면에 있으면 그 면의 색. 고른 면을 글의 아래에 깔 수 없어 위에 덮는다.
+    pub panel: Option<Color>,
 }
 
 /// 고를 수 있는 문단 하나.

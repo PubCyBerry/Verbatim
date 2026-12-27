@@ -24,6 +24,7 @@ pub mod scroll;
 pub mod sheet;
 pub mod stage;
 pub mod toast;
+mod veil;
 pub mod widgets;
 
 pub use cover::{At, Cover, Row};
@@ -35,3 +36,4 @@ pub use mark::{Mark, record};
 pub use page::{Line, Page, PageName, Plan, Room, Window};
 pub use screen::{Gesture, Laid, Placed, Screen, Shape, Touch, TouchKind, Widths};
 pub use stage::{Next, ROOT, Stage, Time};
+pub use veil::veil;
