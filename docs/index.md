@@ -14,6 +14,8 @@ okf_version: "0.2"
 
 * [2026-12-24 Galaxy S25에서 다시 놓은 가중치를 파일로 저장했을 때의 메모리와 여는 시간](benchmarks/2026-12-24-s25-packed-weights.md) - Cohere Transcribe 2 Nano의 다시 놓은 가중치를 메모리에 둘 때와 파일로 저장해 열 때의 여는 시간, dirty 메모리, PSS와 메모리 값을 세는 단위
 
+* [2026-12-27 Galaxy S25에서 직접 만든 추론 엔진과 새 화면의 속도와 메모리](benchmarks/2026-12-27-s25-speed-and-memory.md) - 모델 다섯 개를 CPU와 NPU로 실행한 전사 시간과 여는 시간과 메모리, transcribe.cpp와의 비교, WebView 화면과 새 화면의 비교, 언어 모델의 메모리와 고쳐 쓰는 시간, 모델을 21번 다시 연 결과
+
 # docs/decisions
 
 * [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (superseded by ADR-0008)
