@@ -2249,7 +2249,7 @@ impl Keyboard {
         self.grip(env)?;
         let Some(mut typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
-        let edits = std::mem::take(&mut typing).retract();
+        let edits = typing.retract();
         self.completion.write(uptime());
         self.with_line(env, Written::Lost, |pen, line| pen.write(line, &mut typing, edits)).map(drop)
     }

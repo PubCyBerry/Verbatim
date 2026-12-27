@@ -52,7 +52,7 @@ fn reply(keyboard: &mut Keyboard, answer: Option<&str>) {
 fn take_back(keyboard: &mut Keyboard) {
     keyboard.grip();
     let mut typing = std::mem::take(&mut keyboard.typing);
-    let edits = std::mem::take(&mut typing).retract();
+    let edits = typing.retract();
     done(keyboard.pen.write(&mut keyboard.input, &mut typing, edits));
     keyboard.stale = true;
     keyboard.wait(300);
