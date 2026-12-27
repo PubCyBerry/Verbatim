@@ -212,6 +212,10 @@ pub const HELD: u64 = 2000;
 /// 키보드를 다시 보여 달라고 한 뒤 보이기를 기다리는 시간(ms). 새 입력란은 이미 열렸으므로 [`HELD`]보다 짧다.
 pub const ASKED: u64 = 1000;
 
+/// 화면을 돌린 뒤 새 입력란에 보인 키보드가 이 시간(ms) 안에 닫히면 시스템이 닫은 것으로 본다. 사용자가 보고 닫기에는 짧다. 대개는
+/// 0.05초 안에 닫히지만 기기가 바쁘면 1초 가까이 걸린다.
+const HIDDEN: u64 = 1000;
+
 /// `since`부터 [`HELD`]를 세던 것을, 지금부터 적어도 [`ASKED`]는 남게 옮긴다.
 fn later(since: u64, now: u64) -> u64 {
     since.max((now + ASKED).saturating_sub(HELD))
@@ -225,16 +229,20 @@ fn later(since: u64, now: u64) -> u64 {
 pub struct Turn {
     turned: Option<u64>,
     closed: Option<u64>,
-    /// 화면을 돌린 뒤 앱이 아직 입력란을 열지 않았는지 여부.
+    /// 화면을 돌린 뒤 앱이 아직 입력란을 열지 않았거나, 연 입력란에서 시스템이 키보드를 바로 닫았는지 여부.
     expects: bool,
-    /// 키보드를 다시 보여 달라고 했는지 여부. 돌릴 때마다 한 번만 한다.
-    asked: bool,
+    /// 화면을 돌린 뒤 앱이 처음 연 입력란에 키보드가 보인 때.
+    seen: Option<u64>,
+    /// 키보드를 다시 보여 달라고 할 수 있는 횟수. 돌릴 때마다 한 번이다. 돌렸다가 바로 세우면 키보드가 두 번 다 바뀐 뒤에 앱이
+    /// 입력란을 두 번 새로 만들 수 있다.
+    asks: u8,
 }
 
 impl Turn {
     /// 키보드의 화면을 새로 만들었다.
     pub fn begin(&mut self, now: u64) {
-        (self.turned, self.expects, self.asked) = (Some(now), true, false);
+        let asks = if self.recent(now) { self.asks.saturating_add(1) } else { 1 };
+        *self = Self { turned: Some(now), closed: self.closed, expects: true, seen: None, asks };
     }
 
     fn recent(&self, now: u64) -> bool {
@@ -246,6 +254,8 @@ impl Turn {
         if self.closed.is_none() && self.recent(now) {
             self.closed = Some(now);
         }
+        // 앱이 입력란을 또 새로 만들 수 있으므로, 부탁하기 전에는 아직 열지 않은 것과 같다.
+        self.expects |= self.seen.take().is_some_and(|seen| now.saturating_sub(seen) < HIDDEN);
         self.waits()
     }
 
@@ -270,18 +280,29 @@ impl Turn {
         std::mem::take(&mut self.expects)
     }
 
+    /// 화면을 돌린 뒤 앱이 처음 연 입력란에 키보드를 보였다. 입력란을 여는 일이 다 끝난 뒤에 부른다. 앱이 답하지 않아 여는 데 오래
+    /// 걸렸으면, 시스템이 닫은 것도 그 뒤에 알게 된다.
+    pub fn show(&mut self, now: u64) {
+        self.seen = Some(now);
+    }
+
+    /// 새 입력란에 보인 키보드가 닫힐 때까지 걸린 시간(ms). 아직 닫히지 않았으면 `now`까지다.
+    pub fn seen_for(&self, now: u64) -> Option<u64> {
+        self.seen.map(|seen| now.saturating_sub(seen))
+    }
+
     /// 앱이 받아쓰던 칸을 열었는데 키보드가 보이지 않으면, 다시 보여 달라고 해야 하는지 여부.
     ///
-    /// Android 17부터는 앱이 화면을 다시 만들면 시스템이 키보드를 닫은 채로 둔다. 새 칸이 열리기 전에 닫힌 것만 그렇게 본다. 새 칸에
-    /// 보였다가 닫힌 것은 사용자가 닫은 것일 수 있다. 앱이 답하지 않는 동안 키보드가 멈추면 그 사이의 시간이 짧게 재어지므로 시간으로는
-    /// 가리지 못한다.
+    /// Android 17부터는 앱이 화면을 다시 만들면 시스템이 키보드를 닫는다. 새 칸이 열리기 전에 닫거나, 새 칸에 붙인 직후에 닫는다.
+    /// 사용자가 닫은 것과는 [`HIDDEN`]으로 가린다. 뒤로 가기를 키보드에 알리지 않는 앱이 있어 사용자가 한 일로는 가릴 수 없다. 그래서
+    /// 보이자마자 닫거나 앱이 멈춘 동안 닫으면 키보드가 한 번 더 나온다. 받아쓰기가 끊기는 것보다 낫다.
     pub fn misses_keyboard(&self) -> bool {
-        self.waits() && self.expects && !self.asked
+        self.waits() && self.expects && self.asks > 0
     }
 
     /// 키보드를 다시 보여 달라고 했다. 그때부터 적어도 [`ASKED`]만큼은 기다린다. 듣는 동안 지켜보는 `watch`도 함께 늦춘다.
     pub fn ask(&mut self, watch: &mut Watch, now: u64) {
-        (self.closed, self.asked) = (self.closed.map(|closed| later(closed, now)), true);
+        (self.closed, self.asks) = (self.closed.map(|closed| later(closed, now)), self.asks.saturating_sub(1));
         watch.again(now);
     }
 }
@@ -2528,7 +2549,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_is_asked_back_only_when_it_was_hidden_before_the_new_field() {
+    fn the_keyboard_is_asked_back_only_when_the_system_hid_it() {
         let turned = || {
             let mut turn = Turn::default();
             turn.begin(1000);
@@ -2541,10 +2562,39 @@ mod tests {
         turn.ask(&mut Watch::default(), 1600);
         assert!(!turn.misses_keyboard() && !turn.lapsed(1200 + HELD - 1) && turn.lapsed(1200 + HELD));
         assert!(!turn.open(1200 + HELD));
-        // 새 칸에 보인 뒤에 닫혔으면 아무리 빨라도 사용자가 닫은 것일 수 있다.
-        let mut turn = turned();
-        turn.close(1200);
-        assert!(turn.open(1500) && turn.is_first() && turn.close(1501) && !turn.misses_keyboard());
+        // 새 칸에 보이자마자 닫혔으면 시스템이 닫은 것이다.
+        let shown = |hidden: u64| {
+            let mut turn = turned();
+            turn.close(1200);
+            assert!(turn.open(1500) && turn.is_first());
+            turn.show(1600);
+            assert!(!turn.misses_keyboard() && turn.close(1600 + hidden));
+            turn
+        };
+        let mut turn = shown(45);
+        assert!(turn.misses_keyboard());
+        // 부탁해서 다시 나온 것은 바로 닫혀도 그대로 둔다.
+        turn.ask(&mut Watch::default(), 1700);
+        assert!(!turn.misses_keyboard() && turn.open(1800) && turn.is_first());
+        turn.show(1800);
+        assert!(turn.close(1801) && !turn.misses_keyboard());
+        // 돌렸다가 바로 세웠다. 키보드가 두 번 바뀐 뒤에 앱이 입력란을 두 번 새로 만들어도 그때마다 부탁할 수 있다.
+        for early in [false, true] {
+            let mut turn = turned();
+            turn.begin(1100);
+            for at in [1500, 2500] {
+                turn.close(at);
+                assert!(turn.misses_keyboard() && turn.open(at + 10) && turn.is_first());
+                turn.show(at + 10);
+                assert!(turn.close(at + 20) && turn.misses_keyboard(), "{at}");
+                if early || at == 2500 {
+                    turn.ask(&mut Watch::default(), at + 120);
+                }
+            }
+            assert_eq!(turn.misses_keyboard(), !early);
+        }
+        // 보고 나서 닫은 것은 사용자가 닫은 것이다.
+        assert!(!shown(HIDDEN).misses_keyboard());
         // 시스템이 다시 보여 주었거나, 돌리지 않았다.
         let mut turn = turned();
         turn.close(1200);
