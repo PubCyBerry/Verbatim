@@ -105,6 +105,8 @@ const BLANK: Key = Key { code: Code::Space, rect: Rect { x: 0.0, y: 0.0, w: 0.0,
 #[derive(Clone, Debug, PartialEq)]
 pub struct Board {
     pub layer: Layer,
+    /// 천지인의 글자 판이거나 거기에서 연 판인지 여부. 화면이 넓으면 다른 판보다 좁게 놓는다.
+    pub narrow: bool,
     /// 줄의 수.
     pub rows: usize,
     /// 줄마다의 높이. 판의 높이를 1로 본다.
@@ -151,7 +153,7 @@ impl Board {
             _ => [0.25, 0.25, 0.25, 0.25, 0.0],
         };
         let rows = if heights[MOST_ROWS - 1] > 0.0 { MOST_ROWS } else { MOST_ROWS - 1 };
-        Self { layer, rows, heights, keys: [BLANK; MOST], len: 0 }
+        Self { layer, narrow: false, rows, heights, keys: [BLANK; MOST], len: 0 }
     }
 
     /// 줄이 시작하는 자리. 판의 높이를 1로 본다.

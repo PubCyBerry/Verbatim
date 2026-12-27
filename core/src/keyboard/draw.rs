@@ -424,20 +424,23 @@ impl Scene {
             return;
         }
         let old = self.old.as_ref().filter(|_| turn < 1.0);
+        let area = self.area(board);
+        // 폭이 다른 판에서는 같은 키도 자리가 다르다.
+        let stays = |old: &Board, key: &Key| self.area(old) == area && has(old, key) && has(board, key);
         if let Some(old) = old {
             let fade = 1.0 - part(turn, 0.0, 0.4);
-            for key in old.keys().iter().filter(|key| !has(board, key)) {
-                self.draw_key(canvas, key, 0.0, fade * shown, 0.0, now);
+            for key in old.keys().iter().filter(|key| !stays(old, key)) {
+                self.draw_key(canvas, key, self.cap_in(self.area(old), key.rect), 0.0, fade * shown, now);
             }
         }
         let steer = 1.0 - 0.75 * self.steer.at(now);
         for (key, pressed) in board.keys().iter().zip(&self.pressed) {
             // 두 판에서 같은 자리에 있는 키는 그대로 둔다.
-            let stays = old.is_none_or(|old| has(old, key));
+            let stays = old.is_none_or(|old| stays(old, key));
             let (fade, rise) = if stays { (1.0, 0.0) } else { (part(turn, 0.15, 0.8), 1.0 - turn) };
-            self.draw_key(canvas, key, pressed.at(now), fade * shown, rise * self.dp(RISE), now);
+            let cap = self.cap(key.rect);
+            self.draw_key(canvas, key, cap.shifted(0.0, rise * self.dp(RISE)), pressed.at(now), fade * shown, now);
             if steer < 1.0 && key.code != Code::Space {
-                let cap = self.cap(key.rect);
                 canvas.round_rect(cap, self.radius(), self.theme.canvas.fade(1.0 - steer));
             }
         }
@@ -447,9 +450,8 @@ impl Scene {
         self.dp(12.0)
     }
 
-    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, pressed: f32, fade: f32, rise: f32, now: u64) {
+    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, cap: Rect, pressed: f32, fade: f32, now: u64) {
         let theme = &self.theme;
-        let cap = self.cap(key.rect).shifted(0.0, rise);
         let wide = cap.w > self.dp(120.0);
         let room = cap.w - self.dp(4.0);
         let cap = cap.scaled(mix(1.0, if wide { PRESSED_WIDE } else { PRESSED }, pressed));

@@ -263,6 +263,24 @@ fn a_long_panel_keeps_its_words_off_the_navigation_buttons() {
 }
 
 #[test]
+fn a_panel_moves_its_words_in_only_where_it_is_covered() {
+    // 카메라가 왼쪽에 있는 가로 화면. 넓으면 패널이 거기까지 가지 않는다.
+    for (width, expected) in [(1318.0, 0.0), (600.0, 30.0), (400.0, 50.0)] {
+        let shape = Shape { width, insets: [24.0, 0.0, 16.0, 50.0], ..SHAPE };
+        let rig = Rig::new(Window::Keep, state(), shape, 1.0);
+        let title = rig
+            .screen
+            .nodes()
+            .iter()
+            .find(|placed| placed.node.role == Role::Heading)
+            .expect("the name of the panel")
+            .rect;
+        let left = (width - WIDEST).max(0.0) / 2.0;
+        assert_eq!(title.x, left + expected + MARGIN, "{width}");
+    }
+}
+
+#[test]
 fn a_panel_pulled_a_little_comes_back() {
     let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
     let title = rig.named("기록을 두는 기간").rect;
