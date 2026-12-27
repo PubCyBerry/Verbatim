@@ -175,10 +175,21 @@ impl Pen {
     /// 커서가 밑줄 친 글 `composed`를 쓴 자리에 그대로 있는지 여부. 읽지 못하면 그렇다고 본다.
     ///
     /// 쓴 글을 다르게 보여 주거나 커서를 글의 끝에 두지 않는 앱에서는, 쓴 직후의 모습과 같으면 옮기지 않은 것이다.
-    pub fn stays<L: Line>(&mut self, line: &mut L, composed: &str) -> Result<bool, L::Error> {
-        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(span(composed));
+    pub fn stays<L: Line>(&mut self, line: &mut L, typing: &Typing) -> Result<bool, L::Error> {
+        let length = self.reach(typing);
         let Some(before) = self.read(line, length)? else { return Ok(true) };
-        Ok(ending(&before, composed).is_some() || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before))
+        Ok(typing.is_here(&before, length) || self.looks_same(&before))
+    }
+
+    /// 보이는 글이 그 자리에 있는지 보려고 읽는 길이. 밑줄이 풀렸으면 그 앞의 글도 읽는다.
+    fn reach(&self, typing: &Typing) -> usize {
+        let seen = self.seen.as_ref().map_or(0, |(length, _)| *length);
+        seen.max(span(typing.composed()) + if typing.loose { BEFORE } else { 0 })
+    }
+
+    /// 커서 앞의 글이 쓴 직후에 읽은 것과 같은지 여부.
+    fn looks_same(&self, before: &str) -> bool {
+        self.seen.as_ref().is_some_and(|(_, seen)| before.ends_with(seen.as_str()))
     }
 
     /// 줄바꿈이 든 글 `text`를 확정했으면 커서를 그 끝에 둔다.
@@ -288,9 +299,9 @@ impl Pen {
         if typing.composed().is_empty() {
             return Ok(Grip::Held);
         }
-        let length = self.seen.as_ref().map_or(0, |(length, _)| *length).max(span(typing.composed()));
+        let length = self.reach(typing);
         let Some(before) = self.read(line, length)? else { return Ok(Grip::Unread) };
-        if ending(&before, typing.composed()).is_some() || self.seen.as_ref().is_some_and(|(_, seen)| *seen == before) {
+        if typing.is_here(&before, length) || self.looks_same(&before) {
             if self.bare || !self.plain.is_empty() {
                 // 앱이 밑줄만 없앴다. 그대로 있는 것을 읽었으므로 지우고 새로 넣을 수 있다.
                 typing.loosen();

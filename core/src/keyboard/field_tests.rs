@@ -45,6 +45,8 @@ enum Habit {
     Stubborn,
     /// 띄어쓰기를 하이픈으로 바꾼다.
     Hyphens,
+    /// 커서 앞의 글은 알려 주지만 `getExtractedText`에는 답하지 않는다. 글은 [`GIVES`]만큼만 준다.
+    Partial,
 }
 
 /// 앱이 알린 커서. 자리는 글자 수다. `composed`는 밑줄 친 글의 끝이고 없으면 `None`이다.
@@ -71,6 +73,8 @@ thread_local! {
     static MENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// 앞 구간의 뒤에서 글 없이 끝나는 구간을 섞는지 여부.
     static NOISY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`Habit::Partial`]인 앱이 한 번에 주는 커서 앞의 글의 길이. 더 있어도 알리지 않는다.
+    static GIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     /// 입력란이 키보드의 말을 다르게 다루는 방식.
     static HABIT: std::cell::Cell<Habit> = const { std::cell::Cell::new(Habit::None) };
 }
@@ -108,6 +112,12 @@ struct Input {
     tail: Option<char>,
     /// 받는 가장 긴 글(글자). 넘치면 `InputFilter.LengthFilter`처럼 넣는 글의 뒤를 자른다.
     limit: usize,
+    /// 글자마다, 키보드가 넣지 않은 글자인지 여부.
+    given: Vec<bool>,
+    /// 키보드가 자기가 넣지 않은 글자를 지웠거나 바꿨거나 골랐는지, 커서를 있던 곳이 아닌 곳에 두었는지 여부.
+    harmed: bool,
+    /// 키보드가 글을 고르기 전에 커서가 있던 자리.
+    stood: usize,
     /// 커서의 앞뒤로 이만큼만 알려 준다(글자).
     window: usize,
 }
@@ -136,6 +146,9 @@ impl Input {
             broke: false,
             tail: before.chars().last().filter(|_| app != App::Blind),
             limit: usize::MAX,
+            given: vec![true; lines(before).chars().count() + lines(after).chars().count()],
+            harmed: false,
+            stood: 0,
             window: usize::MAX,
         }
     }
@@ -195,6 +208,9 @@ impl Input {
         let shorter = shorter.min(new.len());
         let put = range.start..range.start + new.len();
         self.reopens |= self.app == App::Restless && self.text[range.clone()] != new[..];
+        self.given.resize(self.text.len(), true);
+        self.harmed |= self.given[range.clone()].contains(&true);
+        self.given.splice(range.clone(), new.iter().map(|_| false));
         self.text.splice(range, new);
         self.cursor = put.start + shorter;
         self.loose = None;
@@ -315,7 +331,8 @@ impl Line for Input {
         self.now += self.slow;
         let mut left = units;
         let fits = |c: &&char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
-        let from = self.cursor - self.text[..self.cursor].iter().rev().take_while(fits).count();
+        let gives = GIVES.get();
+        let from = self.cursor - self.text[..self.cursor].iter().rev().take_while(fits).count().min(gives);
         let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
         Ok(answers.then(|| self.text[from..self.cursor].iter().collect()))
     }
@@ -354,6 +371,7 @@ impl Paper for Input {
         let from = start.saturating_sub(self.window);
         let to = end.saturating_add(self.window).min(self.text.len());
         let text: String = self.text[from..to].iter().collect();
+        let answers = answers && HABIT.get() != Habit::Partial;
         let [offset, start, end] = [from, start, end].map(|at| self.place(at));
         Ok(answers.then(|| Seen::new(&text, offset, start - offset, end - offset)).flatten())
     }
@@ -361,6 +379,13 @@ impl Paper for Input {
     fn select(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
         let ignores = self.is_cut() || HABIT.get() == Habit::Stubborn;
         if let Some((start, end)) = self.letter(start).zip(self.letter(end)).filter(|_| !ignores) {
+            if start != end {
+                self.given.resize(self.text.len(), true);
+                self.harmed |= self.given[start..end].contains(&true);
+                self.stood = self.cursor;
+            } else if self.chosen.is_some() {
+                self.harmed |= end != self.stood;
+            }
             (self.cursor, self.chosen) = (end, Some(start..end).filter(|range| !range.is_empty()));
             self.tell();
         }
@@ -886,7 +911,7 @@ impl Keyboard {
             if composed.is_empty() {
                 return self.compare();
             }
-            if told.composed == Some(told.cursor) || done(self.pen.stays(&mut self.input, &composed)) {
+            if told.composed == Some(told.cursor) || done(self.pen.stays(&mut self.input, &self.typing)) {
                 return;
             }
             // 앱의 `select`와 같다.
@@ -1331,6 +1356,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             underlined: keyboard.input.underlined.clone(),
             loose: keyboard.input.loose.clone(),
             chosen: None,
+            given: Vec::new(),
             updates: VecDeque::new(),
             ..keyboard.input
         };
@@ -3870,6 +3896,40 @@ fn speech_and_letters_stay_behind_a_picture() {
                     }
                     let whole = format!("{before}내일은 쉬어요{letter} 뒷말");
                     assert_eq!(keyboard.input.text(), whole, "{app:?} {reopens} {letter} {hand:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 밑줄이 풀린 뒤에 커서를 보이는 말과 같은 낱말의 뒤로 옮겨도, 있던 낱말은 그대로 남는다.
+#[test]
+fn a_word_that_was_there_stays_when_the_cursor_is_moved_behind_it() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for (before, at) in [("내일 회의 있어요. ", 2), ("회의는 내일 있어요. ", 6)] {
+            for told in [false, true] {
+                for last in ["내일은 쉬어요.", "매일 쉬어요."] {
+                    let mut keyboard = Keyboard::new(app, FIELD, true, (before, ""));
+                    keyboard.start();
+                    keyboard.next = 1;
+                    let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                        let language = Some("ko".to_owned());
+                        keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+                        keyboard.tidy();
+                    };
+                    hear(&mut keyboard, SegmentState::Listening, "내일");
+                    // 말한 글이 보이는 동안 입력란이 다시 열려 밑줄이 풀린다.
+                    keyboard.input.loosen();
+                    keyboard.input.updates.clear();
+                    keyboard.reopen();
+                    keyboard.touch();
+                    keyboard.input.touch(at);
+                    while told && !keyboard.input.updates.is_empty() {
+                        keyboard.select();
+                    }
+                    hear(&mut keyboard, SegmentState::Done, last);
+                    let text = keyboard.input.text();
+                    assert!(text.starts_with(before) && !keyboard.input.harmed, "{app:?} {told} {last}: {text:?}");
                 }
             }
         }
