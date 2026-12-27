@@ -1409,6 +1409,34 @@ impl Scene {
         (self.notice, self.asks) = (None, false);
     }
 
+    /// 이 글을 보이고 있거나 뒤에 보일 것인지 여부.
+    pub fn tells(&self, text: &str) -> bool {
+        let notices = [&self.notice, &self.after].into_iter().flatten().map(|(text, _)| text);
+        notices.chain(&self.later).any(|told| told == text)
+    }
+
+    /// 이 글을 알리지 않는다. 알리고 있었으면 치울 시각이고, 아직 보이지 않았으면 그 시각이 없다.
+    pub fn withdraw(&mut self, text: &str) -> Option<Option<u64>> {
+        let hidden = self.tells_first();
+        let waited = self.later.take_if(|later| later == text).is_some()
+            | self.after.take_if(|(after, _)| after == text).is_some();
+        let shown = self.notice.take_if(|(notice, _)| notice == text).map(|(_, until)| until);
+        if shown.is_some() {
+            (self.dirty, self.renamed) = (true, true);
+        }
+        match shown {
+            Some(until) => Some((!hidden).then_some(until)),
+            None => waited.then_some(None),
+        }
+    }
+
+    /// 이 글이 보이고 있으면 `until`에 치운다.
+    pub fn shorten_notice(&mut self, text: &str, until: u64) {
+        if let Some((_, end)) = self.notice.as_mut().filter(|(notice, _)| notice == text) {
+            *end = until.min(*end);
+        }
+    }
+
     /// 누르면 앱을 여는 알림을 보인다. 글자를 치면 치운다.
     pub fn ask(&mut self, text: String, now: u64) {
         self.ask_until(text, now + ASK);

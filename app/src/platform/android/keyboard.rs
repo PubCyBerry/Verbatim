@@ -37,6 +37,7 @@ use verbatim_core::{
         asking::{self, Asking, Model, Proposal},
         card::{Card, Told},
         caret::{Caret, PLACING, Spot},
+        caution::Caution,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
@@ -133,8 +134,8 @@ struct Keyboard {
     question: Option<u64>,
     /// 말이 끝난 글을 저절로 다듬는 일.
     tidying: Tidying,
-    /// 뒤가 빠졌거나 틀렸을 수 있는 구간을 넣었고, 아직 알리지 않았는지 여부.
-    cut_short: bool,
+    /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었다고 알리는 안내.
+    caution: Caution,
     /// 저절로 다듬으며 뺐다고 카드로 알리고 있는 말.
     told: Option<String>,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
@@ -545,7 +546,7 @@ impl Keyboard {
             asking: None,
             question: None,
             tidying: Tidying::default(),
-            cut_short: false,
+            caution: Caution::default(),
             told: None,
             unsure: None,
             calling: None,
@@ -580,8 +581,9 @@ impl Keyboard {
     }
 
     /// 화면의 방향이나 모드가 바뀌기 전의 키보드를 이어받는다. 받아쓰던 글은 같은 입력란에 이어 넣는다.
-    fn succeed(&mut self, env: &mut JNIEnv, last: Self) -> JniResult<()> {
+    fn succeed(&mut self, env: &mut JNIEnv, mut last: Self) -> JniResult<()> {
         self.scene.set_face(last.scene.face().clone(), 0);
+        self.caution = last.caution.hand_over(&mut last.scene);
         self.scene.take_after(&last.scene, uptime());
         self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
@@ -1544,7 +1546,7 @@ impl Keyboard {
         }
         self.scene.set_arranging(self.tidying.arranges(), uptime());
         self.tell_dropped()?;
-        self.tell_cut_short();
+        self.tell_cut_short(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
     }
@@ -1993,12 +1995,29 @@ impl Keyboard {
     }
 
     /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었음을 말이 끝난 뒤 한 번 알린다. 정리한 글이 들어가고, 뺀 말을 알린 다음이다.
-    fn tell_cut_short(&mut self) {
+    fn tell_cut_short(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let said = !self.stale && self.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
+        self.caution.follow(said, &self.scene);
         let settled = *self.scene.face() == Face::Ready && self.tidying.next().is_none();
-        if settled && self.fixing.is_none() && self.asking.is_none() && std::mem::take(&mut self.cut_short) {
-            self.scene.tell_after(CUT_SHORT.to_owned(), uptime());
+        if !settled || self.fixing.is_some() || self.asking.is_some() || !self.caution.is_open() {
+            return Ok(());
+        }
+        // 손을 댄 뒤에는 어느 글이 말한 글인지 알 수 없다. 보냈거나 모두 지워 칸이 비었을 때만 없어진 것으로 본다.
+        let stands = said || !self.is_blank(env)?;
+        if self.caution.tell(&mut self.scene, stands, uptime()) {
             self.view.announce(CUT_SHORT);
         }
+        Ok(())
+    }
+
+    /// 입력란에 글이 없는지 여부. 읽지 못했으면 `false`다.
+    fn is_blank(&self, env: &mut JNIEnv) -> JniResult<bool> {
+        for method in ["getTextBeforeCursor", "getTextAfterCursor"] {
+            if self.text_near(env, method, BEFORE)?.is_none_or(|text| !text.trim().is_empty()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
@@ -2100,7 +2119,7 @@ impl Keyboard {
             return Ok(());
         }
         self.warm(segment);
-        self.cut_short |= segment.cut_short() && !silent;
+        self.caution.hear(segment, &mut self.scene);
         revive::stumble("hear");
         let edits = self.typing.as_mut().map(|typing| typing.update(segment)).unwrap_or_default();
         let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
@@ -2217,6 +2236,7 @@ impl Keyboard {
     /// 이번에 말한 글을 입력란에서 없앤다.
     fn take_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         self.scene.set_undo(false);
+        self.caution.take_back(&mut self.scene);
         self.grip(env)?;
         let Some(mut typing) = self.typing.take() else { return Ok(()) };
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
@@ -2250,7 +2270,8 @@ impl Keyboard {
     fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
         (self.spot, self.placing) = (None, None);
-        (self.calling, self.called, self.cut_short) = (None, None, false);
+        (self.calling, self.called) = (None, None);
+        self.caution.withdraw(&mut self.scene);
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.stop_tidying();
@@ -2286,6 +2307,12 @@ impl Keyboard {
     /// 닫힌 뒤에 온 결과를 넣는다. 더 넣지 않아야 하면 `false`다.
     fn hear_late(&mut self, env: &mut JNIEnv, event: &Event) -> JniResult<bool> {
         let Some(mut typing) = self.typing.take().filter(|_| self.selected.is_none()) else { return Ok(false) };
+        if let Event::Segment(segment) = event
+            && typing.expects(segment.id)
+        {
+            // 결과를 기다리는 동안([`Parting`]) 같은 칸을 다시 열면 알린다.
+            self.caution.hear(segment, &mut self.scene);
+        }
         let goes_on = self.with_line(env, false, |pen, line| match event {
             Event::Segment(segment) => pen.hear_late(line, &mut typing, segment),
             Event::Dropped(id) => pen.unhear_late(line, &mut typing, *id),
@@ -2683,6 +2710,7 @@ impl Keyboard {
         // 화면을 돌리면 키보드의 화면이 새로 만들어진 다음 앱이 입력란을 한 번 더 연다. 첫 번째에 알린 것이 두 번째에 지워지지 않게
         // 한다.
         let ask = self.scene.take_ask(uptime());
+        self.caution.reopen(&mut self.scene, stays);
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
         self.scene.open(editor, &before, cursor, enter, voice);
         // 뺀 말의 알림도 없어졌다. 그 글이 그대로 있으면 다시 알린다.
