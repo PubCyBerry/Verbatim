@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
@@ -27,6 +27,7 @@ use jni::{
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
+    clip::{self, Paste},
     guard::guard,
     haptic::Haptic,
     ipc::Event,
@@ -909,21 +910,7 @@ impl Keyboard {
                 if done { Ok(()) } else { self.put(env, &connection, "commitText", "\n") }
             }
             Action::Keyboards => pick(env, &self.service),
-            Action::Paste => match copied(env, &self.service, &self.accepted)? {
-                Some((Copied::Image(kind), _)) => {
-                    put_image(env, &self.service, &connection, &kind)?;
-                    screenshots::forget_pictures(None);
-                    self.look_for_copied(env);
-                    Ok(())
-                }
-                Some((Copied::Text, _)) => {
-                    // android.R.id.paste
-                    const PASTE: i32 = 0x0102_0022;
-                    call(env, &connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])
-                }
-                // 누르는 사이에 클립보드가 바뀌었다. 받지 않는 칸에 붙여넣게 하면 그림의 주소가 글로 들어갈 수 있다.
-                None => Ok(()),
-            },
+            Action::Paste => self.paste(env, &connection),
             // Scene이 받아 처리한다.
             Action::Voice | Action::VoiceEnd => Ok(()),
         }
@@ -935,8 +922,12 @@ impl Keyboard {
 
     /// 커서가 옮겨졌다.
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
-        self.selected = length(cursor);
+        let had = std::mem::replace(&mut self.selected, length(cursor)).is_some();
         self.blank &= cursor.start == 0;
+        if self.selected.is_some() != had {
+            // 글을 고르면 그림을 받는지 모르는 앱에는 붙여넣지 않는다.
+            self.look_for_copied(env);
+        }
         if self.parting.is_some() {
             // 커서를 옮겼는지는 결과를 넣기 직전에 입력란을 읽어 안다.
             self.pen.told(cursor.composed);
@@ -1009,21 +1000,83 @@ impl Keyboard {
     }
 
     fn show_copied(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let copied = copied(env, &self.service, &self.accepted)?;
+        let copied = copied(env, &self.service)?;
         if let Some((_, at)) = &copied {
-            // 다른 것을 복사했으면 앞서 찍은 화면의 작은 그림은 더 쓰지 않는다. 이 입력란이 받지 않는 것이면 알 수 없으므로 둔다.
+            // 다른 것을 복사했으면 앞서 찍은 화면의 작은 그림은 더 쓰지 않는다.
             screenshots::forget_pictures(Some(*at));
         }
-        let Some((Copied::Image(_), at)) = copied else {
+        let way = copied.as_ref().and_then(|(kinds, _)| self.way(kinds));
+        let Some((_, at)) = copied.filter(|_| matches!(way, Some(Paste::Image | Paste::Try))) else {
             self.view.set_picture(env, None)?;
-            self.scene.set_copied(copied.is_some());
+            self.scene.set_copied(way.is_some());
             return Ok(());
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let picture = screenshots::picture(at);
         let pictured = picture.is_some();
         self.view.set_picture(env, picture)?;
-        self.scene.set_image(at, now.saturating_sub(at) <= screenshot::RECENT_SECONDS * 1000, pictured);
+        // 받는지 모르는 입력란에서는 낱말의 제안보다 먼저 나오지 않는다.
+        let recent = way == Some(Paste::Image) && now.saturating_sub(at) <= screenshot::RECENT_SECONDS * 1000;
+        self.scene.set_image(at, recent, pictured);
+        Ok(())
+    }
+
+    /// 복사한 것을 이 입력란에 넣는 방법. `kinds`는 복사한 것의 종류다.
+    fn way(&self, kinds: &[String]) -> Option<Paste> {
+        let plain = self.ours || self.field.phrase;
+        Paste::of(kinds, clip::Place { accepted: &self.accepted, plain, selected: self.selected.is_some() })
+    }
+
+    /// 복사한 것을 붙여넣는다. 앱에 시키면 앱이 스스로 클립보드를 읽는다.
+    fn paste(&mut self, env: &mut JNIEnv, connection: &JObject) -> JniResult<()> {
+        // android.R.id.paste
+        const PASTE: i32 = 0x0102_0022;
+        // 누르는 사이에 클립보드가 바뀌었을 수 있다.
+        let Some((kinds, _)) = copied(env, &self.service)? else { return Ok(()) };
+        let Some(way) = self.way(&kinds) else { return Ok(()) };
+        let address = clip::is_address(&kinds);
+        let uri = if address || way == Paste::Image { copied_uri(env, &self.service)? } else { None };
+        // 종류가 적혀 있으면 묻지 않는다. 그림을 가진 앱이 꺼져 있으면 답이 늦다.
+        let vague = address || way == Paste::Image && clip::image_kind(&kinds, None, &self.accepted).is_none();
+        let own = match &uri {
+            Some(uri) if vague => ask_kind(env, uri)?,
+            _ => None,
+        };
+        // 주소만 적힌 것이 그림이면, 그림이라고 적힌 것과 똑같이 넣는다.
+        let way = match &own {
+            Some(own) if way == Paste::App && clip::is_image(own) => self.way(std::slice::from_ref(own)),
+            _ => Some(way),
+        };
+        let selected = self.selected.is_some();
+        let erases = match &uri {
+            Some(uri) if way == Some(Paste::App) && selected => clip::erases(&uri_scheme(env, uri)?, own.as_deref()),
+            _ => false,
+        };
+        let Some(way) = way.filter(|_| !erases) else {
+            let text = if selected {
+                "고른 글 대신 넣을 수 없습니다"
+            } else {
+                "이 칸에는 그림을 넣을 수 없습니다"
+            };
+            self.scene.notify(text.to_owned(), uptime());
+            return Ok(());
+        };
+        let kind = clip::image_kind(&kinds, own.as_deref(), &self.accepted).filter(|_| way == Paste::Image);
+        let done = match (&uri, kind) {
+            (Some(uri), Some(kind)) => put_image(env, connection, uri, &kind)?,
+            _ => false,
+        };
+        // 받는다고 알린 앱이 거절했다. 고른 글이 있으면 그 글만 지워질 수 있다.
+        if !done && !(way == Paste::Image && selected) {
+            call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])?;
+        }
+        if way == Paste::Try {
+            self.scene.notify("들어가지 않으면 그림을 받지 않는 앱입니다".to_owned(), uptime());
+        }
+        if way != Paste::App {
+            screenshots::forget_pictures(None);
+            self.look_for_copied(env);
+        }
         Ok(())
     }
 
@@ -2850,16 +2903,10 @@ impl Keyboard {
     }
 }
 
-/// 클립보드에 있는 것.
-enum Copied {
-    Text,
-    /// 그림의 종류. 예: `image/png`.
-    Image(String),
-}
-
-/// 지금 입력란에 붙여넣을 수 있는 것. 종류만 보고 내용은 읽지 않는다. 내용을 읽으면 시스템이 클립보드를 읽었다고 사용자에게 알린다.
-/// `accepted`는 입력란이 받는 종류다. 함께 돌려주는 값은 클립보드에 들어간 시각(epoch ms)이다.
-fn copied(env: &mut JNIEnv, context: &JObject, accepted: &[String]) -> JniResult<Option<(Copied, u64)>> {
+/// 클립보드에 있는 것의 종류와, 클립보드에 들어간 시각(epoch ms). 비어 있으면 `None`이다.
+///
+/// 내용은 읽지 않는다. 버튼은 입력란을 열 때마다 정하므로, 읽으면 쓰지도 않을 글을 매번 읽게 된다.
+fn copied(env: &mut JNIEnv, context: &JObject) -> JniResult<Option<(Vec<String>, u64)>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let form = "()Landroid/content/ClipDescription;";
     let description = env.call_method(&clipboard, "getPrimaryClipDescription", form, &[])?.l()?;
@@ -2867,18 +2914,13 @@ fn copied(env: &mut JNIEnv, context: &JObject, accepted: &[String]) -> JniResult
         return Ok(None);
     }
     let at = env.call_method(&description, "getTimestamp", "()J", &[])?.j()?.max(0) as u64;
-    let mut image = None;
+    let mut kinds = Vec::new();
     for i in 0..env.call_method(&description, "getMimeTypeCount", "()I", &[])?.i()? {
         let kind = env.call_method(&description, "getMimeType", "(I)Ljava/lang/String;", &[JValue::Int(i)])?.l()?;
-        let kind = to_text(env, &kind)?;
-        if kind == "text/plain" || kind == "text/html" {
-            return Ok(Some((Copied::Text, at)));
-        }
-        if image.is_none() && kind.starts_with("image/") && screenshot::accepts(accepted, &kind) {
-            image = Some((Copied::Image(kind), at));
-        }
+        kinds.push(to_text(env, &kind)?);
+        env.delete_local_ref(kind)?;
     }
-    Ok(image)
+    Ok(Some((kinds, at)))
 }
 
 /// 입력란이 글 말고 받는 것의 종류.
@@ -2898,21 +2940,49 @@ fn accepted_kinds(env: &mut JNIEnv, info: &JObject) -> JniResult<Vec<String>> {
     Ok(accepted)
 }
 
-/// 클립보드의 그림을 입력란에 넣는다. 입력란에는 이 그림만 읽을 권한을 준다.
-fn put_image(env: &mut JNIEnv, context: &JObject, connection: &JObject, kind: &str) -> JniResult<()> {
-    // InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
-    const GRANT_READ: i32 = 1;
+/// 클립보드에 있는 주소. 내용은 열지 않는다.
+fn copied_uri<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Option<JObject<'a>>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let clip = env.call_method(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
     if clip.is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let form = "(I)Landroid/content/ClipData$Item;";
     let item = env.call_method(&clip, "getItemAt", form, &[JValue::Int(0)])?.l()?;
     let uri = env.call_method(&item, "getUri", "()Landroid/net/Uri;", &[])?.l()?;
-    if uri.is_null() {
-        return Ok(());
-    }
+    Ok((!uri.is_null()).then_some(uri))
+}
+
+fn uri_scheme(env: &mut JNIEnv, uri: &JObject) -> JniResult<String> {
+    let scheme = env.call_method(uri, "getScheme", "()Ljava/lang/String;", &[])?.l()?;
+    if scheme.is_null() { Ok(String::new()) } else { to_text(env, &scheme) }
+}
+
+/// 주소의 앱에 종류를 물어본다. 그 앱이 꺼져 있으면 시스템이 띄울 때까지 답이 오지 않으므로 다른 스레드에서 묻고, 늦으면 모르는 것으로 친다.
+fn ask_kind(env: &mut JNIEnv, uri: &JObject) -> JniResult<Option<String>> {
+    const PATIENCE: Duration = Duration::from_millis(500);
+    let uri = env.new_global_ref(uri)?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let asked = super::with_env(|env, context| {
+            let form = "()Landroid/content/ContentResolver;";
+            let resolver = env.call_method(context, "getContentResolver", form, &[])?.l()?;
+            let form = "(Landroid/net/Uri;)Ljava/lang/String;";
+            let kind = env.call_method(&resolver, "getType", form, &[uri.as_obj().into()])?.l()?;
+            if kind.is_null() { Ok(None) } else { to_text(env, &kind).map(Some) }
+        });
+        // 오류의 글에는 주소가 있을 수 있어 적지 않는다.
+        let _ = send.send(asked.unwrap_or_default());
+    });
+    Ok(receive.recv_timeout(PATIENCE).ok().flatten())
+}
+
+/// 그림을 입력란에 넘긴다. 입력란에는 이 그림만 읽을 권한을 준다. 앱이 바로 거절했으면 `false`다.
+fn put_image(env: &mut JNIEnv, connection: &JObject, uri: &JObject, kind: &str) -> JniResult<bool> {
+    // InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+    const GRANT_READ: i32 = 1;
+    /// 시스템은 앱이 2초 안에 답하지 않아도 거절로 친다. 그런 앱은 늦게라도 받을 수 있어, 다시 붙여넣으면 두 번 들어간다.
+    const LATE: u64 = 1500;
     let (label, kind) = (env.new_string("그림")?, env.new_string(kind)?);
     let kinds = env.new_object_array(1, "java/lang/String", &kind)?;
     let form = "(Ljava/lang/CharSequence;[Ljava/lang/String;)V";
@@ -2920,14 +2990,17 @@ fn put_image(env: &mut JNIEnv, context: &JObject, connection: &JObject, kind: &s
     let description = env.new_object("android/content/ClipDescription", form, &arguments)?;
     let class = "android/view/inputmethod/InputContentInfo";
     let form = "(Landroid/net/Uri;Landroid/content/ClipDescription;)V";
-    let content = env.new_object(class, form, &[(&uri).into(), (&description).into()])?;
+    let content = env.new_object(class, form, &[uri.into(), (&description).into()])?;
     let none = JObject::null();
     let form = "(Landroid/view/inputmethod/InputContentInfo;ILandroid/os/Bundle;)Z";
     let arguments = [(&content).into(), JValue::Int(GRANT_READ), (&none).into()];
-    if !env.call_method(connection, "commitContent", form, &arguments)?.z()? {
-        error!("Verbatim", "keyboard: the field refused the image");
+    let since = uptime();
+    let taken = env.call_method(connection, "commitContent", form, &arguments)?.z()?;
+    let took = uptime() - since;
+    if !taken {
+        error!("Verbatim", "keyboard: the field did not take the image in {took} ms");
     }
-    Ok(())
+    Ok(taken || took >= LATE)
 }
 
 /// 키를 누를 때의 진동을 이 세기로 한 번 낸다. 설정에서 고를 때 느껴 보게 한다.
