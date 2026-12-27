@@ -427,7 +427,7 @@ pub struct Typing {
     composed: String,
     /// 말하기 시작할 때 읽은 커서 앞의 글의 길이. 앱이 이만큼은 준다.
     given: usize,
-    /// 앞의 글이 `around`와 다르다는 것을 아는지 여부. 지우지 못한 글을 남기고 이어 넣었다.
+    /// 앞의 글이 `around`와 다를 수 있는지 여부. 지우지 못한 글을 남기고 이어 넣었거나, 말하기 시작한 자리에 있는지 보지 않고 글자를 쳤다.
     behind: bool,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
@@ -921,7 +921,7 @@ impl Typing {
         if let Some(typed) = ending(&whole, &self.typed) {
             // 옛 입력란이 답하지 않아 앞의 글을 짐작했거나, 글을 보낸 것을 모르고 넣었을 수 있다. 그대로 두면 다음에 돌릴 때 다른 칸으로 본다.
             self.origin = Origin::of(&whole[..whole.len() - typed.len()].into());
-            self.around.learn(whole.clone());
+            self.read_ahead(whole.clone(), before);
         }
         Some(self.retake(composed, put))
     }
@@ -1403,12 +1403,18 @@ impl Typing {
         let rest = &before[..before.len() - there.len()];
         self.origin = Origin::of(&rest.into());
         let guessed = self.around.clone();
-        self.around.learn(format!("{rest}{}", &*self.typed));
+        self.read_ahead(format!("{rest}{}", &*self.typed), before);
         // 이미 넣은 글의 띄어쓰기가 달라지면 입력란의 글과 어긋난다. 그대로 다시 열리면 찾지 못해 버리므로 바로 앞의 글자만 바로잡는다.
         if self.fitted(false).iter().map(|fitted| fitted.text.as_str()).collect::<String>() != self.composed {
             self.around = guessed;
             self.guess();
         }
+    }
+
+    /// 짐작하던 앞의 글을 `ahead`로 바로잡는다. `before`는 그것을 알려고 읽은, 말한 글까지 든 글이다.
+    fn read_ahead(&mut self, ahead: String, before: &str) {
+        self.given = before.encode_utf16().count();
+        self.around.learn(ahead);
     }
 
     /// 화면을 돌리기 전에 같은 입력란에서 읽은 커서 앞의 글 `before`로, 일부만 아는 앞의 글을 채운다.
@@ -1419,7 +1425,7 @@ impl Typing {
         let known = &self.around.before;
         let alone = self.typed.is_empty() && self.composed.is_empty();
         if alone && self.around.unread && known.chars().nth(1).is_some() && ending(before, known).is_some() {
-            self.around.learn(before.to_owned());
+            self.read_ahead(before.to_owned(), before);
         }
     }
 
@@ -1485,9 +1491,13 @@ impl Typing {
             text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
         };
         let (rest, ahead) = (letters(&before[..before.len() - there.len()]), letters(&self.around.before));
-        // 짧게 읽혔어도 그 앱이 늘 그만큼만 주는 것일 수 있다. 전에 준 것보다도 짧으면 커서가 앞으로 간 것이다.
+        if rest.len() >= ahead.len() {
+            // 말하기 시작할 때 앞의 글을 모두 읽었으면 그보다 많을 수 없다.
+            return rest.ends_with(&ahead) && (rest.len() == ahead.len() || self.given >= BEFORE);
+        }
+        // 앱이 글을 짧게 주면 그 끝만 견준다. 앞의 글이 하나도 없으면 커서가 맨 앞으로 간 것과 구별해야 하므로 전에 준 길이와 견준다.
         let cut = before.encode_utf16().count() >= asked.min(self.given);
-        rest.ends_with(&ahead) || cut && ahead.ends_with(&rest)
+        ahead.ends_with(&rest) && (cut || !rest.is_empty())
     }
 
     /// 글이 바뀔 때마다 입력란을 다시 여는 앱인지 여부.
@@ -1536,6 +1546,8 @@ impl Typing {
     pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
         // 손을 댔으므로 앞의 글은 더 다듬지 않는다.
         (self.fresh, self.halted) = (false, false);
+        // 아직 넣은 글이 없으면 말하기 시작한 뒤에 커서를 옮겼을 수 있다. 앞의 글을 안다고 볼 수 없다.
+        self.behind |= self.typed.is_empty() && self.composed.is_empty();
         let mut edits = self.confirm();
         // 등록한 글의 끝은 모델이 적은 것이 아니므로 고치지 않는다.
         let sealed = self.sealed.as_mut().map(|fresh| *fresh = false).is_some();
@@ -1868,11 +1880,19 @@ impl Typing {
         is_after(before, &self.typed, self.origin)
     }
 
+    /// 커서 앞을 [`BEFORE`]까지 읽은 `before`가 말하기 시작할 때 읽은 글과 같은지 여부.
+    fn is_where_it_began(&self, before: &str) -> bool {
+        let (now, was) = (one_break(before), one_break(&self.around.before));
+        now == was || before.encode_utf16().count() >= BEFORE && (was.ends_with(&*now) || now.ends_with(&*was))
+    }
+
     /// 새로 말한 글을 넣기 전에 커서 앞을 읽어, 앞서 넣은 글이 거기에 있는지 봐야 하는지 여부.
     ///
-    /// 글을 보내 비워졌거나 커서를 옮긴 것을 시스템이 늦게 알릴 수 있다. 앱이 답하지 않아 넣은 글을 짐작하고 있으면 견줄 수 없다.
+    /// 글을 보내 비워졌거나 커서를 옮긴 것을 시스템이 늦게 알릴 수 있다. 앱이 답하지 않아 넣은 글을 짐작하고 있으면 견줄 수 없다. 아직 넣은
+    /// 글이 없으면 말하기 시작한 자리에 그대로 있는지 본다.
     pub fn needs_look(&self) -> bool {
-        let known = !self.typed.is_empty() && !self.is_guessing() && !self.is_doubled();
+        let first = self.typed.is_empty() && !self.around.unread;
+        let known = first || !self.typed.is_empty() && !self.is_guessing() && !self.is_doubled();
         self.composed.is_empty() && (self.holds() || known)
     }
 
@@ -1881,6 +1901,7 @@ impl Typing {
         match before {
             // 상관없는 글에 마침표가 찍히지 않게 한다.
             _ if self.holds() => before.and_then(|before| self.held(before)).is_none(),
+            Some(before) if self.typed.is_empty() => !self.is_where_it_began(before),
             Some(before) => !self.is_at(before),
             None => false,
         }
