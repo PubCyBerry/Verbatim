@@ -160,7 +160,7 @@ struct Paragraph {
     height: f32,
 }
 
-/// 말한 그대로의 글. 글 다듬기가 뺀 말은 흐리게 적고 줄을 긋는다.
+/// 말한 그대로의 글. 자동 포맷이 뺀 말은 흐리게 적고 줄을 긋는다.
 struct SaidText {
     paragraphs: Vec<Paragraph>,
     width: f32,

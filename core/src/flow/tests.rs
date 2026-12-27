@@ -33,7 +33,7 @@ pub(super) fn pending(key: i32, text: &str) -> Part {
     Part { pending: true, ..part(key, text) }
 }
 
-/// 글 다듬기가 `removed`의 낱말을 뺀 글.
+/// 자동 포맷이 `removed`의 낱말을 뺀 글.
 pub(super) fn refined(key: i32, text: &str, removed: &[&str]) -> Part {
     Part { removed: Some(removed.iter().map(|word| (*word).to_owned()).collect()), ..part(key, text) }
 }
@@ -347,7 +347,7 @@ impl Dice {
             "가나다라마바사아자차카타파하",
         ];
         let mut words: Vec<String> = before.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect();
-        // 앞 글의 낱말을 모두 적어 두면, 없어진 말은 언제나 글 다듬기가 뺀 말이다.
+        // 앞 글의 낱말을 모두 적어 두면, 없어진 말은 언제나 자동 포맷이 뺀 말이다.
         let removed = tokens(before, &[]).iter().map(|token| crate::words::stem(token.word()).to_owned()).collect();
         for _ in 0..=self.roll(4) {
             let at = self.roll(words.len() + 1);
@@ -397,7 +397,7 @@ fn a_change_at_any_moment_breaks_neither_place_nor_speed() {
             let new = state(&flow, ms(now));
             for (id, text, tracks) in old.iter().filter(|(.., tracks)| tracks[4].at > 0.02) {
                 let Some((_, new_text, after)) = new.iter().find(|(other, ..)| other == id) else {
-                    // 고쳐 들은 말만 흔적 없이 바꾼다. 글 다듬기가 뺀 말은 줄을 긋고 접는다.
+                    // 고쳐 들은 말만 흔적 없이 바꾼다. 자동 포맷이 뺀 말은 줄을 긋고 접는다.
                     let word = crate::words::stem(text);
                     assert!(tails.contains(id) || removed.iter().all(|removed| removed != word), "{text} vanished");
                     cut += 1;

@@ -1133,7 +1133,7 @@ mod tests {
                 start(controller, false, Source::App, true, 3);
                 stop(controller);
             }
-            // 규칙이 달라지거나 글 다듬기를 꺼도, 누른 구간과 함께 고친 구간만 바뀐다.
+            // 규칙이 달라지거나 자동 포맷을 꺼도, 누른 구간과 함께 고친 구간만 바뀐다.
             let put_back = |said| controller.act(Command::UseSaid { record: id, segment: 2, said });
             controller.change([Change::Refine(Rules { fillers: false, ..Rules::ALL })]);
             put_back(true);

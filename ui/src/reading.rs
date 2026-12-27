@@ -339,7 +339,7 @@ fn AsSaid(id: i32, said: Said, record: Signal<u64>, open: RwSignal<bool>) -> imp
     }
 }
 
-/// 글 다듬기가 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
+/// 자동 포맷이 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
 pub fn edit_count(pieces: Signal<Vec<Piece>>) -> usize {
     read(pieces, |segments| shown::edit_count(segments))
 }

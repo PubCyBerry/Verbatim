@@ -1707,10 +1707,9 @@ impl Keyboard {
     fn ask_to_tidy(&mut self, number: u64, text: String, language: Option<String>) -> bool {
         self.stop_tidying();
         let (length, asked, lines) = (text.chars().count(), text.clone(), self.breaks());
-        let doubtful = controller().view.settings().doubtful;
         // 언어 모델의 스레드에서 불린다. 글에 따라 확인하는 데 오래 걸리므로 여기에서 한다.
         let question = controller().ask_tidier(&text, language.as_deref(), move |answer| {
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines, doubtful));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines, true));
             let kind = match answer {
                 Answer::Tidied(_) => "tidied",
                 Answer::Unsure(_) => "unsure",

@@ -3,7 +3,7 @@
 //! 글이 바뀌면 앞의 글과 비교해 남는 낱말, 빠지는 낱말, 새 낱말을 정하고 저마다 갈 곳을 준다. 어느 시각에 물어도 그때의 모습을
 //! 돌려주므로 프레임을 건너뛰어도 어긋나지 않는다. 글자의 폭은 밖에서 받고, 그리는 방법은 모른다.
 //!
-//! 화면에서 지킬 규칙은 `docs/standards/design.md`의 "글 다듬기"에 있다.
+//! 화면에서 지킬 규칙은 `docs/standards/design.md`의 "자동 포맷"에 있다.
 
 mod layout;
 mod story;
@@ -66,7 +66,7 @@ pub type Key = (i32, usize);
 pub struct Part {
     pub key: Key,
     pub tokens: Vec<Token>,
-    /// 글 다듬기가 뺀 낱말. 다듬지 않았으면 `None`.
+    /// 자동 포맷이 뺀 낱말. 다듬지 않았으면 `None`.
     pub removed: Option<Vec<String>>,
     /// 아직 확정되지 않았는지 여부.
     pub pending: bool,

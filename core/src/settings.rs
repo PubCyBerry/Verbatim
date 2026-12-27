@@ -30,9 +30,10 @@ pub struct Settings {
     pub model: Model,
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
-    /// 글을 다듬을지 여부. Cohere Transcribe 2는 전사할 때 모델의 clean 모드도 쓴다.
+    /// 자동 포맷을 쓸지 여부. 끄면 말한 그대로 적는다. 음성 키보드에서는 말이 끝난 뒤 언어 모델로도 정리하며, 할 수 있는지는
+    /// [`State::tidies`](crate::state::State::tidies)로 본다. Cohere Transcribe 2는 전사할 때 모델의 clean 모드도 쓴다.
     pub clean: bool,
-    /// 글을 다듬을 때 고칠 것. `clean`이 꺼져 있으면 쓰지 않는다.
+    /// 규칙으로 고칠 것. `clean`이 꺼져 있으면 쓰지 않는다.
     pub refine: Rules,
     /// 말하는 도중에 중간 결과를 보여 줄지 여부.
     pub partials: bool,
@@ -55,11 +56,6 @@ pub struct Settings {
     pub capitals: bool,
     /// 띄어쓰기를 두 번 누르면 마침표를 적을지 여부.
     pub double_space: bool,
-    /// 음성 키보드에서 말이 끝나면 언어 모델이 저절로 다듬을지 여부. 다듬을 수 있는지는 [`State::tidies`](crate::state::State::tidies)로
-    /// 본다.
-    pub tidy: bool,
-    /// 저절로 다듬은 답이 말한 것을 거둔 것인지 확신할 수 없어도 넣고, 뺀 말을 알릴지 여부. 말로 시킨 대로 고친 답과는 관계없다.
-    pub doubtful: bool,
     /// 음성 키보드로 말한 글의 마지막 마침표를 넣지 않을지 여부. 0.8.0까지는 켜져 있어도 대화 앱에서만 뺐다.
     pub drop_stop: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
@@ -94,8 +90,6 @@ impl Default for Settings {
             number_row: true,
             capitals: false,
             double_space: false,
-            tidy: true,
-            doubtful: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
@@ -124,8 +118,6 @@ pub enum Change {
     NumberRow(bool),
     Capitals(bool),
     DoubleSpace(bool),
-    Tidy(bool),
-    Doubtful(bool),
     DropStop(bool),
     Writer(Model),
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
@@ -152,8 +144,6 @@ impl Settings {
             Change::NumberRow(v) => self.number_row = v,
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
-            Change::Tidy(v) => self.tidy = v,
-            Change::Doubtful(v) => self.doubtful = v,
             Change::DropStop(v) => self.drop_stop = v,
             Change::Writer(v) => self.writer = v,
             Change::Thinks(model, v) => {
@@ -242,8 +232,6 @@ impl Settings {
             number_row: d.number_row,
             capitals: d.capitals,
             double_space: d.double_space,
-            tidy: d.tidy,
-            doubtful: d.doubtful,
             drop_stop: d.drop_stop,
             writer: d.writer,
             thinks: d.thinks,
@@ -362,8 +350,6 @@ mod tests {
             number_row: true,
             capitals: false,
             double_space: false,
-            tidy: true,
-            doubtful: true,
             drop_stop: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
@@ -390,17 +376,26 @@ mod tests {
         assert!(settings.capitals && settings.double_space);
     }
 
+    /// 0.9.0까지는 규칙으로 다듬기, 언어 모델로 다듬기, 확신할 수 없는 답 넣기를 따로 저장했다. 첫째 것만 이어받는다.
     #[test]
-    fn doubtful_answers_are_put_until_the_user_decides() {
-        // 이 설정이 없던 앱에서 저절로 다듬기를 껐어도 켜져 있다.
-        let older = serde_json::from_str::<Settings>(r#"{"version":1,"tidy":false}"#).unwrap().upgrade();
-        assert!(older.doubtful && !older.tidy);
-        assert!(Settings::from_shared_prefs("<map></map>").doubtful);
-        let mut settings = Settings::default();
-        settings.apply(Change::Doubtful(false));
-        let json = serde_json::to_string(&settings).unwrap();
-        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
-        assert!(!settings.doubtful && settings.tidy);
+    fn auto_format_follows_only_the_first_of_the_old_switches() {
+        for clean in [true, false] {
+            for (tidy, doubtful) in [(true, true), (true, false), (false, true), (false, false)] {
+                let saved = format!(
+                    r#"{{"version":2,"language":"en","clean":{clean},"tidy":{tidy},"doubtful":{doubtful},"keep":"week"}}"#
+                );
+                let read = serde_json::from_str::<Settings>(&saved).unwrap().upgrade();
+                let expected =
+                    Settings { clean, language: Some("en".to_owned()), keep: Keep::Week, ..Settings::default() };
+                assert_eq!(read, expected, "{saved}");
+                let json = serde_json::to_string(&read).unwrap();
+                assert!(!json.contains("tidy") && !json.contains("doubtful"), "{json}");
+            }
+        }
+        // 값의 형식이 달라도 나머지를 읽는다.
+        let odd = serde_json::from_str::<Settings>(r#"{"clean":false,"tidy":"on","doubtful":null}"#).unwrap();
+        assert!(!odd.clean);
+        assert!(Settings::default().clean);
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub fn as_said(segment: &Segment) -> Cow<'_, Segment> {
     }
 }
 
-/// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 글 다듬기가 뺀 말에 줄을 긋는다. 말한 그대로 쓰기로 한 구간은
+/// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 자동 포맷이 뺀 말에 줄을 긋는다. 말한 그대로 쓰기로 한 구간은
 /// 뺀 말이 없으므로 긋지 않는다.
 pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) -> Vec<Token> {
     let shown = if as_it_was { as_said(segment) } else { Cow::Borrowed(segment) };
@@ -43,7 +43,7 @@ pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) ->
     tokens(&text, &struck)
 }
 
-/// 글 다듬기가 뺀 낱말. 다듬지 않았으면 `None`.
+/// 자동 포맷이 뺀 낱말. 다듬지 않았으면 `None`.
 pub fn removed_words(segment: &Segment) -> Option<Vec<String>> {
     let said = segment.said.as_ref()?;
     let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
@@ -75,7 +75,7 @@ pub struct Outline {
 pub fn outline(segments: &[&Segment], cast: &Cast, as_it_was: bool) -> Vec<Outline> {
     let shown = |segment: &&'_ Segment| if as_it_was { as_said(segment).into_owned() } else { (*segment).clone() };
     let segments: Vec<_> = segments.iter().map(shown).collect();
-    // 글 다듬기가 앞 구간과 줄을 나눈 구간.
+    // 자동 포맷이 앞 구간과 줄을 나눈 구간.
     let broken: HashSet<_> = segments.iter().filter(|s| s.text.starts_with('\n')).map(|s| s.id).collect();
     // 뒤가 빠졌을 수 있는 구간의 마지막 조각. 구간의 도중에 화자가 바뀌면 조각이 여럿이다.
     let cut = segments.iter().filter(|s| s.cut_short());
@@ -101,7 +101,7 @@ pub fn outline(segments: &[&Segment], cast: &Cast, as_it_was: bool) -> Vec<Outli
     prose::paragraphs(&segments, cast).into_iter().flat_map(outline).collect()
 }
 
-/// 글 다듬기가 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
+/// 자동 포맷이 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
 pub fn edit_count<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> usize {
     let said = segments.into_iter().filter_map(|segment| segment.said.as_ref());
     said.filter(|said| !said.kept).map(|said| said.edits.len()).sum()

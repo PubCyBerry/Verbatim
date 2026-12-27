@@ -54,7 +54,7 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
             let waiting = segment.pending() || segment.labeling;
             let speaker = speaker.or_else(|| last.filter(|_| !waiting).and_then(|p| p.speaker));
             let part = Part { segment: segment.id, run, text };
-            // 글 다듬기가 줄을 나눈 구간은 새 문단이다.
+            // 자동 포맷이 줄을 나눈 구간은 새 문단이다.
             let broken = run == 0 && segment.text.starts_with('\n');
             let joined = |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !broken && !ended(p);
             match paragraphs.last_mut().filter(joined) {

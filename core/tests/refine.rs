@@ -1,4 +1,4 @@
-//! 글 다듬기를 시험 자료로 확인한다. 자료의 형식은 `refine/ko.txt`에 있다.
+//! 자동 포맷을 시험 자료로 확인한다. 자료의 형식은 `refine/ko.txt`에 있다.
 
 use verbatim_core::{
     refine::{Piece, Refined, Rules, apply, refine, refine_all},

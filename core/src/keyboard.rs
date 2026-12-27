@@ -383,7 +383,7 @@ pub struct Typing {
     origin: Origin,
     /// 글의 끝에 마침표를 적지 않을지 여부.
     phrase: bool,
-    /// 글 다듬기가 목록으로 나눌 수 있는 입력란인지 여부.
+    /// 자동 포맷이 목록으로 나눌 수 있는 입력란인지 여부.
     lines: bool,
     style: Style,
     drops_stop: bool,

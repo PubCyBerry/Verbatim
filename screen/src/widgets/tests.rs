@@ -122,7 +122,7 @@ fn everything_that_can_be_pressed_has_a_name_and_is_tall_enough() {
 #[test]
 fn a_switch_asks_for_the_change_and_moves_when_the_state_comes() {
     let mut rig = Rig::new(PageName::Settings, full(), SHAPE, 1.0);
-    let clean = rig.named("글 다듬기");
+    let clean = rig.named("자동 포맷");
     assert_eq!((clean.node.role, clean.node.on), (Role::Switch, Some(true)));
     let at = clean.rect.center();
     rig.touch(TouchKind::Down, at);
@@ -135,7 +135,7 @@ fn a_switch_asks_for_the_change_and_moves_when_the_state_comes() {
     state.settings.clean = false;
     rig.screen.apply(Event::State(Box::new(state)), rig.now);
     assert_eq!(rig.screen.frame(rig.now, &mut rig.stage), Next::Vsync);
-    assert_eq!(rig.named("글 다듬기").node.on, Some(false));
+    assert_eq!(rig.named("자동 포맷").node.on, Some(false));
     rig.settle();
 }
 
@@ -148,7 +148,7 @@ fn the_knob_grows_while_its_row_is_pressed() {
         wide.fold(0.0, f32::max)
     };
     assert_eq!(knob(&rig), 22.0);
-    let at = rig.named("글 다듬기").rect.center();
+    let at = rig.named("자동 포맷").rect.center();
     rig.touch(TouchKind::Down, at);
     let drawn = rig.stage.drawn;
     // 길게 눌러도 하는 일이 없는 줄이라 누르고 있는 동안에도 멈춘다.
@@ -398,62 +398,31 @@ fn the_aligner_row_follows_its_file() {
 }
 
 #[test]
-fn tidying_tells_what_it_needs() {
-    const TITLE: &str = "말이 끝나면 저절로 다듬기";
+fn auto_format_leads_to_the_language_model_it_needs() {
+    const FORMAT: &str = "자동 포맷";
+    const MORE: &str = "Gemma 4 E2B로 더 정리하기";
+    let tidier = verbatim_core::catalog::Model::tidier();
     let mut state = full();
-    let shape = Shape { height: 3_000.0, ..SHAPE };
-    // 언어 모델이 없으면 받는 곳을 연다.
-    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
-    let row = rig.named(TITLE).clone();
-    assert_eq!((row.node.name.as_str(), row.node.on), ("말이 끝나면 저절로 다듬기, Gemma 4 E2B를 받으면 씁니다", None));
+    let rows = |state: &State| {
+        let rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
+        let more = rig.screen.nodes().iter().find(|placed| placed.node.name == MORE);
+        (rig.named(FORMAT).node.on, more.and_then(|placed| placed.node.value.clone()))
+    };
+    // 모델이 없어도 규칙으로는 정리하므로 켜고 끌 수 있다.
+    assert_eq!(rows(&state), (Some(true), Some("받기".to_owned())));
+    // 화면이 낮아도 받을 모델의 줄이 보인다.
+    let mut rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
+    let row = rig.named(MORE).clone();
     assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
     assert_eq!(rig.screen.page_name(), PageName::Models);
-    // 화면이 낮아도 받을 모델의 줄이 보인다. 앞 페이지로 돌아가 다시 열면 처음부터 보인다.
-    let mut rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
-    let row = rig.named(TITLE).clone();
-    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
     rig.settle();
-    let model = verbatim_core::catalog::Model::tidier().title();
-    let shown = rig.named(&model).rect;
+    let shown = rig.named(&tidier.title()).rect;
     assert!(shown.y > SHAPE.insets[0] && shown.y + shown.h < SHAPE.height - 100.0, "{shown:?}");
 
-    state.model_mut(verbatim_core::catalog::Model::tidier()).file.installed = true;
-    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
-    let row = rig.named(TITLE).clone();
-    assert_eq!((row.node.on, row.clicks), (Some(true), true));
-    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
-    assert_eq!(rig.screen.take_orders()[1], Order::Ask(Command::Change(Change::Tidy(false))));
-
-    // 글 다듬기를 끄면 켜 두었어도 꺼진 모양이고 눌리지 않는다.
+    // 껐으면 받으라고 하지 않는다.
     state.settings.clean = false;
-    let rig = Rig::new(PageName::Settings, state, shape, 1.0);
-    let row = rig.named(TITLE);
-    assert_eq!((row.node.on, row.node.enabled, row.clicks), (Some(false), false, false));
-}
-
-#[test]
-fn doubtful_answers_are_chosen_only_while_tidying() {
-    const TITLE: &str = "확실하지 않아도 고치고 알리기";
-    let shape = Shape { height: 3_000.0, ..SHAPE };
-    let row = |state: &State| {
-        let rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
-        let row = rig.named(TITLE);
-        (row.node.on, row.node.enabled, row.clicks)
-    };
-    let dim = (Some(false), false, false);
-    // 언어 모델이 없다.
-    let mut state = full();
-    assert_eq!(row(&state), dim);
-
-    state.model_mut(verbatim_core::catalog::Model::tidier()).file.installed = true;
-    assert_eq!(row(&state), (Some(true), true, true));
-    let mut rig = Rig::new(PageName::Settings, state.clone(), shape, 1.0);
-    let key = rig.named(TITLE).key;
-    assert!(rig.screen.perform(key, Gesture::Click, rig.now));
-    assert_eq!(rig.screen.take_orders()[1], Order::Ask(Command::Change(Change::Doubtful(false))));
-
-    state.settings.tidy = false;
-    assert_eq!(row(&state), dim);
-    (state.settings.tidy, state.settings.clean) = (true, false);
-    assert_eq!(row(&state), dim);
+    assert_eq!(rows(&state), (Some(false), None));
+    state.settings.clean = true;
+    state.model_mut(tidier).file.installed = true;
+    assert_eq!(rows(&state), (Some(true), None));
 }
