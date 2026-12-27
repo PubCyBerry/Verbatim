@@ -703,8 +703,10 @@ impl Screen {
             return false;
         }
         let left = self.pages.pop().expect("there are at least two");
-        self.pages.last_mut().expect(HOME).page.returned();
+        let below = self.pages.last_mut().expect(HOME);
+        let (acts, place) = (below.page.returned(), below.board.place);
         self.turn(turn(left.turn), left.board, now);
+        self.run(acts, place, now);
         true
     }
 

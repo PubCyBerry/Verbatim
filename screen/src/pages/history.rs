@@ -141,8 +141,10 @@ impl Page for History {
         open
     }
 
-    fn returned(&mut self) {
+    fn returned(&mut self) -> Vec<Act> {
         self.stale = true;
+        // 가려진 동안 온 답은 받지 못했고, 찾는 말이 있는 기록이 새로 생겼을 수도 있다.
+        self.ask()
     }
 
     fn changed(&mut self, event: &Event, _: &Data, _: Time) -> Vec<Act> {
@@ -163,11 +165,18 @@ impl Page for History {
             self.stale |= self.search.found.take().is_some();
             return Vec::new();
         }
-        vec![Act::Do(Order::Ask(Command::Search(text.to_owned())))]
+        self.ask()
     }
 }
 
 impl History {
+    /// 찾는 말이 있으면 찾아 달라고 한다.
+    fn ask(&self) -> Vec<Act> {
+        let query = &self.search.query;
+        let asks = self.search.open && !query.trim().is_empty();
+        asks.then(|| Act::Do(Order::Ask(Command::Search(query.clone())))).into_iter().collect()
+    }
+
     /// 제목과 찾기 버튼. 버튼을 누르면 입력란이 제목 위로 펼쳐진다.
     fn head(&mut self, stack: &mut Stack, room: &mut Room) {
         let search = &mut self.search;

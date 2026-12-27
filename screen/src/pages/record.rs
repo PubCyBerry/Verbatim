@@ -59,8 +59,9 @@ impl Page for Record {
         Vec::new()
     }
 
-    fn returned(&mut self) {
+    fn returned(&mut self) -> Vec<Act> {
         self.paper.reading.returned();
+        Vec::new()
     }
 
     fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
