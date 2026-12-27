@@ -489,6 +489,11 @@ impl Waiting {
         Self::new(None, text, if done { Stage::Done } else { Stage::Open })
     }
 
+    /// 손으로 친 글이고, 말에 이어 붙는 문장 부호가 아닌지 여부.
+    fn is_letter(&self) -> bool {
+        self.id.is_none() && !self.text.is_empty() && !is_mark(&self.text)
+    }
+
     fn is_done(&self) -> bool {
         self.stage == Stage::Done
     }
@@ -1708,19 +1713,57 @@ impl Typing {
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
     ///
     /// 받아쓴 것은 모두 잊고, 입력란을 다시 여는 앱인지와 밑줄이 풀렸는지만 기억한다. 그런 앱에서는 나눠 지우면 뒤의 것이 버려진다.
+    ///
+    /// 말한 뒤에 손으로 친 글은 그 자리에 다시 넣는다. 말에 바로 이어 친 문장 부호는 말한 글과 함께 없앤다.
     pub fn retract(&mut self) -> Vec<Edit> {
+        if !self.shows_speech() {
+            // 보인 글이 없는데 빈 글을 넣으면 사용자가 골라 둔 글이 지워진다. 기다리던 구간만 잊는다. 그 때문에 확정하지 못한 친 글은 확정한다.
+            // 밑줄 친 채로 두면 다음에 친 글자가 그 글을 모두 덮는다.
+            self.waiting.retain(|w| w.id.is_none());
+            return self.flush();
+        }
+        let hands = if self.keeps_hand() { self.fitted(false) } else { Vec::new() };
         let last = std::mem::take(self);
         (self.restless, self.loose) = (last.restless, last.loose);
-        let (shown, typed) = (!last.composed.is_empty(), !last.typed.is_empty());
+        let shown = !last.composed.is_empty();
         // 밑줄이 남아 있어도 그런 앱에서는 확정한 글과 함께 고르게 한다.
         let composed = match last.loose || last.restless {
             true => Edit::Retake(last.composed),
             false => Edit::Compose(String::new()),
         };
-        // 보인 글이 없는데 빈 글을 넣으면 사용자가 골라 둔 글이 지워진다.
         // 밑줄 친 글만 있어도 확정한 글을 지우는 일을 함께 낸다. 그래야 앱이 답하지 않을 때 밑줄 친 글을 비운다.
-        let edits = [shown.then_some(composed), (shown || typed).then(|| Edit::Remove(last.typed.to_string()))];
-        edits.into_iter().flatten().collect()
+        let removed = Edit::Remove(last.typed.to_string());
+        let mut edits: Vec<Edit> = shown.then_some(composed).into_iter().chain([removed]).collect();
+        let mut put = String::new();
+        let typed = last.waiting.into_iter().zip(hands).filter(|(w, _)| w.id.is_none());
+        for (w, Fitted { text, .. }) in typed.skip_while(|(w, _)| !w.is_letter()) {
+            if w.is_done() {
+                put += &text;
+            } else {
+                // 자판이 아직 조합하고 있는 글자다.
+                self.composed = text;
+                self.waiting = vec![w];
+            }
+        }
+        edits.extend((!put.is_empty()).then_some(Edit::Commit(put)));
+        edits.extend((!self.composed.is_empty()).then(|| Edit::Compose(self.composed.clone())));
+        edits
+    }
+
+    /// 말한 글이 입력란에 보이는지 여부.
+    fn shows_speech(&self) -> bool {
+        let shown = !self.composed.is_empty() && self.waiting.iter().any(|w| w.id.is_some() && !w.text.is_empty());
+        !self.typed.is_empty() || shown
+    }
+
+    /// 말한 글의 뒤에 손으로 친 글자가 확정되지 않은 채 보이는지 여부.
+    fn keeps_hand(&self) -> bool {
+        !self.composed.is_empty() && self.waiting.iter().any(Waiting::is_letter)
+    }
+
+    /// 버릴 때 읽어 확인해야 하는 글. 손으로 친 글이 섞여 있으면, 말한 글이 그 앞에 그대로 있는 것을 확인하지 않고는 지우지 않는다.
+    pub fn mixed(&self) -> Option<String> {
+        (self.shows_speech() && self.keeps_hand()).then(|| format!("{}{}", &*self.typed, self.composed))
     }
 
     /// 입력란에 밑줄을 그어 보여 주는 글.
@@ -3031,6 +3074,21 @@ mod tests {
                 typing.revert();
                 assert_eq!(typing.unsaid(), left, "{follows} {called}");
             }
+        }
+    }
+
+    #[test]
+    fn a_mark_typed_right_after_the_speech_is_taken_back_with_it() {
+        for (typed, left) in [(vec!["?"], ""), (vec!["세", "?"], "세?"), (vec!["?", "세"], "세")] {
+            let (mut app, mut typing) = (Restless::default(), Typing::new("", SENTENCE, 0));
+            let edits = typing.update(&segment(0, Queued, "가요"));
+            app.write(&mut typing, edits);
+            for text in &typed {
+                let edits = typing.hand(text, true);
+                app.write(&mut typing, edits);
+            }
+            app.apply(typing.retract());
+            assert_eq!(app.text.trim(), left, "{typed:?}");
         }
     }
 }
