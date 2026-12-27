@@ -2122,7 +2122,13 @@ impl Keyboard {
         if self.stale && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
             self.stale = false;
             let around = self.around(env)?;
-            self.typing.iter_mut().for_each(|typing| typing.follow(around.clone()));
+            if let Some(typing) = &mut self.typing {
+                typing.follow(around);
+                if typing.starts_over() {
+                    // 보낸 글의 답은 새로 하는 말에 맞지 않는다.
+                    self.tidying.forget();
+                }
+            }
         }
         if self.call(env, segment)? {
             return Ok(());

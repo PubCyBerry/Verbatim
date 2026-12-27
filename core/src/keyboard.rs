@@ -1733,6 +1733,18 @@ impl Typing {
         (self.held, self.sealed, self.halted) = (None, None, false);
     }
 
+    /// 앞뒤를 읽어 보니 칸이 비어 있고 말한 글도 없으면, 다음 말을 처음 하는 말로 본다. 그랬으면 `true`다.
+    ///
+    /// 말하는 도중에 보내면 글이 없어져 손을 댄 것으로 알지만, 빈 칸에는 손을 댄 글이 남아 있지 않다. 글자가 하나라도 있으면 사용자가 고친
+    /// 것과 구별할 수 없으므로 그대로 둔다. [`Self::follow`]에 방금 읽은 앞뒤의 글을 넘긴 바로 뒤에 부른다.
+    pub fn starts_over(&mut self) -> bool {
+        let around = &self.around;
+        let bare = !around.unread && around.before.is_empty() && around.after.is_empty();
+        let empty = bare && self.typed.is_empty() && self.waiting.iter().all(|w| w.text.is_empty());
+        self.fresh |= empty && self.tidies && !self.phrase;
+        empty
+    }
+
     /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
     pub fn moved(&mut self, around: impl Into<Around>) {
         self.fresh = false;

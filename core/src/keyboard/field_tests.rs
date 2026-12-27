@@ -1018,6 +1018,14 @@ impl Keyboard {
             self.stale = false;
             let around = self.around();
             self.typing.follow(around);
+            if self.typing.starts_over() {
+                self.tidying.forget();
+                // 빈 칸에는 손을 댄 글이 없다.
+                self.handled = false;
+                if !self.input.text.is_empty() {
+                    self.fail("the speech starts over in a field with text");
+                }
+            }
         }
         if self.call(segment) {
             return;
