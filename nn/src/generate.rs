@@ -294,12 +294,46 @@ impl Loop {
         Some(Self { first, block, end })
     }
 
-    /// `at`에서 되풀이를 떠난 글에서 묶음을 하나만 남긴다.
-    fn leave(self, tokens: &[u32], at: usize) -> Vec<u32> {
-        let once = self.first + self.block;
-        let rest = (at - once) % self.block;
-        [&tokens[..once], &tokens[at - rest..at]].concat()
+    /// 글에 있는 되풀이를 앞에서부터 모두 찾는다.
+    fn find_all(tokens: &[u32]) -> Vec<Self> {
+        let mut all: Vec<Self> = Vec::new();
+        while let from = all.last().map_or(0, |last| last.end)
+            && let Some(Self { first, block, end }) = Self::find(&tokens[from..])
+        {
+            all.push(Self { first: from + first, block, end: from + end });
+        }
+        all
     }
+
+    /// 모델이 빠져나오지 못한 되풀이와, 그 앞에서 스스로 끝낸 되풀이. 되풀이하지 않던 말이 뒤에 이어지면 스스로 끝낸 것이다. 조금씩
+    /// 달라지며 되풀이하는 것에는 같은 말만 이어진다.
+    fn find_stuck(tokens: &[u32]) -> Option<(Vec<Self>, Self)> {
+        let all = Self::find_all(tokens);
+        let goes_on = |index: usize| {
+            let (own, until) = (&all[index], all.get(index + 1).map_or(tokens.len(), |next| next.first));
+            has_other_words(&tokens[own.end..until], &tokens[own.first..own.end])
+        };
+        let stuck = (0..all.len()).find(|&index| !goes_on(index)).unwrap_or(0);
+        all.get(stuck).map(|found| (all[..stuck].to_vec(), *found))
+    }
+
+    /// `tokens`의 되풀이마다 묶음을 하나만 남긴다. 묶음의 가운데에서 끝난 것은 말하던 데까지 남긴다.
+    fn once(tokens: &[u32], loops: &[Self]) -> Vec<u32> {
+        let (mut text, mut from) = (Vec::new(), 0);
+        for Self { first, block, end } in loops {
+            let once = first + block;
+            text.extend(&tokens[from..once]);
+            from = end - (end - once) % block;
+        }
+        text.extend(&tokens[from..]);
+        text
+    }
+}
+
+/// 되풀이하던 말 `said`가 아닌 말이 `tokens`에 있는지 여부. 조금 달라진 되풀이에는 다른 토큰이 하나쯤 섞이므로 두 가지부터 센다.
+fn has_other_words(tokens: &[u32], said: &[u32]) -> bool {
+    let mut others = tokens.iter().filter(|token| !said.contains(token));
+    others.next().is_some_and(|first| others.any(|other| other != first))
 }
 
 /// 되풀이를 떠나 다시 쓰는 횟수의 한도.
@@ -308,7 +342,8 @@ const ESCAPES: usize = 2;
 /// 되풀이에 빠져 한도에 닿은 글을 고친다. `start`는 글을 쓰기 전에 모델의 상태에 있던 토큰의 수이고, 글을 쓴 뒤에 바로 부른다.
 ///
 /// 되풀이하는 동안에도 모델은 음성을 따라가므로, 되풀이한 말이 끝난 곳에서는 뒤에 이어지는 말의 점수가 되풀이하는 말에 가까워진다. 가장 가까운
-/// 자리로 돌아가 그 말을 고르고 이어 쓴다. 되풀이한 묶음은 하나만 남긴다. 그래도 글을 끝내지 못하면 되풀이하기 전까지만 남긴다.
+/// 자리로 돌아가 그 말을 고르고 이어 쓴다. 되풀이한 묶음은 하나만 남긴다. 그래도 글을 끝내지 못하면 또 되풀이하기
+/// 전까지 남긴다. 되풀이하던 말만 다시 나왔으면 그것도 버린다.
 ///
 /// 되풀이한 횟수는 알 수 없어 이어진 숫자는 틀릴 수 있으므로, 끝까지 썼어도 [`Stop::Repeated`]로 끝난 글이다.
 pub fn leave_repeats(
@@ -319,36 +354,49 @@ pub fn leave_repeats(
     generated: &mut Generated,
     aborted: &dyn Fn() -> bool,
 ) {
-    let Some(mut found) = Loop::find(&generated.tokens).filter(|_| generated.stop == Stop::Limit) else { return };
+    let Some((mut before, mut found)) = Loop::find_stuck(&generated.tokens).filter(|_| generated.stop == Stop::Limit)
+    else {
+        return;
+    };
     let room = limits.tokens - start;
+    let said = generated.tokens[found.first..found.end].to_vec();
     let mut tokens = std::mem::take(&mut generated.tokens);
-    generated.tokens = tokens[..found.first + found.block].to_vec();
     generated.stop = Stop::Repeated;
+    generated.tokens = Loop::once(&tokens[..found.first + found.block], &before);
+    let sure = generated.tokens.len();
+    // 되풀이를 떠난 자리까지의 글.
     let mut text = Vec::new();
     for _ in 0..ESCAPES {
         let (at, next) = way_out(model, pools, start, &tokens, found, &mut generated.passes);
         if next == model.end() {
             // 뒤에 한 말이 정말 없는지는 알 수 없다.
-            return;
+            break;
         }
-        text.extend(found.leave(&tokens, at));
+        before.push(Loop { end: at, ..found });
+        text.extend(Loop::once(&tokens[..at], &before));
         start = model.truncate(start + at);
         let limits = Limits { tokens: start + 1 + room, ..limits };
         let more = generate(model, pools, &[next], None, &mut Previous::new(&[]), limits, aborted);
         generated.passes += more.passes;
-        tokens = [&[next], &more.tokens[..]].concat();
-        match (more.stop, Loop::find(&tokens)) {
-            (Stop::End, None) => {
-                generated.tokens = [text, tokens].concat();
-                return;
-            }
-            (Stop::Limit, Some(again)) => found = again,
-            (Stop::Aborted, _) => {
-                generated.stop = Stop::Aborted;
-                return;
-            }
-            _ => return,
+        if more.stop == Stop::Aborted {
+            generated.stop = Stop::Aborted;
+            break;
         }
+        tokens = [&[next], &more.tokens[..]].concat();
+        let all = Loop::find_all(&tokens);
+        if more.stop == Stop::End && all.is_empty() {
+            generated.tokens = [text, tokens].concat();
+            return;
+        }
+        let Some(again) = Loop::find_stuck(&tokens).filter(|_| more.stop == Stop::Limit) else {
+            generated.tokens = [text, Loop::once(&tokens, &all)].concat();
+            break;
+        };
+        (before, found) = again;
+        generated.tokens = [&text[..], &Loop::once(&tokens[..found.first + found.block], &before)].concat();
+    }
+    if !has_other_words(&generated.tokens[sure..], &said) {
+        generated.tokens.truncate(sure);
     }
 }
 
@@ -411,22 +459,34 @@ mod tests {
         assert!(repeating_block(&changed, &AT_THE_LIMIT).is_none());
         let found = Loop::find(&changed).unwrap();
         assert_eq!(found, Loop { first: 3, block: 2, end: 43 });
-        assert_eq!(found.leave(&changed, 5), [1, 2, 3, 7, 8]);
-        assert_eq!(found.leave(&changed, 21), [1, 2, 3, 7, 8]);
+        let leave = |at: usize| Loop::once(&changed[..at], &[Loop { end: at, ..found }]);
+        assert_eq!(leave(5), [1, 2, 3, 7, 8]);
+        assert_eq!(leave(21), [1, 2, 3, 7, 8]);
         // 묶음의 가운데에서 떠나면 말하던 데까지 남긴다.
-        assert_eq!(found.leave(&changed, 22), [1, 2, 3, 7, 8, 7]);
+        assert_eq!(leave(22), [1, 2, 3, 7, 8, 7]);
         assert_eq!(Loop::find(&[5].repeat(40)), Some(Loop { first: 0, block: 1, end: 40 }));
         assert_eq!(Loop::find(&(0..100).collect::<Vec<_>>()), None);
     }
 
-    /// "1 2"를 쓰고 9를 `said`번 말한 뒤 "3 4"를 말한 음성. 되풀이에 빠지면 9를 끝없이 쓴다.
+    #[test]
+    fn a_loop_that_ended_with_other_words_is_not_the_stuck_one() {
+        let two = [&[1, 2][..], &[9].repeat(40), &[3, 4], &[8].repeat(50)].concat();
+        let [nines, eights] = [Loop { first: 2, block: 1, end: 42 }, Loop { first: 44, block: 1, end: 94 }];
+        assert_eq!(Loop::find_all(&two), [nines, eights]);
+        assert_eq!(Loop::find_stuck(&two), Some((vec![nines], eights)));
+        assert_eq!(Loop::once(&two, &[nines, eights]), [1, 2, 9, 3, 4, 8]);
+        assert!(has_other_words(&[7, 3, 4], &[7, 8]) && !has_other_words(&[7, 3, 3, 8], &[7, 8]));
+        // 묶음이 조금 달라져도 같은 말을 되풀이하고 있으면 처음 것에서 빠져나와야 한다.
+        let changed = [&[7, 8].repeat(20)[..], &[8, 7, 7], &[8, 7, 7].repeat(20)].concat();
+        assert_eq!(Loop::find_stuck(&changed).map(|(before, found)| (before.len(), found.first)), Some((0, 0)));
+    }
+
+    /// 정해 둔 점수를 내는 모델. 지금까지 넣은 토큰을 받아 첫째와 둘째로 고를 토큰을 돌려주는 함수와, 두 점수의 차이다.
     struct Stuck {
-        said: usize,
+        next: fn(&[u32]) -> (u32, u32, f32),
         fed: Vec<u32>,
         logits: Vec<Vec<f32>>,
         best: Vec<u32>,
-        /// 뒤에 말한 것이 있는지 여부.
-        more: bool,
     }
 
     impl Model for Stuck {
@@ -434,20 +494,13 @@ mod tests {
             self.logits.clear();
             for &token in tokens {
                 self.fed.push(token);
-                let nines = self.fed.iter().filter(|&&token| token == 9).count();
-                let after = if self.more { 3 } else { 0 };
-                let mut logits = vec![0.0; 10];
-                match token {
-                    7 => logits[1] = 5.0,
-                    1 => logits[2] = 5.0,
-                    3 => logits[4] = 5.0,
-                    4 => logits[0] = 5.0,
-                    _ => (logits[9], logits[after]) = (9.0, 8.0 - nines.abs_diff(self.said) as f32 / 100.0),
-                }
+                let (first, second, gap) = (self.next)(&self.fed);
+                let mut logits = vec![0.0; VOCAB];
+                (logits[second as usize], logits[first as usize]) = (9.0 - gap, 9.0);
                 self.logits.push(logits);
             }
             self.logits.drain(..from);
-            let best = |logits: &Vec<f32>| (0..10).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap() as u32;
+            let best = |logits: &Vec<f32>| (0..VOCAB).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap() as u32;
             self.best = self.logits.iter().map(best).collect();
             &self.best
         }
@@ -480,15 +533,109 @@ mod tests {
         }
     }
 
+    const VOCAB: usize = 600;
+
+    /// `next`가 쓴 글을 `leave_repeats`로 고친다.
+    fn leave(next: fn(&[u32]) -> (u32, u32, f32), aborted: &dyn Fn() -> bool) -> (Vec<u32>, Stop) {
+        let mut model = Stuck { next, fed: Vec::new(), logits: Vec::new(), best: Vec::new() };
+        let (mut pools, limits) = (Pools::new(1), Limits { tokens: 100, stop_repeats: false });
+        let mut out = generate(&mut model, &mut pools, &[7], None, &mut Previous::new(&[]), limits, &|| false);
+        assert_eq!((out.stop, out.tokens.len()), (Stop::Limit, 99));
+        leave_repeats(&mut model, &mut pools, 1, limits, &mut out, aborted);
+        (out.tokens, out.stop)
+    }
+
+    /// 끝에 `token`이 이어진 수.
+    fn run(fed: &[u32], token: u32) -> usize {
+        fed.iter().rev().take_while(|&&fed| fed == token).count()
+    }
+
+    /// 21번 말한 곳에서 `other`가 가장 가까워지는, 빠져나오지 못하는 되풀이.
+    fn stuck(fed: &[u32], token: u32, other: u32) -> (u32, u32, f32) {
+        (token, other, 1.0 + run(fed, token).abs_diff(21) as f32 / 100.0)
+    }
+
     #[test]
     fn words_after_a_loop_are_written() {
-        for (more, text) in [(true, &[1, 2, 9, 3, 4][..]), (false, &[1, 2, 9][..])] {
-            let mut model = Stuck { said: 21, fed: Vec::new(), logits: Vec::new(), best: Vec::new(), more };
-            let (mut pools, limits) = (Pools::new(1), Limits { tokens: 100, stop_repeats: false });
-            let mut out = generate(&mut model, &mut pools, &[7], None, &mut Previous::new(&[]), limits, &|| false);
-            assert_eq!((out.stop, out.tokens.len()), (Stop::Limit, 99));
-            leave_repeats(&mut model, &mut pools, 1, limits, &mut out, &|| false);
-            assert_eq!((&out.tokens[..], out.stop), (text, Stop::Repeated));
-        }
+        let with_more = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => (4, 0, 5.0),
+            4 => (0, 1, 5.0),
+            _ => stuck(fed, 9, 3),
+        };
+        assert_eq!(leave(with_more, &|| false), (vec![1, 2, 9, 3, 4], Stop::Repeated));
+        assert_eq!(leave(with_more, &|| true), (vec![1, 2, 9], Stop::Aborted));
+        let nothing_more = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            _ => stuck(fed, 9, 0),
+        };
+        assert_eq!(leave(nothing_more, &|| false), (vec![1, 2, 9], Stop::Repeated));
+    }
+
+    #[test]
+    fn words_between_two_loops_are_kept() {
+        // 모델이 9를 40번 쓰고 스스로 3 4로 넘어간 뒤 8에서 빠져나오지 못하고, 뒤에 한 말은 없다.
+        let ended = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => (4, 0, 5.0),
+            4 | 8 => stuck(fed, 8, 0),
+            _ if run(fed, 9) == 40 => (3, 9, 5.0),
+            _ => (9, 0, 0.5),
+        };
+        assert_eq!(leave(ended, &|| false), (vec![1, 2, 9, 3, 4, 8], Stop::Repeated));
+        // 9에서 빠져나온 뒤 8에서 다시 빠져나오지 못한다.
+        let twice = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => (4, 0, 5.0),
+            4 | 8 => stuck(fed, 8, 0),
+            _ => stuck(fed, 9, 3),
+        };
+        assert_eq!(leave(twice, &|| false), (vec![1, 2, 9, 3, 4, 8], Stop::Repeated));
+    }
+
+    #[test]
+    fn rewritten_words_are_kept_however_the_text_ends() {
+        // 다시 쓴 글에 되풀이가 있지만 모델이 스스로 끝냈다.
+        let ends = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => (8, 0, 5.0),
+            8 if run(fed, 8) == 40 => (5, 8, 5.0),
+            8 => (8, 0, 5.0),
+            5 => (0, 1, 5.0),
+            _ => stuck(fed, 9, 3),
+        };
+        assert_eq!(leave(ends, &|| false), (vec![1, 2, 9, 3, 8, 5], Stop::Repeated));
+        // 다시 쓴 글이 되풀이 없이 한도에 닿았다.
+        let goes_on = |fed: &[u32]| match *fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            token @ 10.. => (token + 1, 0, 5.0),
+            _ => stuck(fed, 9, 10),
+        };
+        let (text, stop) = leave(goes_on, &|| false);
+        assert_eq!((&text[..5], text.len(), stop), (&[1, 2, 9, 10, 11][..], 3 + 100, Stop::Repeated));
+        // 빠져나왔지만 하던 말만 조금 다르게 되풀이한다.
+        let same = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => stuck(fed, 3, 9),
+            _ => stuck(fed, 9, 3),
+        };
+        assert_eq!(leave(same, &|| false), (vec![1, 2, 9], Stop::Repeated));
+        // 빠져나온 곳마다 다시 되풀이해서 횟수를 다 썼다.
+        let again = |fed: &[u32]| match fed.last().unwrap() {
+            7 => (1, 0, 5.0),
+            1 => (2, 0, 5.0),
+            3 => stuck(fed, 3, 4),
+            4 => stuck(fed, 4, 5),
+            5 => stuck(fed, 5, 6),
+            _ => stuck(fed, 9, 3),
+        };
+        assert_eq!(leave(again, &|| false), (vec![1, 2, 9, 3, 4], Stop::Repeated));
     }
 }
