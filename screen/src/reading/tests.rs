@@ -379,7 +379,7 @@ fn a_long_press_selects_the_word_and_holds_the_text() {
     rig.frame();
     let orders = rig.screen.take_orders();
     let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
-    assert_eq!((selection.from, selection.to), ((0, 3), (0, 6)));
+    assert_eq!((selection.from, selection.to, selection.panel), ((0, 3), (0, 6), None));
     assert_eq!((selection.blocks[0].spots[0].rect.x, selection.blocks[0].spots[0].rect.y), (MARGIN, TOP));
     // 손잡이는 위의 버튼과 아래의 막대에 겹치지 않는다.
     let (from, to) = selection.seen;

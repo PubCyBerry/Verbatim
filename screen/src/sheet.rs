@@ -189,6 +189,7 @@ impl Page for Panel {
             let spots = selection.blocks.iter_mut().flat_map(|block| &mut block.spots);
             spots.for_each(|spot| spot.rect = spot.rect.shifted(x, below - room.top));
             selection.seen = (top + handle, room.height - room.insets[2]);
+            selection.panel = Some(colors.raised);
             self.selecting = Some((width, height));
             room.order(Order::Select(Some(selection)));
         } else if self.selecting.take_if(|size| *size != (width, height)).is_some() {

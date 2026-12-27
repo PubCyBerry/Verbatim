@@ -1,7 +1,7 @@
 //! 받아쓴 글을 고르고 복사하는 것.
 //!
 //! 화면의 글과 같은 자리에 글자가 투명한 시스템의 `TextView`를 화면의 아래에 겹친다. 고른 면, 손잡이, 확대경, 메뉴는 시스템이
-//! 맡고, 손가락은 화면이 받는다.
+//! 맡고, 손가락은 화면이 받는다. 창은 불투명해 아래에 깐 것이 보이지 않으므로, 창의 글을 고를 때는 화면의 위에 겹친다.
 
 use std::cell::RefCell;
 
@@ -11,7 +11,8 @@ use jni::{
     objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jint},
 };
-use verbatim_screen::{Cover, Row, Selection, TextBlock};
+use verbatim_core::paint::Color;
+use verbatim_screen::{Cover, Row, Selection, TextBlock, veil};
 
 use super::{
     super::{call_parent, keyboard, load_class},
@@ -66,13 +67,14 @@ pub fn release() {
 /// 화면이 시킨 대로 고르기를 시작하거나 끝낸다.
 pub fn apply(env: &mut JNIEnv, selection: Option<Selection>) -> JniResult<()> {
     let Some(view) = view() else { return Ok(()) };
-    let Some(Selection { blocks, from, to, seen }) = selection else { return close(env) };
+    let Some(Selection { blocks, from, to, seen, panel }) = selection else { return close(env) };
     let same = OVERLAY.with_borrow(|overlay| {
         overlay.as_ref().and_then(|overlay| overlay.held.as_ref()).is_some_and(|held| held.blocks == blocks)
     });
     if !same {
         let Some(cover) = Cover::new(&blocks) else { return close(env) };
         lay(env, &view, &blocks, &cover, seen)?;
+        color(env, &view, panel)?;
         let held = Held { blocks, cover };
         OVERLAY.with_borrow_mut(|overlay| overlay.as_mut().expect("it has a view").held = Some(held));
     }
@@ -104,7 +106,6 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (f
     let face = blocks[0].face;
     text::dress(env, view, face)?;
     call(env, view, "setTextColor", "(I)V", &[JValue::Int(0)])?;
-    call(env, view, "setHighlightColor", "(I)V", &[JValue::Int(colors().accent_soft.0 as i32)])?;
     // 화면이 나눈 줄을 시스템이 더 나누지 않게 폭을 넉넉히 준다.
     let em = env.call_method(view, "getTextSize", "()F", &[])?.f()?;
     // 오른쪽에 맞추는 줄은 남는 폭이 왼쪽에 있어야 한다.
@@ -128,6 +129,19 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (f
     let top = cover.top as f32 + ours - theirs as f32 - from;
     call(env, view, "setTranslationX", "(F)V", &[JValue::Float(cover.left - before as f32)])?;
     call(env, view, "setTranslationY", "(F)V", &[JValue::Float(top)])
+}
+
+/// 고른 면의 색과, 화면의 위와 아래 가운데 어디에 겹칠지 정한다.
+fn color(env: &mut JNIEnv, view: &JObject, panel: Option<Color>) -> JniResult<()> {
+    let goal = colors().accent_soft;
+    let color = panel.map_or(goal, |panel| veil(panel, goal));
+    call(env, view, "setHighlightColor", "(I)V", &[JValue::Int(color.0 as i32)])?;
+    let Some(band) = OVERLAY.with_borrow(|overlay| overlay.as_ref().map(|overlay| overlay.band.clone())) else {
+        return Ok(());
+    };
+    // 틀에 바탕이 없으므로 그림자는 생기지 않는다.
+    let above = if panel.is_some() { 1.0 } else { 0.0 };
+    call(env, &band, "setTranslationZ", "(F)V", &[JValue::Float(above)])
 }
 
 /// 줄마다 화면과 같은 높이와 들여쓰기를 준 글. `left`와 `right`는 화면의 글보다 왼쪽과 오른쪽으로 넓힌
@@ -251,6 +265,18 @@ fn choose(env: &mut JNIEnv, view: &JObject, item: i32) -> JniResult<bool> {
     }
     close(env)?;
     Ok(true)
+}
+
+/// 화면의 위에 겹쳤어도 손가락은 화면이 받게 한다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_CoverText_dispatchTouchEvent")]
+extern "system" fn pass_touch(_: JNIEnv, _: JObject, _: JObject) -> jboolean {
+    0
+}
+
+/// 화면 낭독기의 손가락도 화면이 받게 한다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_CoverText_dispatchHoverEvent")]
+extern "system" fn pass_hover(_: JNIEnv, _: JObject, _: JObject) -> jboolean {
+    0
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_CoverText_onTextContextMenuItem")]
