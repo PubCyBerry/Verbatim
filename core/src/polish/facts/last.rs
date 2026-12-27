@@ -15,6 +15,16 @@ use crate::rewrite::facts::Value;
 ///
 /// `dropped`는 정한 규칙이 알리기로 한 뺀 말이다. 조용히 넣으려던 글도 맺은 말이 빠졌으면 여기에서 알릴 글로 바뀐다.
 pub fn check(said: &str, old: &[Tok], text: &str, dropped: Option<&str>) -> Result<Option<String>, Fault> {
+    look(said, old, text, dropped, false)
+}
+
+/// [`reslot`](super::reslot)이 이은 글 `text`를 넣어도 되는지 여부. 끊긴 말과 까닭이 문장을 나누지 않으므로, 두 문장이 섞였는지와 묻는 문장이
+/// 바뀌었는지는 보지 않는다.
+pub fn is_joined(said: &str, old: &[Tok], text: &str, dropped: &str) -> bool {
+    look(said, old, text, Some(dropped), true).is_ok()
+}
+
+fn look(said: &str, old: &[Tok], text: &str, dropped: Option<&str>, joined: bool) -> Result<Option<String>, Fault> {
     if let Some(word) = spans::cuts_word(said, text) {
         return Err(Fault::Removed(word));
     }
@@ -33,7 +43,7 @@ pub fn check(said: &str, old: &[Tok], text: &str, dropped: Option<&str>) -> Resu
         return Err(Fault::Mind);
     }
     if let Some(dropped) = dropped {
-        return if is_sound(old, text, dropped) { Ok(Some(dropped.to_owned())) } else { Err(Fault::Mind) };
+        return if is_sound(old, text, dropped, joined) { Ok(Some(dropped.to_owned())) } else { Err(Fault::Mind) };
     }
     if let Some(order) = drops_order(old, &new) {
         return Err(Fault::Removed(order));
@@ -48,7 +58,7 @@ pub fn check(said: &str, old: &[Tok], text: &str, dropped: Option<&str>) -> Resu
 }
 
 /// 넣고 알릴 글이 말하지 않은 때를 만들거나, 둘 다 하라는 표시가 있는 말에서 하나를 빼지 않았는지 여부.
-fn is_sound(old: &[Tok], text: &str, dropped: &str) -> bool {
+fn is_sound(old: &[Tok], text: &str, dropped: &str, joined: bool) -> bool {
     // 모델이 뒤로 옮겨 적은 말이 앞의 일을 해야 하는 까닭이면 두 번 다 하라는 말이다. "연습은 목요일에 하자. 월요일은 체육관이 비어."
     // "오후 3시에도 주세요"는 앞의 때에도 달라는 말이다.
     let last = old.len().checked_sub(1).map_or(0, |at| sentence(old, at).start);
@@ -100,8 +110,7 @@ fn is_sound(old: &[Tok], text: &str, dropped: &str) -> bool {
         && !sighs(dropped)
         && !twice(text)
         && !leaves_old(old, dropped)
-        && !mixes(old, dropped)
-        && !answers(old, text)
+        && (joined || !mixes(old, dropped) && !answers(old, text))
         && !swaps_doer(old, text)
         && !forgets(old, text)
 }
