@@ -2,7 +2,7 @@ use verbatim_core::ipc::Event;
 
 use super::*;
 use crate::{
-    Next, PageName, Screen, Shape, Time,
+    Next, PageName, Screen, Shape, Time, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
 };
 
@@ -84,4 +84,25 @@ fn a_known_word_can_be_changed_or_removed() {
     let delete = Act::Do(Order::Ask(Command::DeleteWord("Hexagon".to_owned())));
     let notice = Act::Notice { text: "단어를 뺐습니다".to_owned(), undo: Some(undo) };
     assert_eq!(form.act("delete"), [delete, Act::Back, notice]);
+}
+
+#[test]
+fn a_dictionary_that_got_shorter_than_the_scrolled_place_shows_its_end() {
+    let entries = |count: u32| (0..count).map(|i| entry(&format!("단어 {i}."), &[])).collect::<Vec<_>>();
+    let (mut screen, mut stage) = shown(entries(200));
+    let mut now = 0;
+    for _ in 0..100 {
+        for (kind, y) in [(TouchKind::Down, 700.0), (TouchKind::Move, 100.0), (TouchKind::Up, 100.0)] {
+            screen.touch(Touch { kind, pointer: 0, x: 180.0, y, at: Time::from_millis(now) });
+            now += 200;
+        }
+        screen.frame(Time::from_millis(now), &mut stage);
+        now += 5_000;
+        screen.frame(Time::from_millis(now), &mut stage);
+    }
+    let has = |screen: &Screen, word: &str| screen.nodes().iter().any(|placed| placed.node.name == word);
+    assert!(has(&screen, "단어 199."));
+    screen.apply(Event::Dictionary(entries(50)), Time::from_millis(now));
+    screen.frame(Time::from_millis(now), &mut stage);
+    assert!(has(&screen, "단어 49."));
 }
