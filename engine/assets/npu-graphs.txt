@@ -60,3 +60,25 @@ in 746 wbh_hidden f16 1 63 768
 in 747 mask f16 1 1 1 504
 in 748 scale f16 1 1 1 1
 out 749 boundary f16 1 504 2
+
+file 755040256 de3454add54544f9
+graph encoder_0
+in 1 mel f16 1 1 3001 128
+in 2 mask0 f16 1 1 1501 1
+in 3 mask1 f16 1 1 751 1
+in 4 mask2 f16 1 1 376 1
+out 5 ctc_hidden f16 1 376 768
+out 6 wbh_hidden f16 1 376 768
+out 7 enc_dec f16 1 376 1024
+
+file 660172800 98146dc907e82928
+graph encoder_0
+in 1 mel f16 1 1 128 3000
+in 2 mask f16 1 1 1 390
+out 3 enc_out f16 1 390 2048
+
+file 389611520 79126c86a139978a
+graph encoder_0
+in 1 mel f16 1 1 128 3000
+in 2 mask f16 1 1 1 390
+out 3 enc_out f16 1 390 1024
