@@ -24,12 +24,18 @@ impl Caret {
     /// 같은 칸의 커서인지 여부. 나란히 놓인 칸은 높이가 같으므로 가로도 본다.
     pub fn is_same(self, other: Self) -> bool {
         let near = self.height.min(other.height) / 2.0;
-        (self.x - other.x).abs() < near && self.is_level(other)
+        (self.x - other.x).abs() < near && (self.top - other.top).abs() < near
     }
 
-    /// 같은 높이에 있는지 여부. 보낸 글을 비우면 커서가 가로로만 옮겨 간다.
-    pub fn is_level(self, other: Self) -> bool {
-        (self.top - other.top).abs() < self.height.min(other.height) / 2.0
+    /// 여기까지 있던 글을 비웠을 때 커서가 갈 수 있는 자리인지 여부. 높이는 그대로이고 오른쪽으로는 가지 않는다.
+    fn clears_to(self, other: Self) -> bool {
+        let near = self.height.min(other.height) / 2.0;
+        (self.top - other.top).abs() < near && other.x < self.x + near
+    }
+
+    /// 빈 칸의 자리. 앞서 안 자리 `home`에서 오른쪽으로 갔으면, 글이 들어갔다는 것보다 자리가 먼저 온 것이므로 앞의 것을 쓴다.
+    pub fn or_home(self, home: Option<Self>) -> Self {
+        home.filter(|home| self.clears_to(*home) && !self.is_same(*home)).unwrap_or(self)
     }
 }
 
@@ -52,6 +58,13 @@ impl Spot {
         }
         Ok(!self.text.is_empty() && text()?.is_some_and(|text| text == self.text))
     }
+
+    /// 비어 있는 채로 다시 열린 칸이, 글을 보내고 비운 이 칸인지 여부. `home`은 이 칸이 비어 있을 때의 자리다.
+    ///
+    /// 그 자리를 모르면 엔터를 친 직후(`sent`)에만, 글을 비워 갈 수 있는 자리인지 본다.
+    pub fn is_cleared(&self, caret: Caret, home: Option<Caret>, sent: bool) -> bool {
+        home.map_or(sent && self.caret.clears_to(caret), |home| home.is_same(caret))
+    }
 }
 
 #[cfg(test)]
@@ -70,13 +83,32 @@ mod tests {
         assert!(first.is_same(caret(10.4, 336.0)));
         assert!(!first.is_same(caret(10.0, 545.0)), "아래의 칸");
         assert!(!first.is_same(caret(551.0, 335.0)), "옆의 칸");
-        assert!(first.is_level(caret(551.0, 336.0)) && !first.is_level(caret(10.0, 545.0)));
     }
 
     #[test]
     fn a_cursor_off_the_screen_has_no_caret() {
         assert_eq!(Caret::new(f32::NAN, f32::NAN, f32::NAN), None);
         assert_eq!(Caret::new(1.0, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_cleared_field_is_told_by_where_it_starts() {
+        let spot = Spot { caret: caret(300.0, 335.0), text: "보낼 말".to_owned() };
+        let (home, beside) = (caret(10.0, 335.0), caret(551.0, 335.0));
+        for sent in [false, true] {
+            assert!(spot.is_cleared(home, Some(home), sent));
+            assert!(!spot.is_cleared(beside, Some(home), sent), "옆의 칸");
+            assert!(!spot.is_cleared(caret(10.0, 545.0), Some(home), sent), "아래의 칸");
+            // 글이 있는 채로 열린 칸
+            assert_eq!(spot.is_cleared(home, None, sent), sent);
+        }
+        assert!(!spot.is_cleared(caret(10.0, 545.0), None, true));
+        assert!(!spot.is_cleared(beside, None, true), "오른쪽의 칸");
+        // 글이 들어간 자리는 빈 칸의 자리로 보지 않는다. 칸이 밀렸거나 앞의 자리가 틀렸으면 새 자리를 쓴다.
+        assert_eq!(spot.caret.or_home(Some(home)), home);
+        assert_eq!(home.or_home(Some(spot.caret)), home);
+        assert_eq!(caret(10.0, 545.0).or_home(Some(home)), caret(10.0, 545.0));
+        assert_eq!(spot.caret.or_home(None), spot.caret);
     }
 
     #[test]

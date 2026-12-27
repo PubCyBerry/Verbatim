@@ -114,6 +114,10 @@ struct Keyboard {
     placing: Option<Placing>,
     /// 듣는 동안 손으로 친 때. 엔터를 받은 웹페이지는 칸을 비우고 다시 열기도 한다.
     struck: Option<u64>,
+    /// 이 칸이 비어 있을 때 커서가 있던 자리. 페이지가 보낸 글을 비우면 커서가 여기로 돌아온다.
+    home: Option<Caret>,
+    /// 칸이 빈 채로 열린 뒤 아직 아무 글도 들어가지 않았는지 여부.
+    blank: bool,
     /// 엔터를 친 때. 듣지 않는 동안에 친 것도 센다.
     sent: Option<u64>,
     /// 듣기 시작할 때 앱이 멈춰 있었는지 여부. 그사이에 다른 칸을 눌렀을 수 있다.
@@ -557,6 +561,8 @@ impl Keyboard {
             placed: false,
             placing: None,
             struck: None,
+            home: None,
+            blank: false,
             sent: None,
             stuck: false,
             action: None,
@@ -798,6 +804,7 @@ impl Keyboard {
         if edits.is_empty() {
             return Ok(Written::Kept);
         }
+        self.blank = false;
         self.completion.write(uptime());
         let Some(mut typing) = self.typing.take() else { return Ok(Written::Lost) };
         let written = self.with_line(env, Written::Kept, |pen, line| pen.write(line, &mut typing, edits));
@@ -926,6 +933,7 @@ impl Keyboard {
     /// 커서가 옮겨졌다.
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
         self.selected = length(cursor);
+        self.blank &= cursor.start == 0;
         if self.parting.is_some() {
             // 커서를 옮겼는지는 결과를 넣기 직전에 입력란을 읽어 안다.
             self.pen.told(cursor.composed);
@@ -1082,16 +1090,16 @@ impl Keyboard {
                 self.sent = sent.then(uptime);
                 // 앱이 답하지 않는 동안 다른 칸으로 옮겼을 수 있다. 그동안 들은 말은 듣기 전의 자리와 견준 뒤에 넣는다.
                 let was = self.spot.take();
-                self.place(was, false, sent, false);
+                self.place(was, self.home, false, sent, false);
             }
         }
         Ok(())
     }
 
     /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 받아쓰던 칸이다.
-    fn place(&mut self, was: Option<Spot>, reopened: bool, sent: bool, filled: bool) {
+    fn place(&mut self, was: Option<Spot>, home: Option<Caret>, reopened: bool, sent: bool, filled: bool) {
         let since = uptime();
-        self.placing = Some(Placing { was, reopened, sent, filled, next: controller().next_typed(), since });
+        self.placing = Some(Placing { was, home, reopened, sent, filled, next: controller().next_typed(), since });
         Self::settle_later(STUCK, since);
     }
 
@@ -1171,6 +1179,9 @@ impl Keyboard {
             }
         }
         self.spot = Some(Spot { caret, text });
+        if self.blank {
+            self.home = Some(caret.or_home(self.home));
+        }
         let Some(placing) = self.placing.take() else { return Ok(()) };
         // 다른 칸으로 옮겼으면 다시 연 것부터 알려 온다. 아직 알리지 않았으면 듣기 시작한 칸의 자리다.
         let Some(was) = &placing.was else { return self.settle_place(env, &placing, true) };
@@ -1179,7 +1190,7 @@ impl Keyboard {
             error!("Verbatim", "keyboard: {}", describe(env, e));
             true
         });
-        let same = same || placing.sent && !placing.filled && was.caret.is_level(caret);
+        let same = same || !placing.filled && was.is_cleared(caret, placing.home, placing.sent);
         if !same && !placing.reopened {
             // 페이지가 밀렸거나, 옮긴 것을 앱이 아직 알리지 않았다.
             Self::settle_later(PLACING, placing.since);
@@ -2461,6 +2472,7 @@ impl Keyboard {
                         self.struck = self.hears().then(uptime);
                     }
                     if moves(action) {
+                        self.blank = false;
                         self.spot = None;
                     }
                 }
@@ -2608,6 +2620,9 @@ impl Keyboard {
             // 앞의 칸에서 친 엔터다.
             self.sent = None;
         }
+        // 웹에서는 다른 칸으로 옮겨도 다시 연 것으로 알리므로, 앞의 칸의 자리를 새 칸에 쓰지 않는다.
+        let last = self.home.take();
+        let home = placing.as_ref().and_then(|placing| placing.home).or(last);
         let sent = self.has_sent() || placing.as_ref().is_some_and(|placing| placing.sent);
         let was = placing.and_then(|placing| placing.was).or(self.spot.take());
         let struck = self.struck.is_some_and(|at| uptime() - at < STUCK);
@@ -2765,6 +2780,7 @@ impl Keyboard {
         }
         let empty = read.as_ref().is_some_and(String::is_empty);
         let filled = read.as_ref().is_some_and(|before| !before.is_empty());
+        self.blank = empty;
         let before = read.unwrap_or_default();
         self.write(env, edits.unwrap_or_default())?;
         self.scene.set_still(view::is_still(env)?);
@@ -2806,11 +2822,13 @@ impl Keyboard {
         // 엔터를 친 다음 마이크를 눌렀어도 보낸 글이 없어졌으면 같다. 멈춰 있던 앱에서는 그사이에 다른 칸을 눌렀을 수 있어 자리를 본다.
         let cleared = sent && !self.stuck && empty;
         if restless && !turned && unseen && !struck && !cleared {
-            if unplaced {
+            if !unplaced && was.is_some() {
+                self.place(was, home, true, sent, filled);
+            } else if unplaced && let Some(caret) = home {
+                self.place(Some(Spot { caret, text: String::new() }), home, true, sent, filled);
+            } else if unplaced {
                 // 같은 칸인지 알 수 없다. 앞의 칸에서 한 말일 수 있으므로 넣지 않는다.
                 self.abandon(controller().next_typed());
-            } else if was.is_some() {
-                self.place(was, true, sent, filled);
             }
         }
         for event in missed {
@@ -3334,9 +3352,11 @@ fn ask_caret(connection: GlobalRef, flags: i32) {
 struct Placing {
     /// 받아쓰던 칸. 듣기 전에 앱이 자리를 알려 준 적이 없으면 `None`이다.
     was: Option<Spot>,
+    /// 받아쓰던 칸이 비어 있을 때의 자리. 글이 있는 채로 열렸으면 모른다.
+    home: Option<Caret>,
     /// 칸이 다시 열렸는지 여부. 듣기 시작한 앱이 멈춰 있어 기다리는 중이면 거짓이다.
     reopened: bool,
-    /// 엔터를 친 직후인지 여부. 보낸 글이 비워졌을 수 있으므로 높이만 견준다.
+    /// 엔터를 친 직후인지 여부. 보낸 글이 비워졌을 수 있다.
     sent: bool,
     /// 다시 열린 칸에 글이 있는지 여부. 글이 있으면 보낸 글을 비운 칸이 아니다.
     filled: bool,
