@@ -1711,13 +1711,16 @@ impl Typing {
     pub fn retract(&mut self) -> Vec<Edit> {
         let last = std::mem::take(self);
         (self.restless, self.loose) = (last.restless, last.loose);
+        let (shown, typed) = (!last.composed.is_empty(), !last.typed.is_empty());
         // 밑줄이 남아 있어도 그런 앱에서는 확정한 글과 함께 고르게 한다.
         let composed = match last.loose || last.restless {
             true => Edit::Retake(last.composed),
             false => Edit::Compose(String::new()),
         };
-        let waits = !last.waiting.is_empty();
-        waits.then_some(composed).into_iter().chain([Edit::Remove(last.typed.to_string())]).collect()
+        // 보인 글이 없는데 빈 글을 넣으면 사용자가 골라 둔 글이 지워진다.
+        // 밑줄 친 글만 있어도 확정한 글을 지우는 일을 함께 낸다. 그래야 앱이 답하지 않을 때 밑줄 친 글을 비운다.
+        let edits = [shown.then_some(composed), (shown || typed).then(|| Edit::Remove(last.typed.to_string()))];
+        edits.into_iter().flatten().collect()
     }
 
     /// 입력란에 밑줄을 그어 보여 주는 글.
