@@ -3371,8 +3371,8 @@ fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
 
 #[path = "seen_tests.rs"]
 mod seen;
-#[path = "told_tests.rs"]
-mod told;
+#[path = "sent_tests.rs"]
+mod sent;
 
 /// 글이 바뀌자마자 다시 여는 칸에서는 처음 바꾼 뒤에 보낸 것이 버려진다. 말한 글과 정리한 글과 되돌린 글이 모두 남아야 한다.
 #[test]

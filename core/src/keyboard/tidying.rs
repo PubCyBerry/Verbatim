@@ -6,12 +6,11 @@
 //! 말이 끝나면 이번에 말한 글 전체를 한 번 정리한다. 모두 밑줄 친 글이면 그대로 두고 답을 기다리고, 앞의 글을 이미 확정했으면 나머지도
 //! 확정하고 기다렸다가 한 번에 바꾼다.
 //!
-//! 무엇을 뺐는지 알려야 하는 답은 말이 끝나기 전에는 넣지 않는다. 듣는 동안에는 알릴 자리가 없고, 그대로 보내면 할 일이 빠진 글이 나간다.
+//! 앞의 말을 거둔 것인지 확신할 수 없는 답은 말이 끝난 뒤에 넣는다. 듣는 동안에는 되돌리기 버튼이 없어, 틀린 답이면 돌아갈 수 없다.
 
 use super::{
     Edit, Typing,
     arranging::{self, Arranging, Room, Whole},
-    one_break,
     swap::Swap,
 };
 use crate::{
@@ -30,6 +29,9 @@ const LIMIT: u64 = 2500;
 
 /// 한 번에 다듬는 가장 긴 글(글자).
 const LONGEST: usize = 160;
+
+/// 말한 것을 거둔 것인지 확신할 수 없는 답도 넣을지 여부. `false`이면 확실한 답만 넣는다.
+const DOUBTFUL: bool = true;
 
 /// 할 일. 차례대로 한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +73,7 @@ pub struct Ear {
 pub enum Answer {
     /// 다듬은 글. 믿을 수 있는지 확인했다.
     Tidied(String),
-    /// 말한 것을 거둔 것인지 확신할 수 없는 글. 말이 끝나면 넣고, 무엇을 뺐는지 알린다.
+    /// 말한 것을 거둔 것인지 확신할 수 없는 글. 말이 끝나면 넣는다.
     Unsure(Unsure),
     /// 고칠 것이 없다.
     Same,
@@ -82,13 +84,12 @@ pub enum Answer {
 }
 
 impl Answer {
-    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부, `doubtful`은 확신할 수
-    /// 없는 답도 넣고 알릴지([`Settings::doubtful`](crate::settings::Settings::doubtful)) 여부다. 글에 따라 오래 걸릴 수 있으므로 입력란을 다루는 스레드에서 부르지
-    /// 않는다.
+    /// 맡긴 글 `asked`에 모델이 쓴 `answer`를 확인한다. `lines`는 줄을 나눈 글을 넣을 수 있는지([`Room::lines`]) 여부다. 글에 따라 오래 걸릴
+    /// 수 있으므로 입력란을 다루는 스레드에서 부르지 않는다.
     ///
     /// 확인하다 panic이 나면 답을 버린다. 말한 글이 그대로 남으므로 앱을 끝낼 일이 아니다.
-    pub fn check(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
-        guard(|| Self::judge(asked, answer, lines, doubtful)).unwrap_or(Self::Refused)
+    pub fn check(asked: &str, answer: &str, lines: bool) -> Self {
+        guard(|| Self::judge(asked, answer, lines, DOUBTFUL)).unwrap_or(Self::Refused)
     }
 
     fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
@@ -132,18 +133,16 @@ impl Answer {
     }
 }
 
-/// 넣고 알릴 것.
+/// 말이 끝나면 넣을 답과 그 원래 글.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Doubt {
     /// 맡긴 글.
     was: String,
-    /// 그 대신 넣은 글.
+    /// 그 대신 넣을 글.
     now: String,
-    /// 뺀 말.
-    dropped: String,
 }
 
-/// 말이 끝나면 넣을 답.
+/// 말하는 동안 받아 둔 답과 그 자리.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     /// 답을 받을 때 그 앞에 확정해 둔 말한 글.
@@ -193,14 +192,12 @@ pub struct Tidying {
     mended: Option<String>,
     /// 말하는 동안 온, 줄을 나눈 답과 그 원래 글. 말이 끝났을 때 글이 그대로면 쓴다.
     lined: Option<(String, String)>,
-    /// 말하는 동안 온, 뺀 말을 알려야 하는 답. 말이 끝났을 때 글이 그대로면 넣고 알린다.
+    /// 말하는 동안 온, 확신할 수 없는 답. 말이 끝났을 때 글이 그대로면 넣는다.
     held: Vec<Held>,
     /// `held`를 넣게 한 때와 그때의 확정한 글. 넣은 뒤에 글 전체를 묻는다.
     putting: Option<(u64, String)>,
     /// 답을 받아 넣었거나 그대로 두기로 한 글.
     answered: Option<String>,
-    /// 말한 것을 뺐는지 확신할 수 없는 채로 넣은 글.
-    doubts: Vec<Doubt>,
     /// 확정한 글에 맡긴 물음.
     arranging: Option<Arranging>,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
@@ -372,9 +369,7 @@ impl Tidying {
             } else if !room.lines && doubt.now.contains('\n') {
                 return false;
             }
-            let text = doubt.now.clone();
-            held = vec![one];
-            text
+            doubt.now.clone()
         } else {
             // 글의 일부에 줄을 나눈 답은 앞뒤의 말과 맞지 않는다.
             held.retain(|held| !held.doubt.now.contains('\n'));
@@ -390,9 +385,6 @@ impl Tidying {
         self.stop(steps);
         write(steps, typing, true, Typing::confirm);
         self.putting = again.then(|| (now, typing.typed().to_owned()));
-        for Held { doubt: Doubt { was, now, dropped }, .. } in held {
-            self.doubt(&was, &now, Some(dropped));
-        }
         self.put(typing, &text, steps);
         true
     }
@@ -430,9 +422,9 @@ impl Tidying {
         if arranging.is_none() && asked.is_none() {
             return Vec::new();
         }
-        let (answer, mut dropped) = match answer {
-            Answer::Unsure(Unsure { text, dropped }) => (Answer::Tidied(text), Some(dropped)),
-            answer => (answer, None),
+        let (answer, unsure) = match answer {
+            Answer::Unsure(Unsure { text, .. }) => (Answer::Tidied(text), true),
+            answer => (answer, false),
         };
         *match answer {
             Answer::Tidied(_) | Answer::Unsure(_) => &mut self.counts.tidied,
@@ -445,17 +437,8 @@ impl Tidying {
         let answer = match answer {
             // "그리고 저녁에는"의 "그리고"는 앞의 글과 잇는 말이라, 앞에 글이 있으면 군말이 아니다.
             Answer::Tidied(text) if typing.has_text_before(arranging.is_some()) => {
-                let (link, text) = match was.and_then(|was| polish::relink(was, &text)) {
-                    Some((link, text)) => (Some(link), text),
-                    None => (None, text),
-                };
-                // 남긴 말을 뺐다고 알리지 않는다.
-                if let (Some(link), Some(told)) = (link, &mut dropped)
-                    && let Some(rest) = told.strip_prefix(link)
-                {
-                    *told = rest.trim_start().to_owned();
-                }
-                Answer::Tidied(text)
+                let linked = was.and_then(|was| polish::relink(was, &text)).map(|(_, text)| text);
+                Answer::Tidied(linked.unwrap_or(text))
             }
             answer => answer,
         };
@@ -468,22 +451,17 @@ impl Tidying {
         };
         let mut steps = Vec::new();
         if let (Answer::Tidied(text), Some(asked), None) = (&answer, &asked, self.ear.end)
-            && let Some(dropped) = dropped.take()
+            && unsure
         {
             if self.asked_text(typing, asked).is_some() {
                 // 이어 말한 글까지 다시 물은 답이 앞의 답을 대신한다.
                 self.held.retain(|held| held.before != typing.typed());
-                let doubt = Doubt { was: asked.text.clone(), now: text.clone(), dropped };
+                let doubt = Doubt { was: asked.text.clone(), now: text.clone() };
                 self.held.push(Held { before: typing.typed().to_owned(), at: 0, doubt });
                 self.settled = Some(asked.text.clone());
             }
             steps.extend(self.follow(typing, self.ear, now));
             return steps;
-        }
-        if let Answer::Tidied(text) = &answer
-            && let Some(was) = was
-        {
-            self.doubt(was, text, dropped);
         }
         let end = self.ear.end;
         let fits = |text: &str| end.is_some_and(|room| room.lines || !text.contains('\n'));
@@ -534,36 +512,13 @@ impl Tidying {
         let Some(bundle) = typing.bundle().filter(|bundle| self.mended.as_ref() != Some(&bundle.text)) else { return };
         if let Some(mended) = typing.mended().filter(|_| !typing.continues_list()) {
             self.counts.mended += 1;
-            self.doubt(&bundle.text, &mended, None);
             write(steps, typing, false, |typing| typing.replace(bundle.last, &mended));
         }
         self.mended = typing.bundle().map(|bundle| bundle.text);
     }
 
-    /// `was`의 자리에 `now`를 넣으려고 한다. `dropped`는 거둔 것인지 확신할 수 없는 채로 뺀 말이다.
-    fn doubt(&mut self, was: &str, now: &str, dropped: Option<String>) {
-        // 다듬은 글을 다시 다듬어도 앞에서 뺀 말은 빠진 채다. 넣지 못할 수 있으므로 앞의 것도 남긴다.
-        let again: Vec<Doubt> = self.doubts.iter().filter(|doubt| times(was, &doubt.now) > 0).cloned().collect();
-        self.doubts.extend(again.into_iter().map(|doubt| Doubt { now: now.to_owned(), ..doubt }));
-        self.doubts.extend(dropped.map(|dropped| Doubt { was: was.to_owned(), now: now.to_owned(), dropped }));
-    }
-
-    /// 거둔 것인지 확신할 수 없는 채로 뺐고, 지금 "되돌리기"로 돌아갈 수 있는 말. 화면에 알린다.
-    ///
-    /// 넣지 못했거나, 되돌렸거나, 손을 댄 뒤에는 `None`이다.
-    pub fn dropped(&self, typing: &Typing) -> Option<String> {
-        let (typed, plain) = (typing.typed(), typing.untidy()?.to);
-        // 같은 말을 또 했으면 하나를 뺀 뒤에도 남아 있다.
-        let left = |was: &str| times(typed, was) > 0 && times(typed, was) >= times(&plain, was);
-        let stands = |doubt: &&Doubt| times(typed, &doubt.now) > 0 && !left(&doubt.was);
-        let mut dropped: Vec<&str> = self.doubts.iter().filter(stands).map(|doubt| doubt.dropped.as_str()).collect();
-        dropped.dedup();
-        (!dropped.is_empty()).then(|| dropped.join(" "))
-    }
-
-    /// 뺀 말을 더 알리지 않고, 알려야 하는 답은 넣지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
+    /// 말하는 동안 받아 둔 답을 넣지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
     pub fn forget(&mut self) {
-        self.doubts.clear();
         self.held.clear();
     }
 
@@ -596,13 +551,6 @@ impl Tidying {
             }
         }
     }
-}
-
-/// `text`에 `part`가 있는 횟수. 끝 마침표와 이어진 줄바꿈의 수, 대소문자는 보지 않는다.
-///
-/// 웹의 편집기는 줄바꿈 하나를 둘로 읽어 주고, 문장의 가운데에 넣은 글은 소문자로 시작할 수 있다.
-fn times(text: &str, part: &str) -> usize {
-    one_break(text).to_lowercase().matches(&one_break(bare(part)).to_lowercase()).count()
 }
 
 /// 말한 글 전체 `text`에서 `held`의 글을 차례대로 답으로 바꾼 글. `held`에는 바꾼 것만 남긴다.
@@ -659,8 +607,6 @@ mod tests {
     struct Desk {
         typing: Typing,
         tidying: Tidying,
-        /// 입력란이 줄바꿈 하나를 둘로 읽어 주는지 여부.
-        doubles: bool,
         /// 확정한 글과 밑줄 친 글.
         fixed: String,
         composed: String,
@@ -677,7 +623,6 @@ mod tests {
             Self {
                 typing: Typing::new(before, field, 0).tidy(true),
                 tidying: Tidying::default(),
-                doubles: false,
                 fixed: before.to_owned(),
                 composed: String::new(),
                 asks: Vec::new(),
@@ -711,11 +656,9 @@ mod tests {
                 match step {
                     Step::Put { swap, held } => {
                         assert_eq!(self.composed, "");
-                        // 앱은 다시 읽은 글을 넘긴다.
-                        let put = if self.doubles { swap.to.replace('\n', "\n\n") } else { swap.to };
-                        self.fixed =
-                            format!("{}{put}", self.fixed.strip_suffix(&swap.from).expect("the text is there"));
-                        self.typing.retell(&put, held);
+                        let kept = self.fixed.strip_suffix(&swap.from).expect("the text is there");
+                        self.fixed = format!("{kept}{}", swap.to);
+                        self.typing.retell(&swap.to, held);
                     }
                     Step::Ask { number, text, .. } => self.asks.push((number, text)),
                     Step::Stop => self.stops += 1,
@@ -748,7 +691,7 @@ mod tests {
 
         fn answer(&mut self, number: u64, answer: Option<&str>, now: u64) {
             let asked = &self.asks.iter().find(|(asked, _)| *asked == number).unwrap().1;
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer, true, true));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(asked, answer, true));
             let steps = self.tidying.answered(&mut self.typing, number, answer, now);
             self.take(steps);
         }
@@ -767,32 +710,28 @@ mod tests {
         let asked = "장 볼 거 우유랑 식빵 그리고 양파 두 개 사 와.";
         let answer = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개 사 와.";
         let mended = "장 볼 거:\n- 우유\n- 식빵\n- 양파 두 개\n사 와.";
-        assert_eq!(Answer::check(asked, answer, true, true), Answer::Tidied(mended.to_owned()));
+        assert_eq!(Answer::check(asked, answer, true), Answer::Tidied(mended.to_owned()));
         // 줄을 나눌 수 없는 칸에는 넣지 않는다.
-        assert_eq!(Answer::check(asked, answer, false, true), Answer::Refused);
-        assert_eq!(Answer::check(asked, &answer.replace("우유", "두유"), true, true), Answer::Refused);
+        assert_eq!(Answer::check(asked, answer, false), Answer::Refused);
+        assert_eq!(Answer::check(asked, &answer.replace("우유", "두유"), true), Answer::Refused);
     }
 
     const TWICE: &str = "음 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘.";
     const ONCE: &str = "우체국에 가 줘.";
 
     #[test]
-    fn a_doubtful_answer_is_put_and_told() {
+    fn a_doubtful_answer_is_put_at_the_end_and_can_be_undone() {
         let mut desk = Desk::new(prose());
         desk.say(0, TWICE, 1000);
         desk.answer(1, Some(ONCE), 1900);
-        // 듣는 동안에는 알릴 수 없으므로 말한 그대로 둔다.
+        // 듣는 동안에는 되돌릴 수 없으므로 말한 그대로 둔다.
         assert_eq!(desk.shown(), ("", TWICE));
         desk.follow(ON, 2400);
         assert_eq!(desk.shown(), (TWICE, ""));
-        assert_eq!((desk.typing.untidy(), desk.tidying.dropped(&desk.typing)), (None, None));
+        assert_eq!(desk.typing.untidy(), None);
         desk.follow(END, 6000);
         assert_eq!(desk.shown(), (ONCE, ""));
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
-        // 말한 그대로 돌아가고, 그러면 알릴 것이 없다.
         assert_eq!(desk.typing.untidy().unwrap().to, TWICE);
-        desk.typing.revert();
-        assert_eq!(desk.tidying.dropped(&desk.typing), None);
     }
 
     #[test]
@@ -812,8 +751,8 @@ mod tests {
             ),
         ] {
             let told = Unsure { text: text.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
-            assert_eq!(Answer::check(said, answer, true, false), Answer::Refused);
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
+            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused);
         }
     }
 
@@ -830,7 +769,7 @@ mod tests {
             ("병원은 내일 가자 아 안 되겠다 모레 가자", "병원은 내일 모레 가자."),
             ("지금 보자 아 바쁘네 이따 우리 집에서 보자", "집에서 보자."),
         ] {
-            let put = Answer::check(said, answer, true, true);
+            let put = Answer::check(said, answer, true);
             let spoken = matches!(&put, Answer::Tidied(text) if polish::same_letters(text, said));
             // 뺀 때를 알리며 모델의 답을 그대로 넣는 것은 괜찮다.
             let told = matches!(&put, Answer::Unsure(told) if told.text == answer && told.dropped.contains("이따"));
@@ -848,10 +787,10 @@ mod tests {
             ("형한테 전화해. 아 잠깐 누나한테 전화해.", "누나한테 전화해.", "형한테 전화해"),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
-            assert_eq!(Answer::check(said, answer, true, false), Answer::Refused);
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
+            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused);
             let both = said.replace("잠깐만", "잠깐만 그리고").replace("잠깐 ", "잠깐 그리고 ");
-            assert_eq!(Answer::check(&both, answer, true, true), Answer::Refused, "{both}");
+            assert_eq!(Answer::check(&both, answer, true), Answer::Refused, "{both}");
         }
         // 때와 개수만 다시 말했어도, 부호가 없어도 알린다.
         for (said, answer, dropped) in [
@@ -867,7 +806,7 @@ mod tests {
             ("소품으로 우산 사 줘 아니 근데 소품으로 모자 사 줘", "소품으로 모자 사 줘.", "소품으로 우산 사 줘"),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told), "{said}");
         }
         // 둘 다 하라는 말이 뒤에 있다. 첫째와 둘째는 실제 모델의 답이다.
         for (said, answer) in [
@@ -881,18 +820,18 @@ mod tests {
             ),
             ("엄마한테 꽃 보내 줘. 아니다 그리고 아빠한테 꽃 보내 줘.", "아빠한테 꽃 보내 줘."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Refused, "{said}");
         }
         // 뒤의 것을 버린 답이다. 빠진 말이 신호의 뒤에만 있다.
         let said = "케이크는 딸기로 하고 잠깐만 초코로 해 줘";
-        assert_eq!(Answer::check(said, "케이크는 딸기로 해 줘.", true, true), Answer::Refused);
+        assert_eq!(Answer::check(said, "케이크는 딸기로 해 줘.", true), Answer::Refused);
         // 분명히 거두었거나, 이름만 바꾸었거나, "잠깐"이 신호가 아니다.
         for (said, answer) in [
             ("우유 사 와. 아니 두유 사 와.", "두유 사 와."),
             ("2번 출구 잠깐 4번 출구로 나와", "4번 출구로 나와."),
             ("혹시 시간 되 시간 괜찮으시면 잠깐 통화할 수 있을까요", "혹시 시간 괜찮으시면 잠깐 통화할 수 있을까요?"),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
@@ -900,7 +839,7 @@ mod tests {
     #[test]
     fn what_is_put_back_is_checked_again() {
         let said = "우리 집에서 우리 집 강아지가 제일 커.";
-        assert_eq!(Answer::check(said, "집 강아지가 제일 커.", true, true), Answer::Refused);
+        assert_eq!(Answer::check(said, "집 강아지가 제일 커.", true), Answer::Refused);
     }
 
     /// 앞을 빼면 우유를 사지 말라는 말이 된다.
@@ -933,7 +872,7 @@ mod tests {
             ("경비실에 말해 줘. 경비실 말고 관리실에도 말해 줘.", "경비실 말고 관리실에도 말해 줘."),
             ("우유 사 와. 우유 빼고 두유도 사 와.", "우유 빼고 두유도 사 와."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Refused, "{said}");
         }
         for (said, answer, dropped) in [
             ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요.", "월요일에 갈게요. 월요일 말고"),
@@ -945,8 +884,8 @@ mod tests {
             ("가위 가져와 가위 말고 칼 가져와 그리고 테이프도", "칼 가져와. 그리고 테이프도.", "가위 가져와 가위 말고"),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told), "{said}");
-            assert_eq!(Answer::check(said, answer, true, false), Answer::Refused, "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told), "{said}");
+            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused, "{said}");
         }
         // 거두는 말이 따로 있거나 둘 다 남았다.
         for (said, answer) in [
@@ -956,7 +895,7 @@ mod tests {
             ("국은 국 따로 담아 줘.", "국은 따로 담아 줘."),
             ("사과는 사과 따로 담아 줘.", "사과는 따로 담아 줘."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
@@ -971,13 +910,13 @@ mod tests {
             ("미리 썰어 놓은 파 좀 가져와.", "미리 썰 놓은 파 좀 가져와."),
             ("명단 만들어 놔.", "명단 만들 놔."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Refused, "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Refused, "{said}");
         }
         for (said, answer) in [
             ("스티커는 떼어 놓고 버려 줘.", "스티커는 떼 놓고 버려 줘."),
             ("이불은 개어 놓고 나가.", "이불은 개 놓고 나가."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
     }
 
@@ -1002,35 +941,78 @@ mod tests {
                 "너 갈 거야. 아니 민수도 안 간대.",
             ),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(put.to_owned()));
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(put.to_owned()));
         }
         let (said, answer) = ("축의금 봉투에 넣어 둬. 아니 그리고 식권도 2장 꼭 받자.", "식권도 2장 꼭 받자.");
-        assert_eq!(Answer::check(said, answer, true, true), Answer::Refused);
+        assert_eq!(Answer::check(said, answer, true), Answer::Refused);
     }
 
-    /// 버린 "약을"을 되살리면 "할머니가 약을 병원에 가셨어."가 알림 없이 들어간다.
+    /// 꺼냈다가 그만둔 말은 말한 그대로 남는다. "약을"만 되살린 "할머니가 약을 병원에 가셨어."는 말하지 않은 문장이다.
     #[test]
-    fn a_dropped_object_is_told_and_not_put_back() {
-        for (said, answer, dropped) in [
-            ("할머니가 약을 할머니가 병원에 가셨어.", "할머니가 병원에 가셨어.", "할머니가 약을"),
-            ("고양이가 사료를 고양이가 다 엎었어.", "고양이가 다 엎었어.", "고양이가 사료를"),
-            ("동생이 숙제를 동생이 직접 했대.", "동생이 직접 했대.", "동생이 숙제를"),
-            ("민수가 문을 민수가 먼저 열었어.", "민수가 먼저 열었어.", "민수가 문을"),
+    fn what_was_given_up_stays_as_it_was_said() {
+        for (said, answer) in [
+            ("할머니가 약을 할머니가 병원에 가셨어.", "할머니가 병원에 가셨어."),
+            ("고양이가 사료를 고양이가 다 엎었어.", "고양이가 다 엎었어."),
+            ("동생이 숙제를 동생이 직접 했대.", "동생이 직접 했대."),
+            ("민수가 문을 민수가 먼저 열었어.", "민수가 먼저 열었어."),
+            ("혹시 들었어? 수진이가 회사를 수진이가 쌍둥이래.", "혹시 들었어? 수진이가 쌍둥이래."),
             (
                 "버스가 정류장을 버스가 너무 추워. 에어컨 좀 줄여 달라고 할까?",
                 "버스가 너무 추워. 에어컨 좀 줄여 달라고 할까?",
-                "버스가 정류장을",
             ),
+            ("내가 지금 신호가... 그냥 너네 먼저 들어가 있어.", "그냥 너네 먼저 들어가 있어."),
+            ("보일러가 자꾸 관리실에 전화 좀 해줄래?", "관리실에 전화 좀 해줄래?"),
         ] {
-            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
-            // 알리지 않기로 했으면 말한 그대로 남는다.
-            let quiet = Answer::check(said, answer, true, false);
-            assert!(quiet == Answer::Refused || quiet == Answer::Tidied(said.to_owned()), "{quiet:?}");
+            let put = Answer::check(said, answer, true);
+            let stays = matches!(&put, Answer::Tidied(text) if text == said);
+            assert!(stays || matches!(put, Answer::Refused | Answer::Same), "{said}: {put:?}");
         }
-        let said = "혹시 들었어? 수진이가 회사를 수진이가 쌍둥이래.";
-        let found = Answer::check(said, "혹시 들었어? 수진이가 쌍둥이래.", true, true);
-        assert!(!format!("{found:?}").contains("수진이가 회사를 쌍둥이래"), "{found:?}");
+        // 그만둔 말만 되살리고 나머지 고침은 넣는다.
+        let said = "보일러가 자꾸 음 관리실에 전화 좀 해줄래?";
+        let put = "보일러가 자꾸 관리실에 전화 좀 해줄래?".to_owned();
+        assert_eq!(Answer::check(said, "관리실에 전화 좀 해줄래?", true), Answer::Tidied(put));
+    }
+
+    /// 결정 기록 0019의 표. 모델이 뒤의 말만 남긴 답이다.
+    #[test]
+    fn only_what_has_a_pair_is_left_out() {
+        for (said, answer, put) in [
+            ("보일러가 자꾸 관리실에 전화 좀 해줄래?", "관리실에 전화 좀 해줄래?", None),
+            (
+                "보일러가 자꾸 음 관리실에 전화 좀 해줄래?",
+                "관리실에 전화 좀 해줄래?",
+                Some("보일러가 자꾸 관리실에 전화 좀 해줄래?"),
+            ),
+            ("내가 지금 신호가... 그냥 너네 먼저 들어가 있어.", "그냥 너네 먼저 들어가 있어.", None),
+            ("수진이가 회사를 수진이가 쌍둥이래.", "수진이가 쌍둥이래.", None),
+            ("엄마가 어제 병원에 오늘 저녁은 시켜 먹자.", "오늘 저녁은 시켜 먹자.", None),
+            (
+                "세탁기가 자꾸 세탁기에서 물이 새는데 언제 오실 수 있나요?",
+                "세탁기에서 물이 새는데 언제 오실 수 있나요?",
+                Some("세탁기에서 물이 새는데 언제 오실 수 있나요?"),
+            ),
+            (
+                "그 보고서 그 보고서 내일까지 보내 줘.",
+                "그 보고서 내일까지 보내 줘.",
+                Some("그 보고서 내일까지 보내 줘."),
+            ),
+            ("회의는 세 시 아니 네 시에 하자.", "회의는 네 시에 하자.", Some("회의는 네 시에 하자.")),
+            ("2층 회의실로 오세요. 5층 회의실로 오세요.", "5층 회의실로 오세요.", Some("5층 회의실로 오세요.")),
+            ("은행에 가. 은행은 닫았겠다. 우체국에 가 줘.", "우체국에 가 줘.", Some("우체국에 가 줘.")),
+            ("내일 병원에 모레 치과에 가야 돼.", "모레 치과에 가야 돼.", None),
+            ("일요일은 우리 토요일에 보자.", "우리 토요일에 보자.", None),
+            ("버퍼 500ml 만들어 줘. 아니다 1L 만들어 줘.", "1L 만들어 줘.", Some("버퍼 1L 만들어 줘.")),
+        ] {
+            let found = match Answer::check(said, answer, true) {
+                Answer::Tidied(text) | Answer::Unsure(Unsure { text, .. }) => text,
+                _ => said.to_owned(),
+            };
+            assert_eq!(found, put.unwrap_or(said), "{said}");
+            // 언어 모델에 맡기기 전의 규칙도 짝이 없는 말을 빼지 않는다.
+            let ruled = refine::refine(said, &[], Some("ko"), refine::Rules::ALL).text;
+            let given_up = put.is_none_or(|put| put.starts_with("보일러가"));
+            assert!(!given_up || ruled.split_whitespace().next() == said.split_whitespace().next(), "{ruled}");
+        }
     }
 
     /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.
@@ -1045,7 +1027,7 @@ mod tests {
             ("요즘 아니 작년부터 허리가 안 좋아요", "작년부터 허리가 안 좋아요.", "요즘"),
         ] {
             let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Unsure(told));
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
         }
     }
 
@@ -1092,16 +1074,6 @@ mod tests {
     }
 
     #[test]
-    fn a_link_that_stays_is_not_told_as_dropped() {
-        let mut desk = Desk::after("점심은 각자 먹자. ", prose());
-        desk.say(0, &format!("그리고 {}", TWICE.trim_start_matches("음 ")), 1000);
-        desk.follow(END, 1400);
-        desk.answer(1, Some(ONCE), 1900);
-        assert_eq!(format!("{}{}", desk.fixed, desk.composed), format!("점심은 각자 먹자. 그리고 {ONCE}"));
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
-    }
-
-    #[test]
     fn links_are_known_by_their_place() {
         let put = |said, answer| polish::relink(said, answer).map(|(_, text)| text);
         assert_eq!(put("아 근데 내일은 안 돼.", "내일은 안 돼.").as_deref(), Some("근데 내일은 안 돼."));
@@ -1130,36 +1102,35 @@ mod tests {
     }
 
     #[test]
-    fn a_doubtful_answer_is_refused_when_the_user_turned_it_off() {
-        assert!(matches!(Answer::check(TWICE, ONCE, true, true), Answer::Unsure(_)));
-        assert_eq!(Answer::check(TWICE, ONCE, true, false), Answer::Refused);
+    fn a_doubtful_answer_can_be_refused() {
+        assert!(matches!(Answer::check(TWICE, ONCE, true), Answer::Unsure(_)));
+        assert_eq!(Answer::judge(TWICE, ONCE, true, false), Answer::Refused);
         // 확실한 답은 그대로 넣는다.
         let sure = ("음 은행에 가 줘.", "은행에 가 줘.");
         for doubtful in [true, false] {
-            assert_eq!(Answer::check(sure.0, sure.1, true, doubtful), Answer::Tidied(sure.1.to_owned()));
+            assert_eq!(Answer::judge(sure.0, sure.1, true, doubtful), Answer::Tidied(sure.1.to_owned()));
             // 빠진 말을 되살린 답은 말한 글로 되돌린 것이 아니므로 알리지 않는다.
             let (said, answer) = ("여보 올 때 기저귀 3단계 아니 4단계로 사 와", "올 때 기저귀 4단계로 사 와.");
-            assert_eq!(Answer::check(said, answer, true, doubtful), Answer::Tidied(format!("여보 {answer}")));
+            assert_eq!(Answer::judge(said, answer, true, doubtful), Answer::Tidied(format!("여보 {answer}")));
         }
-        // 버린 답은 말한 글을 바꾸지 않고, 알리지도 않는다.
+        // 버린 답은 말한 글을 바꾸지 않는다.
         let mut desk = Desk::new(prose());
         desk.say(0, TWICE, 1000);
-        let steps = desk.tidying.answered(&mut desk.typing, 1, Answer::check(TWICE, ONCE, true, false), 1900);
+        let steps = desk.tidying.answered(&mut desk.typing, 1, Answer::judge(TWICE, ONCE, true, false), 1900);
         desk.take(steps);
         desk.follow(ON, 2400);
         assert_eq!(desk.shown(), (TWICE, ""));
-        assert_eq!(desk.tidying.dropped(&desk.typing), None);
     }
 
     #[test]
     fn two_things_to_do_stay_a_sentence() {
         let said = "내일 단체 손님 와. 숟가락은 창고에서 꺼내 놓고 물컵도 한 번 더 헹궈 놔 줘.";
         let answer = "내일 단체 손님 와.\n- 숟가락은 창고에서 꺼내 놓기\n- 물컵도 한 번 더 헹구기";
-        assert_eq!(Answer::check(said, answer, true, true), Answer::Same);
+        assert_eq!(Answer::check(said, answer, true), Answer::Same);
         let said = "음 침대 시트 걷어 줘 그리고 열쇠는 식탁에 놔 줘";
         let answer = "- 침대 시트 걷기\n- 열쇠는 식탁에 놓기";
         let put = "침대 시트 걷어 줘 그리고 열쇠는 식탁에 놔 줘";
-        assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(put.to_owned()));
+        assert_eq!(Answer::check(said, answer, true), Answer::Tidied(put.to_owned()));
     }
 
     #[test]
@@ -1169,16 +1140,14 @@ mod tests {
             ("어디 보자. 감자 두 개랑 양파 하나만 사와.", "감자 두 개랑 양파 하나만 사 와."),
             ("음 책 좀 가져와", "책 좀 가져 와."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(answer.to_owned()), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
         let said = "우유는 두 개 사와. 냉장고 보니까 하나 남았네. 하나만 사와.";
-        let Answer::Unsure(told) = Answer::check(said, "우유는 하나만 사 와.", true, true) else {
-            panic!("{said}")
-        };
+        let Answer::Unsure(told) = Answer::check(said, "우유는 하나만 사 와.", true) else { panic!("{said}") };
         assert_eq!(told.text, "우유는 하나만 사 와.");
         assert_eq!(told.dropped, "두 개 사와. 냉장고 보니까 하나 남았네");
         // 띄어 쓴 것 말고 다른 것도 달라졌다.
-        assert_eq!(Answer::check("우유 두 개 사와.", "우유 세 개 사 와.", true, true), Answer::Refused);
+        assert_eq!(Answer::check("우유 두 개 사와.", "우유 세 개 사 와.", true), Answer::Refused);
         // 다른 띄어쓰기는 뜻을 바꾸므로 말한 대로 둔다.
         for (said, answer) in [
             ("일이만 원 차이면 그냥 좋은 거사.", "일이 만 원 차이면 그냥 좋은 거 사."),
@@ -1191,15 +1160,15 @@ mod tests {
             ("이만 갈게.", "이 만 갈게."),
             ("너도 나와.", "너도 나 와."),
         ] {
-            let put = match Answer::check(said, answer, true, true) {
+            let put = match Answer::check(said, answer, true) {
                 Answer::Same => said.to_owned(),
                 Answer::Tidied(text) => text,
                 found => panic!("{said}: {found:?}"),
             };
             assert_eq!(put.replace("사 와", "사와"), said);
         }
-        assert_eq!(Answer::check("밥은 안치기만 했어.", "밥은 안 치기만 했어.", true, true), Answer::Same);
-        assert_eq!(Answer::check("우유 사와.", "우유 사지 마. 와.", true, true), Answer::Refused);
+        assert_eq!(Answer::check("밥은 안치기만 했어.", "밥은 안 치기만 했어.", true), Answer::Same);
+        assert_eq!(Answer::check("우유 사와.", "우유 사지 마. 와.", true), Answer::Refused);
     }
 
     #[test]
@@ -1209,38 +1178,19 @@ mod tests {
             ("화요일에 2~3시간 비어 있어요", "화요일에 두세 시간 비어 있어요.", "화요일에 2~3시간 비어 있어요."),
             ("표 3장 예매해 줘", "표 세 장 예매해 줘.", "표 3장 예매해 줘."),
         ] {
-            assert_eq!(Answer::check(said, answer, true, true), Answer::Tidied(text.to_owned()));
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(text.to_owned()));
         }
-        assert_eq!(Answer::check("표 3장 예매해 줘", "표 네 장 예매해 줘.", true, true), Answer::Refused);
+        assert_eq!(Answer::check("표 3장 예매해 줘", "표 네 장 예매해 줘.", true), Answer::Refused);
         // 알림에는 말한 그대로 적는다.
         let said = "회의는 3시~5시로 잡아 줘 아 그때 손님 오시네 4시~6시로 잡아 줘";
-        let Answer::Unsure(told) = Answer::check(said, "회의는 4시~6시로 잡아 줘.", true, true) else {
+        let Answer::Unsure(told) = Answer::check(said, "회의는 4시~6시로 잡아 줘.", true) else {
             panic!("{said}")
         };
         assert_eq!(told.dropped, "3시~5시로 잡아 줘 아 그때 손님 오시네");
     }
 
     #[test]
-    fn a_dropped_word_is_told_only_while_it_is_out() {
-        let mut desk = Desk::new(prose());
-        desk.say(0, TWICE, 1000);
-        // 넣기 전에 앱이 글을 바꿨다.
-        let answer = Answer::check(TWICE, ONCE, true, true);
-        assert!(matches!(&answer, Answer::Unsure(unsure) if unsure.text == ONCE), "{answer:?}");
-        let _ = desk.tidying.answered(&mut desk.typing, 1, answer, 1900);
-        desk.typing.lose();
-        assert_eq!(desk.tidying.dropped(&desk.typing), None);
-
-        let mut desk = Desk::new(prose());
-        desk.say(0, TWICE, 1000);
-        desk.answer(1, Some(ONCE), 1900);
-        desk.follow(ON, 2400);
-        desk.tidying.forget();
-        assert_eq!(desk.tidying.dropped(&desk.typing), None);
-    }
-
-    #[test]
-    fn a_dropped_word_is_told_after_the_text_is_tidied_again() {
+    fn a_doubtful_answer_to_the_longer_text_takes_the_place() {
         let mut desk = Desk::new(prose());
         desk.say(0, TWICE, 1000);
         desk.answer(1, Some(ONCE), 1900);
@@ -1252,7 +1202,6 @@ mod tests {
         assert_eq!(desk.shown().1, "");
         desk.follow(END, 5400);
         assert_eq!(desk.fixed, "우체국에 가 줘. 소포도 부쳐 줘.");
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("음 은행에 가 줘. 은행은 닫았겠다"));
     }
 
     #[test]
@@ -1265,15 +1214,13 @@ mod tests {
         desk.follow(END, 9400);
         let put = format!("{ONCE} 너는 언제 집에 와.");
         assert_eq!(desk.shown(), (put.as_str(), ""));
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
-        // 바뀐 글 전체를 한 번 묻고, 그 답을 넣은 뒤에도 뺀 말을 알 수 있다.
+        // 바뀐 글 전체를 한 번 묻고, 되돌리면 말한 그대로다.
         assert_eq!(desk.tidying.next(), Some(9400));
         desk.follow(END, 9400);
         let (number, asked) = desk.asks.last().cloned().unwrap();
         assert_eq!(asked, put);
         desk.answer(number, Some("우체국에 가 줘. 너는 언제 집에 와?"), 9900);
         assert_eq!(desk.fixed, "우체국에 가 줘. 너는 언제 집에 와?");
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
         assert_eq!(desk.typing.untidy().unwrap().to, format!("{TWICE} 너는 언제 집에 와."));
         let asks = desk.asks.len();
         desk.follow(END, 20_000);
@@ -1293,7 +1240,6 @@ mod tests {
             }
             desk.follow(END, 2600);
             assert!(format!("{}{}", desk.fixed, desk.composed).starts_with(TWICE), "{hand} {:?}", desk.shown());
-            assert_eq!(desk.tidying.dropped(&desk.typing), None);
         }
     }
 
@@ -1301,7 +1247,7 @@ mod tests {
     fn answers_are_merged_into_the_whole_text() {
         let merged = |text: &str, held: &[(usize, &str, &str)]| {
             let held = held.iter().map(|&(at, was, now)| {
-                let doubt = Doubt { was: was.to_owned(), now: now.to_owned(), dropped: String::new() };
+                let doubt = Doubt { was: was.to_owned(), now: now.to_owned() };
                 Held { before: String::new(), at, doubt }
             });
             let mut held: Vec<Held> = held.collect();
@@ -1339,49 +1285,15 @@ mod tests {
         desk.answer(number, Some(ONCE), 9400);
         desk.follow(END, 9500);
         assert_eq!(desk.fixed, format!("{TWICE} {ONCE}"));
-        assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some("은행에 가 줘. 은행은 닫았겠다"));
     }
 
     #[test]
-    fn a_dropped_word_is_told_in_a_text_read_differently() {
-        for (before, said, text, dropped, read) in [
-            (
-                "",
-                "음 안녕하세요. 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘. 감사합니다.",
-                "안녕하세요.\n우체국에 가 줘.\n감사합니다.",
-                "은행에 가 줘. 은행은 닫았겠다",
-                "안녕하세요.\n\n우체국에 가 줘.\n\n감사합니다.",
-            ),
-            (
-                "I think ",
-                "Um the red one is ours. It looks old. The blue one is ours.",
-                "The blue one is ours.",
-                "the red one is ours. It looks old",
-                "I think the blue one is ours.",
-            ),
-        ] {
-            let mut desk = Desk::after(before, prose());
-            desk.doubles = true;
-            desk.say(0, said, 1000);
-            desk.follow(END, 1400);
-            let number = desk.asks.last().unwrap().0;
-            let told = Unsure { text: text.to_owned(), dropped: dropped.to_owned() };
-            let steps = desk.tidying.answered(&mut desk.typing, number, Answer::Unsure(told), 1900);
-            desk.take(steps);
-            assert_eq!(desk.fixed.trim_end_matches('.'), read.trim_end_matches('.'));
-            assert_eq!(desk.tidying.dropped(&desk.typing).as_deref(), Some(dropped));
-            desk.typing.revert();
-            assert_eq!(desk.tidying.dropped(&desk.typing), None);
-        }
-    }
-
-    #[test]
-    fn a_sure_answer_is_not_told() {
-        let mut desk = Desk::new(prose());
-        desk.say(0, FIRST, 1000);
-        desk.answer(1, Some(TIDIED), 1900);
-        desk.follow(ON, 2400);
-        assert!(desk.typing.untidy().is_some() && desk.tidying.dropped(&desk.typing).is_none());
+    fn a_doubtful_answer_follows_the_text_before_it() {
+        let mut desk = Desk::after("점심은 각자 먹자. ", prose());
+        desk.say(0, &format!("그리고 {}", TWICE.trim_start_matches("음 ")), 1000);
+        desk.follow(END, 1400);
+        desk.answer(1, Some(ONCE), 1900);
+        assert_eq!(format!("{}{}", desk.fixed, desk.composed), format!("점심은 각자 먹자. 그리고 {ONCE}"));
     }
 
     #[test]

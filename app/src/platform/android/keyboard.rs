@@ -11,7 +11,6 @@ mod revive;
 mod view;
 
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
@@ -35,7 +34,7 @@ use verbatim_core::{
         ASKED, BEFORE, Edit, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
         arranging::Room,
         asking::{self, Asking, Model, Proposal},
-        card::{Card, Told},
+        card::Card,
         caret::{Caret, PLACING, Spot},
         caution::Caution,
         completion::Completion,
@@ -148,8 +147,6 @@ struct Keyboard {
     tidying: Tidying,
     /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었다고 알리는 안내.
     caution: Caution,
-    /// 저절로 다듬으며 뺐다고 카드로 알리고 있는 말.
-    told: Option<String>,
     /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
     unsure: Option<Unsure>,
     /// 부르는 말을 확정했지만 아직 등록한 글로 바꾸지 못했으면 그것. 앱이 입력란을 다시 여느라 답하지 않았으면 다시 해 본다.
@@ -578,7 +575,6 @@ impl Keyboard {
             question: None,
             tidying: Tidying::default(),
             caution: Caution::default(),
-            told: None,
             unsure: None,
             calling: None,
             called: None,
@@ -1590,7 +1586,7 @@ impl Keyboard {
             }
         }
         self.scene.set_arranging(self.tidying.arranges(), uptime());
-        self.tell_dropped()?;
+        self.show_undo();
         self.tell_cut_short(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
@@ -1709,7 +1705,7 @@ impl Keyboard {
         let (length, asked, lines) = (text.chars().count(), text.clone(), self.breaks());
         // 언어 모델의 스레드에서 불린다. 글에 따라 확인하는 데 오래 걸리므로 여기에서 한다.
         let question = controller().ask_tidier(&text, language.as_deref(), move |answer| {
-            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines, true));
+            let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines));
             let kind = match answer {
                 Answer::Tidied(_) => "tidied",
                 Answer::Unsure(_) => "unsure",
@@ -2010,35 +2006,7 @@ impl Keyboard {
         }
     }
 
-    /// 뺀 말을 알릴 때 보는 받아쓰기. 정리한 글을 넣고 아직 읽지 못했으면 들어간 것으로 본다. 읽어 보니 들어가지 않았으면 알림을 거둔다.
-    fn told_about(&self) -> Option<Cow<'_, Typing>> {
-        let typing = self.typing.as_ref()?;
-        let unsure = self.unsure.as_ref().filter(|_| self.called.is_none());
-        let put = unsure.and_then(|Unsure { from, to, held }| typing.putting(from, to, *held));
-        Some(put.map_or(Cow::Borrowed(typing), Cow::Owned))
-    }
-
-    /// 거둔 말인지 확신할 수 없는 채로 뺀 말을 카드로 알린다. 그 글이 입력란에 있고 되돌릴 수 있는 동안만 둔다.
-    fn tell_dropped(&mut self) -> JniResult<()> {
-        self.show_undo();
-        let (ready, voice) = (*self.scene.face() == Face::Ready, self.scene.choice());
-        let pencil = self.fixing.is_some() || self.asking.is_some() || !self.fixed.is_empty();
-        let open = ready && voice.is_some() && !pencil && !self.stale && !self.ours && self.told.is_none();
-        let about = self.told_about().filter(|_| open);
-        let told = about.and_then(|typing| Some((self.tidying.dropped(&typing)?, typing.untidy()?)));
-        let Some((dropped, undo)) = told else { return Ok(()) };
-        let card = Card::dropped(&undo.to, &undo.from, &dropped);
-        let note = card.note.clone().unwrap_or_default();
-        self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)), uptime());
-        self.told = Some(dropped);
-        if voice == Some(true) {
-            self.scene.show_card(Some(card), uptime());
-        }
-        self.view.announce(&note);
-        Ok(())
-    }
-
-    /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었음을 말이 끝난 뒤 한 번 알린다. 정리한 글이 들어가고, 뺀 말을 알린 다음이다.
+    /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었음을 말이 끝난 뒤 한 번 알린다. 정리한 글이 들어간 다음이다.
     fn tell_cut_short(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let said = !self.stale && self.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
         self.caution.follow(said, &self.scene);
@@ -2068,7 +2036,6 @@ impl Keyboard {
     fn keep(&mut self) {
         self.fixed.clear();
         self.tidying.forget();
-        self.told = None;
         self.scene.set_fixed(None, uptime());
         if self.asking.is_none() && self.fixing.is_none() {
             self.scene.show_card(None, uptime());
@@ -2084,15 +2051,10 @@ impl Keyboard {
         let undoes = tidied && !self.stale && !self.ours || self.lost.is_some();
         self.scene.set_tidied(undoes, uptime());
         // 넣고 확인하지 못한 글은 되돌릴 수 없다.
-        let landing = matches!(self.told_about(), Some(Cow::Owned(typing)) if typing.untidy().is_some());
+        let unsure = self.unsure.as_ref().filter(|_| self.called.is_none()).zip(self.typing.as_ref());
+        let put = unsure.and_then(|(Unsure { from, to, held }, typing)| typing.putting(from, to, *held));
+        let landing = put.is_some_and(|typing| typing.untidy().is_some());
         self.scene.set_landing(landing && !self.stale && !self.ours, uptime());
-        // 되돌렸거나 손을 댔거나 고치기 버튼으로 고쳤으면, 뺐다고 알린 카드를 치운다.
-        let dropped = self.told_about().filter(|_| !self.stale).and_then(|typing| self.tidying.dropped(&typing));
-        if self.told.is_some() && (self.told != dropped || !self.fixed.is_empty()) {
-            self.told = None;
-            self.scene.set_tidied_note(None, uptime());
-            self.scene.drop_card(uptime());
-        }
     }
 
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
@@ -2789,8 +2751,6 @@ impl Keyboard {
         self.caution.reopen(&mut self.scene, stays);
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
         self.scene.open(editor, &before, cursor, enter, voice);
-        // 뺀 말의 알림도 없어졌다. 그 글이 그대로 있으면 다시 알린다.
-        self.told = None;
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());

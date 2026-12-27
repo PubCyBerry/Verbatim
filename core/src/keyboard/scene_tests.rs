@@ -2,7 +2,7 @@
 
 use super::{
     Face,
-    card::{Card, Told},
+    card::Card,
     draw::two_lines,
     fixing::Miss,
     paint::{Align, Canvas, Color, Icon, Rect, Type},
@@ -664,7 +664,6 @@ fn whatever_changes_the_buttons_is_drawn_again() {
                 10 => scene.tick(now),
                 11 => scene.set_tidied(on, now),
                 12 => scene.set_landing(on, now),
-                13 => scene.set_tidied_note(on.then(|| Told::new("은행에 가", "은행에 가. 우체국에 가.")), now),
                 _ => {
                     let nodes = scene.nodes(now);
                     let target = nodes[random(nodes.len() as u32) as usize].target;
@@ -1252,7 +1251,7 @@ fn a_notice_can_wait_until_what_is_shown_was_read() {
     let mut scene = open(TEXT, true);
     scene.tell_after(text(), 1000);
     assert_eq!(until(&scene), Some(5000));
-    // 뺀 말을 알리는 카드가 먼저다.
+    // 고친 글을 보여 주는 카드가 먼저다.
     let mut scene = open(TEXT, true);
     scene.show_card(Some(card()), 0);
     scene.tell_after(text(), 1000);
@@ -1268,10 +1267,8 @@ fn a_notice_can_wait_until_what_is_shown_was_read() {
     assert_eq!(scene.take_notice(), Some(text()));
     // 기다리는 동안 다시 말하면 말이 끝난 뒤에 보이고, 다른 입력란이 열리면 버린다.
     let mut scene = open(TEXT, false);
-    scene.set_tidied(true, 0);
-    scene.set_tidied_note(Some(Told::new("은행에 가", "은행에 가. 우체국에 가.")), 1000);
+    scene.notify("앞의 알림".to_owned(), 0);
     scene.tell_after(text(), 1000);
-    assert_eq!(until(&scene), None);
     scene.set_face(Face::Listening { since: 0, unheard: None }, 2000);
     scene.tick(5000);
     assert_eq!(until(&scene), None);
@@ -1583,67 +1580,10 @@ fn a_tidied_text_is_reverted_on_the_letter_board() {
     assert!(find(&scene, Target::Undo, 1000).is_none() && find(&scene, Target::Fix, 1000).is_some());
 }
 
-#[test]
-fn a_dropped_part_is_told_beside_the_revert_button_on_the_letter_board() {
-    let find = |scene: &Scene, target| scene.nodes(1000).into_iter().find(|node| node.target == target);
-    let note = Told::new("우리 내일 저녁 3시에 만나자", "우리 내일 저녁 5시에 만나자");
-    for (width, font) in
-        [(320.0, 1.0), (320.0, 1.3), (360.0, 1.0), (360.0, 1.3), (412.0, 1.0), (412.0, 1.3), (780.0, 1.0)]
-    {
-        for copied in [false, true] {
-            let mut scene = open(TEXT, false);
-            scene.resize(Shape { width, font, ..SHAPE });
-            scene.set_copied(copied);
-            // 되돌릴 수 없으면 알리지 않는다.
-            scene.set_tidied_note(Some(note.clone()), 0);
-            assert_eq!(find(&scene, Target::Card), None);
-            scene.set_tidied(true, 0);
-            scene.set_tidied_note(Some(note.clone()), 0);
-            let told = find(&scene, Target::Card).expect("it is told");
-            assert!(
-                told.label == "\"우리 내일 저녁 3시에 만나자\"를 뺐습니다" && told.rect.w >= 48.0 * font.min(1.2),
-                "{width} {font} {copied} {told:?}"
-            );
-            assert!(find(&scene, Target::Undo).is_some() && find(&scene, Target::Mic).is_some());
-            // 폰의 가장 흔한 폭에서는 붙여넣기도 그림으로 남는다.
-            assert_eq!(find(&scene, Target::Paste).is_some(), copied && width >= 360.0 * font.min(1.1));
-            let mut row = scene.nodes(1000);
-            row.retain(|node| node.rect.y < 44.0 && !node.types);
-            row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
-            for pair in row.windows(2) {
-                assert!(pair[0].rect.x + pair[0].rect.w <= pair[1].rect.x + 0.1, "{width} {font} {copied} {pair:?}");
-            }
-            // 글을 눌러도 아무 일도 하지 않는다.
-            let (x, y) = told.rect.center();
-            scene.down(0, x, y, 1000);
-            scene.up(0, x, y, 1030);
-            assert!(!scene.take_orders().iter().any(|order| !matches!(order, Order::Tap(_))));
-            // 되돌리기와 함께 없어지고, 다시 다듬어도 앞의 글이 나오지 않는다.
-            let mut heard = open(TEXT, false);
-            heard.set_tidied(true, 0);
-            heard.set_tidied_note(Some(note.clone()), 0);
-            heard.set_face(LISTENING, 1000);
-            heard.set_face(Face::Ready, 2000);
-            scene.set_tidied(false, 2000);
-            for mut scene in [scene, heard] {
-                scene.tick(4000);
-                scene.set_tidied(true, 4000);
-                assert_eq!(find(&scene, Target::Card), None);
-            }
-        }
-    }
-    // 음성 판에서는 카드로 알린다.
-    let mut scene = open(TEXT, true);
-    scene.set_tidied(true, 0);
-    scene.set_tidied_note(Some(note.clone()), 0);
-    assert_eq!(find(&scene, Target::Card), None);
-}
-
-/// 정리한 글을 넣고 확인하기 전에는 뺀 말만 알린다. 되돌리기가 나올 자리를 눌러도 말한 글을 지우지 않는다.
+/// 정리한 글을 넣고 확인하기 전에는 되돌리기가 나올 자리를 눌러도 말한 글을 지우지 않는다.
 #[test]
 fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
     let find = |scene: &Scene, target| scene.nodes(1000).into_iter().find(|node| node.target == target);
-    let note = Told::new("은행에 가", "은행에 가. 우체국에 가.");
     for (voice, font, lands) in [false, true]
         .into_iter()
         .flat_map(|voice| [(1.0, true), (1.0, false), (1.3, true)].map(|(font, lands)| (voice, font, lands)))
@@ -1653,25 +1593,21 @@ fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
         scene.set_undo(true);
         assert_eq!(find(&scene, Target::Undo).is_some(), voice);
         scene.set_landing(true, 1000);
-        scene.set_tidied_note(Some(note.clone()), 1000);
         assert_eq!(find(&scene, Target::Undo), None);
-        let told = find(&scene, Target::Card);
-        assert_eq!(told.is_some(), !voice);
         let (x, y) = scene.undo_button().center();
         scene.down(0, x, y, 1000);
         scene.up(0, x, y, 1030);
         assert!(!scene.take_orders().iter().any(|order| !matches!(order, Order::Tap(_))), "{voice} {font}");
         if lands {
-            // 확인하면 알림은 그 자리에 있고 비워 둔 자리에 버튼이 나온다.
+            // 확인하면 비워 둔 자리에 버튼이 나온다.
             scene.set_tidied(true, 1000);
             scene.set_landing(false, 1000);
-            assert_eq!(find(&scene, Target::Card), told);
             let undo = find(&scene, Target::Undo).expect("it can be reverted");
             assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "다듬기 전의 글로 되돌리기"));
         } else {
-            // 들어가지 않았으면 알림을 거둔다. 말한 글은 잠시 뒤부터 전처럼 지울 수 있다.
+            // 들어가지 않았으면 말한 글은 잠시 뒤부터 전처럼 지울 수 있다.
             scene.set_landing(false, 1000);
-            assert_eq!((find(&scene, Target::Card), find(&scene, Target::Undo)), (None, None));
+            assert_eq!(find(&scene, Target::Undo), None);
             scene.tick(1999);
             assert_eq!(find(&scene, Target::Undo), None);
             scene.tick(2000);
@@ -1680,66 +1616,9 @@ fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
     }
 }
 
-/// 뺀 말의 알림은 글자를 치면 없어지므로 먼저 보인다. 그동안 가린 안내는 뒤에 처음부터 보인다.
+/// 거듭 누른 손가락 때문에 버튼을 비운 자리에서 낱말의 제안이 눌리지 않는다.
 #[test]
-fn a_dropped_part_is_told_before_any_other_notice() {
-    let told = |scene: &Scene| scene.nodes(0).into_iter().any(|node| node.target == Target::Card);
-    let note = || Some(Told::new("은행에 가", "은행에 가. 우체국에 가."));
-    let words = |text: &str| text.to_owned();
-    for (before, asks) in [(true, false), (false, false), (true, true)] {
-        let mut scene = open(TEXT, false);
-        let warn = |scene: &mut Scene, now| match asks {
-            true => scene.ask(words("안내"), now),
-            false => scene.notify(words("안내"), now),
-        };
-        if before {
-            warn(&mut scene, 500);
-            scene.tell_after(words("다음 안내"), 600);
-        }
-        scene.set_tidied(true, 1000);
-        scene.set_tidied_note(note(), 1000);
-        if !before {
-            warn(&mut scene, 1100);
-            scene.tell_after(words("다음 안내"), 1200);
-        }
-        assert!(told(&scene) && scene.notice_shown().is_none() && !scene.is_asking());
-        // 안내의 시간이 지나도 버리지 않고, 할 일이 없는데 거듭 깨우지 않는다.
-        scene.tick(4999);
-        assert!(told(&scene) && scene.wake() == Some(5000));
-        scene.take_dirty();
-        scene.tick(5000);
-        assert!(scene.take_dirty() && !told(&scene) && scene.notice_shown() == Some("안내"));
-        assert_eq!(scene.is_asking(), asks);
-        let end = if asks { 20_500 } else { 9000 };
-        scene.tick(end - 1);
-        assert_eq!(scene.notice_shown(), Some("안내"));
-        scene.tick(end);
-        assert_eq!(scene.notice_shown(), Some("다음 안내"));
-        scene.tick(end + 4000);
-        assert!(told(&scene) && !scene.is_notifying());
-    }
-    // 글을 고쳐 알림이 없어지면 안내가 곧바로 보인다.
-    let mut scene = open(TEXT, false);
-    scene.notify(words("안내"), 0);
-    scene.set_tidied(true, 100);
-    scene.set_tidied_note(note(), 100);
-    scene.set_tidied(false, 1000);
-    assert_eq!((scene.notice_shown(), scene.wake()), (Some("안내"), Some(2000)));
-    scene.tick(4999);
-    assert_eq!(scene.notice_shown(), Some("안내"));
-    scene.tick(5000);
-    assert!(!scene.is_notifying());
-    // 음성 판에서는 카드로 알리므로 안내를 가리지 않는다.
-    let mut scene = open(TEXT, true);
-    scene.notify(words("안내"), 0);
-    scene.set_tidied(true, 100);
-    scene.set_tidied_note(note(), 100);
-    assert_eq!((scene.notice_shown(), scene.wake()), (Some("안내"), Some(4000)));
-}
-
-/// 거듭 누른 손가락 때문에 비우는 것은 버튼뿐이다. 알림은 보이고, 비운 자리에서 낱말의 제안이 눌리지 않는다.
-#[test]
-fn a_dropped_part_is_told_while_the_button_is_held_back() {
+fn nothing_takes_the_place_while_the_button_is_held_back() {
     let find = |scene: &Scene, target| scene.nodes(0).into_iter().find(|node| node.target == target);
     for lands in [false, true] {
         let mut scene = open(TEXT, false);
@@ -1749,7 +1628,6 @@ fn a_dropped_part_is_told_while_the_button_is_held_back() {
         scene.set_tidied(true, 500);
         scene.set_tidied(false, 1000);
         scene.set_landing(true, 1000);
-        scene.set_tidied_note(Some(Told::new("은행에 가", "은행에 가. 우체국에 가.")), 1000);
         let quiet = |scene: &mut Scene, now| {
             assert_eq!((find(scene, Target::Undo), find(scene, Target::Suggestion(0))), (None, None));
             let (x, y) = scene.undo_button().center();
@@ -1757,20 +1635,16 @@ fn a_dropped_part_is_told_while_the_button_is_held_back() {
             scene.up(0, x, y, now + 30);
             assert!(!scene.take_orders().iter().any(|order| !matches!(order, Order::Tap(_))), "{lands}");
         };
-        let told = find(&scene, Target::Card);
-        assert!(told.is_some());
         quiet(&mut scene, 1100);
         if lands {
             scene.set_tidied(true, 1200);
             scene.set_landing(false, 1200);
-            assert_eq!(find(&scene, Target::Card), told);
             quiet(&mut scene, 1300);
             scene.tick(2300);
-            assert!(find(&scene, Target::Undo).is_some() && find(&scene, Target::Card) == told);
+            assert!(find(&scene, Target::Undo).is_some());
         } else {
             // 들어가지 않았으면 누르려던 자리에 제안이 곧바로 나오지 않는다.
             scene.set_landing(false, 1200);
-            assert_eq!(find(&scene, Target::Card), None);
             quiet(&mut scene, 1300);
             scene.tick(2300);
             assert!(find(&scene, Target::Suggestion(0)).is_some());

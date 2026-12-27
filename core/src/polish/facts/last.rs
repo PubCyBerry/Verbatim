@@ -77,7 +77,8 @@ fn is_sound(old: &[Tok], text: &str, dropped: &str) -> bool {
             days(near) && !half(&near[1]) && !old.windows(2).any(spoken)
         })
     };
-    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺐다고 알리는 때는 괜찮다.
+    // "우리 지금 가자 … 우리 이따 가자"의 답이 "우리 가자."이면 언제로 정했는지 사라진다. 뺀 말에 든 때는 거둔 것일 수
+    // 있지만, 마지막에 말한 때이면 정한 것이다.
     let settled = |text: &str, dropped: &str| {
         let (new, gone) = (read(text), read(dropped));
         let when = |tok: &&Tok| tok.is(&["지금", "이따", "이따가", "아까", "방금", "요즘"]);
@@ -86,7 +87,12 @@ fn is_sound(old: &[Tok], text: &str, dropped: &str) -> bool {
             let next = old.iter().rposition(|tok| tok.core == last.core).and_then(|at| old.get(at + 1));
             next.is_some_and(|next| new.iter().any(|tok| tok.core == next.core))
         });
-        !hangs && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
+        // "지금 퇴근 시간이라 막히겠다. 지하철로 갈게."의 "지금"은 까닭에 있다.
+        let from = (last..old.len()).rev().find(|&at| old[at].ends_in(&["라", "라서"])).map_or(last, |at| at + 1);
+        let timed = |tok: &Tok| when(&tok) || matches!(tok.value, Some(Value::Day(_) | Value::Time { .. }));
+        let decided = old[from..].iter().rfind(|tok| timed(tok)).filter(|tok| tok.is(&["지금", "이따", "이따가"]));
+        let lost = decided.is_some_and(|last| !new.iter().any(|tok| tok.core == last.core));
+        !hangs && !lost && old.iter().filter(when).all(|tok| new.iter().chain(&gone).any(|kept| kept.core == tok.core))
     };
     !also
         && !joins(text)
