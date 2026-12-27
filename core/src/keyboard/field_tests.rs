@@ -3594,7 +3594,8 @@ fn everything_said_is_taken_back_at_once() {
 /// 앱이 답하지 않아도 밑줄 친 글은 읽지 않고 비울 수 있다. 입력란을 다시 연 적이 있는 앱에서도 버리면 그 글은 없어진다.
 #[test]
 fn the_underlined_text_is_taken_back_while_the_app_does_not_answer() {
-    for reopens in [false, true] {
+    // 확정한 글이 앞에 있을 때와 밑줄 친 글만 있을 때다.
+    for (reopens, committed) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut keyboard = Keyboard::new(App::Plain, FIELD, false, ("앞말 ", ""));
         keyboard.start();
         if reopens {
@@ -3605,6 +3606,9 @@ fn the_underlined_text_is_taken_back_while_the_app_does_not_answer() {
         for (id, state, text) in
             [(0, SegmentState::Listening, "하나"), (0, SegmentState::Done, "하나."), (1, SegmentState::Listening, "둘")]
         {
+            if id == 0 && !committed {
+                continue;
+            }
             keyboard.next = id + 1;
             let language = Some("ko".to_owned());
             keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
@@ -3614,7 +3618,7 @@ fn the_underlined_text_is_taken_back_while_the_app_does_not_answer() {
         keyboard.input.silent = keyboard.input.now + 1000;
         take_back(&mut keyboard);
         let text = keyboard.input.text();
-        assert!(!text.contains('둘') && text.starts_with("앞말"), "{reopens}: {text:?}");
+        assert!(!text.contains('둘') && text.starts_with("앞말"), "{reopens} {committed}: {text:?}");
     }
 }
 
@@ -3676,4 +3680,26 @@ fn noise_after_the_speech_leaves_everything_in_place() {
     never_fails(Mix::App);
     never_fails(Mix::User);
     NOISY.set(false);
+}
+
+/// 말한 글이 아직 하나도 보이지 않으면 버려도 입력란을 건드리지 않는다. 빈 글을 넣으면 골라 둔 글이 지워진다.
+#[test]
+fn a_chosen_text_stays_when_nothing_said_is_shown_yet() {
+    for reopens in [false, true] {
+        for state in [SegmentState::Listening, SegmentState::Queued] {
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, true, ("앞말 고른 글", ""));
+            keyboard.start();
+            if reopens {
+                keyboard.input.updates.clear();
+                keyboard.reopen();
+            }
+            let end = keyboard.input.cursor;
+            keyboard.input.chosen = Some(end - 4..end);
+            keyboard.next = 1;
+            keyboard.hear(&Segment { state, ..Segment::default() });
+            keyboard.tidy();
+            take_back(&mut keyboard);
+            assert_eq!(keyboard.input.text(), "앞말 고른 글", "{reopens} {state:?}");
+        }
+    }
 }
