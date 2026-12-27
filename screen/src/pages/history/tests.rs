@@ -342,6 +342,52 @@ fn a_deleted_record_leaves_and_the_rows_below_come_up() {
     assert!(third > second);
 }
 
+/// 줄마다의 이름과 자리.
+fn rows(rig: &Rig) -> Vec<(String, f32)> {
+    rig.screen.nodes().iter().map(|placed| (placed.node.name.clone(), placed.rect.y)).collect()
+}
+
+/// 처음부터 `records`가 있던 화면과 같은지 본다.
+fn is_as_if_opened_with(rig: &Rig, records: Vec<Summary>) {
+    assert_eq!(rows(rig), rows(&Rig::new(records)));
+}
+
+#[test]
+fn what_changed_under_another_page_is_there_when_the_list_comes_back() {
+    let all = records(12);
+    let mut longer = all.clone();
+    longer.insert(0, summary(FakeCalendar.now() + 60_000, "방금 한 말"));
+    // 앞의 것은 두는 기간이 지나 지워진 때다. 뒤의 것은 이어서 말해 한 줄이던 글이 두 줄이 된 때다.
+    let shorter = all[..2].to_vec();
+    let mut continued = all.clone();
+    continued[1].preview = all[0].preview.clone();
+    for (before, after) in
+        [(Vec::new(), longer.clone()), (all.clone(), longer), (all.clone(), shorter), (all.clone(), continued)]
+    {
+        for page in [PageName::Dictation, PageName::Record(all[0].id)] {
+            let mut rig = Rig::new(before.clone());
+            rig.screen.go(Act::Open(page), ms(rig.now));
+            rig.settle();
+            rig.send(Event::Records(after.clone()));
+            rig.settle();
+            rig.screen.back(ms(rig.now));
+            rig.settle();
+            assert_eq!(rig.screen.page_name(), PageName::History);
+            is_as_if_opened_with(&rig, after.clone());
+        }
+    }
+}
+
+#[test]
+fn a_continued_record_gets_the_height_of_its_new_text() {
+    let mut all = records(6);
+    let mut rig = Rig::new(all.clone());
+    all[1].preview = all[0].preview.clone();
+    rig.send(Event::Records(all.clone()));
+    rig.settle();
+    is_as_if_opened_with(&rig, all);
+}
+
 #[test]
 fn an_empty_list_says_so() {
     let rig = Rig::new(Vec::new());
