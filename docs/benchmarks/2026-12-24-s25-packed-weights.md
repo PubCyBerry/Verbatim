@@ -45,8 +45,9 @@ tags: [benchmark, s25, memory]
 
 - dirty 메모리는 파일에서 되읽을 수 없어 시스템이 비우지 못하는 메모리다
 - 처음 열 때는 파일을 저장하느라 CPU에서 667 ms, NPU에서 95 ms가 더 걸림
-- 앱의 화면을 가린 뒤의 PSS는 S25에서 재지 않음
+- 앱에서 모델을 연 채 화면을 가린 뒤의 PSS는 새 화면 66~67 MB, WebView 화면 118~123 MB. 앱 프로세스만 센 값이고 조건은 [2026-12-27의 측정 기록](2026-12-27-s25-speed-and-memory.md#webview-화면과-새-화면의-비교)에 있음
 
 ## 같이 보기
 
+- [2026-12-27 Galaxy S25에서 직접 만든 추론 엔진과 새 화면의 속도와 메모리](2026-12-27-s25-speed-and-memory.md)
 - [다시 놓은 가중치를 파일로 저장해 mmap으로 사용](../decisions/0010-keep-packed-weights-in-files.md)

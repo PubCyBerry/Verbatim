@@ -341,7 +341,7 @@ S25에서 같은 샘플을 Cohere Transcribe 2 Nano Q8_0(CPU 8스레드, 화자 
 | [YouTube _vME_ky2FFA](https://youtu.be/_vME_ky2FFA) | "I Rebuilt Wispr Flow for Free". Windows용 받아쓰기 앱 Voxa 소개. 저장소는 [bennettc1213/voxa](https://github.com/bennettc1213/voxa) (Electron, 음성을 Groq의 Whisper와 LLM에 보내 전사하고 다듬음) | 누르는 동안 받아쓰기와 계속 받아쓰기, 간투어 정리(LLM 대신 모델의 clean 모드), 사전(LLM 대신 글자 비교) |
 | [VoxaAI/voxa](https://github.com/VoxaAI/voxa) | Alexa와 Google Assistant 음성 앱을 만드는 Node.js 프레임워크. 영상의 받아쓰기 앱과 이름만 같음 | 없음 |
 
-Voxa의 command mode와 styles는 LLM이 필요해 넣지 않았습니다. snippets는 LLM 없이 글자를 찾아 바꾸는 기능이고, 이 앱에서는 [자주 쓰는 글](#자주-쓰는-글)이 비슷한 일을 합니다. 화면의 구성과 기록, 사전, 사용량은 [Typeless](https://www.typeless.com/ko)를 참고해 다시 설계했습니다.
+Voxa의 command mode가 하는 일은 음성 키보드의 고치기 버튼(연필 모양)이 합니다. 말로 시킨 대로 글을 고치고, 규칙으로 처리하지 못한 지시는 기기에서 실행하는 [언어 모델](#언어-모델)에 맡깁니다. styles는 넣지 않았습니다. 앱에 따라 말투가 저절로 바뀌면 상대에게 전하는 뜻이 달라질 수 있습니다([#58](https://github.com/PubCyBerry/Verbatim/issues/58)). snippets는 LLM 없이 글자를 찾아 바꾸는 기능이고, 이 앱에서는 [자주 쓰는 글](#자주-쓰는-글)이 비슷한 일을 합니다. 화면의 구성과 기록, 사전, 사용량은 [Typeless](https://www.typeless.com/ko)를 참고해 다시 설계했습니다.
 
 ## 런타임 선택
 
@@ -469,27 +469,28 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 
 ## Galaxy S25의 속도와 전성비
 
-2026-12-21에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 v0.6.1로 잰 결과입니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하므로, 아래의 값은 `nn/`의 속도가 아닙니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건, GPU의 값, 정확도까지 넣은 Pareto frontier는 [측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
+2026-12-27에 S25(SM-S931N, Snapdragon 8 Elite, Android 17)에서 v0.8.0 뒤의 개발 빌드(785d7dd16)로 잰 결과입니다. 모든 모델을 `nn/`으로 실행했습니다. 충전 중에 한국어 샘플의 21.5초 음성을 한꺼번에 전사했고, 세 번 잰 값의 가운데값입니다. RTFx는 음성 길이를 전사 시간으로 나눈 값으로, 클수록 빠릅니다. 측정 조건과 값의 범위, transcribe.cpp와의 비교, 화면과 언어 모델의 메모리는 [측정 기록](docs/benchmarks/2026-12-27-s25-speed-and-memory.md)에 있습니다.
 
-| 모델 | 실행 장치 | 음성 1분 전사 시간 | RTFx | 전사 중 전력 | 쉴 때 전력 | 음성 1분당 에너지 | 쉴 때 전력 포함 | 21.5초 음성의 encoder, decoder 시간 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Cohere Transcribe 2 Nano Q8_0 | CPU | 4.2초 | 14.4 | 8.76 W | 0.67 W | 33.8 J | 36.6 J | 849 ms, 664 ms |
-| Cohere Transcribe 2 Nano Q8_0 | NPU | 1.9초 | 31.1 | 8.35 W | 0.74 W | 14.7 J | 16.1 J | 131 ms, 432 ms |
-| Cohere Transcribe 2 Q8_0 | CPU | 13.8초 | 4.3 | 9.20 W | 0.84 W | 115.4 J | 127.0 J | 4,497 ms, 905 ms |
-| Cohere Transcribe 2 Q8_0 | NPU | 7.2초 | 8.4 | 6.71 W | 1.06 W | 40.5 J | 48.1 J | 995 ms, 1,005 ms |
-| Cohere Transcribe 2 Q4_K_M | CPU | 17.4초 | 3.5 | 9.76 W | 1.24 W | 148.3 J | 169.8 J | 5,847 ms, 774 ms |
-| Cohere Transcribe 2 Q4_K_M | NPU | 6.9초 | 8.7 | 6.08 W | 0.92 W | 35.7 J | 42.1 J | 949 ms, 1,012 ms |
-| Whisper large-v3-turbo Q8_0 | CPU | 45.1초 | 1.3 | 9.31 W | 1.19 W | 366.3 J | 420.0 J | 10,098 ms, 1,088 ms |
-| Whisper large-v3-turbo Q8_0 | NPU | 4.4초 | 13.8 | 8.79 W | 0.81 W | 34.8 J | 38.3 J | 433 ms, 864 ms |
-| Qwen3-ASR 0.6B Q8_0 | CPU | 13.6초 | 4.4 | 10.41 W | 0.80 W | 129.4 J | 140.5 J | 1,648 ms, 3,367 ms |
-| Qwen3-ASR 0.6B Q8_0 | NPU | 9.5초 | 6.3 | 11.45 W | 0.78 W | 101.2 J | 108.7 J | 135 ms, 3,177 ms |
-| Qwen3-ASR 1.7B Q8_0 | CPU | 25.5초 | 2.4 | 10.99 W | 0.79 W | 260.0 J | 280.0 J | 2,147 ms, 7,056 ms |
-| Qwen3-ASR 1.7B Q8_0 | NPU | 21.4초 | 2.8 | 10.62 W | 0.71 W | 211.5 J | 226.7 J | 172 ms, 7,110 ms |
+![모델과 실행 장치별 21.5초 음성의 전사 시간](docs/benchmarks/2026-12-27-s25-speed.png)
 
-- 모든 모델에서 NPU가 CPU보다 빠르고 에너지를 적게 씀
-- Qwen3-ASR은 encoder만 NPU로 옮기므로 줄어드는 폭이 다른 모델보다 작음. 처리 시간의 대부분이 decoder(언어 모델)에 있음
-- Whisper는 짧은 구간도 30초 창 전체를 encoder에 넣으므로 CPU에서는 5.4초 음성에 10.1초가 걸림
-- 시작 온도의 영향이 큼. Nano를 CPU로 33.2도에서 시작하면 음성 1분 전사 시간이 3.4초, 36.4도에서 시작하면 4.2초
+| 모델 | 실행 장치 | 전사 시간 | RTFx | 모델을 여는 시간 | 전사한 뒤의 RSS |
+|---|---|---:|---:|---:|---:|
+| Cohere Transcribe 2 Nano Q8_0 | CPU | 0.36초 | 59.6 | 0.03초 | 731 MB |
+| Cohere Transcribe 2 Nano Q8_0 | NPU | 0.25초 | 85.9 | 0.30초 | 354 MB |
+| Cohere Transcribe 2 Q8_0 | CPU | 1.29초 | 16.6 | 0.72초 | 2,322 MB |
+| Cohere Transcribe 2 Q8_0 | NPU | 1.24초 | 17.3 | 5.63초 | 279 MB |
+| Whisper large-v3-turbo Q8_0 | CPU | 4.33초 | 5.0 | 0.28초 | 1,144 MB |
+| Whisper large-v3-turbo Q8_0 | NPU | 0.71초 | 30.2 | 1.14초 | 441 MB |
+| Qwen3-ASR 0.6B Q8_0 | CPU | 1.59초 | 13.5 | 0.16초 | 1,032 MB |
+| Qwen3-ASR 0.6B Q8_0 | NPU | 1.51초 | 14.2 | 0.31초 | 825 MB |
+| Qwen3-ASR 1.7B Q8_0 | CPU | 3.77초 | 5.7 | 0.22초 | 2,305 MB |
+| Qwen3-ASR 1.7B Q8_0 | NPU | 3.70초 | 5.8 | 0.56초 | 1,950 MB |
+
+- NPU로 실행해 크게 빨라지는 모델은 Whisper large-v3-turbo와 Cohere Transcribe 2 Nano임. 나머지 세 모델은 NPU의 전사 시간이 2~5% 짧음
+- RSS는 1 MB를 1,024 KB로 센 값. NPU에 올린 encoder의 메모리는 들지 않는 것으로 보임(추정)
+- Cohere Transcribe 2 Q4_K_M의 값은 없음
+
+전력과 전성비는 v0.6.1로 잰 값만 있습니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하고 음성과 전원의 조건도 달라, 위의 값과 비교할 수 없습니다. v0.6.1에서는 모든 모델이 NPU에서 CPU보다 에너지를 적게 썼고, 기본 모델이 에너지를 가장 적게 썼습니다. 그 값과 GPU의 값, 정확도까지 넣은 Pareto frontier는 [2026-12-21의 측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
 
 ## 모델
 
@@ -503,10 +504,10 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Qwen3-ASR 0.6B | 782M | Q8_0 | 850 MB | 1.62 GB | 4.23% | 5.82% | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
 | Whisper large-v3-turbo | 809M | Q8_0 | 886 MB | 1.21 GB | 4.38% | 5.24% | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) |
 
-- 기본값은 S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 다른 모델의 정렬 모델로도 쓰이는 모델
+- 기본값은 S25에서 가장 빠르며, 다른 모델의 정렬 모델로도 쓰이는 모델
 - 파일은 모두 [handy-computer](https://huggingface.co/handy-computer)가 공개한 GGUF 변환본
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
-- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 1 GB를 1,000,000,000바이트로 센 값으로, 앱의 모델 목록과 같음. 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행해 잰 값은 없음
+- 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 1 GB를 1,000,000,000바이트로 센 값으로, 앱의 모델 목록과 같음. 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행한 peak RSS는 없음. `nn/`으로 S25에서 전사한 뒤의 RSS는 [Galaxy S25의 속도와 전성비](#galaxy-s25의-속도와-전성비)에 있음
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2와 Cohere Transcribe 2 Nano. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
@@ -765,9 +766,9 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 ### 검증하지 못한 것
 
 - S25의 화면과 실제 마이크. S25에서는 자동 시험과 성능 측정만 실행했습니다. v0.6.1 뒤의 개발 빌드로는 Cohere Transcribe 2 Nano의 encoder를 NPU에서 실행해, 마이크 대신 넣은 64.5초 음성을 실시간으로 끝까지 받아쓰는 것을 확인했습니다. 단어 타임스탬프와 화자 구분을 켰을 때와 껐을 때, 홈으로 나갔을 때와 화면을 잠갔을 때를 확인했습니다. 화면을 잠근 채 마이크로 받아쓰는 것은 확인하지 않았습니다.
-- S25의 발열과 장시간 사용. 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
+- S25의 발열과 장시간 사용. 전력을 잰 v0.6.1의 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "모델"의 오류율은 transcribe.cpp의 측정값입니다.
-- 성능 측정의 반복. Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
+- `nn/`으로 실행할 때의 전력. v0.6.1의 전력도 Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
 - NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 받아 압축을 풀고 검증하는 코드는 PC에서 실행해 확인했습니다. Android에서는 PC와 다른 HTTP 구현으로 받으므로 통신은 기기에서 따로 확인해야 합니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기의 정확도.
