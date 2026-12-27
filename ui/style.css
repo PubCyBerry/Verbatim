@@ -1011,6 +1011,7 @@ main::after {
 .dock.wide .pill.live { --back: var(--pill); color: var(--on-pill); }
 
 .pill .middle { transition: transform var(--morph), background-color var(--fade-in); }
+.pill:not(.placed) .middle { transition: none; }
 
 /* 탭 사이에 있을 때는 폭 68px, 높이 48px. */
 .dock:not(.wide) .pill .left { transform: translateX(calc(50% - 46px)); }
