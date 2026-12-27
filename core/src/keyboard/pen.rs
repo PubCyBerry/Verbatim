@@ -457,6 +457,11 @@ impl Pen {
         }
         // 앞서 확정한 글의 끝에 커서를 두지 못했으면 새 글이 끝 글자의 앞에 들어간다.
         self.catch_up(line, true)?;
+        // 손으로 조합하던 글자만 남는데 읽지 못하면 밑줄을 다시 칠 수 없다. 말한 글을 먼저 확정하고 그 글자를 따로 넣는다.
+        let hand = commits && !composed.is_empty() && !typing.speaks();
+        if hand && self.read(line, 1)?.is_none() {
+            return Ok(None);
+        }
         let found = if old.is_empty() { Some(true) } else { self.pick(line, &old)? };
         let put = match found {
             Some(true) => new.clone(),
