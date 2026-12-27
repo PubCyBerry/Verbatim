@@ -186,7 +186,11 @@ struct Keyboard {
     stale: bool,
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
     renewed: bool,
+    /// 화면을 돌린 뒤 앱이 처음 연 입력란을 막 열었는지 여부.
+    first: bool,
     turn: Turn,
+    /// 화면을 돌린 뒤 키보드를 다시 보여 달라고 한 때와, 그때 받아쓰던 칸.
+    asked: Option<(u64, Site)>,
     /// 화면을 돌려 닫힐 때 받아쓰거나 고치는 중이었는지 여부. 그때만 키보드를 다시 보여 달라고 한다.
     busy: bool,
     /// 화면을 돌려 입력란이 닫힐 때 듣던 지시를 버렸고, 아직 알리지 않았는지 여부.
@@ -595,7 +599,9 @@ impl Keyboard {
             composing: String::new(),
             stale: false,
             renewed: false,
+            first: false,
             turn: Turn::default(),
+            asked: None,
             busy: false,
             dropped: false,
             watch: Watch::default(),
@@ -630,6 +636,7 @@ impl Keyboard {
         (self.calling, self.called) = (last.calling, last.called);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
         self.turn.begin(uptime());
+        self.asked = last.asked;
         Ok(())
     }
 
@@ -2604,6 +2611,7 @@ impl Keyboard {
         self.link = link.map(|link| env.new_global_ref(link)).transpose()?;
         // 화면을 돌린 뒤 새로 만든 칸을 다시 연 것으로 알리는 앱도 있다.
         let first = !untouched && self.turn.is_first();
+        self.first = first;
         let restless = !untouched && !first && again;
         // 앱이 화면을 늦게 만들면 그사이에 보낸 글은 옛 연결로 가서 없어진다.
         let renews = first && again && turned && !parted;
@@ -3191,7 +3199,20 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
             (keyboard.typing, keyboard.fixing) = (None, None);
             controller().stop_typing();
             controller().abandon_typing();
-        })
+        })?;
+        if keyboard.first {
+            keyboard.turn.show(uptime());
+        }
+        // 부탁하는 사이에 사용자가 홈 화면처럼 글을 적지 않는 곳으로 갔으면, 시스템은 부탁한 키보드를 그 위에 보여 준다. 받아쓰던 칸으로
+        // 먼저 열렸다가 그리로 옮겨 갈 수도 있어 한 번 열린 뒤에도 본다. 터미널처럼 글을 읽을 수 없는 칸도 종류는 같으므로 칸을 견준다.
+        keyboard.asked.take_if(|(at, _)| uptime() - *at >= ASKED);
+        // InputType.TYPE_NULL
+        let outside = keyboard.site.input_type == 0;
+        if outside && keyboard.asked.take_if(|(_, site)| *site != keyboard.site).is_some() {
+            info!("Verbatim", "keyboard: hiding, asked for after a turn but shown outside a field");
+            call(env, &keyboard.service, "requestHideSelf", "(I)V", &[JValue::Int(0)])?;
+        }
+        Ok(())
     });
     revive::tell(env);
     // 프로세스가 끝나 있던 동안 찍은 것이 있을 수 있다.
@@ -3345,11 +3366,12 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     let turning = closing != Closing::Now;
     // 닫힌 뒤에는 커서의 자리가 오지 않으므로 더 기다리지 않는다.
     with_keyboard(env, |keyboard, env| keyboard.end_placing(env));
-    let mut waits = false;
+    let (mut waits, mut seen) = (false, None);
     with_keyboard(env, |keyboard, _| {
         // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.
         let tells = keyboard.fixing.is_some() || keyboard.scene.is_notifying();
         let busy = keyboard.typing.is_some() || keyboard.asking.is_some() || tells;
+        seen = keyboard.turn.seen_for(uptime());
         waits = turning && busy && keyboard.parting.is_none() && keyboard.turn.close(uptime());
         let hears = matches!(keyboard.scene.face(), Face::Listening { .. } | Face::Transcribing);
         keyboard.busy = waits && (hears || keyboard.asking.is_some());
@@ -3381,9 +3403,13 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         finished
     });
     if waits {
-        // 새 칸에 보인 뒤에 닫혔으면(`false`) 다시 나오지 않는다. 시스템이 그렇게 닫는 버전이 있는지는 기기에서 이 줄로 안다.
-        let before = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
-        info!("Verbatim", "keyboard: closed after a turn, {closing:?}, before the new field={before}");
+        let misses = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
+        // 새 칸에 보인 뒤에 닫혔으면 그동안의 시간(ms)도 적는다. 시스템이 닫는 데 걸리는 시간은 기기마다 다를 수 있다.
+        info!("Verbatim", "keyboard: closed after a turn, {closing:?}, seen for={seen:?}, by the system={misses}");
+        if seen.is_some() {
+            // 새 칸은 이미 열렸으므로 더 알려 올 것이 없다.
+            show_again();
+        }
         return wait_for_turn(HELD);
     }
     if let Some(parting) = parting {
@@ -3417,14 +3443,21 @@ const LEAVES_HIDDEN: i32 = 37;
 
 /// 받아쓰는 도중에 화면을 돌렸는데 시스템이 키보드를 닫은 채로 두면 다시 보여 달라고 한다. 보이면 `onStartInputView`에서 이어 간다.
 ///
-/// 앱이 받아쓰던 칸을 열었을 때 부른다.
+/// 앱이 받아쓰던 칸을 열었을 때와, 그 칸에 보인 키보드가 닫혔을 때 부른다.
 fn show_again() {
     /// 시스템이 스스로 보여 줄 때까지 기다리는 시간(ms).
     const SOON: u64 = 100;
-    if peek(|keyboard| keyboard.busy && !keyboard.ours && keyboard.turn.misses_keyboard()) != Some(true) {
+    thread_local! {
+        /// 부탁하려고 기다리는 중인지 여부.
+        static CALLS: Cell<bool> = const { Cell::new(false) };
+    }
+    let misses = |keyboard: &Keyboard| keyboard.busy && !keyboard.ours && keyboard.turn.misses_keyboard();
+    // 닫힌 때와 앱이 칸을 또 새로 연 때가 겹치면 한 번만 부탁한다.
+    if peek(misses) != Some(true) || CALLS.replace(true) {
         return;
     }
     post(SOON, |env| {
+        CALLS.set(false);
         if env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()? < LEAVES_HIDDEN {
             return Ok(());
         }
@@ -3436,6 +3469,7 @@ fn show_again() {
                 return Ok(());
             }
             keyboard.turn.ask(&mut keyboard.watch, uptime());
+            keyboard.asked = Some((uptime(), keyboard.site.clone()));
             info!("Verbatim", "keyboard: asking to be shown after a turn");
             call(env, &keyboard.service, "requestShowSelf", "(I)V", &[JValue::Int(0)])
         });
