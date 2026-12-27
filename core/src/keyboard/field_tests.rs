@@ -69,6 +69,8 @@ thread_local! {
     static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 두 번 적힌 글을 지우는지 여부. 끈 때와 견주어 지우는 일이 다른 글을 잃게 하지 않는지 본다.
     static MENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// 앞 구간의 뒤에서 글 없이 끝나는 구간을 섞는지 여부.
+    static NOISY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 입력란이 키보드의 말을 다르게 다루는 방식.
     static HABIT: std::cell::Cell<Habit> = const { std::cell::Cell::new(Habit::None) };
 }
@@ -1125,6 +1127,9 @@ enum Mix {
 }
 
 impl Mix {
+    /// [`play`]에서 글 없이 끝나는 구간을 섞는 일의 번호.
+    const NOISE: u32 = 28;
+
     fn pick(self, dice: &mut Dice) -> u32 {
         // 모두에 있는 일, 사용자가 하는 일, 앱이 하는 일의 차례다.
         const SPEECH: [u32; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 15, 15, 15, 16, 17, 18, 20, 20, 20, 21];
@@ -1141,7 +1146,10 @@ impl Mix {
             Self::Silent | Self::Brief => &[&SPEECH, &[22, 22]],
             Self::Cut => &[&SPEECH, &[22, 23, 23]],
         };
-        let steps = more.concat();
+        let mut steps = more.concat();
+        if NOISY.get() {
+            steps.extend([Self::NOISE; 6]);
+        }
         steps[dice.pick(steps.len() as u32) as usize]
     }
 }
@@ -1586,6 +1594,46 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                     log.push("the microphone is off".to_owned());
                     keyboard.listening = false;
                 }
+            }
+            // 말한 뒤 글자를 조합하는데 기침이 구간이 된다. 앞의 결과가 오고 기침은 글 없이 끝난다.
+            Mix::NOISE => {
+                if keyboard.closed || !keyboard.listening || said.last().is_some_and(|last| !last.done) {
+                    continue;
+                }
+                by_itself = false;
+                let (id, noise) = (keyboard.next, keyboard.next + 1);
+                keyboard.next += 2;
+                log.push(format!("segment {id} from start to end with a letter and noise {noise}"));
+                let segment = |id, state, text: String| {
+                    let language = Some("ko".to_owned());
+                    let text = if partials || state == SegmentState::Done { text } else { String::new() };
+                    Call::Hear(Box::new(Segment { id, state, text, language, ..Segment::default() }))
+                };
+                let mut one = Said::new(id, unsettled);
+                (one.listens, one.shown, one.done, one.closed) = (false, true, true, Some(keyboard.input.now));
+                call(&mut keyboard, segment(id, SegmentState::Listening, one.partial()));
+                call(&mut keyboard, segment(id, SegmentState::Queued, one.partial()));
+                keyboard.voice = false;
+                if !keyboard.composing.is_empty() {
+                    call(&mut keyboard, Call::Finish);
+                }
+                let text = letter(&mut typed);
+                call(&mut keyboard, Call::Hand(text, Hand::Compose));
+                call(&mut keyboard, segment(noise, SegmentState::Listening, String::new()));
+                call(&mut keyboard, segment(noise, SegmentState::Queued, String::new()));
+                call(&mut keyboard, segment(id, SegmentState::Done, one.heard()));
+                if dice.pick(2) == 0 {
+                    call(&mut keyboard, segment(noise, SegmentState::Empty, String::new()));
+                } else {
+                    call(&mut keyboard, Call::Unhear(noise));
+                }
+                said.push(one);
+                // 받침을 붙인다. 입력란이 다시 열려 조합이 끊겼으면 앞의 글자는 남는다.
+                if !keyboard.composing.is_empty() && !unsettled {
+                    typed.last_mut().expect("it is being composed").1 = false;
+                }
+                let text = letter(&mut typed);
+                call(&mut keyboard, Call::Hand(text, Hand::Compose));
             }
             21 => {
                 // 읽지 못하는 동안 앱이 스스로 글을 잃으면 알 길이 없다.
@@ -3563,4 +3611,64 @@ fn the_underlined_text_is_taken_back_while_the_app_does_not_answer() {
         let text = keyboard.input.text();
         assert!(!text.contains('둘') && text.starts_with("앞말"), "{reopens}: {text:?}");
     }
+}
+
+/// 앞 문장을 확정할 때 뒤에 글 없는 구간이 기다리거나 뒤 구간의 최종 글이 보이던 글과 같아도, 조합하던 글자의 밑줄은 남는다.
+#[test]
+fn a_letter_being_composed_stays_underlined_whatever_waits_behind_the_speech() {
+    for app in [App::Plain, App::Messenger, App::Paragraphs] {
+        for silent in [false, true] {
+            for end in ["empty", "dropped", "same", "none"] {
+                // 뒤 구간의 글까지 밑줄이 없는데 읽지 못하면 다시 칠 자리를 알 수 없다.
+                if silent && end == "same" {
+                    continue;
+                }
+                let mut keyboard = Keyboard::new(app, FIELD, true, ("앞말 ", ""));
+                keyboard.start();
+                keyboard.input.updates.clear();
+                keyboard.reopen();
+                let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                    keyboard.next = keyboard.next.max(id + 1);
+                    let language = Some("ko".to_owned());
+                    keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                    keyboard.tidy();
+                };
+                hear(&mut keyboard, 0, SegmentState::Listening, "둘");
+                if end == "same" {
+                    hear(&mut keyboard, 0, SegmentState::Queued, "둘");
+                    hear(&mut keyboard, 1, SegmentState::Listening, "셋");
+                    hear(&mut keyboard, 1, SegmentState::Queued, "셋");
+                }
+                keyboard.hand("가", Hand::Compose);
+                if matches!(end, "empty" | "dropped") {
+                    hear(&mut keyboard, 1, SegmentState::Queued, "");
+                }
+                if silent {
+                    keyboard.input.silent = keyboard.input.now + 1000;
+                }
+                hear(&mut keyboard, 0, SegmentState::Done, "둘.");
+                match end {
+                    "empty" => hear(&mut keyboard, 1, SegmentState::Empty, ""),
+                    "dropped" => keyboard.unhear(1),
+                    "same" => hear(&mut keyboard, 1, SegmentState::Done, "셋"),
+                    _ => {}
+                }
+                keyboard.hand("갑", Hand::Compose);
+                let text = keyboard.input.text();
+                let why = format!("{app:?} {silent} {end}: {text:?}");
+                assert!(text.ends_with('갑') && !text.contains('가'), "{why}");
+                assert!(text.matches('둘').count() == 1 || silent, "{why}");
+            }
+        }
+    }
+}
+
+/// 글 없이 끝나는 구간이 섞여도 말한 글과 친 글자가 한 번씩 있다.
+#[test]
+fn noise_after_the_speech_leaves_everything_in_place() {
+    NOISY.set(true);
+    never_fails(Mix::Speech);
+    never_fails(Mix::App);
+    never_fails(Mix::User);
+    NOISY.set(false);
 }
