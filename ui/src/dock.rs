@@ -225,14 +225,26 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
 
     // 막대의 폭에 대한 비율은 CSS만으로 구할 수 없다.
     let pill = NodeRef::<Div>::new();
-    on_mount(pill, |pill| {
+    // 비율을 처음 정할 때도 움직이면, 앱을 켤 때마다 막대만 한 버튼이 줄어드는 것이 보인다.
+    let placed = RwSignal::new(false);
+    on_mount(pill, move |pill| {
         let measured = pill.clone();
         watch_size(&pill, move || {
             let width = f64::from(measured.offset_width());
+            if width == 0.0 {
+                // 글을 적는 동안 숨겼다. 그사이에 폭이 달라져도 다시 보일 때 움직이지 않게, 처음처럼 정한다.
+                placed.try_set(false);
+                return;
+            }
             let set = |name, value: String| drop(HtmlElement::style(&measured).set_property(name, &value));
             // 좁을 때 양 끝의 원의 중심은 가운데에서 10px, 넓을 때는 끝에서 36px 떨어져 있다.
             set("--narrow", format!("{:.4}", 20.0 / (width - 72.0).max(20.0)));
             set("--reach", format!("{:.1}px", (width / 2.0 - 46.0).max(0.0)));
+            if !placed.get_untracked() {
+                request_animation_frame(move || {
+                    placed.try_set(true);
+                });
+            }
         });
     });
     view! {
@@ -241,6 +253,7 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             node_ref=pill
             class:live=recording
             class:loading=loading
+            class:placed=placed
             on:pointerdown=down
             on:click:capture=intercept
             on:pointerup=move |event| up(event, false)
