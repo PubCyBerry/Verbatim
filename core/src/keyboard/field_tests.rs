@@ -162,7 +162,21 @@ impl Input {
     }
 
     fn after(&self) -> String {
-        self.text[self.cursor..].iter().take(BEFORE).collect()
+        let mut left = BEFORE;
+        let fits = |c: &&char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
+        self.text[self.cursor..].iter().take_while(fits).collect()
+    }
+
+    /// `at`번째 글자의 자리. 앱과 키보드는 자리를 UTF-16으로 주고받는다.
+    fn place(&self, at: usize) -> i32 {
+        self.text[..at].iter().map(|c| c.len_utf16() as i32).sum()
+    }
+
+    /// `place`에 있는 글자의 번호. 글의 끝을 넘으면 `None`이다.
+    fn letter(&self, place: i32) -> Option<usize> {
+        let at = (0..=self.text.len()).find(|at| self.place(*at) >= place)?;
+        assert_eq!(self.place(at), place, "the place is inside a letter");
+        Some(at)
     }
 
     fn tell(&mut self) {
@@ -322,12 +336,14 @@ impl Line for Input {
     }
 
     fn delete(&mut self, units: usize) -> Result<(), Infallible> {
-        self.erase(units);
+        let end = self.underlined.as_ref().map_or(self.cursor, |range| range.start.min(self.cursor));
+        let start = self.letter((self.place(end) - units as i32).max(0)).unwrap_or(end);
+        self.erase(end - start);
         Ok(())
     }
 }
 
-/// 확정한 글을 바꾸는 길. 시험의 글자는 모두 UTF-16 단위 하나다.
+/// 확정한 글을 바꾸는 길.
 impl Paper for Input {
     type Error = Infallible;
 
@@ -338,12 +354,13 @@ impl Paper for Input {
         let from = start.saturating_sub(self.window);
         let to = end.saturating_add(self.window).min(self.text.len());
         let text: String = self.text[from..to].iter().collect();
-        Ok(answers.then(|| Seen::new(&text, from as i32, (start - from) as i32, (end - from) as i32)).flatten())
+        let [offset, start, end] = [from, start, end].map(|at| self.place(at));
+        Ok(answers.then(|| Seen::new(&text, offset, start - offset, end - offset)).flatten())
     }
 
     fn select(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
-        let (start, end) = (start as usize, end as usize);
-        if !self.is_cut() && end <= self.text.len() && HABIT.get() != Habit::Stubborn {
+        let ignores = self.is_cut() || HABIT.get() == Habit::Stubborn;
+        if let Some((start, end)) = self.letter(start).zip(self.letter(end)).filter(|_| !ignores) {
             (self.cursor, self.chosen) = (end, Some(start..end).filter(|range| !range.is_empty()));
             self.tell();
         }
@@ -351,8 +368,9 @@ impl Paper for Input {
     }
 
     fn underline(&mut self, [start, end]: [i32; 2]) -> Result<(), Infallible> {
-        if !self.is_cut() && HABIT.get() != Habit::Stubborn {
-            self.underlined = Some(start as usize..end as usize);
+        let ignores = self.is_cut() || HABIT.get() == Habit::Stubborn;
+        if let Some((start, end)) = self.letter(start).zip(self.letter(end)).filter(|_| !ignores) {
+            self.underlined = Some(start..end);
             self.tell();
         }
         Ok(())
@@ -3824,4 +3842,36 @@ fn what_is_typed_after_taking_back_unseen_speech_does_not_replace_what_was_typed
         }
     }
     assert!(wrong.is_empty(), "{} cases\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 그림문자는 UTF-16으로 두 단위다. 그 뒤에서 말하고 글이 보이는 동안 글자를 쳐도 모두 제자리에 한 번씩 남는다.
+#[test]
+fn speech_and_letters_stay_behind_a_picture() {
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for reopens in [false, true] {
+            for before in ["😀 ", "앞 😀😀 "] {
+                for (letter, hand) in [("세", Hand::Commit), ("세", Hand::Compose), ("😎", Hand::Commit)] {
+                    let mut keyboard = Keyboard::new(app, FIELD, true, (before, " 뒷말"));
+                    keyboard.start();
+                    keyboard.next = 1;
+                    for (state, text) in [(SegmentState::Listening, "내일"), (SegmentState::Done, "내일은 쉬어요.")]
+                    {
+                        let language = Some("ko".to_owned());
+                        keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+                        keyboard.tidy();
+                        if state == SegmentState::Listening {
+                            if reopens {
+                                keyboard.input.loosen();
+                                keyboard.input.updates.clear();
+                                keyboard.reopen();
+                            }
+                            keyboard.hand(letter, hand);
+                        }
+                    }
+                    let whole = format!("{before}내일은 쉬어요{letter} 뒷말");
+                    assert_eq!(keyboard.input.text(), whole, "{app:?} {reopens} {letter} {hand:?}");
+                }
+            }
+        }
+    }
 }
