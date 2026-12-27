@@ -61,8 +61,8 @@ struct List {
     height: f32,
     /// 배치할 때의 폭과 글꼴.
     laid: Option<(f32, Metrics)>,
-    /// 재어 본 미리 보기의 줄 수.
-    counts: HashMap<u64, usize>,
+    /// 재어 본 미리 보기와 그 줄 수. 이어서 말하면 같은 기록의 미리 보기가 바뀐다.
+    counts: HashMap<u64, (String, usize)>,
 }
 
 #[derive(Default)]
@@ -139,6 +139,10 @@ impl Page for History {
         let open = std::mem::take(&mut self.search.open);
         self.stale |= open;
         open
+    }
+
+    fn returned(&mut self) {
+        self.stale = true;
     }
 
     fn changed(&mut self, event: &Event, _: &Data, _: Time) -> Vec<Act> {
@@ -262,7 +266,14 @@ impl List {
                 self.lines.push((Line::Day(day, summary.id), y, day_line));
                 y += day_line + room.dp(BELOW_DAY);
             }
-            let count = *self.counts.entry(summary.id).or_insert_with(|| count_lines(&summary.preview, width, room));
+            let count = match self.counts.get(&summary.id) {
+                Some((preview, count)) if *preview == summary.preview => *count,
+                _ => {
+                    let count = count_lines(&summary.preview, width, room);
+                    self.counts.insert(summary.id, (summary.preview.clone(), count));
+                    count
+                }
+            };
             let height = row_height(count, room) + thin;
             self.lines.push((Line::Record(index, true), y, height));
             y += height;

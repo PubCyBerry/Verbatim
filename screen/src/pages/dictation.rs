@@ -90,6 +90,10 @@ impl Page for Dictation {
         Vec::new()
     }
 
+    fn returned(&mut self) {
+        self.paper.reading.returned();
+    }
+
     fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
         self.paper.changed(event, Self::source(data), now);
         let was = std::mem::replace(&mut self.working, is_working(data));

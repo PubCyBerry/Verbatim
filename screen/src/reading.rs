@@ -177,6 +177,11 @@ impl Reading {
         self.as_it_was = on;
     }
 
+    /// 페이지의 [`crate::Page::returned`]에서 부른다.
+    pub fn returned(&mut self) {
+        self.stale = true;
+    }
+
     /// 페이지의 [`crate::Page::changed`]에서 부른다.
     pub fn changed(&mut self, event: &Event, now: Time) {
         match event {
