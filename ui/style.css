@@ -815,7 +815,7 @@ main::after {
 /* 확정되지 않은 글. 확정되면 앞의 낱말부터 차례로 진해진다. 차례의 간격(--step)은 living.rs가 정한다. */
 .part.pending { color: var(--ink-3); }
 
-/* 글 다듬기가 넣은 줄바꿈을 보여 준다. */
+/* 자동 포맷이 넣은 줄바꿈을 보여 준다. */
 .part { white-space: pre-line; }
 
 .prose,
@@ -837,7 +837,7 @@ main::after {
 
 .said { margin: var(--s4) 0; color: var(--ink); user-select: text; -webkit-user-select: text; white-space: pre-line; }
 
-/* 글 다듬기가 뺀 말. */
+/* 자동 포맷이 뺀 말. */
 .para s,
 .said > s,
 .word.cut { color: var(--ink-3); text-decoration: line-through 1.5px; }

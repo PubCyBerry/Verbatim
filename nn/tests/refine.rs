@@ -1,4 +1,4 @@
-//! 글 다듬기 모델을 fp32로 계산한 결과와 비교하는 시험. 모델이 저장소 밖에 있어서 따로 실행한다.
+//! 글을 다듬는 모델을 fp32로 계산한 결과와 비교하는 시험. 모델이 저장소 밖에 있어서 따로 실행한다.
 //!
 //! ```text
 //! cargo test -p verbatim-nn --release --test refine -- --ignored --nocapture

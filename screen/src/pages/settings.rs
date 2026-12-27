@@ -6,7 +6,7 @@ use verbatim_core::{
     keyboard::Setup,
     screenshot,
     settings::Change,
-    state::{State, TidyNeed},
+    state::TidyNeed,
 };
 
 use crate::{
@@ -35,7 +35,6 @@ const TIDY: u64 = 14;
 const SCREENSHOTS: u64 = 15;
 const CAPITALS: u64 = 16;
 const DOUBLE_SPACE: u64 = 17;
-const DOUBTFUL: u64 = 18;
 
 #[derive(Default)]
 pub struct Settings {
@@ -49,14 +48,19 @@ impl Page for Settings {
         stack.title("설정", room);
 
         let language = catalog::language_label(settings.language.as_deref());
-        let rows = vec![
+        let mut rows = vec![
             Row::new(MODEL, "모델").value(settings.model.name).opens(Act::Open(PageName::Models)),
             Row::new(LANGUAGE, "언어").value(language).opens(Act::Show(Window::Language)),
-            Row::new(CLEAN, "글 다듬기")
-                .detail("간투어와 되풀이를 빼고 고친 말, 숫자, 목록을 정리합니다")
-                .switch(settings.clean),
-            Row::new(DIARIZE, "화자 구분").detail("두 명 이상 말하면 화자를 표시합니다").switch(settings.diarize),
+            Row::new(CLEAN, "자동 포맷").switch(settings.clean),
         ];
+        // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
+        rows.extend(state.tidy_need().map(|need| {
+            let models = Act::OpenAt(PageName::Models, row_of(Model::tidier()));
+            Row::new(TIDY, TidyNeed::TITLE).value(need.label()).opens(models)
+        }));
+        rows.push(
+            Row::new(DIARIZE, "화자 구분").detail("두 명 이상 말하면 화자를 표시합니다").switch(settings.diarize),
+        );
         stack.group("받아쓰기", rows, living, room);
 
         let setup = match state.keyboard {
@@ -78,8 +82,6 @@ impl Page for Settings {
                     .detail("띄어쓰기를 두 번 누르면 마침표를 적습니다")
                     .switch(settings.double_space),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
-                tidy_row(state),
-                doubtful_row(state),
                 Row::new(DROP_STOP, "끝 마침표 빼기")
                     .detail("말한 글의 마지막 마침표를 뺍니다")
                     .switch(settings.drop_stop),
@@ -110,8 +112,6 @@ impl Page for Settings {
             NUMBER_ROW => (settings.number_row, Change::NumberRow),
             CAPITALS => (settings.capitals, Change::Capitals),
             DOUBLE_SPACE => (settings.double_space, Change::DoubleSpace),
-            TIDY => (settings.tidy, Change::Tidy),
-            DOUBTFUL => (settings.doubtful, Change::Doubtful),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
             SCREENSHOTS if !data.state.sees_images => return flip(true, Command::AllowImages),
             SCREENSHOTS => (settings.screenshots, Change::Screenshots),
@@ -119,22 +119,6 @@ impl Page for Settings {
         };
         flip(!on, Command::Change(change(!on)))
     }
-}
-
-/// 말이 끝나면 저절로 다듬기. 언어 모델이 없으면 받는 곳을 열고, 글 다듬기를 끄면 꺼진 모양으로 흐려진다.
-fn tidy_row(state: &State) -> Row {
-    let row = Row::new(TIDY, "말이 끝나면 저절로 다듬기");
-    match state.tidy_need() {
-        None => row.detail("말한 글을 목록과 문단으로 정리합니다").switch(state.settings.tidy),
-        Some(need @ TidyNeed::Clean) => row.detail(need.note()).switch(false).disabled(),
-        Some(need) => row.detail(need.note()).opens(Act::OpenAt(PageName::Models, row_of(Model::tidier()))),
-    }
-}
-
-/// 확실하지 않아도 고치고 알리기. 저절로 다듬지 않으면 꺼진 모양으로 흐려진다.
-fn doubtful_row(state: &State) -> Row {
-    let row = Row::new(DOUBTFUL, "확실하지 않아도 고치고 알리기");
-    if state.tidies() { row.switch(state.settings.doubtful) } else { row.switch(false).disabled() }
 }
 
 #[cfg(test)]

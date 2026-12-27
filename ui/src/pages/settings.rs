@@ -30,6 +30,7 @@ pub fn SettingsPage() -> impl IntoView {
     let model = store.settings(|s| s.model.name.to_owned());
     let language = store.settings(|s| catalog::language_label(s.language.as_deref()).to_owned());
     let keep = store.settings(|s| s.keep);
+    let need = store.watch(|s| s.tidy_need());
     let hangul = store.settings(|s| s.hangul);
     let keyboard = store.watch(|s| s.keyboard);
     let learned = store.watch(|s| s.learned);
@@ -58,11 +59,18 @@ pub fn SettingsPage() -> impl IntoView {
                 <Row title="모델" value=model on_press=move || nav.open(Page::Models) />
                 <Row title="언어" value=language on_press=move || choosing_language.set(true) />
                 <SwitchRow
-                    title="글 다듬기"
-                    detail="간투어와 되풀이를 빼고 고친 말, 숫자, 목록을 정리합니다"
+                    title="자동 포맷"
                     checked=store.settings(|s| s.clean)
                     on_change=|on| bridge::change(Change::Clean(on))
                 />
+                // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
+                <Show when=move || need.get().is_some()>
+                    <Row
+                        title=TidyNeed::TITLE
+                        value=Signal::derive(move || need.get().map(TidyNeed::label).unwrap_or_default().to_owned())
+                        on_press=move || nav.open_at(Page::Models, TIDIER)
+                    />
+                </Show>
                 <SwitchRow
                     title="화자 구분"
                     detail="두 명 이상 말하면 화자를 표시합니다"
@@ -109,8 +117,6 @@ pub fn SettingsPage() -> impl IntoView {
                         on_change=|on| bridge::change(Change::DoubleSpace(on))
                     />
                     <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
-                    <TidyRow />
-                    <DoubtfulRow />
                     <SwitchRow
                         title="끝 마침표 빼기"
                         detail="말한 글의 마지막 마침표를 뺍니다"
@@ -185,50 +191,6 @@ pub fn SettingsPage() -> impl IntoView {
             action="지우기"
             on_confirm=|| bridge::send(Command::ForgetWords)
         />
-    }
-}
-
-/// 말이 끝나면 저절로 다듬기. 언어 모델이 없으면 받는 곳을 열고, 글 다듬기를 끄면 꺼진 모양으로 흐려진다.
-#[component]
-fn TidyRow() -> impl IntoView {
-    const TITLE: &str = "말이 끝나면 저절로 다듬기";
-    let (store, nav) = (store(), nav());
-    let need = store.watch(|s| s.tidy_need());
-    move || {
-        match need.get() {
-        None => view! {
-            <SwitchRow
-                title=TITLE
-                detail="말한 글을 목록과 문단으로 정리합니다"
-                checked=store.settings(|s| s.tidy)
-                on_change=|on| bridge::change(Change::Tidy(on))
-            />
-        }
-        .into_any(),
-        Some(need @ TidyNeed::Clean) => {
-            view! { <SwitchRow title=TITLE detail=need.note() checked=Memo::new(|_| false) disabled=true on_change=|_| () /> }.into_any()
-        }
-        Some(need) => view! { <Row title=TITLE detail=need.note() on_press=move || nav.open_at(Page::Models, TIDIER) /> }.into_any(),
-    }
-    }
-}
-
-/// 확실하지 않아도 고치고 알리기. 저절로 다듬지 않으면 꺼진 모양으로 흐려진다.
-#[component]
-fn DoubtfulRow() -> impl IntoView {
-    let store = store();
-    let tidies = store.watch(|s| s.tidies());
-    let doubtful = store.settings(|s| s.doubtful);
-    move || {
-        let on = tidies.get();
-        view! {
-            <SwitchRow
-                title="확실하지 않아도 고치고 알리기"
-                checked=Memo::new(move |_| on && doubtful.get())
-                disabled=!on
-                on_change=|on| bridge::change(Change::Doubtful(on))
-            />
-        }
     }
 }
 

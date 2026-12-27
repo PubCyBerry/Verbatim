@@ -17,7 +17,7 @@
 //! - [`lfm3`]: LFM3 계열의 언어 모델
 //! - [`raon1`]: Raon-1 nano 언어 모델
 //! - [`gemma4`]: Gemma 4 언어 모델
-//! - [`refine`]: 글 다듬기 모델
+//! - [`refine`]: 글을 다듬는 모델
 
 // 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]

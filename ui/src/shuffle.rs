@@ -48,7 +48,7 @@ pub struct Change {
     pub part: Element,
     pub old: Vec<Token>,
     pub new: Vec<Token>,
-    /// 글 다듬기가 뺀 낱말. 다듬지 않았으면 `None`.
+    /// 자동 포맷이 뺀 낱말. 다듬지 않았으면 `None`.
     pub removed: Option<Vec<String>>,
 }
 

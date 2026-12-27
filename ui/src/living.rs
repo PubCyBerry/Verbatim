@@ -42,7 +42,7 @@ pub fn LivingText(
     name: String,
     #[prop(into)] text: Signal<Vec<Token>>,
     #[prop(into)] pending: Signal<bool>,
-    /// 글 다듬기가 뺀 낱말. 다듬지 않았으면 `None`.
+    /// 자동 포맷이 뺀 낱말. 다듬지 않았으면 `None`.
     #[prop(into)]
     removed: Signal<Option<Vec<String>>>,
     /// 방금 말한 글인지 여부. 아니면 처음 보여 줄 때 움직이지 않는다.

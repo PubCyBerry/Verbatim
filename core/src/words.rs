@@ -4,11 +4,11 @@ use std::{borrow::Borrow, ops::Range};
 
 use crate::{text::unspaced, wrap::joins};
 
-/// 낱말과 그 뒤의 공백. 글 다듬기가 넣은 줄바꿈도 공백에 들어 있다. 이으면 원래 글이 된다.
+/// 낱말과 그 뒤의 공백. 자동 포맷이 넣은 줄바꿈도 공백에 들어 있다. 이으면 원래 글이 된다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
     pub text: String,
-    /// 말한 그대로의 글에서, 글 다듬기가 뺀 말임을 줄을 그어 나타내는지 여부.
+    /// 말한 그대로의 글에서, 자동 포맷이 뺀 말임을 줄을 그어 나타내는지 여부.
     pub struck: bool,
 }
 
@@ -56,12 +56,12 @@ pub fn concat(tokens: &[Token]) -> String {
     tokens.iter().map(|token| token.text.as_str()).collect()
 }
 
-/// 줄마다 나눈 것. 글 다듬기가 넣은 줄바꿈에서만 나뉜다.
+/// 줄마다 나눈 것. 자동 포맷이 넣은 줄바꿈에서만 나뉜다.
 pub fn lines<T: Borrow<Token>>(tokens: &[T]) -> impl Iterator<Item = &[T]> {
     tokens.split_inclusive(|token| Borrow::<Token>::borrow(token).space().contains('\n'))
 }
 
-/// 목록의 항목인지 여부. 글 다듬기는 항목 앞에 "1. "이나 "- "를 넣는다.
+/// 목록의 항목인지 여부. 자동 포맷은 항목 앞에 "1. "이나 "- "를 넣는다.
 pub fn is_item<T: Borrow<Token>>(line: &[T]) -> bool {
     let [mark, _, ..] = line else { return false };
     let mark: &Token = mark.borrow();
@@ -114,15 +114,15 @@ pub fn align(old: &[Token], new: &[Token]) -> Vec<Option<usize>> {
 pub enum Exit {
     /// 잘못 알아들었던 말. 흔적 없이 바꾼다.
     Plain,
-    /// 글 다듬기가 뺀 말. 줄을 긋고 접는다.
+    /// 자동 포맷이 뺀 말. 줄을 긋고 접는다.
     Struck,
     /// 이미 줄이 그어져 있던 말. 접기만 한다.
     Folded,
-    /// 글 다듬기가 표기를 바꾼 말. 새 표기에 자리를 내준다.
+    /// 자동 포맷이 표기를 바꾼 말. 새 표기에 자리를 내준다.
     Swapped,
 }
 
-/// 앞 글의 낱말마다 사라지는 모습. 남는 낱말이면 `None`. `removed`는 글 다듬기가 뺀 낱말이고, 다듬은 글이 아니면 `None`.
+/// 앞 글의 낱말마다 사라지는 모습. 남는 낱말이면 `None`. `removed`는 자동 포맷이 뺀 낱말이고, 다듬은 글이 아니면 `None`.
 pub fn exits(old: &[Token], new: &[Token], kept: &[Option<usize>], removed: Option<&[String]>) -> Vec<Option<Exit>> {
     let mut stays = vec![false; old.len()];
     kept.iter().flatten().for_each(|&i| stays[i] = true);

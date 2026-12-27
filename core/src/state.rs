@@ -471,11 +471,9 @@ impl Unheard {
     }
 }
 
-/// 켜 두어도 말이 끝난 글을 저절로 다듬지 못하는 까닭.
+/// 자동 포맷을 켜 두어도 언어 모델로는 정리하지 못하는 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TidyNeed {
-    /// "글 다듬기"를 껐다.
-    Clean,
     /// 이 일에 쓰는 언어 모델을 받지 않았다.
     Download,
     /// 다른 언어 모델을 골랐다.
@@ -483,15 +481,16 @@ pub enum TidyNeed {
 }
 
 impl TidyNeed {
-    /// 설정의 줄에 적는 설명.
-    pub fn note(self) -> String {
-        let name = Model::tidier().name;
+    /// 설정의 줄에 적는, 해야 하는 일.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Clean => "글 다듬기를 켜면 씁니다".to_owned(),
-            Self::Download => format!("{name}를 받으면 씁니다"),
-            Self::Choose => format!("{name}를 고르면 씁니다"),
+            Self::Download => "받기",
+            Self::Choose => "고르기",
         }
     }
+
+    /// 그 줄의 제목. [`Model::tidier`]의 이름이 들어 있다.
+    pub const TITLE: &str = "Gemma 4 E2B로 더 정리하기";
 }
 
 impl State {
@@ -546,14 +545,14 @@ impl State {
 
     /// 음성 키보드에서 말이 끝난 글을 언어 모델이 저절로 다듬는지 여부.
     pub fn tidies(&self) -> bool {
-        self.settings.tidy && self.tidy_need().is_none()
+        self.settings.clean && self.tidy_need().is_none()
     }
 
-    /// 켜 두어도 저절로 다듬지 못하는 까닭.
+    /// 자동 포맷을 켜 두어도 언어 모델로는 정리하지 못하는 까닭. 껐으면 `None`이다.
     pub fn tidy_need(&self) -> Option<TidyNeed> {
         let model = Model::tidier();
         match () {
-            () if !self.settings.clean => Some(TidyNeed::Clean),
+            () if !self.settings.clean => None,
             () if !self.model(model).file.installed => Some(TidyNeed::Download),
             () if self.settings.writer != model => Some(TidyNeed::Choose),
             () => None,
@@ -805,21 +804,21 @@ mod tests {
     #[test]
     fn what_was_said_is_tidied_only_with_the_model_measured_for_it() {
         let mut state = State::new(Settings::default());
-        assert!(state.settings.tidy && !state.tidies());
-        assert_eq!(state.tidy_need().unwrap().note(), "Gemma 4 E2B를 받으면 씁니다");
+        assert!(state.settings.clean && !state.tidies());
+        assert_eq!(state.tidy_need().unwrap().label(), "받기");
+        assert!(TidyNeed::TITLE.starts_with(Model::tidier().name));
         // 다른 언어 모델만 받았을 때도 받을 것을 알린다.
         let other = Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap();
         state.model_mut(other).file.installed = true;
         state.settings.writer = other;
         assert_eq!(state.tidy_need(), Some(TidyNeed::Download));
         state.model_mut(Model::tidier()).file.installed = true;
-        assert_eq!(state.tidy_need().unwrap().note(), "Gemma 4 E2B를 고르면 씁니다");
+        assert_eq!(state.tidy_need().unwrap().label(), "고르기");
         state.settings.writer = Model::tidier();
         assert!(state.tidies());
         state.settings.clean = false;
-        assert!(!state.tidies());
-        assert_eq!(state.tidy_need(), Some(TidyNeed::Clean));
-        (state.settings.clean, state.settings.tidy) = (true, false);
+        assert!(!state.tidies() && state.tidy_need().is_none());
+        state.model_mut(Model::tidier()).file.installed = false;
         assert!(!state.tidies() && state.tidy_need().is_none());
     }
 
