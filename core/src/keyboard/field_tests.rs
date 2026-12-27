@@ -11,7 +11,7 @@ use super::{
     listing::Listing,
     pen::{Grip, Line, Pen, Written},
     spacing::{Around, LIST},
-    swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_last_line},
+    swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::state::{Segment, SegmentState};
@@ -22,6 +22,8 @@ enum App {
     Plain,
     /// 글이 바뀔 때마다 입력란을 다시 연다. 밑줄이 풀린다.
     Restless,
+    /// 보통의 앱인데, 보내느라 칸을 비우거나 밑줄을 풀 때 한 번씩 입력란을 다시 연다.
+    Messenger,
     /// 글을 알려 주지 않는다.
     Blind,
     /// 줄마다 문단으로 나누는 웹의 편집기. 줄바꿈 하나를 둘로 읽어 주고, 커서는 넣은 글의 길이만큼만 옮겨 글의 끝보다 앞에 둔다.
@@ -279,6 +281,10 @@ impl Line for Input {
 
     fn underline_last_line(&mut self, text: &str) -> Result<bool, Infallible> {
         underline_last_line(self, text)
+    }
+
+    fn underline_behind(&mut self, text: &str) -> Result<(), Infallible> {
+        underline_behind(self, text)
     }
 
     fn pick_behind(&mut self, before: &str, text: &str) -> Result<Option<bool>, Infallible> {
@@ -799,6 +805,14 @@ impl Keyboard {
 
     fn is_before(&mut self, text: &str) -> bool {
         self.input.near().is_some_and(|before| before.ends_with(text))
+    }
+
+    /// [`App::Messenger`]면 입력란을 한 번 다시 연다.
+    fn reopen_once(&mut self) {
+        if self.input.app == App::Messenger {
+            self.input.updates.clear();
+            self.reopen();
+        }
     }
 
     /// 앱이 같은 칸을 다시 열었다.
@@ -1446,11 +1460,13 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 log.push("send".to_owned());
                 keyboard.touch();
                 sent += &keyboard.input.clear();
+                keyboard.reopen_once();
             }
             13 => {
                 (by_itself, disturbs) = (false, true);
                 log.push("the app drops the underline".to_owned());
                 keyboard.input.loosen();
+                keyboard.reopen_once();
                 // 알림이 오기 전에는 밑줄이 없어진 것을 알 길이 없다.
                 while !keyboard.input.updates.is_empty() {
                     keyboard.select();
@@ -1786,7 +1802,7 @@ fn failures(rounds: u32, app: App, mix: Mix) -> Vec<String> {
 
 fn never_fails(mix: Mix) {
     // 글을 알려 주지 않는 앱이 칸을 비우면 알 길이 없다.
-    let apps = [App::Plain, App::Restless, App::Blind, App::Paragraphs];
+    let apps = [App::Plain, App::Restless, App::Messenger, App::Blind, App::Paragraphs];
     let blind = !matches!(mix, Mix::App | Mix::End | Mix::Silent | Mix::Brief | Mix::Cut);
     for app in apps.into_iter().filter(|app| blind || *app != App::Blind) {
         let found = failures(400, app, mix);
@@ -3381,4 +3397,82 @@ fn a_wrong_guess_before_a_long_speech_is_mended_later() {
     keyboard.reopen();
     assert!(keyboard.untidy().is_some(), "{:?}", keyboard.input.text());
     assert!(keyboard.input.text().contains("긴 말"), "{:?}", keyboard.input.text());
+}
+
+/// 보통의 앱이 도중에 한 번 다시 열려도, 말을 확정할 때 그 뒤에서 조합하던 글자의 밑줄은 남는다. 없어지면 다음 글자가 그 글자를 바꾸지 못한다.
+#[test]
+fn a_letter_being_composed_stays_underlined_after_the_field_is_reopened_once() {
+    for sends in [true, false] {
+        for wait in [0, 1500] {
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, true, ("", ""));
+            keyboard.start();
+            let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                keyboard.next = id + 1;
+                let language = Some("ko".to_owned());
+                keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                keyboard.tidy();
+            };
+            keyboard.next = 0;
+            hear(&mut keyboard, 0, SegmentState::Listening, "하나");
+            if sends {
+                hear(&mut keyboard, 0, SegmentState::Done, "하나.");
+                keyboard.touch();
+                keyboard.input.clear();
+            } else {
+                keyboard.input.loosen();
+            }
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+            keyboard.wait(wait);
+            let id = i32::from(sends);
+            hear(&mut keyboard, id, SegmentState::Listening, "둘");
+            keyboard.wait(wait);
+            keyboard.hand("가", Hand::Compose);
+            hear(&mut keyboard, id, SegmentState::Done, "둘.");
+            assert_eq!(keyboard.input.underlined.as_ref().map(|range| range.len()), Some(1), "{sends} {wait}");
+            keyboard.hand("갑", Hand::Compose);
+            let text = keyboard.input.text();
+            assert!(text.ends_with('갑') && !text.contains('가'), "{sends} {wait}: {text:?}");
+        }
+    }
+}
+
+/// 글이 바뀐 뒤 다시 여는 때가 들쭉날쭉한 앱에서도 말한 글이 한 번씩 남는다. 늦게 열렸다고 그런 앱이 아닌 것으로 보면, 다음에 곧바로 열릴 때
+/// 말을 잃는다.
+#[test]
+fn speech_stays_whenever_the_field_is_reopened_after_a_change() {
+    for seed in 0..500 {
+        let mut dice = Dice(seed * 2_654_435 + 7);
+        let mut keyboard = Keyboard::new(App::Restless, FIELD, true, ("앞말 ", ""));
+        keyboard.start();
+        let mut log = Vec::new();
+        for id in 0..5 {
+            let said = Said::new(id, false);
+            keyboard.next = id + 1;
+            for (state, text) in [
+                (SegmentState::Listening, said.partial()),
+                (SegmentState::Queued, said.whole()),
+                (SegmentState::Done, said.heard()),
+            ] {
+                // 곧바로, 이만큼(ms) 뒤에, 또는 다시 열지 않는다.
+                let after = [Some(0), Some(300), Some(1200), None][dice.pick(4) as usize];
+                keyboard.input.app = if after == Some(0) { App::Restless } else { App::Plain };
+                let before = keyboard.input.text();
+                keyboard.hear(&Segment { id, state, text, language: Some("ko".to_owned()), ..Segment::default() });
+                keyboard.tidy();
+                if let Some(after) = after.filter(|after| *after > 0 && keyboard.input.text() != before) {
+                    keyboard.wait(after);
+                    keyboard.input.loosen();
+                    keyboard.input.updates.clear();
+                    keyboard.reopen();
+                }
+                let rest = [0, 200, 700, 1500][dice.pick(4) as usize];
+                keyboard.wait(rest);
+                log.push((after, rest));
+            }
+        }
+        let text = keyboard.input.text();
+        let once = (0..5).all(|id| text.matches(&Said::new(id, false).partial()).count() == 1);
+        assert!(once && text.starts_with("앞말 "), "{seed} {text:?} {log:?}");
+    }
 }
