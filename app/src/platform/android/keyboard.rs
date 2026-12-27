@@ -32,7 +32,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::Event,
     keyboard::{
-        BEFORE, Edit, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
+        ASKED, BEFORE, Edit, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
         arranging::Room,
         asking::{self, Asking, Model, Proposal},
         card::{Card, Told},
@@ -3284,7 +3284,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         // 새 칸에 보인 뒤에 닫혔으면(`false`) 다시 나오지 않는다. 시스템이 그렇게 닫는 버전이 있는지는 기기에서 이 줄로 안다.
         let before = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
         info!("Verbatim", "keyboard: closed after a turn, {closing:?}, before the new field={before}");
-        return wait_for_turn();
+        return wait_for_turn(HELD);
     }
     if let Some(parting) = parting {
         post(parting.until().saturating_sub(uptime()), move |env| {
@@ -3300,9 +3300,9 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     controller().stop_typing();
 }
 
-/// 화면을 돌려 닫힌 입력란이 [`HELD`] 안에 다시 열리지 않으면 멈춘다.
-fn wait_for_turn() {
-    post(HELD, |env| {
+/// 화면을 돌려 닫힌 입력란이 `time`(ms) 뒤까지 다시 열리지 않고 기다릴 만큼 기다렸으면 멈춘다.
+fn wait_for_turn(time: u64) {
+    post(time, |env| {
         if peek(|keyboard| keyboard.turn.lapsed(uptime())) == Some(true) {
             close(env, Closing::Now);
         }
@@ -3335,11 +3335,11 @@ fn show_again() {
             if !keyboard.turn.misses_keyboard() || editor.is_null() || !keyboard.is_same_field(env, &editor)? {
                 return Ok(());
             }
-            keyboard.turn.ask(uptime());
+            keyboard.turn.ask(&mut keyboard.watch, uptime());
             info!("Verbatim", "keyboard: asking to be shown after a turn");
             call(env, &keyboard.service, "requestShowSelf", "(I)V", &[JValue::Int(0)])
         });
-        wait_for_turn();
+        wait_for_turn(ASKED);
         Ok(())
     });
 }
