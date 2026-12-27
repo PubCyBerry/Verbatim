@@ -1490,14 +1490,20 @@ impl Typing {
         let letters = |text: &str| -> String {
             text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
         };
-        let (rest, ahead) = (letters(&before[..before.len() - there.len()]), letters(&self.around.before));
+        let near = &before[..before.len() - there.len()];
+        let (rest, ahead) = (letters(near), letters(&self.around.before));
         if rest.len() >= ahead.len() {
-            // 말하기 시작할 때 앞의 글을 모두 읽었으면 그보다 많을 수 없다.
-            return rest.ends_with(&ahead) && (rest.len() == ahead.len() || self.given >= BEFORE);
+            // 말하기 시작할 때 앞의 글을 모두 읽었으면 그보다 많을 수 없다. 전에는 짧게 주던 앱이 더 길게 준 것일 수 있지만, 아는 글로 시작하기도 하면
+            // 커서를 뒤에 있는 같은 글로 옮긴 것이다.
+            let longer = ahead.chars().nth(1).is_some() && !rest.starts_with(&ahead);
+            let known = rest.len() == ahead.len() || self.given >= BEFORE || longer;
+            return rest.ends_with(&ahead) && known;
         }
         // 앱이 글을 짧게 주면 그 끝만 견준다. 앞의 글이 하나도 없으면 커서가 맨 앞으로 간 것과 구별해야 하므로 전에 준 길이와 견준다.
         let cut = before.encode_utf16().count() >= asked.min(self.given);
-        ahead.ends_with(&rest) && (cut || !rest.is_empty())
+        // 짧게 준 글이 부호뿐이면 그 부호까지 그대로인지 본다.
+        let joins = !rest.is_empty() || !near.is_empty() && self.around.before.ends_with(near);
+        ahead.ends_with(&rest) && (cut || joins)
     }
 
     /// 글이 바뀔 때마다 입력란을 다시 여는 앱인지 여부.
@@ -1897,7 +1903,10 @@ impl Typing {
     }
 
     /// [`Self::needs_look`]일 때 읽은 커서 앞의 글이 `before`이면, 앞서 넣은 글의 뒤를 떠났는지 여부. 읽지 못했으면 `None`이다.
-    pub fn has_left(&self, before: Option<&str>) -> bool {
+    ///
+    /// 첫 글을 읽지 못한 채 넣으면 아는 앞의 글이 옛 자리의 것일 수 있다. 그것으로 커서를 옮겼는지 정하지 않게 적어 둔다.
+    pub fn has_left(&mut self, before: Option<&str>) -> bool {
+        self.behind |= before.is_none() && self.typed.is_empty();
         match before {
             // 상관없는 글에 마침표가 찍히지 않게 한다.
             _ if self.holds() => before.and_then(|before| self.held(before)).is_none(),

@@ -3906,10 +3906,15 @@ fn speech_and_letters_stay_behind_a_picture() {
 #[test]
 fn a_word_that_was_there_stays_when_the_cursor_is_moved_behind_it() {
     for app in [App::Plain, App::Restless, App::Paragraphs] {
-        for (before, at) in [("내일 회의 있어요. ", 2), ("회의는 내일 있어요. ", 6)] {
+        // 커서를 `behind`의 "내일" 뒤로 옮긴다. 마지막 것은 앞의 글이 짧고, 같은 글이 뒤에 또 있다.
+        for (before, after, behind) in [
+            ("내일 회의 있어요. ", "", "내일"),
+            ("회의는 내일 있어요. ", "", "회의는 내일"),
+            ("오늘 ", "회의는 오늘 내일 봐요", "회의는 오늘 내일"),
+        ] {
             for told in [false, true] {
                 for last in ["내일은 쉬어요.", "매일 쉬어요."] {
-                    let mut keyboard = Keyboard::new(app, FIELD, true, (before, ""));
+                    let mut keyboard = Keyboard::new(app, FIELD, true, (before, after));
                     keyboard.start();
                     keyboard.next = 1;
                     let hear = |keyboard: &mut Keyboard, state, text: &str| {
@@ -3923,13 +3928,16 @@ fn a_word_that_was_there_stays_when_the_cursor_is_moved_behind_it() {
                     keyboard.input.updates.clear();
                     keyboard.reopen();
                     keyboard.touch();
-                    keyboard.input.touch(at);
+                    let shown = keyboard.input.text();
+                    let at = shown.find(behind).expect("the word is there") + behind.len();
+                    keyboard.input.touch(shown[..at].chars().count());
                     while told && !keyboard.input.updates.is_empty() {
                         keyboard.select();
                     }
                     hear(&mut keyboard, SegmentState::Done, last);
                     let text = keyboard.input.text();
-                    assert!(text.starts_with(before) && !keyboard.input.harmed, "{app:?} {told} {last}: {text:?}");
+                    let whole = text.starts_with(before) && text.contains(after);
+                    assert!(whole && !keyboard.input.harmed, "{app:?} {told} {last}: {text:?}");
                 }
             }
         }
@@ -3962,4 +3970,68 @@ fn speech_goes_to_where_the_cursor_was_moved_before_speaking() {
             assert!(text.starts_with("네 내일은 쉬어요") && text.contains("그래요."), "{app:?} {reopens}: {text:?}");
         }
     }
+}
+
+/// 앱이 답하지 않아 앞의 글을 읽지 못한 채 첫 말을 넣었으면, 다시 읽었을 때 앞의 글이 달라도 최종 글을 넣는다.
+#[test]
+fn the_first_words_are_finished_after_an_app_that_did_not_answer() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        let mut keyboard = Keyboard::new(app, FIELD, true, ("회의는 세 시예요. ", ""));
+        keyboard.start();
+        keyboard.next = 1;
+        keyboard.touch();
+        keyboard.input.touch(0);
+        keyboard.input.updates.clear();
+        keyboard.input.silent = keyboard.input.now + 300;
+        let states = [SegmentState::Listening, SegmentState::Queued, SegmentState::Done];
+        for (state, text) in states.into_iter().zip(["내일", "내일", "내일은 쉬어요."]) {
+            let language = Some("ko".to_owned());
+            keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+            keyboard.tidy();
+            keyboard.wait(400);
+            if state == SegmentState::Listening {
+                // 글은 그대로 두고 밑줄만 없앤 것을 앱이 알린다.
+                keyboard.input.loosen();
+                while !keyboard.input.updates.is_empty() {
+                    keyboard.select();
+                }
+            }
+        }
+        let text = keyboard.input.text();
+        assert!(text.contains("내일은 쉬어요") && text.contains("회의는 세 시예요."), "{app:?}: {text:?}");
+        assert_eq!(text.matches("내일").count(), 1, "{app:?}: {text:?}");
+    }
+}
+
+/// 앱이 커서 앞의 글을 짧게 주다가 길게 주어도, 커서를 옮긴 것으로 보지 않고 최종 글을 넣는다.
+#[test]
+fn words_are_finished_in_an_app_that_gives_more_or_less_text() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for gives in [[5, 20], [20, 5], [5, 5]] {
+            for before in ["내일 회의 있어요. ", "네 그래요. "] {
+                GIVES.set(usize::MAX);
+                let mut keyboard = Keyboard::new(app, FIELD, true, (before, ""));
+                keyboard.start();
+                keyboard.next = 1;
+                let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                    let language = Some("ko".to_owned());
+                    keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+                    keyboard.tidy();
+                };
+                GIVES.set(gives[0]);
+                hear(&mut keyboard, SegmentState::Listening, "내일");
+                keyboard.input.loosen();
+                keyboard.input.updates.clear();
+                keyboard.reopen();
+                GIVES.set(gives[1]);
+                hear(&mut keyboard, SegmentState::Done, "내일은 쉬어요.");
+                assert_eq!(
+                    keyboard.input.text().trim_end_matches('.'),
+                    format!("{before}내일은 쉬어요"),
+                    "{app:?} {gives:?}"
+                );
+            }
+        }
+    }
+    GIVES.set(usize::MAX);
 }
