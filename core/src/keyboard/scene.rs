@@ -26,6 +26,10 @@ const FORGET: u64 = 600;
 /// 판의 가장 넓은 폭(dp).
 const WIDEST: f32 = 640.0;
 
+/// 넓은 화면에서 천지인 판과 거기에서 연 판의 가장 넓은 폭(dp). 한 줄에 키가 넷뿐이라 더 넓히면 키가 옆으로 늘어진다. 가장
+/// 좁은 마침표와 마이크 키가 44 dp가 되는 폭이다.
+const WIDEST_CHEONJIIN: f32 = 464.0;
+
 /// 짧은 변이 이 값(dp) 이상이면 태블릿처럼 넓은 화면이다. 새 화면과 같은 기준이다.
 const LARGE: f32 = 600.0;
 
@@ -546,10 +550,16 @@ impl Scene {
 
     /// 판이 놓이는 곳. 넓은 화면에서는 손가락이 닿는 폭까지만 쓰고 가운데에 둔다.
     pub(super) fn board(&self) -> Rect {
+        self.area(self.keys.board())
+    }
+
+    /// `board`가 놓이는 곳.
+    pub(super) fn area(&self, board: &Board) -> Rect {
         let [left, right, _] = self.shape.insets;
         let side = self.dp(3.0);
         let room = self.shape.width - left - right - 2.0 * side;
-        let w = room.min(self.dp(WIDEST));
+        let widest = if self.large() && board.narrow { WIDEST_CHEONJIIN } else { WIDEST };
+        let w = room.min(self.dp(widest));
         let h = self.board_height();
         Rect::new(left + side + (room - w) / 2.0, self.strip_height(), w, h)
     }
@@ -562,13 +572,17 @@ impl Scene {
 
     /// 판의 키가 차지하는 자리.
     pub(super) fn place(&self, rect: keys::Rect) -> Rect {
-        let board = self.board();
-        Rect::new(board.x + rect.x * board.w, board.y + rect.y * board.h, rect.w * board.w, rect.h * board.h)
+        place(self.board(), rect)
     }
 
     /// 키를 그리는 자리. 이웃한 키와 사이를 둔다.
     pub(super) fn cap(&self, rect: keys::Rect) -> Rect {
-        let Rect { x, y, w, h } = self.place(rect);
+        self.cap_in(self.board(), rect)
+    }
+
+    /// 판이 `board`에 놓일 때 키를 그리는 자리.
+    pub(super) fn cap_in(&self, board: Rect, rect: keys::Rect) -> Rect {
+        let Rect { x, y, w, h } = place(board, rect);
         let (side, top) = (self.dp(2.5), self.dp(if self.low() { 2.5 } else { 4.0 }));
         Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
     }
@@ -2311,4 +2325,9 @@ impl Nodes {
     fn add_key(&mut self, target: Target, rect: Rect, label: &str) {
         self.0.push(Node { target, rect, label: label.to_owned(), types: true, switches: false });
     }
+}
+
+/// `board`에 놓인 판의 키가 차지하는 자리.
+fn place(board: Rect, rect: keys::Rect) -> Rect {
+    Rect::new(board.x + rect.x * board.w, board.y + rect.y * board.h, rect.w * board.w, rect.h * board.h)
 }

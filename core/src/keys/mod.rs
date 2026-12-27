@@ -831,6 +831,7 @@ impl Keys {
             let symbols = matches!(layer, Layer::Symbols | Layer::More);
             if symbols && self.language == Language::Latin { board.with_dollar() } else { board }
         };
+        self.board.narrow = self.cheonjiin && self.language == Language::Hangul;
         if !self.gestures.switch.has_key() {
             self.board = self.board.clone().without_language();
         }

@@ -320,6 +320,37 @@ fn a_large_screen_keeps_the_board_narrow_and_low() {
 }
 
 #[test]
+fn cheonjiin_is_narrower_only_on_a_large_screen() {
+    let sizes = [
+        (360.0, 780.0, 354.0),
+        (412.0, 915.0, 406.0),
+        (448.0, 997.0, 442.0),
+        (915.0, 412.0, 640.0),
+        (824.0, 1318.0, 464.0),
+        (1318.0, 824.0, 464.0),
+    ];
+    for (width, screen, expected) in sizes {
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+        let qwerty = scene.board();
+        scene.set_cheonjiin(true, 0);
+        let board = scene.board();
+        assert!((board.w - expected).abs() < 0.1, "{width} x {screen}: {board:?}");
+        assert_eq!((board.y, board.h, board.center()), (qwerty.y, qwerty.h, qwerty.center()));
+        if expected == 464.0 {
+            // 가장 좁은 키도 누르기 쉬운 폭이다.
+            let nodes = scene.nodes(0);
+            let keys = nodes.iter().filter(|node| node.types && node.rect.y > 44.0 + 46.0);
+            assert!(keys.map(|node| node.rect.w).fold(f32::MAX, f32::min) >= 43.5);
+        }
+        if width == 824.0 {
+            // 바뀌는 동안 앞의 판은 제 폭으로 사라진다.
+            assert_eq!(scene.area(scene.old.as_ref().expect("the board is changing")).w, 640.0);
+        }
+    }
+}
+
+#[test]
 fn copied_text_is_pasted_with_one_press() {
     let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
     for voice in [false, true] {
@@ -1899,4 +1930,53 @@ fn a_screen_reader_switches_the_language_from_the_space_bar() {
         assert_eq!(scene.keys().language(), Language::Latin);
         assert_eq!(typed(&scene.take_orders()), "");
     }
+}
+
+#[test]
+fn layer_keys_open_their_board_wherever_they_are_tapped() {
+    for (width, screen) in [(412.0, 915.0), (824.0, 1318.0), (1318.0, 824.0)] {
+        for (numbers, back) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (fx, fy) in (1..10).flat_map(|a| [2, 5, 8].map(|b| (a as f32 / 10.0, b as f32 / 10.0))) {
+                let mut scene = open(TEXT, false);
+                scene.set_number_row(numbers);
+                scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+                scene.set_cheonjiin(true, 0);
+                if back {
+                    let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
+                    scene.press(symbols, 1000);
+                    scene.take_orders();
+                }
+                let code = if back { Code::Letters } else { Code::Layer(Layer::Symbols) };
+                let before = scene.keys().board().layer;
+                let target = key(&mut scene, code);
+                let r = rect(&scene, target, 5000);
+                let (x, y) = (r.x + r.w * fx, r.y + r.h * fy);
+                scene.down(0, x, y, 5000);
+                scene.drag(0, x + 0.5, y, 5030);
+                scene.up(0, x, y, 5060);
+                assert_eq!(typed(&scene.take_orders()), "", "{width} {code:?} at {fx}, {fy}");
+                assert_ne!(scene.keys().board().layer, before, "{width} {code:?} at {fx}, {fy}");
+            }
+        }
+    }
+}
+
+#[test]
+fn boards_opened_from_cheonjiin_are_as_narrow() {
+    let mut scene = open(TEXT, false);
+    scene.resize(Shape { width: 824.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 1318.0 });
+    scene.set_cheonjiin(true, 0);
+    let narrow = scene.board();
+    let mut now = 1000;
+    for code in [Code::Layer(Layer::Symbols), Code::Layer(Layer::More), Code::Letters, Code::Voice] {
+        let target = key(&mut scene, code);
+        scene.press(target, now);
+        now += 1000;
+        assert_eq!(scene.board(), narrow, "{code:?}");
+    }
+    let letters = key(&mut scene, Code::Letters);
+    scene.press(letters, now);
+    // 영문 판은 넓다.
+    scene.switch_language(now + 1000);
+    assert_eq!(scene.board().w, 640.0);
 }
