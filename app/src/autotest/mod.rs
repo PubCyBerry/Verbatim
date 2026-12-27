@@ -124,9 +124,9 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         return Err("could not start".to_owned());
     }
     let started = Instant::now();
-    controller.view.wait(|s, segments| {
-        !s.recording && s.pending_finals == 0 && !segments.iter().any(|s| s.aligning || s.labeling)
-    });
+    controller
+        .view
+        .wait(|s, segments| !s.recording && !s.owes_words() && !segments.iter().any(|s| s.aligning || s.labeling));
     // 이어 붙인 기록에는 사용자가 말한 글이 있을 수 있고, 그 글은 로그에 적으면 안 된다.
     let mut segments = words();
     segments.retain(|s| Some(s.id) > last);
@@ -166,7 +166,7 @@ fn fix(controller: &'static Controller, pcm: &[f32], run: &Dictation, orders: &s
             }
         }
         let started = Instant::now();
-        controller.view.wait(|s, _| !s.recording && s.pending_finals == 0);
+        controller.view.wait(|s, _| !s.recording && !s.owes_words());
         info!("Verbatim", "AUTOTEST_FIX order={order} elapsed={:.2}s", started.elapsed().as_secs_f64());
     }
     Ok(())
@@ -204,7 +204,7 @@ fn report(segment: &Segment) {
 /// 시험에 쓸 모델을 연다. 녹음 중이면 먼저 멈추고, 그 글이 시험의 글로 로그에 적히지 않도록 전사가 끝날 때까지 기다린다.
 fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, String> {
     controller.stop();
-    controller.view.wait(|s, _| !s.recording && s.pending_finals == 0);
+    controller.view.wait(|s, _| !s.recording && !s.owes_words());
     // NPU를 찾을 때까지 기다린다.
     controller.settle();
     let device = match request.device.as_deref() {
@@ -347,6 +347,32 @@ mod tests {
         let record = controller.saved_records().into_iter().find(|r| r.id != id).unwrap();
         assert!(record.segments[0].text.contains("콘서트"), "{record:?}");
         assert_eq!(record.segments[0].turns.iter().map(|turn| turn.speaker).min(), Some(1));
+    }
+
+    /// 모델을 여는 동안 한 말도 첫마디부터 남는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn words_said_while_the_model_opens_are_kept() {
+        let (controller, _temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        // 조용한 앞부분을 떼어, 누르자마자 말한 것처럼 만든다.
+        let pcm = samples::pcm(Sample::Ko10).split_off(28_000);
+        for realtime in [true, false] {
+            controller.recheck_npu(catalog::ALIGNER);
+            controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
+            assert!(controller.play(Playback::new(pcm.clone(), realtime), false, true));
+            assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
+            if !realtime {
+                controller.view.wait(|s, _| !s.recording);
+                assert!(
+                    controller.view.read(|s| s.held && s.ready().is_none()),
+                    "the words are said before it is open"
+                );
+            }
+            wait(controller);
+            let segments = controller.view.segments();
+            assert!(segments[0].text.starts_with("에어로"), "{segments:?}");
+            assert!(segments[0].text.contains("콘서트"), "{segments:?}");
+        }
     }
 
     /// 모델을 받지 않은 상태부터 받아쓰고, 모델을 바꾸고, 지우는 데까지 순서대로 해 본다.

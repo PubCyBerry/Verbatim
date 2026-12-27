@@ -310,12 +310,12 @@ impl Controller {
     /// 쓰고 있는 파일이면 하던 받아쓰기와 전사가 끝난 뒤에 지운다.
     fn delete_and_reopen(&'static self, in_use: bool, delete: impl FnOnce()) {
         if in_use {
-            self.close_engine(self.wait_for_dictation());
+            self.close_engine(self.wait_to_swap());
         }
         delete();
         self.view.update(|s| self.refresh_models(s));
         if in_use {
-            self.open_engine(self.wait_for_dictation());
+            self.open_engine(self.wait_to_swap());
         }
     }
 }

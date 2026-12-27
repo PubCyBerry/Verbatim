@@ -421,6 +421,8 @@ pub struct State {
     /// 앱에서 받아쓰고 있거나 방금 받아쓴 기록. 앱을 연 뒤 받아쓴 적이 없으면 `None`.
     pub session: Option<Session>,
     pub recording: bool,
+    /// 말은 마쳤고, 그동안 모은 음성이 모델이 열리기를 기다리는지 여부.
+    pub held: bool,
     /// 마지막으로 마이크를 켠 쪽.
     pub by: Source,
     /// 듣기 시작한 시각(epoch ms).
@@ -509,6 +511,7 @@ impl State {
             npu_blocked: false,
             session: None,
             recording: false,
+            held: false,
             by: Source::App,
             recording_since: 0,
             unheard: None,
@@ -727,7 +730,12 @@ impl State {
 
     /// 앱의 화면에서 받아쓴 글의 전사가 남아 있는지 여부.
     pub fn transcribing(&self) -> bool {
-        self.pending_finals > 0 && !self.typing()
+        self.owes_words() && !self.typing()
+    }
+
+    /// 말을 마친 음성에 아직 글로 옮기지 않은 것이 있는지 여부.
+    pub fn owes_words(&self) -> bool {
+        self.held || self.pending_finals > 0
     }
 
     /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있다.

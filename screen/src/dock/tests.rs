@@ -244,12 +244,11 @@ fn discarding_asks_only_when_something_was_said() {
 }
 
 #[test]
-fn a_model_that_is_not_ready_is_explained() {
+fn the_microphone_waits_for_a_model_only_when_there_is_none() {
     let mut rig = Rig::new(SHAPE);
     rig.state.engine = Engine::Loading { model: catalog::ALIGNER, checking: false };
     rig.tell(100);
-    assert_eq!(rig.tap(rig.at("받아쓰기 시작"), 1000), []);
-    assert_eq!(rig.screen.notice_text().as_deref(), Some("모델을 여는 중입니다"));
+    assert_eq!(rig.tap(rig.at("받아쓰기 시작"), 1000), START);
     rig.state.engine = Engine::NoModel;
     rig.tell(2000);
     assert_eq!(rig.tap(rig.at("받아쓰기 시작"), 3000), []);

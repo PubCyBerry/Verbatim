@@ -27,7 +27,7 @@ impl Work {
         Self {
             listening,
             unheard: state.unheard.filter(|_| listening),
-            transcribing: state.finishing || (state.replaying && !state.typing()),
+            transcribing: state.finishing || (state.held && !state.typing()) || (state.replaying && !state.typing()),
             receiving: (!transfers.is_empty()).then(percent),
             waiting: transfers.iter().map(|transfer| transfer.waiting).reduce(|a, b| a.and(b)).flatten(),
         }

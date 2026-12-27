@@ -1044,10 +1044,6 @@ main::after {
   height: 100%;
 }
 
-/* 모델을 여는 동안에는 아직 누를 수 없음을 흐리게 나타내고, 다 열면 또렷해진다. */
-.narrow .icon { transition: transform var(--snap), opacity var(--fade-in); }
-.pill.loading .narrow .icon { opacity: 0.4; transform: scale(0.88); }
-
 .face > .round {
   display: grid;
   flex: none;

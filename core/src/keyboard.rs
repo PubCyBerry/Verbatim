@@ -84,12 +84,12 @@ impl Face {
         match &state.engine {
             _ if state.recording && ours => Self::Listening { since: state.recording_since, unheard: state.unheard },
             _ if state.recording => blocked("앱에서 받아쓰는 중입니다", false),
-            _ if state.pending_finals > 0 && ours => Self::Transcribing,
+            _ if state.owes_words() && ours => Self::Transcribing,
             _ if !allowed => blocked("마이크 권한이 필요합니다", true),
             Engine::NoModel => blocked("받아쓰기 모델이 필요합니다", true),
             Engine::Failed(_) => blocked("모델을 열지 못했습니다", true),
-            Engine::Loading { .. } => blocked("모델을 여는 중입니다", false),
-            Engine::Ready(_) => Self::Ready,
+            // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
+            Engine::Loading { .. } | Engine::Ready(_) => Self::Ready,
         }
     }
 }
@@ -3018,7 +3018,7 @@ mod tests {
         assert_eq!(reason(&state, true), ("받아쓰기 모델이 필요합니다", true));
         assert_eq!(reason(&state, false), ("마이크 권한이 필요합니다", true));
         state.engine = Engine::Loading { model: crate::catalog::DEFAULT, checking: false };
-        assert_eq!(reason(&state, true), ("모델을 여는 중입니다", false));
+        assert_eq!(Face::of(&state, true), Face::Ready);
         state.recording = true;
         assert_eq!(reason(&state, true), ("앱에서 받아쓰는 중입니다", false));
         state.by = Source::Keyboard;
@@ -3027,6 +3027,11 @@ mod tests {
         assert_eq!(Face::of(&state, true), Face::Listening { since: 0, unheard: Some(Unheard::Taken) });
         (state.recording, state.pending_finals) = (false, 1);
         assert_eq!(Face::of(&state, true), Face::Transcribing);
+        // 모델이 열리기 전에 말을 마쳤다.
+        (state.held, state.pending_finals) = (true, 0);
+        assert_eq!(Face::of(&state, true), Face::Transcribing);
+        state.by = Source::App;
+        assert_eq!(Face::of(&state, true), Face::Ready);
     }
 
     #[test]

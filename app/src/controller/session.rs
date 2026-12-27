@@ -195,6 +195,11 @@ impl Sessions {
     pub fn busy(&self) -> bool {
         self.all().any(Dictation::busy)
     }
+
+    /// 말을 마친 받아쓰기에 할 일이 남았는지 여부.
+    pub fn owes(&self) -> bool {
+        self.all().any(|d| !d.listening && d.busy())
+    }
 }
 
 /// 지금의 epoch ms.
@@ -273,6 +278,11 @@ impl Controller {
     /// 마이크가 켜져 있는지 여부.
     pub(super) fn listening(&self) -> bool {
         self.sessions.lock().unwrap().all().any(|d| d.listening)
+    }
+
+    /// 지금 듣는 것을 버리는 중인지 여부.
+    pub(super) fn discarding(&self) -> bool {
+        self.sessions.lock().unwrap().all().any(|d| d.listening && d.discarding)
     }
 
     pub(super) fn start_segment(&self, id: i32) {
@@ -1524,6 +1534,8 @@ mod tests {
     #[test]
     fn words_are_saved_when_the_speakers_will_not_be_known() {
         let (controller, _dir) = controller();
+        // 시작할 때 화자 구분을 설정에 맞추면서도 기다리던 화자를 그만둔다.
+        controller.settle();
         start(controller, false, Source::App, true, 0);
         controller.start_segment(0);
         controller.edit(0, |s| (s.state, s.text, s.labeling) = (SegmentState::Done, "글".to_owned(), true));
