@@ -112,6 +112,10 @@ pub fn new_screen() -> bool {
     false
 }
 
+pub fn gave_up_new_screen() -> bool {
+    false
+}
+
 pub fn use_new_screen(_on: bool) -> io::Result<()> {
     Ok(())
 }

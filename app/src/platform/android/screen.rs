@@ -18,7 +18,6 @@ mod text;
 
 use std::{
     cell::RefCell,
-    fs, io,
     path::{Path, PathBuf},
     sync::{
         Condvar, Mutex, Once, OnceLock,
@@ -51,22 +50,18 @@ use super::{
     reader::{self, Check, Entry, Focus},
     system_service, to_text,
 };
-use crate::{CONTROLLER, controller, platform};
+use crate::{
+    CONTROLLER, controller, platform,
+    screens::{self, Opening},
+};
 use measure::Measuring;
 use stage::{Hand, Tools};
 
 const VIEW: &str = "android/view/View";
 
-/// 있으면 이 화면을 쓴다. 제어부가 설정을 읽기 전에 알아야 하므로 설정과 따로 둔다.
-///
-/// 내용은 이 화면을 열다가 끝난 횟수다. 열 때마다 하나를 더하고, 열린 것을 확인하면 비운다.
-const CHOICE: &str = "new-screen";
-
-/// 이만큼 이어서 열지 못하면 지금까지 쓰던 화면으로 돌아간다. 돌아가지 않으면 앱의 데이터를 지워야 앱을 쓸 수 있다.
-const MOST_FAILURES: u32 = 2;
-
-/// 처음 그린 뒤 이만큼 지나면 열린 것으로 본다.
-const SETTLED_MS: u64 = 3_000;
+/// 처음 그린 뒤 이만큼 지나거나 앱을 떠나면 열린 것으로 본다. 그 뒤에 매번 끝나면 스스로 돌아가지 못하므로, 사용자가 설정에서 이 화면을 끌 수
+/// 있을 만큼 길다.
+const SETTLED_MS: u64 = 15_000;
 
 /// 처음 보일 내용이 모일 때까지 기다리는 시간. 기다리지 않으면 빈 화면이 먼저 보인다.
 const FIRST_WAIT: Duration = Duration::from_millis(50);
@@ -147,7 +142,7 @@ impl Ui {
 /// 이 화면을 쓰는 프로세스인지 여부. 처음 부를 때 정한다.
 pub fn chosen(env: &mut JNIEnv, activity: &JObject) -> bool {
     *CHOSEN.get_or_init(|| match folder(env, activity) {
-        Ok(files) => try_open(&files.join(CHOICE)),
+        Ok(files) => try_open(&files),
         Err(e) => {
             error!("Verbatim", "screen: {}", describe(env, e));
             false
@@ -156,20 +151,16 @@ pub fn chosen(env: &mut JNIEnv, activity: &JObject) -> bool {
 }
 
 /// 이 화면을 열어도 되는지 정하고, 여는 중임을 적는다.
-fn try_open(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else { return false };
-    let failures = text.trim().parse().unwrap_or(0);
-    let marked = if failures < MOST_FAILURES {
-        fs::write(path, (failures + 1).to_string()).map(|()| true)
-    } else {
-        error!("Verbatim", "the new screen failed to open {failures} times, going back to the WebView");
-        GAVE_UP.store(true, Ordering::SeqCst);
-        fs::remove_file(path).map(|()| false)
-    };
-    let open = marked.unwrap_or_else(|e| {
-        error!("Verbatim", "{}: {e}", path.display());
-        false
+fn try_open(files: &Path) -> bool {
+    let opening = screens::open(files).unwrap_or_else(|e| {
+        error!("Verbatim", "could not note which screen opens: {e}");
+        Opening::Old
     });
+    if opening == Opening::GaveUp {
+        error!("Verbatim", "the new screen failed to open, going back to the WebView");
+        GAVE_UP.store(true, Ordering::SeqCst);
+    }
+    let open = opening == Opening::New;
     // 음성 키보드가 먼저 시작했으면 제어부는 지우기 전의 값을 읽었다.
     if let Some(controller) = CONTROLLER.get().filter(|_| !open) {
         controller.view.update(|s| s.new_screen = false);
@@ -182,20 +173,16 @@ fn settle() {
     static SETTLED: Once = Once::new();
     if DRAWN.load(Ordering::SeqCst) {
         SETTLED.call_once(|| {
-            let path = platform::dirs().files.join(CHOICE);
-            // 그사이에 이 화면을 끄기로 했으면 파일이 없다.
-            if path.exists()
-                && let Err(e) = fs::write(&path, [])
-            {
-                error!("Verbatim", "{}: {e}", path.display());
+            if let Err(e) = screens::opened(&platform::dirs().files) {
+                error!("Verbatim", "could not note that the screen opened: {e}");
             }
         });
     }
 }
 
-/// 다음 시작부터 이 화면을 쓰는지 여부.
-pub fn wanted(files: &Path) -> bool {
-    files.join(CHOICE).exists()
+/// 이어서 열지 못해 이번에 WebView의 화면으로 바꿨는지 여부. 한 번만 `true`다.
+pub fn take_gave_up() -> bool {
+    GAVE_UP.swap(false, Ordering::SeqCst)
 }
 
 /// 이미 고른 것. activity가 열린 적이 없으면 `false`다.
@@ -212,25 +199,14 @@ fn folder(env: &mut JNIEnv, context: &JObject) -> JniResult<PathBuf> {
 /// 자동 시험의 `newScreen`으로 다음 시작부터 쓸 화면을 고른다.
 pub fn read_choice(env: &mut JNIEnv, activity: &JObject, intent: &JObject) -> JniResult<()> {
     // 방금 포기했으면 이 화면을 열려던 intent가 다시 켜지 않게 한다.
-    let gave_up = GAVE_UP.swap(false, Ordering::SeqCst);
+    let gave_up = GAVE_UP.load(Ordering::SeqCst);
     if let Some(Extra::Bool(on)) = read_extras(env, intent)?.get("newScreen")
         && !(*on && gave_up)
-        && let Err(e) = choose(&folder(env, activity)?, *on)
+        && let Err(e) = screens::choose(&folder(env, activity)?, *on)
     {
         error!("Verbatim", "newScreen: {e}");
     }
     Ok(())
-}
-
-/// 다음 시작부터 이 화면을 쓸지 정한다.
-pub fn choose(files: &Path, on: bool) -> io::Result<()> {
-    let path = files.join(CHOICE);
-    match (on, path.exists()) {
-        // 이미 쓰고 있으면 열지 못한 횟수를 지우지 않는다.
-        (true, true) | (false, false) => Ok(()),
-        (true, false) => fs::write(path, []),
-        (false, true) => fs::remove_file(path),
-    }
 }
 
 /// UI 스레드에서 실행한다. activity가 없으면 실행하지 않는다.

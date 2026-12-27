@@ -15,6 +15,7 @@ mod panics;
 mod platform;
 mod prefs;
 mod records;
+mod screens;
 mod view;
 
 #[cfg(target_os = "android")]
@@ -71,6 +72,9 @@ pub fn run() {
         .setup(|app| {
             platform::attach(app.get_webview_window(SCREEN).expect("the window is in tauri.conf.json"));
             controller().refresh_keyboard();
+            if platform::gave_up_new_screen() {
+                controller().view.notice_on_screen("새 화면을 열지 못해 이전 화면으로 바꿨습니다");
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
