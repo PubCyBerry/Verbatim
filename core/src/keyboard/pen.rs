@@ -536,6 +536,21 @@ impl Pen {
         Ok(Some(if commits { Written::Committed } else { Written::Kept }))
     }
 
+    /// 말해서 넣은 글을 버린다. 손으로 친 글은 남긴다.
+    ///
+    /// 친 글이 섞였는데 읽지 못했거나 글이 다르면 아무것도 지우지 않는다. 친 글을 잃는 것이 말한 글이 남는 것보다 나쁘다.
+    pub fn take_back<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
+        if let Some(shown) = typing.mixed() {
+            let before = self.read(line, span(&shown))?;
+            if before.as_deref().and_then(|before| ending(before, &shown)).is_none() {
+                // 밑줄을 남기면 다음에 친 글자가 모두 덮는다.
+                return self.leave(line, typing);
+            }
+        }
+        let edits = typing.retract();
+        if edits.is_empty() { Ok(()) } else { self.write(line, typing, edits).map(drop) }
+    }
+
     /// 커서 바로 앞에 `text`가 있으면 지운다. 새 줄에서 시작한 글은 그 줄바꿈까지 지운다. 줄바꿈을 둘로 읽어 주는 편집기가 있다.
     fn take_out<L: Line>(&mut self, line: &mut L, text: &str) -> Result<(), L::Error> {
         let before = self.read(line, span(text))?;

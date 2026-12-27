@@ -2819,8 +2819,7 @@ mod review;
 fn take_back(keyboard: &mut Keyboard) {
     keyboard.grip();
     let mut typing = std::mem::take(&mut keyboard.typing);
-    let edits = typing.retract();
-    done(keyboard.pen.write(&mut keyboard.input, &mut typing, edits));
+    done(keyboard.pen.take_back(&mut keyboard.input, &mut typing));
     // 앱은 다음에 말할 때 받아쓰기를 새로 만든다.
     let around = keyboard.input.around(&keyboard.listing);
     let tidies = keyboard.tidies && keyboard.input.app != App::Blind;
@@ -3702,4 +3701,127 @@ fn a_chosen_text_stays_when_nothing_said_is_shown_yet() {
             assert_eq!(keyboard.input.text(), "앞말 고른 글", "{reopens} {state:?}");
         }
     }
+}
+
+/// 말한 뒤에 손으로 글을 쳤으면, 버려도 말한 글만 없어지고 친 글은 남는다. 말한 글이 어디인지 모르면 아무것도 지우지 않는다.
+#[test]
+fn a_text_typed_by_hand_stays_when_the_speech_is_taken_back() {
+    let mut wrong = Vec::new();
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for around in [("", ""), ("앞말 ", "\n뒷말")] {
+            for reopens in [false, true] {
+                for silent in [false, true] {
+                    // 최종 글이 글자를 치기 전에, 친 뒤에, 또는 오지 않은 채 버린다.
+                    for done in ["before", "after", "never"] {
+                        let mut keyboard = Keyboard::new(app, FIELD, true, around);
+                        keyboard.start();
+                        if reopens {
+                            keyboard.input.updates.clear();
+                            keyboard.reopen();
+                        }
+                        let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                            keyboard.next = keyboard.next.max(id + 1);
+                            let language = Some("ko".to_owned());
+                            keyboard.hear(&Segment {
+                                id,
+                                state,
+                                text: text.to_owned(),
+                                language,
+                                ..Segment::default()
+                            });
+                            keyboard.tidy();
+                        };
+                        hear(&mut keyboard, 0, SegmentState::Listening, "내일 회의");
+                        if done == "before" {
+                            hear(&mut keyboard, 0, SegmentState::Done, "내일 회의.");
+                            hear(&mut keyboard, 1, SegmentState::Listening, "모레");
+                        }
+                        keyboard.hand("세", Hand::Commit);
+                        keyboard.hand("시", Hand::Compose);
+                        if done == "after" {
+                            hear(&mut keyboard, 0, SegmentState::Done, "내일 회의.");
+                        }
+                        if silent {
+                            keyboard.input.silent = keyboard.input.now + 200;
+                        }
+                        let before = keyboard.input.text();
+                        take_back(&mut keyboard);
+                        let text = keyboard.input.text();
+                        let why = format!("{app:?} {around:?} {reopens} {silent} {done}: {before:?} -> {text:?}");
+                        if !text.contains("세") || !text.contains("시") {
+                            wrong.push(format!("the letters are gone {why}"));
+                        }
+                        let known = !silent && done != "after";
+                        if known && ["내일", "모레"].iter().any(|word| text.contains(word)) {
+                            wrong.push(format!("the speech stays {why}"));
+                        }
+                        if !known && text != before {
+                            wrong.push(format!("something is taken out {why}"));
+                        }
+                        // 다시 여는 앱에서는 자판이 조합을 새로 시작한다.
+                        if !silent && app != App::Restless {
+                            keyboard.hand("식", Hand::Compose);
+                            let text = keyboard.input.text();
+                            if !text.contains("세식") || text.contains('시') {
+                                wrong.push(format!("the letter is split {why} -> {text:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} cases\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 말한 글이 보이기 전에 글자를 치고 버려도, 이어 친 글자가 앞에 친 글을 지우지 않는다.
+#[test]
+fn what_is_typed_after_taking_back_unseen_speech_does_not_replace_what_was_typed_before() {
+    let mut wrong = Vec::new();
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for reopens in [false, true] {
+            for silent in [false, true] {
+                for (letters, next, whole) in [
+                    (vec![("세", Hand::Commit), ("시", Hand::Compose)], ("식", Hand::Compose), "세식"),
+                    (vec![("h", Hand::Commit), ("i", Hand::Commit)], ("w", Hand::Commit), "hiw"),
+                    (vec![("시", Hand::Compose)], ("식", Hand::Compose), "식"),
+                ] {
+                    for speaks in [false, true] {
+                        let mut keyboard = Keyboard::new(app, FIELD, true, ("앞말 ", "\n뒷말"));
+                        keyboard.start();
+                        if reopens {
+                            keyboard.input.updates.clear();
+                            keyboard.reopen();
+                        }
+                        keyboard.next = 1;
+                        keyboard.hear(&Segment { state: SegmentState::Queued, ..Segment::default() });
+                        keyboard.tidy();
+                        letters.iter().for_each(|(text, hand)| keyboard.hand(text, *hand));
+                        if silent {
+                            keyboard.input.silent = keyboard.input.now + 200;
+                        }
+                        take_back(&mut keyboard);
+                        if speaks {
+                            keyboard.finish_hand();
+                            keyboard.start();
+                            let (id, language) = (keyboard.next, Some("ko".to_owned()));
+                            keyboard.next += 1;
+                            let text = "모레".to_owned();
+                            keyboard.hear(&Segment { id, text, language, ..Segment::default() });
+                        } else {
+                            keyboard.hand(next.0, next.1);
+                        }
+                        let text = keyboard.input.text();
+                        let before: String = letters.iter().map(|(text, _)| *text).collect();
+                        // 다시 여는 앱에서는 자판이 조합을 새로 시작한다.
+                        let kept = if speaks || app == App::Restless { &before } else { whole };
+                        if !text.contains(kept) || !text.contains("앞말") || !text.contains("뒷말") {
+                            wrong.push(format!("{app:?} {reopens} {silent} {letters:?} {speaks}: {text:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} cases\n{}", wrong.len(), wrong.join("\n"));
 }

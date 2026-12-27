@@ -2299,10 +2299,9 @@ impl Keyboard {
         self.caution.take_back(&mut self.scene);
         self.grip(env)?;
         let Some(mut typing) = self.typing.take() else { return Ok(()) };
-        // 그 사이에 사용자가 고쳤으면 그대로 둔다.
-        let edits = typing.retract();
         self.completion.write(uptime());
-        self.with_line(env, Written::Lost, |pen, line| pen.write(line, &mut typing, edits)).map(drop)
+        // 그 사이에 사용자가 고쳤으면 그대로 둔다.
+        self.with_line(env, (), |pen, line| pen.take_back(line, &mut typing))
     }
 
     /// 키보드가 사용자에게 보이는지 여부. 시스템이 닫혔다고 알리지 않은 것까지 안다.
