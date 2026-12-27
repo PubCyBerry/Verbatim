@@ -526,3 +526,39 @@ fn a_list_that_got_shorter_than_the_scrolled_place_shows_its_end() {
         assert!(rig.names().iter().any(|name| name.contains("29번")), "{:?}", rig.names());
     }
 }
+
+#[test]
+fn a_search_is_asked_again_when_the_list_comes_back() {
+    let all = records(30);
+    let found = all[7].id;
+    let mut rig = Rig::new(all);
+    let asked = |rig: &mut Rig| {
+        let orders = rig.screen.take_orders();
+        orders.into_iter().filter(|order| matches!(order, Order::Ask(Command::Search(_)))).collect::<Vec<_>>()
+    };
+    let cover = |rig: &mut Rig| {
+        rig.screen.go(Act::Open(PageName::Dictation), ms(rig.now));
+        rig.settle();
+    };
+    let uncover = |rig: &mut Rig| {
+        rig.screen.back(ms(rig.now));
+        rig.settle();
+    };
+    cover(&mut rig);
+    uncover(&mut rig);
+    assert_eq!(asked(&mut rig), [], "nothing is searched for");
+
+    rig.tap("찾기");
+    rig.settle();
+    rig.screen.typed("발표", ms(rig.now));
+    let search = [Order::Ask(Command::Search("발표".to_owned()))];
+    assert_eq!(asked(&mut rig), search);
+    // 답이 오기 전에 다른 페이지를 열었다.
+    cover(&mut rig);
+    rig.send(Event::Found(vec![found]));
+    uncover(&mut rig);
+    assert_eq!(asked(&mut rig), search);
+    rig.send(Event::Found(vec![found]));
+    rig.settle();
+    assert_eq!(rig.names().iter().filter(|name| name.contains("번 ")).count(), 1);
+}

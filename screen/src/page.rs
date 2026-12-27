@@ -117,8 +117,10 @@ pub trait Page {
     fn deselected(&mut self) {}
 
     /// 위에 있던 페이지가 닫혀 다시 보인다. 가려진 동안 바뀐 것은 [`Self::changed`]로 알려 주지 않았으므로, 배치해 둔 것이 있으면
-    /// 다시 배치해야 한다.
-    fn returned(&mut self) {}
+    /// 다시 배치해야 한다. 돌아와서 하는 일을 돌려준다.
+    fn returned(&mut self) -> Vec<Act> {
+        Vec::new()
+    }
 
     /// `event`가 `data`에 반영되었다. 듣기가 끝나면 돌아가는 것처럼 내용이 바뀌면 하는 일을 돌려준다.
     fn changed(&mut self, _event: &Event, _data: &Data, _now: Time) -> Vec<Act> {
