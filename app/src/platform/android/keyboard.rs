@@ -3,7 +3,7 @@
 //! 사용자가 입력란을 누르면 시스템이 이 서비스에 키보드의 화면을 요청한다. 화면은 입력란을 누를 때마다 바로 나타나야 하므로 WebView가
 //! 아니라 View 하나에 직접 그린다. 무엇을 그리고 누르면 무엇을 할지는 [`Scene`]이 정하고, 이 파일은 그 결과를 입력란과 앱에
 //! 옮긴다. 클래스 파일은 xtask가 만들고(xtask/src/class.rs), 메서드는 이 파일과 `keyboard/view.rs`의 함수다. View와 입력란은
-//! 모두 메인 스레드에서만 다룬다.
+//! 커서의 자리를 부탁하는 것([`ask_caret`]) 말고는 메인 스레드에서만 다룬다.
 
 mod buzz;
 mod pen;
@@ -1120,9 +1120,8 @@ impl Keyboard {
         // InputConnection.CURSOR_UPDATE_IMMEDIATE, CURSOR_UPDATE_MONITOR, CURSOR_UPDATE_FILTER_INSERTION_MARKER
         const WATCH: i32 = 1 | 2 | 1 << 4;
         let Some(connection) = self.connection(env)? else { return Ok(()) };
-        let flags = JValue::Int(if wants { WATCH } else { 0 });
         // 받아 주지 않는 앱에서는 자리가 오지 않는다. 그러면 다시 열린 칸을 받아쓰던 칸으로 본다.
-        call(env, &connection, "requestCursorUpdates", "(I)Z", &[flags])?;
+        ask_caret(env.new_global_ref(connection)?, if wants { WATCH } else { 0 });
         self.placed = wants;
         if !wants {
             self.spot = None;
@@ -3245,6 +3244,30 @@ extern "system" fn on_update_selection(
 
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
 const STUCK: u64 = 2000;
+
+/// 커서의 자리를 알려 달라고 하거나 그만 받는다. 자리는 `onUpdateCursorAnchorInfo`로 온다.
+///
+/// 앱이 멈춰 있으면 이 호출은 2초를 기다린다. 그동안 자판이 멈추지 않도록 다른 스레드 하나에서 한다. 그사이에 쌓인 부탁은
+/// 마지막 것만 하면 된다. 칸이 바뀌었으면 앞의 칸에 한 부탁은 쓸모가 없다.
+fn ask_caret(connection: GlobalRef, flags: i32) {
+    static QUEUE: OnceLock<mpsc::Sender<(GlobalRef, i32)>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (queue, asked) = mpsc::channel::<(GlobalRef, i32)>();
+        thread::spawn(move || {
+            while let Ok(first) = asked.recv() {
+                let (connection, flags) = asked.try_iter().last().unwrap_or(first);
+                let asked = super::with_env(|env, _| {
+                    call(env, &connection, "requestCursorUpdates", "(I)Z", &[JValue::Int(flags)])
+                });
+                if let Err(e) = asked {
+                    error!("Verbatim", "requestCursorUpdates: {e}");
+                }
+            }
+        });
+        queue
+    });
+    let _ = queue.send((connection, flags));
+}
 
 /// 웹의 칸이 받아쓰던 칸인지 가리는 중이다.
 #[derive(Debug)]
