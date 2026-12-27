@@ -22,7 +22,7 @@ use crate::{
     motion::{on_mount, watch_size},
     nav::{Page, nav},
     overlay::Confirm,
-    store::{Toast, store},
+    store::store,
     widgets::{Capsule, Icon, icon},
 };
 
@@ -99,7 +99,6 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
     let unheard = store.watch(|s| s.unheard);
     let transcribing = store.watch(State::transcribing);
     let engine = store.watch(|s| s.engine.clone());
-    let loading = Memo::new(move |_| engine.with(|engine| matches!(engine, Engine::Loading { .. })));
 
     let starting = RwSignal::new(false);
     Effect::new(move || {
@@ -107,9 +106,10 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             starting.set(false);
         }
     });
-    // 모델이 준비되지 않았으면 이유를 알리고 받아쓰지 않는다.
+    // 쓸 모델이 없으면 모델 화면을 열고 받아쓰지 않는다.
     let start = move || match engine.get_untracked() {
-        Engine::Ready(_) => {
+        // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
+        Engine::Loading { .. } | Engine::Ready(_) => {
             // 받아쓰는 화면에서 누르면 방금 받아쓴 글에 잇는다.
             bridge::send(Command::Start { resume: wide.get_untracked() });
             bridge::feel(Haptic::Start);
@@ -117,10 +117,6 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             // 받아쓰는 화면은 듣기 시작했다는 답이 오면 열린다(app.rs). 마이크 권한이 없으면 시작하지 못한다.
             set_timeout(move || starting.set(false), STARTING);
             true
-        }
-        Engine::Loading { .. } => {
-            store.toast.set(Some(Toast { text: "모델을 여는 중입니다".to_owned(), undo: None }));
-            false
         }
         Engine::NoModel | Engine::Failed(_) => {
             nav.open(Page::Models);
@@ -252,7 +248,6 @@ fn Pill(wide: Memo<bool>) -> impl IntoView {
             class="pill"
             node_ref=pill
             class:live=recording
-            class:loading=loading
             class:placed=placed
             on:pointerdown=down
             on:click:capture=intercept

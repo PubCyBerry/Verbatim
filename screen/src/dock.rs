@@ -116,20 +116,18 @@ impl Dock {
         }
     }
 
-    /// 마이크를 눌렀다. 모델이 준비되지 않았으면 까닭을 알리고 받아쓰지 않는다.
+    /// 마이크를 눌렀다. 쓸 모델이 없으면 모델 페이지를 열고 받아쓰지 않는다.
     fn start(&mut self, data: &Data, now: Time) -> Vec<Act> {
         if self.ended.is_some_and(|ended| now.saturating_sub(ended) < TWICE) {
             return Vec::new();
         }
         match &data.state.engine {
-            Engine::Ready(_) => {
+            // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
+            Engine::Loading { .. } | Engine::Ready(_) => {
                 (self.began, self.starting) = (self.touched, Some(now + STARTING));
                 // 받아쓰는 페이지에서 누르면 방금 받아쓴 글에 잇는다. 받아쓰는 페이지는 듣기 시작했다는 상태가 오면 연다. 마이크
                 // 권한이 없으면 시작하지 못한다.
                 vec![ask(Command::Start { resume: self.wide() }), feel(Haptic::Start)]
-            }
-            Engine::Loading { .. } => {
-                vec![Act::Notice { text: "모델을 여는 중입니다".to_owned(), undo: None }]
             }
             Engine::NoModel | Engine::Failed(_) => vec![Act::Open(PageName::Models)],
         }
@@ -179,13 +177,7 @@ impl Dock {
         });
         items.push(fixed(Item::new(Id::one("veil"), Rect::new(0.0, top, veil, below), look)));
 
-        let aim = Aim {
-            face,
-            wide,
-            tab: self.page.index(),
-            loading: matches!(data.state.engine, Engine::Loading { .. }),
-            pressed: self.touched,
-        };
+        let aim = Aim { face, wide, tab: self.page.index(), pressed: self.touched };
         let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
         let elapsed = Words::single(&self.elapsed, DIGITS, room);
         let unheard = data.state.unheard.filter(|_| data.state.dictating());

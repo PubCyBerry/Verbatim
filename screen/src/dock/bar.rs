@@ -124,8 +124,6 @@ pub struct Aim {
     pub wide: bool,
     /// 고른 탭. 왼쪽부터 센다.
     pub tab: usize,
-    /// 모델을 여는 중인지 여부.
-    pub loading: bool,
     /// 마이크 버튼을 누르고 있는지 여부.
     pub pressed: bool,
 }
@@ -161,8 +159,6 @@ pub struct Bar {
     /// 마이크 아이콘의 불투명도와, 가운데에서 "이어서 말하기"의 왼쪽으로 옮긴 정도.
     mic: Track,
     lean: Track,
-    /// 모델이 준비된 정도.
-    ready: Track,
     squeeze: Track,
     version: u64,
     /// 입력의 크기가 올 때마다 마이크 버튼만 다시 그리도록 따로 센다.
@@ -224,7 +220,6 @@ impl Bar {
             faces: FACES.map(|face| rest(face == aim.face)),
             mic: rest(has_mic(aim.face)),
             lean: rest(aim.face == Face::Resume),
-            ready: rest(!aim.loading),
             squeeze: Track::rest(1.0),
             version: fresh(),
             heard: fresh(),
@@ -270,7 +265,6 @@ impl Bar {
             send(&mut self.lean, lean, Way::Spring(MORPH), now);
         }
         send(&mut self.mic, part(mic), fade(mic), if mic { now + AFTER } else { now });
-        send(&mut self.ready, part(!aim.loading), Way::Spring(SNAP), now);
         let (squeeze, spring) = if aim.pressed && !aim.wide { (PRESSED, TOUCH) } else { (1.0, SNAP) };
         send(&mut self.squeeze, squeeze, Way::Spring(spring), now);
         (self.aim, self.texts, self.version, self.heard) = (aim, texts, fresh(), fresh());
@@ -295,17 +289,7 @@ impl Bar {
     }
 
     fn moves(&self, now: Time) -> bool {
-        let one = [
-            &self.spread,
-            &self.tabs,
-            &self.size,
-            &self.here,
-            &self.back,
-            &self.ready,
-            &self.squeeze,
-            &self.mic,
-            &self.lean,
-        ];
+        let one = [&self.spread, &self.tabs, &self.size, &self.here, &self.back, &self.squeeze, &self.mic, &self.lean];
         one.into_iter().chain(&self.tints).chain(&self.faces).any(|track| now < track.end())
     }
 
@@ -397,11 +381,9 @@ impl Bar {
         // 글은 마이크와 한 덩어리로 움직여 서로 지나가지 않는다.
         let lean = self.lean.at(now).at;
         let at = self.draw_line(ICON, &self.texts.resume, lean, ink.fade(self.face(Face::Resume, now)), painter);
-        // 모델을 여는 동안 흐린 것은 가운데에 있을 때뿐이다.
-        let ready = mix(self.ready.at(now).at, 1.0, lean);
-        let mic = ink.fade(self.mic.at(now).at * mix(0.4, 1.0, ready.clamp(0.0, 1.0)));
+        let mic = ink.fade(self.mic.at(now).at);
         if mic.0 >> 24 != 0 {
-            painter.icon(Icon::Mic, (at, cy), self.dp(ICON) * mix(0.88, 1.0, ready), 0.0, mic);
+            painter.icon(Icon::Mic, (at, cy), self.dp(ICON), 0.0, mic);
         }
     }
 

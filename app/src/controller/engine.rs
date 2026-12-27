@@ -436,6 +436,8 @@ impl Controller {
     /// 모델이 사라지는 사이에 녹음이 끼어들지 못한다.
     pub(super) fn close_engine(&self, recording: MutexGuard<Option<Recording>>) {
         let engine = self.engine.write().unwrap().take();
+        // 다시 열 때까지 한 말은 모아 두므로, 녹음을 시작할 수 있기 전에 바꾼다.
+        self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         drop(recording);
         drop(engine);
     }
@@ -447,7 +449,7 @@ impl Controller {
             self.close_labeler();
         } else if reopen {
             // 기다리는 구간의 화자를 모두 구한 뒤에 닫는다.
-            let _recording = self.wait_for_dictation();
+            let _recording = self.wait_to_swap();
             self.close_labeler();
         }
         if !wanted || self.labeler.read().unwrap().is_some() {

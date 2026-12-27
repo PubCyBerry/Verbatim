@@ -21,7 +21,7 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::Model,
+    catalog::{self, Model},
     ipc::{Command, Event},
     keyboard::{Field, Setup},
     keys::Shared,
@@ -31,7 +31,12 @@ use verbatim_core::{
 };
 use verbatim_engine::{error, followup::SpeakerLabeler, info};
 
-use self::{engine::Engine, recording::Recording, session::Sessions, writer::Desk};
+use self::{
+    engine::Engine,
+    recording::{Backlog, Recording},
+    session::Sessions,
+    writer::Desk,
+};
 use crate::{
     files::{ModelFiles, remove_old_vad},
     learned::Learned,
@@ -64,6 +69,8 @@ pub struct Controller {
     recording: Mutex<Option<Recording>>,
     /// 다음 구간의 번호.
     next_segment: AtomicI32,
+    /// 모델이 열리기를 기다리며 모으고 있거나, 모은 것을 넣고 있는 음성.
+    backlog: Mutex<Option<Backlog>>,
     /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
     asking: Mutex<Option<bool>>,
     /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
@@ -118,6 +125,10 @@ impl Controller {
         state.models_dir = files.dir().display().to_string();
         state.new_screen = platform::new_screen();
         state.reading_records = true;
+        if !platform::storage_ready() || catalog::ALL.into_iter().any(|model| files.installed(model)) {
+            // 모델을 열기 전에도 말할 수 있게 한다.
+            state.engine = state::Engine::Loading { model: state.settings.model, checking: false };
+        }
         let (jobs, queue) = mpsc::channel();
         let (writer, questions) = Desk::new();
         let controller: &'static Self = Box::leak(Box::new(Self {
@@ -135,6 +146,7 @@ impl Controller {
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             next_segment: AtomicI32::new(0),
+            backlog: Mutex::default(),
             asking: Mutex::default(),
             asking_for_images: AtomicBool::default(),
             field: Mutex::default(),
@@ -182,7 +194,7 @@ impl Controller {
             };
             match job {
                 Job::Reload => {
-                    let recording = self.wait_for_dictation();
+                    let recording = self.wait_to_swap();
                     // 여는 동안 다시 요청하면 그때의 설정으로 한 번 더 연다.
                     self.reload_queued.store(false, Ordering::SeqCst);
                     self.open_engine(recording);
@@ -263,6 +275,7 @@ impl Controller {
             || self.engine.is_poisoned()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
+            || self.backlog.is_poisoned()
             || self.asking.is_poisoned()
             || self.field.is_poisoned()
             || self.transfers.is_poisoned()
@@ -297,11 +310,23 @@ impl Controller {
 
     /// 받아쓰기와 그 뒤의 전사, 정렬, 화자 구분이 모두 끝날 때까지 기다린다. 돌려준 lock을 잡고 있는 동안에는 새로 시작하지 못한다.
     fn wait_for_dictation(&self) -> MutexGuard<'_, Option<Recording>> {
+        self.wait_while(Sessions::busy)
+    }
+
+    /// 모델을 바꾸거나 닫기 전에, 그 모델로 하는 일이 끝날 때까지 기다린다. 모델을 맡은 스레드만 부른다.
+    ///
+    /// 전사 모델이 없을 때 듣고 있는 받아쓰기는 모델이 열리기를 기다리므로 빼고 기다린다. 서로 기다리면 끝나지 않는다.
+    fn wait_to_swap(&self) -> MutexGuard<'_, Option<Recording>> {
+        let closed = self.engine.read().unwrap().is_none();
+        self.wait_while(if closed { Sessions::owes } else { Sessions::busy })
+    }
+
+    fn wait_while(&self, busy: fn(&Sessions) -> bool) -> MutexGuard<'_, Option<Recording>> {
         loop {
             let sessions = self.sessions.lock().unwrap();
-            drop(self.settled.wait_while(sessions, |sessions| sessions.busy()).unwrap());
+            drop(self.settled.wait_while(sessions, |sessions| busy(sessions)).unwrap());
             let recording = self.recording.lock().unwrap();
-            if !self.busy() {
+            if !busy(&self.sessions.lock().unwrap()) {
                 return recording;
             }
         }
@@ -310,7 +335,14 @@ impl Controller {
     fn follow_user(&self) {
         if !self.view.visible() {
             self.send(Job::Hidden);
-        } else if self.resting.swap(false, Ordering::SeqCst) {
+        } else {
+            self.wake();
+        }
+    }
+
+    /// 오래 쓰지 않아 닫아 둔 모델을 다시 연다.
+    fn wake(&self) {
+        if self.resting.swap(false, Ordering::SeqCst) {
             self.reload();
             self.send(Job::Labeler { reopen: false });
         }
@@ -339,11 +371,10 @@ impl Controller {
         info!("Verbatim", "closing the models after {}s without use", REST_AFTER.as_secs());
         self.close_engine(recording);
         self.close_labeler();
-        self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         self.resting.store(true, Ordering::SeqCst);
-        // 닫는 사이에 다시 열었을 수 있다.
-        if self.view.visible() {
-            self.follow_user();
+        // 닫는 사이에 다시 열었거나 말하기 시작했을 수 있다.
+        if self.view.visible() || self.busy() {
+            self.wake();
         }
     }
 

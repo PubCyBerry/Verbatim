@@ -38,8 +38,8 @@ pub struct DictationSession<'a, E> {
     on_event: E,
     buffer: AudioBuffer,
     segmenter: VadSegmenter,
-    /// 다음에 여는 구간의 번호에서 [`VadSegmenter`]가 매긴 번호를 뺀 값.
-    first_id: i32,
+    /// 열려 있거나 마지막으로 연 구간의 번호.
+    id: i32,
     next_id: i32,
     /// 마지막으로 닫은 구간의 번호.
     closed: Option<i32>,
@@ -70,12 +70,17 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             worker,
             wishes,
             on_event,
-            first_id,
+            id: first_id,
             next_id: first_id,
             closed: None,
             before: None,
             last_partial_at: 0,
         }
+    }
+
+    /// 다음에 여는 구간부터 `id`보다 작은 번호를 쓰지 않는다. 열려 있는 구간의 번호는 그대로다.
+    pub fn skip_to(&mut self, id: i32) {
+        self.next_id = self.next_id.max(id);
     }
 
     pub fn feed(&mut self, chunk: &[f32]) -> Result<()> {
@@ -88,7 +93,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         let db = level::to_db(level::peak(chunk));
         (self.on_event)(SessionEvent::Audio(Level { db, voice: self.segmenter.in_speech() }));
         match self.segmenter.current() {
-            Some((id, start)) => self.offer_partial(id, start),
+            Some((_, start)) => self.offer_partial(start),
             None => self.buffer.drop_before(self.buffer.end_sample().saturating_sub(self.idle_keep)),
         }
         Ok(())
@@ -105,14 +110,14 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
 
     fn on_vad(&mut self, event: VadEvent) {
         match event {
-            VadEvent::Start { id, start, follows } => {
+            VadEvent::Start { start, follows, .. } => {
                 self.before = self.closed.filter(|_| follows);
-                self.next_id = self.first_id + id + 1;
+                (self.id, self.next_id) = (self.next_id, self.next_id + 1);
                 self.last_partial_at = start;
-                (self.on_event)(SessionEvent::Started(self.first_id + id));
+                (self.on_event)(SessionEvent::Started(self.id));
             }
-            VadEvent::End { id, start, end, .. } => {
-                let id = self.first_id + id;
+            VadEvent::End { start, end, .. } => {
+                let id = self.id;
                 let pcm = self.buffer.copy_range(start, end);
                 self.buffer.drop_before(end);
                 let options = (self.wishes)().options;
@@ -121,11 +126,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 self.worker.submit_final(id, self.before, pcm, options);
                 self.closed = Some(id);
             }
-            VadEvent::Discard { id } => (self.on_event)(SessionEvent::Discarded(self.first_id + id)),
+            VadEvent::Discard { .. } => (self.on_event)(SessionEvent::Discarded(self.id)),
         }
     }
 
-    fn offer_partial(&mut self, id: i32, start: u64) {
+    fn offer_partial(&mut self, start: u64) {
         let now = self.buffer.end_sample();
         let since = |at: u64| samples_to_ms(now.saturating_sub(at) as usize);
         if !self.worker.is_idle() || !self.worker.pace().due(since(start), since(self.last_partial_at)) {
@@ -136,7 +141,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             return;
         }
         let pcm = self.buffer.copy_range(start, now);
-        if self.worker.offer_partial(self.first_id + id, self.before, pcm, options) {
+        if self.worker.offer_partial(self.id, self.before, pcm, options) {
             self.last_partial_at = now;
         }
     }
@@ -146,7 +151,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use verbatim_core::{audio::CHUNK_SAMPLES, sample::Sample, settings::Settings};
+    use verbatim_core::{
+        audio::{CHUNK_SAMPLES, SAMPLE_RATE},
+        sample::Sample,
+        settings::Settings,
+    };
 
     use super::*;
     use crate::{
@@ -209,6 +218,31 @@ mod tests {
         let closed = of("close");
         assert_eq!(closed.len(), 1);
         assert_eq!(of("final"), [closed[0].replace("close", "final")]);
+    }
+
+    #[test]
+    fn numbers_can_be_skipped_between_and_inside_segments() {
+        let worker = AsrWorker::new(|_, _| Transcript::fake("", 0, 0, false), Abort::default(), false, |_| {});
+        let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
+        let mut log = Vec::new();
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| match event {
+            SessionEvent::Started(id) => log.push(("start", id)),
+            SessionEvent::Closed { id, .. } => log.push(("close", id)),
+            SessionEvent::Audio(_) | SessionEvent::Discarded(_) => {}
+        });
+        // 말은 1.75초부터 6.5초까지다. 첫 번째는 말하는 도중에, 두 번째는 말과 말 사이에 건너뛴다.
+        let pcm = samples::pcm(Sample::Ko10);
+        for (round, skip) in [(0, 3 * SAMPLE_RATE), (1, 0), (2, usize::MAX)] {
+            for (i, chunk) in pcm.chunks(CHUNK_SAMPLES).enumerate() {
+                if i == skip / CHUNK_SAMPLES {
+                    session.skip_to((round + 1) * 100);
+                }
+                session.feed(chunk).unwrap();
+            }
+        }
+        assert_eq!(session.finish(), 202);
+        let expected = [("start", 3), ("close", 3), ("start", 200), ("close", 200), ("start", 201), ("close", 201)];
+        assert_eq!(log, expected);
     }
 
     #[test]

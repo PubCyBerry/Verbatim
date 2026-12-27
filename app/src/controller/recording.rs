@@ -1,22 +1,25 @@
 //! 녹음과 전사 결과.
 
 use std::{
+    cell::Cell,
     sync::{
-        Arc,
+        Arc, RwLockReadGuard,
         atomic::{AtomicBool, Ordering},
     },
-    thread::JoinHandle,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use verbatim_core::{
+    audio::{CHUNK_SAMPLES, SAMPLE_RATE, level},
     dictionary, fmt,
+    ipc::Level,
     keyboard::Field,
     record::Source,
     refine::{Refined, refine},
     settings::Settings,
     speaker::Word,
-    state::SegmentState,
+    state::{Engine, SegmentState, Unheard},
 };
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
@@ -35,10 +38,17 @@ use super::{
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS, Playback},
     platform::{self, Microphone, Permission},
+    view::View,
 };
 
 /// 들리지 않는 까닭이 있는지 보는 간격.
 const CHECK: Duration = Duration::from_secs(1);
+
+/// 모델이 열리기를 기다리며 모으는 음성의 한도.
+const HELD_MOST: usize = 120 * SAMPLE_RATE;
+
+/// 말을 마친 뒤 모델이 열렸는지 보는 간격.
+const GLANCE: Duration = Duration::from_millis(10);
 
 /// 진행 중이거나 끝난 녹음 한 번.
 pub struct Recording {
@@ -63,6 +73,77 @@ struct Take {
     replaying: bool,
     /// 기록으로 남길지 여부.
     saved: bool,
+}
+
+/// 모은 음성에서 구간의 번호를 정해 둔 자리.
+///
+/// 모델이 열리기 전에는 구간도 번호도 없다. 그사이 입력란을 옮기면 옮기기 전의 말과 뒤의 말을 번호로 가를 수 있어야 하므로, 뒤에 열릴 구간이
+/// 쓸 번호를 미리 정해 둔다. 가르지 않게 되더라도 번호가 비는 것뿐이다.
+#[derive(Debug)]
+pub struct Backlog {
+    /// 이 음성의 첫 구간이 받을 번호.
+    first: i32,
+    /// 지금까지 모은 샘플 수.
+    len: usize,
+    /// 샘플 수와, 그 뒤에 열리는 구간부터 쓸 번호.
+    marks: Vec<(usize, i32)>,
+}
+
+impl Backlog {
+    /// 두 자리의 번호를 띄우는 수. 그 사이의 음성에서 열릴 수 있는 구간보다 많아야 한다. 음성은 [`HELD_MOST`]까지다.
+    const ROOM: i32 = 1000;
+
+    fn new(first: i32) -> Self {
+        Self { first, len: 0, marks: Vec::new() }
+    }
+
+    /// 지금부터 하는 말의 구간이 받을 수 있는 가장 작은 번호.
+    fn next(&mut self) -> i32 {
+        let (at, last) = self.marks.last().copied().unwrap_or((0, self.first));
+        if at == self.len {
+            return last;
+        }
+        self.marks.push((self.len, last + Self::ROOM));
+        last + Self::ROOM
+    }
+
+    /// `fed`개까지 넣었을 때, 다음에 열리는 구간부터 쓸 번호.
+    fn due(&self, fed: usize) -> Option<i32> {
+        self.marks.iter().rev().find(|(at, _)| *at <= fed).map(|(_, id)| *id)
+    }
+}
+
+/// 듣고 있는 입력.
+struct Ear<'a, S> {
+    view: &'a View,
+    kind: Source,
+    source: S,
+    /// 들리지 않는 까닭을 마지막으로 본 때.
+    checked: Instant,
+    unheard: Option<Unheard>,
+}
+
+impl<S: AudioSource> Ear<'_, S> {
+    /// 다음 음성. 입력이 끝났으면 `None`.
+    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+        if self.checked.elapsed() >= CHECK {
+            self.checked = Instant::now();
+            let unheard = self.source.unheard();
+            if unheard != self.unheard {
+                self.unheard = unheard;
+                self.view.update(|s| s.unheard = unheard);
+            }
+        }
+        self.source.next(if self.view.watches(self.kind) { 1 } else { HIDDEN_CHUNKS })
+    }
+}
+
+/// 열린 모델과, 열리는 동안 모은 음성.
+struct Held<'a, S> {
+    engine: RwLockReadGuard<'a, Option<super::engine::Engine>>,
+    audio: Vec<f32>,
+    /// 모델이 열리기 전에 말을 마쳤으면 `None`.
+    ear: Option<Ear<'a, S>>,
 }
 
 impl Controller {
@@ -156,12 +237,15 @@ impl Controller {
 
     /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부.
     pub fn is_typing(&self) -> bool {
-        let recording = self.view.read(|s| s.typing() && s.recording);
-        recording || self.view.typed().iter().any(|segment| segment.pending())
+        let listening = self.view.read(|s| s.typing() && (s.recording || s.held));
+        listening || self.view.typed().iter().any(|segment| segment.pending())
     }
 
     /// 음성 키보드의 받아쓰기에서 다음에 열릴 구간의 번호.
     pub fn next_typed(&self) -> i32 {
+        if let Some(backlog) = &mut *self.backlog.lock().unwrap() {
+            return backlog.next();
+        }
         let last = self.view.typed().iter().map(|segment| segment.id).max();
         // next_segment는 녹음을 멈출 때 고쳐지므로, 듣는 동안에는 이미 열린 구간의 번호가 더 앞선다.
         self.next_segment.load(Ordering::Relaxed).max(last.map_or(0, |id| id + 1))
@@ -174,7 +258,8 @@ impl Controller {
         open: impl FnOnce() -> Result<S, String> + Send + 'static,
     ) -> Option<i32> {
         let mut current = self.recording.lock().unwrap();
-        if self.engine.read().unwrap().is_none() {
+        let opening = self.view.read(|s| matches!(s.engine, Engine::Loading { .. }));
+        if !opening && self.engine.read().unwrap().is_none() {
             self.view.notice("모델이 준비되지 않았습니다");
             return None;
         }
@@ -188,6 +273,8 @@ impl Controller {
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
+        // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
+        self.wake();
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -198,10 +285,68 @@ impl Controller {
             }
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
-            self.view.update(|s| (s.recording, s.replaying, s.unheard) = (false, false, None));
+            *self.backlog.lock().unwrap() = None;
+            self.view.update(|s| (s.recording, s.held, s.replaying, s.unheard) = (false, false, false, None));
         });
         *current = Some(Recording { stop, thread });
         Some(first)
+    }
+
+    /// 모델이 열릴 때까지 음성을 모은다. 모은 음성과, 아직 듣고 있으면 그 입력도 돌려준다. 버렸으면 `None`.
+    fn hold<'a, S: AudioSource>(&'a self, ear: Ear<'a, S>, stop: &AtomicBool) -> Result<Option<Held<'a, S>>, String> {
+        let (mut ear, mut audio) = (Some(ear), Vec::new());
+        *self.backlog.lock().unwrap() = Some(Backlog::new(self.next_segment.load(Ordering::Relaxed)));
+        loop {
+            let engine = self.engine.read().unwrap();
+            if engine.is_some() {
+                if !audio.is_empty() {
+                    let (secs, listening) = (audio.len() as f64 / SAMPLE_RATE as f64, ear.is_some());
+                    info!("Verbatim", "held {secs:.2}s of audio while the model opened, still listening={listening}");
+                }
+                return Ok(Some(Held { engine, audio, ear }));
+            }
+            drop(engine);
+            if self.discarding() {
+                return Ok(None);
+            }
+            let failure = self.view.read(|s| match &s.engine {
+                Engine::NoModel => Some("받은 모델이 없어 받아쓰지 못했습니다".to_owned()),
+                Engine::Failed(e) => Some(format!("모델을 열지 못해 받아쓰지 못했습니다: {e}")),
+                Engine::Loading { .. } | Engine::Ready(_) => None,
+            });
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            let Some(listening) = &mut ear else {
+                thread::sleep(GLANCE);
+                continue;
+            };
+            let more = match listening.next() {
+                Ok(Some(chunk)) => {
+                    // 말소리인지는 모델과 함께 여는 VAD가 정한다.
+                    self.view.level(Level { db: level::to_db(level::peak(&chunk)), voice: false });
+                    audio.extend(chunk);
+                    self.backlog.lock().unwrap().iter_mut().for_each(|backlog| backlog.len = audio.len());
+                    let full = audio.len() >= HELD_MOST;
+                    if full {
+                        self.view.notice("모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다");
+                    }
+                    // 멈추기 전에 읽던 조각까지 넣는다.
+                    !full && !stop.load(Ordering::Relaxed)
+                }
+                Ok(None) => false,
+                Err(e) => {
+                    error!("Verbatim", "audio input failed while the model was opening: {e}");
+                    self.view.notice(e);
+                    false
+                }
+            };
+            if !more {
+                // 마이크를 놓고, 모은 말을 받아쓰는 중으로 보인다.
+                ear = None;
+                self.view.update(|s| (s.recording, s.held, s.unheard) = (false, true, None));
+            }
+        }
     }
 
     /// 입력이 끝나거나 `stop`이 켜질 때까지 받아쓴다.
@@ -211,16 +356,19 @@ impl Controller {
         kind: Source,
         stop: &AtomicBool,
     ) -> Result<(), String> {
-        let mut source = open()?;
+        let ear = Ear { view: &self.view, kind, source: open()?, checked: Instant::now(), unheard: None };
         self.yield_writer();
-        let engine = self.engine.read().unwrap();
-        let engine = engine.as_ref().ok_or("모델이 준비되지 않았습니다")?;
+        let Some(Held { engine, audio, ear }) = self.hold(ear, stop)? else { return Ok(()) };
+        let engine = engine.as_ref().expect("it was just seen");
         let mut vad = engine.vad.lock().unwrap();
         let typing = kind == Source::Keyboard;
+        // 모아 둔 음성을 넣는 중인지 여부.
+        let catching_up = Cell::new(true);
         let wishes = || {
             let settings = self.view.settings();
-            // 말한 글이 나오는 곳을 보고 있지 않으면 중간 결과를 볼 사람이 없다.
-            let partials = settings.partials && self.view.watches(kind);
+            // 모아 둔 음성을 다 넣기 전에 뽑으면 앞부분만 전사하느라 뒤가 늦어진다. 말한 글이 나오는 곳을 보고 있지 않으면 중간
+            // 결과를 볼 사람이 없다.
+            let partials = settings.partials && !catching_up.get() && self.view.watches(kind);
             Wishes { partials, options: self.options(settings, typing) }
         };
         let vad_config = self.view.settings().vad_config();
@@ -229,21 +377,30 @@ impl Controller {
             if typing && matches!(event, SessionEvent::Closed { .. }) {
                 self.hold_writer();
             }
-            self.on_session(event);
+            // 모으는 동안 이미 보였다.
+            if !(catching_up.get() && matches!(event, SessionEvent::Audio(_))) {
+                self.on_session(event);
+            }
         });
-        let (mut checked, mut last) = (Instant::now(), None);
-        let mut listen = || {
-            while !stop.load(Ordering::Relaxed) {
-                if checked.elapsed() >= CHECK {
-                    checked = Instant::now();
-                    let unheard = source.unheard();
-                    if unheard != last {
-                        last = unheard;
-                        self.view.update(|s| s.unheard = unheard);
-                    }
+        let listen = || {
+            let due = |fed| self.backlog.lock().unwrap().as_ref().and_then(|backlog| backlog.due(fed));
+            for (i, chunk) in audio.chunks(CHUNK_SAMPLES).enumerate() {
+                if self.discarding() {
+                    return Ok(());
                 }
-                let chunks = if self.view.watches(kind) { 1 } else { HIDDEN_CHUNKS };
-                match source.next(chunks)? {
+                if let Some(id) = due(i * CHUNK_SAMPLES) {
+                    session.skip_to(id);
+                }
+                session.feed(chunk)?;
+            }
+            // 이 뒤로는 열린 구간의 번호로 답한다. 그 전에 정한 번호까지 빠짐없이 쓴다.
+            if let Some(id) = self.backlog.lock().unwrap().take().and_then(|backlog| backlog.due(audio.len())) {
+                session.skip_to(id);
+            }
+            catching_up.set(false);
+            let Some(mut ear) = ear else { return Ok(()) };
+            while !stop.load(Ordering::Relaxed) {
+                match ear.next()? {
                     Some(chunk) => session.feed(&chunk)?,
                     None => break,
                 }
@@ -514,6 +671,106 @@ mod tests {
         assert!(!controller.view.read(hears_sample));
         controller.view.update(|s| s.recording = true);
         assert!(controller.view.read(hears_sample));
+    }
+
+    /// 모델을 여는 중인 것으로 보인다. 받은 모델은 없으므로 다시 열면 [`Engine::NoModel`]이 된다.
+    fn open_slowly(controller: &'static Controller) {
+        controller.settle();
+        let model = controller.view.settings().model;
+        controller.view.update(|s| s.engine = Engine::Loading { model, checking: false });
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// 실제 시간에 맞춰 들리는 1분의 침묵.
+    fn silence() -> Playback {
+        Playback::new(vec![0.0; 60 * SAMPLE_RATE], true)
+    }
+
+    #[test]
+    fn listening_starts_before_the_model_is_open() {
+        let (controller, _dir) = controller();
+        controller.settle();
+        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), None, "there is no model");
+        open_slowly(controller);
+        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), Some(0));
+        assert!(controller.view.read(|s| s.recording && !s.held) && controller.is_typing());
+
+        // 열리기 전에 멈추면 받아쓰는 중으로 보이고, 한 말은 그대로 기다린다.
+        controller.stop_typing();
+        until("it is held", || controller.view.read(|s| !s.recording && s.held));
+        assert!(controller.is_typing() && controller.busy());
+
+        // 여는 스레드는 받아쓰기를 기다리지 않는다. 열지 못하면 받아쓰기도 끝난다.
+        controller.reload();
+        controller.settle();
+        until("it ends", || !controller.busy() && controller.view.read(|s| !s.held && !s.replaying));
+        assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
+    }
+
+    #[test]
+    fn words_said_before_and_after_moving_get_different_numbers() {
+        let mut backlog = Backlog::new(7);
+        assert_eq!((backlog.next(), backlog.due(0)), (7, None), "nothing is said yet");
+        backlog.len = 100;
+        assert_eq!((backlog.next(), backlog.next()), (1007, 1007));
+        backlog.len = 250;
+        assert_eq!(backlog.next(), 2007);
+        let due: Vec<_> = [0, 99, 100, 249, 250, 900].map(|fed| backlog.due(fed)).into();
+        assert_eq!(due, [None, None, Some(1007), Some(1007), Some(2007), Some(2007)]);
+
+        let (controller, _dir) = controller();
+        open_slowly(controller);
+        let first = controller.listen_for_keyboard(true, Some(silence())).unwrap();
+        until("it is moved after something is heard", || controller.next_typed() > first);
+        controller.abandon_typing();
+        assert_eq!(controller.next_typed(), first, "nothing is held any more");
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_opened_ends_the_listening() {
+        let (controller, _dir) = controller();
+        open_slowly(controller);
+        assert!(controller.play(silence(), false, true));
+        assert!(controller.view.read(|s| s.dictating()));
+        controller.view.update(|s| s.engine = Engine::Failed("파일이 손상됨".to_owned()));
+        until("it ends", || !controller.busy() && controller.view.read(|s| !s.recording && !s.held));
+        assert!(controller.saved_records().is_empty());
+    }
+
+    #[test]
+    fn words_held_for_the_model_can_be_thrown_away() {
+        for stopped in [false, true] {
+            let (controller, _dir) = controller();
+            open_slowly(controller);
+            assert!(controller.listen_for_keyboard(true, Some(silence())).is_some());
+            if stopped {
+                controller.stop_typing();
+                until("it is held", || controller.view.read(|s| s.held));
+            }
+            // 비밀번호 칸으로 옮겼다. 모델을 기다리지 않고 바로 버린다.
+            controller.abandon_typing();
+            assert!(!controller.busy() && !controller.is_typing(), "{stopped}");
+            assert!(controller.view.read(|s| !s.recording && !s.held), "{stopped}");
+        }
+    }
+
+    #[test]
+    fn a_long_wait_stops_the_microphone_but_keeps_the_words() {
+        let (controller, _dir) = controller();
+        open_slowly(controller);
+        // 한 번에 들어오는, 한도보다 긴 음성.
+        assert!(controller.play(Playback::new(vec![0.0; HELD_MOST + SAMPLE_RATE], false), false, true));
+        until("it is held", || controller.view.read(|s| !s.recording && s.held));
+        assert!(controller.busy());
+        controller.discard(Source::App);
+        assert!(!controller.busy());
     }
 
     #[test]
