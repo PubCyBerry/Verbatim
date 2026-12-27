@@ -2119,17 +2119,7 @@ impl Keyboard {
             let before = self.text_before(env, BEFORE)?;
             self.stale = self.typing.as_ref().is_some_and(|typing| typing.has_left(before.as_deref()));
         }
-        if self.stale && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
-            self.stale = false;
-            let around = self.around(env)?;
-            if let Some(typing) = &mut self.typing {
-                typing.follow(around);
-                if typing.starts_over() {
-                    // 보낸 글의 답은 새로 하는 말에 맞지 않는다.
-                    self.tidying.forget();
-                }
-            }
-        }
+        self.look_around(env)?;
         if self.call(env, segment)? {
             return Ok(());
         }
@@ -2140,6 +2130,25 @@ impl Keyboard {
         let heard = self.warmed.is_some() && segment.state == SegmentState::Done && !silent;
         if self.write(env, edits)? == Written::Committed || heard {
             self.scene.landed(uptime());
+        }
+        Ok(())
+    }
+
+    /// 앞서 넣은 글의 뒤를 떠났으면, 다음에 넣을 자리의 앞뒤를 다시 읽는다.
+    fn look_around(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if !self.stale || self.typing.as_ref().is_none_or(|typing| !typing.composed().is_empty()) {
+            return Ok(());
+        }
+        self.stale = false;
+        let around = self.around(env)?;
+        if let Some(typing) = &mut self.typing {
+            typing.follow(around);
+            if typing.starts_over() {
+                // 보낸 글의 답은 새로 하는 말에 맞지 않는다.
+                self.tidying.forget();
+                // 끊긴 글도 남아 있지 않다.
+                self.caution.withdraw(&mut self.scene);
+            }
         }
         Ok(())
     }
@@ -2305,11 +2314,9 @@ impl Keyboard {
             return Ok(false);
         }
         self.finish_hand(env)?;
-        let Some(mut typing) = self.typing.take().filter(|typing| !typing.has_ended()) else { return Ok(false) };
-        if self.stale && typing.composed().is_empty() {
-            self.stale = false;
-            typing.follow(self.around(env)?);
-        }
+        self.typing.take_if(|typing| typing.has_ended());
+        self.look_around(env)?;
+        let Some(mut typing) = self.typing.take() else { return Ok(false) };
         self.stop_tidying();
         self.keep();
         self.warmed = None;

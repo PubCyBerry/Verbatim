@@ -447,6 +447,8 @@ struct Keyboard {
     late: bool,
     /// 앱이 같은 칸을 다시 열었는지 여부.
     opened: bool,
+    /// 칸이 비어 다음 말을 처음 하는 말로 보았는지 여부.
+    restarted: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -499,6 +501,7 @@ impl Keyboard {
             strange: false,
             late: false,
             opened: false,
+            restarted: false,
             broken: None,
         }
     }
@@ -1016,12 +1019,23 @@ impl Keyboard {
             let before = self.input.near();
             self.stale = self.typing.has_left(before.as_deref());
         }
+        self.look_around();
+        if self.call(segment) {
+            return;
+        }
+        let edits = self.typing.update(segment);
+        self.write(edits);
+    }
+
+    /// 앱의 `look_around`와 같다.
+    fn look_around(&mut self) {
         if self.stale && self.typing.composed().is_empty() {
             self.stale = false;
             let around = self.around();
             self.typing.follow(around);
             if self.typing.starts_over() {
                 self.tidying.forget();
+                self.restarted = true;
                 // 빈 칸에는 손을 댄 글이 없다.
                 self.handled = false;
                 if !self.input.text.is_empty() {
@@ -1029,11 +1043,6 @@ impl Keyboard {
                 }
             }
         }
-        if self.call(segment) {
-            return;
-        }
-        let edits = self.typing.update(segment);
-        self.write(edits);
     }
 
     fn unhear(&mut self, id: i32) {
@@ -2314,11 +2323,7 @@ impl Keyboard {
     /// 말하는 도중에 키보드만 닫힌다. 입력란은 그대로 있다.
     fn part(&mut self) {
         self.finish_hand();
-        if self.stale && self.typing.composed().is_empty() {
-            self.stale = false;
-            let around = self.around();
-            self.typing.follow(around);
-        }
+        self.look_around();
         (self.question, self.listening) = (None, false);
         done(self.pen.part(&mut self.input, &mut self.typing));
         self.closed = true;
