@@ -110,6 +110,8 @@ struct Keyboard {
     placed: bool,
     /// 다시 열린 웹의 칸이 받아쓰던 칸인지, 커서의 자리가 오기를 기다린다. 그동안 온 결과는 `missed`에 둔다.
     placing: Option<Placing>,
+    /// 듣는 동안 손으로 친 때. 엔터를 받은 웹페이지는 칸을 비우고 다시 열기도 한다.
+    struck: Option<u64>,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
     action: Option<i32>,
     /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
@@ -534,6 +536,7 @@ impl Keyboard {
             spot: None,
             placed: false,
             placing: None,
+            struck: None,
             action: None,
             ours: false,
             accepted: Vec::new(),
@@ -1048,7 +1051,7 @@ impl Keyboard {
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
             // 듣는 동안에는 칸의 글도 함께 알아야 하므로 자리를 다시 묻는다. 그 전에 앱이 멈추면 듣기 전의 자리와 견준다.
-            self.placed = false;
+            (self.placed, self.struck) = (false, None);
             self.spot.iter_mut().for_each(|spot| spot.text.clear());
             if self.field.web && !self.ours && uptime() - since > SLOW {
                 // 앱이 답하지 않는 동안 다른 칸으로 옮겼을 수 있다. 그동안 들은 말은 듣기 전의 자리와 견준 뒤에 넣는다.
@@ -2408,6 +2411,7 @@ impl Keyboard {
                     moved = true;
                     if *action != Action::Finish {
                         self.spot = None;
+                        self.struck = self.hears().then(uptime);
                     }
                 }
                 _ => {
@@ -2551,6 +2555,7 @@ impl Keyboard {
         // 듣기 시작한 칸의 자리를 알기 전이다.
         let unplaced = placing.as_ref().is_some_and(|placing| placing.was.is_none());
         let was = placing.and_then(|placing| placing.was).or(self.spot.take());
+        let struck = self.struck.is_some_and(|at| uptime() - at < STUCK);
         self.placed = false;
         let renewed = std::mem::take(&mut self.renewed);
         // 마지막 결과를 기다리는 사이에 다시 열었으면 화면을 돌린 것처럼, 글이 그대로 있는지 보고 이어 간다.
@@ -2739,7 +2744,9 @@ impl Keyboard {
         self.check_target(env)?;
         // 화면을 돌리면 같은 칸도 자리가 달라진다.
         let unseen = self.field.web && !self.ours && self.typing.as_ref().is_some_and(Typing::is_unseen);
-        if restless && !turned && unseen {
+        // 엔터를 치면 칸을 비우고 다시 여는 대화창이 있다. 친 글자가 반영되기 전의 자리가 오기도 하고 칸이 밀리기도 하므로 견주지 않는다.
+        // 다음 칸으로 넘어갔더라도 이미 시작한 말은 거기에 할 말이다.
+        if restless && !turned && unseen && !struck {
             if unplaced {
                 // 같은 칸인지 알 수 없다. 앞의 칸에서 한 말일 수 있으므로 넣지 않는다.
                 self.abandon(controller().next_typed());
