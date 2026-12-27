@@ -19,7 +19,8 @@ use jni::{
     sys::jvalue,
 };
 use verbatim_core::paint::{
-    Bounds, Color, Face, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Shadow, Spot, Step, Tint,
+    Bounds, Color, Face, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Run, Shadow, Spot, Step,
+    Tint,
 };
 use verbatim_engine::error;
 use verbatim_screen::{ROOT, Stage};
@@ -520,12 +521,23 @@ impl Painter for Pen<'_, '_> {
             return;
         }
         self.with(color, |pen, color| {
-            let letters = pen.tools.fonts.letters(pen.env, text)?;
-            let paint = pen.tools.fonts.paint(pen.env, face, color)?;
-            let int = |value: usize| jvalue { i: value as i32 };
-            let (start, count, whole) = (int(range.start), int(range.len()), int(text.units().len()));
-            let run = [letters, start, count, int(0), whole, float(left), float(baseline), jvalue { z: 0 }, paint];
-            pen.call(pen.tools.canvas.run, VOID, &run);
+            let mut left = left;
+            for Run { range, backwards } in text.runs(range) {
+                // 조각이 여럿일 수 있을 때만 폭을 재서 다음 조각의 자리를 정한다.
+                let width = if text.by_system() {
+                    pen.tools.fonts.run_width(pen.env, text, range.clone(), backwards, face)?
+                } else {
+                    0.0
+                };
+                let letters = pen.tools.fonts.letters(pen.env, text)?;
+                let paint = pen.tools.fonts.paint(pen.env, face, color)?;
+                let int = |value: usize| jvalue { i: value as i32 };
+                let (start, count, whole) = (int(range.start), int(range.len()), int(text.units().len()));
+                let backwards = jvalue { z: backwards.into() };
+                let run = [letters, start, count, int(0), whole, float(left), float(baseline), backwards, paint];
+                pen.call(pen.tools.canvas.run, VOID, &run);
+                left += width;
+            }
             Ok(())
         });
     }

@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod autotest;
+pub mod bidi;
 pub mod catalog;
 pub mod check;
 pub mod device;

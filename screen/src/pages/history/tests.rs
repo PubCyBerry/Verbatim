@@ -240,6 +240,28 @@ fn a_long_preview_ends_with_dots_inside_its_width() {
 }
 
 #[test]
+fn a_preview_written_backwards_ends_at_the_left() {
+    let rig = Rig::new(vec![summary(FakeCalendar.now(), &"مرحبا بكم في الاجتماع ".repeat(9))]);
+    let is_preview = |mark: &Mark| matches!(mark, Mark::Glyphs { text, .. } if text.leftward());
+    let marks = rig.stage.picture().into_iter().find(|(_, marks)| marks.iter().any(is_preview)).unwrap().1;
+    let glyphs = |mark| match mark {
+        Mark::Glyphs { text, range, left, .. } => Some((text, range, left)),
+        _ => None,
+    };
+    let marks: Vec<_> = marks.into_iter().filter_map(glyphs).collect();
+    let mut stage = FakeStage::new();
+    for (text, range, left) in &marks[..2] {
+        let mut widths = Vec::new();
+        stage.widths(text, BODY, &mut widths);
+        assert_eq!(left + widths[range.clone()].iter().sum::<f32>(), OUT + 320.0);
+    }
+    // 말줄임표는 마지막 줄의 왼쪽에 붙는다.
+    let (dots, _, left) = &marks[2];
+    assert_eq!((dots, *left), (&Letters::from("…"), marks[1].2 - 16.0));
+    assert!(*left >= OUT, "{left}");
+}
+
+#[test]
 fn a_record_unfolds_and_the_current_one_can_be_continued() {
     let all = records(4);
     let (current, other) = (all[0].id, all[1].id);

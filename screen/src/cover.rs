@@ -10,6 +10,10 @@ use crate::item::TextBlock;
 const BREAK: u16 = b'\n' as u16;
 const TAB: u16 = b'\t' as u16;
 
+/// 보이지 않고 쓰는 방향만 정하는 글자.
+const TO_RIGHT: u16 = 0x200e;
+const TO_LEFT: u16 = 0x200f;
+
 /// 글에서의 자리. 문단의 차례와 그 문단에서의 UTF-16 번호.
 pub type At = (usize, usize);
 
@@ -31,8 +35,10 @@ pub struct Row {
     /// 줄바꿈까지 든 범위.
     pub range: Range<usize>,
     pub height: i32,
-    /// 줄의 앞을 비우는 폭.
+    /// 줄의 앞을 비우는 폭. 오른쪽에서 왼쪽으로 쓰는 줄에서는 오른쪽이 앞이다.
     pub indent: i32,
+    /// 오른쪽에서 왼쪽으로 쓰는 줄인지 여부.
+    pub leftward: bool,
     /// 목록의 표지 뒤에 글이 시작하는 자리. 줄의 첫 글자에서 잰다.
     pub tab: Option<i32>,
 }
@@ -62,25 +68,34 @@ impl Cover {
                 if start > y {
                     let at = units.len();
                     units.push(BREAK);
-                    rows.push(Row { range: at..at + 1, height: start - y, indent: 0, tab: None });
+                    rows.push(Row { range: at..at + 1, height: start - y, indent: 0, leftward: false, tab: None });
                 }
-                let at = units.len();
                 // 오른쪽에서 왼쪽으로 쓰는 글은 자리의 차례가 글의 차례와 다르다.
                 let from = line.iter().map(|spot| spot.range.start).min().unwrap_or_default();
                 let to = line.iter().map(|spot| spot.range.end).max().unwrap_or_default();
+                let (row, leftward) = (units.len(), block.letters.leftward_at(from));
+                if block.letters.by_system() {
+                    // 겹친 글에서는 줄마다 다른 문단이다. 줄의 첫 글자와 상관없이 원래 문단의 방향을 따르게 한다.
+                    units.push(if leftward { TO_LEFT } else { TO_RIGHT });
+                }
+                let at = units.len();
                 units.extend_from_slice(&block.letters.units()[from..to]);
                 let mut tab = None;
-                if line.len() > 1 && last.range.start > first.range.end {
+                // 시스템이 줄을 나누는 글에서 자리가 여럿인 것은 쓰는 방향이 섞였기 때문이다.
+                if !block.letters.by_system() && line.len() > 1 && last.range.start > first.range.end {
                     // 표지와 글 사이의 공백을 탭으로 바꿔 글의 자리를 맞춘다. 글자의 수는 그대로다.
                     units[at + last.range.start - from - 1] = TAB;
                     tab = Some((last.rect.x - first.rect.x).round() as i32);
                 }
                 units.push(BREAK);
                 parts.push(Part { at, block: index, range: from..to });
+                let near = line.iter().map(|spot| spot.rect.x).fold(f32::MAX, f32::min);
+                let far = line.iter().map(|spot| spot.rect.x + spot.rect.w).fold(f32::MIN, f32::max);
                 rows.push(Row {
-                    range: at..units.len(),
+                    range: row..units.len(),
                     height: end - start.max(y),
-                    indent: (line.iter().map(|spot| spot.rect.x).fold(f32::MAX, f32::min) - left).round() as i32,
+                    indent: if leftward { right - far } else { near - left }.round() as i32,
+                    leftward,
                     tab,
                 });
                 y = end;

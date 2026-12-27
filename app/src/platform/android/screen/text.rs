@@ -13,7 +13,7 @@ use jni::{
     signature::{Primitive, ReturnType},
     sys::jvalue,
 };
-use verbatim_core::paint::{Bounds, Color, Face, Han, Letter, Letters, Metrics, Rect, Spot, Tint};
+use verbatim_core::paint::{Bounds, Color, Face, Han, Letter, Letters, Metrics, Rect, Run, Spot, Tint};
 
 const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
 const FLOAT: ReturnType = ReturnType::Primitive(Primitive::Float);
@@ -263,7 +263,23 @@ impl Fonts {
     pub fn widths(&mut self, env: &mut JNIEnv, text: &Letters, face: Face, out: &mut Vec<f32>) -> JniResult<()> {
         let length = text.units().len();
         out.resize(length, 0.0);
-        self.advance(env, text, 0..length, false, face, out).map(drop)
+        for Run { range, backwards } in text.runs(0..length) {
+            self.advance(env, text, range.clone(), backwards, face, &mut out[range])?;
+        }
+        Ok(())
+    }
+
+    /// 한 방향으로 쓰는 `range`의 폭.
+    pub fn run_width(
+        &mut self,
+        env: &mut JNIEnv,
+        text: &Letters,
+        range: Range<usize>,
+        backwards: bool,
+        face: Face,
+    ) -> JniResult<f32> {
+        let mut each = vec![0.0; range.len()];
+        self.advance(env, text, range, backwards, face, &mut each)
     }
 
     /// `range`의 폭을 모두 더한 값. 글자마다의 폭은 `out`에 적는다. `out`은 `range`와 길이가 같아야 한다.
@@ -424,29 +440,27 @@ impl Fonts {
         let last = layout.int(env, "getLineForOffset", range.end as i32 - 1)?;
         let mut widths = Vec::new();
         for line in first..=last {
-            let mut from = range.start.max(layout.int(env, "getLineStart", line)? as usize);
-            let end = range.end.min(layout.int(env, "getLineVisibleEnd", line)? as usize);
+            let whole =
+                layout.int(env, "getLineStart", line)? as usize..layout.int(env, "getLineVisibleEnd", line)? as usize;
             let (top, bottom) = (layout.int(env, "getLineTop", line)?, layout.int(env, "getLineBottom", line)?);
-            // Layout.DIR_RIGHT_TO_LEFT
-            let whole = layout.int(env, "getParagraphDirection", line)? == -1;
-            while from < end {
-                // 쓰는 방향이 같은 곳까지를 한 자리로 본다.
-                let backwards = layout.backwards(env, from)?;
-                let mut to = from + 1;
-                while to < end && layout.backwards(env, to)? == backwards {
-                    to += 1;
-                }
-                // 방향이 바뀌는 곳에는 자리가 둘 있다. 문단의 방향과 같은 글은 앞의 것에서, 다른 글은 뒤의 것에서 시작한다.
-                let name = if backwards == whole { "getPrimaryHorizontal" } else { "getSecondaryHorizontal" };
-                let start = layout.place(env, name, from)?;
+            let known = out.len();
+            // 방향이 바뀌는 곳에는 자리가 둘 있어 시스템에 물으면 어느 쪽인지 알 수 없다. 줄의 왼쪽부터 폭을 더한다.
+            let mut left = layout.place(env, "getLineLeft", line as usize)?;
+            for Run { range: run, backwards } in text.runs(whole) {
                 widths.clear();
-                widths.resize(to - from, 0.0);
-                let wide = self.advance(env, text, from..to, backwards, face, &mut widths)?;
-                let left = if backwards { start - wide } else { start };
-                let rect = Rect::new(left, top as f32, wide, (bottom - top) as f32);
-                out.push(Spot { range: from..to, line: line as usize, rect });
-                from = to;
+                widths.resize(run.len(), 0.0);
+                let wide = self.advance(env, text, run.clone(), backwards, face, &mut widths)?;
+                let part = range.start.max(run.start)..range.end.min(run.end);
+                if !part.is_empty() {
+                    let sum = |range: Range<usize>| widths[range.start - run.start..range.end - run.start].iter().sum();
+                    let (before, own): (f32, f32) = (sum(run.start..part.start), sum(part.clone()));
+                    let x = if backwards { left + wide - before - own } else { left + before };
+                    let rect = Rect::new(x, top as f32, own, (bottom - top) as f32);
+                    out.push(Spot { range: part, line: line as usize, rect });
+                }
+                left += wide;
             }
+            out[known..].sort_by_key(|spot| spot.range.start);
         }
         Ok(())
     }
@@ -463,10 +477,5 @@ impl Layout {
 
     fn place(&self, env: &mut JNIEnv, name: &str, offset: usize) -> JniResult<f32> {
         env.call_method(&self.0, name, "(I)F", &[JValue::Int(offset as i32)])?.f()
-    }
-
-    /// 오른쪽에서 왼쪽으로 쓰는 글자인지 여부.
-    fn backwards(&self, env: &mut JNIEnv, offset: usize) -> JniResult<bool> {
-        env.call_method(&self.0, "isRtlCharAt", "(I)Z", &[JValue::Int(offset as i32)])?.z()
     }
 }

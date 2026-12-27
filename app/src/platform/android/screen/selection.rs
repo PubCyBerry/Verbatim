@@ -11,7 +11,7 @@ use jni::{
     objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jint},
 };
-use verbatim_screen::{Cover, Selection, TextBlock};
+use verbatim_screen::{Cover, Row, Selection, TextBlock};
 
 use super::{
     super::{call_parent, keyboard, load_class},
@@ -105,13 +105,15 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (f
     text::dress(env, view, face)?;
     call(env, view, "setTextColor", "(I)V", &[JValue::Int(0)])?;
     call(env, view, "setHighlightColor", "(I)V", &[JValue::Int(colors().accent_soft.0 as i32)])?;
-    env.with_local_frame(16, |env| {
-        let text = spanned(env, cover)?;
-        call(env, view, "setText", "(Ljava/lang/CharSequence;)V", &[(&text).into()])
-    })?;
     // 화면이 나눈 줄을 시스템이 더 나누지 않게 폭을 넉넉히 준다.
     let em = env.call_method(view, "getTextSize", "()F", &[])?.f()?;
-    let (width, height) = ((cover.width + em).ceil() as i32, cover.height());
+    // 오른쪽에 맞추는 줄은 남는 폭이 왼쪽에 있어야 한다.
+    let before = if cover.rows.iter().any(|row| row.leftward) { em.ceil() as i32 } else { 0 };
+    let (width, height) = (before + (cover.width + em).ceil() as i32, cover.height());
+    env.with_local_frame(16, |env| {
+        let text = spanned(env, cover, (before, width - before - cover.width.round() as i32))?;
+        call(env, view, "setText", "(Ljava/lang/CharSequence;)V", &[(&text).into()])
+    })?;
     resize(env, view, (width, height))?;
     set_shown(env, view, true)?;
     // 고르기를 시작하려면 배치가 있어야 한다. 창에 붙은 뒤에 재지 않으면 시스템이 손잡이와 메뉴를 켜지 않는다.
@@ -124,12 +126,13 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (f
     let theirs = env.call_method(&layout, "getLineBaseline", "(I)I", &[JValue::Int(0)])?.i()?;
     let ours = with_ui(|ui| ui.tools.fonts.metrics(env, face)).transpose()?.map_or(0.0, |metrics| metrics.baseline);
     let top = cover.top as f32 + ours - theirs as f32 - from;
-    call(env, view, "setTranslationX", "(F)V", &[JValue::Float(cover.left)])?;
+    call(env, view, "setTranslationX", "(F)V", &[JValue::Float(cover.left - before as f32)])?;
     call(env, view, "setTranslationY", "(F)V", &[JValue::Float(top)])
 }
 
-/// 줄마다 화면과 같은 높이와 들여쓰기를 준 글.
-fn spanned<'a>(env: &mut JNIEnv<'a>, cover: &Cover) -> JniResult<JObject<'a>> {
+/// 줄마다 화면과 같은 높이와 들여쓰기를 준 글. `left`와 `right`는 화면의 글보다 왼쪽과 오른쪽으로 넓힌
+/// 폭이다.
+fn spanned<'a>(env: &mut JNIEnv<'a>, cover: &Cover, (left, right): (i32, i32)) -> JniResult<JObject<'a>> {
     let letters = env.new_char_array(cover.units.len() as i32)?;
     env.set_char_array_region(&letters, 0, &cover.units)?;
     let form = "([C)Ljava/lang/String;";
@@ -137,8 +140,10 @@ fn spanned<'a>(env: &mut JNIEnv<'a>, cover: &Cover) -> JniResult<JObject<'a>> {
     let form = "(Ljava/lang/CharSequence;)V";
     let spanned = env.new_object("android/text/SpannableString", form, &[(&text).into()])?;
     // 모양이 같은 줄은 한 번에 정한다.
-    for rows in cover.rows.chunk_by(|a, b| (a.height, a.indent, a.tab) == (b.height, b.indent, b.tab)) {
+    let form = |row: &Row| (row.height, row.indent, row.leftward, row.tab);
+    for rows in cover.rows.chunk_by(|a, b| form(a) == form(b)) {
         let row = &rows[0];
+        let indent = row.indent + if row.leftward { right } else { left };
         let range = row.range.start..rows[rows.len() - 1].range.end;
         let mut mark = |class: &str, value: i32| {
             env.with_local_frame(4, |env| {
@@ -151,8 +156,8 @@ fn spanned<'a>(env: &mut JNIEnv<'a>, cover: &Cover) -> JniResult<JObject<'a>> {
             })
         };
         mark("android/text/style/LineHeightSpan$Standard", row.height)?;
-        if row.indent > 0 {
-            mark("android/text/style/LeadingMarginSpan$Standard", row.indent)?;
+        if indent > 0 {
+            mark("android/text/style/LeadingMarginSpan$Standard", indent)?;
         }
         if let Some(tab) = row.tab {
             mark("android/text/style/TabStopSpan$Standard", tab)?;
