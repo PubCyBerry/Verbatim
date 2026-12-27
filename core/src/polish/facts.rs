@@ -15,6 +15,7 @@ mod last;
 mod later;
 mod mirror;
 mod reason;
+mod reslot;
 mod restore;
 mod spans;
 mod spare;
@@ -53,7 +54,25 @@ pub enum Kept {
 ///
 /// 어느 길로 정한 글이든 [`last::check`]를 지나야 넣는다.
 pub fn weigh(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+    // "전화를 아"를 "전화: "로 적으면 말하지 않은 머리글이 된다.
+    if !answer.trim().contains('\n') && answer.contains(": ") && !said.contains(':') {
+        let old = read(said);
+        if !read(&answer.replace(": ", " ")).iter().all(|tok| old.iter().any(|old| old.core == tok.core)) {
+            return Err(Fault::Layout);
+        }
+    }
     let found = decide(said, answer, lines, doubtful);
+    if doubtful
+        && let Some(told) = reslot::reslot(said, answer)
+        && last::is_joined(said, &read(said), &told.text, &told.dropped)
+    {
+        return match found {
+            Ok(Kept::Sure(text) | Kept::Told(Unsure { text, .. })) if same_letters(&text, &told.text) => {
+                Ok(Kept::Told(Unsure { text, ..told }))
+            }
+            _ => Ok(Kept::Told(told)),
+        };
+    }
     // 꺼냈다가 그만둔 말도 말한 것이므로 되살려 놓고 다시 본다. 확인하면서 이미 되살렸으면 할 일이 없다.
     let base = match &found {
         Ok(Kept::Sure(text) | Kept::Told(Unsure { text, .. })) => text.as_str(),
