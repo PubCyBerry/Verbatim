@@ -4,7 +4,7 @@ use verbatim_core::{
     dictionary::Entry,
     ipc::{Event, Level},
     phrases::Phrase,
-    record::{Record, Summary, Usage},
+    record::{Keep, Record, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
 };
@@ -87,6 +87,12 @@ impl Data {
             _ if date.year == today.year => format!("{}월 {}일", date.month, date.day),
             _ => format!("{}년 {}월 {}일", date.year, date.month, date.day),
         }
+    }
+
+    /// 두는 기간을 이것으로 바꾸기 전에 묻는 말. [`Keep::asking`]이다.
+    pub(crate) fn asking(&self, keep: Keep) -> Option<(String, String)> {
+        let known = !self.state.reading_records;
+        keep.asking(known.then_some(self.records.as_slice()), self.state.learned, self.calendar.now())
     }
 
     pub(crate) fn apply(&mut self, event: &Event) {

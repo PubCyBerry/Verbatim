@@ -108,6 +108,8 @@ impl Page for History {
         if self.list.lines.is_empty() {
             let text = if self.search.found.is_some() {
                 "찾은 기록이 없습니다"
+            } else if data.state.reading_records {
+                "기록을 읽는 중입니다"
             } else {
                 "아직 기록이 없습니다"
             };

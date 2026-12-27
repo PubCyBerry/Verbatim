@@ -45,9 +45,12 @@ pub fn HistoryPage() -> impl IntoView {
         Line::Day(name) => view! { <h2 class="t-caption ink-2">{name}</h2> }.into_any(),
         Line::Record(summary) => view! { <RecordRow summary /> }.into_any(),
     };
+    let reading = store.watch(|s| s.reading_records);
     let empty = move || {
         if store.found.with(Option::is_some) {
             "찾은 기록이 없습니다"
+        } else if reading.get() {
+            "기록을 읽는 중입니다"
         } else {
             "아직 기록이 없습니다"
         }
@@ -69,11 +72,15 @@ pub fn HistoryPage() -> impl IntoView {
 /// 화면의 제목과 기록을 찾는 입력란. 오른쪽 버튼을 누르면 입력란이 제목 위로 펼쳐지고, 닫으면 다시 모든 기록을 보여 준다.
 #[component]
 fn SearchBar() -> impl IntoView {
-    let found = store().found;
+    let (found, asks) = (store().found, store().asks);
     let searching = RwSignal::new(false);
     nav().close_first(searching);
-    on_cleanup(move || found.set(None));
+    on_cleanup(move || {
+        asks.set_value(false);
+        found.set(None);
+    });
     let search = move |query: String| {
+        asks.set_value(!query.trim().is_empty());
         if query.trim().is_empty() {
             found.set(None);
         } else {
@@ -91,6 +98,7 @@ fn SearchBar() -> impl IntoView {
             } else {
                 let _ = input.blur();
                 input.set_value("");
+                asks.set_value(false);
                 found.set(None);
             }
         }

@@ -23,7 +23,7 @@ use verbatim_core::{
 };
 
 use super::{Controller, engine::Engine, spawn};
-use crate::records::set_name;
+use crate::records::{Reader, set_name};
 
 /// 파일이 없는 글을 지운 뒤 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
 const UNDO: Duration = Duration::from_secs(60);
@@ -473,10 +473,43 @@ impl Controller {
         records.summaries().iter().filter_map(|summary| records.load(summary.id)).collect()
     }
 
-    /// 저장해 둔 목록을 화면에 보낸다.
+    /// 지난 실행이 남긴 기록을 읽는다. 많으면 몇 초가 걸릴 수 있어 화면과 음성 키보드를 여는 스레드에서 하지 않는다.
+    pub(super) fn read_records(&self) {
+        let folder = self.records.lock().unwrap().folder().to_owned();
+        for part in Reader::new(&folder) {
+            if !self.records.lock().unwrap().put(part) {
+                break;
+            }
+        }
+        let sessions = self.sessions.lock().unwrap();
+        self.records.lock().unwrap().end_reading();
+        // 읽는 동안에는 두는 기간이 지난 기록을 지우지 않았다.
+        self.drop_expired(&sessions);
+        self.show_records();
+        drop(sessions);
+        self.view.update(|s| s.reading_records = false);
+        self.answer_search();
+    }
+
+    /// 마지막으로 찾은 글이 든 기록을 답한다. 아직 읽고 있으면 다 읽은 뒤에 답한다.
+    pub(super) fn answer_search(&self) {
+        let mut records = self.records.lock().unwrap();
+        if records.is_reading() {
+            return;
+        }
+        if let Some(query) = records.asked.take() {
+            let found = records.search(&query);
+            drop(records);
+            self.view.answer(Event::Found(found));
+        }
+    }
+
+    /// 저장해 둔 목록을 화면에 보낸다. 기록을 다 읽기 전에는 사용량만 보낸다.
     pub(super) fn show_records(&self) {
         let records = self.records.lock().unwrap();
-        self.view.set_list(Event::Records(records.summaries()));
+        if !records.is_reading() {
+            self.view.set_list(Event::Records(records.summaries()));
+        }
         self.view.set_list(Event::Usage(records.usage.clone()));
     }
 
@@ -499,10 +532,15 @@ impl Controller {
 
     /// 두는 기간이 지난 기록을 지운다. 아직 받아쓰고 있는 기록은 끝난 뒤에 지운다.
     fn expire(&self, sessions: &Sessions) {
-        let busy: Vec<u64> = sessions.all().filter(|d| d.busy()).map(|d| d.record.id).collect();
-        if self.records.lock().unwrap().expire(self.view.settings().keep, now(), &busy) {
+        if self.drop_expired(sessions) {
             self.show_records();
         }
+    }
+
+    /// 목록에서 지운 것이 있으면 `true`.
+    fn drop_expired(&self, sessions: &Sessions) -> bool {
+        let busy: Vec<u64> = sessions.all().filter(|d| d.busy()).map(|d| d.record.id).collect();
+        self.records.lock().unwrap().expire(self.view.settings().keep, now(), &busy)
     }
 
     pub(super) fn delete_record(&'static self, id: u64) {
@@ -753,6 +791,44 @@ mod tests {
         controller.edit(id, |s| {
             (s.state, s.text, s.audio_ms) = (SegmentState::Done, text.to_owned(), 1000);
         });
+    }
+
+    /// 기록을 읽는 동안에는 목록을 보내지 않고, 찾은 것도 다 읽은 뒤에 답한다. 두는 기간이 지난 기록은 그때 지운다.
+    #[test]
+    fn records_are_shown_when_all_of_them_are_read() {
+        let (controller, dir) = controller();
+        dictate(controller, Source::App, 0, "사과");
+        let old = Record {
+            id: 1,
+            segments: vec![Segment {
+                state: SegmentState::Done, text: "사과 옛것".to_owned(), ..Segment::default()
+            }],
+            ..Record::default()
+        };
+        controller.records.lock().unwrap().save(&old).unwrap();
+        *controller.records.lock().unwrap() = Records::start(&dir.path().join("files"));
+        controller.view.update(|s| s.reading_records = true);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        controller.view.set_visible(true);
+        controller.view.attach(Box::new(move |event| sink.lock().unwrap().push(event)));
+        events.lock().unwrap().clear();
+        controller.change([Change::Keep(Keep::Week)]);
+        dictate(controller, Source::App, 1, "배");
+        controller.act(Command::Search("사과".to_owned()));
+        let shown = |event: &Event| matches!(event, Event::Records(_) | Event::Found(_));
+        assert!(!events.lock().unwrap().iter().any(shown));
+
+        controller.read_records();
+        assert_eq!(saved(controller), ["배", "사과"]);
+        assert_eq!(after_restart(&dir), ["배", "사과"]);
+        assert!(!controller.view.read(|s| s.reading_records));
+        let events = events.lock().unwrap();
+        let events: Vec<_> = events.iter().filter(|event| shown(event)).collect();
+        assert!(
+            matches!(&events[..], [Event::Records(records), Event::Found(found)] if records.len() == 2 && found.len() == 1)
+        );
     }
 
     /// 구간 하나를 말하고 마이크를 끈 뒤 전사까지 마친다.
