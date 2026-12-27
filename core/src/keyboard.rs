@@ -208,6 +208,14 @@ const TURN: u64 = 8000;
 /// 닫힌 입력란이 다시 열리기를 기다리는 시간(ms). 그동안에는 키보드가 없어도 계속 듣는다.
 pub const HELD: u64 = 2000;
 
+/// 키보드를 다시 보여 달라고 한 뒤 보이기를 기다리는 시간(ms). 새 입력란은 이미 열렸으므로 [`HELD`]보다 짧다.
+pub const ASKED: u64 = 1000;
+
+/// `since`부터 [`HELD`]를 세던 것을, 지금부터 적어도 [`ASKED`]는 남게 옮긴다.
+fn later(since: u64, now: u64) -> u64 {
+    since.max((now + ASKED).saturating_sub(HELD))
+}
+
 /// 화면을 돌리는 동안의 입력란.
 ///
 /// 시스템은 키보드의 화면을 새로 만들어 입력란을 연다. 앱도 화면을 다시 만들면 입력란을 닫았다가 새로 연다. 새 입력란이 받아쓰던
@@ -270,9 +278,10 @@ impl Turn {
         self.waits() && self.expects && !self.asked
     }
 
-    /// 키보드를 다시 보여 달라고 했다. 그때부터 다시 기다린다.
-    pub fn ask(&mut self, now: u64) {
-        (self.closed, self.asked) = (Some(now), true);
+    /// 키보드를 다시 보여 달라고 했다. 그때부터 적어도 [`ASKED`]만큼은 기다린다. 듣는 동안 지켜보는 `watch`도 함께 늦춘다.
+    pub fn ask(&mut self, watch: &mut Watch, now: u64) {
+        (self.closed, self.asked) = (self.closed.map(|closed| later(closed, now)), true);
+        watch.again(now);
     }
 }
 
@@ -302,15 +311,24 @@ impl Parting {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Watch {
     unseen: Option<u64>,
+    /// 보이지 않는 동안 이미 한 번 늦췄는지 여부.
+    again: bool,
 }
 
 impl Watch {
     /// 듣는 동안 되풀이해 부른다. [`HELD`]만큼 이어서 보이지 않았으면 `true`이고, 그러면 멈춰야 한다.
     pub fn check(&mut self, seen: bool, now: u64) -> bool {
         if seen {
-            self.unseen = None;
+            *self = Self::default();
         }
         !seen && now.saturating_sub(*self.unseen.get_or_insert(now)) >= HELD
+    }
+
+    /// 멈출 때를 늦춘다. 보이지 않는 채로 마이크가 오래 켜져 있지 않게, 다시 보일 때까지 한 번만 그렇게 한다.
+    fn again(&mut self, now: u64) {
+        if !std::mem::replace(&mut self.again, true) {
+            self.unseen = self.unseen.map(|unseen| later(unseen, now));
+        }
     }
 }
 
@@ -2444,13 +2462,13 @@ mod tests {
             turn.begin(1000);
             turn
         };
-        // 닫힌 뒤에 새 칸이 열렸다. 한 번만 부탁하고, 그때부터 다시 기다린다.
+        // 닫힌 뒤에 새 칸이 열렸다. 한 번만 부탁한다. 일찍 부탁했으면 처음 닫힌 때부터 센다.
         let mut turn = turned();
         assert!(!turn.misses_keyboard());
         assert!(turn.close(1200) && turn.misses_keyboard());
-        turn.ask(1600);
-        assert!(!turn.misses_keyboard() && !turn.lapsed(1600 + HELD - 1) && turn.lapsed(1600 + HELD));
-        assert!(!turn.open(1600 + HELD));
+        turn.ask(&mut Watch::default(), 1600);
+        assert!(!turn.misses_keyboard() && !turn.lapsed(1200 + HELD - 1) && turn.lapsed(1200 + HELD));
+        assert!(!turn.open(1200 + HELD));
         // 새 칸에 보인 뒤에 닫혔으면 아무리 빨라도 사용자가 닫은 것일 수 있다.
         let mut turn = turned();
         turn.close(1200);
@@ -2465,9 +2483,39 @@ mod tests {
         // 다시 돌리면 다시 부탁할 수 있다.
         let mut turn = turned();
         turn.close(1200);
-        turn.ask(1300);
+        turn.ask(&mut Watch::default(), 1300);
         turn.begin(1400);
         assert!(turn.close(1500) && turn.misses_keyboard());
+    }
+
+    /// 앱이 화면을 늦게 다시 만들어 부탁도 늦었다. 부탁한 대로 다시 보일 때까지 듣고, 끝내 보이지 않으면 멈춘다.
+    #[test]
+    fn listening_goes_on_while_the_keyboard_asked_back_is_coming() {
+        let asked = |now| {
+            let (mut turn, mut watch) = (Turn::default(), Watch::default());
+            turn.begin(0);
+            assert!(turn.close(0) && !watch.check(false, 0) && !watch.check(false, now));
+            assert!(turn.misses_keyboard());
+            turn.ask(&mut watch, now);
+            (turn, watch)
+        };
+        let (mut turn, mut watch) = asked(1900);
+        assert!(!watch.check(false, HELD) && !turn.lapsed(HELD));
+        assert!(!watch.check(true, 2300) && turn.open(2300));
+        // 다시 보인 뒤에는 처음부터 센다.
+        assert!(!watch.check(false, 2400) && !watch.check(false, 2400 + HELD - 1) && watch.check(false, 2400 + HELD));
+        // 처음 닫힌 때부터 센 것과 부탁한 때부터 센 것 가운데 늦은 쪽이다.
+        for (now, end) in [(300, HELD), (HELD - ASKED, HELD), (1900, 1900 + ASKED)] {
+            let (turn, mut watch) = asked(now);
+            assert!(!watch.check(false, end - 1) && !turn.lapsed(end - 1), "{now}");
+            assert!(watch.check(false, end) && turn.lapsed(end), "{now}");
+        }
+        // 그사이 다시 돌려 또 부탁해도 더 늘어나지 않는다.
+        let (mut turn, mut watch) = asked(1900);
+        turn.begin(2500);
+        assert!(turn.misses_keyboard());
+        turn.ask(&mut watch, 2500);
+        assert!(!watch.check(false, 1900 + ASKED - 1) && watch.check(false, 1900 + ASKED));
     }
 
     #[test]
@@ -2481,10 +2529,10 @@ mod tests {
         };
         for round in 0..2000 {
             let (mut turn, mut watch) = (Turn::default(), Watch::default());
-            let (mut now, mut listens, mut seen, mut unseen) = (1000, true, true, 0);
+            let (mut now, mut listens, mut seen, mut unseen, mut most) = (1000, true, true, 0, HELD);
             let mut done = Vec::new();
             for _ in 0..12 {
-                let step = pick(6);
+                let step = pick(7);
                 done.push(step);
                 match step {
                     // 돌린 뒤 다시 보이거나, 시스템이 아무 알림 없이 숨긴다.
@@ -2497,6 +2545,11 @@ mod tests {
                         listens &= turn.close(now);
                         seen = false;
                     }
+                    // 앱이 받아쓰던 칸을 열어, 키보드를 다시 보여 달라고 한다.
+                    4 if turn.misses_keyboard() => {
+                        turn.ask(&mut watch, now);
+                        most = HELD + ASKED;
+                    }
                     // 받아쓰던 칸이 다시 열린다. 돌린 것이 아니면 멈춘다.
                     3 => {
                         listens &= turn.open(now);
@@ -2506,9 +2559,9 @@ mod tests {
                 }
                 for _ in 0..pick(40) {
                     now += LEVEL;
-                    unseen = if seen { 0 } else { unseen + LEVEL };
+                    (unseen, most) = if seen { (0, HELD) } else { (unseen + LEVEL, most) };
                     listens &= !turn.lapsed(now) && !(listens && watch.check(seen, now));
-                    assert!(!listens || unseen <= HELD + 2 * LEVEL, "round {round}: {done:?}");
+                    assert!(!listens || unseen <= most + 2 * LEVEL, "round {round}: {done:?}");
                 }
             }
         }
