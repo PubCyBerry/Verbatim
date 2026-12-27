@@ -356,6 +356,17 @@ impl View {
         }
     }
 
+    /// 앱의 화면에만 보여 주는 알림. 열려 있는 음성 키보드에서 먼저 써 버리지 않고 화면이 열릴 때까지 남긴다.
+    pub fn notice_on_screen(&self, text: impl Into<String>) {
+        let mut data = self.lock();
+        let text = text.into();
+        if data.shown().is_some() {
+            data.send_to_screen(Event::Notice(text));
+        } else {
+            data.notices.push(text);
+        }
+    }
+
     pub fn change_look(&self, change: impl FnOnce(&mut Look)) {
         let mut data = self.lock();
         let mut look = data.look;
@@ -398,6 +409,27 @@ mod tests {
         let events = std::mem::take(&mut *events.lock().unwrap());
         assert!(matches!(&events[..], [Event::Look(_), Event::State(_), Event::Segments(s), Event::Notice(n)]
             if s.len() == 1 && n == "early"));
+    }
+
+    #[test]
+    fn a_notice_for_the_screen_waits_even_if_the_keyboard_is_open() {
+        let view = visible_view();
+        let (listener, typed) = screen();
+        view.set_keyboard(Some(listener));
+        typed.lock().unwrap().clear();
+        view.notice_on_screen("앱에서 볼 것");
+        assert!(typed.lock().unwrap().is_empty());
+        let (listener, events) = screen();
+        view.attach(listener);
+        let count = || {
+            let events = events.lock().unwrap();
+            events.iter().filter(|event| matches!(event, Event::Notice(text) if text == "앱에서 볼 것")).count()
+        };
+        assert_eq!(count(), 1);
+        // 가렸다가 다시 보여도 한 번만 나온다.
+        view.set_visible(false);
+        view.set_visible(true);
+        assert_eq!(count(), 1);
     }
 
     #[test]

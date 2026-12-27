@@ -53,7 +53,7 @@ use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS},
     controller,
     driver::Exit,
-    panics,
+    panics, screens,
 };
 
 /// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
@@ -438,7 +438,12 @@ fn exit() -> ! {
 /// WebView 없이 그리는 화면을 쓰기로 했는지 여부. 음성 키보드가 프로세스를 시작했으면 어느 화면도 열려 있지 않으므로, 열린 화면이
 /// 아니라 정해 둔 값을 본다.
 pub fn new_screen() -> bool {
-    screen::wanted(&dirs().files)
+    screens::wanted(&dirs().files)
+}
+
+/// 이번에 앱을 열면서 새 화면을 열지 못해 WebView의 화면으로 바꿨는지 여부. 한 번만 `true`다.
+pub fn gave_up_new_screen() -> bool {
+    screen::take_gave_up()
 }
 
 /// 다음에 열 때 쓸 화면을 정하고 앱을 끝낸다. 음성 키보드를 골라 두면 앱을 닫아도 프로세스가 남아 화면이 바뀌지 않으므로 직접
@@ -448,7 +453,7 @@ pub fn use_new_screen(on: bool) -> io::Result<()> {
     const SWITCHING: Duration = Duration::from_millis(200);
     /// 앱이 닫히는 것이 보일 시간.
     const CLOSING: Duration = Duration::from_millis(300);
-    screen::choose(&dirs().files, on)?;
+    screens::choose(&dirs().files, on)?;
     thread::spawn(|| {
         thread::sleep(SWITCHING);
         on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[]).map(drop));

@@ -418,8 +418,8 @@ pub fn TuningPage() -> impl IntoView {
             </Section>
             <Section>
                 <SwitchRow
-                    title="새 화면 써 보기"
-                    detail="움직임과 모양을 새로 만든 화면입니다. 바꾸면 앱이 닫힙니다"
+                    title="새 화면"
+                    detail="바꾸면 앱이 닫힙니다"
                     checked=new_screen
                     on_change=|on| bridge::send(Command::UseNewScreen(on))
                 />
