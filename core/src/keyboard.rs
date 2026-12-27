@@ -1741,7 +1741,7 @@ impl Typing {
         self.origin = Origin::of(&self.around);
         self.typed.clear();
         self.earlier.clear();
-        (self.held, self.sealed, self.halted) = (None, None, false);
+        (self.held, self.kept, self.sealed, self.halted) = (None, None, None, false);
     }
 
     /// 앞뒤를 읽어 보니 칸이 비어 있고 말한 글도 없으면, 다음 말을 처음 하는 말로 본다. 그랬으면 `true`다.
@@ -1765,7 +1765,7 @@ impl Typing {
         self.typed.clear();
         self.composed.clear();
         self.earlier.clear();
-        (self.loose, self.held, self.sealed, self.halted) = (false, None, None, false);
+        (self.loose, self.held, self.kept, self.sealed, self.halted) = (false, None, None, None, false);
     }
 
     /// 커서 앞의 글이 `before`일 때, 커서가 말해서 넣은 글의 바로 뒤에 있는지 여부. 말한 글이 없으면 `false`다.
@@ -3006,5 +3006,31 @@ mod tests {
         // 뒤에 다른 글이 있으면 앱이 글을 잃은 것이다.
         assert_eq!(turn(Queued, "", "가나.", " 다른 글").0, Some(vec![commit(" 다라.")]));
         assert_eq!(turn(Queued, "", "가나.", "").0, Some(vec![commit(" 다라.")]));
+    }
+
+    #[test]
+    fn a_stop_left_out_before_sending_is_not_put_after_the_next_speech() {
+        for follows in [false, true] {
+            for (called, said, left) in [("우리 집 주소.", "언제 와?", None), ("우리 집 주소", "언제 와.", Some('.'))]
+            {
+                let field = Field { drops_stop: true, ..SENTENCE };
+                let mut typing = Typing::new("", field, 0).tidy(true);
+                typing.call(&segment(0, SegmentState::Done, called)).expect("it is called");
+                typing.inserted("서울시 가나구");
+                typing.go_on();
+                // 보냈다.
+                if follows {
+                    typing.follow("")
+                } else {
+                    typing.moved("")
+                }
+                typing.update(&segment(1, SegmentState::Done, &format!("음 {said}")));
+                let bundle = typing.bundle().expect("it waits");
+                typing.replace(bundle.last, said);
+                typing.confirm();
+                typing.revert();
+                assert_eq!(typing.unsaid(), left, "{follows} {called}");
+            }
+        }
     }
 }
