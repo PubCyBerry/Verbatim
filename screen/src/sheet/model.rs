@@ -111,9 +111,10 @@ impl Detail {
             return row.enabled(!transfer.verifying);
         }
         let row = row.detail("없어서 CPU로 실행합니다");
-        match &npu.download {
-            Some(source) => row.button(download_label(file, source.compressed_bytes), ask(Command::DownloadNpu(model))),
-            None => row.button("넣는 방법", ask(Command::OpenUrl(NPU_GUIDE_URL.to_owned()))),
+        if npu.can_download() {
+            row.button(download_label(file, npu.transfer_bytes()), ask(Command::DownloadNpu(model)))
+        } else {
+            row.button("넣는 방법", ask(Command::OpenUrl(NPU_GUIDE_URL.to_owned())))
         }
     }
 

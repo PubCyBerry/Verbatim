@@ -344,19 +344,20 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
             }
             .into_any();
         }
-        let action = match &npu.download {
-            Some(source) => view! {
+        let action = if npu.can_download() {
+            view! {
                 <Button
-                    text=Signal::derive(move || download_label(file.get(), source.compressed_bytes))
+                    text=Signal::derive(move || download_label(file.get(), npu.transfer_bytes()))
                     class="small"
                     on_press=move || bridge::send(Command::DownloadNpu(model))
                 />
             }
-            .into_any(),
-            None => view! {
+            .into_any()
+        } else {
+            view! {
                 <Button text="넣는 방법" class="small" on_press=|| bridge::send(Command::OpenUrl(NPU_GUIDE_URL.to_owned())) />
             }
-            .into_any(),
+            .into_any()
         };
         view! {
             <div class="row">

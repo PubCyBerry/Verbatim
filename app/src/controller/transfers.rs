@@ -117,14 +117,14 @@ impl Controller {
 
     pub(super) fn download_npu(&'static self, model: Model) {
         let Some(npu) = model.npu else { return };
-        let Some(source) = &npu.download else { return };
-        if self.is_moving(npu.dir_name) {
+        if !npu.can_download() || self.is_moving(npu.dir_name) {
             return;
         }
         let done = self.files.npu_state(npu).partial_bytes;
-        // 압축된 파일을 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
-        if self.has_space(source.compressed_bytes.saturating_sub(done) + source.size_bytes) {
-            self.transfer(Item::Npu(npu), done, source.compressed_bytes, false);
+        let total = npu.transfer_bytes();
+        // 압축된 파일은 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
+        if self.has_space(total.saturating_sub(done) + npu.unpacked_bytes()) {
+            self.transfer(Item::Npu(npu), done, total, false);
         }
     }
 

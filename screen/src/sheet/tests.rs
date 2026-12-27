@@ -443,9 +443,14 @@ fn a_model_offers_what_can_be_done_with_its_file() {
     let model = catalog::DEFAULT;
     let mut state = state();
     let mut rig = Rig::new(Window::Model(model), state.clone(), SHAPE, 1.0);
-    let key = rig.named("받기").key;
-    assert!(rig.screen.perform(key, Gesture::Click, rig.now));
-    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Download(model))]);
+    // 모델과 NPU용 encoder를 따로 받는다.
+    let (own, npu) = (state.model(model).file, model.npu.unwrap().transfer_bytes());
+    let buttons = [(model.size_bytes, Command::Download(model)), (npu, Command::DownloadNpu(model))];
+    for (bytes, command) in buttons {
+        let key = rig.named(&super::model::download_label(own, bytes)).key;
+        assert!(rig.screen.perform(key, Gesture::Click, rig.now));
+        assert_eq!(rig.screen.take_orders(), [Order::Ask(command)]);
+    }
 
     let transfer = Transfer { done_bytes: 10, total_bytes: 100, bytes_per_sec: 5, verifying: true, waiting: None };
     state.model_mut(model).file.transfer = Some(transfer);
