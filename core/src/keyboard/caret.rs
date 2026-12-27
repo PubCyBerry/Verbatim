@@ -24,7 +24,12 @@ impl Caret {
     /// 같은 칸의 커서인지 여부. 나란히 놓인 칸은 높이가 같으므로 가로도 본다.
     pub fn is_same(self, other: Self) -> bool {
         let near = self.height.min(other.height) / 2.0;
-        (self.x - other.x).abs() < near && (self.top - other.top).abs() < near
+        (self.x - other.x).abs() < near && self.is_level(other)
+    }
+
+    /// 같은 높이에 있는지 여부. 보낸 글을 비우면 커서가 가로로만 옮겨 간다.
+    pub fn is_level(self, other: Self) -> bool {
+        (self.top - other.top).abs() < self.height.min(other.height) / 2.0
     }
 }
 
@@ -65,6 +70,7 @@ mod tests {
         assert!(first.is_same(caret(10.4, 336.0)));
         assert!(!first.is_same(caret(10.0, 545.0)), "아래의 칸");
         assert!(!first.is_same(caret(551.0, 335.0)), "옆의 칸");
+        assert!(first.is_level(caret(551.0, 336.0)) && !first.is_level(caret(10.0, 545.0)));
     }
 
     #[test]
