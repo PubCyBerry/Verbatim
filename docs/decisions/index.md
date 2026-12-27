@@ -32,6 +32,8 @@
 
 * [시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림](0015-insert-doubtful-rewrites-and-tell.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정 (accepted)
 
+* [변환한 NPU용 encoder를 Hugging Face에 공개하고 앱에서 받게 함](0016-publish-converted-npu-encoders.md) - Cohere Transcribe 2와 Qwen3-ASR의 encoder를 QNN context binary로 변환한 파일을 공개하기로 한 결정, 라이선스마다 지킬 것과 남는 위험 (accepted)
+
 * [말이 끝나면 글 전체를 한 번 정리하고, 확신할 수 없는 답도 넣고 알림](0017-arrange-whole-dictation-once.md) - 받아쓴 글을 목록과 단계로 나누고 마지막에 정한 것만 남기도록 저절로 정리하는 범위와 때, 답을 받아들이는 조건, 확신할 수 없는 답을 다루는 방법을 정한 결정 (accepted)
 
 * [신호 없이 다시 말한 것도 뒤의 말을 남긴 답이면 넣고 알림](0018-tell-when-later-words-are-kept.md) - 저절로 정리한 답이 거둔다는 신호나 까닭 없이 앞의 말을 뺐어도, 두 번 말한 것 가운데 뒤의 것을 남겼으면 넣고 뺀 말을 알리게 한 결정과 그래도 넣지 않는 답 (accepted)

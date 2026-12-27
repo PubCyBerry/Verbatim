@@ -19,24 +19,54 @@ pub struct NpuSpec {
     pub dir_name: &'static str,
     /// 폴더에 있어야 하는 파일. encoder를 여러 구간으로 나눴으면 첫 구간의 파일.
     pub file_name: &'static str,
-    /// 앱이 받을 수 있는 파일이면 그 위치. `None`이면 PC에서 변환해 기기로 복사한다.
-    pub download: Option<ZipEntry>,
+    /// 앱이 받는 파일. 받는 순서대로이고, 앱은 `file_name`이 있으면 다 받은 것으로 보므로 그 파일이 마지막이다. 비어 있으면 PC에서
+    /// 변환해 기기로 복사한다.
+    pub download: &'static [NpuFile],
     /// encoder를 NPU가 실행하는 동안 나머지를 맡는 CPU 스레드 수의 상한. 스레드를 더 늘려도 빨라지지 않는 모델에만 있다.
     /// 근거는 docs/benchmarks/2026-12-23-s25-npu-cpu-threads.md에 있다.
     pub max_threads: Option<usize>,
 }
 
-/// zip 안에 deflate로 압축돼 들어 있는 파일 하나. zip 전체가 아니라 그 파일의 범위만 받는다.
+impl NpuSpec {
+    pub fn can_download(&self) -> bool {
+        !self.download.is_empty()
+    }
+
+    /// 모두 받을 때 서버가 보내는 크기.
+    pub fn transfer_bytes(&self) -> u64 {
+        self.download.iter().map(NpuFile::transfer_bytes).sum()
+    }
+
+    /// 받은 것과 별도로, 압축을 푸는 동안 더 드는 공간.
+    pub fn unpacked_bytes(&self) -> u64 {
+        self.download.iter().filter(|file| file.zip.is_some()).map(|file| file.size_bytes).sum()
+    }
+}
+
+/// 앱이 받는 NPU용 파일 하나.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NpuFile {
+    pub name: &'static str,
+    pub url: &'static str,
+    /// 기기에 두는 파일의 크기와 SHA-256. 압축돼 있으면 푼 것의 값이다.
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+    /// `url`이 zip이면 그 안에서 이 파일이 있는 곳.
+    pub zip: Option<ZipEntry>,
+}
+
+impl NpuFile {
+    pub fn transfer_bytes(&self) -> u64 {
+        self.zip.as_ref().map_or(self.size_bytes, |zip| zip.compressed_bytes)
+    }
+}
+
+/// zip 안에 deflate로 압축돼 들어 있는 파일의 범위. zip 전체가 아니라 이 범위만 받는다.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ZipEntry {
-    pub url: &'static str,
-    /// zip 안에서 압축된 데이터가 시작하는 위치.
+    /// 압축된 데이터가 시작하는 위치.
     pub offset: u64,
     pub compressed_bytes: u64,
-    /// 압축을 푼 파일의 크기.
-    pub size_bytes: u64,
-    /// 압축을 푼 파일의 SHA-256.
-    pub sha256: &'static str,
 }
 
 /// 언어 모델에만 있는 것.
@@ -218,33 +248,71 @@ impl<'de> Deserialize<'de> for Model {
     }
 }
 
+/// tools/npu로 변환해 올린 파일의 주소. 저장소의 파일이 바뀌어도 크기와 SHA-256을 확인한 것을 받도록 commit을 적는다.
+macro_rules! converted {
+    ($path:literal) => {
+        concat!(
+            "https://huggingface.co/taehunkim/verbatim-npu-encoders/resolve/",
+            "69b3e2388f8ea40ab6c4acb98e87cfee2f15a2e4",
+            "/sm8750-v79/",
+            $path
+        )
+    };
+}
+
 /// tools/npu가 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다.
 static COHERE_NPU: NpuSpec =
-    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: None, max_threads: Some(4) };
+    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: &[], max_threads: Some(4) };
 static COHERE_NANO_NPU: NpuSpec = NpuSpec {
     dir_name: "cohere-transcribe-2.0-nano-npu",
     file_name: "encoder_0.bin",
-    download: None,
+    download: &[NpuFile {
+        name: "encoder_0.bin",
+        url: converted!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
+        size_bytes: 755_040_256,
+        sha256: "514e1b54abce1520269d51f59e70a430563d2bbd4ad4d46ccf1aaacf9e86fcf7",
+        zip: None,
+    }],
     max_threads: Some(4),
 };
-static QWEN3_ASR_1_7B_NPU: NpuSpec =
-    NpuSpec { dir_name: "qwen3-asr-1.7b-npu", file_name: "encoder_0.bin", download: None, max_threads: None };
-static QWEN3_ASR_0_6B_NPU: NpuSpec =
-    NpuSpec { dir_name: "qwen3-asr-0.6b-npu", file_name: "encoder_0.bin", download: None, max_threads: None };
+static QWEN3_ASR_1_7B_NPU: NpuSpec = NpuSpec {
+    dir_name: "qwen3-asr-1.7b-npu",
+    file_name: "encoder_0.bin",
+    download: &[NpuFile {
+        name: "encoder_0.bin",
+        url: converted!("qwen3-asr-1.7b-npu/encoder_0.bin"),
+        size_bytes: 660_172_800,
+        sha256: "7221325749dfb2196285d2d0338229c05b91e72d8e346f8a67703e3d7b82b551",
+        zip: None,
+    }],
+    max_threads: None,
+};
+static QWEN3_ASR_0_6B_NPU: NpuSpec = NpuSpec {
+    dir_name: "qwen3-asr-0.6b-npu",
+    file_name: "encoder_0.bin",
+    download: &[NpuFile {
+        name: "encoder_0.bin",
+        url: converted!("qwen3-asr-0.6b-npu/encoder_0.bin"),
+        size_bytes: 389_611_520,
+        sha256: "b9c1896a76105fdd9abaf594419e169beb87466f6528cc3bc4c640f51c7b2013",
+        zip: None,
+    }],
+    max_threads: None,
+};
 
 /// Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
 /// zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
 static WHISPER_NPU: NpuSpec = NpuSpec {
     dir_name: "whisper-large-v3-turbo-npu",
     file_name: "encoder.bin",
-    download: Some(ZipEntry {
+    download: &[NpuFile {
+        name: "encoder.bin",
         url: "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/whisper_large_v3_turbo/\
               releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
-        offset: 245,
-        compressed_bytes: 1_603_810_851,
         size_bytes: 1_752_711_168,
         sha256: "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
-    }),
+        zip: Some(ZipEntry { offset: 245, compressed_bytes: 1_603_810_851 }),
+    }],
     max_threads: Some(4),
 };
 
@@ -671,6 +739,21 @@ mod tests {
         assert_eq!(Model::by_id(DEFAULT_WRITER.id), Some(DEFAULT_WRITER));
         assert_eq!(Model::transcriber_by_id(DEFAULT_WRITER.id), None);
         assert_eq!(Model::writer_by_id(DEFAULT.id), None);
+    }
+
+    #[test]
+    fn npu_files_are_pinned_and_the_one_that_is_looked_for_comes_last() {
+        for npu in ALL.iter().filter_map(|model| model.npu).filter(|npu| npu.can_download()) {
+            assert_eq!(npu.download.last().unwrap().name, npu.file_name);
+            for file in npu.download {
+                assert!(file.sha256.len() == 64 && file.size_bytes > 0, "{}", file.url);
+                if let Some((_, path)) = file.url.split_once("/resolve/") {
+                    let (revision, path) = path.split_once('/').unwrap();
+                    assert!(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()), "{}", file.url);
+                    assert_eq!(path, format!("sm8750-v79/{}/{}", npu.dir_name, file.name));
+                }
+            }
+        }
     }
 
     #[test]

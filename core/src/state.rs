@@ -607,8 +607,8 @@ impl State {
     /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글. 같은 파일을 NPU에서 쓰는 다른 모델이 있으면 함께 적는다.
     pub fn delete_npu_note(&self, model: Model) -> String {
         let bytes = self.model(model).npu.as_ref().map_or(0, |npu| npu.stored_bytes);
-        let again = match model.npu.and_then(|npu| npu.download.as_ref()) {
-            Some(source) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(source.compressed_bytes)),
+        let again = match model.npu.filter(|npu| npu.can_download()) {
+            Some(npu) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(npu.transfer_bytes())),
             None => "다시 쓰려면 PC에서 변환해 넣어야 합니다.".to_owned(),
         };
         let shares = |other: &&ModelState| {
@@ -639,8 +639,8 @@ impl State {
                 return None;
             }
             seen.push(npu.dir_name);
-            // 다 받은 뒤에 풀므로 푼 파일의 공간도 든다.
-            Some(transfer.left() + npu.download.as_ref().map_or(0, |source| source.size_bytes))
+            // 압축된 것은 다 받은 뒤에 풀므로 푼 파일의 공간도 든다.
+            Some(transfer.left() + npu.unpacked_bytes())
         });
         models + npus.sum::<u64>()
     }
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(state.incoming_bytes(), 75);
         let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
         state.model_mut(whisper).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
-        let unpacked = whisper.npu.unwrap().download.as_ref().unwrap().size_bytes;
+        let unpacked = whisper.npu.unwrap().unpacked_bytes();
         assert_eq!(state.incoming_bytes(), 85 + unpacked);
         state.model_mut(catalog::DEFAULT_WRITER).file.transfer = transfer(60, 100);
         let bundle = catalog::DEFAULT_WRITER.writer.unwrap().bundle_bytes;

@@ -7,10 +7,10 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::{self, Model, NpuSpec, ZipEntry},
-    download::{Failure, Reason, Result, Watch, fetch_patiently, size},
+    catalog::{self, Model, NpuFile, NpuSpec},
+    download::{Failure, Get, Reason, Result, Watch, fetch_patiently, size},
     inflate::{inflate_raw, sha256},
-    state::FileState,
+    state::{FileState, Transfer},
 };
 use verbatim_engine::{asr::Asr, error, writer};
 
@@ -149,8 +149,8 @@ impl ModelFiles {
         if !self.bundled(model) {
             let _ = fs::remove_file(self.bundle(model));
         }
-        if let Some(npu) = model.npu {
-            let _ = fs::remove_file(self.npu_part(npu));
+        for path in model.npu.map(|npu| self.npu_leftovers(npu)).unwrap_or_default() {
+            let _ = fs::remove_file(path);
         }
     }
 
@@ -163,14 +163,25 @@ impl ModelFiles {
         self.dir.join(npu.dir_name)
     }
 
-    fn npu_part(&self, npu: &NpuSpec) -> PathBuf {
-        self.npu_dir(npu).join(format!("{}.deflate.part", npu.file_name))
+    fn npu_part(&self, npu: &NpuSpec, file: &NpuFile) -> PathBuf {
+        let kind = if file.zip.is_some() { "deflate.part" } else { "part" };
+        self.npu_dir(npu).join(format!("{}.{kind}", file.name))
     }
 
+    /// 받다 만 파일. 여러 개를 차례로 받는 모델은 먼저 다 받은 것도 아직 쓸 수 없으므로 함께 센다.
+    fn npu_leftovers(&self, npu: &NpuSpec) -> Vec<PathBuf> {
+        let installed = self.npu_installed(npu);
+        // 크기가 다른 것은 앱이 받은 파일이 아니고, 받을 때도 처음부터 받는다.
+        let received = |file: &&NpuFile| !installed && size(&self.npu_dir(npu).join(file.name)) == file.size_bytes;
+        let done = npu.download.iter().filter(received).map(|file| self.npu_dir(npu).join(file.name));
+        done.chain(npu.download.iter().map(|file| self.npu_part(npu, file))).collect()
+    }
+
+    /// 쓸 수 있는 NPU용 encoder가 있는지 여부. tools/npu로 만든 것은 앱이 받는 것과 크기가 달라도 쓴다.
     pub fn npu_installed(&self, npu: &NpuSpec) -> bool {
         let size = size(&self.npu_dir(npu).join(npu.file_name));
-        match &npu.download {
-            Some(source) => size == source.size_bytes,
+        match npu.download.last().filter(|file| file.zip.is_some()) {
+            Some(file) => size == file.size_bytes,
             None => size > 0,
         }
     }
@@ -178,7 +189,7 @@ impl ModelFiles {
     pub fn npu_state(&self, npu: &NpuSpec) -> FileState {
         FileState {
             installed: self.npu_installed(npu),
-            partial_bytes: size(&self.npu_part(npu)),
+            partial_bytes: self.npu_leftovers(npu).iter().map(|path| size(path)).sum(),
             ..FileState::default()
         }
     }
@@ -208,25 +219,50 @@ impl ModelFiles {
         let part = self.part(model);
         fetch_patiently(platform::get, &model.url(), 0, model.size_bytes, &part, watch)?;
         watch.verifying(model.size_bytes);
-        if sha256(File::open(&part)?, || watch.keep_going())? != model.sha256 {
-            fs::remove_file(&part)?;
-            return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
-        }
-        settle(&part, &self.received(model))?;
-        Ok(())
+        accept(&part, &self.received(model), model.sha256, watch)
     }
 
-    /// NPU용 encoder를 내려받는다. zip 안의 압축된 범위만 받고, 다 받은 뒤에 압축을 풀면서 SHA-256을 확인한다.
-    /// 중간에 끊기면 다음 호출에서 이어 받는다. 진행 상황의 크기는 압축된 크기다.
+    /// NPU용 encoder를 내려받고 SHA-256을 확인한다. zip에 든 것은 압축된 범위만 받아 푼다. 중간에 끊기면 다음 호출에서 이어 받는다.
+    /// 진행 상황의 크기는 모든 파일을 더한, 서버가 보내는 크기다.
     pub fn download_npu(&self, npu: &NpuSpec, watch: &Watch) -> Result<()> {
-        let source = npu.download.as_ref().ok_or("앱에서 받을 수 없는 파일입니다")?;
+        self.receive_npu(platform::get, npu, watch)
+    }
+
+    fn receive_npu(&self, get: Get, npu: &NpuSpec, watch: &Watch) -> Result<()> {
         let dir = self.npu_dir(npu);
         fs::create_dir_all(&dir)?;
-        let part = self.npu_part(npu);
-        fetch_patiently(platform::get, source.url, source.offset, source.compressed_bytes, &part, watch)?;
-        watch.verifying(source.compressed_bytes);
-        unpack(source, &part, &dir.join(npu.file_name), watch)
+        let total_bytes = npu.transfer_bytes();
+        let mut before = 0;
+        for file in npu.download {
+            let (path, part, bytes) = (dir.join(file.name), self.npu_part(npu, file), file.transfer_bytes());
+            let report = |transfer: Transfer| {
+                (watch.report)(Transfer { done_bytes: before + transfer.done_bytes, total_bytes, ..transfer });
+            };
+            let watch = Watch { report: &report, ..*watch };
+            // 앞서 다 받은 파일은 확인을 마치고 이름을 바꾼 것이다.
+            if size(&path) != file.size_bytes {
+                let start = file.zip.as_ref().map_or(0, |zip| zip.offset);
+                fetch_patiently(get, file.url, start, bytes, &part, &watch)?;
+                watch.verifying(bytes);
+                if file.zip.is_some() {
+                    unpack(file, &part, &path, &watch)?;
+                } else {
+                    accept(&part, &path, file.sha256, &watch)?;
+                }
+            }
+            before += bytes;
+        }
+        Ok(())
     }
+}
+
+/// 다 받은 파일 `part`의 SHA-256을 확인하고 `path`로 바꾼다. 다르면 지운다.
+fn accept(part: &Path, path: &Path, expected: &str, watch: &Watch) -> Result<()> {
+    if sha256(File::open(part)?, || watch.keep_going())? != expected {
+        fs::remove_file(part)?;
+        return Err(Failure::new(Reason::Damaged, BAD_CHECKSUM).into());
+    }
+    Ok(settle(part, path)?)
 }
 
 /// 폴더 바로 아래에 있는 파일의 크기를 더한 값.
@@ -240,7 +276,7 @@ fn unpacking(path: &Path) -> PathBuf {
 }
 
 /// 받은 파일 `part`를 풀어 `path`에 두고 지운다. 내용이 잘못되었으면 다음에 처음부터 받도록 `part`를 지운다.
-fn unpack(source: &ZipEntry, part: &Path, path: &Path, watch: &Watch) -> Result<()> {
+fn unpack(source: &NpuFile, part: &Path, path: &Path, watch: &Watch) -> Result<()> {
     let unpacked = unpacking(path);
     let run = || -> Result<()> {
         let output = File::create(&unpacked)?;
@@ -303,6 +339,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use tempfile::tempdir;
+    use verbatim_core::{catalog::ZipEntry, download::Answer};
 
     use super::*;
 
@@ -331,8 +368,8 @@ mod tests {
     fn a_file_left_while_unpacking_is_deleted_at_the_next_start() {
         let dir = tempdir().unwrap();
         let files = ModelFiles::open(dir.path().to_owned());
-        let npu = catalog::ALL.iter().filter_map(|model| model.npu).find(|npu| npu.download.is_some()).unwrap();
-        let (folder, part) = (files.npu_dir(npu), files.npu_part(npu));
+        let npu = catalog::ALL.iter().filter_map(|model| model.npu).find(|npu| npu.unpacked_bytes() > 0).unwrap();
+        let (folder, part) = (files.npu_dir(npu), files.npu_part(npu, &npu.download[0]));
         fs::create_dir(&folder).unwrap();
         fs::write(&part, "received").unwrap();
         fs::write(folder.join(npu.file_name), "encoder").unwrap();
@@ -394,12 +431,12 @@ mod tests {
         let mut whole = vec![1, 7, 0, 248, 255];
         whole.extend(content);
         let sha256: &'static str = String::leak(sha256(&content[..], || Ok(())).unwrap());
-        let source = |sha256| ZipEntry {
+        let source = |sha256| NpuFile {
+            name: "encoder.bin",
             url: "",
-            offset: 0,
-            compressed_bytes: whole.len() as u64,
             size_bytes: content.len() as u64,
             sha256,
+            zip: Some(ZipEntry { offset: 0, compressed_bytes: whole.len() as u64 }),
         };
         let dir = tempdir().unwrap();
         let (part, path) = (dir.path().join("encoder.bin.part"), dir.path().join("encoder.bin"));
@@ -425,6 +462,74 @@ mod tests {
         assert_eq!(run(&whole, sha256, false), Ok(()));
         assert!(!part.exists());
         assert_eq!(fs::read(&path).unwrap(), content);
+    }
+
+    #[test]
+    fn npu_files_are_received_in_turn_and_count_only_when_all_are_there() {
+        const HEAD: &[u8] = b"head";
+        const BODY: &[u8] = b"the encoder";
+        static FAILS: AtomicBool = AtomicBool::new(true);
+        let digest = |bytes: &'static [u8]| -> &'static str { String::leak(sha256(bytes, || Ok(())).unwrap()) };
+        let file = |name, bytes: &'static [u8]| NpuFile {
+            name,
+            url: name,
+            size_bytes: bytes.len() as u64,
+            sha256: digest(bytes),
+            zip: None,
+        };
+        let download = Vec::leak(vec![file("boundary.bin", HEAD), file("encoder_0.bin", BODY)]);
+        let npu = NpuSpec { dir_name: "npu", file_name: "encoder_0.bin", download, max_threads: None };
+        let get: Get = |request| {
+            let (bytes, fails) = match request.url {
+                "boundary.bin" => (HEAD, false),
+                _ => (BODY, FAILS.load(std::sync::atomic::Ordering::Relaxed)),
+            };
+            let from = request.range.map(|range| range["bytes=".len()..].split_once('-').unwrap().0.parse().unwrap());
+            let status = if fails { 500 } else { from.map_or(200, |_| 206) };
+            Ok(Answer { status, whole: Some(bytes.len() as u64), body: Box::new(&bytes[from.unwrap_or(0)..]) })
+        };
+        let dir = tempdir().unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        let last = std::cell::Cell::new((0, 0));
+        let report = |transfer: Transfer| last.set((transfer.done_bytes, transfer.total_bytes));
+        let watch = Watch { cancel: &AtomicBool::new(false), report: &report, metered: None };
+
+        // 첫 파일만 받고 끊기면 아직 쓸 수 없고, 받은 만큼은 남는다.
+        assert!(files.receive_npu(get, &npu, &watch).is_err());
+        assert_eq!((files.npu_installed(&npu), files.npu_state(&npu).partial_bytes), (false, 4));
+        FAILS.store(false, std::sync::atomic::Ordering::Relaxed);
+        // 이어 받은 내용이 다르면 지우고, 다음에 그 파일만 처음부터 받는다.
+        let part = files.npu_part(&npu, &npu.download[1]);
+        fs::write(&part, "XXX").unwrap();
+        let error = files.receive_npu(get, &npu, &watch).unwrap_err();
+        assert_eq!((Reason::of(&*error), part.exists(), files.npu_installed(&npu)), (Reason::Damaged, false, false));
+        assert_eq!(files.npu_state(&npu).partial_bytes, 4);
+        fs::write(&part, "the").unwrap();
+        assert_eq!(files.npu_state(&npu).partial_bytes, 7);
+        files.receive_npu(get, &npu, &watch).unwrap();
+        assert_eq!((files.npu_installed(&npu), files.npu_state(&npu).partial_bytes), (true, 0));
+        assert_eq!(last.get(), (15, 15));
+        assert_eq!(fs::read(files.npu_dir(&npu).join("encoder_0.bin")).unwrap(), BODY);
+
+        // PC에서 변환해 넣은 것은 크기가 달라도 쓴다.
+        fs::write(files.npu_dir(&npu).join("encoder_0.bin"), "older").unwrap();
+        assert!(files.npu_installed(&npu) && files.npu_state(&npu).partial_bytes == 0);
+    }
+
+    #[test]
+    fn a_file_of_another_version_is_not_counted_as_received() {
+        let dir = tempdir().unwrap();
+        let files = ModelFiles::open(dir.path().to_owned());
+        let model =
+            catalog::ALL.into_iter().find(|model| model.npu.is_some_and(|npu| npu.unpacked_bytes() > 0)).unwrap();
+        let npu = model.npu.unwrap();
+        let other = files.npu_dir(npu).join(npu.file_name);
+        fs::create_dir(files.npu_dir(npu)).unwrap();
+        fs::write(&other, "another version").unwrap();
+        fs::write(files.npu_part(npu, &npu.download[0]), "part").unwrap();
+        assert_eq!((files.npu_installed(npu), files.npu_state(npu).partial_bytes), (false, 4));
+        files.delete_part(model);
+        assert!(other.exists() && files.npu_state(npu).partial_bytes == 0);
     }
 
     #[test]

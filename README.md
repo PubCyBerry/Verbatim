@@ -413,10 +413,20 @@ flowchart LR
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
-| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | PC에서 변환해 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md) |
-| Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 위와 같음 |
-| Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | 위와 같음 |
-| Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | 위와 같음 |
+| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | 모델 목록의 NPU 줄에서 받기. [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에 올린 파일을 받아 SHA-256 검증. 30초 그래프 하나만 든 755 MB 파일이고, 네 길이를 담은 파일과 `boundary.bin`은 PC에서 변환해 복사 |
+| Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 앱에서 받을 수 없음. 같은 저장소에서 PC로 받아 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md#기기로-복사) |
+| Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | Nano와 같은 곳에서 받기 |
+| Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | Nano와 같은 곳에서 받기 |
+
+앱에서 받으려면 모델 목록에서 모델을 누르고 "NPU용 encoder" 줄의 "받기"를 누릅니다. 이 줄은 NPU가 있는 기기에만 나옵니다. 끊기면 받은 데까지 남겨 두고 이어 받습니다. 지금 고른 모델이면 다 받은 뒤 모델을 다시 열어 [NPU 결과 검증](#npu-결과-검증)을 합니다. Cohere Transcribe 2는 받는 크기가 4.1 GB인데 전사 시간이 CPU와 비슷해 앱에서 받지 않습니다.
+
+Hugging Face에 올린 파일은 개인이 변환한 비공식 파일이고, 배포 조건은 다음과 같습니다. 정한 까닭과 남는 위험은 [변환한 NPU용 encoder를 Hugging Face에 공개하고 앱에서 받게 함](docs/decisions/0016-publish-converted-npu-encoders.md)에 있습니다.
+
+| 대상 | 조건 |
+|---|---|
+| 가중치 | Apache-2.0. 저장소의 `LICENSE`와 `NOTICE`에 원본과 바꾼 내용이 있고, 다시 배포할 때 함께 넣어야 함 |
+| 변환에 쓴 Qualcomm AI Runtime SDK | SDK의 라이선스가 금지하는 용도에 쓰지 않아야 함. 변환한 파일의 배포를 허락하거나 금지하는 문장은 찾지 못함 |
+| 실행에 필요한 QNN runtime | 저장소에 없음. 앱의 APK에 들어 있고 Qualcomm의 라이선스를 따름 |
 
 | 항목 | 내용 |
 |---|---|
@@ -760,6 +770,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | 음성 키보드 | 연락처 앱의 이름과 전화번호 입력란에서 샘플 음성 재생, 손으로 치기, 판 바꾸기, 이모지와 길게 누르기, 지우기 버튼 | 중간 결과가 최종 결과로 바뀌고, 말하는 동안 친 글이 말한 글의 뒤에 들어감. 전화번호 입력란에서는 숫자판이 열림 |
 | 화면 키보드 | 기록 찾기, 사전에 단어 넣기, 화자의 이름 바꾸기 | 입력란이 키보드 위에 보임 |
 | 모델 받기 | 받다 만 파일이 있는 모델을 화면을 끈 채 이어 받기 | SHA-256 검증까지 통과 |
+| NPU용 encoder 받기 | NPU가 있는 것처럼 고친 빌드로 Nano의 파일을 받으면서 네트워크를 끄고 켜기, 앱을 강제로 끝내기, 받다 만 파일을 망가뜨리기 | 네트워크가 돌아오면 저절로 이어 받음. 앱을 다시 열면 남은 크기로 이어 받음. 내용이 틀리면 지우고 알림. 온전히 받으면 SHA-256 검증 통과 |
 | 글 읽기 | `--ez keep true`로 샘플을 이어 재생하면서 손으로 스크롤 | 맨 아래를 보고 있으면 새 글을 따라가고, 위로 올리면 위치 유지 |
 | 뒤로 가기 | 패널을 연 상태, 찾는 상태, 받아쓰는 상태에서 누르기 | 패널과 찾기만 닫힘. 받아쓰는 도중에는 홈이 열리고 받아쓰기는 이어짐 |
 | 이전 버전에서 올리기 | v0.6.1 위에 덮어 설치 | 받아 둔 모델과 설정 유지. 화자 구분은 저장된 값과 상관없이 켜짐 |
@@ -770,7 +781,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - S25의 발열과 장시간 사용. 전력을 잰 v0.6.1의 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "모델"의 오류율은 transcribe.cpp의 측정값입니다.
 - `nn/`으로 실행할 때의 전력. v0.6.1의 전력도 Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- NPU용 encoder를 앱에서 받는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Whisper의 NPU용 encoder를 받아 압축을 풀고 검증하는 코드는 PC에서 실행해 확인했습니다. Android에서는 PC와 다른 HTTP 구현으로 받으므로 통신은 기기에서 따로 확인해야 합니다.
+- S25에서 NPU용 encoder를 앱으로 받아 실행하는 과정. S25에는 NPU용 encoder 다섯 가지를 모두 PC에서 `adb push`로 넣었습니다. Cohere Transcribe 2 Nano와 Qwen3-ASR 0.6B의 파일은 에뮬레이터의 앱으로 받아 SHA-256까지 확인했지만, 에뮬레이터에는 NPU가 없어 받은 파일을 실행하지는 못했습니다. Whisper의 파일을 받아 압축을 풀고 검증하는 코드는 PC에서만 실행했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기의 정확도.
 - 음성 키보드를 화면 낭독기(TalkBack)로 쓰는 것과 폴더블에서 쓰는 것. 화면 낭독기가 읽는 이름과 자리, 넓은 화면의 배치는 시험 코드로만 확인했습니다.
@@ -786,7 +797,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 받아쓰는 도중에 화면을 돌린 뒤 앱이 쓰던 입력란에 커서를 다시 두지 않으면 그때까지의 글만 남습니다. Android 16까지는 앱이 키보드를 숨겨도 그렇습니다. Android 17부터는 키보드가 스스로 다시 나오게 했지만, 그 버전의 기기에서는 확인하지 못했습니다.
 - 받아쓰기는 앱이나 음성 키보드가 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - 일부 주소만 터널로 보내는 VPN을 켜 두면, Wi-Fi가 약해 휴대폰이 이미 모바일 데이터를 쓰는데 Wi-Fi 연결이 아직 남아 있는 동안에는 모델 받기가 모바일 데이터를 쓸 수 있습니다. 앱은 이때의 연결을 Wi-Fi로 압니다.
-- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2 계열과 Qwen3-ASR의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 변환해 넣어야 합니다.
+- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 복사해야 합니다.
 - NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(14 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 43 MB)가 저장됩니다.
 - 화자 구분은 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자의 이름은 글이 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 화자 구분이나 CPU 스레드 수를 바꿔 화자 구분 모델을 다시 열면 모델이 앞의 화자를 잊으므로, 두 명 이상이 말한 기록에 이어 말하면 같은 사람에게도 새 번호가 붙습니다.
@@ -837,4 +848,5 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Whisper large-v3-turbo의 NPU용 encoder | 원본 가중치 MIT, 변환본은 Qualcomm AI Hub Models의 배포 조건 | Qualcomm AI Hub Models `whisper_large_v3_turbo` release v0.70.0 |
 | 자판의 한국어 낱말 목록 (APK에 포함) | 공공누리 제1유형(출처 표시) | 국립국어원 ["현대 국어 사용 빈도 조사"](https://korean.go.kr/front/etcData/etcDataView.do?etc_seq=60)(2002)의 낱말과 빈도를 고르고, 직접 적은 낱말을 더함 |
 | 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 자판이 이어 누를 글쇠를 짐작하는 처음 값(`core/src/keys/first.bin`)도 이 빈도로 셈. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`와 APK의 `assets/licenses/Apache-2.0.txt`에 있고, 앱의 "고급" 화면에서 열림 |
+| Cohere Transcribe 2 Nano와 Qwen3-ASR의 NPU용 encoder | 원본 가중치 Apache-2.0. Qualcomm AI Runtime SDK로 변환했고 [배포 조건](docs/decisions/0016-publish-converted-npu-encoders.md)이 있음 | [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders). APK에 넣지 않고 앱에서 받음 |
 | 앱 아이콘과 알림 아이콘 | Apache-2.0 | Material Icons |
