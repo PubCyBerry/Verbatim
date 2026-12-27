@@ -4,6 +4,7 @@ pub mod arranging;
 pub mod asking;
 pub mod card;
 pub mod caret;
+pub mod caution;
 pub mod completion;
 mod draw;
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! 뺀 말의 알림이 화면에 정말 보이는지 본다. 흉내 낸 키보드에 실제 [`Scene`]을 붙이고, 그릴 때마다 보이는 것과 눌리는 것을 살핀다.
 //!
-//! 앱의 `show_undo`, `tell_dropped`, `told_about`, `keep`을 옮겨 적었으므로 그 함수를 고치면 여기도 고친다.
+//! 끊긴 구간의 안내도 함께 본다. 앱의 `show_undo`, `tell_dropped`, `tell_cut_short`, `told_about`, `keep`을 옮겨 적었으므로 그 함수를 고치면 여기도 고친다.
 
 use super::{
     told::{PLACES, reply, spoken},
@@ -10,9 +10,11 @@ use crate::{
     keyboard::{
         Face,
         card::{Card, Told},
+        caution::Caution,
         scene::{Enter, Order, Scene, Shape, Target},
     },
     keys::{Cursor, Editor, Memory},
+    state::CUT_SHORT,
 };
 
 /// 하는 일. 처음에는 늘 말한다.
@@ -30,6 +32,8 @@ enum Act {
     Again,
     /// 되돌리기 버튼을 누른다.
     Untidy,
+    /// 듣는 중이면 "버리기"를, 아니면 지우기 버튼을 누른다.
+    TakeBack,
     /// 화면을 돌린다.
     Turn,
     /// 다른 칸으로 옮긴다.
@@ -44,7 +48,7 @@ enum Act {
     Notice,
 }
 
-const ACTS: [Act; 13] = [
+const ACTS: [Act; 14] = [
     Act::Say,
     Act::Answer,
     Act::Type,
@@ -52,6 +56,7 @@ const ACTS: [Act; 13] = [
     Act::Finish,
     Act::Again,
     Act::Untidy,
+    Act::TakeBack,
     Act::Turn,
     Act::Leave,
     Act::Wait,
@@ -94,13 +99,18 @@ struct Watch {
     /// "완료" 뒤에 정리한 글이 들어가지 않는지 여부.
     loses: bool,
     landing: bool,
+    /// 말한 구간이 모두 끊겼는지 여부.
+    cut: bool,
+    caution: Caution,
+    /// 지금 있는 글이 끊겼다는 안내가 보였는지와, 마지막으로 마이크를 누를 때의 값.
+    noted: [bool; 2],
     /// 칸이 빈 시각.
     sent: Option<u64>,
     wrong: Vec<String>,
 }
 
 impl Watch {
-    fn new(app: App, voice: bool, late: bool, loses: bool) -> Self {
+    fn new(app: App, voice: bool, [late, loses, cut]: [bool; 3]) -> Self {
         let mut watch = Self {
             keyboard: Keyboard::new(app, FIELD, true, ("", "")),
             scene: Scene::new(Memory::default()),
@@ -110,6 +120,9 @@ impl Watch {
             late,
             loses,
             landing: false,
+            cut,
+            caution: Caution::default(),
+            noted: [false; 2],
             sent: None,
             wrong: Vec::new(),
         };
@@ -127,6 +140,7 @@ impl Watch {
     fn open_scene(&mut self, voice: bool) {
         let before = self.keyboard.input.text();
         let cursor = Cursor { start: 0, end: 0, composed: -1 };
+        self.caution.reopen(&mut self.scene, true);
         self.scene.open(Editor::from_editor(1, 0), &before, cursor, Enter::Line, voice);
         self.told = None;
     }
@@ -172,6 +186,32 @@ impl Watch {
         self.told = Some(dropped);
     }
 
+    /// 앱의 `tell_cut_short`와 같다.
+    fn tell_cut_short(&mut self) {
+        let keyboard = &self.keyboard;
+        let said = !keyboard.stale && !keyboard.typing.is_unseen();
+        self.caution.follow(said, &self.scene);
+        let settled = !keyboard.listening && keyboard.pending.is_empty() && keyboard.tidying.next().is_none();
+        if !settled || keyboard.closed || !self.caution.is_open() {
+            return;
+        }
+        let stands = said || !keyboard.input.text().trim().is_empty();
+        let now = self.now();
+        self.caution.tell(&mut self.scene, stands, now);
+    }
+
+    /// 앱의 `take_back`과 같다.
+    fn take_back(&mut self) {
+        self.scene.set_undo(false);
+        self.caution.take_back(&mut self.scene);
+        let keyboard = &mut self.keyboard;
+        keyboard.grip();
+        let edits = std::mem::take(&mut keyboard.typing).retract();
+        done(keyboard.pen.write(&mut keyboard.input, &mut keyboard.typing, edits));
+        keyboard.typing.end();
+        keyboard.stale = true;
+    }
+
     /// 앱의 `keep`과 같다.
     fn keep(&mut self) {
         self.keyboard.tidying.forget();
@@ -188,10 +228,12 @@ impl Watch {
         let was = self.landing;
         let opened = std::mem::take(&mut self.keyboard.opened);
         self.tell_dropped();
+        self.tell_cut_short();
         if opened {
             let voice = self.scene.choice().expect("a board is shown");
             self.open_scene(voice);
             self.tell_dropped();
+            self.tell_cut_short();
         }
         let now = self.now();
         if self.has(Target::Card) {
@@ -200,6 +242,16 @@ impl Watch {
             let sending = self.sent.is_some_and(|sent| now <= sent + 500);
             if gone(&text).next().is_none() && !self.landing && !sending {
                 self.wrong.push(format!("nothing is left out of {text:?} but it is told"));
+            }
+        }
+        if self.scene.notice_shown() == Some(CUT_SHORT) {
+            self.noted[0] = true;
+            let sending = self.sent.is_some_and(|sent| now <= sent + 500);
+            if self.keyboard.input.text().trim().is_empty() && !sending {
+                self.wrong.push("a text that is gone is told to be cut short".to_owned());
+            }
+            if self.told.as_ref().is_some_and(|told| !self.seen.contains(told)) {
+                self.wrong.push("the cut is told before what is left out".to_owned());
             }
         }
         if self.landing {
@@ -247,15 +299,21 @@ impl Watch {
 
     fn act(&mut self, act: Act) -> Result<(), End> {
         let now = self.now();
-        let reverts = self.has(Target::Undo) && self.scene.reverts();
+        let undoes = self.has(Target::Undo);
+        let (reverts, erases) = (undoes && self.scene.reverts(), undoes && !self.scene.reverts());
         let keyboard = &mut self.keyboard;
         match act {
             Act::Say if keyboard.listening && self.said < PLACES.len() => {
                 let id = keyboard.next;
                 keyboard.next += 1;
+                self.noted[0] &= !self.cut;
                 for state in [SegmentState::Listening, SegmentState::Queued, SegmentState::Done] {
                     let text = spoken(self.said);
-                    keyboard.hear(&Segment { id, state, text, language: Some("ko".to_owned()), ..Segment::default() });
+                    let note = self.cut.then(|| "끊김".to_owned());
+                    let language = Some("ko".to_owned());
+                    let segment = Segment { id, state, text, note, language, ..Segment::default() };
+                    keyboard.hear(&segment);
+                    self.caution.hear(&segment, &mut self.scene);
                     keyboard.tidy();
                     keyboard.wait(100);
                 }
@@ -289,6 +347,7 @@ impl Watch {
             Act::Again if !keyboard.listening && keyboard.pending.is_empty() => {
                 keyboard.late = false;
                 keyboard.start();
+                self.noted[1] = self.noted[0];
                 self.keep();
                 self.scene.set_face(LISTENING, now);
                 self.keyboard.tidy();
@@ -296,6 +355,18 @@ impl Watch {
             Act::Untidy if reverts => {
                 self.scene.set_tidied(false, now);
                 self.keyboard.untidy();
+                self.keyboard.tidy();
+            }
+            Act::TakeBack if keyboard.listening => {
+                (keyboard.listening, keyboard.late) = (false, false);
+                // 글이 바뀔 때마다 다시 여는 앱에서는 밑줄 친 글만 없어지고 앞서 확정한 글이 남기도 한다. 버린 글이므로 알리지 않는다.
+                self.noted[0] = self.noted[1] || keyboard.input.app == App::Restless;
+                self.scene.set_face(Face::Ready, now);
+                self.take_back();
+                self.keyboard.tidy();
+            }
+            Act::TakeBack if erases => {
+                self.take_back();
                 self.keyboard.tidy();
             }
             Act::Turn => {
@@ -307,6 +378,7 @@ impl Watch {
                 let mut scene = Scene::new(Memory::default());
                 scene.resize(SHAPE);
                 scene.set_face(if self.keyboard.listening { LISTENING } else { Face::Ready }, self.now());
+                self.caution = std::mem::take(&mut self.caution).hand_over(&mut self.scene);
                 scene.take_after(&self.scene, self.now());
                 self.scene = scene;
                 self.open_scene(voice);
@@ -347,16 +419,26 @@ impl Watch {
         if self.landing {
             self.wrong.push("the place is left empty".to_owned());
         }
+        if self.cut {
+            // 뺀 말과 다른 안내가 먼저 보이는 시간까지 기다린다.
+            for _ in 0..13 {
+                self.wait(if self.noted[0] { 0 } else { 1000 });
+            }
+            let left = self.keyboard.input.text();
+            if !self.noted[0] && left.chars().any(|c| !c.is_whitespace() && c != '퓁') {
+                self.wrong.push(format!("{left:?} is cut short but it is not told"));
+            }
+        }
         self.end(&self.keyboard.input.text())
     }
 }
 
 /// 잘못된 순서와, 뺀 말이 보인 순서의 수. `begun`이면 앞서 정리한 글에 이어서 말한다.
-fn watch(app: App, voice: bool, [late, loses, begun]: [bool; 3], length: usize) -> (Vec<String>, usize) {
+fn watch(app: App, voice: bool, [late, loses, begun, cut]: [bool; 4], length: usize) -> (Vec<String>, usize) {
     let (mut wrong, mut seen) = (Vec::new(), 0);
     let mut order = vec![0; length];
     loop {
-        let mut watch = Watch::new(app, voice, late, loses);
+        let mut watch = Watch::new(app, voice, [late, loses, cut]);
         if begun {
             for act in [Act::Say, Act::Answer, Act::Wait].repeat(2) {
                 watch.act(act).expect("it listens");
@@ -389,7 +471,7 @@ fn watch(app: App, voice: bool, [late, loses, begun]: [bool; 3], length: usize) 
     }
 }
 
-/// `LENGTH`로 일의 수를 늘려 볼 수 있다.
+/// 끊긴 구간의 안내는 그 글이 있을 때만, 뺀 말을 알린 다음에 보인다. `LENGTH`로 일의 수를 늘려 볼 수 있다.
 #[test]
 fn whatever_is_left_out_is_seen_on_the_screen_in_any_order() {
     let length = std::env::var("LENGTH").ok().and_then(|text| text.parse().ok()).unwrap_or(2);
@@ -400,11 +482,13 @@ fn whatever_is_left_out_is_seen_on_the_screen_in_any_order() {
         (App::Restless, true, false),
         (App::Restless, false, true),
     ] {
-        for (voice, begun) in [(false, false), (false, true), (true, false), (true, true)] {
+        // 끊긴 구간은 시간이 오래 걸리지 않게 처음부터 말할 때만 본다.
+        for at in 0..6 {
+            let (voice, begun, cut) = (at % 2 == 1, at / 2 == 1, at / 2 == 2);
             // 들어가지 않은 뒤에 나오는 버튼은 일이 하나 더 있어야 드러난다.
             let length = length + usize::from(loses && !begun);
-            let (wrong, seen) = watch(app, voice, [late, loses, begun], length);
-            let name = format!("{app:?} late={late} loses={loses} voice={voice} begun={begun}");
+            let (wrong, seen) = watch(app, voice, [late, loses, begun, cut], length);
+            let name = format!("{app:?} late={late} loses={loses} voice={voice} begun={begun} cut={cut}");
             assert!(seen > 0, "{name}");
             if !wrong.is_empty() {
                 let some = wrong[..wrong.len().min(4)].join("\n  ");
