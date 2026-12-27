@@ -3437,6 +3437,28 @@ fn a_letter_being_composed_stays_underlined_after_the_field_is_reopened_once() {
     }
 }
 
+/// 앱이 답하지 않으면 밑줄을 다시 칠 자리를 모른다. 그때도 조합하던 글자의 밑줄은 남는다.
+#[test]
+fn a_letter_being_composed_stays_underlined_while_the_app_does_not_answer() {
+    let mut keyboard = Keyboard::new(App::Plain, FIELD, true, ("앞말 ", ""));
+    keyboard.start();
+    keyboard.input.updates.clear();
+    keyboard.reopen();
+    let hear = |keyboard: &mut Keyboard, state, text: &str| {
+        keyboard.next = 1;
+        let language = Some("ko".to_owned());
+        keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+        keyboard.tidy();
+    };
+    hear(&mut keyboard, SegmentState::Listening, "둘");
+    keyboard.hand("가", Hand::Compose);
+    keyboard.input.silent = keyboard.input.now + 1000;
+    hear(&mut keyboard, SegmentState::Done, "둘.");
+    keyboard.hand("갑", Hand::Compose);
+    let text = keyboard.input.text();
+    assert!(text.ends_with('갑') && !text.contains('가') && text.matches('둘').count() == 1, "{text:?}");
+}
+
 /// 글이 바뀐 뒤 다시 여는 때가 들쭉날쭉한 앱에서도 말한 글이 한 번씩 남는다. 늦게 열렸다고 그런 앱이 아닌 것으로 보면, 다음에 곧바로 열릴 때
 /// 말을 잃는다.
 #[test]
