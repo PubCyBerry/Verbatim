@@ -507,7 +507,7 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Qwen3-ASR 1.7B Q8_0 | NPU | 3.70초 | 5.8 | 0.56초 | 1,950 MB |
 
 - NPU로 실행해 크게 빨라지는 모델은 Whisper large-v3-turbo와 Cohere Transcribe 2 Nano임. 나머지 세 모델은 NPU의 전사 시간이 2~5% 짧음
-- RSS는 1 MB를 1,024 KB로 센 값. NPU에 올린 encoder의 메모리는 들지 않는 것으로 보임(추정)
+- RSS는 1 MB를 1,024 KB로 센 값. NPU에 올린 encoder의 메모리는 들지 않음. Cohere Transcribe 2 Nano에서는 시스템의 DMA-BUF로 0.8 GB쯤 더 씀
 - Cohere Transcribe 2 Q4_K_M의 값은 없음
 
 전력과 전성비는 v0.6.1로 잰 값만 있습니다. v0.6.1은 모든 모델을 transcribe.cpp로 실행하고 음성과 전원의 조건도 달라, 위의 값과 비교할 수 없습니다. v0.6.1에서는 모든 모델이 NPU에서 CPU보다 에너지를 적게 썼고, 기본 모델이 에너지를 가장 적게 썼습니다. 그 값과 GPU의 값, 정확도까지 넣은 Pareto frontier는 [2026-12-21의 측정 기록](docs/benchmarks/2026-12-21-s25-speed-and-energy.md)에, 측정 도구와 계산 방법은 [tools/bench/README.md](tools/bench/README.md)에 있습니다.
