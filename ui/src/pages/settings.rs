@@ -41,7 +41,10 @@ pub fn SettingsPage() -> impl IntoView {
     let (shortening, shorter) = (RwSignal::new(false), RwSignal::new((Keep::default(), String::new(), String::new())));
     let choose_keep = move |keep: Keep| {
         let learned = store.read(|s| s.learned);
-        let asking = store.records.with_untracked(|records| keep.asking(records, learned, calendar::now()));
+        let known = !store.read(|s| s.reading_records);
+        let asking = store
+            .records
+            .with_untracked(|records| keep.asking(known.then_some(records.as_slice()), learned, calendar::now()));
         let Some((title, text)) = asking else { return bridge::change(Change::Keep(keep)) };
         shorter.set((keep, title, text));
         shortening.set(true);

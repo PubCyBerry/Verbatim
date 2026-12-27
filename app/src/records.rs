@@ -4,7 +4,7 @@
 //! 받아써도 쓰는 양이 늘지 않고, 앱이 갑자기 끝나도 그때까지의 글이 남는다.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -56,6 +56,10 @@ pub struct Records {
     kept: BTreeMap<u64, Kept>,
     /// 전사를 마친 구간이 없어 목록에 넣지 않은 파일. 받아쓰는 도중에 앱이 종료되면 남는다.
     unlisted: Vec<u64>,
+    /// 지난 실행이 남긴 기록을 아직 읽고 있으면, 그동안 쓰거나 지운 기록. 파일에서 먼저 읽어 둔 것으로 덮지 않는다.
+    reading: Option<HashSet<u64>>,
+    /// 다 읽으면 찾을 글.
+    pub asked: Option<String>,
     /// 마지막에 지운 기록과 마지막으로 말한 시각. 파일은 다음에 다른 기록을 지울 때까지 남겨 둔다.
     trashed: Option<(u64, u64)>,
     pub usage: Vec<Usage>,
@@ -63,14 +67,79 @@ pub struct Records {
     pub phrases: Vec<Phrase>,
 }
 
+/// 기록 파일을 나눠 읽는다. 읽는 동안에는 [`Records`]를 잡지 않는다.
+pub struct Reader(std::vec::IntoIter<PathBuf>);
+
+/// 한 번에 읽은 것.
+#[derive(Default)]
+pub struct Part {
+    kept: Vec<(u64, Kept)>,
+    /// 전사를 마친 구간이 없는 기록.
+    empty: Vec<u64>,
+    /// 기록이 아닌 파일. 지난 실행이 지웠거나 쓰다가 만 것이다.
+    left: Vec<PathBuf>,
+}
+
+impl Reader {
+    /// 한 번에 읽는 파일의 수.
+    const PART: usize = 64;
+
+    pub fn new(folder: &Path) -> Self {
+        let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
+        Self(files.collect::<Vec<_>>().into_iter())
+    }
+}
+
+impl Iterator for Reader {
+    type Item = Part;
+
+    fn next(&mut self) -> Option<Part> {
+        if self.0.len() == 0 {
+            return None;
+        }
+        let mut part = Part::default();
+        for path in self.0.by_ref().take(Self::PART) {
+            if path.extension().is_none_or(|extension| extension != "jsonl") {
+                part.left.push(path);
+                continue;
+            }
+            match parse(&path) {
+                Some(record) if record.segments.is_empty() => part.empty.push(record.id),
+                Some(record) => part.kept.push((record.id, Kept::of(&record))),
+                None => {}
+            }
+        }
+        Some(part)
+    }
+}
+
+impl Kept {
+    fn of(record: &Record) -> Self {
+        let text = prose::full_text(&record.segments, &Cast::of(&record.segments), |s| speaker_name(&record.names, s));
+        Self { summary: record.summary(), text: text.to_lowercase() }
+    }
+}
+
 impl Records {
-    /// `dir`은 앱 내부 저장소의 `files` 폴더.
+    /// 지난 실행이 남긴 기록까지 모두 읽는다.
+    #[cfg(test)]
     pub fn open(dir: &Path) -> Self {
+        let mut records = Self::start(dir);
+        for part in Reader::new(records.folder()) {
+            records.put(part);
+        }
+        records.end_reading();
+        records
+    }
+
+    /// `dir`은 앱 내부 저장소의 `files` 폴더. 지난 실행이 남긴 기록은 많을 수 있으므로 여기에서 읽지 않는다. [`Reader`]로 읽어
+    /// [`Self::put`]으로 넣고 [`Self::end_reading`]을 부른다.
+    pub fn start(dir: &Path) -> Self {
         let folder = dir.join("records");
         if let Err(e) = fs::create_dir_all(&folder) {
             error!("Verbatim", "could not create {}: {e}", folder.display());
         }
-        let mut records = Self {
+        Self {
             usage: read(&dir.join(USAGE)).unwrap_or_default(),
             dictionary: read_kept(&dir.join(DICTIONARY)).unwrap_or_default(),
             phrases: read_kept(&dir.join(PHRASES)).unwrap_or_default(),
@@ -78,21 +147,43 @@ impl Records {
             folder,
             kept: BTreeMap::new(),
             unlisted: Vec::new(),
+            reading: Some(HashSet::new()),
+            asked: None,
             trashed: None,
-        };
-        for file in fs::read_dir(&records.folder).into_iter().flatten().flatten() {
-            let path = file.path();
-            match path.extension().and_then(|e| e.to_str()) {
-                Some("jsonl") => match parse(&path) {
-                    Some(record) if record.segments.is_empty() => records.unlisted.push(record.id),
-                    Some(record) => records.keep(&record),
-                    None => {}
-                },
-                // 지난 실행에서 지운 기록.
-                _ => drop(fs::remove_file(path)),
-            }
         }
-        records
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 목록과 찾은 것이 온전하지 않다.
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// 읽은 것을 넣는다. 읽는 사이에 쓰거나 지운 기록은 넣지 않는다. 모두 지웠으면 `false`이고, 더 읽지 않는다.
+    ///
+    /// 기록이 아닌 파일은 지난 실행이 남긴 것으로 보고 지운다. 이 폴더에는 [`Records`]를 잡은 채로만 써야 한다.
+    pub fn put(&mut self, part: Part) -> bool {
+        let Some(changed) = &self.reading else { return false };
+        self.kept.extend(part.kept.into_iter().filter(|(id, _)| !changed.contains(id)));
+        self.unlisted.extend(part.empty.into_iter().filter(|id| !changed.contains(id)));
+        // 이번 실행에서 지운 기록은 되돌릴 수 있다.
+        let trash = self.trashed.map(|(id, _)| self.trash(id));
+        for path in part.left.into_iter().filter(|path| Some(path) != trash.as_ref()) {
+            let _ = fs::remove_file(path);
+        }
+        true
+    }
+
+    pub fn end_reading(&mut self) {
+        self.reading = None;
+    }
+
+    /// 이 기록의 파일을 이번 실행에서 바꿨다.
+    fn change(&mut self, id: u64) {
+        self.reading.iter_mut().for_each(|changed| changed.extend([id]));
     }
 
     /// 새것부터 차례로.
@@ -111,7 +202,8 @@ impl Records {
     }
 
     /// 확정되었거나 그 뒤에 바뀐 구간을 저장한다. 처음 부르면 기록이 생긴다.
-    pub fn append(&self, record: &Record, segment: &Segment) -> io::Result<()> {
+    pub fn append(&mut self, record: &Record, segment: &Segment) -> io::Result<()> {
+        self.change(record.id);
         let path = self.path(record.id);
         let mut text = String::new();
         if !path.exists() {
@@ -154,6 +246,7 @@ impl Records {
     fn remove(&mut self, id: u64) -> io::Result<()> {
         let path = self.path(id);
         report(&path, remove_if_exists(&path))?;
+        self.change(id);
         self.kept.remove(&id);
         Ok(())
     }
@@ -165,13 +258,13 @@ impl Records {
             text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
         }
         replace(&path, text.as_bytes(), true)?;
+        self.change(record.id);
         self.keep(record);
         Ok(())
     }
 
     fn keep(&mut self, record: &Record) {
-        let text = prose::full_text(&record.segments, &Cast::of(&record.segments), |s| speaker_name(&record.names, s));
-        self.kept.insert(record.id, Kept { summary: record.summary(), text: text.to_lowercase() });
+        self.kept.insert(record.id, Kept::of(record));
     }
 
     /// 화자에게 이름을 붙인 기록을 돌려준다. 목록에 없는 기록이면 `None`.
@@ -194,6 +287,7 @@ impl Records {
         let exists = path.exists();
         if exists {
             report(&path, fs::rename(&path, self.trash(id)))?;
+            self.change(id);
             self.trashed = Some((id, self.kept.get(&id).map_or(id, |kept| kept.summary.spoken_at)));
         }
         self.kept.remove(&id);
@@ -217,10 +311,13 @@ impl Records {
         Ok(true)
     }
 
-    /// 두는 기간이 지난 기록을 지운다. `except`는 아직 받아쓰고 있는 기록. 목록에서 지운 것이 있으면 true.
+    /// 두는 기간이 지난 기록을 지운다. 아직 읽고 있으면 다 읽은 뒤에 다시 불러야 한다. `except`는 아직 받아쓰고 있는 기록. 목록에서 지운 것이 있으면 true.
     pub fn expire(&mut self, keep: Keep, now: u64, except: &[u64]) -> bool {
         if self.trashed.is_some_and(|(_, spoken_at)| keep.expired(spoken_at, now)) {
             self.empty_trash();
+        }
+        if self.is_reading() {
+            return false;
         }
         let old = self.kept.values().map(|kept| &kept.summary);
         let old = old.filter(|summary| keep.expired(summary.spoken_at, now) && !except.contains(&summary.id));
@@ -241,6 +338,7 @@ impl Records {
         report(&self.folder, removed.and_then(|()| fs::create_dir_all(&self.folder)))?;
         self.kept.clear();
         self.unlisted.clear();
+        self.reading = None;
         self.trashed = None;
         self.usage.clear();
         save(&self.dir.join(USAGE), &self.usage)
@@ -372,8 +470,8 @@ mod tests {
     #[test]
     fn a_record_survives_even_if_the_app_ends_while_writing() {
         let dir = tempdir().unwrap();
-        let records = Records::open(dir.path());
-        let append = |head: &Record, segment: Segment| records.append(head, &segment).unwrap();
+        let mut records = Records::open(dir.path());
+        let mut append = |head: &Record, segment: Segment| records.append(head, &segment).unwrap();
         let head = Record { id: 100, source: Source::Keyboard, ..Record::default() };
         append(&head, segment(0, "하나"));
         append(&head, segment(1, "두"));
@@ -413,7 +511,7 @@ mod tests {
     fn a_line_cut_inside_a_letter_does_not_hide_the_others() {
         let dir = tempdir().unwrap();
         let head = Record { id: 100, source: Source::Keyboard, ..Record::default() };
-        let records = Records::open(dir.path());
+        let mut records = Records::open(dir.path());
         records.append(&head, &segment(0, "하나")).unwrap();
         records.append(&head, &segment(1, "둘")).unwrap();
         // 저장 공간이 모자라 "둘"의 첫 바이트까지만 쓴 파일.
@@ -432,7 +530,7 @@ mod tests {
     #[test]
     fn segments_that_were_never_finished_are_left_out() {
         let dir = tempdir().unwrap();
-        let records = Records::open(dir.path());
+        let mut records = Records::open(dir.path());
         let (noise, talk) = (Record { id: 1, ..Record::default() }, Record { id: 2, ..Record::default() });
         records.append(&noise, &Segment { state: SegmentState::Empty, ..Segment::default() }).unwrap();
         records.append(&talk, &Segment { labeling: true, aligning: true, ..segment(0, "글") }).unwrap();
@@ -650,5 +748,102 @@ mod tests {
         assert_eq!(words(&records), ["둘", "셋"]);
         records.delete_word("둘").unwrap();
         assert_eq!(words(&Records::open(dir.path())), ["셋"]);
+    }
+
+    /// 파일을 읽는 사이에 저장하고 지우고 되돌린다. 일이 어느 때 끼어들어도 마지막에 한 일대로 남고, 다시 켜도 같다.
+    #[test]
+    fn nothing_done_while_reading_is_lost_or_brought_back() {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Act {
+            Write,
+            Save,
+            Delete,
+            Restore,
+            Clear,
+            Expire,
+        }
+        use Act::*;
+        let acts = [Write, Save, Delete, Restore, Clear, Expire];
+        // 하는 일 세 가지와, 읽은 것을 넣는 때. 앞의 수만큼 한 뒤에 읽고, 다시 그만큼 한 뒤에 넣는다.
+        let orders = (0..6 * 6 * 6).map(|at| [at / 36, at / 6 % 6, at % 6].map(|at: usize| acts[at]));
+        for order in orders {
+            for (listed, parsed, put) in
+                (0..=3).flat_map(|a| (a..=3).flat_map(move |b| (b..=3).map(move |c| (a, b, c))))
+            {
+                let name = format!("{order:?} listed={listed} parsed={parsed} put={put}");
+                let dir = tempdir().unwrap();
+                let mut before = Records::open(dir.path());
+                before.save(&record(9 * DAY, &["옛글"])).unwrap();
+                before.save(&record(DAY, &["오래된 글"])).unwrap();
+                before.save(&record(8 * DAY, &["지난번에 지운 글"])).unwrap();
+                before.delete(8 * DAY).unwrap();
+                fs::write(dir.path().join("records/7.tmp"), "쓰다가 만 글").unwrap();
+
+                let mut records = Records::start(dir.path());
+                let (mut reader, mut part) = (None, None);
+                // 옛 기록과 지금 받아쓰는 기록이 있어야 하는 모습. 지운 것은 되돌릴 수 있다.
+                let (mut old, mut new, mut trash) = (Some("옛글"), None, None);
+                let (mut saved, mut cleared, mut expires) = (None, false, false);
+                for step in 0..=3 {
+                    if step == listed {
+                        reader = Some(Reader::new(records.folder()));
+                    }
+                    if step == parsed {
+                        part = reader.as_mut().unwrap().next();
+                    }
+                    if step == put
+                        && let Some(part) = part.take()
+                    {
+                        records.put(part);
+                    }
+                    let Some(act) = order.get(step) else { break };
+                    match act {
+                        Write => {
+                            records.append(&record(10 * DAY, &["새"]), &segment(0, "새")).unwrap();
+                            new = Some("새");
+                        }
+                        Save => {
+                            records.save(&record(10 * DAY, &["새글"])).unwrap();
+                            (new, saved) = (Some("새글"), Some("새글"));
+                        }
+                        Delete => {
+                            let exists = records.delete(9 * DAY).unwrap();
+                            assert_eq!(exists, old.is_some(), "{name}");
+                            trash = old.take();
+                        }
+                        Restore => {
+                            assert_eq!(records.restore().unwrap(), trash.is_some(), "{name}");
+                            old = trash.take().or(old);
+                        }
+                        Clear => {
+                            records.clear().unwrap();
+                            (old, new, saved, trash, cleared) = (None, None, None, None, true);
+                        }
+                        Expire => {
+                            records.expire(Keep::Week, 10 * DAY, &[]);
+                            expires = true;
+                        }
+                    }
+                }
+                records.end_reading();
+                if expires {
+                    records.expire(Keep::Week, 10 * DAY, &[10 * DAY]);
+                }
+                let oldest = (!cleared && !expires).then_some("오래된 글");
+                let expected = |new: Option<&str>| {
+                    let all = [new, old, oldest];
+                    all.into_iter().flatten().map(str::to_owned).collect::<Vec<_>>()
+                };
+                let previews =
+                    |records: &Records| records.summaries().into_iter().map(|s| s.preview).collect::<Vec<_>>();
+                // 받아쓰는 도중의 기록은 마친 만큼만 목록에 있다.
+                assert_eq!(previews(&records), expected(saved), "{name}");
+                assert_eq!(records.trash(9 * DAY).exists(), trash.is_some(), "{name}");
+                let files = fs::read_dir(records.folder()).unwrap().count();
+                assert_eq!(files, expected(new).len() + usize::from(trash.is_some()), "{name}");
+                assert_eq!(previews(&Records::open(dir.path())), expected(new), "{name}");
+            }
+        }
     }
 }

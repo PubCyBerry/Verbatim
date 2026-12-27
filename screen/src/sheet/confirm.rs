@@ -52,8 +52,8 @@ impl Confirm {
                 Command::ForgetWords,
             ),
             Window::Shorten(keep) => {
-                let asking = keep.asking(&data.records, data.state.learned, data.calendar.now());
-                let (title, text) = asking.unwrap_or_else(|| ("지난 기록을 지울까요?".to_owned(), String::new()));
+                let (title, text) =
+                    data.asking(keep).unwrap_or_else(|| ("지난 기록을 지울까요?".to_owned(), String::new()));
                 (title, text, "지우기", Command::Change(Change::Keep(keep)))
             }
             Window::AllowImages => (

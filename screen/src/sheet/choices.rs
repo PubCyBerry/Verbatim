@@ -58,10 +58,7 @@ pub fn keep() -> Choices<Keep> {
         detail: |_| String::new(),
         read: |settings| settings.keep,
         change: |_, value| Change::Keep(value),
-        asks: |data, &keep| {
-            let asks = keep.asking(&data.records, data.state.learned, data.calendar.now()).is_some();
-            asks.then_some(Window::Shorten(keep))
-        },
+        asks: |data, &keep| data.asking(keep).is_some().then_some(Window::Shorten(keep)),
         picked: None,
         closes: None,
     }

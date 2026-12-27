@@ -38,6 +38,8 @@ pub struct Store {
     pub record: RwSignal<Option<Record>>,
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
     pub found: RwSignal<Option<Vec<u64>>>,
+    /// 찾을 글이 적혀 있는지 여부.
+    pub asks: StoredValue<bool>,
     pub toast: RwSignal<Option<Toast>>,
     /// 되돌린 글을 보여 주려고 받아쓰는 화면을 다시 연 횟수.
     pub reopened: RwSignal<u32>,
@@ -92,6 +94,7 @@ impl Store {
             phrases: RwSignal::default(),
             record: RwSignal::default(),
             found: RwSignal::default(),
+            asks: StoredValue::default(),
             toast: RwSignal::default(),
             reopened: RwSignal::default(),
             windows: RwSignal::default(),
@@ -129,7 +132,9 @@ impl Store {
             Event::Records(records) => self.records.set(records),
             Event::Usage(usage) => self.usage.set(usage),
             Event::Record(record) => self.record.set(Some(*record)),
-            Event::Found(found) => self.found.set(Some(found)),
+            // 찾기를 닫은 뒤에 뒤늦게 올 수 있다.
+            Event::Found(found) if self.asks.get_value() => self.found.set(Some(found)),
+            Event::Found(_) => {}
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Phrases(phrases) => self.phrases.set(phrases),
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: None })),

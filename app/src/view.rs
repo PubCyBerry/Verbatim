@@ -297,7 +297,13 @@ impl View {
     /// 바뀐 목록을 보내고, 새로 열리는 화면에도 보낼 수 있게 갖고 있는다.
     pub fn set_list(&self, list: Event) {
         let mut data = self.lock();
-        data.send(list.clone());
+        // 음성 키보드는 기록과 사용량을 쓰지 않는다. 기록이 많으면 옮기는 데에도 시간이 걸린다.
+        if !matches!(list, Event::Records(_) | Event::Usage(_)) {
+            data.send_to_keyboard(list.clone());
+        }
+        if data.shown().is_some() {
+            data.send_to_screen(list.clone());
+        }
         data.lists.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&list));
         data.lists.push(list);
     }
@@ -405,6 +411,18 @@ mod tests {
         view.attach(listener);
         let events = events.lock().unwrap();
         assert!(matches!(&events[3..], [Event::Usage(_), Event::Records(r)] if r[0].id == 5));
+    }
+
+    #[test]
+    fn the_keyboard_does_not_receive_records() {
+        let view = visible_view();
+        let (listener, events) = screen();
+        view.set_keyboard(Some(listener));
+        events.lock().unwrap().clear();
+        view.set_list(Event::Records(Vec::new()));
+        view.set_list(Event::Usage(Vec::new()));
+        view.set_list(Event::Dictionary(Vec::new()));
+        assert!(matches!(&events.lock().unwrap()[..], [Event::Dictionary(_)]));
     }
 
     #[test]

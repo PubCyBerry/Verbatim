@@ -123,9 +123,11 @@ impl Keep {
     }
 
     /// 두는 기간을 이것으로 바꾸기 전에 묻는 말. 제목과 설명이고, 지워지는 것이 없으면 물을 것도 없다. `learned`는 배운 낱말이
-    /// 있는지 여부.
-    pub fn asking(self, records: &[Summary], learned: bool, now: u64) -> Option<(String, String)> {
-        let count = records.iter().filter(|record| self.expired(record.spoken_at, now)).count();
+    /// 있는지 여부. 기록을 아직 읽고 있으면 `records`가 `None`이고, 지워지는 것이 있다고 본다.
+    pub fn asking(self, records: Option<&[Summary]>, learned: bool, now: u64) -> Option<(String, String)> {
+        let count = records.map_or(usize::from(self != Self::Forever), |records| {
+            records.iter().filter(|record| self.expired(record.spoken_at, now)).count()
+        });
         let words = self == Self::Never && learned;
         let what = match (self, count, words) {
             (_, 0, false) => return None,
@@ -136,6 +138,8 @@ impl Keep {
         };
         let title = if count == 0 {
             "배운 낱말을 지울까요?".to_owned()
+        } else if records.is_none() {
+            "지난 기록을 지울까요?".to_owned()
         } else {
             format!("기록 {count}개를 지울까요?")
         };
@@ -206,7 +210,7 @@ mod tests {
     fn a_shorter_time_asks_only_when_something_is_deleted() {
         let now = 100 * DAY_MS;
         let records = [1, 5, 20].map(|days| Summary { spoken_at: now - days * DAY_MS, ..Summary::default() });
-        let ask = |keep: Keep, learned| keep.asking(&records, learned, now);
+        let ask = |keep: Keep, learned| keep.asking(Some(&records), learned, now);
         assert_eq!(ask(Keep::Forever, true), None);
         assert_eq!(ask(Keep::Month, true), None);
         let (title, text) = ask(Keep::Week, true).unwrap();
@@ -218,9 +222,16 @@ mod tests {
         let (title, text) = ask(Keep::Never, true).unwrap();
         assert!(title == "기록 3개를 지울까요?" && text.contains("배운 낱말"));
         assert!(!ask(Keep::Never, false).unwrap().1.contains("배운 낱말"));
+        // 몇 개인지 아직 모르면 묻기부터 한다.
+        assert_eq!(Keep::Forever.asking(None, true, now), None);
+        let (title, text) = Keep::Week.asking(None, true, now).unwrap();
+        assert_eq!(
+            (title.as_str(), text.as_str()),
+            ("지난 기록을 지울까요?", "7일이 지난 기록을 지웁니다. 되돌릴 수 없습니다.")
+        );
         // 기록이 없어도 배운 낱말은 지워진다.
-        assert_eq!(Keep::Never.asking(&[], true, now).unwrap().0, "배운 낱말을 지울까요?");
-        assert_eq!(Keep::Never.asking(&[], false, now), None);
+        assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "배운 낱말을 지울까요?");
+        assert_eq!(Keep::Never.asking(Some(&[]), false, now), None);
     }
     use crate::speaker::{SpeakerTurn, Word};
 

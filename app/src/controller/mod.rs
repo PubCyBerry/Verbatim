@@ -107,7 +107,7 @@ impl Controller {
         if cfg!(target_os = "android") {
             prefs.record_panics();
         }
-        let records = Mutex::new(Records::open(&dirs.files));
+        let records = Mutex::new(Records::start(&dirs.files));
         let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());
         remove_old_vad(&dirs.files);
@@ -117,6 +117,7 @@ impl Controller {
         state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
         state.new_screen = platform::new_screen();
+        state.reading_records = true;
         let (jobs, queue) = mpsc::channel();
         let (writer, questions) = Desk::new();
         let controller: &'static Self = Box::leak(Box::new(Self {
@@ -150,6 +151,10 @@ impl Controller {
         controller.pause_learning();
         controller.save_learned();
         controller.tidy_records();
+        let reading = spawn("verbatim-records", move || controller.read_records());
+        if cfg!(test) {
+            reading.join().expect("the records can be read");
+        }
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
@@ -404,8 +409,8 @@ impl Controller {
             }
             Command::ForgetWords => self.forget_words(),
             Command::Search(query) => {
-                let found = self.records.lock().unwrap().search(&query);
-                self.view.answer(Event::Found(found));
+                self.records.lock().unwrap().asked = Some(query);
+                self.answer_search();
             }
             Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
