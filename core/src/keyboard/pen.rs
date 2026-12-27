@@ -365,11 +365,7 @@ impl Pen {
                     self.plain.clear();
                 }
                 Edit::Remove(text) => {
-                    // 새 줄에서 시작한 글은 그 줄바꿈까지 지운다. 줄바꿈을 둘로 읽어 주는 편집기가 있다.
-                    let before = self.read(line, span(&text))?;
-                    if let Some(there) = before.as_deref().and_then(|before| ending(before, &text)) {
-                        line.delete(units(there))?;
-                    }
+                    self.take_out(line, &text)?;
                 }
                 Edit::Retake(text) => {
                     self.plain.clear();
@@ -457,6 +453,19 @@ impl Pen {
         }
         // 앞서 확정한 글의 끝에 커서를 두지 못했으면 새 글이 끝 글자의 앞에 들어간다.
         self.catch_up(line, true)?;
+        if removes && new.is_empty() && !typing.loose && matches!(edits[0], Edit::Retake(_)) {
+            let before = self.read(line, span(&old))?;
+            if before.as_deref().and_then(|before| ending(before, &old)).is_none() {
+                // 함께 고를 수 없다. 밑줄 친 글은 읽지 않고도 비울 수 있다.
+                line.compose("")?;
+                for edit in edits {
+                    if let Edit::Remove(text) = edit {
+                        self.take_out(line, text)?;
+                    }
+                }
+                return Ok(Some(Written::Kept));
+            }
+        }
         // 손으로 조합하던 글자만 남는데 읽지 못하면 밑줄을 다시 칠 수 없다. 말한 글을 먼저 확정하고 그 글자를 따로 넣는다.
         let hand = commits && !composed.is_empty() && !typing.speaks();
         if hand && self.read(line, 1)?.is_none() {
@@ -520,6 +529,15 @@ impl Pen {
             }
         }
         Ok(Some(if commits { Written::Committed } else { Written::Kept }))
+    }
+
+    /// 커서 바로 앞에 `text`가 있으면 지운다. 새 줄에서 시작한 글은 그 줄바꿈까지 지운다. 줄바꿈을 둘로 읽어 주는 편집기가 있다.
+    fn take_out<L: Line>(&mut self, line: &mut L, text: &str) -> Result<(), L::Error> {
+        let before = self.read(line, span(text))?;
+        match before.as_deref().and_then(|before| ending(before, text)) {
+            Some(there) => line.delete(units(there)),
+            None => Ok(()),
+        }
     }
 
     /// 커서 바로 앞의 글이 `text`면 그 글을 골라, 다음에 넣는 글이 그것을 바꾸게 한다. 읽지 못했으면 `None`이다.

@@ -3529,3 +3529,30 @@ fn everything_said_is_taken_back_at_once() {
         }
     }
 }
+
+/// 앱이 답하지 않아도 밑줄 친 글은 읽지 않고 비울 수 있다. 입력란을 다시 연 적이 있는 앱에서도 버리면 그 글은 없어진다.
+#[test]
+fn the_underlined_text_is_taken_back_while_the_app_does_not_answer() {
+    for reopens in [false, true] {
+        let mut keyboard = Keyboard::new(App::Plain, FIELD, false, ("앞말 ", ""));
+        keyboard.start();
+        if reopens {
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+        }
+        keyboard.next = 0;
+        for (id, state, text) in
+            [(0, SegmentState::Listening, "하나"), (0, SegmentState::Done, "하나."), (1, SegmentState::Listening, "둘")]
+        {
+            keyboard.next = id + 1;
+            let language = Some("ko".to_owned());
+            keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+            keyboard.tidy();
+            keyboard.wait(if state == SegmentState::Done { 5000 } else { 0 });
+        }
+        keyboard.input.silent = keyboard.input.now + 1000;
+        take_back(&mut keyboard);
+        let text = keyboard.input.text();
+        assert!(!text.contains('둘') && text.starts_with("앞말"), "{reopens}: {text:?}");
+    }
+}
