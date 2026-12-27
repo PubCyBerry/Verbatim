@@ -794,6 +794,9 @@ pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> 
 
 /// 커서 바로 앞의 글이 `text`면 그 글을 고른다. 다른 글이거나 앱이 고르지 않으면 거짓을, 읽지 못했으면 `None`을 돌려준다.
 ///
+/// 고른 뒤에 읽지 못한 것도 `None`이다. 앱이 멈춘 것이지 다른 글이 있는 것이 아니다. 거짓을 돌려주면 부르는 쪽이 지우고 나서 넣는데, 글이 바뀔 때마다
+/// 입력란을 다시 여는 앱에서는 지운 뒤에 넣은 글이 버려진다.
+///
 /// `before`는 방금 읽은 커서 앞의 글이다. 자리를 읽으며 그 글이 그대로인지 다시 보고 고른 뒤에도 확인하므로, 앱이 글의 모양을 바꿨거나 그사이에
 /// 커서가 옮겨졌으면 다른 글을 고르지 않는다.
 pub fn pick_behind<P: Paper>(paper: &mut P, before: &str, text: &str) -> Result<Option<bool>, P::Error> {
@@ -805,13 +808,12 @@ pub fn pick_behind<P: Paper>(paper: &mut P, before: &str, text: &str) -> Result<
     let end = seen.cursor();
     let start = end - i32::try_from(units(there)).unwrap_or(end);
     paper.select([start, end])?;
-    let picked =
-        paper.seen()?.is_some_and(|now| [now.at(now.selected.start), now.at(now.selected.end)] == [start, end]);
-    if !picked {
+    let picked = paper.seen()?.map(|now| [now.at(now.selected.start), now.at(now.selected.end)] == [start, end]);
+    if picked != Some(true) {
         // 늦게 반영하는 앱이면 골라진 채 남는다.
         paper.select([end; 2])?;
     }
-    Ok(Some(picked))
+    Ok(picked)
 }
 
 /// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 친다. 읽지 못했거나 다른 글이면 아무것도 하지 않는다.
