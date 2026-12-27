@@ -937,7 +937,7 @@ impl Screen {
             (&mut *open.page, &mut open.board)
         };
         let top = board.scroll.at(now);
-        if board.cause.is_none() && (top - board.laid_at).abs() > height * Room::NEAR / 2.0 {
+        if board.cause.is_none() && is_far(top, board.laid_at, height) {
             board.cause = Some(Cause::Scroll);
         }
         let Some(cause) = board.cause.take() else { return false };
@@ -960,19 +960,28 @@ impl Screen {
             lines: &mut self.lines,
             orders: &mut self.orders,
         };
-        let Plan { items, height: all, scrolled, clip, wake, name } = page.lay(&self.data, &mut room);
-        (board.clip, board.wake, board.name) = (clip, wake, name);
-        board.surface.clip = clip;
-        board.height = all;
-        board.scroll.follow(scrolled);
-        board.scroll.set_last(all - height);
-        if let Some(id) = board.seek.take()
-            && let Some(item) = items.iter().find(|item| item.id == id)
-        {
-            board.scroll.jump(item.rect.y - insets[0] - ABOVE * density);
-        }
-        // 끝에서 잘려 덜 움직였을 수 있다.
-        board.laid_at = board.scroll.at(now);
+        let mut again = false;
+        let items = loop {
+            let Plan { items, height: all, scrolled, clip, wake, name } = page.lay(&self.data, &mut room);
+            (board.clip, board.wake, board.name) = (clip, wake, name);
+            board.surface.clip = clip;
+            board.height = all;
+            board.scroll.follow(scrolled);
+            board.scroll.set_last(all - height);
+            if let Some(id) = board.seek.take()
+                && let Some(item) = items.iter().find(|item| item.id == id)
+            {
+                board.scroll.jump(item.rect.y - insets[0] - ABOVE * density);
+            }
+            // 끝에서 잘려 덜 움직였을 수 있다.
+            board.laid_at = board.scroll.at(now);
+            // 내용이 많이 짧아졌으면 보이는 곳이 배치한 곳에서 멀어, 그 가까이의 항목이 없다.
+            let far = is_far(board.laid_at, room.top + scrolled, height);
+            if again || !far {
+                break items;
+            }
+            (again, room.top, room.at_end) = (true, board.laid_at, board.scroll.at_end(now));
+        };
         let cause = if reduced { Cause::Still } else { cause };
         let news = News { cause, view: (board.laid_at, board.laid_at + height), scrolled: board.laid_at - top };
         board.surface.set(items, news, &mut self.ids, now);
@@ -1192,6 +1201,11 @@ impl Screen {
     pub(crate) fn notice_text(&self) -> Option<String> {
         self.toast.notice().map(|notice| notice.text.clone())
     }
+}
+
+/// `laid`에서 배치한 뒤 `top`까지 옮겨져 다시 배치해야 하는지 여부.
+fn is_far(top: f32, laid: f32, height: f32) -> bool {
+    (top - laid).abs() > height * Room::NEAR / 2.0
 }
 
 #[cfg(test)]

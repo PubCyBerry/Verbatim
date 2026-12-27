@@ -499,3 +499,30 @@ fn the_bar_fades_when_the_keyboard_opens() {
         assert_eq!(tabs(&rig), end);
     }
 }
+
+#[test]
+fn a_list_that_got_shorter_than_the_scrolled_place_shows_its_end() {
+    let all = records(60);
+    for covered in [true, false] {
+        let mut rig = Rig::new(all.clone());
+        for _ in 0..40 {
+            for (kind, y) in [(TouchKind::Down, 700.0), (TouchKind::Move, 100.0), (TouchKind::Up, 100.0)] {
+                rig.screen.touch(Touch { kind, pointer: 0, x: 180.0, y, at: ms(rig.now) });
+                rig.now += 16;
+            }
+            rig.settle();
+        }
+        assert!(rig.names().iter().any(|name| name.contains("59번")));
+        if covered {
+            rig.screen.go(Act::Open(PageName::Dictation), ms(rig.now));
+            rig.settle();
+        }
+        rig.send(Event::Records(all[..30].to_vec()));
+        rig.settle();
+        if covered {
+            rig.screen.back(ms(rig.now));
+            rig.settle();
+        }
+        assert!(rig.names().iter().any(|name| name.contains("29번")), "{:?}", rig.names());
+    }
+}
