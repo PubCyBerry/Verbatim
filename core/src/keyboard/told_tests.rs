@@ -198,3 +198,72 @@ fn nothing_is_left_out_without_telling_in_any_order() {
     }
     assert!(report.is_empty(), "sent, closed, stays\n{report}");
 }
+
+/// 마이크를 켠 채 보내서 빈 칸에 이어 말하면 그 말도 처음 한 말처럼 정리하고 뺀 말을 알린다. 보낸 글은 함께 묻지 않는다.
+#[test]
+fn what_is_said_after_sending_is_arranged_on_its_own() {
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for told_late in [false, true] {
+            let mut watch = Watch {
+                keyboard: Keyboard::new(app, FIELD, true, ("", "")),
+                said: 1,
+                told: String::new(),
+                late: false,
+            };
+            watch.act(Act::Say).expect("it listens");
+            let keyboard = &mut watch.keyboard;
+            keyboard.wait(3000);
+            keyboard.touch();
+            keyboard.input.clear();
+            keyboard.reopen_once();
+            if !told_late {
+                keyboard.wait(100);
+            }
+            watch.act(Act::Say).expect("it listens");
+            let why = format!("{app:?} {told_late}");
+            for act in [Act::Answer, Act::Finish, Act::Answer, Act::Answer, Act::Wait] {
+                if let Some((_, asked)) = &watch.keyboard.question {
+                    assert!(!asked.contains("내일은"), "{why}: the sent text is asked: {asked:?}");
+                }
+                let _ = watch.act(act);
+            }
+            let text = watch.keyboard.input.text();
+            assert!(text.contains("약국") && !text.contains("서점"), "{why}: {text:?}");
+            assert!(watch.told.contains("서점"), "{why}: it is not told");
+        }
+    }
+}
+
+/// 사용자가 글에 손을 댔으면 그 뒤에 한 말에서도 말을 빼지 않는다.
+#[test]
+fn what_is_said_after_the_text_is_touched_is_left_as_it_is() {
+    for around in [("", ""), ("앞말 ", ""), ("", "\n뒷말")] {
+        for act in ["erase", "move", "erase all but one"] {
+            let mut watch = Watch {
+                keyboard: Keyboard::new(App::Plain, FIELD, true, around),
+                said: 1,
+                told: String::new(),
+                late: false,
+            };
+            watch.act(Act::Say).expect("it listens");
+            let keyboard = &mut watch.keyboard;
+            keyboard.wait(3000);
+            keyboard.touch();
+            match act {
+                "erase" => keyboard.hand("", Hand::Erase),
+                "move" => keyboard.input.touch(keyboard.input.cursor - 2),
+                _ => {
+                    keyboard.input.text.drain(1..);
+                    keyboard.input.touch(1);
+                }
+            }
+            keyboard.wait(100);
+            watch.act(Act::Say).expect("it listens");
+            for act in [Act::Answer, Act::Finish, Act::Answer, Act::Answer, Act::Wait] {
+                let _ = watch.act(act);
+            }
+            let text = watch.keyboard.input.text();
+            assert!(text.contains("서점"), "{around:?} {act}: {text:?}");
+        }
+    }
+}
