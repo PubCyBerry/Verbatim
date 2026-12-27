@@ -92,6 +92,8 @@ struct Input {
     now: u64,
     /// 이때까지 읽기에 답하지 않는다. 쓰기는 받는다.
     silent: u64,
+    /// 다음에 범위를 고르라는 말을 받은 직후부터 이만큼 읽기에 답하지 않는다.
+    stalls: u64,
     /// 읽기에 답하는 데 걸리는 시간(ms). 키보드는 그동안 멈춘다.
     slow: u64,
     /// 앱이 입력란을 다시 여는 사이라 연결이 끊겼는지 여부. 읽기에 답하지 않고 쓰기를 버린다.
@@ -136,6 +138,7 @@ impl Input {
             reopens: false,
             now: 1000,
             silent: 0,
+            stalls: 0,
             slow: 0,
             cut: false,
             dropped: false,
@@ -388,6 +391,9 @@ impl Paper for Input {
             }
             (self.cursor, self.chosen) = (end, Some(start..end).filter(|range| !range.is_empty()));
             self.tell();
+            if start != end && self.stalls > 0 {
+                self.silent = self.now + std::mem::take(&mut self.stalls);
+            }
         }
         Ok(())
     }
@@ -4034,4 +4040,40 @@ fn words_are_finished_in_an_app_that_gives_more_or_less_text() {
         }
     }
     GIVES.set(usize::MAX);
+}
+
+/// 글이 바뀔 때마다 입력란을 다시 여는 앱이, 바꿀 글을 고르라는 말을 받자마자 답을 멈춰도 보이던 말이 없어지지 않는다.
+#[test]
+fn words_stay_when_the_app_is_stuck_while_they_are_replaced() {
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        for stall in [100, 400, 2500] {
+            // 몇 번째 결과를 넣을 때 멈추는지.
+            for at in 0..6 {
+                let mut keyboard = Keyboard::new(app, FIELD, true, ("메모 ", ""));
+                keyboard.start();
+                let states = [SegmentState::Listening, SegmentState::Queued, SegmentState::Done];
+                for step in 0..6 {
+                    let (id, word) = (step / 3, ["가방", "나무"][step / 3]);
+                    let text = [word.to_owned(), format!("{word} 사"), format!("{word} 사기.")][step % 3].clone();
+                    if step == at {
+                        keyboard.input.loosen();
+                        keyboard.input.updates.clear();
+                        keyboard.reopen();
+                        keyboard.input.stalls = stall;
+                    }
+                    let id = i32::try_from(id).expect("a small number");
+                    keyboard.next = id + 1;
+                    let language = Some("ko".to_owned());
+                    keyboard.hear(&Segment { id, state: states[step % 3], text, language, ..Segment::default() });
+                    keyboard.tidy();
+                    keyboard.wait(50);
+                }
+                keyboard.input.stalls = 0;
+                keyboard.wait(5000);
+                let text = keyboard.input.text();
+                let kept = ["메모", "가방 사기", "나무 사기"].iter().all(|word| text.contains(word));
+                assert!(kept, "{app:?} {stall} {at}: {text:?}");
+            }
+        }
+    }
 }
