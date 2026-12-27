@@ -425,6 +425,10 @@ pub struct Typing {
     /// 정리한 글로 바꾸기 전의 [`Self::held`].
     kept: Option<Option<char>>,
     composed: String,
+    /// 말하기 시작할 때 읽은 커서 앞의 글의 길이. 앱이 이만큼은 준다.
+    given: usize,
+    /// 앞의 글이 `around`와 다르다는 것을 아는지 여부. 지우지 못한 글을 남기고 이어 넣었다.
+    behind: bool,
     /// 앱이 입력란을 다시 열어 `composed`의 밑줄이 풀렸는지 여부.
     loose: bool,
     /// 말하는 도중에 키보드만 닫혔는지 여부. 다시 열면 `false`가 된다.
@@ -669,7 +673,8 @@ impl Typing {
         let origin = Origin::of(&around);
         let Field { phrase, lines, style, drops_stop, .. } = field;
         let lines = lines && !phrase;
-        Self { around, origin, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
+        let given = around.before.encode_utf16().count();
+        Self { around, origin, given, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
     }
 
     /// 확정하기 전에 언어 모델로 다듬을지 정한다. 문장이 아닌 글을 적는 곳에서는 켜도 다듬지 않는다.
@@ -1368,6 +1373,7 @@ impl Typing {
     /// 밑줄 친 글이었던 `text`를 지우지 못한 채 그 뒤에 새 글을 넣었다. `committed`는 그중 확정한 글이다. 말해서 넣은 글로 알아야
     /// 같은 칸인지 알아보고, 지울 때 함께 지운다.
     pub fn left_behind(&mut self, text: &str, committed: &str) {
+        self.behind = true;
         // 새 글은 이 글이 없는 것으로 보고 띄어 썼으므로 `around`에는 더하지 않는다.
         // 손으로 친 글이 사이에 들어갔으면 `text`는 말해서 넣은 글에 이어져 있지 않다.
         if self.typed.ends_with(committed) {
@@ -1463,6 +1469,25 @@ impl Typing {
     pub fn restless(&mut self) {
         self.restless = true;
         self.leave_doubled();
+    }
+
+    /// 커서 앞의 글을 `asked`까지 읽은 `before`의 끝에 보이는 글이 있고, 그 앞도 말하기 시작한 자리의 글인지 여부.
+    ///
+    /// 밑줄이 풀리면 글만 보고 자리를 정하므로, 커서를 같은 낱말의 뒤로 옮긴 것과 구별하려면 그 앞도 봐야 한다. 앞의 글을 모르면 보이는 글만
+    /// 본다.
+    pub fn is_here(&self, before: &str, asked: usize) -> bool {
+        let Some(there) = ending(before, &self.composed) else { return false };
+        if !self.loose || self.around.unread || self.behind {
+            return true;
+        }
+        // 앱이 띄어쓰기나 부호, 대소문자를 바꿔 보여 줄 수 있으므로 글자만 견준다.
+        let letters = |text: &str| -> String {
+            text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+        };
+        let (rest, ahead) = (letters(&before[..before.len() - there.len()]), letters(&self.around.before));
+        // 짧게 읽혔어도 그 앱이 늘 그만큼만 주는 것일 수 있다. 전에 준 것보다도 짧으면 커서가 앞으로 간 것이다.
+        let cut = before.encode_utf16().count() >= asked.min(self.given);
+        rest.ends_with(&ahead) || cut && ahead.ends_with(&rest)
     }
 
     /// 글이 바뀔 때마다 입력란을 다시 여는 앱인지 여부.
@@ -1803,6 +1828,7 @@ impl Typing {
         self.fresh &= self.typed.is_empty();
         self.around = around.into();
         self.origin = Origin::of(&self.around);
+        (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
         self.typed.clear();
         self.earlier.clear();
         (self.held, self.kept, self.sealed, self.halted) = (None, None, None, false);
@@ -1825,6 +1851,7 @@ impl Typing {
         self.fresh = false;
         self.around = around.into();
         self.origin = Origin::of(&self.around);
+        (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
         self.waiting.clear();
         self.typed.clear();
         self.composed.clear();

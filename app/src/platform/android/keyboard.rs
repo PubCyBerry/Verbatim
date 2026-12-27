@@ -954,11 +954,13 @@ impl Keyboard {
                 return Ok(());
             }
             // 확정한 직후처럼 밑줄 친 글이 없을 때의 알림은 늦게 온 것일 수 있어 입력란을 직접 읽어 확인한다.
-            if self.with_line(env, true, |pen, line| pen.stays(line, &composed))? {
-                return Ok(());
-            }
-            // 사용자가 커서를 옮겼다. 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.
+            // 사용자가 커서를 옮겼으면 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.
             if let Some(mut typing) = self.typing.take() {
+                let stays = self.with_line(env, true, |pen, line| pen.stays(line, &typing));
+                if !matches!(stays, Ok(false)) {
+                    self.typing = Some(typing);
+                    return stays.map(drop);
+                }
                 let left = self.with_line(env, (), |pen, line| pen.leave(line, &mut typing));
                 self.typing = Some(typing);
                 left?;
