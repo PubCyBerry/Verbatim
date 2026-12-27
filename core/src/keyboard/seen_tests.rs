@@ -313,6 +313,9 @@ impl Watch {
                     let language = Some("ko".to_owned());
                     let segment = Segment { id, state, text, note, language, ..Segment::default() };
                     keyboard.hear(&segment);
+                    if std::mem::take(&mut keyboard.restarted) {
+                        self.caution.withdraw(&mut self.scene);
+                    }
                     self.caution.hear(&segment, &mut self.scene);
                     keyboard.tidy();
                     keyboard.wait(100);
@@ -468,6 +471,69 @@ fn watch(app: App, voice: bool, [late, loses, begun, cut]: [bool; 4], length: us
         let Some(at) = (0..=last).rev().find(|at| order[*at] + 1 < ACTS.len()) else { return (wrong, seen) };
         order[at] += 1;
         order[at + 1..].fill(0);
+    }
+}
+
+/// 마이크를 켠 채 끊긴 글을 보냈으면, 뒤에 한 말도 끊겼을 때만 안내한다.
+#[test]
+fn a_cut_that_was_sent_is_not_told_after_the_next_speech() {
+    for app in [App::Plain, App::Restless] {
+        for at in 0..8 {
+            let [voice, waits, cut_again] = [4, 2, 1].map(|bit| at & bit != 0);
+            let mut watch = Watch::new(app, voice, [false, false, true]);
+            for act in [Act::Say, Act::Answer, Act::Send] {
+                // 맡긴 글이 없으면 답도 없다.
+                let _ = watch.act(act);
+                watch.paint();
+            }
+            assert!(watch.keyboard.input.text().is_empty());
+            if waits {
+                watch.wait(1500);
+            }
+            watch.cut = cut_again;
+            watch.act(Act::Say).expect("it listens");
+            watch.finish();
+            watch.wait(13_000);
+            assert_eq!(watch.noted[0], cut_again, "{app:?} voice={voice} waits={waits}");
+            assert!(watch.wrong.is_empty(), "{:?}", watch.wrong);
+        }
+    }
+}
+
+/// 마이크를 켠 채 글을 보내고 이어 말하다가 키보드를 닫고 곧 다시 연다. 보낸 글이 아니라 남은 글이 끊겼을 때만 안내한다.
+#[test]
+fn a_cut_that_was_sent_is_not_told_when_the_keyboard_is_closed_and_opened_again() {
+    for app in [App::Plain, App::Restless] {
+        for at in 0..8 {
+            let [voice, sends, cut_again] = [4, 2, 1].map(|bit| at & bit != 0);
+            let mut watch = Watch::new(app, voice, [false, false, true]);
+            watch.act(Act::Say).expect("it listens");
+            watch.wait(1500);
+            if sends {
+                watch.act(Act::Send).expect("there is a text");
+                watch.paint();
+            }
+            let (id, text) = (watch.keyboard.next, spoken(1));
+            watch.keyboard.next += 1;
+            watch.keyboard.hear(&Segment { id, ..Segment::default() });
+            watch.keyboard.part();
+            if std::mem::take(&mut watch.keyboard.restarted) {
+                watch.caution.withdraw(&mut watch.scene);
+            }
+            watch.keyboard.tidying.forget();
+            watch.keyboard.pending.clear();
+            let note = cut_again.then(|| "끊김".to_owned());
+            let segment = Segment { id, state: SegmentState::Done, text, note, ..Segment::default() };
+            watch.caution.hear(&segment, &mut watch.scene);
+            assert!(watch.keyboard.late(&segment));
+            watch.scene.set_face(Face::Ready, watch.now());
+            assert!(watch.keyboard.turn());
+            watch.open_scene(voice);
+            watch.keyboard.tidy();
+            watch.wait(13_000);
+            assert!(!watch.keyboard.input.text().is_empty());
+            assert_eq!(watch.noted[0], !sends || cut_again, "{app:?} voice={voice} sends={sends}");
+        }
     }
 }
 
