@@ -53,6 +53,8 @@ pub trait Line {
     fn underline_last_line(&mut self, text: &str) -> Result<bool, Self::Error>;
     /// 커서 바로 앞의 글이 `text`면 그 글을 고른다. `before`는 방금 읽은 커서 앞의 글이다. [`pick_behind`](super::swap::pick_behind)를 부른다.
     fn pick_behind(&mut self, before: &str, text: &str) -> Result<Option<bool>, Self::Error>;
+    /// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 친다. [`underline_behind`](super::swap::underline_behind)를 부른다.
+    fn underline_behind(&mut self, text: &str) -> Result<(), Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -409,8 +411,9 @@ impl Pen {
         Ok(written)
     }
 
-    /// 글이 바뀔 때마다 입력란을 다시 여는 앱에서, 여러 번 바꿀 일을 한 번에 바꾼다. 처음 바꾼 뒤에 보낸 것은 버려지므로, 지우고 나서 넣으면
-    /// 말한 글이 없어진다.
+    /// 받아쓰는 동안 입력란을 다시 연 앱에서, 여러 번 바꿀 일을 한 번에 바꾼다. 글이 바뀔 때마다 다시 여는 앱이면 처음 바꾼 뒤에 보낸 것은
+    /// 버려지므로, 지우고 나서 넣으면 말한 글이 없어진다. 보통의 앱도 한 번 다시 열 수 있지만, 다시 여는 때가 들쭉날쭉한 앱과 구별하려다 말을
+    /// 잃느니 똑같이 다룬다.
     ///
     /// 바꿀 글이 커서 앞에 그대로 있지 않거나 한 번만 바꾸면 되는 일이면, 아무것도 하지 않고 `None`을 돌려준다.
     fn write_at_once<L: Line>(
@@ -503,6 +506,10 @@ impl Pen {
                 line.finish()?;
                 self.above.clear();
                 typing.loosen();
+                if put == new && !typing.speaks() {
+                    // 남은 글이 손으로 조합하던 글자뿐이면 자판이 다음 글자를 입력란에 바로 보낸다. 밑줄이 없으면 그 글자를 바꾸지 못한다.
+                    line.underline_behind(composed)?;
+                }
             }
         }
         Ok(Some(if commits { Written::Committed } else { Written::Kept }))
@@ -809,6 +816,10 @@ mod tests {
 
         fn underline_last_line(&mut self, _: &str) -> Result<bool, Infallible> {
             Ok(false)
+        }
+
+        fn underline_behind(&mut self, _: &str) -> Result<(), Infallible> {
+            Ok(())
         }
 
         fn pick_behind(&mut self, _: &str, _: &str) -> Result<Option<bool>, Infallible> {
