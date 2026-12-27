@@ -1699,10 +1699,10 @@ impl Typing {
 
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
     ///
-    /// 받아쓴 것은 모두 잊고, 입력란을 다시 여는 앱인지만 기억한다. 그런 앱에서는 나눠 지우면 뒤의 것이 버려진다.
+    /// 받아쓴 것은 모두 잊고, 입력란을 다시 여는 앱인지와 밑줄이 풀렸는지만 기억한다. 그런 앱에서는 나눠 지우면 뒤의 것이 버려진다.
     pub fn retract(&mut self) -> Vec<Edit> {
         let last = std::mem::take(self);
-        self.restless = last.restless;
+        (self.restless, self.loose) = (last.restless, last.loose);
         // 밑줄이 남아 있어도 그런 앱에서는 확정한 글과 함께 고르게 한다.
         let composed = match last.loose || last.restless {
             true => Edit::Retake(last.composed),
