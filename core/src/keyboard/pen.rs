@@ -188,8 +188,20 @@ impl Pen {
     }
 
     /// 커서 앞의 글이 쓴 직후에 읽은 것과 같은지 여부.
+    ///
+    /// 그때보다 길게 읽었을 수 있으므로 그때 읽은 길이만큼만 견준다. 쓴 직후에는 앱이 넣은 글을 아직 반영하지 않아 빈 글이나 일부만 읽혔을 수
+    /// 있어, 그 글로 끝나는 것만으로는 같은 자리가 아니다.
     fn looks_same(&self, before: &str) -> bool {
-        self.seen.as_ref().is_some_and(|(_, seen)| before.ends_with(seen.as_str()))
+        self.seen.as_ref().is_some_and(|(length, seen)| {
+            let mut left = *length;
+            let taken = before.chars().rev().take_while(|c| {
+                let fits = left.checked_sub(c.len_utf16());
+                left = fits.unwrap_or(0);
+                fits.is_some()
+            });
+            let tail: usize = taken.map(char::len_utf8).sum();
+            before[before.len() - tail..] == **seen
+        })
     }
 
     /// 줄바꿈이 든 글 `text`를 확정했으면 커서를 그 끝에 둔다.
@@ -973,6 +985,25 @@ mod tests {
             self.page.now = self.page.now.max(self.now);
             self.now = self.page.now;
             self.tidy()
+        }
+    }
+
+    #[test]
+    fn a_text_read_just_after_writing_matches_only_the_same_text() {
+        // 앱이 넣은 글을 늦게 반영하면 쓴 직후에는 빈 글이나 일부만 읽힌다. 커서를 옮긴 뒤의 글이 그것으로 끝난다고 같은 자리는 아니다.
+        for loose in [false, true] {
+            for (seen, now, stays) in
+                [("", "있던 글", false), ("글", "있던 글", false), ("하낫", "하낫", true), ("", "", true)]
+            {
+                let mut desk = Desk::new(Page::default());
+                desk.hear(0, SegmentState::Listening, "하나");
+                desk.pen.seen = Some((units("하나") + AROUND, seen.to_owned()));
+                desk.page = Page { text: now.to_owned(), now: desk.now, ..Page::default() };
+                desk.typing.loose = loose;
+                assert_eq!(desk.pen.stays(&mut desk.page, &desk.typing).unwrap(), stays, "{loose} {seen:?} {now:?}");
+                let grip = desk.pen.grip(&mut desk.page, &mut desk.typing).unwrap();
+                assert_eq!(grip == Grip::Held, stays, "{loose} {seen:?} {now:?}");
+            }
         }
     }
 
