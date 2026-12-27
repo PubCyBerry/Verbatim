@@ -18,6 +18,7 @@ mod reason;
 mod restore;
 mod spans;
 mod spare;
+mod start;
 pub(super) mod stem;
 mod tok;
 mod turn;
@@ -52,6 +53,27 @@ pub enum Kept {
 ///
 /// 어느 길로 정한 글이든 [`last::check`]를 지나야 넣는다.
 pub fn weigh(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+    let found = decide(said, answer, lines, doubtful);
+    // 꺼냈다가 그만둔 말도 말한 것이므로 되살려 놓고 다시 본다. 확인하면서 이미 되살렸으면 할 일이 없다.
+    let base = match &found {
+        Ok(Kept::Sure(text) | Kept::Told(Unsure { text, .. })) => text.as_str(),
+        Err(_) => answer,
+    };
+    let put_back = start::put_back(said, base);
+    let carried = start::carry(said, put_back.as_deref().unwrap_or(base));
+    let Some(text) = carried.or(put_back) else { return found };
+    let again = decide(said, &text, lines, doubtful)?;
+    // 받지 않을 답이었으면, 되살린 글이 말한 글에서 군말만 뺀 것일 때만 받는다. 답에 다른 잘못이 있었다.
+    if let (Err(fault), Kept::Sure(text) | Kept::Told(Unsure { text, .. })) = (found, &again)
+        && !start::is_whole(said, text)
+    {
+        return Err(fault);
+    }
+    Ok(again)
+}
+
+/// 답을 그대로 보고 정한 글.
+fn decide(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
     let first = first(said, answer, lines);
     if !doubtful {
         return first.and_then(|kept| if matches!(kept, Kept::Sure(_)) { Ok(kept) } else { Err(Fault::Mind) });

@@ -113,8 +113,8 @@ fn no_mixed_answer_stops_the_check() {
         if said.chars().count() > LONGEST {
             continue;
         }
-        let (lines, doubtful) = (dice.pick(2) == 0, dice.pick(2) == 0);
-        let checked = panic::catch_unwind(|| drop(Answer::check(&said, &answer, lines, doubtful)));
-        assert!(checked.is_ok(), "{said:?} -> {answer:?} {lines} {doubtful}");
+        let lines = dice.pick(2) == 0;
+        let checked = panic::catch_unwind(|| drop(Answer::check(&said, &answer, lines)));
+        assert!(checked.is_ok(), "{said:?} -> {answer:?} {lines}");
     }
 }

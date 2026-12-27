@@ -5,7 +5,7 @@
 
 use super::{
     Face,
-    card::{Card, Told},
+    card::Card,
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
 };
@@ -336,10 +336,6 @@ pub struct Scene {
     tidied: bool,
     /// 정리한 글을 넣고 아직 확인하지 못했는지 여부. 되돌리기 버튼의 자리를 비워 둔다.
     landing: bool,
-    /// 저절로 다듬으며 뺀 말을 알리는 글. 자판에서 되돌리기 버튼의 옆에 보인다.
-    tidied_note: Option<Told>,
-    /// 뺀 말을 알리는 글이 이때까지는 다른 알림보다 먼저 보인다.
-    telling: Option<u64>,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
     held_back: Option<u64>,
     /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
@@ -447,8 +443,6 @@ impl Scene {
             fixed: None,
             tidied: false,
             landing: false,
-            tidied_note: None,
-            telling: None,
             held_back: None,
             arranging: None,
             arranged: none,
@@ -731,9 +725,7 @@ impl Scene {
     /// 받아쓴 글을 지우거나 되돌리는 버튼. 붙여넣기 버튼이 없어도 그 자리를 비워 두어, 누르려는 사이에 옮겨지지 않는다.
     pub(super) fn undo_button(&self) -> Rect {
         let paste = self.paste_button();
-        // 뺀 말을 알릴 때는 글이 들어갈 폭이 먼저다.
-        let packed = !self.voice() && self.tidied_note.is_some() && !self.paste_shown();
-        Rect { x: if packed { paste.x } else { paste.x + paste.w }, w: self.named(), ..paste }
+        Rect { x: paste.x + paste.w, w: self.named(), ..paste }
     }
 
     /// 붙여넣기 버튼. 음성 판에서는 지우기 버튼과 말하는 언어의 버튼이, 자판에서는 고치기 버튼이 들어갈 폭을 남긴다. 모자라면 이름 없이
@@ -744,17 +736,10 @@ impl Scene {
         let fits = match self.voice() {
             true => room >= 2.0 * self.named(),
             // 고치기 버튼은 글을 골랐을 때만, 되돌리기 버튼은 고르지 않았을 때만 있다.
-            false if self.undo_placed() && self.tidied_note.is_some() => false,
             false if self.undo_placed() => self.tail() - x >= 2.0 * self.named(),
             false => self.tail() - self.dp(44.0) - x >= self.named(),
         };
         Rect { x, w: if fits { self.named() } else { self.dp(44.0) }, ..strip }
-    }
-
-    /// 붙여넣기의 그림과 되돌리기 버튼을 두고도 뺀 말을 알릴 폭이 남는지 여부. 모자라면 붙여넣기가 자리를 내어 준다.
-    fn note_fits(&self) -> bool {
-        let used = self.dp(4.0 + 44.0 + 4.0) + self.named();
-        self.tail() - self.lead() - used >= self.sp(64.0)
     }
 
     /// 가장 긴 언어의 이름이 들어가는 폭.
@@ -773,7 +758,6 @@ impl Scene {
             && self.pastes
             && self.clear.is_none()
             && self.undone.is_none()
-            && (self.voice() || self.tidied_note.is_none() || self.note_fits())
             // 음성 판에는 낱말의 제안이 나오지 않는다. 글을 복사했으면 적던 낱말을 마칠 때까지 기다리고, 그림은 제안이 없으면 보인다.
             && (self.voice()
                 || self.fresh
@@ -788,7 +772,8 @@ impl Scene {
 
     /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다.
     pub(super) fn suggestions_shown(&self) -> bool {
-        !self.paste_shown() && !self.undo_placed() && self.undone.is_none()
+        // 정리한 글을 확인하는 동안에는 다른 알림이 떠도 되돌리기 버튼의 자리를 비워 둔다.
+        !self.paste_shown() && !self.undo_placed() && !self.landing && self.undone.is_none()
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -880,40 +865,18 @@ impl Scene {
     ///
     /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다.
     pub(super) fn undo_placed(&self) -> bool {
-        self.undo_fits() && self.notice_shown().is_none()
-    }
-
-    /// 다른 알림이 없으면 [`Self::undo_placed`]인지 여부.
-    fn undo_fits(&self) -> bool {
         let speaking = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
         let undone = self.undo || self.tidied || self.landing || self.fixed.is_some();
         // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
         let here = self.voice() || self.untidies() && !self.chosen;
-        // 되돌리기 버튼을 잠시 내놓지 않을 때도 자리는 그대로 둔다. 옆의 알림이 가려지거나 그 자리에서 낱말의 제안이 눌리지 않는다.
-        undone && here && !speaking && (self.held_back.is_none() || self.untidies())
-    }
-
-    /// 뺀 말을 알리는 글이 다른 알림보다 먼저인지 여부. 글자를 치면 없어지므로 다른 알림이 끝나기를 기다리지 않는다.
-    fn tells_first(&self) -> bool {
-        self.telling.is_some() && self.tidied_note.is_some() && !self.voice() && self.undo_fits()
+        // 되돌리기 버튼을 잠시 내놓지 않을 때도 자리는 그대로 둔다. 그 자리에서 낱말의 제안이 눌리지 않는다.
+        let placed = undone && here && !speaking && (self.held_back.is_none() || self.untidies());
+        placed && self.notice_shown().is_none()
     }
 
     /// 판에 보이는 알림.
     pub(super) fn notice_shown(&self) -> Option<&str> {
-        self.notice.as_ref().filter(|_| !self.tells_first()).map(|(text, _)| text.as_str())
-    }
-
-    /// 뺀 말을 알리는 글이 먼저인 시간을 끝낸다. 그동안 가려져 있던 알림은 지금부터 보인다.
-    fn end_telling(&mut self, now: u64) {
-        let hidden = self.tells_first();
-        self.telling = None;
-        if let Some((_, until)) = self.notice.as_mut().filter(|_| hidden) {
-            *until = (*until).max(now + NOTICE);
-            if let Some((_, at)) = &mut self.after {
-                *at = (*at).max(*until);
-            }
-            (self.dirty, self.renamed) = (true, true);
-        }
+        self.notice.as_ref().map(|(text, _)| text.as_str())
     }
 
     /// 언어 목록의 칸.
@@ -1109,7 +1072,7 @@ impl Scene {
         (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
-        (self.card, self.tidied, self.landing, self.tidied_note, self.telling) = (None, false, false, None, None);
+        (self.card, self.tidied, self.landing) = (None, false, false);
         self.arranging = None;
         self.arranged.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
@@ -1156,9 +1119,8 @@ impl Scene {
                 self.clear_notice();
             }
             self.wave.clear();
-            self.end_telling(now);
             (self.undo, self.fixed, self.card) = (false, None, None);
-            (self.tidied, self.landing, self.tidied_note, self.held_back) = (false, false, None, None);
+            (self.tidied, self.landing, self.held_back) = (false, false, None);
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
@@ -1227,25 +1189,19 @@ impl Scene {
         if !tidied {
             self.hold_back(now);
         }
-        if !tidied && !self.landing {
-            self.end_telling(now);
-            self.tidied_note = None;
-        }
         self.tidied = tidied;
         (self.dirty, self.renamed) = (true, true);
     }
 
-    /// 정리한 글을 넣고 아직 확인하지 못했는지 알린다. 뺀 말은 그 전에도 알리지만, 되돌릴 수 있게 될 때까지 버튼의 자리를 비워 둔다.
+    /// 정리한 글을 넣고 아직 확인하지 못했는지 알린다. 되돌릴 수 있게 될 때까지 버튼의 자리를 비워 둔다.
     ///
-    /// 그 자리에 지우기 버튼을 두면 되돌리려던 손가락이 말한 글을 모두 지운다. 확인하지 못하고 끝나면 알림을 치우고, 그 자리에 나올
+    /// 그 자리에 지우기 버튼을 두면 되돌리려던 손가락이 말한 글을 모두 지운다. 확인하지 못하고 끝나면 그 자리에 나올
     /// 지우기 버튼과 낱말의 제안을 잠시 내놓지 않는다.
     pub fn set_landing(&mut self, landing: bool, now: u64) {
         if self.landing == landing {
             return;
         }
         if !landing && !self.tidied {
-            self.end_telling(now);
-            self.tidied_note = None;
             self.hold_back(now);
             if !self.voice() {
                 self.undone = Some(now + CLEAR);
@@ -1253,26 +1209,6 @@ impl Scene {
         }
         self.landing = landing;
         (self.dirty, self.renamed) = (true, true);
-    }
-
-    /// 저절로 다듬으며 뺀 말을 정한다. 자판에서 되돌리기 버튼과 함께 보이고 함께
-    /// 없어진다. 음성 판에서는 카드로 알리므로 보이지 않는다.
-    pub fn set_tidied_note(&mut self, note: Option<Told>, now: u64) {
-        let note = note.filter(|_| self.tidied || self.landing);
-        if self.tidied_note != note {
-            self.end_telling(now);
-            self.telling = note.is_some().then_some(now + NOTICE);
-            self.tidied_note = note;
-            (self.dirty, self.renamed) = (true, true);
-        }
-    }
-
-    /// 자판에 보이는, 뺀 말을 알리는 글과 그 자리.
-    pub(super) fn note_shown(&self) -> Option<(&Told, Rect)> {
-        let note = self.tidied_note.as_ref().filter(|_| !self.voice() && self.undo_placed())?;
-        let undo = self.undo_button();
-        let x = undo.x + undo.w + self.dp(4.0);
-        Some((note, Rect { x, w: self.tail() - x, ..undo }))
     }
 
     /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판에서는 마이크 버튼 안에,
@@ -1365,14 +1301,6 @@ impl Scene {
         }
     }
 
-    /// 카드를 치운다. 고치기의 진행 상황은 그대로 둔다.
-    pub fn drop_card(&mut self, now: u64) {
-        if self.card.take().is_some() {
-            self.renamed = true;
-            self.place_bar(false, now);
-        }
-    }
-
     /// 언어 모델이 고친 글을 보여 준다.
     pub fn show_card(&mut self, card: Option<Card>, now: u64) {
         if self.card == card && card.is_none() {
@@ -1431,7 +1359,6 @@ impl Scene {
 
     /// 이 글을 알리지 않는다. 알리고 있었으면 치울 시각이고, 아직 보이지 않았으면 그 시각이 없다.
     pub fn withdraw(&mut self, text: &str) -> Option<Option<u64>> {
-        let hidden = self.tells_first();
         let waited = self.later.take_if(|later| later == text).is_some()
             | self.after.take_if(|(after, _)| after == text).is_some();
         let shown = self.notice.take_if(|(notice, _)| notice == text).map(|(_, until)| until);
@@ -1439,7 +1366,7 @@ impl Scene {
             (self.dirty, self.renamed) = (true, true);
         }
         match shown {
-            Some(until) => Some((!hidden).then_some(until)),
+            Some(until) => Some(Some(until)),
             None => waited.then_some(None),
         }
     }
@@ -1487,11 +1414,10 @@ impl Scene {
         }
     }
 
-    /// 지금 보이는 알림이나 뺀 말을 알리는 글이 있으면 그것을 읽을 시간을 준 뒤에 보인다. 바로 보이면 그 글과 되돌리기 버튼을 가린다.
+    /// 지금 보이는 알림이나 카드가 있으면 그것을 읽을 시간을 준 뒤에 보인다. 바로 보이면 그 글과 되돌리기 버튼을 가린다.
     pub fn tell_after(&mut self, text: String, now: u64) {
         let notice = self.notice.as_ref().map(|(_, until)| *until);
-        let dropped = self.tidied_note.is_some() || self.card.is_some();
-        match notice.or(dropped.then_some(now + NOTICE)) {
+        match notice.or(self.card.is_some().then_some(now + NOTICE)) {
             Some(at) => self.after = Some((text, at)),
             None => self.tell(text, now),
         }
@@ -1686,7 +1612,7 @@ impl Scene {
     pub fn wake(&self) -> Option<u64> {
         let words = self.fingers.iter().filter(|finger| matches!(finger.target, Some(Target::Suggestion(_))));
         let forget = words.map(|finger| finger.since + FORGET).min();
-        let notice = self.notice.as_ref().filter(|_| !self.tells_first()).map(|(_, until)| *until);
+        let notice = self.notice.as_ref().map(|(_, until)| *until);
         let rumble = self.rumble;
         [
             self.keys.wake(),
@@ -1701,8 +1627,7 @@ impl Scene {
             self.arranging,
             forget,
             notice,
-            self.telling,
-            self.after.as_ref().filter(|_| !self.tells_first()).map(|(_, at)| *at),
+            self.after.as_ref().map(|(_, at)| *at),
         ]
         .into_iter()
         .flatten()
@@ -1735,15 +1660,11 @@ impl Scene {
             self.busy_next = Some(now + BUSY);
             self.dirty = true;
         }
-        if due(self.telling) {
-            self.end_telling(now);
-        }
-        if !self.tells_first() && due(self.notice.as_ref().map(|(_, until)| *until)) {
+        if due(self.notice.as_ref().map(|(_, until)| *until)) {
             self.notice = None;
             (self.dirty, self.renamed) = (true, true);
         }
-        let waits = self.tells_first();
-        if let Some((text, _)) = self.after.take_if(|(_, at)| !waits && *at <= now) {
+        if let Some((text, _)) = self.after.take_if(|(_, at)| *at <= now) {
             self.tell(text, now);
         }
         if due(self.settling) {
@@ -2216,9 +2137,6 @@ impl Scene {
                     None => "받아쓴 글 지우기",
                 };
                 nodes.add(Target::Undo, self.undo_button(), name);
-            }
-            if let Some((note, area)) = self.note_shown() {
-                nodes.add(Target::Card, area, &note.text());
             }
             if self.voice() && self.speech_shown() {
                 nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));

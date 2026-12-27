@@ -1,15 +1,15 @@
-//! 뺀 말의 알림이 화면에 정말 보이는지 본다. 흉내 낸 키보드에 실제 [`Scene`]을 붙이고, 그릴 때마다 보이는 것과 눌리는 것을 살핀다.
+//! 되돌리기 버튼과 끊긴 구간의 안내가 화면에 맞게 보이는지 본다. 흉내 낸 키보드에 실제 [`Scene`]을 붙이고, 그릴 때마다 보이는 것과 눌리는
+//! 것을 살핀다.
 //!
-//! 끊긴 구간의 안내도 함께 본다. 앱의 `show_undo`, `tell_dropped`, `tell_cut_short`, `told_about`, `keep`을 옮겨 적었으므로 그 함수를 고치면 여기도 고친다.
+//! 앱의 `show_undo`, `tell_cut_short`, `keep`을 옮겨 적었으므로 그 함수를 고치면 여기도 고친다.
 
 use super::{
-    told::{PLACES, reply, spoken},
+    sent::{PLACES, reply, spoken},
     *,
 };
 use crate::{
     keyboard::{
         Face,
-        card::{Card, Told},
         caution::Caution,
         scene::{Enter, Order, Scene, Shape, Target},
     },
@@ -74,15 +74,6 @@ enum End {
     /// 할 수 없는 일이라 세지 않는다.
     Skipped,
     Over,
-    /// 뺀 말이 보이지 않은 채로 글이 나갔거나 남았다.
-    Hidden,
-}
-
-/// `text`에서 빠진 말.
-fn gone(text: &str) -> impl Iterator<Item = &'static str> {
-    let places = PLACES.into_iter().flatten();
-    let gone = places.filter(|(old, new)| text.contains(&format!("{new}에")) && !text.contains(&format!("{old}은 닫")));
-    gone.map(|(old, _)| old)
 }
 
 struct Watch {
@@ -90,10 +81,6 @@ struct Watch {
     scene: Scene,
     /// 지금까지 말한 수.
     said: usize,
-    /// 앱의 `told`와 같다.
-    told: Option<String>,
-    /// 지금까지 화면에 보인 말.
-    seen: Vec<String>,
     /// "완료" 뒤에 글이 바뀌면 입력란을 늦게 다시 여는 앱인지 여부.
     late: bool,
     /// "완료" 뒤에 정리한 글이 들어가지 않는지 여부.
@@ -106,6 +93,8 @@ struct Watch {
     noted: [bool; 2],
     /// 칸이 빈 시각.
     sent: Option<u64>,
+    /// 되돌리기 버튼이 보인 적이 있는지 여부.
+    reverted: bool,
     wrong: Vec<String>,
 }
 
@@ -115,8 +104,6 @@ impl Watch {
             keyboard: Keyboard::new(app, FIELD, true, ("", "")),
             scene: Scene::new(Memory::default()),
             said: 0,
-            told: None,
-            seen: Vec::new(),
             late,
             loses,
             landing: false,
@@ -124,6 +111,7 @@ impl Watch {
             caution: Caution::default(),
             noted: [false; 2],
             sent: None,
+            reverted: false,
             wrong: Vec::new(),
         };
         watch.keyboard.voice = voice;
@@ -142,15 +130,13 @@ impl Watch {
         let cursor = Cursor { start: 0, end: 0, composed: -1 };
         self.caution.reopen(&mut self.scene, true);
         self.scene.open(Editor::from_editor(1, 0), &before, cursor, Enter::Line, voice);
-        self.told = None;
     }
 
-    /// 앱의 `told_about`과 같다. 정리한 글을 넣고 아직 확인하지 못했으면 참이 함께 온다.
-    fn told_about(&self) -> (Typing, bool) {
+    /// 정리한 글을 넣고 아직 확인하지 못했으면, 들어간 것으로 본 받아쓰기.
+    fn putting(&self) -> Option<Typing> {
         let keyboard = &self.keyboard;
         let unsure = keyboard.unsure.as_ref().filter(|_| !keyboard.called);
-        let put = unsure.and_then(|(swap, held)| keyboard.typing.putting(&swap.from, &swap.to, *held));
-        put.map_or_else(|| (keyboard.typing.clone(), false), |typing| (typing, true))
+        unsure.and_then(|(swap, held)| keyboard.typing.putting(&swap.from, &swap.to, *held))
     }
 
     /// 앱의 `show_undo`와 같다.
@@ -158,32 +144,8 @@ impl Watch {
         let (now, stale) = (self.now(), self.keyboard.stale);
         self.scene.set_undo(!self.keyboard.typing.typed().is_empty() && !stale);
         self.scene.set_tidied(self.keyboard.typing.untidy().is_some() && !stale, now);
-        let (about, put) = self.told_about();
-        self.landing = put && about.untidy().is_some() && !stale;
+        self.landing = self.putting().is_some_and(|typing| typing.untidy().is_some()) && !stale;
         self.scene.set_landing(self.landing, now);
-        let dropped = self.keyboard.tidying.dropped(&about).filter(|_| !stale);
-        if self.told.is_some() && self.told != dropped {
-            self.told = None;
-            self.scene.set_tidied_note(None, now);
-            self.scene.drop_card(now);
-        }
-    }
-
-    /// 앱의 `tell_dropped`와 같다.
-    fn tell_dropped(&mut self) {
-        self.show_undo();
-        let (keyboard, now) = (&self.keyboard, self.now());
-        let ready = !keyboard.listening && keyboard.pending.is_empty();
-        if !ready || keyboard.stale || keyboard.closed || self.told.is_some() {
-            return;
-        }
-        let (about, _) = self.told_about();
-        let Some((dropped, undo)) = keyboard.tidying.dropped(&about).zip(about.untidy()) else { return };
-        self.scene.set_tidied_note(Some(Told::new(&dropped, &undo.from)), now);
-        if self.scene.choice() == Some(true) {
-            self.scene.show_card(Some(Card::dropped(&undo.to, &undo.from, &dropped)), now);
-        }
-        self.told = Some(dropped);
     }
 
     /// 앱의 `tell_cut_short`와 같다.
@@ -215,7 +177,6 @@ impl Watch {
     /// 앱의 `keep`과 같다.
     fn keep(&mut self) {
         self.keyboard.tidying.forget();
-        self.told = None;
         self.scene.show_card(None, self.now());
     }
 
@@ -227,31 +188,21 @@ impl Watch {
     fn paint(&mut self) {
         let was = self.landing;
         let opened = std::mem::take(&mut self.keyboard.opened);
-        self.tell_dropped();
+        self.show_undo();
         self.tell_cut_short();
         if opened {
             let voice = self.scene.choice().expect("a board is shown");
             self.open_scene(voice);
-            self.tell_dropped();
+            self.show_undo();
             self.tell_cut_short();
         }
         let now = self.now();
-        if self.has(Target::Card) {
-            self.seen.extend(self.told.clone());
-            let text = self.keyboard.input.text();
-            let sending = self.sent.is_some_and(|sent| now <= sent + 500);
-            if gone(&text).next().is_none() && !self.landing && !sending {
-                self.wrong.push(format!("nothing is left out of {text:?} but it is told"));
-            }
-        }
+        self.reverted |= self.has(Target::Undo) && self.scene.reverts();
         if self.scene.notice_shown() == Some(CUT_SHORT) {
             self.noted[0] = true;
             let sending = self.sent.is_some_and(|sent| now <= sent + 500);
             if self.keyboard.input.text().trim().is_empty() && !sending {
                 self.wrong.push("a text that is gone is told to be cut short".to_owned());
-            }
-            if self.told.as_ref().is_some_and(|told| !self.seen.contains(told)) {
-                self.wrong.push("the cut is told before what is left out".to_owned());
             }
         }
         if self.landing {
@@ -272,12 +223,6 @@ impl Watch {
         } else if was && self.has(Target::Undo) && !self.scene.reverts() {
             self.wrong.push("the text can be erased where it was to be reverted".to_owned());
         }
-    }
-
-    /// `text`에서 빠졌는데 화면에 보인 적이 없는 말이 있으면 [`End::Hidden`].
-    fn end(&self, text: &str) -> End {
-        let hidden = gone(text).any(|old| !self.seen.iter().any(|seen| seen.contains(old)));
-        if hidden { End::Hidden } else { End::Over }
     }
 
     fn wait(&mut self, time: u64) {
@@ -333,10 +278,7 @@ impl Watch {
                 self.keyboard.tidy();
             }
             Act::Send if !keyboard.input.text.is_empty() => {
-                let sent = keyboard.input.clear();
-                if self.end(&sent) == End::Hidden {
-                    return Err(End::Hidden);
-                }
+                keyboard.input.clear();
                 self.sent = Some(now);
                 self.keyboard.wait(100);
             }
@@ -386,12 +328,12 @@ impl Watch {
                 self.scene = scene;
                 self.open_scene(voice);
                 if !goes_on {
-                    return Err(self.end(&self.keyboard.input.text()));
+                    return Err(End::Over);
                 }
                 self.keyboard.opened = false;
                 self.keyboard.tidy();
             }
-            Act::Leave | Act::Close => return Err(self.end(&self.keyboard.input.text())),
+            Act::Leave | Act::Close => return Err(End::Over),
             Act::Wait => {
                 self.reopen();
                 self.wait(1500);
@@ -410,7 +352,7 @@ impl Watch {
     }
 
     /// 말을 마치고 답을 모두 받는다.
-    fn finish(&mut self) -> End {
+    fn finish(&mut self) {
         let _ = self.act(Act::Finish);
         self.wait(50);
         self.reopen();
@@ -423,7 +365,7 @@ impl Watch {
             self.wrong.push("the place is left empty".to_owned());
         }
         if self.cut {
-            // 뺀 말과 다른 안내가 먼저 보이는 시간까지 기다린다.
+            // 다른 안내가 먼저 보이는 시간까지 기다린다.
             for _ in 0..13 {
                 self.wait(if self.noted[0] { 0 } else { 1000 });
             }
@@ -432,11 +374,10 @@ impl Watch {
                 self.wrong.push(format!("{left:?} is cut short but it is not told"));
             }
         }
-        self.end(&self.keyboard.input.text())
     }
 }
 
-/// 잘못된 순서와, 뺀 말이 보인 순서의 수. `begun`이면 앞서 정리한 글에 이어서 말한다.
+/// 잘못된 순서와, 되돌리기 버튼이 보인 순서의 수. `begun`이면 앞서 정리한 글에 이어서 말한다.
 fn watch(app: App, voice: bool, [late, loses, begun, cut]: [bool; 4], length: usize) -> (Vec<String>, usize) {
     let (mut wrong, mut seen) = (Vec::new(), 0);
     let mut order = vec![0; length];
@@ -457,12 +398,11 @@ fn watch(app: App, voice: bool, [late, loses, begun, cut]: [bool; 4], length: us
                 break;
             }
         }
-        let end = end.unwrap_or_else(|| watch.finish());
-        if end != End::Skipped {
-            seen += usize::from(!watch.seen.is_empty());
-            if end == End::Hidden {
-                watch.wrong.push("it is left out without being seen".to_owned());
-            }
+        if end.is_none() {
+            watch.finish();
+        }
+        if end != Some(End::Skipped) {
+            seen += usize::from(watch.reverted);
             wrong.extend(watch.wrong.first().map(|why| format!("{why}: {done:?}")));
         }
         // 일찍 끝난 순서의 뒤는 달라도 같은 순서다.
@@ -537,9 +477,9 @@ fn a_cut_that_was_sent_is_not_told_when_the_keyboard_is_closed_and_opened_again(
     }
 }
 
-/// 끊긴 구간의 안내는 그 글이 있을 때만, 뺀 말을 알린 다음에 보인다. `LENGTH`로 일의 수를 늘려 볼 수 있다.
+/// 되돌리기 버튼은 되돌릴 수 있을 때만, 끊긴 구간의 안내는 그 글이 있을 때만 보인다. `LENGTH`로 일의 수를 늘려 볼 수 있다.
 #[test]
-fn whatever_is_left_out_is_seen_on_the_screen_in_any_order() {
+fn what_can_be_undone_and_what_was_cut_are_shown_in_any_order() {
     let length = std::env::var("LENGTH").ok().and_then(|text| text.parse().ok()).unwrap_or(2);
     let mut report = String::new();
     for (app, late, loses) in [
@@ -555,7 +495,8 @@ fn whatever_is_left_out_is_seen_on_the_screen_in_any_order() {
             let length = length + usize::from(loses && !begun);
             let (wrong, seen) = watch(app, voice, [late, loses, begun, cut], length);
             let name = format!("{app:?} late={late} loses={loses} voice={voice} begun={begun} cut={cut}");
-            assert!(seen > 0, "{name}");
+            // 끊긴 구간의 안내는 되돌리기 버튼을 가린다.
+            assert!(seen > 0 || cut, "{name}");
             if !wrong.is_empty() {
                 let some = wrong[..wrong.len().min(4)].join("\n  ");
                 report += &format!("{name}: {} wrong, {seen} seen\n  {some}\n", wrong.len());
