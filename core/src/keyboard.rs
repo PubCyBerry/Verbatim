@@ -1143,6 +1143,14 @@ impl Typing {
         self.part(edits)
     }
 
+    /// 확정하지 않은 글이 손으로 조합하는 글자뿐인지 여부. 글이 없는 구간이 함께 기다려도 참이다.
+    ///
+    /// 그 구간이 글 없이 끝나면 자판이 다음 글자를 입력란에 바로 보내므로, 이 글자에는 밑줄이 있어야 한다.
+    pub fn shows_only_hand(&self) -> bool {
+        let mut shown = self.waiting.iter().filter(|w| !w.text.is_empty());
+        shown.next().is_some_and(|first| first.id.is_none() && !first.is_done()) && shown.next().is_none()
+    }
+
     /// 손으로 친 글이, 등록한 글로 바꾸기를 기다리느라 입력란에서 빠져 있는지 여부.
     pub fn withholds(&self) -> bool {
         self.halted && self.waiting.iter().any(|w| w.id.is_none() && !w.text.is_empty())

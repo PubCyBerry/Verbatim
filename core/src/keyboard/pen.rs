@@ -318,6 +318,15 @@ impl Pen {
     ///
     /// 읽지 못했을 때는 글을 버리지 않는다. 이미 적힌 글의 뒤에 더할 수 있으면 더하고, 아니면 두 번 적히더라도 넣는다.
     pub fn write<L: Line>(&mut self, line: &mut L, typing: &mut Typing, edits: Vec<Edit>) -> Result<Written, L::Error> {
+        let written = self.write_all(line, typing, edits)?;
+        if typing.is_restless() && typing.loose && typing.shows_only_hand() && written != Written::Lost {
+            // 쓰는 동안 밑줄이 없어졌다. 자판이 다음 글자를 입력란에 바로 보내면 이 글자를 바꾸지 못하고 그 뒤에 붙인다.
+            line.underline_behind(typing.composed())?;
+        }
+        Ok(written)
+    }
+
+    fn write_all<L: Line>(&mut self, line: &mut L, typing: &mut Typing, edits: Vec<Edit>) -> Result<Written, L::Error> {
         if typing.is_restless()
             && let Some(written) = self.write_at_once(line, typing, &edits)?
         {
@@ -467,7 +476,7 @@ impl Pen {
             }
         }
         // 손으로 조합하던 글자만 남는데 읽지 못하면 밑줄을 다시 칠 수 없다. 말한 글을 먼저 확정하고 그 글자를 따로 넣는다.
-        let hand = commits && !composed.is_empty() && !typing.speaks();
+        let hand = commits && typing.shows_only_hand();
         if hand && self.read(line, 1)?.is_none() {
             return Ok(None);
         }
@@ -522,10 +531,6 @@ impl Pen {
                 line.finish()?;
                 self.above.clear();
                 typing.loosen();
-                if put == new && !typing.speaks() {
-                    // 남은 글이 손으로 조합하던 글자뿐이면 자판이 다음 글자를 입력란에 바로 보낸다. 밑줄이 없으면 그 글자를 바꾸지 못한다.
-                    line.underline_behind(composed)?;
-                }
             }
         }
         Ok(Some(if commits { Written::Committed } else { Written::Kept }))
