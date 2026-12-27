@@ -2176,7 +2176,7 @@ impl Keyboard {
         if !silent && !self.stale && self.typing.as_ref().is_some_and(Typing::needs_look) {
             // 보낸 뒤 비워졌거나 커서를 옮긴 것을 시스템이 아직 알리지 않았을 수 있다.
             let before = self.text_before(env, BEFORE)?;
-            self.stale = self.typing.as_ref().is_some_and(|typing| typing.has_left(before.as_deref()));
+            self.stale = self.typing.as_mut().is_some_and(|typing| typing.has_left(before.as_deref()));
         }
         self.look_around(env)?;
         if self.call(env, segment)? {
