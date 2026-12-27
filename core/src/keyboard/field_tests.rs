@@ -3935,3 +3935,31 @@ fn a_word_that_was_there_stays_when_the_cursor_is_moved_behind_it() {
         }
     }
 }
+
+/// 마이크를 켜고 말하기 전에 커서를 옮기면, 알림이 오기 전에 말해도 옮긴 자리에 최종 글까지 들어간다.
+#[test]
+fn speech_goes_to_where_the_cursor_was_moved_before_speaking() {
+    for app in [App::Plain, App::Restless, App::Paragraphs] {
+        for reopens in [false, true] {
+            let mut keyboard = Keyboard::new(app, FIELD, true, ("네 그래요. ", ""));
+            keyboard.start();
+            keyboard.touch();
+            keyboard.input.touch(2);
+            keyboard.next = 1;
+            let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                let language = Some("ko".to_owned());
+                keyboard.hear(&Segment { state, text: text.to_owned(), language, ..Segment::default() });
+                keyboard.tidy();
+            };
+            hear(&mut keyboard, SegmentState::Listening, "내일");
+            if reopens {
+                keyboard.input.loosen();
+                keyboard.input.updates.clear();
+                keyboard.reopen();
+            }
+            hear(&mut keyboard, SegmentState::Done, "내일은 쉬어요.");
+            let text = keyboard.input.text();
+            assert!(text.starts_with("네 내일은 쉬어요") && text.contains("그래요."), "{app:?} {reopens}: {text:?}");
+        }
+    }
+}
