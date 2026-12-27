@@ -439,6 +439,15 @@ fn parse(path: &Path) -> Option<Record> {
     }
     record.segments.retain(|s| s.state == SegmentState::Done);
     record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
+    for said in record.segments.iter_mut().filter_map(|s| s.said.as_mut()) {
+        // 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
+        let mut end = 0;
+        said.edits.retain(|edit| {
+            let fits = edit.start >= end && said.text.get(edit.start..edit.end).is_some();
+            end = if fits { edit.end } else { end };
+            fits
+        });
+    }
     Some(record)
 }
 
@@ -450,7 +459,7 @@ fn report(path: &Path, result: io::Result<()>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
-    use verbatim_core::state::SegmentState;
+    use verbatim_core::{shown::removed_words, state::SegmentState};
 
     use super::*;
 
@@ -505,6 +514,38 @@ mod tests {
         assert_eq!(previews, [("둘".to_owned(), Source::App), ("하나".to_owned(), Source::Keyboard)]);
         let record = records.load(100).unwrap();
         assert_eq!((record.names.len(), record.segments[0].words.len(), record.segments[0].turns.len()), (1, 1, 1));
+    }
+
+    #[test]
+    fn edits_that_do_not_fit_the_text_are_left_out() {
+        // 글자의 가운데, 글의 뒤, 앞뒤가 바뀐 자리, 겹치는 자리, 차례가 바뀐 자리다.
+        for (edits, left) in [
+            (vec![(0, 3), (5, 8)], 1),
+            (vec![(0, 3), (4, 90)], 1),
+            (vec![(0, 3), (8, 4)], 1),
+            (vec![(0, 7), (4, 8)], 1),
+            (vec![(4, 8), (0, 3)], 1),
+            (vec![(0, 3), (4, 8)], 2),
+        ] {
+            let dir = tempdir().unwrap();
+            let folder = dir.path().join("records");
+            fs::create_dir_all(&folder).unwrap();
+            let edits: Vec<_> = edits
+                .into_iter()
+                .map(|(start, end)| format!(r#"{{"start":{start},"end":{end},"text":"","kind":"filler"}}"#))
+                .collect();
+            let saved = format!(
+                r#"{{"segment":{{"id":0,"state":"done","text":"내일","said":{{"text":"음 어 내일","edits":[{}]}}}}}}"#,
+                edits.join(",")
+            );
+            fs::write(folder.join("100.jsonl"), saved).unwrap();
+            let mut segment = Records::open(dir.path()).load(100).unwrap().segments.remove(0);
+            assert_eq!(segment.said.as_ref().unwrap().edits.len(), left, "{edits:?}");
+            // 뺀 말을 보이고, 말한 그대로 바꿨다가 되돌려도 종료되지 않는다.
+            removed_words(&segment);
+            segment.use_said(true);
+            segment.use_said(false);
+        }
     }
 
     #[test]
