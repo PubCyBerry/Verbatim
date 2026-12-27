@@ -1698,13 +1698,18 @@ impl Typing {
     }
 
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
-    pub fn retract(self) -> Vec<Edit> {
-        let composed = match self.loose {
-            true => Edit::Retake(self.composed),
+    ///
+    /// 받아쓴 것은 모두 잊고, 입력란을 다시 여는 앱인지만 기억한다. 그런 앱에서는 나눠 지우면 뒤의 것이 버려진다.
+    pub fn retract(&mut self) -> Vec<Edit> {
+        let last = std::mem::take(self);
+        self.restless = last.restless;
+        // 밑줄이 남아 있어도 그런 앱에서는 확정한 글과 함께 고르게 한다.
+        let composed = match last.loose || last.restless {
+            true => Edit::Retake(last.composed),
             false => Edit::Compose(String::new()),
         };
-        let waits = !self.waiting.is_empty();
-        waits.then_some(composed).into_iter().chain([Edit::Remove(self.typed.to_string())]).collect()
+        let waits = !last.waiting.is_empty();
+        waits.then_some(composed).into_iter().chain([Edit::Remove(last.typed.to_string())]).collect()
     }
 
     /// 입력란에 밑줄을 그어 보여 주는 글.

@@ -2758,7 +2758,7 @@ mod review;
 fn take_back(keyboard: &mut Keyboard) {
     keyboard.grip();
     let mut typing = std::mem::take(&mut keyboard.typing);
-    let edits = std::mem::take(&mut typing).retract();
+    let edits = typing.retract();
     done(keyboard.pen.write(&mut keyboard.input, &mut typing, edits));
     // 앱은 다음에 말할 때 받아쓰기를 새로 만든다.
     let around = keyboard.input.around(&keyboard.listing);
@@ -3474,5 +3474,36 @@ fn speech_stays_whenever_the_field_is_reopened_after_a_change() {
         let text = keyboard.input.text();
         let once = (0..5).all(|id| text.matches(&Said::new(id, false).partial()).count() == 1);
         assert!(once && text.starts_with("앞말 "), "{seed} {text:?} {log:?}");
+    }
+}
+
+/// 버리거나 지우면 확정한 글과 밑줄 친 글이 함께 없어진다. 글이 바뀔 때마다 다시 여는 앱에서는 나눠 지우면 뒤의 것이 버려진다.
+#[test]
+fn everything_said_is_taken_back_at_once() {
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        for around in [("", ""), ("앞말 ", ""), ("앞말\n", "\n뒷말")] {
+            for [first, second] in [["하나예요.", "둘"], ["네.", "네"]] {
+                let mut keyboard = Keyboard::new(app, FIELD, false, around);
+                keyboard.start();
+                keyboard.next = 0;
+                for (id, state, text) in [
+                    (0, SegmentState::Listening, first.trim_end_matches('.')),
+                    (0, SegmentState::Done, first),
+                    (1, SegmentState::Listening, second),
+                ] {
+                    keyboard.next = id + 1;
+                    let language = Some("ko".to_owned());
+                    keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                    keyboard.tidy();
+                    keyboard.wait(if state == SegmentState::Done { 5000 } else { 0 });
+                }
+                let why = format!("{app:?} {around:?} {first}");
+                let typing = &keyboard.typing;
+                assert!(!typing.typed().is_empty() && !typing.composed().is_empty(), "{why}");
+                take_back(&mut keyboard);
+                let left = keyboard.input.text();
+                assert_eq!(left.trim_end(), app.shows(&format!("{}{}", around.0, around.1)).trim_end(), "{why}");
+            }
+        }
     }
 }

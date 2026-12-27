@@ -423,14 +423,15 @@ impl Pen {
         edits: &[Edit],
     ) -> Result<Option<Written>, L::Error> {
         let (mut old, mut new, mut composed) = (String::new(), String::new(), "");
-        let (mut commits, mut removes) = (false, false);
+        let (mut commits, mut removes, mut composes) = (false, false, false);
         // 밑줄만 없애는 것은 글을 바꾸지 않는다.
         let settles = edits.first() == Some(&Edit::Settle);
         let edits = &edits[usize::from(settles)..];
         for edit in edits {
             match edit {
                 Edit::Retake(text) if old.is_empty() && new.is_empty() => old.clone_from(text),
-                Edit::Remove(text) if new.is_empty() => {
+                // 밑줄 친 글을 비운 뒤면 확정한 글은 아직 커서 바로 앞에 있지 않다.
+                Edit::Remove(text) if new.is_empty() && !composes => {
                     old.insert_str(0, text);
                     removes = true;
                 }
@@ -441,6 +442,7 @@ impl Pen {
                 Edit::Compose(text) if composed.is_empty() => {
                     new += text;
                     composed = text;
+                    composes = true;
                 }
                 _ => return Ok(None),
             }
