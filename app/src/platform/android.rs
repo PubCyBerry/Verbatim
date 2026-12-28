@@ -69,6 +69,9 @@ static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
 /// 자동 시험을 실행할 때 쓰는 activity의 이름. adb와 시스템만 열 수 있다(app/android/AndroidManifest.xml).
 const AUTOTEST: &str = "dev.verbatim.demo.Autotest";
 
+/// 다른 앱의 "공유"로 여는 이름. `app/android/AndroidManifest.xml`에 있다.
+const SHARE: &str = "dev.verbatim.demo.Share";
+
 /// 시스템이 이 라이브러리를 읽었다. 다른 함수보다 먼저 불리므로, 제어부를 만들기 전에 난 panic도 앱을 끝낸다.
 #[unsafe(export_name = "JNI_OnLoad")]
 extern "system" fn on_load(_: *mut jni::sys::JavaVM, _: *mut std::ffi::c_void) -> jni::sys::jint {
@@ -297,22 +300,27 @@ pub fn close_screen() {
     on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[])?.v());
 }
 
-/// 자동 시험의 값. 다른 앱도 [`MainActivity`](service::ACTIVITY)는 열 수 있으므로 [`AUTOTEST`]로 연 것만 읽는다.
-fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
-    // Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY. 최근 앱 목록에서 열면 지난 실행의 extra가 다시 온다.
+/// activity를 이 이름으로 새로 열었는지 여부.
+fn opened_as(env: &mut JNIEnv, intent: &JObject, name: &str) -> JniResult<bool> {
+    // Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY. 최근 앱 목록에서 열면 지난 실행의 intent가 다시 온다.
     const FROM_HISTORY: i32 = 0x0010_0000;
-    let mut extras = Extras::new();
     let component = env.call_method(intent, "getComponent", "()Landroid/content/ComponentName;", &[])?.l()?;
     if component.is_null() {
-        return Ok(extras);
+        return Ok(false);
     }
     let class = env.call_method(&component, "getClassName", "()Ljava/lang/String;", &[])?.l()?;
-    if to_text(env, &class)? != AUTOTEST {
+    let flags = env.call_method(intent, "getFlags", "()I", &[])?.i()?;
+    Ok(to_text(env, &class)? == name && flags & FROM_HISTORY == 0)
+}
+
+/// 자동 시험의 값. 다른 앱도 [`MainActivity`](service::ACTIVITY)는 열 수 있으므로 [`AUTOTEST`]로 연 것만 읽는다.
+fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
+    let mut extras = Extras::new();
+    if !opened_as(env, intent, AUTOTEST)? {
         return Ok(extras);
     }
-    let flags = env.call_method(intent, "getFlags", "()I", &[])?.i()?;
     let bundle = env.call_method(intent, "getExtras", "()Landroid/os/Bundle;", &[])?.l()?;
-    if bundle.is_null() || flags & FROM_HISTORY != 0 {
+    if bundle.is_null() {
         return Ok(extras);
     }
     let keys = env.call_method(&bundle, "keySet", "()Ljava/util/Set;", &[])?.l()?;
