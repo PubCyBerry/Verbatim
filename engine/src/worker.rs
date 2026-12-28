@@ -847,13 +847,18 @@ mod tests {
         worker.submit_final(9, near(8), pcm(95), AsrOptions::default());
         worker.dictation_ended(true);
         assert_eq!(next(), "70 80 90");
-        while !worker.is_idle() {
-            thread::yield_now();
-        }
+        // 결과를 알린 뒤에 하던 일을 비우므로, 지운 것은 그 뒤에 본다.
+        let rest = || {
+            while !worker.is_idle() {
+                thread::yield_now();
+            }
+        };
+        rest();
         assert!(worker.shared.before.lock().unwrap().of(Some(9)).is_empty());
         worker.dictation_ended(false);
         assert_eq!(run(10, Link::default(), 99), "");
         assert_eq!(worker.shared.before.lock().unwrap().of(Some(10)).len(), 1);
+        rest();
         worker.dictation_ended(true);
         assert!(worker.shared.before.lock().unwrap().of(Some(10)).is_empty());
     }
