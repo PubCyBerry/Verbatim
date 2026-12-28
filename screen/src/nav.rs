@@ -39,7 +39,7 @@ impl PageName {
     /// 아래 막대에 표시할 탭.
     pub fn tab(self) -> Self {
         match self {
-            Self::Models | Self::Gestures | Self::Tuning => Self::Settings,
+            Self::Models | Self::Compare | Self::Gestures | Self::Tuning => Self::Settings,
             Self::Record(_) | Self::Dictation => Self::History,
             tab => tab,
         }

@@ -2,6 +2,7 @@
 //!
 //! 모델을 열고 닫는 일은 스레드 하나가 순서대로 한다. 나머지는 요청한 스레드에서 바로 끝나거나 따로 스레드를 만든다.
 
+mod compare;
 mod engine;
 mod recording;
 mod session;
@@ -32,6 +33,7 @@ use verbatim_core::{
 use verbatim_engine::{error, followup::SpeakerLabeler, info};
 
 use self::{
+    compare::{Comparing, Heard},
     engine::Engine,
     recording::{Backlog, Recording},
     session::Sessions,
@@ -73,8 +75,10 @@ pub struct Controller {
     next_segment: AtomicI32,
     /// 모델이 열리기를 기다리며 모으고 있거나, 모은 것을 넣고 있는 음성.
     backlog: Mutex<Option<Backlog>>,
-    /// 녹음 권한을 요청하고 답을 기다리는 받아쓰기. 값은 방금 끝난 기록에 이어 쓸지 여부.
-    asking: Mutex<Option<bool>>,
+    /// 음성 모델을 견주고 있으면 멈추는 신호.
+    comparing: Mutex<Option<Comparing>>,
+    /// 녹음 권한을 요청하고 답을 기다리는 일.
+    asking: Mutex<Option<Asking>>,
     /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
     asking_for_images: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
@@ -89,6 +93,15 @@ pub struct Controller {
     writer: Desk,
 }
 
+/// 녹음 권한이 있어야 하는 일.
+#[derive(Clone, Copy)]
+enum Asking {
+    /// 받아쓰기. `resume`이면 방금 끝난 기록에 이어 쓴다.
+    Dictation { resume: bool },
+    /// 음성 모델을 견줄 말.
+    Comparison,
+}
+
 /// 모델을 맡은 스레드가 순서대로 하는 일.
 enum Job {
     /// 지금 설정으로 전사 모델을 다시 연다.
@@ -100,6 +113,8 @@ enum Job {
     Delete(Model),
     DeletePacked(Model),
     DeleteNpu(Model),
+    /// 이 음성을 받은 음성 모델마다 받아쓴다.
+    Compare(Heard),
     /// 화면과 음성 키보드가 모두 닫혔다.
     Hidden,
     /// 앞선 일이 모두 끝났음을 알린다.
@@ -148,6 +163,7 @@ impl Controller {
             released: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             backlog: Mutex::default(),
+            comparing: Mutex::default(),
             asking: Mutex::default(),
             asking_for_images: AtomicBool::default(),
             field: Mutex::default(),
@@ -204,6 +220,7 @@ impl Controller {
                 Job::Delete(model) => self.delete(model),
                 Job::DeletePacked(model) => self.delete_packed(model),
                 Job::DeleteNpu(model) => self.delete_npu(model),
+                Job::Compare(heard) => self.run_comparison(heard),
                 Job::Hidden => self.trim(),
                 Job::Barrier(done) => {
                     let _ = done.send(());
@@ -254,6 +271,7 @@ impl Controller {
             self.tidy_records();
         } else {
             self.drop_trashed();
+            self.hide_comparison();
         }
     }
 
@@ -278,6 +296,7 @@ impl Controller {
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
             || self.backlog.is_poisoned()
+            || self.comparing.is_poisoned()
             || self.asking.is_poisoned()
             || self.field.is_poisoned()
             || self.transfers.is_poisoned()
@@ -302,6 +321,7 @@ impl Controller {
             || !self.view.work().idle()
             || self.view.read(|s| s.benchmarking)
             || self.busy()
+            || self.comparing.lock().unwrap().is_some()
             || self.writer.busy()
     }
 
@@ -429,6 +449,7 @@ impl Controller {
                 self.change([change]);
                 self.refresh_images();
             }
+            Command::Compare(request) => self.compare(request),
             Command::OpenRecord(id) => {
                 if let Some(record) = self.records.lock().unwrap().load(id) {
                     self.view.answer(Event::Record(Box::new(record)));
@@ -500,7 +521,8 @@ impl Controller {
     /// 화면은 프로세스가 시작할 때 정해지므로 앱을 끝낸다. 하던 일이 있으면 끝내지 않는다.
     fn use_new_screen(&self, on: bool) {
         let opening = self.view.read(|s| matches!(s.engine, state::Engine::Loading { .. }) || s.benchmarking);
-        if opening || self.busy() || !self.view.work().idle() {
+        let comparing = self.comparing.lock().unwrap().is_some();
+        if opening || comparing || self.busy() || !self.view.work().idle() {
             self.view.notice("하던 일이 끝난 뒤에 바꿀 수 있습니다");
             return;
         }

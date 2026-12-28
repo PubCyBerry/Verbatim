@@ -9,6 +9,7 @@ pub mod bidi;
 pub mod catalog;
 pub mod check;
 pub mod clip;
+pub mod compare;
 pub mod device;
 pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]

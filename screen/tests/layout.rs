@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use verbatim_core::{
+    compare::Compare,
     ipc::Command,
     paint::{Metrics, Rect, Ruler},
 };
@@ -500,6 +501,12 @@ fn open(phone: &mut Phone, key: &str) {
         if page == PageName::Dictation {
             phone.wait(Time::from_secs(12), true);
         }
+        if page == PageName::Compare {
+            // 들어올 때 남아 있던 것을 지우므로 연 뒤에 말한다.
+            phone.wait(Time::from_secs(1), false);
+            phone.ask(Command::Compare(Compare::Listen));
+            phone.ask(Command::Compare(Compare::Done));
+        }
     } else {
         let (.., window) = windows(record).into_iter().find(|(other, ..)| *other == key).unwrap();
         phone.screen.go(Act::Open(PageName::Record(record)), phone.now);
@@ -629,6 +636,7 @@ fn every_page_and_window_is_listed() {
         PageName::Dictation => 6,
         PageName::Record(_) => 7,
         PageName::Gestures => 8,
+        PageName::Compare => 9,
     };
     let window = |window: &Window| match window {
         Window::Segment { .. } => 0,
@@ -652,7 +660,7 @@ fn every_page_and_window_is_listed() {
         Window::Shorten(_) => 18,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..9).collect());
+    assert_eq!(listed, (0..10).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
     assert_eq!(listed, (0..19).collect());
     let case = |case: &Case| match case {

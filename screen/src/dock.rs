@@ -9,11 +9,12 @@ mod tests;
 use std::{rc::Rc, time::Duration};
 
 use verbatim_core::{
+    compare::{Compare, Comparison},
     fmt,
     haptic::Haptic,
     ipc::{Command, Event},
     paint::{Face as Type, Icon, Rect, Style},
-    state::Engine,
+    state::{Engine, State},
 };
 
 pub use self::bar::TALL;
@@ -76,6 +77,8 @@ pub struct Dock {
     /// 완료나 버리기를 누르거나 듣기가 끝난 때.
     ended: Option<Time>,
     elapsed: String,
+    /// 마지막으로 배치할 때 음성 모델을 견주는 페이지였는지 여부.
+    compared: bool,
 }
 
 fn ask(command: Command) -> Act {
@@ -97,21 +100,43 @@ impl Dock {
             starting: None,
             ended: None,
             elapsed: fmt::clock(0),
+            compared: false,
         }
     }
 
-    /// 받아쓰는 페이지라 마이크 버튼이 막대 전체로 늘어나 있는지 여부.
+    /// 받아쓰는 페이지라 마이크 버튼이 막대 전체로 늘어나 있는지 여부. 음성 모델을 견주는 페이지에서는 버튼이 받아쓰기 대신 견줄 말을 듣는다.
     fn wide(&self) -> bool {
-        self.page == PageName::Dictation
+        matches!(self.page, PageName::Dictation | PageName::Compare)
+    }
+
+    /// 견줄 말을 듣는 페이지인지 여부.
+    fn compares(&self) -> bool {
+        self.page == PageName::Compare
+    }
+
+    /// 막대가 보여 줄 말을 듣고 있으면 듣기 시작한 시각.
+    fn heard_since(&self, state: &State) -> Option<u64> {
+        let compared = state.comparison.as_ref().filter(|comparison| self.compares() && comparison.listening);
+        let dictated = state.dictating().then_some(state.recording_since);
+        dictated.or(compared.map(|comparison| comparison.since))
+    }
+
+    fn transcribing(&self, state: &State) -> bool {
+        if self.compares() { state.comparison.as_ref().is_some_and(Comparison::running) } else { state.transcribing() }
+    }
+
+    /// 듣기를 마치라고 한다.
+    fn finish(&self) -> Act {
+        ask(if self.compares() { Command::Compare(Compare::Done) } else { Command::Stop })
     }
 
     fn face(&self, data: &Data) -> Face {
-        match (data.state.dictating(), self.wide()) {
+        match (self.heard_since(&data.state).is_some(), self.wide()) {
             (true, true) => Face::Live,
             (true, false) => Face::Away,
             (false, false) => Face::Mic,
             (false, true) if self.starting.is_some() => Face::Mic,
-            (false, true) if data.state.transcribing() => Face::Transcribing,
+            (false, true) if self.transcribing(&data.state) => Face::Transcribing,
             (false, true) => Face::Resume,
         }
     }
@@ -120,6 +145,10 @@ impl Dock {
     fn start(&mut self, data: &Data, now: Time) -> Vec<Act> {
         if self.ended.is_some_and(|ended| now.saturating_sub(ended) < TWICE) {
             return Vec::new();
+        }
+        if self.compares() {
+            (self.began, self.starting) = (self.touched, Some(now + STARTING));
+            return vec![ask(Command::Compare(Compare::Listen)), feel(Haptic::Start)];
         }
         match &data.state.engine {
             // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
@@ -141,10 +170,8 @@ impl Dock {
 
     /// 듣기 시작한 뒤 흐른 시간을 고쳐 적고 다음에 고칠 때를 돌려준다. 듣기를 마치면 마지막 값에 멈춘다.
     fn tick(&mut self, data: &Data, now: Time) -> Option<Time> {
-        if !data.state.dictating() {
-            return None;
-        }
-        let past = data.calendar.now().saturating_sub(data.state.recording_since);
+        let since = self.heard_since(&data.state)?;
+        let past = data.calendar.now().saturating_sub(since);
         self.elapsed = fmt::clock(past);
         Some(now + Duration::from_millis(1000 - past % 1000))
     }
@@ -181,10 +208,15 @@ impl Dock {
         let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
         let elapsed = Words::single(&self.elapsed, DIGITS, room);
         let unheard = data.state.unheard.filter(|_| data.state.dictating());
+        let resume = match &data.state.comparison {
+            _ if !self.compares() => "이어서 말하기",
+            Some(_) => "다시 말하기",
+            None => "말하기",
+        };
         let texts = Texts {
             tabs: TABS.map(|(_, _, name)| Words::single(name, CAPTION, room)),
             transcribing: Words::single("전사 중", HEAD, room),
-            resume: Words::single("이어서 말하기", HEAD, room),
+            resume: Words::single(resume, HEAD, room),
             unheard: unheard.map(|why| Words::new(why.text(), CAPTION, frame.middle(&elapsed), room)),
             elapsed,
         };
@@ -237,7 +269,7 @@ impl Dock {
         let narrow = Rect::new(x + (width - w) / 2.0, y + (tall - h) / 2.0, w, h);
         let (id, name, rect) = match face {
             Face::Mic if !wide => (MIC, "받아쓰기 시작", narrow),
-            Face::Resume => (MIC, "이어서 말하기", whole),
+            Face::Resume => (MIC, resume, whole),
             Face::Away => (Id::one("away"), "받아쓰는 화면 열기", narrow),
             _ => return,
         };
@@ -265,6 +297,11 @@ impl Page for Dock {
         if self.starting.is_some_and(|until| room.now >= until) {
             self.starting = None;
         }
+        let compares = self.compares();
+        if std::mem::replace(&mut self.compared, compares) != compares {
+            // 어느 길로 나가든 하던 것을 멈추고 쓰던 모델을 다시 연다. 들어올 때는 남아 있던 것을 지운다.
+            room.order(Order::Ask(Command::Compare(Compare::Leave)));
+        }
         let second = self.tick(data, room.now);
         let mut items = vec![Self::brim(room)];
         // 화면 키보드가 열려 있으면 글을 적는 칸을 가리지 않게 비켜 준다.
@@ -284,7 +321,11 @@ impl Page for Dock {
             "mic" => self.start(data, now),
             "done" => {
                 self.ended = Some(now);
-                vec![ask(Command::Stop), feel(Haptic::Done)]
+                vec![self.finish(), feel(Haptic::Done)]
+            }
+            "discard" if self.compares() => {
+                self.ended = Some(now);
+                vec![ask(Command::Compare(Compare::Discard)), feel(Haptic::Discard)]
             }
             // 이번에 말한 글이 있으면 먼저 묻는다. 묻는 동안 듣기가 끝나면 창이 스스로 닫힌다.
             "discard" if data.state.discarding(&data.segments).is_some() => {
@@ -304,14 +345,17 @@ impl Page for Dock {
             return Vec::new();
         }
         self.ended = Some(now);
-        vec![ask(Command::Stop), feel(Haptic::Done)]
+        vec![self.finish(), feel(Haptic::Done)]
     }
 
     fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
         match event {
-            Event::Level(level) if data.state.dictating() => self.change_bar(|bar| bar.hear(*level, now)),
+            Event::Level(level) if self.heard_since(&data.state).is_some() => {
+                self.change_bar(|bar| bar.hear(*level, now))
+            }
             Event::State(state) => {
-                let before = std::mem::replace(&mut self.listening, state.dictating());
+                let listening = self.heard_since(state).is_some();
+                let before = std::mem::replace(&mut self.listening, listening);
                 if before && !self.listening {
                     // 버릴지 묻는 창에서 버렸으면 막대는 누른 때를 모른다.
                     self.ended = Some(now);
@@ -319,8 +363,10 @@ impl Page for Dock {
                 if self.listening && !before {
                     self.starting = None;
                     self.change_bar(Bar::restart);
-                    // 마이크 버튼으로 시작했든 자동 시험처럼 화면 밖에서 시작했든 받아쓰는 페이지를 연다.
-                    return vec![Act::Open(PageName::Dictation)];
+                    if state.dictating() {
+                        // 마이크 버튼으로 시작했든 자동 시험처럼 화면 밖에서 시작했든 받아쓰는 페이지를 연다.
+                        return vec![Act::Open(PageName::Dictation)];
+                    }
                 }
             }
             _ => {}

@@ -273,13 +273,13 @@ impl Controller {
         });
     }
 
-    fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
+    pub(super) fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
         let store = self.files.packed_dir(model);
         Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))
     }
 
     /// 모델 파일을 미리 읽는다. 다시 놓은 가중치가 파일로 있으면 모델 파일은 거의 쓰지 않는다.
-    fn preload(&self, model: Model, on_npu: bool) -> Result<(), String> {
+    pub(super) fn preload(&self, model: Model, on_npu: bool) -> Result<(), String> {
         let path = self.files.path(model);
         if Asr::is_saved(&path, &self.files.packed_dir(model), on_npu) {
             return Ok(());

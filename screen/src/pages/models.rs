@@ -8,9 +8,10 @@ use verbatim_core::{
 use crate::{
     data::Data,
     item::{Act, Id, Item, Look, Press, Role},
-    page::{Page, Plan, Room, Window},
+    page::{Page, PageName, Plan, Room, Window},
+    pages::compare,
     sheet::model::{in_use, specs},
-    widgets::{CAPTION, Facts, Living, OUT, Side, Stack, Words, text},
+    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, text},
 };
 
 /// 줄의 위와 아래, 이름에서 값 칸과 진행 막대까지, 이름과 표지 사이의 폭(dp).
@@ -31,6 +32,12 @@ impl Page for Models {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
         stack.back("모델", room);
+        // 견줄 것이 있어야 한다.
+        if compare::models(data).nth(1).is_some() {
+            let row = Row::new(0, "내 목소리로 견주기").opens(Act::Open(PageName::Compare));
+            stack.space(16.0, room);
+            stack.block(vec![row], &mut self.living, room);
+        }
         let mut number = 0;
         for (title, models) in
             [("음성 인식", &catalog::ALL[..]), ("화자 구분", &[catalog::DIARIZER]), ("글 고치기", &catalog::WRITERS)]
@@ -162,6 +169,21 @@ mod tests {
         screen.go(Act::Open(PageName::Models), Time::ZERO);
         screen.frame(Time::ZERO, &mut stage);
         screen
+    }
+
+    #[test]
+    fn models_can_be_compared_when_there_are_two() {
+        let mut state = State::new(Settings::default());
+        // 화자 구분 모델과 언어 모델은 세지 않는다.
+        for model in [catalog::ALL[0], catalog::DIARIZER, catalog::WRITERS[0]] {
+            state.model_mut(model).file.installed = true;
+        }
+        let offers = |state: &State| {
+            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "내 목소리로 견주기")
+        };
+        assert!(!offers(&state));
+        state.model_mut(catalog::ALL[1]).file.installed = true;
+        assert!(offers(&state));
     }
 
     #[test]

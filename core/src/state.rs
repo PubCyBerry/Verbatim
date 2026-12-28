@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     catalog::{self, Model},
     check::DeviceCheck,
+    compare::Comparison,
     device::Device,
     fmt,
     keyboard::Setup,
@@ -431,6 +432,8 @@ pub struct State {
     pub unheard: Option<Unheard>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
+    /// 음성 모델마다 받아써 견주는 말. 견주는 화면을 나가면 `None`.
+    pub comparison: Option<Comparison>,
     /// adb로 실행한 성능 측정이 진행 중인지 여부.
     pub benchmarking: bool,
     /// 전사를 기다리거나 전사 중인 구간 수.
@@ -522,6 +525,7 @@ impl State {
             recording_since: 0,
             unheard: None,
             replaying: false,
+            comparison: None,
             benchmarking: false,
             pending_finals: 0,
             finishing: false,
@@ -745,7 +749,8 @@ impl State {
 
     /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있다.
     pub fn needs_screen(&self) -> bool {
-        self.recording || self.benchmarking
+        let comparing = self.comparison.as_ref().is_some_and(|comparison| !comparison.finished());
+        self.recording || self.benchmarking || comparing
     }
 }
 

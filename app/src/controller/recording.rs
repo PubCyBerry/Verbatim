@@ -31,7 +31,7 @@ use verbatim_engine::{
 };
 
 use super::{
-    Controller,
+    Asking, Controller,
     session::{Owner, now},
     spawn,
 };
@@ -202,6 +202,11 @@ struct Held<'a, S> {
 impl Controller {
     /// 마이크 받아쓰기를 시작한다. 필요한 권한이 없으면 먼저 요청한다. `resume`이면 방금 끝난 기록에 이어 쓴다.
     pub(super) fn start_microphone(&'static self, resume: bool) {
+        self.ask_to_listen(Asking::Dictation { resume });
+    }
+
+    /// 마이크를 켜고 `asking`을 시작한다. 필요한 권한이 없으면 먼저 요청한다.
+    pub(super) fn ask_to_listen(&'static self, asking: Asking) {
         let mut missing = Vec::new();
         if !platform::allowed(Permission::Microphone) {
             missing.push(Permission::Microphone);
@@ -210,9 +215,9 @@ impl Controller {
             missing.push(Permission::Notifications);
         }
         if missing.is_empty() {
-            return self.listen(resume);
+            return self.listen(asking);
         }
-        *self.asking.lock().unwrap() = Some(resume);
+        *self.asking.lock().unwrap() = Some(asking);
         platform::ask_for(missing);
     }
 
@@ -221,8 +226,13 @@ impl Controller {
         !platform::allowed(Permission::Notifications) && self.prefs.first_notification_request()
     }
 
-    fn listen(&'static self, resume: bool) {
-        self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
+    fn listen(&'static self, asking: Asking) {
+        match asking {
+            Asking::Dictation { resume } => {
+                self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
+            }
+            Asking::Comparison => self.compare_by_microphone(),
+        }
     }
 
     /// 음성 키보드로 글을 적을 입력란을 정한다. 입력란에 따라 글을 다듬는 정도가 다르다.
@@ -250,9 +260,9 @@ impl Controller {
                 platform::on_denied(Permission::Images);
             }
         }
-        let Some(resume) = self.asking.lock().unwrap().take() else { return };
+        let Some(asking) = self.asking.lock().unwrap().take() else { return };
         if platform::allowed(Permission::Microphone) {
-            self.listen(resume);
+            self.listen(asking);
         } else {
             self.view.notice("마이크 권한이 없어 받아쓰기를 시작할 수 없습니다");
             platform::on_denied(Permission::Microphone);
@@ -326,6 +336,8 @@ impl Controller {
         } else if current.is_some() {
             return None;
         }
+        // 견주느라 닫은 모델은 멈춘 뒤에 다시 열린다. 그동안 한 말은 모아 둔다.
+        self.stop_comparing();
         let first = self.next_segment.load(Ordering::Relaxed);
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
@@ -627,7 +639,7 @@ impl Controller {
     }
 
     /// 지금 설정과 사전으로 전사를 요청하는 값.
-    fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
+    pub(super) fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
         let candidates = self.view.read(|s| s.candidates.clone());
         let Settings { language, clean, word_timestamps, .. } = settings;
@@ -648,7 +660,7 @@ impl Controller {
     }
 
     /// 사전의 단어로 고친다.
-    fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
+    pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
         dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
     }
