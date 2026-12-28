@@ -9,6 +9,9 @@ mod audio;
 mod autotest;
 mod controller;
 mod driver;
+// adb의 방송은 Android에만 있다.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+mod export;
 mod files;
 mod learned;
 mod panics;

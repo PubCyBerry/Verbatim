@@ -562,6 +562,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | 명령 | 역할 |
 |---|---|
 | `cargo xtask apk x86_64` | 에뮬레이터에서 시험할 APK 빌드. 배포하는 APK에는 arm64-v8a만 넣음 |
+| `VERBATIM_LABEL=<이름> cargo xtask apk` | 시험판 빌드. adb로 [기록을 꺼내는](#자동-시험) `.Export`가 들어감. 공개하는 APK는 이 환경 변수 없이 만듦 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
 | `cargo xtask ui` | 화면을 `ui/dist`에 빌드. 앱은 이 폴더의 파일을 넣어 컴파일하므로, `ui/`를 고친 뒤 PC에서 앱을 실행하기 전에 필요함 |
 | `cargo xtask preview` | 새 화면(`screen/`)을 PC의 Chrome에서 열기. 사용법은 [tools/preview/README.md](tools/preview/README.md) |
@@ -714,6 +715,16 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 `AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTFx, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
 
 `--es rewrite`는 단계가 바뀔 때마다 `AUTOTEST_REWRITE_STEP` 줄을, 끝나면 `AUTOTEST_REWRITE` 줄에 생각한 시간, 전체 시간, 답을 막은 까닭(`refused`), 막지 않고 알릴 것(`noted`), 고친 글을 찍습니다.
+
+기록 하나를 PC로 가져올 때는 `.Export`에 방송을 보냅니다. 받아쓴 글을 꺼내는 것이라 `VERBATIM_LABEL`을 주고 빌드한 시험판에만 있고, 공개하는 APK에는 없습니다. `.Autotest`처럼 `android.permission.DUMP`로 막혀 있어 다른 앱은 보낼 수 없습니다. 다만 제조사의 시스템 앱과, `pm grant`로 이 권한을 받은 앱은 보낼 수 있습니다. 화면을 열거나 마이크와 모델을 쓰지 않고, 기록은 읽기만 합니다.
+
+```powershell
+& $adb shell am broadcast -n dev.verbatim.demo/.Export --es export list    # 기록의 번호, 출처, 구간 수, 길이, 화자 수, 글자 수
+& $adb shell am broadcast -n dev.verbatim.demo/.Export --es export <번호>  # 그 기록을 export-<번호>.jsonl로 복사
+& $adb shell am broadcast -n dev.verbatim.demo/.Export --es export clear   # 복사한 것을 모두 지움
+```
+
+복사본은 자동 시험의 WAV를 넣는 `Android/data/dev.verbatim.demo/files/autotest/`에 생깁니다. 받아쓴 글이 그대로 들어 있으므로 가져온 뒤에 `clear`로 지웁니다. 지우지 않아도 10분이 지나거나, 앱에서 그 기록을 지우면 지워집니다. 그 사이에 앱이 끝났으면 다음에 시작할 때 지웁니다. logcat에는 `EXPORT_LIST`, `EXPORT_RECORD`, `EXPORT_DONE`(크기와 SHA-256), `EXPORT_CLEARED`, `EXPORT_FAIL` 줄이 찍히고 받아쓴 글은 찍히지 않습니다.
 
 성능 측정은 `BENCH_BEGIN`, `BENCH_RUN`(전사 한 번의 시간과 encoder, decoder 시간), `BENCH_SAMPLES`(전류 기록), `BENCH_END` 줄을 찍고 같은 내용을 `Android/data/dev.verbatim.demo/files/bench/last.txt`에 저장합니다. 충전기를 꽂은 채로 실행하면 결과에 `plugged`가 표시됩니다. 여러 조합을 차례로 재고 표와 그림으로 정리하는 도구는 [tools/bench/](tools/bench/README.md)에 있습니다.
 

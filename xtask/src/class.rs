@@ -32,6 +32,14 @@ impl Class {
     };
 }
 
+/// 시험판에만 넣는 클래스. 받아쓴 글을 꺼낼 수 있으므로 공개하는 APK에는 넣지 않는다. manifest에 적는 것은 android.rs의 `RECEIVER`다.
+pub const TRIAL: [Class; 1] = [Class {
+    name: "dev/verbatim/demo/Export",
+    parent: "android/content/BroadcastReceiver",
+    methods: &[("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V")],
+    ..Class::PLAIN
+}];
+
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
 pub const CLASSES: [Class; 22] = [
     Class {

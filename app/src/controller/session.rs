@@ -23,7 +23,10 @@ use verbatim_core::{
 };
 
 use super::{Controller, engine::Engine, spawn};
-use crate::records::{Reader, set_name};
+use crate::{
+    export,
+    records::{Reader, set_name},
+};
 
 /// 파일이 없는 글을 지운 뒤 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
 const UNDO: Duration = Duration::from_secs(60);
@@ -467,6 +470,7 @@ impl Controller {
             *slot = None;
             let removed = self.records.lock().unwrap().save(&Record { id, ..Record::default() });
             removed.unwrap_or_else(|e| self.cannot_remove(&e));
+            self.drop_copies();
             self.show_records();
         } else {
             latest.touch();
@@ -550,7 +554,20 @@ impl Controller {
     /// 목록에서 지운 것이 있으면 `true`.
     fn drop_expired(&self, sessions: &Sessions) -> bool {
         let busy: Vec<u64> = sessions.all().filter(|d| d.busy()).map(|d| d.record.id).collect();
-        self.records.lock().unwrap().expire(self.view.settings().keep, now(), &busy)
+        let dropped = self.records.lock().unwrap().expire(self.view.settings().keep, now(), &busy);
+        if dropped {
+            self.drop_copies();
+        }
+        dropped
+    }
+
+    /// adb로 꺼낸 복사본 가운데 오래되었거나 원래 기록이 없어진 것을 지운다. 외부 저장소는 늦게 답할 수 있어 기다리지 않는다.
+    pub(super) fn drop_copies(&self) {
+        let (files, external) = (self.dirs.files.clone(), self.dirs.external.clone());
+        let dropping = spawn("verbatim-copies", move || export::tidy(&files, &external));
+        if cfg!(test) {
+            dropping.join().expect("the copies can be deleted");
+        }
     }
 
     pub(super) fn delete_record(&'static self, id: u64) {
@@ -567,6 +584,7 @@ impl Controller {
             });
         }
         removed.map(drop).unwrap_or_else(|e| self.cannot_remove(&e));
+        self.drop_copies();
         self.show_records();
     }
 
@@ -603,6 +621,7 @@ impl Controller {
         sessions.trashed = None;
         let removed = self.records.lock().unwrap().clear();
         removed.unwrap_or_else(|e| self.cannot_remove(&e));
+        self.drop_copies();
         self.show_records();
     }
 
@@ -1890,6 +1909,30 @@ mod tests {
         controller.change([Change::Keep(Keep::Forever)]);
         dictate(controller, Source::App, 6, "남기는 문장");
         assert!(learned(&dir).contains("남기는") && !learned(&dir).contains("않는"));
+    }
+
+    /// 기록을 지우면 adb로 꺼내 둔 복사본도 없앤다.
+    #[test]
+    fn a_copy_taken_out_is_deleted_with_its_record() {
+        let (controller, _dir) = controller();
+        let copy = |id: u64| controller.dirs.external.join(format!("autotest/export-{id}.jsonl"));
+        let said = |first| {
+            let id = dictate(controller, Source::App, first, "꺼낸 글");
+            export::run(&controller.dirs.files, &controller.dirs.external, &id.to_string()).unwrap();
+            assert!(copy(id).exists());
+            id
+        };
+        let (first, second) = (said(0), said(1));
+        controller.act(Command::DeleteRecord(first));
+        assert!(!copy(first).exists() && copy(second).exists());
+        controller.act(Command::ClearRecords);
+        assert!(!copy(second).exists());
+        let third = said(2);
+        controller.discard(Source::App);
+        assert!(!copy(third).exists());
+        let fourth = said(3);
+        controller.change([Change::Keep(Keep::Never)]);
+        assert!(!copy(fourth).exists());
     }
 
     #[test]

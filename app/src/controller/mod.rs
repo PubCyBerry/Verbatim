@@ -164,6 +164,7 @@ impl Controller {
         if cfg!(test) {
             reading.join().expect("the records can be read");
         }
+        controller.drop_copies();
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
