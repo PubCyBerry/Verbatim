@@ -374,6 +374,27 @@ mod tests {
         }
     }
 
+    /// 말하는 중에 멈추면 말끝까지 조금 더 듣고, 그동안 다시 시작해도 앞의 말이 남는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn the_end_of_the_speech_is_heard_after_stopping() {
+        let (controller, _temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        let pcm = samples::pcm(Sample::Ko10).split_off(28_000);
+        assert!(controller.play(Playback::new(pcm.clone(), true), false, true));
+        let started = Instant::now();
+        thread::sleep(Duration::from_secs(2));
+        controller.stop();
+        let stopped = started.elapsed().as_millis() as u64;
+        assert!(controller.play(Playback::new(pcm, false), true, true), "it starts again at once");
+        assert!(started.elapsed().as_millis() as u64 >= stopped + 300, "the first one was still being heard");
+        wait(controller);
+        let segments = controller.view.segments();
+        assert_eq!(segments.len(), 2, "{segments:?}");
+        // 떼고 남은 음성에서 말은 0.93초에 시작하고, 구간은 그보다 0.25초 앞에서 시작한다.
+        assert!(segments[0].audio_ms + 680 >= stopped + 300, "{stopped} {segments:?}");
+        assert!(segments[1].text.contains("콘서트"), "{segments:?}");
+    }
+
     /// 모델을 받지 않은 상태부터 받아쓰고, 모델을 바꾸고, 지우는 데까지 순서대로 해 본다.
     #[test]
     #[ignore = "needs model files"]

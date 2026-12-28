@@ -145,6 +145,11 @@ impl VadSegmenter {
         self.open.is_some()
     }
 
+    /// 말하는 중인지 여부. 구간이 열려 있어도 [`VadConfig::post_roll_ms`]만큼 조용했으면 false.
+    pub fn talking(&self) -> bool {
+        self.open.is_some_and(|open| open.silence_start.is_none_or(|at| self.processed - at < self.post_roll))
+    }
+
     /// 열려 있는 구간의 번호와 시작 위치(pre-roll 포함).
     pub fn current(&self) -> Option<(i32, u64)> {
         self.open.map(|open| (open.id, open.start))
@@ -337,6 +342,22 @@ mod tests {
         run.feed(0.9, 3);
         run.feed(0.0, 40);
         assert!(matches!(run.events[..], [VadEvent::Start { id: 0, .. }, VadEvent::Discard { id: 0 }]));
+    }
+
+    #[test]
+    fn talking_ends_once_the_post_roll_is_quiet() {
+        let mut run = Run::new();
+        assert!(!run.segmenter.talking());
+        run.feed(0.9, 20);
+        assert!(run.segmenter.talking());
+        // 낱말 사이의 짧은 쉼은 아직 말하는 중이다.
+        let quiet = ms_to_samples(run.config.post_roll_ms).div_ceil(FRAME);
+        run.feed(0.0, quiet - 1);
+        assert!(run.segmenter.talking());
+        run.feed(0.0, 1);
+        assert!(!run.segmenter.talking() && run.segmenter.in_speech(), "the segment is still open");
+        run.feed(0.9, 1);
+        assert!(run.segmenter.talking());
     }
 
     #[test]
