@@ -9,6 +9,7 @@ use crate::{
     haptic::Haptic,
     moves::Reach,
     phrases::Phrase,
+    play::Play,
     record::{Record, Summary, Usage},
     settings::Change,
     state::{Segment, State},
@@ -32,6 +33,8 @@ pub enum Command {
     TryBuzz(u8),
     /// 기록 하나의 내용을 요청한다. [`Event::Record`]로 답한다.
     OpenRecord(u64),
+    /// 기록과 함께 둔 소리를 듣는다. 듣는 것은 [`State::playing`]에 있다.
+    Play(Play),
     DeleteRecord(u64),
     /// 마지막에 지운 기록을 되돌린다.
     RestoreRecord,

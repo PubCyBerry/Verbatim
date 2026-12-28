@@ -21,8 +21,8 @@ const NEAR_MS: u32 = 3_000;
 pub enum SessionEvent {
     /// 입력 조각 하나를 처리했다.
     Audio(Level),
-    /// 말소리가 시작됐다.
-    Started(i32),
+    /// 말소리가 시작됐다. `at`은 구간의 첫 샘플이 이 녹음의 입력에서 있는 자리다.
+    Started { id: i32, at: u64 },
     /// VAD가 구간을 닫아 전사 대기열에 넣는다. `language`는 전사를 요청하는 언어.
     Closed { id: i32, audio_ms: u64, language: Option<String> },
     /// 너무 짧은 소리라 버렸다.
@@ -134,7 +134,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 (self.id, self.next_id) = (self.next_id, self.next_id + 1);
                 self.last_partial_at = start;
                 self.worker.speech_started();
-                (self.on_event)(SessionEvent::Started(self.id));
+                (self.on_event)(SessionEvent::Started { id: self.id, at: start });
             }
             VadEvent::End { start, end, .. } => {
                 let id = self.id;
@@ -214,7 +214,7 @@ mod tests {
                 assert!((level::FLOOR_DB..=0.0).contains(&level.db));
                 levels += 1;
             }
-            SessionEvent::Started(id) => log.lock().unwrap().push(format!("start {id}")),
+            SessionEvent::Started { id, .. } => log.lock().unwrap().push(format!("start {id}")),
             SessionEvent::Closed { id, audio_ms, language } => {
                 log.lock().unwrap().push(format!("close {id} {} {audio_ms}", language.unwrap_or_default()));
             }
@@ -252,7 +252,7 @@ mod tests {
         let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
         let mut log = Vec::new();
         let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| match event {
-            SessionEvent::Started(id) => log.push(("start", id)),
+            SessionEvent::Started { id, .. } => log.push(("start", id)),
             SessionEvent::Closed { id, .. } => log.push(("close", id)),
             SessionEvent::Audio(_) | SessionEvent::Discarded(_) => {}
         });
@@ -299,7 +299,7 @@ mod tests {
         let wishes = || Wishes { partials: false, ..wishes() };
         let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
         let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 0, |event| match event {
-            SessionEvent::Started(id) => log.lock().unwrap().push(format!("start {id}")),
+            SessionEvent::Started { id, .. } => log.lock().unwrap().push(format!("start {id}")),
             SessionEvent::Closed { id, .. } => log.lock().unwrap().push(format!("close {id}")),
             SessionEvent::Discarded(id) => log.lock().unwrap().push(format!("discard {id}")),
             SessionEvent::Audio(_) => {}

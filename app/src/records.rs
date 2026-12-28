@@ -2,6 +2,10 @@
 //!
 //! 기록은 하나가 파일 하나이고, 한 줄에 JSON 값 하나를 적는다. 받아쓰는 도중에는 확정된 구간을 뒤에 덧붙이기만 하므로 길게
 //! 받아써도 쓰는 양이 늘지 않고, 앱이 갑자기 끝나도 그때까지의 글이 남는다.
+//!
+//! 말한 소리는 `audio` 폴더에 기록마다 폴더를 하나씩 두고 저장한다. 같은 번호의 기록이 목록에 있거나, 그 기록을 받아쓰는 중이거나, 방금
+//! 지워 되돌릴 수 있을 때만 있다. 글과 소리를 함께 지울 때는 소리부터 지우고, 지우지 못하면 글을 남긴다. 글이 목록에 있어야 사용자가 다시
+//! 지울 수 있다. 소리가 있는지는 파일로만 판단하고 기록 파일에 적지 않는다.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -22,11 +26,17 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
-use crate::prefs::{read, read_kept, replace, save};
+use crate::{
+    prefs::{read, read_kept, replace, save},
+    tape,
+};
 
 const USAGE: &str = "usage.json";
 const DICTIONARY: &str = "dictionary.json";
 const PHRASES: &str = "phrases.json";
+
+/// 기록의 소리 폴더에 있는 녹음 파일의 이름.
+const TAPE: &str = "1.wav";
 
 /// 기록 파일의 한 줄. 같은 것이 여러 번 나오면 뒤의 것이 맞다.
 #[derive(Serialize, Deserialize)]
@@ -56,9 +66,13 @@ pub struct Records {
     dir: PathBuf,
     /// 기록 파일이 있는 폴더.
     folder: PathBuf,
+    /// 기록마다 소리의 폴더가 있는 폴더.
+    sounds: PathBuf,
     kept: BTreeMap<u64, Kept>,
     /// 전사를 마친 구간이 없어 목록에 넣지 않은 파일. 받아쓰는 도중에 앱이 종료되면 남는다.
     unlisted: Vec<u64>,
+    /// [`Part::unsure`]인 기록. 소리를 지우지 않는다.
+    unsure: Vec<u64>,
     /// 지난 실행이 남긴 기록을 아직 읽고 있으면, 그동안 쓰거나 지운 기록. 파일에서 먼저 읽어 둔 것으로 덮지 않는다.
     reading: Option<HashSet<u64>>,
     /// 다 읽으면 찾을 글.
@@ -71,7 +85,11 @@ pub struct Records {
 }
 
 /// 기록 파일을 나눠 읽는다. 읽는 동안에는 [`Records`]를 잡지 않는다.
-pub struct Reader(std::vec::IntoIter<PathBuf>);
+pub struct Reader {
+    files: std::vec::IntoIter<PathBuf>,
+    /// 폴더에 있는 파일을 모두 알아냈는지 여부.
+    whole: bool,
+}
 
 /// 한 번에 읽은 것.
 #[derive(Default)]
@@ -79,6 +97,8 @@ pub struct Part {
     kept: Vec<(u64, Kept)>,
     /// 전사를 마친 구간이 없는 기록.
     empty: Vec<u64>,
+    /// `empty` 가운데 읽지 못한 줄이 있거나 아무 줄도 없는 기록. 구간이 정말 없는지 알 수 없다.
+    unsure: Vec<u64>,
     /// 기록이 아닌 파일. 지난 실행이 지웠거나 쓰다가 만 것이다.
     left: Vec<PathBuf>,
 }
@@ -88,8 +108,15 @@ impl Reader {
     const PART: usize = 64;
 
     pub fn new(folder: &Path) -> Self {
-        let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
-        Self(files.collect::<Vec<_>>().into_iter())
+        let listed =
+            fs::read_dir(folder).and_then(|files| files.map(|file| Ok(file?.path())).collect::<io::Result<_>>());
+        let listed: io::Result<Vec<_>> = listed.inspect_err(|e| error!("Verbatim", "could not list the records: {e}"));
+        Self { whole: listed.is_ok(), files: listed.unwrap_or_default().into_iter() }
+    }
+
+    /// 폴더에 있는 파일을 모두 알아냈는지 여부. [`Records::end_reading`]에 넘긴다.
+    pub fn is_whole(&self) -> bool {
+        self.whole
     }
 }
 
@@ -97,18 +124,21 @@ impl Iterator for Reader {
     type Item = Part;
 
     fn next(&mut self) -> Option<Part> {
-        if self.0.len() == 0 {
+        if self.files.len() == 0 {
             return None;
         }
         let mut part = Part::default();
-        for path in self.0.by_ref().take(Self::PART) {
+        for path in self.files.by_ref().take(Self::PART) {
             if path.extension().is_none_or(|extension| extension != "jsonl") {
                 part.left.push(path);
                 continue;
             }
-            match parse(&path) {
-                Some(record) if record.segments.is_empty() => part.empty.push(record.id),
-                Some(record) => part.kept.push((record.id, Kept::of(&record))),
+            match parse_all(&path) {
+                Some((record, whole)) if record.segments.is_empty() => {
+                    part.empty.push(record.id);
+                    part.unsure.extend((!whole).then_some(record.id));
+                }
+                Some((record, _)) => part.kept.push((record.id, Kept::of(&record))),
                 None => {}
             }
         }
@@ -128,10 +158,11 @@ impl Records {
     #[cfg(test)]
     pub fn open(dir: &Path) -> Self {
         let mut records = Self::start(dir);
-        for part in Reader::new(records.folder()) {
+        let mut reader = Reader::new(records.folder());
+        for part in reader.by_ref() {
             records.put(part);
         }
-        records.end_reading();
+        records.end_reading(reader.is_whole());
         records
     }
 
@@ -148,8 +179,10 @@ impl Records {
             phrases: read_kept(&dir.join(PHRASES)).unwrap_or_default(),
             dir: dir.to_owned(),
             folder,
+            sounds: dir.join("audio"),
             kept: BTreeMap::new(),
             unlisted: Vec::new(),
+            unsure: Vec::new(),
             reading: Some(HashSet::new()),
             asked: None,
             trashed: None,
@@ -172,6 +205,7 @@ impl Records {
         let Some(changed) = &self.reading else { return false };
         self.kept.extend(part.kept.into_iter().filter(|(id, _)| !changed.contains(id)));
         self.unlisted.extend(part.empty.into_iter().filter(|id| !changed.contains(id)));
+        self.unsure.extend(part.unsure);
         // 이번 실행에서 지운 기록은 되돌릴 수 있다.
         let trash = self.trashed.map(|(id, _)| self.trash(id));
         for path in part.left.into_iter().filter(|path| Some(path) != trash.as_ref()) {
@@ -180,8 +214,74 @@ impl Records {
         true
     }
 
-    pub fn end_reading(&mut self) {
-        self.reading = None;
+    /// 다 읽었다. 짝이 되는 글이 없는 소리를 지운다. `whole`은 [`Reader::is_whole`]이다.
+    ///
+    /// 글을 읽지 못한 기록의 소리는 남긴다. 글은 다음에 다시 나올 수 있지만 소리는 되돌릴 수 없다. 이전 버전으로 되돌리면 새 버전이 적은
+    /// 줄을 모두 읽지 못할 수도 있다.
+    pub fn end_reading(&mut self, whole: bool) {
+        let Some(changed) = self.reading.take().filter(|_| whole) else { return };
+        let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten();
+        for name in folders.filter_map(|folder| folder.file_name().into_string().ok()) {
+            let (number, is_trash) = name.strip_suffix(".trash").map_or((&*name, false), |number| (number, true));
+            // 이번 실행에서 쓰거나 지운 것은 그때 맞춰 두었다.
+            let Some(id) = number.parse().ok().filter(|id| !changed.contains(id)) else { continue };
+            let wordless = self.unlisted.contains(&id) && !self.unsure.contains(&id);
+            let gone = matches!(self.path(id).try_exists(), Ok(false)) || wordless;
+            let folder = self.sounds.join(&name);
+            if gone {
+                let _ = remove_folder(&folder);
+            } else if is_trash {
+                // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
+                let _ = report(&folder, fs::rename(&folder, self.sound(id)));
+            }
+        }
+    }
+
+    /// 기록 `id`의 소리를 적을 파일. 폴더가 없으면 만든다.
+    pub fn make_tape(&mut self, id: u64) -> io::Result<PathBuf> {
+        // 앱을 켜자마자 말한 소리를 `end_reading`이 지우지 않게 한다.
+        self.change(id);
+        let folder = self.sound(id);
+        report(&folder, fs::create_dir_all(&folder))?;
+        Ok(folder.join(TAPE))
+    }
+
+    /// 기록 `id`의 소리를 들을 파일. 없으면 `None`이다. 적다가 앱이 끝난 파일도 끝까지 들리게 고친다. 적고 있는 기록에는 부르지 않는다.
+    #[cfg_attr(not(test), expect(dead_code, reason = "녹음을 듣는 일이 아직 없다"))]
+    pub fn tape(&self, id: u64) -> Option<PathBuf> {
+        let path = self.sound(id).join(TAPE);
+        if !path.exists() {
+            return None;
+        }
+        let samples = tape::mend(&path).inspect_err(|e| error!("Verbatim", "could not read a recording: {e}")).ok()?;
+        (samples > 0).then_some(path)
+    }
+
+    /// 기록 `id`의 소리의 길이. 없으면 0이다.
+    pub fn tape_ms(&self, id: u64) -> u64 {
+        tape::length_ms(&self.sound(id).join(TAPE))
+    }
+
+    /// 기록 `id`의 소리의 샘플 수. 없으면 0이다.
+    pub fn tape_samples(&self, id: u64) -> u64 {
+        tape::length(&self.sound(id).join(TAPE))
+    }
+
+    /// 기록 `id`의 소리에서 앞의 `samples`개만 남긴다. 그보다 짧거나 소리가 없으면 그대로 둔다.
+    pub fn cut_tape(&mut self, id: u64, samples: u64) -> io::Result<()> {
+        if samples == 0 {
+            return self.drop_sound(id);
+        }
+        let path = self.sound(id).join(TAPE);
+        if self.tape_samples(id) <= samples {
+            return Ok(());
+        }
+        report(&path, tape::cut(&path, samples))
+    }
+
+    /// 기록 `id`의 소리만 지운다.
+    fn drop_sound(&mut self, id: u64) -> io::Result<()> {
+        remove_folder(&self.sound(id))
     }
 
     /// 이 기록의 파일을 이번 실행에서 바꿨다.
@@ -195,7 +295,15 @@ impl Records {
     }
 
     pub fn load(&self, id: u64) -> Option<Record> {
-        parse(&self.path(id))
+        let record = parse(&self.path(id))?;
+        Some(Record { tape_ms: self.tape_ms(id), ..record })
+    }
+
+    /// 지우지 못한 기록을 목록에 넣는다. 그래야 사용자가 다시 지울 수 있다.
+    pub fn list_again(&mut self, id: u64) {
+        if let Some(record) = self.load(id).filter(|record| !record.segments.is_empty()) {
+            self.keep(&record);
+        }
     }
 
     /// 글에 `query`가 들어 있는 기록. 새것부터 차례로.
@@ -259,11 +367,17 @@ impl Records {
     }
 
     fn remove(&mut self, id: u64) -> io::Result<()> {
-        let path = self.path(id);
-        report(&path, remove_if_exists(&path))?;
+        self.erase(id)?;
         self.change(id);
         self.kept.remove(&id);
         Ok(())
+    }
+
+    /// 소리와 글의 파일을 지운다.
+    fn erase(&self, id: u64) -> io::Result<()> {
+        remove_folder(&self.sound(id))?;
+        let path = self.path(id);
+        report(&path, remove_if_exists(&path))
     }
 
     fn rewrite(&mut self, record: &Record) -> io::Result<()> {
@@ -295,22 +409,39 @@ impl Records {
         Ok(Some(record))
     }
 
-    /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다. 파일이 있었는지 돌려준다.
+    /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다. 되돌릴 수 있는지 돌려준다.
     pub fn delete(&mut self, id: u64) -> io::Result<bool> {
         self.empty_trash();
         let path = self.path(id);
-        let exists = path.exists();
-        if exists {
-            report(&path, fs::rename(&path, self.trash(id)))?;
+        // 받아쓰지 못한 구간만 있는 기록은 되돌려도 목록에 나오지 않는다. 글도 소리도 사용자가 다시 지울 수 없으므로 바로 지운다.
+        let restorable = parse(&path).is_some_and(|record| !record.segments.is_empty());
+        if restorable {
+            let (sound, trash) = (self.sound(id), self.sound_trash(id));
+            let has_sound = sound.exists();
+            if has_sound {
+                report(&sound, fs::rename(&sound, &trash))?;
+            }
+            if let Err(e) = report(&path, fs::rename(&path, self.trash(id))) {
+                if has_sound {
+                    let _ = report(&sound, fs::rename(&trash, &sound));
+                }
+                return Err(e);
+            }
             self.change(id);
             self.trashed = Some((id, self.kept.get(&id).map_or(id, |kept| kept.summary.spoken_at)));
         }
+        if !restorable {
+            self.erase(id)?;
+            self.change(id);
+        }
         self.kept.remove(&id);
-        Ok(exists)
+        Ok(restorable)
     }
 
-    fn empty_trash(&mut self) {
+    /// 되돌리려고 둔 기록을 지운다.
+    pub fn empty_trash(&mut self) {
         if let Some((old, _)) = self.trashed.take() {
+            let _ = remove_folder(&self.sound_trash(old));
             let _ = fs::remove_file(self.trash(old));
         }
     }
@@ -318,7 +449,14 @@ impl Records {
     /// 마지막에 지운 기록을 되돌린다. 되돌릴 것이 없으면 false.
     pub fn restore(&mut self) -> io::Result<bool> {
         let Some((id, _)) = self.trashed else { return Ok(false) };
-        report(&self.path(id), fs::rename(self.trash(id), self.path(id)))?;
+        let (path, sound, trash) = (self.path(id), self.sound(id), self.sound_trash(id));
+        report(&path, fs::rename(self.trash(id), &path))?;
+        if trash.exists()
+            && let Err(e) = report(&sound, fs::rename(&trash, &sound))
+        {
+            let _ = report(&path, fs::rename(&path, self.trash(id)));
+            return Err(e);
+        }
         self.trashed = None;
         if let Some(record) = self.load(id).filter(|r| !r.segments.is_empty()) {
             self.keep(&record);
@@ -336,23 +474,23 @@ impl Records {
         }
         let old = self.kept.values().map(|kept| &kept.summary);
         let old = old.filter(|summary| keep.expired(summary.spoken_at, now) && !except.contains(&summary.id));
-        let old: Vec<u64> = old.map(|summary| summary.id).collect();
-        for id in &old {
-            let _ = fs::remove_file(self.path(*id));
-            self.kept.remove(id);
-        }
+        let mut old: Vec<u64> = old.map(|summary| summary.id).collect();
+        // 지우지 못한 것은 목록에 남긴다. 다음에 다시 지운다.
+        old.retain(|id| self.erase(*id).is_ok());
+        old.iter().for_each(|id| drop(self.kept.remove(id)));
         let expired = |id: &u64| keep.expired(*id, now) && !except.contains(id);
         let unlisted = std::mem::take(&mut self.unlisted);
-        self.unlisted =
-            unlisted.into_iter().filter(|id| !expired(id) || remove_if_exists(&self.path(*id)).is_err()).collect();
+        self.unlisted = unlisted.into_iter().filter(|id| !expired(id) || self.erase(*id).is_err()).collect();
         !old.is_empty()
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
+        remove_folder(&self.sounds)?;
         let removed = fs::remove_dir_all(&self.folder);
         report(&self.folder, removed.and_then(|()| fs::create_dir_all(&self.folder)))?;
         self.kept.clear();
         self.unlisted.clear();
+        self.unsure.clear();
         self.reading = None;
         self.trashed = None;
         self.usage.clear();
@@ -400,6 +538,15 @@ impl Records {
     fn trash(&self, id: u64) -> PathBuf {
         self.folder.join(format!("{id}.trash"))
     }
+
+    /// 기록 `id`의 소리가 있는 폴더.
+    fn sound(&self, id: u64) -> PathBuf {
+        self.sounds.join(id.to_string())
+    }
+
+    fn sound_trash(&self, id: u64) -> PathBuf {
+        self.sounds.join(format!("{id}.trash"))
+    }
 }
 
 /// 이름이 비어 있으면 붙인 이름을 지운다.
@@ -436,14 +583,31 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+fn remove_folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => report(path, result),
+    }
+}
+
 /// 기록에 남길 구간만 읽는다. 결과를 기다리던 구간은 앱이 끝나면 더 채워지지 않는다.
 ///
 /// 쓰는 도중에 끊긴 줄은 버린다. 글자의 중간에서도 끊길 수 있으므로 줄로 나눈 뒤에 해석한다.
 pub fn parse(path: &Path) -> Option<Record> {
+    parse_all(path).map(|(record, _)| record)
+}
+
+/// [`parse`]와 같고, 모든 줄을 읽었는지도 돌려준다. 줄이 하나도 없는 파일은 내용을 잃은 것일 수 있어 읽지 못한 것으로 본다.
+fn parse_all(path: &Path) -> Option<(Record, bool)> {
     let bytes = fs::read(path).ok()?;
     let id = path.file_stem()?.to_str()?.parse().ok()?;
     let mut record = Record { id, ..Record::default() };
-    for line in bytes.split(|&byte| byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()) {
+    let mut whole = !bytes.is_empty();
+    for line in bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+        let Ok(line) = serde_json::from_slice(line) else {
+            whole = false;
+            continue;
+        };
         match line {
             Line::Head { source, names, moves, .. } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
@@ -467,7 +631,7 @@ pub fn parse(path: &Path) -> Option<Record> {
             fits
         });
     }
-    Some(record)
+    Some((record, whole))
 }
 
 /// 실패했으면 로그를 남긴다. 사용자에게는 부른 쪽이 알린다.
@@ -478,9 +642,10 @@ fn report(path: &Path, result: io::Result<()>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
-    use verbatim_core::{shown::removed_words, state::SegmentState};
+    use verbatim_core::{audio::decode_wav, shown::removed_words, state::SegmentState};
 
     use super::*;
+    use crate::tape::Tape;
 
     fn segment(id: i32, text: &str) -> Segment {
         Segment { id, state: SegmentState::Done, text: text.to_owned(), audio_ms: 1000, ..Segment::default() }
@@ -493,6 +658,189 @@ mod tests {
 
     fn ids(records: &Records) -> Vec<u64> {
         records.summaries().iter().map(|s| s.id).collect()
+    }
+
+    /// 기록 `id`의 소리를 `samples`개 적는다.
+    fn say(records: &mut Records, id: u64, samples: usize) {
+        let mut tape = Tape::open(&records.make_tape(id).unwrap(), || u64::MAX).unwrap();
+        tape.append(&vec![0.5; samples]).unwrap();
+        tape.finish().unwrap();
+    }
+
+    /// `records`와 `audio`에 있는 것의 이름. 기록 파일의 확장자는 뗀다. 소리가 글과 짝이 맞으면 둘이 같다.
+    fn names(dir: &Path) -> [Vec<String>; 2] {
+        ["records", "audio"].map(|folder| {
+            let files = fs::read_dir(dir.join(folder)).into_iter().flatten();
+            let mut names: Vec<_> = files.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+            names.iter_mut().for_each(|name| *name = name.trim_end_matches(".jsonl").to_owned());
+            names.sort();
+            names
+        })
+    }
+
+    #[test]
+    fn the_sound_goes_wherever_its_text_goes() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        for id in 1..=3 {
+            say(&mut records, id, 1600);
+            records.save(&record(id, &["글"])).unwrap();
+        }
+        assert_eq!((records.tape_ms(1), records.load(1).unwrap().tape_ms, records.tape_ms(9)), (100, 100, 0));
+        records.delete(1).unwrap();
+        records.delete(2).unwrap();
+        assert_eq!(names(dir.path()), [["2.trash", "3"], ["2.trash", "3"]]);
+        assert!(records.restore().unwrap());
+        assert_eq!((names(dir.path())[1].clone(), records.tape_ms(2)), (vec!["2".to_owned(), "3".to_owned()], 100));
+        // 되돌리려고 둔 것까지 모두 지운다.
+        records.delete(2).unwrap();
+        records.empty_trash();
+        assert_eq!(names(dir.path()), [["3"], ["3"]]);
+        assert!(!records.restore().unwrap());
+        // 글이 없는 기록은 되돌릴 수 없으므로 소리를 바로 지운다.
+        say(&mut records, 4, 1600);
+        assert!(!records.delete(4).unwrap());
+        // 받아쓰지 못한 구간만 있으면 되돌려도 목록에 나오지 않는다.
+        say(&mut records, 4, 1600);
+        let failed = Segment { state: SegmentState::Failed, ..Segment::default() };
+        records.append(&record(4, &[]), &failed).unwrap();
+        assert!(!records.delete(4).unwrap() && !records.restore().unwrap());
+        assert_eq!(names(dir.path()), [["3"], ["3"]]);
+        // 말이 없었거나, 기록을 남기지 않는다.
+        say(&mut records, 5, 1600);
+        records.save(&record(5, &[])).unwrap();
+        say(&mut records, 6, 1600);
+        records.count(&record(6, &["글"])).unwrap();
+        assert_eq!(names(dir.path()), [["3"], ["3"]]);
+        records.clear().unwrap();
+        assert_eq!(names(dir.path()), [[""; 0]; 2]);
+    }
+
+    #[test]
+    fn only_what_was_added_to_the_sound_is_cut() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        say(&mut records, 1, 3200);
+        assert_eq!(records.tape_ms(1), 300);
+        records.cut_tape(1, 1600).unwrap();
+        assert_eq!(records.tape_ms(1), 100);
+        records.cut_tape(1, 0).unwrap();
+        assert_eq!((records.tape_ms(1), records.tape(1)), (0, None));
+        assert!(names(dir.path())[1].is_empty());
+    }
+
+    #[test]
+    fn a_recording_cut_off_by_a_crash_is_heard_to_the_end() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        records.save(&record(1, &["글"])).unwrap();
+        assert_eq!(records.tape(1), None);
+        for round in 1..=2 {
+            let mut tape = Tape::open(&records.make_tape(1).unwrap(), || u64::MAX).unwrap();
+            tape.append(&[0.5; 1600]).unwrap();
+            drop(tape);
+            let path = Records::open(dir.path()).tape(1).unwrap();
+            assert_eq!(decode_wav(&fs::read(path).unwrap()).unwrap().len(), 1600 * round);
+        }
+    }
+
+    #[test]
+    fn a_sound_is_deleted_at_the_start_only_when_its_text_is_known_to_be_gone() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        for id in 1..=7 {
+            say(&mut records, id, 1600);
+            records.save(&record(id, &["글"])).unwrap();
+        }
+        let (texts, sounds) = (dir.path().join("records"), dir.path().join("audio"));
+        // 1: 글이 없다. 2: 확정된 글이 없다. 3: 읽을 수 없다. 4와 5: 지우다가 앱이 끝났다. 6: 지난번에 지웠다.
+        fs::remove_file(texts.join("1.jsonl")).unwrap();
+        fs::write(texts.join("2.jsonl"), head(&record(2, &[]))).unwrap();
+        fs::remove_file(texts.join("3.jsonl")).unwrap();
+        fs::create_dir(texts.join("3.jsonl")).unwrap();
+        fs::rename(sounds.join("4"), sounds.join("4.trash")).unwrap();
+        fs::rename(sounds.join("5"), sounds.join("5.trash")).unwrap();
+        fs::rename(texts.join("5.jsonl"), texts.join("5.trash")).unwrap();
+        fs::create_dir(sounds.join("other")).unwrap();
+        records.delete(6).unwrap();
+
+        // 목록을 읽지 못했으면 아무것도 지우지 않는다.
+        let kept = names(dir.path())[1].clone();
+        fs::rename(&texts, dir.path().join("moved")).unwrap();
+        fs::write(&texts, "").unwrap();
+        assert!(ids(&Records::open(dir.path())).is_empty());
+        assert_eq!(names(&dir.path().join("none")), [[""; 0]; 2]);
+        let left = || fs::read_dir(&sounds).unwrap().count();
+        assert_eq!(left(), kept.len());
+        fs::remove_file(&texts).unwrap();
+        fs::rename(dir.path().join("moved"), &texts).unwrap();
+
+        let records = Records::open(dir.path());
+        assert_eq!(ids(&records), [7, 4]);
+        assert_eq!(names(dir.path())[1], ["3", "4", "7", "other"]);
+        assert_eq!(records.tape_ms(4), 100);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_understood_keeps_its_sound() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let head = head(&record(1, &[]));
+        let texts = [
+            // 새 버전이 적은 구간, 0으로 채워진 파일, 빈 파일, 쓰다가 끊긴 줄.
+            format!("{head}{}\n", r#"{"segment":{"id":0,"state":"someday","text":"글"}}"#),
+            "\0".repeat(300),
+            String::new(),
+            format!("{head}{}", r#"{"segment":{"id":0,"sta"#),
+        ];
+        for (id, text) in (1..).zip(&texts) {
+            say(&mut records, id, 1600);
+            fs::write(records.path(id), text).unwrap();
+        }
+        for _ in 0..2 {
+            let records = Records::open(dir.path());
+            assert!(ids(&records).is_empty());
+            assert_eq!(names(dir.path())[1], ["1", "2", "3", "4"]);
+        }
+        // 두는 기간이 지나거나 모두 지우면 함께 지운다.
+        Records::open(dir.path()).expire(Keep::Never, u64::MAX, &[]);
+        assert_eq!(names(dir.path()), [[""; 0]; 2]);
+    }
+
+    #[test]
+    fn a_sound_that_cannot_be_deleted_keeps_its_text() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        records.save(&record(1, &["글"])).unwrap();
+        // 폴더의 자리에 파일이 있으면 지울 수 없다.
+        let sound = dir.path().join("audio/1");
+        fs::create_dir_all(dir.path().join("audio")).unwrap();
+        fs::write(&sound, "").unwrap();
+        assert!(records.save(&record(1, &[])).is_err());
+        assert!(!records.expire(Keep::Never, u64::MAX, &[]));
+        assert_eq!((ids(&records), records.load(1).unwrap().segments.len()), (vec![1], 1));
+        fs::remove_file(&sound).unwrap();
+
+        // 둘 가운데 하나만 옮겼으면 처음으로 되돌린다.
+        say(&mut records, 1, 1600);
+        let blocked = dir.path().join("records/1.trash");
+        fs::create_dir_all(blocked.join("in the way")).unwrap();
+        assert!(records.delete(1).is_err());
+        assert_eq!((ids(&records), records.tape_ms(1)), (vec![1], 100));
+        fs::remove_dir_all(&blocked).unwrap();
+        records.delete(1).unwrap();
+        fs::create_dir_all(sound.join("in the way")).unwrap();
+        assert!(records.restore().is_err());
+        assert_eq!(names(dir.path())[0], ["1.trash"]);
+        fs::remove_dir_all(&sound).unwrap();
+        assert!(records.restore().unwrap());
+        assert_eq!((ids(&records), records.tape_ms(1)), (vec![1], 100));
+
+        // 버리지 못한 기록은 목록에 나와 다시 지울 수 있다.
+        records.append(&record(2, &["글"]), &segment(0, "글")).unwrap();
+        records.list_again(2);
+        assert_eq!(ids(&records), [2, 1]);
     }
 
     #[test]
@@ -824,6 +1172,7 @@ mod tests {
             Expire,
         }
         use Act::*;
+        let sound = |records: &mut Records, id| fs::write(records.make_tape(id).unwrap(), "").unwrap();
         let acts = [Write, Save, Delete, Restore, Clear, Expire];
         // 하는 일 세 가지와, 읽은 것을 넣는 때. 앞의 수만큼 한 뒤에 읽고, 다시 그만큼 한 뒤에 넣는다.
         let orders = (0..6 * 6 * 6).map(|at| [at / 36, at / 6 % 6, at % 6].map(|at: usize| acts[at]));
@@ -834,6 +1183,7 @@ mod tests {
                 let name = format!("{order:?} listed={listed} parsed={parsed} put={put}");
                 let dir = tempdir().unwrap();
                 let mut before = Records::open(dir.path());
+                [DAY, 8 * DAY, 9 * DAY].iter().for_each(|&id| sound(&mut before, id));
                 before.save(&record(9 * DAY, &["옛글"])).unwrap();
                 before.save(&record(DAY, &["오래된 글"])).unwrap();
                 before.save(&record(8 * DAY, &["지난번에 지운 글"])).unwrap();
@@ -860,10 +1210,12 @@ mod tests {
                     let Some(act) = order.get(step) else { break };
                     match act {
                         Write => {
+                            sound(&mut records, 10 * DAY);
                             records.append(&record(10 * DAY, &["새"]), &segment(0, "새")).unwrap();
                             new = Some("새");
                         }
                         Save => {
+                            sound(&mut records, 10 * DAY);
                             records.save(&record(10 * DAY, &["새글"])).unwrap();
                             (new, saved) = (Some("새글"), Some("새글"));
                         }
@@ -886,7 +1238,7 @@ mod tests {
                         }
                     }
                 }
-                records.end_reading();
+                records.end_reading(reader.unwrap().is_whole());
                 if expires {
                     records.expire(Keep::Week, 10 * DAY, &[10 * DAY]);
                 }
@@ -902,7 +1254,11 @@ mod tests {
                 assert_eq!(records.trash(9 * DAY).exists(), trash.is_some(), "{name}");
                 let files = fs::read_dir(records.folder()).unwrap().count();
                 assert_eq!(files, expected(new).len() + usize::from(trash.is_some()), "{name}");
+                let [texts, sounds] = names(dir.path());
+                assert_eq!(texts, sounds, "{name}");
                 assert_eq!(previews(&Records::open(dir.path())), expected(new), "{name}");
+                let [texts, sounds] = names(dir.path());
+                assert_eq!(texts, sounds, "{name}");
             }
         }
     }

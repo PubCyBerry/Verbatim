@@ -424,8 +424,12 @@ impl App {
         self.records.retain(|record| record.id != self.current.id);
         let id = self.current.segments.last().map_or(0, |segment| segment.id + 1);
         self.current.segments.push(heard(id, now));
-        self.state.session =
-            Some(Session { record: self.current.id, source: Source::App, names: self.current.names.clone() });
+        self.state.session = Some(Session {
+            record: self.current.id,
+            source: Source::App,
+            names: self.current.names.clone(),
+            tape_ms: 0,
+        });
         (self.state.recording, self.state.recording_since) = (true, now);
         vec![self.state(), Event::Segments(self.current.segments.clone())]
     }

@@ -29,6 +29,7 @@ pub mod moves;
 pub mod paint;
 pub mod partial;
 pub mod phrases;
+pub mod play;
 pub mod polish;
 pub mod power;
 pub mod prose;
