@@ -5,15 +5,15 @@ mod power;
 mod rewrite;
 
 use std::{
-    fs,
-    path::Path,
+    fmt::Display,
+    fs::File,
+    path::{Path, PathBuf},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
 use verbatim_core::{
-    audio::decode_wav,
     autotest::{self, Dictation, Extras, Request, Run},
     device::Device,
     fmt,
@@ -24,7 +24,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{error, info, samples};
 
-use crate::{audio::Playback, controller::Controller, platform};
+use crate::{audio::Playback, controller::Controller, platform, sound};
 
 /// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
 const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
@@ -222,17 +222,30 @@ fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, 
     controller.view.read(|s| s.ready().cloned().ok_or_else(|| format!("engine not ready: {:?}", s.engine)))
 }
 
-/// 내장 샘플이나, 앱 전용 외부 저장소의 `autotest` 폴더에 넣어 둔 WAV 파일(`file:<이름>`)을 읽는다.
+/// `file:<이름>`이 가리키는 파일.
+fn sample_file(external: &Path, key: &str) -> Result<PathBuf, String> {
+    let known = Sample::ALL.iter().copied().map(Sample::key).collect::<Vec<_>>().join(", ");
+    let name = key.strip_prefix("file:").filter(|name| !name.is_empty() && !name.contains(['/', '\\']));
+    let name = name.ok_or_else(|| format!("unknown sample '{key}' ({known})"))?;
+    Ok(external.join("autotest").join(name))
+}
+
+/// 내장 샘플이나, 앱 전용 외부 저장소의 `autotest` 폴더에 넣어 둔 음성 파일(`file:<이름>`)을 읽는다.
 fn load_sample(external: &Path, key: &str) -> Result<Vec<f32>, String> {
     if let Some(sample) = Sample::from_key(key) {
         return Ok(samples::pcm(sample));
     }
-    let known = Sample::ALL.iter().copied().map(Sample::key).collect::<Vec<_>>().join(", ");
-    let name = key.strip_prefix("file:").filter(|name| !name.is_empty() && !name.contains(['/', '\\']));
-    let name = name.ok_or_else(|| format!("unknown sample '{key}' ({known})"))?;
-    let file = external.join("autotest").join(name);
-    let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    decode_wav(&bytes).map_err(|e| format!("{}: {e}", file.display()))
+    let file = sample_file(external, key)?;
+    let fail = |e: &dyn Display| format!("{}: {e}", file.display());
+    let started = Instant::now();
+    let mut source = platform::open_sound(File::open(&file).map_err(|e| fail(&e))?).map_err(|e| fail(&e))?;
+    let told = source.length_ms();
+    let (pcm, ended) = sound::read_all(&mut *source);
+    // 형식만 다른 두 파일의 소리가 같은지 로그만 보고 알 수 있게 한다.
+    let sum = pcm.iter().fold(0u64, |sum, x| sum.wrapping_mul(31).wrapping_add(u64::from(x.to_bits())));
+    let (samples, ms) = (pcm.len(), started.elapsed().as_millis());
+    info!("Verbatim", "AUTOTEST_SOUND {key} samples={samples} sum={sum:016x} told={told:?} ended={ended:?} ms={ms}");
+    Ok(pcm)
 }
 
 fn word_source(words: WordSource) -> &'static str {
@@ -246,8 +259,10 @@ fn word_source(words: WordSource) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use verbatim_core::{
-        audio::{SAMPLE_RATE, samples_to_ms},
+        audio::{SAMPLE_RATE, decode_wav, samples_to_ms},
         catalog::{self, Model},
         ipc::Command,
         record::Source,
