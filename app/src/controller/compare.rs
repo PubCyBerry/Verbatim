@@ -102,10 +102,11 @@ impl Controller {
         !dictating && !self.is_comparing() && self.comparable().len() > 1
     }
 
-    /// `open`으로 연 입력을 듣는다. 시작했으면 `true`.
+    /// `open`으로 연 입력을 듣는다. 시작했으면 `true`. `unseen`이면 앱의 화면이 가려져 있어도 듣는다.
     pub fn compare_with<S: AudioSource>(
         &'static self,
         open: impl FnOnce() -> Result<S, String> + Send + 'static,
+        unseen: bool,
     ) -> bool {
         // 받아쓰기를 시작하는 쪽도 이 lock을 잡은 채로 견주기를 멈춘다.
         let _recording = self.recording.lock().unwrap();
@@ -117,6 +118,12 @@ impl Controller {
         let models = self.comparable();
         let since = now();
         self.view.update(|s| s.comparison = Some(Comparison::new(since, models.iter().copied())));
+        // 누르자마자 화면을 가렸으면 가리는 쪽은 멈출 것을 찾지 못했다. 가리는 쪽은 가려졌다고 적은 뒤에 찾으므로, 여기에서는 견주기를 적은
+        // 뒤에 본다.
+        if !unseen && !self.view.watches(Source::App) {
+            self.stop_comparing();
+            return false;
+        }
         self.yield_writer();
         let waiting = canceled.clone();
         spawn("verbatim-slow", move || {
@@ -153,7 +160,7 @@ impl Controller {
     }
 
     pub(super) fn compare_by_microphone(&'static self) {
-        self.compare_with(Microphone::open);
+        self.compare_with(Microphone::open, false);
     }
 
     /// 멈추라고 하거나 한도가 될 때까지 듣는다. 받아쓰기처럼 첫 소리가 들어온 뒤에 듣는 중으로 보이고, 말하는 중에 멈추면 말끝까지 듣는다.
@@ -350,6 +357,8 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use tempfile::{TempDir, tempdir};
     use verbatim_core::sample::Sample;
     use verbatim_engine::samples;
@@ -402,7 +411,7 @@ mod tests {
         assert_eq!(hear(said.clone(), true, false), None);
         assert_eq!(hear(said, false, true), None);
         // 견줄 모델이 없으면 시작하지 않는다.
-        assert!(!controller.compare_with(|| Ok(Playback::new(Vec::new(), false))));
+        assert!(!controller.compare_with(|| Ok(Playback::new(Vec::new(), false)), true));
     }
 
     #[test]
@@ -438,6 +447,35 @@ mod tests {
             seen[..4],
             [(Some(Unheard::Opening), false); 3].into_iter().chain([(None, true)]).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn it_does_not_listen_behind_a_hidden_screen() {
+        let (controller, dir) = controller();
+        // 파일의 크기만 맞으면 받은 것으로 본다.
+        for model in &catalog::ALL[..2] {
+            let file = File::create(dir.path().join("models").join(model.file_name)).unwrap();
+            file.set_len(model.size_bytes).unwrap();
+        }
+        let opened = Arc::new(AtomicBool::new(false));
+        let open = || {
+            let opened = opened.clone();
+            move || {
+                opened.store(true, Ordering::SeqCst);
+                Ok(Playback::new(vec![0.0; SAMPLE_RATE], true))
+            }
+        };
+        assert!(!controller.compare_with(open(), false));
+        assert!(!opened.load(Ordering::SeqCst) && !controller.is_comparing());
+        assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
+
+        // 보이면 듣고, 듣는 중에 가리면 멈춘다.
+        controller.view.set_visible(true);
+        assert!(controller.compare_with(open(), false));
+        assert!(controller.is_comparing());
+        controller.set_visible(false);
+        assert!(!controller.is_comparing());
+        assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
     }
 
     #[test]

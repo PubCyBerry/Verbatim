@@ -159,7 +159,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
 
 /// 받은 음성 모델마다 받아쓴 글을 적는다. 견주는 화면을 열어 두면 화면에도 나온다.
 fn compare(controller: &'static Controller, playback: Playback) -> Result<(), String> {
-    if !controller.compare_with(move || Ok(playback)) {
+    if !controller.compare_with(move || Ok(playback), true) {
         return Err("could not start".to_owned());
     }
     controller.view.wait(|s, _| s.comparison.as_ref().is_none_or(Comparison::finished));
@@ -434,7 +434,7 @@ mod tests {
 
         // 이어서 다시 말할 수 있다.
         for _ in 0..2 {
-            assert!(controller.compare_with(move || Ok(sample())));
+            assert!(controller.compare_with(move || Ok(sample()), true));
             controller.view.wait(|state, _| finished(state));
             let takes = controller.view.read(|s| s.comparison.clone()).unwrap().takes;
             let texts: Vec<_> = takes
@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(controller.view.read(|s| s.ready().map(|ready| ready.model)), Some(used.model));
 
         // 견주는 도중에 음성 키보드로 말하면 견주기를 멈추고, 한 말은 모두 받아쓴다.
-        assert!(controller.compare_with(move || Ok(sample())));
+        assert!(controller.compare_with(move || Ok(sample()), true));
         controller.view.wait(|state, _| state.comparison.as_ref().is_some_and(Comparison::running));
         let playback = Playback::new(samples::pcm(Sample::Ko10), false);
         assert!(controller.listen_for_keyboard(false, Some(playback)).is_some());
