@@ -154,6 +154,14 @@ impl ModelFiles {
         }
     }
 
+    /// 다시 놓아 저장한 가중치를 page cache에 올린다. [`preload`]와 같은 까닭이다.
+    pub fn preload_packed(&self, model: Model) -> io::Result<()> {
+        for entry in fs::read_dir(self.packed_dir(model))? {
+            preload(&entry?.path())?;
+        }
+        Ok(())
+    }
+
     pub fn delete_packed(&self, model: Model) {
         let _ = fs::remove_dir_all(self.packed_dir(model));
     }

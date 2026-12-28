@@ -431,6 +431,7 @@ impl Session {
             Some(language) => unicode::is_unspaced(language),
             None => !changed && unicode::is_chinese_or_japanese(&texts.concat()),
         };
+        out.mixed = changed;
         out.text = texts.join(if unspaced { "" } else { " " });
         out.encoded = std::mem::take(&mut self.samples);
         out.failures = std::mem::take(&mut self.failures);

@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use verbatim_core::{
-    catalog,
+    catalog::{self, Model},
     haptic::Haptic,
     ipc::Command,
     keyboard::Setup,
@@ -37,6 +37,8 @@ pub fn SettingsPage() -> impl IntoView {
     let (sees_images, screenshots) = (store.watch(|s| s.sees_images), store.settings(|s| s.screenshots));
     let (choosing_language, choosing_keep) = (RwSignal::new(false), RwSignal::new(false));
     let choosing_hangul = RwSignal::new(false);
+    let (seconds, second) = (store.watch(|s| s.second_choices()), store.watch(|s| s.second_model()));
+    let (second_note, choosing_second) = (store.watch(|s| s.second.note()), RwSignal::new(false));
     let (clearing, forgetting) = (RwSignal::new(false), RwSignal::new(false));
     // 바꾸면 지난 기록이 지워지는 기간과, 그 전에 묻는 말.
     let (shortening, shorter) = (RwSignal::new(false), RwSignal::new((Keep::default(), String::new(), String::new())));
@@ -50,13 +52,24 @@ pub fn SettingsPage() -> impl IntoView {
         shorter.set((keep, title, text));
         shortening.set(true);
     };
-    let keeps = Keep::ALL.map(|keep| (keep, keep.label())).to_vec();
-    let boards = Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec();
+    let keeps = Keep::ALL.map(|keep| (keep, keep.label().to_owned())).to_vec();
+    let boards = Hangul::ALL.map(|hangul| (hangul, hangul.label().to_owned())).to_vec();
     view! {
         <section class="page">
             <header class="bar"><h1 class="t-title">"설정"</h1></header>
             <Section title="받아쓰기">
                 <Row title="모델" value=model on_press=move || nav.open(Page::Models) />
+                // 고를 모델이 없으면 두지 않는다.
+                <Show when=move || !seconds.with(Vec::is_empty)>
+                    <Row
+                        title="말이 끝나면 다시 받아쓰기"
+                        detail=Signal::derive(move || second_note.get().to_owned())
+                        value=Signal::derive(move || {
+                            second.get().map_or("하지 않음", |model: Model| model.name).to_owned()
+                        })
+                        on_press=move || choosing_second.set(true)
+                    />
+                </Show>
                 <Row title="언어" value=language on_press=move || choosing_language.set(true) />
                 <SwitchRow
                     title="자동 포맷"
@@ -157,6 +170,20 @@ pub fn SettingsPage() -> impl IntoView {
             <Section><Row title="고급" on_press=move || nav.open(Page::Tuning) /></Section>
         </section>
         <LanguageSheet open=choosing_language />
+        // 모델을 받거나 지우면 고를 수 있는 것도 달라진다.
+        {move || {
+            let models = seconds.get().into_iter().map(|model| (Some(model), model.title()));
+            let options = [(None, "하지 않음".to_owned())].into_iter().chain(models).collect::<Vec<_>>();
+            view! {
+                <Choices
+                    open=choosing_second
+                    title="말이 끝나면 다시 받아쓰기"
+                    options
+                    chosen=second
+                    on_choose=|model| bridge::change(Change::Second(model))
+                />
+            }
+        }}
         <Choices
             open=choosing_keep
             title="기록을 두는 기간"
@@ -211,8 +238,8 @@ pub fn GesturesPage() -> impl IntoView {
     let cursor = |on: Memo<bool>| Signal::derive(move || Gestures::cursor_label(on.get()).to_owned());
     let (choosing_erase, choosing_switch) = (RwSignal::new(false), RwSignal::new(false));
     let switch = Memo::new(move |_| gestures.get().switch);
-    let switches = Switch::ALL.map(|switch| (switch, switch.label())).to_vec();
-    let paces = Pace::ALL.map(|pace| (pace, pace.label())).to_vec();
+    let switches = Switch::ALL.map(|switch| (switch, switch.label().to_owned())).to_vec();
+    let paces = Pace::ALL.map(|pace| (pace, pace.label().to_owned())).to_vec();
     view! {
         <section class="page">
             <header class="bar back">

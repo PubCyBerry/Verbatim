@@ -224,7 +224,7 @@ impl Controller {
     }
 
     /// 방금 받은 파일을 기다리던 모델을 연다.
-    fn on_received(&self, item: Item) {
+    fn on_received(&'static self, item: Item) {
         match item {
             Item::Npu(npu) => {
                 if self.uses_npu(npu) {
@@ -242,6 +242,7 @@ impl Controller {
             }
             Item::Model(model) => match self.view.read(|s| s.engine.clone()) {
                 Engine::Ready(ready) => {
+                    self.sync_second();
                     if model == catalog::ALIGNER && ready.words == WordSource::AlignerMissing {
                         self.reload();
                     }
@@ -269,16 +270,20 @@ impl Controller {
             self.files.delete(model);
             return self.view.update(|s| self.refresh_models(s));
         }
+        if self.view.read(|s| s.second_model()) == Some(model) {
+            self.close_second();
+        }
         self.delete_and_reopen(self.transcribes_with(model), || self.files.delete(model));
+        self.sync_second();
     }
 
     /// 다시 놓아 저장한 가중치만 지운다. 열려 있는 전사 모델은 다시 열면서 바로 다시 만들게 되므로 지우지 않는다.
-    pub(super) fn delete_packed(&self, model: Model) {
+    pub(super) fn delete_packed(&'static self, model: Model) {
         if model.writer.is_some() {
             self.close_writer();
             // 읽어 둔 지시문도 같은 폴더에 있다.
             self.prefs.forget_instruction();
-        } else if self.transcribes_with(model) {
+        } else if self.transcribes_with(model) || self.view.read(|s| s.second_model()) == Some(model) {
             return self.view.notice("쓰고 있는 모델의 파일은 지울 수 없습니다");
         }
         self.files.delete_packed(model);

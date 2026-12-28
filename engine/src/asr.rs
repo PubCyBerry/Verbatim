@@ -49,8 +49,8 @@ pub struct AsrOptions {
     pub words: bool,
     /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
     pub vocabulary: Vec<String>,
-    /// 말이 가득한 긴 음성에서 글이 거의 나오지 않으면 나눠서 다시 전사할지 여부. 시간이 더 걸리므로 worker가 최종 결과에서만 켠다.
-    /// Whisper만 쓴다.
+    /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
+    /// 나눠서 다시 전사하고, 앱은 다른 모델로 다시 받아쓴다.
     pub retry: bool,
 }
 
@@ -62,7 +62,7 @@ pub struct Transcript {
     stop: Option<Stop>,
     pub audio_ms: u64,
     pub wall_ms: u64,
-    /// `wall_ms` 가운데 글이 너무 적어 나눠서 다시 전사한 시간. 중간 결과에서는 다시 전사하지 않는다.
+    /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간. 글이 너무 적어 나눠서 다시 전사하거나, 다른 모델로 다시 받아쓰는 시간이다.
     pub retry_ms: u64,
     pub mel_ms: f32,
     pub encode_ms: f32,
@@ -73,9 +73,59 @@ pub struct Transcript {
     pub language: Option<String>,
     /// 같은 구간의 다음 전사도 `language`로 해야 하는지 여부. 언어를 바꿔 다시 전사했을 때만 true다.
     pub keep_language: bool,
+    /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
+    pub mixed: bool,
 }
 
 impl Transcript {
+    /// 끝까지 전사한 결과. 엔진 밖의 시험에서 쓴다.
+    pub fn written(text: &str, audio_ms: u64, wall_ms: u64) -> Self {
+        Self { text: text.to_owned(), stop: Some(Stop::End), audio_ms, wall_ms, ..Self::EMPTY }
+    }
+
+    /// 실패한 결과.
+    const EMPTY: Self = Self {
+        text: String::new(),
+        stop: None,
+        audio_ms: 0,
+        wall_ms: 0,
+        retry_ms: 0,
+        mel_ms: 0.0,
+        encode_ms: 0.0,
+        decode_ms: 0.0,
+        words: Vec::new(),
+        language: None,
+        keep_language: false,
+        mixed: false,
+    };
+
+    /// 이 결과를 다른 모델로 다시 받아써 볼 만한지 여부.
+    ///
+    /// 말이 없던 음성이면 다른 모델이 없는 말을 지어낼 수 있다. 여러 언어가 섞인 글은 한 언어로 다시 받아쓰면 나머지가 빠진다.
+    pub fn may_be_rewritten(&self) -> bool {
+        self.usable() && !self.text.trim().is_empty() && !self.mixed
+    }
+
+    /// 같은 음성을 다른 모델로 다시 받아쓴 `again`으로 바꾼다. `spent_ms`는 거기에 든 시간이다. 바꿨는지 여부도 돌려준다.
+    ///
+    /// 다시 받아쓰지 못했거나, 글이 없거나, 이 결과는 온전한데 `again`이 도중에 끊겼으면 바꾸지 않는다.
+    pub fn rewritten(self, again: Self, spent_ms: u64) -> (Self, bool) {
+        let cut = again.truncated() && !self.truncated();
+        let better = again.usable() && !again.text.trim().is_empty() && !cut;
+        let times = Self {
+            wall_ms: self.wall_ms + spent_ms,
+            retry_ms: self.retry_ms + spent_ms,
+            mel_ms: self.mel_ms + again.mel_ms,
+            encode_ms: self.encode_ms + again.encode_ms,
+            decode_ms: self.decode_ms + again.decode_ms,
+            ..self
+        };
+        // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
+        let written =
+            if better { Self { text: again.text, stop: again.stop, words: again.words, ..times } } else { times };
+        (written, better)
+    }
+
     pub fn aborted(&self) -> bool {
         self.stop == Some(Stop::Aborted)
     }
@@ -118,21 +168,7 @@ impl Transcript {
     #[cfg(test)]
     pub(crate) fn fake(text: &str, audio_ms: u64, wall_ms: u64, aborted: bool) -> Self {
         let stop = Some(if aborted { Stop::Aborted } else { Stop::End });
-        let (mel_ms, encode_ms, decode_ms) = (0.0, 0.0, 0.0);
-        let (text, words, language, keep_language) = (text.to_owned(), Vec::new(), None, false);
-        Self {
-            text,
-            stop,
-            audio_ms,
-            wall_ms,
-            retry_ms: 0,
-            mel_ms,
-            encode_ms,
-            decode_ms,
-            words,
-            language,
-            keep_language,
-        }
+        Self { stop, ..Self::written(text, audio_ms, wall_ms) }
     }
 }
 
@@ -285,6 +321,11 @@ impl Asr {
         self.abort.clone()
     }
 
+    /// 이제부터 `abort`가 켜지면 전사를 중단한다. 다른 모델과 같은 신호로 멈추게 할 때 쓴다.
+    pub fn obey(&mut self, abort: &Abort) {
+        self.abort = abort.clone();
+    }
+
     /// `store`에 있는 가중치만으로 열 수 있는지 여부. 그러면 모델 파일을 미리 읽을 필요가 없다.
     pub fn is_saved(path: &Path, store: &Path, on_npu: bool) -> bool {
         verbatim_nn::is_saved(path, store, on_npu)
@@ -394,19 +435,7 @@ fn on_npu<T>(placement: Placement, open: impl FnOnce(&Path) -> Result<T>) -> Res
 }
 
 fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
-    let mut out = Transcript {
-        text: String::new(),
-        stop: None,
-        audio_ms: 0,
-        wall_ms: 0,
-        retry_ms: 0,
-        mel_ms: 0.0,
-        encode_ms: 0.0,
-        decode_ms: 0.0,
-        words: Vec::new(),
-        language: None,
-        keep_language: false,
-    };
+    let mut out = Transcript::EMPTY;
     match result {
         Ok(result) => {
             result.failures.iter().for_each(|e| error!("verbatim-native", "continued without a failed part: {e}"));
@@ -418,6 +447,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
                 info!("verbatim-native", "heard {language}, lead {lead}");
                 out.language = Some(language);
             }
+            out.mixed = result.mixed;
             out.words = to_words(result.words);
             out.retry_ms = result.times.retry.as_millis() as u64;
             out.mel_ms = ms(result.times.mel);
@@ -436,4 +466,56 @@ fn to_words(words: Vec<transcript::Word>) -> Vec<Word> {
         end_ms: word.end_ms as i64,
     };
     words.into_iter().map(word).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_written_again_keeps_the_language_and_counts_its_time_apart() {
+        let word = |text: &str| Word { text: text.to_owned(), start_ms: 0, end_ms: 1 };
+        let first = Transcript {
+            language: Some("ko".to_owned()),
+            keep_language: true,
+            words: vec![word("뚫리나")],
+            ..Transcript::written("뚫리나", 2_000, 100)
+        };
+        let again = Transcript { language: Some("ja".to_owned()), ..Transcript::written("들리나", 2_000, 280) };
+        let (result, changed) = first.rewritten(again, 300);
+        assert!(changed);
+        assert_eq!((result.text.as_str(), result.words.len()), ("들리나", 0));
+        assert_eq!((result.language.as_deref(), result.keep_language), (Some("ko"), true));
+        // 중간 결과에 걸릴 시간은 두 값의 차이로 내다본다.
+        assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
+    }
+
+    #[test]
+    fn a_worse_text_does_not_replace_the_first() {
+        let first = || Transcript::written("온전한 글", 2_000, 100);
+        let ended = |stop| Transcript { stop, ..Transcript::written("다른 글", 2_000, 100) };
+        for again in [
+            Transcript::EMPTY,
+            Transcript::written(" ", 2_000, 100),
+            ended(Some(Stop::Aborted)),
+            ended(Some(Stop::Limit)),
+            ended(Some(Stop::Repeated)),
+        ] {
+            let (result, changed) = first().rewritten(again, 300);
+            assert_eq!((result.text.as_str(), result.status(), changed), ("온전한 글", "ok", false));
+            assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
+        }
+        // 처음 글도 끊겼으면 바꾼다.
+        let cut = Transcript { stop: Some(Stop::Repeated), ..first() };
+        let (result, changed) = cut.rewritten(ended(Some(Stop::Limit)), 300);
+        assert_eq!((result.text.as_str(), result.status(), changed), ("다른 글", "limit", true));
+    }
+
+    #[test]
+    fn silence_and_a_mix_of_languages_are_not_written_again() {
+        assert!(Transcript::written("글", 1, 1).may_be_rewritten());
+        assert!(!Transcript::written(" ", 1, 1).may_be_rewritten());
+        assert!(!Transcript::EMPTY.may_be_rewritten());
+        assert!(!Transcript { mixed: true, ..Transcript::written("글", 1, 1) }.may_be_rewritten());
+    }
 }

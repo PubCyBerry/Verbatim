@@ -25,6 +25,8 @@ pub struct Transcript {
     pub encoded: usize,
     /// 후보 가운데서 고른 언어. 부르는 쪽이 언어를 정했거나 후보를 주지 않았으면 `None`이다.
     pub chosen: Option<Chosen>,
+    /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
+    pub mixed: bool,
     /// 다른 방법으로 이어서 했거나 결과의 일부를 비운 실패. 글은 쓸 수 있다.
     pub failures: Vec<String>,
 }

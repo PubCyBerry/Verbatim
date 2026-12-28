@@ -51,6 +51,8 @@ pub enum Window {
     /// 부르는 말이 이것인 자주 쓰는 글. `None`이면 새 글.
     Phrase(Option<String>),
     Language,
+    /// 말이 끝나면 다시 받아쓸 모델.
+    Second,
     /// 기록을 남겨 둘 기간.
     Keep,
     /// 이 기간으로 바꾸며 지난 기록을 지울지 묻는다.
