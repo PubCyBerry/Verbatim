@@ -424,7 +424,7 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 /// 기록에 남길 구간만 읽는다. 결과를 기다리던 구간은 앱이 끝나면 더 채워지지 않는다.
 ///
 /// 쓰는 도중에 끊긴 줄은 버린다. 글자의 중간에서도 끊길 수 있으므로 줄로 나눈 뒤에 해석한다.
-fn parse(path: &Path) -> Option<Record> {
+pub fn parse(path: &Path) -> Option<Record> {
     let bytes = fs::read(path).ok()?;
     let id = path.file_stem()?.to_str()?.parse().ok()?;
     let mut record = Record { id, ..Record::default() };

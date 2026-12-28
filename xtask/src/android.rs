@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    class::CLASSES,
+    class::{CLASSES, Class, TRIAL},
     dex, qairt,
     tool::{output, root, run, sha256},
     ui,
@@ -30,6 +30,16 @@ pub const BUILD_TOOLS: &str = "36.0.0";
 /// 빌드할 수 있는 ABI와 Rust가 부르는 이름. 첫 번째만 배포하고, x86_64는 에뮬레이터 시험에 쓴다.
 const ABIS: [(&str, &str); 2] = [("arm64-v8a", "aarch64"), ("x86_64", "x86_64")];
 
+/// 시험판의 이름. 이 환경 변수가 있으면 시험판을 만든다. 공개하는 APK를 만들 때는 두지 않는다.
+const LABEL: &str = "VERBATIM_LABEL";
+
+/// 시험판의 manifest에만 넣는 것. adb로 기록을 꺼낸다. 받아쓴 글을 adb가 읽을 수 있는 곳에 복사하므로 `.Autotest`와 같은 권한을 요구한다.
+const RECEIVER: &str = r#"<receiver
+            android:name=".Export"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    "#;
+
 /// release APK를 빌드하고 서명해 `target/apk`에 둔다. `abis`가 비어 있으면 배포하는 ABI를 넣는다.
 pub fn apk(abis: &[&str]) -> Result<()> {
     if let Some(unknown) = abis.iter().find(|abi| !ABIS.iter().any(|(known, _)| known == *abi)) {
@@ -39,7 +49,8 @@ pub fn apk(abis: &[&str]) -> Result<()> {
 
     let version = fs::read_to_string(root().join("version.txt"))?.trim().to_owned();
     ui::build()?;
-    let mut parts = vec![("classes.dex".to_owned(), Source::Bytes(dex::write(&CLASSES)))];
+    let trial = is_trial(env::var(LABEL).ok().as_deref());
+    let mut parts = vec![("classes.dex".to_owned(), Source::Bytes(dex::write(&classes(trial))))];
     // Apache License 2.0은 받는 사람에게 전문을 함께 주라고 한다.
     let license = root().join("core/src/keys/lexicon/LICENSE-APACHE");
     parts.push(("assets/licenses/Apache-2.0.txt".to_owned(), Source::File(license)));
@@ -52,7 +63,7 @@ pub fn apk(abis: &[&str]) -> Result<()> {
             }
         }
     }
-    let resources = resources(&version)?;
+    let resources = resources(&version, trial)?;
     let unsigned = root().join("target/android/unsigned.apk");
     pack(&resources, parts, &unsigned)?;
 
@@ -62,7 +73,25 @@ pub fn apk(abis: &[&str]) -> Result<()> {
     let apk = out.join(format!("verbatim-{version}-release{suffix}.apk"));
     sign(&unsigned, &apk)?;
     println!("{}\nSHA-256 {}", apk.display(), sha256(&apk)?);
+    if trial {
+        println!("trial build: records can be taken out with adb. Do not publish it");
+    }
     Ok(())
+}
+
+fn is_trial(label: Option<&str>) -> bool {
+    label.is_some_and(|label| !label.trim().is_empty())
+}
+
+fn classes(trial: bool) -> Vec<Class> {
+    CLASSES.into_iter().chain(TRIAL.into_iter().filter(|_| trial)).collect()
+}
+
+/// `source`는 `app/android`의 manifest다.
+fn manifest(source: &str, trial: bool) -> Result<String> {
+    const END: &str = "</application>";
+    ensure!(source.matches(END).count() == 1, "AndroidManifest.xml has no single {END}");
+    Ok(if trial { source.replace(END, &format!("    {RECEIVER}{END}")) } else { source.to_owned() })
 }
 
 /// 버전의 각 자리를 두 자리씩 이어 붙인 수. Android는 이 값이 커져야 앱을 덮어 설치한다.
@@ -121,10 +150,12 @@ fn mentioned(content: &[u8], folders: &[PathBuf]) -> Option<String> {
 }
 
 /// `app/android`의 manifest와 리소스를 Android가 읽는 형식으로 바꿔 담은 APK.
-fn resources(version: &str) -> Result<PathBuf> {
+fn resources(version: &str, trial: bool) -> Result<PathBuf> {
     let (ours, out) = (root().join("app/android"), root().join("target/android"));
     fs::create_dir_all(&out)?;
     let (compiled, linked) = (out.join("resources.zip"), out.join("resources.apk"));
+    let ready = out.join("AndroidManifest.xml");
+    fs::write(&ready, manifest(&fs::read_to_string(ours.join("AndroidManifest.xml"))?, trial)?)?;
     run(build_tool("aapt2")?.arg("compile").arg("--dir").arg(ours.join("res")).arg("-o").arg(&compiled))?;
     run(build_tool("aapt2")?
         .args(["link", "--min-sdk-version", MIN_SDK, "--target-sdk-version", SDK])
@@ -132,7 +163,7 @@ fn resources(version: &str) -> Result<PathBuf> {
         .arg("-I")
         .arg(variable("ANDROID_HOME")?.join(format!("platforms/android-{SDK}/android.jar")))
         .arg("--manifest")
-        .arg(ours.join("AndroidManifest.xml"))
+        .arg(&ready)
         .arg("-o")
         .arg(&linked)
         .arg(&compiled))?;
@@ -283,6 +314,24 @@ fn java_tool(name: &str) -> Result<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 공개하는 APK에 들어가면 adb로 받아쓴 글을 꺼낼 수 있다.
+    #[test]
+    fn only_a_trial_build_lets_adb_take_out_records() {
+        let source = fs::read_to_string(root().join("app/android/AndroidManifest.xml")).unwrap();
+        for (label, trial) in [(None, false), (Some(""), false), (Some(" "), false), (Some("시험판 23"), true)] {
+            assert_eq!(is_trial(label), trial, "{label:?}");
+            let (dex, manifest) = (dex::write(&classes(trial)), manifest(&source, trial).unwrap());
+            for class in TRIAL {
+                let kind = format!("L{};", class.name);
+                assert_eq!(dex.windows(kind.len()).any(|part| part == kind.as_bytes()), trial, "{label:?} {kind}");
+                let name = format!("\".{}\"", class.name.rsplit('/').next().unwrap());
+                assert_eq!(manifest.contains(&name), trial, "{label:?} {name}");
+            }
+            assert_eq!(manifest.matches("</application>").count(), 1);
+            assert!(!trial || manifest.find("<receiver") < manifest.find("</application>"));
+        }
+    }
 
     #[test]
     fn a_folder_is_found_with_either_separator() {
