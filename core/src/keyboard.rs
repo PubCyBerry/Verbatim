@@ -1741,6 +1741,11 @@ impl Typing {
         self.kept.is_some()
     }
 
+    /// 말한 글을 정리한 글로 바꾼 채이고, 등록한 글이 아닌지 여부.
+    pub fn is_arranged(&self) -> bool {
+        self.is_retold() && self.sealed.is_none()
+    }
+
     /// 마지막으로 확정한 구간의 언어.
     pub fn language(&self) -> Option<String> {
         self.language.clone()
