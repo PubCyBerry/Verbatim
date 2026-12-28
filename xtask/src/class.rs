@@ -194,6 +194,7 @@ pub const CLASSES: [Class; 22] = [
             ("onDestroy", "()V"),
             ("onSaveInstanceState", "(Landroid/os/Bundle;)V"),
             ("onNewIntent", "(Landroid/content/Intent;)V"),
+            ("onActivityResult", "(IILandroid/content/Intent;)V"),
             ("onWindowFocusChanged", "(Z)V"),
             ("onBackInvoked", "()V"),
             ("getId", "()I"),

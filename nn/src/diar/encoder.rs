@@ -3,7 +3,7 @@
 //! 기억과 새 음성을 이어 놓고 모든 프레임이 서로를 본다. mel 여덟 프레임을 하나로 묶어 계산하고, 확률은 다시 mel 프레임마다
 //! 낸다.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     Result,
@@ -86,7 +86,7 @@ struct Network {
 
 pub struct Encoder {
     config: EncoderConfig,
-    network: Network,
+    network: Arc<Network>,
     rope: Vec<(f32, f32)>,
     buffers: Buffers,
 }
@@ -183,7 +183,13 @@ impl Encoder {
             mix,
             head,
         };
-        Ok(Self { config: c, network, rope: Vec::new(), buffers: Buffers::default() })
+        Ok(Self { config: c, network: Arc::new(network), rope: Vec::new(), buffers: Buffers::default() })
+    }
+
+    /// 가중치를 함께 쓰는 encoder를 하나 더 만든다.
+    pub fn another(&self) -> Self {
+        let (config, network) = (self.config.clone(), self.network.clone());
+        Self { config, network, rope: Vec::new(), buffers: Buffers::default() }
     }
 
     /// `mel`의 첫 층만 계산한다. [`run`](Self::run)이 내는 `embedded`와 같다.

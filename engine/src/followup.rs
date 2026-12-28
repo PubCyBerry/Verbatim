@@ -3,7 +3,7 @@
 //! 둘 다 전사와 다른 스레드에서 실행하므로 전사 결과는 기다리지 않고 먼저 전달된다. 객체를 버리면 실행 중인 구간이
 //! 끝날 때까지 기다린 뒤 모델을 닫는다.
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use verbatim_core::speaker::{SpeakerTurn, Word};
 
@@ -48,7 +48,22 @@ impl WordAligner {
 /// 구간에서 누가 말했는지 구한다. 넣은 순서대로 처리하고, 모델은 앞선 구간의 화자를 기억한다.
 pub struct SpeakerLabeler {
     jobs: Background<LabelJob>,
+    waiting: Waiting,
     max_speakers: usize,
+}
+
+/// 아직 처리하지 않은 구간의 수. 구간마다 하나씩 복사해 두고, 다 처리하면 버린다.
+#[derive(Default)]
+struct Waiting(Arc<()>);
+
+impl Waiting {
+    fn enter(&self) -> Arc<()> {
+        self.0.clone()
+    }
+
+    fn count(&self) -> usize {
+        Arc::strong_count(&self.0) - 1
+    }
 }
 
 enum LabelJob {
@@ -57,12 +72,14 @@ enum LabelJob {
         pcm: Vec<f32>,
         record: u64,
         known: i32,
+        waiting: Arc<()>,
     },
     /// 화자를 바로 구하지 않고 넣기만 한다.
     Hear {
         id: i32,
         pcm: Vec<f32>,
         record: u64,
+        waiting: Arc<()>,
     },
     /// 뒤따라 한 번 더 구한다. 구간의 결과를 먼저 전달하려고 작업을 나눴다.
     CatchUp,
@@ -140,9 +157,9 @@ impl SpeakerLabeler {
         let max_speakers = diarizer.max_speakers();
         let mut numbers = Numbers::default();
         let run = move |job| {
-            let (id, pcm, record, known) = match job {
-                LabelJob::Segment { id, pcm, record, known } => (id, pcm, record, known),
-                LabelJob::Hear { id, pcm, record } => {
+            let (id, pcm, record, known, _waiting) = match job {
+                LabelJob::Segment { id, pcm, record, known, waiting } => (id, pcm, record, known, waiting),
+                LabelJob::Hear { id, pcm, record, waiting: _waiting } => {
                     if wanted(id) {
                         if numbers.enter(record, 0) {
                             diarizer.reset();
@@ -185,7 +202,12 @@ impl SpeakerLabeler {
             Labeled::Speakers(speakers) => on_speakers(speakers),
             Labeled::SecondLook(look) => on_second_look(look),
         };
-        Self { jobs: Background::new("verbatim-diar", run, deliver), max_speakers }
+        Self { jobs: Background::new("verbatim-diar", run, deliver), waiting: Waiting::default(), max_speakers }
+    }
+
+    /// 넣었지만 아직 처리하지 않은 구간의 수. 처리하고 있는 구간도 센다. 그만큼의 음성이 메모리에 있다.
+    pub fn waiting(&self) -> usize {
+        self.waiting.count()
     }
 
     /// 모델이 구분할 수 있는 화자 수.
@@ -196,14 +218,14 @@ impl SpeakerLabeler {
     /// 구간을 넣는다. 화자는 `record`가 같은 구간끼리만 이어진다. `known`은 그 기록에서 이미 쓰고 있어 새 화자에게 줄 수 없는
     /// 가장 큰 번호다. 모델을 다시 연 뒤에 같은 기록에 이어 말할 때 필요하다.
     pub fn submit(&self, id: i32, pcm: Vec<f32>, record: u64, known: i32) {
-        self.jobs.submit(LabelJob::Segment { id, pcm, record, known });
+        self.jobs.submit(LabelJob::Segment { id, pcm, record, known, waiting: self.waiting.enter() });
         self.jobs.submit(LabelJob::CatchUp);
     }
 
     /// 음성 파일의 구간을 넣는다. 구간마다의 화자는 전달하지 않고, [`finish`](Self::finish) 뒤에 한꺼번에 전달한다. 한 기록에서
     /// [`submit`](Self::submit)과 섞어 쓰지 않는다.
     pub fn hear(&self, id: i32, pcm: Vec<f32>, record: u64) {
-        self.jobs.submit(LabelJob::Hear { id, pcm, record });
+        self.jobs.submit(LabelJob::Hear { id, pcm, record, waiting: self.waiting.enter() });
         self.jobs.submit(LabelJob::CatchUp);
     }
 
@@ -232,6 +254,17 @@ impl Finisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_segment_waits_until_it_is_dropped() {
+        let waiting = Waiting::default();
+        let (first, second) = (waiting.enter(), waiting.enter());
+        assert_eq!(waiting.count(), 2);
+        drop(first);
+        assert_eq!(waiting.count(), 1);
+        drop(second);
+        assert_eq!(waiting.count(), 0);
+    }
 
     fn assigned(numbers: &mut Numbers, speakers: &[i32]) -> Vec<i32> {
         let mut turns: Vec<_> =

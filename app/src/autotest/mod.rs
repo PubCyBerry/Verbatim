@@ -19,6 +19,7 @@ use verbatim_core::{
     compare::{Comparison, Take},
     device::Device,
     fmt,
+    ipc::Command,
     sample::Sample,
     speaker,
     state::{Ready, Segment, SegmentState, State, WordSource},
@@ -77,6 +78,9 @@ pub fn hears_sample(state: &State) -> bool {
 
 /// 샘플 음성을 받아쓰기에 넣고 결과를 적는다.
 fn dictation(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
+    if run.import {
+        return import(controller, request, run);
+    }
     let pcm = load_sample(&controller.dirs.external, &run.sample)?;
     if run.compare {
         return compare(controller, Playback::new(pcm, run.realtime));
@@ -243,6 +247,38 @@ fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, 
     controller.view.read(|s| s.ready().cloned().ok_or_else(|| format!("engine not ready: {:?}", s.engine)))
 }
 
+/// 음성 파일을 앱에서 고른 것처럼 받아쓴다. `save`가 아니면 기록을 지운다.
+fn import(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
+    let path = sample_file(&controller.dirs.external, &run.sample)?;
+    let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    prepare(controller, request)?;
+    let started = Instant::now();
+    if !controller.import_file("자동 시험".to_owned(), file) {
+        return Err("another file is being transcribed".to_owned());
+    }
+    controller.view.wait(|s, _| s.importing.is_none());
+    let elapsed = started.elapsed().as_secs_f64();
+    let record = controller.last_import().ok_or("nothing was written")?;
+    record.segments.iter().for_each(report);
+    let file = record.file.as_ref().ok_or("the record has no file")?;
+    info!(
+        "Verbatim",
+        "AUTOTEST_IMPORT segments={} speakers={} length={:.2}s done={:.2}s whole={} elapsed={elapsed:.2}s rss={}MB",
+        record.segments.len(),
+        record.summary().speakers,
+        fmt::secs(file.length_ms),
+        fmt::secs(file.done_ms),
+        file.done,
+        platform::rss_bytes() >> 20
+    );
+    let texts = record.segments.iter().map(|segment| segment.text.as_str());
+    info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
+    if !run.save {
+        controller.act(Command::DeleteRecord(record.id));
+    }
+    Ok(())
+}
+
 /// `file:<이름>`이 가리키는 파일.
 fn sample_file(external: &Path, key: &str) -> Result<PathBuf, String> {
     let known = Sample::ALL.iter().copied().map(Sample::key).collect::<Vec<_>>().join(", ");
@@ -283,7 +319,7 @@ mod tests {
     use std::fs;
 
     use verbatim_core::{
-        audio::{decode_wav, samples_to_ms},
+        audio::{decode_wav, encode_pcm, samples_to_ms, wav_header},
         catalog::{self, Model},
         compare::{Compare, Stage},
         ipc::Command,
@@ -312,6 +348,7 @@ mod tests {
             joined: None,
             keyboard: false,
             compare: false,
+            import: false,
             fix: None,
             answer: None,
             tidy: None,
@@ -387,6 +424,54 @@ mod tests {
         let record = controller.saved_records().into_iter().find(|r| r.id != id).unwrap();
         assert!(record.segments[0].text.contains("콘서트"), "{record:?}");
         assert_eq!(record.segments[0].turns.iter().map(|turn| turn.speaker).min(), Some(1));
+    }
+
+    /// 고른 파일을 실제 모델로 끝까지 받아쓴다. 그 사이에 말한 글은 파일을 기다리지 않는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_file_is_transcribed_with_its_speakers() {
+        let changes = [Change::Model(catalog::ALIGNER), Change::Language(None), Change::Diarize(true)];
+        let (controller, _temp) = start(&[catalog::ALIGNER, catalog::DIARIZER], changes);
+        // 두 사람이 번갈아 말한다.
+        let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
+        let sound = [&korean[..], &english, &korean, &english].concat();
+        let folder = controller.dirs.external.join("autotest");
+        fs::create_dir_all(&folder).unwrap();
+        let mut bytes = wav_header(sound.len() as u64).to_vec();
+        encode_pcm(&sound, &mut bytes);
+        fs::write(folder.join("two.wav"), bytes).unwrap();
+        let import = |name: &str| controller.import_file(name.to_owned(), File::open(folder.join("two.wav")).unwrap());
+
+        assert!(import("두 사람.wav") && !import("또 하나.wav"), "one file at a time");
+        controller.view.wait(|s, _| s.importing.as_ref().is_some_and(|file| file.done_ms > 0));
+        // 파일을 다 받아쓰기 전에 말한 글이 먼저 확정된다.
+        say(controller, Sample::Ko10, false);
+        controller.view.wait(|s, segments| !s.recording && !s.owes_words() && !segments.is_empty());
+        assert!(controller.view.read(|s| s.importing.is_some()), "the file is not finished yet");
+        assert!(controller.view.segments().iter().any(|s| s.text.contains("콘서트")));
+        controller.view.wait(|s, _| s.importing.is_none());
+
+        let record = controller.last_import().unwrap();
+        record.segments.iter().for_each(|s| println!("{:?} {}", s.at_ms, s.text));
+        let file = record.file.clone().unwrap();
+        assert!(file.done && file.length_ms == samples_to_ms(sound.len()) && file.done_ms == file.length_ms);
+        assert_eq!(record.summary().speakers, 2);
+        // 빠지거나 두 번 적힌 곳이 없다.
+        let half = |from: usize| record.segments.iter().filter(move |s| s.at_ms.unwrap() / 26_000 / 2 == from as u64);
+        let text = |from| half(from).map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(!text(0).is_empty() && !text(1).is_empty());
+        assert!(record.segments.windows(2).all(|pair| pair[0].at_ms < pair[1].at_ms));
+        assert!(record.segments.iter().all(|s| !s.words.is_empty() && !s.turns.is_empty()));
+        // 푼 소리가 기록과 함께 남고, 구간의 자리가 그 소리를 가리킨다.
+        assert_eq!(record.tape_ms, file.length_ms);
+        let kept = controller.dirs.files.join(format!("audio/{}/1.wav", record.id));
+        let kept = decode_wav(&fs::read(kept).unwrap()).unwrap();
+        assert!(kept.len() == sound.len() && kept.iter().zip(&sound).all(|(a, b)| (a - b).abs() < 1e-3));
+        // 화자 구분 모델과 파일을 닫은 뒤에 사본을 지운다.
+        let gone = || !controller.dirs.files.join("importing").exists();
+        assert!((0..100).any(|_| gone() || (thread::sleep(Duration::from_millis(100)), false).1), "the copy is gone");
+        // 파일의 글은 목록에 있고 사용량에는 없다.
+        assert!(controller.saved_records().iter().any(|saved| saved.id == record.id));
     }
 
     /// 모델을 여는 동안 한 말도 첫마디부터 남는다.

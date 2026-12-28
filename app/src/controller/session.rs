@@ -9,18 +9,24 @@
 
 use std::{
     io,
-    sync::MutexGuard,
+    sync::{MutexGuard, atomic::Ordering},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use verbatim_core::{
     audio::samples_to_ms,
+    import::{Origin, Step},
     ipc::Event,
     record::{Keep, Record, Source},
     settings::Settings,
     speaker::Cast,
-    state::{Segment, SegmentState, Session, refine_all, switch_said},
+    state::{Segment, SegmentState, Session, State, refine_all, switch_said},
+};
+
+use verbatim_engine::{
+    followup::{Finisher, SecondLook},
+    info,
 };
 
 use super::{Controller, engine::Engine, playing::Ask, spawn};
@@ -72,6 +78,23 @@ struct Dictation {
     /// 이 번호부터의 구간은 아직 낱말을 배우지 않았다. 이어서 말하거나 이름을 붙여 다시 저장할 때 같은 글을 또 배우지 않게 한다.
     unlearned: i32,
     refining: Refining,
+    looking: Looking,
+    /// 음성 파일을 받아쓰는 중인지 여부. 받아쓴 구간의 사이에는 기다리는 구간이 없어도 아직 끝난 것이 아니다.
+    reading: bool,
+}
+
+/// 음성 파일을 다 받아쓴 뒤 화자를 한꺼번에 구하는 일. 말하는 글에는 구간마다 구한 화자를 그대로 쓴다. 끝난 뒤 다시 구하면 거의 맞은 화자가
+/// 틀리게 바뀌는 때도 많다.
+#[derive(Default)]
+struct Looking {
+    /// 알리고 아직 받지 못한 결과의 수.
+    asked: u32,
+}
+
+impl Looking {
+    fn done(&self) -> bool {
+        self.asked == 0
+    }
 }
 
 impl Dictation {
@@ -79,12 +102,13 @@ impl Dictation {
     fn waiting(&self) -> bool {
         self.listening
             || self.discarding
+            || self.reading
             || self.record.segments.iter().any(|s| s.pending() || s.aligning || s.labeling)
     }
 
     /// 저장하기 전에 할 일이 남았는지 여부.
     fn busy(&self) -> bool {
-        self.waiting() || self.refining != Refining::Done
+        self.waiting() || !self.looking.done() || self.refining != Refining::Done
     }
 
     /// 글이 바뀌었다. 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 전체를 다듬지 않는다.
@@ -110,6 +134,7 @@ impl Dictation {
         self.lose_tape();
         self.since = self.record.segments.last()?.id + 1;
         self.listening = false;
+        self.looking = Looking::default();
         if self.refining != Refining::Done {
             self.refining = Refining::Needed;
         }
@@ -148,6 +173,8 @@ pub struct Sessions {
     typing: Option<Dictation>,
     /// 새 받아쓰기에 자리를 내준 뒤에도 전사나 저장이 남아 있는 받아쓰기.
     closing: Vec<Dictation>,
+    /// 받아쓰고 있는 음성 파일. 두는 기간이 "남기지 않음"이면 다 받아쓴 뒤에도 다음 파일을 받아쓸 때까지 여기에만 있다.
+    file: Option<Dictation>,
     /// 마지막에 지운 받아쓰기. 파일이 없어 [`Records`]가 되돌릴 수 없을 때만 있다. 남기지 않기로 한 글일 수 있으므로 새로 말하기
     /// 시작하거나, 앱이 가려지거나, [`UNDO`]가 지나면 버린다.
     trashed: Option<Dictation>,
@@ -161,11 +188,11 @@ pub struct Sessions {
 
 impl Sessions {
     fn all(&self) -> impl Iterator<Item = &Dictation> {
-        self.closing.iter().chain(&self.typing).chain(&self.live)
+        self.closing.iter().chain(&self.typing).chain(&self.live).chain(&self.file)
     }
 
     fn all_mut(&mut self) -> impl Iterator<Item = &mut Dictation> {
-        self.closing.iter_mut().chain(&mut self.typing).chain(&mut self.live)
+        self.closing.iter_mut().chain(&mut self.typing).chain(&mut self.live).chain(&mut self.file)
     }
 
     /// 앱이나 음성 키보드로 마지막에 말한 받아쓰기.
@@ -186,7 +213,8 @@ impl Sessions {
     fn take_unrefined(&mut self, clean: bool) -> Option<Unrefined> {
         self.last_refining += 1;
         let number = self.last_refining;
-        let mut unrefined = self.all_mut().filter(|d| d.refining == Refining::Needed && !d.waiting());
+        let mut unrefined =
+            self.all_mut().filter(|d| d.refining == Refining::Needed && !d.waiting() && d.looking.done());
         if clean {
             let dictation = unrefined.next()?;
             dictation.refining = Refining::Running(number);
@@ -218,9 +246,10 @@ impl Sessions {
         self.all().any(Dictation::busy)
     }
 
-    /// 말을 마친 받아쓰기에 할 일이 남았는지 여부.
+    /// 말을 마친 받아쓰기에 할 일이 남았는지 여부. 음성 파일은 모델이 열리기를 기다리므로 세지 않는다. 모델을 여는 쪽이 이것을 기다리면
+    /// 서로 기다린다.
     pub fn owes(&self) -> bool {
-        self.all().any(|d| !d.listening && d.busy())
+        self.all().any(|d| !d.listening && !d.reading && d.busy())
     }
 }
 
@@ -279,6 +308,8 @@ impl Controller {
             warned: false,
             unlearned: 0,
             refining: Refining::Done,
+            looking: Looking::default(),
+            reading: false,
         };
         self.aim_tape(&latest);
         *sessions.latest(source) = Some(latest);
@@ -424,6 +455,8 @@ impl Controller {
             if done {
                 self.view.update(|s| (s.total_audio_ms, s.total_wall_ms) = totals);
             }
+        } else if dictation.record.file.is_some() {
+            self.view.answer(Event::Written { record: dictation.record.id, segments: vec![segment] });
         }
         self.finish(sessions);
     }
@@ -441,10 +474,23 @@ impl Controller {
         written.unwrap_or_else(|e| self.warn(dictation, &e));
     }
 
+    /// 음성 파일에서 한꺼번에 구한 화자를 넣는다. 기다리지 않기로 했으면 버린다.
+    pub(super) fn on_second_look(&self, look: SecondLook) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(dictation) = sessions.all_mut().find(|d| d.record.id == look.record) else { return };
+        dictation.looking.asked = dictation.looking.asked.saturating_sub(1);
+        if dictation.looking.done() && dictation.record.look_again(look.segments) {
+            info!("Verbatim", "speakers replaced by the second look");
+            dictation.touch();
+        }
+        self.finish(sessions);
+    }
+
     /// 화자 구분 모델을 닫아 결과가 오지 않을 구간을 더 기다리지 않는다.
     pub(super) fn stop_labeling(&self) {
         let mut sessions = self.sessions.lock().unwrap();
-        for dictation in sessions.all_mut() {
+        // 음성 파일의 화자는 따로 연 모델이 구한다.
+        for dictation in sessions.all_mut().filter(|d| d.record.file.is_none()) {
             let mut stopped = false;
             for segment in dictation.record.segments.iter_mut().filter(|s| s.labeling) {
                 segment.labeling = false;
@@ -487,6 +533,10 @@ impl Controller {
                 dictation.changed = false;
                 continue;
             }
+            if dictation.record.file.is_some() {
+                listed |= self.save_file(dictation, keep);
+                continue;
+            }
             let mut record = dictation.record.clone();
             record.segments.retain(|s| s.state == SegmentState::Done);
             let failed = dictation.record.segments.iter().any(|s| s.state == SegmentState::Failed);
@@ -515,6 +565,8 @@ impl Controller {
             }
         }
         sessions.closing.retain(|d| d.changed || d.busy());
+        // 저장한 음성 파일은 기록 파일에서 읽는다.
+        sessions.file.take_if(|d| !d.changed && !d.busy() && keep != Keep::Never);
         // 남기면 안 되는 글은 입력란에 다 적은 뒤 메모리에서도 지운다.
         let forgotten = |d: &Dictation| d.private && !d.busy() && !d.record.segments.is_empty();
         if sessions.typing.take_if(|d| forgotten(d)).is_some() {
@@ -531,9 +583,185 @@ impl Controller {
         self.report_left(sessions);
     }
 
+    /// 다 받아쓴 음성 파일의 기록을 저장한다. 목록에 넣었으면 true.
+    ///
+    /// 다른 사람의 말일 수 있으므로 사용량에 더하지 않고 낱말도 배우지 않는다.
+    fn save_file(&self, dictation: &mut Dictation, keep: Keep) -> bool {
+        let mut record = dictation.record.clone();
+        record.segments.retain(|s| s.state == SegmentState::Done);
+        let kept = keep != Keep::Never;
+        let mut records = self.records.lock().unwrap();
+        let saved = records.save_file(&record, kept);
+        (record.tape_ms, dictation.record.tape_ms) = (records.tape_ms(record.id), records.tape_ms(record.id));
+        drop(records);
+        if let Err(e) = saved {
+            self.warn(dictation, &e);
+            self.leave_import(record.id);
+            return false;
+        }
+        (dictation.changed, dictation.warned) = (false, false);
+        let unkept = (!kept && !record.segments.is_empty()).then_some(record.id);
+        if self.view.read(|s| s.unkept != unkept) {
+            self.view.update(|s| s.unkept = unkept);
+        }
+        let id = record.id;
+        self.view.answer(Event::Record(Box::new(record)));
+        self.leave_import(id);
+        kept
+    }
+
+    /// 파일의 진행을 더 보이지 않는다. 그 사이에 다음 파일을 받아쓰기 시작했으면 그대로 둔다.
+    fn leave_import(&self, id: u64) {
+        let same = |s: &State| s.importing.as_ref().is_some_and(|file| file.record == id);
+        if self.view.read(same) {
+            self.view.update(|s| s.importing = None);
+        }
+    }
+
+    /// 앞으로 만들 기록의 번호를 정한다.
+    pub(super) fn reserve_record(&self) -> u64 {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.last_id = now().max(sessions.last_id + 1);
+        sessions.last_id
+    }
+
+    /// 음성 파일을 받아쓸 기록을 [`reserve_record`](Self::reserve_record)로 정한 번호로 만든다. 이미 받아쓰고 있으면 false.
+    pub(super) fn open_import(&self, id: u64, file: Origin) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.file.as_ref().is_some_and(Dictation::busy) {
+            return false;
+        }
+        let record = Record { id, file: Some(file), ..Record::default() };
+        sessions.file = Some(Dictation {
+            record: record.clone(),
+            since: 0,
+            taped: 0,
+            saved: true,
+            private: false,
+            listening: false,
+            discarding: false,
+            changed: false,
+            warned: false,
+            unlearned: 0,
+            refining: Refining::Done,
+            looking: Looking::default(),
+            reading: true,
+        });
+        self.view.update(|s| s.unkept = None);
+        self.view.answer(Event::Record(Box::new(record)));
+        true
+    }
+
+    /// 음성 파일에서 받아쓴 구간을 기록에 넣는다. `done_ms`는 어디까지 받아썼는지. 그 기록을 지웠거나 멈췄으면 false.
+    pub(super) fn write_import(&self, id: u64, segments: Vec<Segment>, done_ms: u64) -> bool {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(dictation) = sessions.file.as_mut().filter(|d| d.record.id == id && d.reading) else { return false };
+        dictation.record.file.iter_mut().for_each(|file| file.done_ms = done_ms);
+        dictation.record.segments.extend(segments.iter().cloned());
+        dictation.touch();
+        if keep != Keep::Never && !segments.is_empty() {
+            let mut records = self.records.lock().unwrap();
+            // 앱이 갑자기 끝나도 어디까지 받아썼는지 보이게 머리도 다시 적는다.
+            let written = segments.iter().try_for_each(|segment| records.append(&dictation.record, segment));
+            let written = written.and_then(|()| records.append_head(&dictation.record));
+            drop(records);
+            written.unwrap_or_else(|e| self.warn(dictation, &e));
+        }
+        if !segments.is_empty() {
+            self.view.answer(Event::Written { record: id, segments });
+        }
+        true
+    }
+
+    /// 음성 파일을 다 받아썼거나 멈췄다. `end`로 파일의 정보를 마저 적는다. 화자를 한 번에 구하고 있으면 `finisher`로 알리고 결과를 기다린다.
+    /// 받아쓴 글이 없으면 기록을 없애고 false.
+    pub(super) fn end_import(&self, id: u64, end: impl FnOnce(&mut Origin), finisher: Option<&Finisher>) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(dictation) = sessions.file.as_mut().filter(|d| d.record.id == id && d.reading) else { return false };
+        if let Some(file) = &mut dictation.record.file {
+            end(file);
+        }
+        dictation.reading = false;
+        let written = !dictation.record.segments.is_empty();
+        if written {
+            dictation.touch();
+            dictation.looking.asked = u32::from(finisher.is_some_and(|finisher| finisher.finish(id)));
+        } else {
+            sessions.file = None;
+            // 소리만 남지 않게 한다.
+            let removed = self.records.lock().unwrap().save_file(&Record { id, ..Record::default() }, false);
+            removed.unwrap_or_else(|e| self.cannot_remove(&e));
+        }
+        let splitting = sessions.file.as_ref().is_some_and(|d| !d.looking.done());
+        self.view.update(|s| match &mut s.importing {
+            Some(importing) if splitting => importing.step = Step::Splitting,
+            importing if !written => *importing = None,
+            // 다 저장한 뒤에 비운다. 먼저 비우면 그 사이에 화면에서 소리 줄이 없어졌다가 다시 나온다.
+            _ => {}
+        });
+        self.finish(sessions);
+        written
+    }
+
+    /// 화자를 나누기를 기다리지 않고 받아쓴 글만 남긴다.
+    pub(super) fn skip_speakers(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(dictation) = sessions.file.as_mut().filter(|d| !d.reading && !d.looking.done()) else { return };
+        dictation.looking = Looking::default();
+        self.finish(sessions);
+    }
+
+    /// 받아쓰고 있는 음성 파일의 기록이 있는 동안 `run`을 한다. 그 사이에 지우지 못하므로, 지운 기록의 번호로 파일을 만들지 않는다.
+    pub(super) fn with_import<T>(&self, id: u64, run: impl FnOnce() -> T) -> Option<T> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.file.as_ref().filter(|file| file.record.id == id && file.reading)?;
+        Some(run())
+    }
+
+    /// 음성 파일 `id`를 지금 받아써도 되는지 여부. 그 기록이 없어졌으면 `None`이다. 말하는 글이 먼저이므로 다른 받아쓰기에 할 일이 남았으면
+    /// 쉰다.
+    ///
+    /// 써도 되면 `sessions`를 잡은 채로 `begin`을 부른다. 그 뒤에 말하기 시작한 쪽이 멈추는 신호를 `begin`이 지우지 않게 한다.
+    pub(super) fn may_import(&self, id: u64, begin: impl FnOnce()) -> Option<bool> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.file.as_ref().filter(|file| file.record.id == id && file.reading)?;
+        let free = !sessions.all().any(|d| !d.reading && d.busy());
+        if free {
+            begin();
+        }
+        Some(free)
+    }
+
+    /// 음성 파일에서 낱말의 시각을 기다리는 구간의 수.
+    pub(super) fn aligning_imports(&self, id: u64) -> usize {
+        let sessions = self.sessions.lock().unwrap();
+        let file = sessions.file.as_ref().filter(|file| file.record.id == id);
+        file.map_or(0, |file| file.record.segments.iter().filter(|segment| segment.aligning).count())
+    }
+
+    /// 다 받아쓴 음성 파일의 화자를 나누고 있는지 여부.
+    pub(super) fn splits_speakers(&self, id: u64) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.file.as_ref().is_some_and(|d| d.record.id == id && !d.reading && !d.looking.done())
+    }
+
+    /// 다른 일이 끝났을 수 있을 때까지 잠깐 기다린다.
+    pub(super) fn await_change(&self, most: Duration) {
+        let sessions = self.sessions.lock().unwrap();
+        drop(self.settled.wait_timeout(sessions, most));
+    }
+
+    /// 아직 갖고 있는 음성 파일의 기록. 받아쓰고 있거나, 남기지 않기로 해 기록 파일이 없는 것이다.
+    pub(super) fn imported(&self, id: u64) -> Option<Record> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.file.as_ref().map(|d| &d.record).filter(|record| record.id == id).cloned()
+    }
+
     /// 남은 일이 달라졌음을 알린다.
     fn report_left(&self, sessions: &Sessions) {
-        let finishes = |d: &Dictation| d.record.source == Source::App && !d.listening && !d.discarding && d.busy();
+        let finishes =
+            |d: &Dictation| d.record.source == Source::App && !d.listening && !d.discarding && !d.reading && d.busy();
         let finishing = sessions.all().any(finishes);
         if self.view.read(|s| s.finishing) != finishing {
             self.view.update(|s| s.finishing = finishing);
@@ -774,6 +1002,14 @@ impl Controller {
                 self.show(&mut sessions, source);
             }
         }
+        if self.view.read(|s| s.importing.as_ref().is_some_and(|file| deleted(file.record))) {
+            self.importer.stopped.store(true, Ordering::SeqCst);
+            self.cancel_copying();
+        }
+        // 받아쓰던 음성 파일은 다음 구간을 넣을 때 기록이 없어진 것을 알고 그만둔다. 파일이 있으면 [`Records`]가 되돌린다.
+        if sessions.file.take_if(|file| deleted(file.record.id)).is_some() {
+            self.view.update(|s| (s.importing, s.unkept) = (None, None));
+        }
         self.report_left(&sessions);
         sessions
     }
@@ -960,6 +1196,7 @@ mod tests {
 
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
+        import::Importing,
         ipc::Command,
         moves::Reach,
         refine::{Rules, refine as refine_text},
@@ -1983,6 +2220,138 @@ mod tests {
     /// 구간마다의 화자.
     fn speakers(segments: &[Segment]) -> Vec<i32> {
         segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).collect()
+    }
+
+    /// 화자를 한 번 더 구한 결과. 구간마다 한 명이다.
+    fn look(record: u64, speakers: &[i32]) -> SecondLook {
+        let turns = |&speaker: &i32| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
+        SecondLook { record, segments: (0..).zip(speakers.iter().map(turns)).collect(), wall_ms: 0 }
+    }
+
+    fn written(id: i32, text: &str, at_ms: u64) -> Segment {
+        let (text, state) = (text.to_owned(), SegmentState::Done);
+        Segment { id, state, text, audio_ms: 1000, at_ms: Some(at_ms), ..Segment::default() }
+    }
+
+    fn open_import(controller: &Controller) -> Option<u64> {
+        let id = controller.reserve_record();
+        controller.open_import(id, origin()).then_some(id)
+    }
+
+    fn origin() -> Origin {
+        Origin { name: "회의.m4a".to_owned(), length_ms: 9000, ..Origin::default() }
+    }
+
+    #[test]
+    fn a_file_is_listed_only_when_all_of_it_is_written() {
+        let (controller, dir) = controller();
+        let record = open_import(controller).unwrap();
+        assert!(open_import(controller).is_none(), "one file at a time");
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0), written(101, "둘.", 1000)], 2000));
+        // 구간 사이에는 기다리는 것이 없어도 끝난 것이 아니다. 모델을 여는 쪽은 파일을 기다리지 않는다.
+        assert!(controller.busy() && !controller.sessions.lock().unwrap().owes());
+        assert!(saved(controller).is_empty() && !controller.view.read(|s| s.finishing));
+        assert_eq!(controller.imported(record).unwrap().segments.len(), 2);
+        // 갑자기 끝나면 거기까지의 글이 남는다.
+        let kept = || Records::open(&dir.path().join("files")).load(record).unwrap();
+        assert_eq!(kept().file.map(|file| (file.done_ms, file.done)), Some((2000, false)));
+
+        // 그동안 앱에서 말한 글은 파일을 기다리지 않는다.
+        dictate(controller, Source::App, 0, "말한 글.");
+        assert_eq!(saved(controller), ["말한 글."]);
+        assert!(controller.write_import(record, vec![written(102, "셋.", 2000)], 3000));
+        let usage = controller.records.lock().unwrap().usage.len();
+        assert!(controller.end_import(record, |file| file.done = true, None));
+        assert!(!controller.busy() && controller.imported(record).is_none());
+        assert!(saved(controller).contains(&"하나. 둘. 셋.".to_owned()));
+        assert!(kept().file.unwrap().done);
+        // 다른 사람의 말일 수 있어 사용량에 더하지 않고 낱말도 배우지 않는다.
+        assert_eq!(controller.records.lock().unwrap().usage.len(), usage);
+        assert!(!learned(&dir).contains("하나"));
+    }
+
+    #[test]
+    fn the_whole_record_comes_before_the_progress_goes_away() {
+        let (controller, _dir) = controller();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        controller.view.attach(Box::new(move |event| {
+            let told = match event {
+                Event::Record(record) => Some(format!("record {}", record.file.is_some_and(|file| file.done))),
+                Event::State(state) => Some(format!("importing {}", state.importing.is_some())),
+                _ => None,
+            };
+            sink.lock().unwrap().extend(told);
+        }));
+        controller.set_visible(true);
+        let record = open_import(controller).unwrap();
+        controller.view.update(|s| s.importing = Some(Importing { record, ..Importing::default() }));
+        // 글이 아직 없어도 기록을 열 수 있다.
+        controller.act(Command::OpenRecord(record));
+        assert!(events.lock().unwrap().contains(&"record false".to_owned()));
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        events.lock().unwrap().clear();
+        assert!(controller.end_import(record, |file| file.done = true, None));
+        let events = events.lock().unwrap();
+        let whole = events.iter().position(|event| event == "record true").expect("the whole record is sent");
+        let gone = events.iter().position(|event| event == "importing false").expect("the progress goes away");
+        assert!(whole < gone, "{events:?}");
+    }
+
+    #[test]
+    fn a_file_that_is_deleted_or_empty_leaves_nothing() {
+        let (controller, dir) = controller();
+        let record = open_import(controller).unwrap();
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        controller.delete_record(record);
+        assert!(!controller.write_import(record, vec![written(101, "둘.", 1000)], 2000));
+        assert!(!controller.end_import(record, |_| {}, None) && !controller.busy());
+        assert!(after_restart(&dir).is_empty());
+
+        let record = open_import(controller).unwrap();
+        assert!(controller.write_import(record, Vec::new(), 9000));
+        assert!(!controller.end_import(record, |file| file.done = true, None));
+        assert!(!controller.busy() && after_restart(&dir).is_empty());
+        assert!(!record_file(&dir, record, "jsonl").exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_kept_can_be_read_until_the_next_one() {
+        let (controller, dir) = controller();
+        controller.view.update(|s| s.settings.keep = Keep::Never);
+        let record = open_import(controller).unwrap();
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        assert!(controller.end_import(record, |file| file.done = true, None));
+        assert!(!controller.busy() && !record_file(&dir, record, "jsonl").exists());
+        assert_eq!(controller.view.read(|s| s.unkept), Some(record));
+        assert_eq!(controller.imported(record).unwrap().segments[0].text, "하나.");
+        open_import(controller).unwrap();
+        assert!(controller.view.read(|s| s.unkept).is_none() && controller.imported(record).is_none());
+    }
+
+    #[test]
+    fn the_speakers_of_a_file_come_at_the_end_or_not_at_all() {
+        let (controller, dir) = controller();
+        let kept = |record| Records::open(&dir.path().join("files")).load(record).unwrap();
+        for stopped in [false, true] {
+            let record = open_import(controller).unwrap();
+            assert!(controller.write_import(record, vec![written(0, "하나.", 0), written(1, "둘.", 1000)], 2000));
+            {
+                // 화자 구분 모델에 알리고 기다리는 것처럼 한다.
+                let mut sessions = controller.sessions.lock().unwrap();
+                let file = sessions.file.as_mut().unwrap();
+                (file.reading, file.looking.asked) = (false, 1);
+                file.touch();
+            }
+            assert!(controller.busy());
+            if stopped {
+                controller.skip_speakers();
+            } else {
+                controller.on_second_look(look(record, &[2, 1]));
+            }
+            assert!(!controller.busy());
+            assert_eq!(speakers(&kept(record).segments), if stopped { vec![] } else { vec![1, 2] });
+        }
     }
 
     #[test]

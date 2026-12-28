@@ -27,6 +27,7 @@ const SERVICE: &str = "dev.verbatim.demo.WorkService";
 /// 알림의 버튼이 서비스에 전하는 action.
 const STOP: &str = "dev.verbatim.demo.STOP";
 const CANCEL: &str = "dev.verbatim.demo.CANCEL";
+const STOP_FILE: &str = "dev.verbatim.demo.STOP_FILE";
 
 const CHANNEL: &str = "work";
 const NOTIFICATION_ID: i32 = 1;
@@ -36,7 +37,7 @@ const DATA_SYNC: i32 = 1;
 const MICROPHONE: i32 = 128;
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
-    work: Work { listening: false, unheard: None, transcribing: false, receiving: None, waiting: None },
+    work: Work { listening: false, unheard: None, transcribing: false, file: None, receiving: None, waiting: None },
     listening_since: 0,
     running: None,
 });
@@ -119,6 +120,9 @@ impl Keeper {
         if self.work.receiving.is_some() {
             buttons.push(button(env, context, "받기 취소", CANCEL)?);
         }
+        if self.work.file.is_some() {
+            buttons.push(button(env, context, "파일 멈추기", STOP_FILE)?);
+        }
 
         let channel = env.new_string(CHANNEL)?;
         let signature = "(Landroid/content/Context;Ljava/lang/String;)V";
@@ -137,7 +141,7 @@ impl Keeper {
         set("setShowWhen", "Z", &[JValue::Bool(self.work.listening.into())])?;
         set("setUsesChronometer", "Z", &[JValue::Bool(self.work.listening.into())])?;
         set("setWhen", "J", &[JValue::Long(self.listening_since)])?;
-        if let Some(percent) = self.work.receiving {
+        if let Some(percent) = self.work.file.or(self.work.receiving) {
             set("setProgress", "IIZ", &[JValue::Int(100), JValue::Int(percent.into()), JValue::Bool(0)])?;
         }
         for button in &buttons {
@@ -151,7 +155,7 @@ impl Keeper {
 /// 마이크를 쓰는 서비스는 앱이 가려진 뒤에 시작할 수 없으므로, 들은 음성을 다 전사할 때까지 처음의 종류를 유지한다.
 fn types(work: Work, current: i32) -> i32 {
     let microphone = work.listening || (work.transcribing && current & MICROPHONE != 0);
-    let data = work.receiving.is_some() || !microphone;
+    let data = work.receiving.is_some() || work.file.is_some() || !microphone;
     (if microphone { MICROPHONE } else { 0 }) | (if data { DATA_SYNC } else { 0 })
 }
 
@@ -243,6 +247,7 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
         match action.as_str() {
             STOP => controller.stop(),
             CANCEL => controller.cancel_transfers(),
+            STOP_FILE => controller.stop_import(),
             _ => {}
         }
     }
@@ -255,14 +260,15 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
     keeper.follow(env, service)
 }
 
-/// 시스템은 받기를 하루에 6시간까지만 이어 가게 하고, 이 함수를 부른 뒤 몇 초 안에 끝내지 않으면 앱을 종료한다.
+/// 시스템은 받기와 파일 받아쓰기를 하루에 6시간까지만 이어 가게 하고, 이 함수를 부른 뒤 몇 초 안에 끝내지 않으면 앱을 종료한다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_WorkService_onTimeout")]
 extern "system" fn on_timeout(_: JNIEnv, _: JObject, _: jint, _: jint) {
     if let Some(controller) = CONTROLLER.get() {
         controller.cancel_transfers();
+        controller.stop_import();
     }
     let work = KEEPER.lock().unwrap().work;
-    set_work(Work { receiving: None, waiting: None, ..work });
+    set_work(Work { file: None, receiving: None, waiting: None, ..work });
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_WorkService_onDestroy")]

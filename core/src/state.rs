@@ -10,6 +10,7 @@ use crate::{
     compare::Comparison,
     device::Device,
     fmt,
+    import::Importing,
     keyboard::Setup,
     language,
     play::Playing,
@@ -517,6 +518,10 @@ pub struct State {
     pub taping: bool,
     /// 듣고 있거나 멈춰 둔 소리.
     pub playing: Option<Playing>,
+    /// 받아쓰고 있는 음성 파일.
+    pub importing: Option<Importing>,
+    /// 두는 기간이 "남기지 않음"일 때 다 받아쓴 음성 파일의 기록. 목록에 없으므로 이 번호로 다시 연다. 다음 파일을 고르면 없어진다.
+    pub unkept: Option<u64>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
     /// 음성 모델마다 받아써 견주는 말. 견주는 화면을 나가면 `None`.
@@ -645,6 +650,8 @@ impl State {
             unheard: None,
             taping: false,
             playing: None,
+            importing: None,
+            unkept: None,
             replaying: false,
             comparison: None,
             benchmarking: false,
