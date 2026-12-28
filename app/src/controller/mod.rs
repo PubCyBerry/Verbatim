@@ -321,7 +321,7 @@ impl Controller {
             || !self.view.work().idle()
             || self.view.read(|s| s.benchmarking)
             || self.busy()
-            || self.comparing.lock().unwrap().is_some()
+            || self.is_comparing()
             || self.writer.busy()
     }
 
@@ -521,8 +521,7 @@ impl Controller {
     /// 화면은 프로세스가 시작할 때 정해지므로 앱을 끝낸다. 하던 일이 있으면 끝내지 않는다.
     fn use_new_screen(&self, on: bool) {
         let opening = self.view.read(|s| matches!(s.engine, state::Engine::Loading { .. }) || s.benchmarking);
-        let comparing = self.comparing.lock().unwrap().is_some();
-        if opening || comparing || self.busy() || !self.view.work().idle() {
+        if opening || self.is_comparing() || self.busy() || !self.view.work().idle() {
             self.view.notice("하던 일이 끝난 뒤에 바꿀 수 있습니다");
             return;
         }

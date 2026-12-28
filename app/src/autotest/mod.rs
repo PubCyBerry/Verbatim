@@ -428,6 +428,10 @@ mod tests {
         let sample = || Playback::new(samples::pcm(Sample::Ko26), false);
         let finished = |state: &State| state.comparison.as_ref().is_some_and(Comparison::finished);
 
+        // 저장해 둔 가중치가 없는 모델은 받아쓴 뒤에 저장한다.
+        let packed = |model: &Model| controller.dirs.models.join(format!("{}.packed", model.file_name));
+        models.iter().for_each(|model| fs::remove_dir_all(packed(model)).unwrap());
+
         // 이어서 다시 말할 수 있다.
         for _ in 0..2 {
             assert!(controller.compare_with(move || Ok(sample())));
@@ -442,6 +446,7 @@ mod tests {
                 .collect();
             assert_eq!(texts, expected);
             controller.settle();
+            assert!(models.iter().all(|model| fs::read_dir(packed(model)).unwrap().count() > 0));
         }
         controller.act(Command::Compare(Compare::Leave));
         controller.settle();

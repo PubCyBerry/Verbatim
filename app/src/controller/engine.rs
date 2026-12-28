@@ -278,6 +278,11 @@ impl Controller {
         Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))
     }
 
+    /// CPU로 여는 데 필요한 가중치가 모두 파일로 저장되어 있는지 여부.
+    pub(super) fn is_stored(&self, model: Model) -> bool {
+        Asr::is_saved(&self.files.path(model), &self.files.packed_dir(model), false)
+    }
+
     /// 모델 파일을 미리 읽는다. 다시 놓은 가중치가 파일로 있으면 모델 파일은 거의 쓰지 않는다.
     pub(super) fn preload(&self, model: Model, on_npu: bool) -> Result<(), String> {
         let path = self.files.path(model);
@@ -307,28 +312,39 @@ impl Controller {
     }
 
     pub(super) fn save(&'static self, unsaved: Unsaved, then: impl FnOnce() + Send + 'static) {
+        if self.may_save(&unsaved) {
+            spawn("verbatim-store", move || self.store(unsaved, then));
+        }
+    }
+
+    /// 저장한 뒤에도 공간이 넉넉한지 여부.
+    pub(super) fn may_save(&self, unsaved: &Unsaved) -> bool {
         let bytes = unsaved.bytes();
         // 여는 동안 다 썼으면 이름만 바꾸면 된다.
-        if bytes > 0 && self.spare_space() < bytes + ROOM_AFTER_SAVING {
-            return info!("Verbatim", "no room to save {}MB of weights", bytes >> 20);
+        let fits = bytes == 0 || self.spare_space() >= bytes + ROOM_AFTER_SAVING;
+        if !fits {
+            info!("Verbatim", "no room to save {}MB of weights", bytes >> 20);
         }
-        spawn("verbatim-store", move || {
-            let started = Instant::now();
-            match unsaved.save() {
-                Ok(()) => {
-                    let saved = millis(started);
-                    then();
-                    self.view.update(|s| self.refresh_models(s));
-                    info!(
-                        "Verbatim",
-                        "weights saved: {}MB in {saved}ms, rss={}MB",
-                        bytes >> 20,
-                        platform::rss_bytes() >> 20
-                    );
-                }
-                Err(e) => error!("Verbatim", "could not save the weights: {e}"),
+        fits
+    }
+
+    /// 가중치를 파일로 저장하고 `then`을 부른다. 다 쓸 때까지 기다린다.
+    pub(super) fn store(&self, unsaved: Unsaved, then: impl FnOnce()) {
+        let (started, bytes) = (Instant::now(), unsaved.bytes());
+        match unsaved.save() {
+            Ok(()) => {
+                let saved = millis(started);
+                then();
+                self.view.update(|s| self.refresh_models(s));
+                info!(
+                    "Verbatim",
+                    "weights saved: {}MB in {saved}ms, rss={}MB",
+                    bytes >> 20,
+                    platform::rss_bytes() >> 20
+                );
             }
-        });
+            Err(e) => error!("Verbatim", "could not save the weights: {e}"),
+        }
     }
 
     /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
