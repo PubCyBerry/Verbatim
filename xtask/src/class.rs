@@ -157,7 +157,7 @@ pub const CLASSES: [Class; 22] = [
     Class {
         name: "dev/verbatim/demo/CoverText",
         parent: "android/widget/TextView",
-        interfaces: &["android/view/ActionMode$Callback"],
+        interfaces: &["android/view/ActionMode$Callback", "android/view/View$OnTouchListener"],
         new: ("(Landroid/content/Context;)V", "(Landroid/content/Context;)V"),
         methods: &[
             ("onTextContextMenuItem", "(I)Z"),
@@ -165,6 +165,8 @@ pub const CLASSES: [Class; 22] = [
             ("onPrepareActionMode", "(Landroid/view/ActionMode;Landroid/view/Menu;)Z"),
             ("onActionItemClicked", "(Landroid/view/ActionMode;Landroid/view/MenuItem;)Z"),
             ("onDestroyActionMode", "(Landroid/view/ActionMode;)V"),
+            ("onSelectionChanged", "(II)V"),
+            ("onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z"),
             ("dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z"),
             ("dispatchHoverEvent", "(Landroid/view/MotionEvent;)Z"),
         ],

@@ -402,6 +402,113 @@ fn a_long_press_selects_the_word_and_holds_the_text() {
     assert_eq!(rig.screen.take_orders(), [Order::Copy("내일 만나요.".to_owned())]);
 }
 
+/// 고르는 동안에만 밀리고, 겹친 글은 화면의 글과 똑같이 옮겨진다. 그사이 새 글이 와도 어긋나지 않는다. 화자의 이름이 끼어 있거나
+/// 움직임을 줄였어도 같다.
+#[test]
+fn the_text_runs_under_a_handle_pulled_to_the_end() {
+    for (speakers, reduced) in [(1, false), (3, false), (1, true), (3, true)] {
+        let line = |id: i32| Segment {
+            started_at: id as u64 * 61_000,
+            audio_ms: 60_000,
+            turns: vec![SpeakerTurn { speaker: id % speakers, start_ms: 0, end_ms: 60_000 }],
+            ..segment(id, &format!("{id}번째 말이에요. 뒤에 다른 말이 이어집니다."))
+        };
+        let mut rig = Rig::dictating((1..60).map(line).collect(), true);
+        rig.screen.resize(Shape { reduced, ..SHAPE }, ms(rig.now));
+        rig.settle();
+        let place = |rig: &Rig| rig.find("30번째").expect("it is on the page").1;
+        for _ in 0..20 {
+            if rig.find("30번째").is_some_and(|(_, y)| y > 100.0) {
+                break;
+            }
+            rig.screen.scroll(false, ms(rig.now));
+            rig.settle();
+        }
+        rig.screen.drift(500.0, ms(rig.now));
+        let still = place(&rig);
+        rig.settle();
+        assert_eq!(place(&rig), still);
+        let at = (MARGIN + 60.0, still + 10.0);
+        rig.touch(TouchKind::Down, at.0, at.1);
+        rig.now += 450;
+        rig.frame();
+        rig.touch(TouchKind::Up, at.0, at.1);
+        let orders = rig.screen.take_orders();
+        let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
+        // 겹친 글의 자리도 이름만큼 내려가 있다.
+        let spot = |block: &TextBlock| {
+            let text = String::from_utf16_lossy(block.letters.units());
+            let at = text[..text.find("30번째")?].encode_utf16().count();
+            block.spots.iter().find(|spot| spot.range.contains(&at)).map(|spot| spot.rect.y)
+        };
+        let laid = selection.blocks.iter().find_map(spot).expect("it can be selected");
+        let start = place(&rig);
+        assert!((laid - start).abs() < 1.0, "{laid} {start}");
+        let mut slid = 0.0;
+        for (velocity, frames) in [(-500.0, 40), (300.0, 20), (0.0, 60)] {
+            rig.screen.drift(velocity, ms(rig.now));
+            for frame in 0..frames {
+                if frame == 10 {
+                    rig.send(Event::Segment(Box::new(line(100))));
+                }
+                rig.now += 16;
+                rig.frame();
+                for order in rig.screen.take_orders() {
+                    if let Order::SlideSelection(by) = order {
+                        slid += by;
+                    }
+                }
+            }
+        }
+        let moved = place(&rig) - start;
+        assert!(slid > 100.0 && (moved - slid).abs() < 0.5, "{speakers} {reduced}: {slid} {moved}");
+        // 놓은 줄이 보이게 미는 것은, 움직임을 줄였으면 한 번에 끝난다.
+        rig.screen.nudge(-50.0, ms(rig.now));
+        rig.frame();
+        assert_eq!(place(&rig) - start - moved == 50.0, reduced, "{speakers}");
+        rig.settle();
+        assert!((place(&rig) - start - moved - 50.0).abs() < 0.5);
+    }
+}
+
+/// 손잡이를 끄는 도중에 고르기가 끝나면 손을 뗀 것이 오지 않는다. 글이 혼자 끝까지 가지 않는다.
+#[test]
+fn the_text_stops_when_the_selection_ends_under_the_finger() {
+    let line = |id: i32| segment(id, &format!("{id}번째 말이에요. 뒤에 다른 말이 이어집니다."));
+    type End = fn(&mut Rig);
+    let ends: [End; 2] = [
+        // 시스템이 끝냈다. 겹친 View를 새로 만들 때도 이렇게 알린다.
+        |rig| rig.screen.deselected(ms(rig.now)),
+        // 그사이 창이 열려, 밀리던 페이지가 맨 위가 아니다.
+        |rig| {
+            rig.screen.go(Act::Show(Window::Language), ms(rig.now));
+            rig.screen.deselected(ms(rig.now));
+        },
+    ];
+    for end in ends {
+        let mut rig = Rig::dictating((1..60).map(line).collect(), true);
+        rig.screen.scroll(false, ms(rig.now));
+        rig.settle();
+        rig.touch(TouchKind::Down, MARGIN + 60.0, 400.0);
+        rig.now += 450;
+        rig.frame();
+        rig.touch(TouchKind::Up, MARGIN + 60.0, 400.0);
+        let at = |rig: &Rig| rig.find("30번째").expect("it is on the page").1;
+        let start = at(&rig);
+        rig.screen.drift(-300.0, ms(rig.now));
+        for _ in 0..30 {
+            rig.now += 16;
+            rig.frame();
+        }
+        let ran = at(&rig);
+        assert!(ran > start + 50.0, "{start} {ran}");
+        end(&mut rig);
+        rig.now += 3_000;
+        rig.frame();
+        assert!(at(&rig) - ran < 40.0, "{ran} {}", at(&rig));
+    }
+}
+
 #[test]
 fn long_text_is_measured_elsewhere_and_shown_at_once() {
     let segments: Vec<_> = (0..200)

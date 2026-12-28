@@ -340,12 +340,16 @@ impl Screen {
     }
 
     /// 시스템이 글 고르기를 끝냈다. 고르는 동안 온 글을 이때 보여 준다.
-    pub fn deselected(&mut self, _: Time) {
-        self.end_selection();
+    pub fn deselected(&mut self, now: Time) {
+        self.end_selection(now);
     }
 
-    fn end_selection(&mut self) {
+    fn end_selection(&mut self, now: Time) {
         self.selecting = None;
+        // 손잡이를 끄는 도중에 끝났으면 손을 뗀 것이 오지 않는다. 그사이 다른 페이지나 창이 열렸어도 모두 세운다.
+        let boards = self.pages.iter_mut().map(|open| &mut open.board);
+        let boards = boards.chain(self.windows.iter_mut().map(|(_, board)| board));
+        boards.for_each(|board| board.scroll.run(0.0, now));
         self.pages.iter_mut().for_each(|open| open.page.deselected());
         self.windows.iter_mut().for_each(|(page, _)| page.deselected());
         self.change(Cause::Change);
@@ -479,7 +483,7 @@ impl Screen {
             self.release(&finger, now);
             if self.selecting.is_some() && grabbed.is_some_and(|(.., grab)| grab == Grab::Down) {
                 // 창을 끌면 글이 함께 움직여 고른 자리가 맞지 않는다.
-                self.unselect();
+                self.unselect(now);
             }
             finger.doing = match grabbed {
                 Some((place, id, _)) => Doing::Dragging(place, id),
@@ -522,7 +526,7 @@ impl Screen {
         self.release(&finger, now);
         match finger.doing {
             // 글을 고르는 중에 짧게 누르면 고르기만 끝낸다.
-            Doing::Pressing if self.selecting.is_some() => self.unselect(),
+            Doing::Pressing if self.selecting.is_some() => self.unselect(now),
             Doing::Pressing if let Some((place, id, Grab::Tap)) = finger.grab => {
                 finger.last = at;
                 // 값이 바뀐 것을 알린 다음 끝낸다.
@@ -623,6 +627,27 @@ impl Screen {
         self.board_mut(place).is_some_and(|board| board.scroll.goes(by, now) && board.scroll.glide(by, now))
     }
 
+    /// 글을 고르는 동안 `velocity`(px/s)로 계속 민다. 0이면 선다.
+    pub fn drift(&mut self, velocity: f32, now: Time) {
+        let place = self.scrolls();
+        let selecting = self.selecting.is_some();
+        if let Some(board) = self.board_mut(place).filter(|_| selecting || velocity == 0.0) {
+            board.scroll.run(velocity, now);
+        }
+    }
+
+    /// 고른 것의 끝이 보이게 `by`(px)만큼 부드럽게 민다.
+    pub fn nudge(&mut self, by: f32, now: Time) {
+        let (place, still) = (self.scrolls(), self.shape.reduced);
+        if let Some(board) = self.board_mut(place) {
+            if still {
+                board.scroll.jump(board.scroll.at(now) + by);
+            } else {
+                board.scroll.glide(by, now);
+            }
+        }
+    }
+
     /// 맨 위에 있는 페이지나 창의 이름. 바뀌면 화면 낭독기가 읽는다.
     pub fn title(&self) -> &str {
         self.board(self.scrolls()).map_or("", |board| &board.name)
@@ -667,7 +692,7 @@ impl Screen {
     /// 뒤로 간다. 닫거나 돌아갈 것이 없으면 `false`이고, 부른 쪽이 앱을 나간다. [`Event::Back`]으로 받으면 [`Order::Leave`]를 낸다.
     pub fn back(&mut self, now: Time) -> bool {
         if self.selecting.is_some() {
-            self.unselect();
+            self.unselect(now);
             return true;
         }
         let handled = match self.windows.last_mut() {
@@ -681,15 +706,15 @@ impl Screen {
     }
 
     /// 글 고르기를 끝내고 시스템에 알린다.
-    fn unselect(&mut self) {
+    fn unselect(&mut self, now: Time) {
         self.orders.push(Order::Select(None));
-        self.end_selection();
+        self.end_selection(now);
     }
 
     /// 맨 위의 창을 닫는다.
     fn close(&mut self, now: Time) -> bool {
         if self.selecting.is_some() && !self.windows.is_empty() {
-            self.unselect();
+            self.unselect(now);
         }
         let Some((_, Board { mut surface, scroll, height, .. })) = self.windows.pop() else { return false };
         surface.close(now);
@@ -723,7 +748,7 @@ impl Screen {
         // 마이크를 누른 채 페이지가 바뀌면 그 손가락을 떼는 것까지 알려야 한다.
         self.finger = self.finger.take().filter(|finger| finger.at_once.is_some());
         if self.selecting.is_some() {
-            self.unselect();
+            self.unselect(now);
         }
         self.change(Cause::Change);
     }
@@ -1102,7 +1127,7 @@ impl Screen {
                 }
                 Act::Show(window) => {
                     if self.selecting.is_some() {
-                        self.unselect();
+                        self.unselect(now);
                     }
                     let page = sheet::open(window, &self.data);
                     let board = self.new_board(Cause::Raise);

@@ -17,6 +17,7 @@ pub mod mark;
 pub mod nav;
 pub mod page;
 pub mod pages;
+mod reach;
 pub mod reading;
 pub mod sample;
 pub mod screen;
@@ -24,6 +25,7 @@ pub mod scroll;
 pub mod sheet;
 pub mod stage;
 pub mod toast;
+mod trail;
 mod veil;
 pub mod widgets;
 
@@ -34,6 +36,8 @@ pub use item::{
 };
 pub use mark::{Mark, record};
 pub use page::{Line, Page, PageName, Plan, Room, Window};
+pub use reach::reach;
 pub use screen::{Gesture, Laid, Placed, Screen, Shape, Touch, TouchKind, Widths};
 pub use stage::{Next, ROOT, Stage, Time};
+pub use trail::Trail;
 pub use veil::veil;
