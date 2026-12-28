@@ -390,7 +390,7 @@ fn divides_items(tokens: &[Token], from: usize, at: usize) -> bool {
 }
 
 /// `at`부터 `end` 앞까지의 간투어를 빼고 남은 말의 부호와 대문자를 맞춘다.
-fn remove(doc: &mut Doc, at: usize, end: usize) {
+pub fn remove(doc: &mut Doc, at: usize, end: usize) {
     let starts = doc.starts_sentence(at);
     let capital = doc.tokens[at].core.starts_with(|c: char| c.is_ascii_uppercase());
     let last = &doc.tokens[end - 1];

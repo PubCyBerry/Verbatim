@@ -165,6 +165,8 @@ struct Run {
     indices: Vec<usize>,
     /// 화자가 섞여 한 사람의 말로 볼 수 없는지 여부. 이런 구간은 혼자 있다.
     mixed: bool,
+    /// 화자가 둘 이상인 기록인지 여부.
+    talk: bool,
 }
 
 /// 전사를 마친 구간을 한 사람이 이어 말한 것끼리 묶는다. 사용자가 말한 그대로 쓰기로 한 구간은 뺀다.
@@ -189,7 +191,7 @@ fn together(segments: &[Segment]) -> Vec<Run> {
         let mixed = !cast.is_empty() && speaker.is_none();
         match runs.last_mut().filter(|_| !mixed && last == Some(speaker)) {
             Some(run) => run.indices.push(index),
-            None => runs.push(Run { indices: vec![index], mixed }),
+            None => runs.push(Run { indices: vec![index], mixed, talk: !cast.is_empty() }),
         }
         last = (!mixed).then_some(speaker);
     }
@@ -209,7 +211,13 @@ fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
         Piece { text: segment.said(), words: segment.said_words(), language: segment.language.as_deref() }
     };
     let pieces: Vec<Piece> = run.indices.iter().map(piece).collect();
-    let refined = refine::refine_all(&pieces, if run.mixed { rules.for_segment() } else { rules });
+    // 바로 앞의 구간 둘에서 한 말. 누가 말했는지는 보지 않는다.
+    let done = |index: &usize| segments[*index].state == SegmentState::Done;
+    let last = |&index: &usize| (0..index).rev().filter(done).take(2).map(|i| segments[i].said()).collect::<Vec<_>>();
+    let before: Vec<String> = run.indices.iter().map(|index| last(index).join(" ")).collect();
+    let rules = if run.mixed { rules.for_segment() } else { rules };
+    let refined =
+        if run.talk { refine::refine_talk(&pieces, &before, rules) } else { refine::refine_all(&pieces, rules) };
     for (&index, refined) in run.indices.iter().zip(refined) {
         segments[index].set_whole(refined);
     }
@@ -1088,6 +1096,40 @@ mod tests {
         let mut old: Segment = serde_json::from_str(r#"{"id":0,"state":"done","text":"음, 네."}"#).unwrap();
         refine_all(std::slice::from_mut(&mut old), Rules::ALL);
         assert_eq!(old.text, "네.");
+    }
+
+    #[test]
+    fn more_fillers_are_removed_when_several_people_talk() {
+        let said = ["그 우리가 정한 거예요.", "표를 이제 만들어서 드릴게요."];
+        let mut alone = [done(0, said[0], 1), done(1, said[1], 1)];
+        refine_all(&mut alone, Rules::ALL);
+        assert_eq!(texts(&alone), said);
+        let mut many = [done(0, said[0], 1), done(1, said[1], 2)];
+        refine_all(&mut many, Rules::ALL);
+        assert_eq!(texts(&many), ["우리가 정한 거예요.", "표를 만들어서 드릴게요."]);
+        // 말한 그대로로 돌아갈 수 있다.
+        for (index, segment) in switch_said(&many, 0, true, Rules::ALL) {
+            many[index] = segment;
+        }
+        assert_eq!(texts(&many), [said[0], "표를 만들어서 드릴게요."]);
+        refine_all(&mut many, Rules { fillers: false, ..Rules::ALL });
+        assert_eq!(texts(&many), said);
+    }
+
+    #[test]
+    fn that_points_at_what_another_speaker_said() {
+        let word = |text: &str, start_ms| Word { text: text.to_owned(), start_ms, end_ms: start_ms + 100 };
+        let asks = || {
+            let words = vec![word("그", 0), word("견적서", 600), word("보여", 800), word("주세요.", 1000)];
+            Segment { words, ..done(2, "그 견적서 보여 주세요.", 2) }
+        };
+        let refined = |first: &str| {
+            let mut segments = [done(0, first, 1), done(1, "네.", 3), asks()];
+            refine_all(&mut segments, Rules::ALL);
+            segments[2].text.clone()
+        };
+        assert_eq!(refined("어제 견적서를 받았어요."), "그 견적서 보여 주세요.");
+        assert_eq!(refined("어제 연락을 받았어요."), "견적서 보여 주세요.");
     }
 
     #[test]
