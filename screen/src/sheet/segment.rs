@@ -55,7 +55,13 @@ impl Detail {
 
 impl Body for Detail {
     fn title(&self, data: &Data) -> String {
-        self.segment(data).map(|segment| data.clock(segment.started_at)).unwrap_or_default()
+        let Some(segment) = self.segment(data) else { return String::new() };
+        // 음성 파일을 언제 말했는지는 알 수 없다.
+        let read = data.record.as_ref().is_some_and(|record| record.id == self.record && record.file.is_some());
+        match segment.at_ms.filter(|_| read) {
+            Some(at) => fmt::clock(at),
+            None => data.clock(segment.started_at),
+        }
     }
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {

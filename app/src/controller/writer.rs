@@ -343,6 +343,7 @@ impl Controller {
             None if self.can_tidy() => Query::Tidy { said: said.to_owned(), tongue, order },
             None => return None,
         };
+        self.yield_import();
         let mut asked = self.writer.asked.lock().unwrap();
         if asked.as_ref().is_some_and(|asked| asked.what == What::Fix && !asked.stop.load(Ordering::Relaxed)) {
             return None;
@@ -365,6 +366,7 @@ impl Controller {
     ///
     /// `reply`는 언제나 언어 모델의 스레드에서 부른다.
     pub fn ask_writer(&self, ask: &Ask, reply: impl FnMut(Reply) + Send + 'static) -> u64 {
+        self.yield_import();
         let mut asked = self.writer.asked.lock().unwrap();
         self.writer.ask(&mut asked, What::Fix, Query::Fix(Box::new(ask.clone())), Box::new(reply))
     }

@@ -2,6 +2,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     check::DeviceCheck,
     dictionary::Entry,
+    import::Origin,
     ipc::{Command, Event},
     moves::Reach,
     paint::{Colors, Letters},
@@ -857,6 +858,16 @@ fn a_segment_is_heard_from_its_place() {
     }
     let mut rig = hearing(Some(2_000), 60_000, Some((3_000, true)));
     assert_eq!(play(&mut rig, "잠시 멈추기"), [Order::Ask(Command::Play(Play::Pause))]);
+}
+
+#[test]
+fn a_segment_of_a_file_is_named_by_its_place() {
+    let mut rig = hearing(Some(754_000), 900_000, None);
+    let mut open = record();
+    (open.tape_ms, open.segments[0].at_ms, open.file) = (900_000, Some(754_000), Some(Origin::default()));
+    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
+    rig.frame();
+    rig.named("12:34");
 }
 
 #[test]
