@@ -58,11 +58,10 @@ pub fn is_address(kinds: &[String]) -> bool {
     !kinds.is_empty() && kinds.iter().all(|kind| kind.eq_ignore_ascii_case("text/uri-list"))
 }
 
-/// 앱에 붙여넣기를 시키면 고른 글만 지워지는지 여부. 앱은 `content` 주소의 내용이 글이 아니면 빈 글로 바꿔 넣는다. `scheme`은 주소의
-/// 종류, `own`은 주소의 앱이 답한 내용의 종류다.
-pub fn erases(scheme: &str, own: Option<&str>) -> bool {
-    let is_text = own.and_then(|kind| kind.get(..5)).is_some_and(|group| group.eq_ignore_ascii_case("text/"));
-    ["content", "file", "android.resource"].contains(&scheme) && !is_text
+/// 앱에 붙여넣기를 시키면 고른 글만 지워질 수 있는지 여부. `scheme`은 주소의 종류다. 이런 주소의 내용을 글로 읽지 못하면 앱은 빈 글을
+/// 넣는다. 글 파일이라고 답하면서 글로는 내주지 않는 앱이 많아(`ContentProvider.getStreamTypes`), 내용의 종류로는 가릴 수 없다.
+pub fn erases(scheme: &str) -> bool {
+    ["content", "file", "android.resource"].contains(&scheme)
 }
 
 pub fn is_image(kind: &str) -> bool {
@@ -121,11 +120,10 @@ mod tests {
 
     #[test]
     fn chosen_text_is_not_replaced_with_nothing() {
-        for own in [Some("application/pdf"), Some("image/png"), None] {
-            assert!(erases("content", own), "{own:?}");
-            assert!(!erases("https", own), "{own:?}");
+        for scheme in ["content", "file", "android.resource"] {
+            assert!(erases(scheme), "{scheme}");
         }
-        assert!(!erases("content", Some("text/csv")) && !erases("", None));
+        assert!(!erases("https") && !erases(""));
     }
 
     #[test]

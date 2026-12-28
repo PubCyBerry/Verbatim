@@ -1053,8 +1053,8 @@ impl Keyboard {
         const KEPT: &str = "고른 글 대신 넣을 수 없습니다";
         // 앱에 붙여넣기를 시키면 고른 글만 지워지는지 여부.
         let erases = match &uri {
-            Some(uri) if selected => clip::erases(&uri_scheme(env, uri)?, own.as_deref()),
-            None if selected => way == Some(Paste::Image),
+            Some(uri) if selected => clip::erases(&uri_scheme(env, uri)?),
+            None if selected => address || way == Some(Paste::Image),
             _ => false,
         };
         let Some(way) = way.filter(|way| *way == Paste::Image || !erases) else {
