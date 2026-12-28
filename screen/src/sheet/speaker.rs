@@ -211,6 +211,7 @@ pub(super) enum Mark {
     /// 화자의 색.
     Dot(Color),
     Plus,
+    Icon(Icon),
 }
 
 /// 누르면 바로 정해지는 줄. 이름은 왼쪽에, 값은 오른쪽에 적는다.
@@ -240,6 +241,7 @@ impl Line {
                 Mark::None => {}
                 Mark::Dot(color) => painter.fill(Rect::new(out, (inner - dot) / 2.0, dot, dot), dot / 2.0, color),
                 Mark::Plus => painter.icon(Icon::Plus, (out + dot / 2.0, inner / 2.0), plus, 0.0, colors.ink_2),
+                Mark::Icon(icon) => painter.icon(icon, (out + dot / 2.0, inner / 2.0), plus, 0.0, colors.ink),
             }
             name.draw(painter, (out + left, (inner - name.height()) / 2.0), width, Side::Start, colors.ink);
             value.draw(painter, (out, (inner - value.height()) / 2.0), width, Side::End, colors.ink_3);

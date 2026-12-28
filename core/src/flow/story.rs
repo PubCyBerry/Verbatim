@@ -390,6 +390,8 @@ impl Story {
                     new.y + inside - below - view.top
                 })
             }
+            // 맨 위를 보고 있으면 맨 위에 남는다. 첫 줄을 붙잡으면 그 위에 생긴 화자의 이름만큼 밀려, 글의 위에 있던 것이 가려진다.
+            None if view.top <= -view.above => None,
             None => anchor(&news, &old_places, size, view),
         };
         let anchor = anchor.unwrap_or(0.0);

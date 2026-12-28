@@ -5,7 +5,8 @@ use std::{iter, ops::Range};
 use verbatim_core::{
     fmt,
     ipc::Command,
-    paint::{Face, Letters, Metrics, Rect, Spot, Tint},
+    paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
+    play::{Play, Playing},
     prose,
     record::speaker_name,
     shown::is_removed,
@@ -38,11 +39,13 @@ pub struct Detail {
     touched: (f32, f32),
     picking: bool,
     selection: Option<Selection>,
+    /// 이 구간이 들리기 시작하거나 끝나는 때.
+    turns_at: Option<Time>,
 }
 
 impl Detail {
     pub fn new(record: u64, id: i32) -> Self {
-        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None }
+        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None, turns_at: None }
     }
 
     fn segment<'a>(&'a self, data: &'a Data) -> Option<&'a Segment> {
@@ -60,6 +63,7 @@ impl Body for Detail {
         let Some(segment) = &self.last else { return (Vec::new(), 0.0) };
         let mut stack = Stack::within(width);
         stack.space(8.0, room);
+        self.turns_at = place_play(self.record, segment, data, &mut stack, room);
         place_speakers(self.record, segment, data, &mut stack, room);
         stack.space(8.0, room);
         if let Some(said) = &segment.said {
@@ -98,6 +102,12 @@ impl Body for Detail {
             let place = Spoken { segment: self.id, run: number as usize, inside: true };
             return vec![Act::Back, Act::Show(Window::Speaker { record: self.record, place })];
         }
+        if name == "play" {
+            let Some(at_ms) = self.segment(data).and_then(|segment| segment.at_ms) else { return Vec::new() };
+            // 듣는 동안 다른 구간에서 누르면 그 자리로 옮겨 이어서 듣는다. 이어서 다른 말을 들어 볼 수 있게 창은 닫지 않는다.
+            let play = if number == 1 { Play::Pause } else { Play::From { record: self.record, at_ms } };
+            return vec![Act::Do(Order::Ask(Command::Play(play)))];
+        }
         if name == "select" {
             // 자리를 아는 배치할 때 고른다.
             self.picking = true;
@@ -115,6 +125,10 @@ impl Body for Detail {
         }
     }
 
+    fn wakes(&self) -> Option<Time> {
+        self.turns_at
+    }
+
     fn selection(&mut self) -> Option<Selection> {
         self.selection.take()
     }
@@ -122,6 +136,26 @@ impl Body for Detail {
     fn whole_text(&self, data: &Data) -> Option<String> {
         self.segment(data).map(|segment| segment.said.as_ref().map_or(&segment.text, |said| &said.text).clone())
     }
+}
+
+/// 이 구간부터 듣거나, 들리는 동안 멈추는 줄. 소리에 이 구간이 없으면 두지 않는다. 듣고 멈추는 것이 바뀌는 때를 돌려준다.
+fn place_play(record: u64, segment: &Segment, data: &Data, stack: &mut Stack, room: &mut Room) -> Option<Time> {
+    let start = segment.at_ms.filter(|&at| at < data.tape_ms(record))?;
+    let end = start + segment.audio_ms;
+    let running = |playing: &Playing| playing.record == record && playing.since.is_some();
+    let at = data.state.playing.filter(running).map(|playing| playing.at(data.calendar.now()));
+    let heard = at.is_some_and(|at| (start..end).contains(&at));
+    let line = Line {
+        id: Id::one("play"),
+        mark: Mark::Icon(if heard { Icon::Pause } else { Icon::Play }),
+        name: if heard { "잠시 멈추기" } else { "여기부터 듣기" }.to_owned(),
+        value: fmt::clock(start),
+        lined: true,
+        act: Act::Own("play", u64::from(heard)),
+    };
+    line.push(stack, room);
+    let next = [start, end].into_iter().find(|&turn| at.is_some_and(|at| at < turn))?;
+    Some(room.now + Time::from_millis(next - at?))
 }
 
 /// 누구의 말인지와, 누르면 바꾸는 줄. 구간의 도중에 화자가 바뀌면 줄이 여럿이다.

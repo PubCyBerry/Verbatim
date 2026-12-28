@@ -73,7 +73,8 @@ impl Rig {
 
     fn record(&mut self, recording: bool) {
         let session = Session { record: 1_798_016_400_000, ..Session::default() };
-        let state = State { recording, session: Some(session), ..State::new(Settings::default()) };
+        let state =
+            State { recording, session: Some(session), ..State::new(Settings { tape: false, ..Settings::default() }) };
         self.send(Event::State(Box::new(state)));
     }
 
@@ -211,7 +212,11 @@ fn listening_follows_the_end_and_shows_the_dot() {
     let mut rig = Rig::dictating(Vec::new(), true);
     assert_eq!(rig.find("듣고 있습니다"), Some((MARGIN, TOP)));
     let session = Session { record: 1_798_016_400_000, ..Session::default() };
-    let heard = State { recording: true, session: Some(session), ..State::new(Settings::default()) };
+    let heard = State {
+        recording: true,
+        session: Some(session),
+        ..State::new(Settings { tape: false, ..Settings::default() })
+    };
     rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Opening), ..heard.clone() })));
     rig.settle();
     assert_eq!(rig.find("듣고 있습니다"), None);
