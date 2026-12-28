@@ -36,6 +36,8 @@ pub struct Record {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// 함께 둔 소리의 길이. 소리가 없으면 0이다. 소리 파일이 정하는 값이라 기록 파일에는 적지 않는다.
+    pub tape_ms: u64,
     pub segments: Vec<Segment>,
 }
 
@@ -129,6 +131,14 @@ pub enum Keep {
     Never,
 }
 
+/// "녹음도 저장" 아래에 적는 글. `keep`은 지금의 두는 기간이다.
+pub fn describe_tape(keep: Keep) -> &'static str {
+    match keep {
+        Keep::Never => "기록을 남기지 않으면 녹음도 남지 않습니다",
+        _ => "앱에서 말한 소리를 저장합니다. 다른 사람의 목소리도 이 기기에 남습니다",
+    }
+}
+
 impl Keep {
     pub const ALL: [Self; 5] = [Self::Forever, Self::Month, Self::Week, Self::Day, Self::Never];
 
@@ -164,9 +174,9 @@ impl Keep {
         let what = match (self, count, words) {
             (_, 0, false) => return None,
             (_, 0, true) => "음성 키보드가 제안하려고 배운 낱말을 모두".to_owned(),
-            (Self::Never, _, true) => "지금까지의 기록과 배운 낱말을 모두".to_owned(),
-            (Self::Never, _, false) => "지금까지의 기록을 모두".to_owned(),
-            _ => format!("{}이 지난 기록을", self.label()),
+            (Self::Never, _, true) => "지금까지의 기록과 녹음, 배운 낱말을 모두".to_owned(),
+            (Self::Never, _, false) => "지금까지의 기록과 녹음을 모두".to_owned(),
+            _ => format!("{}이 지난 기록과 녹음을", self.label()),
         };
         let title = if count == 0 {
             "배운 낱말을 지울까요?".to_owned()
@@ -302,7 +312,7 @@ mod tests {
         let (title, text) = ask(Keep::Week, true).unwrap();
         assert_eq!(
             (title.as_str(), text.as_str()),
-            ("기록 1개를 지울까요?", "7일이 지난 기록을 지웁니다. 되돌릴 수 없습니다.")
+            ("기록 1개를 지울까요?", "7일이 지난 기록과 녹음을 지웁니다. 되돌릴 수 없습니다.")
         );
         assert_eq!(ask(Keep::Day, false).unwrap().0, "기록 3개를 지울까요?");
         let (title, text) = ask(Keep::Never, true).unwrap();
@@ -313,7 +323,7 @@ mod tests {
         let (title, text) = Keep::Week.asking(None, true, now).unwrap();
         assert_eq!(
             (title.as_str(), text.as_str()),
-            ("지난 기록을 지울까요?", "7일이 지난 기록을 지웁니다. 되돌릴 수 없습니다.")
+            ("지난 기록을 지울까요?", "7일이 지난 기록과 녹음을 지웁니다. 되돌릴 수 없습니다.")
         );
         // 기록이 없어도 배운 낱말은 지워진다.
         assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "배운 낱말을 지울까요?");
@@ -350,6 +360,7 @@ mod tests {
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],
+            tape_ms: 0,
             segments: vec![Segment {
                 id: 3,
                 state: SegmentState::Done,

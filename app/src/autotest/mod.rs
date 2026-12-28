@@ -247,12 +247,14 @@ fn word_source(words: WordSource) -> &'static str {
 #[cfg(test)]
 mod tests {
     use verbatim_core::{
+        audio::{SAMPLE_RATE, samples_to_ms},
         catalog::{self, Model},
         ipc::Command,
         record::Source,
         settings::Change,
         state::Engine,
     };
+    use verbatim_engine::asr::AsrOptions;
 
     use super::*;
     use crate::platform::Dirs;
@@ -371,6 +373,41 @@ mod tests {
             let segments = controller.view.segments();
             assert!(segments[0].text.starts_with("에어로"), "{segments:?}");
             assert!(segments[0].text.contains("콘서트"), "{segments:?}");
+        }
+    }
+
+    /// 구간의 자리에서 들리는 말이 그 구간의 글과 같다. 모델이 열리기 전에 한 말과 이어서 한 말도 같다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn the_recording_says_what_the_segments_say() {
+        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        // 앞에 7초의 침묵이 있는 말과 바로 시작하는 말.
+        let late = [vec![0.0; 7 * SAMPLE_RATE], samples::pcm(Sample::Ko10)].concat();
+        let soon = samples::pcm(Sample::Ko10).split_off(28_000);
+        assert!(controller.speak(Playback::new(late.clone(), false), false));
+        wait(controller);
+        controller.recheck_npu(catalog::ALIGNER);
+        controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
+        assert!(controller.speak(Playback::new(soon.clone(), false), true));
+        assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
+        wait(controller);
+        assert!(controller.speak(Playback::new(late.clone(), false), true));
+        wait(controller);
+
+        let record = controller.saved_records().remove(0);
+        assert_eq!(record.segments.len(), 3, "{record:?}");
+        let path = temp.path().join(format!("files/audio/{}/1.wav", record.id));
+        let sound = decode_wav(&fs::read(path).unwrap()).unwrap();
+        // 말 뒤에 1초의 침묵이 붙는다. 침묵까지 그대로 적는다.
+        assert_eq!(sound.len(), 2 * late.len() + soon.len() + 3 * SAMPLE_RATE);
+        assert_eq!(record.tape_ms, samples_to_ms(sound.len()));
+        let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
+        for segment in &record.segments {
+            let at = |ms: u64| ms as usize * SAMPLE_RATE / 1000;
+            let start = at(segment.at_ms.unwrap());
+            let said = controller.transcribe(&sound[start..start + at(segment.audio_ms)], &options).unwrap().text;
+            assert_eq!(said, segment.said(), "{}", segment.id);
+            assert!(said.contains("콘서트"), "{said}");
         }
     }
 

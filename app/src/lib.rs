@@ -19,6 +19,7 @@ mod platform;
 mod prefs;
 mod records;
 mod screens;
+mod tape;
 mod view;
 
 #[cfg(target_os = "android")]

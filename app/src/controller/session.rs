@@ -5,7 +5,7 @@
 //! 받아쓰기는 화면 밖에서 마저 채운 뒤 저장한다. 음성 키보드의 받아쓰기는 따로 있어 화면에 보이는 글을 바꾸지 않는다.
 //!
 //! 구간과 받아쓰기를 바꾸는 일은 모두 `sessions`를 잡은 채로 한다. 여러 lock이 필요하면 `recording`, `engine`, `labeler`,
-//! `sessions`, `records`, `view`의 순서로 잡는다.
+//! `sessions`, `taping`, `records`, `view`의 순서로 잡는다.
 
 use std::{
     io,
@@ -15,6 +15,7 @@ use std::{
 };
 
 use verbatim_core::{
+    audio::samples_to_ms,
     ipc::Event,
     record::{Keep, Record, Source},
     settings::Settings,
@@ -32,7 +33,7 @@ use crate::{
     records::{Reader, set_name},
 };
 
-/// 파일이 없는 글을 지운 뒤 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
+/// 지운 글과 소리를 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
 const UNDO: Duration = Duration::from_secs(60);
 
 /// 받아쓰기가 끝난 글 전체를 다듬었는지 여부.
@@ -58,6 +59,8 @@ struct Dictation {
     record: Record,
     /// 마지막으로 마이크를 켠 뒤 처음 만든 구간의 번호.
     since: i32,
+    /// 마지막으로 마이크를 켰을 때 기록의 소리에 들어 있던 샘플의 수. 이번에 말한 것을 버리면 여기까지만 남긴다.
+    taped: u64,
     /// 기록하지 않는 입력란에서 말했거나 자동 시험이 만든 글은 저장하지 않는다.
     saved: bool,
     /// 비밀번호처럼 남기면 안 되는 글인지 여부. 자동 시험이 만든 글은 시험이 끝난 뒤에 읽으므로 넣지 않는다.
@@ -118,8 +121,8 @@ impl Dictation {
     }
 
     fn session(&self) -> Session {
-        let Record { id: record, source, ref names, .. } = self.record;
-        Session { record, source, names: names.clone() }
+        let Record { id: record, source, ref names, tape_ms, .. } = self.record;
+        Session { record, source, names: names.clone(), tape_ms }
     }
 
     /// 지운 뒤에 되돌릴 수 있게 전사를 마친 구간만 남긴다. 되돌릴 글이 없으면 `None`.
@@ -128,6 +131,8 @@ impl Dictation {
         for segment in &mut self.record.segments {
             (segment.aligning, segment.labeling) = (false, false);
         }
+        // 파일이 없는 글만 이것으로 되돌린다. 소리는 이미 지웠다.
+        self.lose_tape();
         self.since = self.record.segments.last()?.id + 1;
         self.listening = false;
         self.looking = Looking::default();
@@ -135,6 +140,12 @@ impl Dictation {
             self.refining = Refining::Needed;
         }
         Some(self)
+    }
+
+    /// 기록의 소리가 없어졌다. 구간의 자리를 남겨 두면 나중에 새로 적은 소리의 다른 말을 가리킨다.
+    fn lose_tape(&mut self) {
+        self.record.tape_ms = 0;
+        self.record.segments.iter_mut().for_each(|segment| segment.at_ms = None);
     }
 
     /// 전사를 마친 구간의 음성 길이와 걸린 시간의 합.
@@ -170,6 +181,8 @@ pub struct Sessions {
     last_id: u64,
     /// 마지막으로 글 전체를 다듬기 시작한 것의 번호.
     last_refining: u64,
+    /// 지금까지 지운 수. 오래된 것을 비우는 스레드가 그 뒤에 지운 것까지 비우지 않게 한다.
+    deletions: u64,
 }
 
 impl Sessions {
@@ -187,6 +200,12 @@ impl Sessions {
             Source::App => &mut self.live,
             Source::Keyboard => &mut self.typing,
         }
+    }
+
+    /// 앱이나 음성 키보드로 마지막에 말한 기록의 번호.
+    #[cfg(test)]
+    pub fn record_of(&mut self, source: Source) -> Option<u64> {
+        self.latest(source).as_ref().map(|latest| latest.record.id)
     }
 
     /// 전체를 다듬어야 하는 기록의 사본. 다듬은 뒤 [`put_refined`](Self::put_refined)에 넣는다. `clean`이 false이면 다듬지 않는다.
@@ -246,6 +265,7 @@ impl Controller {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         sessions.trashed = None;
+        self.taping.lock().unwrap().start();
         let fits = |live: &Dictation| {
             let expired = keep != Keep::Never && keep.expired(live.record.spoken_at(), now());
             resume && live.saved == saved && !expired
@@ -253,6 +273,12 @@ impl Controller {
         let latest = sessions.latest(source);
         if let Some(latest) = latest.as_mut().filter(|latest| fits(latest)) {
             (latest.since, latest.listening) = (first_segment, true);
+            latest.taped = self.records.lock().unwrap().tape_samples(latest.record.id);
+            latest.record.tape_ms = samples_to_ms(latest.taped as usize);
+            if latest.record.tape_ms == 0 {
+                latest.lose_tape();
+            }
+            self.aim_tape(latest);
         } else {
             let previous = latest.take();
             sessions.closing.extend(previous);
@@ -266,11 +292,12 @@ impl Controller {
     /// 마이크가 켜진 새 받아쓰기를 만든다.
     fn open(&self, sessions: &mut Sessions, source: Source, saved: bool, since: i32, segments: Vec<Segment>) {
         sessions.last_id = now().max(sessions.last_id + 1);
-        let record = Record { id: sessions.last_id, source, names: Vec::new(), segments };
+        let record = Record { id: sessions.last_id, source, names: Vec::new(), segments, ..Record::default() };
         let private = source == Source::Keyboard && !saved && !self.view.read(|s| s.replaying);
         let latest = Dictation {
             record,
             since,
+            taped: 0,
             saved,
             private,
             listening: true,
@@ -281,8 +308,46 @@ impl Controller {
             refining: Refining::Done,
             looking: Looking::default(),
         };
+        self.aim_tape(&latest);
         *sessions.latest(source) = Some(latest);
         self.show(sessions, source);
+    }
+
+    /// 지금부터 말하는 소리를 이 받아쓰기의 기록에 적는다. 앱에서 말하지 않았거나 저장하지 않는 받아쓰기이면 적지 않는다.
+    fn aim_tape(&self, dictation: &Dictation) {
+        let replaying = self.view.read(|s| s.replaying);
+        let taped = dictation.record.source == Source::App && dictation.saved && !replaying;
+        self.taping.lock().unwrap().aim(taped.then_some(dictation.record.id));
+    }
+
+    /// 화면에 보이는 받아쓰기의 소리의 길이가 달라졌으면 알린다. 듣는 동안에는 이번에 적기 전의 길이로 둔다.
+    ///
+    /// 적기를 마쳤다는 것도 함께 알린다. 나눠서 알리면 그 사이에 화면에서 소리의 줄이 없어졌다가 다시 나온다.
+    fn show_tape(&self, sessions: &mut Sessions) {
+        let ended = !sessions.all().any(|d| d.listening);
+        let live = sessions.live.as_mut().filter(|live| !live.listening);
+        let session = live.and_then(|live| {
+            // 구간이 하나도 없으면 곧 지울 소리다.
+            let empty = live.record.segments.is_empty();
+            let tape_ms = if empty { 0 } else { self.records.lock().unwrap().tape_ms(live.record.id) };
+            let before = std::mem::replace(&mut live.record.tape_ms, tape_ms);
+            (before != tape_ms).then(|| live.session())
+        });
+        self.view.update(|s| {
+            s.taping &= !ended;
+            if session.is_some() {
+                s.session = session;
+            }
+        });
+    }
+
+    /// 마이크를 켠 뒤로 글이 하나도 없는 채로 끝난 까닭에, 녹음도 남지 않으면 그것을 덧붙인다.
+    pub(super) fn with_lost_tape(&self, reason: String) -> String {
+        let sessions = self.sessions.lock().unwrap();
+        let listening = sessions.all().find(|d| d.listening);
+        let empty = listening.filter(|d| d.record.segments.is_empty()).map(|d| d.record.id);
+        let lost = empty.is_some_and(|id| self.taping.lock().unwrap().since(id).is_some());
+        if lost { format!("{reason}. 녹음도 남지 않았습니다") } else { reason }
     }
 
     /// 마지막에 말한 받아쓰기가 바뀌었음을 화면이나 음성 키보드에 알린다.
@@ -302,7 +367,13 @@ impl Controller {
     /// 마이크가 꺼지고 마지막 구간까지 전사 대기열에 들어갔다.
     pub(super) fn end(&self) {
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.all_mut().for_each(|d| d.listening = false);
+        let taped = self.stop_taping();
+        for dictation in sessions.all_mut() {
+            dictation.listening = false;
+            // 말이 없었으면 바뀐 구간이 없다. 저장을 거쳐야 그 소리가 지워진다.
+            dictation.changed |= taped == Some(dictation.record.id);
+        }
+        self.show_tape(&mut sessions);
         self.finish(sessions);
     }
 
@@ -316,10 +387,12 @@ impl Controller {
         self.sessions.lock().unwrap().all().any(|d| d.listening && d.discarding)
     }
 
-    pub(super) fn start_segment(&self, id: i32) {
+    /// `at`은 구간의 첫 샘플이 마이크를 켠 뒤 들은 소리에서 있는 자리다.
+    pub(super) fn start_segment(&self, id: i32, at: u64) {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(dictation) = sessions.all_mut().find(|d| d.listening) else { return };
-        let segment = Segment { id, started_at: now(), ..Segment::default() };
+        let at_ms = self.taping.lock().unwrap().place(dictation.record.id, at);
+        let segment = Segment { id, started_at: now(), at_ms, ..Segment::default() };
         dictation.record.segments.push(segment.clone());
         match dictation.record.source {
             Source::App => self.view.add_segment(segment),
@@ -451,7 +524,7 @@ impl Controller {
     /// 할 일이 모두 끝난 기록을 저장한다. 저장하지 못한 기록은 두었다가 다음에 다시 저장한다.
     fn save_finished(&self, sessions: &mut Sessions) {
         let keep = self.view.settings().keep;
-        let mut listed = false;
+        let (mut listed, mut silenced) = (false, false);
         for dictation in sessions.all_mut().filter(|d| d.changed && !d.busy()) {
             if !dictation.saved {
                 dictation.changed = false;
@@ -459,11 +532,21 @@ impl Controller {
             }
             let mut record = dictation.record.clone();
             record.segments.retain(|s| s.state == SegmentState::Done);
+            let failed = dictation.record.segments.iter().any(|s| s.state == SegmentState::Failed);
             let mut records = self.records.lock().unwrap();
+            let had_tape = records.tape_ms(record.id) > 0;
             let written = if keep == Keep::Never { records.count(&record) } else { records.save(&record) };
+            let has_tape = records.tape_ms(record.id) > 0;
             drop(records);
             match written {
                 Ok(()) => {
+                    silenced |= had_tape && !has_tape;
+                    if had_tape && !has_tape && failed && record.segments.is_empty() && keep != Keep::Never {
+                        self.view.notice("받아쓴 글이 없어 녹음도 남지 않았습니다");
+                    }
+                    if has_tape && self.prefs.first_tape_notice() {
+                        self.view.notice("녹음도 함께 저장했습니다. 설정에서 끌 수 있습니다");
+                    }
                     (dictation.changed, dictation.warned, listed) = (false, false, true);
                     for segment in record.segments.iter().filter(|s| s.id >= dictation.unlearned) {
                         self.learned.memory.learn(&segment.text);
@@ -479,6 +562,10 @@ impl Controller {
         let forgotten = |d: &Dictation| d.private && !d.busy() && !d.record.segments.is_empty();
         if sessions.typing.take_if(|d| forgotten(d)).is_some() {
             self.show(sessions, Source::Keyboard);
+        }
+        self.show_tape(sessions);
+        if silenced {
+            self.drop_copies();
         }
         if listed {
             self.show_records();
@@ -519,21 +606,25 @@ impl Controller {
         let slot = sessions.latest(source);
         let Some(latest) = slot else { return };
         latest.discarding = false;
-        let since = latest.since;
+        let (since, id) = (latest.since, latest.record.id);
         let (left, said) = std::mem::take(&mut latest.record.segments).into_iter().partition(|s| s.id < since);
         latest.record.segments = left;
         cancel(engine.as_ref(), &said);
         if latest.record.segments.is_empty() {
-            let id = latest.record.id;
             *slot = None;
-            let removed = self.records.lock().unwrap().save(&Record { id, ..Record::default() });
+            let mut records = self.records.lock().unwrap();
+            let removed = records.save(&Record { id, ..Record::default() }).inspect_err(|_| records.list_again(id));
+            drop(records);
             removed.unwrap_or_else(|e| self.cannot_remove(&e));
             self.drop_copies();
             self.show_records();
         } else {
             latest.touch();
+            let taped = latest.taped;
+            self.records.lock().unwrap().cut_tape(id, taped).unwrap_or_else(|e| self.cannot_remove(&e));
         }
         self.show(&mut sessions, source);
+        self.show_tape(&mut sessions);
         drop((engine, recording));
         self.finish(sessions);
     }
@@ -548,13 +639,14 @@ impl Controller {
     /// 지난 실행이 남긴 기록을 읽는다. 많으면 몇 초가 걸릴 수 있어 화면과 음성 키보드를 여는 스레드에서 하지 않는다.
     pub(super) fn read_records(&self) {
         let folder = self.records.lock().unwrap().folder().to_owned();
-        for part in Reader::new(&folder) {
+        let mut reader = Reader::new(&folder);
+        for part in reader.by_ref() {
             if !self.records.lock().unwrap().put(part) {
                 break;
             }
         }
         let sessions = self.sessions.lock().unwrap();
-        self.records.lock().unwrap().end_reading();
+        self.records.lock().unwrap().end_reading(reader.is_whole());
         // 읽는 동안에는 두는 기간이 지난 기록을 지우지 않았다.
         self.drop_expired(&sessions);
         self.show_records();
@@ -634,21 +726,28 @@ impl Controller {
         if !matches!(removed, Ok(false)) {
             sessions.trashed = None;
         }
-        if let Some(trashed) = &sessions.trashed {
-            let id = trashed.record.id;
-            spawn("verbatim-undo", move || {
-                thread::sleep(UNDO);
-                self.sessions.lock().unwrap().trashed.take_if(|trashed| trashed.record.id == id);
-            });
-        }
+        sessions.deletions += 1;
+        let number = sessions.deletions;
+        spawn("verbatim-undo", move || {
+            thread::sleep(UNDO);
+            let sessions = self.sessions.lock().unwrap();
+            if sessions.deletions == number {
+                self.empty_trash(sessions);
+            }
+        });
         removed.map(drop).unwrap_or_else(|e| self.cannot_remove(&e));
         self.drop_copies();
         self.show_records();
     }
 
-    /// 되돌리려고 들고 있던, 파일이 없는 글을 버린다.
+    /// 되돌리려고 둔 글과 소리를 지운다. 앱을 떠나면 프로세스가 곧 끝나거나 멈출 수 있어 [`UNDO`]를 기다리지 않는다.
     pub(super) fn drop_trashed(&self) {
-        self.sessions.lock().unwrap().trashed = None;
+        self.empty_trash(self.sessions.lock().unwrap());
+    }
+
+    fn empty_trash(&self, mut sessions: MutexGuard<Sessions>) {
+        sessions.trashed = None;
+        self.records.lock().unwrap().empty_trash();
     }
 
     /// 마지막에 지운 기록을 되돌린다. 저장하지 않은 글은 목록에 없으므로 받아쓰는 화면을 다시 연다.
@@ -677,7 +776,7 @@ impl Controller {
     pub(super) fn clear_records(&self) {
         let mut sessions = self.forget(|_| true);
         sessions.trashed = None;
-        let removed = self.records.lock().unwrap().clear();
+        let removed = self.clear_files();
         removed.unwrap_or_else(|e| self.cannot_remove(&e));
         self.drop_copies();
         self.show_records();
@@ -698,7 +797,7 @@ impl Controller {
             let latest = sessions.latest(source).take_if(|latest| deleted(latest.record.id));
             let Some(mut latest) = latest else { continue };
             let (listening, saved, since) = (latest.listening, latest.saved, latest.since);
-            let (speaking, said): (Vec<_>, Vec<_>) = std::mem::take(&mut latest.record.segments)
+            let (mut speaking, said): (Vec<_>, Vec<_>) = std::mem::take(&mut latest.record.segments)
                 .into_iter()
                 .partition(|s| listening && s.state == SegmentState::Listening);
             cancel(engine.as_ref(), &said);
@@ -708,6 +807,8 @@ impl Controller {
                 sessions.trashed = latest.restorable();
             }
             if listening {
+                // 앞부분은 지운 기록의 소리에 있다.
+                speaking.iter_mut().for_each(|segment| segment.at_ms = None);
                 self.open(&mut sessions, source, saved, since, speaking);
             } else {
                 self.show(&mut sessions, source);
@@ -921,7 +1022,7 @@ mod tests {
     /// 구간 하나를 말하고 마이크를 끈 뒤 전사까지 마친다.
     fn dictate(controller: &Controller, source: Source, id: i32, text: &str) -> u64 {
         let record = start(controller, false, source, true, id);
-        controller.start_segment(id);
+        controller.start_segment(id, 0);
         stop(controller);
         finish(controller, id, text);
         record
@@ -973,8 +1074,8 @@ mod tests {
     fn a_dictation_is_saved_when_its_last_words_are_ready() {
         let (controller, _dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
-        controller.start_segment(1);
+        controller.start_segment(0, 0);
+        controller.start_segment(1, 0);
         finish(controller, 0, "하나.");
         controller.edit(1, |s| s.state = SegmentState::Queued);
         stop(controller);
@@ -984,7 +1085,7 @@ mod tests {
 
         // 이어서 말하면 같은 기록에 붙는다.
         start(controller, true, Source::App, true, 2);
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         finish(controller, 2, "셋.");
         stop(controller);
         assert_eq!(saved(controller), ["하나. 둘. 셋."]);
@@ -1002,7 +1103,7 @@ mod tests {
                 Source::Keyboard => controller.view.typed(),
             };
             for (id, text) in [(first, "내일 세 시에 만나요."), (first + 1, "아니 네 시에 만나요.")] {
-                controller.start_segment(id);
+                controller.start_segment(id, 0);
                 finish(controller, id, text);
             }
             assert_eq!(words()[0].text, "내일 세 시에 만나요.");
@@ -1012,12 +1113,12 @@ mod tests {
         }
         // 이어서 말하면 말한 그대로의 글에서 다시 다듬는다.
         start(controller, false, Source::App, true, 4);
-        controller.start_segment(4);
+        controller.start_segment(4, 0);
         finish(controller, 4, "내일 세 시에 만나요.");
         stop(controller);
         assert_eq!(saved(controller)[0], "내일 3시에 만나요.");
         start(controller, true, Source::App, true, 5);
-        controller.start_segment(5);
+        controller.start_segment(5, 0);
         finish(controller, 5, "아니 네 시에 만나요.");
         stop(controller);
         assert_eq!(saved(controller)[0], "내일 4시에 만나요.");
@@ -1040,7 +1141,7 @@ mod tests {
         const LAST: i32 = 400;
         let id = start(controller, false, Source::App, true, 0);
         for segment in 0..=LAST {
-            controller.start_segment(segment);
+            controller.start_segment(segment, 0);
         }
         // 구간마다 저장하느라 시험이 오래 걸리지 않게 한다.
         let mut sessions = controller.sessions.lock().unwrap();
@@ -1115,7 +1216,7 @@ mod tests {
         let (id, last) = long_dictation(controller);
         while_refining(controller, last, || {
             assert_eq!(start(controller, true, Source::App, true, last + 1), id);
-            controller.start_segment(last + 1);
+            controller.start_segment(last + 1, 0);
             controller.name_speaker(id, 1, "민지");
         });
         stop(controller);
@@ -1132,7 +1233,7 @@ mod tests {
         let (controller, dir) = controller();
         let id = start(controller, false, Source::App, true, 0);
         for (segment, text) in [(0, "내일 세 시에 만나요."), (1, "아니 네 시에 만나요.")] {
-            controller.start_segment(segment);
+            controller.start_segment(segment, 0);
             finish(controller, segment, text);
         }
         stop(controller);
@@ -1170,12 +1271,12 @@ mod tests {
         for source in [Source::Keyboard, Source::App] {
             let (controller, dir) = controller();
             let id = start(controller, false, source, true, 0);
-            controller.start_segment(0);
+            controller.start_segment(0, 0);
             controller.edit(0, |s| {
                 (s.state, s.text) = (SegmentState::Done, "음, 네.".to_owned());
                 s.set_refined(refine_text(&s.text, &[], None, Rules::ALL.for_segment()));
             });
-            controller.start_segment(1);
+            controller.start_segment(1, 0);
             stop(controller);
             if source == Source::Keyboard {
                 finish(controller, 1, "끝.");
@@ -1201,7 +1302,7 @@ mod tests {
             let id = start(controller, false, Source::App, true, 0);
             for (segment, text) in [(0, "음, 처음에 한 말."), (1, "내일 세 시에 만나요."), (2, "아니 네 시에 만나요.")]
             {
-                controller.start_segment(segment);
+                controller.start_segment(segment, 0);
                 finish(controller, segment, text);
             }
             stop(controller);
@@ -1230,10 +1331,10 @@ mod tests {
     fn a_new_dictation_lets_the_previous_one_finish() {
         let (controller, _dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         start(controller, false, Source::Keyboard, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         assert_eq!((shown(controller), typed(controller)), (vec![0], vec![1]));
         finish(controller, 0, "앞의 글");
@@ -1253,11 +1354,11 @@ mod tests {
 
         // 기록하지 않는 입력란에서 말한 글에도 잇지 않는다.
         start(controller, false, Source::Keyboard, false, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "비밀");
         stop(controller);
         start(controller, true, Source::App, true, 2);
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         finish(controller, 2, "앱의 글");
         stop(controller);
         assert_eq!(saved(controller), ["앱의 글", "입력란의 글"]);
@@ -1271,7 +1372,7 @@ mod tests {
         for saved in [true, false] {
             start(controller, false, Source::Keyboard, saved, 1);
             assert!(controller.view.read(|s| s.typing() && !s.dictating()));
-            controller.start_segment(1);
+            controller.start_segment(1, 0);
             stop(controller);
             finish(controller, 1, "입력란의 글");
             controller.discard(Source::Keyboard);
@@ -1290,7 +1391,7 @@ mod tests {
         let (controller, _dir) = controller();
         dictate(controller, Source::App, 0, "앱의 글");
         start(controller, false, Source::Keyboard, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         controller.discard(Source::App);
         assert_eq!((shown(controller), typed(controller)), (vec![], vec![1]));
         finish(controller, 1, "입력란의 글");
@@ -1303,14 +1404,14 @@ mod tests {
         let (controller, dir) = controller();
         dictate(controller, Source::App, 0, "남는 글");
         start(controller, true, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "버리는 글");
         stop(controller);
         controller.discard(Source::App);
         assert_eq!(saved(controller), ["남는 글"]);
 
         start(controller, false, Source::App, true, 2);
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         finish(controller, 2, "버리는 글");
         stop(controller);
         controller.discard(Source::App);
@@ -1322,10 +1423,10 @@ mod tests {
     fn discarding_keeps_earlier_words_that_are_still_being_transcribed() {
         let (controller, _dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         start(controller, true, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         controller.discard(Source::App);
         assert_eq!(shown(controller), [0]);
@@ -1340,9 +1441,9 @@ mod tests {
         let old = dictate(controller, Source::App, 0, "먼저 지운 글");
         controller.delete_record(old);
         let id = start(controller, false, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "앞 구간");
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         stop(controller);
         controller.delete_record(id);
         finish(controller, 2, "늦은 구간");
@@ -1362,7 +1463,7 @@ mod tests {
         controller.delete_record(old);
         // 확정된 구간이 없어 파일도 없는 기록.
         let id = start(controller, false, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         controller.delete_record(id);
         controller.act(Command::RestoreRecord);
@@ -1435,7 +1536,7 @@ mod tests {
         let (controller, dir) = controller();
         let first = dictate(controller, Source::App, 0, "하나.");
         start(controller, true, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         dictate(controller, Source::App, 2, "뒤의 글");
         controller.delete_record(first);
@@ -1448,14 +1549,14 @@ mod tests {
         let (controller, dir) = controller();
         dictate(controller, Source::App, 0, "지난 글");
         start(controller, false, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "지운 글");
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         controller.clear_records();
         // 말하는 중인 구간만 남는다.
         assert_eq!(shown(controller), [2]);
         finish(controller, 2, "하던 말.");
-        controller.start_segment(3);
+        controller.start_segment(3, 0);
         finish(controller, 3, "새 말.");
         stop(controller);
         assert_eq!(
@@ -1472,7 +1573,7 @@ mod tests {
     fn nothing_is_kept_when_the_user_or_a_test_asks_so() {
         let (controller, dir) = controller();
         start(controller, false, Source::App, false, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         finish(controller, 0, "시험");
         stop(controller);
         assert!(saved(controller).is_empty() && controller.records.lock().unwrap().usage.is_empty());
@@ -1517,7 +1618,7 @@ mod tests {
     fn a_name_given_while_talking_is_saved_with_the_record() {
         let (controller, _dir) = controller();
         let id = start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         controller.name_speaker(id, 1, "민지");
         finish(controller, 0, "글");
         stop(controller);
@@ -1526,7 +1627,7 @@ mod tests {
 
         // 새로 말하기 시작한 뒤에 붙인 이름도 남는다.
         start(controller, true, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         start(controller, false, Source::App, true, 2);
         controller.name_speaker(id, 1, "수아");
@@ -1543,7 +1644,7 @@ mod tests {
         for round in 0..ROUNDS {
             let id = round * 2;
             start(controller, false, Source::App, true, id);
-            controller.start_segment(id);
+            controller.start_segment(id, 0);
             stop(controller);
             thread::scope(|scope| {
                 scope.spawn(|| finish(controller, id, &format!("{round}번")));
@@ -1561,7 +1662,7 @@ mod tests {
         let (controller, dir) = controller();
         let notices = notices(controller);
         let id = start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         // 같은 이름의 폴더가 있으면 파일을 쓸 수 없다.
         fs::create_dir(record_file(&dir, id, "tmp")).unwrap();
         stop(controller);
@@ -1583,7 +1684,7 @@ mod tests {
     fn a_record_that_could_not_be_saved_is_saved_when_the_app_is_opened() {
         let (controller, dir) = controller();
         let id = start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         fs::create_dir(record_file(&dir, id, "tmp")).unwrap();
         stop(controller);
         finish(controller, 0, "글");
@@ -1598,8 +1699,8 @@ mod tests {
     fn words_are_saved_when_the_last_segment_was_only_noise() {
         let (controller, dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
-        controller.start_segment(1);
+        controller.start_segment(0, 0);
+        controller.start_segment(1, 0);
         stop(controller);
         finish(controller, 0, "글");
         assert!(saved(controller).is_empty() && controller.in_use());
@@ -1614,7 +1715,7 @@ mod tests {
         // 시작할 때 화자 구분을 설정에 맞추면서도 기다리던 화자를 그만둔다.
         controller.settle();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         controller.edit(0, |s| (s.state, s.text, s.labeling) = (SegmentState::Done, "글".to_owned(), true));
         stop(controller);
         assert!(saved(controller).is_empty() && controller.in_use());
@@ -1631,7 +1732,7 @@ mod tests {
                 let mut records = Vec::new();
                 for (id, saves, text) in [(0, first_saved, "앞의 글"), (1, !first_saved, "뒤의 글")] {
                     records.push(start(controller, true, source, saves, id));
-                    controller.start_segment(id);
+                    controller.start_segment(id, 0);
                     finish(controller, id, text);
                     stop(controller);
                 }
@@ -1663,7 +1764,7 @@ mod tests {
         let old = make_old(controller);
         controller.change([Change::Keep(Keep::Day)]);
         assert_ne!(start(controller, true, Source::App, true, 1), old);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         finish(controller, 1, "새 글");
         controller.tidy_records();
@@ -1676,7 +1777,7 @@ mod tests {
         dictate(controller, Source::App, 0, "앞의 글");
         let old = make_old(controller);
         assert_eq!(start(controller, true, Source::App, true, 1), old);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         controller.change([Change::Keep(Keep::Day)]);
         // 이때 앱이 갑자기 끝나도 앞의 글이 남는다.
         assert_eq!((saved(controller), after_restart(&dir)), (vec!["앞의 글".to_owned()], vec!["앞의 글".to_owned()]));
@@ -1714,10 +1815,10 @@ mod tests {
             let (controller, _dir) = controller();
             // 앞선 받아쓰기의 전사가 화면 밖에 남아 있을 때도 기다린다.
             start(controller, false, Source::App, true, 0);
-            controller.start_segment(0);
+            controller.start_segment(0, 0);
             stop(controller);
             start(controller, false, Source::App, true, 1);
-            controller.start_segment(1);
+            controller.start_segment(1, 0);
             let (sender, replaced) = mpsc::channel();
             let waiting = thread::spawn(move || {
                 let _recording = controller.wait_for_dictation();
@@ -1738,7 +1839,7 @@ mod tests {
         let (controller, dir) = controller();
         for id in 0..200 {
             let record = start(controller, false, Source::App, true, id);
-            controller.start_segment(id);
+            controller.start_segment(id, 0);
             stop(controller);
             thread::scope(|scope| {
                 scope.spawn(|| finish(controller, id, "글"));
@@ -1772,7 +1873,7 @@ mod tests {
             }
             for id in 1..=200 {
                 start(controller, resume, Source::App, true, id);
-                controller.start_segment(id);
+                controller.start_segment(id, 0);
                 stop(controller);
                 thread::scope(|scope| {
                     scope.spawn(|| finish(controller, id, "버린 글"));
@@ -1791,7 +1892,7 @@ mod tests {
             let (controller, _dir) = controller();
             let working = || controller.view.work();
             start(controller, false, Source::App, true, 0);
-            controller.start_segment(0);
+            controller.start_segment(0, 0);
             assert!(working().listening);
             controller.edit(0, |s| s.state = SegmentState::Queued);
             controller.view.update(|s| s.pending_finals = 1);
@@ -1812,7 +1913,7 @@ mod tests {
         // 음성 키보드의 글만 남았으면 앱이 할 일이 아니다.
         let (controller, _dir) = controller();
         start(controller, false, Source::Keyboard, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         assert!(controller.view.work().idle() && controller.busy());
     }
@@ -1821,10 +1922,10 @@ mod tests {
     fn words_are_attributed_to_the_dictation_they_were_said_in() {
         let (controller, _dir) = controller();
         let spoken = start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         let typed = start(controller, false, Source::Keyboard, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         let owner = |id| controller.owner(id).map(|owner| (owner.record, owner.source));
         assert_eq!(owner(0), Some((spoken, Source::App)));
         assert_eq!(owner(1), Some((typed, Source::Keyboard)));
@@ -1837,7 +1938,7 @@ mod tests {
     fn a_speaker_number_is_reserved_only_when_several_people_spoke() {
         let (controller, _dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         let turn = |speaker| SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 };
         controller.edit(0, |s| s.turns = vec![turn(1)]);
         assert_eq!(controller.owner(0).unwrap().speakers, 0);
@@ -1848,7 +1949,7 @@ mod tests {
     /// 두 사람이 번갈아 말한 글. 구간마다 화자가 한 명이다.
     fn talk(controller: &'static Controller, first: i32, lines: &[(i32, &str)]) {
         for (id, &(speaker, text)) in (first..).zip(lines) {
-            controller.start_segment(id);
+            controller.start_segment(id, 0);
             finish(controller, id, text);
             controller.edit(id, |s| {
                 s.audio_ms = 1000;
@@ -1927,7 +2028,7 @@ mod tests {
     fn private_words_are_forgotten_when_they_have_been_typed() {
         let (controller, _dir) = controller();
         start(controller, false, Source::Keyboard, false, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         assert_eq!(typed(controller), [0]);
         finish(controller, 0, "비밀");
@@ -1935,7 +2036,7 @@ mod tests {
 
         // 말하는 동안 전사까지 끝나면 마이크가 꺼지는 때에 지운다. 녹음이 끝났다고 알리기 전에도 키보드의 것으로 남아 있어야 한다.
         start(controller, false, Source::Keyboard, false, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "비밀");
         assert_eq!(typed(controller), [1]);
         controller.end();
@@ -1974,7 +2075,7 @@ mod tests {
         assert!(once > 0);
         controller.act(Command::NameSpeaker { record, speaker: 1, name: "민지".to_owned() });
         start(controller, true, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         stop(controller);
         finish(controller, 1, "두번째 문장");
         assert_eq!((count(&dir, "첫번째"), count(&dir, "두번째")), (once, once));
@@ -1987,7 +2088,7 @@ mod tests {
         // 듣는 중에 옮겼을 때와, 멈춘 뒤 마지막 구간을 전사하는 중에 옮겼을 때.
         for listening in [true, false] {
             start(controller, false, Source::Keyboard, true, 0);
-            controller.start_segment(0);
+            controller.start_segment(0, 0);
             if !listening {
                 controller.edit(0, |s| s.state = SegmentState::Queued);
                 stop(controller);
@@ -2002,7 +2103,7 @@ mod tests {
         }
         // 앞에서 확정된 구간도 옮긴 뒤에 말한 것일 수 있어 함께 버린다.
         start(controller, false, Source::Keyboard, true, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         finish(controller, 0, "비밀번호는 참새");
         assert_eq!(controller.next_typed(), 1);
         controller.abandon_typing();
@@ -2012,7 +2113,7 @@ mod tests {
         dictate(controller, Source::Keyboard, 1, "입력란의 글");
         controller.abandon_typing();
         start(controller, false, Source::App, true, 2);
-        controller.start_segment(2);
+        controller.start_segment(2, 0);
         controller.abandon_typing();
         finish(controller, 2, "앱의 글");
         stop(controller);
@@ -2024,12 +2125,12 @@ mod tests {
         let (controller, dir) = controller();
         // 기록하지 않는 입력란.
         start(controller, false, Source::Keyboard, false, 0);
-        controller.start_segment(0);
+        controller.start_segment(0, 0);
         stop(controller);
         finish(controller, 0, "비밀번호는 참새");
         // 버린 글.
         start(controller, false, Source::App, true, 1);
-        controller.start_segment(1);
+        controller.start_segment(1, 0);
         finish(controller, 1, "버리는 문장");
         controller.discard(Source::App);
         stop(controller);

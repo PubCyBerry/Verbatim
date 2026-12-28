@@ -30,6 +30,7 @@ const WRITER_CHECKS: &str = "writer-checks.json";
 const SPOKEN: &str = "spoken-language.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
+const TOLD_TAPE: &str = "told-recording.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -259,6 +260,16 @@ impl Prefs {
 
     pub fn explain_images(&self) {
         let _ = write(&self.dir.join(EXPLAINED_IMAGES), &true);
+    }
+
+    /// 녹음도 저장한다고 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.
+    pub fn first_tape_notice(&self) -> bool {
+        let path = self.dir.join(TOLD_TAPE);
+        let first = !path.exists();
+        if first {
+            let _ = write(&path, &true);
+        }
+        first
     }
 
     /// 사진을 볼 수 없다고 음성 키보드에서 알린 적이 없으면 알린 것으로 적고 true를 돌려준다. 이때 앱에서 한 번 더 설명하게 한다.

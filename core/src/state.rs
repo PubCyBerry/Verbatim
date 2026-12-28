@@ -9,6 +9,7 @@ use crate::{
     fmt,
     keyboard::Setup,
     language,
+    play::Playing,
     record::Source,
     refine::{self, Edit, Piece, Refined, Rules},
     settings::Settings,
@@ -69,6 +70,9 @@ pub struct Segment {
     pub note: Option<String>,
     /// 구간이 열린 시각(epoch ms).
     pub started_at: u64,
+    /// 기록과 함께 둔 소리에서 이 구간이 시작하는 자리. 소리의 처음부터 잰다. 소리에 이 구간이 없으면 `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
     /// 단어 타임스탬프. 구하지 않았거나 구하지 못했으면 비어 있다.
     pub words: Vec<Word>,
     /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
@@ -393,6 +397,8 @@ pub struct Session {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// [`Record::tape_ms`](crate::record::Record::tape_ms). 소리를 적고 있는 동안에는 이번에 적기 전의 길이다.
+    pub tape_ms: u64,
 }
 
 /// 구간을 뺀 화면 상태.
@@ -429,6 +435,10 @@ pub struct State {
     pub recording_since: u64,
     /// 듣고 있지만 시스템이 소리 대신 무음을 주는 까닭. 소리가 들리면 `None`.
     pub unheard: Option<Unheard>,
+    /// 말하는 소리를 녹음 파일에 적는 중인지 여부.
+    pub taping: bool,
+    /// 듣고 있거나 멈춰 둔 소리.
+    pub playing: Option<Playing>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
     /// adb로 실행한 성능 측정이 진행 중인지 여부.
@@ -515,6 +525,8 @@ impl State {
             by: Source::App,
             recording_since: 0,
             unheard: None,
+            taping: false,
+            playing: None,
             replaying: false,
             benchmarking: false,
             pending_finals: 0,

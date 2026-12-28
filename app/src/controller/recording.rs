@@ -38,7 +38,6 @@ use super::{
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS, Playback},
     platform::{self, Microphone, Permission},
-    view::View,
 };
 
 /// 들리지 않는 까닭이 있는지 보는 간격.
@@ -115,7 +114,7 @@ impl Backlog {
 
 /// 듣고 있는 입력.
 struct Ear<'a, S> {
-    view: &'a View,
+    controller: &'a Controller,
     kind: Source,
     source: S,
     /// 들리지 않는 까닭을 마지막으로 본 때.
@@ -131,10 +130,14 @@ impl<S: AudioSource> Ear<'_, S> {
             let unheard = self.source.unheard();
             if unheard != self.unheard {
                 self.unheard = unheard;
-                self.view.update(|s| s.unheard = unheard);
+                self.controller.view.update(|s| s.unheard = unheard);
             }
         }
-        self.source.next(if self.view.watches(self.kind) { 1 } else { HIDDEN_CHUNKS })
+        let chunk = self.source.next(if self.controller.view.watches(self.kind) { 1 } else { HIDDEN_CHUNKS })?;
+        if let Some(chunk) = &chunk {
+            self.controller.tape(chunk);
+        }
+        Ok(chunk)
     }
 }
 
@@ -204,6 +207,13 @@ impl Controller {
             self.view.notice("마이크 권한이 없어 받아쓰기를 시작할 수 없습니다");
             platform::on_denied(Permission::Microphone);
         }
+    }
+
+    /// 마이크로 말한 것처럼 받아쓴다. 소리도 저장한다.
+    #[cfg(test)]
+    pub fn speak(&'static self, playback: Playback, resume: bool) -> bool {
+        let take = Take { resume, source: Source::App, replaying: false, saved: true };
+        self.record(take, move || Ok(playback)).is_some()
     }
 
     /// 음성 파일을 마이크 입력 대신 흘려보낸다. 시작했으면 true. `saved`면 기록으로 남긴다.
@@ -281,7 +291,7 @@ impl Controller {
         let thread = spawn("verbatim-audio", move || {
             if let Err(e) = self.dictate(open, take.source, &stopped) {
                 error!("Verbatim", "audio input failed: {e}");
-                self.view.notice(e);
+                self.view.notice(self.with_lost_tape(e));
             }
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
@@ -356,7 +366,7 @@ impl Controller {
         kind: Source,
         stop: &AtomicBool,
     ) -> Result<(), String> {
-        let ear = Ear { view: &self.view, kind, source: open()?, checked: Instant::now(), unheard: None };
+        let ear = Ear { controller: self, kind, source: open()?, checked: Instant::now(), unheard: None };
         self.yield_writer();
         let Some(Held { engine, audio, ear }) = self.hold(ear, stop)? else { return Ok(()) };
         let engine = engine.as_ref().expect("it was just seen");
@@ -416,7 +426,7 @@ impl Controller {
     fn on_session(&self, event: SessionEvent) {
         match event {
             SessionEvent::Audio(level) => self.view.level(level),
-            SessionEvent::Started(id) => self.start_segment(id),
+            SessionEvent::Started { id, at } => self.start_segment(id, at),
             SessionEvent::Closed { id, audio_ms, language } => self.edit(id, |s| {
                 (s.state, s.language) = (SegmentState::Queued, language);
                 s.audio_ms = audio_ms;
@@ -627,7 +637,7 @@ mod tests {
         });
         *controller.recording.lock().unwrap() = Some(Recording { stop, thread });
         for (id, text) in (first..).zip(texts) {
-            controller.start_segment(id);
+            controller.start_segment(id, 0);
             controller.edit(id, |s| (s.state, s.text) = (SegmentState::Done, (*text).to_owned()));
         }
     }
