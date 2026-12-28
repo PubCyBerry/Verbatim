@@ -512,6 +512,7 @@ impl Controller {
         let memory_bytes = platform::rss_bytes();
         self.view.update(|s| s.memory_bytes = memory_bytes);
         if let Some(labeler) = labeler {
+            self.look_later(id, labeler.finisher());
             labeler.submit(id, pcm.clone(), owner.record, owner.speakers);
         }
         if let Some(aligner) = aligner {

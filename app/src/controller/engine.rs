@@ -455,11 +455,12 @@ impl Controller {
         let started = Instant::now();
         match Diarizer::open(&self.files.path(catalog::DIARIZER), threads) {
             Ok(diarizer) => {
+                let diarizer = diarizer.looking_twice();
                 let labeler = SpeakerLabeler::new(
                     diarizer,
                     |id| self.owner(id).is_some(),
                     |speakers| self.on_speakers(speakers),
-                    |_| {},
+                    |look| self.on_second_look(look),
                 );
                 info!(
                     "Verbatim",

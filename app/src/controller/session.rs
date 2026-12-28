@@ -21,6 +21,10 @@ use verbatim_core::{
     speaker::Cast,
     state::{Segment, SegmentState, Session, refine_all, switch_said},
 };
+use verbatim_engine::{
+    followup::{Finisher, SecondLook},
+    info,
+};
 
 use super::{Controller, engine::Engine, spawn};
 use crate::{
@@ -69,6 +73,22 @@ struct Dictation {
     /// 이 번호부터의 구간은 아직 낱말을 배우지 않았다. 이어서 말하거나 이름을 붙여 다시 저장할 때 같은 글을 또 배우지 않게 한다.
     unlearned: i32,
     refining: Refining,
+    looking: Looking,
+}
+
+/// 받아쓰기를 마친 뒤 화자를 한 번 더 구하는 일.
+#[derive(Default)]
+struct Looking {
+    /// 화자를 구한 구간이 있어, 마치면 이것으로 화자 구분 모델에 알린다.
+    wanted: Option<Finisher>,
+    /// 알리고 아직 받지 못한 결과의 수. 결과가 오기 전에 이어 말하고 다시 마치면 둘 이상이다.
+    asked: u32,
+}
+
+impl Looking {
+    fn done(&self) -> bool {
+        self.wanted.is_none() && self.asked == 0
+    }
 }
 
 impl Dictation {
@@ -79,9 +99,14 @@ impl Dictation {
             || self.record.segments.iter().any(|s| s.pending() || s.aligning || s.labeling)
     }
 
+    /// 두 명 이상이 말했는지 여부. 혼자 말한 글의 화자를 다시 구하면 없는 사람이 생길 수 있다.
+    fn has_several_speakers(&self) -> bool {
+        !Cast::of(&self.record.segments).is_empty()
+    }
+
     /// 저장하기 전에 할 일이 남았는지 여부.
     fn busy(&self) -> bool {
-        self.waiting() || self.refining != Refining::Done
+        self.waiting() || !self.looking.done() || self.refining != Refining::Done
     }
 
     /// 글이 바뀌었다. 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 전체를 다듬지 않는다.
@@ -105,6 +130,7 @@ impl Dictation {
         }
         self.since = self.record.segments.last()?.id + 1;
         self.listening = false;
+        self.looking = Looking::default();
         if self.refining != Refining::Done {
             self.refining = Refining::Needed;
         }
@@ -167,7 +193,8 @@ impl Sessions {
     fn take_unrefined(&mut self, clean: bool) -> Option<Unrefined> {
         self.last_refining += 1;
         let number = self.last_refining;
-        let mut unrefined = self.all_mut().filter(|d| d.refining == Refining::Needed && !d.waiting());
+        let mut unrefined =
+            self.all_mut().filter(|d| d.refining == Refining::Needed && !d.waiting() && d.looking.done());
         if clean {
             let dictation = unrefined.next()?;
             dictation.refining = Refining::Running(number);
@@ -252,6 +279,7 @@ impl Controller {
             warned: false,
             unlearned: 0,
             refining: Refining::Done,
+            looking: Looking::default(),
         };
         *sessions.latest(source) = Some(latest);
         self.show(sessions, source);
@@ -353,11 +381,36 @@ impl Controller {
         self.finish(sessions);
     }
 
+    /// 이 구간의 받아쓰기를 마치면 화자를 한 번 더 구하게 한다. 구간을 화자 구분 모델에 넣기 전에 부른다.
+    pub(super) fn look_later(&self, id: i32, finisher: Finisher) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let owner = sessions.all_mut().find(|d| d.record.segments.iter().any(|s| s.id == id));
+        if let Some(dictation) = owner {
+            dictation.looking.wanted = Some(finisher);
+        }
+    }
+
+    /// 한 번 더 구한 화자로 바꾼다. 그 사이에 이어 말했으면 버린다. 마친 뒤에 처음부터 다시 받는다.
+    pub(super) fn on_second_look(&self, look: SecondLook) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let live = sessions.live.as_ref().is_some_and(|live| live.record.id == look.record);
+        let Some(dictation) = sessions.all_mut().find(|d| d.record.id == look.record) else { return };
+        dictation.looking.asked = dictation.looking.asked.saturating_sub(1);
+        if dictation.looking.done() && dictation.record.look_again(look.segments) {
+            info!("Verbatim", "speakers replaced by the second look");
+            dictation.touch();
+            if live {
+                self.view.set_segments(dictation.record.segments.clone());
+            }
+        }
+        self.finish(sessions);
+    }
+
     /// 화자 구분 모델을 닫아 결과가 오지 않을 구간을 더 기다리지 않는다.
     pub(super) fn stop_labeling(&self) {
         let mut sessions = self.sessions.lock().unwrap();
         for dictation in sessions.all_mut() {
-            let mut stopped = false;
+            let mut stopped = !std::mem::take(&mut dictation.looking).done();
             for segment in dictation.record.segments.iter_mut().filter(|s| s.labeling) {
                 segment.labeling = false;
                 stopped = true;
@@ -374,6 +427,11 @@ impl Controller {
     ///
     /// 긴 글을 다듬는 데는 시간이 걸리므로 그동안 `sessions`를 놓는다. 화면을 여는 메인 스레드도 이 lock을 기다린다.
     fn finish<'a>(&'a self, mut sessions: MutexGuard<'a, Sessions>) {
+        for dictation in sessions.all_mut().filter(|d| !d.waiting()) {
+            if let Some(finisher) = dictation.looking.wanted.take().filter(|_| dictation.has_several_speakers()) {
+                dictation.looking.asked += u32::from(finisher.finish(dictation.record.id));
+            }
+        }
         loop {
             let settings = self.view.settings();
             let Some(mut unrefined) = sessions.take_unrefined(settings.clean) else { break };
@@ -1785,6 +1843,84 @@ mod tests {
         assert_eq!(controller.owner(0).unwrap().speakers, 0);
         controller.edit(0, |s| s.turns = vec![turn(1), turn(2)]);
         assert_eq!(controller.owner(0).unwrap().speakers, 2);
+    }
+
+    /// 두 사람이 번갈아 말한 글. 구간마다 화자가 한 명이다.
+    fn talk(controller: &'static Controller, first: i32, lines: &[(i32, &str)]) {
+        for (id, &(speaker, text)) in (first..).zip(lines) {
+            controller.start_segment(id);
+            finish(controller, id, text);
+            controller.edit(id, |s| {
+                s.audio_ms = 1000;
+                s.turns = vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
+            });
+        }
+    }
+
+    /// 구간마다의 화자.
+    fn speakers(segments: &[Segment]) -> Vec<i32> {
+        segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).collect()
+    }
+
+    /// 화자를 한 번 더 구한 결과. 구간마다 한 명이다.
+    fn look(record: u64, speakers: &[i32]) -> SecondLook {
+        let turns = |&speaker: &i32| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
+        SecondLook { record, segments: (0..).zip(speakers.iter().map(turns)).collect(), wall_ms: 0 }
+    }
+
+    /// 마친 받아쓰기의 결과를 화자 구분 모델에 요청해 둔 것처럼 한다.
+    fn ask(controller: &Controller) {
+        controller.sessions.lock().unwrap().live.as_mut().unwrap().looking.asked += 1;
+    }
+
+    #[test]
+    fn speakers_are_looked_for_again_only_when_several_people_spoke() {
+        let (controller, _dir) = controller();
+        let several = || controller.sessions.lock().unwrap().live.as_ref().unwrap().has_several_speakers();
+        start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "하나."), (1, "둘.")]);
+        assert!(!several());
+        talk(controller, 2, &[(2, "셋.")]);
+        assert!(several());
+    }
+
+    #[test]
+    fn speakers_are_replaced_once_when_the_dictation_ends() {
+        let (controller, dir) = controller();
+        // 시작할 때 화자 구분 모델을 맞추는 일이 늦게 끝나면, 아래에서 요청해 둔 것을 지운다.
+        controller.settle();
+        let kept =
+            |record| Records::open(&dir.path().join("files")).load(record).map(|record| speakers(&record.segments));
+        let record = start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "하나."), (2, "둘."), (3, "셋.")]);
+        ask(controller);
+        stop(controller);
+        // 결과를 받을 때까지는 말하는 동안의 화자가 보이고, 갑자기 끝나도 그대로 남는다.
+        assert!(controller.busy() && saved(controller).is_empty());
+        assert_eq!(kept(record), Some(vec![1, 2, 3]));
+        controller.on_second_look(look(record, &[1, 2, 1]));
+        assert!(!controller.busy());
+        assert_eq!((speakers(&controller.view.segments()), kept(record)), (vec![1, 2, 1], Some(vec![1, 2, 1])));
+
+        // 결과가 오기 전에 이어 말하고 마치면 뒤의 결과만 쓴다.
+        ask(controller);
+        start(controller, true, Source::App, true, 3);
+        talk(controller, 3, &[(2, "넷.")]);
+        ask(controller);
+        stop(controller);
+        controller.on_second_look(look(record, &[1, 1, 1]));
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1, 2]);
+        assert!(controller.busy());
+        controller.on_second_look(look(record, &[1, 2, 2, 2]));
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 2, 2]);
+
+        // 모델을 닫으면 기다리지 않는다. 지운 뒤에 온 결과는 버린다.
+        ask(controller);
+        controller.close_labeler();
+        assert!(!controller.busy());
+        controller.delete_record(record);
+        controller.on_second_look(look(record, &[1, 1, 1, 1]));
+        assert_eq!(kept(record), None);
     }
 
     #[test]
