@@ -25,7 +25,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use jni::{
@@ -421,6 +421,17 @@ pub fn on_start(env: &mut JNIEnv) {
     check(env, "onStart", done);
     let ready = READY.0.lock().unwrap();
     drop(READY.1.wait_timeout_while(ready, FIRST_WAIT, |ready| !*ready).unwrap());
+}
+
+/// 화면이 처음 상태를 받아 그릴 때까지 기다린다. 그 전에 파일을 받아쓰기 시작하면 화면은 전부터 받아쓰던 것으로 보고 기록을 열지 않는다. 옛
+/// 화면이면 기다리지 않는다.
+pub fn wait_until_drawn() {
+    const MOST: Duration = Duration::from_secs(20);
+    let started = Instant::now();
+    let drawn = || *READY.0.lock().unwrap() && DRAWN.load(Ordering::SeqCst);
+    while active() && !drawn() && started.elapsed() < MOST {
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn on_stop() {
