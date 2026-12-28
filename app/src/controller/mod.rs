@@ -4,6 +4,7 @@
 
 mod compare;
 mod engine;
+mod playing;
 mod recording;
 mod second;
 mod session;
@@ -103,6 +104,8 @@ pub struct Controller {
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
     writer: Desk,
+    /// 소리를 듣는 스레드에 하는 부탁.
+    player: Sender<playing::Ask>,
 }
 
 /// 녹음 권한이 있어야 하는 일.
@@ -158,6 +161,7 @@ impl Controller {
         }
         let (jobs, queue) = mpsc::channel();
         let (writer, questions) = Desk::new();
+        let (player, asks) = mpsc::channel();
         let controller: &'static Self = Box::leak(Box::new(Self {
             view: View::new(state),
             dirs,
@@ -187,6 +191,7 @@ impl Controller {
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
             writer,
+            player,
         }));
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
@@ -204,6 +209,7 @@ impl Controller {
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
         spawn("verbatim-writer", move || controller.run_writer(questions));
+        spawn("verbatim-player", move || controller.run_player(asks));
         controller
     }
 
@@ -288,6 +294,7 @@ impl Controller {
         } else {
             self.drop_trashed();
             self.hide_comparison();
+            self.ask_player(playing::Ask::Hidden);
         }
     }
 
@@ -474,7 +481,7 @@ impl Controller {
                     self.view.answer(Event::Record(Box::new(record)));
                 }
             }
-            Command::Play(_) => {}
+            Command::Play(play) => self.ask_player(playing::Ask::Play(play)),
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {

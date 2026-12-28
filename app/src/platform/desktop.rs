@@ -30,7 +30,7 @@ use verbatim_core::{
     work::Work,
 };
 
-use super::{Battery, BatteryStatus, Dirs, Permission};
+use super::{Battery, BatteryStatus, Dirs, Heard, Permission};
 use crate::{
     audio::{AudioSource, Playback},
     controller,
@@ -131,6 +131,45 @@ pub fn ask_for(_permissions: Vec<Permission>) {}
 pub fn on_denied(_permission: Permission) {}
 
 pub fn skip_screenshots() {}
+
+/// 소리는 내지 않고 시간만 흐르게 한다. 제어부를 시험할 때 쓴다.
+pub struct Player {
+    length_ms: u64,
+    at_ms: u64,
+    since: Option<Instant>,
+}
+
+impl Player {
+    /// 16 kHz 16-bit WAV의 길이를 파일의 크기로 안다.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        const HEADER: u64 = 44;
+        const BYTES_PER_MS: u64 = 32;
+        let bytes = fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let length = bytes.checked_sub(HEADER).ok_or("it is not a recording")?;
+        Ok(Self { length_ms: length / BYTES_PER_MS, at_ms: 0, since: None })
+    }
+
+    pub fn length_ms(&self) -> Result<u64, String> {
+        Ok(self.length_ms)
+    }
+
+    pub fn play(&mut self, at_ms: u64) -> Result<bool, String> {
+        (self.at_ms, self.since) = (at_ms, Some(Instant::now()));
+        Ok(true)
+    }
+
+    pub fn pause(&mut self) -> Result<u64, String> {
+        let past = self.since.take().map_or(0, |since| since.elapsed().as_millis() as u64);
+        self.at_ms = (self.at_ms + past).min(self.length_ms);
+        Ok(self.at_ms)
+    }
+
+    pub fn now(&mut self) -> Result<Heard, String> {
+        let past = self.since.map_or(0, |since| since.elapsed().as_millis() as u64);
+        let at = self.at_ms + past;
+        Ok(if at < self.length_ms { Heard::At(at) } else { Heard::Ended })
+    }
+}
 
 pub fn free_bytes(_path: &Path) -> u64 {
     u64::MAX

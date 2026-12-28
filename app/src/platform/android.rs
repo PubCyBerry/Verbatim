@@ -5,6 +5,7 @@ mod export;
 mod http;
 mod insets;
 mod keyboard;
+mod player;
 mod reader;
 mod screen;
 mod screenshots;
@@ -47,6 +48,7 @@ pub use self::{
         after_main, fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard,
         setup as keyboard_setup, try_buzz,
     },
+    player::Player,
     service::set_work,
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
