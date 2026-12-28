@@ -109,14 +109,31 @@ impl Diarizer {
         })
     }
 
+    /// 가중치를 함께 쓰면서 화자는 따로 기억하는 것을 하나 더 만든다. 들은 음성과 [`look_twice`](Self::look_twice)는 옮기지 않는다.
+    pub fn another(&self) -> Self {
+        Self {
+            second: None,
+            memory: self.memory.fresh(),
+            encoder: self.encoder.another(),
+            step: Step { chunk: self.step.chunk, ahead: self.step.ahead },
+            mel: self.mel.clone(),
+            hop: self.hop,
+            margin: self.margin,
+            pcm: Vec::new(),
+            from: 0,
+            done: 0,
+            features: Vec::new(),
+        }
+    }
+
     /// 모델이 구분할 수 있는 화자 수.
     pub fn max_speakers(&self) -> usize {
         self.encoder.config().speakers
     }
 
-    /// 그대로 기억하는 최근 프레임의 수와, 넘칠 때 한 번에 옮기는 프레임의 수를 바꾼다.
-    pub fn remember(&mut self, recent: usize, moved: usize) {
-        self.memory.resize(recent, moved);
+    /// 그대로 기억하는 최근 프레임의 수, 넘칠 때 한 번에 옮기는 프레임의 수, 화자마다 추려 두는 프레임의 수의 합을 바꾼다.
+    pub fn remember(&mut self, recent: usize, moved: usize, kept: Option<usize>) {
+        self.memory.resize(recent, moved, kept);
     }
 
     /// 지금부터 넣는 음성을 [`catch_up`](Self::catch_up)으로 뒤따라 한 번 더 구한다. 음성을 넣기 전에 부른다.

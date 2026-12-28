@@ -208,8 +208,14 @@ fn mix(segments: &[Segment], text: &str) -> Vec<Vec<f32>> {
         h
     };
     let shared = tail(&mut random);
-    let tails: BTreeMap<usize, Vec<f64>> =
-        people.keys().map(|&who| (who, if who >= 7 && phone { shared.clone() } else { tail(&mut random) })).collect();
+    // 대역을 줄이지 않는 조건에서도 나머지 사람의 자리와 울림은 같게 한다.
+    let mut apart = Random::new(world + 100);
+    let own = |who: usize, random: &mut Random, apart: &mut Random| match who {
+        7.. if phone => shared.clone(),
+        7.. => tail(apart),
+        _ => tail(random),
+    };
+    let tails: BTreeMap<usize, Vec<f64>> = people.keys().map(|&who| (who, own(who, &mut random, &mut apart))).collect();
     // 마이크에서 먼 사람은 작고 울린다.
     let far: BTreeMap<usize, f64> =
         people.keys().map(|&who| (who, if who >= 7 { 4.0 } else { random.next() * number("far", 9.0) })).collect();
@@ -218,6 +224,11 @@ fn mix(segments: &[Segment], text: &str) -> Vec<Vec<f32>> {
     let base = db(-26.0);
     let mut out = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
+        // 고른 사람이 말하지 않은 구간은 비워 두고 모델에도 넣지 않는다.
+        if only.is_some() && !segment.turns.iter().any(|turn| voices.contains_key(&turn.0)) {
+            out.push(Vec::new());
+            continue;
+        }
         let mut sum = vec![0.0; segment.length];
         for (&who, clips) in &voices {
             let turns: Vec<_> = segment.turns.iter().filter(|turn| turn.0 == who).collect();
@@ -313,7 +324,9 @@ fn main() -> Result<()> {
                 let mut diarizer = Diarizer::load(&gguf, &mut pool)?;
                 let numbers = setting.trim_end_matches(['w', 't']);
                 let (recent, moved) = numbers.split_once('/').ok_or("a setting is recent/moved")?;
-                diarizer.remember(recent.parse()?, moved.parse()?);
+                // `40/300/376`처럼 적으면 화자마다 추려 두는 기억의 크기도 바꾼다.
+                let (moved, kept) = moved.split_once('/').map_or((moved, None), |(moved, kept)| (moved, Some(kept)));
+                diarizer.remember(recent.parse()?, moved.parse()?, kept.map(str::parse).transpose()?);
                 // `t`는 구간마다 구하면서 뒤따라 한 번 더 구한다.
                 let twice = setting.ends_with('t');
                 if twice {
@@ -323,6 +336,9 @@ fn main() -> Result<()> {
                 let mut starts = Vec::new();
                 for segment in &segments {
                     starts.push(joined.len() / 16);
+                    if segment.is_empty() {
+                        continue;
+                    }
                     joined.extend_from_slice(segment);
                     joined.resize(joined.len() + PAD, 0.0);
                 }
@@ -345,7 +361,7 @@ fn main() -> Result<()> {
                     times.push(started.elapsed());
                     place(turns);
                 } else {
-                    for (at, segment) in segments.iter().enumerate() {
+                    for (at, segment) in segments.iter().enumerate().filter(|(_, segment)| !segment.is_empty()) {
                         let started = Instant::now();
                         let turns = speech::label(&mut diarizer, &mut pool, segment);
                         times.push(started.elapsed());

@@ -134,7 +134,8 @@ impl Store {
             Event::Record(record) => self.record.set(Some(*record)),
             // 찾기를 닫은 뒤에 뒤늦게 올 수 있다.
             Event::Found(found) if self.asks.get_value() => self.found.set(Some(found)),
-            Event::Found(_) => {}
+            // 음성 파일을 받아쓰는 것은 새 화면에만 있다.
+            Event::Found(_) | Event::Written { .. } => {}
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Phrases(phrases) => self.phrases.set(phrases),
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: None })),

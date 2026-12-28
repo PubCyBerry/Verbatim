@@ -17,6 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
     dictionary::Entry,
+    import::Origin,
     moves::Move,
     phrases::{Phrase, without_edge_lines},
     prose,
@@ -50,6 +51,8 @@ enum Line<'a> {
         names: Vec<(i32, String)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<Move>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<Origin>,
     },
     Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
@@ -350,6 +353,11 @@ impl Records {
         self.add_usage(record)
     }
 
+    /// 음성 파일을 받아쓴 기록을 저장한다. 사용량에는 더하지 않는다. `kept`가 false이거나 구간이 없으면 남기지 않는다.
+    pub fn save_file(&mut self, record: &Record, kept: bool) -> io::Result<()> {
+        if kept && !record.segments.is_empty() { self.rewrite(record) } else { self.remove(record.id) }
+    }
+
     /// 기록은 남기지 않고 사용량만 더한다.
     pub fn count(&mut self, record: &Record) -> io::Result<()> {
         self.remove(record.id)?;
@@ -557,7 +565,8 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    line(&Line::Head { id: record.id, source: record.source, names: record.names.clone(), moves: record.moves.clone() })
+    let Record { id, source, names, moves, file, .. } = record;
+    line(&Line::Head { id: *id, source: *source, names: names.clone(), moves: moves.clone(), file: file.clone() })
 }
 
 fn line(line: &Line) -> String {
@@ -608,8 +617,8 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, moves, .. } => {
-                (record.source, record.names, record.moves) = (source, names, moves);
+            Line::Head { source, names, moves, file, .. } => {
+                (record.source, record.names, record.moves, record.file) = (source, names, moves, file);
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
@@ -880,6 +889,20 @@ mod tests {
         assert_eq!(previews, [("둘".to_owned(), Source::App), ("하나".to_owned(), Source::Keyboard)]);
         let record = records.load(100).unwrap();
         assert_eq!((record.names.len(), record.segments[0].words.len(), record.segments[0].turns.len()), (1, 1, 1));
+    }
+
+    #[test]
+    fn the_file_of_a_record_is_kept_with_it() {
+        let dir = tempdir().unwrap();
+        let file = Origin { name: "회의.m4a".to_owned(), length_ms: 9000, done_ms: 4000, done: false, keep: true };
+        let mut records = Records::open(dir.path());
+        records.save(&Record { file: Some(file.clone()), tape_ms: 9000, ..record(1, &["글"]) }).unwrap();
+        records.save(&record(2, &["말"])).unwrap();
+        let read = Records::open(dir.path()).load(1).unwrap();
+        // 소리의 길이는 소리 파일이 정한다.
+        assert_eq!((read.file, read.tape_ms), (Some(file), 0));
+        let spoken = fs::read_to_string(dir.path().join("records/2.jsonl")).unwrap();
+        assert!(!spoken.contains("file") && !spoken.contains("at_ms"), "{spoken}");
     }
 
     #[test]

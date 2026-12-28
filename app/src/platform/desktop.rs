@@ -200,6 +200,22 @@ impl Player {
     }
 }
 
+pub fn pick_file() {}
+
+/// 다른 앱이 내준 파일. PC에는 파일 고르기가 없다.
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing picks a file on a PC"))]
+pub struct Picked {
+    pub file: File,
+    pub name: Option<String>,
+    pub bytes: Option<u64>,
+}
+
+impl Picked {
+    pub fn is_whole(&self) -> bool {
+        true
+    }
+}
+
 pub fn free_bytes(_path: &Path) -> u64 {
     u64::MAX
 }

@@ -4,6 +4,8 @@
 
 mod compare;
 mod engine;
+mod import;
+mod picked;
 mod playing;
 mod recording;
 mod second;
@@ -33,11 +35,12 @@ use verbatim_core::{
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
-use verbatim_engine::{error, followup::SpeakerLabeler, info};
+use verbatim_engine::{diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
 use self::{
     compare::{Comparing, Heard},
     engine::Engine,
+    import::Importer,
     recording::{Backlog, Recording},
     second::Second,
     session::Sessions,
@@ -79,6 +82,8 @@ pub struct Controller {
     plain_before: AtomicI32,
     /// 전사 모델을 바꿔도 화자 번호가 이어지도록 `engine`과 따로 열고 닫는다.
     labeler: RwLock<Option<SpeakerLabeler>>,
+    /// `labeler`가 쓰는 가중치. 음성 파일의 화자를 구하는 모델과 함께 쓴다.
+    diarizer_weights: Mutex<Option<DiarizerWeights>>,
     recording: Mutex<Option<Recording>>,
     /// 마지막으로 마이크를 놓은 때.
     released: Mutex<Option<Instant>>,
@@ -104,6 +109,8 @@ pub struct Controller {
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
     writer: Desk,
+    /// 음성 파일 받아쓰기.
+    importer: Importer,
     /// 소리를 듣는 스레드에 하는 부탁.
     player: Sender<playing::Ask>,
 }
@@ -148,6 +155,7 @@ impl Controller {
         let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());
         remove_old_vad(&dirs.files);
+        picked::drop_copy(&dirs.files);
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
         state.settings.fit_threads(state.max_threads);
@@ -178,6 +186,7 @@ impl Controller {
             rewriting: AtomicI32::new(-1),
             plain_before: AtomicI32::new(0),
             labeler: RwLock::new(None),
+            diarizer_weights: Mutex::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),
             taping: Mutex::default(),
@@ -191,6 +200,7 @@ impl Controller {
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
             writer,
+            importer: Importer::default(),
             player,
         }));
         controller.view.update(|s| controller.refresh_models(s));
@@ -477,11 +487,14 @@ impl Controller {
             }
             Command::Compare(request) => self.compare(request),
             Command::OpenRecord(id) => {
-                if let Some(record) = self.records.lock().unwrap().load(id) {
+                let open = self.imported(id).or_else(|| self.copying_record(id));
+                if let Some(record) = open.or_else(|| self.records.lock().unwrap().load(id)) {
                     self.view.answer(Event::Record(Box::new(record)));
                 }
             }
             Command::Play(play) => self.ask_player(playing::Ask::Play(play)),
+            Command::PickFile => self.pick_file(),
+            Command::StopImport => self.stop_import(),
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {

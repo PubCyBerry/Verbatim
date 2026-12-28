@@ -46,6 +46,7 @@ impl<V: Real> Complex<V> {
     }
 }
 
+#[derive(Clone)]
 struct Stage<V> {
     radix: usize,
     /// 나비 연산마다 `radix - 1`개.
@@ -53,6 +54,7 @@ struct Stage<V> {
 }
 
 /// 길이가 `n`인 실수 신호의 power spectrum을 구한다. `n / 2`의 소인수는 2와 5뿐이어야 한다.
+#[derive(Clone)]
 pub struct RealFft<V> {
     half: usize,
     stages: Vec<Stage<V>>,

@@ -386,6 +386,8 @@ impl Controller {
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
+        // 받아쓰기를 만든 뒤에 멈춰야, 음성 파일이 그것을 보고 쉰다.
+        self.yield_import();
         // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
         self.wake();
         let (pressed, since) = (Instant::now(), now());

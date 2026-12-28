@@ -19,6 +19,7 @@ pub mod flow;
 pub mod fmt;
 pub mod guard;
 pub mod haptic;
+pub mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inflate;
 pub mod ipc;
