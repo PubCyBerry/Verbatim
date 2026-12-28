@@ -95,12 +95,14 @@ fn lowest() -> f64 {
 }
 
 /// mel 하나를 만드는 주파수의 범위와 가중치의 위치.
+#[derive(Clone)]
 struct Filter {
     bin: usize,
     weights: std::ops::Range<usize>,
 }
 
 /// 구간 하나의 log-mel을 계산한다. 구간이 바뀌면 [`reset`](Self::reset)을 부른다.
+#[derive(Clone)]
 pub struct Mel {
     hop: usize,
     n_mels: usize,

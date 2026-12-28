@@ -1,6 +1,6 @@
 //! 화자 구분 모델(Nemotron 3 Diarization).
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use verbatim_core::{
     audio::{SAMPLE_RATE, samples_to_ms},
@@ -13,6 +13,10 @@ use crate::Result;
 /// 구간마다 뒤에 붙이는 침묵. 모델은 80 ms마다 결과를 내고 mel 계산은 창의 절반을 남겨 두므로, 침묵이 없으면 구간의
 /// 마지막 100 ms가 다음 구간과 함께 처리된다.
 const PAD_SAMPLES: usize = SAMPLE_RATE / 5;
+
+/// 화자 구분 모델의 가중치. 스레드도 계산용 메모리도 없다.
+#[derive(Clone)]
+pub struct DiarizerWeights(Arc<diar::Diarizer>);
 
 /// 구간을 말한 순서대로 넣으면 앞선 구간의 화자를 기억해 같은 사람에게 같은 번호를 준다.
 /// 번호는 처음 말한 순서대로 1부터 붙는다.
@@ -30,6 +34,16 @@ impl Diarizer {
         let model = Gguf::open(path).and_then(|gguf| diar::Diarizer::load(&gguf, &mut pool));
         let model = model.map_err(|e| format!("diarization model load failed: {e}"))?;
         Ok(Self { model, pool, scratch: Vec::new(), heard: Vec::new() })
+    }
+
+    /// `weights`의 가중치를 함께 쓰면서 화자는 따로 기억하는 것을 만든다.
+    pub fn sharing(weights: &DiarizerWeights, threads: usize) -> Self {
+        Self { model: weights.0.another(), pool: Pool::new(threads), scratch: Vec::new(), heard: Vec::new() }
+    }
+
+    /// 이 모델의 가중치. 이것이 남아 있으면 모델을 닫아도 가중치는 메모리에 남는다.
+    pub fn weights(&self) -> DiarizerWeights {
+        DiarizerWeights(Arc::new(self.model.another()))
     }
 
     /// 말하는 동안 뒤따라 한 번 더 구해, 끝난 뒤에 [`second_look`](Self::second_look)으로 받을 수 있게 한다.

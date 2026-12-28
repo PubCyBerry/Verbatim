@@ -116,6 +116,16 @@ impl Data {
             Event::Records(records) => self.records.clone_from(records),
             Event::Usage(usage) => self.usage.clone_from(usage),
             Event::Record(record) => self.record = Some((**record).clone()),
+            Event::Written { record, segments } => {
+                if let Some(open) = self.record.as_mut().filter(|open| open.id == *record) {
+                    for segment in segments {
+                        match open.segments.iter_mut().find(|known| known.id == segment.id) {
+                            Some(known) => known.clone_from(segment),
+                            None => open.segments.push(segment.clone()),
+                        }
+                    }
+                }
+            }
             Event::Found(found) => self.found = Some(found.clone()),
             Event::Dictionary(entries) => self.dictionary.clone_from(entries),
             Event::Phrases(phrases) => self.phrases.clone_from(phrases),

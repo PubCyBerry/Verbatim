@@ -17,6 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
     dictionary::Entry,
+    import::Origin,
     phrases::{Phrase, without_edge_lines},
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
@@ -47,6 +48,8 @@ enum Line<'a> {
         source: Source,
         #[serde(default)]
         names: Vec<(i32, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<Origin>,
     },
     Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
@@ -310,16 +313,28 @@ impl Records {
 
     /// 확정되었거나 그 뒤에 바뀐 구간을 저장한다. 처음 부르면 기록이 생긴다.
     pub fn append(&mut self, record: &Record, segment: &Segment) -> io::Result<()> {
-        self.change(record.id);
-        let path = self.path(record.id);
+        let new = if self.path(record.id).exists() { String::new() } else { head(record) };
+        self.write_more(record.id, &(new + &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))))
+    }
+
+    /// 받아쓰는 도중에 바뀐 머리를 저장한다. 아직 저장한 구간이 없으면 첫 구간과 함께 저장되므로 쓰지 않는다.
+    pub fn append_head(&mut self, record: &Record) -> io::Result<()> {
+        if !self.path(record.id).exists() {
+            return Ok(());
+        }
+        self.write_more(record.id, &head(record))
+    }
+
+    /// 기록 파일의 뒤에 덧붙인다.
+    fn write_more(&mut self, id: u64, lines: &str) -> io::Result<()> {
+        self.change(id);
+        let path = self.path(id);
         let mut text = String::new();
-        if !path.exists() {
-            text += &head(record);
-        } else if !ends_with_newline(&path)? {
+        if path.exists() && !ends_with_newline(&path)? {
             // 앞에서 쓰다가 끊긴 줄에 이어 쓰면 이 구간도 읽을 수 없다.
             text.push('\n');
         }
-        text += &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))));
+        text += lines;
         let written =
             File::options().create(true).append(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes()));
         report(&path, written)
@@ -333,6 +348,11 @@ impl Records {
             self.rewrite(record)?;
         }
         self.add_usage(record)
+    }
+
+    /// 음성 파일을 받아쓴 기록을 저장한다. 사용량에는 더하지 않는다. `kept`가 false이거나 구간이 없으면 남기지 않는다.
+    pub fn save_file(&mut self, record: &Record, kept: bool) -> io::Result<()> {
+        if kept && !record.segments.is_empty() { self.rewrite(record) } else { self.remove(record.id) }
     }
 
     /// 기록은 남기지 않고 사용량만 더한다.
@@ -542,7 +562,8 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    line(&Line::Head { id: record.id, source: record.source, names: record.names.clone() })
+    let Record { id, source, names, file, .. } = record;
+    line(&Line::Head { id: *id, source: *source, names: names.clone(), file: file.clone() })
 }
 
 fn line(line: &Line) -> String {
@@ -593,7 +614,9 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, .. } => (record.source, record.names) = (source, names),
+            Line::Head { source, names, file, .. } => {
+                (record.source, record.names, record.file) = (source, names, file);
+            }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = segment.into_owned(),
                 None => record.segments.push(segment.into_owned()),
@@ -861,6 +884,20 @@ mod tests {
         assert_eq!(previews, [("둘".to_owned(), Source::App), ("하나".to_owned(), Source::Keyboard)]);
         let record = records.load(100).unwrap();
         assert_eq!((record.names.len(), record.segments[0].words.len(), record.segments[0].turns.len()), (1, 1, 1));
+    }
+
+    #[test]
+    fn the_file_of_a_record_is_kept_with_it() {
+        let dir = tempdir().unwrap();
+        let file = Origin { name: "회의.m4a".to_owned(), length_ms: 9000, done_ms: 4000, done: false, keep: true };
+        let mut records = Records::open(dir.path());
+        records.save(&Record { file: Some(file.clone()), tape_ms: 9000, ..record(1, &["글"]) }).unwrap();
+        records.save(&record(2, &["말"])).unwrap();
+        let read = Records::open(dir.path()).load(1).unwrap();
+        // 소리의 길이는 소리 파일이 정한다.
+        assert_eq!((read.file, read.tape_ms), (Some(file), 0));
+        let spoken = fs::read_to_string(dir.path().join("records/2.jsonl")).unwrap();
+        assert!(!spoken.contains("file") && !spoken.contains("at_ms"), "{spoken}");
     }
 
     #[test]

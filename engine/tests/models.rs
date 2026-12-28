@@ -166,6 +166,24 @@ fn the_second_look_covers_what_the_model_remembers() {
     let two = look(30);
     assert_eq!((ids(&two), who(&two[1].1)), (vec![5, 6], 2));
     assert_eq!(speakers.try_iter().count(), 0);
+    assert_eq!(labeler.waiting(), 0);
+}
+
+/// 음성 파일과 마이크의 화자는 가중치를 함께 쓰면서도 서로 섞이지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn another_diarizer_remembers_its_own_speakers() {
+    let mut first = Diarizer::open(&required(DIARIZER), THREADS).unwrap();
+    let mut second = Diarizer::sharing(&first.weights(), 2).looking_twice();
+    let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
+    let (korean, english) = (&korean[16_000 * 2..16_000 * 10], &english[16_000 * 2..16_000 * 10]);
+    let who = |turns: &[_]| verbatim_core::speaker::dominant(turns);
+    assert_eq!(who(&first.label(0, korean).unwrap()), Some(1));
+    second.hear(0, english).unwrap();
+    assert_eq!(who(&first.label(1, english).unwrap()), Some(2));
+    second.hear(1, korean).unwrap();
+    let look = second.second_look();
+    assert_eq!((who(&look[0].1), who(&look[1].1)), (Some(1), Some(2)));
 }
 
 /// 후보 가운데서 언어를 고른다. encoder를 필요한 만큼만 실행하는지는 `nn/tests/reference.rs`가 샘플 수로 본다.

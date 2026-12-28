@@ -1,6 +1,9 @@
 //! 화면이 꺼지거나 다른 앱으로 넘어가도 이어 가는 일.
 
-use crate::state::{State, Transfer, Unheard, Wait};
+use crate::{
+    import::Importing,
+    state::{State, Transfer, Unheard, Wait},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
@@ -10,7 +13,9 @@ pub struct Work {
     pub unheard: Option<Unheard>,
     /// 들은 음성을 전사하거나 단어 타임스탬프와 화자를 구하는 중.
     pub transcribing: bool,
-    /// 받고 있는 파일 전체의 진행률(%).
+    /// 받아쓰고 있는 음성 파일의 진행률(%).
+    pub file: Option<u8>,
+    /// 받고 있는 모델 파일 전체의 진행률(%).
     pub receiving: Option<u8>,
     /// 받는 파일이 모두 연결을 기다리고 있으면 그 까닭.
     pub waiting: Option<Wait>,
@@ -28,6 +33,7 @@ impl Work {
             listening,
             unheard: state.unheard.filter(|_| listening),
             transcribing: state.finishing || (state.held && !state.typing()) || (state.replaying && !state.typing()),
+            file: state.importing.as_ref().map(Importing::percent),
             receiving: (!transfers.is_empty()).then(percent),
             waiting: transfers.iter().map(|transfer| transfer.waiting).reduce(|a, b| a.and(b)).flatten(),
         }
@@ -43,13 +49,14 @@ impl Work {
             Self { unheard: Some(why), .. } => why.text().to_owned(),
             Self { listening: true, .. } => "듣는 중".to_owned(),
             Self { transcribing: true, .. } => "전사 중".to_owned(),
+            Self { file: Some(percent), .. } => format!("파일 받아쓰는 중 {percent}%"),
             _ => self.progress().unwrap_or_default(),
         }
     }
 
     /// 제목 아래에 적는 글.
     pub fn detail(self) -> Option<String> {
-        self.progress().filter(|_| self.listening || self.transcribing)
+        self.progress().filter(|_| self.listening || self.transcribing || self.file.is_some())
     }
 
     fn progress(self) -> Option<String> {
@@ -95,6 +102,15 @@ mod tests {
         assert_eq!(Work::of(&state), Work { transcribing: true, ..Work::default() });
         state.finishing = false;
         assert!(Work::of(&state).idle());
+    }
+
+    #[test]
+    fn speaking_comes_before_the_file_in_the_title() {
+        let mut state = State::new(Settings::default());
+        state.importing = Some(Importing { done_ms: 34, total_ms: 100, ..Importing::default() });
+        assert_eq!(Work::of(&state).title(), "파일 받아쓰는 중 34%");
+        state.recording = true;
+        assert_eq!(Work::of(&state).title(), "듣는 중");
     }
 
     #[test]

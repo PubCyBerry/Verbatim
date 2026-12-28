@@ -283,6 +283,8 @@ impl Controller {
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
+        // 받아쓰기를 만든 뒤에 멈춰야, 음성 파일이 그것을 보고 쉰다.
+        self.yield_import();
         // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
         self.wake();
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
@@ -294,6 +296,7 @@ impl Controller {
                 error!("Verbatim", "audio input failed: {e}");
                 self.view.notice(self.with_lost_tape(e));
             }
+            *self.released.lock().unwrap() = Some(Instant::now());
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
             *self.backlog.lock().unwrap() = None;
@@ -553,7 +556,7 @@ impl Controller {
     }
 
     /// 지금 설정과 사전으로 전사를 요청하는 값.
-    fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
+    pub(super) fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
         let candidates = self.view.read(|s| s.candidates.clone());
         let Settings { language, clean, word_timestamps, .. } = settings;
@@ -574,13 +577,13 @@ impl Controller {
     }
 
     /// 사전의 단어로 고친다.
-    fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
+    pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
         dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
     }
 
     /// 확정된 구간 하나의 글을 다듬는다. 언어는 그 사이에 바뀌었을 수 있으므로 설정이 아니라 구간에 적어 둔 것을 쓴다.
-    fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
+    pub(super) fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
         let rules = self.view.settings().rules();
         let rules = match owner.source {
             Source::Keyboard => rules.for_field(*self.field.lock().unwrap()),

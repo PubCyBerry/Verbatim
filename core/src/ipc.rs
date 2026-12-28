@@ -31,6 +31,10 @@ pub enum Command {
     OpenRecord(u64),
     /// 기록과 함께 둔 소리를 듣는다. 듣는 것은 [`State::playing`]에 있다.
     Play(Play),
+    /// 받아쓸 음성 파일을 고르는 시스템의 창을 연다. 진행은 [`State::importing`]에 있다.
+    PickFile,
+    /// 받아쓰고 있는 음성 파일을 멈춘다. 그때까지 받아쓴 글은 남는다. 화자를 나누는 중이었으면 화자만 나누지 않는다.
+    StopImport,
     DeleteRecord(u64),
     /// 마지막에 지운 기록을 되돌린다.
     RestoreRecord,
@@ -116,6 +120,11 @@ pub enum Event {
     Records(Vec<Summary>),
     Usage(Vec<Usage>),
     Record(Box<Record>),
+    /// 음성 파일을 받아쓰고 있는 기록에서 생겼거나 바뀐 구간. 그 기록을 열어 두었을 때만 쓴다.
+    Written {
+        record: u64,
+        segments: Vec<Segment>,
+    },
     /// 찾은 기록의 번호.
     Found(Vec<u64>),
     Dictionary(Vec<Entry>),

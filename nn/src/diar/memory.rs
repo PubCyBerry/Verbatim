@@ -89,8 +89,9 @@ impl Memory {
         Self::new(self.config.clone(), self.silence.clone())
     }
 
-    pub fn resize(&mut self, recent: usize, moved: usize) {
+    pub fn resize(&mut self, recent: usize, moved: usize, kept: Option<usize>) {
         (self.config.recent, self.config.moved) = (recent, moved);
+        self.config.kept = kept.unwrap_or(self.config.kept);
     }
 
     pub fn clear(&mut self) {

@@ -49,7 +49,7 @@ const RESUME_EVERY: Duration = Duration::from_millis(20);
 const LEAST_HEARD: usize = 10;
 
 /// 언어 모델을 연 뒤에도 남아 있어야 하는 메모리.
-const SPARE_MEMORY: u64 = 512 << 20;
+pub(super) const SPARE_MEMORY: u64 = 512 << 20;
 
 /// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인하는 간격.
 const CHECK_FILE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);

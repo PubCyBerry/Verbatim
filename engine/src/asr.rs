@@ -76,6 +76,23 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// 끝까지 전사한 결과. 엔진 밖의 시험에서 쓴다.
+    pub fn written(text: &str, audio_ms: u64, wall_ms: u64) -> Self {
+        Self {
+            text: text.to_owned(),
+            stop: Some(Stop::End),
+            audio_ms,
+            wall_ms,
+            retry_ms: 0,
+            mel_ms: 0.0,
+            encode_ms: 0.0,
+            decode_ms: 0.0,
+            words: Vec::new(),
+            language: None,
+            keep_language: false,
+        }
+    }
+
     pub fn aborted(&self) -> bool {
         self.stop == Some(Stop::Aborted)
     }
@@ -283,6 +300,11 @@ impl Asr {
     /// 실행 중인 [`transcribe`](Self::transcribe)를 다른 스레드에서 중단시키는 신호.
     pub fn abort(&self) -> Abort {
         self.abort.clone()
+    }
+
+    /// 이제부터 `abort`가 켜지면 전사를 중단한다. 다른 모델과 같은 신호로 멈추게 할 때 쓴다.
+    pub fn obey(&mut self, abort: &Abort) {
+        self.abort = abort.clone();
     }
 
     /// `store`에 있는 가중치만으로 열 수 있는지 여부. 그러면 모델 파일을 미리 읽을 필요가 없다.

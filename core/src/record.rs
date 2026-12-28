@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    import::Origin,
     prose,
     speaker::{self, Cast, SpeakerTurn},
     state::{Segment, SegmentState},
@@ -36,14 +37,20 @@ pub struct Record {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// 음성 파일을 받아쓴 기록이면 그 파일.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<Origin>,
     /// 함께 둔 소리의 길이. 소리가 없으면 0이다. 소리 파일이 정하는 값이라 기록 파일에는 적지 않는다.
     pub tape_ms: u64,
     pub segments: Vec<Segment>,
 }
 
 impl Record {
-    /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다.
+    /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다. 음성 파일을 받아쓴 기록이면 받아쓰기 시작한 때다.
     pub fn spoken_at(&self) -> u64 {
+        if self.file.is_some() {
+            return self.id;
+        }
         self.segments.iter().map(|segment| segment.started_at + segment.audio_ms).fold(self.id, u64::max)
     }
 
@@ -89,6 +96,7 @@ impl Record {
             audio_ms: total(&self.segments, |s| s.audio_ms),
             wall_ms: total(&self.segments, |s| s.wall_ms),
             speakers: cast.len(),
+            file: self.file.is_some(),
         }
     }
 }
@@ -117,6 +125,8 @@ pub struct Summary {
     pub wall_ms: u64,
     /// 구분한 화자의 수. 한 명이면 0.
     pub speakers: usize,
+    /// 음성 파일을 받아쓴 기록인지 여부.
+    pub file: bool,
 }
 
 /// 기록을 이 기기에 두는 기간.
@@ -360,6 +370,7 @@ mod tests {
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],
+            file: None,
             tape_ms: 0,
             segments: vec![Segment {
                 id: 3,

@@ -189,7 +189,12 @@ impl Reading {
     pub fn changed(&mut self, event: &Event, now: Time) {
         match event {
             Event::Level(level) => self.hear(*level, now),
-            Event::State(_) | Event::Segments(_) | Event::Segment(_) | Event::Dropped(_) | Event::Record(_) => {
+            Event::State(_)
+            | Event::Segments(_)
+            | Event::Segment(_)
+            | Event::Dropped(_)
+            | Event::Record(_)
+            | Event::Written { .. } => {
                 self.stale = true;
             }
             _ => {}

@@ -11,10 +11,10 @@ use verbatim_core::{
     device::Device,
     fmt,
     settings::{Change, Settings},
-    state::{self, Ready, WordSource},
+    state::{self, Ready, Segment, WordSource},
 };
 use verbatim_engine::{
-    asr::{Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
+    asr::{Abort, Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
     check,
     diarizer::Diarizer,
     error,
@@ -208,6 +208,37 @@ impl Controller {
             asr.set_threads(threads);
         }
         result
+    }
+
+    /// 음성 파일의 구간을 전사한다. `abort`가 켜지면 그만둔다. 모델이 열려 있지 않으면 `None`.
+    ///
+    /// 전사 스레드의 신호를 함께 쓰면, 말하는 글을 전사하려고 신호를 끌 때 파일을 멈추려던 것까지 꺼진다.
+    pub(super) fn run_import(&self, abort: &Abort, pcm: &[f32], options: &AsrOptions) -> Option<Transcript> {
+        let engine = self.engine.read().unwrap();
+        let mut asr = engine.as_ref()?.asr.lock().unwrap();
+        let own = asr.abort();
+        asr.obey(abort);
+        let result = asr.transcribe(pcm, options);
+        asr.obey(&own);
+        if !asr.on_npu()
+            && let Some(threads) = self.lose_npu()
+        {
+            asr.set_threads(threads);
+        }
+        Some(result)
+    }
+
+    /// 정렬 모델이 열려 있으면 낱말의 시각을 구하게 하고 true. 결과는 [`on_words`](Self::on_words)로 받는다.
+    pub(super) fn align_import(&self, segment: &Segment, pcm: &[f32]) -> bool {
+        let engine = self.engine.read().unwrap();
+        let Some(aligner) = engine.as_ref().and_then(|engine| engine.aligner.as_ref()) else { return false };
+        aligner.submit(segment.id, pcm.to_vec(), segment.language.clone(), segment.said().to_owned());
+        true
+    }
+
+    /// 정렬 모델이 있는지 여부.
+    pub(super) fn has_aligner(&self) -> bool {
+        self.engine.read().unwrap().as_ref().is_some_and(|engine| engine.aligner.is_some())
     }
 
     /// 열려 있는 모델이 더는 NPU를 쓰지 않는다. 이제 쓸 CPU 스레드 수를 돌려준다. 처음부터 CPU로 열었으면 `None`.
@@ -455,6 +486,7 @@ impl Controller {
         let started = Instant::now();
         match Diarizer::open(&self.files.path(catalog::DIARIZER), threads) {
             Ok(diarizer) => {
+                *self.diarizer_weights.lock().unwrap() = Some(diarizer.weights());
                 let diarizer = diarizer.looking_twice();
                 let labeler = SpeakerLabeler::new(
                     diarizer,
@@ -480,6 +512,7 @@ impl Controller {
     pub(super) fn close_labeler(&self) {
         // 쓰기 lock을 놓은 뒤에 정리해야 한다. 정리하는 동안 끝난 구간의 결과가 이 lock을 읽을 수 있다.
         let labeler = self.labeler.write().unwrap().take();
+        *self.diarizer_weights.lock().unwrap() = None;
         drop(labeler);
         self.stop_labeling();
     }

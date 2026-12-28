@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use verbatim_core::play::{Play, Playing};
+use verbatim_core::{
+    play::{Play, Playing},
+    state::State,
+};
 use verbatim_engine::{error, info};
 
 use super::{Controller, session::now};
@@ -110,7 +113,9 @@ impl Controller {
 
     /// 기록 `record`의 소리를 연다. 듣지 않아야 할 때이거나 소리가 없으면 `None`이다.
     fn open_tape(&self, record: u64) -> Result<Option<Open>, String> {
-        if !self.may_play() {
+        // 음성 파일을 받아쓰는 동안에는 푼 소리를 이 파일에 적고 있다.
+        let writing = |s: &State| s.importing.as_ref().is_some_and(|file| file.record == record);
+        if !self.may_play() || self.view.read(writing) {
             return Ok(None);
         }
         let path = self.records.lock().unwrap().tape(record);

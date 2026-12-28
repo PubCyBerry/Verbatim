@@ -6,6 +6,7 @@ mod http;
 mod insets;
 mod keyboard;
 mod media;
+mod picking;
 mod player;
 mod reader;
 mod screen;
@@ -50,6 +51,7 @@ pub use self::{
         setup as keyboard_setup, try_buzz,
     },
     media::open_sound,
+    picking::{Picked, pick_file},
     player::Player,
     service::set_work,
 };
