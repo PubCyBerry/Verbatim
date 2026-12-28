@@ -305,7 +305,8 @@ impl Paper {
         if edits > 0 {
             item = item.act(Act::Own("versions", 0), Press::Small);
         }
-        items.push(item.node(role, name));
+        // 모델이 열리기 전에는 적을 것이 없을 수 있다.
+        items.push(if name.is_empty() { item } else { item.node(role, name) });
         // 글자가 커서 두 줄이 버튼보다 높으면 머리가 그만큼 늘어난다.
         (bar + room.dp(BAR)).max(top + tall)
     }

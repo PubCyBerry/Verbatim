@@ -215,6 +215,7 @@ fn listening_follows_the_end_and_shows_the_dot() {
     rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Opening), ..heard.clone() })));
     rig.settle();
     assert_eq!(rig.find("듣고 있습니다"), None);
+    assert!(rig.screen.nodes().iter().all(|placed| !placed.node.name.is_empty()), "nothing without a name is read");
     rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Taken), ..heard.clone() })));
     rig.settle();
     assert_eq!(rig.find("듣고 있습니다"), None);
