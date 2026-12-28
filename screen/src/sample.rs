@@ -17,7 +17,10 @@ use verbatim_core::{
     state::{Engine, FileState, Ready, Segment, SegmentState, Session, State, Transfer, WordSource},
 };
 
-use crate::page::{PageName, Window};
+use crate::{
+    page::{PageName, Window},
+    sheet::Spoken,
+};
 
 const DAY: u64 = 86_400_000;
 
@@ -88,10 +91,11 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 22] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 23] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
+        ("move", "화자 바꾸기", Window::Speaker { record, place: Spoken { segment: 1, run: 0, inside: false } }),
         ("new-word", "새 단어", Window::Word(None)),
         ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
         ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
@@ -342,6 +346,10 @@ impl App {
                 }
                 vec![opened(record)]
             }
+            Command::MoveSpeaker { record, from, to, reach } => {
+                self.move_speaker(record, |record| record.move_speaker(from, to, reach))
+            }
+            Command::UndoMoveSpeaker(record) => self.move_speaker(record, Record::undo_move),
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
             Command::SaveWord { word, entry } => {
                 self.dictionary.retain(|known| Some(&known.word) != word.as_ref() && known.word != entry.word);
@@ -437,6 +445,15 @@ impl App {
             self.records.insert(0, self.current.clone());
         }
         vec![self.state(), Event::Segments(self.current.segments.clone()), self.summaries(), self.usage()]
+    }
+
+    fn move_speaker(&mut self, id: u64, change: impl FnOnce(&mut Record) -> bool) -> Vec<Event> {
+        let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
+        if change(record) {
+            vec![opened(record)]
+        } else {
+            vec![Event::Notice("그사이에 글이 바뀌어 화자를 바꾸지 못했습니다".to_owned())]
+        }
     }
 
     fn use_said(&mut self, record: u64, segment: i32, said: bool) -> Vec<Event> {

@@ -659,11 +659,12 @@ fn every_page_and_window_is_listed() {
         Window::Phrase(Some(_)) => 17,
         Window::Shorten(_) => 18,
         Window::Second => 19,
+        Window::Speaker { .. } => 20,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..10).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..20).collect());
+    assert_eq!(listed, (0..21).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

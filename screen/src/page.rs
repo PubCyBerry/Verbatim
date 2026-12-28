@@ -12,6 +12,7 @@ use verbatim_core::{
 use crate::{
     data::Data,
     item::{Act, Drag, Id, Item, Order},
+    sheet::Spoken,
     stage::Time,
 };
 
@@ -45,6 +46,11 @@ pub enum Window {
     SpeakerName {
         record: u64,
         speaker: i32,
+    },
+    /// 이 글이 누구의 말인지 바꾼다.
+    Speaker {
+        record: u64,
+        place: Spoken,
     },
     /// 사전의 단어. `None`이면 새 단어.
     Word(Option<String>),
