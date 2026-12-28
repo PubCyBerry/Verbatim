@@ -254,6 +254,61 @@ mod tests {
         assert_eq!(log, expected);
     }
 
+    /// 말이 시작되고 버려진 것을 worker에 알려야, 다시 받아쓰는 동안 이어서 한 말이 늦지 않고 잡음 때문에 다시 받아쓰기를 거르지 않는다.
+    #[test]
+    fn the_worker_is_told_when_speech_starts_and_is_dropped() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (told, abort) = (log.clone(), Abort::default());
+        let (stop, (hear, heard)) = (abort.clone(), std::sync::mpsc::channel::<()>());
+        let transcribe = move |pcm: &[f32], _: &AsrOptions| {
+            // 시험이 실패해 보내는 쪽이 없어져도 끝난다.
+            let _ = heard.recv();
+            Transcript::fake("first", samples_to_ms(pcm.len()), 1, false)
+        };
+        // 그만두게 할 때까지 다시 받아쓴다.
+        let rewrite = move |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            let begun = begin(&said);
+            while begun && !stop.is_set() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            said
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, false, move |event| match event {
+            AsrEvent::First { id, .. } => told.lock().unwrap().push(format!("first {id}")),
+            AsrEvent::Final { id, .. } => told.lock().unwrap().push(format!("final {id}")),
+            _ => {}
+        });
+        let hear = hear;
+        let wishes = || Wishes { partials: false, ..wishes() };
+        let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 0, |event| match event {
+            SessionEvent::Started(id) => log.lock().unwrap().push(format!("start {id}")),
+            SessionEvent::Closed { id, .. } => log.lock().unwrap().push(format!("close {id}")),
+            SessionEvent::Discarded(id) => log.lock().unwrap().push(format!("discard {id}")),
+            SessionEvent::Audio(_) => {}
+        });
+        let mut feed = |pcm: &[f32]| pcm.chunks(CHUNK_SAMPLES).for_each(|chunk| session.feed(chunk).unwrap());
+        let pcm = samples::pcm(Sample::Ko10);
+        // 말은 1.75초부터 6.5초까지다. 0.2초만 남기면 말로 보지 않는다.
+        let quiet = vec![0.0; SAMPLE_RATE];
+        let blip = [&quiet, &pcm[40_000..43_200], &quiet[..]].concat();
+        feed(&pcm);
+        feed(&blip);
+        assert_eq!(*log.lock().unwrap(), ["start 0", "close 0", "start 1", "discard 1"]);
+        // 버린 뒤에 처음 글이 나왔으므로 다시 받아쓴다.
+        hear.send(()).unwrap();
+        let asked = std::time::Instant::now();
+        while !log.lock().unwrap().iter().any(|line| line == "first 0") {
+            assert!(asked.elapsed().as_secs() < 10, "it is not written again");
+            std::thread::yield_now();
+        }
+        feed(&pcm[..3 * SAMPLE_RATE]);
+        let lines = log.lock().unwrap().split_off(4);
+        assert_eq!(lines, ["first 0", "final 0", "start 2"]);
+        hear.send(()).unwrap();
+        session.finish();
+    }
+
     #[test]
     fn silence_opens_no_segment() {
         let mut vad = Vad::new();
