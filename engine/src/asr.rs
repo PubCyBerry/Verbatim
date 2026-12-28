@@ -58,6 +58,8 @@ pub struct AsrOptions {
     pub before: Vec<Arc<Spoken>>,
     /// `before`까지 합쳐 이만큼(샘플 수)은 함께 듣는다. 0이면 듣지 않는다.
     pub joined: usize,
+    /// CPU로 실행할 때 `before`까지 합쳐 이만큼(샘플 수)을 넘지 않는다. NPU는 짧게 들어도 걸리는 시간이 거의 같으므로 보지 않는다.
+    pub affordable: usize,
 }
 
 /// 전사 결과.
@@ -438,7 +440,7 @@ impl Asr {
             return 0;
         }
         if !self.on_npu() {
-            return options.joined;
+            return options.joined.min(options.affordable);
         }
         self.lengths.room(samples.max(options.joined)).map_or(0, |room| room.min(before::MOST.max(options.joined)))
     }
