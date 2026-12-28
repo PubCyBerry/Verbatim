@@ -196,7 +196,15 @@ fn a_segment_heard_with_what_was_said_before_gives_only_its_own_words() {
     (told.before, told.joined) = (before.of(Some(0)).to_vec(), 30 * 16_000);
     let result = asr.transcribe(&samples::pcm(Sample::En26)[..8 * 16_000], &told);
     assert!(result.before_ms == 0 && result.text.starts_with("Appropriate"), "{}", result.text);
-    // 다른 언어로 이어 말하면 앞의 언어에 끌려가지 않는다.
+    // 짧은 영어는 한국어 뒤에 이어 말해도 영어로 적는다.
+    let (from, to) = (1_000 * 16, 3_900 * 16);
+    let short = &samples::pcm(Sample::En26)[from..to];
+    let mut auto = options(None);
+    (auto.before, auto.joined) = (before.of(Some(0)).to_vec(), 30 * 16_000);
+    let result = asr.transcribe(short, &auto);
+    println!("{} ms: {}", result.before_ms, result.text);
+    assert!(result.text.is_ascii() && result.text.split_whitespace().count() > 4, "{}", result.text);
+    // 다른 언어로 길게 이어 말하면 앞의 언어에 끌려가지 않는다.
     let mut options = options(None);
     (options.before, options.joined) = (before.of(Some(0)).to_vec(), 30 * 16_000);
     let english = asr.transcribe(&samples::pcm(Sample::En26)[..8 * 16_000], &options);
