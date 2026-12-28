@@ -5,6 +5,7 @@ mod export;
 mod http;
 mod insets;
 mod keyboard;
+mod media;
 mod player;
 mod reader;
 mod screen;
@@ -48,6 +49,7 @@ pub use self::{
         after_main, fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard,
         setup as keyboard_setup, try_buzz,
     },
+    media::open_sound,
     player::Player,
     service::set_work,
 };
