@@ -438,7 +438,7 @@ impl Controller {
                     let idle = open.as_ref().is_some_and(|open| self.writer.is_idle(open.used, Instant::now()));
                     let short = platform::available_memory() < SPARE_MEMORY;
                     // 언어 모델보다 다시 받아쓰는 모델을 먼저 닫는다.
-                    if short && !idle && self.give_up_second(Second::Short) {
+                    if short && !idle && self.give_up_second(Second::Short, None) {
                         continue;
                     }
                     if idle || short {
@@ -678,7 +678,7 @@ impl Controller {
             }
             let needed = model.writer.map_or(model.size_bytes, |writer| writer.working_bytes);
             let short = || platform::available_memory() < needed + SPARE_MEMORY;
-            if short() && !(self.give_up_second(Second::Short) && !short()) {
+            if short() && !(self.give_up_second(Second::Short, None) && !short()) {
                 return Err(Failure::NoMemory);
             }
             let started = Instant::now();

@@ -408,8 +408,10 @@ impl Controller {
         let (abort, supports_words) = (asr.abort(), asr.supports_words);
         let asr = Arc::new(Mutex::new(asr));
         let (transcriber, signal) = (asr.clone(), abort.clone());
-        let worker = AsrWorker::new(
-            move |pcm, options| self.transcribe_segment(&transcriber, &signal, pcm, options),
+        let first = asr.clone();
+        let worker = AsrWorker::rewriting(
+            move |pcm, options| self.run_asr(&transcriber, pcm, options),
+            move |said, pcm, options, begin| self.rewrite_segment(&first, &signal, said, pcm, options, begin),
             abort,
             model.fixed_cost,
             move |event| self.on_asr(event),
