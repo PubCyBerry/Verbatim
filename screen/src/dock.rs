@@ -207,7 +207,10 @@ impl Dock {
         let aim = Aim { face, wide, tab: self.page.index(), pressed: self.touched };
         let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
         let elapsed = Words::single(&self.elapsed, DIGITS, room);
-        let unheard = data.state.unheard.filter(|_| data.state.dictating());
+        let unheard = match &data.state.comparison {
+            Some(comparison) if self.compares() => comparison.unheard.filter(|_| comparison.listening),
+            _ => data.state.unheard.filter(|_| data.state.dictating()),
+        };
         let resume = match &data.state.comparison {
             _ if !self.compares() => "이어서 말하기",
             Some(_) => "다시 말하기",

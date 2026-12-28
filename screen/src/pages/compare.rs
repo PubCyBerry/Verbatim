@@ -34,7 +34,7 @@ pub struct Compare {
     right: HashMap<&'static str, u32>,
     /// 이번 말을 맞게 적었다고 누른 모델.
     marked: HashSet<&'static str>,
-    /// 모든 모델이 받아쓴 말의 수.
+    /// 받아쓴 말의 수. 모든 모델이 실패한 말은 세지 않는다.
     said: u32,
     /// 마지막으로 받은 상태에서 듣고 있었는지, 모두 받아썼는지 여부.
     listening: bool,
@@ -180,7 +180,9 @@ impl Page for Compare {
                 *self.right.entry(model).or_default() += 1;
             }
         }
-        if finished && !self.finished {
+        let said =
+            |comparison: &Comparison| comparison.takes.iter().any(|take| matches!(take.stage, Stage::Done { .. }));
+        if finished && !self.finished && state.comparison.as_ref().is_some_and(said) {
             self.said += 1;
         }
         (self.listening, self.finished) = (listening, finished);
@@ -190,7 +192,12 @@ impl Page for Compare {
 
 #[cfg(test)]
 mod tests {
-    use verbatim_core::{compare::Compare as Request, ipc::Command, settings::Settings, state::State};
+    use verbatim_core::{
+        compare::Compare as Request,
+        ipc::Command,
+        settings::Settings,
+        state::{State, Unheard},
+    };
 
     use super::*;
     use crate::{
@@ -306,6 +313,36 @@ mod tests {
         rig.screen.go(Act::Open(PageName::Compare), Time::from_millis(rig.now));
         rig.frame();
         assert!(rig.counts().is_empty());
+    }
+
+    #[test]
+    fn a_word_that_no_model_could_write_is_not_counted() {
+        let mut rig = Rig::new(2);
+        rig.say(&["네.", "네."]);
+        let mut comparison = Comparison::new(0, catalog::ALL[..2].iter().copied());
+        rig.state.comparison = Some(comparison.clone());
+        rig.show();
+        comparison.listening = false;
+        for take in &mut comparison.takes {
+            take.stage = Stage::Failed("메모리가 모자람".to_owned());
+        }
+        rig.state.comparison = Some(comparison);
+        rig.show();
+        assert_eq!(rig.counts(), ["맞음 0/1"; 2]);
+        assert!(rig.screen.nodes().iter().any(|placed| placed.node.name.contains("메모리가 모자람")));
+    }
+
+    #[test]
+    fn the_bar_says_why_nothing_is_heard() {
+        let mut rig = Rig::new(2);
+        let mut comparison = Comparison::new(0, catalog::ALL[..2].iter().copied());
+        let says = |rig: &Rig| rig.screen.nodes().iter().any(|placed| placed.node.name == Unheard::Taken.text());
+        for (unheard, said) in [(Some(Unheard::Opening), false), (Some(Unheard::Taken), true), (None, false)] {
+            comparison.unheard = unheard;
+            rig.state.comparison = Some(comparison.clone());
+            rig.show();
+            assert_eq!(says(&rig), said, "{unheard:?}");
+        }
     }
 
     #[test]

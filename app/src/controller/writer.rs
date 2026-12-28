@@ -49,7 +49,7 @@ const RESUME_EVERY: Duration = Duration::from_millis(20);
 const LEAST_HEARD: usize = 10;
 
 /// 언어 모델을 연 뒤에도 남아 있어야 하는 메모리.
-const SPARE_MEMORY: u64 = 512 << 20;
+pub(super) const SPARE_MEMORY: u64 = 512 << 20;
 
 /// 언어 모델의 파일에서 열 때 확인하지 않는 부분을 확인하는 간격.
 const CHECK_FILE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -533,7 +533,9 @@ impl Controller {
 
     /// 지시문을 읽지 않고 기다려야 하는지 여부. 말하는 언어의 지시문은 받아쓰는 동안에도 전사하지 않는 틈에 읽는다.
     fn must_wait(&self, unread: Unread) -> bool {
-        self.writer.waiting.load(Ordering::Relaxed) > 0 || if unread.now { self.transcribing() } else { self.busy() }
+        self.writer.waiting.load(Ordering::Relaxed) > 0
+            || self.is_comparing()
+            || if unread.now { self.transcribing() } else { self.busy() }
     }
 
     /// 다듬는 지시문을 읽어 저장하거나 저장해 둔 것을 올린다. 도중에 멈추면 false이고, 다시 부르면 이어서 읽는다. 더 읽지 않아도 되면 true.
@@ -866,6 +868,7 @@ impl Controller {
     /// 받아쓰지도, 언어 모델에 묻지도, 저장 장치를 많이 읽는 다른 일을 하지도 않고 있는지 여부.
     fn is_quiet(&self) -> bool {
         !self.busy()
+            && !self.is_comparing()
             && !self.transcribing()
             && !self.writer.busy()
             && self.writer.waiting.load(Ordering::Relaxed) == 0

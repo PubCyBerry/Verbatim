@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::SAMPLE_RATE, catalog::Model};
+use crate::{audio::SAMPLE_RATE, catalog::Model, state::Unheard};
 
 /// 한 번에 듣는 길이의 한도(샘플 수).
 pub const LONGEST: usize = 30 * SAMPLE_RATE;
@@ -25,8 +25,10 @@ pub enum Compare {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comparison {
     pub listening: bool,
-    /// 듣기 시작한 시각(epoch ms).
+    /// 첫 소리가 들어온 시각(epoch ms).
     pub since: u64,
+    /// 듣고 있지만 소리가 들어오지 않는 까닭.
+    pub unheard: Option<Unheard>,
     /// 받아쓰는 순서대로.
     pub takes: Vec<Take>,
 }
@@ -55,7 +57,7 @@ pub enum Stage {
 impl Comparison {
     pub fn new(since: u64, models: impl IntoIterator<Item = Model>) -> Self {
         let takes = models.into_iter().map(|model| Take { model, stage: Stage::Waiting }).collect();
-        Self { listening: true, since, takes }
+        Self { listening: true, since, unheard: Some(Unheard::Opening), takes }
     }
 
     pub fn stage(&self, model: Model) -> Option<&Stage> {

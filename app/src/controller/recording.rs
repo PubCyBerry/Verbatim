@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// 들리지 않는 까닭이 있는지 보는 간격.
-const CHECK: Duration = Duration::from_secs(1);
+pub(super) const CHECK: Duration = Duration::from_secs(1);
 
 /// 모델이 열리기를 기다리며 모으는 음성의 한도.
 const HELD_MOST: usize = 120 * SAMPLE_RATE;
@@ -52,13 +52,13 @@ const GLANCE: Duration = Duration::from_millis(10);
 
 /// 멈춘 뒤에 더 듣는 한도. 마이크에 들어온 소리는 조금 늦게 읽히고, 말끝과 함께 버튼을 누르는 일도 많다. 바로 끊으면 마지막
 /// 글자가 잘려 다른 말로 받아써진다.
-const TAIL: usize = 400 * SAMPLE_RATE / 1000;
+pub(super) const TAIL: usize = 400 * SAMPLE_RATE / 1000;
 
 /// 첫 소리가 이보다 늦으면 마이크를 여는 중이라고 적는다.
-const SLOW: Duration = Duration::from_millis(300);
+pub(super) const SLOW: Duration = Duration::from_millis(300);
 
 /// 소리가 0뿐이어도 이만큼 들어왔으면 마이크가 열린 것으로 본다. 여는 동안 0을 내는 기기가 있다.
-const ZEROS_MOST: usize = SAMPLE_RATE / 2;
+pub(super) const ZEROS_MOST: usize = SAMPLE_RATE / 2;
 
 /// 진행 중이거나 끝난 녹음 한 번.
 pub struct Recording {
