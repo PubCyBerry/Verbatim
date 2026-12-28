@@ -6,7 +6,7 @@ mod encoder;
 mod memory;
 
 use self::{
-    encoder::Encoder,
+    encoder::{Encoder, Fresh},
     memory::{ACTIVE, Memory, MemoryConfig},
 };
 use crate::{
@@ -34,7 +34,34 @@ pub struct Turn {
     pub end: usize,
 }
 
+/// 음성이 [`Step`]만큼 모일 때마다 뒤따라 한 번 더 구하는 데 필요한 것.
+///
+/// 짧은 구간을 바로 구하면 모델이 앞뒤의 음성을 적게 들어, 한 사람을 둘로 나누거나 비슷한 두 사람을 합치기도 한다.
+#[derive(Clone)]
+struct Second {
+    memory: Memory,
+    /// 아직 구하지 않은 프레임의 값. 첫 층은 프레임마다 따로 계산되므로 음성을 다시 읽지 않아도 된다.
+    waiting: Vec<f32>,
+    turns: Turns,
+    /// 처음에 구하면서 모델을 실행한 횟수와, 처음에 구하지 않고 바로 넣은 음성이 있는지.
+    runs: usize,
+    unseen: bool,
+}
+
+impl Second {
+    /// `waiting`의 앞에서부터 한 번 실행하고, 구한 프레임을 뺀다.
+    fn step(&mut self, encoder: &mut Encoder, pool: &mut Pool, step: &Step) {
+        let width = encoder.config().width;
+        let count = self.waiting.len() / width;
+        let chunk = count.min(step.chunk);
+        let fresh = Fresh::Embedded(&self.waiting[..count.min(step.chunk + step.ahead) * width]);
+        self.turns.add(run(encoder, &mut self.memory, pool, fresh, chunk));
+        self.waiting.drain(..chunk * width);
+    }
+}
+
 pub struct Diarizer {
+    second: Option<Second>,
     encoder: Encoder,
     memory: Memory,
     step: Step,
@@ -68,6 +95,7 @@ impl Diarizer {
             return Err("unsupported diarization frontend".into());
         }
         Ok(Self {
+            second: None,
             memory: Memory::new(MemoryConfig::read(gguf, width)?, gguf.floats("diar.sil_emb", &[width])?.to_vec()),
             encoder,
             step,
@@ -86,6 +114,45 @@ impl Diarizer {
         self.encoder.config().speakers
     }
 
+    /// 그대로 기억하는 최근 프레임의 수와, 넘칠 때 한 번에 옮기는 프레임의 수를 바꾼다.
+    pub fn remember(&mut self, recent: usize, moved: usize) {
+        self.memory.resize(recent, moved);
+    }
+
+    /// 지금부터 넣는 음성을 [`catch_up`](Self::catch_up)으로 뒤따라 한 번 더 구한다. 음성을 넣기 전에 부른다.
+    pub fn look_twice(&mut self) {
+        assert_eq!(self.fed(), 0, "the audio before this is not kept");
+        let (memory, turns) = (self.memory.fresh(), Turns::new(self.max_speakers(), 0));
+        self.second = Some(Second { memory, waiting: Vec::new(), turns, runs: 0, unseen: false });
+    }
+
+    /// 넣은 음성이 모델이 한 번에 듣는 만큼 모였으면 한 번 더 구한다. [`feed`](Self::feed)의 결과를 쓴 뒤에 부른다.
+    ///
+    /// 모델을 실행했으면 아직 한 번 더 구하지 않은 음성의 길이([`FRAME_MS`] 단위)를 돌려준다.
+    pub fn catch_up(&mut self, pool: &mut Pool) -> Option<usize> {
+        let second = self.second.as_mut()?;
+        let (width, stack) = (self.encoder.config().width, self.encoder.config().stack);
+        let before = second.waiting.len();
+        while second.waiting.len() >= (self.step.chunk + self.step.ahead) * width {
+            second.step(&mut self.encoder, pool, &self.step);
+        }
+        (second.waiting.len() < before).then(|| second.waiting.len() / width * stack)
+    }
+
+    /// 지금까지 넣은 음성에서 한 번 더 구한 결과. 음성을 한꺼번에 넣었을 때와 같다.
+    ///
+    /// 처음 구할 때 모델을 한 번만 실행했으면 다시 구해도 같으므로 `None`이다. 뒤에 음성을 이어 넣고 다시 불러도 된다.
+    pub fn second_look(&mut self, pool: &mut Pool) -> Option<Vec<Turn>> {
+        self.catch_up(pool);
+        let second = self.second.as_ref().filter(|second| second.runs > 1 || second.unseen)?;
+        // 남은 음성은 뒤에 이어질 음성을 듣지 못한 채로 구하므로, 이어서 말할 때를 위해 복사본에서 구한다.
+        let mut second = second.clone();
+        while !second.waiting.is_empty() {
+            second.step(&mut self.encoder, pool, &self.step);
+        }
+        Some(second.turns.finish())
+    }
+
     /// [`reset`](Self::reset) 뒤에 넣은 샘플 수.
     pub fn fed(&self) -> usize {
         self.from * self.hop + self.pcm.len()
@@ -94,66 +161,107 @@ impl Diarizer {
     /// 지금까지의 음성과 화자를 잊는다.
     pub fn reset(&mut self) {
         self.memory.clear();
+        if let Some(second) = &mut self.second {
+            second.memory.clear();
+            second.waiting.clear();
+            (second.turns, second.runs, second.unseen) = (Turns::new(self.encoder.config().speakers, 0), 0, false);
+        }
         self.pcm.clear();
         (self.from, self.done) = (0, 0);
+    }
+
+    /// 음성을 이어 넣기만 한다. 누가 말했는지는 [`catch_up`](Self::catch_up)과 [`second_look`](Self::second_look)으로만 구한다.
+    ///
+    /// 말하는 동안의 결과가 필요 없는 음성 파일에 쓴다. 먼저 [`look_twice`](Self::look_twice)를 불러야 한다.
+    pub fn hear(&mut self, pool: &mut Pool, pcm: &[f32]) -> Result<()> {
+        let end = self.settle(pcm)?;
+        if end > self.done {
+            let mels = self.encoder.config().mels;
+            let second = self.second.as_mut().ok_or("the audio would be heard for nothing")?;
+            let mel = &self.features[(self.done - self.from) * mels..(end - self.from) * mels];
+            second.waiting.extend_from_slice(self.encoder.embed(pool, mel));
+            second.unseen = true;
+            self.finish(end);
+        }
+        Ok(())
     }
 
     /// 음성을 이어 넣고, 확정할 수 있는 데까지 누가 말했는지 구한다.
     ///
     /// 80 ms 단위로 확정하고 남은 음성은 다음에 계산하므로, 끝까지 알고 싶으면 뒤에 침묵을 붙여 넣는다.
     pub fn feed(&mut self, pool: &mut Pool, pcm: &[f32]) -> Result<Vec<Turn>> {
-        if !pcm.iter().all(|x| x.is_finite()) {
-            return Err("the audio has a value that is not finite".into());
-        }
-        self.pcm.extend_from_slice(pcm);
-        let (stack, mels) = (self.encoder.config().stack, self.encoder.config().mels);
-        let fed = self.fed();
-        let settled = if fed < self.margin { 0 } else { (fed / self.hop).min((fed - self.margin) / self.hop + 1) };
-        let end = self.done + settled.saturating_sub(self.done) / stack * stack;
+        let end = self.settle(pcm)?;
         if end == self.done {
             return Ok(Vec::new());
         }
-        self.mel.reset();
-        self.mel.compute(&self.pcm, 0, &mut self.features)?;
+        let (stack, mels) = (self.encoder.config().stack, self.encoder.config().mels);
 
         let mut turns = Turns::new(self.max_speakers(), self.done);
         while self.done < end {
             let next = end.min(self.done + self.step.chunk * stack);
             let ahead = end.min(next + self.step.ahead * stack);
             let mel = &self.features[(self.done - self.from) * mels..(ahead - self.from) * mels];
-            turns.add(self.run(pool, mel.to_vec(), (next - self.done) / stack));
+            let chunk = (next - self.done) / stack;
+            turns.add(run(&mut self.encoder, &mut self.memory, pool, Fresh::Mel(mel), chunk));
+            if let Some(second) = &mut self.second {
+                second.waiting.extend_from_slice(self.encoder.embedded(chunk));
+                second.runs += 1;
+            }
             self.done = next;
         }
-        let from = self.done.saturating_sub(BEFORE);
-        self.pcm.drain(..(from - self.from) * self.hop);
-        self.from = from;
+        self.finish(end);
         Ok(turns.finish())
     }
 
-    /// `mel`의 앞 `chunk`개 묶음의 확률을 구하고 기억에 넣는다.
-    fn run(&mut self, pool: &mut Pool, mel: Vec<f32>, chunk: usize) -> Vec<f32> {
-        let (width, stack, speakers) = {
-            let c = self.encoder.config();
-            (c.width, c.stack, c.speakers)
-        };
-        let (old, skip) = (self.memory.len(), self.memory.settled());
-        let out = self.encoder.run(pool, &self.memory.values(), &mel, skip);
-        // 기억에는 묶음마다의 평균을 넣는다.
-        let end = (old - skip + chunk) * stack * speakers;
-        let probs = &out.probs[..end];
-        let mean =
-            |group: &[f32], speaker: usize| group.iter().skip(speaker).step_by(speakers).sum::<f32>() / stack as f32;
-        let means: Vec<f32> = probs
-            .chunks_exact(stack * speakers)
-            .flat_map(|group| (0..speakers).map(move |speaker| mean(group, speaker)))
-            .collect();
-        let fresh = probs[(old - skip) * stack * speakers..].to_vec();
-        self.memory.push(&out.embedded[..chunk * width], &means);
-        fresh
+    /// 음성을 이어 넣고, 확정할 수 있는 마지막 프레임을 구한다. 새로 확정한 것이 있으면 `features`에 `from`부터의 값이 있다.
+    fn settle(&mut self, pcm: &[f32]) -> Result<usize> {
+        if !pcm.iter().all(|x| x.is_finite()) {
+            return Err("the audio has a value that is not finite".into());
+        }
+        self.pcm.extend_from_slice(pcm);
+        let stack = self.encoder.config().stack;
+        let fed = self.fed();
+        let settled = if fed < self.margin { 0 } else { (fed / self.hop).min((fed - self.margin) / self.hop + 1) };
+        let end = self.done + settled.saturating_sub(self.done) / stack * stack;
+        if end > self.done {
+            self.mel.reset();
+            self.mel.compute(&self.pcm, 0, &mut self.features)?;
+        }
+        Ok(end)
+    }
+
+    /// `end`까지 쓴 음성을 버린다.
+    fn finish(&mut self, end: usize) {
+        self.done = end;
+        let from = end.saturating_sub(BEFORE);
+        self.pcm.drain(..(from - self.from) * self.hop);
+        self.from = from;
     }
 }
 
+/// `fresh`의 앞 `chunk`개 묶음의 확률을 구하고 기억에 넣는다.
+fn run(encoder: &mut Encoder, memory: &mut Memory, pool: &mut Pool, fresh: Fresh, chunk: usize) -> Vec<f32> {
+    let (width, stack, speakers) = {
+        let c = encoder.config();
+        (c.width, c.stack, c.speakers)
+    };
+    let (old, skip) = (memory.len(), memory.settled());
+    let out = encoder.run(pool, &memory.values(), fresh, skip);
+    // 기억에는 묶음마다의 평균을 넣는다.
+    let end = (old - skip + chunk) * stack * speakers;
+    let probs = &out.probs[..end];
+    let mean = |group: &[f32], speaker: usize| group.iter().skip(speaker).step_by(speakers).sum::<f32>() / stack as f32;
+    let means: Vec<f32> = probs
+        .chunks_exact(stack * speakers)
+        .flat_map(|group| (0..speakers).map(move |speaker| mean(group, speaker)))
+        .collect();
+    let fresh = probs[(old - skip) * stack * speakers..].to_vec();
+    memory.push(&out.embedded[..chunk * width], &means);
+    fresh
+}
+
 /// 프레임마다의 확률을 발화 시간으로 묶는다.
+#[derive(Clone)]
 struct Turns {
     open: Vec<Option<usize>>,
     at: usize,

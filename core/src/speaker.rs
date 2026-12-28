@@ -131,6 +131,69 @@ pub fn clean_turns(mut turns: Vec<SpeakerTurn>) -> Vec<SpeakerTurn> {
     turns
 }
 
+/// 같은 음성에서 다시 구한 화자의 번호를, 지금 보이는 번호와 가장 많이 겹치게 바꾼다.
+///
+/// `before`와 `after`는 구간의 순서가 같다. 두 번호를 하나씩만 짝지으며, 이름을 붙인 화자(`named`)의 겹친 시간을 먼저 크게 하고 그다음에
+/// 모두의 겹친 시간을 크게 한다. 둘 가운데 짧게 말한 쪽의 반도 겹치지 않으면 다른 사람으로 보고 짝짓지 않는다. 짝이 없는 화자에게는 말한 순서대로 `used`보다 큰 번호를 준다. `used`는 기록에서 쓴 가장 큰 번호다.
+pub fn renumber(before: &[&[SpeakerTurn]], after: &mut [Vec<SpeakerTurn>], named: &[i32], used: i32) {
+    debug_assert_eq!(before.len(), after.len());
+    // 처음 말한 순서.
+    let mut fresh: Vec<i32> = Vec::new();
+    for turn in after.iter().flatten() {
+        if !fresh.contains(&turn.speaker) {
+            fresh.push(turn.speaker);
+        }
+    }
+    let mut shared: BTreeMap<i32, Vec<i64>> = BTreeMap::new();
+    for (before, after) in before.iter().zip(after.iter()) {
+        for old in *before {
+            for new in after {
+                let overlap = old.end_ms.min(new.end_ms) - old.start_ms.max(new.start_ms);
+                if overlap > 0 {
+                    let at = fresh.iter().position(|speaker| *speaker == new.speaker).unwrap_or_default();
+                    shared.entry(old.speaker).or_insert_with(|| vec![0; fresh.len()])[at] += overlap;
+                }
+            }
+        }
+    }
+
+    let heard: Vec<i64> = (0..fresh.len()).map(|at| shared.values().map(|overlaps| overlaps[at]).sum()).collect();
+
+    // 다시 구한 화자 가운데 짝지은 것의 집합마다, 지금까지의 번호로 만들 수 있는 가장 좋은 짝. 모델의 화자는 많아야 여덟 명이다.
+    type Pairs = Vec<(usize, i32)>;
+    let mut best: BTreeMap<u32, ((i64, i64), Pairs)> = BTreeMap::from([(0, ((0, 0), Vec::new()))]);
+    for (&old, overlaps) in &shared {
+        let said: i64 = overlaps.iter().sum();
+        let same = |at: usize, overlap: i64| overlap > 0 && overlap * 2 >= said.min(heard[at]);
+        for (taken, (score, pairs)) in best.clone() {
+            for (at, &overlap) in overlaps.iter().enumerate().filter(|&(at, &ms)| taken >> at & 1 == 0 && same(at, ms))
+            {
+                let kept = if named.contains(&old) { overlap } else { 0 };
+                let score = (score.0 + kept, score.1 + overlap);
+                let entry = best.entry(taken | 1 << at).or_default();
+                if score > entry.0 {
+                    *entry = (score, [&pairs[..], &[(at, old)]].concat());
+                }
+            }
+        }
+    }
+    let pairs = best.into_values().max_by_key(|(score, _)| *score).map(|(_, pairs)| pairs).unwrap_or_default();
+    let mut next = used;
+    let numbers: Vec<i32> = (0..fresh.len())
+        .map(|at| {
+            pairs.iter().find(|pair| pair.0 == at).map(|pair| pair.1).unwrap_or_else(|| {
+                next += 1;
+                next
+            })
+        })
+        .collect();
+    for turn in after.iter_mut().flatten() {
+        if let Some(at) = fresh.iter().position(|speaker| *speaker == turn.speaker) {
+            turn.speaker = numbers[at];
+        }
+    }
+}
+
 /// 구간에서 가장 오래 말한 화자. 길이가 같으면 먼저 말한 화자.
 pub fn dominant(turns: &[SpeakerTurn]) -> Option<i32> {
     let mut totals: Vec<(i32, i64)> = Vec::new();
@@ -432,6 +495,56 @@ mod tests {
     fn a_segment_with_only_a_short_turn_has_no_speaker() {
         assert!(clean_turns(vec![turn(2, 1040, 1060)]).is_empty());
         assert!(clean_turns(Vec::new()).is_empty());
+    }
+
+    /// [`renumber`] 뒤의 화자 번호. 구간마다 (화자, 시작, 끝)을 적는다.
+    fn renumbered(before: &[&[(i32, i64, i64)]], after: &[&[(i32, i64, i64)]], named: &[i32], used: i32) -> Vec<i32> {
+        let read = |parts: &[&[(i32, i64, i64)]]| -> Vec<Vec<SpeakerTurn>> {
+            parts.iter().map(|part| part.iter().map(|&(who, from, to)| turn(who, from, to)).collect()).collect()
+        };
+        let (before, mut after) = (read(before), read(after));
+        renumber(&before.iter().map(Vec::as_slice).collect::<Vec<_>>(), &mut after, named, used);
+        after.iter().flatten().map(|turn| turn.speaker).collect()
+    }
+
+    #[test]
+    fn the_same_people_keep_their_numbers() {
+        // 다시 구할 때는 번호를 다른 순서로 매겼다.
+        let before: [&[_]; 2] = [&[(1, 0, 3000)], &[(2, 0, 2000), (1, 2000, 5000)]];
+        let after: [&[_]; 2] = [&[(2, 0, 2900)], &[(1, 100, 2000), (2, 2100, 5000)]];
+        assert_eq!(renumbered(&before, &after, &[], 2), [1, 2, 1]);
+    }
+
+    #[test]
+    fn a_split_person_becomes_one_and_a_merged_one_gets_a_new_number() {
+        // 1번과 3번이 한 사람이고, 2번은 두 사람이다.
+        let before: [&[_]; 4] = [&[(1, 0, 9000)], &[(3, 0, 4000)], &[(2, 0, 5000)], &[(2, 0, 3000)]];
+        let after: [&[_]; 4] = [&[(1, 0, 9000)], &[(1, 0, 4000)], &[(2, 0, 5000)], &[(3, 0, 3000)]];
+        assert_eq!(renumbered(&before, &after, &[], 3), [1, 1, 2, 4]);
+        // 이름을 붙인 번호는 짧게 말했어도 남는다.
+        assert_eq!(renumbered(&before, &after, &[3], 3), [3, 3, 2, 4]);
+    }
+
+    #[test]
+    fn people_are_paired_to_overlap_the_most_in_all() {
+        // 1번은 다시 구한 1번과 가장 많이 겹치지만, 2번과 짝지어야 모두의 합이 크다.
+        let before: [&[_]; 3] = [&[(1, 0, 5000)], &[(1, 0, 4000)], &[(2, 0, 4500)]];
+        let after: [&[_]; 3] = [&[(1, 0, 5000)], &[(2, 0, 4000)], &[(1, 0, 4500)]];
+        assert_eq!(renumbered(&before, &after, &[], 2), [2, 1, 2]);
+    }
+
+    #[test]
+    fn a_name_does_not_move_to_someone_else() {
+        // 1번과 2번이 다시 구하니 한 사람이다. 2번은 새로 나온 다른 사람과 잠깐 겹쳤을 뿐이다.
+        let before: [&[_]; 3] = [&[(1, 0, 9000)], &[(2, 0, 5000)], &[(2, 0, 300), (3, 300, 8000)]];
+        let after: [&[_]; 3] = [&[(1, 0, 9000)], &[(1, 0, 5000)], &[(2, 0, 8000)]];
+        assert_eq!(renumbered(&before, &after, &[1, 2], 3), [1, 1, 3]);
+    }
+
+    #[test]
+    fn people_nobody_saw_before_get_unused_numbers() {
+        assert_eq!(renumbered(&[&[], &[]], &[&[(4, 0, 900)], &[(2, 0, 900), (4, 900, 1800)]], &[], 6), [7, 8, 7]);
+        assert!(renumbered(&[&[(1, 0, 900)]], &[&[]], &[1], 1).is_empty());
     }
 
     #[test]
