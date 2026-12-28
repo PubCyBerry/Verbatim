@@ -2,19 +2,26 @@
 //!
 //! "아주 아주", "네 네", "하나 하나"처럼 되풀이해서 뜻을 나타내는 말이 많으므로, 되풀이할 까닭이 없는 말만 뺀다. 조사가 붙은
 //! 명사, 가리키는 말, 잇는 말, 그리고 이런 말이 들어 있는 구가 여기에 든다.
+//!
+//! "높 높아서"처럼 하다 만 낱말은 [`fragment`]가 찾는다.
 
 use super::{
     doc::{Doc, Token},
     edit::Kind,
+    fragment,
     value::{is_sino, small_number},
     words::{CONNECTIVES, has_hangul, may_end_clause, split_josa},
 };
+use crate::keys::lexicon;
 
 /// 되풀이를 찾는 구의 길이.
 const LONGEST: usize = 8;
 
 /// 더듬을 때 되풀이하는 말.
 const STUTTERS: [&str; 7] = ["그", "저", "제", "내", "막", "좀", "저희"];
+
+/// 끊지 않고 되풀이하면 더듬은 것인 부사와 가리키는 말. "내일 내일 미루다가", "그때 그때 다르게"처럼 관용구가 되는 말은 넣지 않는다.
+const AGAIN: [&str; 8] = ["혹시", "일단", "오늘", "어제", "이번", "저번", "지난번", "그거"];
 
 /// 되풀이해서 정도를 나타내는 말. "좀 더 좀 더"
 const DEGREES: [&str; 2] = ["좀", "막"];
@@ -30,6 +37,15 @@ const DOUBLED: [&str; 37] = [
     "멀리", "빨리", "천천히", "하나", "나도", "너도", "아가", "누가", "길이", "거의", "정말로", "진짜로", "실제로",
     "절대로", "스스로", "차례로", "다시는", "참으로", "때때로", "날로", "진실로", "줄줄이", "쌍쌍이",
 ];
+
+/// "때로는 때로는"처럼 강조하느라 되풀이하는, 조사가 붙은 부사.
+const STRESSED: [&str; 8] = ["너무나", "때로", "가끔", "아직", "조금", "실제", "사실", "하루"];
+
+/// 되풀이하면 더듬은 것인, 꾸미는 말의 끝. "아름다운 아름다운"은 강조한 것일 수 있다.
+const DESCRIBING: [&str; 8] = ["하는", "되는", "있는", "없는", "했던", "됐던", "적인", "관련된"];
+
+/// 끝만 보아서는 강조한 말과 구별할 수 없는, 꾸미는 말.
+const PLAIN: [&str; 7] = ["새로운", "중요한", "필요한", "다양한", "간단한", "정확한", "비슷한"];
 
 /// 되풀이하면 더듬은 것인 영어 낱말. "that that", "had had", "log in in"처럼 이어 쓸 수 있는 말은 넣지 않는다.
 #[rustfmt::skip]
@@ -110,11 +126,33 @@ fn repeated(tokens: &[Token], at: usize) -> Option<usize> {
                 ]
                 .contains(&split_josa(&t.key).0)
             });
+        // "높 높 높아서"
+        let broken = len == 1
+            && first[0].key == second[0].key
+            && next.is_some_and(|t| fragment::starts(Some(&first[0]), &second[0], t));
+        if broken && same {
+            return true;
+        }
+        // "새로운 새로운 시작."은 제목처럼 강조한 말이다.
+        if len == 1 && same && first[0].key == second[0].key && describes(&first[0].key) {
+            return !first[0].paused && !second[0].paused && next.is_some_and(|t| !t.ends());
+        }
+        // "세 세 개". "네 네 개"의 앞의 말은 대답일 수 있다.
+        if len == 1 && same && first[0].key == second[0].key && first[0].among(&["두", "세"]) {
+            return !first[0].paused && !second[0].paused && next.is_some();
+        }
         !denied
             && !pointed
             && !myself
             && same
-            && if len == 1 { word(&first[0], &second[0]) } else { phrase(first, second, next) }
+            && if len == 1 {
+                let before = at.checked_sub(1).map(|i| &tokens[i]);
+                word(&first[0], &second[0])
+                    || fragment::starts(before, &first[0], &second[0])
+                    || fragment::is_said_again(before, &first[0], &second[0])
+            } else {
+                phrase(first, second, next)
+            }
     })
 }
 
@@ -134,16 +172,37 @@ fn word(first: &Token, second: &Token) -> bool {
     if !has_hangul(key) || DOUBLED.contains(&key) {
         return false;
     }
+    if AGAIN.contains(&key) {
+        return !first.paused && !second.paused;
+    }
     if STUTTERS.contains(&key) || CONNECTIVES.contains(&key) || key == "이제" {
         return !second.ends();
     }
     let (stem, josa) = split_josa(key);
+    // "집에 집에 가서"
+    if fragment::NOUNS.contains(&stem)
+        && key != "손에"
+        && matches!(josa, "에" | "에서" | "에는" | "을" | "를" | "로" | "으로")
+    {
+        return !first.paused && !second.ends();
+    }
     // "회의 회의 회의였다"의 "의"는 조사가 아니다. 한 글자 명사는 조사와 구별할 수 없다.
     let short = stem.chars().count() == 1 && !matches!(stem, "제" | "내" | "네" | "저" | "나" | "너" | "전" | "난");
     // "아직은, 아직은 괜찮아"는 강조한 것이다.
     let stressed =
         matches!(josa, "은" | "는") && first.has_comma() || ["누구", "어디", "언제", "무엇", "뭐"].contains(&stem);
-    let adjective = matches!(josa, "은" | "는") && !first.paused && last_is_verb_like(stem);
+    let named = stem.chars().nth(1).is_some() && !STRESSED.contains(&stem) && !fragment::APART.contains(&stem);
+    // "문의 문의 위치에", "책상도 책상도"
+    if matches!(josa, "의" | "도") && (named || fragment::NOUNS.contains(&stem)) {
+        let known = josa == "의" && fragment::NOUNS.contains(&stem)
+            || named && !may_end_clause(stem) && lexicon::contains(stem);
+        return known && !first.paused && !second.paused && !DOUBLED.contains(&key);
+    }
+    let noun = stem.chars().nth(1).is_some()
+        && !STRESSED.contains(&stem)
+        && !fragment::APART.contains(&stem)
+        && (lexicon::contains(stem) || josa == "은" && !fragment::is_adjective_stem(stem));
+    let adjective = matches!(josa, "은" | "는") && !first.paused && last_is_verb_like(stem) && !noun;
     let emphatic = short
         || stressed
         || key.ends_with("다가")
@@ -151,8 +210,16 @@ fn word(first: &Token, second: &Token) -> bool {
     !emphatic && !adjective && !is_number(key) && !is_number(stem) && !second.ends()
 }
 
+/// 되풀이해도 뜻이 세지지 않는, 꾸미는 말인지 여부. "새로운 새로운 기능", "사용하는 사용하는"
+fn describes(key: &str) -> bool {
+    let loved = || ["사랑", "존경", "좋아", "보고"].iter().any(|start| key.starts_with(start));
+    PLAIN.contains(&key)
+        || DESCRIBING.iter().any(|end| key.strip_suffix(end).is_some_and(|before| before.chars().nth(1).is_some()))
+            && !loved()
+}
+
 /// 숫자를 읽는 글자로만 된 말인지 여부. 번호에서는 같은 숫자가 이어질 수 있다.
-fn is_number(text: &str) -> bool {
+pub(super) fn is_number(text: &str) -> bool {
     text.chars().all(|c| is_sino(c) || matches!(c, '공' | '영'))
 }
 

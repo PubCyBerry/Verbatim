@@ -8,6 +8,7 @@
 mod doc;
 mod edit;
 mod filler;
+mod fragment;
 mod layout;
 mod notation;
 mod pair;
