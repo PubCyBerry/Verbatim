@@ -272,7 +272,7 @@ mod tests {
         ipc::Command,
         record::Source,
         settings::Change,
-        state::Engine,
+        state::{Engine, Second},
     };
 
     use super::*;
@@ -455,6 +455,27 @@ mod tests {
         controller.act(Command::Compare(Compare::Leave));
         controller.settle();
         assert_eq!(controller.view.read(|s| s.ready().map(|ready| ready.model)), Some(used.model));
+
+        // 다시 받아쓰는 모델을 여는 도중에 견줘도 글은 같다. 견주는 동안에는 닫혀 있고, 나가면 다시 열린다.
+        if let Some(&second) = models.iter().find(|&&model| model != used.model) {
+            let shown = || controller.view.read(|s| s.second);
+            let ready = |state: &State, _: &_| state.second == Second::Ready;
+            controller.change([Change::Second(Some(second))]);
+            assert!(controller.compare_with(move || Ok(sample()), true));
+            controller.view.wait(|state, _| finished(state));
+            assert_eq!(shown(), Second::Closed);
+            let takes = controller.view.read(|s| s.comparison.clone()).unwrap().takes;
+            let same =
+                |(take, text): (&Take, &String)| matches!(&take.stage, Stage::Done { text: said, .. } if said == text);
+            assert!(takes.iter().zip(&expected).all(same), "{takes:?}");
+            controller.settle();
+            controller.act(Command::Compare(Compare::Leave));
+            controller.view.wait(ready);
+            let segments = test(controller, "ko-10s", Vec::new());
+            assert!(segments[0].text.contains("콘서트"), "{segments:?}");
+            controller.change([Change::Second(None)]);
+            assert_eq!(shown(), Second::Closed);
+        }
 
         // 견주는 도중에 음성 키보드로 말하면 견주기를 멈추고, 한 말은 모두 받아쓴다.
         assert!(controller.compare_with(move || Ok(sample()), true));
