@@ -39,6 +39,7 @@ pub mod lfm3;
 mod list_draft;
 mod pace;
 pub mod prefix;
+mod quote;
 pub mod qwen;
 pub mod qwen3;
 pub mod raon1;

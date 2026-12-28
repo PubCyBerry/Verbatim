@@ -433,6 +433,7 @@ fn way_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quote::Quote;
 
     #[test]
     fn a_loop_is_found_and_one_copy_is_kept() {
@@ -553,6 +554,27 @@ mod tests {
     /// 21번 말한 곳에서 `other`가 가장 가까워지는, 빠져나오지 못하는 되풀이.
     fn stuck(fed: &[u32], token: u32, other: u32) -> (u32, u32, f32) {
         (token, other, 1.0 + run(fed, token).abs_diff(21) as f32 / 100.0)
+    }
+
+    /// 앞의 글을 옮겨 적다가 가끔 다른 말을 하는 모델이 쓴 글은, 초안이 있어도 없어도 같다.
+    #[test]
+    fn quoting_what_was_said_does_not_change_the_text() {
+        let next = |fed: &[u32]| match fed.len() {
+            200 => (0, 1, 1.0),
+            len if len % 23 < 3 => (300 + (len * len) as u32 % 250, 1, 1.0),
+            len => (fed[len - 20 - len / 60], 1, 1.0),
+        };
+        let source: Vec<u32> = (100..140).collect();
+        let write = |draft: &mut dyn Draft| {
+            let mut model = Stuck { next, fed: source[..39].to_vec(), logits: Vec::new(), best: Vec::new() };
+            let limits = Limits { tokens: 400, stop_repeats: false };
+            let watch = Watch { aborted: &|| false, ends: &[0], pick: None, heard: &mut |_| {} };
+            generate_with(&mut model, &mut Pools::new(1), &source[39..], None, draft, limits, watch)
+        };
+        let (plain, quoted) = (write(&mut Previous::new(&[])), write(&mut Quote::new(&source)));
+        assert_eq!((plain.stop, plain.tokens.len(), plain.passes), (Stop::End, 160, 161));
+        assert_eq!((quoted.stop, &quoted.tokens), (Stop::End, &plain.tokens));
+        assert!(quoted.passes < 80, "{}", quoted.passes);
     }
 
     #[test]

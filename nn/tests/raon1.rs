@@ -10,7 +10,7 @@ use std::{cell::Cell, path::PathBuf};
 
 use serde_json::Value;
 use verbatim_nn::{
-    chat::{Answer, Chat, Listener, Question, Turn},
+    chat::{Answer, Chat, Listener, Question, Sampling, Turn},
     generate::{Model, Stop},
     gguf::Gguf,
     kernels::Pool,
@@ -180,6 +180,36 @@ fn every_way_to_reach_a_token_gives_the_same_bits() {
     assert_eq!(model.truncate(marked + 1), marked);
     model.advance(&mut pool, &tokens[marked..], None, tokens.len() - marked - 1);
     assert!(model.logits(0) == last);
+}
+
+/// 생각에 초안을 써도, 토큰을 하나씩 만든 것과 같은 생각이 나온다.
+#[test]
+#[ignore = "needs model files"]
+fn a_drafted_thought_is_the_same_as_one_written_token_by_token() {
+    let source = "다음 주 목요일 오후 3시에 2층 회의실에서 만나기로 했어. 늦을 것 같으면 미리 전화해 주고, 주차는 건물 뒤쪽에 하면 돼.";
+    let users = ["목요일을 금요일로 바꿔 줘", "존댓말로 바꿔 줘"].map(|order| format!("글: {source}\n지시: {order}"));
+    let turns = users.each_ref().map(|user| [Turn::System("Edit the Korean text."), Turn::User(user)]);
+    let mut chat = Chat::open_in(&models("raon-1-nano-gguf/raon-1-nano-Q4_K_M.gguf"), 4, None).unwrap();
+    let drafted = turns.each_ref().map(|turns| {
+        let sampling = Some(Sampling::GREEDY);
+        let question = Question { turns, fixed: 1, thinking: Some(200), source, limit: None, sampling, seed: 0 };
+        let answer = chat.answer(&question, &mut Listener { aborted: &|| false, piece: &mut |_| {} }).unwrap();
+        println!("{} tokens in {} passes", answer.tokens.thinking + answer.tokens.answering, answer.passes);
+        assert!(answer.tokens.thinking > 20);
+        (chat.prompt(turns, true), answer)
+    });
+    drop(chat);
+    let mut pool = Pool::new(4);
+    let (tokenizer, mut model) = open(&mut pool);
+    for (prompt, answer) in drafted {
+        model.truncate(0);
+        let mut tokens = vec![model.advance(&mut pool, &prompt, None, prompt.len() - 1)[0]];
+        while tokens.len() < answer.tokens.thinking {
+            let last = tokens[tokens.len() - 1];
+            tokens.push(model.advance(&mut pool, &[last], None, 0)[0]);
+        }
+        assert_eq!(tokenizer.decode(&tokens).trim(), answer.thought);
+    }
 }
 
 /// 앞의 질문이 남긴 상태와 도중에 멈춘 답은 다음 답을 바꾸지 않는다.

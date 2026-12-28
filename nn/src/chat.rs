@@ -24,7 +24,9 @@ use crate::{
     list_draft::{ListDraft, Shapes},
     origin,
     pace::{Cost, Paced},
-    prefix, qwen3, raon1,
+    prefix,
+    quote::Quote,
+    qwen3, raon1,
     refine::SourceDraft,
     store::Unsaved,
     text::unicode::major_class,
@@ -64,7 +66,7 @@ pub struct Question<'a> {
     /// 답하기 전에 생각할 수 있는 토큰의 수. 넘으면 거기서 끝내고 답한다. `None`이면 생각을 끈다.
     /// 글이 길어 자리가 모자라면 줄이거나 끈다.
     pub thinking: Option<usize>,
-    /// 답과 비슷할 글. 초안으로 써서 빨라지고, 결과는 바뀌지 않는다. 없으면 비운다.
+    /// 답과 비슷할 글. 생각과 답의 초안으로 써서 빨라지고, 결과는 바뀌지 않는다. 없으면 비운다.
     pub source: &'a str,
     /// 답의 토큰 수의 한도. `None`이면 `source`의 두 배에 32를 더한다.
     pub limit: Option<usize>,
@@ -345,7 +347,10 @@ impl Chat {
             let mut ends = self.format.ends().to_vec();
             ends.extend(self.format.thought_end());
             let mut heard = Heard::new(listener.piece, |text| Piece::Thought(text), None);
-            let thought = self.run(&prompt, budget, &mut Nothing, &ends, &mut sampler, listener.aborted, &mut heard);
+            let (mut quote, mut cost) = (Quote::new(&source), std::mem::take(&mut self.cost));
+            let mut paced = Paced::new(&mut quote, &mut cost, source.len());
+            let thought = self.run(&prompt, budget, &mut paced, &ends, &mut sampler, listener.aborted, &mut heard);
+            self.cost = cost;
             out.thought = heard.finish().trim().to_owned();
             out.times.thinking = started.elapsed();
             out.tokens.thinking = thought.tokens.len();
@@ -497,17 +502,6 @@ struct Plan {
 fn thought_room(wanted: usize, used: usize, most: usize) -> Option<usize> {
     let room = wanted.min(most.saturating_sub(used));
     (room >= wanted.min(LEAST_THOUGHT)).then_some(room)
-}
-
-/// 생각하는 동안에는 초안이 없다.
-struct Nothing;
-
-impl Draft for Nothing {
-    fn next(&self) -> &[u32] {
-        &[]
-    }
-
-    fn follow(&mut self, _accepted: usize, _token: u32) {}
 }
 
 /// 토큰을 글자로 이어 부르는 쪽에 알린다. 글자의 일부만 나왔으면 나머지를 기다린다.
