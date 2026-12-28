@@ -91,6 +91,8 @@ struct Queue {
     settling: bool,
     /// 말하는 중인지 여부. 다시 받아쓰면 그동안 중간 결과가 나오지 않는다.
     speaking: bool,
+    /// 받아쓰기가 끝나 더 이어 말하지 않는지 여부.
+    ended: bool,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다.
     plain_before: i32,
     closed: bool,
@@ -259,6 +261,13 @@ impl AsrWorker {
         self.shared.settle(queue);
     }
 
+    /// 받아쓰기를 시작하거나(`false`) 마쳤다(`true`). 마쳤으면 남은 구간을 다 받아쓴 뒤에 함께 듣던 말을 지운다.
+    pub fn dictation_ended(&self, ended: bool) {
+        let mut queue = self.shared.lock();
+        queue.ended = ended;
+        self.shared.forget_if_done(&queue);
+    }
+
     /// 새 말이 시작됐다. 다시 받아쓰던 구간은 처음 글로 확정하고, 말이 끝날 때까지 다시 받아쓰지 않는다.
     pub fn speech_started(&self) {
         let mut queue = self.shared.lock();
@@ -355,6 +364,13 @@ impl AsrWorker {
 }
 
 impl Shared {
+    /// 받아쓰기가 끝났고 남은 일이 없으면 마지막에 한 말의 음성과 글을 메모리에 두지 않는다.
+    fn forget_if_done(&self, queue: &Queue) {
+        if queue.ended && queue.running.is_none() && queue.finals.is_empty() {
+            self.before.lock().unwrap().clear();
+        }
+    }
+
     /// 확정한 글을 다음 구간이 함께 듣게 남긴다.
     fn remember(&self, job: &Job, result: &Transcript) {
         // 버리는 쪽과 같은 순서로 잠가야, 버린 구간이 뒤늦게 남지 않는다.
@@ -449,6 +465,7 @@ impl Shared {
         // 결과를 전달한 뒤에 running을 비워야, 남은 수가 0이면 모든 결과가 전달된 상태가 된다.
         let mut queue = self.lock();
         queue.running = None;
+        self.forget_if_done(&queue);
         if job.kind == Kind::Final {
             self.notify_pending(&queue);
         }
@@ -826,6 +843,19 @@ mod tests {
         assert_eq!(run(7, near(6), 80), "");
         worker.set_joined(before::USUAL);
         assert_eq!(run(8, near(7), 90), "70 80");
+        // 받아쓰기를 마치면, 남은 구간까지 함께 듣고 나서 지운다.
+        worker.submit_final(9, near(8), pcm(95), AsrOptions::default());
+        worker.dictation_ended(true);
+        assert_eq!(next(), "70 80 90");
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        assert!(worker.shared.before.lock().unwrap().of(Some(9)).is_empty());
+        worker.dictation_ended(false);
+        assert_eq!(run(10, Link::default(), 99), "");
+        assert_eq!(worker.shared.before.lock().unwrap().of(Some(10)).len(), 1);
+        worker.dictation_ended(true);
+        assert!(worker.shared.before.lock().unwrap().of(Some(10)).is_empty());
     }
 
     #[test]

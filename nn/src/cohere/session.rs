@@ -593,7 +593,8 @@ fn load_boundary(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Bounda
 
 /// 앞의 글과 함께 맞춘 단어에서 `text`의 것만 남긴다. 시각은 앞부분(`samples`)의 뒤부터 센다. 단어가 글과 맞지 않으면 비어 있다.
 fn after_said(mut words: Vec<align::Word>, text: &str, samples: usize) -> Vec<Word> {
-    let size = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+    // 앞 문장을 마치는 부호부터 적기도 한다. 홀로 있는 부호는 맞춘 단어에 없으므로 글자만 센다.
+    let size = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
     let (wanted, mut found) = (size(text), 0);
     let count =
         words.iter().rev().take_while(|word| (found < wanted).then(|| found += size(&word.text)).is_some()).count();
@@ -610,4 +611,34 @@ fn after_said(mut words: Vec<align::Word>, text: &str, samples: usize) -> Vec<Wo
 fn shift(word: align::Word, start: usize) -> Word {
     let start = start / 16;
     Word { text: word.text, start_ms: start + word.start * FRAME_MS, end_ms: start + word.end * FRAME_MS }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_words_after_what_was_said_are_left() {
+        let words = |texts: &[&str]| -> Vec<align::Word> {
+            let word = |(at, text): (usize, &&str)| align::Word {
+                text: (*text).to_owned(),
+                start: at * 100,
+                end: at * 100 + 50,
+            };
+            texts.iter().enumerate().map(word).collect()
+        };
+        let left = |texts: &[&str], text: &str| {
+            let found = after_said(words(texts), text, 2 * 16_000);
+            found.into_iter().map(|word| (word.text, word.start_ms, word.end_ms)).collect::<Vec<_>>()
+        };
+        let expected = [("확인해".to_owned(), 0, 500), ("주세요.".to_owned(), 1_000, 1_500)];
+        assert_eq!(left(&["네,", "네.", "확인해", "주세요."], "확인해 주세요."), expected);
+        // 앞 문장의 부호부터 적어도, 앞의 마지막 단어가 한 글자여도 섞이지 않는다.
+        assert_eq!(left(&["네,", "네.", "확인해", "주세요."], ". 확인해 주세요."), expected);
+        // 앞의 음성에 걸친 단어는 처음부터 센다.
+        assert_eq!(left(&["네", "확인"], "확인"), [("확인".to_owned(), 0, 0)]);
+        assert!(left(&["네."], ".").is_empty());
+        // 글과 단어가 어긋나면 쓰지 않는다.
+        assert!(left(&["네,", "확인해주세요."], "해주세요.").is_empty());
+    }
 }
