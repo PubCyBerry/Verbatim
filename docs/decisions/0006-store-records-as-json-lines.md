@@ -68,3 +68,5 @@ tags: [records, storage]
 ## 추가 정보
 
 기록의 수가 늘어 앱의 시작 시간이 길어지면 SQLite를 다시 검토한다.
+
+말한 소리는 이 파일과 따로 저장한다. 두는 자리와 지우는 때는 [ADR-0021](0021-keep-recordings-with-records.md)에 있다.

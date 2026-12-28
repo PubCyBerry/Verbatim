@@ -7,7 +7,7 @@ use verbatim_core::{
     ipc::Command,
     keyboard::Setup,
     keys::{Gestures, Hangul, Pace, Switch, lexicon},
-    record::Keep,
+    record::{Keep, describe_tape},
     screenshot,
     settings::Change,
     state::TidyNeed,
@@ -160,6 +160,22 @@ pub fn SettingsPage() -> impl IntoView {
                 </Section>
             </Show>
             <Section title="기록">
+                {move || {
+                    let detail = describe_tape(keep.get());
+                    if keep.get() == Keep::Never {
+                        view! { <Row title="녹음도 저장" detail=detail on_press=move || choosing_keep.set(true) /> }.into_any()
+                    } else {
+                        view! {
+                            <SwitchRow
+                                title="녹음도 저장"
+                                detail=detail
+                                checked=store.settings(|s| s.tape)
+                                on_change=|on| bridge::change(Change::Tape(on))
+                            />
+                        }
+                            .into_any()
+                    }
+                }}
                 <Row
                     title="이 기기에 두는 기간"
                     value=Signal::derive(move || keep.get().label().to_owned())
@@ -208,7 +224,7 @@ pub fn SettingsPage() -> impl IntoView {
         <Confirm
             open=clearing
             title="기록을 모두 지울까요?"
-            text="받아쓴 글과 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
+            text="받아쓴 글과 녹음, 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
             action="모두 지우기"
             on_confirm=|| bridge::send(Command::ClearRecords)
         />

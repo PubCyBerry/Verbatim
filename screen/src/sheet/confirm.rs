@@ -41,7 +41,7 @@ impl Confirm {
         let (title, text, action, command) = match window {
             Window::ClearRecords => (
                 "기록을 모두 지울까요?".to_owned(),
-                "받아쓴 글과 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
+                "받아쓴 글과 녹음, 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
                 "모두 지우기",
                 Command::ClearRecords,
             ),
