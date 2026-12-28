@@ -602,6 +602,32 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_with_another_waiting_behind_it_is_not_written_again() {
+        let (event, events) = mpsc::channel();
+        let (heard, hear) = mpsc::channel::<()>();
+        let transcribe = move |pcm: &[f32], _: &AsrOptions| {
+            let _ = hear.recv();
+            Transcript::fake("first", pcm.len() as u64, 10, false)
+        };
+        let rewrite = |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            if begin(&said) { said.rewritten(Transcript::fake("again", 10, 1, false), 1).0 } else { said }
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+            if let AsrEvent::Final { id, result, .. } = e {
+                event.send(format!("final {id} {}", result.text)).unwrap();
+            }
+        });
+        let heard = heard;
+        // 처음 모델이 1번을 받아쓰는 동안 2번이 들어온다.
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        heard.send(()).unwrap();
+        heard.send(()).unwrap();
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        assert_eq!([next(), next()], ["final 1 first", "final 2 again"]);
+    }
+
+    #[test]
     fn new_speech_settles_the_segment_that_is_being_written_again() {
         let (worker, finish, next) = rewriter();
         worker.submit_final(1, None, pcm(10), AsrOptions::default());
