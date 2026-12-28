@@ -1,12 +1,11 @@
 //! 받아쓰기의 기록과 사용량.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    moves::{HAND, Move},
     prose,
-    speaker::{self, Cast, SpeakerTurn},
+    speaker::Cast,
     state::{Segment, SegmentState},
 };
 
@@ -36,6 +35,9 @@ pub struct Record {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// 사용자가 화자를 바꾼 것. 한 차례대로다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Move>,
     pub segments: Vec<Segment>,
 }
 
@@ -43,36 +45,6 @@ impl Record {
     /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다.
     pub fn spoken_at(&self) -> u64 {
         self.segments.iter().map(|segment| segment.started_at + segment.audio_ms).fold(self.id, u64::max)
-    }
-
-    /// 받아쓰기를 마친 뒤 구간마다 다시 구한 화자를 넣는다. 번호는 지금 보이는 사람과 맞춘다. 바꾸지 않았으면 false.
-    ///
-    /// 사용자가 이름을 붙인 화자가 다시 구한 결과에 없으면 이름을 잃게 되므로 하나도 넣지 않는다.
-    pub fn look_again(&mut self, found: Vec<(i32, Vec<SpeakerTurn>)>) -> bool {
-        let place = |id: i32| self.segments.iter().position(|segment| segment.id == id);
-        let (places, mut turns): (Vec<usize>, Vec<_>) =
-            found.into_iter().filter_map(|(id, turns)| Some((place(id)?, turns))).unzip();
-        let speakers = |turns: &[SpeakerTurn]| turns.iter().map(|turn| turn.speaker).collect::<BTreeSet<i32>>();
-        let before: Vec<&[SpeakerTurn]> = places.iter().map(|&index| &self.segments[index].turns[..]).collect();
-        let known = speakers(&before.concat());
-        let named: Vec<i32> = self.names.iter().map(|(speaker, _)| *speaker).filter(|s| known.contains(s)).collect();
-        let used = self.segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).max().unwrap_or(0);
-        speaker::renumber(&before, &mut turns, &named, used);
-        let left = speakers(&turns.concat());
-        if left.is_empty() || !named.iter().all(|speaker| left.contains(speaker)) {
-            return false;
-        }
-        let mut changed = false;
-        for (index, turns) in places.into_iter().zip(turns) {
-            let segment = &mut self.segments[index];
-            // 다시 구하니 아무도 없는 구간은 그대로 둔다. 없어진 화자의 것이면 앞 문단의 화자를 따르게 비운다.
-            let stays = turns.is_empty() && speakers(&segment.turns).is_subset(&left);
-            if !stays && segment.turns != turns {
-                segment.turns = turns;
-                changed = true;
-            }
-        }
-        changed
     }
 
     pub fn summary(&self) -> Summary {
@@ -98,7 +70,11 @@ fn total(segments: &[Segment], value: fn(&Segment) -> u64) -> u64 {
 /// 화자의 이름. 사용자가 붙이지 않았으면 번호로 부른다.
 pub fn speaker_name(names: &[(i32, String)], speaker: i32) -> String {
     let given = names.iter().find(|(number, _)| *number == speaker).map(|(_, name)| name.clone());
-    given.unwrap_or_else(|| format!("화자 {speaker}"))
+    given.unwrap_or_else(|| match speaker - HAND {
+        1 => "새 화자".to_owned(),
+        number if number > 1 => format!("새 화자 {number}"),
+        _ => format!("화자 {speaker}"),
+    })
 }
 
 /// 목록에 보여 주는 기록.
@@ -238,60 +214,6 @@ impl Week {
 mod tests {
     use super::*;
 
-    /// 구간마다 한 사람이 말한 기록과, 그렇게 다시 구한 결과.
-    fn alone(speakers: &[i32]) -> Record {
-        let segments = found(speakers).into_iter().map(|(id, turns)| Segment { id, turns, ..Segment::default() });
-        Record { segments: segments.collect(), ..Record::default() }
-    }
-
-    fn found(speakers: &[i32]) -> Vec<(i32, Vec<SpeakerTurn>)> {
-        let turns = |&speaker: &i32| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
-        (0..).zip(speakers.iter().map(turns)).collect()
-    }
-
-    fn speakers(record: &Record) -> Vec<Option<i32>> {
-        record.segments.iter().map(|segment| segment.turns.first().map(|turn| turn.speaker)).collect()
-    }
-
-    #[test]
-    fn a_second_look_joins_and_splits_people_and_keeps_their_numbers() {
-        // 3번은 1번과 같은 사람이고, 2번은 두 사람이다. 다시 구한 번호는 다른 순서로 매겨졌다.
-        let mut record = alone(&[1, 2, 3, 1, 2, 2]);
-        assert!(record.look_again(found(&[2, 1, 2, 2, 1, 3])));
-        assert_eq!(speakers(&record), [1, 2, 1, 1, 2, 4].map(Some));
-        // 같은 결과를 다시 받으면 바뀌는 것이 없고, 결과에 없는 구간과 지운 구간은 건너뛴다.
-        let before = record.clone();
-        assert!(!record.look_again(found(&[2, 1, 2, 2, 1, 3])));
-        let turn = |speaker| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
-        assert!(!record.look_again(vec![(3, turn(1)), (90, turn(2))]));
-        assert!(!record.look_again(Vec::new()));
-        assert_eq!(record, before);
-    }
-
-    #[test]
-    fn a_second_look_that_loses_a_named_speaker_is_not_used() {
-        // 다시 구하니 1번과 3번이 한 사람이다.
-        let mut record = alone(&[1, 2, 3, 1, 2]);
-        record.names = vec![(1, "민지".to_owned()), (3, "지수".to_owned())];
-        let kept = record.clone();
-        assert!(!record.look_again(found(&[1, 2, 1, 1, 2])));
-        assert_eq!(record, kept);
-        // 한 사람에게만 이름을 붙였으면 그 이름이 남는다.
-        record.names.remove(0);
-        assert!(record.look_again(found(&[1, 2, 1, 1, 2])));
-        assert_eq!(speakers(&record), [3, 2, 3, 3, 2].map(Some));
-    }
-
-    #[test]
-    fn a_segment_nobody_was_found_in_keeps_its_speaker() {
-        let mut record = alone(&[1, 2, 3, 2, 1]);
-        let mut look = found(&[1, 2, 1, 2, 1]);
-        (look[1].1, look[2].1) = (Vec::new(), Vec::new());
-        assert!(record.look_again(look));
-        // 3번은 없어졌으므로 앞사람을 따른다.
-        assert_eq!(speakers(&record), [Some(1), Some(2), None, Some(2), Some(1)]);
-    }
-
     #[test]
     fn a_shorter_time_asks_only_when_something_is_deleted() {
         let now = 100 * DAY_MS;
@@ -350,6 +272,7 @@ mod tests {
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],
+            moves: Vec::new(),
             segments: vec![Segment {
                 id: 3,
                 state: SegmentState::Done,

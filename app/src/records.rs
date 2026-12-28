@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
     dictionary::Entry,
+    moves::Move,
     phrases::{Phrase, without_edge_lines},
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
@@ -37,8 +38,10 @@ enum Line<'a> {
         source: Source,
         #[serde(default)]
         names: Vec<(i32, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        moves: Vec<Move>,
     },
-    Segment(std::borrow::Cow<'a, Segment>),
+    Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
 
 /// 메모리에 두는 기록. 구간은 파일에만 있다.
@@ -203,16 +206,28 @@ impl Records {
 
     /// 확정되었거나 그 뒤에 바뀐 구간을 저장한다. 처음 부르면 기록이 생긴다.
     pub fn append(&mut self, record: &Record, segment: &Segment) -> io::Result<()> {
-        self.change(record.id);
-        let path = self.path(record.id);
+        let new = if self.path(record.id).exists() { String::new() } else { head(record) };
+        self.write_more(record.id, &(new + &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))))
+    }
+
+    /// 받아쓰는 도중에 바뀐 머리를 저장한다. 아직 저장한 구간이 없으면 첫 구간과 함께 저장되므로 쓰지 않는다.
+    pub fn append_head(&mut self, record: &Record) -> io::Result<()> {
+        if !self.path(record.id).exists() {
+            return Ok(());
+        }
+        self.write_more(record.id, &head(record))
+    }
+
+    /// 기록 파일의 뒤에 덧붙인다.
+    fn write_more(&mut self, id: u64, lines: &str) -> io::Result<()> {
+        self.change(id);
+        let path = self.path(id);
         let mut text = String::new();
-        if !path.exists() {
-            text += &head(record);
-        } else if !ends_with_newline(&path)? {
+        if path.exists() && !ends_with_newline(&path)? {
             // 앞에서 쓰다가 끊긴 줄에 이어 쓰면 이 구간도 읽을 수 없다.
             text.push('\n');
         }
-        text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
+        text += lines;
         let written =
             File::options().create(true).append(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes()));
         report(&path, written)
@@ -255,7 +270,7 @@ impl Records {
         let path = self.path(record.id);
         let mut text = head(record);
         for segment in &record.segments {
-            text += &line(&Line::Segment(std::borrow::Cow::Borrowed(segment)));
+            text += &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))));
         }
         replace(&path, text.as_bytes(), true)?;
         self.change(record.id);
@@ -396,7 +411,7 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    line(&Line::Head { id: record.id, source: record.source, names: record.names.clone() })
+    line(&Line::Head { id: record.id, source: record.source, names: record.names.clone(), moves: record.moves.clone() })
 }
 
 fn line(line: &Line) -> String {
@@ -430,15 +445,19 @@ pub fn parse(path: &Path) -> Option<Record> {
     let mut record = Record { id, ..Record::default() };
     for line in bytes.split(|&byte| byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()) {
         match line {
-            Line::Head { source, names, .. } => (record.source, record.names) = (source, names),
+            Line::Head { source, names, moves, .. } => {
+                (record.source, record.names, record.moves) = (source, names, moves);
+            }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
-                Some(known) => *known = segment.into_owned(),
-                None => record.segments.push(segment.into_owned()),
+                Some(known) => *known = (*segment).into_owned(),
+                None => record.segments.push((*segment).into_owned()),
             },
         }
     }
     record.segments.retain(|s| s.state == SegmentState::Done);
     record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
+    // 받아쓰는 도중에 화자를 바꾸면 머리만 다시 적는다. 앞서 적은 구간에는 바꾸기 전의 화자가 있다.
+    record.place_all();
     for said in record.segments.iter_mut().filter_map(|s| s.said.as_mut()) {
         // 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
         let mut end = 0;
