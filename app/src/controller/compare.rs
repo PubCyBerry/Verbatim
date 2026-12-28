@@ -125,6 +125,7 @@ impl Controller {
             return false;
         }
         self.yield_writer();
+        self.hush();
         let waiting = canceled.clone();
         spawn("verbatim-slow", move || {
             thread::sleep(SLOW);

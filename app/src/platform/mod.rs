@@ -35,6 +35,18 @@ pub struct Dirs {
     pub native_libs: PathBuf,
 }
 
+/// 저장한 소리를 듣는 중에 알게 된 것. 자리는 ms다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub enum Heard {
+    /// 여기까지 들었다.
+    At(u64),
+    /// 전화가 왔거나 이어폰이 빠졌다. 여기에서 멈춰야 한다.
+    Interrupted(u64),
+    /// 끝까지 들었거나 시스템이 멈췄다.
+    Ended,
+}
+
 /// 배터리에서 읽은 값.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {

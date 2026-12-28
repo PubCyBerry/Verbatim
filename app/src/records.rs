@@ -247,7 +247,6 @@ impl Records {
     }
 
     /// 기록 `id`의 소리를 들을 파일. 없으면 `None`이다. 적다가 앱이 끝난 파일도 끝까지 들리게 고친다. 적고 있는 기록에는 부르지 않는다.
-    #[cfg_attr(not(test), expect(dead_code, reason = "녹음을 듣는 일이 아직 없다"))]
     pub fn tape(&self, id: u64) -> Option<PathBuf> {
         let path = self.sound(id).join(TAPE);
         if !path.exists() {

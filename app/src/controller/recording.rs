@@ -393,6 +393,7 @@ impl Controller {
             (s.recording, s.recording_since, s.replaying) = (true, since, take.replaying);
             s.unheard = Some(Unheard::Opening);
         });
+        self.hush();
         spawn("verbatim-slow", move || {
             thread::sleep(SLOW);
             // 첫 소리가 들어왔거나 다른 받아쓰기를 시작했으면 그대로 둔다.
