@@ -298,10 +298,38 @@ impl Controller {
         }
     }
 
-    /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부.
+    /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부. 처음 모델의 글을 얻은 구간은 기다리지 않는 것으로 본다.
     pub fn is_typing(&self) -> bool {
-        let listening = self.view.read(|s| s.typing() && (s.recording || s.held));
-        listening || self.view.typed().iter().any(|segment| segment.pending())
+        let rewriting = self.rewriting.load(Ordering::SeqCst);
+        self.hears_typing() || self.view.typed().iter().any(|segment| segment.pending() && segment.id != rewriting)
+    }
+
+    fn hears_typing(&self) -> bool {
+        self.view.read(|s| s.typing() && (s.recording || s.held))
+    }
+
+    /// 음성 키보드가 닫혔거나 입력란을 떠났을 때 부른다. 이미 한 말은 다시 받아쓰지 않고 처음 모델의 글로 바로 확정한다.
+    pub fn settle_typing(&self) {
+        if let Some(before) = self.end_of_typing() {
+            self.with_worker(|worker| worker.settle(before));
+        }
+    }
+
+    /// 음성 키보드로 지금까지 한 말의 구간은 모두 이보다 번호가 작다. 기다리는 말이 없으면 `None`.
+    pub(super) fn end_of_typing(&self) -> Option<i32> {
+        if self.hears_typing() {
+            // 멈춘 뒤에 끝나는 구간도 떠나기 전에 한 말이다.
+            return Some(i32::MAX);
+        }
+        self.view.typed().iter().filter(|s| s.pending()).map(|s| s.id + 1).max()
+    }
+
+    /// 다시 받아쓰는 구간의 글을 보냈거나 손대서 `forgotten`이면, 다시 받아쓰기를 멈춘다. 그 결과는 입력란에 넣지 않는다.
+    pub fn settle_forgotten(&self, forgotten: impl Fn(i32) -> bool) {
+        let id = self.rewriting.load(Ordering::SeqCst);
+        if id >= 0 && forgotten(id) && self.view.typed().iter().any(|s| s.id == id && s.pending()) {
+            self.with_worker(|worker| worker.settle(id + 1));
+        }
     }
 
     /// 음성 키보드의 받아쓰기에서 다음에 열릴 구간의 번호.
@@ -339,6 +367,7 @@ impl Controller {
         // 견주느라 닫은 모델은 멈춘 뒤에 다시 열린다. 그동안 한 말은 모아 둔다.
         self.stop_comparing();
         let first = self.next_segment.load(Ordering::Relaxed);
+        self.with_worker(|worker| worker.rewrite_from(first));
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
@@ -547,8 +576,44 @@ impl Controller {
                     }
                 });
             }
+            AsrEvent::First { id, result } => self.on_first(id, result),
             AsrEvent::Final { id, result, pcm } => self.on_final(id, result, pcm),
         }
+    }
+
+    /// 다시 받아쓰는 동안 처음 모델의 글을 보인다. 그사이에 보내거나 입력란을 떠나도 이 글은 남는다.
+    fn on_first(&self, id: i32, result: Transcript) {
+        self.rewriting.store(id, Ordering::SeqCst);
+        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let (said, words) = self.correct(result.text, result.words);
+        let Some(mut owner) = self.owner(id) else { return };
+        if result.language.is_some() {
+            owner.language = result.language;
+        }
+        let refined = self.refine(&said, &words, &owner);
+        // 입력란에서는 이대로 보낼 수 있으므로 다듬은 글을 보인다. 앱의 화면은 빠지는 말을 확정할 때 보여 준다.
+        let shown = match owner.source {
+            Source::Keyboard => &refined.text,
+            Source::App => &said,
+        };
+        let shown = shown.trim_end_matches(['.', '。']).to_owned();
+        if owner.source == Source::Keyboard {
+            self.hear_tongue(&refined.text, owner.language.as_deref());
+        }
+        self.edit(id, |s| {
+            if s.pending() {
+                s.text = shown;
+            }
+        });
+        if refined.text.is_empty() {
+            return;
+        }
+        self.keep_first(id, |s| {
+            s.state = SegmentState::Done;
+            (s.text, s.words, s.language) = (said, words, owner.language);
+            s.set_refined(refined);
+            (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
+        });
     }
 
     fn on_final(&self, id: i32, result: Transcript, pcm: Vec<f32>) {

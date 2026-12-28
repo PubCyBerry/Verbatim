@@ -70,6 +70,8 @@ pub struct Controller {
     engine: RwLock<Option<Engine>>,
     /// 말이 끝난 구간을 다시 받아쓰는 모델. `engine`이 열린 뒤에 열고 함께 닫는다.
     second: Second,
+    /// 처음 모델의 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
+    rewriting: AtomicI32,
     /// 전사 모델을 바꿔도 화자 번호가 이어지도록 `engine`과 따로 열고 닫는다.
     labeler: RwLock<Option<SpeakerLabeler>>,
     recording: Mutex<Option<Recording>>,
@@ -163,6 +165,7 @@ impl Controller {
             reload_queued: AtomicBool::new(false),
             engine: RwLock::new(None),
             second: Second::default(),
+            rewriting: AtomicI32::new(-1),
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),

@@ -353,6 +353,19 @@ impl Controller {
         self.finish(sessions);
     }
 
+    /// 다시 받아쓰는 동안 앱이 종료되어도 처음 글은 기록에 남게 한다. 구간은 아직 확정하지 않는다.
+    pub(super) fn keep_first(&self, id: i32, write: impl FnOnce(&mut Segment)) {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let find = |d: &&mut Dictation| d.record.segments.iter().any(|s| s.id == id);
+        let Some(dictation) = sessions.all_mut().find(find) else { return };
+        let segment = dictation.record.segments.iter().find(|s| s.id == id && s.pending());
+        let Some(mut segment) = segment.filter(|_| dictation.saved && keep != Keep::Never).cloned() else { return };
+        write(&mut segment);
+        let written = self.records.lock().unwrap().append(&dictation.record, &segment);
+        written.unwrap_or_else(|e| self.warn(dictation, &e));
+    }
+
     /// 화자 구분 모델을 닫아 결과가 오지 않을 구간을 더 기다리지 않는다.
     pub(super) fn stop_labeling(&self) {
         let mut sessions = self.sessions.lock().unwrap();
@@ -787,6 +800,8 @@ mod tests {
         settings::Change,
         speaker::SpeakerTurn,
     };
+
+    use verbatim_engine::{asr::Transcript, worker::AsrEvent};
 
     use super::*;
     use crate::{platform::Dirs, records::Records};
@@ -1843,6 +1858,91 @@ mod tests {
         finish(controller, 1, "두번째 문장");
         assert_eq!((count(&dir, "첫번째"), count(&dir, "두번째")), (once, once));
         assert_eq!(count(&dir, "문장"), once * 2);
+    }
+
+    /// 처음 모델이 구간의 글을 얻었고, 다른 모델로 다시 받아쓰기 시작했다.
+    fn hear_first(controller: &Controller, id: i32, text: &str) {
+        controller.edit(id, |s| s.state = SegmentState::Queued);
+        controller.on_asr(AsrEvent::First { id, result: Transcript::written(text, 1000, 100) });
+    }
+
+    #[test]
+    fn the_first_text_is_shown_and_kept_while_it_is_written_again() {
+        for source in [Source::App, Source::Keyboard] {
+            let (controller, dir) = controller();
+            start(controller, false, source, true, 0);
+            controller.start_segment(0);
+            stop(controller);
+            hear_first(controller, 0, "음 처음 글.");
+            // 입력란에서는 이대로 보낼 수 있다. 앱에서는 빠지는 말을 확정할 때 보여 준다.
+            let segment = match source {
+                Source::App => controller.view.segments().remove(0),
+                Source::Keyboard => controller.view.typed().remove(0),
+            };
+            let shown = if source == Source::App { "음 처음 글" } else { "처음 글" };
+            assert_eq!((segment.text.as_str(), segment.pending(), controller.busy()), (shown, true, true));
+            // 앱이 여기에서 종료되어도 남는다.
+            assert_eq!(after_restart(&dir), ["처음 글."]);
+            finish(controller, 0, "다시 받아쓴 글.");
+            assert_eq!(
+                (saved(controller), after_restart(&dir)),
+                (vec!["다시 받아쓴 글.".to_owned()], vec!["다시 받아쓴 글.".to_owned()])
+            );
+        }
+        // 남기지 않는 받아쓰기와 버린 받아쓰기는 남지 않는다.
+        for kept in [false, true] {
+            let (controller, dir) = controller();
+            start(controller, false, Source::Keyboard, kept, 0);
+            controller.start_segment(0);
+            stop(controller);
+            hear_first(controller, 0, "처음 글.");
+            controller.discard(Source::Keyboard);
+            assert!(saved(controller).is_empty() && after_restart(&dir).is_empty(), "{kept}");
+        }
+    }
+
+    #[test]
+    fn moving_to_a_password_keeps_what_is_only_being_written_again() {
+        // 다시 받아쓰지 않았으면 이미 끝났을 받아쓰기다. 뒤의 구간이 남았거나 듣고 있으면 비밀번호를 말했을 수 있다.
+        for (more, listening, kept) in [(false, false, true), (true, false, false), (false, true, false)] {
+            let (controller, dir) = controller();
+            start(controller, false, Source::Keyboard, true, 0);
+            controller.start_segment(0);
+            if more {
+                controller.start_segment(1);
+                controller.edit(1, |s| s.state = SegmentState::Queued);
+            }
+            if !listening {
+                stop(controller);
+            }
+            hear_first(controller, 0, "앞 칸의 글.");
+            controller.abandon_typing();
+            finish(controller, 0, "앞 칸의 글.");
+            stop(controller);
+            let left = if kept { vec!["앞 칸의 글.".to_owned()] } else { Vec::new() };
+            assert_eq!((saved(controller), after_restart(&dir)), (left.clone(), left), "{more} {listening}");
+        }
+    }
+
+    #[test]
+    fn leaving_the_field_settles_only_what_was_typed_by_voice() {
+        let (controller, _dir) = controller();
+        assert_eq!(controller.end_of_typing(), None);
+        start(controller, false, Source::App, true, 0);
+        controller.start_segment(0);
+        // 앱에서 듣는 동안 키보드가 닫혀도 앱의 말은 다시 받아쓴다.
+        assert_eq!(controller.end_of_typing(), None);
+        stop(controller);
+        finish(controller, 0, "앱의 글");
+        start(controller, false, Source::Keyboard, true, 1);
+        controller.start_segment(1);
+        // 멈춘 뒤에 끝나는 구간까지다.
+        assert_eq!(controller.end_of_typing(), Some(i32::MAX));
+        controller.edit(1, |s| s.state = SegmentState::Queued);
+        stop(controller);
+        assert_eq!(controller.end_of_typing(), Some(2));
+        finish(controller, 1, "입력란의 글");
+        assert_eq!(controller.end_of_typing(), None);
     }
 
     #[test]

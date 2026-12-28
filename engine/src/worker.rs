@@ -2,6 +2,7 @@
 //!
 //! 작업은 두 종류다.
 //! - final: VAD가 닫은 구간. 들어온 순서대로 빠짐없이 실행한다.
+//!   처음 모델의 글을 얻은 뒤 다른 모델로 다시 받아쓰면 그 글부터 알리고, 다른 일이 기다리면 다시 받아쓰지 않는다.
 //! - partial: 말하는 중인 구간의 중간 결과. 하나만 두고, final이 들어오면 실행 중이던 partial을 중단한다.
 
 use std::{
@@ -22,6 +23,11 @@ use crate::asr::{Abort, AsrOptions, Transcript};
 /// 작업의 결과. 전사 스레드에서 전달한다.
 pub enum AsrEvent {
     Partial {
+        id: i32,
+        result: Transcript,
+    },
+    /// 다시 받아쓰기 전에 알리는, 처음 모델의 확정할 글. 다시 받아쓴 결과는 `Final`로 온다.
+    First {
         id: i32,
         result: Transcript,
     },
@@ -60,6 +66,10 @@ struct Queue {
     running: Option<(Kind, i32)>,
     /// 실행 중인 작업의 결과를 버릴지 여부.
     discard: bool,
+    /// 실행 중인 final을 다시 받아쓰는 중인지 여부. 이때 중단하면 처음 글이 결과가 된다.
+    rewriting: bool,
+    /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다.
+    plain_before: i32,
     closed: bool,
     /// 끝까지 실행한 전사에서 잰 시간.
     cost: Cost,
@@ -102,7 +112,23 @@ pub struct AsrWorker {
 impl AsrWorker {
     /// `transcribe`는 전사 스레드에서만 부르고, `abort`가 켜지면 일찍 끝나야 한다.
     pub fn new(
+        transcribe: impl FnMut(&[f32], &AsrOptions) -> Transcript + Send + 'static,
+        abort: Abort,
+        fixed_cost: bool,
+        listener: impl Fn(AsrEvent) + Send + Sync + 'static,
+    ) -> Self {
+        Self::rewriting(transcribe, |said, _, _, _| said, abort, fixed_cost, listener)
+    }
+
+    /// final의 글을 얻은 뒤 `rewrite`로 다시 받아쓰는 worker.
+    ///
+    /// `rewrite`는 다시 받아쓰기 직전에 마지막 인자에 처음 글을 넣어 부른다. `false`면 다시 받아쓰지 않고 처음 글을 돌려줘야 한다. `abort`가
+    /// 켜지면 일찍 끝내고 처음 글을 돌려줘야 한다.
+    pub fn rewriting(
         mut transcribe: impl FnMut(&[f32], &AsrOptions) -> Transcript + Send + 'static,
+        mut rewrite: impl FnMut(Transcript, &[f32], &AsrOptions, &dyn Fn(&Transcript) -> bool) -> Transcript
+        + Send
+        + 'static,
         abort: Abort,
         fixed_cost: bool,
         listener: impl Fn(AsrEvent) + Send + Sync + 'static,
@@ -139,7 +165,7 @@ impl AsrWorker {
                     if inherited {
                         job.options.language = known.map(|(_, language)| language.clone());
                     }
-                    let result = transcribe(&job.pcm, &job.options);
+                    let mut result = transcribe(&job.pcm, &job.options);
                     if auto
                         && result.keep_language
                         && let Some(language) = &result.language
@@ -152,6 +178,9 @@ impl AsrWorker {
                         && let Some(language) = &result.language
                     {
                         heard = Some((job.id, language.clone()));
+                    }
+                    if job.kind == Kind::Final {
+                        result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(job.id, said));
                     }
                     worker.finish(job, result);
                 }
@@ -171,6 +200,21 @@ impl AsrWorker {
         }
         self.shared.wake.notify_one();
         self.shared.notify_pending(&queue);
+    }
+
+    /// 번호가 `before`보다 작은 구간은 다시 받아쓰지 않고, 다시 받아쓰는 중이면 멈춰 처음 글로 확정한다. 나중에 넣는 구간도 같다.
+    pub fn settle(&self, before: i32) {
+        let mut queue = self.shared.lock();
+        queue.plain_before = queue.plain_before.max(before);
+        if queue.rewriting && queue.running.is_some_and(|(_, id)| id < before) {
+            self.shared.abort.set(true);
+        }
+    }
+
+    /// 번호가 `first`부터인 구간은 [`settle`](Self::settle)을 부른 뒤라도 다시 받아쓴다. 받아쓰기를 새로 시작할 때 부른다.
+    pub fn rewrite_from(&self, first: i32) {
+        let queue = &mut self.shared.lock();
+        queue.plain_before = queue.plain_before.min(first);
     }
 
     /// 엔진이 쉬고 있을 때만 받아들인다. 받아들였으면 true.
@@ -232,6 +276,19 @@ impl AsrWorker {
 }
 
 impl Shared {
+    /// 다시 받아써도 되면 처음 글을 알리고 `true`를 돌려준다.
+    fn begin_rewrite(&self, id: i32, said: &Transcript) -> bool {
+        let mut queue = self.lock();
+        // 뒤의 구간이 기다리면 말할수록 밀린다.
+        if queue.discard || !queue.finals.is_empty() || id < queue.plain_before {
+            return false;
+        }
+        queue.rewriting = true;
+        drop(queue);
+        (self.listener)(AsrEvent::First { id, result: said.clone() });
+        true
+    }
+
     fn discard(&self, queue: &mut Queue, cancelled: impl Fn(i32) -> bool) {
         queue.finals.retain(|job| !cancelled(job.id));
         queue.partial.take_if(|job| cancelled(job.id));
@@ -250,7 +307,7 @@ impl Shared {
             }
             if let Some(job) = queue.finals.pop_front().or_else(|| queue.partial.take()) {
                 queue.running = Some((job.kind, job.id));
-                queue.discard = false;
+                (queue.discard, queue.rewriting) = (false, false);
                 // running을 바꾸는 lock 안에서 신호를 꺼야, 그 직전에 partial을 중단하려던 신호가 final을 중단시키지 않는다.
                 self.abort.set(false);
                 return Some(job);
@@ -359,6 +416,7 @@ mod tests {
                     let state = if result.aborted() { "aborted" } else { &result.text };
                     format!("final {id} {state} {}", pcm.len())
                 }
+                AsrEvent::First { id, result } => format!("first {id} {}", result.text),
                 AsrEvent::Pending(n) => format!("pending {n}"),
             }
         }
@@ -423,7 +481,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
             }
         };
         assert!(worker.offer_partial(1, None, pcm(10), AsrOptions { retry: true, ..Default::default() }));
@@ -449,6 +507,92 @@ mod tests {
         assert_eq!(paces[0], paces[1]);
     }
 
+    /// 다시 받아쓰는 worker. 끝내라고 하거나 중단할 때까지 다시 받아쓴다.
+    fn rewriter() -> (AsrWorker, Sender<()>, impl Fn() -> String) {
+        let (event, events) = mpsc::channel();
+        let (finish, finished) = mpsc::channel::<()>();
+        let abort = Abort::default();
+        let signal = abort.clone();
+        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("first", pcm.len() as u64, 10, false);
+        let rewrite = move |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            if !begin(&said) {
+                return said;
+            }
+            while !signal.is_set() {
+                if finished.recv_timeout(Duration::from_millis(1)).is_ok() {
+                    return said.rewritten(Transcript::fake("again", 10, 1, false), 1).0;
+                }
+            }
+            said
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, false, move |e| {
+            let told = match e {
+                AsrEvent::Partial { id, result } => format!("partial {id} {}", result.text),
+                AsrEvent::First { id, result } => format!("first {id} {}", result.text),
+                AsrEvent::Final { id, result, .. } => format!("final {id} {}", result.text),
+                AsrEvent::Pending(_) => return,
+            };
+            event.send(told).unwrap();
+        });
+        (worker, finish, move || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives"))
+    }
+
+    #[test]
+    fn the_first_text_is_told_before_it_is_written_again() {
+        let (worker, finish, next) = rewriter();
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 1 first");
+        assert!(!worker.is_idle());
+        finish.send(()).unwrap();
+        assert_eq!(next(), "final 1 again");
+        // 중간 결과는 다시 받아쓰지 않는다.
+        while !worker.offer_partial(2, None, pcm(10), AsrOptions::default()) {}
+        assert_eq!(next(), "partial 2 first");
+    }
+
+    #[test]
+    fn a_segment_with_others_behind_it_is_not_written_again() {
+        let (worker, finish, next) = rewriter();
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 1 first");
+        worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        worker.submit_final(3, None, pcm(10), AsrOptions::default());
+        finish.send(()).unwrap();
+        assert_eq!([next(), next(), next()], ["final 1 again", "final 2 first", "first 3 first"]);
+        finish.send(()).unwrap();
+        assert_eq!(next(), "final 3 again");
+    }
+
+    #[test]
+    fn leaving_settles_what_was_said_with_the_first_text() {
+        let (worker, finish, next) = rewriter();
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 1 first");
+        worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        // 앞 구간만 끝내면 뒤의 구간은 다시 받아쓴다.
+        worker.settle(2);
+        assert_eq!([next(), next()], ["final 1 first", "first 2 first"]);
+        worker.settle(i32::MAX);
+        assert_eq!(next(), "final 2 first");
+        // 떠난 뒤에 넣은 마지막 말도 같다.
+        worker.submit_final(3, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "final 3 first");
+        // 새로 시작한 받아쓰기는 다시 받아쓴다.
+        worker.rewrite_from(4);
+        worker.submit_final(3, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "final 3 first");
+        worker.submit_final(4, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 4 first");
+        finish.send(()).unwrap();
+        assert_eq!(next(), "final 4 again");
+        // 버리면 결과가 오지 않는다.
+        worker.submit_final(5, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 5 first");
+        worker.cancel(|id| id == 5);
+        worker.submit_final(6, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 6 first");
+    }
+
     #[test]
     fn a_segment_keeps_the_language_it_was_changed_to() {
         let (event, events) = mpsc::channel();
@@ -464,7 +608,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
             }
         };
         let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
@@ -502,7 +646,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
             }
         };
         for (len, heard) in [(10, "en"), (200, "ko")] {
@@ -526,7 +670,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
             }
         };
         let korean = Some("ko".to_owned());

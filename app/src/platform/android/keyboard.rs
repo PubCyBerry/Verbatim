@@ -2340,6 +2340,13 @@ impl Keyboard {
         Ok(self.site.stays(&site, true) && self.hint == read_hint(env, editor)?)
     }
 
+    /// 말한 글을 보냈거나 손대서 최종 결과를 넣지 않게 되었으면 다시 받아쓰지 않게 한다.
+    fn let_go(&self) {
+        if let Some(typing) = &self.typing {
+            controller().settle_forgotten(|id| !typing.expects(id));
+        }
+    }
+
     /// 입력란을 떠나기 전에, 돌아와 이어 말할 때 넣을 마침표를 기억한다.
     fn leave(&mut self) {
         if let Some(mut typing) = self.typing.clone() {
@@ -2712,6 +2719,7 @@ impl Keyboard {
             if self.field.secret && !stays {
                 controller().abandon_typing();
             }
+            controller().settle_typing();
         }
         let skip = |env: &mut JNIEnv, e| {
             error!("Verbatim", "keyboard: {}", describe(env, e));
@@ -2783,6 +2791,7 @@ impl Keyboard {
             if self.field.secret {
                 controller().abandon_typing();
             }
+            controller().settle_typing();
         }
         // 다른 칸이면 고치려고 옮긴 커서가 아니다.
         self.came_from = came_from.filter(|_| stays);
@@ -3275,7 +3284,9 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
             (keyboard.typing, keyboard.fixing) = (None, None);
             controller().stop_typing();
             controller().abandon_typing();
+            controller().settle_typing();
         })?;
+        keyboard.let_go();
         if keyboard.first {
             keyboard.turn.show(uptime());
         }
@@ -3307,7 +3318,11 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
                 return Ok(());
             }
             let listens = matches!(event, Event::Level(_));
-            with_keyboard(env, |keyboard, env| env.with_local_frame(64, |env| keyboard.on_event(env, event)));
+            with_keyboard(env, |keyboard, env| {
+                env.with_local_frame(64, |env| keyboard.on_event(env, event))?;
+                keyboard.let_go();
+                Ok(())
+            });
             if listens && is_lost(env) {
                 error!("Verbatim", "keyboard: it was listening without being seen");
                 close(env, Closing::Now);
@@ -3372,7 +3387,11 @@ extern "system" fn on_update_selection(
 ) {
     let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
     run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
-    with_keyboard(&mut env, |keyboard, env| keyboard.select(env, Cursor { start, end, composed: composed_end }));
+    with_keyboard(&mut env, |keyboard, env| {
+        keyboard.select(env, Cursor { start, end, composed: composed_end })?;
+        keyboard.let_go();
+        Ok(())
+    });
 }
 
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
@@ -3500,6 +3519,8 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     }
     // 키보드의 화면이 없어도 듣고 있을 수 있다.
     controller().stop_typing();
+    // 닫힌 뒤에는 최종 결과를 잠깐만 기다린다.
+    controller().settle_typing();
 }
 
 /// 화면을 돌려 닫힌 입력란이 `time`(ms) 뒤까지 다시 열리지 않고 기다릴 만큼 기다렸으면 멈춘다.

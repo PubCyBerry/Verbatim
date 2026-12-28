@@ -109,3 +109,56 @@ fn what_is_said_after_the_text_is_touched_is_left_as_it_is() {
         }
     }
 }
+
+fn heard(id: i32, state: SegmentState, text: &str) -> Segment {
+    Segment { id, state, text: text.to_owned(), language: Some("ko".to_owned()), ..Segment::default() }
+}
+
+/// 말을 마쳤고, 처음 모델의 글을 보이며 다시 받아쓰는 중인 키보드. 중간 결과에는 말의 앞부분만 있었다.
+fn rewriting(app: App) -> Keyboard {
+    let mut keyboard = Keyboard::new(app, FIELD, false, ("", ""));
+    keyboard.next = 1;
+    keyboard.hear(&heard(0, SegmentState::Listening, "내일 세 시에"));
+    keyboard.wait(100);
+    keyboard.listening = false;
+    keyboard.hear(&heard(0, SegmentState::Queued, "내일 세 시에 본관에서 봐"));
+    keyboard.wait(100);
+    keyboard
+}
+
+/// 다시 받아쓰는 동안 바로 보내도 처음 모델의 글이 온전히 들어가고, 늦게 온 글이 빈 칸에 다시 적히지 않는다.
+#[test]
+fn sending_while_it_is_written_again_sends_the_whole_first_text() {
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        let mut keyboard = rewriting(app);
+        assert_eq!(keyboard.input.text(), "내일 세 시에 본관에서 봐", "{app:?}");
+        keyboard.touch();
+        keyboard.input.clear();
+        keyboard.reopen_once();
+        keyboard.wait(100);
+        keyboard.hear(&heard(0, SegmentState::Done, "내일 세 시에 본관에서 봐요."));
+        keyboard.wait(1500);
+        assert_eq!(keyboard.input.text(), "", "{app:?}");
+        // 보낸 구간은 더 기다리지 않으므로 다시 받아쓰기를 멈춰도 된다.
+        assert!(!keyboard.typing.expects(0) && keyboard.typing.expects(1), "{app:?}");
+    }
+}
+
+/// 다시 받아쓰는 동안 키보드를 닫으면, 처음 모델의 글로 확정한 결과가 들어간다.
+#[test]
+fn closing_while_it_is_written_again_leaves_the_whole_first_text() {
+    for (shown, app) in [(true, App::Plain), (false, App::Plain), (true, App::Messenger), (false, App::Messenger)] {
+        let mut keyboard = match shown {
+            true => rewriting(app),
+            false => Keyboard::new(app, FIELD, false, ("", "")),
+        };
+        if !shown {
+            keyboard.next = 1;
+            keyboard.hear(&heard(0, SegmentState::Listening, "내일 세 시에"));
+        }
+        keyboard.part();
+        assert!(keyboard.late(&heard(0, SegmentState::Queued, "내일 세 시에 본관에서 봐")));
+        assert!(keyboard.late(&heard(0, SegmentState::Done, "내일 세 시에 본관에서 봐.")));
+        assert_eq!(keyboard.input.text(), "내일 세 시에 본관에서 봐", "{app:?} {shown}");
+    }
+}
