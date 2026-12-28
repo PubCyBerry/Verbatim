@@ -489,8 +489,12 @@ impl Reading {
             let (all, color) = (0..line.letters.units().len(), room.colors.ink_3);
             let look = Look::paint(|painter| painter.glyphs(&line.letters, all, 0.0, metrics.baseline, PROSE, color));
             let rect = Rect::new(left, self.origin, line.width, metrics.line);
-            let mut item = Item::new(Id::one("silent"), rect, look).node(Role::Text, text);
+            let mut item = Item::new(Id::one("silent"), rect, look);
             item.enter = Enter::Fade;
+            // 마이크를 여는 동안에는 적는 글이 없다. 이름이 빈 것을 화면 낭독기에 내놓지 않는다.
+            if !text.is_empty() {
+                item = item.node(Role::Text, text);
+            }
             items.push(item);
             silent = Some(line.width);
         }

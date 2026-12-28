@@ -207,6 +207,7 @@ fn the_bar_says_why_nothing_is_heard() {
     rig.tell(1200);
     rig.frame(1300);
     rig.at("완료");
+    assert!(rig.find("").is_none(), "nothing without a name is read aloud");
     rig.state.unheard = Some(Unheard::Slow);
     rig.tell(1400);
     rig.frame(1500);

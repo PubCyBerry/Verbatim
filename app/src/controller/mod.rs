@@ -276,6 +276,7 @@ impl Controller {
             || self.engine.is_poisoned()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
+            || self.released.is_poisoned()
             || self.backlog.is_poisoned()
             || self.asking.is_poisoned()
             || self.field.is_poisoned()

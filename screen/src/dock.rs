@@ -216,7 +216,7 @@ impl Dock {
         pill.solid = wide;
         if face == Face::Transcribing {
             pill = pill.node(Role::Text, "전사 중");
-        } else if let Some(why) = unheard.filter(|_| face == Face::Live) {
+        } else if let Some(why) = unheard.filter(|why| face == Face::Live && !why.text().is_empty()) {
             pill = pill.node(Role::Text, why.text());
         }
         items.push(pill);
