@@ -32,6 +32,20 @@ const MIN_SOUND: usize = 4;
 /// 소리로 찾는 한 낱말의 가장 짧은 길이(글자). "전자결재"와 "전자결제"는 네 글자인데 둘 다 맞는 말이다.
 const MIN_SOUND_WORD: usize = 5;
 
+/// 성의 뒤에 붙여 부르는 직함. "윤이사"처럼 세 글자여도 소리로 찾는다.
+#[rustfmt::skip]
+const TITLES: [&str; 24] = [
+    "이사", "과장", "대리", "부장", "차장", "팀장", "실장", "사장", "상무", "전무", "대표", "책임", "선임", "수석", "주임", "회장", "소장", "원장",
+    "국장", "반장", "위원", "고문", "교수", "본부장",
+];
+
+/// 성의 뒤에 붙는, 직함이 아닌 일의 이름. "백이사"와 소리가 같은 "배기사"는 배씨인 기사일 수 있다.
+const JOBS: [&str; 8] = ["기사", "의사", "교사", "박사", "판사", "검사", "감사", "간사"];
+
+/// 한 글자 성.
+const SURNAMES: &str = "김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선\
+    설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈";
+
 /// 단어 뒤에 붙는 조사와 서술어. 단어 뒤의 한글이 이 가운데 하나가 아니면 더 긴 다른 말의 앞부분으로 본다.
 const PARTICLES: &str = "은 는 이 가 을 를 의 에 에는 에도 에만 에서 에서는 에서도 에서만 에게 에게는 에게도 에게서 \
     께 께서 께서는 한테 한테는 한테서 와 와는 와의 과 과는 과의 랑 이랑 하고 로 로는 로도 로서 로써 으로 으로는 으로도 \
@@ -77,6 +91,8 @@ struct Pattern<'a> {
     listed: bool,
     /// 소리로도 찾을 이름이면 그 소리.
     sound: Option<Vec<sound::Syllable>>,
+    /// 성과 직함으로 된 이름인지 여부. "윤이사"
+    titled: bool,
 }
 
 /// 글의 `start`부터 `end` 앞까지를 `word`로 바꾼다.
@@ -110,8 +126,9 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     for Entry { word, heard } in entries {
         let pattern = |form: &str, listed: bool| {
             let form = self::letters(form);
-            let sound = (!listed).then(|| heard_as(&form)).flatten();
-            Pattern { form, word, listed, sound }
+            let titled = !listed && is_titled(&form.iter().map(|letter| letter.char).collect::<String>(), &TITLES);
+            let sound = (!listed).then(|| heard_as(&form, titled)).flatten();
+            Pattern { form, word, listed, sound, titled }
         };
         patterns.push(pattern(word, false));
         patterns.extend(heard.iter().map(|form| pattern(form, true)));
@@ -139,10 +156,16 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     fixes
 }
 
-/// 단어를 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이거나 긴 한 낱말이어야 한다.
-fn heard_as(form: &[Letter]) -> Option<Vec<sound::Syllable>> {
+/// 성 한 글자와 `titles` 가운데 하나로 된 이름인지 여부. 뒤에 "님"이 있어도 된다.
+fn is_titled(name: &str, titles: &[&str]) -> bool {
+    let name = name.strip_suffix('님').unwrap_or(name);
+    name.chars().next().is_some_and(|first| SURNAMES.contains(first) && titles.contains(&&name[first.len_utf8()..]))
+}
+
+/// 단어를 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이거나, 긴 한 낱말이거나, 성과 직함으로 된 이름이어야 한다.
+fn heard_as(form: &[Letter], titled: bool) -> Option<Vec<sound::Syllable>> {
     let parted = form.iter().skip(1).any(|letter| letter.spaced);
-    (form.len() >= if parted { MIN_SOUND } else { MIN_SOUND_WORD })
+    (titled || form.len() >= if parted { MIN_SOUND } else { MIN_SOUND_WORD })
         .then(|| sound::read(form.iter().map(|letter| letter.char)))
         .flatten()
 }
@@ -174,6 +197,7 @@ impl Pattern<'_> {
         // 가운뎃소리는 이어 읽어도 바뀌지 않으므로 먼저 본다.
         let vowels = || found.iter().zip(&self.form).all(|(l, f)| sound::vowel(l.char) == sound::vowel(f.char));
         let after = &text[found[found.len() - 1].end..];
+        let after = if self.titled { after.strip_prefix('님').unwrap_or(after) } else { after };
         vowels()
             && ends_word(after)
             && self.spaced_alike(found, after)
@@ -182,6 +206,11 @@ impl Pattern<'_> {
 
     /// `letters`의 맨 앞에 있는 말에서 이 이름과 다르게 적힌 낱말이 흔한 말인지 여부. 낱말은 이 이름의 띄어쓰기로 나눈다.
     fn differs_by_a_common_word(&self, letters: &[Letter]) -> bool {
+        if self.titled {
+            // "채부장"과 "배기사"는 다른 사람의 이름일 수 있다.
+            let found = letters[..self.form.len()].iter().map(|letter| letter.char).collect::<String>();
+            return is_common(&found) || is_titled(&found, &TITLES) || is_titled(&found, &JOBS);
+        }
         let mut at = 0;
         self.form.chunk_by(|_, next| !next.spaced).any(|word| {
             let found = &letters[at..at + word.len()];
@@ -441,6 +470,32 @@ mod tests {
         assert_eq!(fixed("전자결재 서류", &[entry("전자 결재", &[])]), "전자 결재 서류");
         // 꼭 바꿀 말은 사용자가 적는다.
         assert_eq!(fixed("전자결제 서류", &[entry("전자 결재", &["전자 결제"])]), "전자 결재 서류");
+    }
+
+    #[test]
+    fn a_surname_with_a_title_is_found_by_its_sound() {
+        let entries = ["윤이사", "임이사님", "신 이사", "배대리"].map(|word| entry(word, &[]));
+        for (text, wanted) in [
+            ("유니사가 말했어", "윤이사가 말했어"),
+            ("유니사님은 언제 오세요?", "윤이사님은 언제 오세요?"),
+            ("이미사님께 여쭤볼게요", "임이사님께 여쭤볼게요"),
+            ("시니사 자리예요", "신 이사 자리예요"),
+            ("베대리한테 줘", "배대리한테 줘"),
+        ] {
+            assert_eq!(fixed(text, &entries), wanted);
+        }
+        kept(&[
+            // 다른 사람일 수 있다.
+            ("정이사", "정의사가 왔어"),
+            ("백이사", "배기사님이 왔어"),
+            ("체부장", "채부장이 왔어"),
+            // 더 긴 말이거나 띄어 쓴 다른 말이다.
+            ("윤이사", "유니사업부에서 왔어"),
+            ("임이사", "이미 사 왔어"),
+            ("윤이사", "유니 사과를 샀어"),
+            // 성과 직함이 아니면 짧은 낱말은 소리로 찾지 않는다.
+            ("이펭", "입행 동기들"),
+        ]);
     }
 
     #[test]
