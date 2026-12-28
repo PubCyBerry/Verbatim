@@ -4,6 +4,7 @@ use verbatim_core::{
     catalog::{self, Model},
     ipc::Command,
     keyboard::Setup,
+    record::{Keep, describe_tape},
     screenshot,
     settings::Change,
     state::TidyNeed,
@@ -35,6 +36,7 @@ const TIDY: u64 = 14;
 const SCREENSHOTS: u64 = 15;
 const CAPITALS: u64 = 16;
 const DOUBLE_SPACE: u64 = 17;
+const TAPE: u64 = 19;
 
 #[derive(Default)]
 pub struct Settings {
@@ -95,7 +97,13 @@ impl Page for Settings {
             stack.group("다른 앱", rows, living, room);
         }
 
+        let tape = Row::new(TAPE, "녹음도 저장").detail(describe_tape(settings.keep));
         let rows = vec![
+            // 기록을 남기지 않으면 켜도 저장하지 않는다.
+            match settings.keep {
+                Keep::Never => tape.opens(Act::Show(Window::Keep)),
+                _ => tape.switch(settings.tape),
+            },
             Row::new(KEEP, "이 기기에 두는 기간").value(settings.keep.label()).opens(Act::Show(Window::Keep)),
             Row::new(CLEAR, "모두 지우기").opens(Act::Show(Window::ClearRecords)),
         ];
@@ -113,6 +121,7 @@ impl Page for Settings {
             CAPITALS => (settings.capitals, Change::Capitals),
             DOUBLE_SPACE => (settings.double_space, Change::DoubleSpace),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
+            TAPE => (settings.tape, Change::Tape),
             SCREENSHOTS if !data.state.sees_images => return flip(true, Command::AllowImages),
             SCREENSHOTS => (settings.screenshots, Change::Screenshots),
             _ => return Vec::new(),
@@ -127,6 +136,17 @@ mod tests {
 
     use super::*;
     use crate::fake::FakeCalendar;
+
+    #[test]
+    fn the_sound_can_be_turned_off_unless_nothing_is_kept() {
+        let mut data = Data::new(Box::new(FakeCalendar));
+        let acts = Settings::default().act("row", TAPE, &data, Time::ZERO);
+        assert!(format!("{acts:?}").contains("Tape(false)"), "{acts:?}");
+        data.state.settings.apply(Change::Tape(false));
+        let acts = Settings::default().act("row", TAPE, &data, Time::ZERO);
+        assert!(format!("{acts:?}").contains("Tape(true)"), "{acts:?}");
+        assert_ne!(describe_tape(Keep::Never), describe_tape(Keep::Forever));
+    }
 
     #[test]
     fn the_screenshot_switch_asks_when_the_photos_cannot_be_seen() {

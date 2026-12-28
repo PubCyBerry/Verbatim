@@ -56,6 +56,8 @@ okf_version: "0.2"
 
 * [꺼냈다가 그만둔 말은 말한 대로 남기고, 저절로 뺀 말을 알리지 않음](decisions/0019-keep-given-up-words-and-stop-telling.md) - 저절로 정리할 때 다시 말하거나 다른 값으로 바꾼 말만 빼고 꺼냈다가 그만둔 말은 남기며, 확신할 수 없는 답도 뺀 말을 알리지 않고 넣게 한 결정 (accepted)
 
+* [앱에서 말한 소리를 녹음 파일로 저장하고 기록과 함께 지움](decisions/0021-keep-recordings-with-records.md) - 음성을 저장하지 않던 앱이 말한 소리를 글과 함께 두게 한 결정, 저장하는 소리와 파일의 형식과 자리, 지우는 때, 음성 키보드로 말한 소리를 뺀 까닭 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
