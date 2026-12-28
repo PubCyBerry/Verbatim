@@ -15,6 +15,7 @@ use verbatim_core::{
     flow::{Block, Caret, Key, Part, Piece, Story, Text, Track, View, Way},
     ipc::{Event, Level},
     keyboard::moving::Wave,
+    moves::HAND,
     paint::{
         Bounds, Color, Colors, Face, Han, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Spot, Style, Tint,
     },
@@ -30,8 +31,9 @@ use verbatim_core::{
 use crate::{
     item::{Act, Drag, Enter, Grab, Id, Item, Live, Look, Node, Order, Press, Role, Selection, TextBlock},
     page::{Measured, Room, Window},
+    sheet::Spoken,
     stage::{Next, Time},
-    widgets::{Side, Words, shortened},
+    widgets::{REACH, Side, Words, shortened},
 };
 
 /// 글자의 모양.
@@ -54,7 +56,7 @@ const NAME: f32 = 24.0;
 const EDGE: f32 = 20.0;
 
 /// 화자의 목록이 차지하는 높이와, 그 가운데 버튼이 눌리는 높이(dp).
-const PEOPLE: f32 = 52.0;
+const PEOPLE: f32 = 56.0;
 const ROW: f32 = 44.0;
 
 /// 한 번에 잴 글자가 이보다 많으면 다른 스레드에 맡긴다.
@@ -210,6 +212,10 @@ impl Reading {
         match name {
             "segment" => Some(vec![Act::Show(Window::Segment { record, segment: number as i32 })]),
             "speaker" => Some(vec![Act::Show(Window::SpeakerName { record, speaker: number as i32 })]),
+            "move" => {
+                let (segment, run) = key(number);
+                Some(vec![Act::Show(Window::Speaker { record, place: Spoken { segment, run, inside: false } })])
+            }
             "select" => {
                 self.selecting = self.touched;
                 Some(Vec::new())
@@ -237,6 +243,11 @@ impl Reading {
     pub fn people_height(&mut self, source: Source, room: &mut Room) -> f32 {
         self.cast = Cast::of(source.segments);
         if self.cast.is_empty() { 0.0 } else { Self::people_row(room) + room.dp(PEOPLE - ROW) }
+    }
+
+    /// 이름을 보여 주는 화자.
+    fn speakers(&self) -> Vec<i32> {
+        self.cast.shares().iter().map(|(speaker, _)| *speaker).collect()
     }
 
     /// 화자의 버튼이 눌리는 높이. 글자가 커지면 늘어난다.
@@ -357,7 +368,8 @@ impl Reading {
                     fresh: run == 0 && self.opened && source.live,
                 }
             };
-            let gap = if i == 0 || *close { 0.0 } else { room.dp(GAP) };
+            // 줄만 나눈 글이라도 이름이 있으면 띄운다. 이름을 누르는 곳이 앞의 글을 덮지 않아야 한다.
+            let gap = if i == 0 || *close && speaker.is_none() { 0.0 } else { room.dp(GAP) };
             let above = i.checked_sub(1).map_or(0.0, |above| self.cut_height(above, room));
             let name = if speaker.is_some() { name_height } else { 0.0 };
             let text = Text::new(parts.iter().map(part).collect());
@@ -458,12 +470,14 @@ impl Reading {
         }
     }
 
-    /// 문단 위의 화자 이름.
+    /// 문단 위의 화자 이름. 누르면 누구의 말인지 바꾼다.
     fn name(&self, source: Source, speaker: i32, number: u64, top: f32, ride: Ride, room: &mut Room) -> Item {
         let (dot, gap, height) = (room.dp(8.0), room.dp(8.0), Self::name_height(room));
         let name = speaker_name(source.names, speaker);
         let line = shortened(&name, LABEL, Self::width(room) - dot - gap, room);
         let metrics = room.metrics(LABEL);
+        // 눌리는 곳은 앞 문단과의 사이까지 넓힌다. 아래로 넓히면 글의 첫 줄을 가린다.
+        let above = (room.dp(REACH) - height).max(0.0);
         let colors = room.colors;
         let look = Name {
             ride,
@@ -473,12 +487,14 @@ impl Reading {
             height,
             metrics,
             ink: colors.ink_2,
-            color: tint(speaker, &colors),
+            color: tint(speaker, &self.speakers(), &colors),
+            above,
         };
-        let rect = Rect::new(Self::left(room), top - height, dot + gap + line.width, height);
+        let width = (dot + gap + line.width).max(room.dp(REACH));
+        let rect = Rect::new(Self::left(room), top - height - above, width, above + height);
         let mut item = Item::new(Id("name", number), rect, Look::Live(Rc::new(look)));
         item.glides = false;
-        item.node(Role::Text, name)
+        item.act(Act::Own("move", number), Press::Small).node(Role::Button, name)
     }
 
     /// 듣는 동안 글의 끝에 두는 점. 글이 없으면 그 자리에 `text`를 적는다.
@@ -520,7 +536,7 @@ impl Reading {
             return;
         }
         let (left, width, colors) = (Self::left(room), Self::width(room), room.colors);
-        let shares = self.cast.shares();
+        let (shares, speakers) = (self.cast.shares(), self.speakers());
         let (dot, gap, apart) = (room.dp(8.0), room.dp(8.0), room.dp(16.0));
         let texts: Vec<_> = shares
             .iter()
@@ -542,7 +558,7 @@ impl Reading {
         let mut x = left - self.people.0;
         for (speaker, share, name, percent, text) in texts {
             let wide = dot + 2.0 * gap + name.width + percent.width;
-            let color = tint(speaker, &colors);
+            let color = tint(speaker, &speakers, &colors);
             let look = Look::paint(|painter| {
                 painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, color);
                 let (at, all) = ((height - label.line) / 2.0 + label.baseline, 0..name.letters.units().len());
@@ -626,6 +642,11 @@ fn number((segment, run): Key) -> u64 {
     (segment as u64) << 12 | run as u64
 }
 
+/// [`number`]를 되돌린 것.
+fn key(number: u64) -> Key {
+    ((number >> 12) as i32, (number & 0xfff) as usize)
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
@@ -660,9 +681,22 @@ fn han(segment: &Segment) -> Han {
     }
 }
 
-/// 화자의 색. 모델이 구분하는 화자보다 색이 적으면 되풀이한다.
-fn tint(speaker: i32, colors: &Colors) -> Color {
-    colors.speakers[(speaker - 1).rem_euclid(colors.speakers.len() as i32) as usize]
+/// `speakers`가 함께 나오는 기록에서 `speaker`의 색. 모델이 구분하는 화자보다 색이 적으면 되풀이한다.
+///
+/// 사용자가 만든 화자는 아무도 쓰지 않는 첫 색을 쓴다. 번호로 정하면 다른 화자와 같은 색이 된다.
+pub(crate) fn tint(speaker: i32, speakers: &[i32], colors: &Colors) -> Color {
+    let count = colors.speakers.len();
+    let own = |speaker: i32| (speaker - 1).rem_euclid(count as i32) as usize;
+    if speaker <= HAND {
+        return colors.speakers[own(speaker)];
+    }
+    let mut used: Vec<usize> = speakers.iter().filter(|&&known| known <= HAND).map(|&known| own(known)).collect();
+    let made = speakers.iter().copied().filter(|&known| known > HAND && known < speaker);
+    let free = |used: &[usize], speaker: i32| (0..count).find(|hue| !used.contains(hue)).unwrap_or(own(speaker));
+    for known in made {
+        used.push(free(&used, known));
+    }
+    colors.speakers[free(&used, speaker)]
 }
 
 /// 다른 스레드에서 잰 폭이 있으면 그것을 쓰는 [`Ruler`].
@@ -741,10 +775,12 @@ impl Live for Bars {
     fn draw(&self, now: Time, painter: &mut dyn Painter) {
         let (width, thick) = self.size;
         let shares = self.shares.borrow();
+        let speakers: Vec<i32> = shares.bars.iter().map(|(speaker, ..)| *speaker).collect();
         for (i, (speaker, left, wide)) in shares.bars.iter().enumerate() {
             // 막대 사이를 조금 비운다.
             let part = (wide.at(now).at - 0.006).max(0.004) * width;
-            let (rect, color) = (Rect::new(left.at(now).at * width, 0.0, part, thick), tint(*speaker, &self.colors));
+            let color = tint(*speaker, &speakers, &self.colors);
+            let rect = Rect::new(left.at(now).at * width, 0.0, part, thick);
             // 전체의 양 끝만 둥글다.
             let (first, last) = (i == 0, i + 1 == shares.bars.len());
             let round = (thick / 2.0).min(part / 2.0);
@@ -878,6 +914,8 @@ struct Name {
     metrics: Metrics,
     ink: Color,
     color: Color,
+    /// 이름의 위로 더 눌리는 높이.
+    above: f32,
 }
 
 impl Live for Name {
@@ -890,9 +928,9 @@ impl Live for Name {
     }
 
     fn draw(&self, _: Time, painter: &mut dyn Painter) {
-        let Self { dot, gap, height, metrics, .. } = *self;
-        painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
-        let baseline = (height - metrics.line) / 2.0 + metrics.baseline;
+        let Self { dot, gap, height, metrics, above, .. } = *self;
+        painter.fill(Rect::new(0.0, above + (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
+        let baseline = above + (height - metrics.line) / 2.0 + metrics.baseline;
         painter.glyphs(&self.letters, 0..self.letters.units().len(), dot + gap, baseline, LABEL, self.ink);
     }
 

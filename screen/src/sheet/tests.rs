@@ -3,11 +3,12 @@ use verbatim_core::{
     check::DeviceCheck,
     dictionary::Entry,
     ipc::{Command, Event},
+    moves::Reach,
     paint::{Colors, Letters},
     record::{Keep, Record, Summary},
     refine::{Edit, Kind},
     settings::{Change, Settings},
-    speaker::Word,
+    speaker::{SpeakerTurn, Word},
     state::{Said, Segment, SegmentState, State, Transfer},
 };
 
@@ -133,6 +134,7 @@ fn windows() -> Vec<Window> {
     vec![
         Window::Segment { record: RECORD, segment: 3 },
         Window::SpeakerName { record: RECORD, speaker: 1 },
+        Window::Speaker { record: RECORD, place: Spoken { segment: 3, run: 0, inside: false } },
         Window::Word(None),
         Window::Word(Some("Hexagon".to_owned())),
         Window::Phrase(None),
@@ -645,4 +647,174 @@ fn a_shorter_time_asks_before_it_deletes_records() {
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick), Order::Feel(Haptic::Discard), change]);
     rig.settle();
     assert!(!rig.is_open());
+}
+
+/// 구간마다 한 사람이 말한 기록. 구간의 사이를 `apart`(ms)만큼 띄운다.
+fn talk(speakers: &[i32], apart: u64) -> Record {
+    let segment = |(i, &speaker): (usize, &i32)| Segment {
+        id: i as i32,
+        state: SegmentState::Done,
+        text: format!("{}번째 말입니다.", i + 1),
+        audio_ms: 2_000,
+        started_at: i as u64 * (2_000 + apart),
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..Segment::default()
+    };
+    let segments = speakers.iter().enumerate().map(segment).collect();
+    Record { id: RECORD, names: vec![(1, "민수".to_owned())], segments, ..Record::default() }
+}
+
+fn moving(record: Record, segment: i32, inside: bool) -> Rig {
+    let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
+    rig.screen.go(Act::Back, rig.now);
+    rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+    rig.settle();
+    rig.screen.go(Act::Show(Window::Speaker { record: RECORD, place: Spoken { segment, run: 0, inside } }), rig.now);
+    rig.settle();
+    rig.screen.take_orders();
+    rig
+}
+
+impl Rig {
+    /// 창의 줄마다 이름과 값.
+    fn rows(&self) -> Vec<(&str, &str)> {
+        let nodes = self.screen.nodes().iter().map(|placed| &placed.node);
+        let rows = nodes.filter(|node| node.role == Role::Button && node.name != "닫기");
+        rows.map(|node| (node.name.as_str(), node.value.as_deref().unwrap_or_default())).collect()
+    }
+
+    /// 앱에 시킨 화자 바꾸기.
+    fn moved(&mut self) -> (Option<i32>, Option<i32>, Reach) {
+        let asked = self.screen.take_orders().into_iter().find_map(|order| match order {
+            Order::Ask(Command::MoveSpeaker { record: RECORD, from, to, reach }) => Some((from, to, reach)),
+            _ => None,
+        });
+        asked.expect("a speaker is moved")
+    }
+}
+
+#[test]
+fn two_speakers_are_joined_with_two_taps_and_it_can_be_undone() {
+    let mut rig = moving(talk(&[1, 2, 3, 2, 1, 3], 0), 2, false);
+    assert_eq!(rig.rows(), [("민수", "34%"), ("화자 2", "33%"), ("새 화자", "")]);
+    rig.tap("화자 2");
+    rig.settle();
+    // 화자 3이 처음 나온 곳이라, 여기부터 바꾸는 것은 모두 바꾸는 것과 같다.
+    assert_eq!(rig.rows(), [("이 문단만", ""), ("화자 3의 글 모두", "2문단")]);
+    rig.tap("화자 3의 글 모두");
+    assert_eq!(rig.moved(), (Some(3), Some(2), Reach::All));
+    rig.settle();
+    assert!(!rig.is_open());
+    rig.named("화자 2의 글로 바꿨습니다");
+    rig.tap("되돌리기");
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::UndoMoveSpeaker(RECORD))));
+}
+
+#[test]
+fn someone_who_took_over_the_phone_becomes_a_new_speaker() {
+    let mut rig = moving(talk(&[1, 2, 1, 2, 1], 0), 2, false);
+    rig.tap("새 화자");
+    rig.settle();
+    // 새 화자로 모두 바꾸면 번호만 달라지므로 고를 수 없다.
+    assert_eq!(rig.rows(), [("이 문단만", ""), ("여기부터 끝까지", "2문단")]);
+    rig.tap("여기부터 끝까지");
+    assert_eq!(rig.moved(), (Some(1), None, Reach::Onward { segment: 2, run: 0 }));
+}
+
+#[test]
+fn the_only_speaker_can_be_split_from_the_middle_of_a_paragraph() {
+    // 쉬지 않고 이어 말해 구간 넷이 한 문단이고, 화자가 한 명이라 이름이 없다.
+    let mut rig = moving(talk(&[4, 4, 4, 4], 0), 2, true);
+    assert_eq!(rig.rows(), [("이 부분만", ""), ("여기부터 끝까지", "")]);
+    rig.tap("여기부터 끝까지");
+    assert_eq!(rig.moved(), (None, None, Reach::Onward { segment: 2, run: 0 }));
+    let mut rig = moving(talk(&[4, 4, 4, 4], 0), 1, true);
+    rig.tap("이 부분만");
+    assert_eq!(rig.moved(), (None, None, Reach::Part { segment: 1, run: 0 }));
+}
+
+#[test]
+fn a_single_paragraph_is_asked_too_since_more_may_be_said() {
+    // 모두 바꾸면 앞으로 이어 말할 글도 바뀐다.
+    let mut rig = moving(talk(&[1, 2, 3, 1], 0), 1, false);
+    rig.tap("화자 3");
+    rig.settle();
+    assert_eq!(rig.rows(), [("이 문단만", ""), ("화자 2의 글 모두", "")]);
+    rig.tap("이 문단만");
+    assert_eq!(rig.moved(), (Some(2), Some(3), Reach::Paragraph { segment: 1, run: 0 }));
+    rig.settle();
+    assert!(!rig.is_open());
+    // 새 화자로는 이 문단만 바꿀 수 있으므로 묻지 않는다.
+    let mut rig = moving(talk(&[1, 2, 3, 1], 0), 1, false);
+    rig.tap("새 화자");
+    assert_eq!(rig.moved(), (Some(2), None, Reach::Paragraph { segment: 1, run: 0 }));
+}
+
+#[test]
+fn a_segment_tells_who_said_it_and_opens_the_change() {
+    let mut rig = moving(talk(&[1, 2, 1], 0), 0, false);
+    rig.screen.go(Act::Back, rig.now);
+    rig.screen.go(Act::Show(Window::Segment { record: RECORD, segment: 1 }), rig.now);
+    rig.settle();
+    assert_eq!(rig.rows(), [("화자 2", "바꾸기")]);
+    rig.tap("화자 2");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "누구의 말인가요?");
+    // 화자를 구하지 않은 기록에는 바꿀 것이 없다.
+    let mut rig = Rig::new(Window::Segment { record: RECORD, segment: 3 }, state(), SHAPE, 1.0);
+    rig.settle();
+    assert!(rig.rows().iter().all(|(_, value)| *value != "바꾸기"));
+}
+
+#[test]
+fn a_name_that_is_taken_joins_the_two_or_only_names() {
+    let open = || {
+        let mut rig = moving(talk(&[1, 2, 3, 1], 0), 1, false);
+        rig.screen.go(Act::Back, rig.now);
+        rig.screen.go(Act::Show(Window::SpeakerName { record: RECORD, speaker: 3 }), rig.now);
+        rig.settle();
+        rig.screen.typed("민수", rig.now);
+        rig.settle();
+        // 완료 버튼으로는 어느 쪽인지 알 수 없다.
+        rig.screen.submitted(rig.now);
+        rig.settle();
+        assert!(rig.is_open());
+        rig.screen.take_orders();
+        rig
+    };
+    let mut rig = open();
+    rig.tap("한 사람으로 합치기");
+    assert_eq!(rig.moved(), (Some(3), Some(1), Reach::All));
+    let mut rig = open();
+    rig.tap("이름만 붙이기");
+    let named = Command::NameSpeaker { record: RECORD, speaker: 3, name: "민수".to_owned() };
+    assert!(rig.screen.take_orders().contains(&Order::Ask(named)));
+}
+
+#[test]
+fn eight_people_with_long_names_fit_in_every_step() {
+    let wide = Shape { width: 780.0, height: 360.0, insets: [24.0, 24.0, 16.0, 24.0], ..SHAPE };
+    let mut long = talk(&[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 2], 0);
+    long.names = (1..=8).map(|speaker| (speaker, format!("마케팅본부 신규사업팀 박 책임 {speaker}"))).collect();
+    for (shape, scale) in [(SHAPE, 1.0), (SHAPE, 2.0), (wide, 1.0), (wide, 2.0)] {
+        let mut rig = Rig::new(Window::Keep, state(), shape, scale);
+        rig.screen.go(Act::Back, rig.now);
+        rig.screen.apply(Event::Record(Box::new(long.clone())), rig.now);
+        rig.settle();
+        let place = Spoken { segment: 9, run: 0, inside: false };
+        rig.screen.go(Act::Show(Window::Speaker { record: RECORD, place }), rig.now);
+        rig.settle();
+        let fits = |rig: &Rig| {
+            for Placed { rect, node, .. } in rig.screen.nodes() {
+                assert!(rect.x >= 0.0 && rect.x + rect.w <= shape.width, "{scale} {}: {rect:?}", node.name);
+            }
+        };
+        fits(&rig);
+        // 낮은 화면에서는 줄이 화면의 밖에 있을 수 있다.
+        let key = rig.named("마케팅본부 신규사업팀 박 책임 1").key;
+        assert!(rig.screen.perform(key, Gesture::Click, rig.now));
+        rig.settle();
+        assert_eq!(rig.rows().len(), 3, "{scale} {:?}", rig.rows());
+        fits(&rig);
+    }
 }

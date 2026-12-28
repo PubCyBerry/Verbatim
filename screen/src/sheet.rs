@@ -6,6 +6,7 @@ mod license;
 pub mod model;
 mod name;
 mod segment;
+mod speaker;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,8 @@ use crate::{
     stage::Time,
     widgets::{Side, Words},
 };
+
+pub use speaker::Spoken;
 
 const HEAD: Face = Face::new(Style::Head);
 
@@ -46,6 +49,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
     let body: Box<dyn Body> = match window {
         Window::Segment { record, segment } => Box::new(segment::Detail::new(record, segment)),
         Window::SpeakerName { record, speaker } => Box::new(name::Naming::new(record, speaker, data)),
+        Window::Speaker { record, place } => Box::new(speaker::Moving::new(record, place, data)),
         Window::Word(word) => Box::new(WordForm::new(word, data)),
         Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
         Window::Language => Box::new(choices::language()),

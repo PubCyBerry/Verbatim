@@ -6,17 +6,23 @@ use verbatim_core::{
     fmt,
     ipc::Command,
     paint::{Face, Letters, Metrics, Rect, Spot, Tint},
+    prose,
+    record::speaker_name,
     shown::is_removed,
+    speaker::Cast,
     state::{Said, Segment},
     wrap::wrap,
 };
 
-use super::Body;
+use super::{
+    Body, Spoken,
+    speaker::{Line, Mark},
+};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Look, Order, Role, Selection, TextBlock},
-    page::Room,
-    reading::word_at,
+    page::{Room, Window},
+    reading::{tint, word_at},
     stage::Time,
     widgets::{BODY, Button, CAPTION, Fact, LABEL, REACH, Side, Stack, Words},
 };
@@ -53,7 +59,9 @@ impl Body for Detail {
         self.last = self.segment(data).cloned();
         let Some(segment) = &self.last else { return (Vec::new(), 0.0) };
         let mut stack = Stack::within(width);
-        stack.space(16.0, room);
+        stack.space(8.0, room);
+        place_speakers(self.record, segment, data, &mut stack, room);
+        stack.space(8.0, room);
         if let Some(said) = &segment.said {
             let text = SaidText::new(said, width, room);
             if std::mem::take(&mut self.picking) {
@@ -85,7 +93,11 @@ impl Body for Detail {
         (stack.items, stack.y)
     }
 
-    fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        if name == "speaker" {
+            let place = Spoken { segment: self.id, run: number as usize, inside: true };
+            return vec![Act::Back, Act::Show(Window::Speaker { record: self.record, place })];
+        }
         if name == "select" {
             // 자리를 아는 배치할 때 고른다.
             self.picking = true;
@@ -109,6 +121,35 @@ impl Body for Detail {
 
     fn whole_text(&self, data: &Data) -> Option<String> {
         self.segment(data).map(|segment| segment.said.as_ref().map_or(&segment.text, |said| &said.text).clone())
+    }
+}
+
+/// 누구의 말인지와, 누르면 바꾸는 줄. 구간의 도중에 화자가 바뀌면 줄이 여럿이다.
+///
+/// 같은 사람이 이어 말한 문단과 화자가 한 명인 기록에는 이름이 보이지 않아, 여기에서만 바꿀 수 있다.
+fn place_speakers(record: u64, segment: &Segment, data: &Data, stack: &mut Stack, room: &mut Room) {
+    let (segments, names) = data.source(record);
+    // 화자를 구하지 않은 기록에는 바꿀 화자가 없다.
+    if segment.pending() || segments.iter().all(|segment| segment.turns.is_empty()) {
+        return;
+    }
+    let cast = Cast::of(segments);
+    let speakers: Vec<i32> = cast.shares().iter().map(|(speaker, _)| *speaker).collect();
+    let paragraphs = prose::paragraphs(segments, &cast);
+    let part =
+        |(speaker, part): (Option<i32>, &prose::Part)| (part.segment == segment.id).then_some((part.run, speaker));
+    let parts = paragraphs.iter().flat_map(|paragraph| iter::repeat(paragraph.speaker).zip(&paragraph.parts));
+    let runs: Vec<_> = parts.filter_map(part).collect();
+    for (i, &(run, speaker)) in runs.iter().enumerate() {
+        let line = Line {
+            id: Id("speaker", run as u64),
+            mark: speaker.map_or(Mark::None, |speaker| Mark::Dot(tint(speaker, &speakers, &room.colors))),
+            name: speaker.map_or_else(|| "화자".to_owned(), |speaker| speaker_name(names, speaker)),
+            value: "바꾸기".to_owned(),
+            lined: i + 1 < runs.len(),
+            act: Act::Own("speaker", run as u64),
+        };
+        line.push(stack, room);
     }
 }
 
