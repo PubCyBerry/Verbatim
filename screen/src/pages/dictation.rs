@@ -9,11 +9,13 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::{Color, Face, Icon, Painter, Pose, Rect, Style},
+    record::Keep,
     shown::{edit_count, totals},
     spring::MORPH,
     state::SegmentState,
 };
 
+use super::sound::{self, Ear, Sound};
 use crate::{
     data::Data,
     item::{Act, Drag, Enter, Id, Item, Live, Look, Order, Press, Role},
@@ -32,6 +34,10 @@ const BUTTON: f32 = 44.0;
 /// 머리의 높이와 그 위에 비워 두는 높이(dp).
 const BAR: f32 = 48.0;
 const ABOVE_BAR: f32 = 12.0;
+
+/// 소리 줄의 위에 비워 두는 높이와, 소리 줄이 있을 때 글이 더 내려가는 높이(dp).
+const ABOVE_SOUND: f32 = 8.0;
+const BELOW_SOUND: f32 = 4.0;
 
 pub struct Dictation {
     paper: Paper,
@@ -65,12 +71,23 @@ impl Page for Dictation {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 아래의 막대가 듣는 동안 커지므로 자리를 더 비워 둔다.
         let foot = room.insets[2] + room.dp(72.0 + 32.0);
-        let plan = self.paper.lay(Self::source(data), foot, data, room);
+        let id = Self::record(data);
+        let (state, settings) = (&data.state, &data.state.settings);
+        let sound = if state.taping {
+            // 말끝을 듣는 동안에는 듣기가 끝났어도 아직 적고 있다.
+            Some(Sound::Taping)
+        } else if state.dictating() {
+            // 첫 소리가 올 때까지, 그리고 공간이 모자라 그만 적은 뒤에도 자리를 비워 둔다. 없애면 말하는 글이 움직인다.
+            (settings.tape && settings.keep != Keep::Never).then_some(Sound::Silent)
+        } else {
+            self.paper.ear.sound(id, data.tape_ms(id), data, room.now)
+        };
+        let plan = self.paper.lay(Self::source(data), sound, foot, data, room);
         Plan { name: "받아쓰기".to_owned(), ..plan }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
-        self.paper.act(name, number, Self::source(data))
+        sound::act(name, Self::record(data), data).unwrap_or_else(|| self.paper.act(name, number, Self::source(data)))
     }
 
     fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
@@ -118,11 +135,12 @@ pub(super) struct Paper {
     pub ready: bool,
     /// 뒤로 가는 화살표가 돌아간 각도. 듣는 동안에는 아래를 가리킨다.
     turn: Option<Track>,
+    pub ear: Ear,
 }
 
 impl Paper {
     pub fn new(follow_end: bool) -> Self {
-        Self { reading: Reading::new(follow_end), ready: true, turn: None }
+        Self { reading: Reading::new(follow_end), ready: true, turn: None, ear: Ear::default() }
     }
 
     pub fn changed(&mut self, event: &Event, source: Source, now: Time) {
@@ -160,13 +178,19 @@ impl Paper {
         }
     }
 
-    pub fn lay(&mut self, source: Source, foot: f32, data: &Data, room: &mut Room) -> Plan {
-        let mut buttons = Vec::new();
+    /// `sound`는 글의 위에 놓는 소리 줄이다.
+    pub fn lay(&mut self, source: Source, sound: Option<Sound>, foot: f32, data: &Data, room: &mut Room) -> Plan {
+        let (mut buttons, mut row) = (Vec::new(), Vec::new());
         let head = self.head(source, data, room, &mut buttons);
         let people = self.reading.people_height(source, room);
         let area = Area { top: head + people, bottom: foot };
+        let top = area.top + room.dp(ABOVE_SOUND);
+        self.reading.above =
+            sound.map_or(0.0, |sound| sound::place(&sound, top, room, &mut row) + room.dp(BELOW_SOUND));
         let mut items = Vec::new();
         let (height, scrolled) = self.reading.lay(source, area, room, &mut items);
+        // 문단보다 뒤에 적는다. 목록의 줄은 고정되지 않은 첫 항목으로 펼쳐지므로, 앞에 적으면 글이 아니라 이 줄로 펼쳐진다.
+        items.append(&mut row);
         Reading::edges(area, room, &mut items);
         self.reading.people(source, head, room, &mut items);
         items.append(&mut buttons);

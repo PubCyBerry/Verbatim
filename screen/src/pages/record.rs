@@ -6,7 +6,7 @@ use crate::{
     data::Data,
     item::{Act, Drag, Id},
     page::{Page, Plan, Room},
-    pages::dictation::Paper,
+    pages::{dictation::Paper, sound},
     reading::Source,
     stage::Time,
 };
@@ -34,12 +34,13 @@ impl Page for Record {
         // 아래에 탭이 있는 막대가 있다.
         let foot = room.insets[2] + room.dp(64.0 + 20.0);
         self.paper.ready = data.record.as_ref().is_some_and(|record| record.id == self.id);
-        let plan = self.paper.lay(Self::source(self.id, data), foot, data, room);
+        let sound = self.paper.ear.sound(self.id, data.tape_ms(self.id), data, room.now);
+        let plan = self.paper.lay(Self::source(self.id, data), sound, foot, data, room);
         Plan { name: "기록".to_owned(), ..plan }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
-        self.paper.act(name, number, Self::source(self.id, data))
+        sound::act(name, self.id, data).unwrap_or_else(|| self.paper.act(name, number, Self::source(self.id, data)))
     }
 
     fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {

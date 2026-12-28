@@ -5,11 +5,12 @@ mod dictation;
 pub mod dictionary;
 mod gestures;
 pub mod history;
-mod home;
+pub(crate) mod home;
 mod models;
 pub mod phrases;
 mod record;
 mod settings;
+pub mod sound;
 mod tuning;
 
 use crate::{

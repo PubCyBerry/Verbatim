@@ -14,6 +14,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::{Face as Type, Icon, Rect, Style},
+    play::{Play, Playing},
     state::{Engine, State},
 };
 
@@ -79,6 +80,8 @@ pub struct Dock {
     elapsed: String,
     /// 마지막으로 배치할 때 음성 모델을 견주는 페이지였는지 여부.
     compared: bool,
+    /// 보고 있지 않은 기록의 소리라 멈추라고 한 것. 앱이 답하기 전에 되풀이하지 않는다.
+    hushed: Option<Playing>,
 }
 
 fn ask(command: Command) -> Act {
@@ -101,6 +104,7 @@ impl Dock {
             ended: None,
             elapsed: fmt::clock(0),
             compared: false,
+            hushed: None,
         }
     }
 
@@ -112,6 +116,16 @@ impl Dock {
     /// 견줄 말을 듣는 페이지인지 여부.
     fn compares(&self) -> bool {
         self.page == PageName::Compare
+    }
+
+    /// 듣거나 멈춰 둔 소리 가운데 보고 있지 않은 기록의 것.
+    fn astray(&self, state: &State) -> Option<Playing> {
+        let shown = match self.page {
+            PageName::Record(id) => Some(id),
+            PageName::Dictation => state.session.as_ref().map(|session| session.record),
+            _ => None,
+        };
+        state.playing.filter(|playing| shown != Some(playing.record))
     }
 
     /// 막대가 보여 줄 말을 듣고 있으면 듣기 시작한 시각.
@@ -304,6 +318,11 @@ impl Page for Dock {
         if std::mem::replace(&mut self.compared, compares) != compares {
             // 어느 길로 나가든 하던 것을 멈추고 쓰던 모델을 다시 연다. 들어올 때는 남아 있던 것을 지운다.
             room.order(Order::Ask(Command::Compare(Compare::Leave)));
+        }
+        // 기록을 떠나면 소리를 멈출 버튼이 없다. 듣기를 누르자마자 떠나면 떠난 뒤에 들리기 시작하므로, 떠나는 때가 아니라 지금 들리는 것을 본다.
+        let astray = self.astray(&data.state);
+        if std::mem::replace(&mut self.hushed, astray) != astray && astray.is_some() {
+            room.order(Order::Ask(Command::Play(Play::Stop)));
         }
         let second = self.tick(data, room.now);
         let mut items = vec![Self::brim(room)];
