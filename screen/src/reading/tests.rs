@@ -760,3 +760,43 @@ fn a_text_that_was_cut_short_says_so_below_it() {
     let at = texts.iter().find(|(text, _)| text == CUT_SHORT).unwrap_or_else(|| panic!("{texts:?}")).1;
     assert!(at < 800.0 - 16.0 - 12.0 - 64.0, "{at} is behind the bar");
 }
+
+/// 읽고 있던 긴 기록의 글이 바뀌면 한 번만 재고 새 글을 보여 준다. 바뀐 글이 다른 문단에 있던 글과 같아도 그렇다.
+#[test]
+fn long_text_that_changed_is_measured_once_and_shown() {
+    let record = |lines: &dyn Fn(i32) -> String| {
+        let one = |i: i32| Segment { started_at: i as u64 * 10_000, ..segment(i, &lines(i)) };
+        let segments = (0..400).map(one).collect();
+        Event::Record(Box::new(Record { id: 7, segments, ..Record::default() }))
+    };
+    let same = "이 문단의 글은 여러 곳에 똑같이 적혀 있어서 폭을 이미 알아요.";
+    let mut rig = Rig { screen: Screen::new(Box::new(FakeCalendar), SHAPE), stage: FakeStage::new(), now: 0 };
+    rig.screen.go(Act::Open(PageName::Record(7)), ms(0));
+    let measure = |rig: &mut Rig| {
+        let mut count = 0;
+        loop {
+            rig.settle();
+            let Some(Order::Measure(texts)) =
+                rig.screen.take_orders().into_iter().find(|o| matches!(o, Order::Measure(_)))
+            else {
+                return count;
+            };
+            count += 1;
+            assert!(count < 5, "it never stops measuring");
+            let widths = texts.into_iter().map(|(letters, face)| {
+                let mut widths = Vec::new();
+                rig.stage.widths(&letters, face, &mut widths);
+                Widths { letters, face, widths }
+            });
+            let widths = widths.collect();
+            rig.screen.measured(widths, ms(rig.now));
+        }
+    };
+    rig.send(record(&|i| if i % 2 == 0 { same.to_owned() } else { format!("{i}번 옛글이라 {same}") }));
+    assert_eq!(measure(&mut rig), 1);
+    assert!(rig.find("옛글이라").is_some());
+    // 반은 이미 있던 글이 되고, 반은 처음 보는 글이 된다.
+    rig.send(record(&|i| if i % 2 == 1 { same.to_owned() } else { format!("{i}번 새글이라 {same}") }));
+    assert_eq!(measure(&mut rig), 1);
+    assert!(rig.find("새글이라").is_some() && rig.find("옛글이라").is_none());
+}
