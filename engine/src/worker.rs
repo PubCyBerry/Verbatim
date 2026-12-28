@@ -235,7 +235,7 @@ impl AsrWorker {
                         result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(&job, said));
                         // 그사이에 처음 글로 확정했으면 그대로 둔다.
                         if !worker.lock().settled {
-                            worker.before.lock().unwrap().rewrite(job.id, &result.text);
+                            worker.before.lock().unwrap().rewrite(job.id, &result);
                         }
                     }
                     worker.finish(job, result);
