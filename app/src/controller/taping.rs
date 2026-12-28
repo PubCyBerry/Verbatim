@@ -1,0 +1,652 @@
+//! 앱에서 말하는 소리를 기록의 녹음 파일에 적는다.
+//!
+//! 마이크에서 온 조각은 모두 [`Ear::next`](super::recording)를 지나므로 거기에서만 적는다. 모델이 열리기 전에 한 말과 말끝도 들어간다. 음성
+//! 키보드로 말한 소리는 적지 않는다. 비밀번호를 적는 칸으로 옮긴 것을 앱이 알기까지 시간이 걸려, 그사이에 한 말이 파일에 들어갈 수 있다.
+//!
+//! 소리를 받을 기록과 열린 파일은 [`Taping`] 하나에 있다. 기록을 바꾸거나 지우는 쪽은 `sessions`를 잡은 채로 받을 기록부터 바꾸고, 적는
+//! 스레드는 [`Taping`]만 잡은 채로 번호를 보고 적기까지 마친다. 그래야 지운 기록의 번호로 파일을 다시 만들지 않는다.
+
+use std::{fs, io};
+
+use verbatim_core::{audio::samples_to_ms, record::Keep};
+use verbatim_engine::{error, info};
+
+use super::{Controller, spawn};
+use crate::{
+    platform,
+    tape::{Halt, Tape},
+};
+
+/// 소리를 적는 일의 상태.
+#[derive(Default)]
+pub(super) struct Taping {
+    /// 소리를 받을 기록. 적지 않는 받아쓰기이면 `None`.
+    record: Option<u64>,
+    tape: Option<Tape>,
+    /// 마이크를 켠 뒤 들은 샘플의 수.
+    heard: u64,
+    /// 마이크를 켠 뒤 `record`의 파일에 적은 부분. 차례대로 있다.
+    spans: Vec<Span>,
+    /// 공간이 모자라거나 적지 못해, 마이크를 끌 때까지 더 적지 않는지 여부.
+    halted: bool,
+}
+
+/// 이어서 적은 부분.
+struct Span {
+    /// 마이크를 켠 뒤 들은 소리에서 시작한 자리.
+    heard: u64,
+    /// 파일에서 시작한 자리.
+    at: u64,
+    len: u64,
+}
+
+impl Taping {
+    /// 마이크를 켰다.
+    pub fn start(&mut self) {
+        self.close();
+        *self = Self::default();
+    }
+
+    /// 이 뒤로 들은 소리를 기록 `record`에 적는다. 앞의 기록의 파일은 닫는다.
+    pub fn aim(&mut self, record: Option<u64>) {
+        self.close();
+        (self.record, self.spans) = (record, Vec::new());
+    }
+
+    /// 파일을 닫는다. 돌려준 파일은 다른 스레드에서 `sync_all`한다.
+    fn close(&mut self) -> Option<fs::File> {
+        let tape = self.tape.take()?;
+        let (seconds, slowest) = (samples_to_ms(tape.samples() as usize) / 1000, tape.slowest.as_millis());
+        info!("Verbatim", "recording closed at {seconds}s, slowest write {slowest}ms");
+        tape.finish().inspect_err(|e| error!("Verbatim", "could not finish the recording: {e}")).ok()
+    }
+
+    /// 마이크를 켠 뒤 들은 소리의 `heard`번째 샘플이 기록 `record`의 소리에서 있는 자리(ms). 적지 않은 소리이면 `None`.
+    pub fn place(&self, record: u64, heard: u64) -> Option<u64> {
+        let spans = self.spans.iter().filter(|_| self.record == Some(record));
+        let span = spans.into_iter().find(|span| (span.heard..span.heard + span.len).contains(&heard))?;
+        Some(samples_to_ms((span.at + heard - span.heard) as usize))
+    }
+
+    /// 마이크를 켠 뒤 기록 `record`의 파일에 처음 적은 자리(샘플). 하나도 적지 않았으면 `None`.
+    pub fn since(&self, record: u64) -> Option<u64> {
+        self.spans.first().filter(|_| self.record == Some(record)).map(|span| span.at)
+    }
+}
+
+impl Controller {
+    /// 마이크에서 온 조각을 적는다. 적지 않는 받아쓰기이거나 설정에서 껐으면 자리만 센다.
+    pub(super) fn tape(&self, chunk: &[f32]) {
+        let wanted = self.view.read(|s| s.settings.tape && s.settings.keep != Keep::Never);
+        let mut taping = self.taping.lock().unwrap();
+        let heard = taping.heard;
+        taping.heard += chunk.len() as u64;
+        let halt = match taping.record.filter(|_| wanted && !taping.halted) {
+            Some(record) => self.write(&mut taping, record, heard, chunk).err(),
+            None => {
+                taping.close();
+                None
+            }
+        };
+        if let Some(halt) = halt {
+            error!("Verbatim", "the recording stopped: {halt}");
+            taping.close();
+            taping.halted = true;
+            self.view.notice(match halt {
+                Halt::Full => "저장 공간이 부족해 녹음은 더 저장하지 않습니다. 글은 계속 받아씁니다",
+                Halt::Failed(_) => "녹음을 저장하지 못했습니다. 글은 계속 받아씁니다",
+            });
+        }
+        let on = taping.tape.is_some();
+        if self.view.read(|s| s.taping) != on {
+            self.view.update(|s| s.taping = on);
+        }
+    }
+
+    fn write(&self, taping: &mut Taping, record: u64, heard: u64, chunk: &[f32]) -> Result<(), Halt> {
+        let tape = match &mut taping.tape {
+            Some(tape) => tape,
+            None => {
+                let path = self.records.lock().unwrap().make_tape(record)?;
+                let files = self.dirs.files.clone();
+                let opened = Tape::open(&path, move || platform::free_bytes(&files)).inspect_err(|_| {
+                    // 방금 만든 폴더이면 비어 있다. 소리가 있는 폴더는 지워지지 않는다.
+                    let _ = path.parent().map(fs::remove_dir);
+                })?;
+                taping.spans.push(Span { heard, at: opened.samples(), len: 0 });
+                taping.tape.insert(opened)
+            }
+        };
+        tape.append(chunk)?;
+        taping.spans.last_mut().expect("it was added when the file was opened").len += chunk.len() as u64;
+        Ok(())
+    }
+
+    /// 기록과 소리의 파일을 모두 지운다. 듣는 중이면 다음 조각부터 새 파일에 적는다.
+    pub(super) fn clear_files(&self) -> io::Result<()> {
+        // 새 기록의 소리를 이미 적기 시작했을 수 있다. 연 채로 폴더를 지우면 없어진 파일에 계속 적는다.
+        let mut taping = self.taping.lock().unwrap();
+        let record = taping.record;
+        taping.aim(record);
+        self.records.lock().unwrap().clear()
+    }
+
+    /// 마이크가 꺼졌다. 파일을 닫고, 소리를 적은 기록이 있으면 돌려준다. 화면에는 부른 쪽이 소리의 길이와 함께 알린다.
+    pub(super) fn stop_taping(&self) -> Option<u64> {
+        let mut taping = self.taping.lock().unwrap();
+        let file = taping.close();
+        if let Some(file) = file {
+            // 이어서 바로 말하면 마이크의 버퍼가 찰 수 있어, 오래 걸릴 수 있는 일은 듣는 스레드에서 하지 않는다.
+            spawn("verbatim-sync", move || {
+                if let Err(e) = file.sync_all() {
+                    error!("Verbatim", "could not sync the recording: {e}");
+                }
+            });
+        }
+        taping.record.filter(|&record| taping.since(record).is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    use tempfile::{TempDir, tempdir};
+    use verbatim_core::{
+        audio::decode_wav,
+        ipc::{Command, Event},
+        record::Source,
+        settings::Change,
+        state::SegmentState,
+    };
+
+    use super::*;
+    use crate::platform::Dirs;
+
+    const CHUNK: usize = 1600;
+
+    fn controller() -> (&'static Controller, TempDir) {
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, external) = (folder("files"), folder("external"));
+        let dirs = Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
+        let controller = Controller::start(dirs, "1.0.0");
+        controller.settle();
+        (controller, dir)
+    }
+
+    fn listen(controller: &'static Controller, source: Source, resume: bool, first: i32) -> u64 {
+        controller.begin(resume, source, true, first);
+        controller.view.update(|s| s.recording = true);
+        controller.sessions.lock().unwrap().record_of(source).unwrap()
+    }
+
+    /// 0.1초 동안 크기가 `loud`인 소리를 낸다.
+    fn hear(controller: &Controller, loud: f32) {
+        controller.tape(&[loud; CHUNK]);
+    }
+
+    /// 마이크를 켠 뒤 `at`번째 0.1초에 시작한 구간을 받아썼다.
+    fn say(controller: &Controller, id: i32, at: usize) {
+        controller.start_segment(id, (at * CHUNK) as u64);
+        controller.edit(id, |s| (s.state, s.text, s.audio_ms) = (SegmentState::Done, format!("{id}번"), 100));
+    }
+
+    fn stop(controller: &Controller) {
+        controller.view.update(|s| s.recording = false);
+        controller.end();
+    }
+
+    fn sound(controller: &Controller, record: u64) -> Option<PathBuf> {
+        controller.records.lock().unwrap().tape(record)
+    }
+
+    /// 녹음 파일을 0.1초마다의 크기로 읽는다.
+    fn louds(controller: &Controller, record: u64) -> Vec<f32> {
+        let Some(path) = sound(controller, record) else { return Vec::new() };
+        let samples = decode_wav(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(samples.len() % CHUNK, 0);
+        samples.chunks(CHUNK).map(|chunk| chunk[0]).collect()
+    }
+
+    /// 저장한 구간마다, 그 자리에서 들리는 소리의 크기. 자리가 없으면 `None`.
+    fn heard_at(controller: &Controller, record: u64) -> Vec<Option<f32>> {
+        let louds = louds(controller, record);
+        let segments = controller.records.lock().unwrap().load(record).unwrap().segments;
+        segments.iter().map(|s| s.at_ms.map(|at| louds[at as usize / 100])).collect()
+    }
+
+    /// 소리의 폴더는 모두 같은 이름의 글과 짝이 맞는다.
+    fn assert_paired(dir: &Path) {
+        let stems = |folder: &str| {
+            let files = fs::read_dir(dir.join("files").join(folder)).into_iter().flatten();
+            let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+            names.map(|name| name.trim_end_matches(".jsonl").to_owned()).collect::<Vec<_>>()
+        };
+        let texts = stems("records");
+        assert!(stems("audio").iter().all(|name| texts.contains(name)), "{texts:?} {:?}", stems("audio"));
+    }
+
+    #[test]
+    fn every_segment_points_at_its_own_sound() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        [0.0, 0.125, 0.0, 0.25].into_iter().for_each(|loud| hear(controller, loud));
+        assert!(controller.view.read(|s| s.taping));
+        say(controller, 0, 1);
+        say(controller, 1, 3);
+        stop(controller);
+        assert!(!controller.view.read(|s| s.taping));
+        assert_eq!(louds(controller, record), [0.0, 0.125, 0.0, 0.25]);
+        assert_eq!(heard_at(controller, record), [Some(0.125), Some(0.25)]);
+        assert_eq!(controller.view.read(|s| s.session.clone()).unwrap().tape_ms, 400);
+
+        // 이어서 말하면 같은 파일의 뒤에 적는다. 듣는 동안의 길이는 이번에 적기 전의 것이다.
+        assert_eq!(listen(controller, Source::App, true, 2), record);
+        hear(controller, 0.0);
+        hear(controller, 0.5);
+        assert_eq!(controller.view.read(|s| s.session.clone()).unwrap().tape_ms, 400);
+        say(controller, 2, 1);
+        stop(controller);
+        assert_eq!(heard_at(controller, record), [Some(0.125), Some(0.25), Some(0.5)]);
+        assert_eq!(controller.view.read(|s| s.session.clone()).unwrap().tape_ms, 600);
+        assert_paired(dir.path());
+    }
+
+    #[test]
+    fn the_end_and_the_length_are_told_together() {
+        let (controller, _dir) = controller();
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let sink = states.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::State(state) = event {
+                sink.lock().unwrap().push((state.taping, state.session.map_or(0, |session| session.tape_ms)));
+            }
+        }));
+        controller.set_visible(true);
+        listen(controller, Source::App, false, 0);
+        hear(controller, 0.5);
+        say(controller, 0, 0);
+        states.lock().unwrap().clear();
+        stop(controller);
+        let told = states.lock().unwrap().clone();
+        assert!(!told.contains(&(false, 0)) && told.last() == Some(&(false, 100)), "{told:?}");
+        // 말이 없어 곧 지울 소리의 길이는 알리지 않는다.
+        listen(controller, Source::App, false, 1);
+        hear(controller, 0.0);
+        states.lock().unwrap().clear();
+        stop(controller);
+        let told = states.lock().unwrap().clone();
+        assert!(told.iter().all(|(_, tape_ms)| *tape_ms == 0) && told.last() == Some(&(false, 0)), "{told:?}");
+    }
+
+    #[test]
+    fn what_was_not_written_has_no_place() {
+        let (controller, _dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        controller.change([Change::Tape(false)]);
+        hear(controller, 0.125);
+        controller.change([Change::Tape(true)]);
+        hear(controller, 0.25);
+        controller.change([Change::Tape(false)]);
+        hear(controller, 0.375);
+        controller.change([Change::Tape(true)]);
+        hear(controller, 0.5);
+        (0..4).for_each(|id| say(controller, id, id as usize));
+        stop(controller);
+        assert_eq!(louds(controller, record), [0.25, 0.5]);
+        assert_eq!(heard_at(controller, record), [None, Some(0.25), None, Some(0.5)]);
+
+        // 끄고 이어서 말한 뒤 버려도 앞의 녹음은 그대로다.
+        controller.change([Change::Tape(false)]);
+        listen(controller, Source::App, true, 4);
+        hear(controller, 0.625);
+        say(controller, 4, 0);
+        controller.discard(Source::App);
+        stop(controller);
+        assert_eq!(louds(controller, record), [0.25, 0.5]);
+        assert_eq!(heard_at(controller, record).len(), 4);
+    }
+
+    #[test]
+    fn a_recording_that_stopped_does_not_mislead_what_is_said_later() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        say(controller, 0, 0);
+        // 더 적지 못하게 되었다. 이 뒤에 한 말은 파일의 끝보다 뒤에 있다.
+        {
+            let mut taping = controller.taping.lock().unwrap();
+            taping.close();
+            taping.halted = true;
+        }
+        hear(controller, 0.25);
+        say(controller, 1, 1);
+        stop(controller);
+        listen(controller, Source::App, true, 2);
+        hear(controller, 0.375);
+        say(controller, 2, 0);
+        stop(controller);
+        assert_eq!(louds(controller, record), [0.125, 0.375]);
+        assert_eq!(heard_at(controller, record), [Some(0.125), None, Some(0.375)]);
+
+        // 기록을 남기지 않게 했다가 되돌리고 이어서 말한다. 앞의 소리는 지워졌고 새 파일은 처음부터 시작한다.
+        controller.change([Change::Keep(Keep::Never)]);
+        assert_eq!(sound(controller, record), None);
+        controller.change([Change::Keep(Keep::Forever)]);
+        assert_eq!(listen(controller, Source::App, true, 3), record);
+        hear(controller, 0.5);
+        say(controller, 3, 0);
+        stop(controller);
+        assert_eq!(heard_at(controller, record), [None, None, None, Some(0.5)]);
+        assert_paired(dir.path());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_does_not_stop_the_words() {
+        let (controller, dir) = controller();
+        let folder = dir.path().join("files/audio");
+        fs::write(&folder, "").unwrap();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        assert!(controller.taping.lock().unwrap().halted && !controller.view.read(|s| s.taping));
+        // 다시 적을 수 있게 되어도 이번에는 적지 않는다. 조각마다 다시 해 보고 알리지 않게 한다.
+        fs::remove_file(&folder).unwrap();
+        hear(controller, 0.25);
+        say(controller, 0, 1);
+        stop(controller);
+        assert_eq!((sound(controller, record), heard_at(controller, record)), (None, vec![None]));
+    }
+
+    #[test]
+    fn only_words_said_in_the_app_are_recorded() {
+        let (controller, dir) = controller();
+        let recorded = || fs::read_dir(dir.path().join("files/audio")).is_ok_and(|mut files| files.next().is_some());
+        listen(controller, Source::Keyboard, false, 0);
+        hear(controller, 0.125);
+        say(controller, 0, 0);
+        stop(controller);
+        assert!(!recorded());
+        // 자동 시험이 넣는 소리.
+        controller.view.update(|s| s.replaying = true);
+        listen(controller, Source::App, false, 1);
+        hear(controller, 0.125);
+        say(controller, 1, 0);
+        stop(controller);
+        controller.view.update(|s| s.replaying = false);
+        assert!(!recorded());
+        // 두는 기간이 "남기지 않음"이다.
+        controller.change([Change::Keep(Keep::Never)]);
+        listen(controller, Source::App, false, 2);
+        hear(controller, 0.125);
+        say(controller, 2, 0);
+        stop(controller);
+        assert!(!recorded());
+    }
+
+    #[test]
+    fn a_sound_without_words_is_not_kept() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.0);
+        assert!(sound(controller, record).is_some());
+        stop(controller);
+        assert_eq!(sound(controller, record), None);
+        // 모든 구간을 받아쓰지 못했다.
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.5);
+        controller.start_segment(0, 0);
+        stop(controller);
+        assert!(sound(controller, record).is_some(), "it is still being transcribed");
+        controller.edit(0, |s| s.state = SegmentState::Failed);
+        assert_eq!(sound(controller, record), None);
+        assert_paired(dir.path());
+        // 까닭을 알릴 때 녹음도 없다고 적는다. 앞에 한 말이 있으면 녹음이 남는다.
+        listen(controller, Source::App, false, 1);
+        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
+        hear(controller, 0.5);
+        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭. 녹음도 남지 않았습니다");
+        say(controller, 1, 0);
+        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
+        stop(controller);
+    }
+
+    #[test]
+    fn discarding_cuts_only_what_was_said_last() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        say(controller, 0, 0);
+        stop(controller);
+        listen(controller, Source::App, true, 1);
+        hear(controller, 0.25);
+        say(controller, 1, 0);
+        stop(controller);
+        controller.discard(Source::App);
+        assert_eq!((louds(controller, record), heard_at(controller, record)), (vec![0.125], vec![Some(0.125)]));
+        // 멈춘 뒤 음성 키보드로 말하고 나서 버려도 같다.
+        listen(controller, Source::App, true, 1);
+        hear(controller, 0.25);
+        say(controller, 1, 0);
+        stop(controller);
+        listen(controller, Source::Keyboard, false, 2);
+        stop(controller);
+        controller.discard(Source::App);
+        assert_eq!((louds(controller, record), heard_at(controller, record)), (vec![0.125], vec![Some(0.125)]));
+        let record = listen(controller, Source::App, false, 3);
+        hear(controller, 0.5);
+        say(controller, 3, 0);
+        stop(controller);
+        controller.discard(Source::App);
+        assert_eq!(sound(controller, record), None);
+        assert_paired(dir.path());
+    }
+
+    #[test]
+    fn deleting_while_speaking_starts_a_new_recording() {
+        for clears in [false, true] {
+            let (controller, dir) = controller();
+            let first = listen(controller, Source::App, false, 0);
+            hear(controller, 0.125);
+            hear(controller, 0.25);
+            say(controller, 0, 0);
+            // 1번 구간은 지우는 동안에도 말하는 중이다.
+            controller.start_segment(1, CHUNK as u64);
+            if clears {
+                controller.act(Command::ClearRecords)
+            } else {
+                controller.act(Command::DeleteRecord(first))
+            }
+            assert_eq!(sound(controller, first), None);
+            hear(controller, 0.375);
+            controller.edit(1, |s| (s.state, s.text) = (SegmentState::Done, "하나".to_owned()));
+            say(controller, 2, 2);
+            stop(controller);
+            let second = controller.sessions.lock().unwrap().record_of(Source::App).unwrap();
+            assert_ne!(first, second);
+            assert_eq!(louds(controller, second), [0.375]);
+            assert_eq!(heard_at(controller, second), [None, Some(0.375)]);
+            assert_paired(dir.path());
+            if !clears {
+                controller.act(Command::RestoreRecord);
+                assert_eq!(
+                    (louds(controller, first), heard_at(controller, first)),
+                    (vec![0.125, 0.25], vec![Some(0.125)])
+                );
+            }
+            // 앱을 떠나면 되돌리려고 둔 소리도 남지 않는다.
+            controller.act(Command::DeleteRecord(second));
+            controller.set_visible(false);
+            let left = fs::read_dir(dir.path().join("files/audio")).unwrap().count();
+            assert_eq!(left, usize::from(!clears));
+        }
+    }
+
+    /// 모두 지우는 사이에 새 기록의 소리를 이미 적기 시작했다.
+    #[test]
+    fn what_is_said_after_everything_is_deleted_is_kept() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        controller.clear_files().unwrap();
+        assert_eq!(sound(controller, record), None);
+        hear(controller, 0.25);
+        say(controller, 0, 0);
+        say(controller, 1, 1);
+        stop(controller);
+        assert_eq!((louds(controller, record), heard_at(controller, record)), (vec![0.25], vec![None, Some(0.25)]));
+        assert_paired(dir.path());
+    }
+
+    /// 적는 동안 다른 스레드가 지워도, 지운 기록의 번호로 소리가 다시 생기지 않고 새 기록의 소리는 남는다.
+    #[test]
+    fn a_deleted_recording_does_not_come_back() {
+        let (controller, dir) = controller();
+        for round in 0..100 {
+            listen(controller, Source::App, false, round * 2);
+            hear(controller, 0.5);
+            say(controller, round * 2, 0);
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        hear(controller, 0.25);
+                    }
+                });
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        let id = controller.sessions.lock().unwrap().record_of(Source::App).unwrap();
+                        let clears = round % 2 == 0;
+                        controller.act(if clears { Command::ClearRecords } else { Command::DeleteRecord(id) });
+                    }
+                    done.store(true, Ordering::Relaxed);
+                });
+            });
+            // 적고 있다고 믿는 파일이 폴더에 그대로 있다.
+            hear(controller, 0.5);
+            let record = controller.sessions.lock().unwrap().record_of(Source::App).unwrap();
+            let written = controller.taping.lock().unwrap().tape.as_ref().unwrap().samples();
+            assert_eq!(controller.records.lock().unwrap().tape_ms(record), samples_to_ms(written as usize));
+            stop(controller);
+            assert_paired(dir.path());
+        }
+    }
+
+    #[test]
+    fn a_place_is_known_only_inside_what_was_written() {
+        let span = |heard, at, len| Span { heard, at, len };
+        let taping = Taping {
+            record: Some(7),
+            spans: vec![span(1600, 16_000, 1600), span(8000, 17_600, 800)],
+            ..Taping::default()
+        };
+        let places = [0, 1599, 1600, 3199, 3200, 8000, 8799, 8800].map(|heard| taping.place(7, heard));
+        assert_eq!(places, [None, None, Some(1000), Some(1099), None, Some(1100), Some(1149), None]);
+        assert_eq!((taping.place(8, 1600), taping.since(7), taping.since(8)), (None, Some(16_000), None));
+    }
+
+    /// 저장, 버리기, 지우기, 되돌리기, 모두 지우기, 앱의 종료를 어느 순서로 해도, 목록에 없고 되돌릴 수도 없는 기록의 소리와 버린 말의 소리가
+    /// 남지 않는다. 0.1초마다 크기를 다르게 해 어느 말의 소리인지 안다.
+    #[test]
+    fn no_sound_outlives_its_record_in_any_order() {
+        for round in 0..40_u32 {
+            let mut seed = round * 7919 + 618;
+            let mut pick = |count: u32| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) % count
+            };
+            let (mut controller, dir) = controller();
+            let (mut on, mut id, mut loud) = (false, 0, 0_u16);
+            let (mut said, mut dropped, mut log) = (Vec::new(), Vec::new(), Vec::new());
+            for _ in 0..60 {
+                let live = || controller.sessions.lock().unwrap().record_of(Source::App);
+                let step = pick(14);
+                log.push(step);
+                match step {
+                    // 이어서 말한 뒤 버리면 녹음 파일의 뒤만 자르므로 더 자주 한다.
+                    0 | 1 | 12 if !on => {
+                        listen(controller, Source::App, step != 1, id);
+                        (on, said) = (true, Vec::new());
+                    }
+                    0..=3 if on => {
+                        loud += 1;
+                        hear(controller, f32::from(loud) / 1024.0);
+                        said.push(loud);
+                    }
+                    4 | 5 if on => {
+                        say(controller, id, 0);
+                        // 받아쓰지 못한 구간만 있는 기록은 남지 않는다.
+                        if pick(3) == 0 {
+                            controller.edit(id, |s| (s.state, s.text) = (SegmentState::Failed, String::new()));
+                        }
+                        id += 1;
+                    }
+                    6 if on => {
+                        stop(controller);
+                        on = false;
+                    }
+                    // "버리기"는 듣는 동안에만 보인다. 듣기를 멈춘 바로 뒤에 버린다.
+                    7 | 13 if on => {
+                        stop(controller);
+                        controller.discard(Source::App);
+                        (on, dropped) = (false, [dropped, std::mem::take(&mut said)].concat());
+                    }
+                    8 => {
+                        let listed = controller.records.lock().unwrap().summaries();
+                        let all: Vec<u64> = listed.iter().map(|summary| summary.id).chain(live()).collect();
+                        if let Some(&record) = all.get(pick(8) as usize % all.len().max(1)) {
+                            if live() == Some(record) {
+                                said.clear();
+                            }
+                            controller.act(Command::DeleteRecord(record));
+                        }
+                    }
+                    9 => controller.act(Command::RestoreRecord),
+                    10 if pick(3) == 0 => {
+                        controller.act(Command::ClearRecords);
+                        said.clear();
+                    }
+                    10 => controller.set_visible(false),
+                    // 앱이 끝났다가 다시 열린다. 지우는 도중이라 소리만 옮겼을 수도 있다.
+                    11 => {
+                        let listed = controller.records.lock().unwrap().summaries();
+                        let cut =
+                            listed.first().map(|summary| summary.id).filter(|&id| pick(2) == 0 && live() != Some(id));
+                        let audio = dir.path().join("files/audio");
+                        if let Some(id) = cut.filter(|id| !audio.join(format!("{id}.trash")).exists()) {
+                            let _ = fs::rename(audio.join(id.to_string()), audio.join(format!("{id}.trash")));
+                        }
+                        let folder = |name: &str| dir.path().join(name);
+                        let (files, external) = (folder("files"), folder("external"));
+                        let dirs = Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
+                        controller = Controller::start(dirs, "1.0.0");
+                        controller.settle();
+                        (on, id, said) = (false, 0, Vec::new());
+                    }
+                    _ => {}
+                }
+                let listed = controller.records.lock().unwrap().summaries();
+                let live = controller.sessions.lock().unwrap().record_of(Source::App);
+                for folder in fs::read_dir(dir.path().join("files/audio")).into_iter().flatten() {
+                    let folder = folder.unwrap();
+                    let name = folder.file_name().into_string().unwrap();
+                    let kept = match name.strip_suffix(".trash") {
+                        Some(id) => dir.path().join(format!("files/records/{id}.trash")).exists(),
+                        None => live.iter().chain(listed.iter().map(|s| &s.id)).any(|id| id.to_string() == name),
+                    };
+                    assert!(kept, "round {round}, {log:?}: {name} has no record");
+                    let Ok(bytes) = fs::read(folder.path().join("1.wav")) else { continue };
+                    let louds = bytes[44..].chunks(CHUNK * 2).map(|c| i16::from_le_bytes([c[0], c[1]]) / 32);
+                    let left: Vec<i16> = louds.filter(|&loud| dropped.contains(&(loud as u16))).collect();
+                    assert!(left.is_empty(), "round {round}, {log:?}: {left:?} was discarded");
+                }
+            }
+        }
+    }
+}

@@ -54,6 +54,8 @@ pub struct Settings {
     /// 기록을 이 기기에 두는 기간.
     #[serde(deserialize_with = "keep_or_default")]
     pub keep: Keep,
+    /// 앱에서 말한 소리도 기록과 함께 저장할지 여부. `keep`이 [`Keep::Never`]이면 켜져 있어도 저장하지 않는다.
+    pub tape: bool,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
     /// 영문 자판에서 문장의 첫 글자를 저절로 대문자로 적을지 여부.
@@ -92,6 +94,7 @@ impl Default for Settings {
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             min_silence_ms: 600,
             keep: Keep::default(),
+            tape: true,
             number_row: true,
             capitals: false,
             double_space: false,
@@ -121,6 +124,7 @@ pub enum Change {
     VadThreshold(f32),
     MinSilenceMs(u32),
     Keep(Keep),
+    Tape(bool),
     NumberRow(bool),
     Capitals(bool),
     DoubleSpace(bool),
@@ -148,6 +152,7 @@ impl Settings {
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
+            Change::Tape(v) => self.tape = v,
             Change::NumberRow(v) => self.number_row = v,
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
@@ -237,6 +242,7 @@ impl Settings {
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
+            tape: d.tape,
             number_row: d.number_row,
             capitals: d.capitals,
             double_space: d.double_space,
@@ -376,6 +382,7 @@ mod tests {
             vad_threshold: 0.5,
             min_silence_ms: 900,
             keep: Keep::Week,
+            tape: true,
             number_row: true,
             capitals: false,
             double_space: false,

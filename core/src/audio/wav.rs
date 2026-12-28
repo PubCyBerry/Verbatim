@@ -73,9 +73,63 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<f32>, WavError> {
     Err(WavError::NoData)
 }
 
+/// [`wav_header`]의 길이.
+pub const WAV_HEADER: usize = 44;
+
+/// WAV 파일 하나에 적을 수 있는 샘플의 수. 머리가 길이를 32비트로 적는다. 37시간쯤이다.
+pub const WAV_MOST: u64 = (u32::MAX as u64 - WAV_HEADER as u64) / 2;
+
+/// 샘플 `samples`개가 뒤에 오는 16 kHz mono PCM 16-bit WAV의 머리.
+pub fn wav_header(samples: u64) -> [u8; WAV_HEADER] {
+    let data = 2 * samples.min(WAV_MOST) as u32;
+    let rate = SAMPLE_RATE as u32;
+    let mut header = [0; WAV_HEADER];
+    let parts: [&[u8]; 13] = [
+        b"RIFF",
+        &(data + WAV_HEADER as u32 - 8).to_le_bytes(),
+        b"WAVE",
+        b"fmt ",
+        &16u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &rate.to_le_bytes(),
+        &(2 * rate).to_le_bytes(),
+        &2u16.to_le_bytes(),
+        &16u16.to_le_bytes(),
+        b"data",
+        &data.to_le_bytes(),
+    ];
+    let mut at = 0;
+    for part in parts {
+        header[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    header
+}
+
+/// 샘플을 PCM 16-bit로 바꿔 `out`의 뒤에 붙인다. [`decode_wav`]로 다시 읽을 수 있다.
+pub fn encode_pcm(samples: &[f32], out: &mut Vec<u8>) {
+    // 범위를 벗어난 값은 `as`가 끝값으로 바꾼다.
+    out.extend(samples.iter().flat_map(|sample| ((sample * 32768.0).round() as i16).to_le_bytes()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        let samples = [0.0, 0.5, -0.5, 32767.0 / 32768.0, -1.0];
+        let mut bytes = wav_header(5).to_vec();
+        assert_eq!(bytes, wav(16_000, 1, &[0; 5], false)[..WAV_HEADER]);
+        encode_pcm(&samples, &mut bytes);
+        assert_eq!(decode_wav(&bytes).unwrap(), samples);
+        // 너무 큰 소리는 잘린다.
+        let mut loud = Vec::new();
+        encode_pcm(&[1.5, -1.5], &mut loud);
+        assert_eq!(loud, [i16::MAX.to_le_bytes(), i16::MIN.to_le_bytes()].concat());
+        assert_eq!(wav_header(u64::MAX)[4..8], (u32::MAX - 9).to_le_bytes());
+    }
 
     fn wav(sample_rate: u32, channels: u16, samples: &[i16], extra_chunk: bool) -> Vec<u8> {
         let data_len = samples.len() as u32 * 2;

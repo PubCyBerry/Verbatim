@@ -7,6 +7,7 @@ mod engine;
 mod recording;
 mod second;
 mod session;
+mod taping;
 mod transfers;
 mod writer;
 
@@ -39,6 +40,7 @@ use self::{
     recording::{Backlog, Recording},
     second::Second,
     session::Sessions,
+    taping::Taping,
     writer::Desk,
 };
 use crate::{
@@ -79,6 +81,8 @@ pub struct Controller {
     recording: Mutex<Option<Recording>>,
     /// 마지막으로 마이크를 놓은 때.
     released: Mutex<Option<Instant>>,
+    /// 앱에서 말하는 소리를 적는 곳.
+    taping: Mutex<Taping>,
     /// 다음 구간의 번호.
     next_segment: AtomicI32,
     /// 모델이 열리기를 기다리며 모으고 있거나, 모은 것을 넣고 있는 음성.
@@ -172,6 +176,7 @@ impl Controller {
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),
+            taping: Mutex::default(),
             next_segment: AtomicI32::new(0),
             backlog: Mutex::default(),
             comparing: Mutex::default(),
@@ -307,6 +312,7 @@ impl Controller {
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
+            || self.taping.is_poisoned()
             || self.backlog.is_poisoned()
             || self.comparing.is_poisoned()
             || self.asking.is_poisoned()
@@ -468,6 +474,7 @@ impl Controller {
                     self.view.answer(Event::Record(Box::new(record)));
                 }
             }
+            Command::Play(_) => {}
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {
