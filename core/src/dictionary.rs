@@ -2,10 +2,14 @@
 //!
 //! 맞게 적힌 글을 틀리게 바꾸지 않도록 비슷한 말은 고치지 않는다. 한두 글자만 다른 말은 "김민정"과 "김민성", "S24"와
 //! "S25", "전자결재"와 "전자결제"처럼 둘 다 맞는 말일 때가 많고, 글자만 보아서는 구별할 수 없다.
+//!
+//! 두 낱말 이상으로 된 이름만 전체의 소리가 같으면 고친다. "입행 축제"와 "이팽 축제"는 "이펭 축제"다. 한 낱말은 "입행 동기들"의 "입행"처럼
+//! 소리가 같은 다른 말일 수 있다.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    sound,
     speaker::{Word, locate},
     text::unspaced,
 };
@@ -19,6 +23,9 @@ const MIN_PIECE: usize = 2;
 
 /// 이보다 짧은 한글 표기는 "깃"과 "깃발"처럼 더 긴 말의 앞부분일 때가 많아, 뒤가 단어의 끝이나 조사일 때만 고친다.
 const MIN_PREFIX: usize = 3;
+
+/// 소리로 찾는 이름의 가장 짧은 길이(글자). "새 집"과 "세 집"처럼 짧은 말은 소리가 같은 다른 말일 때가 많다.
+const MIN_SOUND: usize = 4;
 
 /// 단어 뒤에 붙는 조사와 서술어. 단어 뒤의 한글이 이 가운데 하나가 아니면 더 긴 다른 말의 앞부분으로 본다.
 const PARTICLES: &str = "은 는 이 가 을 를 의 에 에는 에도 에만 에서 에서는 에서도 에서만 에게 에게는 에게도 에게서 \
@@ -63,6 +70,8 @@ struct Pattern<'a> {
     word: &'a str,
     /// 사용자가 "다르게 적히는 말"에 적은 표기인지 여부.
     listed: bool,
+    /// 소리로도 찾을 이름이면 그 소리.
+    sound: Option<Vec<sound::Syllable>>,
 }
 
 /// 글의 `start`부터 `end` 앞까지를 `word`로 바꾼다.
@@ -94,7 +103,11 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     let letters = letters(text);
     let mut patterns: Vec<Pattern> = Vec::new();
     for Entry { word, heard } in entries {
-        let pattern = |form: &str, listed| Pattern { form: self::letters(form), word, listed };
+        let pattern = |form: &str, listed: bool| {
+            let form = self::letters(form);
+            let sound = (!listed).then(|| heard_as(&form)).flatten();
+            Pattern { form, word, listed, sound }
+        };
         patterns.push(pattern(word, false));
         patterns.extend(heard.iter().map(|form| pattern(form, true)));
     }
@@ -102,11 +115,13 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     // 긴 표기를 먼저 찾는다. 길이가 같으면 사전의 단어를 먼저 찾아, 바르게 적힌 단어를 다른 단어로 바꾸지 않는다.
     patterns.sort_by_key(|pattern| (std::cmp::Reverse(pattern.form.len()), pattern.listed));
 
+    let names: Vec<&Pattern> = patterns.iter().filter(|pattern| pattern.sound.is_some()).collect();
+
     let mut fixes = Vec::new();
     let mut at = 0;
     while at < letters.len() {
-        let Some(Pattern { form, word, .. }) = patterns.iter().find(|pattern| pattern.fits(text, &letters[at..]))
-        else {
+        let spelled = || patterns.iter().find(|pattern| pattern.fits(text, &letters[at..]));
+        let Some(Pattern { form, word, .. }) = spelled().or_else(|| sounding(&names, text, &letters[at..])) else {
             at += 1;
             continue;
         };
@@ -119,7 +134,36 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     fixes
 }
 
+/// 이름을 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이어야 한다.
+fn heard_as(form: &[Letter]) -> Option<Vec<sound::Syllable>> {
+    let named = form.len() >= MIN_SOUND && form.iter().skip(1).any(|letter| letter.spaced);
+    named.then(|| sound::read(form.iter().map(|letter| letter.char))).flatten()
+}
+
+/// `letters`의 맨 앞에 소리가 같은 이름이 있으면 그 이름. 소리가 같은 이름이 둘이면 어느 것인지 알 수 없다.
+fn sounding<'a, 'b>(names: &[&'b Pattern<'a>], text: &str, letters: &[Letter]) -> Option<&'b Pattern<'a>> {
+    if letters[0].start_of != Start::Word {
+        return None;
+    }
+    let mut found = names.iter().copied().filter(|name| name.sounds(text, letters));
+    let first = found.next()?;
+    (!found.any(|other| other.form.len() == first.form.len() && other.word != first.word)).then_some(first)
+}
+
 impl Pattern<'_> {
+    /// `letters`의 맨 앞에 이 이름과 소리가 같은 말이 있는지 여부.
+    fn sounds(&self, text: &str, letters: &[Letter]) -> bool {
+        let Some(sound) = &self.sound else { return false };
+        let Some(found) = letters.get(..self.form.len()) else { return false };
+        // 가운뎃소리는 이어 읽어도 바뀌지 않으므로 먼저 본다.
+        let vowels = || found.iter().zip(&self.form).all(|(l, f)| sound::vowel(l.char) == sound::vowel(f.char));
+        let after = &text[found[found.len() - 1].end..];
+        vowels()
+            && ends_word(after)
+            && self.spaced_alike(found, after)
+            && sound::read(found.iter().map(|letter| letter.char)).as_ref() == Some(sound)
+    }
+
     /// `letters`의 맨 앞에 이 표기가 있고 그 말을 고쳐도 되는지 여부.
     fn fits(&self, text: &str, letters: &[Letter]) -> bool {
         let Some(found) = letters.get(..self.form.len()) else { return false };
@@ -300,7 +344,6 @@ mod tests {
             // 이름
             ("김민정", "오늘 김민성 씨를 만났다"),
             ("김재민", "김제민 씨가 왔다"),
-            ("글렌 쿠싱", "글랜 쿠싱은 말했다"),
             // 숫자와 모델 이름
             ("Galaxy S25", "Galaxy S24를 샀다"),
             ("아이폰 16", "아이폰 15를 샀다"),
@@ -314,6 +357,68 @@ mod tests {
             ("Tauri", "Taurine이 든 음료"),
             ("Иван", "иванович пришёл"),
         ]);
+    }
+
+    #[test]
+    fn a_name_of_two_words_is_found_by_its_sound() {
+        let entries = [entry("이펭 축제", &[]), entry("한강 음악 축제", &[]), entry("글렌 쿠싱", &[])];
+        for (text, wanted) in [
+            ("내일 입행 축제 가자", "내일 이펭 축제 가자"),
+            ("입행축제를 봤어", "이펭 축제를 봤어"),
+            ("이팽 축제에서 만나", "이펭 축제에서 만나"),
+            ("한강 으막 축재는 언제야?", "한강 음악 축제는 언제야?"),
+            ("글랜 쿠싱은 말했다", "글렌 쿠싱은 말했다"),
+        ] {
+            assert_eq!(fixed(text, &entries), wanted);
+        }
+        for text in [
+            "입행 동기들이랑 저녁 먹기로 했어.",
+            // 소리가 다르다.
+            "이팬 축제 가자",
+            // 더 긴 말이거나 말의 가운데다.
+            "입행 축제장 앞에서",
+            "신입행 축제",
+            "입행. 축제",
+            "입행\n축제",
+        ] {
+            assert_eq!(fixed(text, &entries), text);
+        }
+    }
+
+    #[test]
+    fn a_single_word_is_not_found_by_its_sound() {
+        kept(&[
+            ("이펭", "입행 동기들이랑 저녁 먹기로 했어."),
+            ("전자결재", "전자결제로 냈다"),
+            // 짧은 말은 소리가 같은 다른 말일 때가 많다.
+            ("새 집", "세 집이 이사했다"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_that_sounds_like_another_is_left() {
+        let entries = [entry("이펭 축제", &[]), entry("이팽 축제", &[])];
+        for text in ["입행 축제", "이펭 축제", "이팽 축제"] {
+            assert_eq!(correct(text, &[], &entries), None, "{text}");
+        }
+        // 적어 둔 표기가 먼저다.
+        let entries = [entry("이펭 축제", &[]), entry("은행 축제", &["입행 축제"])];
+        assert_eq!(fixed("입행 축제", &entries), "은행 축제");
+    }
+
+    #[test]
+    #[ignore = "measures the speed"]
+    fn speed() {
+        let sounds = ["이펭", "한강", "음악", "글렌", "새벽", "축하", "강릉", "봄날", "가을", "동백"];
+        let entries: Vec<Entry> = (0..1000)
+            .map(|n| entry(&format!("{}{} {} 축제", sounds[n % 10], sounds[n / 10 % 10], sounds[n / 100]), &[]))
+            .collect();
+        let text = "내일 입행 축제 가기 전에 강릉에서 음악을 듣고 새벽에 돌아오자. ".repeat(8);
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(correct(&text, &[], &entries));
+        }
+        println!("{} letters, 1000 words: {:?}", text.chars().count(), started.elapsed() / 20);
     }
 
     #[test]
