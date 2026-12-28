@@ -329,7 +329,7 @@ impl AsrWorker {
         let room = self.shared.joined.load(Ordering::Relaxed).min(self.shared.affordable());
         let samples = usize::try_from(audio_ms).unwrap_or(usize::MAX).saturating_mul(SAMPLE_RATE / 1_000);
         let before = self.shared.before.lock().unwrap();
-        let joined = before::last(before.of(near), samples, room).iter().map(|spoken| spoken.pcm.len()).sum();
+        let joined = before::last_length(before.of(near), samples, room);
         let before_ms = samples_to_ms(joined);
         drop(before);
         Pace { fixed_cost: self.shared.fixed_cost, cost: self.shared.lock().cost, before_ms, unlimited }

@@ -21,6 +21,9 @@ pub const USUAL: usize = 15 * SAMPLE_RATE;
 /// 긴 앞 구간은 뒤쪽만 잘라 듣는다. 이보다 짧게 남으면 듣지 않는다.
 const SHORTEST: usize = 3 * SAMPLE_RATE;
 
+/// 1 ms의 샘플 수.
+const PER_MS: usize = SAMPLE_RATE / 1_000;
+
 /// 받아쓴 구간 하나.
 #[derive(Debug, Default, PartialEq)]
 pub struct Spoken {
@@ -35,30 +38,34 @@ pub struct Spoken {
 }
 
 impl Spoken {
-    /// 끝에서 `samples`개까지에 온전히 들어가는 단어부터의 음성과 글. 단어의 시각이 없거나 너무 짧으면 `None`.
-    fn tail(&self, samples: usize) -> Option<Self> {
-        let ms = |samples: usize| (samples / (SAMPLE_RATE / 1_000)) as i64;
-        let from = ms(self.pcm.len().checked_sub(samples)?);
+    /// 끝에서 `samples`개까지에 온전히 들어가는 첫 단어의 자리와, 그 앞에서 자를 시각(ms). 단어의 시각이 없거나 너무 짧으면 `None`.
+    fn cut(&self, samples: usize) -> Option<(usize, usize)> {
+        let ms = |samples: usize| i64::try_from(samples / PER_MS).ok();
+        let from = ms(self.pcm.len().checked_sub(samples)?)?;
         let at = self.words.iter().position(|word| word.start_ms >= from).filter(|&at| at > 0)?;
         // 단어와 단어의 가운데에서 자른다.
-        let cut =
-            i64::midpoint(self.words[at - 1].end_ms, self.words[at].start_ms).clamp(from, self.words[at].start_ms);
-        let pcm = self.pcm.get(usize::try_from(cut).ok()? * (SAMPLE_RATE / 1_000)..)?;
-        let size = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
-        let gone: usize = self.words[..at].iter().map(|word| size(&word.text)).sum();
-        let whole: usize = gone + self.words[at..].iter().map(|word| size(&word.text)).sum::<usize>();
-        if pcm.len() < SHORTEST || whole != size(&self.text) {
-            return None;
-        }
+        let (end, start) = (self.words[at - 1].end_ms, self.words[at].start_ms);
+        let cut = usize::try_from(i64::midpoint(end, start).clamp(from, start)).ok()?;
+        let long = self.pcm.len().checked_sub(cut * PER_MS)? >= SHORTEST;
+        let letters: usize = self.words.iter().map(|word| count_letters(&word.text)).sum();
+        (long && letters == count_letters(&self.text)).then_some((at, cut))
+    }
+
+    /// [`cut`](Self::cut)에서 자른 뒤쪽의 음성과 글.
+    fn tail(&self, samples: usize) -> Option<Self> {
+        let (at, cut) = self.cut(samples)?;
+        let gone: usize = self.words[..at].iter().map(|word| count_letters(&word.text)).sum();
         let mut letters = self.text.char_indices().filter(|(_, c)| c.is_alphanumeric());
         let text = self.text[letters.nth(gone)?.0..].to_owned();
-        let words = self.words[at..].iter().map(|word| Word {
-            start_ms: word.start_ms - cut,
-            end_ms: word.end_ms - cut,
-            ..word.clone()
-        });
-        Some(Self { id: self.id, pcm: pcm.to_vec(), text, language: self.language.clone(), words: words.collect() })
+        let shift = i64::try_from(cut).ok()?;
+        let word = |word: &Word| Word { start_ms: word.start_ms - shift, end_ms: word.end_ms - shift, ..word.clone() };
+        let words = self.words[at..].iter().map(word).collect();
+        Some(Self { id: self.id, pcm: self.pcm[cut * PER_MS..].to_vec(), text, language: self.language.clone(), words })
     }
+}
+
+fn count_letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 /// 이어서 말한 구간들. 오래된 것부터 있다.
@@ -122,17 +129,29 @@ impl Before {
     }
 }
 
+/// 통째로 들어가는 뒤쪽 구간들이 시작하는 자리와, 그 앞의 구간을 잘라 넣을 수 있는 샘플 수.
+fn fit(spoken: &[Arc<Spoken>], samples: usize, room: usize) -> (usize, usize) {
+    let mut used = samples;
+    let fits = spoken.iter().rev().take_while(|spoken| {
+        let fits = used + spoken.pcm.len() <= room;
+        used += if fits { spoken.pcm.len() } else { 0 };
+        fits
+    });
+    (spoken.len() - fits.count(), room.saturating_sub(used))
+}
+
 /// 지금 구간(`samples`)까지 합쳐 `room`개 샘플에 들어가는, 뒤쪽의 구간들. 통째로 들어가지 않는 구간은 들어가는 만큼 뒤쪽을 자른다.
 pub fn last(spoken: &[Arc<Spoken>], samples: usize, room: usize) -> Vec<Arc<Spoken>> {
-    let mut length = samples;
-    let fits = spoken.iter().rev().take_while(|spoken| {
-        length += spoken.pcm.len();
-        length <= room
-    });
-    let whole = spoken.len() - fits.count();
-    let used = samples + spoken[whole..].iter().map(|spoken| spoken.pcm.len()).sum::<usize>();
-    let cut = whole.checked_sub(1).and_then(|at| spoken[at].tail(room.checked_sub(used)?)).map(Arc::new);
+    let (whole, left) = fit(spoken, samples, room);
+    let cut = whole.checked_sub(1).and_then(|at| spoken[at].tail(left)).map(Arc::new);
     cut.into_iter().chain(spoken[whole..].iter().cloned()).collect()
+}
+
+/// [`last`]가 돌려줄 구간들의 샘플 수. 음성을 복사하지 않으므로 음성 조각이 올 때마다 불러도 된다.
+pub fn last_length(spoken: &[Arc<Spoken>], samples: usize, room: usize) -> usize {
+    let (whole, left) = fit(spoken, samples, room);
+    let cut = whole.checked_sub(1).and_then(|at| Some(spoken[at].pcm.len() - spoken[at].cut(left)?.1 * PER_MS));
+    cut.unwrap_or(0) + spoken[whole..].iter().map(|spoken| spoken.pcm.len()).sum::<usize>()
 }
 
 /// 앞의 글을 이어 적은 글을 다듬는다. 앞 문장을 마치는 부호부터 적기도 한다.
@@ -250,7 +269,15 @@ mod tests {
         assert!(last(&without(long[0].words.clone(), "다른 글"), 5 * SECOND, 15 * SECOND).is_empty());
         // 그 뒤의 구간은 통째로 듣는다.
         let next = Arc::new(Spoken { id: 1, pcm: vec![0.0; 2 * SECOND], text: "네.".to_owned(), ..Spoken::default() });
-        let heard = last(&[long[0].clone(), next], 3 * SECOND, 15 * SECOND);
+        let both = [long[0].clone(), next];
+        // 길이만 구한 것도 같다.
+        for (samples, room) in [(0, 28), (2, 15), (3, 15), (5, 15), (11, 15), (14, 15), (16, 15), (3, 40)] {
+            let (samples, room) = (samples * SECOND + 77, room * SECOND);
+            let copied: usize = last(&both, samples, room).iter().map(|spoken| spoken.pcm.len()).sum();
+            assert_eq!(last_length(&both, samples, room), copied, "{samples} {room}");
+            assert!(copied == 0 || copied + samples <= room + PER_MS);
+        }
+        let heard = last(&both, 3 * SECOND, 15 * SECOND);
         assert_eq!(
             heard.iter().map(|spoken| spoken.text.as_str()).collect::<Vec<_>>(),
             ["여섯 일곱 여덟 아홉 열.", "네."]
