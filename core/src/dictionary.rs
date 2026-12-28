@@ -3,8 +3,8 @@
 //! 맞게 적힌 글을 틀리게 바꾸지 않도록 비슷한 말은 고치지 않는다. 한두 글자만 다른 말은 "김민정"과 "김민성", "S24"와
 //! "S25", "전자결재"와 "전자결제"처럼 둘 다 맞는 말일 때가 많고, 글자만 보아서는 구별할 수 없다.
 //!
-//! 두 낱말 이상으로 된 이름만 전체의 소리가 같으면 고친다. "입행 축제"와 "이팽 축제"는 "이펭 축제"다. 한 낱말은 "입행 동기들"의 "입행"처럼
-//! 소리가 같은 다른 말일 수 있다.
+//! 두 낱말 이상으로 된 이름과 긴 한 낱말만 전체의 소리가 같으면 고친다. "입행 축제"와 "이팽 축제"는 "이펭 축제"다. 짧은 한 낱말은
+//! "입행 동기들"의 "입행"처럼 소리가 같은 다른 말일 수 있다.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,9 @@ const MIN_PREFIX: usize = 3;
 
 /// 소리로 찾는 이름의 가장 짧은 길이(글자). "새 집"과 "세 집"처럼 짧은 말은 소리가 같은 다른 말일 때가 많다.
 const MIN_SOUND: usize = 4;
+
+/// 소리로 찾는 한 낱말의 가장 짧은 길이(글자). "전자결재"와 "전자결제"는 네 글자인데 둘 다 맞는 말이다.
+const MIN_SOUND_WORD: usize = 5;
 
 /// 단어 뒤에 붙는 조사와 서술어. 단어 뒤의 한글이 이 가운데 하나가 아니면 더 긴 다른 말의 앞부분으로 본다.
 const PARTICLES: &str = "은 는 이 가 을 를 의 에 에는 에도 에만 에서 에서는 에서도 에서만 에게 에게는 에게도 에게서 \
@@ -134,10 +137,12 @@ fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
     fixes
 }
 
-/// 이름을 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이어야 한다.
+/// 단어를 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이거나 긴 한 낱말이어야 한다.
 fn heard_as(form: &[Letter]) -> Option<Vec<sound::Syllable>> {
-    let named = form.len() >= MIN_SOUND && form.iter().skip(1).any(|letter| letter.spaced);
-    named.then(|| sound::read(form.iter().map(|letter| letter.char))).flatten()
+    let parted = form.iter().skip(1).any(|letter| letter.spaced);
+    (form.len() >= if parted { MIN_SOUND } else { MIN_SOUND_WORD })
+        .then(|| sound::read(form.iter().map(|letter| letter.char)))
+        .flatten()
 }
 
 /// `letters`의 맨 앞에 소리가 같은 이름이 있으면 그 이름. 소리가 같은 이름이 둘이면 어느 것인지 알 수 없다.
@@ -386,7 +391,23 @@ mod tests {
     }
 
     #[test]
-    fn a_single_word_is_not_found_by_its_sound() {
+    fn a_long_word_is_found_by_its_sound() {
+        let entries = ["플래그스태프", "에어로스미스", "코난테크놀로지"].map(|word| entry(word, &[]));
+        for (text, wanted) in [
+            ("플레그스테프에 갔어", "플래그스태프에 갔어"),
+            ("플레그 스테프의 대학", "플래그스태프의 대학"),
+            ("애어로스미스 공연", "에어로스미스 공연"),
+            ("코난태크놀로지입니다", "코난테크놀로지입니다"),
+        ] {
+            assert_eq!(fixed(text, &entries), wanted);
+        }
+        for text in ["플래그스테이프", "에어로스미스풍", "코난테크놀러지"] {
+            assert_eq!(fixed(text, &entries), text);
+        }
+    }
+
+    #[test]
+    fn a_short_word_is_not_found_by_its_sound() {
         kept(&[
             ("이펭", "입행 동기들이랑 저녁 먹기로 했어."),
             ("전자결재", "전자결제로 냈다"),
