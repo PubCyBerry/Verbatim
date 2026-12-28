@@ -11,16 +11,13 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     fmt,
-    keys::{self, Board, Code, Key, Kind, Language, Layer, Shift, emoji},
+    keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
     spring::{PRESSED, PRESSED_WIDE},
 };
 
 /// 파형의 막대 사이의 거리와 막대의 폭(dp).
 const BAR_STEP: f32 = 6.0;
 const BAR_WIDTH: f32 = 3.0;
-
-/// 새 판의 글자가 올라오는 거리(dp).
-const RISE: f32 = 6.0;
 
 /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
 const ARRANGING: &str = "정리하는 중";
@@ -390,30 +387,15 @@ impl Scene {
     // 판 ----------------------------------------------------------------------
 
     fn draw_board(&self, canvas: &mut dyn Canvas, now: u64) {
-        let turn = self.turn.at(now);
-        let board = self.keys.board();
         // 언어 목록이 덮으면 판은 보이지 않는다.
         let shown = 1.0 - part(self.list.at(now), 0.0, 0.5);
         if shown <= 0.0 {
             return;
         }
-        let old = self.old.as_ref().filter(|_| turn < 1.0);
-        let area = self.area(board);
-        // 폭이 다른 판에서는 같은 키도 자리가 다르다.
-        let stays = |old: &Board, key: &Key| self.area(old) == area && has(old, key) && has(board, key);
-        if let Some(old) = old {
-            let fade = 1.0 - part(turn, 0.0, 0.4);
-            for key in old.keys().iter().filter(|key| !stays(old, key)) {
-                self.draw_key(canvas, key, self.cap_in(self.area(old), key.rect), 0.0, fade * shown, now);
-            }
-        }
         let steer = 1.0 - 0.75 * self.steer.at(now);
-        for (key, pressed) in board.keys().iter().zip(&self.pressed) {
-            // 두 판에서 같은 자리에 있는 키는 그대로 둔다.
-            let stays = old.is_none_or(|old| stays(old, key));
-            let (fade, rise) = if stays { (1.0, 0.0) } else { (part(turn, 0.15, 0.8), 1.0 - turn) };
+        for (key, pressed) in self.keys.board().keys().iter().zip(&self.pressed) {
             let cap = self.cap(key.rect);
-            self.draw_key(canvas, key, cap.shifted(0.0, rise * self.dp(RISE)), pressed.at(now), fade * shown, now);
+            self.draw_key(canvas, key, cap, pressed.at(now), shown, now);
             if steer < 1.0 && key.code != Code::Space {
                 canvas.round_rect(cap, self.radius(), self.theme.canvas.fade(1.0 - steer));
             }
@@ -429,7 +411,7 @@ impl Scene {
         let wide = cap.w > self.dp(120.0);
         let room = cap.w - self.dp(4.0);
         let cap = cap.scaled(mix(1.0, if wide { PRESSED_WIDE } else { PRESSED }, pressed));
-        let shift = self.keys.shift();
+        let (shift, layer) = (self.keys.shift(), self.keys.board().layer);
         let (back, ink) = match key.code {
             Code::Enter if self.enter != Enter::Line => (theme.ink, theme.on_ink),
             Code::Char(_) | Code::Stroke(_) | Code::Space | Code::Domain => (theme.key, theme.ink),
@@ -455,8 +437,8 @@ impl Scene {
                     Enter::Done => Icon::Check,
                 });
             }
-            Code::Letters if self.board_is_voice(key) => return icon(Icon::Keyboard),
-            Code::Space if self.board_is_voice(key) => return icon(Icon::Space),
+            Code::Letters if layer == Layer::Voice => return icon(Icon::Keyboard),
+            Code::Space if layer == Layer::Voice => return icon(Icon::Space),
             Code::Space => return self.draw_languages_of_space(canvas, cap, fade, now),
             _ => {}
         }
@@ -470,7 +452,7 @@ impl Scene {
             }
             // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
             Code::Skip => ("다음", 13.0),
-            Code::Layer(Layer::Symbols) if self.layer_of(key) == Some(Layer::More) => ("2/2", 15.0),
+            Code::Layer(Layer::Symbols) if layer == Layer::More => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("1/2", 15.0),
             Code::Domain => (".com", 14.0),
@@ -486,9 +468,10 @@ impl Scene {
             kind.size *= (room / canvas.width(text, kind)).min(1.0);
         }
         // 음성 판의 키는 넓어서 길게 누를 수 있다는 표시가 글자와 떨어져 보인다.
-        let hint = key.hold.first().filter(|_| {
-            matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat() && !self.board_is_voice(key)
-        });
+        let hint = key
+            .hold
+            .first()
+            .filter(|_| matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat() && layer != Layer::Voice);
         let drop = if hint.is_some() { self.dp(3.0) } else { 0.0 };
         canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
         if let Some(hint) = hint {
@@ -519,21 +502,10 @@ impl Scene {
         });
     }
 
-    /// 키가 있는 판. 판이 바뀌는 동안에는 앞의 판의 키도 그린다.
-    fn layer_of(&self, key: &Key) -> Option<Layer> {
-        let board = self.keys.board();
-        if has(board, key) { Some(board.layer) } else { self.old.as_ref().map(|old| old.layer) }
-    }
-
-    fn board_is_voice(&self, key: &Key) -> bool {
-        self.layer_of(key) == Some(Layer::Voice)
-    }
-
     fn draw_emojis(&self, canvas: &mut dyn Canvas, now: u64) {
         if !self.emojis_open() {
             return;
         }
-        let fade = part(self.turn.at(now), 0.15, 0.8);
         canvas.clipped(self.emoji_area(), &mut |canvas| {
             for (i, rect) in self.emojis(now) {
                 let pressed = self.touched(Target::Emoji(i), now);
@@ -542,7 +514,7 @@ impl Scene {
                     canvas.round_rect(rect, self.radius(), self.theme.press.fade(pressed));
                 }
                 let kind = Type { size: self.dp(26.0), medium: false };
-                canvas.text(self.emoji(i), rect.center(), Align::Center, kind, self.theme.ink.fade(fade));
+                canvas.text(self.emoji(i), rect.center(), Align::Center, kind, self.theme.ink);
             }
         });
     }
@@ -768,12 +740,6 @@ impl Scene {
             canvas.text(text, cell.center(), Align::Center, kind, ink.fade(fade));
         }
     }
-}
-
-/// `board`의 같은 자리에 같은 키가 있는지 여부.
-fn has(board: &Board, key: &Key) -> bool {
-    let near = |a: keys::Rect, b: keys::Rect| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() < 1e-3;
-    board.find(key.code).is_some_and(|other| near(other.rect, key.rect))
 }
 
 fn language_name(language: Language) -> &'static str {

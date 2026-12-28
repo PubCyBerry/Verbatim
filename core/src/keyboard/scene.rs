@@ -383,9 +383,6 @@ pub struct Scene {
     pub(super) busy: u32,
     busy_next: Option<u64>,
 
-    /// 앞의 판과, 새 판으로 바뀐 정도.
-    pub(super) old: Option<Board>,
-    pub(super) turn: Moving,
     pub(super) pressed: [Moving; KEYS],
     /// 띄어쓰기 키를 밀어 커서를 옮기는 동안 글자가 흐려지는 정도.
     pub(super) steer: Moving,
@@ -472,8 +469,6 @@ impl Scene {
             wave: Wave::default(),
             busy: 0,
             busy_next: None,
-            old: None,
-            turn: Moving::rest(1.0),
             pressed: [none; KEYS],
             steer: none,
             swipe: none,
@@ -550,15 +545,10 @@ impl Scene {
 
     /// 판이 놓이는 곳. 넓은 화면에서는 손가락이 닿는 폭까지만 쓰고 가운데에 둔다.
     pub(super) fn board(&self) -> Rect {
-        self.area(self.keys.board())
-    }
-
-    /// `board`가 놓이는 곳.
-    pub(super) fn area(&self, board: &Board) -> Rect {
         let [left, right, _] = self.shape.insets;
         let side = self.dp(3.0);
         let room = self.shape.width - left - right - 2.0 * side;
-        let widest = if self.large() && board.narrow { WIDEST_CHEONJIIN } else { WIDEST };
+        let widest = if self.large() && self.keys.board().narrow { WIDEST_CHEONJIIN } else { WIDEST };
         let w = room.min(self.dp(widest));
         let h = self.board_height();
         Rect::new(left + side + (room - w) / 2.0, self.strip_height(), w, h)
@@ -577,12 +567,7 @@ impl Scene {
 
     /// 키를 그리는 자리. 이웃한 키와 사이를 둔다.
     pub(super) fn cap(&self, rect: keys::Rect) -> Rect {
-        self.cap_in(self.board(), rect)
-    }
-
-    /// 판이 `board`에 놓일 때 키를 그리는 자리.
-    pub(super) fn cap_in(&self, board: Rect, rect: keys::Rect) -> Rect {
-        let Rect { x, y, w, h } = place(board, rect);
+        let Rect { x, y, w, h } = self.place(rect);
         let (side, top) = (self.dp(2.5), self.dp(if self.low() { 2.5 } else { 4.0 }));
         Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
     }
@@ -1093,7 +1078,7 @@ impl Scene {
         self.fingers.clear();
         self.touched.clear();
         self.behind = None;
-        (self.picking, self.undo, self.notice, self.old) = (false, false, None, None);
+        (self.picking, self.undo, self.notice) = (false, false, None);
         (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
@@ -1103,7 +1088,6 @@ impl Scene {
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
         self.pressed = [Moving::rest(0.0); KEYS];
-        self.turn.jump(1.0);
         for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.swipe, &mut self.pulse] {
             value.jump(0.0);
         }
@@ -1510,17 +1494,14 @@ impl Scene {
         self.dirty = true;
     }
 
-    /// 자판의 로직이 판을 바꿨으면 새 판을 보여 준다. `before`는 바뀌기 전의 판이다.
+    /// 자판의 로직이 판을 바꿨으면 새 판을 보여 준다. `before`는 바뀌기 전의 판이다. 빠르게 치는 동안 키가 깜박이지 않게, 움직임 없이 바로 바꾼다.
     fn follow(&mut self, before: Board, now: u64) {
         if *self.keys.board() != before {
             if !self.emojis_open() {
                 self.behind = None;
             }
             self.renamed = true;
-            self.old = (!self.still).then_some(before);
             self.pressed = [Moving::rest(0.0); KEYS];
-            self.turn.jump(0.0);
-            send(&mut self.turn, 1.0, GLIDE, self.still, now);
             if self.picking {
                 self.pick_language(false, now);
             }
@@ -1612,8 +1593,8 @@ impl Scene {
 
     /// 다음 프레임도 그려야 하는지 여부.
     pub fn moves(&self, now: u64) -> bool {
-        let Self { shown, ready, live, pulse, turn, steer, swipe, popup, list, arranged, .. } = self;
-        let mut values = [shown, ready, live, pulse, turn, steer, swipe, popup, list, arranged]
+        let Self { shown, ready, live, pulse, steer, swipe, popup, list, arranged, .. } = self;
+        let mut values = [shown, ready, live, pulse, steer, swipe, popup, list, arranged]
             .into_iter()
             .chain(&self.bar)
             .chain(&self.insides)

@@ -343,10 +343,6 @@ fn cheonjiin_is_narrower_only_on_a_large_screen() {
             let keys = nodes.iter().filter(|node| node.types && node.rect.y > 44.0 + 46.0);
             assert!(keys.map(|node| node.rect.w).fold(f32::MAX, f32::min) >= 43.5);
         }
-        if width == 824.0 {
-            // 바뀌는 동안 앞의 판은 제 폭으로 사라진다.
-            assert_eq!(scene.area(scene.old.as_ref().expect("the board is changing")).w, 640.0);
-        }
     }
 }
 
@@ -1442,6 +1438,75 @@ impl Canvas for Texts {
 
     fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         draw(self);
+    }
+}
+
+/// 그린 것마다 가운데의 자리와 모양을 모으는 그림판.
+#[derive(Default)]
+struct Strokes(Vec<((f32, f32), String)>);
+
+impl Canvas for Strokes {
+    fn round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.0.push((rect.center(), format!("면 {rect:?} {radius} {:08x}", color.0)));
+    }
+
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+        self.0.push((center, format!("그림 {icon:?} {center:?} {size} {:08x}", color.0)));
+    }
+
+    fn picture(&mut self, rect: Rect, radius: f32) {
+        self.0.push((rect.center(), format!("사진 {rect:?} {radius}")));
+    }
+
+    fn text(&mut self, text: &str, at: (f32, f32), _: Align, kind: Type, color: Color) {
+        self.0.push((at, format!("글 {text} {at:?} {} {:08x}", kind.size, color.0)));
+    }
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        Texts::default().width(text, kind)
+    }
+
+    fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        draw(self);
+    }
+}
+
+#[test]
+fn the_board_changes_at_once_without_blinking() {
+    const SYMBOLS: Code = Code::Layer(Layer::Symbols);
+    const MORE: Code = Code::Layer(Layer::More);
+    let order =
+        [Code::Language, SYMBOLS, MORE, SYMBOLS, Code::Letters, SYMBOLS, Code::Language, SYMBOLS, MORE, Code::Language];
+    // 글, 이메일, 주소를 적는 칸을 숫자 줄이 있을 때와 없을 때 본다.
+    for (input_type, numbers) in [(TEXT, true), (TEXT, false), (0x21, true), (0x11, true), (0x11, false)] {
+        let mut scene = open(input_type, false);
+        scene.set_number_row(numbers);
+        let mut now = 1000;
+        for code in order {
+            let before = scene.keys().board().layer;
+            let target = key(&mut scene, code);
+            let place = rect(&scene, target, now);
+            press(&mut scene, target, now, 30);
+            let (after, board) = (scene.keys().board().layer, scene.board());
+            assert_ne!(before, after);
+            // 누른 키는 놓을 때 움직이므로 뺀다. 나머지는 바뀐 다음 프레임부터 다 바뀐 모양이다.
+            let mut drawn = |at: u64| {
+                let mut strokes = Strokes::default();
+                scene.draw(&mut strokes, at, 0);
+                let holds = |rect: Rect, (x, y): (f32, f32)| {
+                    (rect.x..rect.x + rect.w).contains(&x) && (rect.y..rect.y + rect.h).contains(&y)
+                };
+                let keys = strokes.0.into_iter().filter(|(at, _)| holds(board, *at) && !holds(place, *at));
+                keys.map(|(_, stroke)| stroke).collect::<Vec<_>>()
+            };
+            let frames: Vec<_> = (now + 30..now + 700).step_by(16).map(&mut drawn).collect();
+            let settled = drawn(now + 2000);
+            assert!(settled.len() > 60, "{settled:?}");
+            for (i, frame) in frames.iter().enumerate() {
+                assert_eq!(*frame, settled, "{before:?} -> {after:?}, frame {i}");
+            }
+            now += 3000;
+        }
     }
 }
 
