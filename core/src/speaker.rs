@@ -249,11 +249,16 @@ fn choose(words: &[Word], turns: &[SpeakerTurn], marks: &[Mark]) -> Vec<Option<i
             let ends = sentence.iter().any(|mark| mark.ends);
             let ending = start == first && continues && ends && before != after;
             let replied = !ending && before.is_some() && sentence.iter().all(|mark| mark.reply);
+            // 앞사람의 발화가 이어지는 동안 길게 말하고 끝맺은 것은 잘못 잡힌 것이 아니라 정말 한 말이다.
+            let length = words[start + sentence.len() - 1].end_ms - words[start].start_ms;
+            let apart = !replied && ends && before == after && length > MAX_FLIP_MS;
             for i in start..start + sentence.len() {
                 let speakers = &closest[i];
                 let [one, other] = if i < turned { [before, after] } else { [after, before] };
                 let fits = |speaker: &i32| speakers.contains(speaker);
-                chosen[i] = if replied {
+                chosen[i] = if apart {
+                    speakers.first().copied()
+                } else if replied {
                     speakers.iter().copied().find(|&speaker| Some(speaker) != before)
                 } else {
                     one.filter(fits).or(other.filter(fits)).or(speakers.first().copied())
@@ -562,6 +567,26 @@ mod tests {
         assert_eq!(runs(text, &words, &shared), expect(&[(2, text)]));
         let shared = [turn(1, 0, 2800), turn(2, 1500, 2800)];
         assert_eq!(runs(text, &words, &shared), expect(&[(1, text)]));
+    }
+
+    #[test]
+    fn a_long_sentence_over_someone_talking_stays_apart() {
+        // 앞사람의 발화가 끊기지 않은 것으로 잡혔지만, 끝맺은 문장이 길어 잘못 잡힌 것으로 볼 수 없다.
+        let words = [
+            word("그래서", 0, 500),
+            word("저는", 500, 1000),
+            word("그건", 1000, 1500),
+            word("어제", 1500, 2100),
+            word("끝냈어요.", 2100, 2900),
+            word("다시", 2900, 3300),
+            word("볼게요.", 3300, 4000),
+        ];
+        let text = "그래서 저는 그건 어제 끝냈어요. 다시 볼게요.";
+        for (a, b) in [(1, 2), (2, 1)] {
+            let turns = clean_turns(vec![turn(a, 0, 4000), turn(b, 1000, 2900)]);
+            let split = [(a, "그래서 저는"), (b, "그건 어제 끝냈어요."), (a, "다시 볼게요.")];
+            assert_eq!(runs(text, &words, &turns), expect(&split));
+        }
     }
 
     #[test]
