@@ -2,7 +2,7 @@
 //!
 //! 작업은 두 종류다.
 //! - final: VAD가 닫은 구간. 들어온 순서대로 빠짐없이 실행한다.
-//!   처음 모델의 글을 얻은 뒤 다른 모델로 다시 받아쓰면 그 글부터 알리고, 다른 일이 기다리면 다시 받아쓰지 않는다.
+//!   처음 모델의 글을 얻은 뒤 다른 모델로 다시 받아쓰면 그 글부터 알린다. 새 말이 시작되면 그만두고 처음 글로 확정한다.
 //! - partial: 말하는 중인 구간의 중간 결과. 하나만 두고, final이 들어오면 실행 중이던 partial을 중단한다.
 
 use std::{
@@ -20,7 +20,7 @@ use verbatim_nn::cohere::LONG;
 
 use crate::asr::{Abort, AsrOptions, Transcript};
 
-/// 작업의 결과. 전사 스레드에서 전달한다.
+/// 작업의 결과. 전사 스레드에서 전달한다. 다시 받아쓰기를 그만두게 하면 그렇게 한 스레드에서 처음 글을 `Final`로 전달한다.
 pub enum AsrEvent {
     Partial {
         id: i32,
@@ -37,9 +37,9 @@ pub enum AsrEvent {
         result: Transcript,
         pcm: Vec<f32>,
     },
-    /// 대기 중인 final과 실행 중인 final의 수가 바뀌었다. 작업을 넣은 스레드에서도 전달하고, worker의 lock을 잡은
+    /// 결과를 기다리는 final의 수와, 남은 것이 다시 받아쓰는 구간뿐인지 여부가 바뀌었다. 작업을 넣은 스레드에서도 전달하고, worker의 lock을 잡은
     /// 채로 전달하므로 받는 쪽에서 worker의 함수를 부르면 안 된다.
-    Pending(usize),
+    Pending(usize, bool),
 }
 
 struct Job {
@@ -66,8 +66,14 @@ struct Queue {
     running: Option<(Kind, i32)>,
     /// 실행 중인 작업의 결과를 버릴지 여부.
     discard: bool,
-    /// 실행 중인 final을 다시 받아쓰는 중인지 여부. 이때 중단하면 처음 글이 결과가 된다.
-    rewriting: bool,
+    /// 실행 중인 final을 다시 받아쓰는 중이면 그 처음 글.
+    rewriting: Option<First>,
+    /// 실행 중인 final의 처음 글을 결과로 전달했는지 여부. 다시 받아쓰던 결과는 버린다.
+    settled: bool,
+    /// 다른 스레드가 처음 글을 전달하는 중인지 여부. 끝나야 다음 작업의 결과와 순서가 바뀌지 않는다.
+    settling: bool,
+    /// 말하는 중인지 여부. 다시 받아쓰면 그동안 중간 결과가 나오지 않는다.
+    speaking: bool,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다.
     plain_before: i32,
     closed: bool,
@@ -77,9 +83,20 @@ struct Queue {
     max_final_latency_ms: u64,
 }
 
+/// 다시 받아쓰는 동안 남겨 두는 것.
+struct First {
+    result: Transcript,
+    pcm: Vec<f32>,
+    submitted: Instant,
+}
+
 impl Queue {
     fn pending(&self) -> usize {
-        self.finals.len() + usize::from(matches!(self.running, Some((Kind::Final, _))))
+        self.finals.len() + usize::from(matches!(self.running, Some((Kind::Final, _))) && !self.settled)
+    }
+
+    fn note_latency(&mut self, submitted: Instant) {
+        self.max_final_latency_ms = self.max_final_latency_ms.max(submitted.elapsed().as_millis() as u64);
     }
 }
 
@@ -100,7 +117,8 @@ impl Shared {
 
     /// lock을 잡은 채로 전달해야 마지막에 전달한 값이 항상 최신 값이 된다.
     fn notify_pending(&self, queue: &Queue) {
-        (self.listener)(AsrEvent::Pending(queue.pending()));
+        let pending = queue.pending();
+        (self.listener)(AsrEvent::Pending(pending, pending == 1 && queue.rewriting.is_some()));
     }
 }
 
@@ -180,7 +198,7 @@ impl AsrWorker {
                         heard = Some((job.id, language.clone()));
                     }
                     if job.kind == Kind::Final {
-                        result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(job.id, said));
+                        result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(&job, said));
                     }
                     worker.finish(job, result);
                 }
@@ -194,20 +212,35 @@ impl AsrWorker {
         let mut queue = self.shared.lock();
         let options = AsrOptions { retry: true, ..options };
         queue.finals.push_back(Job { id, before, pcm, options, kind: Kind::Final, submitted: Instant::now() });
-        queue.partial = None;
+        (queue.partial, queue.speaking) = (None, false);
         if matches!(queue.running, Some((Kind::Partial, _))) {
             self.shared.abort.set(true);
         }
         self.shared.wake.notify_one();
         self.shared.notify_pending(&queue);
+        self.shared.settle(queue);
     }
 
-    /// 번호가 `before`보다 작은 구간은 다시 받아쓰지 않고, 다시 받아쓰는 중이면 멈춰 처음 글로 확정한다. 나중에 넣는 구간도 같다.
+    /// 새 말이 시작됐다. 다시 받아쓰던 구간은 처음 글로 확정하고, 말이 끝날 때까지 다시 받아쓰지 않는다.
+    pub fn speech_started(&self) {
+        let mut queue = self.shared.lock();
+        queue.speaking = true;
+        self.shared.settle(queue);
+    }
+
+    /// 시작된 말이 너무 짧은 소리라 버렸다.
+    pub fn speech_dropped(&self) {
+        self.shared.lock().speaking = false;
+    }
+
+    /// 번호가 `before`보다 작은 구간은 다시 받아쓰지 않고, 다시 받아쓰는 중이면 바로 처음 글로 확정한다. 나중에 넣는 구간도 같다.
+    ///
+    /// 다시 받아쓰던 모델이 멈추기를 기다리지 않으므로, 돌아왔을 때 처음 글이 이미 전달되어 있다.
     pub fn settle(&self, before: i32) {
         let mut queue = self.shared.lock();
         queue.plain_before = queue.plain_before.max(before);
-        if queue.rewriting && queue.running.is_some_and(|(_, id)| id < before) {
-            self.shared.abort.set(true);
+        if queue.running.is_some_and(|(_, id)| id < before) {
+            self.shared.settle(queue);
         }
     }
 
@@ -277,23 +310,38 @@ impl AsrWorker {
 
 impl Shared {
     /// 다시 받아써도 되면 처음 글을 알리고 `true`를 돌려준다.
-    fn begin_rewrite(&self, id: i32, said: &Transcript) -> bool {
+    fn begin_rewrite(&self, job: &Job, said: &Transcript) -> bool {
         let mut queue = self.lock();
-        // 뒤의 구간이 기다리면 말할수록 밀린다.
-        if queue.discard || !queue.finals.is_empty() || id < queue.plain_before {
+        if queue.discard || queue.speaking || !queue.finals.is_empty() || job.id < queue.plain_before {
             return false;
         }
-        queue.rewriting = true;
+        queue.rewriting = Some(First { result: said.clone(), pcm: job.pcm.clone(), submitted: job.submitted });
+        self.notify_pending(&queue);
         drop(queue);
-        (self.listener)(AsrEvent::First { id, result: said.clone() });
+        (self.listener)(AsrEvent::First { id: job.id, result: said.clone() });
         true
+    }
+
+    /// 다시 받아쓰는 중이면 그만두게 하고 처음 글을 전달한다.
+    fn settle(&self, mut queue: MutexGuard<'_, Queue>) {
+        let Some((_, id)) = queue.running else { return };
+        let Some(First { result, pcm, submitted }) = queue.rewriting.take() else { return };
+        self.abort.set(true);
+        (queue.settled, queue.settling) = (true, true);
+        queue.note_latency(submitted);
+        drop(queue);
+        (self.listener)(AsrEvent::Final { id, result, pcm });
+        let mut queue = self.lock();
+        queue.settling = false;
+        self.wake.notify_one();
+        self.notify_pending(&queue);
     }
 
     fn discard(&self, queue: &mut Queue, cancelled: impl Fn(i32) -> bool) {
         queue.finals.retain(|job| !cancelled(job.id));
         queue.partial.take_if(|job| cancelled(job.id));
         if queue.running.is_some_and(|(_, id)| cancelled(id)) {
-            queue.discard = true;
+            (queue.discard, queue.rewriting) = (true, None);
             self.abort.set(true);
         }
     }
@@ -305,9 +353,13 @@ impl Shared {
             if queue.closed {
                 return None;
             }
+            if queue.settling {
+                queue = self.wake.wait(queue).unwrap();
+                continue;
+            }
             if let Some(job) = queue.finals.pop_front().or_else(|| queue.partial.take()) {
                 queue.running = Some((job.kind, job.id));
-                (queue.discard, queue.rewriting) = (false, false);
+                (queue.discard, queue.settled) = (false, false);
                 // running을 바꾸는 lock 안에서 신호를 꺼야, 그 직전에 partial을 중단하려던 신호가 final을 중단시키지 않는다.
                 self.abort.set(false);
                 return Some(job);
@@ -322,13 +374,12 @@ impl Shared {
             // 중간 결과에 걸릴 시간을 내다보는 값이다. 최종 결과에서만 하는 일의 시간은 뺀다.
             queue.cost.learn(result.audio_ms, result.wall_ms.saturating_sub(result.retry_ms));
         }
-        let deliver = !queue.discard;
+        // 여기에서 비워야 다른 스레드가 처음 글을 한 번 더 전달하지 않는다.
+        queue.rewriting = None;
+        let deliver = !queue.discard && !queue.settled;
         match job.kind {
             Kind::Partial => queue.partial_runs += 1,
-            Kind::Final if deliver => {
-                let latency = job.submitted.elapsed().as_millis() as u64;
-                queue.max_final_latency_ms = queue.max_final_latency_ms.max(latency);
-            }
+            Kind::Final if deliver => queue.note_latency(job.submitted),
             Kind::Final => {}
         }
         drop(queue);
@@ -417,7 +468,7 @@ mod tests {
                     format!("final {id} {state} {}", pcm.len())
                 }
                 AsrEvent::First { id, result } => format!("first {id} {}", result.text),
-                AsrEvent::Pending(n) => format!("pending {n}"),
+                AsrEvent::Pending(n, _) => format!("pending {n}"),
             }
         }
     }
@@ -481,7 +532,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
         };
         assert!(worker.offer_partial(1, None, pcm(10), AsrOptions { retry: true, ..Default::default() }));
@@ -501,7 +552,7 @@ mod tests {
             };
             let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
-            while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(AsrEvent::Pending(0))) {}
+            while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(AsrEvent::Pending(0, _))) {}
             format!("{:?}", worker.pace())
         });
         assert_eq!(paces[0], paces[1]);
@@ -530,7 +581,7 @@ mod tests {
                 AsrEvent::Partial { id, result } => format!("partial {id} {}", result.text),
                 AsrEvent::First { id, result } => format!("first {id} {}", result.text),
                 AsrEvent::Final { id, result, .. } => format!("final {id} {}", result.text),
-                AsrEvent::Pending(_) => return,
+                AsrEvent::Pending(..) => return,
             };
             event.send(told).unwrap();
         });
@@ -551,16 +602,72 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_with_others_behind_it_is_not_written_again() {
+    fn new_speech_settles_the_segment_that_is_being_written_again() {
         let (worker, finish, next) = rewriter();
         worker.submit_final(1, None, pcm(10), AsrOptions::default());
         assert_eq!(next(), "first 1 first");
+        // 말이 끝나기를 기다리지 않는다. 그래야 새 말의 중간 결과가 나온다.
+        worker.speech_started();
+        assert_eq!(next(), "final 1 first");
+        while !worker.offer_partial(2, None, pcm(10), AsrOptions::default()) {}
+        assert_eq!(next(), "partial 2 first");
         worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 2 first");
+        // 말하는 동안에는 시작하지도 않는다.
+        worker.speech_started();
+        assert_eq!(next(), "final 2 first");
         worker.submit_final(3, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 3 first");
+        worker.submit_final(4, None, pcm(10), AsrOptions::default());
+        worker.speech_started();
+        let told = [next(), next()];
+        assert!(told == ["final 3 first", "final 4 first"] || told == ["final 3 first", "first 4 first"], "{told:?}");
+        if told[1] == "first 4 first" {
+            assert_eq!(next(), "final 4 first");
+        }
+        // 버린 소리였으면 그 뒤에 끝난 구간은 다시 받아쓴다.
+        worker.speech_dropped();
+        worker.submit_final(5, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "first 5 first");
         finish.send(()).unwrap();
-        assert_eq!([next(), next(), next()], ["final 1 again", "final 2 first", "first 3 first"]);
-        finish.send(()).unwrap();
-        assert_eq!(next(), "final 3 again");
+        assert_eq!(next(), "final 5 again");
+    }
+
+    #[test]
+    fn a_segment_is_settled_without_waiting_for_the_model_to_stop() {
+        let (event, events) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("first", pcm.len() as u64, 10, false);
+        // 멈추라고 해도 바로 멈추지 않는 모델.
+        let rewrite = move |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            if begin(&said) {
+                stopped.recv().unwrap();
+            }
+            said
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+            let told = match e {
+                AsrEvent::Partial { .. } => return,
+                AsrEvent::First { id, .. } => format!("first {id}"),
+                AsrEvent::Final { id, .. } => format!("final {id}"),
+                AsrEvent::Pending(count, only) => format!("pending {count} {only}"),
+            };
+            event.send(told).unwrap();
+        });
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        assert_eq!([next(), next(), next()], ["pending 1 false", "pending 1 true", "first 1"]);
+        worker.settle(i32::MAX);
+        // 돌아왔을 때 이미 전달했다.
+        let told: Vec<_> = events.try_iter().collect();
+        assert_eq!(told, ["final 1", "pending 0 false"]);
+        assert!(!worker.is_idle());
+        worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        assert_eq!(next(), "pending 1 false");
+        stop.send(()).unwrap();
+        // 늦게 멈춘 모델의 결과는 전달하지 않는다.
+        assert_eq!([next(), next()], ["pending 1 false", "final 2"]);
+        assert_eq!(next(), "pending 0 false");
     }
 
     #[test]
@@ -608,7 +715,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
         };
         let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
@@ -646,7 +753,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
         };
         for (len, heard) in [(10, "en"), (200, "ko")] {
@@ -670,7 +777,7 @@ mod tests {
         let next = || loop {
             match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::First { .. } | AsrEvent::Pending(_) => {}
+                AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
         };
         let korean = Some("ko".to_owned());
@@ -745,7 +852,7 @@ mod tests {
         drop(worker);
         // 스레드가 끝났으므로 보내는 쪽이 모두 사라졌다. 남은 이벤트에 결과는 없다.
         assert!(started.recv().is_err());
-        assert!(events.iter().all(|e| matches!(e, AsrEvent::Pending(_))));
+        assert!(events.iter().all(|e| matches!(e, AsrEvent::Pending(..))));
     }
 
     #[test]

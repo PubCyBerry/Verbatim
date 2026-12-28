@@ -438,6 +438,8 @@ pub struct State {
     pub benchmarking: bool,
     /// 전사를 기다리거나 전사 중인 구간 수.
     pub pending_finals: usize,
+    /// 그 구간이 하나뿐이고, 처음 모델의 글을 보이며 다른 모델로 다시 받아쓰는 중인지 여부.
+    pub rewriting: bool,
     /// 앱에서 말을 마친 받아쓰기에 전사나 단어 타임스탬프, 화자를 기다리는 구간이 남아 있는지 여부. 화면을 새 받아쓰기에 내준
     /// 것도 센다.
     pub finishing: bool,
@@ -498,7 +500,8 @@ impl Second {
     /// 설정의 줄에서 이름 아래에 적는 글. 알릴 것이 없으면 비어 있다.
     pub fn note(self) -> &'static str {
         match self {
-            Self::Closed | Self::Ready => "",
+            Self::Closed => "",
+            Self::Ready => "쉬지 않고 이어 말한 문장은 다시 받아쓰지 않을 수 있습니다",
             Self::Opening => "모델을 여는 중입니다",
             Self::Short => "메모리가 모자라 지금은 쓰지 않습니다",
             Self::Slow => "너무 오래 걸려 지금은 쓰지 않습니다",
@@ -557,6 +560,7 @@ impl State {
             comparison: None,
             benchmarking: false,
             pending_finals: 0,
+            rewriting: false,
             finishing: false,
             total_audio_ms: 0,
             total_wall_ms: 0,

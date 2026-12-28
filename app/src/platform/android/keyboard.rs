@@ -1110,6 +1110,17 @@ impl Keyboard {
 
     // 받아쓰기 ----------------------------------------------------------------
 
+    /// 마이크를 눌렀다. 다시 받아쓰는 중이면 처음 글로 확정하고 듣는다.
+    fn listen(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if *self.scene.face() != Face::Transcribing {
+            return self.start(env, None);
+        }
+        controller().settle_typing();
+        // 확정한 글의 알림이 먼저 와 있다. 그것을 넣고 나서 듣기 시작해야 이번 글과 섞이지 않는다.
+        Self::later(0, |keyboard, env| keyboard.start(env, None));
+        Ok(())
+    }
+
     fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<()> {
         if self.closed {
             // 늦게 온 일이다. 닫힌 키보드로는 듣지 않는다.
@@ -2325,7 +2336,9 @@ impl Keyboard {
         let Some(mut typing) = self.typing.take() else { return Ok(()) };
         self.completion.write(uptime());
         // 그 사이에 사용자가 고쳤으면 그대로 둔다.
-        self.with_line(env, (), |pen, line| pen.take_back(line, &mut typing))
+        let taken = self.with_line(env, (), |pen, line| pen.take_back(line, &mut typing));
+        controller().settle_typing();
+        taken
     }
 
     /// 키보드가 사용자에게 보이는지 여부. 시스템이 닫혔다고 알리지 않은 것까지 안다.
@@ -2341,8 +2354,13 @@ impl Keyboard {
     }
 
     /// 말한 글을 보냈거나 손대서 최종 결과를 넣지 않게 되었으면 다시 받아쓰지 않게 한다.
+    ///
+    /// 글을 읽을 수 없는 칸에서는 보냈는지 알 수 없어, 보낸 뒤에 바뀐 글이 빈 칸에 다시 적힌다. 그런 칸에서는 처음부터 다시 받아쓰지 않는다.
     fn let_go(&self) {
-        if let Some(typing) = &self.typing {
+        let Some(typing) = &self.typing else { return };
+        if !self.readable || self.pen.rests(uptime()) {
+            controller().settle_typing();
+        } else {
             controller().settle_forgotten(|id| !typing.expects(id));
         }
     }
@@ -2444,6 +2462,7 @@ impl Keyboard {
         self.set_opening(state.writer);
         self.scene.set_cheonjiin(state.settings.hangul == Hangul::Cheonjiin, uptime());
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
+        self.scene.set_rewriting(state.rewriting);
         let face = Face::of(state, allowed(Permission::Microphone));
         let last = self.scene.face().clone();
         if last == face {
@@ -2556,7 +2575,7 @@ impl Keyboard {
     fn obey(&mut self, env: &mut JNIEnv, order: Order) -> JniResult<()> {
         match order {
             Order::Type(action) => self.act(env, action),
-            Order::Listen => self.start(env, None),
+            Order::Listen => self.listen(env),
             Order::Stop => {
                 controller().stop();
                 Ok(())

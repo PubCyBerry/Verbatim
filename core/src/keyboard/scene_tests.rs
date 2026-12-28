@@ -1854,3 +1854,21 @@ fn boards_opened_from_cheonjiin_are_as_narrow() {
     scene.switch_language(now + 1000);
     assert_eq!(scene.board().w, 640.0);
 }
+
+#[test]
+fn the_microphone_listens_while_only_a_rewrite_is_left() {
+    for voice in [true, false] {
+        let mut scene = open(TEXT, voice);
+        scene.set_face(Face::Transcribing, 0);
+        // 아직 보이지 않은 글이 있으면 듣지 않는다.
+        for (at, rewriting) in [(2000, false), (4000, true), (6000, false)] {
+            scene.set_rewriting(rewriting);
+            let (x, y) = rect(&scene, Target::Mic, at).center();
+            scene.down(1, x, y, at);
+            scene.up(1, x, y, at + 30);
+            assert_eq!(has(&scene.take_orders(), &Order::Listen), rewriting, "{voice} {at}");
+            scene.press(Target::Mic, at + 1000);
+            assert_eq!(has(&scene.take_orders(), &Order::Listen), rewriting, "{voice} {at}");
+        }
+    }
+}

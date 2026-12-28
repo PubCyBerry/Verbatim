@@ -72,6 +72,8 @@ pub struct Controller {
     second: Second,
     /// 처음 모델의 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
     rewriting: AtomicI32,
+    /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다. 모델이 열리기 전에 정한 것을 연 뒤에 넘긴다.
+    plain_before: AtomicI32,
     /// 전사 모델을 바꿔도 화자 번호가 이어지도록 `engine`과 따로 열고 닫는다.
     labeler: RwLock<Option<SpeakerLabeler>>,
     recording: Mutex<Option<Recording>>,
@@ -166,6 +168,7 @@ impl Controller {
             engine: RwLock::new(None),
             second: Second::default(),
             rewriting: AtomicI32::new(-1),
+            plain_before: AtomicI32::new(0),
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),

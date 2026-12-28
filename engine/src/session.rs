@@ -119,6 +119,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 self.before = self.closed.filter(|_| follows);
                 (self.id, self.next_id) = (self.next_id, self.next_id + 1);
                 self.last_partial_at = start;
+                self.worker.speech_started();
                 (self.on_event)(SessionEvent::Started(self.id));
             }
             VadEvent::End { start, end, .. } => {
@@ -131,7 +132,10 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 self.worker.submit_final(id, self.before, pcm, options);
                 self.closed = Some(id);
             }
-            VadEvent::Discard { .. } => (self.on_event)(SessionEvent::Discarded(self.id)),
+            VadEvent::Discard { .. } => {
+                self.worker.speech_dropped();
+                (self.on_event)(SessionEvent::Discarded(self.id));
+            }
         }
     }
 

@@ -4,7 +4,7 @@
 //! 메모리가 모자라면 기다리지 않고 처음 글로 확정한다.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, mpsc},
+    sync::{Arc, Mutex, MutexGuard, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -255,7 +255,13 @@ impl Controller {
         if !begin(&said) {
             return said;
         }
-        let (result, slow) = rewrite(model.id, said, first, &second, abort, pcm, options, PATIENCE);
+        let owner = self.owner(self.rewriting.load(Ordering::SeqCst));
+        // 다듬으면 글이 남지 않는지 여부.
+        let blank = |text: &str| {
+            let text = self.correct(text.to_owned(), Vec::new()).0;
+            owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
+        };
+        let (result, slow) = rewrite(model.id, said, first, &second, abort, pcm, options, PATIENCE, &blank);
         if slow {
             self.give_up_second(state::Second::Slow, Some(&second));
         }
@@ -282,6 +288,7 @@ fn rewrite(
     pcm: &[f32],
     options: &AsrOptions,
     patience: Duration,
+    blank: &dyn Fn(&str) -> bool,
 ) -> (Transcript, bool) {
     let started = Instant::now();
     let language = options.language.clone().or_else(|| said.language.clone());
@@ -293,7 +300,11 @@ fn rewrite(
         second.obey(abort);
         within(limit, abort, || second.transcribe(pcm, &asked))
     };
-    if options.words && again.usable() && again.words.is_empty() {
+    // "음" 같은 말만 남은 글로 바꾸면, 이미 보여 준 처음 글까지 없어진다.
+    if blank(&again.text) {
+        again.text.clear();
+    }
+    if options.words && again.usable() && !again.text.is_empty() && again.words.is_empty() {
         // 단어의 시각을 내지 못하는 모델의 글이면 전사 모델이 맞춘다. 그것도 못하면 정렬 모델이 나중에 채운다.
         again.words = first.lock().unwrap().align(pcm, language.as_deref(), &again.text);
     }
@@ -406,7 +417,8 @@ mod tests {
     fn finish(controller: &Controller, first: Fake, second: Fake, options: &AsrOptions) -> (Transcript, Fake, Fake) {
         let (first, second, abort) = (Mutex::new(first), Mutex::new(second), Abort::default());
         let said = controller.run_asr(&first, &[0.0; 32_000], options);
-        let (result, _) = rewrite("fake", said, &first, &second, &abort, &[0.0; 32_000], options, PATIENCE);
+        let (result, _) =
+            rewrite("fake", said, &first, &second, &abort, &[0.0; 32_000], options, PATIENCE, &|text| text == "음.");
         (result, first.into_inner().unwrap(), second.into_inner().unwrap())
     }
 
@@ -479,12 +491,22 @@ mod tests {
         // 멈춘 전사는 글을 쓸 수 없는 결과를 낸다. 가짜 모델은 답을 내므로 멈췄는지만 본다.
         let options = AsrOptions::default();
         let (_, slow) =
-            rewrite("fake", said, &first, &second, &abort, &[0.0; 320], &options, Duration::from_millis(20));
+            rewrite("fake", said, &first, &second, &abort, &[0.0; 320], &options, Duration::from_millis(20), &|_| {
+                false
+            });
         assert!(slow && abort.is_set());
         // 제때 끝나면 멈추는 신호를 켜지 않는다.
         let abort = Abort::default();
         assert_eq!(within(Duration::from_secs(60), &abort, || 7), (7, false));
         assert!(!abort.is_set());
+    }
+
+    #[test]
+    fn a_text_with_nothing_but_fillers_does_not_erase_the_first() {
+        let (controller, _dir) = controller();
+        let options = AsrOptions { words: true, ..AsrOptions::default() };
+        let (result, first, _) = finish(controller, fake("네 그렇게 해요", true), fake("음.", false), &options);
+        assert_eq!((result.text.as_str(), first.aligned.len()), ("네 그렇게 해요", 0));
     }
 
     #[test]

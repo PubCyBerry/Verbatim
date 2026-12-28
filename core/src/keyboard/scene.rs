@@ -357,6 +357,8 @@ pub struct Scene {
     started: Option<u64>,
     /// 듣는 막대의 버튼을 마지막으로 누른 시각.
     ended: Option<u64>,
+    /// 남은 전사가 다시 받아쓰는 것뿐인지 여부.
+    rewriting: bool,
     /// 알림과 그것을 치울 시각.
     pub(super) notice: Option<(String, u64)>,
     /// 듣는 막대나 지시에 가려, 말이 끝난 뒤에 보일 알림.
@@ -452,6 +454,7 @@ impl Scene {
             settling: None,
             started: None,
             ended: None,
+            rewriting: false,
             notice: None,
             later: None,
             after: None,
@@ -629,6 +632,17 @@ impl Scene {
                 key.map_or(docked, |key| self.cap(key.rect))
             }
         }
+    }
+
+    /// 남은 전사가 다시 받아쓰는 것뿐인지 적는다. 글은 이미 다 보이므로 마이크를 누르면 바로 듣는다.
+    pub fn set_rewriting(&mut self, rewriting: bool) {
+        self.renamed |= self.rewriting != rewriting;
+        self.rewriting = rewriting;
+    }
+
+    /// 마이크를 누르면 바로 들을 수 있는지 여부.
+    fn can_listen(&self) -> bool {
+        self.face == Face::Ready || self.face == Face::Transcribing && self.rewriting && self.fixing.is_none()
     }
 
     /// 듣고 있거나 전사하고 있는지 여부.
@@ -1754,7 +1768,7 @@ impl Scene {
         }
         // 조합하던 글을 확정해 두어야 말한 글이 그 뒤에 이어진다.
         self.orders.extend(self.keys.finish().iter().copied().map(Order::Type));
-        if self.face == Face::Ready {
+        if self.can_listen() {
             self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
         }
         self.keys.show(Layer::Voice);
@@ -1805,6 +1819,9 @@ impl Scene {
                     Face::Ready if self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE) => None,
                     Face::Ready if self.thinks() => Some(Target::Cease),
                     Face::Ready | Face::Blocked { fix: true, .. } => Some(Target::Mic),
+                    // 완료를 두 번 눌렀을 때는 다시 듣지 않는다.
+                    Face::Transcribing if self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE) => None,
+                    Face::Transcribing if self.can_listen() => Some(Target::Mic),
                     _ => None,
                 };
             }
@@ -1893,7 +1910,7 @@ impl Scene {
             self.touch(target, true, now);
             if target == Target::Mic && self.mic_shown() {
                 self.speak_from_strip(now);
-            } else if target == Target::Mic && self.face == Face::Ready {
+            } else if target == Target::Mic && self.can_listen() {
                 self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
             } else if target == Target::Fix {
                 self.fix(now);
@@ -2024,7 +2041,7 @@ impl Scene {
         match target {
             Target::Mic if self.mic_shown() => self.speak_from_strip(now),
             Target::Mic => match self.face {
-                Face::Ready => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
+                _ if self.can_listen() => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
                 Face::Blocked { fix: true, .. } => self.orders.push(Order::OpenApp),
                 _ => {}
             },
@@ -2195,6 +2212,7 @@ impl Scene {
                     None => nodes.add(Target::Done, done, name),
                 }
             }
+            Face::Transcribing if self.can_listen() => nodes.add(Target::Mic, bar, "받아쓰기 시작"),
             Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
             Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),
             Face::Blocked { reason, fix: true } => nodes.add(Target::Mic, bar, &format!("{reason}. 앱 열기")),
