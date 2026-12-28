@@ -1,9 +1,9 @@
-//! 시스템의 파일 고르기를 열고, 고른 파일을 읽을 수 있게 연다.
+//! 시스템의 파일 고르기를 열고, 고른 파일이나 다른 앱이 공유한 파일을 읽을 수 있게 연다.
 //!
 //! 파일의 이름과 경로는 로그에 적지 않는다. 문서를 내주는 앱의 예외에는 경로가 들어 있을 수 있으므로, 여기에서 난 오류는 예외의 종류만 적는다.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     os::fd::{FromRawFd, OwnedFd},
     thread,
 };
@@ -16,7 +16,7 @@ use jni::{
 };
 use verbatim_engine::error;
 
-use super::{app, call_parent, on_ui_thread, to_text};
+use super::{SHARE, app, call_parent, on_ui_thread, opened_as, screen, to_text};
 use crate::controller;
 
 /// 파일 고르기의 답을 가리는 번호. 권한을 묻는 일은 0을 쓴다.
@@ -24,6 +24,9 @@ const PICK: i32 = 1;
 
 /// 고를 수 있는 형식. ogg를 `audio/ogg`가 아니라 이 이름으로 알리는 앱이 있다.
 const KINDS: [&str; 2] = ["audio/*", "application/ogg"];
+
+/// 공유한 것에서 파일의 주소를 읽지 못했을 때의 알림.
+const UNOPENED: &str = "공유한 파일을 열 수 없습니다";
 
 /// 다른 앱이 내준 파일.
 pub struct Picked {
@@ -110,13 +113,72 @@ extern "system" fn on_activity_result(mut env: JNIEnv, activity: JObject, reques
     }
 }
 
-/// 고른 파일의 주소. `file` 주소는 이 앱의 내부 파일을 가리킬 수 있어 받지 않는다.
-fn address(env: &mut JNIEnv, data: &JObject) -> JniResult<Option<GlobalRef>> {
-    let uri = env.call_method(data, "getData", "()Landroid/net/Uri;", &[])?.l()?;
-    if uri.is_null() {
+/// 다른 앱이 음성 파일을 공유해 앱을 열었으면 그 파일을 받아쓴다.
+///
+/// 주소를 읽을 권한은 받은 activity가 없어지면 함께 없어지므로 바로 연다.
+pub fn share(env: &mut JNIEnv, intent: &JObject) {
+    if intent.is_null() {
+        return;
+    }
+    match shared(env, intent) {
+        Ok(None) => {}
+        Ok(Some(Shared::Sound(address))) => drop(thread::spawn(move || {
+            screen::wait_until_drawn();
+            receive(&address);
+        })),
+        Ok(Some(Shared::Refused(why))) => refuse(why),
+        Err(e) => {
+            error!("Verbatim", "shared file: {}", kind(env, e));
+            refuse(UNOPENED);
+        }
+    }
+}
+
+/// 공유한 것을 받지 않는 까닭을 화면에 알린다.
+fn refuse(why: &'static str) {
+    thread::spawn(move || {
+        screen::wait_until_drawn();
+        controller().view.notice_on_screen(why);
+    });
+}
+
+/// 다른 앱이 공유한 것.
+enum Shared {
+    Sound(GlobalRef),
+    /// 받지 않는 까닭.
+    Refused(&'static str),
+}
+
+fn shared(env: &mut JNIEnv, intent: &JObject) -> JniResult<Option<Shared>> {
+    if !opened_as(env, intent, SHARE)? {
         return Ok(None);
     }
-    let scheme = env.call_method(&uri, "getScheme", "()Ljava/lang/String;", &[])?.l()?;
+    let action = env.call_method(intent, "getAction", "()Ljava/lang/String;", &[])?.l()?;
+    let action = if action.is_null() { String::new() } else { to_text(env, &action)? };
+    if action == "android.intent.action.SEND_MULTIPLE" {
+        return Ok(Some(Shared::Refused("음성 파일은 한 번에 하나만 받아쓸 수 있습니다")));
+    }
+    if action != "android.intent.action.SEND" {
+        return Ok(None);
+    }
+    let name = env.new_string("android.intent.extra.STREAM")?;
+    // 형을 함께 넘기는 메서드는 Android 13에서 예외를 낼 수 있어, 받은 뒤에 형을 본다.
+    let form = "(Ljava/lang/String;)Landroid/os/Parcelable;";
+    let uri = env.call_method(intent, "getParcelableExtra", form, &[(&name).into()])?.l()?;
+    let is_address = !uri.is_null() && env.is_instance_of(&uri, "android/net/Uri")?;
+    let address = if is_address { document(env, &uri)? } else { None };
+    Ok(Some(address.map_or(Shared::Refused(UNOPENED), Shared::Sound)))
+}
+
+/// 고른 파일의 주소.
+fn address(env: &mut JNIEnv, data: &JObject) -> JniResult<Option<GlobalRef>> {
+    let uri = env.call_method(data, "getData", "()Landroid/net/Uri;", &[])?.l()?;
+    if uri.is_null() { Ok(None) } else { document(env, &uri) }
+}
+
+/// 다른 앱이 준 주소 가운데 읽어도 되는 것. `file` 주소는 이 앱의 내부 파일을 가리킬 수 있어 받지 않는다.
+fn document(env: &mut JNIEnv, uri: &JObject) -> JniResult<Option<GlobalRef>> {
+    let scheme = env.call_method(uri, "getScheme", "()Ljava/lang/String;", &[])?.l()?;
     if scheme.is_null() || to_text(env, &scheme)? != "content" {
         error!("Verbatim", "file picker: the address is not a document");
         return Ok(None);
@@ -156,6 +218,13 @@ fn read(env: &mut JNIEnv, address: &GlobalRef) -> JniResult<Option<Picked>> {
     }
     // SAFETY: 위에서 새로 얻은 fd이고 다른 곳에서 닫지 않는다.
     let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    // 어떤 주소로 왔든 이 앱의 내부 파일이면 받지 않는다. 기록과 설정이 들어 있다.
+    let place = fs::read_link(format!("/proc/self/fd/{fd}"));
+    let inside = controller().dirs.files.parent().and_then(|folder| folder.canonicalize().ok());
+    if place.is_ok_and(|place| inside.is_some_and(|inside| place.starts_with(inside))) {
+        error!("Verbatim", "file picker: the file belongs to this app");
+        return Ok(None);
+    }
     Ok(Some(Picked { file, name, bytes, descriptor }))
 }
 

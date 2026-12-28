@@ -53,6 +53,20 @@
             android:exported="true"
             android:permission="android.permission.DUMP"
             android:targetActivity=".MainActivity" />
+        <!-- 다른 앱의 "공유"로 음성 파일을 받는 이름. 다른 앱이 보내는 값이므로 주소만 읽고, 자동 시험의 extra는 읽지 않는다. -->
+        <activity-alias
+            android:name=".Share"
+            android:exported="true"
+            android:label="@string/share_sound"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+        </activity-alias>
         <!-- 클래스는 모두 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
         <service
             android:name=".WorkService"

@@ -24,7 +24,7 @@ use jni::{
 };
 use verbatim_engine::error;
 
-use super::{app, call_parent, describe, insets, load_class, read_extras, resource, screen};
+use super::{app, call_parent, describe, insets, load_class, picking, read_extras, resource, screen};
 use crate::{CONTROLLER, controller};
 
 const ACTIVITY: &str = "android/app/Activity";
@@ -111,6 +111,13 @@ extern "system" fn on_create(mut env: JNIEnv, activity: JObject, saved: JObject)
     let intent = env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[]);
     let intent = intent.and_then(|intent| screen::read_choice(&mut env, &activity, &intent.l()?));
     check(&mut env, "getIntent", intent);
+    // 다시 만든 activity에는 앞서 받은 intent가 그대로 있다.
+    if saved.is_null() {
+        let intent =
+            env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[]).and_then(|intent| intent.l());
+        let intent = check(&mut env, "getIntent", intent);
+        picking::share(&mut env, &intent);
+    }
     if chosen {
         return screen::on_create(&mut env, &activity, !saved.is_null());
     }
@@ -277,12 +284,13 @@ extern "system" fn on_window_focus_changed(mut env: JNIEnv, activity: JObject, f
     tell!(Java_dev_verbatim_demo_Rust_onWindowFocusChanged, env, same(&activity), focused.into());
 }
 
-/// 열려 있는 앱을 다시 열었다. 자동 시험의 값이 들어 있으면 그 시험을 시작한다.
+/// 열려 있는 앱을 다시 열었다. 다른 앱이 공유한 음성 파일이면 받아쓰고, 자동 시험의 값이 들어 있으면 그 시험을 시작한다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onNewIntent")]
 extern "system" fn on_new_intent(mut env: JNIEnv, activity: JObject, intent: JObject) {
     parent(&mut env, &activity, "onNewIntent", "(Landroid/content/Intent;)V", &[(&intent).into()]);
     let chosen = screen::read_choice(&mut env, &activity, &intent);
     check(&mut env, "onNewIntent", chosen);
+    picking::share(&mut env, &intent);
     let extras = read_extras(&mut env, &intent);
     controller().run_autotest(&check(&mut env, "onNewIntent", extras));
 }
