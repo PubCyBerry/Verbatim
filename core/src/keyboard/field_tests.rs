@@ -743,18 +743,35 @@ impl Keyboard {
     fn let_go(&mut self) {
         if let Some(until) = self.holds {
             let before = self.input.near();
-            self.make_sure();
             if before.is_some() || self.input.now >= until {
-                self.holds = None;
-                self.typing.let_go();
-                if self.typing.needs_look() {
-                    self.stale |= self.typing.has_left(before.as_deref());
-                }
-                self.look_around();
-                let edits = self.typing.go_on();
-                self.write(edits);
+                self.resume(before.as_deref());
             }
         }
+    }
+
+    /// 앱의 `give_in`과 같다.
+    fn give_in(&mut self) {
+        if self.holds.is_some() || self.called || self.calling.is_some() {
+            let mut before = self.input.near();
+            if before.is_some() && self.left.is_some() {
+                self.release();
+                before = self.input.near();
+            }
+            self.resume(before.as_deref());
+        }
+    }
+
+    /// 앱의 `resume`과 같다.
+    fn resume(&mut self, before: Option<&str>) {
+        self.make_sure();
+        (self.holds, self.called, self.calling) = (None, false, None);
+        self.typing.let_go();
+        if before.is_some() && self.typing.needs_look() {
+            self.stale |= self.typing.has_left(before);
+        }
+        self.look_around();
+        let edits = self.typing.go_on();
+        self.write(edits);
     }
 
     /// 듣는 동안 바꾼 글을 확인하지 못했다. 앱의 `hold_on`과 같다.
@@ -1071,6 +1088,7 @@ impl Keyboard {
     fn start(&mut self) {
         self.left_doubled |= self.typing.is_doubled();
         self.finish_hand();
+        self.give_in();
         self.confirm();
         done(self.pen.catch_up(&mut self.input, true));
         let around = self.around();
@@ -1180,6 +1198,7 @@ impl Keyboard {
             self.touch();
             // 앱의 `act`와 같다.
             self.release();
+            self.give_in();
             done(self.pen.catch_up(&mut self.input, true));
         }
         self.grip();
@@ -2435,6 +2454,7 @@ fn every_line_of_an_arranged_list_is_changed_together() {
 impl Keyboard {
     /// 말하는 도중에 키보드만 닫힌다. 입력란은 그대로 있다.
     fn part(&mut self) {
+        self.give_in();
         self.finish_hand();
         self.look_around();
         (self.question, self.listening) = (None, false);
