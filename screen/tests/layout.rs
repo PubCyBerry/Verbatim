@@ -660,8 +660,9 @@ fn every_page_and_window_is_listed() {
         Case::Crowded => 1,
         Case::Fresh => 2,
         Case::Opening => 3,
-        Case::Failed => 4,
+        Case::Importing => 4,
+        Case::Failed => 5,
     };
     let listed: BTreeSet<_> = Case::ALL.iter().map(|(.., name)| case(name)).collect();
-    assert_eq!(listed, (0..5).collect());
+    assert_eq!(listed, (0..6).collect());
 }

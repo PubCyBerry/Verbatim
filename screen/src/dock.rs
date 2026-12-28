@@ -23,6 +23,7 @@ use crate::{
     data::Data,
     item::{Act, Enter, Id, Item, Look, Node, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
+    pages::home::open_file,
     stage::Time,
     widgets::{CAPTION, Words},
 };
@@ -79,6 +80,8 @@ pub struct Dock {
     elapsed: String,
     /// 보고 있지 않은 기록의 소리라 멈추라고 한 것. 앱이 답하기 전에 되풀이하지 않는다.
     hushed: Option<Playing>,
+    /// 마지막으로 받은 상태에서 받아쓰던 음성 파일의 기록. 아직 받은 상태가 없으면 바깥이 `None`이다.
+    imported: Option<Option<u64>>,
 }
 
 fn ask(command: Command) -> Act {
@@ -101,6 +104,7 @@ impl Dock {
             ended: None,
             elapsed: fmt::clock(0),
             hushed: None,
+            imported: None,
         }
     }
 
@@ -330,6 +334,12 @@ impl Page for Dock {
         match event {
             Event::Level(level) if data.state.dictating() => self.change_bar(|bar| bar.hear(*level, now)),
             Event::State(state) => {
+                let importing = state.importing.as_ref().map(|file| file.record);
+                let before = self.imported.replace(importing);
+                // 화면을 다시 만들었을 때 이미 받아쓰고 있던 파일은 열지 않는다.
+                if let Some(id) = importing.filter(|_| before == Some(None)) {
+                    return open_file(id);
+                }
                 let before = std::mem::replace(&mut self.listening, state.dictating());
                 if before && !self.listening {
                     // 버릴지 묻는 창에서 버렸으면 막대는 누른 때를 모른다.

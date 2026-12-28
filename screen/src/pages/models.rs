@@ -22,6 +22,9 @@ const BETWEEN: f32 = 8.0;
 
 const ICON: f32 = 24.0;
 
+/// 음성 파일을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
+const LATER: &str = "모델을 바꾸면 파일을 다 받아쓴 뒤에 바뀝니다";
+
 #[derive(Default)]
 pub struct Models {
     living: Living,
@@ -40,6 +43,10 @@ impl Page for Models {
             let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
             stack.y += item.rect.h + room.dp(8.0);
             stack.items.push(item);
+            // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
+            if number == 0 && data.state.importing.is_some() {
+                stack.words(Id::one("later"), LATER, CAPTION, room.colors.ink_2, room);
+            }
             for (i, &model) in models.iter().enumerate() {
                 self.row(model, number, i + 1 < models.len(), data, &mut stack, room);
                 number += 1;
@@ -136,6 +143,7 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use verbatim_core::{
+        import::Importing,
         ipc::Event,
         settings::Settings,
         state::{State, Transfer},
@@ -162,6 +170,15 @@ mod tests {
         screen.go(Act::Open(PageName::Models), Time::ZERO);
         screen.frame(Time::ZERO, &mut stage);
         screen
+    }
+
+    #[test]
+    fn a_file_being_transcribed_puts_off_the_change() {
+        let mut state = State::new(Settings::default());
+        let told = |state: &State| shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == LATER);
+        assert!(!told(&state));
+        state.importing = Some(Importing::default());
+        assert!(told(&state));
     }
 
     #[test]

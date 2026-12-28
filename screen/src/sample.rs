@@ -6,6 +6,7 @@ use verbatim_core::{
     check::DeviceCheck,
     device::Device,
     dictionary::Entry,
+    import::{Importing, Origin, Step},
     ipc::{Command, Event, Level},
     keyboard::Setup,
     phrases::Phrase,
@@ -124,17 +125,20 @@ pub enum Case {
     Fresh,
     /// 모델을 열어 NPU를 확인하는 중이고, 다른 모델을 받는 중이다.
     Opening,
+    /// 음성 파일을 받아쓰고 있다. 두는 기간이 "남기지 않음"이다.
+    Importing,
     /// 모델을 열지 못했고 NPU를 막아 두었다. 화자 구분 모델은 받지 않았다.
     Failed,
 }
 
 impl Case {
     /// 이름과 제목.
-    pub const ALL: [(&'static str, &'static str, Self); 5] = [
+    pub const ALL: [(&'static str, &'static str, Self); 6] = [
         ("usual", "보통", Self::Usual),
         ("crowded", "기록과 화자가 많음", Self::Crowded),
         ("fresh", "처음 엶", Self::Fresh),
         ("opening", "모델을 여는 중", Self::Opening),
+        ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
         ("failed", "모델을 열지 못함", Self::Failed),
     ];
 }
@@ -148,6 +152,8 @@ pub struct App {
     phrases: Vec<Phrase>,
     /// 지금 받아쓰고 있거나 방금 받아쓴 기록.
     current: Record,
+    /// 받아쓰고 있는 음성 파일의 기록.
+    reading: Record,
 }
 
 impl App {
@@ -179,8 +185,15 @@ impl App {
         for model in [catalog::DEFAULT, catalog::DIARIZER] {
             state.model_mut(model).file.installed = true;
         }
-        let mut app =
-            Self { state, records: records.into(), deleted: None, dictionary, phrases, current: Record::default() };
+        let mut app = Self {
+            state,
+            records: records.into(),
+            deleted: None,
+            dictionary,
+            phrases,
+            current: Record::default(),
+            reading: Record::default(),
+        };
         match case {
             Case::Usual => {}
             Case::Crowded => app.crowd(now),
@@ -206,6 +219,11 @@ impl App {
                         npu.file = file;
                     }
                 }
+            }
+            Case::Importing => {
+                let (id, _) = app.pick(now);
+                app.import(id, 340);
+                app.state.unkept = app.records.last().map(|record| record.id);
             }
             Case::Failed => {
                 let reason =
@@ -241,7 +259,11 @@ impl App {
         for segment in [1, 59] {
             first.segments[segment].note = Some("출력이 중간에 끊김".to_owned());
         }
+        // 도중에 멈춘 음성 파일의 기록이다.
         tape(&mut first);
+        let done_ms = first.tape_ms / 3;
+        let name = "아주 긴 이름의 파일 ".repeat(8) + ".m4a";
+        first.file = Some(Origin { name, length_ms: first.tape_ms, done_ms, done: false, keep: true });
         first.names = NAMES.iter().enumerate().map(|(i, name)| (i as i32 + 1, (*name).to_owned())).collect();
         // 띄어쓰기가 없어 줄을 나눌 곳이 없는 글.
         let unbroken = "가나다라마바사아자차카타파하".repeat(8);
@@ -280,9 +302,10 @@ impl App {
         ]
     }
 
-    /// 가장 새로운 기록의 번호. 기록이 없으면 0.
+    /// 가장 새로운 기록의 번호. 음성 파일을 받아쓰고 있으면 그 기록이고, 기록이 없으면 0.
     pub fn newest(&self) -> u64 {
-        self.records.first().map_or(0, |record| record.id)
+        let importing = self.state.importing.as_ref().map(|file| file.record);
+        importing.or(self.records.first().map(|record| record.id)).unwrap_or(0)
     }
 
     /// 지금 상태. 시험에서 바꿔 보낸다.
@@ -305,9 +328,15 @@ impl App {
                 vec![self.state()]
             }
             Command::OpenRecord(id) => {
-                self.records.iter().find(|record| record.id == id).map(opened).into_iter().collect()
+                let mut records = self.records.iter().chain([&self.reading]);
+                records.find(|record| record.id == id).map(opened).into_iter().collect()
             }
             Command::Play(play) => self.play(play, now),
+            Command::PickFile => {
+                let (_, events) = self.pick(now);
+                events
+            }
+            Command::StopImport => self.stop_import(),
             Command::DeleteRecord(id) => {
                 if let Some(at) = self.records.iter().position(|record| record.id == id) {
                     self.deleted = Some(self.records.remove(at));
@@ -366,6 +395,9 @@ impl App {
 
     /// 듣는 동안 입력의 크기와 받아쓴 글을 보낸다.
     pub fn tick(&mut self, now: u64) -> Vec<Event> {
+        if self.state.importing.is_some() {
+            return self.write(now);
+        }
         if !self.state.recording {
             return Vec::new();
         }
@@ -445,6 +477,66 @@ impl App {
             Play::Stop => None,
         };
         vec![self.state()]
+    }
+
+    /// 고른 음성 파일을 받아쓰기 시작한다.
+    fn pick(&mut self, now: u64) -> (u64, Vec<Event>) {
+        let name = "주간 회의 녹음 12월 셋째 주.m4a".to_owned();
+        let file = Origin { name: name.clone(), length_ms: 13_000, keep: true, ..Origin::default() };
+        self.reading = Record { id: now, file: Some(file), ..Record::default() };
+        let importing = Importing { record: now, name, total_ms: 13_000, ..Importing::default() };
+        (self.state.importing, self.state.unkept) = (Some(importing), None);
+        (now, vec![self.state()])
+    }
+
+    /// 파일을 `part`‰까지 받아쓴 것으로 둔다.
+    fn import(&mut self, id: u64, part: u64) {
+        let Some(file) = &mut self.state.importing else { return };
+        (file.step, file.done_ms) = (Step::Writing, file.total_ms * part / 1000);
+        let done = file.done_ms;
+        let whole = record(id, Source::App, RECORDS[0].2);
+        self.reading.segments = whole.segments.into_iter().filter(|segment| segment.started_at - id < done).collect();
+        for segment in &mut self.reading.segments {
+            // 화자는 다 받아쓴 뒤에 나눈다.
+            (segment.at_ms, segment.turns) = (Some(segment.started_at - id), Vec::new());
+        }
+    }
+
+    /// 2초 동안 가져오고 8초 동안 받아쓴 뒤 2초 동안 화자를 나눈다.
+    fn write(&mut self, now: u64) -> Vec<Event> {
+        let Some(id) = self.state.importing.as_ref().map(|file| file.record) else { return Vec::new() };
+        match now.saturating_sub(id) {
+            ..2_000 => return Vec::new(),
+            past @ 2_000..10_000 => self.import(id, (past - 2_000) / 8),
+            10_000..12_000 => {
+                self.import(id, 1000);
+                self.state.importing.iter_mut().for_each(|file| file.step = Step::Splitting);
+            }
+            _ => {
+                let turns = record(id, Source::App, RECORDS[0].2).segments.into_iter().map(|segment| segment.turns);
+                self.reading.segments.iter_mut().zip(turns).for_each(|(segment, turns)| segment.turns = turns);
+                return self.finish_import(true);
+            }
+        }
+        vec![self.state(), Event::Written { record: id, segments: self.reading.segments.clone() }]
+    }
+
+    fn stop_import(&mut self) -> Vec<Event> {
+        let split = self.state.importing.as_ref().is_some_and(|file| file.step == Step::Splitting);
+        self.finish_import(split)
+    }
+
+    fn finish_import(&mut self, done: bool) -> Vec<Event> {
+        let Some(file) = self.state.importing.take() else { return Vec::new() };
+        let mut record = std::mem::take(&mut self.reading);
+        if record.segments.is_empty() {
+            return vec![self.state()];
+        }
+        tape(&mut record);
+        record.file.iter_mut().for_each(|origin| (origin.done, origin.done_ms) = (done, file.done_ms));
+        let opened = opened(&record);
+        self.records.insert(0, record);
+        vec![opened, self.state(), self.summaries()]
     }
 
     fn use_said(&mut self, record: u64, segment: i32, said: bool) -> Vec<Event> {
