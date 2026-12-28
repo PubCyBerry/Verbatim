@@ -104,3 +104,42 @@ fn speakers_match_the_reference() {
     }
     assert!(far <= ALLOWED, "{far} of {all} edges are more than {APART} ms apart");
 }
+
+/// 구간마다 넣으면서 뒤따라 다시 구한 결과는 음성을 한꺼번에 넣은 결과와 같다.
+#[test]
+#[ignore = "needs the model and the reference values"]
+fn the_second_look_is_the_same_as_hearing_everything_at_once() {
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+    let mut pool = Pool::new(4);
+    let mut open =
+        || Diarizer::load(&Gguf::open(&models.join("Nemotron-3-Diarization-Q8_0.gguf")).unwrap(), &mut pool).unwrap();
+    let (mut whole, mut parts) = (open(), open());
+    parts.look_twice();
+    for name in ["nemotron38", "three_long"] {
+        let segments = speech::segments(&models.join("nn-ref/diar").join(name));
+        let half = segments.len() / 2;
+        whole.reset();
+        parts.reset();
+        assert!(parts.second_look(&mut pool).is_none());
+        for (index, segment) in segments.iter().enumerate() {
+            speech::label(&mut parts, &mut pool, segment);
+            parts.catch_up(&mut pool);
+            // 도중에 한 번 받아 가도 뒤의 결과는 같다.
+            if index == half {
+                assert!(parts.second_look(&mut pool).is_some());
+            }
+        }
+        let joined: Vec<f32> = segments.iter().flat_map(|segment| segment.iter().copied().chain([0.0; 3200])).collect();
+        let expected = whole.feed(&mut pool, &joined).unwrap();
+        println!("{name}: {} turns", expected.len());
+        assert_eq!(parts.second_look(&mut pool).unwrap(), expected, "{name}");
+
+        // 처음에 구하지 않고 넣기만 해도 같다.
+        parts.reset();
+        for segment in &segments {
+            parts.hear(&mut pool, &[segment, &[0.0; 3200][..]].concat()).unwrap();
+            parts.catch_up(&mut pool);
+        }
+        assert_eq!(parts.second_look(&mut pool).unwrap(), expected, "{name}");
+    }
+}

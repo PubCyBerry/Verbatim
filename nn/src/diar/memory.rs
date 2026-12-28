@@ -67,6 +67,7 @@ struct Frames {
     probs: Vec<f32>,
 }
 
+#[derive(Clone)]
 pub struct Memory {
     config: MemoryConfig,
     /// 침묵을 나타내는 학습된 값.
@@ -81,6 +82,15 @@ impl Memory {
     pub fn new(config: MemoryConfig, silence: Vec<f32>) -> Self {
         assert_eq!(silence.len(), config.width);
         Self { config, silence, kept: Frames::default(), recent: Frames::default(), reduced: false }
+    }
+
+    /// 설정이 같고 비어 있는 기억.
+    pub fn fresh(&self) -> Self {
+        Self::new(self.config.clone(), self.silence.clone())
+    }
+
+    pub fn resize(&mut self, recent: usize, moved: usize) {
+        (self.config.recent, self.config.moved) = (recent, moved);
     }
 
     pub fn clear(&mut self) {

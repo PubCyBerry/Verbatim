@@ -7,7 +7,12 @@ use std::time::Instant;
 
 use verbatim_core::speaker::{SpeakerTurn, Word};
 
-use crate::{asr::Asr, background::Background, diarizer::Diarizer, error};
+use crate::{
+    asr::Asr,
+    background::{Background, Handle},
+    diarizer::Diarizer,
+    error, info,
+};
 
 /// 단어 타임스탬프를 내지 못하는 모델의 전사 결과에 단어별 시각을 붙인다.
 ///
@@ -46,11 +51,29 @@ pub struct SpeakerLabeler {
     max_speakers: usize,
 }
 
-struct LabelJob {
-    id: i32,
-    pcm: Vec<f32>,
-    record: u64,
-    known: i32,
+enum LabelJob {
+    Segment {
+        id: i32,
+        pcm: Vec<f32>,
+        record: u64,
+        known: i32,
+    },
+    /// 화자를 바로 구하지 않고 넣기만 한다.
+    Hear {
+        id: i32,
+        pcm: Vec<f32>,
+        record: u64,
+    },
+    /// 뒤따라 한 번 더 구한다. 구간의 결과를 먼저 전달하려고 작업을 나눴다.
+    CatchUp,
+    Finish {
+        record: u64,
+    },
+}
+
+enum Labeled {
+    Speakers(Speakers),
+    SecondLook(SecondLook),
 }
 
 /// 기록 하나 안에서 겹치지 않는 화자 번호. 모델은 처음부터 다시 셀 때마다 1번부터 매긴다.
@@ -96,16 +119,53 @@ pub struct Speakers {
     pub wall_ms: u64,
 }
 
+/// 받아쓰기가 끝난 뒤, 기록의 구간마다 한 번 더 구한 화자.
+pub struct SecondLook {
+    pub record: u64,
+    /// 구간 번호와 화자. 모델을 다시 연 뒤에 말한 구간만 있고, 다시 구할 것이 없었으면 비어 있다.
+    ///
+    /// 화자 번호는 구간마다 구한 것과 따로 매겨지므로 [`renumber`](verbatim_core::speaker::renumber)로 맞춰 쓴다.
+    pub segments: Vec<(i32, Vec<SpeakerTurn>)>,
+    pub wall_ms: u64,
+}
+
 impl SpeakerLabeler {
     /// `wanted`는 구간의 결과가 아직 필요한지 실행하기 전에 묻는다.
     pub fn new(
         mut diarizer: Diarizer,
         wanted: impl Fn(i32) -> bool + Send + 'static,
         on_speakers: impl Fn(Speakers) + Send + 'static,
+        on_second_look: impl Fn(SecondLook) + Send + 'static,
     ) -> Self {
         let max_speakers = diarizer.max_speakers();
         let mut numbers = Numbers::default();
-        let run = move |LabelJob { id, pcm, record, known }| {
+        let run = move |job| {
+            let (id, pcm, record, known) = match job {
+                LabelJob::Segment { id, pcm, record, known } => (id, pcm, record, known),
+                LabelJob::Hear { id, pcm, record } => {
+                    if wanted(id) {
+                        if numbers.enter(record, 0) {
+                            diarizer.reset();
+                        }
+                        diarizer.hear(id, &pcm).unwrap_or_else(|e| error!("Verbatim", "{e}"));
+                    }
+                    return None;
+                }
+                LabelJob::CatchUp => {
+                    let started = Instant::now();
+                    if let Some(left) = diarizer.catch_up() {
+                        info!("Verbatim", "second look wall={}ms left={left}ms", started.elapsed().as_millis());
+                    }
+                    return None;
+                }
+                LabelJob::Finish { record } => {
+                    let started = Instant::now();
+                    let segments = if numbers.record == Some(record) { diarizer.second_look() } else { Vec::new() };
+                    let wall_ms = started.elapsed().as_millis() as u64;
+                    info!("Verbatim", "second look finished wall={wall_ms}ms segments={}", segments.len());
+                    return Some(Labeled::SecondLook(SecondLook { record, segments, wall_ms }));
+                }
+            };
             if !wanted(id) {
                 return None;
             }
@@ -113,15 +173,19 @@ impl SpeakerLabeler {
             if numbers.enter(record, known) {
                 diarizer.reset();
             }
-            let mut turns = diarizer.label(&pcm).unwrap_or_else(|e| {
+            let mut turns = diarizer.label(id, &pcm).unwrap_or_else(|e| {
                 error!("Verbatim", "{e}");
                 numbers.restart();
                 Vec::new()
             });
             numbers.assign(&mut turns);
-            Some(Speakers { id, turns, wall_ms: started.elapsed().as_millis() as u64 })
+            Some(Labeled::Speakers(Speakers { id, turns, wall_ms: started.elapsed().as_millis() as u64 }))
         };
-        Self { jobs: Background::new("verbatim-diar", run, on_speakers), max_speakers }
+        let deliver = move |labeled| match labeled {
+            Labeled::Speakers(speakers) => on_speakers(speakers),
+            Labeled::SecondLook(look) => on_second_look(look),
+        };
+        Self { jobs: Background::new("verbatim-diar", run, deliver), max_speakers }
     }
 
     /// 모델이 구분할 수 있는 화자 수.
@@ -132,7 +196,36 @@ impl SpeakerLabeler {
     /// 구간을 넣는다. 화자는 `record`가 같은 구간끼리만 이어진다. `known`은 그 기록에서 이미 쓰고 있어 새 화자에게 줄 수 없는
     /// 가장 큰 번호다. 모델을 다시 연 뒤에 같은 기록에 이어 말할 때 필요하다.
     pub fn submit(&self, id: i32, pcm: Vec<f32>, record: u64, known: i32) {
-        self.jobs.submit(LabelJob { id, pcm, record, known });
+        self.jobs.submit(LabelJob::Segment { id, pcm, record, known });
+        self.jobs.submit(LabelJob::CatchUp);
+    }
+
+    /// 음성 파일의 구간을 넣는다. 구간마다의 화자는 전달하지 않고, [`finish`](Self::finish) 뒤에 한꺼번에 전달한다. 한 기록에서
+    /// [`submit`](Self::submit)과 섞어 쓰지 않는다.
+    pub fn hear(&self, id: i32, pcm: Vec<f32>, record: u64) {
+        self.jobs.submit(LabelJob::Hear { id, pcm, record });
+        self.jobs.submit(LabelJob::CatchUp);
+    }
+
+    /// 받아쓰기가 끝났다. 앞에 넣은 구간을 모두 처리한 뒤 한 번 더 구한 화자를 `on_second_look`으로 반드시 한 번 전달한다. 그 전에
+    /// 객체를 버리면 전달하지 않는다. 같은 기록에 이어 말하고 다시 불러도 된다.
+    pub fn finish(&self, record: u64) {
+        self.jobs.submit(LabelJob::Finish { record });
+    }
+
+    /// 이 객체를 갖고 있지 않은 곳에서 [`finish`](Self::finish)를 부르는 손잡이.
+    pub fn finisher(&self) -> Finisher {
+        Finisher(self.jobs.handle())
+    }
+}
+
+/// 받아쓰기가 끝났음을 [`SpeakerLabeler`]에 알린다.
+pub struct Finisher(Handle<LabelJob>);
+
+impl Finisher {
+    /// [`SpeakerLabeler::finish`]와 같다. 이미 닫아 결과를 받을 수 없으면 false.
+    pub fn finish(&self, record: u64) -> bool {
+        self.0.submit(LabelJob::Finish { record })
     }
 }
 

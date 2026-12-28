@@ -479,8 +479,12 @@ impl Controller {
         let started = Instant::now();
         match Diarizer::open(&self.files.path(catalog::DIARIZER), threads) {
             Ok(diarizer) => {
-                let labeler =
-                    SpeakerLabeler::new(diarizer, |id| self.owner(id).is_some(), |speakers| self.on_speakers(speakers));
+                let labeler = SpeakerLabeler::new(
+                    diarizer,
+                    |id| self.owner(id).is_some(),
+                    |speakers| self.on_speakers(speakers),
+                    |_| {},
+                );
                 info!(
                     "Verbatim",
                     "diarizer ready: threads={threads} maxSpeakers={} loadMs={}",

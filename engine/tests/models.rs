@@ -7,7 +7,7 @@
 //! cargo test -p verbatim-engine --release --test models -- --ignored --nocapture --test-threads 1
 //! ```
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use verbatim_core::{
     catalog::{self, ALIGNER, ALL, DIARIZER, Model},
@@ -19,6 +19,7 @@ use verbatim_engine::{
     before::{self, Before},
     check,
     diarizer::Diarizer,
+    followup::SpeakerLabeler,
     samples,
 };
 
@@ -99,13 +100,73 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     let mut diarizer = Diarizer::open(&path, THREADS).unwrap();
     let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
     let mut speaker_of = |pcm: &[f32]| {
-        let turns = diarizer.label(pcm).unwrap();
+        let turns = diarizer.label(0, pcm).unwrap();
         println!("{turns:?}");
         verbatim_core::speaker::dominant(&turns)
     };
     assert_eq!(speaker_of(&korean[16_000 * 2..16_000 * 10]), Some(1));
     assert_eq!(speaker_of(&english[16_000 * 2..16_000 * 10]), Some(2));
     assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
+}
+
+/// 받아쓰기가 끝나면 모델이 기억하는 구간만 한 번 더 구한 화자를 받는다.
+#[test]
+#[ignore = "needs model files"]
+fn the_second_look_covers_what_the_model_remembers() {
+    let path = required(DIARIZER);
+    let diarizer = Diarizer::open(&path, THREADS).unwrap().looking_twice();
+    let (heard, speakers) = mpsc::channel();
+    let (looked, looks) = mpsc::channel();
+    let labeler =
+        SpeakerLabeler::new(diarizer, |id| id != 99, move |s| heard.send(s).unwrap(), move |l| looked.send(l).unwrap());
+    let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
+    let submit = |id: i32, record: u64, known: i32| {
+        let from = 16_000 * (2 + id as usize % 10);
+        let pcm = if id % 2 == 1 { &korean } else { &english };
+        labeler.submit(id, pcm[from..from + 16_000 * 8].to_vec(), record, known);
+    };
+    let look = |record: u64| {
+        labeler.finish(record);
+        let look = looks.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(look.record, record);
+        println!("{} ms {:?}", look.wall_ms, look.segments);
+        look.segments
+    };
+    let ids = |segments: &[(i32, Vec<_>)]| segments.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+
+    // 구간이 하나면 다시 구할 것이 없다.
+    submit(1, 10, 0);
+    assert!(look(10).is_empty());
+    // 버린 구간(99)은 없다. 구간의 결과는 모두 먼저 받는다.
+    (2..=6).for_each(|id| submit(id, 10, 2));
+    submit(99, 10, 2);
+    let first = look(10);
+    assert_eq!(ids(&first), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(speakers.try_iter().count(), 6);
+    let who = |turns: &[verbatim_core::speaker::SpeakerTurn]| verbatim_core::speaker::dominant(turns).unwrap();
+    let people: Vec<i32> = first.iter().map(|(_, turns)| who(turns)).collect();
+    assert_eq!(people, [1, 2, 1, 2, 1, 2]);
+    // 같은 기록에 이어 말하면 앞의 구간까지 다시 받는다.
+    submit(7, 10, 2);
+    assert_eq!(ids(&look(10)), [1, 2, 3, 4, 5, 6, 7]);
+    // 다른 기록을 시작하면 앞의 기록은 잊는다.
+    submit(8, 20, 0);
+    submit(9, 20, 1);
+    assert!(look(10).is_empty());
+    assert_eq!(ids(&look(20)), [8, 9]);
+    // 앞의 기록으로 돌아가 이어 말하면, 모델이 그 뒤에 들은 구간만 있다.
+    submit(3, 10, 2);
+    submit(4, 10, 3);
+    assert_eq!(ids(&look(10)), [3, 4]);
+    // 음성 파일처럼 넣기만 하면 구간의 결과는 오지 않고, 구간이 하나여도 끝난 뒤에 받는다.
+    let _ = speakers.try_iter().count();
+    labeler.hear(5, korean[16_000 * 2..16_000 * 10].to_vec(), 30);
+    let one = look(30);
+    assert_eq!((ids(&one), who(&one[0].1)), (vec![5], 1));
+    labeler.hear(6, english[16_000 * 2..16_000 * 10].to_vec(), 30);
+    let two = look(30);
+    assert_eq!((ids(&two), who(&two[1].1)), (vec![5, 6], 2));
+    assert_eq!(speakers.try_iter().count(), 0);
 }
 
 /// 후보 가운데서 언어를 고른다. encoder를 필요한 만큼만 실행하는지는 `nn/tests/reference.rs`가 샘플 수로 본다.

@@ -92,6 +92,13 @@ pub struct Encoder {
 }
 
 /// [`Encoder::run`]의 결과.
+/// 새 음성. `[프레임][mels]`이거나, 앞에서 [`Encoded::embedded`]로 받은 값이다.
+#[derive(Clone, Copy)]
+pub enum Fresh<'a> {
+    Mel(&'a [f32]),
+    Embedded(&'a [f32]),
+}
+
 pub struct Encoded<'a> {
     /// 기억에 넣을 새 프레임. `[프레임][width]`
     pub embedded: &'a [f32],
@@ -179,17 +186,42 @@ impl Encoder {
         Ok(Self { config: c, network, rope: Vec::new(), buffers: Buffers::default() })
     }
 
+    /// `mel`의 첫 층만 계산한다. [`run`](Self::run)이 내는 `embedded`와 같다.
+    pub fn embed(&mut self, pool: &mut Pool, mel: &[f32]) -> &[f32] {
+        let (width, row) = (self.config.width, self.config.mels * self.config.stack);
+        let count = mel.len().div_ceil(row);
+        let (b, embed) = (&mut self.buffers, &self.network.embed);
+        b.stacked.clear();
+        b.stacked.extend_from_slice(mel);
+        b.stacked.resize(count * row, 0.0);
+        grow(&mut b.embedded, count * width);
+        grow(&mut b.scratch, embed.scratch(count));
+        let (stacked, embedded) = (Shared::new(&mut b.stacked), Shared::new(&mut b.embedded));
+        let scratch = Shared::new(&mut b.scratch);
+        // SAFETY: 배열은 모두 이 함수에서만 쓴다.
+        pool.run(&|worker| unsafe { embed.mul(worker, stacked, count, embedded, scratch) });
+        self.embedded(count)
+    }
+
+    /// 마지막으로 계산한 새 음성에서 앞의 `count` 프레임의 값.
+    pub fn embedded(&self, count: usize) -> &[f32] {
+        &self.buffers.embedded[..count * self.config.width]
+    }
+
     pub fn config(&self) -> &EncoderConfig {
         &self.config
     }
 
     /// `memory`(`[프레임][width]` 여러 조각) 뒤에 `mel`(`[프레임][mels]`)을 놓고 계산한다. 앞의 `skip` 프레임은 확률을 내지
     /// 않는다. mel의 프레임이 `stack`의 배수가 아니면 뒤를 0으로 채운다.
-    pub fn run(&mut self, pool: &mut Pool, memory: &[&[f32]], mel: &[f32], skip: usize) -> Encoded<'_> {
+    pub fn run(&mut self, pool: &mut Pool, memory: &[&[f32]], fresh: Fresh, skip: usize) -> Encoded<'_> {
         let (c, net) = (&self.config, &self.network);
         let (width, hd, row) = (c.width, c.head_width(), c.mels * c.stack);
         let old = memory.iter().map(|part| part.len()).sum::<usize>() / width;
-        let new = mel.len().div_ceil(row);
+        let new = match fresh {
+            Fresh::Mel(mel) => mel.len().div_ceil(row),
+            Fresh::Embedded(values) => values.len() / width,
+        };
         let count = old + new;
         assert!(new > 0 && skip < count);
         if self.rope.len() < count * hd / 2 {
@@ -201,8 +233,10 @@ impl Encoder {
 
         let b = &mut self.buffers;
         b.stacked.clear();
-        b.stacked.extend_from_slice(mel);
-        b.stacked.resize(new * row, 0.0);
+        if let Fresh::Mel(mel) = fresh {
+            b.stacked.extend_from_slice(mel);
+            b.stacked.resize(new * row, 0.0);
+        }
         grow(&mut b.state, count * width);
         grow(&mut b.hidden, count * width);
         grow(&mut b.wide, count * c.ff_width.max(3 * width).max(c.out_width * KERNEL).max(spread));
@@ -226,6 +260,9 @@ impl Encoder {
         ];
         grow(&mut b.scratch, scratch.map(|(matrix, count)| matrix.scratch(count)).into_iter().max().unwrap_or(0));
         grow(&mut b.embedded, new * width);
+        if let Fresh::Embedded(values) = fresh {
+            b.embedded[..values.len()].copy_from_slice(values);
+        }
         grow(&mut b.probs, outputs * c.stack * c.speakers);
         let mut at = 0;
         for part in memory {
@@ -252,7 +289,9 @@ impl Encoder {
         let probs = Shared::new(&mut b.probs);
         // SAFETY: 배열은 모두 이 함수에서만 쓰고, 단계는 barrier로 나뉜다. 프레임마다 쓰는 범위는 겹치지 않는다.
         pool.run(&|worker| unsafe {
-            net.embed.mul(worker, stacked, new, embedded, pass.scratch);
+            if matches!(fresh, Fresh::Mel(_)) {
+                net.embed.mul(worker, stacked, new, embedded, pass.scratch);
+            }
             for frame in worker.chunks(count, 16).flatten() {
                 let from =
                     if frame < old { pass.state.get(pass.row(frame)) } else { embedded.get(pass.row(frame - old)) };
