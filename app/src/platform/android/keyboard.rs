@@ -836,6 +836,8 @@ impl Keyboard {
         if action != Action::Finish {
             self.keep();
             self.release(env)?;
+            // 지우거나 떠나는 키는 넣지 않은 말을 잊게 한다.
+            self.give_in(env)?;
             self.catch_up(env, true)?;
             if self.lost.take().is_some() {
                 self.scene.set_tidied(false, uptime());
@@ -1195,6 +1197,7 @@ impl Keyboard {
     /// 앞에서 적던 글을 마무리하고, 새로 말한 글이 들어갈 커서의 앞뒤를 읽는다.
     fn make_room(&mut self, env: &mut JNIEnv) -> JniResult<Around> {
         self.finish_hand(env)?;
+        self.give_in(env)?;
         // 새로 말한 글은 밑줄 친 글을 덮으므로 다듬던 글을 먼저 확정한다.
         self.confirm(env)?;
         self.catch_up(env, true)?;
@@ -1343,6 +1346,7 @@ impl Keyboard {
             return self.miss(env, &Miss::Unreadable);
         }
         // 다듬던 글을 고칠 글로 쓰려면 확정되어 있어야 한다.
+        self.give_in(env)?;
         self.confirm(env)?;
         let own = self.own_text();
         self.drop_completion(env, own.as_deref())?;
@@ -2290,19 +2294,10 @@ impl Keyboard {
     fn insert_called(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         if let Some(until) = self.holds {
             let before = self.text_before(env, BEFORE)?;
-            let mut typing = self.typing.take();
-            self.make_sure(typing.as_mut(), before.as_deref());
-            self.typing = typing;
             if before.is_none() && uptime() < until {
                 return Ok(());
             }
-            self.holds = None;
-            self.typing.iter_mut().for_each(Typing::let_go);
-            if self.typing.as_ref().is_some_and(Typing::needs_look) {
-                self.stale |= self.typing.as_mut().is_some_and(|typing| typing.has_left(before.as_deref()));
-            }
-            self.look_around(env)?;
-            self.go_on(env)?;
+            self.resume(env, before.as_deref())?;
         }
         if let Some(until) = self.called {
             if self.unsure.is_some() {
@@ -2364,6 +2359,43 @@ impl Keyboard {
             self.typing.iter_mut().for_each(Typing::hold_on);
             self.holds = Some(uptime() + CALLING);
         }
+    }
+
+    /// 기다리게 한 말이 있으면 더 기다리지 않고 넣는다. 마이크를 다시 누르거나, 키를 누르거나, 키보드가 닫히면 뒤에 넣을 때가 없다.
+    fn give_in(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if self.holds.is_none() && self.called.is_none() && self.calling.is_none() {
+            return Ok(());
+        }
+        // 앱이 멈춰 있으면 읽을 때마다 오래 기다리므로 한 번만 읽어 본다. 고른 글을 풀라는 말은 고를 때 이미 이어 보냈다.
+        let mut before = self.text_before(env, BEFORE)?;
+        if before.is_some() && self.left.is_some() {
+            self.release(env)?;
+            before = self.text_before(env, BEFORE)?;
+        }
+        self.resume(env, before.as_deref())
+    }
+
+    /// 지금의 연결이 마지막으로 연 입력란의 것인지 여부. 키보드가 닫힌 사이에 다른 칸으로 옮겨 가면 연결이 먼저 바뀐다.
+    fn is_linked(&self, env: &mut JNIEnv) -> JniResult<bool> {
+        match (&self.link, self.connection(env)?) {
+            (Some(last), Some(link)) => env.is_same_object(last, link),
+            _ => Ok(false),
+        }
+    }
+
+    /// 읽은 커서 앞의 글 `before`로 바꾼 글이 들어갔는지 정하고, 기다리던 글을 넣는다. 그사이에 칸을 비웠거나 커서를 옮겼으면 앞뒤를 다시 읽는다.
+    fn resume(&mut self, env: &mut JNIEnv, before: Option<&str>) -> JniResult<()> {
+        let mut typing = self.typing.take();
+        self.make_sure(typing.as_mut(), before);
+        self.typing = typing;
+        (self.holds, self.called, self.calling) = (None, None, None);
+        self.typing.iter_mut().for_each(Typing::let_go);
+        // 읽지 못했으면 커서가 그대로 있는 것으로 본다.
+        if before.is_some() && self.typing.as_ref().is_some_and(Typing::needs_look) {
+            self.stale |= self.typing.as_mut().is_some_and(|typing| typing.has_left(before));
+        }
+        self.look_around(env)?;
+        self.go_on(env)
     }
 
     /// 자주 쓰는 글을 넣는 동안 기다리던 글을 넣는다.
@@ -3567,6 +3599,10 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     let mut parting = None;
     with_keyboard(env, |keyboard, env| {
         keyboard.parting = None;
+        // 화면을 돌린 뒤 받아쓰던 칸이 다시 열리지 않았으면 다른 칸에 연결되어 있을 수 있다. 거기에는 넣지 않는다.
+        if !waits && keyboard.is_linked(env)? {
+            keyboard.give_in(env)?;
+        }
         if closing == Closing::View && !waits && keyboard.part(env)? {
             parting = keyboard.parting;
         }

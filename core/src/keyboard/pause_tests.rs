@@ -578,6 +578,56 @@ fn what_is_said_before_the_field_opens_again_is_kept() {
     }
 }
 
+/// 정리한 글이 들어갔는지 기다리는 동안 이어 말한 것은, 그사이에 무엇을 해도 없어지지 않는다.
+#[test]
+fn what_waits_for_the_arranged_text_is_not_forgotten() {
+    #[derive(Clone, Copy, Debug)]
+    enum Then {
+        /// 말을 마치고 마이크를 다시 눌러 이어 말한다.
+        Again,
+        /// 말하는 도중이나 마친 뒤에 키보드가 닫힌다.
+        Close,
+        CloseAfterEnd,
+        Letter,
+        Erase,
+    }
+    for app in [App::Plain, App::Restless] {
+        for then in [Then::Again, Then::Close, Then::CloseAfterEnd, Then::Letter, Then::Erase] {
+            for wait in [0, 500, 2500] {
+                let mut talk = three_tasks_on(app);
+                talk.keyboard.input.stalls = 2500;
+                talk.tidied(LIST);
+                talk.say("운동 가기.", wait);
+                let keyboard = &mut talk.keyboard;
+                match then {
+                    Then::Again => {
+                        talk.finish();
+                        talk.keyboard.start();
+                        talk.say("약국 가기.", 3000);
+                    }
+                    Then::Close | Then::CloseAfterEnd => {
+                        keyboard.listening = matches!(then, Then::Close);
+                        keyboard.tidy();
+                        keyboard.part();
+                    }
+                    Then::Letter => keyboard.hand("퓁", Hand::Commit),
+                    Then::Erase => keyboard.hand("", Hand::Erase),
+                }
+                if !talk.keyboard.closed {
+                    talk.keyboard.wait(3000);
+                }
+                let text = talk.keyboard.input.text();
+                // 지우기 키는 마지막 글자를 지울 수 있다.
+                let words = ["보고서 마무리", "회의실 예약", "메일 보내기", "운동 가", "약국 가기"];
+                let count = if matches!(then, Then::Again) { words.len() } else { words.len() - 1 };
+                for word in &words[..count] {
+                    assert!(text.contains(word), "{app:?} {then:?} {wait}: {text:?}");
+                }
+            }
+        }
+    }
+}
+
 /// 답이 오지 않거나 실패해도 쉬는 동안 같은 글을 되풀이해 묻지 않고, 말이 끝나면 한 번 더 묻는다.
 #[test]
 fn a_question_without_an_answer_is_asked_once_more_at_the_end() {
