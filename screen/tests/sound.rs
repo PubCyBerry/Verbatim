@@ -1,12 +1,13 @@
-//! 녹음을 듣는 동안 화면이 앱에 시키는 일.
+//! 녹음을 듣고 음성 파일을 받아쓰는 동안 화면이 앱에 시키는 일.
 
 use verbatim_core::{
+    import::{Importing, Step},
     ipc::{Command, Event},
     paint::Letters,
     play::Play,
     record::Record,
     speaker::SpeakerTurn,
-    state::{Segment, SegmentState},
+    state::{Segment, SegmentState, State},
 };
 use verbatim_screen::{
     Act, Calendar, Id, Laid, Look, Mark, Order, PageName, Screen, Shape, Time, Touch, TouchKind,
@@ -138,6 +139,13 @@ impl Phone {
             |mark: &Mark| if let Mark::Glyphs { text: letters, .. } = mark { Some(text(letters)) } else { None };
         marks.iter().filter_map(glyphs).collect::<Vec<_>>().join(" ")
     }
+
+    /// 들린 말이 없다고 알리는 글.
+    fn notice(&self) -> Option<String> {
+        let laid = self.screen.laid(self.now);
+        let names = laid.iter().filter_map(|laid| laid.item.node.as_ref()).map(|node| node.name.clone());
+        names.into_iter().find(|name| name.contains("들린 말이 없습니다"))
+    }
 }
 
 const PLAY: Id = Id::one("play");
@@ -178,6 +186,85 @@ fn leaving_the_record_stops_the_sound_once() {
     assert_eq!(phone.plays(), [Play::Stop]);
 }
 
+#[test]
+fn a_picked_file_opens_its_record_and_shows_how_far_it_is() {
+    let mut phone = Phone::new(Case::Usual);
+    phone.tap(Id::one("import"));
+    assert!(phone.asked.contains(&Command::PickFile));
+    let record = phone.app.newest();
+    phone.wait(1_000);
+    assert!(phone.asked.contains(&Command::OpenRecord(record)));
+    assert!(phone.text(Id::one("importing")).contains("가져오는 중"));
+    assert!(phone.find(Id::one("stop-import")).is_some(), "it can be stopped while it is copied");
+    phone.wait(5_000);
+    assert!(phone.text(Id::one("importing")).contains("화자는 끝난 뒤에 나눕니다"));
+    // 홈에서도 진행을 보고 돌아올 수 있다.
+    phone.go(PageName::Home);
+    assert!(phone.text(Id::one("import")).starts_with("받아쓰는 중 "));
+    phone.tap(Id::one("import"));
+    phone.wait(1_000);
+    assert!(phone.find(Id::one("importing")).is_some());
+    phone.wait(5_000);
+    assert!(phone.find(PLAY).is_some(), "the file is heard after it is transcribed");
+    assert!(phone.find(Id::one("until")).is_none());
+}
+
+/// 앱은 파일을 고른 순간에 기록의 번호를 정하고 다 받아쓸 때까지 같은 번호를 보낸다.
+#[test]
+fn a_file_with_a_number_from_the_start_stays_in_view() {
+    let mut phone = Phone::new(Case::Usual);
+    let id = FakeCalendar.now();
+    let mut state = phone.app.snapshot();
+    for step in [Step::Copying, Step::Writing] {
+        state.importing = Some(Importing { record: id, step, ..Importing::default() });
+        phone.tell(vec![
+            Event::Record(Box::new(Record { id, ..Record::default() })),
+            Event::State(Box::new(state.clone())),
+        ]);
+        phone.settle();
+        assert!(phone.find(Id::one("importing")).is_some(), "{step:?}");
+    }
+}
+
+#[test]
+fn a_stopped_file_says_how_far_it_was_read() {
+    let mut phone = Phone::new(Case::Importing);
+    phone.open_newest();
+    phone.wait(4_000);
+    phone.tap(Id::one("stop-import"));
+    phone.wait(1_000);
+    assert!(phone.asked.contains(&Command::StopImport));
+    assert!(phone.text(Id::one("until")).ends_with("까지 받아씀"));
+    assert_eq!(phone.notice(), None);
+}
+
+#[test]
+fn a_file_without_words_goes_back_and_tells_why() {
+    for stopped in [false, true] {
+        let mut phone = Phone::new(Case::Usual);
+        let id = FakeCalendar.now();
+        let mut state = phone.app.snapshot();
+        state.importing = Some(Importing { record: id, step: Step::Writing, ..Importing::default() });
+        let open = Record { id, ..Record::default() };
+        phone.tell(vec![Event::State(Box::new(state.clone()))]);
+        phone.screen.frame(phone.now, &mut phone.stage);
+        phone.tell(vec![Event::Record(Box::new(open))]);
+        phone.now += Time::from_secs(1);
+        phone.screen.frame(phone.now, &mut phone.stage);
+        assert!(phone.find(Id::one("importing")).is_some());
+        if stopped {
+            phone.tap(Id::one("stop-import"));
+        }
+        state.importing = None;
+        phone.tell(vec![Event::State(Box::new(state))]);
+        phone.now += Time::from_secs(1);
+        phone.screen.frame(phone.now, &mut phone.stage);
+        assert!(phone.find(Id::one("import")).is_some(), "it is home again");
+        // 스스로 멈췄으면 까닭을 안다.
+        assert_eq!(phone.notice().is_some(), !stopped);
+    }
+}
+
 /// `id`인 구간의 글이 있는 자리.
 fn words(phone: &Phone, segment: u64) -> f32 {
     phone.find(Id("read", segment << 12)).unwrap_or_else(|| panic!("segment {segment} is not shown")).rect.y
@@ -204,7 +291,7 @@ fn the_words_stay_while_the_recording_starts_and_ends() {
     assert!(phone.find(PLAY).is_some());
 }
 
-/// 긴 기록. 화자를 나눴으면 구간마다 화자가 바뀐다.
+/// 음성 파일의 기록. 구간마다 화자가 바뀐다.
 fn talk(id: u64, split: bool) -> Record {
     let segment = |i: i32| Segment {
         id: i,
@@ -215,11 +302,14 @@ fn talk(id: u64, split: bool) -> Record {
         turns: split.then(|| SpeakerTurn { speaker: i % 3 + 1, start_ms: 0, end_ms: 2_500 }).into_iter().collect(),
         ..Segment::default()
     };
-    Record { id, tape_ms: 180_000, segments: (0..60).map(segment).collect(), ..Record::default() }
+    // 다 받아쓴 뒤에는 소리가 남아 소리 줄의 높이가 그대로다.
+    let tape_ms = if split { 180_000 } else { 0 };
+    Record { id, tape_ms, segments: (0..60).map(segment).collect(), ..Record::default() }
 }
 
-fn show(phone: &mut Phone, id: u64, split: bool) {
-    phone.tell(vec![Event::Record(Box::new(talk(id, split)))]);
+/// 기록을 먼저, 상태를 그다음에 보낸다. 앱이 보내는 차례다.
+fn show(phone: &mut Phone, id: u64, state: &State, split: bool) {
+    phone.tell(vec![Event::Record(Box::new(talk(id, split))), Event::State(Box::new(state.clone()))]);
     phone.settle();
 }
 
@@ -227,20 +317,34 @@ fn show(phone: &mut Phone, id: u64, split: bool) {
 fn the_top_of_the_page_stays_when_the_speakers_come() {
     let mut phone = Phone::new(Case::Usual);
     let id = FakeCalendar.now();
-    show(&mut phone, id, false);
-    phone.go(PageName::Record(id));
-    let before = phone.find(PLAY).unwrap().rect.y;
-    show(&mut phone, id, true);
+    let mut state = phone.app.snapshot();
+    state.importing = Some(Importing { record: id, step: Step::Splitting, ..Importing::default() });
+    show(&mut phone, id, &state, false);
+    show(&mut phone, id, &state, false);
+    let before = phone.find(Id::one("importing")).unwrap().rect.y;
+    state.importing = None;
+    show(&mut phone, id, &state, true);
     // 화자의 목록이 위에 생긴 만큼만 내려가고, 목록에 가려지지 않는다.
     assert_eq!(phone.find(PLAY).unwrap().rect.y - before, 56.0);
+    // 글자 크기를 바꿔도 가려지지 않는다.
+    for text in [2.0, 1.0] {
+        phone.stage.scale = text;
+        phone.screen.resize(Shape { dark: text > 1.0, ..SHAPE }, phone.now);
+        phone.settle();
+        let list = phone.find(Id::one("shares")).unwrap().rect;
+        let play = phone.find(PLAY).unwrap().rect;
+        assert!(play.y >= list.y + list.h, "{text}: {play:?} is behind {list:?}");
+    }
 }
 
 #[test]
 fn what_was_being_read_stays_when_the_speakers_come() {
     let mut phone = Phone::new(Case::Usual);
     let id = FakeCalendar.now();
-    show(&mut phone, id, false);
-    phone.go(PageName::Record(id));
+    let mut state = phone.app.snapshot();
+    state.importing = Some(Importing { record: id, step: Step::Splitting, ..Importing::default() });
+    show(&mut phone, id, &state, false);
+    show(&mut phone, id, &state, false);
     for _ in 0..4 {
         phone.drag(600.0, 200.0);
     }
@@ -250,7 +354,8 @@ fn what_was_being_read_stays_when_the_speakers_come() {
     let reading = (0..60).find(|&i| read(&phone, i).is_some_and(|rect| rect.y <= top && rect.y + rect.h > top));
     let reading = reading.expect("the page is in the middle of the words");
     let before = read(&phone, reading).unwrap();
-    show(&mut phone, id, true);
+    state.importing = None;
+    show(&mut phone, id, &state, true);
     let after = read(&phone, reading).expect("it is still shown");
     // 화자의 목록이 위에 생긴 만큼 내려가고, 문단이 새 줄에서 시작해 한 줄까지 더 옮겨 갈 수 있다.
     let moved = after.y - before.y;

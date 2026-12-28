@@ -1,12 +1,15 @@
 //! 목록에서 연 기록.
 
-use verbatim_core::ipc::Event;
+use verbatim_core::{import::Origin, ipc::Event};
 
 use crate::{
     data::Data,
     item::{Act, Drag, Id},
     page::{Page, Plan, Room},
-    pages::{dictation::Paper, sound},
+    pages::{
+        dictation::Paper,
+        sound::{self, Sound},
+    },
     reading::Source,
     stage::Time,
 };
@@ -14,11 +17,15 @@ use crate::{
 pub struct Record {
     id: u64,
     paper: Paper,
+    /// 이 기록의 음성 파일을 받아쓰고 있었는지 여부.
+    working: bool,
+    /// 받아쓰는 동안 앱이 알림을 보냈거나 사용자가 멈췄는지 여부. 글이 없는 까닭을 이미 안다.
+    told: bool,
 }
 
 impl Record {
     pub fn new(id: u64) -> Self {
-        Self { id, paper: Paper::new(false) }
+        Self { id, paper: Paper::new(false), working: false, told: false }
     }
 
     /// 아직 받지 못했거나 다른 기록이면 비어 있다.
@@ -34,12 +41,17 @@ impl Page for Record {
         // 아래에 탭이 있는 막대가 있다.
         let foot = room.insets[2] + room.dp(64.0 + 20.0);
         self.paper.ready = data.record.as_ref().is_some_and(|record| record.id == self.id);
-        let sound = self.paper.ear.sound(self.id, data.tape_ms(self.id), data, room.now);
+        let record = data.record.as_ref().filter(|record| record.id == self.id);
+        let file: Option<&Origin> = record.and_then(|record| record.file.as_ref());
+        let tape_ms = record.map_or(0, |record| record.tape_ms);
+        let sound = self.paper.ear.sound(self.id, file, tape_ms, data, room.now);
+        self.working |= matches!(sound, Some(Sound::Importing { .. }));
         let plan = self.paper.lay(Self::source(self.id, data), sound, foot, data, room);
         Plan { name: "기록".to_owned(), ..plan }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        self.told |= name == "stop-import";
         sound::act(name, self.id, data).unwrap_or_else(|| self.paper.act(name, number, Self::source(self.id, data)))
     }
 
@@ -67,6 +79,17 @@ impl Page for Record {
 
     fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {
         self.paper.changed(event, Self::source(self.id, data), now);
+        let working = data.state.importing.as_ref().is_some_and(|file| file.record == self.id);
+        let was = std::mem::replace(&mut self.working, working);
+        self.told = matches!(event, Event::Notice(_)) || self.told && was;
+        let silent = data.record.as_ref().is_some_and(|record| {
+            record.id == self.id && record.segments.iter().all(|segment| segment.text.trim().is_empty())
+        });
+        if was && !working && silent {
+            // 글이 없으면 앱이 기록을 남기지 않는다.
+            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: None };
+            return (!self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
+        }
         Vec::new()
     }
 }

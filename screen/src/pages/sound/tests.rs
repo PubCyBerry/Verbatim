@@ -35,8 +35,13 @@ fn lay(sound: &Sound, (width, text): (f32, f32), now: Time) -> (Vec<Item>, f32) 
     (items, height)
 }
 
-fn saved(heard: Option<Heard>) -> Sound {
-    Sound::Saved { length_ms: LENGTH, heard }
+fn saved(name: Option<&str>, heard: Option<Heard>) -> Sound {
+    Sound::Saved { name: name.map(str::to_owned), length_ms: LENGTH, heard, until_ms: None }
+}
+
+fn importing(name: &str, step: Step, speakers: bool) -> Sound {
+    let file = Importing { record: 1, name: name.to_owned(), step, done_ms: 34, total_ms: 100 };
+    Sound::Importing { file, speakers }
 }
 
 /// `now`에 그린 글. 이어 그린 것은 띄어 적는다.
@@ -56,7 +61,7 @@ fn seconds(seconds: u64) -> Time {
 #[test]
 fn the_time_is_drawn_once_a_second_until_the_end() {
     let heard = Heard { at_ms: 598_400, since: Some(seconds(10)) };
-    let (items, _) = lay(&saved(Some(heard)), (360.0, 1.0), seconds(10));
+    let (items, _) = lay(&saved(None, Some(heard)), (360.0, 1.0), seconds(10));
     let Look::Live(look) = &items[0].look else { panic!("the time moves") };
     assert_eq!(drawn(&items[0], seconds(10)), "9:58 / 45:10");
     let next = Time::from_millis(10_600);
@@ -72,7 +77,7 @@ fn the_time_is_drawn_once_a_second_until_the_end() {
 #[test]
 fn a_stopped_sound_keeps_its_place_and_rests() {
     let heard = Heard { at_ms: 754_000, since: None };
-    let (items, _) = lay(&saved(Some(heard)), (360.0, 1.0), seconds(10));
+    let (items, _) = lay(&saved(None, Some(heard)), (360.0, 1.0), seconds(10));
     let Look::Live(look) = &items[0].look else { panic!("the button is live") };
     assert_eq!((drawn(&items[0], seconds(90)), look.next(seconds(90))), ("12:34 / 45:10".to_owned(), Next::Rest));
     let node = items[0].node.as_ref().unwrap();
@@ -82,29 +87,45 @@ fn a_stopped_sound_keeps_its_place_and_rests() {
 #[test]
 fn a_reader_hears_what_the_button_does_and_how_long_the_sound_is() {
     let playing = Heard { at_ms: 0, since: Some(seconds(1)) };
-    let read = |heard| lay(&saved(heard), (360.0, 1.0), seconds(1)).0[0].node.clone().unwrap().name;
-    assert_eq!(read(None), "녹음 듣기, 45분 10초");
-    assert_eq!(read(Some(playing)), "듣기 멈추기");
+    let read = |name, heard| lay(&saved(name, heard), (360.0, 1.0), seconds(1)).0[0].node.clone().unwrap().name;
+    assert_eq!(read(None, None), "녹음 듣기, 45분 10초");
+    assert_eq!(read(Some("통화.m4a"), None), "통화.m4a 듣기, 45분 10초");
+    assert_eq!(read(Some("통화.m4a"), Some(playing)), "듣기 멈추기");
 }
 
 #[test]
 fn the_button_and_the_text_below_stay_where_they_are() {
     let playing = Heard { at_ms: 0, since: Some(seconds(1)) };
     for size in SIZES {
-        let (idle, height) = lay(&saved(None), size, seconds(1));
-        let (heard, same) = lay(&saved(Some(playing)), size, seconds(1));
-        assert_eq!((idle[0].rect, height), (heard[0].rect, same), "{size:?}");
+        for name in [None, Some("통화.m4a"), Some("주간 회의 녹음 12월 셋째 주.m4a")] {
+            let (idle, height) = lay(&saved(name, None), size, seconds(1));
+            let (heard, same) = lay(&saved(name, Some(playing)), size, seconds(1));
+            assert_eq!((idle[0].rect, height), (heard[0].rect, same), "{size:?} {name:?}");
+        }
         // 마친 뒤에 읽던 글이 움직이지 않는다.
         let height = |sound: &Sound| lay(sound, size, seconds(1)).1;
         let [silent, taping] = [Sound::Silent, Sound::Taping].map(|sound| height(&sound));
-        assert_eq!([silent, taping], [height(&saved(None)); 2], "{size:?}");
+        assert_eq!([silent, taping], [height(&saved(None, None)); 2], "{size:?}");
     }
 }
 
 #[test]
 fn everything_fits_and_can_be_pressed() {
+    let long = "아주긴파일이름".repeat(12) + ".m4a";
     let hour = Heard { at_ms: 3_599_000, since: Some(seconds(1)) };
-    let all = [Sound::Taping, Sound::Saved { length_ms: 35_999_000, heard: Some(hour) }];
+    let mut all = vec![Sound::Taping];
+    for name in ["통화.m4a", &long, "مرحبا بكم في الاجتماع.m4a"] {
+        all.extend([None, Some(754_000)].map(|until_ms| Sound::Saved {
+            name: Some(name.to_owned()),
+            length_ms: 35_999_000,
+            heard: Some(hour),
+            until_ms,
+        }));
+        all.extend([None, Some(754_000)].map(|until_ms| Sound::Read { name: name.to_owned(), until_ms }));
+        for step in [Step::Copying, Step::Writing, Step::Resting, Step::Splitting] {
+            all.extend([true, false].map(|speakers| importing(name, step, speakers)));
+        }
+    }
     for size in SIZES {
         for sound in &all {
             let (items, height) = lay(sound, size, seconds(1));
@@ -124,4 +145,22 @@ fn everything_fits_and_can_be_pressed() {
             }
         }
     }
+}
+
+#[test]
+fn the_file_says_when_the_speakers_come() {
+    let read = |sound: &Sound| {
+        let (items, _) = lay(sound, (360.0, 1.0), seconds(1));
+        let node = items[0].node.clone().unwrap();
+        (node.name, node.value.unwrap())
+    };
+    let owned = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let name = "통화.m4a";
+    assert_eq!(read(&importing(name, Step::Writing, true)), owned(name, "34%, 화자는 끝난 뒤에 나눕니다"));
+    assert_eq!(read(&importing(name, Step::Splitting, true)), owned(name, "화자를 나누는 중입니다"));
+    assert_eq!(read(&importing(name, Step::Writing, false)), owned(name, "34%"));
+    // 글만 바뀌고 자리는 그대로다.
+    let rects =
+        |step| lay(&importing(name, step, true), (360.0, 1.0), seconds(1)).0.iter().map(|i| i.rect).collect::<Vec<_>>();
+    assert_eq!(rects(Step::Writing), rects(Step::Splitting));
 }
