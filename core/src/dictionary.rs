@@ -4,11 +4,13 @@
 //! "S25", "전자결재"와 "전자결제"처럼 둘 다 맞는 말일 때가 많고, 글자만 보아서는 구별할 수 없다.
 //!
 //! 두 낱말 이상으로 된 이름과 긴 한 낱말만 전체의 소리가 같으면 고친다. "입행 축제"와 "이팽 축제"는 "이펭 축제"다. 짧은 한 낱말은
-//! "입행 동기들"의 "입행"처럼 소리가 같은 다른 말일 수 있다.
+//! "입행 동기들"의 "입행"처럼 소리가 같은 다른 말일 수 있다. 다르게 적힌 낱말이 흔한 말이어도 그대로 둔다. 사전에 "전자 결재"가 있어도
+//! "전자 결제"는 맞는 말이다.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    keys::lexicon,
     sound,
     speaker::{Word, locate},
     text::unspaced,
@@ -152,7 +154,16 @@ fn sounding<'a, 'b>(names: &[&'b Pattern<'a>], text: &str, letters: &[Letter]) -
     }
     let mut found = names.iter().copied().filter(|name| name.sounds(text, letters));
     let first = found.next()?;
-    (!found.any(|other| other.form.len() == first.form.len() && other.word != first.word)).then_some(first)
+    let same = found.any(|other| other.form.len() == first.form.len() && other.word != first.word);
+    (!same && !first.differs_by_a_common_word(letters)).then_some(first)
+}
+
+/// 앱의 낱말 목록에 있거나, 목록에 있는 두 낱말을 붙인 말인지 여부.
+fn is_common(word: &str) -> bool {
+    let listed = lexicon::contains;
+    let long = |part: &str| part.chars().nth(1).is_some();
+    let mut splits = word.char_indices().skip(1).map(|(at, _)| word.split_at(at));
+    listed(word) || splits.any(|(first, second)| long(first) && long(second) && listed(first) && listed(second))
 }
 
 impl Pattern<'_> {
@@ -167,6 +178,17 @@ impl Pattern<'_> {
             && ends_word(after)
             && self.spaced_alike(found, after)
             && sound::read(found.iter().map(|letter| letter.char)).as_ref() == Some(sound)
+    }
+
+    /// `letters`의 맨 앞에 있는 말에서 이 이름과 다르게 적힌 낱말이 흔한 말인지 여부. 낱말은 이 이름의 띄어쓰기로 나눈다.
+    fn differs_by_a_common_word(&self, letters: &[Letter]) -> bool {
+        let mut at = 0;
+        self.form.chunk_by(|_, next| !next.spaced).any(|word| {
+            let found = &letters[at..at + word.len()];
+            at += word.len();
+            found.iter().zip(word).any(|(l, f)| l.char != f.char)
+                && is_common(&found.iter().map(|letter| letter.char).collect::<String>())
+        })
     }
 
     /// `letters`의 맨 앞에 이 표기가 있고 그 말을 고쳐도 되는지 여부.
@@ -371,7 +393,7 @@ mod tests {
             ("내일 입행 축제 가자", "내일 이펭 축제 가자"),
             ("입행축제를 봤어", "이펭 축제를 봤어"),
             ("이팽 축제에서 만나", "이펭 축제에서 만나"),
-            ("한강 으막 축재는 언제야?", "한강 음악 축제는 언제야?"),
+            ("한강 으막 축제는 언제야?", "한강 음악 축제는 언제야?"),
             ("글랜 쿠싱은 말했다", "글렌 쿠싱은 말했다"),
         ] {
             assert_eq!(fixed(text, &entries), wanted);
@@ -404,6 +426,21 @@ mod tests {
         for text in ["플래그스테이프", "에어로스미스풍", "코난테크놀러지"] {
             assert_eq!(fixed(text, &entries), text);
         }
+    }
+
+    #[test]
+    fn a_common_word_is_not_changed_by_its_sound() {
+        kept(&[
+            ("전자 결재", "전자 결제 올려 주세요."),
+            ("전자 결재", "전자결제로 냈다"),
+            ("전자 결제", "전자결재 서류"),
+            ("이펭 축제", "입행 축재"),
+            // 두 낱말을 붙인 말이다.
+            ("온라인결재", "온라인결제로 냈다"),
+        ]);
+        assert_eq!(fixed("전자결재 서류", &[entry("전자 결재", &[])]), "전자 결재 서류");
+        // 꼭 바꿀 말은 사용자가 적는다.
+        assert_eq!(fixed("전자결제 서류", &[entry("전자 결재", &["전자 결제"])]), "전자 결재 서류");
     }
 
     #[test]

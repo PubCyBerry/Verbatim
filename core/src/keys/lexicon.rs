@@ -36,6 +36,18 @@ pub fn strokes(word: &str) -> Option<Vec<u8>> {
     Strokes::of(word).map(|strokes| strokes.get().to_vec())
 }
 
+/// 목록에 있는 낱말인지 여부.
+pub fn contains(word: &str) -> bool {
+    // 글쇠가 같고 글자가 다른 낱말도 있다.
+    let same = |strokes: Strokes| {
+        let whole = strokes.get();
+        starting(whole)
+            .take_while(|(listed, _)| Strokes::of(listed).is_some_and(|s| s.get() == whole))
+            .any(|(listed, _)| listed == word)
+    };
+    Strokes::of(word).filter(|strokes| !strokes.get().is_empty()).is_some_and(same)
+}
+
 /// 글쇠가 `start`로 시작하는 낱말.
 pub(super) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)> + use<> {
     // 한글의 글쇠는 최상위 비트가 켜져 있다.
