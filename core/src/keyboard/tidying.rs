@@ -8,6 +8,9 @@
 //!
 //! 앞의 말을 거둔 것인지 확신할 수 없는 답은 말이 끝난 뒤에 넣는다. 듣는 동안에는 되돌리기 버튼이 없어, 틀린 답이면 돌아갈 수 없다.
 
+mod pausing;
+
+use self::pausing::Pausing;
 use super::{
     Edit, Typing,
     arranging::{self, Arranging, Room, Whole},
@@ -66,6 +69,8 @@ pub struct Ear {
     /// 입력란이 열려 있고, 마이크가 꺼지고, 전사가 끝나고, 연필이 듣거나 묻고 있지 않을 때다. 그동안에는 부를 때마다
     /// 넘기고, 다시 말하거나 연필을 누르면 `None`을 넘긴다. 그러면 맡긴 것을 그만둔다.
     pub end: Option<Room>,
+    /// 마이크를 켠 채 듣고 있고, 말한 글을 정리해도 되는 입력란이면 그 입력란. 나머지 조건은 `end`와 같다.
+    pub rests: Option<Room>,
 }
 
 /// 맡긴 물음의 답.
@@ -200,6 +205,8 @@ pub struct Tidying {
     answered: Option<String>,
     /// 확정한 글에 맡긴 물음.
     arranging: Option<Arranging>,
+    /// 마이크를 켠 채 쉴 때 정리한 것.
+    pausing: Pausing,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
     settled: Option<String>,
     /// 구간이 닫힌 시각.
@@ -212,8 +219,11 @@ pub struct Tidying {
 
 impl Tidying {
     /// 전사하는 언어를 정했으면 그 코드를 알린다.
+    ///
+    /// 받아쓰기를 시작할 때 부른다. 앞의 받아쓰기에서 쉴 때 정리한 것은 잊는다.
     pub fn speak(&mut self, code: Option<&str>) {
         self.code = code.map(str::to_owned);
+        self.pausing = Pausing::default();
     }
 
     /// 일을 하나 마칠 때마다, 그리고 [`Self::next`]의 시각에 부른다.
@@ -232,11 +242,17 @@ impl Tidying {
         if self.asked.as_ref().is_some_and(|asked| self.asked_text(typing, asked).is_none()) {
             self.stop(&mut steps);
         }
+        self.note_done(typing);
         self.arrange(typing, now, &mut steps);
+        let rests = self.ear.rests.filter(|_| self.unheard.is_none());
         let Some(bundle) = typing.bundle() else {
             self.settled = None;
+            if let Some(room) = rests {
+                self.rest(typing, room, now, &mut steps);
+            }
             return steps;
         };
+        let bundle_text = bundle.text.clone();
         let hearing = typing.is_hearing() || ear.speaking && !ear.partials && !typing.is_unheard();
         let closed = self.closed.iter().find(|(id, _)| *id == bundle.last).map_or(now, |(_, at)| *at);
         let limit = closed + LIMIT;
@@ -273,7 +289,11 @@ impl Tidying {
         let whole = self.asked.take_if(|asked| asked.ended.is_some());
         self.stop(&mut steps);
         self.settled = None;
+        self.pausing.confirm(typing, &bundle_text);
         write(&mut steps, typing, true, Typing::confirm);
+        if let Some(room) = rests {
+            self.rest(typing, room, now, &mut steps);
+        }
         if let Some(Asked { number, text, ended: Some(ended), .. }) = whole {
             self.wait(Arranging::new(number, text, typing, ended));
         }
@@ -289,8 +309,19 @@ impl Tidying {
                 self.settled = Some(asked.text);
                 steps.push(Step::Stop);
             }
-            if self.arranging.take().is_some() {
-                steps.push(Step::Stop);
+            let quiet = self.ear.rests.is_some() && self.unheard.is_none();
+            if let Some(arranging) = self.arranging.take() {
+                if arranging.told.is_some()
+                    && quiet
+                    && now < arranging.until()
+                    && arranging.stands(typing)
+                    && typing.composed().is_empty()
+                {
+                    self.wait(arranging);
+                } else {
+                    // 이어 말하면 답을 버리고, 다음에 쉴 때 다시 묻는다.
+                    steps.push(Step::Stop);
+                }
             }
             return;
         };
@@ -313,6 +344,17 @@ impl Tidying {
             return;
         }
         self.putting = None;
+        if self.has_paused(typing) {
+            if typing.is_fresh() && typing.is_all_heard() {
+                self.stop(steps);
+                write(steps, typing, true, Typing::confirm);
+                self.rest(typing, room, now, steps);
+                if self.arranging.is_none() {
+                    typing.close();
+                }
+            }
+            return;
+        }
         let Some(whole) = typing.take_whole() else { return };
         if self.put_held(typing, &whole, room, now, steps) {
             return;
@@ -401,7 +443,12 @@ impl Tidying {
     }
 
     fn put(&mut self, typing: &Typing, text: &str, steps: &mut Vec<Step>) {
-        let (swap, held) = typing.reshape(text);
+        self.put_after(typing, 0, text, steps);
+    }
+
+    /// 확정한 말한 글의 처음 `front`바이트는 두고 나머지를 `text`로 바꾼다.
+    fn put_after(&mut self, typing: &Typing, front: usize, text: &str, steps: &mut Vec<Step>) {
+        let (swap, held) = typing.reshape_after(front, text);
         if swap.from != swap.to {
             self.counts.arranged += 1;
             steps.push(Step::Put { swap, held });
@@ -444,12 +491,19 @@ impl Tidying {
         };
         let answer = match answer {
             // 부호 없이 말한 편지는 언어 모델이 부호를 넣은 뒤에야 규칙이 알아본다.
-            Answer::Tidied(text) if whole && self.ear.end.is_some_and(|room| room.lines) => {
+            Answer::Tidied(text) if whole && self.ear.end.or(self.ear.rests).is_some_and(|room| room.lines) => {
                 Answer::Tidied(refine::relayout(&text).unwrap_or(text))
             }
             answer => answer,
         };
         let mut steps = Vec::new();
+        let arranging = match arranging {
+            Some(arranging) if arranging.told.is_some() => {
+                self.told(typing, arranging, &answer, unsure, &mut steps);
+                None
+            }
+            arranging => arranging,
+        };
         if let (Answer::Tidied(text), Some(asked), None) = (&answer, &asked, self.ear.end)
             && unsure
         {
@@ -520,6 +574,7 @@ impl Tidying {
     /// 말하는 동안 받아 둔 답을 넣지 않는다. 글자를 치거나 새로 말하기 시작할 때 부른다.
     pub fn forget(&mut self) {
         self.held.clear();
+        self.pausing = Pausing::default();
     }
 
     /// 맡긴 구간들의 글이 맡길 때와 같으면 그 글.
@@ -600,8 +655,8 @@ mod tests {
 
     const FIRST: &str = "내일 회의는 세 시, 아니 네 시에 해요.";
     const TIDIED: &str = "내일 회의는 네 시에 해요.";
-    const ON: Ear = Ear { listening: true, speaking: false, partials: true, end: None };
-    const OFF: Ear = Ear { listening: false, speaking: false, partials: true, end: None };
+    const ON: Ear = Ear { listening: true, speaking: false, partials: true, end: None, rests: None };
+    const OFF: Ear = Ear { listening: false, speaking: false, partials: true, end: None, rests: None };
 
     /// 입력란과, 거기에 이어진 받아쓰기.
     struct Desk {
@@ -1761,7 +1816,7 @@ mod tests {
         assert_eq!(desk.composed, "저는 다음 주부터 아니 그런데 분리수거는 목요일이야");
     }
 
-    const END: Ear = Ear { end: Some(Room { lines: true }), ..OFF };
+    const END: Ear = Ear { end: Some(Room { lines: true, waits: false }), ..OFF };
     const LIST: &str = "내일 할 일은 보고서 쓰고 민수한테 전화하고 장 보는 거야.";
     const LISTED: &str = "내일 할 일:\n- 보고서 쓰기\n- 민수한테 전화하기\n- 장 보기";
 
@@ -1901,7 +1956,7 @@ mod tests {
         // 줄을 나눌 수 없는 칸에서는 나누지 않는다.
         let mut desk = Desk::new(prose());
         desk.say(0, SAID, 1000);
-        desk.follow(Ear { end: Some(Room { lines: false }), ..OFF }, 1300);
+        desk.follow(Ear { end: Some(Room { lines: false, waits: false }), ..OFF }, 1300);
         assert!(!format!("{}{}", desk.fixed, desk.composed).contains('\n'));
     }
 
@@ -1913,7 +1968,7 @@ mod tests {
         let ask = |settled: bool, lines: bool| {
             let mut desk = Desk::new(prose());
             desk.say(0, SAID, 1000);
-            let end = Ear { end: Some(Room { lines }), ..OFF };
+            let end = Ear { end: Some(Room { lines, waits: false }), ..OFF };
             desk.follow(end, 1300);
             if settled {
                 // 답이 늦어 말한 글을 먼저 확정했다.

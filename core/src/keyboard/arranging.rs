@@ -1,7 +1,7 @@
-//! 말이 끝난 뒤 이번에 말한 글 전체를 한 번 정리할 때의 조건과 기다림. 차례는 [`Tidying`](super::tidying::Tidying)이 정한다.
+//! 이번에 말한 글 전체를 정리할 때의 조건과 기다림. 차례는 [`Tidying`](super::tidying::Tidying)이 정한다.
 //!
-//! 말하는 동안에는 문장마다 다듬고, 끝나면 글 전체를 언어 모델이 한 번 본다. 목록, 단계, 바꾼 마음은 글 전체를 봐야 알 수 있다. 말이 끝난
-//! 뒤, 손대지 않은 이번 글을 한 번만 바꾼다.
+//! 말하는 동안에는 문장마다 다듬고, 쉬거나 끝나면 글 전체를 언어 모델이 본다. 목록, 단계, 바꾼 마음은 글 전체를 봐야 알 수 있다. 손대지 않은
+//! 이번 글만 바꾼다. 쉴 때의 차례는 [`pausing`](super::tidying)에 있다.
 
 use super::Typing;
 use crate::polish;
@@ -24,6 +24,9 @@ const WHOLE_WORDS: usize = 8;
 pub struct Room {
     /// 줄을 나눈 글을 넣을 수 있는지 여부. [`Field::breaks`](super::Field::breaks)이고, 앱이 그런 글을 거절한 적이 없을 때다.
     pub lines: bool,
+    /// 줄을 나눈 글은 말이 끝난 뒤에만 넣는지 여부. 줄마다 문단으로 나누는 웹의 편집기는 커서를 넣은 글의 끝에 두지 않을 수 있어, 이어 말한
+    /// 글이 다른 자리에 들어간다.
+    pub waits: bool,
 }
 
 /// 이번에 말한 글 전체.
@@ -43,6 +46,10 @@ pub struct Whole {
 pub struct Arranging {
     pub number: u64,
     pub text: String,
+    /// 마이크를 켠 채 쉴 때 물었으면, 말한 그대로의 글 전체. `text`는 그것을 규칙으로 고쳤거나 뒷부분만 떼어 낸 것이다.
+    pub told: Option<String>,
+    /// 물을 때의 [`Typing::said`].
+    said: String,
     /// 확정한 직후의 말한 글과 넣지 않은 마침표. 그 뒤에 손으로 치면 달라진다.
     typed: (String, Option<char>),
     until: u64,
@@ -51,13 +58,19 @@ pub struct Arranging {
 impl Arranging {
     /// `typing`은 글을 모두 확정한 뒤의 것이고, `ended`는 말이 끝난 때다.
     pub fn new(number: u64, text: String, typing: &Typing, ended: u64) -> Self {
-        Self { number, text, typed: (typing.typed().to_owned(), typing.unsaid()), until: ended + LIMIT }
+        let typed = (typing.typed().to_owned(), typing.unsaid());
+        Self { number, said: text.clone(), text, told: None, typed, until: ended + LIMIT }
+    }
+
+    /// 마이크를 켠 채 쉬는 동안 `now`에 물은 것.
+    pub fn resting(number: u64, text: String, told: String, typing: &Typing, now: u64) -> Self {
+        Self { said: typing.said(), told: Some(told), ..Self::new(number, text, typing, now) }
     }
 
     /// 확정한 뒤로 손대지 않아 정리한 글로 바꿔도 되는지 여부. [`Typing::said`]는 넣지 않은 마침표까지 붙이므로, 그 마침표를 손으로 친 것을 알 수
     /// 없다.
     pub fn stands(&self, typing: &Typing) -> bool {
-        typing.said() == self.text && typing.typed() == self.typed.0 && typing.unsaid() == self.typed.1
+        typing.said() == self.said && typing.typed() == self.typed.0 && typing.unsaid() == self.typed.1
     }
 
     /// 답을 더 기다리지 않는 때.
@@ -71,10 +84,16 @@ impl Arranging {
 /// 이어지는 말로 끝난 짧은 글은 아직 덜 말한 것으로 보고 묻지 않는다.
 pub fn asks(text: &str, code: Option<&str>) -> bool {
     let words = text.split_whitespace().count();
-    let fits = text.chars().count() <= LONGEST && words <= MOST_WORDS && !text.contains('\n');
-    fits && !goes_on(text)
+    fits(text)
+        && !text.contains('\n')
+        && !goes_on(text)
         && matches!(polish::Tongue::of(text, code), Some(polish::Tongue::Korean | polish::Tongue::English))
         && (words >= ENOUGH_WORDS || polish::worth(text, code))
+}
+
+/// 한 번에 정리할 수 있는 길이인지 여부.
+pub fn fits(text: &str) -> bool {
+    text.chars().count() <= LONGEST && text.split_whitespace().count() <= MOST_WORDS
 }
 
 /// 뒤에 말이 이어지는 글인지 여부. "우유랑 식빵이랑", "계란 사고 그리고"

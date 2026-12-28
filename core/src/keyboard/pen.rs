@@ -968,7 +968,7 @@ mod tests {
         }
 
         fn tidy(&mut self) -> Tidied {
-            let ear = Ear { listening: true, speaking: false, partials: true, end: None };
+            let ear = Ear { listening: true, speaking: false, partials: true, end: None, rests: None };
             let (page, typing) = (&mut self.page, &mut self.typing);
             let done = self.pen.tidy(page, typing, &mut self.tidying, ear, self.now).unwrap();
             self.asks += done.steps.iter().filter(|step| matches!(step, Step::Ask { .. })).count();
