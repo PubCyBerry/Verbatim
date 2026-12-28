@@ -22,6 +22,10 @@ pub(super) struct Pausing {
     told: Option<String>,
     /// 그 글의, 듣는 동안에는 넣지 않은 답. 더 말하지 않고 끝나면 넣는다.
     doubt: Option<String>,
+    /// 듣는 동안 넣으라고 한 답과 그때의 확정한 글. 앱이 늦어 넣지 못했으면 끝난 뒤에 넣는다.
+    put: Option<(String, String)>,
+    /// 답을 받지 못했는지 여부. 쉬는 동안에는 다시 묻지 않고, 말이 끝나면 한 번 더 묻는다.
+    failed: bool,
     /// 밑줄 친 글이 이번에 말한 글 전체일 때 확정했으면 그 글. 말하는 동안 이미 물은 글이다.
     sole: Option<String>,
     /// `told`까지 정리한 직후의 입력란의 글과 말한 그대로의 글.
@@ -69,12 +73,18 @@ impl Tidying {
         let Some(told) = typing.told_whole(true) else { return };
         let sole = self.pausing.sole.take();
         if self.pausing.told.as_ref() == Some(&told) {
-            if let Some(text) = self.pausing.doubt.take_if(|_| self.ear.end.is_some()) {
+            if self.ear.end.is_none() {
+                return;
+            }
+            let late = self.pausing.put.take().filter(|(typed, _)| typing.typed() == typed).map(|(_, text)| text);
+            if let Some(text) = self.pausing.doubt.take().or(late) {
                 self.put_told(typing, &text, room, steps);
             }
-            return;
+            if !std::mem::take(&mut self.pausing.failed) {
+                return;
+            }
         }
-        self.pausing.doubt = None;
+        (self.pausing.doubt, self.pausing.put, self.pausing.failed) = (None, None, false);
         if let Some(sole) = sole {
             let lined = self.lined.take_if(|(said, _)| *said == sole).map(|(_, lined)| lined);
             let held = self.held.iter().find(|held| held.before.is_empty() && held.doubt.was == sole);
@@ -138,6 +148,11 @@ impl Tidying {
     ) {
         let Some(room) = self.ear.end.or(self.ear.rests).filter(|_| asked.stands(typing)) else { return };
         self.pausing.told = asked.told;
+        if matches!(answer, Answer::Refused | Answer::Missing) {
+            // 문장마다 받아 둔 답은 말이 끝난 뒤에 쓴다.
+            self.pausing.failed = *answer == Answer::Missing && self.ear.end.is_none();
+            return;
+        }
         self.held.clear();
         match answer {
             Answer::Tidied(text) if self.ear.end.is_none() && (unsure || drops_last(&asked.text, text)) => {
@@ -152,11 +167,24 @@ impl Tidying {
         }
     }
 
+    /// 쉴 때 맡긴 물음 `asked`의 답이 제때 오지 않았다.
+    pub(super) fn give_up(&mut self, asked: Arranging) {
+        (self.pausing.told, self.pausing.failed) = (asked.told, self.ear.end.is_none());
+    }
+
+    /// 쉴 때 맡긴 글의 앞에 이번에 말한 글이 더 있는지 여부.
+    pub(super) fn has_front(&self) -> bool {
+        self.pausing.front.is_some()
+    }
+
     fn put_told(&mut self, typing: &Typing, text: &str, room: Room, steps: &mut Vec<Step>) {
         let broken = text.contains('\n');
         if broken && room.lines && room.waits && self.ear.end.is_none() {
             self.pausing.doubt = Some(text.to_owned());
         } else if room.lines || !broken {
+            if self.ear.end.is_none() {
+                self.pausing.put = Some((typing.typed().to_owned(), text.to_owned()));
+            }
             let front = self.pausing.front.as_ref().map_or(0, |front| front.typed.len());
             self.put_after(typing, front, text, steps);
         }

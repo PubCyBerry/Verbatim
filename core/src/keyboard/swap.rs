@@ -474,6 +474,13 @@ impl Swap {
             paper.select(chosen)?;
             let seen = paper.seen()?;
             if !seen.as_ref().is_some_and(|seen| seen.agrees(&expected)) {
+                if seen.is_none() {
+                    // 앱이 멈췄다. 고르라는 말은 이미 보냈으므로 그대로 두면 뒤에 넣는 글이 고른 글을 덮는다. 앱은 받은 차례대로 하므로 커서를 글의
+                    // 끝에 두라는 말을 이어 보낸다.
+                    let end = expected.at(expected.text.len() - left.tail.len());
+                    paper.select([end; 2])?;
+                    left.spots.push([end; 2]);
+                }
                 halted = Some(seen);
                 break;
             }
