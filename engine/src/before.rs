@@ -5,20 +5,24 @@
 
 use std::sync::Arc;
 
-use verbatim_core::audio::SAMPLE_RATE;
+use verbatim_core::{audio::SAMPLE_RATE, speaker::Word};
 
 use crate::asr::Transcript;
 
 /// 앞 구간까지 합친 길이의 한도. 가장 긴 그래프(30초)보다 조금 짧다.
 ///
-/// 15초보다 길다고 더 나아지지는 않는다. 앞 구간은 통째로만 들으므로, 한도가 짧으면 긴 말 바로 뒤의 짧은 말이 앞을 듣지 못한다.
+/// 15초보다 길다고 더 나아지지는 않는다. 단어의 시각이 없으면 앞 구간을 통째로만 들으므로, 한도가 짧으면 긴 말 바로 뒤의 짧은 말이 앞을 듣지
+/// 못한다.
 pub const MOST: usize = 28 * SAMPLE_RATE;
 
 /// 앞 구간까지 합쳐 함께 듣는 길이. 5초보다 15초가 뚜렷이 낫고, 그보다 길면 받아쓰는 시간만 늘어난다.
 pub const USUAL: usize = 15 * SAMPLE_RATE;
 
+/// 긴 앞 구간은 뒤쪽만 잘라 듣는다. 이보다 짧게 남으면 듣지 않는다.
+const SHORTEST: usize = 3 * SAMPLE_RATE;
+
 /// 받아쓴 구간 하나.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Spoken {
     pub id: i32,
     pub pcm: Vec<f32>,
@@ -26,6 +30,35 @@ pub struct Spoken {
     pub text: String,
     /// 받아쓴 언어의 코드. 모르면 `None`.
     pub language: Option<String>,
+    /// `text`의 단어와 시각. 구하지 않았으면 비어 있다.
+    pub words: Vec<Word>,
+}
+
+impl Spoken {
+    /// 끝에서 `samples`개까지에 온전히 들어가는 단어부터의 음성과 글. 단어의 시각이 없거나 너무 짧으면 `None`.
+    fn tail(&self, samples: usize) -> Option<Self> {
+        let ms = |samples: usize| (samples / (SAMPLE_RATE / 1_000)) as i64;
+        let from = ms(self.pcm.len().checked_sub(samples)?);
+        let at = self.words.iter().position(|word| word.start_ms >= from).filter(|&at| at > 0)?;
+        // 단어와 단어의 가운데에서 자른다.
+        let cut =
+            i64::midpoint(self.words[at - 1].end_ms, self.words[at].start_ms).clamp(from, self.words[at].start_ms);
+        let pcm = self.pcm.get(usize::try_from(cut).ok()? * (SAMPLE_RATE / 1_000)..)?;
+        let size = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+        let gone: usize = self.words[..at].iter().map(|word| size(&word.text)).sum();
+        let whole: usize = gone + self.words[at..].iter().map(|word| size(&word.text)).sum::<usize>();
+        if pcm.len() < SHORTEST || whole != size(&self.text) {
+            return None;
+        }
+        let mut letters = self.text.char_indices().filter(|(_, c)| c.is_alphanumeric());
+        let text = self.text[letters.nth(gone)?.0..].to_owned();
+        let words = self.words[at..].iter().map(|word| Word {
+            start_ms: word.start_ms - cut,
+            end_ms: word.end_ms - cut,
+            ..word.clone()
+        });
+        Some(Self { id: self.id, pcm: pcm.to_vec(), text, language: self.language.clone(), words: words.collect() })
+    }
 }
 
 /// 이어서 말한 구간들. 오래된 것부터 있다.
@@ -51,19 +84,28 @@ impl Before {
             return self.clear();
         }
         let language = result.language.clone();
-        self.spoken.push(Arc::new(Spoken { id, pcm: pcm.to_vec(), text: text.to_owned(), language }));
-        let keep = last(&self.spoken, 0, MOST).len();
-        self.spoken.drain(..self.spoken.len() - keep);
+        let words = result.words.clone();
+        self.spoken.push(Arc::new(Spoken { id, pcm: pcm.to_vec(), text: text.to_owned(), language, words }));
+        // 뒤쪽만 잘라 들을 수 있으므로 한도에 걸친 구간까지 남긴다.
+        let mut length = 0;
+        let keep = self.spoken.iter().rev().take_while(|spoken| {
+            let needed = length < MOST;
+            length += spoken.pcm.len();
+            needed
+        });
+        self.spoken.drain(..self.spoken.len() - keep.count());
     }
 
     /// 다른 모델로 다시 받아쓴 글로 바꾼다.
-    pub fn rewrite(&mut self, id: i32, text: &str) {
-        if let Some(last) = self.spoken.last_mut().filter(|last| last.id == id && last.text != text.trim()) {
+    pub fn rewrite(&mut self, id: i32, result: &Transcript) {
+        let text = result.text.trim();
+        if let Some(last) = self.spoken.last_mut().filter(|last| last.id == id && last.text != text) {
             *last = Arc::new(Spoken {
                 id,
                 pcm: last.pcm.clone(),
-                text: text.trim().to_owned(),
+                text: text.to_owned(),
                 language: last.language.clone(),
+                words: result.words.clone(),
             });
         }
     }
@@ -80,14 +122,17 @@ impl Before {
     }
 }
 
-/// 지금 구간(`samples`)까지 합쳐 `room`개 샘플에 들어가는, 뒤쪽의 구간들.
-pub fn last(spoken: &[Arc<Spoken>], samples: usize, room: usize) -> &[Arc<Spoken>] {
+/// 지금 구간(`samples`)까지 합쳐 `room`개 샘플에 들어가는, 뒤쪽의 구간들. 통째로 들어가지 않는 구간은 들어가는 만큼 뒤쪽을 자른다.
+pub fn last(spoken: &[Arc<Spoken>], samples: usize, room: usize) -> Vec<Arc<Spoken>> {
     let mut length = samples;
     let fits = spoken.iter().rev().take_while(|spoken| {
         length += spoken.pcm.len();
         length <= room
     });
-    &spoken[spoken.len() - fits.count()..]
+    let whole = spoken.len() - fits.count();
+    let used = samples + spoken[whole..].iter().map(|spoken| spoken.pcm.len()).sum::<usize>();
+    let cut = whole.checked_sub(1).and_then(|at| spoken[at].tail(room.checked_sub(used)?)).map(Arc::new);
+    cut.into_iter().chain(spoken[whole..].iter().cloned()).collect()
 }
 
 /// 앞의 글을 이어 적은 글을 다듬는다. 앞 문장을 마치는 부호부터 적기도 한다.
@@ -162,9 +207,9 @@ mod tests {
         for id in 0..10 {
             before.add(id, (id > 0).then_some(id - 1), &vec![0.0; 4 * SECOND], &said("말.", None));
         }
-        // 메모리에는 한도까지만 남는다.
+        // 메모리에는 한도에 걸친 것까지만 남는다. 단어의 시각이 없으면 자르지 못한다.
         assert_eq!(ids(before.of(Some(9))), [3, 4, 5, 6, 7, 8, 9]);
-        let of = |samples, room| ids(last(before.of(Some(9)), samples, room));
+        let of = |samples, room| ids(&last(before.of(Some(9)), samples, room));
         assert_eq!(of(2 * SECOND, 10 * SECOND), [8, 9]);
         assert_eq!(of(6 * SECOND, 10 * SECOND), [9]);
         // 지금 구간이 길면 혼자 듣는다.
@@ -172,16 +217,59 @@ mod tests {
     }
 
     #[test]
+    fn only_the_end_of_a_long_segment_is_heard() {
+        let word = |(at, text): (usize, &str)| {
+            let start_ms = at as i64 * 2_000 + 200;
+            Word { text: text.to_owned(), start_ms, end_ms: start_ms + 1_000 }
+        };
+        let texts = ["하나", "둘,", "셋", "넷.", "다섯", "여섯", "일곱", "여덟", "아홉", "열."];
+        let long = Spoken {
+            pcm: (0..20 * SECOND).map(|at| at as f32).collect(),
+            text: texts.join(" "),
+            words: texts.into_iter().enumerate().map(word).collect(),
+            ..Spoken::default()
+        };
+        let long = [Arc::new(long)];
+        // 지금 구간 5초와 합쳐 15초. 10초부터 들어가고, 10초 뒤에 처음 시작하는 단어는 "여섯"이다.
+        let heard = last(&long, 5 * SECOND, 15 * SECOND);
+        assert_eq!(
+            (heard.len(), heard[0].text.as_str(), heard[0].words[0].start_ms),
+            (1, "여섯 일곱 여덟 아홉 열.", 200)
+        );
+        assert_eq!((heard[0].pcm.len(), heard[0].pcm[0]), (10 * SECOND, (10 * SECOND) as f32));
+        // 단어의 가운데에서 시작하지 않는다.
+        let heard = last(&long, 5 * SECOND + SECOND / 2, 15 * SECOND);
+        assert_eq!(heard[0].text, "일곱 여덟 아홉 열.");
+        assert_eq!(heard[0].pcm.len(), 20 * SECOND - (11_200 + 12_200) / 2 * 16);
+        // 너무 짧게 남거나, 단어의 시각이 없거나, 글과 단어가 다르면 듣지 않는다.
+        assert!(last(&long, 12 * SECOND + SECOND / 2, 15 * SECOND).is_empty());
+        let without = |words: Vec<Word>, text: &str| {
+            [Arc::new(Spoken { pcm: long[0].pcm.clone(), text: text.to_owned(), words, ..Spoken::default() })]
+        };
+        assert!(last(&without(Vec::new(), &long[0].text), 5 * SECOND, 15 * SECOND).is_empty());
+        assert!(last(&without(long[0].words.clone(), "다른 글"), 5 * SECOND, 15 * SECOND).is_empty());
+        // 그 뒤의 구간은 통째로 듣는다.
+        let next = Arc::new(Spoken { id: 1, pcm: vec![0.0; 2 * SECOND], text: "네.".to_owned(), ..Spoken::default() });
+        let heard = last(&[long[0].clone(), next], 3 * SECOND, 15 * SECOND);
+        assert_eq!(
+            heard.iter().map(|spoken| spoken.text.as_str()).collect::<Vec<_>>(),
+            ["여섯 일곱 여덟 아홉 열.", "네."]
+        );
+    }
+
+    #[test]
     fn the_end_of_the_last_sentence_and_its_words_are_noticed() {
         assert_eq!(without_ending(". 확인해 주세요."), "확인해 주세요.");
         assert_eq!((without_ending("네."), without_ending(" .")), ("네.", ""));
-        let spoken =
-            [Arc::new(Spoken {
-                id: 0, pcm: Vec::new(), text: "내일 본관에서 만나요.".to_owned(), language: None
-            })];
+        let spoken = [Arc::new(Spoken {
+            id: 0,
+            pcm: Vec::new(),
+            text: "내일 본관에서 만나요.".to_owned(),
+            ..Spoken::default()
+        })];
         assert!(repeats("내일 본관에서 만나요. 네.", &spoken));
         assert!(!repeats("본관에서 만나요.", &spoken));
-        let short = [Arc::new(Spoken { id: 0, pcm: Vec::new(), text: "네, 네.".to_owned(), language: None })];
+        let short = [Arc::new(Spoken { id: 0, pcm: Vec::new(), text: "네, 네.".to_owned(), ..Spoken::default() })];
         assert!(!repeats("네네 알겠습니다.", &short));
     }
 }

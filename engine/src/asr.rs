@@ -478,11 +478,11 @@ impl Asr {
                 return self.transcribe_after(&[], pcm, options);
             }
             let known = AsrOptions { language, split: false, ..options.clone() };
-            let mut joined = self.transcribe_after(spoken, pcm, &known);
+            let mut joined = self.transcribe_after(&spoken, pcm, &known);
             if options.language.is_none() {
                 joined.name_language(&options.candidates);
             }
-            if !joined.is_doubtful(spoken) {
+            if !joined.is_doubtful(&spoken) {
                 return joined;
             }
             // 짧은 대답은 앞과 함께 들으면 빠지기도 한다.
@@ -498,9 +498,9 @@ impl Asr {
             return alone;
         }
         let known = AsrOptions { language: alone.language.clone(), split: false, ..options.clone() };
-        let joined = self.transcribe_after(spoken, pcm, &known);
+        let joined = self.transcribe_after(&spoken, pcm, &known);
         let wall_ms = alone.wall_ms + joined.wall_ms;
-        let keeps = joined.is_doubtful(spoken) && joined.is_better_alone(&alone);
+        let keeps = joined.is_doubtful(&spoken) && joined.is_better_alone(&alone);
         Transcript { wall_ms, ..if keeps || joined.failure().is_some() && !joined.aborted() { alone } else { joined } }
     }
 
@@ -702,12 +702,7 @@ mod tests {
 
     #[test]
     fn short_words_follow_the_language_that_was_spoken() {
-        let near = |language: Option<&str>| Spoken {
-            id: 0,
-            pcm: vec![],
-            text: "네.".to_owned(),
-            language: language.map(str::to_owned),
-        };
+        let near = |language: Option<&str>| Spoken { language: language.map(str::to_owned), ..Spoken::default() };
         let options =
             |language: Option<&str>| AsrOptions { language: language.map(str::to_owned), ..Default::default() };
         let after = |near: &Spoken, samples, options: &AsrOptions| {
@@ -739,7 +734,7 @@ mod tests {
     fn a_short_answer_that_is_lost_after_other_words_is_heard_alone() {
         let spoken =
             [Arc::new(Spoken {
-                id: 0, pcm: vec![], text: "저녁은 먹고 들어올 거야?".to_owned(), language: None
+                id: 0, pcm: vec![], text: "저녁은 먹고 들어올 거야?".to_owned(), ..Spoken::default()
             })];
         let written = |text: &str| Transcript::written(text, 500, 10);
         let ended = |text: &str, stop| Transcript { stop: Some(stop), ..written(text) };
