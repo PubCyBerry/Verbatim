@@ -58,6 +58,27 @@ pub fn is_foreign(text: &str, candidates: &[String]) -> bool {
     foreign * 2 > all
 }
 
+/// 구간에 적을 언어. `asked`는 전사할 때 정해 둔 언어이고, `heard`는 모델이 답한 언어다.
+///
+/// 앞의 말과 함께 들은 짧은 영어는 글만 영어로 나오고 `heard`는 앞의 언어다. 그대로 적으면 언어 모델이 다듬지 않는다. 낱말이 하나면
+/// 한국어로 말하다가 한 "OK"나 "API"일 수 있어 그대로 둔다.
+pub fn of_segment(asked: Option<String>, heard: Option<String>, text: &str) -> Option<String> {
+    let other = heard.as_deref().is_some_and(|code| ["ko", "ja", "zh", "el", "ar"].contains(&code));
+    if asked.is_none() && other && is_latin(text) && text.split_whitespace().filter(|word| has_letter(word)).count() > 1
+    {
+        return Some("en".to_owned());
+    }
+    heard.or(asked)
+}
+
+fn has_letter(text: &str) -> bool {
+    text.contains(char::is_alphabetic)
+}
+
+fn is_latin(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).all(|c| c.script() == Script::Latin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +118,24 @@ mod tests {
         {
             assert!(!is_foreign(text, &korean), "{text}");
         }
+    }
+
+    #[test]
+    fn english_said_after_another_language_is_named_english() {
+        let named = |asked: Option<&str>, heard: Option<&str>, text| {
+            of_segment(asked.map(str::to_owned), heard.map(str::to_owned), text).unwrap_or_default()
+        };
+        assert_eq!(named(None, Some("ko"), "Thank you so much."), "en");
+        assert_eq!(named(None, Some("ja"), "See you at 7."), "en");
+        for text in ["OK.", "API 2", "3, 4.", "", "네, thank you so much.", "はい、そうです。"] {
+            assert_eq!(named(None, Some("ko"), text), "ko", "{text}");
+        }
+        // 로마자를 쓰는 다른 언어는 글자로 알 수 없다.
+        assert_eq!(named(None, Some("de"), "Wir treffen uns morgen."), "de");
+        assert_eq!(named(None, None, "Thank you so much."), "");
+        // 정해 둔 언어는 바꾸지 않는다.
+        assert_eq!(named(Some("ko"), Some("ko"), "Thank you so much."), "ko");
+        assert_eq!(named(Some("ko"), None, "네."), "ko");
     }
 
     #[test]

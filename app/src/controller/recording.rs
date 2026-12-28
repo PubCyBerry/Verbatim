@@ -15,6 +15,7 @@ use verbatim_core::{
     dictionary, fmt,
     ipc::Level,
     keyboard::Field,
+    language,
     record::Source,
     refine::{Refined, refine},
     settings::Settings,
@@ -575,8 +576,9 @@ impl Controller {
                 );
                 // 다듬는 것은 구간이 확정된 뒤에 한다. 화면이 빠지는 말을 보여 주려면 그 말이 먼저 화면에 있어야 한다.
                 let (text, _) = self.correct(result.text, Vec::new());
-                if self.owner(id).is_some_and(|owner| owner.source == Source::Keyboard) {
-                    self.hear_tongue(&text, result.language.as_deref());
+                if let Some(owner) = self.owner(id).filter(|owner| owner.source == Source::Keyboard) {
+                    let language = language::of_segment(owner.language, result.language, &text);
+                    self.hear_tongue(&text, language.as_deref());
                 }
                 self.edit(id, |s| {
                     // 이미 확정된 구간의 늦은 중간 결과는 버린다.
@@ -597,9 +599,7 @@ impl Controller {
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
         let Some(mut owner) = self.owner(id) else { return };
-        if result.language.is_some() {
-            owner.language = result.language;
-        }
+        owner.language = language::of_segment(owner.language, result.language, &said);
         let refined = self.refine(&said, &words, &owner);
         // 입력란에서는 이대로 보낼 수 있으므로 다듬은 글을 보인다. 앱의 화면은 빠지는 말을 확정할 때 보여 준다.
         let shown = match owner.source {
@@ -646,9 +646,7 @@ impl Controller {
         let (said, words) = self.correct(result.text, result.words);
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
         let Some(mut owner) = self.owner(id) else { return };
-        if result.language.is_some() {
-            owner.language = result.language;
-        }
+        owner.language = language::of_segment(owner.language, result.language, &said);
         let refined = self.refine(&said, &words, &owner);
         if owner.source == Source::Keyboard {
             self.hear_tongue(&refined.text, owner.language.as_deref());
@@ -776,6 +774,7 @@ mod tests {
     use std::{fs, thread, time::Duration};
 
     use tempfile::{TempDir, tempdir};
+    use verbatim_core::settings::Change;
 
     use super::*;
     use crate::{autotest::hears_sample, platform::Dirs};
@@ -830,6 +829,23 @@ mod tests {
             assert_eq!(controller.saved_records().len(), 1, "{source:?}");
             assert!(learned().contains("제비"), "{source:?}: {}", learned());
         }
+    }
+
+    #[test]
+    fn english_said_after_korean_is_recorded_as_english() {
+        let (controller, _dir) = controller();
+        controller.change([Change::Language(None)]);
+        dictate(controller, Source::App, 0, &["만나서 반가웠어."]);
+        for (id, text) in [(1, "See you tomorrow."), (2, "OK.")] {
+            controller.start_segment(id);
+            let mut result = Transcript::written(text, 1_000, 10);
+            result.language = Some("ko".to_owned());
+            controller.on_final(id, result, Vec::new());
+        }
+        let segments = controller.view.segments();
+        let languages: Vec<_> = segments[1..].iter().map(|s| s.language.as_deref()).collect();
+        assert_eq!(languages, [Some("en"), Some("ko")]);
+        controller.discard(Source::App);
     }
 
     #[test]
