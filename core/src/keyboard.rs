@@ -1712,9 +1712,53 @@ impl Typing {
 
     /// 이번에 말해서 확정한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 나머지는 [`Self::said`]와 같다.
     pub fn told(&self) -> String {
-        let plain = self.typed.plain();
+        self.ended(self.typed.plain())
+    }
+
+    /// 마이크를 켠 채 쉴 때 정리할, 말한 그대로의 글 전체. 손을 댔거나 이미 줄을 나눠 말한 글이면 `None`이다.
+    ///
+    /// `settled`이면 기다리는 글이 없어야 한다.
+    pub fn told_whole(&self, settled: bool) -> Option<String> {
+        let ready = self.fresh && self.ends_line() && !self.typed.is_empty() && (self.waiting.is_empty() || !settled);
+        let told = ready.then(|| self.told())?;
+        let listed = told.contains('\n') || self.typed.plain().starts_with('\n') && is_item(&told);
+        (!listed).then_some(told)
+    }
+
+    /// 확정한 말한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 앞의 글과 띄운 것까지 있고, 넣지 않은 마침표는 없다.
+    pub fn plain(&self) -> &str {
+        self.typed.plain()
+    }
+
+    /// 말한 글의 뒷부분 `rest`에서 앞의 글과 띄운 것을 빼고, 넣지 않은 끝 마침표를 붙인 것.
+    pub fn ended(&self, rest: &str) -> String {
         let stop = self.kept.map_or(self.held, |kept| kept.held).map(String::from).unwrap_or_default();
-        format!("{}{stop}", &plain[Self::lead(plain)..])
+        format!("{}{stop}", &rest[Self::lead(rest)..])
+    }
+
+    /// 말한 글을 정리한 글로 바꾼 채인지 여부.
+    pub fn is_retold(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// 마지막으로 확정한 구간의 언어.
+    pub fn language(&self) -> Option<String> {
+        self.language.clone()
+    }
+
+    /// 아직 손대지 않아 정리해도 되는지 여부.
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    /// 말이 끝나 정리를 마쳤다. 이번에 말한 글은 더 정리하지 않는다.
+    pub fn close(&mut self) {
+        self.fresh = false;
+    }
+
+    /// 기다리는 글이 모두 전사한 말인지 여부. 기다리는 글이 없어도 참이다.
+    pub fn is_all_heard(&self) -> bool {
+        self.waiting.iter().all(Waiting::is_heard)
     }
 
     /// 말한 글의 앞에 다른 글이 있는지 여부. `settled`이면 확정한 글 전체의 앞이고, 아니면 다듬기를 기다리는 글의 앞이다.
@@ -1779,17 +1823,21 @@ impl Typing {
     ///
     /// 줄을 나눈 글은 앞의 글과 줄을 나눈다. 목록으로 끝나면 이어서 말할 때 마지막 항목에 마침표를 찍지 않는다.
     pub fn reshape(&self, text: &str) -> (Swap, Option<char>) {
+        self.reshape_after(0, text)
+    }
+
+    /// [`Self::reshape`]와 같고, 확정한 말한 글의 처음 `front`바이트는 그대로 둔다.
+    pub fn reshape_after(&self, front: usize, text: &str) -> (Swap, Option<char>) {
         let text = text.trim();
+        let (front, rest) = self.typed.split_at(front);
         let last = text.lines().last().unwrap_or_default();
         let broken = text.contains('\n');
         let listed = broken && (last.starts_with("- ") || refine::item_number(last).is_some());
         let (text, held) = if listed { (text, None) } else { self.trimmed(text) };
-        let lead = &self.typed[..Self::lead(&self.typed)];
-        let lead = match self.origin {
-            Origin::After(before) if broken && before != '\n' => format!("{}\n", lead.trim()),
-            _ => lead.to_owned(),
-        };
-        let to = format!("{lead}{text}");
+        let lead = &rest[..Self::lead(rest)];
+        let behind = !front.is_empty() || matches!(self.origin, Origin::After(before) if before != '\n');
+        let lead = if broken && behind { format!("{}\n", lead.trim()) } else { lead.to_owned() };
+        let to = format!("{front}{lead}{text}");
         (Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None }, held)
     }
 

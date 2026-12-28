@@ -1622,7 +1622,8 @@ impl Keyboard {
         self.undouble(env)?;
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         let partials = controller().view.settings().partials;
-        let ear = Ear { listening, speaking: listening && !self.unheard.is_empty(), partials, end: self.room(env)? };
+        let speaking = listening && !self.unheard.is_empty();
+        let ear = Ear { listening, speaking, partials, end: self.room(env)?, rests: self.pause(env, speaking)? };
         let (mut typing, mut tidying) = (self.typing.take(), std::mem::take(&mut self.tidying));
         let heard = typing.as_ref().is_some_and(|typing| typing.bundle().is_some());
         let mut none = Typing::default();
@@ -1659,7 +1660,8 @@ impl Keyboard {
                 TidyStep::Write { .. } => {}
             }
         }
-        self.scene.set_arranging(self.tidying.arranges(), uptime());
+        // 듣는 동안에는 듣고 있다는 것을 보여 준다.
+        self.scene.set_arranging(self.tidying.arranges() && !listening, uptime());
         self.show_undo();
         self.tell_cut_short(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
@@ -1668,14 +1670,26 @@ impl Keyboard {
 
     /// 말이 끝났으면 말한 글 전체를 정리할 입력란.
     fn room(&mut self, env: &mut JNIEnv) -> JniResult<Option<Room>> {
+        let ended = *self.scene.face() == Face::Ready && self.scene.choice().is_some();
+        if ended { self.open_room(env) } else { Ok(None) }
+    }
+
+    /// 마이크를 켠 채 쉬고 있으면 말한 글 전체를 정리할 입력란. 말하는 동안에는 쓰지 않으므로 입력란을 읽지 않는다.
+    fn pause(&mut self, env: &mut JNIEnv, speaking: bool) -> JniResult<Option<Room>> {
+        let listening = matches!(self.scene.face(), Face::Listening { .. });
+        let speaks = speaking || self.typing.as_ref().is_some_and(|typing| typing.is_hearing() || typing.is_unheard());
+        if listening && !speaks { self.open_room(env) } else { Ok(None) }
+    }
+
+    /// 말한 글을 정리해도 되는 입력란.
+    fn open_room(&mut self, env: &mut JNIEnv) -> JniResult<Option<Room>> {
         let pencil = self.fixing.is_some() || self.asking.is_some();
         let open = !self.ours && !self.stale && self.selected.is_none() && !self.pen.rests(uptime());
         // 글자 판이 열려 있어도 정리한다. 손으로 고치기 시작하면 말한 글이 그대로가 아니므로 그만둔다.
-        let ended = *self.scene.face() == Face::Ready && self.scene.choice().is_some();
         let spoke = self.typing.as_ref().is_some_and(|typing| typing.speaks() || !typing.typed().is_empty());
         // 두 번 적힌 채로 정리하면 언어 모델이 같은 글을 두 번 받는다.
         let doubled = self.typing.as_ref().is_some_and(Typing::is_doubled);
-        if !ended || !open || pencil || !spoke || doubled {
+        if !open || pencil || !spoke || doubled {
             return Ok(None);
         }
         if self.whole.is_none() {
@@ -1689,7 +1703,7 @@ impl Keyboard {
             info!("Verbatim", "tidy room: seen={seen} readMs={took}");
             self.whole = Some(seen && took <= SLOW);
         }
-        Ok(self.whole.filter(|whole| *whole).map(|_| Room { lines: self.breaks() }))
+        Ok(self.whole.filter(|whole| *whole).map(|_| Room { lines: self.breaks(), waits: self.field.web }))
     }
 
     /// 여러 줄로 나눈 글을 넣어도 되는 입력란인지 여부.
@@ -1707,7 +1721,10 @@ impl Keyboard {
                 self.scene.keys().rewritten(&swap.from, &text);
                 self.typing.iter_mut().for_each(|typing| typing.retell(&text, held));
                 self.show_undo();
-                self.view.announce("정리했습니다");
+                // 듣는 동안 소리 내어 읽으면 마이크에 들어간다.
+                if !matches!(self.scene.face(), Face::Listening { .. }) {
+                    self.view.announce("정리했습니다");
+                }
                 Ok(())
             }
             Ok(Swapped { text, .. }) => {

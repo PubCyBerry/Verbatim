@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use crate::polish;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -28,9 +29,11 @@ enum Act {
     Undo,
     /// "완료"를 누른다.
     Finish,
+    /// 앱이 0.3초 동안 읽기에 답하지 않는다.
+    Silent,
 }
 
-const ACTS: [Act; 11] = [
+const ACTS: [Act; 12] = [
     Act::Say,
     Act::Begin,
     Act::Pause,
@@ -42,10 +45,14 @@ const ACTS: [Act; 11] = [
     Act::Reopen,
     Act::Undo,
     Act::Finish,
+    Act::Silent,
 ];
 
 /// 구간마다 다른 말. 센 수가 말한 수와 다르면 빠졌거나 두 번 적힌 것이다.
 const WORDS: [&str; 6] = ["가방", "나무", "다리", "라면", "마늘", "바지"];
+
+/// 두 구간을 말하고 쉬어, 말한 글 전체를 물은 채다.
+const START: [Act; 3] = [Act::Say, Act::Say, Act::Pause];
 
 const BEFORE_TEXT: &str = "메모 ";
 
@@ -98,7 +105,8 @@ struct Pause {
 
 impl Pause {
     fn new(app: App) -> Self {
-        let keyboard = Keyboard::new(app, FIELD, true, (BEFORE_TEXT, ""));
+        let mut keyboard = Keyboard::new(app, FIELD, true, (BEFORE_TEXT, ""));
+        keyboard.pauses = std::env::var_os("NO_PAUSE").is_none();
         let (asked, sent) = (Vec::new(), String::new());
         Self { keyboard, said: 0, speaking: false, letters: 0, asked, sent, undone: false, outcome: Outcome::default() }
     }
@@ -165,6 +173,8 @@ impl Pause {
             Act::Send if !keyboard.input.text.is_empty() => {
                 self.sent += &keyboard.input.clear();
                 self.sent.push('|');
+                // 보낸 뒤에 말한 것은 새 글이다.
+                self.undone = false;
                 self.keyboard.wait(100);
             }
             Act::Reopen => {
@@ -185,6 +195,7 @@ impl Pause {
                 self.finish_segment();
                 self.keyboard.tidy();
             }
+            Act::Silent => keyboard.input.silent = keyboard.input.now + 300,
             _ => return false,
         }
         if let Some(asked) = self.keyboard.question.clone().filter(|asked| !self.asked.contains(asked)) {
@@ -218,14 +229,25 @@ impl Pause {
 #[ignore = "counts every order"]
 fn every_order_with_a_pause() {
     let length = std::env::var("LENGTH").ok().and_then(|text| text.parse().ok()).unwrap_or(5);
+    // 쉬며 정리한 뒤부터 셀지 여부. 바탕에서는 할 수 없는 일이므로 못 해도 이어 간다.
+    let starts = std::env::var_os("STARTS").is_some();
+    let only = std::env::var("APP").ok();
     for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs, App::Blind] {
+        if only.as_ref().is_some_and(|only| !only.contains(&format!("{app:?}"))) {
+            continue;
+        }
         let (mut bits, mut counts, mut first) = (String::new(), [0_u32; 6], [const { None }; 6]);
         let mut order = vec![0; length];
         loop {
             let mut pause = Pause::new(app);
+            for act in START.into_iter().chain([Act::Answer]).filter(|_| starts) {
+                pause.act(act);
+            }
             let mut stopped = None;
             for (at, act) in order.iter().enumerate() {
-                if !pause.act(ACTS[*act]) {
+                // 바탕에서는 쉴 때 온 답과 그것을 되돌리는 일이 없으므로 하지 않은 것으로 본다.
+                let skips = starts && matches!(ACTS[*act], Act::Answer | Act::Late | Act::Undo);
+                if !pause.act(ACTS[*act]) && !skips {
                     stopped = Some(at);
                     break;
                 }
@@ -260,5 +282,221 @@ fn every_order_with_a_pause() {
             }
         }
         println!("BITS {app:?} {bits}");
+    }
+}
+
+/// 마이크를 켠 채 쉬어 가며 말하는 받아쓰기.
+struct Talk {
+    keyboard: Keyboard,
+    id: i32,
+}
+
+impl Talk {
+    fn new(before: &str) -> Self {
+        let mut keyboard = Keyboard::new(App::Plain, FIELD, true, (before, ""));
+        keyboard.pauses = true;
+        Self { keyboard, id: 0 }
+    }
+
+    /// 한 구간을 말하고 `rest`만큼 쉰다.
+    fn say(&mut self, text: &str, rest: u64) {
+        self.keyboard.next = self.id + 1;
+        for state in [SegmentState::Listening, SegmentState::Queued, SegmentState::Done] {
+            let language = Some("ko".to_owned());
+            self.keyboard.hear(&Segment { id: self.id, state, text: text.to_owned(), language, ..Segment::default() });
+            self.keyboard.tidy();
+        }
+        self.id += 1;
+        self.keyboard.wait(rest);
+    }
+
+    fn asked(&self) -> Option<&str> {
+        self.keyboard.question.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        let (number, _) = self.keyboard.question.clone().expect("something is asked");
+        self.keyboard.answer(number, answer);
+    }
+
+    fn tidied(&mut self, text: &str) {
+        self.answer(Answer::Tidied(text.to_owned()));
+    }
+
+    fn finish(&mut self) {
+        self.keyboard.listening = false;
+        self.keyboard.tidy();
+    }
+
+    fn text(&self) -> String {
+        assert_eq!(self.keyboard.broken, None);
+        self.keyboard.input.text()
+    }
+}
+
+const LIST: &str = "내일 할 일:\n- 보고서 마무리\n- 회의실 예약\n- 메일 보내기";
+
+/// 할 일 셋을 쉬어 가며 말한 받아쓰기. 셋을 모두 묻고 답을 기다린다.
+fn three_tasks() -> Talk {
+    let mut talk = Talk::new("");
+    for (text, whole) in [
+        ("내일 할 일은 보고서 마무리.", "내일 할 일은 보고서 마무리."),
+        ("회의실 예약.", "내일 할 일은 보고서 마무리. 회의실 예약."),
+        ("메일 보내기.", "내일 할 일은 보고서 마무리. 회의실 예약. 메일 보내기."),
+    ] {
+        talk.say(text, 2000);
+        assert_eq!(talk.asked(), Some(whole));
+        if text != "메일 보내기." {
+            talk.answer(Answer::Same);
+        }
+    }
+    talk
+}
+
+#[test]
+fn tasks_become_a_list_while_the_microphone_is_on() {
+    let mut talk = three_tasks();
+    talk.tidied(LIST);
+    assert_eq!(talk.text(), LIST);
+    // 넷째는 목록의 아래 줄에 적히고, 다시 쉬면 말한 그대로의 글 전체를 묻는다.
+    talk.say("운동 가기.", 2000);
+    assert_eq!(talk.text(), format!("{LIST}\n운동 가기"));
+    assert_eq!(talk.asked(), Some("내일 할 일은 보고서 마무리. 회의실 예약. 메일 보내기. 운동 가기."));
+    talk.tidied(&format!("{LIST}\n- 운동 가기"));
+    talk.finish();
+    // 같은 글을 끝난 뒤에 다시 묻지 않는다.
+    assert_eq!((talk.asked(), talk.text()), (None, format!("{LIST}\n- 운동 가기")));
+    talk.keyboard.untidy();
+    assert_eq!(talk.text(), "내일 할 일은 보고서 마무리. 회의실 예약. 메일 보내기. 운동 가기");
+}
+
+#[test]
+fn an_answer_is_dropped_when_more_is_spoken() {
+    let mut talk = three_tasks();
+    let (number, _) = talk.keyboard.question.clone().unwrap();
+    talk.say("운동 가기.", 100);
+    assert_ne!(talk.keyboard.question.as_ref().map(|(number, _)| *number), Some(number));
+    talk.keyboard.answer(number, Answer::Tidied(LIST.to_owned()));
+    assert_eq!(talk.text(), "내일 할 일은 보고서 마무리. 회의실 예약. 메일 보내기. 운동 가기");
+    talk.keyboard.wait(2000);
+    talk.tidied(&format!("{LIST}\n- 운동 가기"));
+    assert_eq!(talk.text(), format!("{LIST}\n- 운동 가기"));
+}
+
+#[test]
+fn nothing_is_arranged_again_after_it_is_taken_back() {
+    let mut talk = three_tasks();
+    talk.tidied(LIST);
+    let said = "내일 할 일은 보고서 마무리. 회의실 예약. 메일 보내기";
+    assert_eq!(talk.keyboard.untidy().as_deref(), Some(said));
+    talk.say("운동 가기.", 4000);
+    assert_eq!((talk.asked(), talk.text()), (None, format!("{said}. 운동 가기")));
+    talk.finish();
+    talk.keyboard.wait(4000);
+    assert_eq!((talk.asked(), talk.text()), (None, format!("{said}. 운동 가기")));
+}
+
+#[test]
+fn a_doubtful_answer_waits_for_the_end() {
+    let said = ["은행에 가 줘.", "은행은 닫았겠다.", "우체국에 가 줘."];
+    let doubtful = || {
+        Answer::Unsure(polish::Unsure {
+            text: "우체국에 가 줘.".to_owned(), dropped: "은행에 가 줘".to_owned()
+        })
+    };
+    for goes_on in [false, true] {
+        let mut talk = Talk::new("");
+        for text in said {
+            talk.say(text, 2000);
+            if text != said[2] && talk.asked().is_some() {
+                talk.answer(Answer::Same);
+            }
+        }
+        talk.answer(doubtful());
+        assert_eq!(talk.text(), "은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘");
+        if goes_on {
+            // 뺀 말을 다시 꺼냈으므로 받아 둔 답은 쓰지 않는다.
+            talk.say("은행은 내일 갈게.", 2000);
+            assert_eq!(talk.asked(), Some("은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘. 은행은 내일 갈게."));
+            talk.answer(Answer::Refused);
+            talk.finish();
+            assert_eq!(talk.text(), "은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘. 은행은 내일 갈게");
+        } else {
+            talk.finish();
+            assert_eq!((talk.asked(), talk.text()), (None, "우체국에 가 줘".to_owned()));
+        }
+    }
+}
+
+#[test]
+fn what_was_arranged_stays_when_the_next_answer_is_refused() {
+    let mut talk = three_tasks();
+    talk.tidied(LIST);
+    talk.say("운동 가기.", 2000);
+    talk.answer(Answer::Refused);
+    talk.finish();
+    assert_eq!((talk.asked(), talk.text()), (None, format!("{LIST}\n운동 가기")));
+}
+
+#[test]
+fn words_that_are_not_finished_are_not_asked() {
+    let mut talk = Talk::new("");
+    for text in ["마감은 이십일입니다.", "마감은 우리가."] {
+        talk.say(text, 2000);
+        // 그 문장만 다듬는 물음은 전과 같다.
+        if talk.asked() == Some(text) {
+            talk.answer(Answer::Same);
+            talk.keyboard.wait(2000);
+        }
+    }
+    assert_eq!(talk.asked(), None);
+    talk.say("다시 정할게요.", 3000);
+    assert_eq!(talk.asked(), Some("마감은 이십일입니다. 마감은 우리가 다시 정할게요."));
+    // 마지막에 한 말을 뺀 답은 끝날 때까지 넣지 않는다.
+    talk.tidied("마감은 이십일입니다.");
+    assert_eq!(talk.text(), "마감은 이십일입니다. 마감은 우리가 다시 정할게요");
+    talk.finish();
+    assert_eq!(talk.text(), "마감은 이십일입니다");
+}
+
+#[test]
+fn only_the_later_part_of_a_long_text_is_asked() {
+    let mut talk = Talk::new("메모 ");
+    let mut said = Vec::new();
+    let mut asked = Vec::new();
+    for at in 0..14 {
+        said.push(format!("{at}번 창고에 있는 상자를 모두 사무실로 옮겨 주세요."));
+        talk.say(&said[at], 2000);
+        if let Some(text) = talk.asked().map(str::to_owned) {
+            asked.push(text.chars().count());
+            talk.tidied(&text.replace("모두 ", ""));
+        }
+    }
+    assert!(asked.iter().all(|count| *count <= 250) && asked.windows(2).any(|pair| pair[1] < pair[0]), "{asked:?}");
+    let expected = format!("메모 {}", said.join(" ").replace("모두 ", ""));
+    assert_eq!(talk.text(), expected.trim_end_matches('.'));
+    talk.finish();
+    talk.keyboard.untidy();
+    assert_eq!(talk.text(), format!("메모 {}", said.join(" ")).trim_end_matches('.'));
+}
+
+/// 짧은 순서는 늘 모두 본다. 긴 순서와 앱이 답하지 않는 순서는 [`every_order_with_a_pause`]가 센다. 말하는 도중에 보낼 때 답하지 않으면 쉴 때
+/// 정리하지 않아도 두 번 적힌다.
+#[test]
+fn words_are_written_once_in_every_short_order() {
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        for order in 0..(ACTS.len() - 1).pow(3) {
+            let count = ACTS.len() - 1;
+            let acts = [order / count / count, order / count % count, order % count].map(|at| ACTS[at]);
+            // 목록이 될 만큼 먼저 말한다.
+            let mut pause = Pause::new(app);
+            let ran = START.into_iter().chain(acts).all(|act| pause.act(act));
+            if ran {
+                let broken = pause.keyboard.broken.clone();
+                let (outcome, text) = pause.end();
+                let bad = outcome.lost || outcome.twice || outcome.harmed || outcome.again;
+                assert!(!bad && broken.is_none(), "{app:?} {acts:?} {outcome:?} {broken:?} {text:?}");
+            }
+        }
     }
 }

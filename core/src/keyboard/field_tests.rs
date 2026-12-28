@@ -498,6 +498,8 @@ struct Keyboard {
     opened: bool,
     /// 칸이 비어 다음 말을 처음 하는 말로 보았는지 여부.
     restarted: bool,
+    /// 마이크를 켠 채 쉴 때도 정리하는지 여부.
+    pauses: bool,
     /// 지키지 못한 약속.
     broken: Option<String>,
 }
@@ -551,6 +553,7 @@ impl Keyboard {
             late: false,
             opened: false,
             restarted: false,
+            pauses: false,
             broken: None,
         }
     }
@@ -574,8 +577,11 @@ impl Keyboard {
         let ends = !self.listening && self.pending.is_empty() && !self.typing.is_doubled();
         self.ended = self.ended.filter(|_| ends).or(ends.then_some(self.input.now));
         // 커서가 말한 글의 뒤에 없으면 정리하지 않는다.
-        let end = (ends && !self.stale).then_some(Room { lines: self.field.breaks() && !self.refused });
-        let ear = Ear { listening: self.listening, speaking, partials: self.partials, end };
+        let lines = self.field.breaks() && !self.refused;
+        let room = (!self.stale).then_some(Room { lines, waits: self.field.web });
+        let rests = room.filter(|_| self.pauses && self.listening && !self.typing.is_doubled());
+        let end = room.filter(|_| ends);
+        let ear = Ear { listening: self.listening, speaking, partials: self.partials, end, rests };
         let (typing, now) = (&mut self.typing, self.input.now);
         let tidied = done(self.pen.tidy(&mut self.input, typing, &mut self.tidying, ear, now));
         self.stale |= tidied.moved;
@@ -586,7 +592,7 @@ impl Keyboard {
                     let whole = format!("{}{}", self.typing.typed(), self.typing.composed());
                     self.wholes += u32::from(ends && bare(&whole) == bare(&text));
                     self.question = Some((number, text));
-                    if self.wholes > 1 {
+                    if self.wholes > 1 && !self.pauses {
                         self.fail("the whole text is asked twice");
                     }
                 }
@@ -641,21 +647,27 @@ impl Keyboard {
             Err(Put::Refused) if lines => return self.refused = true,
             Err(_) => return,
         }
-        if self.ended.is_none_or(|ended| self.input.now > ended + 8000) {
-            self.fail("the text is arranged too late");
+        if !self.pauses {
+            if self.ended.is_none_or(|ended| self.input.now > ended + 8000) {
+                self.fail("the text is arranged too late");
+            }
+            if self.listening || self.closed {
+                self.fail("the text is arranged before the end");
+            }
         }
-        if self.listening || self.closed {
-            self.fail("the text is arranged before the end");
+        if self.typing.speaks() {
+            self.fail("the text is arranged while more is spoken");
         }
         if self.handled {
             self.fail("a touched text is arranged");
         }
         self.puts += 1;
         self.arranged += 1;
-        if self.puts > 1 {
+        if self.puts > 1 && !self.pauses {
             self.fail("the text is arranged twice");
         }
-        self.before = Some(before);
+        // 여러 번 정리해도 처음에 말한 글로 돌아간다. 그 뒤에 이어 말했으면 여기서는 알 수 없다.
+        self.before = (!self.pauses).then_some(before);
     }
 
     /// 글을 바꾸는 일. 앱의 `swap`과 같다. 바꾼 글을 다시 읽은 것과, 읽어서 확인했는지 여부를 돌려준다.
@@ -1018,6 +1030,7 @@ impl Keyboard {
             Typing::new(around, self.field, self.next).resume(held).tidy(self.tidies && self.input.app != App::Blind);
         (self.stale, self.listening, self.voice) = (false, true, true);
         (self.handled, self.wholes, self.puts, self.before) = (false, 0, 0, None);
+        self.tidying.speak(None);
         self.unheard.clear();
     }
 

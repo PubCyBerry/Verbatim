@@ -56,6 +56,8 @@ okf_version: "0.2"
 
 * [꺼냈다가 그만둔 말은 말한 대로 남기고, 저절로 뺀 말을 알리지 않음](decisions/0019-keep-given-up-words-and-stop-telling.md) - 저절로 정리할 때 다시 말하거나 다른 값으로 바꾼 말만 빼고 꺼냈다가 그만둔 말은 남기며, 확신할 수 없는 답도 뺀 말을 알리지 않고 넣게 한 결정 (accepted)
 
+* [마이크를 켠 채 쉴 때도 말한 글 전체를 정리함](decisions/0020-arrange-while-pausing.md) - 받아쓰는 동안 2초 넘게 쉬면 말한 그대로의 글 전체를 언어 모델에 물어 정리하되, 확실한 답만 넣고 이어 말하면 답을 버리게 한 결정 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
