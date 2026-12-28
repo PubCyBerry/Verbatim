@@ -9,8 +9,10 @@ use verbatim_core::audio::SAMPLE_RATE;
 
 use crate::asr::Transcript;
 
-/// 앞 구간까지 합친 길이의 한도. 더 길어도 나아지지 않는다.
-pub const MOST: usize = 20 * SAMPLE_RATE;
+/// 앞 구간까지 합친 길이의 한도. 가장 긴 그래프(30초)보다 조금 짧다.
+///
+/// 15초보다 길다고 더 나아지지는 않는다. 앞 구간은 통째로만 들으므로, 한도가 짧으면 긴 말 바로 뒤의 짧은 말이 앞을 듣지 못한다.
+pub const MOST: usize = 28 * SAMPLE_RATE;
 
 /// 앞 구간까지 합쳐 함께 듣는 길이. 5초보다 15초가 뚜렷이 낫고, 그보다 길면 받아쓰는 시간만 늘어난다.
 pub const USUAL: usize = 15 * SAMPLE_RATE;
@@ -161,7 +163,7 @@ mod tests {
             before.add(id, (id > 0).then_some(id - 1), &vec![0.0; 4 * SECOND], &said("말.", None));
         }
         // 메모리에는 한도까지만 남는다.
-        assert_eq!(ids(before.of(Some(9))), [5, 6, 7, 8, 9]);
+        assert_eq!(ids(before.of(Some(9))), [3, 4, 5, 6, 7, 8, 9]);
         let of = |samples, room| ids(last(before.of(Some(9)), samples, room));
         assert_eq!(of(2 * SECOND, 10 * SECOND), [8, 9]);
         assert_eq!(of(6 * SECOND, 10 * SECOND), [9]);
