@@ -413,17 +413,38 @@ fn a_long_press_opens_choices() {
 }
 
 #[test]
-fn the_symbol_board_follows_the_language() {
+fn the_language_key_leaves_the_symbol_boards() {
     let mut phone = Phone::open(PLAIN, 0, "");
     phone.press(Code::Layer(Layer::Symbols));
     phone.press(Code::Char('₩'));
-    // 기호 판에서 한/영을 바꾸면 그 판에 머물고, 돌아가면 바꾼 언어의 글자 판이다.
+    // 기호 판에서 한/영을 바꾸면 바꾼 언어의 글자 판이 나온다. 그 언어로 연 기호 판에서는 `$`가 앞에 있다.
     phone.press(Code::Language);
-    assert_eq!(phone.keys.board().layer, Layer::Symbols);
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Latin));
+    phone.press(Code::Char('a'));
+    phone.press(Code::Layer(Layer::Symbols));
     phone.press(Code::Char('$'));
+    // 바꾸지 않고 돌아가는 키는 그대로다.
     phone.press(Code::Letters);
     assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Latin));
-    assert_eq!(phone.text(), "₩$");
+    phone.press(Code::Layer(Layer::Symbols));
+    phone.press(Code::Layer(Layer::More));
+    phone.press(Code::Language);
+    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Hangul));
+    phone.press(Code::Char('ㅏ'));
+    assert_eq!(phone.text(), "₩a$ㅏ");
+    // 기호 판의 키를 누른 채 언어를 바꾸면, 그 키를 떼도 앞의 언어로 돌아가지 않는다.
+    let symbols = phone.point(Code::Layer(Layer::Symbols));
+    phone.run(|keys| keys.down(1, symbols.0, symbols.1, 0));
+    phone.down(0, Code::Language);
+    phone.up(0, Code::Language);
+    phone.run(|keys| keys.up(1, symbols.0, symbols.1, 0));
+    assert_eq!((phone.keys.board().layer, phone.keys.language()), (Layer::Letters(Language::Latin), Language::Latin));
+    // 천지인을 쓰면 천지인이 나온다.
+    let mut phone = with_switch(Switch::Both, true, "");
+    phone.latin();
+    phone.press(Code::Layer(Layer::Symbols));
+    phone.press(Code::Language);
+    assert!(phone.keys.board().find(Code::Skip).is_some());
     let mut phone = Phone::open(0x11, 0, "verbatim");
     phone.press(Code::Layer(Layer::Symbols));
     phone.press(Code::Domain);
@@ -1400,10 +1421,16 @@ fn a_swipe_ends_the_syllable_like_the_language_key() {
         phone.press(Code::Char('a'));
         assert_eq!(phone.text(), "한a");
     }
-    // 기호 판에서는 판이 그대로이고, 숫자판과 음성 판에서는 바뀌지 않는다.
-    by_swipe.press(Code::Layer(Layer::Symbols));
-    swipe(&mut by_swipe, &[(45.0, 0.0, 200)]);
-    assert_eq!((by_swipe.keys.board().layer, by_swipe.keys.language()), (Layer::Symbols, Language::Hangul));
+    // 기호 판에서는 바꾼 언어의 글자 판이 나오고, 숫자판과 음성 판에서는 바뀌지 않는다.
+    for (layer, language) in [(Layer::Symbols, Language::Hangul), (Layer::More, Language::Latin)] {
+        by_swipe.press(Code::Layer(Layer::Symbols));
+        if layer == Layer::More {
+            by_swipe.press(Code::Layer(layer));
+        }
+        assert_eq!(by_swipe.keys.board().layer, layer);
+        swipe(&mut by_swipe, &[(45.0, 0.0, 200)]);
+        assert_eq!((by_swipe.keys.board().layer, by_swipe.keys.language()), (Layer::Letters(language), language));
+    }
     by_swipe.keys.show(Layer::Voice);
     assert!(!by_swipe.keys.swipes());
     // 취소하면 아무 일도 없다.

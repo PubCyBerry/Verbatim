@@ -952,11 +952,14 @@ impl Keys {
                     self.memory.lock().set_latin(latin);
                 }
                 self.shift = Shift::Off;
-                self.language = if latin { Language::Latin } else { Language::Hangul };
-                // 기호 판에서 누르면 그 판에 머문다. 돌아갈 글자 판과 `₩`의 자리만 바뀐다.
-                let layer = self.board.layer;
-                let stays = matches!(layer, Layer::Symbols | Layer::More);
-                self.set_layer(if stays { layer } else { Layer::Letters(self.language) });
+                // 판을 바꾸는 키를 누른 채 언어를 바꿨으면, 그 키를 뗄 때 앞의 언어로 돌아가지 않는다.
+                for touch in &mut self.touches {
+                    if matches!(touch.state, Press::Held { back: Some(_), .. }) {
+                        touch.state = Press::Done;
+                    }
+                }
+                // 기호 판에서 눌러도 삼성 키보드처럼 바꾼 언어의 글자 판을 연다.
+                self.set_layer(Layer::Letters(if latin { Language::Latin } else { Language::Hangul }));
             }
             _ => {}
         }
