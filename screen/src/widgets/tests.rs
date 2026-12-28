@@ -405,7 +405,9 @@ fn auto_format_leads_to_the_language_model_it_needs() {
     let mut state = full();
     let rows = |state: &State| {
         let rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
-        let more = rig.screen.nodes().iter().find(|placed| placed.node.name == MORE);
+        let more = rig.screen.nodes().iter().find(|placed| placed.node.name.starts_with(MORE));
+        // 받기 전에 어디에 쓰이는지 알 수 있다.
+        assert!(more.is_none_or(|placed| placed.node.name.contains("음성 키보드")));
         (rig.named(FORMAT).node.on, more.and_then(|placed| placed.node.value.clone()))
     };
     // 모델이 없어도 규칙으로는 정리하므로 켜고 끌 수 있다.

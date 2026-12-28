@@ -489,6 +489,9 @@ impl TidyNeed {
 
     /// 그 줄의 제목. [`Model::tidier`]의 이름이 들어 있다.
     pub const TITLE: &str = "Gemma 4 E2B로 더 정리하기";
+
+    /// 제목 아래의 설명. 앱에서 받아쓴 글에는 언어 모델을 쓰지 않는다.
+    pub const DETAIL: &str = "음성 키보드로 말한 글에만 씁니다";
 }
 
 impl State {

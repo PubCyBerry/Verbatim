@@ -56,7 +56,7 @@ impl Page for Settings {
         // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
         rows.extend(state.tidy_need().map(|need| {
             let models = Act::OpenAt(PageName::Models, row_of(Model::tidier()));
-            Row::new(TIDY, TidyNeed::TITLE).value(need.label()).opens(models)
+            Row::new(TIDY, TidyNeed::TITLE).detail(TidyNeed::DETAIL).value(need.label()).opens(models)
         }));
         rows.push(
             Row::new(DIARIZE, "화자 구분").detail("두 명 이상 말하면 화자를 표시합니다").switch(settings.diarize),

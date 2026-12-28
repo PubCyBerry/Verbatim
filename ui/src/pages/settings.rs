@@ -67,6 +67,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <Show when=move || need.get().is_some()>
                     <Row
                         title=TidyNeed::TITLE
+                        detail=TidyNeed::DETAIL
                         value=Signal::derive(move || need.get().map(TidyNeed::label).unwrap_or_default().to_owned())
                         on_press=move || nav.open_at(Page::Models, TIDIER)
                     />
