@@ -153,12 +153,35 @@ impl Transcript {
 
     /// 앞 구간(`spoken`)과 함께 들은 결과를 믿기 어려워, 이 구간만 다시 들어 봐야 하는지 여부.
     fn is_doubtful(&self, spoken: &[Arc<Spoken>]) -> bool {
-        self.usable() && (self.text.trim().is_empty() || self.truncated() || before::repeats(&self.text, spoken))
+        self.usable()
+            && (self.text.trim().is_empty()
+                || self.truncated()
+                || self.is_sparse()
+                || before::repeats(&self.text, spoken))
+    }
+
+    /// 앞의 언어를 따라 받아쓴 글이 그 언어가 쓰지 않는 문자이면, 그 문자를 쓰는 후보의 언어로 적는다. 자동 포맷이 언어마다 다르다.
+    fn name_language(&mut self, candidates: &[String]) {
+        let fits = |language: &String| !language::is_foreign(&self.text, std::slice::from_ref(language));
+        if self.language.as_ref().is_some_and(|language| !fits(language))
+            && let Some(other) = candidates.iter().find(|language| fits(language))
+        {
+            self.language = Some(other.clone());
+        }
+    }
+
+    /// 말한 시간에 견줘 글이 너무 적은지 여부. 앞과 다른 언어로 말하면 앞의 끝만 이어 적고 멈추기도 한다.
+    fn is_sparse(&self) -> bool {
+        // 구간의 앞뒤에 둔 여유를 뺀다.
+        let ms = self.audio_ms.saturating_sub(450);
+        ms > 800 && spoken_length(&self.text) as u64 * 1_000 < 5 * ms
     }
 
     /// 믿기 어려운 이 결과 대신 혼자 들은 `alone`을 쓸지 여부.
     fn is_better_alone(&self, alone: &Self) -> bool {
-        alone.usable() && !alone.text.trim().is_empty() && (self.truncated() || !alone.truncated())
+        let (own, other) = (spoken_length(&self.text), spoken_length(&alone.text));
+        let fuller = !self.is_sparse() || other >= 2 * own;
+        alone.usable() && !alone.text.trim().is_empty() && (self.truncated() || !alone.truncated() && fuller)
     }
 
     pub fn aborted(&self) -> bool {
@@ -449,12 +472,16 @@ impl Asr {
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
-        if options.language.is_some() {
+        if let Some(language) = language_after(near, pcm.len(), options) {
             // 다른 언어의 글 뒤에 이으면 그 언어로 적거나 틀린 글이 된다.
-            if options.language != near.language {
+            if language != near.language {
                 return self.transcribe_after(&[], pcm, options);
             }
-            let joined = self.transcribe_after(spoken, pcm, options);
+            let known = AsrOptions { language, split: false, ..options.clone() };
+            let mut joined = self.transcribe_after(spoken, pcm, &known);
+            if options.language.is_none() {
+                joined.name_language(&options.candidates);
+            }
             if !joined.is_doubtful(spoken) {
                 return joined;
             }
@@ -465,7 +492,7 @@ impl Asr {
             (result.wall_ms, result.retry_ms) = (result.wall_ms + spent, result.retry_ms + spent);
             return result;
         }
-        // 언어를 모르고 앞과 함께 들으면 앞의 언어에 끌려간다. 지금 구간만 듣고 언어를 정한 뒤, 앞과 같은 언어일 때만 함께 듣는다.
+        // 지금 구간만 듣고 언어를 정한 뒤, 앞과 같은 언어일 때만 함께 듣는다.
         let alone = self.transcribe_after(&[], pcm, options);
         if !alone.usable() || alone.mixed || alone.language.is_none() || alone.language != near.language {
             return alone;
@@ -544,6 +571,15 @@ impl Asr {
         let words = session.align(pcm, language, transcript, &self.abort.0);
         words.inspect_err(|e| error!("verbatim-native", "alignment failed: {e}")).map_or_else(|_| Vec::new(), to_words)
     }
+}
+
+/// 앞 구간(`near`)과 함께 들을 때 쓸 언어. 모델이 언어를 정하게 하려면 `Some(None)`이고, 지금 구간만 먼저 들어 봐야 알 수 있으면 `None`이다.
+fn language_after(near: &Spoken, samples: usize, options: &AsrOptions) -> Option<Option<String>> {
+    if options.language.is_some() {
+        return Some(options.language.clone());
+    }
+    // 3초가 안 되는 말은 언어부터 틀리기 쉬우므로 앞의 언어를 따른다. 앞의 글과 함께 들으면 다른 언어로 한 짧은 말도 그 언어로 적는다.
+    (samples < cohere::LONG || near.language.is_none()).then(|| near.language.clone())
 }
 
 /// NPU를 쓰기로 했으면 `open`으로 NPU용 encoder를 연다.
@@ -665,6 +701,41 @@ mod tests {
     }
 
     #[test]
+    fn short_words_follow_the_language_that_was_spoken() {
+        let near = |language: Option<&str>| Spoken {
+            id: 0,
+            pcm: vec![],
+            text: "네.".to_owned(),
+            language: language.map(str::to_owned),
+        };
+        let options =
+            |language: Option<&str>| AsrOptions { language: language.map(str::to_owned), ..Default::default() };
+        let after = |near: &Spoken, samples, options: &AsrOptions| {
+            language_after(near, samples, options).map(|language| language.unwrap_or("-".to_owned()))
+        };
+        let (short, long) = (cohere::LONG - 1, cohere::LONG);
+        assert_eq!(after(&near(Some("ko")), short, &options(None)).as_deref(), Some("ko"));
+        // 길게 말하면 언어를 다시 정한다.
+        assert_eq!(after(&near(Some("ko")), long, &options(None)), None);
+        // 모델이 고른 언어를 알 수 없으면 이번에도 모델에게 맡긴다.
+        assert_eq!(after(&near(None), long, &options(None)).as_deref(), Some("-"));
+        assert_eq!(after(&near(Some("ko")), short, &options(Some("en"))).as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn a_text_in_another_script_is_named_after_its_own_language() {
+        let named = |text: &str, language: &str| {
+            let mut said = Transcript { language: Some(language.to_owned()), ..Transcript::written(text, 1, 1) };
+            said.name_language(&["ko", "en"].map(str::to_owned));
+            said.language.unwrap()
+        };
+        assert_eq!(named("영화 진짜 재미있더라.", "en"), "ko");
+        assert_eq!((named("See you.", "en"), named("네.", "ko")), ("en".to_owned(), "ko".to_owned()));
+        // 한국어 사이의 로마자는 한국어 말에도 나온다.
+        assert_eq!(named("OK.", "ko"), "ko");
+    }
+
+    #[test]
     fn a_short_answer_that_is_lost_after_other_words_is_heard_alone() {
         let spoken =
             [Arc::new(Spoken {
@@ -681,6 +752,14 @@ mod tests {
         // 혼자 들어도 글이 없으면 말이 아니었다.
         assert!(kept(&written(""), &written("")));
         assert!(kept(&written("저녁은 먹고 들어올 거야?"), &ended("저녁 저녁", Stop::Repeated)));
+        // 다른 언어로 이어 한 말이 빠지고 앞의 끝만 남았다.
+        let long = |text: &str| Transcript::written(text, 1_950, 10);
+        assert!(!kept(&long("well."), &long("영화 진짜 재미있더라.")));
+        assert!(
+            kept(&long("well."), &long("well,")) && kept(&long("영화 진짜 재미있더라."), &long("영화 진짜 재밌어."))
+        );
+        // 천천히 한 짧은 대답은 혼자 들어도 짧다.
+        assert!(kept(&long("네."), &long("네.")));
         // 온전하면 다시 듣지 않는다. 멈추라고 한 것과 실패한 것도 그대로 돌려준다.
         assert!(kept(&written("응."), &written("음.")));
         assert!(!ended("", Stop::Aborted).is_doubtful(&spoken) && !Transcript::EMPTY.is_doubtful(&spoken));
