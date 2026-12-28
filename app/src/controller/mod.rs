@@ -5,6 +5,7 @@
 mod compare;
 mod engine;
 mod recording;
+mod second;
 mod session;
 mod transfers;
 mod writer;
@@ -36,6 +37,7 @@ use self::{
     compare::{Comparing, Heard},
     engine::Engine,
     recording::{Backlog, Recording},
+    second::Second,
     session::Sessions,
     writer::Desk,
 };
@@ -66,6 +68,8 @@ pub struct Controller {
     reload_queued: AtomicBool,
     /// 쓰는 동안에는 닫히지 않는다. 쓰기 lock은 바꿔 넣을 때만 잡고, 모델을 정리하는 동안에는 잡지 않는다.
     engine: RwLock<Option<Engine>>,
+    /// 말이 끝난 구간을 다시 받아쓰는 모델. `engine`이 열린 뒤에 열고 함께 닫는다.
+    second: Second,
     /// 전사 모델을 바꿔도 화자 번호가 이어지도록 `engine`과 따로 열고 닫는다.
     labeler: RwLock<Option<SpeakerLabeler>>,
     recording: Mutex<Option<Recording>>,
@@ -158,6 +162,7 @@ impl Controller {
             jobs,
             reload_queued: AtomicBool::new(false),
             engine: RwLock::new(None),
+            second: Second::default(),
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),
@@ -292,6 +297,7 @@ impl Controller {
             || self.records.is_poisoned()
             || self.sessions.is_poisoned()
             || self.engine.is_poisoned()
+            || self.second.is_broken()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
@@ -379,6 +385,7 @@ impl Controller {
             // 단어 경계 head와, NPU에서 실행하다가 CPU로 바뀐 encoder의 가중치는 연 뒤에 생긴다.
             self.save_weights(&engine.asr);
             engine.asr.lock().unwrap().trim();
+            self.second.trim();
         }
     }
 
@@ -536,17 +543,17 @@ impl Controller {
     /// 설정을 바꿔 저장하고, 모델을 다시 열어야 하는 설정이면 다시 연다.
     ///
     /// 언어, 모드, 중간 결과는 다음 전사부터, 음성 판정 설정은 다음 녹음부터 적용된다.
-    pub fn change(&self, changes: impl IntoIterator<Item = Change>) {
+    pub fn change(&'static self, changes: impl IntoIterator<Item = Change>) {
         self.apply(changes, false);
     }
 
     /// 설정을 바꾸고 모델을 다시 연다. `cpu_only`면 NPU가 있어도 CPU로 연다.
-    pub fn reopen_with(&self, changes: impl IntoIterator<Item = Change>, cpu_only: bool) {
+    pub fn reopen_with(&'static self, changes: impl IntoIterator<Item = Change>, cpu_only: bool) {
         let device_changed = self.cpu_only.swap(cpu_only, Ordering::SeqCst) != cpu_only;
         self.apply(changes, device_changed);
     }
 
-    fn apply(&self, changes: impl IntoIterator<Item = Change>, reopen: bool) {
+    fn apply(&'static self, changes: impl IntoIterator<Item = Change>, reopen: bool) {
         let (before, after) = self.view.update(|s| {
             let before = s.settings.clone();
             changes.into_iter().for_each(|change| s.settings.apply(change));
@@ -570,9 +577,13 @@ impl Controller {
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
         }
-        if reopen || after.model != before.model || threads_changed {
+        let reloads = reopen || after.model != before.model || threads_changed;
+        if reloads {
             self.reload();
-        } else if after.word_timestamps != before.word_timestamps {
+        } else if after.second != before.second {
+            self.sync_second();
+        }
+        if !reloads && after.word_timestamps != before.word_timestamps {
             let supports_words = self.engine.read().unwrap().as_ref().is_some_and(|e| e.supports_words);
             if supports_words {
                 self.view.update(|s| {

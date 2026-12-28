@@ -24,7 +24,7 @@ use verbatim_engine::{
     worker::AsrWorker,
 };
 
-use super::{Controller, recording::Recording, spawn};
+use super::{Controller, recording::Recording, second::Transcriber, spawn};
 use crate::{
     driver::{self, DriverCall, Verdict},
     files, platform,
@@ -177,6 +177,7 @@ impl Controller {
                     (s.total_audio_ms, s.total_wall_ms) = (0, 0);
                 });
                 self.save_weights(&asr);
+                self.sync_second();
             }
             Err(e) => {
                 error!("Verbatim", "engine load failed: {e}");
@@ -199,7 +200,9 @@ impl Controller {
     }
 
     /// 열려 있는 모델로 전사한다. 도중에 NPU가 실패해 모델이 CPU로 이어서 계산했으면 화면과 스레드 수를 거기에 맞춘다.
-    pub(super) fn run_asr(&self, asr: &Mutex<Asr>, pcm: &[f32], options: &AsrOptions) -> Transcript {
+    ///
+    /// 화면에 적은 모델의 것만 여기로 넣는다. CPU로 연 다른 모델을 넣으면 NPU를 잃은 것으로 보고 검증 결과까지 지운다.
+    pub(super) fn run_asr(&self, asr: &Mutex<impl Transcriber>, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let mut asr = asr.lock().unwrap();
         let result = asr.transcribe(pcm, options);
         if !asr.on_npu()
@@ -404,9 +407,9 @@ impl Controller {
         };
         let (abort, supports_words) = (asr.abort(), asr.supports_words);
         let asr = Arc::new(Mutex::new(asr));
-        let transcriber = asr.clone();
+        let (transcriber, signal) = (asr.clone(), abort.clone());
         let worker = AsrWorker::new(
-            move |pcm, options| self.run_asr(&transcriber, pcm, options),
+            move |pcm, options| self.transcribe_segment(&transcriber, &signal, pcm, options),
             abort,
             model.fixed_cost,
             move |event| self.on_asr(event),
@@ -451,6 +454,7 @@ impl Controller {
         self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         drop(recording);
         drop(engine);
+        self.close_second();
     }
 
     pub(super) fn sync_labeler(&'static self, reopen: bool) {
@@ -502,7 +506,7 @@ fn threads_on(device: Device, settings: &Settings) -> usize {
     limit.map_or(settings.threads, |limit| settings.threads.min(limit))
 }
 
-fn millis(since: Instant) -> u64 {
+pub(super) fn millis(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
 }
 

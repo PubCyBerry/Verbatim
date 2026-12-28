@@ -21,7 +21,7 @@ use verbatim_core::{
     polish::{self, Tongue},
     rewrite::{self, Ask, Message},
     settings::Change,
-    state::State,
+    state::{Second, State},
     writer::{Done, Failure, Reply, SUSPECT, Status, Step},
 };
 use verbatim_engine::{
@@ -406,7 +406,7 @@ impl Controller {
     }
 
     /// 모델을 닫은 뒤에 파일을 지운다. 고른 모델이었으면 기기에 있는 다른 언어 모델을 고른다.
-    pub(super) fn delete_writer(&self, model: Model) {
+    pub(super) fn delete_writer(&'static self, model: Model) {
         self.close_and_delete(model);
         self.writer.given_up.lock().unwrap().take_if(|given_up| *given_up == model);
         self.view.update(|s| self.refresh_models(s));
@@ -437,6 +437,10 @@ impl Controller {
                     }
                     let idle = open.as_ref().is_some_and(|open| self.writer.is_idle(open.used, Instant::now()));
                     let short = platform::available_memory() < SPARE_MEMORY;
+                    // 언어 모델보다 다시 받아쓰는 모델을 먼저 닫는다.
+                    if short && !idle && self.give_up_second(Second::Short) {
+                        continue;
+                    }
                     if idle || short {
                         info!("Verbatim", "closing the writer: idle={idle} short={short}");
                         self.close(&mut open);
@@ -673,7 +677,8 @@ impl Controller {
                 return Err(Failure::Suspect);
             }
             let needed = model.writer.map_or(model.size_bytes, |writer| writer.working_bytes);
-            if platform::available_memory() < needed + SPARE_MEMORY {
+            let short = || platform::available_memory() < needed + SPARE_MEMORY;
+            if short() && !(self.give_up_second(Second::Short) && !short()) {
                 return Err(Failure::NoMemory);
             }
             let started = Instant::now();

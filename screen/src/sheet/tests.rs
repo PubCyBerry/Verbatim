@@ -138,6 +138,7 @@ fn windows() -> Vec<Window> {
         Window::Phrase(None),
         Window::Phrase(Some("집 주소".to_owned())),
         Window::Language,
+        Window::Second,
         Window::Keep,
         Window::Hangul,
         Window::Pace,

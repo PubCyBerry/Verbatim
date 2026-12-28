@@ -35,6 +35,7 @@ const TIDY: u64 = 14;
 const SCREENSHOTS: u64 = 15;
 const CAPITALS: u64 = 16;
 const DOUBLE_SPACE: u64 = 17;
+const SECOND: u64 = 18;
 
 #[derive(Default)]
 pub struct Settings {
@@ -48,11 +49,18 @@ impl Page for Settings {
         stack.title("설정", room);
 
         let language = catalog::language_label(settings.language.as_deref());
-        let mut rows = vec![
-            Row::new(MODEL, "모델").value(settings.model.name).opens(Act::Open(PageName::Models)),
+        let mut rows = vec![Row::new(MODEL, "모델").value(settings.model.name).opens(Act::Open(PageName::Models))];
+        // 고를 모델이 없으면 두지 않는다.
+        if !state.second_choices().is_empty() {
+            let second = state.second_model().map_or("하지 않음".to_owned(), |model| model.name.to_owned());
+            let row = Row::new(SECOND, "말이 끝나면 다시 받아쓰기").value(second).opens(Act::Show(Window::Second));
+            let note = state.second.note();
+            rows.push(if note.is_empty() { row } else { row.detail(note) });
+        }
+        rows.extend([
             Row::new(LANGUAGE, "언어").value(language).opens(Act::Show(Window::Language)),
             Row::new(CLEAN, "자동 포맷").switch(settings.clean),
-        ];
+        ]);
         // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
         rows.extend(state.tidy_need().map(|need| {
             let models = Act::OpenAt(PageName::Models, row_of(Model::tidier()));

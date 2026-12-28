@@ -28,6 +28,10 @@ pub struct Settings {
     pub version: u32,
     #[serde(deserialize_with = "model_or_default")]
     pub model: Model,
+    /// 말이 끝난 구간을 다시 받아써 확정하는 전사 모델. `None`이면 `model`의 글로 확정한다. 기기에 없거나 `model`과 같을 수 있어, 쓸
+    /// 모델은 [`State::second_model`](crate::state::State::second_model)로 본다.
+    #[serde(deserialize_with = "second_or_none")]
+    pub second: Option<Model>,
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
     /// 자동 포맷을 쓸지 여부. 끄면 말한 그대로 적는다. 음성 키보드에서는 말이 끝난 뒤 언어 모델로도 정리하며, 할 수 있는지는
@@ -77,6 +81,7 @@ impl Default for Settings {
         Self {
             version: VERSION,
             model: catalog::DEFAULT,
+            second: None,
             language: Some("ko".to_owned()),
             clean: true,
             refine: Rules::ALL,
@@ -105,6 +110,7 @@ impl Default for Settings {
 #[serde(rename_all = "camelCase")]
 pub enum Change {
     Model(Model),
+    Second(Option<Model>),
     Language(Option<String>),
     Clean(bool),
     Refine(Rules),
@@ -131,6 +137,7 @@ impl Settings {
     pub fn apply(&mut self, change: Change) {
         match change {
             Change::Model(v) => self.model = v,
+            Change::Second(v) => self.second = v,
             Change::Language(v) => self.language = v,
             Change::Clean(v) => self.clean = v,
             Change::Refine(v) => self.refine = v,
@@ -218,6 +225,7 @@ impl Settings {
         Self {
             version: d.version,
             model: get("model").and_then(Model::transcriber_by_id).unwrap_or(d.model),
+            second: d.second,
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
             clean: flag("clean", d.clean),
             refine: d.refine,
@@ -246,6 +254,12 @@ impl Settings {
 fn model_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
     let id = String::deserialize(deserializer)?;
     Ok(Model::transcriber_by_id(&id).unwrap_or(catalog::DEFAULT))
+}
+
+/// 목록에서 빠진 모델이 저장돼 있으면 다시 받아쓰지 않는다.
+fn second_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Model>, D::Error> {
+    let id = Option::<String>::deserialize(deserializer)?;
+    Ok(id.as_deref().and_then(Model::transcriber_by_id))
 }
 
 /// 목록에서 빠진 언어 모델이 저장돼 있어도 나머지 설정은 읽는다.
@@ -313,6 +327,20 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_second_model_turns_the_second_pass_off() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().second;
+        assert_eq!(read("{}"), None);
+        assert_eq!(read(r#"{"second":null}"#), None);
+        assert_eq!(read(r#"{"second":"2b-q8_0"}"#), Model::transcriber_by_id("2b-q8_0"));
+        // 목록에서 빠진 모델과 언어 모델.
+        assert_eq!(read(r#"{"second":"removed-model"}"#), None);
+        assert_eq!(read(r#"{"second":"gemma-4-e2b-q4_0"}"#), None);
+        let mut settings = Settings::default();
+        settings.apply(Change::Second(Some(catalog::ALL[1])));
+        assert_eq!(read(&serde_json::to_string(&settings).unwrap()), Some(catalog::ALL[1]));
+    }
+
+    #[test]
     fn the_silence_threshold_follows_the_speech_threshold() {
         let config = |vad_threshold| Settings { vad_threshold, ..Settings::default() }.vad_config();
         assert!((config(0.4).neg_threshold - 0.25).abs() < 1e-6);
@@ -337,6 +365,7 @@ mod tests {
         let expected = Settings {
             version: 0,
             model: catalog::ALIGNER,
+            second: None,
             language: Some("en".to_owned()),
             clean: false,
             refine: Rules::ALL,

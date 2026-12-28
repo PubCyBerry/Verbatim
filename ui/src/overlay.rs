@@ -322,7 +322,7 @@ pub fn Confirm(
 pub fn Choices<T>(
     open: RwSignal<bool>,
     title: &'static str,
-    options: Vec<(T, &'static str)>,
+    options: Vec<(T, String)>,
     chosen: Memo<T>,
     #[prop(optional, into)] detail: Signal<String>,
     on_choose: impl Fn(T) + Clone + Send + Sync + 'static,

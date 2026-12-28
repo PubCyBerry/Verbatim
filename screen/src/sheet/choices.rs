@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use verbatim_core::{
-    catalog::LANGUAGES,
+    catalog::{LANGUAGES, Model},
     haptic::Haptic,
     ipc::Command,
     keys::{Gestures, Hangul, Pace, Switch},
@@ -26,10 +26,10 @@ const CHOSEN: Duration = Duration::from_millis(140);
 
 pub struct Choices<T> {
     title: &'static str,
-    options: Vec<(T, &'static str)>,
+    options: Vec<(T, String)>,
     /// 첫째 값의 이름 아래에 적는 설명.
     detail: fn(&State) -> String,
-    read: fn(&Settings) -> T,
+    read: fn(&State) -> T,
     change: fn(&Settings, T) -> Change,
     /// 이 값으로 바꾸면 되돌릴 수 없어 먼저 물어야 할 때 여는 창.
     asks: fn(&Data, &T) -> Option<Window>,
@@ -41,10 +41,28 @@ pub struct Choices<T> {
 pub fn language() -> Choices<Option<String>> {
     Choices {
         title: "언어",
-        options: LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label)).collect(),
+        options: LANGUAGES
+            .iter()
+            .map(|language| (language.code.map(str::to_owned), language.label.to_owned()))
+            .collect(),
         detail: State::heard_names,
-        read: |settings| settings.language.clone(),
+        read: |state| state.settings.language.clone(),
         change: |_, value| Change::Language(value),
+        asks: |_, _| None,
+        picked: None,
+        closes: None,
+    }
+}
+
+/// 말이 끝나면 다시 받아쓸 모델. 고른 뒤에 모델을 지웠으면 아무것도 고르지 않은 것과 같다.
+pub fn second(state: &State) -> Choices<Option<Model>> {
+    let models = state.second_choices().into_iter().map(|model| (Some(model), model.title()));
+    Choices {
+        title: "말이 끝나면 다시 받아쓰기",
+        options: [(None, "하지 않음".to_owned())].into_iter().chain(models).collect(),
+        detail: |_| String::new(),
+        read: State::second_model,
+        change: |_, value| Change::Second(value),
         asks: |_, _| None,
         picked: None,
         closes: None,
@@ -54,9 +72,9 @@ pub fn language() -> Choices<Option<String>> {
 pub fn keep() -> Choices<Keep> {
     Choices {
         title: "기록을 두는 기간",
-        options: Keep::ALL.map(|keep| (keep, keep.label())).to_vec(),
+        options: Keep::ALL.map(|keep| (keep, keep.label().to_owned())).to_vec(),
         detail: |_| String::new(),
-        read: |settings| settings.keep,
+        read: |state| state.settings.keep,
         change: |_, value| Change::Keep(value),
         asks: |data, &keep| data.asking(keep).is_some().then_some(Window::Shorten(keep)),
         picked: None,
@@ -67,9 +85,9 @@ pub fn keep() -> Choices<Keep> {
 pub fn hangul() -> Choices<Hangul> {
     Choices {
         title: "한글 자판",
-        options: Hangul::ALL.map(|hangul| (hangul, hangul.label())).to_vec(),
+        options: Hangul::ALL.map(|hangul| (hangul, hangul.label().to_owned())).to_vec(),
         detail: |_| String::new(),
-        read: |settings| settings.hangul,
+        read: |state| state.settings.hangul,
         change: |_, value| Change::Hangul(value),
         asks: |_, _| None,
         picked: None,
@@ -80,9 +98,9 @@ pub fn hangul() -> Choices<Hangul> {
 pub fn switch() -> Choices<Switch> {
     Choices {
         title: "언어 변경 방법",
-        options: Switch::ALL.map(|switch| (switch, switch.label())).to_vec(),
+        options: Switch::ALL.map(|switch| (switch, switch.label().to_owned())).to_vec(),
         detail: |_| String::new(),
-        read: |settings| settings.gestures.switch,
+        read: |state| state.settings.gestures.switch,
         change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
         asks: |_, _| None,
         picked: None,
@@ -93,9 +111,9 @@ pub fn switch() -> Choices<Switch> {
 pub fn pace() -> Choices<Pace> {
     Choices {
         title: "지우기 속도",
-        options: Pace::ALL.map(|pace| (pace, pace.label())).to_vec(),
+        options: Pace::ALL.map(|pace| (pace, pace.label().to_owned())).to_vec(),
         detail: |_| String::new(),
-        read: |settings| settings.gestures.erase,
+        read: |state| state.settings.gestures.erase,
         change: |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),
         asks: |_, _| None,
         picked: None,
@@ -105,7 +123,7 @@ pub fn pace() -> Choices<Pace> {
 
 impl<T: Clone + PartialEq> Choices<T> {
     fn chosen(&self, data: &Data) -> T {
-        self.picked.clone().unwrap_or_else(|| (self.read)(&data.state.settings))
+        self.picked.clone().unwrap_or_else(|| (self.read)(&data.state))
     }
 }
 

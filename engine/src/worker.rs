@@ -437,9 +437,9 @@ mod tests {
         let paces = [0, 3_000].map(|retry_ms| {
             let (event, events) = mpsc::channel();
             let transcribe = move |pcm: &[f32], _: &AsrOptions| {
-                let mut result = Transcript::fake("text", pcm.len() as u64, 1_500 + retry_ms, false);
-                result.retry_ms = retry_ms;
-                result
+                // 다른 모델로 다시 받아쓴 것도 여기에 든다.
+                let result = Transcript::fake("text", pcm.len() as u64, 1_500, false);
+                result.rewritten(Transcript::fake("again", pcm.len() as u64, retry_ms, false), retry_ms).0
             };
             let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());

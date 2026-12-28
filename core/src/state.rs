@@ -445,6 +445,8 @@ pub struct State {
     pub total_wall_ms: u64,
     /// 앱 프로세스가 지금 쓰는 메모리(RSS). 구간을 전사한 뒤에 다시 잰다. 재기 전에는 0.
     pub memory_bytes: u64,
+    /// 말이 끝난 구간을 다시 받아쓰는 모델의 상태.
+    pub second: Second,
     /// WebView 없이 그리는 화면을 쓰기로 했는지 여부.
     pub new_screen: bool,
     /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 화면에 기록의 목록을 보내지 않는다.
@@ -474,6 +476,33 @@ impl Unheard {
             Self::Slow => "마이크 여는 중",
             Self::Taken => "다른 앱이 마이크 쓰는 중",
             Self::Blocked => "마이크를 쓸 수 없음",
+        }
+    }
+}
+
+/// 말이 끝난 구간을 다시 받아쓰는 모델의 상태. 열려 있지 않으면 전사 모델의 글로 확정한다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Second {
+    #[default]
+    Closed,
+    Opening,
+    Ready,
+    /// 메모리가 모자라 닫았거나 열지 않았다.
+    Short,
+    /// 다시 받아쓰는 데 너무 오래 걸려 닫았다.
+    Slow,
+    Failed,
+}
+
+impl Second {
+    /// 설정의 줄에서 이름 아래에 적는 글. 알릴 것이 없으면 비어 있다.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Closed | Self::Ready => "",
+            Self::Opening => "모델을 여는 중입니다",
+            Self::Short => "메모리가 모자라 지금은 쓰지 않습니다",
+            Self::Slow => "너무 오래 걸려 지금은 쓰지 않습니다",
+            Self::Failed => "모델을 열지 못했습니다",
         }
     }
 }
@@ -532,6 +561,7 @@ impl State {
             total_audio_ms: 0,
             total_wall_ms: 0,
             memory_bytes: 0,
+            second: Second::default(),
             new_screen: false,
             reading_records: false,
             candidates: Vec::new(),
@@ -551,6 +581,20 @@ impl State {
 
     pub fn model_mut(&mut self, model: Model) -> &mut ModelState {
         self.models.iter_mut().find(|m| m.model == model).expect("the list holds every model")
+    }
+
+    /// 말이 끝난 구간을 다시 받아쓸 모델. 쓰지 않거나 쓸 수 없으면 `None`.
+    pub fn second_model(&self) -> Option<Model> {
+        self.settings.second.filter(|&model| self.may_be_second(model))
+    }
+
+    /// 말이 끝난 구간을 다시 받아쓸 모델로 고를 수 있는 것. 받아 둔 전사 모델 가운데 지금 쓰는 것이 아닌 모델이다.
+    pub fn second_choices(&self) -> Vec<Model> {
+        catalog::ALL.into_iter().filter(|&model| self.may_be_second(model)).collect()
+    }
+
+    fn may_be_second(&self, model: Model) -> bool {
+        self.settings.model != model && self.model(model).file.installed
     }
 
     /// 음성 키보드에서 말이 끝난 글을 언어 모델이 저절로 다듬는지 여부.
@@ -694,6 +738,7 @@ impl State {
         let aligning = || self.ready().is_some_and(|ready| ready.words == WordSource::Aligner);
         let kept = model.writer.is_some()
             || self.settings.model == model
+            || self.second_model() == Some(model)
             || model.is_diarizer() && self.settings.diarize
             || model == catalog::ALIGNER && aligning();
         let file = &self.model(model).file;
@@ -758,6 +803,26 @@ impl State {
 mod tests {
     use super::*;
     use crate::refine::Kind;
+
+    #[test]
+    fn only_another_model_on_the_device_can_be_the_second() {
+        let [used, other, missing] = [catalog::ALL[0], catalog::ALL[1], catalog::ALL[3]];
+        let mut state = State::new(Settings { model: used, ..Settings::default() });
+        for model in [used, other] {
+            state.model_mut(model).file.installed = true;
+        }
+        assert_eq!((state.second_choices(), state.second_model()), (vec![other], None));
+        let mut second = |model| {
+            state.settings.second = Some(model);
+            state.second_model()
+        };
+        assert_eq!([used, other, missing].map(&mut second), [None, Some(other), None]);
+        // 다시 받아쓰는 데 쓰는 모델의 가중치는 지울 수 있는 것으로 보이지 않는다.
+        state.model_mut(other).file.packed_bytes = 5;
+        assert_eq!(state.spare_bytes(other), Some(5));
+        state.settings.second = Some(other);
+        assert_eq!(state.spare_bytes(other), None);
+    }
 
     #[test]
     fn only_words_said_after_the_microphone_was_turned_on_are_asked_about() {
