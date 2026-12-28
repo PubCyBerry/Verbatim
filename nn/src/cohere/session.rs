@@ -51,6 +51,10 @@ pub struct Options<'a> {
     /// 후보에서 고를 때, 음성의 도중에 언어가 바뀌면 나눠서 전사할지 여부. 3초마다, 다른 언어의 낌새가 있으면 1초마다 3초의 음성을
     /// encoder에 더 넣는다.
     pub split: bool,
+    /// 음성의 앞부분에서 이미 적은 글. 그 뒤부터 적는다.
+    pub said: &'a str,
+    /// `said`를 말한 앞부분의 샘플 수. 결과에는 그 뒤에 말한 것만 담고, 단어의 시각도 그 뒤부터 센다.
+    pub said_samples: usize,
     pub style: Style,
     /// 단어 타임스탬프도 구할지 여부.
     pub words: bool,
@@ -396,11 +400,15 @@ impl Session {
                 // 그 앞은 점수를 구하면서 이미 넣었다.
                 rest = vec![token];
             }
+            if index == 0 && !options.said.is_empty() {
+                rest.extend(self.tokenizer.encode(options.said));
+            }
             let aborted = || stop.load(Ordering::Relaxed);
             let mut draft = Previous::new(self.history.draft(index));
             // 빠르게 말한 글도 이 한도의 절반쯤이다. 닿으면 같은 말을 되풀이하고 있는 것이다.
-            let output = MIN_OUTPUT + part.len() * OUTPUT_PER_SECOND / 16_000;
-            let limits = Limits { tokens: prompt.len() + output, stop_repeats: false };
+            let fresh = part.len() - if index == 0 { options.said_samples.min(part.len()) } else { 0 };
+            let output = MIN_OUTPUT + fresh * OUTPUT_PER_SECOND / 16_000;
+            let limits = Limits { tokens: prompt.len().max(rest.len()) + output, stop_repeats: false };
             let start = self.decoder.len() + rest.len();
             let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
             leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
@@ -411,7 +419,12 @@ impl Session {
             let text = self.tokenizer.decode(&generated.tokens);
             if generated.stop != Stop::Aborted && options.words {
                 let language = options.language.or(chosen.map(|(code, _)| code));
-                match self.place(&text, language, false, &mut out.times) {
+                // 앞의 글까지 맞춰야 새 글이 앞의 음성에 놓이지 않는다. 앞의 글에는 CTC의 어휘에 없는 글자가 있을 수 있다.
+                let after = index == 0 && !options.said.is_empty();
+                let whole = if after { format!("{} {text}", options.said) } else { String::new() };
+                let placed = self.place(if after { &whole } else { &text }, language, after, &mut out.times);
+                match placed {
+                    Ok(words) if after => out.words.extend(after_said(words, &text, options.said_samples)),
                     Ok(words) => out.words.extend(words.into_iter().map(|word| shift(word, part.start))),
                     // 글은 이미 있으므로 이 조각의 단어 타임스탬프만 비운다.
                     Err(e) => self.failures.push(format!("word timestamps: {e}")),
@@ -576,6 +589,22 @@ fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder
 
 fn load_boundary(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Boundary> {
     gguf.part(store::BOUNDARY, pool, |pool| Boundary::load(gguf, config, pool))
+}
+
+/// 앞의 글과 함께 맞춘 단어에서 `text`의 것만 남긴다. 시각은 앞부분(`samples`)의 뒤부터 센다. 단어가 글과 맞지 않으면 비어 있다.
+fn after_said(mut words: Vec<align::Word>, text: &str, samples: usize) -> Vec<Word> {
+    let size = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+    let (wanted, mut found) = (size(text), 0);
+    let count =
+        words.iter().rev().take_while(|word| (found < wanted).then(|| found += size(&word.text)).is_some()).count();
+    if found != wanted {
+        return Vec::new();
+    }
+    let start = samples / 16;
+    let words = words.split_off(words.len() - count).into_iter().map(|word| shift(word, 0));
+    words
+        .map(|w| Word { start_ms: w.start_ms.saturating_sub(start), end_ms: w.end_ms.saturating_sub(start), ..w })
+        .collect()
 }
 
 fn shift(word: align::Word, start: usize) -> Word {

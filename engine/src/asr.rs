@@ -21,7 +21,9 @@ use verbatim_nn::{
 };
 
 use crate::{
-    Result, error, info,
+    Result,
+    before::{self, Spoken},
+    error, info,
     npu::{self, length::Lengths},
 };
 
@@ -34,7 +36,7 @@ pub enum Placement<'a> {
 }
 
 /// 전사 한 번에 쓰는 설정.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AsrOptions {
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
@@ -52,6 +54,10 @@ pub struct AsrOptions {
     /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
     /// 나눠서 다시 전사하고, 앱은 다른 모델로 다시 받아쓴다.
     pub retry: bool,
+    /// 바로 앞에 한 말. 오래된 것부터 있다. 들어가는 만큼만 함께 듣는다. 모델이 지원하지 않으면 무시된다.
+    pub before: Vec<Arc<Spoken>>,
+    /// `before`까지 합쳐 이만큼(샘플 수)은 함께 듣는다. 0이면 듣지 않는다.
+    pub joined: usize,
 }
 
 /// 전사 결과.
@@ -61,6 +67,8 @@ pub struct Transcript {
     /// 멈춘 이유. 실패했으면 `None`.
     stop: Option<Stop>,
     pub audio_ms: u64,
+    /// 함께 들은 앞 구간의 길이. 함께 듣지 않았거나 그 결과를 쓰지 않았으면 0이다.
+    pub before_ms: u64,
     pub wall_ms: u64,
     /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간. 글이 너무 적어 나눠서 다시 전사하거나, 다른 모델로 다시 받아쓰는 시간이다.
     pub retry_ms: u64,
@@ -88,6 +96,7 @@ impl Transcript {
         text: String::new(),
         stop: None,
         audio_ms: 0,
+        before_ms: 0,
         wall_ms: 0,
         retry_ms: 0,
         mel_ms: 0.0,
@@ -138,6 +147,16 @@ impl Transcript {
         let written =
             if better { Self { text: again.text, stop: again.stop, words: again.words, ..times } } else { times };
         (written, better)
+    }
+
+    /// 앞 구간(`spoken`)과 함께 들은 결과를 믿기 어려워, 이 구간만 다시 들어 봐야 하는지 여부.
+    fn is_doubtful(&self, spoken: &[Arc<Spoken>]) -> bool {
+        self.usable() && (self.text.trim().is_empty() || self.truncated() || before::repeats(&self.text, spoken))
+    }
+
+    /// 믿기 어려운 이 결과 대신 혼자 들은 `alone`을 쓸지 여부.
+    fn is_better_alone(&self, alone: &Self) -> bool {
+        alone.usable() && !alone.text.trim().is_empty() && (self.truncated() || !alone.truncated())
     }
 
     pub fn aborted(&self) -> bool {
@@ -237,14 +256,21 @@ enum Backend {
 }
 
 impl Backend {
-    /// 정한 언어로 한 번 전사한다.
-    fn run(&mut self, pcm: &[f32], options: &AsrOptions, abort: &Abort) -> Transcript {
+    /// 정한 언어로 한 번 전사한다. `pcm`의 앞에서 `said`의 두 번째 값만큼은 이미 첫 번째 값으로 적은 것으로 본다.
+    fn run(&mut self, pcm: &[f32], options: &AsrOptions, said: (&str, usize), abort: &Abort) -> Transcript {
         let mut transcript = match self {
             Self::Cohere(session) => {
                 let style = if options.clean { Style::Clean } else { Style::Verbatim };
                 let (language, candidates) = (options.language.as_deref(), &options.candidates[..]);
-                let options =
-                    cohere::Options { language, candidates, split: options.split, style, words: options.words };
+                let options = cohere::Options {
+                    language,
+                    candidates,
+                    split: options.split,
+                    said: said.0,
+                    said_samples: said.1,
+                    style,
+                    words: options.words,
+                };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
             Self::Qwen(session) => {
@@ -404,7 +430,57 @@ impl Asr {
         matches!(self.backend, Backend::Cohere(_)) && options.split && choosing
     }
 
+    /// 앞 구간을 합쳐 함께 들을 수 있는 길이. 듣지 못하면 0이다.
+    ///
+    /// NPU의 그래프는 다 채우지 않아도 걸리는 시간이 같으므로 채울 수 있는 만큼 듣는다.
+    fn room(&self, samples: usize, options: &AsrOptions) -> usize {
+        if !matches!(self.backend, Backend::Cohere(_)) || options.joined == 0 {
+            return 0;
+        }
+        if !self.on_npu() {
+            return options.joined;
+        }
+        self.lengths.room(samples.max(options.joined)).map_or(0, |room| room.min(before::MOST.max(options.joined)))
+    }
+
+    /// `pcm`을 글로 바꾼다. 앞 구간이 있으면 함께 듣는다.
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
+        let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
+        let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
+        if options.language.is_some() {
+            let joined = self.transcribe_after(spoken, pcm, options);
+            if !joined.is_doubtful(spoken) {
+                return joined;
+            }
+            // 짧은 대답은 앞과 함께 들으면 빠지기도 한다.
+            let alone = self.transcribe_after(&[], pcm, options);
+            let spent = if joined.is_better_alone(&alone) { joined.wall_ms } else { alone.wall_ms };
+            let mut result = if joined.is_better_alone(&alone) { alone } else { joined };
+            (result.wall_ms, result.retry_ms) = (result.wall_ms + spent, result.retry_ms + spent);
+            return result;
+        }
+        // 언어를 모르고 앞과 함께 들으면 앞의 언어에 끌려간다. 지금 구간만 듣고 언어를 정한 뒤, 앞과 같은 언어일 때만 함께 듣는다.
+        let alone = self.transcribe_after(&[], pcm, options);
+        if !alone.usable() || alone.mixed || alone.language.is_none() || alone.language != near.language {
+            return alone;
+        }
+        let known = AsrOptions { language: alone.language.clone(), split: false, ..options.clone() };
+        let joined = self.transcribe_after(spoken, pcm, &known);
+        let wall_ms = alone.wall_ms + joined.wall_ms;
+        let keeps = joined.is_doubtful(spoken) && joined.is_better_alone(&alone);
+        Transcript { wall_ms, ..if keeps || joined.failure().is_some() && !joined.aborted() { alone } else { joined } }
+    }
+
+    fn transcribe_after(&mut self, spoken: &[Arc<Spoken>], current: &[f32], options: &AsrOptions) -> Transcript {
+        let joined: Vec<f32>;
+        let texts: Vec<&str> = spoken.iter().map(|spoken| spoken.text.as_str()).collect();
+        let (text, mut pcm) = (texts.join(" "), current);
+        if !spoken.is_empty() {
+            let parts: Vec<&[f32]> = spoken.iter().map(|spoken| &spoken.pcm[..]).chain([current]).collect();
+            joined = parts.concat();
+            pcm = &joined;
+        }
+        let said = (text.as_str(), pcm.len() - current.len());
         let words = options.words && self.supports_words;
         // NPU가 실패해 CPU로 바뀐 뒤에는 드라이버 코드를 실행하지 않는다.
         let which = if self.may_split(options) {
@@ -418,7 +494,7 @@ impl Asr {
             guard.enter(which);
         }
         let started = Instant::now();
-        let mut transcript = self.backend.run(pcm, options, &self.abort);
+        let mut transcript = self.backend.run(pcm, options, said, &self.abort);
         // 점수를 내지 않는 모델은 지원하는 모든 언어 가운데서 고르므로, 한국어로 말해도 일본어로 받아쓰는 일이 있다.
         if transcript.language.is_none()
             && transcript.usable()
@@ -427,7 +503,7 @@ impl Asr {
         {
             info!("verbatim-native", "transcribing again in {usual}: the text is in another language");
             let options = AsrOptions { language: Some(usual.clone()), ..options.clone() };
-            let again = self.backend.run(pcm, &options, &self.abort);
+            let again = self.backend.run(pcm, &options, said, &self.abort);
             if again.usable() || again.aborted() {
                 let first = std::mem::replace(&mut transcript, again);
                 transcript.retry_ms += first.retry_ms;
@@ -437,7 +513,11 @@ impl Asr {
                 transcript.keep_language = true;
             }
         }
-        transcript.audio_ms = samples_to_ms(pcm.len());
+        if !spoken.is_empty() {
+            transcript.text = before::without_ending(&transcript.text).to_owned();
+        }
+        transcript.audio_ms = samples_to_ms(current.len());
+        transcript.before_ms = samples_to_ms(said.1);
         transcript.wall_ms = started.elapsed().as_millis() as u64;
         if let Some((guard, which)) = guard {
             guard.exit(which);
@@ -576,6 +656,28 @@ mod tests {
         assert!(mixes("오늘 회의는 여기까지 하고 Let's meet again tomorrow."));
         assert!(!mixes("오늘은 Galaxy에서 시험합니다."));
         assert!(!mixes("오늘 회의는 여기까지 합니다.") && !mixes("See you tomorrow.") && !mixes(""));
+    }
+
+    #[test]
+    fn a_short_answer_that_is_lost_after_other_words_is_heard_alone() {
+        let spoken =
+            [Arc::new(Spoken {
+                id: 0, pcm: vec![], text: "저녁은 먹고 들어올 거야?".to_owned(), language: None
+            })];
+        let written = |text: &str| Transcript::written(text, 500, 10);
+        let ended = |text: &str, stop| Transcript { stop: Some(stop), ..written(text) };
+        let kept =
+            |joined: &Transcript, alone: &Transcript| !joined.is_doubtful(&spoken) || !joined.is_better_alone(alone);
+        // 말이 분명히 있는데 글이 비었다.
+        assert!(!kept(&written(" "), &written("응.")));
+        assert!(!kept(&written("저녁은 먹고 들어올 거야? 응."), &written("응.")));
+        assert!(!kept(&ended("아니 아니 아니", Stop::Limit), &written("아니.")));
+        // 혼자 들어도 글이 없으면 말이 아니었다.
+        assert!(kept(&written(""), &written("")));
+        assert!(kept(&written("저녁은 먹고 들어올 거야?"), &ended("저녁 저녁", Stop::Repeated)));
+        // 온전하면 다시 듣지 않는다. 멈추라고 한 것과 실패한 것도 그대로 돌려준다.
+        assert!(kept(&written("응."), &written("음.")));
+        assert!(!ended("", Stop::Aborted).is_doubtful(&spoken) && !Transcript::EMPTY.is_doubtful(&spoken));
     }
 
     #[test]

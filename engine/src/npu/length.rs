@@ -40,6 +40,11 @@ impl Lengths {
         shortest(self.frames.iter().copied(), samples / HOP)
     }
 
+    /// `samples`개가 들어가는 그래프에 담을 수 있는 샘플 수. 모든 그래프보다 길면 `None`.
+    pub fn room(&self, samples: usize) -> Option<usize> {
+        self.of(samples).map(|at| (self.frames[at] - 1).saturating_mul(HOP))
+    }
+
     /// 처음 실행하는 그래프가 있으면 그 일을 구별하는 번호.
     ///
     /// 가장 긴 그래프보다 긴 음성은 나누어 실행할 수 있어 어느 그래프를 쓸지 모르므로, 실행하지 않은 것이 남아 있으면 처음
@@ -79,6 +84,13 @@ mod tests {
         assert_eq!([502, 1001].map(choose), [Some(1); 2]);
         assert_eq!([1002, 2002, 3001].map(choose), [Some(2), Some(3), Some(3)]);
         assert_eq!(choose(3002), None);
+        // 그래프를 꽉 채운다.
+        let lengths = Lengths::new(vec![501, 1001, 2001]);
+        assert_eq!(
+            [0, 80_000, 80_320, 320_400].map(|samples| lengths.room(samples)),
+            [Some(80_000), Some(80_000), Some(160_000), None]
+        );
+        assert!(Lengths::default().room(1).is_some_and(|room| room > 1 << 40));
         // 그래프가 하나인 파일.
         assert_eq!([1, 3001, 3002].map(|frames| shortest([3001], frames)), [Some(0), Some(0), None]);
     }

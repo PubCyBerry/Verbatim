@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::Instant,
@@ -18,7 +18,10 @@ use std::{
 use verbatim_core::partial::{Cost, Pace};
 use verbatim_nn::cohere::LONG;
 
-use crate::asr::{Abort, AsrOptions, Transcript};
+use crate::{
+    asr::{Abort, AsrOptions, Transcript},
+    before::{self, Before},
+};
 
 /// 작업의 결과. 전사 스레드에서 전달한다. 다시 받아쓰기를 그만두게 하면 그렇게 한 스레드에서 처음 글을 `Final`로 전달한다.
 pub enum AsrEvent {
@@ -42,10 +45,24 @@ pub enum AsrEvent {
     Pending(usize, bool),
 }
 
+/// 구간이 앞의 말과 어떻게 이어지는지.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    /// 말이 끊기지 않고 이어진 앞 구간의 번호.
+    pub follows: Option<i32>,
+    /// 오래 쉬지 않고 이어 말한 앞 구간의 번호. 그 구간을 함께 듣는다.
+    pub near: Option<i32>,
+}
+
+impl From<Option<i32>> for Link {
+    fn from(follows: Option<i32>) -> Self {
+        Self { follows, near: follows }
+    }
+}
+
 struct Job {
     id: i32,
-    /// 말이 끊기지 않고 이어진 앞 구간의 번호.
-    before: Option<i32>,
+    link: Link,
     pcm: Vec<f32>,
     options: AsrOptions,
     kind: Kind,
@@ -105,6 +122,10 @@ struct Shared {
     wake: Condvar,
     abort: Abort,
     listener: Box<dyn Fn(AsrEvent) + Send + Sync>,
+    /// 바로 앞에 확정한 구간들.
+    before: Mutex<Before>,
+    /// 앞 구간까지 합쳐 함께 듣는 샘플 수. 0이면 구간마다 따로 듣는다.
+    joined: AtomicUsize,
     /// 모델이 음성 길이와 무관하게 같은 시간을 쓰는지 여부.
     fixed_cost: bool,
     skip_slow_partials: AtomicBool,
@@ -156,6 +177,8 @@ impl AsrWorker {
             wake: Condvar::new(),
             abort,
             listener: Box::new(listener),
+            before: Mutex::default(),
+            joined: AtomicUsize::new(before::USUAL),
             fixed_cost,
             skip_slow_partials: AtomicBool::new(true),
         });
@@ -178,10 +201,14 @@ impl AsrWorker {
                         job.options.language = Some(language.clone());
                     }
                     let long = job.pcm.len() >= LONG;
-                    let known = heard.as_ref().filter(|(id, _)| *id == job.id || Some(*id) == job.before);
+                    let known = heard.as_ref().filter(|(id, _)| *id == job.id || Some(*id) == job.link.follows);
                     let inherited = auto && !long && job.options.language.is_none() && known.is_some();
                     if inherited {
                         job.options.language = known.map(|(_, language)| language.clone());
+                    }
+                    job.options.joined = worker.joined.load(Ordering::Relaxed);
+                    if job.options.joined > 0 {
+                        job.options.before = worker.before.lock().unwrap().of(job.link.near).to_vec();
                     }
                     let mut result = transcribe(&job.pcm, &job.options);
                     if auto
@@ -198,7 +225,12 @@ impl AsrWorker {
                         heard = Some((job.id, language.clone()));
                     }
                     if job.kind == Kind::Final {
+                        worker.remember(&job, &result);
                         result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(&job, said));
+                        // 그사이에 처음 글로 확정했으면 그대로 둔다.
+                        if !worker.lock().settled {
+                            worker.before.lock().unwrap().rewrite(job.id, &result.text);
+                        }
                     }
                     worker.finish(job, result);
                 }
@@ -207,11 +239,17 @@ impl AsrWorker {
         Self { shared, thread: Some(thread) }
     }
 
-    /// `before`는 말이 끊기지 않고 이어진 앞 구간의 번호다.
-    pub fn submit_final(&self, id: i32, before: Option<i32>, pcm: Vec<f32>, options: AsrOptions) {
+    pub fn submit_final(&self, id: i32, link: impl Into<Link>, pcm: Vec<f32>, options: AsrOptions) {
         let mut queue = self.shared.lock();
         let options = AsrOptions { retry: true, ..options };
-        queue.finals.push_back(Job { id, before, pcm, options, kind: Kind::Final, submitted: Instant::now() });
+        queue.finals.push_back(Job {
+            id,
+            link: link.into(),
+            pcm,
+            options,
+            kind: Kind::Final,
+            submitted: Instant::now(),
+        });
         (queue.partial, queue.speaking) = (None, false);
         if matches!(queue.running, Some((Kind::Partial, _))) {
             self.shared.abort.set(true);
@@ -253,13 +291,14 @@ impl AsrWorker {
     /// 엔진이 쉬고 있을 때만 받아들인다. 받아들였으면 true.
     ///
     /// 중간 결과에서는 단어 타임스탬프를 구하지 않는다.
-    pub fn offer_partial(&self, id: i32, before: Option<i32>, pcm: Vec<f32>, options: AsrOptions) -> bool {
+    pub fn offer_partial(&self, id: i32, link: impl Into<Link>, pcm: Vec<f32>, options: AsrOptions) -> bool {
         let mut queue = self.shared.lock();
         if queue.running.is_some() || !queue.finals.is_empty() {
             return false;
         }
         let options = AsrOptions { words: false, retry: false, ..options };
-        queue.partial = Some(Job { id, before, pcm, options, kind: Kind::Partial, submitted: Instant::now() });
+        queue.partial =
+            Some(Job { id, link: link.into(), pcm, options, kind: Kind::Partial, submitted: Instant::now() });
         self.shared.wake.notify_one();
         true
     }
@@ -278,6 +317,11 @@ impl AsrWorker {
     /// false로 두면 처리 시간을 따지지 않는다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
     pub fn set_skip_slow_partials(&self, skip: bool) {
         self.shared.skip_slow_partials.store(skip, Ordering::Relaxed);
+    }
+
+    /// 앞 구간까지 합쳐 함께 듣는 샘플 수를 바꾼다. 0이면 구간마다 따로 듣는다. 자동 시험에서 길이마다 견준다.
+    pub fn set_joined(&self, samples: usize) {
+        self.shared.joined.store(samples, Ordering::Relaxed);
     }
 
     /// 아직 전사를 실행하지 않았을 때 [`pace`](Self::pace)가 쓸 측정값을 넣는다.
@@ -303,12 +347,22 @@ impl AsrWorker {
     /// 번호가 `cancelled`에 맞는 구간의 작업을 버리고, 실행 중이면 중단한다. 버린 작업의 결과는 전달하지 않는다.
     pub fn cancel(&self, cancelled: impl Fn(i32) -> bool) {
         let mut queue = self.shared.lock();
-        self.shared.discard(&mut queue, cancelled);
+        self.shared.discard(&mut queue, &cancelled);
+        // 비밀번호 칸으로 옮겨 버린 말을 남겨 두지 않는다. 실행하던 것은 `remember`가 버린 것을 보고 남기지 않는다.
+        self.shared.before.lock().unwrap().forget(cancelled);
         self.shared.notify_pending(&queue);
     }
 }
 
 impl Shared {
+    /// 확정한 글을 다음 구간이 함께 듣게 남긴다.
+    fn remember(&self, job: &Job, result: &Transcript) {
+        // 버리는 쪽과 같은 순서로 잠가야, 버린 구간이 뒤늦게 남지 않는다.
+        let queue = self.lock();
+        let mut before = self.before.lock().unwrap();
+        if queue.discard { before.clear() } else { before.add(job.id, job.link.near, &job.pcm, result) }
+    }
+
     /// 다시 받아써도 되면 처음 글을 알리고 `true`를 돌려준다.
     fn begin_rewrite(&self, job: &Job, said: &Transcript) -> bool {
         let mut queue = self.lock();
@@ -724,6 +778,54 @@ mod tests {
         worker.cancel(|id| id == 5);
         worker.submit_final(6, None, pcm(10), AsrOptions::default());
         assert_eq!(next(), "first 6 first");
+    }
+
+    #[test]
+    fn what_was_just_said_is_heard_with_the_next_segment() {
+        let (event, events) = mpsc::channel();
+        // 함께 들은 구간의 글을 적는 엔진. 구간마다 길이를 글로 적는다.
+        let transcribe = |pcm: &[f32], options: &AsrOptions| {
+            let before: Vec<_> = options.before.iter().map(|spoken| spoken.text.as_str()).collect();
+            let mut said = Transcript::fake(&pcm.len().to_string(), 1, 1, false);
+            said.words = vec![verbatim_core::speaker::Word { text: before.join(" "), start_ms: 0, end_ms: 1 }];
+            said
+        };
+        let rewrite = |said: Transcript, pcm: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            if pcm.len() == 30 && begin(&said) {
+                said.rewritten(Transcript::fake("again", 1, 1, false), 1).0
+            } else {
+                said
+            }
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+            if let AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } = e {
+                event.send(result.words.first().map_or("-".to_owned(), |word| word.text.clone())).unwrap();
+            }
+        });
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        let near = |near: i32| Link { follows: None, near: Some(near) };
+        let run = |id: i32, link: Link, len: usize| {
+            worker.submit_final(id, link, pcm(len), AsrOptions::default());
+            next()
+        };
+        assert_eq!(run(0, Link::default(), 10), "");
+        assert_eq!(run(1, near(0), 20), "10");
+        // 중간 결과도 함께 듣고, 자신은 남기지 않는다.
+        while !worker.offer_partial(2, near(1), pcm(5), AsrOptions::default()) {}
+        assert_eq!(next(), "10 20");
+        assert_eq!(run(2, near(1), 30), "-");
+        // 다시 받아쓴 글이 다음 구간의 앞 글이 된다.
+        assert_eq!(run(3, near(2), 40), "10 20 again");
+        // 오래 쉬었으면 따로 듣는다.
+        assert_eq!(run(4, Link::default(), 50), "");
+        assert_eq!(run(5, near(4), 60), "50");
+        // 버린 말은 남지 않는다.
+        worker.cancel(|id| id == 5);
+        assert_eq!(run(6, near(5), 70), "");
+        worker.set_joined(0);
+        assert_eq!(run(7, near(6), 80), "");
+        worker.set_joined(before::USUAL);
+        assert_eq!(run(8, near(7), 90), "70 80");
     }
 
     #[test]

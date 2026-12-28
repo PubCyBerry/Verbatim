@@ -217,8 +217,15 @@ fn the_session_gives_the_same_transcripts() {
         }
         let session = &mut open.as_mut().unwrap().1;
         let pcm = case.pcm();
-        let options =
-            Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
+        let options = Options {
+            language: Some(&case.language),
+            candidates: &[],
+            split: false,
+            said: "",
+            said_samples: 0,
+            style: case.style,
+            words: true,
+        };
         let go = AtomicBool::new(false);
         let result = session.transcribe(&pcm, &options, &go).unwrap();
         assert_eq!(result.text, case.text(), "{}", case.name());
@@ -275,8 +282,15 @@ fn saved_weights_give_the_same_transcripts() {
         let mut session = open(Some(Box::new(Failing { outputs: None })));
         let first = started.elapsed();
         assert!(!is_saved(&case.model, &dir, true));
-        let options =
-            Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
+        let options = Options {
+            language: Some(&case.language),
+            candidates: &[],
+            split: false,
+            said: "",
+            said_samples: 0,
+            style: case.style,
+            words: true,
+        };
         let pcm = case.pcm();
         let run = |session: &mut Session| {
             session.trim();
@@ -336,8 +350,15 @@ fn the_cpu_takes_over_when_the_external_encoder_fails() {
     let layer = |index: usize| case.floats(&format!("enc.block.{index}.out"));
     let recorded =
         [case.floats("dec.enc_out"), layer(Ctc::layer(&gguf).unwrap()), layer(Boundary::layer(&gguf).unwrap())];
-    let options =
-        Options { language: Some(&case.language), candidates: &[], split: false, style: case.style, words: true };
+    let options = Options {
+        language: Some(&case.language),
+        candidates: &[],
+        split: false,
+        said: "",
+        said_samples: 0,
+        style: case.style,
+        words: true,
+    };
     for outputs in [None, Some(recorded)] {
         let mut session = Session::open(&case.model, THREADS, Some(Box::new(Failing { outputs })), None).unwrap();
         assert!(session.has_external());
@@ -383,7 +404,15 @@ fn the_chosen_language_gives_the_same_text_as_when_it_is_given() {
         let pcm = case.pcm();
         let mut run = |language: Option<&str>, candidates: &[String], pcm: &[f32]| {
             session.trim();
-            let options = Options { language, candidates, split: true, style: case.style, words: true };
+            let options = Options {
+                language,
+                candidates,
+                split: true,
+                said: "",
+                said_samples: 0,
+                style: case.style,
+                words: true,
+            };
             session.transcribe(pcm, &options, &go).unwrap()
         };
         let given = run(Some(&case.language), &[], &pcm);
@@ -418,8 +447,15 @@ fn the_chosen_language_gives_the_same_text_as_when_it_is_given() {
         // 말하는 동안처럼 늘려 가며 전사해도 처음부터 전사한 것과 같다.
         session.trim();
         for end in (1..).map(|second| second * 16_000).take_while(|end| *end < pcm.len()).chain([pcm.len()]) {
-            let options =
-                Options { language: None, candidates: &phones[0], split: true, style: case.style, words: false };
+            let options = Options {
+                language: None,
+                candidates: &phones[0],
+                split: true,
+                said: "",
+                said_samples: 0,
+                style: case.style,
+                words: false,
+            };
             let partial = session.transcribe(&pcm[..end], &options, &go).unwrap();
             let chosen = partial.chosen.unwrap();
             assert!(end < 3 * 16_000 || chosen.language == case.language, "{} {end}: {chosen:?}", case.name());
@@ -457,7 +493,15 @@ fn two_languages_in_one_segment_are_both_written() {
     let go = AtomicBool::new(false);
     for (first, second, last) in [(&ko, &en, "en"), (&en, &ko, "ko")] {
         let pcm = [&first[..], second].concat();
-        let options = Options { language: None, candidates: &phone, split: true, style: korean.style, words: true };
+        let options = Options {
+            language: None,
+            candidates: &phone,
+            split: true,
+            said: "",
+            said_samples: 0,
+            style: korean.style,
+            words: true,
+        };
         session.trim();
         let whole = session.transcribe(&pcm, &options, &go).unwrap();
         println!("{}", whole.text);

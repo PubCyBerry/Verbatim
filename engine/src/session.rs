@@ -6,7 +6,15 @@ use verbatim_core::{
     vad::{VadConfig, VadEvent, VadSegmenter, ms_to_samples},
 };
 
-use crate::{Result, asr::AsrOptions, vad::Vad, worker::AsrWorker};
+use crate::{
+    Result,
+    asr::AsrOptions,
+    vad::Vad,
+    worker::{AsrWorker, Link},
+};
+
+/// 앞 구간의 끝과 지금 구간의 시작 사이가 이보다 길면 앞 구간을 함께 듣지 않는다.
+const NEAR_MS: u32 = 3_000;
 
 /// 녹음을 처리하면서 생기는 일. 구간 번호는 앱 전체에서 겹치지 않는다.
 #[derive(Debug)]
@@ -41,10 +49,10 @@ pub struct DictationSession<'a, E> {
     /// 열려 있거나 마지막으로 연 구간의 번호.
     id: i32,
     next_id: i32,
-    /// 마지막으로 닫은 구간의 번호.
-    closed: Option<i32>,
-    /// 지금 구간의 말이 이어지기 전의 구간의 번호. 말이 끊겼다가 시작됐으면 `None`.
-    before: Option<i32>,
+    /// 마지막으로 닫은 구간의 번호와 끝의 위치.
+    closed: Option<(i32, u64)>,
+    /// 지금 구간이 앞 구간과 어떻게 이어지는지.
+    link: Link,
     /// 침묵하는 동안 남겨 두는 샘플 수. 말이 시작되면 그 앞부분까지 구간에 넣는다.
     idle_keep: u64,
     last_partial_at: u64,
@@ -73,7 +81,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             id: first_id,
             next_id: first_id,
             closed: None,
-            before: None,
+            link: Link::default(),
             last_partial_at: 0,
         }
     }
@@ -81,6 +89,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
     /// 다음에 여는 구간부터 `id`보다 작은 번호를 쓰지 않는다. 열려 있는 구간의 번호는 그대로다.
     pub fn skip_to(&mut self, id: i32) {
         self.next_id = self.next_id.max(id);
+        // 다른 입력란으로 옮겼다.
+        self.closed = None;
     }
 
     /// 말하는 중인지 여부. 말끝까지 들어왔으면 false.
@@ -116,7 +126,9 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
     fn on_vad(&mut self, event: VadEvent) {
         match event {
             VadEvent::Start { start, follows, .. } => {
-                self.before = self.closed.filter(|_| follows);
+                let near = self.closed.filter(|(_, end)| start.saturating_sub(*end) <= ms_to_samples(NEAR_MS));
+                let id = |closed: Option<(i32, u64)>| closed.map(|(id, _)| id);
+                self.link = Link { follows: id(self.closed.filter(|_| follows)), near: id(near) };
                 (self.id, self.next_id) = (self.next_id, self.next_id + 1);
                 self.last_partial_at = start;
                 self.worker.speech_started();
@@ -129,8 +141,8 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 let options = (self.wishes)().options;
                 let (audio_ms, language) = (samples_to_ms(pcm.len()), options.language.clone());
                 (self.on_event)(SessionEvent::Closed { id, audio_ms, language });
-                self.worker.submit_final(id, self.before, pcm, options);
-                self.closed = Some(id);
+                self.worker.submit_final(id, self.link, pcm, options);
+                self.closed = Some((id, end));
             }
             VadEvent::Discard { .. } => {
                 self.worker.speech_dropped();
@@ -150,7 +162,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             return;
         }
         let pcm = self.buffer.copy_range(start, now);
-        if self.worker.offer_partial(self.id, self.before, pcm, options) {
+        if self.worker.offer_partial(self.id, self.link, pcm, options) {
             self.last_partial_at = now;
         }
     }
