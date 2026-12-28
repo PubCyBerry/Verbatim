@@ -80,7 +80,7 @@ impl Page for Dictation {
             // 첫 소리가 올 때까지, 그리고 공간이 모자라 그만 적은 뒤에도 자리를 비워 둔다. 없애면 말하는 글이 움직인다.
             (settings.tape && settings.keep != Keep::Never).then_some(Sound::Silent)
         } else {
-            self.paper.ear.sound(id, data.tape_ms(id), data, room.now)
+            self.paper.ear.sound(id, None, data.tape_ms(id), data, room.now)
         };
         let plan = self.paper.lay(Self::source(data), sound, foot, data, room);
         Plan { name: "받아쓰기".to_owned(), ..plan }
@@ -170,7 +170,15 @@ impl Paper {
             }
             "delete" => vec![
                 Act::Do(Order::Ask(Command::DeleteRecord(record))),
-                Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) },
+                Act::Notice {
+                    text: "기록을 지웠습니다".to_owned(),
+                    // 받아쓴 글이 하나도 없으면 되돌릴 것이 없다.
+                    undo: source
+                        .segments
+                        .iter()
+                        .any(|segment| segment.state == SegmentState::Done)
+                        .then_some(Command::RestoreRecord),
+                },
                 Act::Do(Order::Feel(Haptic::Discard)),
                 Act::Drop,
             ],

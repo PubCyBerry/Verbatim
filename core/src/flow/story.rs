@@ -382,6 +382,8 @@ impl Story {
             }
         }
         let anchor = match read {
+            // 맨 위를 보고 있으면 맨 위에 남는다. 첫 줄을 붙잡으면 그 위의 이름과 빈 곳이 늘어난 만큼 밀려, 글의 위에 있던 것이 가려진다.
+            _ if view.top <= -view.above => None,
             // 줄이 다시 나뉘었으면 맨 위에 보이던 줄의 첫 글자가 있는 줄을 그 자리에 둔다.
             Some(Held { key, at, below, .. }) => {
                 let new = news.iter().find(|new| new.same.is_some_and(|i| home.get(&key) == Some(&i)));
@@ -390,8 +392,6 @@ impl Story {
                     new.y + inside - below - view.top
                 })
             }
-            // 맨 위를 보고 있으면 맨 위에 남는다. 첫 줄을 붙잡으면 그 위에 생긴 화자의 이름만큼 밀려, 글의 위에 있던 것이 가려진다.
-            None if view.top <= -view.above => None,
             None => anchor(&news, &old_places, size, view),
         };
         let anchor = anchor.unwrap_or(0.0);

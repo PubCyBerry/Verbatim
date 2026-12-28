@@ -343,6 +343,7 @@ pub fn record_row(
     let mut facts = vec![data.clock(summary.id), fmt::duration(summary.audio_ms)];
     facts.extend((summary.speakers > 1).then(|| format!("화자 {}명", summary.speakers)));
     facts.extend((summary.source == Source::Keyboard).then(|| "키보드".to_owned()));
+    facts.extend(summary.file.then(|| "파일".to_owned()));
     let name = format!("{}, {}", preview.text, facts.join(", "));
     let facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
 

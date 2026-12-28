@@ -6,6 +6,7 @@ use verbatim_core::{
     catalog,
     device::Device,
     fmt,
+    import::Step,
     ipc::Command,
     paint::{Color, Face, Icon, Pose, Rect, Style},
     record::{DAYS, Week},
@@ -53,8 +54,12 @@ impl Page for Home {
         stack.items.push(
             text(Id::one("heading"), "Verbatim", at, HEAD, room.colors.ink, room).node(Role::Heading, "Verbatim"),
         );
+        let fresh = matches!(data.state.engine, Engine::NoModel);
+        if !fresh {
+            import(&data.state, height, &mut stack, room);
+        }
         stack.y += height;
-        if matches!(data.state.engine, Engine::NoModel) {
+        if fresh {
             self.welcome(&data.state, &mut stack, room);
         } else {
             stack.space(20.0, room);
@@ -66,13 +71,18 @@ impl Page for Home {
             stack.space(32.0, room);
             model(&data.state, &mut stack, room);
             self.diarizer(&data.state, &mut stack, room);
+            unlisted(&data.state, &mut stack, room);
             recent(data, &mut stack, room);
         }
         Plan { name: "홈".to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
-        if name == "record" { open_record(number, data) } else { Vec::new() }
+        match name {
+            "record" => open_record(number, data),
+            "file" => open_file(number),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -169,6 +179,45 @@ fn unread(stack: &mut Stack) {
     if let Some(item) = stack.items.last_mut() {
         item.node = None;
     }
+}
+
+/// 음성 파일의 기록을 연다. 받아쓰는 동안에는 목록에 없어 펼칠 줄이 없다.
+pub(crate) fn open_file(id: u64) -> Vec<Act> {
+    vec![Act::Do(Order::Ask(Command::OpenRecord(id))), Act::Open(PageName::Record(id))]
+}
+
+/// 제목의 오른쪽에 두는, 음성 파일을 골라 받아쓰는 버튼. 받아쓰는 동안에는 진행을 적고 그 기록을 연다. `height`는 제목의 높이다.
+fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
+    let (name, act) = match &state.importing {
+        Some(file) => {
+            let name = match file.step {
+                Step::Copying => "가져오는 중".to_owned(),
+                Step::Splitting => "화자 나누는 중".to_owned(),
+                Step::Writing | Step::Resting => format!("받아쓰는 중 {}%", file.percent()),
+            };
+            (name, Act::Own("file", file.record))
+        }
+        None => ("파일 받아쓰기".to_owned(), Act::Do(Order::Ask(Command::PickFile))),
+    };
+    let button = Button::new(Id::one("import"), name, act).small();
+    let (wide, tall) = button.size(room);
+    let title = stack.items.last().map_or(0.0, |item| item.rect.w);
+    if title + room.dp(16.0) + wide <= stack.width {
+        let at = (stack.left + stack.width - wide, stack.y + (height - tall) / 2.0);
+        stack.items.push(Item { glides: false, ..button.place(at, None, room) });
+        return;
+    }
+    // 글자가 커서 옆에 들어가지 않으면 제목의 아래에 놓는다.
+    let top = stack.y + height + room.dp(8.0);
+    stack.items.push(button.place((stack.left, top), None, room));
+    stack.y += room.dp(8.0) + tall;
+}
+
+/// 기록을 남기지 않는 설정에서 방금 받아쓴 음성 파일. 목록에 없어 여기에서만 다시 연다.
+fn unlisted(state: &State, stack: &mut Stack, room: &mut Room) {
+    let Some(id) = state.unkept else { return };
+    stack.space(32.0, room);
+    stack.button(Button::new(Id::one("unkept"), "방금 받아쓴 파일 보기", Act::Own("file", id)), room);
 }
 
 /// 아직 받아쓴 것이 없을 때의 안내.
