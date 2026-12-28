@@ -263,7 +263,7 @@ fn is_verb(word: &str) -> bool {
 }
 
 /// 낱말 목록에 있는 명사이거나 거기에 조사가 붙은 말인지 여부.
-fn is_noun(word: &str) -> bool {
+pub fn is_noun(word: &str) -> bool {
     lexicon::contains(word) && !may_end_clause(word) || {
         let (stem, josa) = split_josa(word);
         !josa.is_empty() && lexicon::contains(stem)

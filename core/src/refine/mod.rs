@@ -5,6 +5,7 @@
 //!
 //! 고친 곳은 모두 [`Edit`]로 남는다. 화면은 이것으로 뺀 말을 보여 주고, 골라서 되돌릴 수 있다.
 
+mod chatter;
 mod doc;
 mod edit;
 mod filler;
@@ -103,12 +104,29 @@ pub fn refine(text: &str, words: &[Word], language: Option<&str>, rules: Rules) 
 ///
 /// 표가 없는 언어의 구간은 고치지 않고, 그 앞과 뒤의 구간도 이어진 글로 보지 않는다. 결과는 구간마다 하나씩이다. 앞 구간과 줄을 나눠야 하는 구간은 글이 줄바꿈으로 시작한다.
 pub fn refine_all(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
-    let speaks = |piece: &Piece| Doc::speaks(piece.text, piece.language);
-    let runs = pieces.chunk_by(|a, b| speaks(a) == speaks(b));
-    runs.flat_map(|run| refine_run(run, if speaks(&run[0]) { rules } else { Rules::NONE })).collect()
+    refine_runs(pieces, rules, None)
 }
 
-fn refine_run(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
+/// 여러 명이 말한 기록에서 한 사람이 이어 말한 구간들을 다듬는다. "그 우리가"의 "그"처럼 뜻이 있는 말로도 쓰는 군말까지 뺀다.
+///
+/// `before`는 구간마다 바로 앞에서 누구든 한 말이다. 상대의 말을 받아 "그 견적서"라고 할 수 있다.
+pub fn refine_talk(pieces: &[Piece], before: &[String], rules: Rules) -> Vec<Refined> {
+    refine_runs(pieces, rules, Some(before))
+}
+
+fn refine_runs(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Refined> {
+    let speaks = |piece: &Piece| Doc::speaks(piece.text, piece.language);
+    let mut at = 0;
+    let runs = pieces.chunk_by(|a, b| speaks(a) == speaks(b));
+    runs.flat_map(|run| {
+        let talk = talk.map(|before| &before[at.min(before.len())..]);
+        at += run.len();
+        refine_run(run, if speaks(&run[0]) { rules } else { Rules::NONE }, talk)
+    })
+    .collect()
+}
+
+fn refine_run(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Refined> {
     let mut doc = Doc::new(pieces);
     if rules != Rules::NONE {
         if rules.fillers {
@@ -124,6 +142,10 @@ fn refine_run(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
         // "I mean"처럼 고친 말 앞에도 쓰는 간투어는 고친 말을 찾은 뒤에 뺀다.
         if rules.fillers {
             filler::phrases(&mut doc);
+            if let Some(before) = talk {
+                doc.hear(pieces);
+                chatter::run(&mut doc, before);
+            }
         }
         if rules.repeats {
             repeat::run(&mut doc);
