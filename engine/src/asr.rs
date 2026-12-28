@@ -124,7 +124,7 @@ impl Transcript {
         let cut = again.truncated() && !self.truncated();
         // 긴 말을 정상으로 마치고도 글을 거의 다 빠뜨리는 모델이 있다.
         let (length, before) = (spoken_length(&again.text), spoken_length(&self.text));
-        let lost = before > LONG_TEXT && 2 * length < before;
+        let lost = !self.truncated() && before > LONG_TEXT && 2 * length < before;
         let better = again.usable() && !again.text.trim().is_empty() && !cut && !lost;
         let times = Self {
             wall_ms: self.wall_ms + spent_ms,
@@ -555,6 +555,11 @@ mod tests {
         assert!(!replaced(long, "감사합니다."));
         assert!(!replaced("We will meet at the main hall tomorrow and go over the papers.", "Thank you."));
         assert!(replaced(long, "내일 세 시에 본관 회의실에서 만나 자료를 보고 정합니다."));
+        // 되풀이하다가 끊긴 글은 길어도 온전하지 않다.
+        for stop in [Stop::Repeated, Stop::Limit] {
+            let first = Transcript { stop: Some(stop), ..Transcript::written(long, 20_000, 100) };
+            assert!(first.rewritten(Transcript::written("감사합니다.", 20_000, 100), 1).1);
+        }
         // 짧은 글은 견주지 않는다.
         assert!(replaced("음 그러니까 그 네.", "네."));
         // 숫자로 적으면 글자가 적다.

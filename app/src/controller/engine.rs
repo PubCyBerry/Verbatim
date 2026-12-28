@@ -170,6 +170,8 @@ impl Controller {
                 );
                 let asr = engine.asr.clone();
                 *self.engine.write().unwrap() = Some(engine);
+                // 여는 동안 입력란을 떠났으면 모아 둔 말을 다시 받아쓰지 않는다.
+                self.stop_rewriting(self.plain_before.load(Ordering::SeqCst));
                 self.view.update(|s| {
                     s.engine = state::Engine::Ready(ready);
                     // 가중치는 처음 전사할 때 메모리에 올라오므로 그 전의 값은 보여 주지 않는다.

@@ -311,8 +311,14 @@ impl Controller {
     /// 음성 키보드가 닫혔거나 입력란을 떠났을 때 부른다. 이미 한 말은 다시 받아쓰지 않고 처음 모델의 글로 바로 확정한다.
     pub fn settle_typing(&self) {
         if let Some(before) = self.end_of_typing() {
-            self.with_worker(|worker| worker.settle(before));
+            self.stop_rewriting(before);
         }
+    }
+
+    /// 번호가 `before`보다 작은 구간은 처음 모델의 글로 확정한다.
+    pub(super) fn stop_rewriting(&self, before: i32) {
+        self.plain_before.fetch_max(before, Ordering::SeqCst);
+        self.with_worker(|worker| worker.settle(before));
     }
 
     /// 음성 키보드로 지금까지 한 말의 구간은 모두 이보다 번호가 작다. 기다리는 말이 없으면 `None`.
@@ -328,7 +334,7 @@ impl Controller {
     pub fn settle_forgotten(&self, forgotten: impl Fn(i32) -> bool) {
         let id = self.rewriting.load(Ordering::SeqCst);
         if id >= 0 && forgotten(id) && self.view.typed().iter().any(|s| s.id == id && s.pending()) {
-            self.with_worker(|worker| worker.settle(id + 1));
+            self.stop_rewriting(id + 1);
         }
     }
 
@@ -367,6 +373,7 @@ impl Controller {
         // 견주느라 닫은 모델은 멈춘 뒤에 다시 열린다. 그동안 한 말은 모아 둔다.
         self.stop_comparing();
         let first = self.next_segment.load(Ordering::Relaxed);
+        self.plain_before.fetch_min(first, Ordering::SeqCst);
         self.with_worker(|worker| worker.rewrite_from(first));
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
@@ -554,7 +561,9 @@ impl Controller {
 
     pub(super) fn on_asr(&self, event: AsrEvent) {
         match event {
-            AsrEvent::Pending(count) => self.view.update(|s| s.pending_finals = count),
+            AsrEvent::Pending(count, rewriting) => {
+                self.view.update(|s| (s.pending_finals, s.rewriting) = (count, rewriting));
+            }
             AsrEvent::Partial { id, result } => {
                 info!(
                     "Verbatim",
@@ -731,7 +740,7 @@ impl Controller {
     }
 
     /// 확정된 구간 하나의 글을 다듬는다. 언어는 그 사이에 바뀌었을 수 있으므로 설정이 아니라 구간에 적어 둔 것을 쓴다.
-    fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
+    pub(super) fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
         let rules = self.view.settings().rules();
         let rules = match owner.source {
             Source::Keyboard => rules.for_field(*self.field.lock().unwrap()),

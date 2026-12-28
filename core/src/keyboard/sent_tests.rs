@@ -162,3 +162,32 @@ fn closing_while_it_is_written_again_leaves_the_whole_first_text() {
         assert_eq!(keyboard.input.text(), "내일 세 시에 본관에서 봐", "{app:?} {shown}");
     }
 }
+
+/// 쉬었다가 둘째 문장을 말하는 도중이나 말한 뒤에 바로 보내도 두 문장이 모두 보내진다. 둘째 말이 시작되면 첫 문장은 처음 글로 확정된다.
+#[test]
+fn sending_after_a_second_sentence_sends_both() {
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for finished in [false, true] {
+            let mut keyboard = rewriting(app);
+            keyboard.listening = true;
+            keyboard.next = 2;
+            keyboard.hear(&heard(0, SegmentState::Done, "내일 세 시에 본관에서 봐."));
+            keyboard.hear(&heard(1, SegmentState::Listening, "자료도 가져와"));
+            if finished {
+                keyboard.listening = false;
+                keyboard.hear(&heard(1, SegmentState::Queued, "자료도 가져와 줘"));
+            }
+            keyboard.wait(100);
+            let sent = keyboard.input.text();
+            let second = if finished { "자료도 가져와 줘" } else { "자료도 가져와" };
+            assert_eq!(sent, format!("내일 세 시에 본관에서 봐. {second}"), "{app:?}");
+            keyboard.touch();
+            keyboard.input.clear();
+            keyboard.reopen_once();
+            keyboard.wait(100);
+            keyboard.hear(&heard(1, SegmentState::Done, "자료도 가져와 주세요."));
+            keyboard.wait(1500);
+            assert_eq!(keyboard.input.text(), "", "{app:?} {finished}");
+        }
+    }
+}
