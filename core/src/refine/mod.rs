@@ -17,8 +17,11 @@ mod range;
 mod repair;
 mod repeat;
 mod restate;
+mod stops;
 pub(crate) mod value;
 pub(crate) mod words;
+
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -104,29 +107,44 @@ pub fn refine(text: &str, words: &[Word], language: Option<&str>, rules: Rules) 
 ///
 /// 표가 없는 언어의 구간은 고치지 않고, 그 앞과 뒤의 구간도 이어진 글로 보지 않는다. 결과는 구간마다 하나씩이다. 앞 구간과 줄을 나눠야 하는 구간은 글이 줄바꿈으로 시작한다.
 pub fn refine_all(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
-    refine_runs(pieces, rules, None)
+    refine_runs(pieces, rules, Around::default())
+}
+
+/// 구간들의 둘레에서 안 것.
+#[derive(Clone, Copy, Default)]
+pub struct Around<'a> {
+    /// 여러 명이 말한 기록이면, 구간마다 바로 앞에서 누구든 한 말.
+    pub before: Option<&'a [String]>,
+    /// 구간마다 말한 시간(ms). 비어 있으면 구간의 끝에 찍힌 마침표를 그대로 둔다.
+    pub spans: &'a [Range<u64>],
+}
+
+/// 기록에서 한 사람이 이어 말한 구간들을 다듬는다. [`refine_all`]에 더해 구간의 둘레를 보고 문장 가운데에 찍힌 마침표를 뺀다.
+pub fn refine_record(pieces: &[Piece], around: Around, rules: Rules) -> Vec<Refined> {
+    refine_runs(pieces, rules, around)
 }
 
 /// 여러 명이 말한 기록에서 한 사람이 이어 말한 구간들을 다듬는다. "그 우리가"의 "그"처럼 뜻이 있는 말로도 쓰는 군말까지 뺀다.
 ///
 /// `before`는 구간마다 바로 앞에서 누구든 한 말이다. 상대의 말을 받아 "그 견적서"라고 할 수 있다.
 pub fn refine_talk(pieces: &[Piece], before: &[String], rules: Rules) -> Vec<Refined> {
-    refine_runs(pieces, rules, Some(before))
+    refine_runs(pieces, rules, Around { before: Some(before), spans: &[] })
 }
 
-fn refine_runs(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Refined> {
+fn refine_runs(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
     let speaks = |piece: &Piece| Doc::speaks(piece.text, piece.language);
     let mut at = 0;
     let runs = pieces.chunk_by(|a, b| speaks(a) == speaks(b));
     runs.flat_map(|run| {
-        let talk = talk.map(|before| &before[at.min(before.len())..]);
+        let before = around.before.map(|before| &before[at.min(before.len())..]);
+        let here = Around { before, spans: &around.spans[at.min(around.spans.len())..] };
         at += run.len();
-        refine_run(run, if speaks(&run[0]) { rules } else { Rules::NONE }, talk)
+        refine_run(run, if speaks(&run[0]) { rules } else { Rules::NONE }, here)
     })
     .collect()
 }
 
-fn refine_run(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Refined> {
+fn refine_run(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
     let mut doc = Doc::new(pieces);
     if rules != Rules::NONE {
         if rules.fillers {
@@ -142,7 +160,7 @@ fn refine_run(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Re
         // "I mean"처럼 고친 말 앞에도 쓰는 간투어는 고친 말을 찾은 뒤에 뺀다.
         if rules.fillers {
             filler::phrases(&mut doc);
-            if let Some(before) = talk {
+            if let Some(before) = around.before {
                 doc.hear(pieces);
                 chatter::run(&mut doc, before);
             }
@@ -159,6 +177,10 @@ fn refine_run(pieces: &[Piece], rules: Rules, talk: Option<&[String]>) -> Vec<Re
         }
         if rules.layout {
             layout::run(&mut doc);
+        }
+        // 다른 규칙은 구간의 끝을 문장의 끝으로 보고 만들었으므로 맨 뒤에 뺀다.
+        if rules.notation {
+            stops::run(&mut doc, around.spans);
         }
     }
     doc.finish(pieces)
