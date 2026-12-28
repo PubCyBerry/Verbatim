@@ -198,8 +198,11 @@ impl Pattern<'_> {
         let vowels = || found.iter().zip(&self.form).all(|(l, f)| sound::vowel(l.char) == sound::vowel(f.char));
         let after = &text[found[found.len() - 1].end..];
         let after = if self.titled { after.strip_prefix('님').unwrap_or(after) } else { after };
+        // "소니사에서"는 "손이사"가 아니라 회사다.
+        let place = || self.titled && names_place(after);
         vowels()
             && ends_word(after)
+            && !place()
             && self.spaced_alike(found, after)
             && sound::read(found.iter().map(|letter| letter.char)).as_ref() == Some(sound)
     }
@@ -285,6 +288,12 @@ fn ends_word(after: &str) -> bool {
     }
     let rest = after.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
     PARTICLES.split_whitespace().any(|particle| particle == rest)
+}
+
+/// 앞말이 사람이 아니라 곳임을 알려 주는 조사로 시작하는지 여부. "에게"는 사람의 뒤에 온다.
+fn names_place(after: &str) -> bool {
+    let josa = after.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+    ["에", "에는", "에도", "에만", "에서", "에서는", "에서도", "에서만"].contains(&josa)
 }
 
 fn letters(text: &str) -> Vec<Letter> {
@@ -481,6 +490,7 @@ mod tests {
             ("이미사님께 여쭤볼게요", "임이사님께 여쭤볼게요"),
             ("시니사 자리예요", "신 이사 자리예요"),
             ("베대리한테 줘", "배대리한테 줘"),
+            ("유니사에게 물어봐", "윤이사에게 물어봐"),
         ] {
             assert_eq!(fixed(text, &entries), wanted);
         }
@@ -489,6 +499,9 @@ mod tests {
             ("정이사", "정의사가 왔어"),
             ("백이사", "배기사님이 왔어"),
             ("체부장", "채부장이 왔어"),
+            // 회사다.
+            ("손이사", "소니사에서 견적이 왔어요"),
+            ("손이사", "소니사에는 없대요"),
             // 더 긴 말이거나 띄어 쓴 다른 말이다.
             ("윤이사", "유니사업부에서 왔어"),
             ("임이사", "이미 사 왔어"),
