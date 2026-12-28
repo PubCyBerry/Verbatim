@@ -425,9 +425,9 @@ pub struct State {
     pub held: bool,
     /// 마지막으로 마이크를 켠 쪽.
     pub by: Source,
-    /// 듣기 시작한 시각(epoch ms).
+    /// 듣기 시작한 시각(epoch ms). 첫 소리가 들어오면 그때로 고친다.
     pub recording_since: u64,
-    /// 듣고 있지만 시스템이 소리 대신 무음을 주는 까닭. 소리가 들리면 `None`.
+    /// 마이크를 켰지만 들리지 않는 까닭. 소리가 들리면 `None`.
     pub unheard: Option<Unheard>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
@@ -450,9 +450,13 @@ pub struct State {
     pub candidates: Vec<String>,
 }
 
-/// 시스템이 마이크의 소리 대신 무음을 주는 까닭.
+/// 마이크를 켰지만 들리지 않는 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unheard {
+    /// 마이크를 켰지만 첫 소리가 아직 들어오지 않았다. 이때 한 말은 잘리므로 듣는 중으로 보이지 않는다.
+    Opening,
+    /// [`Self::Opening`]이 눈에 띄게 길어졌다.
+    Slow,
     /// 통화나 다른 앱이 마이크를 쓴다.
     Taken,
     /// 기기의 마이크 접근을 꺼 두었거나, 시스템이 이 앱에 마이크를 주지 않는다.
@@ -460,9 +464,11 @@ pub enum Unheard {
 }
 
 impl Unheard {
-    /// "듣는 중"과 파형의 자리에 적는 글.
+    /// "듣는 중"과 파형의 자리에 적는 글. 곧 지나갈 것이면 비어 있다. 글이 잠깐 나왔다 사라지면 깜박여 보인다.
     pub fn text(self) -> &'static str {
         match self {
+            Self::Opening => "",
+            Self::Slow => "마이크 여는 중",
             Self::Taken => "다른 앱이 마이크 쓰는 중",
             Self::Blocked => "마이크를 쓸 수 없음",
         }

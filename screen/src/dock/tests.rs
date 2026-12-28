@@ -202,6 +202,15 @@ fn listening_goes_on_when_another_page_is_open() {
 fn the_bar_says_why_nothing_is_heard() {
     let mut rig = Rig::new(SHAPE);
     rig.listen(true, 1000);
+    // 마이크를 여는 동안에는 적는 것이 없고, 길어지면 적는다.
+    rig.state.unheard = Some(Unheard::Opening);
+    rig.tell(1200);
+    rig.frame(1300);
+    rig.at("완료");
+    rig.state.unheard = Some(Unheard::Slow);
+    rig.tell(1400);
+    rig.frame(1500);
+    rig.at("마이크 여는 중");
     rig.state.unheard = Some(Unheard::Taken);
     rig.tell(2000);
     rig.frame(3000);
