@@ -1,7 +1,7 @@
 //! 구간의 글을 이어 읽는 문단으로 묶는다.
 
 use crate::{
-    speaker::{self, Cast},
+    speaker::{self, Cast, SpeakerRun},
     state::{Segment, SegmentState},
     text,
 };
@@ -73,12 +73,15 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
 pub fn runs(segment: &Segment, cast: &Cast) -> Vec<(Option<i32>, String)> {
     // 맨 앞의 줄바꿈은 새 문단이라는 표시다. 글에 남기면 문단의 위에 빈 줄이 생긴다.
     let text = segment.text.trim_start_matches('\n');
-    let turns = cast.turns(&segment.turns);
-    if turns.is_empty() {
+    if cast.turns(&segment.turns).is_empty() {
         return vec![(None, text.to_owned())];
     }
-    let runs = speaker::split(text, &segment.words, &turns);
-    runs.into_iter().map(|run| (Some(run.speaker), run.text)).collect()
+    speaker_runs(segment, cast).into_iter().map(|run| (Some(run.speaker), run.text)).collect()
+}
+
+/// 화자가 바뀌는 곳에서 나눈 글과 그 단어들. 화자를 보여 주지 않으면 비어 있다.
+pub(crate) fn speaker_runs(segment: &Segment, cast: &Cast) -> Vec<SpeakerRun> {
+    speaker::split(segment.text.trim_start_matches('\n'), &segment.words, &cast.turns(&segment.turns))
 }
 
 fn ended(paragraph: &Paragraph) -> bool {

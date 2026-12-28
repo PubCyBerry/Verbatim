@@ -6,6 +6,7 @@ use crate::{
     catalog::Model,
     dictionary::Entry,
     haptic::Haptic,
+    moves::Reach,
     phrases::Phrase,
     record::{Record, Summary, Usage},
     settings::Change,
@@ -43,6 +44,19 @@ pub enum Command {
         speaker: i32,
         name: String,
     },
+    /// 화자 `from`의 글 가운데 `reach`만큼을 화자 `to`의 글로 바꾼다. `to`가 `None`이면 새 화자의 글로 바꾼다.
+    ///
+    /// `from`은 화면에 보인 문단의 화자([`Paragraph::speaker`](crate::prose::Paragraph::speaker))다. 화자가 한 명이라 이름을 보여 주지
+    /// 않은 기록이면 `None`이다. 받아쓰고 있는 기록이면 [`Event::Segments`]로, 저장한 기록이면 [`Event::Record`]로 답한다. 그 사이에
+    /// 글이 바뀌어 그 자리에 `from`의 글이 없으면 바꾸지 않고 [`Event::Notice`]로 알린다.
+    MoveSpeaker {
+        record: u64,
+        from: Option<i32>,
+        to: Option<i32>,
+        reach: Reach,
+    },
+    /// 이 기록에서 마지막으로 한 [`Command::MoveSpeaker`]를 되돌린다. 답은 `MoveSpeaker`와 같다.
+    UndoMoveSpeaker(u64),
     /// 구간 하나를 말한 그대로의 글로 바꾸거나(`said`), 다시 다듬은 글로 바꾼다.
     ///
     /// 받아쓰고 있는 기록이면 [`Event::Segment`]로, 저장한 기록이면 [`Event::Record`]로 답한다.

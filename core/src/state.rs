@@ -81,8 +81,20 @@ pub struct Segment {
     pub aligning: bool,
     /// 이 구간에서 누가 언제 말했는지. 화자 구분을 쓰지 않았거나 구하지 못했으면 비어 있다.
     pub turns: Vec<SpeakerTurn>,
+    /// 사용자가 화자를 바꾼 기록이면, 바꾸기 전에 모델이 구한 값. [`Self::turns`]에는 바꾼 것이 있다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard: Option<Heard>,
     /// 화자 구분 모델이 화자를 구하는 중.
     pub labeling: bool,
+}
+
+/// 사용자가 화자를 바꾸기 전에 모델이 구한 값.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heard {
+    pub turns: Vec<SpeakerTurn>,
+    /// 말한 시간이 짧아도 숨기지 않을 화자.
+    pub seen: Vec<i32>,
 }
 
 impl Segment {
@@ -97,6 +109,16 @@ impl Segment {
     /// 모델이 되풀이에 빠졌거나 한도에 닿아 멈춘 글인지 여부. 온전해 보여도 뒤가 없거나 숫자가 틀릴 수 있다.
     pub fn cut_short(&self) -> bool {
         self.state == SegmentState::Done && self.note.is_some()
+    }
+
+    /// 모델이 구한 화자를 넣는다. 사용자가 바꾼 것은 [`Record::place`](crate::record::Record::place)가 다시 적용한다.
+    pub fn hear(&mut self, turns: Vec<SpeakerTurn>) {
+        (self.turns, self.heard) = (turns, None);
+    }
+
+    /// 모델이 구한 화자.
+    pub fn heard(&self) -> &[SpeakerTurn] {
+        self.heard.as_ref().map_or(&self.turns, |heard| &heard.turns)
     }
 
     /// 말한 그대로의 글.
