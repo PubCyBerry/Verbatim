@@ -15,6 +15,32 @@ pub const MIN_TURN_MS: i64 = 200;
 /// 단어가 어느 화자의 발화 시간과도 겹치지 않을 때, 이 거리 안에 있는 가장 가까운 발화의 화자를 쓴다.
 pub const NEAREST_MS: i64 = 300;
 
+/// 한 사람이 말하는 도중에 다른 화자로 잡힌 조각이 이보다 길면(ms) 그대로 둔다.
+const MAX_FLIP_MS: i64 = 1500;
+
+/// 그 조각을 말하는 동안 앞뒤 화자가 적어도 이만큼(%)은 말하고 있어야 앞뒤 화자의 글로 본다.
+///
+/// 모델이 한 사람의 말에 다른 화자를 겹쳐 잡으면 거의 모두 겹치고, 정말 끼어든 말은 앞사람이 잠깐 쉬거나 말을 마친 때가 많다.
+const MIN_FLIP_PERCENT: i64 = 90;
+
+/// 남이 말하는 도중에 끼어들어 하는 짧은 대답. 부호가 없어도 앞사람의 문장에 붙이지 않는다.
+const REPLIES: [&str; 14] = [
+    "네",
+    "예",
+    "응",
+    "아",
+    "네네",
+    "예예",
+    "네네네",
+    "예예예",
+    "그렇죠",
+    "맞아요",
+    "맞습니다",
+    "그럼요",
+    "그래요",
+    "그렇군요",
+];
+
 /// 말한 시간의 합이 이보다 짧은 화자는 잘못 잡힌 것으로 본다.
 const MIN_SPEAKER_MS: i64 = 600;
 
@@ -121,6 +147,7 @@ pub fn dominant(turns: &[SpeakerTurn]) -> Option<i32> {
 /// `text`를 화자가 바뀌는 곳에서 나눈다.
 ///
 /// 단어 타임스탬프가 있으면 단어마다 발화 시간이 가장 많이 겹치는 화자를 고르고, 같은 화자가 이어진 단어를 한 덩어리로 묶는다.
+/// 한 사람이 말하는 도중에 한두 단어만 다른 화자로 잡힌 것은 그 사람의 글로 본다([`mend`]).
 /// 단어 타임스탬프가 없으면 가장 오래 말한 화자 한 명의 글로 본다. `turns`가 비어 있으면 빈 목록.
 pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRun> {
     let Some(main) = dominant(turns) else {
@@ -130,19 +157,29 @@ pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRu
         return vec![SpeakerRun { speaker: main, text: text.to_owned() }];
     }
 
+    // 원문의 띄어쓰기와 문장 부호를 지키려고 단어가 글의 어디에 있는지 찾는다. 찾지 못하면 단어를 공백으로 잇는다.
+    let offsets = locate(text, words);
+    // 단어에는 부호가 없고 글에만 있을 수 있다.
+    let marks: Vec<Mark> = (0..words.len())
+        .map(|i| {
+            Mark::of(match &offsets {
+                Some(offsets) => &text[offsets[i]..offsets.get(i + 1).copied().unwrap_or(text.len())],
+                None => &words[i].text,
+            })
+        })
+        .collect();
+
     // 화자를 알 수 없는 단어는 앞 단어의 화자를, 맨 앞의 알 수 없는 단어는 뒤에 처음 나오는 화자를 따른다.
-    let known: Vec<Option<i32>> = words.iter().map(|w| speaker_at(w.start_ms, w.end_ms, turns)).collect();
+    let known = choose(words, turns, &marks);
     let mut previous = known.iter().flatten().next().copied().unwrap_or(main);
-    let speakers: Vec<i32> = known
+    let mut speakers: Vec<i32> = known
         .into_iter()
         .map(|speaker| {
             previous = speaker.unwrap_or(previous);
             previous
         })
         .collect();
-
-    // 원문의 띄어쓰기와 문장 부호를 지키려고 단어가 글의 어디에 있는지 찾는다. 찾지 못하면 단어를 공백으로 잇는다.
-    let offsets = locate(text, words);
+    mend(&mut speakers, words, turns, &marks);
 
     let mut runs = Vec::new();
     let mut first = 0;
@@ -166,6 +203,117 @@ pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRu
     runs
 }
 
+/// 글에서 본 단어의 모습.
+#[derive(Clone, Copy)]
+struct Mark {
+    /// 문장을 끝맺는지 여부.
+    ends: bool,
+    /// 남의 말에 끼어들어 하는 짧은 대답인지 여부.
+    reply: bool,
+}
+
+impl Mark {
+    fn of(text: &str) -> Self {
+        let word = text.trim_matches(|c: char| !c.is_alphanumeric());
+        Self { ends: ends_sentence(text), reply: REPLIES.contains(&word) }
+    }
+}
+
+/// 단어마다 발화 시간이 가장 많이 겹치는 화자. 알 수 없으면 `None`.
+///
+/// 두 화자와 똑같이 겹친 단어는 글을 보고 정한다. 말이 넘어가는 자리에서는 두 사람의 발화가 겹쳐 잡히므로, 앞에서 하던 문장은 끝날
+/// 때까지 앞사람의 것이고 그 뒤는 뒷사람의 것이다. 대답만 겹쳤으면 앞사람이 아닌 쪽이 한 말이다.
+fn choose(words: &[Word], turns: &[SpeakerTurn], marks: &[Mark]) -> Vec<Option<i32>> {
+    let closest: Vec<Vec<i32>> = words.iter().map(|word| closest(word.start_ms, word.end_ms, turns)).collect();
+    let mut chosen: Vec<Option<i32>> = closest
+        .iter()
+        .map(|speakers| match speakers[..] {
+            [speaker] => Some(speaker),
+            _ => None,
+        })
+        .collect();
+    let mut first = 0;
+    while first < words.len() {
+        if closest[first].len() < 2 {
+            first += 1;
+            continue;
+        }
+        let end = (first..words.len()).find(|&i| closest[i].len() < 2).unwrap_or(words.len());
+        let before = chosen[..first].iter().rev().flatten().next().copied();
+        let after = chosen[end..].iter().flatten().next().copied();
+        let continues = first > 0 && !marks[first - 1].ends;
+        let turned = if continues { (first..end).find(|&i| marks[i].ends).map_or(end, |i| i + 1) } else { first };
+        let mut start = first;
+        for sentence in marks[first..end].split_inclusive(|mark| mark.ends) {
+            // 앞에서 하던 문장의 끝("그게 맞습니다.")일 수도 있다. 앞뒤가 같은 사람일 때만 끼어든 대답으로 본다.
+            let ends = sentence.iter().any(|mark| mark.ends);
+            let ending = start == first && continues && ends && before != after;
+            let replied = !ending && before.is_some() && sentence.iter().all(|mark| mark.reply);
+            for i in start..start + sentence.len() {
+                let speakers = &closest[i];
+                let [one, other] = if i < turned { [before, after] } else { [after, before] };
+                let fits = |speaker: &i32| speakers.contains(speaker);
+                chosen[i] = if replied {
+                    speakers.iter().copied().find(|&speaker| Some(speaker) != before)
+                } else {
+                    one.filter(fits).or(other.filter(fits)).or(speakers.first().copied())
+                };
+            }
+            start += sentence.len();
+        }
+        first = end;
+    }
+    chosen
+}
+
+/// 한 사람이 말하는 도중에 다른 화자로 잡힌 짧은 조각을 그 사람의 글로 바꾼다.
+///
+/// 앞뒤가 같은 화자이고, 문장을 끝맺지 않고, 대답이 아니고, 그동안 앞뒤 화자도 말하고 있던 조각만 바꾼다. 하나라도 아니면 정말
+/// 끼어든 말일 수 있다.
+fn mend(speakers: &mut [i32], words: &[Word], turns: &[SpeakerTurn], marks: &[Mark]) {
+    loop {
+        // 바뀌는 곳마다 앞에서부터의 범위.
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        for i in 0..speakers.len() {
+            match runs.last_mut() {
+                Some(run) if speakers[run.start] == speakers[i] => run.end = i + 1,
+                _ => runs.push(i..i + 1),
+            }
+        }
+        let flip = |around: &[std::ops::Range<usize>]| {
+            let [before, run, after] = around else { return None };
+            let speaker = speakers[before.start];
+            let inside = &marks[run.clone()];
+            let replied = inside.iter().all(|mark| mark.reply);
+            if speaker != speakers[after.start] || replied || inside.iter().any(|mark| mark.ends) {
+                return None;
+            }
+            let (start, end) =
+                (words[run.start].start_ms, words[run.end - 1].end_ms.max(words[run.start].start_ms + 1));
+            let length = end - start;
+            let spoken = overlap(start, end, turns.iter().filter(|turn| turn.speaker == speaker));
+            let fits = length <= MAX_FLIP_MS && spoken * 100 >= length * MIN_FLIP_PERCENT;
+            fits.then(|| (length, run.clone(), speaker))
+        };
+        // 두 사람의 짧은 조각이 이어지면 어느 쪽이 낀 것인지 모른다. 짧은 것부터 바꾸면 화자의 번호와 상관없이 정해진다.
+        let Some((_, run, speaker)) = runs.windows(3).filter_map(flip).min_by_key(|(length, ..)| *length) else {
+            return;
+        };
+        speakers[run].fill(speaker);
+    }
+}
+
+/// 문장을 끝맺는 부호로 끝나는지 여부. 닫는 따옴표와 괄호는 건너뛴다.
+fn ends_sentence(text: &str) -> bool {
+    let closing = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '”' | '’' | ')' | ']' | '」' | '』');
+    text.trim_end_matches(closing).ends_with(['.', '?', '!', '…', '。', '？', '！', '؟', '।'])
+}
+
+/// 주어진 시간과 겹치는 발화 시간의 합(ms).
+fn overlap<'a>(start_ms: i64, end_ms: i64, turns: impl Iterator<Item = &'a SpeakerTurn>) -> i64 {
+    turns.map(|turn| (end_ms.min(turn.end_ms) - start_ms.max(turn.start_ms)).max(0)).sum()
+}
+
 /// 단어마다 글에서 시작하는 위치. 순서대로 찾지 못하는 단어가 있으면 `None`.
 pub(crate) fn locate(text: &str, words: &[Word]) -> Option<Vec<usize>> {
     let mut cursor = 0;
@@ -183,22 +331,32 @@ pub(crate) fn locate(text: &str, words: &[Word]) -> Option<Vec<usize>> {
         .collect()
 }
 
-/// 주어진 시간과 가장 많이 겹치는 화자. 겹치는 화자가 없으면 [`NEAREST_MS`] 안의 가장 가까운 화자.
-fn speaker_at(start_ms: i64, end_ms: i64, turns: &[SpeakerTurn]) -> Option<i32> {
+/// 주어진 시간과 가장 많이 겹치는 화자들. 똑같이 겹치면 여럿이고, 발화가 짧은 화자가 먼저다. 겹치는 화자가 없으면
+/// [`NEAREST_MS`] 안의 가장 가까운 화자 한 명이고, 그것도 없으면 비어 있다.
+fn closest(start_ms: i64, end_ms: i64, turns: &[SpeakerTurn]) -> Vec<i32> {
     let end_ms = end_ms.max(start_ms + 1);
-    let mut overlap: BTreeMap<i32, i64> = BTreeMap::new();
+    let length = |turn: &SpeakerTurn| turn.end_ms - turn.start_ms;
+    // 화자마다 겹친 시간과, 겹친 발화 가운데 가장 짧은 것의 길이.
+    let mut spoken: BTreeMap<i32, (i64, i64)> = BTreeMap::new();
     for turn in turns {
-        let shared = end_ms.min(turn.end_ms) - start_ms.max(turn.start_ms);
+        let shared = overlap(start_ms, end_ms, std::iter::once(turn));
         if shared > 0 {
-            *overlap.entry(turn.speaker).or_default() += shared;
+            let (total, shortest) = spoken.entry(turn.speaker).or_insert((0, i64::MAX));
+            (*total, *shortest) = (*total + shared, (*shortest).min(length(turn)));
         }
     }
-    let most = overlap.into_iter().reduce(|best, next| if next.1 > best.1 { next } else { best });
-    if let Some((speaker, _)) = most {
-        return Some(speaker);
+    if let Some(most) = spoken.values().map(|(total, _)| *total).max() {
+        let mut speakers: Vec<(i64, i32)> = spoken
+            .into_iter()
+            .filter(|(_, (total, _))| *total == most)
+            .map(|(speaker, (_, shortest))| (shortest, speaker))
+            .collect();
+        speakers.sort_unstable();
+        return speakers.into_iter().map(|(_, speaker)| speaker).collect();
     }
     let gap = |turn: &SpeakerTurn| (turn.start_ms - end_ms).max(start_ms - turn.end_ms).max(0);
-    turns.iter().min_by_key(|turn| gap(turn)).filter(|turn| gap(turn) <= NEAREST_MS).map(|turn| turn.speaker)
+    let nearest = turns.iter().min_by_key(|turn| (gap(turn), length(turn)));
+    nearest.filter(|turn| gap(turn) <= NEAREST_MS).map(|turn| turn.speaker).into_iter().collect()
 }
 
 #[cfg(test)]
@@ -316,6 +474,166 @@ mod tests {
         // 둘째 단어는 1번과 200 ms, 2번과 400 ms 겹친다.
         let turns = [turn(1, 0, 600), turn(2, 600, 1500)];
         assert_eq!(runs("하나 둘 셋", &words, &turns), expect(&[(1, "하나"), (2, "둘 셋")]));
+    }
+
+    #[test]
+    fn a_word_or_two_taken_from_the_middle_of_a_sentence_go_back() {
+        let words = [
+            word("다음", 0, 300),
+            word("주에는", 300, 700),
+            word("먼저", 700, 1000),
+            word("모아", 1000, 1300),
+            word("두고", 1300, 1600),
+            word("보면서", 1600, 2100),
+        ];
+        let text = "다음 주에는 먼저 모아 두고 보면서";
+        for (a, b) in [(1, 2), (2, 1)] {
+            // 한 사람이 끝까지 말하는데 모델이 0.6초 동안 다른 사람도 말한다고 봤다.
+            let turns = clean_turns(vec![turn(a, 0, 2100), turn(b, 900, 1500)]);
+            assert_eq!(runs(text, &words, &turns), expect(&[(a, text)]), "{a}");
+            // 앞뒤 화자가 말을 멈춘 사이에 한 말은 부호가 없어도 끼어든 말일 수 있다.
+            let turns = clean_turns(vec![turn(a, 0, 1000), turn(b, 1000, 1300), turn(a, 1300, 2100)]);
+            assert_eq!(
+                runs(text, &words, &turns),
+                expect(&[(a, "다음 주에는 먼저"), (b, "모아"), (a, "두고 보면서")]),
+                "{a}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_someone_else_said_in_between_stays_apart() {
+        // 앞사람이 말을 이어 가는 동안 겹쳐서 한 대답이다.
+        let said = |reply: &[(&str, i64, i64)], text: &str| {
+            let mut words = vec![word("그건", 0, 400), word("제가", 400, 900)];
+            words.extend(reply.iter().map(|&(text, start, end)| word(text, start, end)));
+            words.extend([word("다시", 2600, 2900), word("볼게요.", 2900, 3400)]);
+            runs(text, &words, &[turn(2, 0, 3400), turn(1, 850, 2550)])
+        };
+        for (reply, words) in [
+            ("네.", &[("네.", 900, 1300)][..]),
+            ("맞아요.", &[("맞아요.", 900, 1500)]),
+            ("아 그래요?", &[("아", 900, 1100), ("그래요?", 1100, 1700)]),
+        ] {
+            let text = format!("그건 제가 {reply} 다시 볼게요.");
+            assert_eq!(said(words, &text), expect(&[(2, "그건 제가"), (1, reply), (2, "다시 볼게요.")]));
+        }
+        // 단어에는 부호가 없어도 글에 있으면 끝맺은 말이다.
+        let words = [("맞아요", 900, 1500)];
+        assert_eq!(
+            said(&words, "그건 제가 맞아요. 다시 볼게요."),
+            expect(&[(2, "그건 제가"), (1, "맞아요."), (2, "다시 볼게요.")])
+        );
+        // 앞사람이 쉬는 동안 한 말은 부호가 없고 길어도 그 사람의 말이다.
+        let words = [
+            ("그건", 0, 400),
+            ("제가", 400, 900),
+            ("저는", 1000, 1600),
+            ("달라서", 1600, 2500),
+            ("볼게요.", 2600, 3400),
+        ];
+        let words = words.map(|(text, start, end)| word(text, start, end));
+        let turns = [turn(2, 0, 950), turn(1, 950, 2550), turn(2, 2550, 3400)];
+        let expected = expect(&[(2, "그건 제가"), (1, "저는 달라서"), (2, "볼게요.")]);
+        assert_eq!(runs("그건 제가 저는 달라서 볼게요.", &words, &turns), expected);
+    }
+
+    #[test]
+    fn words_shared_by_two_people_follow_the_sentence() {
+        // 앞사람이 문장을 끝맺기 전에 뒷사람의 발화가 겹쳐 잡혔다.
+        let words = [
+            word("이쪽이", 0, 400),
+            word("좋을", 400, 700),
+            word("것", 700, 900),
+            word("같습니다.", 900, 1500),
+            word("그런데", 1500, 1900),
+            word("저건", 2000, 2300),
+            word("어때요?", 2300, 2800),
+        ];
+        let text = "이쪽이 좋을 것 같습니다. 그런데 저건 어때요?";
+        for (a, b) in [(1, 2), (2, 1)] {
+            let split = expect(&[(a, "이쪽이 좋을 것 같습니다."), (b, "그런데 저건 어때요?")]);
+            for turns in [[turn(a, 0, 1900), turn(b, 900, 2800)], [turn(a, 0, 1900), turn(b, 900, 9000)]] {
+                assert_eq!(runs(text, &words, &clean_turns(turns.to_vec())), split, "{a}");
+            }
+        }
+        // 구간이 겹친 말로 시작하거나 끝난다.
+        let shared = [turn(1, 0, 1500), turn(2, 0, 2800)];
+        assert_eq!(runs(text, &words, &shared), expect(&[(2, text)]));
+        let shared = [turn(1, 0, 2800), turn(2, 1500, 2800)];
+        assert_eq!(runs(text, &words, &shared), expect(&[(1, text)]));
+    }
+
+    #[test]
+    fn a_reply_over_someone_talking_belongs_to_the_other_person() {
+        for reply in ["네.", "네", "네네", "맞아요", "그렇죠,"] {
+            let words =
+                [word("그건", 0, 400), word("제가", 400, 900), word(reply, 900, 1300), word("볼게요.", 1300, 1900)];
+            let text = format!("그건 제가 {reply} 볼게요.");
+            for (a, b) in [(1, 2), (2, 1)] {
+                let split = expect(&[(a, "그건 제가"), (b, reply), (a, "볼게요.")]);
+                assert_eq!(runs(&text, &words, &clean_turns(vec![turn(a, 0, 1900), turn(b, 900, 1300)])), split);
+            }
+        }
+        // 대답과 같은 말로 문장을 끝맺었다.
+        let words = [
+            word("그게", 0, 500),
+            word("맞습니다.", 500, 1000),
+            word("그럼", 1000, 1400),
+            word("시작하죠.", 1400, 2000),
+        ];
+        assert_eq!(
+            runs("그게 맞습니다. 그럼 시작하죠.", &words, &[turn(1, 0, 1000), turn(2, 500, 2000)]),
+            expect(&[(1, "그게 맞습니다."), (2, "그럼 시작하죠.")])
+        );
+        // 말을 넘겨받은 사람이 대답하고 이어 말한다.
+        let words = [
+            word("끝났습니다.", 0, 800),
+            word("네.", 800, 1000),
+            word("그럼", 1000, 1400),
+            word("시작하죠.", 1400, 2000),
+        ];
+        assert_eq!(
+            runs("끝났습니다. 네. 그럼 시작하죠.", &words, &[turn(1, 0, 1000), turn(2, 800, 2000)]),
+            expect(&[(1, "끝났습니다."), (2, "네. 그럼 시작하죠.")])
+        );
+    }
+
+    #[test]
+    fn people_talking_in_turn_without_punctuation_stay_two() {
+        let words = [word("언제", 0, 400), word("내일", 500, 900), word("몇", 1000, 1300), word("세", 1400, 1700)];
+        let turns = [turn(1, 0, 450), turn(2, 450, 950), turn(1, 950, 1350), turn(2, 1350, 1800)];
+        assert_eq!(runs("언제 내일 몇 세", &words, &turns), expect(&[(1, "언제"), (2, "내일"), (1, "몇"), (2, "세")]));
+    }
+
+    /// 화자의 번호를 바꿔도 글은 같은 곳에서 나뉘어야 한다.
+    #[test]
+    fn speaker_numbers_do_not_decide_who_said_it() {
+        let mut seed = 7_u32;
+        let mut pick = |count: i64| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            i64::from(seed >> 16) % count
+        };
+        for round in 0..3000 {
+            let (mut at, mut words, mut turns) = (0, Vec::new(), Vec::new());
+            for _ in 0..12 {
+                let length = 80 * (1 + pick(8));
+                words.push(word(["가", "나.", "다"][pick(3) as usize], at, at + length));
+                at += length + 80 * pick(3);
+            }
+            for i in 0..8 {
+                let start = 80 * pick(at / 80);
+                // 시작과 끝이 모두 같은 두 발화는 번호 말고는 가릴 것이 없다.
+                turns.push(turn(1 + pick(3) as i32, start, start + 200 + 80 * pick(20) + i));
+            }
+            let text = words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
+            let plain = runs(&text, &words, &clean_turns(turns.clone()));
+            let swapped = |speaker: i32| 4 - speaker;
+            turns.iter_mut().for_each(|turn| turn.speaker = swapped(turn.speaker));
+            let mut other = runs(&text, &words, &clean_turns(turns));
+            other.iter_mut().for_each(|(speaker, _)| *speaker = swapped(*speaker));
+            assert_eq!(plain, other, "round {round}");
+        }
     }
 
     #[test]
