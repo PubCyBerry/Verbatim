@@ -3401,6 +3401,8 @@ fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
     assert!(text.starts_with("앞말 하나 저녁에") && text.matches("둘째예요").count() == 1, "{text:?}");
 }
 
+#[path = "pause_tests.rs"]
+mod pause;
 #[path = "seen_tests.rs"]
 mod seen;
 #[path = "sent_tests.rs"]
