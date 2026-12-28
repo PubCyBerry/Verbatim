@@ -121,6 +121,15 @@ impl Cover {
         part.at + within - part.range.start
     }
 
+    /// 겹친 글의 범위에 든 원래 글의 처음과 끝. 글자가 없으면 `None`이다.
+    pub fn ends(&self, range: Range<usize>) -> Option<(At, At)> {
+        let within = |part: &&Part| part.at.max(range.start) < (part.at + part.range.len()).min(range.end);
+        let (first, last) = (self.parts.iter().find(within)?, self.parts.iter().rev().find(within)?);
+        let from = first.range.start + range.start.saturating_sub(first.at);
+        let to = last.range.start + (range.end - last.at).min(last.range.len());
+        Some(((first.block, from), (last.block, to)))
+    }
+
     /// 겹친 글의 범위에 든 원래 글. 화면에서 나뉜 줄은 이어 붙이고 문단은 줄바꿈으로 나눈다.
     pub fn text(&self, blocks: &[TextBlock], range: Range<usize>) -> String {
         let mut found: Vec<(usize, Range<usize>)> = Vec::new();

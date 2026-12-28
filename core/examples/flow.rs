@@ -17,7 +17,7 @@ use std::{
 };
 
 use verbatim_core::{
-    flow::{Block, Part, Piece, Story, Text, View},
+    flow::{Align, Block, Part, Piece, Story, Text, View},
     paint::{Bounds, Face, Han, Letter, Letters, Metrics, Ruler, Spot, Style},
     refine::{Rules, refine},
     words::{stem, tokens},
@@ -151,7 +151,12 @@ fn time() {
         let one =
             |key: i32| if (key as usize) < refined { done(key, said, segment) } else { part(key, said.trim_end()) };
         (0..50)
-            .map(|i| Block { text: Text::new(parts(i).map(one).collect()), gap: 20.0, han: Han::System })
+            .map(|i| Block {
+                text: Text::new(parts(i).map(one).collect()),
+                gap: 20.0,
+                han: Han::System,
+                side: Align::Start(0.0),
+            })
             .collect::<Vec<_>>()
     };
     let view = View { top: 0.0, height: 700.0, above: 0.0, below: 0.0, at_end: false };
@@ -225,7 +230,7 @@ fn main() {
             while let Some((_, parts)) = steps.next_if(|(at, _)| u128::from(*at) <= now.as_millis()) {
                 let blocks = parts
                     .into_iter()
-                    .map(|parts| Block { text: Text::new(parts), gap: 20.0, han: Han::System })
+                    .map(|parts| Block { text: Text::new(parts), gap: 20.0, han: Han::System, side: Align::Start(0.0) })
                     .collect();
                 flow.show(blocks, &mut font, FACE, WIDTH, view, now);
             }

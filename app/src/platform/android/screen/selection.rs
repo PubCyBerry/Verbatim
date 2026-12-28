@@ -3,7 +3,10 @@
 //! 화면의 글과 같은 자리에 글자가 투명한 시스템의 `TextView`를 화면의 아래에 겹친다. 고른 면, 손잡이, 확대경, 메뉴는 시스템이
 //! 맡고, 손가락은 화면이 받는다. 창은 불투명해 아래에 깐 것이 보이지 않으므로, 창의 글을 고를 때는 화면의 위에 겹친다.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 use jni::{
     JNIEnv,
@@ -13,7 +16,7 @@ use jni::{
 };
 use verbatim_core::paint::Color;
 use verbatim_engine::info;
-use verbatim_screen::{Cover, Row, Selection, TextBlock, Trail, reach, veil};
+use verbatim_screen::{Cover, Row, Selection, TextBlock, Trail, reach};
 
 use super::{
     super::{call_parent, keyboard, load_class},
@@ -68,6 +71,9 @@ struct Held {
 const DOWN: i32 = 0;
 const MOVE: i32 = 2;
 
+/// 메뉴의 "고치기". 시스템이 쓰는 번호와 겹치지 않는다.
+const FIX: i32 = 1;
+
 thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     /// 고른 것을 손잡이가 아니라 이 파일의 코드가 바꾸는 중인지 여부.
@@ -112,14 +118,14 @@ pub fn release() {
 /// 화면이 시킨 대로 고르기를 시작하거나 끝낸다.
 pub fn apply(env: &mut JNIEnv, selection: Option<Selection>) -> JniResult<()> {
     let Some(view) = view() else { return Ok(()) };
-    let Some(Selection { blocks, from, to, seen, panel }) = selection else { return close(env) };
+    let Some(Selection { blocks, from, to, seen, veil }) = selection else { return close(env) };
     let same = OVERLAY.with_borrow(|overlay| {
         overlay.as_ref().and_then(|overlay| overlay.held.as_ref()).is_some_and(|held| held.blocks == blocks)
     });
     if !same {
         let Some(cover) = Cover::new(&blocks) else { return close(env) };
         lay(env, &view, &blocks, &cover, seen)?;
-        color(env, &view, panel)?;
+        color(env, &view, veil)?;
         let held = Held { blocks, cover };
         OVERLAY.with_borrow_mut(|overlay| overlay.as_mut().expect("it has a view").held = Some(held));
     }
@@ -536,16 +542,15 @@ fn lay(env: &mut JNIEnv, view: &JObject, blocks: &[TextBlock], cover: &Cover, (f
     call(env, view, "setTranslationY", "(F)V", &[JValue::Float(top)])
 }
 
-/// 고른 면의 색과, 화면의 위와 아래 가운데 어디에 겹칠지 정한다.
-fn color(env: &mut JNIEnv, view: &JObject, panel: Option<Color>) -> JniResult<()> {
-    let goal = colors().accent_soft;
-    let color = panel.map_or(goal, |panel| veil(panel, goal));
+/// 고른 면의 색과, 화면의 위와 아래 가운데 어디에 겹칠지 정한다. `veil`은 글이 불투명한 면에 있을 때 글의 위에 덮는 색이다.
+fn color(env: &mut JNIEnv, view: &JObject, veil: Option<Color>) -> JniResult<()> {
+    let color = veil.unwrap_or(colors().accent_soft);
     call(env, view, "setHighlightColor", "(I)V", &[JValue::Int(color.0 as i32)])?;
     let Some(band) = OVERLAY.with_borrow(|overlay| overlay.as_ref().map(|overlay| overlay.band.clone())) else {
         return Ok(());
     };
     // 틀에 바탕이 없으므로 그림자는 생기지 않는다.
-    let above = if panel.is_some() { 1.0 } else { 0.0 };
+    let above = if veil.is_some() { 1.0 } else { 0.0 };
     call(env, &band, "setTranslationZ", "(F)V", &[JValue::Float(above)])
 }
 
@@ -628,13 +633,19 @@ fn close(env: &mut JNIEnv) -> JniResult<()> {
 
 /// 고른 범위의 원래 글.
 fn chosen(env: &mut JNIEnv, view: &JObject) -> JniResult<String> {
-    let start = env.call_method(view, "getSelectionStart", "()I", &[])?.i()?.max(0) as usize;
-    let end = env.call_method(view, "getSelectionEnd", "()I", &[])?.i()?.max(0) as usize;
+    let range = chosen_range(env, view)?;
     let text = OVERLAY.with_borrow(|overlay| {
         let Held { blocks, cover } = overlay.as_ref()?.held.as_ref()?;
-        Some(cover.text(blocks, start.min(end)..start.max(end)))
+        Some(cover.text(blocks, range))
     });
     Ok(text.unwrap_or_default())
+}
+
+/// 겹친 글에서 고른 범위.
+fn chosen_range(env: &mut JNIEnv, view: &JObject) -> JniResult<Range<usize>> {
+    let start = env.call_method(view, "getSelectionStart", "()I", &[])?.i()?.max(0) as usize;
+    let end = env.call_method(view, "getSelectionEnd", "()I", &[])?.i()?.max(0) as usize;
+    Ok(start.min(end)..start.max(end))
 }
 
 fn share(env: &mut JNIEnv, view: &JObject, text: &str) -> JniResult<()> {
@@ -655,6 +666,16 @@ fn share(env: &mut JNIEnv, view: &JObject, text: &str) -> JniResult<()> {
 
 /// 메뉴를 골랐다. 겹친 글에는 화면의 줄바꿈이 들어 있으므로 복사와 공유는 원래 글로 한다.
 fn choose(env: &mut JNIEnv, view: &JObject, item: i32) -> JniResult<bool> {
+    if item == FIX {
+        let range = chosen_range(env, view)?;
+        let ends = OVERLAY.with_borrow(|overlay| overlay.as_ref()?.held.as_ref()?.cover.ends(range));
+        close(env)?;
+        if let Some((from, to)) = ends {
+            with_ui(|ui| ui.screen.fix(from, to, clock()));
+        }
+        keyboard::post(0, follow);
+        return Ok(true);
+    }
     // android.R.id.selectAll, copy, shareText
     const ALL: i32 = 0x0102_001f;
     const COPY: i32 = 0x0102_0021;
@@ -699,10 +720,25 @@ extern "system" fn on_menu(mut env: JNIEnv, view: JObject, item: jint) -> jboole
     handled.into()
 }
 
+/// 메뉴의 맨 앞에 "고치기"를 더한다. 누르면 시스템의 항목처럼 `onTextContextMenuItem`이 불린다.
+fn offer_fix(env: &mut JNIEnv, menu: &JObject) -> JniResult<()> {
+    /// `MenuItem.SHOW_AS_ACTION_ALWAYS`
+    const ALWAYS: i32 = 2;
+    let name = env.new_string("고치기")?;
+    let form = "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;";
+    let arguments = [JValue::Int(0), JValue::Int(FIX), JValue::Int(0), (&name).into()];
+    let item = env.call_method(menu, "add", form, &arguments)?.l()?;
+    env.call_method(item, "setShowAsAction", "(I)V", &[JValue::Int(ALWAYS)])?.v()
+}
+
 #[unsafe(export_name = "Java_dev_verbatim_demo_CoverText_onCreateActionMode")]
-extern "system" fn on_open(env: JNIEnv, _: JObject, menu: JObject, _: JObject) -> jboolean {
-    let menu = env.new_global_ref(menu).ok();
-    OVERLAY.with_borrow_mut(|overlay| overlay.iter_mut().for_each(|overlay| overlay.menu.clone_from(&menu)));
+extern "system" fn on_open(mut env: JNIEnv, _: JObject, mode: JObject, menu: JObject) -> jboolean {
+    let mode = env.new_global_ref(mode).ok();
+    OVERLAY.with_borrow_mut(|overlay| overlay.iter_mut().for_each(|overlay| overlay.menu.clone_from(&mode)));
+    if with_ui(|ui| ui.screen.can_fix()) == Some(true) {
+        let added = offer_fix(&mut env, &menu);
+        check(&mut env, "onCreateActionMode", added);
+    }
     1
 }
 

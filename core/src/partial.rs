@@ -12,6 +12,16 @@ const BUDGET_MS: u64 = 1500;
 /// 듣는 시간 가운데 중간 결과를 전사하는 데 쓰는 시간의 한도(%).
 const BUSY_PERCENT: u64 = 45;
 
+/// 언어를 고르고 앱에서 받아쓰는 것이 이만큼 이어지면 중간 결과를 드물게 뽑는다. 회의처럼 오래 받아쓸 때는 글을 계속 들여다보지 않는데, 중간 결과에 전력이 가장
+/// 많이 든다.
+pub const LONG_MS: u64 = 120_000;
+
+/// 오래 이어진 받아쓰기에서 중간 결과를 다시 뽑는 최소 간격. 이만큼 이어서 말한 구간에서만 뽑는다. 더 짧은 구간은 곧 확정된 글이 나온다.
+const RARE_INTERVAL_MS: u64 = 4_000;
+
+/// 오래 이어진 받아쓰기에서 [`BUSY_PERCENT`] 대신 쓰는 한도(%).
+const RARE_PERCENT: u64 = 12;
+
 /// 전사 한 번에 걸리는 시간. 음성 길이와 상관없이 드는 시간에, 길이에 비례해 드는 시간을 더한 것으로 본다.
 ///
 /// 전사할 때마다 잰 값에 직선을 맞춘다. 지난 값의 비중은 점점 줄여, 발열로 느려진 속도를 따라간다.
@@ -108,6 +118,15 @@ impl Pace {
             Some(wall_ms) => wall_ms <= BUDGET_MS.max(audio_ms / 2) && wall_ms * 100 <= since_ms * BUSY_PERCENT,
         }
     }
+
+    /// 오래 이어진 받아쓰기에서도 뽑을지 여부. [`due`](Self::due)에 더해 본다.
+    ///
+    /// `since_ms`는 앞 구간에서 뽑은 것까지 쳐서 지난 중간 결과를 요청한 뒤에 들은 시간이다. 구간마다 새로 세면 구간이 짧을수록 자주 뽑는다.
+    pub fn due_when_long(self, audio_ms: u64, since_ms: u64) -> bool {
+        let rests = audio_ms.min(since_ms) >= RARE_INTERVAL_MS;
+        let wall_ms = self.cost.predict(self.before_ms + audio_ms);
+        self.unlimited || rests && wall_ms.is_none_or(|wall_ms| wall_ms * 100 <= since_ms * RARE_PERCENT)
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +177,20 @@ mod tests {
         assert!(fast.due(5000, 600));
         assert!(!fast.due(20_000, 1000));
         assert!(fast.due(20_000, 1300));
+    }
+
+    #[test]
+    fn a_long_dictation_spends_little_on_them() {
+        // Galaxy S25, NPU: Cohere Transcribe 2 Nano와 2.15B
+        let nano = pace(false, &[(2_000, 150), (15_000, 160)]);
+        let large = pace(false, &[(2_400, 1_150), (25_000, 1_200)]);
+        // 짧은 구간에서는 뽑지 않고, 큰 모델은 간격을 더 늘린다.
+        assert!(!nano.due_when_long(3_900, 60_000) && nano.due_when_long(4_000, 4_000));
+        assert!(!nano.due_when_long(20_000, 3_900));
+        assert!(!large.due_when_long(9_000, 9_000) && large.due_when_long(10_100, 10_100));
+        // 앞 구간에서 뽑은 지 오래되었으면 바로 뽑는다.
+        assert!(large.due_when_long(4_000, 10_100));
+        assert!(Pace { unlimited: true, ..large }.due_when_long(800, 600));
     }
 
     #[test]

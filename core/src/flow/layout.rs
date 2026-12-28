@@ -80,6 +80,11 @@ impl Layout {
         self.sums[range.end] - self.sums[range.start]
     }
 
+    /// 가장 긴 줄의 폭.
+    pub fn widest(&self) -> f32 {
+        self.runs.iter().map(|run| run.x + self.width(run.start..run.end)).fold(0.0, f32::max)
+    }
+
     /// 글자마다 그 앞까지의 폭.
     pub fn sums(&self) -> &[f32] {
         &self.sums

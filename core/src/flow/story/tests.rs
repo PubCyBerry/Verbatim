@@ -12,8 +12,12 @@ use crate::{
 /// 문단마다 조각들. 문단의 사이는 20.
 fn blocks(paragraphs: &[Vec<Part>]) -> Vec<Block> {
     let gap = |i: usize| if i == 0 { 0.0 } else { 20.0 };
-    let block =
-        |(i, parts): (usize, &Vec<Part>)| Block { text: Text::new(parts.clone()), gap: gap(i), han: Han::System };
+    let block = |(i, parts): (usize, &Vec<Part>)| Block {
+        text: Text::new(parts.clone()),
+        gap: gap(i),
+        han: Han::System,
+        side: Align::Start(0.0),
+    };
     paragraphs.iter().enumerate().map(block).collect()
 }
 
@@ -503,4 +507,41 @@ fn turning_the_screen_and_back_keeps_the_place() {
     let back = show(&mut story, SIZE.width, TOP.height, wide);
     let now = story.first_line(back).unwrap();
     assert!(now.0 == read.0 && now.2 <= read.2 && read.2 - now.2 < 25, "{read:?} became {now:?}");
+}
+
+/// 오른쪽에 붙인 문단은 가장 긴 줄이 오른쪽 끝에 닿고, 누르는 자리와 고르는 자리도 함께 간다.
+#[test]
+fn a_paragraph_on_the_far_side_touches_it_with_its_longest_line() {
+    let view = TOP;
+    let block = |key: i32, text: &str, side| Block {
+        text: Text::new(vec![Part { fresh: false, ..part(key, text) }]),
+        gap: 20.0,
+        han: Han::System,
+        side,
+    };
+    let show = |story: &mut Story, blocks, now| {
+        story.show(blocks, &mut Fixed::default(), FACE, SIZE.width, view, ms(now));
+    };
+    let mut story = Story::new();
+    show(&mut story, vec![block(0, "가나다", Align::Start(0.0)), block(1, "가나", Align::End(320.0))], 0);
+    let place = |story: &Story, at| {
+        let frames: Vec<_> = story.paragraphs(ms(at)).map(|frame| (frame.x, frame.rest_x, frame.width)).collect();
+        frames
+    };
+    assert_eq!(place(&story, 0), [(0.0, 0.0, 60.0), (280.0, 280.0, 40.0)]);
+    let top = story.paragraphs(ms(0)).nth(1).unwrap().rest;
+    assert_eq!(story.spots(1, 0..2, &mut Fixed::default())[0].rect, Rect::new(280.0, top, 40.0, SIZE.line));
+    let hit = story.at(305.0, top + 5.0, &mut Fixed::default()).unwrap();
+    assert_eq!((hit.index, hit.on_text), (1, true));
+    assert!(!story.at(100.0, top + 5.0, &mut Fixed::default()).unwrap().on_text);
+
+    // 글이 그대로여도 쪽이 바뀌면 옮겨 간다.
+    show(&mut story, vec![block(0, "가나다", Align::End(320.0)), block(1, "가나", Align::End(320.0))], 100);
+    assert_eq!(place(&story, 100)[0], (0.0, 260.0, 60.0));
+    assert_eq!(place(&story, 2_000)[0].0, 260.0);
+    // 글이 자라면 왼쪽으로 넓어지고, 여러 줄이면 가장 긴 줄에 맞춘다.
+    show(&mut story, vec![block(0, "가나다", Align::End(320.0)), block(1, "가나다라마", Align::End(320.0))], 3_000);
+    assert_eq!(place(&story, 5_000)[1], (220.0, 220.0, 100.0));
+    show(&mut story, vec![block(0, "가나다\n가", Align::End(320.0))], 6_000);
+    assert_eq!(place(&story, 8_000)[0], (260.0, 260.0, 60.0));
 }

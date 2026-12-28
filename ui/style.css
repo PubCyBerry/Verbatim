@@ -10,6 +10,7 @@
   --surface: #f6f6f8;
   --raised: #ffffff;
   --fill: #e8e9ed;
+  --bubble: #f1f2f5;
   --line: #ececf0;
   --ink: #111318;
   --ink-2: #5b606b;
@@ -76,6 +77,7 @@
     --surface: #131417;
     --raised: #1a1b1f;
     --fill: #26282e;
+    --bubble: #1a1c20;
     --line: #212328;
     --ink: #f3f4f6;
     --ink-2: #a3a8b3;

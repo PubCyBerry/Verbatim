@@ -30,7 +30,7 @@ pub struct Settings {
     pub model: Model,
     /// 말이 끝난 구간을 다시 받아써 확정하는 전사 모델. `None`이면 `model`의 글로 확정한다. 기기에 없거나 `model`과 같을 수 있어, 쓸
     /// 모델은 [`State::second_model`](crate::state::State::second_model)로 본다.
-    #[serde(deserialize_with = "second_or_none")]
+    #[serde(deserialize_with = "model_or_none")]
     pub second: Option<Model>,
     /// 언어 코드. `None`이면 자동 감지.
     pub language: Option<String>,
@@ -62,7 +62,7 @@ pub struct Settings {
     pub capitals: bool,
     /// 띄어쓰기를 두 번 누르면 마침표를 적을지 여부.
     pub double_space: bool,
-    /// 음성 키보드로 말한 글의 마지막 마침표를 넣지 않을지 여부. 0.8.0까지는 켜져 있어도 대화 앱에서만 뺐다.
+    /// 음성 키보드로 말한 글에서 문장 끝의 마침표와 느낌표를 뺄지 여부. 0.9.0까지는 마지막 마침표만 뺐다.
     pub drop_stop: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
     #[serde(deserialize_with = "writer_or_default")]
@@ -263,7 +263,7 @@ fn model_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model,
 }
 
 /// 목록에서 빠진 모델이 저장돼 있으면 다시 받아쓰지 않는다.
-fn second_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Model>, D::Error> {
+pub fn model_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Model>, D::Error> {
     let id = Option::<String>::deserialize(deserializer)?;
     Ok(id.as_deref().and_then(Model::transcriber_by_id))
 }

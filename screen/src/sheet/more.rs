@@ -1,0 +1,173 @@
+//! 기록의 "더 보기"를 누르면 열리는 패널의 내용. 기록 하나를 통째로 바꾸는 일을 모아 둔다.
+
+use verbatim_core::{
+    haptic::Haptic,
+    ipc::Command,
+    paint::{Icon, Rect},
+    prose::{self, full_text},
+    record::{Source, speaker_name},
+    refine::Rules,
+    send::Parcel,
+    speaker::Cast,
+    state::SegmentState,
+    tidy,
+};
+
+use super::{Body, again};
+use crate::{
+    data::Data,
+    item::{Act, Id, Item, Look, Order, Press, Role},
+    page::Room,
+    stage::Time,
+    widgets::{BODY, CAPTION, OUT, Side, Stack, Words},
+};
+
+pub struct More {
+    record: u64,
+    /// 기록을 열지 않고 목록에서 길게 눌렀는지 여부.
+    listed: bool,
+}
+
+impl More {
+    pub fn new(record: u64) -> Self {
+        Self { record, listed: false }
+    }
+
+    pub fn listed(record: u64) -> Self {
+        Self { record, listed: true }
+    }
+}
+
+impl Body for More {
+    fn title(&self, _: &Data) -> String {
+        "이 기록".to_owned()
+    }
+
+    fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        let mut stack = Stack::within(width);
+        let mut lines = Vec::new();
+        // 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 다시 정리하지 않는다.
+        if !self.listed && data.kind(self.record) == Source::App {
+            let note = if data.state.settings.rules() == Rules::NONE {
+                "지금의 사전으로 고칩니다. 자동 포맷은 꺼져 있습니다"
+            } else {
+                "지금의 사전과 자동 포맷으로 다듬습니다"
+            };
+            lines.push(("tidy", Icon::Tidy, "다시 정리하기", note));
+        }
+        // 글을 보면서 할 일은 기록을 연 뒤에 한다.
+        if !self.listed {
+            lines.push(("same", Icon::Search, "같은 말 찾기", "여러 가지로 적힌 이름과 용어를 찾습니다"));
+        }
+        if !self.listed && tidy::can_undo(data.source(self.record).0) {
+            lines.push(("untidy", Icon::Undo, "정리하기 전으로 되돌리기", "그 뒤에 직접 고친 곳은 그대로 둡니다"));
+        }
+        if !self.listed && again::possible(self.record, data) {
+            lines.push(("again", Icon::Mic, "녹음으로 다시 받아쓰기", "처음부터 다시 받아써 새 기록을 만듭니다"));
+        }
+        if !letter(self.record, data).is_empty() {
+            if self.listed {
+                lines.push(("copy", Icon::Copy, "글 복사", ""));
+            }
+            lines.push(("send-text", Icon::Share, "글 보내기", "메신저나 메일 같은 다른 앱으로 보냅니다"));
+        }
+        if data.tape_ms(self.record) > 0 {
+            lines.push(("send-sound", Icon::Share, "녹음 보내기", "음성 파일로 보냅니다"));
+        }
+        lines.push(("delete", Icon::Trash, "기록 지우기", ""));
+        let last = lines.len() - 1;
+        for (i, (key, icon, name, note)) in lines.into_iter().enumerate() {
+            line(key, icon, (name, note), i < last, &mut stack, room);
+        }
+        (stack.items, stack.y)
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
+        let record = self.record;
+        match name {
+            // 끝나면 앱이 몇 곳이 달라졌는지 알린다.
+            "tidy" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::TidyRecord(record))), Act::Back]
+            }
+            // 찾으면 앱의 답을 받아 창을 연다.
+            "same" => vec![Act::Do(Order::Ask(Command::FindSpellings(record))), Act::Back],
+            "untidy" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::UndoTidy(record))), Act::Back]
+            }
+            "again" => std::iter::once(Act::Back).chain(again::ask(record, data)).collect(),
+            "copy" => {
+                let (segments, names) = data.source(record);
+                let text = full_text(segments, &Cast::of(segments), |speaker| speaker_name(names, speaker));
+                vec![
+                    Act::Do(Order::Copy(text)),
+                    Act::Back,
+                    Act::Notice { text: "모두 복사했습니다".to_owned(), undo: None },
+                    Act::Do(Order::Feel(Haptic::Tick)),
+                ]
+            }
+            "send-text" => {
+                let parcel = Parcel::Text { name: data.heading(record).0, text: letter(record, data) };
+                vec![Act::Do(Order::Ask(Command::Send(parcel))), Act::Back]
+            }
+            "send-sound" => {
+                let parcel = Parcel::Sound { record, name: data.heading(record).0 };
+                vec![Act::Do(Order::Ask(Command::Send(parcel))), Act::Back]
+            }
+            "delete" => {
+                // 받아쓴 글이 하나도 없으면 되돌릴 것이 없다.
+                let written = data.source(record).0.iter().any(|segment| segment.state == SegmentState::Done)
+                    || data.records.iter().any(|summary| summary.id == record && summary.chars > 0);
+                let mut acts = vec![
+                    Act::Back,
+                    Act::Do(Order::Ask(Command::DeleteRecord(record))),
+                    Act::Notice {
+                        text: "기록을 지웠습니다".to_owned(),
+                        undo: written.then_some(Command::RestoreRecord),
+                    },
+                    Act::Do(Order::Feel(Haptic::Discard)),
+                ];
+                // 목록에서 지우면 떠날 페이지가 없다.
+                acts.extend((!self.listed).then_some(Act::Drop));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 다른 앱으로 보내는 글. 받아쓴 글이 없으면 비어 있다.
+fn letter(record: u64, data: &Data) -> String {
+    let (segments, names) = data.source(record);
+    if segments.iter().all(|segment| segment.text.trim().is_empty()) {
+        return String::new();
+    }
+    prose::letter(&data.heading(record).1, segments, &Cast::of(segments), |speaker| speaker_name(names, speaker))
+}
+
+/// 누르면 바로 하는 일. 이름의 아래에 무엇을 하는지 적는다.
+fn line(key: &'static str, icon: Icon, (name, note): (&str, &str), lined: bool, stack: &mut Stack, room: &mut Room) {
+    let (glyph, gap, out, colors) = (room.dp(22.0), room.dp(12.0), room.dp(OUT), room.colors);
+    let (width, left) = (stack.width, glyph + gap);
+    let title = Words::new(name, BODY, width - left, room);
+    let below = (!note.is_empty()).then(|| Words::new(note, CAPTION, width - left, room));
+    let text = title.height() + below.as_ref().map_or(0.0, Words::height);
+    let thin = room.dp(1.0).max(1.0);
+    let inner = room.dp(56.0).max(text + room.dp(12.0) * 2.0);
+    let height = inner + if lined { thin } else { 0.0 };
+    let look = Look::paint(|painter| {
+        painter.icon(icon, (out + glyph / 2.0, inner / 2.0), glyph, 0.0, colors.ink_2);
+        let top = (inner - text) / 2.0;
+        title.draw(painter, (out + left, top), width - left, Side::Start, colors.ink);
+        if let Some(below) = &below {
+            below.draw(painter, (out + left, top + title.height()), width - left, Side::Start, colors.ink_3);
+        }
+        if lined {
+            painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
+        }
+    });
+    let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
+    let label = if note.is_empty() { name.to_owned() } else { format!("{name}, {note}") };
+    let item = Item::new(Id::one(key), rect, look).act(Act::Own(key, 0), Press::Wide).node(Role::Button, label);
+    stack.items.push(item);
+    stack.y += height;
+}

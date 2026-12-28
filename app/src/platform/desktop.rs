@@ -31,7 +31,7 @@ use verbatim_core::{
     work::Work,
 };
 
-use super::{Battery, BatteryStatus, Dirs, Heard, Permission};
+use super::{Battery, BatteryStatus, Dirs, Heard, Outgoing, Permission};
 use crate::{
     audio::{AudioSource, Playback},
     controller,
@@ -201,6 +201,8 @@ impl Player {
 }
 
 pub fn pick_file() {}
+
+pub fn send(_outgoing: Outgoing) {}
 
 /// 다른 앱이 내준 파일. PC에는 파일 고르기가 없다.
 #[cfg_attr(not(test), expect(dead_code, reason = "nothing picks a file on a PC"))]

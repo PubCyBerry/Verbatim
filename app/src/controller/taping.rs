@@ -160,10 +160,11 @@ mod tests {
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
         audio::decode_wav,
+        catalog,
         ipc::{Command, Event},
         record::Source,
         settings::Change,
-        state::SegmentState,
+        state::{Segment, SegmentState},
     };
 
     use super::*;
@@ -448,6 +449,113 @@ mod tests {
         assert_paired(dir.path());
     }
 
+    /// 화면을 열고, 화면이 받는 알림을 모은다.
+    fn notices(controller: &Controller) -> Arc<Mutex<Vec<String>>> {
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
+                sink.lock().unwrap().push(text);
+            }
+        }));
+        controller.set_visible(true);
+        notices
+    }
+
+    #[test]
+    fn a_discarded_take_that_was_transcribed_again_stays_there() {
+        let (controller, _dir) = controller();
+        // 처음 저장할 때 한 번 나오는 알림은 보지 않는다.
+        let _ = controller.prefs.first_tape_notice();
+        let first = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        say(controller, 0, 0);
+        stop(controller);
+        assert_eq!(listen(controller, Source::App, true, 1), first);
+        hear(controller, 0.25);
+        say(controller, 1, 0);
+        stop(controller);
+        let again = controller.share_again(first).unwrap();
+        let segment = Segment { state: SegmentState::Done, text: "다시".to_owned(), ..Segment::default() };
+        assert!(controller.write_import(again, vec![segment], 200, None));
+        controller.end_import(again, |file| file.done = true, None);
+        let notices = notices(controller);
+        controller.discard(Source::App);
+        assert_eq!(controller.records.lock().unwrap().load(first).unwrap().segments.len(), 1);
+        assert_eq!(louds(controller, again), [0.125, 0.25]);
+        assert_eq!(*notices.lock().unwrap(), ["이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다"]);
+        // 그 뒤에 새로 말한 것을 버리면 그 소리까지 없어진다.
+        let next = listen(controller, Source::App, true, 2);
+        hear(controller, 0.5);
+        say(controller, 2, 0);
+        stop(controller);
+        controller.discard(Source::App);
+        assert_eq!((sound(controller, next), notices.lock().unwrap().len()), (None, 2));
+    }
+
+    #[test]
+    fn a_discarded_take_leaves_with_a_deleted_record_that_shared_it() {
+        // 녹음 파일이 어느 쪽 폴더에 있어도 같다.
+        for moved in [false, true] {
+            let (controller, dir) = controller();
+            let first = listen(controller, Source::App, false, 0);
+            hear(controller, 0.125);
+            say(controller, 0, 0);
+            stop(controller);
+            assert_eq!(listen(controller, Source::App, true, 1), first);
+            hear(controller, 0.25);
+            say(controller, 1, 0);
+            stop(controller);
+            let again = controller.share_again(first).unwrap();
+            let segment = Segment { state: SegmentState::Done, text: "다시".to_owned(), ..Segment::default() };
+            assert!(controller.write_import(again, vec![segment], 200, None));
+            controller.end_import(again, |file| file.done = true, None);
+            if moved {
+                let file = |id: u64| dir.path().join(format!("files/audio/{id}/1.wav"));
+                fs::rename(file(first), file(again)).unwrap();
+            }
+            controller.act(Command::DeleteRecord(again));
+            controller.discard(Source::App);
+            assert_eq!(louds(controller, first), [0.125], "{moved}");
+            assert_paired(dir.path());
+        }
+    }
+
+    #[test]
+    fn a_sound_used_by_another_record_is_not_added_to() {
+        let (controller, dir) = controller();
+        // 처음 저장할 때 한 번 나오는 알림은 보지 않는다.
+        let _ = controller.prefs.first_tape_notice();
+        let first = listen(controller, Source::App, false, 0);
+        hear(controller, 0.125);
+        say(controller, 0, 0);
+        assert!(controller.share_again(first).is_err(), "it is still being recorded");
+        stop(controller);
+        let again = controller.share_again(first).unwrap();
+        assert_eq!(again, first + 1);
+        assert!(controller.share_again(first).is_err(), "one at a time");
+        // 다시 받아쓰기를 누르자마자 이어서 말해도 새 기록에 적는다.
+        let notices = notices(controller);
+        let next = listen(controller, Source::App, true, 1);
+        hear(controller, 0.25);
+        say(controller, 1, 0);
+        stop(controller);
+        assert!(next > again);
+        assert_eq!(*notices.lock().unwrap(), ["녹음을 함께 쓰는 기록이 있어 새 기록에 적습니다"]);
+        let segment = Segment { state: SegmentState::Done, text: "다시".to_owned(), ..Segment::default() };
+        assert!(controller.write_import(again, vec![segment], 100, Some(catalog::DEFAULT)));
+        controller.end_import(again, |file| file.done = true, None);
+        assert_eq!(controller.records.lock().unwrap().load(again).unwrap().model, Some(catalog::DEFAULT));
+        assert_eq!((louds(controller, first), louds(controller, next)), (vec![0.125], vec![0.25]));
+        // 다시 받아쓴 기록을 지우면 다시 이어 적는다.
+        controller.records.lock().unwrap().delete(again).unwrap();
+        controller.set_visible(false);
+        assert_eq!(listen(controller, Source::App, true, 2), next);
+        stop(controller);
+        assert_eq!(louds(controller, first), [0.125]);
+        assert_paired(dir.path());
+    }
+
     #[test]
     fn deleting_while_speaking_starts_a_new_recording() {
         for clears in [false, true] {
@@ -566,7 +674,7 @@ mod tests {
             let (mut said, mut dropped, mut log) = (Vec::new(), Vec::new(), Vec::new());
             for _ in 0..60 {
                 let live = || controller.sessions.lock().unwrap().record_of(Source::App);
-                let step = pick(14);
+                let step = pick(16);
                 log.push(step);
                 match step {
                     // 이어서 말한 뒤 버리면 녹음 파일의 뒤만 자르므로 더 자주 한다.
@@ -586,6 +694,26 @@ mod tests {
                             controller.edit(id, |s| (s.state, s.text) = (SegmentState::Failed, String::new()));
                         }
                         id += 1;
+                    }
+                    // 녹음으로 다시 받아쓴다. 글이 없으면 새 기록은 남지 않는다.
+                    14 | 15 => {
+                        let listed = controller.records.lock().unwrap().summaries();
+                        let from = listed.get(pick(8) as usize % listed.len().max(1)).map(|summary| summary.id);
+                        let from = from.filter(|&id| controller.records.lock().unwrap().tape_ms(id) > 0);
+                        if let Some((from, to)) = from.and_then(|id| Some((id, controller.share_again(id).ok()?))) {
+                            if pick(3) > 0 {
+                                let segment = Segment {
+                                    id: 0,
+                                    state: SegmentState::Done,
+                                    text: "다시".to_owned(),
+                                    ..Segment::default()
+                                };
+                                assert!(controller.write_import(to, vec![segment], 100, None));
+                            }
+                            controller.end_import(to, |file| file.done = true, None);
+                            let shown = controller.records.lock().unwrap().tape_ms(from);
+                            assert!(shown > 0, "round {round}, {log:?}: {from} lost its sound");
+                        }
                     }
                     6 if on => {
                         stop(controller);

@@ -1,6 +1,7 @@
 //! 녹음을 듣고 음성 파일을 받아쓰는 동안 화면이 앱에 시키는 일.
 
 use verbatim_core::{
+    catalog,
     import::{Importing, Step},
     ipc::{Command, Event},
     paint::Letters,
@@ -360,4 +361,86 @@ fn what_was_being_read_stays_when_the_speakers_come() {
     // 화자의 목록이 위에 생긴 만큼 내려가고, 문단이 새 줄에서 시작해 한 줄까지 더 옮겨 갈 수 있다.
     let moved = after.y - before.y;
     assert!((56.0..=56.0 + 32.0).contains(&moved), "{moved}");
+}
+
+#[test]
+fn a_recording_is_transcribed_again_and_compared_with_the_first() {
+    let importing = Id::one("importing");
+    let before = Id::one("before");
+    let mut phone = Phone::new(Case::Usual);
+    let old = phone.open_newest();
+    phone.tap(Id::one("again"));
+    phone.wait(1_000);
+    phone.tap(Id::one("again"));
+    phone.wait(3_000);
+    let again = Command::TranscribeAgain { record: old, model: catalog::DEFAULT };
+    assert!(phone.asked.contains(&again), "{:?}", phone.asked);
+    let new = phone.app.newest();
+    assert_ne!(new, old);
+    assert!(phone.text(importing).starts_with("다시 받아쓰는 중"), "{}", phone.text(importing));
+    phone.wait(12_000);
+    assert!(phone.text(PLAY).starts_with("녹음 듣기"), "{}", phone.text(PLAY));
+    phone.asked.clear();
+    phone.tap(before);
+    phone.wait(1_000);
+    assert_eq!(phone.asked, [Command::OpenRecord(old)]);
+    assert!(phone.find(before).is_none() && phone.find(PLAY).is_some());
+    // 뒤로 가면 견주던 기록으로 돌아온다.
+    assert!(phone.screen.back(phone.now));
+    phone.wait(1_000);
+    assert_eq!(phone.asked.last(), Some(&Command::OpenRecord(new)));
+    assert!(phone.find(before).is_some());
+    // 앞의 기록을 지우면 갈 곳이 없다.
+    phone.screen.go(Act::Do(Order::Ask(Command::DeleteRecord(old))), phone.now);
+    phone.wait(1_000);
+    assert!(phone.find(before).is_none() && phone.find(PLAY).is_some());
+}
+
+/// 위에 다른 기록을 열었다가 닫으면 아래의 기록이 비지 않고 바로 보인다.
+#[test]
+fn a_record_is_shown_at_once_when_the_one_above_it_closes() {
+    let mut phone = Phone::new(Case::Again);
+    let new = phone.open_newest();
+    let (before, more, delete) = (Id::one("before"), Id::one("more"), Id::one("delete"));
+    let whole = |phone: &Phone| (phone.text(PLAY), phone.find(Id("read", 0)).map(|laid| laid.rect));
+    let shown = whole(&phone);
+    assert!(shown.1.is_some());
+    // 앱이 답하지 않아도 한 장면도 비지 않는다.
+    let comes_back = |phone: &mut Phone| {
+        for _ in 0..40 {
+            phone.now += STEP;
+            phone.screen.frame(phone.now, &mut phone.stage);
+            let laid = phone.screen.laid(phone.now);
+            assert!(laid.iter().any(|laid| laid.front && laid.item.id == Id("read", 0)));
+        }
+        assert_eq!(phone.screen.page_name(), PageName::Record(new));
+        let (sound, words) = whole(phone);
+        // 앞의 기록을 지웠으면 그리로 가는 줄이 없어진 만큼 글이 올라온다.
+        let gone = if phone.find(before).is_none() { 44.0 } else { 0.0 };
+        assert_eq!((sound, words.map(|rect| rect.y + gone)), (shown.0.clone(), shown.1.map(|rect| rect.y)));
+    };
+    // 듣고 있던 소리는 떠날 때 멈추고, 돌아와도 처음 모습이다.
+    phone.tap(PLAY);
+    phone.wait(1_000);
+    phone.plays();
+    phone.tap(before);
+    phone.wait(1_000);
+    assert_eq!(phone.plays(), [Play::Stop]);
+    assert!(phone.find(before).is_none());
+    assert!(phone.screen.back(phone.now));
+    comes_back(&mut phone);
+    phone.wait(1_000);
+    assert_eq!(whole(&phone), shown);
+
+    // 위의 기록을 지워서 닫는다.
+    phone.tap(before);
+    phone.wait(1_000);
+    phone.tap(more);
+    phone.wait(1_000);
+    phone.tap(delete);
+    comes_back(&mut phone);
+    phone.wait(1_000);
+    assert!(phone.find(before).is_none(), "the first record is gone");
+    let (sound, words) = whole(&phone);
+    assert_eq!((sound, words.map(|rect| rect.y + 44.0)), (shown.0, shown.1.map(|rect| rect.y)));
 }

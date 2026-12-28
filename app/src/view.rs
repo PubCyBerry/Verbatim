@@ -161,9 +161,16 @@ impl View {
         !waited.timed_out()
     }
 
-    /// 음성 키보드가 열릴 때까지 기다린다. `limit`이 지나도 열리지 않으면 `None`.
-    pub fn wait_for_keyboard(&self, limit: Duration) -> Option<()> {
-        let closed = |data: &mut Data| data.keyboard.is_none();
+    /// 상태는 그대로이지만, 기다리는 쪽이 보는 다른 값이 바뀌었음을 알린다.
+    pub fn wake_waiters(&self) {
+        // 값을 보고 잠들려는 사이에 알리면 놓치므로 lock을 잡는다.
+        let _data = self.lock();
+        self.changed.notify_all();
+    }
+
+    /// 음성 키보드가 열리거나 `give_up`이 참이 될 때까지 기다린다. `limit`이 지나면 `None`.
+    pub fn wait_for_keyboard(&self, limit: Duration, give_up: impl Fn() -> bool) -> Option<()> {
+        let closed = |data: &mut Data| data.keyboard.is_none() && !give_up();
         let (data, waited) = self.changed.wait_timeout_while(self.lock(), limit, closed).unwrap();
         drop(data);
         (!waited.timed_out()).then_some(())

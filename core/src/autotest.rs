@@ -5,13 +5,14 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
-//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
-//!     [--ez import true] [--es fix <지시>] [--es answer <글>] \
+//!     [--ez diarize true] [--ez partialBudget true] [--ez rarePartials true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
+//!     [--ez import true] [--ez pack false] [--es fix <지시>] [--es answer <글>] \
 //!     [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --es rewrite <지시> --es text <글> \
 //!     [--es writer lfm3-1.7b-q4_0] [--ez think true] [--ez prepare true] [--ei stopAfter 5]
+//! adb shell am start -n dev.verbatim.demo/.Autotest --ez stop true [다음에 실행할 시험의 값]
 //! ```
 
 use std::{collections::HashMap, time::Duration};
@@ -73,6 +74,8 @@ pub struct Dictation {
     pub save: bool,
     /// false면 느린 중간 결과를 건너뛰는 규칙([`Pace`](crate::partial::Pace))을 끈다.
     pub partial_budget: bool,
+    /// 오래 받아쓸 때처럼 처음부터 중간 결과를 드물게 뽑는다.
+    pub rare_partials: bool,
     /// 바로 앞에 한 말까지 합쳐 함께 듣는 시간(초). 0이면 구간마다 따로 듣는다. 정하지 않았으면 `None`.
     pub joined: Option<u32>,
     /// 앱의 화면 대신 음성 키보드에 넣는다. 음성 키보드가 열릴 때까지 기다렸다가 시작한다.
@@ -81,6 +84,8 @@ pub struct Dictation {
     pub compare: bool,
     /// 마이크 대신 넣지 않고, 앱에서 고른 음성 파일처럼 사본을 만들어 받아쓴다. `sample`은 `file:<이름>`이어야 한다.
     pub import: bool,
+    /// false면 음성 파일의 구간을 묶지 않고 하나씩 전사한다.
+    pub pack: bool,
     /// 음성 키보드의 고치기 버튼으로 이 음성을 넣고, 전사한 말 대신 이 지시로 읽는다. 고칠 글이 생길 때까지 기다린다. `|`로
     /// 나누면 차례로 이어서 고친다.
     ///
@@ -126,6 +131,11 @@ pub struct Bench {
     pub idle_sec: u64,
 }
 
+/// 실행하고 있는 자동 시험을 멈추라는 extra가 있는지 여부. [`parse`]한 시험은 멈춘 다음에 실행한다.
+pub fn stops(extras: &Extras) -> bool {
+    extras.get("stop") == Some(&Extra::Bool(true))
+}
+
 /// 자동 시험이나 성능 측정을 요청하는 extra가 없으면 `None`.
 pub fn parse(extras: &Extras) -> Option<Request> {
     let text = |key: &str| match extras.get(key) {
@@ -152,11 +162,13 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             keep: flag("keep").unwrap_or(false),
             save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
+            rare_partials: flag("rarePartials").unwrap_or(false),
             // 숫자가 아니면 구간마다 따로 듣는다.
             joined: text("joined").map(|seconds| seconds.parse().unwrap_or(0)),
             keyboard: flag("keyboard").unwrap_or(false),
             compare: flag("compare").unwrap_or(false),
             import: flag("import").unwrap_or(false),
+            pack: flag("pack").unwrap_or(true),
             fix: text("fix").map(str::to_owned),
             answer: text("answer").map(str::to_owned),
             tidy: text("tidy").map(|changes| Script::new(changes, int("tidyMs").unwrap_or(500))),
@@ -217,6 +229,15 @@ mod tests {
     }
 
     #[test]
+    fn stopping_can_be_asked_alone_or_before_another_test() {
+        let alone = extras(&[("stop", Extra::Bool(true))]);
+        assert!(stops(&alone) && parse(&alone).is_none());
+        let next = extras(&[("stop", Extra::Bool(true)), ("autotest", text("ko-10s"))]);
+        assert!(stops(&next) && parse(&next).is_some());
+        assert!(!stops(&extras(&[("stop", Extra::Bool(false))])) && !stops(&Extras::new()));
+    }
+
+    #[test]
     fn a_dictation_test_keeps_the_settings_it_does_not_name() {
         let request = parse(&extras(&[("autotest", text("ko-26s"))])).unwrap();
         assert_eq!(
@@ -228,10 +249,12 @@ mod tests {
                     keep: false,
                     save: false,
                     partial_budget: true,
+                    rare_partials: false,
                     joined: None,
                     keyboard: false,
                     compare: false,
                     import: false,
+                    pack: true,
                     fix: None,
                     answer: None,
                     tidy: None,

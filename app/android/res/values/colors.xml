@@ -2,5 +2,5 @@
 <resources>
     <color name="canvas">#FFFFFFFF</color>
     <color name="accent">#FF3556F2</color>
-    <color name="launcher_background">#FF3A4FD6</color>
+    <color name="launcher_background">#FFF8EFE1</color>
 </resources>

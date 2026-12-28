@@ -280,6 +280,15 @@ impl Record {
         voices
     }
 
+    /// 사용자가 자기라고 표시한 화자. 그 화자를 다른 화자와 합쳤으면 합친 화자다.
+    pub fn me(&self) -> Option<i32> {
+        let follow = |me: i32, known: &Move| {
+            let whole = known.from == me && known.since == Some(Since::Start);
+            if whole { known.to } else { me }
+        };
+        self.own.map(|own| self.moves.iter().fold(own, follow))
+    }
+
     /// 마지막으로 바꾼 것을 되돌린다. 되돌릴 것이 없으면 false.
     pub fn undo_move(&mut self) -> bool {
         if self.moves.pop().is_none() {
@@ -306,7 +315,8 @@ impl Record {
             let pinned = moved.spots.iter().map(|spot| spot.speaker);
             moved.seen.iter().copied().chain(pinned)
         });
-        let chosen: BTreeSet<i32> = self.names.iter().map(|(speaker, _)| *speaker).chain(moved).collect();
+        let chosen: BTreeSet<i32> =
+            self.names.iter().map(|(speaker, _)| *speaker).chain(self.own).chain(moved).collect();
         let chosen: Vec<i32> = chosen.intersection(&known).copied().collect();
         let used = self.segments.iter().flat_map(Segment::heard).map(|turn| turn.speaker).max().unwrap_or(0);
         speaker::renumber(&before, &mut turns, &chosen, used);
@@ -796,5 +806,28 @@ mod tests {
             assert_eq!(record, first, "round {round}");
         }
         assert!(moved.iter().all(|&count| count > 200), "{moved:?}");
+    }
+
+    #[test]
+    fn the_own_mark_follows_a_merge_and_its_undo() {
+        let turn = |speaker, start_ms| SpeakerTurn { speaker, start_ms, end_ms: start_ms + 3_000 };
+        let segment = |id: i32, speaker| Segment {
+            id,
+            state: SegmentState::Done,
+            text: "글".to_owned(),
+            audio_ms: 3_000,
+            turns: vec![turn(speaker, 0)],
+            ..Segment::default()
+        };
+        let segments = vec![segment(0, 1), segment(1, 2), segment(2, 3)];
+        let mut record = Record { own: Some(3), segments, ..Record::default() };
+        // 다른 화자를 바꾼 것은 상관이 없다.
+        assert!(record.move_speaker(Some(1), Some(2), Reach::All));
+        assert_eq!(record.me(), Some(3));
+        assert!(record.move_speaker(Some(3), Some(2), Reach::All));
+        assert_eq!(record.me(), Some(2));
+        assert!(record.undo_move());
+        assert_eq!(record.me(), Some(3));
+        assert_eq!(Record::default().me(), None);
     }
 }

@@ -12,6 +12,7 @@ mod field_tests;
 pub mod fixing;
 pub mod leaving;
 pub mod listing;
+pub mod marks;
 pub mod moving;
 pub mod paint;
 pub mod pen;
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     arranging::Whole,
+    marks::Marks,
     said::Said,
     spacing::{Around, Style},
     swap::{Place, Swap, ending},
@@ -110,6 +112,8 @@ pub struct Field {
     pub style: Style,
     /// 글의 마지막 마침표를 넣지 않을지 여부. 이어서 말하면 그때 넣는다.
     pub drops_stop: bool,
+    /// 말한 글에서 뺄 문장 부호.
+    pub marks: Marks,
 }
 
 impl Field {
@@ -180,6 +184,7 @@ impl Field {
             web: class == TEXT && variation == WEB,
             style,
             drops_stop: false,
+            marks: Marks::default(),
         }
     }
 }
@@ -408,6 +413,11 @@ pub struct Typing {
     lines: bool,
     style: Style,
     drops_stop: bool,
+    marks: Marks,
+    /// 부호까지 그대로 두는 말. 사전의 단어다.
+    spared: Vec<String>,
+    /// 정리하려고 한 글과, 거기에서 뺀 문장 부호까지 있는 것. 넣은 뒤 [`Self::retell`]이 쓴다.
+    shaped: Option<(String, String)>,
     /// 넣지 않은 끝 마침표. 이어서 말하면 그 앞에 넣는다.
     held: Option<char>,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
@@ -622,7 +632,10 @@ fn final_stop(text: &str) -> Option<char> {
 /// 앞뒤의 글에 맞춘 글.
 #[derive(Default)]
 struct Fitted {
+    /// 입력란에 넣을 글.
     text: String,
+    /// `text`에서 뺀 문장 부호까지 있는 글.
+    marked: String,
     /// 넣지 않은 끝 마침표.
     stop: Option<char>,
     /// 이어서 말하면 그 앞에 넣을 마침표. 문장을 맺지 않고 끊긴 글이면 마침표를 뺐어도 `None`이다.
@@ -680,10 +693,21 @@ impl Typing {
     pub fn new(around: impl Into<Around>, field: Field, first: i32) -> Self {
         let around = around.into();
         let origin = Origin::of(&around);
-        let Field { phrase, lines, style, drops_stop, .. } = field;
+        let Field { phrase, lines, style, drops_stop, marks, .. } = field;
         let lines = lines && !phrase;
         let given = around.before.encode_utf16().count();
-        Self { around, origin, given, phrase, lines, style, drops_stop, last: Some(first - 1), ..Self::default() }
+        Self {
+            around,
+            origin,
+            given,
+            phrase,
+            lines,
+            style,
+            drops_stop,
+            marks,
+            last: Some(first - 1),
+            ..Self::default()
+        }
     }
 
     /// 확정하기 전에 언어 모델로 다듬을지 정한다. 문장이 아닌 글을 적는 곳에서는 켜도 다듬지 않는다.
@@ -716,6 +740,13 @@ impl Typing {
         self.typed.is_empty() && self.composed.is_empty() && self.around.before.is_empty()
     }
 
+    /// 문장 부호를 빼더라도 `words`에 든 부호는 그대로 둔다.
+    pub fn spare(self, words: &[String]) -> Self {
+        let marked = |word: &&String| self.marks.strip(word, &[]) != **word;
+        let spared = words.iter().filter(marked).cloned().collect();
+        Self { spared, ..self }
+    }
+
     /// 앞의 받아쓰기에서 넣지 않은 끝 마침표를 이어받는다. `held`는 앞의 [`Self::held`]다.
     pub fn resume(self, held: Option<char>) -> Self {
         Self { held, ..self }
@@ -741,7 +772,8 @@ impl Typing {
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-        (self.style, self.drops_stop, self.strange) = (field.style, field.drops_stop, false);
+        (self.style, self.drops_stop, self.marks) = (field.style, field.drops_stop, field.marks);
+        self.strange = false;
         // 글이 바뀔 때마다 다시 여는 앱에서는 짐작한 앞의 글을 바로잡기 전에 다시 열린다. 틀린 짐작으로 찾으면 말한 글을 찾지 못한다.
         // 말한 글이 읽은 글보다 길면 여기에서는 알 수 없으므로 나중에 길게 읽어 바로잡게 둔다.
         if let Reading::Text(before) = reading
@@ -945,7 +977,8 @@ impl Typing {
     /// 돌려주는 것은 그때 확정한 글이다. 손으로 친 글을 확정하면 `typed`가 비므로, 그 글은 여기에서만 알 수 있다.
     fn adapt(&mut self, field: Field) -> String {
         (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-        (self.style, self.drops_stop, self.loose) = (field.style, field.drops_stop, false);
+        (self.style, self.drops_stop, self.marks) = (field.style, field.drops_stop, field.marks);
+        self.loose = false;
         let edits = self.finish_hand();
         edits.iter().filter_map(|edit| if let Edit::Commit(text) = edit { Some(text.as_str()) } else { None }).collect()
     }
@@ -1021,8 +1054,14 @@ impl Typing {
         self.last == Some(i32::MAX)
     }
 
-    /// 고친 글 `text`에서 넣지 않을 끝 마침표를 뺀 글과, 그 뒤에 넣지 않은 마침표.
-    pub fn trimmed<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
+    /// 고친 글 `text`에서 넣지 않을 문장 부호를 뺀 글과, 그 뒤에 넣지 않은 마침표.
+    pub fn trimmed(&self, text: &str) -> (String, Option<char>) {
+        let (text, held) = self.stopped(text);
+        (self.marks.strip(text, &self.spared), held)
+    }
+
+    /// 고친 글 `text`에서 끝 마침표만 뺀 글과, 그 뒤에 넣지 않은 마침표.
+    fn stopped<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
         let stop = final_stop(text).filter(|_| self.drops_stop && self.around.after.trim().is_empty());
         match stop {
             Some(stop) => (&text[..text.len() - stop.len_utf8()], (!hangs(text)).then_some(stop)),
@@ -1293,7 +1332,7 @@ impl Typing {
         let texts = self.fitted(plain);
         let held = if range.start == 0 { self.end_of(plain).1 } else { texts[range.start - 1].held };
         let stop = texts[range.end - 1].stop;
-        let text: String = texts[range].iter().map(|fitted| fitted.text.as_str()).collect();
+        let text: String = texts[range].iter().map(|fitted| fitted.marked.as_str()).collect();
         // 앞의 글에서 넣지 않은 마침표와, 앞의 글과 띄운 것은 이 글이 아니다.
         let text = held.and_then(|held| text.strip_prefix(held)).unwrap_or(&text).trim();
         format!("{text}{}", stop.map(String::from).unwrap_or_default())
@@ -1656,7 +1695,14 @@ impl Typing {
         let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
         self.last = self.last.max(shown);
         let tidied = self.kept.is_some() || self.waiting.iter().any(|w| w.plain.is_some());
-        let plain = tidied.then(|| self.fitted(true).into_iter().map(|fitted| fitted.text).collect::<String>());
+        // 입력란에 넣은 글과, 거기에서 뺀 문장 부호까지 있는 글.
+        let whole = |fitted: Vec<Fitted>| {
+            fitted.into_iter().fold([String::new(), String::new()], |[text, marked], fitted| {
+                [text + &fitted.text, marked + &fitted.marked]
+            })
+        };
+        let marked = whole(self.fitted(false));
+        let plain = tidied.then(|| whole(self.fitted(true)));
         self.waiting.clear();
         (self.held, self.fresh, self.halted) = (None, false, false);
         let text = std::mem::take(&mut self.composed);
@@ -1669,7 +1715,10 @@ impl Typing {
             self.fresh = false;
         }
         self.around.push(&text);
-        self.typed.push_tidied(&text, plain.as_ref().unwrap_or(&text));
+        // 앱이 돌려준 글로 바뀌어 있으면 뺀 부호의 자리를 알 수 없다.
+        let marked = if marked[0] == text { &marked[1] } else { &text };
+        let [plain, marked_plain] = plain.as_ref().map_or([&text, marked], |[plain, marked]| [plain, marked]);
+        self.typed.push_marked([&text, marked], [plain, marked_plain]);
         self.kept.iter_mut().for_each(|kept| kept.held = None);
         // 밑줄이 없어진 것으로 잘못 알았을 수 있다. 남아 있으면 다음에 넣는 글이 이 글을 덮는다.
         if loose { vec![Edit::Settle] } else { vec![Edit::Commit(text)] }
@@ -1701,7 +1750,8 @@ impl Typing {
         let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
         self.around.before.truncate(rest);
         self.around.push(text);
-        self.typed.retell(text);
+        let shaped = self.shaped.take().filter(|(to, _)| one_break(to) == one_break(text));
+        self.typed.retell(text, shaped.as_ref().map_or(text, |(_, marked)| marked));
         self.earlier.clear();
         // 두 번째로 정리했으면 처음에 바꾸기 전의 끝을 그대로 둔다.
         (self.kept, self.held) = (self.kept.or(Some(kept)), held);
@@ -1709,9 +1759,11 @@ impl Typing {
 
     /// 입력란의 글을 [`Self::untidy`]로 바꿨다. 넣지 않은 마침표도 그때의 것으로 돌아간다.
     pub fn revert(&mut self) {
-        let plain = self.typed.plain().to_owned();
+        let (plain, mut typed) = (self.typed.plain().to_owned(), self.typed.clone());
         let held = self.kept.take().map_or_else(|| self.left(&plain), |kept| kept.held);
         self.rewrite(&plain, held);
+        typed.revert();
+        self.typed = typed;
     }
 
     /// 말해서 넣은 글에서 앞의 글과 띄운 것과, 그 앞에 넣은 앞 문장의 마침표의 길이.
@@ -1719,15 +1771,16 @@ impl Typing {
         text.len() - text.trim_start().trim_start_matches(['.', '。']).trim_start().len()
     }
 
-    /// 이번에 말해서 확정한 글. 앞의 글과 띄운 것을 빼고, 넣지 않은 끝 마침표를 붙였다.
+    /// 이번에 말해서 확정한 글. 앞의 글과 띄운 것을 빼고, 넣지 않은 문장 부호를 붙였다.
     pub fn said(&self) -> String {
         let stop = self.held.map(String::from).unwrap_or_default();
-        format!("{}{stop}", &self.typed[Self::lead(&self.typed)..])
+        let said = self.typed.marked();
+        format!("{}{stop}", &said[Self::lead(said)..])
     }
 
     /// 이번에 말해서 확정한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 나머지는 [`Self::said`]와 같다.
     pub fn told(&self) -> String {
-        self.ended(self.typed.plain())
+        self.ended(self.typed.marked_plain())
     }
 
     /// 마이크를 켠 채 쉴 때 정리할, 말한 그대로의 글 전체. 손을 댔거나 이미 줄을 나눠 말한 글이면 `None`이다.
@@ -1740,9 +1793,9 @@ impl Typing {
         (!listed).then_some(told)
     }
 
-    /// 확정한 말한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 앞의 글과 띄운 것까지 있고, 넣지 않은 마침표는 없다.
+    /// 확정한 말한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 앞의 글과 띄운 것과 빼고 넣은 문장 부호까지 있고, [`Self::unsaid`]는 없다.
     pub fn plain(&self) -> &str {
-        self.typed.plain()
+        self.typed.marked_plain()
     }
 
     /// 말한 글의 뒷부분 `rest`에서 앞의 글과 띄운 것을 빼고, 넣지 않은 끝 마침표를 붙인 것.
@@ -1827,8 +1880,9 @@ impl Typing {
             Some(_) => {
                 let rest = self.fitted(false);
                 let stop = rest.last().and_then(|fitted| fitted.stop).map(String::from).unwrap_or_default();
-                let rest: String = rest.into_iter().map(|fitted| fitted.text).collect();
-                format!("{}{rest}{stop}", &self.typed[Self::lead(&self.typed)..])
+                let rest: String = rest.into_iter().map(|fitted| fitted.marked).collect();
+                let said = self.typed.marked();
+                format!("{}{rest}{stop}", &said[Self::lead(said)..])
             }
             None => self.said(),
         };
@@ -1850,15 +1904,35 @@ impl Typing {
     pub fn reshape_after(&self, front: usize, text: &str) -> (Swap, Option<char>) {
         let text = text.trim();
         let (front, rest) = self.typed.split_at(front);
+        let (text, held) = self.unended(text);
+        let text = self.marks.strip(text, &self.spared);
+        let to = self.led(front, rest, &text);
+        (Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None }, held)
+    }
+
+    /// [`Self::reshape_after`]와 같고, 바꾼 뒤에도 뺀 문장 부호를 알 수 있게 적어 둔다. `front`는 [`Self::typed`]와 [`Self::marked`]에서 그대로 둘
+    /// 앞부분의 길이다.
+    pub fn shape(&mut self, front: [usize; 2], text: &str) -> (Swap, Option<char>) {
+        let (swap, held) = self.reshape_after(front[0], text);
+        // 그 사이에 부호의 자리를 잊었으면 나눌 수 없다. 그러면 넣은 글을 그대로 읽는다.
+        let marked = self.typed.marked().split_at_checked(front[1]).filter(|_| self.marks.any());
+        self.shaped = marked.map(|(front, rest)| (swap.to.clone(), self.led(front, rest, self.unended(text.trim()).0)));
+        (swap, held)
+    }
+
+    /// [`Self::stopped`]와 같고, 목록으로 끝나면 그대로 둔다. 이어서 말할 때 마지막 항목에 마침표를 찍지 않는다.
+    fn unended<'a>(&self, text: &'a str) -> (&'a str, Option<char>) {
         let last = text.lines().last().unwrap_or_default();
-        let broken = text.contains('\n');
-        let listed = broken && (last.starts_with("- ") || refine::item_number(last).is_some());
-        let (text, held) = if listed { (text, None) } else { self.trimmed(text) };
+        let listed = text.contains('\n') && (last.starts_with("- ") || refine::item_number(last).is_some());
+        if listed { (text, None) } else { self.stopped(text) }
+    }
+
+    /// 말한 글의 앞부분 `front`는 두고 나머지 `rest`를 `text`로 바꾼 글. 앞의 글과 띄운 것은 그대로 두고, 줄을 나눈 글은 앞과 줄을 나눈다.
+    fn led(&self, front: &str, rest: &str, text: &str) -> String {
         let lead = &rest[..Self::lead(rest)];
         let behind = !front.is_empty() || matches!(self.origin, Origin::After(before) if before != '\n');
-        let lead = if broken && behind { format!("{}\n", lead.trim()) } else { lead.to_owned() };
-        let to = format!("{front}{lead}{text}");
-        (Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None }, held)
+        let lead = if text.contains('\n') && behind { format!("{}\n", lead.trim()) } else { lead.to_owned() };
+        format!("{front}{lead}{text}")
     }
 
     /// 말해서 넣은 글을 입력란에서 모두 없앤다.
@@ -1875,7 +1949,8 @@ impl Typing {
         }
         let hands = if self.keeps_hand() { self.fitted(false) } else { Vec::new() };
         let last = std::mem::take(self);
-        (self.restless, self.loose) = (last.restless, last.loose);
+        (self.restless, self.loose, self.marks) = (last.restless, last.loose, last.marks);
+        self.spared.clone_from(&last.spared);
         let shown = !last.composed.is_empty();
         // 밑줄이 남아 있어도 그런 앱에서는 확정한 글과 함께 고르게 한다.
         let composed = match last.loose || last.restless {
@@ -2032,9 +2107,24 @@ impl Typing {
         (around, held)
     }
 
+    /// 커서 앞의 글 `around`에, 말한 글에서 넣지 않은 문장 부호까지 있는 것. 뒤의 글을 맞출 때는 이것을 본다.
+    fn marked_before(&self, around: &Around, plain: bool) -> String {
+        let (typed, marked) = match plain && self.kept.is_some() && self.sealed.is_none() {
+            true => (self.typed.plain(), self.typed.marked_plain()),
+            false => (&*self.typed, self.typed.marked()),
+        };
+        around.before.strip_suffix(typed).map_or_else(|| around.before.clone(), |before| format!("{before}{marked}"))
+    }
+
+    /// [`Self::typed`]에, 거기에서 뺀 문장 부호까지 있는 것.
+    pub fn marked(&self) -> &str {
+        self.typed.marked()
+    }
+
     /// 기다리는 글을 차례로 앞뒤의 글에 맞춘 것. `plain`이면 언어 모델이 다듬기 전의 글이다.
     fn fitted(&self, plain: bool) -> Vec<Fitted> {
         let (mut around, mut held) = self.end_of(plain);
+        let mut before = self.marked_before(&around, plain);
         let end = self.waiting.len();
         let mut texts = Vec::new();
         for (i, w) in self.waiting.iter().enumerate() {
@@ -2042,7 +2132,7 @@ impl Typing {
                 None => {
                     // 손으로 이어 쳤으면 거기에서 문장이 끝난 것이 아니다.
                     held = held.filter(|_| w.text.is_empty());
-                    Fitted { text: w.text.clone(), ..Fitted::default() }
+                    Fitted { text: w.text.clone(), marked: w.text.clone(), ..Fitted::default() }
                 }
                 Some(_) => {
                     let marked = self.waiting.get(i + 1).is_some_and(|next| next.id.is_none() && is_mark(&next.text));
@@ -2055,7 +2145,9 @@ impl Typing {
                     if listed.is_some() && !around.before.ends_with('\n') {
                         lead.push('\n');
                     }
-                    let fitted = self.fit(listed.as_deref().unwrap_or(text), &around, &lead, last);
+                    // 부호를 빼지 않으면 두 글은 같고, `around`는 길면 앞을 버린다.
+                    let before = if self.marks.any() { &before } else { &around.before };
+                    let fitted = self.fit(listed.as_deref().unwrap_or(text), before, &around.after, &lead, last);
                     // 넣은 글이 없으면 앞의 마침표를 그대로 기억한다.
                     held = if fitted.text.is_empty() { held } else { fitted.held };
                     fitted
@@ -2066,6 +2158,7 @@ impl Typing {
             } else {
                 around.push_typed(&fitted.text)
             }
+            before += &fitted.marked;
             fitted.held = held;
             texts.push(fitted);
         }
@@ -2092,7 +2185,7 @@ impl Typing {
         let mut texts = self.fitted(false);
         let rest: String = texts.split_off(done).into_iter().map(|fitted| fitted.text).collect();
         let ready: Vec<Waiting> = self.waiting.drain(..done).collect();
-        for (i, (w, Fitted { text, held, .. })) in ready.into_iter().zip(texts).enumerate() {
+        for (i, (w, Fitted { text, marked, held, .. })) in ready.into_iter().zip(texts).enumerate() {
             if w.id.is_some() {
                 self.language.clone_from(&w.language);
             }
@@ -2109,7 +2202,8 @@ impl Typing {
                 }
                 self.composed.clear();
                 if w.id.is_some() || is_mark(&text) {
-                    self.typed.push_tidied(&text, plains.get(i).map_or(&text, |plain| &plain.text));
+                    let plain = plains.get(i).map_or([&text, &marked], |plain| [&plain.text, &plain.marked]);
+                    self.typed.push_marked([&text, &marked], plain.map(String::as_str));
                     if let (Some(kept), Some(plain)) = (&mut self.kept, plains.get(i)) {
                         around.push(&plain.text);
                         *kept = Kept { held: plain.held, item: around.item };
@@ -2147,18 +2241,23 @@ impl Typing {
     /// 앞뒤의 글에 맞춘 글. `lead`는 이 글의 앞에 함께 넣을, 앞의 글에서 넣지 않은 마침표와 줄바꿈이다.
     ///
     /// `last`는 뒤에 이어지는 글이 커서 뒤의 글뿐이고 더 바뀌지 않는지 여부다.
-    fn fit(&self, text: &str, around: &Around, lead: &str, last: bool) -> Fitted {
+    fn fit(&self, text: &str, before: &str, after: &str, lead: &str, last: bool) -> Fitted {
         let text = if self.phrase { text.trim_end_matches(['.', '。']) } else { text };
-        let fitted = spacing::fit(text, &format!("{}{lead}", around.before), &around.after, self.style, last);
+        let fitted = spacing::fit(text, &format!("{before}{lead}"), after, self.style, last);
         if fitted.is_empty() {
             return Fitted::default();
         }
         let mut text = format!("{lead}{fitted}");
         // 뒤에 글이 있으면 글의 마지막 마침표가 아니다.
-        let stop = if self.drops_stop && around.after.trim().is_empty() { final_stop(&text) } else { None };
+        let stop = if self.drops_stop && after.trim().is_empty() { final_stop(&text) } else { None };
         text.truncate(text.len() - stop.map_or(0, char::len_utf8));
         let held = stop.filter(|_| !hangs(&text));
-        Fitted { text, stop, held }
+        let bare = self.marks.strip(&text, &self.spared);
+        if bare.trim().is_empty() {
+            // 부호뿐인 글이다.
+            return if self.marks.any() { Fitted::default() } else { Fitted { text: bare, marked: text, stop, held } };
+        }
+        Fitted { text: bare, marked: text, stop, held }
     }
 }
 
@@ -2189,6 +2288,7 @@ mod tests {
         web: false,
         style: Style::Prose,
         drops_stop: false,
+        marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
 
     #[test]
@@ -2271,8 +2371,8 @@ mod tests {
         assert_eq!(say(&["내일 봐요.", "네."]), "내일 봐요. 네");
         // 말로 고친 글도 같다.
         let typing = Typing::new("", Field { drops_stop: true, ..SENTENCE }, 0);
-        assert_eq!(typing.trimmed("저는 다음 주부터."), ("저는 다음 주부터", None));
-        assert_eq!(typing.trimmed("내일 봐요."), ("내일 봐요", Some('.')));
+        assert_eq!(typing.trimmed("저는 다음 주부터."), ("저는 다음 주부터".to_owned(), None));
+        assert_eq!(typing.trimmed("내일 봐요."), ("내일 봐요".to_owned(), Some('.')));
     }
 
     #[test]
@@ -2450,7 +2550,7 @@ mod tests {
             let mut typing = Typing::new("", BARE, 0);
             typing.update(&segment(0, Done, "목요일에 봐요."));
             let (text, held) = typing.trimmed(text);
-            typing.rewrite(text, held);
+            typing.rewrite(&text, held);
             assert_eq!(typing.update(&segment(1, Done, "좋아요.")), [commit(next)]);
         }
     }
@@ -2463,7 +2563,7 @@ mod tests {
         let (typed, before) = (typing.typed().to_owned(), typing.unsaid());
         assert_eq!((typed.as_str(), before), ("오늘 못 가요. 내일 봐요", Some('.')));
         // "내일 봐요 빼"
-        assert_eq!(typing.trimmed("오늘 못 가요."), ("오늘 못 가요", Some('.')));
+        assert_eq!(typing.trimmed("오늘 못 가요."), ("오늘 못 가요".to_owned(), Some('.')));
         typing.rewrite("오늘 못 가요", Some('.'));
         typing.rewrite(&typed, before);
         assert!(!typing.has_ended());
@@ -2472,7 +2572,7 @@ mod tests {
         assert!(typing.has_ended());
         assert_eq!((typing.left("네"), typing.left("네."), typing.left("")), (Some('.'), None, None));
         // 설정을 껐으면 그대로 둔다.
-        assert_eq!(Typing::new("", SENTENCE, 0).trimmed("네."), ("네.", None));
+        assert_eq!(Typing::new("", SENTENCE, 0).trimmed("네."), ("네.".to_owned(), None));
     }
 
     #[test]

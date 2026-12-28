@@ -19,7 +19,7 @@ use super::{Controller, engine::millis, spawn, writer::SPARE_MEMORY};
 use crate::platform;
 
 /// 다른 앱이 쓸 수 있는 메모리가 이보다 적으면 열지 않는다. 가중치는 파일에서 읽은 것이라 시스템이 비울 수 있지만, 비우면 다시 읽느라 느려진다.
-const ROOM_TO_OPEN: u64 = 1 << 30;
+pub(super) const ROOM_TO_OPEN: u64 = 1 << 30;
 
 /// 다시 받아쓰는 데 이만큼에 음성 길이의 절반을 더한 시간이 걸리면 그만두고 닫는다. 메모리에서 빠진 가중치를 되풀이해 읽고 있는 것이다.
 const PATIENCE: Duration = Duration::from_secs(6);
@@ -86,7 +86,8 @@ impl Second {
         self.slot.is_poisoned() || self.opening.is_poisoned() || self.cost.is_poisoned()
     }
 
-    fn open(&self) -> Option<(Model, Arc<Mutex<Asr>>)> {
+    /// 열려 있는 모델.
+    pub fn open(&self) -> Option<(Model, Arc<Mutex<Asr>>)> {
         let slot = self.slot();
         Some((slot.wanted?.0, slot.asr.clone()?))
     }
@@ -104,14 +105,16 @@ impl Controller {
     pub(super) fn sync_second(&'static self) {
         let ready = self.engine.read().unwrap().is_some();
         let wanted = self.view.read(|s| s.second_model().filter(|_| ready).map(|model| (model, s.settings.threads)));
-        let (turn, old) = {
+        let (wanted, turn, old) = {
             let mut slot = self.second.slot();
+            // 다시 받아쓰려고 고른 모델이 열려 있으면 큰 모델 세 개가 함께 메모리에 놓인다.
+            let wanted = wanted.filter(|_| !self.holds_chosen());
             if slot.wanted == wanted {
                 return;
             }
             slot.wanted = wanted;
             slot.turn += 1;
-            (slot.turn, slot.asr.take())
+            (wanted, slot.turn, slot.asr.take())
         };
         self.show_second(if wanted.is_some() { state::Second::Opening } else { state::Second::Closed });
         // 큰 모델을 닫는 데도 시간이 걸리므로 부른 스레드를 붙잡지 않는다.
@@ -225,7 +228,7 @@ impl Controller {
     }
 
     /// 다시 놓은 가중치를 파일로 저장하고 그 파일을 쓰게 한다. [`save_weights`](Self::save_weights)와 같은 까닭이다.
-    fn save_second(&'static self, asr: &Arc<Mutex<Asr>>) {
+    pub(super) fn save_second(&'static self, asr: &Arc<Mutex<Asr>>) {
         let Some(unsaved) = asr.lock().unwrap().unsaved() else { return };
         let asr = Arc::downgrade(asr);
         self.save(unsaved, move || {
@@ -254,6 +257,7 @@ impl Controller {
             return said;
         }
         let Some((model, second)) = self.second.open() else { return said };
+        let options = &self.with_corrected(options, true);
         if platform::available_memory() < SPARE_MEMORY {
             self.give_up_second(state::Second::Short, Some(&second));
             return said;
@@ -268,7 +272,7 @@ impl Controller {
             owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
         };
         let (result, slow) =
-            rewrite(model.id, said, first, &second, &self.second.cost, abort, pcm, options, PATIENCE, &blank);
+            rewrite(model, said, first, &second, &self.second.cost, abort, pcm, options, PATIENCE, &blank);
         if slow {
             self.give_up_second(state::Second::Slow, Some(&second));
         }
@@ -287,7 +291,7 @@ fn worth_rewriting(said: &Transcript, options: &AsrOptions) -> bool {
 /// 전사 모델이 고른 언어를 넘겨 확정할 때 글의 언어가 바뀌지 않게 한다.
 #[allow(clippy::too_many_arguments)]
 fn rewrite(
-    name: &str,
+    model: Model,
     said: Transcript,
     first: &Mutex<impl Transcriber>,
     second: &Mutex<impl Transcriber>,
@@ -323,13 +327,15 @@ fn rewrite(
         // 단어의 시각을 내지 못하는 모델의 글이면 전사 모델이 맞춘다. 그것도 못하면 정렬 모델이 나중에 채운다.
         again.words = first.lock().unwrap().align(pcm, language.as_deref(), &again.text);
     }
+    again.model = Some(model);
     let (first_ms, second_ms, status) = (said.wall_ms, again.wall_ms, again.status());
     let same = again.text.trim() == said.text.trim();
     let (result, used) = said.rewritten(again, millis(started));
     info!(
         "Verbatim",
-        "second pass: model={name} audio={}ms first={first_ms}ms second={second_ms}ms status={status} used={used} \
+        "second pass: model={} audio={}ms first={first_ms}ms second={second_ms}ms status={status} used={used} \
          same={same} slow={slow}",
+        model.id,
         result.audio_ms
     );
     (result, slow)
@@ -435,7 +441,7 @@ mod tests {
         let (first, second, abort) = (Mutex::new(first), Mutex::new(second), Abort::default());
         let said = controller.run_asr(&first, &[0.0; 32_000], options);
         let (result, _) = rewrite(
-            "fake",
+            catalog::DEFAULT,
             said,
             &first,
             &second,
@@ -518,7 +524,7 @@ mod tests {
         // 멈춘 전사는 글을 쓸 수 없는 결과를 낸다. 가짜 모델은 답을 내므로 멈췄는지만 본다.
         let options = AsrOptions::default();
         let (_, slow) = rewrite(
-            "fake",
+            catalog::DEFAULT,
             said,
             &first,
             &second,
@@ -546,7 +552,9 @@ mod tests {
         let options = AsrOptions { affordable: usize::MAX, ..AsrOptions::default() };
         let run = || {
             let said = Transcript::written("글", 2_000, 100);
-            rewrite("fake", said, &first, &second, &cost, &abort, &[0.0; 320], &options, PATIENCE, &|_| false);
+            rewrite(catalog::DEFAULT, said, &first, &second, &cost, &abort, &[0.0; 320], &options, PATIENCE, &|_| {
+                false
+            });
             second.lock().unwrap().affordable
         };
         assert_eq!(run(), 5 * SAMPLE_RATE);

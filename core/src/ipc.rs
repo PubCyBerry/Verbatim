@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    alike::Offer,
     catalog::Model,
     compare::Compare,
     dictionary::Entry,
@@ -11,7 +12,9 @@ use crate::{
     phrases::Phrase,
     play::Play,
     record::{Record, Summary, Usage},
+    send::Parcel,
     settings::Change,
+    spellings::{Spelling, Spellings},
     state::{Segment, State},
 };
 
@@ -37,8 +40,16 @@ pub enum Command {
     Play(Play),
     /// 받아쓸 음성 파일을 고르는 시스템의 창을 연다. 진행은 [`State::importing`]에 있다.
     PickFile,
+    /// 이 기록의 녹음을 음성 모델 `model`로 처음부터 다시 받아써 새 기록을 만든다. 진행은 음성 파일처럼 [`State::importing`]에 있고, 새
+    /// 기록의 번호도 거기에 있다. 새 기록은 [`Origin::again`](crate::import::Origin::again)에 이 기록의 번호를 갖는다.
+    TranscribeAgain {
+        record: u64,
+        model: Model,
+    },
     /// 받아쓰고 있는 음성 파일을 멈춘다. 그때까지 받아쓴 글은 남는다. 화자를 나누는 중이었으면 화자만 나누지 않는다.
     StopImport,
+    /// 글이나 녹음을 다른 앱으로 보내는 시스템의 공유 창을 연다. 보낼 수 없으면 [`Event::Notice`]로 알린다.
+    Send(Parcel),
     DeleteRecord(u64),
     /// 마지막에 지운 기록을 되돌린다.
     RestoreRecord,
@@ -49,6 +60,11 @@ pub enum Command {
     /// 글에 이 말이 들어 있는 기록을 찾는다. [`Event::Found`]로 답한다.
     Search(String),
     /// 화자에게 이름을 붙인다. 이름이 비어 있으면 붙인 이름을 지운다.
+    /// 이 화자가 사용자라고 표시한다. `None`이면 표시를 지운다.
+    MarkOwn {
+        record: u64,
+        speaker: Option<i32>,
+    },
     NameSpeaker {
         record: u64,
         speaker: i32,
@@ -75,6 +91,56 @@ pub enum Command {
         segment: i32,
         said: bool,
     },
+    /// 구간에 보이는 글의 `start`부터 `end` 앞까지를 `text`로 고친다. 위치는 UTF-8 바이트다. `old`는 고른 글이고, 그 자리의 글이 다르면 고치지
+    /// 않는다.
+    ///
+    /// 바뀐 글은 [`Self::UseSaid`]처럼 보내고, 비슷하게 잘못 적힌 곳이 있으면 [`Event::Alike`]로 알린다.
+    FixText {
+        record: u64,
+        segment: i32,
+        start: usize,
+        end: usize,
+        old: String,
+        text: String,
+        /// 고친 낱말을 사전에도 넣을지 여부. 한 곳만 고친 것으로는 고치기 전의 모양을 넣지 않는다. 그 말이 맞는 곳까지 바꿀 수 있다.
+        listed: bool,
+    },
+    /// 기록에서 [`Event::Alike`]로 알린 모양 가운데 `forms`로 적힌 곳을 모두 `right`로 고친다.
+    FixAlike {
+        record: u64,
+        wrong: String,
+        right: String,
+        forms: Vec<String>,
+        /// 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+        listed: Vec<String>,
+    },
+    /// 기록에서 같은 말이 여러 가지로 적힌 것 같은 곳을 찾는다. [`Event::Spellings`]로 답한다.
+    FindSpellings(u64),
+    /// 기록에서 `spellings`로 적힌 곳을 모두 `right`로 고친다. [`Event::SpellingsFixed`]로 답하고, [`Self::UndoFix`]로 되돌린다.
+    FixSpellings {
+        record: u64,
+        right: String,
+        spellings: Vec<Spelling>,
+        /// 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+        listed: Vec<String>,
+    },
+    /// 이 모양들은 서로 다른 말이다. 이 기록에서 다시 묻지 않는다.
+    KeepApart {
+        record: u64,
+        forms: Vec<String>,
+    },
+    /// 이 기록에서 마지막으로 한 [`Command::KeepApart`]를 되돌린다.
+    UndoKeepApart(u64),
+    /// 마지막에 고친 글을 되돌린다. 그때 사전에 더한 것도 뺀다.
+    UndoFix,
+    /// 앱에서 받아쓴 기록을 지금의 사전과 자동 포맷으로 다시 정리한다. 자동 포맷을 꺼 두었으면 사전으로만 고친다.
+    ///
+    /// 바뀐 글은 [`Self::UseSaid`]처럼 보내고, 끝나면 [`Event::Tidied`]로 알린다. 아직 받아쓰고 있거나 저장하지 못했으면
+    /// [`Event::Notice`]로 알린다.
+    TidyRecord(u64),
+    /// 이 기록에서 마지막으로 한 [`Command::TidyRecord`]를 되돌린다. 그 뒤에 글이나 화자를 바꾼 구간은 그대로 둔다. 끝나면
+    /// [`Event::Notice`]로 알린다.
+    UndoTidy(u64),
     /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
     SaveWord {
         word: Option<String>,
@@ -142,6 +208,25 @@ pub enum Event {
         record: u64,
         segments: Vec<Segment>,
     },
+    /// 고친 낱말이 다른 곳에도 비슷하게 잘못 적혀 있다.
+    Alike(Box<Offer>),
+    /// 사용자가 시킨 대로 글을 고쳤다. [`Command::UndoFix`]로 되돌릴 수 있다. `more`는 [`Command::FixAlike`]로 함께 고친 곳의 수이고, 고른 곳만
+    /// 고쳤으면 0이다. 되돌리면 마지막에 시킨 것만 돌아가므로 둘을 구별해 알린다.
+    Fixed {
+        more: usize,
+    },
+    /// [`Command::FixSpellings`]로 고친 곳의 수. [`Command::UndoFix`]로 되돌릴 수 있다.
+    SpellingsFixed(usize),
+    /// 같은 말이 여러 가지로 적힌 것 같은 묶음. 없으면 비어 있다.
+    Spellings {
+        record: u64,
+        groups: Vec<Spellings>,
+    },
+    /// 기록을 다시 정리했다. `places`는 보이는 글에서 달라진 곳의 수.
+    Tidied {
+        record: u64,
+        places: usize,
+    },
     /// 찾은 기록의 번호.
     Found(Vec<u64>),
     Dictionary(Vec<Entry>),
@@ -154,6 +239,8 @@ pub enum Event {
     Back,
     /// 되돌린 글이 목록에 없으므로 받아쓰는 화면을 다시 연다.
     Reopen,
+    /// 시스템의 키보드 설정에서 앱의 설정을 열었다.
+    OpenSettings,
 }
 
 /// 입력의 크기. 입력 조각 하나를 처리할 때마다 구한다.

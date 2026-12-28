@@ -1,6 +1,7 @@
 //! 녹음과 전사 결과.
 
 use std::{
+    borrow::Cow,
     cell::Cell,
     sync::{
         Arc, RwLockReadGuard,
@@ -16,6 +17,7 @@ use verbatim_core::{
     ipc::Level,
     keyboard::Field,
     language,
+    partial::LONG_MS,
     record::Source,
     refine::{Refined, refine},
     settings::Settings,
@@ -24,6 +26,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
+    before::Spoken,
     error,
     followup::Speakers,
     info,
@@ -222,9 +225,9 @@ impl Controller {
         platform::ask_for(missing);
     }
 
-    /// 알림 권한을 요청해야 하는지 여부. 거부해도 앱이 가려진 동안 하던 일은 이어 가므로 한 번만 묻는다.
+    /// 알림 권한을 요청해야 하는지 여부. 거부해도 앱이 가려진 동안 하던 일은 이어 가므로 몇 번만 묻는다.
     pub(super) fn wants_notifications(&self) -> bool {
-        !platform::allowed(Permission::Notifications) && self.prefs.first_notification_request()
+        !platform::allowed(Permission::Notifications) && self.prefs.may_request_notifications()
     }
 
     fn listen(&'static self, asking: Asking) {
@@ -519,6 +522,12 @@ impl Controller {
                 self.on_session(event);
             }
         });
+        // 음성 키보드는 짧게 말하고 입력란의 글을 보면서 말한다.
+        if !typing {
+            // 자동 시험은 처음부터 드물게 뽑게 할 수 있다. 사용자가 말하는 것에는 쓰지 않는다.
+            let early = self.rare_partials.load(Ordering::Relaxed) && self.view.read(|s| s.replaying);
+            session.ease(if early { 0 } else { LONG_MS });
+        }
         let listen = || {
             let due = |fed| self.backlog.lock().unwrap().as_ref().and_then(|backlog| backlog.due(fed));
             for (i, chunk) in audio.chunks(CHUNK_SAMPLES).enumerate() {
@@ -682,6 +691,7 @@ impl Controller {
         let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
         let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
+        self.note_model(id, result.model.filter(|_| done));
         self.edit(id, |s| {
             s.state = state;
             s.note = note.map(str::to_owned);
@@ -752,6 +762,26 @@ impl Controller {
         dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
     }
 
+    /// 함께 들을 앞 구간의 글을 사전의 단어와 사용자가 고친 말로 바꾼다. 이름이 바르게 적혀 있으면 이어지는 글에서도 바르게 적힌다.
+    ///
+    /// `live`는 앞 구간의 번호가 지금 받아쓰는 구간의 번호인지 여부다. 파일을 받아쓸 때는 따로 센 번호라 기록에서 찾을 수 없다. 전사할 때마다
+    /// 고치므로, 말하는 도중에 사전이나 기록을 고치면 다음 전사부터 쓴다.
+    pub(super) fn with_corrected<'a>(&self, options: &'a AsrOptions, live: bool) -> Cow<'a, AsrOptions> {
+        let corrected = |spoken: &Arc<Spoken>| {
+            let fixed = if live { self.fixed_text(spoken.id) } else { None };
+            let (text, words) = fixed.unwrap_or_else(|| (spoken.text.clone(), spoken.words.clone()));
+            let (text, words) = self.correct(text, words);
+            let changed = text != spoken.text;
+            changed.then(|| spoken.reworded(&text, words)).flatten().map(Arc::new)
+        };
+        let before: Vec<_> = options.before.iter().map(corrected).collect();
+        if before.iter().all(Option::is_none) {
+            return Cow::Borrowed(options);
+        }
+        let before = before.into_iter().zip(&options.before).map(|(new, old)| new.unwrap_or_else(|| old.clone()));
+        Cow::Owned(AsrOptions { before: before.collect(), ..options.clone() })
+    }
+
     /// 확정된 구간 하나의 글을 다듬는다. 언어는 그 사이에 바뀌었을 수 있으므로 설정이 아니라 구간에 적어 둔 것을 쓴다.
     pub(super) fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
         let rules = self.view.settings().rules();
@@ -767,12 +797,6 @@ impl Controller {
         self.engine.read().unwrap().as_ref().map(|engine| run(&engine.worker))
     }
 
-    /// 받아쓰기를 거치지 않고 바로 전사한다. 모델이 없으면 `None`.
-    pub fn transcribe(&self, pcm: &[f32], options: &AsrOptions) -> Option<Transcript> {
-        let engine = self.engine.read().unwrap();
-        Some(self.run_asr(&engine.as_ref()?.asr, pcm, options))
-    }
-
     /// 화자 구분 모델이 열려 있는지 여부.
     pub fn labels_speakers(&self) -> bool {
         self.labeler.read().unwrap().is_some()
@@ -784,7 +808,10 @@ mod tests {
     use std::{fs, thread, time::Duration};
 
     use tempfile::{TempDir, tempdir};
-    use verbatim_core::settings::Change;
+    use verbatim_core::{
+        autotest::{Extra, Extras},
+        settings::Change,
+    };
 
     use super::*;
     use crate::{autotest::hears_sample, platform::Dirs};
@@ -1003,6 +1030,68 @@ mod tests {
             assert!(!controller.busy() && !controller.is_typing(), "{stopped}");
             assert!(controller.view.read(|s| !s.recording && !s.held), "{stopped}");
         }
+    }
+
+    #[test]
+    fn stopping_an_automatic_test_discards_only_what_it_said() {
+        for source in [Source::App, Source::Keyboard] {
+            let (controller, _dir) = controller();
+            open_slowly(controller);
+            let take = |replaying| Take { resume: false, source, replaying, saved: false };
+            // 사용자가 말하는 중이다.
+            assert!(controller.record(take(false), || Ok(silence())).is_some());
+            controller.discard_replay(0);
+            assert!(controller.view.read(|s| s.recording) && controller.listening(), "{source:?}");
+            controller.discard(source);
+            assert!(!controller.busy());
+
+            assert!(controller.record(take(true), || Ok(silence())).is_some());
+            controller.discard_replay(0);
+            assert!(!controller.busy() && controller.view.read(|s| !s.recording && !s.held), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn stopping_automatic_tests_leaves_what_the_user_is_saying() {
+        let (controller, _dir) = controller();
+        open_slowly(controller);
+        let user = Take { resume: false, source: Source::App, replaying: false, saved: true };
+        assert!(controller.record(user, || Ok(silence())).is_some());
+        let stop = || controller.run_autotest(&Extras::from([("stop".to_owned(), Extra::Bool(true))]));
+        stop();
+        thread::sleep(Duration::from_millis(100));
+        assert!(controller.view.read(|s| s.recording) && controller.listening());
+
+        // 시험은 사용자가 한 말을 다 받아쓸 때까지 기다린다. 그때 멈추면 시험만 그만둔다.
+        controller.run_autotest(&Extras::from([("autotest".to_owned(), Extra::Text("ko-10s".to_owned()))]));
+        until("the test waits", || controller.view.read(|s| s.held) && !controller.autotests.is_idle());
+        stop();
+        until("the test gives up", || controller.autotests.is_idle());
+        assert!(controller.view.read(|s| s.held) && controller.busy(), "the words still wait for the model");
+        controller.discard(Source::App);
+    }
+
+    #[test]
+    fn stopping_an_automatic_test_keeps_the_ones_before_it() {
+        let (controller, _dir) = controller();
+        let say = |replaying, first, text| {
+            controller.view.update(|s| s.replaying = replaying);
+            dictate(controller, Source::App, first, &[text]);
+        };
+        let end = || controller.recording.lock().unwrap().take().unwrap().finish();
+        let texts = || controller.view.segments().into_iter().map(|s| s.text).collect::<Vec<_>>();
+        say(true, 0, "앞의 시험");
+        end();
+        controller.discard_replay(1);
+        assert_eq!(texts(), ["앞의 시험"]);
+        say(true, 1, "멈춘 시험");
+        controller.discard_replay(1);
+        assert_eq!(texts(), ["앞의 시험"]);
+        // 시험의 글에 사용자가 이어 말한다.
+        say(false, 2, "사용자의 말");
+        controller.discard_replay(0);
+        assert_eq!(texts(), ["앞의 시험", "사용자의 말"]);
+        end();
     }
 
     #[test]

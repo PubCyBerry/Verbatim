@@ -16,6 +16,9 @@ pub struct Origin {
     pub done: bool,
     /// 다 받아쓴 뒤에도 소리를 남길지 여부. 시작할 때의 [`Settings::tape`](crate::settings::Settings::tape)다.
     pub keep: bool,
+    /// 음성 파일이 아니라 이 번호의 기록에 있는 녹음을 다시 받아쓴 것이면 그 번호. 그 기록은 지워졌을 수 있다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again: Option<u64>,
 }
 
 /// 받아쓰고 있는 음성 파일의 진행.
@@ -39,6 +42,8 @@ pub enum Step {
     /// 파일을 앱으로 복사하는 중.
     #[default]
     Copying,
+    /// 녹음을 다시 받아쓰려고 고른 음성 모델을 여는 중. 지금 쓰는 모델로 받아쓰면 거치지 않는다.
+    Opening,
     Writing,
     /// 말하는 글을 먼저 받아쓰려고 쉬는 중.
     Resting,

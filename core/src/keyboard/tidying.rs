@@ -403,7 +403,7 @@ impl Tidying {
             return false;
         }
         // 그 사이에 앞의 글이 달라졌으면 어디에 있던 글인지 모른다.
-        let typed = typing.typed();
+        let typed = typing.marked();
         held.retain(|held| typed.starts_with(&held.before));
         held.iter_mut().for_each(|held| held.at = held.before.len().saturating_sub(Typing::lead(typed)));
         let mut again = false;
@@ -448,13 +448,13 @@ impl Tidying {
         self.arranging = Some(arranging);
     }
 
-    fn put(&mut self, typing: &Typing, text: &str, steps: &mut Vec<Step>) {
-        self.put_after(typing, 0, text, steps);
+    fn put(&mut self, typing: &mut Typing, text: &str, steps: &mut Vec<Step>) {
+        self.put_after(typing, [0, 0], text, steps);
     }
 
-    /// 확정한 말한 글의 처음 `front`바이트는 두고 나머지를 `text`로 바꾼다.
-    fn put_after(&mut self, typing: &Typing, front: usize, text: &str, steps: &mut Vec<Step>) {
-        let (swap, held) = typing.reshape_after(front, text);
+    /// 확정한 말한 글의 앞부분 `front`는 두고 나머지를 `text`로 바꾼다. [`Typing::shape`]의 것이다.
+    fn put_after(&mut self, typing: &mut Typing, front: [usize; 2], text: &str, steps: &mut Vec<Step>) {
+        let (swap, held) = typing.shape(front, text);
         if swap.from != swap.to {
             self.counts.arranged += 1;
             steps.push(Step::Put { swap, held });
@@ -518,9 +518,9 @@ impl Tidying {
         {
             if self.asked_text(typing, asked).is_some() {
                 // 이어 말한 글까지 다시 물은 답이 앞의 답을 대신한다.
-                self.held.retain(|held| held.before != typing.typed());
+                self.held.retain(|held| held.before != typing.marked());
                 let doubt = Doubt { was: asked.text.clone(), now: text.clone() };
-                self.held.push(Held { before: typing.typed().to_owned(), at: 0, doubt });
+                self.held.push(Held { before: typing.marked().to_owned(), at: 0, doubt });
                 self.settled = Some(asked.text.clone());
             }
             steps.extend(self.follow(typing, self.ear, now));
@@ -658,7 +658,7 @@ fn write(steps: &mut Vec<Step>, typing: &mut Typing, settles: bool, change: impl
 mod tests {
     use super::*;
     use crate::{
-        keyboard::Field,
+        keyboard::{Field, marks::Marks},
         state::{Segment, SegmentState, SegmentState::*},
     };
 
@@ -2190,5 +2190,89 @@ mod tests {
         assert_eq!((desk.shown(), desk.tidying.next()), (("", ""), None));
         desk.hear(0, Done, FIRST, 3600);
         assert_eq!(desk.shown(), ("", ""));
+    }
+
+    /// 문장 부호를 빼는 입력란과 남기는 입력란에서 같은 일을 한다. 언어 모델에는 같은 글을 묻고, 입력란의 글은 부호만 다르다.
+    #[test]
+    fn a_field_without_marks_differs_only_by_the_marks() {
+        const SAID: [&str; 9] = [
+            "나 지금 출발했어. 근데 차가 막혀서, 좀 늦을 것 같아.",
+            "언제 와?",
+            "내일 회의는 세 시, 아니 네 시에 해요.",
+            "3.5초 걸리고, 1,000원이야.",
+            "음 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘.",
+            "내일 할 일은 보고서 쓰고 민수한테 전화하고 장 보는 거야.",
+            "그리고...",
+            "Hello, John. See you at 5 p.m. tomorrow.",
+            "진짜? 대박!",
+        ];
+        // 묻는 글마다 언어 모델이 할 만한 답.
+        let reply = |asked: &str| {
+            let text = asked.replace("세 시, 아니 네 시", "네 시").replace("음 은행에 가 줘. 은행은 닫았겠다. ", "");
+            if asked == SAID[5] { LISTED.to_owned() } else { text }
+        };
+        let rests = Ear { rests: END.end, ..ON };
+        let marks = Marks::ENDS;
+        let mut seed = 657u64;
+        let mut dice = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as usize
+        };
+        for round in 0..150 {
+            let before = ["", "네 ", "메모\n"][dice(3)];
+            let field = Field { drops_stop: round % 3 > 0, ..prose() };
+            let mut desks = [field, Field { marks, ..field }].map(|field| Desk::after(before, field));
+            let (mut now, mut id, mut log, mut answered) = (1000, 0, Vec::new(), 0);
+            for _ in 0..4 + dice(8) {
+                let done = dice(12);
+                let text = SAID[dice(SAID.len() as u64)];
+                log.push((done, text));
+                for desk in &mut desks {
+                    match done {
+                        0..=4 => desk.say(id, text, now + 700),
+                        5 | 6 => {
+                            for (number, asked) in desk.asks.clone().into_iter().skip(answered) {
+                                desk.answer(number, Some(&reply(&asked)), now + 100);
+                            }
+                        }
+                        7 => desk.follow(rests, now + 100),
+                        8 => desk.follow(END, now + 100),
+                        9 => {
+                            let edits = desk.typing.hand(["?", ",", " ㅋ"][text.len() % 3], true);
+                            desk.edit(edits);
+                        }
+                        10 => {
+                            let edits = desk.typing.settle();
+                            desk.edit(edits);
+                        }
+                        _ => desk.follow(ON, now + 2600),
+                    }
+                }
+                id += i32::from(done <= 4);
+                answered = if matches!(done, 5 | 6) { desks[0].asks.len() } else { answered };
+                now += 3000;
+                let [with, without] = &desks;
+                let case = format!("{round} {before:?} {log:#?}");
+                assert_eq!(without.asks, with.asks, "{case}");
+                // 부호의 뒤에 손으로 부호를 이어 치면 문장 끝의 것이 아니므로, 견줄 때는 자리를 보지 않고 모두 뺀다.
+                let bare = |desk: &Desk| format!("{}{}", desk.fixed, desk.composed).replace(['.', '!', ','], "");
+                assert_eq!(bare(without), bare(with), "{case}");
+                assert_eq!(without.typing.unsaid(), with.typing.unsaid(), "{case}");
+                let typed = log.iter().any(|(done, _)| *done == 9);
+                let shown = format!("{}{}", without.fixed, without.composed);
+                assert!(typed || shown == marks.strip(&shown, &[]), "{shown:?} {case}");
+            }
+            // 되돌려도 부호가 없다.
+            for desk in &mut desks {
+                if desk.typing.untidy().is_some() {
+                    desk.undo();
+                }
+            }
+            let shown = &desks[1].fixed;
+            let typed = log.iter().any(|(done, _)| *done == 9);
+            assert!(typed || *shown == marks.strip(shown, &[]), "{shown:?} {log:#?}");
+        }
     }
 }

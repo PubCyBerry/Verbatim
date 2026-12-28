@@ -1,0 +1,244 @@
+//! 저장한 녹음으로 다시 받아쓰기.
+//!
+//! 음성 파일을 받아쓰는 것과 같은 길을 쓰고, 고른 파일 대신 기록의 녹음을 읽는다. 새 기록을 만들어 앞의 기록은 바꾸지 않는다. 녹음은 복사하지
+//! 않고 두 기록이 함께 쓴다.
+
+use std::{
+    fs::File,
+    io::{self, Read as _, Seek, SeekFrom},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+use verbatim_core::{
+    audio::{SAMPLE_RATE, WAV_HEADER, decode_pcm, samples_to_ms},
+    catalog::Model,
+    import::Step,
+};
+use verbatim_engine::{
+    asr::{Asr, Placement},
+    error, info,
+};
+
+use super::{Controller, engine::millis, second::ROOM_TO_OPEN, writer::SPARE_MEMORY};
+use crate::{
+    platform,
+    sound::{Ended, SoundSource, Step as Read},
+};
+
+const MISSING: &str = "고른 음성 모델이 기기에 없습니다";
+
+/// 처음부터 끝까지 읽는 녹음 파일.
+struct Recorded {
+    file: File,
+    /// 아직 읽지 않은 샘플의 수.
+    left: u64,
+    length_ms: u64,
+    ended: Option<Ended>,
+}
+
+impl Recorded {
+    fn open(path: &Path, samples: u64) -> io::Result<Self> {
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(WAV_HEADER as u64))?;
+        Ok(Self { file, left: samples, length_ms: samples_to_ms(samples as usize), ended: None })
+    }
+}
+
+impl SoundSource for Recorded {
+    fn length_ms(&self) -> Option<u64> {
+        Some(self.length_ms)
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Read {
+        if let Some(why) = self.ended {
+            return Read::Done(why);
+        }
+        let count = self.left.min(SAMPLE_RATE as u64);
+        let mut bytes = vec![0; 2 * count as usize];
+        if let Err(e) = self.file.read_exact(&mut bytes) {
+            error!("Verbatim", "could not read the recording: {e}");
+            self.ended = Some(Ended::Cut);
+            return Read::Done(Ended::Cut);
+        }
+        decode_pcm(&bytes, out);
+        self.left -= count;
+        if self.left > 0 {
+            return Read::More;
+        }
+        self.ended = Some(Ended::Whole);
+        Read::Done(Ended::Whole)
+    }
+}
+
+/// 녹음을 다시 받아쓰는 동안만 열어 두는 음성 모델.
+///
+/// 지금 쓰는 모델은 닫지 않는다. 그래서 도중에 말해도 바로 받아쓰고, 끝난 뒤에 되돌릴 것이 없다. 대신 말이 끝난 구간을 다시 받아쓰는 모델은
+/// 닫아 둔다.
+#[derive(Default)]
+pub(super) struct Chosen {
+    /// 열려 있거나 여는 중인지 여부.
+    held: AtomicBool,
+    asr: Mutex<Option<Arc<Mutex<Asr>>>>,
+}
+
+impl Chosen {
+    pub(super) fn is_broken(&self) -> bool {
+        self.asr.is_poisoned()
+    }
+}
+
+impl Controller {
+    /// 기록 `from`의 녹음을 음성 모델 `model`로 처음부터 다시 받아써 새 기록을 만든다. 시작했으면 새 기록의 번호를 돌려준다.
+    pub(super) fn transcribe_again(&'static self, from: u64, model: Model) -> Option<u64> {
+        if self.importer.taken.swap(true, Ordering::SeqCst) {
+            self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            return None;
+        }
+        let started = self.start_again(from, model);
+        match &started {
+            Ok(record) => info!("Verbatim", "transcribing a recording again as {record} with {}", model.id),
+            Err(why) => {
+                self.view.notice(*why);
+                self.release_import();
+            }
+        }
+        started.ok()
+    }
+
+    fn start_again(&'static self, from: u64, model: Model) -> Result<u64, &'static str> {
+        self.importer.stopped.store(false, Ordering::SeqCst);
+        if !self.files.installed(model) {
+            return Err(MISSING);
+        }
+        let record = self.share_again(from)?;
+        let source = {
+            let records = self.records.lock().unwrap();
+            let path = records.tape(record).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
+            path.and_then(|path| Recorded::open(&path, records.tape_samples(record)))
+        };
+        match source {
+            Ok(source) => {
+                self.transcribe_sound(record, String::new(), Some(model), Box::new(source));
+                Ok(record)
+            }
+            Err(e) => {
+                error!("Verbatim", "could not open the recording: {e}");
+                self.end_import(record, |_| {}, None);
+                Err("녹음을 읽지 못했습니다")
+            }
+        }
+    }
+
+    pub(super) fn holds_chosen(&self) -> bool {
+        self.importer.chosen.held.load(Ordering::SeqCst)
+    }
+
+    /// 다시 받아쓰려고 연 모델.
+    pub(super) fn chosen_asr(&self) -> Option<Arc<Mutex<Asr>>> {
+        self.importer.chosen.asr.lock().unwrap().clone()
+    }
+
+    /// 다시 받아쓸 모델을 더 열어야 하는지 여부. 지금 쓰는 모델이면 그것을 쓴다. 다시 받아쓰는 사이에 설정에서 모델을 바꿀 수 있으므로 구간마다
+    /// 본다.
+    pub(super) fn needs_chosen(&self, model: Model) -> bool {
+        let used = self.engine.read().unwrap().as_ref().is_some_and(|engine| engine.model == model);
+        !used && self.chosen_asr().is_none()
+    }
+
+    /// 다시 받아쓰려고 연 모델이 있는데 메모리가 모자란지 여부.
+    pub(super) fn is_chosen_short(&self) -> bool {
+        self.chosen_asr().is_some() && platform::available_memory() < SPARE_MEMORY
+    }
+
+    /// 다시 받아쓸 모델을 연다. 열지 못하면 까닭을 돌려준다.
+    pub(super) fn open_chosen(&'static self, model: Model) -> Result<(), &'static str> {
+        const FAILED: &str = "고른 음성 모델을 열지 못해 다시 받아쓰지 못했습니다";
+        self.show_import(Step::Opening);
+        self.importer.chosen.held.store(true, Ordering::SeqCst);
+        self.close_second();
+        if !self.files.installed(model) {
+            return Err(MISSING);
+        }
+        let started = Instant::now();
+        let saved = self.is_stored(model);
+        let available = platform::available_memory();
+        if available < if saved { 0 } else { model.size_bytes } + ROOM_TO_OPEN {
+            info!("Verbatim", "no memory to transcribe again: model={} available={}MB", model.id, available >> 20);
+            return Err("메모리가 모자라 고른 음성 모델을 열지 못했습니다");
+        }
+        let threads = self.view.settings().threads;
+        let opened = self.preload(model, false).and_then(|()| self.open_asr(model, threads, Placement::Cpu));
+        let asr = opened.map_err(|e| {
+            error!("Verbatim", "could not open the chosen model: model={} {e}", model.id);
+            FAILED
+        })?;
+        let asr = Arc::new(Mutex::new(asr));
+        *self.importer.chosen.asr.lock().unwrap() = Some(asr.clone());
+        info!(
+            "Verbatim",
+            "chosen model ready: model={} threads={threads} load={}ms saved={saved} rss={}MB",
+            model.id,
+            millis(started),
+            platform::rss_bytes() >> 20
+        );
+        self.save_second(&asr);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn chosen_is_closed(&self) -> bool {
+        !self.holds_chosen() && self.chosen_asr().is_none()
+    }
+
+    /// 다시 받아쓰려고 연 모델을 닫고, 닫아 둔 모델을 다시 연다.
+    pub(super) fn close_chosen(&'static self) {
+        let asr = self.importer.chosen.asr.lock().unwrap().take();
+        drop(asr);
+        if self.importer.chosen.held.swap(false, Ordering::SeqCst) {
+            self.sync_second();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+    use verbatim_core::audio::{encode_pcm, wav_header};
+
+    use super::*;
+
+    #[test]
+    fn a_recording_is_read_to_the_end() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("1.wav");
+        let pcm: Vec<f32> = (0..2 * SAMPLE_RATE + 100).map(|i| (i % 1000) as f32 / 32768.0).collect();
+        let mut bytes = wav_header(pcm.len() as u64).to_vec();
+        encode_pcm(&pcm, &mut bytes);
+        fs::write(&path, &bytes).unwrap();
+        let read = |samples: usize| {
+            let mut source = Recorded::open(&path, samples as u64).unwrap();
+            let (mut out, mut steps) = (Vec::new(), 0);
+            let ended = loop {
+                steps += 1;
+                if let Read::Done(why) = source.read(&mut out) {
+                    break why;
+                }
+            };
+            assert_eq!(source.read(&mut out), Read::Done(ended), "the answer stays");
+            (out, steps, ended)
+        };
+        assert_eq!(read(pcm.len()), (pcm.clone(), 3, Ended::Whole));
+        assert_eq!(Recorded::open(&path, pcm.len() as u64).unwrap().length_ms(), Some(2006));
+        // 읽는 도중에 파일이 짧아졌다.
+        let (out, _, ended) = read(3 * SAMPLE_RATE);
+        assert_eq!((out.len(), ended), (2 * SAMPLE_RATE, Ended::Cut));
+        assert_eq!(read(0), (Vec::new(), 1, Ended::Whole));
+    }
+}

@@ -12,6 +12,7 @@ use std::{path::PathBuf, sync::mpsc, time::Duration};
 use verbatim_core::{
     catalog::{self, ALIGNER, ALL, DIARIZER, Model},
     check::{CLIPS, LENGTH_CLIPS, mismatch},
+    pack::{Packer, Piece},
     sample::Sample,
 };
 use verbatim_engine::{
@@ -20,7 +21,7 @@ use verbatim_engine::{
     check,
     diarizer::Diarizer,
     followup::SpeakerLabeler,
-    samples,
+    pack, samples,
 };
 
 const THREADS: usize = 8;
@@ -212,6 +213,33 @@ fn the_language_is_chosen_from_the_candidates() {
     assert_eq!(run(Some("ko"), &["ja", "en"]).language.as_deref(), Some("ko"));
 }
 
+/// 한 묶음에서 언어가 바뀌어도 구간마다 말한 언어로 적는다.
+#[test]
+#[ignore = "needs model files"]
+fn segments_of_a_pack_keep_their_own_languages() {
+    let mut asr = Asr::open(&required(catalog::DEFAULT), THREADS, Placement::Cpu).unwrap();
+    let candidates = ["ko", "en"].map(str::to_owned).to_vec();
+    let options = AsrOptions { candidates, split: true, clean: true, words: true, ..AsrOptions::default() };
+    let mut packer = Packer::default();
+    let mut start = 0;
+    for pcm in [&samples::pcm(Sample::Ko26)[..], &samples::pcm(Sample::En26), &samples::pcm(Sample::Ko10)] {
+        let pcm = pcm[24_000..136_000].to_vec();
+        let end = start + pcm.len() as u64;
+        assert!(packer.push(Piece { start, end, follows: false, pcm }).is_empty());
+        start = end + 16_000;
+    }
+    let mut runs = 0;
+    let parts = pack::transcribe(&packer.finish().unwrap(), |pcm, _| {
+        runs += 1;
+        Some(asr.transcribe(pcm, &options))
+    });
+    let parts = parts.unwrap();
+    parts.iter().for_each(|part| println!("{:?} {} {}", part.language, part.mixed, part.text));
+    assert_eq!(runs, 1);
+    assert!(parts.iter().map(|part| part.language.as_deref().unwrap()).eq(["ko", "en", "ko"]));
+    assert!(parts.iter().all(|part| !part.text.is_empty()));
+}
+
 /// 사전에 넣은 단어를 Qwen3-ASR이 사전의 표기대로 적고, 사전을 비우면 앞의 단어가 남지 않는다.
 #[test]
 #[ignore = "needs model files"]
@@ -289,4 +317,51 @@ fn a_segment_heard_with_what_was_said_before_gives_only_its_own_words() {
     let english = asr.transcribe(&samples::pcm(Sample::En26)[..8 * 16_000], &options);
     println!("{}", english.text);
     assert_eq!((english.before_ms, english.language.as_deref()), (0, Some("en")));
+}
+
+/// 말하는 도중에 뽑은 중간 결과가 많든 적든, 없든 확정한 글과 단어의 시각은 같다.
+#[test]
+#[ignore = "needs model files"]
+fn the_final_text_does_not_depend_on_the_partial_results() {
+    let mut asr = Asr::open(&required(catalog::DEFAULT), THREADS, Placement::Cpu).unwrap();
+    let options = |language: Option<&str>| AsrOptions {
+        language: language.map(str::to_owned),
+        candidates: ["ko", "en"].map(str::to_owned).to_vec(),
+        split: true,
+        words: true,
+        retry: true,
+        joined: 30 * 16_000,
+        affordable: usize::MAX,
+        ..AsrOptions::default()
+    };
+    let same = |asr: &mut Asr, pcm: &[f32], options: &AsrOptions| {
+        let partial = AsrOptions { words: false, retry: false, ..options.clone() };
+        // 앞의 전사에서 남은 것을 비우는 데 쓴다.
+        let other: Vec<f32> = pcm[..2 * 16_000].iter().rev().copied().collect();
+        // 중간 결과를 뽑는 간격(ms). 0이면 뽑지 않는다.
+        let [plain, often, rare] = [0, 600, 4_000].map(|every| {
+            asr.transcribe(&other, &partial);
+            let heard = (1..).map(|i| i * every * 16).take_while(|&end| end > 0 && end < pcm.len());
+            heard.for_each(|end| drop(asr.transcribe(&pcm[..end], &partial)));
+            let result = asr.transcribe(pcm, options);
+            (result.text, result.words, result.language, result.before_ms)
+        });
+        println!("before={}ms {}", plain.3, plain.0);
+        assert!(!plain.0.is_empty());
+        assert_eq!((&often, &rare), (&plain, &plain));
+        plain.3
+    };
+    for language in [Some("ko"), None] {
+        let options = options(language);
+        for sample in [Sample::Ko10, Sample::En26] {
+            same(&mut asr, &samples::pcm(sample), &options);
+        }
+        // 앞에 한 말과 함께 듣는다.
+        let pcm = &samples::pcm(Sample::Ko26)[..20 * 16_000];
+        let (first, second) = pcm.split_at(9 * 16_000);
+        let mut before = Before::default();
+        before.add(0, None, first, &asr.transcribe(first, &options));
+        let options = AsrOptions { before: before.of(Some(0)).to_vec(), ..options };
+        assert_eq!(same(&mut asr, second, &options), 9_000);
+    }
 }

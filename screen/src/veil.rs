@@ -22,6 +22,7 @@ mod tests {
     use verbatim_core::paint::Colors;
 
     use super::*;
+    use crate::reading::{bubble_color, chosen_veil};
 
     fn over(veil: Color, base: Color) -> [f32; 3] {
         let alpha = (veil.0 >> 24) as f32 / 255.0;
@@ -54,6 +55,24 @@ mod tests {
             for ink in [colors.ink, colors.ink_2] {
                 let (here, page) = (contrast(over(veil, ink), back), contrast(over(ink, ink), goal));
                 assert!(here > page * 0.75 && here > 4.5, "{ink:x?}: {here} {page}");
+            }
+        }
+    }
+
+    /// 말풍선에서 고른 글과 고르지 않은 글이 모두 읽히고, 고른 곳이 보인다.
+    #[test]
+    fn text_in_a_bubble_stays_readable_when_chosen() {
+        for colors in [Colors::LIGHT, Colors::DARK] {
+            for mine in [false, true] {
+                let bubble = bubble_color(mine, &colors);
+                let ink = if mine { colors.on_ink } else { colors.ink };
+                let plain = contrast(over(ink, ink), over(bubble, bubble));
+                let veil = chosen_veil(mine, &colors);
+                let back = over(veil, bubble);
+                let here = contrast(over(veil, ink), back);
+                assert!(plain > 4.5 && here > 4.5, "{mine}: {plain} {here}");
+                let seen = contrast(back, over(bubble, bubble));
+                assert!(seen > 1.2, "{mine}: {seen}");
             }
         }
     }

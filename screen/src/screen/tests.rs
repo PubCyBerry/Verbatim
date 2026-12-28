@@ -756,7 +756,7 @@ fn words_can_be_selected_in_a_window() {
                     from: (0, 0),
                     to: (0, 1),
                     seen: (0.0, 1.0),
-                    panel: None,
+                    veil: None,
                 };
                 room.order(Order::Select(Some(selection)));
             }
@@ -895,9 +895,50 @@ fn a_finger_lifted_far_away_has_not_tapped() {
 }
 
 #[test]
+fn the_settings_of_the_keyboard_open_the_settings_from_anywhere() {
+    let mut screen = Screen::new(Box::new(crate::fake::FakeCalendar), SHAPE);
+    screen.apply(Event::OpenSettings, ms(0));
+    assert_eq!(screen.page_name(), PageName::Settings);
+    for page in [PageName::Settings, PageName::Models, PageName::Dictation, PageName::Record(7)] {
+        screen.go(Act::Open(page), ms(100));
+        screen.go(Act::Show(Window::Language), ms(200));
+        screen.apply(Event::OpenSettings, ms(300));
+        assert_eq!(screen.page_name(), PageName::Settings);
+        // 뒤로 가면 창이 아니라 홈이 나온다.
+        assert!(screen.back(ms(400)) && screen.page_name() == PageName::Home, "{page:?}");
+    }
+}
+
+#[test]
 fn words_that_are_not_listed_open_again_when_they_are_brought_back() {
     let mut screen = Screen::new(Box::new(crate::fake::FakeCalendar), SHAPE);
     assert_eq!(screen.page_name(), PageName::Home);
     screen.apply(Event::Reopen, ms(0));
     assert_eq!(screen.page_name(), PageName::Dictation);
+}
+
+#[test]
+fn it_draws_less_often_while_listening_until_it_is_touched() {
+    let mut rig = Rig::new(3);
+    rig.settle();
+    rig.now = 60_000;
+    {
+        let mut script = rig.script.borrow_mut();
+        (script.spins_until, script.turns) = (ms(1_000_000), 1);
+    }
+    rig.screen.change(Cause::Change);
+    // 듣지 않을 때는 움직이는 동안 주사율대로 그린다.
+    assert_eq!(rig.frame(), Next::Vsync);
+    rig.screen.data.state.recording = true;
+    assert_eq!(rig.frame(), Next::At(ms(60_000) + CALM));
+    rig.touch(TouchKind::Down, 330.0, 400.0);
+    assert_eq!(rig.frame(), Next::Vsync);
+    // 손을 댄 채 오래 있어도 끌면 바로 따라간다.
+    rig.now += 10_000;
+    assert_eq!(rig.frame(), Next::Vsync);
+    rig.touch(TouchKind::Up, 330.0, 400.0);
+    rig.now += LIVELY.as_millis() as u64;
+    assert_eq!(rig.frame(), Next::Vsync);
+    rig.now += 1;
+    assert_eq!(rig.frame(), Next::At(ms(rig.now) + CALM));
 }

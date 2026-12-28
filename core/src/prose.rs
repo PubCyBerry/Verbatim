@@ -108,6 +108,20 @@ pub fn full_text(segments: &[Segment], cast: &Cast, name: impl Fn(i32) -> String
     text
 }
 
+/// 다른 앱으로 보내는 글. 맨 위에 `head`를 적고, 화자가 여러 명이면 이름과 글의 줄을 나눈다. 메신저에서도 누구의 말인지 쉽게 찾는다.
+pub fn letter(head: &str, segments: &[Segment], cast: &Cast, name: impl Fn(i32) -> String) -> String {
+    let mut text = head.to_owned();
+    for (i, paragraph) in paragraphs(segments, cast).iter().filter(|p| !p.text().is_empty()).enumerate() {
+        text += if i == 0 || paragraph.blank || paragraph.speaker.is_some() { "\n\n" } else { "\n" };
+        if let Some(speaker) = paragraph.speaker {
+            text += &name(speaker);
+            text.push('\n');
+        }
+        text += &paragraph.text();
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +147,26 @@ mod tests {
     fn texts(list: &[(u64, u64, &str, &[i32])]) -> Vec<(Option<i32>, String)> {
         let segments = segments(list);
         paragraphs(&segments, &Cast::of(&segments)).iter().map(|p| (p.speaker, p.text())).collect()
+    }
+
+    #[test]
+    fn a_letter_has_a_line_for_each_name() {
+        let said = |id: i32, speaker: i32, text: &str| Segment {
+            id,
+            state: crate::state::SegmentState::Done,
+            text: text.to_owned(),
+            turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 3_000 }],
+            ..Segment::default()
+        };
+        let two = [said(0, 1, "안녕하세요."), said(1, 2, "네, 반가워요."), said(2, 1, "시작할까요?")];
+        let name = |speaker| if speaker == 1 { "민지".to_owned() } else { format!("화자 {speaker}") };
+        assert_eq!(
+            letter("12월 28일", &two, &Cast::of(&two), name),
+            "12월 28일\n\n민지\n안녕하세요.\n\n화자 2\n네, 반가워요.\n\n민지\n시작할까요?"
+        );
+        // 혼자 말한 글에는 이름이 없다.
+        let alone = [said(0, 1, "장 보기"), said(1, 1, "\n\n저녁에 전화하기")];
+        assert_eq!(letter("12월 28일", &alone, &Cast::of(&alone), name), "12월 28일\n\n장 보기\n\n저녁에 전화하기");
     }
 
     #[test]

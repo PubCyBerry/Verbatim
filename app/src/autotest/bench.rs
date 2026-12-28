@@ -2,7 +2,7 @@
 //!
 //! VAD와 화면 갱신은 거치지 않는다. 결과는 앱 전용 외부 저장소의 `bench/last.txt`에도 남긴다.
 
-use std::{fs, thread, time::Duration};
+use std::{fs, time::Duration};
 
 use verbatim_core::{
     audio::SAMPLE_RATE,
@@ -12,9 +12,12 @@ use verbatim_core::{
     fmt, power,
     state::Ready,
 };
-use verbatim_engine::{asr::AsrOptions, info, samples};
+use verbatim_engine::{
+    asr::{Abort, AsrOptions},
+    info, samples,
+};
 
-use super::{power::PowerSampler, prepare};
+use super::{go_on, power::PowerSampler, prepare};
 use crate::{controller::Controller, platform};
 
 const MAX_ROUNDS: usize = 500;
@@ -22,10 +25,10 @@ const MAX_ROUNDS: usize = 500;
 /// logcat 한 줄에 적는 전력 값의 수.
 const SAMPLES_PER_LINE: usize = 80;
 
-pub fn run(controller: &'static Controller, request: &Request, bench: &Bench) -> Result<(), String> {
+pub fn run(controller: &'static Controller, request: &Request, bench: &Bench, stop: &Abort) -> Result<(), String> {
     // 모델을 여는 동안 화면이 꺼지면 화면이 꺼진 채로 전력을 재게 되므로 처음부터 화면을 켜 둔다.
     controller.view.update(|s| s.benchmarking = true);
-    let result = prepare(controller, request).and_then(|ready| measure(controller, request, bench, &ready));
+    let result = prepare(controller, request, stop).and_then(|ready| measure(controller, request, bench, &ready, stop));
     controller.view.update(|s| s.benchmarking = false);
     result
 }
@@ -42,7 +45,13 @@ impl Report {
     }
 }
 
-fn measure(controller: &'static Controller, request: &Request, bench: &Bench, ready: &Ready) -> Result<(), String> {
+fn measure(
+    controller: &'static Controller,
+    request: &Request,
+    bench: &Bench,
+    ready: &Ready,
+    stop: &Abort,
+) -> Result<(), String> {
     let model = ready.model.id;
     if request.device.as_deref() == Some(Device::Npu.key()) && ready.device == Device::Cpu {
         let failure = controller.view.read(|s| s.model(ready.model).npu.as_ref()?.check.as_ref()?.failure.clone());
@@ -70,16 +79,19 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
 
     let sampler = PowerSampler::start();
     let idle_start = platform::uptime_ms();
-    thread::sleep(Duration::from_secs(bench.idle_sec));
+    controller.view.wait_within(Duration::from_secs(bench.idle_sec), |_| stop.is_set());
     let work_start = platform::uptime_ms();
     let (mut rounds, mut audio_ms, mut wall_ms) = (0, 0, 0);
     let mut failure = None;
     'rounds: while rounds < MAX_ROUNDS {
         for (index, pcm) in clips.iter().enumerate() {
-            let Some(result) = controller.transcribe(pcm, &options) else {
+            let Some(result) = controller.transcribe(stop, pcm, &options) else {
                 failure = Some("the model was closed");
                 break 'rounds;
             };
+            if stop.is_set() {
+                break 'rounds;
+            }
             report.line(format!(
                 "BENCH_RUN round={rounds} clip={index} status={} audio={:.2}s wall={:.3}s mel={:.0} enc={:.0} dec={:.0} \
                  text={}",
@@ -109,6 +121,7 @@ fn measure(controller: &'static Controller, request: &Request, bench: &Bench, re
     }
     let work_end = platform::uptime_ms();
     let samples = sampler.stop();
+    go_on(stop)?;
     if let Some(failure) = failure {
         return Err(failure.to_owned());
     }

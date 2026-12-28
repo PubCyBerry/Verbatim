@@ -22,7 +22,9 @@ const CHECKS: &str = "npu-checks.json";
 const DRIVER_CALL: &str = "driver-call.json";
 const INTERRUPTED: &str = "driver-interrupted.json";
 const PANICKED: &str = "panicked.txt";
-const ASKED: &str = "asked-for-notifications.json";
+const ASKED: &str = "notification-requests.json";
+/// 알림 권한을 요청하는 횟수. 답하지 않고 닫을 수 있고, 닫았는지 거부했는지는 알 수 없다. 두 번 거부하면 시스템이 더 묻지 않는다.
+const MOST_REQUESTS: u8 = 3;
 const INSTRUCTION: &str = "tidying-instructions.json";
 /// 지난 판이 언어를 적지 않고 쓰던 파일.
 const OLD_INSTRUCTION: &str = "tidying-instruction.json";
@@ -243,14 +245,11 @@ impl Prefs {
         }
     }
 
-    /// 알림 권한을 요청한 적이 없으면 요청한 것으로 적고 true를 돌려준다.
-    pub fn first_notification_request(&self) -> bool {
+    /// 알림 권한을 더 요청해도 되면 요청한 것으로 세고 true를 돌려준다.
+    pub fn may_request_notifications(&self) -> bool {
         let path = self.dir.join(ASKED);
-        let first = !path.exists();
-        if first {
-            let _ = write(&path, &true);
-        }
-        first
+        let asked: u8 = read(&path).unwrap_or_default();
+        asked < MOST_REQUESTS && write(&path, &(asked + 1)).is_ok()
     }
 
     /// 사진을 왜 보려고 하는지 설명한 적이 있는지 여부.
@@ -462,7 +461,9 @@ mod tests {
         prefs.block_npu(true);
         prefs.save_check(catalog::DEFAULT.id, DeviceCheck::failed("wrong"));
         prefs.enter(&DriverCall::Probe);
-        assert!(prefs.first_notification_request());
+        for _ in 0..MOST_REQUESTS {
+            assert!(prefs.may_request_notifications());
+        }
 
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
         assert_eq!(prefs.settings(), settings);
@@ -470,7 +471,7 @@ mod tests {
         assert_eq!(prefs.check(catalog::DEFAULT), Some(DeviceCheck::failed("wrong")));
         assert_eq!(prefs.take_unfinished(), Some(Unfinished { call: DriverCall::Probe, pid: process::id() }));
         assert_eq!(prefs.take_unfinished(), None);
-        assert!(!prefs.first_notification_request());
+        assert!(!prefs.may_request_notifications());
 
         prefs.remove_check(catalog::DEFAULT);
         assert_eq!(prefs.check(catalog::DEFAULT), None);

@@ -2,6 +2,8 @@
 //!
 //! 받침과 ㅎ이 이어져 거센소리가 되는 것, 받침을 뒤로 이어 읽는 것, ㅐ와 ㅔ를 같게 읽는 것만 본다. 소리가 같다고 보는 말이 늘수록 맞는 말을
 //! 다른 말로 잘못 볼 수 있으므로 필요할 때만 더한다.
+//!
+//! 사용자가 눈으로 보고 고를 때는 소리가 조금 다른 말도 찾는다. 얼마나 다른지는 [`distance`]가 센다.
 
 const FIRST: u32 = '가' as u32;
 const VOWELS: u32 = 21;
@@ -136,6 +138,75 @@ pub fn alike(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> bo
     read(a).zip(read(b)).is_some_and(|(a, b)| a == b)
 }
 
+/// 받침이 나는 소리. 일곱 가지로 줄고, 받침이 없으면 0이다.
+fn closing(last: u32) -> u32 {
+    match last {
+        1 | 2 | 3 | 9 | 24 => 1,
+        4..=6 => 4,
+        7 | 19 | 20 | 22 | 23 | 25 | FINAL_H => 7,
+        8 | 11 | 12 | 13 | 15 => 8,
+        10 | 16 => 16,
+        14 | 17 | 18 | 26 => 17,
+        last => last,
+    }
+}
+
+/// 잘못 알아듣기 쉬운 첫소리. 소리 나는 자리가 같거나, 첫머리에서 콧소리가 약해진 것이다.
+const NEAR_FIRSTS: [&[u32]; 9] =
+    [&[G, 1, K], &[D, 4, T], &[B, 8, P], &[J, 13, CH], &[9, 10], &[SILENT, H], &[2, 5], &[2, D], &[6, B]];
+
+/// 잘못 알아듣기 쉬운 가운뎃소리. 번호는 유니코드가 정한 차례다.
+#[rustfmt::skip]
+const NEAR_VOWELS: [&[u32]; 18] = [
+    // ㅙ ㅚ ㅞ는 거의 같다.
+    &[10, 11, 15],
+    // ㅏㅓ, ㅓㅗ, ㅓㅡ, ㅗㅜ, ㅜㅡ
+    &[0, 4], &[4, 8], &[4, 18], &[8, 13], &[13, 18],
+    // ㅣㅟㅢ, ㅡㅢ
+    &[20, 16, 19], &[18, 19],
+    // ㅏㅑ, ㅓㅕ, ㅔㅖㅒ, ㅗㅛ, ㅜㅠ
+    &[0, 2], &[4, 6], &[5, 7, 3], &[8, 12], &[13, 17],
+    // ㅏㅘ, ㅓㅝ, ㅔㅚ, ㅕㅛ, ㅟㅚ
+    &[0, 9], &[4, 14], &[5, 11], &[6, 12], &[16, 11],
+];
+
+/// 잘못 알아듣기 쉬운 받침. 콧소리끼리와, 막히는 소리끼리다.
+const NEAR_LASTS: [&[u32]; 2] = [&[4, 16, FINAL_NG], &[1, 7, 17]];
+
+/// 비슷한 소리와 다른 소리로 바뀐 것, 받침이 생기거나 없어진 것, 음절이 생기거나 없어진 것의 크기.
+const NEAR: u32 = 2;
+const FAR: u32 = 4;
+const CLOSED: u32 = 3;
+pub const MISSING: u32 = 6;
+
+impl Syllable {
+    fn distance(self, other: Self) -> u32 {
+        let near = |groups: &[&[u32]], a, b| match () {
+            () if a == b => 0,
+            () if groups.iter().any(|group| group.contains(&a) && group.contains(&b)) => NEAR,
+            () => FAR,
+        };
+        let (a, b) = (closing(self.last), closing(other.last));
+        let last = if (a == 0) != (b == 0) { CLOSED } else { near(&NEAR_LASTS, a, b) };
+        near(&NEAR_FIRSTS, self.first, other.first) + near(&NEAR_VOWELS, self.vowel, other.vowel) + last
+    }
+}
+
+/// 두 소리가 다른 정도. 소리가 같으면 0이고, 자음이나 모음 하나가 비슷한 소리로 바뀔 때마다 2씩 는다.
+pub fn distance(a: &[Syllable], b: &[Syllable]) -> u32 {
+    let mut row: Vec<u32> = (0..=b.len() as u32).map(|count| count * MISSING).collect();
+    for from in a {
+        let mut before = row[0];
+        row[0] += MISSING;
+        for (at, to) in b.iter().enumerate() {
+            let changed = before + from.distance(*to);
+            before = row[at + 1];
+            row[at + 1] = changed.min(row[at] + MISSING).min(before + MISSING);
+        }
+    }
+    row[b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +254,25 @@ mod tests {
         ] {
             assert!(!same(a, b), "{a} {b}");
         }
+    }
+
+    #[test]
+    fn words_are_farther_the_more_they_differ() {
+        let far = |a: &str, b: &str| distance(&read(a.chars()).unwrap(), &read(b.chars()).unwrap());
+        for (a, b, expected) in [
+            ("이펭", "입행", 0),
+            ("기안서", "기한서", 2),
+            ("기안서", "기안소", 2),
+            ("기안서", "귀안서", 2),
+            ("기안서", "기한소", 4),
+            ("기안서", "기한", MISSING + 2),
+            ("이펭", "이팬", 2),
+            ("한결", "한겨", 3),
+            ("기안서", "", 3 * MISSING),
+        ] {
+            assert_eq!((far(a, b), far(b, a)), (expected, expected), "{a} {b}");
+        }
+        assert!(far("기안서", "자동차") > 3 * 2 * NEAR);
     }
 
     #[test]

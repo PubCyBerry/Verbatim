@@ -5,27 +5,32 @@
 
 use std::{
     ptr,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use jni::{
     JNIEnv,
     errors::Result as JniResult,
-    objects::{GlobalRef, JObject, JValue},
+    objects::{GlobalRef, JObject, JString, JValue},
     sys::{jint, jobject},
 };
-use verbatim_core::work::Work;
+use verbatim_core::{fmt, ipc::Command, work::Work};
 use verbatim_engine::error;
 
-use super::{describe, resource, system_service, to_text, with_env};
+use super::{describe, keyboard, resource, system_service, to_text, with_env};
 use crate::CONTROLLER;
 
 pub(super) const ACTIVITY: &str = "dev.verbatim.demo.MainActivity";
 const SERVICE: &str = "dev.verbatim.demo.WorkService";
 
 /// 알림의 버튼이 서비스에 전하는 action.
-const STOP: &str = "dev.verbatim.demo.STOP";
+const FINISH: &str = "dev.verbatim.demo.FINISH";
+const PAUSE: &str = "dev.verbatim.demo.PAUSE";
+const RESUME: &str = "dev.verbatim.demo.RESUME";
 const CANCEL: &str = "dev.verbatim.demo.CANCEL";
 const STOP_FILE: &str = "dev.verbatim.demo.STOP_FILE";
 
@@ -39,13 +44,22 @@ const MICROPHONE: i32 = 128;
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
     work: Work { listening: false, unheard: None, transcribing: false, file: None, receiving: None, waiting: None },
     listening_since: 0,
+    heard_ms: 0,
+    paused: false,
+    resuming: false,
     running: None,
 });
 
 struct Keeper {
     work: Work,
-    /// 듣기 시작한 시각(epoch ms).
+    /// 듣기 시작한 시각(epoch ms). 멈췄다가 이어서 들으면 멈춘 시간만큼 뒤로 미룬다.
     listening_since: i64,
+    /// 마지막으로 멈출 때까지 들은 시간.
+    heard_ms: i64,
+    /// 알림에서 잠시 멈췄는지 여부. 앱이 가려진 뒤에는 마이크를 쓰는 서비스를 새로 시작할 수 없으므로, 이어서 들을 수 있게 남겨 둔다.
+    paused: bool,
+    /// 알림의 "이어서 말하기"를 눌렀는지 여부. 앱에서 새 기록을 시작하면 앞에서 들은 시간을 더하지 않는다.
+    resuming: bool,
     running: Option<Running>,
 }
 
@@ -55,16 +69,26 @@ struct Running {
     types: i32,
     /// 화면이 꺼진 동안 CPU가 잠들지 않게 한다.
     wake_lock: GlobalRef,
+    awake: bool,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
 /// 앱이 하는 일이 달라졌음을 알린다. 일이 생기면 서비스를 시작하고 모두 끝나면 멈춘다.
 pub fn set_work(work: Work) {
     let mut keeper = KEEPER.lock().unwrap();
     if work.listening && !keeper.work.listening {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        keeper.listening_since = now.as_millis() as i64;
+        let before = if std::mem::take(&mut keeper.resuming) { keeper.heard_ms } else { 0 };
+        (keeper.listening_since, keeper.paused) = (now_ms() - before, false);
+    } else if !work.listening && keeper.work.listening {
+        keeper.heard_ms = now_ms() - keeper.listening_since;
     }
     keeper.work = work;
+    if work.listening {
+        tick();
+    }
     let followed = with_env(|env, context| {
         if keeper.running.is_some() {
             keeper.follow(env, context)
@@ -84,14 +108,22 @@ pub fn set_work(work: Work) {
 impl Keeper {
     /// 실행 중인 서비스의 종류와 알림을 지금 하는 일에 맞춘다. 남은 일이 없으면 멈춘다.
     fn follow(&mut self, env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
-        if self.work.idle() {
+        let rests = self.work.idle();
+        if rests && !self.paused {
             let Some(running) = self.running.take() else { return Ok(()) };
-            env.call_method(&running.wake_lock, "release", "()V", &[])?;
+            if running.awake {
+                env.call_method(&running.wake_lock, "release", "()V", &[])?;
+            }
             return env.call_method(&running.service, "stopSelf", "()V", &[])?.v();
         }
         let notification = self.notification(env, context)?;
         let Some(running) = &mut self.running else { return Ok(()) };
-        let types = types(self.work, running.types);
+        if running.awake == rests {
+            // 멈춰 있는 동안에는 CPU를 깨워 두지 않는다.
+            env.call_method(&running.wake_lock, if rests { "release" } else { "acquire" }, "()V", &[])?;
+            running.awake = !rests;
+        }
+        let types = types(self.work, self.paused, running.types);
         if types == running.types {
             let manager = system_service(env, context, "notification")?;
             let arguments = [JValue::Int(NOTIFICATION_ID), (&notification).into()];
@@ -110,12 +142,24 @@ impl Keeper {
 
         let open = intent(env, context, ACTIVITY, None)?;
         let open = pending(env, context, "getActivity", &open)?;
-        let title = env.new_string(self.work.title())?;
-        let detail = env.new_string(self.work.detail().unwrap_or_default())?;
+        let halted = self.paused && !self.work.listening;
+        // 듣는 동안과 멈춘 동안에는 흐른 시간을 제목으로 크게 적는다. 시스템이 세는 시간은 작고 제목에 붙어 나온다.
+        let heard = if self.work.listening { now_ms() - self.listening_since } else { self.heard_ms };
+        let time = (self.work.listening || halted).then(|| timer(heard.max(0) as u64));
+        let (title, detail) = match &time {
+            Some(time) => (time.clone(), if halted { "일시정지".to_owned() } else { self.work.title() }),
+            None => (self.work.title(), self.work.detail().unwrap_or_default()),
+        };
+        let (title, detail) = (env.new_string(title)?, env.new_string(detail)?);
+        let title = if time.is_some() { enlarge(env, &title)? } else { title.into() };
         let icon = resource(env, context, "drawable", "ic_notification")?;
         let mut buttons = Vec::new();
         if self.work.listening {
-            buttons.push(button(env, context, "받아쓰기 멈춤", STOP)?);
+            buttons.push(button(env, context, "일시정지", PAUSE)?);
+            buttons.push(button(env, context, "완료", FINISH)?);
+        } else if halted {
+            buttons.push(button(env, context, "이어서 말하기", RESUME)?);
+            buttons.push(button(env, context, "완료", FINISH)?);
         }
         if self.work.receiving.is_some() {
             buttons.push(button(env, context, "받기 취소", CANCEL)?);
@@ -137,10 +181,7 @@ impl Keeper {
         set("setContentIntent", "Landroid/app/PendingIntent;", &[(&open).into()])?;
         set("setOngoing", "Z", &[JValue::Bool(1)])?;
         set("setOnlyAlertOnce", "Z", &[JValue::Bool(1)])?;
-        // 듣는 동안에는 시작한 뒤 흐른 시간을 시스템이 1초마다 고쳐 보여 준다.
-        set("setShowWhen", "Z", &[JValue::Bool(self.work.listening.into())])?;
-        set("setUsesChronometer", "Z", &[JValue::Bool(self.work.listening.into())])?;
-        set("setWhen", "J", &[JValue::Long(self.listening_since)])?;
+        set("setShowWhen", "Z", &[JValue::Bool(0)])?;
         if let Some(percent) = self.work.file.or(self.work.receiving) {
             set("setProgress", "IIZ", &[JValue::Int(100), JValue::Int(percent.into()), JValue::Bool(0)])?;
         }
@@ -148,13 +189,74 @@ impl Keeper {
             set("addAction", "Landroid/app/Notification$Action;", &[button.into()])?;
         }
         set("setForegroundServiceBehavior", "I", &[JValue::Int(IMMEDIATE)])?;
+        if self.work.listening || halted || self.work.file.is_some() {
+            stand_out(env, &builder, time.as_deref())?;
+        }
         env.call_method(&builder, "build", "()Landroid/app/Notification;", &[])?.l()
     }
 }
 
+/// 알림에 적는 흐른 시간. 예: "00:05", "1:02:03"
+fn timer(ms: u64) -> String {
+    let time = fmt::clock(ms);
+    if time.len() < 5 { format!("0{time}") } else { time }
+}
+
+/// 글을 제목의 1.5배 크기로 적는다.
+fn enlarge<'a>(env: &mut JNIEnv<'a>, text: &JString) -> JniResult<JObject<'a>> {
+    const APART: i32 = 33; // Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+    let spanned = env.new_object("android/text/SpannableString", "(Ljava/lang/CharSequence;)V", &[text.into()])?;
+    let span = env.new_object("android/text/style/RelativeSizeSpan", "(F)V", &[JValue::Float(1.5)])?;
+    let length = env.call_method(&spanned, "length", "()I", &[])?.i()?;
+    let arguments = [(&span).into(), JValue::Int(0), JValue::Int(length), JValue::Int(APART)];
+    env.call_method(&spanned, "setSpan", "(Ljava/lang/Object;III)V", &arguments)?;
+    Ok(spanned)
+}
+
+/// 1초마다 알림의 시간을 고친다. 화면이 꺼져 있으면 고치지 않는다.
+fn tick() {
+    static TICKING: AtomicBool = AtomicBool::new(false);
+    fn again(since: i64) {
+        let left = 1_000 - (now_ms() - since).rem_euclid(1_000);
+        keyboard::post(left as u64 + 20, |env| {
+            let mut keeper = KEEPER.lock().unwrap();
+            let service =
+                keeper.running.as_ref().filter(|_| keeper.work.listening).map(|running| running.service.clone());
+            let Some(service) = service else {
+                TICKING.store(false, Ordering::SeqCst);
+                return Ok(());
+            };
+            let power = system_service(env, &service, "power")?;
+            let shown = env.call_method(&power, "isInteractive", "()Z", &[])?.z()?;
+            let done = if shown { keeper.follow(env, &service) } else { Ok(()) };
+            again(keeper.listening_since);
+            done
+        });
+    }
+    if !TICKING.swap(true, Ordering::SeqCst) {
+        again(now_ms());
+    }
+}
+
+/// 상태 표시줄과 잠금 화면에 늘 보이는 실시간 알림으로 보여 달라고 한다. `brief`는 상태 표시줄에 적는 글이다. Android 16부터이고, 그 전의
+/// Android는 이 값을 읽지 않아 보통 알림으로 보여 준다.
+fn stand_out(env: &mut JNIEnv, builder: &JObject, brief: Option<&str>) -> JniResult<()> {
+    const BRIEF: i32 = 36; // setShortCriticalText가 생긴 Android 16
+    let version = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+    if let Some(brief) = brief.filter(|_| version >= BRIEF) {
+        let brief = env.new_string(brief)?;
+        let form = "(Ljava/lang/String;)Landroid/app/Notification$Builder;";
+        env.call_method(builder, "setShortCriticalText", form, &[(&brief).into()])?;
+    }
+    // Notification.EXTRA_REQUEST_PROMOTED_ONGOING. 이것을 정하는 메서드는 Android 16의 첫 판에 없다.
+    let extra = env.new_string("android.requestPromotedOngoing")?;
+    let extras = env.call_method(builder, "getExtras", "()Landroid/os/Bundle;", &[])?.l()?;
+    env.call_method(&extras, "putBoolean", "(Ljava/lang/String;Z)V", &[(&extra).into(), JValue::Bool(1)])?.v()
+}
+
 /// 마이크를 쓰는 서비스는 앱이 가려진 뒤에 시작할 수 없으므로, 들은 음성을 다 전사할 때까지 처음의 종류를 유지한다.
-fn types(work: Work, current: i32) -> i32 {
-    let microphone = work.listening || (work.transcribing && current & MICROPHONE != 0);
+fn types(work: Work, paused: bool, current: i32) -> i32 {
+    let microphone = work.listening || ((work.transcribing || paused) && current & MICROPHONE != 0);
     let data = work.receiving.is_some() || work.file.is_some() || !microphone;
     (if microphone { MICROPHONE } else { 0 }) | (if data { DATA_SYNC } else { 0 })
 }
@@ -245,7 +347,18 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
     let action = if action.is_null() { String::new() } else { to_text(env, &action)? };
     if let Some(controller) = CONTROLLER.get() {
         match action.as_str() {
-            STOP => controller.stop(),
+            PAUSE => {
+                KEEPER.lock().unwrap().paused = true;
+                controller.stop();
+            }
+            RESUME => {
+                KEEPER.lock().unwrap().resuming = true;
+                controller.act(Command::Start { resume: true });
+            }
+            FINISH => {
+                KEEPER.lock().unwrap().paused = false;
+                controller.stop();
+            }
             CANCEL => controller.cancel_transfers(),
             STOP_FILE => controller.stop_import(),
             _ => {}
@@ -255,7 +368,10 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
     if keeper.running.is_none() {
         make_channel(env, service)?;
         let wake_lock = stay_awake(env, service)?;
-        keeper.running = Some(Running { service: env.new_global_ref(service)?, types: 0, wake_lock });
+        if keeper.work.listening {
+            tick();
+        }
+        keeper.running = Some(Running { service: env.new_global_ref(service)?, types: 0, wake_lock, awake: true });
     }
     keeper.follow(env, service)
 }
@@ -275,7 +391,7 @@ extern "system" fn on_timeout(_: JNIEnv, _: JObject, _: jint, _: jint) {
 extern "system" fn on_destroy(mut env: JNIEnv, _: JObject) {
     // 앱이 멈췄으면 이미 비어 있다. 시스템이 끝냈을 때만 정리할 것이 남아 있다.
     let running = KEEPER.lock().unwrap().running.take();
-    if let Some(running) = running
+    if let Some(running) = running.filter(|running| running.awake)
         && let Err(e) = env.call_method(&running.wake_lock, "release", "()V", &[])
     {
         error!("Verbatim", "foreground service: {}", describe(&mut env, e));

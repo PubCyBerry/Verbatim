@@ -185,6 +185,28 @@ impl Entry {
         }
     }
 
+    /// 아래에서 올라오는 패널인지 여부. 그 위의 내용은 패널과 함께 움직인다.
+    fn is_panel(&self) -> bool {
+        self.item.pinned && matches!(self.item.enter, Enter::Slide(..))
+    }
+
+    /// 움직이고 있을 수 있는 `panel`의 위에 나타난다. 제자리에서 나타나면 패널과 따로 논다.
+    fn board(&mut self, panel: &Track, now: Time) {
+        let Place { at, velocity } = panel.at(now);
+        let to = self.moves.y.target();
+        self.moves.y = Track::launch(Place { at: to + at - panel.target(), velocity }, to, GLIDES, now);
+        if self.moves.alpha.at(now).at < 1.0 {
+            // 옛 내용이 비켜난 뒤에 나타나면 그 사이에 빈 창이 보인다.
+            self.moves.alpha = Track::new(0.0, 1.0, Way::Ease(FADE_IN), now);
+        }
+    }
+
+    /// `by`만큼 옮겨 가는 패널의 위에서 사라진다. 패널이 닫히는 것이 아니므로 아래로 내려가지 않는다.
+    fn alight(&mut self, by: f32, now: Time) {
+        self.moves.y.go(self.item.rect.y + by, GLIDES, now, now);
+        self.moves.fade(0.0, FADE_OUT, now, now);
+    }
+
     /// 사라졌는지 여부. 흐려진 뒤에는 자리가 덜 가라앉았어도 없앤다.
     fn is_gone(&self, now: Time) -> bool {
         let faded = self.moves.alpha.target() == 0.0 && now >= self.moves.alpha.end();
@@ -325,6 +347,9 @@ impl Surface {
             entry.item.rect.y += scrolled;
         }
         let order: Vec<_> = self.in_order().into_iter().map(|entry| entry.layer).collect();
+        // 패널이 아직 올라오는 중이거나 높이가 바뀌면 그 위의 내용이 패널을 따라간다.
+        let panel = self.entries.iter().find(|entry| entry.is_panel()).map(|entry| (entry.item.id, entry.item.rect.y));
+        let mut born = Vec::new();
         let mut old: Vec<Option<Entry>> = std::mem::take(&mut self.entries).into_iter().map(Some).collect();
         let moves = matches!(cause, Cause::Change | Cause::Raise | Cause::Drag | Cause::Drop(_));
         let seen = |rect: Rect, pinned: bool| pinned || rect.y < view.1 && rect.y + rect.h > view.0;
@@ -343,6 +368,7 @@ impl Surface {
                 let mut entry = Entry::new(item, ids.next());
                 if moves && seen(entry.item.rect, entry.item.pinned) {
                     entry.enter(now);
+                    born.push(self.entries.len());
                 }
                 self.entries.push(entry);
                 continue;
@@ -374,12 +400,23 @@ impl Surface {
             entry.item = item;
             self.entries.push(entry);
         }
+        let raised = self.entries.iter().find(|entry| panel.is_some_and(|(id, _)| entry.item.id == id));
+        let raised = raised.map(|entry| (entry.moves.y, entry.item.rect.y));
+        if let Some((track, _)) = &raised {
+            for index in born {
+                self.entries[index].board(track, now);
+            }
+        }
+        let carried = raised.zip(panel).map(|((_, to), (_, from))| to - from);
         for mut entry in old.into_iter().flatten() {
             if moves && seen(entry.item.rect, entry.item.pinned) {
                 let kept = |layer: &&LayerId| self.entries.iter().chain(&self.ghosts).any(|kept| kept.layer == **layer);
                 let behind = order.iter().take_while(|layer| **layer != entry.layer).collect::<Vec<_>>();
                 entry.over = behind.into_iter().rev().find(kept).copied();
-                entry.leave(now);
+                match carried {
+                    Some(by) => entry.alight(by, now),
+                    None => entry.leave(now),
+                }
                 self.ghosts.push(entry);
             } else {
                 self.dead.push(entry.layer);
@@ -394,8 +431,7 @@ impl Surface {
     pub fn close(&mut self, now: Time) {
         self.leaving = true;
         // 패널이 내려가면 그 위의 내용도 함께 내려간다. 나중에 생긴 항목은 나타난 모습이 패널과 다르다.
-        let slides = |entry: &Entry| entry.item.pinned && matches!(entry.item.enter, Enter::Slide(..));
-        let slide = self.entries.iter().find(|entry| slides(entry)).map(|entry| entry.item.enter);
+        let slide = self.entries.iter().find(|entry| entry.is_panel()).map(|entry| entry.item.enter);
         let mut over = None;
         for mut entry in std::mem::take(&mut self.entries) {
             entry.over = over.replace(entry.layer);
@@ -451,6 +487,14 @@ impl Surface {
             Turn::Rise | Turn::Unfold(_) => {}
         }
         self.moves.fade(0.0, FADE_OUT, now, now);
+    }
+
+    /// 움직이고 있는 항목이 제자리에서 떨어진 거리.
+    pub fn away(&self, id: Id, now: Time) -> (f32, f32) {
+        let Some(entry) = self.entries.iter().find(|entry| entry.item.id == id) else { return (0.0, 0.0) };
+        let (own, all) = (entry.moves.pose(now), self.moves.pose(now));
+        let slide = if entry.item.pinned { 0.0 } else { self.slide.at(now).at };
+        (own.x + all.x - entry.item.rect.x.round(), own.y + all.y + slide.round() - entry.item.rect.y.round())
     }
 
     /// 항목 하나를 지금 자리에서 `by`만큼 옮긴다.

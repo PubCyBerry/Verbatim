@@ -206,10 +206,12 @@ impl Board {
     }
 
     /// 한글 글자 판을 천지인으로 놓은 것.
-    pub fn cheonjiin(kind: Kind, number_row: bool) -> Self {
-        const WIDTH: f32 = 2.7;
+    ///
+    /// 숫자는 글자 키를 길게 눌러 적으므로 숫자 줄을 두지 않는다. 판의 높이는 다른 판과 같아서 그만큼 키가 높다.
+    pub fn cheonjiin(kind: Kind) -> Self {
+        const WIDTH: f32 = COLUMNS / 4.0;
         const SIDE: f32 = 3.0 * WIDTH;
-        const REST: f32 = COLUMNS - SIDE;
+        const REST: f32 = WIDTH;
         const KEYS: [(char, &[&str]); 10] = [
             ('ㅣ', &["1"]),
             ('ㆍ', &["2"]),
@@ -222,26 +224,21 @@ impl Board {
             ('ㅈ', &["9"]),
             ('ㅇ', &["0"]),
         ];
-        let extra = usize::from(number_row);
-        let layer = Layer::Letters(Language::Hangul);
-        let mut board = Self::blank(layer, number_row);
-        if number_row {
-            board.chars(0, DIGITS, None);
-        }
+        let mut board = Self::blank(Layer::Letters(Language::Hangul), false);
         for (i, (key, hold)) in KEYS.into_iter().enumerate() {
             // ㅇ은 맨 아랫줄의 가운데에 있다.
             let (row, column) = if i == 9 { (3, 1) } else { (i / 3, i % 3) };
-            board.put(extra + row, column as f32 * WIDTH, WIDTH, Code::Stroke(key), hold);
+            board.put(row, column as f32 * WIDTH, WIDTH, Code::Stroke(key), hold);
         }
-        board.put(extra, SIDE, REST, Code::Delete, &[]);
-        board.put(extra + 1, SIDE, REST, Code::Enter, &[]);
-        board.put(extra + 2, SIDE, REST / 2.0, Code::Char('.'), &[",", "?", "!", "…", "~", ":"]);
-        board.put(extra + 2, SIDE + REST / 2.0, REST / 2.0, Code::Voice, &[]);
+        board.put(0, SIDE, REST, Code::Delete, &[]);
+        board.put(1, SIDE, REST, Code::Enter, &[]);
+        board.put(2, SIDE, REST / 2.0, Code::Char('.'), &[",", "?", "!", "…", "~", ":"]);
+        board.put(2, SIDE + REST / 2.0, REST / 2.0, Code::Voice, &[]);
         let first = Code::Layer(if kind.numeric() { Layer::Pad } else { Layer::Symbols });
-        board.put(extra + 3, 0.0, WIDTH / 2.0, first, &[]);
-        board.put(extra + 3, WIDTH / 2.0, WIDTH / 2.0, Code::Language, &[]);
-        board.put(extra + 3, 2.0 * WIDTH, WIDTH, Code::Space, &[]);
-        board.put(extra + 3, SIDE, REST, Code::Skip, &[]);
+        board.put(3, 0.0, WIDTH / 2.0, first, &[]);
+        board.put(3, WIDTH / 2.0, WIDTH / 2.0, Code::Language, &[]);
+        board.put(3, 2.0 * WIDTH, WIDTH, Code::Space, &[]);
+        board.put(3, SIDE, REST, Code::Skip, &[]);
         board
     }
 
@@ -371,7 +368,7 @@ impl Board {
 
     /// 숫자판. 오른쪽 줄에는 지우기, 자주 쓰는 기호, 글자 판, 엔터를 둔다.
     fn pad(&mut self, kind: Kind) {
-        const WIDTH: f32 = 2.7;
+        const WIDTH: f32 = COLUMNS / 4.0;
         const SIDE: f32 = 3.0 * WIDTH;
         let (last, sign, hold): (_, _, &[&str]) = match kind {
             Kind::Phone => ("*0#", '+', &["-", "(", ")", ",", ";"]),
@@ -521,7 +518,7 @@ mod tests {
             .flat_map(|layer| {
                 KINDS.into_iter().flat_map(move |kind| [false, true].map(|numbers| Board::new(layer, kind, numbers)))
             })
-            .chain(KINDS.into_iter().flat_map(|kind| [false, true].map(|numbers| Board::cheonjiin(kind, numbers))))
+            .chain(KINDS.into_iter().map(Board::cheonjiin))
     }
 
     #[test]

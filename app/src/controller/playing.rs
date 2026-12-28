@@ -198,7 +198,7 @@ mod tests {
     use std::{fs, thread, time::Instant};
 
     use tempfile::{TempDir, tempdir};
-    use verbatim_core::{audio::wav_header, ipc::Command};
+    use verbatim_core::{audio::wav_header, import::Importing, ipc::Command};
 
     use super::*;
     use crate::platform::Dirs;
@@ -311,6 +311,22 @@ mod tests {
         controller.view.update(|s| s.taping = false);
         controller.act(Command::Play(Play::From { record: 7, at_ms: 0 }));
         until("it starts again", heard, controller);
+    }
+
+    #[test]
+    fn a_file_is_heard_after_it_is_written_down() {
+        let (controller, _dir) = controller();
+        [7, 8].into_iter().for_each(|record| tape(controller, record, 60_000));
+        controller.view.update(|s| s.importing = Some(Importing { record: 7, ..Importing::default() }));
+        controller.act(Command::Play(Play::From { record: 7, at_ms: 0 }));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(controller.view.read(|s| s.playing), None);
+        // 그동안 다른 기록은 들을 수 있다.
+        controller.act(Command::Play(Play::From { record: 8, at_ms: 0 }));
+        until("another one starts", heard, controller);
+        controller.view.update(|s| s.importing = None);
+        controller.act(Command::Play(Play::From { record: 7, at_ms: 0 }));
+        until("it starts", |playing| playing.is_some_and(|playing| playing.record == 7), controller);
     }
 
     #[test]

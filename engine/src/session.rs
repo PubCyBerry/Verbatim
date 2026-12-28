@@ -55,7 +55,12 @@ pub struct DictationSession<'a, E> {
     link: Link,
     /// 침묵하는 동안 남겨 두는 샘플 수. 말이 시작되면 그 앞부분까지 구간에 넣는다.
     idle_keep: u64,
+    /// 이 구간에서 마지막으로 중간 결과를 요청한 자리. 없으면 구간의 시작이다.
     last_partial_at: u64,
+    /// 앞 구간까지 쳐서 마지막으로 중간 결과를 요청한 자리.
+    any_partial_at: u64,
+    /// 받아쓰기가 이만큼(ms) 이어지면 중간 결과를 드물게 뽑는다.
+    eases_after: Option<u64>,
 }
 
 impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
@@ -84,7 +89,14 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             closed: None,
             link: Link::default(),
             last_partial_at: 0,
+            any_partial_at: 0,
+            eases_after: None,
         }
+    }
+
+    /// 받아쓰기가 `after_ms`보다 오래 이어지면 중간 결과를 드물게 뽑는다. 언어가 자동이면 그대로 둔다.
+    pub fn ease(&mut self, after_ms: u64) {
+        self.eases_after = Some(after_ms);
     }
 
     /// 다음에 여는 구간부터 `id`보다 작은 번호를 쓰지 않는다. 열려 있는 구간의 번호는 그대로다.
@@ -157,18 +169,24 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         let now = self.buffer.end_sample();
         let since = |at: u64| samples_to_ms(now.saturating_sub(at) as usize);
         let audio_ms = since(start);
-        if !self.worker.is_idle()
-            || !self.worker.pace(self.link.near, audio_ms).due(audio_ms, since(self.last_partial_at))
-        {
+        if !self.worker.is_idle() {
             return;
         }
+        let pace = self.worker.pace(self.link.near, audio_ms);
+        if !pace.due(audio_ms, since(self.last_partial_at)) {
+            return;
+        }
+        // 말이 멈췄으면 곧 구간이 닫혀 확정된 글이 나온다.
+        let long = self.eases_after.is_some_and(|after_ms| samples_to_ms(now as usize) >= after_ms);
+        let rests = long && !(self.segmenter.talking() && pace.due_when_long(audio_ms, since(self.any_partial_at)));
         let Wishes { options, partials } = (self.wishes)();
-        if !partials {
+        // 언어가 자동이면 중간 결과에서 고른 언어를 확정할 때 쓰기도 하므로 줄이지 않는다.
+        if !partials || rests && options.language.is_some() {
             return;
         }
         let pcm = self.buffer.copy_range(start, now);
         if self.worker.offer_partial(self.id, self.link, pcm, options) {
-            self.last_partial_at = now;
+            (self.last_partial_at, self.any_partial_at) = (now, now);
         }
     }
 }
@@ -246,6 +264,51 @@ mod tests {
         assert_eq!(of("final"), [closed[0].replace("close", "final")]);
     }
 
+    /// 언어를 `language`로 두고 샘플을 네 번 받아쓰며, 세 번째부터 오래 이어진 것으로 본다. 구간마다 뽑은 중간 결과의 수와 확정한 음성을 돌려준다.
+    fn run_long(language: Option<&str>) -> ([usize; 4], Vec<(i32, u64)>) {
+        let wishes = || {
+            let options = AsrOptions { language: language.map(str::to_owned), ..AsrOptions::default() };
+            Wishes { options, partials: true }
+        };
+        let log = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+        let results = log.clone();
+        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("ko", samples_to_ms(pcm.len()), 100, false);
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |event| match event {
+            AsrEvent::Partial { id, .. } => results.lock().unwrap().0.push(id),
+            AsrEvent::Final { id, result, .. } => results.lock().unwrap().1.push((id, result.audio_ms)),
+            _ => {}
+        });
+        let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 0, |_| {});
+        // 5초쯤 말하고 5초쯤 쉬는 샘플이다.
+        let pcm = samples::pcm(Sample::Ko10);
+        session.ease(samples_to_ms(2 * pcm.len()));
+        for chunk in (0..4).flat_map(|_| pcm.chunks(CHUNK_SAMPLES)) {
+            session.feed(chunk).unwrap();
+            while !worker.is_idle() {
+                std::thread::yield_now();
+            }
+        }
+        session.finish();
+        while !worker.is_idle() {
+            std::thread::yield_now();
+        }
+        drop(worker);
+        let (partials, finals) = &*log.lock().unwrap();
+        ([0, 1, 2, 3].map(|id| partials.iter().filter(|&&own| own == id).count()), finals.clone())
+    }
+
+    #[test]
+    fn a_long_dictation_shows_its_words_less_often_and_writes_the_same() {
+        let (rare, finals) = run_long(Some("ko"));
+        assert!(rare[0] > 4 && rare[1] > 4 && rare[2..] == [1, 1], "{rare:?}");
+        // 언어가 자동이면 줄이지 않는다. 확정하는 음성은 같다.
+        let (often, same) = run_long(None);
+        assert!(often.iter().all(|&count| count > 4), "{often:?}");
+        assert_eq!(finals, same);
+        assert_eq!(finals.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    }
+
     #[test]
     fn numbers_can_be_skipped_between_and_inside_segments() {
         let worker = AsrWorker::new(|_, _| Transcript::fake("", 0, 0, false), Abort::default(), false, |_| {});
@@ -269,6 +332,21 @@ mod tests {
         assert_eq!(session.finish(), 202);
         let expected = [("start", 3), ("close", 3), ("start", 200), ("close", 200), ("start", 201), ("close", 201)];
         assert_eq!(log, expected);
+    }
+
+    #[test]
+    fn silence_opens_no_segment() {
+        let mut vad = Vad::new();
+        let transcribe = |_: &[f32], _: &AsrOptions| Transcript::fake("", 0, 0, false);
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
+        let config = Settings::default().vad_config();
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| {
+            assert!(matches!(event, SessionEvent::Audio(_)), "{event:?}");
+        });
+        for _ in 0..100 {
+            session.feed(&[0.0; CHUNK_SAMPLES]).unwrap();
+        }
+        assert_eq!(session.finish(), 3);
     }
 
     /// 말이 시작되고 버려진 것을 worker에 알려야, 다시 받아쓰는 동안 이어서 한 말이 늦지 않고 잡음 때문에 다시 받아쓰기를 거르지 않는다.
@@ -324,20 +402,5 @@ mod tests {
         assert_eq!(lines, ["first 0", "final 0", "start 2"]);
         hear.send(()).unwrap();
         session.finish();
-    }
-
-    #[test]
-    fn silence_opens_no_segment() {
-        let mut vad = Vad::new();
-        let transcribe = |_: &[f32], _: &AsrOptions| Transcript::fake("", 0, 0, false);
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
-        let config = Settings::default().vad_config();
-        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| {
-            assert!(matches!(event, SessionEvent::Audio(_)), "{event:?}");
-        });
-        for _ in 0..100 {
-            session.feed(&[0.0; CHUNK_SAMPLES]).unwrap();
-        }
-        assert_eq!(session.finish(), 3);
     }
 }

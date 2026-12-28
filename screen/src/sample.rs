@@ -2,6 +2,7 @@
 //! 빠진다.
 
 use verbatim_core::{
+    alike::{Form, Offer},
     catalog,
     check::DeviceCheck,
     compare::{Compare, Comparison, Stage},
@@ -16,11 +17,13 @@ use verbatim_core::{
     refine,
     settings::Settings,
     speaker::{SpeakerTurn, Word},
+    spellings::{Spelling, Spellings},
     state::{Engine, FileState, Ready, Segment, SegmentState, Session, State, Transfer, WordSource},
+    tidy::{self, Tidied},
 };
 
 use crate::{
-    page::{PageName, Window},
+    page::{Chosen, PageName, Window},
     sheet::Spoken,
 };
 
@@ -84,7 +87,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
         ("dictionary", "사전", PageName::Dictionary),
         ("settings", "설정", PageName::Settings),
         ("models", "모델", PageName::Models),
-        ("compare", "내 목소리로 견주기", PageName::Compare),
+        ("compare", "음성 모델 비교", PageName::Compare),
         ("gestures", "제스처 및 피드백", PageName::Gestures),
         ("tuning", "고급", PageName::Tuning),
         ("dictation", "받아쓰기", PageName::Dictation),
@@ -93,11 +96,17 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 23] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 29] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
         ("move", "화자 바꾸기", Window::Speaker { record, place: Spoken { segment: 1, run: 0, inside: false } }),
+        ("more", "이 기록", Window::More(record)),
+        ("listed", "이 기록(목록에서)", Window::Listed(record)),
+        ("again", "녹음으로 다시 받아쓰기", Window::Again(record)),
+        ("fix", "글 고치기", Window::Fix(Chosen { record, segment: 0, range: 0..3, old: "음".to_owned() })),
+        ("same", "같은 말 찾기", Window::Same { record, groups: same() }),
+        ("alike", "비슷하게 적힌 곳", Window::Alike(Box::new(alike(record)))),
         ("new-word", "새 단어", Window::Word(None)),
         ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
         ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
@@ -121,6 +130,57 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 23] {
     ]
 }
 
+/// "기안서"가 잘못 적힌 모양들. 줄이 많고 이름이 긴 것도 있다.
+fn alike(record: u64) -> Offer {
+    let forms = [
+        ("기안소", 12, "네, 같아요. ", "에 도장만 받으면"),
+        ("귀안서", 3, "", " 말고 품의서를 먼저"),
+        ("기한소", 2, "어제 올린 ", "는 어디 있어요"),
+        ("기 안서", 1, "그 ", "를 다시 써서 낼게요"),
+        ("키안서", 1, "새 ", " 양식이 나왔대요"),
+        ("기암서", 1, "팀장님 ", "를 봤는데요"),
+        ("기한", 4, "아니요. ", "을 넘기지만 마세요"),
+        ("기안서류보관함에", 1, "어제 그 ", " 넣어 두었어요"),
+        ("Pneumonoultramicroscopicsilico", 1, "그 ", "를 봐요"),
+        ("기안", 2, "그 ", "을 누가 냈죠"),
+    ];
+    let form = |(at, (form, count, before, after)): (usize, (&str, usize, &str, &str))| Form {
+        form: form.to_owned(),
+        likely: at < 6,
+        listable: !["기한", "기안"].contains(&form),
+        count,
+        before: before.to_owned(),
+        after: after.to_owned(),
+    };
+    let forms = forms.into_iter().enumerate().map(form).collect();
+    Offer { record, wrong: "기한서".to_owned(), right: "기안서".to_owned(), listed: true, listable: true, forms }
+}
+
+/// 같은 말이 여러 가지로 적힌 것 같은 묶음들.
+fn same() -> Vec<Spellings> {
+    let groups: [&[(&str, usize, &str, &str)]; 3] = [
+        &[
+            ("가운누리", 5, "다음 주에 ", "를 먼저 열고"),
+            ("가온누리", 3, "그건 ", " 쪽에 물어볼게요"),
+            ("가온우리", 2, "", " 화면은 거의 끝났어요"),
+        ],
+        &[("Pneumonoultramicroscopic", 12, "어제 말한 ", "을 다시 봐요"), ("꾸러미받스보관함", 1, "그 ", "에 넣어요")],
+        &[("한지혜", 4, "", " 님이 맡기로 했어요"), ("한지해", 3, "", " 님은 내일 오세요")],
+    ];
+    let spelling = |&(form, count, before, after): &(&str, usize, &str, &str)| Spelling {
+        form: form.to_owned(),
+        count,
+        words: vec![form.to_owned()],
+        before: before.to_owned(),
+        after: after.to_owned(),
+    };
+    let group = |forms: &[(&str, usize, &str, &str)]| Spellings {
+        forms: forms.iter().map(spelling).collect(),
+        count: forms.iter().map(|(_, count, ..)| count).sum(),
+    };
+    groups.map(group).to_vec()
+}
+
 /// 앱이 놓인 상황. 화면은 어느 것에서도 읽고 누를 수 있어야 한다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
@@ -134,18 +194,21 @@ pub enum Case {
     Opening,
     /// 음성 파일을 받아쓰고 있다. 두는 기간이 "남기지 않음"이다.
     Importing,
+    /// 긴 녹음을 다시 받아썼다. 음성 모델을 모두 받아 두었다.
+    Again,
     /// 모델을 열지 못했고 NPU를 막아 두었다. 화자 구분 모델은 받지 않았다.
     Failed,
 }
 
 impl Case {
     /// 이름과 제목.
-    pub const ALL: [(&'static str, &'static str, Self); 6] = [
+    pub const ALL: [(&'static str, &'static str, Self); 7] = [
         ("usual", "보통", Self::Usual),
         ("crowded", "기록과 화자가 많음", Self::Crowded),
         ("fresh", "처음 엶", Self::Fresh),
         ("opening", "모델을 여는 중", Self::Opening),
         ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
+        ("again", "녹음을 다시 받아씀", Self::Again),
         ("failed", "모델을 열지 못함", Self::Failed),
     ];
 }
@@ -167,7 +230,7 @@ impl App {
     pub fn new(case: Case, now: u64) -> Self {
         let mut state = State::new(Settings::default());
         (state.max_threads, state.keyboard, state.learned) = (8, Setup::On, true);
-        state.npu = Some("Hexagon HTP v79".to_owned());
+        state.npu = Some("Hexagon HTP v79, SoC 69".to_owned());
         state.candidates = ["ko", "en", "ja"].map(str::to_owned).to_vec();
         state.settings.fit_threads(state.max_threads);
         state.engine = Engine::Ready(Ready {
@@ -232,6 +295,15 @@ impl App {
                 app.import(id, 340);
                 app.state.unkept = app.records.last().map(|record| record.id);
             }
+            Case::Again => {
+                catalog::ALL.into_iter().for_each(|model| app.state.model_mut(model).file.installed = true);
+                let from = app.records[0].id;
+                app.again(from, from + 1);
+                app.finish_import(true);
+                for record in &mut app.records[..2] {
+                    (record.tape_ms, record.model) = (3_725_000, Some(catalog::DEFAULT));
+                }
+            }
             Case::Failed => {
                 let reason =
                     "모델 파일을 읽을 수 없습니다: tensor 'encoder.layers.31.self_attn.k_proj.weight' not found";
@@ -270,7 +342,7 @@ impl App {
         tape(&mut first);
         let done_ms = first.tape_ms / 3;
         let name = "아주 긴 이름의 파일 ".repeat(8) + ".m4a";
-        first.file = Some(Origin { name, length_ms: first.tape_ms, done_ms, done: false, keep: true });
+        first.file = Some(Origin { name, length_ms: first.tape_ms, done_ms, done: false, keep: true, again: None });
         first.names = NAMES.iter().enumerate().map(|(i, name)| (i as i32 + 1, (*name).to_owned())).collect();
         // 띄어쓰기가 없어 줄을 나눌 곳이 없는 글.
         let unbroken = "가나다라마바사아자차카타파하".repeat(8);
@@ -352,6 +424,11 @@ impl App {
                 events
             }
             Command::StopImport => self.stop_import(),
+            Command::TranscribeAgain { record, .. } => {
+                let events = self.again(record, now);
+                self.import(now, 0);
+                events
+            }
             Command::DeleteRecord(id) => {
                 if let Some(at) = self.records.iter().position(|record| record.id == id) {
                     self.deleted = Some(self.records.remove(at));
@@ -376,6 +453,10 @@ impl App {
                 let has = |record: &&Record| record.segments.iter().any(|segment| segment.text.contains(&text));
                 vec![Event::Found(self.records.iter().filter(has).map(|record| record.id).collect())]
             }
+            Command::MarkOwn { record, speaker } => self.move_speaker(record, |record| {
+                record.own = speaker;
+                true
+            }),
             Command::NameSpeaker { record, speaker, name } => {
                 let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
                 record.names.retain(|(known, _)| *known != speaker);
@@ -388,6 +469,24 @@ impl App {
                 self.move_speaker(record, |record| record.move_speaker(from, to, reach))
             }
             Command::UndoMoveSpeaker(record) => self.move_speaker(record, Record::undo_move),
+            Command::TidyRecord(id) => {
+                let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
+                let Tidied { changed, places } =
+                    tidy::tidy(&record.segments, &self.dictionary, self.state.settings.rules());
+                changed.into_iter().for_each(|(index, segment)| record.segments[index] = segment);
+                vec![opened(record), Event::Tidied { record: id, places }]
+            }
+            Command::UndoTidy(id) => {
+                let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
+                let undone = tidy::undo(&record.segments);
+                let notice = Event::Notice(undone.notice());
+                undone.changed.into_iter().for_each(|(index, segment)| record.segments[index] = segment);
+                vec![opened(record), notice]
+            }
+            Command::FindSpellings(record) => vec![Event::Spellings { record, groups: same() }],
+            Command::FixSpellings { spellings, .. } => {
+                vec![Event::SpellingsFixed(spellings.iter().map(|spelling| spelling.count).sum())]
+            }
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
             Command::SaveWord { word, entry } => {
                 self.dictionary.retain(|known| Some(&known.word) != word.as_ref() && known.word != entry.word);
@@ -469,6 +568,7 @@ impl App {
             record: self.current.id,
             source: Source::App,
             names: self.current.names.clone(),
+            me: self.current.me(),
             tape_ms: self.current.tape_ms,
         });
         (self.state.taping, self.state.playing) = (self.state.settings.tape, None);
@@ -499,15 +599,6 @@ impl App {
         vec![self.state(), Event::Segments(self.current.segments.clone()), self.summaries(), self.usage()]
     }
 
-    fn move_speaker(&mut self, id: u64, change: impl FnOnce(&mut Record) -> bool) -> Vec<Event> {
-        let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
-        if change(record) {
-            vec![opened(record)]
-        } else {
-            vec![Event::Notice("그사이에 글이 바뀌어 화자를 바꾸지 못했습니다".to_owned())]
-        }
-    }
-
     fn play(&mut self, play: Play, now: u64) -> Vec<Event> {
         let length = |id: u64| {
             let records = self.records.iter().chain([&self.current]);
@@ -535,6 +626,16 @@ impl App {
         (now, vec![self.state()])
     }
 
+    /// 기록 `from`의 녹음을 다시 받아쓰기 시작한다.
+    fn again(&mut self, from: u64, id: u64) -> Vec<Event> {
+        let file = Origin { length_ms: 13_000, keep: true, again: Some(from), ..Origin::default() };
+        self.reading = Record { id, file: Some(file), ..Record::default() };
+        self.state.importing = Some(Importing { record: id, total_ms: 13_000, ..Importing::default() });
+        self.import(id, 1000);
+        self.reading.segments.iter_mut().zip(turns(id)).for_each(|(segment, turns)| segment.turns = turns);
+        vec![self.state()]
+    }
+
     /// 파일을 `part`‰까지 받아쓴 것으로 둔다.
     fn import(&mut self, id: u64, part: u64) {
         let Some(file) = &mut self.state.importing else { return };
@@ -559,8 +660,7 @@ impl App {
                 self.state.importing.iter_mut().for_each(|file| file.step = Step::Splitting);
             }
             _ => {
-                let turns = record(id, Source::App, RECORDS[0].2).segments.into_iter().map(|segment| segment.turns);
-                self.reading.segments.iter_mut().zip(turns).for_each(|(segment, turns)| segment.turns = turns);
+                self.reading.segments.iter_mut().zip(turns(id)).for_each(|(segment, turns)| segment.turns = turns);
                 return self.finish_import(true);
             }
         }
@@ -583,6 +683,15 @@ impl App {
         let opened = opened(&record);
         self.records.insert(0, record);
         vec![opened, self.state(), self.summaries()]
+    }
+
+    fn move_speaker(&mut self, id: u64, change: impl FnOnce(&mut Record) -> bool) -> Vec<Event> {
+        let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
+        if change(record) {
+            vec![opened(record)]
+        } else {
+            vec![Event::Notice("그사이에 글이 바뀌어 화자를 바꾸지 못했습니다".to_owned())]
+        }
     }
 
     fn use_said(&mut self, record: u64, segment: i32, said: bool) -> Vec<Event> {
@@ -626,6 +735,11 @@ fn record(id: u64, source: Source, lines: Lines) -> Record {
         segment
     });
     Record { id, source, segments: segments.collect(), ..Record::default() }
+}
+
+/// 받아쓰는 음성 파일에서 구간마다 누가 말했는지.
+fn turns(id: u64) -> impl Iterator<Item = Vec<SpeakerTurn>> {
+    record(id, Source::App, RECORDS[0].2).segments.into_iter().map(|segment| segment.turns)
 }
 
 /// 구간마다의 자리와 함께 소리를 저장한 것으로 둔다.

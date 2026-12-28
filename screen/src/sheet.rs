@@ -1,10 +1,14 @@
 //! 페이지 위에 여는 창. 아래에서 올라오는 패널과, 되돌릴 수 없는 일을 묻는 대화 상자가 있다.
 
+pub mod again;
 mod choices;
 mod confirm;
+mod fixing;
 mod license;
 pub mod model;
+mod more;
 mod name;
+mod same;
 mod segment;
 mod speaker;
 #[cfg(test)]
@@ -22,6 +26,7 @@ use crate::{
     page::{MARGIN, Page, Plan, Room, Window},
     pages::{dictionary::WordForm, phrases::PhraseForm},
     stage::Time,
+    veil::veil,
     widgets::{Side, Words},
 };
 
@@ -42,6 +47,10 @@ const ABOVE: f32 = 8.0;
 const BELOW: f32 = 24.0;
 const LEFT_OVER: f32 = 16.0;
 
+/// 늘 보이는 버튼의 위에 비우는 높이(dp)와, 그런 버튼이 있는 창의 가장 큰 높이. 화면의 높이에 대한 비율이다.
+const ABOVE_FOOT: f32 = 16.0;
+const TALLEST: f32 = 0.75;
+
 const PANEL: Id = Id::one("panel");
 
 /// `window`를 연다. 창은 페이지처럼 화면 전체에 배치하고, 뒤를 어둡게 하는 면도 항목으로 적는다.
@@ -50,6 +59,12 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Segment { record, segment } => Box::new(segment::Detail::new(record, segment)),
         Window::SpeakerName { record, speaker } => Box::new(name::Naming::new(record, speaker, data)),
         Window::Speaker { record, place } => Box::new(speaker::Moving::new(record, place, data)),
+        Window::More(record) => Box::new(more::More::new(record)),
+        Window::Listed(record) => Box::new(more::More::listed(record)),
+        Window::Again(record) => Box::new(again::Again::new(record)),
+        Window::Fix(chosen) => Box::new(fixing::Fixing::new(chosen, data)),
+        Window::Same { record, groups } => Box::new(same::Same::new(record, groups)),
+        Window::Alike(offer) => Box::new(fixing::Similar::new(*offer)),
         Window::Word(word) => Box::new(WordForm::new(word, data)),
         Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
         Window::Language => Box::new(choices::language()),
@@ -79,6 +94,11 @@ trait Body {
 
     /// 폭이 `width`인 자리의 (0, 0)에서 배치한 항목과 전체의 높이. 제목 바로 아래에서 시작한다.
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32);
+
+    /// 내용이 길어 스크롤되어도 창의 아래에 늘 보이는 항목과 그 높이. (0, 0)에서 배치한다.
+    fn foot(&mut self, _width: f32, _room: &mut Room) -> Option<(Vec<Item>, f32)> {
+        None
+    }
 
     fn act(&mut self, _name: &'static str, _number: u64, _data: &Data, _now: Time) -> Vec<Act> {
         Vec::new()
@@ -142,11 +162,14 @@ fn scrim(room: &Room, alpha: f32) -> Item {
 /// 내비게이션 버튼의 자리를 패널의 색으로 덮고 그 위를 흐려, 스크롤하는 글이 버튼과 겹치지 않게 한다. `panel`은 패널의 자리다.
 ///
 /// 끝까지 스크롤하면 [`BELOW`]만큼 비므로 마지막 줄은 흐려지지 않는다.
-fn foot(panel: Rect, scrolls: bool, room: &Room) -> Item {
-    let (below, tall, color) = (room.dp(BELOW), room.dp(BELOW) + room.insets[2], room.colors.raised);
+///
+/// `buttons`는 늘 보이는 버튼의 높이다. 그 자리도 덮는다.
+fn foot(panel: Rect, buttons: f32, scrolls: bool, room: &Room) -> Item {
+    let (below, color) = (room.dp(BELOW), room.colors.raised);
+    let tall = below + buttons + room.insets[2];
     let look = Look::paint(|painter| {
         // 화면 키보드가 열려 있으면 버튼은 키보드의 위에 있다.
-        if scrolls && !room.typing {
+        if scrolls && (buttons > 0.0 || !room.typing) {
             painter.shade(Rect::new(0.0, 0.0, panel.w, below), false, color.fade(0.0), color);
             painter.fill(Rect::new(0.0, below, panel.w, tall - below), 0.0, color);
         }
@@ -168,8 +191,11 @@ impl Page for Panel {
         let (title, ink) = (Words::new(&name, HEAD, inner, room), room.colors.ink);
         let (body, body_height) = self.body.lay(data, inner, room);
         let (handle, above) = (room.dp(HANDLE), room.dp(ABOVE));
-        let content = handle + above + title.height() + body_height + room.dp(BELOW) + room.insets[2];
+        let foot_items = self.body.foot(inner, room);
+        let buttons = foot_items.as_ref().map_or(0.0, |(_, height)| height + room.dp(ABOVE_FOOT));
+        let content = handle + above + title.height() + body_height + buttons + room.dp(BELOW) + room.insets[2];
         let most = room.height - room.insets[0] - room.dp(LEFT_OVER);
+        let most = if buttons > 0.0 { most.min((room.height * TALLEST).round()) } else { most };
         let height = content.min(most);
         (self.height, self.density) = (height, room.density);
         let top = room.height - height + self.pulled;
@@ -194,12 +220,16 @@ impl Page for Panel {
         items.push(Item::new(Id::one("title"), rect, look).node(Role::Heading, &*name));
         let below = y + title.height();
         items.extend(body.into_iter().map(|item| Item { rect: item.rect.shifted(x, below), ..item }));
-        items.push(foot(Rect::new(left, top, width, height), content > most, room));
+        items.push(foot(Rect::new(left, top, width, height), buttons, content > most, room));
+        if let Some((foot, tall)) = foot_items {
+            let at = room.height - room.insets[2] - room.dp(BELOW) - tall + self.pulled;
+            items.extend(foot.into_iter().map(|item| Item { rect: item.rect.shifted(x, at), ..item.pinned() }));
+        }
         if let Some(mut selection) = self.body.selection() {
             let spots = selection.blocks.iter_mut().flat_map(|block| &mut block.spots);
             spots.for_each(|spot| spot.rect = spot.rect.shifted(x, below - room.top));
             selection.seen = (top + handle, room.height - room.insets[2]);
-            selection.panel = Some(colors.raised);
+            selection.veil = Some(veil(colors.raised, colors.accent_soft));
             self.selecting = Some((width, height));
             room.order(Order::Select(Some(selection)));
         } else if self.selecting.take_if(|size| *size != (width, height)).is_some() {

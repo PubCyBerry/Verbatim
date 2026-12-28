@@ -27,6 +27,8 @@ pub struct Transcript {
     pub chosen: Option<Chosen>,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
+    /// `mixed`일 때 언어가 바뀐 곳마다 시작한 시각(ms)과 언어 코드. 첫 언어는 0에서 시작한다.
+    pub languages: Vec<(usize, String)>,
     /// 다른 방법으로 이어서 했거나 결과의 일부를 비운 실패. 글은 쓸 수 있다.
     pub failures: Vec<String>,
 }

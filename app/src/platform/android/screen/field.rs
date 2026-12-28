@@ -185,6 +185,17 @@ fn space_lines(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<i32
     Ok((field.above + metrics.baseline + ascent).round() as i32)
 }
 
+/// 칸이 움직이는 동안 입력란을 그 자리에서 `by`만큼 옮긴다.
+pub fn carry(env: &mut JNIEnv, (x, y): (f32, f32)) -> JniResult<()> {
+    let placed = INPUT.with_borrow(|input| {
+        let input = input.as_ref()?;
+        Some((input.view.clone()?, input.field.as_ref()?.rect))
+    });
+    let Some((view, rect)) = placed else { return Ok(()) };
+    call(env, &view, "setTranslationX", "(F)V", &[JValue::Float(rect.x.round() + x)])?;
+    call(env, &view, "setTranslationY", "(F)V", &[JValue::Float(rect.y.round() + y)])
+}
+
 fn place(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<()> {
     let rect = field.rect;
     resize(env, view, (rect.w.round() as i32, rect.h.round() as i32))?;

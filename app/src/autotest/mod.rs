@@ -8,7 +8,7 @@ use std::{
     fmt::Display,
     fs::File,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Condvar, Mutex, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +25,7 @@ use verbatim_core::{
     state::{Ready, Segment, SegmentState, State, WordSource},
     text,
 };
-use verbatim_engine::{before, error, info, samples};
+use verbatim_engine::{asr::Abort, before, error, info, samples};
 
 use crate::{audio::Playback, controller::Controller, platform, sound};
 
@@ -38,34 +38,112 @@ const FIX_NEARBY: Duration = Duration::from_secs(10);
 /// 음성 키보드에 샘플을 넣고 듣기 시작할 때까지 기다리는 시간.
 const KEYBOARD_START: Duration = Duration::from_secs(5);
 
+/// 가져오던 음성 파일을 놓았는지 보는 간격.
+const GLANCE: Duration = Duration::from_millis(20);
+
+/// 시험을 차례로 실행하고, 도중에 멈춘다.
+#[derive(Default)]
+pub struct Runner {
+    /// 시험을 요청한 순서대로 하나씩 실행한다.
+    line: Mutex<Line>,
+    moved: Condvar,
+    /// 지금까지 요청한 시험이 함께 보는 신호. 멈출 때 켜고 새것으로 바꾼다.
+    stop: Mutex<Abort>,
+}
+
+/// 차례를 기다리는 줄.
+#[derive(Default)]
+struct Line {
+    /// 다음에 줄 번호.
+    next: u64,
+    /// 지금 실행하는 번호.
+    now: u64,
+}
+
+/// 자기 차례. 버리면 다음 번호의 차례가 된다.
+struct Turn<'a>(&'a Runner);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.line.lock().unwrap().now += 1;
+        self.0.moved.notify_all();
+    }
+}
+
+impl Runner {
+    fn queue(&self) -> u64 {
+        let mut line = self.line.lock().unwrap();
+        line.next += 1;
+        line.next - 1
+    }
+
+    fn wait_for(&self, number: u64) -> Turn<'_> {
+        drop(self.moved.wait_while(self.line.lock().unwrap(), |line| line.now != number).unwrap());
+        Turn(self)
+    }
+
+    /// 실행하거나 기다리는 시험이 없는지 여부.
+    #[cfg(test)]
+    pub fn is_idle(&self) -> bool {
+        let line = self.line.lock().unwrap();
+        line.now == line.next
+    }
+}
+
 impl Controller {
-    /// 앱을 연 intent의 extra에 시험이 있으면 실행한다.
+    /// 앱을 연 intent의 extra에 시험이 있으면 실행한다. 멈추라는 값이 있으면 그 전에 요청한 시험을 모두 그만둔 뒤에 실행한다.
     pub fn run_autotest(&'static self, extras: &Extras) {
-        /// 시험을 한 번에 하나만 실행한다.
-        static RUNNING: Mutex<()> = Mutex::new(());
-        let Some(request) = autotest::parse(extras) else { return };
+        let (stops, request, asked) = (autotest::stops(extras), autotest::parse(extras), Instant::now());
+        if !stops && request.is_none() {
+            return;
+        }
+        if stops {
+            std::mem::take(&mut *self.autotests.stop.lock().unwrap()).set(true);
+            self.view.wake_waiters();
+        }
+        let stop = self.autotests.stop.lock().unwrap().clone();
+        let number = self.autotests.queue();
         thread::spawn(move || {
-            let _running = RUNNING.lock().unwrap();
+            let _turn = self.autotests.wait_for(number);
+            if stops {
+                info!("Verbatim", "AUTOTEST_STOPPED in {:.2}s", asked.elapsed().as_secs_f64());
+            }
+            let Some(request) = request.filter(|_| !stop.is_set()) else { return };
             let result = match &request.run {
-                Run::Dictation(run) => dictation(self, &request, run),
-                Run::Bench(run) => bench::run(self, &request, run),
-                Run::Rewrite(run) => rewrite::run(self, &request, run),
+                Run::Dictation(run) => dictation(self, &request, run, &stop),
+                Run::Bench(run) => bench::run(self, &request, run, &stop),
+                Run::Rewrite(run) => rewrite::run(self, &request, run, &stop),
             };
-            if let Err(e) = result {
+            if let Err(e) = result
+                && !stop.is_set()
+            {
                 error!("Verbatim", "AUTOTEST_FAIL {e}");
             }
         });
     }
 }
 
+/// 시험을 멈추라고 했으면 `Err`.
+fn go_on(stop: &Abort) -> Result<(), String> {
+    if stop.is_set() { Err("it was stopped".to_owned()) } else { Ok(()) }
+}
+
+/// `done`이 참이 될 때까지 기다린다. 그 전에 시험을 멈추면 `Err`.
+fn wait(controller: &Controller, stop: &Abort, done: impl Fn(&State, &[Segment]) -> bool) -> Result<(), String> {
+    controller.view.wait(|state, segments| stop.is_set() || done(state, segments));
+    go_on(stop)
+}
+
 /// 열려 있는 음성 키보드에 샘플을 넣는다. 넣는 순간에 키보드가 닫혔으면 다시 열리기를 기다린다.
-fn play_on_keyboard(controller: &Controller, playback: &Playback) -> Result<(), String> {
+fn play_on_keyboard(controller: &Controller, playback: &Playback, stop: &Abort) -> Result<(), String> {
     let since = Instant::now();
     while let Some(left) = KEYBOARD_WAIT.checked_sub(since.elapsed()) {
-        controller.view.wait_for_keyboard(left).ok_or("the voice keyboard did not open")?;
+        let opened = controller.view.wait_for_keyboard(left, || stop.is_set());
+        opened.ok_or("the voice keyboard did not open")?;
+        go_on(stop)?;
         platform::play_on_keyboard(playback.clone());
-        if controller.view.wait_within(KEYBOARD_START, hears_sample) {
-            return Ok(());
+        if controller.view.wait_within(KEYBOARD_START, |state| stop.is_set() || hears_sample(state)) {
+            return go_on(stop);
         }
     }
     Err("the voice keyboard did not listen".to_owned())
@@ -77,16 +155,17 @@ pub fn hears_sample(state: &State) -> bool {
 }
 
 /// 샘플 음성을 받아쓰기에 넣고 결과를 적는다.
-fn dictation(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
+fn dictation(controller: &'static Controller, request: &Request, run: &Dictation, stop: &Abort) -> Result<(), String> {
     if run.import {
-        return import(controller, request, run);
+        return import(controller, request, run, stop);
     }
-    let pcm = load_sample(&controller.dirs.external, &run.sample)?;
+    let pcm = load_sample(&controller.dirs.external, &run.sample, stop)?;
     if run.compare {
-        return compare(controller, Playback::new(pcm, run.realtime));
+        return compare(controller, Playback::new(pcm, run.realtime).until(stop), stop);
     }
-    let ready = prepare(controller, request)?;
+    let ready = prepare(controller, request, stop)?;
     controller.script_tidier(run.tidy.clone());
+    controller.rare_partials.store(run.rare_partials, Ordering::Relaxed);
     controller.with_worker(|worker| {
         worker.set_skip_slow_partials(run.partial_budget);
         worker.set_joined(run.joined.map_or(before::USUAL, |seconds| seconds as usize * SAMPLE_RATE));
@@ -107,7 +186,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     info!(
         "Verbatim",
         "AUTOTEST_BEGIN sample={} realtime={} model={} backend={} threads={} language={} clean={} partials={} loadMs={} \
-         vadThreshold={:?} words={} partialBudget={} diarize={}",
+         vadThreshold={:?} words={} partialBudget={} rarePartials={} diarize={}",
         run.sample,
         run.realtime,
         ready.model.title(),
@@ -120,25 +199,36 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         settings.vad_threshold,
         word_source(ready.words),
         run.partial_budget,
+        run.rare_partials,
         controller.labels_speakers()
     );
+    let from = controller.next_typed();
+    let result = speak(controller, &pcm, run, stop);
+    if stop.is_set() {
+        controller.discard_replay(from);
+    }
+    result
+}
+
+/// 연 모델로 음성을 받아쓰거나, 그 음성으로 글을 고친다.
+fn speak(controller: &'static Controller, pcm: &[f32], run: &Dictation, stop: &Abort) -> Result<(), String> {
     if !run.keyboard
         && let Some(order) = &run.fix
     {
-        return fix(controller, &pcm, run, order);
+        return fix(controller, pcm, run, order, stop);
     }
-    let playback = Playback::new(pcm.clone(), run.realtime);
+    let playback = Playback::new(pcm.to_vec(), run.realtime).until(stop);
     let words = || if run.keyboard { controller.view.typed() } else { controller.view.segments() };
     let last = words().iter().map(|s| s.id).max();
     if run.keyboard {
-        play_on_keyboard(controller, &playback)?;
+        play_on_keyboard(controller, &playback, stop)?;
     } else if !controller.play(playback, run.keep, run.save) {
         return Err("could not start".to_owned());
     }
     let started = Instant::now();
-    controller
-        .view
-        .wait(|s, segments| !s.recording && !s.owes_words() && !segments.iter().any(|s| s.aligning || s.labeling));
+    wait(controller, stop, |s, segments| {
+        !s.recording && !s.owes_words() && !segments.iter().any(|s| s.aligning || s.labeling)
+    })?;
     // 이어 붙인 기록에는 사용자가 말한 글이 있을 수 있고, 그 글은 로그에 적으면 안 된다.
     let mut segments = words();
     segments.retain(|s| Some(s.id) > last);
@@ -162,15 +252,16 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     );
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
-    run.fix.as_ref().map_or(Ok(()), |order| fix(controller, &pcm, run, order))
+    run.fix.as_ref().map_or(Ok(()), |order| fix(controller, pcm, run, order, stop))
 }
 
 /// 받은 음성 모델마다 받아쓴 글을 적는다. 견주는 화면을 열어 두면 화면에도 나온다.
-fn compare(controller: &'static Controller, playback: Playback) -> Result<(), String> {
+fn compare(controller: &'static Controller, playback: Playback, stop: &Abort) -> Result<(), String> {
     if !controller.compare_with(move || Ok(playback), true) {
         return Err("could not start".to_owned());
     }
-    controller.view.wait(|s, _| s.comparison.as_ref().is_none_or(Comparison::finished));
+    let finished = |s: &State, _: &[Segment]| s.comparison.as_ref().is_none_or(Comparison::finished);
+    wait(controller, stop, finished).inspect_err(|_| controller.leave_unseen_comparison())?;
     let comparison = controller.view.read(|s| s.comparison.clone()).ok_or("it was stopped")?;
     for Take { model, stage } in comparison.takes {
         info!("Verbatim", "AUTOTEST_COMPARE {} {stage:?}", model.id);
@@ -179,19 +270,26 @@ fn compare(controller: &'static Controller, playback: Playback) -> Result<(), St
 }
 
 /// 음성 키보드의 고치기 버튼으로 음성을 넣고, 들은 말 대신 `order`로 글을 고친다. 고친 글은 입력란에서 확인한다.
-fn fix(controller: &'static Controller, pcm: &[f32], run: &Dictation, orders: &str) -> Result<(), String> {
+fn fix(
+    controller: &'static Controller,
+    pcm: &[f32],
+    run: &Dictation,
+    orders: &str,
+    stop: &Abort,
+) -> Result<(), String> {
     let mut answers = run.answer.iter().flat_map(|answers| answers.split('|'));
     for order in orders.split('|') {
-        let mut playback = Some(Playback::new(pcm.to_vec(), run.realtime));
+        let mut playback = Some(Playback::new(pcm.to_vec(), run.realtime).until(stop));
         let answer = answers.next();
         let started = Instant::now();
         while !platform::fix_on_keyboard(&mut playback, order, answer, started.elapsed() > FIX_NEARBY) {
+            go_on(stop)?;
             if started.elapsed() > KEYBOARD_WAIT {
                 return Err("there was no text to fix".to_owned());
             }
         }
         let started = Instant::now();
-        controller.view.wait(|s, _| !s.recording && !s.owes_words());
+        wait(controller, stop, |s, _| !s.recording && !s.owes_words())?;
         info!("Verbatim", "AUTOTEST_FIX order={order} elapsed={:.2}s", started.elapsed().as_secs_f64());
     }
     Ok(())
@@ -227,11 +325,17 @@ fn report(segment: &Segment) {
 }
 
 /// 시험에 쓸 모델을 연다. 녹음 중이면 먼저 멈추고, 그 글이 시험의 글로 로그에 적히지 않도록 전사가 끝날 때까지 기다린다.
-fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, String> {
+///
+/// 여는 도중에 시험을 멈추면 기다리지 않는다. 열던 것은 이어서 연다.
+fn prepare(controller: &'static Controller, request: &Request, stop: &Abort) -> Result<Ready, String> {
+    let settle = || {
+        controller.settle_unless(|| stop.is_set());
+        go_on(stop)
+    };
     controller.stop();
-    controller.view.wait(|s, _| !s.recording && !s.owes_words());
+    wait(controller, stop, |s, _| !s.recording && !s.owes_words())?;
     // NPU를 찾을 때까지 기다린다.
-    controller.settle();
+    settle()?;
     let device = match request.device.as_deref() {
         None => None,
         Some(key) => Some(Device::from_key(key).ok_or_else(|| format!("unknown device '{key}' (cpu, npu)"))?),
@@ -243,20 +347,35 @@ fn prepare(controller: &'static Controller, request: &Request) -> Result<Ready, 
     if request.recheck {
         controller.recheck_npu(controller.view.settings().model);
     }
-    controller.settle();
+    settle()?;
     controller.view.read(|s| s.ready().cloned().ok_or_else(|| format!("engine not ready: {:?}", s.engine)))
 }
 
 /// 음성 파일을 앱에서 고른 것처럼 받아쓴다. `save`가 아니면 기록을 지운다.
-fn import(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
+fn import(controller: &'static Controller, request: &Request, run: &Dictation, stop: &Abort) -> Result<(), String> {
     let path = sample_file(&controller.dirs.external, &run.sample)?;
     let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    prepare(controller, request)?;
+    prepare(controller, request, stop)?;
+    controller.set_packs(run.pack);
     let started = Instant::now();
     if !controller.import_file("자동 시험".to_owned(), file) {
         return Err("another file is being transcribed".to_owned());
     }
-    controller.view.wait(|s, _| s.importing.is_none());
+    let ours = controller.view.read(|s| s.importing.as_ref().map(|file| file.record));
+    let going = |s: &State| ours.is_some() && s.importing.as_ref().map(|file| file.record) == ours;
+    if let Err(e) = wait(controller, stop, |s, _| !going(s)) {
+        if controller.view.read(going) {
+            controller.stop_import();
+            // 놓기 전에는 다음 파일을 받아쓰지 못한다.
+            while controller.view.read(going) || controller.holds_import() {
+                thread::sleep(GLANCE);
+            }
+        }
+        // 가져오는 도중에 멈췄으면 기록이 없고, 앞의 파일이 마지막이다.
+        let record = controller.last_import().filter(|record| Some(record.id) == ours && !run.save);
+        record.into_iter().for_each(|record| controller.act(Command::DeleteRecord(record.id)));
+        return Err(e);
+    }
     let elapsed = started.elapsed().as_secs_f64();
     let record = controller.last_import().ok_or("nothing was written")?;
     record.segments.iter().for_each(report);
@@ -288,7 +407,7 @@ fn sample_file(external: &Path, key: &str) -> Result<PathBuf, String> {
 }
 
 /// 내장 샘플이나, 앱 전용 외부 저장소의 `autotest` 폴더에 넣어 둔 음성 파일(`file:<이름>`)을 읽는다.
-fn load_sample(external: &Path, key: &str) -> Result<Vec<f32>, String> {
+fn load_sample(external: &Path, key: &str, stop: &Abort) -> Result<Vec<f32>, String> {
     if let Some(sample) = Sample::from_key(key) {
         return Ok(samples::pcm(sample));
     }
@@ -297,7 +416,8 @@ fn load_sample(external: &Path, key: &str) -> Result<Vec<f32>, String> {
     let started = Instant::now();
     let mut source = platform::open_sound(File::open(&file).map_err(|e| fail(&e))?).map_err(|e| fail(&e))?;
     let told = source.length_ms();
-    let (pcm, ended) = sound::read_all(&mut *source);
+    let (pcm, ended) = sound::read_all(&mut *source, || stop.is_set());
+    go_on(stop)?;
     // 형식만 다른 두 파일의 소리가 같은지 로그만 보고 알 수 있게 한다.
     let sum = pcm.iter().fold(0u64, |sum, x| sum.wrapping_mul(31).wrapping_add(u64::from(x.to_bits())));
     let (samples, ms) = (pcm.len(), started.elapsed().as_millis());
@@ -320,9 +440,9 @@ mod tests {
 
     use verbatim_core::{
         audio::{decode_wav, encode_pcm, samples_to_ms, wav_header},
+        autotest::Extra,
         catalog::{self, Model},
         compare::{Compare, Stage},
-        ipc::Command,
         record::Source,
         settings::Change,
         state::{Engine, Second},
@@ -345,17 +465,19 @@ mod tests {
             keep: false,
             save: false,
             partial_budget: true,
+            rare_partials: false,
             joined: None,
             keyboard: false,
             compare: false,
             import: false,
+            pack: true,
             fix: None,
             answer: None,
             tidy: None,
         };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.
         let request = Request { run: Run::Dictation(run.clone()), device: None, recheck: true, changes };
-        dictation(controller, &request, &run).unwrap();
+        dictation(controller, &request, &run, &Abort::default()).unwrap();
         controller.view.segments()
     }
 
@@ -424,6 +546,64 @@ mod tests {
         let record = controller.saved_records().into_iter().find(|r| r.id != id).unwrap();
         assert!(record.segments[0].text.contains("콘서트"), "{record:?}");
         assert_eq!(record.segments[0].turns.iter().map(|turn| turn.speaker).min(), Some(1));
+    }
+
+    /// 긴 음성을 한꺼번에 넣어 전사하는 중에도 1초쯤 안에 멈추고, 그 뒤의 시험은 그대로 된다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn every_test_stops_within_a_second() {
+        let (first, second) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
+        let (controller, _temp) = start(&[first, second], [Change::Model(first), Change::Partials(false)]);
+        let folder = controller.dirs.external.join("autotest");
+        fs::create_dir_all(&folder).unwrap();
+        let sound = samples::pcm(Sample::Ko26).repeat(6);
+        let mut bytes = wav_header(sound.len() as u64).to_vec();
+        encode_pcm(&sound, &mut bytes);
+        fs::write(folder.join("long.wav"), bytes).unwrap();
+
+        let text = |key: &str, value: &str| (key.to_owned(), Extra::Text(value.to_owned()));
+        let flag = |key: &str, value| (key.to_owned(), Extra::Bool(value));
+        let long = || vec![text("autotest", "file:long.wav"), flag("realtime", false), text("device", "cpu")];
+        let with = |more| [long(), more].concat();
+        type Busy = fn(&State) -> bool;
+        let transcribing: Busy = |s| s.pending_finals > 0;
+        let tests: [(&str, Vec<_>, Busy); 6] = [
+            ("dictation", long(), transcribing),
+            ("saved", with(vec![flag("save", true)]), transcribing),
+            ("realtime", vec![text("autotest", "file:long.wav")], |s| s.recording),
+            ("import", with(vec![flag("import", true)]), |s| s.importing.as_ref().is_some_and(|f| f.done_ms > 0)),
+            ("compare", with(vec![flag("compare", true)]), |s| s.comparison.as_ref().is_some_and(|c| !c.listening)),
+            ("bench", vec![("bench".to_owned(), Extra::Int(60)), ("benchIdle".to_owned(), Extra::Int(0))], |s| {
+                s.benchmarking && s.ready().is_some()
+            }),
+        ];
+        for (name, extras, busy) in tests {
+            controller.run_autotest(&extras.into_iter().collect());
+            controller.view.wait(|s, _| busy(s));
+            thread::sleep(Duration::from_millis(300));
+            assert!(!controller.autotests.is_idle(), "{name} has ended by itself");
+            let asked = Instant::now();
+            controller.run_autotest(&Extras::from([flag("stop", true)]));
+            while !controller.autotests.is_idle() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            println!("{name}: {:?}", asked.elapsed());
+            assert!(asked.elapsed() < Duration::from_millis(1_500), "{name}: {:?}", asked.elapsed());
+            assert!(controller.view.segments().is_empty() && controller.saved_records().is_empty(), "{name}");
+            assert!(controller.view.read(|s| s.importing.is_none() && s.comparison.is_none() && !s.benchmarking));
+        }
+
+        // 멈추면서 부탁한 시험은 끝까지 실행한다.
+        controller.run_autotest(&long().into_iter().collect());
+        controller.view.wait(|s, _| s.pending_finals > 0);
+        let next = [flag("stop", true), text("autotest", "ko-10s"), flag("realtime", false), flag("save", true)];
+        controller.run_autotest(&Extras::from(next));
+        let started = Instant::now();
+        while controller.saved_records().iter().all(|record| record.segments.is_empty()) {
+            assert!(started.elapsed() < Duration::from_secs(120));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(controller.saved_records()[0].segments[0].text.contains("콘서트"));
     }
 
     /// 고른 파일을 실제 모델로 끝까지 받아쓴다. 그 사이에 말한 글은 파일을 기다리지 않는다.
@@ -521,6 +701,124 @@ mod tests {
         assert!(segments[1].text.contains("콘서트"), "{segments:?}");
     }
 
+    /// 녹음을 다시 받아쓰면 새 기록이 생기고, 앞의 기록과 녹음은 그대로다. 앞의 것을 지워도 녹음은 남는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_recording_is_transcribed_again_into_a_new_record() {
+        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        assert!(controller.speak(Playback::new(samples::pcm(Sample::Ko26), false), false));
+        wait(controller);
+        let first = controller.saved_records().remove(0);
+        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::ALIGNER });
+        assert_eq!(controller.view.read(|s| s.importing.clone()).unwrap().record, first.id + 1);
+        // 받아쓰는 동안 또 시키면 하지 않는다.
+        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::ALIGNER });
+        controller.view.wait(|s, _| s.importing.is_none());
+        let records = controller.saved_records();
+        assert_eq!(records.len(), 2, "{records:?}");
+        let (again, kept) = (&records[0], &records[1]);
+        assert_eq!(*kept, first);
+        let file = again.file.as_ref().unwrap();
+        assert_eq!((file.again, file.done, again.tape_ms), (Some(first.id), true, first.tape_ms));
+        let text = |record: &verbatim_core::record::Record| {
+            text::join(record.segments.iter().map(|segment| segment.text.as_str()))
+        };
+        assert!(
+            text(again).chars().count() * 10 > text(&first).chars().count() * 9,
+            "{} / {}",
+            text(again),
+            text(&first)
+        );
+        assert!(again.segments.iter().all(|segment| segment.at_ms.is_some_and(|at| at < again.tape_ms)));
+        controller.act(Command::DeleteRecord(first.id));
+        assert_eq!(controller.saved_records()[0].tape_ms, first.tape_ms);
+        controller.act(Command::DeleteRecord(again.id));
+        controller.set_visible(false);
+        assert_eq!(fs::read_dir(temp.path().join("files/audio")).unwrap().count(), 0);
+    }
+
+    /// 다른 모델을 골라 다시 받아써도 설정과 열려 있는 모델은 그대로이고, 도중에 말하면 쓰던 모델로 받아쓴다. 열지 못하면 아무것도 남지 않는다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_recording_is_transcribed_again_by_another_model() {
+        let (used, other) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
+        let (controller, _temp) = start(&[used, other], [Change::Model(used), Change::Diarize(false)]);
+        assert!(controller.speak(Playback::new(samples::pcm(Sample::Ko26), false), false));
+        wait(controller);
+        let first = controller.saved_records().remove(0);
+        assert_eq!(first.model, Some(used));
+        let settings = controller.view.settings();
+        let again = |model| {
+            controller.act(Command::TranscribeAgain { record: first.id, model });
+            controller.view.wait(|s, _| s.importing.is_none());
+            assert_eq!(controller.view.settings(), settings);
+            assert_eq!(controller.view.read(|s| s.ready().unwrap().model), used);
+            assert!(controller.chosen_is_closed());
+        };
+        again(other);
+        let records = controller.saved_records();
+        assert_eq!((records.len(), records[0].model, &records[1]), (2, Some(other), &first));
+        assert!(!records[0].segments.is_empty());
+
+        // 여는 동안 말하기 시작한다.
+        controller.act(Command::TranscribeAgain { record: first.id, model: other });
+        assert!(controller.speak(Playback::new(samples::pcm(Sample::Ko10), false), false));
+        controller.view.wait(|s, _| s.importing.is_none());
+        wait(controller);
+        let records = controller.saved_records();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert_eq!(records.iter().filter(|record| record.model == Some(used)).count(), 2);
+
+        // 크기만 같고 읽을 수 없는 파일.
+        let path = controller.dirs.models.join(other.file_name);
+        fs::remove_dir_all(controller.dirs.models.join(format!("{}.packed", other.file_name))).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::File::create(&path).unwrap().set_len(other.size_bytes).unwrap();
+        again(other);
+        assert_eq!(controller.saved_records(), records);
+        // 쓰던 모델로는 그대로 받아쓴다.
+        again(used);
+        assert_eq!(controller.saved_records().len(), 5);
+    }
+
+    /// 구간의 자리에서 들리는 말이 그 구간의 글과 같다. 모델이 열리기 전에 한 말과 이어서 한 말도 같다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn the_recording_says_what_the_segments_say() {
+        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        // 앞에 7초의 침묵이 있는 말과 바로 시작하는 말.
+        let late = [vec![0.0; 7 * SAMPLE_RATE], samples::pcm(Sample::Ko10)].concat();
+        let soon = samples::pcm(Sample::Ko10).split_off(28_000);
+        assert!(controller.speak(Playback::new(late.clone(), false), false));
+        wait(controller);
+        controller.recheck_npu(catalog::ALIGNER);
+        controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
+        assert!(controller.speak(Playback::new(soon.clone(), false), true));
+        assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
+        wait(controller);
+        assert!(controller.speak(Playback::new(late.clone(), false), true));
+        wait(controller);
+
+        let record = controller.saved_records().remove(0);
+        assert_eq!(record.segments.len(), 3, "{record:?}");
+        let path = temp.path().join(format!("files/audio/{}/1.wav", record.id));
+        let sound = decode_wav(&fs::read(path).unwrap()).unwrap();
+        // 말 뒤에 1초의 침묵이 붙는다. 침묵까지 그대로 적는다.
+        assert_eq!(sound.len(), 2 * late.len() + soon.len() + 3 * SAMPLE_RATE);
+        assert_eq!(record.tape_ms, samples_to_ms(sound.len()));
+        let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
+        for segment in &record.segments {
+            let at = |ms: u64| ms as usize * SAMPLE_RATE / 1000;
+            let start = at(segment.at_ms.unwrap());
+            let said = controller
+                .transcribe(&Abort::default(), &sound[start..start + at(segment.audio_ms)], &options)
+                .unwrap()
+                .text;
+            assert_eq!(said, segment.said(), "{}", segment.id);
+            assert!(said.contains("콘서트"), "{said}");
+        }
+    }
+
     /// 받은 모델마다 받아쓴 글은 자동 포맷을 끄고 받아쓴 것과 같고, 나가면 쓰던 모델이 다시 열린다.
     fn compares(controller: &'static Controller, models: &[Model]) {
         let used = controller.view.settings();
@@ -592,41 +890,6 @@ mod tests {
         assert_eq!(controller.saved_records().len(), records);
         controller.settle();
         assert_eq!(controller.view.read(|s| s.ready().map(|ready| ready.model)), Some(used.model));
-    }
-
-    /// 구간의 자리에서 들리는 말이 그 구간의 글과 같다. 모델이 열리기 전에 한 말과 이어서 한 말도 같다.
-    #[test]
-    #[ignore = "needs model files"]
-    fn the_recording_says_what_the_segments_say() {
-        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
-        // 앞에 7초의 침묵이 있는 말과 바로 시작하는 말.
-        let late = [vec![0.0; 7 * SAMPLE_RATE], samples::pcm(Sample::Ko10)].concat();
-        let soon = samples::pcm(Sample::Ko10).split_off(28_000);
-        assert!(controller.speak(Playback::new(late.clone(), false), false));
-        wait(controller);
-        controller.recheck_npu(catalog::ALIGNER);
-        controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
-        assert!(controller.speak(Playback::new(soon.clone(), false), true));
-        assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
-        wait(controller);
-        assert!(controller.speak(Playback::new(late.clone(), false), true));
-        wait(controller);
-
-        let record = controller.saved_records().remove(0);
-        assert_eq!(record.segments.len(), 3, "{record:?}");
-        let path = temp.path().join(format!("files/audio/{}/1.wav", record.id));
-        let sound = decode_wav(&fs::read(path).unwrap()).unwrap();
-        // 말 뒤에 1초의 침묵이 붙는다. 침묵까지 그대로 적는다.
-        assert_eq!(sound.len(), 2 * late.len() + soon.len() + 3 * SAMPLE_RATE);
-        assert_eq!(record.tape_ms, samples_to_ms(sound.len()));
-        let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
-        for segment in &record.segments {
-            let at = |ms: u64| ms as usize * SAMPLE_RATE / 1000;
-            let start = at(segment.at_ms.unwrap());
-            let said = controller.transcribe(&sound[start..start + at(segment.audio_ms)], &options).unwrap().text;
-            assert_eq!(said, segment.said(), "{}", segment.id);
-            assert!(said.contains("콘서트"), "{said}");
-        }
     }
 
     /// 모델을 받지 않은 상태부터 받아쓰고, 모델을 바꾸고, 지우는 데까지 순서대로 해 본다.

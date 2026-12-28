@@ -9,6 +9,7 @@ use crate::{
     check::DeviceCheck,
     compare::Comparison,
     device::Device,
+    fix::{self, Fix},
     fmt,
     import::Importing,
     keyboard::Setup,
@@ -18,6 +19,7 @@ use crate::{
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
     settings::Settings,
     speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
+    tidy::Before,
     writer,
 };
 
@@ -47,11 +49,22 @@ pub struct Said {
     ///
     /// 전체를 다듬으면 뒤 구간에서 한 말 때문에 이 구간에 고친 곳이 생기거나 없어질 수 있다.
     pub whole: bool,
+    /// 사용자가 직접 고친 곳. 앞에서부터 순서대로 있고 겹치지 않는다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<Fix>,
+    /// 말한 그대로 쓰기로 한 글을 사용자가 고쳤는지 여부. 자동 포맷을 하지 않는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plain: bool,
     /// 사용자가 말한 그대로의 글을 쓰기로 했는지 여부. 구간의 글은 `text`와 같고 `edits`는 다시 다듬을 때를 위해 남아 있다.
     pub kept: bool,
 }
 
 impl Said {
+    /// 지금 보이는 글이 되게 `text`에서 바꿀 곳. 자동 포맷이 고친 곳과 사용자가 고친 곳이다.
+    pub fn changes(&self) -> Vec<Edit> {
+        if self.kept { Vec::new() } else { fix::merge(&self.edits, &self.fixes) }
+    }
+
     /// 화면에 이미 반영한 `before`와 견주어 새로 고친 곳.
     pub fn added<'a>(&'a self, before: Option<&'a Said>) -> impl Iterator<Item = &'a Edit> {
         self.edits.iter().filter(move |edit| !before.is_some_and(|before| before.edits.contains(edit)))
@@ -94,6 +107,9 @@ pub struct Segment {
     pub heard: Option<Heard>,
     /// 화자 구분 모델이 화자를 구하는 중.
     pub labeling: bool,
+    /// 기록을 다시 정리해 글이 달라졌으면, 정리하기 전의 글.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Box<Before>>,
 }
 
 /// 사용자가 화자를 바꾸기 전에 모델이 구한 값.
@@ -138,9 +154,15 @@ impl Segment {
     pub fn use_said(&mut self, said: bool) {
         let Some(original) = &mut self.said else { return };
         original.kept = said;
-        let edits: &[Edit] = if said { &[] } else { &original.edits };
-        self.text = refine::apply(&original.text, edits);
-        self.words = refine::follow(&original.text, &original.words, edits);
+        self.show_said();
+    }
+
+    /// 말한 그대로의 글에서 바꿀 곳을 바꿔 보이는 글로 삼는다.
+    pub(crate) fn show_said(&mut self) {
+        let Some(said) = &self.said else { return };
+        let changes = said.changes();
+        self.text = refine::apply(&said.text, &changes);
+        self.words = refine::follow(&said.text, &said.words, &changes);
     }
 
     /// 말한 그대로의 글에 맞춘 단어 타임스탬프.
@@ -149,7 +171,7 @@ impl Segment {
     }
 
     fn keeps_said(&self) -> bool {
-        self.said.as_ref().is_some_and(|said| said.kept)
+        self.said.as_ref().is_some_and(|said| said.kept || said.plain)
     }
 
     /// 말한 그대로의 글에 맞춘 단어 타임스탬프를 넣는다.
@@ -157,7 +179,7 @@ impl Segment {
         self.words = match &mut self.said {
             Some(said) => {
                 said.words = words;
-                refine::follow(&said.text, &said.words, if said.kept { &[] } else { &said.edits })
+                refine::follow(&said.text, &said.words, &said.changes())
             }
             None => words,
         };
@@ -165,10 +187,16 @@ impl Segment {
 
     /// 말한 그대로의 글을 다듬은 글로 바꾼다.
     pub fn set_refined(&mut self, refined: Refined) {
-        let Said { text, words, .. } = self.take_said();
-        self.said =
-            (!refined.edits.is_empty()).then_some(Said { text, words, edits: refined.edits, ..Said::default() });
+        let Said { text, words, fixes, plain, .. } = self.take_said();
+        let changed = !refined.edits.is_empty() || !fixes.is_empty() || plain;
         (self.text, self.words) = (refined.text, refined.words);
+        if changed {
+            let fixed = !fixes.is_empty();
+            self.said = Some(Said { text, words, edits: refined.edits, fixes, plain, ..Said::default() });
+            if fixed {
+                self.show_said();
+            }
+        }
     }
 
     /// 글 전체를 보고 다듬은 글로 바꾼다.
@@ -303,7 +331,7 @@ fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
 /// 구간만 바꾼다. 나머지는 규칙이 그 사이에 달라졌어도 그대로 둔다. 지금 끈 종류의 규칙도 앞서 이 글을 고치는 데 썼으면 쓴다.
 pub fn switch_said(segments: &[Segment], index: usize, said: bool, rules: Rules) -> Vec<(usize, Segment)> {
     let mut target = segments[index].clone();
-    if target.said.is_none() || target.keeps_said() == said {
+    if target.said.as_ref().is_none_or(|kept| kept.kept == said) {
         return Vec::new();
     }
     target.use_said(said);
@@ -476,6 +504,8 @@ pub struct Session {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// [`Record::me`](crate::record::Record::me).
+    pub me: Option<i32>,
     /// [`Record::tape_ms`](crate::record::Record::tape_ms). 소리를 적고 있는 동안에는 이번에 적기 전의 길이다.
     pub tape_ms: u64,
 }

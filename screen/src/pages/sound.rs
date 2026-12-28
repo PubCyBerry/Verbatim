@@ -14,14 +14,17 @@ use verbatim_core::{
     ipc::Command,
     paint::{Colors, Icon, Letters, Metrics, Painter, Rect},
     play::{Play, Playing},
+    record::{Record, Source},
 };
 
 use crate::{
     data::Data,
     item::{Act, Enter, Id, Item, Live, Look, Node, Order, Press, Role},
     page::{Line, Room},
+    pages::home::open_file,
+    sheet::again,
     stage::{Next, Time},
-    widgets::{Button, CAPTION, LABEL, NUMBER, REACH, Side, Words, shortened},
+    widgets::{Button, CAPTION, LABEL, NUMBER, REACH, Side, Words, link, shortened},
 };
 
 /// 버튼의 보이는 높이(dp). 눌리는 높이는 [`REACH`]다.
@@ -42,15 +45,29 @@ pub enum Sound {
         heard: Option<Heard>,
         /// 파일을 여기까지만 받아썼으면 그 자리.
         until_ms: Option<u64>,
+        /// 이 녹음을 먼저 받아쓴 기록이 남아 있는지 여부.
+        before: bool,
     },
     /// 받아쓴 음성 파일의 소리를 남기지 않았다. 무엇을 받아썼는지만 적는다.
     Read { name: String, until_ms: Option<u64> },
+    /// 들을 소리가 없다. 까닭을 알면 까닭을 적는다.
+    Missing(&'static str),
     /// 음성 파일을 받아쓰고 있다.
     Importing {
         file: Importing,
         /// 다 받아쓴 뒤에 화자를 나눌지 여부.
         speakers: bool,
     },
+}
+
+/// 다시 받아쓰는 버튼을 둘 자리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    No,
+    /// 듣는 버튼의 옆에 들어갈 때만 둔다.
+    Beside,
+    /// 옆에 들어가지 않으면 다음 줄에 둔다.
+    Always,
 }
 
 /// 소리를 들은 자리.
@@ -62,7 +79,7 @@ pub struct Heard {
 }
 
 impl Heard {
-    fn at(self, now: Time, length: u64) -> u64 {
+    pub fn at(self, now: Time, length: u64) -> u64 {
         let passed = self.since.map_or(0, |since| now.saturating_sub(since).as_millis() as u64);
         (self.at_ms + passed).min(length)
     }
@@ -79,21 +96,47 @@ impl Ear {
         self.0.insert(known.unwrap_or_else(|| (playing, heard()))).1
     }
 
-    /// 기록 `id`의 위에 보일 것. 기록을 아직 받지 못했으면 `file`과 `tape_ms`가 비어 있다.
-    pub fn sound(&mut self, id: u64, file: Option<&Origin>, tape_ms: u64, data: &Data, now: Time) -> Option<Sound> {
+    /// 기록 `id`의 위에 보일 것. 기록을 아직 받지 못했으면 `origin`과 `tape_ms`가 비어 있다.
+    pub fn sound(&mut self, id: u64, origin: Option<&Origin>, tape_ms: u64, data: &Data, now: Time) -> Option<Sound> {
         let state = &data.state;
         if let Some(file) = state.importing.as_ref().filter(|file| file.record == id) {
             let speakers = state.settings.diarize && state.model(catalog::DIARIZER).file.installed;
-            return Some(Sound::Importing { file: file.clone(), speakers });
+            let name = match origin {
+                Some(origin) if origin.again.is_some() => "다시 받아쓰는 중".to_owned(),
+                // 이름이 없으면 음성 파일인지 녹음인지 기록을 받아야 안다. 그동안 자리만 비워 둔다.
+                None if file.name.is_empty() && data.record.as_ref().is_none_or(|record| record.id != id) => {
+                    return Some(Sound::Silent);
+                }
+                _ => file.name.clone(),
+            };
+            return Some(Sound::Importing { file: Importing { name, ..file.clone() }, speakers });
         }
-        let name = file.map(|file| title(&file.name).to_owned());
-        let until_ms = file.filter(|file| !file.done).map(|file| file.done_ms);
+        let name = origin.filter(|file| file.again.is_none()).map(|file| title(&file.name).to_owned());
+        let before = before(origin, data).is_some();
+        let until_ms = origin.filter(|file| !file.done).map(|file| file.done_ms);
         if tape_ms == 0 {
             return name.map(|name| Sound::Read { name, until_ms });
         }
         let heard = state.playing.filter(|playing| playing.record == id).map(|playing| self.hear(playing, data, now));
-        Some(Sound::Saved { name, length_ms: tape_ms, heard, until_ms })
+        Some(Sound::Saved { name, length_ms: tape_ms, heard, until_ms, before })
     }
+}
+
+/// 녹음이 없는 기록에서 듣는 버튼의 자리에 적는 글.
+pub fn missing(record: &Record) -> Sound {
+    Sound::Missing(if record.source == Source::Keyboard {
+        "음성 키보드로 말한 글은 녹음하지 않습니다"
+    } else if record.segments.iter().any(|segment| segment.at_ms.is_some()) {
+        // 구간에 녹음에서의 자리가 남아 있으면 녹음이 있던 기록이다.
+        "녹음을 지웠거나 저장하지 못했습니다"
+    } else {
+        "녹음이 없습니다"
+    })
+}
+
+/// 이 녹음을 먼저 받아쓴 기록. 지웠으면 `None`.
+fn before(origin: Option<&Origin>, data: &Data) -> Option<u64> {
+    origin?.again.filter(|id| data.records.iter().any(|record| record.id == *id))
 }
 
 /// 파일의 이름. 다른 앱이 이름을 알려 주지 않으면 비어 있다.
@@ -110,6 +153,11 @@ pub fn act(name: &str, record: u64, data: &Data) -> Option<Vec<Act>> {
             None => Play::From { record, at_ms: 0 },
         }),
         "stop-import" => Command::StopImport,
+        "again" => return Some(again::ask(record, data)),
+        "before" => {
+            let origin = data.record.as_ref().filter(|known| known.id == record)?.file.as_ref();
+            return before(origin, data).map(open_file);
+        }
         _ => return None,
     };
     Some(vec![Act::Do(Order::Ask(command))])
@@ -119,6 +167,7 @@ pub fn act(name: &str, record: u64, data: &Data) -> Option<Vec<Act>> {
 fn progress(file: &Importing) -> String {
     match file.step {
         Step::Copying => "가져오는 중".to_owned(),
+        Step::Opening => "모델을 여는 중".to_owned(),
         Step::Writing => format!("{}%", file.percent()),
         Step::Resting => "잠시 멈춤".to_owned(),
         Step::Splitting => String::new(),
@@ -128,7 +177,8 @@ fn progress(file: &Importing) -> String {
 /// 줄을 놓고 그 높이를 돌려준다. `top`은 내용의 맨 위에서 잰다.
 ///
 /// 말하는 동안과 마친 뒤의 높이가 같다. 다르면 마칠 때 읽던 글이 움직인다.
-pub fn place(sound: &Sound, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
+///
+pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     let (left, width) = room.column();
     match sound {
         Sound::Silent => room.dp(REACH).max(shown(room)),
@@ -139,11 +189,60 @@ pub fn place(sound: &Sound, top: f32, room: &mut Room, items: &mut Vec<Item>) ->
             items.push(note(Id::one("taping"), "녹음 저장 중", words, at, room));
             height
         }
-        Sound::Saved { name, length_ms, heard, until_ms } => {
-            let button = play(name.as_deref(), *length_ms, *heard, (left, top, width), room);
-            let size = (button.rect.w, button.rect.h);
-            items.push(button);
-            until(*until_ms, (left, top, width), size, room, items)
+        Sound::Saved { name, length_ms, heard, until_ms, before } => {
+            let gap = room.dp(8.0);
+            let tool = (again != Again::No).then(|| {
+                let button = Button::new(Id::one("again"), "다시 받아쓰기", Act::Own("again", 0)).small();
+                let size = button.size(room);
+                (button, size)
+            });
+            let beside = tool.as_ref().map_or(0.0, |(_, size)| gap + size.0);
+            // 이름이 길면 줄여서 옆자리를 남긴다. 그래도 읽을 수 있는 폭은 지킨다.
+            let named = if width - beside >= width * 0.55 { width - beside } else { width };
+            let listen = play(name.as_deref(), *length_ms, *heard, (left, top, named), room);
+            let (mut wide, mut height) = (listen.rect.w, listen.rect.h);
+            let mut above = 0.0;
+            items.push(listen);
+            if let Some((button, (tool, tall))) = tool {
+                let row = room.dp(REACH).max(tall + gap);
+                let fits = wide + gap + tool <= width;
+                if !fits && again == Again::Beside {
+                    return above + until(*until_ms, (left, top, width), (wide, height), room, items);
+                }
+                let at = if fits { (wide + gap, (height - tall) / 2.0) } else { (0.0, height + (row - tall) / 2.0) };
+                let item = button.place((left + at.0, top + at.1), None, room);
+                items.push(Item { enter: Enter::Fade, ..item });
+                if fits {
+                    wide += gap + tool;
+                } else {
+                    (above, wide, height) = (height, tool, row);
+                }
+            }
+            let (top, size) = (top + above, (wide, height));
+            let height = above + until(*until_ms, (left, top, width), size, room, items);
+            if !before {
+                return height;
+            }
+            let height = height - above;
+            // 보고 뒤로 가면 이 기록으로 돌아온다.
+            let place =
+                |at, room: &mut Room| link(Id::one("before"), "앞의 기록", at, LABEL, Act::Own("before", 0), room);
+            let (wide, tall) = (room.line("앞의 기록", LABEL).width, room.metrics(LABEL).line);
+            if until_ms.is_none() && size.0 + room.dp(12.0) + wide <= width {
+                items.push(place((left + width - wide, top + (height - tall) / 2.0), room));
+                return above + height;
+            }
+            // 옆에 들어가지 않으면 다음 줄에 놓는다. 눌리는 곳이 버튼과 겹치지 않아야 한다.
+            let row = room.dp(REACH).max(tall);
+            items.push(place((left, top + height + (row - tall) / 2.0), room));
+            above + height + row
+        }
+        Sound::Missing(why) => {
+            let words = Words::new(why, CAPTION, width, room);
+            let height = room.dp(REACH).max(shown(room)).max(words.height());
+            let at = (left, top + (height - words.height()) / 2.0);
+            items.push(note(Id::one("missing"), why, words, at, room));
+            height
         }
         Sound::Read { name, until_ms } => {
             let line = shortened(name, LABEL, width, room);

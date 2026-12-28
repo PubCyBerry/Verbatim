@@ -84,7 +84,9 @@ impl Page for Settings {
             let mut rows = vec![
                 Row::new(KEYBOARD, "음성 키보드").detail("입력란에 말로 적습니다").value(setup).opens(set_up),
                 Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
-                Row::new(NUMBER_ROW, "숫자 줄").detail("자판의 맨 위에 숫자를 둡니다").switch(settings.number_row),
+                Row::new(NUMBER_ROW, "숫자 줄")
+                    .detail("쿼티의 맨 위에 숫자를 둡니다. 천지인은 글자를 길게 눌러 적습니다")
+                    .switch(settings.number_row),
                 Row::new(CAPITALS, "자동 대문자")
                     .detail("영어 문장의 첫 글자를 대문자로 적습니다")
                     .switch(settings.capitals),
@@ -92,8 +94,8 @@ impl Page for Settings {
                     .detail("띄어쓰기를 두 번 누르면 마침표를 적습니다")
                     .switch(settings.double_space),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
-                Row::new(DROP_STOP, "끝 마침표 빼기")
-                    .detail("말한 글의 마지막 마침표를 뺍니다")
+                Row::new(DROP_STOP, "문장 끝 부호 빼기")
+                    .detail("말한 글의 끝에 마침표와 느낌표를 넣지 않습니다")
                     .switch(settings.drop_stop),
                 Row::new(SCREENSHOTS, "스크린샷을 클립보드에 저장")
                     .detail(screenshot::describe(state.sees_images))

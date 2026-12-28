@@ -39,6 +39,11 @@ pub fn App(store: Store) -> impl IntoView {
             nav.open(Page::Dictation);
         }
     });
+    Effect::new(move || {
+        if store.settings_opened.get() > 0 {
+            nav.open(Page::Settings);
+        }
+    });
     // 음성 키보드를 고른 사람에게 한 번만 묻는다.
     let (asks_for_images, asking) = (store.watch(|s| s.asks_for_images), RwSignal::new(false));
     Effect::new(move || {

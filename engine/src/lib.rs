@@ -13,6 +13,7 @@ pub mod diarizer;
 pub mod followup;
 pub mod log;
 pub mod npu;
+pub mod pack;
 pub mod samples;
 pub mod session;
 pub mod vad;

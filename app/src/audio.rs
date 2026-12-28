@@ -9,6 +9,7 @@ use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     state::Unheard,
 };
+use verbatim_engine::asr::Abort;
 
 /// 보고 있는 사람이 없을 때 한 번에 읽는 조각의 수(128 ms). CPU가 깨어나는 횟수를 줄인다.
 pub const HIDDEN_CHUNKS: usize = 4;
@@ -32,13 +33,20 @@ pub struct Playback {
     /// 실제 시간에 맞춰 내보낼 때 첫 조각을 낸 시각.
     started: Option<Instant>,
     realtime: bool,
+    /// 켜지면 소리가 끝난 것으로 본다.
+    stop: Abort,
 }
 
 impl Playback {
     pub fn new(mut audio: Vec<f32>, realtime: bool) -> Self {
         // 마지막 발화가 VAD에서 닫히도록 끝에 침묵 1초를 덧붙인다.
         audio.resize(audio.len() + SAMPLE_RATE, 0.0);
-        Self { audio, position: 0, started: None, realtime }
+        Self { audio, position: 0, started: None, realtime, stop: Abort::default() }
+    }
+
+    /// `stop`이 켜지면 남은 소리를 내보내지 않는다.
+    pub fn until(self, stop: &Abort) -> Self {
+        Self { stop: stop.clone(), ..self }
     }
 }
 
@@ -46,7 +54,7 @@ impl AudioSource for Playback {
     fn next(&mut self, chunks: usize) -> Result<Option<Vec<f32>>, String> {
         let from = self.position;
         let to = (from + chunks * CHUNK_SAMPLES).min(self.audio.len());
-        if from == to {
+        if from == to || self.stop.is_set() {
             return Ok(None);
         }
         if self.realtime {
@@ -74,6 +82,15 @@ mod tests {
         }
         assert_eq!((samples.len(), chunks), (1000 + SAMPLE_RATE, samples.len().div_ceil(CHUNK_SAMPLES)));
         assert_eq!((samples[999], samples[1000]), (0.5, 0.0));
+    }
+
+    #[test]
+    fn nothing_more_is_heard_once_it_is_stopped() {
+        let stop = Abort::default();
+        let mut source = Playback::new(vec![0.5; 4 * CHUNK_SAMPLES], false).until(&stop);
+        assert!(source.next(1).unwrap().is_some());
+        stop.set(true);
+        assert_eq!(source.next(1).unwrap(), None);
     }
 
     #[test]

@@ -1,15 +1,18 @@
 //! 페이지와 창이 지킬 약속.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use verbatim_core::{
+    alike::Offer,
     catalog::Model,
     ipc::Event,
     paint::{Colors, Face, Letters, Metrics, Rect, Ruler, Style},
     record::Keep,
+    spellings::Spellings,
 };
 
 use crate::{
+    cover::At,
     data::Data,
     item::{Act, Drag, Id, Item, Order},
     sheet::Spoken,
@@ -35,6 +38,15 @@ pub enum PageName {
     Record(u64),
 }
 
+/// 기록에서 고칠 글. 구간에 보이는 글의 `range`에 `old`가 있다. 위치는 UTF-8 바이트다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chosen {
+    pub record: u64,
+    pub segment: i32,
+    pub range: Range<usize>,
+    pub old: String,
+}
+
 /// 페이지 위에 여는 창.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Window {
@@ -52,6 +64,21 @@ pub enum Window {
         record: u64,
         place: Spoken,
     },
+    /// 이 기록에 할 수 있는 일.
+    More(u64),
+    /// 목록에서 길게 누른 기록에 할 수 있는 일.
+    Listed(u64),
+    /// 이 기록의 녹음을 어느 모델로 다시 받아쓸지 묻는다.
+    Again(u64),
+    /// 고른 글을 고친다.
+    Fix(Chosen),
+    /// 같은 말이 여러 가지로 적힌 것 같은 묶음을 하나씩 묻는다.
+    Same {
+        record: u64,
+        groups: Vec<Spellings>,
+    },
+    /// 비슷하게 잘못 적힌 곳을 골라 함께 고친다.
+    Alike(Box<Offer>),
     /// 사전의 단어. `None`이면 새 단어.
     Word(Option<String>),
     /// 부르는 말이 이것인 자주 쓰는 글. `None`이면 새 글.
@@ -120,6 +147,11 @@ pub trait Page {
 
     /// 전체를 복사할 때의 글. 복사할 것이 없는 페이지면 `None`.
     fn whole_text(&self, _data: &Data) -> Option<String> {
+        None
+    }
+
+    /// 고른 글이 있는 구간과 그 자리. 고칠 수 없으면 까닭이다. 글을 고칠 수 없는 페이지면 `None`이다.
+    fn chosen(&self, _from: At, _to: At, _data: &Data) -> Option<Result<Chosen, &'static str>> {
         None
     }
 

@@ -24,6 +24,7 @@ use verbatim_nn::cohere::LONG;
 use crate::{
     asr::{Abort, AsrOptions, Transcript},
     before::{self, Before},
+    info,
 };
 
 /// 작업의 결과. 전사 스레드에서 전달한다. 다시 받아쓰기를 그만두게 하면 그렇게 한 스레드에서 처음 글을 `Final`로 전달한다.
@@ -90,6 +91,8 @@ struct Queue {
     rewriting: Option<First>,
     /// 실행 중인 final의 처음 글을 결과로 전달했는지 여부. 다시 받아쓰던 결과는 버린다.
     settled: bool,
+    /// 다시 받아쓰기를 그만두게 한 때.
+    stopped: Option<Instant>,
     /// 다른 스레드가 처음 글을 전달하는 중인지 여부. 끝나야 다음 작업의 결과와 순서가 바뀌지 않는다.
     settling: bool,
     /// 말하는 중인지 여부. 다시 받아쓰면 그동안 중간 결과가 나오지 않는다.
@@ -409,7 +412,7 @@ impl Shared {
         let Some((_, id)) = queue.running else { return };
         let Some(First { result, pcm, submitted }) = queue.rewriting.take() else { return };
         self.abort.set(true);
-        (queue.settled, queue.settling) = (true, true);
+        (queue.settled, queue.settling, queue.stopped) = (true, true, Some(Instant::now()));
         queue.note_latency(submitted);
         drop(queue);
         (self.listener)(AsrEvent::Final { id, result, pcm });
@@ -468,6 +471,7 @@ impl Shared {
         }
         // 여기에서 비워야 다른 스레드가 처음 글을 한 번 더 전달하지 않는다.
         queue.rewriting = None;
+        let (stopped, speaking) = (queue.stopped.take(), queue.speaking);
         let deliver = !queue.discard && !queue.settled;
         match job.kind {
             Kind::Partial => queue.partial_runs += 1,
@@ -475,6 +479,14 @@ impl Shared {
             Kind::Final => {}
         }
         drop(queue);
+        if let Some(at) = stopped {
+            // 이 시간 동안에는 새 말의 중간 결과가 나오지 않는다.
+            let took = at.elapsed().as_millis();
+            info!(
+                "Verbatim",
+                "second pass stopped: #{} audio={}ms took={took}ms speaking={speaking}", job.id, result.audio_ms
+            );
+        }
 
         if deliver {
             match job.kind {
@@ -692,32 +704,6 @@ mod tests {
         // 중간 결과는 다시 받아쓰지 않는다.
         while !worker.offer_partial(2, None, pcm(10), AsrOptions::default()) {}
         assert_eq!(next(), "partial 2 first");
-    }
-
-    #[test]
-    fn a_segment_with_another_waiting_behind_it_is_not_written_again() {
-        let (event, events) = mpsc::channel();
-        let (heard, hear) = mpsc::channel::<()>();
-        let transcribe = move |pcm: &[f32], _: &AsrOptions| {
-            let _ = hear.recv();
-            Transcript::fake("first", pcm.len() as u64, 10, false)
-        };
-        let rewrite = |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
-            if begin(&said) { said.rewritten(Transcript::fake("again", 10, 1, false), 1).0 } else { said }
-        };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
-            if let AsrEvent::Final { id, result, .. } = e {
-                event.send(format!("final {id} {}", result.text)).unwrap();
-            }
-        });
-        let heard = heard;
-        // 처음 모델이 1번을 받아쓰는 동안 2번이 들어온다.
-        worker.submit_final(1, None, pcm(10), AsrOptions::default());
-        worker.submit_final(2, None, pcm(10), AsrOptions::default());
-        heard.send(()).unwrap();
-        heard.send(()).unwrap();
-        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
-        assert_eq!([next(), next()], ["final 1 first", "final 2 again"]);
     }
 
     #[test]
@@ -1088,5 +1074,31 @@ mod tests {
         // 이미 잰 값이 있으면 바꾸지 않는다.
         f.worker.seed(5_400, 90_000);
         assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
+    }
+
+    #[test]
+    fn a_segment_with_another_waiting_behind_it_is_not_written_again() {
+        let (event, events) = mpsc::channel();
+        let (heard, hear) = mpsc::channel::<()>();
+        let transcribe = move |pcm: &[f32], _: &AsrOptions| {
+            let _ = hear.recv();
+            Transcript::fake("first", pcm.len() as u64, 10, false)
+        };
+        let rewrite = |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            if begin(&said) { said.rewritten(Transcript::fake("again", 10, 1, false), 1).0 } else { said }
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+            if let AsrEvent::Final { id, result, .. } = e {
+                event.send(format!("final {id} {}", result.text)).unwrap();
+            }
+        });
+        let heard = heard;
+        // 처음 모델이 1번을 받아쓰는 동안 2번이 들어온다.
+        worker.submit_final(1, None, pcm(10), AsrOptions::default());
+        worker.submit_final(2, None, pcm(10), AsrOptions::default());
+        heard.send(()).unwrap();
+        heard.send(()).unwrap();
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        assert_eq!([next(), next()], ["final 1 first", "final 2 again"]);
     }
 }

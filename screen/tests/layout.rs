@@ -657,14 +657,19 @@ fn every_page_and_window_is_listed() {
         Window::License => 15,
         Window::Phrase(None) => 16,
         Window::Phrase(Some(_)) => 17,
+        Window::Fix(_) => 21,
+        Window::Alike(_) => 22,
         Window::Shorten(_) => 18,
         Window::Second => 19,
         Window::Speaker { .. } => 20,
+        Window::More(_) | Window::Listed(_) => 23,
+        Window::Again(_) => 24,
+        Window::Same { .. } => 25,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..10).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..21).collect());
+    assert_eq!(listed, (0..26).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,
@@ -672,7 +677,8 @@ fn every_page_and_window_is_listed() {
         Case::Opening => 3,
         Case::Importing => 4,
         Case::Failed => 5,
+        Case::Again => 6,
     };
     let listed: BTreeSet<_> = Case::ALL.iter().map(|(.., name)| case(name)).collect();
-    assert_eq!(listed, (0..6).collect());
+    assert_eq!(listed, (0..7).collect());
 }

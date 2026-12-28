@@ -11,6 +11,7 @@ mod player;
 mod reader;
 mod screen;
 mod screenshots;
+mod sending;
 mod service;
 
 use std::{
@@ -53,6 +54,7 @@ pub use self::{
     media::open_sound,
     picking::{Picked, pick_file},
     player::Player,
+    sending::send,
     service::set_work,
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
@@ -71,6 +73,8 @@ const AUTOTEST: &str = "dev.verbatim.demo.Autotest";
 
 /// 다른 앱의 "공유"로 여는 이름. `app/android/AndroidManifest.xml`에 있다.
 const SHARE: &str = "dev.verbatim.demo.Share";
+/// 시스템의 키보드 설정에서 앱의 설정을 여는 이름.
+const SETTINGS: &str = "dev.verbatim.demo.Settings";
 
 /// 시스템이 이 라이브러리를 읽었다. 다른 함수보다 먼저 불리므로, 제어부를 만들기 전에 난 panic도 앱을 끝낸다.
 #[unsafe(export_name = "JNI_OnLoad")]

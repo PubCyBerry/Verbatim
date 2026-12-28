@@ -41,6 +41,7 @@ const MOST_MISSES: u32 = 3;
 ///
 /// 전사 스레드가 모델을 쓰고 있으므로 `worker`를 먼저 정리해야 한다. 필드는 적은 순서대로 정리된다.
 pub struct Engine {
+    pub model: Model,
     pub worker: AsrWorker,
     /// 전사 모델이 단어 타임스탬프를 내지 못할 때 대신 구하는 정렬 모델.
     pub aligner: Option<WordAligner>,
@@ -205,7 +206,11 @@ impl Controller {
     ///
     /// 화면에 적은 모델의 것만 여기로 넣는다. CPU로 연 다른 모델을 넣으면 NPU를 잃은 것으로 보고 검증 결과까지 지운다.
     pub(super) fn run_asr(&self, asr: &Mutex<impl Transcriber>, pcm: &[f32], options: &AsrOptions) -> Transcript {
-        let mut asr = asr.lock().unwrap();
+        let options = &self.with_corrected(options, true);
+        self.run_locked(&mut *asr.lock().unwrap(), pcm, options)
+    }
+
+    fn run_locked(&self, asr: &mut impl Transcriber, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let result = asr.transcribe(pcm, options);
         if !asr.on_npu()
             && let Some(threads) = self.lose_npu()
@@ -215,22 +220,79 @@ impl Controller {
         result
     }
 
-    /// 음성 파일의 구간을 전사한다. `abort`가 켜지면 그만둔다. 모델이 열려 있지 않으면 `None`.
-    ///
-    /// 전사 스레드의 신호를 함께 쓰면, 말하는 글을 전사하려고 신호를 끌 때 파일을 멈추려던 것까지 꺼진다.
-    pub(super) fn run_import(&self, abort: &Abort, pcm: &[f32], options: &AsrOptions) -> Option<Transcript> {
+    /// 받아쓰기를 거치지 않고 바로 전사한다. `abort`가 켜지면 그만둔다. 모델이 없으면 `None`.
+    pub fn transcribe(&self, abort: &Abort, pcm: &[f32], options: &AsrOptions) -> Option<Transcript> {
         let engine = self.engine.read().unwrap();
         let mut asr = engine.as_ref()?.asr.lock().unwrap();
         let own = asr.abort();
         asr.obey(abort);
-        let result = asr.transcribe(pcm, options);
+        let result = self.run_locked(&mut *asr, pcm, options);
         asr.obey(&own);
-        if !asr.on_npu()
+        Some(result)
+    }
+
+    /// 음성 파일이나 다시 받아쓰는 녹음의 구간을 전사할 모델. `chosen`이 있으면 그 모델만 쓰고, 없으면 말이 끝난 구간을 다시 받아쓰는 모델이
+    /// 열려 있을 때 그것을 쓴다. 두 번째 값이 `None`이면 전사 모델이다. 쓸 모델이 열려 있지 않으면 `None`.
+    fn import_model(&self, engine: &Engine, chosen: Option<Model>) -> Option<(Model, Option<Arc<Mutex<Asr>>>)> {
+        let Some(chosen) = chosen else {
+            let second = self.second.open();
+            return Some(second.map_or((engine.model, None), |(model, asr)| (model, Some(asr))));
+        };
+        if engine.model == chosen { Some((chosen, None)) } else { Some((chosen, Some(self.chosen_asr()?))) }
+    }
+
+    /// 음성 파일의 구간을 전사한다. `chosen`은 [`import_model`](Self::import_model)과 같다. `abort`가 켜지면 그만둔다. 모델이 열려 있지 않으면
+    /// `None`.
+    ///
+    /// 전사 스레드의 신호를 함께 쓰면, 말하는 글을 전사하려고 신호를 끌 때 파일을 멈추려던 것까지 꺼진다.
+    pub(super) fn run_import(
+        &self,
+        chosen: Option<Model>,
+        abort: &Abort,
+        pcm: &[f32],
+        options: &AsrOptions,
+    ) -> Option<Transcript> {
+        let options = &self.with_corrected(options, false);
+        let engine = self.engine.read().unwrap();
+        let engine = engine.as_ref()?;
+        let first = &engine.asr;
+        let (model, other) = self.import_model(engine, chosen)?;
+        let mut asr = other.as_ref().unwrap_or(first).lock().unwrap();
+        let own = asr.abort();
+        asr.obey(abort);
+        let mut result = asr.transcribe(pcm, options);
+        asr.obey(&own);
+        result.model = Some(model);
+        if other.is_some() && result.usable() && !result.text.trim().is_empty() && result.words.is_empty() {
+            // 낱말의 시각을 내지 못하는 모델의 글이면 전사 모델이 맞춘다. 그것도 못하면 정렬 모델이 나중에 채운다.
+            result.words = first.lock().unwrap().align(pcm, result.language.as_deref(), &result.text);
+        }
+        if other.is_none()
+            && !asr.on_npu()
             && let Some(threads) = self.lose_npu()
         {
             asr.set_threads(threads);
         }
         Some(result)
+    }
+
+    /// 음성 파일의 구간을 묶어 전사해도 되는지 여부. 묶음의 글은 낱말의 시각으로 나누므로, 시각을 바로 구할 수 있어야 한다.
+    pub(super) fn can_pack_import(&self, chosen: Option<Model>, options: &AsrOptions) -> bool {
+        let engine = self.engine.read().unwrap();
+        let Some(engine) = engine.as_ref() else { return false };
+        let first = &engine.asr;
+        match self.import_model(engine, chosen) {
+            Some((_, Some(other))) => {
+                let other = other.lock().unwrap();
+                let times = other.supports_words || first.lock().unwrap().can_align;
+                times && other.can_pack(options)
+            }
+            Some((_, None)) => {
+                let first = first.lock().unwrap();
+                first.supports_words && first.can_pack(options)
+            }
+            None => false,
+        }
     }
 
     /// 정렬 모델이 열려 있으면 낱말의 시각을 구하게 하고 true. 결과는 [`on_words`](Self::on_words)로 받는다.
@@ -443,7 +505,11 @@ impl Controller {
         let (transcriber, signal) = (asr.clone(), abort.clone());
         let first = asr.clone();
         let worker = AsrWorker::rewriting(
-            move |pcm, options| self.run_asr(&transcriber, pcm, options),
+            move |pcm, options| {
+                let mut result = self.run_asr(&transcriber, pcm, options);
+                result.model = Some(model);
+                result
+            },
             move |said, pcm, options, begin| self.rewrite_segment(&first, &signal, said, pcm, options, begin),
             abort,
             model.fixed_cost,
@@ -458,7 +524,7 @@ impl Controller {
             let clips = CLIPS.len() as u64;
             worker.seed(check.audio_ms / clips, check.wall_ms / clips);
         }
-        Ok((Engine { worker, aligner, asr, vad, supports_words }, ready))
+        Ok((Engine { model, worker, aligner, asr, vad, supports_words }, ready))
     }
 
     /// 전사 모델이 단어 타임스탬프를 내지 못하면 정렬 모델을 연다. 정렬은 전사 뒤에 따로 실행하므로 CPU에 올린다.

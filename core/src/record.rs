@@ -3,10 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    catalog::Model,
     import::Origin,
     moves::{HAND, Move},
     prose,
-    speaker::Cast,
+    speaker::{Cast, SpeakerTurn, renumber},
     state::{Segment, SegmentState},
 };
 
@@ -36,24 +37,75 @@ pub struct Record {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// 사용자가 자기라고 표시한 화자. 합치면 [`Self::me`]가 따라간다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<i32>,
     /// 사용자가 화자를 바꾼 것. 한 차례대로다.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<Move>,
+    /// 사용자가 서로 다른 말이라고 한 모양들. 같은 말로 묶어 다시 묻지 않는다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<Vec<String>>,
     /// 음성 파일을 받아쓴 기록이면 그 파일.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<Origin>,
+    /// 받아쓴 음성 모델. 모르거나 목록에서 없어진 모델이면 `None`.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::settings::model_or_none")]
+    pub model: Option<Model>,
     /// 함께 둔 소리의 길이. 소리가 없으면 0이다. 소리 파일이 정하는 값이라 기록 파일에는 적지 않는다.
     pub tape_ms: u64,
     pub segments: Vec<Segment>,
 }
 
 impl Record {
-    /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다. 음성 파일을 받아쓴 기록이면 받아쓰기 시작한 때다.
+    /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다. 음성 파일을 받아쓴 기록이면 받아쓰기 시작한 때다. 녹음을 다시
+    /// 받아쓴 기록이면 처음 말한 때이므로 앞의 기록과 함께 지워진다.
     pub fn spoken_at(&self) -> u64 {
-        if self.file.is_some() {
+        if self.file.as_ref().is_some_and(|file| file.again.is_none()) {
             return self.id;
         }
         self.segments.iter().map(|segment| segment.started_at + segment.audio_ms).fold(self.id, u64::max)
+    }
+
+    /// 같은 소리를 받아쓴 기록 `old`에서 사용자가 붙인 화자의 이름과, 자기라고 표시한 화자를 가져온다. 이미 붙인 이름이 있으면 그대로 둔다.
+    ///
+    /// 두 기록은 구간이 다르므로 소리에서의 자리로 견준다. 같은 사람인지는 [`renumber`]가 정하고, 짝이 없는 이름은 옮기지 않는다.
+    pub fn take_names(&mut self, old: &Record) {
+        let own = old.me().filter(|_| self.own.is_none());
+        if !self.names.is_empty() || old.names.is_empty() && own.is_none() {
+            return;
+        }
+        let before = old.turns();
+        let new = self.turns();
+        let named: Vec<i32> = old.names.iter().map(|(speaker, _)| *speaker).chain(own).collect();
+        // 짝이 없는 화자는 이보다 큰 번호를 받는다.
+        let used = before.iter().map(|turn| turn.speaker).chain(named.iter().copied()).max().unwrap_or(0);
+        let mut matched = [new.clone()];
+        renumber(&[&before], &mut matched, &named, used);
+        for (new, matched) in new.iter().zip(&matched[0]) {
+            if own == Some(matched.speaker) {
+                self.own = Some(new.speaker);
+            }
+            let name = old.names.iter().find(|(speaker, _)| *speaker == matched.speaker);
+            if let Some((_, name)) = name
+                && !self.names.iter().any(|(speaker, _)| *speaker == new.speaker)
+            {
+                self.names.push((new.speaker, name.clone()));
+            }
+        }
+    }
+
+    /// 누가 언제 말했는지. 시각은 소리의 처음부터 잰다. 소리에서의 자리를 모르는 구간은 뺀다.
+    fn turns(&self) -> Vec<SpeakerTurn> {
+        let placed = self.segments.iter().filter_map(|segment| Some((segment.at_ms? as i64, &segment.turns)));
+        let turns = placed.flat_map(|(at, turns)| {
+            turns.iter().map(move |turn| SpeakerTurn {
+                start_ms: at + turn.start_ms,
+                end_ms: at + turn.end_ms,
+                ..*turn
+            })
+        });
+        turns.collect()
     }
 
     pub fn summary(&self) -> Summary {
@@ -68,7 +120,8 @@ impl Record {
             audio_ms: total(&self.segments, |s| s.audio_ms),
             wall_ms: total(&self.segments, |s| s.wall_ms),
             speakers: cast.len(),
-            file: self.file.is_some(),
+            file: self.file.as_ref().is_some_and(|file| file.again.is_none()),
+            again: self.file.as_ref().is_some_and(|file| file.again.is_some()),
         }
     }
 }
@@ -103,6 +156,8 @@ pub struct Summary {
     pub speakers: usize,
     /// 음성 파일을 받아쓴 기록인지 여부.
     pub file: bool,
+    /// 다른 기록의 녹음을 다시 받아쓴 기록인지 여부.
+    pub again: bool,
 }
 
 /// 기록을 이 기기에 두는 기간.
@@ -233,6 +288,7 @@ impl Week {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog;
 
     #[test]
     fn a_shorter_time_asks_only_when_something_is_deleted() {
@@ -261,7 +317,7 @@ mod tests {
         assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "배운 낱말을 지울까요?");
         assert_eq!(Keep::Never.asking(Some(&[]), false, now), None);
     }
-    use crate::speaker::{SpeakerTurn, Word};
+    use crate::speaker::Word;
 
     fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
         Segment { id, state, text: text.to_owned(), audio_ms: 2000, wall_ms: 100, ..Segment::default() }
@@ -292,8 +348,11 @@ mod tests {
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],
+            own: None,
             moves: Vec::new(),
+            apart: Vec::new(),
             file: None,
+            model: None,
             tape_ms: 0,
             segments: vec![Segment {
                 id: 3,
@@ -319,6 +378,78 @@ mod tests {
         let read = serde_json::from_str::<Record>(other).unwrap();
         assert_eq!((read.id, read.segments[0].text.as_str(), read.segments[0].turns[0].speaker), (7, "네.", 2));
         assert_eq!(serde_json::from_str::<Usage>(r#"{"at":7,"new":1}"#).unwrap(), Usage { at: 7, ..Usage::default() });
+    }
+
+    #[test]
+    fn a_file_is_kept_from_the_day_it_was_transcribed() {
+        let segments = vec![Segment { started_at: 7 + 3_600_000, ..segment(0, SegmentState::Done, "네.") }];
+        let spoken = Record { id: 7, segments, ..Record::default() };
+        assert_eq!((spoken.spoken_at(), spoken.summary().file), (7 + 3_602_000, false));
+        let read = Record { file: Some(Origin::default()), ..spoken };
+        assert_eq!((read.spoken_at(), read.summary().file), (7, true));
+    }
+
+    #[test]
+    fn a_record_is_read_even_if_its_model_is_gone() {
+        let record = Record { id: 7, model: Some(catalog::DEFAULT), ..Record::default() };
+        let json = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), record);
+        let gone = serde_json::from_str::<Record>(r#"{"id":7,"model":"gone"}"#).unwrap();
+        assert_eq!(gone, Record { id: 7, ..Record::default() });
+        assert_eq!(serde_json::from_str::<Record>(r#"{"id":7}"#).unwrap(), gone);
+    }
+
+    #[test]
+    fn a_recording_transcribed_again_expires_with_the_first_record() {
+        let segments = vec![Segment { started_at: 7 + 3_600_000, ..segment(0, SegmentState::Done, "네.") }];
+        let first = Record { id: 7, segments, ..Record::default() };
+        let again = Record { file: Some(Origin { again: Some(7), ..Origin::default() }), ..first.clone() };
+        assert_eq!(again.spoken_at(), first.spoken_at());
+        assert_eq!((again.summary().file, again.summary().again), (false, true));
+        assert_eq!((first.summary().file, first.summary().again), (false, false));
+    }
+
+    #[test]
+    fn names_follow_the_same_person_to_another_transcription() {
+        let turn = |speaker, start_ms, end_ms| SpeakerTurn { speaker, start_ms, end_ms };
+        let at = |id: i32, at_ms: Option<u64>, turns: Vec<SpeakerTurn>| Segment {
+            at_ms,
+            turns,
+            ..segment(id, SegmentState::Done, "글")
+        };
+        let names = |names: &[(i32, &str)]| names.iter().map(|(s, name)| (*s, (*name).to_owned())).collect::<Vec<_>>();
+        let old = Record {
+            names: names(&[(1, "민지"), (2, "준호"), (4, "없는 사람")]),
+            segments: vec![
+                at(0, Some(0), vec![turn(1, 0, 5000)]),
+                at(1, Some(6000), vec![turn(2, 0, 4000), turn(3, 4000, 8000)]),
+                // 녹음에 없는 말은 견줄 자리가 없다.
+                at(2, None, vec![turn(2, 0, 90_000)]),
+            ],
+            ..Record::default()
+        };
+        // 구간을 다르게 나누고 번호도 다르게 매겼다. 이름이 없던 3번은 이름 없이 남는다.
+        let again = |names: Vec<(i32, String)>| Record {
+            names,
+            segments: vec![
+                at(0, Some(200), vec![turn(3, 0, 4700), turn(1, 5900, 9700)]),
+                at(1, Some(10_100), vec![turn(2, 0, 3800)]),
+            ],
+            ..Record::default()
+        };
+        let mut new = again(Vec::new());
+        new.take_names(&old);
+        assert_eq!(new.names, names(&[(3, "민지"), (1, "준호")]));
+        // 자기라고 표시한 화자도 같은 사람에게 옮긴다. 이름이 없어도 된다.
+        for names in [old.names.clone(), Vec::new()] {
+            let mut new = again(Vec::new());
+            new.take_names(&Record { own: Some(2), names, ..old.clone() });
+            assert_eq!(new.own, Some(1));
+        }
+        // 사용자가 그 사이에 붙인 이름은 바꾸지 않는다.
+        let mut named = again(names(&[(2, "서연")]));
+        named.take_names(&old);
+        assert_eq!(named.names, names(&[(2, "서연")]));
     }
 
     #[test]

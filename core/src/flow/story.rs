@@ -25,6 +25,16 @@ pub struct Block {
     pub gap: f32,
     /// 글의 언어에 맞는 한자의 모양.
     pub han: Han,
+    pub side: Align,
+}
+
+/// 문단의 가로 자리.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    /// 줄이 여기에서 시작한다.
+    Start(f32),
+    /// 가장 긴 줄이 여기에서 끝난다.
+    End(f32),
 }
 
 /// 글에서 화면에 보이는 곳.
@@ -62,8 +72,11 @@ pub struct Frame<'a> {
     /// 지금의 왼쪽 위.
     pub x: f32,
     pub y: f32,
-    /// 다 움직인 뒤의 위.
+    /// 다 움직인 뒤의 위와 왼쪽.
     pub rest: f32,
+    pub rest_x: f32,
+    /// 가장 긴 줄의 폭. 시스템이 줄을 나누는 글이면 줄을 나누는 폭이다.
+    pub width: f32,
     /// 자리가 이때까지 바뀐다.
     pub glides_until: Duration,
     pub height: f32,
@@ -140,6 +153,18 @@ impl Para {
         Self { laid, height, size, x: Track::rest(0.0), y, rest: OnceCell::new(), system_end, flow: None }
     }
 
+    fn width(&self) -> f32 {
+        if self.by_system() { self.size.width } else { self.laid.layout.widest().min(self.size.width) }
+    }
+
+    /// `side`에 붙였을 때의 왼쪽.
+    fn left(&self, side: Align) -> f32 {
+        match side {
+            Align::Start(left) => left,
+            Align::End(right) => right - self.width(),
+        }
+    }
+
     fn rest(&self) -> &Rest {
         self.rest.get_or_init(|| {
             let rest = Paragraph::at_rest(&self.laid, self.size, Duration::ZERO);
@@ -204,6 +229,7 @@ struct New {
     same: Option<usize>,
     from: Option<usize>,
     y: f32,
+    side: Align,
     /// 조각마다 앞의 모습과 그것이 있던 문단.
     changes: Vec<Option<(Shown, Change, usize)>>,
 }
@@ -323,7 +349,7 @@ impl Story {
         // 부른 쪽이 같은 이름을 두 번 써도 글이 빠지지 않게 한다.
         let mut taken = vec![false; old.len()];
         let mut whole = vec![false; old.len()];
-        for Block { text, gap, han } in blocks {
+        for Block { text, gap, han, side } in blocks {
             let face = Face { han, ..face };
             let key = text.parts.first().map(|part| part.key);
             let from = key.and_then(|key| home.get(&key).copied());
@@ -356,7 +382,7 @@ impl Story {
                 whole[i] = true;
             }
             total = y + height;
-            news.push(New { laid, system, same, from, y, changes: Vec::new() });
+            news.push(New { laid, system, same, from, y, side, changes: Vec::new() });
         }
 
         let mut strikes = false;
@@ -417,20 +443,24 @@ impl Story {
 
         let had_text = !old_places.is_empty();
         let mut paras = Vec::with_capacity(news.len());
-        for New { laid, system, same, from, y, changes } in news {
+        for New { laid, system, same, from, y, side, changes } in news {
             let was_near = |i: usize| view.is_near(old_places[i].0 + scrolled, old_places[i].1, size.em);
             let Some(laid) = laid else {
                 let Some(mut para) = same.and_then(|i| old[i].take()) else { continue };
+                let left = para.left(side);
                 if still || !view.is_near(y, para.height, size.em) && !same.is_some_and(was_near) {
-                    para.y = Track::rest(y);
+                    (para.x, para.y) = (Track::rest(left), Track::rest(y));
                     para.flow = None;
                 } else {
+                    para.x.go(left, GLIDE_WAY, start, now);
                     para.y.go(y, GLIDE_WAY, start, now);
                 }
                 paras.push(para);
                 continue;
             };
             let mut para = Para::new(laid, size, Track::rest(y), system);
+            let left = para.left(side);
+            para.x = Track::rest(left);
             if still || !view.is_near(y, para.height, size.em) && !from.is_some_and(was_near) {
                 paras.push(para);
                 continue;
@@ -442,6 +472,7 @@ impl Story {
                     if let Some(before) = before {
                         (para.x, para.y) = (before.x, before.y);
                     }
+                    para.x.go(left, GLIDE_WAY, start, now);
                     para.y.go(y, GLIDE_WAY, start, now);
                     sunk = y - (old_places[i].0 + scrolled);
                     let moves = changes.iter().any(Option::is_some);
@@ -453,8 +484,8 @@ impl Story {
             let gliding = match from {
                 Some(i) if same.is_none() => {
                     let lands = land(&para, &changes, old[i].as_ref(), size, now);
-                    if let Some((left, top)) = lands {
-                        para.x = Track::new(left, 0.0, GLIDE_WAY, start);
+                    if let Some((from, top)) = lands {
+                        para.x = Track::new(from, left, GLIDE_WAY, start);
                         para.y = Track::new(top.min(y.max(top - size.line)), y, GLIDE_WAY, start);
                     }
                     lands.is_some()
@@ -551,21 +582,27 @@ impl Story {
     }
 
     pub fn paragraphs(&self, now: Duration) -> impl Iterator<Item = Frame<'_>> {
-        self.paras.iter().enumerate().filter_map(move |(index, para)| {
-            Some(Frame {
-                index,
-                key: para.key()?,
-                x: para.x.at(now).at,
-                y: para.y.at(now).at,
-                rest: para.y.target(),
-                glides_until: para.x.end().max(para.y.end()),
-                height: para.height,
-                letters: para.letters(),
-                face: para.laid.source.face,
-                version: para.laid.version,
-                by_system: para.by_system(),
-                until: para.flow.as_ref().map_or(Duration::ZERO, |flow| flow.until),
-            })
+        (0..self.paras.len()).filter_map(move |index| self.paragraph(index, now))
+    }
+
+    /// `index`번째 문단.
+    pub fn paragraph(&self, index: usize, now: Duration) -> Option<Frame<'_>> {
+        let para = self.paras.get(index)?;
+        Some(Frame {
+            index,
+            key: para.key()?,
+            x: para.x.at(now).at,
+            y: para.y.at(now).at,
+            rest: para.y.target(),
+            rest_x: para.x.target(),
+            width: para.width(),
+            glides_until: para.x.end().max(para.y.end()),
+            height: para.height,
+            letters: para.letters(),
+            face: para.laid.source.face,
+            version: para.laid.version,
+            by_system: para.by_system(),
+            until: para.flow.as_ref().map_or(Duration::ZERO, |flow| flow.until),
         })
     }
 
@@ -574,7 +611,7 @@ impl Story {
         let after = self.paras.partition_point(|para| para.y.target() <= y);
         let index = after.saturating_sub(1);
         let para = self.paras.get(index)?;
-        let inside = y - para.y.target();
+        let (x, inside) = (x - para.x.target(), y - para.y.target());
         let letter = if para.by_system() {
             ruler.block_letter(para.letters(), self.size.width, para.laid.source.face, (x, inside))
         } else {
@@ -590,20 +627,25 @@ impl Story {
     /// `index`번째 문단의 글에서 `range`가 놓인, 다 움직인 뒤의 자리. 줄의 끝에서 나뉘고, 목록의 표지와 그 옆의 글도 나뉜다.
     pub fn spots(&self, index: usize, range: Range<usize>, ruler: &mut dyn Ruler) -> Vec<Spot> {
         let Some(para) = self.paras.get(index) else { return Vec::new() };
-        let (layout, top) = (&para.laid.layout, para.y.target());
+        let (layout, left, top) = (&para.laid.layout, para.x.target(), para.y.target());
         if para.by_system() {
             let mut spots = Vec::new();
             ruler.block_spots(para.letters(), self.size.width, para.laid.source.face, range, &mut spots);
-            spots.iter_mut().for_each(|spot| spot.rect.y += top);
+            spots.iter_mut().for_each(|spot| spot.rect = spot.rect.shifted(left, top));
             return spots;
         }
         let spot = |range: Range<usize>| {
             let (line, x) = layout.place(range.start)?;
             let y = top + line as f32 * self.size.line;
-            let rect = Rect::new(x, y, layout.width(range.clone()), self.size.line);
+            let rect = Rect::new(left + x, y, layout.width(range.clone()), self.size.line);
             Some(Spot { range, line, rect })
         };
         layout.pieces(range).filter_map(spot).collect()
+    }
+
+    /// `index`번째 문단의 글.
+    pub fn letters(&self, index: usize) -> Option<&Letters> {
+        self.paras.get(index).map(|para| &para.laid.text.letters)
     }
 
     /// `index`번째 문단에 있는 조각의 이름과, 문단의 글에서의 범위.
@@ -707,8 +749,8 @@ fn land(
     let (left, top) = (before.x.at(now).at + x, before.y.at(now).at + y);
     // 여러 줄인 문단이 옆으로 가로지르면 어수선하다. 줄의 가운데에서 시작하던 글이면 앞의 글과 겹치지 않게 그 아랫줄에서 출발한다.
     match para.height > size.line {
-        true if left > 1.0 => Some((0.0, top + size.line)),
-        true => Some((0.0, top)),
+        true if x > 1.0 => Some((para.x.target(), top + size.line)),
+        true => Some((para.x.target(), top)),
         false => Some((left, top)),
     }
 }

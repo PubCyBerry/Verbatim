@@ -8,6 +8,7 @@ use verbatim_core::{
 };
 
 use crate::{
+    cover::At,
     data::{Calendar, Data},
     dock::Dock,
     item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
@@ -32,6 +33,13 @@ const REVEALED: f32 = 12.0;
 
 /// 이만큼 누르고 있으면 길게 누른 것이다.
 const HOLD: Duration = Duration::from_millis(400);
+
+/// 듣는 동안 손을 대지 않으면 이만큼 쉬었다가 다음 프레임을 그린다. 새 글이 번지는 움직임이 거의 이어지므로, 주사율대로 그리면
+/// 받아쓰는 데 드는 전력의 큰 몫이 화면에 쓰인다. 다음 vsync까지 더하면 1초에 30번쯤이다.
+const CALM: Duration = Duration::from_millis(25);
+
+/// 손을 댄 뒤 이만큼은 주사율대로 그린다. 던진 스크롤이 멎고 페이지가 바뀌는 시간보다 길다.
+const LIVELY: Duration = Duration::from_secs(3);
 
 /// 기기가 정하는 화면의 모양. 길이의 단위는 px이다.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,6 +249,8 @@ pub struct Screen {
     dock: Dock,
     dock_board: Board,
     toast: Toast,
+    /// 글을 고쳤지만 창이 열려 있어 아직 알리지 않았으면, 알릴 글.
+    fixed: Option<String>,
     toast_board: Board,
     windows: Vec<(Box<dyn Page>, Board)>,
     gone: Vec<Gone>,
@@ -264,6 +274,12 @@ pub struct Screen {
     ids: Ids,
     last_place: Place,
     finger: Option<Finger>,
+    /// 입력란을 칸의 자리에서 옮겨 그린 거리.
+    carried: (f32, f32),
+    /// 마지막으로 손을 댄 때.
+    touched: Time,
+    /// 목록에서 길게 눌러 읽기를 기다리는 기록과, 그때의 페이지.
+    offered: Option<(u64, PageName)>,
     /// 마지막으로 그린 차례.
     order: Option<Vec<LayerId>>,
 }
@@ -284,6 +300,7 @@ impl Screen {
             dock: Dock::new(),
             dock_board,
             toast: Toast::default(),
+            fixed: None,
             toast_board,
             windows: Vec::new(),
             gone: Vec::new(),
@@ -301,6 +318,9 @@ impl Screen {
             ids,
             last_place: TOAST + 1,
             finger: None,
+            carried: (0.0, 0.0),
+            touched: Time::ZERO,
+            offered: None,
             order: None,
         }
     }
@@ -316,7 +336,51 @@ impl Screen {
                 return;
             }
             Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: None }, now),
+            // 비슷한 곳을 고르는 창이 열려 있으면 알림이 버튼을 가린다. 닫힌 뒤에 알린다.
+            Event::Fixed { more } => {
+                let more = *more;
+                let text = if more > 0 {
+                    format!("{more}곳을 더 고쳤습니다")
+                } else {
+                    "글을 고쳤습니다".to_owned()
+                };
+                self.fixed = Some(text);
+                self.tell_fixed(now);
+            }
+            Event::SpellingsFixed(count) => {
+                self.fixed = Some(format!("{count}곳을 고쳤습니다"));
+                self.tell_fixed(now);
+            }
+            Event::Spellings { groups, .. } if groups.is_empty() => {
+                self.notify(Notice { text: "여러 가지로 적힌 말이 없습니다".to_owned(), undo: None }, now);
+            }
+            // "더 보기"는 이미 닫혔다. 그사이에 다른 창을 열었으면 가로막지 않는다.
+            Event::Spellings { record, groups } if self.windows.is_empty() => {
+                self.run(vec![Act::Show(Window::Same { record: *record, groups: groups.clone() })], DOCK, now);
+            }
+            Event::Tidied { places: 0, .. } => {
+                self.notify(Notice { text: "달라진 곳이 없습니다".to_owned(), undo: None }, now);
+            }
+            Event::Tidied { record, places } => {
+                let text = format!("{places}곳이 달라졌습니다");
+                self.notify(Notice { text, undo: Some(Command::UndoTidy(*record)) }, now);
+            }
+            Event::Record(record) if self.offered == Some((record.id, self.page_name())) => {
+                self.offered = None;
+                if self.windows.is_empty() {
+                    self.run(vec![Act::Show(Window::Listed(record.id))], DOCK, now);
+                }
+            }
             Event::Reopen => self.run(vec![Act::Open(PageName::Dictation)], DOCK, now),
+            Event::OpenSettings => {
+                // 열어 둔 창이 설정을 가리지 않게 한다.
+                while self.close(now) {}
+                self.run(vec![Act::Open(PageName::Settings)], DOCK, now);
+            }
+            // 글을 고치는 창은 이미 닫혔다. 그사이에 다른 창을 열었으면 가로막지 않는다.
+            Event::Alike(offer) if self.windows.is_empty() => {
+                self.run(vec![Act::Show(Window::Alike(offer.clone()))], DOCK, now);
+            }
             // 음성 키보드를 고른 사람에게 한 번만 묻는다. 다른 창이 열려 있으면 닫힌 뒤에 묻는다.
             Event::State(state) if state.asks_for_images && self.windows.is_empty() => {
                 let explained = Act::Do(Order::Ask(Command::ExplainedImages));
@@ -373,6 +437,7 @@ impl Screen {
 
     pub fn touch(&mut self, touch: Touch) {
         let Touch { kind, pointer, x, y, at } = touch;
+        self.touched = at;
         let known = self.finger.as_ref().map(|finger| finger.pointer);
         match kind {
             TouchKind::Down if known.is_none() => self.down(pointer, (x, y), at),
@@ -653,6 +718,23 @@ impl Screen {
         self.board(self.scrolls()).map_or("", |board| &board.name)
     }
 
+    /// 고른 글을 고칠 수 있는 페이지인지 여부. 창의 글은 고치지 않는다.
+    pub fn can_fix(&self) -> bool {
+        let page = self.pages.last().filter(|_| self.windows.is_empty());
+        page.is_some_and(|open| open.page.chosen((0, 0), (0, 0), &self.data).is_some())
+    }
+
+    /// 고른 글을 고치는 창을 연다. 고칠 수 없는 글이면 까닭을 알린다. 자리는 [`crate::Selection`]의 것과 같다.
+    pub fn fix(&mut self, from: At, to: At, now: Time) {
+        let page = self.pages.last().filter(|_| self.windows.is_empty());
+        let act = match page.and_then(|open| open.page.chosen(from, to, &self.data)) {
+            Some(Ok(chosen)) => Act::Show(Window::Fix(chosen)),
+            Some(Err(why)) => Act::Notice { text: why.to_owned(), undo: None },
+            None => return,
+        };
+        self.run(vec![act], DOCK, now);
+    }
+
     /// 지금 페이지의 글을 모두 복사한다. 복사할 것이 없으면 `false`.
     pub fn copy_all(&mut self) -> bool {
         // 창이 열려 있으면 뒤에 있는 글은 복사하지 않는다.
@@ -720,10 +802,19 @@ impl Screen {
         surface.close(now);
         self.gone.push(Gone { surface, top: scroll.at(now), height, level: Level::Window });
         self.change(Cause::Change);
+        self.tell_fixed(now);
         true
     }
 
+    /// 열린 창이 없으면 글을 고친 것을 알리고 되돌릴 수 있게 한다.
+    fn tell_fixed(&mut self, now: Time) {
+        if let Some(text) = self.fixed.take_if(|_| self.windows.is_empty()) {
+            self.notify(Notice { text, undo: Some(Command::UndoFix) }, now);
+        }
+    }
+
     fn leave(&mut self, turn: impl Fn(Turn) -> Turn, now: Time) -> bool {
+        self.offered = None;
         if self.pages.len() < 2 {
             return false;
         }
@@ -755,6 +846,7 @@ impl Screen {
 
     /// `row`가 있으면 그 줄을 펼쳐서 연다.
     fn open(&mut self, name: PageName, row: Option<Id>, now: Time) {
+        self.offered = None;
         let from = self.pages.last().expect(HOME);
         if from.name == name {
             while self.close(now) {}
@@ -891,6 +983,7 @@ impl Screen {
             self.read(now);
             self.edit(now);
         }
+        self.carry(now);
         // 고르기는 배치하면서 시작하고, 그때의 자리는 스크롤한 만큼을 이미 넣은 것이다.
         for order in &self.orders {
             if let Order::Select(selection) = order {
@@ -903,7 +996,15 @@ impl Screen {
         }
         let boards = self.places().into_iter().filter_map(|place| self.board(place)?.wake);
         let wakes = self.holds().map(|(.., at)| at).into_iter().chain(boards);
-        wakes.fold(next, |next, at| next.sooner(Next::At(at)))
+        match wakes.fold(next, |next, at| next.sooner(Next::At(at))) {
+            Next::Vsync if self.is_calm(now) => Next::At(now + CALM),
+            next => next,
+        }
+    }
+
+    /// 듣고 있고, 한동안 손을 대지 않았는지 여부.
+    fn is_calm(&self, now: Time) -> bool {
+        self.data.state.recording && self.finger.is_none() && now.saturating_sub(self.touched) > LIVELY
     }
 
     /// 층의 내용이 모두 지워졌다.
@@ -1113,7 +1214,26 @@ impl Screen {
                     self.change(Cause::Change);
                     self.run(acts, place, now);
                 }
-                Act::Do(order) => self.orders.push(order),
+                Act::Do(order) => {
+                    let fixes = matches!(
+                        order,
+                        Order::Ask(Command::FixAlike { .. } | Command::FixSpellings { .. } | Command::UndoFix)
+                    );
+                    if fixes {
+                        // 함께 고친 것을 곧 알리거나, 고친 것을 되돌린다.
+                        self.fixed = None;
+                    }
+                    if let Order::Ask(Command::OpenRecord(id)) = &order {
+                        // 비운 채로 답을 기다리면 화면이 깜박인다.
+                        self.data.recall(*id);
+                        self.change(Cause::Change);
+                    }
+                    self.orders.push(order);
+                }
+                Act::Offer(id) => {
+                    self.offered = Some((id, self.page_name()));
+                    self.run(vec![Act::Do(Order::Ask(Command::OpenRecord(id)))], place, now);
+                }
                 Act::Open(name) => self.open(name, None, now),
                 Act::OpenAt(name, id) => {
                     self.open(name, None, now);
@@ -1203,6 +1323,16 @@ impl Screen {
         Some(place)
     }
 
+    /// 글을 적는 칸이 움직이는 동안 입력란도 함께 옮긴다.
+    fn carry(&mut self, now: Time) {
+        let editing = self.editing.filter(|_| self.field.is_some());
+        let away = editing.and_then(|(place, id)| Some(self.board(place)?.surface.away(id, now)));
+        if let Some((x, y)) = away.filter(|away| *away != self.carried) {
+            self.carried = (x, y);
+            self.orders.push(Order::CarryField(x, y));
+        }
+    }
+
     /// 글을 적는 칸이 생기거나 옮겨 가거나 없어지면 입력란에 알린다.
     fn edit(&mut self, now: Time) {
         let mut found: Option<((Place, Id), Field)> = None;
@@ -1218,6 +1348,8 @@ impl Screen {
         // 칸을 옮긴 뒤 아직 알리지 않았으면 `self.field`는 비어 있다. 그때 칸이 없어져도 없앤다고 알려야 한다.
         if if field.is_some() { self.field.as_ref() != field } else { self.editing.is_some() } {
             self.orders.push(Order::Edit(field.cloned()));
+            // 입력란을 새 자리에 놓으면 앞서 옮긴 거리는 없어진다.
+            self.carried = (0.0, 0.0);
         }
         (self.editing, self.field) = found.unzip();
     }

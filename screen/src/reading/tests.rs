@@ -1,4 +1,5 @@
 use verbatim_core::{
+    ipc::Command,
     record::Record,
     refine::{Rules, refine},
     settings::Settings,
@@ -104,11 +105,13 @@ impl Rig {
         fn collect(marks: &[Mark], at: (f32, f32), all: &mut Vec<(String, f32, f32)>) {
             for mark in marks {
                 match mark {
-                    Mark::Glyphs { text, range, left, baseline, color, .. } if color.0 >> 24 > 0 => {
+                    Mark::Glyphs { text, range, left, baseline, color, face } if color.0 >> 24 > 0 => {
+                        // 말풍선의 글은 글자가 작아 줄의 위에서 기준선까지가 짧다.
+                        let small = if face.style == Style::Body { 23.0 - 17.6 } else { 0.0 };
                         all.push((
                             String::from_utf16_lossy(&text.units()[range.clone()]),
                             at.0 + left,
-                            at.1 + baseline,
+                            at.1 + baseline + small,
                         ));
                     }
                     Mark::Posed { marks, .. } => collect(marks, at, all),
@@ -151,7 +154,7 @@ fn text_is_laid_under_the_head() {
     assert!(rig.find("오늘 9:00").is_some(), "{:?}", rig.texts());
     assert_eq!(
         rig.names(),
-        ["내일 봐요.", "네, 좋아요.", "뒤로", "기록 지우기", "모두 복사", "오늘 9:00, 5초, RTFx 10", "이어서 말하기"]
+        ["내일 봐요.", "네, 좋아요.", "뒤로", "더 보기", "모두 복사", "오늘 9:00, 5초, RTFx 10", "이어서 말하기"]
     );
 }
 
@@ -370,13 +373,77 @@ fn speakers_get_a_list_and_the_text_makes_room_for_it() {
     assert_eq!(rig.find("1번 말이에요."), Some((MARGIN, TOP)));
     rig.send(Event::Segment(Box::new(minute(2, 2))));
     rig.frame();
-    // 글은 있던 자리에서 출발한다.
-    assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP);
+    // 글은 있던 자리에서, 말풍선의 여백과 이름만큼만 내려온 곳에서 출발한다.
+    let inside = 20.0 + BELOW_NAME + PAD.1;
+    assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP + inside);
     rig.settle();
-    assert_eq!(rig.find("1번 말이에요."), Some((MARGIN, TOP + PEOPLE + NAME)));
+    // 말풍선에 담기며 글이 작아지고, 날짜와 화자의 그림과 이름만큼 물러난다.
+    let left = MARGIN - WIDER + 38.0 + BESIDE + PAD.0;
+    let (x, y) = rig.find("1번 말이에요.").unwrap();
+    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 26.0 + 8.0 + inside)).abs() < 0.1, "{x} {y}");
     assert!(rig.find("50%").is_some());
     let names = rig.names();
     assert_eq!(names.iter().filter(|name| *name == "화자 2").count(), 2, "{names:?}");
+}
+
+/// `from`부터 `to`까지 고르고 고치려고 할 때 나오는 것. 자리는 문단과 UTF-16 번호다.
+fn chosen(rig: &mut Rig, from: (usize, usize), to: (usize, usize)) -> Result<(i32, String, Range<usize>), String> {
+    rig.touch(TouchKind::Down, MARGIN + 10.0, TOP + 10.0);
+    rig.now += 450;
+    rig.frame();
+    rig.touch(TouchKind::Up, MARGIN + 10.0, TOP + 10.0);
+    assert!(rig.screen.can_fix());
+    rig.screen.fix(from, to, ms(rig.now));
+    rig.settle();
+    let field = |order| if let Order::Edit(Some(field)) = order { Some(field.text) } else { None };
+    let Some(old) = rig.screen.take_orders().into_iter().filter_map(field).next_back() else {
+        let notice = rig.names().into_iter().find(|name| name.ends_with("습니다") || name.ends_with("주세요"));
+        return Err(notice.expect("it says why"));
+    };
+    // 고친 글을 어디에 넣는지 본다.
+    rig.screen.typed("바꾼말", ms(rig.now));
+    rig.screen.submitted(ms(rig.now));
+    let fixed = rig.screen.take_orders().into_iter().find_map(|order| match order {
+        Order::Ask(Command::FixText { segment, start, end, old, .. }) => Some((segment, old, start..end)),
+        _ => None,
+    });
+    let fixed = fixed.expect("it is asked");
+    assert_eq!(fixed.1, old);
+    rig.settle();
+    Ok(fixed)
+}
+
+#[test]
+fn chosen_words_are_told_by_their_segment_and_place() {
+    let all = vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요."), segment(3, "그럼 세 시에 만나요.")];
+    let mut rig = Rig::dictating(all.clone(), false);
+    let place = |id: i32, word: &str| {
+        let start = all[id as usize - 1].text.find(word).unwrap();
+        Ok((id, word.to_owned(), start..start + word.len()))
+    };
+    // 세 구간이 한 문단이면 "내일 봐요. 네, 좋아요. 그럼 세 시에 만나요."다.
+    assert_eq!(chosen(&mut rig, (0, 0), (0, 2)), place(1, "내일"));
+    assert_eq!(chosen(&mut rig, (0, 10), (0, 13)), place(2, "좋아요"));
+    // 앞뒤의 띄어 쓴 곳은 뺀다.
+    assert_eq!(chosen(&mut rig, (0, 9), (0, 14)), place(2, "좋아요."));
+    assert_eq!(chosen(&mut rig, (0, 4), (0, 10)).unwrap_err(), "한 번에 한 사람이 이어 말한 글만 고칠 수 있습니다");
+    assert_eq!(chosen(&mut rig, (0, 6), (0, 7)).unwrap_err(), "고칠 글을 다시 골라 주세요");
+    assert!(chosen(&mut rig, (7, 0), (7, 2)).is_err());
+}
+
+#[test]
+fn words_that_changed_while_choosing_are_not_fixed() {
+    let mut rig = Rig::dictating(vec![segment(1, "내일 세 시에 봐요.")], false);
+    rig.touch(TouchKind::Down, MARGIN + 10.0, TOP + 10.0);
+    rig.now += 450;
+    rig.frame();
+    rig.touch(TouchKind::Up, MARGIN + 10.0, TOP + 10.0);
+    // 고르는 동안 다시 받아쓴 글이 온다. 화면에는 앞의 글이 있다.
+    rig.send(Event::Segments(vec![segment(1, "모레 네 시에 봐요.")]));
+    rig.screen.fix((0, 0), (0, 2), ms(rig.now));
+    rig.settle();
+    assert!(!rig.screen.take_orders().iter().any(|order| matches!(order, Order::Edit(Some(_)))));
+    rig.find("고칠 글을 다시 골라 주세요").expect("it says why");
 }
 
 #[test]
@@ -388,7 +455,7 @@ fn a_long_press_selects_the_word_and_holds_the_text() {
     rig.frame();
     let orders = rig.screen.take_orders();
     let [Order::Select(Some(selection))] = &orders[..] else { panic!("{orders:?}") };
-    assert_eq!((selection.from, selection.to, selection.panel), ((0, 3), (0, 6), None));
+    assert_eq!((selection.from, selection.to, selection.veil), ((0, 3), (0, 6), None));
     assert_eq!((selection.blocks[0].spots[0].rect.x, selection.blocks[0].spots[0].rect.y), (MARGIN, TOP));
     // 손잡이는 위의 버튼과 아래의 막대에 겹치지 않는다.
     let (from, to) = selection.seen;
@@ -537,8 +604,8 @@ fn long_text_is_measured_elsewhere_and_shown_at_once() {
     let widths = widths.collect();
     rig.screen.measured(widths, ms(rig.now));
     rig.settle();
-    // 측정값이 길어 버튼 아래에 놓이므로 글도 한 줄만큼 내려간다.
-    assert_eq!(rig.find("0번 문단"), Some((MARGIN, TOP + 16.0)));
+    // 측정값이 길어 버튼 아래에 놓이므로 글도 한 줄만큼 내려간다. 그 사이에 녹음이 없다고 적은 줄이 있다.
+    assert_eq!(rig.find("0번 문단"), Some((MARGIN, TOP + 16.0 + 48.0)));
     assert!(rig.screen.take_orders().is_empty());
 
     // 글자의 크기가 바뀌면 앞서 받은 폭을 쓰지 않고 다시 맡긴다.
@@ -766,6 +833,56 @@ fn a_text_that_was_cut_short_says_so_below_it() {
     assert!(at < 800.0 - 16.0 - 12.0 - 64.0, "{at} is behind the bar");
 }
 
+#[test]
+fn a_speaker_made_by_hand_does_not_take_a_color_in_use() {
+    let colors = Colors::LIGHT;
+    let hue = |speaker, speakers: &[i32]| {
+        let color = tint(speaker, speakers, &colors);
+        colors.speakers.iter().position(|&known| known == color).unwrap()
+    };
+    let (new, newer) = (HAND + 1, HAND + 2);
+    assert_eq!([1, 2, new].map(|speaker| hue(speaker, &[1, 2, new])), [0, 1, 2]);
+    assert_eq!([2, 3, new, newer].map(|speaker| hue(speaker, &[2, 3, new, newer])), [1, 2, 0, 3]);
+    // 색이 모자라면 되풀이한다.
+    let all: Vec<i32> = (1..=8).chain([new]).collect();
+    assert_eq!(hue(new, &all), 0);
+}
+
+#[test]
+fn a_tap_on_the_name_above_a_bubble_opens_the_name() {
+    let said = |id: i32, speaker: i32| Segment {
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, "그럼 그렇게 할게요.")
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1), said(1, 2), said(2, 1)], false);
+    rig.settle();
+    // 위의 목록에는 비율이 함께 있다.
+    let above = |placed: &&crate::Placed| placed.node.name == "화자 2" && placed.node.value.is_none();
+    let name = rig.screen.nodes().iter().find(above).unwrap();
+    assert_eq!(name.node.role, Role::Button);
+    let (x, y) = name.rect.center();
+    rig.tap(x, y);
+    rig.settle();
+    assert_eq!(rig.screen.title(), "화자의 이름");
+}
+
+/// 자동 포맷이 줄만 나눈 곳에서 화자가 바뀌어도, 이름을 누르는 곳이 앞의 글을 덮지 않는다.
+#[test]
+fn a_name_does_not_cover_the_line_above_it() {
+    let said = |id: i32, speaker: i32, text: &str| Segment {
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, text)
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1, "첫째 사과."), said(1, 2, "\n둘째 포도."), said(2, 1, "네.")], false);
+    rig.settle();
+    let rect = |name: &str| {
+        let mut nodes = rig.screen.nodes().iter();
+        nodes.rfind(|placed| placed.node.name == name && placed.node.value.is_none()).unwrap().rect
+    };
+    let (text, name) = (rect("첫째 사과."), rect("화자 2"));
+    assert!(name.y >= text.y + text.h, "{name:?} covers {text:?}");
+}
+
 /// 읽고 있던 긴 기록의 글이 바뀌면 한 번만 재고 새 글을 보여 준다. 바뀐 글이 다른 문단에 있던 글과 같아도 그렇다.
 #[test]
 fn long_text_that_changed_is_measured_once_and_shown() {
@@ -806,53 +923,127 @@ fn long_text_that_changed_is_measured_once_and_shown() {
     assert!(rig.find("새글이라").is_some() && rig.find("옛글이라").is_none());
 }
 
+/// 화자가 바뀐 첫 말풍선에만 이름이 있고, 이어 말한 것은 바짝 붙는다. 폭은 글에 맞고 시각은 그 옆에 있다.
 #[test]
-fn a_speaker_made_by_hand_does_not_take_a_color_in_use() {
-    let colors = Colors::LIGHT;
-    let hue = |speaker, speakers: &[i32]| {
-        let color = tint(speaker, speakers, &colors);
-        colors.speakers.iter().position(|&known| known == color).unwrap()
-    };
-    let (new, newer) = (HAND + 1, HAND + 2);
-    assert_eq!([1, 2, new].map(|speaker| hue(speaker, &[1, 2, new])), [0, 1, 2]);
-    assert_eq!([2, 3, new, newer].map(|speaker| hue(speaker, &[2, 3, new, newer])), [1, 2, 0, 3]);
-    // 색이 모자라면 되풀이한다.
-    let all: Vec<i32> = (1..=8).chain([new]).collect();
-    assert_eq!(hue(new, &all), 0);
-}
-
-#[test]
-fn a_tap_on_the_name_above_a_paragraph_asks_who_said_it() {
-    let said = |id: i32, speaker: i32| Segment {
-        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
-        ..segment(id, "그럼 그렇게 할게요.")
-    };
-    let mut rig = Rig::dictating(vec![said(0, 1), said(1, 2), said(2, 1)], false);
-    rig.settle();
-    // 위의 목록에는 비율이 함께 있다.
-    let above = |placed: &&crate::Placed| placed.node.name == "화자 2" && placed.node.value.is_none();
-    let name = rig.screen.nodes().iter().find(above).unwrap();
-    assert_eq!(name.node.role, Role::Button);
-    let (x, y) = name.rect.center();
-    rig.tap(x, y);
-    rig.settle();
-    assert_eq!(rig.screen.title(), "누구의 말인가요?");
-    assert!(rig.names().contains(&"지금은 화자 2".to_owned()), "{:?}", rig.names());
-}
-
-/// 자동 포맷이 줄만 나눈 곳에서 화자가 바뀌어도, 이름을 누르는 곳이 앞의 글을 덮지 않는다.
-#[test]
-fn a_name_does_not_cover_the_line_above_it() {
+fn several_people_talk_in_bubbles() {
     let said = |id: i32, speaker: i32, text: &str| Segment {
+        started_at: id as u64 * 61_000,
         turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
         ..segment(id, text)
     };
-    let mut rig = Rig::dictating(vec![said(0, 1, "첫째 사과."), said(1, 2, "\n둘째 포도."), said(2, 1, "네.")], false);
-    rig.settle();
-    let rect = |name: &str| {
-        let mut nodes = rig.screen.nodes().iter();
-        nodes.rfind(|placed| placed.node.name == name && placed.node.value.is_none()).unwrap().rect
+    let segments =
+        vec![said(0, 1, "네."), said(1, 1, "그럼 그렇게 할게요."), said(2, 2, "좋아요."), said(3, 1, "끝낼게요.")];
+    let rig = Rig::dictating(segments, false);
+    let bubbles = |rig: &Rig| {
+        let fill = |marks: &[Mark]| match marks.first() {
+            Some(Mark::Fill { rect, radius, color }) if *radius == ROUND && *color != Colors::LIGHT.surface => {
+                Some(*rect)
+            }
+            _ => None,
+        };
+        let placed = rig.stage.placed();
+        placed.iter().filter_map(|(pose, marks)| Some(fill(marks)?.shifted(pose.x, pose.y))).collect::<Vec<_>>()
     };
-    let (text, name) = (rect("첫째 사과."), rect("화자 2"));
-    assert!(name.y >= text.y + text.h, "{name:?} covers {text:?}");
+    let all = bubbles(&rig);
+    assert_eq!(all.len(), 4, "{all:?}");
+    let left = MARGIN - WIDER + 38.0 + BESIDE;
+    assert!(all.iter().all(|rect| (rect.x - left).abs() < 0.1), "{all:?}");
+    assert!((all[1].y - (all[0].y + all[0].h) - NEXT).abs() < 0.1);
+    assert!((all[2].y - (all[1].y + all[1].h) - TURN - 20.0 - BELOW_NAME).abs() < 0.1);
+    assert!(all[0].w < all[1].w && all.iter().all(|rect| rect.x + rect.w < SHAPE.width - MARGIN));
+    // "네."는 글자 하나와 마침표다.
+    assert!((all[0].w - (16.0 + 8.0 + PAD.0 * 2.0)).abs() < 0.1, "{:?}", all[0]);
+    let time = rig.texts().into_iter().find(|(text, ..)| text == "1:01").unwrap();
+    assert!((time.1 - (all[1].x + all[1].w + TO_TIME)).abs() < 0.1);
+    let named = |name: &str| {
+        let nodes = rig.screen.nodes().iter();
+        nodes.filter(|placed| placed.node.name == name && placed.node.value.is_none()).count()
+    };
+    assert_eq!((named("화자 1"), named("화자 2")), (2, 1));
+}
+
+#[test]
+fn one_person_has_no_bubbles() {
+    let rig = Rig::dictating(vec![segment(0, "혼자 하는 말이에요.")], false);
+    assert_eq!(rig.find("혼자 하는"), Some((MARGIN, TOP)));
+    assert!(!rig.texts().iter().any(|(text, ..)| text == "0:00"));
+}
+
+/// 듣고 있는 말은 들리기 시작할 때부터 다음 말까지만 표시하고, 바뀌는 때에만 다시 그린다.
+#[test]
+fn what_is_being_heard_is_marked() {
+    let sounding = |since| Sounding { heard: Heard { at_ms: 1_000, since }, within: 3_000..5_000 };
+    let playing = sounding(Some(ms(0)));
+    assert!(!playing.is_on(ms(1_999)) && playing.is_on(ms(2_000)) && !playing.is_on(ms(4_000)));
+    assert_eq!(playing.next(ms(500)), Next::At(ms(2_000)));
+    assert_eq!(playing.next(ms(2_500)), Next::At(ms(4_000)));
+    assert_eq!(playing.next(ms(4_000)), Next::Rest);
+    // 멈춰 두면 바뀌지 않는다.
+    assert_eq!(sounding(None).next(ms(500)), Next::Rest);
+}
+
+/// 말을 마치면 글이 말풍선으로 바뀌고 맨 위에 날짜가 생긴다. 내려서 읽던 글은 맨 위에 보이던 줄이 그 자리에 있다.
+#[test]
+fn what_is_being_read_stays_when_the_words_become_bubbles() {
+    let said = |id: i32| Segment {
+        started_at: id as u64 * 61_000,
+        turns: vec![SpeakerTurn { speaker: id % 2 + 1, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, &format!("{id}번째 말이에요."))
+    };
+    let day = |rig: &Rig| rig.texts().iter().any(|(text, _, y)| text.ends_with("요일") && *y > TOP + PEOPLE);
+    let mut rig = Rig::dictating((0..40).map(said).collect(), true);
+    for _ in 0..3 {
+        rig.screen.scroll(false, ms(rig.now));
+        rig.settle();
+    }
+    // 말하는 동안에는 말풍선이 아니라 글이다.
+    assert!(!rig.texts().iter().any(|(text, ..)| text == "0:00"));
+    let head = 24.0 + 60.0 + PEOPLE;
+    let below = rig.texts().into_iter().filter(|(text, _, y)| text.contains("번째") && *y - 23.0 >= head);
+    let shown = below.min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+    let place = |rig: &Rig| rig.find(&shown.0).unwrap().1;
+    let before = place(&rig);
+    rig.record(false);
+    rig.settle();
+    assert!((place(&rig) - before).abs() < 0.5, "{} {before}", place(&rig));
+    assert!(!day(&rig));
+    for _ in 0..10 {
+        rig.screen.scroll(false, ms(rig.now));
+        rig.settle();
+    }
+    assert!(day(&rig));
+}
+
+/// 사용자의 말풍선은 오른쪽에 붙고 이름이 없다. 시각은 왼쪽에 있고, 누르는 자리도 글을 따라간다.
+#[test]
+fn my_words_are_on_the_right() {
+    let said = |id: i32, speaker: i32, text: &str| Segment {
+        started_at: id as u64 * 61_000,
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, text)
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1, "네."), said(1, 2, "좋아요."), said(2, 2, "그래요.")], false);
+    let session = Session { record: 1_798_016_400_000, me: Some(2), ..Session::default() };
+    let settings = Settings { tape: false, ..Settings::default() };
+    let state = State { session: Some(session), ..State::new(settings) };
+    // 옆으로 옮겨 가는 것은 다음에 글을 놓을 때부터다.
+    rig.send(Event::State(Box::new(state)));
+    rig.settle();
+    let end = SHAPE.width - MARGIN + WIDER - PAD.0;
+    let words = |rig: &Rig, text: &str| rig.texts().into_iter().rev().find(|(found, ..)| found == text).unwrap();
+    // 글자 셋과 마침표다.
+    assert!((words(&rig, "좋아요.").1 - (end - 16.0 * 3.0 - 8.0)).abs() < 0.6, "{:?}", words(&rig, "좋아요."));
+    assert!(words(&rig, "네.").1 < 120.0);
+    assert!(words(&rig, "1:01").1 < words(&rig, "좋아요.").1 - PAD.0);
+    let above = |name: &str| rig.screen.nodes().iter().any(|p| p.node.name == name && p.node.value.is_none());
+    assert!(above("화자 1") && !above("화자 2"));
+    let listed = |name: &str| rig.screen.nodes().iter().find(|p| p.node.name == name && p.node.value.is_some());
+    assert_eq!(listed("화자 2").unwrap().node.value.as_deref(), Some("나, 67%"));
+    assert_eq!(listed("화자 1").unwrap().node.value.as_deref(), Some("33%"));
+    assert!(rig.texts().iter().any(|(text, ..)| text == "나"));
+    let (_, x, y) = words(&rig, "그래요.");
+    rig.tap(x + 5.0, y - 5.0);
+    rig.settle();
+    assert_eq!(rig.screen.take_orders().len(), 0);
+    assert!(rig.names().iter().any(|name| name.contains("화자 2")), "{:?}", rig.names());
 }

@@ -6,6 +6,9 @@
 //! 말한 소리는 `audio` 폴더에 기록마다 폴더를 하나씩 두고 저장한다. 같은 번호의 기록이 목록에 있거나, 그 기록을 받아쓰는 중이거나, 방금
 //! 지워 되돌릴 수 있을 때만 있다. 글과 소리를 함께 지울 때는 소리부터 지우고, 지우지 못하면 글을 남긴다. 글이 목록에 있어야 사용자가 다시
 //! 지울 수 있다. 소리가 있는지는 파일로만 판단하고 기록 파일에 적지 않는다.
+//!
+//! 녹음을 다시 받아쓴 기록은 앞의 기록과 소리를 함께 쓴다. Android는 앱이 hard link를 만들지 못하게 하므로, 파일은 한 기록의 폴더에 두고 함께
+//! 쓰는 기록에는 표식만 둔다. 파일을 가진 기록을 지울 때는 함께 쓰는 다른 기록의 폴더로 먼저 옮긴다.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -16,6 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
+    catalog::Model,
     dictionary::Entry,
     import::Origin,
     moves::Move,
@@ -23,7 +27,7 @@ use verbatim_core::{
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
     speaker::Cast,
-    state::{Segment, SegmentState},
+    state::{Said, Segment, SegmentState},
 };
 use verbatim_engine::error;
 
@@ -39,6 +43,9 @@ const PHRASES: &str = "phrases.json";
 /// 기록의 소리 폴더에 있는 녹음 파일의 이름.
 const TAPE: &str = "1.wav";
 
+/// 소리를 다른 기록과 함께 쓰는 기록의 소리 폴더에 있는 표식. 함께 쓰는 기록끼리 같은 번호를 적는다. 녹음 파일은 그 가운데 한 폴더에만 있다.
+const SHARED: &str = "shared";
+
 /// 기록 파일의 한 줄. 같은 것이 여러 번 나오면 뒤의 것이 맞다.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,10 +56,20 @@ enum Line<'a> {
         source: Source,
         #[serde(default)]
         names: Vec<(i32, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<i32>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<Move>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        apart: Vec<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<Origin>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "verbatim_core::settings::model_or_none"
+        )]
+        model: Option<Model>,
     },
     Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
@@ -232,7 +249,7 @@ impl Records {
             let gone = matches!(self.path(id).try_exists(), Ok(false)) || wordless;
             let folder = self.sounds.join(&name);
             if gone {
-                let _ = remove_folder(&folder);
+                let _ = self.remove_sound(&folder);
             } else if is_trash {
                 // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
                 let _ = report(&folder, fs::rename(&folder, self.sound(id)));
@@ -244,14 +261,91 @@ impl Records {
     pub fn make_tape(&mut self, id: u64) -> io::Result<PathBuf> {
         // 앱을 켜자마자 말한 소리를 `end_reading`이 지우지 않게 한다.
         self.change(id);
+        if self.shares_tape(id) {
+            // 이어 적으면 함께 쓰는 기록에도 들린다. 부르는 쪽이 새 기록에 적는다.
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the recording is shared"));
+        }
         let folder = self.sound(id);
         report(&folder, fs::create_dir_all(&folder))?;
+        // 함께 쓰던 소리가 없어졌으면 표시만 남아 있다. 두면 새로 적는 소리가 다른 기록에서도 들린다.
+        match fs::remove_file(folder.join(SHARED)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => report(&folder, Err(e))?,
+            _ => {}
+        }
         Ok(folder.join(TAPE))
+    }
+
+    /// 기록 `from`의 소리를 새 기록 `to`도 쓰게 한다. 복사하지 않으므로 바로 끝난다.
+    pub fn share_tape(&mut self, from: u64, to: u64) -> io::Result<()> {
+        self.change(to);
+        if !self.tape_path(from).exists() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let (old, new) = (self.sound(from), self.sound(to));
+        let mark = |folder: &Path, group: u64| {
+            let path = folder.join(SHARED);
+            report(&path, fs::write(&path, group.to_string()))
+        };
+        // 앞의 기록부터 표시한다. 도중에 앱이 끝나면 혼자 쓰는 묶음이 되어 달라지는 것이 없다.
+        let group = match group(&old) {
+            Some(group) => group,
+            None => {
+                // 앞서 이 번호로 묶었던 기록이 남아 있을 수 있다. 겹치면 남의 녹음을 함께 쓰는 것이 된다.
+                let folders = fs::read_dir(&self.sounds)?.flatten();
+                let used: HashSet<u64> = folders.filter_map(|folder| group(&folder.path())).collect();
+                let new = (to..).find(|number| !used.contains(number)).expect("there are more numbers than records");
+                mark(&old, new)?;
+                new
+            }
+        };
+        report(&new, fs::create_dir_all(&new))?;
+        mark(&new, group)
+    }
+
+    /// 기록 `id`의 소리를 다른 기록도 쓰고 있는지 여부. 지웠지만 아직 되돌릴 수 있는 기록도 센다.
+    pub fn shares_tape(&self, id: u64) -> bool {
+        self.tape_path(id).exists() && !self.partners(&self.sound(id)).is_empty()
+    }
+
+    /// 지우지 않은 다른 기록도 기록 `id`의 소리를 쓰고 있는지 여부.
+    pub fn shares_with_listed(&self, id: u64) -> bool {
+        let partners = self.partners(&self.sound(id));
+        self.tape_path(id).exists() && partners.iter().any(|folder| folder.extension().is_none())
+    }
+
+    /// `folder`와 소리를 함께 쓰는 다른 폴더. 지운 기록의 것은 뒤에 둔다.
+    fn partners(&self, folder: &Path) -> Vec<PathBuf> {
+        partners(&self.sounds, folder)
+    }
+
+    /// 기록 `id`의 소리가 있는 파일. 함께 쓰는 소리이면 다른 기록의 폴더에 있을 수 있다. 소리가 없으면 없는 파일이다.
+    fn tape_path(&self, id: u64) -> PathBuf {
+        tape_path(&self.sounds, id)
+    }
+
+    /// `folder`를 지우거나 되돌릴 수 있게 옮기기 전에, 함께 쓰는 녹음 파일을 다른 기록의 폴더로 옮긴다.
+    fn hand_over(&self, folder: &Path) -> io::Result<()> {
+        let path = folder.join(TAPE);
+        if !path.exists() {
+            return Ok(());
+        }
+        let partners = self.partners(folder);
+        // 다른 폴더에도 파일이 있으면 옮기지 않는다. 옮기면 그 파일을 덮는다.
+        match partners.first().filter(|_| !partners.iter().any(|other| other.join(TAPE).exists())) {
+            Some(other) => report(&path, fs::rename(&path, other.join(TAPE))),
+            None => Ok(()),
+        }
+    }
+
+    /// 소리 폴더 하나를 지운다. 함께 쓰는 녹음은 남는다.
+    fn remove_sound(&self, folder: &Path) -> io::Result<()> {
+        self.hand_over(folder)?;
+        remove_folder(folder)
     }
 
     /// 기록 `id`의 소리를 들을 파일. 없으면 `None`이다. 적다가 앱이 끝난 파일도 끝까지 들리게 고친다. 적고 있는 기록에는 부르지 않는다.
     pub fn tape(&self, id: u64) -> Option<PathBuf> {
-        let path = self.sound(id).join(TAPE);
+        let path = self.tape_path(id);
         if !path.exists() {
             return None;
         }
@@ -261,12 +355,12 @@ impl Records {
 
     /// 기록 `id`의 소리의 길이. 없으면 0이다.
     pub fn tape_ms(&self, id: u64) -> u64 {
-        tape::length_ms(&self.sound(id).join(TAPE))
+        tape::length_ms(&self.tape_path(id))
     }
 
     /// 기록 `id`의 소리의 샘플 수. 없으면 0이다.
     pub fn tape_samples(&self, id: u64) -> u64 {
-        tape::length(&self.sound(id).join(TAPE))
+        tape::length(&self.tape_path(id))
     }
 
     /// 기록 `id`의 소리에서 앞의 `samples`개만 남긴다. 그보다 짧거나 소리가 없으면 그대로 둔다.
@@ -274,16 +368,17 @@ impl Records {
         if samples == 0 {
             return self.drop_sound(id);
         }
-        let path = self.sound(id).join(TAPE);
-        if self.tape_samples(id) <= samples {
+        // 함께 쓰는 소리는 자르지 않는다. 다른 기록의 글에 그 말이 있다.
+        if self.tape_samples(id) <= samples || self.shares_tape(id) {
             return Ok(());
         }
+        let path = self.sound(id).join(TAPE);
         report(&path, tape::cut(&path, samples))
     }
 
     /// 기록 `id`의 소리만 지운다.
     fn drop_sound(&mut self, id: u64) -> io::Result<()> {
-        remove_folder(&self.sound(id))
+        self.remove_sound(&self.sound(id))
     }
 
     /// 이 기록의 파일을 이번 실행에서 바꿨다.
@@ -299,6 +394,11 @@ impl Records {
     pub fn load(&self, id: u64) -> Option<Record> {
         let record = parse(&self.path(id))?;
         Some(Record { tape_ms: self.tape_ms(id), ..record })
+    }
+
+    /// 이 번호를 이미 쓰는지 여부. 지웠지만 되돌릴 수 있는 기록과 소리만 남은 기록도 센다.
+    pub fn has(&self, id: u64) -> bool {
+        [self.path(id), self.trash(id), self.sound(id), self.sound_trash(id)].iter().any(|path| path.exists())
     }
 
     /// 지우지 못한 기록을 목록에 넣는다. 그래야 사용자가 다시 지울 수 있다.
@@ -382,7 +482,7 @@ impl Records {
 
     /// 소리와 글의 파일을 지운다.
     fn erase(&self, id: u64) -> io::Result<()> {
-        remove_folder(&self.sound(id))?;
+        self.remove_sound(&self.sound(id))?;
         let path = self.path(id);
         report(&path, remove_if_exists(&path))
     }
@@ -403,11 +503,6 @@ impl Records {
         self.kept.insert(record.id, Kept::of(record));
     }
 
-    /// 화자에게 이름을 붙인 기록을 돌려준다. 목록에 없는 기록이면 `None`.
-    pub fn name_speaker(&mut self, id: u64, speaker: i32, name: &str) -> io::Result<Option<Record>> {
-        self.edit(id, |record| set_name(&mut record.names, speaker, name))
-    }
-
     /// `edit`로 바꿔 저장한 기록을 돌려준다. 목록에 없는 기록이면 `None`.
     pub fn edit(&mut self, id: u64, edit: impl FnOnce(&mut Record)) -> io::Result<Option<Record>> {
         let Some(mut record) = self.load(id).filter(|_| self.kept.contains_key(&id)) else { return Ok(None) };
@@ -426,6 +521,7 @@ impl Records {
             let (sound, trash) = (self.sound(id), self.sound_trash(id));
             let has_sound = sound.exists();
             if has_sound {
+                self.hand_over(&sound)?;
                 report(&sound, fs::rename(&sound, &trash))?;
             }
             if let Err(e) = report(&path, fs::rename(&path, self.trash(id))) {
@@ -448,7 +544,7 @@ impl Records {
     /// 되돌리려고 둔 기록을 지운다.
     pub fn empty_trash(&mut self) {
         if let Some((old, _)) = self.trashed.take() {
-            let _ = remove_folder(&self.sound_trash(old));
+            let _ = self.remove_sound(&self.sound_trash(old));
             let _ = fs::remove_file(self.trash(old));
         }
     }
@@ -565,8 +661,17 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, moves, file, .. } = record;
-    line(&Line::Head { id: *id, source: *source, names: names.clone(), moves: moves.clone(), file: file.clone() })
+    let Record { id, source, names, own, moves, apart, file, model, .. } = record;
+    line(&Line::Head {
+        id: *id,
+        source: *source,
+        names: names.clone(),
+        own: *own,
+        moves: moves.clone(),
+        apart: apart.clone(),
+        file: file.clone(),
+        model: *model,
+    })
 }
 
 fn line(line: &Line) -> String {
@@ -589,6 +694,34 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+fn partners(sounds: &Path, folder: &Path) -> Vec<PathBuf> {
+    let Some(number) = group(folder) else { return Vec::new() };
+    let folders = fs::read_dir(sounds).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut partners: Vec<_> = folders.filter(|other| other != folder && group(other) == Some(number)).collect();
+    partners.sort_by_key(|other| other.extension().is_some());
+    partners
+}
+
+fn tape_path(sounds: &Path, id: u64) -> PathBuf {
+    let folder = sounds.join(id.to_string());
+    let own = folder.join(TAPE);
+    if own.exists() {
+        return own;
+    }
+    let shared = partners(sounds, &folder).into_iter().map(|other| other.join(TAPE)).find(|path| path.exists());
+    shared.unwrap_or(own)
+}
+
+/// 기록 `id`의 소리의 길이. `files`는 앱 내부 저장소다. 제어부 없이 물을 때 쓴다.
+pub fn tape_ms(files: &Path, id: u64) -> u64 {
+    tape::length_ms(&tape_path(&files.join("audio"), id))
+}
+
+/// 소리를 함께 쓰는 기록끼리 같은 번호. 함께 쓰지 않으면 `None`.
+fn group(folder: &Path) -> Option<u64> {
+    fs::read_to_string(folder.join(SHARED)).ok()?.trim().parse().ok()
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -617,8 +750,9 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, moves, file, .. } => {
-                (record.source, record.names, record.moves, record.file) = (source, names, moves, file);
+            Line::Head { source, names, own, moves, apart, file, model, .. } => {
+                (record.source, record.names, record.moves) = (source, names, moves);
+                (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
@@ -630,16 +764,28 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
     record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
     // 받아쓰는 도중에 화자를 바꾸면 머리만 다시 적는다. 앞서 적은 구간에는 바꾸기 전의 화자가 있다.
     record.place_all();
-    for said in record.segments.iter_mut().filter_map(|s| s.said.as_mut()) {
-        // 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
-        let mut end = 0;
-        said.edits.retain(|edit| {
-            let fits = edit.start >= end && said.text.get(edit.start..edit.end).is_some();
-            end = if fits { edit.end } else { end };
-            fits
-        });
+    for segment in &mut record.segments {
+        segment.said.iter_mut().for_each(fit);
+        // 정리하기 전으로 되돌릴 때 쓴다.
+        segment.before.iter_mut().filter_map(|before| before.said.as_mut()).for_each(fit);
     }
     Some((record, whole))
+}
+
+/// 글에 맞지 않는 자리를 뺀다. 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
+fn fit(said: &mut Said) {
+    let mut end = 0;
+    said.edits.retain(|edit| {
+        let fits = edit.start >= end && said.text.get(edit.start..edit.end).is_some();
+        end = if fits { edit.end } else { end };
+        fits
+    });
+    let mut end = 0;
+    said.fixes.retain(|fix| {
+        let fits = fix.start >= end && said.text.get(fix.start..fix.end).is_some();
+        end = if fits { fix.end } else { end };
+        fits
+    });
 }
 
 /// 실패했으면 로그를 남긴다. 사용자에게는 부른 쪽이 알린다.
@@ -736,6 +882,182 @@ mod tests {
         records.cut_tape(1, 0).unwrap();
         assert_eq!((records.tape_ms(1), records.tape(1)), (0, None));
         assert!(names(dir.path())[1].is_empty());
+    }
+
+    /// `audio` 아래에 있는 녹음 파일의 수.
+    fn tapes(dir: &Path) -> usize {
+        let folders = fs::read_dir(dir.join("audio")).into_iter().flatten().flatten();
+        folders.filter(|folder| folder.path().join(TAPE).exists()).count()
+    }
+
+    #[test]
+    fn a_shared_sound_lives_as_long_as_one_of_its_records() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.save(&record(1, &["글"])).unwrap();
+        assert!(!records.shares_tape(1) && records.share_tape(9, 10).is_err());
+        records.share_tape(1, 2).unwrap();
+        records.save(&record(2, &["다시"])).unwrap();
+        assert_eq!((tapes(dir.path()), records.tape_ms(1), records.load(2).unwrap().tape_ms), (1, 100, 100));
+        // 함께 쓰는 소리에는 이어 적지 않고, 뒤를 자르지도 않는다.
+        assert!(records.shares_tape(1) && records.shares_tape(2) && records.make_tape(1).is_err());
+        records.cut_tape(1, 800).unwrap();
+        assert_eq!(records.tape_ms(2), 100);
+
+        // 파일을 가진 쪽을 지우고 되돌린다.
+        records.delete(1).unwrap();
+        assert_eq!((records.tape_ms(2), tapes(dir.path())), (100, 1));
+        assert!(records.restore().unwrap());
+        assert_eq!((records.tape_ms(1), records.tape_ms(2)), (100, 100));
+        // 다시 받아쓴 것을 또 다시 받아쓴다.
+        records.share_tape(2, 3).unwrap();
+        records.save(&record(3, &["또"])).unwrap();
+        records.delete(2).unwrap();
+        records.empty_trash();
+        assert_eq!((records.tape_ms(1), records.tape_ms(3)), (100, 100));
+        // 혼자 남으면 다시 이어 적을 수 있다.
+        records.delete(1).unwrap();
+        assert!(records.make_tape(3).is_err(), "the other one can still be restored");
+        records.empty_trash();
+        say(&mut records, 3, 1600);
+        assert_eq!((records.tape_ms(3), tapes(dir.path())), (200, 1));
+        records.delete(3).unwrap();
+        records.empty_trash();
+        assert_eq!(names(dir.path()), [[""; 0]; 2]);
+    }
+
+    /// 함께 쓰는 기록을 아무 순서로나 만들고, 지우고, 되돌리고, 앱을 다시 켜도 남은 기록에서는 모두 들리고 마지막 것을 지우면 없어진다.
+    #[test]
+    fn sharing_survives_any_order_of_deleting() {
+        for seed in 0..150u32 {
+            let mut state = seed.wrapping_mul(2_654_435_761) + 1;
+            let mut next = |most: u32| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (state >> 16) % most
+            };
+            let dir = tempdir().unwrap();
+            let mut records = Records::open(dir.path());
+            // 묶음이 둘이고 소리의 길이가 다르다. (번호, 묶음)
+            let (mut kept, mut trash) = (Vec::new(), None);
+            for group in 1..=2u64 {
+                say(&mut records, group, 1600 * group as usize);
+                records.save(&record(group, &["글"])).unwrap();
+                kept.push((group, group));
+            }
+            let mut last = 2;
+            let mut log = Vec::new();
+            for _ in 0..25 {
+                let act = next(10);
+                let pick = next(100) as usize;
+                log.push((act, pick));
+                match act {
+                    0..=2 if !kept.is_empty() => {
+                        let (from, group) = kept[pick % kept.len()];
+                        last += 1;
+                        records.share_tape(from, last).unwrap();
+                        records.save(&record(last, &["다시"])).unwrap();
+                        kept.push((last, group));
+                    }
+                    3..=5 if !kept.is_empty() => {
+                        let one = kept.remove(pick % kept.len());
+                        assert!(records.delete(one.0).unwrap());
+                        trash = Some(one);
+                    }
+                    6 => {
+                        assert_eq!(records.restore().unwrap(), trash.is_some());
+                        kept.extend(trash.take());
+                    }
+                    7 => {
+                        records.empty_trash();
+                        trash = None;
+                    }
+                    // 지우다가 앱이 끝났다. 녹음 파일만 넘겼거나 소리 폴더까지 옮겼다.
+                    8 if !kept.is_empty() => {
+                        let (id, _) = kept[pick % kept.len()];
+                        records.hand_over(&records.sound(id)).unwrap();
+                        if next(2) == 0 {
+                            fs::rename(records.sound(id), records.sound_trash(id)).unwrap();
+                        }
+                        (records, trash) = (Records::open(dir.path()), None);
+                    }
+                    _ => (records, trash) = (Records::open(dir.path()), None),
+                }
+                for (id, group) in &kept {
+                    assert_eq!(records.tape_ms(*id), 100 * group, "{seed} {log:?} {id}");
+                }
+                let mut groups: Vec<u64> = kept.iter().chain(&trash).map(|(_, group)| *group).collect();
+                groups.sort_unstable();
+                groups.dedup();
+                assert_eq!(tapes(dir.path()), groups.len(), "{seed} {log:?}");
+                let [texts, sounds] = names(dir.path());
+                assert_eq!(texts, sounds, "{seed} {log:?}");
+            }
+        }
+    }
+
+    /// 없어진 새 기록의 번호로 묶은 표식이 앞의 기록에 남아 있어도, 그 번호를 다시 받은 기록과 섞이지 않는다.
+    #[test]
+    fn groups_never_share_a_number() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        for (id, samples) in [(1, 1600), (2, 800)] {
+            say(&mut records, id, samples);
+            records.save(&record(id, &["글"])).unwrap();
+        }
+        records.share_tape(1, 3).unwrap();
+        records.save(&record(3, &[])).unwrap();
+        records.share_tape(2, 3).unwrap();
+        records.save(&record(3, &["다시"])).unwrap();
+        assert!(!records.shares_tape(1) && records.shares_tape(2));
+        records.delete(2).unwrap();
+        records.empty_trash();
+        assert_eq!((records.tape_ms(1), records.tape_ms(3)), (100, 50));
+    }
+
+    /// 녹음 파일은 이름만 바꿔 넘기므로 앱이 어디에서 끝나도 한 곳에 있다. 다른 까닭으로 없어지거나 둘이 되어도 다른 기록의 소리를 해치지 않는다.
+    #[test]
+    fn marks_without_a_sound_or_with_two_do_no_harm() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let pair = |records: &mut Records, first: u64| {
+            say(records, first, 1600);
+            records.save(&record(first, &["글"])).unwrap();
+            records.share_tape(first, first + 1).unwrap();
+            records.save(&record(first + 1, &["다시"])).unwrap();
+        };
+        // 둘 다 없다.
+        pair(&mut records, 1);
+        fs::remove_file(records.sound(1).join(TAPE)).unwrap();
+        let mut records = Records::open(dir.path());
+        assert_eq!((ids(&records), records.tape(1), records.tape_ms(2)), (vec![2, 1], None, 0));
+        // 새로 적은 소리는 그 기록에서만 들린다.
+        assert!(!records.shares_tape(1));
+        say(&mut records, 1, 800);
+        assert_eq!((records.tape_ms(1), records.tape_ms(2)), (50, 0));
+
+        // 둘 다 있다. 하나를 지워도 남은 것의 파일을 덮지 않는다.
+        pair(&mut records, 3);
+        fs::write(records.sound(4).join(TAPE), fs::read(records.sound(1).join(TAPE)).unwrap()).unwrap();
+        let mut records = Records::open(dir.path());
+        assert_eq!((records.tape_ms(3), records.tape_ms(4)), (100, 50));
+        records.delete(3).unwrap();
+        records.empty_trash();
+        assert_eq!(records.tape_ms(4), 50);
+        // 앞의 기록만 표시하고 앱이 끝났다. 혼자 쓰는 소리다.
+        say(&mut records, 5, 1600);
+        records.save(&record(5, &["글"])).unwrap();
+        fs::write(records.sound(5).join(SHARED), "6").unwrap();
+        fs::create_dir(records.sound(6)).unwrap();
+        let mut records = Records::open(dir.path());
+        assert!(!records.shares_tape(5) && !records.sound(6).exists());
+        say(&mut records, 5, 1600);
+        assert_eq!(records.tape_ms(5), 200);
+        for id in ids(&records) {
+            records.delete(id).unwrap();
+        }
+        records.empty_trash();
+        assert_eq!(names(dir.path()), [[""; 0]; 2]);
     }
 
     #[test]
@@ -892,9 +1214,27 @@ mod tests {
     }
 
     #[test]
+    fn the_own_mark_is_kept_and_can_be_cleared() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        records.save(&record(1, &["글"])).unwrap();
+        for own in [Some(2), None] {
+            records.edit(1, |record| record.own = own).unwrap();
+            assert_eq!(Records::open(dir.path()).load(1).unwrap().own, own);
+        }
+    }
+
+    #[test]
     fn the_file_of_a_record_is_kept_with_it() {
         let dir = tempdir().unwrap();
-        let file = Origin { name: "회의.m4a".to_owned(), length_ms: 9000, done_ms: 4000, done: false, keep: true };
+        let file = Origin {
+            name: "회의.m4a".to_owned(),
+            length_ms: 9000,
+            done_ms: 4000,
+            done: false,
+            keep: true,
+            again: None,
+        };
         let mut records = Records::open(dir.path());
         records.save(&Record { file: Some(file.clone()), tape_ms: 9000, ..record(1, &["글"]) }).unwrap();
         records.save(&record(2, &["말"])).unwrap();
@@ -1063,7 +1403,7 @@ mod tests {
         let head = Record { id: 1, ..Record::default() };
         records.append(&head, &segment(0, "하나")).unwrap();
         // 받아쓰는 도중의 파일이다. 여기에서 다시 쓰면 목록에 미리 나온다.
-        assert!(records.name_speaker(1, 1, "민지").unwrap().is_none());
+        assert!(records.edit(1, |record| set_name(&mut record.names, 1, "민지")).unwrap().is_none());
         assert!(ids(&records).is_empty() && records.load(1).unwrap().names.is_empty());
     }
 
@@ -1165,7 +1505,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
         records.save(&record(1, &["글"])).unwrap();
-        let mut names = |name| records.name_speaker(1, 2, name).unwrap().unwrap().names;
+        let mut names = |name| records.edit(1, |record| set_name(&mut record.names, 2, name)).unwrap().unwrap().names;
         assert_eq!(names(" 민지 "), [(2, "민지".to_owned())]);
         assert!(names("").is_empty());
 
