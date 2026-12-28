@@ -30,6 +30,7 @@ pub use layout::{ListItem, after_item, is_dashed, item_number, list_end, relayou
 
 use crate::{keyboard::Field, speaker::Word};
 use doc::Doc;
+pub use stops::Next;
 
 /// 종류별로 고칠지 여부.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,10 @@ pub struct Around<'a> {
     pub before: Option<&'a [String]>,
     /// 구간마다 말한 시간(ms). 비어 있으면 구간의 끝에 찍힌 마침표를 그대로 둔다.
     pub spans: &'a [Range<u64>],
+    /// 구간마다 바로 앞에서 다른 사람이 물었는지 여부.
+    pub asked: &'a [bool],
+    /// 마지막 구간의 뒤에 있는, 함께 다듬지 않는 구간에서 같은 사람이 이어 한 말.
+    pub next: Option<Next<'a>>,
 }
 
 /// 기록에서 한 사람이 이어 말한 구간들을 다듬는다. [`refine_all`]에 더해 구간의 둘레를 보고 문장 가운데에 찍힌 마침표를 뺀다.
@@ -128,7 +133,7 @@ pub fn refine_record(pieces: &[Piece], around: Around, rules: Rules) -> Vec<Refi
 ///
 /// `before`는 구간마다 바로 앞에서 누구든 한 말이다. 상대의 말을 받아 "그 견적서"라고 할 수 있다.
 pub fn refine_talk(pieces: &[Piece], before: &[String], rules: Rules) -> Vec<Refined> {
-    refine_runs(pieces, rules, Around { before: Some(before), spans: &[] })
+    refine_runs(pieces, rules, Around { before: Some(before), ..Around::default() })
 }
 
 fn refine_runs(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
@@ -137,7 +142,12 @@ fn refine_runs(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
     let runs = pieces.chunk_by(|a, b| speaks(a) == speaks(b));
     runs.flat_map(|run| {
         let before = around.before.map(|before| &before[at.min(before.len())..]);
-        let here = Around { before, spans: &around.spans[at.min(around.spans.len())..] };
+        let here = Around {
+            before,
+            spans: &around.spans[at.min(around.spans.len())..],
+            asked: &around.asked[at.min(around.asked.len())..],
+            next: around.next.filter(|_| at + run.len() == pieces.len()),
+        };
         at += run.len();
         refine_run(run, if speaks(&run[0]) { rules } else { Rules::NONE }, here)
     })
@@ -180,7 +190,7 @@ fn refine_run(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
         }
         // 다른 규칙은 구간의 끝을 문장의 끝으로 보고 만들었으므로 맨 뒤에 뺀다.
         if rules.notation {
-            stops::run(&mut doc, around.spans);
+            stops::run(&mut doc, around, pieces.len());
         }
     }
     doc.finish(pieces)
