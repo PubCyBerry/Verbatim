@@ -7,7 +7,7 @@ use verbatim_core::{
 
 use super::*;
 use crate::{
-    Calendar, Screen, Shape, Stage, Touch, TouchKind,
+    Calendar, Gesture, Screen, Shape, Stage, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
     mark::Mark,
 };
@@ -278,14 +278,13 @@ fn a_record_unfolds_and_the_current_one_can_be_continued() {
     rig.tap("1번");
     assert_eq!(rig.screen.page_name(), PageName::Record(other));
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::OpenRecord(other))]);
-    // 내용이 오기 전에는 지우지 못한다.
+    // 내용이 오기 전에는 지우거나 바꾸지 못한다.
     rig.settle();
-    let delete =
-        |rig: &Rig| rig.screen.nodes().iter().find(|placed| placed.node.name == "기록 지우기").unwrap().clone();
-    assert!(!delete(&rig).clicks && !delete(&rig).node.enabled);
+    let more = |rig: &Rig| rig.screen.nodes().iter().find(|placed| placed.node.name == "더 보기").unwrap().clone();
+    assert!(!more(&rig).clicks && !more(&rig).node.enabled);
     rig.send(Event::Record(Box::new(Record { id: other, ..Record::default() })));
     rig.settle();
-    assert!(delete(&rig).clicks && delete(&rig).node.enabled);
+    assert!(more(&rig).clicks && more(&rig).node.enabled);
 }
 
 #[test]
@@ -561,4 +560,30 @@ fn a_search_is_asked_again_when_the_list_comes_back() {
     rig.send(Event::Found(vec![found]));
     rig.settle();
     assert_eq!(rig.names().iter().filter(|name| name.contains("번 ")).count(), 1);
+}
+
+#[test]
+fn holding_a_record_offers_what_can_be_done_without_opening_it() {
+    let all = records(5);
+    let id = all[2].id;
+    let mut rig = Rig::new(all);
+    let row = rig.screen.nodes().iter().find(|placed| placed.node.name.starts_with("2번")).unwrap().clone();
+    assert!(row.holds);
+    assert!(rig.screen.perform(row.key, Gesture::Hold, ms(rig.now)));
+    rig.settle();
+    // 기록을 다 읽을 때까지 창을 열지 않는다. 먼저 열면 줄이 뒤늦게 하나씩 들어온다.
+    assert_ne!(rig.screen.title(), "이 기록");
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::OpenRecord(id))));
+    rig.send(Event::Record(Box::new(Record { id, ..Record::default() })));
+    rig.settle();
+    assert_eq!(rig.screen.title(), "이 기록");
+    // 지우면 목록에 남는다.
+    rig.tap("기록 지우기");
+    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::DeleteRecord(id))));
+    rig.now += 300;
+    rig.screen.frame(ms(rig.now), &mut rig.stage);
+    let told = |placed: &crate::Placed| placed.node.name.contains("기록을 지웠습니다");
+    assert!(rig.screen.nodes().iter().any(told));
+    rig.settle();
+    assert_eq!(rig.screen.page_name(), PageName::History);
 }

@@ -223,6 +223,8 @@ pub enum Act {
         row: Id,
     },
     Show(Window),
+    /// 기록을 읽은 뒤에 [`Window::Listed`]를 연다. 먼저 열면 내용이 뒤늦게 하나씩 들어온다.
+    Offer(u64),
     /// 창이 부르면 그 창을 닫고, 페이지나 막대가 부르면 열린 창을 모두 닫고 앞 페이지로 돌아간다.
     Back,
     /// 같은 페이지나 창의 다른 칸에 글을 적는다.
@@ -246,6 +248,8 @@ pub enum Order {
     Measure(Vec<(Letters, Face)>),
     /// 이 자리에 시스템의 입력란을 놓거나 옮긴다. `None`이면 없앤다.
     Edit(Option<Field>),
+    /// 칸이 움직이는 동안 입력란을 [`Field::rect`]에서 이만큼 옮겨 그린다. 시스템의 입력란은 층이 아니라서 스스로 따라오지 않는다.
+    CarryField(f32, f32),
     /// 글 고르기를 시작하거나 끝낸다.
     Select(Option<Selection>),
     /// 고르는 동안 화면이 스크롤되었다. 고르는 글을 아래로 이만큼 옮긴다.
@@ -296,8 +300,8 @@ pub struct Selection {
     pub to: (usize, usize),
     /// 글이 보이는 곳의 위와 아래. 손잡이와 메뉴는 이 밖에서 보이지 않는다.
     pub seen: (f32, f32),
-    /// 글이 창처럼 불투명한 면에 있으면 그 면의 색. 고른 면을 글의 아래에 깔 수 없어 위에 덮는다.
-    pub panel: Option<Color>,
+    /// 글이 창이나 말풍선처럼 불투명한 면에 있으면, 고른 곳에 덮는 색. 고른 면을 글의 아래에 깔 수 없어 위에 덮는다.
+    pub veil: Option<Color>,
 }
 
 /// 고를 수 있는 문단 하나.

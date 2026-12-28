@@ -23,7 +23,7 @@ pub fn run(files: &Path, external: &Path, what: &str) -> Result<Vec<String>, Str
     let (folder, out) = (files.join("records"), external.join("autotest"));
     tidy(files, external);
     match what {
-        "list" => Ok(list(&folder)),
+        "list" => Ok(list(files)),
         "clear" => clear(&out),
         // 숫자만 받으므로 다른 폴더의 파일을 가리킬 수 없다.
         id => copy(&folder, &out, id.parse().map_err(|_| "it takes list, clear, or the number of a record")?),
@@ -55,11 +55,11 @@ fn original(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.jsonl"))
 }
 
-/// 새것부터 한 줄씩.
-fn list(folder: &Path) -> Vec<String> {
-    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
-    let files = files.filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"));
-    let mut found: Vec<_> = files.filter_map(|path| records::parse(&path)).collect();
+/// 새것부터 한 줄씩. `files`는 앱 내부 저장소다.
+fn list(files: &Path) -> Vec<String> {
+    let texts = fs::read_dir(files.join("records")).into_iter().flatten().flatten().map(|file| file.path());
+    let texts = texts.filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"));
+    let mut found: Vec<_> = texts.filter_map(|path| records::parse(&path)).collect();
     found.sort_unstable_by_key(|record| std::cmp::Reverse(record.id));
     let count = format!("EXPORT_LIST records={}", found.len());
     let line = |record: &verbatim_core::record::Record| {
@@ -70,10 +70,11 @@ fn list(folder: &Path) -> Vec<String> {
         };
         let speakers = Cast::of(&record.segments).len();
         format!(
-            "EXPORT_RECORD id={} source={source} segments={} audioMs={} speakers={speakers} chars={}",
+            "EXPORT_RECORD id={} source={source} segments={} audioMs={} tapeMs={} speakers={speakers} chars={}",
             record.id,
             record.segments.len(),
             summary.audio_ms,
+            records::tape_ms(files, record.id),
             summary.chars
         )
     };
@@ -138,13 +139,18 @@ mod tests {
         fs::write(files.join("records/7.jsonl"), OLD).unwrap();
         fs::write(files.join("records/12.jsonl"), NEW).unwrap();
         fs::write(files.join("records/9.trash"), OLD).unwrap();
+        fs::create_dir_all(files.join("audio/12")).unwrap();
+        fs::write(files.join("audio/12/1.wav"), [0; 44 + 3200]).unwrap();
         fs::write(external.join("autotest/talk.wav"), "wav").unwrap();
         let run = |what: &str| run(&files, &external, what);
 
         let lines = run("list").unwrap();
         assert_eq!(lines[0], "EXPORT_LIST records=2");
-        assert_eq!(lines[1], "EXPORT_RECORD id=12 source=app segments=2 audioMs=12000 speakers=2 chars=6");
-        assert!(lines[2].starts_with("EXPORT_RECORD id=7 source=keyboard segments=1 audioMs=900"), "{lines:?}");
+        assert_eq!(lines[1], "EXPORT_RECORD id=12 source=app segments=2 audioMs=12000 tapeMs=100 speakers=2 chars=6");
+        assert!(
+            lines[2].starts_with("EXPORT_RECORD id=7 source=keyboard segments=1 audioMs=900 tapeMs=0 "),
+            "{lines:?}"
+        );
         assert!(!lines.concat().contains("비밀") && !lines.concat().contains("민지"));
 
         let done = run("12").unwrap();

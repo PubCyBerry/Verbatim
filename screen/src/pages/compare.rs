@@ -139,7 +139,7 @@ impl Compare {
 impl Page for Compare {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        stack.back("내 목소리로 견주기", room);
+        stack.back("음성 모델 비교", room);
         stack.space(16.0, room);
         let hint = if self.finished {
             "맞게 적은 것을 누르세요"

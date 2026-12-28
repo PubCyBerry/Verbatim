@@ -6,7 +6,7 @@ pub(crate) mod check;
 mod claims;
 mod derived;
 
-mod diff;
+pub(crate) mod diff;
 pub(crate) mod facts;
 mod find;
 mod list;

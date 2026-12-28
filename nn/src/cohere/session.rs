@@ -384,6 +384,7 @@ impl Session {
                     chosen = Some((code, token));
                     // 이어지는 말은 마지막 언어를 따른다.
                     out.chosen = Some(Chosen { language: code.to_owned(), lead: None });
+                    out.languages.push((part.start / 16, code.to_owned()));
                     Some(token)
                 }
                 None => chosen.filter(|_| part.len() < language::LONG).map(|(_, token)| token),

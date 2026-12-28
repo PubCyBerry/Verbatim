@@ -76,7 +76,7 @@ impl Failure {
             Self::Suspect => SUSPECT,
             Self::Newer => "모델 파일이 이 앱보다 새로운 앱에서 만든 것입니다. 앱을 업데이트해 주세요",
             Self::Outdated => "이 앱에서 쓸 수 없는 모델 파일입니다. 모델 화면에서 지우고 다시 받아 주세요",
-            Self::NoMemory => "메모리가 모자라 모델을 열지 못했습니다. 다른 앱을 닫고 다시 해 주세요",
+            Self::NoMemory => "메모리가 모자랍니다. 최근 앱에서 쓰지 않는 앱을 닫고 다시 해 주세요",
             Self::Stopped => "고치기를 멈췄습니다",
             Self::TooLong => "글이 길어 고치지 못했습니다. 나눠서 고쳐 주세요",
             Self::Broken(_) => "모델을 실행하지 못했습니다",

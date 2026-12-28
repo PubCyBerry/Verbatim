@@ -148,6 +148,11 @@ impl Controller {
         true
     }
 
+    /// 파일을 아직 놓지 않아 다음 파일을 받아쓸 수 없는지 여부.
+    pub fn holds_import(&self) -> bool {
+        self.importer.taken.load(Ordering::SeqCst)
+    }
+
     /// 가져오는 중으로 보인다. 화면은 이 번호로 기록을 열고 다 받아쓸 때까지 그대로 두므로, 받아쓰기 시작한 뒤에도 같은 번호를 쓴다.
     fn start_copying(&self) {
         let record = self.reserve_record();
@@ -205,7 +210,7 @@ impl Controller {
                 .and_then(|file| platform::open_sound(file).map_err(|e| e.to_string()))
             {
                 Ok(_) if stopped() => return false,
-                Ok(source) => return self.transcribe_sound(record, name, source),
+                Ok(source) => return self.transcribe_file(record, name, source),
                 Err(why) => {
                     info!("Verbatim", "could not open the sound: {why}");
                     why

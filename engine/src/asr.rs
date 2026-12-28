@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::samples_to_ms, fmt, language, speaker::Word};
+use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, speaker::Word};
 pub use verbatim_nn::Unsaved;
 use verbatim_nn::{
     cohere::{self, Style},
@@ -85,6 +85,10 @@ pub struct Transcript {
     pub keep_language: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
+    /// 이 글을 받아쓴 음성 모델. 모델을 여는 쪽이 적는다.
+    pub model: Option<Model>,
+    /// `mixed`일 때 언어가 바뀐 곳마다 시작한 시각(ms)과 언어 코드.
+    languages: Vec<(i64, String)>,
 }
 
 impl Transcript {
@@ -108,7 +112,39 @@ impl Transcript {
         language: None,
         keep_language: false,
         mixed: false,
+        model: None,
+        languages: Vec::new(),
     };
+
+    /// 여러 구간을 한 번에 전사한 이 결과에서, `start_ms`에 시작하는 구간 하나의 것. 걸린 시간은 구간의 길이로 나눈다.
+    pub(crate) fn part(&self, text: String, words: Vec<Word>, start_ms: i64, samples: usize) -> Self {
+        let spoken = |word: &Word| {
+            let at = start_ms + (word.start_ms + word.end_ms) / 2;
+            self.languages.iter().rev().find(|(from, _)| *from <= at).map(|(_, language)| language)
+        };
+        let (first, last) = (words.first().and_then(spoken), words.last().and_then(spoken));
+        let (language, mixed) = (last.or(self.language.as_ref()).cloned(), first != last);
+        let audio_ms = samples_to_ms(samples);
+        let share = audio_ms as f64 / self.audio_ms.max(1) as f64;
+        let split = |ms: f32| ms * share as f32;
+        Self {
+            text,
+            words,
+            audio_ms,
+            wall_ms: (self.wall_ms as f64 * share) as u64,
+            retry_ms: (self.retry_ms as f64 * share) as u64,
+            mel_ms: split(self.mel_ms),
+            encode_ms: split(self.encode_ms),
+            decode_ms: split(self.decode_ms),
+            language,
+            mixed,
+            languages: Vec::new(),
+            stop: self.stop,
+            before_ms: 0,
+            keep_language: self.keep_language,
+            model: self.model,
+        }
+    }
 
     /// 이 결과를 다른 모델로 다시 받아써 볼 만한지 여부.
     ///
@@ -146,8 +182,11 @@ impl Transcript {
             ..self
         };
         // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
-        let written =
-            if better { Self { text: again.text, stop: again.stop, words: again.words, ..times } } else { times };
+        let written = if better {
+            Self { text: again.text, stop: again.stop, words: again.words, model: again.model, ..times }
+        } else {
+            times
+        };
         (written, better)
     }
 
@@ -220,6 +259,12 @@ impl Transcript {
 
     pub fn rtfx(&self) -> f64 {
         fmt::rtfx(self.audio_ms, self.wall_ms)
+    }
+
+    /// 시험에서 쓰는, 같은 말을 되풀이해 끊긴 결과.
+    #[cfg(test)]
+    pub(crate) fn fake_repeated(text: &str, audio_ms: u64) -> Self {
+        Self { stop: Some(Stop::Repeated), ..Self::written(text, audio_ms, 1) }
     }
 
     /// 시험에서 쓰는 결과.
@@ -468,6 +513,12 @@ impl Asr {
         self.lengths.room(samples.max(options.joined)).map_or(0, |room| room.min(before::MOST.max(options.joined)))
     }
 
+    /// 여러 구간을 이어 한 번에 전사해도 되는지 여부. 언어가 자동이면 도중에 언어가 바뀐 곳을 찾을 수 있어야 한다.
+    pub fn can_pack(&self, options: &AsrOptions) -> bool {
+        let one = options.candidates.len() < 2 || options.split;
+        options.language.is_some() || matches!(self.backend, Backend::Cohere(_)) && one
+    }
+
     /// `pcm`을 글로 바꾼다. 앞 구간이 있으면 함께 듣는다.
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
@@ -604,6 +655,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
                 out.language = Some(language);
             }
             out.mixed = result.mixed;
+            out.languages = result.languages.into_iter().map(|(at, language)| (at as i64, language)).collect();
             out.words = to_words(result.words);
             out.retry_ms = result.times.retry.as_millis() as u64;
             out.mel_ms = ms(result.times.mel);
@@ -644,6 +696,23 @@ mod tests {
         assert_eq!((result.language.as_deref(), result.keep_language), (Some("ko"), true));
         // 중간 결과에 걸릴 시간은 두 값의 차이로 내다본다.
         assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
+    }
+
+    #[test]
+    fn a_part_has_the_language_it_was_said_in() {
+        let mut whole = Transcript::written("네 알겠습니다 See you 내일 봐요", 6_000, 60);
+        (whole.language, whole.mixed) = (Some("ko".to_owned()), true);
+        whole.languages = [(0, "ko"), (2_000, "en"), (4_500, "ko")].map(|(at, code)| (at, code.to_owned())).to_vec();
+        let part = |start_ms, words: &[(i64, i64)]| {
+            let word = |&(start_ms, end_ms): &(i64, i64)| Word { text: String::new(), start_ms, end_ms };
+            let part = whole.part(String::new(), words.iter().map(word).collect(), start_ms, 32_000);
+            (part.language.unwrap(), part.mixed)
+        };
+        assert_eq!(part(0, &[(100, 500), (600, 1_900)]), ("ko".to_owned(), false));
+        assert_eq!(part(2_000, &[(100, 500), (600, 1_900)]), ("en".to_owned(), false));
+        assert_eq!(part(4_000, &[(0, 400), (700, 1_900)]), ("ko".to_owned(), true));
+        // 글이 없는 구간은 전체의 언어를 따른다.
+        assert_eq!(part(2_000, &[]), ("ko".to_owned(), false));
     }
 
     #[test]

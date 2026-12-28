@@ -1,0 +1,403 @@
+//! 기록의 글을 사용자가 직접 고친 것. 자동 포맷이 고친 것과 따로 두어, 다시 다듬어도 남고 말한 그대로의 글로도 돌아갈 수 있다.
+
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    refine::{self, Edit, Kind},
+    speaker::Word,
+    state::{Said, Segment},
+};
+
+/// 말한 그대로의 글의 `start`부터 `end` 앞까지를 사용자가 `text`로 고쳤다. 위치는 UTF-8 바이트로 센다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fix {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    /// `start`에 자동 포맷이 끼워 넣은 글자도 고쳤는지 여부. "천만"을 "1천만"으로 적은 것의 "1"처럼 말한 글에는 자리가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head: bool,
+    /// `end`에 자동 포맷이 끼워 넣은 글자도 고쳤는지 여부.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tail: bool,
+}
+
+impl Fix {
+    /// 말한 그대로의 글의 `start`부터 `end` 앞까지를 바꾸는 것이 이 고침과 같은 곳을 바꾸는지 여부.
+    fn meets(&self, start: usize, end: usize) -> bool {
+        if start == end {
+            let edge = start == self.start && self.head || start == self.end && self.tail;
+            return edge || self.start < start && start < self.end;
+        }
+        start < self.end && self.start < end
+    }
+}
+
+/// 자동 포맷이 고친 곳과 사용자가 고친 곳을 한 목록으로 합친다. 둘이 겹치면 사용자가 고친 것을 쓴다.
+///
+/// 사용자가 고친 뒤에 다시 다듬어 그 자리를 모두 품는 고침이 생겼으면, 그 말은 뺀 말이거나 다른 말로 바뀐 것이므로 자동 포맷을 따른다.
+pub fn merge(edits: &[Edit], fixes: &[Fix]) -> Vec<Edit> {
+    let holds = |edit: &Edit, fix: &Fix| {
+        // 끼워 넣은 글자만 고친 것은 바로 옆의 말을 뺀 것과 겹치지 않는다.
+        let beside = fix.start == fix.end && edit.text.is_empty() && !(edit.start < fix.start && fix.end < edit.end);
+        edit.start <= fix.start && fix.end <= edit.end && edit.end - edit.start > fix.end - fix.start && !beside
+    };
+    let meets = |edit: &Edit, fix: &Fix| fix.meets(edit.start, edit.end);
+    let fixes: Vec<&Fix> = fixes.iter().filter(|fix| !edits.iter().any(|edit| holds(edit, fix))).collect();
+    let kept = edits.iter().filter(|edit| !fixes.iter().any(|fix| meets(edit, fix))).cloned();
+    // 표기를 바꾼 것처럼 다룬다. 뺀 말이 아니므로 줄을 긋지 않는다.
+    let fixed = |fix: &&Fix| Edit { start: fix.start, end: fix.end, kind: Kind::Notation, text: fix.text.clone() };
+    let mut merged: Vec<Edit> = kept.chain(fixes.iter().map(fixed)).collect();
+    merged.sort_by_key(|edit| (edit.start, edit.end));
+    merged
+}
+
+/// 사용자가 고친 말을 말한 그대로의 글에 넣은 것과 그 단어 타임스탬프. 자동 포맷이 뺀 말은 남아 있다. 고친 곳이 없으면 `None`.
+pub fn spoken(segment: &Segment) -> Option<(String, Vec<Word>)> {
+    let said = segment.said.as_ref().filter(|said| !said.fixes.is_empty())?;
+    let edits = merge(&[], &said.fixes);
+    Some((refine::apply(&said.text, &edits), refine::follow(&said.text, &said.words, &edits)))
+}
+
+/// `segment`에 보이는 글의 `range`를 `text`로 고친다. 범위가 비었거나 글자의 경계가 아니거나 달라지는 것이 없으면 `false`이고 아무것도 바꾸지 않는다.
+pub fn apply(segment: &mut Segment, range: Range<usize>, text: &str) -> bool {
+    let shown = segment.text.clone();
+    if range.is_empty() || shown.get(range.clone()).is_none_or(|old| old == text) {
+        return false;
+    }
+    let mut said = segment.said.take().unwrap_or_else(|| Said {
+        text: shown.clone(),
+        words: std::mem::take(&mut segment.words),
+        ..Said::default()
+    });
+    if said.kept {
+        // 말한 그대로 쓰기로 한 글을 고친다. 자동 포맷을 다시 넣지 않는다.
+        (said.kept, said.plain) = (false, true);
+        said.edits.clear();
+        said.fixes.clear();
+    }
+    let place = Place::of(&said.changes(), &range);
+    let taken = |old: &Fix| place.taken.iter().any(|e| (e.start, e.end, &e.text) == (old.start, old.end, &old.text));
+    // 고친 글에 끼워 넣은 글자가 있던 자리. 앞에서 고친 말에 있던 것도 넣는다.
+    let mut added: Vec<usize> = place.taken.iter().filter(|e| e.start == e.end).map(|e| e.start).collect();
+    for old in said.fixes.iter().filter(|old| taken(old)) {
+        added.extend(old.head.then_some(old.start));
+        added.extend(old.tail.then_some(old.end));
+    }
+    let fix = Fix {
+        start: place.said.start,
+        end: place.said.end,
+        head: added.contains(&place.said.start),
+        tail: added.contains(&place.said.end),
+        // 자동 포맷이나 앞에서 고친 말의 일부만 고쳤으면 그 말의 나머지도 넣는다.
+        text: format!("{}{text}{}", &shown[place.shown.start..range.start], &shown[range.end..place.shown.end]),
+    };
+    let inside = |old: &Fix| {
+        if old.start == old.end { fix.start < old.start && old.start < fix.end } else { fix.meets(old.start, old.end) }
+    };
+    let kept: Vec<Fix> = said.fixes.iter().filter(|old| !taken(old) && !inside(old)).cloned().collect();
+    said.fixes = kept;
+    // 처음 말한 대로 되돌린 것이면 남길 것이 없다. 자동 포맷이 고친 말을 되돌린 것은 남긴다.
+    let undoes = said.edits.iter().any(|edit| fix.meets(edit.start, edit.end));
+    if undoes || said.text[fix.start..fix.end] != fix.text {
+        said.fixes.push(fix);
+        said.fixes.sort_by_key(|fix| (fix.start, fix.end));
+    }
+    segment.said = Some(said);
+    segment.show_said();
+    true
+}
+
+/// `before`를 `after`로 고친 것을 `now`에서 되돌린다. 고친 뒤에 사용자가 그 글을 또 바꿨으면 `None`이다.
+///
+/// 사용자가 고친 것만 견주고 되돌린다. 고친 뒤에 바뀐 화자, 단어의 시각, 자동 포맷이 고친 것은 `now`의 것을 그대로 둔다.
+pub fn undo(now: &Segment, before: &Segment, after: &Segment) -> Option<Segment> {
+    let by_hand = |segment: &Segment| {
+        let said = segment.said.as_ref()?;
+        Some((said.text.clone(), said.fixes.clone(), said.plain, said.kept))
+    };
+    if now.id != after.id || by_hand(now)? != by_hand(after)? {
+        return None;
+    }
+    let mut segment = now.clone();
+    let said = segment.said.as_mut()?;
+    match &before.said {
+        // 말한 그대로 쓰던 글을 고치면 자동 포맷이 고친 것을 지운다.
+        Some(old) if old.kept => {
+            *said = Said { words: std::mem::take(&mut said.words), ..old.clone() };
+        }
+        Some(old) => (said.fixes, said.plain) = (old.fixes.clone(), old.plain),
+        None => (said.fixes, said.plain) = (Vec::new(), false),
+    }
+    segment.show_said();
+    // 고친 곳이 없는 글은 말한 그대로의 글을 따로 두지 않는다.
+    segment.said =
+        segment.said.filter(|said| said.kept || said.plain || !said.edits.is_empty() || !said.fixes.is_empty());
+    Some(segment)
+}
+
+/// 보이는 글의 한 곳과, 그곳이 말한 그대로의 글에서 있던 자리.
+struct Place {
+    shown: Range<usize>,
+    said: Range<usize>,
+    /// 보이는 글에서 걸친 바뀐 말.
+    taken: Vec<Edit>,
+}
+
+impl Place {
+    /// 보이는 글의 `range`가 있던 자리. 바뀐 말에 걸치면 그 말을 모두 품게 넓힌다.
+    fn of(changes: &[Edit], range: &Range<usize>) -> Self {
+        // 보이는 글에서의 위치에서 말한 그대로의 글에서의 위치를 뺀 것.
+        let mut shift = 0isize;
+        let (mut shown, mut said) = (range.clone(), None::<Range<usize>>);
+        let mut before = 0;
+        let mut taken = Vec::new();
+        for change in changes {
+            let start = change.start.saturating_add_signed(shift);
+            let end = start + change.text.len();
+            // 뺀 말은 보이는 글에서 자리가 없다. 고치는 말의 안쪽에 있을 때만 함께 바꾼다.
+            let touches = start < range.end && range.start < end;
+            let next = shift + change.text.len() as isize - (change.end - change.start) as isize;
+            if touches {
+                taken.push(change.clone());
+                shown = shown.start.min(start)..shown.end.max(end);
+                let from = said.as_ref().map_or_else(
+                    || if start <= range.start { change.start } else { range.start.saturating_add_signed(-shift) },
+                    |said| said.start,
+                );
+                said = Some(from..change.end);
+            } else if end <= range.start {
+                before = next;
+            } else {
+                break;
+            }
+            shift = next;
+        }
+        let said = match said {
+            // 마지막으로 걸친 말보다 뒤까지 고쳤으면 그만큼 더한다.
+            Some(said) if range.end == shown.end => {
+                let last = range.end.saturating_add_signed(-shift);
+                said.start..last.max(said.end)
+            }
+            Some(said) => said,
+            None => range.start.saturating_add_signed(-before)..range.end.saturating_add_signed(-before),
+        };
+        Self { shown, said, taken }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        refine::{Rules, refine},
+        speaker::{SpeakerTurn, Word},
+    };
+
+    /// 낱말마다 100 ms씩 말한 구간. 자동 포맷을 거쳤다.
+    fn segment(said: &str) -> Segment {
+        let word = |(i, text): (usize, &str)| {
+            let start_ms = i as i64 * 100;
+            Word { text: text.to_owned(), start_ms, end_ms: start_ms + 100 }
+        };
+        let words: Vec<Word> = said.split_whitespace().enumerate().map(word).collect();
+        let mut segment = Segment { text: said.to_owned(), words: words.clone(), ..Segment::default() };
+        segment.set_refined(refine(said, &words, Some("ko"), Rules::ALL));
+        segment
+    }
+
+    fn fix(segment: &mut Segment, old: &str, new: &str) {
+        let start = segment.text.find(old).unwrap_or_else(|| panic!("no {old} in {}", segment.text));
+        assert!(apply(segment, start..start + old.len(), new));
+    }
+
+    #[test]
+    fn undoing_a_fix_keeps_what_changed_around_it() {
+        for said in ["음 기한서를 봤어요.", "기한서를 봤어요."] {
+            for kept in [false, true] {
+                let mut before = segment(said);
+                before.use_said(kept);
+                let mut after = before.clone();
+                fix(&mut after, "기한서", "기안서");
+                assert_eq!(undo(&after, &before, &after).as_ref(), Some(&before), "{said} {kept}");
+                // 그 뒤에 화자와 단어의 시각이 바뀌었다.
+                let mut now = after.clone();
+                let turns = vec![SpeakerTurn { speaker: 2, start_ms: 0, end_ms: 400 }];
+                now.hear(turns.clone());
+                let mut words = segment(said).said.map_or_else(|| segment(said).words, |said| said.words);
+                words.iter_mut().for_each(|word| word.end_ms += 5);
+                now.set_words(words.clone());
+                let undone = undo(&now, &before, &after).unwrap();
+                assert_eq!((undone.text.as_str(), &undone.turns), (before.text.as_str(), &turns));
+                assert!(undone.words.iter().all(|word| words.contains(word)) && !undone.words.is_empty());
+                // 같은 글을 또 고쳤거나 말한 그대로로 바꿨으면 되돌리지 않는다.
+                let mut again = after.clone();
+                fix(&mut again, "봤어요", "읽었어요");
+                assert_eq!(undo(&again, &before, &after), None);
+                let mut raw = after.clone();
+                raw.use_said(true);
+                assert_eq!(undo(&raw, &before, &after), None);
+            }
+        }
+    }
+
+    fn timed(segment: &Segment) -> Vec<String> {
+        segment.words.iter().map(|word| format!("{}@{}-{}", word.text, word.start_ms, word.end_ms)).collect()
+    }
+
+    #[test]
+    fn a_fixed_word_keeps_its_time_and_what_was_said() {
+        let mut one = segment("그럼 기한서는 내일 올릴게요.");
+        let before = one.clone();
+        fix(&mut one, "기한서는", "기안서는");
+        assert_eq!(one.text, "그럼 기안서는 내일 올릴게요.");
+        assert_eq!(timed(&one), ["그럼@0-100", "기안서는@100-200", "내일@200-300", "올릴게요.@300-400"]);
+        one.use_said(true);
+        assert_eq!((&one.text, &one.words), (&before.text, &before.words));
+        one.use_said(false);
+        assert_eq!(one.text, "그럼 기안서는 내일 올릴게요.");
+        // 말한 그대로 고치면 고친 적이 없는 것과 같다.
+        fix(&mut one, "기안서는", "기한서는");
+        assert!(one.said.as_ref().is_none_or(|said| said.fixes.is_empty()));
+        assert_eq!((&one.text, &one.words), (&before.text, &before.words));
+    }
+
+    #[test]
+    fn what_was_refined_around_it_stays() {
+        let mut one = segment("음 기한서는 세 시 아니 네 시에 올려요.");
+        assert_eq!(one.text, "기한서는 4시에 올려요.");
+        fix(&mut one, "기한서는", "기안서는");
+        assert_eq!(one.text, "기안서는 4시에 올려요.");
+        // 자동 포맷이 바꾼 말의 일부만 고쳐도 나머지가 남는다.
+        fix(&mut one, "4", "5");
+        assert_eq!(one.text, "기안서는 5시에 올려요.");
+        fix(&mut one, "안서", "획서");
+        assert_eq!(one.text, "기획서는 5시에 올려요.");
+        one.use_said(true);
+        assert_eq!(one.text, "음 기한서는 세 시 아니 네 시에 올려요.");
+        one.use_said(false);
+        assert_eq!(one.text, "기획서는 5시에 올려요.");
+    }
+
+    #[test]
+    fn it_survives_being_refined_again() {
+        let said = "음 기한서는 네 시에 올려요.";
+        let mut one = segment(said);
+        fix(&mut one, "기한서", "기안서");
+        let words = one.said.as_ref().unwrap().words.clone();
+        one.set_refined(refine(said, &words, Some("ko"), Rules::NONE));
+        assert_eq!(one.text, "음 기안서는 네 시에 올려요.");
+        one.set_refined(refine(said, &words, Some("ko"), Rules::ALL));
+        assert_eq!(one.text, "기안서는 4시에 올려요.");
+        // 뒤에서 그 말을 통째로 뺐으면 뺀 것을 따른다.
+        let whole = Edit { start: 0, end: said.len(), kind: Kind::Repair, text: String::new() };
+        assert_eq!(merge(std::slice::from_ref(&whole), &one.said.as_ref().unwrap().fixes), [whole]);
+    }
+
+    #[test]
+    fn what_was_kept_as_said_is_not_refined_again() {
+        let mut one = segment("음 기한서는 네 시에 올려요.");
+        one.use_said(true);
+        fix(&mut one, "기한서", "기안서");
+        assert_eq!(one.text, "음 기안서는 네 시에 올려요.");
+        one.use_said(true);
+        assert_eq!(one.text, "음 기한서는 네 시에 올려요.");
+        one.use_said(false);
+        assert_eq!(one.text, "음 기안서는 네 시에 올려요.");
+    }
+
+    #[test]
+    fn a_place_that_is_not_in_the_text_is_refused() {
+        let mut one = segment("기한서는 내일이에요.");
+        let before = one.clone();
+        for range in [1..3, 0..500, 500..501, 0..0, 0..9] {
+            assert!(!apply(&mut one, range, "기한서"));
+        }
+        assert_eq!(one, before);
+    }
+
+    /// 어디를 어떤 차례로 고쳐도, 보이는 글은 그 자리를 그대로 바꾼 것이고 말한 그대로의 글은 남는다.
+    #[test]
+    fn fixing_an_amount_leaves_no_added_digit() {
+        let mut one = segment("보증금은 천만 원이에요.");
+        assert_eq!(one.text, "보증금은 1천만 원이에요.");
+        fix(&mut one, "1천만", "2천만");
+        assert_eq!(one.text, "보증금은 2천만 원이에요.");
+        let again = |segment: &mut Segment| {
+            let said = segment.said.clone().unwrap();
+            segment.set_refined(refine(&said.text, &said.words, Some("ko"), Rules::ALL));
+        };
+        again(&mut one);
+        assert_eq!(one.text, "보증금은 2천만 원이에요.");
+        // 옆의 말을 고쳐도 끼워 넣은 글자와 앞에서 고친 것은 남는다.
+        fix(&mut one, "원이에요", "원입니다");
+        fix(&mut one, "보증금은", "전세금은");
+        again(&mut one);
+        assert_eq!(one.text, "전세금은 2천만 원입니다.");
+        let mut digit = segment("보증금은 천만 원이에요.");
+        fix(&mut digit, "1", "3");
+        fix(&mut digit, "천만", "천오백만");
+        again(&mut digit);
+        assert_eq!(digit.text, "보증금은 3천오백만 원이에요.");
+        digit.use_said(true);
+        assert_eq!(digit.text, "보증금은 천만 원이에요.");
+    }
+
+    #[test]
+    fn what_was_said_keeps_the_words_that_were_tidied_away() {
+        let mut one = segment("음 보증금은 천만 원이에요.");
+        assert_eq!(spoken(&one), None);
+        assert!(!one.text.starts_with('음'));
+        fix(&mut one, "보증금은", "전세금은");
+        assert_eq!(spoken(&one).unwrap().0, "음 전세금은 천만 원이에요.");
+    }
+
+    #[test]
+    fn any_place_can_be_fixed_in_any_order() {
+        let mut seed = 7u32;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % most
+        };
+        let said = [
+            include_str!("../tests/refine/ko.txt"),
+            include_str!("../tests/refine/en.txt"),
+            include_str!("../tests/refine/ko-unseen.txt"),
+        ];
+        let said: Vec<&str> =
+            said.iter().flat_map(|text| text.lines()).filter_map(|line| line.strip_prefix("< ")).collect();
+        assert!(said.len() > 100);
+        for said in said {
+            let fresh = segment(said);
+            for turn in 0..20 {
+                let mut one = fresh.clone();
+                for _ in 0..5 {
+                    let ends = one.text.char_indices().map(|(at, _)| at).chain([one.text.len()]);
+                    // 반은 낱말의 경계에서만 고른다.
+                    let edge = |&at: &usize| {
+                        let (before, after) = one.text.split_at(at);
+                        let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+                        turn % 2 == 0 || space(before.chars().next_back()) || space(after.chars().next())
+                    };
+                    let bounds: Vec<usize> = ends.filter(edge).collect();
+                    let (a, b) = (bounds[next(bounds.len())], bounds[next(bounds.len())]);
+                    let (range, text) = (a.min(b)..a.max(b), ["", "가", "나다 라", "x"][next(4)]);
+                    let mut expected = one.text.clone();
+                    expected.replace_range(range.clone(), text);
+                    let before = one.clone();
+                    if apply(&mut one, range.clone(), text) {
+                        assert_eq!(one.text, expected, "{range:?} {text:?} in {before:?}");
+                        let undone = undo(&one, &before, &one).unwrap();
+                        assert_eq!((&undone.text, &undone.words), (&before.text, &before.words), "{range:?} {text:?}");
+                    } else {
+                        assert_eq!(one, before);
+                    }
+                }
+                one.use_said(true);
+                assert_eq!(one.text, said);
+            }
+        }
+    }
+}

@@ -132,8 +132,8 @@ pub fn SettingsPage() -> impl IntoView {
                     />
                     <Row title="제스처 및 피드백" on_press=move || nav.open(Page::Gestures) />
                     <SwitchRow
-                        title="끝 마침표 빼기"
-                        detail="말한 글의 마지막 마침표를 뺍니다"
+                        title="문장 끝 부호 빼기"
+                        detail="말한 글의 끝에 마침표와 느낌표를 넣지 않습니다"
                         checked=store.settings(|s| s.drop_stop)
                         on_change=|on| bridge::change(Change::DropStop(on))
                     />

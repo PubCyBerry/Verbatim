@@ -13,7 +13,7 @@ use verbatim_core::{
     state::{Engine, State},
 };
 
-use super::history::{open_record, record_row};
+use super::history::{hold_record, open_record, record_row};
 use crate::{
     data::Data,
     item::{Act, Enter, Id, Item, Look, Order, Press, Role},
@@ -80,6 +80,7 @@ impl Page for Home {
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
         match name {
             "record" => open_record(number, data),
+            "held" => hold_record(number, data),
             "file" => open_file(number),
             _ => Vec::new(),
         }
@@ -192,6 +193,7 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
         Some(file) => {
             let name = match file.step {
                 Step::Copying => "가져오는 중".to_owned(),
+                Step::Opening => "모델 여는 중".to_owned(),
                 Step::Splitting => "화자 나누는 중".to_owned(),
                 Step::Writing | Step::Resting => format!("받아쓰는 중 {}%", file.percent()),
             };

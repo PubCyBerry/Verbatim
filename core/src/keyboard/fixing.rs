@@ -248,6 +248,13 @@ impl Fixed {
     }
 
     /// 다음 지시에 이어서 넘길 것.
+    /// 지시가 문장 부호를 말했는지 여부. "물음표 붙여 줘"라고 했으면 문장 부호를 빼는 입력란에도 그대로 넣는다.
+    pub fn names_marks(&self) -> bool {
+        ["부호", "마침표", "온점", "쉼표", "반점", "물음표", "느낌표", "말줄임"]
+            .iter()
+            .any(|word| self.said.contains(word))
+    }
+
     pub fn turn(&self) -> Turn {
         Turn { target: self.swap.from.clone(), said: self.said.clone(), result: self.swap.to.clone() }
     }

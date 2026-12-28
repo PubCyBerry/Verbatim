@@ -252,7 +252,8 @@ fn marker(tokens: &[Token], at: usize, order: usize) -> Option<Marker> {
         let josa = token.key[digits..].strip_prefix("번").filter(|rest| matches!(*rest, "" | "은"))?;
         return found(1, josa);
     }
-    if order == 2 && token.is("이") && tokens.get(at + 1).is_some_and(|t| t.is("번")) {
+    // "2번"은 "이번 주"의 "이번"과 소리가 같아 숫자로 고쳐져 있지 않다. 붙여 적힌 "이번"은 번호인지 알 수 없어 보지 않는다.
+    if order == 2 && is_second(tokens, at) {
         return found(2, "");
     }
     if ENGLISH_ORDER.get(order - 1)?.contains(&token.key.as_str()) {
@@ -267,6 +268,18 @@ fn marker(tokens: &[Token], at: usize, order: usize) -> Option<Marker> {
         return (number == order as u64).then(|| found(2, ""))?;
     }
     None
+}
+
+/// 번호를 붙여 부르는 것. "1번 출구로 나온다. 2번 버스를 탄다."의 번호는 차례가 아니다.
+#[rustfmt::skip]
+const NUMBERED: [&str; 22] = [
+    "출구", "버스", "마을버스", "문제", "문항", "방", "교실", "홈", "승강장", "게이트", "탑승구", "창구", "자리", "좌석", "트랙", "레인",
+    "라인", "선수", "타자", "후보", "번호", "답",
+];
+
+/// "이 번"으로 적힌 "2번"일 수 있는지 여부.
+fn is_second(tokens: &[Token], at: usize) -> bool {
+    tokens[at].is("이") && tokens.get(at + 1).is_some_and(|t| t.is("번"))
 }
 
 fn list(doc: &mut Doc) -> bool {
@@ -301,7 +314,18 @@ fn clauses(doc: &mut Doc) -> bool {
     let complete = markers.last().is_some_and(|m| m.adverb_only(tokens))
         && doc.starts_sentence(markers[0].at)
         && !markers.iter().any(|m| modifies(tokens, m));
-    if !separate && !complete && !(introduced && !same_noun && !markers.iter().any(|m| modifies(tokens, m))) {
+    // 문장마다 번호로 시작하면 차례대로 할 일을 말한 것이다. "1번 포장을 벗긴다. 2번 김밥을 찢는다."
+    let numbered = |m: &Marker| tokens[m.at].key.starts_with(|c: char| c.is_ascii_digit()) || is_second(tokens, m.at);
+    let named = |m: &Marker| {
+        let next = &tokens[m.at + m.len];
+        NUMBERED.iter().any(|noun| next.key.starts_with(noun)) || matches!(split_josa(&next.key).1, "은" | "는")
+    };
+    // "1번 안이 싸요. 2번 안도 괜찮아요."는 같은 것을 견주는 말이다.
+    let stems: Vec<&str> = nouns.iter().map(|noun| split_josa(noun).0).collect();
+    let compared = stems.iter().enumerate().any(|(i, stem)| stems[..i].contains(stem));
+    let stepped = !compared && markers.iter().all(|m| numbered(m) && doc.starts_sentence(m.at) && !named(m));
+    if !separate && !complete && !stepped && !(introduced && !same_noun && !markers.iter().any(|m| modifies(tokens, m)))
+    {
         return false;
     }
     // 앞의 항목은 명사뿐이고 마지막에만 서술어가 있으면 문장 하나다. "첫째 우유, 둘째 빵을 사야 해요"
@@ -550,15 +574,23 @@ fn introduced(tokens: &[Token], at: usize) -> bool {
 fn number(doc: &mut Doc, markers: &[Marker], first: usize, end: usize) {
     // 명사나 "하기"로 끝난 항목에는 마침표를 찍지 않는다.
     let ends = markers.iter().skip(1).map(|m| m.at).chain([end]);
+    // "벗긴다", "넣는다"처럼 짧게 적은 차례에도 찍지 않는다.
+    let terse = |last: &Token| last.key.ends_with('다') && !last.key.ends_with("니다");
+    let terse = ends.clone().all(|end| terse(&doc.tokens[end - 1]));
     for (marker, end) in markers.iter().zip(ends) {
         let single = doc.tokens[marker.at + marker.len..end - 1].iter().all(|t| !t.ends());
         // "빨래"의 "래"는 어미가 아니다. 낱말 하나인 항목은 명사로 본다.
         let verb = doc.tokens[end - 1].key.ends_with(['다', '요', '죠', '까']);
         let short = end - marker.at - marker.len == 1 && !verb;
         let last = &mut doc.tokens[end - 1];
-        if single && has_hangul(&last.key) && &*last.tail == "." && (short || !may_end_clause(&last.key)) {
+        if single && has_hangul(&last.key) && &*last.tail == "." && (terse || short || !may_end_clause(&last.key)) {
             last.set_tail("", KIND);
         }
+    }
+    // 앞의 글이 제목이면 문장이 아니다. "삼각김밥 맛있게 먹는 방법"
+    let title = markers[0].at.checked_sub(1).map(|at| &mut doc.tokens[at]);
+    if let Some(title) = title.filter(|t| terse && &*t.tail == "." && !may_end_clause(&t.key)) {
+        title.set_tail("", KIND);
     }
     if let Some(next) = doc.tokens.get_mut(end).filter(|t| t.lead == Break::None) {
         next.lead = Break::Blank;

@@ -38,6 +38,8 @@ pub(super) struct Pausing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Front {
     typed: String,
+    /// `typed`에서 뺀 문장 부호까지 있는 글.
+    marked: String,
     plain: String,
 }
 
@@ -60,13 +62,13 @@ impl Tidying {
     /// 정리를 마친 자리를 적는다. 글이 길어지면 여기까지는 그대로 둔다.
     pub(super) fn note_done(&mut self, typing: &Typing) {
         if self.pausing.told.is_some() && self.pausing.told == typing.told_whole(false) {
-            let (typed, plain) = (typing.typed().to_owned(), typing.plain().to_owned());
-            self.pausing.done = Some(Front { typed, plain });
+            let [typed, marked, plain] = [typing.typed(), typing.marked(), typing.plain()].map(str::to_owned);
+            self.pausing.done = Some(Front { typed, marked, plain });
         }
     }
 
     /// 모두 확정하고 쉬고 있으면 말한 글 전체를 정리한다. `room`은 그 입력란이다.
-    pub(super) fn rest(&mut self, typing: &Typing, room: Room, now: u64, steps: &mut Vec<Step>) {
+    pub(super) fn rest(&mut self, typing: &mut Typing, room: Room, now: u64, steps: &mut Vec<Step>) {
         if self.arranging.is_some() {
             return;
         }
@@ -122,7 +124,8 @@ impl Tidying {
     fn part_to_ask(&mut self, typing: &Typing, told: &str) -> String {
         let after = |front: &Front| {
             let rest = typing.plain().strip_prefix(front.plain.as_str())?;
-            typing.typed().starts_with(&front.typed).then(|| typing.ended(rest))
+            let stands = typing.typed().starts_with(&front.typed) && typing.marked().starts_with(&front.marked);
+            stands.then(|| typing.ended(rest))
         };
         let mut rest = self.pausing.front.as_ref().and_then(after);
         if rest.is_none() {
@@ -140,7 +143,7 @@ impl Tidying {
     /// 쉴 때 맡긴 물음 `asked`의 답이 왔다.
     pub(super) fn told(
         &mut self,
-        typing: &Typing,
+        typing: &mut Typing,
         asked: Arranging,
         answer: &Answer,
         unsure: bool,
@@ -177,7 +180,7 @@ impl Tidying {
         self.pausing.front.is_some()
     }
 
-    fn put_told(&mut self, typing: &Typing, text: &str, room: Room, steps: &mut Vec<Step>) {
+    fn put_told(&mut self, typing: &mut Typing, text: &str, room: Room, steps: &mut Vec<Step>) {
         let broken = text.contains('\n');
         if broken && room.lines && room.waits && self.ear.end.is_none() {
             self.pausing.doubt = Some(text.to_owned());
@@ -185,7 +188,7 @@ impl Tidying {
             if self.ear.end.is_none() {
                 self.pausing.put = Some((typing.typed().to_owned(), text.to_owned()));
             }
-            let front = self.pausing.front.as_ref().map_or(0, |front| front.typed.len());
+            let front = self.pausing.front.as_ref().map_or([0, 0], |front| [front.typed.len(), front.marked.len()]);
             self.put_after(typing, front, text, steps);
         }
     }

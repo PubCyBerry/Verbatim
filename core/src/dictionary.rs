@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::lexicon,
+    refine::Edit,
     sound,
     speaker::{Word, locate},
+    state::Said,
     text::unspaced,
 };
 
@@ -108,16 +110,34 @@ pub fn correct(text: &str, words: &[Word], entries: &[Entry]) -> Option<(String,
     if fixes.is_empty() {
         return None;
     }
+    let fixed = replace(text, &fixes);
+    let words = rewrite(text, &fixed, words, &fixes);
+    Some((fixed, words))
+}
+
+/// 말한 그대로의 글을 사전의 단어로 고치고, 다듬은 곳을 고친 글에 맞춰 옮긴다. 다듬은 말과 겹치는 곳은 고치지 않는다. 고칠 것이 없으면
+/// `None`.
+pub fn correct_refined(said: &Said, entries: &[Entry]) -> Option<Said> {
+    let mut fixes = find(&said.text, entries);
+    fixes.retain(|fix| !said.edits.iter().any(|edit| edit.start < fix.end && fix.start < edit.end));
+    if fixes.is_empty() {
+        return None;
+    }
+    let text = replace(&said.text, &fixes);
+    let words = rewrite(&said.text, &text, &said.words, &fixes);
+    let edit = |edit: &Edit| Edit { start: moved(edit.start, &fixes), end: moved(edit.end, &fixes), ..edit.clone() };
+    Some(Said { edits: said.edits.iter().map(edit).collect(), text, words, ..said.clone() })
+}
+
+fn replace(text: &str, fixes: &[Fix]) -> String {
     let mut fixed = String::new();
     let mut end = 0;
-    for fix in &fixes {
+    for fix in fixes {
         fixed += &text[end..fix.start];
         fixed += fix.word;
         end = fix.end;
     }
-    fixed += &text[end..];
-    let words = rewrite(text, &fixed, words, &fixes);
-    Some((fixed, words))
+    fixed + &text[end..]
 }
 
 fn find<'a>(text: &str, entries: &'a [Entry]) -> Vec<Fix<'a>> {
@@ -181,8 +201,39 @@ fn sounding<'a, 'b>(names: &[&'b Pattern<'a>], text: &str, letters: &[Letter]) -
     (!same && !first.differs_by_a_common_word(letters)).then_some(first)
 }
 
+/// `word`를 사전에 넣고 `forms`를 "다르게 적히는 말"에 더한 항목. 이미 있는 단어면 새 표기만 더한다. 달라질 것이 없으면 `None`이다.
+///
+/// 흔한 낱말은 다른 뜻으로 쓴 곳까지 바꾸므로 넣지 않는다. 다른 단어의 표기도 넣지 않는다.
+pub fn learn(entries: &[Entry], word: &str, forms: &[String]) -> Option<Entry> {
+    let known = entries.iter().find(|entry| entry.word == word);
+    let mut entry = known.cloned().unwrap_or_else(|| Entry { word: word.to_owned(), heard: Vec::new() });
+    for form in forms {
+        if can_be_heard(entries, word, form) && !entry.heard.contains(form) {
+            entry.heard.push(form.clone());
+        }
+    }
+    (known != Some(&entry)).then_some(entry)
+}
+
+/// `form`을 `word`의 "다르게 적히는 말"로 넣어도 되는지 여부. 그대로 맞는 말일 수 있는 것은 넣지 않는다.
+///
+/// 앱의 낱말 목록에 있는 말, 사전의 다른 단어와 그 표기, "손 이사"처럼 다른 사람일 수 있는 성과 직함이 그렇다.
+pub fn can_be_heard(entries: &[Entry], word: &str, form: &str) -> bool {
+    let letters: String = form.split_whitespace().collect();
+    let long = letters.chars().nth(1).is_some();
+    let mut others = entries.iter().filter(|other| other.word != word);
+    let taken = others.any(|other| other.word == form || other.heard.iter().any(|heard| heard == form));
+    let titled = is_titled(&letters, &TITLES) || is_titled(&letters, &JOBS);
+    form != word && long && !is_common(&letters) && !titled && !taken
+}
+
+/// `word`가 이름이나 용어로 보여 사전에 넣을 만한지 여부. 흔한 낱말과 한 글자는 아니다.
+pub fn is_worth_listing(word: &str) -> bool {
+    word.chars().nth(1).is_some() && !word.split_whitespace().all(is_common)
+}
+
 /// 앱의 낱말 목록에 있거나, 목록에 있는 두 낱말을 붙인 말인지 여부.
-fn is_common(word: &str) -> bool {
+pub(crate) fn is_common(word: &str) -> bool {
     let listed = lexicon::contains;
     let long = |part: &str| part.chars().nth(1).is_some();
     let mut splits = word.char_indices().skip(1).map(|(at, _)| word.split_at(at));
@@ -282,7 +333,7 @@ impl Pattern<'_> {
 }
 
 /// `after`의 앞에서 단어가 끝나는지 여부. 조사는 단어에 넣지 않는다.
-fn ends_word(after: &str) -> bool {
+pub(crate) fn ends_word(after: &str) -> bool {
     if !after.starts_with(char::is_alphanumeric) {
         return true;
     }
@@ -351,23 +402,24 @@ fn lowercase(text: impl Iterator<Item = char>) -> bool {
     word.peek().is_some() && word.all(char::is_lowercase)
 }
 
+/// `at`을 고친 글에서의 위치로 바꾼다. 고친 말의 안쪽을 가리키면 그 말의 끝으로 본다.
+fn moved(at: usize, fixes: &[Fix]) -> usize {
+    let mut shift = 0;
+    for fix in fixes {
+        if at <= fix.start {
+            break;
+        }
+        shift += fix.word.len() as isize - (fix.end - fix.start) as isize;
+        if at < fix.end {
+            return (fix.end as isize + shift) as usize;
+        }
+    }
+    (at as isize + shift) as usize
+}
+
 /// 단어 타임스탬프의 글을 고친 글에 맞춘다. 단어 여러 개에 걸쳐 고친 말은 단어 하나로 합친다.
 fn rewrite(text: &str, fixed: &str, words: &[Word], fixes: &[Fix]) -> Vec<Word> {
     let Some(starts) = locate(text, words) else { return words.to_vec() };
-    // 고친 글에서의 위치. 고친 말의 안쪽을 가리키면 그 말의 끝으로 본다.
-    let moved = |at: usize| {
-        let mut shift = 0;
-        for fix in fixes {
-            if at <= fix.start {
-                break;
-            }
-            shift += fix.word.len() as isize - (fix.end - fix.start) as isize;
-            if at < fix.end {
-                return (fix.end as isize + shift) as usize;
-            }
-        }
-        (at as isize + shift) as usize
-    };
     let mut merged: Vec<(usize, usize, Word)> = Vec::new();
     for (word, &start) in words.iter().zip(&starts) {
         let end = start + word.text.trim().len();
@@ -380,8 +432,35 @@ fn rewrite(text: &str, fixed: &str, words: &[Word], fixes: &[Fix]) -> Vec<Word> 
     }
     merged
         .into_iter()
-        .map(|(start, end, word)| Word { text: fixed[moved(start)..moved(end)].to_owned(), ..word })
+        .map(|(start, end, word)| Word { text: fixed[moved(start, fixes)..moved(end, fixes)].to_owned(), ..word })
         .collect()
+}
+
+#[cfg(test)]
+mod learn_tests {
+    use super::*;
+
+    fn entry(word: &str, heard: &[&str]) -> Entry {
+        Entry { word: word.to_owned(), heard: heard.iter().map(|&form| form.to_owned()).collect() }
+    }
+
+    #[test]
+    fn forms_are_added_to_the_word_except_common_ones() {
+        let forms = |forms: &[&str]| forms.iter().map(|&form| form.to_owned()).collect::<Vec<_>>();
+        let learned = learn(&[], "기안서", &forms(&["기안소", "기한", "안", "기안서", "기 안서", "손 이사", "기안소"]));
+        assert_eq!(learned, Some(entry("기안서", &["기안소", "기 안서"])));
+        let known = [entry("기안서", &["기안소"]), entry("기안석", &["귀안서"])];
+        assert_eq!(learn(&known, "기안서", &forms(&["기한소"])), Some(entry("기안서", &["기안소", "기한소"])));
+        // 이미 있거나 다른 단어의 표기면 바꾸지 않는다.
+        assert_eq!(learn(&known, "기안서", &forms(&["기안소", "귀안서", "기안석"])), None);
+        assert_eq!(correct("기한소를 봐.", &[], &[entry("기안서", &["기한소"])]).unwrap().0, "기안서를 봐.");
+    }
+
+    #[test]
+    fn names_are_worth_listing_and_common_words_are_not() {
+        assert!(["기안서", "이펭 축제", "Verbatim"].iter().all(|word| is_worth_listing(word)));
+        assert!(["기한", "운동장", "안", ""].iter().all(|word| !is_worth_listing(word)));
+    }
 }
 
 #[cfg(test)]

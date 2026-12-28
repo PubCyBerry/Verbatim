@@ -9,6 +9,7 @@ use super::{
     BEFORE, Edit, Field, Reading, Site, Typing,
     arranging::Room,
     listing::Listing,
+    marks::Marks,
     pen::{Grip, Line, Pen, Written},
     spacing::{Around, LIST},
     swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
@@ -1972,6 +1973,9 @@ const MARKS: [char; 3] = ['~', '?', '!'];
 const BEHIND: &str = "앞말 ";
 const AHEAD: &str = "뒷말";
 
+/// 문장 부호를 빼지 않는다.
+const NO_MARKS: Marks = Marks { stop: false, exclamation: false, ellipsis: false };
+
 const FIELD: Field = Field {
     secret: false,
     password: false,
@@ -1980,6 +1984,7 @@ const FIELD: Field = Field {
     web: false,
     style: super::spacing::Style::Prose,
     drops_stop: true,
+    marks: NO_MARKS,
 };
 
 /// 실패를 까닭마다 하나씩 모은다. 가장 짧은 순서를 남긴다.

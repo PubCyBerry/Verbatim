@@ -423,6 +423,11 @@ pub fn on_start(env: &mut JNIEnv) {
     drop(READY.1.wait_timeout_while(ready, FIRST_WAIT, |ready| !*ready).unwrap());
 }
 
+/// 설정을 연다. 아직 그리지 않았으면 처음부터 설정이 보인다. 옛 화면은 이미 열려 있을 때만 옮겨 간다.
+pub fn open_settings() {
+    if active() { receive(Event::OpenSettings) } else { controller().view.answer(Event::OpenSettings) }
+}
+
 /// 화면이 처음 상태를 받아 그릴 때까지 기다린다. 그 전에 파일을 받아쓰기 시작하면 화면은 전부터 받아쓰던 것으로 보고 기록을 열지 않는다. 옛
 /// 화면이면 기다리지 않는다.
 pub fn wait_until_drawn() {
@@ -639,6 +644,7 @@ fn follow(env: &mut JNIEnv) -> JniResult<()> {
             Order::Feel(haptic) => platform::feel(haptic),
             Order::Leave => platform::leave(),
             Order::Edit(field) => field::apply(env, field)?,
+            Order::CarryField(x, y) => field::carry(env, (x, y))?,
             Order::Select(selection) => selection::apply(env, selection)?,
             Order::SlideSelection(by) => selection::slide(env, by)?,
         }

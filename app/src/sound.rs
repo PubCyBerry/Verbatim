@@ -146,12 +146,15 @@ pub fn to_floats(bytes: &[u8], encoding: i32, out: &mut Vec<f32>) -> bool {
     true
 }
 
-/// 파일을 모두 풀어 소리와 끝난 까닭을 돌려준다. 짧은 파일에만 쓴다.
-pub fn read_all(source: &mut dyn SoundSource) -> (Vec<f32>, Ended) {
+/// 파일을 모두 풀어 소리와 끝난 까닭을 돌려준다. 짧은 파일에만 쓴다. `give_up`이 참이 되면 거기까지만 푼다.
+pub fn read_all(source: &mut dyn SoundSource, give_up: impl Fn() -> bool) -> (Vec<f32>, Ended) {
     let mut pcm = Vec::new();
     loop {
         if let Step::Done(ended) = source.read(&mut pcm) {
             return (pcm, ended);
+        }
+        if give_up() {
+            return (pcm, Ended::Cut);
         }
     }
 }

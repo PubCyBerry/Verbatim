@@ -21,6 +21,9 @@ pub const USUAL: usize = 15 * SAMPLE_RATE;
 /// 긴 앞 구간은 뒤쪽만 잘라 듣는다. 이보다 짧게 남으면 듣지 않는다.
 const SHORTEST: usize = 3 * SAMPLE_RATE;
 
+/// 고친 글의 글자 수가 이만큼까지 달라지는 것은 짧은 글에서도 받아들인다. 이름 하나를 고친 만큼이다.
+const FEW_LETTERS: usize = 6;
+
 /// 1 ms의 샘플 수.
 const PER_MS: usize = SAMPLE_RATE / 1_000;
 
@@ -29,7 +32,7 @@ const PER_MS: usize = SAMPLE_RATE / 1_000;
 pub struct Spoken {
     pub id: i32,
     pub pcm: Vec<f32>,
-    /// 모델이 적은 그대로의 글. 사전이나 자동 포맷으로 고친 글을 넣으면 음성과 어긋난다.
+    /// 모델이 적은 글. 잘못 들은 말을 고친 글로 바꿀 수 있지만([`reworded`](Self::reworded)), 말한 것을 뺀 글을 넣으면 음성과 어긋난다.
     pub text: String,
     /// 받아쓴 언어의 코드. 모르면 `None`.
     pub language: Option<String>,
@@ -38,6 +41,16 @@ pub struct Spoken {
 }
 
 impl Spoken {
+    /// 같은 음성의 글을 고친 것. 모델은 앞의 글에 적힌 이름을 이어지는 글에도 적는다.
+    ///
+    /// 글자 수가 많이 달라졌으면 말한 것과 다른 글로 보고 `None`을 돌려준다. 음성에 없는 말이 있거나 있는 말이 빠지면 뒤의 글도 틀려진다.
+    pub fn reworded(&self, text: &str, words: Vec<Word>) -> Option<Self> {
+        let (before, after) = (count_letters(&self.text), count_letters(text));
+        let close = after > 0 && before.abs_diff(after) <= FEW_LETTERS.max(before / 4);
+        let (text, language) = (text.trim().to_owned(), self.language.clone());
+        close.then(|| Self { id: self.id, pcm: self.pcm.clone(), text, language, words })
+    }
+
     /// 끝에서 `samples`개까지에 온전히 들어가는 첫 단어의 자리와, 그 앞에서 자를 시각(ms). 단어의 시각이 없거나 너무 짧으면 `None`.
     fn cut(&self, samples: usize) -> Option<(usize, usize)> {
         let ms = |samples: usize| i64::try_from(samples / PER_MS).ok();
@@ -69,7 +82,7 @@ fn count_letters(text: &str) -> usize {
 }
 
 /// 이어서 말한 구간들. 오래된 것부터 있다.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Before {
     spoken: Vec<Arc<Spoken>>,
 }
@@ -183,6 +196,19 @@ mod tests {
 
     fn ids(spoken: &[Arc<Spoken>]) -> Vec<i32> {
         spoken.iter().map(|spoken| spoken.id).collect()
+    }
+
+    #[test]
+    fn a_text_that_lost_what_was_said_is_not_used() {
+        let spoken =
+            Spoken {
+                id: 3, pcm: vec![0.5; 8], text: "입행 축제는 언제 해요?".to_owned(), ..Spoken::default()
+            };
+        let reworded = |text: &str| spoken.reworded(text, Vec::new());
+        let fixed = reworded("이펭 축제는 언제 해요?").unwrap();
+        assert_eq!((fixed.id, fixed.pcm.len(), fixed.text.as_str()), (3, 8, "이펭 축제는 언제 해요?"));
+        assert!(reworded("이펭").is_none() && reworded("").is_none());
+        assert!(reworded(&"이펭 축제는 언제 해요? ".repeat(2)).is_none());
     }
 
     #[test]

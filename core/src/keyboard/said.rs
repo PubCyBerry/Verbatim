@@ -9,6 +9,9 @@ use std::ops::{Deref, Range};
 pub struct Said {
     text: String,
     plain: String,
+    /// `text`와 `plain`에서 입력란에 넣지 않은 문장 부호까지 있는 것. 규칙과 언어 모델은 이것을 읽는다.
+    marked: String,
+    marked_plain: String,
     /// 지우지 못해 남긴 글이 있는 범위. `text`의 것과 `plain`의 것이다.
     doubled: Vec<[Range<usize>; 2]>,
 }
@@ -16,13 +19,21 @@ pub struct Said {
 impl Said {
     /// 글을 이어 넣었다.
     pub fn push(&mut self, text: &str) {
-        self.push_tidied(text, text);
+        self.push_marked([text, text], [text, text]);
     }
 
     /// `plain`을 다듬은 글을 이어 넣었다.
+    #[cfg(test)]
     pub fn push_tidied(&mut self, text: &str, plain: &str) {
+        self.push_marked([text, text], [plain, plain]);
+    }
+
+    /// [`Self::push`]와 같고, 둘째 것은 입력란에 넣지 않은 문장 부호까지 있는 글이다. `plain`은 다듬기 전의 것이다.
+    pub fn push_marked(&mut self, [text, marked]: [&str; 2], [plain, marked_plain]: [&str; 2]) {
         self.text += text;
+        self.marked += marked;
         self.plain += plain;
+        self.marked_plain += marked_plain;
     }
 
     /// 넣은 글 전체를 `text`로 바꿨다.
@@ -31,9 +42,10 @@ impl Said {
         self.push(text);
     }
 
-    /// 넣은 글 전체를 `text`로 정리했다. 다듬기 전의 글은 그대로다.
-    pub fn retell(&mut self, text: &str) {
+    /// 넣은 글 전체를 `text`로 정리했다. `marked`는 뺀 문장 부호까지 있는 것이다. 다듬기 전의 글은 그대로다.
+    pub fn retell(&mut self, text: &str, marked: &str) {
         text.clone_into(&mut self.text);
+        marked.clone_into(&mut self.marked);
         self.doubled.clear();
     }
 
@@ -44,6 +56,7 @@ impl Said {
         {
             self.plain.pop();
         }
+        self.forget_marks();
         let (text, plain) = (self.text.len(), self.plain.len());
         self.doubled.retain(|[a, b]| a.end <= text && b.end <= plain);
     }
@@ -56,6 +69,7 @@ impl Said {
             said.insert_str(at, text);
             at..at + text.len()
         });
+        self.forget_marks();
         self.doubled.push(ranges);
     }
 
@@ -88,6 +102,7 @@ impl Said {
     pub fn mend(&mut self) {
         (self.text, self.plain) = (self.single(), self.without(&self.plain, 1));
         self.doubled.clear();
+        self.forget_marks();
     }
 
     /// 남긴 글을 지우지 않기로 했다.
@@ -95,15 +110,40 @@ impl Said {
         self.doubled.clear();
     }
 
+    /// 입력란의 글을 따로 고쳐, 넣지 않은 문장 부호의 자리를 알 수 없다. 넣은 글을 그대로 읽게 한다.
+    fn forget_marks(&mut self) {
+        self.marked.clone_from(&self.text);
+        self.marked_plain.clone_from(&self.plain);
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.plain.clear();
+        self.marked.clear();
+        self.marked_plain.clear();
         self.doubled.clear();
     }
 
     /// 다듬기 전의 글.
     pub fn plain(&self) -> &str {
         &self.plain
+    }
+
+    /// 입력란에 넣지 않은 문장 부호까지 있는 글.
+    pub fn marked(&self) -> &str {
+        &self.marked
+    }
+
+    /// [`Self::marked`]를 다듬기 전의 글.
+    pub fn marked_plain(&self) -> &str {
+        &self.marked_plain
+    }
+
+    /// 다듬기 전의 글로 되돌렸다.
+    pub fn revert(&mut self) {
+        self.text.clone_from(&self.plain);
+        self.marked.clone_from(&self.marked_plain);
+        self.doubled.clear();
     }
 }
 

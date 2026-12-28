@@ -42,6 +42,7 @@ use verbatim_core::{
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
         listing::Listing,
+        marks::Marks,
         nearest,
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap},
@@ -1156,7 +1157,8 @@ impl Keyboard {
             // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
             let free = self.asking.is_none();
             let tidies = self.readable && free && controller().can_tidy();
-            self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies));
+            // 사전의 단어에 든 부호는 그 말의 일부다.
+            self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies).spare(&self.words));
             revive::hush();
             self.tidying.speak(controller().view.settings().language.as_deref());
             (self.stale, self.warmed) = (false, tidies.then_some(false));
@@ -1579,11 +1581,11 @@ impl Keyboard {
         fixed.swap.place == Place::Behind && typed == Some(fixed.swap.from.as_str())
     }
 
-    /// 끝 마침표를 넣지 않는 입력란이면 고친 글의 끝 마침표를 뺀다. 뺀 마침표도 돌려준다.
+    /// 문장 부호를 넣지 않는 입력란이면 고친 글에서도 뺀다. 그 뒤에 넣지 않은 마침표도 돌려준다.
     fn trim(&self, fixed: Fixed) -> (Fixed, Option<char>) {
-        let Some(typing) = self.typing.as_ref().filter(|_| self.is_dictated(&fixed)) else { return (fixed, None) };
+        let trims = self.is_dictated(&fixed) && !fixed.names_marks();
+        let Some(typing) = self.typing.as_ref().filter(|_| trims) else { return (fixed, None) };
         let (text, stop) = typing.trimmed(fixed.undo.now());
-        let text = text.to_owned();
         (fixed.with_text(&text), stop)
     }
 
@@ -2803,7 +2805,9 @@ impl Keyboard {
         let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
         self.ours = site.package == PACKAGE;
         editor.learns &= editor.field.keeps(self.ours);
+        // 끝 마침표는 규칙과 언어 모델이 읽는 글에서도 따로 다룬다. 끊긴 말의 뒤에 붙은 마침표를 알려 주지 않기 위해서다.
         editor.field.drops_stop = controller().view.settings().drop_stop;
+        editor.field.marks = if editor.field.drops_stop { Marks::ENDS } else { Marks::default() };
         self.accepted = if editor.field.password { Vec::new() } else { accepted_kinds(env, info)? };
         let mut stays = self.site.stays(&site, again || turned);
         (self.site, self.field) = (site, editor.field);

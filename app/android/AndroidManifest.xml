@@ -21,6 +21,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- 이어 가는 동안의 상태와 멈춤 버튼을 알림으로 보여 준다. 거부해도 이어 간다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 듣는 동안 그 알림을 상태 표시줄에 늘 보여 준다(Android 16부터). -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
     <application
@@ -67,6 +69,17 @@
                 <data android:mimeType="application/ogg" />
             </intent-filter>
         </activity-alias>
+        <!-- 다른 앱으로 보내는 파일의 복사본만 내준다. 공유할 때 읽기를 허락한 주소만 열 수 있다. -->
+        <provider
+            android:name=".Sent"
+            android:authorities="dev.verbatim.demo.sent"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- 시스템의 키보드 설정에서 앱의 설정을 여는 이름. voice_keyboard.xml이 가리킨다. 다른 앱도 열 수 있으므로 extra는 읽지 않는다. -->
+        <activity-alias
+            android:name=".Settings"
+            android:exported="true"
+            android:targetActivity=".MainActivity" />
         <!-- 클래스는 모두 xtask가 만들고 메서드의 내용은 Rust에 있다. 아이콘은 알림에 쓴다. -->
         <service
             android:name=".WorkService"

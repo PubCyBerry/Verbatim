@@ -43,6 +43,8 @@ pub struct Store {
     pub toast: RwSignal<Option<Toast>>,
     /// 되돌린 글을 보여 주려고 받아쓰는 화면을 다시 연 횟수.
     pub reopened: RwSignal<u32>,
+    /// 시스템의 키보드 설정에서 앱의 설정을 연 횟수.
+    pub settings_opened: RwSignal<u32>,
     /// 화면 위에 열려 있는 창. 끝이 맨 위의 것이다.
     pub windows: RwSignal<Vec<RwSignal<bool>>>,
     pub look: RwSignal<Look>,
@@ -97,6 +99,7 @@ impl Store {
             asks: StoredValue::default(),
             toast: RwSignal::default(),
             reopened: RwSignal::default(),
+            settings_opened: RwSignal::default(),
             windows: RwSignal::default(),
             look: RwSignal::default(),
             shown: StoredValue::default(),
@@ -134,14 +137,21 @@ impl Store {
             Event::Record(record) => self.record.set(Some(*record)),
             // 찾기를 닫은 뒤에 뒤늦게 올 수 있다.
             Event::Found(found) if self.asks.get_value() => self.found.set(Some(found)),
-            // 음성 파일을 받아쓰는 것은 새 화면에만 있다.
-            Event::Found(_) | Event::Written { .. } => {}
+            // 글을 고치거나 다시 정리하는 것과 음성 파일을 받아쓰는 것은 새 화면에만 있다.
+            Event::Found(_)
+            | Event::Alike(_)
+            | Event::Spellings { .. }
+            | Event::SpellingsFixed(_)
+            | Event::Fixed { .. }
+            | Event::Tidied { .. }
+            | Event::Written { .. } => {}
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Phrases(phrases) => self.phrases.set(phrases),
             Event::Notice(text) => self.toast.set(Some(Toast { text, undo: None })),
             Event::Look(look) => self.look.set(look),
             Event::Back => bridge::press_back(),
             Event::Reopen => self.reopened.update(|count| *count += 1),
+            Event::OpenSettings => self.settings_opened.update(|count| *count += 1),
         }
     }
 

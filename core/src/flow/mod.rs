@@ -24,7 +24,7 @@ use crate::{
 };
 use layout::Layout;
 use layout::Size;
-pub use story::{Block, Frame, Hit, Story, Tone, View};
+pub use story::{Align, Block, Frame, Hit, Story, Tone, View};
 pub use track::{Track, Way};
 
 /// 빠지는 말에 줄을 긋는 시간. 그동안 나머지는 멈춰 있고, 다 그으면 한꺼번에 움직인다.

@@ -44,8 +44,8 @@ pub fn in_use(state: &State, model: Model) -> bool {
 /// 고를 때 비교하는 값.
 pub fn specs(state: &State, model: Model) -> Vec<Fact> {
     let size = Fact::new("용량", state.storage_text(model));
-    if let Some(writer) = model.writer {
-        return vec![Fact::new("라이선스", writer.license.name), size];
+    if model.writer.is_some() {
+        return vec![size];
     }
     if model.is_diarizer() {
         return vec![Fact::new("구분하는 화자", format!("{DIARIZER_MAX_SPEAKERS}명까지")), size];
@@ -183,11 +183,7 @@ impl Body for Detail {
             let thinks = Row::new(3, "답하기 전에 생각하기").detail(writer.thinking_note());
             stack.block(vec![thinks.switch(state.settings.thinks(model))], &mut self.living, room);
             stack.space(12.0, room);
-            let license = &writer.license;
-            stack.words(Id::one("terms"), license.terms, CAPTION, room.colors.ink_2, room);
-            // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
-            stack.space(12.0, room);
-            let open = ask(Command::OpenUrl(license.url.to_owned()));
+            let open = ask(Command::OpenUrl(writer.license.url.to_owned()));
             stack.items.push(link(Id::one("license"), "라이선스 전문", (stack.left, stack.y), CAPTION, open, room));
             stack.y += room.metrics(CAPTION).line;
             stack.space(20.0, room);

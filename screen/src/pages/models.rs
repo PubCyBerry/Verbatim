@@ -23,8 +23,11 @@ const BETWEEN: f32 = 8.0;
 
 const ICON: f32 = 24.0;
 
-/// 음성 파일을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
-const LATER: &str = "모델을 바꾸면 파일을 다 받아쓴 뒤에 바뀝니다";
+/// 음성 파일이나 녹음을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
+const LATER: &str = "모델을 바꾸면 지금 하는 받아쓰기가 끝난 뒤에 바뀝니다";
+
+/// 글 고치기의 모델을 고르는 데 도움이 되는 글.
+const LIGHTER: &str = "메모리가 모자라 Gemma 4 E2B를 열지 못하면 Raon-1 nano를 쓰세요. 메모리를 덜 쓰지만 더 느리고, 자동 포맷에는 쓰이지 않습니다.";
 
 #[derive(Default)]
 pub struct Models {
@@ -37,7 +40,7 @@ impl Page for Models {
         stack.back("모델", room);
         // 견줄 것이 있어야 한다.
         if compare::models(data).nth(1).is_some() {
-            let row = Row::new(0, "내 목소리로 견주기").opens(Act::Open(PageName::Compare));
+            let row = Row::new(0, "음성 모델 비교").opens(Act::Open(PageName::Compare));
             stack.space(16.0, room);
             stack.block(vec![row], &mut self.living, room);
         }
@@ -53,6 +56,9 @@ impl Page for Models {
             // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
             if number == 0 && data.state.importing.is_some() {
                 stack.words(Id::one("later"), LATER, CAPTION, room.colors.ink_2, room);
+            }
+            if models[0] == catalog::DEFAULT_WRITER {
+                stack.words(Id::one("lighter"), LIGHTER, CAPTION, room.colors.ink_2, room);
             }
             for (i, &model) in models.iter().enumerate() {
                 self.row(model, number, i + 1 < models.len(), data, &mut stack, room);
@@ -187,7 +193,7 @@ mod tests {
             state.model_mut(model).file.installed = true;
         }
         let offers = |state: &State| {
-            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "내 목소리로 견주기")
+            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "음성 모델 비교")
         };
         assert!(!offers(&state));
         state.model_mut(catalog::ALL[1]).file.installed = true;
@@ -223,7 +229,7 @@ mod tests {
             for model in catalog::every() {
                 assert!(named(model.title()).clicks, "{}", model.title());
             }
-            named(format!("{}, 사용 중, 라이선스 LFM Open License v1.0", writer.title()));
+            named(format!("{}, 사용 중", writer.title()));
             named(format!("{}, 받는 중", moving.title()));
             named(format!("{}, 추천, 받지 않음", catalog::DEFAULT_WRITER.title()));
             named(format!("{}, 받지 않음", catalog::DIARIZER.title()));

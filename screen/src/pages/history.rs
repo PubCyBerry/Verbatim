@@ -9,6 +9,7 @@ use std::{
 use verbatim_core::{
     flow::{Track, Way},
     fmt,
+    haptic::Haptic,
     ipc::{Command, Event},
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
     record::{Source, Summary},
@@ -19,7 +20,7 @@ use verbatim_core::{
 use crate::{
     data::Data,
     item::{Act, Enter, Field, Id, Item, Keys, Live, Look, Order, Press, Role},
-    page::{Page, PageName, Plan, Room},
+    page::{Page, PageName, Plan, Room, Window},
     stage::{Next, Time},
     widgets::{BODY, Side, Stack, Words, icon_button, text},
 };
@@ -130,6 +131,7 @@ impl Page for History {
                 Vec::new()
             }
             "record" => open_record(number, data),
+            "held" => hold_record(number, data),
             _ => Vec::new(),
         }
     }
@@ -331,7 +333,7 @@ fn row_height(lines: usize, room: &mut Room) -> f32 {
     room.dp(PAD) * 2.0 + body * lines as f32 + room.dp(APART) + caption
 }
 
-/// 기록 하나의 줄. 누르면 페이지가 `Act::Own("record", 번호)`를 받으므로 [`open_record`]로 연다. `lined`면 아래에 선을 긋는다.
+/// 기록 하나의 줄. 누르면 페이지가 `Act::Own("record", 번호)`를 받으므로 [`open_record`]로 열고, 길게 누르면 `"held"`를 받으므로 [`hold_record`]를 한다. `lined`면 아래에 선을 긋는다.
 pub fn record_row(
     summary: &Summary,
     (left, top, width): (f32, f32, f32),
@@ -344,6 +346,7 @@ pub fn record_row(
     facts.extend((summary.speakers > 1).then(|| format!("화자 {}명", summary.speakers)));
     facts.extend((summary.source == Source::Keyboard).then(|| "키보드".to_owned()));
     facts.extend(summary.file.then(|| "파일".to_owned()));
+    facts.extend(summary.again.then(|| "다시 받아씀".to_owned()));
     let name = format!("{}, {}", preview.text, facts.join(", "));
     let facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
 
@@ -364,9 +367,21 @@ pub fn record_row(
         }
     });
     let rect = Rect::new(left - out, top, width + out * 2.0, height);
-    Item::new(Id("record", summary.id), rect, look)
+    let mut item = Item::new(Id("record", summary.id), rect, look)
         .act(Act::Own("record", summary.id), Press::Wide)
-        .node(Role::Button, name)
+        .node(Role::Button, name);
+    item.hold = Some(Act::Own("held", summary.id));
+    item
+}
+
+/// 목록에서 기록을 길게 누르면 할 수 있는 일을 보여 준다.
+pub fn hold_record(id: u64, data: &Data) -> Vec<Act> {
+    let feel = Act::Do(Order::Feel(Haptic::Threshold));
+    if data.state.session.as_ref().is_some_and(|session| session.record == id) {
+        // 말하는 중인 기록은 지우거나 보낼 수 없다.
+        return if data.state.dictating() { Vec::new() } else { vec![feel, Act::Show(Window::Listed(id))] };
+    }
+    vec![feel, Act::Offer(id)]
 }
 
 /// 글이 차지하는 줄의 수. 글자 수만 보아 알 수 있으면 재지 않는다.

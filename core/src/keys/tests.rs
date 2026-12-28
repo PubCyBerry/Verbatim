@@ -1448,7 +1448,7 @@ fn hiding_the_language_key_widens_the_space_bar() {
     for layer in [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More] {
         for kind in [Kind::Text, Kind::Email, Kind::Url, Kind::Password] {
             let mut boards = vec![Board::new(layer, kind, true), Board::new(layer, kind, false)];
-            boards.extend([true, false].map(|numbers| Board::cheonjiin(kind, numbers)));
+            boards.push(Board::cheonjiin(kind));
             for board in boards {
                 let bare = board.clone().without_language();
                 assert_eq!((bare.keys().len(), bare.find(Code::Language)), (board.keys().len() - 1, None));

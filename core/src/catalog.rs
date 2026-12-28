@@ -85,6 +85,15 @@ pub struct WriterSpec {
 }
 
 impl WriterSpec {
+    /// 열기 전에 비어 있어야 하는 메모리. `bundled`는 [`bundle_bytes`](Self::bundle_bytes)의 파일로 여는지 여부다.
+    ///
+    /// 그 파일로 열면 가중치는 모두 파일에서 읽은 것이라, 시스템이 모자랄 때 버리고 다시 읽을 수 있다. 그래서 절반만 센다. 새로 차지하는
+    /// 메모리는 Gemma 4가 60 MB, 가장 많은 Qwen3이 긴 글을 생각하며 고칠 때 190 MB였다(2026-12-28, Linux 서버). 받은 파일로 처음 열 때는
+    /// 가중치를 메모리에 다시 놓으므로 모두 센다.
+    pub fn needed_bytes(&self, bundled: bool) -> u64 {
+        if bundled { self.working_bytes / 2 } else { self.working_bytes }
+    }
+
     /// 답하기 전에 생각하게 할지 고를 때 보여 줄 글.
     pub fn thinking_note(&self) -> String {
         let (least, most) = self.thinking_seconds;
@@ -783,6 +792,14 @@ mod tests {
         assert_eq!(npu("2b-q8_0"), npu("2b-q4_k_m"));
         assert_eq!(npu("qwen3-asr-1.7b-q8_0"), npu("qwen3-asr-1.7b-q4_k_m"));
         assert_ne!(npu("2b-q8_0"), npu("nano-q8_0"));
+    }
+
+    #[test]
+    fn a_writer_that_is_read_from_its_file_needs_less_room() {
+        for writer in WRITERS.map(|model| model.writer.unwrap()) {
+            assert_eq!(writer.needed_bytes(false), writer.working_bytes);
+            assert_eq!(writer.needed_bytes(true), writer.working_bytes / 2);
+        }
     }
 
     #[test]

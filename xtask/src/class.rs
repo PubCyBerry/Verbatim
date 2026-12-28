@@ -41,7 +41,7 @@ pub const TRIAL: [Class; 1] = [Class {
 }];
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 22] = [
+pub const CLASSES: [Class; 23] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -50,6 +50,23 @@ pub const CLASSES: [Class; 22] = [
             ("onStartCommand", "(Landroid/content/Intent;II)I"),
             ("onTimeout", "(II)V"),
             ("onDestroy", "()V"),
+        ],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/Sent",
+        parent: "android/content/ContentProvider",
+        methods: &[
+            ("onCreate", "()Z"),
+            ("getType", "(Landroid/net/Uri;)Ljava/lang/String;"),
+            (
+                "query",
+                "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+            ),
+            ("openFile", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"),
+            ("insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"),
+            ("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
+            ("update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"),
         ],
         ..Class::PLAIN
     },

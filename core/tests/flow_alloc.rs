@@ -8,7 +8,7 @@ use std::{
 };
 
 use verbatim_core::{
-    flow::{Block, Part, Story, Text, View},
+    flow::{Align, Block, Part, Story, Text, View},
     paint::{Bounds, Face, Han, Letter, Letters, Metrics, Ruler, Spot, Style},
     words::tokens,
 };
@@ -66,7 +66,7 @@ fn frames_are_drawn_without_allocating() {
                 if refined { "내일 회의는 4시에 해요" } else { "음, 내일 회의는 네 시에 해요" };
             let removed = refined.then(|| vec!["음".to_owned()]);
             let part = Part { key: (i, 0), tokens: tokens(text, &[]), removed, pending: false, fresh: true };
-            Block { text: Text::new(vec![part]), gap: 20.0, han: Han::System }
+            Block { text: Text::new(vec![part]), gap: 20.0, han: Han::System, side: Align::Start(0.0) }
         };
         (0..20).map(block).collect::<Vec<_>>()
     };

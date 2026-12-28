@@ -1,11 +1,15 @@
 //! 목록에서 연 기록.
 
-use verbatim_core::{import::Origin, ipc::Event};
+use verbatim_core::{
+    import::Origin,
+    ipc::{Command, Event},
+};
 
 use crate::{
+    cover::At,
     data::Data,
-    item::{Act, Drag, Id},
-    page::{Page, Plan, Room},
+    item::{Act, Drag, Id, Order},
+    page::{Chosen, Page, Plan, Room},
     pages::{
         dictation::Paper,
         sound::{self, Sound},
@@ -32,7 +36,7 @@ impl Record {
     fn source(id: u64, data: &Data) -> Source<'_> {
         let record = data.record.as_ref().filter(|record| record.id == id);
         let (segments, names) = record.map_or((&[][..], &[][..]), |record| (&record.segments, &record.names));
-        Source { record: id, segments, names, live: false, unheard: None }
+        Source { record: id, segments, names, me: data.me(id), live: false, unheard: None, heard: None }
     }
 }
 
@@ -45,6 +49,7 @@ impl Page for Record {
         let file: Option<&Origin> = record.and_then(|record| record.file.as_ref());
         let tape_ms = record.map_or(0, |record| record.tape_ms);
         let sound = self.paper.ear.sound(self.id, file, tape_ms, data, room.now);
+        let sound = sound.or_else(|| record.map(sound::missing));
         self.working |= matches!(sound, Some(Sound::Importing { .. }));
         let plan = self.paper.lay(Self::source(self.id, data), sound, foot, data, room);
         Plan { name: "기록".to_owned(), ..plan }
@@ -57,6 +62,10 @@ impl Page for Record {
 
     fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
         self.paper.reading.touched(id, at);
+    }
+
+    fn chosen(&self, from: At, to: At, data: &Data) -> Option<Result<Chosen, &'static str>> {
+        Some(self.paper.reading.chosen(Self::source(self.id, data), from, to))
     }
 
     fn whole_text(&self, data: &Data) -> Option<String> {
@@ -74,7 +83,8 @@ impl Page for Record {
 
     fn returned(&mut self) -> Vec<Act> {
         self.paper.reading.returned();
-        Vec::new()
+        // 위에 다른 기록이 열렸다가 닫혔을 수 있다. 앱이 보낸 기록은 한 번에 하나만 두므로 다시 부른다.
+        vec![Act::Do(Order::Ask(Command::OpenRecord(self.id)))]
     }
 
     fn changed(&mut self, event: &Event, data: &Data, now: Time) -> Vec<Act> {

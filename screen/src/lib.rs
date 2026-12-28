@@ -7,6 +7,7 @@
 // 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
+pub mod avatar;
 pub mod cover;
 pub mod data;
 pub mod dock;
@@ -35,7 +36,7 @@ pub use item::{
     Act, Drag, Enter, Field, Grab, Id, Item, Keys, Live, Look, Node, Order, Press, Role, Selection, TextBlock,
 };
 pub use mark::{Mark, record};
-pub use page::{Line, Page, PageName, Plan, Room, Window};
+pub use page::{Chosen, Line, Page, PageName, Plan, Room, Window};
 pub use reach::reach;
 pub use screen::{Gesture, Laid, Placed, Screen, Shape, Touch, TouchKind, Widths};
 pub use stage::{Next, ROOT, Stage, Time};

@@ -3,7 +3,7 @@
 use std::{iter, ops::Range};
 
 use verbatim_core::{
-    fmt,
+    fix, fmt,
     ipc::Command,
     paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
     play::{Play, Playing},
@@ -250,7 +250,8 @@ struct SaidText {
 
 impl SaidText {
     fn new(said: &Said, width: f32, room: &mut Room) -> Self {
-        let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
+        let edits = fix::merge(&said.edits, &said.fixes);
+        let removed = edits.iter().filter(|edit| is_removed(edit.kind));
         let removed: Vec<_> = removed.map(|edit| edit.start..edit.end).collect();
         let metrics = room.metrics(BODY);
         let mut paragraphs = Vec::new();
@@ -372,7 +373,7 @@ impl SaidText {
         let (block, word) = first.filter(|(_, word)| !word.is_empty())?;
         // 보이는 곳은 창이 안다.
         let (from, to) = ((block, word.start), (block, word.end));
-        Some(Selection { blocks, from, to, seen: (0.0, room.height), panel: None })
+        Some(Selection { blocks, from, to, seen: (0.0, room.height), veil: None })
     }
 }
 

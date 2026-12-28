@@ -8,23 +8,31 @@
 //! `sessions`, `taping`, `records`, `view`의 순서로 잡는다.
 
 use std::{
+    cell::{Cell, RefCell},
     io,
+    ops::Range,
     sync::{MutexGuard, atomic::Ordering},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use verbatim_core::{
+    alike,
     audio::samples_to_ms,
+    catalog::Model,
+    dictionary::{self, Entry},
+    fix,
     import::{Origin, Step},
     ipc::Event,
     record::{Keep, Record, Source},
     settings::Settings,
-    speaker::Cast,
+    speaker::{Cast, Word},
+    spellings::{self, Spelling},
     state::{Segment, SegmentState, Session, State, refine_all, switch_said},
+    tidy,
 };
-
 use verbatim_engine::{
+    error,
     followup::{Finisher, SecondLook},
     info,
 };
@@ -33,6 +41,7 @@ use super::{Controller, engine::Engine, playing::Ask, spawn};
 use crate::{
     export,
     records::{Reader, set_name},
+    sent,
 };
 
 /// 지운 글과 소리를 되돌릴 수 있는 시간. 알림은 이보다 먼저 사라진다.
@@ -67,6 +76,8 @@ struct Dictation {
     saved: bool,
     /// 비밀번호처럼 남기면 안 되는 글인지 여부. 자동 시험이 만든 글은 시험이 끝난 뒤에 읽으므로 넣지 않는다.
     private: bool,
+    /// 마지막으로 말한 것이 자동 시험이 넣은 음성인지 여부.
+    replayed: bool,
     /// 마이크가 켜져 있는지 여부.
     listening: bool,
     /// 버리려고 녹음이 끝나기를 기다리는 중인지 여부. 녹음이 끝날 때 저장하고 배우지 않게 한다.
@@ -121,7 +132,7 @@ impl Dictation {
 
     fn session(&self) -> Session {
         let Record { id: record, source, ref names, tape_ms, .. } = self.record;
-        Session { record, source, names: names.clone(), tape_ms }
+        Session { record, source, names: names.clone(), me: self.record.me(), tape_ms }
     }
 
     /// 지운 뒤에 되돌릴 수 있게 전사를 마친 구간만 남긴다. 되돌릴 글이 없으면 `None`.
@@ -152,6 +163,28 @@ impl Dictation {
         let done = self.record.segments.iter().filter(|s| !s.pending());
         done.fold((0, 0), |(audio, wall), s| (audio + s.audio_ms, wall + s.wall_ms))
     }
+}
+
+/// 마지막에 고친 글. 구간의 자리와 구간이다.
+pub(super) struct Fixed {
+    record: u64,
+    before: Vec<(usize, Segment)>,
+    after: Vec<(usize, Segment)>,
+    /// 함께 사전에 넣은 단어와, 넣기 전의 항목.
+    listed: Option<(String, Option<Entry>)>,
+}
+
+/// 고르는 사이에 글이 바뀌어 고칠 말이 없을 때의 알림.
+const CHANGED: &str = "글이 바뀌어 고치지 못했습니다. 다시 골라 주세요";
+
+/// 기록의 구간을 바꾸려고 한 결과.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaced {
+    Done,
+    /// 그 사이에 글이 바뀌었다. 바뀐 글로 다시 해야 한다.
+    Stale,
+    /// 기록이 없거나 저장하지 못했다.
+    Failed,
 }
 
 /// 구간을 말한 받아쓰기.
@@ -273,8 +306,15 @@ impl Controller {
             resume && live.saved == saved && !expired
         };
         let latest = sessions.latest(source);
-        if let Some(latest) = latest.as_mut().filter(|latest| fits(latest)) {
+        // 다시 받아쓴 기록과 함께 쓰는 녹음의 뒤에 적으면 그 기록에도 들린다.
+        let shares = |live: &Dictation| self.records.lock().unwrap().shares_tape(live.record.id);
+        let shared = latest.as_ref().is_some_and(|latest| fits(latest) && shares(latest));
+        if shared {
+            self.view.notice("녹음을 함께 쓰는 기록이 있어 새 기록에 적습니다");
+        }
+        if let Some(latest) = latest.as_mut().filter(|latest| !shared && fits(latest)) {
             (latest.since, latest.listening) = (first_segment, true);
+            latest.replayed = self.view.read(|s| s.replaying);
             latest.taped = self.records.lock().unwrap().tape_samples(latest.record.id);
             latest.record.tape_ms = samples_to_ms(latest.taped as usize);
             if latest.record.tape_ms == 0 {
@@ -293,15 +333,17 @@ impl Controller {
 
     /// 마이크가 켜진 새 받아쓰기를 만든다.
     fn open(&self, sessions: &mut Sessions, source: Source, saved: bool, since: i32, segments: Vec<Segment>) {
-        sessions.last_id = now().max(sessions.last_id + 1);
+        self.number(sessions);
         let record = Record { id: sessions.last_id, source, segments, ..Record::default() };
-        let private = source == Source::Keyboard && !saved && !self.view.read(|s| s.replaying);
+        let replayed = self.view.read(|s| s.replaying);
+        let private = source == Source::Keyboard && !saved && !replayed;
         let latest = Dictation {
             record,
             since,
             taped: 0,
             saved,
             private,
+            replayed,
             listening: true,
             discarding: false,
             changed: false,
@@ -426,6 +468,13 @@ impl Controller {
         Some(Owner { record: *record, source: *source, speakers, language })
     }
 
+    /// 사용자가 고친 구간이면 고친 말을 말한 그대로의 글에 넣은 것.
+    pub(super) fn fixed_text(&self, id: i32) -> Option<(String, Vec<Word>)> {
+        let sessions = self.sessions.lock().unwrap();
+        let find = |d: &Dictation| d.record.segments.iter().rfind(|s| s.id == id).map(fix::spoken);
+        sessions.all().find_map(find)?
+    }
+
     /// 구간을 바꾼다. 버리거나 지운 구간이면 아무것도 하지 않는다.
     pub(super) fn edit(&self, id: i32, edit: impl FnOnce(&mut Segment)) {
         let keep = self.view.settings().keep;
@@ -481,6 +530,11 @@ impl Controller {
         dictation.looking.asked = dictation.looking.asked.saturating_sub(1);
         if dictation.looking.done() && dictation.record.look_again(look.segments) {
             info!("Verbatim", "speakers replaced by the second look");
+            if let Some(from) = dictation.record.file.as_ref().and_then(|file| file.again)
+                && let Some(old) = self.records.lock().unwrap().load(from)
+            {
+                dictation.record.take_names(&old);
+            }
             dictation.touch();
         }
         self.finish(sessions);
@@ -621,8 +675,46 @@ impl Controller {
     /// 앞으로 만들 기록의 번호를 정한다.
     pub(super) fn reserve_record(&self) -> u64 {
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.last_id = now().max(sessions.last_id + 1);
+        self.number(&mut sessions)
+    }
+
+    /// 새 기록의 번호. 시계가 뒤로 가거나 앱을 다시 켜도 있는 기록의 번호를 다시 쓰지 않는다.
+    fn number(&self, sessions: &mut Sessions) -> u64 {
+        let records = self.records.lock().unwrap();
+        let first = now().max(sessions.last_id + 1);
+        sessions.last_id = (first..).find(|&id| !records.has(id)).expect("there are more numbers than records");
         sessions.last_id
+    }
+
+    /// 기록 `from`의 녹음을 다시 받아쓸 새 기록을 만들고 그 녹음을 함께 쓰게 한다. 만들지 못하면 까닭을 돌려준다.
+    ///
+    /// 말한 때가 같게 보이고 목록에서 `from`의 바로 위에 오도록 그 바로 뒤의 빈 번호를 쓴다. 듣고 있는지 보는 것부터 녹음을 함께 쓰는 것까지
+    /// `sessions`를 놓지 않는다. 그 사이에 `from`에 이어 말하면 그 소리를 적을 곳이 없어진다.
+    pub(super) fn share_again(&self, from: u64) -> Result<u64, &'static str> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.all().any(|d| d.record.id == from && d.busy()) {
+            return Err("다 받아쓴 뒤에 다시 받아쓸 수 있습니다");
+        }
+        if sessions.file.as_ref().is_some_and(Dictation::busy) {
+            return Err("이미 받아쓰고 있는 파일이 있습니다");
+        }
+        let mut records = self.records.lock().unwrap();
+        let length_ms = records.tape_ms(from);
+        if length_ms == 0 {
+            return Err("이 기록에는 녹음이 없습니다");
+        }
+        let used = |id: u64| records.has(id) || sessions.all().any(|d| d.record.id == id);
+        let id = (from + 1..).find(|id| !used(*id)).expect("there are more numbers than records");
+        if let Err(e) = records.share_tape(from, id) {
+            error!("Verbatim", "could not share the recording: {e}");
+            let _ = records.save_file(&Record { id, ..Record::default() }, false);
+            return Err("녹음을 읽지 못했습니다");
+        }
+        drop(records);
+        sessions.last_id = sessions.last_id.max(id);
+        let file = Origin { length_ms, keep: true, again: Some(from), ..Origin::default() };
+        self.put_import(&mut sessions, id, file);
+        Ok(id)
     }
 
     /// 음성 파일을 받아쓸 기록을 [`reserve_record`](Self::reserve_record)로 정한 번호로 만든다. 이미 받아쓰고 있으면 false.
@@ -631,6 +723,11 @@ impl Controller {
         if sessions.file.as_ref().is_some_and(Dictation::busy) {
             return false;
         }
+        self.put_import(&mut sessions, id, file);
+        true
+    }
+
+    fn put_import(&self, sessions: &mut Sessions, id: u64, file: Origin) {
         let record = Record { id, file: Some(file), ..Record::default() };
         sessions.file = Some(Dictation {
             record: record.clone(),
@@ -638,6 +735,7 @@ impl Controller {
             taped: 0,
             saved: true,
             private: false,
+            replayed: false,
             listening: false,
             discarding: false,
             changed: false,
@@ -649,16 +747,27 @@ impl Controller {
         });
         self.view.update(|s| s.unkept = None);
         self.view.answer(Event::Record(Box::new(record)));
-        true
+    }
+
+    /// 구간 `id`를 받아쓴 음성 모델을 그 기록에 적는다. 구간마다 모델이 다르면 마지막 것이 남는다.
+    pub(super) fn note_model(&self, id: i32, model: Option<Model>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let owner = sessions.all_mut().find(|d| d.record.segments.iter().any(|segment| segment.id == id));
+        if let Some(owner) = owner.filter(|_| model.is_some()) {
+            owner.record.model = model;
+        }
     }
 
     /// 음성 파일에서 받아쓴 구간을 기록에 넣는다. `done_ms`는 어디까지 받아썼는지. 그 기록을 지웠거나 멈췄으면 false.
-    pub(super) fn write_import(&self, id: u64, segments: Vec<Segment>, done_ms: u64) -> bool {
+    pub(super) fn write_import(&self, id: u64, segments: Vec<Segment>, done_ms: u64, model: Option<Model>) -> bool {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         let Some(dictation) = sessions.file.as_mut().filter(|d| d.record.id == id && d.reading) else { return false };
         dictation.record.file.iter_mut().for_each(|file| file.done_ms = done_ms);
         dictation.record.segments.extend(segments.iter().cloned());
+        if !segments.is_empty() {
+            dictation.record.model = model.or(dictation.record.model);
+        }
         dictation.touch();
         if keep != Keep::Never && !segments.is_empty() {
             let mut records = self.records.lock().unwrap();
@@ -777,8 +886,36 @@ impl Controller {
 
     /// `source`에서 마지막으로 마이크를 켠 뒤에 받아쓴 글을 버린다. 그 전에 받아쓴 글이 없으면 기록도 없앤다.
     pub fn discard(&self, source: Source) {
+        self.discard_if(source, |_| true);
+    }
+
+    /// 자동 시험이 넣은 음성에서 번호가 `from`부터인 구간만 버린다. 사용자가 말하고 있거나 말한 것은 그대로 둔다.
+    pub fn discard_replay(&self, from: i32) {
+        let ours = |d: &Dictation| d.replayed && d.since >= from;
+        for source in [Source::App, Source::Keyboard] {
+            self.discard_if(source, |latest| latest.is_some_and(ours));
+        }
+        // 그 사이에 사용자가 새로 말하기 시작했으면 시험의 받아쓰기는 자리를 내주고 전사를 기다린다.
+        let engine = self.engine.read().unwrap();
+        let mut sessions = self.sessions.lock().unwrap();
+        for dictation in sessions.closing.iter_mut().filter(|d| ours(d)) {
+            let segments = std::mem::take(&mut dictation.record.segments);
+            let (waiting, left) = segments.into_iter().partition::<Vec<_>, _>(Segment::pending);
+            dictation.record.segments = left;
+            cancel(engine.as_ref(), &waiting);
+            dictation.touch();
+        }
+        drop(engine);
+        self.finish(sessions);
+    }
+
+    /// 마지막에 말한 받아쓰기가 `chosen`에 맞으면 버린다.
+    fn discard_if(&self, source: Source, chosen: impl Fn(Option<&Dictation>) -> bool) {
         // 버리는 동안 새로 시작하지 못하도록 끝까지 잡고 있는다.
         let mut recording = self.recording.lock().unwrap();
+        if !chosen(self.sessions.lock().unwrap().latest(source).as_ref()) {
+            return;
+        }
         if let Some(recording) = recording.take_if(|_| self.view.read(|s| s.by == source)) {
             // 녹음 스레드는 끝나면서 다 된 글을 저장하고 배운다.
             if let Some(latest) = self.sessions.lock().unwrap().latest(source) {
@@ -795,6 +932,15 @@ impl Controller {
         let (left, said) = std::mem::take(&mut latest.record.segments).into_iter().partition(|s| s.id < since);
         latest.record.segments = left;
         cancel(engine.as_ref(), &said);
+        // 함께 쓰는 녹음은 자르지 않는다. 이어서 말하면 새 기록에 적으므로, 다시 받아쓴 기록이 있으면 버리는 말도 거기에 들어 있다.
+        let mut records = self.records.lock().unwrap();
+        if records.shares_with_listed(id) {
+            self.view.notice("이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다");
+        } else if records.shares_tape(id) {
+            // 다시 받아쓴 기록은 이미 지웠다. 되돌릴 수 있게 두면 버린 말의 소리가 남는다.
+            records.empty_trash();
+        }
+        drop(records);
         if latest.record.segments.is_empty() {
             *slot = None;
             let mut records = self.records.lock().unwrap();
@@ -892,6 +1038,7 @@ impl Controller {
         let dropped = self.records.lock().unwrap().expire(self.view.settings().keep, now(), &busy);
         if dropped {
             self.drop_copies();
+            self.drop_sent();
         }
         dropped
     }
@@ -903,6 +1050,16 @@ impl Controller {
         self.ask_player(Ask::Deleted);
         let (files, external) = (self.dirs.files.clone(), self.dirs.external.clone());
         let dropping = spawn("verbatim-copies", move || export::tidy(&files, &external));
+        if cfg!(test) {
+            dropping.join().expect("the copies can be deleted");
+        }
+    }
+
+    /// 다른 앱으로 보낸 복사본을 지운다. 사용자가 기록을 지웠거나 두는 기간이 지났을 때만 부른다. 다른 때에 지우면 받는 앱이 아직 읽지 않은
+    /// 것까지 없어진다.
+    fn drop_sent(&self) {
+        let external = self.dirs.external.clone();
+        let dropping = spawn("verbatim-sent", move || sent::clear(&external));
         if cfg!(test) {
             dropping.join().expect("the copies can be deleted");
         }
@@ -925,6 +1082,7 @@ impl Controller {
         });
         removed.map(drop).unwrap_or_else(|e| self.cannot_remove(&e));
         self.drop_copies();
+        self.drop_sent();
         self.show_records();
     }
 
@@ -967,6 +1125,7 @@ impl Controller {
         let removed = self.clear_files();
         removed.unwrap_or_else(|e| self.cannot_remove(&e));
         self.drop_copies();
+        self.drop_sent();
         self.show_records();
     }
 
@@ -1033,20 +1192,265 @@ impl Controller {
                     vec![(index, segment)]
                 }
             };
-            let done = if is_open { self.replace_open(&record, changed) } else { self.replace_kept(&record, changed) };
-            if done {
+            let replaced =
+                if is_open { self.replace_open(&record, changed) } else { self.replace_kept(&record, changed) };
+            if replaced != Replaced::Stale {
                 return;
             }
         }
     }
 
-    /// 아직 갖고 있는 받아쓰기의 구간을 바꾼다. `before`에서 글이 바뀌었거나 없어졌으면 false.
-    fn replace_open(&self, before: &Record, changed: Vec<(usize, Segment)>) -> bool {
+    /// 기록 `id`의 구간을 `change`가 돌려준 것으로 바꾸고, 되돌릴 수 있게 적어 둔다. 바꾸는 사이에 글이 바뀌었으면 다시 한다. 바꾼 뒤의
+    /// 구간들을 돌려준다. 바꿀 것이 없거나 저장하지 못했으면 `None`이다.
+    fn change_text(&self, id: u64, change: impl Fn(&[Segment]) -> Vec<(usize, Segment)>) -> Option<Vec<Segment>> {
+        loop {
+            let open = self.sessions.lock().unwrap().all().find(|d| d.record.id == id).map(|d| d.record.clone());
+            let is_open = open.is_some();
+            let record = open.or_else(|| self.records.lock().unwrap().load(id))?;
+            let changed = change(&record.segments);
+            if changed.is_empty() {
+                return None;
+            }
+            let before = changed.iter().map(|(index, _)| (*index, record.segments[*index].clone())).collect();
+            let mut after = record.segments.clone();
+            changed.iter().for_each(|(index, segment)| after[*index] = segment.clone());
+            let fixed = Fixed { record: id, before, after: changed.clone(), listed: None };
+            let replaced =
+                if is_open { self.replace_open(&record, changed) } else { self.replace_kept(&record, changed) };
+            match replaced {
+                Replaced::Done => {
+                    *self.fixed.lock().unwrap() = Some(fixed);
+                    return Some(after);
+                }
+                Replaced::Stale => {}
+                Replaced::Failed => return None,
+            }
+        }
+    }
+
+    pub(super) fn fix_text(&self, id: u64, segment: i32, range: Range<usize>, (old, text): (&str, &str), listed: bool) {
+        let at = |segments: &[Segment]| segments.iter().position(|s| s.id == segment);
+        let words = RefCell::new(None);
+        let stale = Cell::new(true);
+        let after = self.change_text(id, |segments| {
+            let Some(index) = at(segments) else { return Vec::new() };
+            let mut segment = segments[index].clone();
+            // 고르는 사이에 글이 바뀌었으면 다른 말을 고치게 된다.
+            if segment.state != SegmentState::Done || segment.text.get(range.clone()) != Some(old) {
+                return Vec::new();
+            }
+            stale.set(false);
+            *words.borrow_mut() = alike::pair(&segment.text, range.clone(), text);
+            if fix::apply(&mut segment, range.clone(), text) { vec![(index, segment)] } else { Vec::new() }
+        });
+        let Some(after) = after else {
+            if stale.get() {
+                self.view.notice(CHANGED);
+            }
+            return;
+        };
+        if let Some((wrong, right)) = words.into_inner() {
+            if listed {
+                self.learn_word(&right, &[]);
+            }
+            let known = self.records.lock().unwrap().dictionary.clone();
+            let offer = alike::offer(id, &after, (&wrong, &right), listed, &known);
+            if !offer.forms.is_empty() {
+                self.view.answer(Event::Alike(Box::new(offer)));
+            }
+        }
+        self.view.answer(Event::Fixed { more: 0 });
+    }
+
+    pub(super) fn fix_alike(&self, id: u64, (wrong, right): (&str, &str), forms: &[String], listed: &[String]) {
+        self.fix_all(
+            id,
+            right,
+            listed,
+            |more| Event::Fixed { more },
+            |segments| alike::replace(segments, wrong, right, forms),
+        );
+    }
+
+    /// 같은 말이 여러 가지로 적힌 것 같은 곳을 찾아 화면에 보낸다.
+    pub(super) fn find_spellings(&self, id: u64) {
+        let open = self.sessions.lock().unwrap().all().find(|d| d.record.id == id).map(|d| d.record.clone());
+        let Some(record) = open.or_else(|| self.records.lock().unwrap().load(id)) else { return };
+        let groups = spellings::spellings(&record.segments, &record.apart);
+        self.view.answer(Event::Spellings { record: id, groups });
+    }
+
+    pub(super) fn fix_spellings(&self, id: u64, right: &str, chosen: &[Spelling], listed: &[String]) {
+        self.fix_all(id, right, listed, Event::SpellingsFixed, |segments| spellings::replace(segments, right, chosen));
+    }
+
+    /// 여러 곳을 `replace`로 고치고, 고친 수를 `told`로 알린다. `listed`는 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+    fn fix_all(
+        &self,
+        id: u64,
+        right: &str,
+        listed: &[String],
+        told: impl FnOnce(usize) -> Event,
+        replace: impl Fn(&[Segment]) -> (Vec<(usize, Segment)>, usize),
+    ) {
+        // 하나도 고치지 못했을 때 앞에서 고친 글을 되돌리지 않게 한다.
+        *self.fixed.lock().unwrap() = None;
+        let count = Cell::new(0);
+        let changed = self.change_text(id, |segments| {
+            let (changed, fixed) = replace(segments);
+            count.set(fixed);
+            changed
+        });
+        if changed.is_none() {
+            if count.get() == 0 {
+                self.view.notice(CHANGED);
+            }
+            return;
+        }
+        if !listed.is_empty() {
+            self.learn_word(right, listed);
+        }
+        self.view.answer(told(count.get()));
+    }
+
+    /// 서로 다른 말이라고 한 것을 `edit`로 바꾸고 기록의 머리에 적는다.
+    pub(super) fn keep_apart(&self, id: u64, edit: impl Fn(&mut Vec<Vec<String>>)) {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let mut open = false;
+        for dictation in sessions.all_mut().filter(|d| d.record.id == id) {
+            open = true;
+            edit(&mut dictation.record.apart);
+            dictation.changed = true;
+            // 받아쓰는 도중에 앱이 종료되어도 남는다.
+            if dictation.saved && dictation.busy() && keep != Keep::Never {
+                let written = self.records.lock().unwrap().append_head(&dictation.record);
+                written.unwrap_or_else(|e| self.warn(dictation, &e));
+            }
+        }
+        if open {
+            return self.save_finished(&mut sessions);
+        }
+        let written = self.records.lock().unwrap().edit(id, |record| edit(&mut record.apart));
+        drop(sessions);
+        if let Err(e) = written {
+            self.cannot_save("서로 다른 말이라는 것", "공간을 비운 뒤 다시 눌러 주세요", &e);
+        }
+    }
+
+    /// 고친 낱말과 잘못 적힌 모양을 사전에 넣고, 고친 글을 되돌릴 때 함께 되돌리게 적어 둔다.
+    fn learn_word(&self, word: &str, forms: &[String]) {
+        let mut records = self.records.lock().unwrap();
+        let before = records.dictionary.iter().find(|entry| entry.word == word).cloned();
+        let Some(entry) = dictionary::learn(&records.dictionary, word, forms) else { return };
+        let saved = records.save_word(Some(word), entry);
+        drop(records);
+        match saved {
+            Ok(()) => {
+                if let Some(fixed) = &mut *self.fixed.lock().unwrap() {
+                    fixed.listed = Some((word.to_owned(), before));
+                }
+            }
+            Err(e) => self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e),
+        }
+        self.show_dictionary();
+    }
+
+    /// 마지막에 고친 글을 되돌린다. 그 뒤에 글을 또 바꾼 구간은 그대로 둔다.
+    pub(super) fn undo_fix(&self) {
+        let Some(Fixed { record, before, after, listed }) = self.fixed.lock().unwrap().take() else { return };
+        self.change_text(record, |segments| {
+            let undone = |((index, before), (_, after)): (&(usize, Segment), &(usize, Segment))| {
+                Some((*index, fix::undo(segments.get(*index)?, before, after)?))
+            };
+            before.iter().zip(&after).filter_map(undone).collect()
+        });
+        *self.fixed.lock().unwrap() = None;
+        let Some((word, before)) = listed else { return };
+        let mut records = self.records.lock().unwrap();
+        let saved = match before {
+            Some(entry) => records.save_word(Some(&word), entry),
+            None => records.delete_word(&word),
+        };
+        drop(records);
+        saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));
+        self.show_dictionary();
+    }
+
+    /// 기록을 지금의 사전과 자동 포맷으로 다시 정리한다.
+    pub(super) fn tidy(&self, id: u64) {
+        // 두 번 눌렀으면 한 번만 한다. 두 번째는 달라질 것이 없어, 첫 번째를 되돌리는 버튼을 덮는다.
+        let Ok(_tidying) = self.tidying.try_lock() else { return };
+        let mut places = 0;
+        let done = self.rewrite(id, |record| {
+            if record.source == Source::Keyboard {
+                return Vec::new();
+            }
+            let known = self.records.lock().unwrap().dictionary.clone();
+            let tidied = tidy::tidy(&record.segments, &known, self.view.settings().rules());
+            places = tidied.places;
+            tidied.changed
+        });
+        if done {
+            self.view.answer(Event::Tidied { record: id, places });
+        }
+    }
+
+    /// 다시 정리하기 전으로 되돌린다.
+    pub(super) fn undo_tidy(&self, id: u64) {
+        let _tidying = self.tidying.lock().unwrap();
+        let mut notice = String::new();
+        let done = self.rewrite(id, |record| {
+            let undone = tidy::undo(&record.segments);
+            notice = undone.notice();
+            undone.changed
+        });
+        if done {
+            self.view.notice_on_screen(notice);
+        }
+    }
+
+    /// 다 받아쓴 기록 `id`의 구간들을 `change`가 돌려준 것으로 바꾼다. 바꾸는 사이에 글이 바뀌었으면 다시 한다. 바꾸지 못했으면 알리고
+    /// false를 돌려준다.
+    fn rewrite(&self, id: u64, mut change: impl FnMut(&Record) -> Vec<(usize, Segment)>) -> bool {
+        loop {
+            let open = {
+                let sessions = self.sessions.lock().unwrap();
+                sessions.all().find(|d| d.record.id == id).map(|d| (d.record.clone(), d.busy()))
+            };
+            if matches!(open, Some((_, true))) {
+                self.view.notice_on_screen("받아쓰기가 끝난 뒤에 다시 눌러 주세요");
+                return false;
+            }
+            let is_open = open.is_some();
+            let record = open.map(|(record, _)| record).or_else(|| self.records.lock().unwrap().load(id));
+            // 그사이에 지웠다.
+            let Some(record) = record else { return false };
+            let changed = change(&record);
+            if changed.is_empty() {
+                return true;
+            }
+            let replaced =
+                if is_open { self.replace_open(&record, changed) } else { self.replace_kept(&record, changed) };
+            match replaced {
+                Replaced::Done => {
+                    // 저장하지 못했으면 이미 알렸다. 그 알림을 덮지 않는다.
+                    let unsaved = |d: &Dictation| d.record.id == id && d.changed && d.warned;
+                    return !self.sessions.lock().unwrap().all().any(unsaved);
+                }
+                Replaced::Stale => {}
+                Replaced::Failed => return false,
+            }
+        }
+    }
+
+    /// 아직 갖고 있는 받아쓰기의 구간을 바꾼다.
+    fn replace_open(&self, before: &Record, changed: Vec<(usize, Segment)>) -> Replaced {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         let live = sessions.live.as_ref().is_some_and(|live| live.record.id == before.id);
         let same = |d: &&mut Dictation| d.record.id == before.id && d.record.segments == before.segments;
-        let Some(dictation) = sessions.all_mut().find(same) else { return false };
+        let Some(dictation) = sessions.all_mut().find(same) else { return Replaced::Stale };
         dictation.changed = true;
         if matches!(dictation.refining, Refining::Running(_)) {
             // 다듬고 있는 사본에는 이 변경이 없다.
@@ -1069,11 +1473,11 @@ impl Controller {
             self.view.answer(Event::Record(Box::new(record)));
         }
         self.finish(sessions);
-        true
+        Replaced::Done
     }
 
     /// 저장한 기록의 구간을 바꾼다. `before`에서 글이 바뀌었으면 false.
-    fn replace_kept(&self, before: &Record, changed: Vec<(usize, Segment)>) -> bool {
+    fn replace_kept(&self, before: &Record, changed: Vec<(usize, Segment)>) -> Replaced {
         let mut same = true;
         let written = self.records.lock().unwrap().edit(before.id, |record| {
             same = record.segments == before.segments;
@@ -1085,11 +1489,16 @@ impl Controller {
             Ok(Some(record)) if same => {
                 self.view.answer(Event::Record(Box::new(record)));
                 self.show_records();
+                Replaced::Done
             }
-            Ok(_) => {}
-            Err(e) => self.cannot_save("바꾼 글", "공간을 비운 뒤 다시 바꿔 주세요", &e),
+            Ok(Some(_)) => Replaced::Stale,
+            // 그 사이에 지운 기록이다.
+            Ok(None) => Replaced::Failed,
+            Err(e) => {
+                self.cannot_save("바꾼 글", "공간을 비운 뒤 다시 바꿔 주세요", &e);
+                Replaced::Failed
+            }
         }
-        same
     }
 
     /// 기록의 화자를 `edit`로 바꾸거나 되돌린다. 바꾸지 못했으면 `edit`가 false를 돌려준다.
@@ -1152,20 +1561,34 @@ impl Controller {
     }
 
     pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {
+        self.change_speakers(id, "화자의 이름", "공간을 비운 뒤 다시 적어 주세요", |record| {
+            set_name(&mut record.names, speaker, name);
+        });
+    }
+
+    /// 화자를 사용자라고 표시하거나 그 표시를 지운다.
+    pub(super) fn mark_own(&self, id: u64, speaker: Option<i32>) {
+        self.change_speakers(id, "나로 표시한 것", "공간을 비운 뒤 다시 표시해 주세요", |record| {
+            record.own = speaker;
+        });
+    }
+
+    /// 아직 갖고 있는 받아쓰기와 저장한 기록을 함께 바꾼다. 한쪽만 바꾸면 다음에 저장할 때 없어진다.
+    fn change_speakers(&self, id: u64, what: &str, retry: &str, change: impl Fn(&mut Record)) {
         let mut sessions = self.sessions.lock().unwrap();
         for dictation in sessions.all_mut().filter(|d| d.record.id == id) {
-            set_name(&mut dictation.record.names, speaker, name);
+            change(&mut dictation.record);
             dictation.changed = true;
         }
         if let Some(live) = sessions.live.as_ref().filter(|live| live.record.id == id) {
             self.view.update(|s| s.session = Some(live.session()));
         }
         self.save_finished(&mut sessions);
-        let named = self.records.lock().unwrap().name_speaker(id, speaker, name);
+        let named = self.records.lock().unwrap().edit(id, change);
         match named {
             Ok(Some(record)) => self.view.answer(Event::Record(Box::new(record))),
             Ok(None) => {}
-            Err(e) => self.cannot_save("화자의 이름", "공간을 비운 뒤 다시 적어 주세요", &e),
+            Err(e) => self.cannot_save(what, retry, &e),
         }
     }
 }
@@ -1187,6 +1610,7 @@ fn cancel(engine: Option<&Engine>, segments: &[Segment]) {
 #[cfg(test)]
 mod tests {
     use std::{
+        borrow::Cow,
         fs,
         path::{Path, PathBuf},
         sync::{Arc, Mutex, mpsc},
@@ -1199,12 +1623,17 @@ mod tests {
         import::Importing,
         ipc::Command,
         moves::Reach,
-        refine::{Rules, refine as refine_text},
+        refine::{Edit, Kind, Rules, refine as refine_text},
         settings::Change,
         speaker::SpeakerTurn,
+        state::Said,
     };
 
-    use verbatim_engine::{asr::Transcript, worker::AsrEvent};
+    use verbatim_engine::{
+        asr::{AsrOptions, Transcript},
+        before::Spoken,
+        worker::AsrEvent,
+    };
 
     use super::*;
     use crate::{platform::Dirs, records::Records};
@@ -2069,6 +2498,123 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_word_is_saved_and_the_same_mistake_can_be_fixed_everywhere() {
+        for open in [true, false] {
+            let (controller, dir) = controller();
+            controller.settle();
+            let offers = Arc::new(Mutex::new(Vec::new()));
+            let sink = offers.clone();
+            controller.view.set_visible(true);
+            controller.view.attach(Box::new(move |event| {
+                if let Event::Alike(offer) = event {
+                    sink.lock().unwrap().push(offer);
+                }
+            }));
+            let id = start(controller, false, Source::App, true, 0);
+            for (segment, text) in
+                ["기한서를 봤어요.", "기안소는 어디 있어요?", "귀안서랑 기안소예요."].iter().enumerate()
+            {
+                controller.start_segment(segment as i32, 0);
+                finish(controller, segment as i32, text);
+            }
+            stop(controller);
+            if !open {
+                // 새로 말하면 앞의 받아쓰기는 파일에만 남는다.
+                dictate(controller, Source::App, 9, "딴 얘기예요.");
+            }
+            let texts = || {
+                let record = Records::open(&dir.path().join("files")).load(id).unwrap();
+                record.segments.iter().map(|s| s.text.clone()).collect::<Vec<_>>()
+            };
+            let before = texts();
+            let fix_text = |old: &str, text: &str, listed| {
+                let (record, segment, old, text) = (id, 0, old.to_owned(), text.to_owned());
+                controller.act(Command::FixText { record, segment, start: 0, end: old.len(), old, text, listed });
+            };
+            let fix = |old: &str, text: &str| fix_text(old, text, true);
+            // 고르는 사이에 글이 바뀌었으면 고치지 않는다.
+            fix("기안서", "품의서");
+            assert_eq!(texts(), before);
+            fix("기한서", "기안서");
+            assert_eq!(texts()[0], "기안서를 봤어요.");
+            let offer = offers.lock().unwrap().pop().unwrap();
+            let forms: Vec<_> = offer.forms.iter().map(|form| (form.form.as_str(), form.count)).collect();
+            assert_eq!((offer.record, forms), (id, vec![("기안소", 2), ("귀안서", 1)]), "open={open}");
+
+            let once = texts();
+            let words = || {
+                let records = controller.records.lock().unwrap();
+                records.dictionary.iter().map(|e| (e.word.clone(), e.heard.join(","))).collect::<Vec<_>>()
+            };
+            let entry = |heard: &str| vec![("기안서".to_owned(), heard.to_owned())];
+            assert!(offer.listed && offer.listable && offer.forms.iter().all(|form| form.listable));
+            // 한 곳만 고친 것으로는 고치기 전의 모양을 사전에 넣지 않는다.
+            assert_eq!(words(), entry(""));
+            let forms = vec!["기안소".to_owned()];
+            let (wrong, right) = (offer.wrong, offer.right);
+            let listed = vec![wrong.clone(), "기안소".to_owned()];
+            let alike = |forms| Command::FixAlike {
+                record: id,
+                wrong: wrong.clone(),
+                right: right.clone(),
+                forms,
+                listed: listed.clone(),
+            };
+            controller.act(alike(forms));
+            assert_eq!(words(), entry("기한서,기안소"));
+            assert_eq!(texts(), ["기안서를 봤어요.", "기안서는 어디 있어요?", "귀안서랑 기안서예요."]);
+            controller.act(Command::Search("기안서예요".to_owned()));
+            controller.act(Command::UndoFix);
+            assert_eq!(texts(), once);
+            assert_eq!(words(), entry(""));
+            // 한 번만 되돌린다.
+            controller.act(Command::UndoFix);
+            assert_eq!(texts(), once);
+            // 고칠 곳이 없었으면 사전에 넣지 않고, 앞에서 고친 글도 되돌리지 않는다.
+            fix_text("기안서", "기한서", false);
+            let again = texts();
+            controller.act(alike(vec!["없는모양".to_owned()]));
+            controller.act(Command::UndoFix);
+            assert_eq!((texts(), words()), (again, entry("")));
+            fix("기한서", "기안서");
+            controller.act(Command::UseSaid { record: id, segment: 0, said: true });
+            assert_eq!(texts(), before);
+        }
+    }
+
+    #[test]
+    fn the_next_words_are_heard_after_the_corrected_text() {
+        let (controller, _dir) = controller();
+        let id = start(controller, false, Source::App, true, 0);
+        for (segment, text) in ["음 기한서를 봤어요.", "입행 축제는 언제 해요?"].iter().enumerate() {
+            controller.start_segment(segment as i32, 0);
+            finish(controller, segment as i32, text);
+        }
+        let spoken = |id: i32, text: &str| Arc::new(Spoken { id, text: text.to_owned(), ..Spoken::default() });
+        let before = vec![spoken(0, "음 기한서를 봤어요."), spoken(1, "입행 축제는 언제 해요?")];
+        let options = AsrOptions { before, ..AsrOptions::default() };
+        let texts = |live| {
+            let options = controller.with_corrected(&options, live);
+            options.before.iter().map(|spoken| spoken.text.clone()).collect::<Vec<_>>()
+        };
+        assert!(matches!(controller.with_corrected(&options, true), Cow::Borrowed(_)));
+        // 받아쓰는 도중에 고친 글을 바로 쓴다. 자동 포맷이 뺀 "음"은 남는다.
+        let (old, text) = ("기한서".to_owned(), "기안서".to_owned());
+        let shown = controller.view.segments()[0].text.clone();
+        let start = shown.find(&old).unwrap();
+        let end = start + old.len();
+        controller.act(Command::FixText { record: id, segment: 0, start, end, old, text, listed: false });
+        assert_eq!(texts(true), ["음 기안서를 봤어요.", "입행 축제는 언제 해요?"]);
+        // 파일의 구간은 번호가 같아도 다른 말이다.
+        assert_eq!(texts(false)[0], "음 기한서를 봤어요.");
+        let entry = dictionary::Entry { word: "이펭 축제".to_owned(), heard: Vec::new() };
+        controller.records.lock().unwrap().save_word(None, entry).unwrap();
+        assert_eq!(texts(true), ["음 기안서를 봤어요.", "이펭 축제는 언제 해요?"]);
+        assert_eq!(texts(false)[1], "이펭 축제는 언제 해요?");
+        stop(controller);
+    }
+
+    #[test]
     fn a_model_is_replaced_only_after_the_last_words_are_ready() {
         for _ in 0..50 {
             let (controller, _dir) = controller();
@@ -2222,6 +2768,31 @@ mod tests {
         segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).collect()
     }
 
+    #[test]
+    fn merged_speakers_stay_one_while_talking_goes_on() {
+        let (controller, dir) = controller();
+        let record = start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "하나."), (2, "둘."), (3, "셋.")]);
+        controller.act(Command::MoveSpeaker { record, from: Some(3), to: Some(1), reach: Reach::All });
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1]);
+        // 아직 마치지 않은 받아쓰기도 갑자기 끝나면 바꾼 대로 남는다.
+        let kept = || Records::open(&dir.path().join("files")).load(record).unwrap();
+        assert_eq!(speakers(&kept().segments), [1, 2, 1]);
+        // 새 사람에게 합친 번호를 주지 않는다.
+        assert_eq!(controller.owner(0).unwrap().speakers, 3);
+        talk(controller, 3, &[(3, "넷."), (4, "다섯.")]);
+        stop(controller);
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1, 1, 4]);
+        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4]);
+        start(controller, true, Source::App, true, 5);
+        talk(controller, 5, &[(3, "여섯.")]);
+        stop(controller);
+        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4, 1]);
+        controller.act(Command::UndoMoveSpeaker(record));
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 3, 3, 4, 3]);
+        assert_eq!(speakers(&kept().segments), [1, 2, 3, 3, 4, 3]);
+    }
+
     /// 화자를 한 번 더 구한 결과. 구간마다 한 명이다.
     fn look(record: u64, speakers: &[i32]) -> SecondLook {
         let turns = |&speaker: &i32| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
@@ -2247,7 +2818,7 @@ mod tests {
         let (controller, dir) = controller();
         let record = open_import(controller).unwrap();
         assert!(open_import(controller).is_none(), "one file at a time");
-        assert!(controller.write_import(record, vec![written(100, "하나.", 0), written(101, "둘.", 1000)], 2000));
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0), written(101, "둘.", 1000)], 2000, None));
         // 구간 사이에는 기다리는 것이 없어도 끝난 것이 아니다. 모델을 여는 쪽은 파일을 기다리지 않는다.
         assert!(controller.busy() && !controller.sessions.lock().unwrap().owes());
         assert!(saved(controller).is_empty() && !controller.view.read(|s| s.finishing));
@@ -2259,7 +2830,7 @@ mod tests {
         // 그동안 앱에서 말한 글은 파일을 기다리지 않는다.
         dictate(controller, Source::App, 0, "말한 글.");
         assert_eq!(saved(controller), ["말한 글."]);
-        assert!(controller.write_import(record, vec![written(102, "셋.", 2000)], 3000));
+        assert!(controller.write_import(record, vec![written(102, "셋.", 2000)], 3000, None));
         let usage = controller.records.lock().unwrap().usage.len();
         assert!(controller.end_import(record, |file| file.done = true, None));
         assert!(!controller.busy() && controller.imported(record).is_none());
@@ -2289,7 +2860,7 @@ mod tests {
         // 글이 아직 없어도 기록을 열 수 있다.
         controller.act(Command::OpenRecord(record));
         assert!(events.lock().unwrap().contains(&"record false".to_owned()));
-        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000, None));
         events.lock().unwrap().clear();
         assert!(controller.end_import(record, |file| file.done = true, None));
         let events = events.lock().unwrap();
@@ -2302,14 +2873,14 @@ mod tests {
     fn a_file_that_is_deleted_or_empty_leaves_nothing() {
         let (controller, dir) = controller();
         let record = open_import(controller).unwrap();
-        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000, None));
         controller.delete_record(record);
-        assert!(!controller.write_import(record, vec![written(101, "둘.", 1000)], 2000));
+        assert!(!controller.write_import(record, vec![written(101, "둘.", 1000)], 2000, None));
         assert!(!controller.end_import(record, |_| {}, None) && !controller.busy());
         assert!(after_restart(&dir).is_empty());
 
         let record = open_import(controller).unwrap();
-        assert!(controller.write_import(record, Vec::new(), 9000));
+        assert!(controller.write_import(record, Vec::new(), 9000, None));
         assert!(!controller.end_import(record, |file| file.done = true, None));
         assert!(!controller.busy() && after_restart(&dir).is_empty());
         assert!(!record_file(&dir, record, "jsonl").exists());
@@ -2320,7 +2891,7 @@ mod tests {
         let (controller, dir) = controller();
         controller.view.update(|s| s.settings.keep = Keep::Never);
         let record = open_import(controller).unwrap();
-        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000));
+        assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000, None));
         assert!(controller.end_import(record, |file| file.done = true, None));
         assert!(!controller.busy() && !record_file(&dir, record, "jsonl").exists());
         assert_eq!(controller.view.read(|s| s.unkept), Some(record));
@@ -2335,7 +2906,7 @@ mod tests {
         let kept = |record| Records::open(&dir.path().join("files")).load(record).unwrap();
         for stopped in [false, true] {
             let record = open_import(controller).unwrap();
-            assert!(controller.write_import(record, vec![written(0, "하나.", 0), written(1, "둘.", 1000)], 2000));
+            assert!(controller.write_import(record, vec![written(0, "하나.", 0), written(1, "둘.", 1000)], 2000, None));
             {
                 // 화자 구분 모델에 알리고 기다리는 것처럼 한다.
                 let mut sessions = controller.sessions.lock().unwrap();
@@ -2355,6 +2926,89 @@ mod tests {
     }
 
     #[test]
+    fn one_fixed_place_is_told_and_undone_with_its_word() {
+        let (controller, dir) = controller();
+        controller.settle();
+        let id = dictate(controller, Source::App, 0, "기한서를 봤어요.");
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = told.clone();
+        controller.view.set_visible(true);
+        controller.view.attach(Box::new(move |event| match event {
+            Event::Fixed { more } => sink.lock().unwrap().push(format!("fixed {more}")),
+            Event::Notice(text) => sink.lock().unwrap().push(text),
+            Event::Alike(_) => sink.lock().unwrap().push("alike".to_owned()),
+            _ => {}
+        }));
+        let text = || Records::open(&dir.path().join("files")).load(id).unwrap().segments[0].text.clone();
+        let words = || controller.records.lock().unwrap().dictionary.len();
+        let fix = |old: &str, text: &str, listed| {
+            let (record, end, old, text) = (id, old.len(), old.to_owned(), text.to_owned());
+            controller.act(Command::FixText { record, segment: 0, start: 0, end, old, text, listed });
+        };
+        fix("기한서", "기안서", true);
+        assert_eq!((text().as_str(), words()), ("기안서를 봤어요.", 1));
+        controller.act(Command::UndoFix);
+        assert_eq!((text().as_str(), words()), ("기한서를 봤어요.", 0));
+        // 낱말 하나를 고친 것이 아니어도 되돌릴 수 있다.
+        fix("기한서를 봤어요", "못 봤어요", false);
+        assert_eq!(text(), "못 봤어요.");
+        controller.act(Command::UndoFix);
+        assert_eq!(text(), "기한서를 봤어요.");
+        // 고르는 사이에 글이 바뀌었다.
+        fix("기안서", "품의서", false);
+        assert_eq!(*told.lock().unwrap(), ["fixed 0", "fixed 0", CHANGED]);
+    }
+
+    #[test]
+    fn a_fix_that_could_not_be_saved_is_not_offered_elsewhere() {
+        let (controller, dir) = controller();
+        controller.settle();
+        let id = dictate(controller, Source::App, 0, "기한서랑 기안소를 봤어요.");
+        // 새로 말하면 앞의 받아쓰기는 파일에만 남는다.
+        dictate(controller, Source::App, 9, "딴 얘기예요.");
+        let offered = Arc::new(Mutex::new(0));
+        let count = offered.clone();
+        controller.view.set_visible(true);
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Alike(_) = event {
+                *count.lock().unwrap() += 1;
+            }
+        }));
+        let fix = || {
+            let (old, text) = ("기한서".to_owned(), "기안서".to_owned());
+            let (record, end) = (id, old.len());
+            controller.act(Command::FixText { record, segment: 0, start: 0, end, old, text, listed: true });
+            (*offered.lock().unwrap(), controller.records.lock().unwrap().dictionary.len())
+        };
+        let block = record_file(&dir, id, "tmp");
+        fs::create_dir(&block).unwrap();
+        assert_eq!(fix(), (0, 0));
+        assert!(controller.fixed.lock().unwrap().is_none());
+        fs::remove_dir(&block).unwrap();
+        assert_eq!(fix(), (1, 1));
+    }
+
+    #[test]
+    fn a_fix_can_be_undone_after_the_speakers_changed() {
+        let (controller, dir) = controller();
+        controller.settle();
+        let record = start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "기한서를 봤어요."), (2, "저도요."), (1, "그래요?")]);
+        stop(controller);
+        let old = "기한서".to_owned();
+        let (end, text) = (old.len(), "기안서".to_owned());
+        controller.act(Command::FixText { record, segment: 0, start: 0, end, old, text, listed: false });
+        assert_eq!(controller.view.segments()[0].text, "기안서를 봤어요.");
+        controller.act(Command::MoveSpeaker { record, from: Some(1), to: Some(2), reach: Reach::All });
+        controller.act(Command::UndoFix);
+        let kept = Records::open(&dir.path().join("files")).load(record).unwrap().segments;
+        for segments in [controller.view.segments(), kept] {
+            assert_eq!(segments[0].text, "기한서를 봤어요.");
+            assert_eq!(speakers(&segments), [2, 2, 2]);
+        }
+    }
+
+    #[test]
     fn speakers_heard_while_talking_stay_when_the_dictation_ends() {
         let (controller, dir) = controller();
         let record = start(controller, false, Source::App, true, 0);
@@ -2364,31 +3018,6 @@ mod tests {
         assert!(!controller.busy());
         let kept = Records::open(&dir.path().join("files")).load(record).unwrap();
         assert_eq!((speakers(&controller.view.segments()), speakers(&kept.segments)), (vec![1, 2, 3], vec![1, 2, 3]));
-    }
-
-    #[test]
-    fn merged_speakers_stay_one_while_talking_goes_on() {
-        let (controller, dir) = controller();
-        let record = start(controller, false, Source::App, true, 0);
-        talk(controller, 0, &[(1, "하나."), (2, "둘."), (3, "셋.")]);
-        controller.act(Command::MoveSpeaker { record, from: Some(3), to: Some(1), reach: Reach::All });
-        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1]);
-        // 아직 마치지 않은 받아쓰기도 갑자기 끝나면 바꾼 대로 남는다.
-        let kept = || Records::open(&dir.path().join("files")).load(record).unwrap();
-        assert_eq!(speakers(&kept().segments), [1, 2, 1]);
-        // 새 사람에게 합친 번호를 주지 않는다.
-        assert_eq!(controller.owner(0).unwrap().speakers, 3);
-        talk(controller, 3, &[(3, "넷."), (4, "다섯.")]);
-        stop(controller);
-        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1, 1, 4]);
-        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4]);
-        start(controller, true, Source::App, true, 5);
-        talk(controller, 5, &[(3, "여섯.")]);
-        stop(controller);
-        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4, 1]);
-        controller.act(Command::UndoMoveSpeaker(record));
-        assert_eq!(speakers(&controller.view.segments()), [1, 2, 3, 3, 4, 3]);
-        assert_eq!(speakers(&kept().segments), [1, 2, 3, 3, 4, 3]);
     }
 
     #[test]
@@ -2675,5 +3304,171 @@ mod tests {
         let controller = open();
         controller.learned.memory.learn("배우지 않는 문장");
         assert!(!controller.learned.memory.has_words());
+    }
+
+    /// 지금의 사전과 자동 포맷으로 다시 정리하고, 앱을 다시 연 뒤에 되돌리면 파일이 처음과 같다. 화자와 이름도 그대로다.
+    #[test]
+    fn an_old_record_is_tidied_and_undone_after_a_restart() {
+        let (first, dir) = controller();
+        let segment = |id: i32, text: &str, speaker: i32| Segment {
+            id,
+            state: SegmentState::Done,
+            text: text.to_owned(),
+            audio_ms: 4_000,
+            turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 4_000 }],
+            ..Segment::default()
+        };
+        let record = Record {
+            id: 100,
+            names: vec![(1, "민지".to_owned())],
+            segments: vec![segment(0, "음 다온테크에 보냈어요.", 1), segment(1, "네, 좋아요.", 2)],
+            ..Record::default()
+        };
+        first.records.lock().unwrap().save(&record).unwrap();
+        let entry = Entry { word: "다온텍".to_owned(), heard: vec!["다온테크".to_owned()] };
+        first.records.lock().unwrap().save_word(None, entry).unwrap();
+        let file = record_file(&dir, 100, "jsonl");
+        let before = fs::read(&file).unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        first.view.attach(Box::new(move |event| sink.lock().unwrap().push(event)));
+        first.set_visible(true);
+        first.tidy(100);
+        let tidied = first.records.lock().unwrap().load(100).unwrap();
+        assert_eq!(tidied.segments[0].text, "다온텍에 보냈어요.");
+        assert_eq!((&tidied.segments[1], &tidied.names), (&record.segments[1], &record.names));
+        assert!(events.lock().unwrap().contains(&Event::Tidied { record: 100, places: 1 }));
+        first.tidy(100);
+        assert!(events.lock().unwrap().contains(&Event::Tidied { record: 100, places: 0 }));
+
+        let second = Controller::start(first.dirs.clone(), "1.0.0");
+        second.read_records();
+        let notices = notices(second);
+        second.undo_tidy(100);
+        assert_eq!(*notices.lock().unwrap(), ["정리하기 전으로 되돌렸습니다"]);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    /// 사용자가 고친 글과 바꾼 화자, 녹음에서의 자리는 정리한 뒤에도 되돌린 뒤에도 그대로다.
+    #[test]
+    fn tidying_keeps_what_the_user_changed_and_the_places_in_the_sound() {
+        let (controller, dir) = controller();
+        let segment = |id: i32, speaker: i32| Segment {
+            id,
+            state: SegmentState::Done,
+            text: "음 다온테크요.".to_owned(),
+            audio_ms: 4_000,
+            at_ms: Some(id as u64 * 5_000),
+            turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 4_000 }],
+            ..Segment::default()
+        };
+        let segments = [1, 2, 1, 2].iter().enumerate().map(|(i, speaker)| segment(i as i32, *speaker)).collect();
+        let mut record = Record { id: 100, segments, ..Record::default() };
+        // 0은 고친 글, 1은 말한 그대로 두고 고친 글이다. 2와 3은 손대지 않았다.
+        let at = "음 ".len();
+        let word = at..at + "다온테크".len();
+        assert!(fix::apply(&mut record.segments[0], word.clone(), "다온 테크"));
+        let whole = record.segments[1].text.clone();
+        let edits = vec![Edit { start: 0, end: at, text: String::new(), kind: Kind::Filler }];
+        record.segments[1].said = Some(Said { text: whole, edits, kept: true, ..Said::default() });
+        assert!(fix::apply(&mut record.segments[1], word, "다온 텍"));
+        assert!(record.segments[1].said.as_ref().unwrap().plain);
+        assert!(record.move_speaker(Some(2), None, Reach::Onward { segment: 3, run: 0 }));
+        controller.records.lock().unwrap().save(&record).unwrap();
+        let entry = Entry { word: "다온텍".to_owned(), heard: vec!["다온테크".to_owned()] };
+        controller.records.lock().unwrap().save_word(None, entry).unwrap();
+        let file = record_file(&dir, 100, "jsonl");
+        let before = fs::read(&file).unwrap();
+        let first = controller.records.lock().unwrap().load(100).unwrap();
+
+        controller.tidy(100);
+        let tidied = controller.records.lock().unwrap().load(100).unwrap();
+        assert_eq!(tidied.segments[..2], first.segments[..2]);
+        assert_eq!(tidied.moves, first.moves);
+        for (now, was) in tidied.segments.iter().zip(&first.segments) {
+            assert_eq!((now.at_ms, &now.turns, &now.heard), (was.at_ms, &was.turns, &was.heard));
+        }
+        assert_eq!([&*tidied.segments[2].text, &*tidied.segments[3].text], ["다온텍요.", "다온텍요."]);
+        controller.undo_tidy(100);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    /// 받아쓰는 동안에는 바꾸지 않고 알린다. 다 받아썼으면 화면에 남아 있는 글도 바뀐다.
+    #[test]
+    fn a_record_still_being_written_is_not_tidied() {
+        let (controller, _dir) = controller();
+        let notices = notices(controller);
+        controller.change([Change::Clean(false)]);
+        let record = start(controller, false, Source::App, true, 0);
+        controller.start_segment(0, 0);
+        finish(controller, 0, "음 사과요.");
+        controller.tidy(record);
+        assert_eq!(*notices.lock().unwrap(), ["받아쓰기가 끝난 뒤에 다시 눌러 주세요"]);
+        stop(controller);
+        controller.change([Change::Clean(true)]);
+        controller.tidy(record);
+        assert_eq!(controller.view.segments()[0].text, "사과요.");
+        assert_eq!(saved(controller), ["사과요."]);
+        controller.undo_tidy(record);
+        assert_eq!(controller.view.segments()[0].text, "음 사과요.");
+        assert_eq!(saved(controller), ["음 사과요."]);
+    }
+
+    /// 음성 키보드의 글은 입력란에 넣은 글과 같아야 한다.
+    #[test]
+    fn a_typed_record_is_not_tidied() {
+        let (controller, _dir) = controller();
+        controller.change([Change::Clean(false)]);
+        let record = dictate(controller, Source::Keyboard, 0, "음 사과요.");
+        controller.change([Change::Clean(true)]);
+        controller.tidy(record);
+        assert_eq!(saved(controller), ["음 사과요."]);
+    }
+
+    /// 보여 준 수만큼 고치고 한 번에 되돌린다. 서로 다른 말이라고 한 것은 앱을 다시 열어도 묻지 않는다.
+    #[test]
+    fn a_word_written_in_several_ways_is_fixed_and_undone() {
+        let (first, dir) = controller();
+        let text = "가운누리를 봐요. 가온우리도 봐요. 가온누리에 가요. 가운누리에 있어요.";
+        let record = dictate(first, Source::App, 0, text);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        first.view.attach(Box::new(move |event| sink.lock().unwrap().push(event)));
+        first.set_visible(true);
+        let ask = |controller: &'static Controller, events: &Mutex<Vec<Event>>| {
+            controller.find_spellings(record);
+            let found = |event: &Event| match event {
+                Event::Spellings { groups, .. } => Some(groups.clone()),
+                _ => None,
+            };
+            events.lock().unwrap().iter().rev().find_map(found).unwrap()
+        };
+        let group = ask(first, &events).remove(0);
+        let right = "가온누리".to_owned();
+        let spellings: Vec<_> = group.forms.iter().filter(|spelling| spelling.form != right).cloned().collect();
+        let shown = spellings.iter().map(|spelling| spelling.count).sum();
+        let listed = vec!["가운누리".to_owned()];
+        first.act(Command::FixSpellings { record, right, spellings, listed });
+        assert!(events.lock().unwrap().contains(&Event::SpellingsFixed(shown)));
+        assert_eq!(saved(first), ["가온누리를 봐요. 가온누리도 봐요. 가온누리에 가요. 가온누리에 있어요."]);
+        assert_eq!(first.records.lock().unwrap().dictionary[0].heard, ["가운누리"]);
+        first.act(Command::UndoFix);
+        assert_eq!(saved(first), [text]);
+        assert!(first.records.lock().unwrap().dictionary.is_empty());
+
+        let forms: Vec<_> = group.forms.iter().map(|spelling| spelling.form.clone()).collect();
+        first.act(Command::KeepApart { record, forms });
+        assert_eq!(ask(first, &events), []);
+        let second = Controller::start(first.dirs.clone(), "1.0.0");
+        second.read_records();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        second.view.attach(Box::new(move |event| sink.lock().unwrap().push(event)));
+        second.set_visible(true);
+        assert_eq!(ask(second, &heard), []);
+        second.act(Command::UndoKeepApart(record));
+        assert_eq!(ask(second, &heard), [group]);
+        assert_eq!(after_restart(&dir), [text]);
     }
 }

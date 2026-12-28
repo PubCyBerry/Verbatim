@@ -107,6 +107,11 @@ pub fn wav_header(samples: u64) -> [u8; WAV_HEADER] {
     header
 }
 
+/// [`encode_pcm`]으로 바꾼 것을 샘플로 되돌려 `out`의 뒤에 붙인다.
+pub fn decode_pcm(bytes: &[u8], out: &mut Vec<f32>) {
+    out.extend(bytes.as_chunks().0.iter().map(|&sample| f32::from(i16::from_le_bytes(sample)) / 32768.0));
+}
+
 /// 샘플을 PCM 16-bit로 바꿔 `out`의 뒤에 붙인다. [`decode_wav`]로 다시 읽을 수 있다.
 pub fn encode_pcm(samples: &[f32], out: &mut Vec<u8>) {
     // 범위를 벗어난 값은 `as`가 끝값으로 바꾼다.
@@ -124,6 +129,9 @@ mod tests {
         assert_eq!(bytes, wav(16_000, 1, &[0; 5], false)[..WAV_HEADER]);
         encode_pcm(&samples, &mut bytes);
         assert_eq!(decode_wav(&bytes).unwrap(), samples);
+        let mut again = Vec::new();
+        decode_pcm(&bytes[WAV_HEADER..], &mut again);
+        assert_eq!(again, samples);
         // 너무 큰 소리는 잘린다.
         let mut loud = Vec::new();
         encode_pcm(&[1.5, -1.5], &mut loud);

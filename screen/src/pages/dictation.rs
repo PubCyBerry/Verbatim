@@ -7,7 +7,7 @@ use verbatim_core::{
     flow::{Track, Way},
     fmt,
     haptic::Haptic,
-    ipc::{Command, Event},
+    ipc::Event,
     paint::{Color, Face, Icon, Painter, Pose, Rect, Style},
     record::Keep,
     shown::{edit_count, totals},
@@ -15,14 +15,16 @@ use verbatim_core::{
     state::SegmentState,
 };
 
-use super::sound::{self, Ear, Sound};
+use super::sound::{self, Again, Ear, Sound};
 use crate::{
+    cover::At,
     data::Data,
     item::{Act, Drag, Enter, Id, Item, Live, Look, Order, Press, Role},
-    page::{Page, Plan, Room, Window},
+    page::{Chosen, Page, Plan, Room, Window},
     reading::{Area, Reading, Source},
+    sheet::again,
     stage::{Next, Time},
-    widgets::icon_button,
+    widgets::{Side, Words, icon_button},
 };
 
 const LABEL: Face = Face::new(Style::Label);
@@ -55,7 +57,15 @@ impl Dictation {
     fn source(data: &Data) -> Source<'_> {
         let names = data.state.session.as_ref().map_or(&[][..], |session| &session.names);
         let (live, unheard) = (data.state.dictating(), data.state.unheard);
-        Source { record: Self::record(data), segments: &data.segments, names, live, unheard }
+        Source {
+            record: Self::record(data),
+            segments: &data.segments,
+            names,
+            me: data.me(Self::record(data)),
+            live,
+            unheard,
+            heard: None,
+        }
     }
 
     fn record(data: &Data) -> u64 {
@@ -80,7 +90,8 @@ impl Page for Dictation {
             // 첫 소리가 올 때까지, 그리고 공간이 모자라 그만 적은 뒤에도 자리를 비워 둔다. 없애면 말하는 글이 움직인다.
             (settings.tape && settings.keep != Keep::Never).then_some(Sound::Silent)
         } else {
-            self.paper.ear.sound(id, None, data.tape_ms(id), data, room.now)
+            let length = state.session.as_ref().map_or(0, |session| session.tape_ms);
+            self.paper.ear.sound(id, None, length, data, room.now)
         };
         let plan = self.paper.lay(Self::source(data), sound, foot, data, room);
         Plan { name: "받아쓰기".to_owned(), ..plan }
@@ -92,6 +103,10 @@ impl Page for Dictation {
 
     fn touched(&mut self, id: Id, at: Option<(f32, f32)>) {
         self.paper.reading.touched(id, at);
+    }
+
+    fn chosen(&self, from: At, to: At, data: &Data) -> Option<Result<Chosen, &'static str>> {
+        Some(self.paper.reading.chosen(Self::source(data), from, to))
     }
 
     fn whole_text(&self, data: &Data) -> Option<String> {
@@ -128,10 +143,25 @@ impl Page for Dictation {
     }
 }
 
+/// 대화의 맨 위에 적는 날짜. 줄의 높이와 아래의 빈 곳을 더한 것을 돌려준다.
+fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
+    let (left, width) = room.column();
+    let (words, color) = (Words::single(text, CAPTION, room), (room.colors.surface, room.colors.ink_2));
+    let (wide, high) = (words.width() + room.dp(14.0) * 2.0, words.height() + room.dp(5.0) * 2.0);
+    let look = Look::paint(|painter| {
+        painter.fill(Rect::new(0.0, 0.0, wide, high), high / 2.0, color.0);
+        words.draw(painter, (0.0, (high - words.height()) / 2.0), wide, Side::Center, color.1);
+    });
+    let rect = Rect::new(left + (width - wide) / 2.0, top, wide, high);
+    items.push(Item::new(Id::one("day"), rect, look).node(Role::Text, text));
+    // 첫 이름의 눌리는 곳이 날짜에 닿지 않게 한다.
+    high + room.dp(8.0)
+}
+
 /// 머리와 글. 받아쓰는 화면과 기록이 함께 쓴다.
 pub(super) struct Paper {
     pub reading: Reading,
-    /// 기록의 내용을 받았는지 여부. 받기 전에는 무엇을 지우는지 볼 수 없으므로 지우지 못하게 한다.
+    /// 기록의 내용을 받았는지 여부. 받기 전에는 무엇을 지우거나 바꾸는지 볼 수 없으므로 "더 보기"를 열지 못하게 한다.
     pub ready: bool,
     /// 뒤로 가는 화살표가 돌아간 각도. 듣는 동안에는 아래를 가리킨다.
     turn: Option<Track>,
@@ -168,20 +198,7 @@ impl Paper {
                     Act::Do(Order::Feel(Haptic::Tick)),
                 ]
             }
-            "delete" => vec![
-                Act::Do(Order::Ask(Command::DeleteRecord(record))),
-                Act::Notice {
-                    text: "기록을 지웠습니다".to_owned(),
-                    // 받아쓴 글이 하나도 없으면 되돌릴 것이 없다.
-                    undo: source
-                        .segments
-                        .iter()
-                        .any(|segment| segment.state == SegmentState::Done)
-                        .then_some(Command::RestoreRecord),
-                },
-                Act::Do(Order::Feel(Haptic::Discard)),
-                Act::Drop,
-            ],
+            "more" => vec![Act::Show(Window::More(record))],
             _ => self.reading.act(name, number, record).unwrap_or_default(),
         }
     }
@@ -193,8 +210,20 @@ impl Paper {
         let people = self.reading.people_height(source, room);
         let area = Area { top: head + people, bottom: foot };
         let top = area.top + room.dp(ABOVE_SOUND);
-        self.reading.above =
-            sound.map_or(0.0, |sound| sound::place(&sound, top, room, &mut row) + room.dp(BELOW_SOUND));
+        let heard = match &sound {
+            Some(Sound::Saved { heard, .. }) => *heard,
+            _ => None,
+        };
+        let source = Source { heard, ..source };
+        self.reading.above = sound.map_or(0.0, |sound| {
+            // 말하기를 막 마친 화면에서 줄이 늘면 읽던 글이 그만큼 내려간다. 그때는 "더 보기"에만 있다.
+            let place = if self.reading.follows_end() { Again::Beside } else { Again::Always };
+            let again = if again::possible(source.record, data) { place } else { Again::No };
+            sound::place(&sound, again, top, room, &mut row) + room.dp(BELOW_SOUND)
+        });
+        if self.reading.talks() && source.record > 0 {
+            self.reading.above += day(&data.whole_day(source.record), top + self.reading.above, room, &mut row);
+        }
         let mut items = Vec::new();
         let (height, scrolled) = self.reading.lay(source, area, room, &mut items);
         // 문단보다 뒤에 적는다. 목록의 줄은 고정되지 않은 첫 항목으로 펼쳐지므로, 앞에 적으면 글이 아니라 이 줄로 펼쳐진다.
@@ -229,14 +258,14 @@ impl Paper {
             items.push(chip);
             end
         } else {
-            let (at, act) = ((right - size, top), Act::Own("delete", 0));
-            let mut delete = icon_button(Id::one("delete"), Icon::Trash, "기록 지우기", at, true, act, room).pinned();
+            let (at, act) = ((right - size, top), Act::Own("more", 0));
+            let mut more = icon_button(Id::one("more"), Icon::More, "더 보기", at, true, act, room).pinned();
             if !self.ready {
-                delete.look = faded(delete.look);
-                delete.act = None;
-                delete.node.iter_mut().for_each(|node| node.enabled = false);
+                more.look = faded(more.look);
+                more.act = None;
+                more.node.iter_mut().for_each(|node| node.enabled = false);
             }
-            items.push(delete);
+            items.push(more);
             let left = right - size * 2.0 - room.dp(8.0);
             if self.ready && !source.segments.is_empty() {
                 let copy =

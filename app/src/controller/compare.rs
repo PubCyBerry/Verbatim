@@ -52,6 +52,8 @@ pub(super) struct Comparing {
     done: Signal,
     /// 그만두고 버린다.
     canceled: Signal,
+    /// 화면이 가려져 있어도 듣는, 자동 시험이 시작한 것인지 여부.
+    unseen: bool,
 }
 
 /// 견줄 음성.
@@ -114,7 +116,7 @@ impl Controller {
             return false;
         }
         let (done, canceled) = (Signal::default(), Signal::default());
-        *self.comparing.lock().unwrap() = Some(Comparing { done: done.clone(), canceled: canceled.clone() });
+        *self.comparing.lock().unwrap() = Some(Comparing { done: done.clone(), canceled: canceled.clone(), unseen });
         let models = self.comparable();
         let since = now();
         self.view.update(|s| s.comparison = Some(Comparison::new(since, models.iter().copied())));
@@ -229,6 +231,13 @@ impl Controller {
         if let Some(comparing) = self.comparing.lock().unwrap().take() {
             comparing.canceled.store(true, Ordering::SeqCst);
             self.view.update(|s| s.comparison = None);
+        }
+    }
+
+    /// 자동 시험이 시작한 견주기만 그만둔다.
+    pub fn leave_unseen_comparison(&'static self) {
+        if self.comparing.lock().unwrap().as_ref().is_some_and(|comparing| comparing.unseen) {
+            self.compare(Compare::Leave);
         }
     }
 
@@ -470,10 +479,16 @@ mod tests {
         assert!(!opened.load(Ordering::SeqCst) && !controller.is_comparing());
         assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
 
+        // 자동 시험을 멈추면 시험이 시작한 것만 그만둔다.
+        assert!(controller.compare_with(open(), true));
+        controller.leave_unseen_comparison();
+        assert!(!controller.is_comparing());
+
         // 보이면 듣고, 듣는 중에 가리면 멈춘다.
         controller.view.set_visible(true);
         assert!(controller.compare_with(open(), false));
-        assert!(controller.is_comparing());
+        controller.leave_unseen_comparison();
+        assert!(controller.is_comparing(), "the user started it");
         controller.set_visible(false);
         assert!(!controller.is_comparing());
         assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
@@ -485,7 +500,8 @@ mod tests {
         controller.settle();
         let models = catalog::ALL[..2].to_vec();
         let canceled = Signal::default();
-        *controller.comparing.lock().unwrap() = Some(Comparing { done: Signal::default(), canceled: canceled.clone() });
+        *controller.comparing.lock().unwrap() =
+            Some(Comparing { done: Signal::default(), canceled: canceled.clone(), unseen: false });
         let shown = Comparison { listening: false, ..Comparison::new(0, models.iter().copied()) };
         controller.view.update(|s| s.comparison = Some(shown));
         controller.send(Job::Compare(Heard { pcm: vec![0.0; SAMPLE_RATE], models, canceled }));

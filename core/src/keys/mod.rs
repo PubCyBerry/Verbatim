@@ -825,7 +825,7 @@ impl Keys {
         }
         let numbers = self.number_row || self.editor.kind == Kind::Password;
         self.board = if self.cheonjiin && layer == Layer::Letters(Language::Hangul) {
-            Board::cheonjiin(self.editor.kind, numbers)
+            Board::cheonjiin(self.editor.kind)
         } else {
             let board = Board::new(layer, self.editor.kind, numbers);
             let symbols = matches!(layer, Layer::Symbols | Layer::More);

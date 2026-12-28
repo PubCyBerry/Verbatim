@@ -1,17 +1,21 @@
 use verbatim_core::{
+    alike,
     catalog::{self, LANGUAGES},
     check::DeviceCheck,
     dictionary::Entry,
-    import::Origin,
+    import::{Importing, Origin},
     ipc::{Command, Event},
     moves::Reach,
     paint::{Colors, Letters},
     play::{Play, Playing},
-    record::{Keep, Record, Summary},
-    refine::{Edit, Kind},
+    record::{Keep, Record, Source, Summary},
+    refine::{Edit, Kind, Rules},
+    send::Parcel,
     settings::{Change, Settings},
     speaker::{SpeakerTurn, Word},
+    spellings::{Spelling, Spellings},
     state::{Said, Segment, SegmentState, State, Transfer},
+    tidy,
 };
 
 use super::*;
@@ -19,6 +23,7 @@ use crate::{
     Calendar,
     fake::{FakeCalendar, FakeStage},
     mark::Mark,
+    page::Chosen,
     screen::{Gesture, Placed, Screen, Shape, Touch, TouchKind},
     stage::Next,
     widgets::REACH,
@@ -85,6 +90,14 @@ impl Rig {
         self.touch(TouchKind::Up, at);
     }
 
+    /// 이름이 `name`인 것 가운데 마지막 것을 누른다.
+    fn tap_last(&mut self, name: &str) {
+        let at = self.screen.nodes().iter().rfind(|placed| placed.node.name == name).unwrap().rect.center();
+        self.touch(TouchKind::Down, at);
+        self.now += Time::from_millis(30);
+        self.touch(TouchKind::Up, at);
+    }
+
     /// 위아래로 `by`만큼 끌고, 멈춘 뒤에 뗀다.
     fn pull(&mut self, from: (f32, f32), by: f32) {
         self.touch(TouchKind::Down, from);
@@ -101,6 +114,26 @@ impl Rig {
         found.unwrap_or_else(|| panic!("there is no {name}"))
     }
 
+    fn names(&self) -> Vec<String> {
+        self.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        fn walk(marks: Vec<Mark>, found: &mut Vec<String>) {
+            for mark in marks {
+                match mark {
+                    Mark::Glyphs { text, range, .. } => found.push(String::from_utf16_lossy(&text.units()[range])),
+                    Mark::Posed { marks, .. } => walk(marks, found),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let shown = self.stage.placed().into_iter().filter(|(pose, _)| pose.alpha > 0.0);
+        shown.for_each(|(_, marks)| walk(marks, &mut found));
+        found
+    }
+
     /// 창이 열려 있는지 여부. 열려 있으면 화면의 이름이 창의 이름이다.
     fn is_open(&self) -> bool {
         self.screen.nodes().iter().all(|placed| placed.node.name != "홈")
@@ -113,7 +146,7 @@ fn record() -> Record {
     let text = "음 내일 만나요\n\n음 그래요".to_owned();
     let edit = |start: usize| Edit { start, end: start + "음 ".len(), text: String::new(), kind: Kind::Filler };
     let edits = vec![edit(0), edit(text.rfind('음').unwrap())];
-    let said = Said { text, words: words.clone(), edits, whole: true, kept: false };
+    let said = Said { text, words: words.clone(), edits, whole: true, ..Said::default() };
     let segment = Segment {
         id: 3,
         state: SegmentState::Done,
@@ -137,6 +170,9 @@ fn windows() -> Vec<Window> {
         Window::Segment { record: RECORD, segment: 3 },
         Window::SpeakerName { record: RECORD, speaker: 1 },
         Window::Speaker { record: RECORD, place: Spoken { segment: 3, run: 0, inside: false } },
+        Window::More(RECORD),
+        Window::Again(RECORD),
+        Window::Same { record: RECORD, groups: groups() },
         Window::Word(None),
         Window::Word(Some("Hexagon".to_owned())),
         Window::Phrase(None),
@@ -453,6 +489,11 @@ fn a_segment_strikes_only_what_was_removed() {
 #[test]
 fn a_speaker_is_named_with_what_was_typed() {
     let mut rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 1 }, state(), SHAPE, 1.0);
+    // 누구인지 먼저 보여 주고, 이름을 눌러야 키보드가 올라온다.
+    assert!(!rig.screen.take_orders().iter().any(|order| matches!(order, Order::Edit(Some(_)))));
+    rig.tap("이름");
+    rig.settle();
+    assert!(rig.screen.take_orders().iter().any(|order| matches!(order, Order::Edit(Some(_)))));
     rig.screen.typed("지수", rig.now);
     rig.screen.submitted(rig.now);
     let named = Command::NameSpeaker { record: RECORD, speaker: 1, name: "지수".to_owned() };
@@ -579,7 +620,7 @@ fn what_was_said_can_be_selected() {
     let place = |block: usize| (selection.blocks[block].spots[0].rect.x, selection.blocks[block].spots[0].rect.y);
     assert_eq!((selection.blocks.len(), place(0), place(2)), (3, (said.x, said.y), (said.x, said.y + 48.0)));
     // 패널이 가리지 않게 글의 위에 덮는다.
-    assert_eq!(selection.panel, Some(Colors::LIGHT.raised));
+    assert_eq!(selection.veil, Some(crate::veil(Colors::LIGHT.raised, Colors::LIGHT.accent_soft)));
     // 손잡이는 패널의 밖으로 나가지 않는다.
     let (from, to) = selection.seen;
     assert!(HANDLE < from && from < said.y && to == SHAPE.height - SHAPE.insets[2], "{from} {to}");
@@ -696,6 +737,62 @@ impl Rig {
     }
 }
 
+/// 소리의 2초부터 5초 동안 말한 구간의 창.
+fn hearing(at_ms: Option<u64>, tape_ms: u64, playing: Option<(u64, bool)>) -> Rig {
+    let mut open = record();
+    (open.tape_ms, open.segments[0].at_ms) = (tape_ms, at_ms);
+    let since = |on: bool| on.then(|| FakeCalendar.now());
+    let playing = playing.map(|(at_ms, on)| Playing { record: RECORD, at_ms, since: since(on), length_ms: tape_ms });
+    let window = Window::Segment { record: RECORD, segment: 3 };
+    let mut rig = Rig::new(window, State { playing, ..state() }, SHAPE, 1.0);
+    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
+    rig.frame();
+    rig.settle();
+    rig.screen.take_orders();
+    rig
+}
+
+#[test]
+fn a_segment_is_heard_from_its_place() {
+    let play = |rig: &mut Rig, name: &str| {
+        rig.tap(name);
+        let orders = rig.screen.take_orders();
+        assert!(rig.is_open(), "the window stays open");
+        orders
+    };
+    let from = Order::Ask(Command::Play(Play::From { record: RECORD, at_ms: 2_000 }));
+    let mut rig = hearing(Some(2_000), 60_000, None);
+    assert_eq!(rig.named("여기부터 듣기").node.value.as_deref(), Some("0:02"));
+    assert_eq!(play(&mut rig, "여기부터 듣기"), std::slice::from_ref(&from));
+    // 다른 말을 듣고 있거나 멈춰 두었어도 이 구간부터 듣는다.
+    for playing in [(30_000, true), (3_000, false)] {
+        assert_eq!(
+            play(&mut hearing(Some(2_000), 60_000, Some(playing)), "여기부터 듣기"),
+            std::slice::from_ref(&from)
+        );
+    }
+    let mut rig = hearing(Some(2_000), 60_000, Some((3_000, true)));
+    assert_eq!(play(&mut rig, "잠시 멈추기"), [Order::Ask(Command::Play(Play::Pause))]);
+}
+
+#[test]
+fn a_segment_that_is_not_in_the_sound_cannot_be_heard() {
+    for (at_ms, tape_ms) in [(None, 60_000), (Some(2_000), 0), (Some(2_000), 2_000)] {
+        let rig = hearing(at_ms, tape_ms, None);
+        assert!(rig.rows().iter().all(|(name, _)| !name.contains("듣기")), "{at_ms:?} {tape_ms}");
+    }
+}
+
+#[test]
+fn a_segment_of_a_file_is_named_by_its_place() {
+    let mut rig = hearing(Some(754_000), 900_000, None);
+    let mut open = record();
+    (open.tape_ms, open.segments[0].at_ms, open.file) = (900_000, Some(754_000), Some(Origin::default()));
+    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
+    rig.frame();
+    rig.named("12:34");
+}
+
 #[test]
 fn two_speakers_are_joined_with_two_taps_and_it_can_be_undone() {
     let mut rig = moving(talk(&[1, 2, 3, 2, 1, 3], 0), 2, false);
@@ -776,6 +873,8 @@ fn a_name_that_is_taken_joins_the_two_or_only_names() {
         rig.screen.go(Act::Back, rig.now);
         rig.screen.go(Act::Show(Window::SpeakerName { record: RECORD, speaker: 3 }), rig.now);
         rig.settle();
+        rig.tap("이름");
+        rig.settle();
         rig.screen.typed("민수", rig.now);
         rig.settle();
         // 완료 버튼으로는 어느 쪽인지 알 수 없다.
@@ -822,58 +921,723 @@ fn eight_people_with_long_names_fit_in_every_step() {
     }
 }
 
-/// 소리의 2초부터 5초 동안 말한 구간의 창.
-fn hearing(at_ms: Option<u64>, tape_ms: u64, playing: Option<(u64, bool)>) -> Rig {
-    let mut open = record();
-    (open.tape_ms, open.segments[0].at_ms) = (tape_ms, at_ms);
-    let since = |on: bool| on.then(|| FakeCalendar.now());
-    let playing = playing.map(|(at_ms, on)| Playing { record: RECORD, at_ms, since: since(on), length_ms: tape_ms });
-    let window = Window::Segment { record: RECORD, segment: 3 };
-    let mut rig = Rig::new(window, State { playing, ..state() }, SHAPE, 1.0);
-    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
-    rig.frame();
+/// 시킨 일. 진동과 입력란은 뺀다.
+fn asked(rig: &mut Rig) -> Vec<Command> {
+    let asked = |order| if let Order::Ask(command) = order { Some(command) } else { None };
+    rig.screen.take_orders().into_iter().filter_map(asked).collect()
+}
+
+fn fix(range: std::ops::Range<usize>) -> Rig {
+    let old = record().segments[0].text[range.clone()].to_owned();
+    Rig::new(Window::Fix(Chosen { record: RECORD, segment: 3, range, old }), state(), SHAPE, 1.0)
+}
+
+#[test]
+fn a_name_is_offered_to_the_dictionary_and_a_common_word_is_not() {
+    let listed = |rig: &Rig| rig.named("사전에도 넣기").node.on;
+    // "내일"을 고친다.
+    let mut rig = fix(0.."내일".len());
+    assert!(!rig.named("고치기").node.enabled || !rig.named("고치기").clicks);
+    for (typed, on) in [("모레", false), ("이펭날", true), ("", false), ("내일", false), ("이펭날", true)] {
+        rig.screen.typed(typed, rig.now);
+        rig.settle();
+        assert_eq!(listed(&rig), Some(on), "{typed}");
+    }
+    let expected = |listed| Command::FixText {
+        record: RECORD,
+        segment: 3,
+        start: 0,
+        end: "내일".len(),
+        old: "내일".to_owned(),
+        text: "이펭날".to_owned(),
+        listed,
+    };
+    // 직접 정하면 그대로 둔다.
+    rig.tap("사전에도 넣기");
+    rig.settle();
+    assert_eq!(listed(&rig), Some(false));
+    rig.screen.submitted(rig.now);
+    assert_eq!(asked(&mut rig), [expected(false)]);
+    rig.settle();
+    assert!(!rig.is_open());
+}
+
+#[test]
+fn only_the_chosen_forms_are_fixed_and_it_can_be_undone() {
+    let form = |form: &str, likely, count| alike::Form {
+        form: form.to_owned(),
+        likely,
+        listable: form != "기한",
+        count,
+        before: "그 ".to_owned(),
+        after: "를 봐요".to_owned(),
+    };
+    let forms = vec![form("기안소", true, 7), form("귀안서", true, 3), form("기한", false, 4)];
+    let (wrong, right) = ("기한서".to_owned(), "기안서".to_owned());
+    let offer = alike::Offer { record: RECORD, wrong, right, listed: true, listable: true, forms };
+    // 글을 고치는 창이 닫힌 뒤에 온다.
+    let mut rig = fix(0..3);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.apply(Event::Alike(Box::new(offer)), rig.now);
+    rig.settle();
+    rig.named("10곳 고치기");
+    rig.tap("귀안서");
+    rig.settle();
+    rig.tap("기한,");
+    rig.settle();
+    asked(&mut rig);
+    // 고르지 않은 모양과 흔한 낱말은 사전에 넣지 않고, 넣을 것도 뺄 수 있다.
+    let listed = |rig: &Rig| {
+        let nodes = rig.screen.nodes();
+        let names = nodes.iter().map(|placed| placed.node.name.clone());
+        names.filter(|name| ["기한서", "기안소", "귀안서", "기한"].contains(&name.as_str())).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&rig), ["기한서", "기안소"]);
+    let switch = rig.screen.nodes().iter().find(|placed| placed.node.name == "기한서").unwrap().rect;
+    let at = (switch.x + 20.0, switch.y + switch.h / 2.0);
+    rig.touch(TouchKind::Down, at);
+    rig.touch(TouchKind::Up, at);
+    rig.settle();
+    asked(&mut rig);
+    rig.tap("11곳 고치기");
+    let forms = vec!["기안소".to_owned(), "기한".to_owned()];
+    let (wrong, right) = ("기한서".to_owned(), "기안서".to_owned());
+    assert_eq!(
+        asked(&mut rig),
+        [Command::FixAlike { record: RECORD, wrong, right, forms, listed: vec!["기안소".to_owned()] }]
+    );
+    rig.settle();
+    assert!(!rig.is_open());
+    // 제어부가 고친 뒤에 알린다. 그 전에는 앞에서 고친 것을 되돌리는 버튼도 보이지 않는다.
+    assert_eq!(rig.screen.notice_text(), None);
+    rig.screen.apply(Event::Fixed { more: 1 }, rig.now);
+    rig.settle();
+    rig.named("1곳을 더 고쳤습니다");
+    rig.screen.apply(Event::Fixed { more: 11 }, rig.now);
+    rig.settle();
+    rig.named("11곳을 더 고쳤습니다");
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoFix]);
+}
+
+#[test]
+fn one_fix_can_be_undone_after_the_similar_ones_are_left() {
+    let forms = vec![alike::Form {
+        form: "기안소".to_owned(),
+        likely: true,
+        listable: true,
+        count: 1,
+        before: String::new(),
+        after: String::new(),
+    }];
+    let (wrong, right) = ("기한서".to_owned(), "기안서".to_owned());
+    let offer = alike::Offer { record: RECORD, wrong, right, listed: true, listable: true, forms };
+    for left in ["그대로 두기", "뒤로 가기", ""] {
+        let mut rig = fix(0..3);
+        rig.screen.back(rig.now);
+        rig.settle();
+        if !left.is_empty() {
+            rig.screen.apply(Event::Alike(Box::new(offer.clone())), rig.now);
+        }
+        rig.screen.apply(Event::Fixed { more: 0 }, rig.now);
+        rig.settle();
+        if !left.is_empty() {
+            assert!(rig.is_open() && rig.screen.notice_text().is_none(), "{left}");
+        }
+        match left {
+            "그대로 두기" => rig.tap(left),
+            "" => {}
+            _ => assert!(rig.screen.back(rig.now)),
+        }
+        rig.settle();
+        assert_eq!(rig.screen.notice_text().as_deref(), Some("글을 고쳤습니다"), "{left}");
+        asked(&mut rig);
+        rig.tap("되돌리기");
+        assert_eq!(asked(&mut rig), [Command::UndoFix], "{left}");
+    }
+}
+
+#[test]
+fn the_buttons_stay_in_sight_when_the_list_is_long() {
+    let offer = crate::sample::windows(RECORD).into_iter().find_map(|(.., window)| match window {
+        Window::Alike(offer) => Some(offer),
+        _ => None,
+    });
+    let mut rig = Rig::new(Window::Alike(offer.unwrap()), state(), SHAPE, 1.0);
+    let button = rig.named("20곳 고치기").rect;
+    assert!(button.y + button.h <= SHAPE.height - SHAPE.insets[2]);
+    let first = rig.named("기안소").rect.y;
+    assert!(
+        first > SHAPE.height * 0.25 && rig.screen.nodes().iter().any(|placed| placed.node.name.starts_with("기안,"))
+    );
+    rig.pull((180.0, 500.0), -200.0);
+    rig.settle();
+    assert_eq!(rig.named("20곳 고치기").rect, button);
+    assert!(rig.screen.nodes().iter().all(|placed| !placed.node.name.starts_with("기안소,") || placed.rect.y < first));
+}
+
+/// 되돌릴 것은 정리한 기록에만 있고, 음성 키보드의 기록은 다시 정리하지 않는다.
+#[test]
+fn more_lists_what_can_be_done_to_the_record() {
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    let lines = |rig: &Rig| {
+        let nodes = rig.screen.nodes();
+        let named = |key: &str| nodes.iter().any(|placed| placed.node.name.starts_with(key));
+        ["다시 정리하기", "정리하기 전으로 되돌리기", "기록 지우기"].map(named)
+    };
+    assert_eq!(lines(&rig), [true, false, true]);
+    assert!(rig.names().iter().any(|name| name.contains("지금의 사전과 자동 포맷으로")));
+
+    let settings = Settings { clean: false, ..Settings::default() };
+    rig.screen.apply(Event::State(Box::new(State { settings, ..state() })), rig.now);
+    rig.settle();
+    assert!(rig.names().iter().any(|name| name.contains("자동 포맷은 꺼져 있습니다")));
+
+    let mut tidied = record();
+    let mut old = tidied.segments[0].clone();
+    old.said = None;
+    old.text = "음 다온테크요.".to_owned();
+    old.words.clear();
+    tidied.segments = vec![old];
+    let changed = tidy::tidy(&tidied.segments, &[], Rules::ALL).changed;
+    tidied.segments = changed.into_iter().map(|(_, segment)| segment).collect();
+    rig.screen.apply(Event::Record(Box::new(tidied.clone())), rig.now);
+    rig.settle();
+    assert_eq!(lines(&rig), [true, true, true]);
+    tidied.source = Source::Keyboard;
+    rig.screen.apply(Event::Record(Box::new(tidied)), rig.now);
+    rig.settle();
+    assert_eq!(lines(&rig), [false, true, true]);
+}
+
+#[test]
+fn tidying_tells_how_much_changed_and_can_be_undone() {
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    let line = |rig: &Rig| rig.names().into_iter().find(|name| name.starts_with("다시 정리하기")).unwrap();
+    let name = line(&rig);
+    rig.tap(&name);
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::TidyRecord(RECORD)]);
+    assert!(!rig.names().contains(&name), "the panel is closed");
+    rig.screen.apply(Event::Tidied { record: RECORD, places: 42 }, rig.now);
+    rig.settle();
+    assert!(rig.texts().contains(&"42곳이 달라졌습니다".to_owned()));
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoTidy(RECORD)]);
+    rig.screen.apply(Event::Tidied { record: RECORD, places: 0 }, rig.now);
+    rig.settle();
+    assert!(rig.texts().contains(&"달라진 곳이 없습니다".to_owned()));
+    assert!(!rig.names().contains(&"되돌리기".to_owned()));
+}
+
+#[test]
+fn deleting_from_more_leaves_the_record_and_can_be_undone() {
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.tap("기록 지우기");
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::DeleteRecord(RECORD)]);
+    assert!(rig.texts().contains(&"기록을 지웠습니다".to_owned()));
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::RestoreRecord]);
+    // 받아쓴 글이 없는 기록은 되돌릴 수 없다.
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.screen.apply(Event::Record(Box::new(Record { segments: Vec::new(), ..record() })), rig.now);
+    rig.settle();
+    rig.tap("기록 지우기");
+    rig.settle();
+    assert!(rig.texts().contains(&"기록을 지웠습니다".to_owned()));
+    assert!(!rig.names().contains(&"되돌리기".to_owned()));
+}
+
+/// 소리가 있는 기록을 열어 둔 창. `models`를 받아 두었다.
+fn recorded(window: Window, state: State, models: &[catalog::Model]) -> Rig {
+    let mut state = State { npu: Some("Hexagon HTP v79, SoC 69, QNN 2.53.0".to_owned()), ..state };
+    models.iter().for_each(|&model| state.model_mut(model).file.installed = true);
+    let mut rig = Rig::new(window, state, SHAPE, 1.0);
+    rig.screen.apply(Event::Record(Box::new(Record { tape_ms: 3_600_000, ..record() })), rig.now);
+    rig.settle();
+    rig
+}
+
+#[test]
+fn the_text_and_the_sound_of_a_record_are_sent_to_other_apps() {
+    let sent = |rig: &mut Rig, name: &str| {
+        rig.tap(name);
+        let mut orders = rig.screen.take_orders().into_iter();
+        orders
+            .find_map(|order| if let Order::Ask(Command::Send(parcel)) = order { Some(parcel) } else { None })
+            .unwrap()
+    };
+    // 녹음이 없으면 글만 보낸다.
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.settle();
+    assert!(!rig.names().iter().any(|name| name.starts_with("녹음 보내기")));
+    let Parcel::Text { name, text } = sent(&mut rig, "글 보내기") else { panic!("it is the text") };
+    assert!(!name.contains([':', '/']) && text.contains("년 ") && text.contains("내일 만나요"), "{name}: {text}");
+    assert!(text.lines().nth(1).is_some_and(str::is_empty), "{text}");
+
+    let mut rig = recorded(Window::More(RECORD), state(), &[]);
+    let Parcel::Sound { record, .. } = sent(&mut rig, "녹음 보내기") else { panic!("it is the sound") };
+    assert_eq!(record, RECORD);
+
+    // 음성 파일을 받아쓴 기록은 파일의 이름으로 보낸다.
+    let file = Origin { name: "주간 회의.12월.m4a".to_owned(), done_ms: 90_000, ..Origin::default() };
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.screen.apply(Event::Record(Box::new(Record { file: Some(file), ..self::record() })), rig.now);
+    rig.settle();
+    let Parcel::Text { name, text } = sent(&mut rig, "글 보내기") else { panic!("it is the text") };
+    assert!(name == "주간 회의.12월" && text.starts_with("주간 회의.12월.m4a, 1분 30초\n\n"), "{name}: {text}");
+}
+
+#[test]
+fn a_recording_is_transcribed_again_only_after_asking() {
+    const AGAIN: &str = "녹음으로 다시 받아쓰기";
+    let has = |rig: &Rig| rig.names().iter().any(|name| name.starts_with(AGAIN));
+    // 녹음이나 모델이 없으면 할 수 없다.
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.settle();
+    assert!(!has(&rig) && !has(&recorded(Window::More(RECORD), state(), &[])));
+
+    let mut rig = recorded(Window::More(RECORD), state(), &[catalog::DEFAULT]);
+    rig.tap(AGAIN);
+    rig.settle();
+    assert!(asked(&mut rig).is_empty());
+    let name = rig.names().into_iter().find(|name| name.contains("처음부터 받아씁니다")).unwrap();
+    assert!(name.contains(catalog::DEFAULT.name) && name.contains("1시간") && name.contains("약 "), "{name}");
+    rig.tap("다시 받아쓰기");
+    assert_eq!(asked(&mut rig), [Command::TranscribeAgain { record: RECORD, model: catalog::DEFAULT }]);
+    rig.settle();
+    assert!(!rig.is_open());
+
+    // 받아쓰고 있는 파일이 있으면 묻지 않고 알린다.
+    let busy = State { importing: Some(Importing::default()), ..state() };
+    let mut rig = recorded(Window::More(RECORD), busy, &[catalog::DEFAULT]);
+    rig.tap(AGAIN);
+    rig.settle();
+    assert!(asked(&mut rig).is_empty() && !rig.is_open());
+    assert!(rig.texts().contains(&"이미 받아쓰고 있는 파일이 있습니다".to_owned()));
+}
+
+#[test]
+fn the_model_that_transcribes_again_is_chosen_with_its_time() {
+    let models = catalog::ALL;
+    let timed = models.into_iter().find(|model| model.seconds_per_minute.is_some() && *model != catalog::DEFAULT);
+    let untimed = models.into_iter().find(|model| model.seconds_per_minute.is_none()).unwrap();
+    let chosen = |rig: &Rig| {
+        let on = rig.screen.nodes().iter().filter(|placed| placed.node.on == Some(true));
+        on.map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
+    };
+    let mut rig = recorded(Window::Again(RECORD), state(), &models);
+    let first = chosen(&rig);
+    assert!(first.len() == 1 && first[0].starts_with(&catalog::DEFAULT.title()), "{first:?}");
+    assert!(first[0].contains(", 약 "), "{first:?}");
+    // 재지 않은 모델에는 시간을 적지 않는다.
+    assert_eq!(rig.named(&untimed.title()).node.name, untimed.title());
+    rig.tap(&untimed.title());
+    rig.settle();
+    assert_eq!(chosen(&rig), [untimed.title()]);
+    rig.tap("다시 받아쓰기");
+    assert_eq!(asked(&mut rig), [Command::TranscribeAgain { record: RECORD, model: untimed }]);
+
+    // 지금 기록을 받아쓴 모델을 가린다.
+    let mut rig = recorded(Window::Again(RECORD), state(), &models);
+    let marked = |rig: &Rig| rig.names().into_iter().filter(|name| name.contains("지금 기록을")).collect::<Vec<_>>();
+    assert!(marked(&rig).is_empty());
+    let written = Record { tape_ms: 3_600_000, model: Some(untimed), ..record() };
+    rig.screen.apply(Event::Record(Box::new(written)), rig.now);
+    rig.settle();
+    assert_eq!(marked(&rig), [format!("{}, 지금 기록을 받아쓴 모델", untimed.title())]);
+
+    // 말이 끝나면 다시 받아쓰는 모델이 있으면 그 모델을 골라 둔다.
+    let settings = Settings { second: timed, ..Settings::default() };
+    let rig = recorded(Window::Again(RECORD), State { settings, ..state() }, &models);
+    assert!(chosen(&rig)[0].starts_with(&timed.unwrap().title()));
+}
+
+/// 시간은 Galaxy S25에서 쟀다.
+#[test]
+fn another_chip_is_not_given_the_time_of_the_measured_one() {
+    let about = |npu: Option<&str>, length| {
+        let state = State { npu: npu.map(str::to_owned), ..state() };
+        again::about(&state, catalog::DEFAULT, length)
+    };
+    let seconds = catalog::DEFAULT.seconds_per_minute.unwrap().cpu;
+    let minutes = (seconds * 60.0 / 60.0).ceil();
+    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 3_600_000), Some(format!("약 {minutes}분")));
+    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 1_000), Some("약 1분".to_owned()));
+    assert_eq!(about(Some("Hexagon HTP v81, SoC 690"), 3_600_000), None);
+    assert_eq!(about(None, 3_600_000), None);
+}
+
+fn groups() -> Vec<Spellings> {
+    let spelling = |&(form, count): &(&str, usize)| Spelling {
+        form: form.to_owned(),
+        count,
+        words: vec![format!("{form}를")],
+        before: "그건 ".to_owned(),
+        after: "를 봐요".to_owned(),
+    };
+    let group = |forms: &[(&str, usize)]| Spellings {
+        forms: forms.iter().map(spelling).collect(),
+        count: forms.iter().map(|(_, count)| count).sum(),
+    };
+    vec![group(&[("가운누리", 5), ("가온누리", 3), ("가온우리", 2)]), group(&[("한지혜", 3), ("한지해", 2)])]
+}
+
+fn same() -> Rig {
+    Rig::new(Window::Same { record: RECORD, groups: groups() }, state(), SHAPE, 1.0)
+}
+
+/// 바른 것을 고르면 나머지가 골라져 있고, 고치면 다음 묶음을 묻는다. 고친 것은 창의 위에서 되돌린다.
+#[test]
+fn one_group_is_asked_at_a_time() {
+    let mut rig = same();
+    assert_eq!(rig.screen.title(), "같은 말일까요?");
+    rig.named("2개 가운데 1번째");
+    rig.tap("가온누리");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "비슷하게 적힌 곳");
+    let forms = |rig: &Rig| rig.names().into_iter().filter(|name| name.contains("곳, ")).collect::<Vec<_>>();
+    assert_eq!(forms(&rig), ["가운누리, 5곳, 그건 가운누리를 봐요", "가온우리, 2곳, 그건 가온우리를 봐요"]);
+    rig.tap("가온우리, ");
+    rig.settle();
+    rig.tap("5곳 고치기");
+    rig.settle();
+    let mut spelling = groups()[0].forms[0].clone();
+    let expected = |spellings, listed: &[&str]| Command::FixSpellings {
+        record: RECORD,
+        right: "가온누리".to_owned(),
+        spellings,
+        listed: listed.iter().map(|form| (*form).to_owned()).collect(),
+    };
+    assert_eq!(asked(&mut rig), [expected(vec![spelling.clone()], &["가운누리"])]);
+    rig.screen.apply(Event::SpellingsFixed(5), rig.now);
+    rig.settle();
+    rig.named("2개 가운데 2번째");
+    // 화면 아래의 알림은 버튼을 가리므로 창이 열려 있는 동안에는 띄우지 않는다.
+    assert_eq!(rig.screen.notice_text(), None);
+    rig.tap("5곳을 고쳤습니다, 되돌리기");
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::UndoFix]);
+    rig.named("2개 가운데 1번째");
+    // 되돌린 뒤에 닫으면 고쳤다고 알리지 않는다.
+    rig.screen.go(Act::Back, rig.now);
+    rig.settle();
+    assert_eq!(rig.screen.notice_text(), None);
+
+    // 마지막 묶음까지 고치면 창이 닫힌 뒤에 알린다.
+    let mut rig = same();
+    for (right, fix, count) in [("가온누리", "7곳 고치기", 7), ("한지혜", "2곳 고치기", 2)] {
+        rig.tap(right);
+        rig.settle();
+        rig.tap(fix);
+        rig.settle();
+        rig.screen.apply(Event::SpellingsFixed(count), rig.now);
+        rig.settle();
+    }
+    assert!(!rig.is_open());
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("2곳을 고쳤습니다"));
+
+    // 사전에 넣지 않기로 한 모양은 고치기만 한다.
+    let mut rig = same();
+    rig.tap("가온누리");
+    rig.settle();
+    rig.tap("가온우리, ");
+    rig.settle();
+    let row = |rig: &Rig| rig.names().into_iter().rfind(|name| name == "가운누리").unwrap();
+    let name = row(&rig);
+    rig.tap_last(&name);
+    rig.settle();
+    rig.tap("5곳 고치기");
+    spelling.count = 5;
+    assert_eq!(asked(&mut rig), [expected(vec![spelling], &[])]);
+}
+
+#[test]
+fn the_right_word_can_be_written() {
+    let mut rig = same();
+    rig.tap("직접 적기");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "바른 말");
+    assert!(!rig.named("다음").node.enabled);
+    rig.screen.typed(" 가온뜰 ", rig.now);
+    rig.settle();
+    rig.tap("다음");
+    rig.settle();
+    rig.named("\"가온뜰\"로 함께 고칩니다");
+    rig.tap("10곳 고치기");
+    rig.settle();
+    let commands = asked(&mut rig);
+    let [Command::FixSpellings { right, spellings, .. }] = &commands[..] else { panic!("{commands:?}") };
+    assert_eq!((right.as_str(), spellings.len()), ("가온뜰", 3));
+}
+
+/// "뒤로"는 한 걸음만 돌아간다.
+#[test]
+fn going_back_returns_to_the_step_before() {
+    let mut rig = same();
+    rig.tap("가온누리");
+    rig.settle();
+    rig.tap("뒤로");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "같은 말일까요?");
+    rig.tap("직접 적기");
+    rig.settle();
+    rig.screen.typed("가온뜰", rig.now);
+    rig.settle();
+    rig.tap("다음");
+    rig.settle();
+    rig.tap("뒤로");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "바른 말");
+    assert!(asked(&mut rig).is_empty());
+}
+
+#[test]
+fn different_words_are_kept_apart_and_the_last_one_closes_the_panel() {
+    let mut rig = same();
+    rig.tap("서로 다른 말");
+    rig.settle();
+    let forms = |at: usize| groups()[at].forms.iter().map(|spelling| spelling.form.clone()).collect::<Vec<_>>();
+    assert_eq!(asked(&mut rig), [Command::KeepApart { record: RECORD, forms: forms(0) }]);
+    rig.tap("서로 다른 말로 두었습니다, 되돌리기");
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::UndoKeepApart(RECORD)]);
+    rig.named("2개 가운데 1번째");
+    rig.tap("서로 다른 말");
+    rig.settle();
+    rig.tap_last("서로 다른 말");
+    rig.settle();
+    assert!(!rig.is_open());
+    asked(&mut rig);
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoKeepApart(RECORD)]);
+}
+
+#[test]
+fn nothing_written_in_several_ways_is_told() {
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.tap("같은 말 찾기");
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::FindSpellings(RECORD)]);
+    rig.screen.apply(Event::Spellings { record: RECORD, groups: Vec::new() }, rig.now);
+    rig.settle();
+    assert!(rig.texts().contains(&"여러 가지로 적힌 말이 없습니다".to_owned()));
+    rig.screen.apply(Event::Spellings { record: RECORD, groups: groups() }, rig.now);
+    rig.settle();
+    assert_eq!(rig.screen.title(), "같은 말일까요?");
+}
+
+#[test]
+fn a_record_held_in_a_list_is_copied_or_sent_but_not_changed() {
+    let mut rig = recorded(Window::Listed(RECORD), state(), &[catalog::DEFAULT]);
+    let has = |rig: &Rig, name: &str| rig.names().iter().any(|own| own.starts_with(name));
+    for name in ["글 복사", "글 보내기", "녹음 보내기", "기록 지우기"] {
+        assert!(has(&rig, name), "{name}: {:?}", rig.names());
+    }
+    for name in ["다시 정리하기", "같은 말 찾기", "녹음으로 다시 받아쓰기"] {
+        assert!(!has(&rig, name), "{name}");
+    }
+    rig.tap("글 복사");
+    assert!(rig.screen.take_orders().iter().any(|order| matches!(order, Order::Copy(text) if !text.is_empty())));
+}
+
+/// 세 사람이 말한 기록에서 화자 2의 이름을 여는 창.
+fn meeting(own: Option<i32>) -> Rig {
+    let turn = |speaker| SpeakerTurn { speaker, start_ms: 0, end_ms: 5_000 };
+    let said = |id: i32| Segment {
+        id,
+        state: SegmentState::Done,
+        text: "글".to_owned(),
+        audio_ms: 5_000,
+        turns: vec![turn(id + 1)],
+        ..Segment::default()
+    };
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    let names = vec![(1, "민지".to_owned())];
+    let record = Record { id: RECORD, own, names, segments: (0..3).map(said).collect(), ..Record::default() };
+    rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.go(Act::Show(Window::SpeakerName { record: RECORD, speaker: 2 }), rig.now);
     rig.settle();
     rig.screen.take_orders();
     rig
 }
 
 #[test]
-fn a_segment_is_heard_from_its_place() {
-    let play = |rig: &mut Rig, name: &str| {
-        rig.tap(name);
-        let orders = rig.screen.take_orders();
-        assert!(rig.is_open(), "the window stays open");
-        orders
+fn a_speaker_is_marked_as_the_user_and_unmarked() {
+    let mut rig = meeting(None);
+    assert_eq!(rig.named("나로 표시").node.on, Some(false));
+    rig.tap("나로 표시");
+    assert_eq!(asked(&mut rig), [Command::MarkOwn { record: RECORD, speaker: Some(2) }]);
+    assert!(rig.is_open(), "the name can still be changed");
+    let mut rig = meeting(Some(2));
+    assert_eq!(rig.named("나로 표시").node.on, Some(true));
+    rig.tap("나로 표시");
+    assert_eq!(asked(&mut rig), [Command::MarkOwn { record: RECORD, speaker: None }]);
+    // 다른 화자를 표시하면 그 화자로 옮긴다.
+    let mut rig = meeting(Some(1));
+    rig.tap("나로 표시");
+    assert_eq!(asked(&mut rig), [Command::MarkOwn { record: RECORD, speaker: Some(2) }]);
+}
+
+#[test]
+fn a_speaker_is_merged_into_another_and_it_can_be_undone() {
+    let mut rig = meeting(None);
+    rig.tap("다른 화자와 합치기");
+    rig.settle();
+    assert_eq!(rig.screen.title(), "화자 2, 누구와 합칠까요?");
+    assert!(!rig.names().contains(&"화자 2".to_owned()));
+    rig.named("화자 3");
+    rig.tap("민지");
+    rig.settle();
+    let merge = Command::MoveSpeaker { record: RECORD, from: Some(2), to: Some(1), reach: Reach::All };
+    assert_eq!(asked(&mut rig), [merge]);
+    assert!(!rig.is_open() && rig.texts().contains(&"민지의 글로 합쳤습니다".to_owned()));
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoMoveSpeaker(RECORD)]);
+}
+
+/// 혼자 말한 기록은 말풍선으로 보이지 않는다.
+#[test]
+fn a_record_with_one_speaker_has_only_the_name() {
+    let rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 1 }, state(), SHAPE, 1.0);
+    assert!(!rig.names().iter().any(|name| name.starts_with("나로 표시") || name.starts_with("다른 화자와")));
+}
+
+/// 화면에 보이는 글의 자리와 투명도.
+fn seen(rig: &Rig, text: &str) -> Option<(f32, f32)> {
+    let has = |marks: &[Mark]| {
+        marks.iter().any(|mark| {
+            matches!(mark, Mark::Glyphs { text: letters, range, .. }
+                if String::from_utf16_lossy(&letters.units()[range.clone()]).contains(text))
+        })
     };
-    let from = Order::Ask(Command::Play(Play::From { record: RECORD, at_ms: 2_000 }));
-    let mut rig = hearing(Some(2_000), 60_000, None);
-    assert_eq!(rig.named("여기부터 듣기").node.value.as_deref(), Some("0:02"));
-    assert_eq!(play(&mut rig, "여기부터 듣기"), std::slice::from_ref(&from));
-    // 다른 말을 듣고 있거나 멈춰 두었어도 이 구간부터 듣는다.
-    for playing in [(30_000, true), (3_000, false)] {
-        assert_eq!(
-            play(&mut hearing(Some(2_000), 60_000, Some(playing)), "여기부터 듣기"),
-            std::slice::from_ref(&from)
-        );
-    }
-    let mut rig = hearing(Some(2_000), 60_000, Some((3_000, true)));
-    assert_eq!(play(&mut rig, "잠시 멈추기"), [Order::Ask(Command::Play(Play::Pause))]);
+    rig.stage.placed().into_iter().find(|(_, marks)| has(marks)).map(|(pose, _)| (pose.y, pose.alpha))
 }
 
+/// 패널의 위쪽 끝.
+fn panel_top(rig: &Rig) -> f32 {
+    let wide = |mark: &Mark| matches!(mark, Mark::Fill { rect, radius, .. } if rect.w == SHAPE.width && *radius > 20.0);
+    rig.stage.placed().into_iter().find(|(_, marks)| marks.iter().any(wide)).unwrap().0.y
+}
+
+/// 움직이는 동안 창의 바탕과 그 위의 글이 떨어지지 않는다.
 #[test]
-fn a_segment_of_a_file_is_named_by_its_place() {
-    let mut rig = hearing(Some(754_000), 900_000, None);
-    let mut open = record();
-    (open.tape_ms, open.segments[0].at_ms, open.file) = (900_000, Some(754_000), Some(Origin::default()));
-    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
+fn what_comes_late_or_changes_moves_with_the_panel() {
+    // 창을 연 뒤에 기록이 온다.
+    let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.go(Act::Show(Window::More(RECORD)), rig.now);
+    for _ in 0..4 {
+        rig.now += Time::from_millis(16);
+        rig.frame();
+    }
+    rig.screen.apply(Event::Record(Box::new(Record { tape_ms: 9_000, ..record() })), rig.now);
     rig.frame();
-    rig.named("12:34");
+    let apart = |rig: &Rig, text: &str| seen(rig, text).map(|(y, _)| y - panel_top(rig));
+    let mut ends = Vec::new();
+    for _ in 0..60 {
+        ends.push(["이 기록", "녹음 보내기"].map(|text| apart(&rig, text)));
+        rig.now += Time::from_millis(16);
+        rig.frame();
+    }
+    let last = *ends.last().unwrap();
+    for (i, at) in ends.iter().enumerate() {
+        for (at, last) in at.iter().zip(last) {
+            if let (Some(at), Some(last)) = (at, last) {
+                assert!((at - last).abs() <= 2.0, "{i}: {at} {last}");
+            }
+        }
+    }
+
+    // 창 안에서 내용이 바뀐다.
+    let mut rig = meeting(None);
+    rig.tap("다른 화자와 합치기");
+    rig.frame();
+    let mut frames = Vec::new();
+    for _ in 0..60 {
+        frames.push((apart(&rig, "화자 3"), apart(&rig, "저장"), ["저장", "화자 3"].map(|text| seen(&rig, text))));
+        rig.now += Time::from_millis(16);
+        rig.frame();
+    }
+    let (rests, saved) = (frames.last().unwrap().0.unwrap(), frames[0].1.unwrap());
+    for (i, (new, old, faces)) in frames.iter().enumerate() {
+        assert!(new.is_none_or(|new| (new - rests).abs() <= 2.0), "{i}: {new:?} {rests}");
+        assert!(old.is_none_or(|old| (old - saved).abs() <= 2.0), "{i}: {old:?} {saved}");
+        // 옛것이 다 사라지기 전에 새것이 나타나 빈 창이 보이지 않는다.
+        let shown: f32 = faces.iter().flatten().map(|(_, alpha)| alpha).sum();
+        assert!(shown > 0.15, "{i}: {faces:?}");
+    }
+    assert!(seen(&rig, "저장").is_none());
 }
 
+/// 입력란은 시스템이 그리므로, 칸이 움직이는 동안 옮긴 거리를 알려야 글이 먼저 튀지 않는다.
 #[test]
-fn a_segment_that_is_not_in_the_sound_cannot_be_heard() {
-    for (at_ms, tape_ms) in [(None, 60_000), (Some(2_000), 0), (Some(2_000), 2_000)] {
-        let rig = hearing(at_ms, tape_ms, None);
-        assert!(rig.screen.nodes().iter().all(|placed| !placed.node.name.contains("듣기")), "{at_ms:?} {tape_ms}");
+fn the_typed_text_moves_with_the_panel() {
+    let mut rig = meeting(None);
+    rig.tap("이름");
+    rig.settle();
+    rig.screen.take_orders();
+    // 화면 키보드가 올라온다.
+    let raised = Shape { insets: [24.0, 0.0, 316.0, 0.0], typing: true, ..SHAPE };
+    rig.screen.resize(raised, rig.now);
+    let (mut rect, mut away) = (None, (0.0, 0.0));
+    let mut shown = Vec::new();
+    for _ in 0..80 {
+        rig.frame();
+        for order in rig.screen.take_orders() {
+            match order {
+                Order::Edit(Some(field)) => (rect, away) = (Some(field.rect.y), (0.0, 0.0)),
+                Order::CarryField(x, y) => away = (x, y),
+                _ => {}
+            }
+        }
+        shown.push(rect.map(|y| y.round() + away.1 - panel_top(&rig)));
+        rig.now += Time::from_millis(16);
     }
+    assert_eq!(away, (0.0, 0.0), "it ends in its own place");
+    let apart: Vec<f32> = shown.into_iter().flatten().collect();
+    let last = *apart.last().unwrap();
+    assert!(apart.len() > 70 && apart.iter().all(|at| (at - last).abs() <= 2.0), "{apart:?}");
+}
+
+/// 창 안에서 다음 물음으로 넘어가는 동안 제목만 남고 내용이 비는 장면이 없다.
+#[test]
+fn a_window_is_never_empty_while_it_asks_the_next_thing() {
+    // 창의 바탕보다 앞에 있고 제목의 아래에 있는 글 가운데 가장 진한 것.
+    let filled = |rig: &Rig| {
+        let top = panel_top(rig);
+        let words = |marks: &[Mark]| marks.iter().any(|mark| matches!(mark, Mark::Glyphs { .. }));
+        let all = rig.stage.placed();
+        let wide =
+            |mark: &Mark| matches!(mark, Mark::Fill { rect, radius, .. } if rect.w == SHAPE.width && *radius > 20.0);
+        let from = all.iter().position(|(_, marks)| marks.iter().any(wide)).unwrap();
+        let inside =
+            all[from..].iter().filter(|(pose, marks)| words(marks) && (top + 70.0..SHAPE.height).contains(&pose.y));
+        inside.map(|(pose, _)| pose.alpha).fold(0.0, f32::max)
+    };
+    let watch = |rig: &mut Rig, what: &str| {
+        for i in 0..60 {
+            rig.frame();
+            assert!(filled(rig) > 0.15, "{what} {i}: {}", filled(rig));
+            rig.now += Time::from_millis(16);
+        }
+    };
+    let mut rig = same();
+    rig.tap("가온누리");
+    watch(&mut rig, "forms");
+    rig.tap("7곳 고치기");
+    watch(&mut rig, "next group");
+    let place = Spoken { segment: 0, run: 0, inside: false };
+    let mut rig = meeting(None);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.go(Act::Show(Window::Speaker { record: RECORD, place }), rig.now);
+    rig.settle();
+    rig.tap("화자 2");
+    watch(&mut rig, "reach");
 }

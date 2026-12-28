@@ -1,4 +1,4 @@
-use verbatim_core::paint::Ruler;
+use verbatim_core::{paint::Ruler, state::Segment};
 
 use super::*;
 use crate::{
@@ -12,7 +12,11 @@ const LENGTH: u64 = 2_710_000;
 /// 폭과 글자 크기.
 const SIZES: [(f32, f32); 6] = [(320.0, 1.0), (320.0, 2.0), (360.0, 1.0), (360.0, 1.3), (360.0, 2.0), (800.0, 1.0)];
 
-fn lay(sound: &Sound, (width, text): (f32, f32), now: Time) -> (Vec<Item>, f32) {
+fn lay(sound: &Sound, size: (f32, f32), now: Time) -> (Vec<Item>, f32) {
+    lay_with(sound, Again::Always, size, now)
+}
+
+fn lay_with(sound: &Sound, again: Again, (width, text): (f32, f32), now: Time) -> (Vec<Item>, f32) {
     let mut items = Vec::new();
     let mut room = Room {
         width,
@@ -31,12 +35,12 @@ fn lay(sound: &Sound, (width, text): (f32, f32), now: Time) -> (Vec<Item>, f32) 
         lines: &mut Lines::default(),
         orders: &mut Vec::new(),
     };
-    let height = place(sound, 100.0, &mut room, &mut items);
+    let height = place(sound, again, 100.0, &mut room, &mut items);
     (items, height)
 }
 
 fn saved(name: Option<&str>, heard: Option<Heard>) -> Sound {
-    Sound::Saved { name: name.map(str::to_owned), length_ms: LENGTH, heard, until_ms: None }
+    Sound::Saved { name: name.map(str::to_owned), length_ms: LENGTH, heard, until_ms: None, before: false }
 }
 
 fn importing(name: &str, step: Step, speakers: bool) -> Sound {
@@ -103,7 +107,7 @@ fn the_button_and_the_text_below_stay_where_they_are() {
             assert_eq!((idle[0].rect, height), (heard[0].rect, same), "{size:?} {name:?}");
         }
         // 마친 뒤에 읽던 글이 움직이지 않는다.
-        let height = |sound: &Sound| lay(sound, size, seconds(1)).1;
+        let height = |sound: &Sound| lay_with(sound, Again::Beside, size, seconds(1)).1;
         let [silent, taping] = [Sound::Silent, Sound::Taping].map(|sound| height(&sound));
         assert_eq!([silent, taping], [height(&saved(None, None)); 2], "{size:?}");
     }
@@ -113,14 +117,17 @@ fn the_button_and_the_text_below_stay_where_they_are() {
 fn everything_fits_and_can_be_pressed() {
     let long = "아주긴파일이름".repeat(12) + ".m4a";
     let hour = Heard { at_ms: 3_599_000, since: Some(seconds(1)) };
-    let mut all = vec![Sound::Taping];
+    let mut all = vec![Sound::Taping, Sound::Missing("음성 키보드로 말한 글은 녹음하지 않습니다")];
     for name in ["통화.m4a", &long, "مرحبا بكم في الاجتماع.m4a"] {
-        all.extend([None, Some(754_000)].map(|until_ms| Sound::Saved {
-            name: Some(name.to_owned()),
-            length_ms: 35_999_000,
-            heard: Some(hour),
-            until_ms,
-        }));
+        all.extend([(None, false), (None, true), (Some(754_000), false), (Some(754_000), true)].map(
+            |(until_ms, before)| Sound::Saved {
+                name: Some(name.to_owned()),
+                length_ms: 35_999_000,
+                heard: Some(hour),
+                until_ms,
+                before,
+            },
+        ));
         all.extend([None, Some(754_000)].map(|until_ms| Sound::Read { name: name.to_owned(), until_ms }));
         for step in [Step::Copying, Step::Writing, Step::Resting, Step::Splitting] {
             all.extend([true, false].map(|speakers| importing(name, step, speakers)));
@@ -163,4 +170,31 @@ fn the_file_says_when_the_speakers_come() {
     let rects =
         |step| lay(&importing(name, step, true), (360.0, 1.0), seconds(1)).0.iter().map(|i| i.rect).collect::<Vec<_>>();
     assert_eq!(rects(Step::Writing), rects(Step::Splitting));
+}
+
+#[test]
+fn a_record_without_a_recording_tells_why() {
+    let segment = |at_ms| Segment { at_ms, ..Segment::default() };
+    let why = |source, at_ms| missing(&Record { source, segments: vec![segment(at_ms)], ..Record::default() });
+    let keyboard = why(Source::Keyboard, None);
+    let (lost, unknown) = (why(Source::App, Some(0)), why(Source::App, None));
+    assert_eq!(keyboard, Sound::Missing("음성 키보드로 말한 글은 녹음하지 않습니다"));
+    assert_eq!(lost, Sound::Missing("녹음을 지웠거나 저장하지 못했습니다"));
+    assert_eq!(unknown, Sound::Missing("녹음이 없습니다"));
+}
+
+/// 한 줄에 있어야 말하기를 마칠 때 읽던 글이 내려가지 않는다.
+#[test]
+fn listening_and_transcribing_again_share_a_line_on_a_phone() {
+    let hour = Heard { at_ms: 0, since: Some(seconds(1)) };
+    for (name, heard) in [(None, None), (None, Some(hour)), (Some("아주 긴 이름의 회의 녹음 파일.m4a"), None)]
+    {
+        let (items, height) = lay(&saved(name, heard), (360.0, 1.0), seconds(1));
+        let [play, again] = &items[..] else { panic!("{} items", items.len()) };
+        assert_eq!((play.id, again.id), (Id::one("play"), Id::one("again")));
+        assert!(play.rect.x + play.rect.w < again.rect.x && play.rect.y == again.rect.y, "{name:?}");
+        assert_eq!(height, REACH);
+    }
+    let (items, _) = lay(&saved(None, None), (360.0, 2.0), seconds(1));
+    assert!(items[1].rect.y >= items[0].rect.y + items[0].rect.h, "큰 글자에서는 다음 줄에 놓는다");
 }

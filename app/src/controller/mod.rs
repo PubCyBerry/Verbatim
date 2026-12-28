@@ -2,6 +2,7 @@
 //!
 //! 모델을 열고 닫는 일은 스레드 하나가 순서대로 한다. 나머지는 요청한 스레드에서 바로 끝나거나 따로 스레드를 만든다.
 
+mod again;
 mod compare;
 mod engine;
 mod import;
@@ -9,6 +10,7 @@ mod picked;
 mod playing;
 mod recording;
 mod second;
+mod sending;
 mod session;
 mod taping;
 mod transfers;
@@ -43,18 +45,23 @@ use self::{
     import::Importer,
     recording::{Backlog, Recording},
     second::Second,
-    session::Sessions,
+    session::{Fixed, Sessions},
     taping::Taping,
     writer::Desk,
 };
 use crate::{
+    autotest::Runner,
     files::{ModelFiles, remove_old_vad},
     learned::Learned,
     platform::{self, Dirs, Permission},
     prefs::Prefs,
     records::Records,
+    sent,
     view::{Listener, View},
 };
+
+/// 그만 기다려도 되는지 보는 간격.
+const GLANCE: Duration = Duration::from_millis(20);
 
 /// 화면과 음성 키보드를 모두 닫은 채로 이만큼 지나면 모델을 닫는다.
 const REST_AFTER: Duration = Duration::from_secs(180);
@@ -87,12 +94,18 @@ pub struct Controller {
     recording: Mutex<Option<Recording>>,
     /// 마지막으로 마이크를 놓은 때.
     released: Mutex<Option<Instant>>,
+    /// 자동 시험이 넣는 음성에서는 처음부터 중간 결과를 드물게 뽑는다.
+    pub rare_partials: AtomicBool,
     /// 앱에서 말하는 소리를 적는 곳.
     taping: Mutex<Taping>,
     /// 다음 구간의 번호.
     next_segment: AtomicI32,
     /// 모델이 열리기를 기다리며 모으고 있거나, 모은 것을 넣고 있는 음성.
     backlog: Mutex<Option<Backlog>>,
+    /// 되돌릴 수 있는, 마지막에 고친 글.
+    fixed: Mutex<Option<Fixed>>,
+    /// 기록을 다시 정리하거나 되돌리는 동안 잡는다.
+    tidying: Mutex<()>,
     /// 음성 모델을 견주고 있으면 멈추는 신호.
     comparing: Mutex<Option<Comparing>>,
     /// 녹음 권한을 요청하고 답을 기다리는 일.
@@ -113,6 +126,8 @@ pub struct Controller {
     importer: Importer,
     /// 소리를 듣는 스레드에 하는 부탁.
     player: Sender<playing::Ask>,
+    /// 자동 시험.
+    pub autotests: Runner,
 }
 
 /// 녹음 권한이 있어야 하는 일.
@@ -156,6 +171,8 @@ impl Controller {
         let files = ModelFiles::open(dirs.models.clone());
         remove_old_vad(&dirs.files);
         picked::drop_copy(&dirs.files);
+        // 보낸 뒤 앱이 끝났으면 그때 지우지 못했다.
+        sent::tidy(&dirs.external, sent::KEPT);
         let mut state = State::new(prefs.settings());
         state.max_threads = platform::cores();
         state.settings.fit_threads(state.max_threads);
@@ -189,9 +206,12 @@ impl Controller {
             diarizer_weights: Mutex::new(None),
             recording: Mutex::new(None),
             released: Mutex::new(None),
+            rare_partials: AtomicBool::new(false),
             taping: Mutex::default(),
             next_segment: AtomicI32::new(0),
             backlog: Mutex::default(),
+            fixed: Mutex::default(),
+            tidying: Mutex::default(),
             comparing: Mutex::default(),
             asking: Mutex::default(),
             asking_for_images: AtomicBool::default(),
@@ -202,6 +222,7 @@ impl Controller {
             writer,
             importer: Importer::default(),
             player,
+            autotests: Runner::default(),
         }));
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
@@ -326,11 +347,14 @@ impl Controller {
             || self.sessions.is_poisoned()
             || self.engine.is_poisoned()
             || self.second.is_broken()
+            || self.importer.chosen.is_broken()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
             || self.taping.is_poisoned()
             || self.backlog.is_poisoned()
+            || self.fixed.is_poisoned()
+            || self.tidying.is_poisoned()
             || self.comparing.is_poisoned()
             || self.asking.is_poisoned()
             || self.field.is_poisoned()
@@ -466,10 +490,16 @@ impl Controller {
     }
 
     /// 지금까지 요청한 일이 모두 끝날 때까지 기다린다.
+    #[cfg(test)]
     pub fn settle(&self) {
+        self.settle_unless(|| false);
+    }
+
+    /// 지금까지 요청한 일이 모두 끝나거나 `give_up`이 참이 될 때까지 기다린다. 그만 기다려도 요청한 일은 이어진다.
+    pub fn settle_unless(&self, give_up: impl Fn() -> bool) {
         let (done, settled) = mpsc::channel();
         self.send(Job::Barrier(done));
-        let _ = settled.recv();
+        while settled.recv_timeout(GLANCE) == Err(RecvTimeoutError::Timeout) && !give_up() {}
     }
 
     /// 화면의 요청을 처리한다.
@@ -495,6 +525,10 @@ impl Controller {
             Command::Play(play) => self.ask_player(playing::Ask::Play(play)),
             Command::PickFile => self.pick_file(),
             Command::StopImport => self.stop_import(),
+            Command::TranscribeAgain { record, model } => {
+                self.transcribe_again(record, model);
+            }
+            Command::Send(parcel) => self.send_out(parcel),
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {
@@ -506,12 +540,30 @@ impl Controller {
                 self.records.lock().unwrap().asked = Some(query);
                 self.answer_search();
             }
+            Command::MarkOwn { record, speaker } => self.mark_own(record, speaker),
             Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
             Command::MoveSpeaker { record, from, to, reach } => {
                 self.move_speaker(record, |record| record.move_speaker(from, to, reach));
             }
             Command::UndoMoveSpeaker(record) => self.move_speaker(record, Record::undo_move),
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
+            Command::FixText { record, segment, start, end, old, text, listed } => {
+                self.fix_text(record, segment, start..end, (&old, &text), listed);
+            }
+            Command::FixAlike { record, wrong, right, forms, listed } => {
+                self.fix_alike(record, (&wrong, &right), &forms, &listed);
+            }
+            // 긴 기록에서는 낱말을 서로 견주는 데 오래 걸려, 그동안 누른 듣기나 말하기가 밀린다.
+            Command::FindSpellings(id) => drop(spawn("spellings", move || self.find_spellings(id))),
+            Command::FixSpellings { record, right, spellings, listed } => {
+                self.fix_spellings(record, &right, &spellings, &listed);
+            }
+            Command::KeepApart { record, forms } => self.keep_apart(record, |apart| apart.push(forms.clone())),
+            Command::UndoKeepApart(record) => self.keep_apart(record, |apart| drop(apart.pop())),
+            Command::UndoFix => self.undo_fix(),
+            // 한 시간이 넘는 기록도 있으므로 화면의 스레드에서 하지 않는다.
+            Command::TidyRecord(id) => drop(spawn("tidy", move || self.tidy(id))),
+            Command::UndoTidy(id) => drop(spawn("tidy", move || self.undo_tidy(id))),
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
                 saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));

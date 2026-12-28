@@ -7,6 +7,8 @@ mod desktop;
 
 use std::{fs, path::PathBuf};
 
+use crate::sent::Sent;
+
 #[cfg(target_os = "android")]
 pub use android::*;
 #[cfg(not(target_os = "android"))]
@@ -20,6 +22,13 @@ pub enum Permission {
     Notifications,
     /// 기기의 모든 사진. 찍은 화면을 알아차리는 데 쓴다.
     Images,
+}
+
+/// 다른 앱으로 보낼 것.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outgoing {
+    Text(String),
+    File(Sent),
 }
 
 /// 앱이 쓰는 폴더.

@@ -1,6 +1,6 @@
 //! 구간의 글을 화면에 보여 줄 모습으로 만든다. 다듬은 글과 말한 그대로의 글을 오가고, 문단에 이름과 사이를 정한다.
 
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 use crate::{
     prose,
@@ -38,15 +38,25 @@ pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) ->
     let struck: Vec<_> = said.zip(place).map_or_else(Vec::new, |(said, place)| {
         let within = |edit: &&Edit| is_removed(edit.kind) && edit.start < place.end && edit.end > place.start;
         let range = |edit: &Edit| edit.start.max(place.start) - place.start..edit.end.min(place.end) - place.start;
-        said.edits.iter().filter(within).map(range).collect()
+        said.changes().iter().filter(within).map(range).collect()
     });
     tokens(&text, &struck)
+}
+
+/// 구간의 `run`번째 조각이 구간에 보이는 글에서 있는 자리. 없으면 `None`이다.
+pub fn part_place(segment: &Segment, cast: &Cast, run: usize) -> Option<Range<usize>> {
+    let runs = prose::runs(segment, cast);
+    runs.get(..=run)?.iter().try_fold(0..0, |before, (_, text)| {
+        let start = before.end + segment.text[before.end..].find(text.as_str())?;
+        Some(start..start + text.len())
+    })
 }
 
 /// 자동 포맷이 뺀 낱말. 다듬지 않았으면 `None`.
 pub fn removed_words(segment: &Segment) -> Option<Vec<String>> {
     let said = segment.said.as_ref()?;
-    let removed = said.edits.iter().filter(|edit| is_removed(edit.kind));
+    let changes = said.changes();
+    let removed = changes.iter().filter(|edit| is_removed(edit.kind));
     let words = removed.flat_map(|edit| tokens(&said.text[edit.start..edit.end], &[]));
     Some(words.map(|word| stem(&word.text).to_owned()).collect())
 }
@@ -101,10 +111,10 @@ pub fn outline(segments: &[&Segment], cast: &Cast, as_it_was: bool) -> Vec<Outli
     prose::paragraphs(&segments, cast).into_iter().flat_map(outline).collect()
 }
 
-/// 자동 포맷이 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
+/// 자동 포맷이나 사용자가 고친 곳의 수. 말한 그대로 쓰기로 한 구간은 세지 않는다.
 pub fn edit_count<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> usize {
     let said = segments.into_iter().filter_map(|segment| segment.said.as_ref());
-    said.filter(|said| !said.kept).map(|said| said.edits.len()).sum()
+    said.filter(|said| !said.kept).map(|said| said.changes().len()).sum()
 }
 
 /// 확정된 글이 있는 구간의 음성 길이와 전사 시간의 합(ms).

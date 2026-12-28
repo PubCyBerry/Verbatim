@@ -1,7 +1,7 @@
 //! 글과 지시를 언어 모델에 넘기고, 단계마다 걸린 시간과 답을 적는다.
 
 use std::{
-    sync::mpsc,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -12,14 +12,15 @@ use verbatim_core::{
     settings::Change,
     writer::{Reply, Status},
 };
-use verbatim_engine::info;
+use verbatim_engine::{asr::Abort, info};
 
+use super::{GLANCE, go_on};
 use crate::{controller::Controller, platform};
 
 /// 모델을 열고 지시문을 읽을 때까지 기다리는 시간. 처음 열 때는 가중치를 저장하므로 오래 걸린다.
 const PREPARE_WAIT: Duration = Duration::from_secs(120);
 
-pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite) -> Result<(), String> {
+pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite, stop: &Abort) -> Result<(), String> {
     controller.change(request.changes.iter().cloned());
     let model = controller.view.settings().writer;
     if let Some(think) = run.think {
@@ -42,9 +43,10 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite) ->
     if run.prepare {
         let started = Instant::now();
         controller.prepare_writer();
-        if !controller.view.wait_within(PREPARE_WAIT, |s| s.writer == Status::Ready) {
+        if !controller.view.wait_within(PREPARE_WAIT, |s| stop.is_set() || s.writer == Status::Ready) {
             return Err("the writer was not prepared".to_owned());
         }
+        go_on(stop)?;
         info!("Verbatim", "AUTOTEST_REWRITE_PREPARED in {:.2}s", started.elapsed().as_secs_f64());
     }
     let (sender, replies) = mpsc::channel();
@@ -58,7 +60,15 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite) ->
             controller.stop_writer(id);
         });
     }
-    for reply in replies {
+    loop {
+        let reply = match replies.recv_timeout(GLANCE) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {
+                go_on(stop).inspect_err(|_| controller.stop_writer(id))?;
+                continue;
+            }
+        };
         let seconds = started.elapsed().as_secs_f64();
         match reply {
             Reply::Step(step) => info!("Verbatim", "AUTOTEST_REWRITE_STEP {step:?} at={seconds:.2}s"),
@@ -79,5 +89,4 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite) ->
             }
         }
     }
-    Ok(())
 }

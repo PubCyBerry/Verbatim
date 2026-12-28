@@ -1,12 +1,12 @@
 //! 음성 파일을 받아써 기록으로 남긴다.
 //!
-//! 파일을 조금씩 풀어 말한 구간을 나누고 차례로 전사한다. 전사 스레드의 대기열에 넣지 않고 모델을 바로 부른다. 대기열에 넣으면 말한 글이 파일의
-//! 뒤로 밀린다. 말하기 시작하면 하던 전사를 그만두고 쉬었다가, 그 구간을 처음부터 다시 전사한다.
+//! 파일을 조금씩 풀어 말한 구간을 나누고, 구간을 묶어 한 번에 전사한 뒤 다시 구간마다 남긴다. 전사 스레드의 대기열에 넣지 않고 모델을 바로
+//! 부른다. 대기열에 넣으면 말한 글이 파일의 뒤로 밀린다. 말하기 시작하면 하던 전사를 그만두고 쉬었다가, 그 묶음을 처음부터 다시 전사한다.
 
 use std::{
     fs,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
         mpsc::{self, Receiver},
     },
@@ -16,22 +16,26 @@ use std::{
 use verbatim_core::{
     audio::{AudioBuffer, CHUNK_SAMPLES, SAMPLE_RATE, samples_to_ms},
     catalog,
+    catalog::Model,
     import::{Importing, Origin, Step},
+    language,
+    pack::{Pack, Packer, Piece},
     record::{Keep, Record, Source},
     settings::Settings,
-    state::{self, Segment, SegmentState},
+    state::{self, Second, Segment, SegmentState},
     vad::{VadConfig, VadEvent, VadSegmenter},
 };
 use verbatim_engine::{
-    asr::{Abort, Transcript},
+    asr::{Abort, AsrOptions, Transcript},
+    before::{self, Before, Spoken},
     diarizer::Diarizer,
     error,
     followup::SpeakerLabeler,
-    info,
+    info, pack,
     vad::Vad,
 };
 
-use super::{Controller, session::Owner, spawn, writer::SPARE_MEMORY};
+use super::{Controller, again::Chosen, session::Owner, spawn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -47,11 +51,20 @@ const AFTER_SPEECH: Duration = Duration::from_secs(1);
 /// 화자 구분 모델이 열리기를 기다리는 시간. 전사 모델을 먼저 열므로 그것을 여는 시간까지 넣는다.
 const OPENING: Duration = Duration::from_secs(30);
 
+/// 다시 받아쓰려고 연 모델을 둔 채 메모리가 이만큼 모자라면 멈춘다. 가중치를 되풀이해 읽느라 매우 느려지고 다른 앱도 느려진다.
+const SHORT: Duration = Duration::from_secs(10);
+
 /// 쉬는 동안 다시 해도 되는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(200);
 
 /// 화자나 낱말의 시각을 구하지 못한 구간이 이보다 많이 밀리면 기다린다. 밀린 만큼 음성이 메모리에 쌓인다.
 const BEHIND: usize = 8;
+
+/// 쉰 길이(샘플)가 이보다 길지 않으면 앞 구간을 함께 듣는다. 마이크로 말할 때와 같은 값이다.
+const NEAR: u64 = 3 * SAMPLE_RATE as u64;
+
+/// 말이 이만큼(샘플) 없으면 묶음을 채우려고 기다리지 않는다.
+const QUIET: u64 = 30 * SAMPLE_RATE as u64;
 
 /// 이보다 짧은 음성에서 고른 언어는 틀리기 쉽다. 말이 이어졌으면 앞 구간의 언어로 전사한다.
 const LONG: usize = 5 * SAMPLE_RATE;
@@ -66,6 +79,10 @@ pub(super) struct Importer {
     pub(super) opening: Mutex<Opening>,
     /// 가져오거나 받아쓰고 있는 파일이 있는지 여부.
     pub(super) taken: AtomicBool,
+    /// 구간을 묶어 전사할지 여부. 자동 시험에서만 끈다.
+    pub(super) packs: AtomicBool,
+    /// 녹음을 다시 받아쓰려고 연 모델.
+    pub(super) chosen: Chosen,
 }
 
 /// 고른 뒤 아직 열고 있는 파일.
@@ -85,6 +102,8 @@ impl Default for Importer {
             last: AtomicU64::new(0),
             opening: Mutex::default(),
             taken: AtomicBool::new(false),
+            packs: AtomicBool::new(true),
+            chosen: Chosen::default(),
         }
     }
 }
@@ -97,8 +116,12 @@ trait Desk {
     /// 받아써도 될 때까지 기다린다. 멈췄거나 기록이 없어졌으면 false.
     fn wait(&mut self) -> bool;
 
-    /// 구간 하나를 전사한다. 도중에 그만두었으면 `None`이고, 기다렸다가 다시 부른다. `language`는 이어지는 앞 구간의 언어다.
-    fn transcribe(&mut self, pcm: &[f32], language: Option<&str>) -> Option<Transcript>;
+    /// 여러 구간을 묶어 한 번에 전사해도 되는지 여부.
+    fn packs(&self) -> bool;
+
+    /// 구간 하나나 묶음 하나를 전사한다. 도중에 그만두었으면 `None`이고, 기다렸다가 다시 부른다. `language`는 이어지는 앞 구간의 언어이고,
+    /// `before`는 함께 들을 앞 구간들이다.
+    fn transcribe(&mut self, pcm: &[f32], language: Option<&str>, before: &[Arc<Spoken>]) -> Option<Transcript>;
 
     /// 전사한 구간을 남긴다. `start`와 `end`는 파일에서의 샘플 자리다. 기록이 없어졌으면 false.
     fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool;
@@ -109,6 +132,102 @@ trait Desk {
 enum Finish {
     Ended(Ended),
     Stopped,
+}
+
+/// 앞에서 전사한 구간에서 다음 구간으로 이어지는 것.
+#[derive(Clone, Default)]
+struct Past {
+    before: Before,
+    /// 마지막 구간이 몇 번째인지와 끝난 자리.
+    last: Option<(i32, u64)>,
+    /// 마지막 구간의 언어. 믿을 수 없으면 `None`.
+    heard: Option<String>,
+}
+
+impl Past {
+    /// 오래 쉬지 않고 이어 말했으면 앞 구간의 번호.
+    fn near(&self, piece: &Piece) -> Option<i32> {
+        self.last.filter(|(_, end)| piece.start.saturating_sub(*end) <= NEAR).map(|(id, _)| id)
+    }
+
+    /// `piece`부터 `samples`개를 전사할 때 쓸 앞 구간의 언어.
+    fn language(&self, piece: &Piece, samples: usize) -> Option<&str> {
+        self.heard.as_deref().filter(|_| piece.follows && samples < LONG)
+    }
+
+    /// 전사한 구간을 더한다. `sure`는 그 언어를 믿을 수 있는지 여부다.
+    fn add(&mut self, piece: &Piece, result: &Transcript, sure: bool) {
+        let id = self.last.map_or(0, |(id, _)| id + 1);
+        self.before.add(id, self.near(piece), &piece.pcm, result);
+        self.last = Some((id, piece.end));
+        self.heard = result.language.clone().filter(|_| sure && result.usable() && !result.mixed);
+    }
+}
+
+/// 말한 구간을 받아 전사하고 남긴다.
+struct Reader<'a> {
+    desk: &'a mut dyn Desk,
+    packer: Packer,
+    past: Past,
+    /// 마지막으로 받은 구간이 끝난 자리.
+    end: u64,
+}
+
+/// 받아쓰기를 멈춘 자리.
+struct Halted(u64);
+
+impl Reader<'_> {
+    fn take(&mut self, piece: Piece) -> Result<(), Halted> {
+        self.end = piece.end;
+        let full = self.packer.push(piece);
+        full.into_iter().try_for_each(|pack| self.read(pack))?;
+        if self.desk.packs() { Ok(()) } else { self.flush() }
+    }
+
+    /// 모으던 구간을 더 기다리지 않고 전사한다.
+    fn flush(&mut self) -> Result<(), Halted> {
+        self.packer.finish().map_or(Ok(()), |pack| self.read(pack))
+    }
+
+    fn read(&mut self, pack: Pack) -> Result<(), Halted> {
+        let pieces = pack.pieces();
+        let (results, past) = loop {
+            if !self.desk.wait() {
+                return Err(Halted(pieces[0].start));
+            }
+            // 도중에 그만두면 처음부터 다시 하므로, 그때까지 더한 것도 버린다.
+            let (mut past, mut whole) = (self.past.clone(), None);
+            let results = pack::transcribe(&pack, |pcm, place| {
+                let first = &pieces[place.unwrap_or(0)];
+                let language = past.language(first, pcm.len()).map(str::to_owned);
+                let sure = pcm.len() >= LONG || language.is_some();
+                // 긴 묶음은 앞을 함께 들어도 나아지지 않는다.
+                let near = past.near(first).filter(|_| place.is_some() || pcm.len() < before::USUAL);
+                let result = self.desk.transcribe(pcm, language.as_deref(), past.before.of(near))?;
+                match place {
+                    Some(_) => {
+                        past.add(first, &result, sure);
+                        whole = None;
+                    }
+                    None => whole = Some(sure),
+                }
+                Some(result)
+            });
+            let Some(results) = results else { continue };
+            if let Some(sure) = whole {
+                pieces.iter().zip(&results).for_each(|(piece, result)| past.add(piece, result, sure));
+            }
+            break (results, past);
+        };
+        self.past = past;
+        for (piece, result) in pack.into_pieces().into_iter().zip(results) {
+            let Piece { start, end, pcm, .. } = piece;
+            if !self.desk.write(result, pcm, start, end) {
+                return Err(Halted(end));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 파일을 앞에서부터 끝까지 받아쓴다. 푼 샘플의 수도 돌려준다.
@@ -122,15 +241,15 @@ fn read_through(
     let (mut segmenter, mut buffer) = (VadSegmenter::new(&config), AudioBuffer::default());
     // 말이 시작되면 그 앞부분까지 구간에 넣는다.
     let keep = verbatim_core::vad::ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64;
-    // 앞 구간에서 이어지는 말의 언어.
-    let (mut follows, mut heard) = (false, None);
+    let mut follows = false;
+    let mut reader = Reader { desk, packer: Packer::default(), past: Past::default(), end: 0 };
     let (mut sound, mut ended) = (Vec::new(), None);
     while ended.is_none() {
         sound.clear();
         if let Read::Done(why) = source.read(&mut sound) {
             ended = Some(why);
         }
-        desk.keep(&sound);
+        reader.desk.keep(&sound);
         let total = buffer.end_sample() + sound.len() as u64;
         if ended.is_some() {
             // 마지막 말이 닫히게 침묵을 덧붙인다.
@@ -151,22 +270,11 @@ fn read_through(
                     VadEvent::Discard { .. } => {}
                     VadEvent::End { start, end, .. } => {
                         // 덧붙인 침묵은 파일에 없다.
-                        let pcm = buffer.copy_range(start, end.min(total));
+                        let end = end.min(total);
+                        let piece = Piece { start, end, follows, pcm: buffer.copy_range(start, end) };
                         buffer.drop_before(end);
-                        let known = heard.take().filter(|_| follows && pcm.len() < LONG);
-                        let result = loop {
-                            if !desk.wait() {
-                                return Ok((Finish::Stopped, start));
-                            }
-                            if let Some(result) = desk.transcribe(&pcm, known.as_deref()) {
-                                break result;
-                            }
-                        };
-                        if result.usable() && (pcm.len() >= LONG || known.is_some()) {
-                            heard = result.language.clone();
-                        }
-                        if !desk.write(result, pcm, start, end.min(total)) {
-                            return Ok((Finish::Stopped, end.min(total)));
+                        if let Err(Halted(at)) = reader.take(piece) {
+                            return Ok((Finish::Stopped, at));
                         }
                     }
                 }
@@ -175,8 +283,15 @@ fn read_through(
                 buffer.drop_before(buffer.end_sample().saturating_sub(keep));
             }
         }
+        // 다음 말이 오래 오지 않으면 모으던 말을 먼저 보인다.
+        let quiet = segmenter.current().is_none() && buffer.end_sample() > reader.end + QUIET;
+        if (quiet || ended.is_some())
+            && let Err(Halted(at)) = reader.flush()
+        {
+            return Ok((Finish::Stopped, at));
+        }
         // 말이 없는 긴 곳에서도 멈출 수 있어야 한다.
-        if !desk.wait() {
+        if !reader.desk.wait() {
             return Ok((Finish::Stopped, buffer.end_sample().min(total)));
         }
         if let Some(why) = ended {
@@ -237,14 +352,33 @@ impl SoundSource for Ahead {
 struct Work {
     controller: &'static Controller,
     record: u64,
+    /// 녹음을 다시 받아쓸 모델. 고른 파일이면 `None`이고, 지금 쓰는 모델로 받아쓴다.
+    chosen: Option<Model>,
     labeler: Option<SpeakerLabeler>,
     /// 푼 소리를 적는 파일. 남기지 않기로 했거나 더 적지 못하면 `None`.
     tape: Option<Tape>,
     /// 전사하지 못한 구간이 있음을 알렸는지 여부.
     told: bool,
+    /// 메모리가 모자라기 시작한 때.
+    short: Option<Instant>,
+}
+
+/// 모자란 채로 [`SHORT`]가 지났는지 여부. 잠깐 모자란 것은 넘긴다.
+fn stays_short(since: &mut Option<Instant>, short: bool, now: Instant) -> bool {
+    *since = short.then(|| since.unwrap_or(now));
+    since.is_some_and(|since| now.duration_since(since) >= SHORT)
 }
 
 impl Work {
+    fn options(&self) -> AsrOptions {
+        let settings = self.controller.view.settings();
+        let model = self.chosen.unwrap_or(settings.model);
+        let options = self.controller.options(Settings { model, ..settings }, false);
+        // 글을 나누고 말한 사람을 가리는 데 낱말의 시각을 쓴다. 파일은 말하는 속도를 따라갈 필요가 없으므로, CPU가 느려도 앞의 말을 다 함께
+        // 듣는다.
+        AsrOptions { words: true, retry: true, affordable: usize::MAX, ..options }
+    }
+
     fn halt(&mut self, halt: &Halt) {
         error!("Verbatim", "the sound of the file is not kept: {halt}");
         self.controller.view.notice(match halt {
@@ -282,8 +416,16 @@ impl Desk for Work {
             // 오래 쓰지 않아 닫아 두었으면 연다.
             controller.wake();
             let spoke = *controller.released.lock().unwrap();
-            let ready = spoke.is_none_or(|at| at.elapsed() >= AFTER_SPEECH)
+            let short = controller.is_chosen_short();
+            if stays_short(&mut self.short, short, Instant::now()) {
+                controller.view.notice("메모리가 모자라 여기까지만 다시 받아썼습니다");
+                return false;
+            }
+            let ready = !short
+                && spoke.is_none_or(|at| at.elapsed() >= AFTER_SPEECH)
                 && controller.engine.read().unwrap().is_some()
+                && controller.view.read(|s| s.second != Second::Opening)
+                && !controller.is_comparing()
                 && !controller.writer.busy()
                 && self.labeler.as_ref().is_none_or(|labeler| labeler.waiting() < BEHIND)
                 && controller.aligning_imports(self.record) < BEHIND;
@@ -293,6 +435,14 @@ impl Desk for Work {
                 controller.imported(self.record).map(|_| false)
             };
             let Some(free) = free else { return false };
+            if let Some(model) = self.chosen.filter(|&model| free && controller.needs_chosen(model)) {
+                // 말하는 글과 저장소와 CPU를 다투지 않게 쉴 때만 연다. 오래 걸릴 수 있어, 연 뒤에 처음부터 다시 본다.
+                if let Err(why) = controller.open_chosen(model) {
+                    controller.view.notice(why);
+                    return false;
+                }
+                continue;
+            }
             controller.show_import(if free { Step::Writing } else { Step::Resting });
             if free {
                 return true;
@@ -301,13 +451,16 @@ impl Desk for Work {
         }
     }
 
-    fn transcribe(&mut self, pcm: &[f32], language: Option<&str>) -> Option<Transcript> {
-        let controller = self.controller;
-        let mut options = controller.options(controller.view.settings(), false);
+    fn packs(&self) -> bool {
+        self.controller.importer.packs.load(Ordering::Relaxed)
+            && self.controller.can_pack_import(self.chosen, &self.options())
+    }
+
+    fn transcribe(&mut self, pcm: &[f32], language: Option<&str>, before: &[Arc<Spoken>]) -> Option<Transcript> {
+        let mut options = self.options();
         options.language = options.language.or_else(|| language.map(str::to_owned));
-        // 글을 나누고 말한 사람을 가리는 데 낱말의 시각을 쓴다.
-        (options.words, options.retry) = (true, true);
-        let result = controller.run_import(&controller.importer.abort, pcm, &options)?;
+        (options.before, options.joined) = (before.to_vec(), before::USUAL);
+        let result = self.controller.run_import(self.chosen, &self.controller.importer.abort, pcm, &options)?;
         (!result.aborted()).then_some(result)
     }
 
@@ -316,12 +469,13 @@ impl Desk for Work {
         if result.failure().is_some() && !std::mem::replace(&mut self.told, true) {
             controller.view.notice("전사하지 못한 구간이 있습니다");
         }
+        let model = result.model;
         let id = controller.importer.next.fetch_add(1, Ordering::Relaxed);
         let mut segment = controller.imported_segment(id, self.record, result, samples_to_ms(start as usize));
         controller.view.update(|s| s.importing.iter_mut().for_each(|file| file.done_ms = done_ms));
         let aligns = segment.as_ref().is_some_and(|segment| segment.words.is_empty()) && controller.has_aligner();
         segment.iter_mut().for_each(|segment| segment.aligning = aligns);
-        let written = controller.write_import(self.record, segment.iter().cloned().collect(), done_ms);
+        let written = controller.write_import(self.record, segment.iter().cloned().collect(), done_ms, model);
         // 결과를 받을 구간이 기록에 있어야 하므로 남긴 뒤에 맡긴다.
         if let Some(segment) = segment.filter(|_| written) {
             if aligns && !controller.align_import(&segment, &pcm) {
@@ -336,15 +490,28 @@ impl Desk for Work {
 }
 
 impl Controller {
-    /// 푼 소리를 기록 `record`로 받아쓰기 시작한다. 이미 받아쓰는 파일이 있으면 알리고 false.
-    pub(super) fn transcribe_sound(&'static self, record: u64, name: String, source: Box<dyn SoundSource>) -> bool {
-        let settings = self.view.settings();
+    /// 고른 파일의 소리를 기록 `record`로 받아쓰기 시작한다. 이미 받아쓰는 파일이 있으면 알리고 false.
+    pub(super) fn transcribe_file(&'static self, record: u64, name: String, source: Box<dyn SoundSource>) -> bool {
         let length_ms = source.length_ms().unwrap_or(0);
-        let origin = Origin { name: name.clone(), length_ms, keep: settings.tape, ..Origin::default() };
+        let origin = Origin { name: name.clone(), length_ms, keep: self.view.settings().tape, ..Origin::default() };
         if !self.open_import(record, origin) {
             self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
             return false;
         }
+        self.transcribe_sound(record, name, None, source);
+        true
+    }
+
+    /// 만들어 둔 기록 `record`에 소리를 받아쓴다. `chosen`은 녹음을 다시 받아쓸 모델이고, 그 녹음은 이미 기록에 있다.
+    pub(super) fn transcribe_sound(
+        &'static self,
+        record: u64,
+        name: String,
+        chosen: Option<Model>,
+        source: Box<dyn SoundSource>,
+    ) {
+        let settings = self.view.settings();
+        let length_ms = source.length_ms().unwrap_or(0);
         self.importer.last.store(record, Ordering::SeqCst);
         let importing = Importing { record, name, step: Step::Writing, done_ms: 0, total_ms: length_ms };
         self.view.update(|s| s.importing = Some(importing));
@@ -353,9 +520,9 @@ impl Controller {
             self.await_diarizer(&settings);
             let labeler = self.file_labeler();
             let mut source = Ahead::new(source);
-            let mut work = Work { controller: self, record, labeler, tape: None, told: false };
+            let mut work = Work { controller: self, record, chosen, labeler, tape: None, told: false, short: None };
             // 끄면 처음부터 적지 않으므로, 받아쓰는 도중에 앱이 끝나도 소리가 남지 않는다.
-            if settings.tape && settings.keep != Keep::Never {
+            if chosen.is_none() && settings.tape && settings.keep != Keep::Never {
                 match self.make_import_tape(record) {
                     Some(Ok(tape)) => work.tape = Some(tape),
                     Some(Err(halt)) => work.halt(&halt),
@@ -370,6 +537,7 @@ impl Controller {
                 (Finish::Stopped, 0)
             });
             work.close();
+            self.close_chosen();
             let heard_ms = samples_to_ms(samples as usize);
             info!("Verbatim", "file {finish:?} audio={heard_ms}ms wall={}ms", started.elapsed().as_millis());
             let end = |file: &mut Origin| {
@@ -399,7 +567,6 @@ impl Controller {
             drop((source, work));
             self.release_import();
         });
-        true
     }
 
     /// 음성 파일 `record`의 소리를 적을 파일을 연다. 그 기록이 없어졌으면 `None`.
@@ -418,6 +585,11 @@ impl Controller {
     pub fn last_import(&self) -> Option<Record> {
         let id = self.importer.last.load(Ordering::SeqCst);
         self.imported(id).or_else(|| self.records.lock().unwrap().load(id))
+    }
+
+    /// 음성 파일의 구간을 묶어 전사할지 정한다. 자동 시험에서 두 방법을 견줄 때 쓴다.
+    pub fn set_packs(&self, packs: bool) {
+        self.importer.packs.store(packs, Ordering::Relaxed);
     }
 
     /// 음성 파일을 멈춘다. 받아쓴 글은 남는다. 화자를 나누는 중이었으면 화자만 나누지 않는다.
@@ -439,7 +611,7 @@ impl Controller {
         self.importer.abort.set(true);
     }
 
-    fn show_import(&self, step: Step) {
+    pub(super) fn show_import(&self, step: Step) {
         if self.view.read(|s| s.importing.as_ref().is_some_and(|file| file.step != step)) {
             self.view.update(|s| s.importing.iter_mut().for_each(|file| file.step = step));
         }
@@ -483,8 +655,9 @@ impl Controller {
             return None;
         }
         let note = result.truncated().then(|| "출력이 중간에 끊김".to_owned());
-        let (audio_ms, wall_ms, language) = (result.audio_ms, result.wall_ms, result.language);
+        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
+        let language = language::of_segment(self.view.settings().language, result.language, &said);
         let owner = Owner { record, source: Source::App, speakers: 0, language };
         let refined = self.refine(&said, &words, &owner);
         if refined.text.is_empty() {
@@ -511,7 +684,7 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use verbatim_core::sample::Sample;
+    use verbatim_core::{sample::Sample, speaker::Word};
     use verbatim_engine::samples;
 
     use super::*;
@@ -544,7 +717,13 @@ mod tests {
         /// 남긴 소리의 길이.
         kept: usize,
         asked: Vec<usize>,
+        near: Vec<bool>,
+        /// 구간을 묶는지 여부.
+        packs: bool,
+        /// 이보다 긴 소리에서는 글을 빠뜨린다.
+        loses: Option<usize>,
         written: Vec<(u64, u64)>,
+        texts: Vec<String>,
     }
 
     impl Desk for Fake {
@@ -558,14 +737,29 @@ mod tests {
             goes
         }
 
-        fn transcribe(&mut self, pcm: &[f32], _: Option<&str>) -> Option<Transcript> {
-            self.asked.push(pcm.len());
-            (!self.interrupted.pop().unwrap_or(false)).then(|| Transcript::written("글", samples_to_ms(pcm.len()), 1))
+        fn packs(&self) -> bool {
+            self.packs
         }
 
-        fn write(&mut self, _: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool {
+        fn transcribe(&mut self, pcm: &[f32], _: Option<&str>, before: &[Arc<Spoken>]) -> Option<Transcript> {
+            self.asked.push(pcm.len());
+            self.near.push(!before.is_empty());
+            if self.interrupted.pop().unwrap_or(false) {
+                return None;
+            }
+            // 0.5초마다 한 낱말씩 말한다.
+            let count = if self.loses.is_some_and(|most| pcm.len() > most) { 1 } else { pcm.len().div_ceil(8_000) };
+            let word =
+                |n: usize| Word { text: "말".to_owned(), start_ms: n as i64 * 500, end_ms: n as i64 * 500 + 400 };
+            let mut said = Transcript::written(&vec!["말"; count].join(" "), samples_to_ms(pcm.len()), 1);
+            said.words = (0..count).map(word).collect();
+            Some(said)
+        }
+
+        fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool {
             assert_eq!(pcm.len() as u64, end - start);
             self.written.push((start, end));
+            self.texts.push(result.text);
             true
         }
     }
@@ -593,6 +787,10 @@ mod tests {
         assert_eq!(first.kept as u64, total);
         assert!(first.written.len() >= 2 && first.written.iter().all(|&(_, end)| end <= total));
         assert!(first.written.windows(2).all(|pair| pair[0].1 <= pair[1].0), "{:?}", first.written);
+        // 3초 넘게 쉰 곳에서는 앞 구간을 함께 듣지 않는다.
+        let gaps = first.written.windows(2).map(|pair| pair[1].0 - pair[0].1 <= NEAR);
+        assert_eq!(first.near, std::iter::once(false).chain(gaps).collect::<Vec<_>>());
+        assert!(first.near.contains(&true) && first.near[1..].contains(&false), "{:?}", first.written);
         for piece in [777, SAMPLE_RATE] {
             let mut desk = Fake::default();
             read(&mut sound(piece), &mut desk);
@@ -644,6 +842,51 @@ mod tests {
     }
 
     #[test]
+    fn packed_segments_are_written_one_by_one() {
+        let mut apart = Fake::default();
+        read(&mut sound(SAMPLE_RATE), &mut apart);
+        let mut desk = Fake { packs: true, ..Fake::default() };
+        read(&mut sound(SAMPLE_RATE), &mut desk);
+        assert_eq!(desk.written, apart.written);
+        assert!(desk.asked.len() < apart.asked.len(), "{:?} {:?}", desk.asked, apart.asked);
+        assert_eq!(desk.asked.iter().sum::<usize>(), apart.asked.iter().sum::<usize>());
+        assert!(desk.texts.iter().all(|text| !text.is_empty()));
+
+        // 말하기 시작해 그만둔 묶음은 처음부터 다시 한다. 구간마다 다시 하던 도중이어도 같다.
+        let fails = Some(12 * SAMPLE_RATE);
+        let mut broken = Fake { packs: true, loses: fails, ..Fake::default() };
+        read(&mut sound(SAMPLE_RATE), &mut broken);
+        assert_eq!((&broken.written, &broken.texts.len()), (&apart.written, &apart.texts.len()));
+        for before in 0..broken.asked.len() {
+            let mut interrupted = vec![true];
+            interrupted.extend(vec![false; before]);
+            let mut desk = Fake { packs: true, loses: fails, interrupted, ..Fake::default() };
+            read(&mut sound(SAMPLE_RATE), &mut desk);
+            assert_eq!((&desk.written, &desk.texts), (&broken.written, &broken.texts), "{before}");
+            // 다시 할 때 그만둔 시도에서 전사한 것을 앞에 한 말로 듣지 않는다.
+            let first = desk.asked.iter().zip(&desk.near).filter(|(asked, _)| **asked == broken.asked[1]);
+            assert!(first.into_iter().all(|(_, near)| !near), "{before}");
+        }
+    }
+
+    #[test]
+    fn a_long_silence_does_not_hold_back_what_was_said() {
+        let quiet = || {
+            let mut sound = sound(SAMPLE_RATE);
+            sound.pcm.extend(vec![0.0; 40 * SAMPLE_RATE]);
+            sound
+        };
+        let mut whole = Fake { packs: true, ..Fake::default() };
+        read(&mut quiet(), &mut whole);
+        // 다 풀기 전에 멈춰도 침묵 앞의 말은 이미 남아 있다.
+        let waits = Some(quiet().pcm.len() / SAMPLE_RATE);
+        let mut desk = Fake { packs: true, waits, ..Fake::default() };
+        assert_eq!(read(&mut quiet(), &mut desk).0, Finish::Stopped);
+        assert!(!desk.written.is_empty());
+        assert_eq!(desk.written, whole.written);
+    }
+
+    #[test]
     fn a_stopped_or_broken_file_keeps_what_was_read() {
         let mut whole = Fake::default();
         read(&mut sound(SAMPLE_RATE), &mut whole);
@@ -660,6 +903,16 @@ mod tests {
         assert_eq!(read(&mut cut, &mut desk), (Finish::Ended(Ended::Cut), 12 * SAMPLE_RATE as u64));
         // 말하는 도중에 끊겨도 거기까지의 말을 쓴다.
         assert!(desk.written.last().is_some_and(|&(_, end)| end <= 12 * SAMPLE_RATE as u64), "{:?}", desk.written);
+    }
+
+    #[test]
+    fn only_a_lasting_shortage_stops_it() {
+        let (start, mut since) = (Instant::now(), None);
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert!(!stays_short(&mut since, true, start) && !stays_short(&mut since, true, after(9)));
+        assert!(!stays_short(&mut since, false, after(10)), "it was short only for a moment");
+        assert!(!stays_short(&mut since, true, after(11)) && !stays_short(&mut since, true, after(20)));
+        assert!(stays_short(&mut since, true, after(21)));
     }
 
     #[test]

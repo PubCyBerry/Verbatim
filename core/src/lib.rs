@@ -3,6 +3,7 @@
 // 말한 글과 모델의 답이 시스템의 기록에 남지 않게, 로그는 verbatim_engine의 info!와 error!로만 적는다.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
+pub mod alike;
 pub mod audio;
 pub mod autotest;
 pub mod bidi;
@@ -15,6 +16,7 @@ pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 pub mod fingerprint;
+pub mod fix;
 pub mod flow;
 pub mod fmt;
 pub mod guard;
@@ -27,6 +29,7 @@ pub mod keyboard;
 pub mod keys;
 pub mod language;
 pub mod moves;
+pub mod pack;
 pub mod paint;
 pub mod partial;
 pub mod phrases;
@@ -39,13 +42,16 @@ pub mod refine;
 pub mod rewrite;
 pub mod sample;
 pub mod screenshot;
+pub mod send;
 pub mod settings;
 pub mod shown;
 pub mod sound;
 pub mod speaker;
+pub mod spellings;
 pub mod spring;
 pub mod state;
 pub mod text;
+pub mod tidy;
 pub mod vad;
 pub mod words;
 pub mod work;

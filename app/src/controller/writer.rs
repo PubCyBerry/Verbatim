@@ -21,7 +21,7 @@ use verbatim_core::{
     polish::{self, Tongue},
     rewrite::{self, Ask, Message},
     settings::Change,
-    state::{Second, State},
+    state::{Ready, Second, State},
     writer::{Done, Failure, Reply, SUSPECT, Status, Step},
 };
 use verbatim_engine::{
@@ -665,6 +665,29 @@ impl Controller {
         }
     }
 
+    /// `model`을 열 메모리가 남아 있는지 본다. 모자라면 다시 받아쓰는 모델을 닫고 다시 본다.
+    fn make_room(&self, model: Model) -> Result<(), Failure> {
+        let bundled = self.files.bundled(model);
+        let needed = SPARE_MEMORY + model.writer.map_or(model.size_bytes, |writer| writer.needed_bytes(bundled));
+        let enough = || platform::available_memory() >= needed;
+        if enough() || self.give_up_second(Second::Short, None) && enough() {
+            return Ok(());
+        }
+        let (available, needed) = (platform::available_memory() >> 20, needed >> 20);
+        info!(
+            "Verbatim",
+            "no memory for the writer: available={available}MB needed={needed}MB bundled={bundled} beside={}",
+            self.transcriber_label()
+        );
+        Err(Failure::NoMemory)
+    }
+
+    /// 로그에 적을, 열려 있는 음성 모델과 그것을 실행하는 장치. NPU로 연 모델은 앱의 메모리에 보이지 않는 메모리를 몇 GB까지 쓴다.
+    fn transcriber_label(&self) -> String {
+        let label = |ready: &Ready| format!("{} on {}", ready.model.id, ready.device.label());
+        self.view.read(|s| s.ready().map_or_else(|| "none".to_owned(), label))
+    }
+
     /// 고른 언어 모델이 열려 있게 한다.
     fn open_writer<'a>(&'static self, open: &'a mut Option<Open>) -> Result<&'a mut Open, Failure> {
         let settings = self.view.settings();
@@ -678,11 +701,7 @@ impl Controller {
             if self.writer.spoiled.lock().unwrap().as_ref().is_some_and(waits) {
                 return Err(Failure::Suspect);
             }
-            let needed = model.writer.map_or(model.size_bytes, |writer| writer.working_bytes);
-            let short = || platform::available_memory() < needed + SPARE_MEMORY;
-            if short() && !(self.give_up_second(Second::Short, None) && !short()) {
-                return Err(Failure::NoMemory);
-            }
+            self.make_room(model)?;
             let started = Instant::now();
             let threads = settings.threads.min(MAX_THREADS);
             let path = self.files.path(model);
@@ -703,10 +722,12 @@ impl Controller {
             })?;
             info!(
                 "Verbatim",
-                "writer opened: model={} threads={threads} in {}ms, rss={}MB",
+                "writer opened: model={} threads={threads} in {}ms, rss={}MB available={}MB beside={}",
                 model.id,
                 started.elapsed().as_millis(),
-                platform::rss_bytes() >> 20
+                platform::rss_bytes() >> 20,
+                platform::available_memory() >> 20,
+                self.transcriber_label()
             );
             *open = Some(Open { model, writer, used: Instant::now() });
         }

@@ -246,7 +246,12 @@ impl Preview {
                     }
                     Order::Edit(field) => self.later.push(Later::Edit(field)),
                     Order::Copy(text) => self.later.push(Later::Copy(text)),
-                    Order::Select(_) | Order::SlideSelection(_) | Order::Feel(_) | Order::Leave => {
+                    // 미리 보기의 입력란은 칸이 멈춘 뒤의 자리에 놓는다.
+                    Order::CarryField(..)
+                    | Order::Select(_)
+                    | Order::SlideSelection(_)
+                    | Order::Feel(_)
+                    | Order::Leave => {
                         self.later.push(Later::Log(format!("{order:?}")));
                     }
                 }

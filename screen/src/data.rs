@@ -2,9 +2,10 @@
 
 use verbatim_core::{
     dictionary::Entry,
+    fmt,
     ipc::{Event, Level},
     phrases::Phrase,
-    record::{Keep, Record, Summary, Usage},
+    record::{Keep, Record, Source, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
 };
@@ -30,6 +31,9 @@ pub trait Calendar {
     fn local(&self, epoch_ms: u64) -> Local;
 }
 
+/// 기억해 두는 기록의 수.
+const SEEN: usize = 2;
+
 pub struct Data {
     pub state: State,
     /// 지금 받아쓰고 있거나 방금 받아쓴 기록의 구간. 오래된 것부터 차례로.
@@ -42,6 +46,8 @@ pub struct Data {
     pub phrases: Vec<Phrase>,
     /// 목록에서 연 기록.
     pub record: Option<Record>,
+    /// 그 앞에 열었던 기록. 새것이 뒤에 있다. 돌아왔을 때 앱의 답을 기다리는 동안 보여 준다.
+    seen: Vec<Record>,
     /// 찾은 기록의 번호. 찾고 있지 않으면 `None`.
     pub found: Option<Vec<u64>>,
     pub calendar: Box<dyn Calendar>,
@@ -58,8 +64,30 @@ impl Data {
             dictionary: Vec::new(),
             phrases: Vec::new(),
             record: None,
+            seen: Vec::new(),
             found: None,
             calendar,
+        }
+    }
+
+    fn open(&mut self, record: Record) {
+        self.seen.retain(|seen| seen.id != record.id);
+        if let Some(before) = self.record.replace(record).filter(|before| !self.is_open(before.id)) {
+            self.seen.push(before);
+            // 견주는 두 기록과 그 앞의 하나면 충분하다.
+            self.seen.drain(..self.seen.len().saturating_sub(SEEN));
+        }
+    }
+
+    fn is_open(&self, id: u64) -> bool {
+        self.record.as_ref().is_some_and(|record| record.id == id)
+    }
+
+    /// 열었던 기록 `id`를 앱이 다시 보내기 전에 먼저 보인다.
+    pub fn recall(&mut self, id: u64) {
+        if let Some(at) = self.seen.iter().position(|seen| seen.id == id) {
+            let record = self.seen.remove(at);
+            self.open(record);
         }
     }
 
@@ -72,6 +100,14 @@ impl Data {
         record.map_or((&[], &[]), |record| (&record.segments, &record.names))
     }
 
+    /// 기록 `id`에서 사용자라고 표시한 화자.
+    pub fn me(&self, id: u64) -> Option<i32> {
+        match self.state.session.as_ref().filter(|session| session.record == id) {
+            Some(session) => session.me,
+            None => self.record.as_ref().filter(|record| record.id == id)?.me(),
+        }
+    }
+
     /// 기록 `id`와 함께 둔 소리의 길이. 소리가 없거나 지금 적고 있으면 0이다.
     pub fn tape_ms(&self, id: u64) -> u64 {
         if let Some(session) = self.state.session.as_ref().filter(|session| session.record == id) {
@@ -80,10 +116,44 @@ impl Data {
         self.record.as_ref().filter(|record| record.id == id).map_or(0, |record| record.tape_ms)
     }
 
+    /// 기록 `id`를 어디에서 받아썼는지.
+    pub fn kind(&self, id: u64) -> Source {
+        let session = self.state.session.as_ref().filter(|session| session.record == id).map(|session| session.source);
+        let record = self.record.as_ref().filter(|record| record.id == id).map(|record| record.source);
+        session.or(record).unwrap_or_default()
+    }
+
+    /// 기록 `id`를 다른 앱으로 보낼 때의 이름과 맨 위에 적는 줄. 음성 파일을 받아쓴 기록이면 파일의 이름이고, 아니면 말한 때다.
+    pub fn heading(&self, id: u64) -> (String, String) {
+        let record = self.record.as_ref().filter(|record| record.id == id);
+        let file = record.and_then(|record| record.file.as_ref());
+        let spoken = self.source(id).0.iter().map(|segment| segment.audio_ms).sum();
+        let length = [self.tape_ms(id), file.map_or(0, |file| file.done_ms), spoken].into_iter().find(|&ms| ms > 0);
+        let length = fmt::duration(length.unwrap_or(0));
+        if let Some(file) = file.filter(|file| !file.name.trim().is_empty()) {
+            let stem = file.name.rsplit_once('.').map_or(&*file.name, |(stem, _)| stem);
+            return (stem.to_owned(), format!("{}, {length}", file.name));
+        }
+        let Local { year, month, day, hour, minute, .. } = self.calendar.local(id);
+        // 받는 앱에서 이름의 차례가 날짜의 차례가 되게 한다.
+        let name = format!("{year}-{month:02}-{day:02} {hour:02}-{minute:02}");
+        (name, format!("{year}년 {month}월 {day}일 {hour}:{minute:02}, {length}"))
+    }
+
     /// 예: "21:40"
     pub fn clock(&self, epoch_ms: u64) -> String {
         let Local { hour, minute, .. } = self.calendar.local(epoch_ms);
         format!("{hour}:{minute:02}")
+    }
+
+    /// 예: "12월 28일 월요일". 올해가 아니면 연도도 적는다.
+    pub fn whole_day(&self, epoch_ms: u64) -> String {
+        const DAYS: [&str; 7] = ["목", "금", "토", "일", "월", "화", "수"];
+        let (date, today) = (self.calendar.local(epoch_ms), self.calendar.local(self.calendar.now()));
+        // 1970년 1월 1일은 목요일이다.
+        let day = DAYS[date.days.rem_euclid(7) as usize];
+        let year = if date.year == today.year { String::new() } else { format!("{}년 ", date.year) };
+        format!("{year}{}월 {}일 {day}요일", date.month, date.day)
     }
 
     /// 예: "오늘", "어제", "12월 20일". 올해가 아니면 연도도 적는다.
@@ -113,9 +183,13 @@ impl Data {
             },
             Event::Dropped(id) => self.segments.retain(|segment| segment.id != *id),
             Event::Level(level) => self.level = *level,
-            Event::Records(records) => self.records.clone_from(records),
+            Event::Records(records) => {
+                self.records.clone_from(records);
+                // 지운 기록의 글을 남겨 두지 않는다.
+                self.seen.retain(|seen| records.iter().any(|record| record.id == seen.id));
+            }
             Event::Usage(usage) => self.usage.clone_from(usage),
-            Event::Record(record) => self.record = Some((**record).clone()),
+            Event::Record(record) => self.open((**record).clone()),
             Event::Written { record, segments } => {
                 if let Some(open) = self.record.as_mut().filter(|open| open.id == *record) {
                     for segment in segments {
@@ -130,7 +204,16 @@ impl Data {
             Event::Dictionary(entries) => self.dictionary.clone_from(entries),
             Event::Phrases(phrases) => self.phrases.clone_from(phrases),
             // 화면의 모양은 `Screen::resize`가, 알림과 뒤로 가기는 `Screen`이 받는다.
-            Event::Notice(_) | Event::Look(_) | Event::Back | Event::Reopen => {}
+            Event::Alike(_)
+            | Event::Fixed { .. }
+            | Event::Spellings { .. }
+            | Event::SpellingsFixed(_)
+            | Event::Tidied { .. }
+            | Event::Notice(_)
+            | Event::Look(_)
+            | Event::Back
+            | Event::Reopen
+            | Event::OpenSettings => {}
         }
     }
 }

@@ -19,6 +19,7 @@ mod platform;
 mod prefs;
 mod records;
 mod screens;
+mod sent;
 mod sound;
 mod tape;
 mod view;
