@@ -8,6 +8,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::Ordering,
+    time::Duration,
 };
 
 use verbatim_core::{
@@ -29,6 +30,12 @@ const SPARE: u64 = 500 << 20;
 /// 한 번에 옮기는 크기. 이만큼 옮길 때마다 남은 공간과 멈추기를 본다.
 const PIECE: usize = 1 << 20;
 
+/// 사본의 최대 크기. 끝나지 않는 파일을 보내는 앱이 저장 공간을 다 쓰지 못하게 한다. WAV의 최대 크기에 가깝다.
+const MOST: u64 = 4_000_000_000;
+
+/// 보내는 앱이 아무것도 보내지 않을 때 멈추기를 보는 간격.
+const GLANCE: Duration = Duration::from_millis(200);
+
 /// 이름을 알려 주지 않은 파일의 이름.
 const NAMELESS: &str = "음성 파일";
 
@@ -37,8 +44,22 @@ const NAMELESS: &str = "음성 파일";
 enum Failure {
     /// 이만큼(바이트) 더 비워야 한다.
     Full(u64),
+    /// [`MOST`]보다 크다.
+    Large,
     Stopped,
     Io(io::Error),
+}
+
+/// 보내는 앱이 아무것도 보내지 않아도 멈출 수 있게 조금씩만 기다리며 읽는다.
+struct Patient(File);
+
+impl Read for Patient {
+    fn read(&mut self, piece: &mut [u8]) -> io::Result<usize> {
+        if !platform::wait_readable(&self.0, GLANCE) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.0.read(piece)
+    }
 }
 
 impl From<io::Error> for Failure {
@@ -173,7 +194,7 @@ impl Controller {
         // 없는 경로를 물으면 0을 돌려주므로 이미 있는 폴더로 묻는다.
         let free = || platform::free_bytes(&self.dirs.files);
         let stopped = || self.importer.stopped.load(Ordering::SeqCst);
-        let copied = file.map_err(Failure::Io).and_then(|mut file| copy(&mut file, &path, told, &free, &stopped));
+        let copied = file.map_err(Failure::Io).and_then(|file| copy(&mut Patient(file), &path, told, &free, &stopped));
         let notice = match copied {
             Ok(bytes) if !is_whole() || told.is_some_and(|told| bytes < told) => {
                 error!("Verbatim", "the file ended early: bytes={bytes} told={told:?}");
@@ -192,6 +213,7 @@ impl Controller {
             },
             Err(Failure::Stopped) => return false,
             Err(Failure::Full(short)) => format!("저장 공간이 부족합니다. {}를 더 비워 주세요", fmt::bytes(short)),
+            Err(Failure::Large) => "4 GB보다 큰 파일은 받아쓸 수 없습니다".to_owned(),
             Err(Failure::Io(e)) => {
                 error!("Verbatim", "could not copy the file: {e}");
                 "파일을 가져오지 못했습니다".to_owned()
@@ -232,6 +254,9 @@ fn copy(
     free: &dyn Fn() -> u64,
     stopped: &dyn Fn() -> bool,
 ) -> Result<u64, Failure> {
+    if told.is_some_and(|told| told > MOST) {
+        return Err(Failure::Large);
+    }
     let room = |bytes: u64| match (bytes + SPARE).checked_sub(free()) {
         None | Some(0) => Ok(()),
         Some(short) => Err(Failure::Full(short)),
@@ -252,6 +277,9 @@ fn copy(
         // 알려 준 크기보다 클 수 있으므로 옮기면서도 본다.
         if copied / PIECE as u64 != (copied + read as u64) / PIECE as u64 {
             room(read as u64)?;
+        }
+        if copied + read as u64 > MOST {
+            return Err(Failure::Large);
         }
         file.write_all(&piece[..read])?;
         copied += read as u64;
@@ -437,5 +465,23 @@ mod tests {
         let path = copy_path(dir.path());
         assert!(matches!(copy(&mut Broken, &path, None, &|| GIB, &|| false), Err(Failure::Io(_))));
         assert!(matches!(copy(&mut io::repeat(1), &path, None, &|| GIB, &|| true), Err(Failure::Stopped)));
+        // 보내는 앱이 아무것도 보내지 않아도 멈춘다.
+        struct Silent;
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::Interrupted.into())
+            }
+        }
+        let looks = Cell::new(0);
+        let stopped = || looks.replace(looks.get() + 1) == 3;
+        assert!(matches!(copy(&mut Silent, &path, None, &|| GIB, &stopped), Err(Failure::Stopped)));
+    }
+
+    #[test]
+    fn a_file_told_to_be_too_large_is_refused_before_it_is_copied() {
+        let dir = tempdir().unwrap();
+        let path = copy_path(dir.path());
+        let copied = copy(&mut &[0; 10][..], &path, Some(MOST + 1), &|| u64::MAX, &|| false);
+        assert!(matches!(copied, Err(Failure::Large)) && !path.exists());
     }
 }

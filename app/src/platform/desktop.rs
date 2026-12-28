@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tauri::WebviewWindow;
@@ -214,6 +214,11 @@ impl Picked {
     pub fn is_whole(&self) -> bool {
         true
     }
+}
+
+/// PC에서는 파일만 읽으므로 기다릴 것이 없다.
+pub fn wait_readable(_file: &File, _most: Duration) -> bool {
+    true
 }
 
 pub fn free_bytes(_path: &Path) -> u64 {

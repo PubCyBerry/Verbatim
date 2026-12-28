@@ -533,6 +533,13 @@ pub fn on_denied(permission: Permission) {
     });
 }
 
+/// 읽을 것이 오거나 보내던 쪽이 닫을 때까지 `most`까지 기다린다. 그동안 아무것도 오지 않았으면 false.
+pub fn wait_readable(file: &File, most: Duration) -> bool {
+    let mut waited = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: 부르는 동안 살아 있는 pollfd 하나를 넘긴다. 실패하면 이어서 읽을 때 까닭을 안다.
+    unsafe { libc::poll(&mut waited, 1, most.as_millis() as libc::c_int) != 0 }
+}
+
 /// `path`가 있는 저장소에서 앱이 쓸 수 있는 크기.
 pub fn free_bytes(path: &Path) -> u64 {
     let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else { return 0 };
