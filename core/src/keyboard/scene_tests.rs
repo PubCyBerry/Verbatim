@@ -1213,6 +1213,32 @@ fn a_doubtful_answer_can_be_undone_at_once() {
     assert_eq!(typed(&press(&mut scene, comma, 2000, 30)), ",");
 }
 
+/// 듣는 동안에는 쉬며 정리한 글이 있을 때만 되돌리기 버튼이 보이고, 눌러도 듣기는 이어진다.
+#[test]
+fn what_was_arranged_while_listening_can_be_undone() {
+    let mut scene = open(TEXT, true);
+    let shown = |scene: &Scene| scene.nodes(9000).iter().any(|node| node.target == Target::Undo);
+    scene.set_undo(true);
+    assert!(shown(&scene));
+    assert!(has(&press(&mut scene, Target::Mic, 1000, 30), &Order::Listen));
+    scene.set_face(LISTENING, 1100);
+    scene.set_undo(true);
+    // 문장마다 다듬은 것은 말이 끝난 뒤에 되돌린다.
+    scene.set_tidied(true, 5000);
+    assert!(!shown(&scene));
+    scene.set_paused(true);
+    assert!(shown(&scene));
+    let orders = press(&mut scene, Target::Undo, 9000, 30);
+    assert!(has(&orders, &Order::Untidy) && !has(&orders, &Order::Stop), "{orders:?}");
+    // 다시 말하기 시작하면 되돌릴 수 없어 사라지고, 그 자리에 지우기 버튼이 나오지 않는다.
+    scene.set_tidied(false, 9100);
+    assert!(!shown(&scene));
+    // 자판을 열면 막대가 그 줄을 쓴다.
+    scene.set_tidied(true, 9200);
+    scene.keys.show(Layer::Symbols);
+    assert!(!shown(&scene));
+}
+
 #[test]
 fn a_card_stays_inside_every_screen() {
     let shapes = [

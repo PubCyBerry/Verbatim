@@ -334,6 +334,8 @@ pub struct Scene {
     fixed: Option<String>,
     /// 저절로 다듬은 글이 있어, 다듬기 전의 글로 되돌릴 수 있는지 여부.
     tidied: bool,
+    /// 마이크를 켠 채 쉬는 동안 정리한 글이 있는지 여부. 듣는 동안에는 이때만 되돌리기 버튼을 보인다.
+    paused: bool,
     /// 정리한 글을 넣고 아직 확인하지 못했는지 여부. 되돌리기 버튼의 자리를 비워 둔다.
     landing: bool,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
@@ -444,6 +446,7 @@ impl Scene {
             fixing: None,
             fixed: None,
             tidied: false,
+            paused: false,
             landing: false,
             held_back: None,
             arranging: None,
@@ -877,9 +880,17 @@ impl Scene {
 
     /// 지우기나 되돌리기 버튼이 있거나, 되돌리기 버튼이 나올 자리를 비워 두었는지 여부.
     ///
-    /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다.
+    /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다. 음성 판에서 쉬는 동안
+    /// 정리했으면 다시 말하기 전까지 되돌리기 버튼만 보인다. 자판에서는 듣는 동안의 막대가 그 줄을 모두 쓴다.
     pub(super) fn undo_placed(&self) -> bool {
-        let speaking = matches!(self.face, Face::Listening { .. } | Face::Transcribing);
+        if self.listening() {
+            return self.voice()
+                && self.paused
+                && self.tidied
+                && self.fixing.is_none()
+                && self.notice_shown().is_none();
+        }
+        let speaking = self.face == Face::Transcribing;
         let undone = self.undo || self.tidied || self.landing || self.fixed.is_some();
         // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
         let here = self.voice() || self.untidies() && !self.chosen;
@@ -1134,7 +1145,7 @@ impl Scene {
             }
             self.wave.clear();
             (self.undo, self.fixed, self.card) = (false, None, None);
-            (self.tidied, self.landing, self.held_back) = (false, false, None);
+            (self.tidied, self.paused, self.landing, self.held_back) = (false, false, false, None);
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
@@ -1205,6 +1216,14 @@ impl Scene {
         }
         self.tidied = tidied;
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 되돌릴 글이 마이크를 켠 채 쉬는 동안 정리한 것인지 알린다.
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            (self.dirty, self.renamed) = (true, true);
+        }
     }
 
     /// 정리한 글을 넣고 아직 확인하지 못했는지 알린다. 되돌릴 수 있게 될 때까지 버튼의 자리를 비워 둔다.

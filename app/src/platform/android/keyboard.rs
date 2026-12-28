@@ -1866,7 +1866,9 @@ impl Keyboard {
                 }
                 self.show_undo();
                 if sure {
-                    self.view.announce("되돌렸습니다");
+                    if !matches!(self.scene.face(), Face::Listening { .. }) {
+                        self.view.announce("되돌렸습니다");
+                    }
                     Ok(())
                 } else {
                     self.miss(env, &Miss::Unsure)
@@ -2141,6 +2143,7 @@ impl Keyboard {
         let tidied = self.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
         let undoes = tidied && !self.stale && !self.ours || self.lost.is_some();
         self.scene.set_tidied(undoes, uptime());
+        self.scene.set_paused(self.typing.as_ref().is_some_and(Typing::is_arranged));
         // 넣고 확인하지 못한 글은 되돌릴 수 없다.
         let unsure = self.unsure.as_ref().filter(|_| self.called.is_none()).zip(self.typing.as_ref());
         let put = unsure.and_then(|(Unsure { from, to, held }, typing)| typing.putting(from, to, *held));
