@@ -39,7 +39,7 @@ use crate::state::{Engine, Segment, SegmentState, State, Unheard};
 use crate::{
     phrases::without_edge_lines,
     polish::{self, hangs},
-    refine,
+    refine::{self, ListItem},
     rewrite::check::sentences,
 };
 
@@ -422,8 +422,8 @@ pub struct Typing {
     fresh: bool,
     /// 마지막으로 확정한 구간의 언어.
     language: Option<String>,
-    /// 정리한 글로 바꾸기 전의 [`Self::held`].
-    kept: Option<Option<char>>,
+    /// 말한 글을 정리한 글로 바꿨으면, 바꾸지 않았을 때의 끝. 이어서 말한 글을 여기에도 맞춰 모아야 되돌린 글에 목록의 표시가 남지 않는다.
+    kept: Option<Kept>,
     composed: String,
     /// 말하기 시작할 때 읽은 커서 앞의 글의 길이. 앱이 이만큼은 준다.
     given: usize,
@@ -447,6 +447,15 @@ pub struct Typing {
     turned: Option<Turned>,
     /// [`Self::strange`]. 칸이 한 번 열릴 때까지만 기억한다.
     strange: bool,
+}
+
+/// 정리하지 않은 말한 글의 끝.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kept {
+    /// 그 뒤에 넣지 않은 마침표. [`Typing::held`]와 같다.
+    held: Option<char>,
+    /// 그 글이 목록의 항목으로 끝나면 그 항목. [`Around::item`]과 같다.
+    item: Option<ListItem>,
 }
 
 /// 화면을 돌리기 직전의 입력란. 돌린 뒤에 열린 칸의 글이 이와 같으면 받아쓰던 칸이고, 그 뒤에 넣은 글은 옛 입력란으로 가서 없어진 것이다.
@@ -1267,7 +1276,7 @@ impl Typing {
     /// 기다리는 글의 이 범위를 끝 마침표까지 붙여 이은 것.
     fn joined(&self, range: Range<usize>, plain: bool) -> String {
         let texts = self.fitted(plain);
-        let held = if range.start == 0 { self.held } else { texts[range.start - 1].held };
+        let held = if range.start == 0 { self.end_of(plain).1 } else { texts[range.start - 1].held };
         let stop = texts[range.end - 1].stop;
         let text: String = texts[range].iter().map(|fitted| fitted.text.as_str()).collect();
         // 앞의 글에서 넣지 않은 마침표와, 앞의 글과 띄운 것은 이 글이 아니다.
@@ -1631,7 +1640,7 @@ impl Typing {
     pub fn settle(&mut self) -> Vec<Edit> {
         let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
         self.last = self.last.max(shown);
-        let tidied = self.waiting.iter().any(|w| w.plain.is_some());
+        let tidied = self.kept.is_some() || self.waiting.iter().any(|w| w.plain.is_some());
         let plain = tidied.then(|| self.fitted(true).into_iter().map(|fitted| fitted.text).collect::<String>());
         self.waiting.clear();
         (self.held, self.fresh, self.halted) = (None, false, false);
@@ -1646,6 +1655,7 @@ impl Typing {
         }
         self.around.push(&text);
         self.typed.push_tidied(&text, plain.as_ref().unwrap_or(&text));
+        self.kept.iter_mut().for_each(|kept| kept.held = None);
         // 밑줄이 없어진 것으로 잘못 알았을 수 있다. 남아 있으면 다음에 넣는 글이 이 글을 덮는다.
         if loose { vec![Edit::Settle] } else { vec![Edit::Commit(text)] }
     }
@@ -1672,18 +1682,20 @@ impl Typing {
 
     /// 말한 글을 정리한 글 `text`로 바꿨다. [`Self::reshape`]의 `to`이고, `held`는 그 뒤에 넣지 않은 마침표다. 되돌릴 글은 그대로다.
     pub fn retell(&mut self, text: &str, held: Option<char>) {
+        let kept = Kept { held: self.held, item: self.around.item };
         let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
         self.around.before.truncate(rest);
         self.around.push(text);
         self.typed.retell(text);
         self.earlier.clear();
-        (self.kept, self.held) = (Some(self.held), held);
+        // 두 번째로 정리했으면 처음에 바꾸기 전의 끝을 그대로 둔다.
+        (self.kept, self.held) = (self.kept.or(Some(kept)), held);
     }
 
     /// 입력란의 글을 [`Self::untidy`]로 바꿨다. 넣지 않은 마침표도 그때의 것으로 돌아간다.
     pub fn revert(&mut self) {
         let plain = self.typed.plain().to_owned();
-        let held = self.kept.take().unwrap_or_else(|| self.left(&plain));
+        let held = self.kept.take().map_or_else(|| self.left(&plain), |kept| kept.held);
         self.rewrite(&plain, held);
     }
 
@@ -1696,6 +1708,13 @@ impl Typing {
     pub fn said(&self) -> String {
         let stop = self.held.map(String::from).unwrap_or_default();
         format!("{}{stop}", &self.typed[Self::lead(&self.typed)..])
+    }
+
+    /// 이번에 말해서 확정한 글을 언어 모델이 바꾸기 전의 모습으로 적은 것. 나머지는 [`Self::said`]와 같다.
+    pub fn told(&self) -> String {
+        let plain = self.typed.plain();
+        let stop = self.kept.map_or(self.held, |kept| kept.held).map(String::from).unwrap_or_default();
+        format!("{}{stop}", &plain[Self::lead(plain)..])
     }
 
     /// 말한 글의 앞에 다른 글이 있는지 여부. `settled`이면 확정한 글 전체의 앞이고, 아니면 다듬기를 기다리는 글의 앞이다.
@@ -1932,11 +1951,21 @@ impl Typing {
         &self.typed
     }
 
+    /// 확정한 글의 앞뒤와, 그 뒤에 넣지 않은 마침표. `plain`이면 정리한 글로 바꾸지 않았을 때의 것이다.
+    fn end_of(&self, plain: bool) -> (Around, Option<char>) {
+        let mut around = self.around.clone();
+        let Some(Kept { held, item }) = self.kept.filter(|_| plain) else { return (around, self.held) };
+        // 길게 말했으면 말한 글의 끝부분만 남아 있다.
+        let before = around.before.strip_suffix(&*self.typed).unwrap_or_default();
+        around.before = format!("{before}{}", self.typed.plain());
+        around.item = item;
+        (around, held)
+    }
+
     /// 기다리는 글을 차례로 앞뒤의 글에 맞춘 것. `plain`이면 언어 모델이 다듬기 전의 글이다.
     fn fitted(&self, plain: bool) -> Vec<Fitted> {
-        let mut around = self.around.clone();
+        let (mut around, mut held) = self.end_of(plain);
         let end = self.waiting.len();
-        let mut held = self.held;
         let mut texts = Vec::new();
         for (i, w) in self.waiting.iter().enumerate() {
             let mut fitted = match w.id {
@@ -1987,8 +2016,9 @@ impl Typing {
         let mut edits = Vec::new();
         let done = self.waiting.iter().take_while(|w| w.is_done()).count();
         // 다듬기 전의 글은 다듬은 글이 있을 때만 다르다.
-        let tidied = self.waiting[..done].iter().any(|w| w.plain.is_some());
+        let tidied = self.kept.is_some() || self.waiting[..done].iter().any(|w| w.plain.is_some());
         let plains = if tidied { self.fitted(true) } else { Vec::new() };
+        let mut around = self.end_of(true).0;
         let mut texts = self.fitted(false);
         let rest: String = texts.split_off(done).into_iter().map(|fitted| fitted.text).collect();
         let ready: Vec<Waiting> = self.waiting.drain(..done).collect();
@@ -2010,9 +2040,13 @@ impl Typing {
                 self.composed.clear();
                 if w.id.is_some() || is_mark(&text) {
                     self.typed.push_tidied(&text, plains.get(i).map_or(&text, |plain| &plain.text));
+                    if let (Some(kept), Some(plain)) = (&mut self.kept, plains.get(i)) {
+                        around.push(&plain.text);
+                        *kept = Kept { held: plain.held, item: around.item };
+                    }
                 } else {
                     self.typed.clear();
-                    self.sealed = None;
+                    (self.sealed, self.kept) = (None, None);
                     self.origin = Origin::After(last);
                 }
                 self.turned.iter_mut().for_each(|turned| turned.put.push_str(&text));
@@ -3201,6 +3235,40 @@ mod tests {
             }
             app.apply(typing.retract());
             assert_eq!(app.text.trim(), left, "{typed:?}");
+        }
+    }
+
+    /// 정리한 글로 바꾼 뒤에 이어 말해도, 되돌릴 글은 한 번도 정리하지 않고 말한 글과 같다.
+    #[test]
+    fn what_was_said_is_kept_apart_from_what_was_arranged() {
+        const SAID: [&str; 4] = ["우유 사고.", "세탁소에 들러.", "택배 부쳐 줘.", "약국에도 가야 돼."];
+        const ARRANGED: [&str; 3] =
+            ["우유와 세탁소.", "할 일:\n- 우유 사기\n- 세탁소 들르기", "1. 우유 사기\n2. 세탁소 들르기"];
+        for (before, field) in [("", BARE), ("", SENTENCE), ("메모", BARE), ("메모\n", BARE), ("- 빨래\n- 청소", BARE)]
+        {
+            // 몇 번째 말 뒤에 무엇으로 바꾸는지. 끝의 것은 바꾸지 않는 것이다.
+            let ways = (ARRANGED.len() + 1).pow(3);
+            for way in 0..ways {
+                let swaps = [way % 4, way / 4 % 4, way / 16];
+                let [mut changed, mut left] = [(); 2].map(|()| Typing::new(before, field, 0).tidy(true));
+                for (id, said) in (0..).zip(SAID) {
+                    for typing in [&mut changed, &mut left] {
+                        typing.update(&segment(id, Done, said));
+                        typing.confirm();
+                    }
+                    if let Some(text) = swaps.get(id as usize).and_then(|at| ARRANGED.get(*at)) {
+                        let (swap, held) = changed.reshape(text);
+                        changed.retell(&swap.to, held);
+                    }
+                    let why = format!("{before:?} {swaps:?} {id}: {:?}", changed.typed());
+                    assert_eq!(changed.typed.plain(), left.typed(), "{why}");
+                    assert_eq!(changed.told(), left.said(), "{why}");
+                    let mut back = changed.clone();
+                    back.revert();
+                    assert_eq!((back.typed(), back.unsaid()), (left.typed(), left.unsaid()), "{why}");
+                    assert!(back.take_whole().is_none(), "{why}");
+                }
+            }
         }
     }
 }
