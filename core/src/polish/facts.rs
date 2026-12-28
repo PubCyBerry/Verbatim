@@ -37,6 +37,7 @@ use tok::{Tok, read};
 use turn::{keeps_both, turns};
 
 pub use spans::{relink, trim};
+pub use start::finished;
 pub(super) use tok::item;
 use unsure::unsure;
 pub use unsure::{Unsure, same_letters};

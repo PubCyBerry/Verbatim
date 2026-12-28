@@ -400,6 +400,21 @@ fn run_end(runs: &[(Range<usize>, usize)], to: usize) -> Option<usize> {
     runs.iter().find(|(_, at)| *at == to).map(|(run, _)| run.end)
 }
 
+/// 맺은 문장까지의 글의 길이(바이트). 끝까지 맺었으면 글 전체이고, 맺은 문장이 없으면 0이다. "내일 보자. 그 파일을 제가"의 "내일 보자."
+pub fn finished(text: &str) -> usize {
+    let Some(read) = Text::new(text) else { return 0 };
+    let count = read.toks.len();
+    // 글의 마지막 말은 부호가 없으면 맺었는지 말끝으로만 안다.
+    let ends = |at: usize| {
+        let tok = &read.toks[at];
+        let marked = matches!(tok.mark, Some('.' | '?' | '!'));
+        let bare = tok.requests() || tok.promises() || is_verb(tok) && tok.ends_in(&["다", "요", "죠", "자", "더라"]);
+        read.closes(at) && (at + 1 < count || marked || bare)
+    };
+    let last = (0..count).rev().find(|&at| ends(at));
+    last.map_or(0, |at| text[..read.start(at + 1)].trim_end().len())
+}
+
 /// `text`가 말한 글에서 군말만 뺀 것인지 여부.
 pub fn is_whole(said: &str, text: &str) -> bool {
     let (old, new) = (read(said), read(text));
@@ -472,6 +487,22 @@ pub fn carry(said: &str, answer: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_is_finished_up_to_its_last_sentence() {
+        for (text, done) in [
+            ("내일 보자. 그 파일을 제가", "내일 보자."),
+            ("그 파일을 제가", ""),
+            ("그 파일을 제가.", ""),
+            ("내일 보자. 불량률이 왜 이렇게.", "내일 보자."),
+            ("우유 사고 빵도 사 줘", "우유 사고 빵도 사 줘"),
+            ("회의 3시.", "회의 3시."),
+            ("언제 오세요?", "언제 오세요?"),
+            ("", ""),
+        ] {
+            assert_eq!(&text[..finished(text)], done, "{text}");
+        }
+    }
 
     /// 막던 답은 되살린 글이 말한 글에서 군말만 뺀 것일 때만 받는다.
     #[test]
