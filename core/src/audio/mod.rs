@@ -2,9 +2,11 @@
 
 mod buffer;
 pub mod level;
+mod resample;
 mod wav;
 
 pub use buffer::AudioBuffer;
+pub use resample::{Resampler, mix};
 pub use wav::{WAV_HEADER, WAV_MOST, WavError, decode_wav, encode_pcm, wav_header};
 
 /// 앱이 쓰는 샘플 속도. 모델과 VAD가 모두 이 값을 받는다.

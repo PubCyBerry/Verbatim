@@ -9,7 +9,7 @@
 use std::{
     env,
     fs::{self, File},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
@@ -23,6 +23,7 @@ pub fn is_metered() -> bool {
     false
 }
 use verbatim_core::{
+    audio::{WavError, decode_wav, samples_to_ms},
     autotest::{Extra, Extras},
     haptic::Haptic,
     keyboard::Setup,
@@ -35,7 +36,35 @@ use crate::{
     audio::{AudioSource, Playback},
     controller,
     driver::Exit,
+    sound::{Ended, SoundError, SoundSource, Step},
 };
+
+/// 16 kHz 16-bit WAV만 읽는다.
+pub fn open_sound(mut file: File) -> Result<Box<dyn SoundSource>, SoundError> {
+    struct Wav {
+        length_ms: u64,
+        pcm: Vec<f32>,
+    }
+    impl SoundSource for Wav {
+        fn length_ms(&self) -> Option<u64> {
+            Some(self.length_ms)
+        }
+
+        fn read(&mut self, out: &mut Vec<f32>) -> Step {
+            out.append(&mut self.pcm);
+            Step::Done(Ended::Whole)
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| SoundError::Io(e.to_string()))?;
+    match decode_wav(&bytes) {
+        Ok(pcm) if pcm.is_empty() => Err(SoundError::NoTrack),
+        Ok(pcm) => Ok(Box::new(Wav { length_ms: samples_to_ms(pcm.len()), pcm })),
+        Err(WavError::NotWav) => Err(SoundError::NotSound),
+        Err(WavError::NoData | WavError::NoChannels) => Err(SoundError::NoTrack),
+        Err(e) => Err(SoundError::NoDecoder(e.to_string())),
+    }
+}
 
 pub fn dirs() -> Dirs {
     let root = PathBuf::from("target/app-data");
