@@ -13,7 +13,7 @@ use std::{
 };
 
 use verbatim_core::{
-    audio::decode_wav,
+    audio::{SAMPLE_RATE, decode_wav},
     autotest::{self, Dictation, Extras, Request, Run},
     compare::{Comparison, Take},
     device::Device,
@@ -23,7 +23,7 @@ use verbatim_core::{
     state::{Ready, Segment, SegmentState, State, WordSource},
     text,
 };
-use verbatim_engine::{error, info, samples};
+use verbatim_engine::{before, error, info, samples};
 
 use crate::{audio::Playback, controller::Controller, platform};
 
@@ -82,7 +82,10 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     }
     let ready = prepare(controller, request)?;
     controller.script_tidier(run.tidy.clone());
-    controller.with_worker(|worker| worker.set_skip_slow_partials(run.partial_budget));
+    controller.with_worker(|worker| {
+        worker.set_skip_slow_partials(run.partial_budget);
+        worker.set_joined(run.joined.map_or(before::USUAL, |seconds| seconds as usize * SAMPLE_RATE));
+    });
     let state = controller.view.read(Clone::clone);
     let settings = &state.settings;
     if ready.device == Device::Npu
@@ -288,6 +291,7 @@ mod tests {
             keep: false,
             save: false,
             partial_budget: true,
+            joined: None,
             keyboard: false,
             compare: false,
             fix: None,

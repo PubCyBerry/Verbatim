@@ -16,6 +16,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     asr::{Asr, AsrOptions, Placement},
+    before::{self, Before},
     check,
     diarizer::Diarizer,
     samples,
@@ -150,4 +151,49 @@ fn a_word_of_the_dictionary_is_written_as_it_is_there() {
     assert!(plain.contains("에어로스미스"));
     assert_eq!(run(&["에어로 스미스"]), plain.replace("에어로스미스", "에어로 스미스"));
     assert_eq!(run(&[]), plain);
+}
+
+/// 앞에 한 말을 함께 들어도 지금 구간의 글과 단어의 시각만 돌려준다. 앞의 끝을 다시 적거나 뒤의 첫 낱말을 빠뜨리지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn a_segment_heard_with_what_was_said_before_gives_only_its_own_words() {
+    let mut asr = Asr::open(&required(catalog::DEFAULT), THREADS, Placement::Cpu).unwrap();
+    let options = |language: Option<&str>| AsrOptions {
+        language: language.map(str::to_owned),
+        candidates: ["ko", "en"].map(str::to_owned).to_vec(),
+        split: true,
+        clean: true,
+        words: true,
+        joined: before::USUAL,
+        ..AsrOptions::default()
+    };
+    let pcm = &samples::pcm(Sample::Ko26)[..22 * 16_000];
+    let whole = asr.transcribe(pcm, &options(Some("ko")));
+    // 낱말과 낱말 사이에서 나눈다.
+    let (at, word) = whole.words.iter().enumerate().find(|(_, word)| word.start_ms > 9_000).unwrap();
+    let cut = (whole.words[at - 1].end_ms + word.start_ms) / 2;
+    let (first, second) = pcm.split_at(cut as usize * 16);
+    let mut before = Before::default();
+    before.add(0, None, first, &asr.transcribe(first, &options(Some("ko"))));
+    for language in [Some("ko"), None] {
+        let mut options = options(language);
+        options.before = before.of(Some(0)).to_vec();
+        // 언어가 자동이어도 앞과 같은 언어이면 함께 듣는다.
+        options.joined = 30 * 16_000;
+        let result = asr.transcribe(second, &options);
+        println!("{} ms: {}", result.before_ms, result.text);
+        assert_eq!((result.before_ms, result.audio_ms), (first.len() as u64 / 16, second.len() as u64 / 16));
+        let own = &whole.words[at..];
+        assert_eq!(result.words.len(), result.text.split_whitespace().count());
+        assert_eq!(result.words.len(), own.len(), "{:?}", result.words);
+        for (word, own) in result.words.iter().zip(own) {
+            assert!((word.start_ms + cut - own.start_ms).abs() <= 200, "{word:?} {own:?} {cut}");
+        }
+    }
+    // 다른 언어로 이어 말하면 앞의 언어에 끌려가지 않는다.
+    let mut options = options(None);
+    (options.before, options.joined) = (before.of(Some(0)).to_vec(), 30 * 16_000);
+    let english = asr.transcribe(&samples::pcm(Sample::En26)[..8 * 16_000], &options);
+    println!("{}", english.text);
+    assert_eq!((english.before_ms, english.language.as_deref()), (0, Some("en")));
 }

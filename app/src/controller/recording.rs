@@ -567,8 +567,9 @@ impl Controller {
             AsrEvent::Partial { id, result } => {
                 info!(
                     "Verbatim",
-                    "partial #{id} audio={:.2}s wall={:.2}s text={}",
+                    "partial #{id} audio={:.2}s before={:.2}s wall={:.2}s text={}",
                     fmt::secs(result.audio_ms),
+                    fmt::secs(result.before_ms),
                     fmt::secs(result.wall_ms),
                     self.loggable(&result.text)
                 );
@@ -628,9 +629,10 @@ impl Controller {
     fn on_final(&self, id: i32, result: Transcript, pcm: Vec<f32>) {
         info!(
             "Verbatim",
-            "segment #{id} status={} audio={:.2}s wall={:.2}s rtfx={:.1} (mel {:.0}, enc {:.0}, dec {:.0} ms) text={}",
+            "segment #{id} status={} audio={:.2}s before={:.2}s wall={:.2}s rtfx={:.1} (mel {:.0}, enc {:.0}, dec {:.0} ms) text={}",
             result.status(),
             fmt::secs(result.audio_ms),
+            fmt::secs(result.before_ms),
             fmt::secs(result.wall_ms),
             result.rtfx(),
             result.mel_ms,
@@ -725,6 +727,8 @@ impl Controller {
             words: word_timestamps && !typing,
             vocabulary,
             retry: false,
+            before: Vec::new(),
+            joined: 0,
         }
     }
 

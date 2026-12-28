@@ -65,6 +65,8 @@ fn main() -> Result<()> {
         language,
         candidates: &[],
         split: false,
+        said: "",
+        said_samples: 0,
         style: if style == "clean" { Style::Clean } else { Style::Verbatim },
         words,
     };

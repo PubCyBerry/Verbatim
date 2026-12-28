@@ -73,6 +73,8 @@ pub struct Dictation {
     pub save: bool,
     /// false면 느린 중간 결과를 건너뛰는 규칙([`Pace`](crate::partial::Pace))을 끈다.
     pub partial_budget: bool,
+    /// 바로 앞에 한 말까지 합쳐 함께 듣는 시간(초). 0이면 구간마다 따로 듣는다. 정하지 않았으면 `None`.
+    pub joined: Option<u32>,
     /// 앱의 화면 대신 음성 키보드에 넣는다. 음성 키보드가 열릴 때까지 기다렸다가 시작한다.
     pub keyboard: bool,
     /// 받아쓰지 않고, 받은 음성 모델마다 받아써 견준다. 설정은 바꾸지 않는다.
@@ -148,6 +150,8 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             keep: flag("keep").unwrap_or(false),
             save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
+            // 숫자가 아니면 구간마다 따로 듣는다.
+            joined: text("joined").map(|seconds| seconds.parse().unwrap_or(0)),
             keyboard: flag("keyboard").unwrap_or(false),
             compare: flag("compare").unwrap_or(false),
             fix: text("fix").map(str::to_owned),
@@ -221,6 +225,7 @@ mod tests {
                     keep: false,
                     save: false,
                     partial_budget: true,
+                    joined: None,
                     keyboard: false,
                     compare: false,
                     fix: None,

@@ -7,6 +7,7 @@
 
 pub mod asr;
 mod background;
+pub mod before;
 pub mod check;
 pub mod diarizer;
 pub mod followup;
