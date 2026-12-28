@@ -67,6 +67,8 @@ pub struct Controller {
     /// 전사 모델을 바꿔도 화자 번호가 이어지도록 `engine`과 따로 열고 닫는다.
     labeler: RwLock<Option<SpeakerLabeler>>,
     recording: Mutex<Option<Recording>>,
+    /// 마지막으로 마이크를 놓은 때.
+    released: Mutex<Option<Instant>>,
     /// 다음 구간의 번호.
     next_segment: AtomicI32,
     /// 모델이 열리기를 기다리며 모으고 있거나, 모은 것을 넣고 있는 음성.
@@ -143,6 +145,7 @@ impl Controller {
             engine: RwLock::new(None),
             labeler: RwLock::new(None),
             recording: Mutex::new(None),
+            released: Mutex::new(None),
             next_segment: AtomicI32::new(0),
             backlog: Mutex::default(),
             asking: Mutex::default(),

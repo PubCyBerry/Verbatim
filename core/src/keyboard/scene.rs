@@ -2190,7 +2190,7 @@ impl Scene {
                 let [discard, done] = self.end_zones();
                 nodes.add(Target::Discard, discard, "버리기");
                 let name = if self.fixing.is_some() { "지시 완료" } else { "받아쓰기 완료" };
-                match unheard {
+                match unheard.filter(|why| !why.text().is_empty()) {
                     Some(why) => nodes.add(Target::Done, done, &format!("{}. {name}", why.text())),
                     None => nodes.add(Target::Done, done, name),
                 }

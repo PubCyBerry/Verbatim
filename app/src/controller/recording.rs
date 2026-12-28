@@ -11,7 +11,7 @@ use std::{
 };
 
 use verbatim_core::{
-    audio::{CHUNK_SAMPLES, SAMPLE_RATE, level},
+    audio::{CHUNK_SAMPLES, SAMPLE_RATE, level, samples_to_ms},
     dictionary, fmt,
     ipc::Level,
     keyboard::Field,
@@ -19,7 +19,7 @@ use verbatim_core::{
     refine::{Refined, refine},
     settings::Settings,
     speaker::Word,
-    state::{Engine, SegmentState, Unheard},
+    state::{Engine, SegmentState, State, Unheard},
 };
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
@@ -53,6 +53,12 @@ const GLANCE: Duration = Duration::from_millis(10);
 /// 멈춘 뒤에 더 듣는 한도. 마이크에 들어온 소리는 조금 늦게 읽히고, 말끝과 함께 버튼을 누르는 일도 많다. 바로 끊으면 마지막
 /// 글자가 잘려 다른 말로 받아써진다.
 const TAIL: usize = 400 * SAMPLE_RATE / 1000;
+
+/// 첫 소리가 이보다 늦으면 마이크를 여는 중이라고 적는다.
+const SLOW: Duration = Duration::from_millis(300);
+
+/// 소리가 0뿐이어도 이만큼 들어왔으면 마이크가 열린 것으로 본다. 여는 동안 0을 내는 기기가 있다.
+const ZEROS_MOST: usize = SAMPLE_RATE / 2;
 
 /// 진행 중이거나 끝난 녹음 한 번.
 pub struct Recording {
@@ -125,6 +131,21 @@ struct Ear<'a, S> {
     /// 들리지 않는 까닭을 마지막으로 본 때.
     checked: Instant,
     unheard: Option<Unheard>,
+    /// 첫 소리를 기다리는 중이면 그 기록.
+    opening: Option<Opening>,
+}
+
+/// 마이크를 켠 뒤 첫 소리가 들어오기까지의 기록.
+struct Opening {
+    pressed: Instant,
+    /// 마이크를 여는 데 걸린 시간.
+    opened: Duration,
+    /// 첫 조각이 들어올 때까지 걸린 시간.
+    read: Option<Duration>,
+    /// 0만 들어온 샘플의 수.
+    zeros: usize,
+    /// 마이크를 놓았다가 다시 켤 때까지의 시간. 앱을 연 뒤 처음 켰으면 `None`.
+    rested: Option<Duration>,
 }
 
 impl<S: AudioSource> Ear<'_, S> {
@@ -138,7 +159,35 @@ impl<S: AudioSource> Ear<'_, S> {
                 self.view.update(|s| s.unheard = unheard);
             }
         }
-        self.source.next(if self.view.watches(self.kind) { 1 } else { HIDDEN_CHUNKS })
+        let chunk = self.source.next(if self.view.watches(self.kind) { 1 } else { HIDDEN_CHUNKS })?;
+        if let Some(chunk) = &chunk {
+            self.open(chunk);
+        }
+        Ok(chunk)
+    }
+
+    /// 첫 소리가 들어왔으면 듣는 중으로 보인다.
+    fn open(&mut self, chunk: &[f32]) {
+        let Some(opening) = &mut self.opening else { return };
+        let read = *opening.read.get_or_insert_with(|| opening.pressed.elapsed());
+        if chunk.iter().all(|sample| *sample == 0.0) {
+            opening.zeros += chunk.len();
+            if opening.zeros < ZEROS_MOST {
+                return;
+            }
+        }
+        let (heard, opened) = (opening.pressed.elapsed().as_millis(), opening.opened.as_millis());
+        let rested = opening.rested.map_or("first".to_owned(), |rested| format!("{:.1}s", rested.as_secs_f64()));
+        let (kind, read, zeros) = (self.kind, read.as_millis(), samples_to_ms(opening.zeros));
+        info!(
+            "Verbatim",
+            "first sound for {kind:?}: opened={opened}ms read={read}ms heard={heard}ms zeros={zeros}ms rested={rested}"
+        );
+        self.opening = None;
+        self.view.update(|s| {
+            s.recording_since = now();
+            s.unheard = s.unheard.filter(|why| !matches!(why, Unheard::Opening | Unheard::Slow));
+        });
     }
 }
 
@@ -283,14 +332,27 @@ impl Controller {
         self.begin(take.resume, take.source, take.saved, first);
         // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
         self.wake();
-        self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
+        let (pressed, since) = (Instant::now(), now());
+        self.view.update(|s| {
+            (s.recording, s.recording_since, s.replaying) = (true, since, take.replaying);
+            s.unheard = Some(Unheard::Opening);
+        });
+        spawn("verbatim-slow", move || {
+            thread::sleep(SLOW);
+            // 첫 소리가 들어왔거나 다른 받아쓰기를 시작했으면 그대로 둔다.
+            let waits = |s: &State| s.unheard == Some(Unheard::Opening) && s.recording_since == since;
+            if self.view.read(waits) {
+                self.view.update(|s| s.unheard = if waits(s) { Some(Unheard::Slow) } else { s.unheard });
+            }
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {
-            if let Err(e) = self.dictate(open, take.source, &stopped) {
+            if let Err(e) = self.dictate(open, take.source, &stopped, pressed) {
                 error!("Verbatim", "audio input failed: {e}");
                 self.view.notice(e);
             }
+            *self.released.lock().unwrap() = Some(Instant::now());
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
             *self.backlog.lock().unwrap() = None;
@@ -367,10 +429,12 @@ impl Controller {
         open: impl FnOnce() -> Result<S, String>,
         kind: Source,
         stop: &AtomicBool,
+        pressed: Instant,
     ) -> Result<(), String> {
-        let started = Instant::now();
-        let ear = Ear { view: &self.view, kind, source: open()?, checked: Instant::now(), unheard: None };
-        info!("Verbatim", "audio input opened in {}ms", started.elapsed().as_millis());
+        let rested = self.released.lock().unwrap().map(|at| pressed.saturating_duration_since(at));
+        let source = open()?;
+        let opening = Some(Opening { pressed, opened: pressed.elapsed(), read: None, zeros: 0, rested });
+        let ear = Ear { view: &self.view, kind, source, checked: Instant::now(), unheard: None, opening };
         self.yield_writer();
         let Some(Held { engine, audio, ear }) = self.hold(ear, stop)? else { return Ok(()) };
         let engine = engine.as_ref().expect("it was just seen");
@@ -746,6 +810,35 @@ mod tests {
         controller.settle();
         until("it ends", || !controller.busy() && controller.view.read(|s| !s.held && !s.replaying));
         assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
+    }
+
+    #[test]
+    fn it_does_not_look_like_listening_before_the_first_sound() {
+        let (controller, _dir) = controller();
+        open_slowly(controller);
+        let take = || Take { resume: false, source: Source::Keyboard, replaying: true, saved: false };
+        let (go, wait) = std::sync::mpsc::channel();
+        let open = move || {
+            wait.recv().unwrap();
+            // 여는 동안 0을 내다가 소리가 들어온다.
+            let audio = [vec![0.0; ZEROS_MOST / 2], vec![0.1; 60 * SAMPLE_RATE]].concat();
+            Ok(Playback::new(audio, true))
+        };
+        assert!(controller.record(take(), open).is_some());
+        let (unheard, pressed) = controller.view.read(|s| (s.unheard, s.recording_since));
+        assert_eq!(unheard, Some(Unheard::Opening));
+        assert!(controller.view.read(|s| s.recording), "it can be stopped already");
+        until("it says that it is slow", || controller.view.read(|s| s.unheard == Some(Unheard::Slow)));
+        go.send(()).unwrap();
+        until("it is heard", || controller.view.read(|s| s.unheard.is_none()));
+        let since = controller.view.read(|s| s.recording_since);
+        assert!(since >= pressed + 300 + 200, "the time starts at the first sound: {pressed} {since}");
+        controller.abandon_typing();
+
+        // 0만 들어와도 언제까지나 여는 중으로 보이지는 않는다.
+        assert!(controller.listen_for_keyboard(false, Some(silence())).is_some());
+        until("it gives up waiting", || controller.view.read(|s| s.recording && s.unheard.is_none()));
+        controller.abandon_typing();
     }
 
     #[test]

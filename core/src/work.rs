@@ -26,7 +26,7 @@ impl Work {
         let listening = state.dictating() && !state.replaying;
         Self {
             listening,
-            unheard: state.unheard.filter(|_| listening),
+            unheard: state.unheard.filter(|why| listening && *why != Unheard::Opening),
             transcribing: state.finishing || (state.held && !state.typing()) || (state.replaying && !state.typing()),
             receiving: (!transfers.is_empty()).then(percent),
             waiting: transfers.iter().map(|transfer| transfer.waiting).reduce(|a, b| a.and(b)).flatten(),
@@ -76,6 +76,9 @@ mod tests {
         let work = Work::of(&state);
         assert!(work.listening);
         assert_eq!(work.title(), "다른 앱이 마이크 쓰는 중");
+        // 마이크를 여는 짧은 동안에는 제목을 바꾸지 않는다.
+        state.unheard = Some(Unheard::Opening);
+        assert_eq!(Work::of(&state).title(), "듣는 중");
         state.unheard = None;
         assert_eq!(Work::of(&state).title(), "듣는 중");
         // 음성 키보드가 듣는 동안에는 알림이 없다.
