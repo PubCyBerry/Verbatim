@@ -156,7 +156,10 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
     fn offer_partial(&mut self, start: u64) {
         let now = self.buffer.end_sample();
         let since = |at: u64| samples_to_ms(now.saturating_sub(at) as usize);
-        if !self.worker.is_idle() || !self.worker.pace().due(since(start), since(self.last_partial_at)) {
+        let audio_ms = since(start);
+        if !self.worker.is_idle()
+            || !self.worker.pace(self.link.near, audio_ms).due(audio_ms, since(self.last_partial_at))
+        {
             return;
         }
         let Wishes { options, partials } = (self.wishes)();

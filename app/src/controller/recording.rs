@@ -729,6 +729,7 @@ impl Controller {
             retry: false,
             before: Vec::new(),
             joined: 0,
+            affordable: 0,
         }
     }
 

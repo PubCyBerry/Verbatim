@@ -165,6 +165,7 @@ fn a_segment_heard_with_what_was_said_before_gives_only_its_own_words() {
         clean: true,
         words: true,
         joined: before::USUAL,
+        affordable: usize::MAX,
         ..AsrOptions::default()
     };
     let pcm = &samples::pcm(Sample::Ko26)[..22 * 16_000];

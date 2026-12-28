@@ -58,7 +58,25 @@ impl Cost {
         let slope = slope.clamp(0.0, wall / audio.max(1.0));
         Some((wall + slope * (audio_ms as f64 - audio)).max(0.0) as u64)
     }
+
+    /// 앞 구간까지 합쳐 함께 들어도 밀리지 않는 길이(ms). 지금 구간만으로도 오래 걸리면 0이고, 잰 적이 없으면 `None`.
+    pub fn joined_ms(&self) -> Option<u64> {
+        let lengths = (0..=JOINED_MOST_MS / JOINED_STEP_MS).rev().map(|step| step * JOINED_STEP_MS);
+        (!self.is_unknown()).then(|| {
+            lengths
+                .into_iter()
+                .find(|&length| self.predict(length).is_some_and(|wall_ms| wall_ms <= JOINED_MS))
+                .unwrap_or(0)
+        })
+    }
 }
+
+/// 앞 구간까지 합쳐 함께 들을 때 전사 한 번에 쓸 수 있는 시간. 말은 2~3초에 한 구간씩 오기도 하므로 이보다 오래 걸리면 밀린다.
+const JOINED_MS: u64 = 1200;
+
+/// [`JOINED_MS`] 안에 전사할 수 있는 길이를 찾는 간격과 처음 보는 길이.
+const JOINED_STEP_MS: u64 = 500;
+const JOINED_MOST_MS: u64 = 28_000;
 
 /// 중간 결과를 지금 뽑을지 정하는 값.
 ///
@@ -72,6 +90,8 @@ pub struct Pace {
     /// 음성 길이와 무관하게 오래 걸리는 모델인지 여부. 한 번 재기 전에는 뽑지 않는다.
     pub fixed_cost: bool,
     pub cost: Cost,
+    /// 구간의 음성에 더해 함께 듣는 앞 구간의 길이.
+    pub before_ms: u64,
     /// 처리 시간을 따지지 않고 최소 간격으로 뽑는다.
     pub unlimited: bool,
 }
@@ -82,7 +102,7 @@ impl Pace {
         if audio_ms < MIN_AUDIO_MS || since_ms < INTERVAL_MS {
             return false;
         }
-        match self.cost.predict(audio_ms) {
+        match self.cost.predict(self.before_ms + audio_ms) {
             _ if self.unlimited => true,
             None => !self.fixed_cost,
             Some(wall_ms) => wall_ms <= BUDGET_MS.max(audio_ms / 2) && wall_ms * 100 <= since_ms * BUSY_PERCENT,
@@ -101,7 +121,7 @@ mod tests {
     }
 
     fn pace(fixed_cost: bool, measured: &[(u64, u64)]) -> Pace {
-        Pace { fixed_cost, cost: cost(measured), unlimited: false }
+        Pace { fixed_cost, cost: cost(measured), before_ms: 0, unlimited: false }
     }
 
     #[test]
@@ -138,6 +158,20 @@ mod tests {
         assert!(fast.due(5000, 600));
         assert!(!fast.due(20_000, 1000));
         assert!(fast.due(20_000, 1300));
+    }
+
+    #[test]
+    fn what_was_said_before_is_heard_only_as_long_as_it_keeps_up() {
+        assert_eq!(Cost::default().joined_ms(), None);
+        // Galaxy S25, Cohere Transcribe 2 Q4_K_M, CPU: 2.3초에 0.45초, 15초에 2.6초
+        let slow = cost(&[(2_300, 450), (15_000, 2_600), (2_300, 450), (15_000, 2_600)]);
+        assert!((6_000..=7_000).contains(&slow.joined_ms().unwrap()), "{:?}", slow.joined_ms());
+        // Nano는 NPU가 아니어도 끝까지 듣는다.
+        assert_eq!(cost(&[(2_300, 50), (15_000, 410)]).joined_ms(), Some(JOINED_MOST_MS));
+        assert_eq!(cost(&[(2_400, 4_000), (5_400, 4_000)]).joined_ms(), Some(0));
+        // 중간 결과를 뽑을 때도 함께 듣는 길이까지 센다.
+        let pace = Pace { fixed_cost: false, cost: slow, before_ms: 0, unlimited: false };
+        assert!(pace.due(2_000, 1_200) && !Pace { before_ms: 5_000, ..pace }.due(2_000, 1_200));
     }
 
     #[test]

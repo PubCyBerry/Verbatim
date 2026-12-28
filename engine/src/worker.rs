@@ -15,7 +15,10 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::partial::{Cost, Pace};
+use verbatim_core::{
+    audio::{SAMPLE_RATE, samples_to_ms},
+    partial::{Cost, Pace},
+};
 use verbatim_nn::cohere::LONG;
 
 use crate::{
@@ -209,6 +212,7 @@ impl AsrWorker {
                         job.options.language = known.map(|(_, language)| language.clone());
                     }
                     job.options.joined = worker.joined.load(Ordering::Relaxed);
+                    job.options.affordable = worker.affordable();
                     if job.options.joined > 0 {
                         job.options.before = worker.before.lock().unwrap().of(job.link.near).to_vec();
                     }
@@ -318,9 +322,17 @@ impl AsrWorker {
     }
 
     /// 중간 결과를 뽑을 때를 정하는 값.
-    pub fn pace(&self) -> Pace {
+    ///
+    /// `near`는 이 구간의 [`Link::near`], `audio_ms`는 그 구간에 쌓인 음성의 길이다.
+    pub fn pace(&self, near: Option<i32>, audio_ms: u64) -> Pace {
         let unlimited = !self.shared.skip_slow_partials.load(Ordering::Relaxed);
-        Pace { fixed_cost: self.shared.fixed_cost, cost: self.shared.lock().cost, unlimited }
+        let room = self.shared.joined.load(Ordering::Relaxed).min(self.shared.affordable());
+        let samples = usize::try_from(audio_ms).unwrap_or(usize::MAX).saturating_mul(SAMPLE_RATE / 1_000);
+        let before = self.shared.before.lock().unwrap();
+        let joined = before::last(before.of(near), samples, room).iter().map(|spoken| spoken.pcm.len()).sum();
+        let before_ms = samples_to_ms(joined);
+        drop(before);
+        Pace { fixed_cost: self.shared.fixed_cost, cost: self.shared.lock().cost, before_ms, unlimited }
     }
 
     /// false로 두면 처리 시간을 따지지 않는다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
@@ -407,6 +419,16 @@ impl Shared {
         self.notify_pending(&queue);
     }
 
+    /// 앞 구간까지 합쳐 함께 들어도 밀리지 않는 샘플 수. 뒤에 기다리는 구간이 있으면 따라잡는 것이 먼저이므로 0이다.
+    fn affordable(&self) -> usize {
+        let queue = self.lock();
+        if !queue.finals.is_empty() {
+            return 0;
+        }
+        let ms = queue.cost.joined_ms().and_then(|ms| usize::try_from(ms).ok());
+        ms.map_or(usize::MAX, |ms| ms * SAMPLE_RATE / 1_000)
+    }
+
     fn discard(&self, queue: &mut Queue, cancelled: impl Fn(i32) -> bool) {
         queue.finals.retain(|job| !cancelled(job.id));
         queue.partial.take_if(|job| cancelled(job.id));
@@ -442,7 +464,7 @@ impl Shared {
         let mut queue = self.lock();
         if result.usable() && result.audio_ms > 0 {
             // 중간 결과에 걸릴 시간을 내다보는 값이다. 최종 결과에서만 하는 일의 시간은 뺀다.
-            queue.cost.learn(result.audio_ms, result.wall_ms.saturating_sub(result.retry_ms));
+            queue.cost.learn(result.before_ms + result.audio_ms, result.wall_ms.saturating_sub(result.retry_ms));
         }
         // 여기에서 비워야 다른 스레드가 처음 글을 한 번 더 전달하지 않는다.
         queue.rewriting = None;
@@ -624,7 +646,7 @@ mod tests {
             let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
             while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(AsrEvent::Pending(0, _))) {}
-            format!("{:?}", worker.pace())
+            format!("{:?}", worker.pace(None, 0))
         });
         assert_eq!(paces[0], paces[1]);
     }
@@ -864,6 +886,42 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_model_hears_less_and_a_late_one_hears_only_the_segment() {
+        let (event, events) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let (length, slow) = (2 * SAMPLE_RATE, 5 * SAMPLE_RATE);
+        // 함께 들을 수 있는 길이를 적고, 음성의 길이에 비례해 걸리는 엔진.
+        let transcribe = move |pcm: &[f32], options: &AsrOptions| {
+            let _ = gone.recv();
+            event.send(options.affordable).unwrap();
+            let ms = samples_to_ms(pcm.len());
+            Transcript::fake("말.", ms, ms / 4, false)
+        };
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("it is transcribed");
+        // 재기 전에는 정한 만큼 듣는다.
+        worker.submit_final(0, None, pcm(length), AsrOptions::default());
+        go.send(()).unwrap();
+        assert_eq!(next(), usize::MAX);
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        worker.submit_final(1, None, pcm(slow), AsrOptions::default());
+        // 2번이 기다리는 동안 1번은 이미 시작했다. 3번이 기다리면 2번은 따로 듣는다.
+        worker.submit_final(2, None, pcm(length), AsrOptions::default());
+        worker.submit_final(3, None, pcm(length), AsrOptions::default());
+        go.send(()).unwrap();
+        next();
+        go.send(()).unwrap();
+        assert_eq!(next(), 0);
+        go.send(()).unwrap();
+        // 1초에 0.25초가 걸리므로 5초쯤까지다.
+        let last = next();
+        assert!((4 * SAMPLE_RATE..=6 * SAMPLE_RATE).contains(&last), "{last}");
+        drop(go);
+    }
+
+    #[test]
     fn a_segment_keeps_the_language_it_was_changed_to() {
         let (event, events) = mpsc::channel();
         // 언어를 정하지 않으면 한국어로 다시 전사한 엔진.
@@ -1021,14 +1079,14 @@ mod tests {
     #[test]
     fn a_fixed_cost_model_needs_a_measurement_before_partials() {
         let f = Fixture::new(true);
-        assert!(!f.worker.pace().due(5_000, 5_000));
+        assert!(!f.worker.pace(None, 5_000).due(5_000, 5_000));
         f.worker.set_skip_slow_partials(false);
-        assert!(f.worker.pace().due(5_000, 5_000));
+        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
         f.worker.set_skip_slow_partials(true);
         f.worker.seed(5_400, 900);
-        assert!(f.worker.pace().due(5_000, 5_000));
+        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
         // 이미 잰 값이 있으면 바꾸지 않는다.
         f.worker.seed(5_400, 90_000);
-        assert!(f.worker.pace().due(5_000, 5_000));
+        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
     }
 }

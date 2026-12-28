@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use verbatim_core::{catalog::Model, speaker::Word, state};
+use verbatim_core::{audio::SAMPLE_RATE, catalog::Model, partial::Cost, speaker::Word, state};
 use verbatim_engine::{
     asr::{Abort, Asr, AsrOptions, Placement, Transcript},
     error, info,
@@ -23,6 +23,9 @@ const ROOM_TO_OPEN: u64 = 1 << 30;
 
 /// 다시 받아쓰는 데 이만큼에 음성 길이의 절반을 더한 시간이 걸리면 그만두고 닫는다. 메모리에서 빠진 가중치를 되풀이해 읽고 있는 것이다.
 const PATIENCE: Duration = Duration::from_secs(6);
+
+/// 다시 받아쓰는 모델의 속도를 재기 전에, 앞에 한 말까지 합쳐 함께 듣는 길이.
+const FIRST_JOINED_MS: u64 = 5_000;
 
 /// 음성을 글로 바꾸는 것. 시험에서는 모델 없이 순서만 본다.
 pub(super) trait Transcriber {
@@ -60,6 +63,8 @@ pub(super) struct Second {
     slot: Mutex<Slot>,
     /// 모델 두 개를 함께 열지 않게 한다.
     opening: Mutex<()>,
+    /// 열려 있는 모델이 전사하는 데 걸린 시간. 앞에 한 말을 얼마나 함께 들을지 정한다.
+    cost: Mutex<Cost>,
 }
 
 #[derive(Default)]
@@ -78,7 +83,7 @@ impl Second {
     }
 
     pub fn is_broken(&self) -> bool {
-        self.slot.is_poisoned() || self.opening.is_poisoned()
+        self.slot.is_poisoned() || self.opening.is_poisoned() || self.cost.is_poisoned()
     }
 
     fn open(&self) -> Option<(Model, Arc<Mutex<Asr>>)> {
@@ -180,6 +185,7 @@ impl Controller {
                         return;
                     }
                     slot.asr = Some(asr.clone());
+                    *self.second.cost.lock().unwrap() = Cost::default();
                     // 여기에서 적어야, 바로 뒤에 닫은 까닭을 덮지 않는다.
                     self.show_second(state::Second::Ready);
                 }
@@ -261,7 +267,8 @@ impl Controller {
             let text = self.correct(text.to_owned(), Vec::new()).0;
             owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
         };
-        let (result, slow) = rewrite(model.id, said, first, &second, abort, pcm, options, PATIENCE, &blank);
+        let (result, slow) =
+            rewrite(model.id, said, first, &second, &self.second.cost, abort, pcm, options, PATIENCE, &blank);
         if slow {
             self.give_up_second(state::Second::Slow, Some(&second));
         }
@@ -284,6 +291,7 @@ fn rewrite(
     said: Transcript,
     first: &Mutex<impl Transcriber>,
     second: &Mutex<impl Transcriber>,
+    cost: &Mutex<Cost>,
     abort: &Abort,
     pcm: &[f32],
     options: &AsrOptions,
@@ -292,7 +300,10 @@ fn rewrite(
 ) -> (Transcript, bool) {
     let started = Instant::now();
     let language = options.language.clone().or_else(|| said.language.clone());
-    let asked = AsrOptions { language: language.clone(), split: false, ..options.clone() };
+    // 처음 모델의 속도로 정한 길이는 느린 모델에 맞지 않는다.
+    let joined_ms = cost.lock().unwrap().joined_ms().unwrap_or(FIRST_JOINED_MS);
+    let affordable = joined_ms as usize * SAMPLE_RATE / 1_000;
+    let asked = AsrOptions { language: language.clone(), split: false, affordable, ..options.clone() };
     let limit = patience + Duration::from_millis(said.audio_ms / 2);
     let (mut again, slow) = {
         let mut second = second.lock().unwrap();
@@ -300,6 +311,10 @@ fn rewrite(
         second.obey(abort);
         within(limit, abort, || second.transcribe(pcm, &asked))
     };
+    if again.usable() {
+        let spent_ms = again.wall_ms.saturating_sub(again.retry_ms);
+        cost.lock().unwrap().learn(again.before_ms + again.audio_ms, spent_ms);
+    }
     // "음" 같은 말만 남은 글로 바꾸면, 이미 보여 준 처음 글까지 없어진다.
     if blank(&again.text) {
         again.text.clear();
@@ -361,6 +376,7 @@ mod tests {
         stuck: bool,
         abort: Abort,
         asked: Vec<(Option<String>, bool)>,
+        affordable: usize,
         aligned: Vec<String>,
         threads: Option<usize>,
     }
@@ -368,12 +384,13 @@ mod tests {
     fn fake(text: &str, npu: bool) -> Fake {
         let answer = Transcript::written(text, 2_000, 100);
         let (abort, asked, aligned) = (Abort::default(), Vec::new(), Vec::new());
-        Fake { answer, npu, stuck: false, abort, asked, aligned, threads: None }
+        Fake { answer, npu, stuck: false, abort, asked, affordable: 0, aligned, threads: None }
     }
 
     impl Transcriber for Fake {
         fn transcribe(&mut self, _: &[f32], options: &AsrOptions) -> Transcript {
             self.asked.push((options.language.clone(), options.split));
+            self.affordable = options.affordable;
             while self.stuck && !self.abort.is_set() {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -417,8 +434,18 @@ mod tests {
     fn finish(controller: &Controller, first: Fake, second: Fake, options: &AsrOptions) -> (Transcript, Fake, Fake) {
         let (first, second, abort) = (Mutex::new(first), Mutex::new(second), Abort::default());
         let said = controller.run_asr(&first, &[0.0; 32_000], options);
-        let (result, _) =
-            rewrite("fake", said, &first, &second, &abort, &[0.0; 32_000], options, PATIENCE, &|text| text == "음.");
+        let (result, _) = rewrite(
+            "fake",
+            said,
+            &first,
+            &second,
+            &Mutex::default(),
+            &abort,
+            &[0.0; 32_000],
+            options,
+            PATIENCE,
+            &|text| text == "음.",
+        );
         (result, first.into_inner().unwrap(), second.into_inner().unwrap())
     }
 
@@ -490,15 +517,41 @@ mod tests {
         let said = Transcript::written("먼저 글", 20, 5);
         // 멈춘 전사는 글을 쓸 수 없는 결과를 낸다. 가짜 모델은 답을 내므로 멈췄는지만 본다.
         let options = AsrOptions::default();
-        let (_, slow) =
-            rewrite("fake", said, &first, &second, &abort, &[0.0; 320], &options, Duration::from_millis(20), &|_| {
-                false
-            });
+        let (_, slow) = rewrite(
+            "fake",
+            said,
+            &first,
+            &second,
+            &Mutex::default(),
+            &abort,
+            &[0.0; 320],
+            &options,
+            Duration::from_millis(20),
+            &|_| false,
+        );
         assert!(slow && abort.is_set());
         // 제때 끝나면 멈추는 신호를 켜지 않는다.
         let abort = Abort::default();
         assert_eq!(within(Duration::from_secs(60), &abort, || 7), (7, false));
         assert!(!abort.is_set());
+    }
+
+    #[test]
+    fn the_second_model_hears_as_much_as_its_own_speed_allows() {
+        // 1초에 0.2초가 걸리는 모델. 처음 모델은 빨라 끝까지 들어도 된다.
+        let mut answer = Transcript::written("글", 2_000, 1_000);
+        answer.before_ms = 3_000;
+        let second = Mutex::new(Fake { answer, ..fake("", false) });
+        let (first, cost, abort) = (Mutex::new(fake("글", true)), Mutex::default(), Abort::default());
+        let options = AsrOptions { affordable: usize::MAX, ..AsrOptions::default() };
+        let run = || {
+            let said = Transcript::written("글", 2_000, 100);
+            rewrite("fake", said, &first, &second, &cost, &abort, &[0.0; 320], &options, PATIENCE, &|_| false);
+            second.lock().unwrap().affordable
+        };
+        assert_eq!(run(), 5 * SAMPLE_RATE);
+        let known = run();
+        assert!((5 * SAMPLE_RATE..8 * SAMPLE_RATE).contains(&known), "{known}");
     }
 
     #[test]
