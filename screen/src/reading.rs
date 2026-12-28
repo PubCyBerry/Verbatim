@@ -313,11 +313,12 @@ impl Reading {
             let letters = |block: &Block| (block.text.letters().clone(), Face { han: block.han, ..PROSE });
             let faces: HashMap<u64, Face> = blocks.iter().map(letters).map(|(l, face)| (l.id(), face)).collect();
             let missing = story.unmeasured(&blocks, room.ruler, PROSE, width).cloned();
-            let missing = missing.map(|letters| (letters.clone(), faces[&letters.id()]));
-            missing.filter(|text| !room.measured.contains_key(text)).collect()
+            missing.map(|letters| (letters.clone(), faces[&letters.id()])).collect()
         };
+        let unknown = missing.iter().filter(|text| !room.measured.contains_key(text));
         self.stale = false;
-        if missing.iter().map(|(letters, _)| letters.units().len()).sum::<usize>() > LONG {
+        if unknown.map(|(letters, _)| letters.units().len()).sum::<usize>() > LONG {
+            // 이미 폭을 받은 글도 함께 맡긴다. 새로 받으면 앞서 받은 것은 없어지므로, 빼고 맡기면 그 글을 다시 재야 한다.
             room.order(Order::Measure(missing));
             self.waiting = Some(blocks);
             return 0.0;
