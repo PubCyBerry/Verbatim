@@ -69,6 +69,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         on_event: E,
     ) -> Self {
         vad.reset();
+        worker.dictation_ended(false);
         let config = VadConfig { frame_samples: vad.frame_samples(), ..*config };
         Self {
             idle_keep: ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64,
@@ -120,6 +121,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         if let Some(event) = self.segmenter.flush(self.buffer.end_sample()) {
             self.on_vad(event);
         }
+        self.worker.dictation_ended(true);
         self.next_id
     }
 

@@ -448,6 +448,10 @@ impl Asr {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
         if options.language.is_some() {
+            // 다른 언어의 글 뒤에 이으면 그 언어로 적거나 틀린 글이 된다.
+            if options.language != near.language {
+                return self.transcribe_after(&[], pcm, options);
+            }
             let joined = self.transcribe_after(spoken, pcm, options);
             if !joined.is_doubtful(spoken) {
                 return joined;
