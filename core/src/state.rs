@@ -749,9 +749,11 @@ impl State {
         self.held || self.pending_finals > 0
     }
 
-    /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있다.
+    /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있거나, 소리를 듣고 있다. 화면이
+    /// 꺼지면 앱이 가려진 것이 되어 듣던 소리도 멈춘다.
     pub fn needs_screen(&self) -> bool {
-        self.recording || self.benchmarking
+        let listening = self.playing.is_some_and(|playing| playing.since.is_some());
+        self.recording || self.benchmarking || listening
     }
 }
 

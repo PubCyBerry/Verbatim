@@ -27,7 +27,7 @@ use verbatim_engine::{
     info,
 };
 
-use super::{Controller, engine::Engine, spawn};
+use super::{Controller, engine::Engine, playing::Ask, spawn};
 use crate::{
     export,
     records::{Reader, set_name},
@@ -712,7 +712,10 @@ impl Controller {
     }
 
     /// adb로 꺼낸 복사본 가운데 오래되었거나 원래 기록이 없어진 것을 지운다. 외부 저장소는 늦게 답할 수 있어 기다리지 않는다.
+    ///
+    /// 듣고 있던 소리의 기록이 없어졌으면 그만 듣는다.
     pub(super) fn drop_copies(&self) {
+        self.ask_player(Ask::Deleted);
         let (files, external) = (self.dirs.files.clone(), self.dirs.external.clone());
         let dropping = spawn("verbatim-copies", move || export::tidy(&files, &external));
         if cfg!(test) {

@@ -286,6 +286,7 @@ impl Controller {
         // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
         self.wake();
         self.view.update(|s| (s.recording, s.recording_since, s.replaying) = (true, now(), take.replaying));
+        self.hush();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = spawn("verbatim-audio", move || {

@@ -3,6 +3,7 @@
 //! 모델을 열고 닫는 일은 스레드 하나가 순서대로 한다. 나머지는 요청한 스레드에서 바로 끝나거나 따로 스레드를 만든다.
 
 mod engine;
+mod playing;
 mod recording;
 mod session;
 mod taping;
@@ -89,6 +90,8 @@ pub struct Controller {
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
     writer: Desk,
+    /// 소리를 듣는 스레드에 하는 부탁.
+    player: Sender<playing::Ask>,
 }
 
 /// 모델을 맡은 스레드가 순서대로 하는 일.
@@ -133,6 +136,7 @@ impl Controller {
         }
         let (jobs, queue) = mpsc::channel();
         let (writer, questions) = Desk::new();
+        let (player, asks) = mpsc::channel();
         let controller: &'static Self = Box::leak(Box::new(Self {
             view: View::new(state),
             dirs,
@@ -157,6 +161,7 @@ impl Controller {
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),
             writer,
+            player,
         }));
         controller.view.update(|s| controller.refresh_models(s));
         controller.show_records();
@@ -174,6 +179,7 @@ impl Controller {
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
         spawn("verbatim-writer", move || controller.run_writer(questions));
+        spawn("verbatim-player", move || controller.run_player(asks));
         controller
     }
 
@@ -256,6 +262,7 @@ impl Controller {
             self.tidy_records();
         } else {
             self.drop_trashed();
+            self.ask_player(playing::Ask::Hidden);
         }
     }
 
@@ -436,7 +443,7 @@ impl Controller {
                     self.view.answer(Event::Record(Box::new(record)));
                 }
             }
-            Command::Play(_) => {}
+            Command::Play(play) => self.ask_player(playing::Ask::Play(play)),
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
             Command::ClearRecords => {
