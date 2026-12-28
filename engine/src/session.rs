@@ -83,6 +83,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         self.next_id = self.next_id.max(id);
     }
 
+    /// 말하는 중인지 여부. 말끝까지 들어왔으면 false.
+    pub fn talking(&self) -> bool {
+        self.segmenter.talking()
+    }
+
     pub fn feed(&mut self, chunk: &[f32]) -> Result<()> {
         self.buffer.append(chunk);
         for prob in self.vad.feed(chunk)? {

@@ -50,6 +50,10 @@ const HELD_MOST: usize = 120 * SAMPLE_RATE;
 /// 말을 마친 뒤 모델이 열렸는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(10);
 
+/// 멈춘 뒤에 더 듣는 한도. 마이크에 들어온 소리는 조금 늦게 읽히고, 말끝과 함께 버튼을 누르는 일도 많다. 바로 끊으면 마지막
+/// 글자가 잘려 다른 말로 받아써진다.
+const TAIL: usize = 400 * SAMPLE_RATE / 1000;
+
 /// 진행 중이거나 끝난 녹음 한 번.
 pub struct Recording {
     stop: Arc<AtomicBool>,
@@ -263,7 +267,11 @@ impl Controller {
             self.view.notice("모델이 준비되지 않았습니다");
             return None;
         }
-        if let Some(recording) = current.take_if(|recording| recording.thread.is_finished() || !self.listening()) {
+        // 멈춘 뒤 말끝을 듣는 중이면 [`TAIL`] 안에 끝난다. 모델이 열리기를 기다리는 중이면 언제 끝날지 모른다.
+        let ending = |recording: &Recording| !opening && recording.stop.load(Ordering::Relaxed);
+        if let Some(recording) =
+            current.take_if(|recording| recording.thread.is_finished() || !self.listening() || ending(recording))
+        {
             // 녹음은 끝났고 스레드가 곧 끝난다. 여기에서 거절하면 멈추자마자 누른 것이 무시된다.
             recording.finish();
         } else if current.is_some() {
@@ -295,6 +303,8 @@ impl Controller {
     /// 모델이 열릴 때까지 음성을 모은다. 모은 음성과, 아직 듣고 있으면 그 입력도 돌려준다. 버렸으면 `None`.
     fn hold<'a, S: AudioSource>(&'a self, ear: Ear<'a, S>, stop: &AtomicBool) -> Result<Option<Held<'a, S>>, String> {
         let (mut ear, mut audio) = (Some(ear), Vec::new());
+        // 멈췄을 때까지 모은 샘플의 수.
+        let mut stopped = None;
         *self.backlog.lock().unwrap() = Some(Backlog::new(self.next_segment.load(Ordering::Relaxed)));
         loop {
             let engine = self.engine.read().unwrap();
@@ -331,8 +341,10 @@ impl Controller {
                     if full {
                         self.view.notice("모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다");
                     }
-                    // 멈추기 전에 읽던 조각까지 넣는다.
-                    !full && !stop.load(Ordering::Relaxed)
+                    if stopped.is_none() && stop.load(Ordering::Relaxed) {
+                        stopped = Some(audio.len());
+                    }
+                    !full && stopped.is_none_or(|at| audio.len() - at < TAIL)
                 }
                 Ok(None) => false,
                 Err(e) => {
@@ -356,7 +368,9 @@ impl Controller {
         kind: Source,
         stop: &AtomicBool,
     ) -> Result<(), String> {
+        let started = Instant::now();
         let ear = Ear { view: &self.view, kind, source: open()?, checked: Instant::now(), unheard: None };
+        info!("Verbatim", "audio input opened in {}ms", started.elapsed().as_millis());
         self.yield_writer();
         let Some(Held { engine, audio, ear }) = self.hold(ear, stop)? else { return Ok(()) };
         let engine = engine.as_ref().expect("it was just seen");
@@ -402,8 +416,16 @@ impl Controller {
             while !stop.load(Ordering::Relaxed) {
                 match ear.next()? {
                     Some(chunk) => session.feed(&chunk)?,
-                    None => break,
+                    None => return Ok(()),
                 }
+            }
+            // 듣기를 마친 것으로 보이고, 말하던 중이었으면 말끝까지 듣는다.
+            self.view.update(|s| (s.recording, s.held, s.unheard) = (false, true, None));
+            let mut rest = 0;
+            while rest < TAIL && session.talking() && !self.discarding() {
+                let Some(chunk) = ear.next()? else { break };
+                rest += chunk.len();
+                session.feed(&chunk)?;
             }
             Ok(())
         };
@@ -710,9 +732,13 @@ mod tests {
         assert_eq!(controller.listen_for_keyboard(true, Some(silence())), Some(0));
         assert!(controller.view.read(|s| s.recording && !s.held) && controller.is_typing());
 
-        // 열리기 전에 멈추면 받아쓰는 중으로 보이고, 한 말은 그대로 기다린다.
+        // 열리기 전에 멈추면 받아쓰는 중으로 보이고, 한 말은 그대로 기다린다. 말끝이 잘리지 않게 조금 더 듣는다.
+        let heard = || controller.backlog.lock().unwrap().as_ref().map_or(0, |backlog| backlog.len);
+        until("something is heard", || heard() > 0);
+        let before = heard();
         controller.stop_typing();
         until("it is held", || controller.view.read(|s| !s.recording && s.held));
+        assert!(heard() >= before + TAIL, "{before} {}", heard());
         assert!(controller.is_typing() && controller.busy());
 
         // 여는 스레드는 받아쓰기를 기다리지 않는다. 열지 못하면 받아쓰기도 끝난다.
