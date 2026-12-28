@@ -98,6 +98,11 @@ trait Body {
         None
     }
 
+    /// 이때가 되면 다시 배치한다.
+    fn wakes(&self) -> Option<Time> {
+        None
+    }
+
     /// 창을 저절로 닫을 때.
     fn closes(&self) -> Option<Time> {
         None
@@ -203,7 +208,14 @@ impl Page for Panel {
         // 다 보이지 않으면 손잡이 아래에서 내용만 스크롤한다.
         let clip = (content > most).then(|| Rect::new(left, top + handle, width, room.height - top - handle));
         let height = room.height - height + content;
-        Plan { items, height, clip, wake: self.body.closes(), name, ..Plan::default() }
+        Plan {
+            items,
+            height,
+            clip,
+            wake: [self.body.closes(), self.body.wakes()].into_iter().flatten().min(),
+            name,
+            ..Plan::default()
+        }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, now: Time) -> Vec<Act> {
@@ -231,8 +243,8 @@ impl Page for Panel {
         self.body.whole_text(data)
     }
 
-    fn woke(&mut self, _: &Data, _: Time) -> Vec<Act> {
-        vec![Act::Back]
+    fn woke(&mut self, _: &Data, now: Time) -> Vec<Act> {
+        if self.body.closes().is_some_and(|at| now >= at) { vec![Act::Back] } else { Vec::new() }
     }
 
     fn dragged(&mut self, id: Id, drag: Drag, _: &Data, _: Time) -> Vec<Act> {

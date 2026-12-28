@@ -13,7 +13,8 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::{Face as Type, Icon, Rect, Style},
-    state::Engine,
+    play::{Play, Playing},
+    state::{Engine, State},
 };
 
 pub use self::bar::TALL;
@@ -76,6 +77,8 @@ pub struct Dock {
     /// 완료나 버리기를 누르거나 듣기가 끝난 때.
     ended: Option<Time>,
     elapsed: String,
+    /// 보고 있지 않은 기록의 소리라 멈추라고 한 것. 앱이 답하기 전에 되풀이하지 않는다.
+    hushed: Option<Playing>,
 }
 
 fn ask(command: Command) -> Act {
@@ -97,12 +100,23 @@ impl Dock {
             starting: None,
             ended: None,
             elapsed: fmt::clock(0),
+            hushed: None,
         }
     }
 
     /// 받아쓰는 페이지라 마이크 버튼이 막대 전체로 늘어나 있는지 여부.
     fn wide(&self) -> bool {
         self.page == PageName::Dictation
+    }
+
+    /// 듣거나 멈춰 둔 소리 가운데 보고 있지 않은 기록의 것.
+    fn astray(&self, state: &State) -> Option<Playing> {
+        let shown = match self.page {
+            PageName::Record(id) => Some(id),
+            PageName::Dictation => state.session.as_ref().map(|session| session.record),
+            _ => None,
+        };
+        state.playing.filter(|playing| shown != Some(playing.record))
     }
 
     fn face(&self, data: &Data) -> Face {
@@ -264,6 +278,11 @@ impl Page for Dock {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         if self.starting.is_some_and(|until| room.now >= until) {
             self.starting = None;
+        }
+        // 기록을 떠나면 소리를 멈출 버튼이 없다. 듣기를 누르자마자 떠나면 떠난 뒤에 들리기 시작하므로, 떠나는 때가 아니라 지금 들리는 것을 본다.
+        let astray = self.astray(&data.state);
+        if std::mem::replace(&mut self.hushed, astray) != astray && astray.is_some() {
+            room.order(Order::Ask(Command::Play(Play::Stop)));
         }
         let second = self.tick(data, room.now);
         let mut items = vec![Self::brim(room)];

@@ -140,6 +140,8 @@ pub struct Reading {
     shares: Rc<RefCell<Shares>>,
     /// 화자의 목록을 옆으로 민 거리와, 끌기 시작할 때의 거리.
     people: (f32, f32),
+    /// 글의 위에서 함께 스크롤되는 줄이 차지하는 높이.
+    pub above: f32,
 }
 
 impl Reading {
@@ -165,6 +167,7 @@ impl Reading {
             selected: false,
             shares: Rc::default(),
             people: (0.0, 0.0),
+            above: 0.0,
         }
     }
 
@@ -251,7 +254,7 @@ impl Reading {
 
     /// 글을 배치해 `items`에 더하고, 내용의 높이와 바로 스크롤할 거리를 돌려준다.
     pub fn lay(&mut self, source: Source, area: Area, room: &mut Room, items: &mut Vec<Item>) -> (f32, f32) {
-        let origin = area.top + room.dp(ABOVE);
+        let origin = area.top + room.dp(ABOVE) + self.above;
         let moved = origin - self.origin;
         let frame = (room.width, room.insets[0]);
         let turned = std::mem::replace(&mut self.frame, frame) != frame;

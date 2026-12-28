@@ -9,6 +9,7 @@ use verbatim_core::{
     ipc::{Command, Event, Level},
     keyboard::Setup,
     phrases::Phrase,
+    play::{Play, Playing},
     record::{Keep, Record, Source, Usage},
     refine,
     settings::Settings,
@@ -165,7 +166,8 @@ impl App {
             supports_style: true,
             words: WordSource::Model,
         });
-        let records = RECORDS.map(|(days, source, lines)| record(now - (days * DAY as f64) as u64, source, lines));
+        let mut records = RECORDS.map(|(days, source, lines)| record(now - (days * DAY as f64) as u64, source, lines));
+        tape(&mut records[0]);
         let entry = |word: &str, heard: &[&str]| Entry {
             word: word.to_owned(),
             heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
@@ -239,6 +241,7 @@ impl App {
         for segment in [1, 59] {
             first.segments[segment].note = Some("출력이 중간에 끊김".to_owned());
         }
+        tape(&mut first);
         first.names = NAMES.iter().enumerate().map(|(i, name)| (i as i32 + 1, (*name).to_owned())).collect();
         // 띄어쓰기가 없어 줄을 나눌 곳이 없는 글.
         let unbroken = "가나다라마바사아자차카타파하".repeat(8);
@@ -282,6 +285,11 @@ impl App {
         self.records.first().map_or(0, |record| record.id)
     }
 
+    /// 지금 상태. 시험에서 바꿔 보낸다.
+    pub fn snapshot(&self) -> State {
+        self.state.clone()
+    }
+
     pub fn listening(&self) -> bool {
         self.state.recording
     }
@@ -299,6 +307,7 @@ impl App {
             Command::OpenRecord(id) => {
                 self.records.iter().find(|record| record.id == id).map(opened).into_iter().collect()
             }
+            Command::Play(play) => self.play(play, now),
             Command::DeleteRecord(id) => {
                 if let Some(at) = self.records.iter().position(|record| record.id == id) {
                     self.deleted = Some(self.records.remove(at));
@@ -391,14 +400,15 @@ impl App {
             record: self.current.id,
             source: Source::App,
             names: self.current.names.clone(),
-            tape_ms: 0,
+            tape_ms: self.current.tape_ms,
         });
+        (self.state.taping, self.state.playing) = (self.state.settings.tape, None);
         (self.state.recording, self.state.recording_since) = (true, now);
         vec![self.state(), Event::Segments(self.current.segments.clone())]
     }
 
     fn stop(&mut self, keep: bool) -> Vec<Event> {
-        self.state.recording = false;
+        (self.state.recording, self.state.taping) = (false, false);
         // 말하다 만 구간은 그때까지의 글로 끝낸다.
         if let Some(last) = self.current.segments.pop()
             && !last.text.is_empty()
@@ -409,9 +419,32 @@ impl App {
             self.current = Record::default();
             self.state.session = None;
         } else if !self.current.segments.is_empty() {
+            if self.state.settings.tape {
+                tape(&mut self.current);
+            }
+            if let Some(session) = &mut self.state.session {
+                session.tape_ms = self.current.tape_ms;
+            }
             self.records.insert(0, self.current.clone());
         }
         vec![self.state(), Event::Segments(self.current.segments.clone()), self.summaries(), self.usage()]
+    }
+
+    fn play(&mut self, play: Play, now: u64) -> Vec<Event> {
+        let length = |id: u64| {
+            let records = self.records.iter().chain([&self.current]);
+            records.filter(|record| record.id == id).map(|record| record.tape_ms).max().unwrap_or(0)
+        };
+        let paused = self.state.playing.map(|playing| Playing { at_ms: playing.at(now), since: None, ..playing });
+        self.state.playing = match play {
+            Play::From { record, at_ms } => {
+                Some(Playing { record, at_ms, since: Some(now), length_ms: length(record) })
+            }
+            Play::Pause => paused,
+            Play::Resume => paused.map(|playing| Playing { since: Some(now), ..playing }),
+            Play::Stop => None,
+        };
+        vec![self.state()]
     }
 
     fn use_said(&mut self, record: u64, segment: i32, said: bool) -> Vec<Event> {
@@ -455,6 +488,14 @@ fn record(id: u64, source: Source, lines: Lines) -> Record {
         segment
     });
     Record { id, source, segments: segments.collect(), ..Record::default() }
+}
+
+/// 구간마다의 자리와 함께 소리를 저장한 것으로 둔다.
+fn tape(record: &mut Record) {
+    for segment in &mut record.segments {
+        segment.at_ms = Some(segment.started_at - record.id);
+        record.tape_ms = segment.started_at - record.id + segment.audio_ms;
+    }
 }
 
 /// 말하기 시작한 구간.

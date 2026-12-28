@@ -197,10 +197,14 @@ pub enum Icon {
     Download,
     /// 4분의 1이 비어 있는 고리. 돌려서 기다리는 중임을 나타낸다.
     Ring,
+    /// 소리를 듣는다.
+    Play,
+    /// 듣기를 멈춘다.
+    Pause,
 }
 
 impl Icon {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -228,6 +232,8 @@ impl Icon {
         Self::Plus,
         Self::Download,
         Self::Ring,
+        Self::Play,
+        Self::Pause,
     ];
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
@@ -417,6 +423,8 @@ impl Icon {
                 Move(9.6, 8.0),
                 Line(14.4, 8.0),
             ],
+            Self::Play => &[Move(8.2, 5.4), Line(8.2, 18.6), Line(18.8, 12.0), Close],
+            Self::Pause => &[Move(9.0, 6.0), Line(9.0, 18.0), Move(15.0, 6.0), Line(15.0, 18.0)],
             Self::Plus => &[Move(12.0, 5.5), Line(12.0, 18.5), Move(5.5, 12.0), Line(18.5, 12.0)],
             Self::Download => &[
                 Move(12.0, 4.8),

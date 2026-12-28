@@ -5,7 +5,8 @@ use std::{iter, ops::Range};
 use verbatim_core::{
     fmt,
     ipc::Command,
-    paint::{Face, Letters, Metrics, Rect, Spot, Tint},
+    paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
+    play::{Play, Playing},
     shown::is_removed,
     state::{Said, Segment},
     wrap::wrap,
@@ -14,11 +15,11 @@ use verbatim_core::{
 use super::Body;
 use crate::{
     data::Data,
-    item::{Act, Id, Item, Look, Order, Role, Selection, TextBlock},
+    item::{Act, Id, Item, Look, Order, Press, Role, Selection, TextBlock},
     page::Room,
     reading::word_at,
     stage::Time,
-    widgets::{BODY, Button, CAPTION, Fact, LABEL, REACH, Side, Stack, Words},
+    widgets::{BODY, Button, CAPTION, Fact, LABEL, OUT, REACH, Side, Stack, Words},
 };
 
 const SAID: Id = Id::one("said");
@@ -32,11 +33,13 @@ pub struct Detail {
     touched: (f32, f32),
     picking: bool,
     selection: Option<Selection>,
+    /// 이 구간이 들리기 시작하거나 끝나는 때.
+    turns_at: Option<Time>,
 }
 
 impl Detail {
     pub fn new(record: u64, id: i32) -> Self {
-        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None }
+        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None, turns_at: None }
     }
 
     fn segment<'a>(&'a self, data: &'a Data) -> Option<&'a Segment> {
@@ -53,7 +56,9 @@ impl Body for Detail {
         self.last = self.segment(data).cloned();
         let Some(segment) = &self.last else { return (Vec::new(), 0.0) };
         let mut stack = Stack::within(width);
-        stack.space(16.0, room);
+        stack.space(8.0, room);
+        self.turns_at = place_play(self.record, segment, data, &mut stack, room);
+        stack.space(8.0, room);
         if let Some(said) = &segment.said {
             let text = SaidText::new(said, width, room);
             if std::mem::take(&mut self.picking) {
@@ -85,7 +90,13 @@ impl Body for Detail {
         (stack.items, stack.y)
     }
 
-    fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        if name == "play" {
+            let Some(at_ms) = self.segment(data).and_then(|segment| segment.at_ms) else { return Vec::new() };
+            // 듣는 동안 다른 구간에서 누르면 그 자리로 옮겨 이어서 듣는다. 이어서 다른 말을 들어 볼 수 있게 창은 닫지 않는다.
+            let play = if number == 1 { Play::Pause } else { Play::From { record: self.record, at_ms } };
+            return vec![Act::Do(Order::Ask(Command::Play(play)))];
+        }
         if name == "select" {
             // 자리를 아는 배치할 때 고른다.
             self.picking = true;
@@ -103,6 +114,10 @@ impl Body for Detail {
         }
     }
 
+    fn wakes(&self) -> Option<Time> {
+        self.turns_at
+    }
+
     fn selection(&mut self) -> Option<Selection> {
         self.selection.take()
     }
@@ -110,6 +125,38 @@ impl Body for Detail {
     fn whole_text(&self, data: &Data) -> Option<String> {
         self.segment(data).map(|segment| segment.said.as_ref().map_or(&segment.text, |said| &said.text).clone())
     }
+}
+
+/// 이 구간부터 듣거나, 들리는 동안 멈추는 줄. 소리에 이 구간이 없으면 두지 않는다. 듣고 멈추는 것이 바뀌는 때를 돌려준다.
+fn place_play(record: u64, segment: &Segment, data: &Data, stack: &mut Stack, room: &mut Room) -> Option<Time> {
+    let start = segment.at_ms.filter(|&at| at < data.tape_ms(record))?;
+    let end = start + segment.audio_ms;
+    let running = |playing: &Playing| playing.record == record && playing.since.is_some();
+    let at = data.state.playing.filter(running).map(|playing| playing.at(data.calendar.now()));
+    let heard = at.is_some_and(|at| (start..end).contains(&at));
+    let (icon, name) = if heard { (Icon::Pause, "잠시 멈추기") } else { (Icon::Play, "여기부터 듣기") };
+    let (out, size, colors) = (room.dp(OUT), room.dp(18.0), room.colors);
+    let left = out + room.dp(20.0);
+    let value = fmt::clock(start);
+    let time = Words::single(&value, CAPTION, room);
+    let words = Words::new(name, BODY, stack.width - room.dp(20.0 + 12.0) - time.width(), room);
+    let thin = room.dp(1.0).max(1.0);
+    let inner = room.dp(56.0).max(words.height() + room.dp(16.0) * 2.0);
+    let (width, height) = (stack.width, inner + thin);
+    let look = Look::paint(|painter| {
+        painter.icon(icon, (out + room.dp(4.0), inner / 2.0), size, 0.0, colors.ink);
+        words.draw(painter, (left, (inner - words.height()) / 2.0), width, Side::Start, colors.ink);
+        time.draw(painter, (out, (inner - time.height()) / 2.0), width, Side::End, colors.ink_3);
+        painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
+    });
+    let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
+    let act = Act::Own("play", u64::from(heard));
+    let mut item = Item::new(Id::one("play"), rect, look).act(act, Press::Wide).node(Role::Button, name);
+    item.node.iter_mut().for_each(|node| node.value = Some(value.clone()));
+    stack.items.push(item);
+    stack.y += height;
+    let next = [start, end].into_iter().find(|&turn| at.is_some_and(|at| at < turn))?;
+    Some(room.now + Time::from_millis(next - at?))
 }
 
 /// 단어와 그 단어를 말한 시각. 폭이 모자라면 다음 줄에 놓는다.

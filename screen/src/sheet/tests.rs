@@ -4,6 +4,7 @@ use verbatim_core::{
     dictionary::Entry,
     ipc::{Command, Event},
     paint::{Colors, Letters},
+    play::{Play, Playing},
     record::{Keep, Record, Summary},
     refine::{Edit, Kind},
     settings::{Change, Settings},
@@ -645,4 +646,50 @@ fn a_shorter_time_asks_before_it_deletes_records() {
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick), Order::Feel(Haptic::Discard), change]);
     rig.settle();
     assert!(!rig.is_open());
+}
+
+/// 소리의 2초부터 5초 동안 말한 구간의 창.
+fn hearing(at_ms: Option<u64>, tape_ms: u64, playing: Option<(u64, bool)>) -> Rig {
+    let mut open = record();
+    (open.tape_ms, open.segments[0].at_ms) = (tape_ms, at_ms);
+    let since = |on: bool| on.then(|| FakeCalendar.now());
+    let playing = playing.map(|(at_ms, on)| Playing { record: RECORD, at_ms, since: since(on), length_ms: tape_ms });
+    let window = Window::Segment { record: RECORD, segment: 3 };
+    let mut rig = Rig::new(window, State { playing, ..state() }, SHAPE, 1.0);
+    rig.screen.apply(Event::Record(Box::new(open)), rig.now);
+    rig.frame();
+    rig.settle();
+    rig.screen.take_orders();
+    rig
+}
+
+#[test]
+fn a_segment_is_heard_from_its_place() {
+    let play = |rig: &mut Rig, name: &str| {
+        rig.tap(name);
+        let orders = rig.screen.take_orders();
+        assert!(rig.is_open(), "the window stays open");
+        orders
+    };
+    let from = Order::Ask(Command::Play(Play::From { record: RECORD, at_ms: 2_000 }));
+    let mut rig = hearing(Some(2_000), 60_000, None);
+    assert_eq!(rig.named("여기부터 듣기").node.value.as_deref(), Some("0:02"));
+    assert_eq!(play(&mut rig, "여기부터 듣기"), std::slice::from_ref(&from));
+    // 다른 말을 듣고 있거나 멈춰 두었어도 이 구간부터 듣는다.
+    for playing in [(30_000, true), (3_000, false)] {
+        assert_eq!(
+            play(&mut hearing(Some(2_000), 60_000, Some(playing)), "여기부터 듣기"),
+            std::slice::from_ref(&from)
+        );
+    }
+    let mut rig = hearing(Some(2_000), 60_000, Some((3_000, true)));
+    assert_eq!(play(&mut rig, "잠시 멈추기"), [Order::Ask(Command::Play(Play::Pause))]);
+}
+
+#[test]
+fn a_segment_that_is_not_in_the_sound_cannot_be_heard() {
+    for (at_ms, tape_ms) in [(None, 60_000), (Some(2_000), 0), (Some(2_000), 2_000)] {
+        let rig = hearing(at_ms, tape_ms, None);
+        assert!(rig.screen.nodes().iter().all(|placed| !placed.node.name.contains("듣기")), "{at_ms:?} {tape_ms}");
+    }
 }

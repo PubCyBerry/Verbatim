@@ -72,6 +72,14 @@ impl Data {
         record.map_or((&[], &[]), |record| (&record.segments, &record.names))
     }
 
+    /// 기록 `id`와 함께 둔 소리의 길이. 소리가 없거나 지금 적고 있으면 0이다.
+    pub fn tape_ms(&self, id: u64) -> u64 {
+        if let Some(session) = self.state.session.as_ref().filter(|session| session.record == id) {
+            return if self.state.dictating() || self.state.taping { 0 } else { session.tape_ms };
+        }
+        self.record.as_ref().filter(|record| record.id == id).map_or(0, |record| record.tape_ms)
+    }
+
     /// 예: "21:40"
     pub fn clock(&self, epoch_ms: u64) -> String {
         let Local { hour, minute, .. } = self.calendar.local(epoch_ms);
