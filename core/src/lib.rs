@@ -25,6 +25,7 @@ pub mod ipc;
 pub mod keyboard;
 pub mod keys;
 pub mod language;
+pub mod moves;
 pub mod paint;
 pub mod partial;
 pub mod phrases;

@@ -27,7 +27,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     keyboard::{Field, Setup},
     keys::Shared,
-    record::{Keep, Source},
+    record::{Keep, Record, Source},
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
@@ -480,6 +480,10 @@ impl Controller {
                 self.answer_search();
             }
             Command::NameSpeaker { record, speaker, name } => self.name_speaker(record, speaker, &name),
+            Command::MoveSpeaker { record, from, to, reach } => {
+                self.move_speaker(record, |record| record.move_speaker(from, to, reach));
+            }
+            Command::UndoMoveSpeaker(record) => self.move_speaker(record, Record::undo_move),
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);

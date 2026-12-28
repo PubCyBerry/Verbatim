@@ -239,7 +239,7 @@ impl Controller {
     /// 마이크가 켜진 새 받아쓰기를 만든다.
     fn open(&self, sessions: &mut Sessions, source: Source, saved: bool, since: i32, segments: Vec<Segment>) {
         sessions.last_id = now().max(sessions.last_id + 1);
-        let record = Record { id: sessions.last_id, source, names: Vec::new(), segments };
+        let record = Record { id: sessions.last_id, source, segments, ..Record::default() };
         let private = source == Source::Keyboard && !saved && !self.view.read(|s| s.replaying);
         let latest = Dictation {
             record,
@@ -315,8 +315,9 @@ impl Controller {
         let (Record { id: record, source, segments, .. }, index) =
             sessions.all().find_map(|d| Some((&d.record, find(d)?)))?;
         // 화자가 한 명이면 번호를 다시 매겨도 같은 사람으로 본다. 그러지 않으면 혼자 말한 글에 화자가 두 명으로 나온다.
-        let several = !Cast::of(segments).is_empty();
-        let highest = segments.iter().flat_map(|s| &s.turns).map(|turn| turn.speaker).max();
+        // 사용자가 화자를 바꾼 기록에서도 모델이 매긴 번호로 센다. 합친 번호를 새 사람에게 주면 그 사람까지 합쳐진다.
+        let several = !Cast::heard(segments).is_empty();
+        let highest = segments.iter().flat_map(Segment::heard).map(|turn| turn.speaker).max();
         let (speakers, language) = (highest.filter(|_| several).unwrap_or(0), segments[index].language.clone());
         Some(Owner { record: *record, source: *source, speakers, language })
     }
@@ -333,6 +334,7 @@ impl Controller {
         });
         let Some((dictation, index)) = owner else { return };
         edit(&mut dictation.record.segments[index]);
+        dictation.record.place(index);
         dictation.touch();
         let segment = dictation.record.segments[index].clone();
         // 더 할 일이 없는 받아쓰기는 바로 아래에서 전체를 저장한다.
@@ -750,6 +752,65 @@ impl Controller {
         same
     }
 
+    /// 기록의 화자를 `edit`로 바꾸거나 되돌린다. 바꾸지 못했으면 `edit`가 false를 돌려준다.
+    pub(super) fn move_speaker(&self, id: u64, edit: impl Fn(&mut Record) -> bool) {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let live = sessions.live.as_ref().is_some_and(|live| live.record.id == id);
+        let mut changed = false;
+        // 받아쓴 것을 아직 갖고 있는지와, 목록에서 연 기록으로 보일 때 화면에 보낼 것.
+        let mut open = None;
+        if let Some(dictation) = sessions.all_mut().find(|d| d.record.id == id) {
+            changed = edit(&mut dictation.record);
+            open = Some(None);
+            if changed {
+                dictation.changed = true;
+                if matches!(dictation.refining, Refining::Running(_)) {
+                    // 다듬고 있는 사본에는 이 변경이 없다.
+                    dictation.refining = Refining::Needed;
+                }
+                // 받아쓰는 도중에 앱이 종료되어도 바꾼 것이 남는다.
+                if dictation.saved && dictation.busy() && keep != Keep::Never {
+                    let written = self.records.lock().unwrap().append_head(&dictation.record);
+                    written.unwrap_or_else(|e| self.warn(dictation, &e));
+                }
+                if live {
+                    self.view.set_segments(dictation.record.segments.clone());
+                    let session = dictation.session();
+                    self.view.update(|s| s.session = Some(session));
+                } else {
+                    let mut record = dictation.record.clone();
+                    record.segments.retain(|s| s.state == SegmentState::Done);
+                    open = Some(Some(record));
+                }
+            }
+        }
+        self.save_finished(&mut sessions);
+        let changed = match open {
+            Some(record) => {
+                if let Some(record) = record {
+                    self.view.answer(Event::Record(Box::new(record)));
+                }
+                changed
+            }
+            None => {
+                let written = self.records.lock().unwrap().edit(id, |record| changed = edit(record));
+                match written {
+                    Ok(Some(record)) if changed => {
+                        self.view.answer(Event::Record(Box::new(record)));
+                        self.show_records();
+                    }
+                    Ok(_) => {}
+                    Err(e) => return self.cannot_save("바꾼 화자", "공간을 비운 뒤 다시 바꿔 주세요", &e),
+                }
+                changed
+            }
+        };
+        if !changed {
+            self.view.notice("글이 바뀌어 화자를 바꾸지 못했습니다");
+        }
+    }
+
     pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {
         let mut sessions = self.sessions.lock().unwrap();
         for dictation in sessions.all_mut().filter(|d| d.record.id == id) {
@@ -796,6 +857,7 @@ mod tests {
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
         ipc::Command,
+        moves::Reach,
         refine::{Rules, refine as refine_text},
         settings::Change,
         speaker::SpeakerTurn,
@@ -1800,6 +1862,86 @@ mod tests {
         assert_eq!(controller.owner(0).unwrap().speakers, 0);
         controller.edit(0, |s| s.turns = vec![turn(1), turn(2)]);
         assert_eq!(controller.owner(0).unwrap().speakers, 2);
+    }
+
+    /// 두 사람이 번갈아 말한 글. 구간마다 화자가 한 명이다.
+    fn talk(controller: &'static Controller, first: i32, lines: &[(i32, &str)]) {
+        for (id, &(speaker, text)) in (first..).zip(lines) {
+            controller.start_segment(id);
+            finish(controller, id, text);
+            controller.edit(id, |s| {
+                s.audio_ms = 1000;
+                s.hear(vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }]);
+            });
+        }
+    }
+
+    /// 구간마다의 화자.
+    fn speakers(segments: &[Segment]) -> Vec<i32> {
+        segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).collect()
+    }
+
+    #[test]
+    fn speakers_heard_while_talking_stay_when_the_dictation_ends() {
+        let (controller, dir) = controller();
+        let record = start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "하나."), (2, "둘."), (3, "셋.")]);
+        stop(controller);
+        // 화자를 다시 구하느라 저장을 미루지 않는다.
+        assert!(!controller.busy());
+        let kept = Records::open(&dir.path().join("files")).load(record).unwrap();
+        assert_eq!((speakers(&controller.view.segments()), speakers(&kept.segments)), (vec![1, 2, 3], vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn merged_speakers_stay_one_while_talking_goes_on() {
+        let (controller, dir) = controller();
+        let record = start(controller, false, Source::App, true, 0);
+        talk(controller, 0, &[(1, "하나."), (2, "둘."), (3, "셋.")]);
+        controller.act(Command::MoveSpeaker { record, from: Some(3), to: Some(1), reach: Reach::All });
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1]);
+        // 아직 마치지 않은 받아쓰기도 갑자기 끝나면 바꾼 대로 남는다.
+        let kept = || Records::open(&dir.path().join("files")).load(record).unwrap();
+        assert_eq!(speakers(&kept().segments), [1, 2, 1]);
+        // 새 사람에게 합친 번호를 주지 않는다.
+        assert_eq!(controller.owner(0).unwrap().speakers, 3);
+        talk(controller, 3, &[(3, "넷."), (4, "다섯.")]);
+        stop(controller);
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 1, 1, 4]);
+        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4]);
+        start(controller, true, Source::App, true, 5);
+        talk(controller, 5, &[(3, "여섯.")]);
+        stop(controller);
+        assert_eq!(speakers(&kept().segments), [1, 2, 1, 1, 4, 1]);
+        controller.act(Command::UndoMoveSpeaker(record));
+        assert_eq!(speakers(&controller.view.segments()), [1, 2, 3, 3, 4, 3]);
+        assert_eq!(speakers(&kept().segments), [1, 2, 3, 3, 4, 3]);
+    }
+
+    #[test]
+    fn speakers_of_a_kept_record_can_be_moved_and_put_back() {
+        let (first, dir) = controller();
+        let record = start(first, false, Source::App, true, 0);
+        talk(first, 0, &[(1, "하나."), (2, "둘."), (1, "셋."), (2, "넷.")]);
+        stop(first);
+        // 앱을 다시 연 뒤에 목록에서 연 기록이다.
+        let files = || Records::open(&dir.path().join("files"));
+        let before = files().load(record).unwrap();
+        *first.records.lock().unwrap() = files();
+        first.sessions.lock().unwrap().live = None;
+        let onward = |segment| Reach::Onward { segment, run: 0 };
+        first.act(Command::MoveSpeaker { record, from: Some(1), to: None, reach: onward(2) });
+        let after = files().load(record).unwrap();
+        assert_eq!(speakers(&after.segments), [1, 2, 1001, 2]);
+        assert_eq!(files().summaries()[0].speakers, 3);
+        // 글이 바뀌어 그 자리에 그 화자의 글이 없으면 알리기만 한다.
+        let notices = notices(first);
+        first.act(Command::MoveSpeaker { record, from: Some(2), to: None, reach: onward(2) });
+        assert_eq!(std::mem::take(&mut *notices.lock().unwrap()).len(), 1);
+        assert_eq!(files().load(record).unwrap(), after);
+        first.act(Command::UndoMoveSpeaker(record));
+        assert_eq!(files().load(record).unwrap(), before);
+        assert!(notices.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -707,7 +707,7 @@ impl Controller {
             .collect();
         info!("Verbatim", "speakers #{id} wall={wall_ms}ms {}", described.join(" "));
         self.edit(id, |s| {
-            s.turns = turns;
+            s.hear(turns);
             s.labeling = false;
         });
     }

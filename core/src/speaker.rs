@@ -1,6 +1,6 @@
 //! 화자 구분 모델이 낸 발화 시간을 정리하고 구간의 글을 화자별로 나눈다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,8 @@ pub struct SpeakerTurn {
 pub struct SpeakerRun {
     pub speaker: i32,
     pub text: String,
+    /// 이 글의 단어들. 단어 타임스탬프가 없으면 비어 있다.
+    pub words: std::ops::Range<usize>,
 }
 
 /// 대화에 참여한 화자들과 각자 말한 시간의 합(ms). 화자가 한 명이면 비어 있다.
@@ -80,16 +82,31 @@ pub struct Cast(Vec<(i32, i64)>);
 
 impl Cast {
     pub fn of<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
+        let segments: Vec<&Segment> = segments.into_iter().collect();
+        let seen = segments.iter().filter_map(|segment| segment.heard.as_ref()).flat_map(|heard| &heard.seen);
+        Self::count(segments.iter().map(|segment| &segment.turns[..]), &seen.copied().collect())
+    }
+
+    /// 사용자가 화자를 바꾸기 전에 모델이 구한 값으로 센 것.
+    pub fn heard<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
+        Self::count(segments.into_iter().map(Segment::heard), &BTreeSet::new())
+    }
+
+    /// `seen`은 말한 시간이 짧아도 빼지 않을 화자.
+    fn count<'a>(segments: impl IntoIterator<Item = &'a [SpeakerTurn]>, seen: &BTreeSet<i32>) -> Self {
         // 화자마다 말한 시간의 합과 가장 길게 이어 말한 시간.
         let mut spoken: BTreeMap<i32, (i64, i64)> = BTreeMap::new();
-        for turn in segments.into_iter().flat_map(|s| &s.turns) {
-            let length = turn.end_ms - turn.start_ms;
-            let (total, longest) = spoken.entry(turn.speaker).or_default();
-            (*total, *longest) = (*total + length, length.max(*longest));
+        for turns in segments {
+            for turn in turns {
+                let length = turn.end_ms - turn.start_ms;
+                let (total, longest) = spoken.entry(turn.speaker).or_default();
+                (*total, *longest) = (*total + length, length.max(*longest));
+            }
         }
         let all: i64 = spoken.values().map(|(total, _)| total).sum();
-        spoken.retain(|_, (total, longest)| {
-            *total >= MIN_SPEAKER_MS && (*longest >= MIN_SPEAKER_MS || *total * 100 >= all * MIN_SPEAKER_PERCENT)
+        spoken.retain(|speaker, (total, longest)| {
+            let long = *longest >= MIN_SPEAKER_MS || *total * 100 >= all * MIN_SPEAKER_PERCENT;
+            *total > 0 && seen.contains(speaker) || *total >= MIN_SPEAKER_MS && long
         });
         if spoken.len() < 2 {
             return Self::default();
@@ -217,7 +234,7 @@ pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRu
         return Vec::new();
     };
     if words.is_empty() {
-        return vec![SpeakerRun { speaker: main, text: text.to_owned() }];
+        return vec![SpeakerRun { speaker: main, text: text.to_owned(), words: 0..0 }];
     }
 
     // 원문의 띄어쓰기와 문장 부호를 지키려고 단어가 글의 어디에 있는지 찾는다. 찾지 못하면 단어를 공백으로 잇는다.
@@ -259,7 +276,7 @@ pub fn split(text: &str, words: &[Word], turns: &[SpeakerTurn]) -> Vec<SpeakerRu
             None => words[first..i].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" "),
         };
         if !piece.is_empty() {
-            runs.push(SpeakerRun { speaker: speakers[first], text: piece });
+            runs.push(SpeakerRun { speaker: speakers[first], text: piece, words: first..i });
         }
         first = i;
     }
