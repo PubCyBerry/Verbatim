@@ -800,3 +800,54 @@ fn long_text_that_changed_is_measured_once_and_shown() {
     assert_eq!(measure(&mut rig), 1);
     assert!(rig.find("새글이라").is_some() && rig.find("옛글이라").is_none());
 }
+
+#[test]
+fn a_speaker_made_by_hand_does_not_take_a_color_in_use() {
+    let colors = Colors::LIGHT;
+    let hue = |speaker, speakers: &[i32]| {
+        let color = tint(speaker, speakers, &colors);
+        colors.speakers.iter().position(|&known| known == color).unwrap()
+    };
+    let (new, newer) = (HAND + 1, HAND + 2);
+    assert_eq!([1, 2, new].map(|speaker| hue(speaker, &[1, 2, new])), [0, 1, 2]);
+    assert_eq!([2, 3, new, newer].map(|speaker| hue(speaker, &[2, 3, new, newer])), [1, 2, 0, 3]);
+    // 색이 모자라면 되풀이한다.
+    let all: Vec<i32> = (1..=8).chain([new]).collect();
+    assert_eq!(hue(new, &all), 0);
+}
+
+#[test]
+fn a_tap_on_the_name_above_a_paragraph_asks_who_said_it() {
+    let said = |id: i32, speaker: i32| Segment {
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, "그럼 그렇게 할게요.")
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1), said(1, 2), said(2, 1)], false);
+    rig.settle();
+    // 위의 목록에는 비율이 함께 있다.
+    let above = |placed: &&crate::Placed| placed.node.name == "화자 2" && placed.node.value.is_none();
+    let name = rig.screen.nodes().iter().find(above).unwrap();
+    assert_eq!(name.node.role, Role::Button);
+    let (x, y) = name.rect.center();
+    rig.tap(x, y);
+    rig.settle();
+    assert_eq!(rig.screen.title(), "누구의 말인가요?");
+    assert!(rig.names().contains(&"지금은 화자 2".to_owned()), "{:?}", rig.names());
+}
+
+/// 자동 포맷이 줄만 나눈 곳에서 화자가 바뀌어도, 이름을 누르는 곳이 앞의 글을 덮지 않는다.
+#[test]
+fn a_name_does_not_cover_the_line_above_it() {
+    let said = |id: i32, speaker: i32, text: &str| Segment {
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
+        ..segment(id, text)
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1, "첫째 사과."), said(1, 2, "\n둘째 포도."), said(2, 1, "네.")], false);
+    rig.settle();
+    let rect = |name: &str| {
+        let mut nodes = rig.screen.nodes().iter();
+        nodes.rfind(|placed| placed.node.name == name && placed.node.value.is_none()).unwrap().rect
+    };
+    let (text, name) = (rect("첫째 사과."), rect("화자 2"));
+    assert!(name.y >= text.y + text.h, "{name:?} covers {text:?}");
+}
