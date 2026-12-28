@@ -46,6 +46,34 @@ struct Fling {
     length: Duration,
 }
 
+/// 정한 빠르기로 계속 가는 것. 빠르기가 바뀌면 앞의 빠르기에서 부드럽게 옮겨 간다.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    from: f32,
+    start: Time,
+    /// 시작할 때와 옮겨 갈 빠르기(px/s).
+    was: f32,
+    to: f32,
+}
+
+impl Run {
+    /// 빠르기의 차이가 1/e로 줄어드는 시간(초).
+    const EASE: f32 = 0.08;
+
+    fn left(&self, now: Time) -> f32 {
+        (-now.saturating_sub(self.start).as_secs_f32() / Self::EASE).exp()
+    }
+
+    fn velocity(&self, now: Time) -> f32 {
+        self.to + (self.was - self.to) * self.left(now)
+    }
+
+    fn at(&self, now: Time) -> f32 {
+        let seconds = now.saturating_sub(self.start).as_secs_f32();
+        self.from + self.to * seconds + (self.was - self.to) * Self::EASE * (1.0 - self.left(now))
+    }
+}
+
 /// 내용의 맨 위에서 화면의 맨 위까지의 거리.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Scroll {
@@ -53,6 +81,7 @@ pub struct Scroll {
     /// 끝까지 밀었을 때의 자리.
     last: f32,
     fling: Option<Fling>,
+    run: Option<Run>,
 }
 
 impl Scroll {
@@ -62,6 +91,9 @@ impl Scroll {
     }
 
     pub fn at(&self, now: Time) -> f32 {
+        if let Some(run) = &self.run {
+            return run.at(now).clamp(0.0, self.last);
+        }
         let at = self.fling.map_or(self.at, |fling| {
             let part = now.saturating_sub(fling.start).as_secs_f32() / fling.length.as_secs_f32();
             fling.from + fling.far * slide(part)
@@ -74,6 +106,15 @@ impl Scroll {
     }
 
     pub fn moves(&self, now: Time) -> bool {
+        /// 이보다 느리면 멈춘 것으로 본다(px/s).
+        const STILL: f32 = 1.0;
+        if let Some(run) = &self.run {
+            let velocity = run.velocity(now);
+            // 방향을 바꾸는 순간에는 빠르기가 0이지만 이어서 간다.
+            let heading = if run.to == 0.0 { velocity } else { run.to };
+            let inside = if heading > 0.0 { self.at(now) < self.last } else { self.at(now) > 0.0 };
+            return heading.abs() > STILL && inside;
+        }
         self.fling.is_some_and(|fling| {
             let inside = if fling.far > 0.0 { self.at(now) < self.last } else { self.at(now) > 0.0 };
             now < fling.start + fling.length && inside
@@ -83,8 +124,18 @@ impl Scroll {
     /// 미끄러지던 것을 그 자리에 세운다. 움직이고 있었으면 `true`.
     pub fn stop(&mut self, now: Time) -> bool {
         let moved = self.moves(now);
-        (self.at, self.fling) = (self.at(now), None);
+        (self.at, self.fling, self.run) = (self.at(now), None, None);
         moved
+    }
+
+    /// `velocity`(px/s)로 계속 간다. 0이면 부드럽게 선다.
+    pub fn run(&mut self, velocity: f32, now: Time) {
+        let was = self.run.filter(|_| self.moves(now)).map_or(0.0, |run| run.velocity(now));
+        if self.run.is_some_and(|run| run.to == velocity) || self.run.is_none() && velocity == 0.0 {
+            return;
+        }
+        self.stop(now);
+        self.run = Some(Run { from: self.at, start: now, was, to: velocity });
     }
 
     /// 손가락을 따라간다. 끝을 넘지 않는다.
@@ -98,6 +149,9 @@ impl Scroll {
         self.at += by;
         if let Some(fling) = &mut self.fling {
             fling.from += by;
+        }
+        if let Some(run) = &mut self.run {
+            run.from += by;
         }
     }
 
@@ -115,7 +169,7 @@ impl Scroll {
     }
 
     pub fn jump(&mut self, to: f32) {
-        (self.at, self.fling) = (to.clamp(0.0, self.last), None);
+        (self.at, self.fling, self.run) = (to.clamp(0.0, self.last), None, None);
     }
 
     /// `velocity`(px/s)로 던진다.
@@ -225,6 +279,43 @@ mod tests {
         let before = list.at(ms(200));
         list.follow(-300.0);
         assert!((list.at(ms(200)) - (before - 300.0)).abs() < 0.01 && list.moves(ms(200)));
+    }
+
+    #[test]
+    fn a_run_changes_its_speed_smoothly_and_stops_at_the_ends() {
+        let mut list = list();
+        let mut last = (0.0_f32, 1_000.0);
+        // 한 프레임에 빠르기가 정한 값의 4분의 1보다 많이 바뀌지 않는다.
+        for at in (0..2_000).step_by(16) {
+            match at {
+                0 => list.run(500.0, ms(at)),
+                480 => list.run(1_000.0, ms(at)),
+                960 => list.run(-1_000.0, ms(at)),
+                1_440 => list.run(0.0, ms(at)),
+                _ => {}
+            }
+            let there = list.at(ms(at + 16));
+            let step = there - last.1;
+            let most = if (960..1_440).contains(&at) { 2_000.0 } else { 1_000.0 } * 0.016 / 4.0;
+            assert!((step - last.0).abs() <= most, "{step} after {} at {at} ms", last.0);
+            last = (step, there);
+        }
+        assert!(!list.moves(ms(2_400)));
+        assert!((list.at(ms(2_400)) - list.at(ms(9_000))).abs() < 0.1);
+        // 같은 빠르기를 거듭 정해도 처음부터 다시 빨라지지 않는다.
+        list.jump(0.0);
+        (0..100).for_each(|i| list.run(1_000.0, ms(10_000 + i * 16)));
+        assert!((list.at(ms(12_000)) - 1_920.0).abs() < 1.0);
+        list.jump(99_950.0);
+        list.run(1_000.0, ms(20_000));
+        assert!(list.moves(ms(20_050)) && !list.moves(ms(21_000)) && list.at(ms(21_000)) == 100_000.0);
+        list.run(-1_000.0, ms(22_000));
+        assert!(list.at(ms(23_000)) < 99_100.0);
+        // 방향을 바꾸는 동안에도 움직이는 것으로 본다. 아니면 다음 프레임을 그리지 않아 그 자리에 선다.
+        list.jump(1_000.0);
+        list.run(-20.0, ms(30_000));
+        list.run(20.0, ms(31_000));
+        assert!((31_000..31_400).all(|at| list.moves(ms(at))));
     }
 
     #[test]
