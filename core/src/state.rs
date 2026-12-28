@@ -13,9 +13,9 @@ use crate::{
     keyboard::Setup,
     language,
     record::Source,
-    refine::{self, Around, Edit, Piece, Refined, Rules},
+    refine::{self, Around, Edit, Next, Piece, Refined, Rules},
     settings::Settings,
-    speaker::{Cast, SpeakerTurn, Word},
+    speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
     writer,
 };
 
@@ -207,6 +207,41 @@ pub fn refine_all(segments: &mut [Segment], rules: Rules) {
     together(segments).iter().for_each(|run| refine_run(segments, run, rules));
 }
 
+/// 말한 그대로의 글을 화자마다 나눈 것. 화자가 둘인데 낱말의 시각이 없어 나눌 수 없으면 비어 있다.
+fn voices(segment: &Segment, cast: &Cast) -> Vec<SpeakerRun> {
+    let turns = cast.turns(&segment.turns);
+    let mixed = turns.iter().any(|turn| turn.speaker != turns[0].speaker);
+    if mixed && segment.said_words().is_empty() {
+        return Vec::new();
+    }
+    speaker::split(segment.said(), segment.said_words(), &turns)
+}
+
+/// `index`번째 구간의 바로 앞에서 다른 사람이 물었는지 여부.
+fn was_asked(segments: &[Segment], index: usize, cast: &Cast) -> bool {
+    let before = segments[..index].iter().rfind(|segment| segment.state == SegmentState::Done);
+    before.is_some_and(|before| {
+        // 앞 구간은 이미 다듬어 묻는 말의 끝에 물음표가 있다.
+        let asks = before.text.trim_end().ends_with(['?', '？']);
+        let last = || voices(before, cast).last().map(|run| run.speaker);
+        let first = || voices(&segments[index], cast).first().map(|run| run.speaker);
+        asks && last().zip(first()).is_some_and(|(last, first)| last != first)
+    })
+}
+
+/// `index`번째 구간의 마지막 말을 한 사람이 다음 구간의 처음에도 말했으면, 이어 한 말과 쉰 시간, 이 구간에서 그 사람의 말이 시작하는 자리.
+fn said_next(segments: &[Segment], index: usize, cast: &Cast) -> Option<(String, u64, usize)> {
+    let segment = &segments[index];
+    let next = segments[index + 1..].iter().find(|segment| segment.state == SegmentState::Done)?;
+    if next.keeps_said() {
+        return None;
+    }
+    let (last, first) = (voices(segment, cast).pop()?, voices(next, cast).into_iter().next()?);
+    let from = segment.said().trim_end().strip_suffix(last.text.as_str())?.len();
+    let silence = next.started_at.saturating_sub(segment.started_at + segment.audio_ms);
+    (last.speaker == first.speaker).then_some((first.text, silence, from))
+}
+
 fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
     let piece = |&index: &usize| {
         let segment = &segments[index];
@@ -223,7 +258,12 @@ fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
         started_at..started_at + audio_ms
     };
     let spans: Vec<Range<u64>> = run.indices.iter().map(span).collect();
-    let around = Around { before: run.talk.then_some(&before[..]), spans: &spans };
+    let cast = Cast::of(&*segments);
+    let asked: Vec<bool> = run.indices.iter().map(|&index| was_asked(segments, index, &cast)).collect();
+    let next = run.indices.last().and_then(|&index| said_next(segments, index, &cast));
+    let next = next.as_ref().map(|(text, silence, from)| Next { text, silence: *silence, from: *from });
+    let before = run.talk.then_some(&before[..]);
+    let around = Around { before, spans: &spans, asked: &asked, next };
     let refined = refine::refine_record(&pieces, around, rules);
     for (&index, refined) in run.indices.iter().zip(refined) {
         segments[index].set_whole(refined);
@@ -1156,6 +1196,42 @@ mod tests {
             refine_all(&mut segments, Rules::ALL);
             assert_eq!(texts(&segments), said);
         }
+    }
+
+    /// 낱말마다 200 ms인 구간. `speakers`는 낱말마다 말한 사람이다.
+    fn spoken(id: i32, started_at: u64, text: &str, speakers: &[i32]) -> Segment {
+        let at = |i: usize| i as i64 * 200;
+        let words = text.split(' ').enumerate().map(|(i, word)| Word {
+            text: word.trim_matches(['.', '?', ',']).to_owned(),
+            start_ms: at(i),
+            end_ms: at(i + 1),
+        });
+        let turns = speakers.iter().enumerate();
+        let turns = turns.map(|(i, &speaker)| SpeakerTurn { speaker, start_ms: at(i), end_ms: at(i + 1) }).collect();
+        let audio_ms = at(speakers.len()) as u64;
+        Segment { started_at, audio_ms, words: words.collect(), turns, ..done(id, text, 1) }
+    }
+
+    #[test]
+    fn a_sentence_goes_on_past_a_segment_shared_by_two_speakers() {
+        // 두 사람이 모두 대화에 남을 만큼 말한다.
+        let talk = |first: Segment, second: Segment| {
+            let long = [
+                spoken(7, 60_000, "저는 어제 하루 종일 집에 있었어요.", &[1; 6]),
+                spoken(8, 90_000, "저는 어제 하루 종일 밖에 있었어요.", &[2; 6]),
+            ];
+            let mut segments = [vec![first, second], long.to_vec()].concat();
+            refine_all(&mut segments, Rules::ALL);
+            [segments[0].text.clone(), segments[1].text.clone()]
+        };
+        let second = |speakers: &[i32]| spoken(1, 2_000, "시청 앞에서 합니다.", speakers);
+        // 앞 구간의 끝과 뒤 구간의 처음이 같은 사람이다.
+        let first = || spoken(0, 0, "알겠습니다. 이번 행사는.", &[1, 2, 2]);
+        assert_eq!(talk(first(), second(&[2; 3])), ["알겠습니다. 이번 행사는", "시청 앞에서 합니다."]);
+        assert_eq!(talk(first(), second(&[1; 3])), ["알겠습니다. 이번 행사는.", "시청 앞에서 합니다."]);
+        // 앞사람의 물음에 짧게 답한 것이다.
+        let answer = || spoken(0, 0, "누가 가요? 내일 회의에 제가.", &[1, 1, 2, 2, 2]);
+        assert_eq!(talk(answer(), second(&[2; 3]))[0], "누가 가요? 내일 회의에 제가.");
     }
 
     #[test]
