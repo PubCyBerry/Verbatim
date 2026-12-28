@@ -1,5 +1,7 @@
 //! 화면이 보여 주는 상태.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +13,7 @@ use crate::{
     keyboard::Setup,
     language,
     record::Source,
-    refine::{self, Edit, Piece, Refined, Rules},
+    refine::{self, Around, Edit, Piece, Refined, Rules},
     settings::Settings,
     speaker::{Cast, SpeakerTurn, Word},
     writer,
@@ -216,8 +218,13 @@ fn refine_run(segments: &mut [Segment], run: &Run, rules: Rules) {
     let last = |&index: &usize| (0..index).rev().filter(done).take(2).map(|i| segments[i].said()).collect::<Vec<_>>();
     let before: Vec<String> = run.indices.iter().map(|index| last(index).join(" ")).collect();
     let rules = if run.mixed { rules.for_segment() } else { rules };
-    let refined =
-        if run.talk { refine::refine_talk(&pieces, &before, rules) } else { refine::refine_all(&pieces, rules) };
+    let span = |&index: &usize| {
+        let Segment { started_at, audio_ms, .. } = segments[index];
+        started_at..started_at + audio_ms
+    };
+    let spans: Vec<Range<u64>> = run.indices.iter().map(span).collect();
+    let around = Around { before: run.talk.then_some(&before[..]), spans: &spans };
+    let refined = refine::refine_record(&pieces, around, rules);
     for (&index, refined) in run.indices.iter().zip(refined) {
         segments[index].set_whole(refined);
     }
@@ -1130,6 +1137,25 @@ mod tests {
         };
         assert_eq!(refined("어제 견적서를 받았어요."), "그 견적서 보여 주세요.");
         assert_eq!(refined("어제 연락을 받았어요."), "견적서 보여 주세요.");
+    }
+
+    #[test]
+    fn a_pause_does_not_break_a_sentence_of_one_speaker() {
+        let at = |started_at, segment: Segment| Segment { started_at, audio_ms: 2_000, ..segment };
+        let said = ["이번 행사는.", "시청 앞에서 합니다."];
+        let mut segments = [at(0, done(0, said[0], 1)), at(2_500, done(1, said[1], 1))];
+        refine_all(&mut segments, Rules::ALL);
+        assert_eq!(texts(&segments), ["이번 행사는", said[1]]);
+        for (index, segment) in switch_said(&segments, 0, true, Rules::ALL) {
+            segments[index] = segment;
+        }
+        assert_eq!(texts(&segments), said);
+        // 다른 사람이 말했거나 오래 쉬었으면 그대로 둔다.
+        for (started_at, speaker) in [(2_500, 2), (5_000, 1)] {
+            let mut segments = [at(0, done(0, said[0], 1)), at(started_at, done(1, said[1], speaker))];
+            refine_all(&mut segments, Rules::ALL);
+            assert_eq!(texts(&segments), said);
+        }
     }
 
     #[test]
