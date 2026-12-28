@@ -437,7 +437,7 @@ pub struct Typing {
     restless: bool,
     /// `typed`가 등록한 글이면, 뒤에 말한 글을 정리해도 되는지 여부. 등록한 글은 되돌릴 수만 있고, 뒤에 말한 글과 함께 정리하지 않는다.
     sealed: Option<bool>,
-    /// 부르는 말을 등록한 글로 바꾸는 동안이라, 뒤의 글을 넣지 않고 기다리는지 여부. [`Self::go_on`]이나 손을 댄 것이 끝낸다.
+    /// 부르는 말을 등록한 글로 바꾸거나 정리한 글이 들어갔는지 확인하는 동안이라, 뒤의 글을 넣지 않고 기다리는지 여부. [`Self::go_on`]이나 손을 댄 것이 끝낸다.
     halted: bool,
     /// 마지막으로 소리가 나기 시작한 구간과, 그때 손으로 조합하던 글.
     opened: Option<(i32, String)>,
@@ -763,7 +763,12 @@ impl Typing {
             Reading::Failed if composed.is_empty() && self.is_doubled() && !self.halted => edits,
             // 같은 칸인지 알 수 없다. 말하던 글을 버리지 않고, 보이던 글이 그대로 있는 것으로 보고 이어 간다.
             Reading::Failed if composed.is_empty() => {
+                // 넣지 않고 기다리는 말은 앱이 다시 답하면 넣는다.
+                let (halted, waiting) = (self.halted, std::mem::take(&mut self.waiting));
                 self.moved("");
+                if halted {
+                    (self.halted, self.waiting) = (halted, waiting);
+                }
                 edits
             }
             Reading::Failed => {
@@ -1174,6 +1179,16 @@ impl Typing {
         self.retell(text, None);
         self.around.item = None;
         self.sealed = Some(std::mem::take(&mut self.fresh));
+    }
+
+    /// 정리한 글이 들어갔는지 확인할 때까지, 이어 말한 글을 넣지 않고 기다린다. 앱이 입력란을 다시 여는 사이에 넣은 글은 없어진다.
+    pub fn hold_on(&mut self) {
+        self.halted = true;
+    }
+
+    /// 더 기다리지 않는다. 기다리던 글을 [`Self::go_on`]으로 넣기 전에, 그사이에 칸을 비웠거나 커서를 옮겼는지 볼 수 있다.
+    pub fn let_go(&mut self) {
+        self.halted = false;
     }
 
     /// 등록한 글로 바꾸었거나 그만두었으므로, 그동안 기다리던 글을 넣는다.
@@ -1971,7 +1986,7 @@ impl Typing {
     pub fn needs_look(&self) -> bool {
         let first = self.typed.is_empty() && !self.around.unread;
         let known = first || !self.typed.is_empty() && !self.is_guessing() && !self.is_doubled();
-        self.composed.is_empty() && (self.holds() || known)
+        self.composed.is_empty() && !self.halted && (self.holds() || known)
     }
 
     /// [`Self::needs_look`]일 때 읽은 커서 앞의 글이 `before`이면, 앞서 넣은 글의 뒤를 떠났는지 여부. 읽지 못했으면 `None`이다.
@@ -2007,7 +2022,9 @@ impl Typing {
     /// 확정한 글의 앞뒤와, 그 뒤에 넣지 않은 마침표. `plain`이면 정리한 글로 바꾸지 않았을 때의 것이다.
     fn end_of(&self, plain: bool) -> (Around, Option<char>) {
         let mut around = self.around.clone();
-        let Some(Kept { held, item }) = self.kept.filter(|_| plain) else { return (around, self.held) };
+        // 등록한 글의 뒤에 말한 것은 따로 넣는 글이다.
+        let kept = self.kept.filter(|_| plain && self.sealed.is_none());
+        let Some(Kept { held, item }) = kept else { return (around, self.held) };
         // 길게 말했으면 말한 글의 끝부분만 남아 있다.
         let before = around.before.strip_suffix(&*self.typed).unwrap_or_default();
         around.before = format!("{before}{}", self.typed.plain());

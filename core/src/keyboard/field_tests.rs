@@ -467,6 +467,10 @@ struct Keyboard {
     called: bool,
     /// 그것을 읽지 못해도 기다리는 시각.
     sure_by: u64,
+    /// 듣는 동안 바꾼 글이 들어갔는지 읽을 때까지 이어 말한 글을 넣지 않고 기다리는 시각.
+    holds: Option<u64>,
+    /// `unsure`가 정리한 글을 되돌린 글인지 여부.
+    reverts: bool,
     /// 부르는 말을 확정했지만 아직 등록한 글로 바꾸지 못했으면 그 말과, 등록한 글과, 그만두는 시각.
     calling: Option<(String, String, u64)>,
     /// 부르는 말과 등록한 글.
@@ -537,6 +541,8 @@ impl Keyboard {
             unsure: None,
             called: false,
             sure_by: 0,
+            holds: None,
+            reverts: false,
             calling: None,
             snippet: None,
             left: None,
@@ -643,7 +649,10 @@ impl Keyboard {
         }
         match put {
             Ok((text, true)) => self.typing.retell(&text, held),
-            Ok((to, false)) => self.unsure = Some((Swap { to, ..swap.clone() }, held)),
+            Ok((to, false)) => {
+                (self.unsure, self.reverts) = (Some((Swap { to, ..swap.clone() }, held)), false);
+                self.hold_on();
+            }
             Err(Put::Refused) if lines => return self.refused = true,
             Err(_) => return,
         }
@@ -704,7 +713,9 @@ impl Keyboard {
             && self.typing.typed() == from
             && (before.ends_with(&to) || before.chars().count() >= BEFORE && to.ends_with(&before))
         {
-            if self.called {
+            if self.reverts {
+                self.typing.revert();
+            } else if self.called {
                 self.typing.inserted(&to);
             } else {
                 self.typing.retell(&to, held);
@@ -728,8 +739,35 @@ impl Keyboard {
         true
     }
 
+    /// 바꾼 글이 들어갔는지 읽었거나 그만 기다릴 때가 되었으면, 기다리던 말을 넣는다.
+    fn let_go(&mut self) {
+        if let Some(until) = self.holds {
+            let before = self.input.near();
+            self.make_sure();
+            if before.is_some() || self.input.now >= until {
+                self.holds = None;
+                self.typing.let_go();
+                if self.typing.needs_look() {
+                    self.stale |= self.typing.has_left(before.as_deref());
+                }
+                self.look_around();
+                let edits = self.typing.go_on();
+                self.write(edits);
+            }
+        }
+    }
+
+    /// 듣는 동안 바꾼 글을 확인하지 못했다. 앱의 `hold_on`과 같다.
+    fn hold_on(&mut self) {
+        if self.listening {
+            self.typing.hold_on();
+            self.holds = Some(self.input.now + 2000);
+        }
+    }
+
     /// 등록한 글을 넣었는지 확인하고, 아직 넣지 못했으면 다시 해 본다. 끝났으면 뒤의 글을 이어 넣는다.
     fn insert_called(&mut self) {
+        self.let_go();
         if self.called {
             self.make_sure();
             if self.unsure.is_none() || self.input.now > self.sure_by {
@@ -757,6 +795,7 @@ impl Keyboard {
                 Ok((text, false)) => {
                     self.listing.forget(&Site::default(), &text);
                     (self.unsure, self.called) = (Some((Swap { to: text, ..to }, None)), true);
+                    self.reverts = false;
                     self.sure_by = self.input.now + 2000;
                     return;
                 }
@@ -808,8 +847,14 @@ impl Keyboard {
     /// 다듬기 전의 글로 되돌린다. 되돌렸으면 그 글이다.
     fn untidy(&mut self) -> Option<String> {
         let swap = self.typing.untidy().filter(|_| !self.stale)?;
-        self.swap(&swap).ok()?;
-        self.typing.revert();
+        let (_, sure) = self.swap(&swap).ok()?;
+        if !sure && self.listening {
+            self.typing.close();
+            (self.unsure, self.reverts) = (Some((swap.clone(), None)), true);
+            self.hold_on();
+        } else {
+            self.typing.revert();
+        }
         if let Some((before, held)) = self.before.take()
             && before == swap.to
             && self.typing.unsaid() != held
@@ -830,7 +875,9 @@ impl Keyboard {
         for round in 0.. {
             assert!(round < 200, "it wakes forever");
             let told = self.input.updates.front().map(|told| told.at + LATE);
-            let Some(at) = told.into_iter().chain(self.pen.next(&self.tidying)).min().filter(|at| *at <= until) else {
+            let Some(at) =
+                told.into_iter().chain(self.pen.next(&self.tidying)).chain(self.holds).min().filter(|at| *at <= until)
+            else {
                 break;
             };
             self.input.now = at.max(self.input.now);
@@ -866,6 +913,8 @@ impl Keyboard {
             assert!(round < 20, "the field is reopened forever");
             self.input.loosen();
             self.reopen();
+            // 앱은 입력란이 열리면 곧바로 이어 간다.
+            self.let_go();
         }
     }
 
@@ -921,7 +970,7 @@ impl Keyboard {
         self.typing.stand();
         self.release();
         self.insert_called();
-        if self.called || self.calling.is_some() {
+        if self.called || self.calling.is_some() || self.holds.is_some() {
             return;
         }
         if self.typing.speaks() {
@@ -1031,6 +1080,7 @@ impl Keyboard {
         (self.stale, self.listening, self.voice) = (false, true, true);
         (self.handled, self.wholes, self.puts, self.before) = (false, 0, 0, None);
         self.tidying.speak(None);
+        self.holds = None;
         self.unheard.clear();
     }
 

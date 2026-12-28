@@ -319,7 +319,10 @@ impl Tidying {
                 {
                     self.wait(arranging);
                 } else {
-                    // 이어 말하면 답을 버리고, 다음에 쉴 때 다시 묻는다.
+                    // 이어 말하면 답을 버리고, 다음에 쉴 때 다시 묻는다. 답이 늦은 것이면 같은 글을 되풀이해 묻지 않는다.
+                    if arranging.told.is_some() && now >= arranging.until() {
+                        self.give_up(arranging);
+                    }
                     steps.push(Step::Stop);
                 }
             }
@@ -327,6 +330,9 @@ impl Tidying {
         };
         if let Some(arranging) = self.arranging.take() {
             if now >= arranging.until() || !arranging.stands(typing) {
+                if arranging.told.is_some() && now >= arranging.until() {
+                    self.give_up(arranging);
+                }
                 steps.push(Step::Stop);
             } else {
                 self.wait(arranging);
@@ -483,7 +489,10 @@ impl Tidying {
         let was = arranging.as_ref().map(|arranging| &arranging.text).or(asked.as_ref().map(|asked| &asked.text));
         let answer = match answer {
             // "그리고 저녁에는"의 "그리고"는 앞의 글과 잇는 말이라, 앞에 글이 있으면 군말이 아니다.
-            Answer::Tidied(text) if typing.has_text_before(arranging.is_some()) => {
+            Answer::Tidied(text)
+                if typing.has_text_before(arranging.is_some())
+                    || arranging.as_ref().is_some_and(|asked| asked.told.is_some()) && self.has_front() =>
+            {
                 let linked = was.and_then(|was| polish::relink(was, &text)).map(|(_, text)| text);
                 Answer::Tidied(linked.unwrap_or(text))
             }
