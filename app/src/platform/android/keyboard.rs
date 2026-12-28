@@ -1050,16 +1050,15 @@ impl Keyboard {
             _ => Some(way),
         };
         let selected = self.selected.is_some();
+        const KEPT: &str = "고른 글 대신 넣을 수 없습니다";
+        // 앱에 붙여넣기를 시키면 고른 글만 지워지는지 여부.
         let erases = match &uri {
-            Some(uri) if way == Some(Paste::App) && selected => clip::erases(&uri_scheme(env, uri)?, own.as_deref()),
+            Some(uri) if selected => clip::erases(&uri_scheme(env, uri)?, own.as_deref()),
+            None if selected => way == Some(Paste::Image),
             _ => false,
         };
-        let Some(way) = way.filter(|_| !erases) else {
-            let text = if selected {
-                "고른 글 대신 넣을 수 없습니다"
-            } else {
-                "이 칸에는 그림을 넣을 수 없습니다"
-            };
+        let Some(way) = way.filter(|way| *way == Paste::Image || !erases) else {
+            let text = if selected { KEPT } else { "이 칸에는 그림을 넣을 수 없습니다" };
             self.scene.notify(text.to_owned(), uptime());
             return Ok(());
         };
@@ -1068,8 +1067,10 @@ impl Keyboard {
             (Some(uri), Some(kind)) => put_image(env, connection, uri, &kind)?,
             _ => false,
         };
-        // 받는다고 알린 앱이 거절했다. 고른 글이 있으면 그 글만 지워질 수 있다.
-        if !done && !(way == Paste::Image && selected) {
+        // 그림이 아니거나, 받는다고 알린 앱이 거절했다.
+        if !done && erases {
+            self.scene.notify(KEPT.to_owned(), uptime());
+        } else if !done {
             call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])?;
         }
         if way == Paste::Try {
