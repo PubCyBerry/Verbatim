@@ -58,6 +58,8 @@ okf_version: "0.2"
 
 * [마이크를 켠 채 쉴 때도 말한 글 전체를 정리함](decisions/0020-arrange-while-pausing.md) - 받아쓰는 동안 2초 넘게 쉬면 말한 그대로의 글 전체를 언어 모델에 물어 정리하되, 확실한 답만 넣고 이어 말하면 답을 버리게 한 결정 (accepted)
 
+* [앱에서 말한 소리를 녹음 파일로 저장하고 기록과 함께 지움](decisions/0021-keep-recordings-with-records.md) - 음성을 저장하지 않던 앱이 말한 소리를 글과 함께 두게 한 결정, 저장하는 소리와 파일의 형식과 자리, 지우는 때, 음성 키보드로 말한 소리를 뺀 까닭 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
