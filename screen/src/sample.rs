@@ -4,6 +4,7 @@
 use verbatim_core::{
     catalog,
     check::DeviceCheck,
+    compare::{Compare, Comparison, Stage},
     device::Device,
     dictionary::Entry,
     ipc::{Command, Event, Level},
@@ -71,13 +72,14 @@ const SPOKEN: [&str; 4] = [
 const WORD_MS: u64 = 280;
 
 /// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
-pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 9] {
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
     [
         ("home", "홈", PageName::Home),
         ("history", "기록", PageName::History),
         ("dictionary", "사전", PageName::Dictionary),
         ("settings", "설정", PageName::Settings),
         ("models", "모델", PageName::Models),
+        ("compare", "내 목소리로 견주기", PageName::Compare),
         ("gestures", "제스처 및 피드백", PageName::Gestures),
         ("tuning", "고급", PageName::Tuning),
         ("dictation", "받아쓰기", PageName::Dictation),
@@ -292,6 +294,14 @@ impl App {
             Command::Start { resume } => self.listen(resume, now),
             Command::Stop => self.stop(true),
             Command::Discard => self.stop(false),
+            Command::Compare(request) => {
+                self.state.comparison = match request {
+                    Compare::Listen => Some(Comparison::new(now, self.transcribers())),
+                    Compare::Done => Some(self.compared()),
+                    Compare::Discard | Compare::Leave => None,
+                };
+                vec![self.state()]
+            }
             Command::Change(change) => {
                 self.state.settings.apply(change);
                 vec![self.state()]
@@ -378,6 +388,24 @@ impl App {
             }
         }
         events
+    }
+
+    /// 받은 음성 모델.
+    fn transcribers(&self) -> Vec<catalog::Model> {
+        catalog::ALL.into_iter().filter(|&model| self.state.model(model).file.installed).collect()
+    }
+
+    /// 모델마다 받아쓴 것. 네 번째는 들은 말이 없고, 다섯 번째는 받아쓰지 못했다.
+    fn compared(&self) -> Comparison {
+        let mut comparison = Comparison { listening: false, ..Comparison::new(0, self.transcribers()) };
+        for (i, take) in comparison.takes.iter_mut().enumerate() {
+            let text = if i == 3 { "" } else { SPOKEN[i % 2] };
+            take.stage = match i {
+                4 => Stage::Failed("모델을 실행하지 못함".to_owned()),
+                _ => Stage::Done { text: text.to_owned(), wall_ms: 1_300 * (i as u64 + 1) },
+            };
+        }
+        comparison
     }
 
     fn listen(&mut self, resume: bool, now: u64) -> Vec<Event> {

@@ -15,6 +15,7 @@ use std::{
 use verbatim_core::{
     audio::decode_wav,
     autotest::{self, Dictation, Extras, Request, Run},
+    compare::{Comparison, Take},
     device::Device,
     fmt,
     sample::Sample,
@@ -76,6 +77,9 @@ pub fn hears_sample(state: &State) -> bool {
 /// 샘플 음성을 받아쓰기에 넣고 결과를 적는다.
 fn dictation(controller: &'static Controller, request: &Request, run: &Dictation) -> Result<(), String> {
     let pcm = load_sample(&controller.dirs.external, &run.sample)?;
+    if run.compare {
+        return compare(controller, Playback::new(pcm, run.realtime));
+    }
     let ready = prepare(controller, request)?;
     controller.script_tidier(run.tidy.clone());
     controller.with_worker(|worker| worker.set_skip_slow_partials(run.partial_budget));
@@ -151,6 +155,19 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
     run.fix.as_ref().map_or(Ok(()), |order| fix(controller, &pcm, run, order))
+}
+
+/// 받은 음성 모델마다 받아쓴 글을 적는다. 견주는 화면을 열어 두면 화면에도 나온다.
+fn compare(controller: &'static Controller, playback: Playback) -> Result<(), String> {
+    if !controller.compare_with(move || Ok(playback)) {
+        return Err("could not start".to_owned());
+    }
+    controller.view.wait(|s, _| s.comparison.as_ref().is_none_or(Comparison::finished));
+    let comparison = controller.view.read(|s| s.comparison.clone()).ok_or("it was stopped")?;
+    for Take { model, stage } in comparison.takes {
+        info!("Verbatim", "AUTOTEST_COMPARE {} {stage:?}", model.id);
+    }
+    Ok(())
 }
 
 /// 음성 키보드의 고치기 버튼으로 음성을 넣고, 들은 말 대신 `order`로 글을 고친다. 고친 글은 입력란에서 확인한다.
@@ -248,6 +265,7 @@ fn word_source(words: WordSource) -> &'static str {
 mod tests {
     use verbatim_core::{
         catalog::{self, Model},
+        compare::{Compare, Stage},
         ipc::Command,
         record::Source,
         settings::Change,
@@ -271,6 +289,7 @@ mod tests {
             save: false,
             partial_budget: true,
             keyboard: false,
+            compare: false,
             fix: None,
             answer: None,
             tidy: None,
@@ -395,6 +414,53 @@ mod tests {
         assert!(segments[1].text.contains("콘서트"), "{segments:?}");
     }
 
+    /// 받은 모델마다 받아쓴 글은 자동 포맷을 끄고 받아쓴 것과 같고, 나가면 쓰던 모델이 다시 열린다.
+    fn compares(controller: &'static Controller, models: &[Model]) {
+        let used = controller.view.settings();
+        let expected = models.iter().map(|&model| {
+            let segments = test(controller, "ko-26s", vec![Change::Model(model), Change::Clean(false)]);
+            text::join(segments.iter().map(|segment| segment.text.as_str()))
+        });
+        let expected: Vec<_> = expected.collect();
+        controller.change([Change::Model(used.model), Change::Clean(used.clean)]);
+        controller.settle();
+        let records = controller.saved_records().len();
+        let sample = || Playback::new(samples::pcm(Sample::Ko26), false);
+        let finished = |state: &State| state.comparison.as_ref().is_some_and(Comparison::finished);
+
+        // 이어서 다시 말할 수 있다.
+        for _ in 0..2 {
+            assert!(controller.compare_with(move || Ok(sample())));
+            controller.view.wait(|state, _| finished(state));
+            let takes = controller.view.read(|s| s.comparison.clone()).unwrap().takes;
+            let texts: Vec<_> = takes
+                .iter()
+                .map(|take| match &take.stage {
+                    Stage::Done { text, .. } => text.clone(),
+                    stage => panic!("{}: {stage:?}", take.model.id),
+                })
+                .collect();
+            assert_eq!(texts, expected);
+            controller.settle();
+        }
+        controller.act(Command::Compare(Compare::Leave));
+        controller.settle();
+        assert_eq!(controller.view.read(|s| s.ready().map(|ready| ready.model)), Some(used.model));
+
+        // 견주는 도중에 음성 키보드로 말하면 견주기를 멈추고, 한 말은 모두 받아쓴다.
+        assert!(controller.compare_with(move || Ok(sample())));
+        controller.view.wait(|state, _| state.comparison.as_ref().is_some_and(Comparison::running));
+        let playback = Playback::new(samples::pcm(Sample::Ko10), false);
+        assert!(controller.listen_for_keyboard(false, Some(playback)).is_some());
+        controller.view.wait(|state, _| !state.recording && !state.owes_words());
+        assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
+        let typed = controller.view.typed();
+        assert!(typed.iter().any(|segment| segment.text.contains("콘서트에")), "{typed:?}");
+        assert_eq!(controller.saved_records().len(), records);
+        controller.settle();
+        assert_eq!(controller.view.read(|s| s.ready().map(|ready| ready.model)), Some(used.model));
+    }
+
     /// 모델을 받지 않은 상태부터 받아쓰고, 모델을 바꾸고, 지우는 데까지 순서대로 해 본다.
     #[test]
     #[ignore = "needs model files"]
@@ -426,6 +492,7 @@ mod tests {
         link(&dirs, qwen);
         link(&dirs, catalog::DIARIZER);
         let segments = test(controller, "ko-26s", vec![Change::Model(qwen), Change::Diarize(true)]);
+        compares(controller, &[catalog::ALIGNER, qwen]);
         assert_eq!(segments.len(), 1);
         assert_eq!((segments[0].id, segments[0].state), (1, SegmentState::Done));
         assert!(!segments[0].words.is_empty() && !segments[0].turns.is_empty(), "{segments:?}");

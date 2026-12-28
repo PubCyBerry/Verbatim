@@ -22,6 +22,8 @@ pub enum PageName {
     Dictionary,
     Settings,
     Models,
+    /// 모델의 "내 목소리로 견주기".
+    Compare,
     /// 설정의 "제스처 및 피드백".
     Gestures,
     /// 설정의 "고급".

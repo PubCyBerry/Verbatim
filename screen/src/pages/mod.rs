@@ -1,5 +1,6 @@
 //! 페이지마다 파일 하나.
 
+mod compare;
 mod dictation;
 pub mod dictionary;
 mod gestures;
@@ -23,6 +24,7 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
         PageName::Dictionary => Box::new(dictionary::Dictionary),
         PageName::Settings => Box::<settings::Settings>::default(),
         PageName::Models => Box::<models::Models>::default(),
+        PageName::Compare => Box::<compare::Compare>::default(),
         PageName::Gestures => Box::<gestures::Gestures>::default(),
         PageName::Tuning => Box::<tuning::Tuning>::default(),
         PageName::Dictation => Box::new(dictation::Dictation::new(data)),

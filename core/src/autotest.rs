@@ -5,7 +5,7 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
-//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true] \
+//!     [--ez diarize true] [--ez partialBudget true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
 //!     [--es fix <지시>] [--es answer <글>] \
 //!     [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
@@ -75,6 +75,8 @@ pub struct Dictation {
     pub partial_budget: bool,
     /// 앱의 화면 대신 음성 키보드에 넣는다. 음성 키보드가 열릴 때까지 기다렸다가 시작한다.
     pub keyboard: bool,
+    /// 받아쓰지 않고, 받은 음성 모델마다 받아써 견준다. 설정은 바꾸지 않는다.
+    pub compare: bool,
     /// 음성 키보드의 고치기 버튼으로 이 음성을 넣고, 전사한 말 대신 이 지시로 읽는다. 고칠 글이 생길 때까지 기다린다. `|`로
     /// 나누면 차례로 이어서 고친다.
     ///
@@ -147,6 +149,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
             keyboard: flag("keyboard").unwrap_or(false),
+            compare: flag("compare").unwrap_or(false),
             fix: text("fix").map(str::to_owned),
             answer: text("answer").map(str::to_owned),
             tidy: text("tidy").map(|changes| Script::new(changes, int("tidyMs").unwrap_or(500))),
@@ -217,6 +220,7 @@ mod tests {
                     save: false,
                     partial_budget: true,
                     keyboard: false,
+                    compare: false,
                     fix: None,
                     answer: None,
                     tidy: None,
