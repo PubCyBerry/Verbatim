@@ -106,6 +106,11 @@ impl Rect {
         Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
     }
 
+    /// 양옆을 `x`만큼, 위아래를 `y`만큼 줄인다.
+    pub fn inset_by(self, x: f32, y: f32) -> Self {
+        Self::new(self.x + x, self.y + y, self.w - 2.0 * x, self.h - 2.0 * y)
+    }
+
     /// 네 변을 `by`만큼 안으로 옮긴다.
     pub fn inset(self, by: f32) -> Self {
         Self { x: self.x + by, y: self.y + by, w: self.w - 2.0 * by, h: self.h - 2.0 * by }

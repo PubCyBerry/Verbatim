@@ -93,6 +93,9 @@ const ABOVE: f32 = 10.0;
 /// 고리의 아래에 두는 가장 작은 높이와 가장 큰 높이(dp).
 const LIFTS: [f32; 2] = [12.0, 300.0];
 
+/// 시스템이 뒤로 가기 손짓을 받지 않게 해 주는 가장 큰 높이(dp).
+const CLAIMED: f32 = 200.0;
+
 /// 고리를 이만큼(dp)보다 적게 옮긴 쪽은 그대로 둔 것으로 본다. 더 멀리 옮긴 쪽에 견준 비율이 [`BENT`]보다 작아도 그렇다. 엄지는 둥글게
 /// 움직이므로 한쪽으로 옮겨도 다른 쪽으로 휜다.
 const KEPT: f32 = 24.0;
@@ -914,6 +917,18 @@ impl Scene {
         });
         self.sway(now);
         raised
+    }
+
+    /// 옆면에서 시작한 손가락을 시스템의 뒤로 가기 대신 고리가 받아야 하는 자리. 옆면에 붙은 고리를 안쪽으로 끌면 뒤로 가기와 같은 손짓이 된다.
+    /// 시스템은 옆면마다 [`CLAIMED`]까지만 받아 준다.
+    pub fn claimed(&self, now: u64) -> Option<Rect> {
+        self.arrive(now);
+        let claimed = self.is_raised().then(|| {
+            let ring = self.fan().area();
+            ring.inset_by(0.0, ((ring.h - self.dp(CLAIMED)) / 2.0).max(0.0))
+        });
+        self.sway(now);
+        claimed
     }
 
     /// 고리를 띄우고 듣는 동안 파형을 담는 알약. 뒤의 앱이 밝아도 파형이 보인다. 빈 쪽에 하나만 두고, 가운데에 있으면 오른쪽에 둔다.
