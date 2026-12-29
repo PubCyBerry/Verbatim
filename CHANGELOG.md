@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.0](https://github.com/PubCyBerry/Verbatim/compare/v0.11.0...v0.12.0) (2026-12-29)
+
+
+### Features
+
+* **app:** 말이 없으면 녹음을 저절로 멈추고, 말이 없는 시간을 고르기 ([e945731](https://github.com/PubCyBerry/Verbatim/commit/e94573109326ca3ef47952360154d6c4d97eab66)), refs [#682](https://github.com/PubCyBerry/Verbatim/issues/682)
+* **keyboard:** 음성 키보드를 위아래로도 옮기고, 옆면에 닿은 만큼만 눌리게 하기 ([e79ae45](https://github.com/PubCyBerry/Verbatim/commit/e79ae45d912ec38738d28e77c2cb3ddbca18a364)), refs [#681](https://github.com/PubCyBerry/Verbatim/issues/681)
+* **npu:** Cohere Transcribe 2의 NPU용 encoder를 앱에서 받고, 모델과 함께 지우기 ([cbdde95](https://github.com/PubCyBerry/Verbatim/commit/cbdde9526deacb15ad9419a0888d2c17dc04bf1c)), refs [#683](https://github.com/PubCyBerry/Verbatim/issues/683)
+* **npu:** Snapdragon 8 Gen 3의 NPU로 받아쓰기 ([bf2bc54](https://github.com/PubCyBerry/Verbatim/commit/bf2bc544976775e5c60b2b4b69dc9bc8d045561b)), refs [#683](https://github.com/PubCyBerry/Verbatim/issues/683)
+
+
+### Bug Fixes
+
+* **keyboard:** 옆면에 붙은 고리를 끌면 뒤로 가기가 되어 키보드가 닫히던 것 수정 ([665925a](https://github.com/PubCyBerry/Verbatim/commit/665925ace62bf37df12f40fa50e660815fd1689b)), refs [#681](https://github.com/PubCyBerry/Verbatim/issues/681)
+* **screen:** 언어 모델의 이름과 받는 중의 진행률, NPU의 안내를 알기 쉽게 변경 ([ce12771](https://github.com/PubCyBerry/Verbatim/commit/ce12771d6d44fb184270f4d0a0704be02df1b979)), refs [#684](https://github.com/PubCyBerry/Verbatim/issues/684)
+
 ## [0.11.0](https://github.com/PubCyBerry/Verbatim/compare/v0.10.0...v0.11.0) (2026-12-29)
 
 
