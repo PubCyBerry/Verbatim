@@ -790,8 +790,42 @@ impl State {
 
     /// 모델을 지울지 물을 때 적는 글.
     pub fn delete_note(&self, model: Model) -> String {
-        let (all, again) = (fmt::bytes(self.stored_bytes(model)), fmt::bytes(model.size_bytes));
-        format!("파일 {all}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.")
+        let own = fmt::bytes(self.stored_bytes(model));
+        let Some((npu, bytes)) = self.npu_left_by(model) else {
+            let again = fmt::bytes(model.size_bytes);
+            let kept =
+                self.npu_shared_by(model).map(|other| format!(" NPU용 encoder는 {}도 쓰므로 남깁니다.", other.title()));
+            let kept = kept.unwrap_or_default();
+            return format!("파일 {own}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.{kept}");
+        };
+        let again = fmt::bytes(model.size_bytes + npu.transfer_bytes());
+        format!(
+            "파일 {own}와 NPU용 encoder {}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.",
+            fmt::bytes(bytes)
+        )
+    }
+
+    /// 모델을 지우면 쓸 모델이 없어 함께 지울 NPU용 파일과 그 크기. 받는 중이면 지우지 않는다.
+    pub fn npu_left_by(&self, model: Model) -> Option<(&'static NpuSpec, u64)> {
+        let (npu, state) = (self.npu_of(model)?, self.model(model).npu.as_ref()?);
+        let leaves = state.stored_bytes > 0 && state.file.transfer.is_none() && self.npu_user(model).is_none();
+        leaves.then_some((npu, state.stored_bytes))
+    }
+
+    /// 모델을 지워도 남기는 NPU용 파일을 쓰는 다른 모델. 파일이 없거나 이 모델만 쓰면 `None`.
+    fn npu_shared_by(&self, model: Model) -> Option<Model> {
+        self.model(model).npu.as_ref().filter(|npu| npu.stored_bytes > 0)?;
+        self.npu_user(model)
+    }
+
+    /// 같은 NPU용 파일을 쓰는, 기기에 있거나 받고 있는 다른 모델.
+    fn npu_user(&self, model: Model) -> Option<Model> {
+        let npu = self.npu_of(model)?;
+        let uses = |other: &&ModelState| {
+            let file = &other.file;
+            other.model != model && self.npu_of(other.model) == Some(npu) && (file.installed || file.transfer.is_some())
+        };
+        self.models.iter().find(uses).map(|other| other.model)
     }
 
     /// 이 기기의 NPU에서 모델의 encoder를 실행하는 파일. 이 세대에 맞는 것이 없으면 `None`.
@@ -1004,6 +1038,38 @@ mod tests {
         assert_eq!(title(&[said(50, "앞서 한 말."), said(100, "")]), None);
         assert_eq!(title(&[said(100, "네.")]), Some("받아쓴 글을 버릴까요?"));
         assert_eq!(title(&[said(50, "앞서 한 말."), said(120, "네.")]), Some("이번에 말한 글을 버릴까요?"));
+    }
+
+    #[test]
+    fn deleting_the_last_model_takes_its_npu_file_too() {
+        let [model, other] = ["2b-q4_k_m", "2b-q8_0"].map(|id| Model::by_id(id).unwrap());
+        let mut state = State::new(Settings::default());
+        for model in [model, other] {
+            let entry = state.model_mut(model);
+            entry.file.installed = true;
+            let npu = entry.npu.as_mut().unwrap();
+            (npu.file.installed, npu.stored_bytes) = (true, 4_106_371_072);
+        }
+        // 다른 모델도 쓰면 남긴다.
+        assert_eq!(state.npu_left_by(model), None);
+        let kept = format!("NPU용 encoder는 {}도 쓰므로 남깁니다.", other.title());
+        assert!(state.delete_note(model).ends_with(&kept), "{}", state.delete_note(model));
+        state.model_mut(other).file.installed = false;
+        assert_eq!(state.npu_left_by(model), state.npu_of(model).map(|npu| (npu, 4_106_371_072)));
+        assert_eq!(
+            state.delete_note(model),
+            "파일 1.40 GB와 NPU용 encoder 4.11 GB를 기기에서 지웁니다. 다시 쓰려면 5.51 GB를 새로 받아야 합니다."
+        );
+        // 받고 있는 모델도 곧 쓴다.
+        state.model_mut(other).file.transfer = Some(Transfer::default());
+        assert_eq!(state.npu_left_by(model), None);
+        state.model_mut(other).file.transfer = None;
+        // NPU용 파일을 받는 중이면 지우지 않는다.
+        state.model_mut(model).npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
+        assert_eq!(state.npu_left_by(model), None);
+        // NPU용 파일이 없으면 모델만 적는다.
+        *state.model_mut(model).npu.as_mut().unwrap() = NpuState::default();
+        assert!(!state.delete_note(model).contains("NPU"));
     }
 
     #[test]

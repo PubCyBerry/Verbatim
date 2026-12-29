@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use verbatim_core::{
-    catalog::{self, Model, NpuSpec, WriterSpec},
+    catalog::{self, Model, NO_NPU_FILE, NpuSpec, WriterSpec},
     device::Device,
     fmt,
     ipc::Command,
@@ -20,9 +20,6 @@ use crate::{
         Button, Fact, Icon, IconButton, Phase, Progress, SwitchRow, Tag, download_label, icon, phase_of, verifying,
     },
 };
-
-/// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
-const NPU_GUIDE_URL: &str = "https://github.com/PubCyBerry/Verbatim/blob/main/tools/npu/README.md";
 
 /// 언어 모델의 묶음이 시작하는 곳.
 pub const WRITERS: &str = "writers";
@@ -344,7 +341,7 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
             }
             .into_any();
         }
-        let action = if npu.can_download() {
+        let action = npu.can_download().then(|| {
             view! {
                 <Button
                     text=Signal::derive(move || download_label(file.get(), npu.transfer_bytes()))
@@ -352,16 +349,11 @@ fn NpuDetail(model: Model, npu: &'static NpuSpec) -> impl IntoView {
                     on_press=move || bridge::send(Command::DownloadNpu(model))
                 />
             }
-            .into_any()
-        } else {
-            view! {
-                <Button text="넣는 방법" class="small" on_press=|| bridge::send(Command::OpenUrl(NPU_GUIDE_URL.to_owned())) />
-            }
-            .into_any()
-        };
+        });
+        let note = if npu.can_download() { "없어서 CPU로 실행합니다" } else { NO_NPU_FILE };
         view! {
             <div class="row">
-                <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">"없어서 CPU로 실행합니다"</span></span>
+                <span class="grow">"NPU용 encoder"<span class="detail t-caption ink-2">{note}</span></span>
                 {action}
             </div>
         }

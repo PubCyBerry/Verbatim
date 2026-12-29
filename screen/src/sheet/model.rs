@@ -1,7 +1,7 @@
 //! 모델 하나를 다루는 패널의 내용과, 모델의 목록에서도 쓰는 값.
 
 use verbatim_core::{
-    catalog::{DIARIZER_MAX_SPEAKERS, Model, NpuSpec, PACKED_NAME, PACKED_NOTE, PART_NAME, PART_NOTE},
+    catalog::{DIARIZER_MAX_SPEAKERS, Model, NO_NPU_FILE, NpuSpec, PACKED_NAME, PACKED_NOTE, PART_NAME, PART_NOTE},
     device::Device,
     fmt,
     ipc::Command,
@@ -17,9 +17,6 @@ use crate::{
     stage::Time,
     widgets::{Button, CAPTION, Fact, Kind, Living, Row, Stack, flip, link},
 };
-
-/// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
-const NPU_GUIDE_URL: &str = "https://github.com/PubCyBerry/Verbatim/blob/main/tools/npu/README.md";
 
 /// 이 모델을 열 때 쓰는 장치.
 pub fn device_of(state: &State, model: Model) -> Device {
@@ -102,7 +99,7 @@ impl Detail {
         }
     }
 
-    /// NPU용 encoder가 없을 때 받거나 넣게 하는 줄.
+    /// NPU용 encoder가 없을 때 받게 하는 줄.
     fn missing_npu(&self, file: FileState, npu: &NpuSpec) -> Row {
         let model = self.model;
         let row = Row::new(1, "NPU용 encoder");
@@ -110,12 +107,11 @@ impl Detail {
             let row = row.below(transfer).button("취소", ask(Command::CancelNpuDownload(model)));
             return row.enabled(!transfer.verifying);
         }
-        let row = row.detail("없어서 CPU로 실행합니다");
-        if npu.can_download() {
-            row.button(download_label(file, npu.transfer_bytes()), ask(Command::DownloadNpu(model)))
-        } else {
-            row.button("넣는 방법", ask(Command::OpenUrl(NPU_GUIDE_URL.to_owned())))
+        if !npu.can_download() {
+            return row.detail(NO_NPU_FILE);
         }
+        let row = row.detail("없어서 CPU로 실행합니다");
+        row.button(download_label(file, npu.transfer_bytes()), ask(Command::DownloadNpu(model)))
     }
 
     fn actions(&mut self, file: FileState, used: bool, stack: &mut Stack, room: &mut Room) {
