@@ -134,7 +134,8 @@ pub(super) const FIX: usize = 1;
 pub(super) const SPEECH: usize = 2;
 pub(super) const UNDO: usize = 3;
 pub(super) const ERASE: usize = 4;
-pub(super) const LAST: usize = 5;
+pub(super) const SPACE: usize = 5;
+pub(super) const LAST: usize = 6;
 
 /// 눌러서 앱을 여는 알림을 보이는 시간(ms).
 const ASK: u64 = 20_000;
@@ -2792,6 +2793,7 @@ impl Scene {
         let since = |at: Option<u64>| at.map_or(u64::MAX, |at| now.saturating_sub(at));
         let code = match self.fan().at(x, y).filter(|_| self.opened())? {
             ERASE if since(self.ended) >= SETTLE => Code::Delete,
+            SPACE if since(self.ended) >= SETTLE => Code::Space,
             // 엔터는 버리기나 멈추기가 있던 자리에 나온다. 저절로 끝난 순간에 누르던 손가락이 글을 보내지 않게 더 기다린다.
             LAST if since(self.ended).min(since(self.unfolded)) >= CLEAR => Code::Enter,
             _ => return None,
@@ -2803,6 +2805,7 @@ impl Scene {
     fn ringed_spot(&self, code: Code) -> Option<Rect> {
         let index = match code {
             Code::Delete => ERASE,
+            Code::Space => SPACE,
             Code::Enter => LAST,
             _ => return None,
         };

@@ -7,7 +7,7 @@ use super::{
     card::{Ink, window},
     fan::{PIECES, bulb},
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
-    scene::{BOARD, Caption, ERASE, Enter, FIX, Inside, SPEECH, SPEECH_END, Scene, Target, UNDO},
+    scene::{BOARD, Caption, ERASE, Enter, FIX, Inside, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
 };
 use crate::{
     catalog::LANGUAGES,
@@ -259,7 +259,7 @@ impl Scene {
         canvas.icon(icon, button.center(), self.dp(22.0), self.theme.ink_2.fade(room * self.first_seen()));
     }
 
-    /// 글을 고치는 동안의 위의 줄. 고칠 글의 끝부분과 글자 수를 보여 주다가, 말하면 들은 지시를 보여 준다. 언어 모델에 맡기면 지난
+    /// 글을 고치는 동안의 위의 줄. 고칠 글의 끝부분을 보여 주다가, 말하면 들은 지시를 보여 준다. 언어 모델에 맡기면 지난
     /// 시간을 함께 보여 준다.
     fn draw_caption(
         &self,
@@ -272,10 +272,7 @@ impl Scene {
         let mut room = Rect { x: strip.x + self.dp(10.0), w: strip.w - self.dp(20.0), ..strip };
         let (text, note, ink) = match caption {
             Caption::Said(text) => (text.clone(), None, strong),
-            Caption::Target(text) => {
-                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                (line, Some(format!("{}자", text.chars().count())), faint)
-            }
+            Caption::Target(text) => (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint),
             Caption::Thinking { said, since, opening } => {
                 let passed = now.saturating_sub(*since) / 1000;
                 let doing = if *opening { "모델 여는 중" } else { "생각하는 중" };
@@ -420,7 +417,7 @@ impl Scene {
             keys.find(|(key, _)| key.code == code).map_or(0.0, |(_, value)| value.at(now))
         };
         for i in 0..PIECES {
-            let hides = matches!(i, FIX | SPEECH | ERASE) || i == UNDO && !self.undo_shown();
+            let hides = matches!(i, FIX | SPEECH | ERASE | SPACE) || i == UNDO && !self.undo_shown();
             let fade =
                 come(0.08 + 0.05 * i as f32) * if hides { 1.0 - part(folded, 0.0, 0.45) } else { 1.0 } * fan.seen(i);
             if fade <= 0.0 {
@@ -432,6 +429,7 @@ impl Scene {
                 SPEECH => self.touched(Target::Speech, now),
                 UNDO => self.touched(Target::Undo, now),
                 ERASE => key(Code::Delete),
+                SPACE => key(Code::Space),
                 _ => key(Code::Enter).max(self.touched(Target::Discard, now)).max(self.touched(Target::Cease, now)),
             };
             if pressed > 0.0 {
@@ -449,6 +447,7 @@ impl Scene {
                 }
                 UNDO => (Icon::Undo, Some(Target::Undo)),
                 ERASE => (Icon::Delete, None),
+                SPACE => (Icon::Space, None),
                 _ => {
                     canvas.icon(self.enter_icon(), (x, y), self.dp(22.0), ink.fade(fade * (1.0 - folded)));
                     canvas.icon(Icon::Close, (x, y), self.dp(22.0), ink.fade(fade * folded));
@@ -463,6 +462,8 @@ impl Scene {
             };
             let ink = ink.fade(fade * if idle { DIM } else { mix(1.0, DIM, dim) });
             let size = self.dp(if i == BOARD { 25.0 } else { 22.0 });
+            // 띄어쓰기의 그림은 아래쪽에 있어 다른 그림과 가운데가 맞게 올린다.
+            let y = if i == SPACE { y - self.dp(4.0) } else { y };
             canvas.icon(icon, (x + aside, y), size, ink);
         }
     }

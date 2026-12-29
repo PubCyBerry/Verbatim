@@ -429,6 +429,7 @@ impl Keys {
                 let ready = dx.abs() >= enough && dx.abs() >= 2.0 * dy.abs();
                 self.touches[i].state = Press::Swipe(Swipe { dx, dy, ready });
             }
+            Press::Tap { .. } if touch.key.code == Code::Space && self.board.layer == Layer::Voice => {}
             Press::Tap { .. } if self.gestures.slide && level && (types || touch.key.code == Code::Space) => {
                 if dx.abs() > if types { STEER_LETTER } else { STEER } {
                     self.start_steering();
@@ -811,6 +812,8 @@ impl Keys {
     fn hold(&self, key: &Key, now: u64) -> Option<u64> {
         let hold = u64::from(self.gestures.hold_ms);
         match key.code {
+            // 음성 판에서는 고리의 버튼이라 끌면 고리가 움직인다.
+            Code::Space if self.board.layer == Layer::Voice => None,
             Code::Space => self.gestures.space.then_some(now + hold.max(SURE)),
             Code::Language => Some(now + hold.max(SURE)),
             _ => (!key.hold.is_empty()).then_some(now + hold),
