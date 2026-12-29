@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.0](https://github.com/PubCyBerry/Verbatim/compare/v0.12.0...v0.13.0) (2026-12-29)
+
+
+### Features
+
+* **keyboard:** 언어 모델이 고친 글을 고리의 옆에 띄우고, 빠진 말을 함께 보이기 ([e55d086](https://github.com/PubCyBerry/Verbatim/commit/e55d086ce5b80d532ab9b7d9724d0ad062aa0261))
+* **keyboard:** 음성 키보드의 고리에 띄어쓰기를 넣고, 고칠 글의 글자 수 표시 제거 ([1666c07](https://github.com/PubCyBerry/Verbatim/commit/1666c07c48f162ed81f893cdcdc3c67ad679b700))
+
+
+### Bug Fixes
+
+* **keyboard:** 어느 쪽 옆면에 붙어도 고리의 버튼을 위에서부터 같은 차례로 두기 ([6f640b4](https://github.com/PubCyBerry/Verbatim/commit/6f640b4690d8cd40489a6e5f9ce999085becd519))
+
 ## [0.12.0](https://github.com/PubCyBerry/Verbatim/compare/v0.11.0...v0.12.0) (2026-12-29)
 
 
