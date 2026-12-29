@@ -517,7 +517,7 @@ fn a_model_offers_what_can_be_done_with_its_file() {
     let mut state = state();
     let mut rig = Rig::new(Window::Model(model), state.clone(), SHAPE, 1.0);
     // 모델과 NPU용 encoder를 따로 받는다.
-    let (own, npu) = (state.model(model).file, model.npu.unwrap().transfer_bytes());
+    let (own, npu) = (state.model(model).file, model.npus[0].transfer_bytes());
     let buttons = [(model.size_bytes, Command::Download(model)), (npu, Command::DownloadNpu(model))];
     for (bytes, command) in buttons {
         let key = rig.named(&super::model::download_label(own, bytes)).key;

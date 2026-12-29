@@ -26,8 +26,15 @@ const RUNTIME_BYTES: u64 = 84_395_958;
 const RUNTIME_SHA256: &str = "19145be81c2a0d9d067a8b9570dbda29686946757f482337cff25fd8126bccb7";
 /// QNN 라이브러리가 있는 ABI.
 pub const RUNTIME_ABI: &str = "arm64-v8a";
-/// Snapdragon 8 Elite(Hexagon v79)의 NPU에 필요한 것.
-const RUNTIME_PARTS: [&str; 4] = ["libQnnHtp.so", "libQnnHtpV79Skel.so", "libQnnHtpV79Stub.so", "libQnnSystem.so"];
+/// NPU에 필요한 것. Stub과 Skel은 Hexagon의 세대마다 있다. v75는 Snapdragon 8 Gen 3, v79는 Snapdragon 8 Elite다.
+const RUNTIME_PARTS: [&str; 6] = [
+    "libQnnHtp.so",
+    "libQnnHtpV75Skel.so",
+    "libQnnHtpV75Stub.so",
+    "libQnnHtpV79Skel.so",
+    "libQnnHtpV79Stub.so",
+    "libQnnSystem.so",
+];
 
 fn url() -> String {
     let base = "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All";

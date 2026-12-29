@@ -18,8 +18,8 @@ fn compare(id: &str) {
     let model = Model::by_id(id).unwrap();
     let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
     let path = models.join(model.file_name);
-    let encoder = models.join("npu").join(model.npu.unwrap().dir_name);
-    println!("{}", npu::init(Path::new(".")).unwrap());
+    let encoder = models.join("npu").join(model.npus[0].dir_name);
+    println!("{}", npu::init(Path::new(".")).unwrap().name);
 
     let pcm = samples::clip(&CLIPS[0]);
     let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true, ..AsrOptions::default() };

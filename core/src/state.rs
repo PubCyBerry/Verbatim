@@ -5,7 +5,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::{self, Model},
+    catalog::{self, Model, NpuSpec},
     check::DeviceCheck,
     compare::Comparison,
     device::Device,
@@ -475,7 +475,7 @@ pub struct FileState {
 pub struct ModelState {
     pub model: Model,
     pub file: FileState,
-    /// 모델이 NPU 실행을 지원하지 않으면 `None`.
+    /// 이 기기의 NPU에서 실행할 수 없는 모델이면 `None`.
     pub npu: Option<NpuState>,
 }
 
@@ -493,7 +493,7 @@ pub struct NpuState {
 
 impl ModelState {
     pub fn new(model: Model) -> Self {
-        Self { model, file: FileState::default(), npu: model.npu.map(|_| NpuState::default()) }
+        Self { model, file: FileState::default(), npu: model.npu(catalog::HEXAGON_V79).map(|_| NpuState::default()) }
     }
 
     /// 파일이 있고 확인에 실패하지 않아 NPU로 열 수 있는지 여부.
@@ -543,6 +543,8 @@ pub struct State {
     pub learned: bool,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
     pub npu: Option<String>,
+    /// 이 기기의 NPU가 실행하는 Hexagon의 세대. NPU가 없거나 아직 찾지 않았으면 [`catalog::HEXAGON_V79`]다.
+    pub hexagon: u32,
     /// NPU를 찾던 중 앱이 종료된 적이 있어 NPU를 쓰지 않는지 여부.
     pub npu_blocked: bool,
     /// 앱에서 받아쓰고 있거나 방금 받아쓴 기록. 앱을 연 뒤 받아쓴 적이 없으면 `None`.
@@ -688,6 +690,7 @@ impl State {
             trimmed: None,
             learned: false,
             npu: None,
+            hexagon: catalog::HEXAGON_V79,
             npu_blocked: false,
             session: None,
             recording: false,
@@ -791,6 +794,19 @@ impl State {
         format!("파일 {all}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.")
     }
 
+    /// 이 기기의 NPU에서 모델의 encoder를 실행하는 파일. 이 세대에 맞는 것이 없으면 `None`.
+    pub fn npu_of(&self, model: Model) -> Option<&'static NpuSpec> {
+        model.npu(self.hexagon)
+    }
+
+    /// 찾은 NPU의 세대에 맞춰 모델마다 쓸 파일을 바꾼다. 파일의 상태는 새로 읽어야 한다.
+    pub fn use_hexagon(&mut self, hexagon: u32) {
+        self.hexagon = hexagon;
+        for entry in &mut self.models {
+            entry.npu = entry.model.npu(hexagon).map(|_| NpuState::default());
+        }
+    }
+
     /// 기기에 있는 NPU용 encoder를 지우는 버튼 옆에 적는 글. 없거나 받는 중이면 `None`.
     pub fn npu_file_note(&self, model: Model) -> Option<String> {
         let NpuState { file, stored_bytes, check } = self.model(model).npu.as_ref()?;
@@ -810,12 +826,15 @@ impl State {
     /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글. 같은 파일을 NPU에서 쓰는 다른 모델이 있으면 함께 적는다.
     pub fn delete_npu_note(&self, model: Model) -> String {
         let bytes = self.model(model).npu.as_ref().map_or(0, |npu| npu.stored_bytes);
-        let again = match model.npu.filter(|npu| npu.can_download()) {
+        let again = match self.npu_of(model).filter(|npu| npu.can_download()) {
             Some(npu) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(npu.transfer_bytes())),
             None => "다시 쓰려면 PC에서 변환해 넣어야 합니다.".to_owned(),
         };
         let shares = |other: &&ModelState| {
-            other.model != model && other.model.npu == model.npu && other.file.installed && other.fits_npu()
+            other.model != model
+                && self.npu_of(other.model) == self.npu_of(model)
+                && other.file.installed
+                && other.fits_npu()
         };
         let others = self.models.iter().filter(|_| self.npu.is_some()).filter(shares);
         let others: Vec<_> = others.map(|other| other.model.title()).collect();
@@ -836,7 +855,7 @@ impl State {
         let models = models.sum::<u64>();
         let mut seen = Vec::new();
         let npus = self.models.iter().filter_map(|entry| {
-            let (npu, transfer) = (entry.model.npu?, entry.npu.as_ref()?.file.transfer?);
+            let (npu, transfer) = (self.npu_of(entry.model)?, entry.npu.as_ref()?.file.transfer?);
             // 양자화 수준만 다른 모델은 같은 파일을 함께 쓴다.
             if seen.contains(&npu.dir_name) {
                 return None;
@@ -988,12 +1007,29 @@ mod tests {
     }
 
     #[test]
+    fn each_device_uses_the_encoders_of_its_own_npu() {
+        let nano = catalog::DEFAULT;
+        let mut state = State::new(Settings::default());
+        assert_eq!(state.npu_of(nano).unwrap().hexagon, catalog::HEXAGON_V79);
+        state.model_mut(nano).npu.as_mut().unwrap().file.installed = true;
+        state.use_hexagon(catalog::HEXAGON_V75);
+        assert_eq!(state.npu_of(nano).unwrap().hexagon, catalog::HEXAGON_V75);
+        assert!(!state.model(nano).fits_npu(), "the file belongs to another NPU");
+        // 이 세대의 파일이 없는 모델은 NPU의 줄도 없다.
+        let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
+        assert!(state.npu_of(whisper).is_none() && state.model(whisper).npu.is_none());
+        // 맞는 파일이 하나도 없는 세대에서는 모두 CPU로 실행한다.
+        state.use_hexagon(73);
+        assert!(state.models.iter().all(|entry| entry.npu.is_none() && !entry.fits_npu()));
+    }
+
+    #[test]
     fn an_npu_file_can_be_deleted_whenever_it_is_there() {
         let shared = catalog::ALL.into_iter().filter(|model| {
-            model.npu.is_some() && catalog::ALL.iter().filter(|other| other.npu == model.npu).count() == 2
+            !model.npus.is_empty() && catalog::ALL.iter().filter(|other| other.npus == model.npus).count() == 2
         });
         let [model, other] = shared.take(2).collect::<Vec<_>>().try_into().unwrap();
-        assert_eq!(model.npu, other.npu);
+        assert_eq!(model.npus, other.npus);
         let mut state = State::new(Settings::default());
         state.npu = Some("NPU".to_owned());
         assert_eq!(state.npu_file_note(model), None);
@@ -1103,7 +1139,7 @@ mod tests {
         assert_eq!(state.incoming_bytes(), 75);
         let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
         state.model_mut(whisper).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
-        let unpacked = whisper.npu.unwrap().unpacked_bytes();
+        let unpacked = whisper.npus[0].unpacked_bytes();
         assert_eq!(state.incoming_bytes(), 85 + unpacked);
         state.model_mut(catalog::DEFAULT_WRITER).file.transfer = transfer(60, 100);
         let bundle = catalog::DEFAULT_WRITER.writer.unwrap().bundle_bytes;

@@ -6,7 +6,7 @@ use std::{
 };
 
 use verbatim_core::{
-    catalog::{self, Model},
+    catalog::{self, Model, NpuSpec},
     check::{CLIPS, DeviceCheck},
     device::Device,
     fmt,
@@ -74,6 +74,11 @@ impl FirstRun for Recorded {
 }
 
 impl Controller {
+    /// 이 기기의 NPU에서 모델의 encoder를 실행하는 파일.
+    pub(super) fn npu_of(&self, model: Model) -> Option<&'static NpuSpec> {
+        self.view.read(|s| s.npu_of(model))
+    }
+
     /// NPU를 찾는다. 모델을 열기 전에 해야 한다.
     pub(super) fn init_runtime(&self) {
         self.recover();
@@ -82,16 +87,22 @@ impl Controller {
         if !npu_blocked {
             self.prefs.enter(&DriverCall::Probe);
             match npu::init(&self.dirs.native_libs) {
-                Ok(name) => found = Some(name.to_owned()),
+                Ok(npu) => found = Some(npu.clone()),
                 Err(e) => info!("Verbatim", "no NPU: {e}"),
             }
             self.prefs.exit(&DriverCall::Probe);
         }
-        if let Some(name) = &found {
-            info!("Verbatim", "compute device: NPU ({name})");
+        if let Some(npu) = &found {
+            info!("Verbatim", "compute device: NPU ({})", npu.name);
         }
         self.view.update(|s| {
-            (s.npu, s.npu_blocked) = (found, npu_blocked);
+            // 드라이버가 세대를 알려 주지 않으면 v79로 본다. 다른 세대이면 encoder가 열리지 않아 CPU로 실행한다.
+            let hexagon = found.as_ref().map(|npu| npu.hexagon).filter(|&hexagon| hexagon > 0);
+            if let Some(hexagon) = hexagon.filter(|&hexagon| hexagon != s.hexagon) {
+                s.use_hexagon(hexagon);
+                self.refresh_models(s);
+            }
+            (s.npu, s.npu_blocked) = (found.map(|npu| npu.name), npu_blocked);
         });
     }
 
@@ -147,7 +158,7 @@ impl Controller {
             return self.view.update(|s| s.engine = state::Engine::NoModel);
         };
         let model = settings.model;
-        if let Some(npu) = model.npu
+        if let Some(npu) = self.npu_of(model)
             && self.prefs.note_npu_files(model, self.files.npu_stamp(npu))
         {
             self.view.update(|s| self.refresh_models(s));
@@ -315,7 +326,7 @@ impl Controller {
         // 전사할 때마다 부르므로 상태를 바꾸기 전에 읽어서 확인한다.
         self.view.read(|s| s.ready().is_some_and(|ready| ready.device == Device::Npu)).then_some(())?;
         let (model, threads) = self.view.update(|s| {
-            let threads = threads_on(Device::Cpu, &s.settings);
+            let threads = threads_on(Device::Cpu, &s.settings, s.hexagon);
             let state::Engine::Ready(ready) = &mut s.engine else { return None };
             (ready.device, ready.threads) = (Device::Cpu, threads);
             Some((ready.model, threads))
@@ -335,7 +346,7 @@ impl Controller {
         let mut started = Instant::now();
         if on_npu {
             self.preload(model, true)?;
-            match self.open_on_npu(model, threads_on(Device::Npu, settings)) {
+            match self.open_on_npu(model, threads_on(Device::Npu, settings, self.view.read(|s| s.hexagon))) {
                 Ok(mut asr) => {
                     let load_ms = millis(started);
                     if self.verify(model, &mut asr) {
@@ -447,7 +458,7 @@ impl Controller {
 
     /// encoder를 NPU에서 실행하도록 연다. 드라이버 안에서 앱이 종료되면 다음 실행의 [`recover`](Self::recover)가 처리한다.
     fn open_on_npu(&'static self, model: Model, threads: usize) -> Result<Asr, String> {
-        let npu = model.npu.ok_or("no NPU encoder for this model")?;
+        let npu = self.npu_of(model).ok_or("no NPU encoder for this model")?;
         let open = DriverCall::Open(model.id.to_owned());
         self.prefs.enter(&open);
         let opened = self.open_asr(model, threads, Placement::Npu(&self.files.npu_dir(npu)));
@@ -496,7 +507,7 @@ impl Controller {
             description: asr.description.clone(),
             device,
             load_ms,
-            threads: threads_on(device, settings),
+            threads: threads_on(device, settings, self.view.read(|s| s.hexagon)),
             supports_style: asr.supports_style,
             words,
         };
@@ -608,8 +619,8 @@ impl Controller {
 }
 
 /// 전사 모델이 쓰는 CPU 스레드 수. encoder를 NPU가 맡으면 모델마다 정해 둔 수까지만 쓴다.
-fn threads_on(device: Device, settings: &Settings) -> usize {
-    let limit = settings.model.npu.and_then(|npu| npu.max_threads).filter(|_| device == Device::Npu);
+fn threads_on(device: Device, settings: &Settings, hexagon: u32) -> usize {
+    let limit = settings.model.npu(hexagon).and_then(|npu| npu.max_threads).filter(|_| device == Device::Npu);
     limit.map_or(settings.threads, |limit| settings.threads.min(limit))
 }
 
@@ -631,14 +642,15 @@ mod tests {
     fn a_model_on_the_npu_uses_no_more_threads_than_its_limit() {
         let mut limited = 0;
         for model in catalog::ALL {
-            let limit = model.npu.and_then(|npu| npu.max_threads);
+            let hexagon = catalog::HEXAGON_V79;
+            let limit = model.npu(hexagon).and_then(|npu| npu.max_threads);
             limited += usize::from(limit.is_some());
             for threads in 1..=8 {
                 let settings = Settings { model, threads, ..Settings::default() };
-                assert_eq!(threads_on(Device::Cpu, &settings), threads, "{}", model.id);
+                assert_eq!(threads_on(Device::Cpu, &settings, hexagon), threads, "{}", model.id);
                 // 사용자가 한도보다 적게 정했으면 그대로 쓴다.
                 let expected = limit.map_or(threads, |limit| if threads > limit { limit } else { threads });
-                assert_eq!(threads_on(Device::Npu, &settings), expected, "{}", model.id);
+                assert_eq!(threads_on(Device::Npu, &settings, hexagon), expected, "{}", model.id);
             }
         }
         assert!(limited > 0, "no model has a limit");
@@ -705,7 +717,7 @@ mod tests {
         };
         let threads = controller.view.update(|s| {
             s.settings.threads = 6;
-            s.engine = state::Engine::Ready(ready(Device::Npu, threads_on(Device::Npu, &s.settings)));
+            s.engine = state::Engine::Ready(ready(Device::Npu, threads_on(Device::Npu, &s.settings, s.hexagon)));
             s.ready().unwrap().threads
         });
         assert_eq!(threads, 4);

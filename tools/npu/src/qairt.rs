@@ -22,6 +22,8 @@ const LIBRARIES: &str = "/qairt/lib/x86_64-linux-clang";
 pub struct Target {
     pub soc_model: u32,
     pub dsp_arch: String,
+    /// 그래프를 최적화하는 수준. 높을수록 변환이 오래 걸린다.
+    pub optimization: u32,
 }
 
 /// 파일 하나에 담는 그래프. 여러 그래프가 같은 가중치를 쓰면 한 벌만 담는다.
@@ -55,7 +57,7 @@ pub fn convert(
         println!("[3/3] {name}: DLC -> context binary (soc_model {}, {})", target.soc_model, target.dsp_arch);
         let (htp, extensions) = (format!("{name}.htp.json"), format!("{name}.ext.json"));
         let settings = json!({
-            "graphs": [{ "graph_names": graphs, "vtcm_mb": 0, "O": 3 }],
+            "graphs": [{ "graph_names": graphs, "vtcm_mb": 0, "O": target.optimization }],
             "devices": [{ "soc_model": target.soc_model, "dsp_arch": target.dsp_arch }],
             "context": { "weight_sharing_enabled": graphs.len() > 1 },
         });

@@ -561,8 +561,9 @@ Hugging Face에 올린 파일은 개인이 변환한 비공식 파일이고, 배
 
 | 항목 | 내용 |
 |---|---|
-| 대상 기기 | Snapdragon 8 Elite(Hexagon v79). APK에 이 세대의 라이브러리만 넣었고 NPU용 encoder도 이 SoC에 맞춰 컴파일된 파일 |
-| QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`를 APK에 포함(arm64-v8a, 31 MB) |
+| 대상 기기 | Snapdragon 8 Elite(Hexagon v79)와 Snapdragon 8 Gen 3(Hexagon v75). APK에 두 세대의 라이브러리를 넣었음. NPU용 encoder는 세대마다 따로 컴파일한 파일이고 다른 세대에서는 열리지 않음. 앱은 NPU가 알려 주는 세대에 맞는 폴더의 파일만 씀 |
+| Snapdragon 8 Gen 3 | Cohere Transcribe 2 Nano만 앱에서 받음(5초, 10초, 20초, 30초의 그래프를 담은 786 MB). Qwen3-ASR과 Cohere Transcribe 2는 앱에서 받을 수 없음. PC에서 변환해 `-v75`로 끝나는 폴더에 복사하면 씀. 방법은 [tools/npu/README.md](tools/npu/README.md#snapdragon-8-gen-3). 파일이 없는 모델과 Whisper는 CPU로 실행 |
+| QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`와, 세대마다 `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`, `libQnnHtpV75Stub.so`, `libQnnHtpV75Skel.so`를 APK에 포함(arm64-v8a, 푼 크기 53 MB) |
 | 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
 | Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. `nn/`의 decoder가 그 값을 그대로 받음 |
 | Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. CTC head는 CPU에서 계산하고, 단어 경계 head는 `boundary.bin`이 있으면 NPU에서 실행 |
@@ -950,8 +951,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 받아쓰는 도중에 화면을 돌린 뒤 앱이 쓰던 입력란에 커서를 다시 두지 않으면 그때까지의 글만 남습니다. Android 16까지는 앱이 키보드를 숨겨도 그렇습니다. Android 17부터는 화면을 다시 만드는 앱에서 시스템이 키보드를 닫으므로, 키보드가 한 번 스스로 다시 나와 이어서 받아씁니다. 새 입력란에 나온 지 1초 안에 키보드를 닫아도 한 번 다시 나옵니다.
 - 받아쓰기는 앱이나 음성 키보드가 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - 일부 주소만 터널로 보내는 VPN을 켜 두면, Wi-Fi가 약해 휴대폰이 이미 모바일 데이터를 쓰는데 Wi-Fi 연결이 아직 남아 있는 동안에는 모델 받기가 모바일 데이터를 쓸 수 있습니다. 앱은 이때의 연결을 Wi-Fi로 압니다.
-- NPU 실행은 Snapdragon 8 Elite 기기에서만 됩니다. Cohere Transcribe 2의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 복사해야 합니다.
-- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(14 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 43 MB)가 저장됩니다.
+- NPU 실행은 Snapdragon 8 Elite와 Snapdragon 8 Gen 3 기기에서만 됩니다. Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano만 NPU용 encoder를 앱에서 받을 수 있습니다. Cohere Transcribe 2의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 복사해야 합니다.
+- NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(21 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 69 MB)가 저장됩니다.
 - 화자 구분은 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자의 이름은 글이 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 화자 구분이나 CPU 스레드 수를 바꿔 화자 구분 모델을 다시 열면 모델이 앞의 화자를 잊으므로, 두 명 이상이 말한 기록에 이어 말하면 같은 사람에게도 새 번호가 붙습니다.
 - 띄어쓰기가 없는 언어는 단어 타임스탬프의 단어 하나가 길어서, 구간 안에서 화자가 바뀌는 곳이 그만큼 부정확합니다.

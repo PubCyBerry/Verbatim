@@ -66,7 +66,7 @@ impl Item {
         match self {
             Self::Model(model) => state.model_mut(model).file.transfer = transfer,
             Self::Npu(npu) => {
-                for entry in state.models.iter_mut().filter(|m| m.model.npu == Some(npu)) {
+                for entry in state.models.iter_mut().filter(|m| m.model.npus.contains(npu)) {
                     entry.npu.get_or_insert_default().file.transfer = transfer;
                 }
             }
@@ -79,6 +79,7 @@ impl Controller {
     pub(super) fn refresh_models(&self, state: &mut State) {
         let free = platform::free_bytes(self.files.dir()).saturating_sub(state.incoming_bytes());
         let converting = self.writer.converting.load(Ordering::Relaxed);
+        let hexagon = state.hexagon;
         for entry in &mut state.models {
             let transfer = entry.file.transfer;
             entry.file = FileState { transfer, ..self.files.state(entry.model) };
@@ -88,7 +89,7 @@ impl Controller {
             if let Some(writer) = entry.model.writer.filter(|_| waiting) {
                 entry.file.short_bytes = shortage(writer.bundle_bytes, free).unwrap_or(0);
             }
-            if let (Some(npu), Some(state)) = (entry.model.npu, &mut entry.npu) {
+            if let (Some(npu), Some(state)) = (entry.model.npu(hexagon), &mut entry.npu) {
                 let transfer = state.file.transfer;
                 state.file = FileState { transfer, ..self.files.npu_state(npu) };
                 state.stored_bytes = self.files.npu_bytes(npu);
@@ -116,7 +117,7 @@ impl Controller {
     }
 
     pub(super) fn download_npu(&'static self, model: Model) {
-        let Some(npu) = model.npu else { return };
+        let Some(npu) = self.npu_of(model) else { return };
         if !npu.can_download() || self.is_moving(npu.dir_name) {
             return;
         }
@@ -144,7 +145,7 @@ impl Controller {
 
     pub(super) fn cancel_npu_download(&self, model: Model) {
         let transfers = self.transfers.lock().unwrap();
-        if let Some(moving) = model.npu.and_then(|npu| transfers.get(npu.dir_name)) {
+        if let Some(moving) = model.npus.iter().find_map(|npu| transfers.get(npu.dir_name)) {
             moving.stop();
         }
     }
@@ -173,7 +174,7 @@ impl Controller {
     }
 
     pub(super) fn delete_part(&self, model: Model) {
-        if !self.is_moving(model.id) && !model.npu.is_some_and(|npu| self.is_moving(npu.dir_name)) {
+        if !self.is_moving(model.id) && !model.npus.iter().any(|npu| self.is_moving(npu.dir_name)) {
             self.files.delete_part(model);
             self.view.update(|s| self.refresh_models(s));
         }
@@ -257,7 +258,7 @@ impl Controller {
 
     /// 지금 고른 모델이 이 파일로 NPU를 쓰는지 여부.
     fn uses_npu(&self, npu: &NpuSpec) -> bool {
-        self.view.read(|s| s.npu.is_some() && s.settings.model.npu == Some(npu))
+        self.view.read(|s| s.npu.is_some() && s.npu_of(s.settings.model) == Some(npu))
     }
 
     /// 열려 있는 파일은 닫은 뒤에 지운다.
@@ -297,7 +298,7 @@ impl Controller {
     }
 
     pub(super) fn delete_npu(&'static self, model: Model) {
-        let Some(npu) = model.npu else { return };
+        let Some(npu) = self.npu_of(model) else { return };
         self.delete_and_reopen(self.uses_npu(npu), || {
             self.files.delete_npu(npu);
             self.forget_checks(npu);
@@ -308,7 +309,7 @@ impl Controller {
     fn forget_checks(&self, npu: &NpuSpec) {
         catalog::ALL
             .into_iter()
-            .filter(|model| model.npu == Some(npu))
+            .filter(|model| model.npus.contains(npu))
             .for_each(|model| self.prefs.remove_check(model));
     }
 

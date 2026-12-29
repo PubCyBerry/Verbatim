@@ -35,7 +35,8 @@ cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-t
 | `--seconds` | 30 | 그래프가 한 번에 받는 음성의 최대 길이. 여러 개를 쉼표로 나열할 수 있음(Cohere Transcribe 2만). 가장 긴 것보다 긴 구간은 앱이 CPU로 실행 |
 | `--parts` | 1 | encoder의 block을 나눠 담을 context binary의 수. Cohere Transcribe 2에만 씀 |
 | `--decoder` | 없음 | encoder 대신 decoder를 변환. 앱은 쓰지 않음. 한 번에 계산하는 토큰의 수를 쉼표로 나열. Cohere Transcribe 2에만 씀 |
-| `--soc-model`, `--dsp-arch` | 69, v79 | 대상 SoC. 기본값은 Snapdragon 8 Elite(Galaxy S25) |
+| `--soc-model`, `--dsp-arch` | 69, v79 | 대상 SoC. 기본값은 Snapdragon 8 Elite(Galaxy S25). Snapdragon 8 Gen 3는 57, v75 |
+| `--optimization` | 3 | 그래프를 최적화하는 수준. 높을수록 변환이 오래 걸림 |
 | `--boundary` | 없음 | encoder 대신 단어 경계 head를 변환. `--seconds`는 encoder와 같게 줌 |
 | `--memory-gb`, `--cpus` | 20, 모두 | 컨테이너의 메모리와 CPU 한도 |
 
@@ -68,6 +69,17 @@ cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu
 | Qwen3-ASR 0.6B | 기본값 | `encoder_0.bin` 390 MB | 2분 33초 |
 | Qwen3-ASR 1.7B | 기본값 | `encoder_0.bin` 660 MB | 4분 36초 |
 
+### Snapdragon 8 Gen 3
+
+context binary는 Hexagon의 세대마다 다릅니다. v79로 만든 파일을 v75에서 열면 QNN이 지원하지 않는 세대라며 거절합니다. `--soc-model 57 --dsp-arch v75`로 따로 변환해, 이름이 `-v75`로 끝나는 폴더에 둡니다.
+
+```bash
+cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu-v75 --seconds 5,10,20,30 --soc-model 57 --dsp-arch v75
+cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu-v75 --soc-model 57 --dsp-arch v75 --optimization 2
+```
+
+Qwen3-ASR은 `--optimization 2`로 변환합니다. 0.6B를 3으로 변환하니 20분이 지나도 끝나지 않아 멈췄고, 2로는 context binary를 만드는 데 0.6B가 70초, 1.7B가 153초 걸렸습니다.
+
 ## 앱의 표에 추가
 
 앱은 배포하는 파일의 구성을 표에서 읽습니다. 파일을 다시 변환했으면 표에 추가합니다. 표에 없는 파일은 `libQnnSystem.so`로 구성을 읽으므로 추가하지 않아도 열립니다.
@@ -87,6 +99,8 @@ Cohere Transcribe 2 Nano와 Qwen3-ASR의 파일은 앱의 모델 목록에서 �
 | Qwen3-ASR 1.7B | `qwen3-asr-1.7b-npu` |
 | Qwen3-ASR 0.6B | `qwen3-asr-0.6b-npu` |
 | Whisper large-v3-turbo | `whisper-large-v3-turbo-npu` (앱의 모델 목록에서 받음) |
+
+Snapdragon 8 Gen 3에서는 폴더 이름의 끝에 `-v75`를 붙입니다(예: `cohere-transcribe-2.0-nano-npu-v75`). Whisper는 이 세대의 파일을 쓰지 않습니다.
 
 ```powershell
 $adb = ".toolchain\android-sdk\platform-tools\adb.exe"

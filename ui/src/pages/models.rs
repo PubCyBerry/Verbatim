@@ -207,8 +207,8 @@ fn ModelDetail(model: Model, open: RwSignal<bool>) -> impl IntoView {
     let memory =
         (model.memory_bytes > 0).then(|| view! { <Fact label="메모리" value=fmt::bytes(model.memory_bytes) /> });
     // NPU를 쓰지 않아도 기기에 있는 파일은 지울 수 있게 한다.
-    let has_npu = store.watch(move |s| s.npu.is_some() || s.npu_file_note(model).is_some());
-    let npu = move || model.npu.filter(|_| has_npu.get()).map(|npu| view! { <NpuDetail model npu /> });
+    let files = store.watch(move |s| s.npu_of(model).filter(|_| s.npu.is_some() || s.npu_file_note(model).is_some()));
+    let npu = move || files.get().map(|npu| view! { <NpuDetail model npu /> });
     let file_note = store.watch(move |s| s.file_note(model));
     view! {
         <Specs model device />

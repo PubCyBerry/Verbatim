@@ -12,9 +12,17 @@ use crate::{device::Device, rewrite::Writer};
 const HF: &str = "https://huggingface.co";
 const MIB: u64 = 1 << 20;
 
-/// 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. Snapdragon 8 Elite(Galaxy S25)의 NPU에 맞춰 컴파일된 QNN context binary다.
+/// Snapdragon 8 Elite(Galaxy S25)의 NPU 세대. 기기의 NPU를 모를 때도 이것으로 본다.
+pub const HEXAGON_V79: u32 = 79;
+
+/// Snapdragon 8 Gen 3의 NPU 세대.
+pub const HEXAGON_V75: u32 = 75;
+
+/// 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. NPU의 세대마다 따로 컴파일된 QNN context binary이고, 다른 세대에서는 열리지 않는다.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NpuSpec {
+    /// 이 파일을 실행하는 Hexagon의 세대.
+    pub hexagon: u32,
     /// 모델 폴더 아래에서 이 파일을 두는 폴더의 이름. 양자화 수준만 다른 모델은 같은 폴더를 쓴다.
     pub dir_name: &'static str,
     /// 폴더에 있어야 하는 파일. encoder를 여러 구간으로 나눴으면 첫 구간의 파일.
@@ -155,8 +163,8 @@ pub struct ModelSpec {
     /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
     /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
     pub fixed_cost: bool,
-    /// encoder를 NPU에서 실행할 수 있는 모델이면 그 파일.
-    pub npu: Option<&'static NpuSpec>,
+    /// encoder를 NPU에서 실행하는 파일. NPU의 세대마다 하나씩이고, 실행할 수 없는 모델이면 비어 있다.
+    pub npus: &'static [NpuSpec],
     /// 언어 모델이면 그 정보.
     pub writer: Option<&'static WriterSpec>,
 }
@@ -231,6 +239,13 @@ impl Model {
     }
 }
 
+impl Model {
+    /// 이 세대의 NPU에서 encoder를 실행하는 파일.
+    pub fn npu(self, hexagon: u32) -> Option<&'static NpuSpec> {
+        self.0.npus.iter().find(|npu| npu.hexagon == hexagon)
+    }
+}
+
 impl Deref for Model {
     type Target = ModelSpec;
 
@@ -272,61 +287,124 @@ macro_rules! converted {
     };
 }
 
+/// [`converted`]와 같고 Snapdragon 8 Gen 3의 파일이다.
+macro_rules! converted_v75 {
+    ($path:literal) => {
+        concat!(
+            "https://huggingface.co/taehunkim/verbatim-npu-encoders/resolve/",
+            "6c1edaa2ad155fcfdd1b5c43cc56b8a485847d6f",
+            "/sm8650-v75/",
+            $path
+        )
+    };
+}
+
 /// tools/npu가 만드는 파일. Q8_0과 Q4_K_M이 함께 쓴다.
-static COHERE_NPU: NpuSpec =
-    NpuSpec { dir_name: "cohere-transcribe-2.0-npu", file_name: "encoder_0.bin", download: &[], max_threads: Some(4) };
-static COHERE_NANO_NPU: NpuSpec = NpuSpec {
-    dir_name: "cohere-transcribe-2.0-nano-npu",
-    file_name: "encoder_0.bin",
-    download: &[NpuFile {
-        name: "encoder_0.bin",
-        url: converted!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
-        size_bytes: 755_040_256,
-        sha256: "514e1b54abce1520269d51f59e70a430563d2bbd4ad4d46ccf1aaacf9e86fcf7",
-        zip: None,
-    }],
-    max_threads: Some(4),
-};
-static QWEN3_ASR_1_7B_NPU: NpuSpec = NpuSpec {
-    dir_name: "qwen3-asr-1.7b-npu",
-    file_name: "encoder_0.bin",
-    download: &[NpuFile {
-        name: "encoder_0.bin",
-        url: converted!("qwen3-asr-1.7b-npu/encoder_0.bin"),
-        size_bytes: 660_172_800,
-        sha256: "7221325749dfb2196285d2d0338229c05b91e72d8e346f8a67703e3d7b82b551",
-        zip: None,
-    }],
-    max_threads: None,
-};
-static QWEN3_ASR_0_6B_NPU: NpuSpec = NpuSpec {
-    dir_name: "qwen3-asr-0.6b-npu",
-    file_name: "encoder_0.bin",
-    download: &[NpuFile {
-        name: "encoder_0.bin",
-        url: converted!("qwen3-asr-0.6b-npu/encoder_0.bin"),
-        size_bytes: 389_611_520,
-        sha256: "b9c1896a76105fdd9abaf594419e169beb87466f6528cc3bc4c640f51c7b2013",
-        zip: None,
-    }],
-    max_threads: None,
-};
+static COHERE_NPU: [NpuSpec; 2] = [
+    NpuSpec {
+        hexagon: HEXAGON_V79,
+        dir_name: "cohere-transcribe-2.0-npu",
+        file_name: "encoder_0.bin",
+        download: &[],
+        max_threads: Some(4),
+    },
+    NpuSpec {
+        hexagon: HEXAGON_V75,
+        dir_name: "cohere-transcribe-2.0-npu-v75",
+        file_name: "encoder_0.bin",
+        download: &[],
+        max_threads: Some(4),
+    },
+];
+static COHERE_NANO_NPU: [NpuSpec; 2] = [
+    NpuSpec {
+        hexagon: HEXAGON_V79,
+        dir_name: "cohere-transcribe-2.0-nano-npu",
+        file_name: "encoder_0.bin",
+        download: &[NpuFile {
+            name: "encoder_0.bin",
+            url: converted!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
+            size_bytes: 755_040_256,
+            sha256: "514e1b54abce1520269d51f59e70a430563d2bbd4ad4d46ccf1aaacf9e86fcf7",
+            zip: None,
+        }],
+        max_threads: Some(4),
+    },
+    NpuSpec {
+        hexagon: HEXAGON_V75,
+        dir_name: "cohere-transcribe-2.0-nano-npu-v75",
+        file_name: "encoder_0.bin",
+        download: &[NpuFile {
+            name: "encoder_0.bin",
+            url: converted_v75!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
+            size_bytes: 786_190_336,
+            sha256: "27b42eb5c8971182791b55fe4bc278ad399bb0c6d5730b3dd063c5a6b13cf9c8",
+            zip: None,
+        }],
+        max_threads: Some(4),
+    },
+];
+static QWEN3_ASR_1_7B_NPU: [NpuSpec; 2] = [
+    NpuSpec {
+        hexagon: HEXAGON_V79,
+        dir_name: "qwen3-asr-1.7b-npu",
+        file_name: "encoder_0.bin",
+        download: &[NpuFile {
+            name: "encoder_0.bin",
+            url: converted!("qwen3-asr-1.7b-npu/encoder_0.bin"),
+            size_bytes: 660_172_800,
+            sha256: "7221325749dfb2196285d2d0338229c05b91e72d8e346f8a67703e3d7b82b551",
+            zip: None,
+        }],
+        max_threads: None,
+    },
+    NpuSpec {
+        hexagon: HEXAGON_V75,
+        dir_name: "qwen3-asr-1.7b-npu-v75",
+        file_name: "encoder_0.bin",
+        download: &[],
+        max_threads: None,
+    },
+];
+static QWEN3_ASR_0_6B_NPU: [NpuSpec; 2] = [
+    NpuSpec {
+        hexagon: HEXAGON_V79,
+        dir_name: "qwen3-asr-0.6b-npu",
+        file_name: "encoder_0.bin",
+        download: &[NpuFile {
+            name: "encoder_0.bin",
+            url: converted!("qwen3-asr-0.6b-npu/encoder_0.bin"),
+            size_bytes: 389_611_520,
+            sha256: "b9c1896a76105fdd9abaf594419e169beb87466f6528cc3bc4c640f51c7b2013",
+            zip: None,
+        }],
+        max_threads: None,
+    },
+    NpuSpec {
+        hexagon: HEXAGON_V75,
+        dir_name: "qwen3-asr-0.6b-npu-v75",
+        file_name: "encoder_0.bin",
+        download: &[],
+        max_threads: None,
+    },
+];
 
 /// Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
 /// zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
-static WHISPER_NPU: NpuSpec = NpuSpec {
+static WHISPER_NPU: [NpuSpec; 1] = [NpuSpec {
+    hexagon: HEXAGON_V79,
     dir_name: "whisper-large-v3-turbo-npu",
     file_name: "encoder.bin",
     download: &[NpuFile {
         name: "encoder.bin",
         url: "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/whisper_large_v3_turbo/\
-              releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
+                  releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
         size_bytes: 1_752_711_168,
         sha256: "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
         zip: Some(ZipEntry { offset: 245, compressed_bytes: 1_603_810_851 }),
     }],
     max_threads: Some(4),
-};
+}];
 
 static COHERE_Q8_0: ModelSpec = ModelSpec {
     id: "2b-q8_0",
@@ -346,7 +424,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     language_scores: true,
     language_split: false,
     fixed_cost: false,
-    npu: Some(&COHERE_NPU),
+    npus: &COHERE_NPU,
     writer: None,
 };
 
@@ -368,7 +446,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     language_scores: true,
     language_split: false,
     fixed_cost: false,
-    npu: Some(&COHERE_NPU),
+    npus: &COHERE_NPU,
     writer: None,
 };
 
@@ -390,7 +468,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     language_scores: true,
     language_split: true,
     fixed_cost: false,
-    npu: Some(&COHERE_NANO_NPU),
+    npus: &COHERE_NANO_NPU,
     writer: None,
 };
 
@@ -412,7 +490,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: Some(&QWEN3_ASR_1_7B_NPU),
+    npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
 };
 
@@ -434,7 +512,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: Some(&QWEN3_ASR_1_7B_NPU),
+    npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
 };
 
@@ -456,7 +534,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: Some(&QWEN3_ASR_0_6B_NPU),
+    npus: &QWEN3_ASR_0_6B_NPU,
     writer: None,
 };
 
@@ -479,7 +557,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: true,
-    npu: Some(&WHISPER_NPU),
+    npus: &WHISPER_NPU,
     writer: None,
 };
 
@@ -501,7 +579,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: None,
+    npus: &[],
     writer: None,
 };
 
@@ -523,7 +601,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: None,
+    npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Gemma4,
         thinking_seconds: (9, 14),
@@ -555,7 +633,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: None,
+    npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Lfm3,
         thinking_seconds: (5, 16),
@@ -587,7 +665,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: None,
+    npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Qwen3,
         thinking_seconds: (7, 31),
@@ -619,7 +697,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     language_scores: false,
     language_split: false,
     fixed_cost: false,
-    npu: None,
+    npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Raon1,
         thinking_seconds: (3, 8),
@@ -773,22 +851,40 @@ mod tests {
 
     #[test]
     fn npu_files_are_pinned_and_the_one_that_is_looked_for_comes_last() {
-        for npu in ALL.iter().filter_map(|model| model.npu).filter(|npu| npu.can_download()) {
+        for npu in ALL.iter().flat_map(|model| model.npus).filter(|npu| npu.can_download()) {
             assert_eq!(npu.download.last().unwrap().name, npu.file_name);
             for file in npu.download {
                 assert!(file.sha256.len() == 64 && file.size_bytes > 0, "{}", file.url);
                 if let Some((_, path)) = file.url.split_once("/resolve/") {
                     let (revision, path) = path.split_once('/').unwrap();
                     assert!(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()), "{}", file.url);
-                    assert_eq!(path, format!("sm8750-v79/{}/{}", npu.dir_name, file.name));
+                    let soc = if npu.hexagon == HEXAGON_V75 { "sm8650-v75" } else { "sm8750-v79" };
+                    let folder = npu.dir_name.trim_end_matches("-v75");
+                    assert_eq!(path, format!("{soc}/{folder}/{}", file.name));
                 }
             }
         }
     }
 
     #[test]
+    fn each_generation_of_the_npu_has_its_own_folder() {
+        let mut folders = std::collections::HashMap::new();
+        for model in ALL {
+            for npu in model.npus {
+                assert_eq!(model.npu(npu.hexagon), Some(npu), "{} has two files for one generation", model.id);
+                assert_eq!(*folders.entry(npu.dir_name).or_insert(npu.hexagon), npu.hexagon, "{}", npu.dir_name);
+            }
+            // Galaxy S25에서 쓰는 폴더는 이미 받은 파일이 있으므로 바꾸지 않는다.
+            assert_eq!(model.npu(HEXAGON_V79).is_some(), !model.npus.is_empty(), "{}", model.id);
+            assert!(model.npu(HEXAGON_V79).is_none_or(|npu| npu.dir_name.ends_with("-npu")), "{}", model.id);
+            assert_eq!(model.npu(0), None);
+        }
+        assert!(Model::by_id("nano-q8_0").unwrap().npu(HEXAGON_V75).is_some());
+    }
+
+    #[test]
     fn models_that_differ_only_in_quantization_share_the_npu_encoder() {
-        let npu = |id| Model::by_id(id).unwrap().npu.unwrap();
+        let npu = |id| Model::by_id(id).unwrap().npus;
         assert_eq!(npu("2b-q8_0"), npu("2b-q4_k_m"));
         assert_eq!(npu("qwen3-asr-1.7b-q8_0"), npu("qwen3-asr-1.7b-q4_k_m"));
         assert_ne!(npu("2b-q8_0"), npu("nano-q8_0"));

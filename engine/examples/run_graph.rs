@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(bytes.as_chunks().0.iter().copied().map(f32::from_le_bytes).collect())
     };
     let (binary, name) = binary.split_once(':').map_or((binary.as_str(), None), |(path, name)| (path, Some(name)));
-    println!("{}", npu::init(&env::current_dir()?)?);
+    println!("{}", npu::init(&env::current_dir()?)?.name);
     let (outputs, mut times) = npu::run_graph(Path::new(binary), name, read, runs)?;
     let first = times.first().copied().unwrap_or_default();
     times.sort();
