@@ -111,6 +111,13 @@ impl Rect {
         Self { x: self.x + by, y: self.y + by, w: self.w - 2.0 * by, h: self.h - 2.0 * by }
     }
 
+    /// 둘을 모두 담는 가장 작은 것.
+    pub fn around(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (end, foot) = ((self.x + self.w).max(other.x + other.w), (self.y + self.h).max(other.y + other.h));
+        Self { x, y, w: end - x, h: foot - y }
+    }
+
     pub fn shifted(self, dx: f32, dy: f32) -> Self {
         Self { x: self.x + dx, y: self.y + dy, ..self }
     }
@@ -609,5 +616,78 @@ impl Icon {
                 Line(16.2, 11.0),
             ],
         }
+    }
+}
+
+/// 그리는 것을 모두 `fade`만큼 옅게 하고, `center`에서 `scale`배로 그리는 그림판. 여럿을 한 덩어리로 나타내거나 없앤다.
+pub struct Faded<'a> {
+    pub canvas: &'a mut dyn Canvas,
+    pub fade: f32,
+    pub scale: f32,
+    pub center: (f32, f32),
+}
+
+impl Faded<'_> {
+    fn point(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let (cx, cy) = self.center;
+        (cx + (x - cx) * self.scale, cy + (y - cy) * self.scale)
+    }
+
+    fn rect(&self, rect: Rect) -> Rect {
+        let (x, y) = self.point((rect.x, rect.y));
+        Rect::new(x, y, rect.w * self.scale, rect.h * self.scale)
+    }
+}
+
+impl Canvas for Faded<'_> {
+    fn round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.canvas.round_rect(self.rect(rect), radius * self.scale, color.fade(self.fade));
+    }
+
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+        self.canvas.icon(icon, self.point(center), size * self.scale, color.fade(self.fade));
+    }
+
+    fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
+        let steps: Vec<Step> = steps
+            .iter()
+            .map(|step| match *step {
+                Step::Move(x, y) => {
+                    let (x, y) = self.point((x, y));
+                    Step::Move(x, y)
+                }
+                Step::Line(x, y) => {
+                    let (x, y) = self.point((x, y));
+                    Step::Line(x, y)
+                }
+                Step::Curve([a, b, c, d, e, f]) => {
+                    let [(a, b), (c, d), (e, f)] = [(a, b), (c, d), (e, f)].map(|at| self.point(at));
+                    Step::Curve([a, b, c, d, e, f])
+                }
+                Step::Close => Step::Close,
+            })
+            .collect();
+        self.canvas.shape(&steps, round * self.scale, color.fade(self.fade));
+    }
+
+    fn picture(&mut self, rect: Rect, radius: f32) {
+        // 그림은 옅게 그릴 수 없으므로 거의 다 나타났을 때부터 그린다.
+        if self.fade > 0.6 {
+            self.canvas.picture(self.rect(rect), radius * self.scale);
+        }
+    }
+
+    fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color) {
+        let kind = Type { size: kind.size * self.scale, ..kind };
+        self.canvas.text(text, self.point(at), align, kind, color.fade(self.fade));
+    }
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        self.canvas.width(text, kind)
+    }
+
+    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let (fade, scale, center) = (self.fade, self.scale, self.center);
+        self.canvas.clipped(self.rect(rect), &mut |canvas| draw(&mut Faded { canvas, fade, scale, center }));
     }
 }

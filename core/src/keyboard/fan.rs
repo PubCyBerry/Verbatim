@@ -30,8 +30,6 @@ pub struct Fan {
     /// 고리의 안쪽과 바깥쪽 반지름. 안쪽은 마이크 버튼과의 틈의 가운데다.
     inner: f32,
     outer: f32,
-    /// 가로로 늘린 정도.
-    wide: f32,
     /// 마이크 버튼과 고리의 틈.
     gap: f32,
     /// 마이크 버튼의 자리.
@@ -40,12 +38,12 @@ pub struct Fan {
 
 impl Fan {
     /// `room`의 가운데에 놓는다. `lean`은 옆면에 붙은 정도로, -1이면 왼쪽이고 1이면 오른쪽이다. `most`는 가장 큰 반지름이다.
-    pub fn new(room: Rect, lean: f32, most: f32, wide: f32, gap: f32) -> Self {
+    pub fn new(room: Rect, lean: f32, most: f32, gap: f32) -> Self {
         let aside = lean.abs().min(1.0);
         let (cx, cy) = room.center();
         let outer = (room.h / 2.0).min(most);
         let inner = outer * (1.0 - THICK) - gap / 2.0;
-        let half = (outer * (1.0 - THICK) - gap) * wide;
+        let half = outer * (1.0 - THICK) - gap;
         let (left, right) = (cx - half, cx + half);
         let (left, right) = match lean < 0.0 {
             true => (mix(left, room.x, aside), mix(right, room.x + half, aside)),
@@ -57,9 +55,8 @@ impl Fan {
             to: -90.0 + 180.0 * lean.clamp(0.0, 1.0),
             inner,
             outer,
-            wide,
             gap,
-            disc: Rect::new(left, cy - half / wide, right - left, 2.0 * half / wide),
+            disc: Rect::new(left, cy - half, right - left, 2.0 * half),
         }
     }
 
@@ -69,13 +66,13 @@ impl Fan {
 
     /// 고리가 차지하는 자리.
     pub fn area(&self) -> Rect {
-        let ((x, y), w) = (self.center, self.outer * self.wide);
-        Rect::new(x - w, y - self.outer, 2.0 * w, 2.0 * self.outer)
+        let ((x, y), r) = (self.center, self.outer);
+        Rect::new(x - r, y - r, 2.0 * r, 2.0 * r)
     }
 
     fn point(&self, radius: f32, angle: f32) -> (f32, f32) {
         let (sin, cos) = angle.to_radians().sin_cos();
-        (self.center.0 + radius * self.wide * cos, self.center.1 - radius * sin)
+        (self.center.0 + radius * cos, self.center.1 - radius * sin)
     }
 
     fn slice(&self, index: usize) -> (f32, f32) {
@@ -96,13 +93,13 @@ impl Fan {
         let angle = mix(40.0, 140.0, (self.to + 90.0) / 180.0);
         let (sin, cos) = angle.to_radians().sin_cos();
         let away = self.outer + self.gap + size / 2.0;
-        let (x, y) = (self.center.0 + (away + self.outer * (self.wide - 1.0)) * cos, self.center.1 - away * sin);
+        let (x, y) = (self.center.0 + away * cos, self.center.1 - away * sin);
         Rect::new(x - size / 2.0, y - size / 2.0, size, size)
     }
 
     /// 점에 있는 버튼. 틈을 누르면 가까운 버튼이다.
     pub fn at(&self, x: f32, y: f32) -> Option<usize> {
-        let (dx, dy) = ((x - self.center.0) / self.wide, self.center.1 - y);
+        let (dx, dy) = (x - self.center.0, self.center.1 - y);
         let radius = dx.hypot(dy);
         if !(self.inner..=self.outer + self.gap).contains(&radius) {
             return None;
@@ -119,7 +116,7 @@ impl Fan {
 
     /// 마이크 버튼을 누른 것인지 여부.
     pub fn is_disc(&self, x: f32, y: f32) -> bool {
-        let (dx, dy) = ((x - self.center.0) / self.wide, y - self.center.1);
+        let (dx, dy) = (x - self.center.0, y - self.center.1);
         dx.hypot(dy) < self.inner
     }
 
@@ -175,7 +172,7 @@ impl Fan {
         let ((x1, y1), (x2, y2)) = (self.point(radius, a), self.point(radius, b));
         let along = |angle: f32| {
             let (sin, cos) = angle.to_radians().sin_cos();
-            (-radius * self.wide * sin * reach, -radius * cos * reach)
+            (-radius * sin * reach, -radius * cos * reach)
         };
         let ((ax, ay), (bx, by)) = (along(a), along(b));
         Step::Curve([x1 + ax, y1 + ay, x2 - bx, y2 - by, x2, y2])
@@ -212,7 +209,7 @@ mod tests {
     const ROOM: Rect = Rect { x: 6.0, y: 4.0, w: 348.0, h: 192.0 };
 
     fn fan(lean: f32) -> Fan {
-        Fan::new(ROOM, lean, 110.0, 1.0, 5.0)
+        Fan::new(ROOM, lean, 110.0, 5.0)
     }
 
     #[test]

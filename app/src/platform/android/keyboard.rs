@@ -52,7 +52,7 @@ use verbatim_core::{
         },
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
     },
-    keys::{Action, Cursor, Editor, Hangul, Swiped},
+    keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
     phrases::{self, Phrase},
     polish,
     record::Source,
@@ -111,6 +111,8 @@ struct Keyboard {
     spot: Option<Spot>,
     /// 고리를 띄워 입력란의 자리를 받고 있는지 여부.
     floats: bool,
+    /// 뒤로 가기를 먼저 받고 있는지 여부.
+    catches: bool,
     /// 커서의 자리를 알려 달라고 했는지 여부.
     placed: bool,
     /// 다시 열린 웹의 칸이 받아쓰던 칸인지, 커서의 자리가 오기를 기다린다. 그동안 온 결과는 `missed`에 둔다.
@@ -571,6 +573,7 @@ impl Keyboard {
             hint: String::new(),
             spot: None,
             floats: false,
+            catches: false,
             placed: false,
             placing: None,
             struck: None,
@@ -635,6 +638,8 @@ impl Keyboard {
         self.keep_screen_on(env, matches!(last.scene.face(), Face::Listening { .. }))?;
         (self.voice, self.field, self.site, self.typing) = (last.voice, last.field, last.site, last.typing);
         (self.ours, self.tail, self.stale, self.renewed) = (last.ours, last.tail, last.stale, true);
+        // 등록은 서비스에 남아 있다. 다시 등록하면 둘이 쌓여, 닫은 뒤에도 하나가 뒤로 가기를 받는다.
+        self.catches = last.catches;
         (self.turn, self.missed, self.link, self.readable) = (last.turn, last.missed, last.link, last.readable);
         (self.dropped, self.hint) = (last.dropped, last.hint);
         self.accepted = last.accepted;
@@ -1237,6 +1242,31 @@ impl Keyboard {
     /// 웹의 칸에서 커서의 자리를 알려 달라고 한다. 말한 글이 보이면 그 글로 가릴 수 있으므로 그만 받는다.
     ///
     /// 마이크를 누를 때 앱이 멈춰 있으면 그때는 물어도 답이 없으므로, 듣지 않는 동안에도 받아 둔다.
+    /// 고리를 띄운 동안에는 뒤로 가기를 먼저 받아 [`on_request_hide`]로 닫는다. Android 17의 시스템은 키보드에 알리지 않고 바로 밀어서, 옅어지게 할
+    /// 틈이 없다.
+    fn catch_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let catches = self.view.is_raised() && !self.closed;
+        if catches == self.catches { Ok(()) } else { self.set_back(env, catches) }
+    }
+
+    /// 뒤로 가기를 먼저 받게 등록하거나 푼다.
+    fn set_back(&mut self, env: &mut JNIEnv, catches: bool) -> JniResult<()> {
+        // 시스템이 등록하는 OnBackInvokedDispatcher.PRIORITY_DEFAULT보다 먼저 받는다.
+        const FIRST: i32 = 1;
+        let dialog = env.call_method(&self.service, "getWindow", "()Landroid/app/Dialog;", &[])?.l()?;
+        let window = env.call_method(&dialog, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let form = "()Landroid/window/OnBackInvokedDispatcher;";
+        let back = env.call_method(&window, "getOnBackInvokedDispatcher", form, &[])?.l()?;
+        self.catches = catches;
+        if catches {
+            let arguments = [JValue::Int(FIRST), (&self.service).into()];
+            let form = "(ILandroid/window/OnBackInvokedCallback;)V";
+            return env.call_method(&back, "registerOnBackInvokedCallback", form, &arguments)?.v();
+        }
+        let form = "(Landroid/window/OnBackInvokedCallback;)V";
+        env.call_method(&back, "unregisterOnBackInvokedCallback", form, &[(&self.service).into()])?.v()
+    }
+
     fn watch_caret(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let unseen = self.typing.as_ref().is_some_and(Typing::is_unseen);
         let useful = if self.hears() { unseen } else { !self.closed && !self.field.password };
@@ -2732,6 +2762,11 @@ impl Keyboard {
                 controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
                 Ok(())
             }
+            Order::Grip(grip) => {
+                let gestures = controller().view.settings().gestures;
+                controller().change([Change::Gestures(Gestures { grip, ..gestures })]);
+                Ok(())
+            }
             Order::Tap(tap) => self.buzz(env, Feel::Tap(tap)),
             Order::Feel(haptic) => self.buzz(env, Feel::Haptic(haptic)),
         }
@@ -2807,6 +2842,11 @@ impl Keyboard {
         let turned = self.turn.open(uptime());
         let parted = self.parting.take().is_some();
         let turned = turned | parted;
+        if self.closed {
+            self.scene.arrive_anew();
+        } else {
+            self.scene.stay(uptime());
+        }
         self.closed = false;
         ended?;
         let link = self.connection(env)?;
@@ -2973,6 +3013,7 @@ impl Keyboard {
         if !stays {
             self.scene.move_on();
         }
+        self.scene.set_grounded(self.ours);
         self.scene.open(editor, &before, cursor, enter, voice);
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
@@ -3345,6 +3386,58 @@ extern "system" fn on_configure_window(
     }
 }
 
+/// 고리를 띄운 동안 뒤로 가기를 눌렀다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onBackInvoked")]
+extern "system" fn on_back(mut env: JNIEnv, service: JObject) {
+    if peek(|keyboard| keyboard.closed) != Some(false) {
+        // 풀지 못한 등록이 남았다. 앱의 뒤로 가기를 더 막지 않게 푼다.
+        with_keyboard(&mut env, |keyboard, env| keyboard.set_back(env, false));
+        return;
+    }
+    if let Err(e) = call(&mut env, &service, "requestHideSelf", "(I)V", &[JValue::Int(0)]) {
+        error!("Verbatim", "keyboard: {}", describe(&mut env, e));
+    }
+}
+
+/// 키보드를 닫아 달라는 부탁. 떠 있는 고리는 점으로 줄어든 뒤에 시스템에 넘긴다. 시스템이 먼저 밀면 줄어드는 것이 밀리는 것과 섞인다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_requestHideSelf")]
+extern "system" fn on_request_hide(mut env: JNIEnv, service: JObject, flags: jint) {
+    /// 이만큼(ms) 지나도 닫히지 않았으면 다시 보인다.
+    const REFUSED: u64 = 600;
+    let mut leaves = false;
+    with_keyboard(&mut env, |keyboard, env| {
+        leaves = keyboard.scene.is_floating() && !keyboard.closed;
+        if leaves {
+            keyboard.scene.fade_away(uptime());
+            keyboard.view.invalidate(env)?;
+        }
+        Ok(())
+    });
+    if !leaves {
+        run_parent(&mut env, &service, "requestHideSelf", "(I)V", &[JValue::Int(flags)]);
+        return;
+    }
+    post(Scene::LEAVING, move |env| {
+        // 그 사이에 다시 열렸으면 닫지 않는다.
+        let service =
+            peek(|keyboard| (!keyboard.closed && !keyboard.scene.is_floating()).then(|| keyboard.service.clone()));
+        if let Some(Some(service)) = service {
+            run_parent(env, &service, "requestHideSelf", "(I)V", &[JValue::Int(flags)]);
+        }
+        Ok(())
+    });
+    post(Scene::LEAVING + REFUSED, |env| {
+        with_keyboard(env, |keyboard, env| {
+            if keyboard.closed {
+                return Ok(());
+            }
+            keyboard.scene.stay(uptime());
+            keyboard.view.invalidate(env)
+        });
+        Ok(())
+    });
+}
+
 /// 띄운 고리의 뒤로 앱이 보이고 눌리게, 키보드가 가리는 높이를 직접 알린다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onComputeInsets")]
 extern "system" fn on_compute_insets(mut env: JNIEnv, service: JObject, insets: JObject) {
@@ -3446,6 +3539,15 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
             controller().abandon_typing();
             controller().settle_typing();
         })?;
+        if keyboard.catches {
+            // 다른 앱으로 넘어왔으면 등록은 아직 앞의 앱에 있다. 연결이 바뀌기 전인 지금 풀어야 거기에 남지 않는다.
+            keyboard.set_back(env, false)?;
+        }
+        // 시스템은 이 뒤에 새 앱으로 연결을 바꾼다.
+        post(0, |env| {
+            with_keyboard(env, |keyboard, env| keyboard.catch_back(env));
+            Ok(())
+        });
         keyboard.let_go();
         if keyboard.first {
             keyboard.turn.show(uptime());
@@ -3514,7 +3616,10 @@ extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, inf
             && let Some((top, bottom)) = read_editor(env, &info)?
         {
             let base = keyboard.view.top_on_screen(env)? + keyboard.scene.headroom();
-            keyboard.scene.set_editor(top - base, bottom - base);
+            let caret =
+                read_caret(env, &info)?.map(|caret| caret.rows()).map(|(top, bottom)| (top - base, bottom - base));
+            keyboard.scene.set_editor((top - base, bottom - base), caret, uptime());
+            keyboard.arm();
             if keyboard.scene.take_dirty() {
                 keyboard.view.invalidate(env)?;
             }
@@ -3683,8 +3788,11 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     }
     with_keyboard(env, |keyboard, env| {
         (keyboard.closed, keyboard.armed) = (true, None);
+        let [near, far, space] = keyboard.scene.hand_measures();
+        info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
         let ended = if waits || parting.is_some() { Ok(()) } else { keyboard.finish(env) };
         let finished = keyboard.finish_hand(env).and(ended);
+        let finished = finished.and(keyboard.catch_back(env));
         keyboard.scene.keys().leave();
         keyboard.scene.cancel(uptime());
         keyboard.scene.take_orders();

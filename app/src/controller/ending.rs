@@ -119,7 +119,11 @@ impl Controller {
                 self.mark_ended(None);
                 self.ask_end(None);
             }
-            Action::Pause => info!("Verbatim", "nobody answered, so the dictation pauses"),
+            Action::Pause => {
+                info!("Verbatim", "nobody answered, so the dictation pauses");
+                // 알림을 꺼 두었어도 앱을 열면 까닭을 안다.
+                self.view.notice("회의가 끝난 것 같아 멈췄습니다");
+            }
         }
     }
 

@@ -12,9 +12,9 @@ pub enum Side {
 }
 
 /// 판단에 쓰는 최근의 횟수.
-const RECENT: usize = 12;
+const RECENT: usize = 8;
 /// 이만큼 모이기 전에는 판단하지 않는다.
-const ENOUGH: usize = 6;
+const ENOUGH: usize = 4;
 /// 이보다 오래 걸렸으면 생각하느라 쉰 것이다(ms).
 const REST: u64 = 900;
 /// 가까운 키와 먼 키의 거리. 판의 폭이 1이다.
@@ -80,6 +80,11 @@ impl Hands {
     /// 다른 키를 눌러 이어 친 것이 끊겼다.
     pub fn pause(&mut self) {
         self.last = None;
+    }
+
+    /// 판단에 쓴 값. 가까운 키와 먼 키의 시간(ms), 띄어쓰기를 누른 자리다. 누른 글자는 들어 있지 않다.
+    pub fn measures(&self) -> [Option<f32>; 3] {
+        [middle(&self.near), middle(&self.far), middle(&self.spaces)]
     }
 
     /// 한 손으로 치고 있으면 그 손. 두 손이거나 확실하지 않으면 `None`이다.

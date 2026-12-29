@@ -17,6 +17,13 @@ pub const GLIDE: Spring = Spring::new(340, 1.0);
 /// 마이크 버튼과 듣는 동안의 막대가 서로 바뀔 때.
 pub const MORPH: Spring = Spring::new(380, 0.86);
 
+/// 손으로 던진 것이 멈출 자리까지 미끄러져 갈 때. 손을 뗀 빠르기를 이어받고, 튕기지 않는다.
+pub const SLIDE: Spring = Spring::new(460, 1.0);
+
+/// 떠 있는 것이 점에서 커지며 나타날 때와 점으로 줄어들며 사라질 때.
+pub const COME: Spring = Spring::new(420, 1.0);
+pub const LEAVE: Spring = Spring::new(300, 1.0);
+
 /// 나타날 때와 사라질 때 투명도가 바뀌는 시간. 사라지는 것은 더 볼 일이 없으므로 먼저 비켜 준다.
 pub const FADE_IN: Duration = Duration::from_millis(180);
 pub const FADE_OUT: Duration = Duration::from_millis(110);

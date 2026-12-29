@@ -73,11 +73,14 @@ pub const CLASSES: [Class; 23] = [
     Class {
         name: "dev/verbatim/demo/VoiceKeyboard",
         parent: "android/inputmethodservice/InputMethodService",
+        interfaces: &["android/window/OnBackInvokedCallback"],
         methods: &[
             ("onCreate", "()V"),
             ("onCreateInputView", "()Landroid/view/View;"),
             ("onEvaluateFullscreenMode", "()Z"),
             ("onConfigureWindow", "(Landroid/view/Window;ZZ)V"),
+            ("requestHideSelf", "(I)V"),
+            ("onBackInvoked", "()V"),
             ("onComputeInsets", "(Landroid/inputmethodservice/InputMethodService$Insets;)V"),
             ("onStartInput", "(Landroid/view/inputmethod/EditorInfo;Z)V"),
             ("onStartInputView", "(Landroid/view/inputmethod/EditorInfo;Z)V"),

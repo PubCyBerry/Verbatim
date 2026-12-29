@@ -227,7 +227,7 @@ fn the_keys_of_both_boards_stay_while_the_boards_change() {
     press(&mut scene, Target::Board, 1000, 30);
     // 큰 마이크 버튼이 위의 줄로 날아가 앉는다.
     let flying = scene.bar(1060);
-    assert!(scene.shown.at(1060) == 1.0 && flying.y < voice.y && flying.y > 10.0, "{flying:?}");
+    assert!(scene.shown.at(1060) == 1.0 && flying.w < voice.w && flying.h < voice.h, "{flying:?}");
     // 판의 키는 바로 눌리고, 보이는 것만 이어서 바뀐다.
     assert!(scene.turn.at(1040) < 0.2 && scene.moves(1040));
     let letter = key(&mut scene, Code::Char('ㅎ'));
@@ -622,7 +622,9 @@ fn copied_text_is_pasted_with_one_press() {
         let paste = rect(&scene, Target::Paste, 0);
         for node in scene.nodes(0).iter().filter(|node| node.target != Target::Paste) {
             let Rect { x, y, w, .. } = node.rect;
-            assert!(y >= 44.0 || x + w <= paste.x || x >= paste.x + paste.w, "{node:?}");
+            let ringed = voice
+                && (node.rect.center().0 - paste.center().0).hypot(node.rect.center().1 - paste.center().1) >= 38.0;
+            assert!(y >= 44.0 || ringed || x + w <= paste.x || x >= paste.x + paste.w, "{node:?}");
         }
         scene.set_copied(false);
         assert!(!shown(&scene));
@@ -1131,12 +1133,16 @@ fn everything_stays_inside_and_can_be_reached() {
                 scene.set_fixable(true, true);
                 scene.set_face(face.clone(), 0);
                 let height = scene.height();
+                assert!(height + scene.headroom() < shape.screen, "{shape:?}");
                 assert!(height < shape.screen * 0.62, "{height} of {}", shape.screen);
                 for node in scene.nodes(5000) {
                     let Rect { x, y, w, h } = node.rect;
                     let [left, right, _] = shape.insets;
                     assert!(x >= left - 0.1 && x + w <= shape.width - right + 0.1, "{node:?}");
-                    assert!(y >= 0.0 && y + h <= height + 0.1 && w >= 24.0 && h >= 26.0, "{node:?} of {shape:?}");
+                    assert!(
+                        y >= -scene.headroom() && y + h <= height + 0.1 && w >= 24.0 && h >= 26.0,
+                        "{node:?} of {shape:?}"
+                    );
                 }
             }
         }
@@ -1260,9 +1266,9 @@ fn a_fixed_text_can_be_restored() {
         assert!(!orders.iter().any(|order| matches!(order, Order::Undo | Order::Unfix | Order::Type(_))), "{orders:?}");
         scene.set_undo(true);
         assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
-        // 알림이 보이는 동안에는 되돌리지 않는다.
+        // 알림은 고리의 밖에 있으므로 그동안에도 되돌릴 수 있다.
         scene.notify("'회의'를 찾지 못했습니다".to_owned(), 0);
-        assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Undo));
+        assert!(scene.nodes(0).iter().any(|node| node.target == Target::Undo));
         assert!(scene.wake().is_some());
         scene.tick(5000);
         assert!(rect(&scene, Target::Undo, 5000).w > 0.0);
@@ -1408,7 +1414,7 @@ fn thinking_can_be_stopped() {
     scene.set_opening(true);
     assert!(scene.take_dirty());
     let targets: Vec<Target> = scene.nodes(1000).iter().filter(|node| !node.types).map(|node| node.target).collect();
-    assert_eq!(targets, [Target::Cease]);
+    assert_eq!(targets, [Target::Board, Target::Cease]);
     assert!(has(&press(&mut scene, Target::Cease, 1000, 30), &Order::Cease));
     scene.rest(1050);
     // 두 번 눌러도 마이크가 켜지지 않는다.
@@ -2368,13 +2374,15 @@ fn the_ring_floats_above_the_app_for_a_single_hand() {
         scene.draw(&mut Texts::default(), 6000);
         assert_eq!(scene.footprint(6000), None);
     }
-    // 두 손이거나 자판이거나 낮은 화면이면 띄우지 않는다.
-    for (grip, voice, screen) in [(Grip::Off, true, 780.0), (Grip::Right, false, 780.0), (Grip::Right, true, 360.0)] {
-        let mut scene = gripped(grip, voice);
-        scene.resize(Shape { screen, ..SHAPE });
-        scene.nodes(0);
-        assert!(scene.footprint(0).is_none());
-    }
+    // 두 손이면 가운데에 띄우고, 자판은 띄우지 않는다.
+    let mut scene = gripped(Grip::Off, true);
+    let ring = scene.footprint(0).expect("it floats")[0];
+    assert!((ring.center().0 - SHAPE.width / 2.0).abs() < 0.1);
+    // 듣는 동안의 파형은 오른쪽에만 있다.
+    scene.set_face(LISTENING, 0);
+    let wave = scene.footprint(0).expect("it floats")[1];
+    assert!(wave.x > SHAPE.width / 2.0 && wave.x + wave.w <= SHAPE.width);
+    assert_eq!(gripped(Grip::Right, false).footprint(0), None);
 }
 
 #[test]
@@ -2438,24 +2446,41 @@ fn the_ring_stays_clear_of_the_send_button() {
     // 입력란의 자리를 모르면 넉넉히 띄운다.
     let usual = under(&mut scene, 0);
     assert!(usual >= 80.0, "{usual}");
-    let foot = scene.stage().h;
+    let foot = scene.height();
     // 입력란이 늘어나는 만큼 올라가고, 줄면 내려온다.
     for (i, height) in [52.0, 96.0, 140.0, 52.0].into_iter().enumerate() {
         let now = 5000 * (i as u64 + 1);
-        scene.set_editor(foot - height, foot - 8.0);
+        scene.set_editor((foot - height, foot - 8.0), None, now);
         let under = under(&mut scene, now);
         // 마이크 버튼도 함께 간다.
         let (bar, ring) = (scene.bar(now + 3000), scene.footprint(now + 3000).expect("it floats")[0]);
         assert!((bar.center().1 - ring.center().1).abs() < 1.0, "{bar:?} {ring:?}");
         assert!((under - height - 10.0).abs() < 1.0, "{height}: {under}");
     }
-    // 화면을 가득 채운 입력란과, 앱이 내려오기 전의 자리는 쓰지 않는다.
-    for (top, bottom) in [(-500.0, foot - 4.0), (-70.0, -10.0)] {
-        scene.set_editor(top, bottom);
-        assert!((under(&mut scene, 40_000) - 62.0).abs() < 1.0);
+    // 앱이 내려오기 전의 자리는 쓰지 않는다. 새 자리가 오지 않으면 거기에 있는 칸이다.
+    scene.set_editor((-70.0, -10.0), None, 40_000);
+    assert!((under(&mut scene, 40_000) - 62.0).abs() < 1.0);
+    assert_eq!(scene.wake(), Some(40_300));
+    scene.tick(40_300);
+    assert!((under(&mut scene, 41_000) - 12.0).abs() < 1.0);
+    // 화면을 가득 채운 입력란이거나 위에 있는 찾기 칸이면 낮게 둔다.
+    for (top, bottom) in [(-500.0, foot - 4.0), (-500.0, -450.0)] {
+        scene.set_editor((foot - 52.0, foot - 8.0), None, 44_000);
+        scene.set_editor((top, bottom), None, 44_100);
+        assert!((under(&mut scene, 45_000) - 12.0).abs() < 1.0);
     }
     // 가장 높이 띄워도 비워 둔 곳을 넘지 않는다.
-    scene.set_editor(foot - 170.0, foot);
+    // 화면을 가득 채운 입력란에서 아래쪽 줄에 적으면 그 줄을 피한다.
+    scene.set_editor((-500.0, foot - 4.0), Some((foot - 120.0, foot - 100.0)), 46_000);
+    assert!((under(&mut scene, 47_000) - 130.0).abs() < 1.0);
+    // 가운데쯤의 칸도 가리지 않는다.
+    scene.set_editor((foot - 200.0, foot - 160.0), None, 48_000);
+    assert!((under(&mut scene, 48_500) - 210.0).abs() < 1.0);
+    scene.set_editor((foot - 260.0, foot - 215.0), None, 48_600);
+    scene.tick(48_900);
+    assert!((under(&mut scene, 49_000) - 12.0).abs() < 1.0);
+    scene.set_editor((foot - 243.0, foot - 190.0), None, 49_500);
+    scene.tick(49_800);
     under(&mut scene, 50_000);
     assert!(scene.footprint(60_000).expect("it floats")[0].y >= -scene.headroom());
 }
@@ -2465,9 +2490,9 @@ fn the_ring_stays_clear_of_the_send_button() {
 fn the_ring_and_the_microphone_never_part() {
     let steps: [fn(&mut Scene, u64); 9] = [
         |scene, now| scene.set_gestures(Gestures { grip: Grip::Right, ..Gestures::default() }, now),
-        |scene, _| scene.set_editor(scene.stage().h - 140.0, scene.stage().h - 8.0),
+        |scene, now| scene.set_editor((scene.stage().h - 140.0, scene.stage().h - 8.0), None, now),
         |scene, now| scene.set_face(LISTENING, now),
-        |scene, _| scene.set_editor(scene.stage().h - 52.0, scene.stage().h - 8.0),
+        |scene, now| scene.set_editor((scene.stage().h - 52.0, scene.stage().h - 8.0), None, now),
         |scene, now| scene.set_face(Face::Transcribing, now),
         |scene, now| scene.set_gestures(Gestures { grip: Grip::Left, ..Gestures::default() }, now),
         |scene, now| scene.set_face(Face::Ready, now),
@@ -2489,4 +2514,213 @@ fn the_ring_and_the_microphone_never_part() {
             }
         }
     }
+}
+
+/// 고리를 `from`에서 `by`만큼 끌어, 마지막 80 ms 동안 `flick`만큼 던진다.
+fn throw_ring(scene: &mut Scene, from: (f32, f32), by: f32, flick: f32, now: u64) -> Vec<Order> {
+    let (x, y) = from;
+    scene.down(0, x, y, now);
+    for i in 1..=20 {
+        scene.drag(0, x + by * i as f32 / 20.0, y, now + i * 16);
+    }
+    // 잠깐 멈췄다가 던진다.
+    let start = now + 520;
+    scene.drag(0, x + by, y, start);
+    for i in 1..=5 {
+        scene.drag(0, x + by + flick * i as f32 / 5.0, y, start + i * 16);
+    }
+    scene.up(0, x + by + flick, y, start + 81);
+    scene.take_orders()
+}
+
+#[test]
+fn the_ring_slides_to_the_side_it_is_thrown_to() {
+    let place = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].center().0;
+    // 천천히 놓으면 가까운 곳으로, 던지면 던진 쪽으로 간다.
+    for (by, flick, grip) in [
+        (150.0, 0.0, Grip::Right),
+        (-150.0, 0.0, Grip::Left),
+        (40.0, 60.0, Grip::Right),
+        (-40.0, -60.0, Grip::Left),
+        (50.0, 0.0, Grip::Off),
+    ] {
+        let mut scene = open(TEXT, true);
+        let from = rect(&scene, Target::Board, 0).center();
+        let orders = throw_ring(&mut scene, from, by, flick, 1000);
+        assert!(
+            !orders.iter().any(|order| matches!(order, Order::Type(_) | Order::Stop | Order::Listen)),
+            "{orders:?}"
+        );
+        assert_eq!(scene.keys().gestures().grip, grip, "{by} {flick}");
+        assert_eq!(has(&orders, &Order::Grip(grip)), grip != Gestures::default().grip);
+        let to = match grip {
+            Grip::Left => 0.0..60.0,
+            Grip::Right => 300.0..360.0,
+            _ => 170.0..190.0,
+        };
+        assert!(to.contains(&place(&scene, 4000)), "{grip:?} {}", place(&scene, 4000));
+        // 손을 뗀 자리에서 튀지 않고 이어서 가고, 지나쳤다 돌아오지 않는다.
+        let mut last = scene.bar(1601).center().0;
+        for now in (1601..2400).step_by(8) {
+            let at = scene.bar(now).center().0;
+            assert!((at - last).abs() < 24.0, "{grip:?} {now}: {last} {at}");
+            last = at;
+        }
+        assert!(!scene.moves(4000));
+    }
+}
+
+#[test]
+fn the_ring_follows_the_finger_and_can_be_carried_from_the_microphone() {
+    let mut scene = open(TEXT, true);
+    let (x, y) = rect(&scene, Target::Mic, 0).center();
+    scene.down(0, x, y, 1000);
+    assert!(has(&scene.take_orders(), &Order::Listen));
+    let start = scene.bar(1000).center().0;
+    scene.drag(0, x - 40.0, y, 1200);
+    // 듣기 시작한 것은 그만둔다.
+    assert!(has(&scene.take_orders(), &Order::Discard));
+    scene.drag(0, x - 120.0, y, 1400);
+    let moved = start - scene.bar(1400).center().0;
+    assert!((60.0..125.0).contains(&moved), "{moved}");
+    scene.cancel(1500);
+    assert!(!scene.is_carried());
+    // 누르고 말하는 동안에는 손가락이 움직여도 끌리지 않는다.
+    let mut scene = open(TEXT, true);
+    scene.down(0, x, y, 1000);
+    scene.set_face(LISTENING, 1100);
+    scene.drag(0, x - 60.0, y, 4000);
+    assert!(!scene.is_carried());
+    scene.up(0, x - 60.0, y, 4100);
+    let orders = scene.take_orders();
+    assert!(has(&orders, &Order::Stop) && !has(&orders, &Order::Discard));
+    // 살짝 흔들린 것은 누른 것이고, 지우기를 누르고 있을 때는 끌지 않는다.
+    let mut scene = open(TEXT, true);
+    let (x, y) = rect(&scene, Target::Board, 0).center();
+    scene.down(0, x, y, 1000);
+    scene.drag(0, x + 8.0, y, 1050);
+    scene.up(0, x + 8.0, y, 1080);
+    assert!(matches!(scene.keys().board().layer, Layer::Letters(_)));
+    let mut scene = open(TEXT, true);
+    let erase = key(&mut scene, Code::Delete);
+    let (x, y) = rect(&scene, erase, 0).center();
+    scene.down(0, x, y, 1000);
+    scene.drag(0, x - 60.0, y, 1200);
+    assert!(!scene.is_carried());
+}
+
+#[test]
+fn the_ring_comes_and_goes_as_one() {
+    let alpha = |scene: &Scene, now| {
+        let mut strokes = Strokes::default();
+        scene.draw(&mut strokes, now);
+        // 마이크 버튼의 진하기. 맨 끝의 여덟 자리가 색이다.
+        let button = strokes.0.iter().rfind(|(_, stroke)| stroke.starts_with("그림 Mic")).expect("it is drawn");
+        u8::from_str_radix(&button.1[button.1.len() - 8..button.1.len() - 6], 16).unwrap()
+    };
+    let mut scene = open(TEXT, true);
+    scene.arrive_anew();
+    // 열리는 동안 자리를 셈해도 나타나기 시작하지 않는다.
+    scene.nodes(0);
+    assert!(scene.moves(1000));
+    assert_eq!(alpha(&scene, 1000), 0);
+    let shown: Vec<u8> = (1000..1500).step_by(16).map(|now| alpha(&scene, now)).collect();
+    assert!(shown.is_sorted() && shown[5] < 40 && shown[10] > 40 && *shown.last().unwrap() == 255, "{shown:?}");
+    // 닫히기 시작하면 시스템이 다 밀기 전에 사라지고, 닫히지 않았으면 돌아온다.
+    scene.fade_away(3000);
+    assert!(alpha(&scene, 3000 + Scene::LEAVING) < 60 && !scene.is_floating());
+    // 사라지는 고리는 눌리지 않는다.
+    let (x, y) = rect(&scene, Target::Mic, 3100).center();
+    scene.down(0, x, y, 3100);
+    scene.up(0, x, y, 3130);
+    assert_eq!(scene.take_orders(), []);
+    scene.stay(3700);
+    assert_eq!(alpha(&scene, 5000), 255);
+    // 우리 앱처럼 입력란의 자리를 모르면 띄우지 않는다.
+    let mut scene = Scene::new(Memory::default());
+    scene.resize(SHAPE);
+    scene.set_grounded(true);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
+    assert_eq!(scene.footprint(0), None);
+}
+
+#[test]
+fn a_finger_going_for_stop_does_not_send_the_text() {
+    let sends = |scene: &mut Scene, now| {
+        let (x, y) = scene.fan().spot(5).center();
+        scene.down(0, x, y, now);
+        scene.up(0, x, y, now + 30);
+        scene.take_orders().iter().any(|order| matches!(order, Order::Type(_)))
+    };
+    // 멈추려는 순간 답이 오거나, 다른 까닭으로 듣기가 끝났다.
+    for thinks in [true, false] {
+        for (late, sent) in [(50, false), (800, false), (1100, true)] {
+            let mut scene = open(TEXT, true);
+            if thinks {
+                scene.think("공손하게".to_owned(), 1000);
+                scene.set_fixing(None, 5000);
+                scene.rest(5000);
+            } else {
+                scene.set_face(LISTENING, 1000);
+                scene.set_face(Face::Ready, 5000);
+            }
+            assert_eq!(sends(&mut scene, 5000 + late), sent, "{thinks} {late}");
+        }
+    }
+}
+
+#[test]
+fn carrying_the_ring_never_throws_words_away() {
+    let discards = |scene: &mut Scene| has(&scene.take_orders(), &Order::Discard);
+    // 받아쓸 수 없어 듣지 않았으면 버릴 것도 없다. 앞서 받아쓴 글이 지워지면 안 된다.
+    let mut scene = open(TEXT, true);
+    scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
+    let (x, y) = rect(&scene, Target::Mic, 1000).center();
+    scene.down(0, x, y, 1000);
+    scene.drag(0, x + 60.0, y, 1200);
+    assert!(scene.is_carried() && !discards(&mut scene));
+    // 한마디라도 들었으면 끌지 않는다.
+    let mut scene = open(TEXT, true);
+    scene.down(0, x, y, 1000);
+    scene.set_face(LISTENING, 1050);
+    scene.level(crate::ipc::Level { db: -20.0, voice: true }, 1200);
+    scene.drag(0, x + 60.0, y, 1300);
+    assert!(!scene.is_carried() && !discards(&mut scene));
+    // 시스템이 취소하면 끌기 전의 자리로 돌아가고, 끄는 동안 닿은 다른 손가락은 듣기를 시작하지 않는다.
+    let mut scene = open(TEXT, true);
+    let (x, y) = rect(&scene, Target::Board, 0).center();
+    let place = scene.bar(0).center().0;
+    scene.down(0, x, y, 1000);
+    scene.drag(0, x + 120.0, y, 1200);
+    let mic = scene.bar(1200).center();
+    scene.down(1, mic.0, mic.1, 1250);
+    assert!(!has(&scene.take_orders(), &Order::Listen));
+    scene.cancel(1300);
+    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Grip(_))));
+    scene.nodes(1300);
+    assert!((scene.bar(4000).center().0 - place).abs() < 0.5);
+}
+
+#[test]
+fn everything_on_the_ring_is_the_keyboards_to_press() {
+    for grip in [Grip::Left, Grip::Right, Grip::Off] {
+        let mut scene = gripped(grip, true);
+        scene.set_copied(true);
+        scene.set_undo(true);
+        scene.nodes(0);
+        let [ring, ..] = scene.footprint(3000).expect("it floats");
+        for node in scene.nodes(3000) {
+            let Rect { x, y, w, h } = node.rect;
+            let inside = x >= ring.x - 0.1
+                && y >= ring.y - 0.1
+                && x + w <= ring.x + ring.w + 0.1
+                && y + h <= ring.y + ring.h + 0.1;
+            assert!(inside, "{grip:?} {node:?} {ring:?}");
+        }
+    }
+    // 지시를 듣는 동안에도 자판으로 돌아가는 버튼을 읽는다.
+    let mut scene = open(TEXT, true);
+    scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 0);
+    scene.set_face(LISTENING, 100);
+    assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Board));
 }
