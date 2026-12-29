@@ -35,6 +35,9 @@ NPU는 특정 SoC에 맞춰 미리 컴파일한 파일(QNN context binary)만 �
 앱에서 받는 것은 Cohere Transcribe 2 Nano와 Qwen3-ASR의 파일이다.
 Cohere Transcribe 2의 파일도 저장소에 있지만 앱에서 받지 않는다. 4.1 GB를 받아도 전사 시간이 CPU와 비슷하고(21.5초 음성에 1.24초와 1.29초) 여는 시간은 5.6초로 길어진다.
 
+2026-12-29에 Snapdragon 8 Gen 3(Hexagon v75)의 파일을 더했다. 이 세대에서 앱이 받는 것은 Cohere Transcribe 2 Nano뿐이다.
+Qwen3-ASR 1.7B는 664 MB를 받아도 CPU보다 5~17%만 빠르고 짧은 음성의 중간 결과는 오히려 늦어 뺐고, 0.6B는 최종 글이 CPU와 달라 뺐다.
+
 공개할 때 지킬 것은 다음과 같다.
 
 | 대상 | 지킬 것 |

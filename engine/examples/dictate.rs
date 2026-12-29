@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut asr = match place.as_str() {
         "cpu" => Asr::open(model, threads, Placement::Cpu)?,
         directory => {
-            eprintln!("{}", npu::init(&env::current_dir()?)?);
+            eprintln!("{}", npu::init(&env::current_dir()?)?.name);
             Asr::open(model, threads, Placement::Npu(Path::new(directory)))?
         }
     };

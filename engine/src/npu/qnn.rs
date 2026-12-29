@@ -20,7 +20,7 @@ use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_LOCAL, RTLD_NOW};
 use memmap2::{MmapMut, MmapOptions};
 
 use self::api::*;
-use super::known;
+use super::{Found, known};
 use crate::{Result, error, info};
 
 /// 빌드할 때 QNN header에서 만든 정의.
@@ -34,19 +34,19 @@ const SUCCESS: Qnn_ErrorHandle_t = QNN_SUCCESS as Qnn_ErrorHandle_t;
 
 static BACKEND: OnceLock<Result<Backend>> = OnceLock::new();
 
-/// NPU에 연결하고 한 줄짜리 설명을 돌려준다. 예: "Hexagon HTP v79, SoC 69, QNN 2.53.0"
+/// NPU에 연결하고 그 설명과 세대를 돌려준다.
 ///
 /// 처음 부를 때만 연결하고, 그 뒤에는 처음 결과를 다시 돌려준다. `library_dir`은 앱의 native 라이브러리가 있는 폴더다.
-pub fn init(library_dir: &Path) -> Result<&'static str> {
+pub fn init(library_dir: &Path) -> Result<&'static Found> {
     let backend = BACKEND.get_or_init(|| {
         let opened = Backend::open(library_dir);
         match &opened {
-            Ok(b) => info!(TAG, "{}, power votes {}", b.description, if b.power.is_some() { "on" } else { "off" }),
+            Ok(b) => info!(TAG, "{}, power votes {}", b.found.name, if b.power.is_some() { "on" } else { "off" }),
             Err(e) => info!(TAG, "NPU unavailable: {e}"),
         }
         opened
     });
-    backend.as_ref().map(|b| b.description.as_str()).map_err(Clone::clone)
+    backend.as_ref().map(|b| &b.found).map_err(Clone::clone)
 }
 
 struct Backend {
@@ -56,7 +56,7 @@ struct Backend {
     backend: Qnn_BackendHandle_t,
     device: Qnn_DeviceHandle_t,
     power: Option<Power>,
-    description: String,
+    found: Found,
 }
 
 struct Power {
@@ -95,7 +95,7 @@ impl Backend {
             backend: ptr::null_mut(),
             device: ptr::null_mut(),
             power: None,
-            description: String::new(),
+            found: Found::default(),
         };
         let mut log = ptr::null_mut();
         // SAFETY: 받은 함수를 QNN 문서대로 부르고, 인자는 모두 호출이 끝날 때까지 살아 있다.
@@ -110,13 +110,13 @@ impl Backend {
             if error_code(code) != u64::from(QNN_DEVICE_ERROR_UNSUPPORTED_FEATURE) {
                 backend.check("QnnDevice_create", code)?;
             }
-            backend.description = backend.describe(log)?;
+            backend.found = backend.describe(log)?;
             backend.power = backend.open_power();
         }
         Ok(backend)
     }
 
-    unsafe fn describe(&self, log: Qnn_LogHandle_t) -> Result<String> {
+    unsafe fn describe(&self, log: Qnn_LogHandle_t) -> Result<Found> {
         let mut chip = None;
         let mut platform = ptr::null();
         let mut build = ptr::null();
@@ -129,7 +129,7 @@ impl Backend {
             need(self.api.backendGetBuildId)?(&mut build);
             let build = if build.is_null() { "?".into() } else { CStr::from_ptr(build).to_string_lossy() };
             let (arch, soc) = chip.unwrap_or_default();
-            Ok(format!("Hexagon HTP v{arch}, SoC {soc}, QNN {build}"))
+            Ok(Found { name: format!("Hexagon HTP v{arch}, SoC {soc}, QNN {build}"), hexagon: arch })
         }
     }
 

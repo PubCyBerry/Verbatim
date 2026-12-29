@@ -164,7 +164,7 @@ impl Body for Detail {
         stack.facts(1, facts, room);
         stack.space(16.0, room);
         let files = state.model(model);
-        let rows = model.npu.map(|npu| self.npu_rows(state, npu)).unwrap_or_default();
+        let rows = state.npu_of(model).map(|npu| self.npu_rows(state, npu)).unwrap_or_default();
         if !rows.is_empty() {
             stack.block(rows, &mut self.living, room);
             stack.space(16.0, room);

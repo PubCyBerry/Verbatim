@@ -39,6 +39,9 @@ enum Command {
         /// Hexagon version of the target
         #[arg(long, default_value = "v79")]
         dsp_arch: String,
+        /// Optimization level of the graphs. Qwen3-ASR for v75 did not finish in 20 minutes at 3
+        #[arg(long, default_value_t = 3)]
+        optimization: u32,
         #[command(flatten)]
         limit: Limit,
     },
@@ -186,9 +189,9 @@ impl Source {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Convert { source, instead, soc_model, dsp_arch, limit } => {
+        Command::Convert { source, instead, soc_model, dsp_arch, optimization, limit } => {
             let export = |dir: &Path| source.export(dir, Some(&source.out), &instead, false);
-            qairt::convert(&source.out, export, &qairt::Target { soc_model, dsp_arch }, &limit)
+            qairt::convert(&source.out, export, &qairt::Target { soc_model, dsp_arch, optimization }, &limit)
         }
         Command::Export { source, instead, f16_conv } => source.export(&source.out, None, &instead, f16_conv).map(drop),
         Command::Check { graphs, reference, outputs } => check::check(&graphs, &reference, outputs.as_deref()),

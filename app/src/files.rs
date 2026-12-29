@@ -66,7 +66,7 @@ impl ModelFiles {
 
     /// NPU용 encoder의 압축을 풀다가 앱이 끝나 남은 파일을 지운다. 받은 것은 남아 있으므로 다시 풀 수 있다.
     fn clean_unpacked(&self) {
-        for npu in catalog::ALL.iter().filter_map(|model| model.npu) {
+        for npu in catalog::ALL.iter().flat_map(|model| model.npus) {
             let _ = fs::remove_file(unpacking(&self.npu_dir(npu).join(npu.file_name)));
         }
     }
@@ -149,7 +149,7 @@ impl ModelFiles {
         if !self.bundled(model) {
             let _ = fs::remove_file(self.bundle(model));
         }
-        for path in model.npu.map(|npu| self.npu_leftovers(npu)).unwrap_or_default() {
+        for path in model.npus.iter().flat_map(|npu| self.npu_leftovers(npu)) {
             let _ = fs::remove_file(path);
         }
     }
@@ -376,7 +376,7 @@ mod tests {
     fn a_file_left_while_unpacking_is_deleted_at_the_next_start() {
         let dir = tempdir().unwrap();
         let files = ModelFiles::open(dir.path().to_owned());
-        let npu = catalog::ALL.iter().filter_map(|model| model.npu).find(|npu| npu.unpacked_bytes() > 0).unwrap();
+        let npu = catalog::ALL.iter().flat_map(|model| model.npus).find(|npu| npu.unpacked_bytes() > 0).unwrap();
         let (folder, part) = (files.npu_dir(npu), files.npu_part(npu, &npu.download[0]));
         fs::create_dir(&folder).unwrap();
         fs::write(&part, "received").unwrap();
@@ -486,7 +486,13 @@ mod tests {
             zip: None,
         };
         let download = Vec::leak(vec![file("boundary.bin", HEAD), file("encoder_0.bin", BODY)]);
-        let npu = NpuSpec { dir_name: "npu", file_name: "encoder_0.bin", download, max_threads: None };
+        let npu = NpuSpec {
+            hexagon: catalog::HEXAGON_V79,
+            dir_name: "npu",
+            file_name: "encoder_0.bin",
+            download,
+            max_threads: None,
+        };
         let get: Get = |request| {
             let (bytes, fails) = match request.url {
                 "boundary.bin" => (HEAD, false),
@@ -529,8 +535,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let files = ModelFiles::open(dir.path().to_owned());
         let model =
-            catalog::ALL.into_iter().find(|model| model.npu.is_some_and(|npu| npu.unpacked_bytes() > 0)).unwrap();
-        let npu = model.npu.unwrap();
+            catalog::ALL.into_iter().find(|model| model.npus.iter().any(|npu| npu.unpacked_bytes() > 0)).unwrap();
+        let npu = &model.npus[0];
         let other = files.npu_dir(npu).join(npu.file_name);
         fs::create_dir(files.npu_dir(npu)).unwrap();
         fs::write(&other, "another version").unwrap();

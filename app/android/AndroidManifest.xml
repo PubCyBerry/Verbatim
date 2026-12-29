@@ -24,7 +24,7 @@
     <!-- 듣는 동안 그 알림을 상태 표시줄에 늘 보여 준다(Android 16부터). -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
-    <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
+    <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so와 libQnnHtpV75Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction"

@@ -26,11 +26,20 @@ use verbatim_nn::{cohere, qwen, whisper};
 use self::length::Lengths;
 use crate::Result;
 
-/// NPU에 연결하고 그 이름을 돌려준다. 기기에 쓸 수 있는 NPU가 없으면 이유를 돌려준다.
+/// 찾은 NPU.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// 한 줄짜리 설명. 예: "Hexagon HTP v79, SoC 69, QNN 2.53.0"
+    pub name: String,
+    /// Hexagon의 세대. 드라이버가 알려 주지 않으면 0이다.
+    pub hexagon: u32,
+}
+
+/// NPU에 연결하고 그 이름과 세대를 돌려준다. 기기에 쓸 수 있는 NPU가 없으면 이유를 돌려준다.
 ///
 /// `library_dir`은 앱의 native 라이브러리가 있는 폴더다. DSP가 실행할 코드를 거기서 찾는다.
 #[cfg(qnn)]
-pub fn init(library_dir: &Path) -> Result<&'static str> {
+pub fn init(library_dir: &Path) -> Result<&'static Found> {
     qnn::init(library_dir)
 }
 
@@ -58,7 +67,7 @@ pub(crate) fn whisper_encoder(dir: &Path) -> Result<Box<dyn whisper::ExternalEnc
 const UNSUPPORTED: &str = "this build has no NPU support";
 
 #[cfg(not(qnn))]
-pub fn init(_library_dir: &Path) -> Result<&'static str> {
+pub fn init(_library_dir: &Path) -> Result<&'static Found> {
     Err(UNSUPPORTED.to_owned())
 }
 
