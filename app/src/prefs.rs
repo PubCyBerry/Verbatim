@@ -1,7 +1,7 @@
 //! 앱을 다시 시작해도 남아야 하는 값. 앱 내부 저장소의 JSON 파일에 적는다.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     panic,
@@ -60,14 +60,12 @@ pub struct WriterCheck {
     pub suspect: bool,
 }
 
-/// 읽어 저장한 다듬는 지시문.
-#[derive(Serialize, Deserialize)]
+/// 읽어 저장한 다듬는 지시문. 지난 판은 모델 하나만 적었고, 그 파일은 읽지 않은 것으로 본다.
+#[derive(Default, Serialize, Deserialize)]
 struct Instructions {
-    /// 모델의 id.
-    model: String,
     install: PathBuf,
-    /// 언어의 코드.
-    tongues: Vec<String>,
+    /// 읽은 언어의 코드. key는 모델의 id.
+    models: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// 다듬는 언어의 코드.
@@ -104,15 +102,14 @@ impl Prefs {
 
     /// 이 언어를 다듬는 지시문을 이 모델로 읽어 저장했는지 여부. 앱을 업데이트하면 지시문이 바뀌었을 수 있어 다시 읽는다.
     pub fn has_read_instruction(&self, model: Model, tongue: Tongue) -> bool {
-        self.instructions(model).tongues.iter().any(|code| code == code_of(tongue))
+        self.instructions().models.get(model.id).is_some_and(|read| read.contains(code_of(tongue)))
     }
 
     pub fn note_instruction(&self, model: Model, tongue: Tongue) {
-        let mut read = self.instructions(model);
-        if read.tongues.iter().any(|code| code == code_of(tongue)) {
+        let mut read = self.instructions();
+        if !read.models.entry(model.id.to_owned()).or_default().insert(code_of(tongue).to_owned()) {
             return;
         }
-        read.tongues.push(code_of(tongue).to_owned());
         let _ = fs::remove_file(self.dir.join(OLD_INSTRUCTION));
         if let Err(e) = write(&self.dir.join(INSTRUCTION), &read) {
             error!("Verbatim", "could not note the instruction: {e}");
@@ -120,14 +117,17 @@ impl Prefs {
     }
 
     /// 모델을 지우면 저장한 지시문도 없어진다.
-    pub fn forget_instruction(&self) {
-        let _ = fs::remove_file(self.dir.join(INSTRUCTION));
+    pub fn forget_instruction(&self, model: Model) {
+        let mut read = self.instructions();
+        if read.models.remove(model.id).is_some() {
+            let _ = write(&self.dir.join(INSTRUCTION), &read);
+        }
     }
 
-    fn instructions(&self, model: Model) -> Instructions {
+    fn instructions(&self) -> Instructions {
         let path = self.dir.join(INSTRUCTION);
-        let same = |read: &Instructions| read.model == model.id && read.install == self.install;
-        let none = || Instructions { model: model.id.to_owned(), install: self.install.clone(), tongues: Vec::new() };
+        let same = |read: &Instructions| read.install == self.install;
+        let none = || Instructions { install: self.install.clone(), ..Instructions::default() };
         path.exists().then(|| read(&path)).flatten().filter(same).unwrap_or_else(none)
     }
 
@@ -480,20 +480,30 @@ mod tests {
     #[test]
     fn instructions_are_noted_for_each_language_until_the_app_changes() {
         let dir = tempdir().unwrap();
-        let (tidier, other) = (Model::tidier(), catalog::DEFAULT);
+        let [writer, other, ..] = catalog::WRITERS;
         // 지난 판은 언어를 적지 않았다.
-        write(&dir.path().join(OLD_INSTRUCTION), &(tidier.id, "a")).unwrap();
+        write(&dir.path().join(OLD_INSTRUCTION), &(writer.id, "a")).unwrap();
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
-        assert!(!prefs.has_read_instruction(tidier, Tongue::Korean));
-        prefs.note_instruction(tidier, Tongue::Korean);
+        assert!(!prefs.has_read_instruction(writer, Tongue::Korean));
+        prefs.note_instruction(writer, Tongue::Korean);
         assert!(!dir.path().join(OLD_INSTRUCTION).exists());
-        prefs.note_instruction(tidier, Tongue::English);
+        prefs.note_instruction(writer, Tongue::English);
         let read = |prefs: &Prefs, model| Tongue::ALL.map(|tongue| prefs.has_read_instruction(model, tongue));
-        assert_eq!(read(&prefs, tidier), [true, true, false]);
+        assert_eq!(read(&prefs, writer), [true, true, false]);
         assert_eq!(read(&prefs, other), [false; 3]);
-        assert_eq!(read(&Prefs::open(dir.path(), Path::new("b"), "1.0.0"), tidier), [false; 3]);
-        prefs.forget_instruction();
-        assert_eq!(read(&prefs, tidier), [false; 3]);
+        // 다른 모델로 읽어도 앞의 모델로 읽은 것이 남는다.
+        prefs.note_instruction(other, Tongue::Japanese);
+        assert_eq!((read(&prefs, writer), read(&prefs, other)), ([true, true, false], [false, false, true]));
+        assert_eq!(read(&Prefs::open(dir.path(), Path::new("b"), "1.0.0"), writer), [false; 3]);
+        prefs.forget_instruction(writer);
+        assert_eq!((read(&prefs, writer), read(&prefs, other)), ([false; 3], [false, false, true]));
+
+        // 모델 하나만 적던 파일.
+        let old = r#"{"model":"gemma-4-e2b-q4_0","install":"a","tongues":["ko"]}"#;
+        fs::write(dir.path().join(INSTRUCTION), old).unwrap();
+        assert_eq!(read(&prefs, writer), [false; 3]);
+        prefs.note_instruction(writer, Tongue::Korean);
+        assert_eq!(read(&prefs, writer), [true, false, false]);
 
         assert_eq!(prefs.spoken(), None);
         prefs.note_spoken("en");

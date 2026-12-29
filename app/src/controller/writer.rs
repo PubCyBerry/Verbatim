@@ -19,7 +19,7 @@ use verbatim_core::{
     catalog::{self, Model},
     inflate::sha256,
     polish::{self, Tongue},
-    rewrite::{self, Ask, Message},
+    rewrite::{self, Ask, Writer as Kind},
     settings::Change,
     state::{Ready, Second, State},
     writer::{Done, Failure, Reply, SUSPECT, Status, Step},
@@ -118,7 +118,6 @@ pub(super) enum Query {
     Tidy {
         said: String,
         tongue: Tongue,
-        order: Message,
     },
     /// 자동 시험에서 모델 대신 정한 답을 정한 시간 뒤에 준다.
     Scripted {
@@ -152,9 +151,13 @@ struct Open {
 }
 
 impl Open {
+    fn kind(&self) -> Kind {
+        self.model.writer.expect("only language models are opened here").kind
+    }
+
     /// 이 언어를 다듬는 지시문을 읽어 두지도 저장해 두지도 않았는지 여부.
     fn is_unread(&self, tongue: Tongue) -> bool {
-        !self.writer.is_prepared(&polish::opening(tongue), false)
+        !self.writer.is_prepared(&polish::opening(self.kind(), tongue), false)
     }
 }
 
@@ -278,7 +281,8 @@ impl Controller {
     /// 쓰는 언어의 지시문을 이 앱과 모델로 읽은 적이 없으면, 받아쓰지 않는 동안 한 번 읽어 저장한다. 하지 않으면 처음 하는 말을 다듬지
     /// 못한다.
     pub fn save_instruction(&self) {
-        let unread = |tongue| !self.prefs.has_read_instruction(Model::tidier(), tongue);
+        let model = self.view.settings().writer;
+        let unread = |tongue| !self.prefs.has_read_instruction(model, tongue);
         if self.view.read(State::tidies) && self.usual_tongue().is_some_and(unread) {
             self.prepare_tidier();
         }
@@ -309,7 +313,8 @@ impl Controller {
         if self.writer.spoken.lock().unwrap().replace(tongue) != Some(tongue) {
             self.prefs.note_spoken(code_of(tongue));
         }
-        let unread = !self.field.lock().unwrap().phrase && !self.prefs.has_read_instruction(Model::tidier(), tongue);
+        let model = self.view.settings().writer;
+        let unread = !self.field.lock().unwrap().phrase && !self.prefs.has_read_instruction(model, tongue);
         if unread && self.writer.want(tongue, true) {
             self.prepare_tidier();
         }
@@ -336,11 +341,10 @@ impl Controller {
         reply: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Option<u64> {
         let tongue = Tongue::of(said, code)?;
-        let order = polish::order(said, tongue);
         let script = self.writer.script.lock().unwrap().clone();
         let query = match script {
             Some(script) => Query::Scripted { answer: script.answer(said), after: script.after },
-            None if self.can_tidy() => Query::Tidy { said: said.to_owned(), tongue, order },
+            None if self.can_tidy() => Query::Tidy { said: said.to_owned(), tongue },
             None => return None,
         };
         self.yield_import();
@@ -402,7 +406,7 @@ impl Controller {
         self.files.delete(model);
         self.close_writer();
         // 그 사이에 열린 모델이 지시문을 읽었다고 적었을 수 있으므로 닫은 뒤에 지운다.
-        self.prefs.forget_instruction();
+        self.prefs.forget_instruction(model);
         self.prefs.forget_writer_check(model);
         *self.writer.spoiled.lock().unwrap() = None;
     }
@@ -412,7 +416,12 @@ impl Controller {
         self.close_and_delete(model);
         self.writer.given_up.lock().unwrap().take_if(|given_up| *given_up == model);
         self.view.update(|s| self.refresh_models(s));
-        if self.view.settings().writer == model
+        self.choose_installed_writer();
+    }
+
+    /// 고른 언어 모델이 기기에 없으면 받아 둔 다른 것을 고른다. 없으면 그대로 둔다.
+    pub(super) fn choose_installed_writer(&'static self) {
+        if self.view.read(|s| s.writer_model().is_none())
             && let Some(other) = catalog::WRITERS.into_iter().find(|&other| self.files.installed(other))
         {
             self.change([Change::Writer(other)]);
@@ -526,6 +535,10 @@ impl Controller {
         if !self.view.read(State::tidies) {
             return self.writer.unread.lock().unwrap().clear();
         }
+        // 다른 모델을 골랐으면 곧 닫힌다. 여기서 읽으면 새 모델로 읽을 것을 잊는다.
+        if open.model != self.view.settings().writer {
+            return;
+        }
         while let Some(unread) = self.writer.next_unread() {
             if self.must_wait(unread) || !self.read_tidier(open, unread) {
                 return;
@@ -548,7 +561,8 @@ impl Controller {
     fn read_tidier(&self, open: &mut Open, unread: Unread) -> bool {
         let Unread { tongue, now } = unread;
         let (started, first) = (Instant::now(), open.is_unread(tongue));
-        let read = open.writer.prepare(&polish::opening(tongue), false, &|| self.must_wait(unread));
+        let opening = polish::opening(open.kind(), tongue);
+        let read = open.writer.prepare(&opening, false, &|| self.must_wait(unread));
         open.used = Instant::now();
         let took = started.elapsed().as_millis();
         match read {
@@ -629,7 +643,10 @@ impl Controller {
         self.show_writer(Status::Busy);
         let waited_ms = since.elapsed().as_millis();
         let answer = match query {
-            Query::Tidy { said, tongue, order } => open.writer.tidy(&polish::opening(*tongue), order, said, &stopped),
+            Query::Tidy { said, tongue } => {
+                let kind = open.kind();
+                open.writer.tidy(&polish::opening(kind, *tongue), &polish::order(kind, said, *tongue), said, &stopped)
+            }
             Query::Fix(ask) => open.writer.answer(ask, &stopped, &mut |step| reply(Reply::Step(step))),
             Query::Scripted { .. } => unreachable!("it was answered without the model"),
         };
@@ -754,9 +771,10 @@ impl Controller {
         }
         if damaged {
             self.files.delete(model);
-            self.prefs.forget_instruction();
+            self.prefs.forget_instruction(model);
             self.prefs.forget_writer_check(model);
             self.view.update(|s| self.refresh_models(s));
+            self.choose_installed_writer();
         }
         Ok(opened)
     }
@@ -944,12 +962,7 @@ mod tests {
     };
 
     use tempfile::TempDir;
-    use verbatim_core::{
-        ipc::Event,
-        keyboard::Field,
-        record::Source,
-        rewrite::{Order, Writer as Kind},
-    };
+    use verbatim_core::{ipc::Event, keyboard::Field, record::Source, rewrite::Order};
 
     use super::*;
     use crate::platform::Dirs;
@@ -1081,11 +1094,9 @@ mod tests {
 
     /// 크기와 머리만 맞고 봉인이 틀린 파일을 언어 모델의 자리에 둔 제어부와, 화면이 받는 알림.
     fn start_damaged() -> (&'static Controller, TempDir, Arc<Mutex<Vec<String>>>) {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, temp) = start(&[]);
-        let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &model.origin()].concat();
-        fs::write(controller.files.bundle(model), start).unwrap();
-        controller.view.update(|s| controller.refresh_models(s));
+        pretend_received(controller, model);
         controller.change([Change::Writer(model)]);
         assert!(controller.can_tidy());
         let notices = Arc::new(Mutex::new(Vec::new()));
@@ -1097,6 +1108,38 @@ mod tests {
         }));
         controller.set_visible(true);
         (controller, temp, notices)
+    }
+
+    /// 크기와 머리만 맞는 파일을 둔다. 받은 것으로 보이지만 열리지는 않는다.
+    fn pretend_received(controller: &Controller, model: Model) {
+        let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &model.origin()].concat();
+        fs::write(controller.files.bundle(model), start).unwrap();
+        controller.view.update(|s| controller.refresh_models(s));
+    }
+
+    #[test]
+    fn any_model_on_the_device_tidies_and_takes_the_place_of_a_missing_one() {
+        let (controller, _temp) = start(&[]);
+        // 다듬지 않는 언어로 두면 고르는 것만으로 모델을 열지 않는다.
+        controller.change([Change::Language(Some("de".to_owned()))]);
+        controller.choose_installed_writer();
+        assert_eq!(controller.view.settings().writer, catalog::DEFAULT_WRITER);
+        assert!(!controller.can_tidy());
+        let [_, first, second, _] = catalog::WRITERS;
+        for model in [first, second] {
+            pretend_received(controller, model);
+        }
+        controller.choose_installed_writer();
+        assert_eq!(controller.view.settings().writer, first);
+        assert!(controller.can_tidy());
+        // 고른 것이 있으면 바꾸지 않는다.
+        controller.change([Change::Writer(second)]);
+        controller.choose_installed_writer();
+        assert_eq!(controller.view.settings().writer, second);
+        controller.delete_writer(second);
+        assert_eq!(controller.view.settings().writer, first);
+        controller.delete_writer(first);
+        assert!(!controller.can_tidy());
     }
 
     /// 앞에서 맡긴 일이 끝날 때까지 기다린다.
@@ -1119,21 +1162,21 @@ mod tests {
             controller.prepare_writer();
             finish_jobs(controller);
             assert_eq!(*notices.lock().unwrap(), [Failure::Damaged.text()]);
-            assert!(!controller.files.bundle(Model::tidier()).exists() && !controller.can_tidy());
+            assert!(!controller.files.bundle(catalog::DEFAULT_WRITER).exists() && !controller.can_tidy());
             assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
         }
         // 연필로 물었으면 답으로 알리므로 따로 알리지 않는다.
         let (controller, _temp, notices) = start_damaged();
         let (_, replies) = ask(controller, &order(false));
         assert_eq!(replies.iter().last(), Some(Reply::Failed(Failure::Damaged)));
-        assert!(notices.lock().unwrap().is_empty() && !controller.files.installed(Model::tidier()));
+        assert!(notices.lock().unwrap().is_empty() && !controller.files.installed(catalog::DEFAULT_WRITER));
     }
 
     /// 파일이 메모리에 남아 있으면 저장 장치에서 다시 읽은 것이 아니다.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_model_that_may_be_damaged_only_in_memory_is_kept() {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, _temp, notices) = start_damaged();
         let bundle = controller.files.bundle(model);
         // 메모리에만 있는 파일이라 비워지지 않는다.
@@ -1160,12 +1203,9 @@ mod tests {
 
     #[test]
     fn words_that_will_not_be_tidied_neither_open_nor_hold_the_model() {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, _temp) = start(&[]);
-        // 크기와 머리만 맞는 파일이다. 받은 것으로 보이지만 열리지는 않는다.
-        let start = [&b"VERBMODL"[..], &[0; 16], &64u64.to_le_bytes(), &model.origin()].concat();
-        fs::write(controller.files.bundle(model), start).unwrap();
-        controller.view.update(|s| controller.refresh_models(s));
+        pretend_received(controller, model);
         controller.change([Change::Writer(model), Change::Language(None)]);
         assert!(controller.can_tidy());
         let heard = || *controller.writer.heard.lock().unwrap();
@@ -1228,7 +1268,7 @@ mod tests {
     #[test]
     fn a_file_is_checked_once_a_week() {
         let (controller, _temp) = start(&[]);
-        let (model, other, now) = (Model::tidier(), catalog::WRITERS[1], session::now());
+        let (model, other, now) = (catalog::DEFAULT_WRITER, catalog::WRITERS[1], session::now());
         let (prefs, week) = (&controller.prefs, 7 * 24 * 60 * 60 * 1000);
         let due = |now| is_check_due(prefs.writer_check(model), now);
         assert!(due(now));
@@ -1271,7 +1311,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn damage_that_opening_misses_is_told_after_an_answer() {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
         controller.change([Change::Writer(model)]);
         let answer = || {
@@ -1375,7 +1415,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn both_instructions_stay_ready() {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
         controller.change([Change::Writer(model)]);
         assert!(controller.can_tidy());
@@ -1445,7 +1485,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_new_language_is_read_while_it_is_spoken() {
-        let model = Model::tidier();
+        let model = catalog::DEFAULT_WRITER;
         let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
         controller.change([Change::Writer(model), Change::Language(None)]);
         controller.prepare_tidier();
@@ -1496,6 +1536,32 @@ mod tests {
         sizes.sort_unstable();
         println!("the saved instructions take {sizes:?} bytes");
         assert_eq!(sizes.len(), 5);
+    }
+
+    /// 모델을 바꾸면 새 모델로 지시문을 읽어 그 모델로 다듬고, 앞의 모델로 돌아오면 읽어 둔 것을 쓴다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn each_model_reads_its_own_instruction_and_keeps_it() {
+        let [_, lfm3, qwen3, raon1] = catalog::WRITERS;
+        let files = [(lfm3, "lfm3"), (qwen3, "qwen3-1.7b-gguf"), (raon1, "raon-1-nano-gguf")]
+            .map(|(model, folder)| (model, format!("{folder}/{}", model.file_name)));
+        let (controller, _temp) = start(&files.each_ref().map(|(model, file)| (*model, file.as_str())));
+        // 처음 고른 Gemma 4가 없으므로 받아 둔 첫째 모델을 고른다.
+        assert_eq!(controller.view.settings().writer, lfm3);
+        let is_read = |model| controller.prefs.has_read_instruction(model, Tongue::Korean);
+        for model in [lfm3, qwen3, raon1, lfm3] {
+            let (known, started) = (is_read(model), Instant::now());
+            assert_eq!(known, model == lfm3 && is_read(raon1));
+            controller.change([Change::Writer(model)]);
+            controller.prepare_tidier();
+            while !is_read(model) {
+                assert!(started.elapsed() < Duration::from_secs(300), "{} was not read", model.id);
+                thread::sleep(Duration::from_millis(100));
+            }
+            let (_, answers) = tidy(controller, "열쇠는 음 열쇠는 책상 위에 있어요.");
+            let answer = answers.recv().unwrap().expect("the instruction was read");
+            println!("{}: known={known} {answer:?} after {:?}", model.id, started.elapsed());
+        }
     }
 
     /// 바꿀 공간이 있는지 볼 때 쓰는 크기가 실제로 만드는 파일의 크기와 같다.

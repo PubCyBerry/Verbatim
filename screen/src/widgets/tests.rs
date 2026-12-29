@@ -401,7 +401,7 @@ fn the_aligner_row_follows_its_file() {
 fn auto_format_leads_to_the_language_model_it_needs() {
     const FORMAT: &str = "자동 포맷";
     const MORE: &str = "언어 모델로 더 정리하기";
-    let tidier = verbatim_core::catalog::Model::tidier();
+    let tidier = verbatim_core::catalog::DEFAULT_WRITER;
     let mut state = full();
     let rows = |state: &State| {
         let rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);

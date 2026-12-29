@@ -649,12 +649,12 @@ impl Second {
 /// 자동 포맷을 켜 두어도 언어 모델로는 정리하지 못하는 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TidyNeed {
-    /// 이 일에 쓰는 언어 모델을 받지 않았다.
+    /// 받아 둔 언어 모델이 없다. 하나라도 받으면 그것을 고르고, 고른 것을 지우면 남은 것을 고른다.
     Download,
     /// 언어 모델을 받고 있다. 받은 비율(%)이다.
     Downloading(u8),
-    /// 다른 언어 모델을 골랐다.
-    Choose,
+    /// 언어 모델을 받다가 연결을 기다리며 멈췄다.
+    Waiting,
 }
 
 impl TidyNeed {
@@ -663,7 +663,7 @@ impl TidyNeed {
         match self {
             Self::Download => "받기".to_owned(),
             Self::Downloading(percent) => format!("{percent}%"),
-            Self::Choose => "고르기".to_owned(),
+            Self::Waiting => "기다리는 중".to_owned(),
         }
     }
 
@@ -754,16 +754,17 @@ impl State {
 
     /// 자동 포맷을 켜 두어도 언어 모델로는 정리하지 못하는 까닭. 껐으면 `None`이다.
     pub fn tidy_need(&self) -> Option<TidyNeed> {
-        let model = Model::tidier();
-        match () {
-            () if !self.settings.clean => None,
-            () if !self.model(model).file.installed => {
-                let transfer = [model].iter().chain(&catalog::WRITERS).find_map(|&one| self.model(one).file.transfer);
-                Some(transfer.map_or(TidyNeed::Download, |transfer| TidyNeed::Downloading(transfer.percent())))
-            }
-            () if self.settings.writer != model => Some(TidyNeed::Choose),
-            () => None,
+        if !self.settings.clean || self.writer_model().is_some() {
+            return None;
         }
+        let transfers = || catalog::WRITERS.iter().filter_map(|&model| self.model(model).file.transfer);
+        // 하나라도 받고 있으면 멈춘 것이 아니다.
+        let going = transfers().find(|transfer| transfer.waiting.is_none());
+        Some(match going {
+            Some(transfer) => TidyNeed::Downloading(transfer.percent()),
+            None if transfers().next().is_some() => TidyNeed::Waiting,
+            None => TidyNeed::Download,
+        })
     }
 
     /// 고른 언어 모델. 기기에 없으면 `None`.
@@ -1132,32 +1133,42 @@ mod tests {
     }
 
     #[test]
-    fn what_was_said_is_tidied_only_with_the_model_measured_for_it() {
-        let mut state = State::new(Settings::default());
-        assert!(state.settings.clean && !state.tidies());
-        assert_eq!(state.tidy_need().unwrap().label(), "받기");
-        // 받는 중이면 받으라고 하지 않는다.
-        let transfer = |done_bytes| Some(Transfer { done_bytes, total_bytes: 1_000, ..Transfer::default() });
-        for (done, label) in [(0, "0%"), (429, "42%"), (1_000, "100%")] {
-            state.model_mut(Model::tidier()).file.transfer = transfer(done);
-            assert_eq!(state.tidy_need().unwrap().label(), label);
+    fn what_was_said_is_tidied_with_any_chosen_model() {
+        for model in catalog::WRITERS {
+            let mut state = State::new(Settings { writer: model, ..Settings::default() });
+            assert!(state.settings.clean && !state.tidies());
+            assert_eq!(state.tidy_need().unwrap().label(), "받기");
+            state.model_mut(model).file.installed = true;
+            assert!(state.tidies() && state.tidy_need().is_none(), "{}", model.id);
+            // 껐으면 받으라고 하지 않는다.
+            state.settings.clean = false;
+            assert!(!state.tidies() && state.tidy_need().is_none());
+            state.model_mut(model).file.installed = false;
+            assert!(!state.tidies() && state.tidy_need().is_none());
         }
-        state.model_mut(Model::tidier()).file.transfer = Some(Transfer::default());
-        assert_eq!(state.tidy_need(), Some(TidyNeed::Downloading(0)));
-        state.model_mut(Model::tidier()).file.transfer = None;
-        // 다른 언어 모델만 받았을 때도 받을 것을 알린다.
-        let other = Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap();
-        state.model_mut(other).file.installed = true;
-        state.settings.writer = other;
-        assert_eq!(state.tidy_need(), Some(TidyNeed::Download));
-        state.model_mut(Model::tidier()).file.installed = true;
-        assert_eq!(state.tidy_need().unwrap().label(), "고르기");
-        state.settings.writer = Model::tidier();
-        assert!(state.tidies());
-        state.settings.clean = false;
-        assert!(!state.tidies() && state.tidy_need().is_none());
-        state.model_mut(Model::tidier()).file.installed = false;
-        assert!(!state.tidies() && state.tidy_need().is_none());
+    }
+
+    #[test]
+    fn a_language_model_on_its_way_shows_how_far_it_is() {
+        let mut state = State::new(Settings::default());
+        let transfer =
+            |done_bytes, waiting| Some(Transfer { done_bytes, total_bytes: 1_000, waiting, ..Transfer::default() });
+        let [_, first, second, _] = catalog::WRITERS;
+        let label = |state: &State| state.tidy_need().unwrap().label();
+        for (done, shown) in [(0, "0%"), (429, "42%"), (1_000, "100%")] {
+            state.model_mut(second).file.transfer = transfer(done, None);
+            assert_eq!(label(&state), shown);
+        }
+        state.model_mut(first).file.transfer = transfer(429, Some(Wait::Free));
+        assert_eq!(label(&state), "100%");
+        state.model_mut(second).file.transfer = None;
+        for wait in [Wait::Free, Wait::Connection] {
+            state.model_mut(first).file.transfer = transfer(429, Some(wait));
+            assert_eq!(label(&state), "기다리는 중");
+        }
+        // 쓸 수 있는 모델이 있으면 다른 것을 받는 중인지 적지 않는다.
+        state.model_mut(catalog::DEFAULT_WRITER).file.installed = true;
+        assert_eq!(state.tidy_need(), None);
     }
 
     #[test]

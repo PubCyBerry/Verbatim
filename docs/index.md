@@ -60,6 +60,8 @@ okf_version: "0.2"
 
 * [앱에서 말한 소리를 녹음 파일로 저장하고 기록과 함께 지움](decisions/0021-keep-recordings-with-records.md) - 음성을 저장하지 않던 앱이 말한 소리를 글과 함께 두게 한 결정, 저장하는 소리와 파일의 형식과 자리, 지우는 때, 음성 키보드로 말한 소리를 뺀 까닭 (accepted)
 
+* [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](decisions/0022-tidy-with-any-chosen-language-model.md) - 자동 포맷의 언어 모델을 Gemma 4 E2B로 한정하지 않고 목록에서 고른 모델로 하되, 생각은 끄고 답을 확인하는 규칙은 모든 모델에 똑같이 적용하기로 한 결정 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
