@@ -23,6 +23,10 @@ const QUARTER: f32 = 0.552_28;
 /// 벽에 닿은 곳에서 이만큼(도) 안쪽에 있는 버튼은 옅어진다. 벽 속으로 들어가는 것으로 보인다.
 const FADE: f32 = 12.0;
 
+/// 오른쪽 벽에 이만큼 붙었을 때 버튼의 차례를 뒤집는다. 그 앞뒤로 [`TURNING`]만큼 옅어졌다가 새 자리에 나타난다.
+const TURN: f32 = 0.3;
+const TURNING: f32 = 0.2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Fan {
     /// 중심. 옆면에 다 붙으면 그 옆면 위에 있다.
@@ -82,12 +86,20 @@ impl Fan {
         ((self.reach - self.round()) / self.middle()).clamp(-1.0, 1.0).acos().to_degrees()
     }
 
-    /// `index`번째 버튼의 각도(도). 벽이 오른쪽에 있는 것으로 보고, 벽 쪽이 0이고 위가 90이다.
+    /// `index`번째 버튼이 벽의 아래쪽에서 몇 번째인지. 어느 벽에 붙어도 위에서부터 차례대로 놓인다. 가운데에서는 왼쪽 아래에서 시작해 돌아가므로
+    /// 왼쪽 벽으로는 그대로 이어지고, 오른쪽 벽으로 갈 때는 도중에 차례가 뒤집힌다.
+    fn slot(&self, index: usize) -> usize {
+        if self.side < 0.0 || self.landed() >= TURN { PIECES - 1 - index } else { index }
+    }
+
+    /// 벽의 아래쪽에서 `slot`번째 자리의 각도(도). 벽이 오른쪽에 있는 것으로 보고, 벽 쪽이 0이고 위가 90이다.
+    fn angle(&self, slot: usize) -> f32 {
+        let (whole, half, slot) = (360.0 / PIECES as f32, 180.0 / PIECES as f32, slot as f32);
+        mix(270.0 - whole * (slot + 0.5), 270.0 - half * (slot + 0.5), self.landed())
+    }
+
     fn turned(&self, index: usize) -> f32 {
-        // 왼쪽 벽이면 거울에 비친 것이므로 차례가 반대다.
-        let index = if self.side < 0.0 { PIECES - 1 - index } else { index } as f32;
-        let (whole, half) = (360.0 / PIECES as f32, 180.0 / PIECES as f32);
-        mix(270.0 - whole * (index + 0.5), 270.0 - half * (index + 0.5), self.landed())
+        self.angle(self.slot(index))
     }
 
     /// 벽이 오른쪽에 있는 것으로 본 각도를 실제 각도로.
@@ -100,7 +112,9 @@ impl Fan {
         let angle = self.turned(index);
         let away = if angle > 180.0 { 360.0 - angle } else { angle.abs() };
         // 다 붙으면 끝의 버튼은 띠의 둥근 끝에 있다. 거기에서는 온전히 보인다.
-        ((away - self.opened() + FADE) / (FADE - 2.0)).clamp(0.0, 1.0)
+        let inside = ((away - self.opened() + FADE) / (FADE - 2.0)).clamp(0.0, 1.0);
+        let turns = self.side > 0.0 && 2 * index + 1 != PIECES;
+        inside * if turns { ((self.landed() - TURN).abs() / TURNING).min(1.0) } else { 1.0 }
     }
 
     /// 고리가 차지하는 자리.
@@ -174,9 +188,8 @@ impl Fan {
             return vec![line(start, end)];
         }
         // 벽이 오른쪽에 있을 때 아래에 남는 것과 위에 남는 것.
-        let ends = if self.side < 0.0 { [PIECES - 1, 0] } else { [0, PIECES - 1] };
-        let ([low, high], middle) =
-            (ends.map(|index| self.turned(index)), (self.turned(0) + self.turned(PIECES - 1)) / 2.0);
+        let [low, high] = [0, PIECES - 1].map(|slot| self.angle(slot));
+        let middle = (low + high) / 2.0;
         let spread = 180.0 / PIECES as f32 * (1.0 - landed);
         let below = (mix(start, start.min(low + spread), folded), mix(middle, low - SPARE, folded));
         let above = (mix(middle, high + SPARE, folded), mix(end, end.max(high - spread), folded));
@@ -313,6 +326,17 @@ mod tests {
             assert_eq!(fan(side).pressed(), side);
             assert!((0..PIECES).all(|index| fan(side).seen(index) == 1.0 && fan(0.0).seen(index) == 1.0));
         }
+    }
+
+    #[test]
+    fn the_buttons_keep_their_order_on_both_walls() {
+        let heights = |lean: f32| {
+            let fan = fan(lean);
+            [0; PIECES].iter().enumerate().map(|(index, _)| fan.spot(index).center().1).collect::<Vec<_>>()
+        };
+        let (left, right) = (heights(-1.0), heights(1.0));
+        assert!(left.iter().zip(&right).all(|(a, b)| (a - b).abs() < 0.1), "{left:?} {right:?}");
+        assert!(right.is_sorted());
     }
 
     #[test]

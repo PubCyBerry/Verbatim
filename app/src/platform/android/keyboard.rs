@@ -34,7 +34,7 @@ use verbatim_core::{
     keyboard::{
         ASKED, BEFORE, Edit, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
         arranging::Room,
-        asking::{self, Asking, Model, Proposal},
+        asking::{Asking, Model, Proposal},
         card::Card,
         caret::{Caret, PLACING, Spot},
         caution::Caution,
