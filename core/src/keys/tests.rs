@@ -1157,8 +1157,9 @@ fn the_voice_board_edits_by_hand() {
     phone.wait(REPEAT_AFTER);
     phone.up(0, Code::Delete);
     assert_eq!(phone.text(), "네 ");
-    phone.press(Code::Letters);
-    assert_eq!(phone.keys.board().layer, Layer::Letters(Language::Hangul));
+    // 글자 판으로는 위의 줄의 버튼으로 돌아가고, 아랫줄에서는 기호 판을 연다.
+    phone.press(Code::Layer(Layer::Symbols));
+    assert_eq!(phone.keys.board().layer, Layer::Symbols);
     let mut phone = Phone::open(0x2, 0, "");
     phone.keys.show(Layer::Voice);
     phone.press(Code::Layer(Layer::Pad));

@@ -110,7 +110,7 @@ impl Show {
         run(&mut scene);
         for &now in at {
             let mut svg = Svg { text: String::new(), clips: self.html.len() };
-            scene.draw(&mut svg, now, now);
+            scene.draw(&mut svg, now);
             let (w, h) = (self.shape.width, scene.height());
             let _ = write!(
                 self.html,
@@ -342,6 +342,43 @@ impl Show {
         self.add("마이크: 자판에서 듣기", 0x1, false, late, |scene| {
             row(scene);
             listen(scene, 1000);
+        });
+        self.add("마이크: 지시를 들음", 0x1, false, late, |scene| {
+            row(scene);
+            scene.set_fixing(Some(Caption::Said("더 공손하게 바꿔 줘".to_owned())), 0);
+            listen(scene, 1000);
+        });
+        self.add("마이크: 생각하는 중", 0x1, false, &[3400], |scene| {
+            row(scene);
+            scene.think("더 공손하게 바꿔 줘".to_owned(), 0);
+        });
+        self.add("마이크: 음성 키보드", 0x1, true, late, row);
+        self.add("마이크: 음성 키보드에서 말한 뒤", 0x1, true, late, |scene| {
+            row(scene);
+            scene.set_undo(true);
+        });
+        self.add("마이크: 음성 키보드에서 듣기", 0x1, true, late, |scene| {
+            row(scene);
+            listen(scene, 1000);
+        });
+        for (name, code) in [("기호로", Code::Layer(Layer::Symbols)), ("영문으로", Code::Language)] {
+            self.add(&format!("마이크: {name}"), 0x1, false, &[1000, 1040, 1080, 1160], |scene| {
+                row(scene);
+                let at = scene.keys().board().keys().iter().position(|key| key.code == code);
+                scene.press(Target::Key(at.expect("the key is on the board")), 1000);
+            });
+        }
+        self.add("마이크: 자판에서 음성으로", 0x1, false, &[1000, 1060, 1120, 1200, 1400], |scene| {
+            row(scene);
+            scene.press(Target::Board, 1000);
+        });
+        self.add("마이크: 음성에서 자판으로", 0x1, true, &[1000, 1060, 1120, 1200, 1400], |scene| {
+            row(scene);
+            scene.press(Target::Board, 1000);
+        });
+        self.add("마이크: 전사 중", 0x1, false, late, |scene| {
+            row(scene);
+            scene.set_face(Face::Transcribing, 0);
         });
         self.add("마이크: 누른 뒤", 0x1, false, &[1000, 1040, 1100, 1200, 1500], |scene| {
             row(scene);

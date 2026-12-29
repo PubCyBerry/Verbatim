@@ -209,10 +209,12 @@ pub enum Icon {
     Share,
     /// 다른 그림 위에 긋는 사선. 쓸 수 없음을 나타낸다.
     Slash,
+    /// 키보드 안의 파형. 음성 판을 연다.
+    Voice,
 }
 
 impl Icon {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -246,6 +248,7 @@ impl Icon {
         Self::Tidy,
         Self::Share,
         Self::Slash,
+        Self::Voice,
     ];
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
@@ -267,6 +270,25 @@ impl Icon {
                 Curve([15.42, 17.8, 18.2, 15.02, 18.2, 11.6]),
                 Move(12.0, 17.8),
                 Line(12.0, 20.8),
+            ],
+            // 테두리는 [`Self::Keyboard`]와 같다. 둘은 키보드를 서로 바꾸는 버튼의 앞뒤다.
+            Self::Voice => &[
+                Move(5.0, 6.5),
+                Line(19.0, 6.5),
+                Curve([19.88, 6.5, 20.6, 7.22, 20.6, 8.1]),
+                Line(20.6, 15.9),
+                Curve([20.6, 16.78, 19.88, 17.5, 19.0, 17.5]),
+                Line(5.0, 17.5),
+                Curve([4.12, 17.5, 3.4, 16.78, 3.4, 15.9]),
+                Line(3.4, 8.1),
+                Curve([3.4, 7.22, 4.12, 6.5, 5.0, 6.5]),
+                Close,
+                Move(8.4, 10.9),
+                Line(8.4, 13.1),
+                Move(12.0, 9.5),
+                Line(12.0, 14.5),
+                Move(15.6, 10.9),
+                Line(15.6, 13.1),
             ],
             Self::Slash => &[Move(5.0, 4.2), Line(19.0, 19.8)],
             Self::Check => &[Move(5.6, 12.5), Line(9.8, 16.7), Line(18.4, 7.5)],

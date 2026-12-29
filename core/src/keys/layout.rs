@@ -361,7 +361,7 @@ impl Board {
             self.put(2, i as f32 * WIDTH, WIDTH, Code::Char(c), hold);
         }
         self.put(2, 8.5, 1.5, Code::Delete, &[]);
-        self.put(3, 0.0, 1.5, if kind.numeric() { Code::Layer(Layer::Pad) } else { Code::Letters }, &[]);
+        self.put(3, 0.0, 1.5, if kind.numeric() { Code::Layer(Layer::Pad) } else { Code::Layer(Layer::Symbols) }, &[]);
         self.put(3, 1.5, 7.0, Code::Space, &[]);
         self.put(3, 8.5, 1.5, Code::Enter, &[]);
     }
