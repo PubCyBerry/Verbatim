@@ -150,12 +150,26 @@ impl View {
             super::post(0, |env| {
                 with_keyboard(env, |keyboard, env| {
                     keyboard.view.request_layout(env)?;
+                    let claimed = keyboard.scene.claimed(super::uptime());
+                    let claimed = claimed.map(|ring| ring.shifted(0.0, keyboard.scene.headroom()));
+                    keyboard.view.claim_edge(env, claimed)?;
                     keyboard.catch_back(env)?;
                     keyboard.watch_caret(env)
                 });
                 Ok(())
             });
         }
+    }
+
+    /// `area`의 옆면에서 시작한 손짓을 시스템이 뒤로 가기로 가져가지 않게 한다. `None`이면 모두 뒤로 가기로 둔다.
+    fn claim_edge(&self, env: &mut JNIEnv, area: Option<Rect>) -> JniResult<()> {
+        let areas = env.new_object("java/util/ArrayList", "()V", &[])?;
+        if let Some(Rect { x, y, w, h }) = area {
+            let sides = [x.floor(), y.floor(), (x + w).ceil(), (y + h).ceil()].map(|side| JValue::Int(side as i32));
+            let area = env.new_object("android/graphics/Rect", "(IIII)V", &sides)?;
+            env.call_method(&areas, "add", "(Ljava/lang/Object;)Z", &[(&area).into()])?;
+        }
+        call(env, &self.view, "setSystemGestureExclusionRects", "(Ljava/util/List;)V", &[(&areas).into()])
     }
 
     /// 시스템에 고리를 띄웠다고 알렸는지 여부.

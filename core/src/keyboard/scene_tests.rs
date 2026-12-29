@@ -2607,6 +2607,10 @@ fn the_ring_stays_as_high_as_it_is_left() {
     let height = bent.keys().gestures().height;
     let orders = carry(&mut bent, (150.0, -30.0), 5000);
     assert!(has(&orders, &Order::Place(Grip::Right, height)), "{orders:?}");
+    // 옆면에 붙은 고리는 마이크 버튼의 높이를 모두 넣어 뒤로 가기 손짓보다 먼저 받는다.
+    let (claimed, disc) = (scene.claimed(8000).expect("it floats"), scene.fan().disc());
+    assert!(claimed.h <= 200.1 && claimed.y < disc.y && claimed.y + claimed.h > disc.y + disc.h, "{claimed:?}");
+    assert!(claimed.x + claimed.w >= 360.0);
     // 너무 높이 끌면 둘 수 있는 가장 높은 곳에 선다.
     carry(&mut scene, (0.0, -400.0), 9000);
     assert!(top(&scene, 12_000) >= -scene.headroom());
