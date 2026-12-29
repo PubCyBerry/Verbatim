@@ -21,6 +21,11 @@ impl Caret {
         (x.is_finite() && top.is_finite() && height.is_finite() && height > 0.0).then_some(Self { x, top, height })
     }
 
+    /// 커서의 위 끝과 아래 끝.
+    pub fn rows(self) -> (f32, f32) {
+        (self.top, self.top + self.height)
+    }
+
     /// 같은 칸의 커서인지 여부. 나란히 놓인 칸은 높이가 같으므로 가로도 본다.
     pub fn is_same(self, other: Self) -> bool {
         let near = self.height.min(other.height) / 2.0;

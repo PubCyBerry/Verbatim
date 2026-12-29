@@ -706,7 +706,7 @@ impl Controller {
     /// 말한 때가 같게 보이고 목록에서 `from`의 바로 위에 오도록 그 바로 뒤의 빈 번호를 쓴다. 듣고 있는지 보는 것부터 녹음을 함께 쓰는 것까지
     /// `sessions`를 놓지 않는다. 그 사이에 `from`에 이어 말하면 그 소리를 적을 곳이 없어진다.
     pub(super) fn share_again(&self, from: u64) -> Result<u64, &'static str> {
-        self.settle_trimmed(from);
+        self.settle_trimmed(from)?;
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.all().any(|d| d.record.id == from && d.busy()) {
             return Err("다 받아쓴 뒤에 다시 받아쓸 수 있습니다");
@@ -1222,12 +1222,15 @@ impl Controller {
         open.into_iter().for_each(|dictation| dictation.record.rest = None);
     }
 
-    /// 기록 `id`의 녹음을 다른 곳에 쓰기 전에 부른다. 잘랐지만 아직 파일에 있는 뒷부분이 함께 나가지 않게 한다.
-    pub(super) fn settle_trimmed(&self, id: u64) {
+    /// 기록 `id`의 녹음을 다른 곳에 쓰기 전에 부른다. 잘랐지만 아직 파일에 있는 뒷부분이 함께 나가지 않게 한다. 자르지 못했으면 쓰지 않게
+    /// 까닭을 돌려준다.
+    pub(super) fn settle_trimmed(&self, id: u64) -> Result<(), &'static str> {
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.trimmed.is_some_and(|(trimmed, _)| trimmed == id) {
             self.settle_trim(&mut sessions);
         }
+        // 자른 뒤에 지웠다가 되돌린 기록은 되돌릴 수 있는 것으로 세지 않지만, 파일에는 뒷부분이 남아 있다.
+        self.records.lock().unwrap().settle_rest(id).map_err(|_| "지운 뒷부분을 녹음에서 빼지 못했습니다")
     }
 
     /// 마지막에 지운 기록을 되돌린다. 저장하지 않은 글은 목록에 없으므로 받아쓰는 화면을 다시 연다.
@@ -3658,11 +3661,24 @@ pub(super) mod tests {
             controller.act(Command::UndoTrim(id));
             assert_eq!((texts(), controller.view.read(|s| s.trimmed)), (whole, None));
             controller.act(Command::TrimRecord(id));
-            controller.settle_trimmed(id);
+            controller.settle_trimmed(id).unwrap();
             assert_eq!(controller.records.lock().unwrap().tape_ms(id), 18_000);
             controller.act(Command::UndoTrim(id));
             assert_eq!(texts().0.len(), 2);
         }
+    }
+
+    #[test]
+    fn a_cut_record_that_was_deleted_and_restored_does_not_send_what_was_cut() {
+        let (controller, _dir) = controller();
+        let id = ended_meeting(controller);
+        controller.act(Command::TrimRecord(id));
+        controller.act(Command::DeleteRecord(id));
+        // 지운 동안 되돌릴 수 있는 시간이 지났다.
+        controller.settle_trimmed(id).unwrap();
+        controller.act(Command::RestoreRecord);
+        controller.settle_trimmed(id).unwrap();
+        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 18_000);
     }
 
     #[test]
@@ -3681,7 +3697,7 @@ pub(super) mod tests {
         let id = ended_meeting(controller);
         controller.records.lock().unwrap().share_tape(id, id + 1).unwrap();
         controller.act(Command::TrimRecord(id));
-        controller.settle_trimmed(id);
+        controller.settle_trimmed(id).unwrap();
         assert_eq!(controller.view.segments().len(), 2);
         assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000);
     }

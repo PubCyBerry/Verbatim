@@ -65,6 +65,7 @@ pub enum Grip {
     Auto,
     Left,
     Right,
+    /// 옮기지 않는다.
     Off,
 }
 
@@ -76,7 +77,7 @@ impl Grip {
             Self::Auto => "자동",
             Self::Left => "왼쪽",
             Self::Right => "오른쪽",
-            Self::Off => "하지 않음",
+            Self::Off => "가운데",
         }
     }
 }

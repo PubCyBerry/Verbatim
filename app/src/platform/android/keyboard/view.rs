@@ -139,6 +139,10 @@ impl View {
 
     /// 고리를 띄우거나 내려 앱이 쓸 수 있는 자리가 바뀌었으면 시스템이 [`tell_insets`]로 다시 묻게 한다.
     pub fn follow_ring(&mut self, scene: &Scene) {
+        // 끄는 동안의 손가락은 처음 닿은 View가 끝까지 받는다.
+        if scene.is_carried() {
+            return;
+        }
         let footprint = scene.footprint(super::uptime());
         if self.footprint != footprint {
             self.footprint = footprint;
@@ -146,6 +150,7 @@ impl View {
             super::post(0, |env| {
                 with_keyboard(env, |keyboard, env| {
                     keyboard.view.request_layout(env)?;
+                    keyboard.catch_back(env)?;
                     keyboard.watch_caret(env)
                 });
                 Ok(())
@@ -204,7 +209,10 @@ pub fn tell_insets(env: &mut JNIEnv, insets: &JObject) -> JniResult<()> {
     let mut at = [0; 2];
     env.get_int_array_region(&place, 0, &mut at)?;
     let top = at[1] + headroom as i32;
-    let covered = top + footprint.map_or(0, |[.., foot]| foot.y as i32);
+    // 떠 있는 키보드는 아무것도 가리지 않는다고 알린다. 그러면 시스템이 나타날 때와 사라질 때 살짝 밀며 투명하게 바꿔 준다. 조금이라도 가린다고
+    // 하면 그만큼만 밀고 투명도는 바꾸지 않아 갑자기 나타난다.
+    let height = env.call_method(&view, "getHeight", "()I", &[])?.i()?;
+    let covered = if footprint.is_some() { at[1] + height } else { top };
     for name in ["contentTopInsets", "visibleTopInsets"] {
         env.set_field(insets, name, "I", JValue::Int(covered))?;
     }

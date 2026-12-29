@@ -35,6 +35,11 @@ impl Moving {
         self.start(Place { at, velocity }, self.to, spring, now);
     }
 
+    /// 손을 뗀 자리와 빠르기를 이어받아 `to`로 간다.
+    pub fn fling(&mut self, from: Place, to: f32, spring: Spring, now: u64) {
+        self.start(from, to, spring, now);
+    }
+
     fn start(&mut self, from: Place, to: f32, spring: Spring, now: u64) {
         // 남은 거리가 눈에 보이지 않을 만큼 작으면 멈춘다. 값의 범위는 0~1이거나 화면의 px이다.
         let tolerance = ((from.at - to).abs() * 0.004).max(0.002);

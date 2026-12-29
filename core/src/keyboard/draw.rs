@@ -6,7 +6,7 @@ use super::{
     Face,
     card::{Ink, window},
     fan::{PIECES, bulb},
-    paint::{Align, Canvas, Color, Icon, Rect, Type},
+    paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
     scene::{BOARD, Caption, ERASE, Enter, FIX, Inside, SPEECH, SPEECH_END, Scene, Target, UNDO},
 };
 use crate::{
@@ -74,16 +74,22 @@ fn stays(code: Code) -> bool {
 impl Scene {
     pub fn draw(&self, canvas: &mut dyn Canvas, now: u64) {
         self.sway(now);
-        let whole = Rect::new(0.0, 0.0, self.shape.width, self.height());
-        // 고리를 띄우면 내비게이션 막대의 위로는 뒤의 앱이 보인다.
-        let foot = self.stage().h;
-        let clear = self.lifted(now);
-        if clear > 0.0 {
-            canvas.round_rect(Rect { h: foot, ..whole }, 0.0, self.theme.canvas.fade(1.0 - clear));
-            canvas.round_rect(Rect { y: foot, h: whole.h - foot, ..whole }, 0.0, self.theme.canvas);
-        } else {
-            canvas.round_rect(whole, 0.0, self.theme.canvas);
+        self.begin_arriving(now);
+        let seen = self.seen(now);
+        if seen >= 1.0 || self.lifted(now) <= 0.0 {
+            return self.draw_all(canvas, now);
         }
+        // 떠 있는 것은 한 덩어리로 점에서 커지고 점으로 줄어든다. 옆면에 붙어 있으면 옆면의 점이다.
+        let center = self.fan().area().center();
+        let (fade, scale) = (part(seen, 0.0, 0.4), mix(0.06, 1.0, seen));
+        self.draw_all(&mut Faded { canvas, fade, scale, center }, now);
+    }
+
+    fn draw_all(&self, canvas: &mut dyn Canvas, now: u64) {
+        let whole = Rect::new(0.0, 0.0, self.shape.width, self.height());
+        // 고리를 띄우면 바탕이 없어 뒤의 앱이 보인다.
+        let clear = self.lifted(now);
+        canvas.round_rect(whole, 0.0, self.theme.canvas.fade(1.0 - clear));
         self.draw_strip(canvas, now);
         self.draw_board(canvas, now);
         self.draw_emojis(canvas, now);
@@ -542,7 +548,12 @@ impl Scene {
         let pill = match lifted && fits {
             true => {
                 let w = wide + 2.0 * side;
-                Rect { x: if self.leaning() < 0.0 { room.x } else { room.x + room.w - w }, w, ..room }
+                let x = match self.leaning() {
+                    lean if lean < -0.5 => room.x,
+                    lean if lean > 0.5 => room.x + room.w - w,
+                    _ => room.center().0 - w / 2.0,
+                };
+                Rect { x, w, ..room }
             }
             false => room,
         };
@@ -868,12 +879,17 @@ impl Scene {
         let back = theme.fill.mix(theme.ink, ready + live);
         // 음성 판에서 한쪽에 붙으면 옆면을 따라 납작해진다.
         let lean = self.leaning() * self.roomy.at(now).clamp(0.0, 1.0);
+        let lifted = self.lifted(now);
         if lean.abs() < 0.01 {
-            canvas.round_rect(bar, bar.h.min(bar.w) / 2.0, back.fade(shown));
+            let round = bar.h.min(bar.w) / 2.0;
+            for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
+                let grow = self.dp(grow);
+                canvas.round_rect(bar.inset(-grow), round + grow, Color(0xff00_0000).fade(alpha * lifted * shown));
+            }
+            canvas.round_rect(bar, round, back.fade(shown));
         } else {
             let outline = bulb(bar, lean, self.dp(10.0));
-            let lifted = self.lifted(now);
-            for (grow, alpha) in SHADOW {
+            for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
                 canvas.shape(&outline, self.dp(grow), Color(0xff00_0000).fade(alpha * lifted * shown));
             }
             canvas.shape(&outline, 0.0, back.fade(shown));
@@ -913,52 +929,47 @@ impl Scene {
         }
     }
 
-    /// 음성 판에서 듣는 동안의 파형. 마이크 버튼의 양옆으로 흘러가며 옅어진다. 한쪽에 붙어 있으면 빈 쪽으로만 흐르고, 떠 있으면 알약에 담는다.
+    /// 음성 판에서 듣는 동안의 파형. 마이크 버튼의 옆으로 흘러가며 옅어진다. 떠 있으면 알약에 담는다.
     fn draw_side_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64) {
         let (theme, board) = (&self.theme, self.board());
-        let (lean, lifted) = (self.leaning(), self.lifted(now));
+        let lifted = self.lifted(now);
         let y = bar.center().1;
         let (step, width, gap) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH), self.dp(16.0));
-        let mut sides = vec![
-            (-1.0, bar.x - gap, board.x + self.dp(10.0)),
-            (1.0, bar.x + bar.w + gap, board.x + board.w - self.dp(10.0)),
-        ];
-        if lean.abs() > 0.5 {
-            sides.retain(|(side, ..)| side * lean < 0.0);
-        }
+        let end = self.dp(10.0);
+        // 빈 쪽으로만 흐른다. 가운데에 있으면 오른쪽이다.
+        let (side, mut from, mut to) = match self.leaning() > 0.5 {
+            true => (-1.0, bar.x - gap, board.x + end),
+            false => (1.0, bar.x + bar.w + gap, board.x + board.w - end),
+        };
         let mut tall = (bar.h * 0.44).min(self.dp(46.0));
         if lifted > 0.0 {
             let pill = self.wave_pill();
             canvas.round_rect(pill, pill.h / 2.0, theme.pill.fade(fade * lifted));
             tall = tall.min(pill.h * 0.6);
-            for (side, from, to) in &mut sides {
-                let ends = [pill.x + self.dp(18.0), pill.x + pill.w - self.dp(18.0)];
-                (*from, *to) = if *side < 0.0 { (ends[1], ends[0]) } else { (ends[0], ends[1]) };
-            }
+            let ends = (pill.x + self.dp(18.0), pill.x + pill.w - self.dp(18.0));
+            (from, to) = if side < 0.0 { (ends.1, ends.0) } else { ends };
         }
-        for (side, from, to) in sides {
-            let room = (to - from) * side;
-            if room < 4.0 * step {
-                continue;
+        let room = (to - from) * side;
+        if room < 4.0 * step {
+            return;
+        }
+        for (behind, height, voice) in self.wave.bars() {
+            let away = behind.max(0.0) * step;
+            if away > room {
+                break;
             }
-            for (behind, height, voice) in self.wave.bars() {
-                let away = behind.max(0.0) * step;
-                if away > room {
-                    break;
-                }
-                let h = (tall * height).max(width);
-                let ink = if voice { theme.on_pill } else { theme.on_pill_2 };
-                let ink = if lifted > 0.0 {
-                    ink
-                } else if voice {
-                    theme.ink
-                } else {
-                    theme.ink_3
-                };
-                let faint = 1.0 - part(away, room * 0.3, room);
-                let bar = Rect::new(from + side * away - width / 2.0, y - h / 2.0, width, h);
-                canvas.round_rect(bar, width, ink.fade(fade * faint));
-            }
+            let h = (tall * height).max(width);
+            let ink = if voice { theme.on_pill } else { theme.on_pill_2 };
+            let ink = if lifted > 0.0 {
+                ink
+            } else if voice {
+                theme.ink
+            } else {
+                theme.ink_3
+            };
+            let faint = 1.0 - part(away, room * 0.3, room);
+            let bar = Rect::new(from + side * away - width / 2.0, y - h / 2.0, width, h);
+            canvas.round_rect(bar, width, ink.fade(fade * faint));
         }
     }
 

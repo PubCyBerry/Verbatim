@@ -3,7 +3,7 @@
 //! 위에는 얇은 줄이, 아래에는 판이 있다. 판은 음성 판이나 자판이고, 모두 [`Keys`]의 판 위에 놓인다. 마이크 버튼은 판과 상태에
 //! 따라 자리와 크기가 바뀌는 하나의 막대다. 음성 판에서는 가운데에 있고, 듣는 동안 자판을 열면 위의 줄로 올라간다.
 
-use std::{cell::Cell, f32::consts::PI};
+use std::{cell::Cell, collections::VecDeque, f32::consts::PI};
 
 use super::{
     Face,
@@ -19,7 +19,7 @@ use crate::{
     haptic::Haptic,
     ipc::Level,
     keys::{self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Grip, Key, Keys, Kind, Layer, Shared, emoji},
-    spring::{GLIDE, MORPH, SNAP, STRETCH, Spring, TOUCH},
+    spring::{COME, GLIDE, LEAVE, MORPH, Place, SLIDE, SNAP, STRETCH, Spring, TOUCH, stretch, throw},
 };
 
 /// 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 보고, 손을 떼는 순간 멈춘다(ms).
@@ -84,23 +84,41 @@ const RING_GAP: f32 = 5.0;
 /// 고리의 바깥에 두는 버튼의 크기(dp).
 const MOON: f32 = 38.0;
 
-/// 한 손으로 쓸 때 띄운 고리의 아래에 두는 높이(dp). 입력란의 자리를 알려 주지 않는 앱에서 쓴다.
+/// 띄운 고리의 아래에 두는 높이(dp). 입력란의 자리를 알려 주지 않는 앱에서 쓴다.
 const LIFT: f32 = 84.0;
 
 /// 입력란의 자리를 알면 입력란과 고리의 사이에 두는 높이(dp). 보내기 버튼은 대개 입력란의 옆에 있다.
 const ABOVE: f32 = 10.0;
 
 /// 고리의 아래에 두는 가장 작은 높이와 가장 큰 높이(dp).
-const LIFTS: [f32; 2] = [48.0, 176.0];
+const LIFTS: [f32; 2] = [12.0, 244.0];
 
-/// 입력란의 아래 끝이 앱의 아래 끝에서 이만큼(dp) 안에 있으면 대화 앱처럼 아래에 붙은 입력란이다.
+/// 입력란의 아래 끝이 자판의 위 끝에서 이만큼(dp) 안에 있으면, 앱이 자판에 맞춰 놓은 것이다.
 const DOCKED: f32 = 72.0;
+
+/// 고리를 띄운 뒤 앱이 새 자리를 알려 주기를 기다리는 시간(ms).
+const SETTLING: u64 = 300;
+
+/// 이보다 높은(dp) 입력란은 화면을 채운 것으로 보고 커서가 있는 줄만 피한다.
+const TALL: f32 = 200.0;
 
 /// 띄운 고리의 그림자가 들어가는 높이(dp).
 const SHADE: f32 = 10.0;
 
-/// 음성 판의 맨 아래에 알릴 글을 적는 줄의 높이(dp).
+/// 음성 판의 맨 아래에 알릴 글을 적는 줄의 높이와, 고리를 띄웠을 때 그 글을 담는 알약의 높이(dp).
 const STATUS: f32 = 30.0;
+const BUBBLE: f32 = 40.0;
+
+/// 이만큼(dp) 움직이면 고리를 끄는 것으로 본다. 마이크 버튼에서는 말하는 동안 손가락이 흔들려도 끌리지 않게 더 멀다.
+const GRAB: f32 = 14.0;
+const GRAB_MIC: f32 = 28.0;
+
+/// 마이크 버튼을 누르고 이만큼(ms) 지난 뒤에 움직이면 누르고 말하는 중이다.
+const GRAB_WITHIN: u64 = 1200;
+
+/// 고리를 위아래로 끌 때 따라가는 가장 먼 거리(dp)와, 손을 뗀 빠르기를 재는 시간(ms).
+const PULL: f32 = 36.0;
+const TRAIL: u64 = 90;
 
 /// 고리에 있는 버튼의 차례.
 pub(super) const BOARD: usize = 0;
@@ -296,6 +314,8 @@ pub enum Order {
     OpenApp,
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
+    /// 고리를 끌어다 놓은 쪽을 설정에 남긴다.
+    Grip(Grip),
     /// 키를 눌렀을 때의 진동.
     Tap(Tap),
     Feel(Haptic),
@@ -334,6 +354,21 @@ struct Finger {
     slides: bool,
     /// 고리의 지우기나 엔터를 눌렀으면 판에서 그 키의 가운데.
     ringed: Option<(f32, f32)>,
+    /// 고리를 끌 수 있는 곳을 눌렀는지 여부와 누른 가로 자리.
+    grabs: bool,
+    x: f32,
+    /// 이 손가락이 듣기를 시작했는지 여부.
+    starts: bool,
+}
+
+/// 손가락으로 끌고 있는 고리.
+struct Carry {
+    id: i32,
+    /// 끌기 시작한 손가락의 자리와 그때의 `lean`.
+    from: (f32, f32),
+    lean: f32,
+    /// 최근에 지나온 때와 가로 자리. 손을 뗀 빠르기를 잰다.
+    trail: VecDeque<(u64, f32)>,
 }
 
 /// 막대가 놓이는 곳. 자리는 늘 그곳이 정한 것을 그대로 쓰므로, 그곳이 움직이면 함께 움직인다.
@@ -450,8 +485,19 @@ pub struct Scene {
     /// 고리의 아래에 두는 높이(px)와, 자리를 셈할 때 쓰는 그 값.
     under: Cell<Moving>,
     clearance: Cell<f32>,
-    /// 앱의 아래 끝에서 입력란의 위 끝까지의 높이(px). 아래에 붙은 입력란일 때만 있다.
+    /// 앱의 아래 끝에서 고리가 피할 것의 위 끝까지의 높이(px). 가릴 것이 없으면 0이고, 모르면 `None`이다.
     bar_height: Option<f32>,
+    /// 다음에 `bar_height`로 쓸 값과 그때.
+    placing: Option<(f32, u64)>,
+    /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
+    seen: Cell<Moving>,
+    arrives: Cell<bool>,
+    /// 고리를 띄우지 않고 바탕을 두는지 여부.
+    grounded: bool,
+    /// 끌고 있는 고리와, 위아래로 끌린 거리.
+    carry: Option<Carry>,
+    pull: Cell<Moving>,
+    pulled: Cell<f32>,
     /// 고리의 버튼을 숨기고 듣는 동안의 것만 남긴 정도.
     pub(super) folded: Moving,
     /// 언어 모델이 고친 글.
@@ -470,6 +516,8 @@ pub struct Scene {
     started: Option<u64>,
     /// 듣는 막대의 버튼을 마지막으로 누른 시각.
     ended: Option<u64>,
+    /// 음성 판에서 듣거나 생각하는 것이 끝나 고리의 버튼이 다시 나온 시각. 누가 끝냈는지는 가리지 않는다.
+    unfolded: Option<u64>,
     /// 남은 전사가 다시 받아쓰는 것뿐인지 여부.
     rewriting: bool,
     /// 알림과 그것을 치울 시각.
@@ -582,6 +630,13 @@ impl Scene {
             under: Cell::new(none),
             clearance: Cell::new(0.0),
             bar_height: None,
+            placing: None,
+            seen: Cell::new(Moving::rest(1.0)),
+            arrives: Cell::new(false),
+            grounded: false,
+            carry: None,
+            pull: Cell::new(none),
+            pulled: Cell::new(0.0),
             folded: none,
             arranged: none,
             card: None,
@@ -590,6 +645,7 @@ impl Scene {
             settling: None,
             started: None,
             ended: None,
+            unfolded: None,
             rewriting: false,
             notice: None,
             later: None,
@@ -732,24 +788,41 @@ impl Scene {
 
     /// 고리를 다 띄웠을 때 올라가는 거리. `under`는 고리의 아래에 두는 높이다.
     fn rise(&self, under: f32) -> f32 {
-        let (room, stage) = (self.ring_room(), self.stage());
+        let room = self.ring_room();
         let foot = room.center().1 + (room.h / 2.0).min(self.dp(RING));
-        (foot - (stage.h - under)).max(0.0)
+        foot - (self.foot() - under)
+    }
+
+    /// 고리의 아래에 두는 가장 큰 높이. 가로로 든 휴대폰은 화면이 낮아 그만큼 띄울 수 없다.
+    fn most_clearance(&self) -> f32 {
+        self.dp(if self.low() { 76.0 } else { LIFTS[1] })
     }
 
     /// 고리의 아래에 둘 높이. 입력란이 여러 줄로 늘어나면 그만큼 더 띄운다.
     fn wanted_clearance(&self) -> f32 {
         let known = self.bar_height.map(|height| height + self.dp(ABOVE));
-        known.unwrap_or(self.dp(LIFT)).clamp(self.dp(LIFTS[0]), self.dp(LIFTS[1]))
+        known.unwrap_or(self.dp(LIFT)).clamp(self.dp(LIFTS[0]), self.most_clearance())
     }
 
-    /// 앱이 알린 입력란의 위 끝과 아래 끝. 판의 위쪽을 0으로 본다. 화면을 가득 채운 입력란처럼 아래에 붙은 것이 아니면 쓰지 않는다.
-    pub fn set_editor(&mut self, top: f32, bottom: f32) {
-        let foot = self.stage().h;
-        let docked = (foot - bottom).abs() <= self.dp(DOCKED) && foot - top <= self.dp(LIFTS[1]);
-        // 고리를 띄우기 전의 자리에서 온 것은 앱이 아직 화면의 아래까지 내려오지 않은 것이다.
-        if docked && self.bar_height != Some(foot - top) {
-            self.bar_height = Some(foot - top);
+    /// 앱이 알린 입력란의 위 끝과 아래 끝, 커서가 있는 줄의 위 끝과 아래 끝. 판의 위쪽을 0으로 본다.
+    pub fn set_editor(&mut self, (top, bottom): (f32, f32), caret: Option<(f32, f32)>, now: u64) {
+        let foot = self.foot();
+        let near = self.dp(DOCKED);
+        let shown = if bottom - top <= self.dp(TALL) { Some((top, bottom)) } else { caret };
+        // 고리를 가장 낮게 두었을 때 가리면 그 위로 올린다. 고리의 위쪽은 둥글어 조금 겹쳐도 가리지 않는다.
+        let ring = foot - self.dp(LIFTS[0] - 24.0) - self.fan().area().h;
+        let height = shown.filter(|(_, bottom)| *bottom > ring).map_or(0.0, |(top, _)| foot - top);
+        // 자판의 바로 위에 있으면 앱이 아직 화면의 아래까지 내려오지 않은 것일 수 있다. 곧 새 자리가 오지 않으면 그 자리가 맞다.
+        let early = bottom.abs() <= near && foot > 2.0 * near;
+        self.placing = Some((height, if early { now + SETTLING } else { now }));
+        self.place_editor(now);
+    }
+
+    fn place_editor(&mut self, now: u64) {
+        if let Some((height, _)) = self.placing.take_if(|(_, at)| *at <= now)
+            && self.bar_height != Some(height)
+        {
+            self.bar_height = Some(height);
             self.dirty = true;
         }
     }
@@ -757,19 +830,20 @@ impl Scene {
     /// 마이크 버튼과 그것을 둘러싼 버튼의 자리.
     pub(super) fn fan(&self) -> Fan {
         let room = self.ring_room().shifted(0.0, -self.rise(self.clearance.get()) * self.lifted.get());
-        // 가로로 든 휴대폰은 판이 낮아 옆으로 늘려야 버튼이 손가락만 하다.
-        let wide = if self.low() { 1.6 } else { 1.0 };
-        Fan::new(room, self.leaning.get(), self.dp(RING), wide, self.dp(RING_GAP))
+        let room = room.shifted(0.0, self.pulled.get());
+        Fan::new(room, self.leaning.get(), self.dp(RING), self.dp(RING_GAP))
     }
 
-    /// 키보드의 위에 비워 두는 높이(px). 여기에는 띄운 고리만 그리고, 나머지는 뒤의 앱이 보인다.
+    /// 키보드의 위에 비워 두는 높이(px). 여기에는 띄운 고리와 그 위의 알림만 그리고, 나머지는 뒤의 앱이 보인다.
     pub fn headroom(&self) -> f32 {
-        if self.low() {
-            return 0.0;
-        }
         let room = self.ring_room();
-        let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.dp(LIFTS[1]));
-        (self.dp(SHADE) - top).max(0.0).ceil()
+        let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.most_clearance());
+        (self.dp(SHADE + BUBBLE + 8.0) - top).max(0.0).ceil()
+    }
+
+    /// 앱이 쓸 수 있는 자리의 아래 끝. 고리를 띄우면 내비게이션 막대만 가린다.
+    fn foot(&self) -> f32 {
+        self.height() - self.shape.insets[2]
     }
 
     pub(super) fn leaning(&self) -> f32 {
@@ -796,7 +870,9 @@ impl Scene {
     pub fn footprint(&self, now: u64) -> Option<[Rect; 3]> {
         self.arrive(now);
         let raised = self.is_raised().then(|| {
-            let (ring, foot) = (self.fan().area(), self.stage().h);
+            let (ring, foot) = (self.fan().area(), self.foot());
+            // 고리의 바깥에 있는 붙여넣기도 눌린다.
+            let ring = if self.paste_shown() { ring.around(self.paste_button()) } else { ring };
             let wave = match self.ask_area() {
                 Some(area) => area,
                 None if self.listening() => self.wave_pill(),
@@ -808,12 +884,166 @@ impl Scene {
         raised
     }
 
-    /// 고리를 띄우고 듣는 동안 파형을 담는 알약. 뒤의 앱이 밝아도 파형이 보인다.
+    /// 고리를 띄우고 듣는 동안 파형을 담는 알약. 뒤의 앱이 밝아도 파형이 보인다. 빈 쪽에 하나만 두고, 가운데에 있으면 오른쪽에 둔다.
     pub(super) fn wave_pill(&self) -> Rect {
-        let (disc, w, h) = (self.fan().disc(), self.dp(132.0), self.dp(52.0));
-        let gap = self.dp(8.0);
-        let x = if self.leaning.get() > 0.0 { disc.x - gap - w } else { disc.x + disc.w + gap };
-        Rect::new(x, disc.center().1 - h / 2.0, w, h)
+        let (disc, stage, h, gap) = (self.fan().disc(), self.stage(), self.dp(52.0), self.dp(8.0));
+        let y = disc.center().1 - h / 2.0;
+        let most = self.dp(132.0);
+        if self.leaning.get() > 0.5 {
+            let w = (disc.x - gap - stage.x).min(most);
+            return Rect::new(disc.x - gap - w, y, w, h);
+        }
+        let from = disc.x + disc.w + gap;
+        Rect::new(from, y, (stage.x + stage.w - from).min(most), h)
+    }
+
+    /// 점으로 줄어드는 것이 눈에 보이지 않게 될 때까지의 시간(ms).
+    pub const LEAVING: u64 = 250;
+
+    /// 떠 있는 고리가 보이고 있는지 여부. 그럴 때만 줄어들며 닫는다.
+    pub fn is_floating(&self) -> bool {
+        self.is_raised() && self.seen.get().target() > 0.0
+    }
+
+    /// 닫혀 있던 키보드가 열렸다. 다음에 그릴 때부터 서서히 나타난다.
+    pub fn arrive_anew(&mut self) {
+        self.arrives.set(true);
+        self.dirty = true;
+    }
+
+    /// 키보드를 닫는다. 점으로 줄어든 뒤([`Self::LEAVING`])에 시스템에 닫아 달라고 한다. 닫히지 않았으면 [`Self::stay`]로 되돌린다.
+    pub fn fade_away(&mut self, now: u64) {
+        let mut seen = self.seen.get();
+        send(&mut seen, 0.0, LEAVE, self.still, now);
+        self.seen.set(seen);
+        self.dirty = true;
+    }
+
+    pub fn stay(&mut self, now: u64) {
+        let mut seen = self.seen.get();
+        send(&mut seen, 1.0, GLIDE, self.still, now);
+        self.seen.set(seen);
+        self.dirty = true;
+    }
+
+    /// 그리기 시작할 때 부른다. 열리는 도중에 자리를 셈할 때가 아니라 처음 보일 때부터 나타나야 한다.
+    pub(super) fn begin_arriving(&self, now: u64) {
+        if self.arrives.take() {
+            let mut seen = Moving::rest(0.0);
+            // 시스템은 처음 그린 것을 조금 뒤에야 보여 준다. 그만큼 기다리지 않으면 이미 반쯤 커진 것부터 보인다.
+            send(&mut seen, 1.0, COME, self.still, now + 70);
+            self.seen.set(seen);
+        }
+    }
+
+    pub(super) fn seen(&self, now: u64) -> f32 {
+        self.seen.get().at(now).clamp(0.0, 1.0)
+    }
+
+    /// 입력란의 자리를 알 수 없는 앱에서는 고리를 띄우지 않고 바탕을 둔다. 띄우면 적고 있는 칸을 가릴 수 있다.
+    pub fn set_grounded(&mut self, grounded: bool) {
+        self.grounded = grounded;
+    }
+
+    /// 치는 손을 알아내는 데 쓴 값. 가까운 키와 먼 키의 시간(ms), 띄어쓰기를 누른 자리다.
+    pub fn hand_measures(&self) -> [Option<f32>; 3] {
+        self.hands.measures()
+    }
+
+    /// 고리를 끌고 있는지 여부.
+    pub fn is_carried(&self) -> bool {
+        self.carry.is_some()
+    }
+
+    /// 고리의 중심이 가운데에서 한쪽 옆면까지 가는 거리.
+    fn span(&self) -> f32 {
+        (self.stage().w / 2.0 - self.dp(2.5)).max(1.0)
+    }
+
+    /// 손가락이 고리를 끌기 시작했는지 본다. 마이크 버튼은 누르는 순간에 듣기 시작하므로, 말하기 전에 끌었을 때만 듣기를 그만두고 끈다.
+    fn may_carry(&mut self, index: usize, x: f32, y: f32, now: u64) {
+        let finger = self.fingers[index];
+        let held = now.saturating_sub(finger.since);
+        let listens = matches!(finger.target, Some(Target::Mic | Target::Fix));
+        let slop = self.dp(if listens { GRAB_MIC } else { GRAB });
+        let still = (x - finger.x).hypot(y - finger.y) < slop;
+        // 한마디라도 들었으면 말하는 중이다. 끌면 그 말이 버려진다.
+        let speaks = self.listening() && self.wave.bars().any(|(.., voice)| voice);
+        let talks = finger.starts && (speaks || held > GRAB_WITHIN);
+        if !finger.grabs || still || self.carry.is_some() || talks || !self.lifts() {
+            return;
+        }
+        if let Some(target) = self.fingers[index].target.take() {
+            match target {
+                Target::Key(_) => self.with_keys(now, |keys| keys.cancel_finger(finger.id, now)),
+                target => self.touch(target, false, now),
+            }
+        }
+        if finger.starts {
+            (self.asked, self.ended) = (None, Some(now));
+            self.orders.push(Order::Discard);
+        }
+        self.orders.push(Order::Feel(Haptic::Threshold));
+        self.sway(now);
+        let trail = VecDeque::from([(now, x)]);
+        self.carry = Some(Carry { id: finger.id, from: (x, y), lean: self.leaning.get(), trail });
+    }
+
+    /// 끌고 있는 고리가 손가락을 따라간다. 옆면을 넘거나 위아래로 끌면 조금만 따라간다.
+    fn carry_to(&mut self, x: f32, y: f32, now: u64) {
+        let span = self.span();
+        let Some(carry) = &mut self.carry else { return };
+        carry.trail.push_back((now, x));
+        while carry.trail.len() > 2 && carry.trail.front().is_some_and(|(at, _)| now.saturating_sub(*at) > TRAIL) {
+            carry.trail.pop_front();
+        }
+        let (lean, down) = (carry.lean + (x - carry.from.0) / span, y - carry.from.1);
+        self.lean.set(Moving::rest(lean.clamp(-1.0, 1.0)));
+        self.pull.set(Moving::rest(stretch(down.abs(), self.dp(PULL)).copysign(down)));
+        self.dirty = true;
+    }
+
+    /// 시스템이 끌던 손가락을 취소했다. 끌기 전의 자리로 돌아간다.
+    fn put_back(&mut self, now: u64) {
+        if self.carry.take().is_some() {
+            let mut pull = self.pull.get();
+            send(&mut pull, 0.0, SLIDE, self.still, now);
+            self.pull.set(pull);
+            self.dirty = true;
+        }
+    }
+
+    /// 고리를 놓았다. 던진 빠르기로 미끄러져 멈출 곳에서 가까운 쪽이나 가운데로 간다.
+    fn let_go(&mut self, now: u64) {
+        let span = self.span();
+        let Some(carry) = self.carry.take() else { return };
+        let speed = match (carry.trail.front(), carry.trail.back()) {
+            (Some((start, from)), Some((end, to))) if end > start && now.saturating_sub(*end) <= TRAIL => {
+                (to - from) / (end - start) as f32 * 1000.0
+            }
+            _ => 0.0,
+        };
+        let place = Place { at: self.lean.get().target(), velocity: speed / span };
+        let grip = match throw(place) {
+            at if at < -0.5 => Grip::Left,
+            at if at > 0.5 => Grip::Right,
+            _ => Grip::Off,
+        };
+        if self.keys.gestures().grip != grip {
+            self.keys.set_gestures(Gestures { grip, ..self.keys.gestures() });
+            self.orders.push(Order::Grip(grip));
+        }
+        let mut lean = self.lean.get();
+        if self.still {
+            lean.jump(self.leans_to());
+        } else {
+            lean.fling(place, self.leans_to(), SLIDE, now);
+        }
+        self.lean.set(lean);
+        let mut pull = self.pull.get();
+        send(&mut pull, 0.0, SLIDE, self.still, now);
+        self.pull.set(pull);
+        (self.dirty, self.renamed) = (true, true);
     }
 
     /// 버튼을 모을 쪽. 글을 치는 동안에는 제안이 나올 자리가 필요하고 버튼이 움직이면 잘못 누르므로 모으지 않는다. 카드가 있으면 고리를 한쪽으로
@@ -837,9 +1067,9 @@ impl Scene {
         }
     }
 
-    /// 음성 판의 고리를 띄울지 여부. 판을 덮는 것이 있으면 띄우지 않는다.
+    /// 음성 판의 바탕을 없애고 고리를 띄울지 여부. 판을 덮는 것이 있으면 띄우지 않는다.
     fn lifts(&self) -> bool {
-        self.voice() && !self.picking && self.card_shown().is_none() && !self.low() && self.leans_to() != 0.0
+        self.voice() && !self.grounded && !self.picking && self.card_shown().is_none()
     }
 
     /// 버튼을 모으거나 되돌리는 것을 지금까지 움직인다. 화면이 바뀔 때마다 다시 그리므로 그릴 때 한다.
@@ -849,8 +1079,11 @@ impl Scene {
             self.held.set(self.hands.side());
         }
         let mut lean = self.lean.get();
-        send(&mut lean, self.leans_to(), MORPH, self.still, now);
+        if self.carry.is_none() {
+            send(&mut lean, self.leans_to(), MORPH, self.still, now);
+        }
         self.lean.set(lean);
+        self.pulled.set(self.pull.get().at(now));
         self.leaning.set(lean.at(now));
         let mut under = self.under.get();
         let still = self.still || self.lift.get().at(now) <= 0.0;
@@ -1291,11 +1524,7 @@ impl Scene {
     /// 정리했으면 다시 말하기 전까지 되돌리기 버튼만 보인다. 자판에서는 듣는 동안의 막대가 그 줄을 모두 쓴다.
     pub(super) fn undo_placed(&self) -> bool {
         if self.listening() {
-            return self.voice()
-                && self.paused
-                && self.tidied
-                && self.fixing.is_none()
-                && self.notice_shown().is_none();
+            return self.voice() && self.paused && self.tidied && self.fixing.is_none();
         }
         let speaking = self.face == Face::Transcribing;
         let undone = self.undo || self.tidied || self.landing || self.fixed.is_some();
@@ -1303,7 +1532,8 @@ impl Scene {
         let here = self.voice() || (self.untidies() || self.fixed.is_some()) && !self.chosen;
         // 되돌리기 버튼을 잠시 내놓지 않을 때도 자리는 그대로 둔다. 그 자리에서 낱말의 제안이 눌리지 않는다.
         let placed = undone && here && !speaking && (self.held_back.is_none() || self.untidies());
-        placed && self.notice_shown().is_none()
+        // 자판에서는 알림이 위의 줄을 모두 쓴다.
+        placed && (self.voice() || self.notice_shown().is_none())
     }
 
     /// 판에 보이는 알림.
@@ -1513,7 +1743,10 @@ impl Scene {
         (self.picking, self.undo, self.notice) = (false, false, None);
         (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
-        self.bar_height = None;
+        (self.bar_height, self.placing) = (None, None);
+        // 키보드가 열릴 때는 이미 떠 있거나 바탕이 있어야 한다. 바탕이 보였다가 없어지면 깜박인다.
+        self.lift.set(Moving::rest(f32::from(self.lifts())));
+        self.under.set(Moving::rest(self.wanted_clearance()));
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
         (self.card, self.tidied, self.landing) = (None, false, false);
         self.arranging = None;
@@ -1942,6 +2175,9 @@ impl Scene {
         self.centered = self.mic_centered();
         let still = still || self.still;
         let folded = self.voice() && (self.listening() || self.thinks());
+        if !folded && self.folded.target() > 0.0 {
+            self.unfolded = Some(now);
+        }
         send(&mut self.folded, f32::from(folded), GLIDE, still, now);
         self.sway(now);
         self.fly_to(self.slot_now(), still, now);
@@ -2101,6 +2337,9 @@ impl Scene {
         values.any(|value| value.moves(now))
             || self.lean.get().moves(now)
             || self.lift.get().moves(now)
+            || self.pull.get().moves(now)
+            || self.seen.get().moves(now)
+            || self.arrives.get()
             || self.under.get().moves(now)
             || self.folded.moves(now)
             || self.scroll.moves(now)
@@ -2149,6 +2388,7 @@ impl Scene {
             forget,
             notice,
             self.after.as_ref().map(|(_, at)| *at),
+            self.placing.map(|(_, at)| at),
         ]
         .into_iter()
         .flatten()
@@ -2175,6 +2415,7 @@ impl Scene {
                 self.orders.push(Order::Tap(Tap::Delete));
             }
         }
+        self.place_editor(now);
         self.dirty |= self.wave.tick(now);
         if due(self.busy_next) {
             self.busy = self.busy.wrapping_add(1);
@@ -2470,8 +2711,8 @@ impl Scene {
         let since = |at: Option<u64>| at.map_or(u64::MAX, |at| now.saturating_sub(at));
         let code = match self.fan().at(x, y).filter(|_| self.opened())? {
             ERASE if since(self.ended) >= SETTLE => Code::Delete,
-            // 엔터는 글을 보낼 수 있어 더 기다린다.
-            LAST if since(self.ended) >= CLEAR => Code::Enter,
+            // 엔터는 버리기나 멈추기가 있던 자리에 나온다. 저절로 끝난 순간에 누르던 손가락이 글을 보내지 않게 더 기다린다.
+            LAST if since(self.ended).min(since(self.unfolded)) >= CLEAR => Code::Enter,
             _ => return None,
         };
         self.keys.board().find(code).map(|key| key.rect.center())
@@ -2487,21 +2728,24 @@ impl Scene {
         self.voice().then(|| self.fan().spot(index))
     }
 
-    /// 음성 판에서 알릴 글을 적는 자리. 고리를 띄우면 파형의 아래에 알약으로 띄운다.
+    /// 음성 판에서 알릴 글을 적는 자리. 고리를 띄우면 알약에 담아, 한쪽에 붙어 있을 때는 파형의 아래에, 가운데에 있을 때는 고리의 위에 둔다.
     pub(super) fn status_room(&self) -> Rect {
         let stage = self.stage();
-        let (lifted, h) = (self.lifted.get() > 0.5, self.dp(STATUS));
-        if !lifted {
-            let side = self.dp(10.0);
+        let side = self.dp(10.0);
+        if self.lifted.get() <= 0.5 {
+            let h = self.dp(STATUS);
             return Rect::new(stage.x + side, stage.h - h, stage.w - 2.0 * side, h);
         }
-        let (ring, gap) = (self.fan().area(), self.dp(8.0));
-        let y = ring.center().1 + self.dp(36.0);
-        let (from, to) = match self.leaning.get() < 0.0 {
+        let (ring, gap, h) = (self.fan().area(), self.dp(8.0), self.dp(BUBBLE));
+        let lean = self.leaning.get();
+        if lean.abs() < 0.5 {
+            return Rect::new(stage.x + side, ring.y - gap - h, stage.w - 2.0 * side, h);
+        }
+        let (from, to) = match lean < 0.0 {
             true => (ring.x + ring.w + gap, stage.x + stage.w - gap),
             false => (stage.x + gap, ring.x - gap),
         };
-        Rect::new(from, y, to - from, self.dp(40.0))
+        Rect::new(from, ring.center().1 + self.dp(36.0), to - from, h)
     }
 
     /// 이 높이에 밀 수 있는 목록이 있는지 여부.
@@ -2533,6 +2777,10 @@ impl Scene {
     }
 
     pub fn down(&mut self, id: i32, x: f32, y: f32, now: u64) {
+        if self.carry.is_some() || self.seen.get().target() <= 0.0 {
+            // 고리를 끄는 동안 닿은 다른 손가락과, 사라지는 고리에 닿은 손가락은 받지 않는다.
+            return;
+        }
         let target = self.hit(x, y, now);
         let slides = self.slides(y);
         // 되돌리기와 붙여넣기 버튼이 있는 곳을 거듭 누르고 있는지 본다.
@@ -2550,13 +2798,18 @@ impl Scene {
             // 아직 거듭 누르고 있다.
             self.keep_clear(now);
         }
+        // 지우기는 누르고 있으면 되풀이해 지우므로 거기에서는 끌지 않는다.
+        let fan = self.fan();
+        let ring = fan.at(x, y).is_some_and(|index| index != ERASE || !self.opened());
+        let grabs = self.lifts() && !self.low() && (fan.is_disc(x, y) || ring);
         self.fingers.retain(|finger| finger.id != id);
-        self.fingers.push(Finger { id, target, since: now, y, slides: false, ringed: None });
+        self.fingers.push(Finger { id, target, since: now, y, slides: false, ringed: None, grabs, x, starts: false });
         if slides {
             self.scroll.hold(y, now);
         }
         if let Some(target) = target {
             self.touch(target, true, now);
+            let known = self.orders.len();
             if target == Target::Mic && self.mic_shown() {
                 self.speak_from_strip(now);
             } else if target == Target::Mic && self.can_listen() {
@@ -2566,6 +2819,8 @@ impl Scene {
             } else if !slides {
                 self.orders.push(Order::Tap(Tap::of(target)));
             }
+            let starts = self.orders[known..].iter().any(|order| matches!(order, Order::Listen | Order::Fix));
+            self.fingers.last_mut().expect("just pushed").starts = starts;
             return;
         }
         let ringed = self.ringed_key(x, y, now);
@@ -2590,6 +2845,10 @@ impl Scene {
 
     pub fn drag(&mut self, id: i32, x: f32, y: f32, now: u64) {
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
+        self.may_carry(index, x, y, now);
+        if self.carry.as_ref().is_some_and(|carry| carry.id == id) {
+            return self.carry_to(x, y, now);
+        }
         let finger = self.fingers[index];
         if let Some(Target::Key(_)) = finger.target {
             let (x, y) = finger.ringed.unwrap_or_else(|| self.on_board(x, y));
@@ -2635,6 +2894,9 @@ impl Scene {
         self.drag(id, x, y, now);
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         let finger = self.fingers.remove(index);
+        if self.carry.as_ref().is_some_and(|carry| carry.id == id) {
+            return self.let_go(now);
+        }
         if let Some(Target::Key(_)) = finger.target {
             let (x, y) = finger.ringed.unwrap_or_else(|| self.on_board(x, y));
             return self.with_keys(now, |keys| keys.up(id, x, y, now));
@@ -2675,6 +2937,9 @@ impl Scene {
     }
 
     fn give_up(&mut self, finger: Finger, now: u64) {
+        if self.carry.as_ref().is_some_and(|carry| carry.id == finger.id) {
+            self.put_back(now);
+        }
         let Some(target) = finger.target else { return };
         self.touch(target, false, now);
         // 누르는 동안만 듣던 것이므로 손을 뗀 것과 같이 멈춘다.
@@ -2825,6 +3090,8 @@ impl Scene {
             for (i, group) in emoji::GROUPS.iter().enumerate() {
                 nodes.add(Target::Group(i + 1), self.group(i + 1), group.name);
             }
+        } else if self.fixing.is_some() && self.voice() {
+            nodes.add(Target::Board, self.first(), "자판");
         } else if self.fixing.is_none() {
             if self.opens_voice() {
                 nodes.add(Target::Board, self.first(), if self.voice() { "자판" } else { "음성 키보드" });
