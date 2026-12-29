@@ -2,12 +2,14 @@
 
 use verbatim_core::{
     dictionary::Entry,
+    ending::stops_note,
     fmt,
     ipc::{Event, Level},
     phrases::Phrase,
     record::{Keep, Record, Source, Summary, Usage},
     settings::Settings,
     state::{Segment, State},
+    trim::rest_ms,
 };
 
 /// 이 기기의 시간대로 읽은 시각.
@@ -116,6 +118,35 @@ impl Data {
         self.record.as_ref().filter(|record| record.id == id).map_or(0, |record| record.tape_ms)
     }
 
+    /// 기록 `id`에서 끝난 것으로 본 때와, 그 뒤에 있는 글이나 소리의 길이(ms). 자를 것이 없거나 아직 듣고 있으면 `None`.
+    pub fn cut_at(&self, id: u64) -> Option<(u64, u64)> {
+        let session = self.state.session.as_ref().filter(|session| session.record == id);
+        let record = self.record.as_ref().filter(|record| record.id == id);
+        let ended = match session {
+            Some(session) => session.ended.filter(|_| !self.state.dictating() && !self.state.transcribing()),
+            None => record?.ended,
+        };
+        Some((ended?, rest_ms(self.source(id).0, ended, self.tape_ms(id))?))
+    }
+
+    /// [`Self::cut_at`]을 적는 글. 예: "15:20", "43분을"
+    pub fn cut(&self, id: u64) -> Option<(String, String)> {
+        const MINUTE: u64 = 60_000;
+        let (at, ms) = self.cut_at(id)?;
+        let long = if ms < MINUTE {
+            format!("{}를", fmt::duration(ms.min(MINUTE - 1_000)))
+        } else {
+            format!("{}을", fmt::duration((ms + MINUTE / 2) / MINUTE * MINUTE))
+        };
+        Some((self.clock(at), long))
+    }
+
+    /// 회의가 끝났는지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24에 멈춥니다"
+    pub fn stops_note(&self) -> Option<String> {
+        let at = self.calendar.local(self.state.asks_end?.stops_at?);
+        Some(stops_note(at.hour, at.minute))
+    }
+
     /// 기록 `id`를 어디에서 받아썼는지.
     pub fn kind(&self, id: u64) -> Source {
         let session = self.state.session.as_ref().filter(|session| session.record == id).map(|session| session.source);
@@ -205,6 +236,7 @@ impl Data {
             Event::Phrases(phrases) => self.phrases.clone_from(phrases),
             // 화면의 모양은 `Screen::resize`가, 알림과 뒤로 가기는 `Screen`이 받는다.
             Event::Alike(_)
+            | Event::Trimmed { .. }
             | Event::Fixed { .. }
             | Event::Spellings { .. }
             | Event::SpellingsFixed(_)

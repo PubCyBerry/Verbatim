@@ -31,6 +31,8 @@ pub struct Confirm {
     text: String,
     action: &'static str,
     command: Command,
+    /// 하겠다고 답했는지 여부.
+    agreed: bool,
     /// 듣고 있던 글을 버릴지 묻는지 여부.
     discards: bool,
 }
@@ -39,6 +41,14 @@ impl Confirm {
     /// 묻는 창이 아니면 받아쓴 글을 버릴지 묻는다.
     pub fn new(window: Window, data: &Data) -> Self {
         let (title, text, action, command) = match window {
+            Window::Ended => {
+                ("회의가 끝났나요?".to_owned(), data.stops_note().unwrap_or_default(), "끝내기", Command::Stop)
+            }
+            Window::Trim(record) => {
+                let (from, long) = data.cut(record).unwrap_or_else(|| (String::new(), "뒷부분을".to_owned()));
+                let text = if from.is_empty() { from } else { format!("{from} 뒤의 글과 녹음입니다") };
+                (format!("{long} 지울까요?"), text, "지우기", Command::TrimRecord(record))
+            }
             Window::ClearRecords => (
                 "기록을 모두 지울까요?".to_owned(),
                 "받아쓴 글과 녹음, 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
@@ -76,7 +86,7 @@ impl Confirm {
             }
         };
         let discards = command == Command::Discard && data.state.recording;
-        Self { title, text, action, command, discards }
+        Self { title, text, action, command, agreed: false, discards }
     }
 }
 
@@ -87,7 +97,8 @@ impl Page for Confirm {
         let inner = width - pad * 2.0;
         let title = Words::new(&self.title, HEAD, inner, room);
         let text = (!self.text.is_empty()).then(|| Words::new(&self.text, LABEL, inner, room));
-        let cancel = Button::new(Id::one("cancel"), "취소", Act::Back);
+        let refusal = if self.command == Command::Stop { "계속" } else { "취소" };
+        let cancel = Button::new(Id::one("cancel"), refusal, Act::Back);
         let confirm = Button::new(Id::one("confirm"), self.action, Act::Own("confirm", 0)).kind(Kind::Primary);
         let words = title.height() + text.as_ref().map_or(0.0, |text| gap + text.height());
         let ((cancel_width, tall), confirm_width) = (cancel.size(room), confirm.size(room).0);
@@ -129,14 +140,26 @@ impl Page for Confirm {
         Plan { items, height: room.height, name: self.title.clone(), ..Plan::default() }
     }
 
+    fn leaving(&self, data: &Data) -> Option<Command> {
+        // 알림에서 답했거나 이미 멈췄으면 묻는 것이 없다.
+        let asks = self.command == Command::Stop && data.state.asks_end.is_some();
+        (asks && !self.agreed).then_some(Command::GoOn)
+    }
+
     fn act(&mut self, _: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
+        self.agreed = true;
         let ask = Act::Do(Order::Ask(self.command.clone()));
-        let mut acts = vec![Act::Back, Act::Do(Order::Feel(Haptic::Discard)), ask];
+        let feel = if self.command == Command::Stop { Haptic::Done } else { Haptic::Discard };
+        let mut acts = vec![Act::Back, Act::Do(Order::Feel(feel)), ask];
         acts.extend((self.command == Command::Discard).then_some(Act::Drop));
         acts
     }
 
     fn changed(&mut self, _: &Event, data: &Data, _: Time) -> Vec<Act> {
+        // 알림에서 답했거나 다시 말하기 시작했다.
+        if self.command == Command::Stop && data.state.asks_end.is_none() {
+            return vec![Act::Back];
+        }
         // 묻는 동안 듣기가 끝나면 글이 이미 저장되므로 버릴 것이 없다.
         if self.discards && !data.state.recording { vec![Act::Back] } else { Vec::new() }
     }

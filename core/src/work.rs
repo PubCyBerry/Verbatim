@@ -1,6 +1,7 @@
 //! 화면이 꺼지거나 다른 앱으로 넘어가도 이어 가는 일.
 
 use crate::{
+    ending::Question,
     import::Importing,
     state::{State, Transfer, Unheard, Wait},
 };
@@ -11,6 +12,8 @@ pub struct Work {
     pub listening: bool,
     /// 듣는 중이지만 들리지 않는 까닭.
     pub unheard: Option<Unheard>,
+    /// [`State::asks_end`].
+    pub asks_end: Option<Question>,
     /// 들은 음성을 전사하거나 단어 타임스탬프와 화자를 구하는 중.
     pub transcribing: bool,
     /// 받아쓰고 있는 음성 파일의 진행률(%).
@@ -32,6 +35,7 @@ impl Work {
         Self {
             listening,
             unheard: state.unheard.filter(|why| listening && *why != Unheard::Opening),
+            asks_end: state.asks_end.filter(|_| listening),
             transcribing: state.finishing || (state.held && !state.typing()) || (state.replaying && !state.typing()),
             file: state.importing.as_ref().map(Importing::percent),
             receiving: (!transfers.is_empty()).then(percent),
@@ -46,6 +50,7 @@ impl Work {
     /// 알림의 제목.
     pub fn title(self) -> String {
         match self {
+            Self { asks_end: Some(_), .. } => "회의가 끝났나요?".to_owned(),
             Self { unheard: Some(why), .. } => why.text().to_owned(),
             Self { listening: true, .. } => "듣는 중".to_owned(),
             Self { transcribing: true, .. } => "전사 중".to_owned(),

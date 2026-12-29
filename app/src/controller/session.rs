@@ -131,8 +131,8 @@ impl Dictation {
     }
 
     fn session(&self) -> Session {
-        let Record { id: record, source, ref names, tape_ms, .. } = self.record;
-        Session { record, source, names: names.clone(), me: self.record.me(), tape_ms }
+        let Record { id: record, source, ref names, tape_ms, ended, .. } = self.record;
+        Session { record, source, names: names.clone(), me: self.record.me(), tape_ms, ended }
     }
 
     /// 지운 뒤에 되돌릴 수 있게 전사를 마친 구간만 남긴다. 되돌릴 글이 없으면 `None`.
@@ -217,6 +217,10 @@ pub struct Sessions {
     last_refining: u64,
     /// 지금까지 지운 수. 오래된 것을 비우는 스레드가 그 뒤에 지운 것까지 비우지 않게 한다.
     deletions: u64,
+    /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록과, 자른 차례.
+    trimmed: Option<(u64, u64)>,
+    /// 지금까지 자른 수.
+    trims: u64,
 }
 
 impl Sessions {
@@ -300,10 +304,15 @@ impl Controller {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         sessions.trashed = None;
+        // 이어서 적을 기록이면 녹음을 먼저 잘라야 자리가 맞는다. 파일이 없는 글은 새 기록에 자리를 내주면 되돌릴 수 없다.
+        if resume || keep == Keep::Never {
+            self.settle_trim(&mut sessions);
+        }
         self.taping.lock().unwrap().start();
         let fits = |live: &Dictation| {
             let expired = keep != Keep::Never && keep.expired(live.record.spoken_at(), now());
-            resume && live.saved == saved && !expired
+            // 자르지 못한 뒷부분이 남아 있으면 다음 실행이 그것을 자르면서 새로 적은 소리까지 자른다.
+            resume && live.saved == saved && !expired && live.record.rest.is_none()
         };
         let latest = sessions.latest(source);
         // 다시 받아쓴 기록과 함께 쓰는 녹음의 뒤에 적으면 그 기록에도 들린다.
@@ -314,6 +323,11 @@ impl Controller {
         }
         if let Some(latest) = latest.as_mut().filter(|latest| !shared && fits(latest)) {
             (latest.since, latest.listening) = (first_segment, true);
+            // 이어서 말하면 아직 끝나지 않은 것이다.
+            if latest.record.ended.take().is_some() && saved && keep != Keep::Never {
+                let written = self.records.lock().unwrap().append_head(&latest.record);
+                written.unwrap_or_else(|e| self.warn(latest, &e));
+            }
             latest.replayed = self.view.read(|s| s.replaying);
             latest.taped = self.records.lock().unwrap().tape_samples(latest.record.id);
             latest.record.tape_ms = samples_to_ms(latest.taped as usize);
@@ -374,7 +388,8 @@ impl Controller {
         let session = live.and_then(|live| {
             // 구간이 하나도 없으면 곧 지울 소리다.
             let empty = live.record.segments.is_empty();
-            let tape_ms = if empty { 0 } else { self.records.lock().unwrap().tape_ms(live.record.id) };
+            let tape_ms = self.records.lock().unwrap().tape_ms(live.record.id);
+            let tape_ms = if empty { 0 } else { live.record.heard_ms(tape_ms) };
             let before = std::mem::replace(&mut live.record.tape_ms, tape_ms);
             (before != tape_ms).then(|| live.session())
         });
@@ -691,6 +706,7 @@ impl Controller {
     /// 말한 때가 같게 보이고 목록에서 `from`의 바로 위에 오도록 그 바로 뒤의 빈 번호를 쓴다. 듣고 있는지 보는 것부터 녹음을 함께 쓰는 것까지
     /// `sessions`를 놓지 않는다. 그 사이에 `from`에 이어 말하면 그 소리를 적을 곳이 없어진다.
     pub(super) fn share_again(&self, from: u64) -> Result<u64, &'static str> {
+        self.settle_trimmed(from);
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.all().any(|d| d.record.id == from && d.busy()) {
             return Err("다 받아쓴 뒤에 다시 받아쓸 수 있습니다");
@@ -1086,7 +1102,8 @@ impl Controller {
         self.show_records();
     }
 
-    /// 되돌리려고 둔 글과 소리를 지운다. 앱을 떠나면 프로세스가 곧 끝나거나 멈출 수 있어 [`UNDO`]를 기다리지 않는다.
+    /// 되돌리려고 둔 글과 소리를 지운다. 앱을 떠나면 프로세스가 곧 끝나거나 멈출 수 있어 [`UNDO`]를 기다리지 않는다. 뒷부분을 자른
+    /// 기록은 다음 실행이 마저 자르므로 그대로 둔다.
     pub(super) fn drop_trashed(&self) {
         self.empty_trash(self.sessions.lock().unwrap());
     }
@@ -1094,6 +1111,123 @@ impl Controller {
     fn empty_trash(&self, mut sessions: MutexGuard<Sessions>) {
         sessions.trashed = None;
         self.records.lock().unwrap().empty_trash();
+    }
+
+    /// 앱에서 받아쓰고 있는 회의가 끝난 것으로 본 때를 적거나 지운다.
+    pub(super) fn mark_ended(&self, ended: Option<u64>) {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(live) = sessions.live.as_mut().filter(|live| live.listening && live.record.ended != ended) else {
+            return;
+        };
+        live.record.ended = ended;
+        live.changed = true;
+        // 도중에 앱이 종료되어도 남긴다.
+        if live.saved && keep != Keep::Never {
+            let written = self.records.lock().unwrap().append_head(&live.record);
+            written.unwrap_or_else(|e| self.warn(live, &e));
+        }
+        let session = live.session();
+        self.view.update(|s| s.session = Some(session));
+    }
+
+    /// 끝난 것으로 본 때까지만 남긴다. 녹음은 되돌릴 수 있는 시간이 지난 뒤에 자른다.
+    pub(super) fn trim_record(&'static self, id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        self.settle_trim(&mut sessions);
+        let tape_left = self.records.lock().unwrap().shares_tape(id);
+        let done = self.change_ends(&mut sessions, id, |record| {
+            let trimmed = record.trim();
+            if tape_left && let Some(rest) = &mut record.rest {
+                rest.tape_ms = None;
+            }
+            trimmed
+        });
+        if !done {
+            return;
+        }
+        sessions.trims += 1;
+        let number = sessions.trims;
+        sessions.trimmed = Some((id, number));
+        self.view.update(|s| s.trimmed = Some(id));
+        drop(sessions);
+        self.view.answer(Event::Trimmed { record: id, tape_left });
+        spawn("verbatim-undo", move || {
+            thread::sleep(UNDO);
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.trimmed.is_some_and(|(_, last)| last == number) {
+                self.settle_trim(&mut sessions);
+            }
+        });
+    }
+
+    pub(super) fn undo_trim(&self, id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.trimmed.take_if(|(trimmed, _)| *trimmed == id).is_none() {
+            return self.view.notice("이제 되돌릴 수 없습니다");
+        }
+        self.view.update(|s| s.trimmed = None);
+        self.change_ends(&mut sessions, id, Record::untrim);
+    }
+
+    /// 받아쓰기를 마친 기록 `id`의 뒷부분을 `edit`로 자르거나 되돌린다. 하지 못했으면 false.
+    fn change_ends(&self, sessions: &mut Sessions, id: u64, edit: impl Fn(&mut Record) -> bool) -> bool {
+        let live = sessions.live.as_ref().is_some_and(|live| live.record.id == id);
+        let mut open = sessions.all_mut().find(|d| d.record.id == id);
+        // 저장하지 않은 것이 남아 있으면 파일의 기록과 달라진다.
+        if open.as_ref().is_some_and(|open| open.busy() || open.changed) {
+            self.view.notice("받아쓰기가 끝난 뒤에 다시 눌러 주세요");
+            return false;
+        }
+        let mut done = false;
+        let written = self.records.lock().unwrap().edit(id, |record| done = edit(record));
+        let kept = match written {
+            Ok(kept) => kept,
+            Err(e) => {
+                self.cannot_save("자른 기록", "공간을 비운 뒤 다시 해 주세요", &e);
+                return false;
+            }
+        };
+        if let Some(dictation) = &mut open {
+            let edited = edit(&mut dictation.record);
+            // 기록을 남기지 않으면 파일이 없다.
+            done = if kept.is_some() { done } else { edited };
+        }
+        if !done {
+            return false;
+        }
+        if live {
+            self.show(sessions, Source::App);
+            self.show_tape(sessions);
+        } else if let Some(record) = kept {
+            self.view.answer(Event::Record(Box::new(record)));
+        }
+        self.show_records();
+        true
+    }
+
+    /// 자른 기록을 더는 되돌릴 수 없게 하고 녹음도 자른다.
+    fn settle_trim(&self, sessions: &mut Sessions) {
+        let Some((id, _)) = sessions.trimmed.take() else { return };
+        self.view.update(|s| s.trimmed = None);
+        if self.view.read(|s| s.playing.is_some_and(|playing| playing.record == id)) {
+            // 듣고 있는 파일을 자르지 않는다.
+            self.hush();
+        }
+        let settled = self.records.lock().unwrap().settle_rest(id);
+        if let Err(e) = settled {
+            return self.cannot_remove(&e);
+        }
+        let open = sessions.all_mut().find(|d| d.record.id == id);
+        open.into_iter().for_each(|dictation| dictation.record.rest = None);
+    }
+
+    /// 기록 `id`의 녹음을 다른 곳에 쓰기 전에 부른다. 잘랐지만 아직 파일에 있는 뒷부분이 함께 나가지 않게 한다.
+    pub(super) fn settle_trimmed(&self, id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.trimmed.is_some_and(|(trimmed, _)| trimmed == id) {
+            self.settle_trim(&mut sessions);
+        }
     }
 
     /// 마지막에 지운 기록을 되돌린다. 저장하지 않은 글은 목록에 없으므로 받아쓰는 화면을 다시 연다.
@@ -1608,7 +1742,7 @@ fn cancel(engine: Option<&Engine>, segments: &[Segment]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{
         borrow::Cow,
         fs,
@@ -1639,7 +1773,7 @@ mod tests {
     use crate::{platform::Dirs, records::Records};
 
     /// 모델이 없는 제어부. 전사 결과는 시험하는 쪽이 넣는다.
-    fn controller() -> (&'static Controller, TempDir) {
+    pub fn controller() -> (&'static Controller, TempDir) {
         let dir = tempdir().unwrap();
         let folder = |name: &str| dir.path().join(name);
         let dirs = Dirs {
@@ -1652,7 +1786,7 @@ mod tests {
     }
 
     /// 마이크를 켠다. 새로 만든 기록이나 이어 쓰는 기록의 번호를 돌려준다.
-    fn start(controller: &Controller, resume: bool, source: Source, saved: bool, first: i32) -> u64 {
+    pub fn start(controller: &Controller, resume: bool, source: Source, saved: bool, first: i32) -> u64 {
         controller.begin(resume, source, saved, first);
         controller.view.update(|s| s.recording = true);
         controller.sessions.lock().unwrap().latest(source).as_ref().unwrap().record.id
@@ -3470,5 +3604,118 @@ mod tests {
         second.act(Command::UndoKeepApart(record));
         assert_eq!(ask(second, &heard), [group]);
         assert_eq!(after_restart(&dir), [text]);
+    }
+
+    /// 10초마다 말한 기록 하나와 60초의 녹음. 셋째 말부터는 끝난 뒤에 한 말이다.
+    fn ended_meeting(controller: &'static Controller) -> u64 {
+        let id = start(controller, false, Source::App, true, 0);
+        for (segment, text) in (0..).zip(["하나.", "둘.", "셋.", "넷."]) {
+            controller.start_segment(segment, 0);
+            finish(controller, segment, text);
+            controller.edit(segment, |s| {
+                (s.started_at, s.at_ms, s.audio_ms) =
+                    (id + segment as u64 * 10_000, Some(segment as u64 * 10_000), 5_000);
+            });
+        }
+        controller.mark_ended(Some(id + 18_000));
+        let path = controller.records.lock().unwrap().make_tape(id).unwrap();
+        let mut bytes = verbatim_core::audio::wav_header(60 * 16_000).to_vec();
+        bytes.resize(bytes.len() + 60 * 16_000 * 2, 0);
+        fs::write(path, bytes).unwrap();
+        stop(controller);
+        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000);
+        id
+    }
+
+    #[test]
+    fn the_end_of_a_meeting_is_cut_with_its_sound_and_can_be_undone() {
+        for listed in [false, true] {
+            let (controller, dir) = controller();
+            let id = ended_meeting(controller);
+            if listed {
+                // 목록에서 연 기록이다.
+                controller.sessions.lock().unwrap().live = None;
+            }
+            let texts = || {
+                let record = Records::open_unsettled(&dir.path().join("files")).load(id).unwrap();
+                (record.segments.iter().map(|s| s.text.clone()).collect::<Vec<_>>(), record.tape_ms)
+            };
+            let whole = texts();
+            assert_eq!((whole.0.len(), whole.1), (4, 60_000));
+            controller.act(Command::TrimRecord(id));
+            assert_eq!(texts(), (vec!["하나.".to_owned(), "둘.".to_owned()], 18_000), "{listed}");
+            assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000, "the sound can still be put back");
+            if !listed {
+                assert_eq!(controller.view.segments().len(), 2);
+                assert_eq!(controller.view.read(|s| s.session.clone().unwrap().tape_ms), 18_000);
+            }
+            controller.act(Command::UndoTrim(id));
+            assert_eq!(texts(), whole);
+            // 앱을 떠나도 되돌릴 수 있고, 시간이 지나면 녹음도 자른다.
+            controller.act(Command::TrimRecord(id));
+            controller.drop_trashed();
+            assert_eq!(controller.view.read(|s| s.trimmed), Some(id));
+            controller.act(Command::UndoTrim(id));
+            assert_eq!((texts(), controller.view.read(|s| s.trimmed)), (whole, None));
+            controller.act(Command::TrimRecord(id));
+            controller.settle_trimmed(id);
+            assert_eq!(controller.records.lock().unwrap().tape_ms(id), 18_000);
+            controller.act(Command::UndoTrim(id));
+            assert_eq!(texts().0.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_cut_interrupted_by_the_end_of_the_app_is_finished_the_next_time() {
+        let (controller, dir) = controller();
+        let id = ended_meeting(controller);
+        controller.act(Command::TrimRecord(id));
+        let records = Records::open(&dir.path().join("files"));
+        let record = records.load(id).unwrap();
+        assert_eq!((record.segments.len(), record.rest, records.tape_ms(id)), (2, None, 18_000));
+    }
+
+    #[test]
+    fn a_shared_recording_is_left_whole_when_the_text_is_cut() {
+        let (controller, _dir) = controller();
+        let id = ended_meeting(controller);
+        controller.records.lock().unwrap().share_tape(id, id + 1).unwrap();
+        controller.act(Command::TrimRecord(id));
+        controller.settle_trimmed(id);
+        assert_eq!(controller.view.segments().len(), 2);
+        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000);
+    }
+
+    #[test]
+    fn talking_on_forgets_that_the_meeting_ended() {
+        let (controller, _dir) = controller();
+        let id = ended_meeting(controller);
+        controller.act(Command::TrimRecord(id));
+        assert_eq!(start(controller, true, Source::App, true, 4), id);
+        // 이어 적기 전에 녹음을 잘라야 자리가 맞는다.
+        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 18_000);
+        assert_eq!(controller.view.read(|s| s.session.clone().unwrap().ended), None);
+        stop(controller);
+    }
+
+    #[test]
+    fn the_cut_part_does_not_leave_with_the_recording() {
+        let (controller, _dir) = controller();
+        let id = ended_meeting(controller);
+        controller.act(Command::TrimRecord(id));
+        let again = controller.share_again(id).unwrap();
+        assert_eq!(controller.records.lock().unwrap().tape_ms(again), 18_000);
+    }
+
+    #[test]
+    fn new_words_are_not_written_behind_a_part_that_could_not_be_cut() {
+        let (controller, _dir) = controller();
+        let id = ended_meeting(controller);
+        controller.act(Command::TrimRecord(id));
+        // 자르지 못하고 되돌릴 수 없게 된 것과 같다.
+        controller.sessions.lock().unwrap().trimmed = None;
+        assert_ne!(start(controller, true, Source::App, true, 4), id, "the new words would be cut with the rest");
+        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000);
+        stop(controller);
     }
 }

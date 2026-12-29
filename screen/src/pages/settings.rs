@@ -32,6 +32,7 @@ const TIDY: u64 = 11;
 const SECOND: u64 = 12;
 const TAPE: u64 = 13;
 const TYPING: u64 = 14;
+const ENDING: u64 = 15;
 
 #[derive(Default)]
 pub struct Settings {
@@ -98,6 +99,7 @@ impl Page for Settings {
                 _ => tape.switch(settings.tape),
             },
             Row::new(KEEP, "이 기기에 두는 기간").value(settings.keep.label()).opens(Act::Show(Window::Keep)),
+            Row::new(ENDING, "회의가 끝난 것 같으면").value(settings.ending.label()).opens(Act::Show(Window::Ending)),
             Row::new(CLEAR, "모두 지우기").opens(Act::Show(Window::ClearRecords)),
         ];
         stack.group("기록", rows, living, room);

@@ -9,6 +9,7 @@ use crate::{
     check::DeviceCheck,
     compare::Comparison,
     device::Device,
+    ending::Question,
     fix::{self, Fix},
     fmt,
     import::Importing,
@@ -508,6 +509,8 @@ pub struct Session {
     pub me: Option<i32>,
     /// [`Record::tape_ms`](crate::record::Record::tape_ms). 소리를 적고 있는 동안에는 이번에 적기 전의 길이다.
     pub tape_ms: u64,
+    /// [`Record::ended`](crate::record::Record::ended).
+    pub ended: Option<u64>,
 }
 
 /// 구간을 뺀 화면 상태.
@@ -527,6 +530,10 @@ pub struct State {
     pub sees_images: bool,
     /// 사진을 볼 수 있게 허용해 달라고 처음으로 물어야 하는지 여부.
     pub asks_for_images: bool,
+    /// 회의가 끝났는지 묻고 있는 것.
+    pub asks_end: Option<Question>,
+    /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록.
+    pub trimmed: Option<u64>,
     /// 음성 키보드의 자판이 배운 낱말이 있는지 여부.
     pub learned: bool,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
@@ -669,6 +676,8 @@ impl State {
             keyboard: Setup::default(),
             sees_images: false,
             asks_for_images: false,
+            asks_end: None,
+            trimmed: None,
             learned: false,
             npu: None,
             npu_blocked: false,

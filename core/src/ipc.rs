@@ -27,6 +27,8 @@ pub enum Command {
         resume: bool,
     },
     Stop,
+    /// 회의가 끝났는지 묻는 것([`State::asks_end`])에 끝나지 않았다고 답한다.
+    GoOn,
     /// 듣기를 멈추고 이번에 받아쓴 글을 버린다.
     Discard,
     Change(Change),
@@ -53,6 +55,9 @@ pub enum Command {
     DeleteRecord(u64),
     /// 마지막에 지운 기록을 되돌린다.
     RestoreRecord,
+    /// 끝난 것으로 본 때까지만 남긴다. 자르면 [`Event::Trimmed`]로 답한다.
+    TrimRecord(u64),
+    UndoTrim(u64),
     /// 기록과 사용량, 배운 낱말을 모두 지운다.
     ClearRecords,
     /// 음성 키보드의 자판이 배운 낱말을 모두 지운다.
@@ -210,6 +215,11 @@ pub enum Event {
     },
     /// 고친 낱말이 다른 곳에도 비슷하게 잘못 적혀 있다.
     Alike(Box<Offer>),
+    /// 기록의 뒷부분을 잘랐다. [`Command::UndoTrim`]으로 되돌릴 수 있다. `tape_left`이면 녹음은 다른 기록도 써서 자르지 않는다.
+    Trimmed {
+        record: u64,
+        tape_left: bool,
+    },
     /// 사용자가 시킨 대로 글을 고쳤다. [`Command::UndoFix`]로 되돌릴 수 있다. `more`는 [`Command::FixAlike`]로 함께 고친 곳의 수이고, 고른 곳만
     /// 고쳤으면 0이다. 되돌리면 마지막에 시킨 것만 돌아가므로 둘을 구별해 알린다.
     Fixed {

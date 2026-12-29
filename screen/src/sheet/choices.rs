@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use verbatim_core::{
     catalog::{LANGUAGES, Model},
+    ending::Ending,
     haptic::Haptic,
     ipc::Command,
     keys::{Gestures, Grip, Hangul, Pace, Switch},
@@ -77,6 +78,19 @@ pub fn keep() -> Choices<Keep> {
         read: |state| state.settings.keep,
         change: |_, value| Change::Keep(value),
         asks: |data, &keep| data.asking(keep).is_some().then_some(Window::Shorten(keep)),
+        picked: None,
+        closes: None,
+    }
+}
+
+pub fn ending() -> Choices<Ending> {
+    Choices {
+        title: "회의가 끝난 것 같으면",
+        options: Ending::ALL.map(|ending| (ending, ending.label().to_owned())).to_vec(),
+        detail: |_| String::new(),
+        read: |state| state.settings.ending,
+        change: |_, value| Change::Ending(value),
+        asks: |_, _| None,
         picked: None,
         closes: None,
     }

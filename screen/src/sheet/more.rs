@@ -17,10 +17,13 @@ use super::{Body, again};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Look, Order, Press, Role},
-    page::Room,
+    page::{Room, Window},
     stage::Time,
     widgets::{BODY, CAPTION, OUT, Side, Stack, Words},
 };
+
+/// 뒷부분이 이보다 길면(ms) 자르기 전에 묻는다.
+const LONG: u64 = 5 * 60_000;
 
 pub struct More {
     record: u64,
@@ -74,6 +77,13 @@ impl Body for More {
         if data.tape_ms(self.record) > 0 {
             lines.push(("send-sound", Icon::Share, "녹음 보내기", "음성 파일로 보냅니다"));
         }
+        if data.state.trimmed == Some(self.record) {
+            lines.push(("untrim", Icon::Undo, "지운 뒷부분 되돌리기", ""));
+        }
+        let cut = data.cut(self.record).map(|(from, long)| format!("{from} 뒤의 {long} 지웁니다"));
+        if let Some(note) = &cut {
+            lines.push(("trim", Icon::Recent, "여기까지만 남기기", note));
+        }
         lines.push(("delete", Icon::Trash, "기록 지우기", ""));
         let last = lines.len() - 1;
         for (i, (key, icon, name, note)) in lines.into_iter().enumerate() {
@@ -112,6 +122,16 @@ impl Body for More {
             "send-sound" => {
                 let parcel = Parcel::Sound { record, name: data.heading(record).0 };
                 vec![Act::Do(Order::Ask(Command::Send(parcel))), Act::Back]
+            }
+            "untrim" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::UndoTrim(record))), Act::Back]
+            }
+            "trim" if data.cut_at(record).is_some_and(|(_, ms)| ms > LONG) => {
+                vec![Act::Back, Act::Show(Window::Trim(record))]
+            }
+            // 자르면 앱의 답을 받아 알린다.
+            "trim" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::TrimRecord(record))), Act::Back]
             }
             "delete" => {
                 // 받아쓴 글이 하나도 없으면 되돌릴 것이 없다.

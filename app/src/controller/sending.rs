@@ -58,6 +58,7 @@ impl Controller {
         if self.view.read(writing) {
             return Err("받아쓰기를 마친 뒤에 녹음을 보낼 수 있습니다".to_owned());
         }
+        self.settle_trimmed(record);
         let tape = || self.records.lock().unwrap().tape(record).ok_or("녹음이 없습니다");
         let file = File::open(tape()?).map_err(|e| failed(&e))?;
         let bytes = file.metadata().map_err(|e| failed(&e))?.len();

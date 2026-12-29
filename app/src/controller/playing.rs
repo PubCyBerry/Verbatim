@@ -118,13 +118,17 @@ impl Controller {
         if !self.may_play() || self.view.read(writing) {
             return Ok(None);
         }
-        let path = self.records.lock().unwrap().tape(record);
+        // 자른 뒷부분은 되돌릴 수 있는 동안 파일에 있지만 들려주지 않는다.
+        let (path, kept) = {
+            let records = self.records.lock().unwrap();
+            (records.tape(record), records.load(record).map_or(u64::MAX, |record| record.tape_ms))
+        };
         let Some(path) = path else {
             self.view.notice("이 기록에는 소리가 없습니다");
             return Ok(None);
         };
         let player = Player::open(&path)?;
-        let length_ms = player.length_ms()?;
+        let length_ms = player.length_ms()?.min(kept);
         Ok(Some(Open { record, path, player, length_ms, paused: Some(0) }))
     }
 
@@ -171,6 +175,7 @@ impl Controller {
         match open.player.now()? {
             Heard::Ended => Ok(None),
             Heard::Interrupted(_) => self.pause(open),
+            Heard::At(at_ms) if at_ms >= open.length_ms => Ok(None),
             Heard::At(at_ms) => {
                 let shown = self.view.read(|s| s.playing.map(|playing| playing.at(now())));
                 if shown.is_none_or(|shown| shown.abs_diff(at_ms) > DRIFT) {

@@ -18,10 +18,12 @@ use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
     sys::{jint, jobject},
 };
-use verbatim_core::{fmt, ipc::Command, work::Work};
+use verbatim_core::{ending::stops_note, fmt, ipc::Command, work::Work};
 use verbatim_engine::error;
 
-use super::{describe, keyboard, resource, system_service, to_text, with_env};
+use verbatim_screen::Calendar;
+
+use super::{describe, keyboard, resource, screen::SystemCalendar, system_service, to_text, with_env};
 use crate::CONTROLLER;
 
 pub(super) const ACTIVITY: &str = "dev.verbatim.demo.MainActivity";
@@ -33,6 +35,7 @@ const PAUSE: &str = "dev.verbatim.demo.PAUSE";
 const RESUME: &str = "dev.verbatim.demo.RESUME";
 const CANCEL: &str = "dev.verbatim.demo.CANCEL";
 const STOP_FILE: &str = "dev.verbatim.demo.STOP_FILE";
+const GO_ON: &str = "dev.verbatim.demo.GO_ON";
 
 const CHANNEL: &str = "work";
 const NOTIFICATION_ID: i32 = 1;
@@ -42,10 +45,19 @@ const DATA_SYNC: i32 = 1;
 const MICROPHONE: i32 = 128;
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
-    work: Work { listening: false, unheard: None, transcribing: false, file: None, receiving: None, waiting: None },
+    work: Work {
+        listening: false,
+        unheard: None,
+        asks_end: None,
+        transcribing: false,
+        file: None,
+        receiving: None,
+        waiting: None,
+    },
     listening_since: 0,
     heard_ms: 0,
     paused: false,
+    lapsed: false,
     resuming: false,
     running: None,
 });
@@ -58,6 +70,8 @@ struct Keeper {
     heard_ms: i64,
     /// 알림에서 잠시 멈췄는지 여부. 앱이 가려진 뒤에는 마이크를 쓰는 서비스를 새로 시작할 수 없으므로, 이어서 들을 수 있게 남겨 둔다.
     paused: bool,
+    /// 회의가 끝났는지 물었는데 답이 없어 스스로 멈췄는지 여부. `paused`일 때만 본다.
+    lapsed: bool,
     /// 알림의 "이어서 말하기"를 눌렀는지 여부. 앱에서 새 기록을 시작하면 앞에서 들은 시간을 더하지 않는다.
     resuming: bool,
     running: Option<Running>,
@@ -74,6 +88,12 @@ struct Running {
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+}
+
+/// 회의가 끝난 것 같아 곧 듣기를 멈춘다. 알림의 일시정지를 누른 것처럼 이어서 말할 수 있게 남긴다.
+pub fn pause_work() {
+    let mut keeper = KEEPER.lock().unwrap();
+    (keeper.paused, keeper.lapsed) = (true, true);
 }
 
 /// 앱이 하는 일이 달라졌음을 알린다. 일이 생기면 서비스를 시작하고 모두 끝나면 멈춘다.
@@ -136,6 +156,13 @@ impl Keeper {
         Ok(())
     }
 
+    /// 묻는 것에 답이 없으면 언제 멈추는지.
+    fn stops_note(&self) -> String {
+        let at = self.work.asks_end.and_then(|question| question.stops_at);
+        let at = at.map(|at| SystemCalendar.local(at));
+        at.map(|at| stops_note(at.hour, at.minute)).unwrap_or_default()
+    }
+
     fn notification<'a>(&self, env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<JObject<'a>> {
         // Notification.FOREGROUND_SERVICE_IMMEDIATE. 시스템이 알림을 최대 10초 늦추지 않게 한다.
         const IMMEDIATE: i32 = 1;
@@ -146,20 +173,33 @@ impl Keeper {
         // 듣는 동안과 멈춘 동안에는 흐른 시간을 제목으로 크게 적는다. 시스템이 세는 시간은 작고 제목에 붙어 나온다.
         let heard = if self.work.listening { now_ms() - self.listening_since } else { self.heard_ms };
         let time = (self.work.listening || halted).then(|| timer(heard.max(0) as u64));
+        let asks = self.work.asks_end.is_some();
+        let lapsed = halted && self.lapsed;
         let (title, detail) = match &time {
+            _ if asks => (self.work.title(), self.stops_note()),
+            _ if lapsed => ("회의가 끝난 것 같아 멈췄습니다".to_owned(), "일시정지".to_owned()),
             Some(time) => (time.clone(), if halted { "일시정지".to_owned() } else { self.work.title() }),
             None => (self.work.title(), self.work.detail().unwrap_or_default()),
         };
         let (title, detail) = (env.new_string(title)?, env.new_string(detail)?);
-        let title = if time.is_some() { enlarge(env, &title)? } else { title.into() };
+        let title = if time.is_some() && !asks && !lapsed { enlarge(env, &title)? } else { title.into() };
         let icon = resource(env, context, "drawable", "ic_notification")?;
         let mut buttons = Vec::new();
-        if self.work.listening {
+        if asks {
+            buttons.push(button(env, context, "끝내기", FINISH)?);
+            buttons.push(button(env, context, "계속", GO_ON)?);
+        } else if self.work.listening {
             buttons.push(button(env, context, "일시정지", PAUSE)?);
             buttons.push(button(env, context, "완료", FINISH)?);
         } else if halted {
-            buttons.push(button(env, context, "이어서 말하기", RESUME)?);
-            buttons.push(button(env, context, "완료", FINISH)?);
+            let mut pair = [("이어서 말하기", RESUME), ("완료", FINISH)];
+            if lapsed {
+                // 묻는 알림의 "끝내기"와 "계속"을 누르려던 손가락이 반대의 버튼을 누르지 않게 한다.
+                pair.reverse();
+            }
+            for (name, action) in pair {
+                buttons.push(button(env, context, name, action)?);
+            }
         }
         if self.work.receiving.is_some() {
             buttons.push(button(env, context, "받기 취소", CANCEL)?);
@@ -261,6 +301,28 @@ fn types(work: Work, paused: bool, current: i32) -> i32 {
     (if microphone { MICROPHONE } else { 0 }) | (if data { DATA_SYNC } else { 0 })
 }
 
+/// 회의가 끝났는지 물을 때 진동을 한 번 낸다. 시스템의 알림 진동 설정을 따른다.
+pub fn nudge() {
+    /// 진동의 길이(ms)와 세기. 책상에 놓인 휴대폰도 알아차릴 만큼 길게 낸다.
+    const LENGTH: i64 = 500;
+    const DEFAULT: i32 = -1; // VibrationEffect.DEFAULT_AMPLITUDE
+    const NOTIFICATION: i32 = 49; // VibrationAttributes.USAGE_NOTIFICATION
+    let done = with_env(|env, context| {
+        let manager = system_service(env, context, "vibrator_manager")?;
+        let vibrator = env.call_method(&manager, "getDefaultVibrator", "()Landroid/os/Vibrator;", &[])?.l()?;
+        let (class, form) = ("android/os/VibrationAttributes", "(I)Landroid/os/VibrationAttributes;");
+        let attributes = env.call_static_method(class, "createForUsage", form, &[JValue::Int(NOTIFICATION)])?.l()?;
+        let (class, form) = ("android/os/VibrationEffect", "(JI)Landroid/os/VibrationEffect;");
+        let arguments = [JValue::Long(LENGTH), JValue::Int(DEFAULT)];
+        let effect = env.call_static_method(class, "createOneShot", form, &arguments)?.l()?;
+        let form = "(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V";
+        env.call_method(&vibrator, "vibrate", form, &[(&effect).into(), (&attributes).into()])?.v()
+    });
+    if let Err(e) = done {
+        error!("Verbatim", "vibration: {e}");
+    }
+}
+
 /// 이 앱의 activity나 서비스를 가리키는 intent.
 pub(super) fn intent<'a>(
     env: &mut JNIEnv<'a>,
@@ -348,7 +410,9 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
     if let Some(controller) = CONTROLLER.get() {
         match action.as_str() {
             PAUSE => {
-                KEEPER.lock().unwrap().paused = true;
+                let mut keeper = KEEPER.lock().unwrap();
+                (keeper.paused, keeper.lapsed) = (true, false);
+                drop(keeper);
                 controller.stop();
             }
             RESUME => {
@@ -358,6 +422,13 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
             FINISH => {
                 KEEPER.lock().unwrap().paused = false;
                 controller.stop();
+            }
+            GO_ON => {
+                // 묻는 것을 보고 눌렀지만 그사이에 멈췄으면 이어서 듣는다.
+                let mut keeper = KEEPER.lock().unwrap();
+                keeper.resuming = keeper.paused;
+                drop(keeper);
+                controller.go_on();
             }
             CANCEL => controller.cancel_transfers(),
             STOP_FILE => controller.stop_import(),

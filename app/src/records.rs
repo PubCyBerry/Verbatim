@@ -19,6 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
+    audio::SAMPLE_RATE,
     catalog::Model,
     dictionary::Entry,
     import::Origin,
@@ -28,6 +29,7 @@ use verbatim_core::{
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
     speaker::Cast,
     state::{Said, Segment, SegmentState},
+    trim::Rest,
 };
 use verbatim_engine::error;
 
@@ -70,6 +72,10 @@ enum Line<'a> {
             deserialize_with = "verbatim_core::settings::model_or_none"
         )]
         model: Option<Model>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest: Option<Box<Rest>>,
     },
     Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
@@ -93,6 +99,8 @@ pub struct Records {
     unlisted: Vec<u64>,
     /// [`Part::unsure`]인 기록. 소리를 지우지 않는다.
     unsure: Vec<u64>,
+    /// 지난 실행이 글만 자르고 녹음은 아직 자르지 못한 기록.
+    trimmed: Vec<u64>,
     /// 지난 실행이 남긴 기록을 아직 읽고 있으면, 그동안 쓰거나 지운 기록. 파일에서 먼저 읽어 둔 것으로 덮지 않는다.
     reading: Option<HashSet<u64>>,
     /// 다 읽으면 찾을 글.
@@ -119,6 +127,8 @@ pub struct Part {
     empty: Vec<u64>,
     /// `empty` 가운데 읽지 못한 줄이 있거나 아무 줄도 없는 기록. 구간이 정말 없는지 알 수 없다.
     unsure: Vec<u64>,
+    /// 잘라 낸 뒷부분이 남아 있는 기록.
+    trimmed: Vec<u64>,
     /// 기록이 아닌 파일. 지난 실행이 지웠거나 쓰다가 만 것이다.
     left: Vec<PathBuf>,
 }
@@ -158,7 +168,10 @@ impl Iterator for Reader {
                     part.empty.push(record.id);
                     part.unsure.extend((!whole).then_some(record.id));
                 }
-                Some((record, _)) => part.kept.push((record.id, Kept::of(&record))),
+                Some((record, _)) => {
+                    part.trimmed.extend(record.rest.is_some().then_some(record.id));
+                    part.kept.push((record.id, Kept::of(&record)));
+                }
                 None => {}
             }
         }
@@ -186,6 +199,12 @@ impl Records {
         records
     }
 
+    /// 파일만 본다. 지난 실행이 남긴 일을 마저 하지 않는다.
+    #[cfg(test)]
+    pub fn open_unsettled(dir: &Path) -> Self {
+        Self::start(dir)
+    }
+
     /// `dir`은 앱 내부 저장소의 `files` 폴더. 지난 실행이 남긴 기록은 많을 수 있으므로 여기에서 읽지 않는다. [`Reader`]로 읽어
     /// [`Self::put`]으로 넣고 [`Self::end_reading`]을 부른다.
     pub fn start(dir: &Path) -> Self {
@@ -203,6 +222,7 @@ impl Records {
             kept: BTreeMap::new(),
             unlisted: Vec::new(),
             unsure: Vec::new(),
+            trimmed: Vec::new(),
             reading: Some(HashSet::new()),
             asked: None,
             trashed: None,
@@ -226,6 +246,7 @@ impl Records {
         self.kept.extend(part.kept.into_iter().filter(|(id, _)| !changed.contains(id)));
         self.unlisted.extend(part.empty.into_iter().filter(|id| !changed.contains(id)));
         self.unsure.extend(part.unsure);
+        self.trimmed.extend(part.trimmed.into_iter().filter(|id| !changed.contains(id)));
         // 이번 실행에서 지운 기록은 되돌릴 수 있다.
         let trash = self.trashed.map(|(id, _)| self.trash(id));
         for path in part.left.into_iter().filter(|path| Some(path) != trash.as_ref()) {
@@ -239,6 +260,12 @@ impl Records {
     /// 글을 읽지 못한 기록의 소리는 남긴다. 글은 다음에 다시 나올 수 있지만 소리는 되돌릴 수 없다. 이전 버전으로 되돌리면 새 버전이 적은
     /// 줄을 모두 읽지 못할 수도 있다.
     pub fn end_reading(&mut self, whole: bool) {
+        for id in std::mem::take(&mut self.trimmed) {
+            // 이번 실행에서 바꾼 기록은 되돌릴 수 있는 시간이 지나면 자른다.
+            if self.reading.as_ref().is_some_and(|changed| !changed.contains(&id)) {
+                let _ = self.settle_rest(id);
+            }
+        }
         let Some(changed) = self.reading.take().filter(|_| whole) else { return };
         let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten();
         for name in folders.filter_map(|folder| folder.file_name().into_string().ok()) {
@@ -393,7 +420,7 @@ impl Records {
 
     pub fn load(&self, id: u64) -> Option<Record> {
         let record = parse(&self.path(id))?;
-        Some(Record { tape_ms: self.tape_ms(id), ..record })
+        Some(Record { tape_ms: record.heard_ms(self.tape_ms(id)), ..record })
     }
 
     /// 이 번호를 이미 쓰는지 여부. 지웠지만 되돌릴 수 있는 기록과 소리만 남은 기록도 센다.
@@ -508,7 +535,17 @@ impl Records {
         let Some(mut record) = self.load(id).filter(|_| self.kept.contains_key(&id)) else { return Ok(None) };
         edit(&mut record);
         self.rewrite(&record)?;
+        record.tape_ms = record.heard_ms(self.tape_ms(id));
         Ok(Some(record))
+    }
+
+    /// 기록 `id`에서 잘라 낸 뒷부분을 버리고 녹음도 자른다. 녹음부터 자르므로 도중에 앱이 끝나면 다음 실행이 다시 한다.
+    pub fn settle_rest(&mut self, id: u64) -> io::Result<()> {
+        let Some(mut record) = self.load(id).filter(|record| record.rest.is_some()) else { return Ok(()) };
+        if let Some(ms) = record.rest.take().and_then(|rest| rest.tape_ms) {
+            self.cut_tape(id, ms * SAMPLE_RATE as u64 / 1_000)?;
+        }
+        self.rewrite(&record)
     }
 
     /// 되돌릴 수 있게 지운다. 아직 받아쓰고 있어 목록에 없는 기록도 파일이 있으면 지운다. 되돌릴 수 있는지 돌려준다.
@@ -661,7 +698,7 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, own, moves, apart, file, model, .. } = record;
+    let Record { id, source, names, own, moves, apart, file, model, ended, rest, .. } = record;
     line(&Line::Head {
         id: *id,
         source: *source,
@@ -671,6 +708,8 @@ fn head(record: &Record) -> String {
         apart: apart.clone(),
         file: file.clone(),
         model: *model,
+        ended: *ended,
+        rest: rest.clone().map(Box::new),
     })
 }
 
@@ -750,9 +789,10 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, own, moves, apart, file, model, .. } => {
+            Line::Head { source, names, own, moves, apart, file, model, ended, rest, .. } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
+                (record.ended, record.rest) = (ended, rest.map(|rest| *rest));
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
@@ -764,7 +804,8 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
     record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
     // 받아쓰는 도중에 화자를 바꾸면 머리만 다시 적는다. 앞서 적은 구간에는 바꾸기 전의 화자가 있다.
     record.place_all();
-    for segment in &mut record.segments {
+    let rest = record.rest.iter_mut().flat_map(|rest| &mut rest.segments);
+    for segment in record.segments.iter_mut().chain(rest) {
         segment.said.iter_mut().for_each(fit);
         // 정리하기 전으로 되돌릴 때 쓴다.
         segment.before.iter_mut().filter_map(|before| before.said.as_mut()).for_each(fit);

@@ -97,7 +97,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 11] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 30] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 33] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -115,6 +115,9 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 30] {
         ("language", "언어", Window::Language),
         ("second", "다시 받아쓸 모델", Window::Second),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
+        ("ending", "회의가 끝난 것 같으면", Window::Ending),
+        ("ended", "회의가 끝났는지 묻기", Window::Ended),
+        ("trim", "뒷부분을 자를지 묻기", Window::Trim(record)),
         ("shorten", "지난 기록 지우기", Window::Shorten(Keep::Never)),
         ("hangul", "한글 자판", Window::Hangul),
         ("pace", "지우기 속도", Window::Pace),
@@ -572,6 +575,7 @@ impl App {
             names: self.current.names.clone(),
             me: self.current.me(),
             tape_ms: self.current.tape_ms,
+            ended: None,
         });
         (self.state.taping, self.state.playing) = (self.state.settings.tape, None);
         (self.state.recording, self.state.recording_since) = (true, now);
