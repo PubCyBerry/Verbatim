@@ -637,6 +637,7 @@ fn every_page_and_window_is_listed() {
         PageName::Record(_) => 7,
         PageName::Gestures => 8,
         PageName::Compare => 9,
+        PageName::Typing => 10,
     };
     let window = |window: &Window| match window {
         Window::Segment { .. } => 0,
@@ -667,7 +668,7 @@ fn every_page_and_window_is_listed() {
         Window::Same { .. } => 25,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..10).collect());
+    assert_eq!(listed, (0..11).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
     assert_eq!(listed, (0..26).collect());
     let case = |case: &Case| match case {

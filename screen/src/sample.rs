@@ -80,7 +80,7 @@ const SPOKEN: [&str; 4] = [
 const WORD_MS: u64 = 280;
 
 /// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
-pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 11] {
     [
         ("home", "홈", PageName::Home),
         ("history", "기록", PageName::History),
@@ -89,6 +89,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 10] {
         ("models", "모델", PageName::Models),
         ("compare", "음성 모델 비교", PageName::Compare),
         ("gestures", "제스처 및 피드백", PageName::Gestures),
+        ("typing", "자판 및 입력 옵션", PageName::Typing),
         ("tuning", "고급", PageName::Tuning),
         ("dictation", "받아쓰기", PageName::Dictation),
         ("record", "기록 하나", PageName::Record(record)),

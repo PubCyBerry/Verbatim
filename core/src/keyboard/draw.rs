@@ -99,8 +99,10 @@ impl Scene {
         }
         if self.mic_above() {
             let button = self.mic_button();
-            self.draw_touch(canvas, button, Target::Mic, now);
-            canvas.icon(Icon::Mic, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
+            let pressed = self.touched(Target::Mic, now);
+            let pill = button.inset(self.dp(4.0)).scaled(mix(1.0, PRESSED_WIDE, pressed));
+            canvas.round_rect(pill, pill.h / 2.0, self.theme.ink.fade(room));
+            canvas.icon(Icon::Mic, pill.center(), self.dp(22.0), self.theme.on_ink.fade(room));
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
             return self.draw_caption(canvas, caption, now);
@@ -155,6 +157,9 @@ impl Scene {
         if self.undo_shown() {
             let button = self.undo_button();
             self.draw_touch(canvas, button, Target::Undo, now);
+            if button.w <= self.dp(44.0) {
+                return canvas.icon(Icon::Undo, button.center(), self.dp(22.0), self.theme.ink_2.fade(room));
+            }
             let (x, y) = (button.x + self.dp(20.0), button.center().1);
             canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
             let name = if self.reverts() { "되돌리기" } else { "지우기" };
@@ -168,9 +173,17 @@ impl Scene {
         if arranged <= 0.0 || self.undo_placed() || !self.suggested.is_empty() {
             return;
         }
-        let button = self.undo_button();
+        let (button, wide) = (self.undo_button(), canvas.width(ARRANGING, self.small()));
+        if self.mic_centered() {
+            let end = button.x + button.w - self.dp(12.0);
+            if end - wide >= self.mic_button().x + self.mic_button().w {
+                let ink = self.theme.ink_2.fade(arranged * room);
+                canvas.text(ARRANGING, (end, button.center().1), Align::End, self.small(), ink);
+            }
+            return;
+        }
         let x = button.x + self.dp(10.0);
-        if x + canvas.width(ARRANGING, self.small()) <= self.tail() {
+        if x + wide <= self.tail() {
             let ink = self.theme.ink_2.fade(arranged * room);
             canvas.text(ARRANGING, (x, button.center().1), Align::Start, self.small(), ink);
         }

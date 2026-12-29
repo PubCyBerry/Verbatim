@@ -311,6 +311,40 @@ impl Show {
                 scene.set_gestures(Gestures { switch: Switch::Swipe, ..Gestures::default() }, 0);
             });
         }
+        // 위의 줄의 마이크 버튼은 하는 일에 따라 폭이 바뀐다.
+        let row = |scene: &mut Scene| {
+            scene.set_number_row(true);
+            scene.set_emojis(false);
+            scene.set_fixable(true, false);
+        };
+        self.add("마이크: 치기 전", 0x1, false, late, row);
+        self.add("마이크: 복사한 글", 0x1, false, late, |scene| {
+            row(scene);
+            scene.set_copied(true);
+        });
+        self.add("마이크: 되돌리기", 0x1, false, late, |scene| {
+            row(scene);
+            scene.set_tidied(true, 0);
+        });
+        self.add("마이크: 치는 중", 0x1, false, late, |scene| {
+            row(scene);
+            open(scene, &[Code::Char('ㅎ'), Code::Char('ㅗ'), Code::Char('ㅣ')]);
+        });
+        self.add("마이크: 알림", 0x1, false, &[500], |scene| {
+            row(scene);
+            scene.notify("비밀번호 칸에서는 받아쓰지 않습니다".to_owned(), 0);
+        });
+        self.add("마이크: 자판에서 듣기", 0x1, false, late, |scene| {
+            row(scene);
+            listen(scene, 1000);
+        });
+        self.add("마이크: 누른 뒤", 0x1, false, &[1000, 1040, 1100, 1200, 1500], |scene| {
+            row(scene);
+            let mic = scene.nodes(0).into_iter().find(|node| node.target == Target::Mic).expect("it is above");
+            let (x, y) = mic.rect.center();
+            scene.down(0, x, y, 1000);
+            listen(scene, 1000);
+        });
         self.add("이모지", 0x1, false, late, |scene| {
             scene.press(Target::Emojis, 0);
         });

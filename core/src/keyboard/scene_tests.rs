@@ -129,17 +129,119 @@ fn tapping_the_microphone_twice_only_listens() {
     assert!(scene.nodes(3100).iter().any(|node| matches!(node.target, Target::Language(_))));
 }
 
+#[test]
+fn the_emoji_button_can_be_left_out() {
+    for voice in [true, false] {
+        let mut scene = open(TEXT, voice);
+        scene.set_emojis(false);
+        assert!(!scene.nodes(0).iter().any(|node| node.target == Target::Emojis));
+        // 있던 자리를 눌러도 이모지 판이 열리지 않는다.
+        let at = scene.app().x + 66.0;
+        scene.down(0, at, 20.0, 0);
+        scene.up(0, at, 20.0, 50);
+        assert!(!scene.emojis_open());
+    }
+}
+
+#[test]
+fn the_microphone_is_in_the_middle_until_something_is_typed() {
+    let mic = |scene: &Scene| rect(scene, Target::Mic, 0);
+    let mut scene = open(TEXT, false);
+    let middle = mic(&scene);
+    assert_eq!((middle.center().0, middle.w), (180.0, 120.0));
+    // 낱말 사이에서도 오른쪽에 그대로 있어 치는 동안 자리가 바뀌지 않는다.
+    for code in [Code::Char('ㅎ'), Code::Char('ㅗ'), Code::Space, Code::Char('ㅎ')] {
+        let at = key(&mut scene, code);
+        press(&mut scene, at, 0, 30);
+        let mic = mic(&scene);
+        assert!(mic.w == 52.0 && mic.x + mic.w > 355.0, "{code:?} {mic:?}");
+    }
+    let end = mic(&scene);
+    // 앱이 치던 글을 둔 채 입력란을 다시 열면 그대로이고, 보낸 뒤처럼 비었거나 다른 입력란이면 가운데로 돌아간다.
+    let editor = || Editor::from_editor(TEXT, 0);
+    let typed = Cursor { start: 2, end: 2, composed: -1 };
+    scene.open(editor(), "호 ", typed, Enter::Line, false);
+    assert_eq!(mic(&scene), end);
+    scene.move_on();
+    scene.open(editor(), "호 ", typed, Enter::Line, false);
+    assert_eq!(mic(&scene), middle);
+    scene.open(editor(), "", START, Enter::Line, false);
+    assert_eq!(mic(&scene), middle);
+}
+
+#[test]
+fn one_button_keeps_the_microphone_in_the_middle() {
+    let strip = |scene: &Scene, now| {
+        let nodes = scene.nodes(now).into_iter().filter(|node| node.rect.y < 44.0 && !node.types);
+        nodes.map(|node| node.target).collect::<Vec<_>>()
+    };
+    let open = || {
+        let mut scene = open(TEXT, false);
+        scene.set_emojis(false);
+        scene.set_fixable(true, false);
+        scene
+    };
+    let mut scene = open();
+    let (app, slot) = (rect(&scene, Target::App, 0), rect(&scene, Target::Fix, 0));
+    assert!((app.x - (360.0 - slot.x - slot.w)).abs() < 0.1 && app.w == slot.w);
+    assert_eq!(strip(&scene, 0), [Target::App, Target::Mic, Target::Fix]);
+    // 복사한 글이 있으면 같은 자리에 붙여넣기가 나온다.
+    scene.set_copied(true);
+    assert_eq!(
+        (strip(&scene, 0), rect(&scene, Target::Paste, 0)),
+        (vec![Target::App, Target::Mic, Target::Paste], slot)
+    );
+    // 거듭 눌러도 한 번만 붙여넣고, 말로 고치기나 받아쓰기를 시작하지 않는다.
+    let (x, y) = slot.center();
+    let mut orders = Vec::new();
+    for at in [0, 200, 400] {
+        scene.down(0, x, y, at);
+        scene.up(0, x, y, at + 50);
+        orders.extend(scene.take_orders());
+    }
+    assert_eq!(orders.iter().filter(|order| **order == Order::Type(Action::Paste)).count(), 1, "{orders:?}");
+    assert!(!has(&orders, &Order::Listen) && !has(&orders, &Order::Fix), "{orders:?}");
+    // 되돌릴 것이나 고른 글이 있으면 그것이 먼저이고, 붙여넣기는 앱 버튼의 옆으로 간다.
+    for (chosen, target) in [(false, Target::Undo), (true, Target::Fix)] {
+        let mut scene = open();
+        scene.set_copied(true);
+        scene.set_tidied(true, 0);
+        scene.set_fixable(true, chosen);
+        assert_eq!(strip(&scene, 1000), [Target::App, Target::Paste, Target::Mic, target]);
+        assert_eq!(rect(&scene, target, 1000), slot);
+    }
+    // 되돌린 뒤 1초 동안은 같은 자리를 거듭 눌러도 말로 고치기가 시작되지 않는다.
+    let mut scene = open();
+    scene.set_tidied(true, 0);
+    let (orders, last) =
+        tap_on(&mut scene, Target::Undo, 5, |scene: &mut Scene, now: u64| scene.set_tidied(false, now));
+    assert!(!has(&orders, &Order::Fix), "{orders:?}");
+    scene.tick(last + 1100);
+    assert_eq!(strip(&scene, last + 1100), [Target::App, Target::Mic, Target::Fix]);
+}
+
+#[test]
+fn the_voice_bar_comes_out_of_the_microphone() {
+    // 음성 판의 막대는 이 버튼이 있던 자리에서 나온다.
+    let mut scene = open(TEXT, false);
+    let pill = rect(&scene, Target::Mic, 0).inset(4.0);
+    let (x, y) = pill.center();
+    scene.down(0, x, y, 100);
+    let bar = scene.bar(100);
+    assert!((bar.x - pill.x).abs() < 1.0 && (bar.w - pill.w).abs() < 1.0, "{bar:?} {pill:?}");
+}
+
 type Change = Box<dyn Fn(&mut Scene)>;
 
 #[test]
-fn the_microphone_stays_at_the_end_of_the_strip() {
+fn the_microphone_never_covers_the_rest_of_the_strip() {
     // 글, 비밀번호, 이메일, 주소, 여러 줄.
     for input_type in [TEXT, 0x81, 0x21, 0x11, 0x2_0001] {
         for (width, font) in [(320.0, 1.0), (360.0, 1.0), (360.0, 2.0), (412.0, 1.3), (780.0, 1.0)] {
             let mut scene = open(input_type, false);
             scene.resize(Shape { width, font, ..SHAPE });
             let home = rect(&scene, Target::Mic, 0);
-            assert!((home.w - 44.0).abs() < 0.1 && home.y == 0.0 && home.x + home.w >= width.min(640.0) - 4.0);
+            assert!((home.center().0 - width / 2.0).abs() < 0.1 && home.w == 120.0 && home.y == 0.0);
             let mut steps: Vec<Change> = vec![
                 Box::new(|scene| scene.set_copied(true)),
                 Box::new(|scene| scene.set_fixable(true, true)),
@@ -162,10 +264,13 @@ fn the_microphone_stays_at_the_end_of_the_strip() {
             }
             for step in steps {
                 step(&mut scene);
-                assert_eq!(rect(&scene, Target::Mic, 0), home, "{input_type:#x} {width} {font}");
-                // 같은 줄의 다른 것과 겹치지 않고, 윗줄에서 마지막에 읽는다.
+                let mic = rect(&scene, Target::Mic, 0);
+                assert!(
+                    mic == home || mic.x + mic.w >= width.min(640.0) - 4.0,
+                    "{input_type:#x} {width} {font}: {mic:?}"
+                );
+                // 같은 줄의 다른 것과 겹치지 않고, 왼쪽부터 읽는다.
                 let row: Vec<_> = scene.nodes(0).into_iter().filter(|node| node.rect.y < 44.0 && !node.types).collect();
-                assert_eq!(row.last().unwrap().target, Target::Mic);
                 let mut end = 0.0;
                 for node in &row {
                     assert!(node.rect.x >= end - 0.1 && node.rect.w >= 40.0, "{width} {font}: {node:?} {end}");
@@ -980,9 +1085,12 @@ fn the_fix_button_listens_for_an_order() {
         assert_eq!(has(&scene.take_orders(), &Order::Stop), held);
     }
 
-    // 받아쓴 글만 있으면 글자 판의 제안을 가리지 않는다.
+    // 고른 글이 없으면 글자 판의 제안을 가리지 않는다.
     let mut scene = open(TEXT, false);
     scene.set_fixable(true, false);
+    assert!(shown(&scene));
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
     assert!(!shown(&scene));
     // 자판에서는 음성 판을 열고 듣는다. 받아쓸 수 없으면 버튼이 없다.
     let mut scene = open(TEXT, false);
@@ -1636,9 +1744,10 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
 fn a_tidied_text_is_reverted_on_the_letter_board() {
     let find = |scene: &Scene, target, now| scene.nodes(now).into_iter().find(|node| node.target == target);
     for (width, font) in [(320.0, 1.0), (320.0, 1.3), (360.0, 1.0), (360.0, 1.3), (412.0, 1.0), (780.0, 1.3)] {
-        for copied in [false, true] {
+        for (copied, emojis) in [(false, true), (true, true), (false, false), (true, false)] {
             let mut scene = open(TEXT, false);
             scene.resize(Shape { width, font, ..SHAPE });
+            scene.set_emojis(emojis);
             scene.set_copied(copied);
             // 받아쓴 글을 지우는 버튼은 음성 판에만 있다.
             scene.set_undo(true);
@@ -1646,7 +1755,8 @@ fn a_tidied_text_is_reverted_on_the_letter_board() {
             scene.set_tidied(true, 0);
             let node = find(&scene, Target::Undo, 1000).expect("it can be reverted");
             assert_eq!(node.label, "다듬기 전의 글로 되돌리기");
-            assert_eq!(find(&scene, Target::Paste, 1000).is_some(), copied);
+            // 이모지 버튼까지 있으면 좁은 화면에서는 붙여넣기가 가운데의 마이크 버튼과 겹치므로 두지 않는다.
+            assert_eq!(find(&scene, Target::Paste, 1000).is_some(), copied && (!emojis || width > 400.0));
             let mut end = 0.0;
             for node in scene.nodes(1000).into_iter().filter(|node| node.rect.y < 44.0 && !node.types) {
                 let Rect { x, w, .. } = node.rect;
@@ -1798,7 +1908,13 @@ fn a_slow_arrangement_is_shown_after_a_second_and_changes_nothing_else() {
         scene.tick(1000);
         assert!(scene.take_dirty() && scene.moves(1010));
         assert_eq!((scene.arranged.at(3000), scene.moves(3000)), (1.0, false));
-        assert_eq!(scene.nodes(3000), nodes);
+        // 자판의 넓은 마이크 버튼만 글이 나올 자리를 비켜 준다. 오른쪽 끝은 그대로다.
+        let fixed = |nodes: &[super::scene::Node]| {
+            let ends =
+                |node: &super::scene::Node| (node.target == Target::Mic && !voice).then_some(node.rect.x + node.rect.w);
+            nodes.iter().map(|node| (node.target, ends(node).ok_or(node.rect))).collect::<Vec<_>>()
+        };
+        assert_eq!(fixed(&scene.nodes(3000)), fixed(&nodes));
         scene.set_arranging(false, 3000);
         assert!(scene.take_dirty() && scene.arranged.at(3050) > 0.0);
         assert_eq!(scene.arranged.at(5000), 0.0);
