@@ -5,7 +5,7 @@ use crate::{
     attention::{MAX_HEAD_WIDTH, Rope, attend, turn},
     generate::{Insert, Model, SCORED},
     gguf::Gguf,
-    kernels::{Matrix, Pool, Shared, Worker, vec},
+    kernels::{Matrix, Pool, Shared, Shortlist, Worker, vec},
     prefix::{Saved, put_halves},
 };
 
@@ -259,7 +259,7 @@ impl Decoder {
         let best = Shared::new(&mut best[found..]);
         let inner_width = c.ff_width.max(c.heads * c.head_width);
         let wide_width = self.layers.iter().flat_map(|layer| [layer.self_in.rows(), layer.ff_in.rows()]).max();
-        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps };
+        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps, shortlist: None };
         let b = &mut self.buffers;
         grow(&mut b.state, count * c.width);
         grow(&mut b.hidden, count * c.width);
@@ -549,12 +549,21 @@ pub(crate) struct Head<'a> {
     pub embedding: &'a Matrix,
     pub norm: &'a [f32],
     pub eps: f32,
+    /// 있으면 점수를 모두 구하지 않고 가장 높은 토큰만 찾는다. 그러면 `logits`에는 점수가 남지 않는다.
+    pub shortlist: Option<&'a Shortlist>,
 }
 
 impl Head<'_> {
     /// 자리 `wanted`개를 고를 때 쓰는 점수 배열의 크기.
     pub fn scores(&self, wanted: usize) -> usize {
-        wanted.min(SCORED) * self.embedding.rows()
+        let count = wanted.min(SCORED);
+        self.shortlist.map_or(count * self.embedding.rows(), |list| list.scratch(count).0)
+    }
+
+    /// 자리 `wanted`개를 고를 때 쓰는 작업 공간의 바이트 수.
+    pub fn scratch(&self, wanted: usize) -> usize {
+        let count = wanted.min(SCORED);
+        self.shortlist.map_or(self.embedding.scratch(count), |list| list.scratch(count).1)
     }
 
     /// `state`의 `from`번째 줄부터 줄마다 점수가 가장 높은 토큰을 `best`에 쓴다. 마지막 묶음의 점수가 `logits`에 남는다.
@@ -583,6 +592,11 @@ impl Head<'_> {
                     vec::rms_norm(state, self.norm, self.eps, hidden.get_mut(row(index, width)));
                 }
                 worker.barrier();
+                if let Some(list) = self.shortlist {
+                    let best = best.part(start..start + count);
+                    list.best(worker, self.embedding, hidden, count, best, logits, scratch);
+                    continue;
+                }
                 self.embedding.mul(worker, hidden, count, logits, scratch);
                 for index in worker.chunks(count, 1).flatten() {
                     best.get_mut(row(start + index, 1))[0] = vec::argmax(logits.get(row(index, vocab))) as u32;

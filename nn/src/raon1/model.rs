@@ -11,7 +11,7 @@ use crate::{
     decoder::{Head, grow, size},
     generate::{Insert, Model},
     gguf::{Gguf, Table},
-    kernels::{Matrix, Pool, Shared, Worker, vec},
+    kernels::{Matrix, Pool, Shared, Shortlist, Worker, vec},
     prefix::Saved,
 };
 
@@ -91,6 +91,9 @@ struct Buffers {
 pub struct Raon1 {
     config: Config,
     embedding: Matrix,
+    /// 점수가 가장 높은 토큰만 필요할 때 `embedding`을 모두 읽지 않게 하는 것. 저장 공간이 모자라 만들지 못했으면 `None`.
+    shortlist: Option<Shortlist>,
+    keep_logits: bool,
     layers: Vec<Layer>,
     norm: Vec<f32>,
     /// 토큰마다 모든 층에 넣는 embedding. 아주 커서 파일에서 필요한 행만 읽는다.
@@ -152,9 +155,12 @@ impl Raon1 {
             })
         });
         let layers = layers.collect::<Result<Vec<_>>>()?;
+        let embedding = pack(width, &[(c.vocab, "token_embd.weight".to_owned())])?;
         Ok(Self {
             layers,
-            embedding: pack(width, &[(c.vocab, "token_embd.weight".to_owned())])?,
+            shortlist: gguf.shortlist(pool, &embedding),
+            keep_logits: true,
+            embedding,
             norm: gguf.floats("output_norm.weight", &[width])?.to_vec(),
             extra: gguf.table("per_layer_token_embd.weight", &[extra, c.vocab])?,
             extra_in: gguf.half_table("per_layer_model_proj.weight", &[width, extra])?,
@@ -175,7 +181,12 @@ impl Raon1 {
         best.resize(found + wanted, 0);
 
         let matrices = || self.layers.iter().flat_map(Layer::matrices);
-        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps };
+        let head = Head {
+            embedding: &self.embedding,
+            norm: &self.norm,
+            eps: c.eps,
+            shortlist: self.shortlist.as_ref().filter(|_| !self.keep_logits),
+        };
         let extra = c.linear.len() * c.extra_width;
         let b = &mut self.buffers;
         grow(&mut b.streams, count * STREAMS * c.width);
@@ -189,7 +200,7 @@ impl Raon1 {
         grow(&mut b.updates, count * c.linear_heads * Update::size(c.linear_width));
         grow(&mut b.logits, head.scores(wanted));
         grow(&mut b.weights, pool.threads() * (self.state.room + 2 * c.kept_width()));
-        let scratch = matrices().chain([&self.embedding]).map(|matrix| matrix.scratch(count)).max();
+        let scratch = matrices().map(|matrix| matrix.scratch(count)).chain([head.scratch(wanted)]).max();
         grow(&mut b.scratch, scratch.unwrap_or(0));
 
         let pass = Pass {
@@ -304,6 +315,10 @@ impl Model for Raon1 {
         &self.buffers.logits[index * self.config.vocab..][..self.config.vocab]
     }
 
+    fn keep_logits(&mut self, keep: bool) {
+        self.keep_logits = keep;
+    }
+
     fn save_state(&self, out: &mut Vec<u8>) {
         self.state.save(out);
     }
@@ -331,6 +346,7 @@ impl Model for Raon1 {
         vec![
             ("language model: layers", self.layers.iter().map(layer).sum()),
             ("language model: embedding", size(&self.embedding)),
+            ("language model: rough scores", self.shortlist.as_ref().map_or(0, Shortlist::bytes)),
             ("language model: state", self.state.bytes()),
             ("language model: buffers", floats.sum::<usize>() + b.scratch.len()),
         ]

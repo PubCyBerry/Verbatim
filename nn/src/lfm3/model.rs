@@ -156,7 +156,7 @@ impl Lfm3 {
         best.resize(found + wanted, 0);
 
         let matrices = || self.layers.iter().flat_map(|l| l.mixer.matrices().into_iter().chain([&l.ff_in, &l.ff_out]));
-        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps };
+        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps, shortlist: None };
         let b = &mut self.buffers;
         grow(&mut b.state, count * c.width);
         grow(&mut b.hidden, count * c.width);

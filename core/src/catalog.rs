@@ -91,6 +91,9 @@ pub struct WriterSpec {
     pub working_bytes: u64,
     /// 받은 파일로 만드는, 모델에 필요한 것이 모두 든 파일의 크기. 만들고 나면 받은 파일은 지운다.
     pub bundle_bytes: u64,
+    /// 점수를 먼저 어림하려고 처음 열 때 만드는 파일의 크기. 만들지 않는 모델이면 0. 공간이 모자라면 만들지 않고, 답은 같지만
+    /// `working_bytes`보다 메모리가 200 MB쯤 더 든다.
+    pub rough_bytes: u64,
     pub license: License,
 }
 
@@ -620,6 +623,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
         thinking_seconds: (9, 14),
         working_bytes: 1666 * MIB,
         bundle_bytes: 2_627_290_681,
+        rough_bytes: 0,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,
@@ -652,6 +656,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
         thinking_seconds: (5, 16),
         working_bytes: 1194 * MIB,
         bundle_bytes: 1_113_122_695,
+        rough_bytes: 0,
         license: License {
             name: "LFM Open License v1.0",
             terms: "연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없습니다.",
@@ -684,6 +689,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
         thinking_seconds: (7, 31),
         working_bytes: 1339 * MIB,
         bundle_bytes: 1_346_333_534,
+        rough_bytes: 0,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,
@@ -714,8 +720,9 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     writer: Some(&WriterSpec {
         kind: Writer::Raon1,
         thinking_seconds: (3, 8),
-        working_bytes: 1372 * MIB,
+        working_bytes: 1182 * MIB,
         bundle_bytes: 2_305_225_582,
+        rough_bytes: 225_541_312,
         license: License {
             name: "Apache 2.0",
             terms: APACHE_TERMS,

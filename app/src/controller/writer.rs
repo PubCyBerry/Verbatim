@@ -792,13 +792,19 @@ impl Controller {
     /// `path`의 파일로 연다. 받은 파일이면 열면서 작은 파일로 바꾸기 시작한다. 공간이 모자라면 이번에는 바꾸지 않는다.
     fn open_file(&'static self, model: Model, path: &Path, threads: usize) -> Result<Writer, OpenError> {
         let (bundle, prefixes) = (self.files.bundle(model), self.files.packed_dir(model));
-        let size = model.writer.map_or(0, |writer| writer.bundle_bytes);
+        let (size, rough) = model.writer.map_or((0, 0), |writer| (writer.bundle_bytes, writer.rough_bytes));
+        let space = self.spare_space();
         let converts = path != bundle
             && *self.writer.given_up.lock().unwrap() != Some(model)
-            && self.spare_space() >= size + FREE_SPACE_MARGIN
+            && space >= size + FREE_SPACE_MARGIN
             && !self.writer.converting.swap(true, Ordering::Relaxed);
-        let keep =
-            Keep { origin: Some(model.origin()), bundle: converts.then_some(&*bundle), prefixes: Some(&prefixes) };
+        let taken = if converts { size } else { 0 };
+        let keep = Keep {
+            origin: Some(model.origin()),
+            bundle: converts.then_some(&*bundle),
+            prefixes: Some(&prefixes),
+            rough: space >= taken + rough + FREE_SPACE_MARGIN,
+        };
         let opened = Writer::open(path, threads, &keep);
         match opened.as_ref().ok().and_then(Writer::unsaved) {
             Some(unsaved) => self.convert(model, unsaved),
@@ -1573,7 +1579,7 @@ mod tests {
             let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models").join(folder).join(model.file_name);
             let bundle = temp.path().join("model.bundle");
-            let keep = Keep { origin: Some(model.origin()), bundle: Some(&bundle), prefixes: None };
+            let keep = Keep { origin: Some(model.origin()), bundle: Some(&bundle), ..Keep::default() };
             let writer = Writer::open(&path, 4, &keep).unwrap();
             writer.unsaved().unwrap().save().unwrap();
             assert_eq!(fs::metadata(&bundle).unwrap().len(), model.writer.unwrap().bundle_bytes, "{}", model.id);

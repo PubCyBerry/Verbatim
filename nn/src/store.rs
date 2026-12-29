@@ -35,6 +35,7 @@ use crate::{
     gguf::{Reader, Remains, release},
     kernels::{LAYOUT, Matrix, Packing, Pool, Shared},
     prefix::{self, Place},
+    rough,
 };
 
 const MAGIC: &[u8; 8] = b"VERBPCK2";
@@ -239,7 +240,9 @@ fn clean_others(stamp: Option<String>, dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.path();
         let known = PARTS.iter().any(|part| file == path(dir, part));
-        let usable = |stamp: &String| (known && is_current(&file, stamp)) || prefix::is_current(&file, stamp);
+        let usable = |stamp: &String| {
+            (known && is_current(&file, stamp)) || prefix::is_current(&file, stamp) || rough::is_current(&file, stamp)
+        };
         if !stamp.as_ref().is_some_and(usable) {
             let _ = fs::remove_file(file);
         }

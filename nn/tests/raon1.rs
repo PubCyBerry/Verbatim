@@ -212,6 +212,23 @@ fn a_drafted_thought_is_the_same_as_one_written_token_by_token() {
     }
 }
 
+/// 4비트로 먼저 어림해도 점수를 모두 구한 것과 같은 토큰을 고른다.
+#[test]
+#[ignore = "needs model files"]
+fn rough_scores_choose_the_same_tokens() {
+    let mut pool = Pool::new(4);
+    let (tokenizer, mut model) = open(&mut pool);
+    let text = "다음 주 목요일 오후 3시에 2층 회의실에서 만나기로 했어. We need to change the day only. 늦을 것 같으면 미리 전화해 줘. ";
+    let tokens: Vec<u32> = tokenizer.encode(&text.repeat(8)).into_iter().take(400).collect();
+    let mut best = |keep: bool| {
+        model.truncate(0);
+        model.keep_logits(keep);
+        tokens.chunks(7).flat_map(|part| model.advance(&mut pool, part, None, 0).to_vec()).collect::<Vec<_>>()
+    };
+    let expected = best(true);
+    assert!(expected.len() > 200 && best(false) == expected);
+}
+
 /// 앞의 질문이 남긴 상태와 도중에 멈춘 답은 다음 답을 바꾸지 않는다.
 #[test]
 #[ignore = "needs model files"]

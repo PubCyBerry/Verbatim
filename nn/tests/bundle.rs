@@ -66,7 +66,7 @@ fn a_bundle_answers_like_the_gguf() {
         let bundle = dir.join("model.bundle");
         let expected = answer(&mut Chat::open(&path, 4, &Keep::default()).unwrap());
 
-        let keep = Keep { origin: Some([1; 32]), bundle: Some(&bundle), prefixes: Some(&dir) };
+        let keep = Keep { origin: Some([1; 32]), bundle: Some(&bundle), prefixes: Some(&dir), rough: true };
         let started = Instant::now();
         let mut chat = Chat::open(&path, 4, &keep).unwrap();
         let opened = started.elapsed();

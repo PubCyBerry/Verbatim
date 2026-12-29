@@ -16,8 +16,9 @@ use memmap2::Mmap;
 use crate::{
     Error, Result,
     bundle::{Bundle, Origin, Writer, is_bundle},
-    kernels::{Matrix, Packing, Pool, Shared, Source, regrid, vec::f16_to_f32},
+    kernels::{Matrix, Packing, Pool, Shared, Shortlist, Source, regrid, vec::f16_to_f32},
     prefix::Place,
+    rough,
     store::{Store, Unsaved, bundle_stamp, stamp},
 };
 
@@ -113,6 +114,10 @@ pub struct Gguf {
     making: Option<Making>,
     /// 읽어 둔 지시문의 상태를 두는 폴더와 모델을 알아보는 글. 없으면 `store`의 것을 쓴다.
     place: Option<(PathBuf, String)>,
+    /// 점수를 먼저 어림하는 행렬이 없으면 만들지 여부.
+    makes_rough: bool,
+    /// 그 행렬을 연결한 파일.
+    rough: Mutex<Option<Arc<Mmap>>>,
     /// 머리 부분이 있는 자리.
     head: Range<usize>,
 }
@@ -258,7 +263,18 @@ impl Gguf {
             let end = end.ok_or_else(|| format!("{name}: the tensor does not fit in the file"))?;
             tensors.insert(name, Tensor { kind, shape, data: start..end });
         }
-        Ok(Self { map, values, tensors, store: None, bundle: None, making: None, place: None, head: 0..end })
+        Ok(Self {
+            map,
+            values,
+            tensors,
+            store: None,
+            bundle: None,
+            making: None,
+            place: None,
+            makes_rough: true,
+            rough: Mutex::default(),
+            head: 0..end,
+        })
     }
 
     fn open_bundle(map: Arc<Mmap>) -> Result<Self> {
@@ -271,7 +287,18 @@ impl Gguf {
         tensors.extend(bundle.plain().map(|plain| {
             (plain.name.to_owned(), Tensor { kind: plain.kind, shape: plain.shape.to_vec(), data: plain.data })
         }));
-        Ok(Self { map, values, tensors, store: None, bundle: Some(bundle), making: None, place: None, head })
+        Ok(Self {
+            map,
+            values,
+            tensors,
+            store: None,
+            bundle: Some(bundle),
+            making: None,
+            place: None,
+            makes_rough: true,
+            rough: Mutex::default(),
+            head,
+        })
     }
 
     /// 머리 부분의 크기.
@@ -315,6 +342,21 @@ impl Gguf {
         let stamp = origin.map_or_else(|| stamp(path), |origin| Ok(bundle_stamp(&origin)));
         self.place = stamp.ok().map(|stamp| (dir.to_owned(), stamp));
         self
+    }
+
+    /// 점수를 먼저 어림하는 행렬을 저장해 둔 것이 없으면, `makes`일 때만 만들어 저장한다. 저장 공간이 모자랄 때 끈다.
+    pub fn make_rough(mut self, makes: bool) -> Self {
+        self.makes_rough = makes;
+        self
+    }
+
+    /// `exact`에서 값이 가장 큰 출력을 빨리 찾게 하는 것. 읽어 둔 지시문의 상태를 두는 폴더에 저장하고, 그런 폴더가 없으면 메모리에 둔다.
+    pub(crate) fn shortlist(&self, pool: &mut Pool, exact: &Matrix) -> Option<Shortlist> {
+        let Some(place) = self.place() else { return self.makes_rough.then(|| Shortlist::new(pool, exact)) };
+        let (map, list) = rough::open(place, pool, exact, self.makes_rough)?;
+        release(&map);
+        *self.rough.lock().unwrap() = Some(map);
+        Some(list)
     }
 
     /// `store`가 있으면 [`with_store`](Self::with_store)처럼 연다.
@@ -388,6 +430,9 @@ impl Gguf {
         }
         if let Some(making) = &self.making {
             making.maps.lock().unwrap().iter().for_each(|map| release(map));
+        }
+        if let Some(map) = &*self.rough.lock().unwrap() {
+            release(map);
         }
     }
 
