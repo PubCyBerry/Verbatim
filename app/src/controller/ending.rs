@@ -1,4 +1,4 @@
-//! 앱에서 받아쓰는 회의가 끝난 것 같으면 묻고, 답이 없으면 일시정지한다. 언제 묻는지는 [`Watch`]가 정한다.
+//! 앱에서 받아쓰는 동안 말이 없거나 이동하면 녹음을 끝낼지 묻고, 답이 없으면 일시정지한다. 언제 묻는지는 [`Watch`]가 정한다.
 //!
 //! 시간은 듣는 스레드가 소리를 받을 때마다 본다. 화면이 꺼져도 그 스레드는 멈추지 않는다.
 
@@ -11,7 +11,7 @@ use std::{
 };
 
 use verbatim_core::{
-    ending::{ANSWER, Action, Ending, Question, Watch},
+    ending::{Action, Ending, Question, Watch},
     state::Unheard,
 };
 use verbatim_engine::{info, session::SessionEvent};
@@ -85,7 +85,7 @@ impl Controller {
 
     /// 듣는 스레드가 소리를 받을 때마다 부른다. 답이 없으면 알림의 일시정지를 누른 것처럼 `stop`을 켠다.
     pub(super) fn look_for_end(&self, stop: &AtomicBool) {
-        let (action, started, stops_at) = {
+        let (action, started, now) = {
             let mut meeting = self.meeting();
             let Some(meeting) = &mut *meeting else { return };
             let now = meeting.at(Instant::now());
@@ -98,31 +98,30 @@ impl Controller {
                 meeting.watch.cannot_hear(now);
             }
             let action = meeting.watch.look(now, ending);
-            if action == Action::Pause {
+            if let Action::Pause(reason) = action {
                 // 바로 뒤에 "계속"이 오면 멈춘 것을 보고 이어서 듣는다. 그 사이에 끼어들지 못하게 lock을 잡고 한다.
-                platform::pause_work();
+                platform::pause_work(reason);
                 self.lapsed.store(true, Ordering::SeqCst);
                 stop.store(true, Ordering::Relaxed);
             }
-            let stops_at = (ending == Ending::Pause).then_some(meeting.started + now + ANSWER);
-            (action, meeting.started, stops_at)
+            (action, meeting.started, now)
         };
         match action {
             Action::Nothing => {}
             Action::Ask { reason, at } => {
                 info!("Verbatim", "the meeting seems to be over: {reason:?} at {}s", at / 1_000);
                 self.mark_ended(Some(started + at));
-                self.ask_end(Some(Question { stops_at }));
+                self.ask_end(Some(Question { stops_at: started + now + reason.answer() }));
                 platform::nudge();
             }
             Action::TakeBack => {
                 self.mark_ended(None);
                 self.ask_end(None);
             }
-            Action::Pause => {
+            Action::Pause(reason) => {
                 info!("Verbatim", "nobody answered, so the dictation pauses");
                 // 알림을 꺼 두었어도 앱을 열면 까닭을 안다.
-                self.view.notice("회의가 끝난 것 같아 멈췄습니다");
+                self.view.notice(reason.stopped());
             }
         }
     }
@@ -196,7 +195,7 @@ mod tests {
         // 끝난 것으로 본 때는 물은 때가 아니라 말이 끝난 때다.
         let (asks, ended) = controller.view.read(|s| (s.asks_end, s.session.clone().unwrap().ended));
         let asked_at = controller.meeting().as_ref().unwrap().started + 125_000;
-        assert!((asked_at + ANSWER..asked_at + ANSWER + 2_000).contains(&asks.unwrap().stops_at.unwrap()));
+        assert!((asked_at + 60_000..asked_at + 62_000).contains(&asks.unwrap().stops_at));
         let started = controller.meeting().as_ref().unwrap().started;
         assert!((started + 5_000..started + 6_000).contains(&ended.unwrap()), "{started} {ended:?}");
         // "계속"이라고 하면 표시를 지우고 한동안 묻지 않는다.
@@ -207,7 +206,7 @@ mod tests {
         assert!(!look(controller) && told() == (None, None));
         pass(controller, MINUTE);
         assert!(!look(controller) && told().0.is_some());
-        pass(controller, 3 * MINUTE);
+        pass(controller, MINUTE);
         assert!(!controller.lapsed.load(Ordering::SeqCst));
         assert!(look(controller), "nobody answered");
         assert!(controller.lapsed.load(Ordering::SeqCst), "going on would resume it");
@@ -216,17 +215,19 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_says_whether_it_only_asks_or_does_nothing() {
+    fn the_setting_says_how_long_it_waits_or_turns_it_off() {
         let (controller, _dir) = controller();
         start(controller, false, Source::App, true, 0);
-        controller.change([Change::Ending(Ending::Ask)]);
-        talk(controller, 3 * MINUTE);
-        assert!(!look(controller) && controller.view.read(|s| s.asks_end) == Some(Question { stops_at: None }));
-        pass(controller, 30 * MINUTE);
-        assert!(!look(controller));
+        controller.change([Change::Ending(Ending::FiveMinutes)]);
+        // 말을 한 번도 하지 않았다.
+        controller.open_meeting();
+        pass(controller, 4 * MINUTE);
+        assert!(!look(controller) && controller.view.read(|s| s.asks_end.is_none()));
+        pass(controller, MINUTE);
+        assert!(!look(controller) && controller.view.read(|s| s.asks_end.is_some()));
         // 묻는 동안 끄면 거둔다.
         controller.change([Change::Ending(Ending::Never)]);
-        pass(controller, MINUTE);
+        pass(controller, 2 * MINUTE);
         assert!(!look(controller) && controller.view.read(|s| s.asks_end.is_none()));
         controller.open_meeting();
         controller.close_meeting();

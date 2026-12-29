@@ -25,6 +25,7 @@ pub fn is_metered() -> bool {
 use verbatim_core::{
     audio::{WavError, decode_wav, samples_to_ms},
     autotest::{Extra, Extras},
+    ending::Reason,
     haptic::Haptic,
     keyboard::Setup,
     language,
@@ -204,7 +205,7 @@ pub fn pick_file() {}
 
 pub fn nudge() {}
 
-pub fn pause_work() {}
+pub fn pause_work(_reason: Reason) {}
 
 /// PC에는 가속도계가 없다.
 pub struct Motion;

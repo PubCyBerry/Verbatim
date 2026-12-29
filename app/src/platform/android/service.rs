@@ -18,7 +18,12 @@ use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
     sys::{jint, jobject},
 };
-use verbatim_core::{ending::stops_note, fmt, ipc::Command, work::Work};
+use verbatim_core::{
+    ending::{Reason, stops_note},
+    fmt,
+    ipc::Command,
+    work::Work,
+};
 use verbatim_engine::error;
 
 use verbatim_screen::Calendar;
@@ -57,7 +62,7 @@ static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
     listening_since: 0,
     heard_ms: 0,
     paused: false,
-    lapsed: false,
+    lapsed: None,
     resuming: false,
     running: None,
 });
@@ -70,8 +75,8 @@ struct Keeper {
     heard_ms: i64,
     /// 알림에서 잠시 멈췄는지 여부. 앱이 가려진 뒤에는 마이크를 쓰는 서비스를 새로 시작할 수 없으므로, 이어서 들을 수 있게 남겨 둔다.
     paused: bool,
-    /// 회의가 끝났는지 물었는데 답이 없어 스스로 멈췄는지 여부. `paused`일 때만 본다.
-    lapsed: bool,
+    /// 녹음을 끝낼지 물었는데 답이 없어 스스로 멈췄으면 물은 까닭. `paused`일 때만 본다.
+    lapsed: Option<Reason>,
     /// 알림의 "이어서 말하기"를 눌렀는지 여부. 앱에서 새 기록을 시작하면 앞에서 들은 시간을 더하지 않는다.
     resuming: bool,
     running: Option<Running>,
@@ -90,10 +95,10 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
-/// 회의가 끝난 것 같아 곧 듣기를 멈춘다. 알림의 일시정지를 누른 것처럼 이어서 말할 수 있게 남긴다.
-pub fn pause_work() {
+/// 녹음을 끝낼지 물었는데 답이 없어 곧 듣기를 멈춘다. 알림의 일시정지를 누른 것처럼 이어서 말할 수 있게 남긴다.
+pub fn pause_work(reason: Reason) {
     let mut keeper = KEEPER.lock().unwrap();
-    (keeper.paused, keeper.lapsed) = (true, true);
+    (keeper.paused, keeper.lapsed) = (true, Some(reason));
 }
 
 /// 앱이 하는 일이 달라졌음을 알린다. 일이 생기면 서비스를 시작하고 모두 끝나면 멈춘다.
@@ -158,8 +163,7 @@ impl Keeper {
 
     /// 묻는 것에 답이 없으면 언제 멈추는지.
     fn stops_note(&self) -> String {
-        let at = self.work.asks_end.and_then(|question| question.stops_at);
-        let at = at.map(|at| SystemCalendar.local(at));
+        let at = self.work.asks_end.map(|question| SystemCalendar.local(question.stops_at));
         at.map(|at| stops_note(at.hour, at.minute)).unwrap_or_default()
     }
 
@@ -174,15 +178,15 @@ impl Keeper {
         let heard = if self.work.listening { now_ms() - self.listening_since } else { self.heard_ms };
         let time = (self.work.listening || halted).then(|| timer(heard.max(0) as u64));
         let asks = self.work.asks_end.is_some();
-        let lapsed = halted && self.lapsed;
+        let lapsed = self.lapsed.filter(|_| halted);
         let (title, detail) = match &time {
             _ if asks => (self.work.title(), self.stops_note()),
-            _ if lapsed => ("회의가 끝난 것 같아 멈췄습니다".to_owned(), "일시정지".to_owned()),
+            Some(_) if let Some(reason) = lapsed => (reason.stopped().to_owned(), "일시정지".to_owned()),
             Some(time) => (time.clone(), if halted { "일시정지".to_owned() } else { self.work.title() }),
             None => (self.work.title(), self.work.detail().unwrap_or_default()),
         };
         let (title, detail) = (env.new_string(title)?, env.new_string(detail)?);
-        let title = if time.is_some() && !asks && !lapsed { enlarge(env, &title)? } else { title.into() };
+        let title = if time.is_some() && !asks && lapsed.is_none() { enlarge(env, &title)? } else { title.into() };
         let icon = resource(env, context, "drawable", "ic_notification")?;
         let mut buttons = Vec::new();
         if asks {
@@ -193,7 +197,7 @@ impl Keeper {
             buttons.push(button(env, context, "완료", FINISH)?);
         } else if halted {
             let mut pair = [("이어서 말하기", RESUME), ("완료", FINISH)];
-            if lapsed {
+            if lapsed.is_some() {
                 // 묻는 알림의 "끝내기"와 "계속"을 누르려던 손가락이 반대의 버튼을 누르지 않게 한다.
                 pair.reverse();
             }
@@ -301,7 +305,7 @@ fn types(work: Work, paused: bool, current: i32) -> i32 {
     (if microphone { MICROPHONE } else { 0 }) | (if data { DATA_SYNC } else { 0 })
 }
 
-/// 회의가 끝났는지 물을 때 진동을 한 번 낸다. 시스템의 알림 진동 설정을 따른다.
+/// 녹음을 끝낼지 물을 때 진동을 한 번 낸다. 시스템의 알림 진동 설정을 따른다.
 pub fn nudge() {
     /// 진동의 길이(ms)와 세기. 책상에 놓인 휴대폰도 알아차릴 만큼 길게 낸다.
     const LENGTH: i64 = 500;
@@ -411,7 +415,7 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
         match action.as_str() {
             PAUSE => {
                 let mut keeper = KEEPER.lock().unwrap();
-                (keeper.paused, keeper.lapsed) = (true, false);
+                (keeper.paused, keeper.lapsed) = (true, None);
                 drop(keeper);
                 controller.stop();
             }

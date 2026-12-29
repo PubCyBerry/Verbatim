@@ -668,15 +668,15 @@ fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
 }
 
 #[test]
-fn the_end_of_a_meeting_is_asked_about_once_and_answered() {
-    let ask = |stops_at| Some(Question { stops_at });
+fn whether_to_end_is_asked_once_and_answered() {
     let asks = |asks_end| State { recording: true, asks_end, ..state() };
     let tell = |rig: &mut Rig, state: State| {
         rig.screen.apply(Event::State(Box::new(state)), rig.now);
         rig.settle();
     };
-    let title = "회의가 끝났나요?";
+    let title = "녹음을 끝낼까요?";
     let at = FakeCalendar.now();
+    let question = Some(Question { stops_at: at });
     let local = FakeCalendar.local(at);
     let note = stops_note(local.hour, local.minute);
     // 뒤로 가거나 바깥을 눌러 닫아도 계속이다.
@@ -689,7 +689,7 @@ fn the_end_of_a_meeting_is_asked_about_once_and_answered() {
     for (button, command) in answers {
         let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
         rig.screen.back(rig.now);
-        tell(&mut rig, asks(ask(Some(at))));
+        tell(&mut rig, asks(question));
         assert_eq!(rig.screen.title(), title);
         assert!(rig.names().iter().any(|name| name.contains(&note)));
         match button {
@@ -705,17 +705,17 @@ fn the_end_of_a_meeting_is_asked_about_once_and_answered() {
         assert_ne!(rig.screen.title(), title);
         assert_eq!(asked(&mut rig), [command], "{button:?}");
         // 답이 앱에 닿기 전에 상태가 한 번 더 와도 다시 묻지 않는다.
-        tell(&mut rig, asks(ask(Some(at))));
+        tell(&mut rig, asks(question));
         assert_ne!(rig.screen.title(), title);
     }
     // 알림에서 답하면 닫히고, 다른 창을 가로막지 않는다.
     let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
-    tell(&mut rig, asks(ask(None)));
+    tell(&mut rig, asks(question));
     assert_ne!(rig.screen.title(), title);
     rig.screen.back(rig.now);
     tell(&mut rig, asks(None));
-    tell(&mut rig, asks(ask(None)));
-    assert!(rig.screen.title() == title && !rig.names().iter().any(|name| name.contains("멈춥니다")));
+    tell(&mut rig, asks(question));
+    assert_eq!(rig.screen.title(), title);
     tell(&mut rig, asks(None));
     assert_ne!(rig.screen.title(), title);
     assert!(asked(&mut rig).is_empty());

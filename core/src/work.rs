@@ -50,7 +50,7 @@ impl Work {
     /// 알림의 제목.
     pub fn title(self) -> String {
         match self {
-            Self { asks_end: Some(_), .. } => "회의가 끝났나요?".to_owned(),
+            Self { asks_end: Some(_), .. } => "녹음을 끝낼까요?".to_owned(),
             Self { unheard: Some(why), .. } => why.text().to_owned(),
             Self { listening: true, .. } => "듣는 중".to_owned(),
             Self { transcribing: true, .. } => "전사 중".to_owned(),

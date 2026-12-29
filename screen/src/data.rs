@@ -141,9 +141,9 @@ impl Data {
         Some((self.clock(at), long))
     }
 
-    /// 회의가 끝났는지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24에 멈춥니다"
+    /// 녹음을 끝낼지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24에 멈춥니다"
     pub fn stops_note(&self) -> Option<String> {
-        let at = self.calendar.local(self.state.asks_end?.stops_at?);
+        let at = self.calendar.local(self.state.asks_end?.stops_at);
         Some(stops_note(at.hour, at.minute))
     }
 

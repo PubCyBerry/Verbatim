@@ -260,7 +260,7 @@ pub struct Screen {
     dock: Dock,
     dock_board: Board,
     toast: Toast,
-    /// 회의가 끝났는지 앱이 묻고 있는지 여부.
+    /// 녹음을 끝낼지 앱이 묻고 있는지 여부.
     asks_end: bool,
     /// 글을 고쳤지만 창이 열려 있어 아직 알리지 않았으면, 알릴 글.
     fixed: Option<String>,

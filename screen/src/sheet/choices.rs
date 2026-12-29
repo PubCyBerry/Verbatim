@@ -85,7 +85,7 @@ pub fn keep() -> Choices<Keep> {
 
 pub fn ending() -> Choices<Ending> {
     Choices {
-        title: "회의가 끝난 것 같으면",
+        title: "녹음 자동 종료",
         options: Ending::ALL.map(|ending| (ending, ending.label().to_owned())).to_vec(),
         detail: |_| String::new(),
         read: |state| state.settings.ending,

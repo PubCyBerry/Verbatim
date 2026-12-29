@@ -27,7 +27,7 @@ pub enum Command {
         resume: bool,
     },
     Stop,
-    /// 회의가 끝났는지 묻는 것([`State::asks_end`])에 끝나지 않았다고 답한다.
+    /// 녹음을 끝낼지 묻는 것([`State::asks_end`])에 계속하겠다고 답한다.
     GoOn,
     /// 듣기를 멈추고 이번에 받아쓴 글을 버린다.
     Discard,
