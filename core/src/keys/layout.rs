@@ -182,7 +182,7 @@ impl Board {
                 return board;
             }
             Layer::Voice => {
-                board.voice(kind);
+                board.voice();
                 return board;
             }
         };
@@ -354,15 +354,9 @@ impl Board {
         self.put(row, 8.75, 1.25, Code::Enter, &[]);
     }
 
-    fn voice(&mut self, kind: Kind) {
-        const WIDTH: f32 = 1.7;
-        for (i, c) in ".,?!~".chars().enumerate() {
-            let hold: &[&str] = if c == '.' { &["…", ":"] } else { &[] };
-            self.put(2, i as f32 * WIDTH, WIDTH, Code::Char(c), hold);
-        }
+    /// 음성 판의 키. 화면이 마이크 버튼의 둘레에 그리므로 여기의 자리는 누르는 데만 쓴다.
+    fn voice(&mut self) {
         self.put(2, 8.5, 1.5, Code::Delete, &[]);
-        self.put(3, 0.0, 1.5, if kind.numeric() { Code::Layer(Layer::Pad) } else { Code::Layer(Layer::Symbols) }, &[]);
-        self.put(3, 1.5, 7.0, Code::Space, &[]);
         self.put(3, 8.5, 1.5, Code::Enter, &[]);
     }
 

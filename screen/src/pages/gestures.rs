@@ -16,6 +16,7 @@ const HOLD: u64 = 3;
 const ERASE: u64 = 4;
 const BUZZ: u64 = 5;
 const SWITCH: u64 = 6;
+const GRIP: u64 = 7;
 
 #[derive(Default)]
 pub struct Gestures {
@@ -38,6 +39,7 @@ impl Page for Gestures {
         let cursor = keys::Gestures::cursor_label;
         let rows = vec![
             Row::new(SWITCH, "언어 변경 방법").detail(gestures.switch.label()).opens(Act::Show(Window::Switch)),
+            Row::new(GRIP, "한 손에 맞춰 버튼 옮기기").detail(gestures.grip.label()).opens(Act::Show(Window::Grip)),
             Row::new(SLIDE, "키 위에서 밀기").detail(cursor(gestures.slide)).switch(gestures.slide),
             Row::new(SPACE, "띄어쓰기 키를 길게 누르기").detail(cursor(gestures.space)).switch(gestures.space),
             Row::new(HOLD, "길게 누르기 반응 시간").slider_below(hold),

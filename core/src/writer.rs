@@ -65,7 +65,7 @@ pub enum Failure {
 }
 
 /// 파일이 상한 것으로 보이지만 확실하지 않아 지우지 않을 때 보여 줄 글.
-pub const SUSPECT: &str = "언어 모델 파일이 상했을 수 있습니다. 모델 화면에서 지우고 다시 받아 주세요";
+pub const SUSPECT: &str = "언어 모델 파일이 상한 것 같습니다. 지우고 다시 받아 주세요";
 
 impl Failure {
     /// 화면에 보여 줄 글.

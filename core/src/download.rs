@@ -49,7 +49,7 @@ impl Reason {
     pub fn text(self) -> &'static str {
         match self {
             Self::Network => "인터넷 연결이 끊겨 받기를 멈췄습니다",
-            Self::Metered => "Wi-Fi가 끊겨 받기를 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
+            Self::Metered => "Wi-Fi가 끊겨 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
             Self::Space => "저장 공간이 부족해 받기를 멈췄습니다",
             Self::Server => "서버에 문제가 있어 받지 못했습니다",
             Self::Changed => "서버의 파일이 바뀌어 받지 못했습니다. 앱을 업데이트해 주세요",

@@ -98,6 +98,8 @@ pub enum Window {
     Pace,
     /// 한글과 영문을 바꾸는 방법.
     Switch,
+    /// 한 손으로 칠 때 버튼을 옮기는 쪽.
+    Grip,
     Model(Model),
     /// 받아쓴 글을 버릴지 묻는다.
     Discard,

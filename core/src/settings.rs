@@ -306,7 +306,7 @@ fn shared_pref<'a>(xml: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::{Pace, Switch};
+    use crate::keys::{Grip, Pace, Switch};
 
     #[test]
     fn two_cores_are_left_free_by_default() {
@@ -444,8 +444,15 @@ mod tests {
     #[test]
     fn the_gestures_are_kept_and_fitted() {
         let mut settings = Settings::default();
-        let chosen =
-            Gestures { slide: false, hold_ms: 250, erase: Pace::Slow, switch: Switch::Swipe, space: false, buzz: 0 };
+        let chosen = Gestures {
+            slide: false,
+            hold_ms: 250,
+            erase: Pace::Slow,
+            switch: Switch::Swipe,
+            grip: Grip::Left,
+            space: false,
+            buzz: 0,
+        };
         settings.apply(Change::Gestures(chosen));
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().gestures, chosen);

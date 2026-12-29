@@ -7,9 +7,11 @@ pub mod caret;
 pub mod caution;
 pub mod completion;
 mod draw;
+pub mod fan;
 #[cfg(test)]
 mod field_tests;
 pub mod fixing;
+pub mod hand;
 pub mod leaving;
 pub mod listing;
 pub mod marks;

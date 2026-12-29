@@ -12,7 +12,7 @@ use verbatim_core::{
         paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
         scene::{Caption, Enter, Scene, Shape, Target},
     },
-    keys::{Code, Cursor, Editor, Gestures, Layer, Shared, Switch},
+    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Shared, Switch},
     rewrite::Part,
     state::Unheard,
 };
@@ -49,6 +49,24 @@ impl Canvas for Svg {
         let _ = write!(
             self.text,
             r#"<path transform="translate({x} {y}) scale({scale}) translate(-{half} -{half})" d="{path}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        );
+    }
+
+    fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
+        let mut path = String::new();
+        for step in steps {
+            let _ = match step {
+                Step::Move(x, y) => write!(path, "M{x} {y}"),
+                Step::Line(x, y) => write!(path, "L{x} {y}"),
+                Step::Curve([a, b, c, d, e, f]) => write!(path, "C{a} {b} {c} {d} {e} {f}"),
+                Step::Close => write!(path, "Z"),
+            };
+        }
+        let (fill, wide) = (format!("#{:06x}", color.0 & 0xff_ffff), 2.0 * round);
+        let fade = (color.0 >> 24) as f32 / 255.0;
+        let _ = write!(
+            self.text,
+            r#"<path d="{path}Z" fill="{fill}" stroke="{fill}" stroke-width="{wide}" stroke-linejoin="round" opacity="{fade}"/>"#,
         );
     }
 
@@ -111,10 +129,13 @@ impl Show {
         for &now in at {
             let mut svg = Svg { text: String::new(), clips: self.html.len() };
             scene.draw(&mut svg, now);
-            let (w, h) = (self.shape.width, scene.height());
+            let (w, head) = (self.shape.width, scene.headroom());
+            // 고리를 띄우면 뒤에 있는 앱이 보인다.
+            let behind = if scene.footprint(now).is_some() { "#dfe3ea" } else { "none" };
+            let h = scene.height() + head;
             let _ = write!(
                 self.html,
-                r#"<figure><figcaption>{name} {now} ms</figcaption><svg width="{w}" height="{h}">{}</svg></figure>"#,
+                r#"<figure><figcaption>{name} {now} ms</figcaption><svg width="{w}" height="{h}" viewBox="0 -{head} {w} {h}"><rect y="-{head}" width="{w}" height="{h}" fill="{behind}"/>{}</svg></figure>"#,
                 svg.text
             );
         }
@@ -392,6 +413,24 @@ impl Show {
         });
         self.add("비밀번호", 0x81, true, late, |_| {});
         self.add("숫자", 0x2, true, late, |_| {});
+        for (grip, name) in [(Grip::Right, "오른손"), (Grip::Left, "왼손")] {
+            let lean = move |scene: &mut Scene| {
+                scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                scene.set_emojis(false);
+                scene.set_fixable(true, false);
+                scene.nodes(0);
+            };
+            self.add(&format!("마이크: {name}, 자판"), 0x1, false, late, lean);
+            self.add(&format!("마이크: {name}, 음성 판"), 0x1, true, late, lean);
+            self.add(&format!("마이크: {name}, 자판에서 듣는 중"), 0x1, false, late, move |scene| {
+                lean(scene);
+                listen(scene, 1000);
+            });
+            self.add(&format!("마이크: {name}, 음성 판에서 듣는 중"), 0x1, true, late, move |scene| {
+                lean(scene);
+                listen(scene, 1000);
+            });
+        }
     }
 }
 

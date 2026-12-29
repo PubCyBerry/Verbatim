@@ -56,6 +56,31 @@ impl Switch {
     }
 }
 
+/// 한 손으로 칠 때 버튼을 옮기는 쪽.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Grip {
+    /// 치는 모습을 보고 고른다.
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Off,
+}
+
+impl Grip {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Left, Self::Right, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "자동",
+            Self::Left => "왼쪽",
+            Self::Right => "오른쪽",
+            Self::Off => "하지 않음",
+        }
+    }
+}
+
 /// 지우기를 되풀이하는 시간(ms).
 #[derive(Clone, Copy, Debug)]
 pub struct Repeat {
@@ -101,6 +126,8 @@ pub struct Gestures {
     pub erase: Pace,
     #[serde(deserialize_with = "known_or_default")]
     pub switch: Switch,
+    #[serde(deserialize_with = "known_or_default")]
+    pub grip: Grip,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
     pub space: bool,
     /// 진동의 세기. 0이면 울리지 않고 [`Self::STRONGEST`]가 가장 세다.
@@ -109,7 +136,15 @@ pub struct Gestures {
 
 impl Default for Gestures {
     fn default() -> Self {
-        Self { slide: true, hold_ms: 150, erase: Pace::default(), switch: Switch::default(), space: true, buzz: 4 }
+        Self {
+            slide: true,
+            hold_ms: 150,
+            erase: Pace::default(),
+            switch: Switch::default(),
+            grip: Grip::default(),
+            space: true,
+            buzz: 4,
+        }
     }
 }
 
