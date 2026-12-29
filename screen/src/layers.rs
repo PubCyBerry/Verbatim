@@ -1,6 +1,9 @@
 //! 항목의 목록을 층으로 옮긴다. 달라진 것만 다시 그리고, 나머지는 자리만 바꾼다.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use verbatim_core::{
     flow::{Track, Way},
@@ -97,7 +100,7 @@ impl Moves {
     fn pose(&self, now: Time) -> Pose {
         let at = |track: &Track| track.at(now).at;
         let alpha = at(&self.alpha).clamp(0.0, 1.0);
-        Pose { x: at(&self.x).round(), y: at(&self.y).round(), scale: at(&self.scale), pivot: self.pivot, alpha }
+        Pose { x: at(&self.x), y: at(&self.y), scale: at(&self.scale), pivot: self.pivot, alpha }
     }
 
     fn fade(&mut self, to: f32, length: Duration, start: Time, now: Time) {
@@ -120,7 +123,12 @@ struct Drawn {
 struct Entry {
     item: Item,
     layer: LayerId,
+    /// 놓인 면. [`Item::on`]이 화면에 있을 때만 있다.
+    on: Option<Id>,
+    /// 면이 있으면 그 왼쪽 위에서 잰 자리와, 면의 것에 곱하는 크기와 투명도다. 면의 움직임은 넣지 않는다.
     moves: Moves,
+    /// 면과 함께 사라지고 있는지 여부. 스스로 사라지지 않는다.
+    rides: bool,
     /// 누르고 있는 동안의 크기.
     press: Track,
     drawn: Option<Drawn>,
@@ -131,10 +139,11 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(item: Item, layer: LayerId) -> Self {
-        let moves = Moves::rest(item.rect.x, item.rect.y);
+    /// `at`은 면이 있으면 면에서, 없으면 내용이나 화면에서 잰 자리다.
+    fn new(item: Item, layer: LayerId, on: Option<Id>, at: (f32, f32)) -> Self {
+        let moves = Moves::rest(at.0, at.1);
         let press = Track::rest(1.0);
-        Self { item, layer, moves, press, drawn: None, placed: None, flat: false, over: None }
+        Self { item, layer, on, moves, rides: false, press, drawn: None, placed: None, flat: false, over: None }
     }
 
     fn center(&self) -> (f32, f32) {
@@ -171,8 +180,9 @@ impl Entry {
         match self.item.enter {
             Enter::None => self.moves.alpha = Track::rest(0.0),
             Enter::Slide(dx, dy) => {
-                self.moves.x.go(self.item.rect.x + dx, GLIDES, now, now);
-                self.moves.y.go(self.item.rect.y + dy, GLIDES, now, now);
+                let Moves { x, y, .. } = &mut self.moves;
+                x.go(x.target() + dx, GLIDES, now, now);
+                y.go(y.target() + dy, GLIDES, now, now);
             }
             Enter::Fade => self.moves.fade(0.0, FADE_OUT, now, now),
             Enter::Grow | Enter::Pop(_) => {
@@ -185,26 +195,12 @@ impl Entry {
         }
     }
 
-    /// 아래에서 올라오는 패널인지 여부. 그 위의 내용은 패널과 함께 움직인다.
-    fn is_panel(&self) -> bool {
-        self.item.pinned && matches!(self.item.enter, Enter::Slide(..))
-    }
-
-    /// 움직이고 있을 수 있는 `panel`의 위에 나타난다. 제자리에서 나타나면 패널과 따로 논다.
-    fn board(&mut self, panel: &Track, now: Time) {
-        let Place { at, velocity } = panel.at(now);
-        let to = self.moves.y.target();
-        self.moves.y = Track::launch(Place { at: to + at - panel.target(), velocity }, to, GLIDES, now);
-        if self.moves.alpha.at(now).at < 1.0 {
-            // 옛 내용이 비켜난 뒤에 나타나면 그 사이에 빈 창이 보인다.
-            self.moves.alpha = Track::new(0.0, 1.0, Way::Ease(FADE_IN), now);
+    /// 사라지기 시작한다. `with_face`면 면이 사라지는 대로 따라 사라진다.
+    fn depart(&mut self, with_face: bool, now: Time) {
+        self.rides = with_face;
+        if !with_face {
+            self.leave(now);
         }
-    }
-
-    /// `by`만큼 옮겨 가는 패널의 위에서 사라진다. 패널이 닫히는 것이 아니므로 아래로 내려가지 않는다.
-    fn alight(&mut self, by: f32, now: Time) {
-        self.moves.y.go(self.item.rect.y + by, GLIDES, now, now);
-        self.moves.fade(0.0, FADE_OUT, now, now);
     }
 
     /// 사라졌는지 여부. 흐려진 뒤에는 자리가 덜 가라앉았어도 없앤다.
@@ -223,7 +219,8 @@ impl Entry {
         pose
     }
 
-    fn frame(&mut self, now: Time, stage: &mut dyn Stage) -> Next {
+    /// `pose`는 면의 움직임까지 넣은 모습이다.
+    fn frame(&mut self, pose: Pose, now: Time, stage: &mut dyn Stage) -> Next {
         // 누르거나 읽기만 하는 자리에는 층을 두지 않는다.
         if self.item.look.is_empty() {
             if self.drawn.take().is_some() {
@@ -257,7 +254,7 @@ impl Entry {
             Look::Live(live) => live.shift(now),
             Look::Marks(_) => ((0.0, 0.0), Time::ZERO),
         };
-        let mut pose = self.pose(now);
+        let mut pose = pose;
         (pose.x, pose.y) = (pose.x + shift.0.round(), pose.y + shift.1.round());
         let flat = pose.scale != 1.0;
         if flat != self.flat {
@@ -270,6 +267,19 @@ impl Entry {
         }
         let next = self.drawn.as_ref().map_or(Next::Rest, |drawn| drawn.next);
         if now < self.moves.end().max(self.press.end()).max(until) { Next::Vsync } else { next }
+    }
+}
+
+/// `pose`인 면 위에 `own`으로 놓인 것의 모습. 면이 커지거나 줄거나 흐려지면 그 위의 것도 똑같이 된다.
+fn upon(pose: Pose, own: Pose) -> Pose {
+    let along =
+        |from: f32, pivot: f32, at: f32, center: f32| from + pivot + (at + center - pivot) * pose.scale - center;
+    Pose {
+        x: along(pose.x, pose.pivot.0, own.x, own.pivot.0),
+        y: along(pose.y, pose.pivot.1, own.y, own.pivot.1),
+        scale: pose.scale * own.scale,
+        pivot: own.pivot,
+        alpha: pose.alpha * own.alpha,
     }
 }
 
@@ -339,60 +349,109 @@ impl Surface {
         self.entries.iter().map(|entry| (&entry.item, entry.layer))
     }
 
+    /// 층마다의 지금 모습. 면의 움직임은 여기에서 한 번만 셈하고, 그 위의 것은 면에서의 자리만 갖는다.
+    fn poses(&self, now: Time) -> HashMap<LayerId, Pose> {
+        let all = || self.entries.iter().chain(&self.ghosts);
+        let faces: HashMap<Id, &Entry> = all().map(|entry| (entry.item.id, entry)).collect();
+        let glow = self.glow.as_ref().map(|glow| &glow.entry);
+        let pose = |entry: &Entry| {
+            let (mut pose, mut on) = (entry.pose(now), entry.on);
+            // 카드 위의 줄 위의 스위치처럼 겹겹이 놓인다.
+            while let Some(face) = on.and_then(|id| faces.get(&id)) {
+                pose = upon(face.pose(now), pose);
+                on = face.on;
+            }
+            // 글자가 번지지 않게 화소에 맞춘다. 크기가 바뀌는 동안에는 맞출 화소가 없다.
+            if pose.scale == 1.0 {
+                (pose.x, pose.y) = (pose.x.round(), pose.y.round());
+            }
+            pose
+        };
+        all().chain(glow).map(|entry| (entry.layer, pose(entry))).collect()
+    }
+
+    /// 지금 그리는 항목과 그 모습. 사라지고 있는 것까지 뒤에 있는 것부터 있다. 스크롤한 만큼은 넣지 않는다.
+    pub fn shown(&self, now: Time) -> Vec<(&Item, Pose, bool)> {
+        let slide = self.slide.at(now).at.round();
+        let poses = self.poses(now);
+        let pose = |entry: &Entry| {
+            let own = poses[&entry.layer];
+            let (x, y) = if let Look::Live(live) = &entry.item.look { live.shift(now).0 } else { (0.0, 0.0) };
+            let slide = if entry.item.pinned { 0.0 } else { slide };
+            Pose { x: own.x + x.round(), y: own.y + y.round() + slide, ..own }
+        };
+        let leaves = |entry: &Entry| self.ghosts.iter().any(|ghost| ghost.layer == entry.layer);
+        self.in_order().into_iter().map(|entry| (&entry.item, pose(entry), leaves(entry))).collect()
+    }
+
     /// 새로 배치한 항목을 받는다.
     pub fn set(&mut self, items: Vec<Item>, News { cause, view, scrolled }: News, ids: &mut Ids, now: Time) {
         // 보던 것이 화면의 같은 높이에 남도록, 있던 것을 모두 스크롤한 만큼 옮긴다.
-        for entry in self.entries.iter_mut().chain(&mut self.ghosts).filter(|entry| !entry.item.pinned) {
-            entry.moves.y.shift(scrolled);
+        let glow = self.glow.iter_mut().map(|glow| &mut glow.entry);
+        for entry in self.entries.iter_mut().chain(&mut self.ghosts).chain(glow).filter(|entry| !entry.item.pinned) {
+            // 면 위의 것은 면이 옮겨 가면 따라간다.
+            if entry.on.is_none() {
+                entry.moves.y.shift(scrolled);
+            }
             entry.item.rect.y += scrolled;
         }
         let order: Vec<_> = self.in_order().into_iter().map(|entry| entry.layer).collect();
-        // 패널이 아직 올라오는 중이거나 높이가 바뀌면 그 위의 내용이 패널을 따라간다.
-        let panel = self.entries.iter().find(|entry| entry.is_panel()).map(|entry| (entry.item.id, entry.item.rect.y));
-        let mut born = Vec::new();
+        // 새 배치에서 항목마다의 자리와, 전부터 있던 면.
+        let places: HashMap<Id, Rect> = items.iter().map(|item| (item.id, item.rect)).collect();
+        let stood: HashSet<Id> = self.entries.iter().map(|entry| entry.item.id).collect();
         let mut old: Vec<Option<Entry>> = std::mem::take(&mut self.entries).into_iter().map(Some).collect();
         let moves = matches!(cause, Cause::Change | Cause::Raise | Cause::Drag | Cause::Drop(_));
         let seen = |rect: Rect, pinned: bool| pinned || rect.y < view.1 && rect.y + rect.h > view.0;
         for item in items {
+            let on = item.on.filter(|id| *id != item.id && places.contains_key(id));
+            let corner = on.map_or((0.0, 0.0), |id| (places[&id].x, places[&id].y));
+            let to = (item.rect.x - corner.0, item.rect.y - corner.1);
             let same = |entry: &Entry| entry.item.id == item.id;
             let known = old.iter_mut().find(|entry| entry.as_ref().is_some_and(same)).and_then(Option::take);
             // 사라지던 것이 돌아오면 그 자리와 투명도에서 되돌아온다.
             let back = || {
                 let index = self.ghosts.iter().position(same)?;
                 let mut ghost = self.ghosts.remove(index);
+                ghost.rides = false;
                 ghost.moves.fade(1.0, FADE_IN, now, now);
                 ghost.moves.scale.go(1.0, GLIDES, now, now);
                 Some(ghost)
             };
             let Some(mut entry) = known.or_else(back) else {
-                let mut entry = Entry::new(item, ids.next());
-                if moves && seen(entry.item.rect, entry.item.pinned) {
+                let mut entry = Entry::new(item, ids.next(), on, to);
+                // 면도 새로 생겼으면 면이 나타나는 대로 따라 나타난다.
+                let alone = on.is_none_or(|id| stood.contains(&id));
+                if moves && alone && seen(entry.item.rect, entry.item.pinned) {
                     entry.enter(now);
-                    born.push(self.entries.len());
+                    if on.is_some() && entry.item.enter == Enter::Grow {
+                        // 옛 내용이 비켜난 뒤에 나타나면 그 사이에 빈 면이 보인다.
+                        entry.moves.alpha = Track::new(0.0, 1.0, Way::Ease(FADE_IN), now);
+                    }
                 }
                 self.entries.push(entry);
                 continue;
             };
-            let (from, to) = (entry.item.rect, item.rect);
+            let shown = seen(item.rect, item.pinned) || seen(entry.item.rect, item.pinned);
+            let moved = std::mem::replace(&mut entry.on, on) != on;
             let Moves { x, y, .. } = &mut entry.moves;
-            let shown = seen(to, item.pinned) || seen(from, item.pinned);
-            if cause == Cause::Still || !item.glides || !shown {
-                (*x, *y) = (Track::rest(to.x), Track::rest(to.y));
+            let from = (x.target(), y.target());
+            if cause == Cause::Still || !item.glides || !shown || moved {
+                (*x, *y) = (Track::rest(to.0), Track::rest(to.1));
             } else if cause == Cause::Drag {
                 // 돌아가던 중에 잡았으면 남은 움직임을 이어 간다.
-                x.shift(to.x - from.x);
-                y.shift(to.y - from.y);
+                x.shift(to.0 - from.0);
+                y.shift(to.1 - from.1);
             } else if let Cause::Drop(velocity) = cause
-                && (x.target(), y.target()) != (to.x, to.y)
+                && from != to
             {
                 let launch = |track: &Track, to: f32, velocity: f32| {
                     let from = Place { at: track.at(now).at, velocity };
                     Track::launch(from, to, GLIDES, now)
                 };
-                (*x, *y) = (launch(x, to.x, velocity.0), launch(y, to.y, velocity.1));
+                (*x, *y) = (launch(x, to.0, velocity.0), launch(y, to.1, velocity.1));
             } else {
-                x.go(to.x, GLIDES, now, now);
-                y.go(to.y, GLIDES, now, now);
+                x.go(to.0, GLIDES, now, now);
+                y.go(to.1, GLIDES, now, now);
             }
             if cause == Cause::Still {
                 entry.moves = Moves { x: entry.moves.x, y: entry.moves.y, ..Moves::rest(0.0, 0.0) };
@@ -400,23 +459,12 @@ impl Surface {
             entry.item = item;
             self.entries.push(entry);
         }
-        let raised = self.entries.iter().find(|entry| panel.is_some_and(|(id, _)| entry.item.id == id));
-        let raised = raised.map(|entry| (entry.moves.y, entry.item.rect.y));
-        if let Some((track, _)) = &raised {
-            for index in born {
-                self.entries[index].board(track, now);
-            }
-        }
-        let carried = raised.zip(panel).map(|((_, to), (_, from))| to - from);
         for mut entry in old.into_iter().flatten() {
             if moves && seen(entry.item.rect, entry.item.pinned) {
                 let kept = |layer: &&LayerId| self.entries.iter().chain(&self.ghosts).any(|kept| kept.layer == **layer);
                 let behind = order.iter().take_while(|layer| **layer != entry.layer).collect::<Vec<_>>();
                 entry.over = behind.into_iter().rev().find(kept).copied();
-                match carried {
-                    Some(by) => entry.alight(by, now),
-                    None => entry.leave(now),
-                }
+                entry.depart(entry.on.is_some_and(|id| !places.contains_key(&id)), now);
                 self.ghosts.push(entry);
             } else {
                 self.dead.push(entry.layer);
@@ -430,22 +478,18 @@ impl Surface {
     /// 창을 닫는다. 항목이 저마다 사라진 뒤 [`Self::is_gone`]이 참이 된다.
     pub fn close(&mut self, now: Time) {
         self.leaving = true;
-        // 패널이 내려가면 그 위의 내용도 함께 내려간다. 나중에 생긴 항목은 나타난 모습이 패널과 다르다.
-        let slide = self.entries.iter().find(|entry| entry.is_panel()).map(|entry| entry.item.enter);
         let mut over = None;
         for mut entry in std::mem::take(&mut self.entries) {
             entry.over = over.replace(entry.layer);
-            if let Some(slide) = slide.filter(|_| !entry.item.pinned) {
-                entry.item.enter = slide;
-            }
-            entry.leave(now);
+            entry.depart(entry.on.is_some(), now);
             self.ghosts.push(entry);
         }
     }
 
     pub fn is_gone(&self, now: Time) -> bool {
         let faded = self.moves.alpha.target() == 0.0 && now >= self.moves.alpha.end();
-        self.leaving && (faded || self.entries.is_empty() && self.ghosts.iter().all(|ghost| ghost.is_gone(now)))
+        self.leaving
+            && (faded || self.entries.is_empty() && self.ghosts.iter().all(|ghost| ghost.rides || ghost.is_gone(now)))
     }
 
     /// 페이지가 나타난다. `away`는 펼쳐지기 전의 줄에서 내용의 처음까지의 거리.
@@ -492,22 +536,24 @@ impl Surface {
     /// 움직이고 있는 항목이 제자리에서 떨어진 거리.
     pub fn away(&self, id: Id, now: Time) -> (f32, f32) {
         let Some(entry) = self.entries.iter().find(|entry| entry.item.id == id) else { return (0.0, 0.0) };
-        let (own, all) = (entry.moves.pose(now), self.moves.pose(now));
+        let (own, all) = (self.poses(now)[&entry.layer], self.moves.pose(now));
         let slide = if entry.item.pinned { 0.0 } else { self.slide.at(now).at };
-        (own.x + all.x - entry.item.rect.x.round(), own.y + all.y + slide.round() - entry.item.rect.y.round())
+        let (x, y) = (entry.item.rect.x.round(), entry.item.rect.y.round());
+        (own.x + all.x.round() - x, own.y + all.y.round() + slide.round() - y)
     }
 
     /// 항목 하나를 지금 자리에서 `by`만큼 옮긴다.
     pub fn send(&mut self, id: Id, by: f32, now: Time) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.item.id == id) {
-            entry.moves.y.go(entry.item.rect.y + by, GLIDES, now, now);
+            entry.moves.y.go(entry.moves.y.target() + by, GLIDES, now, now);
         }
     }
 
     /// 항목 하나를 `by`만큼 떨어진 곳에서 데려온다.
     pub fn bring(&mut self, id: Id, by: f32, now: Time) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.item.id == id) {
-            entry.moves.y = Track::new(entry.item.rect.y + by, entry.item.rect.y, GLIDES, now);
+            let to = entry.moves.y.target();
+            entry.moves.y = Track::new(to + by, to, GLIDES, now);
         }
     }
 
@@ -538,7 +584,8 @@ impl Surface {
                 }),
             );
             face.pinned = pinned;
-            let mut glow = Entry::new(face, ids.next());
+            // 줄이 눌리고 옮겨 가는 대로 따라간다.
+            let mut glow = Entry::new(face, ids.next(), Some(id), (0.0, GLOW_INSET * density));
             glow.moves.alpha = Track::new(0.0, 1.0, Way::Ease(LIT), now);
             self.dead.extend(self.glow.replace(Glow { of: id, entry: glow }).map(|glow| glow.entry.layer));
         }
@@ -577,15 +624,25 @@ impl Surface {
 
     /// `top`은 내용에서 화면의 맨 위에 보이는 자리, `size`는 화면의 크기, `height`는 내용의 높이.
     pub fn frame(&mut self, now: Time, top: f32, size: (f32, f32), height: f32, stage: &mut dyn Stage) -> Next {
-        let gone = self.ghosts.extract_if(.., |ghost| ghost.is_gone(now)).map(|ghost| ghost.layer);
+        let gone = self.ghosts.extract_if(.., |ghost| !ghost.rides && ghost.is_gone(now)).map(|ghost| ghost.layer);
         self.dead.extend(gone);
+        // 면을 따라 사라지던 것은 면과 함께 없앤다.
+        loop {
+            let faces: HashSet<Id> = self.entries.iter().chain(&self.ghosts).map(|entry| entry.item.id).collect();
+            let alone = |ghost: &mut Entry| ghost.rides && ghost.on.is_none_or(|id| !faces.contains(&id));
+            let before = self.dead.len();
+            self.dead.extend(self.ghosts.extract_if(.., alone).map(|ghost| ghost.layer));
+            if self.dead.len() == before {
+                break;
+            }
+        }
         let dark = |glow: &mut Glow| glow.entry.moves.alpha.target() == 0.0 && glow.entry.is_gone(now);
         self.dead.extend(self.glow.take_if(dark).map(|glow| glow.entry.layer));
 
-        let mut next = Next::Rest;
+        let (mut next, poses) = (Next::Rest, self.poses(now));
         let glow = self.glow.iter_mut().map(|glow| &mut glow.entry);
         for entry in self.entries.iter_mut().chain(&mut self.ghosts).chain(glow) {
-            next = next.sooner(entry.frame(now, stage));
+            next = next.sooner(entry.frame(poses[&entry.layer], now, stage));
         }
         self.arrange(size, height, stage);
         let inside = Pose { y: self.slide.at(now).at.round() - top.round(), ..Pose::default() };
@@ -594,6 +651,7 @@ impl Surface {
             self.inside_placed = Some(inside);
         }
         let pose = self.moves.pose(now);
+        let pose = Pose { x: pose.x.round(), y: pose.y.round(), ..pose };
         if self.placed != Some(pose) {
             if (pose.scale != 1.0) != self.placed.is_some_and(|placed| placed.scale != 1.0) {
                 stage.flatten(self.layer, pose.scale != 1.0);

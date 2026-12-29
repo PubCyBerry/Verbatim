@@ -38,6 +38,9 @@ const WELCOME: u64 = 2;
 const FACTS: u64 = 3;
 
 /// 지난번에 보여 준 값. 홈은 다른 페이지를 보는 동안에도 남아 있어, 돌아왔을 때 달라진 것만 움직인다.
+/// 모델 카드의 바탕.
+const BACK: Id = Id::one("model-back");
+
 #[derive(Default)]
 pub struct Home {
     week: Option<Rc<Rolling>>,
@@ -307,7 +310,7 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
     let rect = Rect::new(stack.left, stack.y, stack.width, height);
     let radius = room.dp(20.0);
     let back = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, rect.w, height), radius, colors.surface));
-    stack.items.push(Item { enter: Enter::Fade, ..Item::new(Id::one("model-back"), rect, back) });
+    stack.items.push(Item { enter: Enter::Fade, ..Item::new(BACK, rect, back) });
     let (top, middle, end) = ((height - bottom) / 2.0, height / 2.0, rect.w - pad_x);
     let look = Look::paint(|painter| {
         title.draw(painter, (pad_x, top), inner, Side::Start, colors.ink);
@@ -327,10 +330,10 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
     let read: Vec<_> = [name.to_owned()].into_iter().chain(device).chain(notes).collect();
     // 여는 중이다가 다 열리면 다른 항목이 되어 서로 겹치며 바뀐다.
     let item = Item::new(Id("model", kind), rect, look).act(Act::Open(PageName::Models), Press::Wide);
-    stack.items.push(Item { enter: Enter::Fade, ..item.node(Role::Button, read.join(", ")) });
+    stack.items.push(Item { enter: Enter::Fade, ..item.node(Role::Button, read.join(", ")).on(BACK) });
     if kind == 1 {
         let at = (rect.x + end - icon, rect.y + ((height - icon) / 2.0).round());
-        stack.items.push(Item { enter: Enter::Fade, ..spinner(Id::one("opening"), at, colors.ink_3, room) });
+        stack.items.push(Item { enter: Enter::Fade, ..spinner(Id::one("opening"), at, colors.ink_3, room).on(BACK) });
     }
     stack.y += height;
 }

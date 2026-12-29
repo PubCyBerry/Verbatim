@@ -17,6 +17,8 @@ use crate::{
     widgets::{Button, Kind, LABEL, Side, Words},
 };
 
+const CARD: Id = Id::one("card");
+
 /// 상자의 가장 넓은 폭, 화면의 양옆에 남기는 폭, 모서리의 반지름(dp).
 const WIDEST: f32 = 400.0;
 const LEFT_OVER: f32 = 24.0;
@@ -123,7 +125,7 @@ impl Page for Confirm {
             }
         });
         let said = if self.text.is_empty() { self.title.clone() } else { format!("{} {}", self.title, self.text) };
-        let card = Item::new(Id::one("card"), Rect::new(corner.0, corner.1, width, height), look);
+        let card = Item::new(CARD, Rect::new(corner.0, corner.1, width, height), look);
         let card = Item { solid: true, ..card.node(Role::Text, said) };
         let (left, buttons) = (corner.0 + pad, corner.1 + pad + words + room.dp(24.0));
         let mut items = vec![
@@ -131,11 +133,8 @@ impl Page for Confirm {
             cancel.place((left, buttons), Some(cancel_width), room),
             confirm.place((left + inner - confirm_width, buttons + buttons_height - tall), Some(confirm_width), room),
         ];
-        // 상자와 버튼이 한 점을 중심으로 함께 커진다.
-        let center = (corner.0 + width / 2.0, corner.1 + height / 2.0);
-        for item in &mut items {
-            (item.enter, item.pinned) = (Enter::Pop(center), true);
-        }
+        items[0].enter = Enter::Pop((corner.0 + width / 2.0, corner.1 + height / 2.0));
+        items = items.into_iter().map(|item| item.pinned().on(CARD)).collect();
         items.insert(0, scrim(room, 1.0));
         Plan { items, height: room.height, name: self.title.clone(), ..Plan::default() }
     }

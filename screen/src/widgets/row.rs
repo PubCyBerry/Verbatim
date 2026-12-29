@@ -142,8 +142,24 @@ impl Row {
         self.number
     }
 
-    /// `at`에 놓고 높이를 돌려준다.
+    /// `at`에 놓고 높이를 돌려준다. 줄 안의 것은 모두 줄 위에 놓인다.
     pub(super) fn place(
+        self,
+        at: (f32, f32),
+        width: f32,
+        living: &mut Living,
+        room: &mut Room,
+        items: &mut Vec<Item>,
+    ) -> f32 {
+        let (face, from) = (Id("row", self.number), items.len());
+        let height = self.arrange(at, width, living, room, items);
+        for item in items[from..].iter_mut().filter(|item| item.id != face) {
+            item.on = item.on.or(Some(face));
+        }
+        height
+    }
+
+    fn arrange(
         mut self,
         at: (f32, f32),
         width: f32,
@@ -163,7 +179,7 @@ impl Row {
                 // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다.
                 let button = button.clone();
                 self.tail = Tail::None;
-                let height = self.place(at, width, living, room, items) - pad_y + room.dp(8.0);
+                let height = self.arrange(at, width, living, room, items) - pad_y + room.dp(8.0);
                 items.push(button.place((at.0 + pad_x, at.1 + height), None, room));
                 return height + size.1 + pad_y;
             }

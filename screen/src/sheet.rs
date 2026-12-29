@@ -52,6 +52,7 @@ const ABOVE_FOOT: f32 = 16.0;
 const TALLEST: f32 = 0.75;
 
 const PANEL: Id = Id::one("panel");
+const SCRIM: Id = Id::one("scrim");
 
 /// `window`를 연다. 창은 페이지처럼 화면 전체에 배치하고, 뒤를 어둡게 하는 면도 항목으로 적는다.
 pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
@@ -89,7 +90,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
             return Box::new(confirm::Confirm::new(window, data));
         }
     };
-    Box::new(Panel { body, risen: false, pulled: 0.0, past: false, height: 0.0, density: 1.0, selecting: None })
+    Box::new(Panel { body, pulled: 0.0, past: false, height: 0.0, density: 1.0, selecting: None })
 }
 
 /// 패널의 내용.
@@ -141,8 +142,6 @@ trait Body {
 /// 아래에서 올라오는 패널. 끌어내려도 닫힌다.
 struct Panel {
     body: Box<dyn Body>,
-    /// 한 번 배치했는지 여부. 처음의 항목은 패널과 함께 올라오고, 나중에 생긴 것은 제자리에서 나타난다.
-    risen: bool,
     /// 손가락이 끌어내린 거리(px). 위로 당기면 음수다.
     pulled: f32,
     /// 여기서 손을 떼면 닫히는지 여부.
@@ -157,7 +156,7 @@ struct Panel {
 /// 화면을 덮어 뒤를 어둡게 하는 면. 누르면 창을 닫는다.
 fn scrim(room: &Room, alpha: f32) -> Item {
     let (rect, color) = (Rect::new(0.0, 0.0, room.width, room.height), room.colors.scrim.fade(alpha));
-    let mut item = Item::new(Id::one("scrim"), rect, Look::paint(|painter| painter.fill(rect, 0.0, color))).pinned();
+    let mut item = Item::new(SCRIM, rect, Look::paint(|painter| painter.fill(rect, 0.0, color))).pinned();
     item = item.node(Role::Button, "닫기");
     (item.enter, item.act, item.solid) = (Enter::Fade, Some(Act::Back), true);
     item
@@ -179,7 +178,7 @@ fn foot(panel: Rect, buttons: f32, scrolls: bool, room: &Room) -> Item {
         }
     });
     let rect = Rect::new(panel.x, panel.y.max(room.height - panel.h) + panel.h - tall, panel.w, tall);
-    Item { enter: Enter::Slide(0.0, panel.h), ..Item::new(Id::one("foot"), rect, look).pinned() }
+    Item::new(Id::one("foot"), rect, look).pinned()
 }
 
 impl Page for Panel {
@@ -215,6 +214,7 @@ impl Page for Panel {
         });
         let mut panel = Item::new(PANEL, Rect::new(left, top, width, height), look).pinned();
         panel.bleed = tall - height;
+        // 창에서 움직이는 것은 이것 하나다. 나머지는 이 위에 놓여 따라간다.
         (panel.enter, panel.grab, panel.solid) = (Enter::Slide(0.0, height), Grab::Down, true);
         let mut items = vec![scrim(room, alpha), panel];
 
@@ -240,9 +240,7 @@ impl Page for Panel {
             // 글이 옮겨 가면 시스템이 표시한 자리와 어긋난다.
             room.order(Order::Select(None));
         }
-        if !std::mem::replace(&mut self.risen, true) {
-            items[2..].iter_mut().for_each(|item| item.enter = Enter::Slide(0.0, height));
-        }
+        items = items.into_iter().map(|item| if item.id == SCRIM { item } else { item.on(PANEL) }).collect();
 
         // 다 보이지 않으면 손잡이 아래에서 내용만 스크롤한다.
         let clip = (content > most).then(|| Rect::new(left, top + handle, width, room.height - top - handle));
