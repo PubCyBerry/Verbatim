@@ -2552,7 +2552,7 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
             "{orders:?}"
         );
         assert_eq!(scene.keys().gestures().grip, grip, "{by} {flick}");
-        assert_eq!(has(&orders, &Order::Grip(grip)), grip != Gestures::default().grip);
+        assert_eq!(has(&orders, &Order::Place(grip, 0)), grip != Gestures::default().grip);
         let to = match grip {
             Grip::Left => 0.0..60.0,
             Grip::Right => 300.0..360.0,
@@ -2568,6 +2568,57 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
         }
         assert!(!scene.moves(4000));
     }
+}
+
+#[test]
+fn the_ring_stays_as_high_as_it_is_left() {
+    let top = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].y;
+    let carry = |scene: &mut Scene, (dx, dy): (f32, f32), now: u64| {
+        let (x, y) = rect(scene, Target::Board, now).center();
+        scene.down(0, x, y, now);
+        for i in 1..=20 {
+            scene.drag(0, x + dx * i as f32 / 20.0, y + dy * i as f32 / 20.0, now + i * 16);
+        }
+        // 멈춘 뒤에 놓는다.
+        scene.drag(0, x + dx, y + dy, now + 600);
+        let held = scene.bar(now + 600).center().1;
+        scene.up(0, x + dx, y + dy, now + 800);
+        assert!((scene.bar(now + 801).center().1 - held).abs() < 6.0);
+        scene.take_orders()
+    };
+    let mut scene = open(TEXT, true);
+    let foot = scene.stage().h;
+    scene.set_editor((foot - 52.0, foot - 8.0), None, 0);
+    let usual = top(&scene, 900);
+    // 위로 옮기면 거기에 서고, 옆의 자리를 고르는 방법은 그대로다.
+    let orders = carry(&mut scene, (0.0, -100.0), 1000);
+    assert!(orders.iter().any(|order| matches!(order, Order::Place(Grip::Auto, 1..))), "{orders:?}");
+    let raised = top(&scene, 4000);
+    // 끌기 시작한 것을 알아볼 때까지 움직인 만큼은 따라가지 않는다.
+    assert!((80.0..100.0).contains(&(usual - raised)), "{usual} {raised}");
+    // 옆으로 옮기다가 조금 휘어도 높이는 그대로다.
+    carry(&mut scene, (150.0, -15.0), 5000);
+    assert_eq!(scene.keys().gestures().grip, Grip::Right);
+    assert!((top(&scene, 8000) - raised).abs() < 1.0);
+    // 엄지가 둥글게 움직여 덜 옮긴 쪽으로 휘어도 많이 옮긴 쪽만 바뀐다.
+    let mut bent = open(TEXT, true);
+    let orders = carry(&mut bent, (30.0, -120.0), 1000);
+    assert!(orders.iter().any(|order| matches!(order, Order::Place(Grip::Auto, 1..))), "{orders:?}");
+    let height = bent.keys().gestures().height;
+    let orders = carry(&mut bent, (150.0, -30.0), 5000);
+    assert!(has(&orders, &Order::Place(Grip::Right, height)), "{orders:?}");
+    // 너무 높이 끌면 둘 수 있는 가장 높은 곳에 선다.
+    carry(&mut scene, (0.0, -400.0), 9000);
+    assert!(top(&scene, 12_000) >= -scene.headroom());
+    // 입력란보다 아래로 끌면 입력란의 바로 위로 돌아오고, 그 뒤로는 입력란을 따른다.
+    let orders = carry(&mut scene, (0.0, 500.0), 13_000);
+    assert!(has(&orders, &Order::Place(Grip::Right, 0)), "{orders:?}");
+    assert!((top(&scene, 16_000) - usual).abs() < 1.0);
+    // 끌어다 둔 높이에 다른 입력란이 있으면 그 아래로 내려온다.
+    carry(&mut scene, (0.0, -200.0), 17_000);
+    let bottom = top(&scene, 20_000) + 60.0;
+    scene.set_editor((bottom - 44.0, bottom), None, 20_100);
+    assert!(top(&scene, 24_000) >= bottom, "{} {bottom}", top(&scene, 24_000));
 }
 
 #[test]
@@ -2696,7 +2747,7 @@ fn carrying_the_ring_never_throws_words_away() {
     scene.down(1, mic.0, mic.1, 1250);
     assert!(!has(&scene.take_orders(), &Order::Listen));
     scene.cancel(1300);
-    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Grip(_))));
+    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Place(..))));
     scene.nodes(1300);
     assert!((scene.bar(4000).center().0 - place).abs() < 0.5);
 }
