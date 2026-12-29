@@ -502,6 +502,8 @@ pub struct Scene {
     placing: Option<((f32, f32), u64)>,
     /// 고리를 이보다 높이 두면 위에 있는 입력란을 가린다.
     ceiling: f32,
+    /// 떠 있는 카드의 높이. 줄의 수는 그릴 때 알 수 있다.
+    card_tall: Cell<f32>,
     /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
     seen: Cell<Moving>,
     arrives: Cell<bool>,
@@ -645,6 +647,7 @@ impl Scene {
             bar_height: None,
             placing: None,
             ceiling: f32::MAX,
+            card_tall: Cell::new(0.0),
             seen: Cell::new(Moving::rest(1.0)),
             arrives: Cell::new(false),
             grounded: false,
@@ -911,6 +914,7 @@ impl Scene {
             let ring = if self.paste_shown() { ring.around(self.paste_button()) } else { ring };
             let wave = match self.ask_area() {
                 Some(area) => area,
+                None if self.card_shown().is_some() => self.card_area(),
                 None if self.listening() => self.wave_pill(),
                 None => ring,
             };
@@ -1148,7 +1152,9 @@ impl Scene {
 
     /// 음성 판의 바탕을 없애고 고리를 띄울지 여부. 판을 덮는 것이 있으면 띄우지 않는다.
     fn lifts(&self) -> bool {
-        self.voice() && !self.grounded && !self.picking && self.card_shown().is_none()
+        // 가로로 든 휴대폰은 낮아서 카드를 띄울 자리가 없다.
+        let covered = self.low() && self.card_shown().is_some();
+        self.voice() && !self.grounded && !self.picking && !covered
     }
 
     /// 버튼을 모으거나 되돌리는 것을 지금까지 움직인다. 화면이 바뀔 때마다 다시 그리므로 그릴 때 한다.
@@ -1549,23 +1555,36 @@ impl Scene {
         self.card.as_ref().filter(|_| self.voice() && self.face == Face::Ready && !self.thinks())
     }
 
-    /// 카드의 자리. 고리를 한쪽으로 붙이고 남은 자리를 쓴다.
+    /// 카드의 자리. 고리를 한쪽으로 붙이고 남은 자리를 쓴다. 고리를 띄웠으면 그 옆에 글만큼만 놓는다.
     pub(super) fn card_area(&self) -> Rect {
         let (stage, side, gap) = (self.stage(), self.dp(2.5), self.dp(6.0));
         let (now, lifted) = (self.leaning.get(), self.lifted.get());
         // 고리가 움직이는 동안에도 카드의 줄이 다시 나뉘지 않게 다 움직인 자리로 셈한다.
         self.leaning.set(self.leans_to());
-        self.lifted.set(0.0);
+        let floats = self.lifts();
+        self.lifted.set(if floats { lifted } else { 0.0 });
         let ring = self.fan().area();
         self.leaning.set(now);
         self.lifted.set(lifted);
+        let edge = if floats { self.dp(10.0) } else { side };
         let (from, to) = match self.leans_to() < 0.0 {
-            true => (ring.x + ring.w + gap, stage.x + stage.w - side),
-            false => (stage.x + side, ring.x - gap),
+            true => (ring.x + ring.w + gap, stage.x + stage.w - edge),
+            false => (stage.x + edge, ring.x - gap),
         };
-        // 맨 아래에는 무엇으로 고쳤는지 적는다.
+        if floats {
+            let h = self.card_tall.get().clamp(self.dp(44.0), ring.h);
+            let w = (to - from).min(self.dp(320.0));
+            let x = if self.leans_to() < 0.0 { from } else { to - w };
+            return Rect::new(x, ring.center().1 - h / 2.0, w, h);
+        }
+        // 맨 아래에는 알릴 글을 적는다.
         let room = self.ring_room();
         Rect::new(from, room.y, to - from, room.h)
+    }
+
+    /// 떠 있는 카드에 넣을 글의 높이. 고리보다 높으면 바뀐 곳의 둘레만 보인다.
+    pub(super) fn fit_card(&self, tall: f32) {
+        self.card_tall.set(tall);
     }
 
     pub(super) fn fix_shown(&self) -> bool {
@@ -2767,6 +2786,9 @@ impl Scene {
         if self.ask_area().is_some_and(|area| area.contains(x, y)) {
             return Some(Target::Ask);
         }
+        if self.card_shown().is_some() && self.card_area().contains(x, y) {
+            return Some(Target::Card);
+        }
         let doubled = self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE);
         let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
         let calm = !doubled && !begun;
@@ -3097,7 +3119,8 @@ impl Scene {
                 self.orders.push(Order::OpenApp);
             }
             Target::Fix => self.fix(),
-            Target::Card => {}
+            // 다 읽었으면 눌러서 닫는다.
+            Target::Card => self.show_card(None, now),
             Target::Cease => self.orders.extend([Order::Feel(Haptic::Discard), Order::Cease]),
             Target::Language(index) => {
                 self.orders.push(Order::Language(index));

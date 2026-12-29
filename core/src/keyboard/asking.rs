@@ -118,11 +118,6 @@ impl Asking {
     }
 }
 
-/// 걸린 시간을 짧게 적은 글.
-pub fn took(ms: u64) -> String {
-    if ms < 10_000 { format!("{:.1}초", ms as f64 / 1000.0) } else { format!("{}초", (ms + 500) / 1000) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,7 +141,7 @@ mod tests {
 
     fn answer(answer: &str) -> Result<Proposal, Miss> {
         let asking = Asking::new(unread(MEET, "공손하게 바꿔 줘"), MODEL, &[], &[], 0).unwrap();
-        asking.answer(answer, false, "LFM3 1.2초".to_owned())
+        asking.answer(answer, false, "고쳤습니다".to_owned())
     }
 
     #[test]
@@ -159,7 +154,7 @@ mod tests {
             (Place::Behind, MEET, "내일 세 시에 회의실에서 봬요.")
         );
         assert!(undo.fits("네. 내일 세 시에 회의실에서 봬요.") && undo.was() == MEET);
-        assert_eq!(done.fixed.summary, "LFM3 1.2초");
+        assert_eq!(done.fixed.summary, "고쳤습니다");
         assert_eq!(answer(MEET).unwrap_err(), Miss::Unchanged);
     }
 
@@ -224,6 +219,5 @@ mod tests {
     fn a_long_text_is_not_asked() {
         let long = "가나다 ".repeat(200);
         assert_eq!(Asking::new(unread(&long, "공손하게"), MODEL, &[], &[], 0).unwrap_err(), Miss::TooLong);
-        assert_eq!([took(1234), took(9999), took(12_600)], ["1.2초", "10.0초", "13초"]);
     }
 }

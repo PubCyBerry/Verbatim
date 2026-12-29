@@ -426,6 +426,28 @@ impl Show {
                 lean(scene);
                 listen(scene, 1000);
             });
+            for (long, text) in [
+                (false, "파란 셔츠도 괜찮아. 내일 가져갈게"),
+                (
+                    true,
+                    "자료는 어제 메일로 보냈어. 확인해 보고 고칠 곳이 있으면 알려 줘. 파란 셔츠도 괜찮아. 내일 가져갈게",
+                ),
+            ] {
+                self.add(&format!("마이크: {name}, 고친 글 {long}"), 0x1, true, late, move |scene| {
+                    lean(scene);
+                    let at =
+                        |word: &str| text.find(word).map(|start| start..start + word.len()).expect("the text has it");
+                    let lost = at("내일").start;
+                    let parts = vec![
+                        Part { was: "괜찮고 흰 셔츠도 괜찮아".to_owned(), now: at("괜찮아") },
+                        Part { was: "꼭 ".to_owned(), now: lost..lost },
+                    ];
+                    scene.set_undo(true);
+                    scene.show_card(Some(Card { text: text.to_owned(), parts, note: None }), 0);
+                    // 높이는 한 번 그린 뒤에 정해진다.
+                    scene.draw(&mut Svg { text: String::new(), clips: 0 }, 8000);
+                });
+            }
             self.add(&format!("마이크: {name}, 음성 판에서 듣는 중"), 0x1, true, late, move |scene| {
                 lean(scene);
                 listen(scene, 1000);

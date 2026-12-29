@@ -312,7 +312,6 @@ impl Scene {
         let theme = &self.theme;
         let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
         let area = self.card_area();
-        canvas.round_rect(area, self.radius(), theme.key.fade(fade));
         let kind = Type { size: self.sp(15.0), medium: false };
         let (side, step) = (self.dp(14.0), kind.size * 1.45);
         // 무엇이 바뀌었는지는 까닭의 끝에 있으므로 잘리지 않게 두 줄까지 적는다.
@@ -332,6 +331,20 @@ impl Scene {
         };
         let room = Rect { x: area.x + side, w: area.w - 2.0 * side, h: area.h - foot, ..area };
         let lines = card.lines(room.w, &mut |text| canvas.width(text, kind));
+        let lifted = self.lifted(now);
+        let (area, room) = if lifted > 0.0 {
+            self.fit_card(step * lines.len() as f32 + self.dp(20.0) + foot);
+            let area = self.card_area();
+            (area, Rect { y: area.y, h: area.h - foot, ..room })
+        } else {
+            (area, room)
+        };
+        let round = mix(self.radius(), self.dp(20.0), lifted);
+        for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
+            let grow = self.dp(grow);
+            canvas.round_rect(area.inset(-grow), round + grow, Color(0xff00_0000).fade(alpha * lifted * fade));
+        }
+        canvas.round_rect(area, round, theme.key.fade(fade));
         let count = (((room.h - self.dp(8.0)) / step) as usize).max(1);
         let shown = window(&lines, count);
         let top = room.center().1 - step * (shown.len() as f32 - 1.0) / 2.0;
@@ -535,7 +548,7 @@ impl Scene {
             (notice, if self.is_asking() { strong } else { faint })
         } else if let Face::Blocked { reason, .. } = self.face {
             (reason, faint)
-        } else if let Some(fixed) = self.fixed() {
+        } else if let Some(fixed) = self.fixed().filter(|_| self.card_shown().is_none()) {
             (fixed, strong)
         } else {
             let arranged = self.arranged.at(now).clamp(0.0, 1.0);

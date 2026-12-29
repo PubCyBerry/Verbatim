@@ -1970,11 +1970,11 @@ impl Keyboard {
         let chosen = controller().view.read(|state| {
             let model = state.writer_model()?;
             let writer = model.writer?.kind;
-            Some((Model { writer, think: state.settings.thinks(model) }, model.name))
+            Some(Model { writer, think: state.settings.thinks(model) })
         });
         let script = self.answer.take();
-        let scripted = script.as_ref().map(|_| (Model { writer: rewrite::Writer::Lfm3, think: false }, "시험"));
-        let Some((model, name)) = scripted.or(chosen) else {
+        let scripted = script.as_ref().map(|_| Model { writer: rewrite::Writer::Lfm3, think: false });
+        let Some(model) = scripted.or(chosen) else {
             // 듣는 동안 깨진 모델을 지웠다고 알렸으면, 모델을 받으라는 글로 덮지 않는다.
             return if self.scene.is_notifying() { self.put_back(env) } else { self.miss(env, &unread.miss()) };
         };
@@ -1998,12 +1998,13 @@ impl Keyboard {
         // 미리 열던 중이면 그것이 끝난 뒤에 답하기 시작한다.
         self.set_opening(controller().view.read(|state| state.writer));
         self.watch_answer(since);
-        let summary = move |ms| format!("{name} {}", asking::took(ms));
+        // 고친 글은 고리의 옆에 보인다. 이 글은 화면 낭독기가 읽는다.
+        const DONE: &str = "고쳤습니다";
         if let Some(answer) = script {
             // 시험용 답이 오는 데 걸리는 시간.
             const SCRIPTED: u64 = 3000;
             Self::later(SCRIPTED, move |keyboard, env| {
-                keyboard.answered(env, since, Ok((answer, false, summary(SCRIPTED))))
+                keyboard.answered(env, since, Ok((answer, false, DONE.to_owned())))
             });
             return Ok(());
         }
@@ -2018,7 +2019,7 @@ impl Keyboard {
                     });
                 }
                 Reply::Done(done) if done.cut => Err(Miss::Failed("답이 도중에 끊겼습니다".to_owned())),
-                Reply::Done(done) => Ok((done.text, done.again, summary(done.total_ms))),
+                Reply::Done(done) => Ok((done.text, done.again, DONE.to_owned())),
                 Reply::Failed(failure) => Err(Miss::Failed(failure.text().to_owned())),
             };
             Self::later(0, move |keyboard, env| keyboard.answered(env, since, answer));
