@@ -240,18 +240,15 @@ fn the_keys_of_both_boards_stay_while_the_boards_change() {
     scene.set_still(true);
     press(&mut scene, Target::Board, 5000, 30);
     assert_eq!(scene.turn.at(5000), 1.0);
-    // 되돌릴 것이 없어도 되돌리기의 자리는 늘 있다. 말하는 언어의 버튼과 좌우가 맞는다.
-    let mark = rect(&scene, Target::Speech, 6000);
-    let (x, y) = (360.0 - mark.center().0, mark.center().1);
+    // 되돌릴 것이 없어도 되돌리기의 자리는 늘 있다. 고리의 맨 위다.
+    rect(&scene, Target::Speech, 6000);
+    let (x, y) = scene.fan().spot(3).center();
     scene.down(0, x, y, 6000);
     scene.up(0, x, y, 6050);
     assert!(!has(&scene.take_orders(), &Order::Undo) && scene.refuses(Target::Undo));
     scene.set_undo(true);
     let undo = rect(&scene, Target::Undo, 8000);
-    assert!(
-        (undo.center().0 - x).abs() < 0.1 && (undo.y - mark.y).abs() < 0.1 && undo.w == mark.w,
-        "{mark:?} {undo:?}"
-    );
+    assert!((undo.center().0 - x).abs() < 0.1 && (undo.center().1 - y).abs() < 0.1, "{undo:?}");
     scene.down(0, x, y, 8000);
     scene.up(0, x, y, 8050);
     assert!(has(&scene.take_orders(), &Order::Undo));
@@ -868,7 +865,8 @@ fn the_paste_button_leaves_room_on_narrow_screens_and_ignores_hidden_words() {
         // 고리와 화면의 끝 사이에 들어간다.
         let (paste, undo) = (rect(&scene, Target::Paste, 0), scene.undo_button());
         assert!(paste.x + paste.w <= width && paste.w >= 36.0, "{width}: {paste:?}");
-        assert!(paste.y + paste.h <= undo.y + undo.h && paste.center().0 > undo.center().0, "{width}: {undo:?}");
+        let above = paste.y + paste.h <= undo.y;
+        assert!(above || paste.x >= undo.x + undo.w, "{width}: {paste:?} {undo:?}");
     }
 }
 
@@ -2571,6 +2569,31 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
 }
 
 #[test]
+fn a_space_is_typed_from_the_ring() {
+    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+        let mut scene = gripped(grip, true);
+        let space = key(&mut scene, Code::Space);
+        scene.nodes(0);
+        let (x, y) = rect(&scene, space, 3000).center();
+        scene.down(0, x, y, 3000);
+        scene.up(0, x, y, 3060);
+        let orders = scene.take_orders();
+        assert!(orders.iter().any(|order| matches!(order, Order::Type(_))), "{grip:?} {orders:?}");
+        // 오래 누르거나 끌면 커서가 아니라 고리가 움직인다.
+        scene.down(0, x, y, 5000);
+        scene.tick(5600);
+        scene.drag(0, x, y - 60.0, 5700);
+        assert!(scene.is_carried(), "{grip:?}");
+        scene.up(0, x, y - 60.0, 5900);
+        let orders = scene.take_orders();
+        assert!(!orders.iter().any(|order| matches!(order, Order::Type(_))), "{grip:?} {orders:?}");
+        // 듣는 동안에는 다른 버튼과 함께 숨는다.
+        scene.set_face(LISTENING, 8000);
+        assert!(!scene.nodes(9000).iter().any(|node| node.label == "띄어쓰기"));
+    }
+}
+
+#[test]
 fn the_ring_stays_as_high_as_it_is_left() {
     let top = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].y;
     let carry = |scene: &mut Scene, (dx, dy): (f32, f32), now: u64| {
@@ -2702,7 +2725,7 @@ fn the_ring_comes_and_goes_as_one() {
 #[test]
 fn a_finger_going_for_stop_does_not_send_the_text() {
     let sends = |scene: &mut Scene, now| {
-        let (x, y) = scene.fan().spot(5).center();
+        let (x, y) = scene.fan().spot(6).center();
         scene.down(0, x, y, now);
         scene.up(0, x, y, now + 30);
         scene.take_orders().iter().any(|order| matches!(order, Order::Type(_)))

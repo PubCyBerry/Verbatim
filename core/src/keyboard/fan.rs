@@ -9,7 +9,7 @@ use super::{
 };
 
 /// 버튼의 수.
-pub const PIECES: usize = 6;
+pub const PIECES: usize = 7;
 
 /// 고리의 바깥쪽 반지름에 대한 띠의 두께.
 const THICK: f32 = 0.38;
@@ -99,7 +99,8 @@ impl Fan {
     pub fn seen(&self, index: usize) -> f32 {
         let angle = self.turned(index);
         let away = if angle > 180.0 { 360.0 - angle } else { angle.abs() };
-        ((away - self.opened() + FADE) / FADE).clamp(0.0, 1.0)
+        // 다 붙으면 끝의 버튼은 띠의 둥근 끝에 있다. 거기에서는 온전히 보인다.
+        ((away - self.opened() + FADE) / (FADE - 2.0)).clamp(0.0, 1.0)
     }
 
     /// 고리가 차지하는 자리.
@@ -174,7 +175,8 @@ impl Fan {
         }
         // 벽이 오른쪽에 있을 때 아래에 남는 것과 위에 남는 것.
         let ends = if self.side < 0.0 { [PIECES - 1, 0] } else { [0, PIECES - 1] };
-        let ([low, high], middle) = (ends.map(|index| self.turned(index)), (self.turned(2) + self.turned(3)) / 2.0);
+        let ([low, high], middle) =
+            (ends.map(|index| self.turned(index)), (self.turned(0) + self.turned(PIECES - 1)) / 2.0);
         let spread = 180.0 / PIECES as f32 * (1.0 - landed);
         let below = (mix(start, start.min(low + spread), folded), mix(middle, low - SPARE, folded));
         let above = (mix(middle, high + SPARE, folded), mix(end, end.max(high - spread), folded));

@@ -1152,7 +1152,9 @@ fn the_voice_board_edits_by_hand() {
     assert_eq!(phone.text(), "");
     // 나머지는 글자 판에서 친다.
     let codes: Vec<Code> = phone.keys.board().keys().iter().map(|key| key.code).collect();
-    assert_eq!(codes, [Code::Delete, Code::Enter]);
+    assert_eq!(codes, [Code::Delete, Code::Space, Code::Enter]);
+    phone.press(Code::Space);
+    assert_eq!(phone.text(), " ");
 }
 
 #[test]
