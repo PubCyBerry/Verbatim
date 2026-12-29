@@ -17,7 +17,7 @@ use crate::{
     bridge, calendar,
     nav::{Page, nav},
     overlay::{Choices, Confirm, Sheet},
-    pages::{dictation::LanguageSheet, models::TIDIER},
+    pages::{dictation::LanguageSheet, models::WRITERS},
     store::store,
     widgets::{
         Button, IconButton, Phase, Progress, Row, Section, SwitchRow, download_label, icon, phase_of, verifying,
@@ -81,8 +81,8 @@ pub fn SettingsPage() -> impl IntoView {
                     <Row
                         title=TidyNeed::TITLE
                         detail=TidyNeed::DETAIL
-                        value=Signal::derive(move || need.get().map(TidyNeed::label).unwrap_or_default().to_owned())
-                        on_press=move || nav.open_at(Page::Models, TIDIER)
+                        value=Signal::derive(move || need.get().map(TidyNeed::label).unwrap_or_default())
+                        on_press=move || nav.open_at(Page::Models, WRITERS)
                     />
                 </Show>
                 <SwitchRow
@@ -435,7 +435,7 @@ pub fn TuningPage() -> impl IntoView {
                 />
             </Section>
             <p class="about t-caption ink-3">
-                {move || npu.get().unwrap_or_else(|| "이 기기에서 쓸 수 있는 NPU가 없습니다".to_owned())}<br />
+                {move || npu.get().unwrap_or_else(|| "지원하는 NPU가 없어 CPU로 실행합니다".to_owned())}<br />
                 {lexicon::CREDIT}" "
                 <button class="link t-caption" on:click=move |_| reading.set(true)>"라이선스 전문"</button>
             </p>

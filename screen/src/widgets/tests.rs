@@ -400,7 +400,7 @@ fn the_aligner_row_follows_its_file() {
 #[test]
 fn auto_format_leads_to_the_language_model_it_needs() {
     const FORMAT: &str = "자동 포맷";
-    const MORE: &str = "Gemma 4 E2B로 더 정리하기";
+    const MORE: &str = "언어 모델로 더 정리하기";
     let tidier = verbatim_core::catalog::Model::tidier();
     let mut state = full();
     let rows = |state: &State| {
@@ -412,14 +412,19 @@ fn auto_format_leads_to_the_language_model_it_needs() {
     };
     // 모델이 없어도 규칙으로는 정리하므로 켜고 끌 수 있다.
     assert_eq!(rows(&state), (Some(true), Some("받기".to_owned())));
-    // 화면이 낮아도 받을 모델의 줄이 보인다.
+    state.model_mut(tidier).file.transfer = Some(Transfer { done_bytes: 42, total_bytes: 100, ..Transfer::default() });
+    assert_eq!(rows(&state), (Some(true), Some("42%".to_owned())));
+    state.model_mut(tidier).file.transfer = None;
+    // 화면이 낮아도 언어 모델의 묶음과 받을 모델의 줄이 보인다.
     let mut rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
     let row = rig.named(MORE).clone();
     assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
     assert_eq!(rig.screen.page_name(), PageName::Models);
     rig.settle();
-    let shown = rig.named(&tidier.title()).rect;
-    assert!(shown.y > SHAPE.insets[0] && shown.y + shown.h < SHAPE.height - 100.0, "{shown:?}");
+    for name in ["언어 모델", &tidier.title()] {
+        let shown = rig.named(name).rect;
+        assert!(shown.y > SHAPE.insets[0] && shown.y + shown.h < SHAPE.height - 100.0, "{name} {shown:?}");
+    }
 
     // 껐으면 받으라고 하지 않는다.
     state.settings.clean = false;

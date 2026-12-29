@@ -1,7 +1,7 @@
 //! 설정.
 
 use verbatim_core::{
-    catalog::{self, Model},
+    catalog,
     ipc::Command,
     keyboard::Setup,
     record::{Keep, describe_tape},
@@ -13,7 +13,7 @@ use crate::{
     data::Data,
     item::{Act, Order},
     page::{Page, PageName, Plan, Room, Window},
-    pages::models::row_of,
+    pages::models::WRITERS,
     stage::Time,
     widgets::{Living, Row, Stack, flip},
 };
@@ -63,7 +63,7 @@ impl Page for Settings {
         let mut rows = vec![Row::new(CLEAN, "자동 포맷").switch(settings.clean)];
         // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
         rows.extend(state.tidy_need().map(|need| {
-            let models = Act::OpenAt(PageName::Models, row_of(Model::tidier()));
+            let models = Act::OpenAt(PageName::Models, WRITERS);
             Row::new(TIDY, TidyNeed::TITLE).detail(TidyNeed::DETAIL).value(need.label()).opens(models)
         }));
         if state.keyboard != Setup::Unsupported {
