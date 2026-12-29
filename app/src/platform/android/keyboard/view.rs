@@ -3,8 +3,6 @@
 //! View 하나가 모든 것을 그리고 모든 손가락을 받는다. 무엇을 어디에 그리고 누르면 무엇을 할지는 [`Scene`]이 정하고, 이 파일은
 //! Android와 [`Scene`] 사이에서 값을 옮긴다. 화면 낭독기에는 View 안의 키를 하나씩 따로 있는 것처럼 알려 준다.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use jni::{
     JNIEnv,
     errors::Result as JniResult,
@@ -213,10 +211,9 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
         let Keyboard { view, scene, .. } = keyboard;
         // SAFETY: getDrawingTime()은 long을 돌려준다.
         let now = unsafe { env.call_method_unchecked(&view.view, view.drawing_time, LONG, &[])?.j()? } as u64;
-        let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         super::revive::stumble("draw");
         let mut pen = Pen::new(env, &canvas, &mut view.tools);
-        scene.draw(&mut pen, now, clock);
+        scene.draw(&mut pen, now);
         pen.finish()?;
         if scene.moves(now) {
             // SAFETY: postInvalidateOnAnimation()은 인자와 반환값이 없다.

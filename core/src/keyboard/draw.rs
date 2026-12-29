@@ -10,7 +10,6 @@ use super::{
 };
 use crate::{
     catalog::LANGUAGES,
-    fmt,
     keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
     spring::{PRESSED, PRESSED_WIDE},
 };
@@ -63,9 +62,13 @@ pub(super) fn two_lines<'a>(
     lines
 }
 
+/// 자판과 음성 판이 서로 바뀔 때 이어서 보이는 키인지 여부.
+fn stays(code: Code) -> bool {
+    matches!(code, Code::Space | Code::Enter | Code::Delete | Code::Layer(Layer::Symbols))
+}
+
 impl Scene {
-    /// `clock`은 지금 시각(epoch ms)이고, 받아쓴 시간을 적는 데 쓴다.
-    pub fn draw(&self, canvas: &mut dyn Canvas, now: u64, clock: u64) {
+    pub fn draw(&self, canvas: &mut dyn Canvas, now: u64) {
         let whole = Rect::new(0.0, 0.0, self.shape.width, self.height());
         canvas.round_rect(whole, 0.0, self.theme.canvas);
         self.draw_strip(canvas, now);
@@ -73,7 +76,8 @@ impl Scene {
         self.draw_emojis(canvas, now);
         self.draw_card(canvas, now);
         self.draw_fix(canvas, now);
-        self.draw_bar(canvas, now, clock);
+        self.draw_beside(canvas, now);
+        self.draw_bar(canvas, now);
         self.draw_languages(canvas, now);
         self.draw_previews(canvas, now);
         self.draw_popup(canvas, now);
@@ -95,13 +99,15 @@ impl Scene {
 
     fn draw_strip(&self, canvas: &mut dyn Canvas, now: u64) {
         // 막대가 위의 줄에 올라와 있으면 나머지는 비켜 준다.
-        let room = if self.docked() { 1.0 - part(self.shown.at(now), 0.0, 0.6) } else { 1.0 };
+        let taken = self.inside(Inside::Wave, now).max(self.inside(Inside::Busy, now));
+        let room = if self.docked() { 1.0 - part(taken, 0.0, 0.35) } else { 1.0 };
         if self.emojis_open() {
             self.draw_groups(canvas, room, now);
             return self.draw_emojis_button(canvas, room, now);
         }
         if self.mic_above() {
             let button = self.mic_button();
+            let room = if self.docked() { room } else { room * (1.0 - self.shown.at(now)) };
             let pressed = self.touched(Target::Mic, now);
             let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
             let pill = button.inset(self.dp(4.0)).scaled(mix(1.0, PRESSED_WIDE, pressed));
@@ -121,8 +127,14 @@ impl Scene {
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
             return self.draw_caption(canvas, caption, now);
         }
-        self.draw_touch(canvas, self.app(), Target::App, now);
-        canvas.icon(Icon::App, self.app().center(), self.dp(22.0), self.theme.ink_2.fade(room));
+        // 판이 바뀌면 새 판의 버튼이 뒤따라 나타난다.
+        let room = if self.voices() { room * part(self.turn.at(now), 0.3, 1.0) } else { room };
+        if self.opens_voice() {
+            let icon = if self.voice() { Icon::Keyboard } else { Icon::Voice };
+            self.draw_touch(canvas, self.first(), Target::Board, now);
+            // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
+            canvas.icon(icon, self.first().center(), self.dp(27.0), self.theme.ink_2.fade(room));
+        }
         self.draw_emojis_button(canvas, room, now);
         if let Some(text) = self.notice_shown() {
             let left = self.lead() + self.dp(4.0);
@@ -159,18 +171,17 @@ impl Scene {
         }
         if self.voice() {
             if let Some(fixed) = self.fixed() {
-                let (strip, left) = (self.strip(), self.undo_button());
-                let left = left.x + left.w + self.dp(4.0);
+                let (strip, left) = (self.strip(), self.crowd() + self.dp(4.0));
                 let room = Rect { x: left, w: strip.x + strip.w - self.dp(12.0) - left, ..strip };
                 self.draw_end(canvas, fixed, room, self.theme.ink);
             } else if self.speech_shown() {
-                self.draw_speech(canvas, now);
+                self.draw_speech(canvas, room, now);
             }
         } else {
             self.draw_suggestions(canvas, room, now);
             self.draw_arranging(canvas, room, now);
         }
-        if self.undo_shown() {
+        if self.undo_shown() && self.undo_above() {
             let button = self.undo_button();
             self.draw_touch(canvas, button, Target::Undo, now);
             if button.w <= self.dp(44.0) {
@@ -336,6 +347,26 @@ impl Scene {
         }
     }
 
+    /// 음성 판의 마이크 버튼 오른쪽에서 말한 글을 지우거나 되돌리는 버튼. 되돌릴 것이 없으면 어둡다.
+    fn draw_beside(&self, canvas: &mut dyn Canvas, now: u64) {
+        if !self.beside_shown() {
+            return;
+        }
+        let come = if self.voices() { part(self.turn.at(now), 0.3, 1.0) } else { 1.0 };
+        let fade = come * (1.0 - part(self.list.at(now), 0.0, 0.5));
+        let pressed = self.touched(Target::Undo, now);
+        let rect = self.undo_button().scaled(mix(0.8, 1.0, come) * mix(1.0, PRESSED, pressed));
+        let rect = Rect { x: rect.x + self.refusal(Target::Undo, now).1, ..rect };
+        canvas.round_rect(rect, rect.h / 2.0, self.theme.fill.mix(self.theme.press, pressed).fade(fade));
+        let ink = self.theme.ink.fade(fade * if self.undo_shown() { 1.0 } else { DIM });
+        canvas.icon(Icon::Undo, rect.center(), self.dp(24.0), ink);
+    }
+
+    /// 자판과 음성 판이 서로 바뀌는 중인지 여부. 글자 판끼리 바뀔 때는 위의 줄이 그대로다.
+    fn voices(&self) -> bool {
+        self.was.as_ref().is_some_and(|was| (was.layer == Layer::Voice) != self.voice())
+    }
+
     fn draw_fix(&self, canvas: &mut dyn Canvas, now: u64) {
         if !self.fix_shown() {
             return;
@@ -344,11 +375,14 @@ impl Scene {
         if !self.voice() {
             self.draw_touch(canvas, button, Target::Fix, now);
             let (x, y) = button.center();
-            return canvas.icon(Icon::Fix, (x + aside, y), self.dp(22.0), self.theme.ink_2.fade(mix(1.0, DIM, dim)));
+            let come = if self.voices() { part(self.turn.at(now), 0.3, 1.0) } else { 1.0 };
+            let ink = self.theme.ink_2.fade(come * mix(1.0, DIM, dim));
+            return canvas.icon(Icon::Fix, (x + aside, y), self.dp(22.0), ink);
         }
-        let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
+        let come = part(self.turn.at(now), 0.3, 1.0);
+        let fade = come * (1.0 - part(self.list.at(now), 0.0, 0.5));
         let pressed = self.touched(Target::Fix, now);
-        let rect = button.scaled(mix(1.0, PRESSED, pressed));
+        let rect = button.scaled(mix(0.8, 1.0, come) * mix(1.0, PRESSED, pressed));
         let rect = Rect { x: rect.x + aside, ..rect };
         canvas.round_rect(rect, rect.h / 2.0, self.theme.fill.mix(self.theme.press, pressed).fade(fade));
         canvas.icon(Icon::Fix, rect.center(), self.dp(24.0), self.theme.ink.fade(fade * mix(1.0, DIM, dim)));
@@ -363,13 +397,14 @@ impl Scene {
         }
     }
 
-    fn draw_speech(&self, canvas: &mut dyn Canvas, now: u64) {
+    fn draw_speech(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let button = self.speech_button();
         self.draw_touch(canvas, button, Target::Speech, now);
         let (y, size) = (button.center().1, self.dp(18.0));
         let end = button.x + button.w;
-        canvas.icon(Icon::Down, (end - self.dp(20.0), y), size, self.theme.ink_2);
-        canvas.text(self.speech, (end - self.dp(SPEECH_END), y), Align::End, self.label(), self.theme.ink);
+        canvas.icon(Icon::Down, (end - self.dp(20.0), y), size, self.theme.ink_2.fade(room));
+        let at = (end - self.dp(SPEECH_END), y);
+        canvas.text(self.speech, at, Align::End, self.label(), self.theme.ink.fade(room));
     }
 
     fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
@@ -424,20 +459,103 @@ impl Scene {
             return;
         }
         let steer = 1.0 - 0.75 * self.steer.at(now);
+        let turn = self.turn.at(now).clamp(0.0, 1.0);
+        let was = self.was.as_ref().filter(|_| turn < 1.0);
+        if let Some(was) = was.filter(|_| !self.voices()) {
+            return self.draw_letters_turning(canvas, was, turn, shown, now);
+        }
+        if let Some(was) = was {
+            // 없어지는 키가 먼저 비켜 준다.
+            let gone = 1.0 - part(turn, 0.0, 0.4);
+            for key in was.keys().iter().filter(|key| !stays(key.code)) {
+                let cap = self.sunk(self.cap(key.rect), was.layer, gone);
+                self.draw_key(canvas, key, cap, 0.0, [shown * gone; 2], now);
+            }
+        }
         for (key, pressed) in self.keys.board().keys().iter().zip(&self.pressed) {
-            let cap = self.cap(key.rect);
-            self.draw_key(canvas, key, cap, pressed.at(now), shown, now);
+            let mut cap = self.cap(key.rect);
+            let mut shown = shown;
+            if let Some(was) = was {
+                match was.find(key.code).filter(|_| stays(key.code)) {
+                    // 두 판에 모두 있는 키는 제자리에서 폭만 바뀐다.
+                    Some(old) => {
+                        let old = self.cap(old.rect);
+                        let (left, right) = (mix(old.x, cap.x, turn), mix(old.x + old.w, cap.x + cap.w, turn));
+                        cap = Rect { x: left, w: right - left, ..cap };
+                    }
+                    None => {
+                        // 아래의 줄부터 차례로 나온다.
+                        let start = 0.15 + 0.3 * (1.0 - key.rect.y);
+                        let come = part(turn, start, start + 0.5);
+                        cap = self.sunk(cap, self.keys.board().layer, come);
+                        shown *= come;
+                    }
+                }
+            }
+            self.draw_key(canvas, key, cap, pressed.at(now), [shown; 2], now);
             if steer < 1.0 && key.code != Code::Space {
                 canvas.round_rect(cap, self.radius(), self.theme.canvas.fade(1.0 - steer));
             }
         }
     }
 
+    /// 글자 판과 기호 판, 한글과 영문이 바뀌는 동안의 판. 키의 바탕이 옅어지면 깜박이는 것으로 보이므로, 바탕은 그대로 두고 자리만 이어 옮기며
+    /// 글자만 바꾼다.
+    fn draw_letters_turning(&self, canvas: &mut dyn Canvas, was: &keys::Board, turn: f32, shown: f32, now: u64) {
+        let same = |a: &Key, b: &Key| a.code == b.code && a.rect == b.rect;
+        let keys = self.keys.board().keys();
+        // 같은 줄에서 차례가 같던 키의 자리에서 온다. 줄의 키가 줄면 여럿이 하나로 이어져, 바뀌는 동안에도 빈 곳이 없다.
+        let row = |keys: &[Key], y: f32| {
+            let mut row: Vec<Rect> =
+                keys.iter().filter(|key| (key.rect.y - y).abs() < 0.01).map(|key| self.cap(key.rect)).collect();
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+            row
+        };
+        let origin = |key: &Key, cap: Rect| {
+            let (new, old) = (row(keys, key.rect.y), row(was.keys(), key.rect.y));
+            let at = new.iter().position(|other| *other == cap)?;
+            let first = at * old.len() / new.len();
+            let last = ((at + 1) * old.len() / new.len()).max(first + 1) - 1;
+            let (left, right) = (old.get(first)?, old.get(last)?);
+            Some(Rect { w: right.x + right.w - left.x, ..*left })
+        };
+        let come = part(turn, 0.3, 1.0);
+        let mut faces = Vec::with_capacity(keys.len());
+        for (key, pressed) in keys.iter().zip(&self.pressed) {
+            let cap = self.cap(key.rect);
+            let from = origin(key, cap).unwrap_or(cap);
+            let now_at = |a: f32, b: f32| mix(a, b, turn);
+            let cap = Rect {
+                x: now_at(from.x, cap.x),
+                y: now_at(from.y, cap.y),
+                w: now_at(from.w, cap.w),
+                h: now_at(from.h, cap.h),
+            };
+            let stays = was.keys().iter().any(|old| same(old, key));
+            self.draw_key(canvas, key, cap, pressed.at(now), [shown, if stays { shown } else { 0.0 }], now);
+            faces.extend((!stays).then_some((key, cap)));
+        }
+        let gone = 1.0 - part(turn, 0.0, 0.5);
+        for old in was.keys().iter().filter(|old| gone > 0.0 && !keys.iter().any(|key| same(old, key))) {
+            self.draw_key(canvas, old, self.cap(old.rect), 0.0, [0.0, shown * gone], now);
+        }
+        for (key, cap) in faces {
+            self.draw_key(canvas, key, cap, 0.0, [0.0, shown * come], now);
+        }
+    }
+
+    /// 나타나거나 사라지는 자판의 키는 조금 아래에 있다. 음성 판의 키는 제자리에 있다.
+    fn sunk(&self, cap: Rect, layer: Layer, shown: f32) -> Rect {
+        let down = if layer == Layer::Voice { 0.0 } else { self.dp(12.0) * (1.0 - shown) };
+        Rect { y: cap.y + down, ..cap }
+    }
+
     fn radius(&self) -> f32 {
         self.dp(12.0)
     }
 
-    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, cap: Rect, pressed: f32, fade: f32, now: u64) {
+    /// 키 하나. `whole`은 바탕의, `fade`는 글자의 진하기다.
+    fn draw_key(&self, canvas: &mut dyn Canvas, key: &Key, cap: Rect, pressed: f32, [whole, fade]: [f32; 2], now: u64) {
         let theme = &self.theme;
         let wide = cap.w > self.dp(120.0);
         let room = cap.w - self.dp(4.0);
@@ -450,7 +568,7 @@ impl Scene {
             _ => (theme.fill, theme.ink),
         };
         let press = if back == theme.ink { theme.ink_2 } else { theme.press };
-        canvas.round_rect(cap, self.radius(), back.mix(press, pressed).fade(fade));
+        canvas.round_rect(cap, self.radius(), back.mix(press, pressed).fade(whole));
 
         let (center, ink) = (cap.center(), ink.fade(fade));
         let mut icon = |icon: Icon| canvas.icon(icon, center, self.dp(24.0), ink);
@@ -552,7 +670,7 @@ impl Scene {
 
     // 막대 --------------------------------------------------------------------
 
-    fn draw_bar(&self, canvas: &mut dyn Canvas, now: u64, clock: u64) {
+    fn draw_bar(&self, canvas: &mut dyn Canvas, now: u64) {
         let shown = self.shown.at(now) * (1.0 - part(self.list.at(now), 0.0, 0.5));
         if shown <= 0.01 {
             return;
@@ -563,7 +681,8 @@ impl Scene {
         let bar = self.bar(now).scaled(grown * mix(1.0, PRESSED, pressed));
         // 두 색은 동시에 바뀌므로, 누를 수 있는 색에서 듣는 중의 색으로 갈 때 중간의 흐린 색을 거치지 않는다.
         let (ready, live) = (self.ready.at(now).clamp(0.0, 1.0), self.live.at(now).clamp(0.0, 1.0));
-        let dark = theme.ink.mix(theme.pill, live / (ready + live).max(0.001));
+        let roomy = self.roomy.at(now).clamp(0.0, 1.0);
+        let dark = theme.ink.mix(theme.pill, roomy * live / (ready + live).max(0.001));
         let back = theme.fill.mix(dark, ready + live);
         canvas.round_rect(bar, bar.h / 2.0, back.fade(shown));
 
@@ -571,7 +690,7 @@ impl Scene {
         // 막대가 작으면 안의 것도 함께 작아진다.
         let scale = (bar.h / self.dp(72.0)).min(1.0);
         let mic = self.inside(Inside::Mic, now) * shown;
-        let mut size = self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(0.6);
+        let mut size = self.dp(32.0) * mix(0.7, 1.0, mic) * scale.max(22.0 / 32.0);
         let mut above = 0.0;
         let arranged = self.arranged.at(now).clamp(0.0, 1.0);
         if arranged > 0.0 && self.voice() && canvas.width(ARRANGING, self.small()) <= bar.w - bar.h {
@@ -584,13 +703,14 @@ impl Scene {
         canvas.icon(Icon::Mic, (x, y - above), size, theme.on_ink.fade(mic));
 
         let busy = self.inside(Inside::Busy, now) * shown;
-        if busy > 0.0 && self.thinks() {
-            // 눌러서 멈출 수 있는 것은 이 막대뿐이므로 이름을 적는다.
-            self.draw_busy(canvas, (x - self.dp(34.0), y), busy);
-            let at = (x + self.dp(6.0), y);
-            canvas.text("멈추기", at, Align::Start, self.label(), theme.ink.fade(busy));
-        } else if busy > 0.0 {
+        if busy > 0.0 {
             self.draw_busy(canvas, (x, y), busy);
+            if self.thinks() && !self.voice() {
+                // 자판에서는 듣는 동안의 버리기와 같은 자리에서 멈춘다.
+                let stop = self.first();
+                self.draw_touch(canvas, stop, Target::Cease, now);
+                canvas.icon(Icon::Close, stop.center(), self.dp(22.0), theme.ink_2.fade(busy));
+            }
         }
         let message = self.inside(Inside::Message, now) * shown;
         if message > 0.0
@@ -608,7 +728,7 @@ impl Scene {
         }
         let wave = part(self.inside(Inside::Wave, now), 0.35, 1.0) * shown;
         if wave > 0.0 {
-            self.draw_wave(canvas, bar, wave, now, clock);
+            self.draw_wave(canvas, bar, wave, now);
         }
     }
 
@@ -625,8 +745,11 @@ impl Scene {
         }
     }
 
-    /// 듣는 동안의 막대. 왼쪽부터 버리기, 파형, 시간, 완료다. 들리지 않으면 파형과 시간의 자리에 까닭을 적는다.
-    fn draw_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64, clock: u64) {
+    /// 듣는 동안의 막대. 왼쪽부터 버리기, 파형, 완료다. 들리지 않으면 파형의 자리에 까닭을 적는다.
+    fn draw_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64) {
+        if !self.voice() {
+            return self.draw_strip_wave(canvas, bar, fade, now);
+        }
         let theme = &self.theme;
         let y = bar.center().1;
         let [discard, done] = self.ends(bar);
@@ -641,26 +764,13 @@ impl Scene {
             canvas.icon(icon, rect.center(), (rect.h * 0.52).min(self.dp(24.0)), ink.fade(fade));
         }
 
-        let (since, unheard) = match self.face {
-            Face::Listening { since, unheard } => (since, unheard),
-            _ => (clock, None),
-        };
+        let unheard = if let Face::Listening { unheard, .. } = self.face { unheard } else { None };
         let gap = self.dp(12.0);
         let (left, right) = (discard.x + discard.w + gap, done.x - gap);
         if let Some(why) = unheard {
             let room = Rect { x: left, w: right - left, ..bar };
             return self.draw_lines(canvas, why.text(), room, theme.on_pill.fade(fade));
         }
-        let time = fmt::clock(clock.saturating_sub(since));
-        canvas.text(&time, (right, y), Align::End, self.caption(), theme.on_pill_2.fade(fade));
-        // 시간의 자릿수가 바뀔 때 파형이 밀리지 않게 가장 넓은 시간의 폭을 비워 둔다.
-        let right = right - canvas.width("00:00", self.caption()) - gap;
-
-        let size = self.dp(6.0 + 4.0 * self.wave.loudness);
-        let dot = left + self.dp(5.0);
-        canvas.round_rect(Rect::new(dot - size / 2.0, y - size / 2.0, size, size), size, self.live_ink().fade(fade));
-
-        let left = left + self.dp(10.0) + gap;
         let (step, width) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH));
         let tall = (bar.h * 0.5).min(self.dp(36.0));
         let room = right - left;
@@ -677,9 +787,46 @@ impl Scene {
         }
     }
 
-    /// 듣는 중임을 나타내는 색. 막대는 두 모드에서 모두 어두우므로 어두운 모드의 강조색을 쓴다.
-    fn live_ink(&self) -> Color {
-        super::paint::Theme::DARK.accent
+    /// 자판에서 듣는 동안의 막대. 마이크 버튼이 옆으로 늘어난 것이고, 버리기와 완료는 위의 줄의 다른 버튼과 자리와 모양이 같다. 말로 고치는
+    /// 중이면 들은 지시를 보여 준다.
+    fn draw_strip_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64) {
+        let theme = &self.theme;
+        let [discard, done] = self.end_zones();
+        for (rect, icon, target, ink) in
+            [(discard, Icon::Close, Target::Discard, theme.ink_2), (done, Icon::Check, Target::Done, theme.ink)]
+        {
+            self.draw_touch(canvas, rect, target, now);
+            canvas.icon(icon, rect.center(), self.dp(22.0), ink.fade(fade));
+        }
+        let room = Rect { x: bar.x + self.dp(18.0), w: bar.w - self.dp(36.0), ..bar };
+        let (y, ink) = (bar.center().1, theme.on_ink.fade(fade));
+        let words = match (&self.face, &self.fixing) {
+            (Face::Listening { unheard: Some(why), .. }, _) if !why.text().is_empty() => Some((why.text(), false)),
+            (_, Some(Caption::Said(said))) if !said.is_empty() => Some((said.as_str(), true)),
+            _ => None,
+        };
+        if let Some((words, latest)) = words {
+            // 지시는 방금 들은 끝부분이 중요하다.
+            if latest && canvas.width(words, self.label()) > room.w {
+                let at = (room.x + room.w, y);
+                return canvas.clipped(room, &mut |canvas| canvas.text(words, at, Align::End, self.label(), ink));
+            }
+            if latest {
+                return canvas.text(words, bar.center(), Align::Center, self.label(), ink);
+            }
+            return self.draw_lines(canvas, words, room, ink);
+        }
+        let (step, width, tall) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH), bar.h * 0.5);
+        for (behind, height, voice) in self.wave.bars() {
+            let x = room.x + room.w - width - behind.max(0.0) * step;
+            if x < room.x {
+                break;
+            }
+            let edge = part(x - room.x, 0.0, room.w * 0.25);
+            let h = (tall * height).max(width);
+            let ink = theme.on_ink.fade(fade * edge * if voice { 1.0 } else { 0.4 });
+            canvas.round_rect(Rect::new(x, y - h / 2.0, width, h), width, ink);
+        }
     }
 
     // 판 위에 뜨는 것 -----------------------------------------------------------
