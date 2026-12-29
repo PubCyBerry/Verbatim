@@ -129,6 +129,8 @@ pub struct Gestures {
     pub switch: Switch,
     #[serde(deserialize_with = "known_or_default")]
     pub grip: Grip,
+    /// 음성 판의 고리를 끌어다 둔 높이. 고리의 아래에 두는 dp이고, 0이면 입력란을 가리지 않는 가장 낮은 곳에 둔다.
+    pub height: u16,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
     pub space: bool,
     /// 진동의 세기. 0이면 울리지 않고 [`Self::STRONGEST`]가 가장 세다.
@@ -143,6 +145,7 @@ impl Default for Gestures {
             erase: Pace::default(),
             switch: Switch::default(),
             grip: Grip::default(),
+            height: 0,
             space: true,
             buzz: 4,
         }

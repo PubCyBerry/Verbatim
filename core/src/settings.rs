@@ -465,6 +465,7 @@ mod tests {
             erase: Pace::Slow,
             switch: Switch::Swipe,
             grip: Grip::Left,
+            height: 180,
             space: false,
             buzz: 0,
         };

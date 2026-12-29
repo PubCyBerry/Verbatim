@@ -421,7 +421,8 @@ impl Scene {
         };
         for i in 0..PIECES {
             let hides = matches!(i, FIX | SPEECH | ERASE) || i == UNDO && !self.undo_shown();
-            let fade = come(0.08 + 0.05 * i as f32) * if hides { 1.0 - part(folded, 0.0, 0.45) } else { 1.0 };
+            let fade =
+                come(0.08 + 0.05 * i as f32) * if hides { 1.0 - part(folded, 0.0, 0.45) } else { 1.0 } * fan.seen(i);
             if fade <= 0.0 {
                 continue;
             }
@@ -877,10 +878,10 @@ impl Scene {
         let bar = self.bar(now).scaled(grown * mix(1.0, PRESSED, pressed));
         let (ready, live) = (self.ready.at(now).clamp(0.0, 1.0), self.live.at(now).clamp(0.0, 1.0));
         let back = theme.fill.mix(theme.ink, ready + live);
-        // 음성 판에서 한쪽에 붙으면 옆면을 따라 납작해진다.
-        let lean = self.leaning() * self.roomy.at(now).clamp(0.0, 1.0);
+        // 음성 판에서 옆면에 닿으면 닿은 만큼만 눌린다.
+        let side = self.fan().pressed() * self.roomy.at(now).clamp(0.0, 1.0);
         let lifted = self.lifted(now);
-        if lean.abs() < 0.01 {
+        if side.abs() < 0.001 {
             let round = bar.h.min(bar.w) / 2.0;
             for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
                 let grow = self.dp(grow);
@@ -888,7 +889,7 @@ impl Scene {
             }
             canvas.round_rect(bar, round, back.fade(shown));
         } else {
-            let outline = bulb(bar, lean, self.dp(10.0));
+            let outline = bulb(bar, side, self.dp(10.0));
             for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
                 canvas.shape(&outline, self.dp(grow), Color(0xff00_0000).fade(alpha * lifted * shown));
             }

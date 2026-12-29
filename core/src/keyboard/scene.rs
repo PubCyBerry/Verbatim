@@ -91,7 +91,12 @@ const LIFT: f32 = 84.0;
 const ABOVE: f32 = 10.0;
 
 /// 고리의 아래에 두는 가장 작은 높이와 가장 큰 높이(dp).
-const LIFTS: [f32; 2] = [12.0, 244.0];
+const LIFTS: [f32; 2] = [12.0, 300.0];
+
+/// 고리를 이만큼(dp)보다 적게 옮긴 쪽은 그대로 둔 것으로 본다. 더 멀리 옮긴 쪽에 견준 비율이 [`BENT`]보다 작아도 그렇다. 엄지는 둥글게
+/// 움직이므로 한쪽으로 옮겨도 다른 쪽으로 휜다.
+const KEPT: f32 = 24.0;
+const BENT: f32 = 0.5;
 
 /// 입력란의 아래 끝이 자판의 위 끝에서 이만큼(dp) 안에 있으면, 앱이 자판에 맞춰 놓은 것이다.
 const DOCKED: f32 = 72.0;
@@ -315,7 +320,7 @@ pub enum Order {
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
     /// 고리를 끌어다 놓은 쪽을 설정에 남긴다.
-    Grip(Grip),
+    Place(Grip, u16),
     /// 키를 눌렀을 때의 진동.
     Tap(Tap),
     Feel(Haptic),
@@ -367,8 +372,10 @@ struct Carry {
     /// 끌기 시작한 손가락의 자리와 그때의 `lean`.
     from: (f32, f32),
     lean: f32,
-    /// 최근에 지나온 때와 가로 자리. 손을 뗀 빠르기를 잰다.
-    trail: VecDeque<(u64, f32)>,
+    /// 그때 고리의 아래에 두던 높이.
+    under: f32,
+    /// 최근에 지나온 때와 자리. 손을 뗀 빠르기를 잰다.
+    trail: VecDeque<(u64, f32, f32)>,
 }
 
 /// 막대가 놓이는 곳. 자리는 늘 그곳이 정한 것을 그대로 쓰므로, 그곳이 움직이면 함께 움직인다.
@@ -488,7 +495,9 @@ pub struct Scene {
     /// 앱의 아래 끝에서 고리가 피할 것의 위 끝까지의 높이(px). 가릴 것이 없으면 0이고, 모르면 `None`이다.
     bar_height: Option<f32>,
     /// 다음에 `bar_height`로 쓸 값과 그때.
-    placing: Option<(f32, u64)>,
+    placing: Option<((f32, f32), u64)>,
+    /// 고리를 이보다 높이 두면 위에 있는 입력란을 가린다.
+    ceiling: f32,
     /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
     seen: Cell<Moving>,
     arrives: Cell<bool>,
@@ -631,6 +640,7 @@ impl Scene {
             clearance: Cell::new(0.0),
             bar_height: None,
             placing: None,
+            ceiling: f32::MAX,
             seen: Cell::new(Moving::rest(1.0)),
             arrives: Cell::new(false),
             grounded: false,
@@ -798,10 +808,27 @@ impl Scene {
         self.dp(if self.low() { 76.0 } else { LIFTS[1] })
     }
 
-    /// 고리의 아래에 둘 높이. 입력란이 여러 줄로 늘어나면 그만큼 더 띄운다.
+    /// 고리의 아래에 둘 높이. 끌어다 둔 곳이 있으면 거기에 두되, 입력란을 가리지 않는 데까지만 그렇게 한다.
     fn wanted_clearance(&self) -> f32 {
+        let height = self.keys.gestures().height;
+        let [lowest, highest] = self.clearances();
+        match height > 0 && !self.low() {
+            true => self.dp(f32::from(height)).clamp(lowest, highest),
+            false => self.usual_clearance(),
+        }
+    }
+
+    /// 끌어다 두지 않았을 때 고리의 아래에 두는 높이. 입력란이 여러 줄로 늘어나면 그만큼 더 띄운다.
+    fn usual_clearance(&self) -> f32 {
         let known = self.bar_height.map(|height| height + self.dp(ABOVE));
         known.unwrap_or(self.dp(LIFT)).clamp(self.dp(LIFTS[0]), self.most_clearance())
+    }
+
+    /// 입력란을 가리지 않고 고리를 둘 수 있는 가장 낮은 곳과 가장 높은 곳.
+    fn clearances(&self) -> [f32; 2] {
+        // 입력란의 자리를 모르면 가리지 않을 만한 높이보다 낮추지 않는다.
+        let lowest = self.usual_clearance();
+        [lowest, self.most_clearance().min(self.ceiling).max(lowest)]
     }
 
     /// 앱이 알린 입력란의 위 끝과 아래 끝, 커서가 있는 줄의 위 끝과 아래 끝. 판의 위쪽을 0으로 본다.
@@ -811,18 +838,23 @@ impl Scene {
         let shown = if bottom - top <= self.dp(TALL) { Some((top, bottom)) } else { caret };
         // 고리를 가장 낮게 두었을 때 가리면 그 위로 올린다. 고리의 위쪽은 둥글어 조금 겹쳐도 가리지 않는다.
         let ring = foot - self.dp(LIFTS[0] - 24.0) - self.fan().area().h;
-        let height = shown.filter(|(_, bottom)| *bottom > ring).map_or(0.0, |(top, _)| foot - top);
+        let around = match shown {
+            Some((top, bottom)) if bottom > ring => (foot - top, f32::MAX),
+            // 고리보다 위에 있다. 끌어다 둔 높이가 그 입력란을 가리지 않게 한다.
+            Some((_, bottom)) => (0.0, foot - self.fan().area().h - self.dp(ABOVE) - bottom),
+            None => (0.0, f32::MAX),
+        };
         // 자판의 바로 위에 있으면 앱이 아직 화면의 아래까지 내려오지 않은 것일 수 있다. 곧 새 자리가 오지 않으면 그 자리가 맞다.
         let early = bottom.abs() <= near && foot > 2.0 * near;
-        self.placing = Some((height, if early { now + SETTLING } else { now }));
+        self.placing = Some((around, if early { now + SETTLING } else { now }));
         self.place_editor(now);
     }
 
     fn place_editor(&mut self, now: u64) {
-        if let Some((height, _)) = self.placing.take_if(|(_, at)| *at <= now)
-            && self.bar_height != Some(height)
+        if let Some(((height, ceiling), _)) = self.placing.take_if(|(_, at)| *at <= now)
+            && (self.bar_height, self.ceiling) != (Some(height), ceiling)
         {
-            self.bar_height = Some(height);
+            (self.bar_height, self.ceiling) = (Some(height), ceiling);
             self.dirty = true;
         }
     }
@@ -985,20 +1017,28 @@ impl Scene {
         }
         self.orders.push(Order::Feel(Haptic::Threshold));
         self.sway(now);
-        let trail = VecDeque::from([(now, x)]);
-        self.carry = Some(Carry { id: finger.id, from: (x, y), lean: self.leaning.get(), trail });
+        if self.bar_height.is_none() {
+            // 앞의 입력란에서 받은 것이다.
+            self.ceiling = f32::MAX;
+        }
+        let trail = VecDeque::from([(now, x, y)]);
+        let (lean, under) = (self.leaning.get(), self.clearance.get());
+        self.carry = Some(Carry { id: finger.id, from: (x, y), lean, under, trail });
     }
 
-    /// 끌고 있는 고리가 손가락을 따라간다. 옆면을 넘거나 위아래로 끌면 조금만 따라간다.
+    /// 끌고 있는 고리가 손가락을 따라간다. 둘 수 있는 곳을 위아래로 벗어나면 조금만 따라간다.
     fn carry_to(&mut self, x: f32, y: f32, now: u64) {
-        let span = self.span();
+        let (span, [lowest, highest]) = (self.span(), self.clearances());
         let Some(carry) = &mut self.carry else { return };
-        carry.trail.push_back((now, x));
-        while carry.trail.len() > 2 && carry.trail.front().is_some_and(|(at, _)| now.saturating_sub(*at) > TRAIL) {
+        carry.trail.push_back((now, x, y));
+        while carry.trail.len() > 2 && carry.trail.front().is_some_and(|(at, ..)| now.saturating_sub(*at) > TRAIL) {
             carry.trail.pop_front();
         }
-        let (lean, down) = (carry.lean + (x - carry.from.0) / span, y - carry.from.1);
+        let (lean, under) = (carry.lean + (x - carry.from.0) / span, carry.under + carry.from.1 - y);
+        let kept = under.clamp(lowest, highest);
         self.lean.set(Moving::rest(lean.clamp(-1.0, 1.0)));
+        self.under.set(Moving::rest(kept));
+        let down = kept - under;
         self.pull.set(Moving::rest(stretch(down.abs(), self.dp(PULL)).copysign(down)));
         self.dirty = true;
     }
@@ -1013,33 +1053,56 @@ impl Scene {
         }
     }
 
-    /// 고리를 놓았다. 던진 빠르기로 미끄러져 멈출 곳에서 가까운 쪽이나 가운데로 간다.
+    /// 고리를 놓았다. 던진 빠르기로 미끄러져 멈출 곳에서, 옆으로는 가까운 쪽이나 가운데로 가고 위아래로는 그대로 선다.
     fn let_go(&mut self, now: u64) {
         let span = self.span();
         let Some(carry) = self.carry.take() else { return };
-        let speed = match (carry.trail.front(), carry.trail.back()) {
-            (Some((start, from)), Some((end, to))) if end > start && now.saturating_sub(*end) <= TRAIL => {
-                (to - from) / (end - start) as f32 * 1000.0
+        let ends = (carry.trail.front(), carry.trail.back());
+        let ((x, y), (across, up)) = match ends {
+            (Some((start, x1, y1)), Some((end, x2, y2))) if end > start && now.saturating_sub(*end) <= TRAIL => {
+                let each = 1000.0 / (end - start) as f32;
+                ((*x2, *y2), ((x2 - x1) * each, (y1 - y2) * each))
             }
-            _ => 0.0,
+            (_, Some((_, x, y))) => ((*x, *y), (0.0, 0.0)),
+            _ => (carry.from, (0.0, 0.0)),
         };
-        let place = Place { at: self.lean.get().target(), velocity: speed / span };
-        let grip = match throw(place) {
-            at if at < -0.5 => Grip::Left,
-            at if at > 0.5 => Grip::Right,
-            _ => Grip::Off,
+        let (gestures, kept) = (self.keys.gestures(), self.dp(KEPT));
+        // 한쪽으로 옮길 때 다른 쪽으로 휜 거리와 빠르기는 보지 않는다.
+        let (dx, dy) = ((x - carry.from.0).abs(), (y - carry.from.1).abs());
+        let up = if up.abs() > across.abs() { up } else { 0.0 };
+        let across = if across.abs() > up.abs() { across } else { 0.0 };
+        let [stays_aside, stays_high] = [dx < kept.max(BENT * dy), up == 0.0 && dy < kept.max(BENT * dx)];
+        let sideways = Place { at: self.lean.get().target(), velocity: across / span };
+        let upward = Place { at: self.under.get().target(), velocity: up };
+        let (side, grip) = match throw(sideways) {
+            at if at < -0.5 => (-1.0, Grip::Left),
+            at if at > 0.5 => (1.0, Grip::Right),
+            _ => (0.0, Grip::Off),
         };
-        if self.keys.gestures().grip != grip {
-            self.keys.set_gestures(Gestures { grip, ..self.keys.gestures() });
-            self.orders.push(Order::Grip(grip));
+        // 위아래로만 옮겼으면 옆의 자리를 고르는 방법은 그대로 둔다.
+        let same = stays_aside && side == self.leans_to();
+        let grip = if same { gestures.grip } else { grip };
+        let [lowest, highest] = self.clearances();
+        let rest = throw(upward).clamp(lowest, highest);
+        let height = match () {
+            () if stays_high => gestures.height,
+            () if (rest - self.usual_clearance()).abs() < kept => 0,
+            () => (rest / self.dp(1.0)).round() as u16,
+        };
+        if (gestures.grip, gestures.height) != (grip, height) {
+            self.keys.set_gestures(Gestures { grip, height, ..gestures });
+            self.orders.push(Order::Place(grip, height));
         }
-        let mut lean = self.lean.get();
+        let (mut lean, mut under) = (self.lean.get(), self.under.get());
         if self.still {
             lean.jump(self.leans_to());
+            under.jump(self.wanted_clearance());
         } else {
-            lean.fling(place, self.leans_to(), SLIDE, now);
+            lean.fling(sideways, self.leans_to(), SLIDE, now);
+            under.fling(upward, self.wanted_clearance(), SLIDE, now);
         }
         self.lean.set(lean);
+        self.under.set(under);
         let mut pull = self.pull.get();
         send(&mut pull, 0.0, SLIDE, self.still, now);
         self.pull.set(pull);
@@ -1087,7 +1150,9 @@ impl Scene {
         self.leaning.set(lean.at(now));
         let mut under = self.under.get();
         let still = self.still || self.lift.get().at(now) <= 0.0;
-        send(&mut under, self.wanted_clearance(), MORPH, still, now);
+        if self.carry.is_none() {
+            send(&mut under, self.wanted_clearance(), MORPH, still, now);
+        }
         self.under.set(under);
         self.clearance.set(under.at(now));
         let mut lift = self.lift.get();
@@ -1743,6 +1808,7 @@ impl Scene {
         (self.picking, self.undo, self.notice) = (false, false, None);
         (self.asks, self.after) = (false, None);
         (self.fixable, self.fixing, self.fixed, self.quiet) = (false, None, None, None);
+        // `ceiling`은 새 자리를 받을 때까지 그대로 둔다. 같은 입력란을 다시 열었을 때 고리가 뛰어올라 덮지 않는다.
         (self.bar_height, self.placing) = (None, None);
         // 키보드가 열릴 때는 이미 떠 있거나 바탕이 있어야 한다. 바탕이 보였다가 없어지면 깜박인다.
         self.lift.set(Moving::rest(f32::from(self.lifts())));

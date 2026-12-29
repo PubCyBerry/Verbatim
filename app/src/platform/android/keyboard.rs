@@ -2762,9 +2762,9 @@ impl Keyboard {
                 controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
                 Ok(())
             }
-            Order::Grip(grip) => {
+            Order::Place(grip, height) => {
                 let gestures = controller().view.settings().gestures;
-                controller().change([Change::Gestures(Gestures { grip, ..gestures })]);
+                controller().change([Change::Gestures(Gestures { grip, height, ..gestures })]);
                 Ok(())
             }
             Order::Tap(tap) => self.buzz(env, Feel::Tap(tap)),
