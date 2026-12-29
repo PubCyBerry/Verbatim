@@ -45,7 +45,7 @@ use verbatim_core::{
         marks::Marks,
         nearest,
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
-        scene::{Caption, Enter, Order, Scene, Shape, Tap},
+        scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
         spacing::{AFTER, Around, LIST},
         swap::{
             Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_behind, underline_last_line,
@@ -1071,7 +1071,8 @@ impl Keyboard {
         };
         let Some(way) = way.filter(|way| *way == Paste::Image || !erases) else {
             let text = if selected { KEPT } else { "이 칸에는 그림을 넣을 수 없습니다" };
-            self.scene.notify(text.to_owned(), uptime());
+            self.view.announce(text);
+            self.scene.refuse(Target::Paste, uptime());
             return Ok(());
         };
         let kind = clip::image_kind(&kinds, own.as_deref(), &self.accepted).filter(|_| way == Paste::Image);
@@ -1081,7 +1082,8 @@ impl Keyboard {
         };
         // 그림이 아니거나, 받는다고 알린 앱이 거절했다.
         if !done && erases {
-            self.scene.notify(KEPT.to_owned(), uptime());
+            self.view.announce(KEPT);
+            self.scene.refuse(Target::Paste, uptime());
         } else if !done {
             call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])?;
         }
@@ -1463,7 +1465,11 @@ impl Keyboard {
         self.put_back(env)?;
         let text = miss.text();
         self.view.announce(&text);
-        self.scene.notify(text, uptime());
+        if miss.is_plain() {
+            self.scene.refuse(Target::Fix, uptime());
+        } else {
+            self.scene.notify(text, uptime());
+        }
         Ok(())
     }
 

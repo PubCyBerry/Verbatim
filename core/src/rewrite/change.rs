@@ -38,6 +38,7 @@ pub fn apply(target: &str, instruction: &Instruction) -> Option<Change> {
         Instruction::Replace { from, to } => replace(target, from, to),
         Instruction::Remove(what) => remove(target, what),
         Instruction::Each(all) => each(target, all)?,
+        Instruction::Clear => Change { text: String::new(), parts: vec![Part { was: target.to_owned(), now: 0..0 }] },
         Instruction::Undo => return None,
     };
     (!change.parts.is_empty() && change.text != target).then_some(change)

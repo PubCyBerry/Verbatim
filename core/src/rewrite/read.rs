@@ -21,6 +21,8 @@ pub enum Instruction {
     Remove(String),
     /// 바꾸라는 지시 여럿. 찾는 말이 모두 글에 있고, 앞의 것이 넣는 말을 뒤의 것이 찾지 않는다.
     Each(Vec<Self>),
+    /// 고칠 글을 모두 지운다.
+    Clear,
     /// 마지막으로 고친 것을 되돌린다.
     Undo,
 }
@@ -32,6 +34,32 @@ const REMOVE: [&str; 9] = ["빼", "빼기", "지워", "지우기", "없애", "�
 /// 부탁하는 말. 동사의 뒤에 붙는다.
 const POLITE: [&str; 12] =
     ["주시겠어요", "주십시오", "주세요", "줄래요", "줄래", "줄 수 있어", "줘요", "줘", "줄게", "봐", "라", "요"];
+
+/// 고칠 글 전체를 가리키는 말.
+const EVERYTHING: [&str; 22] = [
+    "이거",
+    "이걸",
+    "이것",
+    "이것도",
+    "이건",
+    "이",
+    "부분",
+    "부분을",
+    "글",
+    "글을",
+    "내용",
+    "내용을",
+    "선택한",
+    "고른",
+    "거",
+    "것",
+    "전체",
+    "통째로",
+    "몽땅",
+    "문장",
+    "문장을",
+    "이거를",
+];
 
 /// 되돌리라는 말에서 띄어쓰기와 부탁하는 말을 뺀 것.
 #[rustfmt::skip]
@@ -138,6 +166,9 @@ pub fn read(said: &str, target: &str) -> Option<Instruction> {
     let said = plain(said);
     if undoes(&said) {
         return Some(Instruction::Undo);
+    }
+    if ask(&said, &REMOVE).is_some_and(|what| clears(what, target)) {
+        return Some(Instruction::Clear);
     }
     if let Some(what) = ask(&said, &REMOVE).filter(|what| what.ends_with(' ')) {
         return removed(without_adverbs(what), target).map(Instruction::Remove);
@@ -249,6 +280,15 @@ fn each(rest: &str, target: &str) -> Option<Instruction> {
     }
     let clear = all.len() > 1 && !all.iter().enumerate().any(clashes);
     clear.then_some(Instruction::Each(all))
+}
+
+/// 지우라는 말 `what`에서 지울 것을 따로 말하지 않아, 고칠 글 전체를 지우라는 것인지 여부.
+fn clears(what: &str, target: &str) -> bool {
+    // "이 문장 지워"는 고칠 글이 한 문장일 때만 전체다. 여럿이면 어느 것인지 모델이 고른다.
+    let ends = target.trim_end().trim_end_matches(['.', '!', '?', '~']).contains(['.', '!', '?', '\n']);
+    let one = |word: &str| !ends || !word.starts_with("문장");
+    let mut words = what.split_whitespace();
+    words.all(|word| (EVERYTHING.contains(&word) && one(word)) || ADVERBS.contains(&word) || OPENERS.contains(&word))
 }
 
 fn undoes(said: &str) -> bool {

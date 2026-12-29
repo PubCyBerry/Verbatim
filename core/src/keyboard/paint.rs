@@ -207,10 +207,12 @@ pub enum Icon {
     Tidy,
     /// 상자에서 위로 나가는 화살표. 다른 앱으로 보낸다.
     Share,
+    /// 다른 그림 위에 긋는 사선. 쓸 수 없음을 나타낸다.
+    Slash,
 }
 
 impl Icon {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -243,6 +245,7 @@ impl Icon {
         Self::More,
         Self::Tidy,
         Self::Share,
+        Self::Slash,
     ];
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
@@ -265,6 +268,7 @@ impl Icon {
                 Move(12.0, 17.8),
                 Line(12.0, 20.8),
             ],
+            Self::Slash => &[Move(5.0, 4.2), Line(19.0, 19.8)],
             Self::Check => &[Move(5.6, 12.5), Line(9.8, 16.7), Line(18.4, 7.5)],
             Self::Close => &[Move(6.8, 6.8), Line(17.2, 17.2), Move(17.2, 6.8), Line(6.8, 17.2)],
             Self::Delete => &[

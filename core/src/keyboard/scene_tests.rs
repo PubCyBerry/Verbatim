@@ -221,6 +221,70 @@ fn one_button_keeps_the_microphone_in_the_middle() {
 }
 
 #[test]
+fn a_refused_button_goes_dark_and_shakes_without_words() {
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, false);
+    press(&mut scene, Target::Fix, 0, 30);
+    scene.refuse(Target::Fix, 100);
+    assert!(!scene.nodes(100).iter().any(|node| node.target == Target::Ask) && scene.notice_shown().is_none());
+    assert_ne!(scene.keys().board().layer, Layer::Voice);
+    // 양쪽으로 흔들리고, 흔들림이 멈춘 뒤에도 어둡다가 밝아진다.
+    let aside: Vec<_> = (100..460).step_by(10).map(|at| scene.refusal(Target::Fix, at).1).collect();
+    assert!(aside.iter().any(|&x| x > 2.0) && aside.iter().any(|&x| x < -2.0), "{aside:?}");
+    assert_eq!(scene.refusal(Target::Fix, 500), (1.0, 0.0));
+    assert_eq!((scene.refusal(Target::Mic, 200), scene.wake()), ((0.0, 0.0), Some(1100)));
+    scene.tick(1100);
+    assert_eq!((scene.refusal(Target::Fix, 3000).0, scene.wake(), scene.moves(3000)), (0.0, None, false));
+    // 움직임을 줄이면 흔들지 않는다.
+    scene.set_still(true);
+    scene.refuse(Target::Fix, 4000);
+    assert_eq!(scene.refusal(Target::Fix, 4030), (1.0, 0.0));
+    // 붙여넣지 못했으면 버튼을 잠시 더 두고 알린 뒤 치운다. 그 자리에 다른 버튼이 바로 나오지 않는다.
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, false);
+    scene.set_copied(true);
+    press(&mut scene, Target::Paste, 0, 30);
+    scene.refuse(Target::Paste, 40);
+    assert!(!scene.nodes(500).iter().any(|node| node.target == Target::Fix));
+}
+
+#[test]
+fn the_microphone_is_struck_out_where_it_cannot_listen() {
+    let mut scene = open(0x81, false);
+    scene.wait_again(0);
+    assert!(scene.moves(50) && scene.muted.at(3000) == 1.0);
+    let orders = press(&mut scene, Target::Mic, 3000, 30);
+    assert!(!has(&orders, &Order::Listen) && has(&orders, &Order::Feel(Haptic::Threshold)), "{orders:?}");
+    assert_ne!(scene.keys().board().layer, Layer::Voice);
+    assert!(scene.refuses(Target::Mic));
+    // 다른 칸으로 옮기면 돌아온다.
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+    scene.wait_again(4000);
+    assert_eq!(scene.muted.at(6000), 0.0);
+    // 앱에서 받아쓰는 중이면 기다리면 되므로 흔들기만 하고, 해결할 것이 있으면 까닭을 보여 준다.
+    for (fix, layer) in [(false, None), (true, Some(Layer::Voice))] {
+        let mut scene = open(TEXT, false);
+        scene.set_face(Face::Blocked { reason: "까닭", fix }, 0);
+        assert_eq!(scene.muted.at(3000), 1.0);
+        assert!(!has(&press(&mut scene, Target::Mic, 3000, 30), &Order::Listen));
+        assert_eq!(scene.keys().board().layer == Layer::Voice, layer.is_some());
+    }
+}
+
+#[test]
+fn the_fix_button_does_not_flash_before_the_microphone_listens() {
+    let mut scene = open(TEXT, false);
+    scene.set_fixable(true, false);
+    let (x, y) = rect(&scene, Target::Mic, 0).center();
+    scene.down(0, x, y, 0);
+    let fix = |scene: &Scene, now| scene.nodes(now).iter().any(|node| node.target == Target::Fix);
+    assert!(!fix(&scene, 10));
+    // 앱이 듣지 못하면 다시 나온다.
+    scene.tick(600);
+    assert!(fix(&scene, 600));
+}
+
+#[test]
 fn the_voice_bar_comes_out_of_the_microphone() {
     // 음성 판의 막대는 이 버튼이 있던 자리에서 나온다.
     let mut scene = open(TEXT, false);
@@ -1097,7 +1161,11 @@ fn the_fix_button_listens_for_an_order() {
     scene.set_fixable(true, true);
     assert!(rect(&scene, Target::Fix, 0).y < 44.0);
     assert!(has(&press(&mut scene, Target::Fix, 0, 30), &Order::Fix));
+    // 고칠 글이 없으면 판을 바꾸지 않고, 듣기 시작하면 연다.
+    assert_ne!(scene.keys().board().layer, Layer::Voice);
+    scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 50);
     assert_eq!(scene.keys().board().layer, Layer::Voice);
+    scene.set_fixing(None, 60);
     scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
     assert!(!shown(&scene));
 }

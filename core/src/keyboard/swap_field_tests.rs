@@ -668,3 +668,38 @@ fn a_cut_text_does_not_stay_selected_when_the_connection_is_cut() {
         }
     }
 }
+
+#[test]
+fn a_cleared_text_comes_back() {
+    let mut wrong = Vec::new();
+    for app in [App::Plain, App::Batched, App::Paragraphs, App::Late] {
+        for (head, tail) in AROUNDS {
+            for place in [Place::Selected, Place::Behind] {
+                // 늦게 바꾸는 앱은 커서 앞의 글을 통째로 없앤 것을 거절한 것으로 읽힌다. 글은 그대로 남고 알린다.
+                if app == App::Late && place == Place::Behind {
+                    continue;
+                }
+                let from = "내일 회의는 3시";
+                let start = units(head).len();
+                let end = start + units(from).len();
+                let mut page = Page::new(app, &format!("{head}{from}{tail}"), end, Event::Nothing, usize::MAX);
+                if place == Place::Selected {
+                    page.selected = start..end;
+                }
+                let before = Some(head.to_owned());
+                let swap = Swap { place, from: from.to_owned(), to: String::new(), end: None, before: before.clone() };
+                let done = run(&mut page, &swap);
+                if page.text() != format!("{head}{tail}") {
+                    wrong.push(format!("{app:?} {place:?} {head:?} {tail:?}: {done:?} {:?}", page.text()));
+                    continue;
+                }
+                let back = Swap { place: Place::Behind, from: String::new(), to: from.to_owned(), end: None, before };
+                let done = run(&mut page, &back);
+                if page.text() != format!("{head}{from}{tail}") {
+                    wrong.push(format!("back {app:?} {place:?} {head:?} {tail:?}: {done:?} {:?}", page.text()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
