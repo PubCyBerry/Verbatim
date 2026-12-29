@@ -57,6 +57,8 @@ pub struct Toast {
     density: f32,
 }
 
+const CARD: Id = Id::one("notice");
+
 impl Toast {
     pub fn show(&mut self, notice: Notice, now: Time) {
         (self.notice, self.until) = (Some(notice), Some(now + STAY));
@@ -104,7 +106,7 @@ impl Page for Toast {
             painter.fill(Rect::new(0.0, 0.0, width, height), room.dp(28.0).min(height / 2.0), colors.ink);
             words.draw(painter, (start, (height - words.height()) / 2.0), words.width(), Side::Start, colors.on_ink);
         });
-        let mut card = Item::new(Id::one("notice"), Rect::new(left + x, top, width, height), faded(look)).pinned();
+        let mut card = Item::new(CARD, Rect::new(left + x, top, width, height), faded(look)).pinned();
         (card.enter, card.solid, card.grab) = (enter, true, Grab::Across);
         card.node = Some(Node { live: true, ..Node::new(Role::Text, notice.text.clone()) });
         let mut items = vec![card];
@@ -118,7 +120,7 @@ impl Page for Toast {
             });
             let rect = Rect::new(left + x + width - wide, top + (height - tall) / 2.0, wide, tall);
             let item = Item::new(Id::one("undo"), rect, faded(look)).pinned().act(Act::Own("undo", 0), Press::Small);
-            items.push(Item { enter, ..item.node(Role::Button, "되돌리기") });
+            items.push(item.node(Role::Button, "되돌리기").on(CARD));
         }
         Plan { items, wake: self.until, ..Plan::default() }
     }

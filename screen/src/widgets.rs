@@ -338,6 +338,7 @@ impl Input<'_> {
             opens: self.opens,
             waits: Duration::ZERO,
         });
+        let item = item.on(back.id);
         [back, item]
     }
 }
@@ -465,8 +466,9 @@ impl Stack {
         });
         let mut back = Item::new(Id("group", number), Rect::new(self.left, top, size.0, size.1), look);
         back.enter = Enter::Fade;
+        let face = back.id;
         self.items.push(back);
-        self.items.append(&mut inside);
+        self.items.extend(inside.into_iter().map(|item| item.on(face)));
     }
 
     /// 폭에 맞춰 줄을 나눈 글.

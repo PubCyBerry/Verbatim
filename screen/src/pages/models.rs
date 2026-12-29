@@ -147,7 +147,8 @@ impl Models {
             .node(Role::Button, format!("{}{recommended}, {status}, {}", model.title(), facts.read()));
         stack.items.push(item);
         if let Some(transfer) = file.transfer {
-            stack.items.extend(self.living.progress(number, transfer, (stack.left, stack.y + below), width, room));
+            let bar = self.living.progress(number, transfer, (stack.left, stack.y + below), width, room);
+            stack.items.extend(bar.into_iter().map(|item| item.on(Id("model", number))));
         }
         stack.y += height;
     }

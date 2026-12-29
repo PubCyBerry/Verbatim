@@ -34,6 +34,9 @@ pub struct Item {
     /// 누를 수 있는 곳이자, 화면 낭독기가 읽는 자리. 스크롤되는 것은 내용의 맨 위에서, [`Self::pinned`]인 것은 화면에서 잰다.
     pub rect: Rect,
     pub look: Look,
+    /// 놓인 면. 카드 위의 줄, 줄 위의 스위치, 창 위의 내용처럼, 면이 움직이고 나타나고 눌리고 사라지는 대로 따라간다. `rect`는 면이
+    /// 있어도 내용이나 화면에서 잰다. 면은 이 항목보다 앞에 적는다.
+    pub on: Option<Id>,
     /// 스크롤해도 화면의 그 자리에 있는지 여부.
     pub pinned: bool,
     /// 그림자처럼 `rect`의 밖으로 나가는 폭.
@@ -66,6 +69,7 @@ impl Item {
             id,
             rect,
             look: look.into(),
+            on: None,
             pinned: false,
             bleed: 0.0,
             glides: true,
@@ -80,6 +84,11 @@ impl Item {
             field: None,
             node: None,
         }
+    }
+
+    /// `face` 위에 놓는다. 이미 다른 면 위에 있으면 그대로 둔다. 그 면이 `face` 위에 있다.
+    pub fn on(self, face: Id) -> Self {
+        Self { on: self.on.or(Some(face)), ..self }
     }
 
     pub fn act(self, act: Act, press: Press) -> Self {

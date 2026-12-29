@@ -104,6 +104,17 @@ pub struct Laid<'a> {
     pub front: bool,
 }
 
+/// 화면에 그린 항목 하나의 지금 모습. 움직이는 동안에는 [`Laid`]와 자리가 다르다.
+pub struct Shown<'a> {
+    pub item: &'a Item,
+    /// 몇 번째 판에 있는지. 페이지, 막대, 창, 알림이 저마다 판이다.
+    pub board: u32,
+    pub rect: Rect,
+    pub alpha: f32,
+    /// 없어져 사라지고 있는지 여부.
+    pub leaves: bool,
+}
+
 /// 화면 낭독기에 알려 줄 것. 자리는 화면의 왼쪽 위에서 잰다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
@@ -1157,6 +1168,21 @@ impl Screen {
                 rect: board.rect(item, now),
                 clip: board.clip.filter(|_| !item.pinned),
                 front: board.place == front,
+            })
+        });
+        items.collect()
+    }
+
+    /// 지금 그리는 항목을 뒤에 있는 것부터. 함께 움직여야 하는 것이 따로 노는지 검사할 때 쓴다.
+    pub fn shown(&self, now: Time) -> Vec<Shown<'_>> {
+        let boards = self.places().into_iter().filter_map(|place| self.board(place));
+        let items = boards.flat_map(|board| {
+            let top = board.scroll.at(now).round();
+            board.surface.shown(now).into_iter().map(move |(item, pose, leaves)| {
+                let (x, y) = (pose.x + pose.pivot.0, pose.y + pose.pivot.1 - if item.pinned { 0.0 } else { top });
+                let (left, up) = (pose.pivot.0 * pose.scale, pose.pivot.1 * pose.scale);
+                let rect = Rect::new(x - left, y - up, item.rect.w * pose.scale, item.rect.h * pose.scale);
+                Shown { item, board: board.place, rect, alpha: pose.alpha, leaves }
             })
         });
         items.collect()

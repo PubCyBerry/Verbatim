@@ -38,7 +38,7 @@ pub use item::{
 pub use mark::{Mark, record};
 pub use page::{Chosen, Line, Page, PageName, Plan, Room, Window};
 pub use reach::reach;
-pub use screen::{Gesture, Laid, Placed, Screen, Shape, Touch, TouchKind, Widths};
+pub use screen::{Gesture, Laid, Placed, Screen, Shape, Shown, Touch, TouchKind, Widths};
 pub use stage::{Next, ROOT, Stage, Time};
 pub use trail::Trail;
 pub use veil::veil;
