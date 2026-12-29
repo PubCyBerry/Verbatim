@@ -19,6 +19,7 @@ mod matrix;
 mod packed;
 mod pool;
 mod scalar;
+mod shortlist;
 pub mod vec;
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -29,3 +30,4 @@ pub(crate) use matrix::regrid;
 pub use matrix::{Matrix, Source};
 pub use packed::{LAYOUT, Packing};
 pub use pool::{Pool, Shared, Worker};
+pub use shortlist::Shortlist;

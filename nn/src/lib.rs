@@ -44,6 +44,7 @@ pub mod qwen;
 pub mod qwen3;
 pub mod raon1;
 pub mod refine;
+mod rough;
 mod state;
 mod store;
 pub mod text;

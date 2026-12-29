@@ -185,6 +185,8 @@ pub struct Keep<'a> {
     pub bundle: Option<&'a Path>,
     /// 읽어 둔 지시문의 상태를 두는 폴더.
     pub prefixes: Option<&'a Path>,
+    /// 점수를 먼저 어림하는 행렬이 `prefixes`에 없으면 만들지 여부. 저장 공간이 모자라면 주지 않는다.
+    pub rough: bool,
 }
 
 pub struct Chat {
@@ -213,7 +215,7 @@ impl Chat {
             gguf = gguf.make_bundle(path, to, origin);
         }
         if let Some(dir) = keep.prefixes {
-            gguf = gguf.keep_prefixes(path, keep.origin, dir);
+            gguf = gguf.keep_prefixes(path, keep.origin, dir).make_rough(keep.rough);
         }
         let open: fn(&Gguf, &mut Pool) -> Result<Opened> = match gguf.text("general.architecture")? {
             gemma4::ARCHITECTURE => gemma4::open,
@@ -248,7 +250,7 @@ impl Chat {
     pub fn open_in(path: &Path, threads: usize, dir: Option<&Path>) -> Result<Self> {
         let Some(dir) = dir else { return Self::open(path, threads, &Keep::default()) };
         let bundle = dir.join("model.bundle");
-        let keep = Keep { origin: Some(Origin::default()), bundle: Some(&bundle), prefixes: Some(dir) };
+        let keep = Keep { origin: Some(Origin::default()), bundle: Some(&bundle), prefixes: Some(dir), rough: true };
         if origin(&bundle).is_some() {
             return Self::open(&bundle, threads, &keep);
         }

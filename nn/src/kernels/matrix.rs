@@ -157,6 +157,30 @@ impl Matrix {
         Ok(Self { rows, cols, packing, data: Arc::new(data), range })
     }
 
+    /// 놓아 둔 값을 [`regrid`]로 4비트 눈금에 옮긴 행렬.
+    pub(super) fn to_four_bits(&self, pool: &mut Pool) -> Self {
+        let (packing, blocks) = (Packing::S4, self.cols.div_ceil(BLOCK));
+        let mut data = Aligned(vec![0; packing.size(self.rows, self.cols) / size_of::<u128>()]);
+        let out = Shared::new(data.bytes());
+        let panel_bytes = blocks * packing.block();
+        pool.run(&|worker| {
+            let mut values = vec![0f32; blocks * BLOCK];
+            for panel in worker.chunks(self.rows.div_ceil(PANEL), 4).flatten() {
+                // SAFETY: panel마다 자기 자리에만 쓴다.
+                let out = unsafe { out.get_mut(panel * panel_bytes..(panel + 1) * panel_bytes) };
+                for row in panel * PANEL..self.rows.min((panel + 1) * PANEL) {
+                    self.row(row, &mut values);
+                    for (out, values) in out.chunks_exact_mut(packing.block()).zip(values.as_chunks().0) {
+                        let (scale, values) = regrid(values);
+                        packing.write(out, row % PANEL, &Lane { scale, least: 0, values });
+                    }
+                }
+            }
+        });
+        let range = 0..packing.size(self.rows, self.cols);
+        Self { rows: self.rows, cols: self.cols, packing, data: Arc::new(data), range }
+    }
+
     /// [`bytes`](Self::bytes)로 저장해 둔 행렬을 복사하지 않고 쓴다. 행렬은 `data`의 `start`바이트에서 시작한다.
     pub fn from_bytes(packing: Packing, rows: usize, cols: usize, data: Bytes, start: usize) -> crate::Result<Self> {
         let range = start..start.checked_add(packing.size(rows, cols)).ok_or("a packed weight is too large")?;
@@ -217,7 +241,7 @@ impl Matrix {
 
     /// # Safety
     /// [`mul`](Self::mul)과 같고, `cpu`가 이 기기에서 실행할 수 있는 것이어야 한다.
-    unsafe fn mul_on(
+    pub(super) unsafe fn mul_on(
         &self,
         cpu: &Cpu,
         worker: &Worker,
@@ -454,7 +478,15 @@ fn read_q4k(source: &[u8], block: usize) -> (f32, f32, [i8; BLOCK]) {
 ///
 /// # Safety
 /// `to`에서 행 `lanes`개의 자리를 쓸 수 있어야 한다.
-unsafe fn quantize(cpu: &Cpu, packing: Packing, x: &[f32], blocks: usize, to: *mut u8, lane: usize, lanes: usize) {
+pub(super) unsafe fn quantize(
+    cpu: &Cpu,
+    packing: Packing,
+    x: &[f32],
+    blocks: usize,
+    to: *mut u8,
+    lane: usize,
+    lanes: usize,
+) {
     let (whole, rest) = x.as_chunks::<BLOCK>();
     let step = packing.row_block() * lanes;
     let start = packing.head() * lanes + lane * 8;

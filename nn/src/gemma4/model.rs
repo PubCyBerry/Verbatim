@@ -159,7 +159,7 @@ impl Gemma4 {
         best.resize(found + wanted, 0);
 
         let matrices = || self.layers.iter().flat_map(Layer::matrices).chain([&self.side.project]);
-        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps };
+        let head = Head { embedding: &self.embedding, norm: &self.norm, eps: c.eps, shortlist: None };
         let sides = c.layers.len() * c.side;
         let b = &mut self.buffers;
         grow(&mut b.state, count * c.width);

@@ -55,6 +55,9 @@ pub trait Model {
     /// 넣었을 때만 쓴다.
     fn logits(&self, index: usize) -> &[f32];
 
+    /// 앞으로 [`logits`](Self::logits)를 읽을지 여부. 읽지 않으면 가장 높은 토큰만 더 빨리 고르는 모델이 있다. 처음에는 읽는 것으로 본다.
+    fn keep_logits(&mut self, _keep: bool) {}
+
     /// 지금 자리를 저장한다. 멀리 되돌릴 때 [`truncate`](Self::truncate)가 처음 대신 이 자리로 온다. 어디로든 되돌릴 수 있는
     /// 모델은 할 일이 없다.
     fn mark(&mut self) {}
@@ -182,6 +185,7 @@ pub fn generate_with(
     mut watch: Watch,
 ) -> Generated {
     assert!(watch.pick.is_none() || prompt.len() == 1, "the scores of a long prompt are not kept");
+    model.keep_logits(watch.pick.is_some());
     let limit = limits.tokens.min(model.max_tokens());
     let mut out = Generated { tokens: Vec::new(), stop: Stop::Limit, passes: 0 };
     let start = model.len() + prompt.len();

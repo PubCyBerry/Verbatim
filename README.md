@@ -666,11 +666,12 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 2.63 GB | 꺼짐 | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
 | LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 1.11 GB | 켜짐 | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
 | Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 1.35 GB | 켜짐 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
-| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 2.31 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
+| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 2.53 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
 
 - 처음 열 때 받은 파일을 엔진이 바로 여는 파일로 바꾸고 받은 파일은 지움([기록](docs/decisions/0014-replace-downloaded-language-model.md)). 바꾸는 동안에는 두 파일이 함께 있으므로 받는 용량과 쓰는 저장 공간을 더한 만큼 비어 있어야 받을 수 있음
+- Raon-1 nano는 처음 열 때 가중치 일부를 4비트로 줄인 사본(0.23 GB)도 만듦. 다음 토큰을 고를 때 이것을 먼저 읽어 메모리를 약 0.2 GB 아낌. 저장 공간이 모자라면 만들지 않고, 지워도 다음에 다시 만듦. 모델을 받는 데 필요한 공간에는 넣지 않음
 - 모델을 누르면 받기 전에 라이선스의 이름과 조건, 전문의 링크가 나옴
-- 메모리가 모자라 Gemma 4 E2B를 열지 못하면 Raon-1 nano를 대용으로 씀. 답하는 동안 올라와 있어야 하는 메모리가 1.75 GB에서 1.44 GB로 줄지만 답이 두세 배 늦음
+- 메모리가 모자라 Gemma 4 E2B를 열지 못하면 Raon-1 nano를 대용으로 씀. 답하는 동안 올라와 있어야 하는 메모리가 1.75 GB에서 1.24 GB로 줄지만 답이 늦고 뜻이 바뀌는 일이 더 많음
 - "답하기 전에 생각하기"는 모델마다 따로 저장함. 켜면 까다로운 지시를 더 잘 따르지만 답이 늦어짐. 자동 포맷에서는 늘 끔
 - 자동 포맷을 켜 두었으면 말하는 도중에 미리 열기 시작함. 고치기 버튼을 누를 때도 미리 엶
 - 모델은 쓸 때만 열고, 쓰지 않거나 메모리가 모자라면 닫음([백그라운드 동작](#백그라운드-동작))
