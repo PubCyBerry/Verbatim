@@ -1,10 +1,10 @@
-//! 언어 모델에 받아쓴 글을 저절로 다듬게 하는 말. Gemma 4 E2B에서 생각을 끄고 잰 것이다.
+//! 언어 모델에 받아쓴 글을 저절로 다듬게 하는 말. 네 모델에서 모두 생각을 끄고 잰 것이다.
 //!
 //! 모델에는 규칙([`refine`](crate::refine))이 먼저 다듬은 글을 끝의 마침표까지 넘긴다. 규칙 없이 넘기면 숫자를 틀리고, 마침표가 없으면
 //! 모델이 붙인다. 입력란의 앞에 있는 글은 넘기지 않는다. 답에 그 글까지 다시 적는 일이 있다.
 
 use super::{cue::revises, wide};
-use crate::rewrite::{Message, Role, tongue::tongue};
+use crate::rewrite::{Message, Role, Writer, tongue::tongue};
 
 /// 다듬는 품질을 잰 언어. 지시문이 언어마다 다르다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,11 +61,21 @@ pub(super) struct Prompt {
     pub shots: &'static [(&'static str, &'static str)],
 }
 
-/// 이 언어로 받아쓴 글을 다듬을 때 늘 같은 앞부분. 미리 읽어 둘 수 있다.
-pub fn opening(tongue: Tongue) -> Vec<Message> {
+/// Gemma 4 말고 다른 모델에는 보여 주지 않는 한국어 보기. 모두 보여 주면 Qwen3의 토큰으로는 앞부분이 2,300개를 넘어, 250자까지 묻는 글과 답이
+/// 모델에 들어가지 않는다. 빼도 나머지 모델의 답은 나빠지지 않았고 더 빨랐다.
+const LEFT_OUT: [&str; 4] = [
+    "새 세탁기 좋은 점은 소리가 작고 전기를 덜 쓰고 빨래가 빨리 끝나는 거예요.",
+    "꽃은 장미로 열 송이 포장해 주세요. 요즘 장미가 비싸네요. 튤립으로 할게요.",
+    "이사하려는 이유는 방이 춥고 동네가 시끄럽고 월세가 비싸기 때문이에요.",
+    "제 기억에는 아마 두 잔이 아니고 세 잔이었어요.",
+];
+
+/// `writer`가 이 언어로 받아쓴 글을 다듬을 때 늘 같은 앞부분. 미리 읽어 둘 수 있다.
+pub fn opening(writer: Writer, tongue: Tongue) -> Vec<Message> {
     let prompt = tongue.prompt();
     let system = message(Role::System, prompt.system.to_owned());
-    let shots = prompt.shots.iter().flat_map(|(said, tidied)| {
+    let shown = prompt.shots.iter().filter(|(said, _)| writer == Writer::Gemma4 || !LEFT_OUT.contains(said));
+    let shots = shown.flat_map(|(said, tidied)| {
         // 좁은 지시문에는 다른 언어의 보기도 있다.
         let shown = match tongue {
             Tongue::Japanese => {
@@ -82,10 +92,10 @@ pub fn opening(tongue: Tongue) -> Vec<Message> {
 /// [`opening`]의 뒤에 넘길 것. `said`는 규칙이 다듬은 글이고, `tongue`은 [`Tongue::of`]가 알아낸 그 글의 언어다.
 ///
 /// 한국어로 말하다가 마음을 바꾼 신호가 있으면 뒤에 안내를 한 줄 붙인다. 영어에서는 답이 나아지지 않았다. 앞부분은 그대로이므로 미리
-/// 읽어 둔 것을 쓴다.
-pub fn order(said: &str, tongue: Tongue) -> Message {
+/// 읽어 둔 것을 쓴다. 다른 모델에서는 안내가 있어도 답이 나아지지 않았다.
+pub fn order(writer: Writer, said: &str, tongue: Tongue) -> Message {
     let text = match tongue {
-        Tongue::Korean if revises(said) => format!("{}\n\n{NOTE}", plain(said)),
+        Tongue::Korean if writer == Writer::Gemma4 && revises(said) => format!("{}\n\n{NOTE}", plain(said)),
         Tongue::Korean | Tongue::English => plain(said),
         Tongue::Japanese => narrow(tongue, said),
     };
@@ -180,10 +190,22 @@ mod tests {
                 })
                 .collect();
             assert_eq!(Tongue::of(said, None), Some(tongue));
-            let made: Vec<Message> = opening(tongue).into_iter().chain([order(said, tongue)]).collect();
+            let made: Vec<Message> =
+                opening(Writer::Gemma4, tongue).into_iter().chain([order(Writer::Gemma4, said, tongue)]).collect();
             assert_eq!(made.len(), measured.len());
             for (made, measured) in made.iter().zip(&measured) {
                 assert_eq!(made, measured);
+            }
+        }
+    }
+
+    #[test]
+    fn smaller_models_are_shown_fewer_examples() {
+        let all = opening(Writer::Gemma4, Tongue::Korean);
+        for writer in Writer::ALL.into_iter().filter(|&writer| writer != Writer::Gemma4) {
+            assert_eq!(opening(writer, Tongue::Korean).len(), all.len() - LEFT_OUT.len() * 2);
+            for tongue in [Tongue::English, Tongue::Japanese] {
+                assert_eq!(opening(writer, tongue), opening(Writer::Gemma4, tongue));
             }
         }
     }
@@ -196,14 +218,18 @@ mod tests {
     #[test]
     fn the_note_follows_only_a_change_of_mind() {
         let changed = "소풍은 동물원으로 가요. 잠깐 지난가을에도 거기 갔네요. 식물원으로 가요.";
-        let text = order(changed, Tongue::Korean).text;
+        let text = order(Writer::Gemma4, changed, Tongue::Korean).text;
         assert_eq!(text, format!("Message:\n{changed}\n\n{NOTE}"));
-        assert_eq!(order("내일 봐요.", Tongue::Korean).text, "Message:\n내일 봐요.");
-        assert!(!order("明日、いや、wait, 明後日です。", Tongue::Japanese).text.contains(NOTE));
-        for tongue in Tongue::ALL {
-            assert!(opening(tongue).iter().all(|message| !message.text.contains(NOTE)));
+        assert_eq!(order(Writer::Gemma4, "내일 봐요.", Tongue::Korean).text, "Message:\n내일 봐요.");
+        assert!(!order(Writer::Gemma4, "明日、いや、wait, 明後日です。", Tongue::Japanese).text.contains(NOTE));
+        for (writer, tongue) in Writer::ALL.into_iter().flat_map(|writer| Tongue::ALL.map(|tongue| (writer, tongue))) {
+            assert!(opening(writer, tongue).iter().all(|message| !message.text.contains(NOTE)));
         }
         assert!(wide::KOREAN.shots.iter().any(|(said, _)| revises(said)));
+        for writer in Writer::ALL {
+            let noted = order(writer, changed, Tongue::Korean).text.contains(NOTE);
+            assert_eq!(noted, writer == Writer::Gemma4, "{writer:?}");
+        }
     }
 
     /// 모델은 보기대로 답하므로, 확인이 막는 보기는 맞게 고쳐도 버려진다.

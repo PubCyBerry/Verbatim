@@ -291,7 +291,7 @@ impl Controller {
         if model.writer.is_some() {
             self.close_writer();
             // 읽어 둔 지시문도 같은 폴더에 있다.
-            self.prefs.forget_instruction();
+            self.prefs.forget_instruction(model);
         } else if self.transcribes_with(model) || self.view.read(|s| s.second_model()) == Some(model) {
             return self.view.notice("쓰고 있는 모델의 파일은 지울 수 없습니다");
         }

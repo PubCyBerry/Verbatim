@@ -232,6 +232,7 @@ impl Controller {
             autotests: Runner::default(),
         }));
         controller.view.update(|s| controller.refresh_models(s));
+        controller.choose_installed_writer();
         controller.show_records();
         controller.show_dictionary();
         controller.show_phrases();
@@ -291,7 +292,7 @@ impl Controller {
 
     /// 모델을 둔 저장소가 연결될 때까지 기다린다. 휴대폰을 켜고 잠금을 푼 직후에는 아직 연결되지 않았을 수 있고, 그때 보면 받은 모델이 하나도
     /// 없는 것으로 보인다.
-    fn wait_for_storage(&self) {
+    fn wait_for_storage(&'static self) {
         if platform::storage_ready() {
             return;
         }
@@ -307,6 +308,7 @@ impl Controller {
         // 처음에 하지 못한 뒷정리를 한다.
         ModelFiles::open(self.dirs.models.clone());
         self.view.update(|s| self.refresh_models(s));
+        self.choose_installed_writer();
     }
 
     fn send(&self, job: Job) {
@@ -673,6 +675,9 @@ impl Controller {
         let threads_changed = after.threads != before.threads;
         if after.writer != before.writer || threads_changed {
             self.retire_writer();
+        }
+        if after.writer != before.writer {
+            self.save_instruction();
         }
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
