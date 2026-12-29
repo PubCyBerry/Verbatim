@@ -56,6 +56,8 @@ pub enum Refusal {
     Promise(String),
     /// 한 사람과 당한 사람, 비교한 것의 앞뒤가 바뀌었다.
     Roles(String),
+    /// 시키지 않았는데 반말이 존댓말이 되는 것처럼 말투가 달라졌다. `Ask`만 쓴다.
+    Tone,
 }
 
 impl Refusal {
@@ -65,6 +67,7 @@ impl Refusal {
             Self::Empty => "모델이 빈 글을 내서 그대로 두었습니다".to_owned(),
             Self::TooLong => "모델의 글이 지나치게 길어 그대로 두었습니다".to_owned(),
             Self::Language(word) => format!("다른 언어의 글자가 섞여 그대로 두었습니다: {word}"),
+            Self::Tone => "모델이 말투를 바꿔서 그대로 두었습니다".to_owned(),
             _ => "글이 아닌 말이 섞여 그대로 두었습니다".to_owned(),
         }
     }
@@ -98,6 +101,7 @@ impl Refusal {
             Self::Asked => "말한 것이 묻는 말로 바뀌었을 수 있습니다".to_owned(),
             Self::Rewritten => "맞춤법이 아닌 말도 바뀌었을 수 있습니다".to_owned(),
             Self::Condition => "조건이 빠졌을 수 있습니다".to_owned(),
+            Self::Tone => "말투가 달라졌을 수 있습니다".to_owned(),
             Self::Promise(word) => format!("말하지 않은 약속이 생겼을 수 있습니다: {word}"),
             Self::Roles(word) => format!("누가 하는 일인지 달라졌을 수 있습니다: {word}"),
         }
@@ -210,7 +214,8 @@ impl Refusal {
             | Self::Sentences(_)
             | Self::Answered
             | Self::Promise(_)
-            | Self::Roles(_) => false,
+            | Self::Roles(_)
+            | Self::Tone => false,
         }
     }
 }

@@ -14,6 +14,7 @@ mod mask;
 mod prompt;
 mod read;
 mod relay;
+mod tone;
 pub(crate) mod tongue;
 mod wish;
 
