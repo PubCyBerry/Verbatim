@@ -186,12 +186,15 @@ impl ModelFiles {
     }
 
     /// 쓸 수 있는 NPU용 encoder가 있는지 여부. tools/npu로 만든 것은 앱이 받는 것과 크기가 달라도 쓴다.
+    ///
+    /// 여러 파일로 나눈 encoder는 모두 있어야 열린다.
     pub fn npu_installed(&self, npu: &NpuSpec) -> bool {
-        let size = size(&self.npu_dir(npu).join(npu.file_name));
-        match npu.download.last().filter(|file| file.zip.is_some()) {
-            Some(file) => size == file.size_bytes,
-            None => size > 0,
-        }
+        let size = |name: &str| size(&self.npu_dir(npu).join(name));
+        let fits = |file: &NpuFile| {
+            let size = size(file.name);
+            if file.zip.is_some() { size == file.size_bytes } else { size > 0 }
+        };
+        size(npu.file_name) > 0 && npu.download.iter().all(fits)
     }
 
     pub fn npu_state(&self, npu: &NpuSpec) -> FileState {
@@ -524,6 +527,12 @@ mod tests {
         assert_eq!((files.npu_installed(&npu), files.npu_state(&npu).partial_bytes), (true, 0));
         assert_eq!(last.get(), (15, 15));
         assert_eq!(fs::read(files.npu_dir(&npu).join("encoder_0.bin")).unwrap(), BODY);
+
+        // 나눈 파일 가운데 하나가 없으면 쓰지 않고, 그것만 다시 받는다.
+        fs::remove_file(files.npu_dir(&npu).join("boundary.bin")).unwrap();
+        assert_eq!((files.npu_installed(&npu), files.npu_state(&npu).partial_bytes), (false, 11));
+        files.receive_npu(get, &npu, &watch).unwrap();
+        assert!(files.npu_installed(&npu));
 
         // PC에서 변환해 넣은 것은 크기가 달라도 쓴다.
         fs::write(files.npu_dir(&npu).join("encoder_0.bin"), "older").unwrap();

@@ -274,7 +274,15 @@ impl Controller {
         if self.view.read(|s| s.second_model()) == Some(model) {
             self.close_second();
         }
-        self.delete_and_reopen(self.transcribes_with(model), || self.files.delete(model));
+        // 이 모델만 쓰던 NPU용 파일은 남겨 두면 지울 곳을 찾기 어렵다.
+        let npu = self.view.read(|s| s.npu_left_by(model)).map(|(npu, _)| npu);
+        self.delete_and_reopen(self.transcribes_with(model), || {
+            self.files.delete(model);
+            if let Some(npu) = npu.filter(|npu| !self.is_moving(npu.dir_name)) {
+                self.files.delete_npu(npu);
+                self.forget_checks(npu);
+            }
+        });
         self.sync_second();
     }
 
@@ -369,6 +377,27 @@ mod tests {
         let writer = catalog::DEFAULT_WRITER;
         assert_eq!(stopped(&[writer, first, diarizer], true, &[writer]), [true, false, false]);
         assert_eq!(stopped(&[first, diarizer], true, &[diarizer]), [false, true]);
+    }
+
+    #[test]
+    fn deleting_a_model_deletes_the_npu_file_only_it_used() {
+        let (controller, _dir) = controller();
+        let models = ["2b-q8_0", "2b-q4_k_m"].map(|id| Model::by_id(id).unwrap());
+        for model in models {
+            File::create(controller.files.path(model)).unwrap().set_len(model.size_bytes).unwrap();
+        }
+        let npu = controller.npu_of(models[0]).unwrap();
+        let folder = controller.files.npu_dir(npu);
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in npu.download {
+            std::fs::write(folder.join(file.name), "encoder").unwrap();
+        }
+        controller.view.update(|s| controller.refresh_models(s));
+        assert!(controller.files.npu_installed(npu));
+        controller.delete(models[0]);
+        assert!(controller.files.npu_installed(npu), "the other model uses it");
+        controller.delete(models[1]);
+        assert!(!folder.exists() && !controller.files.installed(models[1]));
     }
 
     #[test]

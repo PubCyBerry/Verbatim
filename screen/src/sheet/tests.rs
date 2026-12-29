@@ -414,6 +414,23 @@ fn an_npu_file_that_is_not_used_can_be_deleted() {
 }
 
 #[test]
+fn a_model_without_an_encoder_for_this_device_only_tells_so() {
+    let model = catalog::Model::by_id("2b-q4_k_m").unwrap();
+    let shown = |hexagon| {
+        let mut state = state();
+        state.use_hexagon(hexagon);
+        let rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
+        rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
+    };
+    // Snapdragon 8 Elite에서는 세 파일을 한 번에 받는다.
+    let names = shown(catalog::HEXAGON_V79);
+    assert!(names.iter().any(|name| name.contains("받기") && name.contains("4.11 GB")), "{names:?}");
+    let names = shown(catalog::HEXAGON_V75);
+    assert!(names.iter().any(|name| name.contains(catalog::NO_NPU_FILE)), "{names:?}");
+    assert!(!names.iter().any(|name| name.contains("4.11 GB") || name.contains("넣는 방법")), "{names:?}");
+}
+
+#[test]
 fn a_file_left_halfway_can_be_deleted() {
     let model = catalog::WRITERS[1];
     let mut state = state();

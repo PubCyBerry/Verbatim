@@ -18,6 +18,9 @@ pub const HEXAGON_V79: u32 = 79;
 /// Snapdragon 8 Gen 3의 NPU 세대.
 pub const HEXAGON_V75: u32 = 75;
 
+/// 앱에서 받을 수 있는 NPU용 encoder가 없는 모델에 적는 글.
+pub const NO_NPU_FILE: &str = "이 기기용 파일이 없어 CPU로 실행합니다";
+
 /// 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. NPU의 세대마다 따로 컴파일된 QNN context binary이고, 다른 세대에서는 열리지 않는다.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NpuSpec {
@@ -27,8 +30,7 @@ pub struct NpuSpec {
     pub dir_name: &'static str,
     /// 폴더에 있어야 하는 파일. encoder를 여러 구간으로 나눴으면 첫 구간의 파일.
     pub file_name: &'static str,
-    /// 앱이 받는 파일. 받는 순서대로이고, 앱은 `file_name`이 있으면 다 받은 것으로 보므로 그 파일이 마지막이다. 비어 있으면 PC에서
-    /// 변환해 기기로 복사한다.
+    /// 앱이 받는 파일. 받는 순서대로이고 `file_name`이 마지막이다. 모두 있어야 쓴다. 비어 있으면 앱에서 받을 수 없다.
     pub download: &'static [NpuFile],
     /// encoder를 NPU가 실행하는 동안 나머지를 맡는 CPU 스레드 수의 상한. 스레드를 더 늘려도 빨라지지 않는 모델에만 있다.
     /// 근거는 docs/benchmarks/2026-12-23-s25-npu-cpu-threads.md에 있다.
@@ -305,7 +307,29 @@ static COHERE_NPU: [NpuSpec; 2] = [
         hexagon: HEXAGON_V79,
         dir_name: "cohere-transcribe-2.0-npu",
         file_name: "encoder_0.bin",
-        download: &[],
+        download: &[
+            NpuFile {
+                name: "encoder_1.bin",
+                url: converted!("cohere-transcribe-2.0-npu/encoder_1.bin"),
+                size_bytes: 1_363_886_080,
+                sha256: "2e7b57acb78a0d0fab72b05a404a65ee6105ea8bcc2d9de396072d0fcaf79020",
+                zip: None,
+            },
+            NpuFile {
+                name: "encoder_2.bin",
+                url: converted!("cohere-transcribe-2.0-npu/encoder_2.bin"),
+                size_bytes: 1_366_753_280,
+                sha256: "6fb21645d31d6e58b1886e15714b7cebb433232ad23749b6bd11d27e8a0d4c3e",
+                zip: None,
+            },
+            NpuFile {
+                name: "encoder_0.bin",
+                url: converted!("cohere-transcribe-2.0-npu/encoder_0.bin"),
+                size_bytes: 1_375_731_712,
+                sha256: "1575eb8205e9b31aeae02ef4087ec803ba0d87b3b6c048570ba25820d355b633",
+                zip: None,
+            },
+        ],
         max_threads: Some(4),
     },
     NpuSpec {

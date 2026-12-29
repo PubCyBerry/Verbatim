@@ -545,11 +545,11 @@ flowchart LR
 |---|---|---|
 | Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
 | Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | 모델 목록의 NPU 줄에서 받기. [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에 올린 파일을 받아 SHA-256 검증. 30초 그래프 하나만 든 755 MB 파일이고, 네 길이를 담은 파일과 `boundary.bin`은 PC에서 변환해 복사 |
-| Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 앱에서 받을 수 없음. 같은 저장소에서 PC로 받아 기기로 복사. 방법은 [tools/npu/README.md](tools/npu/README.md#기기로-복사) |
+| Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | Nano와 같은 곳에서 받기. 세 파일(4.11 GB)을 이어서 받고, 모두 있어야 NPU로 실행. Q8_0과 Q4_K_M이 함께 씀 |
 | Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | Nano와 같은 곳에서 받기 |
 | Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | Nano와 같은 곳에서 받기 |
 
-앱에서 받으려면 모델 목록에서 모델을 누르고 "NPU용 encoder" 줄의 "받기"를 누릅니다. 이 줄은 NPU가 있는 기기에만 나옵니다. 끊기면 받은 데까지 남겨 두고 이어 받습니다. 지금 고른 모델이면 다 받은 뒤 모델을 다시 열어 [NPU 결과 검증](#npu-결과-검증)을 합니다. Cohere Transcribe 2는 받는 크기가 4.1 GB인데 전사 시간이 CPU와 비슷해 앱에서 받지 않습니다.
+앱에서 받으려면 모델 목록에서 모델을 누르고 "NPU용 encoder" 줄의 "받기"를 누릅니다. 이 줄은 NPU가 있는 기기에만 나옵니다. 끊기면 받은 데까지 남겨 두고 이어 받습니다. 지금 고른 모델이면 다 받은 뒤 모델을 다시 열어 [NPU 결과 검증](#npu-결과-검증)을 합니다. 모델을 지우면 그 모델만 쓰던 NPU용 encoder도 함께 지웁니다. PC에서 변환한 파일을 넣는 방법은 [tools/npu/README.md](tools/npu/README.md#기기로-복사)에 있습니다.
 
 Hugging Face에 올린 파일은 개인이 변환한 비공식 파일이고, 배포 조건은 다음과 같습니다. 정한 까닭과 남는 위험은 [변환한 NPU용 encoder를 Hugging Face에 공개하고 앱에서 받게 함](docs/decisions/0016-publish-converted-npu-encoders.md)에 있습니다.
 
@@ -951,7 +951,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - 받아쓰는 도중에 화면을 돌린 뒤 앱이 쓰던 입력란에 커서를 다시 두지 않으면 그때까지의 글만 남습니다. Android 16까지는 앱이 키보드를 숨겨도 그렇습니다. Android 17부터는 화면을 다시 만드는 앱에서 시스템이 키보드를 닫으므로, 키보드가 한 번 스스로 다시 나와 이어서 받아씁니다. 새 입력란에 나온 지 1초 안에 키보드를 닫아도 한 번 다시 나옵니다.
 - 받아쓰기는 앱이나 음성 키보드가 화면에 있을 때만 시작할 수 있습니다. 가려진 앱이 마이크를 새로 켜는 것은 Android가 막습니다.
 - 일부 주소만 터널로 보내는 VPN을 켜 두면, Wi-Fi가 약해 휴대폰이 이미 모바일 데이터를 쓰는데 Wi-Fi 연결이 아직 남아 있는 동안에는 모델 받기가 모바일 데이터를 쓸 수 있습니다. 앱은 이때의 연결을 Wi-Fi로 압니다.
-- NPU 실행은 Snapdragon 8 Elite와 Snapdragon 8 Gen 3 기기에서만 됩니다. Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano만 NPU용 encoder를 앱에서 받을 수 있습니다. Cohere Transcribe 2의 NPU용 encoder는 앱에서 받을 수 없고 PC에서 복사해야 합니다.
+- NPU 실행은 Snapdragon 8 Elite와 Snapdragon 8 Gen 3 기기에서만 됩니다. Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano만 NPU용 encoder를 앱에서 받을 수 있습니다.
 - NPU 쪽 프로세서가 QNN 라이브러리를 파일로 읽으므로 네이티브 라이브러리를 APK에 압축해 넣고 설치할 때 풉니다. 그래서 설치하면 APK(21 MB)와 별도로 압축이 풀린 라이브러리(arm64 기준 69 MB)가 저장됩니다.
 - 화자 구분은 구간마다 모델을 한 번 더 실행하므로 CPU를 더 쓰고, 화자의 이름은 글이 표시된 뒤에 나옵니다. 화자 구분이 다음 구간의 전사와 겹치면 그 전사가 느려집니다.
 - 처음 나온 화자의 짧은 발화는 앞 사람의 글에 붙을 수 있고, 한 번 붙은 화자는 나중에 고쳐지지 않습니다. 화자 구분이나 CPU 스레드 수를 바꿔 화자 구분 모델을 다시 열면 모델이 앞의 화자를 잊으므로, 두 명 이상이 말한 기록에 이어 말하면 같은 사람에게도 새 번호가 붙습니다.

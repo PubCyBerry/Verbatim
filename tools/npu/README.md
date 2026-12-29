@@ -90,7 +90,7 @@ cargo npu describe models/npu/cohere-transcribe-2.0-nano-npu/encoder_0.bin engin
 
 ## 기기로 복사
 
-Cohere Transcribe 2 Nano와 Qwen3-ASR의 파일은 앱의 모델 목록에서 받을 수 있습니다. Cohere Transcribe 2의 파일은 변환하지 않고 [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에서 받아 복사해도 됩니다(4.1 GB). 직접 변환한 파일을 쓰려면 `encoder_*.bin`과 `boundary.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
+Snapdragon 8 Elite에서는 Cohere Transcribe 2, Cohere Transcribe 2 Nano, Qwen3-ASR의 파일을, Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano의 파일을 앱의 모델 목록에서 받을 수 있습니다. 공개한 파일을 [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에서 PC로 받아 복사해도 됩니다. 직접 변환한 파일을 쓰려면 `encoder_*.bin`과 `boundary.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
 
 | 모델 | NPU 폴더 |
 |---|---|
