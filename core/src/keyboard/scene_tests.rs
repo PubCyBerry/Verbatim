@@ -1435,8 +1435,7 @@ fn an_answer_is_shown_beside_the_buttons() {
     scene.show_card(Some(card()), 0);
     let [text, mic, fix] = [Target::Card, Target::Mic, Target::Fix].map(|target| rect(&scene, target, 1000));
     assert!(text.x + text.w <= mic.x && text.x + text.w <= fix.x && mic.h >= 44.0 && fix.h >= 34.0);
-    // 읽는 것이라 눌러도 아무 일도 없다.
-    assert!(!press(&mut scene, Target::Card, 1000, 30).iter().any(|order| !matches!(order, Order::Tap(_))));
+    scene.nodes(0);
     assert!(has(&press(&mut scene, Target::Undo, 1000, 30), &Order::Unfix));
     // 새로 말하면 치운다.
     assert!(has(&press(&mut scene, Target::Mic, 1000, 30), &Order::Listen));
@@ -2565,6 +2564,33 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
             last = at;
         }
         assert!(!scene.moves(4000));
+    }
+}
+
+#[test]
+fn an_answer_floats_beside_the_ring_until_it_is_read() {
+    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+        let mut scene = gripped(grip, true);
+        scene.nodes(0);
+        scene.show_card(Some(card()), 1000);
+        scene.draw(&mut Strokes::default(), 3000);
+        let [ring, area, _] = scene.footprint(3000).expect("it still floats");
+        assert!(area.h < 60.0 && area.w > 150.0, "{grip:?} {area:?}");
+        assert!(area.x >= ring.x + ring.w || area.x + area.w <= ring.x, "{grip:?} {ring:?} {area:?}");
+        assert!(area.x >= 0.0 && area.x + area.w <= 360.0, "{grip:?} {area:?}");
+        // 무엇으로 얼마나 걸려 고쳤는지는 적지 않는다.
+        scene.set_fixed(Some("고쳤습니다".to_owned()), 3000);
+        let mut strokes = Strokes::default();
+        scene.draw(&mut strokes, 3100);
+        assert!(!strokes.0.iter().any(|(_, stroke)| stroke.contains("고쳤습니다")));
+        // 긴 글이어도 고리보다 높아지지 않는다.
+        let long = Card { text: "내일 회의는 세 시에 봬요. ".repeat(40), ..card() };
+        scene.show_card(Some(long), 4000);
+        scene.draw(&mut Strokes::default(), 6000);
+        assert!(scene.footprint(6000).unwrap()[1].h <= ring.h + 0.1);
+        // 누르면 닫힌다.
+        press(&mut scene, Target::Card, 7000, 30);
+        assert!(scene.card_shown().is_none() && scene.footprint(9000).is_some());
     }
 }
 

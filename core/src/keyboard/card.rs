@@ -98,6 +98,10 @@ impl Card {
             if part.now.is_empty() {
                 pieces.push((part.was.as_str(), Ink::Gone));
             } else {
+                // 바꾸면서 낱말이 줄었으면 빠진 말이 있을 수 있으므로 바꾸기 전의 말도 보인다.
+                if words(&part.was) > words(&self.text[part.now.clone()]) {
+                    pieces.extend([(part.was.trim_end(), Ink::Gone), (" ", Ink::Same)]);
+                }
                 pieces.push((&self.text[part.now.clone()], Ink::New));
             }
             at = part.now.end;
@@ -123,6 +127,10 @@ impl Card {
         }
         words
     }
+}
+
+fn words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 /// 폭보다 긴 낱말을 글자에서 나눈 것. 폭에 맞으면 그대로다.
