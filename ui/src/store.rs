@@ -143,6 +143,7 @@ impl Store {
             | Event::Spellings { .. }
             | Event::SpellingsFixed(_)
             | Event::Fixed { .. }
+            | Event::Trimmed { .. }
             | Event::Tidied { .. }
             | Event::Written { .. } => {}
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),

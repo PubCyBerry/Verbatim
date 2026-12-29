@@ -3,6 +3,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     check::DeviceCheck,
     dictionary::Entry,
+    ending::{Question, stops_note},
     import::{Importing, Origin},
     ipc::{Command, Event},
     moves::Reach,
@@ -85,6 +86,10 @@ impl Rig {
 
     fn tap(&mut self, name: &str) {
         let at = self.named(name).rect.center();
+        self.press(at);
+    }
+
+    fn press(&mut self, at: (f32, f32)) {
         self.touch(TouchKind::Down, at);
         self.now += Time::from_millis(30);
         self.touch(TouchKind::Up, at);
@@ -180,6 +185,9 @@ fn windows() -> Vec<Window> {
         Window::Language,
         Window::Second,
         Window::Keep,
+        Window::Ending,
+        Window::Ended,
+        Window::Trim(RECORD),
         Window::Hangul,
         Window::Pace,
         Window::Switch,
@@ -657,6 +665,100 @@ fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
     rig.settle();
     assert!(!rig.is_open());
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowImages)));
+}
+
+#[test]
+fn the_end_of_a_meeting_is_asked_about_once_and_answered() {
+    let ask = |stops_at| Some(Question { stops_at });
+    let asks = |asks_end| State { recording: true, asks_end, ..state() };
+    let tell = |rig: &mut Rig, state: State| {
+        rig.screen.apply(Event::State(Box::new(state)), rig.now);
+        rig.settle();
+    };
+    let title = "회의가 끝났나요?";
+    let at = FakeCalendar.now();
+    let local = FakeCalendar.local(at);
+    let note = stops_note(local.hour, local.minute);
+    // 뒤로 가거나 바깥을 눌러 닫아도 계속이다.
+    let answers = [
+        (Some("끝내기"), Command::Stop),
+        (Some("계속"), Command::GoOn),
+        (Some("닫기"), Command::GoOn),
+        (None, Command::GoOn),
+    ];
+    for (button, command) in answers {
+        let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
+        rig.screen.back(rig.now);
+        tell(&mut rig, asks(ask(Some(at))));
+        assert_eq!(rig.screen.title(), title);
+        assert!(rig.names().iter().any(|name| name.contains(&note)));
+        match button {
+            // 가운데에는 상자가 있다.
+            Some("닫기") => {
+                let rect = rig.named("닫기").rect;
+                rig.press((rect.x + 4.0, rect.y + 4.0));
+            }
+            Some(button) => rig.tap(button),
+            None => assert!(rig.screen.back(rig.now)),
+        }
+        rig.settle();
+        assert_ne!(rig.screen.title(), title);
+        assert_eq!(asked(&mut rig), [command], "{button:?}");
+        // 답이 앱에 닿기 전에 상태가 한 번 더 와도 다시 묻지 않는다.
+        tell(&mut rig, asks(ask(Some(at))));
+        assert_ne!(rig.screen.title(), title);
+    }
+    // 알림에서 답하면 닫히고, 다른 창을 가로막지 않는다.
+    let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
+    tell(&mut rig, asks(ask(None)));
+    assert_ne!(rig.screen.title(), title);
+    rig.screen.back(rig.now);
+    tell(&mut rig, asks(None));
+    tell(&mut rig, asks(ask(None)));
+    assert!(rig.screen.title() == title && !rig.names().iter().any(|name| name.contains("멈춥니다")));
+    tell(&mut rig, asks(None));
+    assert_ne!(rig.screen.title(), title);
+    assert!(asked(&mut rig).is_empty());
+}
+
+#[test]
+fn what_came_after_the_end_can_be_cut_from_the_record() {
+    let mut segments = record().segments;
+    segments.iter_mut().for_each(|segment| segment.at_ms = Some(0));
+    let last = segments.last().unwrap();
+    let ended = last.started_at + last.audio_ms;
+    let open = |ended: Option<u64>, tape_ms: u64| {
+        let mut rig = recorded(Window::More(RECORD), state(), &[]);
+        let record = Record { ended, tape_ms, segments: segments.clone(), ..record() };
+        rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+        rig.settle();
+        rig
+    };
+    let line = "여기까지만 남기기";
+    let find = |rig: &Rig| rig.names().into_iter().find(|name| name.starts_with(line));
+    assert_eq!(find(&open(None, 3_600_000)), None);
+    // 조금이면 바로 자르고, 많으면 한 번 묻는다.
+    for (tape_ms, long) in [(200_000, false), (2_600_000, true)] {
+        let mut rig = open(Some(ended), tape_ms);
+        assert!(rig.texts().iter().any(|text| text.ends_with("분을 지웁니다")), "{:?}", rig.texts());
+        rig.tap(line);
+        rig.settle();
+        if long {
+            assert!(asked(&mut rig).is_empty() && rig.screen.title().ends_with("분을 지울까요?"));
+            rig.tap("지우기");
+            rig.settle();
+        }
+        assert_eq!(asked(&mut rig), [Command::TrimRecord(RECORD)]);
+        rig.screen.apply(Event::Trimmed { record: RECORD, tape_left: false }, rig.now);
+        rig.settle();
+        assert!(rig.texts().contains(&"뒷부분을 지웠습니다".to_owned()));
+        rig.tap("되돌리기");
+        assert_eq!(asked(&mut rig), [Command::UndoTrim(RECORD)]);
+    }
+    // 알림이 사라진 뒤에도 되돌릴 수 있다.
+    let mut rig = recorded(Window::More(RECORD), State { trimmed: Some(RECORD), ..state() }, &[]);
+    rig.tap("지운 뒷부분 되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoTrim(RECORD)]);
 }
 
 #[test]

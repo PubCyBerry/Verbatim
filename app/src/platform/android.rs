@@ -6,6 +6,7 @@ mod http;
 mod insets;
 mod keyboard;
 mod media;
+mod motion;
 mod picking;
 mod player;
 mod reader;
@@ -52,10 +53,11 @@ pub use self::{
         setup as keyboard_setup, try_buzz,
     },
     media::open_sound,
+    motion::{Motion, watch_motion},
     picking::{Picked, pick_file},
     player::Player,
     sending::send,
-    service::set_work,
+    service::{nudge, pause_work, set_work},
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{

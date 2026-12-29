@@ -249,6 +249,8 @@ pub struct Screen {
     dock: Dock,
     dock_board: Board,
     toast: Toast,
+    /// 회의가 끝났는지 앱이 묻고 있는지 여부.
+    asks_end: bool,
     /// 글을 고쳤지만 창이 열려 있어 아직 알리지 않았으면, 알릴 글.
     fixed: Option<String>,
     toast_board: Board,
@@ -300,6 +302,7 @@ impl Screen {
             dock: Dock::new(),
             dock_board,
             toast: Toast::default(),
+            asks_end: false,
             fixed: None,
             toast_board,
             windows: Vec::new(),
@@ -380,6 +383,21 @@ impl Screen {
             // 글을 고치는 창은 이미 닫혔다. 그사이에 다른 창을 열었으면 가로막지 않는다.
             Event::Alike(offer) if self.windows.is_empty() => {
                 self.run(vec![Act::Show(Window::Alike(offer.clone()))], DOCK, now);
+            }
+            Event::Trimmed { record, tape_left } => {
+                let text = if *tape_left {
+                    "글만 잘랐습니다. 녹음은 다른 기록과 함께 씁니다"
+                } else {
+                    "뒷부분을 지웠습니다"
+                };
+                self.notify(Notice { text: text.to_owned(), undo: Some(Command::UndoTrim(*record)) }, now);
+            }
+            Event::State(state) if state.asks_end.is_some() != self.asks_end => {
+                self.asks_end = state.asks_end.is_some();
+                // 다른 창이 열려 있으면 가로막지 않는다. 알림에서 답할 수 있다.
+                if self.asks_end && self.windows.is_empty() {
+                    self.run(vec![Act::Show(Window::Ended)], DOCK, now);
+                }
             }
             // 음성 키보드를 고른 사람에게 한 번만 묻는다. 다른 창이 열려 있으면 닫힌 뒤에 묻는다.
             Event::State(state) if state.asks_for_images && self.windows.is_empty() => {
@@ -798,7 +816,8 @@ impl Screen {
         if self.selecting.is_some() && !self.windows.is_empty() {
             self.unselect(now);
         }
-        let Some((_, Board { mut surface, scroll, height, .. })) = self.windows.pop() else { return false };
+        let Some((page, Board { mut surface, scroll, height, .. })) = self.windows.pop() else { return false };
+        self.orders.extend(page.leaving(&self.data).map(Order::Ask));
         surface.close(now);
         self.gone.push(Gone { surface, top: scroll.at(now), height, level: Level::Window });
         self.change(Cause::Change);

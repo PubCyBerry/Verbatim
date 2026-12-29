@@ -286,6 +286,8 @@ impl Controller {
     }
 
     pub fn stop(&self) {
+        // 스스로 멈춘 뒤에 완료를 눌렀으면 더 잇지 않는다.
+        self.lapsed.store(false, Ordering::SeqCst);
         if let Some(recording) = &*self.recording.lock().unwrap() {
             recording.stop.store(true, Ordering::Relaxed);
         }
@@ -389,6 +391,10 @@ impl Controller {
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
+        // 음성 키보드는 짧게 말하고, 자동 시험이 넣는 음성은 회의가 아니다.
+        if take.source == Source::App && !take.replaying {
+            self.open_meeting();
+        }
         // 받아쓰기를 만든 뒤에 멈춰야, 음성 파일이 그것을 보고 쉰다.
         self.yield_import();
         // 모델을 닫는 쪽은 닫은 뒤에 받아쓰기가 있는지 본다. 받아쓰기를 만든 뒤에 깨워야 서로 놓치지 않는다.
@@ -415,6 +421,7 @@ impl Controller {
                 self.view.notice(self.with_lost_tape(e));
             }
             *self.released.lock().unwrap() = Some(Instant::now());
+            self.close_meeting();
             // 화면이 다시 시작할 수 있다고 보여 주기 전에 끝나 있어야 한다.
             self.end();
             *self.backlog.lock().unwrap() = None;
@@ -550,6 +557,7 @@ impl Controller {
                     Some(chunk) => session.feed(&chunk)?,
                     None => return Ok(()),
                 }
+                self.look_for_end(stop);
             }
             // 듣기를 마친 것으로 보이고, 말하던 중이었으면 말끝까지 듣는다.
             self.view.update(|s| (s.recording, s.held, s.unheard) = (false, true, None));
@@ -568,6 +576,7 @@ impl Controller {
     }
 
     fn on_session(&self, event: SessionEvent) {
+        self.hear_meeting(&event);
         match event {
             SessionEvent::Audio(level) => self.view.level(level),
             SessionEvent::Started { id, at } => self.start_segment(id, at),

@@ -225,7 +225,7 @@ fn clock() -> Time {
     Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
-struct SystemCalendar;
+pub(super) struct SystemCalendar;
 
 impl Calendar for SystemCalendar {
     fn now(&self) -> u64 {

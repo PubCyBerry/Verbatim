@@ -202,6 +202,17 @@ impl Player {
 
 pub fn pick_file() {}
 
+pub fn nudge() {}
+
+pub fn pause_work() {}
+
+/// PC에는 가속도계가 없다.
+pub struct Motion;
+
+pub fn watch_motion(_tell: impl Fn(Instant, f32) + Send + 'static) -> Option<Motion> {
+    None
+}
+
 pub fn send(_outgoing: Outgoing) {}
 
 /// 다른 앱이 내준 파일. PC에는 파일 고르기가 없다.

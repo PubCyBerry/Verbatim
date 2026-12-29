@@ -9,6 +9,7 @@ use serde::{
 
 use crate::{
     catalog::{self, Model},
+    ending::Ending,
     keys::{Gestures, Hangul},
     record::Keep,
     refine::Rules,
@@ -56,6 +57,9 @@ pub struct Settings {
     pub keep: Keep,
     /// 앱에서 말한 소리도 기록과 함께 저장할지 여부. `keep`이 [`Keep::Never`]이면 켜져 있어도 저장하지 않는다.
     pub tape: bool,
+    /// 앱에서 받아쓰다가 회의가 끝난 것 같으면 할 일.
+    #[serde(deserialize_with = "ending_or_default")]
+    pub ending: Ending,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
     /// 음성 키보드의 위쪽 줄에 이모지 버튼을 둘지 여부.
@@ -97,6 +101,7 @@ impl Default for Settings {
             min_silence_ms: 600,
             keep: Keep::default(),
             tape: true,
+            ending: Ending::default(),
             number_row: true,
             emojis: false,
             capitals: false,
@@ -128,6 +133,7 @@ pub enum Change {
     MinSilenceMs(u32),
     Keep(Keep),
     Tape(bool),
+    Ending(Ending),
     NumberRow(bool),
     Emojis(bool),
     Capitals(bool),
@@ -157,6 +163,7 @@ impl Settings {
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
             Change::Tape(v) => self.tape = v,
+            Change::Ending(v) => self.ending = v,
             Change::NumberRow(v) => self.number_row = v,
             Change::Emojis(v) => self.emojis = v,
             Change::Capitals(v) => self.capitals = v,
@@ -248,6 +255,7 @@ impl Settings {
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
             tape: d.tape,
+            ending: d.ending,
             number_row: d.number_row,
             emojis: d.emojis,
             capitals: d.capitals,
@@ -284,6 +292,12 @@ fn writer_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model
 fn keep_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
     let name = String::deserialize(deserializer)?;
     Ok(Keep::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+}
+
+/// 모르는 값이 저장돼 있어도 나머지 설정은 읽는다.
+fn ending_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Ending, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(Ending::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
 /// 모르는 자판이 저장돼 있어도 나머지 설정은 읽는다.
@@ -389,6 +403,7 @@ mod tests {
             min_silence_ms: 900,
             keep: Keep::Week,
             tape: true,
+            ending: Ending::Pause,
             number_row: true,
             emojis: false,
             capitals: false,

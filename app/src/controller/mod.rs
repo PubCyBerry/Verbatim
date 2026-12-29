@@ -4,6 +4,7 @@
 
 mod again;
 mod compare;
+mod ending;
 mod engine;
 mod import;
 mod picked;
@@ -110,6 +111,10 @@ pub struct Controller {
     comparing: Mutex<Option<Comparing>>,
     /// 녹음 권한을 요청하고 답을 기다리는 일.
     asking: Mutex<Option<Asking>>,
+    /// 받아쓰고 있는 회의.
+    meeting: Mutex<Option<ending::Meeting>>,
+    /// 회의가 끝났는지 물었는데 답이 없어 스스로 멈췄는지 여부.
+    lapsed: AtomicBool,
     /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
     asking_for_images: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
@@ -214,6 +219,8 @@ impl Controller {
             tidying: Mutex::default(),
             comparing: Mutex::default(),
             asking: Mutex::default(),
+            meeting: Mutex::default(),
+            lapsed: AtomicBool::default(),
             asking_for_images: AtomicBool::default(),
             field: Mutex::default(),
             resting: AtomicBool::new(false),
@@ -357,6 +364,7 @@ impl Controller {
             || self.tidying.is_poisoned()
             || self.comparing.is_poisoned()
             || self.asking.is_poisoned()
+            || self.meeting.is_poisoned()
             || self.field.is_poisoned()
             || self.transfers.is_poisoned()
     }
@@ -507,6 +515,7 @@ impl Controller {
         match command {
             Command::Start { resume } => self.start_microphone(resume),
             Command::Stop => self.stop(),
+            Command::GoOn => self.go_on(),
             Command::Discard => self.discard(Source::App),
             Command::Change(change) => {
                 if change == Change::Screenshots(true) {
@@ -531,6 +540,8 @@ impl Controller {
             Command::Send(parcel) => self.send_out(parcel),
             Command::DeleteRecord(id) => self.delete_record(id),
             Command::RestoreRecord => self.restore_record(),
+            Command::TrimRecord(id) => self.trim_record(id),
+            Command::UndoTrim(id) => self.undo_trim(id),
             Command::ClearRecords => {
                 self.clear_records();
                 self.forget_words();

@@ -15,6 +15,7 @@ pub mod device;
 pub mod dictionary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
+pub mod ending;
 pub mod fingerprint;
 pub mod fix;
 pub mod flow;
@@ -52,6 +53,7 @@ pub mod spring;
 pub mod state;
 pub mod text;
 pub mod tidy;
+pub mod trim;
 pub mod vad;
 pub mod words;
 pub mod work;

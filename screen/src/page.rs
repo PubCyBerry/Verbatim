@@ -5,7 +5,7 @@ use std::{collections::HashMap, ops::Range};
 use verbatim_core::{
     alike::Offer,
     catalog::Model,
-    ipc::Event,
+    ipc::{Command, Event},
     paint::{Colors, Face, Letters, Metrics, Rect, Ruler, Style},
     record::Keep,
     spellings::Spellings,
@@ -90,6 +90,12 @@ pub enum Window {
     Second,
     /// 기록을 남겨 둘 기간.
     Keep,
+    /// 회의가 끝난 것 같으면 할 일.
+    Ending,
+    /// 회의가 끝났는지 묻는다.
+    Ended,
+    /// 이 기록의 뒷부분을 자를지 묻는다.
+    Trim(u64),
     /// 이 기간으로 바꾸며 지난 기록을 지울지 묻는다.
     Shorten(Keep),
     /// 음성 키보드의 한글 자판.
@@ -142,6 +148,11 @@ pub trait Page {
     /// 기기의 뒤로 가기를 눌렀다. 찾기를 닫는 것처럼 여기에서 처리했으면 `true`.
     fn back(&mut self) -> bool {
         false
+    }
+
+    /// 창이 닫힌다. 어떻게 닫든 앱에 시킬 일을 돌려준다.
+    fn leaving(&self, _data: &Data) -> Option<Command> {
+        None
     }
 
     /// 화면 낭독기로 막대의 값을 한 단계 올리거나(`up`) 내린다.

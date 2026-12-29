@@ -70,6 +70,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Language => Box::new(choices::language()),
         Window::Second => Box::new(choices::second(&data.state)),
         Window::Keep => Box::new(choices::keep()),
+        Window::Ending => Box::new(choices::ending()),
         Window::Hangul => Box::new(choices::hangul()),
         Window::Pace => Box::new(choices::pace()),
         Window::Switch => Box::new(choices::switch()),
@@ -77,6 +78,8 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::License => Box::new(license::License),
         Window::Model(model) => Box::new(model::Detail::new(model)),
         Window::Discard
+        | Window::Ended
+        | Window::Trim(_)
         | Window::ClearRecords
         | Window::ForgetWords
         | Window::Shorten(_)

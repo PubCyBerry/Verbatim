@@ -9,6 +9,7 @@ use crate::{
     prose,
     speaker::{Cast, SpeakerTurn, renumber},
     state::{Segment, SegmentState},
+    trim::Rest,
 };
 
 /// 목록에 보여 주는 글의 길이.
@@ -52,6 +53,12 @@ pub struct Record {
     /// 받아쓴 음성 모델. 모르거나 목록에서 없어진 모델이면 `None`.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::settings::model_or_none")]
     pub model: Option<Model>,
+    /// 회의가 끝난 것으로 본 때(epoch ms). 그 뒤에도 받아쓴 것이 있을 수 있다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// 끝난 뒤의 것을 잘라 냈고 아직 되돌릴 수 있으면, 잘라 낸 것.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest: Option<Rest>,
     /// 함께 둔 소리의 길이. 소리가 없으면 0이다. 소리 파일이 정하는 값이라 기록 파일에는 적지 않는다.
     pub tape_ms: u64,
     pub segments: Vec<Segment>,
@@ -353,6 +360,8 @@ mod tests {
             apart: Vec::new(),
             file: None,
             model: None,
+            ended: None,
+            rest: None,
             tape_ms: 0,
             segments: vec![Segment {
                 id: 3,
