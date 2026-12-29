@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.11.0](https://github.com/PubCyBerry/Verbatim/compare/v0.10.0...v0.11.0) (2026-12-29)
+
+
+### Features
+
+* **app:** 회의가 끝난 것 같으면 묻고, 답이 없으면 일시정지하기 ([e73187e](https://github.com/PubCyBerry/Verbatim/commit/e73187e24acde8ae363b7db262537bd8508d0c2e)), refs [#675](https://github.com/PubCyBerry/Verbatim/issues/675)
+* **keyboard:** 음성 키보드를 마이크 버튼을 둘러싼 고리로 바꾸고 앱 위에 띄우기 ([0e9bde0](https://github.com/PubCyBerry/Verbatim/commit/0e9bde03d644a4d0297b7f0e30032d910d2f823c)), refs [#676](https://github.com/PubCyBerry/Verbatim/issues/676)
+* **keyboard:** 음성 키보드의 고리를 끌거나 던져 왼쪽, 가운데, 오른쪽에 두기 ([7bd2e2e](https://github.com/PubCyBerry/Verbatim/commit/7bd2e2e6d5f7e433fd319a99efd3f8d3cf287c8d)), refs [#676](https://github.com/PubCyBerry/Verbatim/issues/676)
+* **keyboard:** 자판을 그대로 둔 채 받아쓰고, 자판과 음성 키보드를 한 번에 바꾸기 ([27a2bc6](https://github.com/PubCyBerry/Verbatim/commit/27a2bc6d34f222c3da1bb0925a4bfdefd344a571)), refs [#666](https://github.com/PubCyBerry/Verbatim/issues/666)
+* **keyboard:** 자판의 마이크 버튼을 가운데에 크게 두고, 설정을 하는 일에 따라 묶기 ([5097773](https://github.com/PubCyBerry/Verbatim/commit/5097773233ec34859df9f2536fd8c13d1be2a5a9)), refs [#666](https://github.com/PubCyBerry/Verbatim/issues/666)
+* **rewrite:** 고른 글을 "지워"로 지우고, 짧은 부탁을 모델이 알아듣게 풀기 ([03ba579](https://github.com/PubCyBerry/Verbatim/commit/03ba57985de1c9e6f6178245c12a5e1c90b45528)), refs [#666](https://github.com/PubCyBerry/Verbatim/issues/666)
+
+
+### Bug Fixes
+
+* **screen:** 카드와 줄 위에 놓인 것이 함께 움직이지 않던 것 수정 ([49af53a](https://github.com/PubCyBerry/Verbatim/commit/49af53a472b564eec51a3f0d95ad527054a48587)), refs [#677](https://github.com/PubCyBerry/Verbatim/issues/677)
+
 ## [0.10.0](https://github.com/PubCyBerry/Verbatim/compare/v0.9.0...v0.10.0) (2026-12-28)
 
 
