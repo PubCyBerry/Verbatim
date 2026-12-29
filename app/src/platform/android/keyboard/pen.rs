@@ -26,6 +26,7 @@ const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
 pub struct Tools {
     fill: Brush,
     stroke: Brush,
+    shapes: Shapes,
     regular: Brush,
     medium: Brush,
     /// [`Icon::ALL`]의 순서대로.
@@ -50,6 +51,73 @@ struct Brush {
     paint: GlobalRef,
     color: Color,
     size: f32,
+}
+
+/// 그때그때 만드는 모양을 칠하는 Paint와 Path. 그리는 동안 Java 객체를 만들지 않으려고 하나를 비워 가며 쓴다.
+struct Shapes {
+    brush: Brush,
+    path: GlobalRef,
+    round: f32,
+    rewind: JMethodID,
+    go: JMethodID,
+    line: JMethodID,
+    curve: JMethodID,
+    close: JMethodID,
+    set_width: JMethodID,
+}
+
+impl Shapes {
+    fn new(env: &mut JNIEnv) -> JniResult<Self> {
+        const PATH: &str = "android/graphics/Path";
+        let path = env.new_object(PATH, "()V", &[])?;
+        let mut find = |name: &str, form: &str| env.get_method_id(PATH, name, form);
+        Ok(Self {
+            rewind: find("rewind", "()V")?,
+            go: find("moveTo", "(FF)V")?,
+            line: find("lineTo", "(FF)V")?,
+            curve: find("cubicTo", "(FFFFFF)V")?,
+            close: find("close", "()V")?,
+            set_width: env.get_method_id("android/graphics/Paint", "setStrokeWidth", "(F)V")?,
+            path: env.new_global_ref(path)?,
+            brush: Brush::outline(env, "FILL_AND_STROKE")?,
+            round: 0.0,
+        })
+    }
+
+    /// `steps`를 담은 Path와 칠할 Paint.
+    fn load(
+        &mut self,
+        env: &mut JNIEnv,
+        set_color: JMethodID,
+        steps: &[Step],
+        round: f32,
+        color: Color,
+    ) -> JniResult<[jvalue; 2]> {
+        // SAFETY: 모두 `new`가 Path와 Paint에서 찾은, 반환값이 없는 메서드이고 그 형식대로 인자를 넘긴다.
+        unsafe {
+            env.call_method_unchecked(&self.path, self.rewind, VOID, &[])?;
+            for step in steps {
+                let (method, points): (_, &[f32]) = match step {
+                    Step::Move(x, y) => (self.go, &[*x, *y]),
+                    Step::Line(x, y) => (self.line, &[*x, *y]),
+                    Step::Curve(points) => (self.curve, points),
+                    Step::Close => (self.close, &[]),
+                };
+                let mut values = [float(0.0); 6];
+                for (value, point) in values.iter_mut().zip(points) {
+                    *value = float(*point);
+                }
+                env.call_method_unchecked(&self.path, method, VOID, &values[..points.len()])?;
+            }
+            env.call_method_unchecked(&self.path, self.close, VOID, &[])?;
+            if self.round != round {
+                env.call_method_unchecked(&self.brush.paint, self.set_width, VOID, &[float(2.0 * round)])?;
+                self.round = round;
+            }
+        }
+        let paint = dip(env, set_color, &mut self.brush, color)?;
+        Ok([jvalue { l: self.path.as_raw() }, paint])
+    }
 }
 
 struct Methods {
@@ -82,6 +150,7 @@ impl Tools {
         Ok(Self {
             fill: Brush::new(env)?,
             stroke: Brush::stroke(env)?,
+            shapes: Shapes::new(env)?,
             regular: Brush::text(env, 400)?,
             medium: Brush::text(env, 500)?,
             icons,
@@ -129,16 +198,22 @@ impl Brush {
     }
 
     fn stroke(env: &mut JNIEnv) -> JniResult<Self> {
+        let brush = Self::outline(env, "STROKE")?;
+        call(env, &brush.paint, "setStrokeWidth", "(F)V", &[JValue::Float(Icon::STROKE)])?;
+        Ok(brush)
+    }
+
+    /// 끝과 모서리가 둥근 선을 그리는 붓. `style`은 `Paint.Style`의 이름이다.
+    fn outline(env: &mut JNIEnv, style: &str) -> JniResult<Self> {
         let brush = Self::new(env)?;
         for (method, kind, value) in [
-            ("setStyle", "android/graphics/Paint$Style", "STROKE"),
+            ("setStyle", "android/graphics/Paint$Style", style),
             ("setStrokeCap", "android/graphics/Paint$Cap", "ROUND"),
             ("setStrokeJoin", "android/graphics/Paint$Join", "ROUND"),
         ] {
             let value = env.get_static_field(kind, value, format!("L{kind};"))?.l()?;
             call(env, &brush.paint, method, &format!("(L{kind};)V"), &[(&value).into()])?;
         }
-        call(env, &brush.paint, "setStrokeWidth", "(F)V", &[JValue::Float(Icon::STROKE)])?;
         Ok(brush)
     }
 
@@ -293,6 +368,16 @@ impl Canvas for Pen<'_, '_> {
         self.draw(self.tools.canvas.scale, VOID, &[scale, scale]);
         self.draw(self.tools.canvas.path, VOID, &[path, paint]);
         self.draw(self.tools.canvas.restore, VOID, &[]);
+    }
+
+    fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
+        if self.result.is_err() || color.0 >> 24 == 0 {
+            return;
+        }
+        match self.tools.shapes.load(self.env, self.tools.set_color, steps, round, color) {
+            Ok(arguments) => self.draw(self.tools.canvas.path, VOID, &arguments),
+            Err(e) => self.result = Err(e),
+        }
     }
 
     fn picture(&mut self, rect: Rect, radius: f32) {

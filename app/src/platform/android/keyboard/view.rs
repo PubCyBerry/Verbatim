@@ -36,6 +36,8 @@ pub struct View {
     next_frame: JMethodID,
     drawing_time: JMethodID,
     focus: Focus,
+    /// 시스템에 마지막으로 알린, 고리를 띄운 동안 손가락을 받는 자리.
+    footprint: Option<[Rect; 3]>,
     /// 화면 낭독기에 알리는 글과, 이때까지 항목으로 둔다는 시각.
     said: Option<(String, u64)>,
 }
@@ -111,6 +113,7 @@ impl View {
             tools: Tools::new(env)?,
             event: Event::find(env)?,
             focus: Focus::default(),
+            footprint: None,
             said: None,
         })
     }
@@ -134,6 +137,36 @@ impl View {
         call(env, &self.view, "requestApplyInsets", "()V", &[])
     }
 
+    /// 고리를 띄우거나 내려 앱이 쓸 수 있는 자리가 바뀌었으면 시스템이 [`tell_insets`]로 다시 묻게 한다.
+    pub fn follow_ring(&mut self, scene: &Scene) {
+        let footprint = scene.footprint(super::uptime());
+        if self.footprint != footprint {
+            self.footprint = footprint;
+            // 그리는 도중에는 배치를 바꿀 수 없다.
+            super::post(0, |env| {
+                with_keyboard(env, |keyboard, env| {
+                    keyboard.view.request_layout(env)?;
+                    keyboard.watch_caret(env)
+                });
+                Ok(())
+            });
+        }
+    }
+
+    /// 시스템에 고리를 띄웠다고 알렸는지 여부.
+    pub fn is_raised(&self) -> bool {
+        self.footprint.is_some()
+    }
+
+    /// 화면에서 View의 위 끝.
+    pub fn top_on_screen(&self, env: &mut JNIEnv) -> JniResult<f32> {
+        let place = env.new_int_array(2)?;
+        call(env, &self.view, "getLocationOnScreen", "([I)V", &[(&place).into()])?;
+        let mut at = [0; 2];
+        env.get_int_array_region(&place, 0, &mut at)?;
+        Ok(at[1] as f32)
+    }
+
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
     pub fn changed(&mut self, scene: &Scene) {
         let said = self.said.as_ref();
@@ -150,6 +183,46 @@ impl View {
     fn entries(&self, scene: &Scene) -> Vec<Entry> {
         entries(scene, self.said.as_ref())
     }
+}
+
+/// 키보드가 앱을 가리는 높이와 손가락을 받는 자리를 `insets`(`InputMethodService.Insets`)에 적는다. View의 위쪽은 띄운 고리를 그리려고 비워 둔 것이다.
+pub fn tell_insets(env: &mut JNIEnv, insets: &JObject) -> JniResult<()> {
+    // InputMethodService.Insets.TOUCHABLE_INSETS_CONTENT, TOUCHABLE_INSETS_REGION
+    const CONTENT: i32 = 1;
+    const REGION: i32 = 3;
+    let known = super::KEYBOARD.with(|keyboard| {
+        let keyboard = keyboard.try_borrow().ok()?;
+        let Keyboard { view, scene, .. } = keyboard.as_ref()?;
+        Some((view.view.clone(), scene.headroom(), view.footprint))
+    });
+    let Some((view, headroom, footprint)) = known else { return Ok(()) };
+    if !env.call_method(&view, "isShown", "()Z", &[])?.z()? {
+        return Ok(());
+    }
+    let place = env.new_int_array(2)?;
+    call(env, &view, "getLocationInWindow", "([I)V", &[(&place).into()])?;
+    let mut at = [0; 2];
+    env.get_int_array_region(&place, 0, &mut at)?;
+    let top = at[1] + headroom as i32;
+    let covered = top + footprint.map_or(0, |[.., foot]| foot.y as i32);
+    for name in ["contentTopInsets", "visibleTopInsets"] {
+        env.set_field(insets, name, "I", JValue::Int(covered))?;
+    }
+    let Some(footprint) = footprint else {
+        return env.set_field(insets, "touchableInsets", "I", JValue::Int(CONTENT));
+    };
+    let region = env.get_field(insets, "touchableRegion", "Landroid/graphics/Region;")?.l()?;
+    call(env, &region, "setEmpty", "()V", &[])?;
+    for Rect { x, y, w, h } in footprint {
+        // Region.Op.UNION
+        let op = env.get_static_field("android/graphics/Region$Op", "UNION", "Landroid/graphics/Region$Op;")?.l()?;
+        let sides = [x.floor(), y.floor(), (x + w).ceil(), (y + h).ceil()].map(|side| side as i32);
+        let [left, upper, right, lower] = [sides[0] + at[0], sides[1] + top, sides[2] + at[0], sides[3] + top];
+        let sides = [left, upper, right, lower].map(JValue::Int);
+        let [a, b, c, d] = sides;
+        env.call_method(&region, "op", "(IIIILandroid/graphics/Region$Op;)Z", &[a, b, c, d, (&op).into()])?;
+    }
+    env.set_field(insets, "touchableInsets", "I", JValue::Int(REGION))
 }
 
 /// 화면의 크기와 배율을 읽는다. 폭과 시스템이 가리는 폭은 배치할 때 정해진다. 함께 돌려주는 값은 어두운 모드인지 여부다.
@@ -212,9 +285,12 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
         // SAFETY: getDrawingTime()은 long을 돌려준다.
         let now = unsafe { env.call_method_unchecked(&view.view, view.drawing_time, LONG, &[])?.j()? } as u64;
         super::revive::stumble("draw");
+        // 장면은 비워 둔 높이의 아래를 0으로 본다.
+        call(env, &canvas, "translate", "(FF)V", &[JValue::Float(0.0), JValue::Float(scene.headroom())])?;
         let mut pen = Pen::new(env, &canvas, &mut view.tools);
         scene.draw(&mut pen, now);
         pen.finish()?;
+        view.follow_ring(scene);
         if scene.moves(now) {
             // SAFETY: postInvalidateOnAnimation()은 인자와 반환값이 없다.
             unsafe { env.call_method_unchecked(&view.view, view.next_frame, VOID, &[])? };
@@ -232,7 +308,7 @@ extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, _: ji
     with_keyboard(&mut env, |keyboard, _| {
         keyboard.shape.width = width as f32;
         keyboard.scene.resize(keyboard.shape);
-        height = keyboard.scene.height() as i32;
+        height = (keyboard.scene.height() + keyboard.scene.headroom()) as i32;
         Ok(())
     });
     // 크기를 정하지 않고 돌아가면 시스템이 예외를 낸다.
@@ -291,17 +367,20 @@ extern "system" fn on_touch(mut env: JNIEnv, this: JObject, event: JObject) -> j
                 }
                 let index = Event::int(env, &event, methods.index, &[])?;
                 let (id, x, y) = methods.finger(env, &event, index)?;
+                let y = y - keyboard.scene.headroom();
                 keyboard.scene.down(id, x, y, now);
             }
             MOVE => {
                 for index in 0..Event::int(env, &event, methods.count, &[])? {
                     let (id, x, y) = methods.finger(env, &event, index)?;
+                    let y = y - keyboard.scene.headroom();
                     keyboard.scene.drag(id, x, y, now);
                 }
             }
             UP | POINTER_UP => {
                 let index = Event::int(env, &event, methods.index, &[])?;
                 let (id, x, y) = methods.finger(env, &event, index)?;
+                let y = y - keyboard.scene.headroom();
                 if Event::int(env, &event, methods.flags, &[])? & CANCELED != 0 {
                     keyboard.scene.cancel_finger(id, now);
                 } else {
@@ -336,7 +415,7 @@ fn entries(scene: &Scene, said: Option<&(String, u64)>) -> Vec<Entry> {
     let entry = |node: Node| Entry {
         types: node.types,
         more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
-        ..Entry::button(node.target.id(), node.rect, node.label)
+        ..Entry::button(node.target.id(), node.rect.shifted(0.0, scene.headroom()), node.label)
     };
     // 손가락 아래에서는 뒤에 적은 것이 먼저 잡히므로, 키를 가리지 않게 맨 앞에 둔다.
     let note = said.filter(|(_, until)| now < *until).map(|(text, _)| note(text.clone()));
@@ -351,6 +430,7 @@ extern "system" fn on_hover(mut env: JNIEnv, _: JObject, event: JObject) -> jboo
         const EXIT: i32 = 10;
         let methods = keyboard.view.event;
         let action = Event::int(env, &event, methods.action, &[])?;
+        // 화면 낭독기의 항목은 View의 자리로 적혀 있어 그대로 견준다.
         let (_, x, y) = methods.finger(env, &event, 0)?;
         let entries = keyboard.view.entries(&keyboard.scene);
         keyboard.view.focus.hover(&entries, (action != EXIT).then_some((x, y)));

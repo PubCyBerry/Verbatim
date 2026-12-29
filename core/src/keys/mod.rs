@@ -26,7 +26,7 @@ mod words;
 pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
-pub use gesture::{Gestures, Pace, Switch};
+pub use gesture::{Gestures, Grip, Pace, Switch};
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, shifted};
 pub use memory::{Memory, Shared};
 

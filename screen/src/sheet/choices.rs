@@ -6,7 +6,7 @@ use verbatim_core::{
     catalog::{LANGUAGES, Model},
     haptic::Haptic,
     ipc::Command,
-    keys::{Gestures, Hangul, Pace, Switch},
+    keys::{Gestures, Grip, Hangul, Pace, Switch},
     record::Keep,
     settings::{Change, Settings},
     state::State,
@@ -102,6 +102,19 @@ pub fn switch() -> Choices<Switch> {
         detail: |_| String::new(),
         read: |state| state.settings.gestures.switch,
         change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
+        asks: |_, _| None,
+        picked: None,
+        closes: None,
+    }
+}
+
+pub fn grip() -> Choices<Grip> {
+    Choices {
+        title: "한 손에 맞춰 버튼 옮기기",
+        options: Grip::ALL.map(|grip| (grip, grip.label().to_owned())).to_vec(),
+        detail: |_| String::new(),
+        read: |state| state.settings.gestures.grip,
+        change: |settings, grip| Change::Gestures(Gestures { grip, ..settings.gestures }),
         asks: |_, _| None,
         picked: None,
         closes: None,

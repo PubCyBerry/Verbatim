@@ -109,6 +109,8 @@ struct Keyboard {
     hint: String,
     /// 웹의 칸에서, 말한 글이 아직 보이지 않을 때 받은 커서의 자리와 그때 칸에 있던 글.
     spot: Option<Spot>,
+    /// 고리를 띄워 입력란의 자리를 받고 있는지 여부.
+    floats: bool,
     /// 커서의 자리를 알려 달라고 했는지 여부.
     placed: bool,
     /// 다시 열린 웹의 칸이 받아쓰던 칸인지, 커서의 자리가 오기를 기다린다. 그동안 온 결과는 `missed`에 둔다.
@@ -568,6 +570,7 @@ impl Keyboard {
             site: Site::default(),
             hint: String::new(),
             spot: None,
+            floats: false,
             placed: false,
             placing: None,
             struck: None,
@@ -1167,7 +1170,7 @@ impl Keyboard {
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
             // 듣는 동안에는 칸의 글도 함께 알아야 하므로 자리를 다시 묻는다. 그 전에 앱이 멈추면 듣기 전의 자리와 견준다.
-            (self.placed, self.struck) = (false, None);
+            (self.placed, self.floats, self.struck) = (false, false, None);
             self.spot.iter_mut().for_each(|spot| spot.text.clear());
             self.stuck = self.field.web && !self.ours && uptime() - since > SLOW;
             if self.stuck {
@@ -1239,14 +1242,26 @@ impl Keyboard {
         let useful = if self.hears() { unseen } else { !self.closed && !self.field.password };
         // 우리 앱의 칸은 키보드와 같은 스레드라, 물어보면 답을 기다리다 멈춘다.
         let wants = self.field.web && !self.ours && useful;
-        if wants == self.placed {
+        // 고리를 띄우면 입력란과 그 옆의 보내기 버튼을 가리지 않게 입력란의 자리도 받는다.
+        let floats = self.view.is_raised() && !self.ours && !self.closed && !self.field.password;
+        if (wants, floats) == (self.placed, self.floats) {
             return Ok(());
         }
         // InputConnection.CURSOR_UPDATE_IMMEDIATE, CURSOR_UPDATE_MONITOR, CURSOR_UPDATE_FILTER_INSERTION_MARKER
         const WATCH: i32 = 1 | 2 | 1 << 4;
+        // CURSOR_UPDATE_FILTER_EDITOR_BOUNDS
+        const BOUNDS: i32 = 1 << 2;
+        let flags = if floats {
+            WATCH | BOUNDS
+        } else if wants {
+            WATCH
+        } else {
+            0
+        };
+        self.floats = floats;
         let Some(connection) = self.connection(env)? else { return Ok(()) };
         // 받아 주지 않는 앱에서는 자리가 오지 않는다. 그러면 다시 열린 칸을 받아쓰던 칸으로 본다.
-        ask_caret(env.new_global_ref(connection)?, if wants { WATCH } else { 0 });
+        ask_caret(env.new_global_ref(connection)?, flags);
         self.placed = wants;
         if !wants {
             self.spot = None;
@@ -2786,7 +2801,7 @@ impl Keyboard {
         let sent = self.has_sent() || placing.as_ref().is_some_and(|placing| placing.sent);
         let was = placing.and_then(|placing| placing.was).or(self.spot.take());
         let struck = self.struck.is_some_and(|at| uptime() - at < STUCK);
-        self.placed = false;
+        (self.placed, self.floats) = (false, false);
         let renewed = std::mem::take(&mut self.renewed);
         // 마지막 결과를 기다리는 사이에 다시 열었으면 화면을 돌린 것처럼, 글이 그대로 있는지 보고 이어 간다.
         let turned = self.turn.open(uptime());
@@ -3330,6 +3345,16 @@ extern "system" fn on_configure_window(
     }
 }
 
+/// 띄운 고리의 뒤로 앱이 보이고 눌리게, 키보드가 가리는 높이를 직접 알린다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onComputeInsets")]
+extern "system" fn on_compute_insets(mut env: JNIEnv, service: JObject, insets: JObject) {
+    const FORM: &str = "(Landroid/inputmethodservice/InputMethodService$Insets;)V";
+    run_parent(&mut env, &service, "onComputeInsets", FORM, &[(&insets).into()]);
+    if let Err(e) = view::tell_insets(&mut env, &insets) {
+        error!("Verbatim", "keyboard: {}", describe(&mut env, e));
+    }
+}
+
 fn fill_screen(env: &mut JNIEnv, window: &JObject) -> JniResult<()> {
     const MATCH_PARENT: i32 = -1;
     // Gravity.BOTTOM
@@ -3484,6 +3509,18 @@ fn is_lost(env: &mut JNIEnv) -> bool {
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateCursorAnchorInfo")]
 extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, info: JObject) {
+    with_keyboard(&mut env, |keyboard, env| {
+        if keyboard.floats
+            && let Some((top, bottom)) = read_editor(env, &info)?
+        {
+            let base = keyboard.view.top_on_screen(env)? + keyboard.scene.headroom();
+            keyboard.scene.set_editor(top - base, bottom - base);
+            if keyboard.scene.take_dirty() {
+                keyboard.view.invalidate(env)?;
+            }
+        }
+        Ok(())
+    });
     with_keyboard(&mut env, |keyboard, env| match read_caret(env, &info)? {
         Some(caret) if keyboard.placed => keyboard.see_caret(env, caret),
         None if keyboard.placed => {
@@ -3492,6 +3529,24 @@ extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, inf
         }
         _ => Ok(()),
     });
+}
+
+/// 화면에서 입력란의 위 끝과 아래 끝. 알려 주지 않는 앱에서는 `None`이다.
+fn read_editor(env: &mut JNIEnv, info: &JObject) -> JniResult<Option<(f32, f32)>> {
+    let form = "()Landroid/view/inputmethod/EditorBoundsInfo;";
+    let bounds = env.call_method(info, "getEditorBoundsInfo", form, &[])?.l()?;
+    if bounds.is_null() {
+        return Ok(None);
+    }
+    let bounds = env.call_method(&bounds, "getEditorBounds", "()Landroid/graphics/RectF;", &[])?.l()?;
+    if bounds.is_null() {
+        return Ok(None);
+    }
+    let bounds = env.new_object("android/graphics/RectF", "(Landroid/graphics/RectF;)V", &[(&bounds).into()])?;
+    let matrix = env.call_method(info, "getMatrix", "()Landroid/graphics/Matrix;", &[])?.l()?;
+    env.call_method(&matrix, "mapRect", "(Landroid/graphics/RectF;)Z", &[(&bounds).into()])?;
+    let (top, bottom) = (env.get_field(&bounds, "top", "F")?.f()?, env.get_field(&bounds, "bottom", "F")?.f()?);
+    Ok((top.is_finite() && bottom.is_finite() && bottom > top).then_some((top, bottom)))
 }
 
 /// 화면에서 커서가 있는 자리.

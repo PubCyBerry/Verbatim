@@ -1148,22 +1148,11 @@ fn a_comma_takes_one_press() {
 fn the_voice_board_edits_by_hand() {
     let mut phone = Phone::open(PLAIN, 0, "네");
     phone.keys.show(Layer::Voice);
-    phone.type_keys(".< !");
-    assert_eq!(phone.text(), "네 !");
-    phone.down(0, Code::Char('.'));
-    phone.wait(HOLD);
-    phone.up(0, Code::Char('.'));
-    phone.down(0, Code::Delete);
-    phone.wait(REPEAT_AFTER);
-    phone.up(0, Code::Delete);
-    assert_eq!(phone.text(), "네 ");
-    // 글자 판으로는 위의 줄의 버튼으로 돌아가고, 아랫줄에서는 기호 판을 연다.
-    phone.press(Code::Layer(Layer::Symbols));
-    assert_eq!(phone.keys.board().layer, Layer::Symbols);
-    let mut phone = Phone::open(0x2, 0, "");
-    phone.keys.show(Layer::Voice);
-    phone.press(Code::Layer(Layer::Pad));
-    assert_eq!(phone.keys.board().layer, Layer::Pad);
+    phone.press(Code::Delete);
+    assert_eq!(phone.text(), "");
+    // 나머지는 글자 판에서 친다.
+    let codes: Vec<Code> = phone.keys.board().keys().iter().map(|key| key.code).collect();
+    assert_eq!(codes, [Code::Delete, Code::Enter]);
 }
 
 #[test]

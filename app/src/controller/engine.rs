@@ -366,7 +366,7 @@ impl Controller {
         self.view.notice(match count {
             None => "NPU로 모델을 열지 못해 CPU로 열었습니다",
             Some(1) => "이번에는 NPU로 모델을 열지 못해 CPU로 열었습니다",
-            Some(MOST_MISSES) => "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증할 수 있습니다",
+            Some(MOST_MISSES) => "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증하세요",
             Some(_) => return,
         });
     }
