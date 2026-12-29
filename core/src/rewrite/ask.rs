@@ -7,7 +7,7 @@ use super::{
     check::{Refusal, Verdict, judge, translates, without_request},
     diff::diff,
     mask::{Masked, Shape, mask},
-    prompt::Writer,
+    prompt::{CASUAL_FIRST, Writer},
     relay::{echoed, plainly, relayed},
     tone::{self, Manner, manner},
     tongue::tongue,
@@ -191,7 +191,14 @@ impl Ask {
             let order = plainly(relayed(&self.said)?);
             return Some(self.asking(told(self.writer, text, &order, None)));
         }
-        if let Some(manner) = self.lost(first).filter(|_| self.writer.asks_again()) {
+        let lost = self.lost(first);
+        // 생각하는 답은 오래 걸려 다시 묻지 않는다. 처음부터 붙인 지시는 다시 물어도 같은 답이 온다.
+        if lost == Some(Manner::Casual) && self.writer.needs_casual_first() && self.thought.is_none() {
+            let order = format!("{CASUAL_FIRST} {}", self.said);
+            let new = !self.messages.last().is_some_and(|message| message.text.contains(CASUAL_FIRST));
+            return new.then(|| self.asking(order));
+        }
+        if let Some(manner) = lost.filter(|_| self.writer.asks_again()) {
             return Some(self.asking(told(self.writer, text, &self.said, Some(manner.plea()))));
         }
         // 나누라는 지시에 문장을 이으라고 덧붙이면 거꾸로 시키는 것이다.
@@ -308,7 +315,16 @@ fn told(writer: Writer, target: &str, said: &str, more: Option<&str>) -> String 
             .map(str::to_owned)
     };
     let plainer = plainer(said);
+    // "이메일로 써 줘"는 받을 사람에게 맞는 말투로 쓴다. 내용을 바꾸는 지시에는 답의 말투가 달라졌을 때만 붙인다.
+    let casual = writer.needs_casual_first() && only_rewords(said) && kept(target, said) == Some(Manner::Casual);
     let said = plainer.as_deref().unwrap_or(said);
+    let first;
+    let said = if casual {
+        first = format!("{CASUAL_FIRST} {said}");
+        &first
+    } else {
+        said
+    };
     if more.is_none() && tail.is_none() {
         return said.to_owned();
     }
@@ -686,8 +702,16 @@ mod tests {
         let mixed = asked(Writer::Gemma4, "나 내일 못 가. 선생님께는 제가 말씀드릴게요.", "다듬어 줘");
         let answer = mixed.answer("저는 내일 못 가요. 선생님께는 제가 말씀드릴게요.");
         assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Tone)));
-        let raon = asked(Writer::Raon1, text, "다듬어 줘").answer(polite);
+        let ask = asked(Writer::Raon1, text, "다듬어 줘");
+        assert!(last(&ask).ends_with("지시: 친구한테 하는 반말로 다듬어 줘") && ask.again(polite).is_none());
+        let raon = ask.answer(polite);
         assert_eq!((raon.refused, raon.noted), (None, Some(Refusal::Tone)));
+        // 내용을 바꾸는 지시에는 답의 말투가 달라졌을 때 붙인다.
+        let ask = asked(Writer::Raon1, text, "세 권을 두 권으로 고쳐 줘");
+        assert!(last(&ask).ends_with("지시: 세 권을 두 권으로 고쳐 줘"));
+        assert!(last(&ask.again(polite).unwrap()).ends_with("지시: 친구한테 하는 반말로 세 권을 두 권으로 고쳐 줘"));
+        let polite_text = asked(Writer::Raon1, "내일 두 시에 만나요.", "다듬어 줘");
+        assert!(last(&polite_text).ends_with("지시: 다듬어 줘"));
     }
 
     #[test]
