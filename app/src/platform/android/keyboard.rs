@@ -542,6 +542,7 @@ impl Keyboard {
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
         scene.set_number_row(settings.number_row);
+        scene.set_emojis(settings.emojis);
         scene.set_helps(settings.capitals, settings.double_space, uptime());
         scene.set_gestures(settings.gestures, uptime());
         scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, uptime());
@@ -2557,6 +2558,7 @@ impl Keyboard {
 
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
         self.scene.set_number_row(state.settings.number_row);
+        self.scene.set_emojis(state.settings.emojis);
         self.scene.set_helps(state.settings.capitals, state.settings.double_space, uptime());
         self.scene.set_gestures(state.settings.gestures, uptime());
         if let Some(buzzer) = &mut self.buzzer {
@@ -2947,6 +2949,9 @@ impl Keyboard {
         let ask = self.scene.take_ask(uptime());
         self.caution.reopen(&mut self.scene, stays);
         let notice = self.scene.take_notice().filter(|_| stays && (turned || renewed));
+        if !stays {
+            self.scene.move_on();
+        }
         self.scene.open(editor, &before, cursor, enter, voice);
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {

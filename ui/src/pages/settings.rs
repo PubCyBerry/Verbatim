@@ -119,6 +119,12 @@ pub fn SettingsPage() -> impl IntoView {
                         on_change=|on| bridge::change(Change::NumberRow(on))
                     />
                     <SwitchRow
+                        title="이모지 버튼"
+                        detail="키보드의 위쪽 줄에 둡니다"
+                        checked=store.settings(|s| s.emojis)
+                        on_change=|on| bridge::change(Change::Emojis(on))
+                    />
+                    <SwitchRow
                         title="자동 대문자"
                         detail="영어 문장의 첫 글자를 대문자로 적습니다"
                         checked=store.settings(|s| s.capitals)

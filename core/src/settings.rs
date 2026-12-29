@@ -58,6 +58,8 @@ pub struct Settings {
     pub tape: bool,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
+    /// 음성 키보드의 위쪽 줄에 이모지 버튼을 둘지 여부.
+    pub emojis: bool,
     /// 영문 자판에서 문장의 첫 글자를 저절로 대문자로 적을지 여부.
     pub capitals: bool,
     /// 띄어쓰기를 두 번 누르면 마침표를 적을지 여부.
@@ -96,6 +98,7 @@ impl Default for Settings {
             keep: Keep::default(),
             tape: true,
             number_row: true,
+            emojis: false,
             capitals: false,
             double_space: false,
             drop_stop: true,
@@ -126,6 +129,7 @@ pub enum Change {
     Keep(Keep),
     Tape(bool),
     NumberRow(bool),
+    Emojis(bool),
     Capitals(bool),
     DoubleSpace(bool),
     DropStop(bool),
@@ -154,6 +158,7 @@ impl Settings {
             Change::Keep(v) => self.keep = v,
             Change::Tape(v) => self.tape = v,
             Change::NumberRow(v) => self.number_row = v,
+            Change::Emojis(v) => self.emojis = v,
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
             Change::DropStop(v) => self.drop_stop = v,
@@ -244,6 +249,7 @@ impl Settings {
             keep: d.keep,
             tape: d.tape,
             number_row: d.number_row,
+            emojis: d.emojis,
             capitals: d.capitals,
             double_space: d.double_space,
             drop_stop: d.drop_stop,
@@ -384,6 +390,7 @@ mod tests {
             keep: Keep::Week,
             tape: true,
             number_row: true,
+            emojis: false,
             capitals: false,
             double_space: false,
             drop_stop: true,

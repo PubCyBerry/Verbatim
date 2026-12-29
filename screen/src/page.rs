@@ -30,6 +30,8 @@ pub enum PageName {
     Compare,
     /// 설정의 "제스처 및 피드백".
     Gestures,
+    /// 설정의 "자판 및 입력 옵션".
+    Typing,
     /// 설정의 "고급".
     Tuning,
     /// 받아쓰고 있거나 방금 받아쓴 글.
