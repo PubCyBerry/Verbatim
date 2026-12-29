@@ -22,6 +22,9 @@ const BAR_WIDTH: f32 = 3.0;
 /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
 const ARRANGING: &str = "정리하는 중";
 
+/// 할 수 없는 일을 시킨 버튼의 그림에 남기는 진하기.
+const DIM: f32 = 0.3;
+
 /// 띄어쓰기를 미는 동안 두 언어의 이름이 떨어져 있는 거리(dp).
 const APART: f32 = 72.0;
 
@@ -100,9 +103,20 @@ impl Scene {
         if self.mic_above() {
             let button = self.mic_button();
             let pressed = self.touched(Target::Mic, now);
+            let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
             let pill = button.inset(self.dp(4.0)).scaled(mix(1.0, PRESSED_WIDE, pressed));
-            canvas.round_rect(pill, pill.h / 2.0, self.theme.ink.fade(room));
-            canvas.icon(Icon::Mic, pill.center(), self.dp(22.0), self.theme.on_ink.fade(room));
+            let pill = Rect { x: pill.x + aside, ..pill };
+            // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
+            let back = self.theme.ink.mix(self.theme.fill, off);
+            let ink = self.theme.on_ink.mix(self.theme.ink_3, off);
+            canvas.round_rect(pill, pill.h / 2.0, back.fade(room));
+            canvas.icon(Icon::Mic, pill.center(), self.dp(22.0), ink.fade(room));
+            if off > 0.01 {
+                let ((x, y), size) = (pill.center(), self.dp(22.0) * off);
+                // 사선의 옆을 바탕색으로 비워 그림과 붙어 보이지 않게 한다.
+                canvas.icon(Icon::Slash, (x + self.dp(1.7), y - self.dp(1.5)), size, back.fade(room));
+                canvas.icon(Icon::Slash, (x, y), size, ink.fade(room));
+            }
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
             return self.draw_caption(canvas, caption, now);
@@ -121,8 +135,10 @@ impl Scene {
             }
             return self.draw_lines(canvas, text, room_for, ink.fade(room));
         }
-        if self.paste_shown() {
-            let button = self.paste_button();
+        if self.paste_shown() || self.refuses(Target::Paste) {
+            let (dim, aside) = self.refusal(Target::Paste, now);
+            let (room, button) = (room * mix(1.0, DIM, dim), self.paste_button());
+            let button = Rect { x: button.x + aside, ..button };
             self.draw_touch(canvas, button, Target::Paste, now);
             let named = button.w > self.dp(44.0);
             let (x, y) = if named { (button.x + self.dp(20.0), button.center().1) } else { button.center() };
@@ -324,16 +340,18 @@ impl Scene {
         if !self.fix_shown() {
             return;
         }
-        let button = self.fix_button();
+        let (button, (dim, aside)) = (self.fix_button(), self.refusal(Target::Fix, now));
         if !self.voice() {
             self.draw_touch(canvas, button, Target::Fix, now);
-            return canvas.icon(Icon::Fix, button.center(), self.dp(22.0), self.theme.ink_2);
+            let (x, y) = button.center();
+            return canvas.icon(Icon::Fix, (x + aside, y), self.dp(22.0), self.theme.ink_2.fade(mix(1.0, DIM, dim)));
         }
         let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
         let pressed = self.touched(Target::Fix, now);
         let rect = button.scaled(mix(1.0, PRESSED, pressed));
+        let rect = Rect { x: rect.x + aside, ..rect };
         canvas.round_rect(rect, rect.h / 2.0, self.theme.fill.mix(self.theme.press, pressed).fade(fade));
-        canvas.icon(Icon::Fix, rect.center(), self.dp(24.0), self.theme.ink.fade(fade));
+        canvas.icon(Icon::Fix, rect.center(), self.dp(24.0), self.theme.ink.fade(fade * mix(1.0, DIM, dim)));
     }
 
     /// 누른 자리를 나타내는 면.

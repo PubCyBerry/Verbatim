@@ -15,6 +15,7 @@ mod prompt;
 mod read;
 mod relay;
 pub(crate) mod tongue;
+mod wish;
 
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};
@@ -31,7 +32,7 @@ pub fn repeated(target: &str, instruction: &Instruction) -> Option<usize> {
         Instruction::Replace { from, .. } => (from, Tail::Any),
         Instruction::Remove(what) => (what, Tail::Josa),
         Instruction::Each(all) => return all.iter().find_map(|one| repeated(target, one)),
-        Instruction::Undo => return None,
+        Instruction::Undo | Instruction::Clear => return None,
     };
     let count = if read::is_amount(what) { find(target, what, tail).len() } else { 0 };
     (count > 1).then_some(count)
@@ -43,7 +44,7 @@ pub fn is_absent(target: &str, instruction: &Instruction) -> bool {
         Instruction::Replace { from, .. } => read::lacks(target, from),
         Instruction::Remove(what) => read::lacks(target, what),
         Instruction::Each(all) => all.iter().any(|one| is_absent(target, one)),
-        Instruction::Undo => false,
+        Instruction::Undo | Instruction::Clear => false,
     }
 }
 
@@ -101,7 +102,7 @@ mod tests {
             (MEET, "더 공손하게", "?"),
             (MEET, "이 문장을 영어로 바꿔", "?"),
             (MEET, "조금 더 짧은 걸로 바꿔", "?"),
-            (MEET, "다 지워", "?"),
+            (MEET, "다 지워", ""),
             (MEET, "금요일로 바꿔", "?"),
             (MEET, "금요일에 봐요", "?"),
             (MEET, "목요일 말고 다음 날 보자고 해", "?"),
@@ -506,5 +507,36 @@ mod tests {
         let removed = change("회의는 3시 내일", "내일 빼");
         assert_eq!(removed.parts, [Part { was: "내일".to_owned(), now: 14..14 }]);
         assert_eq!(removed.text.len(), 14);
+    }
+
+    #[test]
+    fn a_bare_order_to_delete_clears_the_text() {
+        const TWO: &str = "내일 회의는 3시에 시작합니다. 자료는 미리 읽어 오세요.";
+        for said in [
+            "지워",
+            "지워 줘.",
+            "다 지워 줘",
+            "이거 지워",
+            "이거 다 삭제해 줘",
+            "고른 거 지워",
+            "전부 없애 줘",
+            "싹 지워 봐",
+        ] {
+            assert_eq!(read(said, TWO), Some(Instruction::Clear), "{said}");
+            assert_eq!(say(TWO, said), "", "{said}");
+        }
+        assert_eq!(read("이 문장 지워 줘", "내일 봐요."), Some(Instruction::Clear));
+        // 지울 것을 말했으면 전체가 아니다.
+        for said in [
+            "첫 문장만 지워 줘",
+            "이 문장 지워",
+            "마지막 문장 지워",
+            "3시 지워",
+            "자료 얘기는 다 지워 줘",
+            "줄바꿈 다 없애 줘",
+        ] {
+            assert_ne!(read(said, TWO), Some(Instruction::Clear), "{said}");
+        }
+        assert_eq!(read("원래대로 돌려", TWO), Some(Instruction::Undo));
     }
 }

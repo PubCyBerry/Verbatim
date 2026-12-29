@@ -10,6 +10,7 @@ use super::{
     prompt::Writer,
     relay::{echoed, plainly, relayed},
     tongue::tongue,
+    wish::plainer,
 };
 
 /// 모델과 생각의 설정이 같으면 늘 같은 앞부분. 묻기 전에 미리 읽어 둘 수 있다.
@@ -282,8 +283,12 @@ fn told(writer: Writer, target: &str, said: &str, more: Option<&str>) -> String 
         // 말투를 바꾸면서 여러 줄을 한 줄로 잇는다.
         Some("줄바꿈은 그대로 둬".to_owned())
     } else {
-        (only_shortens(said) && is_casual(target)).then(|| "반말로 써 줘".to_owned())
+        // 메일은 받는 사람에게 맞는 말투로 쓴다.
+        let keeps = only_shortens(said) || plainer(said).is_some_and(|told| !told.contains("이메일"));
+        (keeps && is_casual(target)).then(|| "반말로 써 줘".to_owned())
     };
+    let plainer = plainer(said);
+    let said = plainer.as_deref().unwrap_or(said);
     if more.is_none() && tail.is_none() {
         return said.to_owned();
     }

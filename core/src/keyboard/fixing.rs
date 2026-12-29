@@ -65,6 +65,11 @@ pub enum Miss {
 }
 
 impl Miss {
+    /// 누른 버튼이 어두워지는 것만으로 알 수 있는지 여부. 고칠 것이나 바꿀 것이 없었을 뿐이고, 사용자가 달리 할 일이 없다.
+    pub fn is_plain(&self) -> bool {
+        matches!(self, Self::Silent | Self::Empty | Self::Unreadable | Self::Unchanged | Self::Nothing)
+    }
+
     /// 사용자에게 알리는 글.
     pub fn text(&self) -> String {
         match self {
@@ -425,7 +430,7 @@ impl Fixing {
             Instruction::Undo => return Ok(Outcome::Undo),
             Instruction::Replace { from, .. } => from,
             Instruction::Remove(what) => what,
-            Instruction::Each(_) => &said,
+            Instruction::Each(_) | Instruction::Clear => &said,
         };
         let Some(change) = rewrite::apply(&self.target, &instruction) else {
             if rewrite::is_absent(&self.target, &instruction) {
@@ -455,6 +460,7 @@ fn summary(instruction: &Instruction, count: usize) -> String {
         }
         Instruction::Remove(what) => format!("{what}{places} 뺌"),
         Instruction::Each(_) => format!("{count}곳 바꿈"),
+        Instruction::Clear => "지움".to_owned(),
         Instruction::Undo => "되돌림".to_owned(),
     }
 }

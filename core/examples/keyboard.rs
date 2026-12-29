@@ -330,9 +330,14 @@ impl Show {
             row(scene);
             open(scene, &[Code::Char('ㅎ'), Code::Char('ㅗ'), Code::Char('ㅣ')]);
         });
-        self.add("마이크: 알림", 0x1, false, &[500], |scene| {
+        self.add("마이크: 쓸 수 없음", 0x81, false, &[1000, 1060, 1140, 2000], |scene| {
             row(scene);
-            scene.notify("비밀번호 칸에서는 받아쓰지 않습니다".to_owned(), 0);
+            scene.set_fixable(false, false);
+            scene.wait_again(1000);
+        });
+        self.add("마이크: 고칠 글 없음", 0x1, false, &[1000, 1040, 1100, 1160, 1500], |scene| {
+            row(scene);
+            scene.refuse(Target::Fix, 1000);
         });
         self.add("마이크: 자판에서 듣기", 0x1, false, late, |scene| {
             row(scene);
