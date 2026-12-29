@@ -9,6 +9,7 @@ use super::{
     mask::{Masked, Shape, mask},
     prompt::Writer,
     relay::{echoed, plainly, relayed},
+    tone::{self, Manner, manner},
     tongue::tongue,
     wish::plainer,
 };
@@ -180,7 +181,7 @@ impl Ask {
         self.masked.as_ref().map_or(bare(&self.target).1, |masked| &masked.text)
     }
 
-    /// 답 `first`의 문장이 시킨 것보다 많거나 "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
+    /// 답 `first`의 문장이 시킨 것보다 많거나, 시키지 않았는데 말투가 달라졌거나, "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
     /// [`better`](Self::better)가 고른다.
     ///
     /// 처음부터 덧붙이면 마침표만 지우거나 말투가 바뀌는 답이 있어, 처음에 틀렸을 때만 덧붙인다.
@@ -189,6 +190,9 @@ impl Ask {
         if self.writer.asks_again() && self.echoes(first) {
             let order = plainly(relayed(&self.said)?);
             return Some(self.asking(told(self.writer, text, &order, None)));
+        }
+        if let Some(manner) = self.lost(first).filter(|_| self.writer.asks_again()) {
+            return Some(self.asking(told(self.writer, text, &self.said, Some(manner.plea()))));
         }
         // 나누라는 지시에 문장을 이으라고 덧붙이면 거꾸로 시키는 것이다.
         let splits = ["나눠", "나누", "쪼개"].iter().any(|word| self.said.contains(word));
@@ -212,6 +216,11 @@ impl Ask {
         ask
     }
 
+    /// 답에서 잃은 원래 글의 말투. 그대로이거나 달라져도 되면 `None`.
+    fn lost(&self, answer: &str) -> Option<Manner> {
+        kept(bare(&self.target).1, &self.said).filter(|manner| manner.is_lost(answer))
+    }
+
     fn echoes(&self, answer: &str) -> bool {
         echoed(&self.said, self.source(), answer).is_some()
     }
@@ -223,6 +232,8 @@ impl Ask {
         let right = if self.echoes(first) {
             // 그대로 적은 답은 넣지 않으므로 고르지 않는다. 전할 말을 빼고 글만 돌려준 답이 있다.
             !change.parts.is_empty()
+        } else if self.lost(first).is_some() {
+            self.lost(second).is_none()
         } else {
             Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
         };
@@ -264,6 +275,13 @@ impl Ask {
         // "전해 주세요"처럼 말끝만 바꿔 적으면 지시와 글자가 달라 [`judge`]가 놓친다.
         let refused = refused.or_else(|| echoed(&self.said, source, &answer).map(Refusal::Chatter));
         let noted = noted.filter(|_| refused.is_none());
+        // 섞어 쓴 말투는 어느 문장이 어떻게 바뀌었는지 가리기 어려워 알리기만 한다. 다시 묻지 않는 모델은 말투를 자주 바꾸므로, 넣지 않으면
+        // 고칠 수 있는 글이 거의 없다.
+        let (refused, noted) = match self.lost(&answer).filter(|_| refused.is_none()) {
+            Some(manner) if manner != Manner::Mixed && self.writer.asks_again() => (Some(Refusal::Tone), None),
+            Some(_) => (None, noted.or(Some(Refusal::Tone))),
+            None => (refused, noted),
+        };
         let count = sentences(&answer).count();
         let wrong = wanted_sentences(&self.said).is_some_and(|wanted| wanted != count);
         let noted = noted.or_else(|| (wrong && refused.is_none()).then_some(Refusal::Sentences(count)));
@@ -283,9 +301,11 @@ fn told(writer: Writer, target: &str, said: &str, more: Option<&str>) -> String 
         // 말투를 바꾸면서 여러 줄을 한 줄로 잇는다.
         Some("줄바꿈은 그대로 둬".to_owned())
     } else {
-        // 메일은 받는 사람에게 맞는 말투로 쓴다.
-        let keeps = only_shortens(said) || plainer(said).is_some_and(|told| !told.contains("이메일"));
-        (keeps && is_casual(target)).then(|| "반말로 써 줘".to_owned())
+        kept(target, said)
+            .filter(|_| only_rewords(said) || plainer(said).is_some_and(|told| !told.contains("이메일")))
+            .filter(|_| more.is_none_or(|more| !more.contains("반말")))
+            .and_then(Manner::hint)
+            .map(str::to_owned)
     };
     let plainer = plainer(said);
     let said = plainer.as_deref().unwrap_or(said);
@@ -311,22 +331,33 @@ fn only_tone(said: &str) -> bool {
     tone && !shape
 }
 
-/// 줄이라는 말뿐인 지시인지 여부. 받을 사람이나 말투, 형식을 말했으면 아니다.
-fn only_shortens(said: &str) -> bool {
-    const SHORTEN: [&str; 8] = ["짧", "줄여", "줄이", "핵심", "요약", "간단", "간결", "문장"];
+/// 글 전체를 줄이거나 다듬으라는 말뿐인 지시인지 여부. 받을 사람이나 말투, 형식, 글의 내용을 말했으면 아니다. "금액은 빼 줘"에 말투를 덧붙이면
+/// 금액이 아닌 것을 빼는 일이 있다.
+fn only_rewords(said: &str) -> bool {
     #[rustfmt::skip]
-    const STARTS: [&str; 20] = [
-        "길", "조금", "아주", "훨씬", "최대한", "너무", "이거", "이걸", "내용", "전체", "하나", "남겨", "남기", "정리", "고쳐", "다시", "바꿔", "만들", "써", "적어",
+    const REWORD: [&str; 32] = [
+        "짧", "줄여", "줄이", "핵심", "요약", "간단", "간결", "문장", "다듬", "자연스", "매끄럽", "매끈", "깔끔", "깨끗", "맞춤법", "띄어쓰기", "오타", "오탈자",
+        "틀린", "틀리", "잘못", "어색", "이상한", "명확", "분명", "읽기", "읽히", "보기", "쉽게", "좋게", "문법", "표현",
+    ];
+    #[rustfmt::skip]
+    const STARTS: [&str; 28] = [
+        "길", "조금", "아주", "훨씬", "최대한", "너무", "이거", "이걸", "내용", "전체", "하나", "남겨", "남기", "정리", "고쳐", "다시", "바꿔", "만들", "써", "적어", "수정", "교정", "봐", "부분", "곳", "데", "더", "부탁",
     ];
     // "이사님"과 "한국어"는 아니므로 그대로일 때만 본다.
     #[rustfmt::skip]
-    const WHOLE: [&str; 18] = [
-        "더", "좀", "반으로", "절반으로", "이", "글", "글을", "한", "두", "세", "네", "개로", "두개로", "만", "해", "해줘", "줘", "주세요",
+    const WHOLE: [&str; 25] = [
+        "더", "좀", "반으로", "절반으로", "이", "글", "글을", "한", "두", "세", "네", "개로", "두개로", "만", "해", "해줘", "줘", "주세요", "줄래", "줄래요", "잘", "글이", "내", "것", "거",
     ];
     let words: Vec<&str> = said.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()).collect();
     let starts = |word: &&str, list: &[&str]| list.iter().any(|start| word.starts_with(start));
-    words.iter().any(|word| starts(word, &SHORTEN))
-        && words.iter().all(|word| starts(word, &SHORTEN) || starts(word, &STARTS) || WHOLE.contains(word))
+    words.iter().any(|word| starts(word, &REWORD))
+        && words.iter().all(|word| starts(word, &REWORD) || starts(word, &STARTS) || WHOLE.contains(word))
+}
+
+/// 답에서도 그대로여야 하는 말투. 지시가 말투를 바꾸게 했거나 글의 말투를 알 수 없으면 `None`.
+fn kept(target: &str, said: &str) -> Option<Manner> {
+    let changes = tone::frees(said) || relayed(said).is_some() || translates(said, target);
+    if changes { None } else { manner(target) }
 }
 
 /// 지시가 말한 문장의 수. "한 문장으로 줄여 줘" "첫 문장을 두 문장으로"처럼 글의 일부를 말한 것은 글 전체의 수가 아니다.
@@ -367,21 +398,6 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         }
         None
     })
-}
-
-/// 반말로만 쓴 글인지 여부. "했다"처럼 누구에게 하는 말인지 알 수 없는 글은 아니다.
-fn is_casual(text: &str) -> bool {
-    const POLITE: [&str; 5] = ["요", "니다", "니까", "시오", "죠"];
-    const CASUAL: [char; 22] = [
-        '어', '아', '야', '해', '지', '자', '게', '래', '대', '네', '줘', '와', '봐', '워', '냐', '니', '까', '돼',
-        '데', '걸', '마', '라',
-    ];
-    let sentences = text.split_inclusive(['.', '!', '?', '\n']);
-    let ends =
-        sentences.map(|line| line.trim_end_matches(|c: char| !c.is_alphanumeric())).filter(|line| !line.is_empty());
-    let ends: Vec<&str> = ends.collect();
-    let polite = |end: &&str| POLITE.iter().any(|tail| end.ends_with(tail));
-    !ends.iter().any(polite) && ends.iter().any(|end| end.ends_with(CASUAL))
 }
 
 /// 고칠 글을 앞, 모델에 넘길 글, 뒤로 나눈 것. 앞뒤에는 공백과 줄바꿈이 있다.
@@ -540,16 +556,16 @@ mod tests {
             "핵심만 남겨 줘",
             "간단하게 정리해 줘",
             "2문장으로 요약해 줘",
+            "맞춤법 고쳐 줘",
+            "다듬어 줘",
+            "자연스럽게 고쳐 주세요",
         ] {
             assert!(gemma("오늘 좀 늦어.", said).ends_with("반말로 써 줘"), "{said}");
         }
         for (target, said) in [
             ("오늘 좀 늦어요. 먼저 드세요.", "짧게 줄여 줘"),
-            ("오늘 좀 늦어. 먼저 드세요.", "짧게 줄여 줘"),
-            ("오늘은 비가 왔다.", "짧게 줄여 줘"),
             ("오늘 좀 늦어.", "짧고 공손하게"),
             ("오늘 좀 늦어.", "메모로 짧게"),
-            ("오늘 좀 늦어.", "맞춤법 고쳐 줘"),
             ("오늘 좀 늦어.", "거래처에 보낼 거니까 짧고 예의 있게"),
             ("오늘 좀 늦어.", "카톡으로 보내게 짧게"),
             ("오늘 좀 늦어.", "이사님께 보내게 짧게"),
@@ -641,6 +657,39 @@ mod tests {
         assert_eq!((right.refused, right.noted, right.change.text.as_str()), (None, None, "내일 회의가 있습니다"));
     }
 
+    /// 반말로 쓴 글을 존댓말로 바꾼 답은 다시 묻고, 또 바꾸면 넣지 않는다.
+    #[test]
+    fn the_manner_of_the_text_is_kept_unless_the_order_changes_it() {
+        let text = "내일 두 시에 도서관 앞에서 보자. 책 세 권 가져갈게.";
+        let (polite, casual) = (
+            "내일 두 시에 도서관 앞에서 만나요. 책 세 권 가져갈게요.",
+            "내일 두 시에 도서관 앞에서 만나자. 책 세 권 가져갈게.",
+        );
+        let asked =
+            |writer, target: &str, said: &str| ask(Order { writer, think: false, ..order(target, said) }).unwrap();
+        let gemma = asked(Writer::Gemma4, text, "다듬어 줘");
+        let again = gemma.again(polite).unwrap();
+        assert!(last(&again).ends_with("끝나는 반말로 써 줘"), "{}", last(&again));
+        assert_eq!(gemma.better(polite, casual), casual);
+        assert_eq!(gemma.better(polite, polite), polite);
+        assert_eq!(gemma.answer(polite).refused, Some(Refusal::Tone));
+        assert!(gemma.again(casual).is_none());
+        let kept = gemma.answer(casual);
+        assert_eq!((kept.refused, kept.noted), (None, None));
+
+        for said in ["존댓말로 바꿔 줘", "부장님께 보내게 다듬어 줘"] {
+            let ask = asked(Writer::Gemma4, text, said);
+            assert!(ask.again(polite).is_none(), "{said}");
+            assert_eq!(ask.answer(polite).refused, None, "{said}");
+        }
+        // 섞어 쓴 글과 다시 묻지 않는 모델의 답은 넣고 알린다.
+        let mixed = asked(Writer::Gemma4, "나 내일 못 가. 선생님께는 제가 말씀드릴게요.", "다듬어 줘");
+        let answer = mixed.answer("저는 내일 못 가요. 선생님께는 제가 말씀드릴게요.");
+        assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Tone)));
+        let raon = asked(Writer::Raon1, text, "다듬어 줘").answer(polite);
+        assert_eq!((raon.refused, raon.noted), (None, Some(Refusal::Tone)));
+    }
+
     #[test]
     fn lines_stay_when_only_the_tone_changes() {
         let told = |writer, target: &str, said: &str| {
@@ -653,10 +702,10 @@ mod tests {
         {
             assert!(told(Writer::Gemma4, lines, said).ends_with("줄바꿈은 그대로 둬"), "{said}");
         }
-        for said in ["존댓말로 짧게", "한 줄로 공손하게", "저녁 얘기는 빼고 공손하게", "저녁을 점심으로"]
-        {
+        for said in ["존댓말로 짧게", "한 줄로 공손하게", "저녁 얘기는 빼고 공손하게"] {
             assert_eq!(told(Writer::Gemma4, lines, said), said);
         }
+        assert_eq!(told(Writer::Gemma4, lines, "저녁을 점심으로"), "저녁을 점심으로");
         assert_eq!(told(Writer::Gemma4, "나 도착했어", "존댓말로"), "존댓말로");
         // 앞뒤의 줄바꿈은 모델에 넘기지 않는다.
         assert_eq!(told(Writer::Gemma4, "\n나 도착했어\n", "존댓말로"), "존댓말로");

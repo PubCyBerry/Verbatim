@@ -38,8 +38,8 @@ impl Writer {
         !matches!(self, Self::Gemma4)
     }
 
-    /// 반말로 쓴 글을 줄일 때 반말로 쓰라고 덧붙일지 여부. Gemma 4는 그러지 않으면 보고서 말투로 바꾸는 때가 많다. 다른 모델에서는
-    /// 재지 않았다.
+    /// 지시가 말투를 말하지 않으면 고칠 글의 말투를 알려 줄지 여부. Gemma 4는 그러지 않으면 반말을 존댓말로 바꾸는 때가 많다. 다른 모델은
+    /// 알려 줘도 거의 나아지지 않았다(Raon-1 nano, 생각 끔).
     pub(super) fn needs_tone(self) -> bool {
         matches!(self, Self::Gemma4)
     }
