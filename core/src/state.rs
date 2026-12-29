@@ -420,6 +420,11 @@ impl Transfer {
     fn left(self) -> u64 {
         self.total_bytes.saturating_sub(self.done_bytes)
     }
+
+    /// 받은 비율(%).
+    pub fn percent(self) -> u8 {
+        (self.done_bytes * 100 / self.total_bytes.max(1)).min(100) as u8
+    }
 }
 
 /// 파일을 받다가 기다리는 까닭.
@@ -644,21 +649,24 @@ impl Second {
 pub enum TidyNeed {
     /// 이 일에 쓰는 언어 모델을 받지 않았다.
     Download,
+    /// 언어 모델을 받고 있다. 받은 비율(%)이다.
+    Downloading(u8),
     /// 다른 언어 모델을 골랐다.
     Choose,
 }
 
 impl TidyNeed {
-    /// 설정의 줄에 적는, 해야 하는 일.
-    pub fn label(self) -> &'static str {
+    /// 설정의 줄에 적는, 해야 하는 일이나 하고 있는 일.
+    pub fn label(self) -> String {
         match self {
-            Self::Download => "받기",
-            Self::Choose => "고르기",
+            Self::Download => "받기".to_owned(),
+            Self::Downloading(percent) => format!("{percent}%"),
+            Self::Choose => "고르기".to_owned(),
         }
     }
 
-    /// 그 줄의 제목. [`Model::tidier`]의 이름이 들어 있다.
-    pub const TITLE: &str = "Gemma 4 E2B로 더 정리하기";
+    /// 그 줄의 제목.
+    pub const TITLE: &str = "언어 모델로 더 정리하기";
 
     /// 제목 아래의 설명. 앱에서 받아쓴 글에는 언어 모델을 쓰지 않는다.
     pub const DETAIL: &str = "음성 키보드로 말한 글에만 씁니다";
@@ -746,7 +754,10 @@ impl State {
         let model = Model::tidier();
         match () {
             () if !self.settings.clean => None,
-            () if !self.model(model).file.installed => Some(TidyNeed::Download),
+            () if !self.model(model).file.installed => {
+                let transfer = [model].iter().chain(&catalog::WRITERS).find_map(|&one| self.model(one).file.transfer);
+                Some(transfer.map_or(TidyNeed::Download, |transfer| TidyNeed::Downloading(transfer.percent())))
+            }
             () if self.settings.writer != model => Some(TidyNeed::Choose),
             () => None,
         }
@@ -1023,7 +1034,15 @@ mod tests {
         let mut state = State::new(Settings::default());
         assert!(state.settings.clean && !state.tidies());
         assert_eq!(state.tidy_need().unwrap().label(), "받기");
-        assert!(TidyNeed::TITLE.starts_with(Model::tidier().name));
+        // 받는 중이면 받으라고 하지 않는다.
+        let transfer = |done_bytes| Some(Transfer { done_bytes, total_bytes: 1_000, ..Transfer::default() });
+        for (done, label) in [(0, "0%"), (429, "42%"), (1_000, "100%")] {
+            state.model_mut(Model::tidier()).file.transfer = transfer(done);
+            assert_eq!(state.tidy_need().unwrap().label(), label);
+        }
+        state.model_mut(Model::tidier()).file.transfer = Some(Transfer::default());
+        assert_eq!(state.tidy_need(), Some(TidyNeed::Downloading(0)));
+        state.model_mut(Model::tidier()).file.transfer = None;
         // 다른 언어 모델만 받았을 때도 받을 것을 알린다.
         let other = Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap();
         state.model_mut(other).file.installed = true;

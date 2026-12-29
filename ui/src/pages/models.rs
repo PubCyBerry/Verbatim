@@ -24,8 +24,8 @@ use crate::{
 /// PC에서 모델의 encoder를 NPU용으로 변환해 기기에 넣는 방법을 적은 문서.
 const NPU_GUIDE_URL: &str = "https://github.com/PubCyBerry/Verbatim/blob/main/tools/npu/README.md";
 
-/// 받아쓴 글을 저절로 다듬는 모델의 줄.
-pub const TIDIER: &str = "tidier";
+/// 언어 모델의 묶음이 시작하는 곳.
+pub const WRITERS: &str = "writers";
 
 #[component]
 pub fn ModelsPage() -> impl IntoView {
@@ -47,7 +47,7 @@ pub fn ModelsPage() -> impl IntoView {
                 <div class="list">{row(catalog::DIARIZER)}</div>
             </section>
             <section class="section">
-                <h2 class="t-caption ink-2">"글 고치기"</h2>
+                <h2 id=WRITERS class="t-caption ink-2">"언어 모델"</h2>
                 <div class="list">{catalog::WRITERS.map(row).collect_view()}</div>
             </section>
             <p class="t-caption ink-3">"전사 시간은 Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간입니다."</p>
@@ -98,7 +98,7 @@ fn ModelRow(model: Model, opened: RwSignal<Option<Model>>) -> impl IntoView {
         _ => view! { <Specs model device /> }.into_any(),
     };
     view! {
-        <button id=(model == Model::tidier()).then_some(TIDIER) on:click=move |_| opened.set(Some(model))>
+        <button on:click=move |_| opened.set(Some(model))>
             <span class="line">
                 <span class="meta grow">
                     <span class="t-head">{model.name}</span>

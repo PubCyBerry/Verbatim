@@ -26,8 +26,8 @@ const ICON: f32 = 24.0;
 /// 음성 파일이나 녹음을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
 const LATER: &str = "모델을 바꾸면 지금 하는 받아쓰기가 끝난 뒤에 바뀝니다";
 
-/// 글 고치기의 모델을 고르는 데 도움이 되는 글.
-const LIGHTER: &str = "메모리가 모자라 Gemma 4 E2B를 열지 못하면 Raon-1 nano를 쓰세요. 메모리를 덜 쓰지만 더 느리고, 자동 포맷에는 쓰이지 않습니다.";
+/// 언어 모델의 묶음이 시작하는 곳.
+pub const WRITERS: Id = Id("section", 2);
 
 #[derive(Default)]
 pub struct Models {
@@ -45,20 +45,17 @@ impl Page for Models {
             stack.block(vec![row], &mut self.living, room);
         }
         let mut number = 0;
-        for (title, models) in
-            [("음성 인식", &catalog::ALL[..]), ("화자 구분", &[catalog::DIARIZER]), ("글 고치기", &catalog::WRITERS)]
-        {
+        let groups =
+            [("음성 인식", &catalog::ALL[..]), ("화자 구분", &[catalog::DIARIZER]), ("언어 모델", &catalog::WRITERS)];
+        for (group, (title, models)) in (0..).zip(groups) {
             stack.space(32.0, room);
             let (at, color) = ((stack.left, stack.y), room.colors.ink_2);
-            let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
+            let item = text(Id("section", group), title, at, CAPTION, color, room).node(Role::Heading, title);
             stack.y += item.rect.h + room.dp(8.0);
             stack.items.push(item);
             // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
-            if number == 0 && data.state.importing.is_some() {
+            if group == 0 && data.state.importing.is_some() {
                 stack.words(Id::one("later"), LATER, CAPTION, room.colors.ink_2, room);
-            }
-            if models[0] == catalog::DEFAULT_WRITER {
-                stack.words(Id::one("lighter"), LIGHTER, CAPTION, room.colors.ink_2, room);
             }
             for (i, &model) in models.iter().enumerate() {
                 self.row(model, number, i + 1 < models.len(), data, &mut stack, room);
@@ -70,11 +67,6 @@ impl Page for Models {
         stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
         stack.finish(room)
     }
-}
-
-/// `model`의 줄.
-pub fn row_of(model: Model) -> Id {
-    Id("model", catalog::every().position(|one| one == model).expect("every model is listed") as u64)
 }
 
 impl Models {
