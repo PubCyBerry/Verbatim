@@ -1,16 +1,10 @@
-//! 회의가 끝난 것 같은지 정한다. 앱에서 마이크로 받아쓸 때만 쓴다.
+//! 녹음을 끝낼지 언제 묻고 언제 멈출지 정한다. 앱에서 마이크로 받아쓸 때만 쓴다.
 //!
 //! 말이 멈춘 때와 휴대폰이 흔들린 크기만 받는다. 시각은 듣기 시작한 때부터 잰 ms이고 밖에서 준다.
 
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
-
-/// 말이 이만큼 없으면 끝난 것 같다고 본다.
-pub const QUIET: u64 = 2 * MINUTE;
-
-/// 이만큼 답이 없으면 끝낸다.
-pub const ANSWER: u64 = 3 * MINUTE;
 
 /// "계속"을 누르면 같은 까닭으로 이만큼 묻지 않는다.
 pub const HUSHED: u64 = 10 * MINUTE;
@@ -35,34 +29,47 @@ const WALKING: f32 = 0.7;
 /// 흔들림을 이만큼 받지 못하면 앞에 모은 것을 버린다.
 const LOST: u64 = 15_000;
 
-/// "회의가 끝난 것 같으면" 할 일.
+/// "녹음 자동 종료". 말이 이만큼 없으면 녹음을 끝낼지 묻고, 답이 없으면 일시정지한다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Ending {
-    /// 묻고, 답이 없으면 일시정지한다. 쉬는 시간이었으면 이어서 받아쓸 수 있다.
     #[default]
-    Pause,
-    Ask,
+    TwoMinutes,
+    FiveMinutes,
+    TenMinutes,
+    /// 걷는 것도 보지 않는다. 0.11.0의 "묻기만"도 저절로 멈추지 않게 고른 것이므로 이것으로 읽는다.
+    #[serde(alias = "ask")]
     Never,
 }
 
 impl Ending {
-    pub const ALL: [Self; 3] = [Self::Pause, Self::Ask, Self::Never];
+    pub const ALL: [Self; 4] = [Self::TwoMinutes, Self::FiveMinutes, Self::TenMinutes, Self::Never];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pause => "묻고 멈추기",
-            Self::Ask => "묻기만",
+            Self::TwoMinutes => "2분",
+            Self::FiveMinutes => "5분",
+            Self::TenMinutes => "10분",
             Self::Never => "하지 않음",
+        }
+    }
+
+    /// 말이 없는 것을 기다리는 시간(ms). 묻지 않으면 `None`.
+    fn quiet(self) -> Option<u64> {
+        match self {
+            Self::TwoMinutes => Some(2 * MINUTE),
+            Self::FiveMinutes => Some(5 * MINUTE),
+            Self::TenMinutes => Some(10 * MINUTE),
+            Self::Never => None,
         }
     }
 }
 
-/// 회의가 끝났는지 묻고 있는 것.
+/// 녹음을 끝낼지 묻고 있는 것.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
-    /// 답이 없으면 멈출 때(epoch ms). 묻기만 하면 `None`.
-    pub stops_at: Option<u64>,
+    /// 답이 없으면 멈출 때(epoch ms).
+    pub stops_at: u64,
 }
 
 /// 멈출 때를 알리는 글. 예: "오후 3:24에 멈춥니다"
@@ -71,13 +78,31 @@ pub fn stops_note(hour: u32, minute: u32) -> String {
     format!("{half} {hour}:{minute:02}에 멈춥니다")
 }
 
-/// 끝난 것 같다고 본 까닭.
+/// 묻는 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// 말이 없다.
     Quiet,
     /// 놓여 있던 휴대폰을 들고 걷는다.
     Walking,
+}
+
+impl Reason {
+    /// 이만큼 답이 없으면 일시정지한다(ms). 걷는 동안에는 말하고 있어도 물으므로 알아차릴 시간을 더 준다.
+    pub fn answer(self) -> u64 {
+        match self {
+            Self::Quiet => MINUTE,
+            Self::Walking => 3 * MINUTE,
+        }
+    }
+
+    /// 멈춘 뒤에 알리는 글.
+    pub fn stopped(self) -> &'static str {
+        match self {
+            Self::Quiet => "말이 없어 녹음을 멈췄습니다",
+            Self::Walking => "이동 중이라 녹음을 멈췄습니다",
+        }
+    }
 }
 
 /// 할 일.
@@ -91,16 +116,16 @@ pub enum Action {
     },
     /// 물은 뒤에 다시 말해 묻기를 거둔다.
     TakeBack,
-    /// 답이 없으므로 일시정지한다.
-    Pause,
+    /// 답이 없으므로 일시정지한다. 물은 까닭이다.
+    Pause(Reason),
 }
 
 #[derive(Debug, Default)]
 pub struct Watch {
     /// 말하는 중인지 여부.
     talking: bool,
-    /// 마지막으로 말이 끝난 때. 아직 말이 없었으면 `None`.
-    spoke: Option<u64>,
+    /// 마지막으로 말이 끝난 때. 아직 말이 없었으면 듣기 시작한 때인 0이다.
+    spoke: u64,
     /// 이때까지는 말이 없었는지 알 수 없다. 마이크가 막혀 있던 동안이다.
     unsure: u64,
     /// 최근의 흔들림. 때와 크기다.
@@ -120,7 +145,7 @@ impl Watch {
 
     /// 말이 끝났다.
     pub fn talked(&mut self, now: u64) {
-        (self.talking, self.spoke) = (false, Some(now));
+        (self.talking, self.spoke) = (false, now);
     }
 
     /// 말로 보았던 것이 말이 아니었다.
@@ -156,22 +181,20 @@ impl Watch {
 
     /// 1초마다 부른다.
     pub fn look(&mut self, now: u64, ending: Ending) -> Action {
-        if ending == Ending::Never {
+        let Some(quiet) = ending.quiet() else {
             return if self.asked.take().is_some() { Action::TakeBack } else { Action::Nothing };
-        }
+        };
         if let Some((reason, asked)) = self.asked {
-            if reason == Reason::Quiet && self.spoke.is_some_and(|spoke| spoke > asked) {
+            if reason == Reason::Quiet && self.spoke > asked {
                 self.asked = None;
                 return Action::TakeBack;
             }
             // 묻자마자 말하기 시작했으면 말이 끝날 때까지 기다린다.
             let waits = reason == Reason::Quiet && self.talking;
-            let over = now.saturating_sub(asked) >= ANSWER && ending == Ending::Pause && !waits;
-            return if over { Action::Pause } else { Action::Nothing };
+            let over = now.saturating_sub(asked) >= reason.answer() && !waits;
+            return if over { Action::Pause(reason) } else { Action::Nothing };
         }
-        // 회의가 시작하기를 기다리는 동안에는 묻지 않는다.
-        let Some(spoke) = self.spoke else { return Action::Nothing };
-        let found = [(Reason::Walking, self.walked()), (Reason::Quiet, self.fell_quiet(now, spoke))];
+        let found = [(Reason::Walking, self.walked()), (Reason::Quiet, self.fell_quiet(now, quiet))];
         let mut found = found.into_iter().filter_map(|(reason, at)| Some((reason, at?)));
         let Some((reason, at)) = found.find(|(reason, _)| now >= self.hushed[*reason as usize]) else {
             return Action::Nothing;
@@ -180,8 +203,9 @@ impl Watch {
         Action::Ask { reason, at }
     }
 
-    fn fell_quiet(&self, now: u64, spoke: u64) -> Option<u64> {
-        (!self.talking && now.saturating_sub(spoke.max(self.unsure)) >= QUIET).then_some(spoke)
+    /// 말이 `quiet`만큼 없었으면 말이 끝난 때.
+    fn fell_quiet(&self, now: u64, quiet: u64) -> Option<u64> {
+        (!self.talking && now.saturating_sub(self.spoke.max(self.unsure)) >= quiet).then_some(self.spoke)
     }
 
     /// 걷기 시작한 때.
@@ -245,7 +269,7 @@ mod tests {
             if action != Action::Nothing {
                 done.push((second, action));
             }
-            if action == Action::Pause {
+            if matches!(action, Action::Pause(_)) {
                 break;
             }
         }
@@ -267,22 +291,30 @@ mod tests {
     }
 
     #[test]
-    fn two_quiet_minutes_are_asked_about_and_end_without_an_answer() {
+    fn silence_is_asked_about_and_ends_without_an_answer() {
         let ask = Action::Ask { reason: Reason::Quiet, at: 5 * SECOND };
-        let (_, done) = run(Ending::Pause, 1_000, |_, _| {});
-        assert_eq!(done, [(125, ask), (305, Action::Pause)]);
-        // 묻기만 하면 끝내지 않고, 하지 않으면 묻지도 않는다.
-        assert_eq!(run(Ending::Ask, 1_000, |_, _| {}).1, [(125, ask)]);
+        let pause = Action::Pause(Reason::Quiet);
+        for (ending, asked) in [(Ending::TwoMinutes, 125), (Ending::FiveMinutes, 305), (Ending::TenMinutes, 605)] {
+            assert_eq!(run(ending, 1_000, |_, _| {}).1, [(asked, ask), (asked + 60, pause)]);
+        }
         assert!(run(Ending::Never, 1_000, |_, _| {}).1.is_empty());
     }
 
     #[test]
-    fn nothing_is_asked_before_the_meeting_begins_or_while_it_goes_on() {
+    fn silence_from_the_start_is_asked_about_too() {
         let mut watch = Watch::default();
-        assert!((0..2_000).all(|second| watch.look(second * SECOND, Ending::Pause) == Action::Nothing));
-        assert!(run(Ending::Pause, 2_000, office).1.is_empty());
+        let mut look = |second| watch.look(second * SECOND, Ending::TwoMinutes);
+        assert!((0..120).all(|second| look(second) == Action::Nothing));
+        assert_eq!(look(120), Action::Ask { reason: Reason::Quiet, at: 0 });
+        assert!((121..180).all(|second| look(second) == Action::Nothing));
+        assert_eq!(look(180), Action::Pause(Reason::Quiet));
+    }
+
+    #[test]
+    fn nothing_is_asked_while_people_talk() {
+        assert!(run(Ending::TwoMinutes, 2_000, office).1.is_empty());
         // 짧은 잡음은 말로 세지 않는다.
-        let (_, done) = run(Ending::Pause, 200, |watch, second| {
+        let (_, done) = run(Ending::TwoMinutes, 180, |watch, second| {
             if second > 5 && second.is_multiple_of(10) {
                 watch.started_talking();
             } else if second % 10 == 1 {
@@ -291,7 +323,7 @@ mod tests {
         });
         assert_eq!(done.len(), 1);
         // 통화하는 동안에는 말이 없었는지 알 수 없다.
-        let (_, done) = run(Ending::Pause, 400, |watch, second| {
+        let (_, done) = run(Ending::TwoMinutes, 400, |watch, second| {
             if second < 200 {
                 watch.cannot_hear(second * SECOND);
             }
@@ -301,27 +333,27 @@ mod tests {
 
     #[test]
     fn speaking_again_takes_the_question_back() {
-        let (_, done) = run(Ending::Pause, 400, |watch, second| match second {
+        let (_, done) = run(Ending::TwoMinutes, 400, |watch, second| match second {
             // 답을 기다리는 끝에 말하기 시작해도 끊지 않는다.
-            300 => watch.started_talking(),
-            310 => watch.talked(310 * SECOND),
+            180 => watch.started_talking(),
+            190 => watch.talked(190 * SECOND),
             _ => {}
         });
-        assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125, 310]);
+        assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125, 190, 310, 370]);
         assert_eq!(done[1].1, Action::TakeBack);
     }
 
     #[test]
     fn the_same_question_waits_ten_minutes_after_going_on() {
-        let (_, done) = run(Ending::Pause, 800, |watch, second| {
+        let (_, done) = run(Ending::TwoMinutes, 800, |watch, second| {
             if second == 130 {
                 watch.go_on(130 * SECOND);
                 assert!(!watch.is_asking());
             }
         });
-        assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125, 730]);
+        assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125, 730, 790]);
         // 다른 까닭이면 바로 묻는다.
-        let (_, done) = run(Ending::Pause, 400, |watch, second| {
+        let (_, done) = run(Ending::TwoMinutes, 400, |watch, second| {
             if second == 130 {
                 watch.go_on(130 * SECOND);
             }
@@ -332,7 +364,7 @@ mod tests {
 
     #[test]
     fn walking_away_with_the_phone_is_noticed_among_other_voices() {
-        let (_, done) = run(Ending::Pause, 1_000, |watch, second| {
+        let (_, done) = run(Ending::TwoMinutes, 1_000, |watch, second| {
             office(watch, second);
             // 문을 여느라 잠깐 선다.
             let shake = if second < 300 {
@@ -346,7 +378,7 @@ mod tests {
         });
         assert_eq!(done.len(), 2, "{done:?}");
         assert!(matches!(done[0], (355..=365, Action::Ask { reason: Reason::Walking, at: 300_000 })), "{done:?}");
-        assert_eq!(done[1], (done[0].0 + 180, Action::Pause));
+        assert_eq!(done[1], (done[0].0 + 180, Action::Pause(Reason::Walking)));
     }
 
     #[test]
@@ -360,7 +392,7 @@ mod tests {
             |second| if second < 100 { 0.02 } else { 0.4 },
         ];
         for shake in shakes {
-            let (_, done) = run(Ending::Pause, 1_000, |watch, second| {
+            let (_, done) = run(Ending::TwoMinutes, 1_000, |watch, second| {
                 office(watch, second);
                 watch.shook(second * SECOND, shake(second));
             });

@@ -57,7 +57,7 @@ pub struct Settings {
     pub keep: Keep,
     /// 앱에서 말한 소리도 기록과 함께 저장할지 여부. `keep`이 [`Keep::Never`]이면 켜져 있어도 저장하지 않는다.
     pub tape: bool,
-    /// 앱에서 받아쓰다가 회의가 끝난 것 같으면 할 일.
+    /// 앱에서 받아쓰는 동안 말이 얼마나 없으면 녹음을 끝낼지 묻는지.
     #[serde(deserialize_with = "ending_or_default")]
     pub ending: Ending,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
@@ -294,7 +294,7 @@ fn keep_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keep, D
     Ok(Keep::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
-/// 모르는 값이 저장돼 있어도 나머지 설정은 읽는다.
+/// 모르는 값이 저장돼 있어도 나머지 설정은 읽는다. 0.11.0의 `pause`와 `ask`도 처음 값으로 읽는다.
 fn ending_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Ending, D::Error> {
     let name = String::deserialize(deserializer)?;
     Ok(Ending::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
@@ -386,6 +386,11 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"refine":{"layout":false}}"#).unwrap();
         assert_eq!(partial.rules(), Rules { layout: false, ..Rules::ALL });
 
+        for (saved, ending) in [("pause", Ending::TwoMinutes), ("ask", Ending::Never), ("never", Ending::Never)] {
+            let read: Settings = serde_json::from_str(&format!(r#"{{"ending":"{saved}"}}"#)).unwrap();
+            assert_eq!(read.ending, ending, "{saved}");
+        }
+
         let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
             "diarize":true,"threads":4,"vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
         let expected = Settings {
@@ -403,7 +408,7 @@ mod tests {
             min_silence_ms: 900,
             keep: Keep::Week,
             tape: true,
-            ending: Ending::Pause,
+            ending: Ending::TwoMinutes,
             number_row: true,
             emojis: false,
             capitals: false,

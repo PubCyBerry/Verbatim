@@ -84,11 +84,11 @@ impl Page for Settings {
         if let Some(setup) = setup {
             let set_up = Act::Do(Order::Ask(Command::SetUpKeyboard));
             let rows = vec![
-                Row::new(KEYBOARD, "음성 키보드").detail("입력란에 말로 적습니다").value(setup).opens(set_up),
+                Row::new(KEYBOARD, "기본 키보드 설정").value(setup).opens(set_up),
                 Row::new(TYPING, "자판 및 입력 옵션").opens(Act::Open(PageName::Typing)),
                 Row::new(GESTURES, "제스처 및 피드백").opens(Act::Open(PageName::Gestures)),
             ];
-            stack.group("음성 키보드", rows, living, room);
+            stack.group("키보드", rows, living, room);
         }
 
         let tape = Row::new(TAPE, "녹음도 저장").detail(describe_tape(settings.keep));
@@ -99,7 +99,7 @@ impl Page for Settings {
                 _ => tape.switch(settings.tape),
             },
             Row::new(KEEP, "이 기기에 두는 기간").value(settings.keep.label()).opens(Act::Show(Window::Keep)),
-            Row::new(ENDING, "회의가 끝난 것 같으면").value(settings.ending.label()).opens(Act::Show(Window::Ending)),
+            Row::new(ENDING, "녹음 자동 종료").value(settings.ending.label()).opens(Act::Show(Window::Ending)),
             Row::new(CLEAR, "모두 지우기").opens(Act::Show(Window::ClearRecords)),
         ];
         stack.group("기록", rows, living, room);

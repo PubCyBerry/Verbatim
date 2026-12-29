@@ -95,8 +95,7 @@ pub fn SettingsPage() -> impl IntoView {
             <Show when=move || keyboard.get() != Setup::Unsupported>
                 <Section title="다른 앱">
                     <Row
-                        title="음성 키보드"
-                        detail="입력란에 말로 적습니다"
+                        title="기본 키보드 설정"
                         value=Signal::derive(move || {
                             match keyboard.get() {
                                 Setup::Chosen => "사용 중",
@@ -237,7 +236,7 @@ pub fn SettingsPage() -> impl IntoView {
         <Confirm
             open=forgetting
             title="배운 낱말을 지울까요?"
-            text="음성 키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
+            text="키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다."
             action="지우기"
             on_confirm=|| bridge::send(Command::ForgetWords)
         />

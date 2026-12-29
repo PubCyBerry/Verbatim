@@ -53,7 +53,7 @@ pub struct Record {
     /// 받아쓴 음성 모델. 모르거나 목록에서 없어진 모델이면 `None`.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::settings::model_or_none")]
     pub model: Option<Model>,
-    /// 회의가 끝난 것으로 본 때(epoch ms). 그 뒤에도 받아쓴 것이 있을 수 있다.
+    /// 말이 끝난 것으로 본 때(epoch ms). 그 뒤에도 받아쓴 것이 있을 수 있다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended: Option<u64>,
     /// 끝난 뒤의 것을 잘라 냈고 아직 되돌릴 수 있으면, 잘라 낸 것.
@@ -221,7 +221,7 @@ impl Keep {
         let words = self == Self::Never && learned;
         let what = match (self, count, words) {
             (_, 0, false) => return None,
-            (_, 0, true) => "음성 키보드가 제안하려고 배운 낱말을 모두".to_owned(),
+            (_, 0, true) => "키보드가 제안하려고 배운 낱말을 모두".to_owned(),
             (Self::Never, _, true) => "지금까지의 기록과 녹음, 배운 낱말을 모두".to_owned(),
             (Self::Never, _, false) => "지금까지의 기록과 녹음을 모두".to_owned(),
             _ => format!("{}이 지난 기록과 녹음을", self.label()),

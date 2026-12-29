@@ -530,7 +530,7 @@ pub struct State {
     pub sees_images: bool,
     /// 사진을 볼 수 있게 허용해 달라고 처음으로 물어야 하는지 여부.
     pub asks_for_images: bool,
-    /// 회의가 끝났는지 묻고 있는 것.
+    /// 녹음을 끝낼지 묻고 있는 것.
     pub asks_end: Option<Question>,
     /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록.
     pub trimmed: Option<u64>,

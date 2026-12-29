@@ -1113,7 +1113,7 @@ impl Controller {
         self.records.lock().unwrap().empty_trash();
     }
 
-    /// 앱에서 받아쓰고 있는 회의가 끝난 것으로 본 때를 적거나 지운다.
+    /// 앱에서 받아쓰고 있는 말이 끝난 것으로 본 때를 적거나 지운다.
     pub(super) fn mark_ended(&self, ended: Option<u64>) {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();

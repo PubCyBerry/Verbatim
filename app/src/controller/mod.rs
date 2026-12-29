@@ -113,7 +113,7 @@ pub struct Controller {
     asking: Mutex<Option<Asking>>,
     /// 받아쓰고 있는 회의.
     meeting: Mutex<Option<ending::Meeting>>,
-    /// 회의가 끝났는지 물었는데 답이 없어 스스로 멈췄는지 여부.
+    /// 녹음을 끝낼지 물었는데 답이 없어 스스로 멈췄는지 여부.
     lapsed: AtomicBool,
     /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
     asking_for_images: AtomicBool,
