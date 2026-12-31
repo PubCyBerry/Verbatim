@@ -161,8 +161,8 @@ fn dress(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<()> {
     })?;
     call(env, view, "setGravity", "(I)V", &[JValue::Int(START | if lines { TOP } else { MIDDLE })])?;
     text::dress(env, view, field.face)?;
-    let above = if lines { space_lines(env, view, field)? } else { 0 };
-    let below = if lines { field.above.round() as i32 } else { 0 };
+    let (above, below) =
+        if lines { (space_lines(env, view, field)?, field.above.round() as i32) } else { lower(env, view, field)? };
     let sides = [0, above, 0, below].map(JValue::Int);
     call(env, view, "setPadding", "(IIII)V", &sides)?;
     let colors = colors();
@@ -183,6 +183,18 @@ fn space_lines(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<i32
     // 글자의 위 끝까지의 높이. 음수로 준다.
     let ascent = env.call_method(&paint, "ascent", "()F", &[])?.f()?;
     Ok((field.above + metrics.baseline + ascent).round() as i32)
+}
+
+/// 한 줄을 적는 칸에서 화면의 안내 글과 밑선이 맞도록 위와 아래에 비울 높이. 시스템은 글꼴이 알려 주는 위아래 폭의 가운데에 놓는다.
+fn lower(env: &mut JNIEnv, view: &JObject, field: &Field) -> JniResult<(i32, i32)> {
+    let metrics = with_ui(|ui| ui.tools.fonts.metrics(env, field.face)).transpose()?;
+    let Some(metrics) = metrics else { return Ok((0, 0)) };
+    let paint = env.call_method(view, "getPaint", "()Landroid/text/TextPaint;", &[])?.l()?;
+    let ascent = env.call_method(&paint, "ascent", "()F", &[])?.f()?;
+    let descent = env.call_method(&paint, "descent", "()F", &[])?.f()?;
+    // 한쪽을 비우면 글은 그 절반만큼 옮겨진다.
+    let by = (2.0 * (metrics.baseline - metrics.line / 2.0) + ascent + descent).round() as i32;
+    Ok((by.max(0), (-by).max(0)))
 }
 
 /// 칸이 움직이는 동안 입력란을 그 자리에서 `by`만큼 옮긴다.

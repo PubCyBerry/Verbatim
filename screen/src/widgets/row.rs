@@ -1,6 +1,6 @@
 //! 묶음 안의 줄.
 
-use verbatim_core::tokens::{ICON_S, S1, S2, S3, S4, TALL_ROW};
+use verbatim_core::tokens::{ICON_S, S2, S3, S4, TALL_ROW};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
@@ -8,7 +8,7 @@ use verbatim_core::{
     state::Transfer,
 };
 
-use super::{BODY, Button, CAPTION, Living, Side, Slider, Words, live, narrowest};
+use super::{BODY, Button, CAPTION, Living, Side, Slider, Words, ending, live, narrowest};
 use crate::{
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::Room,
@@ -20,9 +20,8 @@ const PAD_X: f32 = S4;
 const PAD_Y: f32 = S3;
 const GAP: f32 = S3;
 
-/// 줄 끝의 작은 아이콘과, 그 아이콘이 여백 쪽으로 나가는 폭(dp).
+/// 줄 끝의 작은 아이콘(dp).
 const CHEVRON: f32 = ICON_S;
-const CHEVRON_OUT: f32 = S1;
 
 /// 스위치를 눌러 `on`이 되었을 때 하는 일.
 pub fn flip(on: bool, command: Command) -> Vec<Act> {
@@ -185,11 +184,12 @@ impl Row {
                 return height + size.1 + pad_y;
             }
         }
+        let chevron = room.dp(CHEVRON);
         // 오른쪽 끝에 놓는 것과, 그 앞에 비우는 폭.
         let bar = (inner * 0.45).round();
         let tail = match &self.tail {
             Tail::None | Tail::Slider(_) => 0.0,
-            Tail::Open => room.dp(CHEVRON - CHEVRON_OUT) + gap,
+            Tail::Open => (chevron * Icon::Right.ink().w / Icon::BOX).ceil() + gap,
             Tail::Switch(_) => room.dp(live::SWITCH.0) + gap,
             Tail::Button(button) => button.size(room).0 + gap,
             Tail::Progress(_) => bar + gap,
@@ -217,7 +217,6 @@ impl Row {
         }
         let height = (tallest + pad_y * 2.0).max(room.dp(HEIGHT));
 
-        let (chevron, out) = (room.dp(CHEVRON), room.dp(CHEVRON_OUT));
         let opens = matches!(self.tail, Tail::Open);
         let look = Look::paint(|painter| {
             let top = (height - left_height) / 2.0;
@@ -231,9 +230,8 @@ impl Row {
                 value.draw(painter, at, value_width, Side::End, colors.ink_2);
             }
             if opens {
-                // 왼쪽을 가리키는 아이콘을 반 바퀴 돌린다.
-                let center = (width - pad_x + out - chevron / 2.0, height / 2.0);
-                painter.icon(Icon::Left, center, chevron, 180.0, colors.ink_3);
+                let center = (ending(Icon::Right, chevron, width - pad_x), height / 2.0);
+                painter.icon(Icon::Right, center, chevron, 0.0, colors.ink_3);
             }
         });
         let role = match (&self.tail, &self.act) {

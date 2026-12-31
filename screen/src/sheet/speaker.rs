@@ -18,7 +18,7 @@ use crate::{
     page::Room,
     reading::tint,
     stage::Time,
-    widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words},
+    widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words, starting},
 };
 
 /// 새로 만들 화자를 부르는 말.
@@ -241,7 +241,9 @@ impl Line {
             match mark {
                 Mark::None => {}
                 Mark::Dot(color) => painter.fill(Rect::new(out, (inner - dot) / 2.0, dot, dot), dot / 2.0, color),
-                Mark::Plus => painter.icon(Icon::Plus, (out + dot / 2.0, inner / 2.0), plus, 0.0, colors.ink_2),
+                Mark::Plus => {
+                    painter.icon(Icon::Plus, (starting(Icon::Plus, plus, out), inner / 2.0), plus, 0.0, colors.ink_2)
+                }
                 Mark::Icon(icon) => painter.icon(icon, (out + dot / 2.0, inner / 2.0), plus, 0.0, colors.ink),
             }
             name.draw(painter, (out + left, (inner - name.height()) / 2.0), width, Side::Start, colors.ink);

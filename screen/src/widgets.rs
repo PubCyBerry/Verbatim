@@ -11,7 +11,7 @@ mod row;
 mod tests;
 
 use std::time::Duration;
-use verbatim_core::tokens::{HAIR, ICON_L, S1, S2, S3, S4, S5, S6, S10, TALL_BUTTON, TALL_ROW, TIGHT};
+use verbatim_core::tokens::{HAIR, ICON_L, S2, S3, S4, S5, S6, S10, TALL_BUTTON, TALL_ROW, TIGHT};
 
 use verbatim_core::{
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
@@ -238,6 +238,17 @@ pub fn icon_button(id: Id, icon: Icon, name: &str, at: (f32, f32), filled: bool,
     Item::new(id, Rect::new(at.0, at.1, size, size), look).act(act, Press::Small).node(Role::Button, name)
 }
 
+/// 그림의 칠한 부분이 `right`에서 끝나는 그림의 가운데. 글과 면의 오른쪽 끝에 맞출 때 쓴다.
+pub fn ending(icon: Icon, size: f32, right: f32) -> f32 {
+    let ink = icon.ink();
+    right - (ink.x + ink.w - Icon::BOX / 2.0) * size / Icon::BOX
+}
+
+/// 그림의 칠한 부분이 `left`에서 시작하는 그림의 가운데.
+pub fn starting(icon: Icon, size: f32, left: f32) -> f32 {
+    left + (Icon::BOX / 2.0 - icon.ink().x) * size / Icon::BOX
+}
+
 /// 양자화 수준이나 상태를 적는 작은 표지.
 pub fn tag(id: Id, name: &str, on: bool, at: (f32, f32), room: &mut Room) -> Item {
     let (words, colors) = (Words::single(name, CAPTION, room), room.colors);
@@ -371,7 +382,7 @@ pub fn choice(
             below.draw(painter, (out, top + words.height()), width, Side::Start, colors.ink_2);
         }
         if on {
-            painter.icon(Icon::Check, (out + width - glyph / 2.0, inner / 2.0), glyph, 0.0, colors.ink);
+            painter.icon(Icon::Check, (ending(Icon::Check, glyph, out + width), inner / 2.0), glyph, 0.0, colors.ink);
         }
         if lined {
             painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
@@ -431,9 +442,9 @@ impl Stack {
         let face = Face::new(Style::Head);
         let button = room.dp(REACH);
         let height = room.dp(TALL_BUTTON).max(room.metrics(face).line);
-        let at = (self.left - room.dp(S3), self.y + ((height - button) / 2.0).round());
-        self.items.push(icon_button(Id::one("back"), Icon::Left, "뒤로", at, false, Act::Back, room));
-        self.heading(name, at.0 + button + room.dp(S1), face, room);
+        let at = (self.left, self.y + ((height - button) / 2.0).round());
+        self.items.push(icon_button(Id::one("back"), Icon::Left, "뒤로", at, true, Act::Back, room));
+        self.heading(name, at.0 + button + room.dp(S3), face, room);
     }
 
     /// 성격이 같은 줄을 묶은 것. `title`이 비어 있으면 제목 없이 묶고, 줄이 없으면 아무것도 놓지 않는다.

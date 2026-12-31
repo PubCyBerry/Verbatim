@@ -221,6 +221,23 @@ impl Icon {
     pub const BOX: f32 = 24.0;
     pub const STROKE: f32 = 1.8;
 
+    /// 24 x 24에서 선의 굵기까지 넣어 실제로 칠해지는 자리. 그림마다 둘레의 빈 곳이 달라, 글이나 면의 끝에 맞출 때는 24 x 24가
+    /// 아니라 이것을 맞춘다.
+    pub fn ink(self) -> Rect {
+        let half = Self::STROKE / 2.0;
+        let mut ink: Option<Rect> = None;
+        // 곡선은 끝점만 본다. 우리 그림의 곡선은 사분원이라 끝점이 가장 바깥에 있다.
+        for step in self.steps() {
+            let (x, y) = match *step {
+                Step::Move(x, y) | Step::Line(x, y) | Step::Curve([.., x, y]) => (x, y),
+                Step::Close => continue,
+            };
+            let dot = Rect::new(x - half, y - half, Self::STROKE, Self::STROKE);
+            ink = Some(ink.map_or(dot, |ink| ink.around(dot)));
+        }
+        ink.unwrap_or_default()
+    }
+
     pub fn steps(self) -> &'static [Step] {
         use Step::{Close, Curve, Line, Move};
         match self {

@@ -1,7 +1,7 @@
 //! 사전. 받아쓴 글에 다르게 적힌 말을 사전의 단어로 고친다.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use verbatim_core::tokens::{HAIR, REACH, S1, S2, S4};
+use verbatim_core::tokens::{HAIR, REACH, S2, S4};
 
 use verbatim_core::{
     dictionary::Entry,
@@ -196,7 +196,7 @@ pub fn input(
     room: &mut Room,
 ) {
     let (number, color) = (stack.items.len() as u64, room.colors.ink_2);
-    let label = text(Id("label", number), name, (room.dp(S1), stack.y), CAPTION, color, room);
+    let label = text(Id("label", number), name, (0.0, stack.y), CAPTION, color, room);
     stack.y += label.rect.h + room.dp(S2);
     stack.items.push(label);
     let input = Input { name, hint, value, keys, opens, private }.place(id, number, (0.0, stack.y, stack.width), room);

@@ -15,7 +15,7 @@ use std::{
 use verbatim_core::{
     compare::Compare,
     ipc::Command,
-    paint::{Metrics, Rect, Ruler},
+    paint::{Icon, Metrics, Rect, Ruler},
     say::{self, Locale},
     settings::Change,
 };
@@ -622,6 +622,133 @@ fn everything_fits_above_the_keyboard() {
                 }
                 found
             });
+        }
+    }
+}
+
+/// 왼쪽 끝과 오른쪽 끝에서 이만큼 안에 있으면 그 끝에 맞추려던 것으로 본다(dp).
+const NEAR: f32 = 6.0;
+
+/// 끝에 맞추지 않은 것. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
+const APART: [&str; 9] = ["avatar", "name", "weekdays", "days", "switch", "slider", "said", "caret", "caret-left"];
+
+impl Phone {
+    /// 줄과 묶음의 끝에서 조금 벗어난 그림, 면, 글의 처음.
+    fn ragged(&mut self) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let shown = self.screen.laid(self.now);
+        let laid: Vec<_> = shown.iter().filter(|laid| laid.front && !laid.item.pinned).collect();
+        // 내용의 양쪽 끝은 첫 제목이나 묶음에서 읽는다.
+        let Some(column) = laid.iter().find(|laid| ["group", "heading", "title"].contains(&laid.item.id.0)) else {
+            return found;
+        };
+        let left = column.rect.x;
+        let Shape { width, insets, .. } = self.shape;
+        let right = width + insets[3] - insets[1] - left;
+        for Laid { item, rect, .. } in laid.iter().filter(|laid| !APART.contains(&laid.item.id.0)) {
+            let marks = match &item.look {
+                Look::Marks(marks) => marks.clone(),
+                Look::Live(live) => record(|painter| live.draw(self.now, painter)),
+            };
+            let mut flat = Vec::new();
+            flatten(&marks, (rect.x, rect.y, 1.0), None, &mut flat);
+            for (mark, (x, _, scale), _) in flat {
+                let (what, from, to) = match mark {
+                    Mark::Icon { icon, center, size, turn: 0.0, .. } => {
+                        let (ink, unit) = (icon.ink(), size / Icon::BOX);
+                        let from = center.0 + (ink.x - Icon::BOX / 2.0) * unit;
+                        // 줄마다 앞에 놓는 그림은 모양이 달라도 가운데가 한 줄에 오게, 네모를 왼쪽 끝에 맞춘다.
+                        let column = (x + (center.0 - size / 2.0) * scale - left).abs() < 1.0;
+                        (format!("{icon:?}"), if column { left - x } else { from }, Some(from + ink.w * unit))
+                    }
+                    // 글의 뒤에 놓는 표지처럼 좁은 면은 오른쪽 끝에 맞추려던 것이 아니다.
+                    Mark::Fill { rect, .. } => {
+                        let wide = rect.w > (right - left) / 2.0;
+                        ("면".to_owned(), rect.x, wide.then_some(rect.x + rect.w))
+                    }
+                    // 오른쪽에서 왼쪽으로 쓰는 글은 오른쪽 끝에서 시작하고, 넘치면 왼쪽 끝에 말줄임표가 온다.
+                    Mark::Glyphs { text, range, left, .. } if !text.leftward() && text.units() != [0x2026] => {
+                        (short(&text.units()[range.clone()]), *left, None)
+                    }
+                    _ => continue,
+                };
+                let mut look = |side: &str, at: f32, edge: f32| {
+                    let off = (at - edge).abs();
+                    if off > 0.6 * DENSITY && off < NEAR * DENSITY {
+                        found.insert(format!(
+                            "{}: \"{what}\"의 {side} 끝이 {:.1} dp 벗어남",
+                            name(item.id),
+                            off / DENSITY
+                        ));
+                    }
+                };
+                look("왼쪽", x + from * scale, left);
+                if let Some(to) = to {
+                    look("오른쪽", x + to * scale, right);
+                }
+            }
+        }
+        found
+    }
+
+    /// 글이 한 줄만 있는 둥근 면에서, 글의 줄이 면의 가운데에 있지 않은 것.
+    fn off_center(&mut self) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for Laid { item, rect, .. } in self.screen.laid(self.now) {
+            let Look::Marks(marks) = &item.look else { continue };
+            let mut flat = Vec::new();
+            flatten(marks, (rect.x, rect.y, 1.0), None, &mut flat);
+            let mut fills = flat.iter().filter_map(|(mark, ..)| match mark {
+                Mark::Fill { rect, radius, .. } if *radius > rect.h * 0.45 && rect.h > 14.0 * DENSITY => Some(*rect),
+                _ => None,
+            });
+            let mut texts = flat.iter().filter_map(|(mark, ..)| match mark {
+                Mark::Glyphs { baseline, face, .. } => Some((*baseline, *face)),
+                _ => None,
+            });
+            let (Some(fill), None, Some((baseline, face)), None) =
+                (fills.next(), fills.next(), texts.next(), texts.next())
+            else {
+                continue;
+            };
+            let Metrics { line, baseline: down, .. } = self.stage.metrics(face);
+            let off = baseline - down + line / 2.0 - fill.center().1;
+            if off.abs() > 1.0 {
+                found.insert(format!("{}: 글이 면의 가운데에서 {:.1} dp 벗어남", name(item.id), off / DENSITY));
+            }
+        }
+        found
+    }
+}
+
+/// 줄, 묶음, 버튼의 끝과 가운데가 모든 화면 크기와 글자 크기에서 맞아야 한다.
+#[test]
+fn everything_lines_up() {
+    let mut report = Report::default();
+    let keys = pages(0).map(|(key, ..)| key).into_iter().chain(windows(0).map(|(key, ..)| key));
+    for key in keys {
+        for case in [Case::Usual, Case::Crowded] {
+            report.sweep(key, case, |phone| {
+                open(phone, key);
+                phone.ragged().into_iter().chain(phone.off_center()).collect()
+            });
+        }
+    }
+}
+
+/// 뒤로 버튼은 어느 페이지에서나 같은 자리에 있고 모양이 같다.
+#[test]
+fn the_back_button_never_moves() {
+    for size in SIZES {
+        let places: Vec<_> = ["models", "compare", "gestures", "typing", "tuning", "record", "dictation"]
+            .map(|key| {
+                let mut phone = Phone::new(Case::Usual, 1.0, size);
+                open(&mut phone, key);
+                (key, phone.place(Id::one("back")))
+            })
+            .into();
+        for (key, rect) in &places[1..] {
+            assert_eq!(*rect, places[0].1, "{} {key}", size.name);
         }
     }
 }

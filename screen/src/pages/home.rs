@@ -22,8 +22,8 @@ use crate::{
     sheet::model::download_label,
     stage::Time,
     widgets::{
-        BODY, Bars, Button, CAPTION, Fact, Kind, LABEL, Living, NUMBER, Rolling, Row, Side, Stack, Words, spinner, tag,
-        text,
+        BODY, Bars, Button, CAPTION, Fact, Kind, LABEL, Living, NUMBER, Rolling, Row, Side, Stack, Words, ending,
+        spinner, tag, text,
     },
 };
 
@@ -324,8 +324,7 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
             words.draw(painter, (pad_x + at.0, top + at.1), inner, Side::Start, note_color);
         }
         if kind != 1 {
-            // 왼쪽을 가리키는 아이콘을 반 바퀴 돌린다.
-            painter.icon(Icon::Left, (end + room.dp(S1) - icon / 2.0, middle), icon, 180.0, colors.ink_3);
+            painter.icon(Icon::Right, (ending(Icon::Right, icon, end), middle), icon, 0.0, colors.ink_3);
         }
     });
     let device = device.map(|device| device.label().to_owned());

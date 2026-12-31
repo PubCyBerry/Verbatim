@@ -17,7 +17,7 @@ use crate::{
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::{Page, Plan, Room},
     stage::Time,
-    widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words},
+    widgets::{BODY, CAPTION, LABEL, Side, Stack, Words, ending},
 };
 
 /// 줄의 위와 아래, 줄과 줄 사이, 이름과 글 사이, 글과 시간 사이의 폭(dp).
@@ -64,7 +64,7 @@ impl Compare {
         // 듣는 동안에는 막대가 알려 준다.
         let comparison = data.state.comparison.as_ref().filter(|comparison| !comparison.listening);
         let stage = comparison.and_then(|comparison| comparison.stage(model));
-        let (pad, out, glyph, gap) = (room.dp(PAD), room.dp(OUT), room.dp(ICON), room.dp(APART));
+        let (pad, out, glyph, gap) = (room.dp(PAD), room.dp(PAD), room.dp(ICON), room.dp(APART));
         let (width, colors) = (stack.width - out * 2.0, room.colors);
         let marked = self.marked.contains(model.id);
 
@@ -93,22 +93,17 @@ impl Compare {
         };
 
         let (round, name_line) = (room.dp(ROUND), room.metrics(LABEL).line);
+        let count_down = room.metrics(LABEL).baseline - room.metrics(CAPTION).baseline;
         let look = Look::paint(|painter| {
             let back = if marked { colors.accent_soft } else { colors.surface };
             painter.fill(Rect::new(0.0, 0.0, width + out * 2.0, height), round, back);
             name.draw(painter, (out, pad), width - beside, Side::Start, colors.ink_2);
             if let Some(words) = &count_words {
                 let left = out + width - mark - words.width();
-                words.draw(
-                    painter,
-                    (left, pad + (name_line - words.height()) / 2.0),
-                    words.width(),
-                    Side::Start,
-                    colors.ink_2,
-                );
+                words.draw(painter, (left, pad + count_down), words.width(), Side::Start, colors.ink_2);
             }
             if marked {
-                let center = (out + width - glyph / 2.0, pad + name_line / 2.0);
+                let center = (ending(Icon::Check, glyph, out + width), pad + name_line / 2.0);
                 painter.icon(Icon::Check, center, glyph, 0.0, colors.accent);
             }
             if let Some(text) = &text {

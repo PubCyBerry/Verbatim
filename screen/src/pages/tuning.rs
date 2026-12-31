@@ -1,6 +1,5 @@
 //! 설정의 "고급".
 
-use verbatim_core::tokens::S1;
 use verbatim_core::{
     catalog::ALIGNER,
     fmt,
@@ -101,9 +100,6 @@ impl Page for Tuning {
         stack.group(say::settings::performance(), rows, living, room);
 
         stack.space(24.0, room);
-        // 묶음의 제목보다 조금 안쪽에서 시작한다.
-        let inside = room.dp(S1);
-        (stack.left, stack.width) = (stack.left + inside, stack.width - inside * 2.0);
         let color = room.colors.ink_3;
         let npu = state.npu.as_deref().unwrap_or(say::settings::no_npu());
         stack.words(Id::one("npu"), npu, CAPTION, color, room);

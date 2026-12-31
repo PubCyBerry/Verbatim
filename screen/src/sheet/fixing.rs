@@ -81,7 +81,7 @@ impl Body for Fixing {
         let input = input.place(Id::one("fixed"), 0, (0.0, stack.y, width), room);
         stack.y += input[0].rect.h;
         stack.items.extend(input);
-        stack.space(12.0, room);
+        stack.space(16.0, room);
         let word = self.word();
         let row = Row::new(0, "사전에도 넣기").switch(self.listed()).enabled(word.is_some());
         let row = row.detail(word.unwrap_or_default());

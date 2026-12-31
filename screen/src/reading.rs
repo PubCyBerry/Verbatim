@@ -862,7 +862,7 @@ impl Reading {
                 painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, color);
                 let (at, all) = ((height - label.line) / 2.0 + label.baseline, 0..name.letters.units().len());
                 painter.glyphs(&name.letters, all, dot + gap, at, LABEL, colors.ink_2);
-                let (at, all) = ((height - caption.line) / 2.0 + caption.baseline, 0..percent.letters.units().len());
+                let (at, all) = (at, 0..percent.letters.units().len());
                 painter.glyphs(&percent.letters, all, dot + 2.0 * gap + name.width + mark, at, CAPTION, colors.ink_3);
                 if let Some(own) = &own {
                     let back = Rect::new(
@@ -1134,7 +1134,8 @@ impl Live for Bars {
         let speakers: Vec<i32> = shares.bars.iter().map(|(speaker, ..)| *speaker).collect();
         for (i, (speaker, left, wide)) in shares.bars.iter().enumerate() {
             // 막대 사이를 조금 비운다.
-            let part = (wide.at(now).at - 0.006).max(0.004) * width;
+            let apart = if i + 1 == shares.bars.len() { 0.0 } else { 0.006 };
+            let part = (wide.at(now).at - apart).max(0.004) * width;
             let color = tint(*speaker, &speakers, &self.colors);
             let rect = Rect::new(left.at(now).at * width, 0.0, part, thick);
             // 전체의 양 끝만 둥글다.
