@@ -39,6 +39,13 @@ pub struct Try {
     gap: f32,
 }
 
+impl Try {
+    /// 바꾸기 전의 말과 바꾼 말. `said`는 [`tries`]에 준 글이다.
+    pub fn pair<'a>(&'a self, said: &'a str) -> (&'a str, &'a str) {
+        (&said[self.range.clone()], &self.word)
+    }
+}
+
 /// 전사한 글마다 헷갈린 낱말 `heard`를, 그 글들을 다듬어 이은 `now`의 자리로 옮긴다. 다듬으면서 바뀌었거나 없어진 낱말은 뺀다.
 pub fn carry(heard: &[(String, Vec<Doubt>)], now: &str) -> Vec<Doubt> {
     let before: Vec<(usize, Range<usize>)> =
@@ -285,6 +292,7 @@ mod tests {
         let gaps: Vec<f32> = found.iter().map(|found| found.gap).collect();
         assert_eq!(texts(said, &found), [said, said, "나는 소띠라서 3층에 갔어.", said, "나는 소티라서 3층에 같어."]);
         assert_eq!(gaps, [1.0, 1.0]);
+        assert_eq!(found[1].pair(said), ("갔어", "같어"));
         // 사전에 있는 말은 바꾸지 않는다.
         assert_eq!(tries(said, &doubts, &["소티".to_owned()]).len(), 1);
     }

@@ -4,6 +4,7 @@
 //! 뒤 쉬는 동안 구간마다 고른다.
 
 use std::{
+    ops::Range,
     sync::{
         Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -13,7 +14,7 @@ use std::{
 
 use verbatim_core::{
     choose::{self, Doubt, Try},
-    record::Source,
+    record::{Keep, Source},
     state::State,
 };
 use verbatim_engine::{asr, info};
@@ -55,13 +56,15 @@ struct Heard {
 pub(super) struct Doubted {
     heard: Mutex<Vec<Heard>>,
     told: Condvar,
+    /// 음성 키보드의 마지막 받아쓰기에서 바꾸기 전의 말과 바꾼 말.
+    chosen: Mutex<Vec<(String, String)>>,
     /// 기록에서 고르는 일을 맡겨 둔 채인지 여부.
     queued: AtomicBool,
 }
 
 impl Doubted {
     pub(super) fn is_broken(&self) -> bool {
-        self.heard.is_poisoned()
+        self.heard.is_poisoned() || self.chosen.is_poisoned()
     }
 
     /// 이 구간에서 곧 찾는다. 음성 키보드의 앞 받아쓰기에서 남은 것은 버린다.
@@ -73,6 +76,9 @@ impl Doubted {
             heard.remove(0);
         }
         heard.push(Heard { id, record, source, found: None });
+        if source == Source::Keyboard {
+            self.chosen.lock().unwrap().clear();
+        }
     }
 
     fn expects(&self, id: i32) -> bool {
@@ -198,10 +204,39 @@ impl Controller {
         }
     }
 
-    fn tries(&self, heard: &[(String, Vec<Doubt>)], said: &str) -> Vec<Try> {
+    pub(super) fn tries(&self, heard: &[(String, Vec<Doubt>)], said: &str) -> Vec<Try> {
         let dictionary: Vec<String> =
             self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
-        choose::tries(said, &choose::carry(heard, said), &dictionary)
+        let mut tries = choose::tries(said, &choose::carry(heard, said), &dictionary);
+        self.learned.lessons(|lessons| {
+            tries.retain(|tried| {
+                let (wrong, right) = tried.pair(said);
+                !lessons.is_rejected(wrong, right, &self.learned.key)
+            });
+        });
+        tries
+    }
+
+    /// 앱이 바꾼 말을 사용자가 되돌렸다. 바꾸기 전의 말과 바꾼 말의 짝을 적어 두고 다시 바꾸지 않는다. 배우지 않는 설정이면 적지 않는다.
+    pub(super) fn reject_words(&self, pairs: &[(String, String)]) {
+        let settings = self.view.settings();
+        if pairs.is_empty() || !settings.lessons || settings.keep == Keep::Never {
+            return;
+        }
+        self.change_lessons(|lessons| {
+            let mut noted = false;
+            for (wrong, right) in pairs {
+                noted |= lessons.reject(wrong, right, &self.learned.key);
+            }
+            noted
+        });
+    }
+
+    /// 음성 키보드에서 정리한 글을 말한 그대로 되돌렸다. 그 글에서 바꾼 낱말은 다시 바꾸지 않는다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn reject_chosen(&self) {
+        let chosen = std::mem::take(&mut *self.writer.doubted.chosen.lock().unwrap());
+        self.reject_words(&chosen);
     }
 
     /// 음성 키보드로 방금 말한 글에 고를 낱말이 있거나, 있는지 찾고 있는지 여부.
@@ -242,13 +277,16 @@ impl Controller {
             weights.is_some(),
             picked.is_some()
         );
-        picked.map(|picked| [front, &picked].concat())
+        let picked = picked?;
+        let pair = |(range, right): (Range<usize>, String)| (said[range].to_owned(), right);
+        *self.writer.doubted.chosen.lock().unwrap() = choose::changes(said, &picked).into_iter().map(pair).collect();
+        Some([front, &picked].concat())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{ops::Range, sync::Arc, thread};
+    use std::{sync::Arc, thread};
 
     use super::*;
 

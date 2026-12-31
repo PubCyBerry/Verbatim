@@ -1446,16 +1446,22 @@ impl Controller {
 
     /// 앱이 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다.
     pub(super) fn reject_guess(&self, id: u64, segment: i32, range: Range<usize>, old: &str) {
+        let said = RefCell::new(None);
         let changed = self.change_text(id, |segments| {
             let Some(index) = segments.iter().position(|s| s.id == segment) else { return Vec::new() };
             let mut segment = segments[index].clone();
             let same = segment.text.get(range.clone()) == Some(old);
+            let guess = fix::guesses(&segment).into_iter().find(|guess| guess.range == range);
+            *said.borrow_mut() = guess.map(|guess| guess.said);
             if same && fix::reject(&mut segment, &range) { vec![(index, segment)] } else { Vec::new() }
         });
         if changed.is_some() {
+            if let Some(said) = said.into_inner() {
+                self.reject_words(&[(said, old.to_owned())]);
+            }
             self.view.answer(Event::Fixed { more: 0 });
         } else {
-            self.view.notice(CHANGED);
+            self.view.notice(say::app::text_moved());
         }
     }
 
@@ -2788,6 +2794,13 @@ pub(super) mod tests {
             let old = segment.text[guess.range].to_owned();
             controller.act(Command::RejectGuess { record: id, segment: 0, start, end, old });
             assert_eq!(first().text, "저는 소티라서 좋아요.");
+            // 되돌린 짝은 다른 조사가 붙어도 다시 바꾸지 않는다.
+            let said = "내년은 소티의 해다.";
+            let start = said.find("소티").unwrap();
+            let others = vec![("소띠의".to_owned(), 1.0), ("소디의".to_owned(), 1.0)];
+            let doubts = vec![choose::Doubt { range: start..start + "소티의".len(), others }];
+            let left = controller.tries(&[(said.to_owned(), doubts)], said);
+            assert_eq!(left.iter().map(|tried| tried.pair(said).1).collect::<Vec<_>>(), ["소디의"]);
             // 되돌린 것도 되돌릴 수 있다.
             controller.act(Command::UndoFix);
             assert_eq!(first().text, "저는 소띠라서 좋아요.");
