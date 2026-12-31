@@ -8,6 +8,7 @@ mod preview;
 mod qairt;
 mod setup;
 mod tool;
+mod windows;
 
 use std::{env, path::Path};
 
@@ -24,6 +25,7 @@ Usage: cargo xtask <command>
                    Build the screen as one HTML file, target/preview.html, and open it in
                    the browser. --build only builds it. --shots saves every page
                    and window as PNG
+  windows          Build Verbatim.exe for x64 and pack it in target/windows. Runs on Windows
   apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a (default),
                    x86_64 (for the emulator)
 ";
@@ -36,6 +38,7 @@ fn main() -> Result<()> {
         ["setup", "--sdk"] => setup::setup(true),
         ["model", ref ids @ ..] if !ids.is_empty() => ids.iter().try_for_each(|id| setup::model(id)),
         ["qairt"] => qairt::sdk(),
+        ["windows"] => windows::archive(),
         ["preview"] => preview::open(),
         ["preview", "--build"] => preview::build().map(drop),
         ["preview", "--shots", dir] => preview::shots(Path::new(dir)),

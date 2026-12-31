@@ -14,6 +14,7 @@ on:
       - .cargo/config.toml
       - xtask/src/qairt.rs
       - .github/workflows/build.yml
+      - .github/workflows/windows.yml
       - .github/actions/**
   workflow_dispatch:
 
@@ -51,10 +52,17 @@ jobs:
       && !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/build.yml
 
+  windows:
+    needs: same
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.same.outputs.same != 'true'
+      && !startsWith(github.head_ref, 'release-please--') }}
+    uses: ./.github/workflows/windows.yml
+
   # 통과한 내용의 해시를 이름으로 남긴다. 릴리스할 내용이 이것과 같으면 release-please.yml이 검사를 되풀이하지 않는다.
   passed:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [build, windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -13,6 +13,7 @@ pub mod float;
 pub mod input;
 pub mod mic;
 pub mod process;
+pub mod startup;
 pub mod tone;
 pub mod tray;
 pub mod watch;

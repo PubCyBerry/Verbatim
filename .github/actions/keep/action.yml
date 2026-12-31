@@ -16,13 +16,13 @@ runs:
       if: github.ref == 'refs/heads/main'
       shell: bash
       run: |
-        crates=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r '.packages[].name')
+        crates=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r '.packages[].name' | tr -d '\r')
         for profile in dev release; do
-          for target in '' wasm32-unknown-unknown aarch64-linux-android; do
+          for target in '' wasm32-unknown-unknown aarch64-linux-android x86_64-pc-windows-msvc; do
             cargo clean --locked --offline --profile "$profile" ${target:+--target "$target"} $(printf -- '--package %s ' $crates)
           done
         done
-        rm -rf target/apk target/android target/*/incremental target/*/*/incremental
+        rm -rf target/apk target/android target/windows target/*/incremental target/*/*/incremental
         du -sh target
 
     - uses: actions/cache/save@v6
@@ -32,7 +32,7 @@ runs:
         key: ${{ env.TARGET_KEY }}
 
     - uses: actions/cache/save@v6
-      if: github.ref == 'refs/heads/main' && inputs.job == 'apk'
+      if: github.ref == 'refs/heads/main' && (inputs.job == 'apk' || inputs.job == 'windows-app')
       with:
         path: |
           ~/.cargo/registry
