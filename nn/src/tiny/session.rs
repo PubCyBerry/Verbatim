@@ -151,14 +151,19 @@ fn kept(voiced: &[bool]) -> Vec<usize> {
 }
 
 fn text(pieces: &[String], tokens: &[Token]) -> String {
-    let pieces = tokens.iter().filter(|token| token.id != SKIPPED).filter_map(|token| pieces.get(token.id as usize));
-    let text: String = pieces.map(String::as_str).collect();
+    let written = tokens.iter().filter(|token| token.id != SKIPPED).filter_map(|token| pieces.get(token.id as usize));
+    let text: String = written.map(String::as_str).filter(|piece| !is_control(piece)).collect();
     text.replace('▁', " ").trim().to_owned()
+}
+
+/// `<unk>`나 `<reserved23>`처럼 글이 아닌 토큰인지 여부.
+fn is_control(piece: &str) -> bool {
+    piece.len() > 2 && piece.starts_with('<') && piece.ends_with('>')
 }
 
 #[cfg(test)]
 mod tests {
-    use super::kept;
+    use super::{SKIPPED, Token, kept, text};
 
     #[test]
     fn long_silence_is_shortened() {
@@ -166,5 +171,13 @@ mod tests {
         let expected: Vec<usize> = (25..60).chain(60..80).chain(100..120).chain(120..155).collect();
         assert_eq!(kept(&voiced), expected);
         assert_eq!(kept(&[false; 30]), (0..30).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn control_tokens_are_not_written() {
+        let mut pieces: Vec<String> = vec![String::new(); SKIPPED as usize];
+        pieces.extend(["\"", "▁안녕", "하세요", "<unk>", "<dup:ko:.>", "</s>", "▁<", "."].map(str::to_owned));
+        let tokens: Vec<Token> = (0..pieces.len()).map(|id| Token { id: id as u32, frame: 0, score: 0.0 }).collect();
+        assert_eq!(text(&pieces, &tokens), "안녕하세요 <.");
     }
 }

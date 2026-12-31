@@ -110,6 +110,8 @@ pub struct Encoder {
     width: usize,
     /// 출력 한 행으로 이어 붙이는 프레임의 수.
     down: usize,
+    /// 묶음이 한 행으로 잇는 프레임의 수 가운데 가장 큰 것. 나머지는 모두 이것을 나눈다.
+    longest: usize,
     /// 거리마다의 상대 위치. `[2 x reach - 1][PLACE]`이고 가운데가 거리 0이다.
     table: Vec<f32>,
     buffers: Buffers,
@@ -263,8 +265,11 @@ impl Encoder {
         let stacks = (0..file.number("n_stacks")?)
             .map(|index| Stack::load(file, pool, index, width))
             .collect::<Result<Vec<_>>>()?;
-        if down == 0 || !stacks.iter().any(|stack| stack.down.is_multiple_of(down)) {
-            return Err(format!("unsupported downsampling factor {down}").into());
+        // 가장 많이 잇는 묶음에 맞춰 프레임을 채우므로 나머지는 그 수를 나눠야 한다.
+        let longest = stacks.iter().map(|stack| stack.down).max().unwrap_or(0);
+        let divides = |down: usize| down > 0 && longest.is_multiple_of(down);
+        if longest == 0 || !divides(down) || !stacks.iter().all(|stack| divides(stack.down)) {
+            return Err("unsupported downsampling factors".into());
         }
         let languages = file.floats("lang_embed.weight", file.rows("lang_embed.weight")?, width)?;
         Ok(Self {
@@ -275,6 +280,7 @@ impl Encoder {
             language: languages.chunks_exact(width).nth(language).ok_or("the language is out of range")?.to_vec(),
             width,
             down,
+            longest,
             table: Vec::new(),
             buffers: Buffers::default(),
         })
@@ -314,8 +320,7 @@ impl Encoder {
         let count = times;
         assert_eq!(bands, BANDS);
         // 모든 묶음이 나누어떨어지게 마지막 프레임을 되풀이한다.
-        let longest = self.stacks.iter().map(|stack| stack.down).max().unwrap_or(1);
-        let padded = count.next_multiple_of(longest);
+        let padded = count.next_multiple_of(self.longest);
         if self.table.len() < (2 * padded - 1) * PLACE {
             self.table = places(padded.next_multiple_of(128));
         }
