@@ -11,7 +11,7 @@ use jni::{
     sys::{jboolean, jint, jvalue},
 };
 use verbatim_core::{
-    keyboard::scene::{Node, Scene, Shape},
+    keyboard::scene::{SWITCH, Scene, Shape},
     paint::Rect,
 };
 
@@ -435,14 +435,9 @@ fn note(text: String) -> Entry {
 
 fn entries(scene: &Scene, said: Option<&(String, u64)>) -> Vec<Entry> {
     let now = super::uptime();
-    let entry = |node: Node| Entry {
-        types: node.types,
-        more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
-        ..Entry::button(node.target.id(), node.rect.shifted(0.0, scene.headroom()), node.label)
-    };
     // 손가락 아래에서는 뒤에 적은 것이 먼저 잡히므로, 키를 가리지 않게 맨 앞에 둔다.
     let note = said.filter(|(_, until)| now < *until).map(|(text, _)| note(text.clone()));
-    note.into_iter().chain(scene.nodes(now).into_iter().map(entry)).collect()
+    note.into_iter().chain(scene.entries(now)).collect()
 }
 
 /// 화면 낭독기를 켜고 손가락으로 화면을 더듬는 중이다. 손가락 아래의 키를 읽게 한다.
@@ -486,9 +481,6 @@ extern "system" fn create_node<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, id: jint
     env.new_local_ref(&made).unwrap_or_default()
 }
 
-/// 띄어쓰기에 더한 "한/영 바꾸기"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
-const SWITCH: i32 = 0x7f0f_0001;
-
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyNodes_performAction")]
 extern "system" fn perform_action(mut env: JNIEnv, _: JObject, id: jint, action: jint, _: JObject) -> jboolean {
     let mut done = false;
@@ -500,12 +492,7 @@ extern "system" fn perform_action(mut env: JNIEnv, _: JObject, id: jint, action:
                 scene.switch_language(super::uptime());
                 return true;
             }
-            if action != reader::CLICK {
-                return false;
-            }
-            let target =
-                scene.nodes(super::uptime()).into_iter().map(|node| node.target).find(|target| target.id() == id);
-            target.inspect(|target| scene.press(*target, super::uptime())).is_some()
+            action == reader::CLICK && scene.press_id(id, super::uptime())
         });
         if done && matches!(action, reader::CLICK | SWITCH) { keyboard.follow(env) } else { Ok(()) }
     });

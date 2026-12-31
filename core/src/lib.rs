@@ -44,6 +44,7 @@ pub mod play;
 pub mod polish;
 pub mod power;
 pub mod prose;
+pub mod reader;
 pub mod record;
 pub mod refine;
 pub mod rewrite;

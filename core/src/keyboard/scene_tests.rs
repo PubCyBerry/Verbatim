@@ -3299,7 +3299,7 @@ fn a_screen_reader_finds_the_microphones_at_both_ends() {
     let find = |scene: &Scene, target| scene.nodes(5000).into_iter().filter(|node| node.target == target).count();
     let mut scene = split_scene(false);
     assert_eq!((find(&scene, Target::Mic), find(&scene, Target::MicLeft)), (1, 1));
-    let mut ids: Vec<i32> = scene.nodes(5000).iter().map(|node| node.target.id()).collect();
+    let mut ids: Vec<i32> = scene.nodes(5000).iter().map(|node| node.id).collect();
     let count = ids.len();
     ids.sort_unstable();
     ids.dedup();

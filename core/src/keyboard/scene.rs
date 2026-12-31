@@ -30,6 +30,7 @@ use crate::{
         self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Grip, Key, Keys, Kind, Layer, Shared, Side,
         Split, emoji,
     },
+    reader::Entry,
     spring::{COME, GLIDE, LEAVE, MORPH, Place, SLIDE, SNAP, STRETCH, Spring, TOUCH, stretch, throw},
 };
 
@@ -231,14 +232,13 @@ impl Target {
     /// 목록마다 쓰는 번호의 수.
     const SPAN: i32 = 10_000;
 
-    /// 화면 낭독기가 가리키는 번호. 0부터 시작한다.
-    pub fn id(self) -> i32 {
+    /// 화면 낭독기가 가리키는 번호. 0부터 시작한다. 판의 키는 판이 바뀌면 순번이 달라지므로 [`key_id`]가 정한다.
+    fn id(self) -> i32 {
         let (list, index) = match self {
-            Self::Mic => (0, 0),
+            // 받아쓰기를 시작하고 끝내는 버튼은 하나로 본다. 듣기 시작해도 초점이 남아 그대로 눌러 끝낼 수 있다.
+            Self::Mic | Self::Done => (0, 0),
             Self::Discard => (0, 1),
-            Self::Done => (0, 2),
-            Self::MicLeft => (0, 20),
-            Self::DoneLeft => (0, 21),
+            Self::MicLeft | Self::DoneLeft => (0, 20),
             Self::Expand => (0, 15),
             Self::Board => (0, 16),
             Self::Speech => (0, 4),
@@ -258,6 +258,40 @@ impl Target {
         list * Self::SPAN + index as i32
     }
 }
+
+/// 화면 낭독기가 `code`인 키를 가리키는 번호. 다른 판에 있어도 같은 일을 하는 키는 번호가 같다. 나눈 판에는 같은 키가 둘 있으므로
+/// `nth`로 몇 번째인지 가린다.
+fn key_id(code: Code, nth: usize) -> i32 {
+    /// 다른 번호와 겹치지 않는 처음.
+    const FIRST: i32 = 100_000;
+    /// 한 자리에 두는 번호의 수. 글자의 번호는 이보다 작다.
+    const SPAN: i32 = 0x1_0000;
+    let own = match code {
+        Code::Char(c) | Code::Stroke(c) => c as i32,
+        // 글자의 번호로 쓰지 않는 제어 문자의 자리다.
+        Code::Shift => 1,
+        Code::Delete => 2,
+        Code::Space => 3,
+        Code::Enter => 4,
+        Code::Letters => 5,
+        Code::Language => 6,
+        Code::Voice => 7,
+        Code::Domain => 8,
+        Code::Left => 9,
+        Code::Right => 10,
+        Code::Skip => 11,
+        Code::Layer(Layer::Symbols) => 12,
+        Code::Layer(Layer::More) => 13,
+        Code::Layer(Layer::Pad) => 14,
+        Code::Layer(Layer::Emoji) => 15,
+        Code::Layer(Layer::Voice) => 16,
+        Code::Layer(Layer::Letters(_)) => 17,
+    };
+    FIRST + nth as i32 * SPAN + own
+}
+
+/// 화면 낭독기에 띄어쓰기의 누르기와 따로 알리는 "한/영 바꾸기"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
+pub const SWITCH: i32 = 0x7f0f_0001;
 
 /// 엔터를 누르면 하는 일.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -363,6 +397,8 @@ pub enum Caption {
 /// 화면 낭독기가 읽고 누르는 것.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
+    /// 화면 낭독기가 가리키는 번호. 판이 바뀌어도 같은 일을 하는 것은 번호가 같다.
+    pub id: i32,
     pub target: Target,
     pub rect: Rect,
     pub label: String,
@@ -3528,6 +3564,23 @@ impl Scene {
         self.with_keys(now, |keys| keys.switch_language(now));
     }
 
+    /// 화면 낭독기가 `id`를 눌렀다. 이미 없어졌으면 `false`.
+    pub fn press_id(&mut self, id: i32, now: u64) -> bool {
+        let Some(node) = self.nodes(now).into_iter().find(|node| node.id == id) else { return false };
+        self.press(node.target, now);
+        true
+    }
+
+    /// 화면 낭독기에 알릴 항목. 자리는 View의 왼쪽 위에서 잰다.
+    pub fn entries(&self, now: u64) -> Vec<Entry> {
+        let entry = |node: Node| Entry {
+            types: node.types,
+            more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
+            ..Entry::button(node.id, node.rect.shifted(0.0, self.headroom()), node.label)
+        };
+        self.nodes(now).into_iter().map(entry).collect()
+    }
+
     /// 지금 읽고 누를 수 있는 것. 읽는 순서대로다.
     pub fn nodes(&self, now: u64) -> Vec<Node> {
         // 움직이는 중이어도 다 움직인 자리를 알린다.
@@ -3619,7 +3672,9 @@ impl Scene {
                 }
             }
         }
-        for (i, key) in self.keys.board().keys().iter().enumerate() {
+        let keys = self.keys.board().keys();
+        let above = nodes.0.len();
+        for (i, key) in keys.iter().enumerate() {
             // 음성 판의 키는 고리에 있다.
             let ringed = self.ringed_spot(key.code);
             if ringed.is_some() && !self.opened() {
@@ -3627,8 +3682,14 @@ impl Scene {
             }
             let rect = ringed.unwrap_or_else(|| self.place(key.rect));
             nodes.add_key(Target::Key(i), rect, &self.name(key));
-            let swipes = key.code == Code::Space && self.keys.swipes();
-            nodes.0.last_mut().expect("just added").switches = swipes;
+            let node = nodes.0.last_mut().expect("just added");
+            node.id = key_id(key.code, keys[..i].iter().filter(|other| other.code == key.code).count());
+            node.switches = key.code == Code::Space && self.keys.swipes();
+        }
+        if self.keys.board().split {
+            // 나눈 판은 한쪽씩 적혀 있거나 양쪽에 있는 키가 뒤에 적혀 있다. 윗줄부터, 줄마다 왼쪽부터 읽는다.
+            let from = |node: &Node| (node.rect.y, node.rect.x);
+            nodes.0[above..].sort_by(|a, b| from(a).partial_cmp(&from(b)).expect("places are numbers"));
         }
         nodes.0
     }
@@ -3703,11 +3764,11 @@ struct Nodes(Vec<Node>);
 
 impl Nodes {
     fn add(&mut self, target: Target, rect: Rect, label: &str) {
-        self.0.push(Node { target, rect, label: label.to_owned(), types: false, switches: false });
+        self.0.push(Node { id: target.id(), target, rect, label: label.to_owned(), types: false, switches: false });
     }
 
     fn add_key(&mut self, target: Target, rect: Rect, label: &str) {
-        self.0.push(Node { target, rect, label: label.to_owned(), types: true, switches: false });
+        self.0.push(Node { id: target.id(), target, rect, label: label.to_owned(), types: true, switches: false });
     }
 }
 

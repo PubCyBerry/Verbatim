@@ -23,6 +23,8 @@ pub mod marks;
 pub mod moving;
 pub mod paint;
 pub mod pen;
+#[cfg(test)]
+mod reader_tests;
 mod said;
 pub mod scene;
 #[cfg(test)]
