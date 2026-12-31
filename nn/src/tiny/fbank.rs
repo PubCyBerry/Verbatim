@@ -90,7 +90,7 @@ impl Fbank {
                     .fold(F32x4::ZERO, |sum, (weight, power)| sum.plus(F32x4::splat(*weight), *power));
                 let mut values = [0.0; LANES];
                 energy.max(F32x4::splat(f32::EPSILON)).ln().store(&mut values);
-                out.chunks_exact_mut(BINS).zip(values).for_each(|(row, value)| row[band] = value);
+                out.as_chunks_mut::<BINS>().0.iter_mut().zip(values).for_each(|(row, value)| row[band] = value);
             }
         }
         out

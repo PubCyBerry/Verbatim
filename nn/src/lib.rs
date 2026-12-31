@@ -11,7 +11,7 @@
 //! - [`text`]: tokenizer와 Unicode 처리
 //! - [`cohere`]: Cohere Transcribe 2
 //! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
-//! - [`tiny`]: TinyASR
+//! - [`tiny`]: TinyASR의 음성 인식 모델
 //! - [`whisper`]: OpenAI Whisper
 //! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
 //! - [`prefix`]: 읽어 둔 지시문의 상태를 저장하는 파일

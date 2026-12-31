@@ -149,10 +149,10 @@ impl Front {
         for frame in worker.chunks(count, STEP).flatten() {
             // SAFETY: 부르는 쪽이 지킨다. 프레임마다 쓰는 자리가 다르다.
             let (x, out) = unsafe { (x.get(0..count * row), out.get_mut(frame * row..(frame + 1) * row)) };
-            for (band, out) in out.chunks_exact_mut(CHANNELS).enumerate() {
+            for (band, out) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
                 let mut mixed = [0f32; CHANNELS];
                 mixed.copy_from_slice(&self.depth_bias);
-                for (tap, weights) in self.depth.chunks_exact(CHANNELS).enumerate() {
+                for (tap, weights) in self.depth.as_chunks::<CHANNELS>().0.iter().enumerate() {
                     let time = (frame + tap / 7).checked_sub(REACH).filter(|time| *time < count);
                     let from = (band + tap % 7).checked_sub(REACH).filter(|from| *from < BANDS);
                     if let (Some(time), Some(from)) = (time, from) {
