@@ -46,6 +46,8 @@ pub struct Transcript {
     pub encoded: usize,
     /// 후보 가운데서 고른 언어. 부르는 쪽이 언어를 정했거나 후보를 주지 않았으면 `None`이다.
     pub chosen: Option<Chosen>,
+    /// 말소리가 있었는데 글이 나오지 않았는지 여부. TinyASR만 알려 준다.
+    pub unwritten: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
     /// `mixed`일 때 언어가 바뀐 곳마다 시작한 시각(ms)과 언어 코드. 첫 언어는 0에서 시작한다.
