@@ -122,7 +122,7 @@ impl Controller {
                 self.prefs.block_npu(true);
                 self.view.notice(say::app::npu_search_crashed());
             }
-            DriverCall::FindGpu => {
+            DriverCall::FindGpu(_) => {
                 self.gpus.checks.go_blind();
                 self.view.notice(say::app::gpu_crashed());
             }
