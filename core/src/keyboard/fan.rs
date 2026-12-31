@@ -183,25 +183,27 @@ impl Fan {
     pub fn band(&self, folded: f32, grown: f32) -> Vec<Vec<Step>> {
         let (radius, open, landed) = (self.middle() * grown, self.opened(), self.landed());
         let line = |a: f32, b: f32| self.line(radius, self.real(a), self.real(b));
-        let (start, end) = if landed > 0.0 { (360.0 - open, open) } else { (270.0, -90.0) };
         if folded <= 0.0 {
+            let (start, end) = if landed > 0.0 { (360.0 - open, open) } else { (270.0, -90.0) };
             return vec![line(start, end)];
         }
-        // 벽이 오른쪽에 있을 때 아래에 남는 것과 위에 남는 것.
+        // 접으면 처음과 마지막 버튼의 사이에 있는 위쪽이 벌어진다. 남는 것은 아래로 이어진 호 하나다.
         let [low, high] = [0, PIECES - 1].map(|slot| self.angle(slot));
         let middle = (low + high) / 2.0;
-        let spread = 180.0 / PIECES as f32 * (1.0 - landed);
-        let below = (mix(start, start.min(low + spread), folded), mix(middle, low - SPARE, folded));
-        let above = (mix(middle, high + SPARE, folded), mix(end, end.max(high - spread), folded));
+        let from = mix(middle, low - SPARE, folded) - 360.0;
+        let to = mix(middle, high + SPARE, folded);
         if landed <= 0.0 {
-            // 아래에서 이어져 있다.
-            return vec![line(above.0, below.1 - 360.0)];
+            return vec![line(to, from)];
         }
-        // 벽에 닿아 끊긴 조각은 바로 없어지지 않고 벽 속으로 들어간다. 다 들어간 것은 그리지 않는다.
-        let sunk = (self.round() / self.middle()).asin().to_degrees() * 2.0;
-        let below = Some((below.0.max(below.1), below.1)).filter(|(_, b)| b - start < sunk);
-        let above = Some((above.0, above.1.min(above.0))).filter(|(a, _)| end - a < sunk);
-        below.into_iter().chain(above).map(|(a, b)| line(a, b)).collect()
+        // 그 호에서 벽이 가린 만큼만 뺀다. 따로 셈하면 벽에 닿는 순간 조각이 생기거나 없어진다.
+        let mut pieces = vec![line(to.min(-open).max(from), from)];
+        if to > open {
+            pieces.push(line(to, open));
+        } else if to > 0.0 && self.middle() * to.to_radians().cos() - self.round() < self.reach {
+            // 마지막 버튼은 벽 속을 지나 반대쪽으로 간다. 벽 밖으로 나오는 만큼 보인다.
+            pieces.push(line(to, to));
+        }
+        pieces
     }
 
     /// 누른 버튼이 차지하는 띠의 부분.

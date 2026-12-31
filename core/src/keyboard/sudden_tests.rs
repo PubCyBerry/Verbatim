@@ -14,7 +14,7 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
-    keys::{Code, Cursor, Editor, Layer, Memory, Side},
+    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory, Side},
     rewrite::Part,
     state::Unheard,
     tokens::S10,
@@ -52,6 +52,8 @@ struct Mark {
     alpha: f32,
     /// 도형의 둘레에 있는 점.
     points: Vec<(f32, f32)>,
+    /// 화면의 옆으로 나가지 않은 정도(0~1).
+    inside: f32,
 }
 
 /// 그린 것을 모두 적는다.
@@ -59,6 +61,8 @@ struct Mark {
 struct Seen {
     marks: Vec<Mark>,
     clip: Option<Rect>,
+    /// 화면의 폭.
+    screen: f32,
 }
 
 impl Seen {
@@ -71,11 +75,14 @@ impl Seen {
             (w.max(0.0) / rect.w.min(clip.w)).min(1.0) * (h.max(0.0) / rect.h.min(clip.h)).min(1.0)
         });
         let alpha = alpha * whole;
+        // 화면의 옆으로 거의 다 나간 것은 보이는 만큼만 센다. 고리가 벽을 따라 구르는 동안의 버튼이 그렇다.
+        let shown = (rect.x + rect.w).min(self.screen) - rect.x.max(0.0);
+        let inside = if shown < rect.w - 0.5 { (shown / 32.0).clamp(0.0, 1.0) } else { 1.0 };
         // 아주 작게 그린 그림은 진해도 거의 보이지 않는다. 작은 것에서 자라는 것은 나타나는 움직임이다.
         let alpha = if matches!(what, What::Icon(_)) { alpha * (rect.w / 18.0).min(1.0) } else { alpha };
         // 그림자는 여러 겹이 모두 옅다.
         if alpha > FAINT && rect.w > 0.5 && rect.h > 0.5 {
-            self.marks.push(Mark { what, rect, color: color.0 & 0x00ff_ffff, alpha, points: Vec::new() });
+            self.marks.push(Mark { what, rect, color: color.0 & 0x00ff_ffff, alpha, points: Vec::new(), inside });
         }
     }
 }
@@ -177,7 +184,7 @@ fn alone<'a>(marks: &'a [Mark], other: &'a [Mark]) -> impl Iterator<Item = &'a M
         let follows =
             |old: &Mark| alike(mark, old) && old.alpha > mark.alpha - SUDDEN && apart(mark.rect, old.rect) < JUMP;
         // 옅어서 적지 않은 것이 있을 수 있다.
-        mark.alpha > SUDDEN + FAINT && !other.iter().any(follows) && !traced(mark, other)
+        mark.alpha * mark.inside > SUDDEN + FAINT && !other.iter().any(follows) && !traced(mark, other)
     })
 }
 
@@ -211,7 +218,10 @@ fn card(note: Option<&str>) -> Card {
 }
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-const EVENTS: [Event; 48] = [
+const EVENTS: [Event; 51] = [
+    ("왼쪽을 고름", |scene, now| lean(scene, Grip::Left, now)),
+    ("오른쪽을 고름", |scene, now| lean(scene, Grip::Right, now)),
+    ("가운데를 고름", |scene, now| lean(scene, Grip::Off, now)),
     ("알림", |scene, now| scene.notify("고칠 글이 없습니다".to_owned(), now)),
     ("긴 알림", |scene, now| {
         scene.notify("언어 모델을 여는 데 필요한 메모리가 모자라 고치지 못했습니다".to_owned(), now)
@@ -279,6 +289,87 @@ const EVENTS: [Event; 48] = [
     ("다른 입력란", |scene, _| scene.move_on()),
 ];
 
+/// 버튼을 모을 쪽을 바꾼다. 손을 알아내 옮길 때와 같은 길로 움직인다.
+fn lean(scene: &mut Scene, grip: Grip, now: u64) {
+    scene.set_gestures(Gestures { grip, ..Gestures::default() }, now);
+}
+
+fn press_key(scene: &mut Scene, now: u64) {
+    let at = scene.keys().board().keys().iter().position(|key| matches!(key.code, Code::Char('ㅋ')));
+    scene.press(Target::Key(at.expect("the letters are shown")), now);
+}
+
+/// 버튼이 옮겨 가는 도중에 다른 일이 겹치거나, 치다가 말하기 시작할 때.
+#[test]
+fn leaning_meets_other_changes_without_jumping() {
+    type Act = fn(&mut Scene, u64);
+    let board: Act = |scene, now| click(scene, Target::Board, now);
+    let listen: Act = |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now);
+    let ready: Act = |scene, now| scene.set_face(Face::Ready, now);
+    let mut found = Vec::new();
+    for (voice, floats) in [(false, true), (true, true), (true, false)] {
+        for (from, to) in
+            [(Grip::Off, Grip::Left), (Grip::Off, Grip::Right), (Grip::Left, Grip::Right), (Grip::Right, Grip::Left)]
+        {
+            for (name, act) in [("그대로", (|_, _| ()) as Act), ("판을 바꿈", board), ("듣기", listen)] {
+                for wait in [2, 5, 9, 14] {
+                    let mut phone = Phone::new(voice, floats, false);
+                    lean(&mut phone.scene, from, phone.now);
+                    (0..60).for_each(|_| drop(phone.frame()));
+                    lean(&mut phone.scene, to, phone.now);
+                    let mut seen = phone.watch(wait);
+                    act(&mut phone.scene, phone.now);
+                    seen.extend(phone.watch(60));
+                    if name == "듣기" {
+                        ready(&mut phone.scene, phone.now);
+                        seen.extend(phone.watch(60));
+                    }
+                    found.extend(seen.into_iter().map(|(what, how)| {
+                        format!("voice={voice} floats={floats} {from:?}>{to:?} {wait}프레임 뒤 {name}: {what} [{how}]")
+                    }));
+                }
+            }
+        }
+    }
+    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+        for wide in [false, true] {
+            let mut phone = Phone::new(false, true, wide);
+            lean(&mut phone.scene, grip, phone.now);
+            (0..60).for_each(|_| drop(phone.frame()));
+            press_key(&mut phone.scene, phone.now);
+            (0..60).for_each(|_| drop(phone.frame()));
+            listen(&mut phone.scene, phone.now);
+            let mut seen = phone.watch(60);
+            ready(&mut phone.scene, phone.now);
+            seen.extend(phone.watch(60));
+            found.extend(
+                seen.into_iter().map(|(what, how)| format!("치다가 듣기 {grip:?} wide={wide}: {what} [{how}]")),
+            );
+        }
+    }
+    found.dedup();
+    assert!(found.is_empty(), "LEAN {}가지\n{}", found.len(), found.join("\n"));
+}
+
+/// 움직임을 줄이면 첫 프레임 뒤에 아무것도 움직이지 않는다.
+#[test]
+fn a_still_phone_moves_nothing_at_all() {
+    let mut found = Vec::new();
+    for voice in [true, false] {
+        for (event, act) in EVENTS {
+            let mut phone = Phone::new(voice, true, false);
+            phone.scene.set_still(true);
+            drop(phone.frame());
+            act(&mut phone.scene, phone.now);
+            drop(phone.frame());
+            if phone.scene.moves(phone.now) {
+                found.push(format!("voice={voice} {event}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "STILL {}가지\n{}", found.len(), found.join("\n"));
+}
+
 /// 보이는 것만 누른다.
 fn click(scene: &mut Scene, target: Target, now: u64) {
     if scene.nodes(now).iter().any(|node| node.target == target) {
@@ -316,7 +407,7 @@ impl Phone {
         while self.scene.wake().is_some_and(|at| at <= self.now) {
             self.scene.tick(self.now);
         }
-        let mut seen = Seen::default();
+        let mut seen = Seen { screen: self.scene.shape.width, ..Seen::default() };
         self.scene.draw(&mut seen, self.now);
         // 판이 바뀌면 키보드의 높이가 달라진다. 화면의 아래에서 잰다.
         let height = self.scene.height();

@@ -10,7 +10,7 @@ use super::{
     fading::Part,
     moving::Moving,
     paint::{Align, Canvas, Color, Icon, Rect},
-    scene::{Scene, Target},
+    scene::{SHADE, Scene, Target},
 };
 use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
 use crate::{
@@ -240,7 +240,7 @@ impl Scene {
     /// 음성 판에서 알약의 자리.
     pub(super) fn clip_afloat(&self, ring: Rect, moon: Rect, aside: f32) -> Rect {
         // 그림자가 들어갈 만큼은 남긴다.
-        let top = self.dp(S2) - self.headroom();
+        let top = self.dp(SHADE) - self.headroom();
         afloat(ring, moon, self.stage(), aside, top, self.shape.dp)
     }
 
