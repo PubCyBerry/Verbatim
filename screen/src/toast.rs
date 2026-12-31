@@ -1,6 +1,7 @@
 //! 화면에 잠깐 보이는 알림. 창이 열려 있어도 보이도록 맨 위에 놓는다. 옆으로 밀어 치울 수 있다.
 
 use std::time::Duration;
+use verbatim_core::tokens::{HAIR, ROUND_L, S3, S4, S5, S8, TALL_BUTTON};
 
 use verbatim_core::{
     haptic::Haptic,
@@ -25,13 +26,13 @@ const STAY: Duration = Duration::from_secs(4);
 const AWAY: f32 = 96.0;
 
 /// 화면의 양옆에서 떨어진 폭, 가장 넓은 폭, 가장 낮은 높이(dp).
-const SIDE: f32 = 20.0;
+const SIDE: f32 = S5;
 const WIDEST: f32 = 440.0;
-const LOWEST: f32 = 48.0;
+const LOWEST: f32 = TALL_BUTTON;
 
 /// 막대와의 사이와, 창이 열려 있을 때 위쪽 끝에서 떨어진 폭(dp).
-const ABOVE: f32 = 32.0;
-const BELOW_TOP: f32 = 16.0;
+const ABOVE: f32 = S8;
+const BELOW_TOP: f32 = S4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
@@ -81,9 +82,9 @@ impl Page for Toast {
         let colors = room.colors;
         let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(WIDEST));
         let left = (room.insets[3] + (room.width - room.insets[1] - room.insets[3] - width) / 2.0).round();
-        let (start, end, pad) = (room.dp(20.0), room.dp(16.0), room.dp(12.0));
+        let (start, end, pad) = (room.dp(S5), room.dp(S4), room.dp(S3));
         let undo = notice.undo.as_ref().map(|_| Words::single("되돌리기", LABEL, room));
-        let taken = undo.as_ref().map_or(0.0, |undo| undo.width() + room.dp(16.0));
+        let taken = undo.as_ref().map_or(0.0, |undo| undo.width() + room.dp(S4));
         let words = Words::new(&notice.text, LABEL, width - start - end - taken, room);
         let height = (words.height() + 2.0 * pad).max(room.dp(LOWEST));
         let top = if self.over_window {
@@ -103,7 +104,7 @@ impl Page for Toast {
         };
         let enter = Enter::Pop((left + width / 2.0, top + height / 2.0));
         let look = Look::paint(|painter| {
-            painter.fill(Rect::new(0.0, 0.0, width, height), room.dp(28.0).min(height / 2.0), colors.ink);
+            painter.fill(Rect::new(0.0, 0.0, width, height), room.dp(ROUND_L).min(height / 2.0), colors.ink);
             words.draw(painter, (start, (height - words.height()) / 2.0), words.width(), Side::Start, colors.on_ink);
         });
         let mut card = Item::new(CARD, Rect::new(left + x, top, width, height), faded(look)).pinned();
@@ -112,7 +113,7 @@ impl Page for Toast {
         let mut items = vec![card];
         if let Some(undo) = undo {
             let (wide, tall) = (undo.width() + 2.0 * end, height.max(room.dp(REACH)));
-            let (y, thin) = ((tall - undo.height()) / 2.0, room.dp(1.0).max(1.0));
+            let (y, thin) = ((tall - undo.height()) / 2.0, room.dp(HAIR).max(1.0));
             let look = Look::paint(|painter| {
                 undo.draw(painter, (end, y), undo.width(), Side::Start, colors.on_ink);
                 let line = Rect::new(end, y + undo.height(), undo.width(), thin);

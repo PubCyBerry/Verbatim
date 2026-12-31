@@ -1,6 +1,7 @@
 //! 홈. 지난 7일의 사용량, 사용 중인 모델, 최근 기록을 보여 준다.
 
 use std::rc::Rc;
+use verbatim_core::tokens::{ICON_S, S1, S2, S3, S4, S5, TALL_BUTTON, TALL_ROW, TIGHT};
 
 use verbatim_core::{
     catalog,
@@ -52,7 +53,7 @@ pub struct Home {
 impl Page for Home {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        let height = room.dp(48.0).max(room.metrics(HEAD).line);
+        let height = room.dp(TALL_BUTTON).max(room.metrics(HEAD).line);
         let at = (stack.left, stack.y + ((height - room.metrics(HEAD).line) / 2.0).round());
         stack.items.push(
             text(Id::one("heading"), "Verbatim", at, HEAD, room.colors.ink, room).node(Role::Heading, "Verbatim"),
@@ -116,7 +117,7 @@ impl Home {
         let parts = week.days.map(|ms| (ms as f64 / most as f64) as f32);
         let at = (stack.left, stack.y, stack.width);
         let bars = Bars::show(&mut self.bars, parts, Id::one("days"), at, room);
-        stack.y += bars.rect.h + room.dp(8.0);
+        stack.y += bars.rect.h + room.dp(S2);
         stack.items.push(bars.node(Role::Text, "지난 14일 동안 하루에 받아쓴 시간"));
         weekdays(today, stack, room);
 
@@ -208,15 +209,15 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
     let button = Button::new(Id::one("import"), name, act).small();
     let (wide, tall) = button.size(room);
     let title = stack.items.last().map_or(0.0, |item| item.rect.w);
-    if title + room.dp(16.0) + wide <= stack.width {
+    if title + room.dp(S4) + wide <= stack.width {
         let at = (stack.left + stack.width - wide, stack.y + (height - tall) / 2.0);
         stack.items.push(Item { glides: false, ..button.place(at, None, room) });
         return;
     }
     // 글자가 커서 옆에 들어가지 않으면 제목의 아래에 놓는다.
-    let top = stack.y + height + room.dp(8.0);
+    let top = stack.y + height + room.dp(S2);
     stack.items.push(button.place((stack.left, top), None, room));
-    stack.y += room.dp(8.0) + tall;
+    stack.y += room.dp(S2) + tall;
 }
 
 /// 기록을 남기지 않는 설정에서 방금 받아쓴 음성 파일. 목록에 없어 여기에서만 다시 연다.
@@ -278,8 +279,8 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
         Engine::Failed(reason) => (2, "모델을 열지 못했습니다", None, vec![reason.clone()], colors.danger),
         Engine::NoModel => return,
     };
-    let (pad_x, pad_y, gap, icon) = (room.dp(16.0), room.dp(12.0), room.dp(8.0), room.dp(18.0));
-    let inner = stack.width - pad_x * 2.0 - icon - room.dp(8.0);
+    let (pad_x, pad_y, gap, icon) = (room.dp(S4), room.dp(S3), room.dp(S2), room.dp(ICON_S));
+    let inner = stack.width - pad_x * 2.0 - icon - room.dp(S2);
     let title = Words::new(name, if kind == 2 { BODY } else { HEAD }, inner, room);
     let badge = device.map(|device| tag(Id::one("device"), device.label(), device == Device::Npu, (0.0, 0.0), room));
     // 이름의 옆에 들어가지 않으면 다음 줄에 놓는다.
@@ -288,14 +289,14 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
         let at = if title.width() + gap + badge.rect.w <= inner {
             (title.width() + gap, (title.height() - badge.rect.h) / 2.0)
         } else {
-            let at = (0.0, under + room.dp(2.0));
-            under += badge.rect.h + room.dp(4.0);
+            let at = (0.0, under + room.dp(TIGHT));
+            under += badge.rect.h + room.dp(S1);
             at
         };
         (badge.look, at)
     });
     let numbers = Face { even_digits: true, ..CAPTION };
-    let (mut x, mut y, mut lines) = (0.0, under + room.dp(2.0), Vec::new());
+    let (mut x, mut y, mut lines) = (0.0, under + room.dp(TIGHT), Vec::new());
     for note in &notes {
         let words = Words::new(note, numbers, inner, room);
         if x > 0.0 && x + words.width() > inner {
@@ -306,10 +307,10 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
         lines.push((words, at));
     }
     let bottom = lines.last().map_or(under, |(words, at)| at.1 + words.height());
-    let height = (bottom + pad_y * 2.0).max(room.dp(56.0));
+    let height = (bottom + pad_y * 2.0).max(room.dp(TALL_ROW));
 
     let rect = Rect::new(stack.left, stack.y, stack.width, height);
-    let radius = room.dp(20.0);
+    let radius = room.dp(S5);
     let back = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, rect.w, height), radius, colors.surface));
     stack.items.push(Item { enter: Enter::Fade, ..Item::new(BACK, rect, back) });
     let (top, middle, end) = ((height - bottom) / 2.0, height / 2.0, rect.w - pad_x);
@@ -324,7 +325,7 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
         }
         if kind != 1 {
             // 왼쪽을 가리키는 아이콘을 반 바퀴 돌린다.
-            painter.icon(Icon::Left, (end + room.dp(4.0) - icon / 2.0, middle), icon, 180.0, colors.ink_3);
+            painter.icon(Icon::Left, (end + room.dp(S1) - icon / 2.0, middle), icon, 180.0, colors.ink_3);
         }
     });
     let device = device.map(|device| device.label().to_owned());
@@ -346,7 +347,7 @@ fn recent(data: &Data, stack: &mut Stack, room: &mut Room) {
     stack.space(32.0, room);
     let ink: Color = room.colors.ink;
     let title = text(Id::one("recent"), "최근 기록", (stack.left, stack.y), HEAD, ink, room);
-    stack.y += title.rect.h + room.dp(8.0);
+    stack.y += title.rect.h + room.dp(S2);
     stack.items.push(title.node(Role::Heading, "최근 기록"));
     let count = data.records.len().min(RECENT);
     for (i, summary) in data.records[..count].iter().enumerate() {

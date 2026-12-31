@@ -1,5 +1,6 @@
 //! 화자의 그림. 화자의 색을 칠한 원에 이름의 첫 글자를 적는다.
 
+use verbatim_core::tokens::{S4, S10};
 use verbatim_core::{
     paint::{Color, Colors, Face, Painter, Rect, Style},
     record::speaker_name,
@@ -23,7 +24,7 @@ pub struct Avatar {
 impl Avatar {
     /// 원의 지름. 글자가 커지면 함께 커진다.
     pub fn size(room: &mut Room) -> f32 {
-        room.dp(38.0).max(room.metrics(FACE).line + room.dp(14.0))
+        room.dp(S10).max(room.metrics(FACE).line + room.dp(S4))
     }
 
     /// `speakers`는 그 기록에 나오는 화자다.

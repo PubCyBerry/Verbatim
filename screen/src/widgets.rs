@@ -11,6 +11,7 @@ mod row;
 mod tests;
 
 use std::time::Duration;
+use verbatim_core::tokens::{HAIR, ICON_L, S1, S2, S3, S4, S5, S6, S10, TALL_BUTTON, TALL_ROW, TIGHT};
 
 use verbatim_core::{
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
@@ -35,14 +36,14 @@ pub const CAPTION: Face = Face::new(Style::Caption);
 pub const NUMBER: Face = Face { even_digits: true, ..LABEL };
 
 /// 누를 수 있는 것의 가장 작은 높이(dp).
-pub const REACH: f32 = 44.0;
+pub use verbatim_core::tokens::REACH;
 
 /// 목록의 줄을 눌렀을 때 드러나는 면이 글의 양옆으로 나가는 폭(dp).
-pub const OUT: f32 = 12.0;
+pub const OUT: f32 = S3;
 
 /// 화면 아래의 막대가 차지하는 높이와, 내용의 끝에서 막대까지 비워 두는 높이(dp).
 const DOCK: f32 = 64.0;
-const ABOVE_DOCK: f32 = 40.0;
+const ABOVE_DOCK: f32 = S10;
 
 /// 한 줄로 쓴 글. `at`은 왼쪽 위다.
 pub fn text(id: Id, text: &str, at: (f32, f32), face: Face, color: Color, room: &mut Room) -> Item {
@@ -227,7 +228,7 @@ impl Button {
 
 /// 아이콘만 있는 버튼. `filled`면 바탕을 칠한다. `name`은 화면 낭독기가 읽는다.
 pub fn icon_button(id: Id, icon: Icon, name: &str, at: (f32, f32), filled: bool, act: Act, room: &Room) -> Item {
-    let (size, glyph, colors) = (room.dp(REACH), room.dp(24.0), room.colors);
+    let (size, glyph, colors) = (room.dp(REACH), room.dp(ICON_L), room.colors);
     let look = Look::paint(|painter| {
         if filled {
             painter.fill(Rect::new(0.0, 0.0, size, size), size / 2.0, colors.surface);
@@ -240,7 +241,7 @@ pub fn icon_button(id: Id, icon: Icon, name: &str, at: (f32, f32), filled: bool,
 /// 양자화 수준이나 상태를 적는 작은 표지.
 pub fn tag(id: Id, name: &str, on: bool, at: (f32, f32), room: &mut Room) -> Item {
     let (words, colors) = (Words::single(name, CAPTION, room), room.colors);
-    let (pad_x, pad_y) = (room.dp(8.0), room.dp(2.0));
+    let (pad_x, pad_y) = (room.dp(S2), room.dp(TIGHT));
     let (width, height) = (words.width() + pad_x * 2.0, words.height() + pad_y * 2.0);
     let (back, ink) = if on { (colors.accent_soft, colors.accent) } else { (colors.fill, colors.ink_2) };
     let look = Look::paint(|painter| {
@@ -281,17 +282,17 @@ pub struct Input<'a> {
 impl Input<'_> {
     /// 바탕과 칸. 높이는 바탕의 `rect.h`다. `id`는 칸의 이름이고, 바탕의 이름은 `number`로 만든다.
     pub fn place(self, id: Id, number: u64, (left, top, width): (f32, f32, f32), room: &mut Room) -> [Item; 2] {
-        let (metrics, pad, colors) = (room.metrics(BODY), room.dp(16.0), room.colors);
+        let (metrics, pad, colors) = (room.metrics(BODY), room.dp(S4), room.colors);
         // 여러 줄을 적는 칸은 글이 위에서 시작한다.
         let lines = self.keys == Keys::Enter;
-        let mut height = room.dp(48.0).max(metrics.line + room.dp(16.0));
+        let mut height = room.dp(TALL_BUTTON).max(metrics.line + room.dp(S4));
         if lines {
             // 가로 화면에서 키보드가 열리면 네 줄이 들어갈 자리가 없다. 창의 손잡이와 그 위를 빼고 남은 높이에 맞춘다.
-            let free = room.height - room.insets[0] - room.insets[2] - room.dp(56.0);
-            height = height.max((metrics.line * LINES + room.dp(16.0)).min(free));
+            let free = room.height - room.insets[0] - room.insets[2] - room.dp(TALL_ROW);
+            height = height.max((metrics.line * LINES + room.dp(S4)).min(free));
         }
-        let radius = if lines { room.dp(20.0) } else { height / 2.0 };
-        let above = if lines { room.dp(8.0) } else { (height - metrics.line) / 2.0 };
+        let radius = if lines { room.dp(S5) } else { height / 2.0 };
+        let above = if lines { room.dp(S2) } else { (height - metrics.line) / 2.0 };
         let look = Look::paint(|painter| {
             painter.fill(Rect::new(0.0, 0.0, width, height), radius, colors.surface);
         });
@@ -356,12 +357,12 @@ pub fn choice(
     act: Act,
     room: &mut Room,
 ) -> Item {
-    let (glyph, gap, out, colors) = (room.dp(24.0), room.dp(12.0), room.dp(OUT), room.colors);
+    let (glyph, gap, out, colors) = (room.dp(S6), room.dp(S3), room.dp(OUT), room.colors);
     let words = Words::new(name, Face { strong: on, ..BODY }, width - glyph - gap, room);
     let below = (!detail.is_empty()).then(|| Words::new(detail, CAPTION, width - glyph - gap, room));
     let written = words.height() + below.as_ref().map_or(0.0, Words::height);
-    let thin = room.dp(1.0).max(1.0);
-    let inner = room.dp(56.0).max(written + room.dp(16.0) * 2.0);
+    let thin = room.dp(HAIR).max(1.0);
+    let inner = room.dp(TALL_ROW).max(written + room.dp(S4) * 2.0);
     let height = inner + if lined { thin } else { 0.0 };
     let look = Look::paint(|painter| {
         let top = (inner - written) / 2.0;
@@ -400,7 +401,7 @@ pub struct Stack {
 impl Stack {
     pub fn new(room: &mut Room) -> Self {
         let (left, width) = room.column();
-        Self { items: Vec::new(), left, width, y: room.insets[0] + room.dp(12.0), name: String::new() }
+        Self { items: Vec::new(), left, width, y: room.insets[0] + room.dp(S3), name: String::new() }
     }
 
     /// 창의 내용처럼 (0, 0)에서 시작하는 곳에 쌓는다.
@@ -410,7 +411,7 @@ impl Stack {
 
     fn heading(&mut self, name: &str, left: f32, face: Face, room: &mut Room) {
         let line = room.metrics(face).line;
-        let height = room.dp(48.0).max(line);
+        let height = room.dp(TALL_BUTTON).max(line);
         let (at, color) = ((left, self.y + ((height - line) / 2.0).round()), room.colors.ink);
         self.items.push(text(Id::one("heading"), name, at, face, color, room).node(Role::Heading, name));
         name.clone_into(&mut self.name);
@@ -426,10 +427,10 @@ impl Stack {
     pub fn back(&mut self, name: &str, room: &mut Room) {
         let face = Face::new(Style::Head);
         let button = room.dp(REACH);
-        let height = room.dp(48.0).max(room.metrics(face).line);
-        let at = (self.left - room.dp(12.0), self.y + ((height - button) / 2.0).round());
+        let height = room.dp(TALL_BUTTON).max(room.metrics(face).line);
+        let at = (self.left - room.dp(S3), self.y + ((height - button) / 2.0).round());
         self.items.push(icon_button(Id::one("back"), Icon::Left, "뒤로", at, false, Act::Back, room));
-        self.heading(name, at.0 + button + room.dp(4.0), face, room);
+        self.heading(name, at.0 + button + room.dp(S1), face, room);
     }
 
     /// 성격이 같은 줄을 묶은 것. `title`이 비어 있으면 제목 없이 묶고, 줄이 없으면 아무것도 놓지 않는다.
@@ -440,7 +441,7 @@ impl Stack {
         if !title.is_empty() {
             let (at, color) = ((self.left, self.y), room.colors.ink_2);
             let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
-            self.y += item.rect.h + room.dp(8.0);
+            self.y += item.rect.h + room.dp(S2);
             self.items.push(item);
         }
         self.block(rows, living, room);
@@ -457,7 +458,7 @@ impl Stack {
             self.y += row.place((self.left, self.y), self.width, living, room, &mut inside);
         }
         let (size, colors) = ((self.width, self.y - top), room.colors);
-        let (radius, pad, thin) = (room.dp(20.0), room.dp(16.0), room.dp(1.0).max(1.0));
+        let (radius, pad, thin) = (room.dp(S5), room.dp(S4), room.dp(HAIR).max(1.0));
         let look = Look::paint(|painter| {
             painter.fill(Rect::new(0.0, 0.0, size.0, size.1), radius, colors.surface);
             for y in lines {
@@ -483,7 +484,7 @@ impl Stack {
     /// 목록이 비어 있을 때의 안내. `text`에 든 줄바꿈에서도 줄을 나눈다.
     pub fn empty(&mut self, text: &str, room: &mut Room) {
         self.y += (room.height * 0.28).round();
-        let (pad, color) = (room.dp(20.0), room.colors.ink_2);
+        let (pad, color) = (room.dp(S5), room.colors.ink_2);
         let width = self.width - pad * 2.0;
         let parts: Vec<_> = text.split('\n').map(|part| Words::new(part, BODY, width, room)).collect();
         let height = parts.iter().map(Words::height).sum();

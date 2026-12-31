@@ -1,5 +1,6 @@
 //! 묶음 안의 줄.
 
+use verbatim_core::tokens::{ICON_S, S1, S2, S3, S4, TALL_ROW};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
@@ -14,14 +15,14 @@ use crate::{
 };
 
 /// 줄의 가장 작은 높이, 안쪽의 여백, 놓인 것 사이의 폭(dp).
-const HEIGHT: f32 = 56.0;
-const PAD_X: f32 = 16.0;
-const PAD_Y: f32 = 12.0;
-const GAP: f32 = 12.0;
+const HEIGHT: f32 = TALL_ROW;
+const PAD_X: f32 = S4;
+const PAD_Y: f32 = S3;
+const GAP: f32 = S3;
 
 /// 줄 끝의 작은 아이콘과, 그 아이콘이 여백 쪽으로 나가는 폭(dp).
-const CHEVRON: f32 = 18.0;
-const CHEVRON_OUT: f32 = 4.0;
+const CHEVRON: f32 = ICON_S;
+const CHEVRON_OUT: f32 = S1;
 
 /// 스위치를 눌러 `on`이 되었을 때 하는 일.
 pub fn flip(on: bool, command: Command) -> Vec<Act> {
@@ -179,7 +180,7 @@ impl Row {
                 // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다.
                 let button = button.clone();
                 self.tail = Tail::None;
-                let height = self.arrange(at, width, living, room, items) - pad_y + room.dp(8.0);
+                let height = self.arrange(at, width, living, room, items) - pad_y + room.dp(S2);
                 items.push(button.place((at.0 + pad_x, at.1 + height), None, room));
                 return height + size.1 + pad_y;
             }
@@ -206,7 +207,7 @@ impl Row {
         let title = Words::new(&self.title, BODY, title_width, room);
         let detail = (!self.detail.is_empty()).then(|| Words::new(&self.detail, CAPTION, title_width, room));
         let value = (own > 0.0).then(|| Words::new(&self.value, BODY, value_width, room));
-        let under = self.below.map(|below| (below, room.dp(8.0), Living::progress_height(below, title_width, room)));
+        let under = self.below.map(|below| (below, room.dp(S2), Living::progress_height(below, title_width, room)));
         let left_height = title.height()
             + detail.as_ref().map_or(0.0, Words::height)
             + under.map_or(0.0, |(_, gap, tall)| gap + tall);
@@ -311,6 +312,6 @@ impl Row {
         items.push(Item::new(Id("row", self.number), Rect::new(at.0, at.1, width, head), look));
         let rail = Rect::new(at.0 + pad_x, at.1 + head, inner, room.dp(live::RAIL));
         items.push(living.slider(self.number, slider, &self.title, rail, room));
-        head + rail.h + room.dp(8.0)
+        head + rail.h + room.dp(S2)
     }
 }

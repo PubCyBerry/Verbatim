@@ -18,6 +18,10 @@ cargo xtask preview --shots <폴더>   # 모든 페이지와 창을 PNG로 저�
 
 `target/preview.html#shots`를 브라우저에서 열면 같은 그림을 한 페이지에 늘어놓아 보여 줍니다.
 
+## 디자인을 한눈에 보기
+
+`target/preview.html#design`을 브라우저에서 열면 색, 글자, 간격, 모서리, 크기, 부품, 움직임을 한 페이지에서 봅니다. 값은 `core/src/tokens.rs`와 `core/src/spring.rs`에서 읽으므로 토큰을 고치고 다시 만들면 따라 바뀝니다. 쓰임새의 규칙은 [디자인](../../docs/standards/design.md)에 있습니다.
+
 ## 쓰는 방법
 
 | 할 일 | 방법 |

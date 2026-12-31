@@ -1,6 +1,7 @@
 //! 기록의 글을 고치는 창과, 비슷하게 잘못 적힌 곳을 골라 함께 고치는 창의 내용.
 
 use std::collections::HashSet;
+use verbatim_core::tokens::{HAIR, ICON_L, S2, S3};
 
 use verbatim_core::{
     alike::{self, Form, Offer},
@@ -124,9 +125,9 @@ pub struct Similar {
 
 /// 줄의 가장 작은 높이, 위와 아래, 고른 표시의 지름과 그 왼쪽의 폭(dp).
 const ROW: f32 = 60.0;
-const PAD: f32 = 10.0;
-const MARK: f32 = 24.0;
-const GAP: f32 = 12.0;
+const PAD: f32 = S3;
+const MARK: f32 = ICON_L;
+const GAP: f32 = S3;
 
 /// 모양 하나와 그 모양이 나온 수, 처음 나온 곳의 글을 적은 줄.
 pub(super) struct Written<'a> {
@@ -151,7 +152,7 @@ impl<'a> Written<'a> {
         let beside = on.map_or(0.0, |_| mark + gap) + number.width() + gap;
         let name = Words::new(form, Face { strong: true, ..BODY }, width - beside, room);
         let below = shortened(around, CAPTION, width - beside, room);
-        let (caption, thin) = (room.metrics(CAPTION), room.dp(1.0).max(1.0));
+        let (caption, thin) = (room.metrics(CAPTION), room.dp(HAIR).max(1.0));
         let written = name.height() + caption.line;
         let inner = room.dp(ROW).max(written + pad * 2.0);
         let height = inner + if lined { thin } else { 0.0 };
@@ -188,7 +189,7 @@ impl<'a> Written<'a> {
 
 /// 창의 아래에 나란히 놓는 버튼 둘과 그 높이. 글자가 커서 나란히 들어가지 않으면 `main`을 위에 놓는다.
 pub(super) fn pair(leave: Button, main: Button, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
-    let gap = room.dp(8.0);
+    let gap = room.dp(S2);
     let half = (width - gap) / 2.0;
     let (small, large) = (leave.size(room), main.size(room));
     let beside = small.0.max(large.0) <= half;

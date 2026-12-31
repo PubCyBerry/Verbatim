@@ -72,7 +72,7 @@ fn put(body: &HtmlElement, sheet: &HtmlCanvasElement, name: &str) {
 }
 
 /// `page`와 그 위의 창 `over`를 움직임이 끝난 모습으로 그리고 화면이 어긴 약속을 돌려준다.
-fn draw(sheet: &HtmlCanvasElement, page: &str, over: &str, options: Options) -> Vec<String> {
+pub fn draw(sheet: &HtmlCanvasElement, page: &str, over: &str, options: Options) -> Vec<String> {
     let mut preview = Preview {
         screen: Screen::new(Box::new(FakeCalendar), options.shape(false)),
         canvas: Canvas::new(sheet.clone(), options.device.density),

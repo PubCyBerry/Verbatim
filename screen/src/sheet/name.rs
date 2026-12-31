@@ -1,5 +1,6 @@
 //! 화자의 이름과, 그 화자가 사용자인지를 정하는 패널의 내용.
 
+use verbatim_core::tokens::S3;
 use verbatim_core::{ipc::Command, moves::Reach, record::speaker_name, speaker::Cast};
 
 use super::Body;
@@ -89,7 +90,7 @@ impl Body for Naming {
         let shown = if self.draft.trim().is_empty() { &[][..] } else { &draft[..] };
         let avatar = Avatar::new(self.speaker, shown, &speakers, room);
         let (size, hint) = (Avatar::size(room), speaker_name(&[], self.speaker));
-        let left = size + room.dp(12.0);
+        let left = size + room.dp(S3);
         let input =
             Input { name: "이름", hint: &hint, value: &self.draft, keys: Keys::Done, opens: false, private: false };
         let input = input.place(Id::one("name"), 0, (left, stack.y, width - left), room);

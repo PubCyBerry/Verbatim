@@ -7,6 +7,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+use verbatim_core::tokens::{ICON_S, S1, S2, WHITE};
 
 use verbatim_core::{
     flow::{Track, Way},
@@ -38,7 +39,7 @@ const KNOB: f32 = 22.0;
 const HELD: f32 = 1.2;
 
 /// 막대의 두께(dp).
-const BAR: f32 = 4.0;
+const BAR: f32 = S1;
 
 /// 받은 크기가 오는 간격(`core/src/download.rs`의 `REPORT_EVERY`). 다음 값이 올 때까지 이어서 늘어난다.
 const REPORT: Duration = Duration::from_millis(500);
@@ -46,8 +47,6 @@ const REPORT: Duration = Duration::from_millis(500);
 /// 검증하는 동안 막대가 한 번 지나가는 시간과, 기다리는 표시가 한 바퀴 도는 시간.
 const SWEEP: Duration = Duration::from_millis(1_200);
 const SPIN: Duration = Duration::from_millis(900);
-
-const WHITE: Color = Color(0xffff_ffff);
 
 /// 모습이 달라질 때마다 새 번호를 준다.
 fn fresh() -> u64 {
@@ -146,9 +145,8 @@ impl Live for Switch {
         let (width, height) = (dp(SWITCH.0), dp(SWITCH.1));
         painter.fill(Rect::new(0.0, 0.0, width, height), height / 2.0, colors.fill.mix(colors.ink, tint));
         let center = (dp(SWITCH.1 / 2.0 + SWITCH_TRAVEL * part), height / 2.0);
-        let shadow = Shadow { drop: 1.0, blur: 3.0, color: Color(0x3d00_0000), edge: Color(0) };
         let size = dp(SWITCH_KNOB) * self.grip.get().at(now).at;
-        knob(painter, center, size, WHITE.mix(colors.on_ink, tint), shadow);
+        knob(painter, center, size, WHITE.mix(colors.on_ink, tint), Shadow::SWITCH);
     }
 }
 
@@ -225,8 +223,7 @@ impl Live for Rail {
         let bar = |width: f32| Rect::new(0.0, middle - thick / 2.0, width, thick);
         painter.fill(bar(self.width), thick / 2.0, colors.fill);
         painter.fill(bar(center), thick / 2.0, colors.ink);
-        let shadow = Shadow { drop: 1.0, blur: 4.0, color: Color(0x5200_0000), edge: Color(0) };
-        knob(painter, (center, middle), size * self.grip.at(now).at, WHITE, shadow);
+        knob(painter, (center, middle), size * self.grip.at(now).at, WHITE, Shadow::SLIDER);
     }
 }
 
@@ -308,7 +305,7 @@ impl Living {
             next.version = Cell::new(fresh());
         }
         let rect = Rect::new(at.0, at.1, room.dp(SWITCH.0), room.dp(SWITCH.1));
-        let item = Item { bleed: room.dp(4.0), ..Item::new(Id("switch", number), rect, Look::Live(switch.clone())) };
+        let item = Item { bleed: room.dp(S1), ..Item::new(Id("switch", number), rect, Look::Live(switch.clone())) };
         let row = self.rows.entry(number).or_default();
         if row.0 != marks {
             *row = (marks, fresh());
@@ -347,7 +344,7 @@ impl Living {
         let tall = room.dp(REACH);
         let rect = Rect { y: rail.y - ((tall - rail.h) / 2.0).round(), h: tall, ..rail };
         let mut item = Item::new(Id("slider", number), rect, Look::Live(slide.rail.clone()));
-        (item.grab, item.bleed) = (Grab::Tap, room.dp(8.0));
+        (item.grab, item.bleed) = (Grab::Tap, room.dp(S2));
         let range = (slider.min as f32, slider.max as f32, slide.draft as f32);
         let value = Some((slider.show)(slide.draft));
         item.node = Some(Node { value, range: Some(range), ..Node::new(Role::Slider, name) });
@@ -395,7 +392,7 @@ impl Living {
 
     /// 진행 막대와 그 아래에 적는 글의 높이.
     pub fn progress_height(transfer: Transfer, width: f32, room: &mut Room) -> f32 {
-        room.dp(BAR + 4.0) + notes(transfer, width, room).1
+        room.dp(BAR + S1) + notes(transfer, width, room).1
     }
 
     /// 파일을 받거나 검증하는 진행 상황. 막대와 글을 돌려준다.
@@ -429,7 +426,7 @@ impl Living {
                 words.draw(painter, *at, width, Side::Start, colors.ink_2);
             }
         });
-        let rect = Rect::new(at.0, at.1 + room.dp(BAR + 4.0), width, height);
+        let rect = Rect::new(at.0, at.1 + room.dp(BAR + S1), width, height);
         let name = labels(transfer).join(", ");
         [line, Item::new(Id("bytes", number), rect, look).node(Role::Progress, name)]
     }
@@ -454,7 +451,7 @@ type Placed = (Words, (f32, f32));
 
 /// 진행 막대 아래에 적는 글과 전체의 높이. 한 줄에 들어가지 않으면 다음 줄에 적는다.
 fn notes(transfer: Transfer, width: f32, room: &mut Room) -> (Vec<Placed>, f32) {
-    let (face, gap) = (Face { even_digits: true, ..CAPTION }, room.dp(8.0));
+    let (face, gap) = (Face { even_digits: true, ..CAPTION }, room.dp(S2));
     let (mut notes, mut x, mut y, mut bottom) = (Vec::new(), 0.0, 0.0, 0.0);
     for label in labels(transfer) {
         let words = Words::new(&label, face, width, room);
@@ -492,7 +489,7 @@ impl Live for Spinner {
 
 /// 기다리는 중임을 나타내는 도는 고리. `at`은 왼쪽 위이고 크기는 18 dp다.
 pub fn spinner(id: Id, at: (f32, f32), color: Color, room: &Room) -> Item {
-    let (size, still) = (room.dp(18.0), room.reduced);
+    let (size, still) = (room.dp(ICON_S), room.reduced);
     // 모습이 같으면 번호도 같다. 색의 불투명도가 위쪽에 오므로 `fresh`가 준 번호와 겹치지 않는다.
     let version = u64::from(color.0) << 16 | (size as u64) << 1 | u64::from(still);
     let look = Look::Live(Rc::new(Spinner { size, color, still, version }));

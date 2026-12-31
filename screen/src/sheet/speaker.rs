@@ -1,5 +1,6 @@
 //! 누구의 말인지를 바꾸는 패널의 내용. 먼저 사람을 고르고, 이어서 어디까지 바꿀지 고른다.
 
+use verbatim_core::tokens::{HAIR, ICON_S, S2, S3, S4, TALL_ROW};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
@@ -227,15 +228,15 @@ pub(super) struct Line {
 
 impl Line {
     pub fn push(self, stack: &mut Stack, room: &mut Room) {
-        let (dot, gap, out, colors) = (room.dp(8.0), room.dp(12.0), room.dp(OUT), room.colors);
+        let (dot, gap, out, colors) = (room.dp(S2), room.dp(S3), room.dp(OUT), room.colors);
         let value = Words::single(&self.value, CAPTION, room);
         let left = if matches!(self.mark, Mark::None) { 0.0 } else { dot + gap };
         let right = if self.value.is_empty() { 0.0 } else { value.width() + gap };
         let name = Words::new(&self.name, BODY, stack.width - left - right, room);
-        let thin = room.dp(1.0).max(1.0);
-        let inner = room.dp(56.0).max(name.height() + room.dp(16.0) * 2.0);
+        let thin = room.dp(HAIR).max(1.0);
+        let inner = room.dp(TALL_ROW).max(name.height() + room.dp(S4) * 2.0);
         let height = inner + if self.lined { thin } else { 0.0 };
-        let (width, mark, lined, plus) = (stack.width, self.mark, self.lined, room.dp(18.0));
+        let (width, mark, lined, plus) = (stack.width, self.mark, self.lined, room.dp(ICON_S));
         let look = Look::paint(|painter| {
             match mark {
                 Mark::None => {}

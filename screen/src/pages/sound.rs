@@ -7,6 +7,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
 };
+use verbatim_core::tokens::{ICON_S, S1, S2, S3, S4};
 
 use verbatim_core::{
     catalog, fmt,
@@ -191,7 +192,7 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
             height
         }
         Sound::Saved { name, length_ms, heard, until_ms, before } => {
-            let gap = room.dp(8.0);
+            let gap = room.dp(S2);
             let tool = (again != Again::No).then(|| {
                 let button = Button::new(Id::one("again"), "다시 받아쓰기", Act::Own("again", 0)).small();
                 let size = button.size(room);
@@ -229,7 +230,7 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
             let place =
                 |at, room: &mut Room| link(Id::one("before"), "앞의 기록", at, LABEL, Act::Own("before", 0), room);
             let (wide, tall) = (room.line("앞의 기록", LABEL).width, room.metrics(LABEL).line);
-            if until_ms.is_none() && size.0 + room.dp(12.0) + wide <= width {
+            if until_ms.is_none() && size.0 + room.dp(S3) + wide <= width {
                 items.push(place((left + width - wide, top + (height - tall) / 2.0), room));
                 return above + height;
             }
@@ -279,16 +280,16 @@ fn until(
     let Some(until) = until else { return height };
     let text = format!("{}까지 받아씀", fmt::clock(until));
     let words = Words::new(&text, CAPTION, width, room);
-    let (x, tall) = (beside + room.dp(12.0), words.height());
+    let (x, tall) = (beside + room.dp(S3), words.height());
     let fits = x + words.width() <= width;
-    let at = if fits { (left + x, top + (height - tall) / 2.0) } else { (left, top + height + room.dp(4.0)) };
+    let at = if fits { (left + x, top + (height - tall) / 2.0) } else { (left, top + height + room.dp(S1)) };
     items.push(note(Id::one("until"), &text, words, at, room));
-    if fits { height } else { height + room.dp(4.0) + tall }
+    if fits { height } else { height + room.dp(S1) + tall }
 }
 
 /// 버튼의 보이는 높이. 글자가 커지면 늘어난다.
 fn shown(room: &mut Room) -> f32 {
-    room.dp(HEIGHT).max(room.metrics(NUMBER).line + room.dp(8.0))
+    room.dp(HEIGHT).max(room.metrics(NUMBER).line + room.dp(S2))
 }
 
 /// 누를 수 없는 작은 글.
@@ -307,7 +308,7 @@ fn play(
     (left, top, width): (f32, f32, f32),
     room: &mut Room,
 ) -> Item {
-    let (start, end, gap, icon) = (room.dp(12.0), room.dp(16.0), room.dp(8.0), room.dp(18.0));
+    let (start, end, gap, icon) = (room.dp(S3), room.dp(S4), room.dp(S2), room.dp(ICON_S));
     let (label, whole) = (name.unwrap_or("녹음 듣기"), fmt::clock(length));
     let (total, slash) = (room.line(&whole, NUMBER), room.line("/", NUMBER));
     let line = shortened(label, LABEL, width - start - icon - gap * 2.0 - total.width - end, room);
@@ -411,7 +412,7 @@ fn importing(
     room: &mut Room,
     items: &mut Vec<Item>,
 ) -> f32 {
-    let (name, gap, colors) = (title(&file.name), room.dp(12.0), room.colors);
+    let (name, gap, colors) = (title(&file.name), room.dp(S3), room.colors);
     let stop = Button::new(Id::one("stop-import"), "멈추기", Act::Own("stop-import", 0)).small();
     let (button, tall) = stop.size(room);
     let text = progress(file);
@@ -426,7 +427,7 @@ fn importing(
     if !two {
         row = row.max(metrics.line + below);
     }
-    let above = if two { metrics.line + room.dp(4.0) } else { 0.0 };
+    let above = if two { metrics.line + room.dp(S1) } else { 0.0 };
     let height = above + row + if two { below } else { 0.0 };
     let look = Look::paint(|painter| {
         let center = |tall: f32| above + (row - tall) / 2.0;

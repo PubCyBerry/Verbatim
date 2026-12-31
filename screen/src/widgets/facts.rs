@@ -1,6 +1,7 @@
 //! 값과 그 이름을 적는 칸. 세 칸이 한 줄이고, 글자가 커서 낱말이 들어가지 않으면 한 줄의 칸을 줄인다.
 
 use std::rc::Rc;
+use verbatim_core::tokens::{HAIR, S1, S3, S4};
 
 use verbatim_core::paint::{Colors, Painter, Rect};
 
@@ -59,7 +60,7 @@ pub struct Facts {
 impl Facts {
     /// 글이 길면 칸 안에서 줄을 나눈다.
     pub fn new(facts: Vec<Fact>, width: f32, room: &mut Room) -> Self {
-        let (pad, thin, spare) = (room.dp(16.0), room.dp(1.0).max(1.0), room.dp(4.0));
+        let (pad, thin, spare) = (room.dp(S4), room.dp(HAIR).max(1.0), room.dp(S1));
         let longest = facts.iter().fold(0.0, |longest: f32, fact| {
             longest.max(narrowest(&fact.value, NUMBER, room)).max(narrowest(&fact.label, CAPTION, room))
         });
@@ -70,7 +71,7 @@ impl Facts {
         let mut cells: Vec<Cell> = Vec::new();
         let mut y = 0.0;
         for (row, facts) in facts.chunks(columns).enumerate() {
-            y += if row > 0 { room.dp(12.0) } else { 0.0 };
+            y += if row > 0 { room.dp(S3) } else { 0.0 };
             let first = cells.len();
             for (i, fact) in facts.iter().enumerate() {
                 let inner = column - spare - if i > 0 { pad } else { 0.0 };

@@ -1,5 +1,6 @@
 //! 되돌릴 수 없는 일이나 권한이 필요한 일을 하기 전에 묻는 대화 상자.
 
+use verbatim_core::tokens::{ROUND_L, S2, S5, S6};
 use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
@@ -21,12 +22,12 @@ const CARD: Id = Id::one("card");
 
 /// 상자의 가장 넓은 폭, 화면의 양옆에 남기는 폭, 모서리의 반지름(dp).
 const WIDEST: f32 = 400.0;
-const LEFT_OVER: f32 = 24.0;
-const RADIUS: f32 = 28.0;
+const LEFT_OVER: f32 = S6;
+const RADIUS: f32 = ROUND_L;
 
 /// 안쪽의 여백(dp). 아래는 조금 좁다.
-const PAD: f32 = 24.0;
-const PAD_BELOW: f32 = 20.0;
+const PAD: f32 = S6;
+const PAD_BELOW: f32 = S5;
 
 pub struct Confirm {
     title: String,
@@ -95,7 +96,7 @@ impl Confirm {
 impl Page for Confirm {
     fn lay(&mut self, _: &Data, room: &mut Room) -> Plan {
         let width = room.dp(WIDEST).min(room.width - room.dp(LEFT_OVER) * 2.0);
-        let (pad, gap) = (room.dp(PAD), room.dp(8.0));
+        let (pad, gap) = (room.dp(PAD), room.dp(S2));
         let inner = width - pad * 2.0;
         let title = Words::new(&self.title, HEAD, inner, room);
         let text = (!self.text.is_empty()).then(|| Words::new(&self.text, LABEL, inner, room));
@@ -113,7 +114,7 @@ impl Page for Confirm {
         } else {
             (inner, inner, tall * 2.0 + gap)
         };
-        let height = pad + words + room.dp(24.0) + buttons_height + room.dp(PAD_BELOW);
+        let height = pad + words + room.dp(S6) + buttons_height + room.dp(PAD_BELOW);
         let corner = (((room.width - width) / 2.0).round(), ((room.height - height) / 2.0).round().max(0.0));
 
         let (radius, colors) = (room.dp(RADIUS), room.colors);
@@ -127,7 +128,7 @@ impl Page for Confirm {
         let said = if self.text.is_empty() { self.title.clone() } else { format!("{} {}", self.title, self.text) };
         let card = Item::new(CARD, Rect::new(corner.0, corner.1, width, height), look);
         let card = Item { solid: true, ..card.node(Role::Text, said) };
-        let (left, buttons) = (corner.0 + pad, corner.1 + pad + words + room.dp(24.0));
+        let (left, buttons) = (corner.0 + pad, corner.1 + pad + words + room.dp(S6));
         let mut items = vec![
             card,
             cancel.place((left, buttons), Some(cancel_width), room),

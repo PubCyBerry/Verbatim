@@ -1,6 +1,7 @@
 //! 페이지와 창이 지킬 약속.
 
 use std::{collections::HashMap, ops::Range};
+use verbatim_core::tokens::S5;
 
 use verbatim_core::{
     alike::Offer,
@@ -244,7 +245,7 @@ pub struct Room<'a> {
 }
 
 /// 화면의 양옆에 비워 두는 폭(dp).
-pub const MARGIN: f32 = 20.0;
+pub const MARGIN: f32 = S5;
 
 /// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
 const LARGE: f32 = 600.0;

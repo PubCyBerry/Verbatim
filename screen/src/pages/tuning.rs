@@ -1,5 +1,6 @@
 //! 설정의 "고급".
 
+use verbatim_core::tokens::S1;
 use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, keys::lexicon, settings::Change};
 
 use crate::{
@@ -93,7 +94,7 @@ impl Page for Tuning {
 
         stack.space(24.0, room);
         // 묶음의 제목보다 조금 안쪽에서 시작한다.
-        let inside = room.dp(4.0);
+        let inside = room.dp(S1);
         (stack.left, stack.width) = (stack.left + inside, stack.width - inside * 2.0);
         let color = room.colors.ink_3;
         let npu = state.npu.as_deref().unwrap_or("지원하는 NPU가 없어 CPU로 실행합니다");
