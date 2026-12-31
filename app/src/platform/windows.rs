@@ -1,0 +1,634 @@
+//! Windows에서 다른 앱의 칸에 말로 글을 적는다.
+//!
+//! 단축키를 누르면 음성 키보드와 같은 길로 듣고, 나온 글을 [`Page`]에서 완성해 [`Typist`]가 정한 만큼 칸에 적는다. 칸을 읽고 적는 일은
+//! 답이 늦을 수 있어 글쇠를 받는 스레드가 아니라 여기의 스레드 하나에서 모두 한다.
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use verbatim_core::{
+    bubble::{Press, Show},
+    catalog::{self, Model},
+    fmt,
+    ipc::{Command, Event},
+    keyboard::{Field, marks::Marks, tidying::Answer},
+    page::{Ask, Page},
+    record::Source,
+    sample::Sample,
+    settings::Change,
+    shortcut::{Act, Way},
+    typist::{self, Step, Typist},
+};
+use verbatim_engine::{error, info, samples};
+use verbatim_win::{
+    aim::Aim,
+    clip,
+    field::{Failed, Reader},
+    input::{self, Break},
+    mic,
+    process::{self, Only},
+    tone::{self, Tone},
+    tray::{self, Row},
+    watch::{Keys, Seen, Watch},
+};
+
+mod pane;
+
+use pane::Pane;
+
+use super::Dirs;
+use crate::{
+    audio::{AudioSource, Playback},
+    controller,
+    controller::Controller,
+};
+
+/// 칸에서 읽어 둘, 말하기 전부터 있던 글의 길이(글자).
+const CONTEXT: usize = 200;
+/// 말이 이만큼 없으면 스스로 끝낸다. 켜 둔 것을 잊어도 마이크가 계속 켜져 있지 않게 한다.
+const QUIET: Duration = Duration::from_secs(60);
+/// 알림을 보이는 시간.
+const NOTICE: Duration = Duration::from_secs(4);
+/// 단축키를 떼기를 기다리는 시간.
+const LET_GO: Duration = Duration::from_secs(2);
+/// 앱이 답하지 않아 이미 적은 글을 바꾸지 못하면 다시 해 보는 간격과 수.
+const RETRY: u64 = 300;
+const TRIES: u8 = 6;
+/// 전사와 정리를 기다리는 가장 긴 시간. 넘으면 지금까지의 글로 끝낸다.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// 끝내기를 눌렀을 때 마지막 말의 전사를 기다리는 시간.
+const LAST_WORDS: Duration = Duration::from_secs(10);
+
+pub fn dirs() -> Dirs {
+    let root = process::local_folder().unwrap_or_else(|| "target/app-data".into()).join("Verbatim");
+    let files = root.join("files");
+    let models = root.join("models");
+    for folder in [&files, &models] {
+        fs::create_dir_all(folder).expect("the folder of this user is writable");
+    }
+    Dirs { files, external: root.clone(), models, native_libs: root }
+}
+
+/// 앱을 켠다. 이미 켜져 있으면 바로 돌아온다. 기록을 쓰는 프로세스는 하나여야 한다. `sample`이 있으면 마이크 대신 그 소리를 넣는다.
+pub fn run(sample: Option<Sample>) {
+    let Some(_only) = Only::take() else { return };
+    let controller = controller();
+    choose_installed(controller);
+    let keys = Keys::usual();
+    let (tell, told) = mpsc::channel();
+    let to = tell.clone();
+    // 글쇠를 받는 스레드는 알리기만 한다. 늦으면 모든 앱의 입력이 늦어진다.
+    let watch = Watch::start(keys, Way::Press, move |seen| _ = to.send(Told::Seen(seen)));
+    let watch = match watch {
+        Ok(watch) => watch,
+        Err(e) => return error!("Verbatim", "the keys cannot be watched: {e}"),
+    };
+    // 듣는 동안이 아니어도 연결해 두어, 말하기 전에 모델을 열어 둔다.
+    let to = tell.clone();
+    controller.set_keyboard(Some(Box::new(move |event| {
+        if matches!(event, Event::State(_) | Event::Segment(_) | Event::Dropped(_) | Event::Level(_) | Event::Notice(_))
+        {
+            _ = to.send(Told::Event(event));
+        }
+    })));
+    if get_model(controller).is_some() {
+        tray::tell("작업 표시줄의 아이콘을 눌러 음성 모델을 받으면 말로 글을 적을 수 있습니다");
+    } else {
+        tray::tell(&format!("{} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다", keys.name()));
+    }
+    let last = Arc::new(Mutex::new(String::new()));
+    let taste = Arc::new(Mutex::new(Taste::open(controller.dirs.files.join("windows.json"))));
+    let (said, to, kept) = (Arc::clone(&last), tell.clone(), Arc::clone(&taste));
+    let clicks = tell.clone();
+    let desk = thread::spawn(move || {
+        let pane = Pane::open(move |press| _ = clicks.send(Told::Pressed(press)));
+        // 칸은 읽는 것을 만든 스레드에서만 읽을 수 있다.
+        match Reader::new() {
+            Ok(reader) => {
+                Desk {
+                    watch,
+                    reader,
+                    tell: to,
+                    started: Instant::now(),
+                    talk: None,
+                    last: said,
+                    sample,
+                    taste: kept,
+                    pane,
+                    left: String::new(),
+                    until: None,
+                }
+                .serve(&told);
+            }
+            Err(e) => error!("Verbatim", "the text of other apps cannot be read: {e}"),
+        }
+    });
+    let (shown, tasted) = (Arc::clone(&last), Arc::clone(&taste));
+    let to = tell.clone();
+    let rows = move || {
+        let said = !shown.lock().unwrap().is_empty();
+        let row = |text: &str, enabled, choice| Some(Row { text: text.into(), enabled, checked: false, choice });
+        let hears = controller.is_typing();
+        let sounds = tasted.lock().unwrap().sounds;
+        let mut rows = vec![
+            match hears {
+                true => row(&format!("받아쓰기 끝내기\t{}", keys.name()), true, Choice::Finish),
+                false => row(&format!("받아쓰기 시작\t{}", keys.name()), false, Choice::None),
+            },
+            None,
+            row(&format!("마지막 글 다시 적기\t{}+V", keys.name()), false, Choice::None),
+            row("마지막 글 복사", said, Choice::Copy),
+            None,
+            Some(Row { checked: sounds, ..Row::new("시작과 끝의 소리", Choice::Sounds) }),
+            None,
+            row("끝내기", true, Choice::Quit),
+        ];
+        if let Some(get) = get_model(controller) {
+            rows.insert(0, Some(get));
+        }
+        rows
+    };
+    let chose = move |choice| {
+        match choice {
+            Choice::None => {}
+            Choice::Copy => {
+                if let Err(e) = clip::copy(&last.lock().unwrap()) {
+                    error!("Verbatim", "the last text cannot be copied: {e}");
+                }
+            }
+            Choice::Get(model) => controller.act(Command::Download(model)),
+            Choice::Finish => controller.stop_typing(),
+            Choice::Sounds => {
+                let mut taste = taste.lock().unwrap();
+                taste.sounds = !taste.sounds;
+                taste.save();
+            }
+            Choice::Quit => return false,
+        }
+        true
+    };
+    if let Err(e) = tray::serve("Verbatim", rows, chose) {
+        error!("Verbatim", "the tray icon cannot be shown: {e}");
+    }
+    // 말하고 있었으면 지금까지 한 말을 기록에 남기고 끝낸다.
+    controller.stop_typing();
+    let end = Instant::now() + LAST_WORDS;
+    while controller.busy() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(20));
+    }
+    controller.set_keyboard(None);
+    _ = to.send(Told::Quit);
+    _ = desk.join();
+}
+
+/// 트레이 메뉴에서 고른 것.
+enum Choice {
+    /// 단축키를 알려 주기만 하는 줄. 메뉴를 누르면 쓰던 칸을 떠나므로 여기에서 시작하지 않는다.
+    None,
+    Copy,
+    /// 음성 모델을 받는다.
+    Get(Model),
+    Finish,
+    Sounds,
+    Quit,
+}
+
+/// Windows에서만 쓰는 설정.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Taste {
+    /// 듣기 시작하고 끝낼 때 소리를 낼지 여부.
+    sounds: bool,
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+impl Default for Taste {
+    fn default() -> Self {
+        Self { sounds: true, path: PathBuf::new() }
+    }
+}
+
+impl Taste {
+    /// 읽지 못하면 처음 값으로 한다.
+    fn open(path: PathBuf) -> Self {
+        let read = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        Self { path, ..read.unwrap_or_default() }
+    }
+
+    fn save(&self) {
+        let text = serde_json::to_vec(self).expect("the settings are plain values");
+        if let Err(e) = fs::write(&self.path, text) {
+            error!("Verbatim", "the settings cannot be saved: {e}");
+        }
+    }
+
+    fn play(&self, tone: Tone) {
+        if self.sounds {
+            tone::play(tone);
+        }
+    }
+}
+
+/// 음성 모델이 하나도 없으면 받는 줄이나 받고 있는 정도. 있으면 메뉴에 보이지 않는다.
+fn get_model(controller: &Controller) -> Option<Row<Choice>> {
+    let file = controller.view.read(|s| {
+        let none = catalog::ALL.into_iter().all(|model| !s.model(model).file.installed);
+        none.then(|| s.model(catalog::DEFAULT).file)
+    })?;
+    let (text, enabled) = match file.transfer {
+        Some(transfer) => (format!("음성 모델 받는 중\t{}%", transfer.percent()), false),
+        None => (format!("음성 모델 받기\t{}", fmt::bytes(catalog::DEFAULT.size_bytes)), true),
+    };
+    Some(Row { text, enabled, checked: false, choice: Choice::Get(catalog::DEFAULT) })
+}
+
+/// 고른 모델이 없으면 받아 둔 모델 가운데 하나를 고른다.
+fn choose_installed(controller: &'static Controller) {
+    let installed = controller.view.read(|s| {
+        let has = |model: Model| s.model(model).file.installed;
+        if has(s.settings.model) { None } else { catalog::ALL.into_iter().find(|&model| has(model)) }
+    });
+    if let Some(model) = installed {
+        controller.change([Change::Model(model)]);
+    }
+}
+
+enum Told {
+    Pressed(Press),
+    Seen(Seen),
+    Event(Event),
+    Answer(u64, Answer),
+    Quit,
+}
+
+/// 한 번 말하는 것.
+struct Talk {
+    /// 말하기 시작한 칸.
+    aim: Aim,
+    /// 다 받아쓴 뒤 마지막 글을 적으려고 다시 해 본 수.
+    tries: u8,
+    page: Page,
+    typist: Typist,
+    /// 듣기 시작한 것을 보았는지 여부. 시작하기 전에 보낸 상태가 늦게 올 수 있다.
+    heard: bool,
+    /// 마지막으로 말소리를 들은 때.
+    voiced: Instant,
+    /// 마이크를 끈 때.
+    closed: Option<Instant>,
+    /// 시작할 때의 창에 줄바꿈을 넣는 방법.
+    line_break: Break,
+    /// 언어 모델에 맡긴 물음.
+    question: Option<u64>,
+    /// 관리자 권한으로 연 앱처럼 글쇠를 받지 않는 앱인지 여부.
+    refused: bool,
+}
+
+struct Desk {
+    watch: Watch,
+    reader: Reader,
+    tell: Sender<Told>,
+    started: Instant,
+    talk: Option<Talk>,
+    /// 마지막에 말한 글.
+    last: Arc<Mutex<String>>,
+    sample: Option<Sample>,
+    taste: Arc<Mutex<Taste>>,
+    pane: Pane,
+    /// 칸에 적지 못해 작은 창에 남긴 글.
+    left: String,
+    /// 작은 창의 알림을 치울 때.
+    until: Option<Instant>,
+}
+
+impl Desk {
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    fn serve(&mut self, told: &Receiver<Told>) {
+        loop {
+            let until = self.until.map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
+            let next = self.talk.as_ref().and_then(|talk| {
+                // 듣는 동안에는 말이 없는지, 끝난 뒤에는 너무 오래 걸리는지 본다.
+                let limit = Some(if talk.tries > 0 { RETRY } else { 1000 });
+                let page = talk.page.next().map(|at| at.saturating_sub(self.now()));
+                page.into_iter().chain(limit).min()
+            });
+            let told = match next.into_iter().chain(until).min() {
+                Some(wait) => told.recv_timeout(Duration::from_millis(wait)),
+                None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match told {
+                Ok(Told::Seen(seen)) => self.see(seen),
+                Ok(Told::Pressed(press)) => self.press(press),
+                Ok(Told::Event(event)) => self.hear(event),
+                Ok(Told::Answer(number, answer)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.page.answer(number, answer);
+                        self.follow(false);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.until.take_if(|until| *until <= Instant::now()).is_some() && self.talk.is_none() {
+                        self.pane.show(Show::Nothing);
+                    }
+                    let quiet = |talk: &Talk| talk.closed.is_none() && talk.voiced.elapsed() > QUIET;
+                    if self.talk.as_ref().is_some_and(quiet) {
+                        self.close();
+                    }
+                    self.follow(false);
+                }
+                Ok(Told::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn see(&mut self, seen: Seen) {
+        match seen {
+            Seen::Act(Act::Start) => self.start(),
+            Seen::Act(Act::Finish) => self.close(),
+            Seen::Act(Act::Discard) => self.discard(),
+            Seen::Act(Act::Again) => {
+                // 누르고 있는 동안 듣는 방법에서는 단축키를 누를 때 이미 듣기 시작했다. 말하려던 것이 아니다.
+                self.discard();
+                let last = self.last.lock().unwrap().clone();
+                // 단축키를 아직 누르고 있다.
+                if !last.is_empty() && !self.reader.is_password() && input::hands_off(LET_GO) {
+                    _ = input::write(&last, Break::of_front());
+                }
+            }
+            Seen::Touched => {
+                if let Some(talk) = &mut self.talk {
+                    talk.typist.stop();
+                }
+            }
+        }
+    }
+
+    fn start(&mut self) {
+        let aim = Aim::take(self.watch.touched());
+        // 앞에 말한 것을 아직 받아쓰고 있으면 끝날 때까지 새로 듣지 않는다.
+        if self.talk.is_some() {
+            return;
+        }
+        if self.reader.is_password() {
+            return self.watch.listen(false);
+        }
+        let controller = controller();
+        let drops_stop = controller.view.settings().drop_stop;
+        let marks = if drops_stop { Marks::ENDS } else { Marks::default() };
+        let line_break = Break::of_front();
+        let field = Field { lines: line_break == Break::ShiftEnter, drops_stop, marks, ..Field::default() };
+        controller.type_into(field);
+        // 칸을 읽는 데 시간이 걸릴 수 있으므로 마이크부터 켠다. 그사이에 온 결과는 차례를 기다린다.
+        let sample = self.sample.map(|sample| Playback::new(samples::pcm(sample), true));
+        let Some(first) = controller.listen_for_keyboard(true, sample) else {
+            info!("Verbatim", "the dictation did not start");
+            return self.watch.listen(false);
+        };
+        self.watch.listen(true);
+        self.until = None;
+        self.pane.show(Show::Listening(String::new()));
+        tray::listen(true);
+        self.taste.lock().unwrap().play(Tone::Start);
+        let before = self.reader.context(CONTEXT);
+        // 읽을 수 없는 칸에서는 이미 적은 글을 바꾸지 못한다. 정리하면 앞의 글이 달라져 뒤의 글도 이어 적지 못하므로 정리하지 않는다.
+        let tidies = before.is_some() && controller.can_tidy();
+        let page = Page::new(&before.unwrap_or_default(), field, first, tidies);
+        self.talk = Some(Talk {
+            aim,
+            tries: 0,
+            page,
+            line_break,
+            typist: Typist::default(),
+            heard: false,
+            voiced: Instant::now(),
+            closed: None,
+            question: None,
+            refused: false,
+        });
+    }
+
+    /// 다 말했다. 전사와 정리는 남아 있다.
+    fn close(&mut self) {
+        if self.talk.as_ref().is_some_and(|talk| talk.closed.is_none()) {
+            controller().stop_typing();
+        }
+    }
+
+    /// 글을 버리고, 칸에 적은 것도 지운다.
+    fn discard(&mut self) {
+        let Some(mut talk) = self.talk.take() else { return };
+        self.watch.listen(false);
+        tray::listen(false);
+        self.taste.lock().unwrap().play(Tone::End);
+        stop_asking(&mut talk);
+        controller().discard(Source::Keyboard);
+        self.pane.show(Show::Nothing);
+        self.write(&mut talk, |typist, field| typist.settle("", field));
+    }
+
+    fn hear(&mut self, event: Event) {
+        match &event {
+            Event::Level(level) => {
+                if self.talk.is_some() {
+                    self.pane.hear(*level);
+                }
+                if !level.voice {
+                    return;
+                }
+            }
+            // 말하는 동안에는 작은 창의 버튼을 가리지 않게 작업 표시줄에서 알린다.
+            Event::Notice(text) if self.talk.is_some() => return tray::tell(text),
+            Event::Notice(text) => return self.notify(text),
+            _ => {}
+        }
+        let now = self.now();
+        let Some(talk) = &mut self.talk else { return };
+        let recognized = match event {
+            Event::Segment(segment) => {
+                talk.page.hear(&segment, now);
+                true
+            }
+            Event::Level(_) => {
+                talk.voiced = Instant::now();
+                return;
+            }
+            Event::Dropped(id) => {
+                talk.page.drop(id, now);
+                false
+            }
+            // 마이크가 빠졌거나 오래 말이 없어 스스로 멈췄을 수도 있다.
+            Event::State(state) if state.recording || state.held => {
+                talk.heard = true;
+                return;
+            }
+            Event::State(_) if talk.heard && talk.closed.is_none() => {
+                talk.page.close();
+                talk.closed = Some(Instant::now());
+                self.pane.show(Show::Busy);
+                tray::listen(false);
+                self.taste.lock().unwrap().play(Tone::End);
+                false
+            }
+            _ => return,
+        };
+        self.follow(recognized);
+    }
+
+    /// 글을 정리하고 칸에 옮긴다. `recognized`면 전사한 결과가 새로 나온 것이다.
+    fn follow(&mut self, recognized: bool) {
+        let now = self.now();
+        let Some(mut talk) = self.talk.take() else { return };
+        for ask in talk.page.tidy(now) {
+            stop_asking(&mut talk);
+            if let Ask::Tidy { number, text, language } = ask {
+                let (asked, to) = (text.clone(), self.tell.clone());
+                let lines = talk.line_break == Break::ShiftEnter;
+                talk.question = controller().ask_tidier(&text, language.as_deref(), move |answer| {
+                    let answer = answer.map_or(Answer::Missing, |answer| Answer::check(&asked, &answer, lines));
+                    _ = to.send(Told::Answer(number, answer));
+                });
+                if talk.question.is_none() {
+                    _ = self.tell.send(Told::Answer(number, Answer::Missing));
+                }
+            }
+        }
+        let (settled, open) = talk.page.text();
+        let whole = format!("{settled}{open}");
+        if talk.page.is_quiet() {
+            self.write(&mut talk, |typist, field| typist.settle(&whole, field));
+        } else if recognized {
+            let (settled, open) = (settled.to_owned(), open.to_owned());
+            self.write(&mut talk, |typist, field| typist.hear(&settled, &open, field));
+        }
+        if talk.closed.is_none() {
+            self.pane.show(Show::Listening(talk.typist.rest(&whole).to_owned()));
+        }
+        let late = talk.closed.is_some_and(|closed| closed.elapsed() > LONGEST_WAIT);
+        // 적어야 할 글과 적은 글이 다르면 앱이 답할 때까지 몇 번 더 해 본다.
+        let owes = !talk.typist.is_stopped() && !talk.refused && talk.typist.typed() != whole;
+        if talk.page.is_done() && owes && talk.tries < TRIES && !late {
+            talk.tries += 1;
+            self.talk = Some(talk);
+        } else if talk.page.is_done() || late {
+            stop_asking(&mut talk);
+            if !whole.trim().is_empty() {
+                *self.last.lock().unwrap() = whole.trim().to_owned();
+            }
+            self.finish(&talk, &whole);
+            self.watch.listen(false);
+            info!("Verbatim", "dictated: typed={} late={late}", !talk.typist.is_stopped() && !talk.refused);
+        } else {
+            self.talk = Some(talk);
+        }
+    }
+
+    /// 다 적었으면 작은 창을 치우고, 적지 못한 글이 있으면 남긴다.
+    fn finish(&mut self, talk: &Talk, whole: &str) {
+        let why = match (talk.refused, talk.typist.is_stopped()) {
+            (true, _) => "이 앱에는 글을 적을 수 없습니다",
+            (_, true) => "커서가 옮겨져 나머지를 적지 않았습니다",
+            _ if talk.typist.typed() != whole => "앱이 답하지 않아 글을 마무리하지 못했습니다",
+            _ => "",
+        };
+        let text = if talk.refused { whole.trim() } else { talk.typist.rest(whole).trim() };
+        if why.is_empty() || text.is_empty() {
+            return self.pane.show(Show::Nothing);
+        }
+        text.clone_into(&mut self.left);
+        self.pane.show(Show::Left { why: why.into(), text: text.into() });
+    }
+
+    /// 잠깐 알린다.
+    fn notify(&mut self, text: &str) {
+        self.until = Some(Instant::now() + NOTICE);
+        self.pane.show(Show::Told(text.into()));
+    }
+
+    /// 작은 창의 버튼을 눌렀다.
+    fn press(&mut self, press: Press) {
+        match press {
+            Press::Discard => return self.discard(),
+            Press::Finish => return self.close(),
+            Press::Put => {
+                if self.reader.is_password()
+                    || !input::hands_off(LET_GO)
+                    || input::write(&self.left, Break::of_front()).is_err()
+                {
+                    return self.notify("여기에는 글을 적을 수 없습니다. 메뉴에서 마지막 글을 복사할 수 있습니다");
+                }
+            }
+            Press::Copy => {
+                if let Err(e) = clip::copy(&self.left) {
+                    error!("Verbatim", "the text cannot be copied: {e}");
+                }
+            }
+            Press::Close => {}
+        }
+        self.pane.show(Show::Nothing);
+    }
+
+    fn write(&self, talk: &mut Talk, decide: impl FnOnce(&mut Typist, typist::Field) -> Step) {
+        if talk.typist.is_stopped() || talk.refused {
+            return;
+        }
+        // 창이 바뀌었다는 알림은 이 스레드의 차례를 기다린다. 그 전에 다른 창의 글을 읽거나 적지 않는다.
+        if !talk.aim.holds() {
+            return talk.typist.stop();
+        }
+        let before = self.reader.before(talk.typist.typed());
+        let field = before.as_deref().map_or(typist::Field::Unreadable, typist::Field::Before);
+        let step = decide(&mut talk.typist, field);
+        match self.reader.apply(&step, talk.line_break, &talk.aim) {
+            Ok(()) => talk.typist.wrote(&step),
+            Err(Failed::Refused) => talk.refused = true,
+            // 적은 글로 기억하지 않았으므로 다음에 다시 적는다.
+            Err(Failed::Held) => {}
+            // 읽은 뒤에 칸이 바뀌었다.
+            Err(Failed::Gone | Failed::Moved | Failed::Password) => talk.typist.stop(),
+        }
+    }
+}
+
+fn stop_asking(talk: &mut Talk) {
+    if let Some(question) = talk.question.take() {
+        controller().stop_writer(question);
+    }
+}
+
+/// 마이크. 켠 스레드에서 읽는다.
+pub struct Microphone(mic::Microphone);
+
+impl Microphone {
+    pub fn open() -> Result<Self, String> {
+        mic::Microphone::open(None).map(Self).map_err(|trouble| tell(&trouble))
+    }
+}
+
+impl AudioSource for Microphone {
+    fn next(&mut self, chunks: usize) -> Result<Option<Vec<f32>>, String> {
+        self.0.next(chunks).map(Some).map_err(|trouble| tell(&trouble))
+    }
+}
+
+fn tell(trouble: &mic::Trouble) -> String {
+    match trouble {
+        mic::Trouble::Missing => "연결된 마이크가 없습니다".into(),
+        mic::Trouble::Forbidden => "Windows 설정에서 마이크를 쓸 수 있게 허용해야 합니다".into(),
+        mic::Trouble::Busy => "다른 앱이 마이크를 쓰고 있습니다".into(),
+        mic::Trouble::Stopped => "마이크에서 소리가 들어오지 않습니다".into(),
+        mic::Trouble::Other(code) => format!("마이크를 켜지 못했습니다({code})"),
+    }
+}

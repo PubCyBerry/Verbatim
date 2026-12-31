@@ -27,9 +27,12 @@ use verbatim_core::{
     work::Work,
 };
 
+#[cfg(windows)]
+use verbatim_core::sample::Sample;
+
 use super::{Battery, BatteryStatus, Dirs, Heard, Outgoing, Permission};
 use crate::{
-    audio::{AudioSource, Playback},
+    audio::Playback,
     controller,
     driver::Exit,
     sound::{Ended, SoundError, SoundSource, Step},
@@ -63,6 +66,10 @@ pub fn open_sound(mut file: File) -> Result<Box<dyn SoundSource>, SoundError> {
 }
 
 pub fn dirs() -> Dirs {
+    #[cfg(windows)]
+    if !is_test() {
+        return super::windows::dirs();
+    }
     let root = PathBuf::from("target/app-data");
     let files = root.join("files");
     fs::create_dir_all(&files).expect("the target folder is writable");
@@ -86,12 +93,27 @@ pub fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }
 
-/// 명령줄에 적은 자동 시험을 실행하고, 끝나면 돌아온다. 화면을 보는 것처럼 실행한다.
+/// 명령줄에 적은 자동 시험을 실행하고, 끝나면 돌아온다. 화면을 보는 것처럼 실행한다. 적은 것이 없으면 Windows에서는 앱을 켠다.
 pub fn run() {
+    #[cfg(windows)]
+    if !is_test() {
+        return super::windows::run(None);
+    }
+    // 마이크 대신 시험용 음성을 넣어 앱을 켠다: `type=ko-10s`
+    #[cfg(windows)]
+    if let Some(sample) = env::args().find_map(|a| Sample::from_key(a.strip_prefix("type=")?)) {
+        return super::windows::run(Some(sample));
+    }
     let controller = controller();
     controller.set_visible(true);
     controller.run_autotest(&extras(env::args().skip(1)));
     controller.autotests.wait_until_idle();
+}
+
+/// 자동 시험으로 실행했는지 여부. 자료를 저장소의 `target` 폴더에 둔다.
+#[cfg(windows)]
+fn is_test() -> bool {
+    cfg!(test) || env::args().len() > 1
 }
 
 /// `이름=값` 형식의 인자.
@@ -243,15 +265,21 @@ pub fn thermal_status() -> i32 {
     -1
 }
 
+#[cfg(windows)]
+pub use super::windows::Microphone;
+
+#[cfg(not(windows))]
 pub struct Microphone;
 
+#[cfg(not(windows))]
 impl Microphone {
     pub fn open() -> Result<Self, String> {
         Err(say::app::no_desktop_microphone().to_owned())
     }
 }
 
-impl AudioSource for Microphone {
+#[cfg(not(windows))]
+impl crate::audio::AudioSource for Microphone {
     fn next(&mut self, _chunks: usize) -> Result<Option<Vec<f32>>, String> {
         Ok(None)
     }

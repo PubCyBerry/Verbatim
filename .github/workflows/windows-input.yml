@@ -25,7 +25,45 @@ jobs:
 
       # Windows에서만 컴파일되는 코드는 다른 검사가 보지 못한다.
       - name: lint
-        run: cargo clippy --locked --package verbatim-win --all-targets -- --deny warnings
+        run: cargo clippy --locked --package verbatim-win --package verbatim-app --package verbatim-win-screen --all-targets -- --deny warnings
+
+      # core/src/catalog.rs의 COHERE_NANO_Q8_0과 같은 파일.
+      - name: 음성 모델
+        shell: bash
+        run: |
+          mkdir models
+          curl --fail --silent --show-error --location --retry 3 --output models/cohere-transcribe-2.0-nano-Q8_0.gguf \
+            https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf
+          echo '2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89  models/cohere-transcribe-2.0-nano-Q8_0.gguf' | sha256sum --check
+
+      - name: 앱
+        run: cargo build --locked --release --package verbatim-app
 
       - name: 시험
+        env:
+          VERBATIM_APP: ${{ github.workspace }}\target\release\verbatim-app.exe
+          VERBATIM_SHOTS: ${{ github.workspace }}\shots
         run: cargo test --locked --package verbatim-win --test desktop -- --ignored --test-threads=1 --nocapture
+
+      # 작은 창의 모습. 시험이 실패해도 남긴다.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: 받을 파일
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/verbatim-app.exe out/Verbatim.exe
+          sha256sum out/Verbatim.exe | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Verbatim-windows-x64
+          path: out/Verbatim.exe
+          if-no-files-found: error
+          retention-days: 7
