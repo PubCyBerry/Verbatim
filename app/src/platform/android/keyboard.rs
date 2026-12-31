@@ -1027,6 +1027,12 @@ impl Keyboard {
         self.completion.select(cursor, uptime());
         self.pen.told(cursor.composed);
         self.typing.iter_mut().for_each(Typing::stand);
+        // 앱의 버튼으로 이미 보냈다. 두면 뒤에 한 말이 들어간 다음 저절로 한 번 더 보낸다.
+        let told = self.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
+        if self.sending.is_some() && told && cursor.end == 0 && self.text_before(env, 1)?.is_some_and(|t| t.is_empty())
+        {
+            self.forget_sending();
+        }
         self.release(env)?;
         self.insert_called(env)?;
         if self.called.is_some() || self.calling.is_some() || self.holds.is_some() {
@@ -1521,10 +1527,10 @@ impl Keyboard {
         }
     }
 
-    /// 커서의 자리를 더 기다리지 않고 받아쓰던 칸으로 본다.
+    /// 커서의 자리를 더 기다리지 않는다. 비워진 칸을 확인하고 있었으면 지금까지 온 자리로 정하고, 아니면 받아쓰던 칸으로 본다.
     fn end_placing(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         match self.placing.take() {
-            Some(placing) => self.settle_place(env, &placing, true),
+            Some(placing) => self.settle_place(env, &placing, !placing.apart),
             None => Ok(()),
         }
     }
