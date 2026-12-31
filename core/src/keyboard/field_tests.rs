@@ -817,7 +817,9 @@ impl Keyboard {
                     self.sure_by = self.input.now + 2000;
                     return;
                 }
-                Err(Put::Unanswered) => return self.calling = Some((from, text, until)),
+                Err(Put::Unanswered) if !self.typing.is_kept_out() => {
+                    return self.calling = Some((from, text, until));
+                }
                 Err(_) => {}
             }
         }

@@ -2463,7 +2463,7 @@ impl Keyboard {
                 self.typing.iter_mut().for_each(|typing| typing.inserted(&text));
                 self.view.announce("자주 쓰는 글을 넣었습니다");
             }
-            Err(Miss::Unanswered) => {
+            Err(Miss::Unanswered) if !self.typing.as_ref().is_some_and(Typing::is_kept_out) => {
                 self.calling = Some(calling);
                 return Ok(());
             }

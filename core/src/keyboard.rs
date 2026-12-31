@@ -1254,6 +1254,13 @@ impl Typing {
         self.halted && self.waiting.iter().any(|w| w.id.is_none() && !w.text.is_empty())
     }
 
+    /// 앱이 답하지 않아 등록한 글로 바꾸지 못했을 때, 뒤에 친 글자를 더 빼 두지 말아야 하는지 여부. 빼 둔 채로 보내면 그 글자가 빠진다.
+    ///
+    /// 글이 바뀔 때마다 입력란을 다시 여는 앱에서는 읽지 못하면 지우지도 못해 친 글자가 그대로 남아 있다. 다시 넣으면 두 번 적힌다.
+    pub fn is_kept_out(&self) -> bool {
+        self.withholds() && !self.restless
+    }
+
     /// 여기부터 새 글로 본다. 앞에 넣은 글은 더 되돌리거나 정리하지 않는다.
     fn begin(&mut self) {
         if let Some(fresh) = self.sealed.take() {
