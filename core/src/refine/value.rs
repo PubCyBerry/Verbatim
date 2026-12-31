@@ -115,6 +115,10 @@ enum Use {
     Sino,
     /// 한자어 수로 읽지만 한 글자 수에서는 다른 말과 겹치는 단위. 열 이상일 때만 숫자로 적는다.
     Large,
+    /// 한자어 수로 읽는 순위나 차례. 다른 낱말과 겹치는 것이 많아 "십오 위"나 "삼 위"처럼 틀림없는 것만 숫자로 적는다.
+    Rank,
+    /// 고유어 수로 세지만 열까지는 말한 대로 두는 것이 자연스러운 단위. "세 군데"와 "15군데"
+    Many,
     Money,
     Month,
     Day,
@@ -140,7 +144,7 @@ const fn clear(name: &'static str, written: &'static str) -> Unit {
 const PERCENT: usize = 1;
 
 /// 이름이 다른 단위의 이름으로 시작하는 단위는 그 단위보다 앞에 있어야 한다. "시간"을 "시"로 읽지 않는다.
-static UNITS: [Unit; 76] = [
+static UNITS: [Unit; 135] = [
     clear("퍼센트포인트", "%p"),
     clear("퍼센트", "%"),
     clear("밀리미터", "mm"),
@@ -180,6 +184,48 @@ static UNITS: [Unit; 76] = [
     clear("주일", "주일"),
     clear("분기", "분기"),
     clear("킬로", "킬로"),
+    clear("센티", "센티"),
+    clear("밀리", "밀리"),
+    clear("기가", "기가"),
+    clear("메가", "메가"),
+    clear("테라", "테라"),
+    clear("칼로리", "칼로리"),
+    clear("볼트", "볼트"),
+    clear("나노", "나노"),
+    clear("픽셀", "픽셀"),
+    clear("주년", "주년"),
+    clear("년대", "년대"),
+    clear("년차", "년차"),
+    clear("회차", "회차"),
+    clear("단계", "단계"),
+    clear("호실", "호실"),
+    clear("번지", "번지"),
+    clear("번길", "번길"),
+    clear("학점", "학점"),
+    clear("연승", "연승"),
+    clear("연패", "연패"),
+    clear("관왕", "관왕"),
+    clear("성급", "성급"),
+    clear("인승", "인승"),
+    clear("인실", "인실"),
+    clear("차선", "차선"),
+    unit("인용", Use::Sino),
+    unit("세대", Use::Sino),
+    unit("주차", Use::Sino),
+    unit("일차", Use::Sino),
+    unit("박스", Use::Count),
+    unit("상자", Use::Count),
+    unit("켤레", Use::Count),
+    unit("봉지", Use::Count),
+    unit("묶음", Use::Count),
+    unit("세트", Use::Count),
+    unit("조각", Use::Count),
+    unit("송이", Use::Count),
+    unit("그루", Use::Count),
+    unit("바퀴", Use::Count),
+    unit("가지", Use::Many),
+    unit("군데", Use::Many),
+    unit("차례", Use::Many),
     Unit { written: "%", ..unit("프로", Use::Sino) },
     unit("달러", Use::Money),
     unit("유로", Use::Money),
@@ -217,6 +263,23 @@ static UNITS: [Unit; 76] = [
     unit("배", Use::Count),
     unit("통", Use::Count),
     unit("줄", Use::Count),
+    unit("칸", Use::Count),
+    unit("팀", Use::Count),
+    unit("곡", Use::Count),
+    unit("판", Use::Count),
+    unit("곳", Use::Many),
+    unit("위", Use::Rank),
+    unit("등", Use::Rank),
+    unit("급", Use::Rank),
+    unit("반", Use::Rank),
+    unit("동", Use::Rank),
+    unit("편", Use::Rank),
+    unit("화", Use::Rank),
+    unit("기", Use::Rank),
+    unit("차", Use::Rank),
+    unit("부", Use::Rank),
+    unit("단", Use::Rank),
+    unit("강", Use::Rank),
 ];
 
 /// 돈을 세는 단위인지 여부.
@@ -295,7 +358,11 @@ pub fn measure(tokens: &[Token], at: usize) -> Option<Measure> {
         let (value, rest) = native(first)?;
         (value, Spoken::Native, &first[..first.len() - rest.len()], rest)
     };
-    let make = |len, unit, rest: &str| {
+    let make = |len, unit: &'static Unit, rest: &str| {
+        // "두부", "세차", "한강"은 센 수가 아니다. 순위와 차례는 한자어 수로 읽는다.
+        if spoken == Spoken::Native && unit.usage == Use::Rank {
+            return None;
+        }
         let (rest, number) = (rest.to_owned(), number.to_owned());
         Some(Measure { len, unit, rest, value, spoken, number, joined: len == 1 })
     };
@@ -329,6 +396,15 @@ pub fn tells_time(rest: &str, before: Option<&Token>) -> bool {
         || before.is_some_and(|t| t.among(&["오전", "오후", "새벽", "낮", "밤"]))
 }
 
+/// 앞에 있는 한자어 수와, 그 뒤에 붙은 말. "이로"
+pub fn leading(core: &str) -> Option<(u64, &str)> {
+    let ends = core.char_indices().take_while(|(_, c)| is_sino(*c)).map(|(at, c)| at + c.len_utf8());
+    ends.collect::<Vec<_>>().into_iter().rev().find_map(|end| {
+        let (number, rest) = core.split_at(end);
+        is_value_tail(rest).then_some((sino(number)?, rest))
+    })
+}
+
 fn sino_measure(tokens: &[Token], at: usize) -> Option<Measure> {
     // "할 일 십 이 개"의 "일"은 수가 아니다.
     if tokens[at].is("일") && has_owner(tokens, at) {
@@ -337,7 +413,11 @@ fn sino_measure(tokens: &[Token], at: usize) -> Option<Measure> {
     let mut number = String::new();
     for i in at..tokens.len() {
         let core = &*tokens[i].core;
-        let make = |number: &str, unit, rest: &str, joined| {
+        let make = |number: &str, unit: &'static Unit, rest: &str, joined: bool| {
+            // "사기", "이동", "오등"
+            if unit.usage == Use::Rank && joined && number.chars().count() == 1 {
+                return None;
+            }
             let (rest, value) = (rest.to_owned(), sino(number)?);
             Some(Measure {
                 len: i + 1 - at,
@@ -463,7 +543,7 @@ impl Measure {
 
     /// 크기가 아니라 이름처럼 쓰는 수인지 여부. 쉼표를 넣지 않는다.
     fn is_label(&self) -> bool {
-        matches!(self.unit.name, "년" | "호" | "번" | "페이지" | "쪽")
+        matches!(self.unit.name, "년" | "년대" | "호" | "호실" | "번" | "번지" | "번길" | "동" | "페이지" | "쪽")
     }
 
     /// 말한 그대로 한글로 적힌 한자어 수인지 여부.
@@ -507,12 +587,32 @@ impl Measure {
                 let idiom = bow || skin || self.rest.ends_with('도') || self.unit.name == "살" && next_is(&["버릇"]);
                 // "네 개"는 "너의 개"일 수 있다. 바로 앞에 센 물건이 있으면 수다. "건전지 네 개"
                 let noun = |t: &Token| has_hangul(&t.key) && split_josa(&t.key).1.is_empty() && !may_end_clause(&t.key);
-                let owned = matches!(self.unit.name, "개" | "병" | "대" | "배" | "통" | "잔" | "줄");
+                let owned = matches!(
+                    self.unit.name,
+                    "개" | "병"
+                        | "대"
+                        | "배"
+                        | "통"
+                        | "잔"
+                        | "줄"
+                        | "칸"
+                        | "팀"
+                        | "곡"
+                        | "박스"
+                        | "상자"
+                        | "세트"
+                        | "조각"
+                );
                 let yours = self.value == 4 && owned && !before.is_some_and(noun);
                 let apart = !self.joined || matches!(self.unit.name, "명" | "살" | "개");
                 // 사람을 세는 말은 한글로 둔다.
                 self.value >= 3 && apart && !idiom && !yours && self.unit.name != "사람"
             }
+            // "열 번 찍어", "세 군데", "열두 번도 더"는 말한 대로 둔다.
+            Use::Many => self.value > 10 && !self.rest.ends_with('도'),
+            Use::Sino if self.unit.name == "번" => self.value > 10 && !self.rest.ends_with('도'),
+            // 사람을 높여 세는 "분". "네 분"은 한글로 둔다.
+            Use::Minute => self.value > 10,
             _ => false,
         }
     }
@@ -531,7 +631,7 @@ impl Measure {
             return false;
         }
         // "일주일"은 말한 대로 적고, "삼십일도"는 "30일도"일 수 있다.
-        if name == "주일" && (self.value == 1 || self.joined)
+        if name == "주일" && (self.value == 1 || self.joined && matches!(self.value, 2 | 4))
             || name == "도" && self.joined && self.number.ends_with('일')
         {
             return false;
@@ -539,7 +639,29 @@ impl Measure {
         // "이 십 오 분"처럼 한 글자씩 띄어 적은 수의 "이"는 가리키는 말이 아니다. "이 십 분"과 "이 십오 분"은 어느 쪽인지 알 수 없다.
         let placed = tokens.get(at + 1).is_some_and(|t| t.among(&["십", "백", "천", "만", "억"]));
         let spaced = first == "이" && placed && self.number.chars().filter(|&c| digit(c).is_some()).count() > 1;
+        // "삼", "육", "칠"만 띄어 말하면 수 말고 다른 뜻이 없다. "사 주세요", "오 위", "팔 위에"와 다르다.
+        let sure = !self.joined && matches!(self.number.as_str(), "삼" | "육" | "칠");
+        // "이 배 늘었어요"의 "이 배"는 두 배다.
+        #[rustfmt::skip]
+        let grows = name == "배" && next_is(&[
+            "늘", "증가", "커", "크", "넘", "빨라", "빠르", "많", "비싸", "올라", "올랐", "오르", "성장", "뛰", "뛴", "차이", "이상", "가까이", "정도",
+        ]);
         match usage {
+            Use::Many => return false,
+            Use::Rank => {
+                // "만화", "백반", "천기"처럼 큰 수의 이름만 있으면 다른 낱말이다.
+                let exact = self.number.chars().any(|c| digit(c).is_some());
+                let listed = name == "등" && before.is_some_and(|t| sino(&t.key).is_some());
+                let large = (10..1000).contains(&self.value) && (exact || !self.joined && self.value < 1000 && single);
+                // "사 학년 이 반"
+                let class = name == "반" && before.is_some_and(|t| t.core.ends_with("학년"));
+                return (large || sure || class) && !listed;
+            }
+            // "이십 대 중반"은 나이이고, "사십 대 일"은 비율이다.
+            Use::Count if name == "대" => {
+                let ratio = next.is_some_and(|t| leading(&t.core).is_some());
+                return self.value < 100 && self.value.is_multiple_of(10) && !ratio;
+            }
             // "오월 이 일 때문에"의 "이 일"은 가리키는 말이다.
             Use::Day if first == "이" && next_is(&["때문", "덕분"]) => return false,
             Use::Day if before.is_some_and(|t| t.core.ends_with('월') || t.core.ends_with("일부터")) => {
@@ -576,35 +698,61 @@ impl Measure {
                 "박" => next.is_some_and(|t| t.core.starts_with(is_sino)),
                 "분" => before.is_some_and(|t| t.core.ends_with('시')) && matches!(self.rest.as_str(), "" | "에"),
                 "층" => spans || before.is_some_and(|t| t.is("지하")),
-                _ => spans || weekly,
+                "배" => grows,
+                "반" => before.is_some_and(|t| t.core.ends_with("학년")),
+                // "일 호실은 부모님, 이 호실은 우리"의 앞의 것은 이미 숫자로 적었다.
+                _ => {
+                    spans || weekly || {
+                        let one = format!("1{}", self.unit.written);
+                        let start = (0..at).rev().take(8).take_while(|&i| !tokens[i].ends()).last().unwrap_or(at);
+                        tokens[start..at].iter().any(|t| t.core.strip_prefix(&one).is_some_and(is_value_tail))
+                    }
+                }
             };
             if self.len != 2 && name != "박" || !number {
                 return false;
             }
-            if name == "주" {
+            if matches!(name, "주" | "배") {
                 return true;
             }
         }
         // "이박 삼일"
         let nights = name == "박" && next.is_some_and(|t| t.core.starts_with(is_sino) && t.core.contains('일'));
         // "이장", "만원 버스"처럼 붙여 쓴 짧은 말은 다른 낱말이다.
-        if self.joined && self.len == 1 && single && !clear && name != "층" && !nights {
+        // "삼년", "오분"은 다른 낱말과 겹치지 않는다. "이년", "사분", "이번"과 다르다.
+        let plain = match name {
+            "년" => matches!(self.value, 3..=10),
+            "분" => matches!(self.value, 3 | 5..=8),
+            // "오초를 다투다"
+            "초" => matches!(self.value, 3 | 6..=8 | 10),
+            "번" => matches!(self.value, 3 | 6..=8 | 10),
+            "주일" => true,
+            _ => false,
+        };
+        if self.joined && self.len == 1 && single && !clear && name != "층" && !nights && !plain {
+            return false;
+        }
+        // "이단계에서", "이차선"의 "이"는 가리키는 말일 수 있고, "구 세대"는 새 세대의 반대다.
+        let points =
+            self.number == "이" && self.joined && matches!(name, "단계" | "차선" | "회차" | "호실" | "번지" | "번길");
+        if points || self.number == "구" && name == "세대" {
             return false;
         }
         // "백 번 양보해서", "천 년의 사랑"은 정확한 수가 아니다.
         let vague = single && self.value > 10;
         match name {
             "번" => return !vague,
-            "년" => return !vague && !next_is(&["감수", "강산"]),
+            "년" => return !vague && !next_is(&["감수", "강산", "고개"]),
             // "사 주세요"와 겹치지 않게 뒤에 기간이 와야 한다.
-            "주" => return spans || matches!(self.rest.as_str(), "간" | "차"),
+            "주" => return sure || self.value >= 10 && !single || spans || matches!(self.rest.as_str(), "간" | "차"),
             // "삼 분의 일"은 분수이고, "오 분이", "오 분께"는 사람일 수 있고, "십 분 이해"는 관용구다.
             "분" => {
                 let after_hour = before.is_some_and(|t| t.core.ends_with('시'));
                 let people = matches!(self.rest.as_str(), "이" | "은" | "도") || self.rest.starts_with('께');
                 return self.rest != "의" && (after_hour || !people) && !next_is(&["이해", "공감", "발휘"]);
             }
-            "대" | "장" | "통" | "줄" => return false,
+            "장" | "통" | "줄" => return false,
+            "배" if grows => return true,
             _ => {}
         }
         // "사 십 이 점 일 구 오"의 "점"은 점수가 아니다.
@@ -616,8 +764,10 @@ impl Measure {
             return false;
         }
         match usage {
-            Use::Money | Use::Count | Use::Hours => self.value >= 10,
-            Use::Large => self.value >= 10 && !vague,
+            Use::Count => self.value >= 10 || sure && matches!(name, "배" | "권"),
+            Use::Money | Use::Hours => self.value >= 10,
+            // "삼 점 일 운동"의 "점"은 점수가 아니다.
+            Use::Large => (self.value >= 10 || sure && name != "점") && !vague,
             Use::Hour => (13..=24).contains(&self.value),
             _ => true,
         }
@@ -1012,6 +1162,10 @@ pub fn counted(text: &str) -> Option<String> {
     let ends = text.char_indices().skip(1).map(|(at, _)| at).collect::<Vec<_>>();
     ends.into_iter().rev().find_map(|at| {
         let (number, unit) = text.split_at(at);
+        let ranked = |(unit, _): &(&Unit, &str)| unit.usage == Use::Rank;
+        if number.chars().count() == 1 && split_unit(unit).as_ref().is_some_and(ranked) {
+            return None;
+        }
         let value = sino(number).or_else(|| native(number).filter(|(_, rest)| rest.is_empty()).map(|(n, _)| n))?;
         split_unit(unit).filter(|(_, josa)| josa.is_empty()).map(|(unit, _)| format!("{value}{}", unit.written))
     })

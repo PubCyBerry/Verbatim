@@ -4,6 +4,7 @@
 //! 표기가 들어간다.
 
 use super::facts::item;
+use crate::refine::{Rules, refine};
 
 /// 어림수와, 그 두 수.
 const ABOUT: [(&str, &str, &str); 10] = [
@@ -48,13 +49,41 @@ pub fn respell(said: &str, answer: &str) -> String {
         let mut at = 0;
         while at < words.len() {
             let next = words.get(at + 1).copied().unwrap_or_default();
-            let (word, used) = respelled(&said, words[at], next).unwrap_or((words[at].to_owned(), 1));
+            let (word, used) = respelled(&said, words[at], next)
+                .or_else(|| redigited(&said, &words[at..]))
+                .unwrap_or((words[at].to_owned(), 1));
             out.push(word);
             at += used;
         }
         out.join(" ")
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// 답이 "십오 층"이라고 적은 것을 말한 글의 "15층"으로 되돌린 말과, 차지하는 낱말의 수. 숫자로 적는 규칙이 말한 글에서 이미 고친 것이다.
+fn redigited(said: &[&str], words: &[&str]) -> Option<(String, usize)> {
+    let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric() || *c == '%').collect::<String>();
+    let known = |word: &str| said.iter().any(|said| letters(said) == letters(word));
+    let first = words[0].trim_start_matches(|c: char| !c.is_alphanumeric());
+    if known(words[0]) && words.len() < 2
+        || !first.starts_with(|c| "일이삼사오육칠팔구십백천만두세네다여아열스서마쉰예".contains(c))
+    {
+        return None;
+    }
+    let rules = Rules { notation: true, ..Rules::NONE };
+    (1..=words.len().min(4)).rev().find_map(|len| {
+        let text = words[..len].join(" ");
+        // 말한 글에 그대로 있으면 고칠 것이 아니다.
+        if said.windows(len).any(|said| said.iter().zip(words).all(|(a, b)| letters(a) == letters(b))) {
+            return None;
+        }
+        let digits = refine(&text, &[], None, rules).text;
+        let ends = |text: &str| text.chars().next_back().filter(|c| !c.is_alphanumeric());
+        // 규칙이 끝에 붙인 부호는 답의 것이 아니다.
+        let digits = if ends(&text).is_none() { digits.trim_end_matches(['.', '?', ',']) } else { &digits };
+        (digits != text && digits.contains(|c: char| c.is_ascii_digit()) && digits.split(' ').all(known))
+            .then(|| (digits.to_owned(), len))
+    })
 }
 
 /// 말한 글의 한 글자 낱말에 글자를 붙여 다른 낱말로 만든 `answer`를 말한 대로 되돌린 글. "오 주임은"과 "오고 주임은"
@@ -250,6 +279,9 @@ mod tests {
             ("서너 명 올 거야", "3~4명 올 거야.", "서너 명 올 거야."),
             ("사과 5~6개만 줘", "사과 대여섯 개만 줘.", "사과 5~6개만 줘."),
             ("준비물\n표 3장", "준비물\n- 표 세 장", "준비물\n- 표 3장"),
+            ("15층에 있어요", "십오 층에 있어요.", "15층에 있어요."),
+            ("2박 3일로 가요", "이박 삼일로 가요.", "2박 3일로 가요."),
+            ("37%예요", "삼십칠 퍼센트예요.", "37%예요."),
         ] {
             assert_eq!(respell(said, answer), text);
         }
@@ -264,6 +296,8 @@ mod tests {
             ("1번 문제 한 번 봐 줘", "1번 문제 한 번 봐 줘."),
             ("3시간 걸려", "세 시에 봐."),
             ("세 시에 만나자", "3시에 만나자."),
+            ("15층에 있어요", "십육 층에 있어요."),
+            ("이삼일 걸려요", "이삼일 걸려요."),
             ("네 알겠습니다", "네 알겠습니다."),
             ("", ""),
         ] {

@@ -5,12 +5,13 @@ use verbatim_core::{
     speaker::Word,
 };
 
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     ("ko", include_str!("refine/ko.txt")),
     ("en", include_str!("refine/en.txt")),
     ("ko-unseen", include_str!("refine/ko-unseen.txt")),
     ("en-unseen", include_str!("refine/en-unseen.txt")),
     ("review", include_str!("refine/review.txt")),
+    ("numbers", include_str!("refine/numbers.txt")),
 ];
 
 struct Case<'a> {
