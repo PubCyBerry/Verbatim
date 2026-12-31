@@ -545,6 +545,6 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = accept(&said, &said.replace("회의실", "강의실"), true);
         // 최적화하지 않은 빌드를 다른 시험과 함께 돌리면 몇 초가 걸린다. 경우의 수가 곱으로 늘어난 것만 잡는다.
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
     }
 }

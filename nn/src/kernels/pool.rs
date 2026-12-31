@@ -563,19 +563,22 @@ mod tests {
     #[test]
     fn a_late_thread_does_not_hold_the_others() {
         let mut pool = Pool::new(4);
-        let start = Instant::now();
-        let sum = AtomicUsize::new(0);
+        let (sum, finished) = (AtomicUsize::new(0), AtomicBool::new(false));
         pool.run(&|worker| {
             if worker.index != 0 {
-                // 조각을 가져가지 않은 채 코어를 얻지 못한 스레드.
-                thread::sleep(Duration::from_millis(300));
+                // 조각을 가져가지 않은 채 코어를 얻지 못한 스레드. 다른 스레드가 이것을 기다리면 끝나지 않는다.
+                let start = Instant::now();
+                while !finished.load(SeqCst) {
+                    assert!(start.elapsed() < Duration::from_secs(60), "waited for a late thread");
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
             for _ in 0..1000 {
                 worker.chunks(16, 1).flatten().for_each(|index| _ = sum.fetch_add(index, Relaxed));
                 worker.barrier();
             }
             if worker.index == 0 {
-                assert!(start.elapsed() < Duration::from_millis(250), "waited for a late thread");
+                finished.store(true, SeqCst);
             }
         });
         assert_eq!(sum.load(Relaxed), 120 * 1000);

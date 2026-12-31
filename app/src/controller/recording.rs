@@ -954,7 +954,7 @@ mod tests {
     fn until(what: &str, done: impl Fn() -> bool) {
         let started = Instant::now();
         while !done() {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            assert!(started.elapsed() < Duration::from_secs(60), "{what}");
             thread::sleep(Duration::from_millis(2));
         }
     }

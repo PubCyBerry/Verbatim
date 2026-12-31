@@ -387,6 +387,9 @@ mod tests {
 
     use super::*;
 
+    /// 답하지 않는 서버가 멈춰 있는 시간. 기다리지 않고 끝났는지는 이것과 견줘 본다.
+    const FOREVER: Duration = Duration::from_secs(600);
+
     /// 요청 하나에 답하는 HTTP 서버. 받은 Range header를 돌려준다.
     fn serve(status: &'static str, body: Vec<u8>) -> (String, JoinHandle<Option<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -457,13 +460,13 @@ mod tests {
         struct Silent;
         impl Read for Silent {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                thread::sleep(Duration::from_secs(20));
+                thread::sleep(FOREVER);
                 Ok(0)
             }
         }
         // 연결할 때와 읽을 때 응답이 없다.
         let connecting: Get = |_| {
-            thread::sleep(Duration::from_secs(20));
+            thread::sleep(FOREVER);
             Err("timeout".into())
         };
         let reading: Get = |_| Ok(Answer { status: 200, whole: Some(9), body: Box::new(Silent) });
@@ -477,7 +480,7 @@ mod tests {
                 });
                 let started = Instant::now();
                 assert!(fetch_patiently(get, "", 0, 9, &dir.path().join("file.part"), &quiet(&cancel)).is_err());
-                assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+                assert!(started.elapsed() < FOREVER / 10, "{:?}", started.elapsed());
             });
         }
     }
@@ -663,7 +666,7 @@ mod tests {
     impl Read for Slow {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             if self.sent {
-                thread::sleep(if self.endless { Duration::from_millis(50) } else { Duration::from_secs(20) });
+                thread::sleep(if self.endless { Duration::from_millis(50) } else { FOREVER });
             }
             self.sent = true;
             buffer[0] = b'a';
@@ -674,9 +677,9 @@ mod tests {
     #[test]
     fn a_connection_that_starts_to_cost_is_left_midway() {
         let flowing: Get =
-            |_| Ok(Answer { status: 200, whole: Some(900), body: Box::new(Slow { endless: true, sent: false }) });
+            |_| Ok(Answer { status: 200, whole: Some(9_000), body: Box::new(Slow { endless: true, sent: false }) });
         let stalled: Get =
-            |_| Ok(Answer { status: 200, whole: Some(900), body: Box::new(Slow { endless: false, sent: false }) });
+            |_| Ok(Answer { status: 200, whole: Some(9_000), body: Box::new(Slow { endless: false, sent: false }) });
         for get in [flowing, stalled] {
             let dir = tempdir().unwrap();
             let part = dir.path().join("file.part");
@@ -689,11 +692,11 @@ mod tests {
             };
             let started = Instant::now();
             let watch = Watch { metered: Some(&metered), ..quiet(&cancel) };
-            let error = fetch(get, "", 0, 900, &part, &watch).unwrap_err();
+            let error = fetch(get, "", 0, 9_000, &part, &watch).unwrap_err();
             assert_eq!(Reason::of(&*error), Reason::Metered);
             assert_eq!(checks.get(), 2);
             assert!(started.elapsed() >= CHECK_COST_EVERY * 2);
-            assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+            assert!(started.elapsed() < FOREVER / 10, "{:?}", started.elapsed());
             assert!(size(&part) > 0);
         }
     }

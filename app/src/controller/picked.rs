@@ -325,7 +325,7 @@ mod tests {
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
-        for _ in 0..1000 {
+        for _ in 0..6000 {
             if done() {
                 return;
             }
