@@ -1578,8 +1578,8 @@ mod tests {
         let sound = |records: &mut Records, id| fs::write(records.make_tape(id).unwrap(), "").unwrap();
         let acts = [Write, Save, Delete, Restore, Clear, Expire];
         // 하는 일 세 가지와, 읽은 것을 넣는 때. 앞의 수만큼 한 뒤에 읽고, 다시 그만큼 한 뒤에 넣는다.
-        let orders = (0..6 * 6 * 6).map(|at| [at / 36, at / 6 % 6, at % 6].map(|at: usize| acts[at]));
-        for order in orders {
+        let orders: Vec<_> = (0..6 * 6 * 6).map(|at| [at / 36, at / 6 % 6, at % 6].map(|at: usize| acts[at])).collect();
+        let check = |order: [Act; 3]| {
             for (listed, parsed, put) in
                 (0..=3).flat_map(|a| (a..=3).flat_map(move |b| (b..=3).map(move |c| (a, b, c))))
             {
@@ -1663,6 +1663,13 @@ mod tests {
                 let [texts, sounds] = names(dir.path());
                 assert_eq!(texts, sounds, "{name}");
             }
-        }
+        };
+        // 순서마다 폴더가 따로 있다. 파일을 쓰기를 기다리는 시간이 길어 여러 스레드가 나눠 본다.
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for part in orders.chunks(orders.len().div_ceil(threads)) {
+                scope.spawn(move || part.iter().copied().for_each(check));
+            }
+        });
     }
 }

@@ -5,7 +5,12 @@
 //!
 //! 글자의 폭은 [`FakeStage`]의 것이다. 한글을 기기의 글꼴보다 조금 넓게 잡으므로, 여기에서 들어가는 글은 기기에서도 들어간다.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    panic::resume_unwind,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
 
 use verbatim_core::{
     compare::Compare,
@@ -465,17 +470,32 @@ impl Fault {
 
 impl Report {
     /// 글자 크기와 방향마다 `visit`이 찾은 잘못을 모은다. 같은 잘못은 한 줄로 모은다.
-    fn sweep(&mut self, place: &str, case: Case, visit: impl Fn(&mut Phone) -> BTreeSet<String>) {
+    ///
+    /// 모양마다 화면을 새로 만들어 서로 관계가 없으므로 여러 스레드가 나눠 본다.
+    fn sweep(&mut self, place: &str, case: Case, visit: impl Fn(&mut Phone) -> BTreeSet<String> + Sync) {
         let title = Case::ALL.iter().find(|(.., other)| *other == case).unwrap().1;
-        for size in SIZES {
-            for text in TEXTS {
-                let mut phone = Phone::new(case, text, size);
-                for fault in visit(&mut phone) {
-                    let line = format!("{place}: {fault}");
-                    let fault =
-                        self.0.entry(unnumbered(&line)).or_insert_with(|| Fault { line, shapes: BTreeMap::new() });
-                    fault.shapes.entry(title).or_default().insert(format!("{} {text:.1}", size.name));
-                }
+        let shapes: Vec<_> = SIZES.into_iter().flat_map(|size| TEXTS.map(|text| (size, text))).collect();
+        let next = AtomicUsize::new(0);
+        let look = || {
+            let mut found = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(size, text)) = shapes.get(at) else { return found };
+                found.push((at, visit(&mut Phone::new(case, text, size))));
+            }
+        };
+        let mut found: Vec<_> = thread::scope(|scope| {
+            let threads = thread::available_parallelism().map_or(1, usize::from).min(shapes.len());
+            let running: Vec<_> = (0..threads).map(|_| scope.spawn(look)).collect();
+            running.into_iter().flat_map(|thread| thread.join().unwrap_or_else(|panic| resume_unwind(panic))).collect()
+        });
+        found.sort_by_key(|(at, _)| *at);
+        for (at, faults) in found {
+            let (size, text) = shapes[at];
+            for fault in faults {
+                let line = format!("{place}: {fault}");
+                let fault = self.0.entry(unnumbered(&line)).or_insert_with(|| Fault { line, shapes: BTreeMap::new() });
+                fault.shapes.entry(title).or_default().insert(format!("{} {text:.1}", size.name));
             }
         }
     }
