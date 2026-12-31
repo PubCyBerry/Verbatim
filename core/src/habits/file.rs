@@ -1,0 +1,55 @@
+//! 통계를 저장하는 모양. 무엇을 저장하고 저장하지 않는지는 `docs/decisions/0023-count-words-instead-of-keeping-text.md`에 있다.
+
+use serde::{Deserialize, Serialize};
+
+/// 이 앱이 읽고 쓰는 형식의 버전.
+pub const VERSION: u32 = 1;
+
+/// `habits.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct File {
+    pub(super) version: u32,
+    /// 해시에 섞은 열쇠를 확인하는 값.
+    pub(super) check: u64,
+    /// 낱말과 쓴 횟수.
+    pub(super) words: Vec<(String, u16)>,
+    /// 앞의 낱말과 뒤의 낱말의 번호, 이어 쓴 횟수.
+    pub(super) next: Vec<(u32, u32, u16)>,
+    /// 아직 글자로 남기지 않은 것의 해시. 새 묶음과 앞의 묶음이다.
+    pub(super) once: [Vec<u64>; 2],
+    /// 묶음을 바꾼 날.
+    pub(super) turned: u64,
+    /// 제안하지 않게 지운 낱말.
+    pub(super) hidden: Vec<String>,
+}
+
+/// 파일의 버전만 읽는다. 더 새로운 앱이 쓴 파일은 모양이 달라 [`File`]로 읽히지 않을 수 있다.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Version {
+    version: u32,
+}
+
+impl Version {
+    /// 이 앱보다 새로운 앱이 쓴 파일인지 여부. 덮어쓰면 그 앱이 배운 것을 잃는다.
+    pub fn is_newer(self) -> bool {
+        self.version > VERSION
+    }
+}
+
+/// `learned.json`에 있던 옛 통계.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Old {
+    pub(super) list: Vec<OldWord>,
+    pub(super) hidden: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(super) struct OldWord {
+    pub word: String,
+    pub count: u16,
+    pub next: Vec<(String, u16)>,
+}

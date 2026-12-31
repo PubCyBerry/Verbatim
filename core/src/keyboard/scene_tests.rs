@@ -1003,7 +1003,8 @@ fn tapping_on_does_not_paste() {
     };
     // 낱말의 제안.
     let memory = Shared::default();
-    memory.learn("회의록 회의록");
+    let permit = crate::habits::Permit::said_in_app();
+    (1..=2).for_each(|id| memory.hear(&permit, id, "회의록"));
     let mut scene = Scene::new(memory);
     scene.resize(SHAPE);
     scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);

@@ -200,7 +200,7 @@ impl Sheet {
     }
 
     /// 입력란의 첫머리까지 알고 있는지 여부.
-    fn whole(&self) -> bool {
+    pub fn whole(&self) -> bool {
         let composed = units(&self.composed());
         self.at.is_none_or(|at| at as usize <= units(&self.before) + composed)
     }

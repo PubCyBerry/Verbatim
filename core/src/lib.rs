@@ -25,6 +25,7 @@ pub mod flow;
 pub mod fmt;
 pub mod ghost;
 pub mod guard;
+pub mod habits;
 pub mod haptic;
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]

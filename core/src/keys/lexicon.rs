@@ -45,7 +45,7 @@ pub fn contains(word: &str) -> bool {
 }
 
 /// 글쇠가 `start`로 시작하는 낱말.
-pub(super) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)> + use<> {
+pub(crate) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)> + use<> {
     // 한글의 글쇠는 최상위 비트가 켜져 있다.
     let list = if start.first().is_some_and(|byte| byte & 0x80 != 0) { KOREAN } else { ENGLISH };
     let from = partition(list, |strokes| strokes < start);

@@ -867,6 +867,12 @@ fn the_voice_key_listens_while_held() {
     assert_eq!(phone.keys.language(), Language::Hangul);
 }
 
+/// 저마다 다른 때에 세 번 말했다. 앱의 목록에 없는 로마자 낱말도 글자로 남는다.
+fn say(memory: &Shared, text: &str) {
+    let permit = Permit::said_in_app();
+    (1..=3).for_each(|id| memory.hear(&permit, id, text));
+}
+
 #[test]
 fn words_are_learned_and_suggested() {
     let mut phone = Phone::open(PLAIN, 0, "");
@@ -879,7 +885,7 @@ fn words_are_learned_and_suggested() {
 #[test]
 fn a_suggestion_completes_the_word() {
     let mut phone = Phone::open(PLAIN, 0, "");
-    phone.keys.memory.learn("받아쓰기 받아쓰기 hello world");
+    say(&phone.keys.memory, "받아쓰기 받아쓰기 hello world");
     phone.type_keys("ㅂㅏㄷ");
     assert_eq!(phone.suggestions()[0], "받아쓰기");
     phone.run(|keys| keys.pick(0));
@@ -904,7 +910,7 @@ fn a_suggestion_completes_the_word() {
 #[test]
 fn a_key_still_held_is_typed_before_the_suggestion() {
     let mut phone = Phone::open(PLAIN, 0, "");
-    phone.keys.memory.learn("받아쓰기");
+    say(&phone.keys.memory, "받아쓰기");
     phone.type_keys("ㅂ");
     phone.down(0, Code::Char('ㅏ'));
     phone.run(|keys| keys.pick(0));
@@ -923,10 +929,11 @@ fn typed_words_are_learned_except_in_secret() {
         if phone.keys.language() == Language::Hangul {
             phone.latin();
         }
-        // 앱에 든 목록에 없는 낱말이다.
-        phone.type_keys("zorkle ");
-        phone.keys.leave();
-        phone.type_keys("zorkle ");
+        // 앱에 든 목록에 없는 낱말이라 세 번 적어야 한다.
+        for _ in 0..3 {
+            phone.type_keys("zorkle ");
+            phone.keys.leave();
+        }
         let mut phone = Phone::with(phone.keys, PLAIN, 0, "");
         if phone.keys.language() == Language::Hangul {
             phone.latin();
@@ -942,15 +949,17 @@ fn typed_words_are_learned_except_in_secret() {
     phone.type_keys("abcabc abc ");
     phone.run(|keys| keys.emoji("👍"));
     assert_eq!(phone.keys.memory.take_changed().unwrap_or_default(), Memory::default());
+    assert!(phone.keys.memory.habits.is_empty());
 }
 
 #[test]
 fn a_field_that_must_not_be_recorded_works_the_same_but_teaches_nothing() {
     const UNRECORDED: i32 = 0x0100_0000;
     let phone = Phone::open(PLAIN, 0, "");
-    phone.keys.memory.learn("회의록 회의록 hello hello");
+    say(&phone.keys.memory, "회의록 회의록 hello hello");
     let mut phone = Phone::with(phone.keys, PLAIN, UNRECORDED, "");
     phone.keys.memory.take_changed();
+    phone.keys.memory.habits.take_changed();
     phone.type_keys("ㅎㅗㅣ");
     assert_eq!(phone.suggestions()[0], "회의록");
     phone.run(|keys| keys.pick(0));
@@ -962,7 +971,7 @@ fn a_field_that_must_not_be_recorded_works_the_same_but_teaches_nothing() {
     phone.type_keys("ㅂㅣㅁㅣㄹ ㅂㅣㅁㅣㄹ ");
     phone.run(|keys| keys.emoji("👍"));
     phone.keys.leave();
-    assert!(phone.keys.memory.take_changed().is_none());
+    assert!(phone.keys.memory.take_changed().is_none() && phone.keys.memory.habits.take_changed().is_none());
 }
 
 #[test]
@@ -971,7 +980,7 @@ fn nothing_is_learned_from_text_while_paused() {
     memory.pause(true);
     let mut phone = Phone::with(Keys::new(memory.clone()), PLAIN, 0, "");
     phone.type_keys("ㅎㅗㅣㅇㅡㅣ ㅎㅗㅣㅇㅡㅣ ");
-    memory.learn("받아쓴 글");
+    say(&memory, "받아쓴 글");
     let mut kept = memory.take_changed().unwrap();
     kept.aim.forget_text();
     assert_eq!((memory.has_words(), &kept), (false, memory.lock().memory()));
@@ -983,7 +992,7 @@ fn nothing_is_learned_from_text_while_paused() {
 #[test]
 fn words_forgotten_by_the_app_are_no_longer_suggested() {
     let memory = Shared::default();
-    memory.learn("방귤 밭귤");
+    say(&memory, "방귤 밭귤");
     let mut phone = Phone::with(Keys::new(memory.clone()), PLAIN, 0, "");
     phone.run(|keys| keys.emoji("👍"));
     phone.type_keys("ㅂ");
@@ -997,7 +1006,9 @@ fn words_forgotten_by_the_app_are_no_longer_suggested() {
 
 /// 배운 것을 저장하는 모양.
 fn saved(phone: &Phone) -> String {
-    serde_json::to_string(phone.keys.memory.lock().memory()).unwrap()
+    phone.keys.memory.habits.touch();
+    let habits = serde_json::to_string(&phone.keys.memory.habits.take_changed()).unwrap();
+    serde_json::to_string(phone.keys.memory.lock().memory()).unwrap() + &habits
 }
 
 #[test]
@@ -1005,7 +1016,7 @@ fn a_password_typed_once_in_a_plain_field_is_never_saved() {
     let entry = |word: &str| Entry { word: word.to_owned(), heard: Vec::new() };
     let open = || {
         let memory = Shared::default();
-        memory.learn("the horse the horse");
+        say(&memory, "the horse the horse");
         let mut keys = Keys::new(memory);
         keys.set_dictionary(&[entry("horses")]);
         keys.set_number_row(true);
@@ -1052,7 +1063,8 @@ fn a_word_is_counted_once_until_the_field_is_left() {
     // 문장의 첫 글자여서 저절로 대문자가 된 것도 같은 낱말이다.
     assert!(!learned(SENTENCES, &["battery.battery "]));
     assert!(learned(PLAIN, &["battery ", "battery "]));
-    assert!(learned(PLAIN, &["battery.battery ", "horse battery "]));
+    // 기호로 나뉜 조각은 비밀번호나 주소일 수 있어 세지 않는다.
+    assert!(!learned(PLAIN, &["battery.battery ", "horse battery "]));
 }
 
 #[test]
@@ -1105,7 +1117,7 @@ fn a_text_put_in_place_of_the_speech_is_not_learned() {
     phone.keys.leave();
     phone.type_keys("ㅎㅏㄴㅡㄹ ");
     assert_eq!(phone.text(), "가나동 다라마바사 하늘 하늘 ");
-    let kept = serde_json::to_string(phone.keys.memory.lock().memory()).unwrap();
+    let kept = saved(&phone);
     assert!(kept.contains("하늘"), "a typed word is learned");
     assert!(!["가나동", "다라마"].iter().any(|word| kept.contains(word)), "a part of the text is learned");
 }
@@ -1571,15 +1583,104 @@ fn a_field_that_was_never_reopened_is_called_the_same_way() {
 #[test]
 fn nothing_of_the_field_is_left_after_its_text_is_forgotten() {
     let mut phone = Phone::open(PLAIN, 0, "비밀 이야기 ");
-    phone.keys.memory.learn("받아쓰기 받아쓰기");
+    say(&phone.keys.memory, "받아쓰기");
     phone.type_keys("ㅂㅏㄷ");
-    let state = |keys: &Keys| format!("{:?} {:?} {:?} {:?}", keys.sheet, keys.suggestions, keys.typed, keys.kept);
-    let has = |state: &str| ["비밀", "이야기", "받", "받아쓰기"].map(|word| state.contains(word));
+    let state = |keys: &Keys| {
+        format!("{:?} {:?} {:?} {:?} {:?}", keys.sheet, keys.suggestions, keys.typed, keys.kept, keys.piece)
+    };
+    let has = |state: &str| ["비밀", "이야기", "받", "받아쓰기", "회의"].map(|word| state.contains(word));
     let keys = &mut phone.keys;
+    keys.piece = Piece::Picked(Text::new("회의").unwrap());
     keys.put_aside();
-    assert_eq!(has(&state(keys)), [true; 4], "{}", state(keys));
+    assert_eq!(has(&state(keys)), [true; 5], "{}", state(keys));
     assert!(!keys.suggestions.is_empty());
     keys.forget_text();
-    assert_eq!(has(&state(keys)), [false; 4], "{}", state(keys));
+    assert_eq!(has(&state(keys)), [false; 5], "{}", state(keys));
     assert!(keys.suggestions.is_empty());
+}
+
+/// 기호 판에서 `mark`를 적고 글자 판으로 돌아온다.
+fn mark(phone: &mut Phone, mark: char) {
+    if phone.keys.board().find(Code::Char(mark)).is_some() {
+        phone.press(Code::Char(mark));
+        return;
+    }
+    let letters = Layer::Letters(phone.keys.language());
+    for layer in [Layer::Symbols, Layer::More] {
+        phone.run(|keys| {
+            keys.show(layer);
+            &[]
+        });
+        if phone.keys.board().find(Code::Char(mark)).is_some() {
+            phone.press(Code::Char(mark));
+            break;
+        }
+    }
+    phone.run(|keys| {
+        keys.show(letters);
+        &[]
+    });
+}
+
+#[test]
+fn a_piece_of_an_address_or_a_number_leaves_nothing() {
+    for text in ["hong@example.com", "example.com/hong", "battery_horse", "horse@", "battery#", "horse1", "1234battery"]
+    {
+        let mut keys = Keys::new(Shared::default());
+        keys.set_number_row(true);
+        let mut phone = Phone::with(keys, PLAIN, 0, "");
+        phone.latin();
+        for end in [" ", "\n", " ", " "] {
+            for c in text.chars() {
+                if c.is_ascii_alphanumeric() {
+                    phone.type_keys(&c.to_string());
+                } else {
+                    mark(&mut phone, c)
+                }
+            }
+            phone.type_keys(end);
+            phone.keys.leave();
+        }
+        assert!(phone.text().contains(text), "{}", phone.text());
+        assert!(phone.keys.memory.habits.is_empty(), "{text}: {}", saved(&phone));
+    }
+}
+
+#[test]
+fn a_suggestion_inside_an_address_is_not_counted() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin();
+    for _ in 0..3 {
+        mark(&mut phone, '@');
+        phone.type_keys("batter");
+        let at = phone.suggestions().iter().position(|word| *word == "battery").unwrap();
+        phone.run(|keys| keys.pick(at));
+        phone.keys.leave();
+    }
+    assert!(phone.keys.memory.habits.is_empty(), "{}", saved(&phone));
+}
+
+#[test]
+fn a_suggestion_erased_at_once_is_not_counted() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..3 {
+        phone.type_keys("ㅎㅗㅣㅇㅡ");
+        phone.run(|keys| keys.pick(0));
+        phone.type_keys("< ");
+        phone.keys.leave();
+    }
+    assert!(phone.keys.memory.habits.is_empty(), "{}", saved(&phone));
+}
+
+#[test]
+fn words_around_punctuation_are_learned_when_the_piece_ends() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..2 {
+        phone.type_keys("ㄴㅐㅇㅣㄹ,ㅎㅗㅣㅇㅡㅣ.");
+        phone.run(Keys::finish);
+        phone.keys.leave();
+        phone.type_keys(" ");
+    }
+    let kept = saved(&phone);
+    assert!(kept.contains("내일") && kept.contains("회의"), "{kept}");
 }

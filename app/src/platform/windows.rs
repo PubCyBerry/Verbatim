@@ -505,7 +505,8 @@ impl Desk {
         controller.type_into(field);
         // 칸을 읽는 데 시간이 걸릴 수 있으므로 마이크부터 켠다. 그사이에 온 결과는 차례를 기다린다.
         let sample = self.sample.map(|sample| Playback::new(samples::pcm(sample), true));
-        let Some(first) = controller.listen_for_keyboard(true, sample) else {
+        // 이메일을 적는 칸인지, 배우지 말라고 한 칸인지 알 수 없고 배운 낱말을 제안할 자판도 없으므로 낱말을 세지 않는다.
+        let Some(first) = controller.listen_for_keyboard(true, false, sample) else {
             info!("Verbatim", "the dictation did not start");
             return self.watch.listen(false);
         };

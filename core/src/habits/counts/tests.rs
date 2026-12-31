@@ -1,0 +1,394 @@
+use super::*;
+
+/// 앱의 목록에 없는 로마자 낱말까지 글자로 남는 횟수.
+const ENOUGH: usize = UNLISTED as usize;
+
+#[derive(Default)]
+struct User {
+    counts: Counts,
+    /// 지금까지 말한 횟수.
+    said: u64,
+}
+
+fn key() -> Key {
+    Key::from_bytes(&[7; 16]).unwrap()
+}
+
+impl User {
+    /// 저마다 다른 때에 `times`번 말했다.
+    fn said(text: &str, times: usize) -> Self {
+        let mut user = Self::default();
+        user.say(text, times);
+        user
+    }
+
+    fn say(&mut self, text: &str, times: usize) {
+        for _ in 0..times {
+            self.said += 1;
+            self.counts.read(&key(), self.said, text, |_| {});
+        }
+    }
+
+    /// 한 입력란에서 손으로 적고 떠난다.
+    fn write(&mut self, word: &str, previous: &str) -> bool {
+        let kept = self.counts.learn(&key(), Way::Typed, word, previous, true);
+        self.counts.leave();
+        kept
+    }
+
+    fn json(&self) -> String {
+        serde_json::to_string(&self.counts.file(&key())).unwrap()
+    }
+
+    fn reopen(&self) -> Counts {
+        Counts::restore(serde_json::from_str(&self.json()).unwrap(), &key())
+    }
+
+    fn words(&self) -> Vec<&str> {
+        self.counts.list.iter().map(|word| word.word.as_str()).collect()
+    }
+
+    fn hashes(&self) -> usize {
+        self.counts.once.young.len() + self.counts.once.old.len()
+    }
+
+    /// 앱에 든 목록을 뺀 제안.
+    fn known(&self, typed: &str, previous: &str) -> Vec<String> {
+        self.known_with(&Own::default(), typed, previous)
+    }
+
+    fn known_with(&self, own: &Own, typed: &str, previous: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        write(&self.counts.known(own, typed, previous), typed, &mut out);
+        out.iter().map(|text| text.to_string()).collect()
+    }
+
+    fn filled(&self, typed: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        self.counts.suggest(&Own::default(), typed, "", &mut out);
+        out.iter().map(|text| text.to_string()).collect()
+    }
+}
+
+#[test]
+fn what_was_said_once_leaves_only_hashes() {
+    let mut user = User::said("이펭 축제에서 만나자", 1);
+    assert!(user.words().is_empty() && user.counts.file(&key()).next.is_empty(), "{}", user.json());
+    for word in ["이펭", "축제에서", "만나자"] {
+        assert!(!user.json().contains(word), "{word}");
+    }
+    assert_eq!(user.hashes(), 3);
+    user.say("이펭 축제에서 만나자", 1);
+    assert_eq!(user.words().len(), 3);
+}
+
+#[test]
+fn words_joined_once_are_not_kept_together() {
+    let mut user = User::said("내일", 2);
+    user.say("회의", 2);
+    // 두 낱말은 글자로 있지만 이어서 쓴 것은 한 번뿐이다.
+    user.say("내일 회의", 1);
+    assert!(user.counts.file(&key()).next.is_empty() && user.known("", "내일").is_empty());
+    user.say("내일 회의", 1);
+    assert_eq!(user.known("", "내일"), ["회의"]);
+}
+
+#[test]
+fn repeating_at_one_time_counts_once() {
+    let mut user = User::said("받아쓰기 받아쓰기 받아쓰기 받아쓰기", 1);
+    assert!(user.words().is_empty());
+    for _ in 0..3 {
+        assert!(!user.counts.learn(&key(), Way::Typed, "안경집", "", true));
+    }
+    user.counts.leave();
+    assert!(user.write("안경집", ""));
+}
+
+#[test]
+fn an_unlisted_latin_word_is_kept_from_the_third_time() {
+    let mut user = User::default();
+    assert!(!user.write("correcthorse", "") && !user.write("correcthorse", ""));
+    assert!(!user.json().contains("correct"));
+    assert!(user.write("correcthorse", "") && user.json().contains("correcthorse"));
+    assert_eq!(user.hashes(), 0);
+    // 앱의 목록에 있는 말은 두 번이다.
+    assert!(!user.write("battery", "") && user.write("battery", ""));
+}
+
+#[test]
+fn numbers_and_addresses_leave_nothing() {
+    for text in [
+        "010-1234-5678 a1b2 482913 3시에",
+        "hong@example.com",
+        "https://example.com/hong",
+        "example.com",
+        "공일공 일이삼사 오육칠팔",
+        "일이삼사오육",
+        "hong 골뱅이 example",
+        "example 닷컴",
+        "ㅋㅋㅋ 수 x",
+    ] {
+        let user = User::said(text, ENOUGH);
+        assert!(user.counts.is_empty(), "{text}: {}", user.json());
+    }
+    let user = User::said("인증번호는 이사 구이 일삼.", ENOUGH);
+    assert_eq!(user.words(), ["인증번호는"]);
+    assert_eq!(User::said("우리 사이에 이사 준비", 2).words().len(), 4);
+    assert!(User::said(&"가".repeat(30), 2).counts.is_empty());
+}
+
+#[test]
+fn hashes_need_the_key_and_do_not_show_the_order() {
+    let user = User::said("하나는 둘은 셋은 넷은 다섯은 여섯은", 1);
+    let file = user.counts.file(&key());
+    assert!(file.once[0].len() == 6 && file.once[0].is_sorted());
+    let other = Key::from_bytes(&[8; 16]).unwrap();
+    assert!(Counts::restore(file, &other).once.young.is_empty());
+}
+
+#[test]
+fn hashes_not_met_again_disappear() {
+    let mut user = User::default();
+    user.counts.turn(100);
+    user.say("오래된 이야기", 1);
+    user.counts.turn(100 + TURN - 1);
+    assert_eq!(user.hashes(), 2);
+    assert!(user.counts.turn(100 + TURN));
+    // 앞의 묶음에 있어도 다시 쓰면 안다.
+    user.say("오래된", 1);
+    assert_eq!((user.words(), user.hashes()), (vec!["오래된"], 1));
+    user.counts.turn(100 + TURN * 2);
+    assert_eq!(user.hashes(), 0);
+    user.say("다른 말", 1);
+    user.counts.turn(100 + TURN * 9);
+    assert_eq!(user.hashes(), 0);
+    // 날짜를 뒤로 돌려도 남은 것이 영영 남지 않는다.
+    user.say("다른 말", 1);
+    user.counts.turn(5);
+    user.counts.turn(5 + TURN * 2);
+    assert_eq!(user.hashes(), 0);
+}
+
+#[test]
+fn many_hashes_push_out_the_oldest() {
+    let mut once = Once::default();
+    (0..MOST_ONCE as u64 * 3).for_each(|hash| once.put(hash));
+    assert!(once.young.len() <= MOST_ONCE && once.old.len() <= MOST_ONCE);
+    assert!(!once.take(0) && once.take(MOST_ONCE as u64 * 3 - 1));
+}
+
+fn old(json: &str) -> Old {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn old_words_that_break_the_rules_are_not_moved_as_text() {
+    let moved = Counts::migrate(
+        old(r#"{
+            "list": [
+                {"word": "회의", "count": 9, "next": [["자료", 3], ["한번", 5], ["시작", 1]]},
+                {"word": "자료", "count": 4},
+                {"word": "시작", "count": 3},
+                {"word": "한번", "count": 2},
+                {"word": "gildong", "count": 40},
+                {"word": "example", "count": 7},
+                {"word": "com", "count": 30},
+                {"word": "공일공일이", "count": 30}
+            ],
+            "once": [1, 2, 3],
+            "hidden": ["안녕하세요"],
+            "salt": 5
+        }"#),
+        &key(),
+    );
+    let mut user = User { counts: moved, said: 0 };
+    assert_eq!(user.words(), ["example", "회의", "시작", "자료"]);
+    for word in ["한번", "gildong", "com", "공일공일이"] {
+        assert!(!user.json().contains(&format!("\"{word}\"")), "{word}");
+    }
+    assert_eq!(user.known("", "회의"), ["자료"]);
+    assert_eq!(user.counts.hidden, ["안녕하세요"]);
+    // 옮긴 해시는 한 번 더 쓰면 글자로 돌아온다.
+    user.say("한번", 1);
+    user.say("gildong", 1);
+    user.say("회의 시작", 1);
+    assert!(user.words().contains(&"한번") && user.words().contains(&"gildong"));
+    assert_eq!(user.known("", "회의"), ["자료", "시작"]);
+}
+
+#[test]
+fn counts_are_restored_from_the_file() {
+    let mut user = User::said("좋은 아침 good 좋은 저녁", 3);
+    user.say("한 번만 쓴 말", 1);
+    user.counts.forget(&key(), "안녕하세요");
+    let again = user.reopen();
+    let sorted = |counts: &Counts| {
+        let mut list = counts.list.clone();
+        list.iter_mut().for_each(|word| word.next.sort());
+        list
+    };
+    assert_eq!(sorted(&again), sorted(&user.counts));
+    assert_eq!((again.once, again.hidden), (user.counts.once, user.counts.hidden));
+}
+
+#[test]
+fn a_broken_file_does_not_bring_back_what_must_not_be_kept() {
+    let file =
+        r#"{"version":1,"words":[["a1b2",9],["회의",3],["회의",4]],"next":[[0,1,3],[1,9,3],[7,1,3]],"later":{}}"#;
+    let counts = Counts::restore(serde_json::from_str(file).unwrap(), &key());
+    assert_eq!(counts.list.len(), 1);
+    assert!(counts.list[0].next.is_empty());
+}
+
+#[test]
+fn a_new_keyboard_suggests_common_words() {
+    let new = User::default();
+    assert!(new.filled("안").contains(&"안녕하세요".to_owned()), "{:?}", new.filled("안"));
+    assert_eq!(new.filled("ㅇ").len(), SHOWN);
+    assert!(new.filled("감사").contains(&"감사합니다".to_owned()));
+    assert!(new.filled("Th").contains(&"The".to_owned()));
+    assert!(new.filled("mond").contains(&"Monday".to_owned()));
+    // 적은 것이 없으면 무엇을 적을지 짐작하지 않는다.
+    assert!(new.filled("").is_empty());
+    // 다 적은 낱말은 제안하지 않는다.
+    assert!(!new.filled("안녕하세요").contains(&"안녕하세요".to_owned()));
+}
+
+#[test]
+fn learned_words_come_before_the_list() {
+    let user = User::said("안경집 The", ENOUGH);
+    assert_eq!(user.filled("안")[0], "안경집");
+    // 배운 낱말과 대소문자만 다른 것을 거듭 제안하지 않는다.
+    let the = user.filled("th");
+    assert_eq!((the[0].as_str(), the.iter().filter(|word| word.eq_ignore_ascii_case("the")).count()), ("The", 1));
+}
+
+#[test]
+fn a_listed_word_can_be_hidden() {
+    let mut user = User::default();
+    for word in ["안녕하세요", "Monday", "Monday"] {
+        user.counts.forget(&key(), word);
+    }
+    assert_eq!(user.counts.hidden, ["안녕하세요", "Monday"]);
+    user.counts = user.reopen();
+    assert!(!user.counts.is_empty());
+    assert!(!user.filled("안녕").contains(&"안녕하세요".to_owned()));
+    assert!(!user.filled("mond").contains(&"Monday".to_owned()));
+    // 다시 두 번 쓰면 배운 낱말로 제안한다.
+    user.say("안녕하세요", 2);
+    assert_eq!(user.filled("안녕")[0], "안녕하세요");
+}
+
+#[test]
+fn a_word_is_found_from_any_stroke_of_it() {
+    let user = User::said("받아쓰기 방법", 2);
+    for typed in ["ㅂ", "바", "받", "받아", "받아ㅆ", "받아쓰", "받아쓱"] {
+        assert!(user.known(typed, "").contains(&"받아쓰기".to_owned()), "{typed}");
+    }
+    assert_eq!(user.known("방", ""), ["방법"]);
+    for typed in ["ㅃ", "반", "받아쓰기", "받아쓰기를", "q"] {
+        assert!(user.known(typed, "").is_empty(), "{typed}");
+    }
+    // 이중 모음은 첫 모음까지 적었을 때도 찾는다.
+    assert_eq!(User::said("와이파이", 2).known("오", ""), ["와이파이"]);
+}
+
+#[test]
+fn the_words_used_most_come_first() {
+    let mut user = User::said("회의 회사 회원 회식", 2);
+    user.say("회원", 1);
+    user.say("회사", 2);
+    assert_eq!(user.known("회", "")[..2], ["회사", "회원"]);
+}
+
+#[test]
+fn a_spelling_typed_once_is_not_kept() {
+    // 배운 낱말과 대소문자만 다르다. 앞 낱말에 이어지는 낱말로도 남지 않는다.
+    let mut user = User::said("the hunter", ENOUGH);
+    for _ in 1..ENOUGH {
+        assert!(user.write("HunTer", "the"));
+        assert!(!user.json().contains("HunTer"), "{}", user.json());
+    }
+    assert_eq!(user.known("", "the"), ["hunter"]);
+    // 같은 표기를 거듭 적으면 그 표기로 제안한다.
+    user.write("HunTer", "the");
+    assert_eq!((user.known("hu", ""), user.known("", "the")), (vec!["HunTer".to_owned()], vec!["HunTer".to_owned()]));
+    assert!(!user.json().contains("hunter"));
+
+    // 다른 표기를 적은 것은 같은 낱말을 적은 것으로 세지 않는다.
+    let mut user = User::default();
+    user.write("hunter", "");
+    assert!(!user.write("Hunter", "") && !user.write("HUNTER", ""));
+    assert!(user.words().is_empty());
+}
+
+#[test]
+fn a_word_is_forgotten_in_any_spelling() {
+    let mut user = User::said("say hello", 2);
+    assert_eq!(user.known("He", ""), ["Hello"]);
+    user.counts.forget(&key(), "Hello");
+    assert!(user.known("he", "").is_empty() && user.known("", "say").is_empty());
+    // 한 번 쓴 것도 잊는다.
+    user.write("비밀이야", "");
+    user.counts.forget(&key(), "비밀이야");
+    assert!(!user.write("비밀이야", ""));
+}
+
+#[test]
+fn the_next_word_follows_the_previous_one() {
+    let mut user = User::said("좋은 아침", 3);
+    user.say("좋은 저녁. 좋은 아이디어", 1);
+    user.say("아이디어", 9);
+    assert_eq!(user.known("", "좋은"), ["아침"]);
+    assert_eq!(user.known("아", ""), ["아이디어", "아침"]);
+    assert_eq!(user.known("아", "좋은"), ["아침", "아이디어"]);
+    // 마침표를 건너 이어지지 않는다.
+    user.say("저녁. 좋은", 2);
+    assert!(user.known("", "저녁").is_empty());
+}
+
+#[test]
+fn a_word_repeated_in_a_row_follows_itself() {
+    let user = User::said("빨리 빨리", 3);
+    assert_eq!((user.words(), user.known("", "빨리")), (vec!["빨리"], vec!["빨리".to_owned()]));
+}
+
+#[test]
+fn the_dictionary_is_suggested_from_its_other_spellings() {
+    use crate::dictionary::Entry;
+    let entry = |word: &str, heard: &[&str]| Entry {
+        word: word.to_owned(),
+        heard: heard.iter().map(|&h| h.to_owned()).collect(),
+    };
+    let own = Own::new(&[entry("Hexagon", &["헥사곤"]), entry("글렌 쿠싱", &[]), entry("", &[""])]);
+    let user = User::default();
+    assert_eq!(user.known_with(&own, "헥사", ""), ["Hexagon"]);
+    assert_eq!(user.known_with(&own, "hex", ""), ["Hexagon"]);
+    assert_eq!(user.known_with(&own, "글", ""), ["글렌 쿠싱"]);
+}
+
+#[test]
+fn capitals_follow_what_is_typed() {
+    let user = User::said("hello Hexagon", ENOUGH);
+    assert_eq!(user.known("He", "")[0], "Hello");
+    assert_eq!(user.known("he", ""), ["hello", "Hexagon"]);
+    assert!(user.known("Hello", "").is_empty());
+}
+
+#[test]
+fn rare_words_make_room() {
+    let name = |i: usize| {
+        ['가', '나', '다'].map(|c| char::from_u32(c as u32 + (i % 580) as u32).unwrap()).iter().collect::<String>()
+            + &char::from_u32('라' as u32 + (i / 580) as u32).unwrap().to_string()
+    };
+    let mut user = User::said("자주 쓰는", 9);
+    for i in 0..MOST + DROPPED {
+        user.say(&format!("자주 {}", name(i)), 2);
+    }
+    assert!(user.counts.list.len() <= MOST);
+    assert_eq!(user.known("자", ""), ["자주"]);
+    assert!(user.counts.list.is_sorted_by(|a, b| a.strokes < b.strokes));
+    // 버린 낱말은 이어진 낱말에도 글자로 남지 않는다.
+    let known = |word: &String| user.counts.is_known(word);
+    assert!(user.counts.list.iter().flat_map(|word| &word.next).all(|(word, _)| known(word)));
+}
