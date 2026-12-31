@@ -27,7 +27,11 @@ use verbatim_core::{
 };
 use verbatim_engine::{asr::Abort, before, error, info, samples};
 
-use crate::{audio::Playback, controller::Controller, platform, sound};
+use crate::{
+    audio::Playback,
+    controller::{Controller, WRITES_EARLY},
+    platform, sound,
+};
 
 /// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
 const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
@@ -172,6 +176,8 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     let ready = prepare(controller, request, stop)?;
     controller.script_tidier(run.tidy.clone());
     controller.rare_partials.store(run.rare_partials, Ordering::Relaxed);
+    let write_early = run.write_early.unwrap_or(WRITES_EARLY);
+    controller.write_early.store(write_early, Ordering::Relaxed);
     controller.with_worker(|worker| {
         worker.set_skip_slow_partials(run.partial_budget);
         worker.set_joined(run.joined.map_or(before::USUAL, |seconds| seconds as usize * SAMPLE_RATE));
@@ -192,7 +198,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     info!(
         "Verbatim",
         "AUTOTEST_BEGIN sample={} realtime={} model={} backend={} threads={} language={} clean={} partials={} loadMs={} \
-         vadThreshold={:?} words={} partialBudget={} rarePartials={} diarize={}",
+         vadThreshold={:?} words={} partialBudget={} rarePartials={} writeEarly={write_early} diarize={}",
         run.sample,
         run.realtime,
         ready.model.title(),
@@ -241,12 +247,12 @@ fn speak(controller: &'static Controller, pcm: &[f32], run: &Dictation, stop: &A
     segments.iter().for_each(report);
     let total = |value: fn(&Segment) -> u64| segments.iter().map(value).sum::<u64>();
     let (audio_ms, wall_ms) = (total(|s| s.audio_ms), total(|s| s.wall_ms));
-    let (partial_runs, latency_ms) =
-        controller.with_worker(|w| (w.partial_runs(), w.max_final_latency_ms())).unwrap_or_default();
+    let runs = controller.with_worker(|w| (w.partial_runs(), w.early_runs(), w.max_final_latency_ms()));
+    let (partial_runs, (early_runs, early_used), latency_ms) = runs.unwrap_or_default();
     info!(
         "Verbatim",
         "AUTOTEST_RESULT segments={} audio={:.2}s wall={:.2}s rtfx={:.1} elapsed={:.2}s rss={}MB peakRss={}MB \
-         partialRuns={partial_runs} maxFinalLatency={:.2}s",
+         partialRuns={partial_runs} earlyRuns={early_runs} earlyUsed={early_used} maxFinalLatency={:.2}s",
         segments.len(),
         fmt::secs(audio_ms),
         fmt::secs(wall_ms),
@@ -472,6 +478,7 @@ mod tests {
             save: false,
             partial_budget: true,
             rare_partials: false,
+            write_early: None,
             joined: None,
             keyboard: false,
             compare: false,
