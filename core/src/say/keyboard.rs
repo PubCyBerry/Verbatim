@@ -198,7 +198,7 @@ words! {
     /// 말하는 도중에 언어를 바꿨다. `label`은 바꾼 언어의 이름이다.
     will_rehear(label: &str) {
         ko: format!("말을 마치면 앞의 말도 다시 받아씁니다({label})"),
-        en: format!("When you finish, your earlier words will be transcribed again too ({label})"),
+        en: format!("Your earlier words will be redone in {label}"),
         ja: format!("話し終わると、前の話ももう一度文字起こしします({label})"),
         zh: format!("说完后，前面的话也会重新转写（{label}）"),
     }
@@ -217,7 +217,7 @@ words! {
     /// 말하는 도중에 칸을 떠나 입력란에 넣지 못한 말이 있다.
     left_out {
         ko: "넣지 못한 말이 있습니다. 앱의 기록에서 볼 수 있습니다",
-        en: "Some of what you said wasn't inserted. You can find it in Transcripts in the app",
+        en: "Some words weren't inserted. See Transcripts in the app",
         ja: "入力できなかった話があります。アプリの記録で確認できます",
         zh: "有些话未能插入。可在应用的记录中查看",
     }
