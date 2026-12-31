@@ -36,24 +36,10 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
-      # fork의 PR도 같은 이름의 artifact를 올릴 수 있으므로, 이 저장소의 브랜치로 실행한 ci.yml이 모두 통과한 것만 믿는다.
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          same=false
-          name="passed-$(bash scripts/content-hash.sh)"
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id') || runs=
-          for run in $runs; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.conclusion)"') || continue
-            if [ "$state" = ".github/workflows/ci.yml success" ]; then
-              echo "같은 내용을 통과시킨 실행: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
-              same=true
-              break
-            fi
-          done
-          echo "same=$same" | tee -a "$GITHUB_OUTPUT"
+        run: bash scripts/passed-before.sh | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: [release-please, passed]

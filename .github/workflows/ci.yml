@@ -1,7 +1,9 @@
 name: ci
 
 on:
+  # 닫힌 PR의 실행은 아무 일도 하지 않고, 같은 PR의 도는 검사와 기다리는 검사를 취소하기만 한다.
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   # 의존성이나 도구가 바뀌면 main에서도 실행해, 다음 PR이 쓸 빌드 결과를 저장한다.
   push:
     branches: [main]
@@ -19,18 +21,40 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # 같은 내용을 이미 통과시켰는지 본다. PR은 main과 합친 내용으로 본다.
+  same:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      same: ${{ steps.find.outputs.same }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/passed-before.sh | tee -a "$GITHUB_OUTPUT"
+
   build:
-    # 릴리스 PR은 버전과 변경 기록만 바꾼다. 내용은 그 전의 PR에서 이미 확인했다.
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
+    needs: same
+    # 릴리스 PR은 버전과 변경 기록만 바꾼다. 내용은 그 전의 PR에서 이미 확인했다. 같은지 알아내지 못했으면 검사를 모두 실행한다.
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.same.outputs.same != 'true'
+      && !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/build.yml
 
   # 통과한 내용의 해시를 이름으로 남긴다. 릴리스할 내용이 이것과 같으면 release-please.yml이 검사를 되풀이하지 않는다.
   passed:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
