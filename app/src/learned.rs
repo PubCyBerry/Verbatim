@@ -7,11 +7,15 @@ use std::{
 };
 
 use verbatim_core::{
+    keyed::Key,
     keys::{Memory, Shared},
     lessons::Lessons,
 };
 
-use crate::prefs::{read, save};
+use crate::{
+    key,
+    prefs::{read, save},
+};
 
 const LEARNED: &str = "learned.json";
 const LESSONS: &str = "lessons.json";
@@ -22,6 +26,8 @@ pub struct Learned {
     path: Mutex<PathBuf>,
     lessons: Mutex<Lessons>,
     lessons_path: PathBuf,
+    /// `lessons`의 해시에 섞는 값.
+    pub key: Key,
 }
 
 impl Learned {
@@ -30,8 +36,9 @@ impl Learned {
         let path = dir.join(LEARNED);
         let memory = read::<Memory>(&path).unwrap_or_default().into();
         let lessons_path = dir.join(LESSONS);
-        let lessons = Mutex::new(read(&lessons_path).unwrap_or_default());
-        Self { memory, path: Mutex::new(path), lessons, lessons_path }
+        let key = key::open(dir);
+        let lessons = Mutex::new(read::<Lessons>(&lessons_path).unwrap_or_default().unlock(&key));
+        Self { memory, path: Mutex::new(path), lessons, lessons_path, key }
     }
 
     /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 새 lock을 더하면 여기에도 넣는다.

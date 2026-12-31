@@ -793,7 +793,7 @@ impl Controller {
     pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
         let learned = match self.view.read(|s| s.settings.lessons) {
-            true => self.learned.lessons(|lessons| lessons.entries(&text, &records.dictionary)),
+            true => self.learned.lessons(|lessons| lessons.entries(&text, &records.dictionary, &self.learned.key)),
             false => Vec::new(),
         };
         if learned.is_empty() {

@@ -737,7 +737,7 @@ impl Controller {
         let known = self.records.lock().unwrap().dictionary.clone();
         let mut noted = 0;
         let saved = self.learned.change_lessons(|lessons| {
-            noted = changes.iter().filter(|change| lessons.note(change, &known)).count();
+            noted = changes.iter().filter(|change| lessons.note(change, &known, &self.learned.key)).count();
             noted > 0
         });
         // 고친 낱말은 로그에 적지 않는다.
