@@ -13,6 +13,8 @@
 
 #[cfg(all(target_arch = "aarch64", any(target_os = "android", target_os = "linux")))]
 mod arm64;
+#[cfg(target_arch = "x86_64")]
+mod avx512;
 mod cpu;
 mod float;
 mod matrix;

@@ -230,7 +230,8 @@ pub fn exp(x: f32) -> f32 {
     }
     let y = p.mul_add(r * r, r) + 1.0;
     // 2^n을 두 번에 나누어 곱하면 결과가 비정규 수이거나 무한대여도 중간 값은 정규 수다.
-    let n = n as i32;
+    // SAFETY: x를 위에서 잘랐으므로 n은 -150과 129 사이의 정수다. NaN은 `max`가 `low`로 바꾼다.
+    let n: i32 = unsafe { n.to_int_unchecked() };
     let first = n >> 1;
     y * f32::from_bits(((first + 127) << 23) as u32) * f32::from_bits(((n - first + 127) << 23) as u32)
 }
@@ -280,22 +281,34 @@ pub fn gelu_tanh(x: f32) -> f32 {
 
 #[inline(always)]
 pub unsafe fn unary(count: usize, x: *const f32, out: *mut f32, f: impl Fn(f32) -> f32) {
-    for i in 0..count * 16 {
+    // 입력과 출력이 겹칠 수 있으므로, 묶음을 배열에 옮겨 두어야 컴파일러가 여러 값을 한꺼번에 계산한다.
+    for i in 0..count {
         // SAFETY: 입력과 출력은 `count * 16`개다.
-        unsafe { *out.add(i) = f(*x.add(i)) };
+        let mut values = unsafe { x.add(i * 16).cast::<[f32; 16]>().read_unaligned() };
+        for value in &mut values {
+            *value = f(*value);
+        }
+        // SAFETY: 위와 같다.
+        unsafe { out.add(i * 16).cast::<[f32; 16]>().write_unaligned(values) };
     }
 }
 
 #[inline(always)]
 pub unsafe fn exp_sum(count: usize, x: *mut f32, max: f32, scale: f32) -> f32 {
     let mut lanes = [0f32; 4];
-    for i in 0..count * 4 {
+    for i in 0..count {
         // SAFETY: 값은 `count * 16`개다.
-        let x = unsafe { &mut *x.add(i * 4).cast::<[f32; 4]>() };
-        for (x, sum) in x.iter_mut().zip(&mut lanes) {
-            *x = exp((*x - max) * scale);
-            *sum += *x;
+        let mut values = unsafe { x.add(i * 16).cast::<[f32; 16]>().read_unaligned() };
+        for value in &mut values {
+            *value = exp((*value - max) * scale);
         }
+        for four in values.as_chunks::<4>().0 {
+            for (sum, value) in lanes.iter_mut().zip(four) {
+                *sum += value;
+            }
+        }
+        // SAFETY: 위와 같다.
+        unsafe { x.add(i * 16).cast::<[f32; 16]>().write_unaligned(values) };
     }
     (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
 }
