@@ -2,36 +2,25 @@
 
 use unicode_script::{Script, UnicodeScript};
 
-use crate::catalog::LANGUAGES;
-
-/// 자동으로 정할 때의 후보. 휴대폰의 언어 목록(`ko-KR` 같은 태그)에서 영어가 아닌 첫째 언어, 영어, 나머지 언어의 차례다. 첫째가
-/// 늘 쓰는 언어다.
+/// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 다른 언어로 말할 때는 설정에서 그 언어를 고른다.
 ///
-/// 앱에서 고를 수 없는 언어는 뺀다. 영어만 있거나 첫째 언어를 앱에서 고를 수 없으면 비어 있고, 모델이 정한 언어를 그대로 쓴다.
-pub fn candidates<'a>(phone: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let codes = phone.into_iter().filter_map(|tag| tag.split('-').next()).filter(|code| *code != "en");
-    let known = |code: &str| LANGUAGES.iter().any(|language| language.code == Some(code));
-    let mut found: Vec<String> = Vec::new();
-    for code in codes {
-        if known(code) {
-            if !found.iter().any(|other| other == code) {
-                found.push(code.to_owned());
-            }
-        } else if found.is_empty() {
-            return found;
-        }
-    }
-    if !found.is_empty() {
-        found.insert(1, "en".to_owned());
-    }
-    found
+/// 소리가 비슷한 언어가 후보에 있으면 짧은 말을 그 언어로 받아쓰기 쉽고, 후보가 없으면 모델이 아무 언어로나 받아쓴다.
+pub const HEARD: [&str; 2] = ["ko", "en"];
+
+/// `language`로 정해 두고 말할 때 섞어 말할 수 있는 언어. 정하지 않았거나 한국어로 정했으면 [`HEARD`]이고, 다른 언어로 정했으면 비어 있다.
+pub fn heard(language: Option<&str>) -> Vec<String> {
+    let mixes = language.is_none_or(|code| code == HEARD[0]);
+    HEARD.iter().filter(|_| mixes).map(|&code| code.to_owned()).collect()
 }
 
-/// 언어마다의 점수를 내지 않는 모델의 후보. 늘 쓰는 언어와 영어뿐이다.
-///
-/// 소리가 비슷한 언어가 후보에 있으면, 짧은 말을 그 언어로 받아쓴 것을 [`is_foreign`]으로 가려낼 수 없다.
-pub fn usual(candidates: &[String]) -> &[String] {
-    &candidates[..candidates.len().min(2)]
+/// `text`를 적은 언어가 아닌 후보. 글자의 절반보다 많은 것이 로마자이면 영어로 적은 글로 본다.
+pub fn other<'a>(text: &str, candidates: &'a [String]) -> Option<&'a str> {
+    let (mut all, mut latin) = (0, 0);
+    for script in text.chars().filter(|c| c.is_alphabetic()).map(|c| c.script()) {
+        all += 1;
+        latin += usize::from(script == Script::Latin);
+    }
+    candidates.iter().map(String::as_str).find(|&code| (code == "en") != (latin * 2 > all))
 }
 
 /// 글자의 절반보다 많은 것이 `candidates`의 어느 언어도 쓰지 않는 문자인지 여부. 한자가 몇 자 섞인 한국어는 해당하지 않는다.
@@ -83,33 +72,29 @@ fn is_latin(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_first_language_that_is_not_english_and_english() {
-        assert_eq!(candidates(["ko-KR"]), ["ko", "en"]);
-        assert_eq!(candidates(["en-US", "ko-KR", "en-GB"]), ["ko", "en"]);
-        assert_eq!(usual(&candidates(["ko-KR", "en-US", "ja-JP"])), ["ko", "en"]);
-        assert!(usual(&[]).is_empty());
+    fn codes(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|&code| code.to_owned()).collect()
     }
 
     #[test]
-    fn the_other_languages_of_the_phone_follow() {
-        assert_eq!(candidates(["ko-KR", "en-US", "ja-JP"]), ["ko", "en", "ja"]);
-        assert_eq!(candidates(["en-US", "ja-JP", "ko-KR", "ja-JP"]), ["ja", "en", "ko"]);
-        assert_eq!(candidates(["zh-Hant-TW", "zh-Hans-CN", "ja-JP"]), ["zh", "en", "ja"]);
-        // 앱에서 고를 수 없는 언어는 건너뛴다.
-        assert_eq!(candidates(["ko-KR", "ru-RU", "ja-JP"]), ["ko", "en", "ja"]);
+    fn korean_and_english_are_heard_unless_another_language_is_chosen() {
+        assert_eq!(heard(None), ["ko", "en"]);
+        assert_eq!(heard(Some("ko")), ["ko", "en"]);
+        assert!(heard(Some("en")).is_empty() && heard(Some("ja")).is_empty());
     }
 
     #[test]
-    fn an_unknown_first_language_leaves_the_choice_to_the_model() {
-        assert!(candidates(["ru-RU", "ko-KR"]).is_empty());
-        assert!(candidates(["en-US"]).is_empty());
-        assert!(candidates([]).is_empty());
+    fn the_other_language_is_told_by_the_letters() {
+        let other = |text: &str| other(text, &heard(None)).map(str::to_owned);
+        assert_eq!(other("회의는 여기까지 하겠습니다.").as_deref(), Some("en"));
+        assert_eq!(other("오늘은 API 문서를 봅니다.").as_deref(), Some("en"));
+        assert_eq!(other("See you tomorrow.").as_deref(), Some("ko"));
+        assert_eq!(super::other("네", &[]), None);
     }
 
     #[test]
     fn text_in_a_script_nobody_speaks_is_foreign() {
-        let korean = candidates(["ko-KR"]);
+        let korean = heard(None);
         for text in ["はい、そうです。", "コーヒー", "今天天气很好。", "Привет", "안녕 こんにちは、元気ですか"]
         {
             assert!(is_foreign(text, &korean), "{text}");
@@ -140,9 +125,8 @@ mod tests {
 
     #[test]
     fn the_candidates_are_not_foreign() {
-        assert!(!is_foreign("はい、東京です。", &candidates(["ja-JP"])));
-        assert!(is_foreign("はい、東京です。", usual(&candidates(["ko-KR", "ja-JP"]))));
-        assert!(!is_foreign("今天天气很好。", &candidates(["zh-CN"])));
-        assert!(is_foreign("안녕하세요", &candidates(["ja-JP"])));
+        assert!(!is_foreign("はい、東京です。", &codes(&["ja"])));
+        assert!(!is_foreign("今天天气很好。", &codes(&["zh"])));
+        assert!(is_foreign("안녕하세요", &codes(&["ja"])));
     }
 }

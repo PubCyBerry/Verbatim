@@ -241,7 +241,6 @@ impl App {
         let mut state = State::new(Settings::default());
         (state.max_threads, state.keyboard, state.learned) = (8, Setup::On, true);
         state.npu = Some("Hexagon HTP v79, SoC 69".to_owned());
-        state.candidates = ["ko", "en", "ja"].map(str::to_owned).to_vec();
         state.settings.fit_threads(state.max_threads);
         state.engine = Engine::Ready(Ready {
             model: catalog::DEFAULT,

@@ -12,6 +12,7 @@ pub mod check;
 pub mod diarizer;
 pub mod followup;
 pub mod log;
+mod missed;
 pub mod npu;
 pub mod pack;
 pub mod samples;

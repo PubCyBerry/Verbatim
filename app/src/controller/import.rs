@@ -382,7 +382,9 @@ impl Work {
         let options = self.controller.options(Settings { model, ..settings }, false);
         // 글을 나누고 말한 사람을 가리는 데 낱말의 시각을 쓴다. 파일은 말하는 속도를 따라갈 필요가 없으므로, CPU가 느려도 앞의 말을 다 함께
         // 듣는다.
-        AsrOptions { words: true, retry: true, affordable: usize::MAX, ..options }
+        // 여러 구간을 묶으면 한 번에 전사하는 말에 두 언어가 길게 들어갈 수 있어 나눈다.
+        let split = model.language_split;
+        AsrOptions { split, words: true, retry: true, affordable: usize::MAX, ..options }
     }
 
     fn halt(&mut self, halt: &Halt) {

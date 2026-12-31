@@ -155,10 +155,10 @@ pub struct ModelSpec {
     card: &'static str,
     /// 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [`ALIGNER`]로 단어 시각을 구한다.
     pub word_timestamps: bool,
-    /// 언어마다의 점수를 내는 모델인지 여부. 이런 모델은 휴대폰에 넣은 언어를 모두 알아본다.
+    /// 언어마다의 점수를 내는 모델인지 여부. 이런 모델은 후보 가운데서 점수로 고른다.
     pub language_scores: bool,
-    /// 한 구간에서 말하는 언어가 바뀌면 나눠 받아쓸지 여부. 말하는 동안 1초마다 3초의 음성을 더 계산하므로 빠른 모델에서만
-    /// 켠다. Cohere Transcribe 2(2B)는 나누는 것은 맞지만, 이 계산만으로 말하는 시간을 다 써서 끈다.
+    /// 음성 파일의 구간을 묶어 전사할 때, 말하는 언어가 바뀐 곳에서 나눠 받아쓸지 여부. 1초마다 3초의 음성을 더 계산하므로 빠른 모델에서만
+    /// 켠다.
     pub language_split: bool,
     /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
     /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
@@ -775,7 +775,7 @@ pub const PACKED_NOTE: &str = "지워도 다음에 모델을 열 때 다시 만�
 /// [`DIARIZER`]가 구분할 수 있는 화자 수.
 pub const DIARIZER_MAX_SPEAKERS: usize = 8;
 
-/// 받아쓰기 언어. `code`가 `None`이면 자동 감지.
+/// 받아쓰기 언어. `code`가 `None`이면 [`HEARD`](crate::language::HEARD) 가운데서 자동으로 정한다.
 #[derive(Clone, Copy, Debug)]
 pub struct Language {
     pub code: Option<&'static str>,
@@ -788,7 +788,7 @@ const fn language(code: &'static str, label: &'static str) -> Language {
 
 /// 목록에 있는 모델이 모두 지원하는 언어만 둔다.
 pub static LANGUAGES: [Language; 15] = [
-    Language { code: None, label: "자동 감지" },
+    Language { code: None, label: "한국어와 영어" },
     language("ko", "한국어"),
     language("en", "English"),
     language("ja", "日本語"),
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn an_unknown_language_shows_the_default() {
-        assert_eq!(language_label(None), "자동 감지");
+        assert_eq!(language_label(None), "한국어와 영어");
         assert_eq!(language_label(Some("en")), "English");
         assert_eq!(language_label(Some("xx")), "한국어");
     }

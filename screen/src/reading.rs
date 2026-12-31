@@ -989,7 +989,7 @@ pub(crate) fn word_at(units: &[u16], at: usize) -> Range<usize> {
     last
 }
 
-/// 구간의 언어에 맞는 한자의 모양. 자동 감지라 언어를 모르면 가나가 든 글만 일본어로 본다.
+/// 구간의 언어에 맞는 한자의 모양. 언어를 모르면 가나가 든 글만 일본어로 본다.
 fn han(segment: &Segment) -> Han {
     match segment.language.as_deref() {
         Some("ja") => Han::Japanese,

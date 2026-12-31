@@ -23,7 +23,6 @@ use verbatim_core::{
     ending::Reason,
     haptic::Haptic,
     keyboard::Setup,
-    language,
     work::Work,
 };
 
@@ -75,10 +74,6 @@ pub fn is_metered() -> bool {
 
 pub fn storage_ready() -> bool {
     true
-}
-
-pub fn languages() -> Vec<String> {
-    language::candidates(["ko-KR"])
 }
 
 /// 사용자의 언어 목록. 좋아하는 것부터 `ko-KR` 같은 태그로 적는다.
