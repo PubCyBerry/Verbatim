@@ -36,7 +36,21 @@ const KEYBOARD: &[Done] = &[
     ("app/src/controller/picked.rs", &[]),
     ("engine/src/asr.rs", &[]),
     ("engine/src/check.rs", &[]),
+    ("app/src/controller/mod.rs", &["Android의 음성 키보드만 부른다"]),
+    ("app/src/controller/playing.rs", &[]),
+    ("app/src/controller/recording.rs", &[]),
+    ("app/src/controller/rehear.rs", &[]),
+    ("app/src/controller/sending.rs", &[]),
+    ("app/src/controller/session.rs", &[]),
+    ("app/src/controller/taping.rs", &[]),
+    ("app/src/controller/transfers.rs", &[]),
     ("app/src/sound.rs", &[]),
+    ("app/src/platform/android.rs", &[]),
+    ("app/src/platform/desktop.rs", &[]),
+    ("app/src/platform/android/picking.rs", &[]),
+    ("app/src/platform/android/screenshots.rs", &[]),
+    ("app/src/platform/android/service.rs", &[]),
+    ("app/src/platform/android/screen/selection.rs", &[]),
 ];
 
 #[test]

@@ -14,6 +14,7 @@ use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
     sys::jint,
 };
+use verbatim_core::say;
 use verbatim_engine::error;
 
 use super::{SHARE, app, call_parent, on_ui_thread, opened_as, screen, to_text};
@@ -24,9 +25,6 @@ const PICK: i32 = 1;
 
 /// 고를 수 있는 형식. ogg를 `audio/ogg`가 아니라 이 이름으로 알리는 앱이 있다.
 const KINDS: [&str; 2] = ["audio/*", "application/ogg"];
-
-/// 공유한 것에서 파일의 주소를 읽지 못했을 때의 알림.
-const UNOPENED: &str = "공유한 파일을 열 수 없습니다";
 
 /// 다른 앱이 내준 파일.
 pub struct Picked {
@@ -67,7 +65,7 @@ pub fn pick_file() {
     on_ui_thread(|env, activity| {
         if let Err(e) = open(env, activity) {
             error!("Verbatim", "file picker: {}", kind(env, e));
-            controller().view.notice("파일을 고르는 화면을 열 수 없습니다");
+            controller().view.notice(say::app::picker_failed());
         }
         Ok(())
     });
@@ -129,7 +127,7 @@ pub fn share(env: &mut JNIEnv, intent: &JObject) {
         Ok(Some(Shared::Refused(why))) => refuse(why),
         Err(e) => {
             error!("Verbatim", "shared file: {}", kind(env, e));
-            refuse(UNOPENED);
+            refuse(say::app::shared_unopened());
         }
     }
 }
@@ -156,7 +154,7 @@ fn shared(env: &mut JNIEnv, intent: &JObject) -> JniResult<Option<Shared>> {
     let action = env.call_method(intent, "getAction", "()Ljava/lang/String;", &[])?.l()?;
     let action = if action.is_null() { String::new() } else { to_text(env, &action)? };
     if action == "android.intent.action.SEND_MULTIPLE" {
-        return Ok(Some(Shared::Refused("음성 파일은 한 번에 하나만 받아쓸 수 있습니다")));
+        return Ok(Some(Shared::Refused(say::app::one_file_at_once())));
     }
     if action != "android.intent.action.SEND" {
         return Ok(None);
@@ -167,7 +165,7 @@ fn shared(env: &mut JNIEnv, intent: &JObject) -> JniResult<Option<Shared>> {
     let uri = env.call_method(intent, "getParcelableExtra", form, &[(&name).into()])?.l()?;
     let is_address = !uri.is_null() && env.is_instance_of(&uri, "android/net/Uri")?;
     let address = if is_address { document(env, &uri)? } else { None };
-    Ok(Some(address.map_or(Shared::Refused(UNOPENED), Shared::Sound)))
+    Ok(Some(address.map_or_else(|| Shared::Refused(say::app::shared_unopened()), Shared::Sound)))
 }
 
 /// 고른 파일의 주소.

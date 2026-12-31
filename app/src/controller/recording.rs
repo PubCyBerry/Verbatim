@@ -20,6 +20,7 @@ use verbatim_core::{
     partial::LONG_MS,
     record::Source,
     refine::{Refined, refine},
+    say,
     settings::Settings,
     speaker::Word,
     state::{Engine, SegmentState, State, Unheard},
@@ -49,9 +50,6 @@ pub(super) const CHECK: Duration = Duration::from_secs(1);
 
 /// 모델이 열리기를 기다리며 모으는 음성의 한도.
 const HELD_MOST: usize = 120 * SAMPLE_RATE;
-
-/// 앞에서 한 말이 모델을 기다리고 있어 새로 듣지 못할 때 알리는 말.
-const WAITS: &str = "앞에서 한 말을 받아쓰는 중입니다. 잠시 뒤에 다시 눌러 주세요";
 
 /// 말을 마친 뒤 모델이 열렸는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(10);
@@ -263,7 +261,7 @@ impl Controller {
             if platform::allowed(Permission::Images) {
                 platform::skip_screenshots();
             } else {
-                self.view.notice("모든 사진을 허용해야 스크린샷을 넣을 수 있습니다");
+                self.view.notice(say::app::allow_all_photos());
                 platform::on_denied(Permission::Images);
             }
         }
@@ -271,7 +269,7 @@ impl Controller {
         if platform::allowed(Permission::Microphone) {
             self.listen(asking);
         } else {
-            self.view.notice("마이크 권한이 없어 받아쓰기를 시작할 수 없습니다");
+            self.view.notice(say::app::no_microphone());
             platform::on_denied(Permission::Microphone);
         }
     }
@@ -389,7 +387,7 @@ impl Controller {
         let mut current = self.recording.lock().unwrap();
         let opening = self.view.read(|s| matches!(s.engine, Engine::Loading { .. }));
         if !opening && self.engine.read().unwrap().is_none() {
-            self.view.notice("모델이 준비되지 않았습니다");
+            self.view.notice(say::app::not_ready());
             return None;
         }
         // 멈춘 뒤 말끝을 듣는 중이면 [`TAIL`] 안에 끝난다. 모델이 열리기를 기다리는 중이면 언제 끝날지 모른다.
@@ -402,7 +400,7 @@ impl Controller {
         } else if current.is_some() {
             // 듣고 있는 마이크를 거듭 누른 것은 알리지 않는다.
             if self.view.read(|s| s.held || s.by != take.source) {
-                self.view.notice(WAITS);
+                self.view.notice(say::app::still_transcribing());
             }
             return None;
         }
@@ -478,8 +476,8 @@ impl Controller {
                 return Ok(None);
             }
             let failure = self.view.read(|s| match &s.engine {
-                Engine::NoModel => Some("받은 모델이 없어 받아쓰지 못했습니다".to_owned()),
-                Engine::Failed(e) => Some(format!("모델을 열지 못해 받아쓰지 못했습니다: {e}")),
+                Engine::NoModel => Some(say::app::no_model().to_owned()),
+                Engine::Failed(e) => Some(say::app::model_failed(e)),
                 Engine::Loading { .. } | Engine::Ready(_) => None,
             });
             if let Some(failure) = failure {
@@ -497,7 +495,7 @@ impl Controller {
                     self.backlog.lock().unwrap().iter_mut().for_each(|backlog| backlog.len = audio.len());
                     let full = audio.len() >= HELD_MOST;
                     if full {
-                        self.view.notice("모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다");
+                        self.view.notice(say::app::opening_too_long());
                     }
                     if stopped.is_none() && stop.load(Ordering::Relaxed) {
                         stopped = Some(audio.len());
@@ -715,10 +713,10 @@ impl Controller {
         } else if refined.text.is_empty() {
             (SegmentState::Empty, None)
         } else {
-            (SegmentState::Done, truncated.then_some("출력이 중간에 끊김"))
+            (SegmentState::Done, truncated.then(say::app::cut_short))
         };
         if state == SegmentState::Failed {
-            self.view.notice(format!("전사하지 못한 구간이 있습니다: {}", note.unwrap_or_default()));
+            self.view.notice(say::app::part_failed_because(note.unwrap_or_default()));
         }
         let done = state == SegmentState::Done;
         let settings = self.view.settings();
@@ -1164,7 +1162,7 @@ mod tests {
         until("it is held", || controller.view.read(|s| s.held));
         assert_eq!(controller.listen_for_keyboard(true, Some(silence())), None);
         assert!(!controller.speak(silence(), false));
-        assert_eq!(*notices.lock().unwrap(), [WAITS, WAITS]);
+        assert_eq!(*notices.lock().unwrap(), [say::app::still_transcribing(); 2]);
         controller.discard(Source::App);
     }
 

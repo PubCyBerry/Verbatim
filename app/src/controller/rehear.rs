@@ -9,6 +9,7 @@ use verbatim_core::{
     language,
     pack::Piece,
     record::Source,
+    say,
     state::{Segment, SegmentState},
 };
 use verbatim_engine::{
@@ -158,7 +159,7 @@ impl Controller {
 
     /// 구간 `old`를 `asked`로 다시 받아쓴 것.
     fn reheard(&self, old: &Segment, result: Transcript, asked: Option<String>) -> Segment {
-        let note = result.truncated().then(|| "출력이 중간에 끊김".to_owned());
+        let note = result.truncated().then(|| say::app::cut_short().to_owned());
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
         let language = language::of_segment(asked, result.language, &said);

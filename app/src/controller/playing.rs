@@ -11,6 +11,7 @@ use std::{
 
 use verbatim_core::{
     play::{Play, Playing},
+    say,
     state::State,
 };
 use verbatim_engine::{error, info};
@@ -102,7 +103,7 @@ impl Controller {
             };
             open = kept.unwrap_or_else(|e| {
                 error!("Verbatim", "playing: {e}");
-                self.view.notice("소리를 듣지 못했습니다");
+                self.view.notice(say::app::play_failed());
                 None
             });
             if open.is_none() {
@@ -124,7 +125,7 @@ impl Controller {
             (records.tape(record), records.load(record).map_or(u64::MAX, |record| record.tape_ms))
         };
         let Some(path) = path else {
-            self.view.notice("이 기록에는 소리가 없습니다");
+            self.view.notice(say::app::no_sound());
             return Ok(None);
         };
         let player = Player::open(&path)?;
@@ -145,7 +146,7 @@ impl Controller {
             return self.hold_place(open, at_ms);
         }
         if !open.player.play(at_ms)? {
-            self.view.notice("통화 중에는 소리를 들을 수 없습니다");
+            self.view.notice(say::app::in_call());
             return self.hold_place(open, at_ms);
         }
         // 소리의 내용은 로그에 적지 않는다.

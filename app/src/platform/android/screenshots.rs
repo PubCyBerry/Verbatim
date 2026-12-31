@@ -20,6 +20,7 @@ use jni::{
 };
 use verbatim_core::{
     keyboard::Setup,
+    say,
     screenshot::{self, Image, RECENT_SECONDS},
 };
 use verbatim_engine::{error, info};
@@ -211,7 +212,7 @@ fn address<'a>(env: &mut JNIEnv<'a>, id: i64) -> JniResult<JObject<'a>> {
 fn put(env: &mut JNIEnv, context: &JObject, clipboard: &JObject, id: i64) -> JniResult<()> {
     let uri = address(env, id)?;
     let resolver = env.call_method(context, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
-    let label = env.new_string("스크린샷")?;
+    let label = env.new_string(say::app::screenshot())?;
     let form = "(Landroid/content/ContentResolver;Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;";
     let arguments = [(&resolver).into(), (&label).into(), (&uri).into()];
     let clip = env.call_static_method("android/content/ClipData", "newUri", form, &arguments)?.l()?;
