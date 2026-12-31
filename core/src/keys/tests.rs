@@ -870,7 +870,7 @@ fn the_voice_key_listens_while_held() {
 /// 저마다 다른 때에 세 번 말했다. 앱의 목록에 없는 로마자 낱말도 글자로 남는다.
 fn say(memory: &Shared, text: &str) {
     let permit = Permit::said_in_app();
-    (1..=3).for_each(|id| memory.hear(&permit, id, text));
+    (1..=3).for_each(|id| memory.hear(&permit, crate::record::Source::App, id, text));
 }
 
 #[test]

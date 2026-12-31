@@ -8,6 +8,7 @@ use std::{
 use verbatim_core::{
     habits::Permit,
     keys::{Code, Cursor, Editor, Keys, Shared},
+    record::Source,
 };
 
 struct Counting;
@@ -38,7 +39,7 @@ fn keys_type_without_allocating() {
     let memory = Shared::default();
     let mut keys = Keys::new(memory.clone());
     let permit = Permit::said_in_app();
-    (1..=2).for_each(|id| memory.hear(&permit, id, "받아쓰기 회의 회의록 회사 안녕하세요 좋은 아침"));
+    (1..=2).for_each(|id| memory.hear(&permit, Source::App, id, "받아쓰기 회의 회의록 회사 안녕하세요 좋은 아침"));
     keys.open(Editor::from_editor(0x4001, 0), "", Cursor { start: 0, end: 0, composed: -1 });
     let mut now = 0;
     let mut round = |keys: &mut Keys| {

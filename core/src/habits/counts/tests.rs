@@ -25,7 +25,7 @@ impl User {
     fn say(&mut self, text: &str, times: usize) {
         for _ in 0..times {
             self.said += 1;
-            self.counts.read(&key(), self.said, text, |_| {});
+            self.counts.read(&key(), Way::Spoken(Source::App, self.said), text, |_| {});
         }
     }
 
@@ -102,6 +102,16 @@ fn repeating_at_one_time_counts_once() {
     }
     user.counts.leave();
     assert!(user.write("안경집", ""));
+}
+
+#[test]
+fn a_dictation_that_goes_on_after_the_keyboard_is_still_the_same_one() {
+    let mut user = User::default();
+    for (source, id) in [(Source::App, 1), (Source::Keyboard, 2), (Source::Keyboard, 3), (Source::App, 1)] {
+        let text = if source == Source::App { "이펭 축제" } else { "다른 말씀" };
+        user.counts.read(&key(), Way::Spoken(source, id), text, |_| {});
+    }
+    assert_eq!(user.words(), ["말씀", "다른"]);
 }
 
 #[test]

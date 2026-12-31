@@ -109,6 +109,7 @@ mod tests {
     use verbatim_core::{
         habits::Permit,
         keys::{Code, Cursor, Editor, Keys, Language},
+        record::Source,
     };
 
     use super::*;
@@ -147,7 +148,7 @@ mod tests {
     }
 
     fn say(memory: &Shared, id: u64, text: &str) {
-        memory.hear(&Permit::said_in_app(), id, text);
+        memory.hear(&Permit::said_in_app(), Source::App, id, text);
     }
 
     #[test]

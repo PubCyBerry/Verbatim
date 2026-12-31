@@ -14,6 +14,7 @@ use verbatim_core::{
         scene::{Caption, Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Shared, Switch},
+    record::Source,
     rewrite::Part,
     state::Unheard,
 };
@@ -121,7 +122,7 @@ impl Show {
     fn add(&mut self, name: &str, input_type: i32, voice: bool, at: &[u64], run: impl FnOnce(&mut Scene)) {
         let memory = Shared::default();
         let permit = Permit::said_in_app();
-        (1..=2).for_each(|id| memory.hear(&permit, id, "안녕하세요 안녕히 회의 회의록 회의실"));
+        (1..=2).for_each(|id| memory.hear(&permit, Source::App, id, "안녕하세요 안녕히 회의 회의록 회의실"));
         let mut scene = Scene::new(memory);
         scene.resize(self.shape);
         scene.set_theme(self.dark);

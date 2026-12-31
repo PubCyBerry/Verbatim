@@ -15,7 +15,7 @@ pub(crate) use plain::is_plain;
 use crate::{
     keyed::Key,
     keys::{Editor, Text, words::Own},
-    record::Record,
+    record::{Record, Source},
     state::{Segment, SegmentState},
 };
 
@@ -107,13 +107,13 @@ impl Habits {
         self.0.is_poisoned()
     }
 
-    /// 받아쓴 글을 센다. `id`는 받아쓰기의 번호이고, 한 받아쓰기에서 되풀이한 것은 한 번으로 본다. 글자로 둔 낱말을 돌려준다.
-    pub fn hear(&self, _: &Permit, id: u64, text: &str) -> Vec<String> {
+    /// 받아쓴 글을 센다. `source`와 `id`는 받아쓰기를 가리키고, 한 받아쓰기에서 되풀이한 것은 한 번으로 본다. 글자로 둔 낱말을 돌려준다.
+    pub fn hear(&self, _: &Permit, source: Source, id: u64, text: &str) -> Vec<String> {
         let mut inner = self.lock();
         let mut kept = Vec::new();
         if !inner.paused {
             let Inner { counts, key, changed, .. } = &mut *inner;
-            counts.read(key, id, text, |word| kept.push(word.to_owned()));
+            counts.read(key, Way::Spoken(source, id), text, |word| kept.push(word.to_owned()));
             *changed = true;
         }
         kept

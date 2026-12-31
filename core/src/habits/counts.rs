@@ -13,6 +13,7 @@ use crate::{
         Text, lexicon,
         words::{Best, Own, SHOWN, Strokes, from, rank, write},
     },
+    record::Source,
 };
 
 /// 글자로 두는 낱말의 수. 넘으면 적게 쓴 것부터 버린다.
@@ -75,8 +76,8 @@ impl Once {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     Typed,
-    /// 받아쓰기의 번호.
-    Spoken(u64),
+    /// 말한 곳과 받아쓰기의 번호.
+    Spoken(Source, u64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,8 +89,8 @@ pub struct Counts {
     hidden: Vec<String>,
     /// 지금 입력란에서 적은 것. 지우고 다시 적은 비밀번호나 "horse horse" 같은 비밀번호를 두 번 적은 것으로 세지 않게 한다.
     typed: Vec<u64>,
-    /// 마지막 받아쓰기의 번호와 거기에서 말한 것.
-    spoken: (u64, Vec<u64>),
+    /// 앱과 음성 키보드의 마지막 받아쓰기의 번호와 거기에서 말한 것. 앱의 받아쓰기는 그사이에 키보드로 말한 뒤에도 이어 쓸 수 있어 따로 둔다.
+    spoken: [(u64, Vec<u64>); 2],
 }
 
 impl Counts {
@@ -134,11 +135,12 @@ impl Counts {
     fn met(&mut self, key: &Key, way: Way, what: [&str; 2], wanted: u8) -> bool {
         let here = match way {
             Way::Typed => &mut self.typed,
-            Way::Spoken(id) => {
-                if self.spoken.0 != id {
-                    self.spoken = (id, Vec::new());
+            Way::Spoken(source, id) => {
+                let last = &mut self.spoken[source as usize];
+                if last.0 != id {
+                    *last = (id, Vec::new());
                 }
-                &mut self.spoken.1
+                &mut last.1
             }
         };
         let hash = stage(key, what, 0);
@@ -253,7 +255,7 @@ impl Counts {
     }
 
     /// 받아쓴 글의 낱말을 모두 센다. 글자로 둔 낱말을 `kept`에 넘긴다.
-    pub fn read(&mut self, key: &Key, id: u64, text: &str, mut kept: impl FnMut(&str)) {
+    pub fn read(&mut self, key: &Key, way: Way, text: &str, mut kept: impl FnMut(&str)) {
         let mut previous = "";
         let mut pieces = text.split_whitespace().peekable();
         let (mut after_number, mut after_address) = (false, false);
@@ -267,7 +269,7 @@ impl Counts {
             let mark = reads_address(word);
             let address = mark || after_address || reads_address(next);
             (after_number, after_address) = (number, mark);
-            if !split && !address && is_plain(piece) && self.learn(key, Way::Spoken(id), word, previous, false) {
+            if !split && !address && is_plain(piece) && self.learn(key, way, word, previous, false) {
                 kept(word);
             }
             // 문장 부호 뒤의 낱말은 이어진 것으로 보지 않는다.
