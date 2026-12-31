@@ -2109,6 +2109,82 @@ fn starting_again_before_the_arranged_text_is_read_does_not_erase_it() {
     assert_eq!(keyboard.input.text(), shown);
 }
 
+/// 글을 보낸 직후 앱이 답하지 않는 동안 이어서 말하거나 친다. 키보드는 칸이 비워진 것을 읽을 수 없다.
+#[test]
+fn what_was_sent_does_not_come_back_while_the_app_is_silent() {
+    let segment = |id, state, text: &str| Segment {
+        id,
+        state,
+        text: text.to_owned(),
+        language: Some("ko".to_owned()),
+        ..Segment::default()
+    };
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for (silent, sends) in [400, 1000, 2000].into_iter().flat_map(|silent| [(silent, true), (silent, false)]) {
+            for next in ["말", "글자"] {
+                let mut keyboard = Keyboard::new(app, FIELD, true, ("", ""));
+                keyboard.next = 2;
+                let hear = |keyboard: &mut Keyboard, id, state, text: &str| {
+                    keyboard.hear(&segment(id, state, text));
+                    keyboard.tidy();
+                };
+                hear(&mut keyboard, 0, SegmentState::Listening, "하나 저녁에");
+                hear(&mut keyboard, 0, SegmentState::Done, "하나 저녁에 봐요.");
+                if sends {
+                    assert_eq!(keyboard.input.clear(), "하나 저녁에 봐요");
+                }
+                keyboard.input.silent = keyboard.input.now + silent;
+                let said = if next == "말" {
+                    hear(&mut keyboard, 1, SegmentState::Listening, "둘");
+                    hear(&mut keyboard, 1, SegmentState::Done, "둘이에요.");
+                    "둘이에요"
+                } else {
+                    keyboard.hand("둘", Hand::Compose);
+                    keyboard.hand("둘", Hand::Commit);
+                    "둘"
+                };
+                keyboard.wait(5000);
+                let text = keyboard.input.text();
+                let why = format!("{app:?} {silent} {sends} {next}: {text:?}");
+                assert!(text.ends_with(said) && text.matches('둘').count() == 1, "{why}");
+                assert_eq!(text.matches("저녁").count(), usize::from(!sends), "{why}");
+            }
+        }
+    }
+}
+
+/// 글을 보낸 직후 앱이 답하지 않는 사이에 화면을 돌린다. 새 칸은 비어 있다.
+#[test]
+fn what_was_sent_does_not_come_back_after_a_turn() {
+    TOLD.set(true);
+    for (silent, sends) in [400, 1000].into_iter().flat_map(|silent| [(silent, true), (silent, false)]) {
+        for (restarts, forgets) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, true, ("", ""));
+            keyboard.restarts = restarts;
+            keyboard.next = 1;
+            keyboard.hear(&Segment {
+                id: 0,
+                state: SegmentState::Done,
+                text: "하나 저녁에 봐요.".to_owned(),
+                language: Some("ko".to_owned()),
+                ..Segment::default()
+            });
+            keyboard.tidy();
+            keyboard.input.silent = keyboard.input.now + silent;
+            if sends {
+                keyboard.input.clear();
+            }
+            keyboard.close(forgets);
+            keyboard.turn();
+            keyboard.wait(5000);
+            let text = keyboard.input.text();
+            let left = if sends { "" } else { "하나 저녁에 봐요" };
+            assert_eq!(text, left, "{silent} restarts={restarts} forgets={forgets}");
+        }
+    }
+    TOLD.set(false);
+}
+
 /// 넣은 목록 뒤에 이어 말하면 새 줄에서 시작한다. 그 줄바꿈을 둘로 읽어 주는 칸에서도 말한 글이 모두 들어가고, 손으로 친 글은 그 뒤에 온다.
 #[test]
 fn speech_goes_on_after_a_list_in_paragraphs() {
