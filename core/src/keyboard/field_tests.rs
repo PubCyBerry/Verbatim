@@ -504,6 +504,8 @@ struct Keyboard {
     left: Option<Left>,
     /// 이번에 말한 글에 사용자나 앱이 손을 댔는지 여부.
     handled: bool,
+    /// 커서만 옮겨 손댄 것으로 볼 때, 옮기기 전의 글과 커서.
+    left_from: Option<(Vec<char>, usize)>,
     /// 이번 받아쓰기에서 글 전체를 물은 수와, 확정한 글을 바꾼 수.
     wholes: u32,
     puts: u32,
@@ -578,6 +580,7 @@ impl Keyboard {
             snippet: None,
             left: None,
             handled: false,
+            left_from: None,
             wholes: 0,
             puts: 0,
             doubts: true,
@@ -871,7 +874,22 @@ impl Keyboard {
 
     /// 손을 댔다. 아직 보이는 글이 없으면 이번 글에 댄 것이 아니다.
     fn touch(&mut self) {
+        self.left_from = None;
         self.handled |= !self.typing.composed().is_empty() || !self.typing.typed().is_empty();
+    }
+
+    /// 커서만 `at`으로 옮긴다. 글이 그대로일 때 옮기기 전의 자리로 돌아오면 손대지 않은 것과 같다.
+    fn move_cursor(&mut self, at: usize) {
+        let here = (self.input.text.clone(), self.input.cursor);
+        if at != here.1 {
+            if self.left_from.as_ref().is_some_and(|(text, from)| (text, *from) == (&here.0, at)) {
+                (self.handled, self.left_from) = (false, None);
+            } else if !self.handled {
+                self.touch();
+                self.left_from = self.handled.then_some(here);
+            }
+        }
+        self.input.touch(at);
     }
 
     /// 연필로 고친다. 고친 글이 말한 글이 된다.
@@ -937,7 +955,7 @@ impl Keyboard {
         {
             self.fail("the stop is forgotten when the text comes back");
         }
-        self.handled = true;
+        (self.handled, self.left_from) = (true, None);
         Some(swap.to)
     }
 
@@ -1711,10 +1729,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 (by_itself, disturbs) = (false, true);
                 let at = dice.pick(keyboard.input.text.len() as u32 + 1) as usize;
                 log.push(format!("touch {at}"));
-                if at != keyboard.input.cursor {
-                    keyboard.touch();
-                }
-                keyboard.input.touch(at);
+                keyboard.move_cursor(at);
             }
             12 => {
                 (by_itself, disturbs) = (false, true);
@@ -2138,6 +2153,33 @@ fn nothing_is_typed_twice_whatever_the_user_does() {
 #[test]
 fn nothing_is_typed_twice_whatever_the_app_does() {
     never_fails(Mix::App);
+}
+
+/// 커서를 옮겼다가 답이 오기 전에 제자리로 돌아오면 글이 그대로이므로 정리해도 된다. 다른 자리에 두면 정리하지 않는다.
+#[test]
+fn a_returned_cursor_is_not_a_touched_text() {
+    assert_eq!(play(2_778_484_972, App::Paragraphs, FIELD, Mix::End), Ok(()));
+    for (back, arranged) in [(true, 1), (false, 0)] {
+        let mut keyboard = Keyboard::new(App::Plain, FIELD, true, ("앞말 ", ""));
+        for (id, text) in [(0, "음, 룀나."), (1, "룁나.")] {
+            keyboard.next = id + 1;
+            let (text, language) = (text.to_owned(), Some("ko".to_owned()));
+            keyboard.hear(&Segment { id, state: SegmentState::Done, text, language, ..Segment::default() });
+        }
+        keyboard.listening = false;
+        keyboard.tidy();
+        let (number, text) = keyboard.question.clone().expect("the whole text is asked");
+        let end = keyboard.input.cursor;
+        keyboard.move_cursor(1);
+        assert!(keyboard.handled);
+        if back {
+            keyboard.move_cursor(end);
+        }
+        assert_eq!(keyboard.handled, !back);
+        keyboard.answer(number, Answer::Tidied(listed(&tidied(&text))));
+        let shown = keyboard.input.text();
+        assert_eq!((keyboard.arranged, keyboard.broken), (arranged, None), "{back} {shown:?}");
+    }
 }
 
 #[test]
