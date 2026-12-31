@@ -1539,7 +1539,7 @@ mod tests {
         let doubt = |said: &str, word: &str, other: &str| {
             let start = said.find(word).unwrap();
             let others = vec![asr::Other { text: other.to_owned(), gap: 1.0, known: false }];
-            controller.expect_doubts(0, 1, Source::Keyboard);
+            controller.writer.doubted.expect(0, 1);
             controller.tell_doubts(0, said, vec![asr::Doubt { range: start..start + word.len(), margin: 1.0, others }]);
         };
         let (said, right) = ("저는 소티라서 올해 운세가 좋대요.", "저는 소띠라서 올해 운세가 좋대요.");
