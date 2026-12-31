@@ -159,9 +159,9 @@ impl Body for More {
                 vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::TrimRecord(record))), Act::Back]
             }
             "delete" => {
-                // 받아쓴 글이 하나도 없으면 되돌릴 것이 없다.
+                // 받아쓴 글이 하나도 없고 목록에도 없으면 되돌릴 것이 없다.
                 let written = data.source(record).0.iter().any(|segment| segment.state == SegmentState::Done)
-                    || data.records.iter().any(|summary| summary.id == record && summary.chars > 0);
+                    || data.records.iter().any(|summary| summary.id == record);
                 let mut acts = vec![
                     Act::Back,
                     Act::Do(Order::Ask(Command::DeleteRecord(record))),

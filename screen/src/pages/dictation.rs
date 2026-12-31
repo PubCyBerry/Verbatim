@@ -311,7 +311,9 @@ impl Paper {
             facts.extend(
                 (source.record > 0).then(|| format!("{} {}", data.day_name(source.record), data.clock(source.record))),
             );
-            facts.push(fmt::duration(audio_ms));
+            // 받아쓴 글이 없으면 녹음의 길이를 적는다.
+            let silent = source.segments.is_empty();
+            facts.push(fmt::duration(if silent { data.tape_ms(source.record) } else { audio_ms }));
         }
         facts.extend((audio_ms > 0).then(|| format!("RTFx {}", fmt::speed(audio_ms, wall_ms))));
         let edits = if source.live { 0 } else { edit_count(source.segments) };

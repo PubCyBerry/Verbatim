@@ -160,6 +160,16 @@ fn text_is_laid_under_the_head() {
 }
 
 #[test]
+fn a_record_with_only_its_sound_tells_how_long_the_sound_is() {
+    let mut rig = Rig::dictating(Vec::new(), false);
+    rig.screen.go(Act::Open(PageName::Record(7)), ms(0));
+    rig.screen.apply(Event::Record(Box::new(Record { id: 7, tape_ms: 16_000, ..Record::default() })), ms(rig.now));
+    rig.settle();
+    let names = rig.names();
+    assert!(names.iter().any(|name| name.ends_with(", 16초") && !name.contains("녹음")), "{names:?}");
+}
+
+#[test]
 fn a_tap_on_a_segment_opens_it() {
     let mut rig = Rig::dictating(vec![segment(1, "내일 봐요."), segment(2, "네, 좋아요.")], false);
     rig.tap(MARGIN + 200.0, TOP + 100.0);
