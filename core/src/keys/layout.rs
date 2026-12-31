@@ -218,9 +218,10 @@ impl Board {
                 return board;
             }
             Layer::Emoji => {
-                board.put(3, 0.0, 1.5, Code::Letters, &[]);
-                board.put(3, 1.5, 7.0, Code::Space, &[]);
-                board.put(3, 8.5, 1.5, Code::Delete, &[]);
+                // 양쪽 끝의 키는 글자 판의 아랫줄과 자리와 폭이 같다.
+                board.put(3, 0.0, 1.25, Code::Letters, &[]);
+                board.put(3, 1.25, 7.5, Code::Space, &[]);
+                board.put(3, 8.75, 1.25, Code::Delete, &[]);
                 return board;
             }
             Layer::Voice => {
@@ -837,6 +838,20 @@ mod tests {
                     let from_below = (1.0 - middle) * height + BELOW;
                     assert!((from_below - expected).abs() < 1.0, "{layer:?} {row}: {from_below} {expected}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ends_of_the_emoji_row_match_the_letters() {
+        for numbers in [false, true] {
+            let rect = |layer, code| Board::new(layer, Kind::Text, numbers).find(code).unwrap().rect;
+            let letters = Layer::Letters(Language::Hangul);
+            for (emoji, letter) in [(Code::Letters, Code::Layer(Layer::Symbols)), (Code::Delete, Code::Enter)] {
+                let (emoji, letter) = (rect(Layer::Emoji, emoji), rect(letters, letter));
+                let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+                assert!(near(emoji.x, letter.x) && near(emoji.w, letter.w), "{emoji:?} {letter:?}");
+                assert!(near(emoji.y, letter.y) && near(emoji.h, letter.h), "{emoji:?} {letter:?}");
             }
         }
     }
