@@ -52,7 +52,7 @@ use verbatim_core::{
             Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_behind, underline_last_line,
         },
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
-        trail::{Sent, Trail},
+        trail::{self, Sent, Trail},
     },
     keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
     phrases::{self, Phrase},
@@ -2250,6 +2250,16 @@ impl Keyboard {
         });
     }
 
+    /// 입력란에 보낸 말한 글을 메모리에 오래 두지 않는다.
+    fn forget_sent(&mut self) {
+        if self.trail.forget(uptime()) {
+            Self::later(trail::LATEST, |keyboard, _| {
+                keyboard.forget_sent();
+                Ok(())
+            });
+        }
+    }
+
     /// `since`에 맡긴 지시의 답이 왔다. 그 사이에 멈췄거나 다른 지시를 맡겼으면 버린다.
     ///
     /// `answer`는 생각을 뺀 답과, 한 번 더 물어서 받은 답인지 여부와, 넣은 뒤에 보여 줄 짧은 글이다.
@@ -2813,6 +2823,13 @@ impl Keyboard {
         let listening = matches!(face, Face::Listening { .. });
         self.keep_screen_on(env, listening)?;
         let fixed = self.fixing.is_some() && !listening && face != Face::Transcribing;
+        if matches!(last, Face::Listening { .. } | Face::Transcribing) && !listening && face != Face::Transcribing {
+            // 말이 끝난 뒤에도 정리한 글을 넣을 수 있다.
+            Self::later(trail::LATEST, |keyboard, _| {
+                keyboard.forget_sent();
+                Ok(())
+            });
+        }
         match &face {
             Face::Ready if fixed => {}
             Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
@@ -4069,6 +4086,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         keyboard.forget_sending();
         let ended = if waits || parting.is_some() { Ok(()) } else { keyboard.finish(env) };
         let finished = keyboard.finish_hand(env).and(ended);
+        keyboard.trail.open(-1);
         let finished = finished.and(keyboard.catch_back(env));
         keyboard.scene.keys().leave();
         keyboard.scene.cancel(uptime());

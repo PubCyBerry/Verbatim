@@ -3,14 +3,14 @@
 //! 웹페이지는 글이 닿는 순간 초점이 있는 칸에 넣는다. 키보드가 글을 보낸 뒤 닿기 전에 사용자가 비밀번호 칸을 누르면, 다른 칸이 열렸다고 알려
 //! 오기 전에 말한 글이 거기에 들어간다. 보내기 전에 읽어서는 막을 수 없으므로 새 칸이 열릴 때 찾아서 지운다.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, fmt};
 
-/// 보낸 글이 다른 칸에 들어갔을 수 있는 시간(ms).
-const LATEST: u64 = 3000;
+/// 보낸 글이 다른 칸에 들어갔을 수 있는 시간(ms). 이보다 오래 기억하지 않는다.
+pub const LATEST: u64 = 3000;
 /// 적어 두는 일의 수.
 const MOST: usize = 32;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Sent {
     Commit(String),
     Compose(String),
@@ -18,6 +18,30 @@ pub enum Sent {
     Finish,
     /// 커서 앞을 UTF-16 단위로 지웠다.
     Delete(usize),
+}
+
+/// 말한 글이 로그에 남지 않게 길이만 보인다.
+impl fmt::Debug for Sent {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Commit(text) => write!(f, "Commit({})", units(text)),
+            Self::Compose(text) => write!(f, "Compose({})", units(text)),
+            Self::Finish => f.write_str("Finish"),
+            Self::Delete(length) => write!(f, "Delete({length})"),
+        }
+    }
+}
+
+impl Sent {
+    /// 이 일을 한 뒤의 커서 `at`과, 밑줄 친 글의 길이 `composed`.
+    fn apply(&self, at: i64, composed: i64) -> (i64, i64) {
+        match self {
+            Self::Commit(text) => (at - composed + units(text), 0),
+            Self::Compose(text) => (at - composed + units(text), units(text)),
+            Self::Finish => (at, 0),
+            Self::Delete(length) => (at - *length as i64, composed),
+        }
+    }
 }
 
 /// 입력란에 보냈지만 들어갔다고 알려 오지 않은 일. 시각은 ms다.
@@ -37,10 +61,26 @@ impl Trail {
     }
 
     pub fn send(&mut self, sent: Sent, now: u64) {
+        self.forget(now);
         self.sent.push_back((now, sent));
         if self.sent.len() > MOST {
-            self.sent.pop_front();
+            self.drop_first();
         }
+    }
+
+    /// 오래된 글을 지운다. 글을 더 보내지 않아도 메모리에 남지 않게, 받아쓰기가 끝난 뒤에도 부른다. 남은 것이 있으면 `true`다.
+    pub fn forget(&mut self, now: u64) -> bool {
+        while self.sent.front().is_some_and(|(at, _)| now.saturating_sub(*at) >= LATEST) {
+            self.drop_first();
+        }
+        !self.sent.is_empty()
+    }
+
+    /// 가장 먼저 보낸 것을 원래의 칸에 들어간 것으로 보고 지운다. 뒤의 것의 자리를 셈할 수 있게 커서는 옮겨 둔다.
+    fn drop_first(&mut self) {
+        let Some((_, sent)) = self.sent.pop_front() else { return };
+        let (at, composed) = sent.apply(self.cursor.unwrap_or_default(), self.composed);
+        (self.cursor, self.composed) = (self.cursor.map(|_| at), composed);
     }
 
     /// 앱이 커서를 알렸다. 보낸 글만큼 옮겨졌으면 거기까지는 원래의 칸에 들어간 것이다.
@@ -50,12 +90,7 @@ impl Trail {
         if let Some(mut at) = self.cursor {
             let mut composed = self.composed;
             for (count, (_, sent)) in self.sent.iter().enumerate() {
-                match sent {
-                    Sent::Commit(text) => (at, composed) = (at - composed + units(text), 0),
-                    Sent::Compose(text) => (at, composed) = (at - composed + units(text), units(text)),
-                    Sent::Finish => composed = 0,
-                    Sent::Delete(length) => at -= *length as i64,
-                }
+                (at, composed) = sent.apply(at, composed);
                 if at == cursor {
                     landed = Some((count + 1, composed));
                 }
@@ -216,5 +251,35 @@ mod tests {
         assert_eq!(sent.strayed("네", true, 1000 + LATEST), 0);
         sent.open(0);
         assert_eq!(sent.strayed("네", true, 1000), 0);
+    }
+
+    #[test]
+    fn old_speech_is_not_kept_in_memory() {
+        let mut sent = trail(&[compose("내일"), compose("내일 세 시")]);
+        sent.send(commit("내일 3시."), 2500);
+        assert!(sent.forget(2500 + LATEST - 1));
+        assert_eq!(sent.sent.len(), 1);
+        // 지운 뒤에도 남은 것이 들어간 자리를 안다. 5에서 시작해 여섯 글자를 적었다.
+        sent.told(11);
+        assert!(!sent.forget(2600));
+        sent.send(commit(" 네"), 2700);
+        assert!(!sent.forget(2700 + LATEST));
+        assert!(sent.sent.is_empty());
+    }
+
+    #[test]
+    fn speech_is_not_printed() {
+        let sent = trail(&[commit("내일"), compose("세 시"), Sent::Finish, Sent::Delete(2)]);
+        let shown = format!("{sent:?}");
+        assert!(!shown.contains("내일") && !shown.contains('시'), "{shown}");
+        assert!(shown.contains("Commit(2)") && shown.contains("Compose(3)"), "{shown}");
+    }
+
+    /// 가리지 않는 칸의 비밀번호가 가린 글처럼 보이는 드문 때다. 끝의 한 글자가 말한 글과 같으면 그 글자를 말한 글로 본다.
+    #[test]
+    fn a_shown_password_that_looks_masked_is_taken_for_a_masked_one() {
+        assert_eq!(trail(&[commit("1")]).strayed("*1", true, 1200), 1);
+        assert_eq!(trail(&[commit("1")]).strayed("*a1", true, 1200), 0);
+        assert_eq!(trail(&[commit("1")]).strayed("*2", true, 1200), 0);
     }
 }
