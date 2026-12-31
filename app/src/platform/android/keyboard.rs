@@ -51,6 +51,7 @@ use verbatim_core::{
             Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_behind, underline_last_line,
         },
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
+        trail::{Sent, Trail},
     },
     keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
     phrases::{self, Phrase},
@@ -137,6 +138,8 @@ struct Keyboard {
     readable: bool,
     /// 마지막으로 넣은 글의 끝 글자. 입력란을 읽을 수 없을 때 쓴다.
     tail: Cell<Option<char>>,
+    /// 방금 입력란에 보낸 말한 글.
+    trail: Trail,
     /// 지금 받아쓰는 글. 입력란이 바뀌면 더 넣지 않는다.
     typing: Option<Typing>,
     /// 떠난 입력란에 넣지 않고 둔 끝 마침표.
@@ -268,6 +271,7 @@ struct Connected<'a, 'b> {
     /// 읽지 않는 입력란인지 여부.
     ours: bool,
     tail: &'a Cell<Option<char>>,
+    trail: &'a mut Trail,
     /// 한 번에 할 일을 묶기 시작했는지 여부. 읽기만 하면 묶지 않는다.
     batched: bool,
 }
@@ -322,20 +326,24 @@ impl Line for Connected<'_, '_> {
     }
 
     fn commit(&mut self, text: &str) -> JniResult<()> {
+        self.trail.send(Sent::Commit(text.to_owned()), uptime());
         self.put("commitText", text)
     }
 
     fn compose(&mut self, text: &str) -> JniResult<()> {
+        self.trail.send(Sent::Compose(text.to_owned()), uptime());
         self.put("setComposingText", text)
     }
 
     fn finish(&mut self) -> JniResult<()> {
         self.begin()?;
+        self.trail.send(Sent::Finish, uptime());
         self.call("finishComposingText")
     }
 
     fn delete(&mut self, units: usize) -> JniResult<()> {
         self.begin()?;
+        self.trail.send(Sent::Delete(units), uptime());
         remove_before(self.env, &self.connection, units)
     }
 }
@@ -356,6 +364,7 @@ impl Paper for Connected<'_, '_> {
     }
 
     fn commit(&mut self, text: &str) -> JniResult<()> {
+        self.trail.send(Sent::Commit(text.to_owned()), uptime());
         self.put("commitText", text)
     }
 
@@ -587,6 +596,7 @@ impl Keyboard {
             accepted: Vec::new(),
             readable: false,
             tail: Cell::new(None),
+            trail: Trail::default(),
             typing: None,
             leaving: Leaving::default(),
             listing: Listing::default(),
@@ -747,6 +757,27 @@ impl Keyboard {
         Ok(())
     }
 
+    /// 새로 연 비밀번호 칸의 커서 앞이 `before`일 때, 앞의 칸에 보낸 말한 글이 거기에 들어갔으면 지운다. 지우고 남은 글을 돌려준다.
+    ///
+    /// 웹페이지는 글이 닿는 순간의 칸에 넣으므로, 칸을 옮긴 것을 키보드가 알기 전에 보낸 글이 들어갈 수 있다.
+    fn take_out_strayed(&mut self, env: &mut JNIEnv, before: Option<String>) -> JniResult<Option<String>> {
+        let Some(mut before) = before else { return Ok(None) };
+        let after = self.text_near(env, "getTextAfterCursor", 1)?;
+        let whole = before.encode_utf16().count() < BEFORE && after.is_some_and(|after| after.is_empty());
+        let strayed = self.trail.strayed(&before, whole, uptime());
+        let Some(connection) = self.connection(env)?.filter(|_| strayed > 0) else { return Ok(Some(before)) };
+        remove_before(env, &connection, strayed)?;
+        let mut left = strayed;
+        while left > 0
+            && let Some(c) = before.pop()
+        {
+            left = left.saturating_sub(c.len_utf16());
+        }
+        // 글은 로그에 적지 않는다.
+        info!("Verbatim", "keyboard: took speech out of a password field");
+        Ok(Some(before))
+    }
+
     /// 앱이 칸을 비워 없어진 글을 다시 넣는다. 칸이 비어 있을 때만 넣는다.
     fn restore(&mut self, env: &mut JNIEnv, text: &str) -> JniResult<()> {
         let near = |method| self.text_near(env, method, 1);
@@ -788,7 +819,8 @@ impl Keyboard {
     ) -> JniResult<R> {
         env.with_local_frame(16, |env| {
             let Some(connection) = self.connection(env)? else { return Ok(closed) };
-            let mut line = Connected { env, connection, ours: self.ours, tail: &self.tail, batched: false };
+            let (tail, trail) = (&self.tail, &mut self.trail);
+            let mut line = Connected { env, connection, ours: self.ours, tail, trail, batched: false };
             let result = run(&mut self.pen, &mut line)?;
             Paper::end(&mut line)?;
             Ok(result)
@@ -2921,6 +2953,8 @@ impl Keyboard {
         self.unlined_page &= stays;
         self.release(env).unwrap_or_else(|e| drop(skip(env, e)));
         let read = self.text_before(env, BEFORE).unwrap_or_else(|e| skip(env, e));
+        let read = if self.field.password && again && !stays { self.take_out_strayed(env, read)? } else { read };
+        self.trail.open(cursor.end);
         // 읽지 못했으면 앱이 입력란을 열면서 알려 준 글을 쓴다.
         let told = read.is_none();
         self.readable |= !told;
@@ -3686,6 +3720,7 @@ extern "system" fn on_update_selection(
     let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
     run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
     with_keyboard(&mut env, |keyboard, env| {
+        keyboard.trail.told(end);
         keyboard.select(env, Cursor { start, end, composed: composed_end })?;
         keyboard.let_go();
         Ok(())
