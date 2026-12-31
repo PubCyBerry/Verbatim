@@ -310,7 +310,8 @@ impl Bar {
             painter.raised(Rect::new(0.0, 0.0, self.frame.width, tall), tall / 2.0, colors.raised, colors.shadow);
             let (left, width, height) =
                 (self.dp(self.here.at(now).at), self.dp(self.frame.tab(0).0), tall - self.dp(S3));
-            painter.fill(Rect::new(left, self.dp(S2), width, height), height / 2.0, colors.fill.fade(0.6));
+            let top = (tall - height) / 2.0;
+            painter.fill(Rect::new(left, top, width, height), height / 2.0, colors.fill.fade(0.6));
         });
     }
 
