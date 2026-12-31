@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::Model,
+    divide::Divided,
     import::Origin,
     moves::{HAND, Move},
     prose,
@@ -56,6 +57,9 @@ pub struct Record {
     /// 말이 끝난 것으로 본 때(epoch ms). 그 뒤에도 받아쓴 것이 있을 수 있다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended: Option<u64>,
+    /// 화자를 다시 나눴으면 나누기 전의 화자.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divided: Option<Box<Divided>>,
     /// 끝난 뒤의 것을 잘라 냈고 아직 되돌릴 수 있으면, 잘라 낸 것.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
@@ -352,6 +356,7 @@ mod tests {
             "words":[{"text":"네.","start_ms":10,"end_ms":300}],"aligning":false,
             "turns":[{"speaker":2,"start_ms":0,"end_ms":800}],"labeling":false}]}"#;
         let expected = Record {
+            divided: None,
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],

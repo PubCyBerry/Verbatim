@@ -221,6 +221,8 @@ pub enum Icon {
     More,
     /// 줄과 반짝임. 글을 다시 정리한다.
     Tidy,
+    /// 앞뒤로 겹친 두 사람. 화자를 나눈다.
+    People,
     /// 상자에서 위로 나가는 화살표. 다른 앱으로 보낸다.
     Share,
     /// 다른 그림 위에 긋는 사선. 쓸 수 없음을 나타낸다.
@@ -230,7 +232,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -263,6 +265,7 @@ impl Icon {
         Self::Pause,
         Self::More,
         Self::Tidy,
+        Self::People,
         Self::Share,
         Self::Slash,
         Self::Voice,
@@ -586,6 +589,22 @@ impl Icon {
                 Line(13.0, 16.6),
                 Line(15.8, 15.4),
                 Close,
+            ],
+            Self::People => &[
+                Move(12.4, 8.0),
+                Curve([12.4, 9.88, 10.88, 11.4, 9.0, 11.4]),
+                Curve([7.12, 11.4, 5.6, 9.88, 5.6, 8.0]),
+                Curve([5.6, 6.12, 7.12, 4.6, 9.0, 4.6]),
+                Curve([10.88, 4.6, 12.4, 6.12, 12.4, 8.0]),
+                Close,
+                Move(3.0, 19.4),
+                Curve([3.0, 16.2, 5.6, 14.2, 9.0, 14.2]),
+                Curve([12.4, 14.2, 15.0, 16.2, 15.0, 19.4]),
+                Move(15.4, 4.8),
+                Curve([17.1, 5.0, 18.4, 6.3, 18.4, 8.0]),
+                Curve([18.4, 9.7, 17.1, 11.0, 15.4, 11.2]),
+                Move(17.4, 14.6),
+                Curve([19.6, 15.2, 21.0, 16.9, 21.0, 19.4]),
             ],
             Self::Trash => &[
                 Move(5.0, 7.0),

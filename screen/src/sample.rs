@@ -201,19 +201,22 @@ pub enum Case {
     Importing,
     /// 긴 녹음을 다시 받아썼다. 음성 모델을 모두 받아 두었다.
     Again,
+    /// 기록의 화자를 녹음에서 다시 나누고 있다.
+    Dividing,
     /// 모델을 열지 못했고 NPU를 막아 두었다. 화자 구분 모델은 받지 않았다.
     Failed,
 }
 
 impl Case {
     /// 이름과 제목.
-    pub const ALL: [(&'static str, &'static str, Self); 7] = [
+    pub const ALL: [(&'static str, &'static str, Self); 8] = [
         ("usual", "보통", Self::Usual),
         ("crowded", "기록과 화자가 많음", Self::Crowded),
         ("fresh", "처음 엶", Self::Fresh),
         ("opening", "모델을 여는 중", Self::Opening),
         ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
         ("again", "녹음을 다시 받아씀", Self::Again),
+        ("dividing", "화자를 다시 나눔", Self::Dividing),
         ("failed", "모델을 열지 못함", Self::Failed),
     ];
 }
@@ -229,6 +232,8 @@ pub struct App {
     current: Record,
     /// 받아쓰고 있는 음성 파일의 기록.
     reading: Record,
+    /// 화자를 다시 나누기 시작한 때.
+    dividing: u64,
 }
 
 impl App {
@@ -268,6 +273,7 @@ impl App {
             phrases,
             current: Record::default(),
             reading: Record::default(),
+            dividing: 0,
         };
         match case {
             Case::Usual => {}
@@ -308,6 +314,18 @@ impl App {
                 for record in &mut app.records[..2] {
                     (record.tape_ms, record.model) = (3_725_000, Some(catalog::DEFAULT));
                 }
+            }
+            Case::Dividing => {
+                let record = app.records[0].id;
+                app.records[0].tape_ms = 3_725_000;
+                app.dividing = now;
+                app.state.importing = Some(Importing {
+                    record,
+                    step: Step::Writing,
+                    total_ms: 3_725_000,
+                    dividing: true,
+                    ..Importing::default()
+                });
             }
             Case::Failed => {
                 let reason =
@@ -488,6 +506,19 @@ impl App {
                 undone.changed.into_iter().for_each(|(index, segment)| record.segments[index] = segment);
                 vec![opened(record), notice]
             }
+            Command::DivideAgain(record) => {
+                let total_ms = self.records.iter().find(|known| known.id == record).map_or(0, |known| known.tape_ms);
+                let step = Step::Writing;
+                self.dividing = now;
+                self.state.importing =
+                    Some(Importing { record, step, total_ms, dividing: true, ..Importing::default() });
+                vec![self.state()]
+            }
+            Command::UndoDivide(id) => {
+                let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return Vec::new() };
+                record.undo_divide();
+                vec![opened(record)]
+            }
             Command::FindSpellings(record) => vec![Event::Spellings { record, groups: same() }],
             Command::FixSpellings { spellings, .. } => {
                 vec![Event::SpellingsFixed(spellings.iter().map(|spelling| spelling.count).sum())]
@@ -518,6 +549,9 @@ impl App {
 
     /// 듣는 동안 입력의 크기와 받아쓴 글을 보낸다.
     pub fn tick(&mut self, now: u64) -> Vec<Event> {
+        if self.state.importing.as_ref().is_some_and(|file| file.dividing) {
+            return self.divide(now);
+        }
         if self.state.importing.is_some() {
             return self.write(now);
         }
@@ -673,7 +707,27 @@ impl App {
         vec![self.state(), Event::Written { record: id, segments: self.reading.segments.clone() }]
     }
 
+    /// 4초 동안 녹음을 다시 듣고, 둘로 나뉜 사람을 하나로 만든다.
+    fn divide(&mut self, now: u64) -> Vec<Event> {
+        let Some(file) = &mut self.state.importing else { return Vec::new() };
+        let past = now.saturating_sub(self.dividing);
+        if past < 4_000 {
+            file.done_ms = file.total_ms * past / 4_000;
+            return vec![self.state()];
+        }
+        let id = file.record;
+        self.state.importing = None;
+        let Some(record) = self.records.iter_mut().find(|known| known.id == id) else { return vec![self.state()] };
+        let one = |turn: &SpeakerTurn| SpeakerTurn { speaker: turn.speaker.min(2), ..*turn };
+        let found = record.segments.iter().map(|s| (s.id, s.heard().iter().map(one).collect())).collect();
+        let people = record.divide(found);
+        vec![opened(record), self.state(), Event::Divided { record: id, people }]
+    }
+
     fn stop_import(&mut self) -> Vec<Event> {
+        if self.state.importing.take_if(|file| file.dividing).is_some() {
+            return vec![self.state()];
+        }
         let split = self.state.importing.as_ref().is_some_and(|file| file.step == Step::Splitting);
         self.finish_import(split)
     }

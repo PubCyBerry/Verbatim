@@ -715,7 +715,8 @@ fn every_page_and_window_is_listed() {
         Case::Importing => 4,
         Case::Failed => 5,
         Case::Again => 6,
+        Case::Dividing => 7,
     };
     let listed: BTreeSet<_> = Case::ALL.iter().map(|(.., name)| case(name)).collect();
-    assert_eq!(listed, (0..7).collect());
+    assert_eq!(listed, (0..8).collect());
 }

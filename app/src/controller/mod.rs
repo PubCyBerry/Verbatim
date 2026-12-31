@@ -4,6 +4,7 @@
 
 mod again;
 mod compare;
+mod dividing;
 mod ending;
 mod engine;
 mod import;
@@ -577,6 +578,8 @@ impl Controller {
             // 한 시간이 넘는 기록도 있으므로 화면의 스레드에서 하지 않는다.
             Command::TidyRecord(id) => drop(spawn("tidy", move || self.tidy(id))),
             Command::UndoTidy(id) => drop(spawn("tidy", move || self.undo_tidy(id))),
+            Command::DivideAgain(id) => self.divide_again(id),
+            Command::UndoDivide(id) => self.move_speaker(id, Record::undo_divide),
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
                 saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));

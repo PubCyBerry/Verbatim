@@ -22,6 +22,7 @@ use verbatim_core::{
     audio::SAMPLE_RATE,
     catalog::Model,
     dictionary::Entry,
+    divide::Divided,
     import::Origin,
     moves::Move,
     phrases::{Phrase, without_edge_lines},
@@ -74,6 +75,8 @@ enum Line<'a> {
         model: Option<Model>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        divided: Option<Box<Divided>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest: Option<Box<Rest>>,
     },
@@ -698,7 +701,7 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, own, moves, apart, file, model, ended, rest, .. } = record;
+    let Record { id, source, names, own, moves, apart, file, model, ended, divided, rest, .. } = record;
     line(&Line::Head {
         id: *id,
         source: *source,
@@ -709,6 +712,7 @@ fn head(record: &Record) -> String {
         file: file.clone(),
         model: *model,
         ended: *ended,
+        divided: divided.clone(),
         rest: rest.clone().map(Box::new),
     })
 }
@@ -789,10 +793,10 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, own, moves, apart, file, model, ended, rest, .. } => {
+            Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, .. } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
-                (record.ended, record.rest) = (ended, rest.map(|rest| *rest));
+                (record.ended, record.divided, record.rest) = (ended, divided, rest.map(|rest| *rest));
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),

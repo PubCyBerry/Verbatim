@@ -647,6 +647,15 @@ mod tests {
         let kept = controller.dirs.files.join(format!("audio/{}/1.wav", record.id));
         let kept = decode_wav(&fs::read(kept).unwrap()).unwrap();
         assert!(kept.len() == sound.len() && kept.iter().zip(&sound).all(|(a, b)| (a - b).abs() < 1e-3));
+        // 같은 녹음에서 화자를 다시 나눠도 두 사람이고, 글은 그대로다.
+        controller.act(Command::DivideAgain(record.id));
+        assert!(controller.view.read(|s| s.importing.as_ref().is_some_and(|file| file.dividing)));
+        controller.view.wait(|s, _| s.importing.is_none());
+        let divided = controller.saved_records().into_iter().find(|kept| kept.id == record.id).unwrap();
+        let text = |record: &verbatim_core::record::Record| {
+            record.segments.iter().map(|segment| segment.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!((divided.summary().speakers, text(&divided)), (2, text(&record)));
         // 화자 구분 모델과 파일을 닫은 뒤에 사본을 지운다.
         let gone = || !controller.dirs.files.join("importing").exists();
         assert!((0..100).any(|_| gone() || (thread::sleep(Duration::from_millis(100)), false).1), "the copy is gone");

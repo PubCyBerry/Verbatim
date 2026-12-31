@@ -1015,6 +1015,21 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
 }
 
 /// 사용자의 말풍선은 오른쪽에 붙고 이름이 없다. 시각은 왼쪽에 있고, 누르는 자리도 글을 따라간다.
+/// 화자를 다시 나눠 사람이 줄면 목록에서도 없어지고, 말한 비율은 남은 사람의 것이 된다.
+#[test]
+fn people_who_are_gone_leave_the_list() {
+    let said = |speakers: [i32; 3]| {
+        let turn = |speaker| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }];
+        let said = |(id, speaker)| Segment { turns: turn(speaker), ..segment(id, "네.") };
+        (0..).zip(speakers).map(said).collect::<Vec<_>>()
+    };
+    let mut rig = Rig::dictating(said([1, 2, 3]), false);
+    assert!(rig.find("화자 3").is_some() && rig.find("67%").is_none());
+    rig.send(Event::Segments(said([1, 2, 2])));
+    rig.settle();
+    assert!(rig.find("화자 3").is_none() && rig.find("67%").is_some(), "{:?}", rig.texts());
+}
+
 #[test]
 fn my_words_are_on_the_right() {
     let said = |id: i32, speaker: i32, text: &str| Segment {
