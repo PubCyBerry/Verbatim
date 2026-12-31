@@ -3,7 +3,11 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use verbatim_core::{catalog::Model, device::Device};
+use verbatim_core::{
+    catalog::Model,
+    device::Device,
+    say::{self, Locale},
+};
 
 use crate::{
     charging_allowed,
@@ -118,8 +122,12 @@ impl<'a> Folder<'a> {
     }
 }
 
-/// 앱이 NPU 결과 검증에서 끝까지 실행하지 못했을 때 적는 이유. 마지막은 v0.6.1까지의 앱이 적던 것이다.
-const NOT_RUN: [&str; 4] = ["모델을 실행하지 못함", "모델을 열지 못함", "실행 오류", "backend error"];
+/// NPU 결과 검증에서 끝까지 실행하지 못했다고 앱이 적었는지 여부. 앱은 화면의 언어로 적는다. "backend error"는 v0.6.1까지의 앱이 적던 것이다.
+fn did_not_run(failure: &str) -> bool {
+    let reasons =
+        |locale| say::within(locale, || [say::app::cannot_run(), say::app::cannot_open(), say::app::npu_error()]);
+    failure.contains("backend error") || Locale::ALL.into_iter().flat_map(reasons).any(|why| failure.contains(why))
+}
 
 impl Row {
     /// 쓸 수 있는 측정이 없으면 이유를 돌려준다. 실패한 측정은 성공한 측정이 있으면 뺀다.
@@ -136,7 +144,7 @@ impl Row {
             return Err(match combinations.first().map(|c| c.measured.as_ref().err()) {
                 None => "측정하지 않음",
                 Some(Some(failure)) if !failure.contains("opened on CPU") => "실행하지 못함",
-                Some(Some(failure)) if NOT_RUN.iter().any(|reason| failure.contains(reason)) => "실행 오류",
+                Some(Some(failure)) if did_not_run(failure) => "실행 오류",
                 _ => "결과가 틀려 쓰지 않음",
             });
         }
@@ -386,8 +394,13 @@ mod tests {
             let failed = [Combination { measured: Err(failure), skin: [None; 2] }];
             Row::new(Model::by_id("nano-q8_0").unwrap(), Device::Npu, String::new(), &failed).err()
         };
-        for failure in ["모델을 실행하지 못함", "모델을 열지 못함", "실행 오류 (NPU)", "실행 오류 (backend error)"]
-        {
+        for failure in [
+            "모델을 실행하지 못함",
+            "모델을 열지 못함",
+            "실행 오류 (NPU)",
+            "실행 오류 (backend error)",
+            "Couldn't run the model",
+        ] {
             assert_eq!(reason(failure), Some("실행 오류"), "{failure}");
         }
         assert_eq!(reason("결과가 기준과 다름: \"다른 글\""), Some("결과가 틀려 쓰지 않음"));

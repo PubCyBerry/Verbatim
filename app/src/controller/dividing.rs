@@ -9,6 +9,7 @@ use verbatim_core::{
     catalog,
     import::{Importing, Step},
     ipc::Event,
+    say,
 };
 use verbatim_engine::{
     diarizer::{Diarizer, Span},
@@ -50,7 +51,7 @@ impl Controller {
     /// 기록 `id`의 화자를 녹음에서 다시 구한다. 음성 파일을 받아쓰는 것과 한 번에 하나만 한다.
     pub(super) fn divide_again(&'static self, id: u64) {
         if self.importer.taken.swap(true, Ordering::SeqCst) {
-            return self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            return self.view.notice(say::app::file_busy());
         }
         self.importer.stopped.store(false, Ordering::SeqCst);
         let source = {
@@ -59,7 +60,7 @@ impl Controller {
         };
         let Some(source) = source else {
             self.release_import();
-            return self.view.notice("녹음을 읽지 못했습니다");
+            return self.view.notice(say::app::unread_tape());
         };
         let total_ms = source.length_ms().unwrap_or(0);
         let importing = Importing { record: id, step: Step::Writing, total_ms, dividing: true, ..Importing::default() };
@@ -80,7 +81,7 @@ impl Controller {
                     self.release_import();
                     // 기록을 지워서 멈춘 것이면 화자를 말할 것이 없다.
                     if !self.segments_of(id).is_empty() {
-                        self.view.notice("화자 나누기를 멈췄습니다. 화자는 전과 같습니다");
+                        self.view.notice(say::app::divide_stopped());
                     }
                 }
                 Err(Halt::Failed(why)) => {
@@ -121,7 +122,7 @@ impl Controller {
             heard += sound.len();
             ear.listen(&sound).map_err(|e| {
                 error!("Verbatim", "{e}");
-                Halt::Failed("화자를 나누지 못했습니다")
+                Halt::Failed(say::app::divide_failed())
             })?;
             let done_ms = samples_to_ms(heard);
             // 진행은 1%마다만 알린다.
@@ -136,7 +137,7 @@ impl Controller {
             match step {
                 Read::More => {}
                 Read::Done(Ended::Whole) => break,
-                Read::Done(_) => return Err(Halt::Failed("녹음을 끝까지 읽지 못했습니다")),
+                Read::Done(_) => return Err(Halt::Failed(say::app::tape_cut())),
             }
         }
         // 듣는 동안 이어 말한 구간은 들은 녹음에 없다.
@@ -162,7 +163,7 @@ impl Controller {
     /// 화자를 따로 기억하는 화자 구분 모델. 열려 있으면 가중치를 함께 쓰고, 화자 구분을 꺼 두었으면 새로 연다.
     fn another_diarizer(&self) -> Result<Diarizer, &'static str> {
         if platform::available_memory() < SPARE_MEMORY {
-            return Err("메모리가 모자라 화자를 나누지 못했습니다");
+            return Err(say::app::divide_low_memory());
         }
         let threads = (self.view.settings().threads / 2).max(1);
         let weights = self.diarizer_weights.lock().unwrap().clone();
@@ -172,7 +173,7 @@ impl Controller {
         };
         opened.map(Diarizer::listening).map_err(|e| {
             error!("Verbatim", "{e}");
-            "화자 구분 모델을 열지 못했습니다"
+            say::app::speakers_failed()
         })
     }
 }
