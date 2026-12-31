@@ -16,10 +16,40 @@ use super::{
 const KIND: Kind = Kind::Notation;
 
 pub fn run(doc: &mut Doc) {
+    rejoin(doc);
     doc.sweep(spell);
     commas_and_questions(doc);
     questions(doc);
     capitals(doc);
+}
+
+/// 쉬면서 말해 두 구간으로 나뉜 값의 앞 구간에 찍힌 마침표를 뺀다. "이박."과 "삼일로 가요."
+///
+/// "3월. 5일 동안 쉬어요"와 "세 시. 십 분 뒤에 봐요"는 값 하나가 아니므로, 뒤가 때를 말한 것이 분명할 때만 뺀다.
+fn rejoin(doc: &mut Doc) {
+    const PAIRS: [(&str, &str, u64); 5] =
+        [("박", "일", 31), ("년", "월", 12), ("월", "일", 31), ("시", "분", 59), ("시간", "분", 59)];
+    // 때를 말할 때 뒤에 붙는 말. "오 분만 기다려"와 "삼 일 동안"은 때가 아니라 길이다.
+    const WHEN: [&str; 10] = ["에", "에는", "까지", "까지는", "부터", "이에요", "예요", "입니다", "이야", "이요"];
+    for at in 1..doc.tokens.len() {
+        let tokens = &doc.tokens;
+        if tokens[at - 1].piece() == tokens[at].piece() || !matches!(&*tokens[at - 1].tail, "." | ",") {
+            continue;
+        }
+        let ends_here = |start: &usize| measure(tokens, *start).is_some_and(|found| start + found.len == at);
+        let Some(first) = (at.saturating_sub(4)..at).find(ends_here).and_then(|start| measure(tokens, start)) else {
+            continue;
+        };
+        let Some(second) = measure(tokens, at).filter(|_| first.rest().is_empty()) else { continue };
+        let pair = PAIRS.iter().any(|&(before, after, most)| {
+            (first.name(), second.name()) == (before, after) && (1..=most).contains(&second.value())
+        });
+        let stays = first.name() != "박" || (1..=2).contains(&second.value().saturating_sub(first.value()));
+        let timed = first.name() == "박" || WHEN.contains(&second.rest());
+        if pair && stays && timed {
+            doc.tokens[at - 1].set_tail("", KIND);
+        }
+    }
 }
 
 /// `at`에 있는 말의 표기를 고치고 다음에 볼 자리를 돌려준다.
