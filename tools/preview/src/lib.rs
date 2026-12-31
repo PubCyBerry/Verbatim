@@ -5,6 +5,7 @@
 #![cfg(target_family = "wasm")]
 
 mod canvas;
+mod design;
 mod shots;
 
 use std::{
@@ -350,6 +351,9 @@ fn start() {
     }));
     if window().location().hash().is_ok_and(|hash| hash == "#shots") {
         return shots::show();
+    }
+    if window().location().hash().is_ok_and(|hash| hash == "#design") {
+        return design::show();
     }
     fill("page", pages(0).iter().map(|(key, name, _)| (*key, *name)));
     fill("window", [("", "없음")].into_iter().chain(windows(0).iter().map(|(key, name, _)| (*key, *name))));

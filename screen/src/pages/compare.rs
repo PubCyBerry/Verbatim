@@ -1,6 +1,7 @@
 //! 같은 말을 받은 음성 모델마다 받아써 견준다. 맞게 적은 줄을 누르면 모델마다 맞은 횟수를 센다. 횟수는 페이지를 나가면 없어진다.
 
 use std::collections::{HashMap, HashSet};
+use verbatim_core::tokens::{ICON_M, ROUND_M, S1, S2, S4};
 
 use verbatim_core::{
     catalog::{self, Model},
@@ -20,13 +21,13 @@ use crate::{
 };
 
 /// 줄의 위와 아래, 줄과 줄 사이, 이름과 글 사이, 글과 시간 사이의 폭(dp).
-const PAD: f32 = 14.0;
-const APART: f32 = 4.0;
-const BELOW_NAME: f32 = 6.0;
-const ABOVE_TIME: f32 = 6.0;
+const PAD: f32 = S4;
+const APART: f32 = S1;
+const BELOW_NAME: f32 = S1;
+const ABOVE_TIME: f32 = S1;
 
-const ICON: f32 = 20.0;
-const ROUND: f32 = 16.0;
+const ICON: f32 = ICON_M;
+const ROUND: f32 = ROUND_M;
 
 #[derive(Default)]
 pub struct Compare {
@@ -132,7 +133,7 @@ impl Compare {
             item.node(Role::Text, read)
         };
         stack.items.push(item);
-        stack.y += height + room.dp(8.0);
+        stack.y += height + room.dp(S2);
     }
 }
 

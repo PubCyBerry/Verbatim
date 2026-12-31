@@ -1,6 +1,7 @@
 //! 같은 말이 여러 가지로 적힌 것 같은 묶음을 하나씩 묻는 패널의 내용. 바른 말을 고르고, 이어서 그 말로 고칠 모양을 고른다.
 
 use std::collections::HashSet;
+use verbatim_core::tokens::{ICON_M, REACH, S3, S4, TALL_ROW};
 
 use verbatim_core::{
     dictionary,
@@ -134,11 +135,11 @@ impl Same {
             Done::Fixed(count) => format!("{count}곳을 고쳤습니다"),
             Done::Apart => "서로 다른 말로 두었습니다".to_owned(),
         };
-        let (pad, colors) = (room.dp(16.0), room.colors);
+        let (pad, colors) = (room.dp(S4), room.colors);
         let undo = Words::single("되돌리기", LABEL, room);
         let inside = stack.width - pad * 2.0;
         let text = Words::new(&told, LABEL, inside - undo.width() - pad, room);
-        let height = room.dp(44.0).max(text.height() + room.dp(12.0) * 2.0);
+        let height = room.dp(REACH).max(text.height() + room.dp(S3) * 2.0);
         let width = stack.width;
         let look = Look::paint(|painter| {
             painter.fill(Rect::new(0.0, 0.0, width, height), pad, colors.fill);
@@ -155,10 +156,10 @@ impl Same {
 
     /// 바른 말을 직접 적는 줄.
     fn write_row(stack: &mut Stack, room: &mut Room) {
-        let (glyph, gap, colors) = (room.dp(22.0), room.dp(12.0), room.colors);
+        let (glyph, gap, colors) = (room.dp(ICON_M), room.dp(S3), room.colors);
         let width = stack.width;
         let name = Words::new("직접 적기", BODY, width - glyph - gap, room);
-        let height = room.dp(56.0).max(name.height() + room.dp(16.0) * 2.0);
+        let height = room.dp(TALL_ROW).max(name.height() + room.dp(S4) * 2.0);
         let look = Look::paint(|painter| {
             painter.icon(Icon::Fix, (glyph / 2.0, height / 2.0), glyph, 0.0, colors.ink_2);
             let top = (height - name.height()) / 2.0;

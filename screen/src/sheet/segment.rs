@@ -1,6 +1,7 @@
 //! 구간 하나의 측정값과 단어 타임스탬프, 다듬기 전에 말한 그대로의 글.
 
 use std::{iter, ops::Range};
+use verbatim_core::tokens::{S3, S4};
 
 use verbatim_core::{
     fix, fmt,
@@ -195,7 +196,7 @@ fn place_speakers(record: u64, segment: &Segment, data: &Data, stack: &mut Stack
 
 /// 단어와 그 단어를 말한 시각. 폭이 모자라면 다음 줄에 놓는다.
 fn place_words(segment: &Segment, stack: &mut Stack, room: &mut Room) {
-    let (across, down) = (room.dp(16.0), room.dp(12.0));
+    let (across, down) = (room.dp(S4), room.dp(S3));
     let (ink, faint) = (room.colors.ink, room.colors.ink_3);
     // 단어도 글을 쓰는 방향대로 놓는다.
     let leftward = Letters::from(segment.text.as_str()).leftward();

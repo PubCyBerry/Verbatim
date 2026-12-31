@@ -1,6 +1,7 @@
 //! 지난번에 보여 준 값과 달라진 만큼만 움직이는 수와 막대. 방금 받아쓴 만큼 늘어난 것이 보이게 한다.
 
 use std::{array, ops::Range, rc::Rc, time::Duration};
+use verbatim_core::tokens::{S1, S2};
 
 use verbatim_core::{
     flow::{Track, Way},
@@ -27,9 +28,9 @@ const RISE: f32 = 0.4;
 
 /// 막대의 가장 큰 높이와, 받아쓰지 않은 날의 높이, 막대의 모서리, 막대 사이의 폭(dp).
 const BAR: f32 = 72.0;
-const NO_BAR: f32 = 4.0;
+const NO_BAR: f32 = S1;
 const RADIUS: f32 = 4.0;
-const GAP: f32 = 6.0;
+const GAP: f32 = S2;
 
 /// 진하게 그리는 막대의 수. 지난 7일의 합계에 들어가는 날이다.
 const STRONG: usize = 7;

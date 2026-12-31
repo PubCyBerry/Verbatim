@@ -5,6 +5,7 @@ use std::{
     ops::Range,
     time::Duration,
 };
+use verbatim_core::tokens::{HAIR, ICON_L, REACH, S1, S2, S3, S4, S8};
 
 use verbatim_core::{
     flow::{Track, Way},
@@ -28,16 +29,16 @@ use crate::{
 const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
 
 /// 줄의 위아래, 미리 보기와 측정값 사이, 측정값 사이의 폭(dp).
-const PAD: f32 = 16.0;
-const APART: f32 = 4.0;
-const BETWEEN: f32 = 8.0;
+const PAD: f32 = S4;
+const APART: f32 = S1;
+const BETWEEN: f32 = S2;
 
 /// 날짜의 위와 아래에 비워 두는 높이(dp).
-const ABOVE_DAY: f32 = 32.0;
-const BELOW_DAY: f32 = 8.0;
+const ABOVE_DAY: f32 = S8;
+const BELOW_DAY: f32 = S2;
 
 /// 줄의 눌린 면이 글의 양옆으로 나가는 폭(dp).
-const OUT: f32 = 12.0;
+const OUT: f32 = S3;
 
 /// 미리 보기의 가장 많은 줄 수.
 const MOST: usize = 2;
@@ -190,7 +191,7 @@ impl History {
             search.spread = Track::rest(search.spread.target());
         }
         let (left, width, top) = (stack.left, stack.width, stack.y);
-        let button = room.dp(44.0);
+        let button = room.dp(REACH);
         stack.title("기록", room);
         let height = stack.y - top;
         if search.open {
@@ -199,14 +200,14 @@ impl History {
         } else if let Some(title) = stack.items.last_mut() {
             title.enter = Enter::Fade;
         }
-        let wide = width - room.dp(52.0);
+        let wide = width - room.dp(REACH + S2);
         if search.open || room.now < search.spread.end() {
             let look = Capsule {
                 spread: search.spread,
                 count: search.count,
                 size: (wide, height),
-                icon: room.dp(24.0),
-                pad: room.dp(16.0),
+                icon: room.dp(ICON_L),
+                pad: room.dp(S4),
                 back: room.colors.surface,
                 ink: room.colors.ink,
                 hint: search.query.is_empty().then(|| Words::single("기록 찾기", BODY, room)),
@@ -218,8 +219,8 @@ impl History {
             stack.items.push(item);
         }
         if search.open {
-            let start = room.dp(16.0 + 24.0 + 8.0);
-            let rect = Rect::new(left + start, top, wide - start - room.dp(16.0), height);
+            let start = room.dp(S4 + ICON_L + S2);
+            let rect = Rect::new(left + start, top, wide - start - room.dp(S4), height);
             let mut field = Item::new(Id::one("query"), rect, Look::none());
             field.enter = Enter::Fade;
             field.field = Some(Field {
@@ -261,7 +262,7 @@ impl List {
             self.counts.clear();
         }
         let found: Option<HashSet<u64>> = found.map(|found| found.iter().copied().collect());
-        let (day_line, thin) = (room.metrics(CAPTION).line, room.dp(1.0).max(1.0));
+        let (day_line, thin) = (room.metrics(CAPTION).line, room.dp(HAIR).max(1.0));
         self.lines.clear();
         let mut y = 0.0;
         let mut last = None;
@@ -350,7 +351,7 @@ pub fn record_row(
     let name = format!("{}, {}", preview.text, facts.join(", "));
     let facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
 
-    let thin = room.dp(1.0).max(1.0);
+    let thin = room.dp(HAIR).max(1.0);
     let height = row_height(preview.lines.len(), room) + if lined { thin } else { 0.0 };
     let (out, pad, apart, between) = (room.dp(OUT), room.dp(PAD), room.dp(APART), room.dp(BETWEEN));
     let (colors, body) = (room.colors, room.metrics(BODY).line);

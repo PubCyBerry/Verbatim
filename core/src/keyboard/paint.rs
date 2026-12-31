@@ -2,6 +2,8 @@
 //!
 //! 화면의 구성([`super::scene`])은 [`Canvas`]에만 그린다. 기기에서는 Android의 Canvas가, PC에서는 SVG를 쓰는 시험용 구현이 받는다.
 
+pub use crate::tokens::Theme;
+
 /// 32비트 ARGB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color(pub u32);
@@ -23,60 +25,6 @@ impl Color {
         };
         Self(channel(24) | channel(16) | channel(8) | channel(0))
     }
-}
-
-/// 화면의 색. 이름은 앱의 색([`crate::paint::Colors`])을 따르고, 값은 키가 바탕과 구별되도록 따로 정한 것이 있다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Theme {
-    pub canvas: Color,
-    /// 글자를 넣는 키의 면. 바탕과의 차이로만 구별되므로 앱의 `--raised`에 해당한다.
-    pub key: Color,
-    /// 지우기나 판 전환처럼 글자를 넣지 않는 키의 면.
-    pub fill: Color,
-    pub press: Color,
-    pub ink: Color,
-    pub ink_2: Color,
-    pub ink_3: Color,
-    pub on_ink: Color,
-    pub accent: Color,
-    pub pill: Color,
-    pub pill_fill: Color,
-    pub on_pill: Color,
-    pub on_pill_2: Color,
-}
-
-impl Theme {
-    pub const LIGHT: Self = Self {
-        canvas: Color(0xffed_eef2),
-        key: Color(0xffff_ffff),
-        fill: Color(0xffdc_dee5),
-        press: Color(0xffcd_d0d9),
-        ink: Color(0xff11_1318),
-        ink_2: Color(0xff5b_606b),
-        ink_3: Color(0xff68_6e7a),
-        on_ink: Color(0xffff_ffff),
-        accent: Color(0xff35_56f2),
-        pill: Color(0xff11_1318),
-        pill_fill: Color(0xff2a_2d35),
-        on_pill: Color(0xffff_ffff),
-        on_pill_2: Color(0xff9e_a3af),
-    };
-
-    pub const DARK: Self = Self {
-        canvas: Color(0xff13_1417),
-        key: Color(0xff2b_2d34),
-        fill: Color(0xff1f_2126),
-        press: Color(0xff43_4650),
-        ink: Color(0xfff3_f4f6),
-        ink_2: Color(0xffa3_a8b3),
-        ink_3: Color(0xff8a_909c),
-        on_ink: Color(0xff0c_0d10),
-        accent: Color(0xff83_98ff),
-        pill: Color(0xff26_282e),
-        pill_fill: Color(0xff3a_3d46),
-        on_pill: Color(0xfff3_f4f6),
-        on_pill_2: Color(0xff9e_a3af),
-    };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

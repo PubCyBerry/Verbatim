@@ -10,6 +10,7 @@ use std::{
     ops::Range,
     rc::Rc,
 };
+use verbatim_core::tokens::{BLACK, HAIR, REACH, ROUND_M, S1, S2, S3, S4, S5, S6, S8, TALL_ROW, TIGHT, WHITE};
 
 use verbatim_core::{
     flow::{Align, Block, Caret, Key, Part, Piece, Story, Text, Track, View, Way},
@@ -38,7 +39,7 @@ use crate::{
     sheet::Spoken,
     stage::{Next, Time},
     veil::veil,
-    widgets::{REACH, Side, Words, shortened},
+    widgets::{Side, Words, shortened},
 };
 
 /// 글자의 모양.
@@ -47,44 +48,44 @@ const LABEL: Face = Face::new(Style::Label);
 const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
 
 /// 글의 위와 아래에 두는 빈 곳(dp).
-const ABOVE: f32 = 16.0;
-const BELOW: f32 = 32.0;
+const ABOVE: f32 = S4;
+const BELOW: f32 = S8;
 
 /// 글과, 뒤가 빠졌을 수 있다고 알리는 글의 사이(dp).
-const CUT: f32 = 4.0;
+const CUT: f32 = S1;
 
 /// 여러 명이 말한 기록은 문단마다 말풍선에 담는다. 글자의 모양과, 말풍선의 가장 넓은 폭, 안쪽의 여백, 모서리의 반지름, 화자의 이름이나 그림에
 /// 붙는 모서리의 반지름(dp). 폭이 큰 화면에서는 [`BUBBLE_SHARE`]만큼까지 넓어진다.
 const TALK: Face = Face::new(Style::Body);
 const BUBBLE: f32 = 252.0;
 const BUBBLE_SHARE: f32 = 0.7;
-const PAD: (f32, f32) = (14.0, 9.0);
-const ROUND: f32 = 18.0;
-const NOTCH: f32 = 6.0;
+const PAD: (f32, f32) = (S3, S2);
+const ROUND: f32 = ROUND_M;
+const NOTCH: f32 = S1;
 
 /// 화자의 그림 옆의 빈 곳, 화자가 바뀔 때와 이어 말할 때의 말풍선 사이, 이름의 아래, 시각과 말풍선의 사이(dp).
-const BESIDE: f32 = 8.0;
-const TURN: f32 = 14.0;
-const NEXT: f32 = 4.0;
-const BELOW_NAME: f32 = 4.0;
-const TO_TIME: f32 = 6.0;
+const BESIDE: f32 = S2;
+const TURN: f32 = S4;
+const NEXT: f32 = S1;
+const BELOW_NAME: f32 = S1;
+const TO_TIME: f32 = S2;
 
 /// 듣고 있는 말풍선의 테두리와, 그 사이의 빈 곳의 두께(dp).
-const RING: f32 = 2.0;
+const RING: f32 = TIGHT;
 
 /// 여러 명이 말한 기록은 화면의 옆을 이만큼 더 쓴다(dp).
-const WIDER: f32 = 4.0;
+const WIDER: f32 = S1;
 
 /// 문단 사이와 화자의 이름이 차지하는 높이(dp).
-const GAP: f32 = 20.0;
-const NAME: f32 = 24.0;
+const GAP: f32 = S5;
+const NAME: f32 = S6;
 
 /// 위아래 끝에서 글이 흐려지는 높이(dp).
-const EDGE: f32 = 20.0;
+const EDGE: f32 = S5;
 
 /// 화자의 목록이 차지하는 높이와, 그 가운데 버튼이 눌리는 높이(dp).
-const PEOPLE: f32 = 56.0;
-const ROW: f32 = 44.0;
+const PEOPLE: f32 = TALL_ROW;
+const ROW: f32 = REACH;
 
 /// 한 번에 잴 글자가 이보다 많으면 다른 스레드에 맡긴다.
 const LONG: usize = 4_000;
@@ -687,7 +688,7 @@ impl Reading {
 
         let (gap, words) = (room.dp(TO_TIME), turn.time.clone());
         let x = if turn.mine { rect.x - gap - words.width() } else { rect.x + rect.w + gap };
-        let at = Rect::new(x, rect.y + rect.h - words.height() - room.dp(2.0), words.width(), words.height());
+        let at = Rect::new(x, rect.y + rect.h - words.height() - room.dp(TIGHT), words.width(), words.height());
         let look = TimeMark { ride: ride(), words, inks: (colors.ink_3, colors.accent), playing: playing() };
         let mut item = Item::new(Id("time", number), at, Look::Live(Rc::new(look)));
         (item.glides, item.enter) = (false, enter);
@@ -708,7 +709,7 @@ impl Reading {
         items.push(item);
 
         // 그림과 이름을 함께 누른다. 눌리는 곳은 앞의 말풍선과의 사이까지 넓힌다.
-        let left = rect.x + room.dp(2.0);
+        let left = rect.x + room.dp(TIGHT);
         let inside = left - at.x;
         let above = room.dp(TURN);
         let words = shortened(&name, LABEL, Self::width(room) - (left - Self::left(room)), room);
@@ -759,7 +760,7 @@ impl Reading {
 
     /// 문단 위의 화자 이름. 누르면 누구의 말인지 바꾼다.
     fn name(&self, source: Source, speaker: i32, number: u64, top: f32, ride: Ride, room: &mut Room) -> Item {
-        let (dot, gap, height) = (room.dp(8.0), room.dp(8.0), Self::name_height(room));
+        let (dot, gap, height) = (room.dp(S2), room.dp(S2), Self::name_height(room));
         let name = speaker_name(source.names, speaker);
         let line = shortened(&name, LABEL, Self::width(room) - dot - gap, room);
         let metrics = room.metrics(LABEL);
@@ -801,15 +802,15 @@ impl Reading {
             items.push(item);
             silent = Some(line.width);
         }
-        let size = room.dp(9.0);
+        let size = room.dp(S2);
         let dot = |left| Dot {
             left,
             ride: Ride { story: self.story.clone(), index: None, lift: self.lift },
             voice: self.voice.clone(),
             silent,
             size,
-            // 글의 끝에서 공백 하나와 5만큼 떨어진다.
-            offset: (room.dp(10.5), (metrics.line - size) / 2.0 - room.dp(1.0)),
+            // 글의 끝에서 공백 하나와 조금 더 떨어진다.
+            offset: (room.dp(S3), (metrics.line - size) / 2.0 - room.dp(HAIR)),
             width,
             color: room.colors.accent,
         };
@@ -828,7 +829,7 @@ impl Reading {
         }
         let (left, width, colors) = (Self::left(room), Self::width(room), room.colors);
         let (shares, speakers) = (self.cast.shares(), self.speakers());
-        let (dot, gap, apart) = (room.dp(8.0), room.dp(8.0), room.dp(16.0));
+        let (dot, gap, apart) = (room.dp(S2), room.dp(S2), room.dp(S4));
         let texts: Vec<_> = shares
             .iter()
             .map(|&(speaker, share)| {
@@ -838,7 +839,7 @@ impl Reading {
             })
             .collect();
         // "나"를 적는 표지의 폭. 앞의 빈 곳까지 센다.
-        let (pad, near) = (room.dp(6.0), room.dp(5.0));
+        let (pad, near) = (room.dp(S2), room.dp(S1));
         let badge = |own: &Option<Line>| own.as_ref().map_or(0.0, |own| near + own.width + pad * 2.0);
         let all: f32 = texts
             .iter()
@@ -846,8 +847,8 @@ impl Reading {
             .sum();
         self.people.0 = self.people.0.clamp(0.0, (all - apart - width).max(0.0));
 
-        // 버튼은 보이는 높이 32의 위아래로 6씩 더 눌린다.
-        let (y, height) = (top + room.dp(6.0), Self::people_row(room));
+        // 버튼은 보이는 높이 32의 위아래로 더 눌린다.
+        let (y, height) = (top + room.dp((REACH - S8) / 2.0), Self::people_row(room));
         let mut row = Item::new(Id::one("people"), Rect::new(0.0, y, room.width, height), Look::none()).pinned();
         row.grab = Grab::Across;
         items.push(row);
@@ -891,7 +892,7 @@ impl Reading {
             });
             x += wide + apart;
         }
-        let thick = room.dp(4.0);
+        let thick = room.dp(S1);
         let changed = {
             let bars = &self.shares.borrow().bars;
             let now = bars.iter().map(|(speaker, _, wide)| (*speaker, (wide.target() * 100.0).round() as u32));
@@ -902,7 +903,7 @@ impl Reading {
         }
         let look = Look::Live(Rc::new(Bars { shares: self.shares.clone(), size: (width, thick), colors }));
         items.push(
-            Item::new(Id::one("shares"), Rect::new(left, y + height - room.dp(2.0), width, thick), look).pinned(),
+            Item::new(Id::one("shares"), Rect::new(left, y + height - room.dp(TIGHT), width, thick), look).pinned(),
         );
     }
 
@@ -1048,29 +1049,61 @@ impl Ruler for Known<'_> {
 /// 화자의 막대가 움직이는 값.
 #[derive(Default)]
 struct Shares {
+    /// 화자, 왼쪽 끝, 폭. 전체의 폭을 1로 본다.
     bars: Vec<(i32, Track, Track)>,
+    /// 없어진 화자의 막대. 다 줄어들 때까지 남는다.
+    gone: Vec<Gone>,
     count: u64,
+}
+
+struct Gone {
+    speaker: i32,
+    /// 있을 때 함께 있던 화자. 색을 그대로 지킨다.
+    among: Vec<i32>,
+    left: Track,
+    wide: Track,
 }
 
 impl Shares {
     fn set(&mut self, shares: &[(i32, u32)], still: bool, now: Time) {
         let mut from = 0.0;
         let old = std::mem::take(&mut self.bars);
+        let known: Vec<i32> = old.iter().map(|(speaker, ..)| *speaker).collect();
+        self.gone.retain(|gone| now < gone.wide.end());
         for &(speaker, share) in shares {
             let share = share as f32 / 100.0;
             let known = old.iter().find(|(known, ..)| *known == speaker).filter(|_| !still);
-            let (mut left, mut wide) =
-                known.map_or((Track::rest(from), Track::rest(share)), |&(_, left, wide)| (left, wide));
+            let (mut left, mut wide) = match known {
+                Some(&(_, left, wide)) => (left, wide),
+                None if still || old.is_empty() => (Track::rest(from), Track::rest(share)),
+                // 새 화자의 막대는 앞의 막대가 지금 끝나는 곳에서 늘어난다.
+                None => {
+                    let end = |(_, left, wide): &(i32, Track, Track)| left.at(now).at + wide.at(now).at;
+                    (Track::rest(self.bars.last().map_or(0.0, end)), Track::rest(0.0))
+                }
+            };
             left.go(from, Way::Spring(GLIDE), now, now);
             wide.go(share, Way::Spring(GLIDE), now, now);
             self.bars.push((speaker, left, wide));
             from += share;
         }
+        // 없어진 화자의 막대는 남은 이웃의 사이로 줄어든다.
+        let mut edge = 0.0;
+        for &(speaker, mut left, mut wide) in old.iter().filter(|_| !still) {
+            if let Some((_, left, wide)) = self.bars.iter().find(|(other, ..)| *other == speaker) {
+                edge = left.target() + wide.target();
+                continue;
+            }
+            left.go(edge, Way::Spring(GLIDE), now, now);
+            wide.go(0.0, Way::Spring(GLIDE), now, now);
+            self.gone.push(Gone { speaker, among: known.clone(), left, wide });
+        }
         self.count += 1;
     }
 
     fn end(&self) -> Time {
-        self.bars.iter().map(|(_, left, wide)| left.end().max(wide.end())).max().unwrap_or_default()
+        let bars = self.bars.iter().map(|(_, left, wide)| left.end().max(wide.end()));
+        bars.chain(self.gone.iter().map(|gone| gone.wide.end())).max().unwrap_or_default()
     }
 }
 
@@ -1093,6 +1126,11 @@ impl Live for Bars {
     fn draw(&self, now: Time, painter: &mut dyn Painter) {
         let (width, thick) = self.size;
         let shares = self.shares.borrow();
+        for gone in &shares.gone {
+            let part = (gone.wide.at(now).at - 0.006).max(0.0) * width;
+            let color = tint(gone.speaker, &gone.among, &self.colors);
+            painter.fill(Rect::new(gone.left.at(now).at * width, 0.0, part, thick), 0.0, color);
+        }
         let speakers: Vec<i32> = shares.bars.iter().map(|(speaker, ..)| *speaker).collect();
         for (i, (speaker, left, wide)) in shares.bars.iter().enumerate() {
             // 막대 사이를 조금 비운다.
@@ -1334,7 +1372,7 @@ pub(crate) fn chosen_veil(mine: bool, colors: &Colors) -> Color {
     if !mine {
         return veil(base, base.mix(colors.accent, 0.24));
     }
-    let far = if *colors == Colors::DARK { Color(0xffff_ffff) } else { Color(0xff00_0000) };
+    let far = if *colors == Colors::DARK { WHITE } else { BLACK };
     veil(base, base.mix(far, 0.2))
 }
 

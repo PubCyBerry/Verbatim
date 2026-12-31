@@ -1,5 +1,6 @@
 //! 모델의 목록. 줄을 누르면 그 모델을 받고, 고르고, 지우는 패널이 열린다.
 
+use verbatim_core::tokens::{HAIR, ICON_L, S2, S4, S5, TIGHT};
 use verbatim_core::{
     catalog::{self, Model},
     paint::{Face, Icon, Rect, Style},
@@ -15,13 +16,13 @@ use crate::{
 };
 
 /// 줄의 위와 아래, 이름에서 값 칸과 진행 막대까지, 이름과 표지 사이의 폭(dp).
-const PAD: f32 = 20.0;
-const BOTTOM: f32 = 16.0;
-const APART: f32 = 15.0;
+const PAD: f32 = S5;
+const BOTTOM: f32 = S4;
+const APART: f32 = S4;
 const ABOVE_BAR: f32 = 8.0;
-const BETWEEN: f32 = 8.0;
+const BETWEEN: f32 = S2;
 
-const ICON: f32 = 24.0;
+const ICON: f32 = ICON_L;
 
 /// 음성 파일이나 녹음을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
 const LATER: &str = "모델을 바꾸면 지금 하는 받아쓰기가 끝난 뒤에 바뀝니다";
@@ -51,7 +52,7 @@ impl Page for Models {
             stack.space(32.0, room);
             let (at, color) = ((stack.left, stack.y), room.colors.ink_2);
             let item = text(Id("section", group), title, at, CAPTION, color, room).node(Role::Heading, title);
-            stack.y += item.rect.h + room.dp(8.0);
+            stack.y += item.rect.h + room.dp(S2);
             stack.items.push(item);
             // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
             if group == 0 && data.state.importing.is_some() {
@@ -75,8 +76,8 @@ impl Models {
         let (state, width) = (&data.state, stack.width);
         let file = state.model(model).file;
         let used = in_use(state, model);
-        let (out, pad, thin, colors) = (room.dp(OUT), room.dp(PAD), room.dp(1.0).max(1.0), room.colors);
-        let (glyph, between, inset) = (room.dp(ICON), room.dp(BETWEEN), room.dp(2.0));
+        let (out, pad, thin, colors) = (room.dp(OUT), room.dp(PAD), room.dp(HAIR).max(1.0), room.colors);
+        let (glyph, between, inset) = (room.dp(ICON), room.dp(BETWEEN), room.dp(TIGHT));
 
         let mut tags = vec![(Words::single(model.quant, CAPTION, room), colors.fill, colors.ink_2)];
         let recommended = if model == catalog::DEFAULT_WRITER { ", 추천" } else { "" };

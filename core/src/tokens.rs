@@ -1,0 +1,272 @@
+//! 디자인의 값. 앱의 화면과 음성 키보드가 함께 쓴다.
+//!
+//! 색, 글자, 간격, 모서리, 크기는 여기에서만 정하고, 움직임은 [`crate::spring`]에서 정한다. 언제 어느 것을 쓰는지는
+//! `docs/standards/design.md`에 있다. 길이의 단위는 dp, 글자의 크기는 sp다.
+
+use crate::keyboard::paint::Color;
+
+// 색 ------------------------------------------------------------------------
+
+/// 두 모드에서 같은 색. 스위치와 슬라이더의 손잡이, 색을 밝히거나 어둡게 섞을 때만 쓴다.
+pub const WHITE: Color = Color(0xffff_ffff);
+pub const BLACK: Color = Color(0xff00_0000);
+
+/// 앱의 색. 쓰임새는 `docs/standards/design.md`의 "색"에 있고, 새 값을 더하기 전에 있는 것에서 찾는다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub canvas: Color,
+    pub surface: Color,
+    pub raised: Color,
+    pub fill: Color,
+    /// 다른 사람의 말풍선. 사용자의 말풍선은 `accent`이고 글은 `on_ink`다.
+    pub bubble: Color,
+    pub line: Color,
+    pub ink: Color,
+    pub ink_2: Color,
+    pub ink_3: Color,
+    pub on_ink: Color,
+    pub accent: Color,
+    pub accent_soft: Color,
+    pub danger: Color,
+    pub pill: Color,
+    pub pill_fill: Color,
+    pub on_pill: Color,
+    pub on_pill_2: Color,
+    pub scrim: Color,
+    pub shadow: Shadow,
+    /// 순서를 바꾸지 않는다. 이웃한 색끼리 색각 이상에서도 구별된다.
+    pub speakers: [Color; 8],
+}
+
+impl Colors {
+    pub const LIGHT: Self = Self {
+        canvas: Color(0xffff_ffff),
+        surface: Color(0xfff6_f6f8),
+        raised: Color(0xffff_ffff),
+        fill: Color(0xffe8_e9ed),
+        bubble: Color(0xfff1_f2f5),
+        line: Color(0xffec_ecf0),
+        ink: Color(0xff11_1318),
+        ink_2: Color(0xff5b_606b),
+        ink_3: Color(0xff68_6e7a),
+        on_ink: Color(0xffff_ffff),
+        accent: Color(0xff35_56f2),
+        accent_soft: Color(0xffea_eeff),
+        danger: Color(0xffc9_3434),
+        pill: Color(0xff11_1318),
+        pill_fill: Color(0xff2a_2d35),
+        on_pill: Color(0xffff_ffff),
+        on_pill_2: Color(0xff9e_a3af),
+        scrim: Color(0x5c0a_0b0e),
+        shadow: Shadow { drop: 8.0, blur: 28.0, color: Color(0x1a11_1318), edge: Color(0) },
+        speakers: [
+            Color(0xff25_7de0),
+            Color(0xfff4_7230),
+            Color(0xff00_b894),
+            Color(0xfff2_a600),
+            Color(0xffee_7fac),
+            Color(0xff00_8a17),
+            Color(0xff6a_4ce2),
+            Color(0xffec_4647),
+        ],
+    };
+
+    pub const DARK: Self = Self {
+        canvas: Color(0xff00_0000),
+        surface: Color(0xff13_1417),
+        raised: Color(0xff1a_1b1f),
+        fill: Color(0xff26_282e),
+        bubble: Color(0xff1a_1c20),
+        line: Color(0xff21_2328),
+        ink: Color(0xfff3_f4f6),
+        ink_2: Color(0xffa3_a8b3),
+        ink_3: Color(0xff7f_8591),
+        on_ink: Color(0xff0c_0d10),
+        accent: Color(0xff83_98ff),
+        accent_soft: Color(0xff1b_2140),
+        danger: Color(0xffff_7b78),
+        pill: Color(0xff1f_2126),
+        pill_fill: Color(0xff32_353d),
+        on_pill: Color(0xfff3_f4f6),
+        on_pill_2: Color(0xff9e_a3af),
+        scrim: Color(0x9900_0000),
+        shadow: Shadow { drop: 12.0, blur: 32.0, color: Color(0x9900_0000), edge: Color(0xff26_282e) },
+        speakers: [
+            Color(0xff33_8ced),
+            Color(0xffe7_6624),
+            Color(0xff00_a888),
+            Color(0xffd2_8e05),
+            Color(0xffe2_4d8b),
+            Color(0xff0a_ac23),
+            Color(0xff98_87ef),
+            Color(0xffeb_6263),
+        ],
+    };
+}
+
+/// 떠 있는 면의 그림자. 길이의 단위는 dp라서 그릴 때 화면의 배율을 곱한다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// 아래로 내린 거리.
+    pub drop: f32,
+    /// 흐린 폭. CSS의 `box-shadow`에 적는 값이다.
+    pub blur: f32,
+    pub color: Color,
+    /// 면을 두르는 1 dp의 선. 어두운 바탕에서는 그림자가 보이지 않아 선으로 구별한다.
+    pub edge: Color,
+}
+
+impl Shadow {
+    /// 스위치와 슬라이더의 손잡이의 그림자. 두 모드에서 같다.
+    pub const SWITCH: Self = Self { drop: 1.0, blur: 3.0, color: Color(0x3d00_0000), edge: Color(0) };
+    pub const SLIDER: Self = Self { drop: 1.0, blur: 4.0, color: Color(0x5200_0000), edge: Color(0) };
+}
+
+/// 음성 키보드의 색. [`Colors`]와 이름이 같으면 값도 같다. 다른 것은 아래에 까닭을 적은 것뿐이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// 판의 바탕. 키가 테두리 없이 바탕과의 차이로만 보여야 하므로 앱의 `canvas`보다 키에서 멀다.
+    pub canvas: Color,
+    /// 글자를 넣는 키와 떠 있는 것의 면. 앱의 `raised`에 해당한다. 어두운 모드에서는 바탕과 더 멀어지게 밝다.
+    pub key: Color,
+    /// 지우기나 판 전환처럼 글자를 넣지 않는 키의 면. 바탕보다도 키보다도 어두워야 셋이 구별된다.
+    pub fill: Color,
+    /// 누른 키. 앱은 누른 것을 줄여서 보여 주지만, 키는 손가락에 가려 색으로도 알려야 한다.
+    pub press: Color,
+    pub ink: Color,
+    pub ink_2: Color,
+    /// 키에 작게 적는 것. 어두운 모드의 키는 앱의 바탕보다 밝아, 앱의 값으로는 명암비가 3.7이다.
+    pub ink_3: Color,
+    pub on_ink: Color,
+    pub accent: Color,
+    /// 알리는 글을 담는 면. 어두운 모드에서는 바탕이 앱보다 밝으므로 그만큼 더 밝다.
+    pub pill: Color,
+    pub pill_fill: Color,
+    pub on_pill: Color,
+    pub on_pill_2: Color,
+    /// 뒤의 앱 위에 띄운 것의 그림자.
+    pub shadow: Color,
+}
+
+impl Theme {
+    pub const LIGHT: Self = Self {
+        canvas: Color(0xffed_eef2),
+        fill: Color(0xffdc_dee5),
+        press: Color(0xffcd_d0d9),
+        ..Self::of(Colors::LIGHT)
+    };
+
+    pub const DARK: Self = Self {
+        canvas: Color(0xff13_1417),
+        key: Color(0xff2b_2d34),
+        fill: Color(0xff1f_2126),
+        press: Color(0xff43_4650),
+        ink_3: Color(0xff8a_909c),
+        pill: Color(0xff26_282e),
+        pill_fill: Color(0xff3a_3d46),
+        ..Self::of(Colors::DARK)
+    };
+
+    /// 앱의 색을 그대로 쓴 것.
+    const fn of(colors: Colors) -> Self {
+        let Colors {
+            canvas, raised, fill, ink, ink_2, ink_3, on_ink, accent, pill, pill_fill, on_pill, on_pill_2, ..
+        } = colors;
+        let shadow = BLACK;
+        let (key, press) = (raised, fill);
+        Self {
+            canvas,
+            key,
+            fill,
+            press,
+            ink,
+            ink_2,
+            ink_3,
+            on_ink,
+            accent,
+            pill,
+            pill_fill,
+            on_pill,
+            on_pill_2,
+            shadow,
+        }
+    }
+}
+
+// 글자 ----------------------------------------------------------------------
+
+/// 글의 쓰임새. 크기를 정한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Style {
+    Display,
+    Title,
+    Head,
+    Body,
+    Label,
+    Caption,
+    /// 받아쓴 글.
+    Prose,
+}
+
+/// [`Style`]의 값. 크기와 줄 높이는 글자 크기 설정이 보통일 때의 sp, 자간은 글자 크기에 대한 비율이다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Type {
+    pub size: f32,
+    pub line: f32,
+    pub weight: u16,
+    pub spacing: f32,
+}
+
+impl Style {
+    pub const ALL: [Self; 7] =
+        [Self::Display, Self::Title, Self::Head, Self::Body, Self::Label, Self::Caption, Self::Prose];
+
+    pub const fn value(self) -> Type {
+        let (size, line, weight, spacing) = match self {
+            Self::Display => (44.0, 52.0, 700, -0.035),
+            Self::Title => (28.0, 36.0, 700, -0.03),
+            Self::Head => (17.0, 24.0, 600, -0.02),
+            Self::Body => (16.0, 24.0, 400, -0.01),
+            Self::Label => (14.0, 20.0, 500, -0.01),
+            Self::Caption => (12.0, 16.0, 500, 0.0),
+            Self::Prose => (20.0, 32.0, 500, -0.02),
+        };
+        Type { size, line, weight, spacing }
+    }
+}
+
+// 간격과 모서리 ---------------------------------------------------------------
+
+/// 간격. 이름의 수에 4를 곱한 값이다. 이것과 [`HAIR`], [`TIGHT`]만 쓴다.
+pub const S1: f32 = 4.0;
+pub const S2: f32 = 8.0;
+pub const S3: f32 = 12.0;
+pub const S4: f32 = 16.0;
+pub const S5: f32 = 20.0;
+pub const S6: f32 = 24.0;
+pub const S8: f32 = 32.0;
+pub const S10: f32 = 40.0;
+
+/// 선의 굵기.
+pub const HAIR: f32 = 1.0;
+/// 글자나 그림의 바로 곁. 눈으로 가운데를 맞출 때도 쓴다.
+pub const TIGHT: f32 = 2.0;
+
+/// 모서리. 묶음과 떠 있는 카드에 `M`, 창에 `L`, 키와 그 안의 것에 `S`를 쓴다. 누르는 것은 높이의 절반으로 둥글린다.
+pub const ROUND_S: f32 = 12.0;
+pub const ROUND_M: f32 = 20.0;
+pub const ROUND_L: f32 = 28.0;
+
+// 크기 ----------------------------------------------------------------------
+
+/// 누를 수 있는 것의 가장 작은 높이와 폭.
+pub const REACH: f32 = 44.0;
+
+/// 크게 눌러야 하는 버튼과 입력란의 높이, 목록과 설정의 줄의 높이. 글자가 커지면 더 높아진다.
+pub const TALL_BUTTON: f32 = 48.0;
+pub const TALL_ROW: f32 = 56.0;
+
+/// 그림의 크기. 글 옆의 것, 버튼의 것, 키와 막대의 것이다.
+pub const ICON_S: f32 = 18.0;
+pub const ICON_M: f32 = 22.0;
+pub const ICON_L: f32 = 24.0;

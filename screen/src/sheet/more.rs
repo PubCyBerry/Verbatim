@@ -1,5 +1,6 @@
 //! 기록의 "더 보기"를 누르면 열리는 패널의 내용. 기록 하나를 통째로 바꾸는 일을 모아 둔다.
 
+use verbatim_core::tokens::{HAIR, ICON_M, S3, TALL_ROW};
 use verbatim_core::{
     catalog::DIARIZER,
     haptic::Haptic,
@@ -199,13 +200,13 @@ fn letter(record: u64, data: &Data) -> String {
 
 /// 누르면 바로 하는 일. 이름의 아래에 무엇을 하는지 적는다.
 fn line(key: &'static str, icon: Icon, (name, note): (&str, &str), lined: bool, stack: &mut Stack, room: &mut Room) {
-    let (glyph, gap, out, colors) = (room.dp(22.0), room.dp(12.0), room.dp(OUT), room.colors);
+    let (glyph, gap, out, colors) = (room.dp(ICON_M), room.dp(S3), room.dp(OUT), room.colors);
     let (width, left) = (stack.width, glyph + gap);
     let title = Words::new(name, BODY, width - left, room);
     let below = (!note.is_empty()).then(|| Words::new(note, CAPTION, width - left, room));
     let text = title.height() + below.as_ref().map_or(0.0, Words::height);
-    let thin = room.dp(1.0).max(1.0);
-    let inner = room.dp(56.0).max(text + room.dp(12.0) * 2.0);
+    let thin = room.dp(HAIR).max(1.0);
+    let inner = room.dp(TALL_ROW).max(text + room.dp(S3) * 2.0);
     let height = inner + if lined { thin } else { 0.0 };
     let look = Look::paint(|painter| {
         painter.icon(icon, (out + glyph / 2.0, inner / 2.0), glyph, 0.0, colors.ink_2);

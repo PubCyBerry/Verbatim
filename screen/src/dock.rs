@@ -7,6 +7,7 @@ mod bar;
 mod tests;
 
 use std::{rc::Rc, time::Duration};
+use verbatim_core::tokens::{S3, S4, S8, TALL_BUTTON};
 
 use verbatim_core::{
     compare::{Compare, Comparison},
@@ -46,16 +47,16 @@ const TABS: [(PageName, Icon, &str); 4] = [
 ];
 
 /// 막대의 양옆과 아래에 비워 두는 폭과, 막대의 가장 큰 폭(dp).
-const BESIDE: f32 = 16.0;
-const BELOW: f32 = 12.0;
+const BESIDE: f32 = S4;
+const BELOW: f32 = S3;
 const WIDEST: f32 = 480.0;
 
 /// 막대 위로 지나가는 글을 흐리는 높이(dp)와, 그 가운데 색이 다 찰 때까지의 비율.
-const VEIL: f32 = 32.0;
+const VEIL: f32 = S8;
 const FILLED: f32 = 0.45;
 
 /// 상태 표시줄 아래에서 글을 흐리는 높이(dp). 페이지의 맨 위에 비워 두는 높이와 같아, 스크롤하지 않은 글은 흐려지지 않는다.
-const BRIM: f32 = 12.0;
+const BRIM: f32 = S3;
 
 const HEAD: Type = Type::new(Style::Head);
 const DIGITS: Type = Type { even_digits: true, ..CAPTION };
@@ -253,7 +254,7 @@ impl Dock {
         let live = |part| Look::Live(Rc::new(Piece { bar: Rc::clone(&bar), part }));
 
         let mut tabs = fixed(Item::new(Id::one("tabs"), Rect::new(x, y, width, tall), live(Part::Tabs)));
-        (tabs.solid, tabs.bleed) = (true, room.dp(48.0));
+        (tabs.solid, tabs.bleed) = (true, room.dp(TALL_BUTTON));
         items.push(tabs);
         for (i, (page, icon, name)) in TABS.into_iter().enumerate() {
             let (each, at) = frame.tab(i);

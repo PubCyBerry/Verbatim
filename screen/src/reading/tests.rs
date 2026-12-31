@@ -1,3 +1,4 @@
+use verbatim_core::tokens::S10;
 use verbatim_core::{
     ipc::Command,
     record::Record,
@@ -273,7 +274,7 @@ fn the_dot_appears_anew_on_another_line() {
         dots.next_back().unwrap()
     };
     let (x, y, _) = dot(&rig);
-    assert_eq!((x, y), (MARGIN + 60.0 + 11.0, TOP + 11.0));
+    assert_eq!((x, y), (MARGIN + 60.0 + S3, TOP + 11.0));
     rig.send(Event::Segment(Box::new(listening(1, "내일은 다음 주 회의에서 쓸 자료를 만들게요"))));
     rig.frame();
     assert_eq!(dot(&rig).2, 0);
@@ -378,9 +379,9 @@ fn speakers_get_a_list_and_the_text_makes_room_for_it() {
     assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP + inside);
     rig.settle();
     // 말풍선에 담기며 글이 작아지고, 날짜와 화자의 그림과 이름만큼 물러난다.
-    let left = MARGIN - WIDER + 38.0 + BESIDE + PAD.0;
+    let left = MARGIN - WIDER + S10 + BESIDE + PAD.0;
     let (x, y) = rig.find("1번 말이에요.").unwrap();
-    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 26.0 + 8.0 + inside)).abs() < 0.1, "{x} {y}");
+    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 24.0 + 8.0 + inside)).abs() < 0.1, "{x} {y}");
     assert!(rig.find("50%").is_some());
     let names = rig.names();
     assert_eq!(names.iter().filter(|name| *name == "화자 2").count(), 2, "{names:?}");
@@ -936,7 +937,10 @@ fn several_people_talk_in_bubbles() {
     let rig = Rig::dictating(segments, false);
     let bubbles = |rig: &Rig| {
         let fill = |marks: &[Mark]| match marks.first() {
-            Some(Mark::Fill { rect, radius, color }) if *radius == ROUND && *color != Colors::LIGHT.surface => {
+            // 화자의 그림은 폭과 높이가 [`S10`]인 원이다.
+            Some(Mark::Fill { rect, radius, color })
+                if *radius == ROUND && *color != Colors::LIGHT.surface && (rect.w, rect.h) != (S10, S10) =>
+            {
                 Some(*rect)
             }
             _ => None,
@@ -946,7 +950,7 @@ fn several_people_talk_in_bubbles() {
     };
     let all = bubbles(&rig);
     assert_eq!(all.len(), 4, "{all:?}");
-    let left = MARGIN - WIDER + 38.0 + BESIDE;
+    let left = MARGIN - WIDER + S10 + BESIDE;
     assert!(all.iter().all(|rect| (rect.x - left).abs() < 0.1), "{all:?}");
     assert!((all[1].y - (all[0].y + all[0].h) - NEXT).abs() < 0.1);
     assert!((all[2].y - (all[1].y + all[1].h) - TURN - 20.0 - BELOW_NAME).abs() < 0.1);
@@ -1117,4 +1121,30 @@ fn speed() {
             rig.settle();
         }
     }
+}
+
+/// 화자가 줄거나 늘어도 비율의 막대가 한 프레임에 생기거나 없어지지 않는다.
+#[test]
+fn the_bars_of_speakers_come_and_go_smoothly() {
+    let mut shares = Shares::default();
+    shares.set(&[(1, 40), (2, 30), (3, 30)], false, ms(0));
+    assert_eq!(shares.end(), Time::ZERO);
+    let gone = |shares: &Shares, at: u64| shares.gone.first().map_or(0.0, |gone| gone.wide.at(ms(at)).at);
+    shares.set(&[(1, 60), (3, 40)], false, ms(1_000));
+    let widths: Vec<_> = (0..40).map(|i| gone(&shares, 1_000 + i * 16)).collect();
+    assert_eq!(widths[0], 0.3);
+    assert!(widths.windows(2).all(|pair| pair[0] - pair[1] < 0.06), "{widths:?}");
+    assert!(widths[39] < 0.01);
+    // 줄어드는 동안에도 이웃과 겹치지 않는다.
+    for at in (1_000..1_600).step_by(16) {
+        let (_, left, wide) = shares.bars[0];
+        let bar = &shares.gone[0];
+        assert!((left.at(ms(at)).at + wide.at(ms(at)).at - bar.left.at(ms(at)).at).abs() < 0.005);
+        assert!((bar.left.at(ms(at)).at + bar.wide.at(ms(at)).at - shares.bars[1].1.at(ms(at)).at).abs() < 0.005);
+    }
+    shares.set(&[(1, 50), (3, 30), (4, 20)], false, ms(3_000));
+    assert!(shares.gone.is_empty());
+    assert_eq!(shares.bars[2].2.at(ms(3_000)).at, 0.0);
+    shares.set(&[(1, 100)], true, ms(5_000));
+    assert!(shares.gone.is_empty() && shares.end() <= ms(5_000));
 }

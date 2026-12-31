@@ -1,6 +1,7 @@
 //! 받아쓰고 있거나 방금 받아쓴 글.
 
 use std::rc::Rc;
+use verbatim_core::tokens::{ICON_L, ICON_S, REACH, S1, S2, S3, S4, TALL_BUTTON};
 
 use verbatim_core::{
     catalog::language_label,
@@ -27,19 +28,22 @@ use crate::{
     widgets::{Side, Words, icon_button},
 };
 
+/// 아래의 막대와 그 위의 빈 곳의 높이(dp).
+const FOOT: f32 = 104.0;
+
 const LABEL: Face = Face::new(Style::Label);
 const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
 
 /// 머리의 버튼(dp).
-const BUTTON: f32 = 44.0;
+const BUTTON: f32 = REACH;
 
 /// 머리의 높이와 그 위에 비워 두는 높이(dp).
-const BAR: f32 = 48.0;
-const ABOVE_BAR: f32 = 12.0;
+const BAR: f32 = TALL_BUTTON;
+const ABOVE_BAR: f32 = S3;
 
 /// 소리 줄의 위에 비워 두는 높이와, 소리 줄이 있을 때 글이 더 내려가는 높이(dp).
-const ABOVE_SOUND: f32 = 8.0;
-const BELOW_SOUND: f32 = 4.0;
+const ABOVE_SOUND: f32 = S2;
+const BELOW_SOUND: f32 = S1;
 
 pub struct Dictation {
     paper: Paper,
@@ -80,7 +84,7 @@ fn is_working(data: &Data) -> bool {
 impl Page for Dictation {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 아래의 막대가 듣는 동안 커지므로 자리를 더 비워 둔다.
-        let foot = room.insets[2] + room.dp(72.0 + 32.0);
+        let foot = room.insets[2] + room.dp(FOOT);
         let id = Self::record(data);
         let (state, settings) = (&data.state, &data.state.settings);
         let sound = if state.taping {
@@ -147,7 +151,7 @@ impl Page for Dictation {
 fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     let (left, width) = room.column();
     let (words, color) = (Words::single(text, CAPTION, room), (room.colors.surface, room.colors.ink_2));
-    let (wide, high) = (words.width() + room.dp(14.0) * 2.0, words.height() + room.dp(5.0) * 2.0);
+    let (wide, high) = (words.width() + room.dp(S4) * 2.0, words.height() + room.dp(S1) * 2.0);
     let look = Look::paint(|painter| {
         painter.fill(Rect::new(0.0, 0.0, wide, high), high / 2.0, color.0);
         words.draw(painter, (0.0, (high - words.height()) / 2.0), wide, Side::Center, color.1);
@@ -155,7 +159,7 @@ fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     let rect = Rect::new(left + (width - wide) / 2.0, top, wide, high);
     items.push(Item::new(Id::one("day"), rect, look).node(Role::Text, text));
     // 첫 이름의 눌리는 곳이 날짜에 닿지 않게 한다.
-    high + room.dp(8.0)
+    high + room.dp(S2)
 }
 
 /// 머리와 글. 받아쓰는 화면과 기록이 함께 쓴다.
@@ -249,7 +253,7 @@ impl Paper {
             turn.go(angle, Way::Spring(MORPH), room.now, room.now);
         }
         let mut back = icon_button(Id::one("back"), Icon::Left, name, (left, top), true, Act::Back, room).pinned();
-        let (fill, ink, icon) = (room.colors.surface, room.colors.ink, room.dp(24.0));
+        let (fill, ink, icon) = (room.colors.surface, room.colors.ink, room.dp(ICON_L));
         back.look = Look::Live(Rc::new(Arrow { turn: *turn, size, icon, fill, ink }));
         items.push(back);
         let end = if source.live {
@@ -267,7 +271,7 @@ impl Paper {
                 more.node.iter_mut().for_each(|node| node.enabled = false);
             }
             items.push(more);
-            let left = right - size * 2.0 - room.dp(8.0);
+            let left = right - size * 2.0 - room.dp(S2);
             if self.ready && !source.segments.is_empty() {
                 let copy =
                     icon_button(Id::one("copy"), Icon::Copy, "모두 복사", (left, top), true, Act::Own("copy", 0), room);
@@ -309,7 +313,7 @@ impl Paper {
             lines.push(vec![(format!("다듬음 {edits}"), ink), (switch.to_owned(), link)]);
         }
         let name = lines.iter().flatten().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
-        let gap = room.dp(8.0);
+        let gap = room.dp(S2);
         let lines: Vec<Vec<_>> = lines
             .into_iter()
             .map(|line| line.into_iter().map(|(text, color)| (room.line(&text, CAPTION), color)).collect())
@@ -413,8 +417,8 @@ fn faded(look: Look) -> Look {
 /// 받아쓰는 언어를 고르는 버튼. `right`는 오른쪽 끝의 자리다.
 fn chip(label: &str, right: f32, top: f32, room: &mut Room) -> Item {
     let (line, metrics) = (room.line(label, LABEL), room.metrics(LABEL));
-    let (size, icon, colors) = (room.dp(BUTTON), room.dp(18.0), room.colors);
-    let (start, gap, end) = (room.dp(16.0), room.dp(4.0), room.dp(12.0));
+    let (size, icon, colors) = (room.dp(BUTTON), room.dp(ICON_S), room.colors);
+    let (start, gap, end) = (room.dp(S4), room.dp(S1), room.dp(S3));
     let width = start + line.width + gap + icon + end;
     let look = Look::paint(|painter| {
         painter.fill(Rect::new(0.0, 0.0, width, size), size / 2.0, colors.surface);

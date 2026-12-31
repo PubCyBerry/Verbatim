@@ -1,5 +1,6 @@
 //! 사전의 아래에 두는 자주 쓰는 글. 부르는 말만 말하면 음성 키보드가 글을 넣는다.
 
+use verbatim_core::tokens::REACH;
 use verbatim_core::{
     ipc::Command,
     paint::{Face, Icon, Style},
@@ -17,7 +18,7 @@ use crate::{
 /// 묶음의 제목과 줄을 놓는다.
 pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
     const TITLE: &str = "자주 쓰는 글";
-    let (face, button) = (Face::new(Style::Head), room.dp(44.0));
+    let (face, button) = (Face::new(Style::Head), room.dp(REACH));
     stack.space(32.0, room);
     let height = button.max(room.metrics(face).line);
     let at = (stack.left, stack.y + ((height - room.metrics(face).line) / 2.0).round());

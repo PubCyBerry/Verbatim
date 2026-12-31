@@ -14,6 +14,7 @@ mod speaker;
 #[cfg(test)]
 mod tests;
 
+use verbatim_core::tokens::{ROUND_L, S1, S2, S3, S4, S6};
 use verbatim_core::{
     haptic::Haptic,
     paint::{Face, Rect, Style},
@@ -39,16 +40,17 @@ const CLOSE_AT: f32 = 0.33;
 
 /// 패널의 가장 넓은 폭과 위 모서리의 반지름(dp).
 const WIDEST: f32 = 560.0;
-const RADIUS: f32 = 28.0;
+const RADIUS: f32 = ROUND_L;
 
 /// 손잡이가 놓이는 높이, 제목의 위와 내용의 아래에 비우는 높이, 화면의 위에 남기는 높이(dp).
-const HANDLE: f32 = 28.0;
-const ABOVE: f32 = 8.0;
-const BELOW: f32 = 24.0;
-const LEFT_OVER: f32 = 16.0;
+const GRIP: f32 = 36.0;
+const HANDLE: f32 = ROUND_L;
+const ABOVE: f32 = S2;
+const BELOW: f32 = S6;
+const LEFT_OVER: f32 = S4;
 
 /// 늘 보이는 버튼의 위에 비우는 높이(dp)와, 그런 버튼이 있는 창의 가장 큰 높이. 화면의 높이에 대한 비율이다.
-const ABOVE_FOOT: f32 = 16.0;
+const ABOVE_FOOT: f32 = S4;
 const TALLEST: f32 = 0.75;
 
 const PANEL: Id = Id::one("panel");
@@ -207,7 +209,7 @@ impl Page for Panel {
         let (radius, colors) = (room.dp(RADIUS), room.colors);
         // 높이가 줄어드는 동안에도, 위로 당겨도 바닥이 드러나지 않게 화면의 아래까지 넉넉히 칠한다.
         let tall = most + room.dp(STRETCH) + radius;
-        let bar = Rect::new((width - room.dp(36.0)) / 2.0, room.dp(12.0), room.dp(36.0), room.dp(4.0));
+        let bar = Rect::new((width - room.dp(GRIP)) / 2.0, room.dp(S3), room.dp(GRIP), room.dp(S1));
         let look = Look::paint(|painter| {
             painter.fill(Rect::new(0.0, 0.0, width, tall), radius, colors.raised);
             painter.fill(bar, bar.h / 2.0, colors.fill);
@@ -313,7 +315,7 @@ impl Body for WordForm {
 
     fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let (items, height) = Self::lay(self, width, room);
-        let above = room.dp(16.0);
+        let above = room.dp(S4);
         (items.into_iter().map(|item| Item { rect: item.rect.shifted(0.0, above), ..item }).collect(), above + height)
     }
 
@@ -337,7 +339,7 @@ impl Body for PhraseForm {
 
     fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let (items, height) = Self::lay(self, width, room);
-        let above = room.dp(16.0);
+        let above = room.dp(S4);
         (items.into_iter().map(|item| Item { rect: item.rect.shifted(0.0, above), ..item }).collect(), above + height)
     }
 

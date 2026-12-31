@@ -1,6 +1,7 @@
 //! 사전. 받아쓴 글에 다르게 적힌 말을 사전의 단어로 고친다.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use verbatim_core::tokens::{HAIR, REACH, S1, S2, S4};
 
 use verbatim_core::{
     dictionary::Entry,
@@ -19,7 +20,7 @@ use crate::{
 const HEAD: Face = Face::new(Style::Head);
 
 /// 줄의 위아래에 비우는 폭(dp).
-const PAD: f32 = 16.0;
+const PAD: f32 = S4;
 
 #[derive(Default)]
 pub struct Dictionary;
@@ -27,7 +28,7 @@ pub struct Dictionary;
 impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        let (top, button) = (stack.y, room.dp(44.0));
+        let (top, button) = (stack.y, room.dp(REACH));
         stack.title("사전", room);
         let at = (stack.left + stack.width - button, top + ((stack.y - top - button) / 2.0).round());
         let add = Act::Show(Window::Word(None));
@@ -64,7 +65,7 @@ pub fn row(
 ) {
     let title = Words::new(name, HEAD, stack.width, room);
     let below = (!detail.is_empty()).then(|| Words::new(detail, LABEL, stack.width, room));
-    let (pad, out, thin) = (room.dp(PAD), room.dp(OUT), room.dp(1.0).max(1.0));
+    let (pad, out, thin) = (room.dp(PAD), room.dp(OUT), room.dp(HAIR).max(1.0));
     let line = if lined { thin } else { 0.0 };
     let height = pad * 2.0 + title.height() + below.as_ref().map_or(0.0, Words::height) + line;
     let top = stack.y;
@@ -166,7 +167,7 @@ pub fn removed(delete: Command, text: &str, undo: Command) -> Vec<Act> {
 /// 창의 아래에 놓는 "빼기"와 "저장". 새로 넣는 것이면 "빼기"가 없다.
 pub fn saves(old: bool, ready: bool, stack: &mut Stack, room: &mut Room) {
     let save = Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary).enabled(ready);
-    let (width, gap) = (stack.width, room.dp(8.0));
+    let (width, gap) = (stack.width, room.dp(S2));
     let half = if old { (width - gap) / 2.0 } else { width };
     if old {
         let delete = Button::new(Id::one("delete"), "빼기", Act::Own("delete", 0));
@@ -187,8 +188,8 @@ pub fn input(
     room: &mut Room,
 ) {
     let (number, color) = (stack.items.len() as u64, room.colors.ink_2);
-    let label = text(Id("label", number), name, (room.dp(4.0), stack.y), CAPTION, color, room);
-    stack.y += label.rect.h + room.dp(8.0);
+    let label = text(Id("label", number), name, (room.dp(S1), stack.y), CAPTION, color, room);
+    stack.y += label.rect.h + room.dp(S2);
     stack.items.push(label);
     let input = Input { name, hint, value, keys, opens, private }.place(id, number, (0.0, stack.y, stack.width), room);
     stack.y += input[0].rect.h;

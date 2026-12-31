@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+use verbatim_core::tokens::{ICON_L, S1, S2, S3, S6, S8, TALL_BUTTON, TIGHT};
 
 use verbatim_core::{
     flow::{Track, Way},
@@ -22,7 +23,7 @@ use crate::{
 
 /// 막대의 높이와, 마이크 버튼이 다 늘어났을 때 위아래로 더 나오는 높이(dp).
 pub const TALL: f32 = 64.0;
-pub const OVER: f32 = 4.0;
+pub const OVER: f32 = S1;
 
 /// 탭의 양옆에 비워 두는 폭과 마이크 버튼의 자리(dp).
 pub const PAD: f32 = 8.0;
@@ -32,10 +33,10 @@ pub const GAP: f32 = 76.0;
 pub const NARROW: (f32, f32) = (68.0, 48.0);
 
 /// 버리기와 완료 버튼의 지름과, 막대의 끝에서 버튼까지의 폭(dp).
-pub const ROUND: f32 = 48.0;
-pub const EDGE: f32 = 12.0;
+pub const ROUND: f32 = TALL_BUTTON;
+pub const EDGE: f32 = S3;
 
-const ICON: f32 = 24.0;
+const ICON: f32 = ICON_L;
 const RING: f32 = 18.0;
 const SPIN: Duration = Duration::from_millis(900);
 
@@ -46,11 +47,11 @@ const AFTER: Duration = Duration::from_millis(40);
 const BARS: usize = 40;
 const STEP: f32 = 6.0;
 const THICK: f32 = 3.0;
-const HIGH: f32 = 32.0;
+const HIGH: f32 = S8;
 const WAVE: f32 = 36.0;
 
 /// 왼쪽 끝으로 나가는 막대를 흐리는 폭(dp).
-const VANISH: f32 = 24.0;
+const VANISH: f32 = S6;
 
 /// 막대의 높이가 0이 되는 입력의 크기(dB)와 1이 되는 크기.
 const QUIET_DB: f32 = -56.0;
@@ -308,8 +309,8 @@ impl Bar {
         painter.posed(pose, None, &mut |painter| {
             painter.raised(Rect::new(0.0, 0.0, self.frame.width, tall), tall / 2.0, colors.raised, colors.shadow);
             let (left, width, height) =
-                (self.dp(self.here.at(now).at), self.dp(self.frame.tab(0).0), tall - self.dp(12.0));
-            painter.fill(Rect::new(left, self.dp(6.0), width, height), height / 2.0, colors.fill.fade(0.6));
+                (self.dp(self.here.at(now).at), self.dp(self.frame.tab(0).0), tall - self.dp(S3));
+            painter.fill(Rect::new(left, self.dp(S2), width, height), height / 2.0, colors.fill.fade(0.6));
         });
     }
 
@@ -322,10 +323,10 @@ impl Bar {
         }
         let color = colors.ink_3.mix(colors.ink, self.tints[index].at(now).at);
         let (size, words) = (self.dp(ICON), &self.texts.tabs[index]);
-        let top = (self.dp(TALL) - size - self.dp(2.0) - words.height()) / 2.0;
+        let top = (self.dp(TALL) - size - self.dp(TIGHT) - words.height()) / 2.0;
         painter.posed(pose, None, &mut |painter| {
             painter.icon(icon, (width / 2.0, top + size / 2.0), size, 0.0, color);
-            words.draw(painter, (0.0, top + size + self.dp(2.0)), width, Side::Center, color);
+            words.draw(painter, (0.0, top + size + self.dp(TIGHT)), width, Side::Center, color);
         });
     }
 
@@ -351,7 +352,7 @@ impl Bar {
     fn draw_inside(&self, pill: Rect, ground: Color, ink: Color, now: Time, painter: &mut dyn Painter) {
         let tall = self.dp(TALL + 2.0 * OVER);
         let (cx, cy) = (self.frame.width / 2.0, tall / 2.0);
-        let wave = self.dp(NARROW.0 - 32.0);
+        let wave = self.dp(NARROW.0 - S8);
         let away = Rect::new(cx - wave / 2.0, 0.0, wave, tall);
         self.draw_wave(away, self.face(Face::Away, now), ground, ink, now, painter);
 
@@ -390,7 +391,7 @@ impl Bar {
     /// 크기가 `size`(dp)인 아이콘과 그 오른쪽의 글. `lean`이 1이면 둘을 함께 가운데에, 0이면 아이콘만 가운데에 맞춘다. 아이콘이
     /// 놓일 가운데의 자리를 돌려준다.
     fn draw_line(&self, size: f32, words: &Words, lean: f32, color: Color, painter: &mut dyn Painter) -> f32 {
-        let (size, gap, cy) = (self.dp(size), self.dp(8.0), self.dp(TALL + 2.0 * OVER) / 2.0);
+        let (size, gap, cy) = (self.dp(size), self.dp(S2), self.dp(TALL + 2.0 * OVER) / 2.0);
         let left = (self.frame.width - size - (gap + words.width()) * lean) / 2.0;
         if color.0 >> 24 != 0 {
             let at = (left + size + gap, cy - words.height() / 2.0);
@@ -445,7 +446,7 @@ impl Bar {
 
     /// 버리기나 완료가 다 늘어난 자리에서 떨어져 있는 거리.
     fn round_shift(&self, done: bool, now: Time) -> f32 {
-        let reach = (self.frame.width / 2.0 - self.dp(EDGE + ROUND / 2.0 + 10.0)).max(0.0);
+        let reach = (self.frame.width / 2.0 - self.dp(EDGE + ROUND / 2.0 + S2)).max(0.0);
         let away = reach * (1.0 - self.spread.at(now).at);
         if done { -away } else { away }
     }

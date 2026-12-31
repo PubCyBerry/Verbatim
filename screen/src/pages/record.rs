@@ -18,6 +18,9 @@ use crate::{
     stage::Time,
 };
 
+/// 아래의 버튼과 그 아래의 빈 곳의 높이(dp).
+const FOOT: f32 = 84.0;
+
 pub struct Record {
     id: u64,
     paper: Paper,
@@ -43,7 +46,7 @@ impl Record {
 impl Page for Record {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 아래에 탭이 있는 막대가 있다.
-        let foot = room.insets[2] + room.dp(64.0 + 20.0);
+        let foot = room.insets[2] + room.dp(FOOT);
         self.paper.ready = data.record.as_ref().is_some_and(|record| record.id == self.id);
         let record = data.record.as_ref().filter(|record| record.id == self.id);
         let file: Option<&Origin> = record.and_then(|record| record.file.as_ref());
