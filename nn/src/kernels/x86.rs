@@ -1,10 +1,186 @@
-//! x86_64 구현. PC와 에뮬레이터에서 쓴다. 8비트 행렬곱만 직접 쓰고 나머지는 `scalar.rs`의 본문을 AVX2로 컴파일한다.
+//! AVX2가 있는 x86_64의 구현. PC와 에뮬레이터에서 쓴다. 원소별 함수는 `scalar.rs`의 본문을 AVX2로 컴파일하고, 컴파일러가 여러
+//! 값을 한꺼번에 계산하지 못하는 것은 직접 쓴다. 더하는 순서는 `scalar.rs`와 같아서 결과의 비트가 같다.
 
 use std::arch::x86_64::*;
 
-use super::{packed::Packing, scalar::export};
+use super::{
+    cpu::Cpu,
+    packed::{BLOCK, Packing},
+    scalar::{TINY, export},
+};
 
-super::scalar::table!(pub AVX2, "avx2", crate::kernels::x86::mul1_q8, crate::kernels::x86::mul1_q4, crate::kernels::x86::mul1_s4, #[target_feature(enable = "avx2,fma,f16c")]);
+super::scalar::table!(BASE, "avx2", crate::kernels::x86::mul1_q8, crate::kernels::x86::mul1_q4, crate::kernels::x86::mul1_s4, #[target_feature(enable = "avx2,fma,f16c")]);
+
+pub static AVX2: Cpu = Cpu {
+    quantize,
+    dot4: dot4_f32,
+    dot4_f16,
+    axpy4: axpy4_f32,
+    axpy4_f16,
+    gemm,
+    depthwise,
+    f16_to_f32,
+    f32_to_f16,
+    ..BASE
+};
+
+/// 값 8개를 읽는다.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn full(from: *const f32) -> __m256 {
+    // SAFETY: 부르는 쪽이 보장한다.
+    unsafe { _mm256_loadu_ps(from) }
+}
+
+/// fp16 값 8개를 읽는다.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn half(from: *const u16) -> __m256 {
+    // SAFETY: 부르는 쪽이 보장한다.
+    unsafe { _mm256_cvtph_ps(_mm_loadu_si128(from.cast())) }
+}
+
+/// 행 4개를 다루는 함수를 f32와 fp16으로 만든다.
+macro_rules! rows {
+    ($dot4:ident, $axpy4:ident, $t:ty, $load:ident) => {
+        #[target_feature(enable = "avx2,fma,f16c")]
+        unsafe extern "C" fn $dot4(count: usize, rows: *const $t, step: usize, x: *const f32, out: *mut f32) {
+            // SAFETY: 조건은 `Cpu`의 각 칸에 있고 부르는 쪽이 지킨다.
+            unsafe {
+                let mut sums = [[_mm256_setzero_ps(); 2]; 4];
+                for i in 0..count {
+                    let x = [full(x.add(i * 16)), full(x.add(i * 16 + 8))];
+                    for (row, sum) in sums.iter_mut().enumerate() {
+                        let a = rows.byte_add(row * step).add(i * 16);
+                        sum[0] = _mm256_fmadd_ps($load(a), x[0], sum[0]);
+                        sum[1] = _mm256_fmadd_ps($load(a.add(8)), x[1], sum[1]);
+                    }
+                }
+                let fold = |x: __m256| _mm_add_ps(_mm256_castps256_ps128(x), _mm256_extractf128_ps::<1>(x));
+                let four = sums.map(|[low, high]| _mm_add_ps(fold(low), fold(high)));
+                let pairs = _mm_hadd_ps(_mm_hadd_ps(four[0], four[1]), _mm_hadd_ps(four[2], four[3]));
+                _mm_storeu_ps(out, pairs);
+            }
+        }
+
+        #[target_feature(enable = "avx2,fma,f16c")]
+        unsafe extern "C" fn $axpy4(count: usize, rows: *const $t, step: usize, weights: *const f32, out: *mut f32) {
+            // SAFETY: 조건은 `Cpu`의 각 칸에 있고 부르는 쪽이 지킨다.
+            unsafe {
+                let weights: [__m256; 4] = std::array::from_fn(|row| _mm256_set1_ps(*weights.add(row)));
+                for i in 0..count {
+                    let mut sum = full(out.add(i * 8));
+                    for (row, weight) in weights.into_iter().enumerate() {
+                        sum = _mm256_fmadd_ps($load(rows.byte_add(row * step).add(i * 8)), weight, sum);
+                    }
+                    _mm256_storeu_ps(out.add(i * 8), sum);
+                }
+            }
+        }
+    };
+}
+
+rows!(dot4_f32, axpy4_f32, f32, full);
+rows!(dot4_f16, axpy4_f16, u16, half);
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe extern "C" fn quantize(
+    blocks: usize,
+    x: *const f32,
+    scale: *mut u8,
+    values: *mut u8,
+    group_step: usize,
+    block_step: usize,
+) {
+    // SAFETY: 조건은 `Cpu`의 `quantize`에 있고 부르는 쪽이 지킨다.
+    unsafe {
+        let sign = _mm256_set1_ps(-0.0);
+        let byte = _mm256_set1_epi32(255);
+        for block in 0..blocks {
+            let x: [__m256; 4] = std::array::from_fn(|group| full(x.add(block * BLOCK + group * 8)));
+            // 한쪽이 NaN이면 뒤의 값을 고르므로, `f32::max`처럼 NaN이 가장 큰 값에 들어가지 않는다.
+            let most = x.iter().fold(_mm256_setzero_ps(), |most, x| _mm256_max_ps(_mm256_andnot_ps(sign, *x), most));
+            let most = _mm_max_ps(_mm256_castps256_ps128(most), _mm256_extractf128_ps::<1>(most));
+            let most = _mm_max_ps(most, _mm_movehl_ps(most, most));
+            let most = _mm_cvtss_f32(_mm_max_ss(most, _mm_movehdup_ps(most)));
+            let (by, inverse) = if most < TINY { (0.0, 0.0) } else { (most / 127.0, 127.0 / most) };
+            scale.add(block * block_step).cast::<f32>().write_unaligned(by);
+            let inverse = _mm256_set1_ps(inverse);
+            for (group, x) in x.into_iter().enumerate() {
+                let x = _mm256_and_si256(_mm256_cvtps_epi32(_mm256_mul_ps(x, inverse)), byte);
+                let x = _mm_packus_epi32(_mm256_castsi256_si128(x), _mm256_extracti128_si256::<1>(x));
+                _mm_storel_epi64(values.add(block * block_step + group * group_step).cast(), _mm_packus_epi16(x, x));
+            }
+        }
+    }
+}
+
+/// 레지스터가 16개라 행을 4개씩 나눠 계산한다.
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe extern "C" fn gemm(depth: usize, a: *const f32, b: *const f32, out: *mut f32, step: usize) {
+    // SAFETY: 조건은 `Cpu`의 `gemm`에 있고 부르는 쪽이 지킨다.
+    unsafe {
+        for first in [0, 4] {
+            let mut sums = [(_mm256_setzero_ps(), _mm_setzero_ps()); 4];
+            for k in 0..depth {
+                let (wide, narrow) = (full(b.add(k * 12)), _mm_loadu_ps(b.add(k * 12 + 8)));
+                for (row, sum) in sums.iter_mut().enumerate() {
+                    let a = _mm256_set1_ps(*a.add(k * 8 + first + row));
+                    sum.0 = _mm256_fmadd_ps(a, wide, sum.0);
+                    sum.1 = _mm_fmadd_ps(_mm256_castps256_ps128(a), narrow, sum.1);
+                }
+            }
+            for (row, (wide, narrow)) in sums.into_iter().enumerate() {
+                let out = out.byte_add((first + row) * step);
+                _mm256_storeu_ps(out, _mm256_add_ps(full(out), wide));
+                _mm_storeu_ps(out.add(8), _mm_add_ps(_mm_loadu_ps(out.add(8)), narrow));
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe extern "C" fn depthwise(
+    length: usize,
+    x: *const f32,
+    x_step: usize,
+    w: *const f32,
+    w_step: usize,
+    out: *mut f32,
+) {
+    // SAFETY: 조건은 `Cpu`의 `depthwise`에 있고 부르는 쪽이 지킨다.
+    unsafe {
+        let mut sums = [_mm256_setzero_ps(); 4];
+        for k in 0..length {
+            let (x, w) = (x.byte_add(k * x_step), w.byte_add(k * w_step));
+            for (at, sum) in sums.iter_mut().enumerate() {
+                *sum = _mm256_fmadd_ps(full(x.add(at * 8)), full(w.add(at * 8)), *sum);
+            }
+        }
+        for (at, sum) in sums.into_iter().enumerate() {
+            _mm256_storeu_ps(out.add(at * 8), sum);
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe extern "C" fn f16_to_f32(count: usize, x: *const u16, out: *mut f32) {
+    for i in 0..count {
+        // SAFETY: 입력과 출력은 `count * 4`개다.
+        unsafe { _mm_storeu_ps(out.add(i * 4), _mm_cvtph_ps(_mm_loadl_epi64(x.add(i * 4).cast()))) };
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe extern "C" fn f32_to_f16(count: usize, x: *const f32, out: *mut u16) {
+    for i in 0..count {
+        // SAFETY: 입력과 출력은 `count * 4`개다.
+        unsafe {
+            let halves = _mm_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm_loadu_ps(x.add(i * 4)));
+            _mm_storel_epi64(out.add(i * 4).cast(), halves);
+        }
+    }
+}
 
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
