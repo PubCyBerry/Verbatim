@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행하는 받아쓰기 데모 앱이다.
-앱의 동작, 빌드, 자동 시험, 릴리스, 측정 결과는 [README.md](README.md)에, NPU용 encoder 변환은 [tools/npu/README.md](tools/npu/README.md)에, 성능 측정 도구는 [tools/bench/README.md](tools/bench/README.md)에 있다.
+앱의 소개는 [README.md](README.md)에, 쓰는 방법과 기능의 동작은 `docs/guides/`에, 구조와 처리 방법은 `docs/reference/`에, 빌드와 자동 시험과 릴리스는 `docs/development/`에, 측정 결과는 `docs/benchmarks/`에, NPU용 encoder 변환은 [tools/npu/README.md](tools/npu/README.md)에, 성능 측정 도구는 [tools/bench/README.md](tools/bench/README.md)에 있다.
 
 ## 문서
 
@@ -29,7 +29,7 @@ Verbatim은 Galaxy S25에서 음성 인식 모델을 온디바이스로 실행�
 ## 검증
 
 작업을 끝내기 전에 `bash scripts/doc-index.sh --check`를 실행한다.
-코드를 바꿨으면 아래 명령도 실행한다. 준비물은 [빌드](README.md#빌드)에 있다.
+코드를 바꿨으면 아래 명령도 실행한다. 준비물은 [빌드](docs/development/building.md)에 있다.
 
 ```bash
 cargo fmt --all --check
