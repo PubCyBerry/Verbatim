@@ -7,10 +7,9 @@
 //! 들어간다. 앱을 직접 끝내는 까닭도 이것이다. `panic = "abort"`로 끝내면 표준 라이브러리가 메시지를 시스템에 넘기고, 시스템은 그것을
 //! 로그와 버그 보고서에 적는다.
 
-use std::{
-    panic::{self, Location, PanicHookInfo},
-    process,
-};
+use std::panic::{self, Location, PanicHookInfo};
+#[cfg(not(windows))]
+use std::process;
 
 use verbatim_core::guard::is_guarded;
 use verbatim_engine::error;
@@ -20,6 +19,10 @@ pub fn end_the_app() {
     panic::set_hook(Box::new(|info| {
         error!("Verbatim", "{}", line(info, is_guarded()));
         if !is_guarded() {
+            // Windows는 `abort`로 끝난 앱의 메모리를 오류 보고에 담는다. 거기에도 글이 있을 수 있다.
+            #[cfg(windows)]
+            verbatim_win::process::end();
+            #[cfg(not(windows))]
             process::abort();
         }
     }));
