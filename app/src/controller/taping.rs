@@ -445,6 +445,8 @@ mod tests {
         let mut again = Records::open(&dir.path().join("files"));
         let kept: Vec<_> = again.summaries().iter().map(|summary| (summary.id, summary.audio_ms)).collect();
         assert_eq!(kept, [(record, 100)]);
+        // 앱이 끝나면 파일도 닫힌다. Windows에서는 연 파일이 있는 폴더를 옮길 수 없다.
+        controller.taping.lock().unwrap().tape = None;
         assert!(again.tape(record).is_some() && again.delete(record).unwrap());
     }
 
