@@ -90,6 +90,8 @@ okf_version: "0.2"
 
 * [음성 키보드](guides/voice-keyboard.md) - 음성 판과 자판의 조작, 말한 글이 정리되는 때, 붙여넣기, 말로 고치기
 
+* [Windows 앱](guides/windows.md) - Windows용 파일을 받아 처음 켜는 방법, 막는 창이 나올 때 할 일, 말로 글을 적는 방법, 파일이 있는 폴더와 지우는 방법
+
 # docs/reference
 
 * [백그라운드 동작](reference/background-work.md) - 앱을 가린 동안 이어 가는 일과 알림, 모델을 열고 닫는 때, 받기의 재시도, 녹음 자동 종료의 조건

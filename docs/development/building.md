@@ -28,6 +28,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 |---|---|
 | `cargo xtask apk x86_64` | 에뮬레이터에서 시험할 APK 빌드. 배포하는 APK에는 arm64-v8a만 넣음 |
 | `VERBATIM_LABEL=<이름> cargo xtask apk` | 시험판 빌드. adb로 [기록을 꺼내는](autotest.md) `.Export`가 들어감. 공개하는 APK는 이 환경 변수 없이 만듦 |
+| `cargo xtask windows` | Windows에서 `target/windows/verbatim-<버전>-windows-x64.zip` 빌드. C 런타임을 실행 파일에 넣음 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 [자동 시험](autotest.md)의 `--es model` 값과 같음 |
 | `cargo xtask preview` | 앱의 화면(`screen/`)을 PC의 Chrome에서 열기. 사용법은 [tools/preview/README.md](../../tools/preview/README.md) |
 | `cargo run -p verbatim-app -- autotest=ko-10s model=nano-q8_0` | PC에서 창 없이 [자동 시험](autotest.md)을 실행하고, 끝나면 종료. 값은 `이름=값`으로 주고, `models/`의 모델을 씀. 마이크는 없음 |

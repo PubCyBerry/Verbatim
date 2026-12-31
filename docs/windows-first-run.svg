@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 356" role="img" aria-label="Windows의 PC 보호 창에서 추가 정보를 누른 뒤 실행을 누름" font-family="Malgun Gothic, Segoe UI, Apple SD Gothic Neo, Noto Sans KR, sans-serif">
+<rect width="860" height="356" fill="#fff"/>
+<g font-size="16" font-weight="bold" fill="#1b1b1b"><text x="16" y="26">1. "추가 정보"를 누름</text><text x="444" y="26">2. "실행"을 누름</text></g>
+<g transform="translate(16 40)"><rect width="400" height="300" fill="#0a63b5"/>
+<text x="28" y="50" font-size="24" fill="#fff">Windows의 PC 보호</text>
+<g font-size="14" fill="#fff"><text x="28" y="88">Microsoft Defender SmartScreen에서 인식할 수 없는</text><text x="28" y="110">앱의 시작을 차단했습니다. 이 앱을 실행하면 PC가</text><text x="28" y="132">위험에 노출될 수 있습니다.</text>
+<text x="28" y="166" text-decoration="underline">추가 정보</text></g>
+
+<rect x="272" y="246" width="104" height="32" fill="#fff" fill-opacity=".2" stroke="#fff"/><text x="324" y="267" font-size="14" fill="#fff" text-anchor="middle">실행 안 함</text>
+<rect x="20" y="147" width="80" height="30" rx="6" fill="none" stroke="#ffd24a" stroke-width="4"/></g>
+<g transform="translate(444 40)"><rect width="400" height="300" fill="#0a63b5"/>
+<text x="28" y="50" font-size="24" fill="#fff">Windows의 PC 보호</text>
+<g font-size="14" fill="#fff"><text x="28" y="88">Microsoft Defender SmartScreen에서 인식할 수 없는</text><text x="28" y="110">앱의 시작을 차단했습니다. 이 앱을 실행하면 PC가</text><text x="28" y="132">위험에 노출될 수 있습니다.</text>
+<text x="28" y="172">앱:</text><text x="96" y="172">Verbatim.exe</text><text x="28" y="194">게시자:</text><text x="96" y="194">알 수 없는 게시자</text></g>
+<rect x="156" y="246" width="104" height="32" fill="#fff" fill-opacity=".2" stroke="#fff"/><text x="208" y="267" font-size="14" fill="#fff" text-anchor="middle">실행</text>
+<rect x="272" y="246" width="104" height="32" fill="#fff" fill-opacity=".2" stroke="#fff"/><text x="324" y="267" font-size="14" fill="#fff" text-anchor="middle">실행 안 함</text>
+<rect x="150" y="240" width="116" height="44" rx="6" fill="none" stroke="#ffd24a" stroke-width="4"/></g>
+</svg>

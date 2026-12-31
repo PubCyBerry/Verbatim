@@ -143,7 +143,12 @@ pub fn mentioned(content: &[u8], folders: &[PathBuf]) -> Option<String> {
         let path = folder.to_string_lossy().replace('\\', "/") + "/";
         [path.replace('/', "\\"), path]
     });
-    forms.into_iter().find(|form| content.windows(form.len()).any(|part| part.eq_ignore_ascii_case(form.as_bytes())))
+    // 어느 파일에서 왔는지 알 수 있게 뒤에 이어지는 이름까지 돌려준다.
+    forms.into_iter().find_map(|form| {
+        let at = content.windows(form.len()).position(|part| part.eq_ignore_ascii_case(form.as_bytes()))?;
+        let rest = content[at..].iter().take(200).take_while(|byte| byte.is_ascii_graphic());
+        Some(rest.map(|&byte| char::from(byte)).collect())
+    })
 }
 
 /// `app/android`의 manifest와 리소스를 Android가 읽는 형식으로 바꿔 담은 APK.
