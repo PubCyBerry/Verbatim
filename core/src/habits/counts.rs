@@ -89,6 +89,8 @@ pub struct Counts {
     hidden: Vec<String>,
     /// 지금 입력란에서 적은 것. 지우고 다시 적은 비밀번호나 "horse horse" 같은 비밀번호를 두 번 적은 것으로 세지 않게 한다.
     typed: Vec<u64>,
+    /// 지금 입력란에 키보드로 말한 것. 말한 낱말을 지우고 다시 친 것을 두 번 쓴 것으로 세지 않게 한다.
+    heard: Vec<u64>,
     /// 앱과 음성 키보드의 마지막 받아쓰기의 번호와 거기에서 말한 것. 앱의 받아쓰기는 그사이에 키보드로 말한 뒤에도 이어 쓸 수 있어 따로 둔다.
     spoken: [(u64, Vec<u64>); 2],
 }
@@ -101,6 +103,7 @@ impl Counts {
     /// 입력란을 떠났다. 같은 표기를 다음에 적으면 한 번 더 쓴 것으로 센다.
     pub fn leave(&mut self) {
         self.typed.clear();
+        self.heard.clear();
     }
 
     /// 오래된 해시를 버린다. `day`는 1970년부터 센 날수다.
@@ -133,6 +136,13 @@ impl Counts {
 
     /// `what`을 이번까지 서로 다른 때에 `wanted`번 썼으면 해시를 지우고 `true`를, 모자라면 해시를 남기고 `false`를 돌려준다.
     fn met(&mut self, key: &Key, way: Way, what: [&str; 2], wanted: u8) -> bool {
+        let hash = stage(key, what, 0);
+        // 같은 입력란에서 말하고 친 것은 한 번 쓴 것이다. 앱에서 말한 것은 입력란과 상관이 없다.
+        let across = match way {
+            Way::Typed => self.heard.contains(&hash),
+            Way::Spoken(Source::Keyboard, _) => self.typed.contains(&hash),
+            Way::Spoken(Source::App, _) => false,
+        };
         let here = match way {
             Way::Typed => &mut self.typed,
             Way::Spoken(source, id) => {
@@ -143,11 +153,16 @@ impl Counts {
                 &mut last.1
             }
         };
-        let hash = stage(key, what, 0);
         if here.contains(&hash) || here.len() >= MOST_HERE {
             return false;
         }
         here.push(hash);
+        if matches!(way, Way::Spoken(Source::Keyboard, _)) && self.heard.len() < MOST_HERE {
+            self.heard.push(hash);
+        }
+        if across {
+            return false;
+        }
         let before = (1..wanted).rev().find(|&times| self.once.take(stage(key, what, times))).unwrap_or(0);
         if before + 1 == wanted {
             return true;

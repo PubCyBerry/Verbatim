@@ -3524,6 +3524,8 @@ pub(super) mod tests {
         assert!(put().starts_with("가운누리") && !file().contains("누리"), "{}", file());
         fix("공연");
         assert_eq!(put(), "가온누리에서 봐요");
+        // 고친 낱말의 짝을 기억하는 것과 낱말의 횟수를 세는 것은 따로다. 바로잡은 글의 낱말은 그 글을 저장할 때 한 번만 센다.
+        assert!(!controller.learned.memory.has_words());
         assert!(!file().contains("회의") && !file().contains("공연"), "{}", file());
         // 꺼 두면 쓰지 않지만 지우지는 않는다.
         controller.change([Change::Lessons(false)]);
