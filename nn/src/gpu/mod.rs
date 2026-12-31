@@ -9,10 +9,13 @@
 
 #[cfg(windows)]
 mod d3d12;
+mod decoder;
 mod matrix;
+pub mod ops;
 
 #[cfg(windows)]
 pub use d3d12::{Adapter, D3d12, adapters};
+pub use decoder::GpuDecoder;
 pub use matrix::{Inputs, Matrix};
 
 use crate::Result;
@@ -30,17 +33,39 @@ pub enum Shader {
     Few8,
     /// 4비트 가중치에 입력 몇 행을 곱한다.
     Few4,
+    /// 행마다 제곱의 평균으로 정규화한다.
+    Norm,
+    /// 행의 두 절반 가운데 하나를 다른 하나로 조절한다.
+    Gate,
+    /// 원소마다 더하고 곱한다.
+    Sum,
+    /// query나 key, value를 head마다 나눈다.
+    Heads,
+    /// attention.
+    Attend,
+    /// 시간 방향의 convolution.
+    Taps,
+    /// 시간과 주파수를 줄이는 convolution.
+    Image,
+    /// 주파수와 channel의 순서를 바꾼다.
+    Flip,
+}
+
+#[cfg(windows)]
+impl Shader {
+    /// 계산의 수.
+    const COUNT: usize = Self::Flip as usize + 1;
 }
 
 /// 계산 하나에 넘길 수 있는 숫자의 수.
-pub const NUMBERS: usize = 8;
+pub const NUMBERS: usize = 12;
 /// 계산 하나가 읽는 버퍼와 쓰는 버퍼의 수.
 pub const READS: usize = 4;
 pub const WRITES: usize = 2;
 
 /// GPU 하나.
 ///
-/// 맡긴 일은 맡긴 순서대로 한 것과 같은 결과를 낸다. [`read`](Self::read)만 끝나기를 기다린다.
+/// 맡긴 일은 맡긴 순서대로 한 것과 같은 결과를 낸다. [`read`](Self::read)와 [`finish`](Self::finish)만 끝나기를 기다린다.
 ///
 /// 오류가 한 번 나면 장치를 다시 쓸 수 없다. 부르는 쪽은 장치를 버리고 CPU로 실행한다.
 pub trait Gpu {
@@ -57,19 +82,33 @@ pub trait Gpu {
 
     fn len(&self, buffer: &Self::Buffer) -> usize;
 
+    /// 버퍼의 `at`바이트부터 `len`바이트를 `write`가 적은 값으로 채운다. `write`가 받는 메모리는 읽는 것이 느리므로 적기만 한다.
+    fn fill(&mut self, to: &Self::Buffer, at: usize, len: usize, write: &mut dyn FnMut(&mut [u8])) -> Result<()>;
+
     /// `data`를 버퍼의 `at`바이트부터 적는다.
-    fn upload(&mut self, to: &Self::Buffer, at: usize, data: &[u8]) -> Result<()>;
+    fn upload(&mut self, to: &Self::Buffer, at: usize, data: &[u8]) -> Result<()> {
+        self.fill(to, at, data.len(), &mut |space| space.copy_from_slice(data))
+    }
 
     /// thread group을 `groups[0]` × `groups[1]`개 실행한다. 계산 하나가 오래 걸리면 화면이 멈추고 Windows가 GPU를 다시
     /// 시작하므로, 부르는 쪽이 큰 계산을 나눈다. shader는 버퍼의 크기를 확인하지 않으므로 그것도 부르는 쪽이 한다.
+    ///
+    /// `work`는 곱셈의 수로 어림한 계산의 크기다. 한 번에 넘기는 양을 이것으로 정한다.
     fn run(
         &mut self,
         shader: Shader,
+        work: usize,
         numbers: &[u32],
         reads: &[&Self::Buffer],
         writes: &[&Self::Buffer],
         groups: [u32; 2],
     ) -> Result<()>;
+
+    /// 모아 둔 일을 바로 GPU에 넘긴다. 부르지 않아도 일이 쌓이거나 결과를 읽을 때 넘긴다.
+    fn flush(&mut self) -> Result<()>;
+
+    /// 맡긴 일이 모두 끝나기를 기다리고, 그 일에 쓰던 메모리를 돌려준다.
+    fn finish(&mut self) -> Result<()>;
 
     /// 앞서 맡긴 일이 모두 끝나기를 기다려 버퍼의 `at`바이트부터 읽는다.
     fn read(&mut self, from: &Self::Buffer, at: usize, to: &mut [u8]) -> Result<()>;

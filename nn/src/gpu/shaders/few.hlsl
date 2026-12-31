@@ -3,6 +3,9 @@
 #define ROWS numbers[0].x
 #define COLS numbers[0].y
 #define FIRST numbers[0].z
+// 계산할 출력의 시작과 수.
+#define FROM numbers[1].x
+#define PART numbers[1].y
 
 ByteAddressBuffer WEIGHTS : register(t0);
 ByteAddressBuffer SCALES : register(t1);
@@ -12,8 +15,8 @@ RWByteAddressBuffer OUT : register(u0);
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    uint row = id.x, input = FIRST + id.y, blocks = COLS / 32;
-    if (row >= ROWS) return;
+    uint row = FROM + id.x, input = FIRST + id.y, blocks = COLS / 32;
+    if (id.x >= PART) return;
     float total = 0;
     for (uint block = 0; block < blocks; block++) {
         uint at = row * blocks + block, from = input * blocks + block, k;

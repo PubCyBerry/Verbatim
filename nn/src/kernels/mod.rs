@@ -30,6 +30,7 @@ pub use cpu::{Cpu, cpu};
 pub use float::{Rhs, Rows, Shape, depthwise_conv1d, gemm, gemm_scratch};
 pub use matrix::{Matrix, Source};
 pub(crate) use matrix::{read_block, regrid};
+pub(crate) use packed::Lane;
 pub use packed::{BLOCK, LAYOUT, Packing};
 pub use pool::{Pool, Shared, Worker};
 pub use shortlist::Shortlist;

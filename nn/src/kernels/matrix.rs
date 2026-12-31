@@ -234,6 +234,13 @@ impl Matrix {
         }
     }
 
+    /// `row`행의 `block`번째 묶음.
+    pub(crate) fn lane(&self, row: usize, block: usize) -> Lane {
+        let size = self.packing.block();
+        let at = (row / PANEL * self.cols.div_ceil(BLOCK) + block) * size;
+        self.packing.read(&self.bytes()[at..at + size], row % PANEL)
+    }
+
     /// 입력 `n`행(`x[n][cols]`)에 곱한 `out[n][rows]`를 쓴다.
     ///
     /// 모든 스레드가 같은 인자로 부르고, 돌아온 뒤에는 `out`을 모두 읽을 수 있다. 부르기 전에 `x`를 쓴 스레드와
