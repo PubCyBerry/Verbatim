@@ -53,8 +53,8 @@ pub trait Line {
     fn underline_last_line(&mut self, text: &str) -> Result<bool, Self::Error>;
     /// 커서 바로 앞의 글이 `text`면 그 글을 고른다. `before`는 방금 읽은 커서 앞의 글이다. [`pick_behind`](super::swap::pick_behind)를 부른다.
     fn pick_behind(&mut self, before: &str, text: &str) -> Result<Option<bool>, Self::Error>;
-    /// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 친다. [`underline_behind`](super::swap::underline_behind)를 부른다.
-    fn underline_behind(&mut self, text: &str) -> Result<(), Self::Error>;
+    /// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 치고 `true`를 돌려준다. [`underline_behind`](super::swap::underline_behind)를 부른다.
+    fn underline_behind(&mut self, text: &str) -> Result<bool, Self::Error>;
 }
 
 /// 밑줄 친 글이 입력란에 그대로 있는지 여부.
@@ -932,8 +932,8 @@ mod tests {
             Ok(false)
         }
 
-        fn underline_behind(&mut self, _: &str) -> Result<(), Infallible> {
-            Ok(())
+        fn underline_behind(&mut self, _: &str) -> Result<bool, Infallible> {
+            Ok(true)
         }
 
         fn pick_behind(&mut self, _: &str, _: &str) -> Result<Option<bool>, Infallible> {

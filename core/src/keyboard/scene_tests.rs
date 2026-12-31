@@ -1234,6 +1234,28 @@ fn a_cancelled_touch_types_nothing_and_stops_listening() {
     }
 }
 
+/// 글쇠를 누르고 있는 사이에 앱이 같은 입력란을 다시 열어도, 손을 떼면 그 글자를 적는다. 다른 입력란이면 적지 않는다.
+#[test]
+fn a_key_held_while_the_field_is_reopened_is_typed() {
+    for stays in [true, false] {
+        let mut scene = open(TEXT, false);
+        let target = key(&mut scene, Code::Char('ㄱ'));
+        let (x, y) = rect(&scene, target, 0).center();
+        scene.down(0, x, y, 0);
+        if stays {
+            scene.keys().hold_on();
+        }
+        scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+        scene.up(0, x, y, 60);
+        assert_eq!(typed(&scene.take_orders()), if stays { "ㄱ" } else { "" }, "stays={stays}");
+        // 다음에 다른 입력란을 열 때까지 이어지지 않는다.
+        scene.down(0, x, y, 1000);
+        scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+        scene.up(0, x, y, 1060);
+        assert_eq!(typed(&scene.take_orders()), "", "stays={stays}");
+    }
+}
+
 #[test]
 fn two_fingers_type_in_the_order_they_touched() {
     let mut scene = open(TEXT, false);

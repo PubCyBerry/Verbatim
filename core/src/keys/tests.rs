@@ -1530,3 +1530,39 @@ fn arrows_move_the_cursor_while_they_are_held() {
     assert_eq!(moved.last(), Some(&Action::Cursor(1)));
     assert!(moved.contains(&Action::Finish), "{moved:?}");
 }
+
+/// 조합하는 중에 다시 열린 적이 없는 입력란에서 부르는 일의 순서. 다시 열리는 입력란에서만 다르게 부른다.
+#[test]
+fn a_field_that_was_never_reopened_is_called_the_same_way() {
+    let calls = |phone: &mut Phone, key: char| {
+        let code = match key {
+            ' ' => Code::Space,
+            'X' => Code::Delete,
+            _ => Code::Char(key),
+        };
+        let (x, y) = phone.keys.board().find(code).unwrap().rect.center();
+        phone.now += 200;
+        let now = phone.now;
+        let mut actions = phone.keys.down(0, x, y, now).to_vec();
+        actions.extend_from_slice(phone.keys.up(0, x, y, now + 40));
+        actions
+    };
+    let [commit, compose] = [Action::Commit, Action::Compose].map(|of| move |text: &str| of(Text::new(text).unwrap()));
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for (key, wanted) in [
+        ('ㅇ', vec![compose("ㅇ")]),
+        ('ㅣ', vec![compose("이")]),
+        ('ㅍ', vec![compose("잎")]),
+        // 앞의 글자를 확정하고 새 글자를 조합한다.
+        ('ㅔ', vec![commit("이"), compose("페")]),
+        ('ㅇ', vec![compose("펭")]),
+        ('X', vec![compose("페")]),
+        ('X', vec![compose("ㅍ")]),
+        ('X', vec![compose("")]),
+        ('X', vec![Action::Delete(1)]),
+        ('ㄱ', vec![compose("ㄱ")]),
+        (' ', vec![Action::Finish, commit(" ")]),
+    ] {
+        assert_eq!(calls(&mut phone, key), wanted, "{key}");
+    }
+}

@@ -1,0 +1,392 @@
+//! 글자를 조합하는 중에 앱이 입력란을 다시 열어도 이어서 조합하는지 본다. 자판은 앱과 같은 [`Keys`]를 쓴다.
+
+use super::*;
+use crate::keys::{Action, Code, Memory};
+
+/// 두벌식의 글쇠와, 다시 열리지 않으면 적히는 글.
+const WORDS: [(&str, &str); 5] = [
+    ("ㅇㅣㅍㅔㅇ", "이펭"),
+    ("ㄱㅏㅂㅅㅇㅣ", "값이"),
+    ("ㄷㅏㄹㄱㅏ", "달가"),
+    ("ㅇㅗㅏ ㄱㅏ", "와 가"),
+    ("ㅋㅋㅋ", "ㅋㅋㅋ"),
+];
+
+fn typist(app: App, around: (&str, &str), cheonjiin: bool) -> Keyboard {
+    let mut keyboard = Keyboard::new(app, FIELD, false, around);
+    keyboard.listening = false;
+    let mut keys = Keys::new(Memory::default());
+    keys.set_cheonjiin(cheonjiin);
+    let at = keyboard.input.place(keyboard.input.cursor);
+    keys.open(editor(), around.0, Cursor { start: at, end: at, composed: -1 });
+    keyboard.keys = Some(keys);
+    keyboard
+}
+
+/// 자판이 시킨 일을 한다. 다시 열렸다는 알림은 글쇠 하나의 일을 모두 보낸 뒤에 온다.
+fn act(keyboard: &mut Keyboard, run: impl FnOnce(&mut Keys) -> Vec<Action>) {
+    let actions = run(keyboard.keys.as_mut().unwrap());
+    keyboard.late = true;
+    for action in actions {
+        match action {
+            Action::Compose(text) => keyboard.hand(&text, Hand::Compose),
+            Action::Commit(text) => keyboard.hand(&text, Hand::Commit),
+            Action::Finish => keyboard.hand("", Hand::Finish),
+            Action::Delete(count) => (0..count).for_each(|_| keyboard.hand("", Hand::Erase)),
+            Action::Erase => keyboard.hand("", Hand::Erase),
+            other => panic!("{other:?}"),
+        }
+    }
+    keyboard.late = false;
+    keyboard.settle_down();
+}
+
+/// 말한 글이 들어가 커서가 옮겨진 것을 자판에 알린다.
+fn told(keyboard: &mut Keyboard) {
+    let at = keyboard.input.place(keyboard.input.cursor);
+    let composed = keyboard.input.underlined.as_ref().map_or(-1, |range| keyboard.input.place(range.end));
+    let before = keyboard.input.near().unwrap_or_default();
+    act(keyboard, |keys| {
+        if keys.selected(Cursor { start: at, end: at, composed }) { keys.sync(&before).to_vec() } else { Vec::new() }
+    });
+}
+
+/// 글쇠를 눌렀다 뗀다. `X`는 지우기다.
+fn tap(keys: &mut Keys, key: char, now: u64) -> Vec<Action> {
+    let code = match key {
+        ' ' => Some(Code::Space),
+        'X' => Some(Code::Delete),
+        _ => [Code::Stroke(key), Code::Char(key)].into_iter().find(|code| keys.board().find(*code).is_some()),
+    };
+    let code = code.unwrap_or_else(|| panic!("{key:?}"));
+    let (x, y) = keys.board().find(code).unwrap().rect.center();
+    let mut actions = keys.down(0, x, y, now).to_vec();
+    actions.extend_from_slice(keys.up(0, x, y, now + 40));
+    actions
+}
+
+fn press(keyboard: &mut Keyboard, key: char) {
+    let now = keyboard.input.now;
+    act(keyboard, |keys| tap(keys, key, now));
+    keyboard.input.now += 200;
+}
+
+/// `at`번째 글쇠의 뒤에 `trouble`을 하며 `keys`를 친다.
+fn write(keyboard: &mut Keyboard, keys: &str, at: usize, trouble: impl Fn(&mut Keyboard)) -> String {
+    for (i, key) in keys.chars().enumerate() {
+        press(keyboard, key);
+        if i == at {
+            trouble(keyboard);
+        }
+    }
+    keyboard.input.text()
+}
+
+#[test]
+fn a_letter_goes_on_when_the_field_is_reopened() {
+    for (keys, word) in WORDS {
+        for before in ["", "앞말 ", "앞"] {
+            let wanted = format!("{before}{word}뒤");
+            for app in [App::Plain, App::Restless, App::Messenger] {
+                let mut keyboard = typist(app, (before, "뒤"), false);
+                assert_eq!(write(&mut keyboard, keys, usize::MAX, |_| ()), wanted, "{app:?}");
+            }
+            for at in 0..keys.chars().count() {
+                for (loosens, times) in [(false, 1), (true, 1), (true, 2)] {
+                    let mut keyboard = typist(App::Plain, (before, "뒤"), false);
+                    let text = write(&mut keyboard, keys, at, |keyboard| {
+                        for _ in 0..times {
+                            if loosens {
+                                keyboard.input.loosen();
+                            }
+                            keyboard.reopen();
+                        }
+                    });
+                    assert_eq!(text, wanted, "{keys} at={at} loosens={loosens} times={times}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn strokes_go_on_when_the_field_is_reopened() {
+    for (keys, word) in [("ㅇㅣㅂㅂㆍㅣㅣㅇ", "이펭"), ("ㄱㅣㆍㅂㅅㅇㅣ", "값이"), ("ㅅㅅㆍㆍㅣㅇ", "형")]
+    {
+        for app in [App::Plain, App::Restless] {
+            let mut keyboard = typist(app, ("앞말 ", ""), true);
+            assert_eq!(write(&mut keyboard, keys, usize::MAX, |_| ()), format!("앞말 {word}"), "{app:?}");
+        }
+        for at in 0..keys.chars().count() {
+            let mut keyboard = typist(App::Plain, ("앞말 ", ""), true);
+            let text = write(&mut keyboard, keys, at, Keyboard::reopen);
+            assert_eq!(text, format!("앞말 {word}"), "{keys} at={at}");
+        }
+    }
+}
+
+/// 앱이 글을 바꾸며 다시 열었으면 이어서 조합하지 않는다. 앱이 넣은 글은 그대로 남고, 친 글자는 그 뒤에 적힌다.
+#[test]
+fn what_the_app_wrote_is_not_composed_over() {
+    let (keys, all) = ("ㅇㅣㅍㅔㅇ", 5);
+    for at in 0..all {
+        for text in ["", "자동 완성", "이펭 축제", "앞말", "말 ", "앞말 이펭 "] {
+            for loosens in [false, true] {
+                let mut keyboard = typist(App::Plain, ("앞말 ", ""), false);
+                let put = write(&mut keyboard, keys, at, |keyboard| {
+                    let rest = keyboard.input.underlined.take().filter(|_| !loosens);
+                    keyboard.input.text = text.chars().collect();
+                    keyboard.input.cursor = text.chars().count();
+                    // 밑줄을 풀지 않은 앱이다.
+                    keyboard.input.underlined =
+                        rest.filter(|range| range.end <= text.chars().count() && !text.is_empty());
+                    keyboard.reopen();
+                });
+                assert!(put.starts_with(text), "at={at} {text:?} -> {put:?}");
+                let typed: String = keys.chars().skip(at + 1).collect();
+                assert!(typed.is_empty() == (put == text), "at={at} {text:?} -> {put:?}");
+            }
+        }
+    }
+}
+
+/// 읽지 못하면 이어 가지 않는다. 글자는 나뉘어도 남는다.
+#[test]
+fn a_letter_is_kept_when_the_field_cannot_be_read() {
+    for at in 0..5 {
+        for app in [App::Plain, App::Blind] {
+            let mut keyboard = typist(app, ("앞말 ", ""), false);
+            let text = write(&mut keyboard, "ㅇㅣㅍㅔㅇ", at, |keyboard| {
+                keyboard.input.silent = keyboard.input.now + 100;
+                keyboard.reopen();
+            });
+            let mut whole = typist(app, ("앞말 ", ""), false);
+            let shown: Vec<String> = "ㅇㅣㅍㅔㅇ"
+                .chars()
+                .map(|key| {
+                    press(&mut whole, key);
+                    whole.input.text()
+                })
+                .collect();
+            assert!(text.starts_with(&shown[at]), "{app:?} at={at} {text:?}");
+        }
+    }
+}
+
+/// 밑줄을 칠 때마다 다시 여는 앱에서도 끝없이 되풀이하지 않는다.
+#[test]
+fn an_endless_reopening_ends() {
+    let mut keyboard = typist(App::Plain, ("", ""), false);
+    press(&mut keyboard, 'ㄱ');
+    for _ in 0..10 {
+        keyboard.reopen();
+    }
+    assert!(keyboard.composing.is_empty() && keyboard.input.underlined.is_none());
+    press(&mut keyboard, 'ㅏ');
+    assert_eq!(keyboard.input.text(), "ㄱㅏ");
+}
+
+/// 제안한 영어 낱말을 고른 뒤 다시 열려도, 저절로 띄운 자리에 문장 부호를 붙인다.
+#[test]
+fn a_suggested_word_is_followed_by_a_mark_after_the_field_is_reopened() {
+    for reopens in [false, true] {
+        let mut keyboard = typist(App::Plain, ("", ""), false);
+        keyboard.keys.as_mut().unwrap().switch_language(0);
+        for key in "hel".chars() {
+            press(&mut keyboard, key);
+            if reopens {
+                keyboard.reopen();
+            }
+        }
+        let word = keyboard.keys.as_ref().unwrap().suggestions()[0].to_string();
+        act(&mut keyboard, |keys| keys.pick(0).to_vec());
+        if reopens {
+            keyboard.reopen();
+        }
+        press(&mut keyboard, '.');
+        assert_eq!(keyboard.input.text(), format!("{word}."), "reopens={reopens}");
+    }
+}
+
+/// 말하는 중에 친 글자는 받아쓰는 글이 맡는다. 다시 열려도 말한 글과 친 글이 한 번씩 남는다.
+#[test]
+fn letters_typed_while_speaking_stay_with_the_speech() {
+    for at in 0..5 {
+        for state in [None, Some(SegmentState::Listening), Some(SegmentState::Done)] {
+            for app in [App::Plain, App::Restless] {
+                let mut keyboard = typist(app, ("", ""), false);
+                keyboard.start();
+                keyboard.next = 1;
+                let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                    keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), ..Segment::default() });
+                    keyboard.settle_down();
+                    keyboard.tidy();
+                    told(keyboard);
+                };
+                if let Some(state) = state {
+                    hear(&mut keyboard, state, "하나 저녁");
+                }
+                write(&mut keyboard, "ㅇㅣㅍㅔㅇ", at, Keyboard::reopen);
+                if state != Some(SegmentState::Done) {
+                    act(&mut keyboard, |keys| keys.finish().to_vec());
+                    hear(&mut keyboard, SegmentState::Done, "하나 저녁.");
+                }
+                keyboard.finish_hand();
+                keyboard.wait(3000);
+                let text = keyboard.input.text();
+                let case = format!("{app:?} at={at} {state:?}: {text:?}");
+                assert_eq!(text.matches("하나 저녁").count(), 1, "{case}");
+                if state.is_none() || state == Some(SegmentState::Done) {
+                    assert_eq!(text.matches("이펭").count(), 1, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// 앱이 잇달아 두 번 다시 열면, 첫 번째에는 연결이 이미 바뀌어 있어 읽지도 쓰지도 못한다. 밑줄은 그대로 남아 있다.
+#[test]
+fn a_letter_goes_on_when_the_field_is_reopened_twice_at_once() {
+    for (keys, word) in WORDS {
+        for before in ["", "앞말 "] {
+            for at in 0..keys.chars().count() {
+                for loosens in [false, true] {
+                    let mut keyboard = typist(App::Plain, (before, "뒤"), false);
+                    let text = write(&mut keyboard, keys, at, |keyboard| {
+                        keyboard.input.cut = true;
+                        keyboard.reopen();
+                        keyboard.input.cut = false;
+                        if loosens {
+                            keyboard.input.loosen();
+                        }
+                        keyboard.reopen();
+                    });
+                    assert_eq!(text, format!("{before}{word}뒤"), "{keys} at={at} loosens={loosens}");
+                }
+            }
+        }
+    }
+}
+
+/// 글쇠마다 다르게 다시 열리는 순서를 모두 섞는다. 읽을 수 있을 때마다 이어서 조합하고, 어느 때에도 글자를 잃거나 앞뒤의 글을 바꾸지 않는다.
+#[test]
+fn no_letter_is_lost_in_any_order_of_reopening() {
+    /// 다섯째와 일곱째(읽지 못하고 다시 열리지도 않음)에서만 글자가 나뉠 수 있다.
+    const TROUBLES: usize = 7;
+    let keys = "ㅇㅣㅍㅔㅇ";
+    let trouble = |keyboard: &mut Keyboard, kind: usize| match kind {
+        0 => {}
+        1 => keyboard.reopen(),
+        2 => {
+            keyboard.input.loosen();
+            keyboard.reopen();
+        }
+        3 => {
+            keyboard.input.cut = true;
+            keyboard.reopen();
+            keyboard.input.cut = false;
+            keyboard.reopen();
+        }
+        // 읽지 못했지만 넣은 것은 들어간다.
+        4 => {
+            keyboard.input.silent = keyboard.input.now + 100;
+            keyboard.reopen();
+        }
+        5 => {
+            keyboard.input.silent = keyboard.input.now + 100;
+            keyboard.reopen();
+            keyboard.input.now += 100;
+            keyboard.reopen();
+        }
+        // 밑줄을 풀지 못했는데 또 열리지 않는다.
+        _ => {
+            keyboard.input.cut = true;
+            keyboard.reopen();
+            keyboard.input.cut = false;
+        }
+    };
+    for app in [App::Plain, App::Restless] {
+        // 모두 돌리면 debug 빌드에서 1분 반이 걸린다. 7과 서로소인 수로 건너뛰어 고르게 본다.
+        for order in (0..TROUBLES.pow(5)).step_by(11) {
+            let kinds: Vec<usize> = (0..5).map(|at| order / TROUBLES.pow(at) % TROUBLES).collect();
+            let mut keyboard = typist(app, ("앞말 ", "뒤"), false);
+            for (key, kind) in keys.chars().zip(&kinds) {
+                press(&mut keyboard, key);
+                trouble(&mut keyboard, *kind);
+            }
+            let text = keyboard.input.text();
+            let typed = text.strip_prefix("앞말 ").and_then(|text| text.strip_suffix("뒤"));
+            let typed = typed.unwrap_or_else(|| panic!("{app:?} {kinds:?} {text:?}"));
+            let mut strokes = String::new();
+            typed.chars().for_each(|c| assert!(crate::keys::strokes(c, |jamo| strokes.push(jamo)), "{typed:?}"));
+            assert_eq!(strokes, keys, "{app:?} {kinds:?} {typed:?}");
+            if !kinds.contains(&4) && !kinds.contains(&6) {
+                assert_eq!(typed, "이펭", "{app:?} {kinds:?}");
+            }
+        }
+    }
+}
+
+/// 다시 열린 적이 있는 입력란에서는 글쇠 하나로 글을 한 번만 바꾼다. 두 번 바꾸면 입력란이 두 번 다시 열려, 그사이에 친 글자가 없어진다.
+#[test]
+fn a_key_changes_the_text_once_after_the_field_is_reopened() {
+    let changes = |actions: &[Action]| actions.iter().filter(|a| !matches!(a, Action::Finish)).count();
+    for cheonjiin in [false, true] {
+        let mut keyboard = typist(App::Plain, ("", ""), cheonjiin);
+        let keys = if cheonjiin {
+            "ㅇㅣㅂㅂㆍㅣㅣㅇ ㅈㅈㅜㄱ"
+        } else {
+            "ㅇㅣㅍㅔㅇ ㅊㅜㄱㅈㅔ ㄱㅏㅂㅅㅇㅣ"
+        };
+        for key in keys.chars().filter(|key| !cheonjiin || *key != 'ㅜ') {
+            let now = keyboard.input.now;
+            act(&mut keyboard, |keys| {
+                let actions = tap(keys, key, now);
+                assert!(changes(&actions) <= 1, "{key} {actions:?}");
+                actions
+            });
+            keyboard.input.now += 200;
+            keyboard.reopen();
+        }
+    }
+}
+
+/// 이어 둔 글자를 지우고 다시 쳐도, 다시 열리지 않은 입력란에서 친 것과 같다.
+#[test]
+fn letters_are_erased_the_same_after_the_field_is_reopened() {
+    // X는 지우기다.
+    for keys in
+        ["ㅇㅣㅍㅔㅇXXㅔㅇ", "ㄱㅏㅂㅅㅇㅣXXXXㅅ", "ㅇㅣㅍㅔㅇXXXXXXㄱㅏ", "ㅇㅣㅍㅔ XXㅇ", "ㄱㅏㄴㅏㄷㅏXXXXXXXXㄱ"]
+    {
+        for reopens in [false, true] {
+            let mut keyboard = typist(App::Plain, ("앞말 ", "뒤"), false);
+            let mut plain = typist(App::Plain, ("앞말 ", "뒤"), false);
+            for key in keys.chars() {
+                press(&mut keyboard, key);
+                press(&mut plain, key);
+                if reopens {
+                    keyboard.reopen();
+                }
+            }
+            for keyboard in [&mut keyboard, &mut plain] {
+                keyboard.finish_hand();
+            }
+            assert_eq!(keyboard.input.text(), plain.input.text(), "{keys} reopens={reopens}");
+        }
+    }
+}
+
+/// 한 번 담을 수 있는 것보다 길게 이어 쳐도 글자를 잃지 않는다.
+#[test]
+fn a_very_long_word_is_kept_after_the_field_is_reopened() {
+    for app in [App::Plain, App::Restless] {
+        let mut keyboard = typist(app, ("", ""), false);
+        for key in "ㄱㅏㄴㅏㄷㅏㄹㅏ".repeat(12).chars() {
+            press(&mut keyboard, key);
+            if app == App::Plain {
+                keyboard.reopen();
+            }
+        }
+        assert_eq!(keyboard.input.text(), "가나다라".repeat(12), "{app:?}");
+    }
+}

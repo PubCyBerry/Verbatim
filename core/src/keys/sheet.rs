@@ -15,11 +15,32 @@ const FARTHEST: usize = 4096;
 /// 시스템이 아직 알려 주지 않은 커서 위치의 수.
 const PENDING: usize = 32;
 
+/// 다시 열린 입력란에 있는, 조합 중이던 글의 상태.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// 커서 바로 앞에 그대로 있다. 조합하던 글이 없으면 앞의 글이 그대로 있다.
+    Same,
+    /// 그 앞의 글만 있다. 글이 바뀌자마자 입력란을 다시 여는 앱에서는, 글쇠 하나로 앞의 글자를 확정하고 새 글자를 조합하면 새 글자가 옛 입력란으로
+    /// 가서 없어진다.
+    Lost,
+    /// 앱이 글을 바꿨거나 비웠거나, 다른 입력란이다.
+    Changed,
+}
+
 #[derive(Debug)]
 pub struct Sheet {
     /// 커서 앞의 확정된 글.
     before: String,
     composer: Composer,
+    /// 끝난 글자를 확정하지 않고 조합 중인 글의 앞에 이어 두는지 여부. 글이 바뀔 때마다 입력란을 다시 여는 앱에서 켠다. 글쇠 하나로 글을 두 번
+    /// 바꾸면 입력란도 두 번 다시 열리고, 그사이에 누른 글쇠가 옛 입력란으로 가서 없어진다.
+    joins: bool,
+    /// `before`의 끝에서, 끝났지만 아직 확정하지 않아 밑줄이 있는 글의 UTF-8 길이.
+    joined: usize,
+    /// 마지막 글쇠가 앞의 글자를 확정하고 새 글자를 조합했는지 여부. 입력란에는 둘로 나눠 보낸다.
+    parted: bool,
+    /// 입력란이 다시 열렸는데 읽지 못해 놓아 둔 조합과, 그 앞의 글, `parted`, `joined`. 앱이 잇달아 다시 열면 첫 번째에는 읽지 못한다.
+    aside: Option<(Composer, String, bool, usize)>,
     /// 커서의 위치. 고른 글이 있으면 그 시작이다. 알 수 없으면 `None`.
     at: Option<i32>,
     /// 글을 골랐는지 여부.
@@ -37,6 +58,10 @@ impl Sheet {
         Self {
             before: String::with_capacity(LONGEST + Text::MAX),
             composer: Composer::default(),
+            joins: false,
+            joined: 0,
+            parted: false,
+            aside: None,
             at: None,
             selected: false,
             raw: false,
@@ -48,9 +73,61 @@ impl Sheet {
 
     pub fn open(&mut self, before: &str, cursor: Cursor, raw: bool) {
         self.composer = Composer::default();
+        self.joined = 0;
         self.raw = raw;
         self.seen = cursor;
         self.read(before);
+    }
+
+    /// 다시 열린 같은 입력란의 커서 앞의 글이 `before`일 때, 조합 중인 글을 이어서 조합할 수 있는지 여부.
+    pub fn standing(&self, before: &str) -> Standing {
+        let composed = self.composed();
+        // 읽는 길이에서 잘린 글이면 아는 글보다 짧다. 이모지의 가운데에서 잘리면 하나 모자란다.
+        let cut = units(before) + 1 >= BEFORE;
+        let same = |rest: &str| {
+            let rest = rest.trim_start_matches('\u{fffd}');
+            let longer = !self.before.is_empty() && rest.ends_with(self.before.as_str());
+            rest == self.before || longer || cut && !rest.is_empty() && self.before.ends_with(rest)
+        };
+        if before.strip_suffix(&*composed).is_some_and(same) {
+            Standing::Same
+        } else if self.parted && !composed.is_empty() && !self.before.is_empty() && same(before) {
+            Standing::Lost
+        } else {
+            Standing::Changed
+        }
+    }
+
+    /// 다시 열린 입력란을 읽지 못했다. 글쇠를 누르기 전에 또 열리면 이어 갈 수 있게 조합을 놓아 둔다.
+    pub fn put_aside(&mut self) {
+        if !self.underlined().is_empty() {
+            self.aside = Some((self.composer, self.before.clone(), self.parted, self.joined));
+        }
+    }
+
+    /// 놓아 둔 조합이 있으면 다시 든다.
+    pub fn take_up(&mut self) {
+        if let Some((composer, before, parted, joined)) = self.aside.take() {
+            (self.composer, self.before, self.parted, self.joined) = (composer, before, parted, joined);
+        }
+    }
+
+    /// 글쇠를 눌렀다. 놓아 둔 조합은 더 이을 수 없다.
+    pub fn leave_aside(&mut self) {
+        self.aside = None;
+    }
+
+    /// 같은 입력란이 다시 열렸다. 조합 중인 글을 그대로 두고 이어서 조합한다. `lost`면 그 글은 없어져서 다시 넣은 것이다.
+    pub fn reopen(&mut self, before: &str, cursor: Cursor, lost: bool) {
+        let composed = self.composed();
+        let shown = units(&composed) as i32;
+        self.seen = Cursor { composed: if shown > 0 { cursor.end } else { -1 }, ..cursor };
+        self.read(if lost { before } else { before.strip_suffix(&*composed).unwrap_or(before) });
+        if lost && let Some(at) = self.at {
+            // 다시 넣기 전의 자리를 늦게 알려 오기도 한다.
+            self.pending.push(at);
+            self.reach(shown);
+        }
     }
 
     fn read(&mut self, before: &str) {
@@ -74,6 +151,16 @@ impl Sheet {
     /// 조합 중인 글.
     pub fn composed(&self) -> Text {
         self.composer.text()
+    }
+
+    /// 입력란에서 밑줄이 있는 글. 이어 둔 글과 조합 중인 글이다.
+    pub fn underlined(&self) -> Text {
+        self.before[self.before.len() - self.joined..].chars().chain(self.composed().chars()).collect()
+    }
+
+    /// 끝난 글자를 확정하지 않고 이어 둘지 정한다. 이미 이어 둔 글은 그대로 둔다.
+    pub fn join(&mut self, joins: bool) {
+        self.joins = joins;
     }
 
     /// 커서가 입력란의 맨 앞에 있어 지울 글이 없는지 여부. 알 수 없으면 거짓이다.
@@ -110,9 +197,17 @@ impl Sheet {
     fn follow(&mut self, had: Text, done: Text) {
         let mut shown = units(&had) as i32;
         self.selected = false;
-        if !done.is_empty() {
+        let fits = self.joined + done.len() + self.composed().len() <= Text::MAX;
+        self.parted = false;
+        if !done.is_empty() && self.joins && !self.raw && fits {
             self.push(&done);
-            self.out.push(Action::Commit(done));
+            self.joined += done.len();
+            shown -= units(&done) as i32;
+        } else if !done.is_empty() {
+            let whole = self.joined_with(&done);
+            self.push(&done);
+            (self.parted, self.joined) = (true, 0);
+            self.out.push(Action::Commit(whole));
             self.reach(units(&done) as i32 - shown);
             shown = 0;
         }
@@ -123,8 +218,13 @@ impl Sheet {
     /// 조합 중인 글을 보여 준다. 키 입력만 받는 입력란은 조합을 다루지 못하므로, 글자가 끝나면 한 번에 넣는다.
     fn compose(&mut self) {
         if !self.raw {
-            self.out.push(Action::Compose(self.composed()));
+            self.out.push(Action::Compose(self.underlined()));
         }
+    }
+
+    /// 이어 둔 글의 뒤에 `text`를 붙인 것.
+    fn joined_with(&self, text: &str) -> Text {
+        self.before[self.before.len() - self.joined..].chars().chain(text.chars()).collect()
     }
 
     /// 확정된 글을 넣는다. 조합 중이던 글은 앞에 그대로 둔다.
@@ -136,9 +236,13 @@ impl Sheet {
     /// 조합 중이던 글을 없애고 확정된 글을 넣는다.
     pub fn swap(&mut self, text: &str) {
         let composed = units(&self.composed());
+        let whole = self.joined_with(text);
         self.composer = Composer::default();
         self.at = self.at.map(|at| at - composed as i32);
-        self.commit(text);
+        self.joined = 0;
+        self.out.push(Action::Commit(whole));
+        self.push(text);
+        self.reach(units(text) as i32);
     }
 
     fn commit(&mut self, text: &str) {
@@ -159,6 +263,7 @@ impl Sheet {
 
     /// 다른 곳에서 커서 바로 앞의 확정된 글 `from`을 `to`로 바꿨다.
     pub fn rewritten(&mut self, from: &str, to: &str) {
+        self.joined = 0;
         let kept = self.before.strip_suffix(from).map_or(0, str::len);
         self.before.truncate(kept);
         self.push(to);
@@ -168,8 +273,9 @@ impl Sheet {
     /// 조합 중인 글을 확정한다.
     pub fn finish(&mut self) {
         let text = std::mem::take(&mut self.composer).text();
-        if !text.is_empty() {
+        if !text.is_empty() || self.joined > 0 {
             self.push(&text);
+            self.joined = 0;
             self.out.push(if self.raw { Action::Commit(text) } else { Action::Finish });
         }
     }
@@ -178,8 +284,15 @@ impl Sheet {
     pub fn delete(&mut self) {
         let had = self.composed();
         if self.composer.pop() {
+            self.parted = false;
             self.compose();
             self.reach(units(&self.composed()) as i32 - units(&had) as i32);
+        } else if self.joined > 0 {
+            // 커서 앞을 지우는 것은 밑줄이 있는 글을 건너뛴다.
+            let last = self.before.pop().map_or(0, char::len_utf8);
+            self.joined -= last;
+            self.compose();
+            self.reach(-1);
         } else if self.selected || self.raw || self.before.is_empty() {
             self.out.push(Action::Erase);
             // 고른 글을 지우면 커서는 그 시작에 있다. 모르는 글을 지웠으면 다시 읽어야 한다.
@@ -198,6 +311,9 @@ impl Sheet {
 
     /// 낱말 하나와 그 뒤의 공백을 지운다.
     pub fn delete_word(&mut self) {
+        if self.joined > 0 {
+            self.finish();
+        }
         if self.selected || self.raw || (self.before.is_empty() && self.glyph().is_none()) {
             return self.delete();
         }
@@ -302,6 +418,9 @@ impl Sheet {
                 rest.is_some_and(|rest| self.has_grown(rest, self.grown()))
             };
         let rest = rest.filter(|_| start == end && (composed == end || late));
+        // 이어 둔 글까지 그대로 있어야 한다.
+        let joined = &self.before[self.before.len() - self.joined..];
+        let rest = rest.filter(|rest| rest.ends_with(joined));
         if rest.is_none() {
             self.finish();
         } else if late {

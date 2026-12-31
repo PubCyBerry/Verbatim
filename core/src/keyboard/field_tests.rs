@@ -11,11 +11,15 @@ use super::{
     listing::Listing,
     marks::Marks,
     pen::{Grip, Line, Pen, Written},
+    resuming::Resuming,
     spacing::{Around, LIST},
     swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
-use crate::state::{Segment, SegmentState};
+use crate::{
+    keys::{Cursor, Editor, Keys},
+    state::{Segment, SegmentState},
+};
 
 /// 입력란을 가진 앱의 성격.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,7 +338,7 @@ impl Line for Input {
         underline_last_line(self, text)
     }
 
-    fn underline_behind(&mut self, text: &str) -> Result<(), Infallible> {
+    fn underline_behind(&mut self, text: &str) -> Result<bool, Infallible> {
         underline_behind(self, text)
     }
 
@@ -456,6 +460,9 @@ struct Keyboard {
     field: Field,
     stale: bool,
     composing: String,
+    /// 손으로 칠 때 쓰는 자판. 없으면 조합을 이어 가지 않는다.
+    keys: Option<Keys>,
+    resuming: Resuming,
     next: i32,
     /// 말이 끝나면 다듬는지 여부.
     tidies: bool,
@@ -546,6 +553,8 @@ impl Keyboard {
             field,
             stale: false,
             composing: String::new(),
+            keys: None,
+            resuming: Resuming::default(),
             next: 0,
             tidies,
             tidying: Tidying::default(),
@@ -960,10 +969,20 @@ impl Keyboard {
 
     /// 바꿀 글이 거기에 없어 넣지 못했으면 `false`.
     fn write(&mut self, edits: Vec<Edit>) -> bool {
+        if !edits.is_empty() && self.composing.is_empty() && self.typing.composed().is_empty() {
+            self.loosen();
+        }
         let lost = done(self.pen.write(&mut self.input, &mut self.typing, edits)) == Written::Lost;
         self.stale |= lost;
         self.settle_down();
         !lost
+    }
+
+    /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 앱의 `loosen`과 같다.
+    fn loosen(&mut self) {
+        if self.resuming.must_loosen() {
+            self.input.end();
+        }
     }
 
     /// 앱이 글이 바뀐 것을 보고 입력란을 다시 열면 따라 연다.
@@ -1001,8 +1020,22 @@ impl Keyboard {
     fn reopen(&mut self) {
         self.left_doubled = true;
         self.opened = true;
-        if !std::mem::take(&mut self.composing).is_empty() && self.typing.composed().is_empty() {
-            self.input.end();
+        let composing = std::mem::take(&mut self.composing);
+        if self.typing.composed().is_empty() {
+            let before = self.input.near().filter(|_| self.input.chosen.is_none());
+            let withheld = self.typing.withholds();
+            let keys = self.keys.as_mut().filter(|_| !withheld);
+            let resumed = keys.map(|keys| done(self.resuming.resume(&mut self.input, keys, before.as_deref())));
+            if resumed == Some(true) {
+                self.composing = self.keys.as_ref().map(|keys| keys.composed().to_string()).unwrap_or(composing);
+            } else {
+                self.input.end();
+            }
+            if let Some(keys) = &mut self.keys {
+                let at = self.input.place(self.input.cursor);
+                keys.hold_on();
+                keys.open(editor(), &before.unwrap_or_default(), Cursor { start: at, end: at, composed: -1 });
+            }
         }
         self.pen.open(Some(&mut self.typing));
         self.release();
@@ -1254,12 +1287,14 @@ impl Keyboard {
     }
 
     fn hand(&mut self, text: &str, hand: Hand) {
+        let begins = self.composing.is_empty() && hand != Hand::Finish;
         match hand {
             Hand::Compose => text.clone_into(&mut self.composing),
             Hand::Commit | Hand::Finish => self.composing.clear(),
             Hand::Erase => {}
         }
         if hand != Hand::Finish {
+            self.resuming.typed();
             self.touch();
             // 앱의 `act`와 같다.
             self.release();
@@ -1292,6 +1327,9 @@ impl Keyboard {
         }
         self.typing.moved("");
         self.stale = true;
+        if begins {
+            self.loosen();
+        }
         match hand {
             Hand::Commit => self.input.put(text, false),
             Hand::Compose => self.input.put(text, true),
@@ -2043,6 +2081,11 @@ const AHEAD: &str = "뒷말";
 
 /// 문장 부호를 빼지 않는다.
 const NO_MARKS: Marks = Marks { stop: false, exclamation: false, ellipsis: false };
+
+/// 여러 줄을 적는 보통의 입력란.
+fn editor() -> Editor {
+    Editor::from_editor(0x2_0001, 0)
+}
 
 const FIELD: Field = Field {
     secret: false,
@@ -3776,6 +3819,8 @@ fn a_partial_left_underlined_when_its_final_text_is_lost_is_kept() {
     assert!(text.starts_with("앞말 하나 저녁에") && text.matches("둘째예요").count() == 1, "{text:?}");
 }
 
+#[path = "composed_tests.rs"]
+mod composed;
 #[path = "pause_tests.rs"]
 mod pause;
 #[path = "seen_tests.rs"]

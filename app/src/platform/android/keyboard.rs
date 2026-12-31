@@ -46,6 +46,7 @@ use verbatim_core::{
         marks::Marks,
         nearest,
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
+        resuming::Resuming,
         scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
         sending::{self, Sending, is_enter},
         spacing::{AFTER, Around, LIST, Style},
@@ -56,7 +57,7 @@ use verbatim_core::{
         trail::{self, Sent, Trail},
         watching::Watching,
     },
-    keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
+    keys::{Action, Cursor, Editor, Gestures, Hangul, Standing, Swiped},
     lessons::Change as WordChange,
     phrases::{self, Phrase},
     polish,
@@ -221,6 +222,8 @@ struct Keyboard {
     selected: Option<usize>,
     /// 손으로 조합하고 있는 글.
     composing: String,
+    /// 입력란이 다시 열렸을 때 조합을 이어 가는 일.
+    resuming: Resuming,
     /// 손으로 치거나 커서를 옮겨서, 받아쓴 글을 이을 자리를 다시 읽어야 하는지 여부.
     stale: bool,
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
@@ -346,7 +349,7 @@ impl Line for Connected<'_, '_> {
         underline_last_line(self, text)
     }
 
-    fn underline_behind(&mut self, text: &str) -> JniResult<()> {
+    fn underline_behind(&mut self, text: &str) -> JniResult<bool> {
         self.begin()?;
         underline_behind(self, text)
     }
@@ -654,6 +657,7 @@ impl Keyboard {
             lost: None,
             selected: None,
             composing: String::new(),
+            resuming: Resuming::default(),
             stale: false,
             renewed: false,
             first: false,
@@ -908,6 +912,9 @@ impl Keyboard {
         if edits.is_empty() {
             return Ok(Written::Kept);
         }
+        if self.composing.is_empty() && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
+            self.loosen(env)?;
+        }
         self.blank = false;
         self.completion.write(uptime());
         let Some(mut typing) = self.typing.take() else { return Ok(Written::Lost) };
@@ -918,9 +925,20 @@ impl Keyboard {
         Ok(written)
     }
 
+    /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 조합하는 글이 없을 때, 글을 넣거나 지우기 직전에 부른다.
+    fn loosen(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if self.resuming.must_loosen()
+            && let Some(connection) = self.connection(env)?
+        {
+            call(env, &connection, "finishComposingText", "()Z", &[])?;
+        }
+        Ok(())
+    }
+
     /// 손으로 한 일을 입력란에 한다.
     fn act(&mut self, env: &mut JNIEnv, action: Action) -> JniResult<()> {
         let begins = self.composing.is_empty() && text_of(&action).is_some_and(|(text, _)| !text.is_empty());
+        let fresh = self.composing.is_empty() && action != Action::Finish;
         match &action {
             Action::Compose(text) => self.composing = text.to_string(),
             Action::Commit(_) | Action::Finish => self.composing.clear(),
@@ -935,6 +953,7 @@ impl Keyboard {
             _ => {}
         }
         if action != Action::Finish {
+            self.resuming.typed();
             self.keep();
             self.release(env)?;
             // 지우거나 떠나는 키는 넣지 않은 말을 잊게 한다.
@@ -997,6 +1016,9 @@ impl Keyboard {
         self.stale = true;
         self.scene.set_undo(false);
         self.scene.set_tidied(false, uptime());
+        if fresh {
+            self.loosen(env)?;
+        }
         let Some(connection) = self.connection(env)? else { return Ok(()) };
         // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL
         const LEFT: i32 = 21;
@@ -3308,6 +3330,7 @@ impl Keyboard {
         // 다시 열린 칸에서는 뒤에 글이 있었는지 알 수 없다.
         self.completion = Completion::default();
         self.pen.open(self.typing.as_mut());
+        self.scene.keys().keep(Standing::Changed);
         self.whole = None;
         let came_from = self.came_from.take();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
@@ -3383,11 +3406,30 @@ impl Keyboard {
             // 키보드의 화면만 새로 만들었으면 `info`에 있는 것은 입력란을 처음 열 때의 커서다.
             self.selected = length(cursor);
         }
-        let composes = !std::mem::take(&mut self.composing).is_empty();
+        self.composing.clear();
         let spoken = typing.as_ref().is_some_and(|typing| !typing.composed().is_empty());
-        if again && (!stays || composes && !spoken) {
+        // 말한 글과 함께 넣지 않고 붙들어 둔 글자는 입력란에 없다. 없어진 것으로 보고 다시 넣지 않는다.
+        let withheld = typing.as_ref().is_some_and(Typing::withholds);
+        // 웹에서는 다른 칸으로 옮겨도 다시 연 것으로 알리므로 안내 글도 본다.
+        let resumes = again && stays && !strange && !spoken && !withheld && self.left.is_none();
+        if !resumes {
+            self.scene.keys().leave_aside();
+        }
+        if again && !resumes {
+            self.resuming.let_go();
+        }
+        let early = resumes.then(|| {
+            self.resume_composing(env).unwrap_or_else(|e| {
+                error!("Verbatim", "keyboard: {}", describe(env, e));
+                (None, false)
+            })
+        });
+        if let Some((_, true)) = &early {
+            self.composing = self.scene.keys().composed().to_string();
+        } else if again && (!stays || !spoken) {
             // 칸을 다시 열면서 밑줄을 풀지 않는 앱이 있다. 자판은 처음부터 다시 조합하므로, 두면 다음에 친 글자가 그 글자를 덮는다. 말한 글과
-            // 한 밑줄이면 받아쓰던 글이 맡는다. 입력 종류가 바뀌어 받아쓰던 글을 버릴 때는 여기에서 푼다.
+            // 한 밑줄이면 받아쓰던 글이 맡는다. 입력 종류가 바뀌어 받아쓰던 글을 버릴 때는 여기에서 푼다. 조합하는
+            // 글이 없다고 알고 있어도 푼다. 앱이 잇달아 두 번 다시 열면 첫 번째에 푼 것은 이미 바뀐 연결로 가서 버려진다.
             if let Some(connection) = self.connection(env)? {
                 call(env, &connection, "finishComposingText", "()Z", &[])?;
             }
@@ -3422,7 +3464,11 @@ impl Keyboard {
         self.lost.take_if(|_| !stays);
         self.unlined_page &= stays;
         self.release(env).unwrap_or_else(|e| drop(skip(env, e)));
-        let read = self.text_before(env, BEFORE).unwrap_or_else(|e| skip(env, e));
+        // 조합을 이어 가려고 읽었으면 또 읽지 않는다. 답하지 않는 앱에서는 읽을 때마다 오래 기다린다.
+        let read = match early {
+            Some((read, _)) => read,
+            None => self.text_before(env, BEFORE).unwrap_or_else(|e| skip(env, e)),
+        };
         let read = if self.field.password && again && !stays { self.take_out_strayed(env, read)? } else { read };
         self.trail.open(cursor.end);
         // 읽지 못했으면 앱이 입력란을 열면서 알려 준 글을 쓴다.
@@ -3542,6 +3588,9 @@ impl Keyboard {
             self.scene.move_on();
         }
         self.scene.set_grounded(self.ours);
+        if again && stays {
+            self.scene.keys().hold_on();
+        }
         self.scene.open(editor, &before, cursor, enter, voice);
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
@@ -3598,6 +3647,21 @@ impl Keyboard {
             self.on_event(env, event)?;
         }
         self.follow(env)
+    }
+
+    /// 같은 입력란이 다시 열렸을 때 조합하던 글을 이어 간다. 읽은 커서 앞의 글과, 이어 갔는지 여부를 돌려준다.
+    fn resume_composing(&mut self, env: &mut JNIEnv) -> JniResult<(Option<String>, bool)> {
+        let read = self.text_before(env, BEFORE)?;
+        let before = read.as_deref().filter(|_| self.selected.is_none());
+        let goes_on = env.with_local_frame(16, |env| {
+            let Some(connection) = self.connection(env)? else { return Ok(false) };
+            let (tail, trail) = (&self.tail, &mut self.trail);
+            let mut line = Connected { env, connection, ours: self.ours, tail, trail, batched: false };
+            let goes_on = self.resuming.resume(&mut line, self.scene.keys(), before);
+            Paper::end(&mut line)?;
+            goes_on
+        })?;
+        Ok((read, goes_on))
     }
 
     /// 앱이 입력란을 열면서 함께 알려 준, 커서 앞의 글.
