@@ -41,6 +41,7 @@ use verbatim_core::{
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
+        left_out::{LEFT_OUT, LeftOut},
         listing::Listing,
         marks::Marks,
         nearest,
@@ -57,7 +58,7 @@ use verbatim_core::{
     keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
     phrases::{self, Phrase},
     polish,
-    record::Source,
+    record::{Keep, Source},
     rewrite, screenshot,
     settings::Change,
     state::{CUT_SHORT, Segment, SegmentState, State},
@@ -131,6 +132,8 @@ struct Keyboard {
     sending: Option<Sending>,
     /// 미뤘던 보내기를 한 때.
     sent_late: Option<u64>,
+    /// 칸을 떠나 넣지 못한 말.
+    left_out: LeftOut,
     /// 듣기 시작할 때 앱이 멈춰 있었는지 여부. 그사이에 다른 칸을 눌렀을 수 있다.
     stuck: bool,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
@@ -579,6 +582,7 @@ impl Keyboard {
             sent: None,
             sending: None,
             sent_late: None,
+            left_out: LeftOut::default(),
             stuck: false,
             action: None,
             ours: false,
@@ -656,7 +660,7 @@ impl Keyboard {
         (self.calling, self.called, self.holds) = (last.calling, last.called, last.holds);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
         self.turn.begin(uptime());
-        self.asked = last.asked;
+        (self.asked, self.left_out) = (last.asked, last.left_out);
         Ok(())
     }
 
@@ -1293,6 +1297,7 @@ impl Keyboard {
             self.tidying.speak(controller().view.settings().language.as_deref());
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
+            self.left_out.forget();
             // 듣는 동안에는 칸의 글도 함께 알아야 하므로 자리를 다시 묻는다. 그 전에 앱이 멈추면 듣기 전의 자리와 견준다.
             (self.placed, self.floats, self.struck) = (false, false, None);
             self.spot.iter_mut().for_each(|spot| spot.text.clear());
@@ -1554,6 +1559,11 @@ impl Keyboard {
 
     /// 번호가 `next`보다 앞선 구간의 말을 넣지 않는다.
     fn abandon(&mut self, next: i32) {
+        if let Some(typing) = self.typing.take() {
+            let kept = self.keeps_words();
+            self.leave_words(&typing, next, kept);
+            self.typing = Some(typing);
+        }
         if let Some(typing) = &mut self.typing {
             typing.abandon(next);
             // 버린 구간의 결과는 처리하지 않으므로, 두면 듣기가 끝날 때까지 말하는 중으로 본다.
@@ -2741,10 +2751,39 @@ impl Keyboard {
         self.stop_tidying();
         self.keep();
         self.leave();
-        if self.end_fixing().is_some() | self.typing.take().is_some() {
+        let typing = self.typing.take();
+        if let Some(typing) = &typing {
+            let kept = self.keeps_words();
+            self.leave_words(typing, i32::MAX, kept);
+        }
+        if self.end_fixing().is_some() | typing.is_some() {
             controller().stop_typing();
         }
         self.put_back(env).and(ended)
+    }
+
+    /// `typing`이 칸을 떠나 번호가 `until`보다 작은 구간을 더 넣지 않는다. `kept`는 기록에 남는 말인지 여부이고, 그러면 다음에 열었을 때
+    /// 알린다.
+    fn leave_words(&mut self, typing: &Typing, until: i32, kept: bool) {
+        if !kept {
+            return;
+        }
+        let mut typing = typing.clone();
+        // 보이던 글은 그대로 남는다.
+        typing.settle();
+        self.left_out.leave(&typing, until, &controller().view.typed(), hears_typing());
+    }
+
+    /// 이 칸에서 한 말이 앱의 기록에 남는지 여부.
+    fn keeps_words(&self) -> bool {
+        self.field.keeps(self.ours) && controller().view.settings().keep != Keep::Never
+    }
+
+    /// 넣지 못한 말을 다 받아썼으면 알린다.
+    fn tell_left_out(&mut self) {
+        if !self.closed && self.left_out.is_ready(&controller().view.typed(), hears_typing()) {
+            self.scene.tell(LEFT_OUT.to_owned(), uptime());
+        }
     }
 
     /// 말하는 도중에 키보드만 닫힌다. 이미 들은 말의 결과를 기다려야 하면 `true`다.
@@ -2915,6 +2954,7 @@ impl Keyboard {
             call(env, connection, "endBatchEdit", "()Z", &[])?;
         }
         self.let_in(env)?;
+        self.tell_left_out();
         let due = |sending: &Sending| {
             self.typing.as_ref().is_none_or(|typing| sending.is_due(typing, &self.unheard, uptime()))
         };
@@ -3089,6 +3129,8 @@ impl Keyboard {
         let (site, mut editor, ime_options) = read_site(env, info)?;
         let mut value = |name: &str| env.get_field(info, name, "I")?.i();
         let cursor = Cursor { start: value("initialSelStart")?, end: value("initialSelEnd")?, composed: -1 };
+        // 떠난 칸에서 한 말이 기록에 남는지 여부.
+        let kept = self.keeps_words();
         self.ours = site.package == PACKAGE;
         editor.learns &= editor.field.keeps(self.ours);
         // 끝 마침표는 규칙과 언어 모델이 읽는 글에서도 따로 다룬다. 끊긴 말의 뒤에 붙은 마침표를 알려 주지 않기 위해서다.
@@ -3121,6 +3163,9 @@ impl Keyboard {
             controller().stop_typing();
         }
         let turned_away = dropped && stays;
+        if let Some(typing) = typing.as_ref().filter(|_| !stays) {
+            self.leave_words(typing, i32::MAX, kept);
+        }
         let typing = typing.filter(|_| stays);
         let listening = typing.is_some();
         if typing.is_none() && self.fixing.is_none() {
@@ -3360,6 +3405,11 @@ impl Keyboard {
         // 저장 장치에 다 옮겨질 때까지 기다리므로 메인 스레드에서 하지 않는다.
         thread::spawn(|| controller().save_learned());
     }
+}
+
+/// 음성 키보드로 듣고 있거나, 들은 것이 아직 구간이 되지 않았는지 여부.
+fn hears_typing() -> bool {
+    controller().view.read(|s| s.typing() && (s.recording || s.held))
 }
 
 /// 클립보드에 있는 것의 종류와, 클립보드에 들어간 시각(epoch ms). 비어 있으면 `None`이다.
