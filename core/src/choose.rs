@@ -82,13 +82,13 @@ pub fn texts<'a>(said: &'a str, tries: &'a [Try]) -> Vec<&'a str> {
 /// `weights`는 [`texts`]의 글마다 언어 모델의 로그 확률과 토큰 수다.
 pub fn pick(said: &str, tries: &[Try], weights: &[(f64, usize)]) -> Option<String> {
     let (&(whole, tokens), pairs) = weights.split_first()?;
-    let score = |(tried, pair): (&Try, &[(f64, usize)])| {
+    let score = |(tried, pair): (&Try, &[(f64, usize); 2])| {
         let better = pair[1].0 - pair[0].0;
         let sense = (whole + better) / tokens.max(1) as f64;
         let score = TRUST * better - f64::from(tried.gap);
         (sense >= SENSE && score >= LEAST).then_some(score)
     };
-    let pairs = tries.iter().zip(pairs.chunks_exact(2));
+    let pairs = tries.iter().zip(pairs.as_chunks::<2>().0);
     let mut good: Vec<(f64, &Try)> = pairs.filter_map(|pair| Some((score(pair)?, pair.0))).collect();
     good.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut chosen: Vec<&Try> = Vec::new();
