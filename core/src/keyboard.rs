@@ -401,6 +401,8 @@ pub enum Reading<'a> {
     Text(&'a str),
     /// 읽을 수 없어 앱이 입력란을 열면서 알려 준 글로 대신한다. 밑줄 친 글은 그대로 있다.
     Told(&'a str),
+    /// 커서 앞의 글. 커서가 말한 글의 가운데에 있고, 밑줄 친 글은 그 뒤에 있다. [`Typing::is_apart`]로 가린다.
+    Apart(&'a str),
     /// 받아쓰던 칸이 비어 있다. 글을 보냈거나 모두 지웠다. 다른 빈 칸일 수 있으면 [`Self::Text`]로 알린다.
     Emptied,
     /// 앱이 답하지 않았다.
@@ -806,6 +808,31 @@ impl Typing {
         self.held.is_some()
     }
 
+    /// 다시 열린 칸의 커서 앞의 글 `before`만 보면 밑줄 친 글이 없어진 것 같은지 여부. 커서를 그 글의 앞으로 옮겼을 수도 있으므로, `true`면
+    /// 커서 뒤의 글을 읽어 [`Self::is_apart`]로 가린다.
+    pub fn seems_lost(&self, before: &str) -> bool {
+        let shown = format!("{}{}", &*self.typed, self.composed);
+        !self.typed.is_empty()
+            && !self.composed.is_empty()
+            && !is_after(before, &shown, self.origin)
+            && is_after(before, &self.typed, self.origin)
+    }
+
+    /// 커서 뒤의 글 `after`가 밑줄 친 글로 시작하는지 여부. 없어진 것으로 보고 다시 넣으면 두 번 적힌다. `after`는 [`BEFORE`]까지 읽는다.
+    ///
+    /// 말하기 전부터 뒤에 있던 글도 우연히 같은 글자로 시작할 수 있으므로, 그 글까지 이어지는지 본다.
+    pub fn is_apart(&self, after: &str) -> bool {
+        if self.composed.is_empty() {
+            return false;
+        }
+        let ahead = if self.around.unread { "" } else { self.around.after.as_str() };
+        let expected = one_break(&format!("{}{ahead}", self.composed));
+        // 이모지의 가운데에서 잘리면 하나 모자란다.
+        let cut = after.encode_utf16().count() + 1 >= BEFORE;
+        let after = one_break(after);
+        after.starts_with(&expected) || cut && expected.starts_with(after.trim_end_matches('\u{fffd}'))
+    }
+
     /// 앱이 받아쓰던 칸을 다시 열었다. [`Site::stays`]일 때만 부른다. `next`는 다음에 열릴 구간의 번호다.
     ///
     /// 값이 모두 같은 다른 칸일 수도 있다. 넣은 글이 커서 앞에 그대로 있지 않으면 그때까지 말하던 구간은 더 넣지 않고, 다음에 말하는
@@ -893,9 +920,8 @@ impl Typing {
                 self.moved("");
                 vec![Edit::Settle]
             }
-            Reading::Text(_) | Reading::Told(_) => {
+            Reading::Text(before) | Reading::Told(before) | Reading::Apart(before) => {
                 self.last = self.last.max(Some(next - 1));
-                let before = if let Reading::Text(before) | Reading::Told(before) = reading { before } else { "" };
                 self.moved(before);
                 // 다시 열리는 순간에 넣은 글이 옛 연결로 가서 없어졌으면, 그 전의 글이 밑줄 친 채 남아 있다. 두면 다음에 넣는 글이 덮는다.
                 vec![Edit::Settle]

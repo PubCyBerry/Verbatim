@@ -3565,6 +3565,15 @@ impl Keyboard {
             true => self.text_near(env, "getTextAfterCursor", BEFORE).unwrap_or_else(|e| skip(env, e)),
             false => None,
         };
+        // 커서를 옮긴 알림보다 다시 열리는 것이 먼저 오면, 밑줄 친 글이 커서 뒤에 있다. 앞만 보면 없어진 것과 구별할 수 없다.
+        let lost = again && !told && !untouched && !rejoins;
+        let apart = match (&typing, &read) {
+            (Some(typing), Some(before)) if lost && typing.seems_lost(before) => {
+                let after = self.text_near(env, "getTextAfterCursor", BEFORE).unwrap_or_else(|e| skip(env, e));
+                after.is_some_and(|after| typing.is_apart(&after))
+            }
+            _ => false,
+        };
         // 닫힌 사이에 사용자가 글을 골랐으면 그 글을 말한 글로 덮지 않는다.
         let touched = parted && self.selected.is_some();
         let empty = read.as_ref().is_some_and(String::is_empty);
@@ -3582,6 +3591,7 @@ impl Keyboard {
                 _ if untouched => Reading::Untouched,
                 Some(before) if told && self.ours => Reading::Told(before),
                 Some(_) if emptied => Reading::Emptied,
+                Some(before) if apart => Reading::Apart(before),
                 Some(before) => Reading::Text(before),
                 None => Reading::Failed,
             };
