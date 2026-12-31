@@ -27,8 +27,8 @@ use windows::{
             Threading::GetCurrentProcess,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetClientRect, GetWindowRect, PostMessageW, SendMessageW, SetWindowPos, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MOUSEWHEEL,
+            FindWindowW, GetClientRect, GetWindowRect, PostMessageW, SendMessageW, SetWindowPos, WM_DPICHANGED,
+            WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
         },
     },
     core::HSTRING,
@@ -255,7 +255,12 @@ fn a_monitor_with_another_scale_redraws_a_window_of_the_same_size() {
     let send = |dpi: usize| unsafe {
         let mut place = RECT::default();
         GetWindowRect(shown.handle, &mut place).unwrap();
-        SendMessageW(shown.handle, WM_DPICHANGED, Some(WPARAM(dpi << 16 | dpi)), Some(LPARAM(&raw const place as isize)));
+        SendMessageW(
+            shown.handle,
+            WM_DPICHANGED,
+            Some(WPARAM(dpi << 16 | dpi)),
+            Some(LPARAM(&raw const place as isize)),
+        );
     };
     let own = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shown.handle) } as usize;
     send(own * 3 / 2);

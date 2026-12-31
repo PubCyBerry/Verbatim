@@ -15,7 +15,7 @@ use windows::{
 
 /// 사용자가 Windows의 설정에서 고른 것.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Taste {
+pub struct Taste {
     pub dark: bool,
     /// "애니메이션 효과"를 껐는지 여부.
     pub reduced: bool,
