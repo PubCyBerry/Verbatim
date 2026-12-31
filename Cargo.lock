@@ -2347,6 +2347,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-win-screen"
+version = "0.0.0"
+dependencies = [
+ "verbatim-core",
+ "verbatim-screen",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

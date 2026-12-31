@@ -1,0 +1,27 @@
+[package]
+name = "verbatim-win-screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Windows가 아니면 비어 있다.
+[target.'cfg(windows)'.dependencies]
+verbatim-core.workspace = true
+verbatim-screen.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+# `windows`의 `implement`와 좌표가 이 이름들을 직접 쓴다.
+windows-core = "0.62.2"
+windows-numerics = "0.3.1"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
