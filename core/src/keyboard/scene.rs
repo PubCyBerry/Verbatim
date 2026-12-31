@@ -3614,13 +3614,13 @@ impl Scene {
                 nodes.add(Target::Group(i + 1), self.group(i + 1), (group.name)());
             }
         } else if self.fixing.is_some() && self.voice() {
-            nodes.add(Target::Board, self.first(), say::terms::key_layout());
+            nodes.add(Target::Board, self.first(), say::keyboard::open_keys());
         } else if self.fixing.is_none() {
             if self.opens_voice() {
                 nodes.add(
                     Target::Board,
                     self.first(),
-                    if self.voice() { say::terms::key_layout() } else { say::terms::voice_keyboard() },
+                    if self.voice() { say::keyboard::open_keys() } else { say::terms::voice_keyboard() },
                 );
             }
             if self.emojis_shown() {

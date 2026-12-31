@@ -7,8 +7,8 @@ use super::{
     swap::{Place, Swap, ending, follows},
 };
 use crate::{
-    refine::words::fit_josa,
     rewrite::{self, Change, Instruction, Turn},
+    say::fixing,
     state::{Segment, SegmentState},
 };
 
@@ -73,27 +73,24 @@ impl Miss {
     /// 사용자에게 알리는 글.
     pub fn text(&self) -> String {
         match self {
-            Self::Silent => "들은 말이 없습니다".to_owned(),
-            Self::Unread => "'목요일을 금요일로'처럼 말해 주세요".to_owned(),
-            Self::Missing(what) => {
-                format!("'{what}'{} 찾지 못했습니다", fit_josa(what, "을").unwrap_or("을(를)".to_owned()))
-            }
-            Self::Repeated(2) => "두 곳에 있어 바꾸지 않았습니다".to_owned(),
-            Self::Repeated(count) => format!("{count}곳에 있어 바꾸지 않았습니다"),
-            Self::Moved => "글이 바뀌어 그대로 두었습니다".to_owned(),
-            Self::Empty => "고칠 글이 없습니다".to_owned(),
-            Self::Unreadable => "이 글은 고칠 수 없습니다".to_owned(),
-            Self::Refused => "입력란이 새 글을 받지 않아 그대로 두었습니다".to_owned(),
-            Self::Cut => "글이 입력란에 다 들어가지 않아 그대로 두었습니다".to_owned(),
-            Self::Unanswered => "앱이 답하지 않습니다. 다시 눌러 주세요".to_owned(),
-            Self::Unsure => "글이 바뀌었는지 확인하지 못했습니다".to_owned(),
-            Self::Turned => "화면이 바뀌어 지시를 버렸습니다".to_owned(),
-            Self::NoWriter => "이런 지시는 앱에서 모델을 받으면 됩니다".to_owned(),
-            Self::TooLong => format!("{}자까지 고칠 수 있습니다", rewrite::LONGEST),
-            Self::Unchanged => "모델이 바꿀 것이 없다고 답했습니다".to_owned(),
-            Self::Late => "오래 걸려서 멈췄습니다".to_owned(),
+            Self::Silent => fixing::heard_nothing().to_owned(),
+            Self::Unread => fixing::say_it_like().to_owned(),
+            Self::Missing(what) => fixing::not_found(what),
+            Self::Repeated(count) => fixing::in_many_places(*count),
+            Self::Moved => fixing::text_moved().to_owned(),
+            Self::Empty => fixing::no_text().to_owned(),
+            Self::Unreadable => fixing::unreadable().to_owned(),
+            Self::Refused => fixing::field_refused().to_owned(),
+            Self::Cut => fixing::field_full().to_owned(),
+            Self::Unanswered => fixing::app_silent().to_owned(),
+            Self::Unsure => fixing::unsure().to_owned(),
+            Self::Turned => fixing::screen_turned().to_owned(),
+            Self::NoWriter => fixing::needs_writer().to_owned(),
+            Self::TooLong => fixing::too_long(rewrite::LONGEST),
+            Self::Unchanged => fixing::nothing_to_change().to_owned(),
+            Self::Late => fixing::took_too_long().to_owned(),
             Self::Failed(why) => why.clone(),
-            Self::Nothing => "되돌릴 것이 없습니다".to_owned(),
+            Self::Nothing => fixing::nothing_to_undo().to_owned(),
             Self::Told => String::new(),
         }
     }
@@ -251,7 +248,8 @@ impl Fixed {
             change,
             swap,
             undo,
-            summary: format!("다시 받아씀({label})"),
+            summary: fixing::transcribed_again(label),
+            // 화면에 나오지 않고, 다음 지시를 읽을 때 앞의 지시로 쓴다.
             said: format!("다시 받아쓰기({label})"),
         })
     }
@@ -469,15 +467,12 @@ impl Fixing {
 }
 
 fn summary(instruction: &Instruction, count: usize) -> String {
-    let places = if count > 1 { format!(" {count}곳") } else { String::new() };
     match instruction {
-        Instruction::Replace { to, .. } => {
-            format!("{to}{}{places} 바꿈", fit_josa(to, "로").unwrap_or("로".to_owned()))
-        }
-        Instruction::Remove(what) => format!("{what}{places} 뺌"),
-        Instruction::Each(_) => format!("{count}곳 바꿈"),
-        Instruction::Clear => "지움".to_owned(),
-        Instruction::Undo => "되돌림".to_owned(),
+        Instruction::Replace { to, .. } => fixing::changed_to(to, count),
+        Instruction::Remove(what) => fixing::removed(what, count),
+        Instruction::Each(_) => fixing::changed_places(count),
+        Instruction::Clear => fixing::cleared().to_owned(),
+        Instruction::Undo => fixing::undone().to_owned(),
     }
 }
 
