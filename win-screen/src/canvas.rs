@@ -56,7 +56,7 @@ impl Canvas {
         self.paint(&sheet.bitmap, background)
     }
 
-    fn paint(&mut self, target: &ID2D1Bitmap1, background: Color) -> Result<()> {
+    pub(crate) fn paint(&mut self, target: &ID2D1Bitmap1, background: Color) -> Result<()> {
         self.fonts.turn();
         Pen::draw(&mut self.tools, &mut self.fonts, &self.layers, target, background, |pen| pen.layer(ROOT))
     }

@@ -168,6 +168,17 @@ impl Scroll {
         true
     }
 
+    /// 마우스 휠로 `by`만큼 옮긴다. 앞에서 굴린 것이 아직 가는 중이면 남은 거리에 더한다.
+    pub fn wheel(&mut self, by: f32, now: Time) {
+        const LENGTH: Duration = Duration::from_millis(180);
+        let left = self.fling.filter(|_| self.moves(now)).map_or(0.0, |fling| fling.from + fling.far - self.at(now));
+        self.stop(now);
+        // 방향을 바꾸면 가던 것은 그만둔다.
+        let far = if left * by > 0.0 { left + by } else { by };
+        let far = (self.at + far).clamp(0.0, self.last) - self.at;
+        self.fling = (far != 0.0).then_some(Fling { from: self.at, far, start: now, length: LENGTH });
+    }
+
     pub fn jump(&mut self, to: f32) {
         (self.at, self.fling, self.run) = (to.clamp(0.0, self.last), None, None);
     }
@@ -228,6 +239,30 @@ mod tests {
         list.set_last(100_000.0);
         list.jump(1_000.0);
         list
+    }
+
+    #[test]
+    fn turning_the_wheel_again_adds_to_what_is_left() {
+        let mut list = list();
+        list.wheel(100.0, ms(0));
+        assert!((list.at(ms(0)) - 1_000.0).abs() < 0.01);
+        list.wheel(100.0, ms(60));
+        assert!((list.at(ms(1_000)) - 1_200.0).abs() < 0.5, "{}", list.at(ms(1_000)));
+        assert!(!list.moves(ms(1_000)));
+        // 반대로 굴리면 가던 것을 마저 가지 않는다.
+        list.wheel(300.0, ms(1_000));
+        let turned = list.at(ms(1_050));
+        list.wheel(-100.0, ms(1_050));
+        assert!((list.at(ms(2_000)) - (turned - 100.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_wheel_stops_at_the_ends() {
+        let mut list = list();
+        list.wheel(-5_000.0, ms(0));
+        assert_eq!(list.at(ms(1_000)), 0.0);
+        list.wheel(-100.0, ms(1_000));
+        assert!(!list.moves(ms(1_000)));
     }
 
     #[test]

@@ -22,10 +22,11 @@ use windows::{
 };
 
 /// Direct2D의 단위를 px과 같게 하는 dpi. 화면이 이미 배율을 곱한 자리를 준다.
-const PLAIN: f32 = 96.0;
+pub(crate) const PLAIN: f32 = 96.0;
 
 /// 그리는 장치. 만든 스레드에서만 쓴다.
 pub struct Gpu {
+    pub(crate) device: IDXGIDevice,
     pub(crate) factory: ID2D1Factory1,
     pub(crate) context: ID2D1DeviceContext,
     /// 그리는 도중에 모양을 따로 그릴 때 쓴다.
@@ -58,12 +59,12 @@ impl Gpu {
             D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, version, Some(&mut device), None, None)?;
             let device: IDXGIDevice = device.expect("the call succeeded").cast()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let device = factory.CreateDevice(&device)?;
-            let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let aside = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let painter = factory.CreateDevice(&device)?;
+            let context = painter.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let aside = painter.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             context.SetDpi(PLAIN, PLAIN);
             aside.SetDpi(PLAIN, PLAIN);
-            Ok(Self { factory, context, aside })
+            Ok(Self { device, factory, context, aside })
         }
     }
 

@@ -144,7 +144,7 @@ fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let folder = Path::new(arguments.first().expect("the first argument is a folder"));
     let only = arguments.get(1).map_or("", String::as_str);
-    let family = arguments.get(2).map_or("Segoe UI", String::as_str);
+    let family = arguments.get(2).map_or(verbatim_win_screen::family()?, String::as_str);
     std::fs::create_dir_all(folder).expect("the folder can be made");
     // SAFETY: 프로그램이 끝날 때까지 연다.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
