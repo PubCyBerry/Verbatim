@@ -18,7 +18,10 @@ use std::{
 use common::{Case, relative_error};
 use verbatim_nn::{
     audio::{Mel, MelConfig},
-    cohere::{Boundary, Config, Ctc, DECODER, Encoder, ExternalEncoder, Labels, Options, Output, Scores, Session},
+    cohere::{
+        Boundary, Config, Ctc, DECODER, Encoder, External, ExternalDecoder, ExternalEncoder, Labels, Options, Output,
+        Scores, Session,
+    },
     decoder::Decoder,
     draft::Previous,
     generate::{Limits, Model, Pools, Stop, generate},
@@ -238,6 +241,141 @@ fn the_gpu_encoder_gives_the_same_values() {
         ];
         println!("{}: relative errors {errors:.4?}", case.name());
         assert!(errors.iter().all(|&error| error < 0.03));
+    }
+}
+
+/// GPU의 decoder가 기준과 같은 토큰을 고르고, 토큰을 한 번에 넣어도 하나씩 넣은 것과 같은 토큰을 고르는지 본다.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs model files"]
+fn the_gpu_decoder_gives_the_same_tokens() {
+    use verbatim_nn::{
+        cohere::load_gpu_decoder,
+        gpu::{D3d12, adapters},
+    };
+    let mut pool = Pool::new(THREADS);
+    for case in cohere_cases() {
+        let gguf = Gguf::open(&case.model).unwrap();
+        let config = Config::load(&gguf).unwrap();
+        let gpu = adapters().unwrap().first().map_or_else(D3d12::software, D3d12::new).unwrap();
+        let mut decoder = load_gpu_decoder(gpu, &gguf, &mut pool).unwrap();
+        let prompt = config.prompt(Some(&case.language), case.style).unwrap();
+        decoder.start(&case.floats("dec.enc_out")).unwrap();
+        let vocab = config.decoder.vocab;
+        let reference = case.floats("dec.forced.logits_raw");
+        let expected: Vec<u32> = reference.chunks_exact(vocab).map(argmax).collect();
+        let text = &expected[prompt.len() - 1..expected.len() - 1];
+        let sequence = [&prompt[..], text].concat();
+
+        let (mut together, mut logits, mut worst) = (Vec::new(), Vec::new(), 0f32);
+        for (tokens, reference) in sequence.chunks(16).zip(reference.chunks(16 * vocab)) {
+            decoder.advance(tokens, 0, &mut together, &mut logits).unwrap();
+            let errors = logits.iter().zip(reference).map(|(own, reference)| (own - reference).abs());
+            worst = errors.fold(worst, f32::max);
+        }
+        assert_eq!(together[prompt.len() - 1..], expected[prompt.len() - 1..], "{}", case.name());
+        let mut one_by_one = Vec::new();
+        decoder.truncate(0);
+        for token in &sequence {
+            decoder.advance(&[*token], 0, &mut one_by_one, &mut logits).unwrap();
+        }
+        assert_eq!(one_by_one, together, "{}", case.name());
+        // 앞부분만 남기고 이어도 같다. 앞의 결과는 구하지 않는다.
+        decoder.truncate(prompt.len());
+        let mut rest = Vec::new();
+        decoder.advance(text, text.len() - 1, &mut rest, &mut logits).unwrap();
+        assert_eq!(rest, [config.decoder.end]);
+        println!("{}: {} tokens, largest error {worst:.3}", case.name(), sequence.len());
+    }
+}
+
+/// 정한 횟수만큼 계산하고 실패하는 decoder. 그 전까지는 CPU의 decoder로 계산한다.
+struct FailingDecoder {
+    decoder: Decoder,
+    pool: Pool,
+    /// 실패하기 전에 시작하는 횟수와 계산하는 횟수.
+    starts: usize,
+    left: usize,
+}
+
+impl ExternalDecoder for FailingDecoder {
+    fn start(&mut self, encoded: &[f32]) -> verbatim_nn::Result<()> {
+        self.starts = self.starts.checked_sub(1).ok_or("the device is lost")?;
+        self.decoder.start(&mut self.pool, &mut encoded.to_vec());
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        tokens: &[u32],
+        from: usize,
+        best: &mut Vec<u32>,
+        logits: &mut Vec<f32>,
+    ) -> verbatim_nn::Result<()> {
+        self.left = self.left.checked_sub(1).ok_or("the device is lost")?;
+        best.extend_from_slice(self.decoder.advance(&mut self.pool, tokens, None, from));
+        // 한 번에 넣는 토큰은 점수가 남는 수를 넘지 않는다.
+        *logits = (0..tokens.len() - from).flat_map(|index| self.decoder.logits(index)).copied().collect();
+        Ok(())
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.decoder.truncate(len);
+    }
+
+    fn trim(&mut self) {
+        self.decoder.trim();
+    }
+}
+
+/// 어디에서 실패해도 CPU만 쓴 것과 글, 단어의 시각, 고른 언어, 헷갈린 낱말이 같다.
+#[test]
+#[ignore = "needs model files"]
+fn the_cpu_takes_over_when_the_external_decoder_fails() {
+    let cases = cohere_cases();
+    let case = cases.iter().find(|case| case.language == "ko" && case.text().contains("동굴만큼")).unwrap();
+    let gguf = Gguf::open(&case.model).unwrap();
+    let config = Config::load(&gguf).unwrap();
+    let mut pool = Pool::new(THREADS);
+    let languages = ["ko", "en"].map(String::from);
+    let go = AtomicBool::new(false);
+    // 모델이 헷갈리지 않은 음성이라, 한 낱말에 아는 말을 주어 견줄 것을 만든다.
+    let known = |word: &str| if word == "동굴만큼" { vec!["동물만큼".to_owned()] } else { Vec::new() };
+    for language in [Some("ko"), None] {
+        let options = Options {
+            language,
+            candidates: if language.is_none() { &languages } else { &[] },
+            split: false,
+            said: "",
+            said_samples: 0,
+            style: case.style,
+            words: true,
+        };
+        let mut cpu = Session::open(&case.model, THREADS, None, None).unwrap();
+        let expected = cpu.transcribe(&case.pcm(), &options, &go).unwrap();
+        assert_eq!(expected.text, case.text());
+        assert_eq!(expected.chosen.is_some(), language.is_none());
+        let doubts = cpu.doubts(&expected.text, &known, &go);
+        assert!(!expected.words.is_empty() && !doubts.is_empty());
+        // 시작하면서, 처음 계산하면서, 글을 쓰는 도중에, 글을 다 쓴 뒤에 실패한다.
+        for (starts, left) in [(0, 0), (1, 0), (1, 1), (1, 7), (1, usize::MAX)] {
+            let decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
+            let failing = FailingDecoder { decoder, pool: Pool::new(THREADS), starts, left };
+            let external = External { encoder: None, decoder: Some(Box::new(failing)) };
+            let mut session = Session::open_on(&case.model, THREADS, external, None).unwrap();
+            let result = session.transcribe(&case.pcm(), &options, &go).unwrap();
+            let what = format!("{language:?} after {starts} starts and {left} passes");
+            assert_eq!((&result.text, &result.words), (&expected.text, &expected.words), "{what}");
+            assert_eq!(result.chosen, expected.chosen, "{what}");
+            assert_eq!(session.doubts(&result.text, &known, &go), doubts, "{what}");
+            let failures: &[&str] = if left == usize::MAX { &[] } else { &["external decoder: the device is lost"] };
+            assert_eq!(result.failures, failures, "{what}");
+            // 그 뒤로는 CPU에서 하고 실패를 다시 적지 않는다.
+            if left != usize::MAX {
+                let result = session.transcribe(&case.pcm(), &options, &go).unwrap();
+                assert_eq!((result.text, result.failures.len()), (case.text(), 0), "{what}");
+            }
+        }
     }
 }
 

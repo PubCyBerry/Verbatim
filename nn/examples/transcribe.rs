@@ -6,7 +6,7 @@
 //!   --runs <n>                    repeat and report the median (default 5)
 //!   --partials <step_ms>          transcribe growing prefixes first, like the app does while listening
 //!   --encoded                     read the encoder output from dec.enc_out.f32 instead of running the encoder
-//!   --gpu <number|software>       run the encoder on a GPU of this PC (see the `gpu` example), Windows only
+//!   --gpu <number|software>       run the model on a GPU of this PC (see the `gpu` example), Windows only
 //!   --memory                      print the size of each part and the memory of the process
 //!   --store <dir>                 keep the packed weights in this folder and read them from there
 //!   --words                       also print the word timestamps
@@ -16,7 +16,7 @@ use std::{env, fs, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 use verbatim_nn::{
     Result,
-    cohere::{ExternalEncoder, Options, Output, Session, Style},
+    cohere::{External, ExternalEncoder, Options, Output, Session, Style},
     kernels::cpu,
     transcript::Transcript,
 };
@@ -47,13 +47,13 @@ fn main() -> Result<()> {
     };
     let on_gpu = options.iter().position(|option| option == "--gpu");
     let external = match on_gpu {
-        Some(at) => Some(gpu(Path::new(model), options.get(at + 1).ok_or("missing GPU")?, threads.parse()?)?),
-        None => recorded,
+        Some(at) => gpu(Path::new(model), options.get(at + 1).ok_or("missing GPU")?, threads.parse()?)?,
+        None => External { encoder: recorded, decoder: None },
     };
     let store = options.iter().position(|option| option == "--store").map(|at| options.get(at + 1));
     let store = store.map(|dir| dir.ok_or("missing folder")).transpose()?;
     let started = Instant::now();
-    let mut session = Session::open(Path::new(model), threads.parse()?, external, store.map(Path::new))?;
+    let mut session = Session::open_on(Path::new(model), threads.parse()?, external, store.map(Path::new))?;
     println!("opened in {:.0} ms, {} kernels", ms(started), cpu().name);
     if let Some(unsaved) = session.unsaved() {
         let started = Instant::now();
@@ -122,26 +122,29 @@ fn main() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn gpu(model: &Path, which: &str, threads: usize) -> Result<Box<dyn ExternalEncoder>> {
+fn gpu(model: &Path, which: &str, threads: usize) -> Result<External> {
     use verbatim_nn::{
-        cohere::GpuEncoder,
+        cohere::{GpuEncoder, load_gpu_decoder},
         gguf::Gguf,
         gpu::{D3d12, Gpu, adapters},
         kernels::Pool,
     };
-    let device = match which {
-        "software" => D3d12::software()?,
-        number => D3d12::new(adapters()?.get(number.parse::<usize>()?).ok_or("no such GPU")?)?,
+    let open = || match which {
+        "software" => D3d12::software(),
+        number => D3d12::new(adapters()?.get(number.parse::<usize>()?).ok_or("no such GPU")?),
     };
+    let device = open()?;
     let (name, before) = (device.name().to_owned(), device.room()?);
     let started = Instant::now();
-    let encoder = GpuEncoder::load(device, &Gguf::open(model)?, &mut Pool::new(threads))?;
+    let (gguf, mut pool) = (Gguf::open(model)?, Pool::new(threads));
+    let encoder = GpuEncoder::load(device, &gguf, &mut pool)?;
+    let decoder = load_gpu_decoder(open()?, &gguf, &mut pool)?;
     println!("{name}: loaded in {:.0} ms, {} MiB were free", ms(started), before >> 20);
-    Ok(Box::new(encoder))
+    Ok(External { encoder: Some(Box::new(encoder)), decoder: Some(Box::new(decoder)) })
 }
 
 #[cfg(not(windows))]
-fn gpu(_: &Path, _: &str, _: usize) -> Result<Box<dyn ExternalEncoder>> {
+fn gpu(_: &Path, _: &str, _: usize) -> Result<External> {
     Err("GPUs are only used on Windows".into())
 }
 

@@ -1,9 +1,9 @@
-//! encoder를 GPU에서 실행한다. 계산하는 순서와 값의 배치는 CPU의 `encoder.rs`와 같다.
+//! encoder와 decoder를 GPU에서 실행한다. 계산하는 순서와 값의 배치는 CPU의 `encoder.rs`와 같다.
 //!
 //! mel을 한 번 올리고 결과만 읽어 온다. 중간값은 모두 GPU에 있다.
 
 use super::{
-    Boundary, Ctc, ExternalEncoder, Output,
+    Boundary, Ctc, DECODER, ExternalDecoder, ExternalEncoder, Output,
     config::{Config, EncoderConfig, SUBSAMPLING, encoder_frames},
     encoder::{kernel_of, taps_of},
 };
@@ -11,7 +11,7 @@ use crate::{
     Result,
     attention::Rope,
     gguf::Gguf,
-    gpu::{Gpu, Inputs, Matrix, ops, ops::Place},
+    gpu::{Gpu, GpuDecoder, Inputs, Matrix, ops, ops::Place},
     kernels::Pool,
 };
 
@@ -342,5 +342,31 @@ where
         }
         self.space = Some(space);
         Ok(true)
+    }
+}
+
+/// 모델 파일의 decoder를 GPU에 올린다.
+pub fn load_gpu_decoder<G: Gpu>(gpu: G, gguf: &Gguf, pool: &mut Pool) -> Result<GpuDecoder<G>> {
+    GpuDecoder::load(gpu, gguf, &Config::load(gguf)?.decoder, &DECODER, pool)
+}
+
+impl<G: Gpu + Send> ExternalDecoder for GpuDecoder<G>
+where
+    G::Buffer: Send,
+{
+    fn start(&mut self, encoded: &[f32]) -> Result<()> {
+        self.start(encoded)
+    }
+
+    fn advance(&mut self, tokens: &[u32], from: usize, best: &mut Vec<u32>, logits: &mut Vec<f32>) -> Result<()> {
+        self.advance(tokens, from, best, logits)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.truncate(len);
+    }
+
+    fn trim(&mut self) {
+        self.trim();
     }
 }
