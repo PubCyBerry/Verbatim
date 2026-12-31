@@ -1004,9 +1004,13 @@ impl Keyboard {
     }
 
     fn compare(&mut self) {
-        if let Some(before) = self.input.near() {
-            self.stale |= !self.typing.is_at(&before);
+        let Some(before) = self.input.near() else { return };
+        if let Some(edits) = self.typing.trim_late(&before) {
+            self.stale = false;
+            self.write(edits);
+            return;
         }
+        self.stale |= !self.typing.is_at(&before);
     }
 
     /// 밀린 커서 알림 하나를 받는다.
