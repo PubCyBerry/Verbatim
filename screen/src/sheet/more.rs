@@ -1,6 +1,7 @@
 //! 기록의 "더 보기"를 누르면 열리는 패널의 내용. 기록 하나를 통째로 바꾸는 일을 모아 둔다.
 
 use verbatim_core::{
+    catalog::DIARIZER,
     haptic::Haptic,
     ipc::Command,
     paint::{Icon, Rect},
@@ -24,6 +25,9 @@ use crate::{
 
 /// 뒷부분이 이보다 길면(ms) 자르기 전에 묻는다.
 const LONG: u64 = 5 * 60_000;
+
+/// 한 사람만 말한 것으로 나온 녹음이 이보다 길면(ms) 화자를 다시 나눠 볼 수 있게 한다.
+const ALONE: u64 = 60_000;
 
 pub struct More {
     record: u64,
@@ -68,6 +72,14 @@ impl Body for More {
         if !self.listed && again::possible(self.record, data) {
             lines.push(("again", Icon::Mic, "녹음으로 다시 받아쓰기", "처음부터 다시 받아써 새 기록을 만듭니다"));
         }
+        if !self.listed && divides(self.record, data) {
+            let note = "녹음을 처음부터 다시 듣습니다. 목소리가 비슷한 두 사람은 한 사람으로 남을 수 있습니다";
+            lines.push(("divide", Icon::People, "화자 다시 나누기", note));
+        }
+        if !self.listed && data.record.as_ref().is_some_and(|r| r.id == self.record && r.divided.is_some()) {
+            let note = "그 뒤에 바꾼 화자와 이름도 그전으로 돌아갑니다";
+            lines.push(("undivide", Icon::Undo, "화자를 나누기 전으로 되돌리기", note));
+        }
         if !letter(self.record, data).is_empty() {
             if self.listed {
                 lines.push(("copy", Icon::Copy, "글 복사", ""));
@@ -103,6 +115,17 @@ impl Body for More {
             "same" => vec![Act::Do(Order::Ask(Command::FindSpellings(record))), Act::Back],
             "untidy" => {
                 vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::UndoTidy(record))), Act::Back]
+            }
+            // 오래 걸린다. 진행은 기록의 위에 보인다.
+            "divide" if data.state.importing.is_some() => {
+                let text = "받아쓰고 있는 파일이 끝난 뒤에 다시 눌러 주세요".to_owned();
+                vec![Act::Back, Act::Notice { text, undo: None }]
+            }
+            "divide" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::DivideAgain(record))), Act::Back]
+            }
+            "undivide" => {
+                vec![Act::Do(Order::Feel(Haptic::Tick)), Act::Do(Order::Ask(Command::UndoDivide(record))), Act::Back]
             }
             "again" => std::iter::once(Act::Back).chain(again::ask(record, data)).collect(),
             "copy" => {
@@ -153,6 +176,16 @@ impl Body for More {
             _ => Vec::new(),
         }
     }
+}
+
+/// 화자를 다시 나눌 수 있는 기록인지 여부. 녹음이 있고 화자 구분 모델이 있어야 한다. 한 사람만 말한 것으로 나온
+/// 짧은 메모에는 권하지 않는다. 긴 녹음은 두 사람이 한 사람으로 합쳐졌을 수 있다.
+fn divides(record: u64, data: &Data) -> bool {
+    let (segments, _) = data.source(record);
+    let known = segments.iter().any(|segment| !segment.heard().is_empty());
+    let one = known && Cast::of(segments).is_empty();
+    let tape_ms = data.tape_ms(record);
+    tape_ms > 0 && data.state.model(DIARIZER).file.installed && (!one || tape_ms > ALONE)
 }
 
 /// 다른 앱으로 보내는 글. 받아쓴 글이 없으면 비어 있다.

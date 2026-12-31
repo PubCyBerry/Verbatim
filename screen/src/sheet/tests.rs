@@ -413,6 +413,57 @@ fn an_npu_file_that_is_not_used_can_be_deleted() {
     }
 }
 
+/// 녹음이 있고 화자가 둘 이상일 수 있는 기록에서만 화자를 다시 나눈다. 끝나면 되돌릴 수 있다.
+#[test]
+fn the_speakers_of_a_recording_are_divided_again() {
+    let lines = |record: Record| {
+        let mut state = state();
+        state.model_mut(catalog::DIARIZER).file.installed = true;
+        let mut rig = Rig::new(Window::More(RECORD), state, SHAPE, 1.0);
+        rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+        rig.settle();
+        rig
+    };
+    let turn = |speaker, start_ms| SpeakerTurn { speaker, start_ms, end_ms: start_ms + 2_000 };
+    let segment = |id, turns| Segment {
+        id,
+        state: SegmentState::Done,
+        text: "네.".to_owned(),
+        turns,
+        audio_ms: 4_000,
+        ..Segment::default()
+    };
+    let kept = |turns: Vec<SpeakerTurn>| Record {
+        id: RECORD,
+        tape_ms: 4_000,
+        segments: vec![segment(0, turns)],
+        ..Record::default()
+    };
+    let offers = |rig: &Rig, name: &str| rig.names().iter().any(|known| known.starts_with(name));
+    const DIVIDE: &str = "화자 다시 나누기";
+    let two = kept(vec![turn(1, 0), turn(2, 2_000)]);
+    assert!(offers(&lines(two.clone()), DIVIDE));
+    assert!(offers(&lines(kept(Vec::new())), DIVIDE), "nobody knows how many people spoke");
+    // 한 사람으로 나온 짧은 메모에는 없고, 1분이 넘는 녹음에는 있다.
+    let alone = |tape_ms| Record { tape_ms, ..kept(vec![turn(1, 0)]) };
+    assert!(!offers(&lines(alone(60_000)), DIVIDE) && offers(&lines(alone(60_001)), DIVIDE));
+    assert!(!offers(&lines(Record { tape_ms: 0, ..two.clone() }), DIVIDE));
+
+    let mut rig = lines(two.clone());
+    let name = rig.names().into_iter().find(|name| name.starts_with(DIVIDE)).unwrap();
+    rig.tap(&name);
+    rig.settle();
+    assert_eq!(asked(&mut rig), [Command::DivideAgain(RECORD)]);
+    rig.screen.apply(Event::Divided { record: RECORD, people: Some((3, 2)) }, rig.now);
+    rig.settle();
+    assert!(rig.texts().contains(&"화자가 2명이 됐습니다".to_owned()));
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::UndoDivide(RECORD)]);
+    let mut divided = two;
+    assert!(divided.divide(vec![(0, vec![turn(1, 0), turn(1, 2_000)])]).is_some());
+    assert!(offers(&lines(divided), "화자를 나누기 전으로 되돌리기"));
+}
+
 #[test]
 fn a_model_without_an_encoder_for_this_device_only_tells_so() {
     let model = catalog::Model::by_id("2b-q4_k_m").unwrap();

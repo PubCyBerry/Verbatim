@@ -33,7 +33,7 @@ use crate::{
 const MISSING: &str = "고른 음성 모델이 기기에 없습니다";
 
 /// 처음부터 끝까지 읽는 녹음 파일.
-struct Recorded {
+pub(super) struct Recorded {
     file: File,
     /// 아직 읽지 않은 샘플의 수.
     left: u64,
@@ -42,7 +42,7 @@ struct Recorded {
 }
 
 impl Recorded {
-    fn open(path: &Path, samples: u64) -> io::Result<Self> {
+    pub(super) fn open(path: &Path, samples: u64) -> io::Result<Self> {
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(WAV_HEADER as u64))?;
         Ok(Self { file, left: samples, length_ms: samples_to_ms(samples as usize), ended: None })

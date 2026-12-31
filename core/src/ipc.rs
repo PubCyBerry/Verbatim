@@ -146,6 +146,11 @@ pub enum Command {
     /// 이 기록에서 마지막으로 한 [`Command::TidyRecord`]를 되돌린다. 그 뒤에 글이나 화자를 바꾼 구간은 그대로 둔다. 끝나면
     /// [`Event::Notice`]로 알린다.
     UndoTidy(u64),
+    /// 이 기록의 녹음을 처음부터 다시 듣고 화자를 새로 나눈다. 오래 걸리므로 진행을 [`Importing`](crate::import::Importing)으로 보이고,
+    /// [`Self::StopImport`]로 멈춘다. 끝나면 [`Event::Divided`]로 알린다.
+    DivideAgain(u64),
+    /// 이 기록에서 마지막으로 한 [`Self::DivideAgain`]을 되돌린다.
+    UndoDivide(u64),
     /// 사전에 단어를 넣거나, 원래 `word`였던 단어를 고친다.
     SaveWord {
         word: Option<String>,
@@ -231,6 +236,11 @@ pub enum Event {
     Spellings {
         record: u64,
         groups: Vec<Spellings>,
+    },
+    /// 화자를 다시 나눴다. `people`은 나누기 전과 뒤의 사람 수이고, 바뀐 것이 없으면 `None`이다. [`Command::UndoDivide`]로 되돌릴 수 있다.
+    Divided {
+        record: u64,
+        people: Option<(usize, usize)>,
     },
     /// 기록을 다시 정리했다. `places`는 보이는 글에서 달라진 곳의 수.
     Tidied {

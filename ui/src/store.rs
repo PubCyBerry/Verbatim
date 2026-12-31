@@ -145,6 +145,7 @@ impl Store {
             | Event::Fixed { .. }
             | Event::Trimmed { .. }
             | Event::Tidied { .. }
+            | Event::Divided { .. }
             | Event::Written { .. } => {}
             Event::Dictionary(dictionary) => self.dictionary.set(dictionary),
             Event::Phrases(phrases) => self.phrases.set(phrases),

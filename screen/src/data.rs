@@ -241,6 +241,7 @@ impl Data {
             | Event::Spellings { .. }
             | Event::SpellingsFixed(_)
             | Event::Tidied { .. }
+            | Event::Divided { .. }
             | Event::Notice(_)
             | Event::Look(_)
             | Event::Back

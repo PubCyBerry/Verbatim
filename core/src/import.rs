@@ -29,10 +29,13 @@ pub struct Importing {
     /// [`Origin::name`].
     pub name: String,
     pub step: Step,
-    /// 받아쓴 길이.
+    /// 받아쓴 길이. 화자만 다시 나누고 있으면 들은 길이다.
     pub done_ms: u64,
     /// 파일의 길이. 아직 모르면 0.
     pub total_ms: u64,
+    /// 받아쓰지 않고, 이미 있는 기록의 화자만 녹음에서 다시 구하는지 여부.
+    #[serde(default)]
+    pub dividing: bool,
 }
 
 /// 음성 파일로 지금 하는 일.

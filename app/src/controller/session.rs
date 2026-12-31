@@ -1271,6 +1271,7 @@ impl Controller {
     ///
     /// 지운 받아쓰기는 `trashed`에 남긴다. 돌려준 lock은 기록 파일을 지울 때까지 잡고 있어야 한다. 먼저 놓으면 새 기록에 덧붙인 글까지 지울 수 있다.
     fn forget(&self, deleted: impl Fn(u64) -> bool) -> MutexGuard<'_, Sessions> {
+        self.stop_dividing(&deleted);
         let engine = self.engine.read().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         sessions.trashed = None;
@@ -1641,6 +1642,13 @@ impl Controller {
 
     /// 기록의 화자를 `edit`로 바꾸거나 되돌린다. 바꾸지 못했으면 `edit`가 false를 돌려준다.
     pub(super) fn move_speaker(&self, id: u64, edit: impl Fn(&mut Record) -> bool) {
+        if self.edit_speakers(id, edit) == Some(false) {
+            self.view.notice("글이 바뀌어 화자를 바꾸지 못했습니다");
+        }
+    }
+
+    /// 기록 `id`의 화자를 `edit`으로 바꾸고, 바뀌었는지 돌려준다. 저장하지 못했으면 알리고 `None`이다.
+    fn edit_speakers(&self, id: u64, edit: impl Fn(&mut Record) -> bool) -> Option<bool> {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         let live = sessions.live.as_ref().is_some_and(|live| live.record.id == id);
@@ -1688,14 +1696,40 @@ impl Controller {
                         self.show_records();
                     }
                     Ok(_) => {}
-                    Err(e) => return self.cannot_save("바꾼 화자", "공간을 비운 뒤 다시 바꿔 주세요", &e),
+                    Err(e) => {
+                        self.cannot_save("바꾼 화자", "공간을 비운 뒤 다시 바꿔 주세요", &e);
+                        return None;
+                    }
                 }
                 changed
             }
         };
-        if !changed {
-            self.view.notice("글이 바뀌어 화자를 바꾸지 못했습니다");
-        }
+        Some(changed)
+    }
+
+    /// 기록 `id`에 녹음에서 다시 구한 화자를 넣는다. 사람 수가 몇 명에서 몇 명이 되었는지 돌려주고, 바뀐 것이 없으면 안쪽이
+    /// `None`이다. 저장하지 못했으면 알리고 바깥쪽이 `None`이다.
+    pub(super) fn put_speakers(&self, id: u64, found: &Found) -> Option<Option<(usize, usize)>> {
+        let people = Cell::new(None);
+        self.edit_speakers(id, |record| {
+            people.set(record.divide(found.clone()));
+            people.get().is_some()
+        })?;
+        Some(people.get())
+    }
+
+    /// 기록 `id`의 지금 구간. 지웠으면 비어 있다.
+    pub(super) fn segments_of(&self, id: u64) -> Vec<Segment> {
+        let open = {
+            let sessions = self.sessions.lock().unwrap();
+            sessions.all().find(|d| d.record.id == id).map(|d| d.record.segments.clone())
+        };
+        open.or_else(|| Some(self.records.lock().unwrap().load(id)?.segments)).unwrap_or_default()
+    }
+
+    /// 말하고 있거나, 말한 글에 할 일이 남았는지 여부.
+    pub(super) fn is_dictating(&self) -> bool {
+        self.sessions.lock().unwrap().all().any(|d| !d.reading && d.busy())
     }
 
     pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {

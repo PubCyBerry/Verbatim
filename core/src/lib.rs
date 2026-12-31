@@ -13,6 +13,7 @@ pub mod clip;
 pub mod compare;
 pub mod device;
 pub mod dictionary;
+pub mod divide;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 pub mod ending;

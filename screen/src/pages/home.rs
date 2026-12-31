@@ -198,6 +198,7 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
                 Step::Copying => "가져오는 중".to_owned(),
                 Step::Opening => "모델 여는 중".to_owned(),
                 Step::Splitting => "화자 나누는 중".to_owned(),
+                _ if file.dividing => format!("화자 나누는 중 {}%", file.percent()),
                 Step::Writing | Step::Resting => format!("받아쓰는 중 {}%", file.percent()),
             };
             (name, Act::Own("file", file.record))

@@ -46,7 +46,7 @@ use crate::{
 const FIRST: i32 = 1 << 30;
 
 /// 말을 마친 뒤 이만큼은 쉰다. 음성 키보드는 최종 글을 받은 뒤에 정리를 맡기므로, 바로 이어 가면 언어 모델과 CPU를 다툰다.
-const AFTER_SPEECH: Duration = Duration::from_secs(1);
+pub(super) const AFTER_SPEECH: Duration = Duration::from_secs(1);
 
 /// 화자 구분 모델이 열리기를 기다리는 시간. 전사 모델을 먼저 열므로 그것을 여는 시간까지 넣는다.
 const OPENING: Duration = Duration::from_secs(30);
@@ -55,7 +55,7 @@ const OPENING: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_secs(10);
 
 /// 쉬는 동안 다시 해도 되는지 보는 간격.
-const GLANCE: Duration = Duration::from_millis(200);
+pub(super) const GLANCE: Duration = Duration::from_millis(200);
 
 /// 화자를 구하는 스레드가 이만큼(초쯤)보다 많이 밀리면 기다린다. 1초에 64 KB다.
 const UNHEARD: usize = 60;
@@ -529,7 +529,7 @@ impl Controller {
         let settings = self.view.settings();
         let length_ms = source.length_ms().unwrap_or(0);
         self.importer.last.store(record, Ordering::SeqCst);
-        let importing = Importing { record, name, step: Step::Writing, done_ms: 0, total_ms: length_ms };
+        let importing = Importing { record, name, step: Step::Writing, total_ms: length_ms, ..Importing::default() };
         self.view.update(|s| s.importing = Some(importing));
         spawn("verbatim-file", move || {
             let started = Instant::now();
@@ -621,7 +621,7 @@ impl Controller {
     /// 음성 파일을 멈춘다. 받아쓴 글은 남는다. 화자를 나누는 중이었으면 화자만 나누지 않는다.
     pub fn stop_import(&self) {
         // 글이 없는 기록은 화면이 닫으면서 들린 말이 없다고 알린다. 사용자가 멈춘 것이면 그렇게 말하지 않게 까닭을 먼저 보낸다.
-        let record = self.view.read(|s| s.importing.as_ref().map(|file| file.record));
+        let record = self.view.read(|s| s.importing.as_ref().filter(|file| !file.dividing).map(|file| file.record));
         if record.is_some_and(|id| self.imported(id).is_none_or(|record| record.segments.is_empty())) {
             self.view.notice("파일 받아쓰기를 멈췄습니다");
         }

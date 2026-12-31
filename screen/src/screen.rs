@@ -372,6 +372,15 @@ impl Screen {
             Event::Spellings { record, groups } if self.windows.is_empty() => {
                 self.run(vec![Act::Show(Window::Same { record: *record, groups: groups.clone() })], DOCK, now);
             }
+            Event::Divided { record, people } => {
+                let text = match people {
+                    None => "화자가 전과 같습니다".to_owned(),
+                    Some((before, after)) if before == after => "화자를 다시 나눴습니다".to_owned(),
+                    Some((_, after)) => format!("화자가 {after}명이 됐습니다"),
+                };
+                let undo = people.map(|_| Command::UndoDivide(*record));
+                self.notify(Notice { text, undo }, now);
+            }
             Event::Tidied { places: 0, .. } => {
                 self.notify(Notice { text: "달라진 곳이 없습니다".to_owned(), undo: None }, now);
             }

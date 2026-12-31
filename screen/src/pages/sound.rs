@@ -102,6 +102,7 @@ impl Ear {
         if let Some(file) = state.importing.as_ref().filter(|file| file.record == id) {
             let speakers = state.settings.diarize && state.model(catalog::DIARIZER).file.installed;
             let name = match origin {
+                _ if file.dividing => "화자 다시 나누는 중".to_owned(),
                 Some(origin) if origin.again.is_some() => "다시 받아쓰는 중".to_owned(),
                 // 이름이 없으면 음성 파일인지 녹음인지 기록을 받아야 안다. 그동안 자리만 비워 둔다.
                 None if file.name.is_empty() && data.record.as_ref().is_none_or(|record| record.id != id) => {
@@ -258,6 +259,7 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
         Sound::Importing { file, speakers } => {
             // 화자가 나뉘면 문단도 다시 나뉘므로 미리 알린다.
             let note = match file.step {
+                _ if file.dividing => "녹음을 처음부터 다시 듣습니다",
                 Step::Splitting => "화자를 나누는 중입니다",
                 _ => "화자는 끝난 뒤에 나눕니다",
             };
