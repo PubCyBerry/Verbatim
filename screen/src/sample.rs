@@ -11,6 +11,7 @@ use verbatim_core::{
     import::{Importing, Origin, Step},
     ipc::{Command, Event, Level},
     keyboard::Setup,
+    lessons::Lesson,
     phrases::Phrase,
     play::{Play, Playing},
     record::{Keep, Record, Source, Usage},
@@ -227,6 +228,7 @@ pub struct App {
     records: Vec<Record>,
     deleted: Option<Record>,
     dictionary: Vec<Entry>,
+    lessons: Vec<Lesson>,
     phrases: Vec<Phrase>,
     /// 지금 받아쓰고 있거나 방금 받아쓴 기록.
     current: Record,
@@ -269,6 +271,9 @@ impl App {
             records: records.into(),
             deleted: None,
             dictionary,
+            lessons: [("가운누리", "가온누리"), ("쿠버네티스", "Kubernetes"), ("안되요", "안돼요")]
+                .map(|(wrong, right)| Lesson::new(wrong, right))
+                .into(),
             phrases,
             current: Record::default(),
             reading: Record::default(),
@@ -280,7 +285,14 @@ impl App {
             Case::Fresh => {
                 let mut state = State::new(app.state.settings.clone());
                 (state.max_threads, state.keyboard) = (app.state.max_threads, Setup::Off);
-                app = Self { state, records: Vec::new(), dictionary: Vec::new(), phrases: Vec::new(), ..app };
+                app = Self {
+                    state,
+                    records: Vec::new(),
+                    dictionary: Vec::new(),
+                    lessons: Vec::new(),
+                    phrases: Vec::new(),
+                    ..app
+                };
             }
             Case::Opening => {
                 app.state.engine = Engine::Loading { model: catalog::DEFAULT, checking: true };
@@ -399,6 +411,7 @@ impl App {
             self.summaries(),
             self.usage(),
             Event::Dictionary(self.dictionary.clone()),
+            Event::Lessons(self.lessons.clone()),
             Event::Phrases(self.phrases.clone()),
         ]
     }
@@ -470,6 +483,14 @@ impl App {
             Command::ForgetWords => {
                 self.state.learned = false;
                 vec![self.state()]
+            }
+            Command::ForgetLesson { wrong, right } => {
+                self.lessons.retain(|lesson| lesson.wrong != wrong || lesson.right != right);
+                vec![Event::Lessons(self.lessons.clone())]
+            }
+            Command::RestoreLesson(lesson) => {
+                self.lessons.insert(0, lesson);
+                vec![Event::Lessons(self.lessons.clone())]
             }
             Command::Search(text) => {
                 let has = |record: &&Record| record.segments.iter().any(|segment| segment.text.contains(&text));

@@ -1,8 +1,8 @@
-use verbatim_core::ipc::Event;
+use verbatim_core::{ipc::Event, lessons::Lesson};
 
 use super::*;
 use crate::{
-    Next, PageName, Screen, Shape, Time, Touch, TouchKind,
+    Next, PageName, Screen, Shape, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
 };
 
@@ -55,8 +55,8 @@ fn an_empty_dictionary_says_what_it_is_for() {
 #[test]
 fn a_long_dictionary_makes_only_the_rows_near_the_screen() {
     let (screen, _) = shown((0..2_000).map(|i| entry(&format!("단어 {i}"), &[])).collect());
-    // 단어 말고 맨 아래에 있는 묶음의 제목과 버튼, 안내가 셋이다.
-    assert!(screen.nodes().len() < 33);
+    // 단어 말고 맨 아래에 있는 묶음의 제목과 버튼, 안내, 배운 말의 제목과 스위치다.
+    assert!(screen.nodes().len() < 36);
 }
 
 #[test]
@@ -105,4 +105,19 @@ fn a_dictionary_that_got_shorter_than_the_scrolled_place_shows_its_end() {
     screen.apply(Event::Dictionary(entries(50)), Time::from_millis(now));
     screen.frame(Time::from_millis(now), &mut stage);
     assert!(has(&screen, "단어 49."));
+}
+
+#[test]
+fn a_learned_word_is_forgotten_at_once_and_can_be_brought_back() {
+    let lesson = Lesson::new("가운누리", "가온누리");
+    let mut data = data(Vec::new());
+    data.apply(&Event::Lessons(vec![lesson.clone()]));
+    let mut page = Dictionary::default();
+    let acts = page.act("forget", 0, &data, Time::ZERO);
+    let forget = Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() };
+    assert_eq!(acts[0], Act::Do(Order::Ask(forget)));
+    assert!(matches!(&acts[1], Act::Notice { undo: Some(Command::RestoreLesson(back)), .. } if *back == lesson));
+    assert_eq!(page.act("forget", 1, &data, Time::ZERO), []);
+    let acts = page.act("row", 1, &data, Time::ZERO);
+    assert!(format!("{acts:?}").contains("Lessons(false)"), "{acts:?}");
 }

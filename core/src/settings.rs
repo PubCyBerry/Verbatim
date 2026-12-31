@@ -77,6 +77,8 @@ pub struct Settings {
     pub double_space: bool,
     /// 음성 키보드로 말한 글에서 문장 끝의 마침표와 느낌표를 뺄지 여부. 0.9.0까지는 마지막 마침표만 뺐다.
     pub drop_stop: bool,
+    /// 음성 키보드로 받아쓴 낱말을 사용자가 자판으로 고치면 배워서 쓸지 여부.
+    pub lessons: bool,
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
     #[serde(deserialize_with = "writer_or_default")]
     pub writer: Model,
@@ -120,6 +122,7 @@ impl Default for Settings {
             capitals: false,
             double_space: false,
             drop_stop: true,
+            lessons: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
             hangul: Hangul::default(),
@@ -156,6 +159,7 @@ pub enum Change {
     Capitals(bool),
     DoubleSpace(bool),
     DropStop(bool),
+    Lessons(bool),
     Writer(Model),
     /// 이 언어 모델이 답하기 전에 생각할지 여부.
     Thinks(Model, bool),
@@ -190,6 +194,7 @@ impl Settings {
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
             Change::DropStop(v) => self.drop_stop = v,
+            Change::Lessons(v) => self.lessons = v,
             Change::Writer(v) => self.writer = v,
             Change::Thinks(model, v) => {
                 self.thinks.insert(model.id.to_owned(), v);
@@ -291,6 +296,7 @@ impl Settings {
             capitals: d.capitals,
             double_space: d.double_space,
             drop_stop: d.drop_stop,
+            lessons: d.lessons,
             writer: d.writer,
             thinks: d.thinks,
             hangul: d.hangul,
@@ -454,6 +460,7 @@ mod tests {
             capitals: false,
             double_space: false,
             drop_stop: true,
+            lessons: true,
             writer: catalog::DEFAULT_WRITER,
             thinks: BTreeMap::new(),
             hangul: Hangul::Qwerty,

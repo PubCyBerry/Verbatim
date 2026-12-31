@@ -6,6 +6,7 @@ pub mod dictionary;
 mod gestures;
 pub mod history;
 pub(crate) mod home;
+mod lessons;
 mod models;
 pub mod phrases;
 mod record;
@@ -23,7 +24,7 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
     match name {
         PageName::Home => Box::<home::Home>::default(),
         PageName::History => Box::<history::History>::default(),
-        PageName::Dictionary => Box::new(dictionary::Dictionary),
+        PageName::Dictionary => Box::new(dictionary::Dictionary::default()),
         PageName::Settings => Box::<settings::Settings>::default(),
         PageName::Models => Box::<models::Models>::default(),
         PageName::Compare => Box::<compare::Compare>::default(),

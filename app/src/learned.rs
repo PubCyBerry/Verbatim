@@ -1,4 +1,4 @@
-//! 음성 키보드의 자판이 배운 것을 앱 내부 저장소에 저장한다.
+//! 음성 키보드의 자판이 배운 것과, 사용자가 고친 낱말에서 배운 것을 앱 내부 저장소에 저장한다.
 
 use std::{
     io,
@@ -6,16 +6,22 @@ use std::{
     sync::Mutex,
 };
 
-use verbatim_core::keys::{Memory, Shared};
+use verbatim_core::{
+    keys::{Memory, Shared},
+    lessons::Lessons,
+};
 
 use crate::prefs::{read, save};
 
 const LEARNED: &str = "learned.json";
+const LESSONS: &str = "lessons.json";
 
 pub struct Learned {
     pub memory: Shared,
     /// 파일을 쓰는 동안 잡는다. 지우기 전에 떼어 둔 사본이 지운 뒤에 저장되면 지운 낱말이 되살아난다.
     path: Mutex<PathBuf>,
+    lessons: Mutex<Lessons>,
+    lessons_path: PathBuf,
 }
 
 impl Learned {
@@ -23,12 +29,29 @@ impl Learned {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(LEARNED);
         let memory = read::<Memory>(&path).unwrap_or_default().into();
-        Self { memory, path: Mutex::new(path) }
+        let lessons_path = dir.join(LESSONS);
+        let lessons = Mutex::new(read(&lessons_path).unwrap_or_default());
+        Self { memory, path: Mutex::new(path), lessons, lessons_path }
     }
 
     /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 새 lock을 더하면 여기에도 넣는다.
     pub fn is_broken(&self) -> bool {
-        self.memory.is_broken() || self.path.is_poisoned()
+        self.memory.is_broken() || self.path.is_poisoned() || self.lessons.is_poisoned()
+    }
+
+    /// 사용자가 고친 낱말에서 배운 것을 읽는다.
+    pub fn lessons<R>(&self, read: impl FnOnce(&Lessons) -> R) -> R {
+        read(&self.lessons.lock().unwrap())
+    }
+
+    /// 배운 것을 바꾸고, `true`를 돌려주면 저장한다. 저장하지 못하면 바꾸기 전으로 되돌린다.
+    pub fn change_lessons(&self, change: impl FnOnce(&mut Lessons) -> bool) -> io::Result<()> {
+        let mut lessons = self.lessons.lock().unwrap();
+        let before = lessons.clone();
+        if !change(&mut lessons) {
+            return Ok(());
+        }
+        save(&self.lessons_path, &*lessons).inspect_err(|_| *lessons = before)
     }
 
     /// 바뀐 것이 있으면 저장한다. 저장하지 못한 것은 다음에 다시 저장한다.

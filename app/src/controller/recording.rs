@@ -789,10 +789,18 @@ impl Controller {
         if self.view.read(|s| s.replaying) { text } else { "-" }
     }
 
-    /// 사전의 단어로 고친다.
+    /// 사전의 단어와, 사용자가 고친 낱말에서 배운 말로 고친다.
     pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
-        dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words))
+        let learned = match self.view.read(|s| s.settings.lessons) {
+            true => self.learned.lessons(|lessons| lessons.entries(&text, &records.dictionary)),
+            false => Vec::new(),
+        };
+        if learned.is_empty() {
+            return dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words));
+        }
+        let entries = [&records.dictionary[..], &learned].concat();
+        dictionary::correct(&text, &words, &entries).unwrap_or((text, words))
     }
 
     /// 함께 들을 앞 구간의 글을 사전의 단어와 사용자가 고친 말로 바꾼다. 이름이 바르게 적혀 있으면 이어지는 글에서도 바르게 적힌다.

@@ -1794,6 +1794,7 @@ pub(super) mod tests {
     use verbatim_core::{
         import::Importing,
         ipc::Command,
+        lessons,
         moves::Reach,
         refine::{Edit, Kind, Rules, refine as refine_text},
         settings::Change,
@@ -3274,6 +3275,40 @@ pub(super) mod tests {
         finish(controller, 1, "두번째 문장");
         assert_eq!((count(&dir, "첫번째"), count(&dir, "두번째")), (once, once));
         assert_eq!(count(&dir, "문장"), once * 2);
+    }
+
+    #[test]
+    fn a_word_fixed_twice_by_hand_is_written_right_and_can_be_forgotten() {
+        let (controller, dir) = controller();
+        let file = || fs::read_to_string(dir.path().join("files/lessons.json")).unwrap_or_default();
+        let fix = |next: &str| {
+            let said = format!("오늘 가운누리 {next}");
+            controller.learn_fixes(&lessons::changes(&said, &said.replace("가운", "가온")));
+        };
+        let put = || controller.correct("가운누리에서 봐요".to_owned(), Vec::new()).0;
+        // 끄거나 기록을 두지 않으면 배우지 않는다.
+        controller.change([Change::Lessons(false)]);
+        fix("회의");
+        controller.change([Change::Lessons(true), Change::Keep(Keep::Never)]);
+        fix("회의");
+        controller.change([Change::Keep(Keep::Forever)]);
+        assert!(!file().contains("pair"), "{}", file());
+        fix("회의");
+        assert!(put().starts_with("가운누리") && !file().contains("누리"), "{}", file());
+        fix("공연");
+        assert_eq!(put(), "가온누리에서 봐요");
+        assert!(!file().contains("회의") && !file().contains("공연"), "{}", file());
+        // 꺼 두면 쓰지 않지만 지우지는 않는다.
+        controller.change([Change::Lessons(false)]);
+        assert!(put().starts_with("가운누리"));
+        controller.change([Change::Lessons(true)]);
+        let lesson = controller.learned.lessons(|lessons| lessons.list()[0].clone());
+        controller.act(Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() });
+        assert!(put().starts_with("가운누리"));
+        controller.act(Command::RestoreLesson(lesson));
+        assert!(put().starts_with("가온누리"));
+        controller.act(Command::ForgetWords);
+        assert!(put().starts_with("가운누리") && !file().contains("누리"));
     }
 
     /// 처음 모델이 구간의 글을 얻었고, 다른 모델로 다시 받아쓰기 시작했다.
