@@ -181,7 +181,7 @@ impl Scene {
         let flips = match () {
             // 나눈 판에는 마이크 버튼이 양쪽에 있다.
             () if !row || self.paired() => false,
-            () if shown => self.hand() == Some(Side::Left),
+            () if shown => self.toward() == Some(Side::Left),
             () if self.mic_centered() => false,
             // 글을 치기 시작해도 버튼이 손가락 밑에서 자리를 바꾸지 않는다.
             () => clip.flips(),

@@ -32,6 +32,8 @@ pub struct Hands {
     spaces: VecDeque<f32>,
     last: Option<(f32, u64)>,
     single: bool,
+    /// 앞서 알아낸 손. 모자라서 판단하지 못하는 동안 쓴다.
+    known: Option<Side>,
 }
 
 fn push(values: &mut VecDeque<f32>, value: f32) {
@@ -83,8 +85,16 @@ impl Hands {
         [middle(&self.near), middle(&self.far), middle(&self.spaces)]
     }
 
+    /// 앞서 알아낸 손에서 시작한다.
+    pub fn recall(&mut self, side: Option<Side>) {
+        *self = Self { known: side, ..Self::default() };
+    }
+
     /// 한 손으로 치고 있으면 그 손. 두 손이거나 확실하지 않으면 `None`이다.
     pub fn side(&self) -> Option<Side> {
+        if [&self.near, &self.far, &self.spaces].iter().any(|values| values.len() < ENOUGH) {
+            return self.known;
+        }
         let at = middle(&self.spaces).filter(|_| self.single)?;
         match at {
             at if at > OFF => Some(Side::Right),
