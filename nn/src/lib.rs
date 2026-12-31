@@ -1,6 +1,7 @@
-//! 음성 인식 모델을 CPU에서 실행하는 엔진.
+//! 음성 인식 모델과 언어 모델을 실행하는 엔진.
 //!
 //! - [`kernels`]: 스레드 풀, 양자화 행렬곱, 벡터 수학
+//! - [`gpu`]: GPU에 맡기는 계산
 //! - [`audio`]: FFT, mel, Silero VAD
 //! - [`diar`]: 화자 구분
 //! - [`gguf`]: 모델 파일 읽기
@@ -33,6 +34,7 @@ pub mod draft;
 pub mod gemma4;
 pub mod generate;
 pub mod gguf;
+pub mod gpu;
 pub mod history;
 pub mod kernels;
 pub mod lfm3;

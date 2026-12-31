@@ -7,6 +7,7 @@
 
 *.gguf binary
 *.bin binary
+*.dxil binary
 *.wav binary
 *.png binary
 *.jpg binary
