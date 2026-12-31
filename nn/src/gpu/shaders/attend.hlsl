@@ -36,6 +36,9 @@ groupshared Lanes weights[MOST];
 groupshared float4 queries[128][LANES];
 groupshared Lanes parts[64];
 
+// 한꺼번에 읽는 수. 하나씩 읽으면 메모리를 기다리는 시간이 계산하는 시간보다 길다. 더하는 순서는 하나씩 읽을 때와 같다.
+#define TOGETHER 8
+
 static const float LOWEST = -3.402823466e38;
 
 [numthreads(64, 1, 1)]
@@ -57,9 +60,15 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     Lanes most = LOWEST;
     for (at = mine; at < LENGTH; at += 64) {
         Lanes sum = 0;
-        for (k = 0; k < vectors; k++) {
-            float4 key = asfloat(STATE.Load4((KEYS + rows + at * HEAD + k * 4) * 4));
-            for (i = 0; i < LANES; i++) AT(sum, i) += dot(queries[k][i], key);
+        for (k = 0; k < vectors; k += TOGETHER) {
+            float4 keys[TOGETHER];
+            uint n;
+            [unroll] for (n = 0; n < TOGETHER; n++) {
+                keys[n] = asfloat(STATE.Load4((KEYS + rows + at * HEAD + min(k + n, vectors - 1) * 4) * 4));
+            }
+            [unroll] for (n = 0; n < TOGETHER; n++) if (k + n < vectors) {
+                [unroll] for (i = 0; i < LANES; i++) AT(sum, i) += dot(queries[k + n][i], keys[n]);
+            }
         }
         if (POSITION != NONE) {
             for (i = 0; i < LANES; i++) {
@@ -92,10 +101,16 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     for (k = thread; k < vectors; k += 64) {
         float4 mixed[LANES];
         for (i = 0; i < LANES; i++) mixed[i] = 0;
-        for (at = start; at < LENGTH; at++) {
-            float4 value = asfloat(STATE.Load4((VALUES + rows + at * HEAD + k * 4) * 4));
-            Lanes weight = weights[at - start];
-            for (i = 0; i < LANES; i++) mixed[i] = mad(value, AT(weight, i), mixed[i]);
+        for (at = start; at < LENGTH; at += TOGETHER) {
+            float4 values[TOGETHER];
+            uint n;
+            [unroll] for (n = 0; n < TOGETHER; n++) {
+                values[n] = asfloat(STATE.Load4((VALUES + rows + min(at + n, LENGTH - 1) * HEAD + k * 4) * 4));
+            }
+            [unroll] for (n = 0; n < TOGETHER; n++) if (at + n < LENGTH) {
+                Lanes weight = weights[at + n - start];
+                [unroll] for (i = 0; i < LANES; i++) mixed[i] = mad(values[n], AT(weight, i), mixed[i]);
+            }
         }
         for (i = 0; i < LANES; i++) if (first + i < COUNT) {
             OUT.Store4((((first + i) * HEADS + head) * HEAD + k * 4) * 4, asuint(mixed[i] / AT(total, i)));
