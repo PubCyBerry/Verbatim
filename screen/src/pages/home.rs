@@ -286,7 +286,7 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
     let (pad_x, pad_y, gap, icon) = (room.dp(S4), room.dp(S3), room.dp(S2), room.dp(ICON_S));
     let inner = stack.width - pad_x * 2.0 - icon - room.dp(S2);
     let title = Words::new(name, if kind == 2 { BODY } else { HEAD }, inner, room);
-    let badge = device.map(|device| tag(Id::one("device"), device.label(), device == Device::Npu, (0.0, 0.0), room));
+    let badge = device.map(|device| tag(Id::one("device"), device.label(), device != Device::Cpu, (0.0, 0.0), room));
     // 이름의 옆에 들어가지 않으면 다음 줄에 놓는다.
     let mut under = title.height();
     let badge = badge.map(|badge| {

@@ -57,7 +57,7 @@ use super::Dirs;
 use crate::{
     audio::{AudioSource, Playback},
     controller,
-    controller::Controller,
+    controller::{Controller, Devices},
     panics,
 };
 
@@ -67,6 +67,8 @@ const CONTEXT: usize = 200;
 const QUIET: Duration = Duration::from_secs(60);
 /// 알림을 보이는 시간.
 const NOTICE: Duration = Duration::from_secs(4);
+/// 말이 끝나고 이만큼 지나면 그래픽 메모리를 내놓는다. 이어서 말하면 내놓지 않는다.
+const YIELD_AFTER: Duration = Duration::from_secs(10);
 /// 겹쳐 그린 글의 자리를 다시 보는 간격(ms).
 const FOLLOW: u64 = 120;
 /// 겹쳐 그리고 있던 글의 자리를 찾지 못했을 때 이어서 다시 보는 수.
@@ -152,6 +154,8 @@ pub fn run(sample: Option<Sample>) {
                     fonts: family().and_then(|family| Fonts::new(family, 1.0)).ok(),
                     left: String::new(),
                     until: None,
+                    // 앱을 켤 때 미리 올린 것도 말하지 않으면 내놓는다.
+                    yields: Some(Instant::now() + YIELD_AFTER),
                 }
                 .serve(&told);
             }
@@ -181,8 +185,10 @@ pub fn run(sample: Option<Sample>) {
             Some(Row { checked: ghost, ..Row::new("커서 뒤에 회색 글", Choice::Ghost) }),
             Some(Row { checked: startup::is_on(), ..Row::new("로그인할 때 켜기", Choice::Startup) }),
             None,
-            row("끝내기", true, Choice::Quit),
+            row("실행 장치", false, Choice::None),
         ];
+        rows.extend(device_rows(&controller.devices()).into_iter().map(Some));
+        rows.extend([None, row("끝내기", true, Choice::Quit)]);
         if let Some(get) = get_model(controller) {
             rows.insert(0, Some(get));
         }
@@ -198,6 +204,11 @@ pub fn run(sample: Option<Sample>) {
             }
             Choice::Get(model) => controller.act(Command::Download(model)),
             Choice::Finish => controller.stop_typing(),
+            Choice::Device(device) => {
+                controller.change([Change::Device(device)]);
+                // 새 장치에 올린 것도 말하기 전까지는 내놓는다.
+                controller.yield_gpu();
+            }
             Choice::Sounds => {
                 let mut taste = taste.lock().unwrap();
                 taste.sounds = !taste.sounds;
@@ -240,11 +251,31 @@ enum Choice {
     /// 음성 모델을 받는다.
     Get(Model),
     Finish,
+    /// 전사 모델을 실행할 장치를 고른다.
+    Device(String),
     Sounds,
     Ghost,
     /// 로그인할 때 켤지 바꾼다.
     Startup,
     Quit,
+}
+
+/// 실행 장치를 고르는 줄. 고른 줄의 옆에는, 그것과 다른 장치로 실행하고 있으면 그 이름을 적는다.
+fn device_rows(devices: &Devices) -> Vec<Row<Choice>> {
+    let known = [("auto", "자동"), ("cpu", "CPU")].map(|(key, name)| (key.to_owned(), name.to_owned()));
+    let mut all: Vec<(String, String)> = known.into_iter().collect();
+    all.extend(devices.gpus.iter().map(|gpu| (gpu.id.clone(), gpu.name.clone())));
+    if all.iter().all(|(key, _)| *key != devices.chosen) {
+        // 외장 GPU를 뽑았을 수 있다. 다시 꽂으면 쓰도록 고른 값은 그대로 둔다.
+        all.push((devices.chosen.clone(), "고른 GPU (연결되지 않음)".to_owned()));
+    }
+    let rows = all.into_iter().map(|(key, name)| {
+        let checked = key == devices.chosen;
+        let other = devices.running.as_ref().filter(|running| checked && **running != name);
+        let text = other.map_or_else(|| name.clone(), |running| format!("{name}\t{running}"));
+        Row { text, enabled: true, checked, choice: Choice::Device(key) }
+    });
+    rows.collect()
 }
 
 /// Windows에서만 쓰는 설정.
@@ -366,6 +397,8 @@ struct Desk {
     left: String,
     /// 작은 창의 알림을 치울 때.
     until: Option<Instant>,
+    /// 그래픽 메모리를 내놓을 때.
+    yields: Option<Instant>,
 }
 
 impl Desk {
@@ -376,7 +409,9 @@ impl Desk {
     fn serve(&mut self, told: &Receiver<Told>) {
         loop {
             let until = self.until.map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
-            let told = match self.next_look().into_iter().chain(until).min() {
+            let yields = self.yields.filter(|_| self.talk.is_none());
+            let yields = yields.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64);
+            let told = match self.next_look().into_iter().chain(until).chain(yields).min() {
                 Some(wait) => told.recv_timeout(Duration::from_millis(wait)),
                 None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -394,12 +429,18 @@ impl Desk {
                     if self.until.take_if(|until| *until <= Instant::now()).is_some() && self.talk.is_none() {
                         self.pane.show(Show::Nothing);
                     }
+                    if self.talk.is_none() && self.yields.take_if(|at| *at <= Instant::now()).is_some() {
+                        controller().yield_gpu();
+                    }
                 }
                 Ok(Told::Quit) | Err(RecvTimeoutError::Disconnected) => return,
             }
             // 듣는 동안에는 소리의 크기가 1초에 여러 번 와서 기다리는 시간이 끝나지 않는다. 무엇을 받았든 본다.
             if self.talk.as_ref().is_some_and(|talk| talk.voiced.elapsed() > QUIET) {
                 self.close();
+            }
+            if self.talk.is_some() {
+                self.yields = Some(Instant::now() + YIELD_AFTER);
             }
             if self.next_look() == Some(0) {
                 self.follow(false);

@@ -50,6 +50,9 @@ struct Row {
     catalog_error_rate: Option<f64>,
 }
 
+/// 휴대폰에 있는 실행 장치.
+const PHONE: [Device; 2] = [Device::Cpu, Device::Npu];
+
 /// 결과를 쓸 수 없는 조합과 그 이유.
 type Missing = (Model, Device, &'static str);
 
@@ -59,8 +62,8 @@ pub fn report(results: &[&str], figures: &Path) -> Result<()> {
     let mut missing: Vec<Missing> = Vec::new();
     for (id, name, catalog_error_rate) in MODELS {
         let model = Model::by_id(id).context("the model is not in the catalog")?;
-        let found: [(Device, Vec<Combination>); 2] = Device::ALL
-            .map(|device| (device, folders.iter().filter_map(|folder| folder.combination(id, device)).collect()));
+        let found: [(Device, Vec<Combination>); 2] =
+            PHONE.map(|device| (device, folders.iter().filter_map(|folder| folder.combination(id, device)).collect()));
         if found.iter().all(|(_, combinations)| combinations.is_empty()) {
             continue;
         }
@@ -241,7 +244,7 @@ fn print_results(rows: &[Row], missing: &[Missing]) {
     );
     println!("|---|---|---:|---:|---:|---:|---:|---:|---:|");
     for (id, ..) in MODELS {
-        for device in Device::ALL {
+        for device in PHONE {
             if let Some(row) = rows.iter().find(|row| row.model.id == id && row.device == device) {
                 let (encode, decode) = row.clips.get(1).map_or((0.0, 0.0), |run| (run.encode_ms, run.decode_ms));
                 println!(
@@ -296,7 +299,7 @@ fn print_frontier(rows: &[Row], front: &[usize]) {
 fn draw(rows: &[Row], missing: &[Missing], front: &[usize], dir: &Path) -> Result<()> {
     let panels = |value: fn(&Row) -> f64, unit: &str| {
         let panel = |id: &str| {
-            let bars = Device::ALL.into_iter().filter_map(|device| {
+            let bars = PHONE.into_iter().filter_map(|device| {
                 let row = rows.iter().find(|row| row.model.id == id && row.device == device);
                 let reason = missing.iter().find(|m| m.0.id == id && m.1 == device).map(|m| m.2);
                 Some(match row {

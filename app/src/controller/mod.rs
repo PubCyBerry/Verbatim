@@ -8,6 +8,7 @@ mod compare;
 mod dividing;
 mod ending;
 mod engine;
+mod gpu;
 mod import;
 mod picked;
 mod playing;
@@ -45,10 +46,13 @@ use verbatim_core::{
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
+#[cfg(windows)]
+pub use self::gpu::Devices;
 pub use self::recording::WRITES_EARLY;
 use self::{
     compare::{Comparing, Heard},
     engine::Engine,
+    gpu::Gpus,
     import::Importer,
     recording::{Backlog, Recording},
     second::Second,
@@ -59,6 +63,7 @@ use self::{
 use crate::{
     autotest::Runner,
     files::{ModelFiles, remove_old_vad},
+    gpu_checks::GpuChecks,
     learned::Learned,
     platform::{self, Dirs, Permission},
     prefs::Prefs,
@@ -137,6 +142,8 @@ pub struct Controller {
     resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
     cpu_only: AtomicBool,
+    /// PC의 GPU.
+    gpus: Gpus,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
     /// 언어 모델.
@@ -175,6 +182,8 @@ enum Job {
     Compare(Heard),
     /// 화면과 음성 키보드가 모두 닫혔다.
     Hidden,
+    /// 쉬는 동안 그래픽 메모리를 내놓는다.
+    YieldGpu,
     /// 앞선 일이 모두 끝났음을 알린다.
     Barrier(Sender<()>),
 }
@@ -187,6 +196,7 @@ impl Controller {
         if cfg!(target_os = "android") {
             prefs.record_panics();
         }
+        let gpus = Gpus::new(GpuChecks::open(&dirs.files, app_version));
         let records = Mutex::new(Records::start(&dirs.files));
         let learned = Learned::open(&dirs.files);
         let files = ModelFiles::open(dirs.models.clone());
@@ -245,6 +255,7 @@ impl Controller {
             rehearing: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
+            gpus,
             transfers: Mutex::default(),
             writer,
             importer: Importer::default(),
@@ -304,6 +315,7 @@ impl Controller {
                 Job::DeleteNpu(model) => self.delete_npu(model),
                 Job::Compare(heard) => self.run_comparison(heard),
                 Job::Hidden => self.trim(),
+                Job::YieldGpu => self.trim_gpu(),
                 Job::Barrier(done) => {
                     let _ = done.send(());
                 }
@@ -371,6 +383,7 @@ impl Controller {
     pub fn is_broken(&self) -> bool {
         self.view.is_broken()
             || self.prefs.is_broken()
+            || self.gpus.is_broken()
             || self.learned.is_broken()
             || self.writer.is_broken()
             || self.records.is_poisoned()
@@ -703,7 +716,7 @@ impl Controller {
         if after.diarize != before.diarize || threads_changed {
             self.send(Job::Labeler { reopen: threads_changed });
         }
-        let reloads = reopen || after.model != before.model || threads_changed;
+        let reloads = reopen || after.model != before.model || after.device != before.device || threads_changed;
         if reloads {
             self.reload();
         } else if after.second != before.second {

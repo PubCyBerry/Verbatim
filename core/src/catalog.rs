@@ -185,13 +185,19 @@ pub struct Seconds {
 impl Seconds {
     pub fn on(self, device: Device) -> f32 {
         match device {
-            Device::Cpu => self.cpu,
+            // GPU는 PC에만 있고, 이 값은 모두 휴대폰에서 쟀다.
+            Device::Cpu | Device::Gpu => self.cpu,
             Device::Npu => self.npu,
         }
     }
 }
 
 impl ModelSpec {
+    /// PC의 GPU에서 실행할 수 있는 모델인지 여부. Cohere Transcribe 2만 된다.
+    pub fn fits_gpu(&self) -> bool {
+        self.card.starts_with("CohereLabs/cohere-transcribe-2.0")
+    }
+
     pub fn title(&self) -> String {
         format!("{} {}", self.label(), self.quant)
     }

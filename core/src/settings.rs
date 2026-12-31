@@ -49,6 +49,8 @@ pub struct Settings {
     pub diarize: bool,
     /// CPU 스레드 수. 아직 정하지 않았으면 0이고 [`fit_threads`](Self::fit_threads)가 채운다.
     pub threads: usize,
+    /// PC에서 전사 모델을 실행할 장치. `auto`나 `cpu`이거나 GPU를 가리키는 이름이고, 비어 있으면 `auto`다. 휴대폰에서는 쓰지 않는다.
+    pub device: String,
     /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
     pub vad_threshold: f32,
     /// 이만큼 침묵이 이어지면 구간을 닫는다.
@@ -109,6 +111,7 @@ impl Default for Settings {
             word_timestamps: true,
             diarize: true,
             threads: 0,
+            device: String::new(),
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             min_silence_ms: 600,
             keep: Keep::default(),
@@ -146,6 +149,7 @@ pub enum Change {
     WordTimestamps(bool),
     Diarize(bool),
     Threads(usize),
+    Device(String),
     VadThreshold(f32),
     MinSilenceMs(u32),
     Keep(Keep),
@@ -181,6 +185,7 @@ impl Settings {
             Change::WordTimestamps(v) => self.word_timestamps = v,
             Change::Diarize(v) => self.diarize = v,
             Change::Threads(v) => self.threads = v,
+            Change::Device(v) => self.device = v,
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
@@ -287,6 +292,7 @@ impl Settings {
             // 이유는 [`upgrade`](Self::upgrade)에 있다.
             diarize: d.diarize,
             threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),
+            device: d.device,
             vad_threshold: threshold.unwrap_or(d.vad_threshold),
             min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
             keep: d.keep,
@@ -439,7 +445,7 @@ mod tests {
         }
 
         let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
-            "diarize":true,"threads":4,"vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
+            "diarize":true,"threads":4,"device":"cpu","vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
         let expected = Settings {
             version: 0,
             model: catalog::ALIGNER,
@@ -447,6 +453,7 @@ mod tests {
             language: Some("en".to_owned()),
             clean: false,
             refine: Rules::ALL,
+            device: "cpu".to_owned(),
             partials: false,
             word_timestamps: false,
             diarize: true,
@@ -616,6 +623,7 @@ mod tests {
                 clean: false,
                 diarize: true,
                 threads: 8,
+                device: String::new(),
                 vad_threshold: 0.5,
                 min_silence_ms: 900,
                 ..Settings::default()
