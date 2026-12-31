@@ -277,6 +277,8 @@ pub struct Keys {
     /// 커서 앞의 낱말을 처음부터 이 키보드로 적었는지 여부.
     fresh: bool,
     piece: Piece,
+    /// 마지막으로 한 일이 지우기인지 여부. 사용자가 지워서 빈 칸은 보낸 것이 아니다.
+    erased: bool,
     typed: String,
 }
 
@@ -309,6 +311,7 @@ impl Keys {
             swiped: None,
             fresh: false,
             piece: Piece::Foreign,
+            erased: false,
             typed: String::with_capacity(1024),
         };
         keys.open(Editor::default(), "", Cursor { start: -1, end: -1, composed: -1 });
@@ -374,6 +377,7 @@ impl Keys {
     /// 입력란이 열렸다. `before`는 커서 앞의 글(64자면 충분하다), `cursor`는 `EditorInfo`의 `initialSelStart`와
     /// `initialSelEnd`다. 조합 중인 글은 시스템이 이미 확정했다.
     pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor) {
+        self.notice_sent(before, cursor);
         let kept = self.kept.take().filter(|_| !editor.raw && cursor.start == cursor.end);
         // 배우지 않는 칸에서 적던 조각은 배우는 칸으로 바뀌어도 세지 않는다. 비밀번호의 앞부분일 수 있다.
         let learned = std::mem::replace(&mut self.editor, editor).learns;
@@ -778,12 +782,25 @@ impl Keys {
     /// 커서 앞의 글을 [`Self::reading`]만큼 다시 읽었다.
     pub fn sync(&mut self, before: &str) -> &[Action] {
         self.sheet.out.clear();
+        self.notice_sent(before, self.sheet.seen());
         if !self.sheet.sync(before) {
             (self.just, self.fresh, self.sample) = (Just::default(), false, None);
             self.piece = Piece::Foreign;
         }
         self.settle();
         &self.sheet.out
+    }
+
+    /// 앱이 글을 비웠으면, 보내기 버튼으로 보낸 것으로 보고 마지막 조각까지 배운다. 메신저에서는 마지막 낱말의 뒤에 띄어쓰기도 엔터도 치지
+    /// 않는다. 커서만 맨 앞으로 옮긴 것과 가리지 못하지만, 그때도 조각은 다 적은 것이다.
+    fn notice_sent(&mut self, before: &str, cursor: Cursor) {
+        let emptied = before.is_empty() && cursor.start == 0 && cursor.end == 0;
+        if !emptied || self.erased || self.sheet.before().is_empty() && self.sheet.glyph().is_none() {
+            return;
+        }
+        self.end_piece();
+        self.sheet.out.clear();
+        self.memory.habits.send();
     }
 
     /// 화면이 커서 바로 앞의 글 `from`을 `to`로 바꿨다. 시스템이 알리기 전에 친 글자도 이어서 조합하게 한다.
@@ -1183,6 +1200,7 @@ impl Keys {
 
     /// 조각의 첫 글자를 적기 전에 부른다. 띄어쓰기의 바로 뒤가 아니면 앞의 글이 이 키보드로 적은 것인지 모른다.
     fn start_piece(&mut self) {
+        self.erased = false;
         let before = self.sheet.before();
         let known = !before.is_empty() || self.sheet.whole();
         if self.sheet.glyph().is_none() && known && before.chars().next_back().is_none_or(char::is_whitespace) {
@@ -1191,6 +1209,7 @@ impl Keys {
     }
 
     fn erase(&mut self, word: bool) {
+        self.erased = true;
         self.sample = None;
         let just = std::mem::take(&mut self.just);
         if word {

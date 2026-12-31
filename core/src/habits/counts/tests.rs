@@ -59,13 +59,13 @@ impl User {
 
     fn known_with(&self, own: &Own, typed: &str, previous: &str) -> Vec<String> {
         let mut out = Vec::new();
-        write(&self.counts.known(own, typed, previous), typed, &mut out);
+        write(&self.counts.likely(&key(), own, typed, previous, false), typed, &mut out);
         out.iter().map(|text| text.to_string()).collect()
     }
 
     fn filled(&self, typed: &str) -> Vec<String> {
         let mut out = Vec::new();
-        self.counts.suggest(&Own::default(), typed, "", &mut out);
+        self.counts.suggest(&key(), &Own::default(), typed, "", &mut out);
         out.iter().map(|text| text.to_string()).collect()
     }
 }
@@ -263,12 +263,21 @@ fn counts_are_restored_from_the_file() {
     user.say("한 번만 쓴 말", 1);
     user.counts.forget(&key(), "안녕하세요");
     let again = user.reopen();
-    let sorted = |counts: &Counts| {
-        let mut list = counts.list.clone();
-        list.iter_mut().for_each(|word| word.next.sort());
-        list
+    // 횟수는 한 번 쓴 것을 1로 맞춰 저장한다.
+    let words = |counts: &Counts| {
+        let unit = counts.unit.0;
+        let rounded = |count: f32| (count / unit * 10.0).round();
+        let word = |word: &Word| {
+            let mut next: Vec<_> = word.next.iter().map(|(next, count)| (next.clone(), rounded(*count))).collect();
+            next.sort_by(|a, b| a.0.cmp(&b.0));
+            (word.word.clone(), rounded(word.count), word.typed, next)
+        };
+        let mut first: Vec<_> = counts.first.iter().map(|(word, _)| word.clone()).collect();
+        first.sort();
+        (counts.list.iter().map(word).collect::<Vec<_>>(), first)
     };
-    assert_eq!(sorted(&again), sorted(&user.counts));
+    assert_eq!(words(&again), words(&user.counts));
+    assert!(again.first.len() == 1 && (again.all - user.counts.all / user.counts.unit.0).abs() < 0.1);
     assert_eq!((again.once, again.hidden), (user.counts.once, user.counts.hidden));
 }
 
@@ -432,4 +441,69 @@ fn rare_words_make_room() {
     // 버린 낱말은 이어진 낱말에도 글자로 남지 않는다.
     let known = |word: &String| user.counts.is_known(word);
     assert!(user.counts.list.iter().flat_map(|word| &word.next).all(|(word, _)| known(word)));
+}
+
+#[test]
+fn a_listed_word_comes_forward_after_one_use_without_being_kept() {
+    let mut user = User::default();
+    assert_ne!(user.filled("고")[0], "고구마");
+    user.say("고구마", 1);
+    assert_eq!(user.filled("고")[0], "고구마");
+    assert!(user.words().is_empty() && !user.json().contains("고구마"));
+}
+
+#[test]
+fn forms_with_different_particles_are_gathered() {
+    let mut user = User::default();
+    for word in ["판교역에서", "판교역까지", "판교역은"] {
+        user.say(word, 1);
+    }
+    assert_eq!((user.words(), user.known("판", "")), (vec!["판교역"], vec!["판교역".to_owned()]));
+}
+
+#[test]
+fn what_was_used_lately_passes_what_was_used_long_ago() {
+    let mut user = User::said("회사", 12);
+    for _ in 0..(HALF as usize * 3) {
+        user.counts.fade();
+    }
+    user.say("회식", 4);
+    assert_eq!(user.known("회", ""), ["회식", "회사"]);
+    // 값이 커져 나눈 뒤에도 비율은 그대로다.
+    for _ in 0..(HALF as usize * 11) {
+        user.counts.fade();
+    }
+    assert!(user.counts.unit.0 <= LARGEST && user.counts.all.is_finite());
+    assert_eq!(user.known("회", ""), ["회식", "회사"]);
+}
+
+#[test]
+fn a_word_seldom_said_next_is_not_offered() {
+    let mut user = User::said("오늘 회의", 2);
+    assert_eq!(user.known("", "오늘"), ["회의"]);
+    for word in ["저녁", "아침", "점심", "날씨", "약속", "운동", "공부"] {
+        user.say(&format!("오늘 {word}"), 9);
+    }
+    assert!(!user.known("", "오늘").contains(&"회의".to_owned()));
+    assert!(user.known("", "").is_empty());
+}
+
+#[test]
+fn what_is_sent_counts_again_but_not_a_word_that_may_be_a_password() {
+    let mut user = User::default();
+    for _ in 0..5 {
+        user.counts.learn(&key(), Way::Typed, "마라탕", "", true);
+        user.counts.learn(&key(), Way::Typed, "correcthorse", "", true);
+        user.counts.send();
+    }
+    assert_eq!(user.words(), ["마라탕"]);
+    assert!(!user.json().contains("correct"));
+}
+
+#[test]
+fn a_broken_count_does_not_spoil_the_rest() {
+    let file = r#"{"version":1,"words":[["회사",-5],["회의",1e30]],"typed":[1],"first":[[9,1],[0,2]]}"#;
+    let counts = Counts::restore(serde_json::from_str(file).unwrap(), &key());
+    assert!(counts.all.is_finite() && counts.list.iter().all(|word| (0.0..=1e6).contains(&word.count)));
+    assert_eq!(counts.first.len(), 1);
 }

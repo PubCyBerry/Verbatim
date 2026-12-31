@@ -169,6 +169,11 @@ impl Sheet {
         self.pending.clear();
     }
 
+    /// 시스템이 마지막으로 알린 커서.
+    pub fn seen(&self) -> Cursor {
+        self.seen
+    }
+
     /// 커서 앞의 확정된 글.
     pub fn before(&self) -> &str {
         &self.before

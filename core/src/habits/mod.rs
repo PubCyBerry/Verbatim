@@ -2,6 +2,8 @@
 //!
 //! 세는 함수는 모두 [`Permit`]을 받는다. 칸과 기록을 확인해야만 만들 수 있어, 확인하지 않고 세는 코드는 컴파일되지 않는다.
 
+#[cfg(test)]
+mod compare;
 mod counts;
 mod file;
 mod plain;
@@ -135,8 +137,14 @@ impl Habits {
         self.lock().counts.leave();
     }
 
+    /// 앱이 입력란을 비웠다. 대개 글을 보낸 것이다.
+    pub(crate) fn send(&self) {
+        self.lock().counts.send();
+    }
+
     pub(crate) fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
-        self.lock().counts.suggest(own, typed, previous, out);
+        let inner = self.lock();
+        inner.counts.suggest(&inner.key, own, typed, previous, out);
     }
 
     /// 낱말을 잊는다.
