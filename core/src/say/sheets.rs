@@ -249,6 +249,15 @@ words! {
     next { ko: "다음", en: "Next", ja: "次へ", zh: "下一步" }
 
     // 구간 하나
+    /// 앱이 잘못 들은 것으로 보고 바꾼 낱말의 묶음.
+    corrected { ko: "바로잡은 말", en: "Corrected words", ja: "直した言葉", zh: "已更正的词语" }
+    /// `said`는 바꾸기 전에 받아쓴 말이다.
+    heard(said: &str) {
+        ko: format!("들은 말: {said}"),
+        en: format!("Heard: {said}"),
+        ja: format!("聞こえた言葉: {said}"),
+        zh: format!("听到的词语：{said}"),
+    }
     use_tidied { ko: "다듬은 글 쓰기", en: "Use tidied text", ja: "整えた文章を使う", zh: "使用整理后的文字" }
     use_as_spoken { ko: "말한 그대로 쓰기", en: "Use as spoken", ja: "話したまま使う", zh: "使用原话" }
     audio { ko: "음성", en: "Audio", ja: "音声", zh: "语音" }
