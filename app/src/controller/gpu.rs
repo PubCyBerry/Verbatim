@@ -109,6 +109,35 @@ impl Controller {
         if !cfg!(windows) || self.cpu_only.load(Ordering::Relaxed) {
             return None;
         }
+        let mut tried = Vec::new();
+        loop {
+            // 찾는 일과 고르는 일을 하나로 적는다. 따로 적으면 앞의 것이 끝날 때 뒤의 것이 되풀이된 횟수까지 지워진다.
+            self.prefs.enter(&DriverCall::FindGpu);
+            let gpu = self.choose_gpu(settings, &tried);
+            self.prefs.exit(&DriverCall::FindGpu);
+            let gpu = gpu?;
+            let (model, id, driver) = (settings.model, gpu.id.clone(), gpu.driver.clone());
+            let call = DriverCall::Gpu { model: model.id.to_owned(), gpu: id.clone(), driver };
+            self.prefs.enter(&call);
+            let opened = self.try_gpu(settings, &gpu);
+            self.prefs.exit(&call);
+            match opened {
+                Ok(opened) => {
+                    *self.gpus.used.lock().unwrap() = Some(gpu);
+                    return Some(opened);
+                }
+                Err(why) => {
+                    if self.gpus.checks.first_notice(model, &gpu) {
+                        self.view.notice(why);
+                    }
+                    tried.push(id);
+                }
+            }
+        }
+    }
+
+    /// 설정에 맞는 GPU. `tried`는 이번에 열지 못한 것이다.
+    fn choose_gpu(&self, settings: &Settings, tried: &[String]) -> Option<Gpu> {
         if self.gpus.stale.swap(false, Ordering::SeqCst) {
             self.find_gpus();
         }
@@ -123,23 +152,8 @@ impl Controller {
             info!("Verbatim", "free GPU memory: {}MB", room.as_ref().map_or(0, |room| room >> 20));
             room.ok()
         };
-        let gpu = pick(choice, gpus, model.size_bytes, |gpu| self.gpus.checks.failed(model, gpu), room)?;
-        let call = DriverCall::Gpu { model: model.id.to_owned(), gpu: gpu.id.clone(), driver: gpu.driver.clone() };
-        self.prefs.enter(&call);
-        let opened = self.try_gpu(settings, &gpu);
-        self.prefs.exit(&call);
-        match opened {
-            Ok(opened) => {
-                *self.gpus.used.lock().unwrap() = Some(gpu);
-                Some(opened)
-            }
-            Err(why) => {
-                if self.gpus.checks.first_notice(model, &gpu) {
-                    self.view.notice(why);
-                }
-                None
-            }
-        }
+        let failed = |gpu: &Gpu| tried.contains(&gpu.id) || self.gpus.checks.failed(model, gpu);
+        pick(choice, gpus, model.size_bytes, failed, room)
     }
 
     fn try_gpu(&'static self, settings: &Settings, gpu: &Gpu) -> Result<(Asr, u64), &'static str> {
@@ -153,6 +167,7 @@ impl Controller {
         })?;
         let load_ms = millis(started);
         if self.gpus.checks.passed(model, gpu) {
+            self.gpus.checks.note_open(model, gpu);
             return Ok((asr, load_ms));
         }
         self.view.update(|s| s.engine = state::Engine::Loading { model, checking: true });
@@ -200,8 +215,8 @@ impl Controller {
 
     fn find_gpus(&self) {
         let started = Instant::now();
-        // 시험의 결과가 PC에 달린 GPU에 따라 달라지면 안 된다.
-        let listed = if cfg!(test) { Ok(Vec::new()) } else { gpu::list() };
+        // 시험의 결과가 PC에 달린 GPU에 따라 달라지면 안 된다. 찾던 중 앱이 되풀이해 종료되었으면 찾지 않는다.
+        let listed = if cfg!(test) || self.gpus.checks.is_blind() { Ok(Vec::new()) } else { gpu::list() };
         let found = listed.unwrap_or_else(|e| {
             error!("Verbatim", "could not look for GPUs: {e}");
             Vec::new()
@@ -217,7 +232,7 @@ impl Controller {
     /// 지난 실행이 이 GPU의 드라이버 안에서 되풀이해 끝났다. 드라이버가 바뀔 때까지 쓰지 않는다.
     pub(super) fn block_gpu(&self, model: Model, gpu: String, driver: String) {
         let gpu = Gpu { id: gpu, driver, name: String::new(), integrated: false, memory: 0 };
-        self.gpus.checks.note(model, &gpu, false);
+        self.gpus.checks.note_crash(model, &gpu);
         if self.gpus.checks.first_notice(model, &gpu) {
             self.view.notice(say::app::gpu_crashed());
         }
@@ -238,6 +253,9 @@ impl Controller {
         error!("Verbatim", "the GPU failed while transcribing: model={} continues on the CPU", model.id);
         if let Some(gpu) = self.gpus.used.lock().unwrap().take() {
             self.gpus.checks.lose(model, &gpu);
+            if self.gpus.checks.failed(model, &gpu) && self.gpus.checks.first_notice(model, &gpu) {
+                self.view.notice(say::app::gpu_failed());
+            }
         }
         self.gpus.stale.store(true, Ordering::SeqCst);
         self.reload();
