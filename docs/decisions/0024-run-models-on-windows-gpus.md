@@ -2,7 +2,7 @@
 type: Decision
 title: Windows의 GPU 실행에 Direct3D 12의 compute shader 채택
 description: Windows 앱에서 모델을 내장 GPU와 외장 GPU로 실행할 때 Direct3D 12를 쓰고, shader는 HLSL로 직접 써서 개발할 때 컴파일하기로 한 결정
-status: proposed
+status: accepted
 date: 2026-12-31
 tags: [gpu, windows, runtime]
 ---
@@ -37,7 +37,7 @@ PC에는 GPU가 있는 경우가 많고, GPU를 쓰면 Cohere Transcribe 2 2.15B
 
 - shader는 HLSL로 쓰고 Shader Model 6.4를 기준으로 한다. Windows 10에 들어 있는 Direct3D 12는 6.5까지만 지원한다. 6.4에는 8비트 정수 네 쌍을 곱해 더하는 `dot4add_i8packed`가 있고, 16비트 실수와 wave 연산은 장치에 물어보고 쓴다.
 - shader는 개발할 때 Windows SDK의 `dxc`로 DXIL까지 컴파일해 저장소에 둔다. 앱은 컴파일러를 포함하지 않는다. DXIL을 GPU의 명령으로 바꾸는 일은 드라이버가 처음 실행할 때 한다.
-- API를 부르는 코드는 버퍼, shader, 실행의 세 가지로 좁혀 한 모듈에 둔다. 모델의 코드는 Direct3D 12를 직접 부르지 않는다.
+- 모델의 코드는 Direct3D 12를 직접 부르지 않고 trait `Gpu`(`nn/src/gpu/mod.rs`)만 부른다. 버퍼 만들기, 올리기, 계산 하나 맡기기, 읽어 오기만 있고, 다른 API를 더할 때는 이 trait을 구현한다.
 - 행렬 전용 연산 장치는 처음에는 쓰지 않는다. Shader Model 6.10의 LinAlg Matrix를 드라이버가 널리 지원하면 행렬곱 shader만 하나 더한다.
 - GPU를 쓸 수 없거나, 메모리가 모자라거나, 실행하는 중에 장치를 잃으면 CPU로 실행한다.
 
@@ -52,8 +52,8 @@ PC에는 GPU가 있는 경우가 많고, GPU를 쓰면 Cohere Transcribe 2 2.15B
 
 ### 확인 방법
 
-- 커널의 시험이 GPU와 WARP의 결과를 `nn/src/kernels/scalar.rs`의 결과와 비교한다.
-- 저장소의 DXIL이 HLSL과 맞는지 검사가 다시 컴파일해 비교한다.
+- `nn/src/gpu/`의 시험이 WARP로 계산한 결과를 CPU의 결과와 비교한다. 실제 GPU의 결과는 `nn/examples/gpu.rs`가 비교한다.
+- `bash scripts/shaders.sh --check`가 HLSL을 다시 컴파일해 저장소의 DXIL과 바이트까지 같은지 본다. 컴파일러의 버전은 이 스크립트에 있다.
 - 실제 Intel과 AMD의 내장 GPU에서 같은 음성의 글이 CPU와 같은지 본다.
 
 ## 선택지별 장단점
