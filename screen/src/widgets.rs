@@ -193,11 +193,23 @@ impl Button {
         ((line.width + room.dp(pad) * 2.0).ceil(), room.dp(height).max(metrics.line + room.dp(spare)))
     }
 
+    /// 폭이 `width`일 때의 글. 글자를 키워 한 줄에 들어가지 않으면 줄을 나눈다.
+    fn words(&self, width: f32, room: &mut Room) -> Words {
+        let pad = room.dp(if self.small { S4 } else { S5 });
+        Words::new(&self.text, self.face(), width - pad * 2.0, room)
+    }
+
+    /// 폭이 `width`일 때 보이는 높이.
+    pub fn height(&self, width: f32, room: &mut Room) -> f32 {
+        let (one, line) = (self.size(room).1, room.metrics(self.face()).line);
+        one + self.words(width, room).height() - line
+    }
+
     /// 보이는 면의 왼쪽 위가 `at`에 오게 놓는다. `width`가 없으면 글에 맞춘다.
     pub fn place(self, at: (f32, f32), width: Option<f32>, room: &mut Room) -> Item {
-        let (own, height) = self.size(room);
+        let (own, one) = self.size(room);
         let width = width.unwrap_or(own);
-        let (words, colors) = (Words::single(&self.text, self.face(), room), room.colors);
+        let (words, height, colors) = (self.words(width, room), self.height(width, room), room.colors);
         let (back, ink) = match self.kind {
             Kind::Normal => (Some(colors.fill), colors.ink),
             Kind::Primary => (Some(colors.ink), colors.on_ink),
@@ -210,7 +222,7 @@ impl Button {
         let out = ((room.dp(REACH) - height) / 2.0).max(0.0).ceil();
         let look = Look::paint(|painter| {
             if let Some(back) = back {
-                painter.fill(Rect::new(0.0, out, width, height), height / 2.0, back.fade(alpha));
+                painter.fill(Rect::new(0.0, out, width, height), one / 2.0, back.fade(alpha));
             }
             let top = out + (height - words.height()) / 2.0;
             words.draw(painter, (0.0, top), width, Side::Center, ink);
@@ -529,7 +541,7 @@ impl Stack {
 
     /// 폭을 가득 채운 버튼.
     pub fn button(&mut self, button: Button, room: &mut Room) {
-        let height = button.size(room).1;
+        let height = button.height(self.width, room);
         self.items.push(button.place((self.left, self.y), Some(self.width), room));
         self.y += height;
     }

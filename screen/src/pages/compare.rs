@@ -10,6 +10,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::Event,
     paint::{Icon, Rect},
+    say::{self, terms},
 };
 
 use crate::{
@@ -68,19 +69,19 @@ impl Compare {
         let (width, colors) = (stack.width - out * 2.0, room.colors);
         let marked = self.marked.contains(model.id);
 
-        let count = (self.said > 0).then(|| format!("맞음 {}/{}", self.count(model), self.said));
+        let count = (self.said > 0).then(|| say::home::right(self.count(model), self.said));
         let count_words = count.as_ref().map(|count| Words::single(count, CAPTION, room));
         let mark = if marked { glyph + gap } else { 0.0 };
         let beside = mark + count_words.as_ref().map_or(0.0, |words| words.width() + gap);
         let name = Words::new(&model.title(), LABEL, width - beside, room);
         let (said, below) = match stage {
             None => (None, None),
-            Some(Stage::Waiting) => (None, Some("기다리는 중".to_owned())),
-            Some(Stage::Running) => (None, Some("받아쓰는 중".to_owned())),
+            Some(Stage::Waiting) => (None, Some(say::home::waiting().to_owned())),
+            Some(Stage::Running) => (None, Some(say::home::writing().to_owned())),
             Some(Stage::Failed(why)) => (None, Some(why.clone())),
             Some(Stage::Done { text, wall_ms }) => {
-                let text = if text.is_empty() { "들린 말이 없음" } else { text };
-                (Some(text), Some(format!("CPU {:.1}초", fmt::secs(*wall_ms))))
+                let text = if text.is_empty() { say::home::nothing_heard() } else { text };
+                (Some(text), Some(format!("CPU {}", fmt::seconds(*wall_ms))))
             }
         };
         let text = said.map(|said| Words::new(said, BODY, width, room));
@@ -135,13 +136,9 @@ impl Compare {
 impl Page for Compare {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        stack.back("음성 모델 비교", room);
+        stack.back(terms::compare_models(), room);
         stack.space(16.0, room);
-        let hint = if self.finished {
-            "맞게 적은 것을 누르세요"
-        } else {
-            "한 번 말하면 모델마다 받아씁니다"
-        };
+        let hint = if self.finished { say::home::tap_right() } else { say::home::speak_once() };
         stack.words(Id::one("hint"), hint, LABEL, room.colors.ink_2, room);
         stack.space(12.0, room);
         for (number, model) in (0..).zip(models(data)) {

@@ -23,11 +23,16 @@ const COMMON: &[Done] = &[
 /// 홈, 모델, 설정.
 const SETTINGS: &[Done] = &[
     ("core/src/keys/gesture.rs", &[]),
+    ("screen/src/dock.rs", &[]),
+    ("screen/src/pages/compare.rs", &[]),
     ("screen/src/pages/gestures.rs", &[]),
+    ("screen/src/pages/home.rs", &[]),
+    ("screen/src/pages/models.rs", &[]),
     ("screen/src/pages/settings.rs", &[]),
     ("screen/src/pages/tuning.rs", &[]),
     ("screen/src/pages/typing.rs", &[]),
     ("screen/src/sheet/choices.rs", &[]),
+    ("screen/src/sheet/model.rs", &[]),
 ];
 
 /// 기록, 사전, 창.

@@ -107,7 +107,7 @@ words! {
     }
     split_note {
         ko: "자판을 둘로 나눠 화면의 양쪽 끝에 둡니다",
-        en: "Puts half the keys at each side of the screen",
+        en: "Puts half the keys on each side of the screen",
         ja: "キーボードを2つに分けて画面の両端に置きます",
         zh: "将键盘分成两半，放在屏幕两侧",
     }
@@ -158,9 +158,9 @@ words! {
     keys { ko: "키보드의 키", en: "Keys", ja: "キーボードのキー", zh: "键盘按键" }
     hold_floor {
         ko: "띄어쓰기와 한/영 키는 0.3초보다 짧아지지 않습니다",
-        en: "The space bar and language key always need at least 0.3 s",
+        en: "The space bar and language key always need at least 0.3\u{a0}s",
         ja: "スペースキーと韓/英キーは0.3秒より短くなりません",
-        zh: "空格键和韩/英键不会短于 0.3 秒",
+        zh: "空格键和韩/英键不会短于0.3秒",
     }
     vibration { ko: "진동", en: "Vibration", ja: "振動", zh: "振动" }
     switch_both {
@@ -190,7 +190,7 @@ words! {
         ko: format!("{:.2}초", f64::from(ms) / 1000.0),
         en: format!("{:.2} s", f64::from(ms) / 1000.0),
         ja: format!("{:.2}秒", f64::from(ms) / 1000.0),
-        zh: format!("{:.2} 秒", f64::from(ms) / 1000.0),
+        zh: format!("{:.2}秒", f64::from(ms) / 1000.0),
     }
     buzz_off { ko: "끄기", en: "Off", ja: "オフ", zh: "关闭" }
     /// 진동의 세기. 예: "4단계"

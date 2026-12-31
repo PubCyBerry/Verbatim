@@ -16,6 +16,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::{Face as Type, Icon, Rect, Style},
     play::{Play, Playing},
+    say::{self, terms},
     state::{Engine, State},
 };
 
@@ -39,11 +40,14 @@ const STARTING: Duration = Duration::from_millis(700);
 /// 완료나 버리기를 누르거나 듣기가 끝난 뒤 이 안에 마이크를 누르면 끝내려고 두 번 누른 것으로 본다. 같은 자리에 "이어서 말하기"가 나타난다.
 const TWICE: Duration = Duration::from_millis(500);
 
-const TABS: [(PageName, Icon, &str); 4] = [
-    (PageName::Home, Icon::Home, "홈"),
-    (PageName::History, Icon::Recent, "기록"),
-    (PageName::Dictionary, Icon::Book, "사전"),
-    (PageName::Settings, Icon::App, "설정"),
+/// 언어를 바꾸면 이름도 바뀌도록 부를 때마다 읽는다.
+type Name = fn() -> &'static str;
+
+const TABS: [(PageName, Icon, Name); 4] = [
+    (PageName::Home, Icon::Home, terms::home),
+    (PageName::History, Icon::Recent, terms::records),
+    (PageName::Dictionary, Icon::Book, terms::dictionary),
+    (PageName::Settings, Icon::App, terms::settings),
 ];
 
 /// 막대의 양옆과 아래에 비워 두는 폭과, 막대의 가장 큰 폭(dp).
@@ -233,13 +237,13 @@ impl Dock {
             _ => data.state.unheard.filter(|_| data.state.dictating()),
         };
         let resume = match &data.state.comparison {
-            _ if !self.compares() => "이어서 말하기",
-            Some(_) => "다시 말하기",
-            None => "말하기",
+            _ if !self.compares() => say::home::speak_on(),
+            Some(_) => say::home::speak_again(),
+            None => say::home::speak(),
         };
         let texts = Texts {
-            tabs: TABS.map(|(_, _, name)| Words::single(name, CAPTION, room)),
-            transcribing: Words::single("전사 중", HEAD, room),
+            tabs: TABS.map(|(_, _, name)| Words::single(name(), CAPTION, room)),
+            transcribing: Words::single(say::common::transcribing(), HEAD, room),
             resume: Words::single(resume, HEAD, room),
             unheard: unheard.map(|why| Words::new(why.text(), CAPTION, frame.middle(&elapsed), room)),
             elapsed,
@@ -262,7 +266,7 @@ impl Dock {
             let mut tab = fixed(Item::new(Id("tab", i as u64), rect, live(Part::Tab(i, icon))));
             if !wide {
                 tab = tab.act(Act::Open(page), Press::Small);
-                tab.node = Some(Node { on: Some(i == aim.tab), ..Node::new(Role::Tab, name) });
+                tab.node = Some(Node { on: Some(i == aim.tab), ..Node::new(Role::Tab, name()) });
             }
             items.push(tab);
         }
@@ -271,7 +275,7 @@ impl Dock {
         let mut pill = fixed(Item::new(Id::one("pill"), whole, live(Part::Pill)));
         pill.solid = wide;
         if face == Face::Transcribing {
-            pill = pill.node(Role::Text, "전사 중");
+            pill = pill.node(Role::Text, say::common::transcribing());
         } else if let Some(why) = unheard.filter(|why| face == Face::Live && !why.text().is_empty()) {
             pill = pill.node(Role::Text, why.text());
         }
@@ -279,8 +283,8 @@ impl Dock {
         let round = room.dp(ROUND);
         let (inside, middle) = (room.dp(EDGE), whole.y + (whole.h - round) / 2.0);
         for (part, name, own, at) in [
-            (Part::Discard, "버리기", "discard", whole.x + inside),
-            (Part::Done, "완료", "done", whole.x + whole.w - inside - round),
+            (Part::Discard, terms::discard(), "discard", whole.x + inside),
+            (Part::Done, terms::done(), "done", whole.x + whole.w - inside - round),
         ] {
             let mut button = fixed(Item::new(Id::one(own), Rect::new(at, middle, round, round), live(part)));
             if face == Face::Live {
@@ -292,9 +296,9 @@ impl Dock {
         let (w, h) = (room.dp(NARROW.0), room.dp(NARROW.1));
         let narrow = Rect::new(x + (width - w) / 2.0, y + (tall - h) / 2.0, w, h);
         let (id, name, rect) = match face {
-            Face::Mic if !wide => (MIC, "받아쓰기 시작", narrow),
+            Face::Mic if !wide => (MIC, say::home::start_dictation(), narrow),
             Face::Resume => (MIC, resume, whole),
-            Face::Away => (Id::one("away"), "받아쓰는 화면 열기", narrow),
+            Face::Away => (Id::one("away"), say::home::open_dictation(), narrow),
             _ => return,
         };
         let act = if face == Face::Away { Act::Open(PageName::Dictation) } else { Act::Own("mic", 0) };

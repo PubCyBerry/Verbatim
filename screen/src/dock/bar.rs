@@ -324,11 +324,22 @@ impl Bar {
         }
         let color = colors.ink_3.mix(colors.ink, self.tints[index].at(now).at);
         let (size, words) = (self.dp(ICON), &self.texts.tabs[index]);
-        let top = (self.dp(TALL) - size - self.dp(TIGHT) - words.height()) / 2.0;
+        let fit = self.names_fit();
+        let top = (self.dp(TALL) - size - self.dp(TIGHT) - words.height() * fit) / 2.0;
         painter.posed(pose, None, &mut |painter| {
             painter.icon(icon, (width / 2.0, top + size / 2.0), size, 0.0, color);
-            words.draw(painter, (0.0, top + size + self.dp(TIGHT)), width, Side::Center, color);
+            let below = top + size + self.dp(TIGHT);
+            let pivot = (width / 2.0, below);
+            painter.posed(Pose { scale: fit, pivot, ..Pose::default() }, None, &mut |painter| {
+                words.draw(painter, (0.0, below), width, Side::Center, color);
+            });
         });
+    }
+
+    /// 탭의 이름을 줄이는 비율. 옆의 이름과 닿지 않게 가장 긴 이름을 탭의 폭에 맞추고, 넷의 크기를 같게 한다.
+    fn names_fit(&self) -> f32 {
+        let widest = self.texts.tabs.iter().map(Words::width).fold(0.0, f32::max);
+        ((self.dp(self.frame.tab(0).0) - self.dp(S1)) / widest.max(1.0)).min(1.0)
     }
 
     /// 마이크 버튼의 면과 그 안에 있는 것. 버리기와 완료는 [`Self::draw_round`]가 그린다.

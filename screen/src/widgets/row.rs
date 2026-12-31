@@ -199,7 +199,8 @@ impl Row {
         let own = if self.value.is_empty() { 0.0 } else { room.line(&self.value, BODY).width };
         let (value_width, title_width) = if own > 0.0 {
             let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
-            let value = own.min((space - gap - least).max(space / 4.0)).ceil();
+            // 올림한 폭이 제목의 낱말을 자르지 않게 남는 폭은 내림한다.
+            let value = own.ceil().min((space - gap - least).max(space / 4.0).floor());
             (value, space - gap - value)
         } else {
             (0.0, space)

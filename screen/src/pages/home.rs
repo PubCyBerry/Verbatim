@@ -11,6 +11,7 @@ use verbatim_core::{
     ipc::Command,
     paint::{Color, Face, Icon, Pose, Rect, Style},
     record::{DAYS, Week},
+    say::{self, terms},
     state::{Engine, State},
 };
 
@@ -78,7 +79,7 @@ impl Page for Home {
             unlisted(&data.state, &mut stack, room);
             recent(data, &mut stack, room);
         }
-        Plan { name: "홈".to_owned(), ..stack.finish(room) }
+        Plan { name: terms::home().to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
@@ -98,7 +99,7 @@ impl Home {
         let today = day(data.calendar.now());
         let week = Week::of(&data.usage, today, day);
 
-        let (total, label) = (fmt::duration(week.audio_ms), "지난 7일 동안 받아쓴 시간");
+        let (total, label) = (fmt::duration(week.audio_ms), say::home::week());
         // 글자를 키우면 한 줄에 들어가는 크기로 줄인다.
         let faces =
             [Style::Display, Style::Title, Style::Head].map(|style| Face { even_digits: true, ..Face::new(style) });
@@ -118,14 +119,14 @@ impl Home {
         let at = (stack.left, stack.y, stack.width);
         let bars = Bars::show(&mut self.bars, parts, Id::one("days"), at, room);
         stack.y += bars.rect.h + room.dp(S2);
-        stack.items.push(bars.node(Role::Text, "지난 14일 동안 하루에 받아쓴 시간"));
+        stack.items.push(bars.node(Role::Text, say::home::days()));
         weekdays(today, stack, room);
 
         stack.space(24.0, room);
         let values = [
-            ("받아쓴 글자", fmt::count(week.chars)),
-            ("1분에 말한 글자", fmt::count(week.chars_per_minute())),
-            ("평균 RTFx", fmt::speed(week.audio_ms, week.wall_ms)),
+            (say::home::letters(), fmt::count(week.chars)),
+            (say::home::letters_per_minute(), fmt::count(week.chars_per_minute())),
+            (say::home::average_rtfx(), fmt::speed(week.audio_ms, week.wall_ms)),
         ];
         let facts = values.into_iter().zip(&mut self.facts).map(|((label, value), shown)| {
             let rolling = Rolling::show(shown, &value, NUMBER, room.colors.ink, room);
@@ -141,7 +142,7 @@ impl Home {
         if !state.settings.diarize || file.installed {
             return;
         }
-        let row = Row::new(DIARIZER, "화자 구분 모델이 필요합니다");
+        let row = Row::new(DIARIZER, say::home::needs_diarizer());
         let row = match file.transfer {
             Some(transfer) => row.progress(transfer),
             None => row.button(download_label(file, model.size_bytes), Act::Do(Order::Ask(Command::Download(model)))),
@@ -155,10 +156,10 @@ impl Home {
         let file = state.model(model).file;
         let (ink, soft) = (room.colors.ink, room.colors.ink_2);
         stack.y += (room.height * 0.18).round();
-        stack.words(Id("title", 0), "음성을 이 기기에서", TITLE, ink, room);
-        stack.words(Id("title", 1), "글로 받아씁니다", TITLE, ink, room);
+        stack.words(Id("title", 0), say::home::welcome_top(), TITLE, ink, room);
+        stack.words(Id("title", 1), say::home::welcome_bottom(), TITLE, ink, room);
         stack.space(16.0, room);
-        let text = format!("먼저 받아쓰기 모델 {}를 받습니다. 말한 내용은 기기 밖으로 나가지 않습니다.", model.name);
+        let text = say::home::welcome_note(model.name);
         stack.words(Id::one("why"), &text, BODY, soft, room);
         stack.space(40.0, room);
         if let Some(transfer) = file.transfer {
@@ -167,14 +168,17 @@ impl Home {
             stack.y += Living::progress_height(transfer, stack.width, room);
             stack.space(16.0, room);
             let stop = Act::Do(Order::Ask(Command::CancelDownload(model)));
-            stack.button(Button::new(Id::one("cancel"), "받기 취소", stop).enabled(!transfer.verifying), room);
+            stack.button(
+                Button::new(Id::one("cancel"), say::home::cancel_download(), stop).enabled(!transfer.verifying),
+                room,
+            );
             return;
         }
         let bytes = model.size_bytes + if state.settings.diarize { catalog::DIARIZER.size_bytes } else { 0 };
         let get = Act::Do(Order::Ask(Command::Download(model)));
         stack.button(Button::new(Id::one("get"), download_label(file, bytes), get).kind(Kind::Primary), room);
         stack.space(8.0, room);
-        let others = Button::new(Id::one("others"), "다른 모델 보기", Act::Open(PageName::Models));
+        let others = Button::new(Id::one("others"), say::home::other_models(), Act::Open(PageName::Models));
         stack.button(others.kind(Kind::Plain), room);
     }
 }
@@ -196,15 +200,15 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
     let (name, act) = match &state.importing {
         Some(file) => {
             let name = match file.step {
-                Step::Copying => "가져오는 중".to_owned(),
-                Step::Opening => "모델 여는 중".to_owned(),
-                Step::Splitting => "화자 나누는 중".to_owned(),
-                _ if file.dividing => format!("화자 나누는 중 {}%", file.percent()),
-                Step::Writing | Step::Resting => format!("받아쓰는 중 {}%", file.percent()),
+                Step::Copying => say::home::copying().to_owned(),
+                Step::Opening => say::home::opening_model().to_owned(),
+                Step::Splitting => say::home::dividing().to_owned(),
+                _ if file.dividing => say::home::dividing_at(file.percent()),
+                Step::Writing | Step::Resting => say::home::writing_at(file.percent()),
             };
             (name, Act::Own("file", file.record))
         }
-        None => ("파일 받아쓰기".to_owned(), Act::Do(Order::Ask(Command::PickFile))),
+        None => (terms::transcribe_file().to_owned(), Act::Do(Order::Ask(Command::PickFile))),
     };
     let button = Button::new(Id::one("import"), name, act).small();
     let (wide, tall) = button.size(room);
@@ -224,20 +228,20 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
 fn unlisted(state: &State, stack: &mut Stack, room: &mut Room) {
     let Some(id) = state.unkept else { return };
     stack.space(32.0, room);
-    stack.button(Button::new(Id::one("unkept"), "방금 받아쓴 파일 보기", Act::Own("file", id)), room);
+    stack.button(Button::new(Id::one("unkept"), say::home::open_last_file(), Act::Own("file", id)), room);
 }
 
 /// 아직 받아쓴 것이 없을 때의 안내.
 fn invite(stack: &mut Stack, room: &mut Room) {
-    stack.words(Id("title", 0), "마이크를 누르고", TITLE, room.colors.ink, room);
-    stack.words(Id("title", 1), "말해 보세요", TITLE, room.colors.ink, room);
+    stack.words(Id("title", 0), say::home::invite_top(), TITLE, room.colors.ink, room);
+    stack.words(Id("title", 1), say::home::invite_bottom(), TITLE, room.colors.ink, room);
 }
 
 /// 막대마다 요일. 글자가 커서 서로 닿으면 오늘부터 거꾸로 며칠씩 건너뛴다.
 fn weekdays(today: i64, stack: &mut Stack, room: &mut Room) {
     let (column, step) = Bars::columns(stack.width, room);
     let names: Vec<_> =
-        (0..DAYS as i64).map(|i| Words::single(weekday(today - DAYS as i64 + 1 + i), CAPTION, room)).collect();
+        (0..DAYS as i64).map(|i| Words::single(&weekday(today - DAYS as i64 + 1 + i), CAPTION, room)).collect();
     let widest = names.iter().map(Words::width).fold(0.0, f32::max);
     let every = ((widest / step).ceil() as usize).max(1);
     let (height, color) = (room.metrics(CAPTION).line, room.colors.ink_3);
@@ -254,8 +258,8 @@ fn weekdays(today: i64, stack: &mut Stack, room: &mut Room) {
 }
 
 /// 1970년 1월 1일부터 센 날의 번호로 구한 요일. 그날은 목요일이다.
-fn weekday(day: i64) -> &'static str {
-    ["일", "월", "화", "수", "목", "금", "토"][(day + 4).rem_euclid(7) as usize]
+fn weekday(day: i64) -> String {
+    say::home::weekdays().chars().nth((day + 4).rem_euclid(7) as usize).into_iter().collect()
 }
 
 /// 사용 중인 모델과 그 모델의 측정값. 누르면 모델 목록이 열린다.
@@ -263,20 +267,20 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
     let colors = room.colors;
     let (kind, name, device, notes, note_color) = match &state.engine {
         Engine::Ready(ready) => {
-            let mut notes = vec![format!("로드 {}", fmt::seconds(ready.load_ms))];
+            let mut notes = vec![say::home::loaded_in(&fmt::seconds(ready.load_ms))];
             if state.total_audio_ms > 0 {
                 notes.push(format!("RTFx {}", fmt::speed(state.total_audio_ms, state.total_wall_ms)));
             }
             if state.memory_bytes > 0 {
-                notes.push(format!("메모리 {}", fmt::bytes(state.memory_bytes)));
+                notes.push(say::home::memory_used(&fmt::bytes(state.memory_bytes)));
             }
             (0, ready.model.name, Some(ready.device), notes, colors.ink_2)
         }
         Engine::Loading { model, checking } => {
-            let note = if *checking { "NPU 검증 중" } else { "여는 중" };
+            let note = if *checking { say::home::checking_npu() } else { say::home::opening() };
             (1, model.name, None, vec![note.to_owned()], colors.ink_2)
         }
-        Engine::Failed(reason) => (2, "모델을 열지 못했습니다", None, vec![reason.clone()], colors.danger),
+        Engine::Failed(reason) => (2, say::home::model_failed(), None, vec![reason.clone()], colors.danger),
         Engine::NoModel => return,
     };
     let (pad_x, pad_y, gap, icon) = (room.dp(S4), room.dp(S3), room.dp(S2), room.dp(ICON_S));
@@ -345,9 +349,9 @@ fn recent(data: &Data, stack: &mut Stack, room: &mut Room) {
     }
     stack.space(32.0, room);
     let ink: Color = room.colors.ink;
-    let title = text(Id::one("recent"), "최근 기록", (stack.left, stack.y), HEAD, ink, room);
+    let title = text(Id::one("recent"), say::home::recent(), (stack.left, stack.y), HEAD, ink, room);
     stack.y += title.rect.h + room.dp(S2);
-    stack.items.push(title.node(Role::Heading, "최근 기록"));
+    stack.items.push(title.node(Role::Heading, say::home::recent()));
     let count = data.records.len().min(RECENT);
     for (i, summary) in data.records[..count].iter().enumerate() {
         let row = record_row(summary, (stack.left, stack.y, stack.width), i + 1 < count, data, room);
