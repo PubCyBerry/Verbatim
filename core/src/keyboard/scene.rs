@@ -480,6 +480,8 @@ pub struct Scene {
     paused: bool,
     /// 정리한 글을 넣고 아직 확인하지 못했는지 여부. 되돌리기 버튼의 자리를 비워 둔다.
     landing: bool,
+    /// 말이 들어갈 때까지 보내기를 미루고 있는지 여부. 그동안 엔터가 눌린 모양으로 있다.
+    sending: bool,
     /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
     held_back: Option<u64>,
     /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
@@ -654,6 +656,7 @@ impl Scene {
             tidied: false,
             paused: false,
             landing: false,
+            sending: false,
             held_back: None,
             arranging: None,
             typing: false,
@@ -2028,7 +2031,7 @@ impl Scene {
         self.lift.set(Moving::rest(f32::from(self.lifts())));
         self.under.set(Moving::rest(self.wanted_clearance()));
         // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
-        (self.card, self.tidied, self.landing) = (None, false, false);
+        (self.card, self.tidied, self.landing, self.sending) = (None, false, false, false);
         self.arranging = None;
         self.arranged.jump(0.0);
         (self.refused, self.asked, self.visits) = (None, None, false);
@@ -2234,6 +2237,13 @@ impl Scene {
         }
         self.landing = landing;
         (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 말이 들어갈 때까지 보내기를 미루는지 알린다.
+    pub fn set_sending(&mut self, sending: bool, now: u64) {
+        if std::mem::replace(&mut self.sending, sending) != sending {
+            self.refresh(now);
+        }
     }
 
     /// 확정한 글을 언어 모델이 정리하고 있는지 알린다. 1초가 지나도 끝나지 않으면 음성 판에서는 마이크 버튼 안에,
@@ -2546,7 +2556,7 @@ impl Scene {
     /// [`Self::keys`]로 바꾼 것을 화면에 옮긴다.
     pub fn refresh(&mut self, now: u64) {
         for (key, value) in self.keys.board().keys().iter().zip(&mut self.pressed) {
-            if self.keys.pressed(key) {
+            if self.keys.pressed(key) || self.sending && key.code == Code::Enter {
                 // 손가락이 닿은 다음 프레임에 다 눌린 모양이 보인다.
                 value.jump(1.0);
             } else {

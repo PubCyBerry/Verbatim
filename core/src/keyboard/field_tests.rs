@@ -975,7 +975,11 @@ impl Keyboard {
         self.release();
         self.make_sure();
         let before = self.input.near().or_else(|| self.input.told());
-        let reading = before.as_deref().map_or(Reading::Failed, Reading::Text);
+        // 앱은 웹의 칸이면 커서의 자리를 보고 다른 빈 칸인지 가린다.
+        let reading = match before.as_deref() {
+            Some("") if !self.field.web => Reading::Emptied,
+            before => before.map_or(Reading::Failed, Reading::Text),
+        };
         self.typing.restless();
         let edits = self.typing.reopen(self.field, reading, self.next);
         self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();

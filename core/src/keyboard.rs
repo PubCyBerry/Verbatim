@@ -23,6 +23,7 @@ mod said;
 pub mod scene;
 #[cfg(test)]
 mod scene_tests;
+pub mod sending;
 pub mod spacing;
 pub mod swap;
 #[cfg(test)]
@@ -381,6 +382,8 @@ pub enum Reading<'a> {
     Text(&'a str),
     /// 읽을 수 없어 앱이 입력란을 열면서 알려 준 글로 대신한다. 밑줄 친 글은 그대로 있다.
     Told(&'a str),
+    /// 받아쓰던 칸이 비어 있다. 글을 보냈거나 모두 지웠다. 다른 빈 칸일 수 있으면 [`Self::Text`]로 알린다.
+    Emptied,
     /// 앱이 답하지 않았다.
     Failed,
     /// 키보드의 화면만 새로 만들었고 입력란은 그대로다.
@@ -793,6 +796,7 @@ impl Typing {
         let (typed, origin) = (self.typed.to_string(), self.origin);
         let shown = format!("{typed}{composed}");
         let edits = self.finish_hand();
+        let reading = if reading == Reading::Emptied && shown.is_empty() { Reading::Text("") } else { reading };
         match reading {
             Reading::Untouched => edits,
             Reading::Failed if shown.is_empty() => edits,
@@ -840,6 +844,18 @@ impl Typing {
                 self.composed.clear();
                 self.loose = false;
                 Vec::new()
+            }
+            Reading::Text(before) if !typed.is_empty() && !composed.is_empty() && before == composed => {
+                // 앱이 글을 비우는 사이에 보낸 밑줄 친 글만 남았다. 앞 문장에 이어 붙인 마침표와 띄어쓰기는 다음 결과가 올 때 뗀다.
+                self.follow("");
+                self.loose = true;
+                vec![Edit::Settle]
+            }
+            Reading::Emptied => {
+                // 보이던 말은 보낸 글에 있다. 아직 보이지 않은 말은 빈 칸에 넣는다.
+                self.last = self.last.max(self.last_shown());
+                self.moved("");
+                vec![Edit::Settle]
             }
             Reading::Text(_) | Reading::Told(_) => {
                 self.last = self.last.max(Some(next - 1));
@@ -1643,6 +1659,16 @@ impl Typing {
         })
     }
 
+    /// 글이 보이고 있는 마지막 구간.
+    fn last_shown(&self) -> Option<i32> {
+        self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max()
+    }
+
+    /// 번호가 `next`보다 작은 구간 가운데 전사가 끝나지 않은 것이 있는지 여부. 언어 모델이 다듬는 중인 글은 세지 않는다.
+    pub fn is_open_before(&self, next: i32) -> bool {
+        self.waiting.iter().any(|w| w.stage == Stage::Open && w.id.is_some_and(|id| id < next))
+    }
+
     /// 이 구간의 글을 아직 다 넣지 않았는지 여부. 확정한 뒤에도 단어 타임스탬프와 화자가 붙을 때마다 알림이 온다.
     pub fn expects(&self, id: i32) -> bool {
         self.last.is_none_or(|last| id > last)
@@ -1742,8 +1768,7 @@ impl Typing {
 
     /// 기다리는 글을 지금 보이는 대로 확정한다. 그 구간의 최종 결과가 나중에 와도 넣지 않는다. 아직 글이 없던 구간의 결과는 넣는다.
     pub fn settle(&mut self) -> Vec<Edit> {
-        let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
-        self.last = self.last.max(shown);
+        self.last = self.last.max(self.last_shown());
         let tidied = self.kept.is_some() || self.waiting.iter().any(|w| w.plain.is_some());
         // 입력란에 넣은 글과, 거기에서 뺀 문장 부호까지 있는 글.
         let whole = |fitted: Vec<Fitted>| {
@@ -1778,7 +1803,7 @@ impl Typing {
     ///
     /// 다음에 말한 글은 커서의 앞뒤를 [`Self::follow`]로 다시 읽고 넣는다.
     pub fn lose(&mut self) {
-        let shown = self.waiting.iter().filter(|w| !w.text.is_empty()).filter_map(|w| w.id).max();
+        let shown = self.last_shown();
         self.last = self.last.max(shown);
         self.moved("");
     }
@@ -3035,6 +3060,40 @@ mod tests {
                 assert_eq!(typing.update(&segment(2, Done, "셋.")), [commit(next)], "{reading:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_was_not_shown_when_the_text_was_sent_goes_into_the_emptied_field() {
+        for state in [Done, Queued] {
+            let mut typing = Typing::new("", SENTENCE, 0);
+            typing.update(&segment(0, state, "하나."));
+            typing.update(&segment(1, Listening, ""));
+            assert_eq!(typing.reopen(SENTENCE, Reading::Emptied, 2), [Edit::Settle]);
+            // 보이던 말은 보낸 글에 있으므로 다시 넣지 않는다. 앞 문장의 마침표도 붙이지 않는다.
+            assert_eq!(typing.update(&segment(0, Done, "하나.")), []);
+            assert_eq!(typing.update(&segment(1, Done, "둘.")), [commit("둘.")]);
+        }
+        // 일부라도 보이던 말은 그만큼 보내졌다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "하나."));
+        typing.update(&segment(1, Listening, "둘"));
+        typing.reopen(SENTENCE, Reading::Emptied, 2);
+        assert_eq!(typing.update(&segment(1, Done, "둘이요.")), []);
+        // 보인 말이 없으면 빈 칸을 읽은 것과 같다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Listening, ""));
+        assert_eq!(typing.reopen(SENTENCE, Reading::Emptied, 1), []);
+        assert_eq!(typing.update(&segment(0, Done, "네.")), [commit("네.")]);
+    }
+
+    #[test]
+    fn a_partial_put_while_the_field_is_emptied_loses_the_stop_before_it() {
+        let field = Field { drops_stop: true, ..SENTENCE };
+        let mut typing = Typing::new("", field, 0);
+        typing.update(&segment(0, Done, "하나."));
+        assert_eq!(typing.update(&segment(1, Listening, "둘")), [compose(". 둘")]);
+        assert_eq!(typing.reopen(field, Reading::Text(". 둘"), 2), [Edit::Settle]);
+        assert_eq!(typing.update(&segment(1, Done, "둘이요.")), [Edit::Retake(". 둘".to_owned()), commit("둘이요")]);
     }
 
     #[test]

@@ -329,7 +329,7 @@ impl Controller {
     }
 
     /// 번호가 `before`보다 작은 구간은 처음 모델의 글로 확정한다.
-    pub(super) fn stop_rewriting(&self, before: i32) {
+    pub fn stop_rewriting(&self, before: i32) {
         self.plain_before.fetch_max(before, Ordering::SeqCst);
         self.with_worker(|worker| worker.settle(before));
     }
