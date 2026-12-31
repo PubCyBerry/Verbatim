@@ -3,7 +3,7 @@
 use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 use crate::{
-    prose,
+    fix, prose,
     refine::{Edit, Kind},
     speaker::Cast,
     state::{Segment, SegmentState},
@@ -40,7 +40,19 @@ pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) ->
         let range = |edit: &Edit| edit.start.max(place.start) - place.start..edit.end.min(place.end) - place.start;
         said.changes().iter().filter(within).map(range).collect()
     });
-    tokens(&text, &struck)
+    let mut tokens = tokens(&text, &struck);
+    let guesses = if as_it_was { Vec::new() } else { fix::guesses(segment) };
+    if !guesses.is_empty()
+        && let Some(place) = part_place(segment, cast, run)
+    {
+        let mut start = place.start;
+        for token in &mut tokens {
+            let word = start..start + token.word().len();
+            token.guessed = guesses.iter().any(|guess| guess.range.start < word.end && word.start < guess.range.end);
+            start += token.text.len();
+        }
+    }
+    tokens
 }
 
 /// 구간의 `run`번째 조각이 구간에 보이는 글에서 있는 자리. 없으면 `None`이다.
@@ -181,6 +193,18 @@ mod tests {
         assert_eq!(text(false), "내일 제가 갈게요.");
         assert_eq!(text(true), "[음,] 내일 [제가] 제가 갈게요.");
         assert_eq!(removed_words(&segment), Some(vec!["음".to_owned(), "제가".to_owned()]));
+    }
+
+    #[test]
+    fn a_guessed_word_is_marked_only_in_the_text_in_use() {
+        let mut segment = refined("음, 저는 소티라서 좋아요.", &[], &[]);
+        let start = segment.text.find("소티").unwrap();
+        assert!(fix::apply_by(&mut segment, start..start + 12, "소띠라서", fix::By::Context));
+        let guessed = |as_it_was| {
+            let tokens = part_text(&segment, &Cast::default(), 0, as_it_was);
+            tokens.into_iter().filter(|token| token.guessed).map(|token| token.text).collect::<String>()
+        };
+        assert_eq!((guessed(false).as_str(), guessed(true).as_str()), ("소띠라서 ", ""));
     }
 
     #[test]

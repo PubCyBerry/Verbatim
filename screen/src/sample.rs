@@ -1,6 +1,8 @@
 //! 앱을 대신하는 것. 예시 자료를 보내고, 화면이 시키는 일을 기기 없이 흉내 낸다. 미리 보기와 시험이 쓰고, 앱에서는 쓰지 않으므로 빌드할 때
 //! 빠진다.
 
+use std::ops::Range;
+
 use verbatim_core::{
     alike::{Form, Offer},
     catalog,
@@ -8,6 +10,7 @@ use verbatim_core::{
     compare::{Compare, Comparison, Stage},
     device::Device,
     dictionary::Entry,
+    fix,
     import::{Importing, Origin, Step},
     ipc::{Command, Event, Level},
     keyboard::Setup,
@@ -39,9 +42,9 @@ const RECORDS: [(f64, Source, Lines<'static>); 7] = [
         0.05,
         Source::App,
         &[
-            (1, "음 이번 주말 캠핑은 토요일 아침 아홉 시에 출발할게요."),
+            (1, "음 이번 주말 캠펑은 토요일 아침 아홉 시에 출발할게요."),
             (2, "좋아요. 텐트랑 의자는 제가 가져갈게요."),
-            (1, "그럼 저는 장을 볼게요. 고기랑 채소는 네 명이 먹을 만큼 살게요."),
+            (1, "그럼 저는 장을 볼게요. 고기랑 재소는 네 명이 먹을 만큼 살게요."),
             (3, "비가 올지도 모른대요. 우비도 챙기면 어떨까요?"),
             (2, "우비는 집에 많으니까 제가 넉넉히 넣어 갈게요."),
         ],
@@ -255,6 +258,8 @@ impl App {
         });
         let mut records = RECORDS.map(|(days, source, lines)| record(now - (days * DAY as f64) as u64, source, lines));
         tape(&mut records[0]);
+        guess(&mut records[0], 0, "캠펑은", "캠핑은");
+        guess(&mut records[0], 2, "재소는", "채소는");
         let entry = |word: &str, heard: &[&str]| Entry {
             word: word.to_owned(),
             heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
@@ -544,6 +549,7 @@ impl App {
                 vec![Event::SpellingsFixed(spellings.iter().map(|spelling| spelling.count).sum())]
             }
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
+            Command::RejectGuess { record, segment, start, end, .. } => self.reject(record, segment, &(start..end)),
             Command::SaveWord { word, entry } => {
                 self.dictionary.retain(|known| Some(&known.word) != word.as_ref() && known.word != entry.word);
                 self.dictionary.push(entry);
@@ -787,6 +793,14 @@ impl App {
         vec![opened(record)]
     }
 
+    fn reject(&mut self, record: u64, segment: i32, range: &Range<usize>) -> Vec<Event> {
+        let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
+        for known in record.segments.iter_mut().filter(|known| known.id == segment) {
+            fix::reject(known, range);
+        }
+        vec![opened(record), Event::Fixed { more: 0 }]
+    }
+
     fn state(&self) -> Event {
         Event::State(Box::new(self.state.clone()))
     }
@@ -828,6 +842,13 @@ fn tape(record: &mut Record) {
         segment.at_ms = Some(segment.started_at - record.id);
         record.tape_ms = segment.started_at - record.id + segment.audio_ms;
     }
+}
+
+/// `at`번째 구간의 `said`를 앱이 `right`로 바로잡은 것으로 둔다.
+fn guess(record: &mut Record, at: usize, said: &str, right: &str) {
+    let segment = &mut record.segments[at];
+    let start = segment.text.find(said).expect("the word is in the sample");
+    fix::apply_by(segment, start..start + said.len(), right, fix::By::Context);
 }
 
 /// 말하기 시작한 구간.

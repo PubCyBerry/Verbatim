@@ -115,6 +115,14 @@ pub enum Command {
         /// 고친 낱말을 사전에도 넣을지 여부. 한 곳만 고친 것으로는 고치기 전의 모양을 넣지 않는다. 그 말이 맞는 곳까지 바꿀 수 있다.
         listed: bool,
     },
+    /// 앱이 구간에 보이는 글의 `start`부터 `end` 앞까지에 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다. `old`는 [`Self::FixText`]와 같다.
+    RejectGuess {
+        record: u64,
+        segment: i32,
+        start: usize,
+        end: usize,
+        old: String,
+    },
     /// 기록에서 [`Event::Alike`]로 알린 모양 가운데 `forms`로 적힌 곳을 모두 `right`로 고친다.
     FixAlike {
         record: u64,

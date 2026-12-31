@@ -184,6 +184,28 @@ pub fn pick(said: &str, tries: &[Try], weights: &[(f64, usize)]) -> Option<Strin
     (!chosen.is_empty()).then_some(text)
 }
 
+/// [`pick`]으로 바꾼 글 `after`가 `before`와 다른 자리와 그 자리의 새 말. 낱말의 수가 달라졌으면 다른 곳을 모두 품는 하나다.
+pub fn changes(before: &str, after: &str) -> Vec<(Range<usize>, String)> {
+    let (old, new): (Vec<_>, Vec<_>) = (words(before).collect(), words(after).collect());
+    let bare_range = |text: &str, range: &Range<usize>| {
+        let (word, inner) = (&text[range.clone()], bare(&text[range.clone()]));
+        let start = range.start + (inner.as_ptr() as usize - word.as_ptr() as usize);
+        start..start + inner.len()
+    };
+    let differs = |(a, b): &(&Range<usize>, &Range<usize>)| before[(*a).clone()] != after[(*b).clone()];
+    if old.len() == new.len() {
+        let changed = old.iter().zip(&new).filter(differs);
+        return changed.map(|(a, b)| (bare_range(before, a), after[bare_range(after, b)].to_owned())).collect();
+    }
+    let head = old.iter().zip(&new).take_while(|pair| !differs(pair)).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|pair| !differs(pair)).count();
+    let span = |words: &[Range<usize>]| words[head].start..words[words.len() - tail - 1].end;
+    if head + tail >= old.len().min(new.len()) {
+        return Vec::new();
+    }
+    vec![(span(&old), after[span(&new)].to_owned())]
+}
+
 fn fits(word: &str, other: &str) -> bool {
     let letters =
         |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<_>>();
@@ -313,6 +335,21 @@ mod tests {
         // 바뀌었거나 사이에 말이 들어간 낱말은 뺀다.
         assert_eq!(found("나는 소띠라서 운세를 봐. 사람은 안 그런 데 갔어"), Vec::<String>::new());
         assert_eq!(found(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_was_changed_is_found_again() {
+        let changed = |before: &str, after: &str| {
+            let found = changes(before, after);
+            found.into_iter().map(|(range, text)| format!("{}>{text}", &before[range])).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            changed("나는 소티라서, 운세가 궁굼해.", "나는 소띠라서, 운세가 궁금해."),
+            ["소티라서>소띠라서", "궁굼해>궁금해"]
+        );
+        assert_eq!(changed("그 김치 주기에 두부를 넣어.", "그 김치찌개의 두부를 넣어."), ["김치 주기에>김치찌개의"]);
+        assert_eq!(changed("밑에 있는 건타 곰팡이", "밑에 있는 건 다 곰팡이"), ["건타>건 다"]);
+        assert_eq!(changed("같은 글", "같은 글"), Vec::<String>::new());
     }
 
     #[test]

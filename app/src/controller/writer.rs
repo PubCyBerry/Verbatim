@@ -142,6 +142,8 @@ pub(super) enum Job {
         stop: Arc<AtomicBool>,
         reply: OnReply,
     },
+    /// 다 받아쓴 기록에서 음성 모델이 헷갈린 낱말을 고른다.
+    Mend,
     /// 모델을 닫고 알린다.
     Close(Option<Sender<()>>),
     /// 앞의 일이 끝났음을 알린다.
@@ -206,7 +208,7 @@ impl Desk {
         (desk, queue)
     }
 
-    fn send(&self, job: Job) {
+    pub(super) fn send(&self, job: Job) {
         self.waiting.fetch_add(1, Ordering::Relaxed);
         self.jobs.send(job).expect("the writer thread never ends");
     }
@@ -229,6 +231,11 @@ impl Desk {
         {
             asked.stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// 맡긴 일이 기다리고 있는지 여부.
+    pub(super) fn is_waited(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > 0
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -488,6 +495,10 @@ impl Controller {
             match job {
                 Job::Prepare(What::Fix) => self.prepare(&mut open),
                 Job::Prepare(What::Tidy) => self.open_tidier(&mut open),
+                Job::Mend => {
+                    self.mend_records(&mut open);
+                    self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
+                }
                 Job::Ask { id, query, since, stop, mut reply } => {
                     let last = self.reply_to(&mut open, &query, since, &stop, &mut reply);
                     if let Some(open) = &mut open {
@@ -577,9 +588,7 @@ impl Controller {
 
     /// 지시문을 읽지 않고 기다려야 하는지 여부. 말하는 언어의 지시문은 받아쓰는 동안에도 전사하지 않는 틈에 읽는다.
     fn must_wait(&self, unread: Unread) -> bool {
-        self.writer.waiting.load(Ordering::Relaxed) > 0
-            || self.is_comparing()
-            || if unread.now { self.transcribing() } else { self.busy() }
+        self.writer.is_waited() || self.is_comparing() || if unread.now { self.transcribing() } else { self.busy() }
     }
 
     /// 다듬는 지시문을 읽어 저장하거나 저장해 둔 것을 올린다. 도중에 멈추면 false이고, 다시 부르면 이어서 읽는다. 더 읽지 않아도 되면 true.
@@ -742,7 +751,7 @@ impl Controller {
     }
 
     /// 고른 언어 모델이 열려 있게 한다.
-    fn open_writer<'a>(&'static self, open: &'a mut Option<Open>) -> Result<&'a mut Open, Failure> {
+    pub(super) fn open_writer<'a>(&'static self, open: &'a mut Option<Open>) -> Result<&'a mut Open, Failure> {
         let settings = self.view.settings();
         let model = settings.writer;
         open.take_if(|open| open.model != model);
