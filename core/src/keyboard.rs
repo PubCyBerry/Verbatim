@@ -27,6 +27,7 @@ pub mod swap;
 #[cfg(test)]
 mod swap_field_tests;
 pub mod tidying;
+pub mod trail;
 
 use std::{collections::VecDeque, ops::Range};
 
