@@ -9,7 +9,7 @@ use windows::{
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-            Threading::{CreateMutexW, GetCurrentProcess},
+            Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess},
         },
         UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW},
     },
@@ -33,6 +33,13 @@ pub fn available_memory() -> Option<u64> {
     // SAFETY: 크기를 적은 자리를 넘긴다.
     unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
     Some(status.ullAvailPhys.min(status.ullAvailPageFile))
+}
+
+/// 다른 스레드를 기다리지 않고 바로 끝낸다. 오류 보고를 남기지 않는다.
+pub fn end() -> ! {
+    // SAFETY: 이 프로세스 자신을 끝낸다.
+    _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    std::process::abort()
 }
 
 /// 이 사용자의 앱 자료를 두는 폴더. 다른 PC로 옮겨지지 않는다.

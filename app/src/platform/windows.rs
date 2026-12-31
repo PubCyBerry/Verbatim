@@ -4,7 +4,7 @@
 //! 답이 늦을 수 있어 글쇠를 받는 스레드가 아니라 여기의 스레드 하나에서 모두 한다.
 
 use std::{
-    fs,
+    fs, mem,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -50,6 +50,7 @@ use crate::{
     audio::{AudioSource, Playback},
     controller,
     controller::Controller,
+    panics,
 };
 
 /// 칸에서 읽어 둘, 말하기 전부터 있던 글의 길이(글자).
@@ -82,6 +83,8 @@ pub fn dirs() -> Dirs {
 /// 앱을 켠다. 이미 켜져 있으면 바로 돌아온다. 기록을 쓰는 프로세스는 하나여야 한다. `sample`이 있으면 마이크 대신 그 소리를 넣는다.
 pub fn run(sample: Option<Sample>) {
     let Some(_only) = Only::take() else { return };
+    // 글을 적는 스레드만 끝나면 마이크가 켜진 채 단축키도 듣지 않는다. 앱이 끝나면 모두 풀린다.
+    panics::end_the_app();
     let controller = controller();
     choose_installed(controller);
     let keys = Keys::usual();
@@ -320,7 +323,7 @@ impl Desk {
         loop {
             let until = self.until.map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
             let next = self.talk.as_ref().and_then(|talk| {
-                // 듣는 동안에는 말이 없는지, 끝난 뒤에는 너무 오래 걸리는지 본다.
+                // 듣는 동안에는 말이 없는지, 끝난 뒤에는 너무 오래 걸리는지 보려고 깨어난다.
                 let limit = Some(if talk.tries > 0 { RETRY } else { 1000 });
                 let page = talk.page.next().map(|at| at.saturating_sub(self.now()));
                 page.into_iter().chain(limit).min()
@@ -343,13 +346,13 @@ impl Desk {
                     if self.until.take_if(|until| *until <= Instant::now()).is_some() && self.talk.is_none() {
                         self.pane.show(Show::Nothing);
                     }
-                    let quiet = |talk: &Talk| talk.closed.is_none() && talk.voiced.elapsed() > QUIET;
-                    if self.talk.as_ref().is_some_and(quiet) {
-                        self.close();
-                    }
                     self.follow(false);
                 }
                 Ok(Told::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // 듣는 동안에는 소리의 크기가 1초에 여러 번 와서 기다리는 시간이 끝나지 않는다. 무엇을 받았든 본다.
+            if self.talk.as_ref().is_some_and(|talk| talk.voiced.elapsed() > QUIET) {
+                self.close();
             }
         }
     }
@@ -363,8 +366,8 @@ impl Desk {
                 // 누르고 있는 동안 듣는 방법에서는 단축키를 누를 때 이미 듣기 시작했다. 말하려던 것이 아니다.
                 self.discard();
                 let last = self.last.lock().unwrap().clone();
-                // 단축키를 아직 누르고 있다.
-                if !last.is_empty() && !self.reader.is_password() && input::hands_off(LET_GO) {
+                // 단축키를 아직 누르고 있다. 떼기를 기다리는 동안 칸이 바뀔 수 있으므로 비밀번호 칸인지는 그 뒤에 본다.
+                if !last.is_empty() && input::hands_off(LET_GO) && !self.reader.is_password() {
                     _ = input::write(&last, Break::of_front());
                 }
             }
@@ -378,9 +381,9 @@ impl Desk {
 
     fn start(&mut self) {
         let aim = Aim::take(self.watch.touched());
-        // 앞에 말한 것을 아직 받아쓰고 있으면 끝날 때까지 새로 듣지 않는다.
+        // 듣기 시작하는 동안 다시 누르면 끝내려고 누른 것도 시작으로 온다. 앞에 말한 것을 받아쓰고 있으면 끝날 때까지 새로 듣지 않는다.
         if self.talk.is_some() {
-            return;
+            return self.close();
         }
         if self.reader.is_password() {
             return self.watch.listen(false);
@@ -399,6 +402,7 @@ impl Desk {
         };
         self.watch.listen(true);
         self.until = None;
+        self.left.clear();
         self.pane.show(Show::Listening(String::new()));
         tray::listen(true);
         self.taste.lock().unwrap().play(Tone::Start);
@@ -557,25 +561,33 @@ impl Desk {
         self.pane.show(Show::Told(text.into()));
     }
 
-    /// 작은 창의 버튼을 눌렀다.
+    /// 작은 창의 버튼을 눌렀다. 남긴 글은 한 번만 쓴다. 적는 동안 한 번 더 누른 것도 차례를 기다렸다가 온다.
     fn press(&mut self, press: Press) {
         match press {
             Press::Discard => return self.discard(),
             Press::Finish => return self.close(),
+            Press::Put | Press::Copy | Press::Close => {}
+        }
+        let left = mem::take(&mut self.left);
+        if left.is_empty() {
+            return;
+        }
+        match press {
             Press::Put => {
-                if self.reader.is_password()
-                    || !input::hands_off(LET_GO)
-                    || input::write(&self.left, Break::of_front()).is_err()
+                // 손을 떼기를 기다리는 동안 칸이 바뀔 수 있으므로 비밀번호 칸인지는 그 뒤에 본다.
+                if !input::hands_off(LET_GO)
+                    || self.reader.is_password()
+                    || input::write(&left, Break::of_front()).is_err()
                 {
                     return self.notify("여기에는 글을 적을 수 없습니다. 메뉴에서 마지막 글을 복사할 수 있습니다");
                 }
             }
             Press::Copy => {
-                if let Err(e) = clip::copy(&self.left) {
+                if let Err(e) = clip::copy(&left) {
                     error!("Verbatim", "the text cannot be copied: {e}");
                 }
             }
-            Press::Close => {}
+            _ => {}
         }
         self.pane.show(Show::Nothing);
     }
