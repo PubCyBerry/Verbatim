@@ -354,6 +354,17 @@ fn weights_kept_for_opening_are_counted_and_can_be_deleted_alone() {
 }
 
 #[test]
+fn a_model_without_a_comparable_error_rate_says_so_and_tells_its_limits() {
+    let model = catalog::Model::by_id("tinyasr-ko").unwrap();
+    let named = |model, name: &str| {
+        let rig = Rig::new(Window::Model(model), state(), SHAPE, 1.0);
+        rig.screen.nodes().iter().any(|placed| placed.node.name == name)
+    };
+    assert!(named(model, "글자 오류율 재지 않음") && named(model, model.note.unwrap()()));
+    assert!(named(catalog::DEFAULT, "글자 오류율 2.67%"));
+}
+
+#[test]
 fn deleting_asks_first_and_tells_the_real_sizes() {
     let model = catalog::WRITERS[1];
     let mut state = state();

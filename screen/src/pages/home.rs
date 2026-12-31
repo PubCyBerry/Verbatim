@@ -159,7 +159,7 @@ impl Home {
         stack.words(Id("title", 0), say::home::welcome_top(), TITLE, ink, room);
         stack.words(Id("title", 1), say::home::welcome_bottom(), TITLE, ink, room);
         stack.space(16.0, room);
-        let text = say::home::welcome_note(model.name);
+        let text = say::home::welcome_note(model.label());
         stack.words(Id::one("why"), &text, BODY, soft, room);
         stack.space(40.0, room);
         if let Some(transfer) = file.transfer {
@@ -274,11 +274,11 @@ fn model(state: &State, stack: &mut Stack, room: &mut Room) {
             if state.memory_bytes > 0 {
                 notes.push(say::home::memory_used(&fmt::bytes(state.memory_bytes)));
             }
-            (0, ready.model.name, Some(ready.device), notes, colors.ink_2)
+            (0, ready.model.label(), Some(ready.device), notes, colors.ink_2)
         }
         Engine::Loading { model, checking } => {
             let note = if *checking { say::home::checking_npu() } else { say::home::opening() };
-            (1, model.name, None, vec![note.to_owned()], colors.ink_2)
+            (1, model.label(), None, vec![note.to_owned()], colors.ink_2)
         }
         Engine::Failed(reason) => (2, say::home::model_failed(), None, vec![reason.clone()], colors.danger),
         Engine::NoModel => return,

@@ -50,9 +50,11 @@ pub fn specs(state: &State, model: Model) -> Vec<Fact> {
     }
     let device = device_of(state, model);
     let seconds = model.seconds_per_minute.map(|seconds| say::common::decimal_seconds(seconds.on(device).into()));
+    let errors = (model.error_rate > 0.0).then(|| format!("{:.2}%", model.error_rate));
+    let or_unknown = |value: Option<String>| value.unwrap_or_else(|| say::home::not_measured().to_owned());
     vec![
-        Fact::new(say::home::time_on(device.label()), seconds.unwrap_or_else(|| say::home::not_measured().to_owned())),
-        Fact::new(say::home::error_rate(), format!("{:.2}%", model.error_rate)),
+        Fact::new(say::home::time_on(device.label()), or_unknown(seconds)),
+        Fact::new(say::home::error_rate(), or_unknown(errors)),
         size,
     ]
 }
@@ -151,6 +153,10 @@ impl Body for Detail {
         stack.space(16.0, room);
         stack.facts(0, specs(state, model), room);
         stack.space(16.0, room);
+        if let Some(note) = model.note {
+            stack.words(Id::one("note"), note(), CAPTION, room.colors.ink_2, room);
+            stack.space(16.0, room);
+        }
         if let Some(note) = state.file_note(model) {
             stack.words(Id::one("space"), &note, CAPTION, room.colors.ink_2, room);
             stack.space(16.0, room);

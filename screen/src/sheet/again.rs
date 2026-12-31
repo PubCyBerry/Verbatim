@@ -78,7 +78,7 @@ pub fn about(state: &State, model: Model, length_ms: u64) -> Option<String> {
 /// 모델이 하나뿐일 때 적는 글.
 fn note(model: Model, length: u64, data: &Data) -> String {
     let took = about(&data.state, model, length).map_or(String::new(), |time| format!(" {time} 걸립니다."));
-    format!("{}로 {} 길이의 녹음을 처음부터 받아씁니다.{took} {KEPT}", model.name, fmt::duration(length))
+    format!("{}로 {} 길이의 녹음을 처음부터 받아씁니다.{took} {KEPT}", model.label(), fmt::duration(length))
 }
 
 impl Body for Again {

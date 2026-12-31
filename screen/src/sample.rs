@@ -399,7 +399,7 @@ impl App {
             text: "여러 줄로 적은 긴 글입니다.\n".repeat(i + 1),
         };
         self.phrases.extend((0..12).map(phrase));
-        self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.name.chars().count()).unwrap();
+        self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.label().chars().count()).unwrap();
         self.state.memory_bytes = 3_456_789_012;
     }
 
