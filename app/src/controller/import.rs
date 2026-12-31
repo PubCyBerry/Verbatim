@@ -30,7 +30,7 @@ use verbatim_engine::{
     before::{self, Before, Spoken},
     diarizer::Diarizer,
     error,
-    followup::SpeakerLabeler,
+    followup::SoundListener,
     info, pack,
     vad::Vad,
 };
@@ -57,7 +57,10 @@ const SHORT: Duration = Duration::from_secs(10);
 /// 쉬는 동안 다시 해도 되는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(200);
 
-/// 화자나 낱말의 시각을 구하지 못한 구간이 이보다 많이 밀리면 기다린다. 밀린 만큼 음성이 메모리에 쌓인다.
+/// 화자를 구하는 스레드가 이만큼(초쯤)보다 많이 밀리면 기다린다. 1초에 64 KB다.
+const UNHEARD: usize = 60;
+
+/// 낱말의 시각을 구하지 못한 구간이 이보다 많이 밀리면 기다린다. 밀린 만큼 음성이 메모리에 쌓인다.
 const BEHIND: usize = 8;
 
 /// 쉰 길이(샘플)가 이보다 길지 않으면 앞 구간을 함께 듣는다. 마이크로 말할 때와 같은 값이다.
@@ -354,7 +357,9 @@ struct Work {
     record: u64,
     /// 녹음을 다시 받아쓸 모델. 고른 파일이면 `None`이고, 지금 쓰는 모델로 받아쓴다.
     chosen: Option<Model>,
-    labeler: Option<SpeakerLabeler>,
+    listener: Option<SoundListener>,
+    /// 아직 `listener`에 넣지 않은 소리.
+    unheard: Vec<f32>,
     /// 푼 소리를 적는 파일. 남기지 않기로 했거나 더 적지 못하면 `None`.
     tape: Option<Tape>,
     /// 전사하지 못한 구간이 있음을 알렸는지 여부.
@@ -388,6 +393,14 @@ impl Work {
         self.close();
     }
 
+    /// 모은 소리를 화자를 구하는 스레드에 넘긴다.
+    fn listen(&mut self) {
+        let sound = std::mem::take(&mut self.unheard);
+        if let Some(listener) = self.listener.as_ref().filter(|_| !sound.is_empty()) {
+            listener.hear(sound);
+        }
+    }
+
     fn close(&mut self) {
         let Some(tape) = self.tape.take() else { return };
         if let Err(e) = tape.finish().and_then(|file| file.sync_all()) {
@@ -398,6 +411,12 @@ impl Work {
 
 impl Desk for Work {
     fn keep(&mut self, sound: &[f32]) {
+        if self.listener.is_some() {
+            self.unheard.extend_from_slice(sound);
+            if self.unheard.len() >= SAMPLE_RATE {
+                self.listen();
+            }
+        }
         if let Some(Err(halt)) = self.tape.as_mut().map(|tape| tape.append(sound)) {
             self.halt(&halt);
         }
@@ -427,7 +446,7 @@ impl Desk for Work {
                 && controller.view.read(|s| s.second != Second::Opening)
                 && !controller.is_comparing()
                 && !controller.writer.busy()
-                && self.labeler.as_ref().is_none_or(|labeler| labeler.waiting() < BEHIND)
+                && self.listener.as_ref().is_none_or(|listener| listener.waiting() < UNHEARD)
                 && controller.aligning_imports(self.record) < BEHIND;
             let free = if ready {
                 controller.may_import(self.record, || importer.abort.set(false))
@@ -477,13 +496,10 @@ impl Desk for Work {
         segment.iter_mut().for_each(|segment| segment.aligning = aligns);
         let written = controller.write_import(self.record, segment.iter().cloned().collect(), done_ms, model);
         // 결과를 받을 구간이 기록에 있어야 하므로 남긴 뒤에 맡긴다.
-        if let Some(segment) = segment.filter(|_| written) {
-            if aligns && !controller.align_import(&segment, &pcm) {
-                controller.edit(id, |segment| segment.aligning = false);
-            }
-            if let Some(labeler) = &self.labeler {
-                labeler.hear(id, pcm, self.record);
-            }
+        if let Some(segment) = segment.filter(|_| written && aligns)
+            && !controller.align_import(&segment, &pcm)
+        {
+            controller.edit(id, |segment| segment.aligning = false);
         }
         written
     }
@@ -518,9 +534,18 @@ impl Controller {
         spawn("verbatim-file", move || {
             let started = Instant::now();
             self.await_diarizer(&settings);
-            let labeler = self.file_labeler();
+            let listener = self.file_listener(record);
             let mut source = Ahead::new(source);
-            let mut work = Work { controller: self, record, chosen, labeler, tape: None, told: false, short: None };
+            let mut work = Work {
+                controller: self,
+                record,
+                chosen,
+                listener,
+                unheard: Vec::new(),
+                tape: None,
+                told: false,
+                short: None,
+            };
             // 끄면 처음부터 적지 않으므로, 받아쓰는 도중에 앱이 끝나도 소리가 남지 않는다.
             if chosen.is_none() && settings.tape && settings.keep != Keep::Never {
                 match self.make_import_tape(record) {
@@ -549,7 +574,8 @@ impl Controller {
                     file.length_ms = if why == Ended::Cut { file.length_ms.max(heard_ms) } else { heard_ms };
                 }
             };
-            let finisher = work.labeler.as_ref().map(SpeakerLabeler::finisher);
+            work.listen();
+            let finisher = work.listener.as_ref().map(SoundListener::finisher);
             // 까닭을 먼저 알린다. 들린 말이 없었으면 화면이 진행이 없어진 것을 보고 알린다.
             match finish {
                 Finish::Ended(Ended::Cut) => self.view.notice("파일이 도중에 끊겨 그 앞까지 받아썼습니다"),
@@ -637,16 +663,15 @@ impl Controller {
     }
 
     /// 파일의 화자를 구하는 모델. 말하는 글의 화자와 섞이지 않게 따로 열고, 가중치만 함께 쓴다. 쓰지 않기로 했거나 메모리가 모자라면 `None`.
-    fn file_labeler(&'static self) -> Option<SpeakerLabeler> {
+    fn file_listener(&'static self, record: u64) -> Option<SoundListener> {
         let settings = self.view.settings();
         let weights = self.diarizer_weights.lock().unwrap().clone().filter(|_| settings.diarize)?;
         if platform::available_memory() < SPARE_MEMORY {
             self.view.notice("메모리가 모자라 화자는 나누지 않습니다");
             return None;
         }
-        let diarizer = Diarizer::sharing(&weights, (settings.threads / 2).max(1)).looking_twice();
-        let wanted = |id| self.owner(id).is_some();
-        Some(SpeakerLabeler::new(diarizer, wanted, |_| {}, |look| self.on_second_look(look)))
+        let diarizer = Diarizer::sharing(&weights, (settings.threads / 2).max(1)).listening();
+        Some(SoundListener::new(diarizer, move |found| self.on_sound_speakers(record, found)))
     }
 
     /// 전사한 결과로 만든 구간. 남길 글이 없으면 `None`.

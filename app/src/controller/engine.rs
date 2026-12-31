@@ -588,12 +588,8 @@ impl Controller {
         match Diarizer::open(&self.files.path(catalog::DIARIZER), threads) {
             Ok(diarizer) => {
                 *self.diarizer_weights.lock().unwrap() = Some(diarizer.weights());
-                let labeler = SpeakerLabeler::new(
-                    diarizer,
-                    |id| self.owner(id).is_some(),
-                    |speakers| self.on_speakers(speakers),
-                    |_| {},
-                );
+                let labeler =
+                    SpeakerLabeler::new(diarizer, |id| self.owner(id).is_some(), |speakers| self.on_speakers(speakers));
                 info!(
                     "Verbatim",
                     "diarizer ready: threads={threads} maxSpeakers={} loadMs={}",

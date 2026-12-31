@@ -14,6 +14,9 @@ use crate::Result;
 /// 마지막 100 ms가 다음 구간과 함께 처리된다.
 const PAD_SAMPLES: usize = SAMPLE_RATE / 5;
 
+/// 구간의 번호와, 소리의 처음부터 잰 시작과 길이(ms).
+pub type Span = (i32, u64, u64);
+
 /// 화자 구분 모델의 가중치. 스레드도 계산용 메모리도 없다.
 #[derive(Clone)]
 pub struct DiarizerWeights(Arc<diar::Diarizer>);
@@ -24,8 +27,8 @@ pub struct Diarizer {
     model: diar::Diarizer,
     pool: Pool,
     scratch: Vec<f32>,
-    /// 모델이 기억하는 구간의 번호와, 넣은 음성에서의 시작과 길이(ms).
-    heard: Vec<(i32, i64, i64)>,
+    /// 자르지 않은 소리를 듣다가 실패했는지 여부. 그 뒤의 자리가 맞지 않으므로 결과를 내지 않는다.
+    lost: bool,
 }
 
 impl Diarizer {
@@ -33,12 +36,12 @@ impl Diarizer {
         let mut pool = Pool::new(threads);
         let model = Gguf::open(path).and_then(|gguf| diar::Diarizer::load(&gguf, &mut pool));
         let model = model.map_err(|e| format!("diarization model load failed: {e}"))?;
-        Ok(Self { model, pool, scratch: Vec::new(), heard: Vec::new() })
+        Ok(Self { model, pool, scratch: Vec::new(), lost: false })
     }
 
     /// `weights`의 가중치를 함께 쓰면서 화자는 따로 기억하는 것을 만든다.
     pub fn sharing(weights: &DiarizerWeights, threads: usize) -> Self {
-        Self { model: weights.0.another(), pool: Pool::new(threads), scratch: Vec::new(), heard: Vec::new() }
+        Self { model: weights.0.another(), pool: Pool::new(threads), scratch: Vec::new(), lost: false }
     }
 
     /// 이 모델의 가중치. 이것이 남아 있으면 모델을 닫아도 가중치는 메모리에 남는다.
@@ -46,8 +49,8 @@ impl Diarizer {
         DiarizerWeights(Arc::new(self.model.another()))
     }
 
-    /// 말하는 동안 뒤따라 한 번 더 구해, 끝난 뒤에 [`second_look`](Self::second_look)으로 받을 수 있게 한다.
-    pub fn looking_twice(mut self) -> Self {
+    /// 구간으로 자르지 않은 소리를 [`listen`](Self::listen)으로 듣게 한다. 화자는 끝난 뒤에 [`speakers`](Self::speakers)로 받는다.
+    pub fn listening(mut self) -> Self {
         self.model.look_twice();
         self
     }
@@ -60,29 +63,38 @@ impl Diarizer {
     /// 구간 하나에서 누가 말했는지 구한다. 모델이 화자를 정하지 못하면 비어 있다.
     ///
     /// 실패하면 화자 번호가 처음부터 다시 매겨진다.
-    pub fn label(&mut self, id: i32, pcm: &[f32]) -> Result<Vec<SpeakerTurn>> {
+    pub fn label(&mut self, pcm: &[f32]) -> Result<Vec<SpeakerTurn>> {
         self.pad(pcm);
         let start = samples_to_ms(self.model.fed()) as i64;
         let length = samples_to_ms(pcm.len()) as i64;
         let turns = self.model.feed(&mut self.pool, &self.scratch).map_err(|e| {
             self.model.reset();
-            self.heard.clear();
             format!("diarization failed: {e}")
         })?;
-        self.heard.push((id, start, length));
         Ok(within(&turns, start, length))
     }
 
-    /// 구간을 넣기만 한다. 화자는 끝난 뒤에 [`second_look`](Self::second_look)으로만 받는다.
-    pub fn hear(&mut self, id: i32, pcm: &[f32]) -> Result<()> {
-        self.pad(pcm);
-        let start = samples_to_ms(self.model.fed()) as i64;
-        self.model.hear(&mut self.pool, &self.scratch).map_err(|e| {
-            self.reset();
+    /// 소리를 처음부터 빠짐없이 이어 듣는다. 말과 말 사이도 그대로 넣는다. 모델이 한 번에 듣는 만큼 모일 때마다 실행한다.
+    pub fn listen(&mut self, pcm: &[f32]) -> Result<()> {
+        if self.lost {
+            return Ok(());
+        }
+        self.model.hear(&mut self.pool, pcm).map_err(|e| {
+            self.lost = true;
             format!("diarization failed: {e}")
         })?;
-        self.heard.push((id, start, samples_to_ms(pcm.len()) as i64));
+        self.model.catch_up(&mut self.pool);
         Ok(())
+    }
+
+    /// 들은 소리의 구간마다 누가 말했는지. `spans`는 구간의 번호와, 소리에서의 시작과 길이(ms)다. 듣다가 실패했으면 비어 있다.
+    pub fn speakers(&mut self, spans: &[Span]) -> Vec<(i32, Vec<SpeakerTurn>)> {
+        self.pad(&[]);
+        if self.lost || self.model.hear(&mut self.pool, &self.scratch).is_err() {
+            return Vec::new();
+        }
+        let Some(turns) = self.model.second_look(&mut self.pool) else { return Vec::new() };
+        spans.iter().map(|&(id, start, length)| (id, within(&turns, start as i64, length as i64))).collect()
     }
 
     fn pad(&mut self, pcm: &[f32]) {
@@ -91,24 +103,10 @@ impl Diarizer {
         self.scratch.resize(pcm.len() + PAD_SAMPLES, 0.0);
     }
 
-    /// 모델이 한 번에 듣는 만큼 모였으면 뒤따라 한 번 더 구한다. 결과는 끝난 뒤에 받는다. 모델을 실행했으면 아직 한 번 더 구하지 않은
-    /// 음성의 길이(ms)를 돌려준다.
-    pub fn catch_up(&mut self) -> Option<usize> {
-        self.model.catch_up(&mut self.pool).map(|left| left * diar::FRAME_MS)
-    }
-
-    /// 모델이 기억하는 구간마다 한 번 더 구한 화자. 다시 구할 것이 없으면 비어 있다.
-    ///
-    /// 화자 번호는 [`label`](Self::label)이 준 것과 따로 매겨진다.
-    pub fn second_look(&mut self) -> Vec<(i32, Vec<SpeakerTurn>)> {
-        let Some(turns) = self.model.second_look(&mut self.pool) else { return Vec::new() };
-        self.heard.iter().map(|&(id, start, length)| (id, within(&turns, start, length))).collect()
-    }
-
     /// 지금까지의 화자를 잊는다. 다음에 처음 말하는 화자가 다시 1번이 된다.
     pub fn reset(&mut self) {
         self.model.reset();
-        self.heard.clear();
+        self.lost = false;
     }
 }
 

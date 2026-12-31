@@ -20,7 +20,7 @@ use verbatim_engine::{
     before::{self, Before},
     check,
     diarizer::Diarizer,
-    followup::SpeakerLabeler,
+    followup::SoundListener,
     pack, samples,
 };
 
@@ -101,7 +101,7 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     let mut diarizer = Diarizer::open(&path, THREADS).unwrap();
     let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
     let mut speaker_of = |pcm: &[f32]| {
-        let turns = diarizer.label(0, pcm).unwrap();
+        let turns = diarizer.label(pcm).unwrap();
         println!("{turns:?}");
         verbatim_core::speaker::dominant(&turns)
     };
@@ -110,65 +110,27 @@ fn the_diarizer_tells_two_voices_apart_and_remembers_them() {
     assert_eq!(speaker_of(&korean[16_000 * 12..16_000 * 20]), Some(1));
 }
 
-/// 받아쓰기가 끝나면 모델이 기억하는 구간만 한 번 더 구한 화자를 받는다.
+/// 자르지 않은 소리를 다 들은 뒤, 구간의 자리에서 말한 사람을 받는다.
 #[test]
 #[ignore = "needs model files"]
-fn the_second_look_covers_what_the_model_remembers() {
-    let path = required(DIARIZER);
-    let diarizer = Diarizer::open(&path, THREADS).unwrap().looking_twice();
-    let (heard, speakers) = mpsc::channel();
-    let (looked, looks) = mpsc::channel();
-    let labeler =
-        SpeakerLabeler::new(diarizer, |id| id != 99, move |s| heard.send(s).unwrap(), move |l| looked.send(l).unwrap());
+fn the_speakers_of_a_sound_are_told_for_each_span() {
+    let diarizer = Diarizer::open(&required(DIARIZER), THREADS).unwrap().listening();
+    let (sender, found) = mpsc::channel();
+    let listener = SoundListener::new(diarizer, move |found| sender.send(found).unwrap());
     let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
-    let submit = |id: i32, record: u64, known: i32| {
-        let from = 16_000 * (2 + id as usize % 10);
-        let pcm = if id % 2 == 1 { &korean } else { &english };
-        labeler.submit(id, pcm[from..from + 16_000 * 8].to_vec(), record, known);
-    };
-    let look = |record: u64| {
-        labeler.finish(record);
-        let look = looks.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert_eq!(look.record, record);
-        println!("{} ms {:?}", look.wall_ms, look.segments);
-        look.segments
-    };
-    let ids = |segments: &[(i32, Vec<_>)]| segments.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-
-    // 구간이 하나면 다시 구할 것이 없다.
-    submit(1, 10, 0);
-    assert!(look(10).is_empty());
-    // 버린 구간(99)은 없다. 구간의 결과는 모두 먼저 받는다.
-    (2..=6).for_each(|id| submit(id, 10, 2));
-    submit(99, 10, 2);
-    let first = look(10);
-    assert_eq!(ids(&first), [1, 2, 3, 4, 5, 6]);
-    assert_eq!(speakers.try_iter().count(), 6);
-    let who = |turns: &[verbatim_core::speaker::SpeakerTurn]| verbatim_core::speaker::dominant(turns).unwrap();
-    let people: Vec<i32> = first.iter().map(|(_, turns)| who(turns)).collect();
-    assert_eq!(people, [1, 2, 1, 2, 1, 2]);
-    // 같은 기록에 이어 말하면 앞의 구간까지 다시 받는다.
-    submit(7, 10, 2);
-    assert_eq!(ids(&look(10)), [1, 2, 3, 4, 5, 6, 7]);
-    // 다른 기록을 시작하면 앞의 기록은 잊는다.
-    submit(8, 20, 0);
-    submit(9, 20, 1);
-    assert!(look(10).is_empty());
-    assert_eq!(ids(&look(20)), [8, 9]);
-    // 앞의 기록으로 돌아가 이어 말하면, 모델이 그 뒤에 들은 구간만 있다.
-    submit(3, 10, 2);
-    submit(4, 10, 3);
-    assert_eq!(ids(&look(10)), [3, 4]);
-    // 음성 파일처럼 넣기만 하면 구간의 결과는 오지 않고, 구간이 하나여도 끝난 뒤에 받는다.
-    let _ = speakers.try_iter().count();
-    labeler.hear(5, korean[16_000 * 2..16_000 * 10].to_vec(), 30);
-    let one = look(30);
-    assert_eq!((ids(&one), who(&one[0].1)), (vec![5], 1));
-    labeler.hear(6, english[16_000 * 2..16_000 * 10].to_vec(), 30);
-    let two = look(30);
-    assert_eq!((ids(&two), who(&two[1].1)), (vec![5, 6], 2));
-    assert_eq!(speakers.try_iter().count(), 0);
-    assert_eq!(labeler.waiting(), 0);
+    let cut = |pcm: &[f32], from: usize| pcm[16_000 * from..16_000 * (from + 8)].to_vec();
+    // 두 사람이 2초씩 쉬며 번갈아 말한다.
+    let said = [cut(&korean, 2), cut(&english, 2), cut(&korean, 12), cut(&english, 12), cut(&korean, 4)];
+    let sound: Vec<f32> = said.iter().flat_map(|pcm| pcm.iter().copied().chain([0.0; 32_000])).collect();
+    let spans: Vec<(i32, u64, u64)> = (0..5).map(|n| (n, n as u64 * 10_000, 8_000)).collect();
+    sound.chunks(10_000).for_each(|piece| listener.hear(piece.to_vec()));
+    assert!(listener.finisher().finish(spans.clone()));
+    let found = found.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_eq!(found.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    let who: Vec<_> = found.iter().map(|(_, turns)| verbatim_core::speaker::dominant(turns).unwrap()).collect();
+    assert_eq!(who, [1, 2, 1, 2, 1]);
+    assert!(found.iter().flat_map(|(_, turns)| turns).all(|turn| turn.start_ms >= 0 && turn.end_ms <= 8_000));
+    assert_eq!(listener.waiting(), 0);
 }
 
 /// 음성 파일과 마이크의 화자는 가중치를 함께 쓰면서도 서로 섞이지 않는다.
@@ -176,15 +138,15 @@ fn the_second_look_covers_what_the_model_remembers() {
 #[ignore = "needs model files"]
 fn another_diarizer_remembers_its_own_speakers() {
     let mut first = Diarizer::open(&required(DIARIZER), THREADS).unwrap();
-    let mut second = Diarizer::sharing(&first.weights(), 2).looking_twice();
+    let mut second = Diarizer::sharing(&first.weights(), 2).listening();
     let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
     let (korean, english) = (&korean[16_000 * 2..16_000 * 10], &english[16_000 * 2..16_000 * 10]);
     let who = |turns: &[_]| verbatim_core::speaker::dominant(turns);
-    assert_eq!(who(&first.label(0, korean).unwrap()), Some(1));
-    second.hear(0, english).unwrap();
-    assert_eq!(who(&first.label(1, english).unwrap()), Some(2));
-    second.hear(1, korean).unwrap();
-    let look = second.second_look();
+    assert_eq!(who(&first.label(korean).unwrap()), Some(1));
+    second.listen(english).unwrap();
+    assert_eq!(who(&first.label(english).unwrap()), Some(2));
+    second.listen(korean).unwrap();
+    let look = second.speakers(&[(0, 0, 8_000), (1, 8_000, 8_000)]);
     assert_eq!((who(&look[0].1), who(&look[1].1)), (Some(1), Some(2)));
 }
 
