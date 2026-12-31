@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use super::{Text, aim::Aim, emoji, words::Own};
-use crate::habits::{Habits, Old, Permit};
+use crate::{
+    habits::{Habits, Old, Permit},
+    record::Source,
+};
 
 /// 키보드를 다시 열어도 남는 것. 앱이 JSON으로 저장한다. 낱말은 [`Habits`]에 있다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -64,9 +67,9 @@ impl Shared {
         self.inner.is_poisoned() || self.habits.is_broken()
     }
 
-    /// 받아쓴 글에서 낱말을 배운다. `id`는 받아쓰기의 번호다.
-    pub fn hear(&self, permit: &Permit, id: u64, text: &str) {
-        let kept = self.habits.hear(permit, id, text);
+    /// 받아쓴 글에서 낱말을 배운다. `source`와 `id`는 받아쓰기를 가리킨다.
+    pub fn hear(&self, permit: &Permit, source: Source, id: u64, text: &str) {
+        let kept = self.habits.hear(permit, source, id, text);
         self.follow(kept.iter().map(String::as_str));
     }
 

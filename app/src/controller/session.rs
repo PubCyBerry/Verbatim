@@ -684,7 +684,7 @@ impl Controller {
                     // 화자가 여럿이고 누가 사용자인지 모르면 배우지 않고 둔다. "나로 표시"를 켜면 그때 배운다.
                     if let Some((permit, words)) = dictation.permit.zip(own_words(&record)) {
                         for segment in words.into_iter().filter(|s| s.id >= dictation.unlearned) {
-                            self.learned.memory.hear(&permit, record.id, &segment.text);
+                            self.learned.memory.hear(&permit, record.source, record.id, &segment.text);
                         }
                         let last = record.segments.iter().map(|s| s.id).max();
                         dictation.unlearned = last.map_or(0, |id| id + 1).max(dictation.unlearned);
@@ -3759,7 +3759,7 @@ pub(super) mod tests {
         };
         open().change([Change::Keep(Keep::Never)]);
         let controller = open();
-        controller.learned.memory.hear(&Permit::said_in_app(), 1, "배우지 않는 문장");
+        controller.learned.memory.hear(&Permit::said_in_app(), Source::App, 1, "배우지 않는 문장");
         assert!(!controller.learned.memory.has_words());
     }
 
