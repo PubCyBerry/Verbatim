@@ -16,6 +16,8 @@ okf_version: "0.2"
 
 * [2026-12-27 Galaxy S25에서 직접 만든 추론 엔진과 새 화면의 속도와 메모리](benchmarks/2026-12-27-s25-speed-and-memory.md) - 모델 다섯 개를 CPU와 NPU로 실행한 전사 시간과 여는 시간과 메모리, transcribe.cpp와의 비교, WebView 화면과 새 화면의 비교, 언어 모델의 메모리와 고쳐 쓰는 시간, 모델을 21번 다시 연 결과, 앱을 켜서 내용이 보일 때까지의 시간, 스레드로 나눈 CPU와 메모리의 항목, 음성 키보드만 쓸 때의 메모리, 길이가 다른 NPU encoder 그래프의 여는 시간과 메모리
 
+* [2027-01-01 Windows PC의 CPU에서 음성 모델과 언어 모델의 속도와 메모리](benchmarks/2027-01-01-windows-cpu-speed.md) - Windows PC에서 음성 모델 네 개를 AVX2와 AVX-512, 스레드 수를 바꿔 실행한 전사 시간과 메모리, 중간 결과의 시간, 말한 낱말이 굳기까지의 시간, 언어 모델 세 개가 글을 고치는 시간
+
 # docs/decisions
 
 * [전사 런타임으로 transcribe.cpp 채택](decisions/0001-use-transcribe-cpp.md) - Cohere Transcribe 2를 Android에서 실행할 런타임으로 transcribe.cpp를 고른 이유와 검토한 선택지 (superseded by ADR-0008)
