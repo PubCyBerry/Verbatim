@@ -124,6 +124,17 @@ impl Decoding {
         }
     }
 
+    /// 이 crate의 CPU 코드가 아닌 곳에서 실행하는지 여부.
+    pub fn has_external(&self) -> bool {
+        self.external.is_some()
+    }
+
+    /// 다음 전사부터 CPU에서 실행한다.
+    pub fn leave_external(&mut self) {
+        self.external = None;
+        (self.encoded, self.tokens) = (Vec::new(), Vec::new());
+    }
+
     /// CPU가 이어받지 못했으면 오류를 돌려준다. 그때 나온 토큰은 쓰면 안 된다.
     pub fn check(&mut self) -> Result<()> {
         self.error.take().map_or(Ok(()), Err)

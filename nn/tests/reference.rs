@@ -379,6 +379,44 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
     }
 }
 
+/// GPU의 decoder가 실패하면 encoder도 놓아, 잃은 장치를 붙잡지 않는다.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs model files"]
+fn the_encoder_leaves_the_gpu_when_the_decoder_fails() {
+    use verbatim_nn::{
+        cohere::GpuEncoder,
+        gpu::{D3d12, adapters},
+    };
+    let case = cohere_cases().remove(0);
+    let gguf = Gguf::open(&case.model).unwrap();
+    let config = Config::load(&gguf).unwrap();
+    let mut pool = Pool::new(THREADS);
+    let gpu = adapters().unwrap().first().map_or_else(D3d12::software, D3d12::new).unwrap();
+    let encoder = Box::new(GpuEncoder::load(gpu, &gguf, &mut pool).unwrap());
+    let decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
+    let decoder = Box::new(FailingDecoder { decoder, pool, starts: 2, left: 3 });
+    let external = External { encoder: Some(encoder), decoder: Some(decoder) };
+    let mut session = Session::open_on(&case.model, THREADS, external, None).unwrap();
+    assert!(session.has_external());
+    let options = Options {
+        language: Some(&case.language),
+        candidates: &[],
+        split: false,
+        said: "",
+        said_samples: 0,
+        style: case.style,
+        words: true,
+    };
+    let result = session.transcribe(&case.pcm(), &options, &AtomicBool::new(false)).unwrap();
+    assert_eq!((result.text, result.failures.len()), (case.text(), 1));
+    assert!(!session.has_external());
+    // 그 뒤에는 encoder도 CPU에서 실행한다.
+    session.trim();
+    let result = session.transcribe(&case.pcm(), &options, &AtomicBool::new(false)).unwrap();
+    assert_eq!((result.text, result.failures.len()), (case.text(), 0));
+}
+
 /// 음성에서 글과 단어 타임스탬프까지 이어서 실행한다.
 #[test]
 #[ignore = "needs model files"]

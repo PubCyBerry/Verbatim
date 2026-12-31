@@ -18,7 +18,7 @@ use windows::{
                 Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
                 CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
                 DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1, IDXGIAdapter3,
-                IDXGIFactory4,
+                IDXGIDevice, IDXGIFactory4,
             },
         },
         System::Threading::{CreateEventW, WaitForSingleObject},
@@ -55,7 +55,11 @@ const PATIENCE_MS: u32 = 10_000;
 
 /// 모델을 실행할 수 있는 GPU 하나.
 pub struct Adapter {
+    /// 앱을 다시 켜도 같은 GPU를 가리키는 이름. 제조사와 제품의 번호이고, 같은 제품이 여럿이면 차례를 붙인다.
+    pub id: String,
     pub name: String,
+    /// 드라이버의 버전. 바뀌면 결과를 다시 확인해야 한다.
+    pub driver: String,
     /// CPU와 메모리를 함께 쓰는 내장 GPU인지 여부.
     pub integrated: bool,
     /// GPU에만 달린 메모리의 바이트 수. 내장 GPU는 작거나 0이다.
@@ -72,8 +76,13 @@ pub fn adapters() -> Result<Vec<Adapter>> {
         for index in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(index) else { break };
             if adapter.GetDesc1()?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
-                && let Ok((adapter, _)) = inspect(adapter)
+                && let Ok((mut adapter, _)) = inspect(adapter)
             {
+                let same = |other: &&Adapter| other.id.split('/').next() == Some(&adapter.id);
+                let before = found.iter().filter(same).count();
+                if before > 0 {
+                    adapter.id = format!("{}/{before}", adapter.id);
+                }
                 found.push(adapter);
             }
         }
@@ -97,7 +106,14 @@ fn inspect(inner: IDXGIAdapter1) -> Result<(Adapter, ID3D12Device)> {
         let mut kind = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
         device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut kind).cast(), size_of_val(&kind) as u32)?;
         let name = String::from_utf16_lossy(&desc.Description);
+        // 드라이버의 버전은 16비트 숫자 네 개다. 알 수 없으면 비워 둔다.
+        let version = inner.CheckInterfaceSupport(&IDXGIDevice::IID).map(|version| {
+            let part = |at: u32| version >> (at * 16) & 0xffff;
+            format!("{}.{}.{}.{}", part(3), part(2), part(1), part(0))
+        });
         let adapter = Adapter {
+            id: format!("{:04x}-{:04x}-{:08x}", desc.VendorId, desc.DeviceId, desc.SubSysId),
+            driver: version.unwrap_or_default(),
             name: name.trim_end_matches('\0').to_owned(),
             integrated: kind.UMA.as_bool(),
             memory: desc.DedicatedVideoMemory as u64,
@@ -864,6 +880,11 @@ pub(super) mod tests {
         let started = std::time::Instant::now();
         drop(gpu);
         assert!(started.elapsed().as_secs() < 2);
+        // 버퍼 하나라도 남아 있으면 잃은 장치가 다시 나온다. 모두 놓으면 새 장치가 열린다.
+        let works = |gpu: super::Result<D3d12>| gpu.and_then(|mut gpu| gpu.buffer(16)).is_ok();
+        assert!(!works(D3d12::software()));
+        drop(buffer);
+        assert!(works(D3d12::software()));
     }
 
     #[test]

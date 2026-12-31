@@ -117,6 +117,8 @@ pub struct Session {
     failures: Vec<String>,
     /// 마지막 encoder 실행을 `external`이 했는지 여부.
     on_external: bool,
+    /// decoder도 `external`과 같은 장치에서 실행하도록 열었는지 여부.
+    decodes_outside: bool,
     decoder: Decoding,
     ctc: Ctc,
     /// CPU에서 실행하는 단어 경계 head. 처음 필요할 때 읽는다.
@@ -165,6 +167,7 @@ impl Session {
     /// [`open`](Self::open)과 같고 decoder도 이 crate의 CPU 코드가 아닌 곳에서 실행한다.
     pub fn open_on(path: &Path, threads: usize, external: External, store: Option<&Path>) -> Result<Self> {
         let External { encoder: external, decoder } = external;
+        let decodes_outside = decoder.is_some();
         let gguf = Arc::new(Gguf::open_stored(path, store)?);
         let config = Config::load(&gguf)?;
         let mut pools = Pools::new(threads);
@@ -197,6 +200,7 @@ impl Session {
             external,
             written: None,
             on_external: false,
+            decodes_outside,
             failures: Vec::new(),
             samples: 0,
         };
@@ -228,9 +232,9 @@ impl Session {
         self.gguf.text("stt.variant").unwrap_or_default()
     }
 
-    /// encoder를 이 crate 밖에서 실행하는지 여부. 실패한 뒤로는 false다.
+    /// 연 대로 이 crate의 CPU 코드가 아닌 곳에서 실행하는지 여부. decoder까지 맡긴 것은 하나라도 실패하면 false다.
     pub fn has_external(&self) -> bool {
-        self.external.is_some()
+        self.external.is_some() && self.decoder.has_external() == self.decodes_outside
     }
 
     /// 다음 계산부터 쓸 스레드 수를 바꾼다. 결과는 스레드 수와 상관없이 같다.
@@ -452,6 +456,10 @@ impl Session {
             let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
             leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
             self.failures.append(&mut self.decoder.failures);
+            // 장치 하나를 함께 쓰므로 한쪽이 실패했으면 다른 쪽도 놓는다. 하나라도 붙잡고 있으면 잃은 장치를 다시 열 수 없다.
+            if self.decodes_outside && !self.decoder.has_external() {
+                self.external = None;
+            }
             self.decoder.check()?;
             self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
@@ -629,6 +637,9 @@ impl Session {
             Some(Err(e)) => {
                 self.failures.push(format!("external {part}: {e}"));
                 self.external = None;
+                if self.decodes_outside {
+                    self.decoder.leave_external();
+                }
                 false
             }
         }
