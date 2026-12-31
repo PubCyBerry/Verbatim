@@ -14,7 +14,7 @@ use jni::{
     objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jint},
 };
-use verbatim_core::paint::Color;
+use verbatim_core::{paint::Color, say};
 use verbatim_engine::info;
 use verbatim_screen::{Cover, Row, Selection, TextBlock, Trail, reach};
 
@@ -724,7 +724,7 @@ extern "system" fn on_menu(mut env: JNIEnv, view: JObject, item: jint) -> jboole
 fn offer_fix(env: &mut JNIEnv, menu: &JObject) -> JniResult<()> {
     /// `MenuItem.SHOW_AS_ACTION_ALWAYS`
     const ALWAYS: i32 = 2;
-    let name = env.new_string("고치기")?;
+    let name = env.new_string(say::terms::fix())?;
     let form = "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;";
     let arguments = [JValue::Int(0), JValue::Int(FIX), JValue::Int(0), (&name).into()];
     let item = env.call_method(menu, "add", form, &arguments)?.l()?;

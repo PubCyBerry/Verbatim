@@ -22,6 +22,7 @@ use verbatim_core::{
     ending::{Reason, stops_note},
     fmt,
     ipc::Command,
+    say,
     work::Work,
 };
 use verbatim_engine::error;
@@ -181,8 +182,8 @@ impl Keeper {
         let lapsed = self.lapsed.filter(|_| halted);
         let (title, detail) = match &time {
             _ if asks => (self.work.title(), self.stops_note()),
-            Some(_) if let Some(reason) = lapsed => (reason.stopped().to_owned(), "일시정지".to_owned()),
-            Some(time) => (time.clone(), if halted { "일시정지".to_owned() } else { self.work.title() }),
+            Some(_) if let Some(reason) = lapsed => (reason.stopped().to_owned(), say::app::paused().to_owned()),
+            Some(time) => (time.clone(), if halted { say::app::paused().to_owned() } else { self.work.title() }),
             None => (self.work.title(), self.work.detail().unwrap_or_default()),
         };
         let (title, detail) = (env.new_string(title)?, env.new_string(detail)?);
@@ -190,13 +191,13 @@ impl Keeper {
         let icon = resource(env, context, "drawable", "ic_notification")?;
         let mut buttons = Vec::new();
         if asks {
-            buttons.push(button(env, context, "끝내기", FINISH)?);
-            buttons.push(button(env, context, "계속", GO_ON)?);
+            buttons.push(button(env, context, say::app::end(), FINISH)?);
+            buttons.push(button(env, context, say::app::go_on(), GO_ON)?);
         } else if self.work.listening {
-            buttons.push(button(env, context, "일시정지", PAUSE)?);
-            buttons.push(button(env, context, "완료", FINISH)?);
+            buttons.push(button(env, context, say::terms::pause(), PAUSE)?);
+            buttons.push(button(env, context, say::terms::done(), FINISH)?);
         } else if halted {
-            let mut pair = [("이어서 말하기", RESUME), ("완료", FINISH)];
+            let mut pair = [(say::app::resume(), RESUME), (say::terms::done(), FINISH)];
             if lapsed.is_some() {
                 // 묻는 알림의 "끝내기"와 "계속"을 누르려던 손가락이 반대의 버튼을 누르지 않게 한다.
                 pair.reverse();
@@ -206,10 +207,10 @@ impl Keeper {
             }
         }
         if self.work.receiving.is_some() {
-            buttons.push(button(env, context, "받기 취소", CANCEL)?);
+            buttons.push(button(env, context, say::app::cancel_download(), CANCEL)?);
         }
         if self.work.file.is_some() {
-            buttons.push(button(env, context, "파일 멈추기", STOP_FILE)?);
+            buttons.push(button(env, context, say::app::stop_file(), STOP_FILE)?);
         }
 
         let channel = env.new_string(CHANNEL)?;
@@ -368,7 +369,7 @@ fn button<'a>(env: &mut JNIEnv<'a>, context: &JObject, title: &str, action: &str
 fn make_channel(env: &mut JNIEnv, context: &JObject) -> JniResult<()> {
     // NotificationManager.IMPORTANCE_LOW. 소리와 진동 없이 보여 준다.
     const LOW: i32 = 2;
-    let (id, name) = (env.new_string(CHANNEL)?, env.new_string("받아쓰기와 모델 받기")?);
+    let (id, name) = (env.new_string(CHANNEL)?, env.new_string(say::app::channel())?);
     let signature = "(Ljava/lang/String;Ljava/lang/CharSequence;I)V";
     let arguments = [(&id).into(), (&name).into(), JValue::Int(LOW)];
     let channel = env.new_object("android/app/NotificationChannel", signature, &arguments)?;

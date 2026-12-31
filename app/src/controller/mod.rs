@@ -598,22 +598,22 @@ impl Controller {
             Command::UndoDivide(id) => self.move_speaker(id, Record::undo_divide),
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
-                saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));
+                saved.unwrap_or_else(|e| self.cannot_save(say::app::the_dictionary(), say::app::then_save(), &e));
                 self.show_dictionary();
             }
             Command::DeleteWord(word) => {
                 let saved = self.records.lock().unwrap().delete_word(&word);
-                saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 지워 주세요", &e));
+                saved.unwrap_or_else(|e| self.cannot_save(say::app::the_dictionary(), say::app::then_delete(), &e));
                 self.show_dictionary();
             }
             Command::SavePhrase { call, phrase } => {
                 let saved = self.records.lock().unwrap().save_phrase(call.as_deref(), phrase);
-                saved.unwrap_or_else(|e| self.cannot_save("자주 쓰는 글", "공간을 비운 뒤 다시 저장해 주세요", &e));
+                saved.unwrap_or_else(|e| self.cannot_save(say::app::the_phrases(), say::app::then_save(), &e));
                 self.show_phrases();
             }
             Command::DeletePhrase(call) => {
                 let saved = self.records.lock().unwrap().delete_phrase(&call);
-                saved.unwrap_or_else(|e| self.cannot_save("자주 쓰는 글", "공간을 비운 뒤 다시 지워 주세요", &e));
+                saved.unwrap_or_else(|e| self.cannot_save(say::app::the_phrases(), say::app::then_delete(), &e));
                 self.show_phrases();
             }
             Command::Download(model) => self.download(model),
@@ -730,7 +730,7 @@ impl Controller {
 
     fn change_lessons(&self, change: impl FnOnce(&mut Lessons) -> bool) {
         let changed = self.learned.change_lessons(change);
-        changed.unwrap_or_else(|e| self.cannot_save("배운 말", "공간을 비운 뒤 다시 해 주세요", &e));
+        changed.unwrap_or_else(|e| self.cannot_save(say::app::the_lessons(), say::app::then_repeat(), &e));
         self.show_lessons();
     }
 
@@ -765,25 +765,29 @@ impl Controller {
         });
         self.show_lessons();
         if self.learned.save().is_err() || forgotten.is_err() {
-            self.view.notice("배운 낱말을 지우지 못했습니다. 다시 지워 주세요");
+            self.view.notice(say::app::not_forgotten());
         }
         self.show_learned();
     }
 
     fn save_settings(&self, settings: &Settings) {
         let saved = self.prefs.save_settings(settings);
-        saved.unwrap_or_else(|e| self.cannot_save("설정", "공간을 비운 뒤 다시 바꿔 주세요", &e));
+        saved.unwrap_or_else(|e| self.cannot_save(say::app::the_settings(), say::app::then_change(), &e));
     }
 
     /// 저장하지 못했음을 알린다. `remedy`는 그 뒤에 할 수 있는 일.
     fn cannot_save(&self, what: &str, remedy: &str, error: &io::Error) {
-        let reason = if error.kind() == io::ErrorKind::StorageFull { "저장 공간이 부족해 " } else { "" };
-        self.view.notice(format!("{reason}{what}을 저장하지 못했습니다. {remedy}"));
+        let full = error.kind() == io::ErrorKind::StorageFull;
+        self.view.notice(if full {
+            say::app::cannot_save_full(what, remedy)
+        } else {
+            say::app::cannot_save(what, remedy)
+        });
     }
 
     fn cannot_remove(&self, error: &io::Error) {
         error!("Verbatim", "could not remove a record: {error}");
-        self.view.notice("기록을 지우지 못했습니다. 다시 지워 주세요");
+        self.view.notice(say::app::not_deleted());
     }
 }
 

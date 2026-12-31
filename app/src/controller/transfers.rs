@@ -8,7 +8,7 @@ use std::sync::{
 use verbatim_core::{
     catalog::{self, Model, NpuSpec},
     download::{Reason, Watch},
-    fmt,
+    fmt, say,
     settings::Change,
     state::{Engine, FileState, State, Transfer, WordSource},
 };
@@ -163,7 +163,7 @@ impl Controller {
     fn has_space(&self, bytes: u64) -> bool {
         let short = shortage(bytes, self.spare_space());
         if let Some(short) = short {
-            self.view.notice(format!("저장 공간이 부족합니다. {}를 더 비워 주세요", fmt::bytes(short)));
+            self.view.notice(say::app::free_up(&fmt::bytes(short)));
         }
         short.is_none()
     }
@@ -293,7 +293,7 @@ impl Controller {
             // 읽어 둔 지시문도 같은 폴더에 있다.
             self.prefs.forget_instruction(model);
         } else if self.transcribes_with(model) || self.view.read(|s| s.second_model()) == Some(model) {
-            return self.view.notice("쓰고 있는 모델의 파일은 지울 수 없습니다");
+            return self.view.notice(say::app::model_in_use());
         }
         self.files.delete_packed(model);
         self.view.update(|s| self.refresh_models(s));

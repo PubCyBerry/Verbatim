@@ -25,6 +25,7 @@ use verbatim_core::{
     import::{Origin, Step},
     ipc::Event,
     record::{Keep, Record, Source},
+    say,
     settings::Settings,
     speaker::{Cast, Word},
     spellings::{self, Spelling},
@@ -174,9 +175,6 @@ pub(super) struct Fixed {
     listed: Option<(String, Option<Entry>)>,
 }
 
-/// 고르는 사이에 글이 바뀌어 고칠 말이 없을 때의 알림.
-const CHANGED: &str = "글이 바뀌어 고치지 못했습니다. 다시 골라 주세요";
-
 /// 기록의 구간을 바꾸려고 한 결과.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replaced {
@@ -319,7 +317,7 @@ impl Controller {
         let shares = |live: &Dictation| self.records.lock().unwrap().shares_tape(live.record.id);
         let shared = latest.as_ref().is_some_and(|latest| fits(latest) && shares(latest));
         if shared {
-            self.view.notice("녹음을 함께 쓰는 기록이 있어 새 기록에 적습니다");
+            self.view.notice(say::app::tape_shared());
         }
         if let Some(latest) = latest.as_mut().filter(|latest| !shared && fits(latest)) {
             (latest.since, latest.listening) = (first_segment, true);
@@ -408,7 +406,7 @@ impl Controller {
         let listening = sessions.all().find(|d| d.listening);
         let empty = listening.filter(|d| d.record.segments.is_empty()).map(|d| d.record.id);
         let lost = empty.is_some_and(|id| self.taping.lock().unwrap().since(id).is_some());
-        if lost { format!("{reason}. 녹음도 남지 않았습니다") } else { reason }
+        if lost { say::app::tape_lost_too(&reason) } else { reason }
     }
 
     /// 마지막에 말한 받아쓰기가 바뀌었음을 화면이나 음성 키보드에 알린다.
@@ -622,10 +620,10 @@ impl Controller {
                 Ok(()) => {
                     silenced |= had_tape && !has_tape;
                     if had_tape && !has_tape && failed && record.segments.is_empty() && keep != Keep::Never {
-                        self.view.notice("받아쓴 글이 없어 녹음도 남지 않았습니다");
+                        self.view.notice(say::app::tape_lost());
                     }
                     if has_tape && self.prefs.first_tape_notice() {
-                        self.view.notice("녹음도 함께 저장했습니다. 설정에서 끌 수 있습니다");
+                        self.view.notice(say::app::tape_saved());
                     }
                     (dictation.changed, dictation.warned, listed) = (false, false, true);
                     for segment in record.segments.iter().filter(|s| s.id >= dictation.unlearned) {
@@ -713,22 +711,22 @@ impl Controller {
         self.settle_trimmed(from)?;
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.all().any(|d| d.record.id == from && d.busy()) {
-            return Err("다 받아쓴 뒤에 다시 받아쓸 수 있습니다");
+            return Err(say::app::again_later());
         }
         if sessions.file.as_ref().is_some_and(Dictation::busy) {
-            return Err("이미 받아쓰고 있는 파일이 있습니다");
+            return Err(say::app::file_busy());
         }
         let mut records = self.records.lock().unwrap();
         let length_ms = records.tape_ms(from);
         if length_ms == 0 {
-            return Err("이 기록에는 녹음이 없습니다");
+            return Err(say::app::no_tape());
         }
         let used = |id: u64| records.has(id) || sessions.all().any(|d| d.record.id == id);
         let id = (from + 1..).find(|id| !used(*id)).expect("there are more numbers than records");
         if let Err(e) = records.share_tape(from, id) {
             error!("Verbatim", "could not share the recording: {e}");
             let _ = records.save_file(&Record { id, ..Record::default() }, false);
-            return Err("녹음을 읽지 못했습니다");
+            return Err(say::app::unread_tape());
         }
         drop(records);
         sessions.last_id = sessions.last_id.max(id);
@@ -901,7 +899,7 @@ impl Controller {
 
     fn warn(&self, dictation: &mut Dictation, error: &io::Error) {
         if !std::mem::replace(&mut dictation.warned, true) {
-            self.cannot_save("기록", "앱으로 돌아오면 다시 저장합니다", error);
+            self.cannot_save(say::app::the_record(), say::app::saves_on_return(), error);
         }
     }
 
@@ -956,7 +954,7 @@ impl Controller {
         // 함께 쓰는 녹음은 자르지 않는다. 이어서 말하면 새 기록에 적으므로, 다시 받아쓴 기록이 있으면 버리는 말도 거기에 들어 있다.
         let mut records = self.records.lock().unwrap();
         if records.shares_with_listed(id) {
-            self.view.notice("이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다");
+            self.view.notice(say::app::words_kept_in_tape());
         } else if records.shares_tape(id) {
             // 다시 받아쓴 기록은 이미 지웠다. 되돌릴 수 있게 두면 버린 말의 소리가 남는다.
             records.empty_trash();
@@ -1169,7 +1167,7 @@ impl Controller {
     pub(super) fn undo_trim(&self, id: u64) {
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.trimmed.take_if(|(trimmed, _)| *trimmed == id).is_none() {
-            return self.view.notice("이제 되돌릴 수 없습니다");
+            return self.view.notice(say::app::too_late());
         }
         self.view.update(|s| s.trimmed = None);
         self.change_ends(&mut sessions, id, Record::untrim);
@@ -1181,7 +1179,7 @@ impl Controller {
         let mut open = sessions.all_mut().find(|d| d.record.id == id);
         // 저장하지 않은 것이 남아 있으면 파일의 기록과 달라진다.
         if open.as_ref().is_some_and(|open| open.busy() || open.changed) {
-            self.view.notice("받아쓰기가 끝난 뒤에 다시 눌러 주세요");
+            self.view.notice(say::app::press_later());
             return false;
         }
         let mut done = false;
@@ -1189,7 +1187,7 @@ impl Controller {
         let kept = match written {
             Ok(kept) => kept,
             Err(e) => {
-                self.cannot_save("자른 기록", "공간을 비운 뒤 다시 해 주세요", &e);
+                self.cannot_save(say::app::the_trimmed_record(), say::app::then_repeat(), &e);
                 return false;
             }
         };
@@ -1235,7 +1233,7 @@ impl Controller {
             self.settle_trim(&mut sessions);
         }
         // 자른 뒤에 지웠다가 되돌린 기록은 되돌릴 수 있는 것으로 세지 않지만, 파일에는 뒷부분이 남아 있다.
-        self.records.lock().unwrap().settle_rest(id).map_err(|_| "지운 뒷부분을 녹음에서 빼지 못했습니다")
+        self.records.lock().unwrap().settle_rest(id).map_err(|_| say::app::ending_left())
     }
 
     /// 마지막에 지운 기록을 되돌린다. 저장하지 않은 글은 목록에 없으므로 받아쓰는 화면을 다시 연다.
@@ -1256,7 +1254,7 @@ impl Controller {
         }
         drop(sessions);
         if !matches!(self.records.lock().unwrap().restore(), Ok(true)) {
-            self.view.notice("기록을 되돌리지 못했습니다");
+            self.view.notice(say::app::not_restored());
         }
         self.show_records();
     }
@@ -1388,7 +1386,7 @@ impl Controller {
         });
         let Some(after) = after else {
             if stale.get() {
-                self.view.notice(CHANGED);
+                self.view.notice(say::app::text_moved());
             }
             return;
         };
@@ -1446,7 +1444,7 @@ impl Controller {
         });
         if changed.is_none() {
             if count.get() == 0 {
-                self.view.notice(CHANGED);
+                self.view.notice(say::app::text_moved());
             }
             return;
         }
@@ -1477,7 +1475,7 @@ impl Controller {
         let written = self.records.lock().unwrap().edit(id, |record| edit(&mut record.apart));
         drop(sessions);
         if let Err(e) = written {
-            self.cannot_save("서로 다른 말이라는 것", "공간을 비운 뒤 다시 눌러 주세요", &e);
+            self.cannot_save(say::app::the_difference(), say::app::then_press(), &e);
         }
     }
 
@@ -1494,7 +1492,7 @@ impl Controller {
                     fixed.listed = Some((word.to_owned(), before));
                 }
             }
-            Err(e) => self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e),
+            Err(e) => self.cannot_save(say::app::the_dictionary(), say::app::then_save(), &e),
         }
         self.show_dictionary();
     }
@@ -1516,7 +1514,7 @@ impl Controller {
             None => records.delete_word(&word),
         };
         drop(records);
-        saved.unwrap_or_else(|e| self.cannot_save("사전", "공간을 비운 뒤 다시 저장해 주세요", &e));
+        saved.unwrap_or_else(|e| self.cannot_save(say::app::the_dictionary(), say::app::then_save(), &e));
         self.show_dictionary();
     }
 
@@ -1562,7 +1560,7 @@ impl Controller {
                 sessions.all().find(|d| d.record.id == id).map(|d| (d.record.clone(), d.busy()))
             };
             if matches!(open, Some((_, true))) {
-                self.view.notice_on_screen("받아쓰기가 끝난 뒤에 다시 눌러 주세요");
+                self.view.notice_on_screen(say::app::press_later());
                 return false;
             }
             let is_open = open.is_some();
@@ -1638,7 +1636,7 @@ impl Controller {
             // 그 사이에 지운 기록이다.
             Ok(None) => Replaced::Failed,
             Err(e) => {
-                self.cannot_save("바꾼 글", "공간을 비운 뒤 다시 바꿔 주세요", &e);
+                self.cannot_save(say::app::the_changed_text(), say::app::then_change(), &e);
                 Replaced::Failed
             }
         }
@@ -1647,7 +1645,7 @@ impl Controller {
     /// 기록의 화자를 `edit`로 바꾸거나 되돌린다. 바꾸지 못했으면 `edit`가 false를 돌려준다.
     pub(super) fn move_speaker(&self, id: u64, edit: impl Fn(&mut Record) -> bool) {
         if self.edit_speakers(id, edit) == Some(false) {
-            self.view.notice("글이 바뀌어 화자를 바꾸지 못했습니다");
+            self.view.notice(say::app::speaker_moved());
         }
     }
 
@@ -1701,7 +1699,7 @@ impl Controller {
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        self.cannot_save("바꾼 화자", "공간을 비운 뒤 다시 바꿔 주세요", &e);
+                        self.cannot_save(say::app::the_changed_speaker(), say::app::then_change(), &e);
                         return None;
                     }
                 }
@@ -1737,14 +1735,14 @@ impl Controller {
     }
 
     pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {
-        self.change_speakers(id, "화자의 이름", "공간을 비운 뒤 다시 적어 주세요", |record| {
+        self.change_speakers(id, say::app::the_speaker_name(), say::app::then_name(), |record| {
             set_name(&mut record.names, speaker, name);
         });
     }
 
     /// 화자를 사용자라고 표시하거나 그 표시를 지운다.
     pub(super) fn mark_own(&self, id: u64, speaker: Option<i32>) {
-        self.change_speakers(id, "나로 표시한 것", "공간을 비운 뒤 다시 표시해 주세요", |record| {
+        self.change_speakers(id, say::app::the_own_mark(), say::app::then_mark(), |record| {
             record.own = speaker;
         });
     }
@@ -3133,7 +3131,7 @@ pub(super) mod tests {
         assert_eq!(text(), "기한서를 봤어요.");
         // 고르는 사이에 글이 바뀌었다.
         fix("기안서", "품의서", false);
-        assert_eq!(*told.lock().unwrap(), ["fixed 0", "fixed 0", CHANGED]);
+        assert_eq!(*told.lock().unwrap(), ["fixed 0", "fixed 0", say::app::text_moved()]);
     }
 
     #[test]

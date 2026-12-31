@@ -3,7 +3,7 @@
 use std::{fs::File, io, thread};
 
 use verbatim_core::{
-    fmt,
+    fmt, say,
     send::{LONG, Parcel},
     state::State,
 };
@@ -20,7 +20,7 @@ const SPARE: u64 = 500 << 20;
 
 fn failed(e: &io::Error) -> String {
     error!("Verbatim", "could not make a copy to send: {e}");
-    "보낼 파일을 만들지 못했습니다".to_owned()
+    say::app::send_failed().to_owned()
 }
 
 impl Controller {
@@ -56,14 +56,14 @@ impl Controller {
                 || s.importing.as_ref().is_some_and(|file| file.record == record)
         };
         if self.view.read(writing) {
-            return Err("받아쓰기를 마친 뒤에 녹음을 보낼 수 있습니다".to_owned());
+            return Err(say::app::send_later().to_owned());
         }
         self.settle_trimmed(record)?;
-        let tape = || self.records.lock().unwrap().tape(record).ok_or("녹음이 없습니다");
+        let tape = || self.records.lock().unwrap().tape(record).ok_or_else(say::app::no_tape_to_send);
         let file = File::open(tape()?).map_err(|e| failed(&e))?;
         let bytes = file.metadata().map_err(|e| failed(&e))?.len();
         if let Some(short @ 1..) = (bytes + SPARE).checked_sub(platform::free_bytes(&self.dirs.external)) {
-            return Err(format!("저장 공간이 부족합니다. {}를 더 비워 주세요", fmt::bytes(short)));
+            return Err(say::app::free_up(&fmt::bytes(short)));
         }
         // 그 사이에 이어서 말해도 지금까지의 소리만 보낸다.
         let made = sent::put(&self.dirs.external, name, "wav", file, bytes).map_err(|e| failed(&e))?;

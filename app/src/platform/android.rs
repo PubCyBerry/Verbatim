@@ -38,6 +38,7 @@ use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
     haptic::Haptic,
+    say,
     state::Unheard,
 };
 use verbatim_engine::{error, info};
@@ -565,7 +566,7 @@ impl Microphone {
             env.call_static_method("android/media/AudioRecord", "getMinBufferSize", "(III)I", &format)?.i()
         })?;
         if smallest <= 0 {
-            return Err("이 기기는 16 kHz float 녹음을 지원하지 않습니다".to_owned());
+            return Err(say::app::microphone_unfit().to_owned());
         }
         // 추론이 CPU를 점유해 읽기가 밀려도 샘플이 유실되지 않도록 4초 분량을 잡는다.
         let bytes = smallest.max(4 * rate * size_of::<f32>() as i32);
@@ -577,11 +578,11 @@ impl Microphone {
         })?;
         let microphone = Self { record, buffer };
         if microphone.state("getState")? != INITIALIZED {
-            return Err("마이크를 열 수 없습니다".to_owned());
+            return Err(say::app::microphone_closed().to_owned());
         }
         microphone.call("startRecording")?;
         if microphone.state("getRecordingState")? != RECORDING {
-            return Err("녹음을 시작할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다".to_owned());
+            return Err(say::app::microphone_taken().to_owned());
         }
         Ok(microphone)
     }
@@ -608,7 +609,7 @@ impl AudioSource for Microphone {
             env.get_float_array_region(buffer, 0, &mut samples)?;
             Ok(if read < 0 { Err(read) } else { Ok(samples) })
         })?;
-        samples.map(Some).map_err(|code| format!("마이크 읽기 오류 ({code})"))
+        samples.map(Some).map_err(say::app::microphone_error)
     }
 
     fn unheard(&self) -> Option<Unheard> {

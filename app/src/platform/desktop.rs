@@ -23,6 +23,7 @@ use verbatim_core::{
     ending::Reason,
     haptic::Haptic,
     keyboard::Setup,
+    say,
     work::Work,
 };
 
@@ -246,7 +247,7 @@ pub struct Microphone;
 
 impl Microphone {
     pub fn open() -> Result<Self, String> {
-        Err("PC에서는 마이크를 쓰지 않습니다".to_owned())
+        Err(say::app::no_desktop_microphone().to_owned())
     }
 }
 

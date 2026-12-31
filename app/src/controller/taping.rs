@@ -8,7 +8,7 @@
 
 use std::{fs, io};
 
-use verbatim_core::{audio::samples_to_ms, record::Keep};
+use verbatim_core::{audio::samples_to_ms, record::Keep, say};
 use verbatim_engine::{error, info};
 
 use super::{Controller, spawn};
@@ -93,8 +93,8 @@ impl Controller {
             taping.close();
             taping.halted = true;
             self.view.notice(match halt {
-                Halt::Full => "저장 공간이 부족해 녹음은 더 저장하지 않습니다. 글은 계속 받아씁니다",
-                Halt::Failed(_) => "녹음을 저장하지 못했습니다. 글은 계속 받아씁니다",
+                Halt::Full => say::app::tape_full(),
+                Halt::Failed(_) => say::app::tape_failed(),
             });
         }
         let on = taping.tape.is_some();
