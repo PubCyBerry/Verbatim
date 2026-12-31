@@ -63,7 +63,7 @@ impl<'a> Choice<'a> {
 }
 
 /// 자동으로 고를 때 모델 말고도 남아 있어야 하는 그래픽 메모리. 계산에 쓰는 것과 다른 프로그램의 몫이다.
-const SPARE: u64 = 2 << 30;
+pub const SPARE: u64 = 2 << 30;
 
 /// 모델을 실행할 수 있는 GPU를 찾는다. GPU마다 장치를 열어 보므로 0.4초쯤 걸릴 수 있다.
 #[cfg(windows)]
@@ -82,6 +82,23 @@ pub fn list() -> crate::Result<Vec<Gpu>> {
 #[cfg(not(windows))]
 pub fn list() -> crate::Result<Vec<Gpu>> {
     Ok(Vec::new())
+}
+
+/// 이 `id`의 GPU에 남은 그래픽 메모리의 바이트 수. 다른 프로그램이 쓰는 것을 뺀 값이다. 처음 부를 때는 1초 가까이 걸릴 수 있다.
+///
+/// 다른 프로그램이 쓰는 양을 알 수 없으면 오류다. Windows는 메모리가 모자라도 일반 메모리로 밀어내며 올리므로, 그때는 자동으로 고르지
+/// 않는다.
+///
+/// 자동으로 고른 GPU에 이것이 모델의 크기와 [`SPARE`]를 더한 것보다 적으면 CPU로 여는 편이 낫다.
+#[cfg(windows)]
+pub fn room(id: &str) -> crate::Result<u64> {
+    let room = verbatim_nn::gpu::room(id).map_err(|e| e.to_string())?;
+    room.ok_or_else(|| "the chosen GPU is not there".to_owned())
+}
+
+#[cfg(not(windows))]
+pub fn room(_id: &str) -> crate::Result<u64> {
+    Err("GPUs are only used on Windows".to_owned())
 }
 
 #[cfg(windows)]
