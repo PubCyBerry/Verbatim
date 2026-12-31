@@ -1,0 +1,30 @@
+---
+type: Reference
+title: 라이선스와 출처
+description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의 라이선스와 출처
+---
+
+# 라이선스와 출처
+
+앱과 저장소에 쓴 구성 요소의 라이선스와 출처를 적었습니다.
+
+| 구성 요소 | 라이선스 | 출처 |
+|---|---|---|
+| Cohere Transcribe 2 가중치 | Apache-2.0 | CohereLabs/cohere-transcribe-2.0, cohere-transcribe-2.0-nano, GGUF 변환 handy-computer |
+| Qwen3-ASR 가중치 | Apache-2.0 | Qwen/Qwen3-ASR-1.7B, Qwen3-ASR-0.6B, GGUF 변환 handy-computer |
+| Whisper large-v3-turbo 가중치 | MIT | openai/whisper-large-v3-turbo, GGUF 변환 handy-computer |
+| Gemma 4 E2B 가중치 | Apache-2.0 | GGUF google/gemma-4-E2B-it-qat-q4_0-gguf. APK에 넣지 않고 앱에서 받음 |
+| Raon-1 nano 가중치 | Apache-2.0 | KRAFTON/Raon-1-nano, GGUF KRAFTON/Raon-1-nano-gguf. APK에 넣지 않고 앱에서 받음 |
+| LFM3 1.7B 가중치 | LFM Open License v1.0. 연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없음 | LiquidAI/LFM3-1.7B, GGUF LiquidAI/LFM3-1.7B-GGUF. APK에 넣지 않고 앱에서 받음 |
+| Qwen3 1.7B 가중치 | Apache-2.0 | Qwen/Qwen3-1.7B, GGUF 변환 unsloth. APK에 넣지 않고 앱에서 받음 |
+| Unicode 표(`nn/assets/unicode.bin`) | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`)의 표를 옮김(`nn/examples/pack_unicode.rs`) |
+| Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`). GGUF는 v0.6.1 태그의 `app/src/main/assets/silero-vad-v6.2-F32.gguf`(SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6`) |
+| Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
+| 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
+| QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
+| QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |
+| Whisper large-v3-turbo의 NPU용 encoder | 원본 가중치 MIT, 변환본은 Qualcomm AI Hub Models의 배포 조건 | Qualcomm AI Hub Models `whisper_large_v3_turbo` release v0.70.0 |
+| 자판의 한국어 낱말 목록 (APK에 포함) | 공공누리 제1유형(출처 표시) | 국립국어원 ["현대 국어 사용 빈도 조사"](https://korean.go.kr/front/etcData/etcDataView.do?etc_seq=60)(2002)의 낱말과 빈도를 고르고, 직접 적은 낱말을 더함 |
+| 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 자판이 이어 누를 글쇠를 짐작하는 처음 값(`core/src/keys/first.bin`)도 이 빈도로 셈. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`와 APK의 `assets/licenses/Apache-2.0.txt`에 있고, 앱의 "고급" 화면에서 열림 |
+| Cohere Transcribe 2 Nano와 Qwen3-ASR의 NPU용 encoder | 원본 가중치 Apache-2.0. Qualcomm AI Runtime SDK로 변환했고 [배포 조건](../decisions/0016-publish-converted-npu-encoders.md)이 있음 | [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders). APK에 넣지 않고 앱에서 받음 |
+| 앱 아이콘과 알림 아이콘 | Apache-2.0 | Material Icons |

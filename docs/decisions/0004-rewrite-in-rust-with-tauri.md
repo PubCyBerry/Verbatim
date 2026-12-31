@@ -52,7 +52,7 @@ Android가 요구하는 Java 클래스와 이미 쓰고 있는 C++ 라이브러�
 ### 확인 방법
 
 - `git ls-files '*.kt' '*.java' '*.py'`의 출력이 비어 있다.
-- 빌드 방법과 시험 결과는 [README](../../README.md#빌드)에 있다.
+- 빌드 방법은 [빌드](../development/building.md)에, 시험 결과는 [검증 결과](../development/verification.md)에 있다.
 
 ## 선택지별 장단점
 
