@@ -14,6 +14,7 @@ mod field_tests;
 pub mod fixing;
 pub mod hand;
 pub mod leaving;
+pub mod left_out;
 pub mod listing;
 pub mod marks;
 pub mod moving;
