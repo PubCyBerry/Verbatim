@@ -30,6 +30,7 @@ pub mod chat;
 pub mod cohere;
 pub mod decoder;
 pub mod diar;
+mod doubt;
 pub mod draft;
 pub mod gemma4;
 pub mod generate;

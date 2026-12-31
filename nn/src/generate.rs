@@ -435,7 +435,7 @@ fn way_out(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::quote::Quote;
 
@@ -487,11 +487,17 @@ mod tests {
     }
 
     /// 정해 둔 점수를 내는 모델. 지금까지 넣은 토큰을 받아 첫째와 둘째로 고를 토큰을 돌려주는 함수와, 두 점수의 차이다.
-    struct Stuck {
+    pub(crate) struct Stuck {
         next: fn(&[u32]) -> (u32, u32, f32),
         fed: Vec<u32>,
         logits: Vec<Vec<f32>>,
         best: Vec<u32>,
+    }
+
+    impl Stuck {
+        pub(crate) fn new(next: fn(&[u32]) -> (u32, u32, f32)) -> Self {
+            Self { next, fed: Vec::new(), logits: Vec::new(), best: Vec::new() }
+        }
     }
 
     impl Model for Stuck {
@@ -542,7 +548,7 @@ mod tests {
 
     /// `next`가 쓴 글을 `leave_repeats`로 고친다.
     fn leave(next: fn(&[u32]) -> (u32, u32, f32), aborted: &dyn Fn() -> bool) -> (Vec<u32>, Stop) {
-        let mut model = Stuck { next, fed: Vec::new(), logits: Vec::new(), best: Vec::new() };
+        let mut model = Stuck::new(next);
         let (mut pools, limits) = (Pools::new(1), Limits { tokens: 100, stop_repeats: false });
         let mut out = generate(&mut model, &mut pools, &[7], None, &mut Previous::new(&[]), limits, &|| false);
         assert_eq!((out.stop, out.tokens.len()), (Stop::Limit, 99));
