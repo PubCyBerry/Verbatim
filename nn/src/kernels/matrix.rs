@@ -33,6 +33,25 @@ pub enum Source<'a> {
 }
 
 impl Source<'_> {
+    /// 길이가 `rows` × `cols`개의 값과 맞는지 본다.
+    pub(crate) fn check(self, cols: usize, rows: usize) -> crate::Result<()> {
+        let blocks = cols.div_ceil(BLOCK);
+        let (len, expected) = match self {
+            Self::F32(values) => (values.len(), rows * cols),
+            Self::F16(bytes) => (bytes.len(), rows * cols * 2),
+            Self::Q8_0(bytes) => (bytes.len(), rows * blocks * (2 + BLOCK)),
+            Self::Q4_0(bytes) => (bytes.len(), rows * blocks * BLOCK_Q4),
+            Self::Q4K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), rows * cols / SUPER * SUPER_Q4),
+            Self::Q5K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), rows * cols / SUPER * unpack::Q5K),
+            Self::Q6K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), rows * cols / SUPER * unpack::Q6K),
+            _ => return Err("unsupported weight type".into()),
+        };
+        if len != expected {
+            return Err(format!("a weight has {len} values or bytes, expected {expected}").into());
+        }
+        Ok(())
+    }
+
     /// 한 행이 `cols`개인 원본의 행 `row`를 f32로 읽는다. `out`의 길이는 `cols`다.
     pub(crate) fn read(self, cols: usize, row: usize, out: &mut [f32]) {
         for (block, out) in out[..cols].chunks_mut(BLOCK).enumerate() {
@@ -120,19 +139,7 @@ impl Matrix {
         // 원본마다 첫 행의 번호.
         let mut firsts = Vec::new();
         for &(count, source) in sources {
-            let (len, expected) = match source {
-                Source::F32(values) => (values.len(), count * cols),
-                Source::F16(bytes) => (bytes.len(), count * cols * 2),
-                Source::Q8_0(bytes) => (bytes.len(), count * blocks * (2 + BLOCK)),
-                Source::Q4_0(bytes) => (bytes.len(), count * blocks * BLOCK_Q4),
-                Source::Q4K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * SUPER_Q4),
-                Source::Q5K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * unpack::Q5K),
-                Source::Q6K(bytes) if cols.is_multiple_of(SUPER) => (bytes.len(), count * cols / SUPER * unpack::Q6K),
-                _ => return Err("unsupported weight type".into()),
-            };
-            if len != expected {
-                return Err(format!("a weight has {len} values or bytes, expected {expected}").into());
-            }
+            source.check(cols, count)?;
             firsts.push(rows);
             rows += count;
         }
@@ -343,7 +350,7 @@ impl Matrix {
 }
 
 /// 원본의 행 `row`에서 `block`번째 값 32개를 읽는다. 모자라는 값은 0이다.
-fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: usize) -> Lane {
+pub(crate) fn read_block(source: Source, packing: Packing, cols: usize, row: usize, block: usize) -> Lane {
     match source {
         Source::Q8_0(bytes) if packing == Packing::Q8 => {
             let (scale, values) = read_q8(bytes, row * cols.div_ceil(BLOCK) + block);

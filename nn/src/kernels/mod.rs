@@ -28,8 +28,8 @@ mod x86;
 
 pub use cpu::{Cpu, cpu};
 pub use float::{Rhs, Rows, Shape, depthwise_conv1d, gemm, gemm_scratch};
-pub(crate) use matrix::regrid;
 pub use matrix::{Matrix, Source};
-pub use packed::{LAYOUT, Packing};
+pub(crate) use matrix::{read_block, regrid};
+pub use packed::{BLOCK, LAYOUT, Packing};
 pub use pool::{Pool, Shared, Worker};
 pub use shortlist::Shortlist;
