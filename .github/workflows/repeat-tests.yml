@@ -1,0 +1,45 @@
+name: repeat-tests
+
+# 시간이나 순서에 따라 결과가 달라지는 시험을 찾는다. PR의 검사는 시험을 한 번만 실행하므로 여기에서 조건을 바꿔 되풀이한다.
+on:
+  schedule:
+    # 일요일 04:00(한국 시각)
+    - cron: '0 19 * * 6'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 조건마다 되풀이할 시간(분)
+        type: number
+        default: 40
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  repeat:
+    name: ${{ matrix.condition }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # PR의 검사가 밀리지 않게 한다.
+      max-parallel: 2
+      matrix:
+        condition: [one, many, busy, shuffle, disk, memory]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: test-rest
+          setup: true
+
+      - name: 되풀이
+        run: bash scripts/repeat-tests.sh ${{ matrix.condition }} ${{ inputs.minutes || 40 }}
