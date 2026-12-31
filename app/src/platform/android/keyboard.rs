@@ -2771,7 +2771,7 @@ impl Keyboard {
         let mut typing = typing.clone();
         // 보이던 글은 그대로 남는다.
         typing.settle();
-        self.left_out.leave(&typing, until, &controller().view.typed(), hears_typing());
+        self.left_out.leave(&typing, until, &controller().view.typed(), hears_typing(), uptime());
     }
 
     /// 이 칸에서 한 말이 앱의 기록에 남는지 여부.
@@ -2781,7 +2781,15 @@ impl Keyboard {
 
     /// 넣지 못한 말을 다 받아썼으면 알린다.
     fn tell_left_out(&mut self) {
-        if !self.closed && self.left_out.is_ready(&controller().view.typed(), hears_typing()) {
+        // 글쇠와 소리의 크기마다 부르므로 알릴 것이 있을 때만 구간을 읽는다.
+        if self.closed || !self.left_out.is_open(uptime()) {
+            return;
+        }
+        // 떠난 뒤에 두는 기간을 바꿨으면 기록이 없다.
+        if controller().view.settings().keep == Keep::Never {
+            return self.left_out.forget();
+        }
+        if self.left_out.is_ready(&controller().view.typed(), hears_typing()) {
             self.scene.tell(LEFT_OUT.to_owned(), uptime());
         }
     }
