@@ -81,10 +81,10 @@ impl Body for Detail {
         if !guesses.is_empty() {
             let row = |(at, guess): (usize, &Guess)| {
                 let row = Row::new(at as u64, &segment.text[guess.range.clone()]);
-                row.detail(format!("들은 말: {}", guess.said)).button("되돌리기", Act::Own("reject", at as u64))
+                row.detail(say::sheets::heard(&guess.said)).button(terms::undo(), Act::Own("reject", at as u64))
             };
             let rows = guesses.iter().enumerate().map(row).collect();
-            stack.group("바로잡은 말", rows, &mut self.living, room);
+            stack.group(say::sheets::corrected(), rows, &mut self.living, room);
             stack.space(16.0, room);
         }
         if let Some(said) = &segment.said {

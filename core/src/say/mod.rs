@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn every_value_is_written_in_every_language() {
         type Said = (&'static [&'static str], fn() -> String);
-        let all: [Said; 64] = [
+        let all: [Said; 65] = [
             (&["1.5"], || common::decimal_seconds(1.5)),
             (&["7"], || common::seconds(7)),
             (&["7"], || common::minutes(7)),
@@ -321,6 +321,7 @@ mod tests {
             (&["7"], || sheets::fixed_places(7)),
             (&["7"], || sheets::speakers_now(7)),
             (&["7"], || sheets::places_changed(7)),
+            (&["X"], || sheets::heard("X")),
         ];
         for (values, say) in all {
             for locale in Locale::ALL {
