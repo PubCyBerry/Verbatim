@@ -21,6 +21,9 @@ const MOST: usize = 500;
 /// 한 번만 고친 짝을 기억하는 수.
 const MOST_ONCE: usize = 500;
 
+/// 앱이 바꿨다가 되돌려진 짝을 기억하는 수.
+const MOST_REJECTED: usize = 500;
+
 /// 이보다 짧은 말은 다른 낱말일 수도 있어, 옆의 낱말까지 같은 곳에서만 고치다가 다른 낱말의 옆에서도 고치면 어디에서나 고친다.
 const LONG: usize = 5;
 
@@ -102,6 +105,8 @@ pub struct Lessons {
     once: Vec<Once>,
     /// 두 번 고쳤지만 저절로 바꾸지 않는 짝. 새것부터 있다.
     doubts: Vec<Entry>,
+    /// 앱이 스스로 바꿨는데 사용자가 되돌린 짝의 해시. 값의 차례로 있다.
+    rejected: Vec<u64>,
     /// 해시를 만든 열쇠를 알아보는 값.
     check: u64,
 }
@@ -120,7 +125,7 @@ impl Lessons {
 
     /// 한 번 고친 것도 없는지 여부.
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.once.is_empty() && self.doubts.is_empty()
+        self.list.is_empty() && self.once.is_empty() && self.doubts.is_empty() && self.rejected.is_empty()
     }
 
     /// 저장한 것을 읽은 뒤에 부른다. 다른 열쇠로 만든 해시는 알아볼 수 없으므로 버린다. 새 휴대폰으로 옮기면 열쇠가 바뀐다.
@@ -128,6 +133,7 @@ impl Lessons {
         let check = key.hash(&["lessons"]);
         if self.check != check {
             self.once.clear();
+            self.rejected.clear();
             self.list.retain(|lesson| !matches!(lesson.place, Place::Beside(_)));
             self.check = check;
         }
@@ -197,6 +203,25 @@ impl Lessons {
         true
     }
 
+    /// 앱이 `wrong`을 `right`로 바꾼 것을 사용자가 되돌렸다. 새로 적었으면 `true`다. 글자는 남기지 않는다.
+    pub fn reject(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
+        let pair = swap(wrong, right, key);
+        let Err(at) = self.rejected.binary_search(&pair) else { return false };
+        self.rejected.insert(at, pair);
+        if self.rejected.len() > MOST_REJECTED {
+            // 오래된 것을 알 수 없으므로 방금 적은 것이 아닌 아무것이나 버린다.
+            let last = self.rejected.len() - 1;
+            let other = (pair % last as u64) as usize;
+            self.rejected.remove(if other == at { last } else { other });
+        }
+        true
+    }
+
+    /// 이 짝을 바꿨다가 되돌려진 적이 있는지 여부. 앱이 스스로 바꾸기 전에 본다.
+    pub fn is_rejected(&self, wrong: &str, right: &str, key: &Key) -> bool {
+        self.rejected.binary_search(&swap(wrong, right, key)).is_ok()
+    }
+
     fn doubt(&mut self, wrong: &str, right: &str) {
         let known = self.doubts.iter().position(|entry| entry.word == right).map(|at| self.doubts.remove(at));
         let mut entry = known.unwrap_or_else(|| Entry { word: right.to_owned(), heard: Vec::new() });
@@ -240,6 +265,21 @@ impl Lessons {
 /// 열쇠를 함께 쓰는 다른 통계와 값이 겹치지 않게 이름을 앞에 넣는다.
 fn hash(key: &Key, parts: &[&str]) -> u64 {
     key.hash(&[&["lesson"], parts].concat())
+}
+
+/// 앱이 바꾼 짝의 해시. 뒤의 조사와 말끝이 달라도 같은 짝이 되게, 두 말의 끝에서 같은 글자를 두 글자가 남을 때까지 뺀다.
+fn swap(wrong: &str, right: &str, key: &Key) -> u64 {
+    let (mut wrong, mut right) = (wrong.trim(), right.trim());
+    let shorter = |word: &str| word.char_indices().next_back().filter(|(at, _)| *at > 0);
+    let long = |word: &str| word.chars().nth(2).is_some();
+    while let (Some((a, from)), Some((b, to))) = (shorter(wrong), shorter(right))
+        && from == to
+        && long(wrong)
+        && long(right)
+    {
+        (wrong, right) = (&wrong[..a], &right[..b]);
+    }
+    key.hash(&["swap", wrong, right])
 }
 
 /// `wrong`이 나온 곳의 옆에 해시가 `beside`인 낱말이 있는지 여부.
@@ -807,5 +847,31 @@ mod tests {
         assert_eq!(lessons.list().len(), 1);
         teach(&mut lessons, "모레 다은 씨 와요", "모레 다운 씨 와요");
         assert_eq!((lessons.list().len(), lessons.doubts().len()), (0, 1));
+    }
+
+    #[test]
+    fn a_swap_turned_back_is_remembered_without_its_letters() {
+        let mut lessons = Lessons::default().unlock(&key());
+        assert!(!lessons.is_rejected("소티라서", "소띠라서", &key()));
+        assert!(lessons.reject("소티라서", "소띠라서", &key()) && !lessons.is_empty());
+        // 조사와 말끝이 달라도 같은 짝이다.
+        for (wrong, right) in [("소티", "소띠"), ("소티는", "소띠는"), ("소티예요", "소띠예요")] {
+            assert!(lessons.is_rejected(wrong, right, &key()), "{wrong}");
+            assert!(!lessons.reject(wrong, right, &key()));
+        }
+        // 거꾸로 바꾼 것과 다른 짝은 아니다.
+        for (wrong, right) in [("소띠", "소티"), ("소티", "소리"), ("호티", "호띠")] {
+            assert!(!lessons.is_rejected(wrong, right, &key()), "{wrong} {right}");
+        }
+        assert!(serde_json::to_string(&lessons).unwrap().is_ascii());
+        // 열쇠가 바뀌면 알아볼 수 없고, 지우면 모두 잊는다.
+        assert!(lessons.clone().unlock(&Key::from_bytes(&[8; Key::LEN]).unwrap()).is_empty());
+        lessons.clear();
+        assert!(lessons.is_empty());
+        for number in 0..MOST_REJECTED + 20 {
+            let pair = (format!("{number}가"), format!("{number}나"));
+            assert!(lessons.reject(&pair.0, &pair.1, &key()) && lessons.is_rejected(&pair.0, &pair.1, &key()));
+        }
+        assert!(lessons.rejected.len() == MOST_REJECTED && lessons.rejected.is_sorted());
     }
 }
