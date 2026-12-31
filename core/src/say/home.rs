@@ -135,8 +135,8 @@ words! {
     tiny_korean { ko: "TinyASR 한국어", en: "TinyASR Korean", ja: "TinyASR 韓国語", zh: "TinyASR 韩语" }
     /// TinyASR을 고를 때 알아야 할 것.
     tiny_note {
-        ko: "가장 작습니다. 한국어로만 말할 때 맞습니다. 영어를 섞으면 많이 틀리고, 짧은 말에서는 글이 나오지 않을 때가 있습니다",
-        en: "The smallest model, for speaking only Korean. It makes many mistakes when English is mixed in, and short phrases may produce no text",
+        ko: "가장 작습니다. 한국어로만 말할 때 알맞습니다. 영어를 섞으면 많이 틀리고, 짧은 말에서는 글이 나오지 않을 때가 있습니다",
+        en: "The smallest model, best when you speak only Korean. It makes many mistakes when English is mixed in, and short phrases may produce no text",
         ja: "最も小さいモデルです。韓国語だけで話すときに向いています。英語が混ざると誤りが多く、短い発話では文字が出ないことがあります",
         zh: "最小的模型，适合只说韩语时使用。夹杂英语时错误较多，语句较短时可能不会输出文字",
     }
