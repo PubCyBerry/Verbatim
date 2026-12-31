@@ -244,11 +244,12 @@ impl Line for Sheet {
         Ok(None)
     }
 
-    fn underline_behind(&mut self, text: &str) -> Result<(), Infallible> {
-        if self.text.ends_with(text) {
+    fn underline_behind(&mut self, text: &str) -> Result<bool, Infallible> {
+        let there = !text.is_empty() && self.text.ends_with(text);
+        if there {
             self.composed = Some(self.text.len() - text.len());
         }
-        Ok(())
+        Ok(there)
     }
 }
 

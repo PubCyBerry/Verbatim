@@ -27,8 +27,11 @@ pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
 pub use gesture::{Gestures, Grip, Pace, Switch};
+#[cfg(test)]
+pub(crate) use hangul::strokes;
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};
 pub use memory::{Memory, Shared};
+pub use sheet::Standing;
 
 use crate::dictionary::Entry;
 use aim::Sample;
@@ -251,6 +254,10 @@ pub struct Keys {
     /// 마지막에 누른 글쇠. 다음 글자를 적으면 배우고, 지우면 버린다.
     sample: Option<Sample>,
     just: Just,
+    /// 다음에 여는 입력란이 적던 낱말을 이어 가는 같은 입력란이면, 그 낱말의 상태.
+    kept: Option<Standing>,
+    /// 다음에 열리는 것이 같은 입력란이라 누르고 있는 글쇠를 그대로 두는지 여부.
+    holds: bool,
     swiped: Option<Swiped>,
     /// 커서 앞의 낱말을 처음부터 이 키보드로 적었는지 여부.
     fresh: bool,
@@ -281,6 +288,8 @@ impl Keys {
             suggestions: Vec::with_capacity(words::SHOWN),
             sample: None,
             just: Just::default(),
+            kept: None,
+            holds: false,
             swiped: None,
             fresh: false,
             typed: String::with_capacity(1024),
@@ -348,23 +357,83 @@ impl Keys {
     /// 입력란이 열렸다. `before`는 커서 앞의 글(64자면 충분하다), `cursor`는 `EditorInfo`의 `initialSelStart`와
     /// `initialSelEnd`다. 조합 중인 글은 시스템이 이미 확정했다.
     pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor) {
+        let kept = self.kept.take().filter(|_| !editor.raw && cursor.start == cursor.end);
         self.editor = editor;
-        self.touches.clear();
+        if !self.holds {
+            self.touches.clear();
+            self.sheet.join(false);
+        }
         self.sheet.out.clear();
-        self.sheet.open(before, cursor, editor.raw);
+        match kept {
+            Some(standing) => self.sheet.reopen(before, cursor, standing == Standing::Lost),
+            None => self.sheet.open(before, cursor, editor.raw),
+        }
         let inner = self.memory.lock();
         let latin = editor.latin || inner.memory().latin;
         self.recent.clone_from(&inner.memory().emoji);
         drop(inner);
         self.language = if latin { Language::Latin } else { Language::Hangul };
         (self.shift, self.tapped, self.sample) = (Shift::Off, None, None);
-        (self.just, self.fresh) = (Just::default(), false);
+        if kept.is_none() {
+            (self.just, self.fresh) = (Just::default(), false);
+        }
         self.set_layer(if editor.kind.numeric() { Layer::Pad } else { Layer::Letters(self.language) });
         self.settle();
     }
 
+    /// 다시 열린 같은 입력란의 커서 앞의 글이 `before`일 때, 적던 낱말을 이어서 적을 수 있는지 여부.
+    pub fn standing(&self, before: &str) -> Standing {
+        self.sheet.standing(before)
+    }
+
+    /// 다시 열린 입력란을 읽지 못했다. 글쇠를 누르기 전에 또 열리면 [`Self::take_up`]으로 이어 간다.
+    pub fn put_aside(&mut self) {
+        self.sheet.put_aside();
+    }
+
+    /// [`Self::put_aside`]로 놓아 둔 조합이 있으면 다시 든다.
+    pub fn take_up(&mut self) {
+        self.sheet.take_up();
+    }
+
+    /// 다른 입력란이 열렸다. 놓아 둔 조합을 버린다.
+    pub fn leave_aside(&mut self) {
+        self.sheet.leave_aside();
+    }
+
+    /// 다음에 열리는 것은 같은 입력란이다. 누르고 있는 글쇠를 잊지 않는다. 잊으면 누르고 있는 사이에 다시 열린 글쇠가 적히지 않는다.
+    pub fn hold_on(&mut self) {
+        self.holds = true;
+    }
+
+    /// 조합하는 중에 입력란이 다시 열렸다. 이 입력란에서는 글쇠 하나로 글을 한 번만 바꾼다.
+    pub fn join(&mut self) {
+        self.sheet.join(true);
+    }
+
+    /// 누르고 있는 글쇠를 그대로 두는지 여부.
+    pub fn holds(&self) -> bool {
+        self.holds
+    }
+
+    /// 입력란을 다 열었다.
+    pub fn opened(&mut self) {
+        self.holds = false;
+    }
+
+    /// 다음 [`Self::open`]은 적던 낱말을 그대로 두고 이어 간다. 조합하던 글이 있으면 입력란에서 밑줄을 다시 친 뒤에 부른다.
+    pub fn keep(&mut self, standing: Standing) {
+        self.kept = Some(standing).filter(|standing| *standing != Standing::Changed);
+    }
+
+    /// 입력란에서 밑줄이 있는, 조합 중인 글.
+    pub fn composed(&self) -> Text {
+        self.sheet.underlined()
+    }
+
     pub fn down(&mut self, finger: i32, x: f32, y: f32, now: u64) -> &[Action] {
         self.sheet.out.clear();
+        self.sheet.leave_aside();
         self.touches.retain(|touch| touch.finger != finger);
         self.now = now;
         self.flush();
@@ -679,6 +748,7 @@ impl Keys {
 
     /// 조합 중인 글을 확정한다. 받아쓰기의 글을 넣거나 키보드를 닫기 전에 부른다.
     pub fn finish(&mut self) -> &[Action] {
+        self.sheet.leave_aside();
         self.sheet.out.clear();
         self.end_word();
         self.settle();
@@ -692,13 +762,16 @@ impl Keys {
 
     /// 판을 바꾼다. 판 밖에 있는 버튼으로 이모지 판을 열 때 쓴다.
     pub fn show(&mut self, layer: Layer) {
-        self.touches.clear();
+        if !self.holds {
+            self.touches.clear();
+        }
         self.set_layer(layer);
         self.settle();
     }
 
     /// 이모지를 넣는다.
     pub fn emoji(&mut self, emoji: &str) -> &[Action] {
+        self.sheet.leave_aside();
         self.sheet.out.clear();
         self.flush();
         self.end_word();
@@ -715,6 +788,7 @@ impl Keys {
 
     /// 복사한 글을 붙여넣는다. 무엇이 들어갔는지는 시스템이 커서를 알려 준 뒤에 입력란을 다시 읽어 안다.
     pub fn paste(&mut self) -> &[Action] {
+        self.sheet.leave_aside();
         self.sheet.out.clear();
         self.flush();
         self.end_word();
@@ -742,6 +816,7 @@ impl Keys {
 
     /// 제안한 낱말을 넣는다. 영어면 뒤를 띄우고, 한국어는 조사를 이어 적을 수 있게 띄우지 않는다.
     pub fn pick(&mut self, index: usize) -> &[Action] {
+        self.sheet.leave_aside();
         self.sheet.out.clear();
         let Some(&word) = self.suggestions.get(index) else { return &self.sheet.out };
         self.flush();

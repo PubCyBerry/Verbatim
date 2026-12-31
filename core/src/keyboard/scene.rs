@@ -2111,7 +2111,10 @@ impl Scene {
         if voice && !by_hand {
             self.keys.show(Layer::Voice);
         }
-        self.fingers.clear();
+        // 버튼은 입력란이 열릴 때마다 바뀌므로 누르고 있던 것을 잊는다.
+        let holds = self.keys.holds();
+        self.fingers.retain(|finger| holds && matches!(finger.target, Some(Target::Key(_))));
+        self.keys.opened();
         self.touched.clear();
         self.behind = None;
         (self.picking, self.undo, self.notice) = (false, false, None);
@@ -2130,7 +2133,9 @@ impl Scene {
         self.dimmed.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
-        self.pressed = [Moving::rest(0.0); KEYS];
+        if !holds {
+            self.pressed = [Moving::rest(0.0); KEYS];
+        }
         for value in [&mut self.list, &mut self.popup, &mut self.steer, &mut self.swipe, &mut self.pulse] {
             value.jump(0.0);
         }

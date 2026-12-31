@@ -823,13 +823,14 @@ pub fn pick_behind<P: Paper>(paper: &mut P, before: &str, text: &str) -> Result<
     Ok(picked)
 }
 
-/// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 친다. 읽지 못했거나 다른 글이면 아무것도 하지 않는다.
-pub fn underline_behind<P: Paper>(paper: &mut P, text: &str) -> Result<(), P::Error> {
-    let Some(seen) = paper.seen()?.filter(|seen| seen.selected.is_empty()) else { return Ok(()) };
+/// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 치고 `true`를 돌려준다. 읽지 못했거나 다른 글이면 아무것도 하지 않는다.
+pub fn underline_behind<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> {
+    let Some(seen) = paper.seen()?.filter(|seen| seen.selected.is_empty()) else { return Ok(false) };
     let head = String::from_utf16_lossy(&seen.text[..seen.selected.end]);
-    let Some(there) = ending(&head, text).filter(|there| !there.is_empty()) else { return Ok(()) };
+    let Some(there) = ending(&head, text).filter(|there| !there.is_empty()) else { return Ok(false) };
     let end = seen.cursor();
-    paper.underline([end - i32::try_from(units(there)).unwrap_or(end), end])
+    paper.underline([end - i32::try_from(units(there)).unwrap_or(end), end])?;
+    Ok(true)
 }
 
 /// 방금 넣은 밑줄 친 글 `text`의 끝보다 커서가 앞에 있는 편집기에서는, 마지막 줄에만 밑줄을 두고 커서를 그 끝으로 옮긴다. 옮겼으면 `true`다.

@@ -25,6 +25,7 @@ pub mod paint;
 pub mod pen;
 #[cfg(test)]
 mod reader_tests;
+pub mod resuming;
 mod said;
 pub mod scene;
 #[cfg(test)]
