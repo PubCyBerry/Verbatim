@@ -327,6 +327,12 @@ impl<G: Gpu + Send> ExternalEncoder for GpuEncoder<G>
 where
     G::Buffer: Send,
 {
+    fn trim(&mut self) {
+        self.space = None;
+        // 장치를 잃었으면 다음 계산이 오류를 돌려준다.
+        _ = self.gpu.rest();
+    }
+
     fn encode(&mut self, mel: &[f32], heads: bool, out: &mut Output) -> Result<bool> {
         let count = encoder_frames(mel.len() / self.config.mels);
         if count == 0 || count > ops::LONGEST {

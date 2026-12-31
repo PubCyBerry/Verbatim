@@ -152,6 +152,9 @@ pub struct D3d12 {
     spare: [Vec<Buffer>; 2],
     /// 가중치를 이어서 둘 메모리와 다음 자리.
     block: Option<(ID3D12Resource, usize)>,
+    /// 가중치가 든 메모리 전부와, 지금 그래픽 메모리에서 내보냈는지 여부.
+    blocks: Vec<ID3D12Resource>,
+    resting: bool,
     now: usize,
     open: bool,
     /// list 하나에 담을 일의 크기.
@@ -220,6 +223,8 @@ impl D3d12 {
                 lists,
                 spare: Default::default(),
                 block: None,
+                blocks: Vec::new(),
+                resting: false,
                 now: 0,
                 open: false,
                 most: START,
@@ -256,6 +261,7 @@ impl D3d12 {
         if self.open {
             return Ok(());
         }
+        self.wake()?;
         let value = self.lists[self.now].value;
         if value > 0 {
             self.wait(value)?;
@@ -388,6 +394,10 @@ impl D3d12 {
         }
     }
 
+    fn pageable(&self) -> Result<Vec<Option<ID3D12Pageable>>> {
+        self.blocks.iter().map(|block| Ok(Some(block.cast()?))).collect()
+    }
+
     fn pipeline(&mut self, shader: Shader) -> Result<ID3D12PipelineState> {
         let place = &mut self.pipelines[shader as usize];
         if let Some(pipeline) = place {
@@ -438,6 +448,7 @@ impl Gpu for D3d12 {
             block => {
                 let made = memory(&self.device, size.max(BLOCK), D3D12_HEAP_TYPE_DEFAULT, false)?;
                 *block = Some((made.clone(), size));
+                self.blocks.push(made.clone());
                 (made, 0)
             }
         };
@@ -525,6 +536,25 @@ impl Gpu for D3d12 {
         self.release();
         self.block = None;
         self.spare.iter_mut().for_each(|spare| spare.retain(|buffer| buffer.len <= MOST_SPARE));
+        Ok(())
+    }
+
+    fn rest(&mut self) -> Result<()> {
+        self.finish()?;
+        if !self.resting && !self.blocks.is_empty() {
+            // SAFETY: 이 메모리를 쓰는 일은 위에서 모두 끝났다.
+            unsafe { self.device.Evict(&self.pageable()?)? };
+            self.resting = true;
+        }
+        Ok(())
+    }
+
+    fn wake(&mut self) -> Result<()> {
+        if self.resting {
+            // SAFETY: 내보낸 것과 같은 메모리다.
+            unsafe { self.device.MakeResident(&self.pageable()?)? };
+            self.resting = false;
+        }
         Ok(())
     }
 
@@ -766,6 +796,23 @@ pub(super) mod tests {
         // 0.3초가 걸렸으면 한 번에 15 ms에 맞춘다.
         assert_eq!(next_size(1 << 30, 1 << 30, 0.3), ((1u64 << 30) as f64 * 0.05) as usize);
         assert_eq!(next_size(1000, 10, 100.0), 1);
+    }
+
+    #[test]
+    fn weights_come_back_after_a_rest() {
+        let mut gpu = device();
+        let weights = gpu.weights(1000).unwrap();
+        gpu.upload(&weights, 0, &[7; 1000]).unwrap();
+        gpu.rest().unwrap();
+        gpu.rest().unwrap();
+        let mut out = [0; 1000];
+        gpu.read(&weights, 0, &mut out).unwrap();
+        assert_eq!(out, [7; 1000]);
+        gpu.rest().unwrap();
+        gpu.wake().unwrap();
+        gpu.read(&weights, 0, &mut out).unwrap();
+        assert_eq!((out, gpu.resting), ([7; 1000], false));
+        assert_eq!(complaints(&gpu).unwrap_or_default(), Vec::<String>::new());
     }
 
     #[test]

@@ -292,9 +292,11 @@ impl<G: Gpu> GpuDecoder<G> {
         self.len = self.len.min(len);
     }
 
-    /// 앞서 읽은 음성이 차지하는 메모리를 돌려준다.
+    /// 앞서 읽은 음성이 차지하는 메모리를 돌려주고, 가중치를 그래픽 메모리에서 내보낸다. 다음에 쓰면 저절로 돌아온다.
     pub fn trim(&mut self) {
         self.heard = None;
         self.len = 0;
+        // 장치를 잃었으면 다음 계산이 오류를 돌려준다.
+        _ = self.gpu.rest();
     }
 }
