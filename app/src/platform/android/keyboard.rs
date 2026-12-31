@@ -46,6 +46,7 @@ use verbatim_core::{
         nearest,
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
+        sending::{self, Sending, is_enter},
         spacing::{AFTER, Around, LIST},
         swap::{
             Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_behind, underline_last_line,
@@ -126,6 +127,10 @@ struct Keyboard {
     blank: bool,
     /// 엔터를 친 때. 듣지 않는 동안에 친 것도 센다.
     sent: Option<u64>,
+    /// 말하는 중에 눌러 미룬 보내기.
+    sending: Option<Sending>,
+    /// 미뤘던 보내기를 한 때.
+    sent_late: Option<u64>,
     /// 듣기 시작할 때 앱이 멈춰 있었는지 여부. 그사이에 다른 칸을 눌렀을 수 있다.
     stuck: bool,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
@@ -517,15 +522,6 @@ fn call(env: &mut JNIEnv, object: &JObject, name: &str, form: &str, arguments: &
     env.call_method(object, name, form, arguments).map(drop)
 }
 
-/// 엔터인지 여부. 줄바꿈을 넣는 칸에서도 웹페이지는 글을 보내는 데 쓴다.
-fn is_enter(action: &Action) -> bool {
-    match action {
-        Action::Submit => true,
-        Action::Commit(text) => &**text == "\n",
-        _ => false,
-    }
-}
-
 /// 넣으면 받아쓴 글과 순서를 맞춰야 하는, 손으로 친 글인지 여부.
 fn text_of(action: &Action) -> Option<(&str, bool)> {
     match action {
@@ -581,6 +577,8 @@ impl Keyboard {
             home: None,
             blank: false,
             sent: None,
+            sending: None,
+            sent_late: None,
             stuck: false,
             action: None,
             ours: false,
@@ -1264,7 +1262,8 @@ impl Keyboard {
     /// 커서의 자리가 올 때까지 결과를 붙들어 둔다. `was`는 받아쓰던 칸이다.
     fn place(&mut self, was: Option<Spot>, home: Option<Caret>, reopened: bool, sent: bool, filled: bool) {
         let since = uptime();
-        self.placing = Some(Placing { was, home, reopened, sent, filled, next: controller().next_typed(), since });
+        let next = controller().next_typed();
+        self.placing = Some(Placing { was, home, reopened, sent, filled, emptied: false, apart: false, next, since });
         Self::settle_later(STUCK, since);
     }
 
@@ -1273,10 +1272,70 @@ impl Keyboard {
         Self::later(limit, move |keyboard, env| match keyboard.placing.take_if(|placing| placing.since == since) {
             Some(placing) => {
                 info!("Verbatim", "keyboard: stopped waiting to tell the field after {} ms", uptime() - since);
-                keyboard.settle_place(env, &placing, true)
+                keyboard.settle_place(env, &placing, !placing.apart)
             }
             None => Ok(()),
         });
+    }
+
+    /// 말하는 중에 누른 보내기를 미룬다. `order`를 지금 하지 않아야 하면 `true`다. `again`은 미루는 동안 보내기를 다시 눌렀는지 여부다.
+    fn postpone(&mut self, env: &mut JNIEnv, order: &Order, again: bool) -> JniResult<bool> {
+        match order {
+            Order::Tap(_) | Order::Feel(_) | Order::Stop => Ok(false),
+            Order::Type(Action::Finish) => Ok(again),
+            Order::Type(action) if is_enter(action) => {
+                let (next, now) = (controller().next_typed(), uptime());
+                if again || self.sent_late.take().is_some_and(|at| now - at < sending::AGAIN) {
+                    return Ok(true);
+                }
+                let typing = self.typing.as_ref().filter(|_| self.fixing.is_none() && !self.ours);
+                self.sending =
+                    typing.and_then(|typing| Sending::new(action, self.field, typing, &self.unheard, next, now));
+                if self.sending.is_none() {
+                    return Ok(false);
+                }
+                // 다시 받아쓰는 말은 처음 글로 보낸다.
+                controller().stop_rewriting(next);
+                self.scene.set_sending(true, now);
+                self.view.announce("말이 끝나면 보냅니다");
+                // 때가 되면 follow가 보낸다.
+                Self::later(sending::MOST, |_, _| Ok(()));
+                Ok(true)
+            }
+            Order::Discard | Order::Undo => {
+                self.forget_sending();
+                Ok(false)
+            }
+            _ => {
+                self.send_now(env)?;
+                self.sent_late = None;
+                Ok(false)
+            }
+        }
+    }
+
+    fn forget_sending(&mut self) {
+        if self.sending.take().is_some() {
+            self.scene.set_sending(false, uptime());
+        }
+    }
+
+    /// 미룬 보내기를 한다. 아직 확정되지 않은 글은 보이는 대로 확정한다. 줄바꿈만 따로 넣어야 웹페이지가 엔터로 안다.
+    fn send_now(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(sending) = self.sending.take() else { return Ok(()) };
+        info!("Verbatim", "keyboard: sent {} ms after the key", sending.waited(uptime()));
+        self.scene.set_sending(false, uptime());
+        self.end_placing(env)?;
+        self.grip(env)?;
+        let edits = self.typing.as_mut().filter(|typing| typing.speaks()).map(Typing::settle).unwrap_or_default();
+        self.write(env, edits)?;
+        let hears = self.hears();
+        (self.sent, self.struck) = (Some(uptime()), hears.then(uptime));
+        (self.blank, self.spot) = (false, None);
+        self.placed &= !hears;
+        self.act(env, sending.action)?;
+        self.sent_late = Some(uptime());
+        self.check_target(env)
     }
 
     /// 앞에서 적던 글을 마무리하고, 새로 말한 글이 들어갈 커서의 앞뒤를 읽는다.
@@ -1394,6 +1453,11 @@ impl Keyboard {
             true
         });
         let same = same || !placing.filled && was.is_cleared(caret, placing.home, placing.sent);
+        if placing.emptied {
+            // 글을 비우기 전이나 다른 칸으로 옮기기 전의 자리가 늦게 온 것일 수 있다. 정해 둔 시간까지 온 것 가운데 마지막 것으로 정한다.
+            self.placing = Some(Placing { apart: !same, ..placing });
+            return Ok(());
+        }
         if !same && !placing.reopened {
             // 페이지가 밀렸거나, 옮긴 것을 앱이 아직 알리지 않았다.
             Self::settle_later(PLACING, placing.since);
@@ -2744,7 +2808,12 @@ impl Keyboard {
         // 듣지 않는 동안 친 엔터는 앞의 자리를 남긴다. 멈춘 앱에서는 새 자리가 오지 않는다.
         let moves = |action: &Action| *action != Action::Finish && (hears || !is_enter(action));
         let letters = orders.iter().any(|order| matches!(order, Order::Type(action) if moves(action)));
+        let again = self.sending.is_some()
+            && orders.iter().any(|order| matches!(order, Order::Type(action) if is_enter(action)));
         for order in orders {
+            if self.postpone(env, &order, again)? {
+                continue;
+            }
             match &order {
                 Order::Tap(_) | Order::Feel(_) => {}
                 Order::Type(action) => {
@@ -2776,6 +2845,12 @@ impl Keyboard {
         if let Some(connection) = &batch {
             revive::batch(false);
             call(env, connection, "endBatchEdit", "()Z", &[])?;
+        }
+        let due = |sending: &Sending| {
+            self.typing.as_ref().is_none_or(|typing| sending.is_due(typing, &self.unheard, uptime()))
+        };
+        if self.sending.as_ref().is_some_and(due) {
+            self.send_now(env)?;
         }
         self.tidy(env)?;
         if typed > 0 {
@@ -2903,6 +2978,8 @@ impl Keyboard {
         let placing = self.placing.take();
         // 듣기 시작한 칸의 자리를 알기 전이다.
         let unplaced = placing.as_ref().is_some_and(|placing| placing.was.is_none());
+        // 비운 칸을 앱이 한 번 더 열었다.
+        let waits_empty = placing.as_ref().is_some_and(|placing| placing.emptied);
         if !again {
             // 앞의 칸에서 친 엔터다.
             self.sent = None;
@@ -3022,10 +3099,21 @@ impl Keyboard {
         };
         // 닫힌 사이에 사용자가 글을 골랐으면 그 글을 말한 글로 덮지 않는다.
         let touched = parted && self.selected.is_some();
+        let empty = read.as_ref().is_some_and(String::is_empty);
+        // 엔터를 치면 칸을 비우고 다시 여는 대화창이 있다. 친 글자가 반영되기 전의 자리가 오기도 하고 칸이 밀리기도 하므로 견주지 않는다.
+        // 다음 칸으로 넘어갔더라도 이미 시작한 말은 거기에 할 말이다.
+        // 엔터를 친 다음 마이크를 눌렀어도 보낸 글이 없어졌으면 같다. 멈춰 있던 앱에서는 그사이에 다른 칸을 눌렀을 수 있어 자리를 본다.
+        let cleared = sent && !self.stuck && empty;
+        // 말한 글이 보이던 칸이 비었다. 웹에서는 다른 빈 칸도 똑같이 알리므로, 이 칸이 비었을 때의 자리를 알아야 견줄 수 있다.
+        let web = self.field.web && !self.ours;
+        let emptied = restless && !turned && !strange && !told && empty;
+        let emptied = emptied && typing.as_ref().is_some_and(|typing| !typing.is_unseen());
+        let emptied = emptied && (!web || cleared || home.is_some());
         let edits = typing.filter(|_| !touched).and_then(|mut typing| {
             let reading = match &read {
                 _ if untouched => Reading::Untouched,
                 Some(before) if told && self.ours => Reading::Told(before),
+                Some(_) if emptied => Reading::Emptied,
                 Some(before) => Reading::Text(before),
                 None => Reading::Failed,
             };
@@ -3085,7 +3173,6 @@ impl Keyboard {
         if read.is_some() || !renewed {
             self.tail.set(read.as_ref().and_then(|before| before.chars().last()));
         }
-        let empty = read.as_ref().is_some_and(String::is_empty);
         let filled = read.as_ref().is_some_and(|before| !before.is_empty());
         self.blank = empty;
         let before = read.unwrap_or_default();
@@ -3125,14 +3212,20 @@ impl Keyboard {
         }
         self.check_target(env)?;
         // 화면을 돌리면 같은 칸도 자리가 달라진다.
-        let unseen = self.field.web && !self.ours && self.typing.as_ref().is_some_and(Typing::is_unseen);
-        // 엔터를 치면 칸을 비우고 다시 여는 대화창이 있다. 친 글자가 반영되기 전의 자리가 오기도 하고 칸이 밀리기도 하므로 견주지 않는다.
-        // 다음 칸으로 넘어갔더라도 이미 시작한 말은 거기에 할 말이다.
-        // 엔터를 친 다음 마이크를 눌렀어도 보낸 글이 없어졌으면 같다. 멈춰 있던 앱에서는 그사이에 다른 칸을 눌렀을 수 있어 자리를 본다.
-        let cleared = sent && !self.stuck && empty;
-        if restless && !turned && unseen && !struck && !cleared {
+        let unseen = web && self.typing.as_ref().is_some_and(Typing::is_unseen);
+        // 글이 보인 뒤에는 자리를 묻지 않으므로, 비었을 때의 자리와 견준다.
+        let was = if emptied { home.map(|caret| Spot { caret, text: String::new() }) } else { was };
+        if waits_empty && filled {
+            // 비운 칸을 확인하는 사이에 글이 있는 칸이 열렸다. 다른 칸이다.
+            self.abandon(controller().next_typed());
+        } else if restless && !turned && unseen && (emptied || waits_empty || !struck) && !cleared {
             if !unplaced && was.is_some() {
                 self.place(was, home, true, sent, filled);
+                if let Some(placing) = self.placing.as_mut().filter(|_| emptied || waits_empty) {
+                    // 자리가 오지 않으면 같은 칸인지 알 수 없으므로 넣지 않는다.
+                    (placing.emptied, placing.apart) = (true, true);
+                    Self::settle_later(PLACING, placing.since);
+                }
             } else if unplaced && let Some(caret) = home {
                 self.place(Some(Spot { caret, text: String::new() }), home, true, sent, filled);
             } else if unplaced {
@@ -3140,6 +3233,13 @@ impl Keyboard {
                 self.abandon(controller().next_typed());
             }
         }
+        // 앱의 버튼으로 이미 보냈거나 다른 칸일 수 있으면 보내지 않는다. 말한 글이 커서 앞에 그대로 있어야 누른 칸인 것을 안다. 다른 칸에 엔터를
+        // 넣으면 거기에 적어 둔 글을 보낸다.
+        let seen = self.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
+        if !goes_on || self.placing.is_some() || restless && !seen || self.typing.is_none() {
+            self.sending = None;
+        }
+        self.scene.set_sending(self.sending.is_some(), uptime());
         for event in missed {
             self.on_event(env, event)?;
         }
@@ -3855,6 +3955,10 @@ struct Placing {
     sent: bool,
     /// 다시 열린 칸에 글이 있는지 여부. 글이 있으면 보낸 글을 비운 칸이 아니다.
     filled: bool,
+    /// 말한 글이 보이던 칸이 빈 채로 다시 열렸는지 여부.
+    emptied: bool,
+    /// 다시 열린 뒤에 온 자리가 `was`와 달랐는지 여부.
+    apart: bool,
     /// 기다리기 시작할 때, 다음에 열릴 구간의 번호.
     next: i32,
     since: u64,
@@ -3916,6 +4020,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         (keyboard.closed, keyboard.armed) = (true, None);
         let [near, far, space] = keyboard.scene.hand_measures();
         info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
+        keyboard.forget_sending();
         let ended = if waits || parting.is_some() { Ok(()) } else { keyboard.finish(env) };
         let finished = keyboard.finish_hand(env).and(ended);
         let finished = finished.and(keyboard.catch_back(env));
