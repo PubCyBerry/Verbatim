@@ -13,7 +13,7 @@ use crate::{
 
 /// 글을 고친 쪽.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "String")]
 pub enum By {
     #[default]
     User,
@@ -21,6 +21,22 @@ pub enum By {
     Context,
     /// 한글로 적힌 영어를 영어로 바꾼 것.
     English,
+    /// 사전의 단어로도 들려서 그 단어로 바꾼 것.
+    Listed,
+    /// 이 판이 모르는, 앱이 바꾼 것. 더 새로운 앱이 저장했다. 모른다고 오류로 보면 그 구간을 읽지 못한다.
+    Other,
+}
+
+impl From<String> for By {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "user" => Self::User,
+            "context" => Self::Context,
+            "english" => Self::English,
+            "listed" => Self::Listed,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl By {
@@ -121,12 +137,17 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
 
 /// 앱이 바로잡아 지금 보이는 낱말들. 사용자가 그 뒤에 고친 것은 빠진다.
 pub fn guesses(segment: &Segment) -> Vec<Guess> {
+    shown_guesses(segment).into_iter().map(|(_, guess)| guess).collect()
+}
+
+/// [`guesses`]와 같고, 낱말마다 [`Said::fixes`]에서의 자리가 함께 있다.
+fn shown_guesses(segment: &Segment) -> Vec<(usize, Guess)> {
     let Some(said) = segment.said.as_ref().filter(|said| said.fixes.iter().any(|fix| !fix.by.is_user())) else {
         return Vec::new();
     };
     let guessed = |edit: &Edit| {
-        let same = |fix: &&Fix| (fix.start, fix.end, &fix.text) == (edit.start, edit.end, &edit.text);
-        said.fixes.iter().find(same).is_some_and(|fix| !fix.by.is_user())
+        let same = |fix: &Fix| (fix.start, fix.end, &fix.text) == (edit.start, edit.end, &edit.text);
+        said.fixes.iter().position(same).filter(|&at| !said.fixes[at].by.is_user())
     };
     let mut shift = 0isize;
     let mut found = Vec::new();
@@ -134,8 +155,10 @@ pub fn guesses(segment: &Segment) -> Vec<Guess> {
         let start = edit.start.saturating_add_signed(shift);
         let range = start..start + edit.text.len();
         shift += edit.text.len() as isize - (edit.end - edit.start) as isize;
-        if guessed(&edit) && segment.text.get(range.clone()) == Some(edit.text.as_str()) {
-            found.push(Guess { range, said: said.text[edit.start..edit.end].to_owned() });
+        if let Some(at) = guessed(&edit)
+            && segment.text.get(range.clone()) == Some(edit.text.as_str())
+        {
+            found.push((at, Guess { range, said: said.text[edit.start..edit.end].to_owned() }));
         }
     }
     found
@@ -143,18 +166,11 @@ pub fn guesses(segment: &Segment) -> Vec<Guess> {
 
 /// 앱이 보이는 글의 `range`에 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다. 그런 낱말이 없으면 `false`다.
 pub fn reject(segment: &mut Segment, range: &Range<usize>) -> bool {
-    let Some(at) = guesses(segment).iter().position(|guess| guess.range == *range) else { return false };
-    let Some(said) = &mut segment.said else { return false };
-    let shown = said.changes();
-    let guessed = |fix: &Fix| {
-        let same = |edit: &Edit| (edit.start, edit.end, &edit.text) == (fix.start, fix.end, &fix.text);
-        !fix.by.is_user() && shown.iter().any(same)
-    };
-    let Some(index) = said.fixes.iter().enumerate().filter(|(_, fix)| guessed(fix)).nth(at).map(|(index, _)| index)
-    else {
+    let Some((at, _)) = shown_guesses(segment).into_iter().find(|(_, guess)| guess.range == *range) else {
         return false;
     };
-    said.fixes.remove(index);
+    let Some(said) = &mut segment.said else { return false };
+    said.fixes.remove(at);
     segment.show_said();
     forget_unchanged(segment);
     true
@@ -386,6 +402,26 @@ mod tests {
             assert!(!reject(&mut one, &(0..3)));
             assert!(reject(&mut one, &(start..start + 12)));
             assert_eq!(one, before);
+        }
+    }
+
+    #[test]
+    fn a_change_by_an_unknown_part_of_the_app_is_read_and_can_be_put_back() {
+        let read = |by: &str| {
+            let fix = format!(r#"{{"start":0,"end":1,"text":"b"{by}}}"#);
+            let said = format!(r#"{{"text":"a c","words":[],"edits":[],"fixes":[{fix}]}}"#);
+            serde_json::from_str::<Segment>(&format!(r#"{{"id":1,"text":"b c","said":{said}}}"#)).unwrap()
+        };
+        let by = |segment: &Segment| segment.said.as_ref().unwrap().fixes[0].by;
+        assert_eq!((by(&read("")), guesses(&read(""))), (By::User, Vec::new()));
+        let mut newer = read(r#","by":"somethingNew""#);
+        assert_eq!((by(&newer), guesses(&newer).len()), (By::Other, 1));
+        assert!(reject(&mut newer, &(0..1)));
+        assert_eq!(newer.text, "a c");
+        // 저장한 것은 그대로 읽힌다.
+        for known in [By::User, By::Context, By::English, By::Listed, By::Other] {
+            let name = serde_json::to_string(&known).unwrap();
+            assert_eq!(serde_json::from_str::<By>(&name).unwrap(), known, "{name}");
         }
     }
 
