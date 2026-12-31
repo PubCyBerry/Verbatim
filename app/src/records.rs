@@ -503,6 +503,20 @@ impl Records {
         heard.filter_map(|(.., folder)| folder.file_name()?.to_str()?.parse().ok()).collect()
     }
 
+    /// 번호가 `since`보다 뒤인 기록 가운데 사용자가 말한 최근의 글. 여러 명이 말한 것과 음성 파일의 글은 뺀다.
+    pub fn recent_texts(&self, since: u64) -> Vec<String> {
+        const MOST: usize = 300;
+        const LONGEST: usize = 200_000;
+        let own = |kept: &&Kept| kept.summary.speakers <= 1 && !kept.summary.file && !kept.summary.again;
+        let recent = self.kept.range(since.saturating_add(1)..).rev().map(|(_, kept)| kept).filter(own).take(MOST);
+        let mut length = 0;
+        let within = |kept: &&Kept| {
+            length += kept.text.len();
+            length <= LONGEST
+        };
+        recent.take_while(within).map(|kept| kept.text.clone()).collect()
+    }
+
     pub fn load(&self, id: u64) -> Option<Record> {
         let record = parse(&self.path(id))?;
         Some(Record { tape_ms: record.heard_ms(self.tape_ms(id)), ..record })

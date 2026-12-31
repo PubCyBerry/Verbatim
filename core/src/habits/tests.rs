@@ -56,6 +56,6 @@ fn nothing_is_counted_while_paused_and_a_newer_file_is_left_alone() {
     frozen.hear(&permit, Source::App, 1, "받아쓴 글");
     assert!(frozen.take_changed().is_none());
     // 사용자가 지우라고 하면 새 파일도 지운다.
-    frozen.clear();
+    frozen.clear(0);
     assert!(frozen.take_changed().is_some());
 }

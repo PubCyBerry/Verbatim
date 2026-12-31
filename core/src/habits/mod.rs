@@ -10,6 +10,7 @@ mod plain;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub use counts::Lent;
 use counts::{Counts, Way};
 pub use file::{File, Old, Version};
 pub(crate) use plain::is_plain;
@@ -68,6 +69,8 @@ struct Inner {
     paused: bool,
     /// 더 새로운 앱이 쓴 파일이 있어 저장하지 않는지 여부.
     frozen: bool,
+    /// 기록에서 빌린 차례.
+    turn: u64,
 }
 
 impl Default for Habits {
@@ -78,7 +81,7 @@ impl Default for Habits {
 
 impl Habits {
     fn new(counts: Counts, key: Key) -> Self {
-        Self(Arc::new(Mutex::new(Inner { counts, key, changed: false, paused: false, frozen: false })))
+        Self(Arc::new(Mutex::new(Inner { counts, key, changed: false, paused: false, frozen: false, turn: 0 })))
     }
 
     /// 저장한 통계.
@@ -142,7 +145,7 @@ impl Habits {
         self.lock().counts.send();
     }
 
-    pub(crate) fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
+    pub fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
         let inner = self.lock();
         inner.counts.suggest(&inner.key, own, typed, previous, out);
     }
@@ -155,10 +158,33 @@ impl Habits {
         *changed = true;
     }
 
-    /// 모두 잊는다. 더 새로운 앱이 쓴 파일도 덮어쓴다.
-    pub fn clear(&self) {
+    /// 기록에서 빌린 낱말을 돌려준다. 기록이 바뀌었을 때 부르고, 돌려받은 차례를 [`Self::lend`]에 넘긴다.
+    pub fn take_back(&self) -> u64 {
         let mut inner = self.lock();
-        inner.counts = Counts::default();
+        let Inner { counts, key, turn, .. } = &mut *inner;
+        counts.lend(key, Lent::default());
+        *turn += 1;
+        *turn
+    }
+
+    /// 기록에 있는 낱말을 빌린다. 저장하지 않는다. 그사이에 기록이 또 바뀌었으면 버린다.
+    pub fn lend(&self, turn: u64, lent: Lent) {
+        let mut inner = self.lock();
+        let Inner { counts, key, turn: last, .. } = &mut *inner;
+        if turn == *last {
+            counts.lend(key, lent);
+        }
+    }
+
+    /// 이 번호보다 뒤의 기록에서만 빌린다.
+    pub fn since(&self) -> u64 {
+        self.lock().counts.since()
+    }
+
+    /// 모두 잊는다. 번호가 `since`까지인 기록에서는 더 빌리지 않는다. 더 새로운 앱이 쓴 파일도 덮어쓴다.
+    pub fn clear(&self, since: u64) {
+        let mut inner = self.lock();
+        inner.counts.clear(since);
         (inner.changed, inner.frozen) = (true, false);
     }
 

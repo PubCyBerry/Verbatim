@@ -98,9 +98,9 @@ impl Shared {
         self.habits.pause(paused);
     }
 
-    /// 글에서 배운 것을 모두 지운다. 글이 아닌 최근 이모지와 손가락의 치우침은 남긴다.
-    pub fn forget_words(&self) {
-        self.habits.clear();
+    /// 글에서 배운 것을 모두 지우고, 번호가 `since`까지인 기록에서는 낱말을 더 빌리지 않는다. 글이 아닌 최근 이모지와 손가락의 치우침은 남긴다.
+    pub fn forget_words(&self, since: u64) {
+        self.habits.clear(since);
         let mut inner = self.lock();
         inner.memory.aim.forget_text();
         inner.changed = true;

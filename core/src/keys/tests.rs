@@ -998,7 +998,7 @@ fn words_forgotten_by_the_app_are_no_longer_suggested() {
     phone.type_keys("ㅂ");
     let learned = |phone: &Phone| phone.suggestions().iter().filter(|word| word.ends_with('귤')).count();
     assert_eq!(learned(&phone), 2);
-    memory.forget_words();
+    memory.forget_words(0);
     phone.type_keys("ㅏ");
     assert!(learned(&phone) == 0 && !memory.has_words());
     assert_eq!(phone.keys.recent(), ["👍"]);
