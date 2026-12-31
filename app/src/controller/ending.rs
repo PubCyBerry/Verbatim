@@ -85,7 +85,7 @@ impl Controller {
 
     /// 듣는 스레드가 소리를 받을 때마다 부른다. 답이 없으면 알림의 일시정지를 누른 것처럼 `stop`을 켠다.
     pub(super) fn look_for_end(&self, stop: &AtomicBool) {
-        let (action, started, now) = {
+        let (action, started, question) = {
             let mut meeting = self.meeting();
             let Some(meeting) = &mut *meeting else { return };
             let now = meeting.at(Instant::now());
@@ -94,7 +94,8 @@ impl Controller {
             }
             meeting.looked = now;
             let (deaf, ending) = self.view.read(|s| (s.unheard, s.settings.ending));
-            if matches!(deaf, Some(Unheard::Taken | Unheard::Blocked)) {
+            let deaf = matches!(deaf, Some(Unheard::Taken | Unheard::Blocked));
+            if deaf {
                 meeting.watch.cannot_hear(now);
             }
             let action = meeting.watch.look(now, ending);
@@ -104,14 +105,19 @@ impl Controller {
                 self.lapsed.store(true, Ordering::SeqCst);
                 stop.store(true, Ordering::Relaxed);
             }
-            (action, meeting.started, now)
+            let question = meeting.watch.stops_at().map(|at| Question { stops_at: meeting.started + at });
+            // 마이크가 막힌 동안에는 멈출 때가 계속 밀리므로 풀린 뒤에 고쳐 적는다. lock을 놓고 하면 그 사이에 답한 것을 다시 묻게 된다.
+            if action == Action::Nothing && !deaf && question.is_some() {
+                self.ask_end(question);
+            }
+            (action, meeting.started, question)
         };
         match action {
             Action::Nothing => {}
             Action::Ask { reason, at } => {
                 info!("Verbatim", "the meeting seems to be over: {reason:?} at {}s", at / 1_000);
                 self.mark_ended(Some(started + at));
-                self.ask_end(Some(Question { stops_at: started + now + reason.answer() }));
+                self.ask_end(question);
                 platform::nudge();
             }
             Action::TakeBack => {
@@ -212,6 +218,29 @@ mod tests {
         assert!(controller.lapsed.load(Ordering::SeqCst), "going on would resume it");
         controller.close_meeting();
         assert!(told().0.is_none() && told().1.is_some());
+    }
+
+    #[test]
+    fn a_call_puts_off_the_time_it_stops() {
+        let (controller, _dir) = controller();
+        start(controller, false, Source::App, true, 0);
+        talk(controller, 2 * MINUTE);
+        assert!(!look(controller));
+        let stops_at = || controller.view.read(|s| s.asks_end).map(|question| question.stops_at);
+        let first = stops_at().unwrap();
+        controller.view.update(|s| s.unheard = Some(Unheard::Taken));
+        pass(controller, 2 * MINUTE);
+        assert!(!look(controller), "nobody can answer during a call");
+        assert_eq!(stops_at(), Some(first));
+        controller.view.update(|s| s.unheard = None);
+        pass(controller, MINUTE / 2);
+        assert!(!look(controller));
+        let put_off = stops_at().unwrap() - first;
+        assert!((120_000..122_000).contains(&put_off), "{put_off}");
+        // 답하면 다시 묻지 않는다.
+        controller.go_on();
+        pass(controller, MINUTE);
+        assert!(!look(controller) && stops_at().is_none());
     }
 
     #[test]

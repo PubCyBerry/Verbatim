@@ -179,6 +179,11 @@ impl Watch {
         self.asked.is_some()
     }
 
+    /// 답이 없으면 멈출 때. 통화하는 동안에는 답할 수 없으므로 마이크가 풀린 때부터 다시 센다.
+    pub fn stops_at(&self) -> Option<u64> {
+        self.asked.map(|(reason, asked)| self.unsure.max(asked) + reason.answer())
+    }
+
     /// 1초마다 부른다.
     pub fn look(&mut self, now: u64, ending: Ending) -> Action {
         let Some(quiet) = ending.quiet() else {
@@ -191,7 +196,7 @@ impl Watch {
             }
             // 묻자마자 말하기 시작했으면 말이 끝날 때까지 기다린다.
             let waits = reason == Reason::Quiet && self.talking;
-            let over = now.saturating_sub(asked) >= reason.answer() && !waits;
+            let over = now >= self.unsure.max(asked) + reason.answer() && !waits;
             return if over { Action::Pause(reason) } else { Action::Nothing };
         }
         let found = [(Reason::Walking, self.walked()), (Reason::Quiet, self.fell_quiet(now, quiet))];
@@ -329,6 +334,24 @@ mod tests {
             }
         });
         assert_eq!(done[0].0, 199 + 120);
+    }
+
+    #[test]
+    fn a_call_while_asking_does_not_stop_the_recording() {
+        let (watch, done) = run(Ending::TwoMinutes, 230, |watch, second| {
+            if (130..200).contains(&second) {
+                watch.cannot_hear(second * SECOND);
+            }
+        });
+        assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125]);
+        assert_eq!(watch.stops_at(), Some((199 + 60) * SECOND));
+        // 통화가 끝난 뒤에도 답이 없으면 멈춘다.
+        let (_, done) = run(Ending::TwoMinutes, 1_000, |watch, second| {
+            if (130..200).contains(&second) {
+                watch.cannot_hear(second * SECOND);
+            }
+        });
+        assert_eq!(done[1], (199 + 60, Action::Pause(Reason::Quiet)));
     }
 
     #[test]
