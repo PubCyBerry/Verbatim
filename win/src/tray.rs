@@ -25,10 +25,10 @@ use windows::{
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
                 DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetIconInfo, GetMessageW, HICON, HMENU,
-                ICONINFO, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+                ICONINFO, IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
                 TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+                WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
             },
         },
     },
@@ -41,6 +41,9 @@ const CLICKED: u32 = WM_APP + 1;
 const TOLD: u32 = WM_APP + 2;
 /// 듣고 있는지가 바뀌었다.
 const HEARS: u32 = WM_APP + 3;
+
+/// 아이콘을 다시 두어 보는 시계의 번호.
+const RETRY: usize = 1;
 
 /// 듣고 있는지 여부.
 static LISTENING: AtomicBool = AtomicBool::new(false);
@@ -131,11 +134,10 @@ pub fn serve<T: 'static>(
             None,
         )?;
         let mut icon = icon(window, instance, name);
-        Shell_NotifyIconW(NIM_ADD, &icon).ok()?;
         WINDOW.store(window.0 as isize, Ordering::Relaxed);
-        // 아이콘을 두기 전에 알린 것이 있으면 지금 보인다.
-        if !NEWS.lock().unwrap().is_empty() {
-            _ = PostMessageW(Some(window), TOLD, WPARAM(0), LPARAM(0));
+        // 로그인한 직후에는 작업 표시줄이 아직 없을 수 있다. 아이콘이 없어도 단축키는 쓸 수 있으므로 앱을 끝내지 않는다.
+        if !put(window, instance) {
+            SetTimer(Some(window), RETRY, 1000, None);
         }
         OPEN.set(Some(Box::new(move |window| {
             let mut rows = rows();
@@ -156,6 +158,18 @@ pub fn serve<T: 'static>(
         _ = Shell_NotifyIconW(NIM_DELETE, &icon);
         DestroyWindow(window)
     }
+}
+
+/// 아이콘을 두고, 두기 전에 바뀐 색과 알릴 글을 보인다. 두지 못하면 `false`다.
+fn put(window: HWND, instance: HINSTANCE) -> bool {
+    let icon = icon(window, instance, "Verbatim");
+    // SAFETY: 크기를 적은 자리를 넘긴다. 이미 두었으면 더하지 못하고 고칠 수 있다.
+    let done = unsafe { Shell_NotifyIconW(NIM_ADD, &icon).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool() };
+    if done {
+        post(HEARS);
+        post(TOLD);
+    }
+    done
 }
 
 fn icon(window: HWND, instance: HINSTANCE, name: &str) -> NOTIFYICONDATAW {
@@ -290,6 +304,9 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wide: WPARAM, l
     }
     if message == TOLD {
         let text = mem::take(&mut *NEWS.lock().unwrap());
+        if text.is_empty() {
+            return LRESULT(0);
+        }
         let mut news = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
@@ -301,13 +318,26 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wide: WPARAM, l
         fill(&mut news.szInfoTitle, "Verbatim");
         fill(&mut news.szInfo, &text);
         // SAFETY: 크기를 적은 자리를 넘긴다.
-        _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &news) };
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &news) }.as_bool() {
+            // 아이콘이 아직 없다. 둔 뒤에 보인다. 그사이에 온 글이 있으면 그것이 새 글이다.
+            let mut news = NEWS.lock().unwrap();
+            if news.is_empty() {
+                *news = text;
+            }
+        }
+        return LRESULT(0);
+    }
+    if message == WM_TIMER && wide.0 == RETRY {
+        // SAFETY: 이 프로그램의 번호를 묻고, 이 창의 시계를 멈춘다.
+        if unsafe { GetModuleHandleW(None) }.is_ok_and(|instance| put(window, instance.into())) {
+            _ = unsafe { KillTimer(Some(window), RETRY) };
+        }
         return LRESULT(0);
     }
     if message != 0 && message == AGAIN.with(|again| *again.borrow()) {
         // SAFETY: 이 프로그램의 번호를 묻고 아이콘을 다시 둔다.
         if let Ok(instance) = unsafe { GetModuleHandleW(None) } {
-            _ = unsafe { Shell_NotifyIconW(NIM_ADD, &icon(window, instance.into(), "Verbatim")) };
+            put(window, instance.into());
         }
     }
     // SAFETY: 받은 것을 그대로 넘긴다.
