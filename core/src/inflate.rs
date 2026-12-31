@@ -1,8 +1,8 @@
-//! zip 안에 deflate로 압축돼 있던 데이터를 푼다.
+//! deflate와 gzip으로 압축된 데이터를 푼다.
 
 use std::io::{self, Read, Write};
 
-use flate2::read::DeflateDecoder;
+use flate2::read::{DeflateDecoder, GzDecoder};
 use sha2::{Digest, Sha256};
 
 const BUFFER: usize = 1 << 16;
@@ -45,6 +45,21 @@ pub fn inflate_raw(
     }
 }
 
+/// gzip으로 압축된 데이터인지 여부.
+pub fn is_gzip(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b])
+}
+
+/// gzip으로 압축된 `input`을 메모리에 푼다. 푼 데이터가 `max_bytes`를 넘으면 실패한다.
+pub fn gunzip(input: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    GzDecoder::new(input).take(max_bytes + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > max_bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "압축을 푼 크기가 예상보다 큽니다"));
+    }
+    Ok(out)
+}
+
 /// `input`을 끝까지 읽어 SHA-256(소문자 16진수)을 구한다. `keep_going`은 [`inflate_raw`]와 같다.
 pub fn sha256(mut input: impl Read, mut keep_going: impl FnMut() -> io::Result<()>) -> io::Result<String> {
     let mut digest = Sha256::new();
@@ -65,7 +80,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use flate2::{Compression, write::DeflateEncoder};
+    use flate2::{
+        Compression,
+        write::{DeflateEncoder, GzEncoder},
+    };
 
     use super::*;
 
@@ -134,5 +152,16 @@ mod tests {
         let error =
             inflate_raw(&deflate(&plain())[..], io::sink(), u64::MAX, || Err(io::Error::other("취소"))).unwrap_err();
         assert_eq!(error.to_string(), "취소");
+    }
+
+    #[test]
+    fn a_gzip_file_is_unpacked_within_its_limit() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&[7; 1000]).unwrap();
+        let packed = encoder.finish().unwrap();
+        assert!(is_gzip(&packed) && !is_gzip(b"GGUF"));
+        assert_eq!(gunzip(&packed[..], 1000).unwrap(), [7; 1000]);
+        assert!(gunzip(&packed[..], 999).is_err());
+        assert!(gunzip(&packed[..packed.len() - 9], 1000).is_err());
     }
 }

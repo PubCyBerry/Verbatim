@@ -1,6 +1,8 @@
 //! 음성 인식 모델.
 
 use std::{
+    fs::File,
+    io::Read,
     path::Path,
     sync::{
         Arc,
@@ -9,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, say, speaker::Word};
+use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, inflate, language, say, speaker::Word};
 pub use verbatim_nn::{
     Unsaved,
     transcript::{Doubt, Other},
@@ -18,7 +20,7 @@ use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
     gguf::Gguf,
-    qwen,
+    qwen, tiny,
     transcript::{self, Chosen},
     whisper,
 };
@@ -300,6 +302,9 @@ impl Transcript {
     }
 }
 
+/// TinyASR의 모델 파일을 푼 크기의 한도. 가장 큰 모델도 45 MB가 안 된다.
+const MOST_TINY_BYTES: u64 = 64 << 20;
+
 /// 이보다 긴 글만 다시 받아쓴 글과 길이를 견준다. 한글 20자다. 짧은 글은 "음" 같은 말만 빠져도 크게 짧아진다.
 const LONG_TEXT: usize = 40;
 
@@ -348,6 +353,7 @@ enum Backend {
     Cohere(Box<cohere::Session>),
     Qwen(Box<qwen::Session>),
     Whisper(Box<whisper::Session>),
+    Tiny(Box<tiny::Session>),
 }
 
 impl Backend {
@@ -376,6 +382,13 @@ impl Backend {
                 let language = options.language.as_deref();
                 let options = whisper::Options { language, vocabulary: &options.vocabulary, retry: options.retry };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
+            }
+            Self::Tiny(session) => {
+                // 정한 언어와 상관없이 모델의 언어로 받아쓴다. 영어로 한 말은 로마자로 적기도 한다.
+                let mut transcript = from_nn(session.transcribe(pcm, &abort.0));
+                let in_korean = session.language() == "ko" && transcript.text.contains(is_hangul);
+                transcript.language = in_korean.then(|| "ko".to_owned());
+                return transcript;
             }
         };
         if options.language.is_some() {
@@ -409,6 +422,9 @@ impl Asr {
 
     /// 다시 놓은 가중치를 `store` 폴더에서 찾아 쓴다. 없으면 [`unsaved`](Self::unsaved)로 저장할 수 있다.
     pub fn open_stored(path: &Path, threads: usize, placement: Placement, store: Option<&Path>) -> Result<Self> {
+        if is_tiny(path) {
+            return Self::open_tiny(path, threads);
+        }
         let arch = Gguf::open(path).and_then(|gguf| Ok(gguf.text("general.architecture")?.to_owned()));
         let arch = arch.map_err(|e| format!("cannot read the model: {e}"))?;
         let failed = |e: verbatim_nn::Error| format!("model load failed: {e}");
@@ -448,12 +464,31 @@ impl Asr {
         })
     }
 
+    /// 가중치를 다시 놓는 시간이 짧아 파일로 저장하지 않는다.
+    fn open_tiny(path: &Path, threads: usize) -> Result<Self> {
+        let failed = |e: &dyn std::fmt::Display| format!("model load failed: {e}");
+        let packed = File::open(path).map_err(|e| failed(&e))?;
+        let bytes = inflate::gunzip(packed, MOST_TINY_BYTES).map_err(|e| failed(&e))?;
+        let session = tiny::Session::new(bytes, threads).map_err(|e| failed(&e))?;
+        Ok(Self {
+            abort: Abort::default(),
+            description: format!("tinyasr / {}", session.language()),
+            supports_style: false,
+            supports_words: false,
+            can_align: false,
+            first_run: None,
+            lengths: Lengths::default(),
+            backend: Backend::Tiny(Box::new(session)),
+        })
+    }
+
     /// encoder를 NPU에서 실행하는지 여부. NPU로 열었어도 실행하다가 실패하면 CPU로 바꾸고 false가 된다.
     pub fn on_npu(&self) -> bool {
         match &self.backend {
             Backend::Cohere(session) => session.has_external(),
             Backend::Qwen(session) => session.has_external(),
             Backend::Whisper(session) => session.has_external(),
+            Backend::Tiny(_) => false,
         }
     }
 
@@ -468,6 +503,7 @@ impl Asr {
             Backend::Cohere(session) => session.set_threads(threads),
             Backend::Qwen(session) => session.set_threads(threads),
             Backend::Whisper(session) => session.set_threads(threads),
+            Backend::Tiny(session) => session.set_threads(threads),
         }
     }
 
@@ -497,6 +533,7 @@ impl Asr {
             Backend::Cohere(session) => session.unsaved(),
             Backend::Qwen(session) => session.unsaved(),
             Backend::Whisper(session) => session.unsaved(),
+            Backend::Tiny(_) => None,
         }
     }
 
@@ -506,6 +543,7 @@ impl Asr {
             Backend::Cohere(session) => session.reopen(),
             Backend::Qwen(session) => session.reopen(),
             Backend::Whisper(session) => session.reopen(),
+            Backend::Tiny(_) => Ok(()),
         };
         reopened.map_err(|e| e.to_string())
     }
@@ -516,7 +554,7 @@ impl Asr {
     pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>) -> Vec<Doubt> {
         match &mut self.backend {
             Backend::Cohere(session) => session.doubts(text, known, &self.abort.0),
-            Backend::Qwen(_) | Backend::Whisper(_) => Vec::new(),
+            Backend::Qwen(_) | Backend::Whisper(_) | Backend::Tiny(_) => Vec::new(),
         }
     }
 
@@ -526,6 +564,7 @@ impl Asr {
             Backend::Cohere(session) => session.trim(),
             Backend::Qwen(session) => session.trim(),
             Backend::Whisper(session) => session.trim(),
+            Backend::Tiny(session) => session.trim(),
         }
     }
 
@@ -703,6 +742,12 @@ impl Asr {
         let words = session.align(pcm, language, transcript, &self.abort.0);
         words.inspect_err(|e| error!("verbatim-native", "alignment failed: {e}")).map_or_else(|_| Vec::new(), to_words)
     }
+}
+
+/// TinyASR의 모델 파일인지 여부. 이 모델만 gzip으로 압축된 파일이다.
+fn is_tiny(path: &Path) -> bool {
+    let mut start = [0; 2];
+    File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok() && inflate::is_gzip(&start)
 }
 
 /// 앞 구간(`near`)과 함께 들을 때 쓸 언어. 모델이 언어를 정하게 하려면 `Some(None)`이고, 지금 구간만 먼저 들어 봐야 알 수 있으면 `None`이다.

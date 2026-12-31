@@ -1,4 +1,5 @@
-//! TinyASR의 원래 구현(c2e03f264)이 낸 음성 특징, encoder의 출력, 토큰과 비교한다. 기준값은 `models/tiny-ref/`에 있다.
+//! TinyASR의 원래 구현(c2e03f264)이 낸 음성 특징, encoder의 출력, 토큰과 비교한다. 기준값과 압축을 푼 모델 파일은
+//! `models/tiny-ref/`에 있다.
 
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
 
@@ -36,7 +37,7 @@ fn error(values: &[f32], expected: &[f32]) -> f64 {
 #[test]
 #[ignore = "needs the models"]
 fn matches_the_original() {
-    let file = File::open(&models().join("tiny-ref/ko.tzf")).unwrap();
+    let file = File::parse(fs::read(models().join("tiny-ref/ko.tzf")).unwrap()).unwrap();
     let mut pool = Pool::new(4);
     let mut encoder = Encoder::load(&file, &mut pool, 0).unwrap();
     let mut decoder = Decoder::load(&file, &mut pool, encoder.width()).unwrap();

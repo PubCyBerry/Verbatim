@@ -1,6 +1,6 @@
 //! TinyASR의 모델 파일(TZF). 설정, 글로 된 설정, 텐서, 토큰의 글이 차례로 있다.
 
-use std::{collections::HashMap, fs, ops::Range, path::Path};
+use std::{collections::HashMap, ops::Range};
 
 use crate::{
     Result,
@@ -74,17 +74,6 @@ impl Reader<'_> {
 }
 
 impl File {
-    /// 이 형식의 파일인지 여부. 앞의 몇 바이트만 읽는다.
-    pub fn is(path: &Path) -> bool {
-        let mut magic = [0; 4];
-        let read = fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic));
-        read.is_ok() && magic.starts_with(b"TZF")
-    }
-
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::parse(fs::read(path)?)
-    }
-
     pub fn parse(bytes: Vec<u8>) -> Result<Self> {
         let mut r = Reader { bytes: &bytes, at: 0 };
         if &r.array()? != b"TZF7" {
