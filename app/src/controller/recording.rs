@@ -903,6 +903,7 @@ mod tests {
     use verbatim_core::{
         autotest::{Extra, Extras},
         ipc::Event,
+        keys::Keys,
         settings::Change,
     };
 
@@ -956,6 +957,8 @@ mod tests {
             // 버린 뒤에 말한 글은 전처럼 저장하고 배운다.
             dictate(controller, source, 0, &["먼저 말한 제비"]);
             controller.recording.lock().unwrap().take().unwrap().finish();
+            // 한 입력란에서 다시 말한 것은 한 번 쓴 것이므로 입력란을 떠난다.
+            Keys::new(controller.learned.memory.clone()).leave();
             dictate(controller, source, 0, &["남기는 제비"]);
             controller.recording.lock().unwrap().take().unwrap().finish();
             assert_eq!(controller.saved_records().len(), 2, "{source:?}");

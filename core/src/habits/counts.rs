@@ -137,10 +137,10 @@ impl Counts {
     /// `what`을 이번까지 서로 다른 때에 `wanted`번 썼으면 해시를 지우고 `true`를, 모자라면 해시를 남기고 `false`를 돌려준다.
     fn met(&mut self, key: &Key, way: Way, what: [&str; 2], wanted: u8) -> bool {
         let hash = stage(key, what, 0);
-        // 같은 입력란에서 말하고 친 것은 한 번 쓴 것이다. 앱에서 말한 것은 입력란과 상관이 없다.
+        // 같은 입력란에서 말하고 친 것과, 잘못 받아써서 다시 말한 것은 한 번 쓴 것이다. 앱에서 말한 것은 입력란과 상관이 없다.
         let across = match way {
             Way::Typed => self.heard.contains(&hash),
-            Way::Spoken(Source::Keyboard, _) => self.typed.contains(&hash),
+            Way::Spoken(Source::Keyboard, _) => self.heard.contains(&hash) || self.typed.contains(&hash),
             Way::Spoken(Source::App, _) => false,
         };
         let here = match way {

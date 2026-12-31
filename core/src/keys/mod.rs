@@ -375,7 +375,8 @@ impl Keys {
     /// `initialSelEnd`다. 조합 중인 글은 시스템이 이미 확정했다.
     pub fn open(&mut self, editor: Editor, before: &str, cursor: Cursor) {
         let kept = self.kept.take().filter(|_| !editor.raw && cursor.start == cursor.end);
-        self.editor = editor;
+        // 배우지 않는 칸에서 적던 조각은 배우는 칸으로 바뀌어도 세지 않는다. 비밀번호의 앞부분일 수 있다.
+        let learned = std::mem::replace(&mut self.editor, editor).learns;
         if !self.holds {
             self.touches.clear();
             self.sheet.join(false);
@@ -396,7 +397,10 @@ impl Keys {
         }
         (self.language, self.sample) = (language, None);
         if kept.is_none() {
-            (self.just, self.fresh, self.piece) = (Just::default(), false, Piece::Foreign);
+            (self.just, self.fresh) = (Just::default(), false);
+        }
+        if kept.is_none() || !learned {
+            self.piece = Piece::Foreign;
         }
         self.set_layer(if editor.kind.numeric() { Layer::Pad } else { Layer::Letters(self.language) });
         self.settle();
