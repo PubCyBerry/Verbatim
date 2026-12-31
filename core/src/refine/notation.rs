@@ -6,7 +6,10 @@ use super::{
     edit::Kind,
     pair,
     range::is_beside,
-    value::{commas, digit, english_number, is_month, is_sino, measure, ordinal, sino, small_number, split_unit},
+    value::{
+        commas, digit, english_number, is_month, is_sino, leading, measure, native, ordinal, sino, small_number,
+        split_unit,
+    },
     words::{is_hangul, is_value_tail, split_josa},
 };
 
@@ -29,6 +32,9 @@ fn spell(doc: &mut Doc, at: usize) -> usize {
         .or_else(|| korean_phone(tokens, at))
         .or_else(|| american_phone(tokens, at))
         .or_else(|| decimal(tokens, at))
+        .or_else(|| stay(tokens, at))
+        .or_else(|| ratio(tokens, at))
+        .or_else(|| order(tokens, at))
         .or_else(|| amount(tokens, at))
         .or_else(|| code(tokens, at))
         .or_else(|| acronym(tokens, at))
@@ -236,8 +242,83 @@ fn american_phone(tokens: &[Token], at: usize) -> Option<Written> {
     written(end - at, format!("({}) {}-{}", &digits[..3], &digits[3..6], &digits[6..]))
 }
 
+/// "영점 오 퍼센트", "삼점오 퍼센트"처럼 "점"을 붙여 적은 것. 단위가 있어야 한다. "오점"은 다른 낱말이다.
+fn joined_decimal(tokens: &[Token], at: usize) -> Option<Written> {
+    if is_beside(tokens, at) {
+        return None;
+    }
+    let (whole, fraction) = tokens[at].core.split_once('점')?;
+    let whole = if matches!(whole, "영" | "공") { 0 } else { sino(whole)? };
+    let follows = |at: usize| tokens.get(at).filter(|_| tokens[at - 1].tail.is_empty());
+    let (last, text) = if fraction.is_empty() { (at + 1, &*follows(at + 1)?.core) } else { (at, fraction) };
+    let (fraction, rest) = spelled(text)?;
+    let measured = |text| split_unit(text).filter(|(unit, _)| unit.divides());
+    let ((unit, tail), len) = match measured(rest) {
+        Some(found) => (found, last + 1 - at),
+        None if rest.is_empty() => (measured(&follows(last + 1)?.core)?, last + 2 - at),
+        None => return None,
+    };
+    written(len, format!("{whole}.{fraction}{}{tail}", unit.symbol()))
+}
+
+/// 붙여 적은 "이박삼일". 밤보다 날이 하루나 이틀 많을 때만 그렇게 읽는다.
+fn stay(tokens: &[Token], at: usize) -> Option<Written> {
+    let core = &*tokens[at].core;
+    let (nights, days) = core.split_once('박')?;
+    // "무박 이일"
+    if nights == "무" && days.is_empty() {
+        let next = tokens.get(at + 1).filter(|_| tokens[at].tail.is_empty())?;
+        let (days, rest) = next.core.split_once('일')?;
+        let days = sino(days).filter(|_| is_value_tail(rest))?;
+        return written(2, format!("무박 {days}일{rest}"));
+    }
+    let nights = sino(nights)?;
+    // 쉬면서 말해 "이박, 삼일로"로 적은 것
+    if days.is_empty() && tokens[at].tail == "," {
+        let (days, rest) = tokens.get(at + 1)?.core.split_once('일')?;
+        let days = sino(days).filter(|&days| days == nights + 1 && is_value_tail(rest))?;
+        return written(2, format!("{nights}박 {days}일{rest}"));
+    }
+    // "일박이일"의 앞에 있는 "일"은 날의 수가 아니라 밤의 수다.
+    days.match_indices('일').find_map(|(end, _)| {
+        let (days, rest) = (sino(&days[..end])?, &days[end + '일'.len_utf8()..]);
+        let fits = (nights + 1..=nights + 2).contains(&days) && is_value_tail(rest);
+        fits.then(|| written(1, format!("{nights}박 {days}일{rest}")))?
+    })
+}
+
+/// "열두 번째". 열까지는 "세 번째"처럼 말한 대로 둔다.
+fn order(tokens: &[Token], at: usize) -> Option<Written> {
+    let (value, rest) = native(&tokens[at].core).filter(|(value, _)| *value > 10)?;
+    let (rest, len) = match rest {
+        "" => (&*tokens.get(at + 1).filter(|_| tokens[at].tail.is_empty())?.core, 2),
+        rest => (rest, 1),
+    };
+    let tail = rest.strip_prefix("번째").filter(|tail| is_value_tail(tail) && !is_beside(tokens, at))?;
+    written(len, format!("{value}번째{tail}"))
+}
+
+/// "삼 대 이로 이겼어요", "비율은 삼 대 칠이에요"
+fn ratio(tokens: &[Token], at: usize) -> Option<Written> {
+    #[rustfmt::skip]
+    const ABOUT: [&str; 14] = [
+        "이겼", "이긴", "이기", "졌", "졌어", "진", "지고", "비겼", "비긴", "비율", "스코어", "점수", "경쟁률", "확률",
+    ];
+    let [left, versus, right] = tokens.get(at..at + 3)? else { return None };
+    if !versus.is("대") || !left.tail.is_empty() || !versus.tail.is_empty() || is_beside(tokens, at) {
+        return None;
+    }
+    let left = sino(&left.core)?;
+    let (value, rest) = leading(&right.core)?;
+    let near = tokens[at + 3..].iter().take(2).any(|t| ABOUT.iter().any(|word| t.key.starts_with(word)));
+    (near || left == value || nearby(tokens, at, 3, &ABOUT)).then(|| written(3, format!("{left} 대 {value}{rest}")))?
+}
+
 /// "삼 점 오 퍼센트"
 fn decimal(tokens: &[Token], at: usize) -> Option<Written> {
+    if let Some(found) = joined_decimal(tokens, at) {
+        return Some(found);
+    }
     tokens.get(at + 1).filter(|t| t.is("점") && t.tail.is_empty() && !is_beside(tokens, at))?;
     let whole = &*tokens[at].core;
     let whole = match whole {
