@@ -20,6 +20,7 @@ use verbatim_core::{
     alike,
     audio::samples_to_ms,
     catalog::Model,
+    choose,
     dictionary::{self, Entry},
     fix,
     import::{Origin, Step},
@@ -196,6 +197,9 @@ enum Replaced {
     /// 기록이 없거나 저장하지 못했다.
     Failed,
 }
+
+/// 기록을 아직 받아쓰고 있다.
+pub(super) struct Unfinished;
 
 /// 구간을 말한 받아쓰기.
 pub struct Owner {
@@ -685,6 +689,7 @@ impl Controller {
             self.save_learned();
         }
         self.report_left(sessions);
+        self.mend_later();
     }
 
     /// 다 받아쓴 음성 파일의 기록을 저장한다. 목록에 넣었으면 true.
@@ -1437,6 +1442,48 @@ impl Controller {
             }
         }
         self.view.answer(Event::Fixed { more: 0 });
+    }
+
+    /// 앱이 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다.
+    pub(super) fn reject_guess(&self, id: u64, segment: i32, range: Range<usize>, old: &str) {
+        let changed = self.change_text(id, |segments| {
+            let Some(index) = segments.iter().position(|s| s.id == segment) else { return Vec::new() };
+            let mut segment = segments[index].clone();
+            let same = segment.text.get(range.clone()) == Some(old);
+            if same && fix::reject(&mut segment, &range) { vec![(index, segment)] } else { Vec::new() }
+        });
+        if changed.is_some() {
+            self.view.answer(Event::Fixed { more: 0 });
+        } else {
+            self.view.notice(CHANGED);
+        }
+    }
+
+    /// 구간 `segment`에 보이는 글이 `before`이면 `after`로 바로잡는다. 다 받아쓴 기록에만 한다.
+    pub(super) fn mend_words(&self, id: u64, segment: i32, before: &str, after: &str) {
+        self.rewrite(id, |record| {
+            let Some(index) = record.segments.iter().position(|s| s.id == segment && s.text == before) else {
+                return Vec::new();
+            };
+            let mut segment = record.segments[index].clone();
+            // 뒤에서부터 바꿔야 앞의 자리가 그대로다.
+            for (range, text) in choose::changes(before, after).into_iter().rev() {
+                fix::apply_by(&mut segment, range, &text, fix::By::Context);
+            }
+            if segment.text == before { Vec::new() } else { vec![(index, segment)] }
+        });
+    }
+
+    /// 다 받아쓴 기록에서 구간 `segment`에 보이는 글. 아직 받아쓰고 있으면 `Err`이고, 없어졌거나 말한 그대로 쓰기로 했으면 `None`이다.
+    pub(super) fn finished_text(&self, id: u64, segment: i32) -> Result<Option<String>, Unfinished> {
+        let text = |record: &Record| {
+            let found = record.segments.iter().find(|s| s.id == segment && s.state == SegmentState::Done);
+            found.filter(|found| !found.keeps_said()).map(|found| found.text.clone())
+        };
+        if let Some(dictation) = self.sessions.lock().unwrap().all().find(|d| d.record.id == id) {
+            return if dictation.busy() { Err(Unfinished) } else { Ok(text(&dictation.record)) };
+        }
+        Ok(self.records.lock().unwrap().load(id).as_ref().and_then(text))
     }
 
     pub(super) fn fix_alike(&self, id: u64, (wrong, right): (&str, &str), forms: &[String], listed: &[String]) {
@@ -2706,6 +2753,45 @@ pub(super) mod tests {
         assert!(controller.sessions.lock().unwrap().put_refined(older).is_empty());
         assert_eq!(controller.view.segments()[0].text, "음, 네.");
         assert_eq!(saved(controller), ["음, 네."]);
+    }
+
+    #[test]
+    fn a_misheard_word_is_mended_in_a_finished_record_and_put_back() {
+        for open in [true, false] {
+            let (controller, _dir) = controller();
+            controller.settle();
+            let said = "음 저는 소티라서 좋아요.";
+            let id = start(controller, false, Source::App, true, 0);
+            controller.start_segment(0, 0);
+            assert!(controller.finished_text(id, 0).is_err());
+            stop(controller);
+            finish(controller, 0, said);
+            if !open {
+                // 새로 말하면 앞의 받아쓰기는 파일에만 남는다.
+                dictate(controller, Source::App, 9, "딴 얘기예요.");
+            }
+            let first = || {
+                let record = controller.saved_records().into_iter().find(|record| record.id == id).unwrap();
+                record.segments[0].clone()
+            };
+            let shown = controller.finished_text(id, 0).ok().flatten().unwrap();
+            assert_eq!(shown, "저는 소티라서 좋아요.");
+            // 그사이에 글이 바뀌었으면 그대로 둔다.
+            controller.mend_words(id, 0, "다른 글", "다를 글");
+            assert_eq!(first().text, shown);
+            controller.mend_words(id, 0, &shown, "저는 소띠라서 좋아요.");
+            assert_eq!(first().text, "저는 소띠라서 좋아요.");
+            let segment = first();
+            let guess = fix::guesses(&segment).remove(0);
+            assert_eq!(guess.said, "소티라서");
+            let (start, end) = (guess.range.start, guess.range.end);
+            let old = segment.text[guess.range].to_owned();
+            controller.act(Command::RejectGuess { record: id, segment: 0, start, end, old });
+            assert_eq!(first().text, "저는 소티라서 좋아요.");
+            // 되돌린 것도 되돌릴 수 있다.
+            controller.act(Command::UndoFix);
+            assert_eq!(first().text, "저는 소띠라서 좋아요.");
+        }
     }
 
     #[test]

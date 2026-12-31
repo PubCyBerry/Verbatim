@@ -770,9 +770,16 @@ impl Bit {
     }
 }
 
-/// 다 확정된 뒤의 글자색. 줄이 그어진 말과 확정되지 않은 글은 흐리다.
+/// 앱이 바로잡은 말의 글자색. 읽기 쉬우면서 옆의 글과 달라 보인다.
+const GUESSED: f32 = 0.4;
+
+/// 다 확정된 뒤의 글자색. 줄이 그어진 말과 확정되지 않은 글은 흐리고, 앱이 바로잡은 말은 옅다.
 fn ink(part: &Part, token: &Token) -> f32 {
-    if part.pending || token.struck { 0.0 } else { 1.0 }
+    match token {
+        _ if part.pending || token.struck => 0.0,
+        _ if token.guessed => GUESSED,
+        _ => 1.0,
+    }
 }
 
 #[cfg(test)]

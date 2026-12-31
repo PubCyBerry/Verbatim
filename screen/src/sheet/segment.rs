@@ -4,7 +4,8 @@ use std::{iter, ops::Range};
 use verbatim_core::tokens::{S3, S4};
 
 use verbatim_core::{
-    fix, fmt,
+    fix::{self, Guess},
+    fmt,
     ipc::Command,
     paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
     play::{Play, Playing},
@@ -27,7 +28,7 @@ use crate::{
     page::{Room, Window},
     reading::{tint, word_at},
     stage::Time,
-    widgets::{BODY, Button, CAPTION, Fact, LABEL, REACH, Side, Stack, Words},
+    widgets::{BODY, Button, CAPTION, Fact, LABEL, Living, REACH, Row, Side, Stack, Words},
 };
 
 const SAID: Id = Id::one("said");
@@ -43,11 +44,13 @@ pub struct Detail {
     selection: Option<Selection>,
     /// 이 구간이 들리기 시작하거나 끝나는 때.
     turns_at: Option<Time>,
+    living: Living,
 }
 
 impl Detail {
     pub fn new(record: u64, id: i32) -> Self {
-        Self { record, id, last: None, touched: (0.0, 0.0), picking: false, selection: None, turns_at: None }
+        let (living, touched) = (Living::default(), (0.0, 0.0));
+        Self { record, id, last: None, touched, picking: false, selection: None, turns_at: None, living }
     }
 
     fn segment<'a>(&'a self, data: &'a Data) -> Option<&'a Segment> {
@@ -74,6 +77,16 @@ impl Body for Detail {
         self.turns_at = place_play(self.record, segment, data, &mut stack, room);
         place_speakers(self.record, segment, data, &mut stack, room);
         stack.space(8.0, room);
+        let guesses = fix::guesses(segment);
+        if !guesses.is_empty() {
+            let row = |(at, guess): (usize, &Guess)| {
+                let row = Row::new(at as u64, &segment.text[guess.range.clone()]);
+                row.detail(format!("들은 말: {}", guess.said)).button("되돌리기", Act::Own("reject", at as u64))
+            };
+            let rows = guesses.iter().enumerate().map(row).collect();
+            stack.group("문맥으로 바로잡은 말", rows, &mut self.living, room);
+            stack.space(16.0, room);
+        }
         if let Some(said) = &segment.said {
             let text = SaidText::new(said, width, room);
             if std::mem::take(&mut self.picking) {
@@ -115,6 +128,13 @@ impl Body for Detail {
             // 듣는 동안 다른 구간에서 누르면 그 자리로 옮겨 이어서 듣는다. 이어서 다른 말을 들어 볼 수 있게 창은 닫지 않는다.
             let play = if number == 1 { Play::Pause } else { Play::From { record: self.record, at_ms } };
             return vec![Act::Do(Order::Ask(Command::Play(play)))];
+        }
+        if name == "reject" {
+            let Some(segment) = self.segment(data) else { return Vec::new() };
+            let Some(guess) = fix::guesses(segment).into_iter().nth(number as usize) else { return Vec::new() };
+            let (start, end, old) = (guess.range.start, guess.range.end, segment.text[guess.range].to_owned());
+            let command = Command::RejectGuess { record: self.record, segment: self.id, start, end, old };
+            return vec![Act::Do(Order::Ask(command)), Act::Back];
         }
         if name == "select" {
             // 자리를 아는 배치할 때 고른다.

@@ -589,6 +589,9 @@ impl Controller {
             Command::FixText { record, segment, start, end, old, text, listed } => {
                 self.fix_text(record, segment, start..end, (&old, &text), listed);
             }
+            Command::RejectGuess { record, segment, start, end, old } => {
+                self.reject_guess(record, segment, start..end, &old);
+            }
             Command::FixAlike { record, wrong, right, forms, listed } => {
                 self.fix_alike(record, (&wrong, &right), &forms, &listed);
             }

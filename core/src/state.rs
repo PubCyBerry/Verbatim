@@ -171,7 +171,7 @@ impl Segment {
         self.said.as_ref().map_or(&self.words, |said| &said.words)
     }
 
-    fn keeps_said(&self) -> bool {
+    pub fn keeps_said(&self) -> bool {
         self.said.as_ref().is_some_and(|said| said.kept || said.plain)
     }
 

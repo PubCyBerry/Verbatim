@@ -10,6 +10,8 @@ pub struct Token {
     pub text: String,
     /// 말한 그대로의 글에서, 자동 포맷이 뺀 말임을 줄을 그어 나타내는지 여부.
     pub struck: bool,
+    /// 앱이 잘못 들은 낱말로 보고 바로잡은 말임을 옅은 색으로 나타내는지 여부.
+    pub guessed: bool,
 }
 
 impl Token {
@@ -45,7 +47,7 @@ pub fn tokens(text: &str, struck: &[Range<usize>]) -> Vec<Token> {
         let within = struck.iter().any(|range| range.contains(&at));
         match tokens.last_mut().filter(|last| c.is_whitespace() || !ended && last.struck == within) {
             Some(token) => token.text.push(c),
-            None => tokens.push(Token { text: c.to_string(), struck: within }),
+            None => tokens.push(Token { text: c.to_string(), struck: within, guessed: false }),
         }
         ended = c.is_whitespace() || unspaced(c);
     }

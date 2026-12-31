@@ -1,4 +1,4 @@
-//! 기록의 글을 사용자가 직접 고친 것. 자동 포맷이 고친 것과 따로 두어, 다시 다듬어도 남고 말한 그대로의 글로도 돌아갈 수 있다.
+//! 기록의 글을 사용자가 직접 고치거나, 잘못 들은 낱말을 앱이 바로잡은 것. 자동 포맷이 고친 것과 따로 두어, 다시 다듬어도 남고 말한 그대로의 글로도 돌아갈 수 있다.
 
 use std::ops::Range;
 
@@ -10,7 +10,23 @@ use crate::{
     state::{Said, Segment},
 };
 
-/// 말한 그대로의 글의 `start`부터 `end` 앞까지를 사용자가 `text`로 고쳤다. 위치는 UTF-8 바이트로 센다.
+/// 글을 고친 쪽.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum By {
+    #[default]
+    User,
+    /// 음성 모델이 헷갈린 낱말을 문맥으로 고른 것.
+    Context,
+}
+
+impl By {
+    fn is_user(&self) -> bool {
+        *self == Self::User
+    }
+}
+
+/// 말한 그대로의 글의 `start`부터 `end` 앞까지를 `text`로 고쳤다. 위치는 UTF-8 바이트로 센다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fix {
     pub start: usize,
@@ -22,6 +38,17 @@ pub struct Fix {
     /// `end`에 자동 포맷이 끼워 넣은 글자도 고쳤는지 여부.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tail: bool,
+    #[serde(default, skip_serializing_if = "By::is_user")]
+    pub by: By,
+}
+
+/// 앱이 바로잡은 낱말.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guess {
+    /// 보이는 글에서의 자리(바이트).
+    pub range: Range<usize>,
+    /// 음성 모델이 적은 말.
+    pub said: String,
 }
 
 impl Fix {
@@ -61,8 +88,54 @@ pub fn spoken(segment: &Segment) -> Option<(String, Vec<Word>)> {
     Some((refine::apply(&said.text, &edits), refine::follow(&said.text, &said.words, &edits)))
 }
 
-/// `segment`에 보이는 글의 `range`를 `text`로 고친다. 범위가 비었거나 글자의 경계가 아니거나 달라지는 것이 없으면 `false`이고 아무것도 바꾸지 않는다.
+/// 앱이 바로잡아 지금 보이는 낱말들. 사용자가 그 뒤에 고친 것은 빠진다.
+pub fn guesses(segment: &Segment) -> Vec<Guess> {
+    let Some(said) = segment.said.as_ref().filter(|said| said.fixes.iter().any(|fix| !fix.by.is_user())) else {
+        return Vec::new();
+    };
+    let guessed = |edit: &Edit| {
+        let same = |fix: &&Fix| (fix.start, fix.end, &fix.text) == (edit.start, edit.end, &edit.text);
+        said.fixes.iter().find(same).is_some_and(|fix| !fix.by.is_user())
+    };
+    let mut shift = 0isize;
+    let mut found = Vec::new();
+    for edit in said.changes() {
+        let start = edit.start.saturating_add_signed(shift);
+        let range = start..start + edit.text.len();
+        shift += edit.text.len() as isize - (edit.end - edit.start) as isize;
+        if guessed(&edit) && segment.text.get(range.clone()) == Some(edit.text.as_str()) {
+            found.push(Guess { range, said: said.text[edit.start..edit.end].to_owned() });
+        }
+    }
+    found
+}
+
+/// 앱이 보이는 글의 `range`에 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다. 그런 낱말이 없으면 `false`다.
+pub fn reject(segment: &mut Segment, range: &Range<usize>) -> bool {
+    let Some(at) = guesses(segment).iter().position(|guess| guess.range == *range) else { return false };
+    let Some(said) = &mut segment.said else { return false };
+    let shown = said.changes();
+    let guessed = |fix: &Fix| {
+        let same = |edit: &Edit| (edit.start, edit.end, &edit.text) == (fix.start, fix.end, &fix.text);
+        !fix.by.is_user() && shown.iter().any(same)
+    };
+    let Some(index) = said.fixes.iter().enumerate().filter(|(_, fix)| guessed(fix)).nth(at).map(|(index, _)| index)
+    else {
+        return false;
+    };
+    said.fixes.remove(index);
+    segment.show_said();
+    forget_unchanged(segment);
+    true
+}
+
+/// `segment`에 보이는 글의 `range`를 사용자가 `text`로 고친다. 범위가 비었거나 글자의 경계가 아니거나 달라지는 것이 없으면 `false`이고 아무것도 바꾸지 않는다.
 pub fn apply(segment: &mut Segment, range: Range<usize>, text: &str) -> bool {
+    apply_by(segment, range, text, By::User)
+}
+
+/// [`apply`]와 같고, `by`가 고친다.
+pub fn apply_by(segment: &mut Segment, range: Range<usize>, text: &str, by: By) -> bool {
     let shown = segment.text.clone();
     if range.is_empty() || shown.get(range.clone()).is_none_or(|old| old == text) {
         return false;
@@ -93,6 +166,7 @@ pub fn apply(segment: &mut Segment, range: Range<usize>, text: &str) -> bool {
         tail: added.contains(&place.said.end),
         // 자동 포맷이나 앞에서 고친 말의 일부만 고쳤으면 그 말의 나머지도 넣는다.
         text: format!("{}{text}{}", &shown[place.shown.start..range.start], &shown[range.end..place.shown.end]),
+        by,
     };
     let inside = |old: &Fix| {
         if old.start == old.end { fix.start < old.start && old.start < fix.end } else { fix.meets(old.start, old.end) }
@@ -132,10 +206,13 @@ pub fn undo(now: &Segment, before: &Segment, after: &Segment) -> Option<Segment>
         None => (said.fixes, said.plain) = (Vec::new(), false),
     }
     segment.show_said();
-    // 고친 곳이 없는 글은 말한 그대로의 글을 따로 두지 않는다.
-    segment.said =
-        segment.said.filter(|said| said.kept || said.plain || !said.edits.is_empty() || !said.fixes.is_empty());
+    forget_unchanged(&mut segment);
     Some(segment)
+}
+
+/// 고친 곳이 없는 글은 말한 그대로의 글을 따로 두지 않는다.
+fn forget_unchanged(segment: &mut Segment) {
+    segment.said.take_if(|said| !said.kept && !said.plain && said.edits.is_empty() && said.fixes.is_empty());
 }
 
 /// 보이는 글의 한 곳과, 그곳이 말한 그대로의 글에서 있던 자리.
@@ -240,6 +317,44 @@ mod tests {
                 raw.use_said(true);
                 assert_eq!(undo(&raw, &before, &after), None);
             }
+        }
+    }
+
+    #[test]
+    fn a_guessed_word_is_known_and_can_be_put_back() {
+        for said in ["음 저는 소티라서 그 소티라서 좋아요.", "저는 소티라서 좋아요."] {
+            let before = segment(said);
+            let mut one = before.clone();
+            let start = one.text.find("소티라서").unwrap();
+            assert!(apply_by(&mut one, start..start + 12, "소띠라서", By::Context));
+            let guess = |one: &Segment| {
+                let found = guesses(one);
+                found
+                    .iter()
+                    .map(|guess| (one.text[guess.range.clone()].to_owned(), guess.said.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(guess(&one), [("소띠라서".to_owned(), "소티라서".to_owned())]);
+            // 뒤에 다른 말을 고쳐도 남고, 다시 다듬어도 남는다.
+            let mut later = one.clone();
+            fix(&mut later, "좋아요", "아주 좋아요");
+            later.set_refined(refine(said, &[], Some("ko"), Rules::ALL));
+            assert_eq!(guess(&later).len(), 1);
+            assert_eq!(later.said.as_ref().unwrap().fixes.len(), 2);
+            // 말한 그대로의 글에는 바로잡은 것이 없다.
+            later.use_said(true);
+            assert_eq!((guesses(&later), later.text.as_str()), (Vec::new(), said));
+            // 사용자가 그 낱말을 또 고치면 사용자가 고친 것이다.
+            let mut again = one.clone();
+            fix(&mut again, "소띠라서", "소피라서");
+            assert_eq!(guesses(&again), []);
+            assert!(!reject(&mut again, &(start..start + 12)));
+            // 되돌리면 바로잡기 전과 같다.
+            let kept = serde_json::to_string(&one).unwrap();
+            assert_eq!(serde_json::from_str::<Segment>(&kept).unwrap(), one);
+            assert!(!reject(&mut one, &(0..3)));
+            assert!(reject(&mut one, &(start..start + 12)));
+            assert_eq!(one, before);
         }
     }
 

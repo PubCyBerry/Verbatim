@@ -601,6 +601,23 @@ fn a_segment_strikes_only_what_was_removed() {
 }
 
 #[test]
+fn a_guessed_word_shows_what_was_heard_and_can_be_put_back() {
+    let mut record = record();
+    let segment = &mut record.segments[0];
+    let (word, id) = (segment.text.split_whitespace().next().unwrap().to_owned(), segment.id);
+    assert!(verbatim_core::fix::apply_by(segment, 0..word.len(), "바로잡음", verbatim_core::fix::By::Context));
+    let mut rig = Rig::new(Window::Segment { record: RECORD, segment: id }, state(), SHAPE, 1.0);
+    assert!(rig.names().iter().all(|name| name != "문맥으로 바로잡은 말"));
+    rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+    rig.settle();
+    rig.named("문맥으로 바로잡은 말");
+    rig.tap("되돌리기");
+    let end = "바로잡음".len();
+    let command = Command::RejectGuess { record: RECORD, segment: id, start: 0, end, old: "바로잡음".to_owned() };
+    assert_eq!(asked(&mut rig), [command]);
+}
+
+#[test]
 fn a_speaker_is_named_with_what_was_typed() {
     let mut rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 1 }, state(), SHAPE, 1.0);
     // 누구인지 먼저 보여 주고, 이름을 눌러야 키보드가 올라온다.
