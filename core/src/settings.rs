@@ -10,7 +10,7 @@ use serde::{
 use crate::{
     catalog::{self, Model},
     ending::Ending,
-    keys::{Gestures, Hangul, Side},
+    keys::{Gestures, Grip, Hangul, Side},
     record::Keep,
     refine::Rules,
     say::Locale,
@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// [`Settings::version`]의 지금 값.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.4;
 
@@ -222,6 +222,10 @@ impl Settings {
         // 숫자 줄도 같다. 글자 판과 기호 판의 줄 수를 맞추면서 기본값을 켜짐으로 바꿨다.
         if self.version < 2 {
             self.number_row = Self::default().number_row;
+        }
+        // 음성 판의 고리를 끌면 그쪽을 고른 것으로 저장하던 앱이 있어, 저장된 값으로는 사용자가 설정에서 골랐는지 알 수 없다.
+        if self.version < 3 {
+            self.gestures.grip = Grip::default();
         }
         self.version = VERSION;
         self.gestures = self.gestures.fitted();
@@ -568,6 +572,16 @@ mod tests {
         assert_eq!(read(r#"{"diarize":false,"clean":false}"#), Settings { clean: false, ..Settings::default() });
         let off = Settings { diarize: false, ..Settings::default() };
         assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
+    }
+
+    #[test]
+    fn a_side_saved_by_dragging_the_ring_goes_back_to_auto_once() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
+        let old = read(r#"{"version":2,"gestures":{"grip":"right","height":120,"buzz":5}}"#);
+        assert_eq!(old.gestures, Gestures { height: 120, buzz: 5, ..Gestures::default() });
+        let gestures = Gestures { grip: Grip::Left, ..Gestures::default() };
+        let chosen = Settings { gestures, ..Settings::default() };
+        assert_eq!(read(&serde_json::to_string(&chosen).unwrap()), chosen);
     }
 
     #[test]

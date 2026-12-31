@@ -5,7 +5,60 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 use crate::keys::Side;
+
+/// 사용자가 끌어다 둔 버튼의 자리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    /// 버튼을 둔 쪽. 가운데면 `None`이다.
+    pub side: Option<Side>,
+    /// 그때 쓰던 손. 끈 뒤에 처음 알아낸 손이고, 아직 모르면 `None`이다.
+    hand: Option<Side>,
+}
+
+/// 버튼을 둘 쪽을 정하는 것. 키보드를 닫아도 남는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seat {
+    /// 알아낸 손.
+    hand: Option<Side>,
+    /// 끌어다 둔 자리. 쓰는 손이 바뀌면 없어진다.
+    placed: Option<Placed>,
+}
+
+impl Seat {
+    pub fn hand(self) -> Option<Side> {
+        self.hand
+    }
+
+    pub fn placed(self) -> Option<Placed> {
+        self.placed
+    }
+
+    /// 사용자가 버튼을 끌어 `side`에 두었다.
+    pub fn place(&mut self, side: Option<Side>) {
+        *self = Self { hand: None, placed: Some(Placed { side, hand: None }) };
+    }
+
+    /// 끌어다 둔 자리를 버린다.
+    pub fn forget_place(&mut self) {
+        self.placed = None;
+    }
+
+    /// `found`가 지금 쓰는 손이면 버튼을 둘 곳. 끌어다 둔 자리는 다른 손으로 바뀐 것이 분명할 때만 버린다. 두 손이거나 모르면 그대로 둔다.
+    pub fn follow(self, found: Option<Side>) -> Self {
+        match (self.placed, found) {
+            (None, _) => Self { hand: found, placed: None },
+            (Some(placed), Some(hand)) if placed.hand.is_none() => {
+                Self { hand: found, placed: Some(Placed { hand: Some(hand), ..placed }) }
+            }
+            (Some(placed), Some(_)) if placed.hand != found => Self { hand: found, placed: None },
+            _ => self,
+        }
+    }
+}
 
 /// 판단에 쓰는 최근의 횟수.
 const RECENT: usize = 8;

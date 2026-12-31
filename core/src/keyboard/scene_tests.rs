@@ -5,7 +5,7 @@ use super::{
     card::Card,
     draw::two_lines,
     fixing::Miss,
-    hand::Side,
+    hand::Seat,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Caption, ERASE, Enter, FIX, Node, Order, SPACE, Scene, Shape, Tap, Target},
 };
@@ -2622,7 +2622,7 @@ fn moving_to_the_hand_does_not_shake_the_microphone() {
     scene.set_face(LISTENING, up);
     scene.take_orders();
     scene.tick(up + 1000);
-    assert_eq!(scene.hand(), Some(Side::Right));
+    assert_eq!(scene.seat().hand(), Some(Side::Right));
     assert!(!has(&scene.take_orders(), &Order::Feel(Haptic::Tick)));
 }
 
@@ -2630,11 +2630,11 @@ fn moving_to_the_hand_does_not_shake_the_microphone() {
 fn the_last_hand_is_used_from_the_start() {
     let mut scene = gripped(Grip::Auto, true);
     let middle = rect(&scene, Target::Mic, 0).center().0;
-    scene.recall_hand(Some(Side::Left));
+    scene.recall_seat(Seat::default().follow(Some(Side::Left)));
     scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
     assert!(rect(&scene, Target::Mic, 0).center().0 < middle - 60.0);
     assert!(!scene.moves(0), "it is there from the start");
-    assert_eq!(scene.hand(), Some(Side::Left));
+    assert_eq!(scene.seat().hand(), Some(Side::Left));
     // 직접 고른 자리가 먼저다.
     scene.set_gestures(Gestures { grip: Grip::Right, ..Gestures::default() }, 0);
     assert!(rect(&scene, Target::Mic, 2000).center().0 > middle + 60.0);
@@ -2894,8 +2894,9 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
             !orders.iter().any(|order| matches!(order, Order::Type(_) | Order::Stop | Order::Listen)),
             "{orders:?}"
         );
-        assert_eq!(scene.keys().gestures().grip, grip, "{by} {flick}");
-        assert_eq!(has(&orders, &Order::Place(grip, 0)), grip != Gestures::default().grip);
+        // 끌어 놓아도 설정은 "자동"으로 남는다.
+        assert_eq!(scene.keys().gestures().grip, Grip::Auto, "{by} {flick}");
+        assert!(!orders.iter().any(|order| matches!(order, Order::Place(..))), "{orders:?}");
         let to = match grip {
             Grip::Left => 0.0..60.0,
             Grip::Right => 300.0..360.0,
@@ -2911,6 +2912,49 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
         }
         assert!(!scene.moves(4000));
     }
+}
+
+#[test]
+fn a_ring_put_by_hand_follows_only_when_the_hand_changes() {
+    let place = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].center().0;
+    let types = |scene: &mut Scene, now: &mut u64, cross, side| {
+        press(scene, Target::Board, *now, 30);
+        *now += 1000;
+        type_with(scene, now, cross, side);
+        press(scene, Target::Board, *now + 1000, 30);
+        *now += 5000;
+        scene.tick(*now);
+        *now += 2000;
+        place(scene, *now)
+    };
+    let mut scene = open(TEXT, true);
+    let from = rect(&scene, Target::Board, 0).center();
+    throw_ring(&mut scene, from, 150.0, 0.0, 1000);
+    let now = &mut 5000;
+    // 왼손으로 쓰면서 오른쪽에 두었다. 두 손으로 써도, 다시 왼손으로 써도 그대로다.
+    for (cross, side) in [(320, 0.2), (150, 0.2), (320, 0.2)] {
+        assert!(types(&mut scene, now, cross, side) > 300.0, "{cross}");
+    }
+    // 저장했다가 새로 연 키보드도 같다.
+    let kept: Seat = serde_json::from_str(&serde_json::to_string(&scene.seat()).unwrap()).unwrap();
+    let mut again = open(TEXT, true);
+    again.recall_seat(kept);
+    assert!(place(&again, 0) > 300.0);
+    // 다른 손으로 바꾸면 그 손을 따르고, 그 뒤로는 끌기 전처럼 손을 따라간다.
+    assert!(types(&mut scene, now, 320, 0.8) > 300.0);
+    assert!(scene.seat().placed().is_none());
+    assert!(types(&mut scene, now, 320, 0.2) < 60.0);
+}
+
+#[test]
+fn a_side_chosen_in_the_settings_does_not_follow_the_hand() {
+    let mut scene = gripped(Grip::Left, true);
+    scene.recall_seat(Seat::default().follow(Some(Side::Right)));
+    assert!(rect(&scene, Target::Mic, 2000).center().0 < 60.0);
+    // 골라 둔 채로 끌면 고른 값이 바뀐다.
+    let from = rect(&scene, Target::Board, 2000).center();
+    let orders = throw_ring(&mut scene, from, 250.0, 60.0, 3000);
+    assert!(has(&orders, &Order::Place(Grip::Right, 0)), "{orders:?}");
 }
 
 #[test]
@@ -3054,15 +3098,16 @@ fn the_ring_stays_as_high_as_it_is_left() {
     assert!((80.0..100.0).contains(&(usual - raised)), "{usual} {raised}");
     // 옆으로 옮기다가 조금 휘어도 높이는 그대로다.
     carry(&mut scene, (150.0, -15.0), 5000);
-    assert_eq!(scene.keys().gestures().grip, Grip::Right);
+    assert_eq!(scene.seat().placed().unwrap().side, Some(Side::Right));
     assert!((top(&scene, 8000) - raised).abs() < 1.0);
     // 엄지가 둥글게 움직여 덜 옮긴 쪽으로 휘어도 많이 옮긴 쪽만 바뀐다.
     let mut bent = open(TEXT, true);
     let orders = carry(&mut bent, (30.0, -120.0), 1000);
     assert!(orders.iter().any(|order| matches!(order, Order::Place(Grip::Auto, 1..))), "{orders:?}");
     let height = bent.keys().gestures().height;
-    let orders = carry(&mut bent, (150.0, -30.0), 5000);
-    assert!(has(&orders, &Order::Place(Grip::Right, height)), "{orders:?}");
+    carry(&mut bent, (150.0, -30.0), 5000);
+    assert_eq!(bent.seat().placed().unwrap().side, Some(Side::Right));
+    assert_eq!(bent.keys().gestures().height, height);
     // 옆면에 붙은 고리는 마이크 버튼의 높이를 모두 넣어 뒤로 가기 손짓보다 먼저 받는다.
     let (claimed, disc) = (scene.claimed(8000).expect("it floats"), scene.fan().disc());
     assert!(claimed.h <= 200.1 && claimed.y < disc.y && claimed.y + claimed.h > disc.y + disc.h, "{claimed:?}");
@@ -3072,7 +3117,7 @@ fn the_ring_stays_as_high_as_it_is_left() {
     assert!(top(&scene, 12_000) >= -scene.headroom());
     // 입력란보다 아래로 끌면 입력란의 바로 위로 돌아오고, 그 뒤로는 입력란을 따른다.
     let orders = carry(&mut scene, (0.0, 500.0), 13_000);
-    assert!(has(&orders, &Order::Place(Grip::Right, 0)), "{orders:?}");
+    assert!(has(&orders, &Order::Place(Grip::Auto, 0)), "{orders:?}");
     assert!((top(&scene, 16_000) - usual).abs() < 1.0);
     // 끌어다 둔 높이에 다른 입력란이 있으면 그 아래로 내려온다.
     carry(&mut scene, (0.0, -200.0), 17_000);
@@ -3334,6 +3379,35 @@ fn every_board_fits_any_screen() {
 }
 
 /// 나눈 판을 두 손으로 쥐고 있으면 어느 엄지로든 말하기 시작하고, 같은 자리에서 끝낸다.
+#[test]
+fn only_the_ring_goes_to_the_hand_on_a_split_board() {
+    let build = |side: Option<Side>, voice| {
+        let mut scene = open(TEXT, voice);
+        scene.resize(Shape { width: 1280.0, screen: 800.0, ..SHAPE });
+        scene.set_split([true, true], Side::Right);
+        scene.set_fixable(true, false);
+        if let Some(side) = side {
+            let grip = if side == Side::Left { Grip::Left } else { Grip::Right };
+            scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        }
+        scene
+    };
+    let places = |scene: &Scene| scene.nodes(3000).iter().map(|node| (node.target, node.rect)).collect::<Vec<_>>();
+    let middle = build(None, true).footprint(3000).expect("it floats")[0].center().0;
+    for side in [Side::Left, Side::Right] {
+        let ring = build(Some(side), true).footprint(3000).expect("it floats")[0].center().0;
+        assert!(if side == Side::Left { ring < middle - 300.0 } else { ring > middle + 300.0 }, "{side:?} {ring}");
+        for face in [Face::Ready, LISTENING] {
+            let [plain, leaned] = [None, Some(side)].map(|side| {
+                let mut scene = build(side, false);
+                scene.set_face(face.clone(), 0);
+                (places(&scene), scene.leaning())
+            });
+            assert_eq!(leaned, plain, "{side:?} {face:?}");
+        }
+    }
+}
+
 #[test]
 fn a_split_board_has_a_microphone_at_both_ends() {
     for left in [true, false] {
