@@ -3,7 +3,7 @@
 
 use std::{env, thread, time::Duration};
 
-use verbatim_core::paint::{Color, Colors, Letters, Painter, Rect};
+use verbatim_core::paint::{Color, Colors, Face, Letters, Painter, Rect, Ruler, Style};
 use verbatim_win_screen::{FieldFont, Glass, Gpu, Pen, Sketch, family};
 use windows::{
     Win32::{
@@ -173,5 +173,29 @@ fn what_is_behind_shows_through_and_keeps_the_focus() {
     unsafe {
         DestroyWindow(small).unwrap();
         DestroyWindow(back).unwrap();
+    }
+}
+
+#[test]
+fn text_sits_in_the_middle_of_its_line() {
+    // 크게 그려야 밑선을 px에 맞춘 차이가 묻힌다.
+    for family in [family().unwrap(), "Malgun Gothic"] {
+        let mut sketch = Sketch::new(Gpu::software().unwrap(), family, 8.0, 1.0).unwrap();
+        let sheet = sketch.gpu().sheet(1200, 400).unwrap();
+        let face = Face::new(Style::Label);
+        let metrics = sketch.fonts().metrics(face);
+        for text in ["계속", "다시 받아쓰기", "OK 128"] {
+            let letters = Letters::from(text);
+            let range = 0..letters.units().len();
+            let draw = |pen: &mut Pen| pen.glyphs(&letters, range, 8.0, metrics.baseline, face, Color(0xff00_0000));
+            sketch.draw(&sheet, Color(0), draw).unwrap();
+            let points = sketch.gpu().read(&sheet).unwrap();
+            let inked: Vec<usize> =
+                (0..400).filter(|y| (0..1200).any(|x| points[(y * 1200 + x) * 4 + 3] > 127)).collect();
+            let middle = (inked[0] + inked[inked.len() - 1] + 1) as f32 / 2.0;
+            let off = (middle - metrics.line / 2.0) / metrics.em;
+            println!("{family} {text}: {off:.3} em");
+            assert!(off.abs() < 0.03, "{family} {text}: {off} em below the middle");
+        }
     }
 }
