@@ -24,14 +24,14 @@ words! {
         zh: format!("无法打开模型，未能转写：{why}"),
     }
     opening_too_long {
-        ko: "모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다",
+        ko: "모델을 여느라 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다",
         en: "Listening stopped, but your words will be transcribed",
         ja: "モデルを開くのに時間がかかり、聞き取りを停止しました。ここまでの話は文字にします",
         zh: "打开模型耗时过长，已停止聆听。此前说的话仍会转写",
     }
     /// 앞에서 한 말이 모델을 기다리고 있어 새로 듣지 못한다.
     still_transcribing {
-        ko: "앞에서 한 말을 받아쓰는 중입니다. 잠시 뒤에 다시 눌러 주세요",
+        ko: "앞에서 한 말을 받아쓰는 중입니다. 잠시 뒤에 눌러 주세요",
         en: "Still transcribing what you said. Tap again in a moment",
         ja: "先ほどの話を文字にしています。少し待ってから、もう一度押してください",
         zh: "正在转写之前说的话。请稍后重新点按",
@@ -594,7 +594,7 @@ words! {
         zh: "无法打开麦克风",
     }
     microphone_taken {
-        ko: "녹음을 시작할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다",
+        ko: "녹음할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다",
         en: "Couldn't record. Another app may be using the microphone",
         ja: "録音を始められません。ほかのアプリがマイクを使用している可能性があります",
         zh: "无法开始录音。其他应用可能正在使用麦克风",
