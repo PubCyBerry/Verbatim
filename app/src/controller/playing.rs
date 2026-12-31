@@ -200,10 +200,14 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread, time::Instant};
+    use std::{fs, sync::mpsc, thread, time::Instant};
 
     use tempfile::{TempDir, tempdir};
-    use verbatim_core::{audio::wav_header, import::Importing, ipc::Command};
+    use verbatim_core::{
+        audio::wav_header,
+        import::Importing,
+        ipc::{Command, Event},
+    };
 
     use super::*;
     use crate::platform::Dirs;
@@ -239,7 +243,7 @@ mod tests {
             if done(playing) {
                 return playing;
             }
-            assert!(since.elapsed() < Duration::from_secs(10), "{what}: {playing:?}");
+            assert!(since.elapsed() < Duration::from_secs(60), "{what}: {playing:?}");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -257,11 +261,25 @@ mod tests {
         let (controller, _dir) = controller();
         tape(controller, 7, 60_000);
         let ask = |play| controller.act(Command::Play(play));
+        // 남은 소리가 짧아 상태를 읽는 사이에 끝날 수 있다. 바뀔 때마다 오는 것을 받는다.
+        let (told, states) = mpsc::channel();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::State(state) = event {
+                let _ = told.send((state.playing, state.needs_screen()));
+            }
+        }));
         ask(Play::From { record: 7, at_ms: 59_300 });
-        let playing = until("it starts", heard, controller).unwrap();
+        let next = |done: fn(Option<Playing>) -> bool| loop {
+            let (playing, needs_screen) = states.recv_timeout(Duration::from_secs(60)).expect("it changes");
+            if done(playing) {
+                return (playing, needs_screen);
+            }
+        };
+        let (playing, needs_screen) = next(heard);
+        let playing = playing.unwrap();
         assert_eq!((playing.record, playing.at_ms, playing.length_ms), (7, 59_300, 60_000));
-        assert!(controller.view.read(|s| s.needs_screen()));
-        until("it ends", |playing| playing.is_none(), controller);
+        assert!(needs_screen);
+        next(|playing| playing.is_none());
         assert!(!controller.view.read(|s| s.needs_screen()));
 
         ask(Play::From { record: 7, at_ms: 1000 });

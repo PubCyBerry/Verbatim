@@ -394,7 +394,7 @@ mod tests {
         hear.send(()).unwrap();
         let asked = std::time::Instant::now();
         while !log.lock().unwrap().iter().any(|line| line == "first 0") {
-            assert!(asked.elapsed().as_secs() < 10, "it is not written again");
+            assert!(asked.elapsed().as_secs() < 60, "it is not written again");
             std::thread::yield_now();
         }
         feed(&pcm[..3 * SAMPLE_RATE]);

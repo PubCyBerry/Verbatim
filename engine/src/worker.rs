@@ -590,6 +590,9 @@ mod tests {
 
     use super::*;
 
+    /// 오지 않으면 실패로 보는 시간. CPU를 다른 일이 쓰면 스레드 하나가 몇 초씩 밀린다.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     /// 시험하는 쪽이 끝낼 때까지 멈춰 있는 가짜 엔진과 그 엔진을 쓰는 worker.
     struct Fixture {
         worker: AsrWorker,
@@ -617,7 +620,7 @@ mod tests {
         }
 
         fn wait_started(&self) -> usize {
-            self.started.recv_timeout(Duration::from_secs(5)).expect("a job starts").len()
+            self.started.recv_timeout(PATIENCE).expect("a job starts").len()
         }
 
         fn finish(&self) {
@@ -626,7 +629,7 @@ mod tests {
 
         /// 다음 이벤트를 짧은 글로 적은 것.
         fn event(&self) -> String {
-            match self.events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+            match self.events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { id, result } => format!("partial {id} {}", result.text),
                 AsrEvent::Final { id, result, pcm } => {
                     let state = if result.aborted() { "aborted" } else { &result.text };
@@ -695,7 +698,7 @@ mod tests {
         let transcribe = |_: &[f32], options: &AsrOptions| Transcript::fake(&options.retry.to_string(), 1, 1, false);
         let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
         let next = || loop {
-            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+            match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
                 AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
@@ -717,7 +720,7 @@ mod tests {
             };
             let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
-            while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(AsrEvent::Pending(0, _))) {}
+            while !matches!(events.recv_timeout(PATIENCE), Ok(AsrEvent::Pending(0, _))) {}
             format!("{:?}", worker.pace(None, 0))
         });
         assert_eq!(paces[0], paces[1]);
@@ -750,7 +753,7 @@ mod tests {
             };
             event.send(told).unwrap();
         });
-        (worker, finish, move || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives"))
+        (worker, finish, move || events.recv_timeout(PATIENCE).expect("an event arrives"))
     }
 
     #[test]
@@ -819,7 +822,7 @@ mod tests {
             };
             event.send(told).unwrap();
         });
-        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        let next = || events.recv_timeout(PATIENCE).expect("an event arrives");
         worker.submit_final(1, None, pcm(10), AsrOptions::default());
         assert_eq!([next(), next(), next()], ["pending 1 false", "pending 1 true", "first 1"]);
         worker.settle(i32::MAX);
@@ -938,7 +941,7 @@ mod tests {
                 event.send(result.words.first().map_or("-".to_owned(), |word| word.text.clone())).unwrap();
             }
         });
-        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        let next = || events.recv_timeout(PATIENCE).expect("an event arrives");
         let near = |near: i32| Link { follows: None, near: Some(near) };
         let run = |id: i32, link: Link, len: usize| {
             worker.submit_final(id, link, pcm(len), AsrOptions::default());
@@ -995,7 +998,7 @@ mod tests {
             Transcript::fake("말.", ms, ms / 4, false)
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
-        let next = || events.recv_timeout(Duration::from_secs(5)).expect("it is transcribed");
+        let next = || events.recv_timeout(PATIENCE).expect("it is transcribed");
         // 재기 전에는 정한 만큼 듣는다.
         worker.submit_final(0, None, pcm(length), AsrOptions::default());
         go.send(()).unwrap();
@@ -1031,7 +1034,7 @@ mod tests {
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
         let next = || loop {
-            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+            match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
                 AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
@@ -1069,7 +1072,7 @@ mod tests {
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
         let next = || loop {
-            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+            match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
                 AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
@@ -1093,7 +1096,7 @@ mod tests {
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
         let next = || loop {
-            match events.recv_timeout(Duration::from_secs(5)).expect("an event arrives") {
+            match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
                 AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
             }
@@ -1209,7 +1212,7 @@ mod tests {
         worker.submit_final(2, None, pcm(10), AsrOptions::default());
         heard.send(()).unwrap();
         heard.send(()).unwrap();
-        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        let next = || events.recv_timeout(PATIENCE).expect("an event arrives");
         assert_eq!([next(), next()], ["final 1 first", "final 2 again"]);
     }
 }

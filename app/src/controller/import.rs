@@ -852,7 +852,7 @@ mod tests {
         }
         let (dropped, drops) = mpsc::channel();
         drop(Ahead::new(Box::new(Endless(dropped))));
-        drops.recv_timeout(Duration::from_secs(10)).expect("the decoding thread ends");
+        drops.recv_timeout(Duration::from_secs(60)).expect("the decoding thread ends");
     }
 
     #[test]
