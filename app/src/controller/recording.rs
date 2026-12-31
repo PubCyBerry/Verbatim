@@ -241,6 +241,7 @@ impl Controller {
                 self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
             }
             Asking::Comparison => self.compare_by_microphone(),
+            Asking::Keyboard => {}
         }
     }
 
@@ -265,17 +266,36 @@ impl Controller {
             if platform::allowed(Permission::Images) {
                 platform::skip_screenshots();
             } else {
-                self.view.notice(say::app::allow_all_photos());
-                platform::on_denied(Permission::Images);
+                let text = say::app::allow_all_photos();
+                self.tell_denied(Permission::Images, text, text);
             }
+        }
+        if self.owes_asking.swap(false, Ordering::SeqCst) && !platform::allowed(Permission::Microphone) {
+            *self.asking.lock().unwrap() = Some(Asking::Keyboard);
+            return platform::ask_for(vec![Permission::Microphone]);
         }
         let Some(asking) = self.asking.lock().unwrap().take() else { return };
         if platform::allowed(Permission::Microphone) {
             self.listen(asking);
         } else {
-            self.view.notice(say::app::no_microphone());
-            platform::on_denied(Permission::Microphone);
+            let text = say::app::no_microphone();
+            self.tell_denied(Permission::Microphone, text, say::keyboard::needs_microphone());
         }
+    }
+
+    /// 사용자가 허용하지 않았음을 `text`로 알린다. 시스템이 더는 묻지 않으면 `locked`를 앱의 시스템 설정을 여는 버튼과 함께 보여 준다.
+    fn tell_denied(&'static self, permission: Permission, text: &'static str, locked: &'static str) {
+        platform::on_denied(
+            permission,
+            move |silent| {
+                if silent { self.view.denied(locked) } else { self.view.notice(text) }
+            },
+        );
+    }
+
+    /// 음성 키보드에서 녹음 권한을 받으려고 앱을 연다. 권한은 activity만 물을 수 있으므로 앱이 앞으로 나온 뒤에 묻는다.
+    pub fn ask_when_opened(&self) {
+        self.owes_asking.store(!platform::allowed(Permission::Microphone), Ordering::SeqCst);
     }
 
     /// 마이크로 말한 것처럼 받아쓴다. 소리도 저장한다.

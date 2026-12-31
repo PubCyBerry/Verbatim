@@ -7,7 +7,6 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
     paint::{Pose, Rect},
-    say::terms,
     spring::{GLIDE, Place, throw},
 };
 
@@ -38,7 +37,7 @@ const BELOW_TOP: f32 = S4;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
-    /// 있으면 "되돌리기"를 함께 보여 주고, 누르면 이것을 앱에 시킨다.
+    /// 있으면 버튼([`Command::notice_label`])을 함께 보여 주고, 누르면 이것을 앱에 시킨다.
     pub undo: Option<Command>,
 }
 
@@ -84,7 +83,7 @@ impl Page for Toast {
         let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(WIDEST));
         let left = (room.insets[3] + (room.width - room.insets[1] - room.insets[3] - width) / 2.0).round();
         let (start, end, pad) = (room.dp(S5), room.dp(S4), room.dp(S3));
-        let undo = notice.undo.as_ref().map(|_| Words::single(terms::undo(), LABEL, room));
+        let undo = notice.undo.as_ref().map(|undo| Words::single(undo.notice_label(), LABEL, room));
         let taken = undo.as_ref().map_or(0.0, |undo| undo.width() + room.dp(S4));
         let words = Words::new(&notice.text, LABEL, width - start - end - taken, room);
         let height = (words.height() + 2.0 * pad).max(room.dp(LOWEST));
@@ -122,7 +121,8 @@ impl Page for Toast {
             });
             let rect = Rect::new(left + x + width - wide, top + (height - tall) / 2.0, wide, tall);
             let item = Item::new(Id::one("undo"), rect, faded(look)).pinned().act(Act::Own("undo", 0), Press::Small);
-            items.push(item.node(Role::Button, terms::undo()).on(CARD));
+            let label = notice.undo.as_ref().map_or("", Command::notice_label);
+            items.push(item.node(Role::Button, label).on(CARD));
         }
         Plan { items, wake: self.until, ..Plan::default() }
     }

@@ -345,6 +345,9 @@ impl Screen {
         self.data.apply(&event);
         match &event {
             Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: None }, now),
+            Event::Denied(text) => {
+                self.notify(Notice { text: text.clone(), undo: Some(Command::OpenAppSettings) }, now);
+            }
             // 비슷한 곳을 고르는 창이 열려 있으면 알림이 버튼을 가린다. 닫힌 뒤에 알린다.
             Event::Fixed { more } => {
                 let more = *more;

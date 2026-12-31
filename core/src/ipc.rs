@@ -11,6 +11,7 @@ use crate::{
     phrases::Phrase,
     play::Play,
     record::{Record, Summary, Usage},
+    say::{app, terms},
     send::Parcel,
     settings::Change,
     spellings::{Spelling, Spellings},
@@ -198,8 +199,20 @@ pub enum Command {
     /// 찍은 화면을 클립보드에 넣는 설정을 켜고, 사진을 볼 수 있게 허용해 달라고 시스템의 창으로 묻는다.
     AllowImages,
     OpenUrl(String),
+    /// 시스템의 앱 정보 화면을 연다. 시스템이 더는 묻지 않는 권한은 거기에서만 켤 수 있다.
+    OpenAppSettings,
     /// 진동을 낸다.
     Feel(Haptic),
+}
+
+impl Command {
+    /// 알림에 이것을 시키는 버튼을 둘 때의 이름.
+    pub fn notice_label(&self) -> &'static str {
+        match self {
+            Self::OpenAppSettings => app::open_settings(),
+            _ => terms::undo(),
+        }
+    }
 }
 
 /// 앱이 화면에 보내는 변경 사항.
@@ -260,6 +273,8 @@ pub enum Event {
     Phrases(Vec<Phrase>),
     /// 잠깐 보여 주는 알림.
     Notice(String),
+    /// 권한이 없어 하지 못했고 시스템이 더는 묻지 않는다. 까닭과 함께 [`Command::OpenAppSettings`]를 시키는 버튼을 보여 준다.
+    Denied(String),
     /// 되돌린 글이 목록에 없으므로 받아쓰는 화면을 다시 연다.
     Reopen,
     /// 시스템의 키보드 설정에서 앱의 설정을 열었다.

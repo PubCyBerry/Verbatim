@@ -449,6 +449,17 @@ fn a_deleted_record_can_be_restored_from_the_notice() {
 }
 
 #[test]
+fn a_denied_permission_is_explained_before_the_system_settings_open() {
+    let mut rig = Rig::new(SHAPE);
+    rig.apply(Event::Denied("마이크 권한이 필요합니다".to_owned()), 1000);
+    rig.frame(1600);
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("마이크 권한이 필요합니다"));
+    assert!(rig.screen.take_orders().is_empty(), "nothing opens until the button is pressed");
+    assert!(rig.find("되돌리기").is_none());
+    assert_eq!(rig.tap(rig.at("설정 열기"), 2000), [Order::Ask(Command::OpenAppSettings)]);
+}
+
+#[test]
 fn a_notice_is_seen_and_used_over_a_window() {
     // 창의 버튼은 아래쪽에 있으므로 창이 열려 있는 동안에는 알림을 위쪽에 놓는다.
     let mut rig = Rig::new(SHAPE);

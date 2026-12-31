@@ -240,8 +240,8 @@ pub enum Act {
     Focus(Id),
     /// 보던 것을 버리고 앞 페이지로 돌아간다.
     Drop,
-    /// 화면 아래에 잠깐 보이는 알림. `undo`가 있으면 "되돌리기"를 함께 보여 주고, 누르면 그것을 앱에
-    /// 시킨다.
+    /// 화면 아래에 잠깐 보이는 알림. `undo`가 있으면 그 버튼([`Command::notice_label`])을 함께 보여 주고, 누르면
+    /// 그것을 앱에 시킨다.
     Notice {
         text: String,
         undo: Option<Command>,
