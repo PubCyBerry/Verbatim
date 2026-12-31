@@ -322,13 +322,14 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyboardView_onMeasure")]
-extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, _: jint) {
+extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, tall: jint) {
     // MeasureSpec의 크기 부분.
     const SIZE: i32 = 0x3fff_ffff;
-    let width = width & SIZE;
+    let (width, tall) = (width & SIZE, tall & SIZE);
     let mut height = 0;
     with_keyboard(&mut env, |keyboard, _| {
         keyboard.shape.width = width as f32;
+        keyboard.scene.set_room((tall > 0).then_some(tall as f32));
         keyboard.scene.resize(keyboard.shape);
         height = (keyboard.scene.height() + keyboard.scene.headroom()) as i32;
         Ok(())

@@ -90,8 +90,11 @@ const LIFT: f32 = 84.0;
 /// 입력란의 자리를 알면 입력란과 고리의 사이에 두는 높이(dp). 보내기 버튼은 대개 입력란의 옆에 있다.
 const ABOVE: f32 = 10.0;
 
-/// 고리의 아래에 두는 가장 작은 높이와 가장 큰 높이(dp).
-const LIFTS: [f32; 2] = [12.0, 300.0];
+/// 고리의 아래에 두는 가장 작은 높이와, 가로로 든 휴대폰에서 가장 큰 높이(dp).
+const LIFTS: [f32; 2] = [12.0, 76.0];
+
+/// 고리를 가장 높이 올렸을 때 화면의 위 끝과의 사이(dp). 상태 막대를 가리지 않는다.
+const CEILING: f32 = 40.0;
 
 /// 시스템이 뒤로 가기 손짓을 받지 않게 해 주는 가장 큰 높이(dp).
 const CLAIMED: f32 = 200.0;
@@ -502,6 +505,8 @@ pub struct Scene {
     placing: Option<((f32, f32), u64)>,
     /// 고리를 이보다 높이 두면 위에 있는 입력란을 가린다.
     ceiling: f32,
+    /// 시스템이 키보드의 창에 내주는 높이.
+    room: f32,
     /// 떠 있는 카드의 높이. 줄의 수는 그릴 때 알 수 있다.
     card_tall: Cell<f32>,
     /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
@@ -647,6 +652,7 @@ impl Scene {
             bar_height: None,
             placing: None,
             ceiling: f32::MAX,
+            room: f32::MAX,
             card_tall: Cell::new(0.0),
             seen: Cell::new(Moving::rest(1.0)),
             arrives: Cell::new(false),
@@ -791,10 +797,11 @@ impl Scene {
         matches!(self.face, Face::Listening { .. })
     }
 
-    /// 음성 판. 위의 줄까지 모두 쓴다.
+    /// 음성 판. 위의 줄까지 모두 쓴다. 넓은 화면에서도 자판과 달리 화면의 끝까지 쓴다. 고리가 화면의 옆면에 붙어야 하기 때문이다.
     pub(super) fn stage(&self) -> Rect {
         let board = self.board();
-        Rect { y: 0.0, h: board.y + board.h, ..board }
+        let ([left, right, _], side) = (self.shape.insets, self.dp(3.0));
+        Rect::new(left + side, 0.0, self.shape.width - left - right - 2.0 * side, board.y + board.h)
     }
 
     /// 고리를 놓는 자리. 아래에는 알릴 글을 적는 줄이 있다.
@@ -810,9 +817,24 @@ impl Scene {
         foot - (self.foot() - under)
     }
 
-    /// 고리의 아래에 두는 가장 큰 높이. 가로로 든 휴대폰은 화면이 낮아 그만큼 띄울 수 없다.
+    /// 고리의 아래에 두는 가장 큰 높이. 화면의 거의 맨 위까지 올릴 수 있다. 가로로 든 휴대폰은 화면이 낮아 조금만 띄운다.
     fn most_clearance(&self) -> f32 {
-        self.dp(if self.low() { 76.0 } else { LIFTS[1] })
+        if self.low() {
+            return self.dp(LIFTS[1]);
+        }
+        let ring = 2.0 * (self.ring_room().h / 2.0).min(self.dp(RING));
+        let most = self.screen() - self.shape.insets[2] - self.dp(CEILING) - ring;
+        most.max(self.dp(LIFT))
+    }
+
+    /// 쓸 수 있는 화면의 높이. 시스템이 키보드의 창에 내주는 높이가 더 작으면 그만큼이다.
+    fn screen(&self) -> f32 {
+        self.shape.screen.min(self.room)
+    }
+
+    /// 시스템이 키보드의 창에 내주는 높이(px)를 정한다. 정해 주지 않았으면 화면의 높이를 쓴다.
+    pub fn set_room(&mut self, room: Option<f32>) {
+        self.room = room.unwrap_or(f32::MAX);
     }
 
     /// 고리의 아래에 둘 높이. 끌어다 둔 곳이 있으면 거기에 두되, 입력란을 가리지 않는 데까지만 그렇게 한다.
@@ -873,11 +895,13 @@ impl Scene {
         Fan::new(room, self.leaning.get(), self.dp(RING), self.dp(RING_GAP))
     }
 
-    /// 키보드의 위에 비워 두는 높이(px). 여기에는 띄운 고리와 그 위의 알림만 그리고, 나머지는 뒤의 앱이 보인다.
+    /// 키보드의 위에 비워 두는 높이(px). 여기에는 띄운 고리와 그 둘레의 알림만 그리고, 나머지는 뒤의 앱이 보인다.
     pub fn headroom(&self) -> f32 {
         let room = self.ring_room();
         let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.most_clearance());
-        (self.dp(SHADE + BUBBLE + 8.0) - top).max(0.0).ceil()
+        // 낮은 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
+        let above = if self.low() { SHADE + BUBBLE + 8.0 } else { SHADE };
+        (self.dp(above) - top).max(0.0).ceil()
     }
 
     /// 앱이 쓸 수 있는 자리의 아래 끝. 고리를 띄우면 내비게이션 막대만 가린다.
@@ -2845,7 +2869,12 @@ impl Scene {
         let (ring, gap, h) = (self.fan().area(), self.dp(8.0), self.dp(BUBBLE));
         let lean = self.leaning.get();
         if lean.abs() < 0.5 {
-            return Rect::new(stage.x + side, ring.y - gap - h, stage.w - 2.0 * side, h);
+            // 고리의 위에 자리가 없으면 아래에 둔다.
+            let above = ring.y - gap - h;
+            let fits = above >= self.dp(SHADE) - self.headroom();
+            let y = if fits { above } else { ring.y + ring.h + gap };
+            let w = (stage.w - 2.0 * side).min(self.dp(WIDEST));
+            return Rect::new(stage.center().0 - w / 2.0, y, w, h);
         }
         let (from, to) = match lean < 0.0 {
             true => (ring.x + ring.w + gap, stage.x + stage.w - gap),
