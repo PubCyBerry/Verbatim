@@ -45,3 +45,5 @@
 * [앱에서 말한 소리를 녹음 파일로 저장하고 기록과 함께 지움](0021-keep-recordings-with-records.md) - 음성을 저장하지 않던 앱이 말한 소리를 글과 함께 두게 한 결정, 저장하는 소리와 파일의 형식과 자리, 지우는 때, 음성 키보드로 말한 소리를 뺀 까닭 (accepted)
 
 * [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](0022-tidy-with-any-chosen-language-model.md) - 자동 포맷의 언어 모델을 Gemma 4 E2B로 한정하지 않고 목록에서 고른 모델로 하되, 생각은 끄고 답을 확인하는 규칙은 모든 모델에 똑같이 적용하기로 한 결정 (accepted)
+
+* [Windows의 GPU 실행에 Direct3D 12의 compute shader 채택](0024-run-models-on-windows-gpus.md) - Windows 앱에서 모델을 내장 GPU와 외장 GPU로 실행할 때 Direct3D 12를 쓰고, shader는 HLSL로 직접 써서 개발할 때 컴파일하기로 한 결정 (proposed)
