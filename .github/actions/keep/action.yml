@@ -1,0 +1,40 @@
+name: 빌드 결과 저장
+description: 의존성의 빌드 결과를 다음 실행에서 쓰게 저장한다. main에서만 저장한다.
+
+# PR에서 저장한 것은 그 PR만 읽을 수 있어, PR마다 저장하면 저장 공간의 한도(10 GB)를 넘고 main의 것이 밀려난다.
+
+inputs:
+  job:
+    description: 빌드 결과를 저장할 이름
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # 이 저장소의 crate는 커밋마다 바뀌므로 저장하지 않는다.
+    - name: 이 저장소의 빌드 결과 지우기
+      if: github.ref == 'refs/heads/main'
+      shell: bash
+      run: |
+        crates=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r '.packages[].name')
+        for profile in dev release wasm; do
+          for target in '' wasm32-unknown-unknown aarch64-linux-android; do
+            cargo clean --locked --offline --profile "$profile" ${target:+--target "$target"} $(printf -- '--package %s ' $crates)
+          done
+        done
+        rm -rf target/apk target/android target/*/incremental target/*/*/incremental
+        du -sh target
+
+    - uses: actions/cache/save@v6
+      if: github.ref == 'refs/heads/main'
+      with:
+        path: target
+        key: ${{ env.TARGET_KEY }}
+
+    - uses: actions/cache/save@v6
+      if: github.ref == 'refs/heads/main' && inputs.job == 'apk'
+      with:
+        path: |
+          ~/.cargo/registry
+          .toolchain/dl
+        key: crates-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/qairt.rs') }}

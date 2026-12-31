@@ -1,0 +1,63 @@
+name: 빌드 준비
+description: 저장해 둔 crate와 의존성의 빌드 결과를 되살리고, job에 필요한 것만 설치한다.
+
+inputs:
+  job:
+    description: 빌드 결과를 저장한 이름. job마다 컴파일하는 것이 달라 따로 저장한다
+    required: true
+  compiled:
+    description: 저장해 둔 빌드 결과를 쓸지 여부
+    default: 'true'
+  android:
+    description: Android SDK와 NDK를 설치할지 여부
+    default: 'false'
+  webkit:
+    description: app을 PC용으로 빌드할 때 Tauri가 링크하는 라이브러리를 설치할지 여부
+    default: 'false'
+  setup:
+    description: QNN header를 받고 화면(ui/dist)을 빌드할지 여부. engine과 app을 컴파일할 때 필요하다
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # 내려받은 crate와 QNN 라이브러리.
+    - uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry
+          .toolchain/dl
+        key: crates-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/qairt.rs') }}
+        restore-keys: crates-${{ runner.os }}-
+
+    # 컴파일하고 나면 target에도 같은 이름의 파일이 생길 수 있어, 저장할 때 쓸 이름을 지금 정한다.
+    - name: 빌드 결과의 이름
+      shell: bash
+      run: echo "TARGET_KEY=target-${{ inputs.job }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/build.yml', '.github/actions/**') }}" >> "$GITHUB_ENV"
+
+    - uses: actions/cache/restore@v6
+      if: inputs.compiled == 'true'
+      with:
+        path: target
+        key: ${{ env.TARGET_KEY }}
+
+    - name: Android SDK 패키지
+      if: inputs.android == 'true'
+      shell: bash
+      run: |
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$sdkmanager" --licenses > /dev/null || true
+        "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+        echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+    - name: WebKitGTK
+      if: inputs.webkit == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev
+
+    - name: QNN header와 화면
+      if: inputs.setup == 'true'
+      shell: bash
+      run: cargo xtask setup

@@ -7,6 +7,10 @@ on:
         description: 빌드할 commit이나 tag. 비우면 workflow를 시작한 commit을 빌드함
         type: string
         default: ''
+      checks:
+        description: 형식, lint, 시험을 실행할지 여부. false면 APK만 빌드함
+        type: boolean
+        default: true
       release-signing:
         description: 릴리스 서명 키로 서명할지 여부. false면 시험용 키로 서명함
         type: boolean
@@ -22,11 +26,88 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # 되풀이해 빌드하지 않으므로 이어서 컴파일할 때 쓰는 파일은 만들지 않고, 디버그 정보는 줄 번호만 남긴다.
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  apk:
+  lint:
+    name: 형식과 lint
+    if: inputs.checks
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: 형식
+        run: cargo fmt --all --check
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: lint
+          android: true
+          webkit: true
+          setup: true
+
+      - name: lint, PC
+        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
+
+      - name: lint, WASM
+        run: cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings
+
+      - name: lint, Android
+        run: cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings
+
+      - uses: ./.github/actions/keep
+        with:
+          job: lint
+
+  # crate를 더하면 `rest`가 시험한다. 앞의 둘에 넣은 것만 거기에서 뺀다.
+  test:
+    name: 시험, ${{ matrix.name }}
+    if: inputs.checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core
+            packages: --package verbatim-core
+          - name: screen
+            packages: --package verbatim-screen
+          - name: rest
+            packages: --workspace --exclude verbatim-core --exclude verbatim-screen
+            setup: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: test-${{ matrix.name }}
+          webkit: ${{ matrix.setup || false }}
+          setup: ${{ matrix.setup || false }}
+
+      - name: 컴파일
+        run: cargo test --locked ${{ matrix.packages }} --no-run
+
+      - name: 시험
+        run: cargo test --locked ${{ matrix.packages }}
+
+      - uses: ./.github/actions/keep
+        with:
+          job: test-${{ matrix.name }}
+
+  apk:
+    name: release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,38 +119,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 내려받은 crate와 QNN 라이브러리를 다음 실행에서 다시 쓴다.
-      - uses: actions/cache@v6
+      # 배포하는 APK는 저장해 둔 빌드 결과를 쓰지 않고 처음부터 컴파일한다.
+      - uses: ./.github/actions/prepare
         with:
-          path: |
-            ~/.cargo/registry
-            .toolchain/dl
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/src/qairt.rs') }}
-          restore-keys: ${{ runner.os }}-
-
-      - name: Android SDK 패키지
-        run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$sdkmanager" --licenses > /dev/null || true
-          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-
-      # app을 PC용으로 빌드해 시험할 때 Tauri가 링크하는 라이브러리.
-      - name: WebKitGTK
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev
-
-      - name: 빌드 준비
-        run: cargo xtask setup
-
-      - name: 형식, lint, 시험
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked --workspace --all-targets -- --deny warnings
-          cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings
-          cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings
-          cargo test --locked --workspace
+          job: apk
+          compiled: ${{ !inputs.release-signing }}
+          android: true
+          setup: true
 
       - name: 릴리스 서명 키
         if: inputs.release-signing
@@ -93,3 +149,8 @@ jobs:
           path: target/apk/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - uses: ./.github/actions/keep
+        if: ${{ !inputs.release-signing }}
+        with:
+          job: apk
