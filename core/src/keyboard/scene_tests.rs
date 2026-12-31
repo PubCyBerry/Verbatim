@@ -5,6 +5,7 @@ use super::{
     card::Card,
     draw::two_lines,
     fixing::Miss,
+    hand::Side,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Caption, ERASE, Enter, FIX, Node, Order, SPACE, Scene, Shape, Tap, Target},
 };
@@ -2548,6 +2549,95 @@ fn the_buttons_gather_to_the_hand_that_types() {
         scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
         assert_eq!(far(&scene, now + 2000), (first, last));
     }
+}
+
+/// 버튼은 가운데에 있는데 오른손으로 쓰는 것을 막 알아낸 키보드. 돌려주는 값은 손을 뗀 시각이다.
+fn found_a_hand() -> (Scene, u64) {
+    let (mut typed, mut now) = (open(TEXT, false), 1000);
+    type_with(&mut typed, &mut now, 320, 0.8);
+    let mut scene = open(TEXT, false);
+    scene.take_after(&typed, now);
+    let shift = key(&mut scene, Code::Shift);
+    press(&mut scene, shift, now + 300, 40);
+    (scene, now + 340)
+}
+
+#[test]
+fn the_buttons_go_straight_to_the_new_hand_after_typing() {
+    let mut scene = Scene::new(Memory::default());
+    scene.resize(SHAPE);
+    // EditorInfo.IME_ACTION_SEND
+    scene.open(Editor::from_editor(TEXT, 4), "", START, Enter::Send, false);
+    // 앞서 왼손으로 쓰던 사람이 오른손으로 친다.
+    scene.recall_seat(Seat::default().follow(Some(Side::Left)));
+    let mut now = 1000;
+    type_with(&mut scene, &mut now, 320, 0.8);
+    scene.sway(now + 2000);
+    let send = key(&mut scene, Code::Enter);
+    press(&mut scene, send, now + 2000, 40);
+    // 앞의 손 쪽으로 갔다가 돌아오지 않는다.
+    let place = |scene: &Scene, at| {
+        scene.sway(at);
+        scene.leaning()
+    };
+    let mut last = 0.0;
+    for at in (now + 2000..now + 4000).step_by(16) {
+        scene.tick(at);
+        let to = place(&scene, at);
+        assert!(to >= last - 0.03, "{at}: {last} {to}");
+        last = to;
+    }
+    assert!(last > 0.99);
+}
+
+#[test]
+fn the_buttons_wait_for_the_fingers_to_rest_before_moving() {
+    let (mut scene, up) = found_a_hand();
+    let place = |scene: &Scene, now| rect(scene, Target::Board, now).x;
+    let first = place(&scene, up);
+    let due = scene.wake().expect("the move is waiting");
+    assert!((up + 300..up + 600).contains(&due), "{due} {up}");
+    scene.tick(due - 1);
+    assert_eq!(place(&scene, due - 1), first);
+    // 그사이에 다시 닿으면 뗄 때까지 옮기지 않는다.
+    let mic = rect(&scene, Target::Board, due).center();
+    scene.down(0, mic.0, mic.1, due - 1);
+    scene.tick(due + 2000);
+    assert_eq!(place(&scene, due + 2000), first);
+    scene.cancel(due + 2000);
+    scene.take_orders();
+    scene.tick(due + 2399);
+    assert_eq!(place(&scene, due + 2399), first);
+    scene.tick(due + 2400);
+    assert!(place(&scene, due + 2400) > first + 100.0);
+    assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Tick)));
+    // 다 옮긴 뒤에는 다시 깨우지 않는다.
+    scene.tick(due + 5000);
+    assert!(!has(&scene.take_orders(), &Order::Feel(Haptic::Tick)));
+}
+
+#[test]
+fn moving_to_the_hand_does_not_shake_the_microphone() {
+    let (mut scene, up) = found_a_hand();
+    scene.set_face(LISTENING, up);
+    scene.take_orders();
+    scene.tick(up + 1000);
+    assert_eq!(scene.hand(), Some(Side::Right));
+    assert!(!has(&scene.take_orders(), &Order::Feel(Haptic::Tick)));
+}
+
+#[test]
+fn the_last_hand_is_used_from_the_start() {
+    let mut scene = gripped(Grip::Auto, true);
+    let middle = rect(&scene, Target::Mic, 0).center().0;
+    scene.recall_hand(Some(Side::Left));
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
+    assert!(rect(&scene, Target::Mic, 0).center().0 < middle - 60.0);
+    assert!(!scene.moves(0), "it is there from the start");
+    assert_eq!(scene.hand(), Some(Side::Left));
+    // 직접 고른 자리가 먼저다.
+    scene.set_gestures(Gestures { grip: Grip::Right, ..Gestures::default() }, 0);
+    assert!(rect(&scene, Target::Mic, 2000).center().0 > middle + 60.0);
 }
 
 #[test]

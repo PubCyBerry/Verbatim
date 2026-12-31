@@ -40,6 +40,7 @@ use verbatim_core::{
         caution::Caution,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
+        hand::Side,
         leaving::Leaving,
         left_out::LeftOut,
         listing::Listing,
@@ -84,6 +85,8 @@ const CLASS: &str = "dev.verbatim.demo.VoiceKeyboard";
 
 /// 마지막에 음성 판을 썼는지 여부를 적는 파일. 앱 내부 저장소에 둔다.
 const VOICE: &str = "keyboard-voice.json";
+/// 마지막으로 알아낸 손.
+const HAND: &str = "keyboard-hand.json";
 
 /// 부르는 말을 자주 쓰는 글로 바꾸거나, 바꾼 것을 확인하려고 기다리는 가장 긴 시간(ms). 그동안 뒤에 말한 글을 넣지 않는다.
 const CALLING: u64 = 2000;
@@ -111,6 +114,8 @@ struct Keyboard {
     folder: PathBuf,
     /// 마지막에 음성 판을 썼는지 여부.
     voice: bool,
+    /// 저장해 둔, 마지막으로 알아낸 손.
+    hand: Option<Side>,
     /// 지금 적는 입력란.
     field: Field,
     site: Site,
@@ -600,6 +605,8 @@ impl Keyboard {
         scene.set_helps(settings.capitals, settings.double_space, uptime());
         scene.set_gestures(settings.gestures, uptime());
         scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, uptime());
+        let hand = prefs::read(&folder.join(HAND)).unwrap_or(None);
+        scene.recall_hand(hand);
         view::match_bar(env, service, dark)?;
         let buzzer = match Buzzer::new(env, service, controller().view.settings().gestures.buzz) {
             Ok(buzzer) => Some(buzzer),
@@ -617,6 +624,7 @@ impl Keyboard {
             scene,
             shape,
             voice: prefs::read(&folder.join(VOICE)).unwrap_or(true),
+            hand,
             folder,
             field: Field::default(),
             site: Site::default(),
@@ -3734,8 +3742,15 @@ impl Keyboard {
         to_text(env, &language)
     }
 
-    /// 마지막에 쓴 판과 자판이 배운 것을 저장한다.
+    /// 마지막에 쓴 판과 손, 자판이 배운 것을 저장한다.
     fn save(&mut self) {
+        let hand = self.scene.hand();
+        if hand != self.hand {
+            self.hand = hand;
+            if let Err(e) = prefs::write(&self.folder.join(HAND), &hand) {
+                error!("Verbatim", "keyboard: {e}");
+            }
+        }
         if let Some(voice) = self.scene.choice().filter(|voice| *voice != self.voice) {
             self.voice = voice;
             if let Err(e) = prefs::write(&self.folder.join(VOICE), &voice) {

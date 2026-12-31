@@ -88,7 +88,8 @@ pub struct Split {
 }
 
 /// 왼쪽과 오른쪽 가운데 하나.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Side {
     Left,
     #[default]
