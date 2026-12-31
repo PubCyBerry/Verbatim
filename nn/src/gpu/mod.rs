@@ -12,9 +12,11 @@ mod d3d12;
 mod decoder;
 mod matrix;
 pub mod ops;
+#[cfg(windows)]
+mod usage;
 
 #[cfg(windows)]
-pub use d3d12::{Adapter, D3d12, adapters, find};
+pub use d3d12::{Adapter, D3d12, adapters, find, room};
 pub use decoder::GpuDecoder;
 pub use matrix::{Inputs, Matrix};
 

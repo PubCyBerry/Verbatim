@@ -26,7 +26,7 @@ use windows::{
     core::Interface,
 };
 
-use super::{Gpu, NUMBERS, READS, Shader, WRITES};
+use super::{Gpu, NUMBERS, READS, Shader, WRITES, usage::dedicated_usage};
 use crate::Result;
 
 /// 끝나기를 기다리지 않고 넘겨 두는 list의 수. 다른 프로그램이 CPU를 많이 쓰면 이 스레드가 늦게 깨어나므로, 그동안 GPU가 쉬지 않게
@@ -78,6 +78,25 @@ pub fn adapters() -> Result<Vec<Adapter>> {
 pub fn find(id: &str) -> Result<Option<Adapter>> {
     let found = hardware()?.into_iter().find(|(other, _)| other == id);
     found.map(|(id, inner)| inspect(id, inner)).transpose()
+}
+
+/// [`Adapter::id`]가 `id`인 GPU에 남은 메모리의 바이트 수. 장치는 열지 않는다. 없으면 `None`이고, 다른
+/// 프로그램이 쓰는 양을 알 수 없으면 오류다.
+///
+/// 다른 프로그램이 쓰는 것까지 뺀 값이다. [`Gpu::room`]은 메모리가 모자라기 전까지는 다른 프로그램의 몫을 빼지 않는다. 내장 GPU는 전용
+/// 메모리만 세므로 거의 0이다.
+pub fn room(id: &str) -> Result<Option<u64>> {
+    let Some((_, inner)) = hardware()?.into_iter().find(|(other, _)| other == id) else { return Ok(None) };
+    // SAFETY: 묻기만 한다.
+    let (desc, info) = unsafe {
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        inner.cast::<IDXGIAdapter3>()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)?;
+        (inner.GetDesc1()?, info)
+    };
+    let own = info.Budget.saturating_sub(info.CurrentUsage);
+    // 이 프로그램의 몫만으로는 메모리가 가득 차도 넉넉해 보이므로 어림하지 않는다.
+    let used = dedicated_usage(desc.AdapterLuid).ok_or("the graphics memory in use is unknown")?;
+    Ok(Some((desc.DedicatedVideoMemory as u64).saturating_sub(used).min(own)))
 }
 
 /// 장치를 열지 않고 GPU와 그 이름만 찾는다.

@@ -22,10 +22,25 @@ fn every_gpu_passes_the_check() {
     for gpu in &gpus {
         println!("{gpu:?}");
         assert!(!gpu.driver.is_empty());
-        let mut asr = Asr::open(&model, 4, Placement::Gpu(&gpu.id)).unwrap();
+        let started = std::time::Instant::now();
+        let before = gpu::room(&gpu.id).unwrap();
+        println!("{} MiB left of {}, read in {:?}", before >> 20, gpu.memory >> 20, started.elapsed());
+        assert!(before > 0 && before < gpu.memory);
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            gpu::room(&gpu.id).unwrap();
+            println!("read again in {:?}", started.elapsed());
+        }
+        let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gpu-{}", std::process::id()));
+        let mut asr = Asr::open_stored(&model, 4, Placement::Gpu(&gpu.id), Some(&store)).unwrap();
+        // CPU용 가중치를 만들지 않았으므로 저장할 것이 없다.
+        assert!(asr.unsaved().is_none());
+        let left = gpu::room(&gpu.id).unwrap();
+        println!("{} MiB left with the model", left >> 20);
         assert!(asr.on_gpu() && !asr.on_npu());
         let result = check::run(&mut asr);
         assert!(result.passed(), "{result:?}");
+        println!("unsaved after transcribing: {:?}", asr.unsaved().map(|unsaved| unsaved.bytes()));
         println!("{} ms for {} ms of audio", result.wall_ms, result.audio_ms);
         // 쉬고 나서도 GPU에서 실행한다.
         asr.trim();
@@ -33,4 +48,5 @@ fn every_gpu_passes_the_check() {
     }
     assert_eq!(gpus, gpu::list().unwrap());
     assert!(Asr::open(&model, 4, Placement::Gpu("gone")).is_err());
+    assert!(gpu::room("gone").is_err());
 }
