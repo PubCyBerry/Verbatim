@@ -60,15 +60,19 @@ jobs:
     name: Windows, 받을 파일
     runs-on: windows-2022
     timeout-minutes: 45
-    env:
-      # PR에서는 묶이고 켜지는지만 보므로 마지막 최적화를 빼 시간을 줄인다. 배포하는 파일은 Cargo.toml의 설정대로 만든다.
-      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release && 'thin' || 'off' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release && '1' || '16' }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+
+      # PR에서는 묶이고 켜지는지만 보므로 마지막 최적화를 빼 시간을 줄인다. 배포하는 파일은 Cargo.toml의 설정대로 만든다.
+      - name: PR의 빌드 설정
+        if: ${{ !inputs.release }}
+        shell: bash
+        run: |
+          echo 'CARGO_PROFILE_RELEASE_LTO=off' >> "$GITHUB_ENV"
+          echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16' >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/prepare
         with:
