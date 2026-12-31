@@ -487,7 +487,7 @@ impl Asr {
             abort: Abort::default(),
             description: format!("tinyasr / {}", session.language()),
             supports_style: false,
-            supports_words: false,
+            supports_words: true,
             can_align: false,
             first_run: None,
             lengths: Lengths::default(),
