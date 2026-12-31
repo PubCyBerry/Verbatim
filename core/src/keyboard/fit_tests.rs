@@ -26,9 +26,6 @@ const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 /// 이보다 옅은 것은 보지 않는다.
 const FAINT: u32 = 40;
 
-/// 아직 줄이지 않은 글. 글자를 1.3배로 키운 휴대폰의 음성 판을 한쪽에 붙이면 끝이 잘린다.
-const LONG: &str = "멈췄습니다. 지금까지 한 말은 받아씁니다";
-
 struct Put {
     what: String,
     is_word: bool,
@@ -289,7 +286,6 @@ fn every_word_fits_in_both_languages() {
                         let mut page = page();
                         scene.draw(&mut page, 3000);
                         let board = if voice { "음성 판" } else { "자판" };
-                        page.puts.retain(|put| put.what != LONG);
                         for fault in faults(&page.puts) {
                             let at = found.entry(format!("{board} {state}: {fault}")).or_default();
                             at.insert(format!("{name} {grip:?}"));
