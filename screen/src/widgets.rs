@@ -410,12 +410,15 @@ impl Stack {
     }
 
     fn heading(&mut self, name: &str, left: f32, face: Face, room: &mut Room) {
-        let line = room.metrics(face).line;
-        let height = room.dp(TALL_BUTTON).max(line);
-        let (at, color) = ((left, self.y + ((height - line) / 2.0).round()), room.colors.ink);
-        self.items.push(text(Id::one("heading"), name, at, face, color, room).node(Role::Heading, name));
+        let (line, color) = (room.metrics(face).line, room.colors.ink);
+        let words = Words::new(name, face, self.left + self.width - left, room);
+        let above = ((room.dp(TALL_BUTTON) - line) / 2.0).max(0.0).round();
+        let look = Look::paint(|painter| words.draw(painter, (0.0, 0.0), words.width(), Side::Start, color));
+        let rect = Rect::new(left, self.y + above, words.width(), words.height());
+        self.items.push(Item::new(Id::one("heading"), rect, look).node(Role::Heading, name));
         name.clone_into(&mut self.name);
-        self.y += height;
+        // 줄이 나뉘면 늘어난 만큼 아래로 넓어진다. 첫 줄의 자리는 같다.
+        self.y += room.dp(TALL_BUTTON).max(line) + words.height() - line;
     }
 
     /// 탭의 제목.
