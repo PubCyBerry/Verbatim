@@ -1922,12 +1922,12 @@ pub(super) mod tests {
         controller.sessions.lock().unwrap().latest(source).as_ref().unwrap().record.id
     }
 
-    fn stop(controller: &Controller) {
+    pub fn stop(controller: &Controller) {
         controller.view.update(|s| s.recording = false);
         controller.end();
     }
 
-    fn finish(controller: &Controller, id: i32, text: &str) {
+    pub fn finish(controller: &Controller, id: i32, text: &str) {
         controller.edit(id, |s| {
             (s.state, s.text, s.audio_ms) = (SegmentState::Done, text.to_owned(), 1000);
         });
