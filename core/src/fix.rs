@@ -12,8 +12,8 @@ use crate::{
 };
 
 /// 글을 고친 쪽.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", from = "String")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum By {
     #[default]
     User,
@@ -23,8 +23,8 @@ pub enum By {
     English,
     /// 사전의 단어로도 들려서 그 단어로 바꾼 것.
     Listed,
-    /// 이 판이 모르는, 앱이 바꾼 것. 더 새로운 앱이 저장했다. 모른다고 오류로 보면 그 구간을 읽지 못한다.
-    Other,
+    /// 이 판이 모르는, 앱이 바꾼 것. 더 새로운 앱이 저장했다. 모른다고 오류로 보면 그 구간을 읽지 못한다. 이름은 다시 저장할 때 그대로 적는다.
+    Other(String),
 }
 
 impl From<String> for By {
@@ -34,8 +34,21 @@ impl From<String> for By {
             "context" => Self::Context,
             "english" => Self::English,
             "listed" => Self::Listed,
-            _ => Self::Other,
+            _ => Self::Other(name),
         }
+    }
+}
+
+impl From<By> for String {
+    fn from(by: By) -> Self {
+        match by {
+            By::User => "user",
+            By::Context => "context",
+            By::English => "english",
+            By::Listed => "listed",
+            By::Other(name) => return name,
+        }
+        .to_owned()
     }
 }
 
@@ -123,7 +136,7 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
         .into_iter()
         .filter_map(|Doubt { range, mut others }| {
             let (text, _) = others.pop()?;
-            Some(Fix { start: range.start, end: range.end, text, head: false, tail: false, by })
+            Some(Fix { start: range.start, end: range.end, text, head: false, tail: false, by: by.clone() })
         })
         .collect();
     fixes.sort_by_key(|fix| fix.start);
@@ -412,14 +425,16 @@ mod tests {
             let said = format!(r#"{{"text":"a c","words":[],"edits":[],"fixes":[{fix}]}}"#);
             serde_json::from_str::<Segment>(&format!(r#"{{"id":1,"text":"b c","said":{said}}}"#)).unwrap()
         };
-        let by = |segment: &Segment| segment.said.as_ref().unwrap().fixes[0].by;
+        let by = |segment: &Segment| segment.said.as_ref().unwrap().fixes[0].by.clone();
         assert_eq!((by(&read("")), guesses(&read(""))), (By::User, Vec::new()));
         let mut newer = read(r#","by":"somethingNew""#);
-        assert_eq!((by(&newer), guesses(&newer).len()), (By::Other, 1));
+        assert_eq!((by(&newer), guesses(&newer).len()), (By::Other("somethingNew".to_owned()), 1));
         assert!(reject(&mut newer, &(0..1)));
         assert_eq!(newer.text, "a c");
-        // 저장한 것은 그대로 읽힌다.
-        for known in [By::User, By::Context, By::English, By::Listed, By::Other] {
+        // 다시 저장해도 이름이 남는다.
+        let again = serde_json::to_string(&read(r#","by":"somethingNew""#)).unwrap();
+        assert!(again.contains(r#""by":"somethingNew""#), "{again}");
+        for known in [By::User, By::Context, By::English, By::Listed] {
             let name = serde_json::to_string(&known).unwrap();
             assert_eq!(serde_json::from_str::<By>(&name).unwrap(), known, "{name}");
         }
