@@ -4,6 +4,8 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use verbatim_core::{
@@ -18,6 +20,11 @@ use crate::platform;
 
 const BAD_CHECKSUM: &str = "the SHA-256 is wrong";
 
+/// 지우지 못한 파일을 다시 지워 볼 때까지의 간격과 수. Windows는 열려 있는 파일을 지우지 못하고, GPU에 올린 모델은 닫은 뒤에도 0.4초쯤
+/// 파일을 놓지 않는다.
+const REMOVE_AGAIN: Duration = Duration::from_millis(200);
+const PATIENCE: u32 = if cfg!(windows) { 15 } else { 0 };
+
 /// 다시 놓은 가중치를 두는 폴더의 확장자.
 const PACKED: &str = "packed";
 /// 언어 모델에 필요한 것이 모두 든 파일의 확장자.
@@ -26,6 +33,19 @@ const BUNDLE: &str = "bundle";
 pub struct ModelFiles {
     /// 모델을 두는 폴더. `/sdcard/Android/data/dev.verbatim.demo/files/models`
     dir: PathBuf,
+}
+
+/// 없는 파일은 지운 것으로 본다. 실패하면 `again`번까지 다시 해 본다.
+fn remove(path: &Path, again: u32) -> io::Result<()> {
+    let mut left = again;
+    loop {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if left > 0 => left -= 1,
+            done => return done,
+        }
+        thread::sleep(REMOVE_AGAIN);
+    }
 }
 
 impl ModelFiles {
@@ -136,11 +156,11 @@ impl ModelFiles {
         folder_size(&self.npu_dir(npu))
     }
 
-    pub fn delete(&self, model: Model) {
-        let _ = fs::remove_file(self.received(model));
-        let _ = fs::remove_file(self.bundle(model));
-        let _ = fs::remove_file(self.part(model));
+    /// 파일이 남았으면 오류를 돌려준다. 모델을 닫은 뒤에 부른다.
+    pub fn delete(&self, model: Model) -> io::Result<()> {
+        let removed = [self.received(model), self.bundle(model), self.part(model)].map(|path| remove(&path, PATIENCE));
         self.delete_packed(model);
+        removed.into_iter().collect()
     }
 
     /// 받다 만 파일을 지운다.
@@ -365,7 +385,7 @@ mod tests {
             fs::write(files.packed_dir(model).join("decoder.bin"), "old format").unwrap();
         }
         assert_eq!(files.state(outdated).packed_bytes, "old format".len() as u64);
-        files.delete(deleted);
+        files.delete(deleted).unwrap();
         assert!(!files.packed_dir(deleted).exists() && files.packed_dir(orphan).exists());
 
         // 앱을 다시 시작하면 모델이 없는 것과 형식이 다른 것이 지워지고, 모델은 남는다.
@@ -596,5 +616,31 @@ mod tests {
                 assert_eq!(file.1, expected, "{len} {cached:?}");
             }
         }
+    }
+
+    /// Windows는 열려 있는 파일을 지우지 못한다. 놓을 때까지 기다리고, 끝내 놓지 않으면 알려야 한다.
+    #[test]
+    fn a_file_in_use_is_removed_after_it_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model");
+        remove(&path, 0).unwrap();
+        fs::write(&path, b"weights").unwrap();
+        // 지우는 것까지 막고 연다.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(remove(&path, 0).is_err());
+            file
+        };
+        #[cfg(not(windows))]
+        let file = File::open(&path).unwrap();
+        let closing = thread::spawn(move || {
+            thread::sleep(REMOVE_AGAIN);
+            drop(file);
+        });
+        remove(&path, 15).unwrap();
+        closing.join().unwrap();
+        assert!(!path.exists());
     }
 }

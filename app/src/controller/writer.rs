@@ -435,7 +435,7 @@ impl Controller {
     /// 모델을 닫고 파일을 지운다. 닫은 뒤 지우기 전에 기다리던 물음이 다시 열었을 수 있어, 지운 뒤에 한 번 더 닫는다.
     fn close_and_delete(&self, model: Model) {
         self.close_writer();
-        self.files.delete(model);
+        self.delete_file(model);
         self.close_writer();
         // 그 사이에 열린 모델이 지시문을 읽었다고 적었을 수 있으므로 닫은 뒤에 지운다.
         self.prefs.forget_instruction(model);
@@ -815,7 +815,7 @@ impl Controller {
             return Err(Failure::Suspect);
         }
         if damaged {
-            self.files.delete(model);
+            self.delete_file(model);
             self.prefs.forget_instruction(model);
             self.prefs.forget_writer_check(model);
             self.view.update(|s| self.refresh_models(s));
