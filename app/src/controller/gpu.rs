@@ -109,15 +109,26 @@ impl Controller {
         if !cfg!(windows) || self.cpu_only.load(Ordering::Relaxed) {
             return None;
         }
-        let mut tried = Vec::new();
+        let model = settings.model;
+        // 이번에 열지 못한 GPU와 그 까닭.
+        let mut missed: Vec<(Gpu, &str)> = Vec::new();
         loop {
             // 찾는 일과 고르는 일을 하나로 적는다. 따로 적으면 앞의 것이 끝날 때 뒤의 것이 되풀이된 횟수까지 지워진다.
-            self.prefs.enter(&DriverCall::FindGpu);
-            let gpu = self.choose_gpu(settings, &tried);
-            self.prefs.exit(&DriverCall::FindGpu);
-            let gpu = gpu?;
-            let (model, id, driver) = (settings.model, gpu.id.clone(), gpu.driver.clone());
-            let call = DriverCall::Gpu { model: model.id.to_owned(), gpu: id.clone(), driver };
+            let search = DriverCall::FindGpu(missed.len() as u32);
+            self.prefs.enter(&search);
+            let gpu = self.choose_gpu(settings, &missed);
+            self.prefs.exit(&search);
+            let Some(gpu) = gpu else {
+                // 다른 GPU로 열렸으면 CPU로 받아쓴다는 알림은 틀린 말이 되므로, 정말 CPU로 열 때 알린다.
+                for (gpu, why) in &missed {
+                    if self.gpus.checks.first_notice(model, gpu) {
+                        self.view.notice(*why);
+                    }
+                }
+                return None;
+            };
+            let (id, driver) = (gpu.id.clone(), gpu.driver.clone());
+            let call = DriverCall::Gpu { model: model.id.to_owned(), gpu: id, driver };
             self.prefs.enter(&call);
             let opened = self.try_gpu(settings, &gpu);
             self.prefs.exit(&call);
@@ -126,18 +137,13 @@ impl Controller {
                     *self.gpus.used.lock().unwrap() = Some(gpu);
                     return Some(opened);
                 }
-                Err(why) => {
-                    if self.gpus.checks.first_notice(model, &gpu) {
-                        self.view.notice(why);
-                    }
-                    tried.push(id);
-                }
+                Err(why) => missed.push((gpu, why)),
             }
         }
     }
 
-    /// 설정에 맞는 GPU. `tried`는 이번에 열지 못한 것이다.
-    fn choose_gpu(&self, settings: &Settings, tried: &[String]) -> Option<Gpu> {
+    /// 설정에 맞는 GPU. `missed`는 이번에 열지 못한 것이다.
+    fn choose_gpu(&self, settings: &Settings, missed: &[(Gpu, &str)]) -> Option<Gpu> {
         if self.gpus.stale.swap(false, Ordering::SeqCst) {
             self.find_gpus();
         }
@@ -152,14 +158,15 @@ impl Controller {
             info!("Verbatim", "free GPU memory: {}MB", room.as_ref().map_or(0, |room| room >> 20));
             room.ok()
         };
-        let failed = |gpu: &Gpu| tried.contains(&gpu.id) || self.gpus.checks.failed(model, gpu);
+        let failed =
+            |gpu: &Gpu| missed.iter().any(|(other, _)| other.id == gpu.id) || self.gpus.checks.failed(model, gpu);
         pick(choice, gpus, model.size_bytes, failed, room)
     }
 
     fn try_gpu(&'static self, settings: &Settings, gpu: &Gpu) -> Result<(Asr, u64), &'static str> {
         let (model, started) = (settings.model, Instant::now());
-        let opened = self.preload(model, false);
-        let opened = opened.and_then(|()| self.open_asr(model, settings.threads, Placement::Gpu(&gpu.id)));
+        // 파일은 엔진이 올리기 전에 한꺼번에 읽으므로 미리 읽지 않는다.
+        let opened = self.open_asr(model, settings.threads, Placement::Gpu(&gpu.id));
         let mut asr = opened.map_err(|e| {
             // 메모리가 잠깐 모자랐을 수 있으므로 확인에 실패한 것으로 적지 않는다.
             error!("Verbatim", "could not load on the GPU, falling back to CPU: {e}");
@@ -182,6 +189,12 @@ impl Controller {
             fmt::secs(check.wall_ms),
             check.failure.as_deref().unwrap_or_default()
         );
+        if !asr.on_gpu() {
+            // 글이 틀린 것이 아니라 도중에 실패해 CPU가 이어받았다. 드라이버가 다시 시작했을 수 있으므로 다음에 다시 확인한다.
+            self.gpus.checks.lose(model, gpu);
+            self.gpus.stale.store(true, Ordering::SeqCst);
+            return Err(say::app::gpu_failed());
+        }
         self.gpus.checks.note(model, gpu, check.passed());
         if check.passed() { Ok((asr, load_ms)) } else { Err(say::app::gpu_wrong()) }
     }

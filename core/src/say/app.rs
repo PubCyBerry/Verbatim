@@ -126,10 +126,10 @@ words! {
         zh: "GPU 的结果不正确，因此改用 CPU 转写",
     }
     gpu_failed {
-        ko: "GPU로 모델을 열지 못해 CPU로 받아씁니다",
+        ko: "GPU로 실행하지 못해 CPU로 받아씁니다",
         en: "The GPU failed, so the model uses the CPU",
-        ja: "GPUでモデルを開けなかったため、CPUで文字にします",
-        zh: "无法用 GPU 打开模型，因此改用 CPU 转写",
+        ja: "GPUで実行できなかったため、CPUで文字にします",
+        zh: "无法用 GPU 运行，因此改用 CPU 转写",
     }
 
     // 모델을 확인하거나 비교한 결과의 까닭. 모델의 이름 가까이에 짧게 적는다.
