@@ -457,6 +457,8 @@ pub struct Typing {
     opened: Option<(i32, String)>,
     /// 먼저 보여 준 `typed`와 `composed`. 새것부터 [`EARLIER`]개까지 있다.
     earlier: VecDeque<(String, String)>,
+    /// `typed`가 칸에 있는지 읽지 못한 채 확정했는지 여부. 보내서 이미 없을 수 있다.
+    maybe_sent: bool,
     /// 화면을 돌리기 직전의 입력란.
     turned: Option<Turned>,
     /// [`Self::strange`]. 칸이 한 번 열릴 때까지만 기억한다.
@@ -907,7 +909,7 @@ impl Typing {
         let gap = ending(before, above).filter(|gap| !there && !gap.is_empty());
         let Some(gap) = gap.map(str::to_owned) else {
             let edits = self.join(field, reading, after, next);
-            return edits.or_else(|| self.put_again(field, before, after));
+            return edits.or_else(|| self.put_again(field, before, after)).or_else(|| self.go_on_without(before));
         };
         let whole = before.encode_utf16().count() < BEFORE;
         let left = &before[..before.len() - gap.len()];
@@ -974,6 +976,18 @@ impl Typing {
             self.read_ahead(whole.clone(), before);
         }
         Some(self.retake(composed, put))
+    }
+
+    /// 읽지 못한 채 확정한 글만 없고 그 앞의 글은 그대로인 칸이면, 보낸 것으로 보고 다시 넣지 않은 채 이어 간다.
+    fn go_on_without(&mut self, before: &str) -> Option<Vec<Edit>> {
+        let left =
+            self.around.before.strip_suffix(&*self.typed).filter(|_| self.maybe_sent && !self.typed.is_empty())?;
+        let whole = before.encode_utf16().count() < BEFORE;
+        let (now, was) = (one_break(before), one_break(left));
+        (now == was || !whole && was.ends_with(&now)).then(|| {
+            self.leave(before);
+            Vec::new()
+        })
     }
 
     /// 새로 만든 칸에 맞춘다. 손으로 조합하던 글도 확정한다. 그 글은 [`Self::retake`]에서 함께 넣는다.
@@ -1268,8 +1282,13 @@ impl Typing {
         }
         self.typed.clear();
         self.earlier.clear();
-        self.kept = None;
+        (self.kept, self.maybe_sent) = (None, false);
         self.origin = Origin::of(&self.around);
+    }
+
+    /// 이 구간의 전사가 끝나 정리를 기다리는지 여부. 단어 타임스탬프와 화자가 붙을 때마다 알림이 다시 온다.
+    pub fn has_heard(&self, id: i32) -> bool {
+        self.waiting.iter().any(|w| w.is_heard() && w.covers(id))
     }
 
     /// 이 구간의 글을 이미 받아 보여 주고 있는지 여부.
@@ -1376,6 +1395,18 @@ impl Typing {
     /// 다듬기를 기다리는 글을 보이는 대로 확정한다.
     pub fn confirm(&mut self) -> Vec<Edit> {
         self.confirm_first(self.waiting.len())
+    }
+
+    /// [`Pen::let_be`](pen::Pen::let_be)로 확정한 뒤의 모습과 할 일. 밑줄만 없애면 되는 때가 아니면 `None`이다.
+    fn let_be(&self) -> Option<(Self, Vec<Edit>)> {
+        if self.is_doubled() {
+            // 앞의 것을 지울 때까지 두 번 적힌 글을 기억해야 한다.
+            return None;
+        }
+        let mut settled = self.clone();
+        let edits = settled.confirm();
+        settled.maybe_sent = true;
+        (edits == [Edit::Settle] && settled.composed.is_empty()).then_some((settled, edits))
     }
 
     fn confirm_first(&mut self, count: usize) -> Vec<Edit> {
@@ -2022,7 +2053,7 @@ impl Typing {
         (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
         self.typed.clear();
         self.earlier.clear();
-        (self.held, self.kept, self.sealed, self.halted) = (None, None, None, false);
+        (self.held, self.kept, self.sealed, self.halted, self.maybe_sent) = (None, None, None, false, false);
     }
 
     /// 앞뒤를 읽어 보니 칸이 비어 있고 말한 글도 없으면, 다음 말을 처음 하는 말로 본다. 그랬으면 `true`다.
@@ -2048,6 +2079,7 @@ impl Typing {
         self.composed.clear();
         self.earlier.clear();
         (self.loose, self.held, self.kept, self.sealed, self.halted) = (false, None, None, None, false);
+        self.maybe_sent = false;
     }
 
     /// 커서 앞의 글이 `before`일 때, 커서가 말해서 넣은 글의 바로 뒤에 있는지 여부. 말한 글이 없으면 `false`다.
