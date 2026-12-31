@@ -761,6 +761,8 @@ flowchart LR
 | `release-please-config.json`, `.release-please-manifest.json` | release-please 설정과 현재 버전 |
 | `version.txt` | 앱 버전. release-please가 고침 |
 
+릴리스할 내용이 CI가 이미 통과시킨 것과 같으면 검사를 되풀이하지 않고 APK만 빌드합니다. `version.txt`, `CHANGELOG.md`, `.release-please-manifest.json`만 다르면 같은 것으로 봅니다(`scripts/content-hash.sh`). 다르거나 알아내지 못하면 검사를 모두 실행합니다. 배포하는 APK는 저장해 둔 빌드 결과를 쓰지 않고 처음부터 컴파일합니다.
+
 릴리스 빌드는 저장소 secret `SIGNING_KEYSTORE_BASE64`(keystore 파일을 base64로 인코딩한 값)와 `SIGNING_PROPERTIES`(`signing.properties` 내용)로 서명합니다.
 
 ## 사용 방법
@@ -887,7 +889,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
 | NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | 위 "NPU 실행"의 시뮬레이터 표 |
 
-모델 파일이 필요 없는 앞의 세 검사와 APK 빌드는 PR마다 CI가 실행합니다.
+모델 파일이 필요 없는 앞의 세 검사와 APK 빌드는 PR마다 CI(`.github/workflows/ci.yml`)가 job 다섯으로 나눠 함께 실행합니다. 단위 시험은 `core`, `screen`, 나머지로 나눕니다. 새 crate의 시험은 나머지에 저절로 들어갑니다. 의존성의 빌드 결과는 `main`에서만 저장하고, 의존성이나 빌드 설정이 바뀌어 `main`에 들어가면 새로 저장합니다.
 
 ### 에뮬레이터에서 확인한 동작
 

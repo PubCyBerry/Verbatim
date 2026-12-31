@@ -2,6 +2,18 @@ name: ci
 
 on:
   pull_request:
+  # 의존성이나 도구가 바뀌면 main에서도 실행해, 다음 PR이 쓸 빌드 결과를 저장한다.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - '**/Cargo.toml'
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - xtask/src/qairt.rs
+      - .github/workflows/build.yml
+      - .github/actions/**
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,4 +24,25 @@ concurrency:
 
 jobs:
   build:
+    # 릴리스 PR은 버전과 변경 기록만 바꾼다. 내용은 그 전의 PR에서 이미 확인했다.
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/build.yml
+
+  # 통과한 내용의 해시를 이름으로 남긴다. 릴리스할 내용이 이것과 같으면 release-please.yml이 검사를 되풀이하지 않는다.
+  passed:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: content
+        run: |
+          hash=$(bash scripts/content-hash.sh)
+          echo "$GITHUB_SHA" > passed.txt
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: passed-${{ steps.content.outputs.hash }}
+          path: passed.txt
+          retention-days: 30
