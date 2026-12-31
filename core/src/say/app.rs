@@ -120,6 +120,7 @@ words! {
         ja: "実行中にアプリが終了",
         zh: "运行时应用意外退出",
     }
+    gpu_error { ko: "실행 오류 (GPU)", en: "Run error (GPU)", ja: "実行エラー (GPU)", zh: "运行错误 (GPU)" }
     npu_error { ko: "실행 오류 (NPU)", en: "Run error (NPU)", ja: "実行エラー (NPU)", zh: "运行错误 (NPU)" }
     wrong_times {
         ko: "단어의 시각이 올바르지 않음",

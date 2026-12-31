@@ -350,7 +350,7 @@ where
     }
 }
 
-/// 모델 파일의 encoder와 decoder를 GPU에 올린다. `open`은 같은 장치를 두 번 연다.
+/// 모델 파일의 encoder와 decoder를 GPU에 올린다. `open`은 부를 때마다 같은 GPU를 연다.
 #[cfg(windows)]
 pub fn load_on_gpu<G>(open: impl Fn() -> Result<G>, gguf: &Gguf, pool: &mut Pool) -> Result<super::External>
 where

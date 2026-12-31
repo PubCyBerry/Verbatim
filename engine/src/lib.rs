@@ -11,6 +11,7 @@ pub mod before;
 pub mod check;
 pub mod diarizer;
 pub mod followup;
+pub mod gpu;
 pub mod log;
 mod missed;
 pub mod npu;

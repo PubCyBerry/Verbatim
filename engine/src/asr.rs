@@ -17,7 +17,7 @@ pub use verbatim_nn::{
     transcript::{Doubt, Other},
 };
 use verbatim_nn::{
-    cohere::{self, Style},
+    cohere::{self, External, Style},
     generate::Stop,
     gguf::Gguf,
     qwen, tiny,
@@ -28,7 +28,7 @@ use verbatim_nn::{
 use crate::{
     Result,
     before::{self, Spoken},
-    error, info,
+    error, gpu, info,
     missed::{self, Loud},
     npu::{self, length::Lengths},
 };
@@ -37,6 +37,8 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub enum Placement<'a> {
     Cpu,
+    /// 모델 전체를 이 [`id`](crate::gpu::Gpu::id)의 GPU에서 실행한다. Cohere Transcribe 2만 된다.
+    Gpu(&'a str),
     /// 이 폴더에 있는 파일로 encoder만 NPU에서 실행하고 나머지는 CPU에서 실행한다.
     Npu(&'a Path),
 }
@@ -413,6 +415,7 @@ pub struct Asr {
     pub first_run: Option<Box<dyn FirstRun>>,
     /// NPU용 encoder의 그래프가 받는 길이.
     lengths: Lengths,
+    opened_on_gpu: bool,
 }
 
 impl Asr {
@@ -423,6 +426,9 @@ impl Asr {
     /// 다시 놓은 가중치를 `store` 폴더에서 찾아 쓴다. 없으면 [`unsaved`](Self::unsaved)로 저장할 수 있다.
     pub fn open_stored(path: &Path, threads: usize, placement: Placement, store: Option<&Path>) -> Result<Self> {
         if is_tiny(path) {
+            if matches!(placement, Placement::Gpu(_)) {
+                return Err("tinyasr does not run on a GPU".to_owned());
+            }
             return Self::open_tiny(path, threads);
         }
         let arch = Gguf::open(path).and_then(|gguf| Ok(gguf.text("general.architecture")?.to_owned()));
@@ -431,12 +437,18 @@ impl Asr {
         let mut lengths = Lengths::default();
         let (backend, variant) = match arch.as_str() {
             cohere::ARCHITECTURE => {
-                let (encoder, own) = on_npu(placement, npu::cohere_encoder)?.unzip();
-                lengths = own.unwrap_or_default();
-                let session = cohere::Session::open(path, threads, encoder, store).map_err(failed)?;
+                let external = if let Placement::Gpu(id) = placement {
+                    gpu::load(id, path, threads).map_err(|e| format!("GPU: {e}"))?
+                } else {
+                    let (encoder, own) = on_npu(placement, npu::cohere_encoder)?.unzip();
+                    lengths = own.unwrap_or_default();
+                    External { encoder, decoder: None }
+                };
+                let session = cohere::Session::open_on(path, threads, external, store).map_err(failed)?;
                 let variant = session.variant().to_owned();
                 (Backend::Cohere(Box::new(session)), variant)
             }
+            _ if matches!(placement, Placement::Gpu(_)) => return Err(format!("{arch} does not run on a GPU")),
             qwen::ARCHITECTURE => {
                 let encoder = on_npu(placement, npu::qwen_encoder)?;
                 let session = qwen::Session::open(path, threads, encoder, store).map_err(failed)?;
@@ -460,6 +472,7 @@ impl Asr {
             can_align: is_cohere,
             first_run: None,
             lengths,
+            opened_on_gpu: matches!(placement, Placement::Gpu(_)),
             backend,
         })
     }
@@ -478,12 +491,23 @@ impl Asr {
             can_align: false,
             first_run: None,
             lengths: Lengths::default(),
+            opened_on_gpu: false,
             backend: Backend::Tiny(Box::new(session)),
         })
     }
 
     /// encoder를 NPU에서 실행하는지 여부. NPU로 열었어도 실행하다가 실패하면 CPU로 바꾸고 false가 된다.
     pub fn on_npu(&self) -> bool {
+        !self.opened_on_gpu && self.has_external()
+    }
+
+    /// 모델 전체를 GPU에서 실행하는지 여부. GPU로 열었어도 실행하다가 실패하면 CPU로 바꾸고 false가 된다. 그 뒤에 GPU로 다시 열려면 이
+    /// 모델을 먼저 버려야 한다. 그러지 않으면 잃은 장치가 다시 열린다.
+    pub fn on_gpu(&self) -> bool {
+        self.opened_on_gpu && self.has_external()
+    }
+
+    fn has_external(&self) -> bool {
         match &self.backend {
             Backend::Cohere(session) => session.has_external(),
             Backend::Qwen(session) => session.has_external(),

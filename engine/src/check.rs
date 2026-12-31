@@ -1,4 +1,4 @@
-//! NPU가 모델을 올바르게 실행하는지 확인하는 전사.
+//! NPU나 GPU가 모델을 올바르게 실행하는지 확인하는 전사.
 
 use verbatim_core::{
     audio::SAMPLE_RATE,
@@ -21,11 +21,13 @@ use crate::{
 pub fn run(asr: &mut Asr) -> DeviceCheck {
     let words = asr.supports_words;
     let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words, ..AsrOptions::default() };
-    let on_npu = asr.on_npu();
+    let on = |asr: &Asr| (asr.on_npu(), asr.on_gpu());
+    let first = on(asr);
+    let error = if asr.on_gpu() { say::app::gpu_error() } else { say::app::npu_error() };
     let clips = clips(asr.lengths());
-    check(&clips, words, |pcm| {
+    check(&clips, words, error, |pcm| {
         let result = asr.transcribe(pcm, &options);
-        (result, asr.on_npu() == on_npu)
+        (result, on(asr) == first)
     })
 }
 
@@ -54,8 +56,13 @@ fn in_order(words: &[Word], audio_ms: u64) -> bool {
     !words.is_empty() && end.is_some_and(|end| end <= audio_ms as i64 + 10)
 }
 
-/// `transcribe`는 전사한 결과와, 처음에 정한 장치에서 끝까지 실행했는지를 돌려준다. `words`면 단어의 시각도 본다.
-fn check(clips: &[Clip], words: bool, mut transcribe: impl FnMut(&[f32]) -> (Transcript, bool)) -> DeviceCheck {
+/// `transcribe`는 전사한 결과와, 처음에 정한 장치에서 끝까지 실행했는지를 돌려준다. 그러지 못했으면 `error`가 까닭이다. `words`면 단어의 시각도 본다.
+fn check(
+    clips: &[Clip],
+    words: bool,
+    error: &str,
+    mut transcribe: impl FnMut(&[f32]) -> (Transcript, bool),
+) -> DeviceCheck {
     let mut check = DeviceCheck::default();
     for (index, clip) in clips.iter().enumerate() {
         let (result, stayed) = transcribe(&samples::clip(clip));
@@ -64,8 +71,8 @@ fn check(clips: &[Clip], words: bool, mut transcribe: impl FnMut(&[f32]) -> (Tra
         check.failure = if let Some(failure) = result.failure() {
             Some(failure.to_owned())
         } else if !stayed {
-            // NPU가 실패해 CPU가 대신 낸 글은 맞더라도 NPU의 결과가 아니다.
-            Some(say::app::npu_error().to_owned())
+            // 장치가 실패해 CPU가 대신 낸 글은 맞더라도 그 장치의 결과가 아니다.
+            Some(error.to_owned())
         } else {
             let wrong = || say::app::wrong_times().to_owned();
             let words = || (words && !in_order(&result.words, result.audio_ms)).then(wrong);
@@ -106,7 +113,7 @@ mod tests {
         for wrong in [&[][..], &[(300, 300)], &[(300, 500), (400, 600)], &[(0, 1200)]] {
             assert!(!in_order(&words(wrong), 1000), "{wrong:?}");
         }
-        let without = check(&CLIPS, true, |_| (Transcript::fake(CLIPS[0].reference, 1000, 10, false), true));
+        let without = check(&CLIPS, true, "error", |_| (Transcript::fake(CLIPS[0].reference, 1000, 10, false), true));
         assert!(!without.passed());
     }
 
@@ -114,13 +121,14 @@ mod tests {
     fn a_right_text_from_the_cpu_does_not_pass_for_the_npu() {
         let mut clips = CLIPS.iter();
         let mut right = |stayed| (Transcript::fake(clips.next().unwrap().reference, 1000, 10, false), stayed);
-        assert!(check(&CLIPS, false, |_| right(true)).passed());
+        assert!(check(&CLIPS, false, "error", |_| right(true)).passed());
 
         let mut runs = 0;
-        let failed = check(&CLIPS, false, |_| {
+        let failed = check(&CLIPS, false, "error", |_| {
             runs += 1;
             (Transcript::fake(CLIPS[0].reference, 1000, 10, false), false)
         });
+        assert_eq!(failed.failure.as_deref(), Some("error"));
         assert!(!failed.passed());
         assert_eq!(runs, 1);
     }
