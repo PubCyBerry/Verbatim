@@ -9,6 +9,7 @@ pub mod autotest;
 pub mod bidi;
 pub mod catalog;
 pub mod check;
+pub mod choose;
 pub mod clip;
 pub mod compare;
 pub mod device;
