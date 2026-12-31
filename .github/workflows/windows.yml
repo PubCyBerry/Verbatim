@@ -1,0 +1,114 @@
+name: windows
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 빌드할 commit이나 tag. 비우면 workflow를 시작한 commit을 빌드함
+        type: string
+        default: ''
+      checks:
+        description: lint와 시험을 실행할지 여부. false면 압축 파일만 만듦
+        type: boolean
+        default: true
+      release:
+        description: 배포할 파일인지 여부. 배포하는 파일은 저장해 둔 빌드 결과를 쓰지 않고 처음부터 컴파일함
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # 운영체제와 상관없는 crate는 build.yml이 Linux에서 시험한다.
+  test:
+    name: Windows, lint와 시험
+    if: inputs.checks
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: windows-test
+
+      - name: lint
+        run: cargo clippy --locked --package verbatim-app --package verbatim-win --package verbatim-win-screen --all-targets -- --deny warnings
+
+      - name: 시험
+        timeout-minutes: 15
+        # 빼는 둘은 파일을 바꾸는 모든 순서를 해 본다. Windows에서는 6분이 넘게 걸리고, build.yml이 Linux에서 실행한다.
+        run: >
+          cargo test --locked --package verbatim-app --package verbatim-win --package verbatim-win-screen --
+          --skip nothing_done_while_reading_is_lost_or_brought_back
+          --skip sharing_survives_any_order_of_deleting
+
+      - uses: ./.github/actions/keep
+        with:
+          job: windows-test
+
+  app:
+    name: Windows, 받을 파일
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      # PR에서는 묶이고 켜지는지만 보므로 마지막 최적화를 빼 시간을 줄인다. 배포하는 파일은 Cargo.toml의 설정대로 만든다.
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release && '1' || '16' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: windows-app
+          compiled: ${{ !inputs.release }}
+
+      - name: 압축 파일
+        run: cargo xtask windows
+
+      # 사용자가 받아서 하는 대로 풀고 켠다. 폴더의 이름에 한글과 빈칸이 있어도 켜져야 한다.
+      - name: 풀어서 켜 보기
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content version.txt).Trim()
+          $folder = Join-Path $env:RUNNER_TEMP '받은 파일'
+          Expand-Archive "target/windows/verbatim-$version-windows-x64.zip" $folder
+          Get-ChildItem $folder -Recurse -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName }
+          $exe = Join-Path $folder 'Verbatim/Verbatim.exe'
+          $info = (Get-Item $exe).VersionInfo
+          if ($info.ProductName -ne 'Verbatim' -or $info.ProductVersion -ne $version) { throw "wrong version: $($info | Out-String)" }
+          $first = Start-Process $exe -PassThru
+          Start-Sleep 10
+          if ($first.HasExited) { throw "the app ended by itself ($($first.ExitCode))" }
+          if ($first.MainWindowHandle -ne 0) { throw 'the app opened a window' }
+          $files = Join-Path $env:LOCALAPPDATA 'Verbatim/files'
+          if (-not (Test-Path $files)) { throw "no folder: $files" }
+          $second = Start-Process $exe -PassThru
+          if (-not $second.WaitForExit(10000)) { throw 'a second copy keeps running' }
+          if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Verbatim -ErrorAction Ignore) { throw 'the app starts at sign-in without being asked' }
+          Stop-Process $first
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/windows/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: ./.github/actions/keep
+        if: ${{ !inputs.release }}
+        with:
+          job: windows-app

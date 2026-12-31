@@ -73,3 +73,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/*.apk --repo "$GITHUB_REPOSITORY" --clobber
+
+  # Windows용 파일. 여기에서 실패해도 APK의 릴리스는 그대로 끝난다.
+  windows:
+    needs: [release-please, passed]
+    if: ${{ !cancelled() && needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      checks: ${{ needs.passed.outputs.same != 'true' }}
+      release: true
+
+  publish-windows:
+    needs: [release-please, windows]
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+
+      - name: GitHub Release에 Windows용 파일 첨부
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh release upload "$TAG" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber

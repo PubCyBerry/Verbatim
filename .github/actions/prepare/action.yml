@@ -30,7 +30,7 @@ runs:
     # 컴파일하고 나면 target에도 같은 이름의 파일이 생길 수 있어, 저장할 때 쓸 이름을 지금 정한다.
     - name: 빌드 결과의 이름
       shell: bash
-      run: echo "TARGET_KEY=target-${{ inputs.job }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/build.yml', '.github/actions/**') }}" >> "$GITHUB_ENV"
+      run: echo "TARGET_KEY=target-${{ inputs.job }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/build.yml', '.github/workflows/windows.yml', '.github/actions/**') }}" >> "$GITHUB_ENV"
 
     - uses: actions/cache/restore@v6
       if: inputs.compiled == 'true'
