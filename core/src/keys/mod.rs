@@ -372,8 +372,12 @@ impl Keys {
         let latin = editor.latin || inner.memory().latin;
         self.recent.clone_from(&inner.memory().emoji);
         drop(inner);
-        self.language = if latin { Language::Latin } else { Language::Hangul };
-        (self.shift, self.tapped, self.sample) = (Shift::Off, None, None);
+        let language = if latin { Language::Latin } else { Language::Hangul };
+        if !self.holds || self.language != language {
+            // 앞의 글쇠 때문에 같은 입력란이 늦게 다시 열리면, 그사이에 누른 shift는 남겨 둔다.
+            (self.shift, self.tapped) = (Shift::Off, None);
+        }
+        (self.language, self.sample) = (language, None);
         if kept.is_none() {
             (self.just, self.fresh) = (Just::default(), false);
         }

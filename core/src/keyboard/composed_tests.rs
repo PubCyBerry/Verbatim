@@ -453,3 +453,92 @@ fn another_text_is_not_composed_over_after_folding() {
         assert_eq!(put, format!("{text}ㅏ"), "{renews}");
     }
 }
+
+/// 되풀이해도 같은 순서로 나오는 수.
+fn dice(mut seed: u64) -> impl FnMut(usize) -> usize {
+    move |count| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % count as u64) as usize
+    }
+}
+
+fn letters(cheonjiin: bool) -> Vec<char> {
+    if cheonjiin { "ㄱㄴㄷㅂㅅㅈㅇㅣㆍㅡ  X" } else { "ㅂㅈㄷㄱㅅㅁㄴㅇㄹㅎㅏㅓㅗㅜㅣㅔ  .X" }.chars().collect()
+}
+
+/// shift를 누른 뒤에 앞의 글쇠 때문에 입력란이 다시 열려도, 다시 열리지 않은 입력란에 친 것과 같다.
+#[test]
+fn shift_stays_when_the_field_is_reopened_late() {
+    let shift = |keyboard: &mut Keyboard| {
+        let now = keyboard.input.now;
+        act(keyboard, |keys| {
+            let (x, y) = keys.board().find(Code::Shift).unwrap().rect.center();
+            let mut actions = keys.down(0, x, y, now).to_vec();
+            actions.extend_from_slice(keys.up(0, x, y, now + 40));
+            actions
+        });
+        keyboard.input.now += 500;
+    };
+    let mut keyboard = typist(App::Plain, ("", ""), false);
+    for key in ['ㄷ', 'ㅔ'] {
+        press(&mut keyboard, key);
+    }
+    shift(&mut keyboard);
+    keyboard.reopen();
+    press(&mut keyboard, 'ㅂ');
+    assert_eq!(keyboard.input.text(), "데ㅃ");
+    let (mut dice, letters) = (dice(804), letters(false));
+    for _ in 0..500 {
+        let steps: Vec<(char, bool)> = (0..4 + dice(14)).map(|_| (letters[dice(letters.len())], dice(5) < 2)).collect();
+        let run = |reopens: bool| {
+            let mut keyboard = typist(App::Plain, ("앞말 ", "뒤"), false);
+            for (key, shifts) in &steps {
+                if *shifts {
+                    shift(&mut keyboard);
+                    if reopens {
+                        keyboard.reopen();
+                    }
+                }
+                press(&mut keyboard, *key);
+                if reopens {
+                    keyboard.reopen();
+                }
+            }
+            keyboard.finish_hand();
+            keyboard.input.text()
+        };
+        assert_eq!(run(true), run(false), "{steps:?}");
+    }
+}
+
+/// 치는 도중에 접고 펴거나 입력란이 다시 열려도, 아무 일도 없던 입력란에 친 것과 같다.
+#[test]
+fn folding_and_reopening_in_any_order_change_nothing() {
+    let mut dice = dice(830);
+    for round in 0..500 {
+        let cheonjiin = round % 4 == 3;
+        let (letters, before) = (letters(cheonjiin), ["", "앞말 ", "앞"][dice(3)]);
+        let steps: Vec<(char, usize)> = (0..3 + dice(14)).map(|_| (letters[dice(letters.len())], dice(9))).collect();
+        let run = |troubles: bool| {
+            let mut keyboard = typist(App::Plain, (before, "뒤"), cheonjiin);
+            for (key, trouble) in &steps {
+                press(&mut keyboard, *key);
+                match trouble {
+                    _ if !troubles => {}
+                    0..=3 => fold(&mut keyboard, trouble % 2 == 0, *trouble < 2),
+                    4 | 5 => keyboard.reopen(),
+                    6 => {
+                        fold(&mut keyboard, true, true);
+                        keyboard.reopen();
+                    }
+                    _ => {}
+                }
+            }
+            keyboard.finish_hand();
+            keyboard.input.text()
+        };
+        assert_eq!(run(true), run(false), "{before:?} {steps:?} cheonjiin={cheonjiin}");
+    }
+}

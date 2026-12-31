@@ -295,7 +295,12 @@ struct Carry {
 impl Carry {
     /// `now`에 열린 입력란이 닫힌 것과 같을 수 있는지 여부. 같은지는 커서 앞의 글로 마저 가린다.
     fn fits(&self, site: &Site, hint: &str, now: u64) -> bool {
-        now.saturating_sub(self.at) < HELD && self.site == *site && self.hint == hint
+        !self.is_late(now) && self.site == *site && self.hint == hint
+    }
+
+    /// 닫힌 지 오래되어 이어 갈 수 없는지 여부.
+    fn is_late(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) >= HELD
     }
 }
 
@@ -2720,6 +2725,17 @@ impl Keyboard {
         if let Some(composition) = self.scene.keys().carry().filter(|_| !self.field.secret) {
             let (site, hint) = (self.site.clone(), self.hint.clone());
             self.carried = Some(Carry { composition, site, hint, at: uptime() });
+            // 이어 갈 수 있는 시간이 지나면 친 글을 메모리에 두지 않는다.
+            post(HELD, |env| {
+                with_keyboard(env, |keyboard, _| {
+                    let late = keyboard.carried.take_if(|carried| carried.is_late(uptime())).is_some();
+                    if late && keyboard.closed {
+                        keyboard.scene.keys().leave_aside();
+                    }
+                    Ok(())
+                });
+                Ok(())
+            });
         }
     }
 
