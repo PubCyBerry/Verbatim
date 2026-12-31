@@ -10,6 +10,7 @@
 #[cfg(windows)]
 mod d3d12;
 mod matrix;
+pub mod ops;
 
 #[cfg(windows)]
 pub use d3d12::{Adapter, D3d12, adapters};
@@ -30,12 +31,28 @@ pub enum Shader {
     Few8,
     /// 4비트 가중치에 입력 몇 행을 곱한다.
     Few4,
+    /// 행마다 제곱의 평균으로 정규화한다.
+    Norm,
+    /// 행의 두 절반 가운데 하나를 다른 하나로 조절한다.
+    Gate,
+    /// 원소마다 더하고 곱한다.
+    Sum,
+    /// query나 key, value를 head마다 나눈다.
+    Heads,
+    /// attention.
+    Attend,
+    /// 시간 방향의 convolution.
+    Taps,
+    /// 시간과 주파수를 줄이는 convolution.
+    Image,
+    /// 주파수와 channel의 순서를 바꾼다.
+    Flip,
 }
 
 #[cfg(windows)]
 impl Shader {
     /// 계산의 수.
-    const COUNT: usize = Self::Few4 as usize + 1;
+    const COUNT: usize = Self::Flip as usize + 1;
 }
 
 /// 계산 하나에 넘길 수 있는 숫자의 수.

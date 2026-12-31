@@ -205,6 +205,42 @@ fn the_encoder_gives_the_same_values() {
     }
 }
 
+/// GPU가 낸 값이 기준값과 가까운지 본다. GPU가 없으면 CPU로 흉내 내는 장치를 쓴다.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs model files"]
+fn the_gpu_encoder_gives_the_same_values() {
+    use verbatim_nn::{
+        cohere::GpuEncoder,
+        gpu::{D3d12, Gpu, adapters},
+    };
+    let mut pool = Pool::new(THREADS);
+    let mut open: Option<(PathBuf, GpuEncoder<D3d12>)> = None;
+    for case in cohere_cases() {
+        let gguf = Gguf::open(&case.model).unwrap();
+        if open.as_ref().is_none_or(|(model, _)| *model != case.model) {
+            let gpu = adapters().unwrap().first().map_or_else(D3d12::software, D3d12::new).unwrap();
+            println!("{}", gpu.name());
+            open = Some((case.model.clone(), GpuEncoder::load(gpu, &gguf, &mut pool).unwrap()));
+        }
+        let config = Config::load(&gguf).unwrap();
+        let mel = case.mel(config.encoder.mels);
+        let count = (mel.len() / config.encoder.mels).div_ceil(8);
+        let hidden = vec![0.0; count * config.encoder.width];
+        let encoded = vec![0.0; count * config.decoder.width];
+        let mut out = Output { encoded, ctc: hidden.clone(), boundary: hidden };
+        assert!(open.as_mut().unwrap().1.encode(&mel, true, &mut out).unwrap());
+        let layer = |index| case.floats(&format!("enc.block.{index}.out"));
+        let errors = [
+            relative_error(&out.ctc, &layer(Ctc::layer(&gguf).unwrap()), config.encoder.width),
+            relative_error(&out.boundary, &layer(Boundary::layer(&gguf).unwrap()), config.encoder.width),
+            relative_error(&out.encoded, &case.floats("dec.enc_out"), config.decoder.width),
+        ];
+        println!("{}: relative errors {errors:.4?}", case.name());
+        assert!(errors.iter().all(|&error| error < 0.03));
+    }
+}
+
 /// 음성에서 글과 단어 타임스탬프까지 이어서 실행한다.
 #[test]
 #[ignore = "needs model files"]

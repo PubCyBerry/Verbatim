@@ -544,6 +544,14 @@ fn code(shader: Shader) -> &'static [u8] {
         Shader::Many4 => include_bytes!("shaders/many4.dxil"),
         Shader::Few8 => include_bytes!("shaders/few8.dxil"),
         Shader::Few4 => include_bytes!("shaders/few4.dxil"),
+        Shader::Norm => include_bytes!("shaders/norm.dxil"),
+        Shader::Gate => include_bytes!("shaders/gate.dxil"),
+        Shader::Sum => include_bytes!("shaders/sum.dxil"),
+        Shader::Heads => include_bytes!("shaders/heads.dxil"),
+        Shader::Attend => include_bytes!("shaders/attend.dxil"),
+        Shader::Taps => include_bytes!("shaders/taps.dxil"),
+        Shader::Image => include_bytes!("shaders/image.dxil"),
+        Shader::Flip => include_bytes!("shaders/flip.dxil"),
     }
 }
 
