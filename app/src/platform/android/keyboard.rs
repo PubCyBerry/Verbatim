@@ -852,9 +852,14 @@ impl Keyboard {
     /// 밑줄 친 글이 그대로 있는지 읽지 못했다. 보내서 없을 수도 있으므로, 정리를 기다리던 글은 다음 글과 함께 바꾸지 않는다.
     fn let_be(&mut self, env: &mut JNIEnv) -> JniResult<bool> {
         let Some(mut typing) = self.typing.take() else { return Ok(false) };
-        let done = self.with_line(env, false, |pen, line| pen.let_be(line, &mut typing));
+        let done = self.with_line(env, (Grip::Unread, false), |pen, line| {
+            let grip = pen.grip_again(line, &mut typing)?;
+            Ok((grip, grip == Grip::Unread && pen.let_be(line, &mut typing)?))
+        });
         self.typing = Some(typing);
-        done
+        let (grip, settled) = done?;
+        self.stale |= grip == Grip::Moved;
+        Ok(settled)
     }
 
     /// 말한 글을 넣는다.
@@ -2330,9 +2335,7 @@ impl Keyboard {
         let grip = self.grip(env)?;
         let silent = segment.text.trim().is_empty();
         let adds = |typing: &Typing| !silent && typing.expects(segment.id) && !typing.has_heard(segment.id);
-        if grip == Grip::Unread && self.typing.as_ref().is_some_and(adds) {
-            self.let_be(env)?;
-        }
+        let settled = grip == Grip::Unread && self.typing.as_ref().is_some_and(adds) && self.let_be(env)?;
         let Some(typing) = self.typing.as_ref().filter(|typing| typing.expects(segment.id)) else { return Ok(()) };
         let new = !typing.shows(segment.id);
         self.unheard.retain(|id| *id != segment.id);
@@ -2361,7 +2364,8 @@ impl Keyboard {
         }
         if !silent && !self.stale && self.typing.as_ref().is_some_and(Typing::needs_look) {
             // 보낸 뒤 비워졌거나 커서를 옮긴 것을 시스템이 아직 알리지 않았을 수 있다.
-            let before = self.text_before(env, BEFORE)?;
+            // 방금 읽지 못했으면 또 기다리지 않는다.
+            let before = if settled { None } else { self.text_before(env, BEFORE)? };
             self.stale = self.typing.as_mut().is_some_and(|typing| typing.has_left(before.as_deref()));
         }
         self.look_around(env)?;

@@ -669,6 +669,16 @@ impl Pen {
         self.write(line, typing, edits)
     }
 
+    /// [`Self::grip`]이 읽지 못했으면, 정리를 기다리던 글을 확정하기 전에 한 번 더 읽는다. 답이 늦은 적이 있어 읽기를 쉬는 중일 뿐이고 앱은 이미
+    /// 나아졌을 수 있다. 확정하면 앞의 말을 이어서 정리하지 못한다.
+    pub fn grip_again<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<Grip, L::Error> {
+        if !self.rests(line.now()) || typing.let_be().is_none() {
+            return Ok(Grip::Unread);
+        }
+        self.rests_until = 0;
+        self.grip(line, typing)
+    }
+
     /// 앱이 답하지 않아 밑줄 친 글이 그대로 있는지 읽지 못했다. 보내서 이미 없을 수도 있으므로, 정리를 기다리던 글은 밑줄만 없애 확정하고 다음 글을
     /// 그 뒤에 따로 넣게 한다. 밑줄 친 글을 다음 글과 함께 바꾸면 보낸 글이 빈 칸에 다시 적힌다.
     ///

@@ -863,6 +863,11 @@ impl Keyboard {
 
     /// 앱의 `let_be`와 같다.
     fn let_be(&mut self) -> bool {
+        let grip = done(self.pen.grip_again(&mut self.input, &mut self.typing));
+        self.stale |= grip == Grip::Moved;
+        if grip != Grip::Unread {
+            return false;
+        }
         let settled = done(self.pen.let_be(&mut self.input, &mut self.typing));
         self.settle_down();
         settled
@@ -1140,9 +1145,8 @@ impl Keyboard {
         if !self.typing.expects(segment.id) {
             return;
         }
-        if grip == Grip::Unread && !segment.text.trim().is_empty() && !self.typing.has_heard(segment.id) {
-            self.let_be();
-        }
+        let adds = !segment.text.trim().is_empty() && !self.typing.has_heard(segment.id);
+        let settled = grip == Grip::Unread && adds && self.let_be();
         let (new, silent) = (!self.typing.shows(segment.id), segment.text.trim().is_empty());
         self.unheard.retain(|id| *id != segment.id);
         if silent && segment.pending() {
@@ -1164,7 +1168,8 @@ impl Keyboard {
             self.finish_hand();
         }
         if !silent && !self.stale && self.typing.needs_look() {
-            let before = self.input.near();
+            // 방금 읽지 못했으면 또 기다리지 않는다.
+            let before = if settled { None } else { self.input.near() };
             self.stale = self.typing.has_left(before.as_deref());
         }
         self.look_around();
@@ -2164,6 +2169,35 @@ fn what_was_sent_does_not_come_back_while_the_app_is_silent() {
                 assert!(text.ends_with(said) && text.matches('둘').count() == 1, "{why}");
                 assert_eq!(text.matches("저녁").count(), usize::from(!sends), "{why}");
             }
+        }
+    }
+}
+
+/// 앱이 한 번 늦게 답해 키보드가 읽기를 쉬는 동안 이어서 말한다. 앱은 이미 나아졌으므로 앞의 말과 함께 정리할 수 있어야 한다.
+#[test]
+fn speech_goes_on_together_when_the_app_was_late_only_once() {
+    for app in [App::Plain, App::Messenger] {
+        for sends in [false, true] {
+            let mut keyboard = Keyboard::new(app, FIELD, true, ("", ""));
+            keyboard.next = 2;
+            let hear = |keyboard: &mut Keyboard, id, text: &str| {
+                let language = Some("ko".to_owned());
+                let text = text.to_owned();
+                keyboard.hear(&Segment { id, state: SegmentState::Done, text, language, ..Segment::default() });
+                keyboard.tidy();
+            };
+            hear(&mut keyboard, 0, "하나 저녁에 봐요.");
+            keyboard.input.slow = 400;
+            done(keyboard.pen.grip(&mut keyboard.input, &mut keyboard.typing));
+            keyboard.input.slow = 0;
+            assert!(keyboard.pen.rests(keyboard.input.now));
+            if sends {
+                keyboard.input.clear();
+            }
+            hear(&mut keyboard, 1, "둘이에요.");
+            let (shown, text) = (keyboard.typing.composed().to_owned(), keyboard.input.text());
+            assert_eq!(shown.contains("저녁"), !sends, "{app:?} {sends}: {shown:?}");
+            assert_eq!(text, if sends { "둘이에요" } else { "하나 저녁에 봐요. 둘이에요" }, "{app:?}");
         }
     }
 }
