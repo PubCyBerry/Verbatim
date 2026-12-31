@@ -19,13 +19,13 @@ words! {
     /// 받아쓰려는데 모델을 열지 못했다. `why`는 모델을 여는 쪽이 적은 까닭이다.
     model_failed(why: &str) {
         ko: format!("모델을 열지 못해 받아쓰지 못했습니다: {why}"),
-        en: format!("Couldn't transcribe because the model didn't load: {why}"),
+        en: format!("Couldn't load the model: {why}"),
         ja: format!("モデルを開けず、文字起こしできませんでした: {why}"),
         zh: format!("无法打开模型，未能转写：{why}"),
     }
     opening_too_long {
         ko: "모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다",
-        en: "The model is taking too long to load, so listening stopped. What you said so far will be transcribed",
+        en: "Listening stopped, but your words will be transcribed",
         ja: "モデルを開くのに時間がかかり、聞き取りを停止しました。ここまでの話は文字にします",
         zh: "打开模型耗时过长，已停止聆听。此前说的话仍会转写",
     }
@@ -94,7 +94,7 @@ words! {
     }
     npu_failed_once {
         ko: "이번에는 NPU로 모델을 열지 못해 CPU로 열었습니다",
-        en: "The model didn't load on the NPU this time, so it loaded on the CPU",
+        en: "The NPU failed this time, so the model uses the CPU",
         ja: "今回はNPUでモデルを開けなかったため、CPUで開きました",
         zh: "这次无法用 NPU 打开模型，已改用 CPU 打开",
     }
@@ -581,7 +581,7 @@ words! {
     }
     microphone_taken {
         ko: "녹음을 시작할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다",
-        en: "Couldn't start recording. Another app may be using the microphone",
+        en: "Couldn't record. Another app may be using the microphone",
         ja: "録音を始められません。ほかのアプリがマイクを使用している可能性があります",
         zh: "无法开始录音。其他应用可能正在使用麦克风",
     }

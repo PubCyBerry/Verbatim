@@ -77,7 +77,7 @@ words! {
 
 ## 검사
 
-빠진 번역은 컴파일러가 찾는다. `core/src/say/mod.rs`의 시험이 용어표에서 비어 있는 이름, 옮기지 않은 이름, 겹치는 이름을 찾는다. `core/tests/leftover.rs`는 다 옮긴 파일에 다시 적힌 한국어를, `screen/tests/layout.rs`는 영어에서 넘치거나 겹치는 글을 찾는다. 나머지는 리뷰에서 확인한다.
+빠진 번역은 컴파일러가 찾는다. `core/src/say/mod.rs`의 시험이 용어표에서 비어 있는 이름, 옮기지 않은 이름, 겹치는 이름을 찾는다. `core/tests/leftover.rs`는 다 옮긴 파일에 다시 적힌 한국어를, `screen/tests/layout.rs`는 영어에서 넘치거나 겹치는 글을, `core/src/keyboard/fit_tests.rs`는 음성 키보드에서 잘리거나 겹치는 글을 두 언어로 찾는다. 나머지는 리뷰에서 확인한다.
 
 ## 같이 보기
 
