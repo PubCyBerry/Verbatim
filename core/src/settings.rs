@@ -13,6 +13,7 @@ use crate::{
     keys::{Gestures, Hangul, Side},
     record::Keep,
     refine::Rules,
+    say::Locale,
     vad::VadConfig,
 };
 
@@ -86,6 +87,9 @@ pub struct Settings {
     pub hangul: Hangul,
     /// 음성 키보드의 키를 밀거나 길게 누를 때의 동작과 진동.
     pub gestures: Gestures,
+    /// 화면의 글을 적는 언어. `None`이면 휴대폰의 언어를 따른다.
+    #[serde(deserialize_with = "locale_or_phone")]
+    pub locale: Option<Locale>,
     /// 찍은 화면을 클립보드에 넣을지 여부. 음성 키보드를 골라 두고 사진을 볼 수 있게 허용해야 동작한다.
     pub screenshots: bool,
 }
@@ -120,6 +124,7 @@ impl Default for Settings {
             thinks: BTreeMap::new(),
             hangul: Hangul::default(),
             gestures: Gestures::default(),
+            locale: None,
             screenshots: true,
         }
     }
@@ -156,6 +161,7 @@ pub enum Change {
     Thinks(Model, bool),
     Hangul(Hangul),
     Gestures(Gestures),
+    Locale(Option<Locale>),
     Screenshots(bool),
 }
 
@@ -190,6 +196,7 @@ impl Settings {
             }
             Change::Hangul(v) => self.hangul = v,
             Change::Gestures(v) => self.gestures = v.fitted(),
+            Change::Locale(v) => self.locale = v,
             Change::Screenshots(v) => self.screenshots = v,
         }
     }
@@ -288,6 +295,7 @@ impl Settings {
             thinks: d.thinks,
             hangul: d.hangul,
             gestures: d.gestures,
+            locale: d.locale,
             screenshots: d.screenshots,
         }
     }
@@ -327,6 +335,12 @@ fn ending_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Endin
 fn hangul_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hangul, D::Error> {
     let name = String::deserialize(deserializer)?;
     Ok(Hangul::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+}
+
+/// 모르는 언어가 저장돼 있으면 휴대폰의 언어를 따른다.
+fn locale_or_phone<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Locale>, D::Error> {
+    let name = Option::<String>::deserialize(deserializer)?;
+    Ok(name.and_then(|name| Locale::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).ok()))
 }
 
 /// `<string name="key">값</string>` 또는 `<int name="key" value="값" />`에서 값을 찾는다.
@@ -444,11 +458,25 @@ mod tests {
             thinks: BTreeMap::new(),
             hangul: Hangul::Qwerty,
             gestures: Gestures::default(),
+            locale: None,
             screenshots: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");
         assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings { keep: Keep::Forever, ..expected });
+    }
+
+    #[test]
+    fn the_language_of_the_screen_follows_the_phone_until_it_is_chosen() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().locale;
+        assert_eq!(read("{}"), None);
+        let mut settings = Settings::default();
+        for locale in Locale::ALL.map(Some).into_iter().chain([None]) {
+            settings.apply(Change::Locale(locale));
+            assert_eq!(read(&serde_json::to_string(&settings).unwrap()), locale);
+        }
+        // 이 앱이 모르는 언어.
+        assert_eq!(read(r#"{"locale":"traditionalChinese"}"#), None);
     }
 
     #[test]

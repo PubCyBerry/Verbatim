@@ -81,6 +81,11 @@ pub fn languages() -> Vec<String> {
     language::candidates(["ko-KR"])
 }
 
+/// 사용자의 언어 목록. 좋아하는 것부터 `ko-KR` 같은 태그로 적는다.
+pub fn language_tags() -> Vec<String> {
+    vec!["ko-KR".to_owned()]
+}
+
 pub fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }

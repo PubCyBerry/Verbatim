@@ -190,6 +190,25 @@ pub fn cores() -> usize {
     usize::try_from(count).unwrap_or(1).max(1)
 }
 
+/// 휴대폰의 언어 목록. 좋아하는 것부터 `ko-KR` 같은 태그로 적는다. 읽지 못하면 비어 있다.
+///
+/// 앱의 `Configuration`에 있는 목록은 시스템이 앱의 자원에 맞춰 차례를 바꿀 수 있어 쓰지 않는다.
+pub fn language_tags() -> Vec<String> {
+    let tags = with_env(|env, context| {
+        let manager = system_service(env, context, "locale")?;
+        let list = env.call_method(&manager, "getSystemLocales", "()Landroid/os/LocaleList;", &[])?.l()?;
+        let tags = env.call_method(&list, "toLanguageTags", "()Ljava/lang/String;", &[])?.l()?;
+        to_text(env, &tags)
+    });
+    match tags {
+        Ok(tags) => tags.split(',').filter(|tag| !tag.is_empty()).map(str::to_owned).collect(),
+        Err(e) => {
+            error!("Verbatim", "getSystemLocales: {e}");
+            Vec::new()
+        }
+    }
+}
+
 /// 앱의 클래스. 네이티브 코드에서 시작한 호출은 시스템의 클래스만 찾으므로 앱의 class loader로 찾는다.
 fn load_class<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> JniResult<JClass<'a>> {
     let name = env.new_string(name)?;
