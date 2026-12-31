@@ -1,6 +1,6 @@
 //! 앱의 오류와 알림.
 
-use super::{attach, words};
+use super::{attach, terms, words};
 
 words! {
     // 음성 모델을 열고 실행하기
@@ -332,11 +332,24 @@ words! {
         ja: "録音も一緒に保存しました。設定でオフにできます",
         zh: "录音也已保存。可在设置中关闭",
     }
-    tape_lost {
-        ko: "받아쓴 글이 없어 녹음도 남지 않았습니다",
-        en: "Nothing was transcribed, so the recording wasn't kept",
-        ja: "文字にした内容がないため、録音も残していません",
-        zh: "没有转写出文字，因此录音也未保留",
+    words_failed {
+        ko: "말을 받아쓰지 못했습니다",
+        en: "Couldn't transcribe what was said",
+        ja: "話した内容を文字にできませんでした",
+        zh: "未能转写所说的内容",
+    }
+    /// 글은 없지만 녹음은 남았다.
+    tape_kept_too(why: &str) {
+        ko: format!("{why}. 녹음은 {}에 남겼습니다", terms::records()),
+        en: format!("{why}. The recording is in {}", terms::records()),
+        ja: format!("{why}。録音は{}に残しました", terms::records()),
+        zh: format!("{why}。录音已保留在{}中", terms::records()),
+    }
+    tape_only {
+        ko: "받아쓴 글이 없는 녹음",
+        en: "Recording without text",
+        ja: "文字のない録音",
+        zh: "没有文字的录音",
     }
     tape_lost_too(why: &str) {
         ko: format!("{why}. 녹음도 남지 않았습니다"),
@@ -635,6 +648,7 @@ mod tests {
                     no_decoder("X1"),
                     unread_file("X1"),
                     tape_lost_too("X1"),
+                    tape_kept_too("X1"),
                     free_up("X1"),
                 ];
                 assert!(one.iter().all(|text| text.contains("X1")), "{locale:?}: {one:?}");

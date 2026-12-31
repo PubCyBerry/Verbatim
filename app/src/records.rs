@@ -7,13 +7,15 @@
 //! 지워 되돌릴 수 있을 때만 있다. 글과 소리를 함께 지울 때는 소리부터 지우고, 지우지 못하면 글을 남긴다. 글이 목록에 있어야 사용자가 다시
 //! 지울 수 있다. 소리가 있는지는 파일로만 판단하고 기록 파일에 적지 않는다.
 //!
+//! 말소리가 없던 소리는 받아쓰기가 끝날 때 지운다. 글이 하나도 없는 채로 앱이 끝났거나 받아쓰지 못했으면 소리만 있는 기록으로 목록에 둔다.
+//!
 //! 녹음을 다시 받아쓴 기록은 앞의 기록과 소리를 함께 쓴다. Android는 앱이 hard link를 만들지 못하게 하므로, 파일은 한 기록의 폴더에 두고 함께
 //! 쓰는 기록에는 표식만 둔다. 파일을 가진 기록을 지울 때는 함께 쓰는 다른 기록의 폴더로 먼저 옮긴다.
 
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read as _, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -28,6 +30,7 @@ use verbatim_core::{
     phrases::{Phrase, without_edge_lines},
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
+    say,
     speaker::Cast,
     state::{Said, Segment, SegmentState},
     trim::Rest,
@@ -90,6 +93,8 @@ struct Kept {
     summary: Summary,
     /// 찾기에 쓰는 소문자 글.
     text: String,
+    /// 글이 없고 소리만 있는지 여부.
+    wordless: bool,
 }
 
 pub struct Records {
@@ -102,6 +107,8 @@ pub struct Records {
     kept: BTreeMap<u64, Kept>,
     /// 전사를 마친 구간이 없어 목록에 넣지 않은 파일. 받아쓰는 도중에 앱이 종료되면 남는다.
     unlisted: Vec<u64>,
+    /// 이번 실행에서 [`Self::begin`]으로 머리만 적은 기록.
+    begun: HashSet<u64>,
     /// [`Part::unsure`]인 기록. 소리를 지우지 않는다.
     unsure: Vec<u64>,
     /// 지난 실행이 글만 자르고 녹음은 아직 자르지 못한 기록.
@@ -134,6 +141,8 @@ pub struct Part {
     unsure: Vec<u64>,
     /// 잘라 낸 뒷부분이 남아 있는 기록.
     trimmed: Vec<u64>,
+    /// `empty`의 머리. 소리가 있으면 목록에 넣는다.
+    heads: Vec<Record>,
     /// 기록이 아닌 파일. 지난 실행이 지웠거나 쓰다가 만 것이다.
     left: Vec<PathBuf>,
 }
@@ -169,9 +178,10 @@ impl Iterator for Reader {
                 continue;
             }
             match parse_all(&path) {
-                Some((record, whole)) if record.segments.is_empty() => {
+                Some((record, read)) if record.segments.is_empty() => {
                     part.empty.push(record.id);
-                    part.unsure.extend((!whole).then_some(record.id));
+                    part.unsure.extend((read != Read::Whole).then_some(record.id));
+                    part.heads.extend((read != Read::Unknown).then_some(record));
                 }
                 Some((record, _)) => {
                     part.trimmed.extend(record.rest.is_some().then_some(record.id));
@@ -187,7 +197,18 @@ impl Iterator for Reader {
 impl Kept {
     fn of(record: &Record) -> Self {
         let text = prose::full_text(&record.segments, &Cast::of(&record.segments), |s| speaker_name(&record.names, s));
-        Self { summary: record.summary(), text: text.to_lowercase() }
+        Self { summary: record.summary(), text: text.to_lowercase(), wordless: false }
+    }
+
+    /// 글이 없고 길이가 `tape_ms`인 소리만 있는 기록.
+    fn sound_only(record: &Record, tape_ms: u64) -> Self {
+        let summary = Summary {
+            // 음성 파일은 받아쓰기 시작한 때를 쓴다. 소리의 길이를 더하면 앞날이 된다.
+            spoken_at: if record.file.is_some() { record.id } else { record.id + tape_ms },
+            audio_ms: tape_ms,
+            ..record.summary()
+        };
+        Self { summary, text: String::new(), wordless: true }
     }
 }
 
@@ -226,6 +247,7 @@ impl Records {
             sounds: dir.join("audio"),
             kept: BTreeMap::new(),
             unlisted: Vec::new(),
+            begun: HashSet::new(),
             unsure: Vec::new(),
             trimmed: Vec::new(),
             reading: Some(HashSet::new()),
@@ -246,8 +268,13 @@ impl Records {
     /// 읽은 것을 넣는다. 읽는 사이에 쓰거나 지운 기록은 넣지 않는다. 모두 지웠으면 `false`이고, 더 읽지 않는다.
     ///
     /// 기록이 아닌 파일은 지난 실행이 남긴 것으로 보고 지운다. 이 폴더에는 [`Records`]를 잡은 채로만 써야 한다.
-    pub fn put(&mut self, part: Part) -> bool {
+    pub fn put(&mut self, mut part: Part) -> bool {
         let Some(changed) = &self.reading else { return false };
+        let heads = part.heads.into_iter().filter(|record| !changed.contains(&record.id));
+        let heads = heads.map(|record| (self.tape_ms(record.id), record)).filter(|(tape_ms, _)| *tape_ms > 0);
+        let heads: Vec<_> = heads.map(|(tape_ms, record)| (record.id, Kept::sound_only(&record, tape_ms))).collect();
+        part.empty.retain(|id| heads.iter().all(|(listed, _)| listed != id));
+        self.kept.extend(heads);
         self.kept.extend(part.kept.into_iter().filter(|(id, _)| !changed.contains(id)));
         self.unlisted.extend(part.empty.into_iter().filter(|id| !changed.contains(id)));
         self.unsure.extend(part.unsure);
@@ -260,7 +287,7 @@ impl Records {
         true
     }
 
-    /// 다 읽었다. 짝이 되는 글이 없는 소리를 지운다. `whole`은 [`Reader::is_whole`]이다.
+    /// 다 읽었다. 글의 파일이 없는 소리는 소리만 있는 기록으로 목록에 넣고, 지우다가 만 소리는 지운다. `whole`은 [`Reader::is_whole`]이다.
     ///
     /// 글을 읽지 못한 기록의 소리는 남긴다. 글은 다음에 다시 나올 수 있지만 소리는 되돌릴 수 없다. 이전 버전으로 되돌리면 새 버전이 적은
     /// 줄을 모두 읽지 못할 수도 있다.
@@ -285,9 +312,13 @@ impl Records {
             // 이번 실행에서 쓰거나 지운 것은 그때 맞춰 두었다.
             let Some(id) = number.parse().ok().filter(|id| !changed.contains(id)) else { continue };
             let wordless = self.unlisted.contains(&id) && !self.unsure.contains(&id);
-            let gone = matches!(self.path(id).try_exists(), Ok(false)) || wordless;
+            let textless = matches!(self.path(id).try_exists(), Ok(false));
             let folder = self.sounds.join(&name);
-            if gone {
+            // 글보다 소리를 먼저 지우므로, 글이 없는데 소리가 있으면 지운 것이 아니라 글을 적기 전에 앱이 끝난 것이다.
+            let unwritten = textless && !is_trash && tape::length(&folder.join(TAPE)) > 0;
+            if unwritten && self.begin(&Record { id, ..Record::default() }).is_ok() {
+                self.list_again(id);
+            } else if textless || wordless {
                 let _ = self.remove_sound(&folder);
             } else if is_trash {
                 // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
@@ -418,6 +449,8 @@ impl Records {
     /// 기록 `id`의 소리만 지운다.
     fn drop_sound(&mut self, id: u64) -> io::Result<()> {
         self.remove_sound(&self.sound(id))?;
+        // 글도 소리도 없으면 목록에 둘 것이 없다.
+        self.kept.retain(|&known, kept| known != id || !kept.wordless);
         if let Some(kept) = self.kept.get_mut(&id) {
             kept.summary.taped = false;
         }
@@ -431,7 +464,15 @@ impl Records {
 
     /// 새것부터 차례로.
     pub fn summaries(&self) -> Vec<Summary> {
-        self.kept.values().rev().map(|kept| kept.summary.clone()).collect()
+        let summary = |kept: &Kept| {
+            let mut summary = kept.summary.clone();
+            if kept.wordless {
+                // 화면의 언어를 바꾼 뒤에도 그 언어로 보이게 보낼 때 적는다.
+                say::app::tape_only().clone_into(&mut summary.preview);
+            }
+            summary
+        };
+        self.kept.values().rev().map(summary).collect()
     }
 
     /// 녹음이 있는 기록. 폴더를 모두 훑으므로 앱을 켤 때 한 번만 부르고, 그 뒤에는 목록에 넣거나 녹음을 지울 때 그 기록만 고친다.
@@ -454,11 +495,24 @@ impl Records {
         [self.path(id), self.trash(id), self.sound(id), self.sound_trash(id)].iter().any(|path| path.exists())
     }
 
-    /// 지우지 못한 기록을 목록에 넣는다. 그래야 사용자가 다시 지울 수 있다.
+    /// 파일에 있는 기록을 목록에 넣는다. 지우지 못한 기록도 목록에 있어야 사용자가 다시 지울 수 있다.
     pub fn list_again(&mut self, id: u64) {
-        if let Some(record) = self.load(id).filter(|record| !record.segments.is_empty()) {
+        if let Some(record) = self.load(id) {
             self.keep(&record);
         }
+    }
+
+    /// 소리를 적기 시작한 기록의 머리를 저장한다. 첫 구간의 글이 나오기 전에 앱이 끝나도 어느 기록의 소리인지 알 수 있다.
+    pub fn begin(&mut self, record: &Record) -> io::Result<()> {
+        let path = self.path(record.id);
+        if holds_something(&path) {
+            return Ok(());
+        }
+        self.change(record.id);
+        // 적다가 끊기거나 공간이 모자라면 파일이 생기지 않게 한꺼번에 바꾼다. 듣는 스레드에서 부르므로 저장 장치를 기다리지 않는다.
+        replace(&path, head(record).as_bytes(), false)?;
+        self.begun.insert(record.id);
+        Ok(())
     }
 
     /// 글에 `query`가 들어 있는 기록. 새것부터 차례로.
@@ -469,7 +523,9 @@ impl Records {
 
     /// 확정되었거나 그 뒤에 바뀐 구간을 저장한다. 처음 부르면 기록이 생긴다.
     pub fn append(&mut self, record: &Record, segment: &Segment) -> io::Result<()> {
-        let new = if self.path(record.id).exists() { String::new() } else { head(record) };
+        // 소리를 적기 시작할 때의 머리에는 그 뒤에 정한 것이 없다.
+        let new = self.begun.remove(&record.id) || !holds_something(&self.path(record.id));
+        let new = if new { head(record) } else { String::new() };
         self.write_more(record.id, &(new + &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))))
     }
 
@@ -517,6 +573,11 @@ impl Records {
         self.add_usage(record)
     }
 
+    /// 받아쓴 글이 없는 기록을 소리만 남긴다.
+    pub fn save_sound_only(&mut self, record: &Record) -> io::Result<()> {
+        self.rewrite(&Record { segments: Vec::new(), ..record.clone() })
+    }
+
     fn add_usage(&mut self, record: &Record) -> io::Result<()> {
         let usage = Usage::from(&record.summary());
         self.usage.retain(|u| u.at != record.id && !outdated(u, record.id));
@@ -530,6 +591,7 @@ impl Records {
         self.erase(id)?;
         self.change(id);
         self.kept.remove(&id);
+        self.begun.remove(&id);
         Ok(())
     }
 
@@ -552,10 +614,16 @@ impl Records {
         Ok(())
     }
 
+    /// 목록에 넣는다. 글도 소리도 없으면 넣지 않는다.
     fn keep(&mut self, record: &Record) {
-        let mut kept = Kept::of(record);
         // 부르는 쪽이 길이를 채우지 않은 기록도 있어 파일을 본다.
-        kept.summary.taped = self.tape_ms(record.id) > 0;
+        let tape_ms = self.tape_ms(record.id);
+        let mut kept = match (record.segments.is_empty(), tape_ms) {
+            (false, _) => Kept::of(record),
+            (true, 0) => return drop(self.kept.remove(&record.id)),
+            (true, tape_ms) => Kept::sound_only(record, tape_ms),
+        };
+        kept.summary.taped = tape_ms > 0;
         self.kept.insert(record.id, kept);
     }
 
@@ -582,7 +650,7 @@ impl Records {
         self.empty_trash();
         let path = self.path(id);
         // 받아쓰지 못한 구간만 있는 기록은 되돌려도 목록에 나오지 않는다. 글도 소리도 사용자가 다시 지울 수 없으므로 바로 지운다.
-        let restorable = parse(&path).is_some_and(|record| !record.segments.is_empty());
+        let restorable = self.kept.contains_key(&id) || parse(&path).is_some_and(|record| !record.segments.is_empty());
         if restorable {
             let (sound, trash) = (self.sound(id), self.sound_trash(id));
             let has_sound = sound.exists();
@@ -604,6 +672,7 @@ impl Records {
             self.change(id);
         }
         self.kept.remove(&id);
+        self.begun.remove(&id);
         Ok(restorable)
     }
 
@@ -627,9 +696,7 @@ impl Records {
             return Err(e);
         }
         self.trashed = None;
-        if let Some(record) = self.load(id).filter(|r| !r.segments.is_empty()) {
-            self.keep(&record);
-        }
+        self.list_again(id);
         Ok(true)
     }
 
@@ -659,6 +726,7 @@ impl Records {
         report(&self.folder, removed.and_then(|()| fs::create_dir_all(&self.folder)))?;
         self.kept.clear();
         self.unlisted.clear();
+        self.begun.clear();
         self.unsure.clear();
         self.reading = None;
         self.trashed = None;
@@ -748,6 +816,10 @@ fn line(line: &Line) -> String {
     serde_json::to_string(line).expect("the value has only string keys") + "\n"
 }
 
+fn holds_something(path: &Path) -> bool {
+    path.metadata().is_ok_and(|file| file.len() > 0)
+}
+
 fn ends_with_newline(path: &Path) -> io::Result<bool> {
     let mut file = File::open(path)?;
     if file.metadata()?.len() == 0 {
@@ -808,15 +880,25 @@ pub fn parse(path: &Path) -> Option<Record> {
     parse_all(path).map(|(record, _)| record)
 }
 
-/// [`parse`]와 같고, 모든 줄을 읽었는지도 돌려준다. 줄이 하나도 없는 파일은 내용을 잃은 것일 수 있어 읽지 못한 것으로 본다.
-fn parse_all(path: &Path) -> Option<(Record, bool)> {
+/// 기록 파일을 얼마나 읽었는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Read {
+    Whole,
+    /// 쓰다가 끊긴 마지막 줄만 읽지 못했거나 파일이 비어 있다.
+    Cut,
+    /// 온전한 줄을 읽지 못했다. 새 버전이 적은 글일 수 있다.
+    Unknown,
+}
+
+/// [`parse`]와 같고, 얼마나 읽었는지도 돌려준다.
+fn parse_all(path: &Path) -> Option<(Record, Read)> {
     let bytes = fs::read(path).ok()?;
     let id = path.file_stem()?.to_str()?.parse().ok()?;
     let mut record = Record { id, ..Record::default() };
-    let mut whole = !bytes.is_empty();
-    for line in bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+    let mut read = if bytes.is_empty() { Read::Cut } else { Read::Whole };
+    for line in bytes.split_inclusive(|&byte| byte == b'\n').filter(|line| *line != b"\n") {
         let Ok(line) = serde_json::from_slice(line) else {
-            whole = false;
+            read = if line.ends_with(b"\n") { Read::Unknown } else { read.max(Read::Cut) };
             continue;
         };
         match line {
@@ -842,7 +924,7 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
         // 정리하기 전으로 되돌릴 때 쓴다.
         segment.before.iter_mut().filter_map(|before| before.said.as_mut()).for_each(fit);
     }
-    Some((record, whole))
+    Some((record, read))
 }
 
 /// 글에 맞지 않는 자리를 뺀다. 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
@@ -1159,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_is_deleted_at_the_start_only_when_its_text_is_known_to_be_gone() {
+    fn a_sound_is_deleted_at_the_start_only_when_it_was_being_deleted() {
         let dir = tempdir().unwrap();
         let mut records = Records::open(dir.path());
         for id in 1..=7 {
@@ -1167,7 +1249,7 @@ mod tests {
             records.save(&record(id, &["글"])).unwrap();
         }
         let (texts, sounds) = (dir.path().join("records"), dir.path().join("audio"));
-        // 1: 글이 없다. 2: 확정된 글이 없다. 3: 읽을 수 없다. 4와 5: 지우다가 앱이 끝났다. 6: 지난번에 지웠다.
+        // 1: 글을 적기 전에 앱이 끝났다. 2: 확정된 글이 없다. 3: 읽을 수 없다. 4와 5: 지우다가 앱이 끝났다. 6: 지난번에 지웠다.
         fs::remove_file(texts.join("1.jsonl")).unwrap();
         fs::write(texts.join("2.jsonl"), head(&record(2, &[]))).unwrap();
         fs::remove_file(texts.join("3.jsonl")).unwrap();
@@ -1190,9 +1272,91 @@ mod tests {
         fs::rename(dir.path().join("moved"), &texts).unwrap();
 
         let records = Records::open(dir.path());
-        assert_eq!(ids(&records), [7, 4]);
-        assert_eq!(names(dir.path())[1], ["3", "4", "7", "other"]);
+        assert_eq!(ids(&records), [7, 4, 2, 1]);
+        assert_eq!(names(dir.path())[1], ["1", "2", "3", "4", "7", "other"]);
         assert_eq!(records.tape_ms(4), 100);
+    }
+
+    #[test]
+    fn a_sound_without_text_is_a_record_that_can_be_heard_and_deleted() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        // 1: 머리만 적고 앱이 끝났다. 2: 머리도 적지 못했다. 3: 소리도 적지 못했다.
+        say(&mut records, 1, 1600);
+        records.begin(&record(1, &[])).unwrap();
+        say(&mut records, 2, 3200);
+        records.begin(&record(3, &[])).unwrap();
+        for _ in 0..2 {
+            let mut records = Records::open(dir.path());
+            let shown = |records: &Records| -> Vec<_> {
+                records.summaries().into_iter().map(|s| (s.id, s.preview, s.audio_ms)).collect()
+            };
+            let all = [(2, say::app::tape_only().to_owned(), 200), (1, say::app::tape_only().to_owned(), 100)];
+            assert_eq!(shown(&records), all);
+            assert!(records.tape(1).is_some() && records.search("녹음").is_empty());
+            // 지웠다가 되돌릴 수 있다.
+            assert!(records.delete(1).unwrap() && ids(&records) == [2]);
+            assert!(records.restore().unwrap());
+            assert_eq!(shown(&records), all);
+        }
+        // 다시 받아쓴 기록과 소리를 함께 쓴다.
+        let mut records = Records::open(dir.path());
+        records.share_tape(1, 4).unwrap();
+        records.save_file(&record(4, &["글"]), true).unwrap();
+        assert_eq!(ids(&Records::open(dir.path())), [4, 2, 1]);
+        for id in [1, 2, 4] {
+            records.delete(id).unwrap();
+        }
+        records.empty_trash();
+        assert!(ids(&Records::open(dir.path())).is_empty());
+        assert_eq!(names(dir.path())[1], [""; 0]);
+    }
+
+    /// 소리가 있는 기록의 글이 `text`일 때 앱이 끝났다. 목록에 있는 기록과, 소리를 들을 수 있는지 여부.
+    fn after_crash(text: &[u8]) -> (Vec<u64>, bool) {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        fs::write(dir.path().join("records/1.jsonl"), text).unwrap();
+        let records = Records::open(dir.path());
+        (ids(&records), records.tape(1).is_some())
+    }
+
+    #[test]
+    fn a_text_cut_off_while_it_was_written_does_not_hide_its_sound() {
+        let known = record(1, &["첫 구간의 글"]);
+        let head = head(&known);
+        let whole = head.clone() + &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(&known.segments[0]))));
+        for length in 0..=whole.len() {
+            assert_eq!(after_crash(&whole.as_bytes()[..length]), (vec![1], true), "{length}");
+        }
+        // 앱이 꺼진 뒤 저장 장치가 0으로 채운 파일.
+        assert_eq!(after_crash(&[0; 300]), (vec![1], true));
+    }
+
+    #[test]
+    fn a_head_that_could_not_be_written_comes_with_the_first_words() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        // 파일은 만들었지만 공간이 없어 아무것도 적지 못했다.
+        fs::write(dir.path().join("records/1.jsonl"), b"").unwrap();
+        let known = Record { source: Source::Keyboard, ended: Some(9), ..record(1, &["글"]) };
+        records.append(&known, &known.segments[0]).unwrap();
+        let read = Records::open(dir.path()).load(1).unwrap();
+        assert_eq!((read.source, read.ended), (Source::Keyboard, Some(9)));
+    }
+
+    #[test]
+    fn what_is_known_later_is_written_with_the_first_words() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.begin(&record(1, &[])).unwrap();
+        let known = Record { ended: Some(9), ..record(1, &["글"]) };
+        records.append(&known, &known.segments[0]).unwrap();
+        let read = Records::open(dir.path()).load(1).unwrap();
+        assert_eq!((read.ended, read.segments.len()), (Some(9), 1));
     }
 
     #[test]
@@ -1213,7 +1377,8 @@ mod tests {
         }
         for _ in 0..2 {
             let records = Records::open(dir.path());
-            assert!(ids(&records).is_empty());
+            // 온전한 줄을 읽지 못한 글만 목록에 넣지 않는다. 이전 버전으로 되돌린 앱이 새 버전의 글을 덮지 않게 한다.
+            assert_eq!(ids(&records), [4, 3, 2]);
             assert_eq!(names(dir.path())[1], ["1", "2", "3", "4"]);
         }
         // 두는 기간이 지나거나 모두 지우면 함께 지운다.

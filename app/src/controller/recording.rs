@@ -485,7 +485,7 @@ impl Controller {
                 Engine::Loading { .. } | Engine::Ready(_) => None,
             });
             if let Some(failure) = failure {
-                return Err(failure);
+                return Err(self.leave_unread(failure));
             }
             let Some(listening) = &mut ear else {
                 thread::sleep(GLANCE);

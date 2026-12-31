@@ -8,7 +8,11 @@
 
 use std::{fs, io};
 
-use verbatim_core::{audio::samples_to_ms, record::Keep, say};
+use verbatim_core::{
+    audio::samples_to_ms,
+    record::{Keep, Record},
+    say,
+};
 use verbatim_engine::{error, info};
 
 use super::{Controller, spawn};
@@ -113,6 +117,8 @@ impl Controller {
                     // 방금 만든 폴더이면 비어 있다. 소리가 있는 폴더는 지워지지 않는다.
                     let _ = path.parent().map(fs::remove_dir);
                 })?;
+                // 글이 나오기 전에 앱이 끝나도 이 소리를 목록에 넣을 수 있게 한다. 적지 못해도 소리는 계속 적는다.
+                let _ = self.records.lock().unwrap().begin(&Record { id: record, ..Record::default() });
                 taping.spans.push(Span { heard, at: opened.samples(), len: 0 });
                 taping.tape.insert(opened)
             }
@@ -120,6 +126,22 @@ impl Controller {
         tape.append(chunk)?;
         taping.spans.last_mut().expect("it was added when the file was opened").len += chunk.len() as u64;
         Ok(())
+    }
+
+    /// 버리는 기록 `record`에 마이크를 켠 뒤로 적은 소리를 바로 없앤다. `taped`는 그 전에 있던 샘플의 수이고, `whole`이면 기록까지 없앤다.
+    ///
+    /// 듣는 스레드가 끝난 뒤에 지우면, 그 사이에 앱이 끝났을 때 버린 말이 다시 나온다. 지우지 못하면 그 뒤에 다시 지운다.
+    pub(super) fn drop_take(&self, record: u64, taped: u64, whole: bool) {
+        let mut taping = self.taping.lock().unwrap();
+        if taping.record != Some(record) || taping.since(record).is_none() {
+            return;
+        }
+        taping.aim(None);
+        let mut records = self.records.lock().unwrap();
+        let _ = match whole {
+            true => records.save(&Record { id: record, ..Record::default() }),
+            false => records.cut_tape(record, taped),
+        };
     }
 
     /// 기록과 소리의 파일을 모두 지운다. 듣는 중이면 다음 조각부터 새 파일에 적는다.
@@ -168,7 +190,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::platform::Dirs;
+    use crate::{platform::Dirs, records::Records};
 
     const CHUNK: usize = 1600;
 
@@ -413,6 +435,105 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_is_kept_when_the_app_ends_before_the_first_words() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.5);
+        controller.start_segment(0, 0);
+        assert_paired(dir.path());
+        // 앱이 여기에서 끝났다.
+        let mut again = Records::open(&dir.path().join("files"));
+        let kept: Vec<_> = again.summaries().iter().map(|summary| (summary.id, summary.audio_ms)).collect();
+        assert_eq!(kept, [(record, 100)]);
+        assert!(again.tape(record).is_some() && again.delete(record).unwrap());
+    }
+
+    #[test]
+    fn nothing_is_written_for_the_keyboard_or_when_the_setting_is_off() {
+        let (controller, dir) = controller();
+        let left = || {
+            let count = |name: &str| fs::read_dir(dir.path().join("files").join(name)).map_or(0, Iterator::count);
+            (count("audio"), count("records"))
+        };
+        for (source, tape) in [(Source::Keyboard, true), (Source::App, false)] {
+            controller.change([Change::Tape(tape)]);
+            listen(controller, source, false, 0);
+            hear(controller, 0.5);
+            controller.leave_unread("까닭".to_owned());
+            assert_eq!(left(), (0, 0));
+            stop(controller);
+            assert_eq!(left(), (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_discarded_take_is_gone_before_the_microphone_is_released() {
+        let (controller, dir) = controller();
+        let after_crash = || {
+            let records = Records::open(&dir.path().join("files"));
+            records.summaries().iter().map(|summary| (summary.id, records.tape_ms(summary.id))).collect::<Vec<_>>()
+        };
+        let drop_take = |record: u64, whole: bool| {
+            let mut sessions = controller.sessions.lock().unwrap();
+            sessions.start_discarding(Source::App);
+            drop(sessions);
+            controller.drop_take(record, if whole { 0 } else { CHUNK as u64 }, whole);
+        };
+        // 처음 말한 것을 버린다. 듣는 스레드는 아직 끝나지 않았고 전사하던 글도 온다.
+        let first = listen(controller, Source::App, false, 0);
+        hear(controller, 0.5);
+        controller.start_segment(0, 0);
+        drop_take(first, true);
+        hear(controller, 0.5);
+        controller.edit(0, |s| (s.state, s.text) = (SegmentState::Done, "버린 말".to_owned()));
+        assert_eq!(after_crash(), []);
+        controller.discard(Source::App);
+        stop(controller);
+        assert_eq!(after_crash(), []);
+        // 이어서 말한 것만 버린다.
+        let record = listen(controller, Source::App, false, 1);
+        hear(controller, 0.125);
+        say(controller, 1, 0);
+        stop(controller);
+        assert_eq!(listen(controller, Source::App, true, 2), record);
+        hear(controller, 0.5);
+        drop_take(record, false);
+        assert_eq!(after_crash(), [(record, 100)]);
+        controller.discard(Source::App);
+        stop(controller);
+        assert_eq!(louds(controller, record), [0.125]);
+        assert_paired(dir.path());
+    }
+
+    #[test]
+    fn a_sound_is_kept_when_the_model_cannot_be_opened() {
+        let (controller, dir) = controller();
+        let record = listen(controller, Source::App, false, 0);
+        assert_eq!(controller.leave_unread("까닭".to_owned()), "까닭", "nothing was recorded");
+        hear(controller, 0.5);
+        assert_eq!(controller.leave_unread("까닭".to_owned()), "까닭. 녹음은 기록에 남겼습니다");
+        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
+        stop(controller);
+        assert_eq!(controller.view.read(|s| s.session.clone()).unwrap().tape_ms, 100);
+        // 이어서 말한 것만 버린다.
+        assert_eq!(listen(controller, Source::App, true, 0), record);
+        hear(controller, 0.25);
+        controller.discard(Source::App);
+        stop(controller);
+        assert_eq!(louds(controller, record), [0.5]);
+        assert_eq!(controller.saved_records().len(), 1);
+        assert_paired(dir.path());
+        // 처음부터 버리면 남지 않는다.
+        let record = listen(controller, Source::App, false, 0);
+        hear(controller, 0.5);
+        controller.leave_unread("까닭".to_owned());
+        controller.discard(Source::App);
+        stop(controller);
+        assert_eq!(sound(controller, record), None);
+        assert_paired(dir.path());
+    }
+
+    #[test]
     fn a_sound_without_words_is_not_kept() {
         let (controller, dir) = controller();
         let record = listen(controller, Source::App, false, 0);
@@ -420,14 +541,20 @@ mod tests {
         assert!(sound(controller, record).is_some());
         stop(controller);
         assert_eq!(sound(controller, record), None);
-        // 모든 구간을 받아쓰지 못했다.
+        assert_paired(dir.path());
+        assert!(controller.saved_records().is_empty());
+        // 모든 구간을 받아쓰지 못했다. 말한 것은 녹음으로 남는다.
         let record = listen(controller, Source::App, false, 0);
         hear(controller, 0.5);
         controller.start_segment(0, 0);
         stop(controller);
         assert!(sound(controller, record).is_some(), "it is still being transcribed");
         controller.edit(0, |s| s.state = SegmentState::Failed);
-        assert_eq!(sound(controller, record), None);
+        assert_eq!(louds(controller, record), [0.5]);
+        assert_eq!(
+            controller.saved_records().iter().map(|r| (r.id, r.segments.len())).collect::<Vec<_>>(),
+            [(record, 0)]
+        );
         assert_paired(dir.path());
         // 까닭을 알릴 때 녹음도 없다고 적는다. 앞에 한 말이 있으면 녹음이 남는다.
         listen(controller, Source::App, false, 1);
