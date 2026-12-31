@@ -9,6 +9,7 @@ use verbatim_core::{
     ipc::Command,
     keys::{Gestures, Grip, Hangul, Pace, Switch},
     record::Keep,
+    say::{self, terms},
     settings::{Change, Settings},
     state::State,
 };
@@ -39,7 +40,7 @@ pub struct Choices<T> {
 
 pub fn language() -> Choices<Option<String>> {
     Choices {
-        title: "언어",
+        title: terms::language(),
         options: LANGUAGES
             .iter()
             .map(|language| (language.code.map(str::to_owned), language.label.to_owned()))
@@ -56,8 +57,8 @@ pub fn language() -> Choices<Option<String>> {
 pub fn second(state: &State) -> Choices<Option<Model>> {
     let models = state.second_choices().into_iter().map(|model| (Some(model), model.title()));
     Choices {
-        title: "말이 끝나면 다시 받아쓰기",
-        options: [(None, "하지 않음".to_owned())].into_iter().chain(models).collect(),
+        title: terms::second_pass(),
+        options: [(None, say::settings::no_second().to_owned())].into_iter().chain(models).collect(),
         read: State::second_model,
         change: |_, value| Change::Second(value),
         asks: |_, _| None,
@@ -68,7 +69,7 @@ pub fn second(state: &State) -> Choices<Option<Model>> {
 
 pub fn keep() -> Choices<Keep> {
     Choices {
-        title: "기록을 두는 기간",
+        title: say::settings::keep_records(),
         options: Keep::ALL.map(|keep| (keep, keep.label().to_owned())).to_vec(),
         read: |state| state.settings.keep,
         change: |_, value| Change::Keep(value),
@@ -80,7 +81,7 @@ pub fn keep() -> Choices<Keep> {
 
 pub fn ending() -> Choices<Ending> {
     Choices {
-        title: "녹음 자동 종료",
+        title: terms::auto_stop(),
         options: Ending::ALL.map(|ending| (ending, ending.label().to_owned())).to_vec(),
         read: |state| state.settings.ending,
         change: |_, value| Change::Ending(value),
@@ -92,7 +93,7 @@ pub fn ending() -> Choices<Ending> {
 
 pub fn hangul() -> Choices<Hangul> {
     Choices {
-        title: "한글 자판",
+        title: terms::korean_layout(),
         options: Hangul::ALL.map(|hangul| (hangul, hangul.label().to_owned())).to_vec(),
         read: |state| state.settings.hangul,
         change: |_, value| Change::Hangul(value),
@@ -104,7 +105,7 @@ pub fn hangul() -> Choices<Hangul> {
 
 pub fn switch() -> Choices<Switch> {
     Choices {
-        title: "언어 변경 방법",
+        title: terms::switch_languages(),
         options: Switch::ALL.map(|switch| (switch, switch.label().to_owned())).to_vec(),
         read: |state| state.settings.gestures.switch,
         change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
@@ -116,7 +117,7 @@ pub fn switch() -> Choices<Switch> {
 
 pub fn grip() -> Choices<Grip> {
     Choices {
-        title: "한 손에 맞춰 버튼 옮기기",
+        title: terms::one_hand(),
         options: Grip::ALL.map(|grip| (grip, grip.label().to_owned())).to_vec(),
         read: |state| state.settings.gestures.grip,
         change: |settings, grip| Change::Gestures(Gestures { grip, ..settings.gestures }),
@@ -128,7 +129,7 @@ pub fn grip() -> Choices<Grip> {
 
 pub fn pace() -> Choices<Pace> {
     Choices {
-        title: "지우기 속도",
+        title: terms::erase_speed(),
         options: Pace::ALL.map(|pace| (pace, pace.label().to_owned())).to_vec(),
         read: |state| state.settings.gestures.erase,
         change: |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),

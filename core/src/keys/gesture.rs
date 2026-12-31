@@ -7,6 +7,8 @@ use serde::{
     de::{IntoDeserializer, value::Error},
 };
 
+use crate::say::{self, terms};
+
 /// 지우기를 누르고 있을 때 지우는 빠르기.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,9 +36,9 @@ impl Switch {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Both => "한/영 키와 띄어쓰기 밀기",
-            Self::Key => "한/영 키",
-            Self::Swipe => "띄어쓰기 밀기",
+            Self::Both => say::settings::switch_both(),
+            Self::Key => terms::language_key(),
+            Self::Swipe => say::settings::switch_swipe(),
         }
     }
 
@@ -47,7 +49,7 @@ impl Switch {
 
     /// 고른 방법에서 쓸 수 없게 되는 것.
     pub fn note(self) -> Option<&'static str> {
-        (!self.has_key()).then_some("한/영 키를 길게 눌러 다른 키보드를 고를 수 없습니다")
+        (!self.has_key()).then_some(say::settings::switch_swipe_note())
     }
 
     /// 띄어쓰기를 옆으로 밀면 언어가 바뀌는지 여부.
@@ -74,10 +76,10 @@ impl Grip {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "자동",
-            Self::Left => "왼쪽",
-            Self::Right => "오른쪽",
-            Self::Off => "가운데",
+            Self::Auto => say::settings::grip_auto(),
+            Self::Left => say::settings::grip_left(),
+            Self::Right => say::settings::grip_right(),
+            Self::Off => say::settings::grip_center(),
         }
     }
 }
@@ -101,9 +103,9 @@ impl Pace {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Slow => "느리게",
-            Self::Normal => "보통",
-            Self::Fast => "빠르게",
+            Self::Slow => say::settings::slow(),
+            Self::Normal => say::settings::normal(),
+            Self::Fast => say::settings::fast(),
         }
     }
 
@@ -165,17 +167,17 @@ impl Gestures {
 
     /// 밀거나 길게 눌렀을 때 하는 일의 이름.
     pub fn cursor_label(on: bool) -> &'static str {
-        if on { "커서 이동" } else { "쓰지 않음" }
+        if on { say::settings::moves_cursor() } else { say::settings::gesture_off() }
     }
 
     /// 예: "0.15초".
     pub fn hold_label(ms: u32) -> String {
-        format!("{:.2}초", f64::from(ms) / 1000.0)
+        say::settings::hold_time(ms)
     }
 
     /// 예: "4단계".
     pub fn buzz_label(level: u32) -> String {
-        if level == 0 { "끄기".to_owned() } else { format!("{level}단계") }
+        if level == 0 { say::settings::buzz_off().to_owned() } else { say::settings::buzz_level(level) }
     }
 
     /// 고를 수 있는 값으로 맞춘 것.

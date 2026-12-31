@@ -36,7 +36,10 @@ const TOUCHABLE: f32 = 44.0;
 /// 글이 이보다 많이 겹치면 읽기 어렵다(dp).
 const OVERLAP: f32 = 2.0;
 /// 글을 옮겨 영어로도 보는 페이지와 창. 이름은 `sample.rs`의 것이다.
-const ENGLISH: &[&str] = &[];
+const ENGLISH: &[&str] = &[
+    "settings", "gestures", "typing", "tuning", "language", "second", "keep", "ending", "hangul", "pace", "switch",
+    "grip",
+];
 const STEP: Time = Time::from_millis(50);
 
 /// 검사하는 화면의 크기. 길이의 단위는 dp다.
