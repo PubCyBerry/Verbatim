@@ -18,8 +18,18 @@ pub struct Doubt {
     pub range: Range<usize>,
     /// 가장 헷갈린 자리에서 다른 토큰이 뒤진 점수. 작을수록 헷갈렸다. 헷갈리지 않았는데 아는 말이 있어 넣은 낱말은 3보다 크다.
     pub margin: f32,
-    /// 그 자리에 쓸 뻔한 말과, 쓴 말보다 뒤진 점수. 덜 뒤진 것부터 둔다. 맞는 말이 없을 수도 있다.
-    pub others: Vec<(String, f32)>,
+    /// 그 자리에 쓸 뻔한 말과 이미 아는 말. 덜 뒤진 것부터 둔다. 맞는 말이 없을 수도 있다.
+    pub others: Vec<Other>,
+}
+
+/// 쓴 낱말의 자리에 올 수 있는 다른 말.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    pub text: String,
+    /// 쓴 말보다 뒤진 점수. 쓸 뻔한 말은 갈라진 토큰 하나의 차이이고, 이미 아는 말은 낱말 전체의 로그 확률의 차이라서 서로 견줄 수 없다.
+    pub gap: f32,
+    /// 부르는 쪽이 준 말인지 여부. 모델이 쓸 뻔한 말이기도 하면 참이다.
+    pub known: bool,
 }
 
 #[derive(Clone, Debug, Default)]

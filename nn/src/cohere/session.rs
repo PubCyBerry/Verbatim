@@ -22,7 +22,7 @@ use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
     decoder::Decoder,
-    doubt::{self, Reader, Spot},
+    doubt::{self, Branch, Reader, Spot},
     draft::Previous,
     generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
     gguf::Gguf,
@@ -30,7 +30,7 @@ use crate::{
     kernels::Pool,
     store,
     text::{Tokenizer, unicode},
-    transcript::{Chosen, Doubt, Times, Transcript, Word},
+    transcript::{Chosen, Doubt, Other, Times, Transcript, Word},
 };
 
 /// 음성이 짧아도 이만큼은 만들 수 있다.
@@ -477,6 +477,12 @@ impl Session {
     /// decoder를 더 실행하므로 글을 보여 준 뒤에 부르고, 새 음성이 오면 `stop`을 켠다. 멈췄거나, 음성을 나눠 전사했거나, 띄어쓰기를 하지
     /// 않는 말이면 비어 있다.
     pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>, stop: &AtomicBool) -> Vec<Doubt> {
+        let doubts = self.find_doubts(text, known, stop);
+        self.decoder.forget_near();
+        doubts
+    }
+
+    fn find_doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>, stop: &AtomicBool) -> Vec<Doubt> {
         let Some(Written { start, tokens }) = self.written.take() else { return Vec::new() };
         let tokenizer = &self.tokenizer;
         if tokenizer.decode(&tokens) != text || unicode::is_chinese_or_japanese(text) {
@@ -639,18 +645,27 @@ fn name(tokenizer: &Tokenizer, text: &str, tokens: &[u32], spot: Spot) -> Option
     if own.is_empty() || text.get(range.clone()) != Some(&own) {
         return None;
     }
-    let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-    let mut known = vec![letters(&own)];
-    let mut others = Vec::new();
-    for branch in spot.others {
-        let other = word(&branch.tokens);
-        let plain = letters(&other);
-        if !plain.is_empty() && !other.contains(char::REPLACEMENT_CHARACTER) && !known.contains(&plain) {
-            known.push(plain);
-            others.push((other, branch.gap));
-        }
-    }
+    let others =
+        spot.others.iter().map(|Branch { tokens, gap, known }| Other { text: word(tokens), gap: *gap, known: *known });
+    let others = tidy(&own, others.collect());
     (!others.is_empty()).then_some(Doubt { range, margin: spot.margin, others })
+}
+
+/// 글이 되지 않는 말, 쓴 낱말과 부호만 다른 말, 두 번 나온 말을 뺀다. 두 길로 나온 같은 말은 부르는 쪽이 준 것을 남긴다.
+fn tidy(own: &str, mut others: Vec<Other>) -> Vec<Other> {
+    let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let mut seen = vec![String::new(), letters(own)];
+    others.sort_by_key(|other| !other.known);
+    others.retain(|other| {
+        let plain = letters(&other.text);
+        let fits = !other.text.contains(char::REPLACEMENT_CHARACTER) && !seen.contains(&plain);
+        if fits {
+            seen.push(plain);
+        }
+        fits
+    });
+    others.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+    others
 }
 
 fn load_decoder(gguf: &Gguf, config: &Config, tokenizer: &Tokenizer, pool: &mut Pool) -> Result<Decoder> {
@@ -695,6 +710,19 @@ fn shift(word: align::Word, start: usize) -> Word {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_heard_and_known_is_kept_once_as_the_known_one() {
+        let other = |text: &str, gap: f32, known: bool| Other { text: text.to_owned(), gap, known };
+        let others = vec![
+            other("결재를.", 0.5, false),
+            other("결제를,", 0.7, false),
+            other("결\u{fffd}", 0.8, false),
+            other("결과를", 2.0, false),
+            other("결재를", 1.0, true),
+        ];
+        assert_eq!(tidy("결제를", others), [other("결재를", 1.0, true), other("결과를", 2.0, false)]);
+    }
 
     #[test]
     fn only_the_words_after_what_was_said_are_left() {

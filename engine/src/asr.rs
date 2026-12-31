@@ -10,7 +10,10 @@ use std::{
 };
 
 use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, speaker::Word};
-pub use verbatim_nn::{Unsaved, transcript::Doubt};
+pub use verbatim_nn::{
+    Unsaved,
+    transcript::{Doubt, Other},
+};
 use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
