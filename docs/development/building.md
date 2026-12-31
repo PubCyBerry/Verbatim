@@ -43,6 +43,7 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo test --release -p verbatim-nn --test gemma4 -- --ignored --test-threads 1` | Gemma 4 E2B로 같은 것을 확인하고, 대화를 토큰으로 바꾼 결과를 원본과 비교하는 시험. 모델 파일이 `models/gemma-4-E2B-gguf/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test raon1 -- --ignored --test-threads 1` | Raon-1 nano의 답과, 대화를 토큰으로 바꾼 결과를 제작사의 구현과 비교하는 시험. 모델 파일이 `models/raon-1-nano-gguf/`에, 기준값이 `models/npu-raon1-ref/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper로 `reference`와 같은 비교를 하는 시험. 기준값은 `models/nn-ref/whisper/`에 있음 |
+| `cargo test --release -p verbatim-nn --test tiny -- --ignored` | TinyASR의 음성 특징, encoder의 출력, 토큰을 원래 구현의 것과 비교하는 시험. 기준값과 압축을 푼 모델 파일이 `models/tiny-ref/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test diar -- --ignored` | 화자 구분을 `models/nn-ref/diar/`의 기준값과 비교하는 시험. 기준값은 다시 만들 수 없음 |
 
 `cargo xtask apk`은 다음 순서로 빌드합니다.
