@@ -14,6 +14,8 @@ pub use align::{Labels, Scores, Targets};
 pub use config::{ARCHITECTURE, Config, DECODER, Style};
 pub use decoding::ExternalDecoder;
 pub use encoder::{Encoded, Encoder};
+#[cfg(windows)]
+pub use gpu::load_on_gpu;
 pub use gpu::{GpuEncoder, load_gpu_decoder};
 pub use heads::{Boundary, Ctc};
 pub use language::LONG;

@@ -124,7 +124,7 @@ fn main() -> Result<()> {
 #[cfg(windows)]
 fn gpu(model: &Path, which: &str, threads: usize) -> Result<External> {
     use verbatim_nn::{
-        cohere::{GpuEncoder, load_gpu_decoder},
+        cohere::load_on_gpu,
         gguf::Gguf,
         gpu::{D3d12, Gpu, adapters},
         kernels::Pool,
@@ -133,14 +133,11 @@ fn gpu(model: &Path, which: &str, threads: usize) -> Result<External> {
         "software" => D3d12::software(),
         number => D3d12::new(adapters()?.get(number.parse::<usize>()?).ok_or("no such GPU")?),
     };
-    let device = open()?;
-    let (name, before) = (device.name().to_owned(), device.room()?);
+    println!("{}: {} MiB are free", open()?.name(), open()?.room()? >> 20);
     let started = Instant::now();
-    let (gguf, mut pool) = (Gguf::open(model)?, Pool::new(threads));
-    let encoder = GpuEncoder::load(device, &gguf, &mut pool)?;
-    let decoder = load_gpu_decoder(open()?, &gguf, &mut pool)?;
-    println!("{name}: loaded in {:.0} ms, {} MiB were free", ms(started), before >> 20);
-    Ok(External { encoder: Some(Box::new(encoder)), decoder: Some(Box::new(decoder)) })
+    let external = load_on_gpu(open, &Gguf::open(model)?, &mut Pool::new(threads))?;
+    println!("loaded on the GPU in {:.0} ms", ms(started));
+    Ok(external)
 }
 
 #[cfg(not(windows))]

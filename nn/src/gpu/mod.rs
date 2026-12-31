@@ -80,6 +80,10 @@ pub trait Gpu {
     /// 버퍼를 만든다. 처음 값은 정해져 있지 않다.
     fn buffer(&mut self, bytes: usize) -> Result<Self::Buffer>;
 
+    /// 모델을 여는 동안만 [`fill`](Self::fill)로 채우고 그 뒤로는 읽기만 하는 버퍼를 만든다. 여러 개가 한 메모리를 나눠 쓰므로 빨리
+    /// 만들어진다. [`finish`](Self::finish)를 부른 뒤에 만든 것은 앞의 것과 메모리를 나눠 쓰지 않는다.
+    fn weights(&mut self, bytes: usize) -> Result<Self::Buffer>;
+
     fn len(&self, buffer: &Self::Buffer) -> usize;
 
     /// 버퍼의 `at`바이트부터 `len`바이트를 `write`가 적은 값으로 채운다. `write`가 받는 메모리는 읽는 것이 느리므로 적기만 한다.

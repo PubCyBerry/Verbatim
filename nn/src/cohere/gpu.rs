@@ -170,7 +170,6 @@ impl<G: Gpu> GpuEncoder<G> {
         let taken = [Ctc::layer(gguf)?, Boundary::layer(gguf)?];
         let floats = all.upload(&mut gpu)?;
         gpu.finish()?;
-        gguf.release();
         Ok(Self {
             gpu,
             config: c,
@@ -343,6 +342,21 @@ where
         self.space = Some(space);
         Ok(true)
     }
+}
+
+/// 모델 파일의 encoder와 decoder를 GPU에 올린다. `open`은 같은 장치를 두 번 연다.
+#[cfg(windows)]
+pub fn load_on_gpu<G>(open: impl Fn() -> Result<G>, gguf: &Gguf, pool: &mut Pool) -> Result<super::External>
+where
+    G: Gpu + Send + 'static,
+    G::Buffer: Send,
+{
+    let (first, second) = (open()?, open()?);
+    gguf.read_ahead(pool);
+    let encoder = GpuEncoder::load(first, gguf, pool)?;
+    let decoder = load_gpu_decoder(second, gguf, pool)?;
+    gguf.give_back();
+    Ok(super::External { encoder: Some(Box::new(encoder)), decoder: Some(Box::new(decoder)) })
 }
 
 /// 모델 파일의 decoder를 GPU에 올린다.

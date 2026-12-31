@@ -47,6 +47,47 @@ impl<G: Gpu> Inputs<G> {
     }
 }
 
+/// 따로 올리는 두 부분.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Values,
+    Scales,
+}
+
+impl Part {
+    /// 값 32개가 차지하는 바이트.
+    fn bytes(self, packing: Packing) -> usize {
+        match (self, packing) {
+            (Self::Values, Packing::Q8) => 32,
+            (Self::Values, _) => 16,
+            (Self::Scales, Packing::Q8) => 2,
+            (Self::Scales, _) => 4,
+        }
+    }
+}
+
+/// 묶음마다 `take`가 꺼낸 바이트를 이어서 적는다.
+fn put<const FROM: usize, const TO: usize>(row: &[[u8; FROM]], out: &mut [u8], take: impl Fn(&[u8; FROM]) -> [u8; TO]) {
+    out.as_chunks_mut().0.iter_mut().zip(row).for_each(|(out, block)| *out = take(block));
+}
+
+/// 묶음을 하나씩 풀어서 적는다.
+fn put_lanes(packing: Packing, part: Part, out: &mut [u8], lane_of: impl Fn(usize) -> Lane) {
+    for (block, out) in out.chunks_exact_mut(part.bytes(packing)).enumerate() {
+        let lane = lane_of(block);
+        let bytes = lane.values.map(i8::cast_unsigned);
+        let ([a, b], [c, d]) = (lane.scale.to_le_bytes(), lane.least.to_le_bytes());
+        match (part, packing) {
+            (Part::Values, Packing::Q8) => out.copy_from_slice(&bytes),
+            // 앞의 16개가 아래, 뒤의 16개가 위 4비트다.
+            (Part::Values, _) => {
+                out.copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| bytes[i] | bytes[i + 16] << 4));
+            }
+            (Part::Scales, _) => out.copy_from_slice(&[a, b, c, d][..out.len()]),
+        }
+    }
+}
+
 impl<G: Gpu> Matrix<G> {
     /// 원본을 GPU에 올린다. `sources`는 위에서 아래로 이어 붙인다. 형식은 CPU의 [`Matrix`](crate::kernels::Matrix)와 같은
     /// 기준으로 고르므로 가중치의 값이 같다.
@@ -60,72 +101,77 @@ impl<G: Gpu> Matrix<G> {
             firsts.push(rows);
             rows += count;
         }
-        Self::fill(gpu, pool, [rows, cols], packing, &|row, block| {
+        let row_of = |row: usize| {
             let source = firsts.partition_point(|first| *first <= row) - 1;
-            read_block(sources[source].1, packing, cols, row - firsts[source], block)
+            (sources[source].1, row - firsts[source])
+        };
+        Self::fill(gpu, pool, [rows, cols], packing, |row, part, out| {
+            let (source, row) = row_of(row);
+            let blocks = cols / BLOCK;
+            match (source, packing) {
+                // 묶음마다 배율과 값이 이어져 있고 값의 배치가 GPU의 것과 같다.
+                (Source::Q8_0(bytes), Packing::Q8) => {
+                    let row = bytes[row * blocks * 34..][..blocks * 34].as_chunks::<34>().0;
+                    match part {
+                        Part::Values => put(row, out, |block| block[2..].as_chunks::<BLOCK>().0[0]),
+                        Part::Scales => put(row, out, |block| [block[0], block[1]]),
+                    }
+                }
+                (Source::Q4_0(bytes), Packing::Q4) if part == Part::Values => {
+                    let row = bytes[row * blocks * 18..][..blocks * 18].as_chunks::<18>().0;
+                    put(row, out, |block| block[2..].as_chunks::<16>().0[0]);
+                }
+                _ => put_lanes(packing, part, out, |block| read_block(source, packing, cols, row, block)),
+            }
         })
     }
 
     /// 커널이 읽는 순서로 놓은 행렬을 올린다. 원본을 지우고 놓은 것만 남긴 모델에서 쓴다. 가중치의 값은 그대로다.
     pub fn copy(gpu: &mut G, pool: &mut Pool, from: &kernels::Matrix) -> Result<Self> {
         let packing = if from.packing() == Packing::Q8 { Packing::Q8 } else { Packing::Q4 };
-        Self::fill(gpu, pool, [from.rows(), from.cols()], packing, &|row, block| {
-            let mut lane = from.lane(row, block);
-            if from.packing() == Packing::S4 {
-                // 값은 `배율 * (digit - 8)`이다. 8을 곱해도 fp16에서 반올림하지 않는다.
-                lane.least = f32_to_f16(-8.0 * f16_to_f32(lane.scale));
-            }
-            lane
+        Self::fill(gpu, pool, [from.rows(), from.cols()], packing, |row, part, out| {
+            put_lanes(packing, part, out, |block| {
+                let mut lane = from.lane(row, block);
+                if from.packing() == Packing::S4 {
+                    // 값은 `배율 * (digit - 8)`이다. 8을 곱해도 fp16에서 반올림하지 않는다.
+                    lane.least = f32_to_f16(-8.0 * f16_to_f32(lane.scale));
+                }
+                lane
+            });
         })
     }
 
-    /// `lane_of(행, 묶음)`이 돌려준 가중치를 올린다. `packing`은 `Q8`이나 `Q4`다.
+    /// `write(행, 부분, 자리)`가 적은 가중치를 올린다. `packing`은 `Q8`이나 `Q4`다.
     fn fill(
         gpu: &mut G,
         pool: &mut Pool,
         [rows, cols]: [usize; 2],
         packing: Packing,
-        lane_of: &(dyn Fn(usize, usize) -> Lane + Sync),
+        write: impl Fn(usize, Part, &mut [u8]) + Sync,
     ) -> Result<Self> {
         if cols == 0 || !cols.is_multiple_of(BLOCK) {
             return Err("the width of a weight on the GPU must be a multiple of 32".into());
         }
-        let (four, blocks) = (packing == Packing::Q4, cols / BLOCK);
-        let (value_bytes, scale_bytes) = if four { (16, 4) } else { (32, 2) };
-        let values = gpu.buffer(rows * blocks * value_bytes)?;
-        let scales = gpu.buffer((rows * blocks * scale_bytes).next_multiple_of(4))?;
-        let mut write = |to: &G::Buffer, size: usize, put: &(dyn Fn(&Lane, &mut [u8]) + Sync)| -> Result<()> {
-            let (row_bytes, step) = (blocks * size, (PIECE / cols).max(1));
+        let (four, step) = (packing == Packing::Q4, (PIECE / cols).max(1));
+        let mut upload = |part: Part| -> Result<G::Buffer> {
+            let row_bytes = cols / BLOCK * part.bytes(packing);
+            let to = gpu.weights((rows * row_bytes).next_multiple_of(4))?;
             for first in (0..rows).step_by(step) {
                 let count = step.min(rows - first);
-                gpu.fill(to, first * row_bytes, count * row_bytes, &mut |space| {
+                gpu.fill(&to, first * row_bytes, count * row_bytes, &mut |space| {
                     let out = Shared::new(space);
                     pool.run(&|worker| {
                         for row in worker.chunks(count, 8).flatten() {
                             // SAFETY: 행마다 자기 자리에만 쓴다.
                             let out = unsafe { out.get_mut(row * row_bytes..(row + 1) * row_bytes) };
-                            for (block, out) in out.chunks_exact_mut(size).enumerate() {
-                                put(&lane_of(first + row, block), out);
-                            }
+                            write(first + row, part, out);
                         }
                     });
                 })?;
             }
-            Ok(())
+            Ok(to)
         };
-        write(&values, value_bytes, &|lane, out| {
-            let bytes = lane.values.map(i8::cast_unsigned);
-            if four {
-                // 앞의 16개가 아래, 뒤의 16개가 위 4비트다.
-                out.copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| bytes[i] | bytes[i + 16] << 4));
-            } else {
-                out.copy_from_slice(&bytes);
-            }
-        })?;
-        write(&scales, scale_bytes, &|lane, out| {
-            let ([a, b], [c, d]) = (lane.scale.to_le_bytes(), lane.least.to_le_bytes());
-            out.copy_from_slice(&[a, b, c, d][..scale_bytes]);
-        })?;
+        let (values, scales) = (upload(Part::Values)?, upload(Part::Scales)?);
         Ok(Self { rows, cols, four, values, scales })
     }
 
