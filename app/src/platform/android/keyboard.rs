@@ -48,14 +48,16 @@ use verbatim_core::{
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
         scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
         sending::{self, Sending, is_enter},
-        spacing::{AFTER, Around, LIST},
+        spacing::{AFTER, Around, LIST, Style},
         swap::{
             Left, Paper, Place, Put, Seen, Swap, ending, pick_behind, reach_end, underline_behind, underline_last_line,
         },
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
         trail::{self, Sent, Trail},
+        watching::Watching,
     },
     keys::{Action, Cursor, Editor, Gestures, Hangul, Swiped},
+    lessons::Change as WordChange,
     phrases::{self, Phrase},
     polish,
     record::{Keep, Source},
@@ -174,6 +176,10 @@ struct Keyboard {
     called: Option<u64>,
     /// 듣는 동안 정리하거나 되돌린 글이 들어갔는지 읽지 못했으면, 더 기다리지 않는 시각. 그때까지 이어 말한 글을 넣지 않는다.
     holds: Option<u64>,
+    /// 이 입력란의 글에서 낱말을 배워도 되는지 여부.
+    learns: bool,
+    /// 말해서 넣은 글을 사용자가 이어서 고치는지 보는 일.
+    watching: Watching,
     /// 자주 쓰는 글.
     phrases: Vec<Phrase>,
     /// 이 입력란이 글 전체를 늦지 않게 알려 주는지 여부. 이번 받아쓰기에서 아직 읽어 보지 않았으면 `None`.
@@ -603,6 +609,8 @@ impl Keyboard {
             calling: None,
             called: None,
             holds: None,
+            learns: false,
+            watching: Watching::default(),
             phrases: Vec::new(),
             whole: None,
             rushed: false,
@@ -659,6 +667,7 @@ impl Keyboard {
         (self.unsure, self.unlined, self.unlined_page) = (last.unsure, last.unlined, last.unlined_page);
         (self.calling, self.called, self.holds) = (last.calling, last.called, last.holds);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
+        (self.learns, self.watching) = (last.learns, last.watching);
         self.turn.begin(uptime());
         (self.asked, self.left_out) = (last.asked, last.left_out);
         Ok(())
@@ -885,6 +894,14 @@ impl Keyboard {
         match &action {
             Action::Compose(text) => self.composing = text.to_string(),
             Action::Commit(_) | Action::Finish => self.composing.clear(),
+            _ => {}
+        }
+        match &action {
+            // 보내면 칸이 비므로 그 전에 읽는다.
+            _ if is_enter(&action) => self.look_at_fixes(env)?,
+            Action::Commit(_) | Action::Compose(_) | Action::Delete(_) | Action::Erase | Action::Paste => {
+                self.watching.touch(uptime());
+            }
             _ => {}
         }
         if action != Action::Finish {
@@ -1277,6 +1294,7 @@ impl Keyboard {
         controller().type_into(self.field);
         let first = controller().listen_for_keyboard(saved, sample);
         let since = uptime();
+        self.look_at_fixes(env)?;
         let sent = self.has_sent();
         let around = self.make_room(env).inspect_err(|_| {
             if first.is_some() {
@@ -1940,6 +1958,30 @@ impl Keyboard {
         let listening = matches!(self.scene.face(), Face::Listening { .. });
         let speaks = speaking || self.typing.as_ref().is_some_and(|typing| typing.is_hearing() || typing.is_unheard());
         if listening && !speaks { self.open_room(env) } else { Ok(None) }
+    }
+
+    /// 말해서 넣은 글을 사용자가 고쳤는지 본다. 일을 하나 마칠 때마다 부른다.
+    fn watch_fixes(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        // 주소와 이메일에는 낱말로 볼 것이 없다.
+        let learns = self.learns && self.field.style == Style::Prose;
+        let typed = self.typing.as_ref().filter(|_| learns).map_or("", |typing| typing.typed());
+        let changes = self.watching.follow(typed, uptime());
+        learn_fixes(changes);
+        if self.watching.next().is_some_and(|at| at <= uptime()) { self.look_at_fixes(env) } else { Ok(()) }
+    }
+
+    /// 고치던 글이 있으면 입력란을 읽어 둔다. 답이 늦은 앱에서는 읽지 않는다.
+    fn look_at_fixes(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        if self.watching.next().is_none() {
+            return Ok(());
+        }
+        let connection = if self.pen.rests(uptime()) { None } else { self.connection(env)? };
+        let seen = match connection.filter(|_| !self.ours) {
+            Some(connection) => env.with_local_frame(16, |env| read_whole(env, &connection))?,
+            None => None,
+        };
+        self.watching.read(seen.map(|seen| seen.text()).as_deref());
+        Ok(())
     }
 
     /// 말한 글을 정리해도 되는 입력란.
@@ -2751,6 +2793,7 @@ impl Keyboard {
         self.stop_tidying();
         self.keep();
         self.leave();
+        learn_fixes(self.watching.end());
         let typing = self.typing.take();
         if let Some(typing) = &typing {
             let kept = self.keeps_words();
@@ -2970,6 +3013,7 @@ impl Keyboard {
             self.send_now(env)?;
         }
         self.tidy(env)?;
+        self.watch_fixes(env)?;
         if typed > 0 {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
             self.check_target(env)?;
@@ -3048,7 +3092,8 @@ impl Keyboard {
     /// 길게 누르기나 파형, 다듬던 글을 확정하는 일처럼 시간이 지나야 하는 일을 예약한다.
     fn arm(&mut self) {
         let calls = self.called.or(self.calling.as_ref().map(|calling| calling.until + 1)).or(self.holds);
-        let wakes = [self.scene.wake(), self.pen.next(&self.tidying), calls].into_iter().flatten().min();
+        let wakes =
+            [self.scene.wake(), self.pen.next(&self.tidying), calls, self.watching.next()].into_iter().flatten().min();
         let Some(at) = wakes.filter(|_| !self.closed) else { return self.armed = None };
         if self.armed == Some(at) {
             return;
@@ -3141,6 +3186,7 @@ impl Keyboard {
         let kept = self.keeps_words();
         self.ours = site.package == PACKAGE;
         editor.learns &= editor.field.keeps(self.ours);
+        self.learns = editor.learns;
         // 끝 마침표는 규칙과 언어 모델이 읽는 글에서도 따로 다룬다. 끊긴 말의 뒤에 붙은 마침표를 알려 주지 않기 위해서다.
         editor.field.drops_stop = controller().view.settings().drop_stop;
         editor.field.marks = if editor.field.drops_stop { Marks::ENDS } else { Marks::default() };
@@ -3276,6 +3322,9 @@ impl Keyboard {
                 controller().abandon_typing();
             }
             controller().settle_typing();
+        }
+        if !stays {
+            learn_fixes(self.watching.end());
         }
         // 다른 칸이면 고치려고 옮긴 커서가 아니다.
         self.came_from = came_from.filter(|_| stays);
@@ -3418,6 +3467,13 @@ impl Keyboard {
 /// 음성 키보드로 듣고 있거나, 들은 것이 아직 구간이 되지 않았는지 여부.
 fn hears_typing() -> bool {
     controller().view.read(|s| s.typing() && (s.recording || s.held))
+}
+
+/// 사용자가 고친 낱말을 배우게 한다. 저장하는 동안 자판이 멈추지 않게 따로 한다.
+fn learn_fixes(changes: Vec<WordChange>) {
+    if !changes.is_empty() {
+        thread::spawn(move || controller().learn_fixes(&changes));
+    }
 }
 
 /// 클립보드에 있는 것의 종류와, 클립보드에 들어간 시각(epoch ms). 비어 있으면 `None`이다.
@@ -4113,6 +4169,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     let turning = closing != Closing::Now;
     // 닫힌 뒤에는 커서의 자리가 오지 않으므로 더 기다리지 않는다.
     with_keyboard(env, |keyboard, env| keyboard.end_placing(env));
+    with_keyboard(env, |keyboard, env| if keyboard.is_linked(env)? { keyboard.look_at_fixes(env) } else { Ok(()) });
     let (mut waits, mut seen) = (false, None);
     with_keyboard(env, |keyboard, _| {
         // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.

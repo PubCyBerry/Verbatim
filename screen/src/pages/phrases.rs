@@ -148,7 +148,7 @@ mod tests {
         screen.apply(Event::Phrases(vec![phrase("인사", &long), phrase("계좌", "1")]), Time::ZERO);
         screen.go(Act::Open(PageName::Dictionary), Time::ZERO);
         assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
-        let nodes: Vec<_> = screen.nodes()[3..7].iter().map(|placed| &placed.node).collect();
+        let nodes: Vec<_> = screen.nodes()[5..9].iter().map(|placed| &placed.node).collect();
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["자주 쓰는 글", "자주 쓰는 글 넣기", "인사", "계좌"]);
         let shown = nodes[2].value.as_deref().unwrap();

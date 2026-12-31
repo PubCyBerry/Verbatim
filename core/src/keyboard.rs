@@ -34,6 +34,7 @@ pub mod swap;
 mod swap_field_tests;
 pub mod tidying;
 pub mod trail;
+pub mod watching;
 
 use std::{collections::VecDeque, ops::Range};
 

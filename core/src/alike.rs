@@ -515,7 +515,7 @@ impl Target<'_> {
 }
 
 /// 음절이 `length`개인 말에서, 목록에 넣는 가장 먼 소리와 골라 두는 가장 먼 소리.
-fn limits(length: usize) -> (u32, u32) {
+pub(crate) fn limits(length: usize) -> (u32, u32) {
     let length = length as u32;
     match length {
         0..=1 => (0, 0),

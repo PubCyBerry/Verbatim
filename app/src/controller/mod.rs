@@ -35,6 +35,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     keyboard::{Field, Setup},
     keys::Shared,
+    lessons::{self, Lessons},
     record::{Keep, Record, Source},
     say,
     settings::{Change, Settings},
@@ -238,6 +239,7 @@ impl Controller {
         controller.show_records();
         controller.show_dictionary();
         controller.show_phrases();
+        controller.show_lessons();
         controller.pause_learning();
         controller.save_learned();
         controller.tidy_records();
@@ -549,6 +551,14 @@ impl Controller {
                 self.forget_words();
             }
             Command::ForgetWords => self.forget_words(),
+            Command::ForgetLesson { wrong, right } => self.change_lessons(|lessons| {
+                lessons.forget(&wrong, &right);
+                true
+            }),
+            Command::RestoreLesson(lesson) => self.change_lessons(|lessons| {
+                lessons.restore(lesson);
+                true
+            }),
             Command::Search(query) => {
                 self.records.lock().unwrap().asked = Some(query);
                 self.answer_search();
@@ -702,8 +712,37 @@ impl Controller {
     }
 
     fn show_learned(&self) {
-        let learned = self.learned.memory.has_words();
+        let learned = self.learned.memory.has_words() || self.learned.lessons(|lessons| !lessons.is_empty());
         self.view.update(|s| s.learned = learned);
+    }
+
+    fn show_lessons(&self) {
+        self.view.set_list(Event::Lessons(self.learned.lessons(|lessons| lessons.list().to_vec())));
+        self.show_learned();
+    }
+
+    fn change_lessons(&self, change: impl FnOnce(&mut Lessons) -> bool) {
+        let changed = self.learned.change_lessons(change);
+        changed.unwrap_or_else(|e| self.cannot_save("배운 말", "공간을 비운 뒤 다시 해 주세요", &e));
+        self.show_lessons();
+    }
+
+    /// 받아쓴 글을 사용자가 자판으로 고쳤다. 기록을 두지 않거나 설정에서 껐으면 배우지 않는다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn learn_fixes(&self, changes: &[lessons::Change]) {
+        let settings = self.view.settings();
+        if changes.is_empty() || !settings.lessons || settings.keep == Keep::Never {
+            return;
+        }
+        let known = self.records.lock().unwrap().dictionary.clone();
+        let mut noted = 0;
+        let saved = self.learned.change_lessons(|lessons| {
+            noted = changes.iter().filter(|change| lessons.note(change, &known)).count();
+            noted > 0
+        });
+        // 고친 낱말은 로그에 적지 않는다.
+        info!("Verbatim", "words fixed by hand: {} noted={noted} saved={}", changes.len(), saved.is_ok());
+        self.show_lessons();
     }
 
     /// 기록을 두지 않으면 낱말도 배우지 않는다.
@@ -713,7 +752,12 @@ impl Controller {
 
     fn forget_words(&self) {
         self.learned.memory.forget_words();
-        if self.learned.save().is_err() {
+        let forgotten = self.learned.change_lessons(|lessons| {
+            lessons.clear();
+            true
+        });
+        self.show_lessons();
+        if self.learned.save().is_err() || forgotten.is_err() {
             self.view.notice("배운 낱말을 지우지 못했습니다. 다시 지워 주세요");
         }
         self.show_learned();

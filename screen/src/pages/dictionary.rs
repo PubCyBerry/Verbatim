@@ -9,12 +9,13 @@ use verbatim_core::{
     paint::{Face, Icon, Rect, Style},
 };
 
-use super::phrases;
+use super::{lessons, phrases};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::{Page, Plan, Room, Window},
-    widgets::{Button, CAPTION, Input, Kind, LABEL, OUT, Side, Stack, Words, icon_button, text},
+    stage::Time,
+    widgets::{Button, CAPTION, Input, Kind, LABEL, Living, OUT, Side, Stack, Words, icon_button, text},
 };
 
 const HEAD: Face = Face::new(Style::Head);
@@ -23,7 +24,9 @@ const HEAD: Face = Face::new(Style::Head);
 const PAD: f32 = S4;
 
 #[derive(Default)]
-pub struct Dictionary;
+pub struct Dictionary {
+    living: Living,
+}
 
 impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
@@ -43,8 +46,13 @@ impl Page for Dictionary {
         for (i, Entry { word, heard }) in data.dictionary.iter().enumerate() {
             row("word", word, &heard.join(", "), Window::Word(Some(word.clone())), i < last, &mut stack, room);
         }
+        lessons::lay(data, &mut self.living, &mut stack, room);
         phrases::lay(data, &mut stack, room);
         Plan { name: "사전".to_owned(), ..stack.finish(room) }
+    }
+
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
+        lessons::act(name, number, data)
     }
 }
 

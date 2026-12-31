@@ -60,7 +60,7 @@ impl Confirm {
             ),
             Window::ForgetWords => (
                 "배운 낱말을 지울까요?".to_owned(),
-                "키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
+                "키보드가 제안하려고 배운 낱말과 사전의 배운 말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
                 "지우기",
                 Command::ForgetWords,
             ),

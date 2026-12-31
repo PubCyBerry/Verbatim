@@ -6,6 +6,7 @@ use crate::{
     compare::Compare,
     dictionary::Entry,
     haptic::Haptic,
+    lessons::Lesson,
     moves::Reach,
     phrases::Phrase,
     play::Play,
@@ -59,6 +60,13 @@ pub enum Command {
     ClearRecords,
     /// 음성 키보드의 자판이 배운 낱말을 모두 지운다.
     ForgetWords,
+    /// 사용자가 고친 낱말에서 배운 말 하나를 잊는다.
+    ForgetLesson {
+        wrong: String,
+        right: String,
+    },
+    /// 잊은 것을 되돌린다.
+    RestoreLesson(Lesson),
     /// 글에 이 말이 들어 있는 기록을 찾는다. [`Event::Found`]로 답한다.
     Search(String),
     /// 화자에게 이름을 붙인다. 이름이 비어 있으면 붙인 이름을 지운다.
@@ -238,6 +246,8 @@ pub enum Event {
     /// 찾은 기록의 번호.
     Found(Vec<u64>),
     Dictionary(Vec<Entry>),
+    /// 사용자가 고친 낱말에서 배운 말. 새로 배운 것부터 있다.
+    Lessons(Vec<Lesson>),
     /// 자주 쓰는 글.
     Phrases(Vec<Phrase>),
     /// 잠깐 보여 주는 알림.
