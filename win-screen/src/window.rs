@@ -226,6 +226,8 @@ impl Surface {
 /// 창의 스레드가 갖고 있는 것.
 struct State {
     window: HWND,
+    /// 1 dp의 px. 창이 있는 모니터를 따른다.
+    density: f32,
     notes: Notes,
     receiver: mpsc::Receiver<Note>,
     screen: Screen,
@@ -259,13 +261,8 @@ impl State {
         self.since.elapsed()
     }
 
-    fn density(&self) -> f32 {
-        // SAFETY: 창이 열려 있는 동안에만 부른다.
-        unsafe { GetDpiForWindow(self.window) as f32 / PLAIN }
-    }
-
     fn fit(&self) -> Fit {
-        Fit { family: self.family.clone(), scale: self.density() * self.taste.text }
+        Fit { family: self.family.clone(), scale: self.density * self.taste.text }
     }
 
     fn shape(&self) -> Shape {
@@ -275,7 +272,7 @@ impl State {
         Shape {
             width: (room.right - room.left).max(1) as f32,
             height: (room.bottom - room.top).max(1) as f32,
-            density: self.density(),
+            density: self.density,
             insets: [0.0; 4],
             typing: false,
             dark: self.taste.dark,
@@ -309,7 +306,7 @@ impl State {
     fn frame(&mut self, later: &mut Vec<Later>) {
         let fit = self.fit();
         if self.surface.is_none() {
-            self.surface = Surface::new(self.window, &fit, self.density()).ok();
+            self.surface = Surface::new(self.window, &fit, self.density).ok();
         }
         let now = self.now();
         let Some(surface) = &mut self.surface else {
@@ -436,7 +433,7 @@ impl State {
             WM_MOUSEWHEEL => {
                 let notches = f32::from((first.0 >> 16) as i16) / WHEEL_DELTA as f32;
                 let now = self.now();
-                self.screen.wheel(-notches * NOTCH * self.density(), now);
+                self.screen.wheel(-notches * NOTCH * self.density, now);
                 self.next = Next::Vsync;
             }
             WM_KEYDOWN => {
@@ -502,11 +499,17 @@ extern "system" fn procedure(window: HWND, message: u32, first: WPARAM, second: 
                     POINT { x: (LEAST.0 * density).round() as i32, y: (LEAST.1 * density).round() as i32 };
                 return LRESULT(0);
             }
-            // 배율이 다른 모니터로 옮겼다. Windows가 권하는 크기로 바꾸면 `WM_SIZE`가 온다.
+            // 배율이 다른 모니터로 옮겼다. Windows가 권하는 크기로 바꾼다.
             WM_DPICHANGED => {
+                with(|state, _| state.density = f32::from(first.0 as u16) / PLAIN);
                 let RECT { left, top, right, bottom } = *(second.0 as *const RECT);
                 let still = SWP_NOZORDER | SWP_NOACTIVATE;
                 let _ = SetWindowPos(window, None, left, top, right - left, bottom - top, still);
+                // 배율만 다르고 크기가 같으면 `WM_SIZE`가 오지 않는다.
+                with(|state, later| {
+                    state.reshape();
+                    state.frame(later);
+                });
                 return LRESULT(0);
             }
             WM_DESTROY => {
@@ -573,6 +576,8 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
     };
     let mut state = State {
         window,
+        // SAFETY: 위에서 만든 창이다.
+        density: unsafe { GetDpiForWindow(window) } as f32 / PLAIN,
         notes: notes.clone(),
         receiver,
         screen: Screen::new(Box::new(WindowsCalendar), shape),

@@ -27,7 +27,7 @@ use windows::{
             Threading::GetCurrentProcess,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetClientRect, PostMessageW, SetWindowPos, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            FindWindowW, GetClientRect, GetWindowRect, PostMessageW, SendMessageW, SetWindowPos, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
             WM_MOUSEWHEEL,
         },
     },
@@ -244,4 +244,26 @@ fn closing_the_window_gives_its_memory_back() {
     let after = memory();
     println!("before {before:.1} MB, open {most:.1} MB, after {after:.1} MB");
     assert!(after - before < 8.0, "{before} MB became {after} MB");
+}
+
+#[test]
+#[ignore = "shows a window"]
+fn a_monitor_with_another_scale_redraws_a_window_of_the_same_size() {
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shown = Shown::open();
+    let (before, size) = (shown.settle(), shown.size());
+    let send = |dpi: usize| unsafe {
+        let mut place = RECT::default();
+        GetWindowRect(shown.handle, &mut place).unwrap();
+        SendMessageW(shown.handle, WM_DPICHANGED, Some(WPARAM(dpi << 16 | dpi)), Some(LPARAM(&raw const place as isize)));
+    };
+    let own = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shown.handle) } as usize;
+    send(own * 3 / 2);
+    let larger = shown.settle();
+    assert_eq!(shown.size(), size);
+    assert!(changed(&before, &larger) > 0.02, "the old scale stayed");
+    // 되돌아오면 처음과 같다.
+    send(own);
+    assert!(changed(&before, &shown.settle()) < 0.001, "the first scale did not come back");
+    shown.close();
 }
