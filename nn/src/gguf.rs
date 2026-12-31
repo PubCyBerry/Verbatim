@@ -457,6 +457,30 @@ impl Gguf {
         self.values.get(key).ok_or_else(|| format!("missing metadata: {key}").into())
     }
 
+    /// 가중치를 모두 읽기 전에 부르면 파일을 디스크에서 한꺼번에 읽어 온다. Windows는 page를 만질 때마다 조금씩 읽어, 부르지 않으면 큰
+    /// 모델을 여는 데 몇 배 오래 걸린다. 다 읽은 뒤에는 [`give_back`](Self::give_back)을 부른다.
+    ///
+    /// 남은 메모리가 파일보다 적으면 읽어 둔 것이 쓰기 전에 밀려나므로 아무 일도 하지 않는다.
+    #[cfg(windows)]
+    pub fn read_ahead(&self, pool: &mut Pool) {
+        if fits(self.map.len(), free_memory()) {
+            read_ahead(&self.map, pool);
+        }
+    }
+
+    /// 파일에서 읽은 부분을 프로세스의 메모리에서 뺀다. 2 GB에 0.4초쯤 걸리므로 배경에서 하고 기다리지 않는다.
+    #[cfg(windows)]
+    pub fn give_back(&self) {
+        let map = self.map.clone();
+        let work = move || {
+            // 잠그지 않은 page에 부르면 프로세스의 메모리에서 빼고, 잠그지 않았다는 오류를 돌려준다.
+            // SAFETY: 범위는 연결해 둔 파일이고 버린 page는 다음에 읽을 때 돌아온다.
+            _ = unsafe { windows::Win32::System::Memory::VirtualUnlock(map.as_ptr().cast(), map.len()) };
+        };
+        // 스레드를 만들지 못하면 메모리를 늦게 돌려줄 뿐이다.
+        _ = std::thread::Builder::new().name("give-back".to_owned()).spawn(work);
+    }
+
     pub fn size(&self, key: &str) -> Result<usize> {
         match self.value(key)? {
             Value::U64(value) => Ok(usize::try_from(*value)?),
@@ -705,11 +729,50 @@ fn source(kind: Kind, bytes: &[u8]) -> Option<Source<'_>> {
     })
 }
 
+/// 다른 프로그램을 밀어내지 않고 쓸 수 있는 물리 메모리. 알 수 없으면 0이다.
+#[cfg(windows)]
+fn free_memory() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: 구조체의 크기를 적어 넘긴다.
+    match unsafe { GlobalMemoryStatusEx(&mut status) } {
+        Ok(()) => status.ullAvailPhys,
+        Err(_) => 0,
+    }
+}
+
+/// 크기가 `len`인 파일을 모두 읽어 두어도 되는지 본다.
+#[cfg(windows)]
+fn fits(len: usize, free: u64) -> bool {
+    free > len as u64
+}
+
+/// 파일 전체를 프로세스의 메모리에 올려 둔다.
+#[cfg(windows)]
+fn read_ahead(map: &Mmap, pool: &mut Pool) {
+    use windows::Win32::System::{
+        Memory::{PrefetchVirtualMemory, WIN32_MEMORY_RANGE_ENTRY},
+        Threading::GetCurrentProcess,
+    };
+    const PAGE: usize = 4096;
+    let all = WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: map.as_ptr().cast_mut().cast(), NumberOfBytes: map.len() };
+    // 먼저 디스크에서 한꺼번에 읽게 한다. 실패해도 아래에서 읽으므로 느려질 뿐이다.
+    // SAFETY: 범위는 연결해 둔 파일이다.
+    _ = unsafe { PrefetchVirtualMemory(GetCurrentProcess(), &[all], 0) };
+    // 읽어 둔 page를 차례로 만져 프로세스의 메모리에 잇는다.
+    pool.run(&|worker| {
+        for pages in worker.chunks(map.len().div_ceil(PAGE), 256) {
+            std::hint::black_box(pages.fold(0, |all, page| all ^ map[page * PAGE]));
+        }
+    });
+}
+
 /// 파일에서 읽은 부분을 프로세스의 메모리에서 뺀다.
 pub(crate) fn release(map: &Mmap) {
     // SAFETY: 파일을 읽기 전용으로 연결했으므로 버린 page는 다음에 읽을 때 같은 내용으로 돌아온다.
     #[cfg(unix)]
     let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+    // Windows에서는 page의 수만큼 걸려 자주 부를 수 없다. `Gguf::give_back`을 따로 부른다.
     #[cfg(not(unix))]
     let _ = map;
 }
@@ -794,6 +857,27 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_larger_than_the_free_memory_is_not_read_ahead() {
+        assert!(fits(2 << 30, 3 << 30));
+        assert!(!fits(3 << 30, 2 << 30));
+        // 얼마나 남았는지 모르면 읽지 않는다.
+        assert!(!fits(1, 0));
+        assert!(free_memory() > 0);
+    }
+
+    /// 미리 읽거나 메모리에서 빼도 내용은 그대로다.
+    #[cfg(windows)]
+    #[test]
+    fn reading_ahead_and_giving_back_keep_the_contents() {
+        let gguf = open(&file(), "ahead").unwrap();
+        let before = gguf.map.to_vec();
+        gguf.read_ahead(&mut Pool::new(2));
+        gguf.give_back();
+        assert_eq!(before, gguf.map[..]);
+    }
 
     fn text(out: &mut Vec<u8>, value: &str) {
         out.extend((value.len() as u64).to_le_bytes());

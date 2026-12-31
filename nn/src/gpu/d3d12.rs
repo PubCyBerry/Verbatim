@@ -41,7 +41,13 @@ const START: usize = 1 << 29;
 /// 아무리 작은 계산도 이만큼의 일로 센다. 계산을 시작하고 앞의 계산을 기다리는 시간이다.
 const LEAST: usize = 1 << 22;
 /// list 하나에 담는, GPU로 옮길 바이트의 한도.
-const MOST_UPLOAD: usize = 64 << 20;
+const MOST_UPLOAD: usize = 32 << 20;
+/// GPU로 옮길 값을 담아 두는 메모리의 한도. 넘으면 앞의 것을 옮기기를 기다려 다시 쓴다.
+const MOST_STAGING: usize = 128 << 20;
+/// 모델을 다 연 뒤에도 남겨 두는, CPU가 쓰는 버퍼의 크기의 한도.
+const MOST_SPARE: usize = 8 << 20;
+/// 여러 가중치가 나눠 쓰는 메모리의 크기.
+const BLOCK: usize = 64 << 20;
 /// 이만큼까지 옮긴 list는 계산한 시간만 걸린 것으로 본다.
 const LITTLE_UPLOAD: usize = 1 << 20;
 /// 답을 기다리는 시간. Windows는 2초 동안 답이 없는 GPU를 다시 시작하므로 이보다 길면 돌아오지 않는다.
@@ -104,7 +110,11 @@ fn inspect(inner: IDXGIAdapter1) -> Result<(Adapter, ID3D12Device)> {
 /// GPU나 CPU가 읽고 쓰는 메모리.
 pub struct Buffer {
     resource: ID3D12Resource,
+    /// `resource`에서 시작하는 자리. 가중치가 아니면 0이다.
+    start: usize,
     len: usize,
+    /// shader가 쓸 수 있는지 여부.
+    writable: bool,
 }
 
 // SAFETY: Direct3D 12의 resource는 어느 스레드에서나 부를 수 있다.
@@ -121,6 +131,8 @@ struct List {
     /// 담은 계산의 크기의 합.
     work: usize,
     uploaded: usize,
+    /// GPU로 옮길 값이 든 버퍼. list가 끝나면 다시 쓴다.
+    staging: Vec<Buffer>,
 }
 
 pub struct D3d12 {
@@ -136,6 +148,10 @@ pub struct D3d12 {
     event: HANDLE,
     last: u64,
     lists: Vec<List>,
+    /// CPU가 적는 버퍼와 읽는 버퍼 가운데 지금 쓰지 않는 것. 만드는 시간이 옮기는 시간보다 길어서 다시 쓴다.
+    spare: [Vec<Buffer>; 2],
+    /// 가중치를 이어서 둘 메모리와 다음 자리.
+    block: Option<(ID3D12Resource, usize)>,
     now: usize,
     open: bool,
     /// list 하나에 담을 일의 크기.
@@ -176,7 +192,15 @@ impl D3d12 {
             let lists = (0..LISTS)
                 .map(|_| {
                     let allocator = device.CreateCommandAllocator(kind)?;
-                    Ok(List { allocator, value: 0, used: HashMap::new(), runs: 0, work: 0, uploaded: 0 })
+                    Ok(List {
+                        allocator,
+                        value: 0,
+                        used: HashMap::new(),
+                        runs: 0,
+                        work: 0,
+                        uploaded: 0,
+                        staging: Vec::new(),
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
             let commands: ID3D12GraphicsCommandList = device.CreateCommandList(0, kind, &lists[0].allocator, None)?;
@@ -194,6 +218,8 @@ impl D3d12 {
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 last: 0,
                 lists,
+                spare: Default::default(),
+                block: None,
                 now: 0,
                 open: false,
                 most: START,
@@ -237,6 +263,7 @@ impl D3d12 {
         }
         let list = &mut self.lists[self.now];
         list.used.clear();
+        self.spare[0].append(&mut list.staging);
         (list.runs, list.work, list.uploaded) = (0, 0, 0);
         // SAFETY: 이 allocator의 명령은 위에서 끝난 것을 확인했다.
         unsafe {
@@ -268,9 +295,40 @@ impl D3d12 {
     fn release(&mut self) {
         // SAFETY: 값을 읽기만 한다.
         let done = unsafe { self.fence.GetCompletedValue() };
-        for list in self.lists.iter_mut().filter(|list| list.value <= done) {
+        // 지금 모으는 list의 값은 앞서 그 자리를 쓴 list의 것이다.
+        let collecting = self.open.then_some(self.now);
+        for (index, list) in self.lists.iter_mut().enumerate() {
+            if Some(index) == collecting || list.value > done {
+                continue;
+            }
             list.used.clear();
+            self.spare[0].append(&mut list.staging);
         }
+    }
+
+    /// CPU가 쓰는 버퍼를 꺼낸다. `kind`는 [`spare`](Self::spare)의 자리다.
+    fn staging(&mut self, kind: usize, len: usize) -> Result<Buffer> {
+        self.release();
+        let waiting = |lists: &[List]| lists.iter().flat_map(|list| &list.staging).map(|b| b.len).sum::<usize>();
+        while kind == 0 && waiting(&self.lists) + len > MOST_STAGING {
+            self.submit()?;
+            let first = self.lists.iter().filter(|list| !list.staging.is_empty()).map(|list| list.value).min();
+            let Some(first) = first else { break };
+            self.wait(first)?;
+            self.release();
+        }
+        let spare = &mut self.spare[kind];
+        // 큰 버퍼를 작은 일에 쓰면 큰 일을 할 때 또 만들게 되므로 맞는 것 가운데 가장 작은 것을 쓴다.
+        let fits = spare.iter().enumerate().filter(|(_, buffer)| buffer.len >= len);
+        if let Some((at, _)) = fits.min_by_key(|(_, buffer)| buffer.len) {
+            return Ok(spare.swap_remove(at));
+        }
+        // 모자란 것은 앞으로도 쓰지 못하므로 버리고 넉넉히 만든다.
+        if spare.iter().map(|buffer| buffer.len).sum::<usize>() + len > MOST_STAGING {
+            spare.clear();
+        }
+        let kind = [D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_TYPE_READBACK][kind];
+        buffer(&self.device, len.next_power_of_two().max(1 << 16), kind)
     }
 
     /// 모은 명령을 GPU에 넘긴다.
@@ -369,6 +427,23 @@ impl Gpu for D3d12 {
         buffer(&self.device, bytes, D3D12_HEAP_TYPE_DEFAULT)
     }
 
+    fn weights(&mut self, bytes: usize) -> Result<Buffer> {
+        let size = bytes.max(1).next_multiple_of(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize);
+        let (resource, start) = match &mut self.block {
+            Some((resource, next)) if *next + size <= BLOCK => {
+                let start = *next;
+                *next += size;
+                (resource.clone(), start)
+            }
+            block => {
+                let made = memory(&self.device, size.max(BLOCK), D3D12_HEAP_TYPE_DEFAULT, false)?;
+                *block = Some((made.clone(), size));
+                (made, 0)
+            }
+        };
+        Ok(Buffer { resource, start, len: bytes, writable: false })
+    }
+
     fn len(&self, buffer: &Buffer) -> usize {
         buffer.len
     }
@@ -378,14 +453,14 @@ impl Gpu for D3d12 {
         if len == 0 {
             return Ok(());
         }
+        let from = self.staging(0, len)?;
         self.begin()?;
-        let from = buffer(&self.device, len, D3D12_HEAP_TYPE_UPLOAD)?;
         from.store(len, write)?;
         self.prepare(&to.resource, D3D12_RESOURCE_STATE_COPY_DEST);
         // SAFETY: 두 범위가 버퍼 안에 있다.
-        unsafe { self.commands.CopyBufferRegion(&to.resource, at as u64, &from.resource, 0, len as u64) };
+        unsafe { self.commands.CopyBufferRegion(&to.resource, (to.start + at) as u64, &from.resource, 0, len as u64) };
         let list = &mut self.lists[self.now];
-        list.used.insert(from.resource.as_raw(), (from.resource, D3D12_RESOURCE_STATE_GENERIC_READ));
+        list.staging.push(from);
         list.uploaded += len;
         if list.uploaded >= MOST_UPLOAD { self.submit() } else { Ok(()) }
     }
@@ -404,6 +479,9 @@ impl Gpu for D3d12 {
         }
         if groups.iter().any(|&count| count > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) {
             return Err("too many thread groups".into());
+        }
+        if writes.iter().any(|to| !to.writable) {
+            return Err("a shader cannot write to weights".into());
         }
         let is_same = |a: &&Buffer, b: &&Buffer| a.resource == b.resource;
         if writes.iter().enumerate().any(|(i, to)| reads.iter().chain(&writes[..i]).any(|from| is_same(to, from))) {
@@ -424,10 +502,10 @@ impl Gpu for D3d12 {
             self.commands.SetPipelineState(&pipeline);
             self.commands.SetComputeRoot32BitConstants(0, numbers.len() as u32, numbers.as_ptr().cast(), 0);
             for (i, x) in (1..).zip(reads) {
-                self.commands.SetComputeRootShaderResourceView(i, x.resource.GetGPUVirtualAddress());
+                self.commands.SetComputeRootShaderResourceView(i, x.address());
             }
             for (i, x) in (1 + READS as u32..).zip(writes) {
-                self.commands.SetComputeRootUnorderedAccessView(i, x.resource.GetGPUVirtualAddress());
+                self.commands.SetComputeRootUnorderedAccessView(i, x.address());
             }
             self.commands.Dispatch(groups[0], groups[1], 1);
         }
@@ -445,6 +523,8 @@ impl Gpu for D3d12 {
         self.submit()?;
         self.wait(self.last)?;
         self.release();
+        self.block = None;
+        self.spare.iter_mut().for_each(|spare| spare.retain(|buffer| buffer.len <= MOST_SPARE));
         Ok(())
     }
 
@@ -453,16 +533,19 @@ impl Gpu for D3d12 {
         if to.is_empty() {
             return Ok(());
         }
+        let back = self.staging(1, to.len())?;
         self.begin()?;
-        let back = buffer(&self.device, to.len(), D3D12_HEAP_TYPE_READBACK)?;
         self.prepare(&from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
         // SAFETY: 두 범위가 버퍼 안에 있고, `back`은 아래에서 끝나기를 기다릴 때까지 살아 있다.
-        unsafe { self.commands.CopyBufferRegion(&back.resource, 0, &from.resource, at as u64, to.len() as u64) };
+        unsafe {
+            self.commands.CopyBufferRegion(&back.resource, 0, &from.resource, (from.start + at) as u64, to.len() as u64)
+        };
         let kept = (back.resource.clone(), D3D12_RESOURCE_STATE_COPY_DEST);
         self.lists[self.now].used.insert(back.resource.as_raw(), kept);
         self.submit()?;
         self.wait(self.last)?;
         back.load(0, to)?;
+        self.spare[1].push(back);
         self.release();
         Ok(())
     }
@@ -502,6 +585,11 @@ fn next_size(most: usize, work: usize, taken: f64) -> usize {
 }
 
 impl Buffer {
+    fn address(&self) -> u64 {
+        // SAFETY: 묻기만 한다.
+        (unsafe { self.resource.GetGPUVirtualAddress() }) + self.start as u64
+    }
+
     fn check(&self, at: usize, len: usize) -> Result<()> {
         match at.checked_add(len) {
             Some(end) if end <= self.len => Ok(()),
@@ -590,10 +678,17 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
 }
 
 fn buffer(device: &ID3D12Device, len: usize, heap: D3D12_HEAP_TYPE) -> Result<Buffer> {
+    let writable = heap == D3D12_HEAP_TYPE_DEFAULT;
+    Ok(Buffer { resource: memory(device, len, heap, writable)?, start: 0, len, writable })
+}
+
+/// `writable`이면 shader가 쓸 수 있다. 그러면 Windows가 그래픽 메모리에 먼저 남기는 것이 되므로 필요한 것만 그렇게 만든다.
+fn memory(device: &ID3D12Device, len: usize, heap: D3D12_HEAP_TYPE, writable: bool) -> Result<ID3D12Resource> {
     let (flags, state) = match heap {
         D3D12_HEAP_TYPE_UPLOAD => (D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
         D3D12_HEAP_TYPE_READBACK => (D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST),
-        _ => (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+        _ if writable => (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+        _ => (D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON),
     };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -612,7 +707,7 @@ fn buffer(device: &ID3D12Device, len: usize, heap: D3D12_HEAP_TYPE) -> Result<Bu
     let mut resource = None;
     // SAFETY: 구조체는 부르는 동안 살아 있다.
     unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource)? };
-    Ok(Buffer { resource: resource.ok_or("no buffer")?, len })
+    Ok(resource.ok_or("no buffer")?)
 }
 
 #[cfg(test)]

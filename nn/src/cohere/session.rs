@@ -252,6 +252,8 @@ impl Session {
         }
         self.gguf.release();
         self.gguf.release_packed();
+        #[cfg(windows)]
+        self.gguf.give_back();
     }
 
     /// 항목마다 차지하는 바이트.
@@ -308,7 +310,9 @@ impl Session {
         }
         let started = Instant::now();
         self.decoder.start(&mut self.pools.many, &mut self.output.encoded)?;
-        self.windows.1[index] = Some(self.scores_of(prompt, candidates));
+        let scores = self.scores_of(prompt, candidates);
+        self.decoder.check()?;
+        self.windows.1[index] = Some(scores);
         times.decoder += started.elapsed();
         Ok(true)
     }
