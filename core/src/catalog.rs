@@ -627,7 +627,7 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "TelegramMessenger/TinyASR",
-    word_timestamps: false,
+    word_timestamps: true,
     language_scores: false,
     language_split: false,
     fixed_cost: false,

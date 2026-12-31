@@ -137,7 +137,9 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 
 Cohere Transcribe 2와 Cohere Transcribe 2 Nano는 단어마다 발화가 시작한 시각과 끝난 시각을 직접 냅니다(10 ms 단위, 모델에 포함된 CTC head로 정렬). 확정된 글을 누르면 그 구간의 단어별 시각이 나옵니다. 시각은 구간의 시작을 0으로 센 초입니다.
 
-Qwen3-ASR, Whisper large-v3-turbo, TinyASR로는 단어 타임스탬프를 구하지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
+TinyASR도 직접 냅니다(40 ms 단위). 단어가 끝난 시각은 모델이 내지 않아 어림한 값입니다.
+
+Qwen3-ASR과 Whisper large-v3-turbo로는 단어 타임스탬프를 구하지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
 
 ```mermaid
 flowchart LR
