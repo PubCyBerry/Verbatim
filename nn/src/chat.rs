@@ -224,23 +224,40 @@ impl Chat {
         };
         let mut pools = Pools::with_few(threads, SINGLE.min(cores()));
         gguf.check(&mut pools.many)?;
-        let Opened { model, format } = open(&gguf, &mut pools.many)?;
+        let opened = open(&gguf, &mut pools.many)?;
         gguf.release();
+        Ok(Self::new(gguf, pools, opened))
+    }
+
+    /// GPU에서 실행하도록 연다. 지금은 Gemma 4만 된다. GPU가 도중에 실패하면 CPU가 이어받는다.
+    ///
+    /// 지시문을 다시 읽는 편이 빨라 상태를 파일로 남기지 않는다.
+    #[cfg(windows)]
+    pub fn open_on_gpu(path: &Path, threads: usize, adapter: &crate::gpu::Adapter) -> Result<Self> {
+        let gguf = Gguf::open(path)?;
+        let name = gguf.text("general.architecture")?;
+        if name != gemma4::ARCHITECTURE {
+            return Err(format!("{name} does not run on a GPU").into());
+        }
+        let mut pools = Pools::with_few(threads, SINGLE.min(cores()));
+        gguf.check(&mut pools.many)?;
+        let gpu = crate::gpu::D3d12::new(adapter)?;
+        let opened = gemma4::open_on_gpu(gpu, &gguf, path, &mut pools.many)?;
+        gguf.give_back();
+        Ok(Self::new(gguf, pools, opened))
+    }
+
+    /// GPU에서 실행하는지 여부. GPU로 열었어도 실패해 CPU가 이어받은 뒤로는 false다.
+    pub fn on_gpu(&self) -> bool {
+        self.model.on_gpu()
+    }
+
+    fn new(gguf: Gguf, pools: Pools, Opened { model, format }: Opened) -> Self {
         let is_word = |c| matches!(major_class(c), b'L' | b'N');
         let is_mark = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(is_word));
         let marks = (0..format.vocab() as u32).map(|token| is_mark(format.bytes(token))).collect();
         let shapes = Shapes::new(|text| format.encode(text));
-        Ok(Self {
-            gguf,
-            pools,
-            model,
-            format,
-            fixed: Vec::new(),
-            fed: Vec::new(),
-            marks,
-            shapes,
-            cost: Cost::default(),
-        })
+        Self { gguf, pools, model, format, fixed: Vec::new(), fed: Vec::new(), marks, shapes, cost: Cost::default() }
     }
 
     /// 도구와 시험에서 쓴다. `dir`이 있으면 거기에 만든 파일로 열고, 없으면 만들면서 연다. 같은 폴더에는 언제나 같은 모델을 둔다.
@@ -382,7 +399,8 @@ impl Chat {
         out.times.answering = started.elapsed();
         out.tokens.answering = answer.tokens.len();
         out.passes += answer.passes;
-        Ok(out)
+        // 쓰다가 만 답을 다 쓴 것으로 보지 않게 한다.
+        self.model.take_error().map_or(Ok(out), Err)
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 가중치는 남고, 앞부분은 다음에 답할 때 다시 읽는다.

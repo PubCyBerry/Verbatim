@@ -1,7 +1,7 @@
 //! 언어 모델로 글을 고치는 데 걸리는 시간을 잰다.
 //!
 //! ```text
-//! chat <model.gguf> <threads> <생각할 토큰 수> [반복 횟수] [가중치를 둘 폴더]
+//! chat <model.gguf> <threads> <생각할 토큰 수> [반복 횟수] [가중치를 둘 폴더 | gpu:번호]
 //! ```
 
 use std::{env, path::Path, time::Instant};
@@ -37,7 +37,11 @@ fn main() -> Result<()> {
     let thinking = Some(thinking.parse()?).filter(|&tokens: &usize| tokens > 0);
     let rounds = rest.first().map_or(Ok(3), |rounds| rounds.parse())?;
     let started = Instant::now();
-    let mut chat = Chat::open_in(Path::new(model), threads.parse()?, rest.get(1).map(Path::new))?;
+    let place = rest.get(1).map(String::as_str);
+    let mut chat = match place.and_then(|place| place.strip_prefix("gpu:")) {
+        Some(number) => on_gpu(Path::new(model), threads.parse()?, number.parse()?)?,
+        None => Chat::open_in(Path::new(model), threads.parse()?, place.map(Path::new))?,
+    };
     println!("open: {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
     if let Some(unsaved) = chat.unsaved() {
         let started = Instant::now();
@@ -81,4 +85,15 @@ fn main() -> Result<()> {
     }
     chat.memory().iter().for_each(|(name, bytes)| println!("{name}: {} MB", bytes / 1_000_000));
     Ok(())
+}
+
+#[cfg(windows)]
+fn on_gpu(model: &Path, threads: usize, number: usize) -> Result<Chat> {
+    let found = verbatim_nn::gpu::adapters()?;
+    Chat::open_on_gpu(model, threads, found.get(number).ok_or("no such GPU")?)
+}
+
+#[cfg(not(windows))]
+fn on_gpu(_: &Path, _: usize, _: usize) -> Result<Chat> {
+    Err("GPUs are only used on Windows".into())
 }

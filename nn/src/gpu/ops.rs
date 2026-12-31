@@ -5,8 +5,10 @@ use crate::Result;
 
 /// `NONE`이면 bias를 더하지 않는다. `common.hlsli`와 같다.
 const NONE: u32 = u32::MAX;
-/// `attend.hlsl`이 한 번에 읽는 프레임 수의 한도.
-pub const LONGEST: usize = 1024;
+/// `attend.hlsl`이 한 번에 읽는 key의 수의 한도. query를 네 개씩 할 때와 하나씩 할 때다.
+pub const LONGEST: [usize; 2] = [1024, 6400];
+/// head 하나의 크기의 한도.
+const WIDEST: usize = 512;
 
 /// 정규화의 가중치와 bias처럼 작은 값을 모두 모아 둔 버퍼의 한 자리.
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +89,17 @@ pub struct Heads {
     pub width: usize,
 }
 
+/// 두 절반 가운데 하나를 다른 하나로 조절하는 방법.
+#[derive(Clone, Copy, Debug)]
+pub enum Gate {
+    /// 앞 * sigmoid(뒤)
+    Glu = 0,
+    /// silu(앞) * 뒤
+    Swiglu = 1,
+    /// gelu(앞) * 뒤. gelu는 tanh로 근사한 것이다.
+    Geglu = 2,
+}
+
 /// 줄마다 이어 붙인 값 가운데 `from`부터.
 pub struct Columns<'a, G: Gpu> {
     pub data: &'a G::Buffer,
@@ -129,6 +142,10 @@ pub struct Reads {
     pub share: usize,
     /// 첫 query의 위치. 있으면 query는 자기 위치까지만 읽는다.
     pub position: Option<usize>,
+    /// `position`이 있을 때, 자기 위치까지 세어 읽는 key의 수의 한도.
+    pub window: Option<usize>,
+    /// 비율을 구하기 전에 점수에 곱하는 값.
+    pub scale: f32,
 }
 
 impl<G: Gpu> Ops<'_, G> {
@@ -146,25 +163,31 @@ impl<G: Gpu> Ops<'_, G> {
 
     /// `out[rows][width]`에 정규화한 `x`를 쓴다.
     pub fn norm(&mut self, x: &G::Buffer, out: &G::Buffer, rows: usize, weight: Place, eps: f32) -> Result<()> {
+        self.norm_from(x, 0, out, rows, weight, eps)
+    }
+
+    /// [`norm`](Self::norm)과 같고 `x`의 `from`번째 줄부터 읽는다. `out`에는 처음부터 쓴다.
+    pub fn norm_from(
+        &mut self,
+        x: &G::Buffer,
+        from: usize,
+        out: &G::Buffer,
+        rows: usize,
+        weight: Place,
+        eps: f32,
+    ) -> Result<()> {
         let width = weight.len;
-        self.check(width, &[(x, rows * width), (out, rows * width)])?;
-        let numbers = [width as u32, weight.at, eps.to_bits()];
+        self.check(width, &[(x, (from + rows) * width), (out, rows * width)])?;
+        let numbers = [width as u32, weight.at, eps.to_bits(), from as u32];
         self.gpu.run(Shader::Norm, rows * width * 2, &numbers, &[x, self.floats], &[out], [rows as u32, 1])
     }
 
     /// `x[rows][2 * width]`에 bias를 더하고 두 절반을 합친 `out[rows][width]`를 쓴다.
-    pub fn gate(
-        &mut self,
-        x: &G::Buffer,
-        out: &G::Buffer,
-        size: Size,
-        bias: Option<Place>,
-        swiglu: bool,
-    ) -> Result<()> {
+    pub fn gate(&mut self, x: &G::Buffer, out: &G::Buffer, size: Size, bias: Option<Place>, kind: Gate) -> Result<()> {
         let Size { rows, width } = size;
         self.check(width, &[(x, rows * 2 * width), (out, rows * width)])?;
         let bias = bias.map_or(Ok(NONE), |bias| Self::placed(bias, 2 * width))?;
-        let numbers = [width as u32, bias, swiglu.into()];
+        let numbers = [width as u32, bias, kind as u32];
         self.gpu.run(
             Shader::Gate,
             rows * width * 8,
@@ -178,7 +201,12 @@ impl<G: Gpu> Ops<'_, G> {
     /// `to += scale * (x + bias)`
     pub fn add(&mut self, x: &G::Buffer, to: &G::Buffer, size: Size, bias: Option<Place>, scale: f32) -> Result<()> {
         let bias = bias.map_or(Ok(NONE), |bias| Self::placed(bias, size.width))?;
-        self.sum(x, to, [size.rows, size.width], [bias, scale.to_bits(), 1, 0])
+        self.sum(x, to, [size.rows, size.width], [bias, scale.to_bits(), 1f32.to_bits(), 0])
+    }
+
+    /// `to = scale * (to + x)`
+    pub fn accumulate(&mut self, x: &G::Buffer, to: &G::Buffer, size: Size, scale: f32) -> Result<()> {
+        self.sum(x, to, [size.rows, size.width], [NONE, scale.to_bits(), scale.to_bits(), 0])
     }
 
     /// `out = x + bias`, `silu`면 `out = silu(x + bias)`
@@ -212,7 +240,7 @@ impl<G: Gpu> Ops<'_, G> {
         let turns = how.turns.map(|(turns, position)| (turns, (position + h.count) * h.width));
         self.check(h.width / 2, &[(x.data, h.count * x.stride), (out, to.end(h.heads, h.width))])?;
         self.check(4, turns.as_slice())?;
-        if h.width > 256 || end > x.stride || to.first + h.count > to.room {
+        if h.width > WIDEST || end > x.stride || to.first + h.count > to.room {
             return Err("the attention is too large".into());
         }
         let (norm, eps) = match how.norm {
@@ -246,22 +274,58 @@ impl<G: Gpu> Ops<'_, G> {
         let all = h.count * h.heads * h.width;
         let rows = |at| Rows { at, room: r.room, first: 0 }.end(h.heads / r.share, h.width);
         self.check(h.width, &[(queries, all), (out, all), (state, rows(r.keys)), (state, rows(r.values))])?;
-        if r.length > LONGEST.min(r.room) || h.width > 256 || !h.heads.is_multiple_of(r.share) {
+        // 어느 query도 읽지 않는 앞의 key는 shader가 건너뛴다.
+        let window = r.window.filter(|_| r.position.is_some());
+        let start = r.position.zip(window).map_or(0, |(position, window)| (position + 1).saturating_sub(window));
+        let span = r.length.saturating_sub(start);
+        // 하나뿐이면 네 개씩 하는 것이 같은 일을 네 번 한다.
+        let (shader, lanes) =
+            if h.count > 1 && span <= LONGEST[0] { (Shader::Attend4, 4) } else { (Shader::Attend1, 1) };
+        if span > LONGEST[1] || r.length > r.room || h.width > WIDEST || !h.heads.is_multiple_of(r.share) {
             return Err("the attention is too large".into());
         }
         let [count, heads, width] = [h.count, h.heads, h.width].map(|size| size as u32);
         let [length, room, share, keys, values] = [r.length, r.room, r.share, r.keys, r.values].map(|x| x as u32);
-        let scale = 1.0 / (h.width as f32).sqrt();
+        let window = window.map_or(NONE, |window| window as u32);
         let position = r.position.map_or(NONE, |position| position as u32);
-        let numbers = [count, heads, width, scale.to_bits(), length, room, share, position, keys, values];
-        self.gpu.run(
-            Shader::Attend,
-            2 * h.count.next_multiple_of(4) * h.heads * h.width * r.length,
-            &numbers,
-            &[queries, state],
-            &[out],
-            [count.div_ceil(4), heads],
-        )
+        let numbers = [count, heads, width, r.scale.to_bits(), length, room, share, position, keys, values, window];
+        let work = 2 * h.count.next_multiple_of(lanes) * h.heads * h.width * span;
+        self.gpu.run(shader, work, &numbers, &[queries, state], &[out], [count.div_ceil(lanes as u32), heads])
+    }
+
+    /// 층마다 따로 더할 값 `out[rows][layers][width]`을 만든다. `scale`을 곱한 `x`를 정규화하고 `own`을 더해 sqrt(2)로 나눈다.
+    pub fn side(
+        &mut self,
+        x: &G::Buffer,
+        own: &G::Buffer,
+        out: &G::Buffer,
+        [rows, layers]: [usize; 2],
+        weight: Place,
+        [eps, scale]: [f32; 2],
+    ) -> Result<()> {
+        let (width, all) = (weight.len, rows * layers * weight.len);
+        self.check(width, &[(x, all), (own, all), (out, all)])?;
+        let numbers = [layers as u32, width as u32, weight.at, eps.to_bits(), scale.to_bits()];
+        self.gpu.run(Shader::Side, all * 4, &numbers, &[x, self.floats, own], &[out], [rows as u32, layers as u32])
+    }
+
+    /// `out[rows][width] = gelu(x) * side[rows][stride]`. `side`는 줄마다 `from`번째 값부터 읽는다.
+    pub fn pick(&mut self, x: &G::Buffer, side: Columns<G>, out: &G::Buffer, size: Size) -> Result<()> {
+        let Size { rows, width } = size;
+        self.check(width, &[(x, rows * width), (side.data, rows * side.stride), (out, rows * width)])?;
+        if side.from + width > side.stride {
+            return Err("a calculation does not fit in its buffers".into());
+        }
+        let numbers = [width, side.stride, side.from].map(|x| x as u32);
+        let groups = [width.div_ceil(256) as u32, rows as u32];
+        self.gpu.run(Shader::Pick, rows * width * 8, &numbers, &[x, side.data], &[out], groups)
+    }
+
+    /// 줄마다 가장 큰 값의 자리(u32)를 `out`에 쓴다. 같은 값이면 앞의 것이다.
+    pub fn best(&mut self, x: &G::Buffer, out: &G::Buffer, size: Size) -> Result<()> {
+        self.check(size.width, &[(x, size.rows * size.width), (out, size.rows)])?;
+        let work = size.rows * size.width;
+        self.gpu.run(Shader::Best, work, &[size.width as u32], &[x], &[out], [size.rows as u32, 1])
     }
 
     /// 채널마다 따로 하는 시간 방향 convolution. `out = silu(conv(x) + bias)`이고 크기는 모두 `[count][bias의 길이]`다.
@@ -301,7 +365,7 @@ mod tests {
             D3d12,
             tests::{complaints, device},
         },
-        Columns, Floats, Heads, Image, Ops, Reads, Rows, Size, Turned, read, write,
+        Columns, Floats, Gate, Heads, Image, Ops, Reads, Rows, Size, Turned, read, write,
     };
     use crate::{
         attention::{Rope, turn},
@@ -351,8 +415,10 @@ mod tests {
             vec::rms_norm(x, &weight, 1e-5, out);
         }
         compare(&floats, &x, &[], &expected, |ops, x, out| ops.norm(x, out, rows, weight_at, 1e-5).unwrap());
+        let last = &expected[3 * width..];
+        compare(&floats, &x, &[], last, |ops, x, out| ops.norm_from(x, 3, out, rows - 3, weight_at, 1e-5).unwrap());
 
-        for swiglu in [true, false] {
+        for kind in [Gate::Glu, Gate::Swiglu, Gate::Geglu] {
             let half = width / 2;
             let expected: Vec<f32> = x
                 .chunks(width)
@@ -360,17 +426,20 @@ mod tests {
                     let mut row = row.to_vec();
                     vec::add(&bias, &mut row);
                     let (a, b) = row.split_at_mut(half);
-                    if swiglu {
-                        vec::swiglu(a, b)
-                    } else {
-                        vec::glu(a, b)
+                    match kind {
+                        Gate::Glu => vec::glu(a, b),
+                        Gate::Swiglu => vec::swiglu(a, b),
+                        Gate::Geglu => {
+                            vec::gelu_tanh(a);
+                            a.iter_mut().zip(b).for_each(|(a, b)| *a *= *b);
+                        }
                     }
                     a.to_vec()
                 })
                 .collect();
             compare(&floats, &x, &[], &expected, |ops, x, out| {
                 let size = Size { rows, width: half };
-                ops.gate(x, out, size, Some(bias_at), swiglu).unwrap();
+                ops.gate(x, out, size, Some(bias_at), kind).unwrap();
             });
         }
     }
@@ -387,6 +456,8 @@ mod tests {
         compare(&floats, &x, &old, &expected, |ops, x, out| {
             ops.add(x, out, Size { rows, width }, Some(bias_at), 0.5).unwrap();
         });
+        let sum: Vec<f32> = x.iter().zip(&old).map(|(x, old)| (x + old) * 0.3).collect();
+        compare(&floats, &x, &old, &sum, |ops, x, out| ops.accumulate(x, out, Size { rows, width }, 0.3).unwrap());
         compare(&floats, &x, &old, &shifted, |ops, x, out| ops.shift(x, out, rows, bias_at, false).unwrap());
         compare(&floats, &x, &old, &x, |ops, x, out| ops.copy(x, out, rows, width).unwrap());
         let mut expected = shifted;
@@ -432,30 +503,116 @@ mod tests {
 
     #[test]
     fn attends_like_the_cpu() {
-        // query 네 개가 한 묶음이므로 나누어떨어지지 않는 수로 한다.
-        let h = Heads { count: 7, heads: 4, width: 40 };
-        let (room, share) = (90, 2);
-        let rows = h.heads / share * room * h.width;
-        let (queries, state) = (values(5, h.count * h.heads * h.width), values(6, 2 * rows));
-        for (length, position) in [(70, None), (77, Some(70)), (7, Some(0))] {
-            let mut expected = vec![0.0; h.count * h.heads * h.width];
-            for (at, out) in expected.chunks_mut(h.width).enumerate() {
-                let (row, head) = (at / h.heads, at % h.heads);
-                let length = position.map_or(length, |position| position + row + 1);
-                let part = |from: usize| &state[from + head / share * room * h.width..][..length * h.width];
-                let mut weights = vec![0.0; length];
-                vec::dots(&queries[(head * h.count + row) * h.width..][..h.width], part(0), &mut weights);
-                vec::softmax(&mut weights, 1.0 / (h.width as f32).sqrt());
-                vec::weighted_sum(&weights, part(rows), out);
+        // query 네 개가 한 묶음이므로 나누어떨어지지 않는 수로도 한다. head는 스레드의 수보다 넓은 것도 있다.
+        for (count, width) in [(7, 40), (1, 40), (6, 512)] {
+            let h = Heads { count, heads: 4, width };
+            let (room, share) = (90, 2);
+            let rows = h.heads / share * room * h.width;
+            let (queries, state) = (values(5, h.count * h.heads * h.width), values(6, 2 * rows));
+            let all = [(70, None, None), (70 + count, Some(70), None), (count, Some(0), None)];
+            let near = [(70 + count, Some(70), Some(20)), (5 + count, Some(5), Some(20))];
+            for (length, position, window) in all.into_iter().chain(near) {
+                let scale = 1.0 / (h.width as f32).sqrt();
+                let mut expected = vec![0.0; h.count * h.heads * h.width];
+                for (at, out) in expected.chunks_mut(h.width).enumerate() {
+                    let (row, head) = (at / h.heads, at % h.heads);
+                    let end = position.map_or(length, |position| position + row + 1);
+                    let start = window.map_or(0, |window: usize| end.saturating_sub(window));
+                    let part =
+                        |from: usize| &state[from + head / share * room * h.width..][start * h.width..end * h.width];
+                    let mut weights = vec![0.0; end - start];
+                    vec::dots(&queries[(head * h.count + row) * h.width..][..h.width], part(0), &mut weights);
+                    vec::softmax(&mut weights, scale);
+                    vec::weighted_sum(&weights, part(rows), out);
+                }
+                let reads = Reads { keys: 0, values: rows, room, length, share, position, window, scale };
+                compare(&Floats(vec![0.0]), &queries, &[], &expected, |ops, x, out| {
+                    let from = ops.gpu.buffer(state.len() * 4).unwrap();
+                    write(ops.gpu, &from, &state).unwrap();
+                    ops.attend(x, &from, out, h, reads).unwrap();
+                    assert!(ops.attend(x, &from, out, h, Reads { length: room + 1, ..reads }).is_err());
+                });
             }
-            let reads = Reads { keys: 0, values: rows, room, length, share, position };
-            compare(&Floats(vec![0.0]), &queries, &[], &expected, |ops, x, out| {
-                let from = ops.gpu.buffer(state.len() * 4).unwrap();
-                write(ops.gpu, &from, &state).unwrap();
-                ops.attend(x, &from, out, h, reads).unwrap();
-                assert!(ops.attend(x, &from, out, h, Reads { length: room + 1, ..reads }).is_err());
-            });
         }
+    }
+
+    #[test]
+    fn attends_to_a_long_text() {
+        // 네 개씩 읽을 수 있는 것보다 길다.
+        let h = Heads { count: 3, heads: 1, width: 8 };
+        let (room, length) = (3000, 2503);
+        let (queries, state) = (values(5, h.count * h.width), values(6, 2 * room * h.width));
+        let mut expected = vec![0.0; h.count * h.width];
+        for (row, out) in expected.chunks_mut(h.width).enumerate() {
+            let end = (2500 + row + 1) * h.width;
+            let mut weights = vec![0.0; 2500 + row + 1];
+            vec::dots(&queries[row * h.width..][..h.width], &state[..end], &mut weights);
+            vec::softmax(&mut weights, 1.0);
+            vec::weighted_sum(&weights, &state[room * h.width..][..end], out);
+        }
+        let (values, position) = (room * h.width, Some(2500));
+        let reads = Reads { keys: 0, values, room, length, share: 1, position, window: None, scale: 1.0 };
+        compare(&Floats(vec![0.0]), &queries, &[], &expected, |ops, x, out| {
+            let from = ops.gpu.buffer(state.len() * 4).unwrap();
+            write(ops.gpu, &from, &state).unwrap();
+            ops.attend(x, &from, out, h, reads).unwrap();
+        });
+    }
+
+    #[test]
+    fn makes_and_picks_the_values_of_each_layer() {
+        let (rows, layers, width) = (3, 5, 72);
+        let (x, own) = (values(1, rows * layers * width), values(2, rows * layers * width));
+        let weight = values(3, width);
+        let mut floats = Floats::default();
+        let weight_at = floats.add(&weight);
+        let mut side = vec![0.0; x.len()];
+        for ((out, x), own) in side.chunks_mut(width).zip(x.chunks(width)).zip(own.chunks(width)) {
+            let x: Vec<f32> = x.iter().map(|x| x * 0.1).collect();
+            vec::rms_norm(&x, &weight, 1e-6, out);
+            out.iter_mut().zip(own).for_each(|(out, own)| *out = (*out + own) * std::f32::consts::FRAC_1_SQRT_2);
+        }
+        compare(&floats, &x, &[], &side, |ops, x, out| {
+            let from = ops.gpu.buffer(own.len() * 4).unwrap();
+            write(ops.gpu, &from, &own).unwrap();
+            ops.side(x, &from, out, [rows, layers], weight_at, [1e-6, 0.1]).unwrap();
+        });
+
+        let gates = &x[..rows * width];
+        let mut expected = gates.to_vec();
+        vec::gelu_tanh(&mut expected);
+        let layer = |row: usize| &side[(row * layers + 2) * width..][..width];
+        let picked = (0..rows).flat_map(|row| layer(row).iter());
+        expected.iter_mut().zip(picked).for_each(|(out, side)| *out *= side);
+        compare(&floats, gates, &[], &expected, |ops, x, out| {
+            let from = ops.gpu.buffer(side.len() * 4).unwrap();
+            write(ops.gpu, &from, &side).unwrap();
+            let columns = Columns { data: &from, stride: layers * width, from: 2 * width };
+            ops.pick(x, columns, out, Size { rows, width }).unwrap();
+        });
+    }
+
+    #[test]
+    fn finds_the_first_of_the_largest_values() {
+        let (rows, width) = (4, 1000);
+        let mut x = values(1, rows * width);
+        // 둘째 줄에는 가장 큰 값이 셋 있고, 셋째 줄은 모두 같다.
+        for at in [700, 333, 332] {
+            x[width + at] = 9.0;
+        }
+        x[2 * width..3 * width].fill(-5.0);
+        let expected: Vec<u32> = x.chunks(width).map(|row| vec::argmax(row) as u32).collect();
+        assert_eq!(expected[1..3], [332, 0]);
+        let mut gpu = device();
+        let (from, out) = (gpu.buffer(x.len() * 4).unwrap(), gpu.buffer(rows * 4).unwrap());
+        write(&mut gpu, &from, &x).unwrap();
+        let floats = Floats(vec![0.0]).upload(&mut gpu).unwrap();
+        Ops { gpu: &mut gpu, floats: &floats }.best(&from, &out, Size { rows, width }).unwrap();
+        let mut got = vec![0; rows * 4];
+        gpu.read(&out, 0, &mut got).unwrap();
+        let got: Vec<u32> = got.as_chunks().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
+        assert_eq!(got, expected);
+        assert_eq!(complaints(&gpu).unwrap_or_default(), Vec::<String>::new());
     }
 
     #[test]

@@ -42,5 +42,7 @@ compile many8 many.hlsl -D FOUR=0
 compile many4 many.hlsl -D FOUR=1
 compile few8 few.hlsl -D FOUR=0
 compile few4 few.hlsl -D FOUR=1
-for name in norm gate sum heads attend taps image flip; do compile "$name" "$name.hlsl"; done
+compile attend4 attend.hlsl -D LANES=4
+compile attend1 attend.hlsl -D LANES=1
+for name in norm gate sum heads taps image flip side pick best; do compile "$name" "$name.hlsl"; done
 if $failed; then exit 1; fi

@@ -2,8 +2,14 @@
 
 mod chat;
 mod config;
+#[cfg(windows)]
+mod gpu;
 mod model;
 
 pub use chat::open;
+#[cfg(windows)]
+pub use chat::open_on_gpu;
 pub use config::{ARCHITECTURE, Config};
+#[cfg(windows)]
+pub use gpu::OnGpu;
 pub use model::Gemma4;

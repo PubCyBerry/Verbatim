@@ -43,20 +43,28 @@ pub enum Shader {
     Sum,
     /// query나 key, value를 head마다 나눈다.
     Heads,
-    /// attention.
-    Attend,
+    /// query 네 개씩 하는 attention.
+    Attend4,
+    /// query 하나씩 하는 attention. key를 더 많이 읽을 수 있다.
+    Attend1,
     /// 시간 방향의 convolution.
     Taps,
     /// 시간과 주파수를 줄이는 convolution.
     Image,
     /// 주파수와 channel의 순서를 바꾼다.
     Flip,
+    /// 층마다 따로 더할 값을 만든다.
+    Side,
+    /// 층마다 따로 더할 값을 골라 곱한다.
+    Pick,
+    /// 줄마다 가장 큰 값의 자리를 찾는다.
+    Best,
 }
 
 #[cfg(windows)]
 impl Shader {
     /// 계산의 수.
-    const COUNT: usize = Self::Flip as usize + 1;
+    const COUNT: usize = Self::Best as usize + 1;
 }
 
 /// 계산 하나에 넘길 수 있는 숫자의 수.

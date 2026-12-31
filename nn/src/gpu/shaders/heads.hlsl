@@ -29,9 +29,9 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     float scale = 1;
     if (NORM != NONE) {
         float sum = 0;
-        if (at < HEAD) {
-            float4 x = asfloat(X.Load4((from + at) * 4));
-            sum = dot(x, x);
+        for (i = at; i < HEAD; i += 256) {
+            float4 x = asfloat(X.Load4((from + i) * 4));
+            sum += dot(x, x);
         }
         parts[thread] = sum;
         GroupMemoryBarrierWithGroupSync();
@@ -39,18 +39,19 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         for (i = 0; i < 64; i++) sum += parts[i];
         scale = 1.0 / sqrt(sum / HEAD + EPS);
     }
-    if (at >= (POSITION == NONE ? HEAD : half_head)) return;
-    float4 a = asfloat(X.Load4((from + at) * 4)) * scale;
-    if (NORM != NONE) a *= asfloat(FLOATS.Load4((NORM + at) * 4));
-    if (POSITION == NONE) {
-        OUT.Store4((to + at) * 4, asuint(a));
-        return;
+    for (i = at; i < (POSITION == NONE ? HEAD : half_head); i += 256) {
+        float4 a = asfloat(X.Load4((from + i) * 4)) * scale;
+        if (NORM != NONE) a *= asfloat(FLOATS.Load4((NORM + i) * 4));
+        if (POSITION == NONE) {
+            OUT.Store4((to + i) * 4, asuint(a));
+            continue;
+        }
+        float4 b = asfloat(X.Load4((from + half_head + i) * 4)) * scale;
+        if (NORM != NONE) b *= asfloat(FLOATS.Load4((NORM + half_head + i) * 4));
+        uint turn = ((POSITION + row) * half_head + i) * 8;
+        float4 turn0 = asfloat(TURNS.Load4(turn)), turn1 = asfloat(TURNS.Load4(turn + 16));
+        float4 cosine = float4(turn0.xz, turn1.xz), sine = float4(turn0.yw, turn1.yw);
+        OUT.Store4((to + i) * 4, asuint(a * cosine - b * sine));
+        OUT.Store4((to + half_head + i) * 4, asuint(b * cosine + a * sine));
     }
-    float4 b = asfloat(X.Load4((from + half_head + at) * 4)) * scale;
-    if (NORM != NONE) b *= asfloat(FLOATS.Load4((NORM + half_head + at) * 4));
-    uint turn = ((POSITION + row) * half_head + at) * 8;
-    float4 turn0 = asfloat(TURNS.Load4(turn)), turn1 = asfloat(TURNS.Load4(turn + 16));
-    float4 cosine = float4(turn0.xz, turn1.xz), sine = float4(turn0.yw, turn1.yw);
-    OUT.Store4((to + at) * 4, asuint(a * cosine - b * sine));
-    OUT.Store4((to + half_head + at) * 4, asuint(b * cosine + a * sine));
 }

@@ -78,6 +78,17 @@ pub trait Model {
 
     /// 항목마다 차지하는 바이트.
     fn memory(&self) -> Vec<(&'static str, usize)>;
+
+    /// GPU에서 실행하는지 여부. 실패해 CPU가 이어받은 뒤로는 false다.
+    fn on_gpu(&self) -> bool {
+        false
+    }
+
+    /// 계산하지 못해 해독을 끝낸 까닭. 있으면 나온 토큰을 쓰면 안 된다. [`advance`](Self::advance)가 오류를 돌려주지 않으므로 답을 다 쓴
+    /// 뒤에 부른다.
+    fn take_error(&mut self) -> Option<crate::Error> {
+        None
+    }
 }
 
 /// 토큰 수에 따라 고르는 스레드 풀.
