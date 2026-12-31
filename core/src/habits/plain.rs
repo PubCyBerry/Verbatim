@@ -48,6 +48,31 @@ fn is_jamo(c: char) -> bool {
     ('\u{3131}'..='\u{318e}').contains(&c)
 }
 
+/// 받아쓴 글에서 통계에 넣어도 되는 낱말을 문장에서 바로 앞의 낱말과 함께 넘긴다. 앞의 낱말이 없으면 비어 있다.
+///
+/// 띄어 적은 번호와 말로 읽은 이메일은 조각마다 낱말로 보이므로 앞뒤의 조각까지 본다. 받아쓴 글에서 낱말을 꺼낼 때는 늘 이것을 쓴다.
+pub fn spoken_words<'a>(text: &'a str, mut found: impl FnMut(&'a str, &'a str)) {
+    let mut previous = "";
+    let mut pieces = text.split_whitespace().peekable();
+    let (mut after_number, mut after_address) = (false, false);
+    while let Some(piece) = pieces.next() {
+        let word = bare(piece);
+        let next = pieces.peek().map_or("", |next| bare(next));
+        // "이사 오구"처럼 띄어 적은 번호.
+        let number = is_number(word);
+        let split = after_number && starts_number(word) || number && starts_number(next);
+        // "hong 골뱅이 example 닷컴"은 이메일이다.
+        let mark = reads_address(word);
+        let address = mark || after_address || reads_address(next);
+        (after_number, after_address) = (number, mark);
+        if !split && !address && is_plain(piece) {
+            found(word, previous);
+        }
+        // 문장 부호 뒤의 낱말은 이어진 것으로 보지 않는다.
+        previous = if piece.ends_with(word) && !address { word } else { "" };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
