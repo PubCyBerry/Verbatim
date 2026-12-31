@@ -247,7 +247,7 @@ tags: [design, ui]
 Screen           페이지와 창을 배치하고 손가락과 시각을 나눠 준다        screen/src/screen.rs
 Page -> Item     보이는 것의 자리, 모습, 누르면 하는 일, 읽을 이름       screen/src/page.rs, item.rs, pages/
 Surface          항목마다 층 하나. 달라진 것만 다시 그린다               screen/src/layers.rs
-Stage, Painter   층을 갖고 있고 그리는 곳. Android나 PC의 미리 보기      screen/src/stage.rs, core/src/paint.rs
+Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen), PC의 미리 보기      screen/src/stage.rs, core/src/paint.rs
 ```
 
 | 하려는 일 | 방법 |
@@ -270,6 +270,7 @@ Stage, Painter   층을 갖고 있고 그리는 곳. Android나 PC의 미리 보
 - `Screen`의 함수를 부른 뒤에는 `take_orders`로 할 일을 가져가고, `frame`이 돌려준 `Next`에 맞춰 다음 프레임을 요청한다.
 - 약속이 바뀌면 `screen/src/screen/tests.rs`의 무작위 시험을 돌린다. 바뀐 것만 반영한 층과 처음부터 그린 층이 같은지 견준다.
 - 모습은 `cargo xtask preview`로 PC의 Chrome에서 본다. 움직임을 만들거나 고치면 "빠르기"를 4배나 10배 느리게로 바꿔 튀거나 끊기는 곳이 없는지 본다. 사용법은 [미리 보기](../../tools/preview/README.md)에 있다.
+- Windows에서 그린 모습은 `cargo run -p verbatim-win-screen --example shots -- <폴더>`로 창을 띄우지 않고 뽑는다. 이름과 크기가 `cargo xtask preview --shots`의 그림과 같아 하나씩 견줄 수 있다.
 
 ### 넓은 화면
 
