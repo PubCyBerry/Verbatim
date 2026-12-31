@@ -17,7 +17,7 @@ pub use sampler::Sampling;
 
 use crate::{
     Origin, Result, gemma4,
-    generate::{Draft, Generated, Limits, Model, Pick, Pools, Stop, Watch, generate_with},
+    generate::{Draft, Generated, Limits, Model, Pick, Pools, SCORED, Stop, Watch, generate_with},
     gguf::Gguf,
     kernels::Pool,
     lfm3,
@@ -456,6 +456,51 @@ impl Chat {
         true
     }
 
+    /// `texts`마다 첫째보다 얼마나 그럴듯한지. 글의 로그 확률에서 첫째의 것을 뺀 값이라 첫째는 0이다. 도중에 멈추면 `None`.
+    ///
+    /// 대화가 아니라 글만 읽는다. 첫째와 같은 앞부분은 한 번만 계산하므로, 뒤쪽의 낱말만 다른 글일수록 빠르다. 읽어 둔 지시문의 상태는
+    /// 사라지고, 다음에 물을 때 다시 올린다.
+    pub fn weigh(&mut self, texts: &[&str], aborted: &dyn Fn() -> bool) -> Option<Vec<f64>> {
+        let mut begin = Vec::new();
+        self.format.write(&[], true, false, &mut begin);
+        let tokens = |text: &&str| [&begin[..], &self.format.encode(text)].concat();
+        let texts: Vec<Vec<u32>> = texts.iter().map(tokens).collect();
+        self.model.keep_logits(true);
+        // 첫째의 토큰마다 거기까지의 합.
+        let mut sums = Vec::new();
+        texts
+            .iter()
+            .map(|text| {
+                let first = sums.is_empty();
+                let same = if first { 1 } else { texts[0].iter().zip(text).take_while(|(a, b)| a == b).count() };
+                // 갈라지는 토큰의 점수는 그 앞의 토큰을 넣어야 나온다.
+                let from = same.clamp(1, text.len()) - 1;
+                if !self.read(&text[..from], aborted) {
+                    return None;
+                }
+                let mut sum = if first { 0.0 } else { sums[from] };
+                if first {
+                    sums.push(0.0);
+                }
+                for start in (from..text.len() - 1).step_by(SCORED) {
+                    if aborted() {
+                        return None;
+                    }
+                    let part = &text[start..(start + SCORED).min(text.len() - 1)];
+                    self.model.advance(self.pools.of(part.len()), part, None, 0);
+                    self.fed.extend(part);
+                    for at in 0..part.len() {
+                        sum += log_probability(self.model.logits(at), text[start + at + 1]);
+                        if first {
+                            sums.push(sum);
+                        }
+                    }
+                }
+                Some(sum - sums[texts[0].len() - 1])
+            })
+            .collect()
+    }
+
     /// `prompt`에 `limit`개까지 이어 쓴다.
     #[allow(clippy::too_many_arguments)]
     fn run(
@@ -486,6 +531,13 @@ impl Chat {
         self.fed.truncate(known.min(self.model.len()));
         out
     }
+}
+
+/// 점수 `logits`에서 `token`의 로그 확률.
+fn log_probability(logits: &[f32], token: u32) -> f64 {
+    let top = logits.iter().copied().fold(f32::MIN, f32::max);
+    let all: f32 = logits.iter().map(|score| (score - top).exp()).sum();
+    f64::from(logits[token as usize] - top) - f64::from(all).ln()
 }
 
 /// 질문 하나를 모델에 넣는 방법.
