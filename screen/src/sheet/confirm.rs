@@ -5,7 +5,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
-    say::{attach, common},
+    say::{attach, common, josa},
     settings::Change,
 };
 
@@ -78,7 +78,10 @@ impl Confirm {
             ),
             Window::DeleteModel(model) => {
                 let text = data.state.delete_note(model);
-                (format!("{}을 지울까요?", model.title()), text, "지우기", Command::Delete(model))
+                let title = model.title();
+                // "Q4_K_M"은 통째로 읽는 소리를 모르므로 마지막 조각만 본다.
+                let tail = title.rsplit([' ', '_']).next().unwrap_or(&title);
+                (format!("{title}{} 지울까요?", josa(tail, "을")), text, "지우기", Command::Delete(model))
             }
             Window::DeleteNpu(model) => {
                 let text = data.state.delete_npu_note(model);

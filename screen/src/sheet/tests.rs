@@ -1,6 +1,6 @@
 use verbatim_core::{
     alike,
-    catalog::{self, LANGUAGES},
+    catalog::{self, LANGUAGES, Model},
     check::DeviceCheck,
     dictionary::Entry,
     ending::{Question, stops_note},
@@ -382,6 +382,19 @@ fn deleting_asks_first_and_tells_the_real_sizes() {
     assert_eq!(rig.screen.title(), "NPU용 encoder를 지울까요?");
     rig.tap("지우기");
     assert!(rig.screen.take_orders().contains(&deletes));
+}
+
+#[test]
+fn the_name_of_a_model_to_delete_takes_the_right_particle() {
+    let asked = |model: Model| Rig::new(Window::DeleteModel(model), state(), SHAPE, 1.0).names().concat();
+    let mut ends = std::collections::BTreeSet::new();
+    for model in catalog::ALL.into_iter().chain(catalog::WRITERS).chain([catalog::DIARIZER]) {
+        let particle = if model.quant == "INT4" { "를" } else { "을" };
+        let title = format!("{}{particle} 지울까요?", model.title());
+        assert!(asked(model).contains(&title), "{title}");
+        ends.insert(model.quant);
+    }
+    assert!(ends.contains("INT4") && ends.contains("Q4_K_M"), "{ends:?}");
 }
 
 #[test]
