@@ -113,6 +113,8 @@ pub struct Pen {
     /// 답이 늦은 앱을 읽지 않고 쉬는 시간과, 쉬기를 끝내는 시각.
     rest: u64,
     rests_until: u64,
+    /// 마지막으로 읽으려 할 때 쉬는 중이라 읽지 않았는지 여부.
+    skipped: bool,
     /// 받았지만 아직 넣지 못한 답.
     answer: Option<(u64, Answer)>,
     /// 다듬은 글을 넣으려다 입력란을 읽지 못한 시각과, 다시 해 볼 시각.
@@ -158,7 +160,8 @@ impl Pen {
     /// 커서 앞의 글을 읽는다. 답이 늦은 앱에서는 한동안 읽지 않고 `None`을 돌려준다. 읽는 동안 키보드가 멈춰 있기 때문이다.
     fn read<L: Line>(&mut self, line: &mut L, units: usize) -> Result<Option<String>, L::Error> {
         let started = line.now();
-        if started < self.rests_until {
+        self.skipped = started < self.rests_until;
+        if self.skipped {
             return Ok(None);
         }
         let before = line.before(units)?;
@@ -692,9 +695,9 @@ impl Pen {
     }
 
     /// [`Self::grip`]이 읽지 못했으면, 정리를 기다리던 글을 확정하기 전에 한 번 더 읽는다. 답이 늦은 적이 있어 읽기를 쉬는 중일 뿐이고 앱은 이미
-    /// 나아졌을 수 있다. 확정하면 앞의 말을 이어서 정리하지 못한다.
+    /// 나아졌을 수 있다. 확정하면 앞의 말을 이어서 정리하지 못한다. 방금 읽었는데 답하지 않았으면 또 기다리지 않는다.
     pub fn grip_again<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<Grip, L::Error> {
-        if !self.rests(line.now()) || typing.let_be().is_none() {
+        if !self.skipped || typing.let_be().is_none() {
             return Ok(Grip::Unread);
         }
         self.rests_until = 0;

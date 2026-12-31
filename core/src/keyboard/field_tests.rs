@@ -2227,6 +2227,29 @@ fn speech_goes_on_together_when_the_app_was_late_only_once() {
     }
 }
 
+/// 앱이 멈춘 뒤 처음 말한 글을 넣는다. 답을 기다렸는데 오지 않았으면, 확정하기 전에 같은 것을 또 읽으며 기다리지 않는다.
+#[test]
+fn a_stuck_app_is_not_waited_for_twice_in_a_row() {
+    // 앱이 답하지 않으면 시스템이 읽기를 끝내는 시간(ms).
+    const LIMIT: u64 = 2000;
+    let field = Field { drops_stop: false, ..FIELD };
+    for app in [App::Plain, App::Messenger, App::Paragraphs] {
+        let mut keyboard = Keyboard::new(app, field, true, ("", ""));
+        keyboard.next = 2;
+        let segment = |id, text: &str| {
+            let (language, text) = (Some("ko".to_owned()), text.to_owned());
+            Segment { id, state: SegmentState::Done, text, language, ..Segment::default() }
+        };
+        keyboard.hear(&segment(0, "하나 저녁에 봐요."));
+        keyboard.tidy();
+        (keyboard.input.slow, keyboard.input.silent) = (LIMIT, u64::MAX);
+        let since = keyboard.input.now;
+        keyboard.hear(&segment(1, "둘이에요."));
+        assert_eq!(keyboard.input.now - since, LIMIT, "{app:?}");
+        assert_eq!(keyboard.input.text(), "하나 저녁에 봐요. 둘이에요.", "{app:?}");
+    }
+}
+
 /// 글을 보낸 직후 앱이 답하지 않는 사이에 화면을 돌린다. 새 칸은 비어 있다.
 #[test]
 fn what_was_sent_does_not_come_back_after_a_turn() {
