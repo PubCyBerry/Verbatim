@@ -54,7 +54,8 @@ fn matches_the_original() {
         let encoded = encoder.run(&mut pool, &mel, &stop).unwrap();
         let encoder_error = error(encoded, &floats(&format!("{name}.enc")));
         println!("{name}: mel {mel_error:.1e}, encoder {encoder_error:.1e}");
-        assert!(mel_error < 1e-4 && encoder_error < 0.1);
+        // 잰 값은 2.3e-7과 2.7e-2보다 크지 않았다. encoder의 입력을 양자화하는 방법이 원래 구현과 다르다.
+        assert!(mel_error < 1e-6 && encoder_error < 0.06);
         for (kind, written) in [("greedy", decoder.greedy(encoded, &stop)), ("tokens", decoder.beam(encoded, 4, &stop))]
         {
             let (written, expected) = (written.unwrap(), tokens(&format!("{name}.{kind}")));
