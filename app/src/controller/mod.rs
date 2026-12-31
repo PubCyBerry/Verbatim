@@ -400,8 +400,12 @@ impl Controller {
 
     /// 화면이 없어져도 프로세스가 남아 있어야 하는지 여부. 음성 키보드는 앱과 같은 프로세스에서 실행된다.
     pub fn in_use(&self) -> bool {
-        self.view.visible()
-            || !self.view.work().idle()
+        self.view.visible() || self.is_working()
+    }
+
+    /// 화면이나 음성 키보드가 닫혀도 이어 갈 일이 있는지 여부.
+    pub fn is_working(&self) -> bool {
+        !self.view.work().idle()
             || self.view.read(|s| s.benchmarking)
             || self.busy()
             || self.is_comparing()

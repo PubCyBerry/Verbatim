@@ -7,6 +7,7 @@
 //!
 //! [`UI`]를 빌린 채로 시스템의 메서드를 부르지 않는다. 시스템이 그 안에서 다시 View를 부를 수 있다.
 
+mod failure;
 mod field;
 mod measure;
 mod selection;
@@ -45,7 +46,8 @@ use super::{
     reader::{self, Check, Entry, Focus},
     system_service,
 };
-use crate::{CONTROLLER, controller, platform};
+use crate::{CONTROLLER, bell::Bell, controller, platform};
+pub use failure::failed;
 use measure::Measuring;
 use stage::{Hand, Tools};
 
@@ -65,8 +67,8 @@ static DRAWN: AtomicBool = AtomicBool::new(false);
 
 /// 화면이 아직 받지 않은 것.
 static INBOX: Mutex<Vec<Event>> = Mutex::new(Vec::new());
-/// UI 스레드를 깨워 두었지만 아직 받아 가지 않았는지 여부.
-static WOKEN: AtomicBool = AtomicBool::new(false);
+/// `INBOX`에 넣은 것을 받아 가게 UI 스레드를 깨운다.
+static BELL: Bell = Bell::new();
 
 /// 지금 열려 있는 activity.
 static ACTIVITY: Mutex<Option<GlobalRef>> = Mutex::new(None);
@@ -107,6 +109,8 @@ struct Ui {
     focus: Focus,
     /// 시스템이 View를 그린 적이 있는지 여부.
     placed: bool,
+    /// 지금 activity에서 제대로 그린 적이 있는지 여부.
+    drawn: bool,
     /// 이어서 그리지 못한 프레임의 수.
     failures: u32,
     /// 다른 스레드에 맡긴 글의 폭.
@@ -187,8 +191,12 @@ fn with_ui<T>(run: impl FnOnce(&mut Ui) -> T) -> Option<T> {
 
 /// `again`이면 설정이 바뀌어 다시 만든 activity다.
 pub fn on_create(env: &mut JNIEnv, activity: &JObject, again: bool) {
-    let opened = open(env, activity, again);
-    check(env, "onCreate", opened);
+    OPEN.fetch_add(1, Ordering::SeqCst);
+    failure::reset();
+    if let Err(e) = open(env, activity, again) {
+        error!("Verbatim", "onCreate: {}", describe(env, e));
+        failure::give_up(env, activity);
+    }
 }
 
 fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
@@ -197,7 +205,6 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
         let _ = APP.set(App { vm: env.get_java_vm()?, context: env.new_global_ref(context)? });
     }
     keyboard::prepare_main(env, activity)?;
-    OPEN.fetch_add(1, Ordering::SeqCst);
     *ACTIVITY.lock().unwrap() = Some(env.new_global_ref(activity)?);
 
     let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
@@ -241,7 +248,17 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
     let choreographer = env.new_global_ref(choreographer)?;
     let last = UI.take();
     let ui = match last {
-        Some(last) => Ui { view: view.clone(), choreographer, tick, alarm, nodes, waiting: false, ..last },
+        Some(last) => Ui {
+            view: view.clone(),
+            choreographer,
+            tick,
+            alarm,
+            nodes,
+            waiting: false,
+            drawn: false,
+            failures: 0,
+            ..last
+        },
         None => {
             let shape = Shape {
                 width: 0.0,
@@ -265,6 +282,7 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
                 waiting: false,
                 reported: false,
                 placed: false,
+                drawn: false,
                 failures: 0,
                 measuring: Measuring::default(),
                 nodes,
@@ -387,13 +405,13 @@ pub fn on_back(env: &mut JNIEnv) -> bool {
 }
 
 pub fn on_destroy(env: &mut JNIEnv, activity: &JObject) {
-    let blank = !DRAWN.load(Ordering::SeqCst);
+    let blank = !DRAWN.load(Ordering::SeqCst) || failed();
     let ended = ended(env, activity).unwrap_or_else(|e| {
         error!("Verbatim", "onDestroy: {}", describe(env, e));
         false
     });
     if ended {
-        // 하던 일이 남았거나 음성 키보드를 쓰면 남겨 둔다. 끝내지 않으면 모델의 메모리가 오래 남는다. 한 번도 그리지 못했으면 음성
+        // 하던 일이 남았거나 음성 키보드를 쓰면 남겨 둔다. 끝내지 않으면 모델의 메모리가 오래 남는다. 화면을 열지 못했으면 음성
         // 키보드를 쓰더라도 끝낸다. 다시 열 때 처음부터 시작해야 그릴 수 있다.
         keyboard::post(LINGER_MS, move |_| {
             let used = CONTROLLER.get().is_some_and(|controller| controller.in_use());
@@ -418,14 +436,20 @@ fn ended(env: &mut JNIEnv, activity: &JObject) -> JniResult<bool> {
         }
     }
     if open == 0 {
-        let ui = UI.take();
-        LEFT.set(ui.map(|ui| ui.screen));
-        field::release();
-        selection::release();
+        release();
     }
     let finishing = env.call_method(activity, "isFinishing", "()Z", &[])?.z()?;
     let changing = env.call_method(activity, "isChangingConfigurations", "()Z", &[])?.z()?;
     Ok(open == 0 && finishing && !changing)
+}
+
+/// 없어질 activity를 잡고 있는 것을 놓는다.
+fn release() {
+    if let Some(ui) = UI.take() {
+        LEFT.set(Some(ui.screen));
+    }
+    field::release();
+    selection::release();
 }
 
 /// 제어부가 보낸 것을 받는다. 상태를 잡은 채로 불리므로 여기서 화면이나 제어부를 부르지 않는다.
@@ -436,12 +460,12 @@ fn receive(event: Event) {
 
 /// UI 스레드가 다음 vsync에 모인 것을 받아 가게 한다. 아무 스레드에서나 부른다.
 fn wake() {
-    if !WOKEN.swap(true, Ordering::SeqCst) {
-        keyboard::post(0, |env| {
-            WOKEN.store(false, Ordering::SeqCst);
+    BELL.ring(|| {
+        keyboard::try_post(0, |env| {
+            BELL.answer();
             wait_vsync(env)
-        });
-    }
+        })
+    });
 }
 
 /// 다음 vsync에 [`step`]을 부르게 한다. 가려져 있으면 다시 보일 때 시스템이 View를 새로 그린다.
@@ -483,7 +507,7 @@ fn draw(env: &mut JNIEnv, now: Time) -> JniResult<Option<(Next, bool)>> {
             ui.failures += 1;
             return Ok(Some((if ui.failures <= MOST_RETRIES { Next::Vsync } else { Next::Rest }, false)));
         }
-        ui.failures = 0;
+        (ui.failures, ui.drawn) = (0, true);
         DRAWN.store(true, Ordering::SeqCst);
         Ok(Some((next, true)))
     });
@@ -501,6 +525,28 @@ fn step(env: &mut JNIEnv, now: Time) -> JniResult<()> {
     schedule(env, next)?;
     follow(env)?;
     read(env)
+}
+
+/// 프레임 하나를 마쳤다. 지금 activity에서 한 번도 그리지 못한 채 이어서 실패하면 화면을 여는 것을 그만둔다. 그린 적이 있으면 앞의 모습이 남아
+/// 있으므로 다음에 바뀔 때 다시 그린다.
+fn settle(env: &mut JNIEnv, name: &str, done: JniResult<()>) {
+    let broke = done.is_err();
+    check(env, name, done);
+    let failures = with_ui(|ui| {
+        ui.failures += u32::from(broke);
+        if ui.drawn { 0 } else { ui.failures }
+    });
+    let failures = failures.unwrap_or_default();
+    if failures > MOST_RETRIES {
+        // 시스템이 그리는 도중에는 내용을 바꿀 수 없다.
+        on_ui_thread(|env, activity| {
+            failure::give_up(env, activity);
+            Ok(())
+        });
+    } else if broke && failures > 0 {
+        let waited = wait_vsync(env);
+        check(env, name, waited);
+    }
 }
 
 /// 처음 제대로 그린 것이 화면에 놓였으면 시스템에 알린다. 시스템은 앱을 연 때부터 걸린 시간을 logcat에 남긴다.
@@ -697,7 +743,7 @@ extern "system" fn on_draw(mut env: JNIEnv, view: JObject, canvas: JObject) {
         return;
     }
     let done = show_on(&mut env, &canvas);
-    check(&mut env, "onDraw", done);
+    settle(&mut env, "onDraw", done);
 }
 
 fn show_on(env: &mut JNIEnv, canvas: &JObject) -> JniResult<()> {
@@ -782,7 +828,7 @@ extern "system" fn on_vsync(mut env: JNIEnv, tick: JObject, data: JObject) {
     }
     with_ui(|ui| ui.waiting = false);
     let done = shown_at(&mut env, &data).and_then(|now| step(&mut env, now));
-    check(&mut env, "onVsync", done);
+    settle(&mut env, "onVsync", done);
 }
 
 /// 이 프레임이 화면에 나올 시각.
