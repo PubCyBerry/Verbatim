@@ -348,7 +348,8 @@ impl Controller {
     /// 마이크가 켜진 새 받아쓰기를 만든다.
     fn open(&self, sessions: &mut Sessions, source: Source, saved: bool, since: i32, segments: Vec<Segment>) {
         self.number(sessions);
-        let record = Record { id: sessions.last_id, source, segments, ..Record::default() };
+        let untaped = source == Source::App && !self.view.read(|s| s.settings.tape);
+        let record = Record { id: sessions.last_id, source, segments, untaped, ..Record::default() };
         let replayed = self.view.read(|s| s.replaying);
         let private = source == Source::Keyboard && !saved && !replayed;
         let latest = Dictation {
