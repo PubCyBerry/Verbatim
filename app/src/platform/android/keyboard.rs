@@ -41,7 +41,7 @@ use verbatim_core::{
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         leaving::Leaving,
-        left_out::{LEFT_OUT, LeftOut},
+        left_out::LeftOut,
         listing::Listing,
         marks::Marks,
         nearest,
@@ -61,7 +61,7 @@ use verbatim_core::{
     phrases::{self, Phrase},
     polish,
     record::{Keep, Source},
-    rewrite, screenshot,
+    rewrite, say, screenshot,
     settings::Change,
     state::{CUT_SHORT, Segment, SegmentState, State},
     writer::{Reply, Status, Step},
@@ -823,7 +823,7 @@ impl Keyboard {
         self.show_undo();
         let Some(connection) = connection else { return self.miss(env, &Miss::Moved) };
         self.put(env, &connection, "commitText", text)?;
-        self.view.announce("되돌렸습니다");
+        self.view.announce(say::keyboard::reverted());
         Ok(())
     }
 
@@ -1187,9 +1187,9 @@ impl Keyboard {
         let Some((kinds, _)) = copied.filter(|(_, at)| fresh(*at)) else { return Ok(None) };
         if kinds.iter().any(|kind| clip::is_image(kind)) {
             let name = if screenshots::picture(copied.map_or(0, |(_, at)| *at)).is_some() {
-                "스크린샷"
+                say::app::screenshot()
             } else {
-                "이미지"
+                say::keyboard::image()
             };
             return Ok(Some(Preview::Line(name.to_owned())));
         }
@@ -1227,7 +1227,6 @@ impl Keyboard {
             _ => Some(way),
         };
         let selected = self.selected.is_some();
-        const KEPT: &str = "고른 글 대신 넣을 수 없습니다";
         // 앱에 붙여넣기를 시키면 고른 글만 지워지는지 여부.
         let erases = match &uri {
             Some(uri) if selected => clip::erases(&uri_scheme(env, uri)?),
@@ -1235,7 +1234,7 @@ impl Keyboard {
             _ => false,
         };
         let Some(way) = way.filter(|way| *way == Paste::Image || !erases) else {
-            let text = if selected { KEPT } else { "이 칸에는 그림을 넣을 수 없습니다" };
+            let text = if selected { say::keyboard::selection_kept() } else { say::keyboard::no_pictures_here() };
             self.view.announce(text);
             self.scene.refuse(Target::Paste, uptime());
             return Ok(());
@@ -1247,7 +1246,7 @@ impl Keyboard {
         };
         // 그림이 아니거나, 받는다고 알린 앱이 거절했다.
         if !done && erases {
-            self.view.announce(KEPT);
+            self.view.announce(say::keyboard::selection_kept());
             self.scene.refuse(Target::Paste, uptime());
         } else if !done {
             call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])?;
@@ -1258,7 +1257,7 @@ impl Keyboard {
             self.scene.set_preview(None);
         }
         if way == Paste::Try {
-            self.scene.notify("들어가지 않으면 그림을 받지 않는 앱입니다".to_owned(), uptime());
+            self.scene.notify(say::keyboard::may_not_take_pictures().to_owned(), uptime());
         }
         if way != Paste::App {
             screenshots::forget_pictures(None);
@@ -1276,7 +1275,7 @@ impl Keyboard {
         if let Some((text, until)) = shown {
             self.scene.ask_until(text, until);
         } else if controller().tells_of_images() {
-            self.scene.ask("찍은 화면을 붙여넣으려면 눌러서 사진을 허용해 주세요".to_owned(), uptime());
+            self.scene.ask(say::keyboard::allow_photos().to_owned(), uptime());
         }
     }
 
@@ -1401,7 +1400,7 @@ impl Keyboard {
                 // 다시 받아쓰는 말은 처음 글로 보낸다.
                 controller().stop_rewriting(next);
                 self.scene.set_sending(true, now);
-                self.view.announce("말이 끝나면 보냅니다");
+                self.view.announce(say::keyboard::will_send());
                 // 때가 되면 follow가 보낸다.
                 Self::later(sending::MOST, |_, _| Ok(()));
                 Ok(true)
@@ -2070,7 +2069,7 @@ impl Keyboard {
                 self.show_undo();
                 // 듣는 동안 소리 내어 읽으면 마이크에 들어간다.
                 if !matches!(self.scene.face(), Face::Listening { .. }) {
-                    self.view.announce("정리했습니다");
+                    self.view.announce(say::keyboard::tidied());
                 }
                 Ok(())
             }
@@ -2241,7 +2240,7 @@ impl Keyboard {
                 self.show_undo();
                 if sure {
                     if !matches!(self.scene.face(), Face::Listening { .. }) {
-                        self.view.announce("되돌렸습니다");
+                        self.view.announce(say::keyboard::reverted());
                     }
                     Ok(())
                 } else {
@@ -2272,7 +2271,7 @@ impl Keyboard {
         if speaks {
             let settings = controller().view.settings();
             let label = catalog::language_label(settings.language.as_deref());
-            self.scene.tell(format!("말을 마치면 앞의 말도 다시 받아씁니다({label})"), uptime());
+            self.scene.tell(say::keyboard::will_rehear(label), uptime());
         }
         self.hear_again(env)
     }
@@ -2322,7 +2321,7 @@ impl Keyboard {
     /// 다시 받아쓴 글이 왔다. 그 사이에 손을 댔으면 그대로 둔다.
     fn heard_again(&mut self, env: &mut JNIEnv, first: i32, segments: Option<Vec<Segment>>) -> JniResult<()> {
         let Some(segments) = segments else {
-            self.scene.tell("다시 받아쓰지 못했습니다".to_owned(), uptime());
+            self.scene.tell(say::keyboard::rehear_failed().to_owned(), uptime());
             return Ok(());
         };
         let typing = self.typing.as_ref().filter(|typing| typing.whole_from() == Some(first) && !self.stale);
@@ -2330,7 +2329,7 @@ impl Keyboard {
         if swap.from == swap.to {
             self.tongue = controller().view.settings().language;
             controller().put_typed(segments);
-            self.scene.tell("다시 받아써도 글이 같습니다".to_owned(), uptime());
+            self.scene.tell(say::keyboard::rehear_same().to_owned(), uptime());
             return Ok(());
         }
         let settings = controller().view.settings();
@@ -2409,13 +2408,11 @@ impl Keyboard {
         self.set_opening(controller().view.read(|state| state.writer));
         self.watch_answer(since);
         // 고친 글은 고리의 옆에 보인다. 이 글은 화면 낭독기가 읽는다.
-        const DONE: &str = "고쳤습니다";
+        let told = || say::keyboard::fixed().to_owned();
         if let Some(answer) = script {
             // 시험용 답이 오는 데 걸리는 시간.
             const SCRIPTED: u64 = 3000;
-            Self::later(SCRIPTED, move |keyboard, env| {
-                keyboard.answered(env, since, Ok((answer, false, DONE.to_owned())))
-            });
+            Self::later(SCRIPTED, move |keyboard, env| keyboard.answered(env, since, Ok((answer, false, told()))));
             return Ok(());
         }
         // 언어 모델의 스레드에서 불린다.
@@ -2428,8 +2425,8 @@ impl Keyboard {
                         Ok(())
                     });
                 }
-                Reply::Done(done) if done.cut => Err(Miss::Failed("답이 도중에 끊겼습니다".to_owned())),
-                Reply::Done(done) => Ok((done.text, done.again, DONE.to_owned())),
+                Reply::Done(done) if done.cut => Err(Miss::Failed(say::keyboard::answer_cut().to_owned())),
+                Reply::Done(done) => Ok((done.text, done.again, told())),
                 Reply::Failed(failure) => Err(Miss::Failed(failure.text().to_owned())),
             };
             Self::later(0, move |keyboard, env| keyboard.answered(env, since, answer));
@@ -2591,7 +2588,7 @@ impl Keyboard {
         if !sure {
             return self.miss(env, &Miss::Unsure);
         }
-        self.view.announce("되돌렸습니다");
+        self.view.announce(say::keyboard::reverted());
         Ok(())
     }
 
@@ -2827,7 +2824,7 @@ impl Keyboard {
                 }
                 self.scene.keys().rewritten(&swap.from, &text);
                 self.typing.iter_mut().for_each(|typing| typing.inserted(&text));
-                self.view.announce("자주 쓰는 글을 넣었습니다");
+                self.view.announce(say::keyboard::phrase_inserted());
             }
             Err(Miss::Unanswered) if !self.typing.as_ref().is_some_and(Typing::is_kept_out) => {
                 self.calling = Some(calling);
@@ -3015,7 +3012,7 @@ impl Keyboard {
             return self.left_out.forget();
         }
         if self.left_out.is_ready(&controller().view.typed(), hears_typing()) {
-            self.scene.tell(LEFT_OUT.to_owned(), uptime());
+            self.scene.tell(say::keyboard::left_out().to_owned(), uptime());
         }
     }
 
@@ -3113,7 +3110,7 @@ impl Keyboard {
             Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
                 self.forget_later();
                 self.show_undo();
-                self.view.announce("받아쓰기를 마쳤습니다");
+                self.view.announce(say::keyboard::dictation_ended());
             }
             Face::Blocked { reason, .. } => self.view.announce(reason),
             _ => {}
@@ -3780,7 +3777,7 @@ fn put_image(env: &mut JNIEnv, connection: &JObject, uri: &JObject, kind: &str) 
     const GRANT_READ: i32 = 1;
     /// 시스템은 앱이 2초 안에 답하지 않아도 거절로 친다. 그런 앱은 늦게라도 받을 수 있어, 다시 붙여넣으면 두 번 들어간다.
     const LATE: u64 = 1500;
-    let (label, kind) = (env.new_string("그림")?, env.new_string(kind)?);
+    let (label, kind) = (env.new_string(say::keyboard::picture())?, env.new_string(kind)?);
     let kinds = env.new_object_array(1, "java/lang/String", &kind)?;
     let form = "(Ljava/lang/CharSequence;[Ljava/lang/String;)V";
     let arguments = [(&label).into(), (&kinds).into()];

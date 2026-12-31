@@ -16,6 +16,7 @@ use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
 use crate::{
     clip::Preview,
     keys::Side,
+    say,
     spring::{GLIDE, LEAVE, MORPH, PRESSED_WIDE, Spring},
 };
 
@@ -247,9 +248,9 @@ impl Scene {
     /// 화면 낭독기에 알리는 붙여넣기 버튼의 이름.
     pub(super) fn clip_name(&self) -> String {
         match self.previewed() {
-            Some(Preview::Line(line)) => format!("붙여넣기, {line}"),
-            Some(Preview::Hidden) => "붙여넣기, 가려진 내용".to_owned(),
-            None => "붙여넣기".to_owned(),
+            Some(Preview::Line(line)) => say::keyboard::paste_line(line),
+            Some(Preview::Hidden) => say::keyboard::paste_hidden().to_owned(),
+            None => say::keyboard::paste().to_owned(),
         }
     }
 

@@ -57,6 +57,7 @@ use crate::{
     polish::{self, hangs},
     refine::{self, ListItem},
     rewrite::check::sentences,
+    say,
 };
 
 /// 시스템에서 음성 키보드를 쓸 수 있는지 여부.
@@ -99,12 +100,12 @@ impl Face {
         let ours = state.typing();
         match &state.engine {
             _ if state.recording && ours => Self::Listening { since: state.recording_since, unheard: state.unheard },
-            _ if state.recording => blocked("앱에서 받아쓰는 중입니다", false),
+            _ if state.recording => blocked(say::keyboard::app_listens(), false),
             _ if state.owes_words() && ours => Self::Transcribing,
-            _ if state.waits_for_model() => blocked("앱에서 한 말을 받아쓰는 중입니다", false),
-            _ if !allowed => blocked("마이크 권한이 필요합니다", true),
-            Engine::NoModel => blocked("받아쓰기 모델이 필요합니다", true),
-            Engine::Failed(_) => blocked("모델을 열지 못했습니다", true),
+            _ if state.waits_for_model() => blocked(say::keyboard::app_transcribes(), false),
+            _ if !allowed => blocked(say::keyboard::needs_microphone(), true),
+            Engine::NoModel => blocked(say::keyboard::needs_model(), true),
+            Engine::Failed(_) => blocked(say::keyboard::model_unopened(), true),
             // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
             Engine::Loading { .. } | Engine::Ready(_) => Self::Ready,
         }

@@ -15,16 +15,13 @@ use crate::tokens::{HAIR, ICON_L, ICON_M, ICON_S, REACH, ROUND_M, ROUND_S, S1, S
 use crate::{
     catalog::LANGUAGES,
     keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
+    say,
     spring::{GLIDE, PRESSED, PRESSED_WIDE},
 };
 
 /// 파형의 막대 사이의 거리와 막대의 폭(dp).
 const BAR_STEP: f32 = 6.0;
 const BAR_WIDTH: f32 = 3.0;
-
-/// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
-const ARRANGING: &str = "정리하는 중";
-const REHEARING: &str = "다시 받아쓰는 중";
 
 /// 띄운 것의 그림자. 조금씩 넓혀(dp) 겹쳐 그린다.
 pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
@@ -265,7 +262,7 @@ impl Scene {
             }
             if named {
                 let at = (x + self.dp(S4), y);
-                canvas.text("붙여넣기", at, Align::Start, self.label(), self.theme.ink_2.fade(room));
+                canvas.text(say::keyboard::paste(), at, Align::Start, self.label(), self.theme.ink_2.fade(room));
             }
         });
     }
@@ -275,7 +272,7 @@ impl Scene {
         let button = self.undo_button();
         self.draw_touch(canvas, button, Target::Undo, now);
         let small = button.w <= self.dp(REACH);
-        let name = if self.reverts() { "되돌리기" } else { "지우기" };
+        let name = if self.reverts() { say::terms::undo() } else { say::terms::delete() };
         let right = button.center().0 > self.strip().center().0;
         let key = format!("{} {right} {}", if small { "" } else { name }, self.mic_centered());
         self.show(canvas, (Part::Undo, &key), None, now, &mut |canvas| {
@@ -300,7 +297,7 @@ impl Scene {
     }
 
     fn arranging_text(&self) -> &'static str {
-        if self.rehears { REHEARING } else { ARRANGING }
+        if self.rehears { say::keyboard::rehearing() } else { say::keyboard::arranging() }
     }
 
     /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.
@@ -360,9 +357,12 @@ impl Scene {
         let (text, note, ink, key) = match caption {
             Caption::Said(text) => (text.clone(), None, strong, "지시"),
             Caption::Target(text) => (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint, "고칠 글"),
-            Caption::Thinking { said, opening } => {
-                (said.clone(), Some(if *opening { "모델 여는 중" } else { "생각하는 중" }), faint, "지시")
-            }
+            Caption::Thinking { said, opening } => (
+                said.clone(),
+                Some(if *opening { say::keyboard::opening() } else { say::keyboard::thinking() }),
+                faint,
+                "지시",
+            ),
         };
         if let Some(note) = note {
             let at = (room.x + room.w, room.center().1);
@@ -632,7 +632,7 @@ impl Scene {
     fn speech_mark(&self) -> String {
         let code = LANGUAGES.iter().find(|language| language.label == self.speech).and_then(|language| language.code);
         match code {
-            None => "한영".to_owned(),
+            None => say::terms::korean_and_english_short().to_owned(),
             Some("ko") => "한".to_owned(),
             Some("ja") => "日".to_owned(),
             Some("zh") => "中".to_owned(),
@@ -959,7 +959,7 @@ impl Scene {
                 (&*group, 21.0)
             }
             // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
-            Code::Skip => ("다음", 13.0),
+            Code::Skip => (say::keyboard::next_letter(), 13.0),
             Code::Layer(Layer::Symbols) if layer == Layer::More => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("1/2", 15.0),

@@ -5,9 +5,6 @@ use std::ops::Range;
 use super::Typing;
 use crate::state::Segment;
 
-/// 알리는 글.
-pub const LEFT_OUT: &str = "넣지 못한 말이 있습니다. 앱의 기록에서 볼 수 있습니다";
-
 /// 떠난 뒤 이 시간(ms)이 지나면 알리지 않는다. 한참 뒤에는 무슨 말인지 알 수 없다.
 const LATEST: u64 = 10 * 60 * 1000;
 

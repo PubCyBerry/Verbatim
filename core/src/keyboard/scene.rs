@@ -31,6 +31,7 @@ use crate::{
         Split, emoji,
     },
     reader::Entry,
+    say,
     spring::{COME, GLIDE, LEAVE, MORPH, Place, SLIDE, SNAP, STRETCH, Spring, TOUCH, stretch, throw},
 };
 
@@ -322,12 +323,12 @@ impl Enter {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Line => "줄바꿈",
-            Self::Go => "이동",
-            Self::Search => "찾기",
-            Self::Send => "보내기",
-            Self::Next => "다음",
-            Self::Done => "완료",
+            Self::Line => say::keyboard::enter_line(),
+            Self::Go => say::keyboard::enter_go(),
+            Self::Search => say::keyboard::enter_search(),
+            Self::Send => say::keyboard::enter_send(),
+            Self::Next => say::keyboard::enter_next(),
+            Self::Done => say::terms::done(),
         }
     }
 }
@@ -2911,7 +2912,7 @@ impl Scene {
             if let Some(word) = self.suggested.get(index).copied() {
                 self.keys.forget(&word);
                 self.orders.push(Order::Feel(Haptic::Discard));
-                self.notify("낱말을 제안에서 지웠습니다".to_owned(), now);
+                self.notify(say::keyboard::suggestion_forgotten().to_owned(), now);
                 self.refresh(now);
             }
         }
@@ -2995,7 +2996,7 @@ impl Scene {
         if let Face::Blocked { reason, fix: true } = self.face {
             // 앱에서 해결할 것이 있으면 까닭을 적고, 누르면 앱을 연다.
             self.refuse(Target::Mic, now);
-            return self.ask(format!("{reason}. 눌러서 앱 열기"), now);
+            return self.ask(say::keyboard::tap_to_open(reason), now);
         }
         if let Face::Blocked { reason, .. } = self.face {
             self.refuse(Target::Mic, now);
@@ -3580,7 +3581,7 @@ impl Scene {
     pub fn entries(&self, now: u64) -> Vec<Entry> {
         let entry = |node: Node| Entry {
             types: node.types,
-            more: node.switches.then_some((SWITCH, "한/영 바꾸기")),
+            more: node.switches.then_some((SWITCH, say::keyboard::switch_language())),
             ..Entry::button(node.id, node.rect.shifted(0.0, self.headroom()), node.label)
         };
         self.nodes(now).into_iter().map(entry).collect()
@@ -3600,21 +3601,25 @@ impl Scene {
         if self.docked() {
             self.add_bar(&mut nodes);
         } else if self.emojis_open() {
-            nodes.add(Target::Group(0), self.group(0), "최근에 쓴 이모지");
+            nodes.add(Target::Group(0), self.group(0), say::keyboard::recent_emoji());
             if self.emojis_shown() {
-                nodes.add(Target::Emojis, self.emojis_button(), "이모지 닫기");
+                nodes.add(Target::Emojis, self.emojis_button(), say::keyboard::close_emoji());
             }
             for (i, group) in emoji::GROUPS.iter().enumerate() {
-                nodes.add(Target::Group(i + 1), self.group(i + 1), group.name);
+                nodes.add(Target::Group(i + 1), self.group(i + 1), (group.name)());
             }
         } else if self.fixing.is_some() && self.voice() {
-            nodes.add(Target::Board, self.first(), "자판");
+            nodes.add(Target::Board, self.first(), say::terms::key_layout());
         } else if self.fixing.is_none() {
             if self.opens_voice() {
-                nodes.add(Target::Board, self.first(), if self.voice() { "자판" } else { "음성 키보드" });
+                nodes.add(
+                    Target::Board,
+                    self.first(),
+                    if self.voice() { say::terms::key_layout() } else { say::terms::voice_keyboard() },
+                );
             }
             if self.emojis_shown() {
-                nodes.add(Target::Emojis, self.emojis_button(), "이모지");
+                nodes.add(Target::Emojis, self.emojis_button(), say::keyboard::emoji());
             }
             if let (Some(area), Some(text)) = (self.ask_area(), self.notice_shown()) {
                 nodes.add(Target::Ask, area, text);
@@ -3624,14 +3629,14 @@ impl Scene {
             }
             if self.undo_shown() {
                 let name = match self.fixed {
-                    Some(_) => "고친 글 되돌리기",
-                    None if self.untidies() => "다듬기 전의 글로 되돌리기",
-                    None => "받아쓴 글 지우기",
+                    Some(_) => say::keyboard::undo_edit(),
+                    None if self.untidies() => say::keyboard::undo_tidying(),
+                    None => say::keyboard::delete_dictated(),
                 };
                 nodes.add(Target::Undo, self.undo_button(), name);
             }
             if self.speech_shown() {
-                nodes.add(Target::Speech, self.speech_button(), &format!("말하는 언어, {}", self.speech));
+                nodes.add(Target::Speech, self.speech_button(), &say::keyboard::spoken_language(self.speech));
             }
             for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
                 nodes.add(Target::Suggestion(i), self.suggestion(i), word);
@@ -3644,13 +3649,13 @@ impl Scene {
             return nodes.0;
         }
         if self.fix_shown() {
-            nodes.add(Target::Fix, self.fix_button(), "말로 글 고치기");
+            nodes.add(Target::Fix, self.fix_button(), say::terms::fix_by_voice());
         }
         if self.mic_shown() {
             let name = match self.face {
-                _ if self.kind == Kind::Password => "비밀번호는 받아쓰지 않습니다",
+                _ if self.kind == Kind::Password => say::keyboard::no_passwords(),
                 Face::Blocked { reason, .. } => reason,
-                _ => "받아쓰기 시작",
+                _ => say::keyboard::start_dictation(),
             };
             if let Some(twin) = self.mic_twin() {
                 nodes.add(Target::MicLeft, twin, name);
@@ -3702,17 +3707,18 @@ impl Scene {
     fn add_bar(&self, nodes: &mut Nodes) {
         let bar = self.bar_zone();
         match self.face {
-            Face::Ready if self.thinks() => nodes.add(Target::Cease, bar, "생각하는 중. 멈추기"),
-            Face::Ready => nodes.add(Target::Mic, bar, "받아쓰기 시작"),
+            Face::Ready if self.thinks() => nodes.add(Target::Cease, bar, say::keyboard::stop_thinking()),
+            Face::Ready => nodes.add(Target::Mic, bar, say::keyboard::start_dictation()),
             Face::Listening { unheard, .. } => {
                 let [discard, done] = self.end_zones();
-                nodes.add(Target::Discard, discard, "버리기");
+                nodes.add(Target::Discard, discard, say::terms::discard());
                 if self.docked() {
-                    nodes.add(Target::Expand, bar, "크게 보기");
+                    nodes.add(Target::Expand, bar, say::keyboard::expand());
                 }
-                let name = if self.fixing.is_some() { "지시 완료" } else { "받아쓰기 완료" };
+                let name =
+                    if self.fixing.is_some() { say::keyboard::order_done() } else { say::keyboard::dictation_done() };
                 let why = unheard.filter(|why| !why.text().is_empty());
-                let name = why.map_or_else(|| name.to_owned(), |why| format!("{}. {name}", why.text()));
+                let name = why.map_or_else(|| name.to_owned(), |why| say::keyboard::done_though(why.text(), name));
                 if let Some(twin) = self.mic_twin() {
                     nodes.add(Target::DoneLeft, twin, &name);
                 }
@@ -3721,45 +3727,45 @@ impl Scene {
             Face::Transcribing if self.can_listen() => {
                 // 오른쪽 끝의 버튼은 가운데의 막대와 하는 일이 같다.
                 if let Some(twin) = self.mic_twin() {
-                    nodes.add(Target::MicLeft, twin, "받아쓰기 시작");
+                    nodes.add(Target::MicLeft, twin, say::keyboard::start_dictation());
                 }
-                nodes.add(Target::Mic, bar, "받아쓰기 시작");
+                nodes.add(Target::Mic, bar, say::keyboard::start_dictation());
             }
-            Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
+            Face::Transcribing => nodes.add(Target::Mic, bar, say::keyboard::transcribing()),
             Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),
-            Face::Blocked { reason, fix: true } => nodes.add(Target::Mic, bar, &format!("{reason}. 앱 열기")),
+            Face::Blocked { reason, fix: true } => nodes.add(Target::Mic, bar, &say::keyboard::open_app(reason)),
         }
     }
 
     /// 화면 낭독기가 읽는 키의 이름.
     fn name(&self, key: &Key) -> String {
         let name = match key.code {
-            Code::Char('.') => "마침표",
-            Code::Char(',') => "쉼표",
-            Code::Char('?') => "물음표",
-            Code::Char('!') => "느낌표",
-            Code::Char('~') => "물결표",
+            Code::Char('.') => say::keyboard::period(),
+            Code::Char(',') => say::keyboard::comma(),
+            Code::Char('?') => say::keyboard::question_mark(),
+            Code::Char('!') => say::keyboard::exclamation_mark(),
+            Code::Char('~') => say::keyboard::tilde(),
             Code::Char(c) => return self.keys.face(key).unwrap_or(c).to_string(),
             Code::Shift => match self.keys.shift() {
-                keys::Shift::Off => "shift",
-                keys::Shift::Auto | keys::Shift::Once => "shift, 켜짐",
-                keys::Shift::Locked => "shift, 고정됨",
+                keys::Shift::Off => say::keyboard::shift_off(),
+                keys::Shift::Auto | keys::Shift::Once => say::keyboard::shift_on(),
+                keys::Shift::Locked => say::keyboard::shift_locked(),
             },
             Code::Stroke(c) => return keys::group(c).iter().collect::<String>(),
-            Code::Skip => "다음 글자로",
-            Code::Domain => "닷컴",
-            Code::Delete => "지우기",
-            Code::Left => "커서를 왼쪽으로",
-            Code::Right => "커서를 오른쪽으로",
-            Code::Space => "띄어쓰기",
+            Code::Skip => say::keyboard::to_next_letter(),
+            Code::Domain => say::keyboard::dot_com(),
+            Code::Delete => say::terms::delete(),
+            Code::Left => say::keyboard::cursor_left(),
+            Code::Right => say::keyboard::cursor_right(),
+            Code::Space => say::keyboard::space(),
             Code::Enter => self.enter.name(),
-            Code::Layer(Layer::Pad) => "숫자판",
-            Code::Layer(Layer::More) => "기호 더 보기",
-            Code::Layer(Layer::Voice) => "음성 판",
-            Code::Layer(_) => "기호",
-            Code::Letters => "글자 판",
-            Code::Language => "한/영 바꾸기",
-            Code::Voice => "받아쓰기 시작",
+            Code::Layer(Layer::Pad) => say::keyboard::number_pad(),
+            Code::Layer(Layer::More) => say::keyboard::more_symbols(),
+            Code::Layer(Layer::Voice) => say::terms::voice_panel(),
+            Code::Layer(_) => say::keyboard::symbols(),
+            Code::Letters => say::keyboard::letters(),
+            Code::Language => say::keyboard::switch_language(),
+            Code::Voice => say::keyboard::start_dictation(),
         };
         name.to_owned()
     }
