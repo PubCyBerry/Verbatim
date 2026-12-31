@@ -39,7 +39,8 @@ impl Page for Typing {
                 .switch(settings.number_row),
             Row::new(EMOJIS, "이모지 버튼").detail("키보드의 위쪽 줄에 둡니다").switch(settings.emojis),
         ];
-        if room.large() {
+        // 앱을 좁은 창으로 띄워도 자판은 화면의 폭을 쓰므로, 켜 두었으면 끌 수 있게 늘 보인다.
+        if room.large() || settings.split_tall || settings.split_wide {
             rows.push(
                 Row::new(SPLIT_TALL, "세로에서 자판 나누기")
                     .detail("자판을 둘로 나눠 화면의 양쪽 끝에 둡니다")
