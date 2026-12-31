@@ -33,7 +33,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     error,
-    followup::{Finisher, SecondLook},
+    followup::{Finisher, Found},
     info,
 };
 
@@ -538,13 +538,13 @@ impl Controller {
         written.unwrap_or_else(|e| self.warn(dictation, &e));
     }
 
-    /// 음성 파일에서 한꺼번에 구한 화자를 넣는다. 기다리지 않기로 했으면 버린다.
-    pub(super) fn on_second_look(&self, look: SecondLook) {
+    /// 음성 파일 `record`에서 한꺼번에 구한 화자를 넣는다. 기다리지 않기로 했으면 버린다.
+    pub(super) fn on_sound_speakers(&self, record: u64, found: Found) {
         let mut sessions = self.sessions.lock().unwrap();
-        let Some(dictation) = sessions.all_mut().find(|d| d.record.id == look.record) else { return };
+        let Some(dictation) = sessions.all_mut().find(|d| d.record.id == record) else { return };
         dictation.looking.asked = dictation.looking.asked.saturating_sub(1);
-        if dictation.looking.done() && dictation.record.look_again(look.segments) {
-            info!("Verbatim", "speakers replaced by the second look");
+        if dictation.looking.done() && dictation.record.look_again(found) {
+            info!("Verbatim", "speakers found in the whole sound");
             if let Some(from) = dictation.record.file.as_ref().and_then(|file| file.again)
                 && let Some(old) = self.records.lock().unwrap().load(from)
             {
@@ -811,7 +811,8 @@ impl Controller {
         let written = !dictation.record.segments.is_empty();
         if written {
             dictation.touch();
-            dictation.looking.asked = u32::from(finisher.is_some_and(|finisher| finisher.finish(id)));
+            let spans = dictation.record.segments.iter().filter_map(|s| Some((s.id, s.at_ms?, s.audio_ms)));
+            dictation.looking.asked = u32::from(finisher.is_some_and(|finisher| finisher.finish(spans.collect())));
         } else {
             sessions.file = None;
             // 소리만 남지 않게 한다.
@@ -2930,10 +2931,10 @@ pub(super) mod tests {
         assert_eq!(speakers(&kept().segments), [1, 2, 3, 3, 4, 3]);
     }
 
-    /// 화자를 한 번 더 구한 결과. 구간마다 한 명이다.
-    fn look(record: u64, speakers: &[i32]) -> SecondLook {
+    /// 소리에서 구한 화자. 구간마다 한 명이다.
+    fn found(speakers: &[i32]) -> Found {
         let turns = |&speaker: &i32| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 1000 }];
-        SecondLook { record, segments: (0..).zip(speakers.iter().map(turns)).collect(), wall_ms: 0 }
+        (0..).zip(speakers.iter().map(turns)).collect()
     }
 
     fn written(id: i32, text: &str, at_ms: u64) -> Segment {
@@ -3055,7 +3056,7 @@ pub(super) mod tests {
             if stopped {
                 controller.skip_speakers();
             } else {
-                controller.on_second_look(look(record, &[2, 1]));
+                controller.on_sound_speakers(record, found(&[2, 1]));
             }
             assert!(!controller.busy());
             assert_eq!(speakers(&kept(record).segments), if stopped { vec![] } else { vec![1, 2] });
