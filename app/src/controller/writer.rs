@@ -1577,6 +1577,35 @@ mod tests {
         assert_eq!(choose(right), None);
     }
 
+    /// 앱에서 받아쓴 기록은 다 받아쓴 뒤 저절로 모델을 열어 낱말을 고른다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_finished_record_is_mended_by_itself() {
+        let model = catalog::DEFAULT_WRITER;
+        let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
+        controller.change([Change::Writer(model)]);
+        let said = "음 저는 소티라서 올해 운세가 좋대요.";
+        let id = session::tests::start(controller, false, Source::App, true, 0);
+        controller.start_segment(0, 0);
+        controller.expect_doubts(0, id, Source::App);
+        session::tests::finish(controller, 0, said);
+        let start = said.find("소티라서").unwrap();
+        let others = vec![asr::Other { text: "소띠라서".to_owned(), gap: 1.0, known: false }];
+        let range = start..start + "소티라서".len();
+        controller.tell_doubts(0, said, vec![asr::Doubt { range, margin: 1.0, others }]);
+        // 받아쓰는 동안에는 하지 않는다.
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
+        let started = Instant::now();
+        session::tests::stop(controller);
+        let text = || controller.finished_text(id, 0).ok().flatten();
+        while text().as_deref() != Some("저는 소띠라서 올해 운세가 좋대요.") {
+            assert!(started.elapsed() < Duration::from_secs(60), "{:?}", text());
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("mended in {:?}", started.elapsed());
+    }
+
     /// 처음 말하는 언어의 지시문은 받아쓰는 동안 읽고, 언어를 바꿔도 읽어 둔 것을 다시 읽지 않는다. 읽는 시간과 파일의 크기를 적는다.
     #[test]
     #[ignore = "needs model files"]
