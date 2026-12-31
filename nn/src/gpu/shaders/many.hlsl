@@ -5,6 +5,9 @@
 #define COLS numbers[0].y
 #define FIRST numbers[0].z
 #define COUNT numbers[0].w
+// 계산할 출력의 시작과 수.
+#define FROM numbers[1].x
+#define PART numbers[1].y
 
 ByteAddressBuffer WEIGHTS : register(t0);
 ByteAddressBuffer SCALES : register(t1);
@@ -27,7 +30,7 @@ groupshared float2 input_scales[AHEAD * 32];
 
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
-    uint blocks = COLS / 32, first_row = group.x * 32, first_input = group.y * 32;
+    uint blocks = COLS / 32, first_row = FROM + group.x * 32, end = FROM + PART, first_input = group.y * 32;
     uint my_row = thread % 8 * 4, my_input = thread / 8 * 4;
     uint i, r, c, k;
     float4 totals[4];
@@ -43,7 +46,7 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             uint at = row * blocks + start + ahead;
             uint4 low = 0, high = 0;
             float2 scale = 0;
-            if (inside && row < ROWS) {
+            if (inside && row < end) {
                 low = WEIGHTS.Load4(at * WORDS * 4);
 #if FOUR
                 scale = halves(SCALES.Load(at * 4));
@@ -112,6 +115,6 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 
     for (r = 0; r < 4; r++) for (c = 0; c < 4; c++) {
         uint row = first_row + my_row + r, input = first_input + my_input + c;
-        if (row < ROWS && input < COUNT) OUT.Store(((FIRST + input) * ROWS + row) * 4, asuint(totals[r][c]));
+        if (row < end && input < COUNT) OUT.Store(((FIRST + input) * ROWS + row) * 4, asuint(totals[r][c]));
     }
 }

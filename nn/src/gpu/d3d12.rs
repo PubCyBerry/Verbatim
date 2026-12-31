@@ -29,14 +29,21 @@ use windows::{
 use super::{Gpu, NUMBERS, READS, Shader, WRITES};
 use crate::Result;
 
-/// 끝나기를 기다리지 않고 넘겨 두는 list의 수.
-const LISTS: usize = 3;
+/// 끝나기를 기다리지 않고 넘겨 두는 list의 수. 다른 프로그램이 CPU를 많이 쓰면 이 스레드가 늦게 깨어나므로, 그동안 GPU가 쉬지 않게
+/// 넉넉히 둔다.
+const LISTS: usize = 8;
 /// list 하나가 걸리게 할 시간(초)의 범위. 화면이 한두 번 늦게 그려지는 것보다 길어지지 않게 한다.
 const TAKES: [f64; 2] = [0.004, 0.015];
 /// list 하나에 담는 계산의 수의 한도.
 const MOST: usize = 256;
+/// 처음에 list 하나에 담는 일의 크기. 느린 내장 GPU에서도 몇 ms에 끝날 만큼 작게 시작한다.
+const START: usize = 1 << 29;
+/// 아무리 작은 계산도 이만큼의 일로 센다. 계산을 시작하고 앞의 계산을 기다리는 시간이다.
+const LEAST: usize = 1 << 22;
 /// list 하나에 담는, GPU로 옮길 바이트의 한도.
 const MOST_UPLOAD: usize = 64 << 20;
+/// 이만큼까지 옮긴 list는 계산한 시간만 걸린 것으로 본다.
+const LITTLE_UPLOAD: usize = 1 << 20;
 /// 답을 기다리는 시간. Windows는 2초 동안 답이 없는 GPU를 다시 시작하므로 이보다 길면 돌아오지 않는다.
 const PATIENCE_MS: u32 = 10_000;
 
@@ -111,6 +118,8 @@ struct List {
     /// list가 쓰는 버퍼와 지금의 상태.
     used: HashMap<*mut c_void, (ID3D12Resource, D3D12_RESOURCE_STATES)>,
     runs: usize,
+    /// 담은 계산의 크기의 합.
+    work: usize,
     uploaded: usize,
 }
 
@@ -122,15 +131,17 @@ pub struct D3d12 {
     commands: ID3D12GraphicsCommandList,
     root: ID3D12RootSignature,
     /// [`Shader`]의 순서대로, 처음 쓸 때 만든다.
-    pipelines: [Option<ID3D12PipelineState>; 5],
+    pipelines: [Option<ID3D12PipelineState>; Shader::COUNT],
     fence: ID3D12Fence,
     event: HANDLE,
     last: u64,
     lists: Vec<List>,
     now: usize,
     open: bool,
-    /// list 하나에 담을 계산의 수.
+    /// list 하나에 담을 일의 크기.
     most: usize,
+    /// 기다려도 답이 없었는지 여부. 그 뒤로는 아무것도 맡기지 않는다.
+    stuck: bool,
     stamps: ID3D12QueryHeap,
     stamps_read: Buffer,
     frequency: f64,
@@ -165,7 +176,7 @@ impl D3d12 {
             let lists = (0..LISTS)
                 .map(|_| {
                     let allocator = device.CreateCommandAllocator(kind)?;
-                    Ok(List { allocator, value: 0, used: HashMap::new(), runs: 0, uploaded: 0 })
+                    Ok(List { allocator, value: 0, used: HashMap::new(), runs: 0, work: 0, uploaded: 0 })
                 })
                 .collect::<Result<Vec<_>>>()?;
             let commands: ID3D12GraphicsCommandList = device.CreateCommandList(0, kind, &lists[0].allocator, None)?;
@@ -179,13 +190,14 @@ impl D3d12 {
                 adapter: adapter.inner.cast()?,
                 name: adapter.name,
                 root: root_signature(&device)?,
-                pipelines: [const { None }; 5],
+                pipelines: [const { None }; Shader::COUNT],
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 last: 0,
                 lists,
                 now: 0,
                 open: false,
-                most: 4,
+                most: START,
+                stuck: false,
                 stamps: stamps.ok_or("no query heap")?,
                 stamps_read: buffer(&device, 16 * LISTS, D3D12_HEAP_TYPE_READBACK)?,
                 frequency: queue.GetTimestampFrequency()? as f64,
@@ -198,12 +210,13 @@ impl D3d12 {
     }
 
     /// 넘긴 list의 fence가 `value`가 되기를 기다린다.
-    fn wait(&self, value: u64) -> Result<()> {
+    fn wait(&mut self, value: u64) -> Result<()> {
         // SAFETY: event는 이 객체가 닫을 때까지 살아 있다.
         unsafe {
             if self.fence.GetCompletedValue() < value {
                 self.fence.SetEventOnCompletion(value, self.event)?;
-                if WaitForSingleObject(self.event, PATIENCE_MS) != WAIT_OBJECT_0 {
+                if self.stuck || WaitForSingleObject(self.event, PATIENCE_MS) != WAIT_OBJECT_0 {
+                    self.stuck = true;
                     return Err("the GPU did not answer".into());
                 }
             }
@@ -217,14 +230,14 @@ impl D3d12 {
         if self.open {
             return Ok(());
         }
-        let list = &self.lists[self.now];
-        if list.value > 0 {
-            self.wait(list.value)?;
+        let value = self.lists[self.now].value;
+        if value > 0 {
+            self.wait(value)?;
             self.adjust()?;
         }
         let list = &mut self.lists[self.now];
         list.used.clear();
-        (list.runs, list.uploaded) = (0, 0);
+        (list.runs, list.work, list.uploaded) = (0, 0, 0);
         // SAFETY: 이 allocator의 명령은 위에서 끝난 것을 확인했다.
         unsafe {
             list.allocator.Reset()?;
@@ -236,19 +249,28 @@ impl D3d12 {
         Ok(())
     }
 
-    /// 끝난 list가 걸린 시간을 보고 다음부터 담을 계산의 수를 정한다.
+    /// 끝난 list가 걸린 시간을 보고 다음부터 담을 일의 크기를 정한다.
     fn adjust(&mut self) -> Result<()> {
+        let list = &self.lists[self.now];
+        // 값을 옮긴 시간이 섞이면 계산의 빠르기를 알 수 없다.
+        if list.runs == 0 || list.uploaded > LITTLE_UPLOAD {
+            return Ok(());
+        }
         let mut stamps = [0; 16];
         self.stamps_read.load(16 * self.now, &mut stamps)?;
         let [from, to] = [0, 8].map(|at| u64::from_le_bytes(std::array::from_fn(|i| stamps[at + i])));
         let taken = to.saturating_sub(from) as f64 / self.frequency;
-        let runs = self.lists[self.now].runs;
-        if taken > TAKES[1] {
-            self.most = (runs / 2).clamp(1, self.most);
-        } else if taken < TAKES[0] && runs >= self.most {
-            self.most = (self.most * 2).min(MOST);
-        }
+        self.most = next_size(self.most, list.work, taken);
         Ok(())
+    }
+
+    /// 끝난 list가 붙잡고 있던 버퍼를 놓는다. 걸린 시간을 읽는 데 쓰는 값은 남긴다.
+    fn release(&mut self) {
+        // SAFETY: 값을 읽기만 한다.
+        let done = unsafe { self.fence.GetCompletedValue() };
+        for list in self.lists.iter_mut().filter(|list| list.value <= done) {
+            list.used.clear();
+        }
     }
 
     /// 모은 명령을 GPU에 넘긴다.
@@ -351,26 +373,27 @@ impl Gpu for D3d12 {
         buffer.len
     }
 
-    fn upload(&mut self, to: &Buffer, at: usize, data: &[u8]) -> Result<()> {
-        to.check(at, data.len())?;
-        if data.is_empty() {
+    fn fill(&mut self, to: &Buffer, at: usize, len: usize, write: &mut dyn FnMut(&mut [u8])) -> Result<()> {
+        to.check(at, len)?;
+        if len == 0 {
             return Ok(());
         }
-        let from = buffer(&self.device, data.len(), D3D12_HEAP_TYPE_UPLOAD)?;
-        from.store(data)?;
         self.begin()?;
+        let from = buffer(&self.device, len, D3D12_HEAP_TYPE_UPLOAD)?;
+        from.store(len, write)?;
         self.prepare(&to.resource, D3D12_RESOURCE_STATE_COPY_DEST);
         // SAFETY: 두 범위가 버퍼 안에 있다.
-        unsafe { self.commands.CopyBufferRegion(&to.resource, at as u64, &from.resource, 0, data.len() as u64) };
+        unsafe { self.commands.CopyBufferRegion(&to.resource, at as u64, &from.resource, 0, len as u64) };
         let list = &mut self.lists[self.now];
         list.used.insert(from.resource.as_raw(), (from.resource, D3D12_RESOURCE_STATE_GENERIC_READ));
-        list.uploaded += data.len();
+        list.uploaded += len;
         if list.uploaded >= MOST_UPLOAD { self.submit() } else { Ok(()) }
     }
 
     fn run(
         &mut self,
         shader: Shader,
+        work: usize,
         numbers: &[u32],
         reads: &[&Buffer],
         writes: &[&Buffer],
@@ -385,6 +408,12 @@ impl Gpu for D3d12 {
         let is_same = |a: &&Buffer, b: &&Buffer| a.resource == b.resource;
         if writes.iter().enumerate().any(|(i, to)| reads.iter().chain(&writes[..i]).any(|from| is_same(to, from))) {
             return Err("a shader cannot write to a buffer it also uses elsewhere".into());
+        }
+        let work = work.max(LEAST);
+        // 넘치게 할 계산은 다음 list에 담는다.
+        let list = &self.lists[self.now];
+        if self.open && list.runs > 0 && list.work + work > self.most {
+            self.submit()?;
         }
         let pipeline = self.pipeline(shader)?;
         self.begin()?;
@@ -404,7 +433,19 @@ impl Gpu for D3d12 {
         }
         let list = &mut self.lists[self.now];
         list.runs += 1;
-        if list.runs >= self.most { self.submit() } else { Ok(()) }
+        list.work += work;
+        if list.runs >= MOST || list.work >= self.most { self.submit() } else { Ok(()) }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.submit()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.submit()?;
+        self.wait(self.last)?;
+        self.release();
+        Ok(())
     }
 
     fn read(&mut self, from: &Buffer, at: usize, to: &mut [u8]) -> Result<()> {
@@ -412,8 +453,8 @@ impl Gpu for D3d12 {
         if to.is_empty() {
             return Ok(());
         }
-        let back = buffer(&self.device, to.len(), D3D12_HEAP_TYPE_READBACK)?;
         self.begin()?;
+        let back = buffer(&self.device, to.len(), D3D12_HEAP_TYPE_READBACK)?;
         self.prepare(&from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
         // SAFETY: 두 범위가 버퍼 안에 있고, `back`은 아래에서 끝나기를 기다릴 때까지 살아 있다.
         unsafe { self.commands.CopyBufferRegion(&back.resource, 0, &from.resource, at as u64, to.len() as u64) };
@@ -421,19 +462,42 @@ impl Gpu for D3d12 {
         self.lists[self.now].used.insert(back.resource.as_raw(), kept);
         self.submit()?;
         self.wait(self.last)?;
-        back.load(0, to)
+        back.load(0, to)?;
+        self.release();
+        Ok(())
     }
 }
 
 impl Drop for D3d12 {
     fn drop(&mut self) {
-        if self.wait(self.last).is_ok() {
-            // SAFETY: 마지막 list까지 끝나 event를 쓰는 곳이 없다.
+        // 맡긴 일이 끝났거나 장치를 잃었으면 GPU가 더 쓰는 것이 없다. 이미 답이 없었으면 다시 기다리지 않는다.
+        // SAFETY: 묻기만 한다.
+        let lost = |device: &ID3D12Device| unsafe { device.GetDeviceRemovedReason() }.is_err();
+        if self.wait(self.last).is_ok() || lost(&self.device) {
+            // SAFETY: event를 기다리는 곳이 없다.
             _ = unsafe { CloseHandle(self.event) };
-        } else {
-            // 답이 없는 GPU는 버퍼를 아직 쓸 수 있으므로 놓지 않는다.
-            self.lists.drain(..).for_each(std::mem::forget);
+            return;
         }
+        // 답이 없는 GPU는 아래의 것을 아직 쓸 수 있으므로 참조를 하나씩 남겨 프로세스가 끝날 때까지 둔다.
+        self.lists.drain(..).for_each(std::mem::forget);
+        std::mem::forget(self.pipelines.clone());
+        std::mem::forget((self.queue.clone(), self.commands.clone(), self.root.clone(), self.fence.clone()));
+        std::mem::forget((self.stamps.clone(), self.stamps_read.resource.clone()));
+    }
+}
+
+/// 크기가 `work`인 list가 `taken`초 걸렸을 때 다음 list의 크기. 지금은 `most`다.
+///
+/// 늘릴 때는 두 배까지만 늘린다. 계산의 종류에 따라 같은 크기라도 걸리는 시간이 다르기 때문이다.
+fn next_size(most: usize, work: usize, taken: f64) -> usize {
+    let [short, long] = TAKES;
+    if taken > long {
+        // 계산 하나가 길면 더 나눌 수 없으므로 하나씩 넘긴다.
+        ((work as f64 * long / taken) as usize).clamp(1, most)
+    } else if taken < short && work >= most / 2 {
+        most.saturating_mul(2)
+    } else {
+        most
     }
 }
 
@@ -445,14 +509,14 @@ impl Buffer {
         }
     }
 
-    /// CPU가 쓸 수 있는 버퍼에 적는다.
-    fn store(&self, data: &[u8]) -> Result<()> {
-        self.check(0, data.len())?;
+    /// CPU가 쓸 수 있는 버퍼의 앞 `len`바이트를 `write`가 채운다.
+    fn store(&self, len: usize, write: &mut dyn FnMut(&mut [u8])) -> Result<()> {
+        self.check(0, len)?;
         let mut to = ptr::null_mut();
-        // SAFETY: `Map`이 돌려준 주소부터 버퍼의 길이만큼 쓸 수 있다.
+        // SAFETY: `Map`이 돌려준 주소부터 버퍼의 길이만큼 쓸 수 있고, 아직 아무도 이 버퍼를 쓰지 않는다.
         unsafe {
             self.resource.Map(0, Some(&D3D12_RANGE::default()), Some(&mut to))?;
-            ptr::copy_nonoverlapping(data.as_ptr(), to.cast(), data.len());
+            write(slice::from_raw_parts_mut(to.cast(), len));
             self.resource.Unmap(0, None);
         }
         Ok(())
@@ -480,6 +544,14 @@ fn code(shader: Shader) -> &'static [u8] {
         Shader::Many4 => include_bytes!("shaders/many4.dxil"),
         Shader::Few8 => include_bytes!("shaders/few8.dxil"),
         Shader::Few4 => include_bytes!("shaders/few4.dxil"),
+        Shader::Norm => include_bytes!("shaders/norm.dxil"),
+        Shader::Gate => include_bytes!("shaders/gate.dxil"),
+        Shader::Sum => include_bytes!("shaders/sum.dxil"),
+        Shader::Heads => include_bytes!("shaders/heads.dxil"),
+        Shader::Attend => include_bytes!("shaders/attend.dxil"),
+        Shader::Taps => include_bytes!("shaders/taps.dxil"),
+        Shader::Image => include_bytes!("shaders/image.dxil"),
+        Shader::Flip => include_bytes!("shaders/flip.dxil"),
     }
 }
 
@@ -551,7 +623,7 @@ pub(super) mod tests {
         D3D12_MESSAGE_SEVERITY_WARNING, D3D12GetDebugInterface, ID3D12Debug, ID3D12InfoQueue,
     };
 
-    use super::{super::Gpu, D3d12, Interface};
+    use super::{super::Gpu, D3d12, Interface, next_size};
 
     /// CPU로 흉내 내는 장치. Windows의 "그래픽 도구"가 설치되어 있으면 API를 바르게 쓰는지도 검사한다.
     pub fn device() -> D3d12 {
@@ -588,6 +660,68 @@ pub(super) mod tests {
             });
             Some(all.filter(|(bad, _)| *bad).map(|(_, text)| text).collect())
         }
+    }
+
+    #[test]
+    fn lists_shrink_at_once_and_grow_slowly() {
+        // 빠르면 두 배까지만 늘리고, 가득 차지 않은 list로는 늘리지 않는다.
+        assert_eq!(next_size(1000, 1000, 0.001), 2000);
+        assert_eq!(next_size(1000, 400, 0.001), 1000);
+        assert_eq!(next_size(1000, 1000, 0.010), 1000);
+        // 0.3초가 걸렸으면 한 번에 15 ms에 맞춘다.
+        assert_eq!(next_size(1 << 30, 1 << 30, 0.3), ((1u64 << 30) as f64 * 0.05) as usize);
+        assert_eq!(next_size(1000, 10, 100.0), 1);
+    }
+
+    #[test]
+    fn finished_work_holds_no_memory() {
+        let mut gpu = device();
+        let buffer = gpu.buffer(20 << 20).unwrap();
+        for _ in 0..5 {
+            gpu.fill(&buffer, 0, 20 << 20, &mut |space| space.fill(1)).unwrap();
+        }
+        gpu.flush().unwrap();
+        assert!(gpu.lists.iter().any(|list| !list.used.is_empty()));
+        gpu.finish().unwrap();
+        assert!(gpu.lists.iter().all(|list| list.used.is_empty()));
+        // 올리기만 한 list는 담을 양을 바꾸지 않는다.
+        for _ in 0..2 * super::LISTS {
+            gpu.fill(&buffer, 0, 4, &mut |space| space.fill(2)).unwrap();
+            gpu.flush().unwrap();
+        }
+        assert_eq!(gpu.most, super::START);
+        let mut out = [0; 5];
+        gpu.read(&buffer, 0, &mut out).unwrap();
+        assert_eq!(out, [2, 2, 2, 2, 1]);
+    }
+
+    /// Direct3D 12는 한 프로세스에서 어댑터마다 장치를 하나만 만든다. 다른 시험의 장치까지 잃지 않게 새 프로세스에서 실행한다.
+    #[test]
+    fn a_lost_device_is_an_error() {
+        let name = "gpu::d3d12::tests::loses_the_device";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", name])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// 장치를 잃으면 오류를 돌려주고, 기다리지 않고 놓는다.
+    #[test]
+    #[ignore = "a_lost_device_is_an_error runs this in its own process"]
+    fn loses_the_device() {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        let mut gpu = device();
+        let buffer = gpu.buffer(16).unwrap();
+        gpu.upload(&buffer, 0, &[1; 16]).unwrap();
+        // SAFETY: 이 장치만 잃는다.
+        unsafe { gpu.device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+        assert!(gpu.read(&buffer, 0, &mut [0; 16]).is_err());
+        assert!(gpu.upload(&buffer, 0, &[1; 16]).and_then(|()| gpu.finish()).is_err());
+        let started = std::time::Instant::now();
+        drop(gpu);
+        assert!(started.elapsed().as_secs() < 2);
     }
 
     #[test]
