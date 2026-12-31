@@ -301,7 +301,7 @@ impl Board {
             Layer::Symbols if number_row => (SYMBOLS, Code::Layer(Layer::More)),
             Layer::Symbols => ([DIGITS, SYMBOLS[1], SYMBOLS[2]], Code::Layer(Layer::More)),
             Layer::More => (if number_row { MORE } else { MORE_LOW }, Code::Layer(Layer::Symbols)),
-            Layer::Pad | Layer::Emoji | Layer::Voice => return Self::new(layer, kind, number_row).centered(split),
+            Layer::Pad | Layer::Emoji | Layer::Voice => return Self::new(layer, kind, number_row).doubled(split),
         };
         let mut board = Self::blank(layer, number_row);
         (board.split, board.columns) = (true, split.columns);
@@ -384,13 +384,16 @@ impl Board {
         board
     }
 
-    /// 나누지 않는 판을 나눈 판과 같은 너비의 가운데에 놓은 것.
-    fn centered(self, split: Split) -> Self {
+    /// 숫자판을 양쪽 끝에 하나씩 놓은 것. 어느 손으로 쥐고 있든 엄지가 닿는다. 이모지 판과 음성 판은 그대로다.
+    fn doubled(self, split: Split) -> Self {
+        const WIDTH: f32 = Split::HALF;
         if self.layer != Layer::Pad {
             return self;
         }
         let mut board = Self { columns: split.columns, split: true, len: 0, keys: [BLANK; MOST], ..self.clone() };
-        board.copy(&self, (split.columns - COLUMNS) / 2.0, COLUMNS);
+        for start in [0.0, split.columns - WIDTH] {
+            board.copy(&self, start, WIDTH);
+        }
         board
     }
 
@@ -1081,6 +1084,22 @@ mod tests {
                     assert_eq!(sides.collect::<Vec<_>>().len(), 2, "{code:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn both_thumbs_reach_every_digit() {
+        for (split, kind) in splits().into_iter().flat_map(|split| KINDS.map(|kind| (split, kind))) {
+            let (whole, board) = (Board::new(Layer::Pad, kind, false), Board::split(Layer::Pad, kind, false, split));
+            assert_eq!(board.keys().len(), 2 * whole.keys().len());
+            for key in whole.keys() {
+                let mut twins = board.keys().iter().filter(|other| other.code == key.code && other.hold == key.hold);
+                let (left, right) = (twins.next().unwrap().rect, twins.next().unwrap().rect);
+                assert!(left.x + left.w < 0.5 && right.x > 0.5, "{key:?}");
+                assert_eq!((left.y, left.h, right.y, right.h), (key.rect.y, key.rect.h, key.rect.y, key.rect.h));
+            }
+            // 가장 좁은 화면에서는 가운데의 빈 폭이 한 칸이라, 어디를 눌러도 가까운 키에 닿는다.
+            assert_eq!(board.at(0.5, 0.5).is_none(), split.columns > Split::LEAST);
         }
     }
 }
