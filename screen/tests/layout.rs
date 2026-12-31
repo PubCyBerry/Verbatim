@@ -16,6 +16,7 @@ use verbatim_core::{
     compare::Compare,
     ipc::Command,
     paint::{Metrics, Rect, Ruler},
+    say::{self, Locale},
     settings::Change,
 };
 use verbatim_screen::{
@@ -34,6 +35,8 @@ const SHAPES: usize = SIZES.len() * TEXTS.len();
 const TOUCHABLE: f32 = 44.0;
 /// 글이 이보다 많이 겹치면 읽기 어렵다(dp).
 const OVERLAP: f32 = 2.0;
+/// 글을 옮겨 영어로도 보는 페이지와 창. 이름은 `sample.rs`의 것이다.
+const ENGLISH: &[&str] = &[];
 const STEP: Time = Time::from_millis(50);
 
 /// 검사하는 화면의 크기. 길이의 단위는 dp다.
@@ -58,6 +61,11 @@ const SIZES: [&Size; 6] = [
 
 const fn tablet(name: &'static str, width: f32, height: f32) -> Size {
     Size { name, width, height, insets: [24.0, 0.0, 24.0, 0.0], keyboard: 340.0 }
+}
+
+/// `key`인 페이지나 창을 볼 언어. 영어는 한국어보다 길어 넘치기 쉽다.
+fn locales(key: &str) -> &'static [Locale] {
+    if ENGLISH.contains(&key) { &[Locale::Korean, Locale::English] } else { &[Locale::Korean] }
 }
 
 /// 화면과, 앱을 대신하는 것.
@@ -455,8 +463,8 @@ struct Report(BTreeMap<String, Fault>);
 struct Fault {
     /// 처음 찾은 것.
     line: String,
-    /// 상황마다 방향과 글자 크기.
-    shapes: BTreeMap<&'static str, BTreeSet<String>>,
+    /// 상황과 언어마다 방향과 글자 크기.
+    shapes: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Fault {
@@ -470,19 +478,21 @@ impl Fault {
 }
 
 impl Report {
-    /// 글자 크기와 방향마다 `visit`이 찾은 잘못을 모은다. 같은 잘못은 한 줄로 모은다.
+    /// 언어, 글자 크기, 방향마다 `visit`이 찾은 잘못을 모은다. 같은 잘못은 한 줄로 모은다.
     ///
     /// 모양마다 화면을 새로 만들어 서로 관계가 없으므로 여러 스레드가 나눠 본다.
     fn sweep(&mut self, place: &str, case: Case, visit: impl Fn(&mut Phone) -> BTreeSet<String> + Sync) {
         let title = Case::ALL.iter().find(|(.., other)| *other == case).unwrap().1;
-        let shapes: Vec<_> = SIZES.into_iter().flat_map(|size| TEXTS.map(|text| (size, text))).collect();
+        let shapes = SIZES.into_iter().flat_map(|size| TEXTS.map(|text| (size, text)));
+        let shapes: Vec<_> =
+            shapes.flat_map(|(size, text)| locales(place).iter().map(move |&l| (size, text, l))).collect();
         let next = AtomicUsize::new(0);
         let look = || {
             let mut found = Vec::new();
             loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&(size, text)) = shapes.get(at) else { return found };
-                found.push((at, visit(&mut Phone::new(case, text, size))));
+                let Some(&(size, text, locale)) = shapes.get(at) else { return found };
+                found.push((at, say::within(locale, || visit(&mut Phone::new(case, text, size)))));
             }
         };
         let mut found: Vec<_> = thread::scope(|scope| {
@@ -492,11 +502,12 @@ impl Report {
         });
         found.sort_by_key(|(at, _)| *at);
         for (at, faults) in found {
-            let (size, text) = shapes[at];
+            let (size, text, locale) = shapes[at];
+            let title = if locale == Locale::Korean { title.to_owned() } else { format!("{title}, {locale:?}") };
             for fault in faults {
                 let line = format!("{place}: {fault}");
                 let fault = self.0.entry(unnumbered(&line)).or_insert_with(|| Fault { line, shapes: BTreeMap::new() });
-                fault.shapes.entry(title).or_default().insert(format!("{} {text:.1}", size.name));
+                fault.shapes.entry(title.clone()).or_default().insert(format!("{} {text:.1}", size.name));
             }
         }
     }

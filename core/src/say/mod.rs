@@ -2,6 +2,14 @@
 //!
 //! 쓰는 규칙은 docs/standards/translation.md에, 여러 화면에서 쓰는 이름은 [`terms`]에 있다.
 
+pub mod app;
+pub mod common;
+pub mod fixing;
+pub mod home;
+pub mod keyboard;
+pub mod records;
+pub mod settings;
+pub mod sheets;
 pub mod terms;
 
 use std::{
@@ -15,6 +23,9 @@ use crate::refine::words::fit_josa;
 
 /// 모든 글을 옮겼는지 여부. 옮기는 동안 휴대폰의 언어를 따르면 한 화면에 두 언어가 섞이므로, 그동안은 한국어로 적는다.
 const FINISHED: bool = false;
+
+/// 번역을 확인해 사용자에게 보여도 되는 언어. 나머지는 고를 수 없고, 휴대폰의 언어여도 쓰지 않는다.
+pub const OFFERED: &[Locale] = &[Locale::Korean, Locale::English];
 
 /// 화면의 글을 적는 언어. 받아쓰는 언어([`Settings::language`](crate::settings::Settings::language))와는 따로 고른다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,16 +54,17 @@ impl Locale {
         }
     }
 
-    /// 휴대폰의 언어 목록에서 처음으로 옮겨 둔 언어. 하나도 없으면 영어다.
-    fn of_phone(tags: &[String]) -> Self {
-        tags.iter().find_map(|tag| Self::of(tag)).unwrap_or(Self::English)
+    /// 휴대폰의 언어 목록에서 `offered`에 처음으로 있는 언어. 하나도 없으면 영어다.
+    fn of_phone(tags: &[String], offered: &[Self]) -> Self {
+        let known = tags.iter().filter_map(|tag| Self::of(tag)).find(|locale| offered.contains(locale));
+        known.unwrap_or(Self::English)
     }
 }
 
 /// 화면의 글을 적을 언어. `chosen`은 사용자가 고른 것이고, `tags`는 휴대폰의 언어 목록이다.
 pub fn pick(chosen: Option<Locale>, tags: &[String]) -> Locale {
-    let usual = if FINISHED { Locale::of_phone(tags) } else { Locale::Korean };
-    chosen.unwrap_or(usual)
+    let usual = if FINISHED { Locale::of_phone(tags, OFFERED) } else { Locale::Korean };
+    chosen.filter(|locale| OFFERED.contains(locale)).unwrap_or(usual)
 }
 
 /// 프로세스에 하나만 둔다. 앱의 화면, 음성 키보드, 알림이 늘 같은 언어를 쓰고, 시간의 길이처럼 설정을 모르는 곳에서도 글을 만든다.
@@ -92,13 +104,14 @@ macro_rules! words {
         $name:ident $(($($arg:ident: $kind:ty),+ $(,)?))? {
             ko: $ko:expr, en: $en:expr, ja: $ja:expr, zh: $zh:expr $(,)?
         }
-    )+) => {
-        $($crate::say::words!(@one $(#[$about])* $name $(($($arg: $kind),+))? { $ko, $en, $ja, $zh });)+
+    )*) => {
+        $($crate::say::words!(@one $(#[$about])* $name $(($($arg: $kind),+))? { $ko, $en, $ja, $zh });)*
 
         #[cfg(test)]
         pub(crate) fn plain() -> Vec<(&'static str, fn() -> &'static str)> {
+            #[allow(unused_mut)]
             let mut all: Vec<(&'static str, fn() -> &'static str)> = Vec::new();
-            $($crate::say::words!(@list all $name $(($($arg),+))?);)+
+            $($crate::say::words!(@list all $name $(($($arg),+))?);)*
             all
         }
     };
@@ -206,15 +219,23 @@ mod tests {
             (&["fr-FR", "de-DE"], Locale::English),
             (&[], Locale::English),
         ] {
-            assert_eq!(Locale::of_phone(&tags(list)), expected, "{list:?}");
+            assert_eq!(Locale::of_phone(&tags(list), &Locale::ALL), expected, "{list:?}");
         }
+        // 확인하지 않은 번역은 건너뛴다.
+        let offered = |list| Locale::of_phone(&tags(list), &[Locale::Korean, Locale::English]);
+        assert_eq!(offered(&["ja-JP", "ko-KR"]), Locale::Korean);
+        assert_eq!([offered(&["ja-JP"]), offered(&["zh-Hans-CN"])], [Locale::English; 2]);
     }
 
     #[test]
     fn the_choice_of_the_user_comes_before_the_phone() {
-        assert_eq!(pick(Some(Locale::Japanese), &tags(&["en-US"])), Locale::Japanese);
+        assert_eq!(pick(Some(Locale::Korean), &tags(&["en-US"])), Locale::Korean);
+        assert_eq!(pick(Some(Locale::English), &tags(&["ko-KR"])), Locale::English);
         let phone = if FINISHED { Locale::English } else { Locale::Korean };
         assert_eq!(pick(None, &tags(&["en-US"])), phone);
+        for hidden in Locale::ALL.into_iter().filter(|locale| !OFFERED.contains(locale)) {
+            assert_eq!(pick(Some(hidden), &tags(&["en-US"])), phone);
+        }
     }
 
     #[test]
@@ -224,10 +245,33 @@ mod tests {
         assert_eq!([attach("…", "을"), attach("…", "으로")], ["…을(를)", "…(으)로"]);
     }
 
+    fn hangul(text: &str) -> bool {
+        text.chars().any(|letter| matches!(letter, '가'..='힣' | 'ㄱ'..='ㅣ'))
+    }
+
+    /// 인자가 있는 글은 넣을 값을 알 수 없어 보지 않는다.
+    #[test]
+    fn nothing_is_left_blank_or_in_korean() {
+        let modules = [
+            app::plain(),
+            common::plain(),
+            fixing::plain(),
+            home::plain(),
+            keyboard::plain(),
+            records::plain(),
+            settings::plain(),
+            sheets::plain(),
+        ];
+        for (name, text) in modules.concat() {
+            let said = Locale::ALL.map(|locale| within(locale, text));
+            assert!(said.iter().all(|text| !text.trim().is_empty()), "{name}: {said:?}");
+            assert!(!said[1..].iter().any(|text| hangul(text)), "{name}: {said:?}");
+        }
+    }
+
     /// 번역이 있어도 한국어를 그대로 두었거나 비워 둔 것은 컴파일러가 모른다.
     #[test]
     fn every_term_is_written_in_its_own_language() {
-        let hangul = |text: &str| text.chars().any(|letter| matches!(letter, '가'..='힣' | 'ㄱ'..='ㅣ'));
         for (name, term) in terms::plain() {
             let said = Locale::ALL.map(|locale| within(locale, term));
             assert!(said.iter().all(|text| !text.is_empty() && text.trim() == *text), "{name}: {said:?}");
