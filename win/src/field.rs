@@ -6,7 +6,7 @@ use std::{
 };
 
 use verbatim_core::{
-    ghost::{Font, Place},
+    ghost::{self, Font, Place},
     typist::{Step, ends_with, plain},
 };
 use windows::{
@@ -19,7 +19,8 @@ use windows::{
         UI::Accessibility::{
             CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, IUIAutomationTextRange,
             TextPatternRangeEndpoint_End as END, TextPatternRangeEndpoint_Start as START, TextUnit_Character,
-            UIA_FontNameAttributeId, UIA_FontSizeAttributeId, UIA_TextPatternId,
+            UIA_FontNameAttributeId, UIA_FontSizeAttributeId, UIA_FontWeightAttributeId,
+            UIA_ForegroundColorAttributeId, UIA_IsItalicAttributeId, UIA_TextPatternId,
         },
     },
     core::{BSTR, Result},
@@ -78,6 +79,10 @@ impl Reader {
         // SAFETY: 받은 것은 모두 참조를 세는 COM 객체다.
         unsafe {
             let focused = self.automation.GetFocusedElement().ok()?;
+            // 웹페이지는 창을 바꾸지 않고 커서를 비밀번호 칸으로 옮길 수 있다. 그 칸의 글은 읽지 않는다.
+            if focused.CurrentIsPassword().ok()?.as_bool() {
+                return None;
+            }
             let text: IUIAutomationTextPattern = focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let selected = text.GetSelection().ok()?;
             if selected.Length().ok()? != 1 {
@@ -120,9 +125,6 @@ impl Reader {
 
     /// 커서 앞의 글을 `count`글자까지 읽는다. 말한 글을 앞의 글에 맞춰 띄어 쓰는 데 쓴다. 비밀번호 칸은 읽지 않는다.
     pub fn context(&self, count: usize) -> Option<String> {
-        if self.is_password() {
-            return None;
-        }
         let (_, range) = self.behind(count as i32)?;
         // SAFETY: 받은 것은 참조를 세는 COM 객체다.
         unsafe { range.GetText(-1).ok().map(|text| text.to_string()) }
@@ -160,39 +162,61 @@ impl Reader {
         }
     }
 
-    /// 커서의 자리. `typed`는 이 앱이 적은 글이고, 그 끝의 낱말로 글꼴을 견준다. 적은 글이 없거나 자리를 알려 주지 않는 칸이면
-    /// `None`.
-    pub fn place(&self, typed: &str) -> Option<Place> {
-        let sample = typed.split_whitespace().next_back().filter(|_| !typed.ends_with(char::is_whitespace))?;
-        let (caret, range) = self.behind(sample.chars().count() as i32)?;
+    /// 커서 앞의 낱말이 놓인 자리. `text`는 커서 앞의 글이고 마지막 줄만 본다. 글이 없거나 자리를 알려 주지 않는 칸이면 `None`.
+    pub fn place(&self, text: &str) -> Option<Place> {
+        let text = plain(text);
+        // 마지막 문단의 끝에 줄바꿈을 붙여 알려 주는 앱이 있다. 커서는 그 앞에 있다.
+        let line = text.trim_end_matches('\n').rsplit('\n').next()?;
+        let word = line.split_whitespace().next_back()?;
+        let gap = &line[line.trim_end().len()..];
+        let (caret, tail) = self.behind((word.chars().count() + gap.chars().count()) as i32)?;
         // SAFETY: 받은 것은 모두 참조를 세는 COM 객체이고, 사각형은 `rects`가 옮긴 뒤 놓는다.
         unsafe {
-            if range.GetText(-1).ok()? != sample {
+            if plain(&tail.GetText(-1).ok()?.to_string()) != plain(&format!("{word}{gap}")) {
                 return None;
             }
+            let range = tail;
+            if !gap.is_empty() {
+                range.MoveEndpointByUnit(END, TextUnit_Character, -(gap.chars().count() as i32)).ok()?;
+            }
             // 낱말이 두 줄에 걸치면 폭을 견줄 수 없다.
-            let [word] = self.rects(&range)?[..] else { return None };
+            let [whole] = self.rects(&range)?[..] else { return None };
+            let run = ghost::run(word);
+            let past = word.chars().count() - run.end;
+            range.MoveEndpointByUnit(START, TextUnit_Character, run.start as i32).ok()?;
+            range.MoveEndpointByUnit(END, TextUnit_Character, -(past as i32)).ok()?;
+            let [drawn] = self.rects(&range)?[..] else { return None };
             let after = caret.Clone().ok()?;
             after.MoveEndpointByUnit(END, TextUnit_Character, 1).ok()?;
             let after = after.GetText(1).ok()?.to_string();
             let focused = self.automation.GetFocusedElement().ok()?;
+            let ask = |kind| range.GetAttributeValue(kind).ok();
+            let number = |kind| ask(kind).and_then(|value| i32::try_from(&value).ok());
             let font = Font {
-                name: BSTR::try_from(&range.GetAttributeValue(UIA_FontNameAttributeId).ok()?)
-                    .ok()
+                name: ask(UIA_FontNameAttributeId)
+                    .and_then(|name| BSTR::try_from(&name).ok())
                     .map(|name| name.to_string()),
-                size: f64::try_from(&range.GetAttributeValue(UIA_FontSizeAttributeId).ok()?)
-                    .ok()
-                    .map(|size| size as f32),
+                size: ask(UIA_FontSizeAttributeId).and_then(|size| f64::try_from(&size).ok()).map(|size| size as f32),
+                weight: number(UIA_FontWeightAttributeId).and_then(|weight| u16::try_from(weight).ok()),
+                italic: ask(UIA_IsItalicAttributeId).is_some_and(|value| bool::try_from(&value).unwrap_or(false)),
             };
+            // 빨강이 가장 아래의 바이트다.
+            let ink = number(UIA_ForegroundColorAttributeId).map(|color| {
+                let [red, green, blue, _] = color.to_le_bytes();
+                [red, green, blue]
+            });
             Some(Place {
-                left: word.right as f32,
-                top: word.top as f32,
-                bottom: word.bottom as f32,
+                sample: word.chars().skip(run.start).take(run.len()).collect(),
+                left: drawn.left as f32,
+                right: drawn.right as f32,
+                edge: whole.right as f32,
+                top: drawn.top as f32,
+                bottom: drawn.bottom as f32,
+                gap: gap.to_owned(),
                 end: focused.CurrentBoundingRectangle().ok()?.right as f32,
                 last: after.chars().all(|c| matches!(c, '\r' | '\n' | '\u{b}')),
-                sample: sample.to_owned(),
-                shown: (word.right - word.left) as f32,
                 font,
+                ink,
             })
         }
     }

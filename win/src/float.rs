@@ -4,22 +4,27 @@ use std::{cell::RefCell, collections::VecDeque, marker::PhantomData, time::Durat
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+            MonitorFromPoint, MonitorFromWindow,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, HWND_TOPMOST,
-                IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-                PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SetWindowPos, ShowWindow, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                IDC_ARROW, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE,
+                MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
+                SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+                WINDOW_EX_STYLE, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_POPUP,
             },
         },
     },
-    core::{Result, w},
+    core::{PCWSTR, Result, w},
 };
 
 /// 마우스로 누른 것. 자리는 창의 왼쪽 위에서 잰 px이다.
@@ -48,9 +53,34 @@ pub fn wake(handle: isize) {
     }
 }
 
+/// 화면의 그 자리에 있는 모니터에서 1 dp의 px.
+pub fn density_at(x: i32, y: i32) -> f32 {
+    // SAFETY: 그 자리의 모니터를 묻기만 한다.
+    density_of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn density_of(monitor: HMONITOR) -> f32 {
+    let (mut x, mut y) = (96, 96);
+    // SAFETY: 받을 자리를 넘긴다. 실패하면 처음 값이 남는다.
+    _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x as f32 / 96.0
+}
+
 impl Float {
     /// 창을 만든다. [`Self::show`]를 부를 때까지 보이지 않는다.
     pub fn open() -> Result<Self> {
+        Self::make(WINDOW_EX_STYLE(0), w!("Verbatim"))
+    }
+
+    /// 마우스를 뒤의 창에 그대로 넘기는 창을 만든다.
+    pub fn through() -> Result<Self> {
+        let float = Self::make(WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("Verbatim ghost"))?;
+        // SAFETY: 이 스레드의 창이다. 불투명도를 정해야 `WS_EX_LAYERED`인 창이 보인다.
+        unsafe { SetLayeredWindowAttributes(float.window, COLORREF(0), 255, LWA_ALPHA)? };
+        Ok(float)
+    }
+
+    fn make(more: WINDOW_EX_STYLE, title: PCWSTR) -> Result<Self> {
         // SAFETY: 창은 이 스레드에서 만들고 `drop`이 없앤다.
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
@@ -62,8 +92,8 @@ impl Float {
                 ..Default::default()
             };
             RegisterClassW(&class);
-            let kind = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-            let (name, title) = (w!("verbatim-float"), w!("Verbatim"));
+            let kind = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | more;
+            let name = w!("verbatim-float");
             let window = CreateWindowExW(kind, name, title, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
             let float = Self { window, monitor: Default::default(), _thread: PhantomData };
             float.follow_front();
@@ -87,10 +117,7 @@ impl Float {
 
     /// 정한 모니터에서 1 dp의 px.
     pub fn density(&self) -> f32 {
-        let (mut x, mut y) = (96, 96);
-        // SAFETY: 받을 자리를 넘긴다. 실패하면 처음 값이 남는다.
-        _ = unsafe { GetDpiForMonitor(self.monitor.get(), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
-        x as f32 / 96.0
+        density_of(self.monitor.get())
     }
 
     /// 크기를 정하고, 작업 표시줄을 뺀 화면의 아래 가운데에 `lift`만큼 띄워 놓는다.
@@ -102,6 +129,24 @@ impl Float {
             let (x, y) = spot(info.rcWork, (width as i32, height as i32), lift);
             _ = SetWindowPos(self.window, Some(HWND_TOPMOST), x, y, width as i32, height as i32, SWP_NOACTIVATE);
         }
+    }
+
+    /// `x`가 있는 모니터의 폭만큼 넓고 `top`부터 `bottom`까지인 자리. 왼쪽, 위, 폭, 높이다.
+    pub fn strip(&self, x: i32, top: i32, bottom: i32) -> [i32; 4] {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: 그 자리의 모니터를 묻고, 크기를 적은 자리를 넘긴다.
+        unsafe {
+            let monitor = MonitorFromPoint(POINT { x, y: top }, MONITOR_DEFAULTTONEAREST);
+            _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        let RECT { left, right, .. } = info.rcMonitor;
+        [left, top, (right - left).max(1), (bottom - top).max(1)]
+    }
+
+    /// 정한 자리에 놓는다.
+    pub fn put(&self, [x, y, width, height]: [i32; 4]) {
+        // SAFETY: 이 스레드의 창을 옮긴다.
+        _ = unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE) };
     }
 
     pub fn show(&self) {

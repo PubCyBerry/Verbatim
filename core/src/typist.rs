@@ -77,6 +77,11 @@ impl Typist {
         whole.strip_prefix(self.typed.as_str()).unwrap_or(whole).trim_start()
     }
 
+    /// [`Self::rest`]와 같고, 적은 글에 바로 이어지는 글이다. 앞의 빈칸을 빼지 않는다. 이어지지 않으면 `None`이다.
+    pub fn tail<'a>(&self, whole: &'a str) -> Option<&'a str> {
+        whole.strip_prefix(self.typed.as_str()).filter(|_| !self.stopped)
+    }
+
     fn write(&mut self, whole: &str, field: Field) -> Step {
         if let Field::Before(before) = field
             && !ends_with(before, &self.typed)
@@ -165,7 +170,7 @@ mod tests {
         assert_eq!(field.0, "메모: ");
         field.hear(&mut typist, "", "내일 모임은 세");
         assert_eq!(field.0, "메모: 내일");
-        assert_eq!(typist.rest("내일 모임은 세"), "모임은 세");
+        assert_eq!((typist.rest("내일 모임은 세"), typist.tail("내일 모임은 세")), ("모임은 세", Some(" 모임은 세")));
         field.hear(&mut typist, "", "내일 모임은 세 시로");
         assert_eq!(field.0, "메모: 내일 모임은 세");
         field.settle(&mut typist, "내일 모임은 3시로 옮겼어요.");
@@ -208,6 +213,7 @@ mod tests {
         field.settle(&mut typist, "첫 문장이에요. 다음 문장입니다.");
         assert_eq!(field.0, "첫 문장입니다.ㅋ");
         assert!(typist.is_stopped());
+        assert_eq!(typist.tail("첫 문장입니다. 다음"), None);
         // 처음의 모습으로 돌아와도 커서가 어디를 거쳤는지 모른다.
         field.0 = "첫 문장입니다.".into();
         field.settle(&mut typist, "첫 문장입니다. 다음 문장입니다.");

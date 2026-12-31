@@ -19,9 +19,11 @@ use verbatim_core::{
     bubble::{Press, Show},
     catalog::{self, Model},
     fmt,
+    ghost::Place,
     ipc::{Command, Event},
     keyboard::{Field, marks::Marks, tidying::Answer},
     page::{Ask, Page},
+    paint::{Color, Letters},
     record::Source,
     sample::Sample,
     settings::Change,
@@ -33,6 +35,7 @@ use verbatim_win::{
     aim::Aim,
     clip,
     field::{Failed, Reader},
+    float,
     input::{self, Break},
     mic,
     process::{self, Only},
@@ -41,9 +44,13 @@ use verbatim_win::{
     watch::{Keys, Seen, Watch},
 };
 
+mod ghost;
 mod pane;
 
+use ghost::{Ghost, Line};
 use pane::Pane;
+
+use verbatim_win_screen::{FieldFont, Fonts, family};
 
 use super::Dirs;
 use crate::{
@@ -59,6 +66,12 @@ const CONTEXT: usize = 200;
 const QUIET: Duration = Duration::from_secs(60);
 /// 알림을 보이는 시간.
 const NOTICE: Duration = Duration::from_secs(4);
+/// 겹쳐 그린 글의 자리를 다시 보는 간격(ms).
+const FOLLOW: u64 = 120;
+/// 겹쳐 그리고 있던 글의 자리를 찾지 못했을 때 이어서 다시 보는 수.
+const LOOKS: u8 = 8;
+/// 겹쳐 그린 글의 옅기.
+const PALE: f32 = 0.42;
 /// 단축키를 떼기를 기다리는 시간.
 const LET_GO: Duration = Duration::from_secs(2);
 /// 앱이 답하지 않아 이미 적은 글을 바꾸지 못하면 다시 해 보는 간격과 수.
@@ -124,10 +137,13 @@ pub fn run(sample: Option<Sample>) {
                     tell: to,
                     started: Instant::now(),
                     talk: None,
+                    looked: Instant::now(),
                     last: said,
                     sample,
                     taste: kept,
                     pane,
+                    ghost: Ghost::open(),
+                    fonts: family().and_then(|family| Fonts::new(family, 1.0)).ok(),
                     left: String::new(),
                     until: None,
                 }
@@ -142,7 +158,10 @@ pub fn run(sample: Option<Sample>) {
         let said = !shown.lock().unwrap().is_empty();
         let row = |text: &str, enabled, choice| Some(Row { text: text.into(), enabled, checked: false, choice });
         let hears = controller.is_typing();
-        let sounds = tasted.lock().unwrap().sounds;
+        let (sounds, ghost) = {
+            let taste = tasted.lock().unwrap();
+            (taste.sounds, taste.ghost)
+        };
         let mut rows = vec![
             match hears {
                 true => row(&format!("받아쓰기 끝내기\t{}", keys.name()), true, Choice::Finish),
@@ -153,6 +172,7 @@ pub fn run(sample: Option<Sample>) {
             row("마지막 글 복사", said, Choice::Copy),
             None,
             Some(Row { checked: sounds, ..Row::new("시작과 끝의 소리", Choice::Sounds) }),
+            Some(Row { checked: ghost, ..Row::new("커서 뒤에 회색 글", Choice::Ghost) }),
             None,
             row("끝내기", true, Choice::Quit),
         ];
@@ -174,6 +194,11 @@ pub fn run(sample: Option<Sample>) {
             Choice::Sounds => {
                 let mut taste = taste.lock().unwrap();
                 taste.sounds = !taste.sounds;
+                taste.save();
+            }
+            Choice::Ghost => {
+                let mut taste = taste.lock().unwrap();
+                taste.ghost = !taste.ghost;
                 taste.save();
             }
             Choice::Quit => return false,
@@ -203,6 +228,7 @@ enum Choice {
     Get(Model),
     Finish,
     Sounds,
+    Ghost,
     Quit,
 }
 
@@ -212,13 +238,15 @@ enum Choice {
 struct Taste {
     /// 듣기 시작하고 끝낼 때 소리를 낼지 여부.
     sounds: bool,
+    /// 굳지 않은 글을 커서 뒤에 겹쳐 그릴지 여부. 아니면 작은 창에 보인다.
+    ghost: bool,
     #[serde(skip)]
     path: PathBuf,
 }
 
 impl Default for Taste {
     fn default() -> Self {
-        Self { sounds: true, path: PathBuf::new() }
+        Self { sounds: true, ghost: true, path: PathBuf::new() }
     }
 }
 
@@ -277,6 +305,12 @@ enum Told {
 
 /// 한 번 말하는 것.
 struct Talk {
+    /// 말하기 전부터 커서 앞에 있던 글.
+    before: String,
+    /// 칸 위에 겹쳐 그린 글.
+    ghost: Option<Line>,
+    /// 겹쳐 그리지 못한 까닭.
+    unseen: Option<&'static str>,
     /// 말하기 시작한 칸.
     aim: Aim,
     /// 다 받아쓴 뒤 마지막 글을 적으려고 다시 해 본 수.
@@ -303,11 +337,16 @@ struct Desk {
     tell: Sender<Told>,
     started: Instant,
     talk: Option<Talk>,
+    /// 마지막으로 [`Desk::follow`]를 끝낸 때.
+    looked: Instant,
     /// 마지막에 말한 글.
     last: Arc<Mutex<String>>,
     sample: Option<Sample>,
     taste: Arc<Mutex<Taste>>,
     pane: Pane,
+    ghost: Ghost,
+    /// 겹쳐 그릴 글의 폭을 재는 것. 없으면 언제나 작은 창에 보인다.
+    fonts: Option<Fonts>,
     /// 칸에 적지 못해 작은 창에 남긴 글.
     left: String,
     /// 작은 창의 알림을 치울 때.
@@ -322,13 +361,7 @@ impl Desk {
     fn serve(&mut self, told: &Receiver<Told>) {
         loop {
             let until = self.until.map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
-            let next = self.talk.as_ref().and_then(|talk| {
-                // 듣는 동안에는 말이 없는지, 끝난 뒤에는 너무 오래 걸리는지 보려고 깨어난다.
-                let limit = Some(if talk.tries > 0 { RETRY } else { 1000 });
-                let page = talk.page.next().map(|at| at.saturating_sub(self.now()));
-                page.into_iter().chain(limit).min()
-            });
-            let told = match next.into_iter().chain(until).min() {
+            let told = match self.next_look().into_iter().chain(until).min() {
                 Some(wait) => told.recv_timeout(Duration::from_millis(wait)),
                 None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -346,7 +379,6 @@ impl Desk {
                     if self.until.take_if(|until| *until <= Instant::now()).is_some() && self.talk.is_none() {
                         self.pane.show(Show::Nothing);
                     }
-                    self.follow(false);
                 }
                 Ok(Told::Quit) | Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -354,7 +386,26 @@ impl Desk {
             if self.talk.as_ref().is_some_and(|talk| talk.voiced.elapsed() > QUIET) {
                 self.close();
             }
+            if self.next_look() == Some(0) {
+                self.follow(false);
+            }
         }
+    }
+
+    /// 말하는 동안 [`Self::follow`]를 다시 부를 때까지 남은 시간(ms).
+    fn next_look(&self) -> Option<u64> {
+        let talk = self.talk.as_ref()?;
+        // 듣는 동안에는 겹쳐 그릴 수 있게 되었는지, 끝난 뒤에는 너무 오래 걸리는지 본다. 겹쳐 그린 동안에는 칸을 넘기거나 창을
+        // 옮기지 않았는지 자주 본다.
+        let every = match (talk.ghost.is_some(), talk.closed.is_some()) {
+            _ if talk.tries > 0 => RETRY,
+            (true, _) => FOLLOW,
+            (_, false) => RETRY,
+            _ => 1000,
+        };
+        let look = every.saturating_sub(self.looked.elapsed().as_millis() as u64);
+        let page = talk.page.next().map(|at| at.saturating_sub(self.now()));
+        Some(page.map_or(look, |page| page.min(look)))
     }
 
     fn see(&mut self, seen: Seen) {
@@ -374,6 +425,8 @@ impl Desk {
             Seen::Touched => {
                 if let Some(talk) = &mut self.talk {
                     talk.typist.stop();
+                    talk.ghost = None;
+                    self.ghost.show(None);
                 }
             }
         }
@@ -409,8 +462,12 @@ impl Desk {
         let before = self.reader.context(CONTEXT);
         // 읽을 수 없는 칸에서는 이미 적은 글을 바꾸지 못한다. 정리하면 앞의 글이 달라져 뒤의 글도 이어 적지 못하므로 정리하지 않는다.
         let tidies = before.is_some() && controller.can_tidy();
-        let page = Page::new(&before.unwrap_or_default(), field, first, tidies);
+        let before = before.unwrap_or_default();
+        let page = Page::new(&before, field, first, tidies);
         self.talk = Some(Talk {
+            before,
+            ghost: None,
+            unseen: Some(""),
             aim,
             tries: 0,
             page,
@@ -440,6 +497,7 @@ impl Desk {
         stop_asking(&mut talk);
         controller().discard(Source::Keyboard);
         self.pane.show(Show::Nothing);
+        self.ghost.show(None);
         self.write(&mut talk, |typist, field| typist.settle("", field));
     }
 
@@ -517,8 +575,10 @@ impl Desk {
             let (settled, open) = (settled.to_owned(), open.to_owned());
             self.write(&mut talk, |typist, field| typist.hear(&settled, &open, field));
         }
+        self.haunt(&mut talk, &whole);
         if talk.closed.is_none() {
-            self.pane.show(Show::Listening(talk.typist.rest(&whole).to_owned()));
+            let rest = if talk.ghost.is_some() { "" } else { talk.typist.rest(&whole) };
+            self.pane.show(Show::Listening(rest.to_owned()));
         }
         let late = talk.closed.is_some_and(|closed| closed.elapsed() > LONGEST_WAIT);
         // 적어야 할 글과 적은 글이 다르면 앱이 답할 때까지 몇 번 더 해 본다.
@@ -537,10 +597,88 @@ impl Desk {
         } else {
             self.talk = Some(talk);
         }
+        self.looked = Instant::now();
+    }
+
+    /// 굳지 않은 글을 커서 뒤에 겹쳐 그린다. 맞게 그릴 수 없으면 지운다.
+    fn haunt(&mut self, talk: &mut Talk, whole: &str) {
+        let line = if talk.aim.holds() { self.line(talk, whole) } else { Err("another box") };
+        // 어느 앱에서 왜 겹쳐 그리지 못하는지 알 수 있게 까닭만 적는다. 글은 적지 않는다.
+        let why = line.as_ref().err().copied();
+        if why != talk.unseen {
+            info!("Verbatim", "text over the box: {}", why.unwrap_or("shown"));
+            talk.unseen = why;
+        }
+        let line = line.ok();
+        if line != talk.ghost {
+            self.ghost.show(line.clone());
+            talk.ghost = line;
+        }
+    }
+
+    /// 지금까지 적은 글의 끝자리. 방금 적은 글이 칸에 나타나기 전이면 찾지 못하므로, 겹쳐 그리고 있었으면 깜박이지 않게 잠깐 기다린다.
+    fn find(&self, talk: &Talk) -> Option<Place> {
+        let typed = format!("{}{}", talk.before, talk.typist.typed());
+        let looks = if talk.ghost.is_some() { LOOKS } else { 1 };
+        for look in 0..looks {
+            if look > 0 {
+                thread::sleep(Duration::from_millis(15));
+            }
+            // 답이 늦은 앱을 기다리는 동안 다른 창으로 옮겼을 수 있다.
+            if !talk.aim.holds() {
+                return None;
+            }
+            if let Some(place) = self.reader.place(&typed) {
+                return Some(place);
+            }
+        }
+        None
+    }
+
+    fn line(&mut self, talk: &Talk, whole: &str) -> Result<Line, &'static str> {
+        let tail = talk.typist.tail(whole).ok_or("the text does not go on")?;
+        if tail.trim().is_empty() {
+            // 마지막 글이 칸에 나타난 뒤에 지워야 비어 보이지 않는다.
+            if talk.ghost.is_some() {
+                self.find(talk);
+            }
+            return Err("nothing to show");
+        }
+        if !self.taste.lock().unwrap().ghost {
+            return Err("turned off");
+        }
+        let place = self.find(talk);
+        let fonts = self.fonts.as_mut().filter(|_| self.ghost.works()).ok_or("no window")?;
+        let place = place.ok_or("no place")?;
+        let density = float::density_at(place.left as i32, place.top as i32);
+        let (family, size) = place.told(density).ok_or("no font name")?;
+        let weight = place.font.weight.unwrap_or(400);
+        let mut font = FieldFont { family: family.to_owned(), size, weight, italic: place.font.italic };
+        let sample = fonts.extent(&Letters::from(place.sample.as_str()), &font).map_err(|_| "no font")?;
+        font.size = place.fit(size, sample.width, sample.height).ok_or("another font")?;
+        // 두 번 띄어 보이지 않게, 이미 있는 빈칸 뒤에서는 이어지는 글의 빈칸을 뺀다.
+        let tail = if place.gap.is_empty() { tail } else { tail.trim_start() };
+        let text = format!("{}{}", place.gap, tail.replace('\n', " "));
+        let extent = fonts.extent(&Letters::from(text.as_str()), &font).map_err(|_| "no font")?;
+        let [red, green, blue] = place.ink.unwrap_or([0x80; 3]);
+        let ink = Color(u32::from_be_bytes([0xff, red, green, blue]));
+        if !place.holds(extent.width) {
+            return Err(if place.last { "no room" } else { "text after the caret" });
+        }
+        Ok(Line {
+            text,
+            left: place.edge,
+            baseline: place.baseline(extent.height, extent.baseline),
+            top: place.top,
+            bottom: place.bottom,
+            font,
+            color: ink.fade(PALE),
+        })
     }
 
     /// 다 적었으면 작은 창을 치우고, 적지 못한 글이 있으면 남긴다.
     fn finish(&mut self, talk: &Talk, whole: &str) {
+        self.ghost.show(None);
         let why = match (talk.refused, talk.typist.is_stopped()) {
             (true, _) => "이 앱에는 글을 적을 수 없습니다",
             (_, true) => "커서가 옮겨져 나머지를 적지 않았습니다",
