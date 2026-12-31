@@ -27,7 +27,7 @@ use jni::{
 };
 use verbatim_core::{
     catalog::{self, LANGUAGES},
-    clip::{self, Paste},
+    clip::{self, Paste, Preview},
     guard::guard,
     haptic::Haptic,
     ipc::Event,
@@ -134,6 +134,8 @@ struct Keyboard {
     ours: bool,
     /// 이 입력란이 글 말고 받는 것의 종류. 예: `image/*`.
     accepted: Vec<String>,
+    /// 마지막으로 붙여넣은 것이 클립보드에 들어간 시각(epoch ms).
+    pasted: Option<u64>,
     /// 말하기 시작할 때 커서 앞의 글을 읽을 수 있었는지 여부.
     readable: bool,
     /// 마지막으로 넣은 글의 끝 글자. 입력란을 읽을 수 없을 때 쓴다.
@@ -594,6 +596,7 @@ impl Keyboard {
             action: None,
             ours: false,
             accepted: Vec::new(),
+            pasted: None,
             readable: false,
             tail: Cell::new(None),
             trail: Trail::default(),
@@ -653,7 +656,7 @@ impl Keyboard {
         self.catches = last.catches;
         (self.turn, self.missed, self.link, self.readable) = (last.turn, last.missed, last.link, last.readable);
         (self.dropped, self.hint) = (last.dropped, last.hint);
-        self.accepted = last.accepted;
+        (self.accepted, self.pasted) = (last.accepted, last.pasted);
         self.listing = last.listing;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
         (self.left, self.lost) = (last.left, last.lost);
@@ -1046,7 +1049,7 @@ impl Keyboard {
         self.follow(env)
     }
 
-    /// 복사한 것이 있는지 본다. 종류와 시각만 읽고 내용은 읽지 않는다. 내용을 읽으면 시스템이 사용자에게 알린다.
+    /// 복사한 것이 있는지 본다. 내용은 미리 보일 때만 앞부분을 읽는다.
     fn look_for_copied(&mut self, env: &mut JNIEnv) {
         self.show_copied(env).unwrap_or_else(|e| {
             error!("Verbatim", "keyboard clipboard: {}", describe(env, e));
@@ -1061,6 +1064,8 @@ impl Keyboard {
             screenshots::forget_pictures(Some(*at));
         }
         let way = copied.as_ref().and_then(|(kinds, _)| self.way(kinds));
+        let preview = self.preview(env, copied.as_ref().filter(|_| way.is_some()))?;
+        self.scene.set_preview(preview);
         let Some((_, at)) = copied.filter(|_| matches!(way, Some(Paste::Image | Paste::Try))) else {
             self.view.set_picture(env, None)?;
             self.scene.set_copied(way.is_some());
@@ -1076,6 +1081,28 @@ impl Keyboard {
         Ok(())
     }
 
+    /// 붙여넣기 버튼에 보일 글. 한 번 붙여넣었거나 복사한 지 오래되었으면 보이지 않는다.
+    fn preview(&self, env: &mut JNIEnv, copied: Option<&(Vec<String>, u64)>) -> JniResult<Option<Preview>> {
+        /// 복사한 뒤 이만큼(ms) 지나면 붙여넣으려고 복사한 것이 아닐 때가 많다. 버튼만 둔다.
+        const FRESH: u64 = 10 * 60_000;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let fresh = |at: u64| self.pasted != Some(at) && now.saturating_sub(at) <= FRESH;
+        let Some((kinds, _)) = copied.filter(|(_, at)| fresh(*at)) else { return Ok(None) };
+        if kinds.iter().any(|kind| clip::is_image(kind)) {
+            let name = if screenshots::picture(copied.map_or(0, |(_, at)| *at)).is_some() {
+                "스크린샷"
+            } else {
+                "이미지"
+            };
+            return Ok(Some(Preview::Line(name.to_owned())));
+        }
+        // 비밀번호를 적는 칸에 넣을 것은 표시가 없어도 비밀번호일 수 있다.
+        if self.field.password || is_sensitive(env, &self.service)? {
+            return Ok(Some(Preview::Hidden));
+        }
+        Ok(copied_head(env, &self.service)?.as_deref().and_then(Preview::of))
+    }
+
     /// 복사한 것을 이 입력란에 넣는 방법. `kinds`는 복사한 것의 종류다.
     fn way(&self, kinds: &[String]) -> Option<Paste> {
         let plain = self.ours || self.field.phrase;
@@ -1087,7 +1114,7 @@ impl Keyboard {
         // android.R.id.paste
         const PASTE: i32 = 0x0102_0022;
         // 누르는 사이에 클립보드가 바뀌었을 수 있다.
-        let Some((kinds, _)) = copied(env, &self.service)? else { return Ok(()) };
+        let Some((kinds, at)) = copied(env, &self.service)? else { return Ok(()) };
         let Some(way) = self.way(&kinds) else { return Ok(()) };
         let address = clip::is_address(&kinds);
         let uri = if address || way == Paste::Image { copied_uri(env, &self.service)? } else { None };
@@ -1127,6 +1154,11 @@ impl Keyboard {
             self.scene.refuse(Target::Paste, uptime());
         } else if !done {
             call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(PASTE)])?;
+        }
+        if done || !erases {
+            // 넣은 것은 다시 크게 보이지 않는다.
+            self.pasted = Some(at);
+            self.scene.set_preview(None);
         }
         if way == Paste::Try {
             self.scene.notify("들어가지 않으면 그림을 받지 않는 앱입니다".to_owned(), uptime());
@@ -3145,7 +3177,7 @@ impl Keyboard {
 
 /// 클립보드에 있는 것의 종류와, 클립보드에 들어간 시각(epoch ms). 비어 있으면 `None`이다.
 ///
-/// 내용은 읽지 않는다. 버튼은 입력란을 열 때마다 정하므로, 읽으면 쓰지도 않을 글을 매번 읽게 된다.
+/// 내용은 읽지 않는다.
 fn copied(env: &mut JNIEnv, context: &JObject) -> JniResult<Option<(Vec<String>, u64)>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let form = "()Landroid/content/ClipDescription;";
@@ -3161,6 +3193,44 @@ fn copied(env: &mut JNIEnv, context: &JObject) -> JniResult<Option<(Vec<String>,
         env.delete_local_ref(kind)?;
     }
     Ok(Some((kinds, at)))
+}
+
+/// 복사한 앱이 민감하다고 표시했는지 여부. 비밀번호 관리자가 쓴다.
+fn is_sensitive(env: &mut JNIEnv, context: &JObject) -> JniResult<bool> {
+    // ClipDescription.EXTRA_IS_SENSITIVE
+    const SENSITIVE: &str = "android.content.extra.IS_SENSITIVE";
+    let clipboard = system_service(env, context, "clipboard")?;
+    let form = "()Landroid/content/ClipDescription;";
+    let description = env.call_method(&clipboard, "getPrimaryClipDescription", form, &[])?.l()?;
+    if description.is_null() {
+        return Ok(true);
+    }
+    let extras = env.call_method(&description, "getExtras", "()Landroid/os/PersistableBundle;", &[])?.l()?;
+    if extras.is_null() {
+        return Ok(false);
+    }
+    let name = env.new_string(SENSITIVE)?;
+    env.call_method(&extras, "getBoolean", "(Ljava/lang/String;)Z", &[(&name).into()])?.z()
+}
+
+/// 클립보드에 있는 글의 앞부분. 글이 아니면 `None`이다. 기본 키보드가 읽으면 시스템이 사용자에게 알리지 않는다.
+fn copied_head(env: &mut JNIEnv, context: &JObject) -> JniResult<Option<String>> {
+    let clipboard = system_service(env, context, "clipboard")?;
+    let clip = env.call_method(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
+    if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? == 0 {
+        return Ok(None);
+    }
+    let form = "(I)Landroid/content/ClipData$Item;";
+    let item = env.call_method(&clip, "getItemAt", form, &[JValue::Int(0)])?.l()?;
+    let text = env.call_method(&item, "getText", "()Ljava/lang/CharSequence;", &[])?.l()?;
+    if text.is_null() {
+        return Ok(None);
+    }
+    let length = env.call_method(&text, "length", "()I", &[])?.i()?.min(clip::HEAD as i32);
+    let form = "(II)Ljava/lang/CharSequence;";
+    let head = env.call_method(&text, "subSequence", form, &[JValue::Int(0), JValue::Int(length)])?.l()?;
+    let head = env.call_method(&head, "toString", "()Ljava/lang/String;", &[])?.l()?;
+    to_text(env, &head).map(Some)
 }
 
 /// 입력란이 글 말고 받는 것의 종류.
