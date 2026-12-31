@@ -74,6 +74,8 @@ okf_version: "0.2"
 
 * [이슈와 PR](standards/issues-and-pull-requests.md) - 이슈와 PR에 담을 내용과 템플릿, 라벨과 마일스톤, 이슈마다 두는 브랜치와 worktree, 쌓은 PR의 병합 순서
 
+* [화면의 글과 번역](standards/translation.md) - 앱과 음성 키보드에 보이는 글을 네 언어로 적는 방법, 용어표의 자리와 상태, 언어마다의 문체, 옮기지 않는 글
+
 * [트러블슈팅](standards/troubleshooting.md) - 트러블슈팅 기록을 원격 저장소의 이슈로 남기고 검색하고 닫는 방법
 
 * [글쓰기 규칙](standards/writing-style.md) - 문서, 주석, 커밋 메시지, 이슈와 PR에 쓰는 언어, 문체, 내용 선별, 표기, 커밋 메시지 형식과 글이 낡지 않게 쓰는 방법

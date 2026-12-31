@@ -36,6 +36,7 @@ use verbatim_core::{
     keyboard::{Field, Setup},
     keys::Shared,
     record::{Keep, Record, Source},
+    say,
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
@@ -184,6 +185,8 @@ impl Controller {
         state.settings.fit_threads(state.max_threads);
         state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
+        state.locale = say::pick(state.settings.locale, &platform::language_tags());
+        say::choose(state.locale);
         state.reading_records = true;
         if !platform::storage_ready() || catalog::ALL.into_iter().any(|model| files.installed(model)) {
             // 모델을 열기 전에도 말할 수 있게 한다.
@@ -330,6 +333,7 @@ impl Controller {
         self.view.set_visible(visible);
         self.follow_user();
         if visible {
+            self.follow_locale();
             self.tidy_records();
         } else {
             self.drop_trashed();
@@ -342,6 +346,14 @@ impl Controller {
     fn follow_languages(&self) {
         let candidates = platform::languages();
         self.view.update(|s| s.candidates = candidates);
+    }
+
+    /// 화면의 글을 고른 언어나 휴대폰의 언어로 적는다. 앱을 보지 않는 동안 시스템의 설정에서 언어를 바꿨을 수 있다.
+    fn follow_locale(&self) {
+        let locale = say::pick(self.view.settings().locale, &platform::language_tags());
+        // 상태를 받은 화면이 바로 새 언어로 글을 만든다.
+        say::choose(locale);
+        self.view.update(|s| s.locale = locale);
     }
 
     /// lock을 잡은 채 panic이 나서 더 쓸 수 없는지 여부. 그대로 두면 그 lock을 다음에 잡는 스레드에서 다시 panic이 난다.
@@ -380,6 +392,7 @@ impl Controller {
         self.view.set_keyboard(listener);
         self.follow_user();
         if open {
+            self.follow_locale();
             self.tidy_records();
         }
     }
@@ -647,6 +660,9 @@ impl Controller {
         });
         if after != before {
             self.save_settings(&after);
+        }
+        if after.locale != before.locale {
+            self.follow_locale();
         }
         if after.keep != before.keep {
             self.pause_learning();

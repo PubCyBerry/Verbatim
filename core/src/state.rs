@@ -18,6 +18,7 @@ use crate::{
     play::Playing,
     record::Source,
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
+    say::Locale,
     settings::Settings,
     speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
     tidy::Before,
@@ -522,6 +523,8 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub settings: Settings,
+    /// 화면의 글을 적고 있는 언어. 바뀌면 화면을 다시 배치한다.
+    pub locale: Locale,
     /// CPU 스레드 수로 고를 수 있는 최댓값.
     pub max_threads: usize,
     pub engine: Engine,
@@ -676,6 +679,7 @@ impl State {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
+            locale: Locale::default(),
             max_threads: 1,
             engine: Engine::NoModel,
             models: catalog::every().map(ModelState::new).collect(),

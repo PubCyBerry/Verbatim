@@ -43,6 +43,7 @@ pub mod record;
 pub mod refine;
 pub mod rewrite;
 pub mod sample;
+pub mod say;
 pub mod screenshot;
 pub mod send;
 pub mod settings;
