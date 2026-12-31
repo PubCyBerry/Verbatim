@@ -188,6 +188,9 @@ pub enum Target {
     Mic,
     Discard,
     Done,
+    /// 나눈 판의 왼쪽에 있는 마이크 버튼과 완료. 화면 낭독기가 오른쪽의 것과 구별해 누른다. 손가락으로 누르면 [`Self::Mic`]과 [`Self::Done`]이다.
+    MicLeft,
+    DoneLeft,
     /// 자판에서 듣는 동안의 막대. 누르면 음성 판을 연다.
     Expand,
     /// 자판과 음성 판을 서로 바꾼다. 듣기를 시작하지는 않는다.
@@ -228,6 +231,8 @@ impl Target {
             Self::Mic => (0, 0),
             Self::Discard => (0, 1),
             Self::Done => (0, 2),
+            Self::MicLeft => (0, 20),
+            Self::DoneLeft => (0, 21),
             Self::Expand => (0, 15),
             Self::Board => (0, 16),
             Self::Speech => (0, 4),
@@ -422,8 +427,10 @@ pub struct Scene {
     splits: [bool; 2],
     /// 나눈 판에서 천지인을 두는 쪽.
     side: Side,
-    /// 나눈 판에서 왼쪽의 마이크 버튼을 눌러 받아쓰기를 시작했는지 여부.
+    /// 나눈 판에서 왼쪽의 마이크 버튼이나 마이크 키를 눌러 받아쓰기를 시작했는지 여부.
     from_left: bool,
+    /// 위의 줄에 막대가 있는 동안에도 양쪽 끝의 마이크 버튼이 보이는 정도.
+    pub(super) offers: Moving,
     emojis: bool,
     pub(super) enter: Enter,
     pub(super) shape: Shape,
@@ -617,6 +624,7 @@ impl Scene {
             splits: [false; 2],
             side: Side::default(),
             from_left: false,
+            offers: Moving::rest(0.0),
             emojis: true,
             enter: Enter::Line,
             shape: Shape { width: 1.0, dp: 1.0, font: 1.0, ..Shape::default() },
@@ -781,10 +789,15 @@ impl Scene {
 
     /// 판이 놓이는 곳. 넓은 화면에서는 손가락이 닿는 폭까지만 쓰고 가운데에 둔다.
     pub(super) fn board(&self) -> Rect {
+        self.board_of(self.keys.board())
+    }
+
+    /// `board`가 놓이는 곳. 판이 바뀌는 동안 앞의 판은 그 판의 폭으로 그려야 키가 옆으로 몰리지 않는다.
+    fn board_of(&self, board: &Board) -> Rect {
         let (left, room) = self.extent();
-        let widest = if self.large() && self.keys.board().narrow { WIDEST_CHEONJIIN } else { WIDEST };
+        let widest = if self.large() && board.narrow { WIDEST_CHEONJIIN } else { WIDEST };
         // 고리는 나눈 판과 상관없이 손이 닿는 폭 안에 띄운다.
-        let whole = self.splitting() && self.keys.board().layer != Layer::Voice;
+        let whole = self.splitting() && board.layer != Layer::Voice;
         let w = if whole { room } else { room.min(self.dp(widest)) };
         let h = self.board_height();
         Rect::new(left + (room - w) / 2.0, self.strip_height(), w, h)
@@ -814,7 +827,12 @@ impl Scene {
 
     /// 키를 그리는 자리. 이웃한 키와 사이를 둔다.
     pub(super) fn cap(&self, rect: keys::Rect) -> Rect {
-        let Rect { x, y, w, h } = self.place(rect);
+        self.cap_of(self.keys.board(), rect)
+    }
+
+    /// 지금의 판이 아닐 수 있는 `board`의 키를 그리는 자리.
+    pub(super) fn cap_of(&self, board: &Board, rect: keys::Rect) -> Rect {
+        let Rect { x, y, w, h } = place(self.board_of(board), rect);
         let (side, top) = (self.dp(2.5), self.dp(if self.low() { 2.5 } else { 4.0 }));
         Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
     }
@@ -1320,8 +1338,14 @@ impl Scene {
             }
             Slot::Button => {
                 let board = self.keys.board();
-                let key = board.find(Code::Voice).or_else(|| board.find(Code::Space));
-                key.map_or(inside, |key| self.cap(key.rect))
+                // 나눈 판에는 마이크 키가 양쪽에 있다. 누른 쪽에서 나온다.
+                let mics = board.keys().iter().filter(|key| key.code == Code::Voice).map(|key| key.rect);
+                let mic = match self.from_left {
+                    true => mics.min_by(|a, b| a.x.total_cmp(&b.x)),
+                    false => mics.max_by(|a, b| a.x.total_cmp(&b.x)),
+                };
+                let rect = mic.or_else(|| board.find(Code::Space).map(|key| key.rect));
+                rect.map_or(inside, |rect| self.cap(rect))
             }
         }
     }
@@ -1340,9 +1364,21 @@ impl Scene {
     }
 
     /// 남은 전사가 다시 받아쓰는 것뿐인지 적는다. 글은 이미 다 보이므로 마이크를 누르면 바로 듣는다.
-    pub fn set_rewriting(&mut self, rewriting: bool) {
-        self.renamed |= self.rewriting != rewriting;
-        self.rewriting = rewriting;
+    pub fn set_rewriting(&mut self, rewriting: bool, now: u64) {
+        if self.rewriting != rewriting {
+            (self.rewriting, self.renamed, self.dirty) = (rewriting, true, true);
+            self.offer(now);
+        }
+    }
+
+    /// 다시 받아쓰는 동안 양쪽 끝의 마이크 버튼으로 바로 이어 말할 수 있는지 여부. 가운데의 막대에는 엄지가 닿지 않는다.
+    fn offers_ends(&self) -> bool {
+        self.paired() && self.face == Face::Transcribing && self.can_listen()
+    }
+
+    fn offer(&mut self, now: u64) {
+        let offers = f32::from(self.offers_ends());
+        send(&mut self.offers, offers, GLIDE, self.still, now);
     }
 
     /// 마이크를 누르면 바로 들을 수 있는지 여부.
@@ -2443,6 +2479,7 @@ impl Scene {
     fn place_bar(&mut self, still: bool, now: u64) {
         // 지금의 자리로 보내므로, 자리가 바뀐 것은 이 뒤의 것만 본다.
         self.centered = self.mic_centered();
+        self.offer(now);
         let still = still || self.still;
         let folded = self.voice() && (self.listening() || self.thinks());
         if !folded && self.folded.target() > 0.0 {
@@ -2602,7 +2639,7 @@ impl Scene {
             self;
         let mut values = [shown, ready, live, pulse, steer, swipe, popup, list, arranged, dimmed, muted, roomy, turn]
             .into_iter()
-            .chain([&self.flown])
+            .chain([&self.flown, &self.offers])
             .chain(&self.insides)
             .chain(&self.pressed)
             .chain(self.touched.iter().map(|(_, value)| value));
@@ -2879,6 +2916,9 @@ impl Scene {
             if self.thinks() && on(discard) {
                 return Some(Target::Cease);
             }
+            if self.offers_ends() && (on(self.mic_button()) || self.mic_twin().is_some_and(on)) {
+                return self.hit_mic(now);
+            }
             if on(bar) {
                 return self.hit_mic(now);
             }
@@ -3096,8 +3136,10 @@ impl Scene {
         if let Some(target) = target {
             self.touch(target, true, now);
             let known = self.orders.len();
-            if target == Target::Mic && self.mic_shown() {
+            if target == Target::Mic {
                 self.from_left = self.mic_twin().is_some_and(|twin| twin.contains(x, y));
+            }
+            if target == Target::Mic && self.mic_shown() {
                 self.speak_from_strip(now);
             } else if target == Target::Mic && self.can_listen() {
                 self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
@@ -3126,6 +3168,9 @@ impl Scene {
         self.watch_hand(x, y, now);
         // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
         let code = self.keys.board().at(x, y).map(|key| key.code);
+        if code == Some(Code::Voice) {
+            self.from_left = self.keys.board().split && x < 0.5;
+        }
         self.orders.push(Order::Tap(code.map_or(Tap::Letter, Tap::key)));
         self.with_keys(now, |keys| keys.down(id, x, y, now));
     }
@@ -3238,6 +3283,11 @@ impl Scene {
 
     /// 누른 것이 할 일을 한다.
     fn fire(&mut self, target: Target, now: u64) {
+        let target = match target {
+            Target::MicLeft => Target::Mic,
+            Target::DoneLeft => Target::Done,
+            target => target,
+        };
         if matches!(target, Target::Discard | Target::Done | Target::Cease) {
             self.ended = Some(now);
         }
@@ -3245,6 +3295,8 @@ impl Scene {
             self.keep_clear(now);
         }
         match target {
+            // 위에서 바꿨다.
+            Target::MicLeft | Target::DoneLeft => {}
             Target::Mic if self.mic_shown() => self.speak_from_strip(now),
             Target::Mic => match self.face {
                 _ if self.can_listen() => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
@@ -3349,6 +3401,9 @@ impl Scene {
 
     /// 화면 낭독기로 눌렀다.
     pub fn press(&mut self, target: Target, now: u64) {
+        if matches!(target, Target::Mic | Target::MicLeft) {
+            self.from_left = target == Target::MicLeft;
+        }
         self.fire(target, now);
     }
 
@@ -3423,6 +3478,9 @@ impl Scene {
                 Face::Blocked { reason, .. } => reason,
                 _ => "받아쓰기 시작",
             };
+            if let Some(twin) = self.mic_twin() {
+                nodes.add(Target::MicLeft, twin, name);
+            }
             nodes.add(Target::Mic, self.mic_button(), name);
         }
         if self.mic_centered() || self.paired() || self.clip.flips() {
@@ -3471,12 +3529,20 @@ impl Scene {
                     nodes.add(Target::Expand, bar, "크게 보기");
                 }
                 let name = if self.fixing.is_some() { "지시 완료" } else { "받아쓰기 완료" };
-                match unheard.filter(|why| !why.text().is_empty()) {
-                    Some(why) => nodes.add(Target::Done, done, &format!("{}. {name}", why.text())),
-                    None => nodes.add(Target::Done, done, name),
+                let why = unheard.filter(|why| !why.text().is_empty());
+                let name = why.map_or_else(|| name.to_owned(), |why| format!("{}. {name}", why.text()));
+                if let Some(twin) = self.mic_twin() {
+                    nodes.add(Target::DoneLeft, twin, &name);
                 }
+                nodes.add(Target::Done, done, &name);
             }
-            Face::Transcribing if self.can_listen() => nodes.add(Target::Mic, bar, "받아쓰기 시작"),
+            Face::Transcribing if self.can_listen() => {
+                // 오른쪽 끝의 버튼은 가운데의 막대와 하는 일이 같다.
+                if let Some(twin) = self.mic_twin() {
+                    nodes.add(Target::MicLeft, twin, "받아쓰기 시작");
+                }
+                nodes.add(Target::Mic, bar, "받아쓰기 시작");
+            }
             Face::Transcribing => nodes.add(Target::Mic, bar, "전사 중"),
             Face::Blocked { reason, fix: false } => nodes.add(Target::Mic, bar, reason),
             Face::Blocked { reason, fix: true } => nodes.add(Target::Mic, bar, &format!("{reason}. 앱 열기")),

@@ -2462,7 +2462,7 @@ fn the_microphone_listens_while_only_a_rewrite_is_left() {
         scene.set_face(Face::Transcribing, 0);
         // 아직 보이지 않은 글이 있으면 듣지 않는다.
         for (at, rewriting) in [(2000, false), (4000, true), (6000, false)] {
-            scene.set_rewriting(rewriting);
+            scene.set_rewriting(rewriting, 0);
             let (x, y) = rect(&scene, Target::Mic, at).center();
             scene.down(1, x, y, at);
             scene.up(1, x, y, at + 30);
@@ -3198,8 +3198,7 @@ fn every_board_fits_any_screen() {
                 if layer != Layer::Emoji {
                     // 화면이 낮으면 위의 줄도 40 dp로 낮다.
                     let above = |node: &Node| !matches!(node.target, Target::Key(_));
-                    let mut strip: Vec<Rect> = scene.nodes(0).into_iter().filter(above).map(|node| node.rect).collect();
-                    strip.extend(scene.mic_twin());
+                    let strip: Vec<Rect> = scene.nodes(0).into_iter().filter(above).map(|node| node.rect).collect();
                     for (i, a) in strip.iter().enumerate() {
                         assert!(a.x >= -0.01 && a.x + a.w <= width + 0.01, "{case} {a:?}");
                         let clear = |b: &Rect| a.x + a.w <= b.x + 0.05 || b.x + b.w <= a.x + 0.05;
@@ -3261,4 +3260,93 @@ fn a_split_board_has_a_microphone_at_both_ends() {
             assert!(has(&scene.take_orders(), &Order::Stop));
         }
     }
+}
+
+fn split_scene(cheonjiin: bool) -> Scene {
+    let mut scene = open(TEXT, false);
+    scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
+    scene.set_cheonjiin(cheonjiin, 0);
+    scene.set_split([true, true], Side::Right);
+    scene
+}
+
+/// 말을 마치고 글이 다 나온 뒤 다시 받아쓰기만 남았으면, 양쪽 끝에서 바로 이어 말한다.
+#[test]
+fn both_ends_listen_again_while_the_text_is_rewritten() {
+    for (left, rewriting) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut scene = split_scene(false);
+        let end = if left { scene.mic_twin().unwrap() } else { scene.mic_button() };
+        scene.set_face(LISTENING, 1000);
+        scene.set_face(Face::Transcribing, 5000);
+        scene.set_rewriting(rewriting, 5000);
+        scene.nodes(8000);
+        assert_eq!(scene.offers.at(8000) > 0.99, rewriting);
+        scene.take_orders();
+        let (x, y) = end.center();
+        scene.down(0, x, y, 8000);
+        scene.up(0, x, y, 8040);
+        // 말한 글이 아직 나오지 않았으면 시작하지 않는다.
+        assert_eq!(has(&scene.take_orders(), &Order::Listen), rewriting, "{left}");
+        scene.set_rewriting(false, 9000);
+        scene.set_face(Face::Ready, 9000);
+        assert_eq!(scene.offers.target(), 0.0);
+    }
+}
+
+/// 화면 낭독기로도 양쪽의 버튼을 따로 누를 수 있다.
+#[test]
+fn a_screen_reader_finds_the_microphones_at_both_ends() {
+    let find = |scene: &Scene, target| scene.nodes(5000).into_iter().filter(|node| node.target == target).count();
+    let mut scene = split_scene(false);
+    assert_eq!((find(&scene, Target::Mic), find(&scene, Target::MicLeft)), (1, 1));
+    let mut ids: Vec<i32> = scene.nodes(5000).iter().map(|node| node.target.id()).collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+    scene.take_orders();
+    scene.press(Target::MicLeft, 5000);
+    assert!(has(&scene.take_orders(), &Order::Listen));
+    scene.set_face(LISTENING, 5010);
+    assert!(scene.bar(5010).center().0 < 659.0);
+    assert_eq!((find(&scene, Target::Done), find(&scene, Target::DoneLeft)), (1, 1));
+    scene.press(Target::DoneLeft, 8000);
+    assert!(has(&scene.take_orders(), &Order::Stop));
+    scene.set_face(Face::Transcribing, 8010);
+    scene.set_rewriting(true, 8010);
+    assert_eq!((find(&scene, Target::Mic), find(&scene, Target::MicLeft)), (1, 1));
+    // 나누지 않은 판에는 하나뿐이다.
+    let scene = open(TEXT, false);
+    assert_eq!((find(&scene, Target::Mic), find(&scene, Target::MicLeft)), (1, 0));
+}
+
+/// 천지인은 마이크가 판에 있다. 막대는 누른 쪽의 키에서 나온다.
+#[test]
+fn the_bar_comes_from_the_microphone_key_that_was_pressed() {
+    for left in [true, false] {
+        let mut scene = split_scene(true);
+        let keys = scene.keys().board().clone();
+        let mics = keys.keys().iter().filter(|key| key.code == Code::Voice).map(|key| scene.place(key.rect));
+        let mic = mics.into_iter().find(|rect| (rect.x < 659.0) == left).unwrap();
+        let (x, y) = mic.center();
+        scene.take_orders();
+        scene.down(0, x, y, 1000);
+        scene.up(0, x, y, 1040);
+        assert!(has(&scene.take_orders(), &Order::Listen));
+        scene.set_face(LISTENING, 1050);
+        assert_eq!(scene.bar(1050).center().0 < 659.0, left);
+    }
+}
+
+/// 나눈 판이 음성 판으로 바뀌는 동안 사라지는 키는 있던 자리에서 사라진다.
+#[test]
+fn leaving_keys_stay_where_they_were() {
+    let mut scene = split_scene(false);
+    let board = scene.keys().board().clone();
+    let before: Vec<Rect> = board.keys().iter().map(|key| scene.cap(key.rect)).collect();
+    scene.press(Target::Board, 1000);
+    assert!(scene.voice());
+    let after: Vec<Rect> = board.keys().iter().map(|key| scene.cap_of(&board, key.rect)).collect();
+    assert_eq!(before, after);
+    assert!(after.iter().any(|rect| rect.x < 10.0) && after.iter().any(|rect| rect.x + rect.w > 1300.0));
 }

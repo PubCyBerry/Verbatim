@@ -131,6 +131,7 @@ impl Scene {
         }
         if self.mic_above() {
             let room = if self.docked() { room } else { room * (1.0 - self.shown.at(now)) };
+            let room = room.max(self.offers.at(now).clamp(0.0, 1.0));
             for button in self.mic_twin().into_iter().chain([self.mic_drawn(now)]) {
                 self.draw_mic(canvas, button, room, now);
             }
@@ -703,7 +704,7 @@ impl Scene {
             // 없어지는 키가 먼저 비켜 준다.
             let gone = 1.0 - part(turn, 0.0, 0.4);
             for key in was.keys().iter().filter(|_| was.layer != Layer::Voice) {
-                let cap = self.sunk(self.cap(key.rect), was.layer, gone);
+                let cap = self.sunk(self.cap_of(was, key.rect), was.layer, gone);
                 self.draw_key(canvas, key, cap, 0.0, [shown * gone; 2], now);
             }
         }
@@ -717,7 +718,7 @@ impl Scene {
                 match was.find(key.code).filter(|_| stays(key.code) && was.layer != Layer::Voice) {
                     // 두 판에 모두 있는 키는 제자리에서 폭만 바뀐다.
                     Some(old) => {
-                        let old = self.cap(old.rect);
+                        let old = self.cap_of(was, old.rect);
                         let (left, right) = (mix(old.x, cap.x, turn), mix(old.x + old.w, cap.x + cap.w, turn));
                         cap = Rect { x: left, w: right - left, ..cap };
                     }
@@ -743,14 +744,14 @@ impl Scene {
         let same = |a: &Key, b: &Key| a.code == b.code && a.rect == b.rect;
         let keys = self.keys.board().keys();
         // 같은 줄에서 차례가 같던 키의 자리에서 온다. 줄의 키가 줄면 여럿이 하나로 이어져, 바뀌는 동안에도 빈 곳이 없다.
-        let row = |keys: &[Key], y: f32| {
-            let mut row: Vec<Rect> =
-                keys.iter().filter(|key| (key.rect.y - y).abs() < 0.01).map(|key| self.cap(key.rect)).collect();
+        let row = |board: &keys::Board, y: f32| {
+            let keys = board.keys().iter().filter(|key| (key.rect.y - y).abs() < 0.01);
+            let mut row: Vec<Rect> = keys.map(|key| self.cap_of(board, key.rect)).collect();
             row.sort_by(|a, b| a.x.total_cmp(&b.x));
             row
         };
         let origin = |key: &Key, cap: Rect| {
-            let (new, old) = (row(keys, key.rect.y), row(was.keys(), key.rect.y));
+            let (new, old) = (row(self.keys.board(), key.rect.y), row(was, key.rect.y));
             let at = new.iter().position(|other| *other == cap)?;
             let first = at * old.len() / new.len();
             let last = ((at + 1) * old.len() / new.len()).max(first + 1) - 1;
@@ -775,7 +776,7 @@ impl Scene {
         }
         let gone = 1.0 - part(turn, 0.0, 0.5);
         for old in was.keys().iter().filter(|old| gone > 0.0 && !keys.iter().any(|key| same(old, key))) {
-            self.draw_key(canvas, old, self.cap(old.rect), 0.0, [0.0, shown * gone], now);
+            self.draw_key(canvas, old, self.cap_of(was, old.rect), 0.0, [0.0, shown * gone], now);
         }
         for (key, cap) in faces {
             self.draw_key(canvas, key, cap, 0.0, [0.0, shown * come], now);

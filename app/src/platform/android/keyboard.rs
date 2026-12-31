@@ -2702,7 +2702,7 @@ impl Keyboard {
         self.set_opening(state.writer);
         self.scene.set_cheonjiin(state.settings.hangul == Hangul::Cheonjiin, uptime());
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
-        self.scene.set_rewriting(state.rewriting);
+        self.scene.set_rewriting(state.rewriting, uptime());
         let face = Face::of(state, allowed(Permission::Microphone));
         let last = self.scene.face().clone();
         if last == face {

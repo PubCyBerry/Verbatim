@@ -16,6 +16,7 @@ use verbatim_core::{
     compare::Compare,
     ipc::Command,
     paint::{Metrics, Rect, Ruler},
+    settings::Change,
 };
 use verbatim_screen::{
     Act, Calendar, Grab, Id, Laid, Look, Mark, Order, PageName, Role, Screen, Shape, Time, Touch, TouchKind, Widths,
@@ -640,6 +641,11 @@ fn only_large_screens_offer_to_split_the_keyboard() {
         let count = phone.inks().0.iter().filter(|ink| ink.text.ends_with("에서 자판 나누기")).count();
         let expected = if size.width.min(size.height) < 600.0 { 0 } else { 2 };
         assert_eq!(count, expected, "{}", size.name);
+        // 켜 둔 채 앱을 좁은 창으로 띄워도 끌 수 있다.
+        phone.ask(Command::Change(Change::SplitTall(true)));
+        phone.wait(Time::from_secs(1), false);
+        // 낮은 화면에서는 둘째 줄이 아래에 있다.
+        assert!(phone.inks().0.iter().any(|ink| ink.text == "세로에서 자판 나누기"), "{}", size.name);
     }
 }
 
