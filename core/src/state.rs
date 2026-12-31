@@ -997,6 +997,11 @@ impl State {
         self.held || self.pending_finals > 0
     }
 
+    /// 말을 마쳤지만 모델이 열리지 않아 받아쓰지 못하고 있는지 여부. 그동안에는 새로 듣지 못한다.
+    pub fn waits_for_model(&self) -> bool {
+        self.held && matches!(self.engine, Engine::Loading { .. })
+    }
+
     /// 화면을 켜 두어야 하는 상태인지 여부. 글이 나오는 것을 보고 있거나, 화면이 켜진 조건에서 성능을 재고 있거나, 소리를 듣고 있다. 화면이
     /// 꺼지면 앱이 가려진 것이 되어 듣던 소리도 멈춘다.
     pub fn needs_screen(&self) -> bool {

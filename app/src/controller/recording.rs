@@ -50,6 +50,9 @@ pub(super) const CHECK: Duration = Duration::from_secs(1);
 /// 모델이 열리기를 기다리며 모으는 음성의 한도.
 const HELD_MOST: usize = 120 * SAMPLE_RATE;
 
+/// 앞에서 한 말이 모델을 기다리고 있어 새로 듣지 못할 때 알리는 말.
+const WAITS: &str = "앞에서 한 말을 받아쓰는 중입니다. 잠시 뒤에 다시 눌러 주세요";
+
 /// 말을 마친 뒤 모델이 열렸는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(10);
 
@@ -361,6 +364,22 @@ impl Controller {
         self.next_segment.load(Ordering::Relaxed).max(last.map_or(0, |id| id + 1))
     }
 
+    /// 모델이 열리기 전에 한 말을 모으고 있거나, 모은 것에서 구간을 찾고 있는지 여부.
+    pub fn is_catching_up(&self) -> bool {
+        self.backlog.lock().unwrap().as_ref().is_some_and(|backlog| backlog.len > 0)
+    }
+
+    /// 음성 키보드로 한 말 가운데 번호가 `next`보다 작은 구간의 글이 더 나올 수 있는지 여부. `unseen`은 입력란이 아직 받지 못한 구간이다.
+    pub fn owes_before(&self, next: i32, unseen: impl Fn(i32) -> bool) -> bool {
+        // 모은 음성에서 구간을 다 찾은 뒤에 `backlog`가 없어지므로 이것부터 본다.
+        self.backlog.lock().unwrap().is_some()
+            || self
+                .view
+                .typed()
+                .iter()
+                .any(|s| s.id < next && (s.pending() || !s.text.trim().is_empty()) && unseen(s.id))
+    }
+
     /// 녹음을 시작한다. 시작했으면 첫 구간이 받을 번호를 돌려준다.
     fn record<S: AudioSource>(
         &'static self,
@@ -381,6 +400,10 @@ impl Controller {
             // 녹음은 끝났고 스레드가 곧 끝난다. 여기에서 거절하면 멈추자마자 누른 것이 무시된다.
             recording.finish();
         } else if current.is_some() {
+            // 듣고 있는 마이크를 거듭 누른 것은 알리지 않는다.
+            if self.view.read(|s| s.held || s.by != take.source) {
+                self.view.notice(WAITS);
+            }
             return None;
         }
         // 견주느라 닫은 모델은 멈춘 뒤에 다시 열린다. 그동안 한 말은 모아 둔다.
@@ -814,11 +837,12 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread, time::Duration};
+    use std::{fs, sync::Mutex, thread, time::Duration};
 
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
         autotest::{Extra, Extras},
+        ipc::Event,
         settings::Change,
     };
 
@@ -1101,6 +1125,31 @@ mod tests {
         controller.discard_replay(0);
         assert_eq!(texts(), ["앞의 시험", "사용자의 말"]);
         end();
+    }
+
+    #[test]
+    fn a_microphone_that_cannot_listen_yet_says_why() {
+        let (controller, _dir) = controller();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let heard = notices.clone();
+        controller.view.attach(Box::new(move |event| {
+            if let Event::Notice(text) = event {
+                heard.lock().unwrap().push(text);
+            }
+        }));
+        open_slowly(controller);
+        controller.view.set_visible(true);
+        notices.lock().unwrap().clear();
+        assert!(controller.speak(silence(), false));
+        // 듣고 있는 마이크를 거듭 누른 것은 알릴 일이 아니다.
+        assert!(!controller.speak(silence(), false));
+        assert_eq!(notices.lock().unwrap().len(), 0);
+        controller.stop();
+        until("it is held", || controller.view.read(|s| s.held));
+        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), None);
+        assert!(!controller.speak(silence(), false));
+        assert_eq!(*notices.lock().unwrap(), [WAITS, WAITS]);
+        controller.discard(Source::App);
     }
 
     #[test]

@@ -92,6 +92,7 @@ impl Face {
             _ if state.recording && ours => Self::Listening { since: state.recording_since, unheard: state.unheard },
             _ if state.recording => blocked("앱에서 받아쓰는 중입니다", false),
             _ if state.owes_words() && ours => Self::Transcribing,
+            _ if state.waits_for_model() => blocked("앱에서 한 말을 받아쓰는 중입니다", false),
             _ if !allowed => blocked("마이크 권한이 필요합니다", true),
             Engine::NoModel => blocked("받아쓰기 모델이 필요합니다", true),
             Engine::Failed(_) => blocked("모델을 열지 못했습니다", true),
@@ -335,6 +336,11 @@ impl Parting {
     pub fn until(&self) -> u64 {
         self.closed + LINGER
     }
+
+    /// 들은 말이 모델을 기다리고 있으면 부른다. 결과를 기다리는 시간은 모델이 열린 때부터 센다.
+    pub fn put_off(&mut self, now: u64) {
+        self.closed = self.closed.max(now);
+    }
 }
 
 /// 키보드가 보이지 않는데 듣고 있는지 지켜본다.
@@ -429,6 +435,8 @@ pub struct Typing {
     held: Option<char>,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
+    /// 모델이 열리기 전에 한 말의 자리를 잡아 두었으면, 그 구간의 번호보다 큰 번호.
+    holding: Option<i32>,
     /// 마지막으로 넣은 구간의 번호.
     last: Option<i32>,
     /// 커서 앞에 이어져 있는, 말해서 넣은 확정된 글.
@@ -1112,6 +1120,30 @@ impl Typing {
     /// 넣지 않은 끝 마침표.
     pub fn unsaid(&self) -> Option<char> {
         self.held
+    }
+
+    /// 모델이 열리기 전에 한 말이 들어갈 자리를, 손으로 친 글의 앞에 잡아 둔다. 그 말의 구간은 모두 번호가 `next`보다 작다. 이미 잡아 두었으면
+    /// 그대로 둔다.
+    pub fn hold(&mut self, next: i32) {
+        if self.holding().is_none() {
+            self.holding = Some(next);
+            self.waiting.push(Waiting::new(Some(next - 1), "", Stage::Open));
+        }
+    }
+
+    /// [`Self::hold`]로 잡아 둔 자리에 들어갈 구간은 모두 이보다 번호가 작다. 잡아 둔 자리가 없으면 `None`이다.
+    pub fn holding(&self) -> Option<i32> {
+        self.holding.filter(|next| self.shows(next - 1))
+    }
+
+    /// 이 구간이 잡아 둔 자리에 들어가는지 여부. 그러면 뒤에서 조합하고 있는 글을 끊지 않아도 된다.
+    pub fn is_held_for(&self, id: i32) -> bool {
+        self.holding().is_some_and(|next| id < next)
+    }
+
+    /// 잡아 둔 자리에 더 들어갈 말이 없다. 그 뒤에서 기다리던 글을 넣는다.
+    pub fn let_in(&mut self) -> Vec<Edit> {
+        self.holding.take().map(|next| self.drop(next - 1)).unwrap_or_default()
     }
 
     /// 구간 `id`에 소리가 나기 시작했고, 아직 글은 없다. `composing`은 그때 손으로 조합하던 글이다. 그 뒤로 키를 눌렀으면 구간보다 먼저 친
@@ -3430,6 +3462,16 @@ mod tests {
     }
 
     #[test]
+    fn late_words_are_waited_for_from_the_moment_the_model_opens() {
+        let mut parting = Parting::new(1000);
+        assert_eq!(parting.until(), 1000 + LINGER);
+        parting.put_off(7000);
+        assert_eq!(parting.until(), 7000 + LINGER);
+        parting.put_off(6000);
+        assert_eq!(parting.until(), 7000 + LINGER);
+    }
+
+    #[test]
     fn the_keyboard_says_why_it_cannot_listen() {
         let mut state = State::new(Settings::default());
         let reason = |state: &State, allowed| match Face::of(state, allowed) {
@@ -3451,7 +3493,14 @@ mod tests {
         // 모델이 열리기 전에 말을 마쳤다.
         (state.held, state.pending_finals) = (true, 0);
         assert_eq!(Face::of(&state, true), Face::Transcribing);
+        // 앱에서 한 말이 모델을 기다리는 동안에는 새로 듣지 못한다.
         state.by = Source::App;
+        assert_eq!(reason(&state, true), ("앱에서 한 말을 받아쓰는 중입니다", false));
+        // 모델이 열려 있으면 말끝을 듣는 중이어도 바로 이어서 듣는다.
+        state.engine = Engine::Failed(String::new());
+        assert_eq!(reason(&state, true), ("모델을 열지 못했습니다", true));
+        state.held = false;
+        state.engine = Engine::Loading { model: crate::catalog::DEFAULT, checking: false };
         assert_eq!(Face::of(&state, true), Face::Ready);
     }
 

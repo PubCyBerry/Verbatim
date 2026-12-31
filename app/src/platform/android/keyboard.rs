@@ -877,6 +877,7 @@ impl Keyboard {
 
     /// 손으로 한 일을 입력란에 한다.
     fn act(&mut self, env: &mut JNIEnv, action: Action) -> JniResult<()> {
+        let begins = self.composing.is_empty() && text_of(&action).is_some_and(|(text, _)| !text.is_empty());
         match &action {
             Action::Compose(text) => self.composing = text.to_string(),
             Action::Commit(_) | Action::Finish => self.composing.clear(),
@@ -896,6 +897,9 @@ impl Keyboard {
         let types = matches!(action, Action::Commit(_) | Action::Compose(_));
         // 확정한 말의 뒤에 친 글까지 알아야, 화면을 돌린 뒤에 같은 칸인지 가릴 수 있다.
         let follows = self.grip(env)? == Grip::Unread && types && self.let_be(env)?;
+        if begins {
+            self.hold_words(env)?;
+        }
         if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks() || typing.withholds() || follows) {
             // 말한 글이 아직 확정되지 않았거나 등록한 글로 바꾸는 중이므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match action {
@@ -975,6 +979,32 @@ impl Keyboard {
             // Scene이 받아 처리한다.
             Action::Voice | Action::VoiceEnd => Ok(()),
         }
+    }
+
+    /// 모델이 열리기 전에 한 말이 있으면, 이제부터 손으로 치는 글이 그 뒤에 들어가게 한다.
+    fn hold_words(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let free = |typing: &Typing| !typing.speaks() && !typing.withholds() && !typing.has_ended();
+        let free = self.typing.as_ref().is_some_and(free) && self.fixing.is_none() && self.placing.is_none();
+        if !free || !controller().is_catching_up() {
+            return Ok(());
+        }
+        self.look_around(env)?;
+        let next = controller().next_typed();
+        self.typing.iter_mut().for_each(|typing| typing.hold(next));
+        Ok(())
+    }
+
+    /// 모델이 열리기 전에 한 말이 모두 들어갔으면, 그 뒤에서 기다리던 손으로 친 글을 확정한다.
+    fn let_in(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some((typing, next)) = self.typing.as_ref().and_then(|typing| Some((typing, typing.holding()?))) else {
+            return Ok(());
+        };
+        if controller().owes_before(next, |id| typing.expects(id) && !typing.shows(id)) {
+            return Ok(());
+        }
+        self.grip(env)?;
+        let edits = self.typing.as_mut().map(Typing::let_in).unwrap_or_default();
+        self.write(env, edits).map(drop)
     }
 
     fn press(&self, env: &mut JNIEnv, key: i32) -> JniResult<()> {
@@ -2423,7 +2453,9 @@ impl Keyboard {
                 self.typing.iter_mut().for_each(|typing| typing.adopt(&self.composing, around.clone()));
                 self.stale = false;
             }
-        } else if new || !silent && self.typing.as_mut().is_some_and(|typing| typing.put_hand_first(segment.id)) {
+        } else if new && !typing.is_held_for(segment.id)
+            || !silent && self.typing.as_mut().is_some_and(|typing| typing.put_hand_first(segment.id))
+        {
             self.finish_hand(env)?;
         }
         if !silent && !self.stale && self.typing.as_ref().is_some_and(Typing::needs_look) {
@@ -2846,6 +2878,7 @@ impl Keyboard {
             revive::batch(false);
             call(env, connection, "endBatchEdit", "()Z", &[])?;
         }
+        self.let_in(env)?;
         let due = |sending: &Sending| {
             self.typing.as_ref().is_none_or(|typing| sending.is_due(typing, &self.unheard, uptime()))
         };
@@ -4041,19 +4074,39 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         return wait_for_turn(HELD);
     }
     if let Some(parting) = parting {
-        post(parting.until().saturating_sub(uptime()), move |env| {
-            // 그 사이에 다시 열었다가 또 닫았으면 그때 예약한 것이 끝낸다.
-            let same = |keyboard: &Keyboard| keyboard.parting.is_some_and(|now| now.until() == parting.until());
-            if peek(same) == Some(true) {
-                close(env, Closing::Now);
-            }
-            Ok(())
-        });
+        wait_for_words(parting);
     }
     // 키보드의 화면이 없어도 듣고 있을 수 있다.
     controller().stop_typing();
     // 닫힌 뒤에는 최종 결과를 잠깐만 기다린다.
     controller().settle_typing();
+}
+
+/// 키보드가 닫힌 뒤에 모델이 열렸는지 보는 간격(ms).
+const OPENING: u64 = 200;
+
+/// 닫힌 뒤에 온 결과를 넣는 시간이 다 되면 끝낸다. 그때도 모델이 열리지 않았으면 열릴 때까지 미룬다.
+fn wait_for_words(parting: Parting) {
+    post(parting.until().saturating_sub(uptime()).min(OPENING), move |env| {
+        // 그 사이에 다시 열었다가 또 닫았으면 그때 예약한 것이 끝낸다.
+        if peek(|keyboard| keyboard.parting.is_some_and(|now| now.until() == parting.until())) != Some(true) {
+            return Ok(());
+        }
+        let mut parting = parting;
+        if controller().view.read(State::waits_for_model) {
+            parting.put_off(uptime());
+            with_keyboard(env, |keyboard, _| {
+                keyboard.parting = Some(parting);
+                Ok(())
+            });
+        }
+        if uptime() < parting.until() {
+            wait_for_words(parting);
+        } else {
+            close(env, Closing::Now);
+        }
+        Ok(())
+    });
 }
 
 /// 화면을 돌려 닫힌 입력란이 `time`(ms) 뒤까지 다시 열리지 않고 기다릴 만큼 기다렸으면 멈춘다.

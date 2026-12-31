@@ -169,6 +169,8 @@ impl Dock {
             return vec![ask(Command::Compare(Compare::Listen)), feel(Haptic::Start)];
         }
         match &data.state.engine {
+            // 거절되고, 거절한 쪽이 까닭을 알린다.
+            _ if data.state.waits_for_model() => vec![ask(Command::Start { resume: self.wide() })],
             // 모델을 여는 동안 한 말은 모아 두었다가 받아쓴다.
             Engine::Loading { .. } | Engine::Ready(_) => {
                 (self.began, self.starting) = (self.touched, Some(now + STARTING));
