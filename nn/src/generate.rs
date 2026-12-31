@@ -4,7 +4,11 @@
 //! 올 것 같은 토큰을 함께 넣고, decoder가 고른 토큰과 같은 데까지 한 번에 받아들인다. 다르면 거기서부터 decoder가 고른
 //! 토큰으로 이어 가므로 결과는 초안과 상관없이 하나씩 실행한 것과 같다.
 
-use crate::{draft::Previous, kernels::Pool, prefix::Saved};
+use crate::{
+    draft::Previous,
+    kernels::{Pool, cores},
+    prefix::Saved,
+};
 
 /// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
 #[derive(Clone, Copy)]
@@ -78,7 +82,7 @@ pub trait Model {
 
 /// 토큰 수에 따라 고르는 스레드 풀.
 ///
-/// 토큰이 적으면 가중치를 메모리에서 읽는 속도가 한계라서 스레드를 늘리면 오히려 느려진다.
+/// 토큰이 적으면 가중치를 메모리에서 읽는 속도가 한계라서, 스레드를 늘려도 어느 수부터는 빨라지지 않거나 오히려 느려진다.
 pub struct Pools {
     pub many: Pool,
     few: Pool,
@@ -89,7 +93,15 @@ impl Pools {
     pub(crate) const FEW: usize = 4;
 
     pub fn new(threads: usize) -> Self {
-        Self::with_few(threads, threads.min(2))
+        Self::with_few(threads, threads.min(Self::most_for_few()))
+    }
+
+    /// 토큰이 적을 때 쓰는 스레드의 수의 한도.
+    ///
+    /// Galaxy S25에서는 2개가 가장 빨랐다. PC는 코어 하나가 메모리를 읽는 속도가 느려 더 써야 하지만, 코어의 수를 넘기면 느려진다. 다른
+    /// 프로그램이 쓸 코어도 남긴다.
+    fn most_for_few() -> usize {
+        if cfg!(target_arch = "x86_64") { cores().min(6) } else { 2 }
     }
 
     /// 토큰이 적을 때 쓸 스레드의 수도 정한다.

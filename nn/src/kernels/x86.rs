@@ -203,6 +203,19 @@ unsafe fn mul1_s4(blocks: usize, panel: *const u8, x: *const u8, out: *mut f32) 
     unsafe { mul1::<5>(blocks, panel, x, out) };
 }
 
+/// 입력 한 행을 곱할 때 가중치를 이만큼(바이트) 앞서 읽어 둔다. 곱하는 시간보다 메모리에서 읽는 시간이 길고, CPU가 스스로 앞서 읽는 것은 4 KB마다
+/// 끊긴다.
+const AHEAD: usize = 1024;
+
+/// `panel`에서 [`AHEAD`]만큼 뒤의 `size`바이트를 cache로 부른다.
+#[inline(always)]
+pub(super) fn read_ahead(panel: *const u8, size: usize) {
+    for line in 0..size.div_ceil(64) {
+        // SAFETY: 읽을 수 없는 주소를 주어도 아무 일도 하지 않는 명령이다.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(panel.wrapping_add(AHEAD + line * 64).cast()) };
+    }
+}
+
 /// `PACKING`은 배치의 번호([`Packing::id`])다.
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -219,6 +232,7 @@ unsafe fn mul1<const PACKING: u32>(blocks: usize, panel: *const u8, x: *const u8
         let mut total = _mm256_setzero_ps();
         for block in 0..blocks {
             let (panel, x) = (panel.add(block * step), x.add(block * (x_head + 32)));
+            read_ahead(panel, step);
             let mut sums = [_mm256_setzero_si256(); 2];
             for group in 0..4 {
                 let x = _mm256_set1_epi64x(x.add(x_head + group * 8).cast::<i64>().read_unaligned());

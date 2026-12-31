@@ -7,9 +7,7 @@ mod sampler;
 
 use std::{
     fmt, fs,
-    num::NonZero,
     path::Path,
-    thread::available_parallelism,
     time::{Duration, Instant},
 };
 
@@ -19,7 +17,7 @@ use crate::{
     Origin, Result, gemma4,
     generate::{Draft, Generated, Limits, Model, Pick, Pools, SCORED, Stop, Watch, generate_with},
     gguf::Gguf,
-    kernels::Pool,
+    kernels::{Pool, cores},
     lfm3,
     list_draft::{ListDraft, Shapes},
     origin,
@@ -224,8 +222,7 @@ impl Chat {
             raon1::ARCHITECTURE => raon1::open,
             other => return Err(format!("unsupported language model: {other}").into()),
         };
-        let cores = available_parallelism().map_or(1, NonZero::get);
-        let mut pools = Pools::with_few(threads, SINGLE.min(cores));
+        let mut pools = Pools::with_few(threads, SINGLE.min(cores()));
         gguf.check(&mut pools.many)?;
         let Opened { model, format } = open(&gguf, &mut pools.many)?;
         gguf.release();

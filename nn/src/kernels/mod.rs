@@ -26,7 +26,7 @@ pub mod vec;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-pub use cpu::{Cpu, cpu};
+pub use cpu::{Cpu, cores, cpu};
 pub use float::{Rhs, Rows, Shape, depthwise_conv1d, gemm, gemm_scratch};
 pub use matrix::{Matrix, Source};
 pub(crate) use matrix::{read_block, regrid};

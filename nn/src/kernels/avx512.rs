@@ -4,7 +4,11 @@
 
 use std::arch::x86_64::*;
 
-use super::{cpu::Cpu, packed::Packing, x86::AVX2};
+use super::{
+    cpu::Cpu,
+    packed::Packing,
+    x86::{AVX2, read_ahead},
+};
 
 pub static AVX512: Cpu = Cpu {
     name: "avx512",
@@ -64,6 +68,9 @@ unsafe fn mul<const ROWS: usize, const PACKING: u32>(
         let mut totals = [_mm256_setzero_ps(); ROWS];
         for block in 0..blocks {
             let (panel, x) = (panel.add(block * size), x.add(block * ROWS * (head + 32)));
+            if ROWS == 1 {
+                read_ahead(panel, size);
+            }
             let mut sums = [_mm512_setzero_si512(); ROWS];
             for group in 0..4 {
                 let values = x.add(ROWS * head + group * ROWS * 8);
