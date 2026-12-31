@@ -2980,6 +2980,7 @@ fn roles(old: &[Word], new: &[Word]) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::say::{Locale, within};
 
     /// (번호, 판정, 종류, 사전, 지시, 고칠 글, 답). `shown.tsv`는 확인 코드를 만들지 않은 사람이 썼고 나머지는 만든 사람이 썼다.
     /// 모두 보면서 고친 문항이므로, 여기에서 맞은 비율은 실제보다 높다.
@@ -3112,6 +3113,22 @@ mod tests {
         assert_eq!(note("더 공손하게", "내일 봐.", "내일 봬요."), None);
         // "조사"는 수가 아니다.
         assert_eq!(note("더 공손하게", "오류 원인을 찾고 있어요.", "오류 원인을 조사하고 있습니다."), None);
+    }
+
+    /// 값의 종류를 화면에 적는 글로 견주면 언어마다 다른 값을 짝짓는다.
+    #[test]
+    fn the_same_values_are_told_in_every_language() {
+        for (source, answer, was, now) in [
+            ("택시비는 50달러야.", "택시비는 50유로예요.", "50달러", "50유로"),
+            ("회비는 3만 원이야. 내일 세 시에 봐.", "회비는 5만 원입니다. 내일 세 시에 봬요.", "3만 원", "5만 원"),
+            ("내일 세 시에 봐.", "내일 네 시에 봬요.", "세 시", "네 시"),
+        ] {
+            let noted = judge("더 공손하게", source, answer, &[]).noted.expect("a value has changed");
+            for locale in Locale::ALL {
+                let note = within(locale, || noted.note(source, answer));
+                assert!(note.contains(&format!("{was} → {now}")), "{locale:?}: {note}");
+            }
+        }
     }
 
     #[test]
