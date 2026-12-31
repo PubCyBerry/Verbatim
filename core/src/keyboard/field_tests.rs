@@ -2730,6 +2730,40 @@ fn a_called_text_goes_in_as_it_is_and_comes_back_as_spoken() {
     }
 }
 
+/// 부르는 말의 뒤에 글자를 쳤는데 앱이 답하지 않는다. 등록한 글은 넣지 못해도 친 글자는 입력란에 있어야 한다.
+#[test]
+fn a_letter_typed_after_a_call_is_not_kept_out_of_a_silent_app() {
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for (silent, tidies) in [400, 1000, 3000].into_iter().flat_map(|silent| [(silent, true), (silent, false)]) {
+            for next in ["보냄", "돌림", "기다림"] {
+                let mut calls = Calls::new(app, FIELD, tidies, ("앞말.", ""), "가나은행 123-45");
+                calls.hear(0, SegmentState::Listening, NAME);
+                calls.keyboard.hand("퓀", Hand::Commit);
+                calls.keyboard.input.silent = calls.keyboard.input.now + silent;
+                calls.hear(0, SegmentState::Done, "우리 집 주소.");
+                let shown = match next {
+                    "보냄" => calls.keyboard.input.clear(),
+                    "돌림" => {
+                        calls.keyboard.close(false);
+                        calls.keyboard.turn();
+                        calls.text()
+                    }
+                    _ => {
+                        calls.keyboard.wait(5000);
+                        calls.text()
+                    }
+                };
+                let why = format!("{app:?} {silent} {tidies} {next}: {shown:?}");
+                assert_eq!(shown.matches('퓀').count(), 1, "{why}");
+                assert!(shown.starts_with("앞말. 우리 집 주소") || shown.starts_with("앞말. 가나은행 123-45"), "{why}");
+                calls.keyboard.wait(5000);
+                let left = calls.text().matches('퓀').count();
+                assert_eq!(left, usize::from(next != "보냄"), "{why} then {:?}", calls.text());
+            }
+        }
+    }
+}
+
 #[test]
 fn speech_around_a_called_text_is_tidied_without_it() {
     for app in [App::Plain, App::Restless, App::Paragraphs] {
