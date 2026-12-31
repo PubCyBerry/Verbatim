@@ -115,11 +115,7 @@ impl Encoder {
         let width = c.width;
         let floats = |name: &str, len: usize| Ok::<_, crate::Error>(gguf.floats(name, &[len])?.to_vec());
         let channels = c.sub_channels;
-        // 파일에는 channel마다 3x3이 이어져 있다.
-        let kernel = |name: &str| -> Result<Vec<f32>> {
-            let weights = gguf.floats(name, &[3, 3, 1, channels])?;
-            Ok((0..9).flat_map(|tap| weights[tap..].iter().step_by(9).copied()).collect())
-        };
+        let kernel = |name: &str| kernel_of(gguf, name, channels);
         let conv = |index: usize, part: &str| format!("enc.pre_encode.conv.{index}.{part}");
         let mut stage = |index: usize| -> Result<Stage> {
             let source = gguf.source(&conv(index + 1, "weight"), &[1, 1, channels, channels])?;
@@ -157,19 +153,7 @@ impl Encoder {
             };
             let (before, after) = (feed_forward("1")?, feed_forward("2")?);
 
-            // 추론할 때의 batch normalization은 채널마다 곱셈과 덧셈 하나다. 곱셈은 convolution의 가중치에 합친다.
-            let norm = |part: &str| floats(&name(&format!("conv.bn.{part}")), width);
-            let (scale, shift, mean, variance) =
-                (norm("weight")?, norm("bias")?, norm("running_mean")?, norm("running_var")?);
-            let scale: Vec<f32> =
-                scale.iter().zip(&variance).map(|(scale, variance)| scale / (variance + c.conv_eps).sqrt()).collect();
-            let depth = gguf.floats(&name("conv.depthwise.weight"), &[c.conv_kernel, 1, width])?;
-            let depth_bias = floats(&name("conv.depthwise.bias"), width)?;
-            let taps = (0..c.conv_kernel).flat_map(|tap| {
-                depth[tap..].iter().step_by(c.conv_kernel).zip(&scale).map(|(weight, scale)| weight * scale)
-            });
-            let taps_bias = (0..width).map(|at| (depth_bias[at] - mean[at]) * scale[at] + shift[at]).collect();
-
+            let (taps, taps_bias) = taps_of(gguf, &c, index)?;
             layers.push(Layer {
                 before,
                 after,
@@ -185,7 +169,7 @@ impl Encoder {
                 conv_norm: floats(&name("norm_conv.weight"), width)?,
                 conv_in: pack(width, &[(2 * width, name("conv.pointwise1.weight"))])?,
                 conv_in_bias: floats(&name("conv.pointwise1.bias"), 2 * width)?,
-                taps: taps.collect(),
+                taps,
                 taps_bias,
                 conv_out: pack(width, &[(width, name("conv.pointwise2.weight"))])?,
                 conv_out_bias: floats(&name("conv.pointwise2.bias"), width)?,
@@ -313,6 +297,29 @@ impl Encoder {
         let stages = self.subsampling.stages.iter().map(|stage| size(&stage.point)).sum::<usize>();
         self.layers.iter().map(layer).sum::<usize>() + stages + size(&self.subsampling.out) + size(&self.out)
     }
+}
+
+/// 3x3 convolution의 가중치를 `[3 x 3][channel]`로 읽는다. 파일에는 channel마다 3x3이 이어져 있다.
+pub(super) fn kernel_of(gguf: &Gguf, name: &str, channels: usize) -> Result<Vec<f32>> {
+    let weights = gguf.floats(name, &[3, 3, 1, channels])?;
+    Ok((0..9).flat_map(|tap| weights[tap..].iter().step_by(9).copied()).collect())
+}
+
+/// 층 `index`의 시간 방향 convolution의 가중치 `[kernel][width]`와 덧셈.
+///
+/// 추론할 때의 batch normalization은 채널마다 곱셈과 덧셈 하나다. 곱셈은 convolution의 가중치에, 덧셈은 bias에 합친다.
+pub(super) fn taps_of(gguf: &Gguf, c: &EncoderConfig, index: usize) -> Result<(Vec<f32>, Vec<f32>)> {
+    let name = |part: &str| format!("enc.blocks.{index}.conv.{part}");
+    let norm = |part: &str| gguf.floats(&name(&format!("bn.{part}")), &[c.width]);
+    let (scale, shift, mean, variance) = (norm("weight")?, norm("bias")?, norm("running_mean")?, norm("running_var")?);
+    let scale: Vec<f32> =
+        scale.iter().zip(variance).map(|(scale, variance)| scale / (variance + c.conv_eps).sqrt()).collect();
+    let depth = gguf.floats(&name("depthwise.weight"), &[c.conv_kernel, 1, c.width])?;
+    let bias = gguf.floats(&name("depthwise.bias"), &[c.width])?;
+    let taps = (0..c.conv_kernel)
+        .flat_map(|tap| depth[tap..].iter().step_by(c.conv_kernel).zip(&scale).map(|(weight, scale)| weight * scale));
+    let shift = (0..c.width).map(|at| (bias[at] - mean[at]) * scale[at] + shift[at]);
+    Ok((taps.collect(), shift.collect()))
 }
 
 /// encoder를 한 번 실행하는 동안 모든 스레드가 함께 쓰는 것.
