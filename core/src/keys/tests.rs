@@ -1710,3 +1710,29 @@ fn a_piece_goes_on_when_the_field_is_reopened() {
         assert_eq!(saved(&phone).contains("회의"), learned, "{keys}: {}", saved(&phone));
     }
 }
+
+#[test]
+fn a_piece_begun_in_a_field_that_must_not_be_learned_is_not_counted_after_it_changes() {
+    // 비밀번호 칸과, 배우지 말라고 한 칸이 적는 도중에 보통의 칸으로 바뀐다.
+    for (input_type, ime_options) in [(PLAIN | 0x80, 0), (PLAIN, 0x0100_0000)] {
+        let mut phone = Phone::open(input_type, ime_options, "");
+        for _ in 0..3 {
+            if phone.keys.language() != Language::Latin {
+                phone.latin();
+            }
+            phone.type_keys("batt");
+            let (text, at) = (phone.text(), phone.cursor.0 as i32);
+            let standing = phone.keys.standing(&text);
+            phone.keys.keep(standing);
+            phone.keys.open(Editor::from_editor(PLAIN, 0), &text, Cursor { start: at, end: at, composed: -1 });
+            if phone.keys.language() != Language::Latin {
+                phone.latin();
+            }
+            phone.type_keys("ery ");
+            phone.keys.leave();
+            let cursor = Cursor { start: phone.cursor.0 as i32, end: phone.cursor.0 as i32, composed: -1 };
+            phone.keys.open(Editor::from_editor(input_type, ime_options), &phone.text(), cursor);
+        }
+        assert!(phone.keys.memory.habits.is_empty(), "{input_type:#x}: {}", saved(&phone));
+    }
+}

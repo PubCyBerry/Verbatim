@@ -110,6 +110,7 @@ fn a_dictation_that_goes_on_after_the_keyboard_is_still_the_same_one() {
     for (source, id) in [(Source::App, 1), (Source::Keyboard, 2), (Source::Keyboard, 3), (Source::App, 1)] {
         let text = if source == Source::App { "이펭 축제" } else { "다른 말씀" };
         user.counts.read(&key(), Way::Spoken(source, id), text, |_| {});
+        user.counts.leave();
     }
     assert_eq!(user.words(), ["말씀", "다른"]);
 }
@@ -132,6 +133,13 @@ fn a_word_said_and_typed_again_in_one_field_counts_once() {
         user.counts.leave();
         assert!(user.write("안경집", ""));
     }
+    // 잘못 받아써서 지우고 다시 말했다. 받아쓰기의 번호는 다르다.
+    let mut user = User::default();
+    for id in 1..4 {
+        assert!(!user.counts.learn(&key(), spoken(id), "안경집", "", false));
+    }
+    user.counts.leave();
+    assert!(user.counts.learn(&key(), spoken(4), "안경집", "", false));
     // 앱에서 말한 것은 입력란과 상관이 없다.
     let mut user = User::said("안경집", 1);
     assert!(user.write("안경집", ""));
