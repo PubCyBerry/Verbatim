@@ -226,6 +226,11 @@ impl Decoder {
         self.near.get(at..self.len).unwrap_or_default()
     }
 
+    /// 적어 둔 토큰을 지운다. 말한 글을 알 수 있는 값이라 쓰고 나면 남기지 않는다.
+    pub fn forget_near(&mut self) {
+        self.near = Vec::new();
+    }
+
     /// encoder의 출력(`[프레임][width]`)으로 새 전사를 시작한다. 음성을 읽는 attention이 있는 모델에서만 쓴다.
     pub fn start(&mut self, pool: &mut Pool, encoded: &mut [f32]) {
         let c = &self.config;
@@ -444,6 +449,7 @@ impl Model for Decoder {
         (self.self_keys, self.self_values) = (Vec::new(), Vec::new());
         (self.cross_keys, self.cross_values) = (Vec::new(), Vec::new());
         self.rope = Vec::new();
+        self.forget_near();
         (self.frames, self.len, self.room) = (0, 0, 0);
     }
 
@@ -459,7 +465,7 @@ impl Model for Decoder {
             ("decoder: embedding", size(&self.embedding)),
             ("decoder: self-attention state", 2 * size_of_val(&self.self_keys[..])),
             ("decoder: cross-attention state", 2 * size_of_val(&self.cross_keys[..])),
-            ("decoder: buffers", floats.iter().sum::<usize>() + b.scratch.len()),
+            ("decoder: buffers", floats.iter().sum::<usize>() + b.scratch.len() + size_of_val(&self.near[..])),
         ]
     }
 }

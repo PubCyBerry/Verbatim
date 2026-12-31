@@ -881,7 +881,7 @@ mod tests {
         let find = move |text: &str| {
             told.send(format!("look {text}")).unwrap();
             while !signal.is_set() && finished.recv_timeout(Duration::from_millis(1)).is_err() {}
-            vec![Doubt { range: 0..4, margin: 1.0, others: vec![("test".to_owned(), 1.0)] }]
+            vec![Doubt { range: 0..4, margin: 1.0, others: Vec::new() }]
         };
         worker.find_doubts(find, move |id, doubts| tells.send(format!("doubt {id} {}", doubts.len())).unwrap());
         let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");

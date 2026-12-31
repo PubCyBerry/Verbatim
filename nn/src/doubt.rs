@@ -36,8 +36,10 @@ pub struct Spot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
     pub tokens: Vec<u32>,
-    /// 갈라진 자리에서 고른 토큰보다 뒤진 점수.
+    /// 갈라진 자리에서 고른 토큰보다 뒤진 점수. `known`이면 낱말 전체의 로그 확률이 쓴 낱말보다 낮은 정도다. 더 높으면 음수다.
     pub gap: f32,
+    /// 모델이 쓸 뻔한 말이 아니라 이미 아는 말인지 여부.
+    pub known: bool,
 }
 
 /// 글의 낱말(토큰의 자리)을 받아, 그 자리에 올 수 있다고 이미 아는 말을 돌려주는 함수.
@@ -107,7 +109,7 @@ pub fn find(
                 model.truncate(start + at);
                 let mut tokens = written[first..at].to_vec();
                 tokens.extend(finish(model, pools, token, reader)?);
-                if joins { &mut joined } else { &mut own }.push(Branch { tokens, gap });
+                if joins { &mut joined } else { &mut own }.push(Branch { tokens, gap, known: false });
             }
         }
         let before = if word.start == 0 { before } else { written[word.start - 1] };
@@ -118,7 +120,7 @@ pub fn find(
         let chance = if named[index].is_empty() { 0.0 } else { weigh(&written[word.clone()])? };
         for tokens in &named[index] {
             let gap = chance - weigh(tokens)?;
-            own.push(Branch { tokens: tokens.clone(), gap });
+            own.push(Branch { tokens: tokens.clone(), gap, known: true });
         }
         for (range, mut others) in [(word.clone(), own), (starts[index.saturating_sub(1)]..word.end, joined)] {
             if !others.is_empty() {
@@ -263,7 +265,9 @@ mod tests {
         let spots = found_with(next, &known, &|| false).1.unwrap();
         assert_eq!((spots.len(), spots[0].range.clone(), spots[0].others.len()), (1, 0..1, 2));
         // 모델은 첫 낱말에서 1과 다른 토큰의 점수를 모두 9만큼 낮게 보았다.
-        assert!(spots[0].margin > SURE && spots[0].others.iter().all(|other| (other.gap - 9.0).abs() < 1e-3));
+        assert!(
+            spots[0].margin > SURE && spots[0].others.iter().all(|other| other.known && (other.gap - 9.0).abs() < 1e-3)
+        );
     }
 
     #[test]

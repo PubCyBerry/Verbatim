@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let spots: Vec<_> = doubts
             .iter()
             .map(|doubt| {
-                let others = doubt.others.iter().map(|(word, gap)| json!({ "word": word, "score": -gap }));
+                let others = doubt.others.iter().map(|other| json!({ "word": other.text, "score": -other.gap }));
                 json!({
                     "from": place(doubt.range.start),
                     "to": place(doubt.range.end),
