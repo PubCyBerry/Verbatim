@@ -569,6 +569,7 @@ words! {
     }
 
     // 권한과 마이크
+    open_settings { ko: "설정 열기", en: "Open settings", ja: "設定を開く", zh: "打开设置" }
     allow_all_photos {
         ko: "모든 사진을 허용해야 스크린샷을 넣을 수 있습니다",
         en: "Allow access to all photos to insert screenshots",

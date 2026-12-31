@@ -251,6 +251,7 @@ impl Data {
             | Event::Tidied { .. }
             | Event::Divided { .. }
             | Event::Notice(_)
+            | Event::Denied(_)
             | Event::Reopen
             | Event::OpenSettings => {}
         }

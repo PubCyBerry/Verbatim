@@ -357,6 +357,18 @@ impl View {
             data.notices.push(text);
         }
     }
+
+    /// 권한이 없어 하지 못한 까닭. 화면이 [`Command::OpenAppSettings`](verbatim_core::ipc::Command::OpenAppSettings)를 시키는 버튼과 함께
+    /// 보여 준다. 화면이 없으면 글만 남긴다.
+    pub fn denied(&self, text: impl Into<String>) {
+        let mut data = self.lock();
+        let text = text.into();
+        if data.shown().is_some() {
+            data.send_to_screen(Event::Denied(text));
+        } else {
+            data.notices.push(text);
+        }
+    }
 }
 
 #[cfg(test)]

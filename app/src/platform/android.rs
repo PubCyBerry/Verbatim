@@ -394,20 +394,32 @@ pub fn skip_screenshots() {
     screenshots::skip();
 }
 
-/// 요청한 권한을 사용자가 허용하지 않았다. 시스템이 더는 묻지 않으면 앱의 시스템 설정을 연다.
+/// 요청한 권한을 사용자가 허용하지 않았다. 시스템이 더는 묻지 않는지를 `tell`에 넘긴다.
 ///
-/// 시스템은 묻지 않고 거부했는지 알려 주지 않는다. 방금 마지막으로 거부한 사용자에게 바로 설정을 열지 않도록, 이유를
-/// 설명하라고 하지 않는 거부가 두 번 이어졌을 때 연다.
-pub fn on_denied(permission: Permission) {
+/// 시스템은 묻지 않고 거부했는지 알려 주지 않는다. 방금 마지막으로 거부한 사용자에게 바로 설정을 열라고 하지 않도록, 이유를
+/// 설명하라고 하지 않는 거부가 두 번 이어졌을 때 그렇게 본다.
+pub fn on_denied(permission: Permission, tell: impl FnOnce(bool) + Send + 'static) {
     static SILENT: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
     on_ui_thread(move |env, activity| {
-        let name = env.new_string(permission_name(permission))?;
-        let signature = "(Ljava/lang/String;)Z";
-        let method = "shouldShowRequestPermissionRationale";
-        let silent = !env.call_method(activity, method, signature, &[(&name).into()])?.z()?;
-        if !SILENT[permission as usize].swap(silent, Ordering::Relaxed) || !silent {
-            return Ok(());
-        }
+        let silent = is_silent(env, activity, permission).unwrap_or_else(|e| {
+            error!("Verbatim", "{}", describe(env, e));
+            false
+        });
+        tell(SILENT[permission as usize].swap(silent, Ordering::Relaxed) && silent);
+        Ok(())
+    });
+}
+
+/// 시스템이 권한을 왜 묻는지 설명하라고 하지 않는지 여부.
+fn is_silent(env: &mut JNIEnv, activity: &JObject, permission: Permission) -> JniResult<bool> {
+    let name = env.new_string(permission_name(permission))?;
+    let method = "shouldShowRequestPermissionRationale";
+    Ok(!env.call_method(activity, method, "(Ljava/lang/String;)Z", &[(&name).into()])?.z()?)
+}
+
+/// 시스템의 앱 정보 화면을 연다.
+pub fn open_app_settings() {
+    on_ui_thread(|env, activity| {
         let package = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
         let scheme = env.new_string("package")?;
         let none = JObject::null();

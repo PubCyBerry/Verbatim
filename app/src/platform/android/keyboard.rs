@@ -3317,7 +3317,10 @@ impl Keyboard {
                 Ok(())
             }
             Order::Undo => self.take_back(env),
-            Order::OpenApp => self.open_app(env),
+            Order::OpenApp => {
+                controller().ask_when_opened();
+                self.open_app(env)
+            }
             Order::Language(index) => {
                 let code = LANGUAGES[index].code;
                 let changed = controller().view.settings().language.as_deref() != code;
