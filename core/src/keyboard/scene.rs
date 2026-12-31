@@ -894,6 +894,11 @@ impl Scene {
         Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
     }
 
+    /// 위의 줄에서 버튼의 자리에 칠하는 면. 줄의 끝에 있는 버튼이 아래 키의 끝과 맞게, 양옆은 [`Self::cap_of`]만큼만 줄인다.
+    pub(super) fn pill(&self, button: Rect) -> Rect {
+        button.inset_by(self.dp(2.5), self.dp(S1))
+    }
+
     pub(super) fn voice(&self) -> bool {
         self.keys.board().layer == Layer::Voice
     }
@@ -1381,15 +1386,16 @@ impl Scene {
             // 양옆에는 버리기와 완료가 평소의 버튼과 같은 자리에 있다. 한쪽으로 모았으면 그 반대쪽을 모두 쓴다.
             Slot::Wave => {
                 // 버튼을 모은 쪽이 바뀌는 동안에는 두 자리의 사이에 있다.
-                let lean = self.leaning.get();
+                // 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
+                let (lean, side) = (self.leaning.get(), self.dp(2.5));
                 let ends = |at: f32| {
                     self.leaning.set(at);
                     let [discard, done] = [self.seat_of_first(), self.slot()];
                     self.leaning.set(lean);
                     match at {
                         _ if self.paired() => (discard.x + discard.w, done.x),
-                        at if at > 0.5 => (strip.x, discard.x),
-                        at if at < -0.5 => (done.x + done.w, strip.x + strip.w),
+                        at if at > 0.5 => (strip.x + side, discard.x),
+                        at if at < -0.5 => (done.x + done.w, strip.x + strip.w - side),
                         _ => (discard.x + discard.w, done.x),
                     }
                 };
@@ -1397,11 +1403,10 @@ impl Scene {
                 let (from, to) = (mix(middle.0, aside.0, part), mix(middle.1, aside.1, part));
                 Rect { x: from, w: to - from, ..inside }
             }
-            Slot::Wide => self.mic_home().inset(self.dp(S1)),
+            Slot::Wide => self.pill(self.mic_home()),
             Slot::Button if self.mic_above() => {
                 let twin = self.mic_twin().filter(|_| self.from_left);
-                twin.unwrap_or_else(|| at.map_or_else(|| self.mic_button(), |now| self.mic_drawn(now)))
-                    .inset(self.dp(S1))
+                self.pill(twin.unwrap_or_else(|| at.map_or_else(|| self.mic_button(), |now| self.mic_drawn(now))))
             }
             Slot::Button => {
                 let board = self.keys.board();
