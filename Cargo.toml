@@ -41,6 +41,14 @@ verbatim-core.opt-level = 3
 verbatim-engine.opt-level = 3
 verbatim-nn.opt-level = 3
 
+# 계산이 많은 시험은 최적화하지 않으면 몇 배 오래 걸린다. 모두 최적화하면 의존성을 컴파일하는 시간이 더 늘어 이득이 없다. debug_assert와 넘침
+# 검사는 그대로 켜져 있다.
+[profile.test.package]
+verbatim-core.opt-level = 1
+verbatim-engine.opt-level = 1
+verbatim-nn.opt-level = 1
+verbatim-screen.opt-level = 1
+
 # 계산이 많은 개발용 도구. 앱과 달리 빌드 시간을 줄인다.
 [profile.tool]
 inherits = "release"
