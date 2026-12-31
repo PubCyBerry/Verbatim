@@ -540,7 +540,9 @@ mod tests {
 
         // 음성 키보드로 새로 말하고 버린다. 앞의 글에는 단어 타임스탬프와 화자가 있다.
         say(controller, Sample::Ko10, false);
-        assert!(controller.listen_for_keyboard(true, Some(Playback::new(samples::pcm(Sample::En26), true))).is_some());
+        assert!(
+            controller.listen_for_keyboard(true, true, Some(Playback::new(samples::pcm(Sample::En26), true))).is_some()
+        );
         assert_eq!(controller.view.read(|s| s.pending_finals), 1, "the first dictation is still being transcribed");
         controller.discard(Source::Keyboard);
         wait(controller);
@@ -903,7 +905,7 @@ mod tests {
         assert!(controller.compare_with(move || Ok(sample()), true));
         controller.view.wait(|state, _| state.comparison.as_ref().is_some_and(Comparison::running));
         let playback = Playback::new(samples::pcm(Sample::Ko10), false);
-        assert!(controller.listen_for_keyboard(false, Some(playback)).is_some());
+        assert!(controller.listen_for_keyboard(false, true, Some(playback)).is_some());
         controller.view.wait(|state, _| !state.recording && !state.owes_words());
         assert_eq!(controller.view.read(|s| s.comparison.clone()), None);
         let typed = controller.view.typed();

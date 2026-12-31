@@ -23,6 +23,7 @@ use verbatim_core::{
     choose,
     dictionary::{self, Entry},
     fix,
+    habits::{Permit, own_words},
     import::{Origin, Step},
     ipc::Event,
     record::{Keep, Record, Source},
@@ -92,6 +93,8 @@ struct Dictation {
     warned: bool,
     /// 이 번호부터의 구간은 아직 낱말을 배우지 않았다. 이어서 말하거나 이름을 붙여 다시 저장할 때 같은 글을 또 배우지 않게 한다.
     unlearned: i32,
+    /// 이 글의 낱말을 배워도 된다는 표시.
+    permit: Option<Permit>,
     refining: Refining,
     looking: Looking,
     /// 음성 파일을 받아쓰는 중인지 여부. 받아쓴 구간의 사이에는 기다리는 구간이 없어도 아직 끝난 것이 아니다.
@@ -390,6 +393,8 @@ impl Controller {
             changed: false,
             warned: false,
             unlearned: 0,
+            // 음성 키보드는 입력란의 종류를 본 뒤에 거둔다.
+            permit: saved.then(Permit::said_in_app),
             refining: Refining::Done,
             looking: Looking::default(),
             reading: false,
@@ -397,6 +402,13 @@ impl Controller {
         self.aim_tape(&latest);
         *sessions.latest(source) = Some(latest);
         self.show(sessions, source);
+    }
+
+    /// 방금 시작한 받아쓰기에서 낱말을 배우지 않게 한다. 기록에는 남긴다.
+    pub(super) fn teach_nothing(&self, source: Source) {
+        if let Some(latest) = self.sessions.lock().unwrap().latest(source) {
+            latest.permit = None;
+        }
     }
 
     /// 지금부터 말하는 소리를 이 받아쓰기의 기록에 적는다. 앱에서 말하지 않았거나 저장하지 않는 받아쓰기이면 적지 않는다.
@@ -669,11 +681,14 @@ impl Controller {
                         self.view.notice(say::app::tape_saved());
                     }
                     (dictation.changed, dictation.warned, listed) = (false, false, true);
-                    for segment in record.segments.iter().filter(|s| s.id >= dictation.unlearned) {
-                        self.learned.memory.learn(&segment.text);
+                    // 화자가 여럿이고 누가 사용자인지 모르면 배우지 않고 둔다. "나로 표시"를 켜면 그때 배운다.
+                    if let Some((permit, words)) = dictation.permit.zip(own_words(&record)) {
+                        for segment in words.into_iter().filter(|s| s.id >= dictation.unlearned) {
+                            self.learned.memory.hear(&permit, record.id, &segment.text);
+                        }
+                        let last = record.segments.iter().map(|s| s.id).max();
+                        dictation.unlearned = last.map_or(0, |id| id + 1).max(dictation.unlearned);
                     }
-                    let last = record.segments.iter().map(|s| s.id).max();
-                    dictation.unlearned = last.map_or(0, |id| id + 1).max(dictation.unlearned);
                 }
                 Err(e) => self.warn(dictation, &e),
             }
@@ -829,6 +844,7 @@ impl Controller {
             changed: false,
             warned: false,
             unlearned: 0,
+            permit: None,
             refining: Refining::Done,
             looking: Looking::default(),
             reading: true,
@@ -3430,14 +3446,14 @@ pub(super) mod tests {
     }
 
     fn learned(dir: &TempDir) -> String {
-        fs::read_to_string(dir.path().join("files/learned.json")).unwrap_or_default()
+        fs::read_to_string(dir.path().join("files/habits.json")).unwrap_or_default()
     }
 
-    /// 배운 글에서 이 낱말을 센 횟수.
+    /// 배운 글에서 이 낱말을 센 횟수. 글자로 남지 않았으면 0이다.
     fn count(dir: &TempDir, word: &str) -> u64 {
         let saved: serde_json::Value = serde_json::from_str(&learned(dir)).unwrap();
-        let words = saved["words"]["list"].as_array().unwrap();
-        words.iter().find(|known| known["word"] == word).map_or(0, |known| known["count"].as_u64().unwrap())
+        let words = saved["words"].as_array().unwrap();
+        words.iter().find(|known| known[0] == word).map_or(0, |known| known[1].as_u64().unwrap())
     }
 
     #[test]
@@ -3445,15 +3461,47 @@ pub(super) mod tests {
         let (controller, dir) = controller();
         let record = dictate(controller, Source::App, 0, "첫번째 문장");
         assert!(controller.view.read(|s| s.learned));
-        let once = count(&dir, "첫번째");
-        assert!(once > 0);
+        assert_eq!(count(&dir, "첫번째"), 0);
         controller.act(Command::NameSpeaker { record, speaker: 1, name: "민지".to_owned() });
         start(controller, true, Source::App, true, 1);
         controller.start_segment(1, 0);
         stop(controller);
         finish(controller, 1, "두번째 문장");
-        assert_eq!((count(&dir, "첫번째"), count(&dir, "두번째")), (once, once));
-        assert_eq!(count(&dir, "문장"), once * 2);
+        // 한 받아쓰기에서 되풀이한 말은 한 번 쓴 것이다.
+        assert_eq!(["첫번째", "두번째", "문장"].map(|word| count(&dir, word)), [0; 3]);
+        dictate(controller, Source::App, 2, "첫번째 문장");
+        assert_eq!(["첫번째", "두번째", "문장"].map(|word| count(&dir, word)), [2, 0, 2]);
+    }
+
+    #[test]
+    fn words_said_into_a_field_that_must_not_be_learned_are_only_recorded() {
+        let (controller, _dir) = controller();
+        start(controller, false, Source::Keyboard, true, 0);
+        controller.teach_nothing(Source::Keyboard);
+        controller.start_segment(0, 0);
+        stop(controller);
+        finish(controller, 0, "이메일은 참새");
+        assert_eq!(saved(controller), ["이메일은 참새"]);
+        assert!(!controller.learned.memory.has_words());
+        // 다음에 말하는 칸에는 이어지지 않는다.
+        dictate(controller, Source::Keyboard, 1, "보통의 칸");
+        assert!(controller.learned.memory.has_words());
+    }
+
+    #[test]
+    fn words_of_several_people_are_not_learned_until_the_user_is_known() {
+        let (controller, _dir) = controller();
+        let record = start(controller, false, Source::App, true, 0);
+        for id in [0, 1] {
+            controller.start_segment(id, 0);
+            controller.edit(id, |s| s.turns = vec![SpeakerTurn { speaker: id + 1, start_ms: 0, end_ms: 1000 }]);
+        }
+        stop(controller);
+        finish(controller, 0, "남의 말");
+        finish(controller, 1, "나의 말");
+        assert!(saved(controller).len() == 1 && !controller.learned.memory.has_words());
+        controller.act(Command::MarkOwn { record, speaker: Some(2) });
+        assert!(controller.learned.memory.has_words());
     }
 
     #[test]
@@ -3609,7 +3657,7 @@ pub(super) mod tests {
                 stop(controller);
             }
             assert!(saved(controller).is_empty() && after_restart(&dir).is_empty());
-            assert!(!learned(&dir).contains("참새"));
+            assert!(!learned(&dir).contains("참새") && !controller.learned.memory.has_words());
         }
         // 앞에서 확정된 구간도 옮긴 뒤에 말한 것일 수 있어 함께 버린다.
         start(controller, false, Source::Keyboard, true, 0);
@@ -3618,7 +3666,9 @@ pub(super) mod tests {
         assert_eq!(controller.next_typed(), 1);
         controller.abandon_typing();
         stop(controller);
-        assert!(saved(controller).is_empty() && after_restart(&dir).is_empty() && !learned(&dir).contains("참새"));
+        assert!(
+            saved(controller).is_empty() && after_restart(&dir).is_empty() && !controller.learned.memory.has_words()
+        );
         // 이미 끝난 받아쓰기와 앱에서 하는 받아쓰기는 그대로 둔다.
         dictate(controller, Source::Keyboard, 1, "입력란의 글");
         controller.abandon_typing();
@@ -3645,7 +3695,9 @@ pub(super) mod tests {
         controller.discard(Source::App);
         stop(controller);
         // 기록을 두지 않는 설정으로 바꾸면 이미 배운 낱말도 지운다.
+        assert!(!controller.learned.memory.has_words());
         dictate(controller, Source::App, 4, "지난 문장");
+        dictate(controller, Source::App, 7, "지난 문장");
         assert!(learned(&dir).contains("지난"));
         controller.change([Change::Keep(Keep::Never)]);
         dictate(controller, Source::App, 5, "남기지 않는 문장");
@@ -3655,6 +3707,7 @@ pub(super) mod tests {
         }
         controller.change([Change::Keep(Keep::Forever)]);
         dictate(controller, Source::App, 6, "남기는 문장");
+        dictate(controller, Source::App, 8, "남기는 문장");
         assert!(learned(&dir).contains("남기는") && !learned(&dir).contains("않는"));
     }
 
@@ -3687,8 +3740,9 @@ pub(super) mod tests {
         for command in [Command::ClearRecords, Command::ForgetWords] {
             let (controller, dir) = controller();
             dictate(controller, Source::App, 0, "지우는 문장");
+            dictate(controller, Source::App, 1, "지우는 문장");
             assert!(learned(&dir).contains("지우는"));
-            let kept = if command == Command::ForgetWords { 1 } else { 0 };
+            let kept = if command == Command::ForgetWords { 2 } else { 0 };
             controller.act(command);
             assert_eq!(saved(controller).len(), kept);
             assert!(!learned(&dir).contains("지우는") && !controller.view.read(|s| s.learned));
@@ -3705,7 +3759,7 @@ pub(super) mod tests {
         };
         open().change([Change::Keep(Keep::Never)]);
         let controller = open();
-        controller.learned.memory.learn("배우지 않는 문장");
+        controller.learned.memory.hear(&Permit::said_in_app(), 1, "배우지 않는 문장");
         assert!(!controller.learned.memory.has_words());
     }
 

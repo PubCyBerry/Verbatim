@@ -5,6 +5,7 @@
 use std::{env, fmt::Write, fs};
 
 use verbatim_core::{
+    habits::Permit,
     ipc::Level,
     keyboard::{
         Face,
@@ -119,7 +120,8 @@ impl Show {
     /// `run`이 만든 화면을 `at`(ms)마다 그린다.
     fn add(&mut self, name: &str, input_type: i32, voice: bool, at: &[u64], run: impl FnOnce(&mut Scene)) {
         let memory = Shared::default();
-        memory.learn("안녕하세요 안녕히 회의 회의록 회의실");
+        let permit = Permit::said_in_app();
+        (1..=2).for_each(|id| memory.hear(&permit, id, "안녕하세요 안녕히 회의 회의록 회의실"));
         let mut scene = Scene::new(memory);
         scene.resize(self.shape);
         scene.set_theme(self.dark);

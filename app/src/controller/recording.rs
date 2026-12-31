@@ -91,6 +91,8 @@ struct Take {
     replaying: bool,
     /// 기록으로 남길지 여부.
     saved: bool,
+    /// 낱말을 배워도 되는 입력란인지 여부. 앱에서 말하면 언제나 참이다.
+    learns: bool,
 }
 
 /// 모은 음성에서 구간의 번호를 정해 둔 자리.
@@ -238,7 +240,10 @@ impl Controller {
     fn listen(&'static self, asking: Asking) {
         match asking {
             Asking::Dictation { resume } => {
-                self.record(Take { resume, source: Source::App, replaying: false, saved: true }, Microphone::open);
+                self.record(
+                    Take { resume, source: Source::App, replaying: false, saved: true, learns: true },
+                    Microphone::open,
+                );
             }
             Asking::Comparison => self.compare_by_microphone(),
             Asking::Keyboard => {}
@@ -250,9 +255,10 @@ impl Controller {
         *self.field.lock().unwrap() = field;
     }
 
-    /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 첫 구간이 받을 번호를 돌려준다. `saved`면 기록으로 남긴다. `sample`이 있으면 마이크 대신 넣는다.
-    pub fn listen_for_keyboard(&'static self, saved: bool, sample: Option<Playback>) -> Option<i32> {
-        let take = Take { resume: false, source: Source::Keyboard, replaying: sample.is_some(), saved };
+    /// 음성 키보드로 받아쓰기 시작한다. 시작했으면 첫 구간이 받을 번호를 돌려준다. `saved`면 기록으로 남긴다. `learns`면 낱말을
+    /// 배운다. `sample`이 있으면 마이크 대신 넣는다.
+    pub fn listen_for_keyboard(&'static self, saved: bool, learns: bool, sample: Option<Playback>) -> Option<i32> {
+        let take = Take { resume: false, source: Source::Keyboard, replaying: sample.is_some(), saved, learns };
         match sample {
             Some(playback) => self.record(take, move || Ok(playback)),
             None => self.record(take, Microphone::open),
@@ -301,13 +307,14 @@ impl Controller {
     /// 마이크로 말한 것처럼 받아쓴다. 소리도 저장한다.
     #[cfg(test)]
     pub fn speak(&'static self, playback: Playback, resume: bool) -> bool {
-        let take = Take { resume, source: Source::App, replaying: false, saved: true };
+        let take = Take { resume, source: Source::App, replaying: false, saved: true, learns: true };
         self.record(take, move || Ok(playback)).is_some()
     }
 
     /// 음성 파일을 마이크 입력 대신 흘려보낸다. 시작했으면 true. `saved`면 기록으로 남긴다.
     pub fn play(&'static self, playback: Playback, resume: bool, saved: bool) -> bool {
-        self.record(Take { resume, source: Source::App, replaying: true, saved }, move || Ok(playback)).is_some()
+        self.record(Take { resume, source: Source::App, replaying: true, saved, learns: true }, move || Ok(playback))
+            .is_some()
     }
 
     pub fn stop(&self) {
@@ -440,6 +447,9 @@ impl Controller {
         // begin은 이 값을 보고 다 적은 글을 지울지 정한다.
         self.view.update(|s| s.replaying = take.replaying);
         self.begin(take.resume, take.source, take.saved, first);
+        if !take.learns {
+            self.teach_nothing(take.source);
+        }
         // 음성 키보드는 짧게 말하고, 자동 시험이 넣는 음성은 회의가 아니다.
         if take.source == Source::App && !take.replaying {
             self.open_meeting();
@@ -937,16 +947,18 @@ mod tests {
         ];
         for (source, discard) in ways {
             let (controller, dir) = controller();
-            let learned = || fs::read_to_string(dir.path().join("files/learned.json")).unwrap_or_default();
+            let learned = || fs::read_to_string(dir.path().join("files/habits.json")).unwrap_or_default();
             dictate(controller, source, 0, &["버리는 참새"]);
             discard(controller);
             assert!(controller.saved_records().is_empty() && !controller.busy(), "{source:?}");
             assert!(!learned().contains("참새") && !controller.learned.memory.has_words(), "{source:?}: {}", learned());
 
             // 버린 뒤에 말한 글은 전처럼 저장하고 배운다.
+            dictate(controller, source, 0, &["먼저 말한 제비"]);
+            controller.recording.lock().unwrap().take().unwrap().finish();
             dictate(controller, source, 0, &["남기는 제비"]);
             controller.recording.lock().unwrap().take().unwrap().finish();
-            assert_eq!(controller.saved_records().len(), 1, "{source:?}");
+            assert_eq!(controller.saved_records().len(), 2, "{source:?}");
             assert!(learned().contains("제비"), "{source:?}: {}", learned());
         }
     }
@@ -971,14 +983,16 @@ mod tests {
     #[test]
     fn earlier_words_stay_when_what_was_said_after_them_is_discarded() {
         let (controller, dir) = controller();
-        dictate(controller, Source::App, 0, &["남기는 제비"]);
-        controller.recording.lock().unwrap().take().unwrap().finish();
+        for _ in 0..2 {
+            dictate(controller, Source::App, 0, &["남기는 제비"]);
+            controller.recording.lock().unwrap().take().unwrap().finish();
+        }
         dictate(controller, Source::App, 1, &["버리는 참새"]);
         controller.discard(Source::App);
         let records = controller.saved_records();
         let texts: Vec<_> = records.iter().flat_map(|record| &record.segments).map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["남기는 제비"]);
-        let learned = fs::read_to_string(dir.path().join("files/learned.json")).unwrap();
+        assert_eq!(texts, ["남기는 제비", "남기는 제비"]);
+        let learned = fs::read_to_string(dir.path().join("files/habits.json")).unwrap();
         assert!(learned.contains("제비") && !learned.contains("참새"), "{learned}");
         assert!(!controller.busy());
     }
@@ -1018,9 +1032,9 @@ mod tests {
     fn listening_starts_before_the_model_is_open() {
         let (controller, _dir) = controller();
         controller.settle();
-        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), None, "there is no model");
+        assert_eq!(controller.listen_for_keyboard(true, true, Some(silence())), None, "there is no model");
         open_slowly(controller);
-        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), Some(0));
+        assert_eq!(controller.listen_for_keyboard(true, true, Some(silence())), Some(0));
         assert!(controller.view.read(|s| s.recording && !s.held) && controller.is_typing());
 
         // 열리기 전에 멈추면 받아쓰는 중으로 보이고, 한 말은 그대로 기다린다. 말끝이 잘리지 않게 조금 더 듣는다.
@@ -1043,7 +1057,7 @@ mod tests {
     fn it_does_not_look_like_listening_before_the_first_sound() {
         let (controller, _dir) = controller();
         open_slowly(controller);
-        let take = || Take { resume: false, source: Source::Keyboard, replaying: true, saved: false };
+        let take = || Take { resume: false, source: Source::Keyboard, replaying: true, saved: false, learns: true };
         let (go, wait) = std::sync::mpsc::channel();
         let open = move || {
             wait.recv().unwrap();
@@ -1063,7 +1077,7 @@ mod tests {
         controller.abandon_typing();
 
         // 0만 들어와도 언제까지나 여는 중으로 보이지는 않는다.
-        assert!(controller.listen_for_keyboard(false, Some(silence())).is_some());
+        assert!(controller.listen_for_keyboard(false, true, Some(silence())).is_some());
         until("it gives up waiting", || controller.view.read(|s| s.recording && s.unheard.is_none()));
         controller.abandon_typing();
     }
@@ -1081,7 +1095,7 @@ mod tests {
 
         let (controller, _dir) = controller();
         open_slowly(controller);
-        let first = controller.listen_for_keyboard(true, Some(silence())).unwrap();
+        let first = controller.listen_for_keyboard(true, true, Some(silence())).unwrap();
         until("it is moved after something is heard", || controller.next_typed() > first);
         controller.abandon_typing();
         assert_eq!(controller.next_typed(), first, "nothing is held any more");
@@ -1103,7 +1117,7 @@ mod tests {
         for stopped in [false, true] {
             let (controller, _dir) = controller();
             open_slowly(controller);
-            assert!(controller.listen_for_keyboard(true, Some(silence())).is_some());
+            assert!(controller.listen_for_keyboard(true, true, Some(silence())).is_some());
             if stopped {
                 controller.stop_typing();
                 until("it is held", || controller.view.read(|s| s.held));
@@ -1120,7 +1134,7 @@ mod tests {
         for source in [Source::App, Source::Keyboard] {
             let (controller, _dir) = controller();
             open_slowly(controller);
-            let take = |replaying| Take { resume: false, source, replaying, saved: false };
+            let take = |replaying| Take { resume: false, source, replaying, saved: false, learns: true };
             // 사용자가 말하는 중이다.
             assert!(controller.record(take(false), || Ok(silence())).is_some());
             controller.discard_replay(0);
@@ -1138,7 +1152,7 @@ mod tests {
     fn stopping_automatic_tests_leaves_what_the_user_is_saying() {
         let (controller, _dir) = controller();
         open_slowly(controller);
-        let user = Take { resume: false, source: Source::App, replaying: false, saved: true };
+        let user = Take { resume: false, source: Source::App, replaying: false, saved: true, learns: true };
         assert!(controller.record(user, || Ok(silence())).is_some());
         let stop = || controller.run_autotest(&Extras::from([("stop".to_owned(), Extra::Bool(true))]));
         stop();
@@ -1196,7 +1210,7 @@ mod tests {
         assert_eq!(notices.lock().unwrap().len(), 0);
         controller.stop();
         until("it is held", || controller.view.read(|s| s.held));
-        assert_eq!(controller.listen_for_keyboard(true, Some(silence())), None);
+        assert_eq!(controller.listen_for_keyboard(true, true, Some(silence())), None);
         assert!(!controller.speak(silence(), false));
         assert_eq!(*notices.lock().unwrap(), [say::app::still_transcribing(); 2]);
         controller.discard(Source::App);

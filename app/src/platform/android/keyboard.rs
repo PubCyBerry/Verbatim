@@ -1383,7 +1383,7 @@ impl Keyboard {
         // 이 함수가 끝난 뒤에 온다.
         let saved = self.field.keeps(self.ours) && sample.is_none();
         controller().type_into(self.field);
-        let first = controller().listen_for_keyboard(saved, sample);
+        let first = controller().listen_for_keyboard(saved, self.learns, sample);
         let since = uptime();
         self.look_at_fixes(env)?;
         let sent = self.has_sent();
@@ -1727,7 +1727,7 @@ impl Keyboard {
         // 비밀번호처럼 말한 그대로 받는다. 글을 다듬으면 지시의 말이 바뀔 수 있다.
         controller().type_into(Field { secret: true, password: true, phrase: true, ..Field::default() });
         let (playback, script) = sample.unzip();
-        if let Some(first) = controller().listen_for_keyboard(false, playback) {
+        if let Some(first) = controller().listen_for_keyboard(false, false, playback) {
             // 지시를 말하는 동안 모델을 열어 두면 답을 기다리는 시간이 줄어든다. 모델이 없으면 아무 일도 하지 않는다.
             controller().prepare_writer();
             self.typing.iter_mut().for_each(Typing::end);
