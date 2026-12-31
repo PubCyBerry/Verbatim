@@ -105,6 +105,13 @@ words! {
         zh: "三次未能打开，因此不再使用 NPU。可在模型列表中重新验证",
     }
 
+    model_left {
+        ko: "모델 파일을 지우지 못했습니다. 앱을 다시 켠 뒤 지워 보세요",
+        en: "The model file couldn't be deleted. Restart the app and try again",
+        ja: "モデルのファイルを削除できませんでした。アプリを再起動してからもう一度お試しください",
+        zh: "无法删除模型文件。请重启应用后再试",
+    }
+
     // GPU. PC에만 있다.
     gpu_crashed {
         ko: "GPU로 실행하던 중 앱이 종료되어 CPU로 받아씁니다",

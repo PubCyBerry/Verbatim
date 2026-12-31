@@ -261,6 +261,14 @@ impl Controller {
         self.view.read(|s| s.npu.is_some() && s.npu_of(s.settings.model) == Some(npu))
     }
 
+    /// 모델의 파일을 지운다. 남았으면 알린다. 화면에는 받은 모델로 남아 있어 다시 지울 수 있다.
+    pub(super) fn delete_file(&self, model: Model) {
+        if let Err(e) = self.files.delete(model) {
+            error!("Verbatim", "could not delete {}: {e}", model.id);
+            self.view.notice(say::app::model_left());
+        }
+    }
+
     /// 열려 있는 파일은 닫은 뒤에 지운다.
     pub(super) fn delete(&'static self, model: Model) {
         if model.writer.is_some() {
@@ -268,7 +276,7 @@ impl Controller {
         }
         if model.is_diarizer() {
             self.close_labeler();
-            self.files.delete(model);
+            self.delete_file(model);
             return self.view.update(|s| self.refresh_models(s));
         }
         if self.view.read(|s| s.second_model()) == Some(model) {
@@ -277,7 +285,7 @@ impl Controller {
         // 이 모델만 쓰던 NPU용 파일은 남겨 두면 지울 곳을 찾기 어렵다.
         let npu = self.view.read(|s| s.npu_left_by(model)).map(|(npu, _)| npu);
         self.delete_and_reopen(self.transcribes_with(model), || {
-            self.files.delete(model);
+            self.delete_file(model);
             if let Some(npu) = npu.filter(|npu| !self.is_moving(npu.dir_name)) {
                 self.files.delete_npu(npu);
                 self.forget_checks(npu);
