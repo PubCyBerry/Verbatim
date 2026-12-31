@@ -525,7 +525,12 @@ pub(super) fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()>
 
 /// `delay_ms` 뒤에 메인 스레드에서 실행한다. 늦추지 않은 일은 넘긴 순서대로 실행된다.
 pub(super) fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) {
-    let Some(main) = MAIN.get() else { return };
+    try_post(delay_ms, task);
+}
+
+/// [`post`]와 같고, 넘기지 못했으면 `false`다.
+pub(super) fn try_post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()> + Send + 'static) -> bool {
+    let Some(main) = MAIN.get() else { return false };
     let mut tasks = TASKS.lock().unwrap();
     tasks.0 = tasks.0.wrapping_add(1);
     let what = tasks.0;
@@ -535,9 +540,11 @@ pub(super) fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()
         let arguments = [JValue::Int(what), JValue::Long(delay_ms as i64)];
         env.call_method(&main.handler, "sendEmptyMessageDelayed", "(IJ)Z", &arguments).map(drop)
     });
-    if let Err(e) = sent {
+    if let Err(e) = &sent {
         error!("Verbatim", "keyboard: {e}");
+        TASKS.lock().unwrap().1.get_or_insert_default().remove(&what);
     }
+    sent.is_ok()
 }
 
 /// 열려 있는 키보드로 `run`을 실행한다. 도중에 panic이 나면 키보드를 버리고 새로 만든다.

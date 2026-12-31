@@ -32,7 +32,8 @@ extern "system" fn on_create(mut env: JNIEnv, activity: JObject, saved: JObject)
     parent(&mut env, &activity, "onCreate", "(Landroid/os/Bundle;)V", &[(&saved).into()]);
     let ready = set_up(&mut env, &activity);
     check(&mut env, "onCreate", ready);
-    // 다시 만든 activity에는 앞서 받은 intent가 그대로 있다.
+    screen::on_create(&mut env, &activity, !saved.is_null());
+    // 다시 만든 activity에는 앞서 받은 intent가 그대로 있다. 화면이 있어야 받은 것을 알릴 수 있으므로 화면을 연 뒤에 읽는다.
     if saved.is_null() {
         let intent =
             env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[]).and_then(|intent| intent.l());
@@ -40,7 +41,6 @@ extern "system" fn on_create(mut env: JNIEnv, activity: JObject, saved: JObject)
         picking::share(&mut env, &intent);
         open_settings(&mut env, &intent);
     }
-    screen::on_create(&mut env, &activity, !saved.is_null());
 }
 
 fn set_up(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
@@ -108,11 +108,16 @@ extern "system" fn on_new_intent(mut env: JNIEnv, activity: JObject, intent: JOb
     controller().run_autotest(&check(&mut env, "onNewIntent", extras));
 }
 
-/// 뒤로 가기. 화면에 닫거나 돌아갈 것이 없으면 홈 화면으로 나간다.
+/// 뒤로 가기. 화면에 닫거나 돌아갈 것이 없으면 홈 화면으로 나간다. 화면을 열지 못했으면 앱을 끝내, 다시 열 때 처음부터 시작하게 한다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_MainActivity_onBackInvoked")]
 extern "system" fn on_back(mut env: JNIEnv, activity: JObject) {
     if !screen::on_back(&mut env) {
-        let left = env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)]).map(drop);
+        let left = if screen::failed() {
+            env.call_method(&activity, "finish", "()V", &[])
+        } else {
+            env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])
+        };
+        let left = left.map(drop);
         check(&mut env, "onBackInvoked", left);
     }
 }

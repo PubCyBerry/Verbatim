@@ -7,6 +7,8 @@
 
 mod audio;
 mod autotest;
+// 화면은 Android에만 있다.
+mod bell;
 mod controller;
 mod driver;
 // adb의 방송은 Android에만 있다.
