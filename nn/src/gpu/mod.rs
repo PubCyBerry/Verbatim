@@ -114,6 +114,13 @@ pub trait Gpu {
     /// 맡긴 일이 모두 끝나기를 기다리고, 그 일에 쓰던 메모리를 돌려준다.
     fn finish(&mut self) -> Result<()>;
 
+    /// 한동안 쓰지 않을 때 부른다. 가중치를 그래픽 메모리에서 내보내 다른 프로그램이 쓰게 한다. 내용은 남고, 다음에 일을 맡기면 저절로
+    /// 돌아온다.
+    fn rest(&mut self) -> Result<()>;
+
+    /// 곧 쓸 것을 알 때 부른다. [`rest`](Self::rest)로 내보낸 가중치를 미리 되돌린다.
+    fn wake(&mut self) -> Result<()>;
+
     /// 앞서 맡긴 일이 모두 끝나기를 기다려 버퍼의 `at`바이트부터 읽는다.
     fn read(&mut self, from: &Self::Buffer, at: usize, to: &mut [u8]) -> Result<()>;
 }

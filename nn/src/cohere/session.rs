@@ -79,6 +79,9 @@ pub trait ExternalEncoder: Send {
     /// 있다. 음성이 너무 길면 false를 돌려준다.
     fn encode(&mut self, mel: &[f32], heads: bool, out: &mut Output) -> Result<bool>;
 
+    /// 계산에 쓰는 메모리를 돌려준다. 다음에 쓰면 다시 잡는다.
+    fn trim(&mut self) {}
+
     /// 방금 [`encode`](Self::encode)한 음성의 단어 경계 점수를 mel 프레임마다 (시작, 끝)으로 구한다.
     fn boundary(&mut self, _scores: &mut [[f32; 2]]) -> Result<bool> {
         Ok(false)
@@ -249,6 +252,9 @@ impl Session {
         self.decoder.trim();
         if let Some(encoder) = &mut self.encoder {
             encoder.trim();
+        }
+        if let Some(external) = &mut self.external {
+            external.trim();
         }
         self.gguf.release();
         self.gguf.release_packed();
