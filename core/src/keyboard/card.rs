@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use crate::rewrite::{Change, Part};
+use crate::{
+    rewrite::{Change, Part},
+    say,
+};
 
 /// 보여 줄 글과 바뀐 곳.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,8 +47,10 @@ impl Card {
 
     /// 화면 낭독기가 읽을 글.
     pub fn label(&self) -> String {
-        let note = self.note.as_ref().map(|note| format!("{note}, ")).unwrap_or_default();
-        format!("고친 글, {note}{}", self.text)
+        match &self.note {
+            Some(note) => say::keyboard::edited_with_note(note, &self.text),
+            None => say::keyboard::edited(&self.text),
+        }
     }
 
     /// 폭 `room`에 맞춰 나눈 줄. 낱말의 사이에서만 나누고, 낱말 하나가 폭보다 길 때만 글자에서 나눈다.

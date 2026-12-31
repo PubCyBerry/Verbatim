@@ -6,6 +6,7 @@ use super::fixing::{Fixed, Miss, Unread};
 use crate::{
     guard::guard,
     rewrite::{Ask, Order, Turn, Unfit, Writer, ask},
+    say,
 };
 
 /// 모델이 열린 뒤 답을 기다리는 가장 긴 시간(ms). 답하기 전에 생각하는 모델은 더 기다린다.
@@ -105,7 +106,7 @@ impl Asking {
     pub fn answer(self, text: &str, again: bool, summary: String) -> Result<Proposal, Miss> {
         // 확인하다 panic이 나면 고칠 글을 그대로 둔다.
         let checked = guard(|| if again { self.ask.answer_again(text) } else { self.ask.answer(text) });
-        let Some(answer) = checked else { return Err(Miss::Failed("답을 확인하지 못했습니다".to_owned())) };
+        let Some(answer) = checked else { return Err(Miss::Failed(say::keyboard::unchecked().to_owned())) };
         if answer.change.parts.is_empty() {
             return Err(Miss::Unchanged);
         }

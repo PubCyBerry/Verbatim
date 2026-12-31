@@ -38,7 +38,7 @@ const SETTINGS: &[Done] = &[
 /// 기록, 사전, 창.
 const RECORDS: &[Done] = &[];
 
-/// 음성 키보드, 알림, 오류.
+/// 음성 키보드, 알림, 오류. 음성 키보드에 남긴 글은 자판의 글자와, 나타나고 사라지는 것을 가리는 이름이다.
 const KEYBOARD: &[Done] = &[
     ("app/src/controller/again.rs", &[]),
     ("app/src/controller/compare.rs", &[]),
@@ -63,6 +63,43 @@ const KEYBOARD: &[Done] = &[
     ("app/src/platform/android/screenshots.rs", &[]),
     ("app/src/platform/android/service.rs", &[]),
     ("app/src/platform/android/screen/selection.rs", &[]),
+    ("core/src/keyboard.rs", &[]),
+    ("core/src/keyboard/asking.rs", &[]),
+    ("core/src/keyboard/card.rs", &[]),
+    ("core/src/keyboard/clipping.rs", &["고리", "위의 줄"]),
+    (
+        "core/src/keyboard/draw.rs",
+        &[
+            "한",
+            "가",
+            "한/영",
+            "한국어",
+            "왼쪽",
+            "오른쪽",
+            "끝 {text}",
+            "옆",
+            "판",
+            "자판",
+            "이모지",
+            "지시",
+            "고칠 글",
+            "고리",
+            "고리의 옆",
+            "고리의 그림",
+            "고리의 글",
+            "위의 줄",
+            "어두움",
+            "밝음",
+            "줄의 오른쪽",
+            "줄의 왼쪽",
+        ],
+    ),
+    ("core/src/keyboard/left_out.rs", &[]),
+    ("core/src/keyboard/scene.rs", &["아래", "오른쪽", "왼쪽", "위"]),
+    ("core/src/keys/emoji.rs", &[]),
+    ("app/src/platform/android/keyboard.rs", &[]),
+    ("app/src/platform/android/keyboard/revive.rs", &[]),
+    ("app/src/platform/android/keyboard/view.rs", &[]),
 ];
 
 #[test]

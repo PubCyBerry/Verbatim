@@ -19,13 +19,13 @@ words! {
     /// 받아쓰려는데 모델을 열지 못했다. `why`는 모델을 여는 쪽이 적은 까닭이다.
     model_failed(why: &str) {
         ko: format!("모델을 열지 못해 받아쓰지 못했습니다: {why}"),
-        en: format!("Couldn't transcribe because the model didn't open: {why}"),
+        en: format!("Couldn't transcribe because the model didn't load: {why}"),
         ja: format!("モデルを開けず、文字起こしできませんでした: {why}"),
         zh: format!("无法打开模型，未能转写：{why}"),
     }
     opening_too_long {
         ko: "모델을 여는 데 오래 걸려 듣기를 멈췄습니다. 지금까지 한 말은 받아씁니다",
-        en: "The model is taking too long to open, so listening stopped. What you said so far will be transcribed",
+        en: "The model is taking too long to load, so listening stopped. What you said so far will be transcribed",
         ja: "モデルを開くのに時間がかかり、聞き取りを停止しました。ここまでの話は文字にします",
         zh: "打开模型耗时过长，已停止聆听。此前说的话仍会转写",
     }
@@ -38,7 +38,7 @@ words! {
     }
     speakers_failed {
         ko: "화자 구분 모델을 열지 못했습니다",
-        en: "Couldn't open the speaker label model",
+        en: "Couldn't load the speaker label model",
         ja: "話者を区別するモデルを開けませんでした",
         zh: "无法打开区分说话人的模型",
     }
@@ -50,13 +50,13 @@ words! {
     }
     chosen_failed {
         ko: "고른 음성 모델을 열지 못해 다시 받아쓰지 못했습니다",
-        en: "Couldn't transcribe again because the speech model you chose didn't open",
+        en: "Couldn't transcribe again because the speech model you chose didn't load",
         ja: "選んだ音声モデルを開けず、もう一度文字起こしできませんでした",
         zh: "无法打开所选语音模型，未能重新转写",
     }
     chosen_too_big {
         ko: "메모리가 모자라 고른 음성 모델을 열지 못했습니다",
-        en: "Not enough memory to open the speech model you chose",
+        en: "Not enough memory to load the speech model you chose",
         ja: "メモリが足りず、選んだ音声モデルを開けませんでした",
         zh: "内存不足，无法打开所选语音模型",
     }
@@ -70,7 +70,7 @@ words! {
     }
     npu_run_crashed {
         ko: "NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다",
-        en: "The app closed while using the NPU, so the model will open on the CPU",
+        en: "The app closed while using the NPU, so the model will load on the CPU",
         ja: "NPUで実行している間にアプリが終了したため、モデルをCPUで開きます",
         zh: "使用 NPU 运行时应用意外退出，因此改用 CPU 打开模型",
     }
@@ -82,19 +82,19 @@ words! {
     }
     npu_wrong {
         ko: "NPU가 올바른 결과를 내지 못해 CPU로 열었습니다",
-        en: "The NPU gave wrong results, so the model opened on the CPU",
+        en: "The NPU gave wrong results, so the model loaded on the CPU",
         ja: "NPUが正しい結果を出せなかったため、CPUで開きました",
         zh: "NPU 的结果不正确，已改用 CPU 打开",
     }
     npu_failed {
         ko: "NPU로 모델을 열지 못해 CPU로 열었습니다",
-        en: "The model didn't open on the NPU, so it opened on the CPU",
+        en: "The model didn't load on the NPU, so it loaded on the CPU",
         ja: "NPUでモデルを開けなかったため、CPUで開きました",
         zh: "无法用 NPU 打开模型，已改用 CPU 打开",
     }
     npu_failed_once {
         ko: "이번에는 NPU로 모델을 열지 못해 CPU로 열었습니다",
-        en: "The model didn't open on the NPU this time, so it opened on the CPU",
+        en: "The model didn't load on the NPU this time, so it loaded on the CPU",
         ja: "今回はNPUでモデルを開けなかったため、CPUで開きました",
         zh: "这次无法用 NPU 打开模型，已改用 CPU 打开",
     }
@@ -112,7 +112,7 @@ words! {
         ja: "モデルを実行できません",
         zh: "无法运行模型",
     }
-    cannot_open { ko: "모델을 열지 못함", en: "Couldn't open the model", ja: "モデルを開けません", zh: "无法打开模型" }
+    cannot_open { ko: "모델을 열지 못함", en: "Couldn't load the model", ja: "モデルを開けません", zh: "无法打开模型" }
     interrupted { ko: "중단됨", en: "Stopped", ja: "中断", zh: "已中断" }
     crashed {
         ko: "실행 중 앱이 종료됨",
@@ -221,7 +221,7 @@ words! {
     }
     no_track {
         ko: "파일에 소리가 들어 있지 않습니다",
-        en: "This file has no sound",
+        en: "This file has no audio",
         ja: "ファイルに音声が入っていません",
         zh: "文件中没有声音",
     }
@@ -234,7 +234,7 @@ words! {
     }
     broken_file {
         ko: "파일이 깨져서 소리를 풀 수 없습니다",
-        en: "The file is damaged, so its sound can't be read",
+        en: "The file is damaged, so its audio can't be read",
         ja: "ファイルが壊れていて、音声を読み取れません",
         zh: "文件已损坏，无法读取声音",
     }
@@ -246,7 +246,7 @@ words! {
     }
     file_no_model {
         ko: "모델을 열지 못해 파일을 받아쓰지 못했습니다",
-        en: "Couldn't transcribe the file because the model didn't open",
+        en: "Couldn't transcribe the file because the model didn't load",
         ja: "モデルを開けず、ファイルを文字起こしできませんでした",
         zh: "无法打开模型，未能转写文件",
     }
@@ -358,13 +358,13 @@ words! {
     /// 음성 파일의 소리를 기록과 함께 저장하다가 멈췄다.
     sound_full {
         ko: "저장 공간이 부족해 소리는 더 저장하지 않습니다. 글은 계속 받아씁니다",
-        en: "Not enough storage to keep saving the sound. Transcription continues",
+        en: "Not enough storage to keep saving the audio. Transcription continues",
         ja: "空き容量が足りず、音声の保存を終了しました。文字起こしは続きます",
         zh: "存储空间不足，不再保存声音。转写会继续",
     }
     sound_failed {
         ko: "소리를 저장하지 못했습니다. 글은 계속 받아씁니다",
-        en: "Couldn't save the sound. Transcription continues",
+        en: "Couldn't save the audio. Transcription continues",
         ja: "音声を保存できませんでした。文字起こしは続きます",
         zh: "无法保存声音。转写会继续",
     }
@@ -376,37 +376,37 @@ words! {
     }
     words_kept_in_tape {
         ko: "이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다",
-        en: "The sound of these words stays in the recording, because another transcript uses it too",
+        en: "The audio of these words stays in the recording, because another transcript uses it too",
         ja: "この話の音声は、もう一度文字起こしした記録と共有する録音に残っています",
         zh: "这段话的声音仍保留在与重新转写的记录共用的录音中",
     }
     play_failed {
         ko: "소리를 듣지 못했습니다",
-        en: "Couldn't play the sound",
+        en: "Couldn't play the audio",
         ja: "再生できませんでした",
         zh: "无法播放声音",
     }
     no_sound {
         ko: "이 기록에는 소리가 없습니다",
-        en: "This transcript has no sound",
+        en: "This transcript has no audio",
         ja: "この記録には音声がありません",
         zh: "此记录没有声音",
     }
     in_call {
         ko: "통화 중에는 소리를 들을 수 없습니다",
-        en: "You can't play sound during a call",
+        en: "You can't play audio during a call",
         ja: "通話中は再生できません",
         zh: "通话期间无法播放声音",
     }
     send_failed {
         ko: "보낼 파일을 만들지 못했습니다",
-        en: "Couldn't create the file to send",
+        en: "Couldn't create the file to share",
         ja: "送るファイルを作成できませんでした",
         zh: "无法创建要发送的文件",
     }
     send_later {
         ko: "받아쓰기를 마친 뒤에 녹음을 보낼 수 있습니다",
-        en: "You can send the recording when transcription ends",
+        en: "You can share the recording when transcription ends",
         ja: "文字起こしが終わると録音を送れます",
         zh: "转写结束后即可发送录音",
     }
@@ -563,7 +563,7 @@ words! {
     }
     no_microphone {
         ko: "마이크 권한이 없어 받아쓰기를 시작할 수 없습니다",
-        en: "Allow the microphone to start dictation",
+        en: "Allow microphone access to start dictation",
         ja: "マイクの権限がないため、音声入力を始められません",
         zh: "没有麦克风权限，无法开始听写",
     }
@@ -609,8 +609,8 @@ words! {
     /// 멈춰 있는 상태. 버튼은 [`pause`](super::terms::pause)다.
     paused { ko: "일시정지", en: "Paused", ja: "一時停止中", zh: "已暂停" }
     /// 녹음을 끝낼지 묻는 알림의 두 버튼.
-    end { ko: "끝내기", en: "End", ja: "終了", zh: "结束" }
-    go_on { ko: "계속", en: "Keep going", ja: "続ける", zh: "继续" }
+    end { ko: "끝내기", en: "Stop", ja: "終了", zh: "结束" }
+    go_on { ko: "계속", en: "Keep recording", ja: "続ける", zh: "继续" }
     resume { ko: "이어서 말하기", en: "Resume", ja: "続けて話す", zh: "继续说" }
     cancel_download { ko: "받기 취소", en: "Cancel download", ja: "ダウンロードを中止", zh: "取消下载" }
     stop_file { ko: "파일 멈추기", en: "Stop file", ja: "ファイルを停止", zh: "停止转写文件" }

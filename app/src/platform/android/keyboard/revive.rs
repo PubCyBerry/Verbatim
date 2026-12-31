@@ -11,13 +11,11 @@
 use std::cell::Cell;
 
 use jni::{JNIEnv, errors::Result as JniResult, objects::JObject};
-use verbatim_core::guard::Falls;
+use verbatim_core::{guard::Falls, say};
 use verbatim_engine::{error, info};
 
 use super::{KEYBOARD, Keyboard, TASKS, call, create, describe, enter, post, uptime, with_keyboard};
 use crate::controller;
-
-const NOTICE: &str = "문제가 생겨 받아쓰기를 끝냈습니다";
 
 /// 되살아난 뒤 이만큼(ms) 안에 여는 입력란마다 알린다. 화면을 돌리면 앱이 입력란을 거듭 열고, 그때마다 앞의 알림이 없어진다.
 const TELLING: u64 = 5000;
@@ -174,7 +172,7 @@ fn open_again(env: &mut JNIEnv, service: &JObject) -> JniResult<()> {
 pub fn tell(env: &mut JNIEnv) {
     if uptime() < TELLS.get() {
         with_keyboard(env, |keyboard, env| {
-            keyboard.scene.notify(NOTICE.to_owned(), uptime());
+            keyboard.scene.notify(say::keyboard::recovered().to_owned(), uptime());
             keyboard.follow(env)
         });
     }
