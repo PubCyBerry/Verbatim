@@ -1062,6 +1062,9 @@ impl Keyboard {
         // 앱은 웹의 칸이면 커서의 자리를 보고 다른 빈 칸인지 가린다.
         let reading = match before.as_deref() {
             Some("") if !self.field.web => Reading::Emptied,
+            Some(before) if self.typing.seems_lost(before) && self.typing.is_apart(&self.input.after()) => {
+                Reading::Apart(before)
+            }
             before => before.map_or(Reading::Failed, Reading::Text),
         };
         self.typing.restless();
@@ -2221,6 +2224,108 @@ fn turning_with_the_cursor_inside_the_spoken_text_adds_nothing() {
     keyboard.close(false);
     keyboard.turn();
     assert_eq!(keyboard.input.text(), text);
+}
+
+/// 확정한 글과 밑줄 친 글의 사이로 커서를 옮겼는데, 그 알림보다 입력란이 다시 열리는 것이 먼저 온다. 밑줄 친 글은 커서 뒤에 그대로 있다.
+#[test]
+fn the_text_behind_the_cursor_is_not_typed_again_after_reopening() {
+    let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for (drops, ahead) in [(false, ""), (true, ""), (false, "뒤의 글"), (true, "뒤의 글")] {
+            for next in ["결과", "지우기", "글자"] {
+                let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
+                keyboard.next = 1;
+                keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
+                keyboard.confirm();
+                keyboard.next = 2;
+                keyboard.hear(&segment(1, SegmentState::Listening, "저녁에"));
+                while !keyboard.input.updates.is_empty() {
+                    keyboard.select();
+                }
+                keyboard.touch();
+                keyboard.input.touch("내일 만나요".chars().count());
+                if drops {
+                    keyboard.input.loosen();
+                }
+                keyboard.input.updates.clear();
+                keyboard.reopen();
+                match next {
+                    "결과" => keyboard.hear(&segment(1, SegmentState::Done, "저녁에 봐요.")),
+                    "지우기" => keyboard.hand("", Hand::Erase),
+                    _ => keyboard.hand("가", Hand::Commit),
+                }
+                let text = keyboard.input.text();
+                let expected = match next {
+                    "결과" => "내일 만나요. 저녁에",
+                    "지우기" => "내일 만나. 저녁에",
+                    _ => "내일 만나요가. 저녁에",
+                };
+                assert_eq!(text.trim_end_matches(ahead).trim_end(), expected, "{app:?} drops={drops} {ahead:?} {next}");
+            }
+        }
+    }
+}
+
+/// 커서 뒤로 간 밑줄 친 글이 한 번에 읽는 것보다 길어도 다시 넣지 않는다.
+#[test]
+fn a_long_text_behind_the_cursor_is_not_typed_again() {
+    let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for (times, ahead) in [1, 2, 3, 4, 6].into_iter().flat_map(|times| [(times, ""), (times, "뒤의 글")]) {
+            let partial = "저녁에 광화문에서 만나서 😀 밥을 먹고 ".repeat(times);
+            let partial = partial.trim_end();
+            let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
+            keyboard.next = 1;
+            keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
+            keyboard.confirm();
+            keyboard.next = 2;
+            keyboard.hear(&segment(1, SegmentState::Listening, partial));
+            while !keyboard.input.updates.is_empty() {
+                keyboard.select();
+            }
+            keyboard.touch();
+            keyboard.input.touch("내일 만나요".chars().count());
+            keyboard.input.loosen();
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+            keyboard.hear(&segment(1, SegmentState::Done, &format!("{partial} 집에 가요.")));
+            let text = keyboard.input.text();
+            assert_eq!(text.matches("저녁에").count(), times, "{app:?} {ahead:?} {text:?}");
+        }
+    }
+}
+
+/// 밑줄 친 글이 정말로 없어졌으면, 커서 뒤에 있던 글이 우연히 같은 글자로 시작해도 말한 글을 다시 넣는다.
+#[test]
+fn a_lost_text_is_typed_again_even_if_the_text_ahead_starts_like_it() {
+    let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+    for app in [App::Plain, App::Messenger, App::Restless] {
+        for (ahead, partial, done) in [
+            (" 그래서 갔다", "그", "그리고 봐요"),
+            (" 뒤의 글", "그", "그리고 봐요"),
+            (" 저녁에 봐", "저녁", "저녁은 먹었어요"),
+        ] {
+            let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
+            keyboard.next = 1;
+            keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
+            keyboard.confirm();
+            keyboard.next = 2;
+            keyboard.hear(&segment(1, SegmentState::Listening, partial));
+            while !keyboard.input.updates.is_empty() {
+                keyboard.select();
+            }
+            // 옛 연결로 가서 없어졌다.
+            let (end, shown) = (keyboard.input.cursor, keyboard.typing.composed().chars().count());
+            (keyboard.input.underlined, keyboard.input.loose) = (None, None);
+            keyboard.input.cursor = end - shown;
+            keyboard.input.text.drain(end - shown..end);
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+            keyboard.hear(&segment(1, SegmentState::Done, &format!("{done}.")));
+            let text = keyboard.input.text();
+            assert!(text.contains(done) && text.ends_with(ahead.trim_start()), "{app:?} {text:?}");
+        }
+    }
 }
 
 #[test]
