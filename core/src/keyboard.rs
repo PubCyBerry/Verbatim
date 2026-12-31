@@ -1,5 +1,7 @@
 //! 다른 앱의 입력란에 말로 적는 음성 키보드.
 
+#[cfg(test)]
+mod again_tests;
 pub mod arranging;
 pub mod asking;
 pub mod card;
@@ -452,6 +454,8 @@ pub struct Typing {
     tidies: bool,
     /// 이번에 말한 글을 아직 정리하지 않았고 사용자가 손대지 않았는지 여부. 글을 견줘서 정하면 손으로 고친 글을 새 글로 보게 된다.
     fresh: bool,
+    /// `typed`가 이 번호부터의 구간에서 말한 글만으로 되어 있으면 그 번호. 손으로 고치거나 다른 글을 넣었으면 `None`이다.
+    whole_from: Option<i32>,
     /// 마지막으로 확정한 구간의 언어.
     language: Option<String>,
     /// 말한 글을 정리한 글로 바꿨으면, 바꾸지 않았을 때의 끝. 이어서 말한 글을 여기에도 맞춰 모아야 되돌린 글에 목록의 표시가 남지 않는다.
@@ -730,6 +734,7 @@ impl Typing {
             drops_stop,
             marks,
             last: Some(first - 1),
+            whole_from: Some(first),
             ..Self::default()
         }
     }
@@ -744,6 +749,7 @@ impl Typing {
     /// 말하는 도중에 키보드만 닫혔다. 뒤에 오는 결과는 다듬지 않는다.
     fn shut(&mut self) {
         (self.fresh, self.tidies, self.halted, self.parted) = (false, false, false, true);
+        self.whole_from = None;
         self.leave_doubled();
     }
 
@@ -755,6 +761,7 @@ impl Typing {
     /// 다시 열린 칸이 받아쓰던 칸이 아니었다. 그 전에 열린 구간의 말은 앞의 칸에서 한 것이므로 넣지 않는다. `next`는 칸이 다시 열릴 때
     /// 다음에 열릴 구간의 번호였다.
     pub fn abandon(&mut self, next: i32) {
+        self.whole_from = None;
         self.last = self.last.max(Some(next - 1));
         self.waiting.retain(|w| w.id.is_none_or(|id| id >= next));
     }
@@ -1296,6 +1303,7 @@ impl Typing {
         self.retell(text, None);
         self.around.item = None;
         self.sealed = Some(std::mem::take(&mut self.fresh));
+        self.whole_from = None;
     }
 
     /// 정리한 글이 들어갔는지 확인할 때까지, 이어 말한 글을 넣지 않고 기다린다. 앱이 입력란을 다시 여는 사이에 넣은 글은 없어진다.
@@ -1734,7 +1742,7 @@ impl Typing {
     /// 손으로 글을 쳤다. `done`이 아니면 조합 중인 글이고, 다음에 친 글로 바뀐다.
     pub fn hand(&mut self, text: &str, done: bool) -> Vec<Edit> {
         // 손을 댔으므로 앞의 글은 더 다듬지 않는다.
-        (self.fresh, self.halted) = (false, false);
+        (self.fresh, self.halted, self.whole_from) = (false, false, None);
         // 아직 넣은 글이 없으면 말하기 시작한 뒤에 커서를 옮겼을 수 있다. 앞의 글을 안다고 볼 수 없다.
         self.behind |= self.typed.is_empty() && self.composed.is_empty();
         let mut edits = self.confirm();
@@ -1823,7 +1831,7 @@ impl Typing {
         let marked = whole(self.fitted(false));
         let plain = tidied.then(|| whole(self.fitted(true)));
         self.waiting.clear();
-        (self.held, self.fresh, self.halted) = (None, false, false);
+        (self.held, self.fresh, self.halted, self.whole_from) = (None, false, false, None);
         let text = std::mem::take(&mut self.composed);
         let loose = std::mem::take(&mut self.loose);
         if text.is_empty() {
@@ -1862,6 +1870,54 @@ impl Typing {
         self.typed.set(text);
         self.earlier.clear();
         (self.held, self.kept, self.fresh, self.sealed) = (held, None, false, None);
+        self.whole_from = None;
+    }
+
+    /// 커서 앞의 말한 글이 이번에 말한 구간만으로 되어 있어, 그 구간들을 다시 받아써 바꿀 수 있으면 첫 구간의 번호. 손으로 고쳤으면 `None`이다.
+    ///
+    /// 아직 넣지 않은 구간이 있어도 번호를 돌려준다.
+    pub fn whole_from(&self) -> Option<i32> {
+        self.whole_from.filter(|_| self.sealed.is_none() && !self.has_ended() && !self.is_doubled())
+    }
+
+    /// 말한 글 전체를, 같은 말을 다시 받아쓴 구간 `segments`의 글로 바꾸는 방법과 그 뒤에 넣지 않을 마침표. 바꾼 뒤에는 [`Self::rewrite`]와
+    /// [`Self::stays_whole`]을 부른다.
+    ///
+    /// 바꿀 수 없거나 다시 받아쓴 글이 비었으면 `None`이다.
+    pub fn again(&self, segments: &[Segment]) -> Option<(Swap, Option<char>)> {
+        let first = self.whole_from()?;
+        if !self.waiting.is_empty() || self.typed.is_empty() {
+            return None;
+        }
+        // 앞의 글과 띄우고 부호를 빼는 것까지, 처음부터 그렇게 말한 것과 같게 한다.
+        let before = self.around.before.strip_suffix(&*self.typed).unwrap_or_default();
+        let around = Around { before: before.to_owned(), after: self.around.after.clone(), ..Around::default() };
+        let mut again = Self {
+            around,
+            phrase: self.phrase,
+            lines: self.lines,
+            style: self.style,
+            drops_stop: self.drops_stop,
+            marks: self.marks,
+            spared: self.spared.clone(),
+            last: Some(first - 1),
+            ..Self::default()
+        };
+        for segment in segments {
+            again.update(segment);
+        }
+        let text = again.typed.trim_start();
+        if text.is_empty() || !again.waiting.is_empty() {
+            return None;
+        }
+        let to = self.led("", &self.typed, text);
+        Some((Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None }, again.held))
+    }
+
+    /// 방금 [`Self::rewrite`]로 넣은 글이 손으로 고친 것이 아니라, `from`부터의 구간을 다시 받아쓴 글이거나 그것을 되돌린 글이다. 언어를 또 바꾸면
+    /// 다시 받아쓸 수 있다.
+    pub fn stays_whole(&mut self, from: i32) {
+        self.whole_from = Some(from);
     }
 
     /// 말한 글을 정리한 글 `text`로 바꿨다. [`Self::reshape`]의 `to`이고, `held`는 그 뒤에 넣지 않은 마침표다. 되돌릴 글은 그대로다.
@@ -2126,6 +2182,7 @@ impl Typing {
     pub fn follow(&mut self, around: impl Into<Around>) {
         // 이번에 말한 글의 일부를 잊는다.
         self.fresh &= self.typed.is_empty();
+        self.whole_from.take_if(|_| !self.typed.is_empty());
         self.around = around.into();
         self.origin = Origin::of(&self.around);
         (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
@@ -2143,12 +2200,16 @@ impl Typing {
         let bare = !around.unread && around.before.is_empty() && around.after.is_empty();
         let empty = bare && self.typed.is_empty() && self.waiting.iter().all(|w| w.text.is_empty());
         self.fresh |= empty && self.tidies && !self.phrase;
+        if empty {
+            // 앞의 구간은 이미 보낸 말이다.
+            self.whole_from = self.last.map(|last| last.saturating_add(1));
+        }
         empty
     }
 
     /// 다른 곳에서 커서를 옮기거나 글을 고쳤다. 그 앞에 넣은 글은 더 지우거나 고치지 않는다.
     pub fn moved(&mut self, around: impl Into<Around>) {
-        self.fresh = false;
+        (self.fresh, self.whole_from) = (false, None);
         self.around = around.into();
         self.origin = Origin::of(&self.around);
         (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
@@ -2331,6 +2392,9 @@ impl Typing {
             self.last = w.id.or(self.last);
             self.held = held;
             if let Some(last) = text.chars().last() {
+                if w.calls || w.id.is_none() {
+                    self.whole_from = None;
+                }
                 if w.calls || w.id.is_some() && self.sealed.is_some() {
                     self.begin();
                 }

@@ -71,7 +71,7 @@ const NEAR: u64 = 3 * SAMPLE_RATE as u64;
 const QUIET: u64 = 30 * SAMPLE_RATE as u64;
 
 /// 이보다 짧은 음성에서 고른 언어는 틀리기 쉽다. 말이 이어졌으면 앞 구간의 언어로 전사한다.
-const LONG: usize = 5 * SAMPLE_RATE;
+pub(super) const LONG: usize = 5 * SAMPLE_RATE;
 
 pub(super) struct Importer {
     /// 하던 전사를 멈추는 신호.
@@ -140,8 +140,8 @@ enum Finish {
 
 /// 앞에서 전사한 구간에서 다음 구간으로 이어지는 것.
 #[derive(Clone, Default)]
-struct Past {
-    before: Before,
+pub(super) struct Past {
+    pub before: Before,
     /// 마지막 구간이 몇 번째인지와 끝난 자리.
     last: Option<(i32, u64)>,
     /// 마지막 구간의 언어. 믿을 수 없으면 `None`.
@@ -150,17 +150,17 @@ struct Past {
 
 impl Past {
     /// 오래 쉬지 않고 이어 말했으면 앞 구간의 번호.
-    fn near(&self, piece: &Piece) -> Option<i32> {
+    pub fn near(&self, piece: &Piece) -> Option<i32> {
         self.last.filter(|(_, end)| piece.start.saturating_sub(*end) <= NEAR).map(|(id, _)| id)
     }
 
     /// `piece`부터 `samples`개를 전사할 때 쓸 앞 구간의 언어.
-    fn language(&self, piece: &Piece, samples: usize) -> Option<&str> {
+    pub fn language(&self, piece: &Piece, samples: usize) -> Option<&str> {
         self.heard.as_deref().filter(|_| piece.follows && samples < LONG)
     }
 
     /// 전사한 구간을 더한다. `sure`는 그 언어를 믿을 수 있는지 여부다.
-    fn add(&mut self, piece: &Piece, result: &Transcript, sure: bool) {
+    pub fn add(&mut self, piece: &Piece, result: &Transcript, sure: bool) {
         let id = self.last.map_or(0, |(id, _)| id + 1);
         self.before.add(id, self.near(piece), &piece.pcm, result);
         self.last = Some((id, piece.end));

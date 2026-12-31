@@ -454,6 +454,9 @@ impl Controller {
         let Some(dictation) = sessions.all_mut().find(|d| d.listening) else { return };
         let at_ms = self.taping.lock().unwrap().place(dictation.record.id, at);
         let segment = Segment { id, started_at: now(), at_ms, ..Segment::default() };
+        if dictation.record.source == Source::Keyboard {
+            self.echo.lock().unwrap().begin(id, at);
+        }
         dictation.record.segments.push(segment.clone());
         match dictation.record.source {
             Source::App => self.view.add_segment(segment),
@@ -3804,5 +3807,27 @@ pub(super) mod tests {
         assert_ne!(start(controller, true, Source::App, true, 4), id, "the new words would be cut with the rest");
         assert_eq!(controller.records.lock().unwrap().tape_ms(id), 60_000);
         stop(controller);
+    }
+
+    #[test]
+    fn speech_heard_again_replaces_the_record_and_can_be_put_back() {
+        let (controller, _dir) = controller();
+        let record = dictate(controller, Source::Keyboard, 0, "こんにちは。");
+        let text = |controller: &Controller| {
+            let records = controller.saved_records();
+            assert_eq!(records.len(), 1);
+            assert_eq!((records[0].id, records[0].segments.len()), (record, 1));
+            records[0].segments[0].text.clone()
+        };
+        let old = controller.view.typed();
+        assert_eq!(text(controller), "こんにちは。");
+        let again = Segment { text: "안녕하세요.".to_owned(), language: Some("ko".to_owned()), ..old[0].clone() };
+        controller.put_typed(vec![again]);
+        assert_eq!(
+            (text(controller).as_str(), controller.view.typed()[0].text.as_str()),
+            ("안녕하세요.", "안녕하세요.")
+        );
+        controller.put_typed(old);
+        assert_eq!(text(controller), "こんにちは。");
     }
 }

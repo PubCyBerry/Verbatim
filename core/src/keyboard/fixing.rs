@@ -240,6 +240,22 @@ impl Unread {
 }
 
 impl Fixed {
+    /// 같은 말을 `label`로 다시 받아쓴 글로 바꾼다. `before`는 커서 앞의 글을 [`Fixing::reach`]만큼 읽은 것이고, 바꿀 글이 그 끝에 없으면
+    /// `None`이다.
+    pub fn again(swap: Swap, before: &str, label: &str) -> Option<Self> {
+        let before = before.strip_suffix(swap.from.as_str())?.to_owned();
+        let change = Change { text: swap.to.clone(), parts: Vec::new() };
+        let undo = Undo { was: swap.from.clone(), now: swap.to.clone(), before: before.clone(), end: None };
+        let swap = Swap { before: Some(before), ..swap };
+        Some(Self {
+            change,
+            swap,
+            undo,
+            summary: format!("다시 받아씀({label})"),
+            said: format!("다시 받아쓰기({label})"),
+        })
+    }
+
     /// 넣을 글에서 끝의 마침표를 뺀다. `text`는 뺀 글이다.
     pub fn with_text(mut self, text: &str) -> Self {
         text.clone_into(&mut self.swap.to);
