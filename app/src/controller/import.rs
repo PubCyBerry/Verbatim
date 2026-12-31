@@ -21,6 +21,7 @@ use verbatim_core::{
     language,
     pack::{Pack, Packer, Piece},
     record::{Keep, Record, Source},
+    say,
     settings::Settings,
     state::{self, Second, Segment, SegmentState},
     vad::{VadConfig, VadEvent, VadSegmenter},
@@ -387,8 +388,8 @@ impl Work {
     fn halt(&mut self, halt: &Halt) {
         error!("Verbatim", "the sound of the file is not kept: {halt}");
         self.controller.view.notice(match halt {
-            Halt::Full => "저장 공간이 부족해 소리는 더 저장하지 않습니다. 글은 계속 받아씁니다",
-            Halt::Failed(_) => "소리를 저장하지 못했습니다. 글은 계속 받아씁니다",
+            Halt::Full => say::app::sound_full(),
+            Halt::Failed(_) => say::app::sound_failed(),
         });
         self.close();
     }
@@ -429,7 +430,7 @@ impl Desk for Work {
                 return false;
             }
             if controller.view.read(|s| matches!(s.engine, state::Engine::NoModel | state::Engine::Failed(_))) {
-                controller.view.notice("모델을 열지 못해 파일을 받아쓰지 못했습니다");
+                controller.view.notice(say::app::file_no_model());
                 return false;
             }
             // 오래 쓰지 않아 닫아 두었으면 연다.
@@ -437,7 +438,7 @@ impl Desk for Work {
             let spoke = *controller.released.lock().unwrap();
             let short = controller.is_chosen_short();
             if stays_short(&mut self.short, short, Instant::now()) {
-                controller.view.notice("메모리가 모자라 여기까지만 다시 받아썼습니다");
+                controller.view.notice(say::app::again_cut());
                 return false;
             }
             let ready = !short
@@ -486,7 +487,7 @@ impl Desk for Work {
     fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool {
         let (controller, done_ms) = (self.controller, samples_to_ms(end as usize));
         if result.failure().is_some() && !std::mem::replace(&mut self.told, true) {
-            controller.view.notice("전사하지 못한 구간이 있습니다");
+            controller.view.notice(say::app::part_failed());
         }
         let model = result.model;
         let id = controller.importer.next.fetch_add(1, Ordering::Relaxed);
@@ -511,7 +512,7 @@ impl Controller {
         let length_ms = source.length_ms().unwrap_or(0);
         let origin = Origin { name: name.clone(), length_ms, keep: self.view.settings().tape, ..Origin::default() };
         if !self.open_import(record, origin) {
-            self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            self.view.notice(say::app::file_busy());
             return false;
         }
         self.transcribe_sound(record, name, None, source);
@@ -578,10 +579,8 @@ impl Controller {
             let finisher = work.listener.as_ref().map(SoundListener::finisher);
             // 까닭을 먼저 알린다. 들린 말이 없었으면 화면이 진행이 없어진 것을 보고 알린다.
             match finish {
-                Finish::Ended(Ended::Cut) => self.view.notice("파일이 도중에 끊겨 그 앞까지 받아썼습니다"),
-                Finish::Ended(Ended::Unsure) => {
-                    self.view.notice("파일이 온전한지 알 수 없어 뒷부분이 빠졌을 수 있습니다")
-                }
+                Finish::Ended(Ended::Cut) => self.view.notice(say::app::file_cut()),
+                Finish::Ended(Ended::Unsure) => self.view.notice(say::app::file_unsure()),
                 Finish::Ended(Ended::Whole) | Finish::Stopped => {}
             }
             self.end_import(record, end, finisher.as_ref());
@@ -623,7 +622,7 @@ impl Controller {
         // 글이 없는 기록은 화면이 닫으면서 들린 말이 없다고 알린다. 사용자가 멈춘 것이면 그렇게 말하지 않게 까닭을 먼저 보낸다.
         let record = self.view.read(|s| s.importing.as_ref().filter(|file| !file.dividing).map(|file| file.record));
         if record.is_some_and(|id| self.imported(id).is_none_or(|record| record.segments.is_empty())) {
-            self.view.notice("파일 받아쓰기를 멈췄습니다");
+            self.view.notice(say::app::file_stopped());
         }
         self.importer.stopped.store(true, Ordering::SeqCst);
         self.importer.abort.set(true);
@@ -667,7 +666,7 @@ impl Controller {
         let settings = self.view.settings();
         let weights = self.diarizer_weights.lock().unwrap().clone().filter(|_| settings.diarize)?;
         if platform::available_memory() < SPARE_MEMORY {
-            self.view.notice("메모리가 모자라 화자는 나누지 않습니다");
+            self.view.notice(say::app::no_speakers());
             return None;
         }
         let diarizer = Diarizer::sharing(&weights, (settings.threads / 2).max(1)).listening();
@@ -679,7 +678,7 @@ impl Controller {
         if result.failure().is_some() {
             return None;
         }
-        let note = result.truncated().then(|| "출력이 중간에 끊김".to_owned());
+        let note = result.truncated().then(|| say::app::cut_short().to_owned());
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (said, words) = self.correct(result.text, result.words);
         let language = language::of_segment(self.view.settings().language, result.language, &said);

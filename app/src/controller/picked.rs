@@ -15,6 +15,7 @@ use verbatim_core::{
     fmt,
     import::{Importing, Origin, Step},
     record::Record,
+    say,
 };
 use verbatim_engine::{error, info};
 
@@ -35,9 +36,6 @@ const MOST: u64 = 4_000_000_000;
 
 /// 보내는 앱이 아무것도 보내지 않을 때 멈추기를 보는 간격.
 const GLANCE: Duration = Duration::from_millis(200);
-
-/// 이름을 알려 주지 않은 파일의 이름.
-const NAMELESS: &str = "음성 파일";
 
 /// 사본을 만들지 못한 까닭.
 #[derive(Debug)]
@@ -72,7 +70,7 @@ impl Controller {
     /// 파일을 고르는 창을 연다. 이미 받아쓰고 있으면 알린다.
     pub(super) fn pick_file(&self) {
         if self.view.read(|s| s.importing.is_some()) {
-            return self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            return self.view.notice(say::app::file_busy());
         }
         platform::pick_file();
     }
@@ -107,14 +105,14 @@ impl Controller {
         };
         let taken = self.importer.taken.load(Ordering::SeqCst);
         let Some(picked) = picked else {
-            self.view.notice("고른 파일을 열지 못했습니다");
+            self.view.notice(say::app::picked_unopened());
             if !others && !taken {
                 self.view.update(|s| s.importing = None);
             }
             return;
         };
         if self.importer.taken.swap(true, Ordering::SeqCst) {
-            return self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            return self.view.notice(say::app::file_busy());
         }
         self.importer.stopped.store(false, Ordering::SeqCst);
         // 고를 때 정한 번호로 화면이 기록을 열어 두었다. 앞의 파일이 남긴 것이면 새로 정한다.
@@ -125,7 +123,7 @@ impl Controller {
             // 이름은 로그에 적지 않는다.
             info!("Verbatim", "picked a file: named={} bytes={:?}", picked.name.is_some(), picked.bytes);
             let name = picked.name.clone().filter(|name| !name.trim().is_empty());
-            let name = name.unwrap_or_else(|| NAMELESS.to_owned());
+            let name = name.unwrap_or_else(|| say::app::unnamed_file().to_owned());
             // `picked`는 끝까지 읽은 뒤에 버린다. 먼저 버리면 보내던 앱이 더 보내지 않는다.
             if !self.copy_and_transcribe(name, picked.file.try_clone(), picked.bytes, &|| picked.is_whole()) {
                 self.release_import();
@@ -203,7 +201,7 @@ impl Controller {
         let notice = match copied {
             Ok(bytes) if !is_whole() || told.is_some_and(|told| bytes < told) => {
                 error!("Verbatim", "the file ended early: bytes={bytes} told={told:?}");
-                "파일을 끝까지 가져오지 못했습니다. 다시 골라 주세요".to_owned()
+                say::app::copy_cut().to_owned()
             }
             Ok(_) => match File::open(&path)
                 .map_err(|e| e.to_string())
@@ -217,11 +215,11 @@ impl Controller {
                 }
             },
             Err(Failure::Stopped) => return false,
-            Err(Failure::Full(short)) => format!("저장 공간이 부족합니다. {}를 더 비워 주세요", fmt::bytes(short)),
-            Err(Failure::Large) => "4 GB보다 큰 파일은 받아쓸 수 없습니다".to_owned(),
+            Err(Failure::Full(short)) => say::app::free_up(&fmt::bytes(short)),
+            Err(Failure::Large) => say::app::file_too_large().to_owned(),
             Err(Failure::Io(e)) => {
                 error!("Verbatim", "could not copy the file: {e}");
-                "파일을 가져오지 못했습니다".to_owned()
+                say::app::copy_failed().to_owned()
             }
         };
         self.view.notice(notice);

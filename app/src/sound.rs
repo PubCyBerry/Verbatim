@@ -2,7 +2,10 @@
 
 use std::{fmt, time::Duration};
 
-use verbatim_core::audio::{Resampler, SAMPLE_RATE, mix};
+use verbatim_core::{
+    audio::{Resampler, SAMPLE_RATE, mix},
+    say,
+};
 
 /// 푼 길이가 파일에 적힌 길이보다 이만큼 넘게 짧으면 끝까지 풀지 못한 것으로 본다. 부호기가 앞뒤에 붙인 무음 때문에 조금은 다를 수 있다.
 const SHORT: Duration = Duration::from_secs(2);
@@ -51,11 +54,11 @@ pub enum SoundError {
 impl fmt::Display for SoundError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSound => write!(f, "음성 파일이 아니거나 이 기기가 모르는 형식입니다"),
-            Self::NoTrack => write!(f, "파일에 소리가 들어 있지 않습니다"),
-            Self::NoDecoder(kind) => write!(f, "이 기기에서 풀 수 없는 소리 형식입니다({kind})"),
-            Self::Broken => write!(f, "파일이 깨져서 소리를 풀 수 없습니다"),
-            Self::Io(e) => write!(f, "파일을 읽지 못했습니다: {e}"),
+            Self::NotSound => f.write_str(say::app::not_sound()),
+            Self::NoTrack => f.write_str(say::app::no_track()),
+            Self::NoDecoder(kind) => f.write_str(&say::app::no_decoder(kind)),
+            Self::Broken => f.write_str(say::app::broken_file()),
+            Self::Io(e) => f.write_str(&say::app::unread_file(e)),
         }
     }
 }

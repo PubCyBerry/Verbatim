@@ -3,6 +3,7 @@
 use verbatim_core::{
     audio::SAMPLE_RATE,
     check::{CLIPS, Clip, DeviceCheck, LENGTH_CLIPS, mismatch},
+    say,
     speaker::Word,
 };
 
@@ -64,9 +65,9 @@ fn check(clips: &[Clip], words: bool, mut transcribe: impl FnMut(&[f32]) -> (Tra
             Some(failure.to_owned())
         } else if !stayed {
             // NPU가 실패해 CPU가 대신 낸 글은 맞더라도 NPU의 결과가 아니다.
-            Some("실행 오류 (NPU)".to_owned())
+            Some(say::app::npu_error().to_owned())
         } else {
-            let wrong = || "단어의 시각이 올바르지 않음".to_owned();
+            let wrong = || say::app::wrong_times().to_owned();
             let words = || (words && !in_order(&result.words, result.audio_ms)).then(wrong);
             mismatch(index, &result.text, clip.reference).or_else(words)
         };

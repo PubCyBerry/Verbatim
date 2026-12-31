@@ -15,6 +15,7 @@ use verbatim_core::{
     compare::{Compare, Comparison, LONGEST, Stage},
     ipc::Level,
     record::Source,
+    say,
     settings::Settings,
     state::Unheard,
     text,
@@ -99,7 +100,7 @@ impl Controller {
     fn may_compare(&self) -> bool {
         let dictating = self.busy() || self.view.read(|s| s.recording || s.owes_words() || s.benchmarking);
         if dictating {
-            self.view.notice("받아쓰기가 끝난 뒤에 견줄 수 있습니다");
+            self.view.notice(say::app::compare_later());
         }
         !dictating && !self.is_comparing() && self.comparable().len() > 1
     }
@@ -150,7 +151,7 @@ impl Controller {
                     });
                     return self.send(Job::Compare(Heard { pcm, models, canceled }));
                 }
-                Ok(None) => "들린 말이 없습니다".to_owned(),
+                Ok(None) => say::app::heard_nothing().to_owned(),
                 Err(e) => {
                     error!("Verbatim", "audio input failed: {e}");
                     e
@@ -268,7 +269,7 @@ impl Controller {
             self.edit_comparison(&canceled, |comparison| comparison.set(model, Stage::Running));
             let (stage, unsaved) = self.take(model, &pcm, &canceled).unwrap_or_else(|e| {
                 error!("Verbatim", "could not compare {}: {e}", model.id);
-                (Stage::Failed("모델을 열지 못함".to_owned()), None)
+                (Stage::Failed(say::app::cannot_open().to_owned()), None)
             });
             self.edit_comparison(&canceled, |comparison| comparison.set(model, stage));
             // 다시 말할 때는 이 파일로 연다. 다음 모델과 함께 메모리에 있지 않도록 여기에서 저장한다.
@@ -305,19 +306,19 @@ impl Controller {
         let failed = |why: &str| Ok((Stage::Failed(why.to_owned()), None));
         // 듣는 사이에 지웠을 수 있다.
         if !self.files.installed(model) {
-            return failed("지운 모델");
+            return failed(say::app::deleted_model());
         }
         // 저장해 둔 가중치는 시스템이 모자랄 때 비울 수 있다.
         let needed = if self.is_stored(model) { 0 } else { model.size_bytes };
         let available = platform::available_memory();
         if available < needed + SPARE_MEMORY {
             info!("Verbatim", "no memory to compare {}: {}MB available", model.id, available >> 20);
-            return failed("메모리가 모자람");
+            return failed(say::app::low_memory());
         }
         let settings = Settings { model, clean: false, word_timestamps: false, ..self.view.settings() };
         self.preload(model, false)?;
         if canceled.load(Ordering::SeqCst) {
-            return failed("중단됨");
+            return failed(say::app::interrupted());
         }
         let asr = Arc::new(Mutex::new(self.open_asr(model, settings.threads, Placement::Cpu)?));
         let results = Arc::new(Mutex::new(Vec::<(i32, Transcript)>::new()));

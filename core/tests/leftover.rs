@@ -17,7 +17,17 @@ const SETTINGS: &[Done] = &[];
 const RECORDS: &[Done] = &[];
 
 /// 음성 키보드, 알림, 오류.
-const KEYBOARD: &[Done] = &[];
+const KEYBOARD: &[Done] = &[
+    ("app/src/controller/again.rs", &[]),
+    ("app/src/controller/compare.rs", &[]),
+    ("app/src/controller/dividing.rs", &[]),
+    ("app/src/controller/engine.rs", &[]),
+    ("app/src/controller/import.rs", &[]),
+    ("app/src/controller/picked.rs", &[]),
+    ("engine/src/asr.rs", &[]),
+    ("engine/src/check.rs", &[]),
+    ("app/src/sound.rs", &[]),
+];
 
 #[test]
 fn moved_files_hold_no_korean() {
@@ -39,10 +49,13 @@ fn is_hangul(letter: char) -> bool {
 
 /// 시험이 아닌 코드의 문자열과 그 줄 번호. 주석과 글자 하나(`'가'`)는 뺀다.
 ///
-/// 시험은 파일의 끝에 있는 것으로 보고, `#[cfg(test)]`가 붙은 `mod`의 앞까지만 읽는다.
+/// 시험은 파일의 끝에 있는 것으로 보고, `#[cfg(test)]`가 붙은 `mod`의 앞까지만 읽는다. 다른 파일을 가리키는 `mod 이름;`은 지나간다.
 fn strings(source: &str) -> Vec<(usize, &str)> {
     let tests = source.match_indices("#[cfg(test)]").map(|(at, _)| at);
-    let is_module = |at: &usize| source[*at..].lines().nth(1).is_some_and(|line| line.trim_start().starts_with("mod "));
+    let is_module = |at: &usize| {
+        let line = source[*at..].lines().nth(1).unwrap_or_default();
+        line.contains('{') && line.split_whitespace().any(|word| word == "mod")
+    };
     let code = &source[..tests.into_iter().find(is_module).unwrap_or(source.len())];
     let mut found = Vec::new();
     let mut at = 0;
@@ -109,10 +122,12 @@ fn f<'a>(x: &'a str) -> char {
 }
 #[cfg(test)]
 use x;
+#[cfg(test)]
+mod early;
 const A: &str = "라";
 #[cfg(test)]
-mod tests { const B: &str = "시험"; }
+pub(super) mod tests { const B: &str = "시험"; }
 "##;
     let found = strings(source);
-    assert_eq!(found, [(5, "홈"), (5, "그는 \"네\"라고"), (5, "a\\\"나\\\""), (5, "다"), (10, "라")]);
+    assert_eq!(found, [(5, "홈"), (5, "그는 \"네\"라고"), (5, "a\\\"나\\\""), (5, "다"), (12, "라")]);
 }

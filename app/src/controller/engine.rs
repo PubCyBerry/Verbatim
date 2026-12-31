@@ -9,7 +9,7 @@ use verbatim_core::{
     catalog::{self, Model, NpuSpec},
     check::{CLIPS, DeviceCheck},
     device::Device,
-    fmt,
+    fmt, say,
     settings::{Change, Settings},
     state::{self, Ready, Segment, WordSource},
 };
@@ -120,12 +120,12 @@ impl Controller {
         match unfinished.call {
             DriverCall::Probe => {
                 self.prefs.block_npu(true);
-                self.view.notice("NPU를 찾던 중 앱이 종료되어 NPU를 쓰지 않습니다");
+                self.view.notice(say::app::npu_search_crashed());
             }
             DriverCall::Open(id) | DriverCall::FirstRun(id, _) => {
                 let Some(model) = Model::by_id(&id) else { return };
-                self.save_check(model, DeviceCheck::failed("실행 중 앱이 종료됨"));
-                self.view.notice("NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다");
+                self.save_check(model, DeviceCheck::failed(say::app::crashed()));
+                self.view.notice(say::app::npu_run_crashed());
             }
         }
     }
@@ -134,7 +134,7 @@ impl Controller {
     pub(super) fn unblock_npu(&self) {
         self.prefs.block_npu(false);
         self.view.update(|s| s.npu_blocked = false);
-        self.view.notice("앱을 다시 시작하면 NPU를 다시 찾습니다");
+        self.view.notice(say::app::npu_after_restart());
     }
 
     /// 저장해 둔 확인 결과를 지운다. 지금 고른 모델이면 다시 열면서 확인한다.
@@ -352,7 +352,7 @@ impl Controller {
                     if self.verify(model, &mut asr) {
                         return Ok((asr, load_ms));
                     }
-                    self.view.notice("NPU가 올바른 결과를 내지 못해 CPU로 열었습니다");
+                    self.view.notice(say::app::npu_wrong());
                 }
                 Err(e) => {
                     error!("Verbatim", "could not load on the NPU, falling back to CPU: {e}");
@@ -372,12 +372,12 @@ impl Controller {
         let count = self.prefs.count_miss(model);
         info!("Verbatim", "could not open {} on the NPU: {count:?} in a row, of {MOST_MISSES}", model.id);
         if count.is_none_or(|count| count >= MOST_MISSES) {
-            self.save_check(model, DeviceCheck::failed("모델을 열지 못함"));
+            self.save_check(model, DeviceCheck::failed(say::app::cannot_open()));
         }
         self.view.notice(match count {
-            None => "NPU로 모델을 열지 못해 CPU로 열었습니다",
-            Some(1) => "이번에는 NPU로 모델을 열지 못해 CPU로 열었습니다",
-            Some(MOST_MISSES) => "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증하세요",
+            None => say::app::npu_failed(),
+            Some(1) => say::app::npu_failed_once(),
+            Some(MOST_MISSES) => say::app::npu_given_up(),
             Some(_) => return,
         });
     }
@@ -600,7 +600,7 @@ impl Controller {
             }
             Err(e) => {
                 error!("Verbatim", "could not open the diarizer: {e}");
-                self.view.notice("화자 구분 모델을 열지 못했습니다");
+                self.view.notice(say::app::speakers_failed());
             }
         }
     }

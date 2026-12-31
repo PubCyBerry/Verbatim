@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, speaker::Word};
+use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, say, speaker::Word};
 pub use verbatim_nn::{
     Unsaved,
     transcript::{Doubt, Other},
@@ -254,8 +254,8 @@ impl Transcript {
     /// 화면에 적는, 글을 쓸 수 없는 이유. 자세한 것은 로그에 있다.
     pub fn failure(&self) -> Option<&'static str> {
         match self.stop {
-            None => Some("모델을 실행하지 못함"),
-            Some(Stop::Aborted) => Some("중단됨"),
+            None => Some(say::app::cannot_run()),
+            Some(Stop::Aborted) => Some(say::app::interrupted()),
             Some(Stop::End | Stop::Limit | Stop::Repeated) => None,
         }
     }

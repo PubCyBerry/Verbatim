@@ -18,6 +18,7 @@ use verbatim_core::{
     audio::{SAMPLE_RATE, WAV_HEADER, decode_pcm, samples_to_ms},
     catalog::Model,
     import::Step,
+    say,
 };
 use verbatim_engine::{
     asr::{Asr, Placement},
@@ -29,8 +30,6 @@ use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
 };
-
-const MISSING: &str = "고른 음성 모델이 기기에 없습니다";
 
 /// 처음부터 끝까지 읽는 녹음 파일.
 pub(super) struct Recorded {
@@ -96,7 +95,7 @@ impl Controller {
     /// 기록 `from`의 녹음을 음성 모델 `model`로 처음부터 다시 받아써 새 기록을 만든다. 시작했으면 새 기록의 번호를 돌려준다.
     pub(super) fn transcribe_again(&'static self, from: u64, model: Model) -> Option<u64> {
         if self.importer.taken.swap(true, Ordering::SeqCst) {
-            self.view.notice("이미 받아쓰고 있는 파일이 있습니다");
+            self.view.notice(say::app::file_busy());
             return None;
         }
         let started = self.start_again(from, model);
@@ -113,7 +112,7 @@ impl Controller {
     fn start_again(&'static self, from: u64, model: Model) -> Result<u64, &'static str> {
         self.importer.stopped.store(false, Ordering::SeqCst);
         if !self.files.installed(model) {
-            return Err(MISSING);
+            return Err(say::app::chosen_missing());
         }
         let record = self.share_again(from)?;
         let source = {
@@ -129,7 +128,7 @@ impl Controller {
             Err(e) => {
                 error!("Verbatim", "could not open the recording: {e}");
                 self.end_import(record, |_| {}, None);
-                Err("녹음을 읽지 못했습니다")
+                Err(say::app::unread_tape())
             }
         }
     }
@@ -157,25 +156,24 @@ impl Controller {
 
     /// 다시 받아쓸 모델을 연다. 열지 못하면 까닭을 돌려준다.
     pub(super) fn open_chosen(&'static self, model: Model) -> Result<(), &'static str> {
-        const FAILED: &str = "고른 음성 모델을 열지 못해 다시 받아쓰지 못했습니다";
         self.show_import(Step::Opening);
         self.importer.chosen.held.store(true, Ordering::SeqCst);
         self.close_second();
         if !self.files.installed(model) {
-            return Err(MISSING);
+            return Err(say::app::chosen_missing());
         }
         let started = Instant::now();
         let saved = self.is_stored(model);
         let available = platform::available_memory();
         if available < if saved { 0 } else { model.size_bytes } + ROOM_TO_OPEN {
             info!("Verbatim", "no memory to transcribe again: model={} available={}MB", model.id, available >> 20);
-            return Err("메모리가 모자라 고른 음성 모델을 열지 못했습니다");
+            return Err(say::app::chosen_too_big());
         }
         let threads = self.view.settings().threads;
         let opened = self.preload(model, false).and_then(|()| self.open_asr(model, threads, Placement::Cpu));
         let asr = opened.map_err(|e| {
             error!("Verbatim", "could not open the chosen model: model={} {e}", model.id);
-            FAILED
+            say::app::chosen_failed()
         })?;
         let asr = Arc::new(Mutex::new(asr));
         *self.importer.chosen.asr.lock().unwrap() = Some(asr.clone());
