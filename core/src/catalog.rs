@@ -7,7 +7,7 @@ use std::ops::Deref;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use crate::{device::Device, rewrite::Writer};
+use crate::{device::Device, rewrite::Writer, say};
 
 const HF: &str = "https://huggingface.co";
 const MIB: u64 = 1 << 20;
@@ -132,6 +132,8 @@ pub struct ModelSpec {
     pub id: &'static str,
     /// 모델 이름. 양자화 수준은 `quant`에 따로 둔다.
     pub name: &'static str,
+    /// 받아쓰는 언어를 붙인 이름. 한 언어만 받아쓰는 모델에만 있다.
+    label: Option<fn() -> &'static str>,
     /// 파라미터 수.
     pub params: u64,
     /// 양자화 수준.
@@ -148,9 +150,8 @@ pub struct ModelSpec {
     /// 모델을 열고 내장 샘플(한국어 26초)을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS).
     /// Android 15 x86_64 에뮬레이터에서 잰 값이다. 재지 않았으면 0.
     pub memory_bytes: u64,
-    /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다. TinyASR은 만든 쪽의
-    /// 모델 카드에 실린 4비트 모델의 값이다.
-    /// 전사 모델이 아니면 0.
+    /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다. 다른 곳에서 잰
+    /// 값은 나란히 견줄 수 없으므로 넣지 않는다. 그런 모델과, 전사 모델이 아닌 모델은 0.
     pub error_rate: f32,
     /// Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간(초). 잰 기록은 docs/benchmarks에 있다. 재지 않았으면 `None`.
     pub seconds_per_minute: Option<Seconds>,
@@ -170,6 +171,8 @@ pub struct ModelSpec {
     pub npus: &'static [NpuSpec],
     /// 언어 모델이면 그 정보.
     pub writer: Option<&'static WriterSpec>,
+    /// 고를 때 알아야 할 것.
+    pub note: Option<fn() -> &'static str>,
 }
 
 /// 실행 장치마다 걸린 시간(초).
@@ -190,7 +193,12 @@ impl Seconds {
 
 impl ModelSpec {
     pub fn title(&self) -> String {
-        format!("{} {}", self.name, self.quant)
+        format!("{} {}", self.label(), self.quant)
+    }
+
+    /// 화면에 보이는 이름.
+    pub fn label(&self) -> &'static str {
+        self.label.map_or(self.name, |label| label())
     }
 
     pub fn url(&self) -> String {
@@ -429,6 +437,7 @@ static WHISPER_NPU: [NpuSpec; 1] = [NpuSpec {
 static COHERE_Q8_0: ModelSpec = ModelSpec {
     id: "2b-q8_0",
     name: "Cohere Transcribe 2",
+    label: None,
     params: 2_147_302_279,
     quant: "Q8_0",
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
@@ -447,11 +456,13 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
+    note: None,
 };
 
 static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     id: "2b-q4_k_m",
     name: "Cohere Transcribe 2",
+    label: None,
     params: 2_147_302_279,
     quant: "Q4_K_M",
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
@@ -470,11 +481,13 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
+    note: None,
 };
 
 static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     id: "nano-q8_0",
     name: "Cohere Transcribe 2 Nano",
+    label: None,
     params: 456_018_823,
     quant: "Q8_0",
     repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
@@ -493,11 +506,13 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &COHERE_NANO_NPU,
     writer: None,
+    note: None,
 };
 
 static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     id: "qwen3-asr-1.7b-q8_0",
     name: "Qwen3-ASR 1.7B",
+    label: None,
     params: 2_038_078_608,
     quant: "Q8_0",
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
@@ -516,11 +531,13 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
+    note: None,
 };
 
 static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     id: "qwen3-asr-1.7b-q4_k_m",
     name: "Qwen3-ASR 1.7B",
+    label: None,
     params: 2_038_078_608,
     quant: "Q4_K_M",
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
@@ -539,11 +556,13 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
+    note: None,
 };
 
 static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     id: "qwen3-asr-0.6b-q8_0",
     name: "Qwen3-ASR 0.6B",
+    label: None,
     params: 782_452_240,
     quant: "Q8_0",
     repo: "handy-computer/Qwen3-ASR-0.6B-gguf",
@@ -562,11 +581,13 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &QWEN3_ASR_0_6B_NPU,
     writer: None,
+    note: None,
 };
 
 static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     id: "whisper-large-v3-turbo-q8_0",
     name: "Whisper large-v3-turbo",
+    label: None,
     params: 808_904_208,
     quant: "Q8_0",
     repo: "handy-computer/whisper-large-v3-turbo-gguf",
@@ -586,12 +607,14 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: true,
     npus: &WHISPER_NPU,
     writer: None,
+    note: None,
 };
 
 /// 한국어만 받아쓴다. gzip으로 압축된 파일을 그대로 두고 열 때마다 메모리에서 푼다.
 static TINYASR_KO: ModelSpec = ModelSpec {
     id: "tinyasr-ko",
-    name: "TinyASR 한국어",
+    name: "TinyASR",
+    label: Some(say::home::tiny_korean),
     params: 65_446_433,
     quant: "INT4",
     repo: "TelegramMessenger/TinyASR",
@@ -601,7 +624,7 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     size_bytes: 37_771_646,
     sha256: "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
     memory_bytes: 0,
-    error_rate: 5.5,
+    error_rate: 0.0,
     seconds_per_minute: None,
     card: "TelegramMessenger/TinyASR",
     word_timestamps: false,
@@ -610,11 +633,13 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &[],
     writer: None,
+    note: Some(say::home::tiny_note),
 };
 
 static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     id: "nemotron-3-diarization-q8_0",
     name: "Nemotron 3 Diarization",
+    label: None,
     params: 99_259_800,
     quant: "Q8_0",
     repo: "handy-computer/Nemotron-3-Diarization-gguf",
@@ -633,11 +658,13 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     fixed_cost: false,
     npus: &[],
     writer: None,
+    note: None,
 };
 
 static GEMMA4_E2B: ModelSpec = ModelSpec {
     id: "gemma-4-e2b-q4_0",
     name: "Gemma 4 E2B",
+    label: None,
     params: 4_628_569_635,
     quant: "Q4_0",
     repo: "google/gemma-4-E2B-it-qat-q4_0-gguf",
@@ -667,11 +694,13 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
             url: "https://ai.google.dev/gemma/docs/gemma_4_license",
         },
     }),
+    note: None,
 };
 
 static LFM3_1_7B: ModelSpec = ModelSpec {
     id: "lfm3-1.7b-q4_0",
     name: "LFM3 1.7B",
+    label: None,
     params: 1_728_801_600,
     quant: "Q4_0",
     repo: "LiquidAI/LFM3-1.7B-GGUF",
@@ -701,11 +730,13 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
             url: "https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE",
         },
     }),
+    note: None,
 };
 
 static QWEN3_1_7B: ModelSpec = ModelSpec {
     id: "qwen3-1.7b-q4_k_m",
     name: "Qwen3 1.7B",
+    label: None,
     params: 1_720_574_976,
     quant: "Q4_K_M",
     repo: "unsloth/Qwen3-1.7B-GGUF",
@@ -735,11 +766,13 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
             url: "https://huggingface.co/Qwen/Qwen3-1.7B/blob/main/LICENSE",
         },
     }),
+    note: None,
 };
 
 static RAON1_NANO: ModelSpec = ModelSpec {
     id: "raon-1-nano-q4_k_m",
     name: "Raon-1 nano",
+    label: None,
     params: 3_130_811_440,
     quant: "Q4_K_M",
     repo: "KRAFTON/Raon-1-nano-gguf",
@@ -769,6 +802,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
             url: "https://huggingface.co/KRAFTON/Raon-1-nano-gguf/blob/main/LICENSE",
         },
     }),
+    note: None,
 };
 
 /// 전사 모델.
@@ -855,6 +889,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::say::Locale;
 
     #[test]
     fn only_models_with_language_scores_split_a_segment() {
@@ -903,6 +938,14 @@ mod tests {
             "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/\
              675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf",
         );
+    }
+
+    #[test]
+    fn a_model_of_one_language_is_named_in_the_language_of_the_screen() {
+        let model = Model::by_id("tinyasr-ko").unwrap();
+        let titles = Locale::ALL.map(|locale| say::within(locale, || model.title()));
+        assert_eq!(titles, ["TinyASR 한국어 INT4", "TinyASR Korean INT4", "TinyASR 韓国語 INT4", "TinyASR 韩语 INT4"]);
+        assert_eq!(DEFAULT.label(), DEFAULT.name);
     }
 
     #[test]

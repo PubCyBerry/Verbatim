@@ -90,7 +90,7 @@ impl Models {
         let wide: f32 = tags.iter().map(|(words, ..)| words.width() + between * 2.0).sum();
         let badge = (wide + between * (tags.len() - 1) as f32, tags[0].0.height() + inset * 2.0);
         let room_for_name = width - glyph - between;
-        let name = Words::new(model.name, Face::new(Style::Head), room_for_name, room);
+        let name = Words::new(model.label(), Face::new(Style::Head), room_for_name, room);
         // 이름 옆에 자리가 없으면 표지를 다음 줄에 둔다.
         let beside = name.width() + between + badge.0 <= room_for_name;
         let line = if beside { name.height().max(badge.1) } else { name.height() + inset * 2.0 + badge.1 };

@@ -47,12 +47,13 @@ impl Page for Settings {
         stack.title(terms::settings(), room);
 
         let language = catalog::language_label(settings.language.as_deref());
-        let mut rows =
-            vec![Row::new(MODEL, say::settings::model()).value(settings.model.name).opens(Act::Open(PageName::Models))];
+        let mut rows = vec![
+            Row::new(MODEL, say::settings::model()).value(settings.model.label()).opens(Act::Open(PageName::Models)),
+        ];
         // 고를 모델이 없으면 두지 않는다.
         if !state.second_choices().is_empty() {
             let second =
-                state.second_model().map_or(say::settings::no_second().to_owned(), |model| model.name.to_owned());
+                state.second_model().map_or(say::settings::no_second().to_owned(), |model| model.label().to_owned());
             let row = Row::new(SECOND, terms::second_pass()).value(second).opens(Act::Show(Window::Second));
             let note = state.second.note();
             rows.push(if note.is_empty() { row } else { row.detail(note) });
