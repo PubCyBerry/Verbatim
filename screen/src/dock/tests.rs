@@ -157,6 +157,18 @@ fn the_press_that_started_does_not_reach_done_or_discard() {
 }
 
 #[test]
+fn the_microphone_does_not_feel_started_while_earlier_words_wait_for_the_model() {
+    let mut rig = Rig::new(SHAPE);
+    rig.state.engine = Engine::Loading { model: catalog::DEFAULT, checking: false };
+    (rig.state.held, rig.state.by) = (true, Source::Keyboard);
+    rig.tell(0);
+    let mic = rig.at("받아쓰기 시작");
+    rig.touch(TouchKind::Down, mic, 1000);
+    // 까닭은 거절하는 쪽이 알린다.
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Start { resume: false })]);
+}
+
+#[test]
 fn a_long_press_listens_only_while_it_is_held() {
     for (kind, held, stops) in [(TouchKind::Up, 399, false), (TouchKind::Up, 400, true), (TouchKind::Cancel, 50, true)]
     {

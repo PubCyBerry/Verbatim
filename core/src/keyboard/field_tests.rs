@@ -1185,7 +1185,7 @@ impl Keyboard {
                 self.typing.adopt(&self.composing, around);
                 self.stale = false;
             }
-        } else if new || !silent && self.typing.put_hand_first(segment.id) {
+        } else if new && !self.typing.is_held_for(segment.id) || !silent && self.typing.put_hand_first(segment.id) {
             self.finish_hand();
         }
         if !silent && !self.stale && self.typing.needs_look() {
@@ -4440,4 +4440,54 @@ fn typed_letters_stay_when_the_app_is_stuck_while_speech_is_taken_back() {
         }
     }
     assert!(lost.is_empty(), "{} {lost:#?}", lost.len());
+}
+
+/// 모델이 열리기 전에 말하고 손으로 글자를 치면, 말한 글이 친 글자의 앞에 들어간다. 그 뒤에 한 말은 친 글자의 뒤에 들어간다.
+#[test]
+fn words_said_before_the_model_opened_go_before_letters_typed_meanwhile() {
+    let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs, App::Blind] {
+        for composes in [false, true] {
+            for said in [&["가방 사기."][..], &["가방 사기.", "나무 심기."], &[]] {
+                let mut keyboard = Keyboard::new(app, FIELD, false, ("메모 ", ""));
+                keyboard.start();
+                keyboard.typing.hold(1000);
+                keyboard.hand("퓀", Hand::Commit);
+                // 글이 바뀔 때마다 입력란을 다시 여는 앱에서는 자판이 처음부터 다시 조합한다.
+                let goes_on = app != App::Restless;
+                if goes_on {
+                    keyboard.hand("ㅍ", Hand::Compose);
+                }
+                for (id, text) in (0..).zip(said) {
+                    keyboard.next = id + 1;
+                    keyboard.hear(&segment(id, SegmentState::Listening, ""));
+                    keyboard.hear(&segment(id, SegmentState::Queued, ""));
+                    // 말한 글이 들어와도 조합하던 글자는 이어진다.
+                    if goes_on {
+                        keyboard.hand("퓁", Hand::Compose);
+                    }
+                    keyboard.hear(&segment(id, SegmentState::Done, text));
+                    keyboard.wait(50);
+                }
+                keyboard.hand("퓁", if composes { Hand::Compose } else { Hand::Commit });
+                let edits = keyboard.typing.let_in();
+                keyboard.write(edits);
+                assert!(!keyboard.typing.speaks(), "{app:?} {composes} {said:?}");
+                keyboard.next = 1000;
+                keyboard.hear(&segment(1000, SegmentState::Done, "다리 건너기."));
+                keyboard.wait(5000);
+                let text = keyboard.input.text();
+                let order = ["메모", "가방 사기", "나무 심기", "퓀퓁", "다리 건너기"];
+                let order = order.iter().filter(|word| {
+                    !word.contains(' ') || said.iter().any(|said| said.contains(*word)) || word.starts_with("다리")
+                });
+                let places: Vec<_> = order.map(|word| text.find(word)).collect();
+                assert!(
+                    places.is_sorted() && places.iter().all(Option::is_some),
+                    "{app:?} {composes} {said:?}: {text:?}"
+                );
+                assert_eq!(text.matches('퓁').count(), 1, "{app:?} {composes} {said:?}: {text:?}");
+            }
+        }
+    }
 }

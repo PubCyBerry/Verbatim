@@ -2882,6 +2882,10 @@ impl Scene {
             self.refuse(Target::Mic, now);
             return self.ask(format!("{reason}. 눌러서 앱 열기"), now);
         }
+        if let Face::Blocked { reason, .. } = self.face {
+            self.refuse(Target::Mic, now);
+            return self.tell(reason.to_owned(), now);
+        }
         if self.is_muted() {
             return self.refuse(Target::Mic, now);
         }
