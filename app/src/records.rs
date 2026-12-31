@@ -271,6 +271,13 @@ impl Records {
                 let _ = self.settle_rest(id);
             }
         }
+        self.settle_sounds(whole);
+        let taped = self.taped();
+        self.kept.iter_mut().for_each(|(id, kept)| kept.summary.taped = taped.contains(id));
+    }
+
+    /// 짝이 되는 글이 없는 소리를 지우고, 옮기다 만 소리를 제자리에 둔다.
+    fn settle_sounds(&mut self, whole: bool) {
         let Some(changed) = self.reading.take().filter(|_| whole) else { return };
         let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten();
         for name in folders.filter_map(|folder| folder.file_name().into_string().ok()) {
@@ -410,7 +417,11 @@ impl Records {
 
     /// 기록 `id`의 소리만 지운다.
     fn drop_sound(&mut self, id: u64) -> io::Result<()> {
-        self.remove_sound(&self.sound(id))
+        self.remove_sound(&self.sound(id))?;
+        if let Some(kept) = self.kept.get_mut(&id) {
+            kept.summary.taped = false;
+        }
+        Ok(())
     }
 
     /// 이 기록의 파일을 이번 실행에서 바꿨다.
@@ -420,12 +431,10 @@ impl Records {
 
     /// 새것부터 차례로.
     pub fn summaries(&self) -> Vec<Summary> {
-        let taped = self.taped();
-        let summary = |(id, kept): (&u64, &Kept)| Summary { taped: taped.contains(id), ..kept.summary.clone() };
-        self.kept.iter().rev().map(summary).collect()
+        self.kept.values().rev().map(|kept| kept.summary.clone()).collect()
     }
 
-    /// 녹음이 있는 기록. 기록마다 [`Self::tape_ms`]를 부르면 함께 쓰는 녹음을 찾느라 폴더를 되풀이해 훑으므로 한 번만 훑는다.
+    /// 녹음이 있는 기록. 폴더를 모두 훑으므로 앱을 켤 때 한 번만 부르고, 그 뒤에는 목록에 넣거나 녹음을 지울 때 그 기록만 고친다.
     fn taped(&self) -> HashSet<u64> {
         let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten().map(|entry| entry.path());
         let folders: Vec<_> =
@@ -544,7 +553,10 @@ impl Records {
     }
 
     fn keep(&mut self, record: &Record) {
-        self.kept.insert(record.id, Kept::of(record));
+        let mut kept = Kept::of(record);
+        // 부르는 쪽이 길이를 채우지 않은 기록도 있어 파일을 본다.
+        kept.summary.taped = self.tape_ms(record.id) > 0;
+        self.kept.insert(record.id, kept);
     }
 
     /// `edit`로 바꿔 저장한 기록을 돌려준다. 목록에 없는 기록이면 `None`.
@@ -940,8 +952,11 @@ mod tests {
         assert_eq!(records.tape_ms(1), 300);
         records.cut_tape(1, 1600).unwrap();
         assert_eq!(records.tape_ms(1), 100);
+        let taped = |records: &Records| records.summaries().iter().map(|s| s.taped).collect::<Vec<_>>();
+        records.save(&record(1, &["글"])).unwrap();
+        assert_eq!(taped(&records), [true]);
         records.cut_tape(1, 0).unwrap();
-        assert_eq!((records.tape_ms(1), records.tape(1)), (0, None));
+        assert_eq!((records.tape_ms(1), records.tape(1), taped(&records)), (0, None, vec![false]));
         assert!(names(dir.path())[1].is_empty());
     }
 
@@ -1052,6 +1067,8 @@ mod tests {
                 for (id, group) in &kept {
                     assert_eq!(records.tape_ms(*id), 100 * group, "{seed} {log:?} {id}");
                 }
+                let listed: HashSet<u64> = records.summaries().iter().filter(|s| s.taped).map(|s| s.id).collect();
+                assert_eq!(listed, kept.iter().map(|(id, _)| *id).collect(), "{seed} {log:?}");
                 let mut groups: Vec<u64> = kept.iter().chain(&trash).map(|(_, group)| *group).collect();
                 groups.sort_unstable();
                 groups.dedup();
