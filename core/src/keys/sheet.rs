@@ -27,6 +27,15 @@ pub enum Standing {
     Changed,
 }
 
+/// 조합 중인 글과, 그 앞의 확정된 글. 나머지는 [`Sheet`]의 것과 같다.
+#[derive(Clone, Debug)]
+pub struct Carried {
+    composer: Composer,
+    before: String,
+    parted: bool,
+    joined: usize,
+}
+
 #[derive(Debug)]
 pub struct Sheet {
     /// 커서 앞의 확정된 글.
@@ -39,8 +48,8 @@ pub struct Sheet {
     joined: usize,
     /// 마지막 글쇠가 앞의 글자를 확정하고 새 글자를 조합했는지 여부. 입력란에는 둘로 나눠 보낸다.
     parted: bool,
-    /// 입력란이 다시 열렸는데 읽지 못해 놓아 둔 조합과, 그 앞의 글, `parted`, `joined`. 앱이 잇달아 다시 열면 첫 번째에는 읽지 못한다.
-    aside: Option<(Composer, String, bool, usize)>,
+    /// 입력란이 다시 열렸는데 읽지 못해 놓아 둔 조합. 앱이 잇달아 다시 열면 첫 번째에는 읽지 못한다.
+    aside: Option<Carried>,
     /// 커서의 위치. 고른 글이 있으면 그 시작이다. 알 수 없으면 `None`.
     at: Option<i32>,
     /// 글을 골랐는지 여부.
@@ -101,13 +110,28 @@ impl Sheet {
     /// 다시 열린 입력란을 읽지 못했다. 글쇠를 누르기 전에 또 열리면 이어 갈 수 있게 조합을 놓아 둔다.
     pub fn put_aside(&mut self) {
         if !self.underlined().is_empty() {
-            self.aside = Some((self.composer, self.before.clone(), self.parted, self.joined));
+            self.aside = self.carry();
         }
+    }
+
+    /// 조합 중인 글을 다른 자판에서 이어 갈 수 있게 떼어 낸 것. 조합하는 글이 없으면 놓아 둔 것이고, 그것도 없으면 `None`이다.
+    pub fn carry(&self) -> Option<Carried> {
+        if self.underlined().is_empty() {
+            return self.aside.clone();
+        }
+        let (composer, before) = (self.composer, self.before.clone());
+        Some(Carried { composer, before, parted: self.parted, joined: self.joined })
+    }
+
+    /// [`Self::carry`]로 떼어 낸 조합을 놓아 둔다. 입력란의 글을 확인한 뒤 [`Self::take_up`]으로 든다.
+    pub fn take_over(&mut self, carried: Carried) {
+        self.joins |= carried.joined > 0;
+        self.aside = Some(carried);
     }
 
     /// 놓아 둔 조합이 있으면 다시 든다.
     pub fn take_up(&mut self) {
-        if let Some((composer, before, parted, joined)) = self.aside.take() {
+        if let Some(Carried { composer, before, parted, joined }) = self.aside.take() {
             (self.composer, self.before, self.parted, self.joined) = (composer, before, parted, joined);
         }
     }

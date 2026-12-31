@@ -390,3 +390,66 @@ fn a_very_long_word_is_kept_after_the_field_is_reopened() {
         assert_eq!(keyboard.input.text(), "가나다라".repeat(12), "{app:?}");
     }
 }
+
+/// 화면을 돌리거나 접고 펴서 입력란이 닫혔다가 새로 열린다. `renews`면 키보드의 화면도 새로 만들어 자판이 처음부터 시작한다. 앱이 화면을 다시 만드는
+/// 사이에 보낸 것은 옛 입력란으로 가므로, 조합을 끝낸 것이 앱에 닿지 않아 밑줄이 남을 수 있다(`reaches`).
+fn fold(keyboard: &mut Keyboard, renews: bool, reaches: bool) {
+    let carried = keyboard.keys.as_ref().unwrap().carry();
+    let underlined = keyboard.input.underlined.clone();
+    act(keyboard, |keys| keys.finish().to_vec());
+    if !reaches {
+        keyboard.input.underlined = underlined;
+    }
+    if renews {
+        let mut keys = Keys::new(Memory::default());
+        keys.set_cheonjiin(keyboard.keys.as_ref().unwrap().board().narrow);
+        keyboard.keys = Some(keys);
+        keyboard.resuming = Resuming::default();
+    }
+    let before = keyboard.input.near();
+    let keys = keyboard.keys.as_mut().unwrap();
+    if let Some(carried) = carried {
+        keys.take_over(carried);
+    }
+    let resumed = done(keyboard.resuming.resume(&mut keyboard.input, keys, before.as_deref()));
+    keyboard.composing = if resumed { keys.composed().to_string() } else { String::new() };
+    let at = keyboard.input.place(keyboard.input.cursor);
+    if resumed {
+        keys.hold_on();
+    }
+    keys.open(editor(), &before.unwrap_or_default(), Cursor { start: at, end: at, composed: -1 });
+}
+
+#[test]
+fn a_letter_goes_on_after_the_phone_is_folded() {
+    let words = WORDS.into_iter().chain([("ㄴㅏㄹㅏㄹㅏ", "나라라")]);
+    for (keys, word) in words {
+        for (before, at) in
+            ["", "앞말 "].into_iter().flat_map(|before| (0..keys.chars().count()).map(move |at| (before, at)))
+        {
+            for (renews, reaches) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut keyboard = typist(App::Plain, (before, "뒤"), false);
+                let text = write(&mut keyboard, keys, at, |keyboard| fold(keyboard, renews, reaches));
+                assert_eq!(text, format!("{before}{word}뒤"), "{keys} at={at} renews={renews} reaches={reaches}");
+            }
+        }
+    }
+}
+
+/// 접는 사이에 앱이 글을 바꿨으면 이어 가지 않는다. 앱의 글은 덮이지 않는다.
+#[test]
+fn another_text_is_not_composed_over_after_folding() {
+    for (text, renews) in ["", "자동 완성", "앞말", "나날"].into_iter().flat_map(|text| [(text, false), (text, true)])
+    {
+        let mut keyboard = typist(App::Plain, ("앞말 ", ""), false);
+        let put = write(&mut keyboard, "ㄴㅏㄹㅏ", 2, |keyboard| {
+            let carried = keyboard.keys.as_ref().unwrap().carry();
+            assert!(carried.is_some());
+            keyboard.input.text = text.chars().collect();
+            keyboard.input.cursor = text.chars().count();
+            keyboard.input.underlined = None;
+            fold(keyboard, renews, true);
+        });
+        assert_eq!(put, format!("{text}ㅏ"), "{renews}");
+    }
+}

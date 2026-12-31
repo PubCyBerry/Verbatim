@@ -57,7 +57,7 @@ use verbatim_core::{
         trail::{self, Sent, Trail},
         watching::Watching,
     },
-    keys::{Action, Cursor, Editor, Gestures, Hangul, Standing, Swiped},
+    keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Standing, Swiped},
     lessons::Change as WordChange,
     phrases::{self, Phrase},
     polish,
@@ -224,6 +224,8 @@ struct Keyboard {
     composing: String,
     /// 입력란이 다시 열렸을 때 조합을 이어 가는 일.
     resuming: Resuming,
+    /// 키보드가 닫히거나 화면을 새로 만들 때 조합하던 글. 화면을 돌리거나 접고 펴면 앱이 곧 같은 입력란을 새로 연다.
+    carried: Option<Carry>,
     /// 손으로 치거나 커서를 옮겨서, 받아쓴 글을 이을 자리를 다시 읽어야 하는지 여부.
     stale: bool,
     /// 화면의 방향이나 모드가 바뀌어 새로 만들었고, 아직 입력란을 다시 읽지 않았는지 여부.
@@ -274,6 +276,22 @@ enum Again {
     Wanted,
     /// 이 번호의 답을 기다린다.
     Running(u64),
+}
+
+/// 닫힌 입력란에서 조합하던 글.
+struct Carry {
+    composition: Carried,
+    site: Site,
+    hint: String,
+    /// 닫힌 시각.
+    at: u64,
+}
+
+impl Carry {
+    /// `now`에 열린 입력란이 닫힌 것과 같을 수 있는지 여부. 같은지는 커서 앞의 글로 마저 가린다.
+    fn fits(&self, site: &Site, hint: &str, now: u64) -> bool {
+        now.saturating_sub(self.at) < HELD && self.site == *site && self.hint == hint
+    }
 }
 
 /// 확정했지만 아직 등록한 글로 바꾸지 못한, 부르는 말.
@@ -658,6 +676,7 @@ impl Keyboard {
             selected: None,
             composing: String::new(),
             resuming: Resuming::default(),
+            carried: None,
             stale: false,
             renewed: false,
             first: false,
@@ -676,6 +695,7 @@ impl Keyboard {
 
     /// 화면의 방향이나 모드가 바뀌기 전의 키보드를 이어받는다. 받아쓰던 글은 같은 입력란에 이어 넣는다.
     fn succeed(&mut self, env: &mut JNIEnv, mut last: Self) -> JniResult<()> {
+        self.carried = last.carried.take();
         self.scene.set_face(last.scene.face().clone(), 0);
         self.caution = last.caution.hand_over(&mut last.scene);
         self.scene.take_after(&last.scene, uptime());
@@ -2679,6 +2699,14 @@ impl Keyboard {
         self.scene.set_landing(landing && !self.stale && !self.ours, uptime());
     }
 
+    /// 조합하는 글이 있으면 떼어 둔다. 비밀번호처럼 남기면 안 되는 글은 두지 않는다.
+    fn carry(&mut self) {
+        if let Some(composition) = self.scene.keys().carry().filter(|_| !self.field.secret) {
+            let (site, hint) = (self.site.clone(), self.hint.clone());
+            self.carried = Some(Carry { composition, site, hint, at: uptime() });
+        }
+    }
+
     /// 손으로 조합하던 글을 확정한다. 그대로 두면 말한 글이 그 글을 덮는다.
     fn finish_hand(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         for action in self.scene.keys().finish().to_vec() {
@@ -3411,9 +3439,14 @@ impl Keyboard {
         // 말한 글과 함께 넣지 않고 붙들어 둔 글자는 입력란에 없다. 없어진 것으로 보고 다시 넣지 않는다.
         let withheld = typing.as_ref().is_some_and(Typing::withholds);
         // 웹에서는 다른 칸으로 옮겨도 다시 연 것으로 알리므로 안내 글도 본다.
-        let resumes = again && stays && !strange && !spoken && !withheld && self.left.is_none();
+        // 화면을 돌리거나 접고 펴면 새 입력란이 열린다. 방금 닫힌 것과 종류와 안내 글이 같으면 글을 읽어 보고 이어 간다.
+        let carried = self.carried.take().filter(|carried| carried.fits(&self.site, &self.hint, uptime()));
+        let returns = again && stays || carried.is_some();
+        let resumes = returns && !strange && !spoken && !withheld && self.left.is_none();
         if !resumes {
             self.scene.keys().leave_aside();
+        } else if let Some(carried) = carried.as_ref().filter(|_| self.scene.keys().composed().is_empty()) {
+            self.scene.keys().take_over(carried.composition.clone());
         }
         if again && !resumes {
             self.resuming.let_go();
@@ -3424,7 +3457,10 @@ impl Keyboard {
                 (None, false)
             })
         });
-        if let Some((_, true)) = &early {
+        // 앱이 아직 답하지 못하면 또 열릴 때 이어 간다.
+        self.carried = carried.filter(|_| matches!(early, Some((None, false))));
+        let resumed = matches!(early, Some((_, true)));
+        if resumed {
             self.composing = self.scene.keys().composed().to_string();
         } else if again && (!stays || !spoken) {
             // 칸을 다시 열면서 밑줄을 풀지 않는 앱이 있다. 자판은 처음부터 다시 조합하므로, 두면 다음에 친 글자가 그 글자를 덮는다. 말한 글과
@@ -3588,7 +3624,7 @@ impl Keyboard {
             self.scene.move_on();
         }
         self.scene.set_grounded(self.ours);
-        if again && stays {
+        if again && stays || resumed {
             self.scene.keys().hold_on();
         }
         self.scene.open(editor, &before, cursor, enter, voice);
@@ -3998,6 +4034,8 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject) -> JniResult<JObject<'a>>
     let mut last = KEYBOARD.take();
     revive::stumble("create");
     if let Some(last) = &mut last {
+        // 확정하면 이어서 조합할 수 없으므로 먼저 떼어 둔다.
+        last.carry();
         // 조합하던 글을 확정해 두지 않으면 새 키보드가 처음 조합하는 글이 그 글을 덮는다. 마지막 낱말도 이때 배운다.
         if let Err(e) = last.finish_hand(env) {
             error!("Verbatim", "keyboard: {}", describe(env, e));
@@ -4452,6 +4490,9 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         let [near, far, space] = keyboard.scene.hand_measures();
         info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
         keyboard.forget_sending();
+        if turning {
+            keyboard.carry();
+        }
         let ended = if waits || parting.is_some() { Ok(()) } else { keyboard.finish(env) };
         let finished = keyboard.finish_hand(env).and(ended);
         keyboard.trail.open(-1);

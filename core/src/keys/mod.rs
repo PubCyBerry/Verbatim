@@ -31,7 +31,7 @@ pub use gesture::{Gestures, Grip, Pace, Switch};
 pub(crate) use hangul::strokes;
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};
 pub use memory::{Memory, Shared};
-pub use sheet::Standing;
+pub use sheet::{Carried, Standing};
 
 use crate::dictionary::Entry;
 use aim::Sample;
@@ -394,6 +394,16 @@ impl Keys {
     /// [`Self::put_aside`]로 놓아 둔 조합이 있으면 다시 든다.
     pub fn take_up(&mut self) {
         self.sheet.take_up();
+    }
+
+    /// 입력란이 닫히거나 키보드의 화면을 새로 만들어 조합을 잃기 전에 떼어 둔다. 같은 입력란이 곧 다시 열리면 [`Self::take_over`]로 이어 간다.
+    pub fn carry(&self) -> Option<Carried> {
+        self.sheet.carry()
+    }
+
+    /// 떼어 둔 조합을 놓아 둔다. [`Resuming::resume`](crate::keyboard::resuming::Resuming::resume)이 입력란의 글을 확인하고 이어 간다.
+    pub fn take_over(&mut self, carried: Carried) {
+        self.sheet.take_over(carried);
     }
 
     /// 다른 입력란이 열렸다. 놓아 둔 조합을 버린다.
