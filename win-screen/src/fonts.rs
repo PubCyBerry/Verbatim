@@ -19,6 +19,21 @@ const ENDLESS: f32 = 1.0e6;
 /// 글이 버튼의 가운데보다 아래에 놓인다.
 const MIDDLE: f32 = (0.928 - 0.244) / 2.0;
 
+/// 이 PC에서 쓸 글꼴. Noto Sans KR은 굵기가 이어져 있어 휴대폰의 글과 인상이 같다. 없으면 어느 Windows에나 있는 맑은 고딕을 쓴다.
+pub fn family() -> Result<&'static str> {
+    let mut found = BOOL::default();
+    // SAFETY: 적을 자리는 부르는 동안 살아 있고, 받은 것은 참조를 세는 COM 객체다.
+    unsafe {
+        let factory: IDWriteFactory2 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let mut fonts = None;
+        factory.cast::<IDWriteFactory>()?.GetSystemFontCollection(&mut fonts, false)?;
+        if let Some(fonts) = fonts {
+            fonts.FindFamilyName(w!("Noto Sans KR"), &mut 0, &mut found)?;
+        }
+    }
+    Ok(if found.as_bool() { "Noto Sans KR" } else { "Malgun Gothic" })
+}
+
 struct Font {
     format: IDWriteTextFormat,
     typography: IDWriteTypography,

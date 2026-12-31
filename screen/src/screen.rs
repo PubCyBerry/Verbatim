@@ -724,6 +724,23 @@ impl Screen {
         self.board_mut(place).is_some_and(|board| board.scroll.goes(by, now) && board.scroll.glide(by, now))
     }
 
+    /// 마우스 휠을 굴렸다. `by`는 내용이 올라가는 거리(px)다.
+    pub fn wheel(&mut self, by: f32, now: Time) {
+        self.touched = now;
+        // 누른 채로 굴리면 손가락으로 미는 것과 겹친다.
+        if self.finger.as_ref().is_some_and(|finger| finger.doing != Doing::Nothing) {
+            self.cancel_touch(now);
+        }
+        let (place, still) = (self.scrolls(), self.shape.reduced);
+        if let Some(board) = self.board_mut(place) {
+            if still {
+                board.scroll.jump(board.scroll.at(now) + by);
+            } else {
+                board.scroll.wheel(by, now);
+            }
+        }
+    }
+
     /// 글을 고르는 동안 `velocity`(px/s)로 계속 민다. 0이면 선다.
     pub fn drift(&mut self, velocity: f32, now: Time) {
         let place = self.scrolls();

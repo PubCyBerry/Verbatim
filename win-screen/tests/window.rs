@@ -1,0 +1,247 @@
+//! 창을 실제로 띄우는 시험. 화면을 쓰는 사람이 없는 GitHub Actions의 Windows에서만 실행한다. 쓰고 있는 PC에서 창이 뜨지 않게
+//! `GITHUB_ACTIONS`가 없으면 실패한다.
+#![cfg(windows)]
+
+use std::{
+    env,
+    sync::{Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use verbatim_core::ipc::Command;
+use verbatim_screen::{
+    Calendar,
+    sample::{App, Case},
+};
+use verbatim_win_screen::{Host, Window, WindowsCalendar};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+        },
+        System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
+            Threading::GetCurrentProcess,
+        },
+        UI::WindowsAndMessaging::{
+            FindWindowW, GetClientRect, PostMessageW, SetWindowPos, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MOUSEWHEEL,
+        },
+    },
+    core::HSTRING,
+};
+
+/// 창의 이름으로 찾으므로 한 번에 하나만 연다.
+static ONE: Mutex<()> = Mutex::new(());
+const TITLE: &str = "Verbatim test";
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Told {
+    asked: mpsc::Sender<Command>,
+    closed: mpsc::Sender<()>,
+}
+
+impl Host for Told {
+    fn ask(&self, command: Command) {
+        let _ = self.asked.send(command);
+    }
+
+    fn copy(&self, _: String) {}
+
+    fn closed(&self) {
+        let _ = self.closed.send(());
+    }
+}
+
+/// 열린 창과 앱을 흉내 내는 것.
+struct Shown {
+    window: Window,
+    app: App,
+    asked: mpsc::Receiver<Command>,
+    closed: mpsc::Receiver<()>,
+    handle: HWND,
+}
+
+impl Shown {
+    fn open() -> Self {
+        assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test shows a window, so it runs only in CI");
+        let (asked_in, asked) = mpsc::channel();
+        let (closed_in, closed) = mpsc::channel();
+        let window = Window::open(TITLE, Told { asked: asked_in, closed: closed_in });
+        let app = App::new(Case::Usual, WindowsCalendar.now());
+        app.start().into_iter().for_each(|event| window.send(event));
+        window.show();
+        let handle = until(|| unsafe { FindWindowW(None, &HSTRING::from(TITLE)).ok() });
+        let shown = Self { window, app, asked, closed, handle };
+        shown.settle();
+        shown
+    }
+
+    /// 화면이 앱에 시킨 일에 답한다.
+    fn answer(&mut self) -> Vec<Command> {
+        let asked: Vec<Command> = self.asked.try_iter().collect();
+        for command in &asked {
+            let events = self.app.ask(command.clone(), WindowsCalendar.now());
+            events.into_iter().for_each(|event| self.window.send(event));
+        }
+        asked
+    }
+
+    fn size(&self) -> (i32, i32) {
+        let mut room = RECT::default();
+        unsafe { GetClientRect(self.handle, &mut room).unwrap() };
+        (room.right, room.bottom)
+    }
+
+    /// 화면에 실제로 보이는 창의 안쪽. 점마다 파랑, 초록, 빨강, 빈칸의 차례다.
+    fn seen(&self) -> Vec<u8> {
+        let (width, height) = self.size();
+        let mut from = POINT::default();
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        unsafe {
+            assert!(ClientToScreen(self.handle, &mut from).as_bool());
+            let screen = GetDC(None);
+            let (paper, sheet) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, width, height));
+            let before = SelectObject(paper, sheet.into());
+            BitBlt(paper, 0, 0, width, height, Some(screen), from.x, from.y, SRCCOPY).unwrap();
+            SelectObject(paper, before);
+            let mut kind = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let place = Some(pixels.as_mut_ptr().cast());
+            GetDIBits(paper, sheet, 0, height as u32, place, &mut kind, DIB_RGB_COLORS);
+            let _ = DeleteObject(sheet.into());
+            let _ = DeleteDC(paper);
+            ReleaseDC(None, screen);
+        }
+        pixels
+    }
+
+    /// 움직임이 끝나 두 번 이어서 같은 그림이 보일 때까지 기다린다.
+    fn settle(&self) -> Vec<u8> {
+        let mut last = self.seen();
+        until(|| {
+            thread::sleep(Duration::from_millis(400));
+            let now = self.seen();
+            let same = now == last;
+            last = now;
+            same.then_some(())
+        });
+        last
+    }
+
+    fn post(&self, message: u32, first: usize, (x, y): (i32, i32)) {
+        let place = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
+        unsafe { PostMessageW(Some(self.handle), message, WPARAM(first), place).unwrap() };
+    }
+
+    fn click(&self, at: (i32, i32)) {
+        self.post(WM_LBUTTONDOWN, 1, at);
+        self.post(WM_LBUTTONUP, 0, at);
+    }
+
+    fn close(self) {
+        self.window.close();
+        self.closed.recv_timeout(PATIENCE).expect("the window closes");
+    }
+}
+
+fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(Instant::now() < end, "it took too long");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 두 그림에서 다른 점의 비율.
+fn changed(a: &[u8], b: &[u8]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let different = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    different as f32 * 4.0 / a.len() as f32
+}
+
+/// 이 프로세스만 쓰는 메모리(MB).
+fn memory() -> f32 {
+    let mut count = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    unsafe {
+        let place: *mut PROCESS_MEMORY_COUNTERS = (&raw mut count).cast();
+        GetProcessMemoryInfo(GetCurrentProcess(), place, size).unwrap();
+    }
+    count.PrivateUsage as f32 / 1_048_576.0
+}
+
+#[test]
+#[ignore = "shows a window"]
+fn the_wheel_scrolls_and_a_click_opens_a_page() {
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut shown = Shown::open();
+    let (width, height) = shown.size();
+    println!("client {width} x {height}");
+    let home = shown.settle();
+    let colors: std::collections::HashSet<&[u8]> = home.chunks(4).collect();
+    assert!(colors.len() > 20, "the window is blank: {} colors", colors.len());
+
+    // 아래 막대의 두 번째 버튼. 막대는 가운데에 있고 폭이 480 dp다.
+    let density = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shown.handle) } as f32 / 96.0;
+    let middle = (width as f32 / 2.0, height as f32 - 50.0 * density);
+    shown.click(((middle.0 - 100.0 * density) as i32, middle.1 as i32));
+    let list = shown.settle();
+    println!("home to list {}", changed(&home, &list));
+    assert!(changed(&home, &list) > 0.01, "the click changed nothing");
+
+    shown.post(WM_MOUSEWHEEL, (-120_i16 as u16 as usize) << 16, (0, 0));
+    let scrolled = shown.settle();
+    assert!(changed(&list, &scrolled) > 0.01, "the wheel changed nothing");
+    shown.post(WM_MOUSEWHEEL, (120_usize) << 16, (0, 0));
+    assert!(changed(&list, &shown.settle()) < 0.001, "the wheel did not come back");
+
+    // Esc는 앞 페이지로 간다.
+    shown.post(WM_KEYDOWN, 0x1b, (0, 0));
+    assert!(changed(&home, &shown.settle()) < 0.02, "Esc did not go home");
+    shown.answer();
+
+    unsafe {
+        let still = windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+        SetWindowPos(shown.handle, None, 0, 0, 600, 700, still).unwrap();
+    }
+    until(|| (shown.size().0 < width).then_some(()));
+    let small = shown.settle();
+    let colors: std::collections::HashSet<&[u8]> = small.chunks(4).collect();
+    assert!(colors.len() > 20, "the resized window is blank");
+    shown.close();
+}
+
+#[test]
+#[ignore = "shows a window"]
+fn closing_the_window_gives_its_memory_back() {
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 처음 열 때 읽은 DLL과 글꼴은 남는다.
+    Shown::open().close();
+    let before = memory();
+    let mut most = 0.0_f32;
+    for _ in 0..4 {
+        let shown = Shown::open();
+        most = most.max(memory());
+        shown.close();
+    }
+    thread::sleep(Duration::from_secs(1));
+    let after = memory();
+    println!("before {before:.1} MB, open {most:.1} MB, after {after:.1} MB");
+    assert!(after - before < 8.0, "{before} MB became {after} MB");
+}
