@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn every_value_is_written_in_every_language() {
         type Said = (&'static [&'static str], fn() -> String);
-        let all: [Said; 17] = [
+        let all: [Said; 30] = [
             (&["1.5"], || common::decimal_seconds(1.5)),
             (&["7"], || common::seconds(7)),
             (&["7"], || common::minutes(7)),
@@ -274,6 +274,19 @@ mod tests {
             (&["38"], || common::transcribing_file(38)),
             (&["1"], || fixing::tidying_undone_but(1)),
             (&["7"], || fixing::tidying_undone_but(7)),
+            (&["Nano"], || home::welcome_note("Nano")),
+            (&["38%"], || home::dividing_at(38)),
+            (&["38%"], || home::writing_at(38)),
+            (&["1.5 s"], || home::loaded_in("1.5 s")),
+            (&["12 MB"], || home::memory_used("12 MB")),
+            (&["7"], || home::up_to(7)),
+            (&["NPU"], || home::time_on("NPU")),
+            (&["12 MB"], || home::download_size("12 MB")),
+            (&["12 MB"], || home::resume_size("12 MB")),
+            (&["12 MB"], || home::delete_size("12 MB")),
+            (&["3/7"], || home::right(3, 7)),
+            (&["0.15"], || settings::hold_time(150)),
+            (&["7"], || settings::buzz_level(7)),
         ];
         for (values, say) in all {
             for locale in Locale::ALL {

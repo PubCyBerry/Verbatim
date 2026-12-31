@@ -5,6 +5,7 @@ use verbatim_core::{
     device::Device,
     fmt,
     ipc::Command,
+    say::{self, terms},
     settings::Change,
     state::{FileState, NpuState, State},
 };
@@ -40,18 +41,18 @@ pub fn in_use(state: &State, model: Model) -> bool {
 
 /// 고를 때 비교하는 값.
 pub fn specs(state: &State, model: Model) -> Vec<Fact> {
-    let size = Fact::new("용량", state.storage_text(model));
+    let size = Fact::new(say::home::size(), state.storage_text(model));
     if model.writer.is_some() {
         return vec![size];
     }
     if model.is_diarizer() {
-        return vec![Fact::new("구분하는 화자", format!("{DIARIZER_MAX_SPEAKERS}명까지")), size];
+        return vec![Fact::new(say::home::told_apart(), say::home::up_to(DIARIZER_MAX_SPEAKERS)), size];
     }
     let device = device_of(state, model);
-    let seconds = model.seconds_per_minute.map(|seconds| format!("{:.1}초", seconds.on(device)));
+    let seconds = model.seconds_per_minute.map(|seconds| say::common::decimal_seconds(seconds.on(device).into()));
     vec![
-        Fact::new(format!("{} 전사 시간", device.label()), seconds.unwrap_or_else(|| "재지 않음".to_owned())),
-        Fact::new("글자 오류율", format!("{:.2}%", model.error_rate)),
+        Fact::new(say::home::time_on(device.label()), seconds.unwrap_or_else(|| say::home::not_measured().to_owned())),
+        Fact::new(say::home::error_rate(), format!("{:.2}%", model.error_rate)),
         size,
     ]
 }
@@ -59,8 +60,8 @@ pub fn specs(state: &State, model: Model) -> Vec<Fact> {
 /// 파일을 받는 버튼에 적는 글. 받다 만 파일이 있으면 남은 크기를 적는다.
 pub fn download_label(file: FileState, bytes: u64) -> String {
     match file.partial_bytes {
-        0 => format!("받기 {}", fmt::bytes(bytes)),
-        done => format!("이어 받기 {}", fmt::bytes(bytes.saturating_sub(done))),
+        0 => say::home::download_size(&fmt::bytes(bytes)),
+        done => say::home::resume_size(&fmt::bytes(bytes.saturating_sub(done))),
     }
 }
 
@@ -81,8 +82,9 @@ impl Detail {
     /// 모델의 encoder를 NPU에서 실행하는 파일의 상태와 조작. NPU를 쓰지 않으면 기기에 있는 파일을 지우는 줄만 있다.
     fn npu_rows(&self, state: &State, npu: &NpuSpec) -> Vec<Row> {
         let model = self.model;
-        let delete =
-            |note| Row::new(6, "NPU용 encoder").detail(note).button("지우기", Act::Show(Window::DeleteNpu(model)));
+        let delete = |note| {
+            Row::new(6, terms::npu_encoder()).detail(note).button(terms::delete(), Act::Show(Window::DeleteNpu(model)))
+        };
         let stored = state.npu_file_note(model).map(delete);
         if state.npu.is_none() {
             return stored.into_iter().collect();
@@ -90,8 +92,8 @@ impl Detail {
         let NpuState { file, check, .. } = state.model(model).npu.clone().unwrap_or_default();
         let failure = check.and_then(|check| check.failure).filter(|_| file.installed);
         let failed = failure.map(|reason| {
-            let row = Row::new(1, "NPU 결과 검증 실패").failed(reason);
-            row.button("다시 검증", ask(Command::RecheckNpu(model)))
+            let row = Row::new(1, say::home::npu_failed()).failed(reason);
+            row.button(say::home::check_again(), ask(Command::RecheckNpu(model)))
         });
         match stored {
             Some(stored) => failed.into_iter().chain([stored]).collect(),
@@ -102,15 +104,15 @@ impl Detail {
     /// NPU용 encoder가 없을 때 받게 하는 줄.
     fn missing_npu(&self, file: FileState, npu: &NpuSpec) -> Row {
         let model = self.model;
-        let row = Row::new(1, "NPU용 encoder");
+        let row = Row::new(1, terms::npu_encoder());
         if let Some(transfer) = file.transfer {
-            let row = row.below(transfer).button("취소", ask(Command::CancelNpuDownload(model)));
+            let row = row.below(transfer).button(terms::cancel(), ask(Command::CancelNpuDownload(model)));
             return row.enabled(!transfer.verifying);
         }
         if !npu.can_download() {
             return row.detail(NO_NPU_FILE);
         }
-        let row = row.detail("없어서 CPU로 실행합니다");
+        let row = row.detail(say::home::no_encoder());
         row.button(download_label(file, npu.transfer_bytes()), ask(Command::DownloadNpu(model)))
     }
 
@@ -120,14 +122,15 @@ impl Detail {
             stack.items.extend(self.living.progress(2, transfer, (0.0, stack.y), stack.width, room));
             stack.y += Living::progress_height(transfer, stack.width, room);
             stack.space(16.0, room);
-            let cancel = Button::new(Id::one("cancel"), "받기 취소", ask(Command::CancelDownload(model)));
+            let cancel =
+                Button::new(Id::one("cancel"), say::home::cancel_download(), ask(Command::CancelDownload(model)));
             stack.button(cancel.enabled(!transfer.verifying), room);
         } else if file.installed {
-            let name = if used { "사용 중" } else { "사용하기" };
+            let name = if used { terms::in_use() } else { say::home::use_model() };
             let choose = Button::new(Id::one("choose"), name, Act::Own("choose", 0)).kind(Kind::Primary);
             stack.button(choose.enabled(!used), room);
             stack.space(8.0, room);
-            let delete = Button::new(Id::one("delete"), "지우기", Act::Show(Window::DeleteModel(model)));
+            let delete = Button::new(Id::one("delete"), terms::delete(), Act::Show(Window::DeleteModel(model)));
             stack.button(delete.kind(Kind::Plain), room);
         } else {
             let name = download_label(file, model.size_bytes);
@@ -152,11 +155,11 @@ impl Body for Detail {
             stack.words(Id::one("space"), &note, CAPTION, room.colors.ink_2, room);
             stack.space(16.0, room);
         }
-        let mut facts = vec![Fact::new("파라미터", fmt::params(model.params))];
+        let mut facts = vec![Fact::new(say::home::parameters(), fmt::params(model.params))];
         if model.memory_bytes > 0 {
-            facts.push(Fact::new("메모리", fmt::bytes(model.memory_bytes)));
+            facts.push(Fact::new(say::home::memory(), fmt::bytes(model.memory_bytes)));
         }
-        facts.push(Fact::new("Hugging Face", "모델 카드").opens(ask(Command::OpenUrl(model.card_url()))));
+        facts.push(Fact::new("Hugging Face", say::home::model_card()).opens(ask(Command::OpenUrl(model.card_url()))));
         stack.facts(1, facts, room);
         stack.space(16.0, room);
         let files = state.model(model);
@@ -171,16 +174,24 @@ impl Body for Detail {
         ];
         for (number, name, note, bytes, command) in spare {
             let Some(bytes) = bytes else { continue };
-            let row = Row::new(number, name).detail(note).button(format!("지우기 {}", fmt::bytes(bytes)), ask(command));
+            let row =
+                Row::new(number, name).detail(note).button(say::home::delete_size(&fmt::bytes(bytes)), ask(command));
             stack.block(vec![row], &mut self.living, room);
             stack.space(16.0, room);
         }
         if let Some(writer) = model.writer {
-            let thinks = Row::new(3, "답하기 전에 생각하기").detail(writer.thinking_note());
+            let thinks = Row::new(3, say::home::think_first()).detail(writer.thinking_note());
             stack.block(vec![thinks.switch(state.settings.thinks(model))], &mut self.living, room);
             stack.space(12.0, room);
             let open = ask(Command::OpenUrl(writer.license.url.to_owned()));
-            stack.items.push(link(Id::one("license"), "라이선스 전문", (stack.left, stack.y), CAPTION, open, room));
+            stack.items.push(link(
+                Id::one("license"),
+                say::settings::full_license(),
+                (stack.left, stack.y),
+                CAPTION,
+                open,
+                room,
+            ));
             stack.y += room.metrics(CAPTION).line;
             stack.space(20.0, room);
         }

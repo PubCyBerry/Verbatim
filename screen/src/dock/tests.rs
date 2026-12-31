@@ -293,13 +293,14 @@ fn a_screen_reader_starts_and_finishes_without_a_finger() {
 fn tabs_open_their_pages_and_tell_which_is_open() {
     let mut rig = Rig::new(SHAPE);
     for (i, (page, _, name)) in TABS.into_iter().enumerate().rev() {
-        let tab = rig.screen.nodes().iter().find(|placed| (placed.node.role, &*placed.node.name) == (Role::Tab, name));
+        let tab =
+            rig.screen.nodes().iter().find(|placed| (placed.node.role, &*placed.node.name) == (Role::Tab, name()));
         rig.tap(tab.unwrap().rect.center(), 1000 * (5 - i as u64));
         assert_eq!(rig.screen.page_name(), page);
         rig.frame(1000 * (5 - i as u64) + 900);
         let tabs: Vec<_> = rig.screen.nodes().iter().filter(|placed| placed.node.role == Role::Tab).collect();
         let open: Vec<_> = tabs.iter().filter(|tab| tab.node.on == Some(true)).map(|tab| &tab.node.name).collect();
-        assert_eq!(open, [name]);
+        assert_eq!(open, [name()]);
         assert!(tabs.iter().all(|tab| tab.rect.w >= REACH && tab.rect.h >= REACH));
     }
 }

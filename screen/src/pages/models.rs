@@ -4,6 +4,7 @@ use verbatim_core::tokens::{HAIR, ICON_L, S2, S4, S5, TIGHT};
 use verbatim_core::{
     catalog::{self, Model},
     paint::{Face, Icon, Rect, Style},
+    say::{self, terms},
 };
 
 use crate::{
@@ -24,9 +25,6 @@ const BETWEEN: f32 = S2;
 
 const ICON: f32 = ICON_L;
 
-/// 음성 파일이나 녹음을 받아쓰는 동안 음성 모델의 목록 위에 적는 글.
-const LATER: &str = "모델을 바꾸면 지금 하는 받아쓰기가 끝난 뒤에 바뀝니다";
-
 /// 언어 모델의 묶음이 시작하는 곳.
 pub const WRITERS: Id = Id("section", 2);
 
@@ -38,16 +36,19 @@ pub struct Models {
 impl Page for Models {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        stack.back("모델", room);
+        stack.back(terms::models(), room);
         // 견줄 것이 있어야 한다.
         if compare::models(data).nth(1).is_some() {
-            let row = Row::new(0, "음성 모델 비교").opens(Act::Open(PageName::Compare));
+            let row = Row::new(0, terms::compare_models()).opens(Act::Open(PageName::Compare));
             stack.space(16.0, room);
             stack.block(vec![row], &mut self.living, room);
         }
         let mut number = 0;
-        let groups =
-            [("음성 인식", &catalog::ALL[..]), ("화자 구분", &[catalog::DIARIZER]), ("언어 모델", &catalog::WRITERS)];
+        let groups = [
+            (terms::speech_recognition(), &catalog::ALL[..]),
+            (terms::diarization(), &[catalog::DIARIZER]),
+            (say::home::language_models(), &catalog::WRITERS),
+        ];
         for (group, (title, models)) in (0..).zip(groups) {
             stack.space(32.0, room);
             let (at, color) = ((stack.left, stack.y), room.colors.ink_2);
@@ -56,7 +57,7 @@ impl Page for Models {
             stack.items.push(item);
             // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
             if group == 0 && data.state.importing.is_some() {
-                stack.words(Id::one("later"), LATER, CAPTION, room.colors.ink_2, room);
+                stack.words(Id::one("later"), say::home::model_later(), CAPTION, room.colors.ink_2, room);
             }
             for (i, &model) in models.iter().enumerate() {
                 self.row(model, number, i + 1 < models.len(), data, &mut stack, room);
@@ -64,7 +65,7 @@ impl Page for Models {
             }
         }
         stack.space(16.0, room);
-        let note = "전사 시간은 Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간입니다.";
+        let note = say::home::measured_on();
         stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
         stack.finish(room)
     }
@@ -80,9 +81,10 @@ impl Models {
         let (glyph, between, inset) = (room.dp(ICON), room.dp(BETWEEN), room.dp(TIGHT));
 
         let mut tags = vec![(Words::single(model.quant, CAPTION, room), colors.fill, colors.ink_2)];
-        let recommended = if model == catalog::DEFAULT_WRITER { ", 추천" } else { "" };
+        let recommended =
+            if model == catalog::DEFAULT_WRITER { format!(", {}", say::home::recommended()) } else { String::new() };
         if !recommended.is_empty() {
-            tags.push((Words::single("추천", CAPTION, room), colors.accent_soft, colors.accent));
+            tags.push((Words::single(say::home::recommended(), CAPTION, room), colors.accent_soft, colors.accent));
         }
         // 표지를 모두 나란히 놓은 크기.
         let wide: f32 = tags.iter().map(|(words, ..)| words.width() + between * 2.0).sum();
@@ -129,10 +131,10 @@ impl Models {
             }
         });
         let status = match file {
-            _ if file.transfer.is_some() => "받는 중",
-            _ if used => "사용 중",
-            _ if file.installed => "받음",
-            _ => "받지 않음",
+            _ if file.transfer.is_some() => say::home::downloading(),
+            _ if used => terms::in_use(),
+            _ if file.installed => say::home::downloaded(),
+            _ => say::home::not_downloaded(),
         };
         let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
         let item = Item::new(Id("model", number), rect, look)
@@ -197,7 +199,9 @@ mod tests {
     #[test]
     fn a_file_being_transcribed_puts_off_the_change() {
         let mut state = State::new(Settings::default());
-        let told = |state: &State| shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == LATER);
+        let told = |state: &State| {
+            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == say::home::model_later())
+        };
         assert!(!told(&state));
         state.importing = Some(Importing::default());
         assert!(told(&state));

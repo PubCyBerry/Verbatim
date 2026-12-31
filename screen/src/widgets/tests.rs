@@ -261,6 +261,45 @@ fn a_long_value_leaves_room_for_the_title() {
     });
 }
 
+/// 줄마다 적힌 글.
+fn lines_of(item: &Item) -> Vec<String> {
+    let Look::Marks(marks) = &item.look else { panic!() };
+    let line = |mark: &Mark| match mark {
+        Mark::Glyphs { text, range, .. } => Some(String::from_utf16_lossy(&text.units()[range.clone()])),
+        _ => None,
+    };
+    marks.iter().filter_map(line).collect()
+}
+
+#[test]
+fn a_long_value_never_splits_a_word_of_the_title() {
+    for tenth in 2_000..2_100 {
+        with_room(|room| {
+            let (mut stack, mut living) = (Stack::within(tenth as f32 / 10.0), Living::default());
+            let row = Row::new(1, "Model").value("Cohere Transcribe 2 Nano").opens(Act::Back);
+            stack.block(vec![row], &mut living, room);
+            let row = stack.items.iter().find(|item| item.id == Id("row", 1)).unwrap();
+            assert_eq!(lines_of(row)[0], "Model", "{tenth}");
+        });
+    }
+}
+
+#[test]
+fn a_wide_button_divides_a_text_that_does_not_fit() {
+    with_room(|room| {
+        let made = |text: &str, room: &mut Room| {
+            let mut stack = Stack::within(200.0);
+            stack.button(Button::new(Id::one("made"), text, Act::Back), room);
+            (stack.items.remove(0), stack.y)
+        };
+        let (short, one) = made("Open", room);
+        let (long, two) = made("Open the last transcribed file", room);
+        assert_eq!((lines_of(&short).len(), one), (1, 48.0));
+        assert!(lines_of(&long).len() > 1 && two > one, "{:?}", lines_of(&long));
+        assert_eq!(long.rect.h, two);
+    });
+}
+
 #[test]
 fn a_progress_bar_grows_and_then_rests() {
     with_room(|room| {
