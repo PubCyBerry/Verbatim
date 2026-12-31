@@ -147,7 +147,7 @@ impl Lessons {
         if !is_misheard(wrong, right) {
             return false;
         }
-        let doubtful = change.calls || is_doubtful(wrong);
+        let doubtful = change.calls || is_doubtful(wrong, right);
         if !doubtful && !can_be_heard(known, right, wrong) || doubtful && !(is_single(wrong) && is_single(right)) {
             return false;
         }
@@ -279,9 +279,11 @@ fn is_misheard(wrong: &str, right: &str) -> bool {
 }
 
 /// 다음에는 `wrong`이 맞는 말일 수 있어 저절로 바꾸면 안 되는지 여부. "김민수"를 "김민서"로 고쳤어도 김민수라는 사람이 따로 있을 수 있다.
-fn is_doubtful(wrong: &str) -> bool {
+fn is_doubtful(wrong: &str, right: &str) -> bool {
     let letters: String = wrong.split_whitespace().collect();
-    is_common(&letters) || is_full_name(&letters)
+    // 영어로 고친 것은 다른 사람의 이름으로 바뀌는 일이 아니다. "지라"를 "Jira"로 고친 것이다.
+    let hangul = right.chars().any(|c| ('가'..='힣').contains(&c));
+    is_common(&letters) || hangul && is_full_name(&letters)
 }
 
 fn is_single(word: &str) -> bool {
@@ -788,6 +790,14 @@ mod tests {
             assert!(lessons.list().is_empty(), "{name}");
             assert_eq!(lessons.doubts().len(), 1, "{name}");
             assert_eq!(put(&lessons, &format!("그런데 {name} 씨 와요")), format!("그런데 {name} 씨 와요"));
+        }
+        // 영어로 적는 용어는 첫 글자가 성이어도 배운다. 사람을 부른 것이면 배우지 않는다.
+        for (after, learned) in [(" 얘기", 1), (" 씨 얘기", 0)] {
+            let mut lessons = Lessons::default();
+            for day in ["오늘", "내일"] {
+                teach(&mut lessons, &format!("{day} 피그마{after}"), &format!("{day} Figma{after}"));
+            }
+            assert_eq!(lessons.list().len(), learned, "{after}");
         }
         // 이름인 줄 모르고 배웠어도, 부르는 것을 보면 그만둔다.
         let mut lessons = Lessons::default();
