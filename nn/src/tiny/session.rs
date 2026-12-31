@@ -101,10 +101,16 @@ impl Session {
             let started = Instant::now();
             let mut tokens = encoded.and_then(|encoded| self.decoder.beam(encoded, BEAM, stop));
             // 짧은 말이나 흐린 말에서는 아무것도 적지 않은 글의 확률이 가장 높을 때가 있다. 말소리가 있었으면 프레임마다 가장 나은
-            // 토큰을 따라간다.
+            // 토큰을 따라간다. 그렇게 찾은 글에 한글이 없으면 "왜?"를 "TV."로 적은 것처럼 틀린 글이므로 비워 둔다. 영어로 한 말은
+            // 처음의 방법으로도 로마자로 나온다.
             let is_empty = tokens.as_ref().is_some_and(Vec::is_empty);
             if is_empty && voiced.iter().filter(|voiced| **voiced).count() >= HEARD {
                 tokens = encoded.and_then(|encoded| self.decoder.greedy(encoded, stop));
+                if let Some(found) = &mut tokens
+                    && !is_likely(&text(&self.pieces, found), &self.language)
+                {
+                    found.clear();
+                }
             }
             out.times.decoder += started.elapsed();
             let Some(tokens) = tokens else {
@@ -209,6 +215,11 @@ fn written<'a>(pieces: &'a [String], token: &Token) -> Option<&'a str> {
     (!is_control(piece)).then_some(piece)
 }
 
+/// 다시 찾은 글이 `language`로 한 말일 수 있는지 여부. 한국어 모델에서는 한글이 있어야 한다.
+fn is_likely(text: &str, language: &str) -> bool {
+    language != "ko" || text.contains(|c| matches!(c, '가'..='힣'))
+}
+
 /// `<unk>`나 `<reserved23>`처럼 글이 아닌 토큰인지 여부.
 fn is_control(piece: &str) -> bool {
     piece.len() > 2 && piece.starts_with('<') && piece.ends_with('>')
@@ -260,5 +271,12 @@ mod tests {
         // 소리를 듣고 늦게 내는 만큼 앞으로 옮기면 음성의 처음에 모이기도 한다.
         let early = [Token { id: 1, frame: 2, score: 0.0 }, Token { id: 1, frame: 5, score: 0.0 }];
         assert_eq!(placed(&early, 0), [word("안", 0, 10), word("안", 10, 160)]);
+    }
+
+    #[test]
+    fn a_text_found_again_must_have_hangul() {
+        assert!(is_likely("우산 챙겨.", "ko") && is_likely("OK 알겠어.", "ko"));
+        assert!(!is_likely("TV.", "ko") && !is_likely("", "ko"));
+        assert!(is_likely("Thank you.", "en"));
     }
 }
