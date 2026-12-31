@@ -64,6 +64,8 @@ okf_version: "0.2"
 
 * [Windows의 GPU 실행에 Direct3D 12의 compute shader 채택](decisions/0024-run-models-on-windows-gpus.md) - Windows 앱에서 모델을 내장 GPU와 외장 GPU로 실행할 때 Direct3D 12를 쓰고, shader는 HLSL로 직접 써서 개발할 때 컴파일하기로 한 결정 (accepted)
 
+* [Windows에서는 말하는 동안의 글을 쓰던 칸에 글쇠로 적음](decisions/0025-type-into-other-apps-on-windows.md) - Windows 앱의 지원 범위와 배포 방법, 다른 앱의 칸에 글을 적고 이미 적은 글을 바꾸는 방법, 모든 앱의 글쇠를 받는 hook에서 보는 것과 남기지 않는 것을 정한 결정 (accepted)
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법
