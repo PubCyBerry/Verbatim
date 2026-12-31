@@ -1,4 +1,4 @@
-//! 복사한 것을 입력란에 넣는 방법을 정한다. 종류만 보고 내용은 보지 않는다.
+//! 복사한 것을 입력란에 넣는 방법과, 붙여넣기 전에 보여 줄 글을 정한다. 방법은 종류만 보고 정한다.
 
 use crate::screenshot::accepts;
 
@@ -74,6 +74,42 @@ pub fn image_kind(kinds: &[String], own: Option<&str>, accepted: &[String]) -> O
     listed.chain(own).find(|kind| is_image(kind) && accepts(accepted, kind)).map(str::to_owned)
 }
 
+/// 미리 보일 글을 만들 때 읽는 앞부분의 길이(UTF-16). 한 줄에 들어가고 남는다. 긴 글을 모두 읽지 않게 한다.
+pub const HEAD: usize = 200;
+
+/// 붙여넣기 버튼에 보일 글. 화면에 있는 동안에만 두고, 저장하거나 로그에 적지 않는다.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Preview {
+    /// 앞부분을 한 줄로 줄인 글.
+    Line(String),
+    /// 복사한 앱이 민감하다고 표시했다. 읽지도 않는다.
+    Hidden,
+}
+
+/// 로그에 내용이 섞이지 않게 한다.
+impl std::fmt::Debug for Preview {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Line(_) => "Line",
+            Self::Hidden => "Hidden",
+        })
+    }
+}
+
+impl Preview {
+    /// 글의 앞부분에서 만든다. 줄바꿈과 이어진 빈칸은 한 칸으로 줄인다. 보일 글자가 없으면 `None`이다.
+    pub fn of(head: &str) -> Option<Self> {
+        // 보이지 않는 글자는 폭만 차지하거나 글의 방향을 뒤집는다. 이모지를 잇는 글자는 남긴다.
+        let hides = |c: char| {
+            c.is_control() && !c.is_whitespace()
+                || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{fffc}')
+        };
+        let shown: String = head.chars().filter(|&c| !hides(c)).collect();
+        let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!line.is_empty()).then_some(Self::Line(line))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +181,24 @@ mod tests {
         assert_eq!(kind(&["text/uri-list"], Some("application/pdf"), &["*/*"]), None);
         assert_eq!(kind(&["image/*"], Some("image/jpeg"), &["image/png"]), None);
         assert_eq!(kind(&["image/*"], None, &["image/*"]), None);
+    }
+
+    #[test]
+    fn a_preview_is_one_line_without_what_cannot_be_seen() {
+        let line = |head: &str| match Preview::of(head) {
+            Some(Preview::Line(line)) => Some(line),
+            _ => None,
+        };
+        assert_eq!(line("  내일은\r\n\n\t10시에   만나요\n").as_deref(), Some("내일은 10시에 만나요"));
+        assert_eq!(line("\u{202e}abc\u{202c}\u{200b}\u{0} 가").as_deref(), Some("abc 가"));
+        assert_eq!(line("👨\u{200d}👩\u{200d}👧 가족").as_deref(), Some("👨\u{200d}👩\u{200d}👧 가족"));
+        for empty in ["", " \n\t ", "\u{200b}\u{feff}"] {
+            assert_eq!(line(empty), None);
+        }
+    }
+
+    #[test]
+    fn a_preview_never_reaches_the_log() {
+        assert_eq!(format!("{:?} {:?}", Preview::of("비밀"), Preview::Hidden), "Some(Line) Hidden");
     }
 }

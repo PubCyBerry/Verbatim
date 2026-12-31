@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     catalog::LANGUAGES,
+    clip::Preview,
     haptic::Haptic,
     keys::{Action, Code, Cursor, Editor, Gestures, Grip, Language, Layer, Memory, Shared, Side, Switch},
     writer::Failure,
@@ -601,6 +602,179 @@ fn cheonjiin_is_narrower_only_on_a_large_screen() {
             let keys = nodes.iter().filter(|node| node.types && node.rect.y > 44.0 + 46.0);
             assert!(keys.map(|node| node.rect.w).fold(f32::MAX, f32::min) >= 43.5);
         }
+    }
+}
+
+/// `line`을 복사한 것이 무엇인지 보여 준다.
+fn preview(line: &str) -> Option<Preview> {
+    Preview::of(line)
+}
+
+#[test]
+fn what_was_copied_is_shown_before_it_is_pasted() {
+    let line = "회의는 3시에 본관 2층에서 하고, 자료는 메일로 보낼게요";
+    let find = |scene: &Scene, target: Target| scene.nodes(0).into_iter().find(|node| node.target == target);
+    // 좁은 휴대폰에서 넓은 태블릿까지 왼쪽의 버튼과 마이크 버튼의 사이에 놓인다.
+    for (width, font) in [(280.0, 1.0), (320.0, 1.3), (360.0, 1.0), (430.0, 1.0), (824.0, 1.0), (1400.0, 1.3)] {
+        for undo in [false, true] {
+            let mut scene = open(TEXT, false);
+            scene.resize(Shape { width, font, screen: 1400.0, ..SHAPE });
+            scene.set_copied(true);
+            scene.set_tidied(undo, 0);
+            scene.set_preview(preview(line));
+            let what = format!("{width} {font} {undo}");
+            let node = find(&scene, Target::Paste).expect(&what);
+            assert_eq!(node.label, format!("붙여넣기, {line}"));
+            let (pill, mic) = (node.rect, rect(&scene, Target::Mic, 0));
+            let left = rect(&scene, Target::Board, 0);
+            assert!(mic.w >= 44.0 && pill.x >= left.x + left.w && pill.x + pill.w <= mic.x, "{what}: {pill:?} {mic:?}");
+            assert!(undo || pill.w >= (width - 120.0 - 52.0).min(400.0), "{what}: {pill:?}");
+            if undo {
+                let undo = rect(&scene, Target::Undo, 0);
+                assert!(pill.x + pill.w <= undo.x && undo.x + undo.w <= mic.x + 0.1, "{what}: {pill:?} {undo:?}");
+            }
+        }
+    }
+    // 글을 치기 시작하면 사라지고 마이크 버튼은 그 자리에 있다.
+    let mut scene = open(TEXT, false);
+    let centered = rect(&scene, Target::Mic, 0);
+    scene.set_copied(true);
+    scene.set_preview(preview(line));
+    let mic = rect(&scene, Target::Mic, 0);
+    assert_ne!(mic, centered);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    assert!(find(&scene, Target::Paste).is_none_or(|node| node.label == "붙여넣기"));
+    assert_eq!(rect(&scene, Target::Mic, 0), mic);
+    // 민감한 것은 내용을 알리지 않는다.
+    let mut scene = open(TEXT, false);
+    scene.set_copied(true);
+    scene.set_preview(Some(Preview::Hidden));
+    assert_eq!(find(&scene, Target::Paste).unwrap().label, "붙여넣기, 가려진 내용");
+    // 누르면 한 번 붙여넣고, 다시 보여 줄 것이 없으면 마이크 버튼이 가운데로 돌아온다.
+    assert!(has(&press(&mut scene, Target::Paste, 0, 30), &Order::Type(Action::Paste)));
+    scene.set_preview(None);
+    scene.tick(1100);
+    assert_eq!(find(&scene, Target::Paste).unwrap().label, "붙여넣기");
+    assert_eq!(rect(&scene, Target::Mic, 1100), centered);
+}
+
+#[test]
+fn the_row_makes_way_for_what_was_copied() {
+    let paint = |scene: &Scene, at: u64| scene.draw(&mut Texts::default(), at);
+    let seen = |scene: &Scene, at: u64| {
+        paint(scene, at);
+        scene.mic_drawn(at).center().0
+    };
+    // 고른 손이 있으면 그 손 쪽에 마이크 버튼을, 반대쪽에 음성 키보드로 가는 버튼을 둔다.
+    for grip in [Grip::Off, Grip::Right, Grip::Left] {
+        let mut scene = open(TEXT, false);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        paint(&scene, 0);
+        paint(&scene, 2000);
+        let home = scene.mic_drawn(2000);
+        scene.set_copied(true);
+        scene.set_preview(preview("내일 10시에 만나요"));
+        let [mic, first, pill] = [Target::Mic, Target::Board, Target::Paste].map(|target| rect(&scene, target, 2000));
+        let order = if grip == Grip::Left { [mic, pill, first] } else { [first, pill, mic] };
+        assert!(order.windows(2).all(|pair| pair[0].x + pair[0].w <= pair[1].x), "{grip:?}: {order:?}");
+        // 뚝 옮기지 않고, 줄을 가로지르지 않고 간다.
+        paint(&scene, 2000);
+        let path: Vec<_> = (2000..3000).step_by(16).map(|at| seen(&scene, at)).collect();
+        assert!((path[0] - home.center().0).abs() < 1.0 && scene.moves(2050), "{grip:?}: {path:?}");
+        let (from, to) = (path[0], mic.center().0);
+        assert!((path.last().unwrap() - to).abs() < 0.5, "{grip:?}: {path:?}");
+        let (low, high) = (from.min(to) - 6.0, from.max(to) + 6.0);
+        assert!(path.iter().all(|x| (low..high).contains(x)), "{grip:?}: {path:?}");
+        assert!(!scene.moves(4000));
+        // 치기 시작해도 버튼이 자리를 바꾸지 않는다.
+        let letter = key(&mut scene, Code::Char('ㅎ'));
+        press(&mut scene, letter, 4000, 30);
+        assert_eq!([rect(&scene, Target::Mic, 4100), rect(&scene, Target::Board, 4100)], [mic, first], "{grip:?}");
+        // 보내고 나면 왔던 길로 돌아간다.
+        paint(&scene, 6000);
+        scene.move_on();
+        scene.set_copied(false);
+        scene.keys().sync("");
+        scene.set_preview(None);
+        paint(&scene, 6000);
+        let back: Vec<_> = (6000..7000).step_by(16).map(|at| seen(&scene, at)).collect();
+        assert!((back[0] - to).abs() < 1.0 && (back.last().unwrap() - from).abs() < 0.5, "{grip:?}: {back:?}");
+        assert!(back.iter().all(|x| (low..high).contains(x)), "{grip:?}: {back:?}");
+    }
+    // 붙여넣으면 앱이 입력란을 다시 연다. 움직이던 것이 끊기지 않는다.
+    let mut scene = open(TEXT, false);
+    paint(&scene, 0);
+    scene.set_copied(true);
+    scene.set_preview(preview("내일 10시에 만나요"));
+    paint(&scene, 0);
+    paint(&scene, 2000);
+    scene.set_preview(None);
+    paint(&scene, 2000);
+    let editor = Editor::from_editor(TEXT, 0);
+    scene.open(editor, "내일 10시에 만나요", Cursor { start: 11, end: 11, composed: -1 }, Enter::Line, false);
+    paint(&scene, 2050);
+    assert!(scene.moves(2060) && (200.0..325.0).contains(&scene.mic_drawn(2060).center().0));
+    // 키보드를 열 때부터 있던 것은 키보드와 함께 나온다.
+    let mut scene = open(TEXT, false);
+    scene.set_copied(true);
+    scene.set_preview(preview("내일 10시에 만나요"));
+    let mic = rect(&scene, Target::Mic, 0);
+    assert_eq!(scene.mic_drawn(0), mic);
+    paint(&scene, 0);
+    assert!(!scene.moves(10));
+}
+
+#[test]
+fn on_a_split_board_it_sits_between_the_two_microphones() {
+    // 펼친 휴대폰, 8.8인치와 12.4인치 태블릿의 세로와 가로.
+    for (width, screen) in [(673.0, 841.0), (640.0, 1024.0), (824.0, 1318.0), (1318.0, 824.0)] {
+        for (emojis, grip) in [(false, Grip::Auto), (true, Grip::Auto), (false, Grip::Left)] {
+            let mut scene = open(TEXT, false);
+            scene.set_emojis(emojis);
+            scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+            scene.set_split([true; 2], Side::default());
+            scene.resize(Shape { width, screen, ..SHAPE });
+            let mics = |scene: &Scene| (scene.mic_twin().unwrap(), scene.mic_button());
+            let before = mics(&scene);
+            scene.draw(&mut Texts::default(), 0);
+            scene.set_copied(true);
+            scene.set_preview(preview("회의는 3시에 본관 2층에서 하고, 자료는 메일로 보낼게요"));
+            let pill = rect(&scene, Target::Paste, 0);
+            let (one, other) = mics(&scene);
+            // 두 마이크 버튼은 그대로 있고 알약은 그 가운데에 있다.
+            assert_eq!((one, other), before, "{width} {emojis} {grip:?}");
+            assert_eq!(scene.mic_drawn(30), other, "{width} {emojis} {grip:?}");
+            let middle = (one.x + other.x + other.w) / 2.0;
+            assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 340.0, "{width} {emojis} {grip:?}: {pill:?}");
+            for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0 && node.target != Target::Paste) {
+                let Rect { x, w, .. } = node.rect;
+                assert!(x + w <= pill.x || x >= pill.x + pill.w, "{width} {emojis} {grip:?}: {node:?} {pill:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_was_copied_floats_beside_the_ring() {
+    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+        let mut scene = open(TEXT, true);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        // 고리가 옆면으로 가기 시작한다.
+        scene.nodes(0);
+        scene.set_copied(true);
+        let small = rect(&scene, Target::Paste, 5000);
+        scene.set_preview(preview("내일 10시에 만나요"));
+        let pill = rect(&scene, Target::Paste, 5000);
+        assert!(pill.w > 4.0 * small.w && pill.x >= 0.0 && pill.x + pill.w <= 360.0, "{grip:?}: {pill:?}");
+        // 고리의 버튼을 가리지 않는다.
+        for node in scene.nodes(5000).iter().filter(|node| node.target != Target::Paste) {
+            let (x, y) = node.rect.center();
+            assert!(!pill.contains(x, y), "{grip:?}: {node:?}");
+        }
+        // 뒤의 앱 대신 키보드가 누른 것을 받는다.
+        assert!(scene.footprint(5000).unwrap().contains(&pill), "{grip:?}");
+        assert!(has(&press(&mut scene, Target::Paste, 5000, 30), &Order::Type(Action::Paste)), "{grip:?}");
     }
 }
 
@@ -2931,14 +3105,16 @@ fn everything_on_the_ring_is_the_keyboards_to_press() {
         scene.set_copied(true);
         scene.set_undo(true);
         scene.nodes(0);
-        let [ring, ..] = scene.footprint(3000).expect("it floats");
+        let areas = scene.footprint(3000).expect("it floats");
         for node in scene.nodes(3000) {
             let Rect { x, y, w, h } = node.rect;
-            let inside = x >= ring.x - 0.1
-                && y >= ring.y - 0.1
-                && x + w <= ring.x + ring.w + 0.1
-                && y + h <= ring.y + ring.h + 0.1;
-            assert!(inside, "{grip:?} {node:?} {ring:?}");
+            let holds = |area: &Rect| {
+                x >= area.x - 0.1
+                    && y >= area.y - 0.1
+                    && x + w <= area.x + area.w + 0.1
+                    && y + h <= area.y + area.h + 0.1
+            };
+            assert!(areas.iter().any(holds), "{grip:?} {node:?} {areas:?}");
         }
     }
     // 지시를 듣는 동안에도 자판으로 돌아가는 버튼을 읽는다.

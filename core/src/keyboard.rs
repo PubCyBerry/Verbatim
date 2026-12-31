@@ -5,6 +5,7 @@ pub mod asking;
 pub mod card;
 pub mod caret;
 pub mod caution;
+mod clipping;
 pub mod completion;
 mod draw;
 pub mod fan;

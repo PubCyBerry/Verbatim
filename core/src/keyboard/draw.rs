@@ -23,7 +23,7 @@ const BAR_WIDTH: f32 = 3.0;
 const ARRANGING: &str = "정리하는 중";
 
 /// 띄운 것의 그림자. 조금씩 넓혀(dp) 겹쳐 그린다.
-const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
+pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
 
 /// 할 수 없는 일을 시킨 버튼의 그림에 남기는 진하기.
 const DIM: f32 = 0.3;
@@ -32,7 +32,7 @@ const DIM: f32 = 0.3;
 const APART: f32 = 72.0;
 
 /// `from`에서 `to`까지를 0~1로 편 값.
-fn part(value: f32, from: f32, to: f32) -> f32 {
+pub(super) fn part(value: f32, from: f32, to: f32) -> f32 {
     ((value - from) / (to - from)).clamp(0.0, 1.0)
 }
 
@@ -101,9 +101,10 @@ impl Scene {
         self.draw_languages(canvas, now);
         self.draw_previews(canvas, now);
         self.draw_popup(canvas, now);
+        self.clip.see();
     }
 
-    fn label(&self) -> Type {
+    pub(super) fn label(&self) -> Type {
         Type { size: self.sp(14.0), medium: true }
     }
 
@@ -130,7 +131,7 @@ impl Scene {
         }
         if self.mic_above() {
             let room = if self.docked() { room } else { room * (1.0 - self.shown.at(now)) };
-            for button in self.mic_twin().into_iter().chain([self.mic_button()]) {
+            for button in self.mic_twin().into_iter().chain([self.mic_drawn(now)]) {
                 self.draw_mic(canvas, button, room, now);
             }
         }
@@ -162,9 +163,12 @@ impl Scene {
             }
             return self.draw_lines(canvas, text, room_for, ink.fade(room));
         }
-        if self.paste_shown() || self.refuses(Target::Paste) {
+        self.draw_clip(canvas, [self.theme.fill, self.theme.press], (room, 0.0), now);
+        if self.previewed().is_none() && (self.paste_shown() || self.refuses(Target::Paste)) {
             let (dim, aside) = self.refusal(Target::Paste, now);
-            let (room, button) = (room * mix(1.0, DIM, dim) * self.slot_seen(), self.paste_button());
+            let seen = if self.paste_shown() { self.clip.button(now) } else { 1.0 };
+            let seen = seen * self.slot_seen() * self.clip.vacated(now);
+            let (room, button) = (room * mix(1.0, DIM, dim) * seen, self.paste_button());
             let button = Rect { x: button.x + aside, ..button };
             self.draw_touch(canvas, button, Target::Paste, now);
             let named = button.w > self.dp(44.0);
@@ -429,8 +433,14 @@ impl Scene {
         for line in &band {
             canvas.shape(line, round, back.fade(shown));
         }
-        if self.voice() && (self.paste_shown() || self.refuses(Target::Paste)) {
-            self.draw_moon(canvas, come(0.35) * (1.0 - folded), now);
+        if self.voice() {
+            let (fade, lifted) = (come(0.35) * (1.0 - folded), self.lifted(now));
+            self.draw_clip(canvas, [theme.fill.mix(theme.key, lifted), theme.press], (fade, lifted), now);
+            if self.refuses(Target::Paste) {
+                self.draw_moon(canvas, fade, now);
+            } else if self.clip.button(now) > 0.0 {
+                self.draw_moon(canvas, fade * self.clip.button(now), now);
+            }
         }
         let key = |code: Code| {
             let mut keys = self.keys.board().keys().iter().zip(&self.pressed).filter(|_| self.voice());
@@ -503,8 +513,9 @@ impl Scene {
         let theme = &self.theme;
         let pressed = self.touched(Target::Paste, now);
         let (dim, aside) = self.refusal(Target::Paste, now);
-        let rect = self.paste_button().scaled(mix(1.0, PRESSED, pressed)).shifted(aside, 0.0);
         let lifted = self.lifted(now);
+        let grown = if self.refuses(Target::Paste) { 1.0 } else { mix(0.6, 1.0, self.clip.button(now)) };
+        let rect = self.moon().scaled(grown * mix(1.0, PRESSED, pressed)).shifted(aside, 0.0);
         for (grow, alpha) in SHADOW.iter().filter(|_| lifted > 0.0) {
             let shadow = rect.inset(-self.dp(*grow));
             canvas.round_rect(shadow, shadow.h / 2.0, Color(0xff00_0000).fade(alpha * lifted * fade));
@@ -608,7 +619,7 @@ impl Scene {
         self.draw_touch(canvas, button, Target::Fix, now);
         let (x, y) = button.center();
         let come = if self.voices() { part(self.turn.at(now), 0.3, 1.0) } else { 1.0 };
-        let ink = self.theme.ink_2.fade(come * mix(1.0, DIM, dim) * self.slot_seen());
+        let ink = self.theme.ink_2.fade(come * mix(1.0, DIM, dim) * self.slot_seen() * self.clip.vacated(now));
         canvas.icon(Icon::Fix, (x + aside, y), self.dp(22.0), ink);
     }
 
