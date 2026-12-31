@@ -12,10 +12,13 @@ tags: [issues, pull-requests, labels, milestones, worktree]
 
 ## 작업 순서
 
+[GitHub Flow](https://docs.github.com/en/get-started/using-github/github-flow)를 따른다. 오래 두는 브랜치는 `main` 하나이고, `main`은 언제든 릴리스할 수 있는 상태로 둔다. 모든 변경은 `main`에서 만든 짧은 브랜치에서 하고, 검토를 받고 CI를 통과한 PR로만 `main`에 넣는다. 여러 이슈의 변경을 모으는 통합 브랜치는 두지 않는다. 릴리스는 release-please가 `main`에서 만든다.
+
 1. 이슈를 만들고 [라벨](#라벨)과 [마일스톤](#마일스톤)을 붙인다. 같은 이슈가 이미 있으면 그 이슈를 쓴다.
 2. 이슈마다 [브랜치와 worktree](#브랜치와-worktree)를 하나씩 만든다.
 3. [PR](#pr)을 올리고 닫는 키워드로 이슈와 연결한다.
-4. PR이 병합되면 worktree와 브랜치를 지운다.
+4. 변경을 만들지 않은 사람이 PR을 검토하고, CI가 통과하면 병합한다.
+5. PR이 병합되면 worktree와 브랜치를 지운다.
 
 작업하다가 찾은 다른 문제는 같은 브랜치에서 고치지 않고 새 이슈로 올린다.
 
@@ -105,7 +108,6 @@ git branch -d <브랜치>
 
 아직 병합되지 않은 PR의 변경이 필요하면 그 위에 PR을 쌓는다.
 
-- 통합 브랜치에 모은 변경을 PR 여러 개로 나눠 올릴 때는 브랜치 이름을 `type` 대신 `pr/`로 시작한다. 작업하는 브랜치와 구별된다.
 - base는 바로 앞 PR의 브랜치로 정하고, 본문의 첫 줄에 앞 PR의 번호를 쓴다.
 - 기본 브랜치에 가까운 PR부터 하나씩 병합한다.
 - 앞 PR을 병합하면 다음 PR의 base를 기본 브랜치로 바꾼 뒤(`gh pr edit <번호> --base main`) 앞 PR의 브랜치를 지운다. GitHub는 base가 기본 브랜치가 아닌 PR의 닫는 키워드를 무시하므로, base를 바꾼 뒤 이슈가 연결됐는지 확인한다.
