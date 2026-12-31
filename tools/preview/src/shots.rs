@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use verbatim_core::say;
 use verbatim_screen::{
     Calendar, Screen, Time,
     fake::FakeCalendar,
@@ -38,11 +39,13 @@ pub fn show() {
         };
         for (key, page, over) in &all {
             for wide in [false, true] {
-                for &dark in colors {
+                // 영어는 길이가 다르므로 배치만 본다.
+                for (dark, english) in colors.iter().map(|&dark| (dark, false)).chain(phone.then_some((false, true))) {
                     for &text in texts {
-                        let options = Options { device, dark, wide, reduced: false, outlines: false, text };
+                        let options = Options { device, dark, wide, reduced: false, outlines: false, english, text };
                         let (color, turn) = (if dark { "dark" } else { "light" }, if wide { "wide" } else { "tall" });
-                        let name = format!("{key}-{color}-{text:.1}-{turn}{last}");
+                        let language = if english { "-en" } else { "" };
+                        let name = format!("{key}-{color}-{text:.1}-{turn}{last}{language}");
                         let found = draw(&sheet, page, over, options);
                         faults.extend(found.into_iter().map(|fault| format!("{name}: {fault}")));
                         put(&body, &sheet, &name);
@@ -73,6 +76,7 @@ fn put(body: &HtmlElement, sheet: &HtmlCanvasElement, name: &str) {
 
 /// `page`와 그 위의 창 `over`를 움직임이 끝난 모습으로 그리고 화면이 어긴 약속을 돌려준다.
 pub fn draw(sheet: &HtmlCanvasElement, page: &str, over: &str, options: Options) -> Vec<String> {
+    say::choose(options.locale());
     let mut preview = Preview {
         screen: Screen::new(Box::new(FakeCalendar), options.shape(false)),
         canvas: Canvas::new(sheet.clone(), options.device.density),
