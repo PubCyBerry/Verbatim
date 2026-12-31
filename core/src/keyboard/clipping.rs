@@ -7,10 +7,12 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     draw::{mix, part},
+    fading::Part,
     moving::Moving,
     paint::{Align, Canvas, Color, Icon, Rect},
     scene::{Scene, Target},
 };
+use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
 use crate::{
     clip::Preview,
     keys::Side,
@@ -25,13 +27,13 @@ const WIDEST_AFLOAT: f32 = 240.0;
 const AMPLE: f32 = 300.0;
 
 /// 띄운 알약의 높이와, 고리나 화면의 끝에서 떨어진 거리(dp).
-const TALL: f32 = 40.0;
-const APART: f32 = 8.0;
+const TALL: f32 = S10;
+const APART: f32 = S2;
 
 /// 그림의 가운데와 글이 시작하는 곳, 글의 뒤에 남기는 폭(dp).
-const ICON: f32 = 20.0;
-const TEXT: f32 = 37.0;
-const END: f32 = 14.0;
+const ICON: f32 = S5;
+const TEXT: f32 = 36.0;
+const END: f32 = S4;
 
 /// 민감한 것을 가린 글.
 const HIDDEN: &str = "•••••";
@@ -45,8 +47,6 @@ pub(super) struct Clip {
     row: Cell<bool>,
     /// 알약이 펼쳐진 정도.
     shown: Cell<Moving>,
-    /// 알약이 없을 때의 작은 붙여넣기 버튼이 나타난 정도.
-    button: Cell<Moving>,
     /// 마이크 버튼이 가운데의 자리에서 줄의 끝으로 비킨 정도.
     aside: Cell<Moving>,
     /// 위의 줄의 좌우를 바꾼 정도와, 지금 그리거나 누르는 자리를 셈할 때 쓰는 값.
@@ -56,6 +56,10 @@ pub(super) struct Clip {
     left: Cell<bool>,
     /// 마지막으로 그린 알약. 사라지는 동안에도 그린다. 음성 판에서 그렸는지를 함께 적는다.
     last: RefCell<Option<(Preview, Rect, bool)>>,
+    /// 보여 준 내용의 번호. 내용이 바뀌었는지 가리는 열쇠에 복사한 글 대신 쓴다.
+    count: Cell<u32>,
+    /// 위의 줄에서 알약의 왼쪽과 폭. 옆에 버튼이 생기거나 없어지면 이어서 바뀐다.
+    room: Cell<Option<[Moving; 2]>>,
 }
 
 impl Default for Clip {
@@ -65,12 +69,13 @@ impl Default for Clip {
             unseen: Cell::new(true),
             row: Cell::new(false),
             shown: Cell::new(none),
-            button: Cell::new(none),
             aside: Cell::new(none),
             flip: Cell::new(none),
             flipping: Cell::new(0.0),
             left: Cell::new(false),
             last: RefCell::new(None),
+            count: Cell::new(0),
+            room: Cell::new(None),
         }
     }
 }
@@ -86,7 +91,8 @@ impl Clip {
     }
 
     pub fn moves(&self, now: u64) -> bool {
-        [&self.shown, &self.button, &self.aside, &self.flip].iter().any(|value| value.get().moves(now))
+        let room = self.room.get().into_iter().flatten().any(|value| value.moves(now));
+        room || [&self.shown, &self.aside, &self.flip].iter().any(|value| value.get().moves(now))
     }
 
     /// 자리를 다 움직인 뒤의 것으로 셈하게 한다.
@@ -94,9 +100,9 @@ impl Clip {
         self.flipping.set(self.flip.get().target());
     }
 
-    /// 작은 붙여넣기 버튼이 나타난 정도.
-    pub fn button(&self, now: u64) -> f32 {
-        self.button.get().at(now).clamp(0.0, 1.0)
+    /// 마이크 버튼이 줄의 끝에서 떨어져 있는 정도.
+    pub fn away(&self, now: u64) -> f32 {
+        (1.0 - self.aside.get().at(now)).clamp(0.0, 1.0)
     }
 
     /// 마이크 버튼이 가운데로 돌아가며 비워 준 줄 끝의 버튼이 보이는 정도. 마이크 버튼과 겹쳐 보이지 않게 한다.
@@ -168,6 +174,8 @@ impl Scene {
     /// 알약과 위의 줄의 버튼을 지금 상태에 맞는 자리로 보낸다.
     pub(super) fn sway_clip(&self, now: u64) {
         let (clip, row) = (&self.clip, !self.voice() && self.mic_above() && !self.docked() && !self.emojis_open());
+        // 막대가 위의 줄에 있다가 마이크 버튼으로 돌아오는 것은 이어서 움직인다.
+        let there = row || !self.voice() && self.docked();
         let shown = self.previewed().is_some() && self.paste_shown();
         let flips = match () {
             // 나눈 판에는 마이크 버튼이 양쪽에 있다.
@@ -179,7 +187,7 @@ impl Scene {
         };
         // 음성 판이나 이모지 판에서 돌아오면 그 자리에 있던 것으로 본다.
         let still = self.is_still() || clip.unseen.get() || row && !clip.row.get();
-        clip.row.set(row);
+        clip.row.set(there);
         let go = |cell: &Cell<Moving>, on: bool, spring: Spring| {
             let (mut value, to) = (cell.get(), f32::from(on));
             if still {
@@ -195,15 +203,14 @@ impl Scene {
             clip.left.set(flips);
         }
         go(&clip.shown, shown, if shown { MORPH } else { LEAVE });
-        let small = self.paste_shown() && !shown;
-        if !small && !self.voice() {
-            // 자판에서는 그 자리에 바로 낱말의 제안이 나온다.
-            clip.button.set(Moving::rest(0.0));
-        }
-        go(&clip.button, small, if small { GLIDE } else { LEAVE });
         go(&clip.aside, stays, MORPH);
         go(&clip.flip, flips, MORPH);
         clip.flipping.set(clip.flip.get().at(now));
+    }
+
+    /// [`Clip::vacated`]와 같다. 나눈 판의 마이크 버튼은 옮겨 가지 않는다.
+    pub(super) fn vacated(&self, now: u64) -> f32 {
+        if self.paired() { 1.0 } else { self.clip.vacated(now) }
     }
 
     /// 위의 줄에 그리는 마이크 버튼. 가운데의 자리와 줄의 끝 사이를 옮겨 간다.
@@ -219,7 +226,7 @@ impl Scene {
 
     /// 자판의 위의 줄에서 알약의 자리. `end`는 오른쪽 끝이다.
     pub(super) fn clip_in_row(&self, end: f32) -> Rect {
-        let (gap, strip) = (self.dp(4.0), self.strip());
+        let (gap, strip) = (self.dp(S1), self.strip());
         let from = self.lead() + gap;
         let (end, middle) = ((end - gap).max(from), strip.center().0);
         // 자리가 넉넉하면 줄의 가운데에 둔다. 나눈 판에서는 두 마이크 버튼의 가운데이기도 하다.
@@ -233,8 +240,8 @@ impl Scene {
     /// 음성 판에서 알약의 자리.
     pub(super) fn clip_afloat(&self, ring: Rect, moon: Rect, aside: f32) -> Rect {
         // 그림자가 들어갈 만큼은 남긴다.
-        let top = self.dp(10.0) - self.headroom();
-        afloat(ring, moon, self.stage(), aside, top, self.dp(1.0))
+        let top = self.dp(S2) - self.headroom();
+        afloat(ring, moon, self.stage(), aside, top, self.shape.dp)
     }
 
     /// 화면 낭독기에 알리는 붙여넣기 버튼의 이름.
@@ -250,18 +257,25 @@ impl Scene {
     pub(super) fn draw_clip(&self, canvas: &mut dyn Canvas, backs: [Color; 2], (fade, shade): (f32, f32), now: u64) {
         let (mut last, voice) = (self.clip.last.borrow_mut(), self.voice());
         if let Some(preview) = self.previewed().filter(|_| self.paste_shown()) {
+            if last.as_ref().is_none_or(|(known, ..)| known != preview) {
+                self.clip.count.set(self.clip.count.get().wrapping_add(1));
+            }
             *last = Some((preview.clone(), self.paste_button(), voice));
         }
         let grown = self.clip.shown.get().at(now).clamp(0.0, 1.0);
         if grown <= 0.0 {
             // 다 사라졌으면 글을 지운다.
             *last = None;
+            self.clip.room.set(None);
         }
         let Some((preview, whole, _)) = last.as_ref().filter(|(_, _, drawn)| *drawn == voice) else { return };
         let fade = fade * part(grown, 0.0, 0.5);
         let pressed = self.touched(Target::Paste, now);
         // 고리가 움직이면 접히는 동안에도 함께 간다.
-        let whole = if voice { self.clip_of_ring() } else { whole.inset_by(0.0, self.dp(4.0)) };
+        let whole = if voice { self.clip_of_ring() } else { whole.inset_by(0.0, self.dp(S1)) };
+        // 글은 다 움직인 뒤의 폭에 맞춰 한 번만 줄인다. 움직이는 동안에는 드러난 만큼만 보인다.
+        let settled = if voice { self.clip_settled() } else { whole.w };
+        let whole = if voice { whole } else { self.clip_moved(whole, now) };
         // 고리나 버튼이 있는 쪽에서 펼쳐진다. 고리의 위에 있으면 양옆으로 펼쳐진다.
         let from = match () {
             () if voice => (self.leans() + 1.0) / 2.0,
@@ -271,7 +285,7 @@ impl Scene {
         let mut rect = Rect { x: whole.x + (whole.w - w) * from, w, ..whole };
         if !voice && self.mic_above() {
             // 마이크 버튼이 비킨 만큼만 펼친다.
-            let (mic, gap) = (self.mic_drawn(now), self.dp(4.0));
+            let (mic, gap) = (self.mic_drawn(now), self.dp(S1));
             let (start, end) = match self.clip.left.get() {
                 true => (rect.x.max(mic.x + mic.w - gap), rect.x + rect.w),
                 false => (rect.x, (rect.x + rect.w).min(mic.x + gap)),
@@ -282,39 +296,54 @@ impl Scene {
             rect = Rect { x: start, w: end - start, ..rect };
         }
         let rect = rect.scaled(mix(1.0, PRESSED_WIDE, pressed)).shifted(self.refusal(Target::Paste, now).1, 0.0);
-        for (grow, alpha) in super::draw::SHADOW.into_iter().filter(|_| shade > 0.0) {
-            let shadow = rect.inset(-self.dp(grow));
-            canvas.round_rect(shadow, shadow.h / 2.0, Color(0xff00_0000).fade(alpha * shade * fade));
-        }
-        canvas.round_rect(rect, rect.h / 2.0, backs[0].mix(backs[1], pressed).fade(fade));
+        let place = if voice { "고리" } else { "위의 줄" };
+        self.show(canvas, (Part::Clip, place), None, now, &mut |canvas| {
+            for (grow, alpha) in super::draw::SHADOW.into_iter().filter(|_| shade > 0.0) {
+                let shadow = rect.inset(-self.dp(grow));
+                canvas.round_rect(shadow, shadow.h / 2.0, self.theme.shadow.fade(alpha * shade * fade));
+            }
+            canvas.round_rect(rect, rect.h / 2.0, backs[0].mix(backs[1], pressed).fade(fade));
+        });
         if !voice && !self.suggested.is_empty() {
             // 치기 시작해 낱말의 제안이 나왔다. 글이 겹치지 않게 바탕만 접는다.
             return;
         }
         let y = rect.center().1;
-        let narrow = whole.w < self.dp(TEXT + END) + self.sp(28.0);
+        let narrow = settled < self.dp(TEXT + END) + self.sp(28.0);
         let x = if narrow { rect.center().0 } else { rect.x + self.dp(ICON) };
-        if self.pictured {
-            let (w, h) = (self.dp(18.0), self.dp(26.0));
-            let shot = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
-            canvas.round_rect(shot.inset(-self.dp(1.0)), self.dp(5.0), self.theme.ink_3.fade(fade));
-            canvas.picture(shot, self.dp(4.0));
-        } else {
-            canvas.icon(Icon::Paste, (x, y), self.dp(19.0), self.theme.ink_2.fade(fade));
-        }
-        if narrow {
-            return;
-        }
         let line = match preview {
             Preview::Line(line) => line,
             Preview::Hidden => HIDDEN,
         };
         let kind = self.label();
-        let text = shorten(line, whole.w - self.dp(TEXT + END), &mut |text| canvas.width(text, kind));
+        let text = shorten(line, settled - self.dp(TEXT + END), &mut |text| canvas.width(text, kind));
         // 펼치는 동안에는 드러난 만큼만 보인다.
         let ink = self.theme.ink.fade(fade * part(grown, 0.3, 0.9));
         let room = Rect { x: rect.x + self.dp(TEXT), w: (rect.w - self.dp(TEXT + END / 2.0)).max(0.0), ..rect };
-        canvas.clipped(room, &mut |canvas| canvas.text(&text, (room.x, y), Align::Start, kind, ink));
+        let key = format!("{place} {} {} {} {narrow}", self.clip.count.get(), text.chars().count(), self.pictured);
+        self.show(canvas, (Part::Clipped, &key), None, now, &mut |canvas| {
+            if self.pictured {
+                let (w, h) = (self.dp(18.0), self.dp(26.0));
+                let shot = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+                canvas.round_rect(shot.inset(-self.dp(1.0)), self.dp(5.0), self.theme.ink_3.fade(fade));
+                canvas.picture(shot, self.dp(4.0), fade);
+            } else {
+                canvas.icon(Icon::Paste, (x, y), self.dp(ICON_S), self.theme.ink_2.fade(fade));
+            }
+            if !narrow {
+                canvas.clipped(room, &mut |canvas| canvas.text(&text, (room.x, y), Align::Start, kind, ink));
+            }
+        });
+    }
+
+    /// 위의 줄에서 알약을 지금 그리는 자리.
+    fn clip_moved(&self, to: Rect, now: u64) -> Rect {
+        let mut at = self.clip.room.get().unwrap_or([to.x, to.w].map(Moving::rest));
+        for (value, to) in at.iter_mut().zip([to.x, to.w]) {
+            if self.is_still() { value.jump(to) } else { value.go(to, GLIDE, now) }
+        }
+        self.clip.room.set(Some(at));
+        Rect { x: at[0].at(now), w: at[1].at(now), ..to }
     }
 }
 

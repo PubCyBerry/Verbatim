@@ -1907,7 +1907,7 @@ impl Canvas for Texts {
 
     fn icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: Color) {}
 
-    fn picture(&mut self, _: Rect, _: f32) {}
+    fn picture(&mut self, _: Rect, _: f32, _: f32) {}
 
     fn text(&mut self, text: &str, at: (f32, f32), _: Align, kind: Type, _: Color) {
         let wide = self.width(text, kind);
@@ -1941,7 +1941,7 @@ impl Canvas for Strokes {
         self.0.push(((*x, *y), format!("꼴 {steps:?} {round} {:08x}", color.0)));
     }
 
-    fn picture(&mut self, rect: Rect, radius: f32) {
+    fn picture(&mut self, rect: Rect, radius: f32, _: f32) {
         self.0.push((rect.center(), format!("사진 {rect:?} {radius}")));
     }
 

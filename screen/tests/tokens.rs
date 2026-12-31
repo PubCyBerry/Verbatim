@@ -17,6 +17,37 @@ const EXCEPTIONS: [(&str, &str, &str); 7] = [
     ("widgets/live.rs", "KNOB", "슬라이더의 손잡이의 지름"),
 ];
 
+/// 음성 키보드에서 수를 바로 적어도 되는 줄과 까닭. 줄에 이 글이 있으면 보지 않는다.
+const KEYBOARD: [(&str, &str); 27] = [
+    ("self.dp(27.0), ink)", "납작한 그림이라 크게 그려야 다른 그림과 같은 크기로 보인다"),
+    ("if i == BOARD { 25.0 }", "위와 같음"),
+    ("self.dp(1.7)", "사선의 옆을 비우는 폭"),
+    ("shot", "찍은 화면을 줄인 그림의 비례"),
+    ("let (w, h) = (self.dp(", "위와 같음"),
+    ("step * 0.88", "바뀐 낱말의 바탕이 글의 바깥으로 나가는 폭"),
+    ("self.dp(120.0)", "넓은 키인지 가르는 폭"),
+    ("drop = if hint", "키의 글자를 작은 기호만큼 내리는 거리"),
+    ("medium: false }", "키와 이모지의 글자 크기. 판의 크기에 맞춘다"),
+    ("bulb(bar", "벽에 눌린 버튼의 모서리"),
+    ("self.dp(100.0)", "마이크 버튼의 그림이 줄어들기 시작하는 높이"),
+    ("self.dp(38.0) * mix", "마이크 버튼의 그림"),
+    ("self.dp(36.0) * scale", "완료의 그림"),
+    ("self.dp(46.0)", "파형의 가장 큰 높이"),
+    ("mix(6.0, 8.0, lit)", "기다리는 점의 지름"),
+    ("* self.dp(14.0)", "기다리는 점 사이의 거리"),
+    ("self.dp(2.5)", "키와 키 사이의 절반. 삼성 키보드와 같은 자리다"),
+    ("self.dp(grow)", "그림자를 내리는 거리"),
+    ("if self.low() {", "낮은 화면의 키와 줄의 높이"),
+    ("self.dp(480.0)", "낮은 화면인지 가르는 높이"),
+    ("self.row() < self.dp(40.0)", "낮은 줄인지 가르는 높이"),
+    ("self.shape.insets, self.dp(3.0)", "판의 양옆. 삼성 키보드와 같은 자리다"),
+    ("self.dp(52.0), self.dp(S2)", "파형을 담는 알약의 높이"),
+    ("let most = self.dp(132.0)", "파형을 담는 알약의 폭"),
+    ("swing * self.dp(5.0)", "버튼이 흔들리는 거리"),
+    ("self.dp(320.0)", "떠 있는 카드의 폭"),
+    ("self.dp(42.0)", "이모지 하나의 폭"),
+];
+
 /// 글에서 `name(`의 괄호 안의 것과, 그것이 시작하는 자리.
 fn calls<'a>(text: &'a str, name: &str) -> Vec<(usize, &'a str)> {
     let starts = text.match_indices(name).filter(|(at, _)| {
@@ -93,6 +124,24 @@ fn colors_and_lengths_come_from_the_tokens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
     read(&root, &root, &mut found);
+    assert!(found.is_empty(), "토큰이 아닌 값 {}곳\n{}", found.len(), found.join("\n"));
+}
+
+/// 음성 키보드에서는 키와 고리의 생김새를 정하는 상수가 많아, 바로 적은 수만 본다.
+#[test]
+fn the_keyboard_uses_the_same_tokens() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/keyboard");
+    let mut found = Vec::new();
+    for file in ["draw.rs", "scene.rs", "clipping.rs"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+        for (i, line) in text.lines().enumerate() {
+            let bare = calls(line, "dp(").iter().any(|(_, inside)| bare_numbers(inside));
+            if line.contains("Color(0x") || bare && !KEYBOARD.iter().any(|(known, _)| line.contains(known)) {
+                found.push(format!("{file}:{} {}", i + 1, line.trim()));
+            }
+        }
+    }
     assert!(found.is_empty(), "토큰이 아닌 값 {}곳\n{}", found.len(), found.join("\n"));
 }
 

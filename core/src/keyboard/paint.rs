@@ -101,8 +101,8 @@ pub trait Canvas {
     /// `steps`의 안을 칠하고 바깥으로 `round`만큼 둥글게 넓힌다.
     fn shape(&mut self, steps: &[Step], round: f32, color: Color);
 
-    /// 찍은 화면의 작은 그림을 `rect`에 채워 그린다. 넘치는 쪽은 가운데만 보인다. 그림이 없으면 아무것도 그리지 않는다.
-    fn picture(&mut self, rect: Rect, radius: f32);
+    /// 찍은 화면의 작은 그림을 `rect`에 `alpha`(0~1)의 진하기로 채워 그린다. 넘치는 쪽은 가운데만 보인다. 그림이 없으면 아무것도 그리지 않는다.
+    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32);
 
     /// `y`는 글자의 세로 가운데다.
     fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color);
@@ -645,11 +645,8 @@ impl Canvas for Faded<'_> {
         self.canvas.shape(&steps, round * self.scale, color.fade(self.fade));
     }
 
-    fn picture(&mut self, rect: Rect, radius: f32) {
-        // 그림은 옅게 그릴 수 없으므로 거의 다 나타났을 때부터 그린다.
-        if self.fade > 0.6 {
-            self.canvas.picture(self.rect(rect), radius * self.scale);
-        }
+    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32) {
+        self.canvas.picture(self.rect(rect), radius * self.scale, alpha * self.fade);
     }
 
     fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color) {

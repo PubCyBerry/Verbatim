@@ -197,8 +197,11 @@ impl Fan {
             // 아래에서 이어져 있다.
             return vec![line(above.0, below.1 - 360.0)];
         }
-        // 벽 속에 있는 것은 그리지 않는다.
-        [below, above].into_iter().filter(|(a, b)| a > b).map(|(a, b)| line(a, b)).collect()
+        // 벽에 닿아 끊긴 조각은 바로 없어지지 않고 벽 속으로 들어간다. 다 들어간 것은 그리지 않는다.
+        let sunk = (self.round() / self.middle()).asin().to_degrees() * 2.0;
+        let below = Some((below.0.max(below.1), below.1)).filter(|(_, b)| b - start < sunk);
+        let above = Some((above.0, above.1.min(above.0))).filter(|(a, _)| end - a < sunk);
+        below.into_iter().chain(above).map(|(a, b)| line(a, b)).collect()
     }
 
     /// 누른 버튼이 차지하는 띠의 부분.
@@ -293,7 +296,9 @@ mod tests {
         for lean in [-1.0, -0.9, -0.7, -0.4, 0.0, 0.4, 0.7, 0.9, 1.0] {
             let fan = fan(lean);
             let round = fan.round() - 0.01;
-            for step in [0.0, 0.5, 1.0].into_iter().flat_map(|folded| fan.band(folded, 1.0)).flatten() {
+            // 옮겨 가거나 접히는 도중에는 끊긴 조각이 벽 속으로 들어간다.
+            let folds: &[f32] = if lean.abs() < 1.0 { &[0.0] } else { &[0.0, 1.0] };
+            for step in folds.iter().flat_map(|&folded| fan.band(folded, 1.0)).flatten() {
                 let (x, y) = match step {
                     Step::Move(x, y) | Step::Line(x, y) | Step::Curve([.., x, y]) => (x, y),
                     Step::Close => continue,
