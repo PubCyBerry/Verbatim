@@ -10,6 +10,7 @@ use verbatim_core::{
     play::{Play, Playing},
     prose,
     record::speaker_name,
+    say::{self, terms},
     shown::is_removed,
     speaker::Cast,
     state::{Said, Segment},
@@ -82,7 +83,7 @@ impl Body for Detail {
             stack.y += text.height();
             stack.items.push(item);
             stack.space(16.0, room);
-            let name = if said.kept { "다듬은 글 쓰기" } else { "말한 그대로 쓰기" };
+            let name = if said.kept { say::sheets::use_tidied() } else { say::sheets::use_as_spoken() };
             let button = Button::new(Id::one("switch"), name, Act::Own("switch", 0)).small();
             let height = button.size(room).1;
             stack.items.push(button.place((0.0, stack.y), None, room));
@@ -90,8 +91,8 @@ impl Body for Detail {
             stack.space(16.0, room);
         }
         let facts = vec![
-            Fact::new("음성", fmt::seconds(segment.audio_ms)),
-            Fact::new("전사", format!("{:.2}초", fmt::secs(segment.wall_ms))),
+            Fact::new(say::sheets::audio(), fmt::seconds(segment.audio_ms)),
+            Fact::new(terms::transcription(), say::sheets::spent(fmt::secs(segment.wall_ms))),
             Fact::new("RTFx", fmt::speed(segment.audio_ms, segment.wall_ms)),
         ];
         stack.facts(0, facts, room);
@@ -155,7 +156,7 @@ fn place_play(record: u64, segment: &Segment, data: &Data, stack: &mut Stack, ro
     let line = Line {
         id: Id::one("play"),
         mark: Mark::Icon(if heard { Icon::Pause } else { Icon::Play }),
-        name: if heard { "잠시 멈추기" } else { "여기부터 듣기" }.to_owned(),
+        name: if heard { say::sheets::pause_here() } else { say::sheets::play_from_here() }.to_owned(),
         value: fmt::clock(start),
         lined: true,
         act: Act::Own("play", u64::from(heard)),
@@ -185,8 +186,8 @@ fn place_speakers(record: u64, segment: &Segment, data: &Data, stack: &mut Stack
         let line = Line {
             id: Id("speaker", run as u64),
             mark: speaker.map_or(Mark::None, |speaker| Mark::Dot(tint(speaker, &speakers, &room.colors))),
-            name: speaker.map_or_else(|| "화자".to_owned(), |speaker| speaker_name(names, speaker)),
-            value: "바꾸기".to_owned(),
+            name: speaker.map_or_else(|| terms::speaker().to_owned(), |speaker| speaker_name(names, speaker)),
+            value: say::sheets::change().to_owned(),
             lined: i + 1 < runs.len(),
             act: Act::Own("speaker", run as u64),
         };
@@ -216,7 +217,7 @@ fn place_words(segment: &Segment, stack: &mut Stack, room: &mut Room) {
         });
         let left = if leftward { stack.width - x - width } else { x };
         let item = Item::new(Id("word", i as u64), Rect::new(left, stack.y, width, height), look);
-        stack.items.push(item.node(Role::Text, format!("{}, {seconds}초", word.text)));
+        stack.items.push(item.node(Role::Text, say::sheets::word_at(&word.text, &seconds.to_string())));
         (x, tall) = (x + width + across, f32::max(tall, height));
     }
     stack.y += tall;

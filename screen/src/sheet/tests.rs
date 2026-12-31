@@ -11,6 +11,7 @@ use verbatim_core::{
     play::{Play, Playing},
     record::{Keep, Record, Source, Summary},
     refine::{Edit, Kind, Rules},
+    say::{self, Locale},
     send::Parcel,
     settings::{Change, Settings},
     speaker::{SpeakerTurn, Word},
@@ -384,6 +385,33 @@ fn deleting_asks_first_and_tells_the_real_sizes() {
     assert!(rig.screen.take_orders().contains(&deletes));
 }
 
+/// 낮은 화면에서 글자를 키우면 글이 넘친다. 그때도 버튼은 누를 수 있고, 글은 밀어서 끝까지 읽는다.
+#[test]
+fn a_question_taller_than_the_screen_keeps_its_buttons_and_scrolls_its_words() {
+    let shape = Shape { width: 480.0, height: 320.0, ..SHAPE };
+    for locale in [Locale::Korean, Locale::English] {
+        say::within(locale, || {
+            let mut rig = Rig::new(Window::ForgetWords, state(), shape, 2.4);
+            let find = |rig: &Rig, id: &'static str| {
+                let laid = rig.screen.laid(rig.now);
+                laid.iter().rfind(|laid| laid.item.id == Id::one(id)).map(|laid| laid.rect).unwrap()
+            };
+            let bottom = shape.height - shape.insets[2];
+            let (words, cancel, confirm) = (find(&rig, "words"), find(&rig, "cancel"), find(&rig, "confirm"));
+            for button in [cancel, confirm] {
+                assert!(button.y >= shape.insets[0] && button.y + button.h <= bottom, "{locale:?}: {button:?}");
+            }
+            assert!(words.y + words.h > cancel.y, "{locale:?}: it fits");
+            rig.pull((240.0, shape.insets[0] + 40.0), -600.0);
+            rig.settle();
+            let moved = find(&rig, "words");
+            assert!(moved.y < words.y && moved.y + moved.h <= cancel.y, "{locale:?}: {moved:?} {cancel:?}");
+            assert_eq!(find(&rig, "cancel"), cancel);
+            assert!(rig.is_open());
+        });
+    }
+}
+
 #[test]
 fn the_name_of_a_model_to_delete_takes_the_right_particle() {
     let asked = |model: Model| Rig::new(Window::DeleteModel(model), state(), SHAPE, 1.0).names().concat();
@@ -650,6 +678,20 @@ fn buttons_that_do_not_fit_beside_each_other_are_stacked() {
         // 버튼의 글("모두 지우기")은 양옆의 여백까지 모두 들어간다.
         assert!(confirm.w >= (5.25 * 16.0 * scale) + 40.0, "{confirm:?}");
     }
+}
+
+/// 영어의 버튼은 글자를 키우면 위아래로 놓아도 한 줄에 들어가지 않는 것이 있다.
+#[test]
+fn a_stacked_button_of_two_lines_is_not_covered() {
+    say::within(Locale::English, || {
+        for scale in [1.0, 1.3, 2.0, 2.4] {
+            let rig = Rig::new(Window::Ended, State { recording: true, ..state() }, SHAPE, scale);
+            let keep = rig.named("Keep recording").rect;
+            let stop = rig.screen.nodes().iter().rfind(|placed| placed.node.name == "Stop").unwrap().rect;
+            let beside = keep.x + keep.w <= stop.x;
+            assert!(beside || keep.y + keep.h <= stop.y + 0.5, "{scale}: {keep:?} {stop:?}");
+        }
+    });
 }
 
 #[test]
@@ -1467,8 +1509,8 @@ fn another_chip_is_not_given_the_time_of_the_measured_one() {
     };
     let seconds = catalog::DEFAULT.seconds_per_minute.unwrap().cpu;
     let minutes = (seconds * 60.0 / 60.0).ceil();
-    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 3_600_000), Some(format!("약 {minutes}분")));
-    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 1_000), Some("약 1분".to_owned()));
+    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 3_600_000), Some(format!("{minutes}분")));
+    assert_eq!(about(Some("Hexagon HTP v79, SoC 69"), 1_000), Some("1분".to_owned()));
     assert_eq!(about(Some("Hexagon HTP v81, SoC 690"), 3_600_000), None);
     assert_eq!(about(None, 3_600_000), None);
 }

@@ -13,6 +13,7 @@ use verbatim_core::{
     flow::{Track, Way},
     fmt,
     paint::{Color, Colors, Face, Icon, Painter, Pose, Rect, Shadow},
+    say,
     spring::{FADE_IN, SNAP, TOUCH},
     state::Transfer,
 };
@@ -436,7 +437,7 @@ impl Living {
 fn labels(transfer: Transfer) -> Vec<String> {
     let Transfer { done_bytes, total_bytes, bytes_per_sec, verifying, waiting } = transfer;
     if verifying {
-        return vec!["파일 검증 중".to_owned()];
+        return vec![say::sheets::checking_file().to_owned()];
     }
     let mut labels = vec![format!("{} / {}", fmt::bytes(done_bytes), fmt::bytes(total_bytes))];
     if bytes_per_sec > 0 {

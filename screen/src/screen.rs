@@ -5,6 +5,7 @@ use std::time::Duration;
 use verbatim_core::{
     ipc::{Command, Event},
     paint::{Colors, Face, LayerId, Letters, Rect},
+    say,
 };
 
 use crate::{
@@ -347,20 +348,16 @@ impl Screen {
             // 비슷한 곳을 고르는 창이 열려 있으면 알림이 버튼을 가린다. 닫힌 뒤에 알린다.
             Event::Fixed { more } => {
                 let more = *more;
-                let text = if more > 0 {
-                    format!("{more}곳을 더 고쳤습니다")
-                } else {
-                    "글을 고쳤습니다".to_owned()
-                };
+                let text = if more > 0 { say::sheets::fixed_more(more) } else { say::sheets::text_fixed().to_owned() };
                 self.fixed = Some(text);
                 self.tell_fixed(now);
             }
             Event::SpellingsFixed(count) => {
-                self.fixed = Some(format!("{count}곳을 고쳤습니다"));
+                self.fixed = Some(say::sheets::fixed_places(*count));
                 self.tell_fixed(now);
             }
             Event::Spellings { groups, .. } if groups.is_empty() => {
-                self.notify(Notice { text: "여러 가지로 적힌 말이 없습니다".to_owned(), undo: None }, now);
+                self.notify(Notice { text: say::sheets::no_variants().to_owned(), undo: None }, now);
             }
             // "더 보기"는 이미 닫혔다. 그사이에 다른 창을 열었으면 가로막지 않는다.
             Event::Spellings { record, groups } if self.windows.is_empty() => {
@@ -368,18 +365,18 @@ impl Screen {
             }
             Event::Divided { record, people } => {
                 let text = match people {
-                    None => "화자가 전과 같습니다".to_owned(),
-                    Some((before, after)) if before == after => "화자를 다시 나눴습니다".to_owned(),
-                    Some((_, after)) => format!("화자가 {after}명이 됐습니다"),
+                    None => say::sheets::speakers_same().to_owned(),
+                    Some((before, after)) if before == after => say::sheets::speakers_divided().to_owned(),
+                    Some((_, after)) => say::sheets::speakers_now(*after),
                 };
                 let undo = people.map(|_| Command::UndoDivide(*record));
                 self.notify(Notice { text, undo }, now);
             }
             Event::Tidied { places: 0, .. } => {
-                self.notify(Notice { text: "달라진 곳이 없습니다".to_owned(), undo: None }, now);
+                self.notify(Notice { text: say::sheets::nothing_changed().to_owned(), undo: None }, now);
             }
             Event::Tidied { record, places } => {
-                let text = format!("{places}곳이 달라졌습니다");
+                let text = say::sheets::places_changed(*places);
                 self.notify(Notice { text, undo: Some(Command::UndoTidy(*record)) }, now);
             }
             Event::Record(record) if self.offered == Some((record.id, self.page_name())) => {
@@ -399,11 +396,7 @@ impl Screen {
                 self.run(vec![Act::Show(Window::Alike(offer.clone()))], DOCK, now);
             }
             Event::Trimmed { record, tape_left } => {
-                let text = if *tape_left {
-                    "글만 잘랐습니다. 녹음은 다른 기록과 함께 씁니다"
-                } else {
-                    "뒷부분을 지웠습니다"
-                };
+                let text = if *tape_left { say::sheets::trimmed_text_only() } else { say::sheets::trimmed() };
                 self.notify(Notice { text: text.to_owned(), undo: Some(Command::UndoTrim(*record)) }, now);
             }
             Event::State(state) if state.asks_end.is_some() != self.asks_end => {

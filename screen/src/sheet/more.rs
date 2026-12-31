@@ -9,7 +9,7 @@ use verbatim_core::{
     prose::{self, full_text},
     record::{Source, speaker_name},
     refine::Rules,
-    say::attach,
+    say::{self, terms},
     send::Parcel,
     speaker::Cast,
     state::SegmentState,
@@ -49,7 +49,7 @@ impl More {
 
 impl Body for More {
     fn title(&self, _: &Data) -> String {
-        "이 기록".to_owned()
+        say::sheets::this_record().to_owned()
     }
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
@@ -58,47 +58,57 @@ impl Body for More {
         // 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 다시 정리하지 않는다.
         if !self.listed && data.kind(self.record) == Source::App {
             let note = if data.state.settings.rules() == Rules::NONE {
-                "지금의 사전으로 고칩니다. 자동 포맷은 꺼져 있습니다"
+                say::sheets::tidy_by_dictionary()
             } else {
-                "지금의 사전과 자동 포맷으로 다듬습니다"
+                say::sheets::tidy_by_both()
             };
-            lines.push(("tidy", Icon::Tidy, "다시 정리하기", note));
+            lines.push(("tidy", Icon::Tidy, terms::tidy_again(), note));
         }
         // 글을 보면서 할 일은 기록을 연 뒤에 한다.
         if !self.listed {
-            lines.push(("same", Icon::Search, "같은 말 찾기", "여러 가지로 적힌 이름과 용어를 찾습니다"));
+            lines.push(("same", Icon::Search, terms::find_same(), say::sheets::find_same_note()));
         }
         if !self.listed && tidy::can_undo(data.source(self.record).0) {
-            lines.push(("untidy", Icon::Undo, "정리하기 전으로 되돌리기", "그 뒤에 직접 고친 곳은 그대로 둡니다"));
+            lines.push(("untidy", Icon::Undo, say::sheets::untidy(), say::sheets::untidy_note()));
         }
         if !self.listed && again::possible(self.record, data) {
-            lines.push(("again", Icon::Mic, "녹음으로 다시 받아쓰기", "처음부터 다시 받아써 새 기록을 만듭니다"));
+            lines.push((
+                "again",
+                Icon::Mic,
+                say::sheets::transcribe_recording(),
+                say::sheets::transcribe_recording_note(),
+            ));
         }
         if !self.listed && divides(self.record, data) {
-            let note = "녹음을 처음부터 다시 듣습니다. 목소리가 비슷한 두 사람은 한 사람으로 남을 수 있습니다";
-            lines.push(("divide", Icon::People, "화자 다시 나누기", note));
+            let note = say::sheets::divide_note();
+            lines.push(("divide", Icon::People, terms::divide_again(), note));
         }
         if !self.listed && data.record.as_ref().is_some_and(|r| r.id == self.record && r.divided.is_some()) {
-            let note = "그 뒤에 바꾼 화자와 이름도 그전으로 돌아갑니다";
-            lines.push(("undivide", Icon::Undo, "화자를 나누기 전으로 되돌리기", note));
+            let note = say::sheets::undivide_note();
+            lines.push(("undivide", Icon::Undo, say::sheets::undivide(), note));
         }
         if !letter(self.record, data).is_empty() {
             if self.listed {
-                lines.push(("copy", Icon::Copy, "글 복사", ""));
+                lines.push(("copy", Icon::Copy, say::sheets::copy_text(), ""));
             }
-            lines.push(("send-text", Icon::Share, "글 보내기", "메신저나 메일 같은 다른 앱으로 보냅니다"));
+            lines.push(("send-text", Icon::Share, say::sheets::share_text(), say::sheets::share_text_note()));
         }
         if data.tape_ms(self.record) > 0 {
-            lines.push(("send-sound", Icon::Share, "녹음 보내기", "음성 파일로 보냅니다"));
+            lines.push((
+                "send-sound",
+                Icon::Share,
+                say::sheets::share_recording(),
+                say::sheets::share_recording_note(),
+            ));
         }
         if data.state.trimmed == Some(self.record) {
-            lines.push(("untrim", Icon::Undo, "지운 뒷부분 되돌리기", ""));
+            lines.push(("untrim", Icon::Undo, say::sheets::untrim(), ""));
         }
-        let cut = data.cut(self.record).map(|(from, long)| format!("{from} 뒤의 {} 지웁니다", attach(&long, "을")));
+        let cut = data.cut(self.record).map(|(from, long)| say::sheets::trim_note(&from, &long));
         if let Some(note) = &cut {
-            lines.push(("trim", Icon::Recent, "여기까지만 남기기", note));
+            lines.push(("trim", Icon::Recent, say::sheets::trim(), note));
         }
-        lines.push(("delete", Icon::Trash, "기록 지우기", ""));
+        lines.push(("delete", Icon::Trash, say::sheets::delete_record(), ""));
         let last = lines.len() - 1;
         for (i, (key, icon, name, note)) in lines.into_iter().enumerate() {
             line(key, icon, (name, note), i < last, &mut stack, room);
@@ -120,7 +130,7 @@ impl Body for More {
             }
             // 오래 걸린다. 진행은 기록의 위에 보인다.
             "divide" if data.state.importing.is_some() => {
-                let text = "받아쓰고 있는 파일이 끝난 뒤에 다시 눌러 주세요".to_owned();
+                let text = say::sheets::wait_for_file().to_owned();
                 vec![Act::Back, Act::Notice { text, undo: None }]
             }
             "divide" => {
@@ -136,7 +146,7 @@ impl Body for More {
                 vec![
                     Act::Do(Order::Copy(text)),
                     Act::Back,
-                    Act::Notice { text: "모두 복사했습니다".to_owned(), undo: None },
+                    Act::Notice { text: say::records::copied_all().to_owned(), undo: None },
                     Act::Do(Order::Feel(Haptic::Tick)),
                 ]
             }
@@ -166,7 +176,7 @@ impl Body for More {
                     Act::Back,
                     Act::Do(Order::Ask(Command::DeleteRecord(record))),
                     Act::Notice {
-                        text: "기록을 지웠습니다".to_owned(),
+                        text: say::sheets::record_deleted().to_owned(),
                         undo: written.then_some(Command::RestoreRecord),
                     },
                     Act::Do(Order::Feel(Haptic::Discard)),

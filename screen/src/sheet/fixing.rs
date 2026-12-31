@@ -9,6 +9,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
     paint::{Face, Icon, Rect},
+    say::{self, terms},
     spellings::Spelling,
 };
 
@@ -20,8 +21,6 @@ use crate::{
     stage::Time,
     widgets::{BODY, Button, CAPTION, Input, Kind, LABEL, Living, NUMBER, Row, Side, Stack, Words, pair, shortened},
 };
-
-const FIX: &str = "고치기";
 
 pub struct Fixing {
     chosen: Chosen,
@@ -70,24 +69,31 @@ impl Fixing {
 
 impl Body for Fixing {
     fn title(&self, _: &Data) -> String {
-        FIX.to_owned()
+        terms::fix().to_owned()
     }
 
     fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         stack.space(12.0, room);
-        let input =
-            Input { name: "고칠 글", hint: "", value: &self.draft, keys: Keys::Done, opens: true, private: false };
+        let input = Input {
+            name: say::sheets::text_to_fix(),
+            hint: "",
+            value: &self.draft,
+            keys: Keys::Done,
+            opens: true,
+            private: false,
+        };
         let input = input.place(Id::one("fixed"), 0, (0.0, stack.y, width), room);
         stack.y += input[0].rect.h;
         stack.items.extend(input);
         stack.space(16.0, room);
         let word = self.word();
-        let row = Row::new(0, "사전에도 넣기").switch(self.listed()).enabled(word.is_some());
+        let row = Row::new(0, say::sheets::also_in_dictionary()).switch(self.listed()).enabled(word.is_some());
         let row = row.detail(word.unwrap_or_default());
         stack.block(vec![row], &mut self.living, room);
         stack.space(16.0, room);
-        let save = Button::new(Id::one("save"), FIX, Act::Own("save", 0)).kind(Kind::Primary).enabled(self.ready());
+        let save =
+            Button::new(Id::one("save"), terms::fix(), Act::Own("save", 0)).kind(Kind::Primary).enabled(self.ready());
         stack.button(save, room);
         (stack.items, stack.y)
     }
@@ -148,7 +154,7 @@ impl<'a> Written<'a> {
         let around = around.trim();
         let (pad, mark, gap, colors) = (room.dp(PAD), room.dp(MARK), room.dp(GAP), room.colors);
         let width = stack.width;
-        let number = Words::single(&format!("{count}곳"), NUMBER, room);
+        let number = Words::single(&say::sheets::places(count), NUMBER, room);
         let beside = on.map_or(0.0, |_| mark + gap) + number.width() + gap;
         let name = Words::new(form, Face { strong: true, ..BODY }, width - beside, room);
         let below = shortened(around, CAPTION, width - beside, room);
@@ -178,7 +184,7 @@ impl<'a> Written<'a> {
         let rect = Rect::new(stack.left, stack.y, width, height);
         let role = if on.is_some() { Role::Switch } else { Role::Button };
         let mut item = Item::new(id, rect, look).act(act, Press::Wide);
-        item = item.node(role, format!("{form}, {count}곳, {around}"));
+        item = item.node(role, format!("{form}, {}, {around}", say::sheets::places(count)));
         if let Some(node) = &mut item.node {
             node.on = on;
         }
@@ -212,12 +218,12 @@ impl Similar {
 
 impl Body for Similar {
     fn title(&self, _: &Data) -> String {
-        "비슷하게 적힌 곳".to_owned()
+        say::sheets::similar().to_owned()
     }
 
     fn lay(&mut self, _: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
-        let detail = format!("\"{}\"로 함께 고칩니다", self.offer.right);
+        let detail = say::sheets::fixed_together(&self.offer.right);
         stack.words(Id::one("detail"), &detail, LABEL, room.colors.ink_2, room);
         stack.space(8.0, room);
         let last = self.offer.forms.len().saturating_sub(1);
@@ -229,15 +235,15 @@ impl Body for Similar {
         }
         let row = |(number, form): (u64, &str)| Row::new(number, form).switch(!self.unlisted.contains(&number));
         let rows = self.heard().into_iter().map(row).collect();
-        let title = format!("사전에 넣어 \"{}\"로 바꿀 말", self.offer.right);
+        let title = say::sheets::always_change(&self.offer.right);
         stack.group(&title, rows, &mut self.living, room);
         (stack.items, stack.y)
     }
 
     fn foot(&mut self, width: f32, room: &mut Room) -> Option<(Vec<Item>, f32)> {
         let count = self.count();
-        let leave = Button::new(Id::one("leave"), "그대로 두기", Act::Back);
-        let name = if count == 0 { FIX.to_owned() } else { format!("{count}곳 고치기") };
+        let leave = Button::new(Id::one("leave"), say::sheets::leave_as_is(), Act::Back);
+        let name = if count == 0 { terms::fix().to_owned() } else { say::sheets::fix_places(count) };
         let fix = Button::new(Id::one("fix"), name, Act::Own("fix", 0)).kind(Kind::Primary).enabled(count > 0);
         Some(pair(leave, fix, width, room))
     }
