@@ -17,5 +17,5 @@ pub use fonts::{Extent, FieldFont, Fonts, family};
 pub use glass::{Glass, Sketch};
 pub use gpu::{Gpu, Sheet};
 pub use pen::Pen;
-pub use system::WindowsCalendar;
+pub use system::{Taste, WindowsCalendar};
 pub use window::{Host, Window};
