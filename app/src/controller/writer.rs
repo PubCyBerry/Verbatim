@@ -1548,7 +1548,7 @@ mod tests {
         let doubt = |said: &str, word: &str, other: &str| {
             let start = said.find(word).unwrap();
             let others = vec![asr::Other { text: other.to_owned(), gap: 1.0, known: false }];
-            controller.writer.doubted.expect(0, 1);
+            controller.writer.doubted.expect(0, 1, Source::Keyboard);
             controller.tell_doubts(0, said, vec![asr::Doubt { range: start..start + word.len(), margin: 1.0, others }]);
         };
         let (said, right) = ("저는 소티라서 올해 운세가 좋대요.", "저는 소띠라서 올해 운세가 좋대요.");
@@ -1587,7 +1587,7 @@ mod tests {
         let said = "음 저는 소티라서 올해 운세가 좋대요.";
         let id = session::tests::start(controller, false, Source::App, true, 0);
         controller.start_segment(0, 0);
-        controller.expect_doubts(0, id, Source::App);
+        controller.writer.doubted.expect(0, id, Source::App);
         session::tests::finish(controller, 0, said);
         let start = said.find("소티라서").unwrap();
         let others = vec![asr::Other { text: "소띠라서".to_owned(), gap: 1.0, known: false }];
