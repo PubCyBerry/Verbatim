@@ -49,3 +49,5 @@
 * [Windows의 GPU 실행에 Direct3D 12의 compute shader 채택](0024-run-models-on-windows-gpus.md) - Windows 앱에서 모델을 내장 GPU와 외장 GPU로 실행할 때 Direct3D 12를 쓰고, shader는 HLSL로 직접 써서 개발할 때 컴파일하기로 한 결정 (accepted)
 
 * [Windows에서는 말하는 동안의 글을 쓰던 칸에 글쇠로 적음](0025-type-into-other-apps-on-windows.md) - Windows 앱의 지원 범위와 배포 방법, 다른 앱의 칸에 글을 적고 이미 적은 글을 바꾸는 방법, 모든 앱의 글쇠를 받는 hook에서 보는 것과 남기지 않는 것을 정한 결정 (accepted)
+
+* [음성 모델이 헷갈린 낱말만 언어 모델의 확률로 고름](0027-pick-misheard-words-by-context.md) - 잘못 들은 낱말을 언어 모델에 고쳐 쓰게 하지 않고 음성 모델이 쓸 뻔한 말 가운데서 고르게 한 결정, 바꾸는 기준과 바꾼 것을 보여 주는 방법 (accepted)
