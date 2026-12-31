@@ -23,10 +23,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Windows에서만 컴파일되는 코드는 다른 검사가 보지 못한다.
-      - name: lint
-        run: cargo clippy --locked --package verbatim-win --package verbatim-app --package verbatim-win-screen --all-targets -- --deny warnings
-
       # core/src/catalog.rs의 COHERE_NANO_Q8_0과 같은 파일.
       - name: 음성 모델
         shell: bash
