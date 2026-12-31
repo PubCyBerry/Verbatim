@@ -19,6 +19,11 @@ use verbatim_engine::{asr, info};
 
 use super::{Controller, writer::Open};
 
+/// 헷갈린 낱말을 고를지 여부.
+///
+/// 처음 보는 문장에서 맞게 고친 낱말만큼 다른 틀린 말로 바뀌어 꺼 두었다. 바뀐 낱말의 90% 넘게 맞는 기준을 찾으면 켠다.
+const PICKS: bool = false;
+
 /// 고르게 한 때부터 답할 때까지 쓰는 가장 긴 시간. 이미 넣은 글이 뒤늦게 바뀌지 않게 한다.
 const WITHIN: Duration = Duration::from_secs(1);
 
@@ -46,7 +51,7 @@ impl Doubted {
     }
 
     /// 이 구간에서 곧 찾는다. 앞의 받아쓰기에서 남은 것은 버린다.
-    fn expect(&self, id: i32, record: u64) {
+    pub(super) fn expect(&self, id: i32, record: u64) {
         let mut heard = self.heard.lock().unwrap();
         heard.retain(|heard| heard.record == record && heard.id != id);
         heard.push(Heard { id, record, found: None });
@@ -87,7 +92,7 @@ impl Doubted {
 impl Controller {
     /// 구간 `id`를 확정했다. 음성 키보드로 말했고 저절로 다듬으면 헷갈린 낱말을 찾게 한다. 확정한 글을 알리기 전에 부른다.
     pub(super) fn expect_doubts(&self, id: i32, record: u64, source: Source) {
-        if source == Source::Keyboard && self.view.read(State::tidies) && !self.field.lock().unwrap().phrase {
+        if PICKS && source == Source::Keyboard && self.view.read(State::tidies) && !self.field.lock().unwrap().phrase {
             self.writer.doubted.expect(id, record);
         }
     }
