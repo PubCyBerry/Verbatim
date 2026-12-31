@@ -71,8 +71,8 @@ impl Canvas for Svg {
     }
 
     /// 예제에는 그림이 없으므로 자리만 보인다.
-    fn picture(&mut self, rect: Rect, radius: f32) {
-        self.round_rect(rect, radius, Color(0xff8a_b4f8));
+    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32) {
+        self.round_rect(rect, radius, Color(0xff8a_b4f8).fade(alpha));
     }
 
     fn text(&mut self, text: &str, (x, y): (f32, f32), align: Align, kind: Type, color: Color) {

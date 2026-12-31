@@ -42,7 +42,7 @@ pub struct Tools {
 /// 찍은 화면의 작은 그림으로 칠하는 Paint와 그 그림의 크기.
 struct Picture {
     bitmap: GlobalRef,
-    paint: GlobalRef,
+    paint: Brush,
     size: [f32; 2],
 }
 
@@ -185,7 +185,11 @@ impl Tools {
         env.call_method(&paint, "setShader", form, &[(&shader).into()])?.l()?;
         let mut side = |name| env.call_method(&bitmap, name, "()I", &[])?.i();
         let size = [side("getWidth")? as f32, side("getHeight")? as f32];
-        self.picture = Some(Picture { paint: env.new_global_ref(paint)?, bitmap, size });
+        self.picture = Some(Picture {
+            paint: Brush { paint: env.new_global_ref(paint)?, color: Color(0xff00_0000), size: 0.0 },
+            bitmap,
+            size,
+        });
         Ok(())
     }
 }
@@ -380,12 +384,17 @@ impl Canvas for Pen<'_, '_> {
         }
     }
 
-    fn picture(&mut self, rect: Rect, radius: f32) {
-        let Some(Picture { paint, size: [w, h], .. }) = &self.tools.picture else { return };
-        let (paint, w, h) = (jvalue { l: paint.as_raw() }, *w, *h);
-        if w <= 0.0 || h <= 0.0 {
+    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32) {
+        let Some(Picture { paint, size: [w, h], .. }) = &mut self.tools.picture else { return };
+        let (w, h) = (*w, *h);
+        if self.result.is_err() || w <= 0.0 || h <= 0.0 {
             return;
         }
+        // 그림으로 칠하는 Paint에서는 색의 투명도만 쓰인다.
+        let paint = match dip(self.env, self.tools.set_color, paint, Color(0xff00_0000).fade(alpha)) {
+            Ok(paint) => paint,
+            Err(e) => return self.result = Err(e),
+        };
         let scale = (rect.w / w).max(rect.h / h);
         // 그림의 좌표에서 보이는 부분.
         let shown = [rect.w, rect.h].map(|side| side / scale);

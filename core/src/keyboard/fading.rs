@@ -1,0 +1,331 @@
+//! 나타나고 사라지는 것. 그리는 것에 이름([`Part`])과 내용의 열쇠를 주면, 내용이 바뀔 때 앞의 것은 옅어지고 새것은 나타난다.
+//!
+//! 상태를 바꾸는 쪽은 움직임을 생각하지 않아도 된다. 마지막으로 그린 것을 적어 두었다가, 다음에 그리지 않거나 열쇠가 달라졌으면 그것을 옅게
+//! 그린다.
+
+use std::time::Duration;
+
+use super::paint::{Align, Canvas, Color, Faded, Icon, Rect, Step, Type};
+use crate::spring::{FADE_IN, FADE_OUT, GLIDE, Place};
+
+/// 함께 나타나고 사라지는 한 덩어리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// 위의 줄에 알리는 글.
+    Notice,
+    /// 음성 판에서 알리는 글을 담는 알약과, 그 글, 오른쪽에 덧붙이는 글.
+    Pill,
+    Words,
+    Note,
+    Paste,
+    Undo,
+    Fix,
+    Card,
+    /// 고리의 말하는 언어, 되돌리기, 고치기.
+    Speech,
+    RingUndo,
+    RingFix,
+    /// 위의 줄의 언어의 이름, 음성 판을 여는 버튼, 이모지 버튼, 마이크 버튼, 늦어지는 정리를 알리는 글.
+    Language,
+    Voice,
+    Emojis,
+    Mic,
+    Arranging,
+    /// 듣는 동안의 버리기와 완료, 막대 안의 파형.
+    Discard,
+    Done,
+    Wave,
+    /// 붙여넣을 내용을 보여 주는 알약과 그 안의 것. 열쇠에 복사한 글을 적지 않는다.
+    Clip,
+    Clipped,
+    /// 언어의 목록에서 고른 언어.
+    Chosen,
+}
+
+/// 떠 있는 것이 나타날 때의 크기.
+const SMALL: f32 = 0.92;
+
+/// 적어 둔 그림 하나.
+#[derive(Clone, Debug)]
+enum Mark {
+    Fill(Rect, f32, Color),
+    Icon(Icon, (f32, f32), f32, Color),
+    Shape(Vec<Step>, f32, Color),
+    Picture(Rect, f32, f32),
+    Text(String, (f32, f32), Align, Type, Color),
+    Clipped(Rect, Vec<Mark>),
+}
+
+impl Mark {
+    /// 아래로 `down`만큼 옮긴다.
+    fn sink(&mut self, down: f32) {
+        match self {
+            Self::Fill(rect, ..) | Self::Picture(rect, ..) => rect.y += down,
+            Self::Icon(_, (_, y), ..) | Self::Text(_, (_, y), ..) => *y += down,
+            Self::Shape(steps, ..) => steps.iter_mut().for_each(|step| match step {
+                Step::Move(_, y) | Step::Line(_, y) => *y += down,
+                Step::Curve([_, a, _, b, _, c]) => [a, b, c].into_iter().for_each(|y| *y += down),
+                Step::Close => {}
+            }),
+            Self::Clipped(rect, marks) => {
+                rect.y += down;
+                marks.iter_mut().for_each(|mark| mark.sink(down));
+            }
+        }
+    }
+}
+
+/// 가장 진한 것의 진하기.
+fn strength(marks: &[Mark]) -> f32 {
+    let alpha = |color: &Color| (color.0 >> 24) as f32 / 255.0;
+    let of = |mark: &Mark| match mark {
+        Mark::Fill(.., color) | Mark::Icon(.., color) | Mark::Shape(.., color) | Mark::Text(.., color) => alpha(color),
+        Mark::Picture(.., alpha) => *alpha,
+        Mark::Clipped(_, marks) => strength(marks),
+    };
+    marks.iter().map(of).fold(0.0, f32::max)
+}
+
+fn replay(marks: &[Mark], canvas: &mut dyn Canvas) {
+    for mark in marks {
+        match mark {
+            Mark::Fill(rect, radius, color) => canvas.round_rect(*rect, *radius, *color),
+            Mark::Icon(icon, center, size, color) => canvas.icon(*icon, *center, *size, *color),
+            Mark::Shape(steps, round, color) => canvas.shape(steps, *round, *color),
+            Mark::Picture(rect, radius, alpha) => canvas.picture(*rect, *radius, *alpha),
+            Mark::Text(text, at, align, kind, color) => canvas.text(text, *at, *align, *kind, *color),
+            Mark::Clipped(rect, marks) => canvas.clipped(*rect, &mut |canvas| replay(marks, canvas)),
+        }
+    }
+}
+
+/// 그리면서 적는 그림판.
+struct Tape<'a> {
+    canvas: &'a mut dyn Canvas,
+    marks: Vec<Mark>,
+}
+
+impl Canvas for Tape<'_> {
+    fn round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.marks.push(Mark::Fill(rect, radius, color));
+        self.canvas.round_rect(rect, radius, color);
+    }
+
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+        self.marks.push(Mark::Icon(icon, center, size, color));
+        self.canvas.icon(icon, center, size, color);
+    }
+
+    fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
+        self.marks.push(Mark::Shape(steps.to_vec(), round, color));
+        self.canvas.shape(steps, round, color);
+    }
+
+    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32) {
+        self.marks.push(Mark::Picture(rect, radius, alpha));
+        self.canvas.picture(rect, radius, alpha);
+    }
+
+    fn text(&mut self, text: &str, at: (f32, f32), align: Align, kind: Type, color: Color) {
+        self.marks.push(Mark::Text(text.to_owned(), at, align, kind, color));
+        self.canvas.text(text, at, align, kind, color);
+    }
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        self.canvas.width(text, kind)
+    }
+
+    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let marks = &mut self.marks;
+        self.canvas.clipped(rect, &mut |canvas| {
+            let mut tape = Tape { canvas, marks: Vec::new() };
+            draw(&mut tape);
+            marks.push(Mark::Clipped(rect, tape.marks));
+        });
+    }
+}
+
+#[derive(Debug)]
+struct Slot {
+    part: Part,
+    key: String,
+    /// 나타나기 시작한 때.
+    since: i64,
+    /// 이번에 그렸는지 여부.
+    drawn: bool,
+    marks: Vec<Mark>,
+}
+
+/// 옅어지고 있는 것.
+#[derive(Debug)]
+struct Leaving {
+    part: Part,
+    key: String,
+    since: i64,
+    /// 옅어지기 시작할 때의 진하기.
+    alpha: f32,
+    marks: Vec<Mark>,
+}
+
+impl Leaving {
+    fn alpha(&self, now: u64) -> f32 {
+        self.alpha * (1.0 - spent(self.since, FADE_OUT, now))
+    }
+}
+
+/// `since`부터 `whole` 가운데 지난 정도(0~1).
+fn spent(since: i64, whole: Duration, now: u64) -> f32 {
+    ((now as i64 - since) as f32 / whole.as_millis() as f32).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Default)]
+pub struct Fades {
+    slots: Vec<Slot>,
+    leaving: Vec<Leaving>,
+    /// 한 번이라도 다 그렸는지 여부. 처음 보이는 것은 키보드가 열리는 것이라 하나씩 나타나지 않는다.
+    begun: bool,
+    /// 움직임이 끝나는 때.
+    until: u64,
+}
+
+impl Fades {
+    /// 아직 그려야 할 것이 있는지 여부.
+    pub fn moves(&self, now: u64) -> bool {
+        now < self.until
+    }
+
+    /// 키보드의 높이가 바뀌어 화면에서 같은 자리가 `down`만큼 아래가 되었다.
+    pub fn sink(&mut self, down: f32) {
+        let slots = self.slots.iter_mut().map(|slot| &mut slot.marks);
+        let leaving = self.leaving.iter_mut().map(|old| &mut old.marks);
+        slots.chain(leaving).flatten().for_each(|mark| mark.sink(down));
+    }
+
+    /// 다른 것이 `part`를 이어받아 그린다. 둘로 보이지 않게 옅어지는 것 없이 없앤다.
+    pub fn hand_over(&mut self, part: Part, key: &str) {
+        self.slots.retain(|slot| slot.part != part || slot.key != key);
+        self.leaving.retain(|old| old.part != part || old.key != key);
+    }
+
+    /// `part`가 보이고 있거나 아직 다 사라지지 않았는지 여부.
+    pub fn has(&self, part: Part) -> bool {
+        self.slots.iter().any(|slot| slot.part == part) || self.leaving.iter().any(|old| old.part == part)
+    }
+
+    /// `part`를 이번에 그린다. 진하기와 크기를 돌려준다. `key`가 다르면 다른 것으로 본다.
+    fn enter(&mut self, part: Part, key: &str, grows: bool, still: bool, now: u64) -> (f32, f32) {
+        let known = self.slots.iter_mut().find(|slot| slot.part == part && slot.key == key);
+        let since = match known {
+            Some(slot) => {
+                slot.drawn = true;
+                slot.since
+            }
+            None => {
+                let (full, now) = (FADE_IN.as_millis() as i64, now as i64);
+                let words = matches!(part, Part::Words | Part::Note | Part::Notice | Part::Clipped);
+                // 위의 줄의 알림과 붙여넣을 내용도 자리가 같다.
+                let row = |part| matches!(part, Part::Notice | Part::Clipped);
+                let same = |other: Part| other == part || row(other) && row(part);
+                let there = self.slots.iter().any(|slot| same(slot.part)).then_some(now);
+                let going = self.leaving.iter().filter(|old| same(old.part)).map(|old| old.since).max();
+                // 앞의 글이 다 사라지는 때.
+                let clear = there.max(going).filter(|_| words).map(|since| since + FADE_OUT.as_millis() as i64);
+                // 사라지던 것이 돌아오면 그 진하기에서 이어 간다.
+                let back = self.leaving.iter().position(|old| old.part == part && old.key == key);
+                let back = back.map(|at| self.leaving.remove(at));
+                let alpha = back.map_or(0.0, |old| old.alpha(now as u64) * strength(&old.marks));
+                let settled = GLIDE.duration().as_millis() as i64;
+                let since = if still || !self.begun {
+                    now - settled
+                } else if let Some(clear) = clear.filter(|_| alpha <= 0.0) {
+                    // 같은 자리의 글은 앞의 것이 사라진 뒤에 나타난다. 함께 보이면 겹쳐 읽을 수 없다.
+                    clear.max(now)
+                } else {
+                    now - (alpha * full as f32) as i64
+                };
+                self.until = self.until.max((since + if grows { settled } else { full }).max(0) as u64);
+                self.slots.push(Slot { part, key: key.to_owned(), since, drawn: true, marks: Vec::new() });
+                since
+            }
+        };
+        let scale = match grows {
+            true => GLIDE.at(Place::rest(SMALL), 1.0, Duration::from_millis((now as i64 - since).max(0) as u64)).at,
+            false => 1.0,
+        };
+        (
+            spent(since, FADE_IN, now),
+            if now as i64 >= since + GLIDE.duration().as_millis() as i64 { 1.0 } else { scale },
+        )
+    }
+
+    fn keep(&mut self, part: Part, key: &str, marks: Vec<Mark>) {
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.part == part && slot.key == key) {
+            slot.marks = marks;
+        }
+    }
+
+    /// `picks`가 고른 것 가운데 이번에 그리지 않은 것을 옅게 그린다.
+    fn leave(&mut self, canvas: &mut dyn Canvas, picks: fn(Part) -> bool, still: bool, now: u64) {
+        let Self { slots, leaving, until, .. } = self;
+        for slot in slots.extract_if(.., |slot| picks(slot.part) && !std::mem::take(&mut slot.drawn)) {
+            let alpha = spent(slot.since, FADE_IN, now);
+            if !still && alpha > 0.0 {
+                *until = (*until).max(now + FADE_OUT.as_millis() as u64);
+                leaving.push(Leaving { part: slot.part, key: slot.key, since: now as i64, alpha, marks: slot.marks });
+            }
+        }
+        leaving.retain(|old| !still && old.alpha(now) > 0.0);
+        for old in leaving.iter().filter(|old| picks(old.part)) {
+            let (fade, center) = (old.alpha(now), (0.0, 0.0));
+            replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center });
+        }
+    }
+}
+
+/// `part`를 그린다. `key`는 다른 것으로 바뀌었는지 가리는 열쇠다. 글이 자라거나 숫자가 바뀌는 것처럼 이어지는 내용이면 같은 열쇠를 준다.
+/// `around`가 있으면 그 가운데에서 살짝 커지며 나타난다. 한 덩어리의 안에서 다른 덩어리를 그리면 안 된다.
+pub fn show(
+    fades: &std::cell::RefCell<Fades>,
+    canvas: &mut dyn Canvas,
+    (part, key): (Part, &str),
+    around: Option<Rect>,
+    still: bool,
+    now: u64,
+    draw: &mut dyn FnMut(&mut dyn Canvas),
+) {
+    let (fade, scale) = fades.borrow_mut().enter(part, key, around.is_some(), still, now);
+    let mut run = |canvas: &mut dyn Canvas| {
+        let mut tape = Tape { canvas, marks: Vec::new() };
+        draw(&mut tape);
+        tape.marks
+    };
+    let marks = if fade < 1.0 || scale != 1.0 {
+        let center = around.map_or((0.0, 0.0), Rect::center);
+        run(&mut Faded { canvas, fade, scale, center })
+    } else {
+        run(canvas)
+    };
+    fades.borrow_mut().keep(part, key, marks);
+}
+
+/// 카드는 고리의 뒤에 있다. 고리를 그리기 전에 불러, 사라지는 카드가 고리를 덮지 않게 한다.
+pub fn finish_behind(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
+    fades.borrow_mut().leave(canvas, |part| part == Part::Card, still, now);
+}
+
+/// 막대와 언어의 목록에 있는 것. 막대의 뒤에 그리는 것보다 나중에 정해진다.
+fn is_above(part: Part) -> bool {
+    matches!(part, Part::Words | Part::Note | Part::Discard | Part::Done | Part::Wave | Part::Chosen)
+}
+
+/// 막대를 그리기 전에 불러, 사라지는 버튼과 알약이 날아가는 마이크 버튼을 덮지 않게 한다.
+pub fn finish_below(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
+    fades.borrow_mut().leave(canvas, |part| part != Part::Card && !is_above(part), still, now);
+}
+
+/// 나머지 가운데 이번에 그리지 않은 것을 옅게 그린다. 모두 그린 뒤에 부른다.
+pub fn finish(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
+    let mut fades = fades.borrow_mut();
+    fades.leave(canvas, is_above, still, now);
+    fades.begun = true;
+}

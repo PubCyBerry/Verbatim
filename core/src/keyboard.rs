@@ -8,6 +8,7 @@ pub mod caution;
 mod clipping;
 pub mod completion;
 mod draw;
+mod fading;
 pub mod fan;
 #[cfg(test)]
 mod field_tests;
@@ -26,6 +27,8 @@ pub mod scene;
 mod scene_tests;
 pub mod sending;
 pub mod spacing;
+#[cfg(test)]
+mod sudden_tests;
 pub mod swap;
 #[cfg(test)]
 mod swap_field_tests;
