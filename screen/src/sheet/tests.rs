@@ -607,10 +607,10 @@ fn a_guessed_word_shows_what_was_heard_and_can_be_put_back() {
     let (word, id) = (segment.text.split_whitespace().next().unwrap().to_owned(), segment.id);
     assert!(verbatim_core::fix::apply_by(segment, 0..word.len(), "바로잡음", verbatim_core::fix::By::Context));
     let mut rig = Rig::new(Window::Segment { record: RECORD, segment: id }, state(), SHAPE, 1.0);
-    assert!(rig.names().iter().all(|name| name != "문맥으로 바로잡은 말"));
+    assert!(rig.names().iter().all(|name| name != "바로잡은 말"));
     rig.screen.apply(Event::Record(Box::new(record)), rig.now);
     rig.settle();
-    rig.named("문맥으로 바로잡은 말");
+    rig.named("바로잡은 말");
     rig.tap("되돌리기");
     let end = "바로잡음".len();
     let command = Command::RejectGuess { record: RECORD, segment: id, start: 0, end, old: "바로잡음".to_owned() };

@@ -5,6 +5,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    choose::{Doubt, carry},
     refine::{self, Edit, Kind},
     speaker::Word,
     state::{Said, Segment},
@@ -18,6 +19,8 @@ pub enum By {
     User,
     /// 음성 모델이 헷갈린 낱말을 문맥으로 고른 것.
     Context,
+    /// 한글로 적힌 영어를 영어로 바꾼 것.
+    English,
 }
 
 impl By {
@@ -86,6 +89,34 @@ pub fn spoken(segment: &Segment) -> Option<(String, Vec<Word>)> {
     let said = segment.said.as_ref().filter(|said| !said.fixes.is_empty())?;
     let edits = merge(&[], &said.fixes);
     Some((refine::apply(&said.text, &edits), refine::follow(&said.text, &said.words, &edits)))
+}
+
+/// 음성 모델이 적은 글 `heard`에서 빈칸으로 나눈 낱말의 자리마다 바꿀 말 `swaps`를, 아직 다듬지 않은 `segment`에 `by`가 고친 것으로 적는다.
+///
+/// `segment`의 글은 `heard`를 사전으로 고친 것일 수 있다. 사전이 바꾼 낱말은 사전을 따른다. 이 뒤에 [`Segment::set_refined`]를 부르면 보이는 글에
+/// 나온다.
+pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Item = (Range<usize>, &'a str)>, by: By) {
+    let words: Vec<&str> = heard.split_whitespace().collect();
+    let at = |word: &str| word.as_ptr() as usize - heard.as_ptr() as usize;
+    let place = |(range, text): (Range<usize>, &str)| {
+        let (first, last) = (words.get(range.start)?, words.get(range.end.checked_sub(1)?)?);
+        Some(Doubt { range: at(first)..at(last) + last.len(), others: vec![(text.to_owned(), 0.0)] })
+    };
+    let swaps: Vec<Doubt> = swaps.into_iter().filter_map(place).collect();
+    let mut fixes: Vec<Fix> = carry(&[(heard.to_owned(), swaps)], &segment.text)
+        .into_iter()
+        .filter_map(|Doubt { range, mut others }| {
+            let (text, _) = others.pop()?;
+            Some(Fix { start: range.start, end: range.end, text, head: false, tail: false, by })
+        })
+        .collect();
+    fixes.sort_by_key(|fix| fix.start);
+    fixes.dedup_by(|next, before| next.start < before.end);
+    if !fixes.is_empty() {
+        let (text, words) = (segment.text.clone(), std::mem::take(&mut segment.words));
+        segment.said = Some(Said { text, words, fixes, ..Said::default() });
+        segment.show_said();
+    }
 }
 
 /// 앱이 바로잡아 지금 보이는 낱말들. 사용자가 그 뒤에 고친 것은 빠진다.
@@ -356,6 +387,25 @@ mod tests {
             assert!(reject(&mut one, &(start..start + 12)));
             assert_eq!(one, before);
         }
+    }
+
+    #[test]
+    fn swapped_words_follow_the_dictionary_and_can_be_put_back() {
+        let heard = "음 유저 엑스피어런스가 다온텍 리뷰에 나와요.";
+        // 사전이 "다온텍"을 이미 고쳤다.
+        let said = "음 유저 엑스피어런스가 다온테크 리뷰에 나와요.";
+        let mut one = Segment { text: said.to_owned(), ..Segment::default() };
+        swap(&mut one, heard, [(1..3, "user experience가"), (3..4, "down tech"), (4..5, "review에")], By::English);
+        one.set_refined(refine(said, &[], Some("ko"), Rules::ALL));
+        assert_eq!(one.text, "user experience가 다온테크 review에 나와요.");
+        let guess = guesses(&one).remove(0);
+        assert_eq!(guess.said, "유저 엑스피어런스가");
+        assert!(reject(&mut one, &guess.range));
+        assert_eq!(one.text, "유저 엑스피어런스가 다온테크 review에 나와요.");
+        // 바꿀 것이 없으면 그대로다.
+        let mut plain = Segment { text: said.to_owned(), ..Segment::default() };
+        swap(&mut plain, heard, [(9..12, "x")], By::English);
+        assert_eq!(plain.said, None);
     }
 
     fn timed(segment: &Segment) -> Vec<String> {

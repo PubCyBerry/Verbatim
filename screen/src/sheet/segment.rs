@@ -84,7 +84,7 @@ impl Body for Detail {
                 row.detail(format!("들은 말: {}", guess.said)).button("되돌리기", Act::Own("reject", at as u64))
             };
             let rows = guesses.iter().enumerate().map(row).collect();
-            stack.group("문맥으로 바로잡은 말", rows, &mut self.living, room);
+            stack.group("바로잡은 말", rows, &mut self.living, room);
             stack.space(16.0, room);
         }
         if let Some(said) = &segment.said {
