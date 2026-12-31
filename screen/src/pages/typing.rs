@@ -1,6 +1,12 @@
 //! 설정의 "자판 및 입력 옵션". 음성 키보드에서 손으로 치는 것에 관한 설정이다.
 
-use verbatim_core::{ipc::Command, keys::Hangul, screenshot, settings::Change};
+use verbatim_core::{
+    ipc::Command,
+    keys::Hangul,
+    say::{self, terms},
+    screenshot,
+    settings::Change,
+};
 
 use crate::{
     data::Data,
@@ -30,52 +36,54 @@ impl Page for Typing {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let (state, settings, living) = (&data.state, &data.state.settings, &mut self.living);
         let mut stack = Stack::new(room);
-        stack.back("자판 및 입력 옵션", room);
+        stack.back(terms::typing(), room);
 
         let mut rows = vec![
-            Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
-            Row::new(NUMBER_ROW, "숫자 줄")
-                .detail("쿼티의 맨 위에 숫자를 둡니다. 천지인은 글자를 길게 눌러 적습니다")
+            Row::new(HANGUL, terms::korean_layout()).value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
+            Row::new(NUMBER_ROW, say::settings::number_row())
+                .detail(say::settings::number_row_note())
                 .switch(settings.number_row),
-            Row::new(EMOJIS, "이모지 버튼").detail("키보드의 위쪽 줄에 둡니다").switch(settings.emojis),
+            Row::new(EMOJIS, say::settings::emoji_button())
+                .detail(say::settings::emoji_button_note())
+                .switch(settings.emojis),
         ];
         // 앱을 좁은 창으로 띄워도 자판은 화면의 폭을 쓰므로, 켜 두었으면 끌 수 있게 늘 보인다.
         if room.large() || settings.split_tall || settings.split_wide {
             rows.push(
-                Row::new(SPLIT_TALL, "세로에서 자판 나누기")
-                    .detail("자판을 둘로 나눠 화면의 양쪽 끝에 둡니다")
+                Row::new(SPLIT_TALL, say::settings::split_tall())
+                    .detail(say::settings::split_note())
                     .switch(settings.split_tall),
             );
             rows.push(
-                Row::new(SPLIT_WIDE, "가로에서 자판 나누기")
-                    .detail("자판을 둘로 나눠 화면의 양쪽 끝에 둡니다")
+                Row::new(SPLIT_WIDE, say::settings::split_wide())
+                    .detail(say::settings::split_note())
                     .switch(settings.split_wide),
             );
             if settings.hangul == Hangul::Cheonjiin && (settings.split_tall || settings.split_wide) {
                 rows.push(
-                    Row::new(CHEONJIIN_LEFT, "나눈 천지인을 왼쪽에 두기")
-                        .detail("다른 쪽에는 숫자와 자주 쓰는 부호를 둡니다")
+                    Row::new(CHEONJIIN_LEFT, say::settings::cheonjiin_left())
+                        .detail(say::settings::cheonjiin_left_note())
                         .switch(settings.cheonjiin_left),
                 );
             }
         }
-        stack.group("자판", rows, living, room);
+        stack.group(terms::key_layout(), rows, living, room);
 
         let mut rows = vec![
-            Row::new(CAPITALS, "자동 대문자")
-                .detail("영어 문장의 첫 글자를 대문자로 적습니다")
+            Row::new(CAPITALS, say::settings::capitals())
+                .detail(say::settings::capitals_note())
                 .switch(settings.capitals),
-            Row::new(DOUBLE_SPACE, "띄어쓰기 두 번으로 마침표")
-                .detail("띄어쓰기를 두 번 누르면 마침표를 적습니다")
+            Row::new(DOUBLE_SPACE, say::settings::double_space())
+                .detail(say::settings::double_space_note())
                 .switch(settings.double_space),
-            Row::new(SCREENSHOTS, "스크린샷을 클립보드에 저장")
+            Row::new(SCREENSHOTS, say::settings::save_screenshots())
                 .detail(screenshot::describe(state.sees_images))
                 .switch(settings.screenshots && state.sees_images),
         ];
         if state.learned {
-            rows.push(Row::new(LEARNED, "배운 낱말 지우기").opens(Act::Show(Window::ForgetWords)));
+            rows.push(Row::new(LEARNED, say::settings::delete_learned()).opens(Act::Show(Window::ForgetWords)));
         }
-        stack.group("기타 입력 옵션", rows, living, room);
+        stack.group(say::settings::more_typing(), rows, living, room);
         stack.finish(room)
     }
 

@@ -1,6 +1,12 @@
 //! 설정의 "제스처 및 피드백". 음성 키보드의 키를 밀거나 길게 누를 때의 동작과 진동이다.
 
-use verbatim_core::{haptic::Haptic, ipc::Command, keys, settings::Change};
+use verbatim_core::{
+    haptic::Haptic,
+    ipc::Command,
+    keys,
+    say::{self, terms},
+    settings::Change,
+};
 
 use crate::{
     data::Data,
@@ -27,7 +33,7 @@ impl Page for Gestures {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let (gestures, living) = (data.state.settings.gestures, &mut self.living);
         let mut stack = Stack::new(room);
-        stack.back("제스처 및 피드백", room);
+        stack.back(terms::gestures(), room);
 
         let hold = Slider {
             value: gestures.hold_ms,
@@ -38,16 +44,18 @@ impl Page for Gestures {
         };
         let cursor = keys::Gestures::cursor_label;
         let rows = vec![
-            Row::new(SWITCH, "언어 변경 방법").detail(gestures.switch.label()).opens(Act::Show(Window::Switch)),
-            Row::new(GRIP, "한 손에 맞춰 버튼 옮기기").detail(gestures.grip.label()).opens(Act::Show(Window::Grip)),
-            Row::new(SLIDE, "키 위에서 밀기").detail(cursor(gestures.slide)).switch(gestures.slide),
-            Row::new(SPACE, "띄어쓰기 키를 길게 누르기").detail(cursor(gestures.space)).switch(gestures.space),
-            Row::new(HOLD, "길게 누르기 반응 시간").slider_below(hold),
-            Row::new(ERASE, "지우기 속도").detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
+            Row::new(SWITCH, terms::switch_languages())
+                .detail(gestures.switch.label())
+                .opens(Act::Show(Window::Switch)),
+            Row::new(GRIP, terms::one_hand()).detail(gestures.grip.label()).opens(Act::Show(Window::Grip)),
+            Row::new(SLIDE, say::settings::slide()).detail(cursor(gestures.slide)).switch(gestures.slide),
+            Row::new(SPACE, say::settings::hold_space()).detail(cursor(gestures.space)).switch(gestures.space),
+            Row::new(HOLD, say::settings::hold_delay()).slider_below(hold),
+            Row::new(ERASE, terms::erase_speed()).detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
         ];
-        stack.group("키보드의 키", rows, living, room);
+        stack.group(say::settings::keys(), rows, living, room);
         stack.space(16.0, room);
-        let note = "띄어쓰기와 한/영 키는 0.3초보다 짧아지지 않습니다";
+        let note = say::settings::hold_floor();
         stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
         if let Some(note) = gestures.switch.note() {
             stack.space(4.0, room);
@@ -61,7 +69,7 @@ impl Page for Gestures {
             step: 1,
             show: keys::Gestures::buzz_label,
         };
-        stack.group("", vec![Row::new(BUZZ, "진동").slider_below(buzz)], living, room);
+        stack.group("", vec![Row::new(BUZZ, say::settings::vibration()).slider_below(buzz)], living, room);
         stack.finish(room)
     }
 

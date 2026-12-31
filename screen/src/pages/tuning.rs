@@ -1,7 +1,15 @@
 //! 설정의 "고급".
 
 use verbatim_core::tokens::S1;
-use verbatim_core::{catalog::ALIGNER, haptic::Haptic, ipc::Command, keys::lexicon, settings::Change};
+use verbatim_core::{
+    catalog::ALIGNER,
+    fmt,
+    haptic::Haptic,
+    ipc::Command,
+    keys::lexicon,
+    say::{self, terms},
+    settings::Change,
+};
 
 use crate::{
     data::Data,
@@ -33,21 +41,21 @@ impl Page for Tuning {
         let (state, settings, living) = (&data.state, &data.state.settings, &mut self.living);
         let ask = |command| Act::Do(Order::Ask(command));
         let mut stack = Stack::new(room);
-        stack.back("고급", room);
+        stack.back(terms::advanced(), room);
 
         let mut rows = vec![
-            Row::new(PARTIALS, "말하는 동안 보여 주기")
-                .detail("끄면 말이 끊길 때마다 한 번에 보여 줍니다")
+            Row::new(PARTIALS, say::settings::partials())
+                .detail(say::settings::partials_note())
                 .switch(settings.partials),
-            Row::new(WORD_TIMES, "단어 타임스탬프")
-                .detail("글을 누르면 단어마다 말한 시각이 보입니다")
+            Row::new(WORD_TIMES, say::settings::word_times())
+                .detail(say::settings::word_times_note())
                 .switch(settings.word_timestamps),
         ];
         if state.needs_aligner() {
-            let (row, file) = (Row::new(ALIGNER_ROW, "지금 모델은 정렬 모델이 필요합니다"), state.model(ALIGNER).file);
+            let (row, file) = (Row::new(ALIGNER_ROW, say::settings::needs_aligner()), state.model(ALIGNER).file);
             rows.push(match file.transfer {
                 Some(transfer) => {
-                    let row = row.below(transfer).button("취소", ask(Command::CancelDownload(ALIGNER)));
+                    let row = row.below(transfer).button(terms::cancel(), ask(Command::CancelDownload(ALIGNER)));
                     row.enabled(!transfer.verifying)
                 }
                 None => {
@@ -56,7 +64,7 @@ impl Page for Tuning {
                 }
             });
         }
-        stack.group("글", rows, living, room);
+        stack.group(say::settings::text(), rows, living, room);
 
         let threshold = Slider {
             value: (settings.vad_threshold * THRESHOLD_STEPS).round() as u32,
@@ -70,13 +78,13 @@ impl Page for Tuning {
             min: 200,
             max: 1_500,
             step: 100,
-            show: |ms| format!("{:.1}초", f64::from(ms) / 1000.0),
+            show: |ms| fmt::seconds(ms.into()),
         };
         let rows = vec![
-            Row::new(THRESHOLD, "음성 판정 임계값").slider(threshold),
-            Row::new(SILENCE, "구간을 닫는 침묵 길이").slider(silence),
+            Row::new(THRESHOLD, say::settings::speech_threshold()).slider(threshold),
+            Row::new(SILENCE, say::settings::closing_silence()).slider(silence),
         ];
-        stack.group("음성 판정", rows, living, room);
+        stack.group(say::settings::speech_detection(), rows, living, room);
 
         let threads = Slider {
             value: settings.threads as u32,
@@ -85,25 +93,32 @@ impl Page for Tuning {
             step: 1,
             show: |threads| threads.to_string(),
         };
-        let mut rows = vec![Row::new(THREADS, "CPU 스레드 수").slider(threads)];
+        let mut rows = vec![Row::new(THREADS, say::settings::cpu_threads()).slider(threads)];
         if state.npu_blocked {
-            let row = Row::new(NPU, "NPU를 쓰지 않는 중").detail("NPU를 찾던 중 앱이 종료된 적이 있습니다");
-            rows.push(row.button("다시 찾기", ask(Command::UnblockNpu)));
+            let row = Row::new(NPU, say::settings::npu_blocked()).detail(say::settings::npu_blocked_note());
+            rows.push(row.button(say::settings::look_again(), ask(Command::UnblockNpu)));
         }
-        stack.group("실행", rows, living, room);
+        stack.group(say::settings::performance(), rows, living, room);
 
         stack.space(24.0, room);
         // 묶음의 제목보다 조금 안쪽에서 시작한다.
         let inside = room.dp(S1);
         (stack.left, stack.width) = (stack.left + inside, stack.width - inside * 2.0);
         let color = room.colors.ink_3;
-        let npu = state.npu.as_deref().unwrap_or("지원하는 NPU가 없어 CPU로 실행합니다");
+        let npu = state.npu.as_deref().unwrap_or(say::settings::no_npu());
         stack.words(Id::one("npu"), npu, CAPTION, color, room);
         stack.words(Id::one("lexicon"), lexicon::CREDIT, CAPTION, color, room);
         // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
         stack.space(12.0, room);
         let open = Act::Show(Window::License);
-        stack.items.push(link(Id::one("license"), "라이선스 전문", (stack.left, stack.y), CAPTION, open, room));
+        stack.items.push(link(
+            Id::one("license"),
+            say::settings::full_license(),
+            (stack.left, stack.y),
+            CAPTION,
+            open,
+            room,
+        ));
         stack.y += room.metrics(CAPTION).line;
         stack.space(12.0, room);
         stack.finish(room)
