@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.14.0](https://github.com/PubCyBerry/Verbatim/compare/v0.13.0...v0.14.0) (2026-12-31)
+
+
+### Features
+
+* **app:** 녹음에서 화자를 다시 나누는 메뉴 추가 ([fd0832e](https://github.com/PubCyBerry/Verbatim/commit/fd0832e295ba0d34528c4b654cf9304e69162eb0)), refs [#605](https://github.com/PubCyBerry/Verbatim/issues/605)
+* **core:** 나란히 말한 것의 한쪽과 짧은 영어 문장이 사라진 답 막기 ([58be907](https://github.com/PubCyBerry/Verbatim/commit/58be907ac6635e7790e929e1a62483ca8567682b)), refs [#684](https://github.com/PubCyBerry/Verbatim/issues/684)
+* **core:** 단위가 붙은 수를 더 넓게 숫자로 적기 ([3eea1ab](https://github.com/PubCyBerry/Verbatim/commit/3eea1ab43b6e58831e6918fdf3bdfb2f0efe85d5)), refs [#691](https://github.com/PubCyBerry/Verbatim/issues/691)
+* **core:** 쉬면서 말해 두 구간으로 나뉜 값을 숫자로 적기 ([71d1016](https://github.com/PubCyBerry/Verbatim/commit/71d10166e5079398bd142df2dd82f99444147228)), refs [#691](https://github.com/PubCyBerry/Verbatim/issues/691)
+* **engine:** Windows에서 음성 모델의 속도와 메모리를 재는 예제 추가 ([5721422](https://github.com/PubCyBerry/Verbatim/commit/5721422da5009368ac47af48f140561eaa36af00)), refs [#708](https://github.com/PubCyBerry/Verbatim/issues/708)
+* **keyboard:** 넓은 화면에서 자판을 둘로 나누는 설정 ([20d1eeb](https://github.com/PubCyBerry/Verbatim/commit/20d1eeb9cf6eda36a4ca4e5f9f0e190bb28b598b)), refs [#697](https://github.com/PubCyBerry/Verbatim/issues/697)
+* **keyboard:** 복사한 것을 붙여넣기 전에 알약으로 미리 보여 주기 ([81c9673](https://github.com/PubCyBerry/Verbatim/commit/81c96737f9e7f6f5ff3fca7d7dc5829101b4f72a))
+* **keyboard:** 음성 키보드의 고리를 화면의 양 끝과 거의 맨 위까지 옮기기 ([d19ba47](https://github.com/PubCyBerry/Verbatim/commit/d19ba47166cc9a77eb51331fc62a260a4f2ad32d))
+* **nn:** Windows의 GPU에 맡기는 양자화 행렬곱 ([7293bd7](https://github.com/PubCyBerry/Verbatim/commit/7293bd71ad13057d5187560d7b3a3f604b29ec25)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **rewrite:** Raon-1 nano의 지시문을 우리말로 바꾸고 반말을 지키게 하기 ([3c12e0c](https://github.com/PubCyBerry/Verbatim/commit/3c12e0c2cbf80d29f1299ecddc5513290318a164))
+* **writer:** 받아쓴 글을 고른 언어 모델로 정리하기 ([fb5b8ec](https://github.com/PubCyBerry/Verbatim/commit/fb5b8ecac19896c3593b356746c7589f4beb7d5d)), refs [#684](https://github.com/PubCyBerry/Verbatim/issues/684)
+
+
+### Bug Fixes
+
+* **engine:** 음성 파일의 화자를 자르지 않은 소리에서 구하기 ([3f7820a](https://github.com/PubCyBerry/Verbatim/commit/3f7820a1596bb713014f226f78f56f919ae12452)), refs [#605](https://github.com/PubCyBerry/Verbatim/issues/605)
+* **keyboard:** 부르는 말 뒤에 친 글자가 앱이 답하지 않을 때 없어지던 문제 수정 ([645436d](https://github.com/PubCyBerry/Verbatim/commit/645436d1305a953d0e7d3c9e8df76179819a1f9b)), refs [#414](https://github.com/PubCyBerry/Verbatim/issues/414)
+* **keyboard:** 웹페이지에서 비밀번호 칸으로 옮기는 순간 말한 글이 들어가던 문제 수정 ([cc87ef4](https://github.com/PubCyBerry/Verbatim/commit/cc87ef42778e92830e9403bd4ce2e0601e098aeb)), refs [#665](https://github.com/PubCyBerry/Verbatim/issues/665)
+* **rewrite:** 말로 고치기에서 시키지 않은 말투의 변화 막기 ([397f985](https://github.com/PubCyBerry/Verbatim/commit/397f985a7dcb0b6f9721f1a5836b9f3b17846648))
+* **screen:** 숫자 기호로 시작하는 아랍어 글이 왼쪽에 맞춰지던 문제 수정 ([c52bc14](https://github.com/PubCyBerry/Verbatim/commit/c52bc14b25988439a61a65adccafe28d7959a4f5)), refs [#559](https://github.com/PubCyBerry/Verbatim/issues/559)
+
+
+### Performance Improvements
+
+* **chat:** 언어 모델이 생각하는 동안에도 초안을 써서 빠르게 함 ([07dcbee](https://github.com/PubCyBerry/Verbatim/commit/07dcbee02827d0965c25c182e648a1e368a4c7ba))
+* **nn:** x86_64에 AVX-512 행렬곱을 더하고 AVX2의 느린 커널을 직접 작성 ([1b14974](https://github.com/PubCyBerry/Verbatim/commit/1b1497493cf6193863afca0770a1f931273e50c6)), refs [#708](https://github.com/PubCyBerry/Verbatim/issues/708)
+* **raon1:** 다음 토큰을 고를 때 4비트 가중치로 먼저 어림해 메모리를 0.2 GB 줄임 ([3164e5b](https://github.com/PubCyBerry/Verbatim/commit/3164e5b90659d72db6e4ec412e1dda07b7594d4f)), refs [#662](https://github.com/PubCyBerry/Verbatim/issues/662)
+* **screen:** 긴 받아쓰기를 끝낸 직후 화면이 멈추는 시간 줄이기 ([3a00889](https://github.com/PubCyBerry/Verbatim/commit/3a008894ecc25b9a741e0767b28125e3b2c0cc8e)), refs [#57](https://github.com/PubCyBerry/Verbatim/issues/57)
+* **test:** 계산이 많은 crate의 시험을 최적화하고 오래 걸리는 시험을 여러 스레드로 나눔 ([dc54353](https://github.com/PubCyBerry/Verbatim/commit/dc5435338257ec64fd7d2816f39ea454d30f8671)), refs [#680](https://github.com/PubCyBerry/Verbatim/issues/680)
+
 ## [0.13.0](https://github.com/PubCyBerry/Verbatim/compare/v0.12.0...v0.13.0) (2026-12-29)
 
 
