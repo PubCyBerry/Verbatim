@@ -207,6 +207,15 @@ impl Fades {
         self.leaving.retain(|old| old.part != part || old.key != key);
     }
 
+    /// `part`가 나타난 정도(0~1). 아직 한 번도 그리지 않았으면 다 나타난 것으로 본다.
+    pub fn seen(&self, part: Part, now: u64) -> f32 {
+        if !self.begun {
+            return 1.0;
+        }
+        let slots = self.slots.iter().filter(|slot| slot.part == part);
+        slots.map(|slot| spent(slot.since, FADE_IN, now)).fold(0.0, f32::max)
+    }
+
     /// `part`가 보이고 있거나 아직 다 사라지지 않았는지 여부.
     pub fn has(&self, part: Part) -> bool {
         self.slots.iter().any(|slot| slot.part == part) || self.leaving.iter().any(|old| old.part == part)

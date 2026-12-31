@@ -14,7 +14,7 @@ use super::{
     card::Card,
     clipping::Clip,
     draw::mix,
-    fading::Fades,
+    fading::{Fades, Part},
     fan::Fan,
     hand::Hands,
     moving::{Moving, Scroll, Wave},
@@ -125,7 +125,7 @@ const SETTLING: u64 = 300;
 const TALL: f32 = 200.0;
 
 /// 띄운 고리의 그림자가 들어가는 높이(dp).
-const SHADE: f32 = 10.0;
+pub(super) const SHADE: f32 = 10.0;
 
 /// 음성 판의 맨 아래에 알릴 글을 적는 줄의 높이와, 고리를 띄웠을 때 그 글을 담는 알약의 높이(dp).
 const STATUS: f32 = 30.0;
@@ -1225,7 +1225,7 @@ impl Scene {
 
     /// 버튼을 모을 쪽. 글을 치는 동안에는 제안이 나올 자리가 필요하고 버튼이 움직이면 잘못 누르므로 모으지 않는다. 카드가 있으면 고리를 한쪽으로
     /// 붙여 남는 자리에 카드를 놓는다.
-    fn leans_to(&self) -> f32 {
+    pub(super) fn leans_to(&self) -> f32 {
         let card = self.card_shown().is_some();
         let calm = self.voice() || self.docked() || self.is_calm();
         if !card && (!calm || self.emojis_open() || self.low()) {
@@ -1344,13 +1344,21 @@ impl Scene {
             Slot::Ring => self.fan().disc(),
             // 양옆에는 버리기와 완료가 평소의 버튼과 같은 자리에 있다. 한쪽으로 모았으면 그 반대쪽을 모두 쓴다.
             Slot::Wave => {
-                let [discard, done] = [self.seat_of_first(), self.slot()];
-                let (from, to) = match self.leaning.get() {
-                    _ if self.paired() => (discard.x + discard.w, done.x),
-                    lean if lean > 0.5 => (strip.x, discard.x),
-                    lean if lean < -0.5 => (done.x + done.w, strip.x + strip.w),
-                    _ => (discard.x + discard.w, done.x),
+                // 버튼을 모은 쪽이 바뀌는 동안에는 두 자리의 사이에 있다.
+                let lean = self.leaning.get();
+                let ends = |at: f32| {
+                    self.leaning.set(at);
+                    let [discard, done] = [self.seat_of_first(), self.slot()];
+                    self.leaning.set(lean);
+                    match at {
+                        _ if self.paired() => (discard.x + discard.w, done.x),
+                        at if at > 0.5 => (strip.x, discard.x),
+                        at if at < -0.5 => (done.x + done.w, strip.x + strip.w),
+                        _ => (discard.x + discard.w, done.x),
+                    }
                 };
+                let (middle, aside, part) = (ends(0.0), ends(lean.signum()), lean.abs().min(1.0));
+                let (from, to) = (mix(middle.0, aside.0, part), mix(middle.1, aside.1, part));
                 Rect { x: from, w: to - from, ..inside }
             }
             Slot::Wide => self.mic_home().inset(self.dp(S1)),
@@ -2916,7 +2924,9 @@ impl Scene {
             };
             self.slot = Slot::Button;
             self.flown.jump(0.0);
-            self.shown.jump(1.0);
+            // 버튼이 나타나는 중이면 지금 보이는 만큼에서 이어 간다.
+            let seen = self.fades.borrow().seen(Part::Mic, now).max(self.shown.at(now));
+            self.shown.jump(seen);
             self.lands = None;
         }
     }

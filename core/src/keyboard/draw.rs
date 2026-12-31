@@ -208,6 +208,11 @@ impl Scene {
         }
     }
 
+    /// 위의 줄에서 어느 쪽에 있는지. 손이 바뀌어 반대쪽으로 가면 다른 것으로 본다.
+    fn strip_side(&self, rect: Rect) -> &'static str {
+        if rect.center().0 > self.strip().center().0 { "줄의 오른쪽" } else { "줄의 왼쪽" }
+    }
+
     /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 다른 것의 위를 지나가므로 나중에 그린다.
     fn draw_mic(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let twin = self.mic_twin().map(|twin| (twin, TWIN));
@@ -396,8 +401,9 @@ impl Scene {
     /// 언어 모델이 고친 글. 새로 넣은 말은 바탕을 칠하고, 뺀 말은 줄을 긋는다. 길면 바뀐 곳의 둘레만 보여 준다.
     fn draw_card(&self, canvas: &mut dyn Canvas, now: u64) {
         let Some(card) = self.card_shown() else { return };
+        // 손이 바뀌어 반대쪽으로 가면 고리를 가로지르지 않고, 옅어졌다가 새 자리에 나타난다.
         let place = if self.lifts() { "고리의 옆" } else { "판" };
-        let key = format!("{place} {} {}", card.text, card.note.as_deref().unwrap_or_default());
+        let key = format!("{place} {} {} {}", self.leans_to(), card.text, card.note.as_deref().unwrap_or_default());
         self.show(canvas, (Part::Card, &key), Some(self.card_area()), now, &mut |canvas| {
             self.draw_card_of(canvas, card, now);
         });
@@ -1069,8 +1075,9 @@ impl Scene {
                 // 자판에서는 듣는 동안의 버리기와 같은 자리에서 멈춘다.
                 let stop = self.first();
                 self.draw_touch(canvas, stop, Target::Cease, now);
-                self.show(canvas, (Part::Discard, "위의 줄"), None, now, &mut |canvas| {
-                    canvas.icon(Icon::Close, stop.center(), self.dp(ICON_M), theme.ink_2.fade(busy));
+                self.show(canvas, (Part::Discard, self.strip_side(stop)), None, now, &mut |canvas| {
+                    let ink = theme.ink_2.fade(busy * self.first_seen());
+                    canvas.icon(Icon::Close, stop.center(), self.dp(ICON_M), ink);
                 });
             }
         }
@@ -1156,8 +1163,9 @@ impl Scene {
         let docked = self.docked();
         let twin = self.mic_twin().map(|twin| (twin, Icon::Check, Target::Done, theme.ink, TWIN));
         let ends = [
-            (discard, Icon::Close, Target::Discard, theme.ink_2, "위의 줄"),
-            (done, Icon::Check, Target::Done, theme.ink, "위의 줄"),
+            // 자리를 바꾸는 동안에는 늘어나는 막대와 겹치지 않게 비켜 준다.
+            (discard, Icon::Close, Target::Discard, theme.ink_2.fade(self.first_seen()), self.strip_side(discard)),
+            (done, Icon::Check, Target::Done, theme.ink.fade(self.slot_seen()), self.strip_side(done)),
         ];
         for (rect, icon, target, ink, name) in twin.into_iter().chain(ends).filter(|_| docked) {
             self.draw_touch(canvas, rect, target, now);
