@@ -4,6 +4,7 @@ use verbatim_core::{
     ipc::Command,
     lessons::Lesson,
     paint::{Face, Icon, Rect, Style},
+    say::{self, terms},
     settings::Change,
     tokens::{HAIR, ICON_L, REACH, S2, S3, S4, S8},
 };
@@ -15,19 +16,19 @@ use crate::{
     widgets::{LABEL, Living, Row, Side, Stack, Words, ending, flip, icon_button, text},
 };
 
-const TITLE: &str = "배운 말";
 const SWITCH: u64 = 1;
 
 /// 묶음의 제목과 스위치, 줄을 놓는다.
 pub fn lay(data: &Data, living: &mut Living, stack: &mut Stack, room: &mut Room) {
     let (face, color) = (Face::new(Style::Head), room.colors.ink);
     stack.space(S8, room);
-    let title = text(Id::one("lessons"), TITLE, (stack.left, stack.y), face, color, room).node(Role::Heading, TITLE);
+    let title = text(Id::one("lessons"), terms::lessons(), (stack.left, stack.y), face, color, room)
+        .node(Role::Heading, terms::lessons());
     stack.y += title.rect.h;
     stack.items.push(title);
     stack.space(S3, room);
-    let switch = Row::new(SWITCH, "고친 낱말 배우기")
-        .detail("받아쓴 낱말을 자판으로 두 번 고치면 다음부터 그렇게 적습니다")
+    let switch = Row::new(SWITCH, say::records::learn_fixes())
+        .detail(say::records::learn_fixes_note())
         .switch(data.state.settings.lessons);
     stack.block(vec![switch], living, room);
     if data.lessons.is_empty() {
@@ -69,7 +70,7 @@ fn row(number: usize, Lesson { wrong, right, .. }: &Lesson, lined: bool, stack: 
     let middle = ending(Icon::Close, room.dp(ICON_L), stack.left + whole);
     let at = ((middle - button / 2.0).round(), top + ((inner - button) / 2.0).round());
     let act = Act::Own("forget", number as u64);
-    let name = format!("{right} 잊기");
+    let name = say::records::forget(right);
     stack.items.push(icon_button(Id("forget-lesson", number as u64), Icon::Close, &name, at, false, act, room));
 }
 
@@ -82,5 +83,5 @@ pub fn act(name: &str, number: u64, data: &Data) -> Vec<Act> {
     let Some(lesson) = data.lessons.get(number as usize).filter(|_| name == "forget") else { return Vec::new() };
     let forget = Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() };
     let undo = Some(Command::RestoreLesson(lesson.clone()));
-    vec![Act::Do(Order::Ask(forget)), Act::Notice { text: "배운 말을 잊었습니다".to_owned(), undo }]
+    vec![Act::Do(Order::Ask(forget)), Act::Notice { text: say::records::lesson_forgotten().to_owned(), undo }]
 }

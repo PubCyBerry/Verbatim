@@ -1,7 +1,7 @@
 //! 기록의 글을 고치는 창과, 비슷하게 잘못 적힌 곳을 골라 함께 고치는 창의 내용.
 
 use std::collections::HashSet;
-use verbatim_core::tokens::{HAIR, ICON_L, S2, S3};
+use verbatim_core::tokens::{HAIR, ICON_L, S3};
 
 use verbatim_core::{
     alike::{self, Form, Offer},
@@ -18,7 +18,7 @@ use crate::{
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::{Chosen, Room},
     stage::Time,
-    widgets::{BODY, Button, CAPTION, Input, Kind, LABEL, Living, NUMBER, Row, Side, Stack, Words, shortened},
+    widgets::{BODY, Button, CAPTION, Input, Kind, LABEL, Living, NUMBER, Row, Side, Stack, Words, pair, shortened},
 };
 
 const FIX: &str = "고치기";
@@ -185,18 +185,6 @@ impl<'a> Written<'a> {
         stack.items.push(item);
         stack.y += height;
     }
-}
-
-/// 창의 아래에 나란히 놓는 버튼 둘과 그 높이. 글자가 커서 나란히 들어가지 않으면 `main`을 위에 놓는다.
-pub(super) fn pair(leave: Button, main: Button, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
-    let gap = room.dp(S2);
-    let half = (width - gap) / 2.0;
-    let (small, large) = (leave.size(room), main.size(room));
-    let beside = small.0.max(large.0) <= half;
-    let (wide, left) = if beside { (half, width - half) } else { (width, 0.0) };
-    let below = if beside { 0.0 } else { large.1 + gap };
-    let items = vec![leave.place((0.0, below), Some(wide), room), main.place((left, 0.0), Some(wide), room)];
-    (items, (below + small.1).max(large.1))
 }
 
 impl Similar {

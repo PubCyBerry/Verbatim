@@ -14,6 +14,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
     record::{Source, Summary},
+    say::{self, terms},
     spring::{FADE_IN, FADE_OUT, MORPH},
     wrap::wrap,
 };
@@ -109,11 +110,11 @@ impl Page for History {
         }
         if self.list.lines.is_empty() {
             let text = if self.search.found.is_some() {
-                "찾은 기록이 없습니다"
+                say::records::none_found()
             } else if data.state.reading_records {
-                "기록을 읽는 중입니다"
+                say::records::reading()
             } else {
-                "아직 기록이 없습니다"
+                say::records::none_yet()
             };
             stack.empty(text, room);
         } else {
@@ -121,7 +122,7 @@ impl Page for History {
             self.list.place(data, &mut stack, room);
             stack.y += self.list.height;
         }
-        Plan { name: "기록".to_owned(), ..stack.finish(room) }
+        Plan { name: terms::records().to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, now: Time) -> Vec<Act> {
@@ -192,7 +193,7 @@ impl History {
         }
         let (left, width, top) = (stack.left, stack.width, stack.y);
         let button = room.dp(REACH);
-        stack.title("기록", room);
+        stack.title(terms::records(), room);
         let height = stack.y - top;
         if search.open {
             // 입력란이 제목을 덮는다.
@@ -210,7 +211,7 @@ impl History {
                 pad: room.dp(S4),
                 back: room.colors.surface,
                 ink: room.colors.ink,
-                hint: search.query.is_empty().then(|| Words::single("기록 찾기", BODY, room)),
+                hint: search.query.is_empty().then(|| Words::single(say::records::search_records(), BODY, room)),
                 faint: room.colors.ink_3,
             };
             let rect = Rect::new(left, top, wide, height);
@@ -226,7 +227,7 @@ impl History {
             field.field = Some(Field {
                 rect,
                 text: search.query.clone(),
-                name: "기록 찾기".to_owned(),
+                name: say::records::search_records().to_owned(),
                 face: BODY,
                 keys: Keys::Search,
                 private: false,
@@ -234,9 +235,13 @@ impl History {
                 opens: true,
                 waits: if room.reduced { Duration::ZERO } else { SPREADS },
             });
-            stack.items.push(field.node(Role::Field, "기록 찾기"));
+            stack.items.push(field.node(Role::Field, say::records::search_records()));
         }
-        let (icon, name) = if search.open { (Icon::Close, "찾기 닫기") } else { (Icon::Search, "찾기") };
+        let (icon, name) = if search.open {
+            (Icon::Close, say::records::close_search())
+        } else {
+            (Icon::Search, say::records::search())
+        };
         let at = (left + width - button, top + ((height - button) / 2.0).round());
         stack.items.push(icon_button(Id::one("search"), icon, name, at, true, Act::Own("search", 0), room));
     }
@@ -345,11 +350,11 @@ pub fn record_row(
     let preview = Preview::new(&summary.preview, width, room);
     let mut facts = vec![data.clock(summary.id), fmt::duration(summary.audio_ms)];
     // 음성 파일을 받아쓴 기록은 "파일"이 들을 수 있음을 함께 알린다.
-    facts.extend((summary.taped && !summary.file).then(|| "녹음".to_owned()));
-    facts.extend((summary.speakers > 1).then(|| format!("화자 {}명", summary.speakers)));
-    facts.extend((summary.source == Source::Keyboard).then(|| "키보드".to_owned()));
-    facts.extend(summary.file.then(|| "파일".to_owned()));
-    facts.extend(summary.again.then(|| "다시 받아씀".to_owned()));
+    facts.extend((summary.taped && !summary.file).then(|| say::records::has_recording().to_owned()));
+    facts.extend((summary.speakers > 1).then(|| say::records::speakers(summary.speakers)));
+    facts.extend((summary.source == Source::Keyboard).then(|| say::records::by_keyboard().to_owned()));
+    facts.extend(summary.file.then(|| say::records::from_file().to_owned()));
+    facts.extend(summary.again.then(|| say::records::done_again().to_owned()));
     let name = format!("{}, {}", preview.text, facts.join(", "));
     let mut facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
     // 큰 글자에서는 한 줄에 다 들어가지 않을 수 있다. 뒤의 것부터 빼고, 화면 낭독기는 모두 읽는다.

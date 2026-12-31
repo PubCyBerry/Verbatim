@@ -16,6 +16,7 @@ use verbatim_core::{
     paint::{Colors, Icon, Letters, Metrics, Painter, Rect},
     play::{Play, Playing},
     record::{Record, Source},
+    say::{self, terms},
 };
 
 use crate::{
@@ -103,8 +104,8 @@ impl Ear {
         if let Some(file) = state.importing.as_ref().filter(|file| file.record == id) {
             let speakers = state.settings.diarize && state.model(catalog::DIARIZER).file.installed;
             let name = match origin {
-                _ if file.dividing => "화자 다시 나누는 중".to_owned(),
-                Some(origin) if origin.again.is_some() => "다시 받아쓰는 중".to_owned(),
+                _ if file.dividing => say::records::dividing_again().to_owned(),
+                Some(origin) if origin.again.is_some() => say::records::transcribing_again().to_owned(),
                 // 이름이 없으면 음성 파일인지 녹음인지 기록을 받아야 안다. 그동안 자리만 비워 둔다.
                 None if file.name.is_empty() && data.record.as_ref().is_none_or(|record| record.id != id) => {
                     return Some(Sound::Silent);
@@ -127,14 +128,14 @@ impl Ear {
 /// 녹음이 없는 기록에서 듣는 버튼의 자리에 적는 글.
 pub fn missing(record: &Record) -> Sound {
     Sound::Missing(if record.source == Source::Keyboard {
-        "음성 키보드로 말한 글은 녹음하지 않습니다"
+        say::records::keyboard_keeps_none()
     } else if record.segments.iter().any(|segment| segment.at_ms.is_some()) {
         // 구간에 녹음에서의 자리가 남아 있으면 녹음이 있던 기록이다.
-        "녹음을 지웠거나 저장하지 못했습니다"
+        say::records::recording_gone()
     } else if record.untaped {
-        "설정에서 녹음을 꺼 두고 말한 글입니다"
+        say::records::recording_was_off()
     } else {
-        "녹음이 없습니다"
+        say::records::no_recording()
     })
 }
 
@@ -145,7 +146,7 @@ fn before(origin: Option<&Origin>, data: &Data) -> Option<u64> {
 
 /// 파일의 이름. 다른 앱이 이름을 알려 주지 않으면 비어 있다.
 fn title(name: &str) -> &str {
-    if name.trim().is_empty() { "음성 파일" } else { name }
+    if name.trim().is_empty() { say::records::audio_file() } else { name }
 }
 
 /// 소리 줄을 눌렀을 때 하는 일. 소리 줄의 것이 아니면 `None`.
@@ -170,10 +171,10 @@ pub fn act(name: &str, record: u64, data: &Data) -> Option<Vec<Act>> {
 /// 진행을 짧게 적은 것. 화자를 나누는 동안에는 비어 있다. 도중에 멈춘 파일도 받아쓴 데까지 화자를 나누므로 100%라고 적을 수 없다.
 fn progress(file: &Importing) -> String {
     match file.step {
-        Step::Copying => "가져오는 중".to_owned(),
-        Step::Opening => "모델을 여는 중".to_owned(),
+        Step::Copying => say::home::copying().to_owned(),
+        Step::Opening => say::records::opening_model().to_owned(),
         Step::Writing => format!("{}%", file.percent()),
-        Step::Resting => "잠시 멈춤".to_owned(),
+        Step::Resting => say::records::resting().to_owned(),
         Step::Splitting => String::new(),
     }
 }
@@ -187,16 +188,16 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
     match sound {
         Sound::Silent => room.dp(REACH).max(shown(room)),
         Sound::Taping => {
-            let words = Words::new("녹음 저장 중", CAPTION, width, room);
+            let words = Words::new(say::records::saving_recording(), CAPTION, width, room);
             let height = room.dp(REACH).max(shown(room)).max(words.height());
             let at = (left, top + (height - words.height()) / 2.0);
-            items.push(note(Id::one("taping"), "녹음 저장 중", words, at, room));
+            items.push(note(Id::one("taping"), say::records::saving_recording(), words, at, room));
             height
         }
         Sound::Saved { name, length_ms, heard, until_ms, before } => {
             let gap = room.dp(S2);
             let tool = (again != Again::No).then(|| {
-                let button = Button::new(Id::one("again"), "다시 받아쓰기", Act::Own("again", 0)).small();
+                let button = Button::new(Id::one("again"), terms::transcribe_again(), Act::Own("again", 0)).small();
                 let size = button.size(room);
                 (button, size)
             });
@@ -229,9 +230,10 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
             }
             let height = height - above;
             // 보고 뒤로 가면 이 기록으로 돌아온다.
-            let place =
-                |at, room: &mut Room| link(Id::one("before"), "앞의 기록", at, LABEL, Act::Own("before", 0), room);
-            let (wide, tall) = (room.line("앞의 기록", LABEL).width, room.metrics(LABEL).line);
+            let place = |at, room: &mut Room| {
+                link(Id::one("before"), say::records::earlier(), at, LABEL, Act::Own("before", 0), room)
+            };
+            let (wide, tall) = (room.line(say::records::earlier(), LABEL).width, room.metrics(LABEL).line);
             if until_ms.is_none() && size.0 + room.dp(S3) + wide <= width {
                 items.push(place((left + width - wide, top + (height - tall) / 2.0), room));
                 return above + height;
@@ -262,9 +264,9 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
         Sound::Importing { file, speakers } => {
             // 화자가 나뉘면 문단도 다시 나뉘므로 미리 알린다.
             let note = match file.step {
-                _ if file.dividing => "녹음을 처음부터 다시 듣습니다",
-                Step::Splitting => "화자를 나누는 중입니다",
-                _ => "화자는 끝난 뒤에 나눕니다",
+                _ if file.dividing => say::records::hears_again(),
+                Step::Splitting => say::records::dividing_now(),
+                _ => say::records::divides_last(),
             };
             importing(file, speakers.then_some(note), (left, top, width), room, items)
         }
@@ -280,7 +282,7 @@ fn until(
     items: &mut Vec<Item>,
 ) -> f32 {
     let Some(until) = until else { return height };
-    let text = format!("{}까지 받아씀", fmt::clock(until));
+    let text = say::records::written_until(&fmt::clock(until));
     let words = Words::new(&text, CAPTION, width, room);
     let (x, tall) = (beside + room.dp(S3), words.height());
     let fits = x + words.width() <= width;
@@ -311,7 +313,7 @@ fn play(
     room: &mut Room,
 ) -> Item {
     let (start, end, gap, icon) = (room.dp(S3), room.dp(S4), room.dp(S2), room.dp(ICON_S));
-    let (label, whole) = (name.unwrap_or("녹음 듣기"), fmt::clock(length));
+    let (label, whole) = (name.unwrap_or(terms::play_recording()), fmt::clock(length));
     let (total, slash) = (room.line(&whole, NUMBER), room.line("/", NUMBER));
     let line = shortened(label, LABEL, width - start - icon - gap * 2.0 - total.width - end, room);
     let inner = (line.width + gap + total.width).max(total.width * 2.0 + slash.width + gap);
@@ -323,8 +325,9 @@ fn play(
     let widths = [0, 600_000, 3_600_000].map(|ms| room.line(&fmt::clock(ms), NUMBER).width);
     let playing = heard.is_some_and(|heard| heard.since.is_some());
     // 화면 낭독기는 무엇을 하는 버튼인지와 길이를 이름으로 읽는다.
-    let named = name.map_or_else(|| label.to_owned(), |name| format!("{name} 듣기"));
-    let spoken = if playing { "듣기 멈추기".to_owned() } else { format!("{named}, {}", fmt::duration(length)) };
+    let named = name.map_or_else(|| label.to_owned(), say::records::play);
+    let spoken =
+        if playing { say::records::stop_playing().to_owned() } else { format!("{named}, {}", fmt::duration(length)) };
     let value = heard.map(|heard| format!("{} / {whole}", fmt::clock(heard.at(room.now, length))));
     let look = Pill {
         line,
@@ -415,7 +418,7 @@ fn importing(
     items: &mut Vec<Item>,
 ) -> f32 {
     let (name, gap, colors) = (title(&file.name), room.dp(S3), room.colors);
-    let stop = Button::new(Id::one("stop-import"), "멈추기", Act::Own("stop-import", 0)).small();
+    let stop = Button::new(Id::one("stop-import"), terms::stop(), Act::Own("stop-import", 0)).small();
     let (button, tall) = stop.size(room);
     let text = progress(file);
     let state = Words::single(&text, NUMBER, room);

@@ -15,6 +15,7 @@ use verbatim_core::tokens::{HAIR, ICON_L, S2, S3, S4, S5, S6, S10, TALL_BUTTON, 
 
 use verbatim_core::{
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
+    say::terms,
     wrap::{self, wrap},
 };
 
@@ -238,6 +239,18 @@ impl Button {
     }
 }
 
+/// 나란히 놓은 두 버튼과 그 높이. `main`을 오른쪽에 둔다. 글이 반쪽에 한 줄로 들어가지 않으면 위아래로 놓고 `main`을 위에 둔다.
+pub fn pair(leave: Button, main: Button, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+    let gap = room.dp(S2);
+    let half = (width - gap) / 2.0;
+    let beside = leave.size(room).0.max(main.size(room).0) <= half;
+    let (wide, left) = if beside { (half, width - half) } else { (width, 0.0) };
+    let (small, large) = (leave.height(wide, room), main.height(wide, room));
+    let below = if beside { 0.0 } else { large + gap };
+    let items = vec![leave.place((0.0, below), Some(wide), room), main.place((left, 0.0), Some(wide), room)];
+    (items, (below + small).max(large))
+}
+
 /// 아이콘만 있는 버튼. `filled`면 바탕을 칠한다. `name`은 화면 낭독기가 읽는다.
 pub fn icon_button(id: Id, icon: Icon, name: &str, at: (f32, f32), filled: bool, act: Act, room: &Room) -> Item {
     let (size, glyph, colors) = (room.dp(REACH), room.dp(ICON_L), room.colors);
@@ -446,7 +459,11 @@ impl Stack {
 
     /// 탭의 제목.
     pub fn title(&mut self, name: &str, room: &mut Room) {
-        self.heading(name, self.left, Face::new(Style::Title), room);
+        // 옆에 놓는 버튼에 닿을 만큼 길면 하위 화면의 제목과 같은 크기로 줄인다.
+        let space = self.width - room.dp(REACH + S3);
+        let face = Face::new(Style::Title);
+        let face = if room.line(name, face).width <= space { face } else { Face::new(Style::Head) };
+        self.heading(name, self.left, face, room);
     }
 
     /// 하위 화면의 제목과 뒤로 가는 버튼.
@@ -455,7 +472,7 @@ impl Stack {
         let button = room.dp(REACH);
         let height = room.dp(TALL_BUTTON).max(room.metrics(face).line);
         let at = (self.left, self.y + ((height - button) / 2.0).round());
-        self.items.push(icon_button(Id::one("back"), Icon::Left, "뒤로", at, true, Act::Back, room));
+        self.items.push(icon_button(Id::one("back"), Icon::Left, terms::back(), at, true, Act::Back, room));
         self.heading(name, at.0 + button + room.dp(S3), face, room);
     }
 

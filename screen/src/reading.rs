@@ -23,6 +23,7 @@ use verbatim_core::{
     },
     prose::full_text,
     record::speaker_name,
+    say,
     shown::{Outline, as_said, outline, part_place, part_text, removed_words},
     speaker::Cast,
     spring::{GLIDE, Place},
@@ -317,16 +318,15 @@ impl Reading {
 
     /// 고른 글이 있는 구간과 그 자리. 고칠 수 없으면 까닭을 돌려준다. 페이지의 [`crate::Page::chosen`]에서 부른다.
     pub fn chosen(&self, source: Source, from: At, to: At) -> Result<Chosen, &'static str> {
-        const APART: &str = "한 번에 한 사람이 이어 말한 글만 고칠 수 있습니다";
-        const NOTHING: &str = "고칠 글을 다시 골라 주세요";
+        let (apart, nothing) = (say::records::one_speaker_only(), say::records::select_again());
         let segment = |id| source.segments.iter().find(|segment| segment.id == id);
         let story = self.story.borrow();
         let units = |index: usize| story.letters(index);
         let blocks = from.0..=to.0;
         let mut found: Option<(Key, Range<usize>, String)> = None;
         for block in blocks {
-            let index = *self.selectable.get(block).ok_or(NOTHING)?;
-            let units = units(index).ok_or(NOTHING)?.units();
+            let index = *self.selectable.get(block).ok_or(nothing)?;
+            let units = units(index).ok_or(nothing)?.units();
             let start = if block == from.0 { from.1 } else { 0 };
             let end = if block == to.0 { to.1.min(units.len()) } else { units.len() };
             for (key, range) in story.parts(index) {
@@ -336,7 +336,7 @@ impl Reading {
                     continue;
                 }
                 if found.is_some() {
-                    return Err(APART);
+                    return Err(apart);
                 }
                 // 조각 안에서의 자리를 바이트로 바꾼다.
                 let bytes = |to: usize| String::from_utf16_lossy(&units[range.start..to]).len();
@@ -344,17 +344,17 @@ impl Reading {
                 found = Some((key, bytes(start)..bytes(end), seen));
             }
         }
-        let ((id, run), range, seen) = found.ok_or(NOTHING)?;
-        let segment = segment(id).filter(|segment| segment.state == SegmentState::Done).ok_or(NOTHING)?;
+        let ((id, run), range, seen) = found.ok_or(nothing)?;
+        let segment = segment(id).filter(|segment| segment.state == SegmentState::Done).ok_or(nothing)?;
         if self.as_it_was && segment.said().trim() != segment.text.trim() {
-            return Err("다듬은 글로 돌아온 뒤에 고칠 수 있습니다");
+            return Err(say::records::fix_in_tidied());
         }
-        let place = part_place(segment, &self.cast, run).ok_or(NOTHING)?;
+        let place = part_place(segment, &self.cast, run).ok_or(nothing)?;
         // 고르는 동안 화면은 멈춰 있지만 글은 바뀔 수 있다. 보고 고른 글이 아니면 고치지 않는다.
         if segment.text[place.clone()] != seen {
-            return Err(NOTHING);
+            return Err(nothing);
         }
-        let old = segment.text.get(place.start + range.start..place.start + range.end).ok_or(NOTHING)?;
+        let old = segment.text.get(place.start + range.start..place.start + range.end).ok_or(nothing)?;
         let start = place.start + range.start + (old.len() - old.trim_start().len());
         let old = old.trim().to_owned();
         Ok(Chosen { record: source.record, segment: id, range: start..start + old.len(), old })
@@ -651,7 +651,7 @@ impl Reading {
             items.push(item);
         }
         if source.live {
-            let text = source.unheard.map_or("듣고 있습니다", Unheard::text);
+            let text = source.unheard.map_or_else(say::records::still_listening, Unheard::text);
             self.listen((left, width), metrics, text, room, items);
         }
     }
@@ -834,7 +834,7 @@ impl Reading {
             .iter()
             .map(|&(speaker, share)| {
                 let name = speaker_name(source.names, speaker);
-                let own = (source.me == Some(speaker)).then(|| room.line("나", CAPTION));
+                let own = (source.me == Some(speaker)).then(|| room.line(say::records::me(), CAPTION));
                 (speaker, share, room.line(&name, LABEL), room.line(&format!("{share}%"), CAPTION), name, own)
             })
             .collect();
@@ -884,7 +884,11 @@ impl Reading {
             });
             let button = Item::new(Id("person", speaker as u64), Rect::new(x, y, wide, height), look).pinned();
             let button = button.act(Act::Own("speaker", speaker as u64), Press::Small);
-            let value = if source.me == Some(speaker) { format!("나, {share}%") } else { format!("{share}%") };
+            let value = if source.me == Some(speaker) {
+                format!("{}, {share}%", say::records::me())
+            } else {
+                format!("{share}%")
+            };
             items.push(Item {
                 glides: false,
                 node: Some(Node { value: Some(value), ..Node::new(Role::Button, text) }),

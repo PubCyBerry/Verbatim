@@ -7,6 +7,7 @@ use verbatim_core::{
     dictionary::Entry,
     ipc::Command,
     paint::{Face, Icon, Rect, Style},
+    say::{self, terms},
 };
 
 use super::{lessons, phrases};
@@ -15,7 +16,7 @@ use crate::{
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::{Page, Plan, Room, Window},
     stage::Time,
-    widgets::{Button, CAPTION, Input, Kind, LABEL, Living, OUT, Side, Stack, Words, icon_button, text},
+    widgets::{Button, CAPTION, Input, Kind, LABEL, Living, OUT, Side, Stack, Words, icon_button, pair, text},
 };
 
 const HEAD: Face = Face::new(Style::Head);
@@ -32,12 +33,12 @@ impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
         let (top, button) = (stack.y, room.dp(REACH));
-        stack.title("사전", room);
+        stack.title(terms::dictionary(), room);
         let at = (stack.left + stack.width - button, top + ((stack.y - top - button) / 2.0).round());
         let add = Act::Show(Window::Word(None));
-        stack.items.push(icon_button(Id::one("add"), Icon::Plus, "단어 넣기", at, true, add, room));
+        stack.items.push(icon_button(Id::one("add"), Icon::Plus, say::records::add_word(), at, true, add, room));
         if data.dictionary.is_empty() {
-            let text = "이름이나 전문 용어를 넣으면 받아쓴 글에서 바르게 고칩니다";
+            let text = say::records::no_words();
             note(Id::one("no-words"), text, &mut stack, room);
         } else {
             stack.space(12.0, room);
@@ -48,7 +49,7 @@ impl Page for Dictionary {
         }
         lessons::lay(data, &mut self.living, &mut stack, room);
         phrases::lay(data, &mut stack, room);
-        Plan { name: "사전".to_owned(), ..stack.finish(room) }
+        Plan { name: terms::dictionary().to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
@@ -121,7 +122,7 @@ impl WordForm {
     }
 
     pub fn title(&self) -> &'static str {
-        if self.original.is_some() { "단어 고치기" } else { "단어 넣기" }
+        if self.original.is_some() { say::records::edit_word() } else { say::records::add_word() }
     }
 
     fn entry(&self) -> Option<Entry> {
@@ -134,9 +135,16 @@ impl WordForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
-        input(WORD, ("단어", "예: Hexagon"), &self.word, (Keys::Next, new, false), &mut stack, room);
+        input(
+            WORD,
+            (say::records::word(), say::records::word_example()),
+            &self.word,
+            (Keys::Next, new, false),
+            &mut stack,
+            room,
+        );
         stack.space(16.0, room);
-        let hint = ("다르게 적히는 말", "예: 헥사곤, 핵사곤");
+        let hint = (say::records::heard_as(), say::records::heard_example());
         input(HEARD, hint, &self.heard, (Keys::Done, false, false), &mut stack, room);
         stack.space(16.0, room);
 
@@ -159,7 +167,7 @@ impl WordForm {
             ("save", Some(entry), old) => Command::SaveWord { word: old.as_ref().map(|old| old.word.clone()), entry },
             ("delete", _, Some(entry)) => {
                 let undo = Command::SaveWord { word: None, entry: entry.clone() };
-                return removed(Command::DeleteWord(entry.word.clone()), "단어를 뺐습니다", undo);
+                return removed(Command::DeleteWord(entry.word.clone()), say::records::word_removed(), undo);
             }
             _ => return Vec::new(),
         };
@@ -174,15 +182,14 @@ pub fn removed(delete: Command, text: &str, undo: Command) -> Vec<Act> {
 
 /// 창의 아래에 놓는 "빼기"와 "저장". 새로 넣는 것이면 "빼기"가 없다.
 pub fn saves(old: bool, ready: bool, stack: &mut Stack, room: &mut Room) {
-    let save = Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary).enabled(ready);
-    let (width, gap) = (stack.width, room.dp(S2));
-    let half = if old { (width - gap) / 2.0 } else { width };
-    if old {
-        let delete = Button::new(Id::one("delete"), "빼기", Act::Own("delete", 0));
-        stack.items.push(delete.place((0.0, stack.y), Some(half), room));
+    let save = Button::new(Id::one("save"), terms::save(), Act::Own("save", 0)).kind(Kind::Primary).enabled(ready);
+    if !old {
+        return stack.button(save, room);
     }
-    let height = save.size(room).1;
-    stack.items.push(save.place((width - half, stack.y), Some(half), room));
+    let delete = Button::new(Id::one("delete"), terms::remove(), Act::Own("delete", 0));
+    let (buttons, height) = pair(delete, save, stack.width, room);
+    let place = |item: Item| Item { rect: Rect { y: item.rect.y + stack.y, ..item.rect }, ..item };
+    stack.items.extend(buttons.into_iter().map(place));
     stack.y += height;
 }
 

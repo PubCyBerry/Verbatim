@@ -301,6 +301,36 @@ fn a_wide_button_divides_a_text_that_does_not_fit() {
 }
 
 #[test]
+fn two_buttons_are_equally_tall_or_one_above_the_other() {
+    for width in [320.0, 200.0, 150.0, 100.0] {
+        with_room(|room| {
+            let button = |name: &'static str| Button::new(Id::one(name), name, Act::Back);
+            let (items, height) = pair(button("Remove"), button("Save"), width, room);
+            let [leave, main] = &items[..] else { panic!() };
+            if leave.rect.y == main.rect.y {
+                assert_eq!(leave.rect.h, main.rect.h, "{width}");
+                assert_eq!([lines_of(leave).len(), lines_of(main).len()], [1, 1], "{width}");
+            } else {
+                assert!(main.rect.y + main.rect.h <= leave.rect.y, "{width}");
+            }
+            assert!(items.iter().all(|item| item.rect.y + item.rect.h <= height), "{width}");
+        });
+    }
+}
+
+#[test]
+fn a_long_title_stays_away_from_the_button_beside_it() {
+    with_room_of(SHAPE, 2.0, |room| {
+        for name in ["기록", "Dictionary", "Transcripts"] {
+            let mut stack = Stack::new(room);
+            stack.title(name, room);
+            let right = stack.left + stack.width - room.dp(REACH);
+            assert!(stack.items[0].rect.x + stack.items[0].rect.w < right, "{name}");
+        }
+    });
+}
+
+#[test]
 fn a_progress_bar_grows_and_then_rests() {
     with_room(|room| {
         let mut living = Living::default();

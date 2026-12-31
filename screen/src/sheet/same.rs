@@ -11,16 +11,13 @@ use verbatim_core::{
     spellings::{Spelling, Spellings},
 };
 
-use super::{
-    Body,
-    fixing::{Written, pair},
-};
+use super::{Body, fixing::Written};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::Room,
     stage::Time,
-    widgets::{BODY, Button, Input, Kind, LABEL, Living, Row, Side, Stack, Words},
+    widgets::{BODY, Button, Input, Kind, LABEL, Living, Row, Side, Stack, Words, pair},
 };
 
 pub struct Same {
