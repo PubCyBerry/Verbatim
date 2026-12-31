@@ -404,17 +404,20 @@ impl D3d12 {
         Ok(())
     }
 
-    /// 버퍼를 `state`로 쓰겠다고 알린다. 앞의 명령이 쓴 값을 읽거나 덮어쓸 때는 그 명령이 끝나기를 기다리게 한다.
-    fn prepare(&mut self, resource: &ID3D12Resource, state: D3D12_RESOURCE_STATES) {
+    /// 버퍼마다 적힌 상태로 쓰겠다고 알린다. 앞의 명령이 쓴 값을 읽거나 덮어쓸 때는 그 명령이 끝나기를 기다리게 한다.
+    ///
+    /// 하나씩 알리면 GPU가 그때마다 멈추므로 한 번에 알린다.
+    fn prepare<'a>(&mut self, buffers: impl Iterator<Item = (&'a Buffer, D3D12_RESOURCE_STATES)>) {
         let used = &mut self.lists[self.now].used;
-        let Some((_, before)) = used.get_mut(&resource.as_raw()) else {
-            used.insert(resource.as_raw(), (resource.clone(), state));
-            return;
-        };
-        let before = std::mem::replace(before, state);
-        // SAFETY: 구조체는 부르는 동안만 쓰이고, 참조 수를 늘리지 않은 resource는 `ManuallyDrop`이라 줄이지도 않는다.
-        unsafe {
-            let resource = ptr::read((&raw const *resource).cast::<ManuallyDrop<Option<ID3D12Resource>>>());
+        let mut barriers = Vec::with_capacity(READS + WRITES);
+        for (Buffer { resource, .. }, state) in buffers {
+            let Some((_, before)) = used.get_mut(&resource.as_raw()) else {
+                used.insert(resource.as_raw(), (resource.clone(), state));
+                continue;
+            };
+            let before = std::mem::replace(before, state);
+            // SAFETY: 아래에서 부르는 동안만 쓰이고, 참조 수를 늘리지 않은 resource는 `ManuallyDrop`이라 줄이지도 않는다.
+            let resource = unsafe { ptr::read((&raw const *resource).cast::<ManuallyDrop<Option<ID3D12Resource>>>()) };
             let (kind, what) = if before != state {
                 let change = D3D12_RESOURCE_TRANSITION_BARRIER {
                     pResource: resource,
@@ -428,13 +431,17 @@ impl D3d12 {
                 let what = D3D12_RESOURCE_UAV_BARRIER { pResource: resource };
                 (D3D12_RESOURCE_BARRIER_TYPE_UAV, D3D12_RESOURCE_BARRIER_0 { UAV: ManuallyDrop::new(what) })
             } else {
-                return;
+                continue;
             };
-            self.commands.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+            barriers.push(D3D12_RESOURCE_BARRIER {
                 Type: kind,
                 Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
                 Anonymous: what,
-            }]);
+            });
+        }
+        if !barriers.is_empty() {
+            // SAFETY: 버퍼는 `used`가 붙잡고 있다.
+            unsafe { self.commands.ResourceBarrier(&barriers) };
         }
     }
 
@@ -520,7 +527,7 @@ impl Gpu for D3d12 {
         let from = self.staging(0, len)?;
         self.begin()?;
         from.store(len, write)?;
-        self.prepare(&to.resource, D3D12_RESOURCE_STATE_COPY_DEST);
+        self.prepare([(to, D3D12_RESOURCE_STATE_COPY_DEST)].into_iter());
         // SAFETY: 두 범위가 버퍼 안에 있다.
         unsafe { self.commands.CopyBufferRegion(&to.resource, (to.start + at) as u64, &from.resource, 0, len as u64) };
         let list = &mut self.lists[self.now];
@@ -559,8 +566,8 @@ impl Gpu for D3d12 {
         }
         let pipeline = self.pipeline(shader)?;
         self.begin()?;
-        reads.iter().for_each(|x| self.prepare(&x.resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
-        writes.iter().for_each(|x| self.prepare(&x.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        let reading = reads.iter().map(|x| (*x, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+        self.prepare(reading.chain(writes.iter().map(|x| (*x, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))));
         // SAFETY: 버퍼는 `used`가 붙잡고 있다. shader가 버퍼 밖을 읽거나 쓰지 않는 것은 숫자를 정하는 쪽이 확인한다.
         unsafe {
             self.commands.SetPipelineState(&pipeline);
@@ -622,7 +629,7 @@ impl Gpu for D3d12 {
         }
         let back = self.staging(1, to.len())?;
         self.begin()?;
-        self.prepare(&from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        self.prepare([(from, D3D12_RESOURCE_STATE_COPY_SOURCE)].into_iter());
         // SAFETY: 두 범위가 버퍼 안에 있고, `back`은 아래에서 끝나기를 기다릴 때까지 살아 있다.
         unsafe {
             self.commands.CopyBufferRegion(&back.resource, 0, &from.resource, (from.start + at) as u64, to.len() as u64)

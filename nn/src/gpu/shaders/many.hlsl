@@ -16,7 +16,9 @@ ByteAddressBuffer X_SCALES : register(t3);
 RWByteAddressBuffer OUT : register(u0);
 
 // 한 번에 읽는 block의 수.
-#define AHEAD 4
+#define AHEAD 8
+// 스레드 하나가 읽는 (block, 줄)의 수.
+#define MINE (AHEAD * 32 / 64)
 #if FOUR
 #define WORDS 4
 #else
@@ -38,41 +40,39 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 
     for (uint start = 0; start < blocks; start += AHEAD) {
         GroupMemoryBarrierWithGroupSync();
-        for (i = thread; i < AHEAD * 32; i += 64) {
-            uint ahead = i / 32, lane = i % 32;
-            uint row = first_row + lane, input = first_input + lane;
-            bool inside = start + ahead < blocks;
-
-            uint at = row * blocks + start + ahead;
-            uint4 low = 0, high = 0;
-            float2 scale = 0;
-            if (inside && row < end) {
-                low = WEIGHTS.Load4(at * WORDS * 4);
+        // 스레드마다 읽을 것을 한꺼번에 읽는다. 하나씩 읽으면 메모리를 기다리는 시간이 계산하는 시간보다 길다. 범위 밖이면 다른 자리를
+        // 읽고 쓰지 않는다.
+        uint4 lows[MINE], highs[MINE], input_lows[MINE], input_highs[MINE];
+        float2 row_scales[MINE], x_scales[MINE];
+        [unroll] for (i = 0; i < MINE; i++) {
+            uint item = thread + i * 64, block = min(start + item / 32, blocks - 1);
+            uint at = min(first_row + item % 32, end - 1) * blocks + block;
+            lows[i] = WEIGHTS.Load4(at * WORDS * 4);
 #if FOUR
-                scale = halves(SCALES.Load(at * 4));
+            highs[i] = 0;
+            row_scales[i] = halves(SCALES.Load(at * 4));
 #else
-                high = WEIGHTS.Load4(at * 32 + 16);
-                scale.x = halves(SCALES.Load(at / 2 * 4))[at & 1];
+            highs[i] = WEIGHTS.Load4(at * 32 + 16);
+            row_scales[i] = halves(SCALES.Load(at / 2 * 4))[at & 1];
 #endif
-            }
-            scales[i] = scale;
-            for (k = 0; k < 4; k++) weights[(ahead * WORDS + k) * 32 + lane] = low[k];
+            at = (FIRST + min(first_input + item % 32, COUNT - 1)) * blocks + block;
+            input_lows[i] = X.Load4(at * 32);
+            input_highs[i] = X.Load4(at * 32 + 16);
+            x_scales[i] = asfloat(X_SCALES.Load2(at * 8));
+        }
+        [unroll] for (i = 0; i < MINE; i++) {
+            uint item = thread + i * 64, ahead = item / 32, lane = item % 32;
+            bool inside = start + ahead < blocks;
+            // 배율이 0이면 더해지는 것이 없다.
+            scales[item] = inside && first_row + lane < end ? row_scales[i] : 0;
+            input_scales[item] = inside && first_input + lane < COUNT ? x_scales[i] : 0;
+            [unroll] for (k = 0; k < 4; k++) {
+                weights[(ahead * WORDS + k) * 32 + lane] = lows[i][k];
 #if !FOUR
-            for (k = 0; k < 4; k++) weights[(ahead * WORDS + 4 + k) * 32 + lane] = high[k];
+                weights[(ahead * WORDS + 4 + k) * 32 + lane] = highs[i][k];
 #endif
-
-            at = (FIRST + input) * blocks + start + ahead;
-            low = high = 0;
-            scale = 0;
-            if (inside && input < COUNT) {
-                low = X.Load4(at * 32);
-                high = X.Load4(at * 32 + 16);
-                scale = asfloat(X_SCALES.Load2(at * 8));
-            }
-            input_scales[i] = scale;
-            for (k = 0; k < 4; k++) {
-                inputs[(ahead * 8 + k) * 32 + lane] = low[k];
-                inputs[(ahead * 8 + 4 + k) * 32 + lane] = high[k];
+                inputs[(ahead * 8 + k) * 32 + lane] = input_lows[i][k];
+                inputs[(ahead * 8 + 4 + k) * 32 + lane] = input_highs[i][k];
             }
         }
         GroupMemoryBarrierWithGroupSync();
