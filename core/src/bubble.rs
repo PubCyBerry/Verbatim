@@ -118,6 +118,11 @@ impl Words {
     }
 }
 
+/// `length`보다 짧지 않은 가장 가까운 짝수.
+fn even(length: f32) -> f32 {
+    (length / 2.0).ceil() * 2.0
+}
+
 /// 버튼 하나. 자리는 창의 아래 가운데에서 잰 px이다.
 struct Button {
     press: Press,
@@ -294,6 +299,8 @@ impl Bubble {
                 (dp(WIDE), height)
             }
         };
+        // 가운데에서 재므로 폭이 짝수여야 양 끝이 화면의 점에 맞는다. 아니면 끝이 흐려 보인다.
+        let size = (even(size.0), size.1.round());
         if matches!(show, Show::Listening(_)) {
             buttons = vec![round(Press::Discard, -1.0, size), round(Press::Finish, 1.0, size)];
         }
@@ -312,7 +319,7 @@ impl Bubble {
         let least = if hears { (WIDE, LOW + TAIL) } else { (0.0, 0.0) };
         let least = (least.0 * self.density * OVER, least.1 * self.density * OVER);
         let height = most(&self.height).max(least.1) + around + self.density * BELOW;
-        ((most(&self.width).max(least.0) + 2.0 * around).ceil() as u32, height.ceil() as u32)
+        (even(most(&self.width).max(least.0) + 2.0 * around) as u32, height.ceil() as u32)
     }
 
     /// 창이 다 사라졌는지 여부.
@@ -434,8 +441,10 @@ impl Bubble {
 
     fn draw_wave(&self, (middle, cy): (f32, f32), painter: &mut dyn Painter) {
         let dp = |length: f32| length * self.density;
-        let (room, tall) = (dp(STEP * BARS as f32), dp(HIGH + THICK));
-        let clip = Rect::new(middle - room / 2.0, cy - tall / 2.0, room, tall);
+        // 마지막 막대의 뒤에는 사이를 두지 않아야 두 버튼의 가운데에 온다.
+        let (room, tall) = (dp(STEP * BARS as f32 - (STEP - THICK)), dp(HIGH + THICK));
+        // 폭이 홀수라 정확히 가운데에 두면 막대가 화면의 점 사이에 걸려 번진다. 반 점까지 비켜 놓는다.
+        let clip = Rect::new((middle - room / 2.0).round(), cy - tall / 2.0, room, tall);
         painter.posed(Pose::default(), Some(clip), &mut |painter| {
             // 소리가 오기 전의 자리는 조용한 것과 같은 점으로 채운다.
             let heard: Vec<_> = self.wave.bars().take(BARS + 2).collect();
@@ -617,5 +626,71 @@ mod tests {
         let text = bubble.page.text.as_ref().unwrap();
         assert!(text.width() <= WIDE - 2.0 * PAD);
         assert_eq!(text.letters.units().last(), Some(&(u32::from('끝') as u16)));
+    }
+
+    /// 그린 면만 모은다.
+    #[derive(Default)]
+    struct Faces(Vec<Rect>);
+
+    impl Painter for Faces {
+        fn fill(&mut self, rect: Rect, _: f32, _: Color) {
+            self.0.push(rect);
+        }
+        fn raised(&mut self, rect: Rect, _: f32, _: Color, _: Shadow) {
+            self.0.push(rect);
+        }
+        fn shade(&mut self, _: Rect, _: bool, _: Color, _: Color) {}
+        fn icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: f32, _: Color) {}
+        fn glyphs(&mut self, _: &Letters, _: Range<usize>, _: f32, _: f32, _: Face, _: Color) {}
+        fn block(&mut self, _: &Letters, _: f32, _: (f32, f32), _: Face, _: &[Tint]) {}
+        fn posed(&mut self, _: Pose, _: Option<Rect>, draw: &mut dyn FnMut(&mut dyn Painter)) {
+            draw(self);
+        }
+        fn layer(&mut self, _: LayerId) {}
+    }
+
+    /// 배율이 어떻든 면의 끝은 화면의 점에 맞고, 파형은 반 점 안에서 두 버튼의 가운데에 있다.
+    #[test]
+    fn the_edges_are_sharp_and_the_wave_is_in_the_middle() {
+        let told = Show::Told("비밀번호 칸에는 적지 않습니다".into());
+        let shows = [
+            Show::Listening(String::new()),
+            Show::Listening("가나다 라마바사 아자차".into()),
+            Show::Busy,
+            left(),
+            told,
+        ];
+        for density in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for show in &shows {
+                let mut bubble = Bubble::new(Colors::LIGHT, density, false);
+                bubble.show(show.clone(), ms(0), &mut Even);
+                let (now, mut faces) = (ms(3000), Faces::default());
+                let bounds = bubble.bounds(now);
+                bubble.draw(now, bounds, &mut faces);
+                let (pill, rest) = faces.0.split_first().expect("the pill is drawn");
+                for edge in [pill.x, pill.x + pill.w] {
+                    assert!((edge - edge.round()).abs() < 0.01, "{show:?} at {density}: {pill:?}");
+                }
+                if !matches!(show, Show::Listening(_)) {
+                    continue;
+                }
+                // 보이지 않는 곳에 있는 막대는 뺀다.
+                let least = pill.center().0 - STEP * BARS as f32 * density / 2.0;
+                let (bars, buttons): (Vec<Rect>, Vec<Rect>) =
+                    rest.iter().copied().partition(|rect| rect.w < ROUND * density / 2.0);
+                let first = bars.iter().map(|bar| bar.x).filter(|&x| x > least).fold(f32::MAX, f32::min);
+                let last = bars.iter().map(|bar| bar.x + bar.w).fold(0.0, f32::max);
+                let [discard, finish] = buttons[..] else { panic!("{buttons:?}") };
+                let gaps = (first - discard.x - discard.w, finish.x - last);
+                assert!((gaps.0 - gaps.1).abs() < 1.1, "{show:?} at {density}: {gaps:?}");
+                // 막대의 폭이 정수인 배율에서는 막대도 번지지 않는다.
+                if density.fract() == 0.0 {
+                    assert!(
+                        bars.iter().all(|bar| (bar.x - bar.x.round()).abs() < 0.01),
+                        "{show:?} at {density}: {bars:?}"
+                    );
+                }
+            }
+        }
     }
 }
