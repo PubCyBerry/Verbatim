@@ -3,6 +3,7 @@
 mod align;
 mod chunk;
 mod config;
+mod decoding;
 mod encoder;
 mod gpu;
 mod heads;
@@ -11,8 +12,9 @@ mod session;
 
 pub use align::{Labels, Scores, Targets};
 pub use config::{ARCHITECTURE, Config, DECODER, Style};
+pub use decoding::ExternalDecoder;
 pub use encoder::{Encoded, Encoder};
-pub use gpu::GpuEncoder;
+pub use gpu::{GpuEncoder, load_gpu_decoder};
 pub use heads::{Boundary, Ctc};
 pub use language::LONG;
-pub use session::{ExternalEncoder, Options, Output, Session};
+pub use session::{External, ExternalEncoder, Options, Output, Session};

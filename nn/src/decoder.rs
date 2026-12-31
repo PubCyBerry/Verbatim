@@ -112,7 +112,7 @@ impl Default for Near {
 }
 
 impl Near {
-    fn new(logits: &[f32], best: usize, watched: &[u32]) -> Self {
+    pub(crate) fn new(logits: &[f32], best: usize, watched: &[u32]) -> Self {
         let gap = |token: usize| (token as u32, logits[best] - logits[token]);
         let closer = |a: (u32, f32), b: (u32, f32)| if b.1 < a.1 { b } else { a };
         let mut near = Self::default();

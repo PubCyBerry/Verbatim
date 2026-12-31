@@ -13,7 +13,8 @@ use std::{
 use super::{
     align::{self, Labels, Scores},
     chunk,
-    config::{Config, DECODER, Style, encoder_frames},
+    config::{Config, Style, encoder_frames},
+    decoding::{Decoding, ExternalDecoder},
     encoder::Encoder,
     heads::{Boundary, Ctc},
     language,
@@ -21,7 +22,6 @@ use super::{
 use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
-    decoder::Decoder,
     doubt::{self, Branch, Reader, Spot},
     draft::Previous,
     generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
@@ -85,6 +85,13 @@ pub trait ExternalEncoder: Send {
     }
 }
 
+/// 이 crate의 CPU 코드가 아닌 곳에서 실행하는 부분. 없는 것은 CPU에서 실행한다.
+#[derive(Default)]
+pub struct External {
+    pub encoder: Option<Box<dyn ExternalEncoder>>,
+    pub decoder: Option<Box<dyn ExternalDecoder>>,
+}
+
 /// 모델과 앞선 전사의 상태.
 ///
 /// 받아쓰기는 말하는 동안 같은 구간을 처음부터 여러 번 전사한다. 앞의 전사와 이어지는 음성이면 mel을 다시 쓰고, 앞의 글을
@@ -107,7 +114,7 @@ pub struct Session {
     failures: Vec<String>,
     /// 마지막 encoder 실행을 `external`이 했는지 여부.
     on_external: bool,
-    decoder: Decoder,
+    decoder: Decoding,
     ctc: Ctc,
     /// CPU에서 실행하는 단어 경계 head. 처음 필요할 때 읽는다.
     boundary: Option<Boundary>,
@@ -149,6 +156,12 @@ impl Session {
         external: Option<Box<dyn ExternalEncoder>>,
         store: Option<&Path>,
     ) -> Result<Self> {
+        Self::open_on(path, threads, External { encoder: external, decoder: None }, store)
+    }
+
+    /// [`open`](Self::open)과 같고 decoder도 이 crate의 CPU 코드가 아닌 곳에서 실행한다.
+    pub fn open_on(path: &Path, threads: usize, external: External, store: Option<&Path>) -> Result<Self> {
+        let External { encoder: external, decoder } = external;
         let gguf = Arc::new(Gguf::open_stored(path, store)?);
         let config = Config::load(&gguf)?;
         let mut pools = Pools::new(threads);
@@ -159,11 +172,12 @@ impl Session {
             return Err("unsupported audio format of the model".into());
         }
         let encoder = if external.is_none() { Some(load_encoder(&gguf, &config, pool)?) } else { None };
+        let decoder = Decoding::new(&gguf, &config, decoder, first_bytes(&tokenizer), pool)?;
         let session = Self {
             labels: Labels::load(&gguf, &tokenizer)?,
             mel: Mel::new(mel.clone())?,
             part_mel: Mel::new(mel)?,
-            decoder: load_decoder(&gguf, &config, &tokenizer, pool)?,
+            decoder,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
             history: History::default(),
@@ -197,7 +211,7 @@ impl Session {
         let pool = &mut self.pools.many;
         for part in self.gguf.take_saved() {
             match part {
-                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, &self.tokenizer, pool)?,
+                store::DECODER => self.decoder.load(pool)?,
                 store::ENCODER => self.encoder = Some(load_encoder(&self.gguf, &self.config, pool)?),
                 _ => self.boundary = Some(load_boundary(&self.gguf, &self.config, pool)?),
             }
@@ -293,7 +307,7 @@ impl Session {
             return Ok(false);
         }
         let started = Instant::now();
-        self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
+        self.decoder.start(&mut self.pools.many, &mut self.output.encoded)?;
         self.windows.1[index] = Some(self.scores_of(prompt, candidates));
         times.decoder += started.elapsed();
         Ok(true)
@@ -390,7 +404,7 @@ impl Session {
             }
 
             let started = Instant::now();
-            self.decoder.start(&mut self.pools.many, &mut self.output.encoded);
+            self.decoder.start(&mut self.pools.many, &mut self.output.encoded)?;
             // 나눠서 전사할 때 끝에 남은 짧은 조각은 앞 조각의 언어를 따른다.
             let known = match decided {
                 Some(place) => {
@@ -427,6 +441,8 @@ impl Session {
             let start = self.decoder.len() + rest.len();
             let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
             leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
+            self.failures.append(&mut self.decoder.failures);
+            self.decoder.check()?;
             self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
@@ -505,6 +521,10 @@ impl Session {
         let near = near[..tokens.len()].to_vec();
         let decoder = &mut self.decoder;
         let spots = doubt::find(decoder, &mut self.pools, start, &tokens, &near, &others, &reader).unwrap_or_default();
+        // 글은 이미 있으므로 실패는 다음 전사의 결과에 적는다.
+        if decoder.check().is_err() {
+            return Vec::new();
+        }
         spots.into_iter().filter_map(|spot| name(tokenizer, text, &tokens, spot)).collect()
     }
 
@@ -668,12 +688,10 @@ fn tidy(own: &str, mut others: Vec<Other>) -> Vec<Other> {
     others
 }
 
-fn load_decoder(gguf: &Gguf, config: &Config, tokenizer: &Tokenizer, pool: &mut Pool) -> Result<Decoder> {
-    let mut decoder = gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, &config.decoder, &DECODER, pool))?;
-    // 어휘에 없는 한글은 UTF-8 바이트로 적고, 이 바이트들로 시작한다. 첫 바이트가 다른 토큰에 밀려 있어도 거기로 갈라지면 나머지는 거의 언제나
-    // 맞게 이어 쓴다.
-    decoder.watch(["<0xEA>", "<0xEB>", "<0xEC>", "<0xED>"].iter().filter_map(|byte| tokenizer.id(byte)).collect());
-    Ok(decoder)
+/// 어휘에 없는 한글은 UTF-8 바이트로 적고, 이 바이트들로 시작한다. 첫 바이트가 다른 토큰에 밀려 있어도 거기로 갈라지면 나머지는 거의 언제나
+/// 맞게 이어 쓴다.
+fn first_bytes(tokenizer: &Tokenizer) -> Vec<u32> {
+    ["<0xEA>", "<0xEB>", "<0xEC>", "<0xED>"].iter().filter_map(|byte| tokenizer.id(byte)).collect()
 }
 
 fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {

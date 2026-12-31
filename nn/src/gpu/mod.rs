@@ -9,11 +9,13 @@
 
 #[cfg(windows)]
 mod d3d12;
+mod decoder;
 mod matrix;
 pub mod ops;
 
 #[cfg(windows)]
 pub use d3d12::{Adapter, D3d12, adapters};
+pub use decoder::GpuDecoder;
 pub use matrix::{Inputs, Matrix};
 
 use crate::Result;
