@@ -6,12 +6,12 @@ use super::{
     draw::two_lines,
     fixing::Miss,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
-    scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
+    scene::{Caption, Enter, Node, Order, Scene, Shape, Tap, Target},
 };
 use crate::{
     catalog::LANGUAGES,
     haptic::Haptic,
-    keys::{Action, Code, Cursor, Editor, Gestures, Grip, Language, Layer, Memory, Shared, Switch},
+    keys::{Action, Code, Cursor, Editor, Gestures, Grip, Language, Layer, Memory, Shared, Side, Switch},
     writer::Failure,
 };
 
@@ -601,6 +601,64 @@ fn cheonjiin_is_narrower_only_on_a_large_screen() {
             let keys = nodes.iter().filter(|node| node.types && node.rect.y > 44.0 + 46.0);
             assert!(keys.map(|node| node.rect.w).fold(f32::MAX, f32::min) >= 43.5);
         }
+    }
+}
+
+#[test]
+fn only_a_large_screen_splits_the_board() {
+    let edges = |scene: &Scene| {
+        let keys = scene.nodes(0).into_iter().filter(|node| matches!(node.target, Target::Key(_)));
+        keys.fold((f32::MAX, 0.0_f32), |(l, r), node| (l.min(node.rect.x), r.max(node.rect.x + node.rect.w)))
+    };
+    let split = |scene: &Scene| scene.keys.board().split;
+    let mut scene = open(TEXT, false);
+    let turn = |scene: &mut Scene, width: f32, screen: f32| {
+        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+    };
+    turn(&mut scene, 824.0, 1318.0);
+    let height = scene.height();
+    assert!(!split(&scene));
+    // 세로에서만 나눈다.
+    scene.set_split([true, false], Side::Right);
+    assert!(split(&scene));
+    assert_eq!((edges(&scene), scene.height()), ((3.0, 821.0), height));
+    turn(&mut scene, 1318.0, 824.0);
+    assert!(!split(&scene));
+    scene.set_split([false, true], Side::Right);
+    assert!(split(&scene));
+    assert_eq!(edges(&scene), (3.0, 1315.0));
+    // 전화기와 화면을 나눠 좁아진 앱에서는 켜도 나누지 않는다.
+    scene.set_split([true, true], Side::Right);
+    for (width, screen) in [(360.0, 780.0), (780.0, 360.0), (412.0, 915.0), (400.0, 1318.0)] {
+        turn(&mut scene, width, screen);
+        assert!(!split(&scene), "{width} x {screen}");
+    }
+}
+
+#[test]
+fn a_split_board_answers_at_both_ends_and_not_in_the_middle() {
+    for cheonjiin in [false, true] {
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width: 1318.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 824.0 });
+        scene.set_cheonjiin(cheonjiin, 0);
+        scene.set_split([true, true], Side::Right);
+        let y = scene.board().y + scene.board().h * 0.5;
+        scene.take_orders();
+        scene.down(0, 659.0, y, 1000);
+        scene.up(0, 659.0, y, 1040);
+        assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Type(_))));
+        // 양쪽에 있는 키는 누른 쪽만 눌린 것으로 보인다.
+        let (x, y) = scene.nodes(1500).into_iter().find(|node| node.switches).unwrap().rect.center();
+        scene.down(0, x, y, 1500);
+        let keys = scene.keys.board().keys();
+        assert_eq!(keys.iter().filter(|key| scene.keys.pressed(key)).count(), 1);
+        scene.up(0, x, y, 1540);
+        assert!(has(&scene.take_orders(), &Order::Type(Action::Commit(" ".chars().collect()))));
+        let mut spaces: Vec<Rect> =
+            scene.nodes(2000).into_iter().filter(|node| node.switches).map(|node| node.rect).collect();
+        spaces.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(spaces.len(), 2);
+        assert!(spaces[0].x + spaces[0].w < 659.0 && spaces[1].x > 659.0);
     }
 }
 
@@ -2888,4 +2946,143 @@ fn everything_on_the_ring_is_the_keyboards_to_press() {
     scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 0);
     scene.set_face(LISTENING, 100);
     assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Board));
+}
+
+/// 자판을 그리는 화면(dp). 접는 휴대폰의 덮개와 펼친 화면, 휴대폰, 태블릿과, 그것을 가로로 들거나 둘로 나눈 것이다.
+const BOARDS: [(&str, f32, f32); 20] = [
+    ("덮개 화면, 좁은 것", 280.0, 653.0),
+    ("덮개 화면", 344.0, 882.0),
+    ("덮개 화면, 가로", 882.0, 344.0),
+    ("휴대폰, 작은 것", 320.0, 640.0),
+    ("휴대폰", 360.0, 780.0),
+    ("휴대폰, 큰 것", 412.0, 915.0),
+    ("휴대폰, 가로", 780.0, 360.0),
+    ("휴대폰, 위아래로 나눔", 360.0, 380.0),
+    ("펼친 화면", 673.0, 841.0),
+    ("펼친 화면, 가로", 841.0, 673.0),
+    ("펼친 화면, 반으로 나눔", 336.0, 841.0),
+    ("8.8인치", 640.0, 1024.0),
+    ("8.8인치, 가로", 1024.0, 640.0),
+    ("8.8인치, 가로를 반으로 나눔", 512.0, 640.0),
+    ("11인치", 800.0, 1280.0),
+    ("11인치, 가로", 1280.0, 800.0),
+    ("12.4인치", 824.0, 1318.0),
+    ("12.4인치, 가로", 1318.0, 824.0),
+    ("12.4인치, 가로를 반으로 나눔", 653.0, 824.0),
+    ("가장 넓은 것", 1400.0, 876.0),
+];
+
+/// 어느 화면에서나 키가 화면 안에 있고, 겹치지 않고, 누를 수 있는 크기다. `--nocapture`로 돌리면 화면마다 가장 작은 키를 표로 보여 준다.
+#[test]
+fn every_board_fits_any_screen() {
+    println!("| 화면 | 크기(dp) | 나눔 | 가장 좁은 글자 키 | 가장 좁은 키 | 가장 낮은 키 | 키보드의 높이 |");
+    println!("|---|---|---|---|---|---|---|");
+    for ((name, width, screen), wanted) in BOARDS.into_iter().flat_map(|size| [(size, false), (size, true)]) {
+        let shape = Shape { width, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen };
+        let large = width.min(screen) >= 600.0;
+        let (mut letter, mut narrow, mut low, mut tall) = (f32::MAX, f32::MAX, f32::MAX, 0.0_f32);
+        for (cheonjiin, side) in [(false, Side::Right), (true, Side::Left), (true, Side::Right)] {
+            for (layer, numbers) in [
+                Layer::Letters(Language::Hangul),
+                Layer::Letters(Language::Latin),
+                Layer::Symbols,
+                Layer::More,
+                Layer::Pad,
+                Layer::Emoji,
+            ]
+            .into_iter()
+            .flat_map(|layer| [(layer, false), (layer, true)])
+            {
+                let mut scene = open(TEXT, false);
+                scene.resize(shape);
+                scene.set_number_row(numbers);
+                scene.set_cheonjiin(cheonjiin, 0);
+                scene.set_split([wanted; 2], side);
+                scene.keys.show(layer);
+                let case = format!("{name} {width}x{screen} {layer:?} {cheonjiin} {numbers} {wanted}");
+                let board = scene.keys().board().clone();
+                assert_eq!(board.split, wanted && large && layer != Layer::Emoji, "{case}");
+                tall = tall.max(scene.height());
+                assert!(scene.height() <= screen * 0.72, "{case}: {}", scene.height());
+                let places: Vec<Rect> = board.keys().iter().map(|key| scene.place(key.rect)).collect();
+                for (i, (key, place)) in board.keys().iter().zip(&places).enumerate() {
+                    assert!(place.x >= -0.01 && place.x + place.w <= width + 0.01, "{case} {key:?}");
+                    assert!(place.y >= 0.0 && place.y + place.h <= scene.height() + 0.01, "{case} {key:?}");
+                    for other in &places[..i] {
+                        let across = place.x + place.w > other.x + 0.05 && other.x + other.w > place.x + 0.05;
+                        let down = place.y + place.h > other.y + 0.05 && other.y + other.h > place.y + 0.05;
+                        assert!(!(across && down), "{case} {key:?}");
+                    }
+                    (narrow, low) = (narrow.min(place.w), low.min(place.h));
+                    if matches!(key.code, Code::Char(c) if c.is_alphabetic()) {
+                        letter = letter.min(place.w);
+                    }
+                }
+                // 위의 줄에 있는 것도 화면 안에 있고 서로 겹치지 않는다.
+                if layer != Layer::Emoji {
+                    // 화면이 낮으면 위의 줄도 40 dp로 낮다.
+                    let above = |node: &Node| !matches!(node.target, Target::Key(_));
+                    let mut strip: Vec<Rect> = scene.nodes(0).into_iter().filter(above).map(|node| node.rect).collect();
+                    strip.extend(scene.mic_twin());
+                    for (i, a) in strip.iter().enumerate() {
+                        assert!(a.x >= -0.01 && a.x + a.w <= width + 0.01, "{case} {a:?}");
+                        let clear = |b: &Rect| a.x + a.w <= b.x + 0.05 || b.x + b.w <= a.x + 0.05;
+                        assert!(strip[..i].iter().all(clear), "{case} {a:?} {strip:?}");
+                    }
+                }
+            }
+        }
+        // 판의 폭이 정해져 있어 좁은 화면에서는 키도 좁다. 넓은 화면에서 나눈 판은 그보다 넓어야 한다.
+        assert!(letter >= if large { 46.0 } else { width.min(640.0) / 10.0 - 1.0 }, "{name} {wanted}: {letter}");
+        assert!(narrow >= if large { 36.0 } else { 26.0 } && low >= 28.0, "{name} {wanted}: {narrow} {low}");
+        let split = if wanted && large { "나눔" } else { "나누지 않음" };
+        if !wanted || large {
+            println!(
+                "| {name} | {width:.0} x {screen:.0} | {split} | {letter:.0} | {narrow:.0} | {low:.0} | {tall:.0} |"
+            );
+        }
+    }
+}
+
+/// 나눈 판을 두 손으로 쥐고 있으면 어느 엄지로든 말하기 시작하고, 같은 자리에서 끝낸다.
+#[test]
+fn a_split_board_has_a_microphone_at_both_ends() {
+    for left in [true, false] {
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
+        assert_eq!(scene.mic_twin(), None);
+        scene.set_split([true, true], Side::Right);
+        scene.set_fixable(true, false);
+        let (one, other) = (scene.mic_twin().unwrap(), scene.mic_button());
+        assert!(one.x <= 3.0 && other.x + other.w >= 1315.0 && one.w == other.w);
+        let fix = rect(&scene, Target::Fix, 0);
+        assert!(fix.x >= scene.lead() && fix.x + fix.w <= other.x + 0.1, "{fix:?}");
+        // 글을 치기 시작해도 자리가 그대로다. 위의 줄의 나머지는 두 버튼의 사이에 있다.
+        key(&mut scene, Code::Char('ㄱ'));
+        assert_eq!((scene.mic_twin(), scene.mic_button()), (Some(one), other));
+        assert!(scene.lead() >= one.x + one.w && scene.tail() <= other.x);
+        let (x, y) = if left { one } else { other }.center();
+        scene.take_orders();
+        scene.down(0, x, y, 1000);
+        scene.up(0, x, y, 1040);
+        assert!(has(&scene.take_orders(), &Order::Listen));
+        scene.set_face(LISTENING, 1050);
+        // 막대는 누른 쪽에서 늘어난다.
+        assert_eq!(scene.bar(1050).center().0 < 659.0, left);
+        // 곧바로 다시 누른 것은 두 번 누른 것이다.
+        scene.down(0, x, y, 1100);
+        scene.up(0, x, y, 1120);
+        assert!(!has(&scene.take_orders(), &Order::Stop));
+        for (x, y) in [one.center(), other.center()] {
+            let mut scene = open(TEXT, false);
+            scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
+            scene.set_split([true, true], Side::Right);
+            scene.set_face(LISTENING, 1050);
+            scene.nodes(5000);
+            scene.take_orders();
+            scene.down(0, x, y, 5000);
+            scene.up(0, x, y, 5040);
+            assert!(has(&scene.take_orders(), &Order::Stop));
+        }
+    }
 }

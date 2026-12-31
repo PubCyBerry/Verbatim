@@ -10,7 +10,7 @@ use super::{
     card::Card,
     draw::mix,
     fan::Fan,
-    hand::{Hands, Side},
+    hand::Hands,
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
 };
@@ -18,7 +18,10 @@ use crate::{
     catalog::LANGUAGES,
     haptic::Haptic,
     ipc::Level,
-    keys::{self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Grip, Key, Keys, Kind, Layer, Shared, emoji},
+    keys::{
+        self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Grip, Key, Keys, Kind, Layer, Shared, Side,
+        Split, emoji,
+    },
     spring::{COME, GLIDE, LEAVE, MORPH, Place, SLIDE, SNAP, STRETCH, Spring, TOUCH, stretch, throw},
 };
 
@@ -413,6 +416,12 @@ pub struct Scene {
     pub(super) kind: Kind,
     /// 글자 판의 맨 위에 숫자 줄을 두는 설정인지 여부.
     number_row: bool,
+    /// 넓은 화면을 세로와 가로로 들었을 때 판을 둘로 나눌지 여부.
+    splits: [bool; 2],
+    /// 나눈 판에서 천지인을 두는 쪽.
+    side: Side,
+    /// 나눈 판에서 왼쪽의 마이크 버튼을 눌러 받아쓰기를 시작했는지 여부.
+    from_left: bool,
     emojis: bool,
     pub(super) enter: Enter,
     pub(super) shape: Shape,
@@ -600,6 +609,9 @@ impl Scene {
             keys: Keys::new(memory),
             kind: Kind::Text,
             number_row: false,
+            splits: [false; 2],
+            side: Side::default(),
+            from_left: false,
             emojis: true,
             enter: Enter::Line,
             shape: Shape { width: 1.0, dp: 1.0, font: 1.0, ..Shape::default() },
@@ -762,13 +774,24 @@ impl Scene {
 
     /// 판이 놓이는 곳. 넓은 화면에서는 손가락이 닿는 폭까지만 쓰고 가운데에 둔다.
     pub(super) fn board(&self) -> Rect {
-        let [left, right, _] = self.shape.insets;
-        let side = self.dp(3.0);
-        let room = self.shape.width - left - right - 2.0 * side;
+        let (left, room) = self.extent();
         let widest = if self.large() && self.keys.board().narrow { WIDEST_CHEONJIIN } else { WIDEST };
-        let w = room.min(self.dp(widest));
+        // 고리는 나눈 판과 상관없이 손이 닿는 폭 안에 띄운다.
+        let whole = self.splitting() && self.keys.board().layer != Layer::Voice;
+        let w = if whole { room } else { room.min(self.dp(widest)) };
         let h = self.board_height();
-        Rect::new(left + side + (room - w) / 2.0, self.strip_height(), w, h)
+        Rect::new(left + (room - w) / 2.0, self.strip_height(), w, h)
+    }
+
+    /// 판이 놓일 수 있는 곳의 왼쪽 끝과 폭.
+    fn extent(&self) -> (f32, f32) {
+        let ([left, right, _], side) = (self.shape.insets, self.dp(3.0));
+        (left + side, self.shape.width - left - right - 2.0 * side)
+    }
+
+    /// 판을 둘로 나눴는지 여부. 넓은 화면에서만 나눈다.
+    fn splitting(&self) -> bool {
+        self.large() && self.splits[usize::from(self.shape.width > self.shape.screen)]
     }
 
     /// 키보드의 높이(px).
@@ -1231,8 +1254,9 @@ impl Scene {
 
     /// 글을 치지 않을 때 마이크 버튼의 자리. 평소에는 가운데에 있고, 버튼을 한쪽으로 모으면 빈 쪽의 끝까지 길어진다.
     fn mic_home(&self) -> Rect {
-        let (strip, lean) = (self.strip(), self.leaning.get());
-        let (aside, w) = (lean.abs().min(1.0), self.dp(MIC_WIDE));
+        let (strip, lean) = (self.strip(), if self.paired() { 0.0 } else { self.leaning.get() });
+        // 접는 휴대폰의 덮개처럼 좁은 화면에서는 왼쪽의 버튼에 닿지 않는 폭까지만 넓힌다.
+        let (aside, w) = (lean.abs().min(1.0), self.dp(MIC_WIDE).min(strip.w - 2.0 * self.seats()));
         let taken = self.seats() + self.dp(SEAT);
         let far = strip.x + if lean < 0.0 { taken } else { 0.0 };
         let x = strip.x + (strip.w - w) / 2.0;
@@ -1259,6 +1283,7 @@ impl Scene {
             Slot::Wave => {
                 let [discard, done] = [self.seat_of_first(), self.slot()];
                 let (from, to) = match self.leaning.get() {
+                    _ if self.paired() => (discard.x + discard.w, done.x),
                     lean if lean > 0.5 => (strip.x, discard.x),
                     lean if lean < -0.5 => (done.x + done.w, strip.x + strip.w),
                     _ => (discard.x + discard.w, done.x),
@@ -1266,7 +1291,10 @@ impl Scene {
                 Rect { x: from, w: to - from, ..inside }
             }
             Slot::Wide => self.mic_home().inset(self.dp(4.0)),
-            Slot::Button if self.mic_above() => self.mic_button().inset(self.dp(4.0)),
+            Slot::Button if self.mic_above() => {
+                let twin = self.mic_twin().filter(|_| self.from_left);
+                twin.unwrap_or_else(|| self.mic_button()).inset(self.dp(4.0))
+            }
             Slot::Button => {
                 let board = self.keys.board();
                 let key = board.find(Code::Voice).or_else(|| board.find(Code::Space));
@@ -1354,6 +1382,9 @@ impl Scene {
 
     fn seat_of_first(&self) -> Rect {
         let (strip, w) = (self.strip(), self.dp(SEAT));
+        if let Some(twin) = self.mic_twin() {
+            return Rect { x: twin.x + twin.w, w, ..strip };
+        }
         let end = strip.x + strip.w - w - self.seats();
         Rect { x: if self.leaning.get() > 0.5 { end } else { strip.x }, w, ..strip }
     }
@@ -1393,7 +1424,17 @@ impl Scene {
     /// 마이크 버튼을 가운데에 둘지 여부. 낱말마다 자리가 바뀌면 깜박이는 것으로 보이므로, 글을 치기 시작하면 보내거나 말하거나 다른
     /// 입력란으로 옮길 때까지 오른쪽에 둔다.
     pub(super) fn mic_centered(&self) -> bool {
-        self.mic_above() && self.is_calm()
+        self.mic_above() && self.is_calm() && !self.paired()
+    }
+
+    /// 마이크 버튼을 위의 줄의 양쪽 끝에 하나씩 두는지 여부. 나눈 판은 두 손으로 쥐고 치므로 어느 엄지로든 누를 수 있어야 한다.
+    fn paired(&self) -> bool {
+        self.mic_above() && self.keys.board().split
+    }
+
+    /// 양쪽에 둘 때 왼쪽의 마이크 버튼. 오른쪽의 것은 [`Self::mic_button`]이다. 듣는 동안에는 둘 다 완료가 된다.
+    pub(super) fn mic_twin(&self) -> Option<Rect> {
+        self.paired().then(|| Rect { w: self.dp(MIC), ..self.strip() })
     }
 
     /// 위의 줄에 글을 보일 것이 없어 버튼만 두는지 여부.
@@ -1405,6 +1446,10 @@ impl Scene {
     /// 쓰고, 아무것도 없으면 고치기 버튼을 둔다.
     fn slot(&self) -> Rect {
         let (strip, w) = (self.strip(), self.dp(SEAT));
+        if self.paired() {
+            let x = self.tail();
+            return Rect { x, w: strip.x + strip.w - x, ..strip };
+        }
         let end = strip.x + strip.w - w;
         Rect { x: if self.leaning.get() < -0.5 { strip.x + self.seats() } else { end }, w, ..strip }
     }
@@ -1616,7 +1661,9 @@ impl Scene {
             return false;
         }
         self.fixable
-            && (self.voice() || self.chosen || self.mic_centered() && !self.paste_shown() && !self.slot_held())
+            && (self.voice()
+                || self.chosen
+                || self.mic_above() && self.is_calm() && !self.paste_shown() && !self.slot_held() && !self.undo_placed())
             // 자판에서는 되돌리기 버튼과 같은 자리를 쓴다.
             && (self.voice() || !self.mic_centered() || !self.undo_placed())
             && self.face == Face::Ready
@@ -1786,6 +1833,8 @@ impl Scene {
 
     /// 판의 크기에 맞춘다.
     fn fit(&mut self) {
+        let width = self.extent().1 / self.shape.dp;
+        self.keys.set_split(self.splitting().then(|| Split::new(width, self.side)));
         let Rect { w, h, .. } = self.board();
         self.keys.resize(w / self.shape.dp, h / self.shape.dp);
         self.measure_emojis();
@@ -1841,6 +1890,16 @@ impl Scene {
             self.fit();
             self.place_bar(true, 0);
             self.resized = true;
+        }
+    }
+
+    /// 넓은 화면을 세로와 가로로 들었을 때 판을 둘로 나눌지 정한다. `side`는 천지인을 두는 쪽이다.
+    pub fn set_split(&mut self, splits: [bool; 2], side: Side) {
+        if (self.splits, self.side) != (splits, side) {
+            (self.splits, self.side) = (splits, side);
+            self.pressed = [Moving::rest(0.0); KEYS];
+            self.fit();
+            self.place_bar(true, 0);
         }
     }
 
@@ -2722,6 +2781,9 @@ impl Scene {
                     return None;
                 }
                 let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
+                if self.mic_twin().is_some_and(on) {
+                    return (!begun).then_some(Target::Done);
+                }
                 let parts = [(discard, Target::Discard), (bar, Target::Expand), (done, Target::Done)];
                 return parts.into_iter().find(|&(rect, _)| on(rect) && !begun).map(|(_, target)| target);
             }
@@ -2743,7 +2805,7 @@ impl Scene {
             if self.docked() || doubled || begun {
                 return None;
             }
-            if self.mic_shown() && on(self.mic_button()) {
+            if self.mic_shown() && (on(self.mic_button()) || self.mic_twin().is_some_and(on)) {
                 return Some(Target::Mic);
             }
             if self.fixing.is_some() {
@@ -2946,6 +3008,7 @@ impl Scene {
             self.touch(target, true, now);
             let known = self.orders.len();
             if target == Target::Mic && self.mic_shown() {
+                self.from_left = self.mic_twin().is_some_and(|twin| twin.contains(x, y));
                 self.speak_from_strip(now);
             } else if target == Target::Mic && self.can_listen() {
                 self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]);
@@ -3273,7 +3336,7 @@ impl Scene {
             };
             nodes.add(Target::Mic, self.mic_button(), name);
         }
-        if self.mic_centered() {
+        if self.mic_centered() || self.paired() {
             // 여기까지는 위의 줄에 있는 것뿐이다. 왼쪽부터 읽는다.
             nodes.0.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
         }
@@ -3349,6 +3412,8 @@ impl Scene {
             Code::Skip => "다음 글자로",
             Code::Domain => "닷컴",
             Code::Delete => "지우기",
+            Code::Left => "커서를 왼쪽으로",
+            Code::Right => "커서를 오른쪽으로",
             Code::Space => "띄어쓰기",
             Code::Enter => self.enter.name(),
             Code::Layer(Layer::Pad) => "숫자판",

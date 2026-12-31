@@ -463,7 +463,10 @@ fn choices_stay_on_the_board() {
     ];
     for layer in layers {
         for kind in [Kind::Text, Kind::Email, Kind::Number, Kind::Phone, Kind::Date] {
-            let boards = [false, true].map(|numbers| Board::new(layer, kind, numbers));
+            let split = Split::new(634.0, Side::Right);
+            let boards = [false, true]
+                .map(|numbers| [Board::new(layer, kind, numbers), Board::split(layer, kind, numbers, split)])
+                .concat();
             for key in boards.iter().flat_map(Board::keys).filter(|key| !key.hold.is_empty()) {
                 let popup = Popup::new(*key, 0);
                 let last = popup.first.x + popup.step * (popup.texts.len() - 1) as f32;
@@ -1466,4 +1469,64 @@ fn hiding_the_language_key_widens_the_space_bar() {
             }
         }
     }
+}
+
+fn split_keys() -> Keys {
+    let mut keys = Keys::new(Shared::default());
+    keys.resize(818.0, 254.0);
+    keys.set_split(Some(Split::new(818.0, Side::Right)));
+    keys
+}
+
+/// `code`인 키 가운데 `nth`번째를 누르고 있다.
+fn press(keys: &mut Keys, code: Code, nth: usize, now: u64) -> Vec<Action> {
+    let (x, y) = keys.board().keys().iter().filter(|key| key.code == code).nth(nth).unwrap().rect.center();
+    keys.down(0, x, y, now).to_vec()
+}
+
+#[test]
+fn both_halves_type_the_same_letters() {
+    let run = |sides: [usize; 3]| {
+        let mut keys = split_keys();
+        let mut done = Vec::new();
+        for (i, (code, nth)) in [Code::Char('ㅇ'), Code::Char('ㅠ'), Code::Space].into_iter().zip(sides).enumerate() {
+            let now = 1000 + 200 * i as u64;
+            done.extend(press(&mut keys, code, nth, now));
+            let (x, y) = keys.board().keys().iter().filter(|key| key.code == code).nth(nth).unwrap().rect.center();
+            done.extend(keys.up(0, x, y, now + 50).to_vec());
+        }
+        done
+    };
+    assert_eq!(run([0, 0, 0]), run([0, 1, 1]));
+    assert!(!run([0, 0, 0]).is_empty());
+}
+
+#[test]
+fn the_middle_of_a_split_board_does_nothing() {
+    let mut keys = split_keys();
+    for y in [0.1, 0.35, 0.6, 0.9] {
+        assert_eq!(keys.down(0, 0.5, y, 1000), []);
+        assert_eq!(keys.up(0, 0.5, y, 1050), []);
+    }
+}
+
+#[test]
+fn arrows_move_the_cursor_while_they_are_held() {
+    let mut keys = split_keys();
+    assert_eq!(press(&mut keys, Code::Left, 0, 1000), [Action::Cursor(-1)]);
+    let next = keys.wake().unwrap();
+    assert!(next > 1100);
+    assert_eq!(keys.tick(next - 1), []);
+    assert_eq!(keys.tick(next), [Action::Cursor(-1)]);
+    assert_eq!(keys.tick(next + 50), [Action::Cursor(-1)]);
+    let (x, y) = keys.board().find(Code::Left).unwrap().rect.center();
+    assert_eq!(keys.up(0, x, y, next + 60), []);
+    assert_eq!(keys.wake(), None);
+    // 조합하던 글자는 보이는 대로 확정하고 옮긴다.
+    press(&mut keys, Code::Char('ㅇ'), 0, 5000);
+    let (x, y) = keys.board().find(Code::Char('ㅇ')).unwrap().rect.center();
+    keys.up(0, x, y, 5050);
+    let moved = press(&mut keys, Code::Right, 0, 5200);
+    assert_eq!(moved.last(), Some(&Action::Cursor(1)));
+    assert!(moved.contains(&Action::Finish), "{moved:?}");
 }

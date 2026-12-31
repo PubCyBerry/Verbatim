@@ -202,6 +202,7 @@ pub enum Icon {
     Fix,
     /// 앞 화면으로.
     Left,
+    Right,
     Trash,
     Copy,
     Paste,
@@ -229,7 +230,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -249,6 +250,7 @@ impl Icon {
         Self::Recent,
         Self::Fix,
         Self::Left,
+        Self::Right,
         Self::Trash,
         Self::Copy,
         Self::Paste,
@@ -446,6 +448,7 @@ impl Icon {
                 Line(15.0, 14.0),
             ],
             Self::Left => &[Move(14.5, 6.0), Line(8.5, 12.0), Line(14.5, 18.0)],
+            Self::Right => &[Move(9.5, 6.0), Line(15.5, 12.0), Line(9.5, 18.0)],
             Self::Home => &[
                 Move(12.0, 4.6),
                 Line(19.5, 10.6),

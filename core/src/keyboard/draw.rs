@@ -129,26 +129,14 @@ impl Scene {
             return self.draw_emojis_button(canvas, room, now);
         }
         if self.mic_above() {
-            let button = self.mic_button();
             let room = if self.docked() { room } else { room * (1.0 - self.shown.at(now)) };
-            let pressed = self.touched(Target::Mic, now);
-            let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
-            let pill = button.inset(self.dp(4.0)).scaled(mix(1.0, PRESSED_WIDE, pressed));
-            let pill = Rect { x: pill.x + aside, ..pill };
-            // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
-            let back = self.theme.ink.mix(self.theme.fill, off);
-            let ink = self.theme.on_ink.mix(self.theme.ink_3, off);
-            canvas.round_rect(pill, pill.h / 2.0, back.fade(room));
-            canvas.icon(Icon::Mic, pill.center(), self.dp(22.0), ink.fade(room));
-            if off > 0.01 {
-                let ((x, y), size) = (pill.center(), self.dp(22.0) * off);
-                // 사선의 옆을 바탕색으로 비워 그림과 붙어 보이지 않게 한다.
-                canvas.icon(Icon::Slash, (x + self.dp(1.7), y - self.dp(1.5)), size, back.fade(room));
-                canvas.icon(Icon::Slash, (x, y), size, ink.fade(room));
+            for button in self.mic_twin().into_iter().chain([self.mic_button()]) {
+                self.draw_mic(canvas, button, room, now);
             }
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
-            let strip = Rect { w: self.tail() - self.strip().x, ..self.strip() }.inset(self.dp(2.0));
+            let x = self.mic_twin().map_or(self.strip().x, |twin| twin.x + twin.w);
+            let strip = Rect { x, w: self.tail() - x, ..self.strip() }.inset(self.dp(2.0));
             return self.draw_caption(canvas, caption, strip, [self.theme.ink, self.theme.ink_2], now);
         }
         // 판이 바뀌면 새 판의 버튼이 뒤따라 나타난다.
@@ -209,6 +197,25 @@ impl Scene {
             canvas.icon(Icon::Undo, (x, y), self.dp(20.0), self.theme.ink_2);
             let name = if self.reverts() { "되돌리기" } else { "지우기" };
             canvas.text(name, (x + self.dp(16.0), y), Align::Start, self.label(), self.theme.ink_2);
+        }
+    }
+
+    /// 자판의 위의 줄에 있는 마이크 버튼.
+    fn draw_mic(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
+        let pressed = self.touched(Target::Mic, now);
+        let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
+        let pill = button.inset(self.dp(4.0)).scaled(mix(1.0, PRESSED_WIDE, pressed));
+        let pill = Rect { x: pill.x + aside, ..pill };
+        // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
+        let back = self.theme.ink.mix(self.theme.fill, off);
+        let ink = self.theme.on_ink.mix(self.theme.ink_3, off);
+        canvas.round_rect(pill, pill.h / 2.0, back.fade(room));
+        canvas.icon(Icon::Mic, pill.center(), self.dp(22.0), ink.fade(room));
+        if off > 0.01 {
+            let ((x, y), size) = (pill.center(), self.dp(22.0) * off);
+            // 사선의 옆을 바탕색으로 비워 그림과 붙어 보이지 않게 한다.
+            canvas.icon(Icon::Slash, (x + self.dp(1.7), y - self.dp(1.5)), size, back.fade(room));
+            canvas.icon(Icon::Slash, (x, y), size, ink.fade(room));
         }
     }
 
@@ -798,6 +805,8 @@ impl Scene {
             Code::Shift if shift == Shift::Locked => return icon(Icon::ShiftLock),
             Code::Shift => return icon(Icon::Shift),
             Code::Enter => return icon(self.enter_icon()),
+            Code::Left => return icon(Icon::Left),
+            Code::Right => return icon(Icon::Right),
             Code::Space => return self.draw_languages_of_space(canvas, cap, fade, now),
             _ => {}
         }
@@ -1006,9 +1015,8 @@ impl Scene {
     fn draw_strip_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64) {
         let theme = &self.theme;
         let [discard, done] = self.end_zones();
-        for (rect, icon, target, ink) in
-            [(discard, Icon::Close, Target::Discard, theme.ink_2), (done, Icon::Check, Target::Done, theme.ink)]
-        {
+        let ends = self.mic_twin().into_iter().chain([done]).map(|rect| (rect, Icon::Check, Target::Done, theme.ink));
+        for (rect, icon, target, ink) in ends.chain([(discard, Icon::Close, Target::Discard, theme.ink_2)]) {
             self.draw_touch(canvas, rect, target, now);
             canvas.icon(icon, rect.center(), self.dp(22.0), ink.fade(fade));
         }
