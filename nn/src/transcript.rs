@@ -1,6 +1,6 @@
 //! 음성 인식 모델의 결과.
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use crate::generate::Stop;
 
@@ -9,6 +9,17 @@ pub struct Word {
     pub text: String,
     pub start_ms: usize,
     pub end_ms: usize,
+}
+
+/// 모델이 헷갈린 낱말.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doubt {
+    /// 글에서 낱말이 있는 바이트의 범위. 두 낱말을 하나로 쓸 뻔했으면 둘을 함께 가리키고, 그 안의 낱말을 가리키는 것이 따로 있을 수 있다.
+    pub range: Range<usize>,
+    /// 가장 헷갈린 자리에서 다른 토큰이 뒤진 점수. 작을수록 헷갈렸다. 헷갈리지 않았는데 아는 말이 있어 넣은 낱말은 3보다 크다.
+    pub margin: f32,
+    /// 그 자리에 쓸 뻔한 말과, 쓴 말보다 뒤진 점수. 덜 뒤진 것부터 둔다. 맞는 말이 없을 수도 있다.
+    pub others: Vec<(String, f32)>,
 }
 
 #[derive(Clone, Debug, Default)]

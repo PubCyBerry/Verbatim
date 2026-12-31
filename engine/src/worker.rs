@@ -22,7 +22,7 @@ use verbatim_core::{
 use verbatim_nn::cohere::LONG;
 
 use crate::{
-    asr::{Abort, AsrOptions, Transcript},
+    asr::{Abort, AsrOptions, Doubt, Transcript},
     before::{self, Before},
     info,
 };
@@ -99,6 +99,8 @@ struct Queue {
     speaking: bool,
     /// 받아쓰기가 끝나 더 이어 말하지 않는지 여부.
     ended: bool,
+    /// 결과를 전달한 뒤 헷갈린 낱말을 찾고 있는 구간. 다른 일이 생기면 그만둔다.
+    doubting: Option<i32>,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다.
     plain_before: i32,
     closed: bool,
@@ -137,6 +139,16 @@ struct Shared {
     /// 모델이 음성 길이와 무관하게 같은 시간을 쓰는지 여부.
     fixed_cost: bool,
     skip_slow_partials: AtomicBool,
+    doubts: Mutex<Option<Doubts>>,
+}
+
+/// 확정한 글에서 모델이 헷갈린 낱말을 찾는 함수.
+type Find = dyn FnMut(&str) -> Vec<Doubt> + Send;
+
+/// 헷갈린 낱말을 찾는 함수와 알리는 함수.
+struct Doubts {
+    find: Box<Find>,
+    tell: Box<dyn Fn(i32, Vec<Doubt>) + Send>,
 }
 
 impl Shared {
@@ -189,6 +201,7 @@ impl AsrWorker {
             joined: AtomicUsize::new(before::USUAL),
             fixed_cost,
             skip_slow_partials: AtomicBool::new(true),
+            doubts: Mutex::default(),
         });
         let worker = shared.clone();
         let thread = thread::Builder::new()
@@ -241,11 +254,27 @@ impl AsrWorker {
                             worker.before.lock().unwrap().rewrite(job.id, &result);
                         }
                     }
+                    let said = (job.kind == Kind::Final && result.usable()).then(|| (job.id, result.text.clone()));
                     worker.finish(job, result);
+                    if let Some((id, text)) = said {
+                        worker.doubt(id, &text);
+                    }
                 }
             })
             .expect("a thread can be started");
         Self { shared, thread: Some(thread) }
+    }
+
+    /// 결과를 전달한 뒤 쉴 때 그 글에서 모델이 헷갈린 낱말을 찾게 한다. 정하지 않으면 찾지 않는다.
+    ///
+    /// `find`는 전사 스레드에서 확정한 글을 넣어 부르고, `abort`가 켜지면 일찍 끝나야 한다. 새 말이나 다른 작업이 들어오면 그만두고 알리지
+    /// 않는다. 찾은 것이 없어도 알리지 않는다.
+    pub fn find_doubts(
+        &self,
+        find: impl FnMut(&str) -> Vec<Doubt> + Send + 'static,
+        tell: impl Fn(i32, Vec<Doubt>) + Send + 'static,
+    ) {
+        *self.shared.doubts.lock().unwrap() = Some(Doubts { find: Box::new(find), tell: Box::new(tell) });
     }
 
     pub fn submit_final(&self, id: i32, link: impl Into<Link>, pcm: Vec<f32>, options: AsrOptions) {
@@ -260,7 +289,7 @@ impl AsrWorker {
             submitted: Instant::now(),
         });
         (queue.partial, queue.speaking) = (None, false);
-        if matches!(queue.running, Some((Kind::Partial, _))) {
+        if matches!(queue.running, Some((Kind::Partial, _))) || queue.doubting.is_some() {
             self.shared.abort.set(true);
         }
         self.shared.wake.notify_one();
@@ -279,6 +308,9 @@ impl AsrWorker {
     pub fn speech_started(&self) {
         let mut queue = self.shared.lock();
         queue.speaking = true;
+        if queue.doubting.is_some() {
+            self.shared.abort.set(true);
+        }
         self.shared.settle(queue);
     }
 
@@ -315,6 +347,9 @@ impl AsrWorker {
         let options = AsrOptions { words: false, retry: false, ..options };
         queue.partial =
             Some(Job { id, link: link.into(), pcm, options, kind: Kind::Partial, submitted: Instant::now() });
+        if queue.doubting.is_some() {
+            self.shared.abort.set(true);
+        }
         self.shared.wake.notify_one();
         true
     }
@@ -439,6 +474,9 @@ impl Shared {
             (queue.discard, queue.rewriting) = (true, None);
             self.abort.set(true);
         }
+        if queue.doubting.is_some_and(cancelled) {
+            self.abort.set(true);
+        }
     }
 
     /// 다음에 실행할 작업이 생길 때까지 기다린다. worker를 닫으면 `None`.
@@ -460,6 +498,28 @@ impl Shared {
                 return Some(job);
             }
             queue = self.wake.wait(queue).unwrap();
+        }
+    }
+
+    /// 결과를 전달한 구간에서 헷갈린 낱말을 찾아 알린다. 할 일이 있거나 말하는 중이면 하지 않는다.
+    fn doubt(&self, id: i32, text: &str) {
+        let mut doubts = self.doubts.lock().unwrap();
+        let Some(Doubts { find, tell }) = &mut *doubts else { return };
+        let mut queue = self.lock();
+        let busy = !queue.finals.is_empty() || queue.partial.is_some() || queue.speaking || queue.closed;
+        if busy || queue.discard || queue.settled {
+            return;
+        }
+        queue.doubting = Some(id);
+        self.abort.set(false);
+        drop(queue);
+        let found = find(text);
+        let mut queue = self.lock();
+        queue.doubting = None;
+        let stopped = self.abort.is_set();
+        drop(queue);
+        if !stopped && !found.is_empty() {
+            tell(id, found);
         }
     }
 
@@ -803,6 +863,57 @@ mod tests {
         worker.cancel(|id| id == 5);
         worker.submit_final(6, None, pcm(10), AsrOptions::default());
         assert_eq!(next(), "first 6 first");
+    }
+
+    #[test]
+    fn doubts_are_looked_for_after_the_result_and_only_while_idle() {
+        let (event, events) = mpsc::channel();
+        let (told, tells) = (event.clone(), event.clone());
+        let (finish, finished) = mpsc::channel::<()>();
+        let abort = Abort::default();
+        let signal = abort.clone();
+        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("text", pcm.len() as u64, 10, false);
+        let worker = AsrWorker::new(transcribe, abort, false, move |e| {
+            if let AsrEvent::Final { id, .. } = e {
+                event.send(format!("final {id}")).unwrap();
+            }
+        });
+        let find = move |text: &str| {
+            told.send(format!("look {text}")).unwrap();
+            while !signal.is_set() && finished.recv_timeout(Duration::from_millis(1)).is_err() {}
+            vec![Doubt { range: 0..4, margin: 1.0, others: vec![("test".to_owned(), 1.0)] }]
+        };
+        worker.find_doubts(find, move |id, doubts| tells.send(format!("doubt {id} {}", doubts.len())).unwrap());
+        let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
+        let submit = |id| worker.submit_final(id, None, pcm(10), AsrOptions::default());
+        submit(1);
+        assert_eq!([next(), next()], ["final 1", "look text"]);
+        // 찾는 동안에도 쉬는 것으로 본다.
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        finish.send(()).unwrap();
+        assert_eq!(next(), "doubt 1 1");
+        // 새 구간, 새 말, 중간 결과가 오거나 구간을 버리면 그만두고 알리지 않는다.
+        submit(2);
+        assert_eq!([next(), next()], ["final 2", "look text"]);
+        submit(3);
+        assert_eq!([next(), next()], ["final 3", "look text"]);
+        worker.cancel(|id| id == 3);
+        submit(4);
+        assert_eq!([next(), next()], ["final 4", "look text"]);
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        assert!(worker.offer_partial(5, None, pcm(10), AsrOptions::default()));
+        submit(5);
+        assert_eq!([next(), next()], ["final 5", "look text"]);
+        worker.speech_started();
+        submit(6);
+        assert_eq!([next(), next()], ["final 6", "look text"]);
+        // 닫을 때 기다리지 않는다.
+        drop(worker);
+        assert_eq!(events.try_iter().count(), 0);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
     decoder::Decoder,
+    doubt::{self, Reader, Spot},
     draft::Previous,
     generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
     gguf::Gguf,
@@ -29,7 +30,7 @@ use crate::{
     kernels::Pool,
     store,
     text::{Tokenizer, unicode},
-    transcript::{Chosen, Times, Transcript, Word},
+    transcript::{Chosen, Doubt, Times, Transcript, Word},
 };
 
 /// 음성이 짧아도 이만큼은 만들 수 있다.
@@ -120,6 +121,15 @@ pub struct Session {
     scores: Vec<[f32; 2]>,
     /// 지금 음성의 창마다 구한 언어의 점수와, 그때의 후보. 아직 보지 않은 창은 `None`이다.
     windows: (Vec<u32>, Vec<Option<Vec<f32>>>),
+    /// 마지막으로 쓴 글. decoder의 상태가 그 음성의 것일 때만 있다.
+    written: Option<Written>,
+}
+
+/// 음성 하나를 듣고 쓴 글.
+struct Written {
+    /// 글을 쓰기 전에 decoder의 상태에 있던 토큰의 수와 그 마지막 토큰.
+    start: (usize, u32),
+    tokens: Vec<u32>,
 }
 
 /// 따로 전사할 조각.
@@ -153,7 +163,7 @@ impl Session {
             labels: Labels::load(&gguf, &tokenizer)?,
             mel: Mel::new(mel.clone())?,
             part_mel: Mel::new(mel)?,
-            decoder: load_decoder(&gguf, &config, pool)?,
+            decoder: load_decoder(&gguf, &config, &tokenizer, pool)?,
             ctc: Ctc::load(&gguf, &config)?,
             boundary: None,
             history: History::default(),
@@ -168,6 +178,7 @@ impl Session {
             tokenizer,
             encoder,
             external,
+            written: None,
             on_external: false,
             failures: Vec::new(),
             samples: 0,
@@ -186,7 +197,7 @@ impl Session {
         let pool = &mut self.pools.many;
         for part in self.gguf.take_saved() {
             match part {
-                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, pool)?,
+                store::DECODER => self.decoder = load_decoder(&self.gguf, &self.config, &self.tokenizer, pool)?,
                 store::ENCODER => self.encoder = Some(load_encoder(&self.gguf, &self.config, pool)?),
                 _ => self.boundary = Some(load_boundary(&self.gguf, &self.config, pool)?),
             }
@@ -220,6 +231,7 @@ impl Session {
         self.scores = Vec::new();
         self.windows = Default::default();
         self.part_mel.reset();
+        self.written = None;
         self.decoder.trim();
         if let Some(encoder) = &mut self.encoder {
             encoder.trim();
@@ -353,6 +365,7 @@ impl Session {
         self.history.use_prompt(&prompt);
         let mut out = Transcript::default();
         self.samples = 0;
+        self.written = None;
         let mut texts: Vec<String> = Vec::new();
         let candidates = if options.language.is_none() { self.candidates(options.candidates) } else { Vec::new() };
         // 지금 조각의 언어.
@@ -365,6 +378,7 @@ impl Session {
             return Ok(out);
         };
         let changed = parts.len() > 1 && parts.iter().any(|part| part.language.is_some());
+        let whole = parts.len() == 1;
         for (index, Part { range: part, language: decided }) in parts.into_iter().enumerate() {
             // 마지막 조각이 mel 두 프레임보다 짧으면 전사할 말이 없다.
             if index > 0 && part.len() < 2 * FRAME_MS * 16 {
@@ -417,6 +431,10 @@ impl Session {
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
             out.tokens += generated.tokens.len();
+            if whole && generated.stop == Stop::End {
+                let last = *rest.last().expect("a prompt ends with the language");
+                self.written = Some(Written { start: (start, last), tokens: generated.tokens.clone() });
+            }
             let text = self.tokenizer.decode(&generated.tokens);
             if generated.stop != Stop::Aborted && options.words {
                 let language = options.language.or(chosen.map(|(code, _)| code));
@@ -450,6 +468,38 @@ impl Session {
         out.encoded = std::mem::take(&mut self.samples);
         out.failures = std::mem::take(&mut self.failures);
         Ok(out)
+    }
+
+    /// 마지막 전사에서 모델이 헷갈린 낱말과 그 자리에 쓸 뻔한 말. `text`가 그 전사의 글과 다르면 비어 있다.
+    ///
+    /// `known`은 적은 낱말(조사와 문장 부호까지)을 받아, 그 자리에 올 수 있다고 이미 아는 말을 돌려준다. 모델이 헷갈리지 않은 낱말에도 부른다.
+    ///
+    /// decoder를 더 실행하므로 글을 보여 준 뒤에 부르고, 새 음성이 오면 `stop`을 켠다. 멈췄거나, 음성을 나눠 전사했거나, 띄어쓰기를 하지
+    /// 않는 말이면 비어 있다.
+    pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>, stop: &AtomicBool) -> Vec<Doubt> {
+        let Some(Written { start, tokens }) = self.written.take() else { return Vec::new() };
+        let tokenizer = &self.tokenizer;
+        if tokenizer.decode(&tokens) != text || unicode::is_chinese_or_japanese(text) {
+            return Vec::new();
+        }
+        let reader = Reader {
+            begins: &|token| tokenizer.piece(token).starts_with(Tokenizer::WORD_START),
+            speaks: &|token| tokenizer.piece(token).contains(char::is_alphanumeric) && !tokenizer.is_special(token),
+            aborted: &|| stop.load(Ordering::Relaxed),
+        };
+        let others = |word: Range<usize>| {
+            let word = known(unicode::strip(&tokenizer.join(tokens[word].iter().copied())));
+            word.iter().map(|other| tokenizer.encode(other)).filter(|tokens| !tokens.is_empty()).collect()
+        };
+        // 되풀이한 말을 지웠으면 글과 상태가 다르다.
+        let near = self.decoder.near(start.0 - 1);
+        if near.len() < tokens.len() {
+            return Vec::new();
+        }
+        let near = near[..tokens.len()].to_vec();
+        let decoder = &mut self.decoder;
+        let spots = doubt::find(decoder, &mut self.pools, start, &tokens, &near, &others, &reader).unwrap_or_default();
+        spots.into_iter().filter_map(|spot| name(tokenizer, text, &tokens, spot)).collect()
     }
 
     /// `text`를 음성에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않는다.
@@ -579,8 +629,36 @@ impl Session {
     }
 }
 
-fn load_decoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Decoder> {
-    gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, &config.decoder, &DECODER, pool))
+/// 토큰의 자리를 글의 자리로 바꾼다. 글이 되지 않거나 쓴 것과 부호만 다른 말은 뺀다.
+fn name(tokenizer: &Tokenizer, text: &str, tokens: &[u32], spot: Spot) -> Option<Doubt> {
+    let word = |tokens: &[u32]| unicode::strip(&tokenizer.join(tokens.iter().copied())).to_owned();
+    let own = word(&tokens[spot.range.clone()]);
+    // 앞의 글을 함께 풀어야 바이트로 적은 글자와 앞뒤의 공백까지 글과 같다.
+    let end = tokenizer.decode(&tokens[..spot.range.end]).len();
+    let range = end.checked_sub(own.len())?..end;
+    if own.is_empty() || text.get(range.clone()) != Some(&own) {
+        return None;
+    }
+    let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let mut known = vec![letters(&own)];
+    let mut others = Vec::new();
+    for branch in spot.others {
+        let other = word(&branch.tokens);
+        let plain = letters(&other);
+        if !plain.is_empty() && !other.contains(char::REPLACEMENT_CHARACTER) && !known.contains(&plain) {
+            known.push(plain);
+            others.push((other, branch.gap));
+        }
+    }
+    (!others.is_empty()).then_some(Doubt { range, margin: spot.margin, others })
+}
+
+fn load_decoder(gguf: &Gguf, config: &Config, tokenizer: &Tokenizer, pool: &mut Pool) -> Result<Decoder> {
+    let mut decoder = gguf.part(store::DECODER, pool, |pool| Decoder::load(gguf, &config.decoder, &DECODER, pool))?;
+    // 어휘에 없는 한글은 UTF-8 바이트로 적고, 이 바이트들로 시작한다. 첫 바이트가 다른 토큰에 밀려 있어도 거기로 갈라지면 나머지는 거의 언제나
+    // 맞게 이어 쓴다.
+    decoder.watch(["<0xEA>", "<0xEB>", "<0xEC>", "<0xED>"].iter().filter_map(|byte| tokenizer.id(byte)).collect());
+    Ok(decoder)
 }
 
 fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {

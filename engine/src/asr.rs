@@ -10,7 +10,7 @@ use std::{
 };
 
 use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, language, speaker::Word};
-pub use verbatim_nn::Unsaved;
+pub use verbatim_nn::{Unsaved, transcript::Doubt};
 use verbatim_nn::{
     cohere::{self, Style},
     generate::Stop,
@@ -483,6 +483,16 @@ impl Asr {
             Backend::Whisper(session) => session.reopen(),
         };
         reopened.map_err(|e| e.to_string())
+    }
+
+    /// 바로 앞의 전사에서 모델이 헷갈린 낱말. `text`가 그 글과 다르거나 모델이 지원하지 않으면 비어 있다.
+    ///
+    /// `known`은 적은 낱말을 받아 그 자리에 올 수 있다고 이미 아는 말을 돌려준다. 전사를 멈추는 신호로 이것도 멈춘다.
+    pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>) -> Vec<Doubt> {
+        match &mut self.backend {
+            Backend::Cohere(session) => session.doubts(text, known, &self.abort.0),
+            Backend::Qwen(_) | Backend::Whisper(_) => Vec::new(),
+        }
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.

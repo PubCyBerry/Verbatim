@@ -232,6 +232,21 @@ pub fn is_worth_listing(word: &str) -> bool {
     word.chars().nth(1).is_some() && !word.split_whitespace().all(is_common)
 }
 
+/// 받아쓴 낱말 `word`를 `entries`의 항목마다 고쳐 본 말. 조사는 그대로 남는다.
+///
+/// "결제"와 "결재"처럼 둘 다 맞는 말이라 저절로 고칠 수 없는 짝에서, 문맥을 보고 고를 후보를 만든다.
+pub fn others(word: &str, entries: &[Entry]) -> Vec<String> {
+    let mut others = Vec::new();
+    for entry in entries {
+        if let Some((other, _)) = correct(word, &[], std::slice::from_ref(entry))
+            && !others.contains(&other)
+        {
+            others.push(other);
+        }
+    }
+    others
+}
+
 /// 앱의 낱말 목록에 있거나, 목록에 있는 두 낱말을 붙인 말인지 여부.
 pub(crate) fn is_common(word: &str) -> bool {
     let listed = lexicon::contains;
@@ -480,6 +495,16 @@ mod tests {
         for (word, text) in cases {
             assert_eq!(fixed(text, &[entry(word, &[])]), *text, "{word}");
         }
+    }
+
+    #[test]
+    fn a_pair_of_common_words_gives_the_other_word() {
+        let entry = |word: &str, heard: &str| Entry { word: word.to_owned(), heard: vec![heard.to_owned()] };
+        let pairs = [entry("결재", "결제"), entry("결제", "결재"), entry("결제", "결게")];
+        assert_eq!(others("결제를", &pairs), ["결재를"]);
+        assert_eq!(others("결재.", &pairs), ["결제."]);
+        assert_eq!(others("결제창", &pairs), [""; 0]);
+        assert_eq!(others("회의", &pairs), [""; 0]);
     }
 
     #[test]
