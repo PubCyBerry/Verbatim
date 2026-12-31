@@ -47,3 +47,5 @@
 * [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](0022-tidy-with-any-chosen-language-model.md) - 자동 포맷의 언어 모델을 Gemma 4 E2B로 한정하지 않고 목록에서 고른 모델로 하되, 생각은 끄고 답을 확인하는 규칙은 모든 모델에 똑같이 적용하기로 한 결정 (accepted)
 
 * [Windows의 GPU 실행에 Direct3D 12의 compute shader 채택](0024-run-models-on-windows-gpus.md) - Windows 앱에서 모델을 내장 GPU와 외장 GPU로 실행할 때 Direct3D 12를 쓰고, shader는 HLSL로 직접 써서 개발할 때 컴파일하기로 한 결정 (accepted)
+
+* [Windows에서는 말하는 동안의 글을 쓰던 칸에 글쇠로 적음](0025-type-into-other-apps-on-windows.md) - Windows 앱의 지원 범위와 배포 방법, 다른 앱의 칸에 글을 적고 이미 적은 글을 바꾸는 방법, 모든 앱의 글쇠를 받는 hook에서 보는 것과 남기지 않는 것을 정한 결정 (accepted)
