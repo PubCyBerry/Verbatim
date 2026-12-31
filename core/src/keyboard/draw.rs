@@ -224,7 +224,7 @@ impl Scene {
             let room = room.max(self.offers.at(now).clamp(0.0, 1.0));
             let pressed = self.touched(Target::Mic, now);
             let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
-            let pill = button.inset(self.dp(S1)).scaled(mix(1.0, PRESSED_WIDE, pressed));
+            let pill = self.pill(button).scaled(mix(1.0, PRESSED_WIDE, pressed));
             let pill = Rect { x: pill.x + aside, ..pill };
             // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
             let back = self.theme.ink.mix(self.theme.fill, off);
@@ -355,7 +355,7 @@ impl Scene {
         fade: f32,
         now: u64,
     ) {
-        let mut room = Rect { x: strip.x + self.dp(S2), w: strip.w - self.dp(S5), ..strip };
+        let mut room = strip.inset_by(self.dp(S2), 0.0);
         let place = if self.voice() { self.status_place() } else { "" };
         let (text, note, ink, key) = match caption {
             Caption::Said(text) => (text.clone(), None, strong, "지시"),
@@ -582,8 +582,6 @@ impl Scene {
             };
             let ink = ink.fade(fade * if idle { DIM } else { mix(1.0, DIM, dim) });
             let size = self.dp(if i == BOARD { 25.0 } else { 22.0 });
-            // 띄어쓰기의 그림은 아래쪽에 있어 다른 그림과 가운데가 맞게 올린다.
-            let y = if i == SPACE { y - self.dp(S1) } else { y };
             let mut draw = |canvas: &mut dyn Canvas| canvas.icon(icon, (x + aside, y), size, ink);
             let name = if idle { "어두움" } else { "밝음" };
             match i {
@@ -660,7 +658,9 @@ impl Scene {
             if lifted {
                 self.draw_pill(canvas, room, room, fade, now);
             }
-            return self.draw_caption(canvas, caption, room, [strong, faint], fade, now);
+            // 알약에 담은 글은 다른 알약의 글과 같은 자리에서 시작한다.
+            let inner = if lifted { room.inset_by(side - self.dp(S2), 0.0) } else { room };
+            return self.draw_caption(canvas, caption, inner, [strong, faint], fade, now);
         } else if let Some(notice) = self.notice_shown() {
             (notice, if self.is_asking() { strong } else { faint })
         } else if let Face::Blocked { reason, .. } = self.face {
@@ -975,14 +975,37 @@ impl Scene {
             // 좁은 화면에서 글자를 키우면 여러 글자를 적는 키는 폭이 모자란다.
             kind.size *= (room / canvas.width(text, kind)).min(1.0);
         }
-        let hint = key.hold.first().filter(|_| matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat());
-        let drop = if hint.is_some() { self.dp(3.0) } else { 0.0 };
+        let hint = self.hint(key);
+        let drop = if self.drops(key) { self.dp(3.0) } else { 0.0 };
         canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
         if let Some(hint) = hint {
             let at = (cap.x + cap.w - self.dp(S1), cap.y + self.dp(S2));
             let kind = Type { size: self.dp(9.0), medium: false };
             canvas.text(hint, at, Align::End, kind, theme.ink_3.fade(fade));
         }
+    }
+
+    /// 길게 누르면 들어가는 글자. 키의 오른쪽 위에 작게 적는다.
+    fn hint<'a>(&self, key: &'a Key) -> Option<&'a str> {
+        let shows = matches!(key.code, Code::Char(_) | Code::Stroke(_)) && !self.flat();
+        key.hold.first().filter(|_| shows).map(|hint| &**hint)
+    }
+
+    /// 작게 적은 글자를 피해 글자를 내려 적는지 여부. 한 줄에서 키마다 다르면 글자의 높이가 어긋나 보이므로, 줄의 반이 넘는 키에
+    /// 작은 글자가 있을 때만 줄을 모두 내린다. 나눈 천지인 판은 한쪽이 숫자라 한쪽씩 본다.
+    fn drops(&self, key: &Key) -> bool {
+        let letter = |key: &Key| matches!(key.code, Code::Char(_) | Code::Stroke(_));
+        let boards = [Some(self.keys.board()), self.was.as_ref()];
+        let board = boards.into_iter().flatten().find(|board| board.keys().contains(key));
+        let Some(board) = board.filter(|_| letter(key)) else { return false };
+        let right = |key: &Key| board.split && board.narrow && key.rect.center().0 > 0.5;
+        let row = board
+            .keys()
+            .iter()
+            .filter(|other| letter(other) && (other.rect.y - key.rect.y).abs() < 0.01 && right(other) == right(key));
+        let (all, hinted) =
+            row.fold((0, 0), |(all, hinted), other| (all + 1, hinted + u32::from(self.hint(other).is_some())));
+        hinted * 2 > all
     }
 
     /// 띄어쓰기에 적는 언어의 이름. 옆으로 미는 동안에는 손가락을 따라가고, 반대쪽에서 다음 언어의 이름이 들어온다.

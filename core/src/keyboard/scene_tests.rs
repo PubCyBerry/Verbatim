@@ -6,7 +6,7 @@ use super::{
     draw::two_lines,
     fixing::Miss,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
-    scene::{Caption, Enter, Node, Order, Scene, Shape, Tap, Target},
+    scene::{Caption, ERASE, Enter, FIX, Node, Order, SPACE, Scene, Shape, Tap, Target},
 };
 use crate::{
     catalog::LANGUAGES,
@@ -212,7 +212,7 @@ fn the_voice_board_and_the_letters_are_one_tap_apart() {
     press(&mut scene, Target::Board, 2000, 30);
     assert!(scene.shown.at(2100) == 1.0 && scene.wake().is_some());
     scene.tick(2600);
-    let (bar, mic) = (scene.bar(2600), rect(&scene, Target::Mic, 2600).inset(4.0));
+    let (bar, mic) = (scene.bar(2600), rect(&scene, Target::Mic, 2600).inset_by(2.5, 4.0));
     assert!(
         scene.shown.at(2600) == 0.0 && (bar.x - mic.x).abs() < 1.0 && (bar.w - mic.w).abs() < 1.0,
         "{bar:?} {mic:?}"
@@ -374,7 +374,7 @@ fn the_fix_button_does_not_flash_before_the_microphone_listens() {
 fn the_voice_bar_comes_out_of_the_microphone() {
     // 음성 판의 막대는 이 버튼이 있던 자리에서 나온다.
     let mut scene = open(TEXT, false);
-    let pill = rect(&scene, Target::Mic, 0).inset(4.0);
+    let pill = rect(&scene, Target::Mic, 0).inset_by(2.5, 4.0);
     let (x, y) = pill.center();
     scene.down(0, x, y, 100);
     let bar = scene.bar(100);
@@ -3360,4 +3360,68 @@ fn hearing_again_is_told_from_arranging() {
     assert!(scene.rehears, "the words stay the same while they fade");
     scene.set_arranging(true, 5000);
     assert!(!scene.rehears);
+}
+
+/// 길게 누르는 글자가 있는 키와 없는 키가 한 줄에 있어도 글자의 높이는 같다.
+#[test]
+fn the_letters_of_a_row_stand_on_one_line() {
+    let symbols = [Code::Layer(Layer::Symbols)];
+    let more = [Code::Layer(Layer::Symbols), Code::Layer(Layer::More)];
+    for (kind, codes) in [(TEXT, &[][..]), (TEXT, &symbols), (TEXT, &more), (0x2, &[]), (0x3, &[])] {
+        let mut scene = open(kind, false);
+        for code in codes {
+            let at = scene.keys().board().keys().iter().position(|key| key.code == *code);
+            scene.press(Target::Key(at.expect("the key is on the board")), 0);
+        }
+        let mut texts = Texts::default();
+        scene.draw(&mut texts, 9000);
+        let mut rows: Vec<(f32, Vec<f32>)> = Vec::new();
+        let board = scene.keys().board().clone();
+        for key in board.keys().iter().filter(|key| matches!(key.code, Code::Char(_))) {
+            let cap = scene.cap(key.rect);
+            // 작게 적은 글자는 키의 가운데에서 멀다.
+            let inside = |(_, (x, y), _): &&(String, (f32, f32), f32)| {
+                (x - cap.center().0).abs() < 0.5 && (y - cap.center().1).abs() < cap.h / 4.0
+            };
+            let (_, (_, y), _) = texts.0.iter().find(inside).expect("the letter is on the key");
+            match rows.iter_mut().find(|(top, _)| (*top - cap.y).abs() < 0.5) {
+                Some((_, row)) => row.push(*y),
+                None => rows.push((cap.y, vec![*y])),
+            }
+        }
+        for (_, row) in rows {
+            assert!(row.iter().all(|y| (y - row[0]).abs() < 0.01), "{kind:#x} {codes:?}: {row:?}");
+        }
+    }
+}
+
+/// 고리의 그림은 칠한 부분의 가운데가 버튼의 가운데에 있다.
+#[test]
+fn the_icons_of_the_ring_are_centered() {
+    #[derive(Default)]
+    struct Icons(Vec<(Icon, (f32, f32), f32)>);
+    impl Canvas for Icons {
+        fn round_rect(&mut self, _: Rect, _: f32, _: Color) {}
+        fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
+        fn picture(&mut self, _: Rect, _: f32, _: f32) {}
+        fn text(&mut self, _: &str, _: (f32, f32), _: Align, _: Type, _: Color) {}
+        fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, _: Color) {
+            self.0.push((icon, center, size));
+        }
+        fn width(&mut self, text: &str, kind: Type) -> f32 {
+            Texts::default().width(text, kind)
+        }
+        fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+            draw(self);
+        }
+    }
+    let scene = open(TEXT, true);
+    let mut icons = Icons::default();
+    scene.draw(&mut icons, 9000);
+    for (index, wanted) in [(FIX, Icon::Fix), (ERASE, Icon::Delete), (SPACE, Icon::Space)] {
+        let (_, (_, y), size) = icons.0.iter().find(|(icon, ..)| *icon == wanted).expect("the icon is on the ring");
+        let ink = wanted.ink();
+        let middle = y + (ink.center().1 - Icon::BOX / 2.0) * size / Icon::BOX;
+        assert!((middle - scene.fan().spot(index).center().1).abs() < 1.0, "{wanted:?} {middle}");
+    }
 }
