@@ -767,12 +767,13 @@ impl Controller {
     /// 지금 설정과 사전으로 전사를 요청하는 값.
     pub(super) fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
-        let candidates = self.view.read(|s| s.candidates.clone());
         let Settings { language, clean, word_timestamps, .. } = settings;
+        let candidates = language::heard(language.as_deref());
         AsrOptions {
             language,
             candidates,
-            split: settings.model.language_split,
+            // 말하는 동안에는 나누지 않는다. 빠진 말은 확정할 때 다시 듣는다.
+            split: false,
             clean,
             words: word_timestamps && !typing,
             vocabulary,

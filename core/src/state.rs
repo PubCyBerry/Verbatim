@@ -14,7 +14,6 @@ use crate::{
     fmt,
     import::Importing,
     keyboard::Setup,
-    language,
     play::Playing,
     record::Source,
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
@@ -590,8 +589,6 @@ pub struct State {
     pub second: Second,
     /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 화면에 기록의 목록을 보내지 않는다.
     pub reading_records: bool,
-    /// 언어를 자동으로 정할 때의 후보. 첫째가 늘 쓰는 언어다. 모델에 따라 이 가운데 앞의 것만 쓴다([`State::heard_languages`]). 비어 있으면 모델이 정한 언어를 그대로 쓴다.
-    pub candidates: Vec<String>,
 }
 
 /// 마이크를 켰지만 들리지 않는 까닭.
@@ -715,7 +712,6 @@ impl State {
             memory_bytes: 0,
             second: Second::default(),
             reading_records: false,
-            candidates: Vec::new(),
         }
     }
 
@@ -950,17 +946,6 @@ impl State {
         Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !kept)
     }
 
-    /// 고른 전사 모델이 언어를 자동으로 정할 때 알아보는 언어.
-    pub fn heard_languages(&self) -> &[String] {
-        if self.settings.model.language_scores { &self.candidates } else { language::usual(&self.candidates) }
-    }
-
-    /// "자동 감지" 아래에 적는, 알아보는 언어의 이름. 모델이 정하면 비어 있다.
-    pub fn heard_names(&self) -> String {
-        let names: Vec<_> = self.heard_languages().iter().map(|code| catalog::language_label(Some(code))).collect();
-        names.join(", ")
-    }
-
     /// 듣던 글을 버리기 전에 묻는 말. 제목과 설명이고, 마이크를 켠 뒤에 말한 글이 없으면 물을 것도 없다. `segments`는 받아쓰고 있는 기록의
     /// 모든 구간이다.
     pub fn discarding<'a>(
@@ -1125,17 +1110,6 @@ mod tests {
         state.npu = None;
         assert_eq!(state.npu_file_note(model).unwrap(), "NPU를 쓰지 않아 CPU로 실행합니다. 용량 500 MB");
         assert!(!state.delete_npu_note(model).contains(&also));
-    }
-
-    #[test]
-    fn a_model_without_scores_hears_two_languages() {
-        let mut state = State::new(Settings::default());
-        assert_eq!(state.heard_names(), "");
-        state.candidates = ["ko", "en", "ja"].map(str::to_owned).to_vec();
-        state.settings.model = catalog::ALL.into_iter().find(|model| model.language_scores).unwrap();
-        assert_eq!(state.heard_names(), "한국어, English, 日本語");
-        state.settings.model = catalog::ALL.into_iter().find(|model| !model.language_scores).unwrap();
-        assert_eq!(state.heard_names(), "한국어, English");
     }
 
     #[test]

@@ -116,8 +116,11 @@ impl Before {
         self.spoken.drain(..self.spoken.len() - keep.count());
     }
 
-    /// 다른 모델로 다시 받아쓴 글로 바꾼다.
+    /// 다른 모델로 다시 받아쓴 글로 바꾼다. 여러 언어가 섞였으면 모두 버린다.
     pub fn rewrite(&mut self, id: i32, result: &Transcript) {
+        if result.mixed && self.spoken.last().is_some_and(|last| last.id == id) {
+            return self.clear();
+        }
         let text = result.text.trim();
         if let Some(last) = self.spoken.last_mut().filter(|last| last.id == id && last.text != text) {
             *last = Arc::new(Spoken {

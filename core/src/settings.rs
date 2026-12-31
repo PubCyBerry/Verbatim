@@ -34,7 +34,7 @@ pub struct Settings {
     /// 모델은 [`State::second_model`](crate::state::State::second_model)로 본다.
     #[serde(deserialize_with = "model_or_none")]
     pub second: Option<Model>,
-    /// 언어 코드. `None`이면 자동 감지.
+    /// 언어 코드. `None`이면 한국어와 영어 가운데서 자동으로 정한다.
     pub language: Option<String>,
     /// 자동 포맷을 쓸지 여부. 끄면 말한 그대로 적는다. 음성 키보드에서는 말이 끝난 뒤 언어 모델로도 정리하며, 할 수 있는지는
     /// [`State::tidies`](crate::state::State::tidies)로 본다. Cohere Transcribe 2는 전사할 때 모델의 clean 모드도 쓴다.

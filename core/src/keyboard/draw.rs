@@ -627,7 +627,7 @@ impl Scene {
     fn speech_mark(&self) -> String {
         let code = LANGUAGES.iter().find(|language| language.label == self.speech).and_then(|language| language.code);
         match code {
-            None => "자동".to_owned(),
+            None => "한영".to_owned(),
             Some("ko") => "한".to_owned(),
             Some("ja") => "日".to_owned(),
             Some("zh") => "中".to_owned(),

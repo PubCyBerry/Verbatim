@@ -99,7 +99,7 @@ pub struct Refined {
     pub edits: Vec<Edit>,
 }
 
-/// 구간 하나를 다듬는다. `language`는 언어 코드이고, 자동 감지면 `None`.
+/// 구간 하나를 다듬는다. `language`는 언어 코드이고, 정하지 않았으면 `None`.
 pub fn refine(text: &str, words: &[Word], language: Option<&str>, rules: Rules) -> Refined {
     refine_all(&[Piece { text, words, language }], rules).pop().unwrap_or_default()
 }

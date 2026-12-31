@@ -27,6 +27,7 @@ use crate::{
     Result,
     before::{self, Spoken},
     error, info,
+    missed::{self, Loud},
     npu::{self, length::Lengths},
 };
 
@@ -41,10 +42,12 @@ pub enum Placement<'a> {
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AsrOptions {
-    /// 언어 코드. `None`이면 자동 감지.
+    /// 언어 코드. `None`이면 `candidates` 가운데서 정한다.
     pub language: Option<String>,
     /// `language`가 `None`일 때의 후보. 첫째가 늘 쓰는 언어다. 언어마다의 점수를 내는 모델은 이 가운데서 고른다. 다른 모델은 글이
-    /// 앞의 두 언어가 쓰지 않는 문자로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
+    /// 후보가 쓰지 않는 문자로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
+    ///
+    /// 언어를 정했어도 `retry`가 켜져 있으면, 글에 빠진 말을 이 가운데의 다른 언어로 다시 듣는다.
     pub candidates: Vec<String>,
     /// `candidates`에서 고를 때 구간의 도중에 언어가 바뀌면 나눠서 받아쓸지 여부. 언어마다의 점수를 내는 모델에서만 쓴다.
     pub split: bool,
@@ -55,7 +58,7 @@ pub struct AsrOptions {
     /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
     pub vocabulary: Vec<String>,
     /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
-    /// 나눠서 다시 전사하고, 앱은 다른 모델로 다시 받아쓴다.
+    /// 나눠서 다시 전사하고, Cohere Transcribe 2는 글에 빠진 말만 다른 언어로 다시 듣고, 앱은 다른 모델로 다시 받아쓴다.
     pub retry: bool,
     /// 바로 앞에 한 말. 오래된 것부터 있다. 들어가는 만큼만 함께 듣는다. 모델이 지원하지 않으면 무시된다.
     pub before: Vec<Arc<Spoken>>,
@@ -151,9 +154,9 @@ impl Transcript {
 
     /// 이 결과를 다른 모델로 다시 받아써 볼 만한지 여부.
     ///
-    /// 말이 없던 음성이면 다른 모델이 없는 말을 지어낼 수 있다. 여러 언어가 섞인 글은 한 언어로 다시 받아쓰면 나머지가 빠진다.
+    /// 말이 없던 음성이면 다른 모델이 없는 말을 지어낼 수 있다.
     pub fn may_be_rewritten(&self) -> bool {
-        self.usable() && !self.text.trim().is_empty() && !self.mixed
+        self.usable() && !self.text.trim().is_empty()
     }
 
     /// 한글 낱말과 로마자 낱말이 둘 이상씩 있는지 여부. 모델이 언어를 알려 주지 않으면 이것으로 두 언어를 섞어 말했는지 짐작한다.
@@ -169,13 +172,17 @@ impl Transcript {
 
     /// 같은 음성을 다른 모델로 다시 받아쓴 `again`으로 바꾼다. `spent_ms`는 거기에 든 시간이다. 바꿨는지 여부도 돌려준다.
     ///
-    /// 다시 받아쓰지 못했거나, 글이 없거나 크게 짧거나, 이 결과는 온전한데 `again`이 도중에 끊겼으면 바꾸지 않는다.
+    /// 다시 받아쓰지 못했거나, 글이 없거나 크게 짧거나, 이 결과는 온전한데 `again`이 도중에 끊겼으면 바꾸지 않는다. 두 언어를 이어 말한 글에서 한
+    /// 언어가 빠졌을 때도 바꾸지 않는다.
     pub fn rewritten(self, again: Self, spent_ms: u64) -> (Self, bool) {
         let cut = again.truncated() && !self.truncated();
         // 긴 말을 정상으로 마치고도 글을 거의 다 빠뜨리는 모델이 있다.
         let (length, before) = (spoken_length(&again.text), spoken_length(&self.text));
         let lost = !self.truncated() && before > LONG_TEXT && 2 * length < before;
-        let better = again.usable() && !again.text.trim().is_empty() && !cut && !lost;
+        let scripts = |text: &str| (text.contains(is_hangul), text.contains(|c: char| c.is_ascii_alphabetic()));
+        let ((korean, latin), (korean_again, latin_again)) = (scripts(&self.text), scripts(&again.text));
+        let one_sided = self.mixed && (korean && !korean_again || latin && !latin_again);
+        let better = again.usable() && !again.text.trim().is_empty() && !cut && !lost && !one_sided;
         let times = Self {
             wall_ms: self.wall_ms + spent_ms,
             retry_ms: self.retry_ms + spent_ms,
@@ -186,7 +193,8 @@ impl Transcript {
         };
         // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
         let written = if better {
-            Self { text: again.text, stop: again.stop, words: again.words, model: again.model, ..times }
+            let mixed = times.mixed || again.mixed;
+            Self { text: again.text, stop: again.stop, words: again.words, model: again.model, mixed, ..times }
         } else {
             times
         };
@@ -210,6 +218,20 @@ impl Transcript {
         {
             self.language = Some(other.clone());
         }
+    }
+
+    /// `start_ms`부터 `end_ms`까지는 `other`로 말했다고 적는다.
+    fn add_language(&mut self, start_ms: i64, end_ms: i64, other: &str) {
+        let main = self.language.clone().unwrap_or_default();
+        if self.languages.is_empty() {
+            self.languages.push((0, main.clone()));
+        }
+        let after =
+            self.languages.iter().rev().find(|(from, _)| *from <= end_ms).map_or(main, |(_, code)| code.clone());
+        self.languages.retain(|(from, _)| *from < start_ms || *from > end_ms);
+        let at = self.languages.partition_point(|(from, _)| *from < start_ms);
+        self.languages.splice(at..at, [(start_ms, other.to_owned()), (end_ms, after)]);
+        self.mixed = true;
     }
 
     /// 말한 시간에 견줘 글이 너무 적은지 여부. 앞과 다른 언어로 말하면 앞의 끝만 이어 적고 멈추기도 한다.
@@ -532,8 +554,54 @@ impl Asr {
         options.language.is_some() || matches!(self.backend, Backend::Cohere(_)) && one
     }
 
-    /// `pcm`을 글로 바꾼다. 앞 구간이 있으면 함께 듣는다.
+    /// `pcm`을 글로 바꾼다. 앞 구간이 있으면 함께 듣는다. 다른 언어로 이어 한 말이 빠졌으면 그곳만 다시 듣는다.
     pub fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
+        let able = options.retry && options.candidates.len() > 1 && matches!(self.backend, Backend::Cohere(_));
+        let Some(loud) = able.then(|| Loud::new(pcm)).filter(Loud::is_long) else { return self.hear(pcm, options) };
+        let mut said = self.hear(pcm, &AsrOptions { words: true, ..options.clone() });
+        if said.usable() && !said.words.is_empty() {
+            self.fill(&mut said, pcm, &loud, options);
+        }
+        if !options.words {
+            said.words.clear();
+        }
+        said
+    }
+
+    /// `said`에 빠진 말을 다른 언어로 다시 듣고 끼워 넣는다.
+    fn fill(&mut self, said: &mut Transcript, pcm: &[f32], loud: &Loud, options: &AsrOptions) {
+        let Some(other) = language::other(&said.text, &options.candidates).map(str::to_owned) else { return };
+        let asked =
+            AsrOptions { language: Some(other.clone()), clean: options.clean, words: true, ..AsrOptions::default() };
+        // 다시 들을 때마다 확정이 늦어지므로 가장 긴 곳 하나만 듣는다.
+        let Some(mut gap) = loud.without(&said.words).into_iter().max_by_key(ExactSizeIterator::len) else { return };
+        let (mut text, mut words) = (said.text.clone(), said.words.clone());
+        if other != "en" {
+            missed::before_sentence(&mut gap, &mut words);
+        }
+        let again = self.hear(&pcm[gap.start..gap.end.min(pcm.len())], &asked);
+        said.wall_ms += again.wall_ms;
+        said.retry_ms += again.wall_ms;
+        if again.aborted() {
+            said.stop = again.stop;
+            return;
+        }
+        let at_ms = samples_to_ms(gap.start) as i64;
+        let whole = again.usable() && !again.truncated() && missed::is_speech(&again.text);
+        let used = whole && missed::insert(&mut text, &mut words, at_ms, &again.text, &again.words);
+        info!(
+            "verbatim-native",
+            "missed words: at={at_ms}ms audio={}ms language={other} took={}ms used={used}",
+            again.audio_ms,
+            again.wall_ms
+        );
+        if used {
+            (said.text, said.words) = (text, words);
+            said.add_language(at_ms, at_ms + again.audio_ms as i64, &other);
+        }
+    }
+
+    fn hear(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
         if let Some(language) = language_after(near, pcm.len(), options) {
@@ -596,7 +664,7 @@ impl Asr {
         if transcript.language.is_none()
             && transcript.usable()
             && let Some(usual) = options.candidates.first()
-            && language::is_foreign(&transcript.text, language::usual(&options.candidates))
+            && language::is_foreign(&transcript.text, &options.candidates)
         {
             info!("verbatim-native", "transcribing again in {usual}: the text is in another language");
             let options = AsrOptions { language: Some(usual.clone()), ..options.clone() };
@@ -729,6 +797,25 @@ mod tests {
     }
 
     #[test]
+    fn words_heard_again_have_their_own_language() {
+        let mut said = Transcript { language: Some("ko".to_owned()), ..Transcript::written("글", 9_000, 60) };
+        said.add_language(2_000, 4_000, "en");
+        said.add_language(7_000, 9_000, "en");
+        assert!(said.mixed && said.language.as_deref() == Some("ko"));
+        let codes: Vec<_> = said.languages.iter().map(|(at, code)| (*at, code.as_str())).collect();
+        assert_eq!(codes, [(0, "ko"), (2_000, "en"), (4_000, "ko"), (7_000, "en"), (9_000, "ko")]);
+        // 다시 받아쓴 글에 두 언어가 있으면 다음 구간이 이 글에 이어 듣지 않게 한다.
+        let first = Transcript::written("회의는 끝났습니다", 4_000, 60);
+        let again = Transcript { mixed: true, ..Transcript::written("회의는 끝났습니다. See you.", 4_000, 60) };
+        assert!(first.rewritten(again, 1).0.mixed);
+        // 처음 모델이 다시 들어 채운 말을 다른 모델이 빠뜨렸으면 바꾸지 않는다.
+        let mixed =
+            || Transcript { mixed: true, ..Transcript::written("회의는 끝났읍니다. See you.", 4_000, 60) };
+        assert!(!mixed().rewritten(Transcript::written("회의는 끝났습니다.", 4_000, 60), 1).1);
+        assert!(mixed().rewritten(Transcript::written("회의는 끝났습니다. See you.", 4_000, 60), 1).1);
+    }
+
+    #[test]
     fn a_worse_text_does_not_replace_the_first() {
         let first = || Transcript::written("온전한 글", 2_000, 100);
         let ended = |stop| Transcript { stop, ..Transcript::written("다른 글", 2_000, 100) };
@@ -843,10 +930,9 @@ mod tests {
     }
 
     #[test]
-    fn silence_and_a_mix_of_languages_are_not_written_again() {
+    fn silence_is_not_written_again() {
         assert!(Transcript::written("글", 1, 1).may_be_rewritten());
         assert!(!Transcript::written(" ", 1, 1).may_be_rewritten());
         assert!(!Transcript::EMPTY.may_be_rewritten());
-        assert!(!Transcript { mixed: true, ..Transcript::written("글", 1, 1) }.may_be_rewritten());
     }
 }
