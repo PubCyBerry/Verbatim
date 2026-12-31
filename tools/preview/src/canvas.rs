@@ -418,7 +418,7 @@ impl Painter for Brush<'_> {
         let scale = f64::from(size / Icon::BOX);
         let _ = context.scale(scale, scale);
         let _ = context.translate(f64::from(-Icon::BOX) / 2.0, f64::from(-Icon::BOX) / 2.0);
-        // 24 dp에서 1.8, 18 dp에서 2. `ui/style.css`의 `.icon`과 같다.
+        // 24 dp에서 1.8, 18 dp에서 2.
         let small = ((Icon::BOX - size / self.density) / 6.0).clamp(0.0, 1.0);
         context.set_line_width((Icon::STROKE + 0.2 * small).into());
         context.set_line_cap("round");
@@ -493,7 +493,7 @@ fn context(element: &HtmlCanvasElement) -> CanvasRenderingContext2d {
     element.get_context("2d").ok().flatten().expect("Chrome has a 2D canvas").unchecked_into()
 }
 
-/// 앱의 화면(`ui/style.css`)과 같은 글꼴을 쓴다. 기기의 글꼴과는 폭이 다를 수 있다.
+/// 기기의 글꼴과는 폭이 다를 수 있다.
 fn use_face(context: &CanvasRenderingContext2d, face: Face, scale: f32) {
     let kind = face.style.value();
     let size = kind.size * scale;

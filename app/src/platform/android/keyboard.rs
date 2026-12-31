@@ -1,7 +1,7 @@
 //! 다른 앱의 입력란에 말하거나 쳐서 적는 음성 키보드.
 //!
-//! 사용자가 입력란을 누르면 시스템이 이 서비스에 키보드의 화면을 요청한다. 화면은 입력란을 누를 때마다 바로 나타나야 하므로 WebView가
-//! 아니라 View 하나에 직접 그린다. 무엇을 그리고 누르면 무엇을 할지는 [`Scene`]이 정하고, 이 파일은 그 결과를 입력란과 앱에
+//! 사용자가 입력란을 누르면 시스템이 이 서비스에 키보드의 화면을 요청한다. 화면은 View 하나에 직접
+//! 그린다. 무엇을 그리고 누르면 무엇을 할지는 [`Scene`]이 정하고, 이 파일은 그 결과를 입력란과 앱에
 //! 옮긴다. 클래스 파일은 xtask가 만들고(xtask/src/class.rs), 메서드는 이 파일과 `keyboard/view.rs`의 함수다. View와 입력란은
 //! 커서의 자리를 부탁하는 것([`ask_caret`]) 말고는 메인 스레드에서만 다룬다.
 
@@ -475,17 +475,6 @@ pub(super) fn post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResult<()
     if let Err(e) = sent {
         error!("Verbatim", "keyboard: {e}");
     }
-}
-
-/// 메인 스레드가 지금까지 받은 일을 마친 뒤에 메인 스레드에서 실행한다.
-pub fn after_main(run: impl FnOnce() + Send + 'static) {
-    if let Err(e) = super::with_env(prepare_main) {
-        error!("Verbatim", "main: {e}");
-    }
-    post(0, |_| {
-        run();
-        Ok(())
-    });
 }
 
 /// 열려 있는 키보드로 `run`을 실행한다. 도중에 panic이 나면 키보드를 버리고 새로 만든다.

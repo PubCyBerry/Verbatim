@@ -17,7 +17,7 @@ pub use crate::{
     keyboard::paint::{Color, Icon, Rect, Step},
 };
 
-/// 앱의 색. 쓰임새는 `docs/standards/design.md`의 "색"에 있고, 값은 `ui/style.css`의 토큰과 같다.
+/// 앱의 색. 쓰임새는 `docs/standards/design.md`의 "색"에 있다.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colors {
     pub canvas: Color,
@@ -383,54 +383,6 @@ pub trait Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const CSS: &str = include_str!("../../ui/style.css");
-
-    /// `:root` 블록의 색 토큰. 어두운 모드는 두 번째 블록이다.
-    fn token(block: usize, name: &str) -> Color {
-        let block = CSS.split(":root {").nth(block + 1).unwrap().split('}').next().unwrap();
-        let value = block.split(&format!("--{name}: ")).nth(1).unwrap_or_else(|| panic!("no --{name}"));
-        let value = value.split(';').next().unwrap();
-        if let Some(hex) = value.strip_prefix('#') {
-            return Color(0xff00_0000 | u32::from_str_radix(hex, 16).unwrap());
-        }
-        let numbers: Vec<f32> =
-            value.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|part| part.parse().ok()).collect();
-        let [r, g, b, a] = numbers[..] else { panic!("--{name}: {value}") };
-        Color(((a * 255.0).round() as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32)
-    }
-
-    #[test]
-    fn colors_are_the_same_as_in_the_style_sheet() {
-        for (block, colors) in [Colors::LIGHT, Colors::DARK].into_iter().enumerate() {
-            let named = [
-                ("canvas", colors.canvas),
-                ("surface", colors.surface),
-                ("raised", colors.raised),
-                ("fill", colors.fill),
-                ("bubble", colors.bubble),
-                ("line", colors.line),
-                ("ink", colors.ink),
-                ("ink-2", colors.ink_2),
-                ("ink-3", colors.ink_3),
-                ("on-ink", colors.on_ink),
-                ("accent", colors.accent),
-                ("accent-soft", colors.accent_soft),
-                ("danger", colors.danger),
-                ("pill", colors.pill),
-                ("pill-fill", colors.pill_fill),
-                ("on-pill", colors.on_pill),
-                ("on-pill-2", colors.on_pill_2),
-                ("scrim", colors.scrim),
-            ];
-            for (name, color) in named {
-                assert_eq!(color, token(block, name), "--{name} in block {block}");
-            }
-            for (i, color) in colors.speakers.into_iter().enumerate() {
-                assert_eq!(color, token(block, &format!("speaker-{}", i + 1)));
-            }
-        }
-    }
 
     #[test]
     fn right_to_left_text_is_left_to_the_system() {

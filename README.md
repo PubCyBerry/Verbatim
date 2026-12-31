@@ -6,13 +6,13 @@
 
 기본 모델은 Cohere Transcribe 2 Nano이고, Cohere Transcribe 2, Qwen3-ASR, Whisper large-v3-turbo를 받아 쓸 수 있습니다. NPU가 있는 기기에서는 모델의 encoder를 NPU에서 실행합니다.
 
-앱과 개발 도구는 Rust로 작성했고, 앱은 Tauri 2로 Android에서 실행합니다. 이 구성을 고른 이유는 [앱과 개발 도구를 Rust와 Tauri 2로 작성](docs/decisions/0004-rewrite-in-rust-with-tauri.md)에 있습니다.
+앱과 개발 도구는 Rust로 작성했고, 앱의 화면은 WebView 없이 직접 그립니다. 이유는 [앱의 화면을 WebView 없이 Android의 RenderNode에 직접 그림](docs/decisions/0011-draw-screens-without-webview.md)에 있습니다.
 
 | 홈 | 받아쓰는 중 | 화자 구분 | 단어 타임스탬프 | 모델 | 설정 |
 |---|---|---|---|---|---|
 | <img src="docs/screen-home.png" width="140"> | <img src="docs/screen-speaking.png" width="140"> | <img src="docs/screen-speakers.png" width="140"> | <img src="docs/screen-words.png" width="140"> | <img src="docs/screen-models.png" width="140"> | <img src="docs/screen-settings.png" width="140"> |
 
-화면은 앱의 UI를 PC의 브라우저에서 열어 캡처한 것입니다. 그림 속의 글과 기록의 시각, 길이, 속도는 예로 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](docs/standards/design.md)에 있습니다.
+화면은 [미리 보기](tools/preview/README.md)의 `--shots`로 그린 것입니다. 그림 속의 글과 기록의 시각, 길이, 속도는 예로 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](docs/standards/design.md)에 있습니다.
 
 ## 설치
 
@@ -221,7 +221,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 
 비밀번호와 숫자를 적는 입력란에서는 자판이 먼저 열리고, 그 밖의 입력란에서는 마지막에 쓴 판이 열립니다. 비밀번호와 앱이 기록하지 말라고 표시한 입력란, 이 앱의 입력란(사전, 자주 쓰는 글, 기록 찾기, 화자의 이름)에서는 받아쓴 글을 기록에 남기지 않고 낱말도 배우지 않습니다.
 
-키보드의 화면은 입력란을 누를 때마다 바로 나타나야 하므로 WebView를 쓰지 않습니다. Rust 코드가 Android의 View 하나에 직접 그립니다. 화면의 구성(`core/src/keyboard/`)과 자판의 로직(`core/src/keys/`)은 Android에 의존하지 않아서, PC에서 시험하고 다음 명령으로 여러 화면 크기의 모습을 HTML 파일로 볼 수 있습니다.
+키보드의 화면도 Rust 코드가 Android의 View 하나에 직접 그립니다. 화면의 구성(`core/src/keyboard/`)과 자판의 로직(`core/src/keys/`)은 Android에 의존하지 않아서, PC에서 시험하고 다음 명령으로 여러 화면 크기의 모습을 HTML 파일로 볼 수 있습니다.
 
 ```powershell
 cargo run -p verbatim-core --example keyboard -- target\keyboard.html
@@ -690,10 +690,10 @@ Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 �
 | JDK | 17. APK에 서명하는 데 필요. `JAVA_HOME`에 경로 지정 |
 | Android SDK | Platform 36, Build-Tools 36.0.0, NDK 28.2.13676358. `ANDROID_HOME`과 `NDK_HOME`에 경로 지정. 지정하지 않으면 `.toolchain/android-sdk`에서 찾음 |
 | PC용 C 컴파일러 | xtask와 시험을 빌드하는 데 필요. Windows는 Visual Studio의 MSVC, Linux는 gcc나 clang |
-| Linux에서 더 필요한 것 | libclang, 앱을 PC에서 실행하거나 시험할 때는 WebKitGTK 4.1 |
+| Linux에서 더 필요한 것 | libclang |
 
 ```bash
-cargo xtask setup         # 도구를 받고 화면을 빌드
+cargo xtask setup         # 빌드에 필요한 도구를 받음
 cargo xtask setup --sdk   # 위의 일에 더해 Android SDK도 .toolchain/android-sdk에 설치(Windows). 설치하면 SDK의 license에 동의하는 것
 cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 ```
@@ -703,9 +703,8 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo xtask apk x86_64` | 에뮬레이터에서 시험할 APK 빌드. 배포하는 APK에는 arm64-v8a만 넣음 |
 | `VERBATIM_LABEL=<이름> cargo xtask apk` | 시험판 빌드. adb로 [기록을 꺼내는](#자동-시험) `.Export`가 들어감. 공개하는 APK는 이 환경 변수 없이 만듦 |
 | `cargo xtask model <id>...` | 모델을 `models/`에 받기. id는 아래 "자동 시험"의 `--es model` 값과 같음 |
-| `cargo xtask ui` | 화면을 `ui/dist`에 빌드. 앱은 이 폴더의 파일을 넣어 컴파일하므로, `ui/`를 고친 뒤 PC에서 앱을 실행하기 전에 필요함 |
-| `cargo xtask preview` | 새 화면(`screen/`)을 PC의 Chrome에서 열기. 사용법은 [tools/preview/README.md](tools/preview/README.md) |
-| `cargo run -p verbatim-app` | PC에서 앱 실행. `models/`의 모델을 쓰고 마이크는 없음. `autotest=ko-10s model=nano-q8_0`처럼 자동 시험의 값을 인자로 줄 수 있음 |
+| `cargo xtask preview` | 앱의 화면(`screen/`)을 PC의 Chrome에서 열기. 사용법은 [tools/preview/README.md](tools/preview/README.md) |
+| `cargo run -p verbatim-app -- autotest=ko-10s model=nano-q8_0` | PC에서 창 없이 [자동 시험](#자동-시험)을 실행하고, 끝나면 종료. 값은 `이름=값`으로 주고, `models/`의 모델을 씀. 마이크는 없음 |
 | `cargo test --workspace` | 모델 파일이 필요 없는 시험 |
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
 | `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 `models/nn-ref/`의 기준값과 비교하는 시험. 기준값은 transcribe.cpp의 결과이고, 없으면 실패함. 새로 만들려면 transcribe.cpp를 지우기 전의 커밋이 필요함 |
@@ -723,15 +722,14 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 
 ```mermaid
 flowchart LR
-    ui["ui<br/>Rust -> WASM"] --> app["engine, app<br/>Rust -> libverbatim.so"]
-    app --> zip["묶기"]
+    app["app, screen, core, engine, nn<br/>Rust -> libverbatim.so"] --> zip["묶기"]
     class["xtask/src/class.rs<br/>-> classes.dex"] --> zip
     res["app/android<br/>aapt2 -> 리소스"] --> zip
     qnn["QNN 라이브러리<br/>Maven"] --> zip
     zip --> sign["서명<br/>target/apk"]
 ```
 
-저장소와 APK에는 Java와 Kotlin 코드가 없습니다. activity와 서비스처럼 Android나 Tauri가 이름으로 찾아 쓰는 클래스는 `xtask/src/class.rs`의 표에 있고, xtask가 이 표로 DEX를 직접 만듭니다. 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다. 이유와 범위는 [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](docs/decisions/0007-replace-tauri-kotlin-and-gradle.md)에 있습니다.
+저장소와 APK에는 Java와 Kotlin 코드가 없습니다. activity와 서비스처럼 Android가 이름으로 찾아 쓰는 클래스는 `xtask/src/class.rs`의 표에 있고, xtask가 이 표로 DEX를 직접 만듭니다. 메서드의 내용은 Rust 함수(`app/src/platform/android/`)입니다. 이유와 범위는 [Tauri의 Kotlin 클래스를 직접 쓴 DEX로 대체하고 Gradle 제거](docs/decisions/0007-replace-tauri-kotlin-and-gradle.md)에 있습니다.
 
 NPU 실행 코드는 Qualcomm의 QNN C API header에서 Rust 정의를 만들어 컴파일합니다. header는 Qualcomm의 license를 따르는 파일이라 저장소에 두지 않고, `setup`이 Qualcomm AI Runtime SDK의 압축 파일에서 header 부분(2.5 MB)만 받아 `.toolchain/qnn/include`에 둡니다. 실행 중에 쓰는 QNN 라이브러리는 `cargo xtask apk`이 Maven에서 받습니다.
 
@@ -762,7 +760,7 @@ flowchart LR
 | 파일 | 역할 |
 |---|---|
 | `.github/workflows/release-please.yml` | main에 push될 때 실행. 릴리스 PR 관리, 릴리스가 만들어지면 APK를 빌드해 첨부 |
-| `.github/workflows/build.yml` | 형식과 lint 검사(PC, 화면의 WASM, Android arm64), 시험, release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
+| `.github/workflows/build.yml` | 형식과 lint 검사(PC, 미리 보기의 WASM, Android arm64), 시험, release APK 빌드. 위 workflow와 `ci.yml`(PR 검사)이 호출 |
 | `release-please-config.json`, `.release-please-manifest.json` | release-please 설정과 현재 버전 |
 | `version.txt` | 앱 버전. release-please가 고침 |
 
@@ -891,7 +889,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | 검사 | 명령 | 확인하는 것 |
 |---|---|---|
 | 형식과 lint | `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- --deny warnings` | 경고 없음 |
-| 다른 target의 lint | `cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 화면과 Android에서만 컴파일되는 코드에 경고 없음 |
+| 다른 target의 lint | `cargo clippy --locked --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 미리 보기와 Android에서만 컴파일되는 코드에 경고 없음 |
 | 단위 시험 | `cargo test --locked --workspace` | 구간 분할, 중간 결과의 규칙, 화자별 글 나누기, NPU 결과 검증의 기준, 설정과 검증 결과의 저장, 파일 받기, 측정과 변환 도구 |
 | 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
 | NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | 위 "NPU 실행"의 시뮬레이터 표 |
@@ -978,17 +976,16 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | `core/` | 앱, 화면, 개발 도구가 함께 쓰는 형식과 로직. 구간 분할, 모델 목록, 설정, 중간 결과의 규칙, 자동 포맷과 사전, 말로 시킨 글 고치기(`rewrite/`), 문단과 화자 나누기, 음성 키보드의 화면(`keyboard/`)과 자판의 로직(`keys/`), 자판의 낱말 목록(`keys/lexicon/`, 만드는 도구는 `examples/lexicon/`), NPU 결과 검증의 기준, 파일 받기 |
 | `engine/` | 받아쓰기 엔진. 전사 모델은 `nn/`으로 실행(`asr.rs`). 녹음 한 번의 처리(`session.rs`), 전사 대기열(`worker.rs`), 단어 타임스탬프와 화자 구분(`followup.rs`), NPU 실행(`npu/`), 샘플 음성(`assets/`) |
 | `nn/` | Rust와 어셈블리로 쓴 추론 엔진. 커널(`kernels/`), Windows의 GPU에 맡기는 행렬곱(`gpu/`), FFT와 mel과 Silero VAD(`audio/`), tokenizer(`text/`), Cohere Transcribe 2(`cohere/`), Qwen3-ASR(`qwen/`), Whisper(`whisper/`), 화자 구분(`diar/`), 언어 모델이 함께 쓰는 대화 방법(`chat.rs`), Gemma 4(`gemma4/`), LFM3(`lfm3/`), Qwen3(`qwen3.rs`), Raon-1 nano(`raon1/`), 글을 다듬는 모델(`refine.rs`), transcribe.cpp의 결과와 비교하는 시험(`tests/`) |
-| `app/` | Tauri 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
-| `ui/` | 앞서 쓰던 화면. 설정의 "고급"에서 "새 화면"을 끄면 보임. Leptos로 작성해 WASM으로 빌드하고 WebView에서 실행. 디자인 토큰은 `style.css`, 화면별 코드는 `src/pages/` |
-| `screen/` | WebView 없이 그리는 화면. 앱을 열면 보임. 앱에 그리는 코드는 `app/src/platform/android/screen/`. 페이지는 보이는 것을 적기만 하고(`src/pages/`), 배치한 결과로 그리기, 누르기, 화면 낭독기를 처리(`src/screen.rs`). 그리는 곳과의 약속은 `src/stage.rs`와 `core/src/paint.rs` |
-| `xtask/` | 빌드 준비, 모델 받기, 화면과 APK 빌드 |
+| `app/` | Android 앱. 제어부(`controller/`), 기록과 사전의 저장(`records.rs`), Android API 호출과 foreground service(`platform/`), 자동 시험과 성능 측정(`autotest/`), manifest와 리소스(`android/`) |
+| `screen/` | 앱의 화면. 앱에 그리는 코드는 `app/src/platform/android/screen/`. 페이지는 보이는 것을 적기만 하고(`src/pages/`), 배치한 결과로 그리기, 누르기, 화면 낭독기를 처리(`src/screen.rs`). 그리는 곳과의 약속은 `src/stage.rs`와 `core/src/paint.rs` |
+| `xtask/` | 빌드 준비, 모델 받기, APK와 미리 보기 빌드 |
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |
-| `tools/preview/` | 새 화면(`screen/`)을 PC의 Chrome에서 열어 누르고 밀어 보는 도구 |
+| `tools/preview/` | 앱의 화면(`screen/`)을 PC의 Chrome에서 열어 누르고 밀어 보는 도구 |
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |
 | `.github/` | PR 검사, 문서 검사, 릴리스 workflow와 이슈, PR 템플릿 |
-| `.toolchain/`, `models/`, `.signing/`, `target/`, `ui/dist/`, `app/gen/` | 내려받은 SDK, 모델, 서명 키, 빌드 결과(git 제외) |
+| `.toolchain/`, `models/`, `.signing/`, `target/` | 내려받은 SDK, 모델, 서명 키, 빌드 결과(git 제외) |
 
 ## 라이선스와 출처
 
@@ -1001,8 +998,6 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 | Raon-1 nano 가중치 | Apache-2.0 | KRAFTON/Raon-1-nano, GGUF KRAFTON/Raon-1-nano-gguf. APK에 넣지 않고 앱에서 받음 |
 | LFM3 1.7B 가중치 | LFM Open License v1.0. 연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없음 | LiquidAI/LFM3-1.7B, GGUF LiquidAI/LFM3-1.7B-GGUF. APK에 넣지 않고 앱에서 받음 |
 | Qwen3 1.7B 가중치 | Apache-2.0 | Qwen/Qwen3-1.7B, GGUF 변환 unsloth. APK에 넣지 않고 앱에서 받음 |
-| Tauri 2 | Apache-2.0 또는 MIT | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
-| Leptos | MIT | [leptos-rs/leptos](https://github.com/leptos-rs/leptos) |
 | Unicode 표(`nn/assets/unicode.bin`) | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`)의 표를 옮김(`nn/examples/pack_unicode.rs`) |
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`). GGUF는 v0.6.1 태그의 `app/src/main/assets/silero-vad-v6.2-F32.gguf`(SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6`) |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |

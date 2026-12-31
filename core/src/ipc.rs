@@ -1,6 +1,4 @@
-//! 앱과 화면(WebView)이 주고받는 메시지.
-
-use serde::{Deserialize, Serialize};
+//! 앱과 화면이 주고받는 메시지.
 
 use crate::{
     alike::Offer,
@@ -19,8 +17,7 @@ use crate::{
 };
 
 /// 화면이 앱에 보내는 요청.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// 마이크 받아쓰기를 시작한다. 권한이 없으면 먼저 요청한다. `resume`이면 방금 끝난 기록에 이어 쓴다.
     Start {
@@ -187,19 +184,10 @@ pub enum Command {
     OpenUrl(String),
     /// 진동을 낸다.
     Feel(Haptic),
-    /// 앱을 끝내지 않고 홈 화면으로 나간다.
-    Leave,
-    /// WebView 없이 그리는 화면을 쓸지 정하고 앱을 끝낸다. 다음에 열 때부터 적용된다.
-    UseNewScreen(bool),
-    /// 시스템의 화면 모드(밝게, 어둡게)가 바뀌었다. 상태 표시줄의 글자색도 바꿔야 한다.
-    ThemeChanged,
-    /// 화면의 내용을 처음 그렸다.
-    Drawn,
 }
 
 /// 앱이 화면에 보내는 변경 사항.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     State(Box<State>),
     /// 화면의 구간을 모두 이 목록으로 바꾼다.
@@ -254,9 +242,6 @@ pub enum Event {
     Phrases(Vec<Phrase>),
     /// 잠깐 보여 주는 알림.
     Notice(String),
-    Look(Look),
-    /// 사용자가 기기의 뒤로 가기를 눌렀다.
-    Back,
     /// 되돌린 글이 목록에 없으므로 받아쓰는 화면을 다시 연다.
     Reopen,
     /// 시스템의 키보드 설정에서 앱의 설정을 열었다.
@@ -264,43 +249,10 @@ pub enum Event {
 }
 
 /// 입력의 크기. 입력 조각 하나를 처리할 때마다 구한다.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Level {
     /// 입력의 peak (dBFS).
     pub db: f32,
     /// VAD가 음성으로 보았는지 여부.
     pub voice: bool,
-}
-
-/// 기기가 정하는 화면의 모양.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Look {
-    /// 상태 표시줄, 화면 모서리, 내비게이션 막대가 가리는 폭(CSS px). 위, 오른쪽, 아래, 왼쪽 순서.
-    pub insets: [f32; 4],
-    /// 화면 키보드가 열려 있는지 여부. 화면은 키보드의 위까지로 줄어들어 있다.
-    pub typing: bool,
-    /// 시스템의 글자 크기 설정. WebView는 글자에만 곱하고 CSS의 길이에는 곱하지 않는다.
-    pub text: f32,
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Self { insets: [0.0; 4], typing: false, text: 1.0 }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog;
-
-    #[test]
-    fn commands_have_a_readable_form() {
-        let json = |command: Command| serde_json::to_string(&command).unwrap();
-        assert_eq!(json(Command::Stop), r#""stop""#);
-        assert_eq!(json(Command::Start { resume: true }), r#"{"start":{"resume":true}}"#);
-        assert_eq!(json(Command::Change(Change::Clean(false))), r#"{"change":{"clean":false}}"#);
-        assert_eq!(json(Command::Download(catalog::ALIGNER)), r#"{"download":"nano-q8_0"}"#);
-    }
 }

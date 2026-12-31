@@ -184,7 +184,6 @@ impl Controller {
         state.settings.fit_threads(state.max_threads);
         state.candidates = platform::languages();
         state.models_dir = files.dir().display().to_string();
-        state.new_screen = platform::new_screen();
         state.reading_records = true;
         if !platform::storage_ready() || catalog::ALL.into_iter().any(|model| files.installed(model)) {
             // 모델을 열기 전에도 말할 수 있게 한다.
@@ -623,25 +622,6 @@ impl Controller {
             Command::OpenUrl(url) => platform::open_url(url),
             Command::Feel(haptic) => platform::feel(haptic),
             Command::TryBuzz(level) => platform::try_buzz(level),
-            Command::Leave => platform::leave(),
-            Command::UseNewScreen(on) => self.use_new_screen(on),
-            Command::ThemeChanged => platform::match_theme(),
-            Command::Drawn => platform::report_drawn(),
-        }
-    }
-
-    /// 화면은 프로세스가 시작할 때 정해지므로 앱을 끝낸다. 하던 일이 있으면 끝내지 않는다.
-    fn use_new_screen(&self, on: bool) {
-        let opening = self.view.read(|s| matches!(s.engine, state::Engine::Loading { .. }) || s.benchmarking);
-        if opening || self.is_comparing() || self.busy() || !self.view.work().idle() {
-            self.view.notice("하던 일이 끝난 뒤에 바꿀 수 있습니다");
-            return;
-        }
-        // 앱이 닫히기까지 시간이 걸리므로 스위치를 먼저 바꾼다.
-        self.view.update(|s| s.new_screen = on);
-        if let Err(e) = platform::use_new_screen(on) {
-            self.view.update(|s| s.new_screen = !on);
-            self.cannot_save("설정", "공간을 비운 뒤 다시 바꿔 주세요", &e);
         }
     }
 

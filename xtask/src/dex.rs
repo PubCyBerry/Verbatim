@@ -10,9 +10,6 @@ use crate::class::Class;
 /// 앱의 네이티브 라이브러리. 클래스가 처음 쓰일 때 연다.
 const LIBRARY: &str = "verbatim";
 
-/// 이 annotation이 붙은 메서드만 웹 페이지가 부를 수 있다.
-const CALLABLE: &str = "Landroid/webkit/JavascriptInterface;";
-
 const PUBLIC: u32 = 0x1;
 const STATIC: u32 = 0x8;
 const NATIVE: u32 = 0x100;
@@ -25,7 +22,6 @@ const NO_INDEX: u32 = u32::MAX;
 type Proto = (String, Vec<String>);
 /// 클래스, 이름, 형식.
 type Method = (String, String, Proto);
-type Field = (String, String, String);
 
 /// 번호로 가리키는 이름들. DEX는 이름순으로 번호를 매기고, 이 모음의 순서가 그 순서와 같다.
 #[derive(Default)]
@@ -33,7 +29,6 @@ struct Names {
     strings: BTreeSet<String>,
     types: BTreeSet<String>,
     protos: BTreeSet<Proto>,
-    fields: BTreeSet<Field>,
     methods: BTreeSet<Method>,
 }
 
@@ -50,14 +45,6 @@ impl Names {
             names.method(method(&this, "<init>", class.new.0));
             names.method(method(&object(class.parent), "<init>", class.new.1));
             class.methods.iter().for_each(|(name, form)| names.method(method(&this, name, form)));
-            for (name, form) in class.fields {
-                names.kind(form);
-                names.strings.insert((*name).to_owned());
-                names.fields.insert(field(&this, name, form));
-            }
-            if class.callable.is_some() {
-                names.kind(CALLABLE);
-            }
         }
         names
     }
@@ -86,10 +73,6 @@ fn index<T: Ord>(names: &BTreeSet<T>, name: &T) -> u32 {
 
 fn object(name: &str) -> String {
     format!("L{name};")
-}
-
-fn field(class: &str, name: &str, form: &str) -> Field {
-    (class.to_owned(), name.to_owned(), form.to_owned())
 }
 
 fn method(class: &str, name: &str, form: &str) -> Method {
@@ -130,7 +113,7 @@ struct Data {
 impl Data {
     /// 항목을 쓰고 위치를 돌려준다.
     fn add(&mut self, kind: u16, content: &[u8]) -> u32 {
-        // 문자열, 클래스의 내용, annotation을 뺀 항목은 4바이트 경계에서 시작해야 한다.
+        // 문자열과 클래스의 내용을 뺀 항목은 4바이트 경계에서 시작해야 한다.
         if kind & 0x2000 == 0 || kind == CODE {
             self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
         }
@@ -145,12 +128,9 @@ impl Data {
 }
 
 const TYPE_LIST: u16 = 0x1001;
-const ANNOTATION_SET: u16 = 0x1003;
 const CLASS_DATA: u16 = 0x2000;
 const CODE: u16 = 0x2001;
 const STRING: u16 = 0x2002;
-const ANNOTATION: u16 = 0x2004;
-const ANNOTATIONS: u16 = 0x2006;
 const MAP: u16 = 0x1000;
 
 /// `classes`를 DEX 파일로 만든다. 부모가 `classes`에 있으면 부모를 먼저 적어야 한다.
@@ -164,7 +144,8 @@ pub fn write(classes: &[Class]) -> Vec<u8> {
         (names.strings.len(), 4),
         (names.types.len(), 4),
         (names.protos.len(), 12),
-        (names.fields.len(), 8),
+        // 필드가 있는 클래스는 없다.
+        (0, 8),
         (names.methods.len(), 8),
         (classes.len(), 32),
     ];
@@ -208,24 +189,6 @@ pub fn write(classes: &[Class]) -> Vec<u8> {
         })
         .collect();
 
-    let annotations: Vec<u32> = if classes.iter().any(|class| class.callable.is_some()) {
-        // 실행 중에 읽을 수 있고 값이 없는 annotation.
-        const RUNTIME: u8 = 1;
-        let mut annotation = vec![RUNTIME];
-        annotation.extend(leb(kind(CALLABLE)));
-        annotation.push(0);
-        let annotation = data.add(ANNOTATION, &annotation);
-        let set = data.add(ANNOTATION_SET, &words(&[1, annotation]));
-        let mut mark = |class: &Class| {
-            let Some((name, form)) = class.callable else { return 0 };
-            let method = index(&names.methods, &method(&object(class.name), name, form));
-            data.add(ANNOTATIONS, &words(&[0, 0, 1, 0, method, set]))
-        };
-        classes.iter().map(&mut mark).collect()
-    } else {
-        vec![0; classes.len()]
-    };
-
     let strings: Vec<u32> = names
         .strings
         .iter()
@@ -241,10 +204,8 @@ pub fn write(classes: &[Class]) -> Vec<u8> {
         .map(|(class, new)| {
             let this = object(class.name);
             let own = |name: &str, form: &str| index(&names.methods, &method(&this, name, form));
-            let counts = [0, class.fields.len() as u32, 2, class.methods.len() as u32];
+            let counts = [0, 0, 2, class.methods.len() as u32];
             let mut content = counts.map(leb).concat();
-            let fields = class.fields.iter().map(|(name, form)| index(&names.fields, &field(&this, name, form)));
-            content.extend(list(fields.map(|i| (i, vec![PUBLIC])).collect()));
             content.extend(list(vec![
                 (own("<clinit>", "()V"), vec![STATIC | CONSTRUCTOR, load]),
                 (own("<init>", class.new.0), vec![PUBLIC | CONSTRUCTOR, new]),
@@ -270,15 +231,12 @@ pub fn write(classes: &[Class]) -> Vec<u8> {
         ids.extend(words(&[text(&shorty(proto)), kind(&proto.0), taken]));
     }
     // 클래스와 형식의 번호는 2바이트씩이다.
-    for (class, name, form) in &names.fields {
-        ids.extend(words(&[kind(class) | kind(form) << 16, text(name)]));
-    }
     for (class, name, proto) in &names.methods {
         ids.extend(words(&[kind(class) | index(&names.protos, proto) << 16, text(name)]));
     }
     for (i, class) in classes.iter().enumerate() {
         let (this, parent) = (kind(&object(class.name)), kind(&object(class.parent)));
-        ids.extend(words(&[this, PUBLIC, parent, interfaces[i], NO_INDEX, annotations[i], contents[i], 0]));
+        ids.extend(words(&[this, PUBLIC, parent, interfaces[i], NO_INDEX, 0, contents[i], 0]));
     }
     data.bytes[HEADER_BYTES..end].copy_from_slice(&ids);
 
@@ -402,15 +360,14 @@ mod tests {
             name: "a/B",
             parent: "android/view/View",
             new: ("(Landroid/content/Context;I)V", "(Landroid/content/Context;)V"),
-            fields: &[("id", "I")],
             methods: &[("onDraw", "(Landroid/graphics/Canvas;)V")],
             ..Class::PLAIN
         }]);
         let word = |at: usize| u32::from_le_bytes(dex[at..at + 4].try_into().unwrap());
         assert_eq!(word(32) as usize, dex.len());
         assert_eq!(word(8), adler32(&dex[12..]));
-        // 필드, 메서드(생성자 둘, 부모의 생성자, onDraw, loadLibrary), 클래스의 수.
-        assert_eq!([word(80), word(88), word(96)], [1, 5, 1]);
+        // 메서드(생성자 둘, 부모의 생성자, onDraw, loadLibrary), 클래스의 수.
+        assert_eq!([word(80), word(88), word(96)], [0, 5, 1]);
         // map은 파일의 끝에 있고 자기 위치를 마지막에 적는다.
         assert_eq!(word(dex.len() - 4), word(52));
     }

@@ -265,8 +265,6 @@ pub enum Order {
     SlideSelection(f32),
     Copy(String),
     Feel(Haptic),
-    /// 앱을 끝내지 않고 홈 화면으로 나간다.
-    Leave,
 }
 
 /// 글을 적는 칸. 글과 커서는 시스템의 입력란이 그리고, 칸의 바탕과 안내 글은 화면이 그린다.

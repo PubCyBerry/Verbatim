@@ -1,4 +1,4 @@
-//! 새 화면(`screen`)을 PC의 Chrome에서 여는 HTML 파일을 만든다.
+//! 앱의 화면(`screen`)을 PC의 Chrome에서 여는 HTML 파일을 만든다.
 
 use std::{
     env, fs,

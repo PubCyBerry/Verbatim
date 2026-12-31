@@ -11,11 +11,8 @@ inputs:
   android:
     description: Android SDK와 NDK를 설치할지 여부
     default: 'false'
-  webkit:
-    description: app을 PC용으로 빌드할 때 Tauri가 링크하는 라이브러리를 설치할지 여부
-    default: 'false'
   setup:
-    description: QNN header를 받고 화면(ui/dist)을 빌드할지 여부. engine과 app을 컴파일할 때 필요하다
+    description: QNN header를 받을지 여부. engine과 app을 컴파일할 때 필요하다
     default: 'false'
 
 runs:
@@ -50,14 +47,7 @@ runs:
         "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
         echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-    - name: WebKitGTK
-      if: inputs.webkit == 'true'
-      shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev
-
-    - name: QNN header와 화면
+    - name: QNN header
       if: inputs.setup == 'true'
       shell: bash
       run: cargo xtask setup

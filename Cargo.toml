@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "core", "engine", "nn", "screen", "tools/bench", "tools/npu", "tools/preview", "ui", "xtask"]
+members = ["app", "core", "engine", "nn", "screen", "tools/bench", "tools/npu", "tools/preview", "xtask"]
 
 [workspace.package]
 # 앱의 버전은 version.txt에 있고 xtask가 빌드할 때 넘긴다. crate의 버전은 쓰지 않는다.
@@ -57,7 +57,7 @@ opt-level = 3
 codegen-units = 16
 lto = false
 
-# 화면(ui)을 WASM으로 빌드할 때 쓴다.
+# 미리 보기 도구(tools/preview)를 WASM으로 빌드할 때 쓴다.
 [profile.wasm]
 inherits = "release"
 panic = "abort"

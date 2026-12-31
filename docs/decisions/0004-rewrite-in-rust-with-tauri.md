@@ -2,7 +2,7 @@
 type: Decision
 title: 앱과 개발 도구를 Rust와 Tauri 2로 작성
 description: Kotlin 앱과 C++ JNI, Python과 PowerShell 도구를 Rust 하나로 바꾸고 Android에서는 Tauri 2로 실행하기로 한 결정과 그 범위
-status: accepted
+status: superseded by ADR-0011
 date: 2026-12-22
 tags: [rust, tauri, android]
 ---
@@ -68,4 +68,5 @@ Android가 요구하는 Java 클래스와 이미 쓰고 있는 C++ 라이브러�
 
 ## 같이 보기
 
+- [ADR-0011](0011-draw-screens-without-webview.md): 화면을 WebView 없이 그리고 Tauri 2를 빼, 이 기록을 대체한 결정
 - [ADR-0007](0007-replace-tauri-kotlin-and-gradle.md): 이 기록에서 Android 프로젝트를 만드는 방법과 APK에 Kotlin 코드가 들어가는 것을 바꾼 결정

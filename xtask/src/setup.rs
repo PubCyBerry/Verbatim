@@ -10,15 +10,12 @@ use crate::{
     net::{download, unzip},
     qairt,
     tool::{root, run},
-    ui,
 };
 
 /// `with_sdk`면 Android SDK도 `.toolchain/android-sdk`에 설치한다.
 pub fn setup(with_sdk: bool) -> Result<()> {
     qairt::headers()?;
     libclang()?;
-    // 빌드한 화면이 없으면 app이 컴파일되지 않는다.
-    ui::build()?;
     if with_sdk { android_sdk() } else { Ok(()) }
 }
 

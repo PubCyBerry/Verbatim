@@ -49,14 +49,13 @@ jobs:
         with:
           job: lint
           android: true
-          webkit: true
           setup: true
 
       - name: lint, PC
         run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
-      - name: lint, WASM
-        run: cargo clippy --locked --package verbatim-ui --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings
+      - name: lint, 미리 보기
+        run: cargo clippy --locked --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings
 
       - name: lint, Android
         run: cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings
@@ -91,7 +90,6 @@ jobs:
       - uses: ./.github/actions/prepare
         with:
           job: test-${{ matrix.name }}
-          webkit: ${{ matrix.setup || false }}
           setup: ${{ matrix.setup || false }}
 
       - name: 컴파일

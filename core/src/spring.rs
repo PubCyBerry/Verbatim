@@ -1,6 +1,6 @@
 //! 움직임의 값과 스프링.
 //!
-//! 앱의 화면(CSS)과 음성 키보드(View)가 같은 느낌으로 움직이도록 응답 시간, 감쇠비, 지속 시간을 모두 여기에서 정한다.
+//! 앱의 화면과 음성 키보드가 같은 느낌으로 움직이도록 응답 시간, 감쇠비, 지속 시간을 모두 여기에서 정한다.
 //! 언제 어느 것을 쓰는지는 `docs/standards/design.md`의 "움직임"에 있다.
 
 use std::{f32::consts::TAU, time::Duration};
@@ -123,23 +123,6 @@ impl Spring {
     pub fn duration(self) -> Duration {
         self.settle(Place::rest(0.0), 1.0, REST)
     }
-
-    /// 멈춰 있다가 출발하는 움직임을 CSS의 `linear()`로 적은 것. [`Self::duration`]과 함께 쓴다.
-    pub fn easing(self) -> String {
-        let points = self.path(Place::rest(0.0), 1.0, self.duration());
-        let last = points.len() - 1;
-        // 끝이 정확히 1이 아니면 멈출 때 튄다.
-        let points = points.iter().enumerate().map(|(i, &at)| if i == last { 1.0 } else { at });
-        let points: Vec<_> = points.map(|at| ((at * 1000.0).round() / 1000.0).to_string()).collect();
-        format!("linear({})", points.join(", "))
-    }
-
-    /// 출발부터 `duration`까지 같은 간격으로 나눈 위치. 점 사이를 직선으로 이어도 곡선과 구별되지 않을 만큼 촘촘하다.
-    pub fn path(self, from: Place, to: f32, duration: Duration) -> Vec<f32> {
-        const STEP_MS: u128 = 12;
-        let steps = duration.as_millis().div_ceil(STEP_MS).max(1) as u32;
-        (0..=steps).map(|i| self.at(from, to, duration * i / steps).at).collect()
-    }
 }
 
 /// 끝을 `over`만큼 넘겨 끌었을 때 실제로 따라오는 거리. 멀리 끌수록 덜 따라오고 `limit`을 넘지 않는다.
@@ -212,18 +195,11 @@ mod tests {
     fn movements_are_short_and_calm() {
         for spring in ALL {
             assert!(spring.duration() <= ms(560), "{spring:?} takes {:?}", spring.duration());
-            let top = spring.path(Place::rest(0.0), 1.0, spring.duration()).into_iter().fold(0.0, f32::max);
+            let top =
+                (0..=100).map(|i| spring.at(Place::rest(0.0), 1.0, spring.duration() * i / 100).at).fold(0.0, f32::max);
             assert!(top < 1.05, "{spring:?} goes to {top}");
         }
         assert!(FADE_OUT < FADE_IN);
-    }
-
-    #[test]
-    fn easing_runs_from_zero_to_one() {
-        for spring in ALL {
-            let css = spring.easing();
-            assert!(css.starts_with("linear(0, 0.") && css.ends_with(", 1)"), "{css}");
-        }
     }
 
     #[test]

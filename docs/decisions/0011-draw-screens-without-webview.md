@@ -161,6 +161,6 @@ GPUI, Masonry Core와 Parley를 검토한 내용은 [#103](https://github.com/Pu
 
 ## 같이 보기
 
-- [ADR-0004](0004-rewrite-in-rust-with-tauri.md)
+- [ADR-0004](0004-rewrite-in-rust-with-tauri.md): 이 기록이 대체한 결정
 - [ADR-0007](0007-replace-tauri-kotlin-and-gradle.md)
 - [디자인](../standards/design.md)

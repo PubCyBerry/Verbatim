@@ -1,4 +1,4 @@
-//! PC에서 화면과 제어부를 시험할 때 쓰는 대체 구현. 마이크와 배터리는 없다.
+//! PC에서 창 없이 제어부를 시험할 때 쓰는 대체 구현. 마이크와 배터리는 없다.
 //!
 //! intent extra 대신 명령줄 인자로 자동 시험을 실행한다. 모델은 저장소의 `models` 폴더에서 읽는다.
 //!
@@ -9,19 +9,14 @@
 use std::{
     env,
     fs::{self, File},
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
 
-use tauri::WebviewWindow;
 pub use verbatim_core::download::get;
-
-pub fn is_metered() -> bool {
-    false
-}
 use verbatim_core::{
     audio::{WavError, decode_wav, samples_to_ms},
     autotest::{Extra, Extras},
@@ -74,6 +69,10 @@ pub fn dirs() -> Dirs {
     Dirs { files, external: root.clone(), models: "models".into(), native_libs: root }
 }
 
+pub fn is_metered() -> bool {
+    false
+}
+
 pub fn storage_ready() -> bool {
     true
 }
@@ -86,12 +85,13 @@ pub fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }
 
-pub fn attach(_window: WebviewWindow) {
-    controller().set_visible(true);
-    controller().run_autotest(&extras(env::args().skip(1)));
+/// 명령줄에 적은 자동 시험을 실행하고, 끝나면 돌아온다. 화면을 보는 것처럼 실행한다.
+pub fn run() {
+    let controller = controller();
+    controller.set_visible(true);
+    controller.run_autotest(&extras(env::args().skip(1)));
+    controller.autotests.wait_until_idle();
 }
-
-pub fn detach() {}
 
 /// `이름=값` 형식의 인자.
 fn extras(arguments: impl Iterator<Item = String>) -> Extras {
@@ -110,10 +110,6 @@ pub fn last_exit(_pid: u32) -> Option<Exit> {
     None
 }
 
-pub fn match_theme() {}
-
-pub fn match_text_size() {}
-
 pub fn keyboard_setup() -> Setup {
     Setup::Unsupported
 }
@@ -126,8 +122,6 @@ pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str, _answer: 
     true
 }
 
-pub fn report_drawn() {}
-
 pub fn keep_screen_on(_on: bool) {}
 
 pub fn open_url(_url: String) {}
@@ -135,20 +129,6 @@ pub fn open_url(_url: String) {}
 pub fn feel(_haptic: Haptic) {}
 
 pub fn try_buzz(_level: u8) {}
-
-pub fn leave() {}
-
-pub fn new_screen() -> bool {
-    false
-}
-
-pub fn gave_up_new_screen() -> bool {
-    false
-}
-
-pub fn use_new_screen(_on: bool) -> io::Result<()> {
-    Ok(())
-}
 
 pub fn set_work(_work: Work) {}
 

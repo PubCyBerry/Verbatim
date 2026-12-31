@@ -234,7 +234,7 @@ impl Data {
             Event::Found(found) => self.found = Some(found.clone()),
             Event::Dictionary(entries) => self.dictionary.clone_from(entries),
             Event::Phrases(phrases) => self.phrases.clone_from(phrases),
-            // 화면의 모양은 `Screen::resize`가, 알림과 뒤로 가기는 `Screen`이 받는다.
+            // 화면의 모양은 `Screen::resize`가, 알림은 `Screen`이 받는다.
             Event::Alike(_)
             | Event::Trimmed { .. }
             | Event::Fixed { .. }
@@ -243,8 +243,6 @@ impl Data {
             | Event::Tidied { .. }
             | Event::Divided { .. }
             | Event::Notice(_)
-            | Event::Look(_)
-            | Event::Back
             | Event::Reopen
             | Event::OpenSettings => {}
         }

@@ -17,7 +17,7 @@ runs:
       shell: bash
       run: |
         crates=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r '.packages[].name')
-        for profile in dev release wasm; do
+        for profile in dev release; do
           for target in '' wasm32-unknown-unknown aarch64-linux-android; do
             cargo clean --locked --offline --profile "$profile" ${target:+--target "$target"} $(printf -- '--package %s ' $crates)
           done

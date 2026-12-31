@@ -9,5 +9,4 @@ fn main() {
         // 내용이 같은 함수를 하나로 합친다.
         println!("cargo::rustc-link-arg-cdylib=-Wl,--icf=all,-O2");
     }
-    tauri_build::build();
 }
