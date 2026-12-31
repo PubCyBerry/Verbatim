@@ -95,6 +95,8 @@ pub struct Transcript {
     pub keep_language: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
+    /// 말소리가 있었는데 글이 나오지 않았는지 여부. 다른 모델로 다시 받아써 볼 만하다.
+    pub unwritten: bool,
     /// 이 글을 받아쓴 음성 모델. 모델을 여는 쪽이 적는다.
     pub model: Option<Model>,
     /// `mixed`일 때 언어가 바뀐 곳마다 시작한 시각(ms)과 언어 코드.
@@ -122,6 +124,7 @@ impl Transcript {
         language: None,
         keep_language: false,
         mixed: false,
+        unwritten: false,
         model: None,
         languages: Vec::new(),
     };
@@ -148,6 +151,7 @@ impl Transcript {
             decode_ms: split(self.decode_ms),
             language,
             mixed,
+            unwritten: false,
             languages: Vec::new(),
             stop: self.stop,
             before_ms: 0,
@@ -805,6 +809,7 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
                 out.language = Some(language);
             }
             out.mixed = result.mixed;
+            out.unwritten = result.unwritten;
             out.languages = result.languages.into_iter().map(|(at, language)| (at as i64, language)).collect();
             out.words = to_words(result.words);
             out.retry_ms = result.times.retry.as_millis() as u64;

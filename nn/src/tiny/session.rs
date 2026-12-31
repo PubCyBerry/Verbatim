@@ -81,10 +81,13 @@ impl Session {
     pub fn transcribe(&mut self, pcm: &[f32], stop: &AtomicBool) -> Result<Transcript> {
         let mut out = Transcript::default();
         let mut texts = Vec::new();
+        let mut spoken = 0;
         for range in chunk::split(pcm) {
             let started = Instant::now();
             let voiced = self.voiced(&pcm[range.clone()])?;
             let kept = kept(&voiced);
+            let voiced = voiced.iter().filter(|voiced| **voiced).count();
+            spoken += voiced;
             let mut heard: Vec<f32> = Vec::with_capacity(range.len() + TAIL);
             for frame in &kept {
                 heard.extend_from_slice(
@@ -104,7 +107,7 @@ impl Session {
             // 토큰을 따라간다. 그렇게 찾은 글에 한글이 없으면 "왜?"를 "TV."로 적은 것처럼 틀린 글이므로 비워 둔다. 영어로 한 말은
             // 처음의 방법으로도 로마자로 나온다.
             let is_empty = tokens.as_ref().is_some_and(Vec::is_empty);
-            if is_empty && voiced.iter().filter(|voiced| **voiced).count() >= HEARD {
+            if is_empty && voiced >= HEARD {
                 tokens = encoded.and_then(|encoded| self.decoder.greedy(encoded, stop));
                 if let Some(found) = &mut tokens
                     && !is_likely(&text(&self.pieces, found), &self.language)
@@ -125,6 +128,7 @@ impl Session {
         }
         texts.retain(|text| !text.is_empty());
         out.text = texts.join(" ");
+        out.unwritten = out.text.is_empty() && spoken >= HEARD && out.stop == Stop::End;
         Ok(out)
     }
 

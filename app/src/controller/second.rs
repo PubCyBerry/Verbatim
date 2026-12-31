@@ -9,7 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use verbatim_core::{audio::SAMPLE_RATE, catalog::Model, partial::Cost, speaker::Word, state};
+use verbatim_core::{
+    audio::SAMPLE_RATE,
+    catalog::{self, Model},
+    partial::Cost,
+    speaker::Word,
+    state,
+};
 use verbatim_engine::{
     asr::{Abort, Asr, AsrOptions, Placement, Transcript},
     error, info,
@@ -23,6 +29,10 @@ pub(super) const ROOM_TO_OPEN: u64 = 1 << 30;
 
 /// 다시 받아쓰는 데 이만큼에 음성 길이의 절반을 더한 시간이 걸리면 그만두고 닫는다. 메모리에서 빠진 가중치를 되풀이해 읽고 있는 것이다.
 const PATIENCE: Duration = Duration::from_secs(6);
+
+/// 말소리가 있었는데 글이 나오지 않았을 때 다시 받아쓰는 모델. 고르지 않았어도 받아 두었으면 쓴다. 저장한 가중치로 0.1초 안에 열린다
+/// (docs/benchmarks/2026-12-24-s25-packed-weights.md).
+const RESCUER: Model = catalog::DEFAULT;
 
 /// 다시 받아쓰는 모델의 속도를 재기 전에, 앞에 한 말까지 합쳐 함께 듣는 길이.
 const FIRST_JOINED_MS: u64 = 5_000;
@@ -245,12 +255,13 @@ impl Controller {
         });
     }
 
-    /// 전사 스레드가 끝난 구간의 글을 얻은 뒤에 부른다. 다시 받아쓰는 모델이 열려 있으면 그 글로 바꾼다. `begin`은 [`AsrWorker::rewriting`]의
+    /// 전사 스레드가 끝난 구간의 글을 얻은 뒤에 부른다. 다시 받아쓰는 모델이 열려 있으면 그 글로 바꾼다. 열려 있지 않아도 말소리에서 글이
+    /// 나오지 않았으면 [`RESCUER`]를 그 구간에만 연다. `begin`은 [`AsrWorker::rewriting`]의
     /// 것이다.
     ///
     /// [`AsrWorker::rewriting`]: verbatim_engine::worker::AsrWorker::rewriting
     pub(super) fn rewrite_segment(
-        &self,
+        &'static self,
         first: &Mutex<Asr>,
         abort: &Abort,
         said: Transcript,
@@ -258,11 +269,13 @@ impl Controller {
         options: &AsrOptions,
         begin: &dyn Fn(&Transcript) -> bool,
     ) -> Transcript {
-        if !worth_rewriting(&said, options) {
+        if !said.unwritten && !worth_rewriting(&said, options) {
             return said;
         }
-        let Some((model, second)) = self.second.open() else { return said };
         let options = &self.with_corrected(options, true);
+        let Some((model, second)) = self.second.open() else {
+            return if said.unwritten { self.rescue(first, abort, said, pcm, options, begin) } else { said };
+        };
         if platform::available_memory() < SPARE_MEMORY {
             self.give_up_second(state::Second::Short, Some(&second));
             return said;
@@ -270,16 +283,63 @@ impl Controller {
         if !begin(&said) {
             return said;
         }
-        let owner = self.owner(self.rewriting.load(Ordering::SeqCst));
-        // 다듬으면 글이 남지 않는지 여부.
-        let blank = |text: &str| {
-            let text = self.correct(text.to_owned(), Vec::new()).0;
-            owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
-        };
+        let blank = self.leaves_nothing();
         let (result, slow) =
             rewrite(model, said, first, &second, &self.second.cost, abort, pcm, options, PATIENCE, &blank);
         if slow {
             self.give_up_second(state::Second::Slow, Some(&second));
+        }
+        result
+    }
+
+    /// 다시 받아쓰는 구간에서, 다듬으면 글이 남지 않는 글인지 여부.
+    fn leaves_nothing(&self) -> impl Fn(&str) -> bool {
+        let owner = self.owner(self.rewriting.load(Ordering::SeqCst));
+        move |text| {
+            let text = self.correct(text.to_owned(), Vec::new()).0;
+            owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
+        }
+    }
+
+    /// 말소리에서 글이 나오지 않은 `said`를 [`RESCUER`]로 다시 받아쓰고 바로 닫는다. 받아 두지 않았거나 메모리가 모자라면 그대로 둔다.
+    fn rescue(
+        &'static self,
+        first: &Mutex<Asr>,
+        abort: &Abort,
+        said: Transcript,
+        pcm: &[f32],
+        options: &AsrOptions,
+        begin: &dyn Fn(&Transcript) -> bool,
+    ) -> Transcript {
+        // 큰 모델 두 개가 함께 메모리에 놓이지 않게 한다. 여는 중이면 말한 사람을 기다리게 하지 않는다.
+        let Ok(_one) = self.second.opening.try_lock() else { return said };
+        if !self.files.installed(RESCUER) || self.holds_chosen() {
+            return said;
+        }
+        let saved = self.is_stored(RESCUER);
+        let available = platform::available_memory();
+        if available < if saved { 0 } else { RESCUER.size_bytes } + ROOM_TO_OPEN {
+            info!("Verbatim", "no memory to write a silent segment again: available={}MB", available >> 20);
+            return said;
+        }
+        if !begin(&said) {
+            return said;
+        }
+        let started = Instant::now();
+        let threads = self.view.settings().threads;
+        let second = match self.preload(RESCUER, false).and_then(|()| self.open_asr(RESCUER, threads, Placement::Cpu)) {
+            Ok(asr) => Mutex::new(asr),
+            Err(e) => {
+                error!("Verbatim", "could not open {} for a silent segment: {e}", RESCUER.id);
+                return said;
+            }
+        };
+        info!("Verbatim", "opened {} for a silent segment in {}ms, saved={saved}", RESCUER.id, millis(started));
+        let blank = self.leaves_nothing();
+        let result = rewrite(RESCUER, said, first, &second, &Mutex::default(), abort, pcm, options, PATIENCE, &blank).0;
+        // 저장해 두면 다음에는 바로 열린다. 저장하는 동안에는 가중치가 메모리에 남는다.
+        if let Some(unsaved) = second.into_inner().unwrap().unsaved() {
+            self.save(unsaved, || {});
         }
         result
     }
@@ -369,7 +429,6 @@ mod tests {
 
     use tempfile::tempdir;
     use verbatim_core::{
-        catalog,
         check::DeviceCheck,
         device::Device,
         settings::Change,
@@ -717,5 +776,59 @@ mod tests {
         }
         controller.change([Change::Second(None)]);
         assert_eq!((controller.view.read(|s| s.second), said(None, true).retry_ms), (state::Second::Closed, 0));
+    }
+
+    /// 말소리에서 글이 나오지 않은 구간.
+    fn unwritten() -> Transcript {
+        let mut said = Transcript::written("", 2_000, 100);
+        said.unwritten = true;
+        said
+    }
+
+    /// 고르지 않은 모델은 받아 두었을 때만 연다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn speech_without_a_text_is_written_again_only_with_a_model_at_hand() {
+        let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let (controller, _dir) = controller();
+        let put = |model: Model| fs::copy(models.join(model.file_name), controller.files.path(model)).unwrap();
+        let tiny = Model::by_id("tinyasr-ko").unwrap();
+        put(tiny);
+        controller.view.update(|s| controller.refresh_models(s));
+        controller.change([Change::Threads(4), Change::Model(tiny)]);
+        controller.reload();
+        controller.settle();
+        let pcm = verbatim_engine::samples::pcm(verbatim_core::sample::Sample::Ko10);
+        let options = AsrOptions { language: Some("ko".to_owned()), clean: true, ..AsrOptions::default() };
+        let run = |said: Transcript, begins: bool| {
+            let engine = controller.engine.read().unwrap();
+            let asked = std::cell::Cell::new(0);
+            let begin = |_: &Transcript| {
+                asked.set(asked.get() + 1);
+                begins
+            };
+            let engine = engine.as_ref().expect("the first model is open");
+            let result = controller.rewrite_segment(&engine.asr, &Abort::default(), said, &pcm, &options, &begin);
+            (result, asked.get())
+        };
+        let (result, asked) = run(unwritten(), true);
+        assert_eq!((result.text.as_str(), asked), ("", 0));
+
+        put(RESCUER);
+        // 그사이에 새 말이 시작됐으면 열지 않는다.
+        assert_eq!(run(unwritten(), false).0.text, "");
+        // 글이 비었어도 말소리가 없었으면 그대로 둔다.
+        let (silent, asked) = run(Transcript::written("", 2_000, 100), true);
+        assert_eq!((silent.text.as_str(), asked), ("", 0));
+        for _ in 0..2 {
+            let (result, asked) = run(unwritten(), true);
+            println!("{}ms, of which {}ms again: {}", result.wall_ms, result.retry_ms, result.text);
+            assert!(asked == 1 && result.text.contains("콘서트") && result.model == Some(RESCUER));
+            assert_eq!(
+                (controller.second.open().is_none(), controller.view.read(|s| s.second)),
+                (true, state::Second::Closed)
+            );
+            controller.settle();
+        }
     }
 }
