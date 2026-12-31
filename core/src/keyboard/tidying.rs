@@ -30,6 +30,12 @@ const CALM: u64 = 1400;
 /// 구간이 닫힌 뒤 답을 기다리는 가장 긴 시간(ms). 새 구간의 글이 보이기를 기다릴 때는 그 구간이 열린 때와, 닫혀서 전사를 시작한 때부터 센다.
 const LIMIT: u64 = 2500;
 
+/// 잘못 들은 낱말을 고르는 답을 기다리는 가장 긴 시간(ms). 이미 넣은 글이 뒤늦게 바뀌지 않게 한다.
+const CHOOSING: u64 = 1500;
+
+/// 정리한 글을 넣게 한 뒤, 넣은 것을 알기까지 기다리는 가장 긴 시간(ms).
+const PLACING: u64 = 500;
+
 /// 한 번에 다듬는 가장 긴 글(글자).
 const LONGEST: usize = 160;
 
@@ -43,6 +49,8 @@ pub enum Step {
     ///
     /// `language`는 전사한 언어의 코드이고, 모르면 `None`이다.
     Ask { number: u64, text: String, language: Option<String> },
+    /// 말한 글을 모두 정리했다. 이 글에서 음성 모델이 헷갈린 낱말을 문맥으로 고르게 한다. 고른 것이 있으면 [`Answer::Tidied`]로 답한다.
+    Choose { number: u64, text: String },
     /// 맡긴 것을 그만둔다.
     Stop,
     /// 입력란에 할 일. `settles`이면 확정하는 것이고, 아니면 다듬은 글을 넣는 것이다.
@@ -205,6 +213,15 @@ pub struct Tidying {
     answered: Option<String>,
     /// 확정한 글에 맡긴 물음.
     arranging: Option<Arranging>,
+    /// 음성 모델이 헷갈린 낱말이 있거나 찾고 있는지 여부.
+    doubtful: bool,
+    /// 낱말을 고르게 한 물음.
+    choosing: Option<Arranging>,
+    /// 이미 고르게 한 글.
+    chosen: Option<String>,
+    /// 정리한 글로 바꾸게 한 글과, 바뀌기를 기다리는 때의 끝.
+    placing: Option<(String, u64)>,
+    now: u64,
     /// 마이크를 켠 채 쉴 때 정리한 것.
     pausing: Pausing,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
@@ -224,11 +241,17 @@ impl Tidying {
     pub fn speak(&mut self, code: Option<&str>) {
         self.code = code.map(str::to_owned);
         self.pausing = Pausing::default();
+        (self.chosen, self.placing) = (None, None);
+    }
+
+    /// 음성 모델이 헷갈린 낱말이 있거나 찾고 있는지 알린다. [`Self::follow`]의 앞에 부른다.
+    pub fn doubt(&mut self, doubtful: bool) {
+        self.doubtful = doubtful;
     }
 
     /// 일을 하나 마칠 때마다, 그리고 [`Self::next`]의 시각에 부른다.
     pub fn follow(&mut self, typing: &mut Typing, ear: Ear, now: u64) -> Vec<Step> {
-        (self.ear, self.next) = (ear, None);
+        (self.ear, self.next, self.now) = (ear, None, now);
         self.note(typing, now);
         let unheard = (typing.is_unheard() || ear.speaking).then(|| typing.is_unheard());
         if self.unheard.map(|(closed, _)| closed) != unheard {
@@ -243,6 +266,14 @@ impl Tidying {
             self.stop(&mut steps);
         }
         self.note_done(typing);
+        if let Some(choosing) = self.choosing.take() {
+            if ear.end.is_some() && typing.is_own() && choosing.stands(typing) && now < choosing.until() {
+                self.next = Some(choosing.until());
+                self.choosing = Some(choosing);
+            } else {
+                steps.push(Step::Stop);
+            }
+        }
         self.arrange(typing, now, &mut steps);
         let rests = self.ear.rests.filter(|_| self.unheard.is_none());
         let Some(bundle) = typing.bundle() else {
@@ -250,6 +281,7 @@ impl Tidying {
             if let Some(room) = rests {
                 self.rest(typing, room, now, &mut steps);
             }
+            self.choose(typing, &mut steps);
             return steps;
         };
         let bundle_text = bundle.text.clone();
@@ -297,7 +329,36 @@ impl Tidying {
         if let Some(Asked { number, text, ended: Some(ended), .. }) = whole {
             self.wait(Arranging::new(number, text, typing, ended));
         }
+        self.choose(typing, &mut steps);
         steps
+    }
+
+    /// 말이 끝나고 정리도 마쳤으면, 헷갈린 낱말을 고르게 한다. 같은 글은 한 번만 맡긴다.
+    ///
+    /// 글을 먼저 넣고 나중에 낱말만 바꾼다. 줄을 나눈 글은 하지 않는다.
+    fn choose(&mut self, typing: &Typing, steps: &mut Vec<Step>) {
+        let ended = self.ear.end.is_some() && !self.ear.listening && self.unheard.is_none();
+        let waits = self.asked.is_some() || self.arranging.is_some() || self.choosing.is_some();
+        if !self.doubtful || !ended || waits || !typing.is_own() || self.chosen.as_deref() == Some(typing.typed()) {
+            return;
+        }
+        if let Some((_, until)) =
+            self.placing.as_ref().filter(|(typed, until)| typing.typed() == typed && self.now < *until)
+        {
+            // 정리한 글로 바꾸게 하고 아직 바꾸기 전이다. 바꾸지 못했으면 있는 글에서 고른다.
+            self.next = Some(self.next.map_or(*until, |next| next.min(*until)));
+            return;
+        }
+        self.chosen = Some(typing.typed().to_owned());
+        let text = typing.said();
+        if text.contains('\n') {
+            return;
+        }
+        self.counts.asked += 1;
+        let (number, until) = (self.counts.asked, self.now + CHOOSING);
+        steps.push(Step::Choose { number, text: text.clone() });
+        self.choosing = Some(Arranging::choosing(number, text, typing, until));
+        self.next = Some(self.next.map_or(until, |next| next.min(until)));
     }
 
     /// 말이 끝났으면 이번에 말한 글 전체를 한 번 정리한다.
@@ -457,6 +518,7 @@ impl Tidying {
         let (swap, held) = typing.shape(front, text);
         if swap.from != swap.to {
             self.counts.arranged += 1;
+            self.placing = Some((typing.typed().to_owned(), self.now + PLACING));
             steps.push(Step::Put { swap, held });
         }
     }
@@ -470,6 +532,19 @@ impl Tidying {
     ///
     /// 그 사이에 이어서 말했어도 맡긴 구간들이 그대로면 그 부분만 바꾼다.
     pub fn answered(&mut self, typing: &mut Typing, number: u64, answer: Answer, now: u64) -> Vec<Step> {
+        self.now = now;
+        if let Some(choosing) = self.choosing.take_if(|choosing| choosing.number == number) {
+            let mut steps = Vec::new();
+            if let Answer::Tidied(text) = &answer
+                && self.ear.end.is_some()
+                && typing.is_own()
+                && choosing.stands(typing)
+            {
+                self.put(typing, text, &mut steps);
+            }
+            steps.extend(self.follow(typing, self.ear, now));
+            return steps;
+        }
         let arranging = self.arranging.take_if(|arranging| arranging.number == number);
         let asked = self.asked.take_if(|asked| asked.number == number);
         if arranging.is_none() && asked.is_none() {
@@ -675,6 +750,8 @@ mod tests {
         fixed: String,
         composed: String,
         asks: Vec<(u64, String)>,
+        /// 낱말을 고르게 한 글.
+        choices: Vec<(u64, String)>,
         stops: usize,
     }
 
@@ -690,6 +767,7 @@ mod tests {
                 fixed: before.to_owned(),
                 composed: String::new(),
                 asks: Vec::new(),
+                choices: Vec::new(),
                 stops: 0,
             }
         }
@@ -725,6 +803,7 @@ mod tests {
                         self.typing.retell(&swap.to, held);
                     }
                     Step::Ask { number, text, .. } => self.asks.push((number, text)),
+                    Step::Choose { number, text } => self.choices.push((number, text)),
                     Step::Stop => self.stops += 1,
                     Step::Write { over, edits, .. } => {
                         assert!(format!("{}{}", self.fixed, self.composed).ends_with(&over));
@@ -796,6 +875,72 @@ mod tests {
         desk.follow(END, 6000);
         assert_eq!(desk.shown(), (ONCE, ""));
         assert_eq!(desk.typing.untidy().unwrap().to, TWICE);
+    }
+
+    #[test]
+    fn a_doubted_word_is_chosen_after_the_text_is_tidied() {
+        let said = "음 올해는 소티라서 운세가 좋아.";
+        let mut desk = Desk::new(prose());
+        desk.say(0, said, 1000);
+        desk.tidying.doubt(true);
+        desk.follow(END, 1400);
+        // 정리하는 답을 기다리는 동안에는 고르지 않는다.
+        assert_eq!(desk.choices, []);
+        let number = desk.asks.last().unwrap().0;
+        desk.reply(number, "올해는 소티라서 운세가 좋아.", 1900);
+        desk.follow(END, 1901);
+        assert_eq!(desk.shown(), ("올해는 소티라서 운세가 좋아.", ""));
+        let [(number, text)] = desk.choices.as_slice() else { panic!("{:?}", desk.choices) };
+        assert_eq!(text, "올해는 소티라서 운세가 좋아.");
+        assert!(!desk.tidying.arranges());
+        let number = *number;
+        desk.tidying.doubt(false);
+        desk.reply(number, "올해는 소띠라서 운세가 좋아.", 2300);
+        desk.follow(END, 2301);
+        assert_eq!(desk.shown(), ("올해는 소띠라서 운세가 좋아.", ""));
+        // 한 번에 말한 그대로 되돌리고, 다시 고르지 않는다.
+        desk.undo();
+        desk.tidying.doubt(true);
+        desk.follow(END, 2400);
+        assert_eq!((desk.shown(), desk.choices.len()), ((said, ""), 1));
+    }
+
+    #[test]
+    fn a_word_is_not_chosen_when_it_is_late_or_the_text_was_touched() {
+        let said = "나는 소티라서.";
+        let chosen = "나는 소띠라서.";
+        let ended = || {
+            let mut desk = Desk::new(prose());
+            desk.say(0, said, 1000);
+            desk.tidying.doubt(true);
+            desk.follow(END, 1400);
+            desk.follow(END, 1401);
+            assert_eq!(desk.choices.len(), 1, "{:?}", desk.asks);
+            let number = desk.choices[0].0;
+            (desk, number)
+        };
+        let (mut desk, number) = ended();
+        desk.reply(number, chosen, 1700);
+        assert_eq!(desk.shown(), (chosen, ""));
+        // 답이 늦었다.
+        let (mut desk, number) = ended();
+        desk.follow(END, 1401 + CHOOSING);
+        assert_eq!(desk.stops, 1);
+        desk.reply(number, chosen, 1402 + CHOOSING);
+        assert_eq!(desk.shown(), (said, ""));
+        // 이어서 글자를 쳤다.
+        let (mut desk, number) = ended();
+        let edits = desk.typing.hand("네", true);
+        desk.apply(edits);
+        desk.reply(number, chosen, 1700);
+        assert!(desk.shown().0.starts_with(said));
+        desk.follow(END, 1800);
+        assert_eq!(desk.choices.len(), 1);
+        // 다시 말하기 시작했다.
+        let (mut desk, number) = ended();
+        desk.follow(ON, 1600);
+        desk.reply(number, chosen, 1700);
+        assert_eq!(desk.shown(), (said, ""));
     }
 
     #[test]

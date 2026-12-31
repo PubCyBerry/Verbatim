@@ -67,6 +67,11 @@ impl Arranging {
         Self { said: typing.said(), told: Some(told), ..Self::new(number, text, typing, now) }
     }
 
+    /// 말한 글을 정리한 뒤 `until`까지, 잘못 들은 낱말을 바꾸게 한 것.
+    pub fn choosing(number: u64, text: String, typing: &Typing, until: u64) -> Self {
+        Self { until, ..Self::new(number, text, typing, until) }
+    }
+
     /// 확정한 뒤로 손대지 않아 정리한 글로 바꿔도 되는지 여부. [`Typing::said`]는 넣지 않은 마침표까지 붙이므로, 그 마침표를 손으로 친 것을 알 수
     /// 없다.
     pub fn stands(&self, typing: &Typing) -> bool {

@@ -3,6 +3,7 @@
 //! 모델을 열고 닫는 일은 스레드 하나가 순서대로 한다. 나머지는 요청한 스레드에서 바로 끝나거나 따로 스레드를 만든다.
 
 mod again;
+mod choosing;
 mod compare;
 mod dividing;
 mod ending;
