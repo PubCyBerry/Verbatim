@@ -115,6 +115,29 @@ fn a_dictation_that_goes_on_after_the_keyboard_is_still_the_same_one() {
 }
 
 #[test]
+fn a_word_said_and_typed_again_in_one_field_counts_once() {
+    let spoken = |id| Way::Spoken(Source::Keyboard, id);
+    for typed_first in [false, true] {
+        let mut user = User::default();
+        let mut ways = [spoken(1), Way::Typed];
+        if typed_first {
+            ways.reverse();
+        }
+        for way in ways {
+            assert!(!user.counts.learn(&key(), way, "안경집", "", true), "{way:?}");
+        }
+        // 조사만 바꾸어 다시 쳐도 조사를 뗀 말은 같다.
+        assert!(!user.counts.learn(&key(), Way::Typed, "안경집에서", "", true));
+        assert!(user.words().is_empty());
+        user.counts.leave();
+        assert!(user.write("안경집", ""));
+    }
+    // 앱에서 말한 것은 입력란과 상관이 없다.
+    let mut user = User::said("안경집", 1);
+    assert!(user.write("안경집", ""));
+}
+
+#[test]
 fn an_unlisted_latin_word_is_kept_from_the_third_time() {
     let mut user = User::default();
     assert!(!user.write("correcthorse", "") && !user.write("correcthorse", ""));
