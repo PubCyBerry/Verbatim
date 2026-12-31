@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn every_value_is_written_in_every_language() {
         type Said = (&'static [&'static str], fn() -> String);
-        let all: [Said; 40] = [
+        let all: [Said; 64] = [
             (&["1.5"], || common::decimal_seconds(1.5)),
             (&["7"], || common::seconds(7)),
             (&["7"], || common::minutes(7)),
@@ -297,6 +297,30 @@ mod tests {
             (&["7:05"], || records::written_until("7:05")),
             (&["X"], || records::play("X")),
             (&["X"], || records::forget("X")),
+            (&["X"], || sheets::trim_title("X")),
+            (&["X"], || sheets::trim_text("X")),
+            (&["X"], || sheets::delete_model_title("X")),
+            (&["X"], || sheets::about("X")),
+            (&["X"], || sheets::fixed_together("X")),
+            (&["X"], || sheets::always_change("X")),
+            (&["X"], || sheets::merged_into("X")),
+            (&["X"], || sheets::merge_with_whom("X")),
+            (&["X"], || sheets::all_of("X")),
+            (&["X"], || sheets::changed_to("X")),
+            (&["X"], || sheets::now_of("X")),
+            (&["X", "Y"], || sheets::trim_note("X", "Y")),
+            (&["X", "Y", "W"], || sheets::again_note("X", "Y", "W")),
+            (&["X", "Y", "Z", "W"], || sheets::again_note_timed("X", "Y", "Z", "W")),
+            (&["3", "7"], || sheets::pick_right(3, 7)),
+            (&["0.42"], || sheets::spent(0.42)),
+            (&["X", "1.5"], || sheets::word_at("X", "1.5")),
+            (&["7"], || sheets::places(7)),
+            (&["7"], || sheets::fix_places(7)),
+            (&["7"], || sheets::paragraphs(7)),
+            (&["7"], || sheets::fixed_more(7)),
+            (&["7"], || sheets::fixed_places(7)),
+            (&["7"], || sheets::speakers_now(7)),
+            (&["7"], || sheets::places_changed(7)),
         ];
         for (values, say) in all {
             for locale in Locale::ALL {

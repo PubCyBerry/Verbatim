@@ -5,7 +5,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
-    say::{attach, common, josa},
+    say::{self, terms},
     settings::Change,
 };
 
@@ -44,56 +44,89 @@ impl Confirm {
     /// 묻는 창이 아니면 받아쓴 글을 버릴지 묻는다.
     pub fn new(window: Window, data: &Data) -> Self {
         let (title, text, action, command) = match window {
-            Window::Ended => {
-                ("녹음을 끝낼까요?".to_owned(), data.stops_note().unwrap_or_default(), "끝내기", Command::Stop)
-            }
+            Window::Ended => (
+                say::common::ask_to_stop().to_owned(),
+                data.stops_note().unwrap_or_default(),
+                say::sheets::finish(),
+                Command::Stop,
+            ),
             Window::Trim(record) => {
-                let cut = data.cut(record).map(|(from, long)| (from, attach(&long, "을")));
-                let (from, long) = cut.unwrap_or_else(|| (String::new(), "뒷부분을".to_owned()));
-                let text = if from.is_empty() { from } else { format!("{from} 뒤의 글과 녹음입니다") };
-                (format!("{long} 지울까요?"), text, "지우기", Command::TrimRecord(record))
+                let (title, text) = match data.cut(record) {
+                    Some((from, long)) => (say::sheets::trim_title(&long), say::sheets::trim_text(&from)),
+                    None => (say::sheets::trim_rest_title().to_owned(), String::new()),
+                };
+                (title, text, terms::delete(), Command::TrimRecord(record))
             }
             Window::ClearRecords => (
-                "기록을 모두 지울까요?".to_owned(),
-                "받아쓴 글과 녹음, 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
-                "모두 지우기",
+                say::sheets::clear_title().to_owned(),
+                say::sheets::clear_text().to_owned(),
+                say::settings::delete_all(),
                 Command::ClearRecords,
             ),
             Window::ForgetWords => (
-                "배운 낱말을 지울까요?".to_owned(),
-                "키보드가 제안하려고 배운 낱말과 사전의 배운 말을 모두 지웁니다. 되돌릴 수 없습니다.".to_owned(),
-                "지우기",
+                say::common::delete_learned_title().to_owned(),
+                say::sheets::forget_text().to_owned(),
+                terms::delete(),
                 Command::ForgetWords,
             ),
             Window::Shorten(keep) => {
                 let (title, text) =
-                    data.asking(keep).unwrap_or_else(|| ("지난 기록을 지울까요?".to_owned(), String::new()));
-                (title, text, "지우기", Command::Change(Change::Keep(keep)))
+                    data.asking(keep).unwrap_or_else(|| (say::common::delete_older_title().to_owned(), String::new()));
+                (title, text, terms::delete(), Command::Change(Change::Keep(keep)))
             }
             Window::AllowImages => (
-                "스크린샷을 클립보드에 넣을까요?".to_owned(),
-                common::ask_for_images().to_owned(),
-                "허용하기",
+                say::sheets::images_title().to_owned(),
+                say::common::ask_for_images().to_owned(),
+                say::sheets::allow(),
                 Command::AllowImages,
             ),
             Window::DeleteModel(model) => {
                 let text = data.state.delete_note(model);
-                let title = model.title();
-                // "Q4_K_M"은 통째로 읽는 소리를 모르므로 마지막 조각만 본다.
-                let tail = title.rsplit([' ', '_']).next().unwrap_or(&title);
-                (format!("{title}{} 지울까요?", josa(tail, "을")), text, "지우기", Command::Delete(model))
+                (say::sheets::delete_model_title(&model.title()), text, terms::delete(), Command::Delete(model))
             }
             Window::DeleteNpu(model) => {
                 let text = data.state.delete_npu_note(model);
-                ("NPU용 encoder를 지울까요?".to_owned(), text, "지우기", Command::DeleteNpu(model))
+                (say::sheets::delete_npu_title().to_owned(), text, terms::delete(), Command::DeleteNpu(model))
             }
             _ => {
-                let (title, text) = data.state.discarding(&data.segments).unwrap_or(("받아쓴 글을 버릴까요?", ""));
-                (title.to_owned(), text.to_owned(), "버리기", Command::Discard)
+                let (title, text) = data.state.discarding(&data.segments).unwrap_or((say::sheets::discard_title(), ""));
+                (title.to_owned(), text.to_owned(), terms::discard(), Command::Discard)
             }
         };
         let discards = command == Command::Discard && data.state.recording;
         Self { title, text, action, command, agreed: false, discards }
+    }
+}
+
+/// 어느 폭에서의 창의 크기와, 버튼 둘의 폭과 창의 위에서 잰 자리.
+struct Card {
+    width: f32,
+    height: f32,
+    title: Words,
+    text: Option<Words>,
+    widths: [f32; 2],
+    tops: [f32; 2],
+}
+
+impl Card {
+    fn new(asked: &Confirm, width: f32, cancel: &Button, confirm: &Button, room: &mut Room) -> Self {
+        let (pad, gap) = (room.dp(PAD), room.dp(S2));
+        let inner = width - pad * 2.0;
+        let title = Words::new(&asked.title, HEAD, inner, room);
+        let text = (!asked.text.is_empty()).then(|| Words::new(&asked.text, LABEL, inner, room));
+        let top = pad + title.height() + text.as_ref().map_or(0.0, |text| gap + text.height()) + room.dp(S6);
+        let ((least, tall), wide) = (cancel.size(room), confirm.size(room).0);
+        let half = ((inner - gap) / 2.0).floor();
+        // 똑같이 나누면 글이 잘리면 글에 맞춰 나누고, 그래도 들어가지 않으면 위아래로 놓는다.
+        let (widths, below, high) = if least.max(wide) <= half {
+            ([half, half], 0.0, tall)
+        } else if least + gap + wide <= inner {
+            ([inner - gap - wide, wide], 0.0, tall)
+        } else {
+            ([inner, inner], cancel.height(inner, room) + gap, confirm.height(inner, room))
+        };
+        let height = top + below + high + room.dp(PAD_BELOW);
+        Self { width, height, title, text, widths, tops: [top, top + below] }
     }
 }
 
@@ -103,49 +136,59 @@ impl Page for Confirm {
         if let Some(note) = data.stops_note().filter(|_| self.command == Command::Stop) {
             self.text = note;
         }
-        let width = room.dp(WIDEST).min(room.width - room.dp(LEFT_OVER) * 2.0);
-        let (pad, gap) = (room.dp(PAD), room.dp(S2));
-        let inner = width - pad * 2.0;
-        let title = Words::new(&self.title, HEAD, inner, room);
-        let text = (!self.text.is_empty()).then(|| Words::new(&self.text, LABEL, inner, room));
-        let refusal = if self.command == Command::Stop { "계속" } else { "취소" };
+        let refusal = if self.command == Command::Stop { say::sheets::keep_recording() } else { terms::cancel() };
         let cancel = Button::new(Id::one("cancel"), refusal, Act::Back);
         let confirm = Button::new(Id::one("confirm"), self.action, Act::Own("confirm", 0)).kind(Kind::Primary);
-        let words = title.height() + text.as_ref().map_or(0.0, |text| gap + text.height());
-        let ((cancel_width, tall), confirm_width) = (cancel.size(room), confirm.size(room).0);
-        let half = ((inner - gap) / 2.0).floor();
-        // 똑같이 나누면 글이 잘리면 글에 맞춰 나누고, 그래도 들어가지 않으면 위아래로 놓는다.
-        let (cancel_width, confirm_width, buttons_height) = if cancel_width.max(confirm_width) <= half {
-            (half, half, tall)
-        } else if cancel_width + gap + confirm_width <= inner {
-            (inner - gap - confirm_width, confirm_width, tall)
-        } else {
-            (inner, inner, tall * 2.0 + gap)
-        };
-        let height = pad + words + room.dp(S6) + buttons_height + room.dp(PAD_BELOW);
+        let [above, right, below, left] = room.insets;
+        let beside = room.dp(LEFT_OVER).max(left).max(right) * 2.0;
+        let mut card = Card::new(self, room.dp(WIDEST).min(room.width - beside), &cancel, &confirm, room);
+        // 가로 화면에서 글자를 키우면 버튼이 화면 아래로 나간다. 넓혀서 줄을 줄인다.
+        if card.height > room.height - above - below {
+            card = Card::new(self, room.width - beside, &cancel, &confirm, room);
+        }
+        // 그래도 넘치면 버튼은 화면 안에 두고 글만 밀어서 읽게 한다.
+        let hidden = (card.height - (room.height - above - below)).max(0.0);
+        card.height -= hidden;
+        card.tops = card.tops.map(|top| top - hidden);
+        let Card { width, height, title, text, .. } = card;
+        let (pad, gap, inner) = (room.dp(PAD), room.dp(S2), width - room.dp(PAD) * 2.0);
+        let middle = above + (room.height - above - below - height) / 2.0;
         let corner = (((room.width - width) / 2.0).round(), ((room.height - height) / 2.0).round().max(0.0));
+        let corner = (corner.0, if hidden > 0.0 { middle } else { corner.1 });
 
         let (radius, colors) = (room.dp(RADIUS), room.colors);
+        let back = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, width, height), radius, colors.raised));
+        let back = Item::new(CARD, Rect::new(corner.0, corner.1, width, height), back);
         let look = Look::paint(|painter| {
-            painter.fill(Rect::new(0.0, 0.0, width, height), radius, colors.raised);
-            title.draw(painter, (pad, pad), inner, Side::Start, colors.ink);
+            title.draw(painter, (0.0, 0.0), inner, Side::Start, colors.ink);
             if let Some(text) = &text {
-                text.draw(painter, (pad, pad + title.height() + gap), inner, Side::Start, colors.ink_2);
+                text.draw(painter, (0.0, title.height() + gap), inner, Side::Start, colors.ink_2);
             }
         });
         let said = if self.text.is_empty() { self.title.clone() } else { format!("{} {}", self.title, self.text) };
-        let card = Item::new(CARD, Rect::new(corner.0, corner.1, width, height), look);
-        let card = Item { solid: true, ..card.node(Role::Text, said) };
-        let (left, buttons) = (corner.0 + pad, corner.1 + pad + words + room.dp(S6));
+        let tall = title.height() + text.as_ref().map_or(0.0, |text| gap + text.height());
+        let words = Item::new(Id::one("words"), Rect::new(corner.0 + pad, corner.1 + pad, inner, tall), look);
+        let words = Item { pinned: hidden == 0.0, ..words.node(Role::Text, said) };
+        let left = corner.0 + pad;
+        let [cancel_top, confirm_top] = card.tops.map(|top| corner.1 + top);
+        let [cancel_width, confirm_width] = card.widths;
         let mut items = vec![
-            card,
-            cancel.place((left, buttons), Some(cancel_width), room),
-            confirm.place((left + inner - confirm_width, buttons + buttons_height - tall), Some(confirm_width), room),
+            Item { solid: true, ..back.pinned() },
+            words,
+            cancel.place((left, cancel_top), Some(cancel_width), room).pinned(),
+            confirm.place((left + inner - confirm_width, confirm_top), Some(confirm_width), room).pinned(),
         ];
         items[0].enter = Enter::Pop((corner.0 + width / 2.0, corner.1 + height / 2.0));
-        items = items.into_iter().map(|item| item.pinned().on(CARD)).collect();
+        items = items.into_iter().map(|item| item.on(CARD)).collect();
         items.insert(0, scrim(room, 1.0));
-        Plan { items, height: room.height, name: self.title.clone(), ..Plan::default() }
+        let seen = Rect::new(corner.0, corner.1 + pad / 2.0, width, cancel_top - corner.1 - pad);
+        Plan {
+            items,
+            height: room.height + hidden,
+            clip: (hidden > 0.0).then_some(seen),
+            name: self.title.clone(),
+            ..Plan::default()
+        }
     }
 
     fn leaving(&self, data: &Data) -> Option<Command> {

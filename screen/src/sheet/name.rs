@@ -1,7 +1,13 @@
 //! 화자의 이름과, 그 화자가 사용자인지를 정하는 패널의 내용.
 
 use verbatim_core::tokens::S3;
-use verbatim_core::{ipc::Command, moves::Reach, record::speaker_name, speaker::Cast};
+use verbatim_core::{
+    ipc::Command,
+    moves::Reach,
+    record::speaker_name,
+    say::{self, terms},
+    speaker::Cast,
+};
 
 use super::Body;
 use crate::{
@@ -12,8 +18,6 @@ use crate::{
     stage::Time,
     widgets::{Button, Input, Kind, LABEL, Living, Row, Stack, flip},
 };
-
-const TITLE: &str = "화자의 이름";
 
 /// 줄의 번호. 합칠 화자의 줄은 그 화자의 번호를 쓰며, 0보다 크다.
 const OWN: u64 = 0;
@@ -54,7 +58,7 @@ impl Naming {
     fn join(&self, other: i32, name: &str) -> Vec<Act> {
         let record = self.record;
         let command = Command::MoveSpeaker { record, from: Some(self.speaker), to: Some(other), reach: Reach::All };
-        let text = format!("{name}의 글로 합쳤습니다");
+        let text = say::sheets::merged_into(name);
         let notice = Act::Notice { text, undo: Some(Command::UndoMoveSpeaker(record)) };
         vec![Act::Do(Order::Ask(command)), Act::Back, notice]
     }
@@ -68,9 +72,9 @@ impl Naming {
 impl Body for Naming {
     fn title(&self, data: &Data) -> String {
         if self.merging {
-            return format!("{}, 누구와 합칠까요?", speaker_name(data.source(self.record).1, self.speaker));
+            return say::sheets::merge_with_whom(&speaker_name(data.source(self.record).1, self.speaker));
         }
-        TITLE.to_owned()
+        say::sheets::speaker_name().to_owned()
     }
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
@@ -91,8 +95,14 @@ impl Body for Naming {
         let avatar = Avatar::new(self.speaker, shown, &speakers, room);
         let (size, hint) = (Avatar::size(room), speaker_name(&[], self.speaker));
         let left = size + room.dp(S3);
-        let input =
-            Input { name: "이름", hint: &hint, value: &self.draft, keys: Keys::Done, opens: false, private: false };
+        let input = Input {
+            name: say::sheets::name(),
+            hint: &hint,
+            value: &self.draft,
+            keys: Keys::Done,
+            opens: false,
+            private: false,
+        };
         let input = input.place(Id::one("name"), 0, (left, stack.y, width - left), room);
         let height = input[0].rect.h.max(size);
         let look = Look::paint(|painter| avatar.draw(painter, (0.0, 0.0)));
@@ -104,24 +114,24 @@ impl Body for Naming {
         if self.twin.is_some() {
             // 이름이 같은 다른 사람일 수도 있다.
             stack.space(8.0, room);
-            stack.words(Id::one("twin"), "이 이름을 쓰는 화자가 이미 있습니다", LABEL, room.colors.ink_2, room);
+            stack.words(Id::one("twin"), say::sheets::name_taken(), LABEL, room.colors.ink_2, room);
             stack.space(16.0, room);
-            let join = Button::new(Id::one("join"), "한 사람으로 합치기", Act::Own("join", 0));
+            let join = Button::new(Id::one("join"), say::sheets::merge_into_one(), Act::Own("join", 0));
             stack.button(join.kind(Kind::Primary), room);
             stack.space(8.0, room);
-            stack.button(Button::new(Id::one("save"), "이름만 붙이기", Act::Own("save", 0)), room);
+            stack.button(Button::new(Id::one("save"), say::sheets::only_name(), Act::Own("save", 0)), room);
             return (stack.items, stack.y);
         }
         // 화자가 한 명이면 말풍선이 아니라 글로 보이고, 합칠 사람도 없다.
         if speakers.len() > 1 && speakers.contains(&self.speaker) {
             let own = data.me(self.record) == Some(self.speaker);
-            let own = Row::new(OWN, "나로 표시").detail("내 말은 오른쪽에 둡니다").switch(own);
-            let merge = Row::new(MERGE, "다른 화자와 합치기").opens(Act::Own("merge", 0));
+            let own = Row::new(OWN, say::sheets::mark_as_me()).detail(say::sheets::mark_as_me_note()).switch(own);
+            let merge = Row::new(MERGE, say::sheets::merge()).opens(Act::Own("merge", 0));
             stack.space(16.0, room);
             stack.block(vec![own, merge], &mut self.living, room);
         }
         stack.space(16.0, room);
-        stack.button(Button::new(Id::one("save"), "저장", Act::Own("save", 0)).kind(Kind::Primary), room);
+        stack.button(Button::new(Id::one("save"), terms::save(), Act::Own("save", 0)).kind(Kind::Primary), room);
         (stack.items, stack.y)
     }
 

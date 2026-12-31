@@ -206,7 +206,7 @@ words! {
     learn_fixes { ko: "고친 낱말 배우기", en: "Learn from corrections", ja: "直した単語を学習", zh: "学习更正的词语" }
     learn_fixes_note {
         ko: "받아쓴 낱말을 자판으로 두 번 고치면 다음부터 그렇게 적습니다",
-        en: "Correct a dictated word twice with the keys to have it written that way",
+        en: "When you correct a dictated word twice by typing, it's written that way from then on",
         ja: "音声入力した単語をキーで2回直すと、次からそのように書きます",
         zh: "用按键将听写的词语更正两次后，以后就会这样写",
     }

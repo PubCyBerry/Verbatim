@@ -8,6 +8,7 @@ use verbatim_core::{
     paint::{Color, Icon, Rect},
     prose::{self, Paragraph},
     record::speaker_name,
+    say::{self, terms},
     speaker::Cast,
 };
 
@@ -20,9 +21,6 @@ use crate::{
     stage::Time,
     widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words, starting},
 };
-
-/// 새로 만들 화자를 부르는 말.
-const NEW: &str = "새 화자";
 
 /// 바꿀 글이 있는 곳.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +89,9 @@ impl Moving {
         let many = |count: usize| (count > 1).then_some(count);
 
         let (reach, name) = if inside {
-            (Reach::Part { segment, run }, "이 부분만")
+            (Reach::Part { segment, run }, say::sheets::only_part())
         } else {
-            (Reach::Paragraph { segment, run }, "이 문단만")
+            (Reach::Paragraph { segment, run }, say::sheets::only_paragraph())
         };
         let mut choices = vec![Choice { reach, name: name.to_owned(), count: None }];
         // 새 화자로 모두 바꾸면 번호만 달라진다.
@@ -101,10 +99,10 @@ impl Moving {
         // 처음부터 바꾸는 것은 모두 바꾸는 것과 같다.
         let same = whole && onward == all && first;
         if !same && (onward > 1 || inside && !last) {
-            choices.push(Choice { reach: ahead, name: "여기부터 끝까지".to_owned(), count: many(onward) });
+            choices.push(Choice { reach: ahead, name: say::sheets::onward().to_owned(), count: many(onward) });
         }
         if let Some(from) = self.from.filter(|_| whole) {
-            let name = format!("{}의 글 모두", speaker_name(names, from));
+            let name = say::sheets::all_of(&speaker_name(names, from));
             // 글이 이것뿐이어도 묻는다. 모두 바꾸면 앞으로 이어 말할 글도 바뀐다.
             choices.push(Choice { reach: Reach::All, name, count: many(all) });
         }
@@ -113,8 +111,8 @@ impl Moving {
 
     fn send(&self, to: Option<i32>, reach: Reach, data: &Data) -> Vec<Act> {
         let (record, from) = (self.record, self.from);
-        let name = to.map_or_else(|| NEW.to_owned(), |to| speaker_name(data.source(record).1, to));
-        let text = format!("{name}의 글로 바꿨습니다");
+        let name = to.map_or_else(|| terms::new_speaker().to_owned(), |to| speaker_name(data.source(record).1, to));
+        let text = say::sheets::changed_to(&name);
         vec![
             Act::Do(Order::Feel(Haptic::Tick)),
             Act::Do(Order::Ask(Command::MoveSpeaker { record, from, to, reach })),
@@ -126,7 +124,7 @@ impl Moving {
 
 impl Body for Moving {
     fn title(&self, _: &Data) -> String {
-        if self.to.is_some() { "어디까지 바꿀까요?" } else { "누구의 말인가요?" }.to_owned()
+        if self.to.is_some() { say::sheets::how_far() } else { say::sheets::whose() }.to_owned()
     }
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
@@ -134,11 +132,12 @@ impl Body for Moving {
         let cast = Cast::of(segments);
         let mut stack = Stack::within(width);
         let ink = room.colors.ink_2;
-        let name =
-            |speaker: Option<i32>| speaker.map_or_else(|| NEW.to_owned(), |speaker| speaker_name(names, speaker));
+        let name = |speaker: Option<i32>| {
+            speaker.map_or_else(|| terms::new_speaker().to_owned(), |speaker| speaker_name(names, speaker))
+        };
         let Some(to) = self.to else {
             if let Some(from) = self.from {
-                let text = format!("지금은 {}", speaker_name(names, from));
+                let text = say::sheets::now_of(&speaker_name(names, from));
                 stack.words(Id::one("now"), &text, LABEL, ink, room);
             }
             stack.space(8.0, room);
@@ -157,7 +156,7 @@ impl Body for Moving {
             let line = Line {
                 id: Id::one("new"),
                 mark: Mark::Plus,
-                name: NEW.to_owned(),
+                name: terms::new_speaker().to_owned(),
                 value: String::new(),
                 lined: false,
                 act: Act::Own("who", 0),
@@ -168,7 +167,7 @@ impl Body for Moving {
 
         let text = match self.from {
             Some(from) => format!("{} → {}", speaker_name(names, from), name(to)),
-            None => format!("{NEW}의 글로 바꾸기"),
+            None => say::sheets::change_to_new().to_owned(),
         };
         stack.words(Id::one("change"), &text, LABEL, ink, room);
         stack.space(8.0, room);
@@ -178,7 +177,7 @@ impl Body for Moving {
                 id: Id("reach", i as u64),
                 mark: Mark::None,
                 name: name.clone(),
-                value: count.map(|count| format!("{count}문단")).unwrap_or_default(),
+                value: count.map(say::sheets::paragraphs).unwrap_or_default(),
                 lined: i < last,
                 act: Act::Own("reach", i as u64),
             };

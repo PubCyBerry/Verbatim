@@ -6,6 +6,7 @@ use verbatim_core::{
     fmt,
     haptic::Haptic,
     ipc::Command,
+    say::{self, terms},
     state::State,
 };
 
@@ -20,8 +21,6 @@ use crate::{
 
 /// 모델의 전사 시간을 잰 Galaxy S25의 칩. [`State::npu`]에 이 글이 있다.
 const MEASURED_ON: &str = "SoC 69";
-
-const KEPT: &str = "새 기록을 만들고 지금 기록은 그대로 둡니다.";
 
 pub struct Again {
     record: u64,
@@ -48,7 +47,7 @@ pub fn possible(record: u64, data: &Data) -> bool {
 /// 어느 모델로 다시 받아쓸지 묻는다. 받아쓰고 있는 파일이 있으면 앱이 거절하므로 먼저 알린다.
 pub fn ask(record: u64, data: &Data) -> Vec<Act> {
     vec![match data.state.importing {
-        Some(_) => Act::Notice { text: "이미 받아쓰고 있는 파일이 있습니다".to_owned(), undo: None },
+        Some(_) => Act::Notice { text: say::sheets::already_writing().to_owned(), undo: None },
         None => Act::Show(Window::Again(record)),
     }]
 }
@@ -72,19 +71,22 @@ pub fn about(state: &State, model: Model, length_ms: u64) -> Option<String> {
     let device = state.ready().filter(|ready| ready.model == model).map_or(Device::Cpu, |ready| ready.device);
     let each = f64::from(model.seconds_per_minute?.on(device));
     let minutes = (length_ms as f64 / 60_000.0 * each / 60.0).ceil().max(1.0);
-    Some(format!("약 {}", fmt::duration(minutes as u64 * 60_000)))
+    Some(fmt::duration(minutes as u64 * 60_000))
 }
 
 /// 모델이 하나뿐일 때 적는 글.
 fn note(model: Model, length: u64, data: &Data) -> String {
-    let took = about(&data.state, model, length).map_or(String::new(), |time| format!(" {time} 걸립니다."));
-    format!("{}로 {} 길이의 녹음을 처음부터 받아씁니다.{took} {KEPT}", model.label(), fmt::duration(length))
+    let (long, after) = (fmt::duration(length), say::sheets::again_kept());
+    match about(&data.state, model, length) {
+        Some(time) => say::sheets::again_note_timed(model.label(), &long, &time, after),
+        None => say::sheets::again_note(model.label(), &long, after),
+    }
 }
 
 impl Body for Again {
     fn title(&self, data: &Data) -> String {
         let one = models(&data.state).len() < 2;
-        if one { "녹음으로 다시 받아쓸까요?" } else { "어느 모델로 녹음을 다시 받아쓸까요?" }.to_owned()
+        if one { say::sheets::again_title() } else { say::sheets::again_by_which() }.to_owned()
     }
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
@@ -98,8 +100,12 @@ impl Body for Again {
         }
         for (i, &model) in models.iter().enumerate() {
             let (id, act) = (Id("choice", i as u64), Act::Own("choose", i as u64));
-            let mark = (written == Some(model)).then(|| "지금 기록을 받아쓴 모델".to_owned());
-            let facts: Vec<_> = about(&data.state, model, length).into_iter().chain(mark).collect();
+            let mark = (written == Some(model)).then(|| say::sheets::used_here().to_owned());
+            let facts: Vec<_> = about(&data.state, model, length)
+                .map(|time| say::sheets::about(&time))
+                .into_iter()
+                .chain(mark)
+                .collect();
             let place = (0.0, stack.y, width);
             let item = choice(
                 id,
@@ -115,13 +121,13 @@ impl Body for Again {
             stack.items.push(item);
         }
         stack.space(8.0, room);
-        stack.words(Id::one("kept"), KEPT, CAPTION, room.colors.ink_2, room);
+        stack.words(Id::one("kept"), say::sheets::again_kept(), CAPTION, room.colors.ink_2, room);
         (stack.items, stack.y)
     }
 
     fn foot(&mut self, width: f32, room: &mut Room) -> Option<(Vec<Item>, f32)> {
-        let start = Button::new(Id::one("again"), "다시 받아쓰기", Act::Own("again", 0)).kind(Kind::Primary);
-        let height = start.size(room).1;
+        let start = Button::new(Id::one("again"), terms::transcribe_again(), Act::Own("again", 0)).kind(Kind::Primary);
+        let height = start.height(width, room);
         Some((vec![start.place((0.0, 0.0), Some(width), room)], height))
     }
 
