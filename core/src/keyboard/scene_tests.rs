@@ -2594,6 +2594,67 @@ fn an_answer_floats_beside_the_ring_until_it_is_read() {
     }
 }
 
+/// 휴대폰, 접는 휴대폰, 태블릿, 나눈 화면. 폭과 높이(dp)다.
+const SCREENS: [(f32, f32); 10] = [
+    (320.0, 640.0),
+    (360.0, 780.0),
+    (412.0, 915.0),
+    (640.0, 1024.0),
+    (673.0, 841.0),
+    (800.0, 1280.0),
+    (1024.0, 640.0),
+    (1280.0, 800.0),
+    (1400.0, 876.0),
+    (650.0, 824.0),
+];
+
+#[test]
+fn the_ring_reaches_every_edge_of_any_screen() {
+    for (width, screen) in SCREENS {
+        for (grip, edge) in [(Grip::Left, 0.0), (Grip::Right, width)] {
+            let mut scene = gripped(grip, true);
+            scene.resize(Shape { width, screen, ..SHAPE });
+            scene.nodes(0);
+            let ring = scene.footprint(4000).expect("it floats")[0];
+            scene.nodes(4000);
+            let disc = scene.fan().disc();
+            let gap = (edge - if grip == Grip::Left { disc.x } else { disc.x + disc.w }).abs();
+            assert!(gap <= 6.0, "{width}x{screen} {grip:?}: {gap}");
+            // 가장 높이 올리면 상태 막대의 바로 아래까지 간다.
+            let gestures = Gestures { height: 2000, ..scene.keys().gestures() };
+            scene.set_gestures(gestures, 4000);
+            let high = scene.footprint(8000).unwrap()[0];
+            let top = high.y + screen - scene.height();
+            assert!((38.0..60.0).contains(&top), "{width}x{screen} {grip:?}: {top}");
+            assert!(high.y < ring.y && high.y >= -scene.headroom() && scene.height() + scene.headroom() <= screen);
+            // 거기에서도 파형과 고친 글이 화면 안에 있다.
+            scene.nodes(8000);
+            for rect in [scene.wave_pill(), scene.status_room()] {
+                assert!(rect.x >= 0.0 && rect.x + rect.w <= width && rect.w > 60.0, "{width}: {rect:?}");
+                assert!(rect.y >= -scene.headroom() && rect.y + rect.h <= scene.height(), "{width}: {rect:?}");
+            }
+        }
+        // 가운데에서 맨 위에 두면 알리는 글은 고리의 아래에 있다.
+        let mut scene = gripped(Grip::Off, true);
+        scene.resize(Shape { width, screen, ..SHAPE });
+        scene.set_gestures(Gestures { grip: Grip::Off, height: 2000, ..Gestures::default() }, 0);
+        scene.nodes(0);
+        let ring = scene.footprint(4000).unwrap()[0];
+        scene.nodes(4000);
+        assert!(scene.status_room().y >= ring.y + ring.h, "{width}x{screen}");
+    }
+}
+
+#[test]
+fn the_ring_stays_inside_the_window_the_system_gives() {
+    let mut scene = gripped(Grip::Right, true);
+    scene.set_room(Some(600.0));
+    scene.resize(SHAPE);
+    scene.set_gestures(Gestures { grip: Grip::Right, height: 2000, ..Gestures::default() }, 0);
+    assert!(scene.height() + scene.headroom() <= 600.0);
+    assert!(scene.footprint(4000).unwrap()[0].y >= -scene.headroom());
+}
+
 #[test]
 fn a_space_is_typed_from_the_ring() {
     for grip in [Grip::Off, Grip::Left, Grip::Right] {
