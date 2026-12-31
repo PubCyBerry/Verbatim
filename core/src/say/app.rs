@@ -115,19 +115,19 @@ words! {
     // GPU. PC에만 있다.
     gpu_crashed {
         ko: "GPU로 실행하던 중 앱이 종료되어 CPU로 받아씁니다",
-        en: "The app closed while using the GPU, so it will use the CPU",
+        en: "The app closed unexpectedly while using the GPU, so the model will use the CPU",
         ja: "GPUで実行している間にアプリが終了したため、CPUで文字にします",
         zh: "使用 GPU 运行时应用意外退出，因此改用 CPU 转写",
     }
     gpu_wrong {
         ko: "GPU가 올바른 결과를 내지 못해 CPU로 받아씁니다",
-        en: "The GPU gave wrong results, so the app will use the CPU",
+        en: "The GPU gave wrong results, so the model uses the CPU",
         ja: "GPUが正しい結果を出せなかったため、CPUで文字にします",
         zh: "GPU 的结果不正确，因此改用 CPU 转写",
     }
     gpu_failed {
         ko: "GPU로 모델을 열지 못해 CPU로 받아씁니다",
-        en: "The model didn't load on the GPU, so the app will use the CPU",
+        en: "The GPU failed, so the model uses the CPU",
         ja: "GPUでモデルを開けなかったため、CPUで文字にします",
         zh: "无法用 GPU 打开模型，因此改用 CPU 转写",
     }

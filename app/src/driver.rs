@@ -23,6 +23,8 @@ pub enum DriverCall {
     /// NPU에 올린 모델의 그래프를 처음 실행한다. 수는 그래프를 구별하는 번호다. 그래프마다 따로 세지 않으면, 다른 그래프가
     /// 끝났을 때 멈춘 그래프의 횟수까지 지워진다.
     FirstRun(String, u32),
+    /// PC의 GPU를 찾고, 그 가운데 하나를 고른다. GPU마다 장치를 연다.
+    FindGpu,
     /// 모델을 PC의 GPU에 올리고 확인한다. 드라이버의 버전이 다르면 다른 일로 본다.
     Gpu { model: String, gpu: String, driver: String },
 }

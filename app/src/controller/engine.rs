@@ -122,6 +122,10 @@ impl Controller {
                 self.prefs.block_npu(true);
                 self.view.notice(say::app::npu_search_crashed());
             }
+            DriverCall::FindGpu => {
+                self.gpus.checks.go_blind();
+                self.view.notice(say::app::gpu_crashed());
+            }
             DriverCall::Gpu { model, gpu, driver } => {
                 let Some(model) = Model::by_id(&model) else { return };
                 self.block_gpu(model, gpu, driver);

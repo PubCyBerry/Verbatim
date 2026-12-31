@@ -22,6 +22,9 @@ const MOST_LOSSES: u32 = 3;
 struct Kept {
     /// 확인한 앱의 버전. 다른 버전의 결과는 버린다. 계산하는 코드가 바뀌었을 수 있다.
     app_version: String,
+    /// GPU를 찾던 중 앱이 되풀이해 종료되어 찾지 않는지 여부.
+    #[serde(default)]
+    blind: bool,
     entries: Vec<Entry>,
 }
 
@@ -32,6 +35,9 @@ struct Entry {
     driver: String,
     /// 확인을 통과했는지 여부. 확인하지 않았으면 `None`.
     passed: Option<bool>,
+    /// 이 GPU를 쓰던 중 앱이 되풀이해 종료되었는지 여부. 드라이버의 버전을 몰라도 다시 해 보지 않는다.
+    #[serde(default)]
+    crashed: bool,
     /// 이 GPU를 쓰지 못한다고 사용자에게 알렸는지 여부.
     told: bool,
     /// 앱을 켠 뒤 받아쓰는 도중에 실패한 횟수.
@@ -63,7 +69,30 @@ impl GpuChecks {
     /// 이 GPU로 이 모델을 열지 않아야 하는지 여부.
     pub fn failed(&self, model: Model, gpu: &Gpu) -> bool {
         let entry = self.entry(model, gpu);
-        entry.passed == Some(false) || entry.losses >= MOST_LOSSES
+        entry.crashed || entry.passed == Some(false) || entry.losses >= MOST_LOSSES
+    }
+
+    pub fn is_blind(&self) -> bool {
+        self.kept.lock().unwrap().blind
+    }
+
+    /// 다음 버전의 앱을 켤 때까지 GPU를 찾지 않는다.
+    pub fn go_blind(&self) {
+        let mut kept = self.kept.lock().unwrap();
+        kept.blind = true;
+        self.save(&kept);
+    }
+
+    /// 이 드라이버나 다음 버전의 앱으로 바뀔 때까지 쓰지 않는다.
+    pub fn note_crash(&self, model: Model, gpu: &Gpu) {
+        self.change(model, gpu, |entry| entry.crashed = true);
+    }
+
+    /// 확인을 통과한 적이 있는 GPU로 다시 열었다. 나중에 쓰지 못하게 되면 그때 알린다.
+    pub fn note_open(&self, model: Model, gpu: &Gpu) {
+        if self.entry(model, gpu).told {
+            self.change(model, gpu, |entry| entry.told = false);
+        }
     }
 
     pub fn note(&self, model: Model, gpu: &Gpu, passed: bool) {
@@ -110,7 +139,11 @@ impl GpuChecks {
             kept.entries.len() - 1
         });
         change(&mut kept.entries[at]);
-        if let Err(e) = save(&self.path, &*kept) {
+        self.save(&kept);
+    }
+
+    fn save(&self, kept: &Kept) {
+        if let Err(e) = save(&self.path, kept) {
             error!("Verbatim", "could not note the GPU check: {e}");
         }
     }
@@ -162,6 +195,32 @@ mod tests {
             checks.note(MODEL, &gpu(""), passed);
             assert_eq!((checks.passed(MODEL, &gpu("")), checks.failed(MODEL, &gpu(""))), (passed, !passed));
         }
+    }
+
+    #[test]
+    fn a_gpu_that_ended_the_app_is_avoided_until_the_driver_or_the_app_changes() {
+        for driver in ["31.0", ""] {
+            let dir = tempdir().unwrap();
+            GpuChecks::open(dir.path(), "1").note_crash(MODEL, &gpu(driver));
+            let checks = GpuChecks::open(dir.path(), "1");
+            assert!(checks.failed(MODEL, &gpu(driver)) && !checks.failed(MODEL, &gpu("32.0")), "{driver}");
+            assert!(!GpuChecks::open(dir.path(), "2").failed(MODEL, &gpu(driver)));
+        }
+        let dir = tempdir().unwrap();
+        assert!(!GpuChecks::open(dir.path(), "1").is_blind());
+        GpuChecks::open(dir.path(), "1").go_blind();
+        assert!(GpuChecks::open(dir.path(), "1").is_blind());
+        assert!(!GpuChecks::open(dir.path(), "2").is_blind());
+    }
+
+    #[test]
+    fn a_gpu_that_opened_again_is_told_about_when_it_fails_later() {
+        let dir = tempdir().unwrap();
+        let (checks, gpu) = (GpuChecks::open(dir.path(), "1"), gpu("31.0"));
+        checks.note(MODEL, &gpu, true);
+        assert!(checks.first_notice(MODEL, &gpu) && !checks.first_notice(MODEL, &gpu));
+        checks.note_open(MODEL, &gpu);
+        assert!(checks.first_notice(MODEL, &gpu));
     }
 
     #[test]
