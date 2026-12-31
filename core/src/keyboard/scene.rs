@@ -16,7 +16,7 @@ use super::{
     draw::mix,
     fading::{Fades, Part},
     fan::Fan,
-    hand::Hands,
+    hand::{Hands, Seat},
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
 };
@@ -557,9 +557,9 @@ pub struct Scene {
     pub(super) roomy: Moving,
     /// 마이크 버튼을 마지막에 가운데에 두었는지 여부.
     centered: bool,
-    /// 치는 손을 알아내는 것과, 글을 치지 않을 때 마지막으로 알아낸 손.
+    /// 치는 손을 알아내는 것과, 그것으로 정한 버튼의 자리.
     hands: Hands,
-    held: Option<Side>,
+    seat: Seat,
     /// 마지막 손가락을 뗀 시각.
     lifted_at: u64,
     /// 버튼을 치는 손 쪽으로 모은 정도. -1이면 왼쪽, 1이면 오른쪽이다.
@@ -729,7 +729,7 @@ impl Scene {
             roomy: Moving::rest(0.0),
             centered: false,
             hands: Hands::default(),
-            held: None,
+            seat: Seat::default(),
             lifted_at: 0,
             lean: Cell::new(none),
             leaning: Cell::new(0.0),
@@ -1243,7 +1243,17 @@ impl Scene {
         };
         // 위아래로만 옮겼으면 옆의 자리를 고르는 방법은 그대로 둔다.
         let same = stays_aside && side == self.leans_to();
-        let grip = if same { gestures.grip } else { grip };
+        if !same && gestures.grip == Grip::Auto {
+            self.seat.place(match grip {
+                Grip::Left => Some(Side::Left),
+                Grip::Right => Some(Side::Right),
+                _ => None,
+            });
+            // 놓은 자리와 짝지을 손을 지금부터 새로 알아낸다.
+            self.hands.recall(None);
+        }
+        // 설정에서 한쪽을 골라 둔 때만 고른 값을 바꾼다.
+        let grip = if same || gestures.grip == Grip::Auto { gestures.grip } else { grip };
         let [lowest, highest] = self.clearances();
         let rest = throw(upward).clamp(lowest, highest);
         let height = match () {
@@ -1279,6 +1289,10 @@ impl Scene {
         if !card && (!calm || self.emojis_open() || self.low()) {
             return 0.0;
         }
+        // 나눈 판에는 마이크 버튼이 양쪽에 있어 위의 줄은 옮길 것이 없다. 음성 판의 고리는 하나이므로 옮긴다.
+        if self.paired() {
+            return 0.0;
+        }
         match self.toward().or(card.then_some(Side::Right)) {
             None => 0.0,
             Some(Side::Left) => -1.0,
@@ -1289,7 +1303,10 @@ impl Scene {
     /// 버튼을 맞출 손.
     pub(super) fn toward(&self) -> Option<Side> {
         match self.keys.gestures().grip {
-            Grip::Auto => self.held.filter(|_| !self.large()),
+            Grip::Auto => match self.seat.placed() {
+                Some(placed) => placed.side,
+                None => self.seat.hand().filter(|_| !self.large()),
+            },
             Grip::Left => Some(Side::Left),
             Grip::Right => Some(Side::Right),
             Grip::Off => None,
@@ -1312,29 +1329,29 @@ impl Scene {
         self.voice() && !self.grounded && !self.picking && !covered
     }
 
-    /// 앞서 알아낸 손. 새로 알아낼 때까지 그 손으로 쓰는 것으로 본다. 키보드가 열리기 전에 부르므로 버튼은 처음부터 그쪽에 있다.
-    pub fn recall_hand(&mut self, side: Option<Side>) {
-        self.hands.recall(side);
-        self.held = side;
+    /// 앞서 저장한 자리. 새로 알아낼 때까지 그 손으로 쓰는 것으로 본다. 키보드가 열리기 전에 부르므로 버튼은 처음부터 그쪽에 있다.
+    pub fn recall_seat(&mut self, seat: Seat) {
+        self.hands.recall(seat.hand());
+        self.seat = seat;
         self.lean.set(Moving::rest(self.leans_to()));
         self.dirty = true;
     }
 
-    /// 알아낸 손. 두 손으로 쓰거나 아직 모르면 `None`이다.
-    pub fn hand(&self) -> Option<Side> {
-        self.hands.side()
+    /// 저장할 자리.
+    pub fn seat(&self) -> Seat {
+        self.seat.follow(self.hands.side())
     }
 
     /// 손이 바뀌어 버튼을 옮길 시각. 글을 치는 동안에는 옮기지 않는다. 음성 판에는 치던 자판이 보이지 않으므로 옮겨도 된다.
     fn hand_moves(&self) -> Option<u64> {
         let waits = self.typing && !self.voice() || !self.fingers.is_empty() || self.carry.is_some();
-        (!waits && self.held != self.hands.side()).then_some(self.lifted_at + REACH_AGAIN)
+        (!waits && self.seat != self.seat()).then_some(self.lifted_at + REACH_AGAIN)
     }
 
     /// 알아낸 손 쪽으로 버튼을 옮긴다. 옮겨지는 것을 알 수 있게 살짝 울린다. 듣는 동안에는 진동이 마이크에 들어가므로 울리지 않는다.
     fn move_to_hand(&mut self) {
         let before = self.leans_to();
-        self.held = self.hands.side();
+        self.seat = self.seat();
         if self.leans_to() != before {
             (self.dirty, self.renamed) = (true, true);
             if !self.hears() {
@@ -2093,6 +2110,9 @@ impl Scene {
     /// 키의 동작을 바꾼다. 진동의 세기는 진동을 내는 쪽이 따른다.
     pub fn set_gestures(&mut self, gestures: Gestures, now: u64) {
         let before = self.keys.board().clone();
+        if self.keys.gestures().grip != gestures.grip {
+            self.seat.forget_place();
+        }
         self.keys.set_gestures(gestures);
         self.follow(before, now);
     }
@@ -2146,7 +2166,7 @@ impl Scene {
         self.pastes = !editor.raw;
         self.keys.open(editor, before, cursor);
         // 입력란을 여는 동안에는 키보드에 손이 닿지 않는다.
-        self.held = self.hands.side();
+        self.seat = self.seat();
         // 보내고 나면 앱이 빈 입력란을 다시 연다.
         self.typing &= !before.is_empty();
         let by_hand = editor.kind == Kind::Password || editor.kind.numeric();
@@ -2195,7 +2215,7 @@ impl Scene {
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
         self.preview = last.preview.clone();
         (self.later, self.after) = (last.later.clone(), last.after.clone());
-        (self.hands, self.held) = (last.hands.clone(), last.held);
+        (self.hands, self.seat) = (last.hands.clone(), last.seat);
         // 같은 입력란이 다시 열려도 있던 것이 다시 나타나지 않는다.
         self.fades = RefCell::new(last.fades.take());
         self.tall = last.tall;
@@ -2692,7 +2712,7 @@ impl Scene {
             let voices = (before.layer == Layer::Voice) != self.voice();
             if voices && self.voice() {
                 // 음성 판은 새로 나타나므로 처음부터 그 손 쪽에 둔다.
-                self.held = self.hands.side();
+                self.seat = self.seat();
             }
             if before.layer != Layer::Emoji && !self.emojis_open() && !self.still {
                 self.turn.jump(0.0);
