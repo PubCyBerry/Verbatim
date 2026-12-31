@@ -1047,3 +1047,59 @@ fn my_words_are_on_the_right() {
     assert_eq!(rig.screen.take_orders().len(), 0);
     assert!(rig.names().iter().any(|name| name.contains("화자 2")), "{:?}", rig.names());
 }
+
+/// 구간 1,600개, 17만 자쯤 되는 받아쓰기가 끝나 글 전체가 다듬어졌을 때 UI 스레드가 하는 일의 시간.
+#[test]
+#[ignore = "measures the speed"]
+fn speed() {
+    const COUNT: i32 = 1_600;
+    let said = "음 그러니까 다음 주 발표 자료는 어 목요일까지 만들고 그다음에 같이 보기로 해요. ".repeat(2);
+    let time = |name: &str, rig: &mut Rig, run: &mut dyn FnMut(&mut Rig)| {
+        let start = std::time::Instant::now();
+        run(rig);
+        println!("{name}: {:.1?}", start.elapsed());
+    };
+    // 맡긴 글의 폭을 받아 넣는다. 앱에서는 다른 스레드가 잰다.
+    let measure = |rig: &mut Rig| {
+        for order in rig.screen.take_orders() {
+            let Order::Measure(texts) = order else { continue };
+            let widths = texts.into_iter().map(|(letters, face)| {
+                let mut widths = Vec::new();
+                rig.stage.widths(&letters, face, &mut widths);
+                Widths { letters, face, widths }
+            });
+            let widths = widths.collect();
+            rig.screen.measured(widths, ms(rig.now));
+        }
+    };
+    for round in 1..=3 {
+        println!("round {round}");
+        let mut rig = Rig::dictating((0..COUNT).map(|id| segment(id, &said)).collect(), true);
+        measure(&mut rig);
+        rig.settle();
+        rig.record(false);
+        rig.settle();
+        let refined: Vec<_> = (0..COUNT).map(|id| refined(id, &said)).collect();
+        time("ended, events", &mut rig, &mut |rig| {
+            refined.iter().for_each(|segment| rig.send(Event::Segment(Box::new(segment.clone()))));
+        });
+        for part in ["first frame", "measured frame"] {
+            time(&format!("ended, {part}"), &mut rig, &mut |rig| _ = rig.frame());
+            measure(&mut rig);
+        }
+        rig.settle();
+        for turn in ["as it was", "tidied again"] {
+            let button = |placed: &&crate::Placed| {
+                placed.node.name.contains("말한 그대로") || placed.node.name.contains("다듬은")
+            };
+            let rect = rig.screen.nodes().iter().find(button).map(|placed| placed.rect);
+            let Some(rect) = rect else { panic!("no button: {:?}", rig.names()) };
+            time(&format!("{turn}, tap"), &mut rig, &mut |rig| rig.tap(rect.x + 9.0, rect.y + 9.0));
+            for part in ["first frame", "measured frame"] {
+                time(&format!("{turn}, {part}"), &mut rig, &mut |rig| _ = rig.frame());
+                measure(&mut rig);
+            }
+            rig.settle();
+        }
+    }
+}

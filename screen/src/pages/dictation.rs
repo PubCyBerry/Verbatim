@@ -176,7 +176,8 @@ impl Paper {
     pub fn changed(&mut self, event: &Event, source: Source, now: Time) {
         self.reading.changed(event, now);
         // 바꾸는 버튼이 사라지면 다듬은 글로 돌아간다. 받아쓰는 동안에도 다듬은 글만 보여 준다.
-        if source.live || edit_count(source.segments) == 0 {
+        // 긴 받아쓰기가 끝나면 구간마다 이벤트가 오므로, 필요할 때만 모든 구간을 센다.
+        if self.reading.as_it_was() && (source.live || edit_count(source.segments) == 0) {
             self.reading.show_as_it_was(false);
         }
     }
