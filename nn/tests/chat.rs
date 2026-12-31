@@ -306,13 +306,16 @@ fn texts_are_weighed_against_the_first() {
         let answer = |chat: &mut Chat| ask(chat, &question, &|| false).0.text;
         let before = answer(&mut chat);
         let started = Instant::now();
-        let all = chat.weigh(&texts, &|| false).unwrap();
+        let weigh = |chat: &mut Chat, texts: &[&str]| {
+            let found = chat.weigh(texts, &|| false).unwrap();
+            found.iter().map(|weight| weight.log).collect::<Vec<f64>>()
+        };
+        let all = weigh(&mut chat, &texts);
         println!("{file}: {all:?} in {:?}", started.elapsed());
-        assert_eq!(all[0], 0.0);
-        assert!(all[1] > 0.0, "{file}: {all:?}");
-        for (text, found) in texts.iter().zip(&all).skip(1) {
-            let back = chat.weigh(&[text, texts[0]], &|| false).unwrap()[1];
-            assert!((back + found).abs() < 1e-3, "{file}: {found} {back}");
+        assert!(all[1] > all[0], "{file}: {all:?}");
+        for (text, found) in texts.iter().zip(&all) {
+            let alone = weigh(&mut chat, &[text])[0];
+            assert!((alone - found).abs() < 1e-3, "{file}: {found} {alone}");
         }
         assert_eq!(chat.weigh(&texts, &|| true), None);
         assert_eq!(answer(&mut chat), before);

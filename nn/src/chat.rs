@@ -456,11 +456,11 @@ impl Chat {
         true
     }
 
-    /// `texts`마다 첫째보다 얼마나 그럴듯한지. 글의 로그 확률에서 첫째의 것을 뺀 값이라 첫째는 0이다. 도중에 멈추면 `None`.
+    /// `texts`마다의 로그 확률. 도중에 멈추면 `None`.
     ///
     /// 대화가 아니라 글만 읽는다. 첫째와 같은 앞부분은 한 번만 계산하므로, 뒤쪽의 낱말만 다른 글일수록 빠르다. 읽어 둔 지시문의 상태는
     /// 사라지고, 다음에 물을 때 다시 올린다.
-    pub fn weigh(&mut self, texts: &[&str], aborted: &dyn Fn() -> bool) -> Option<Vec<f64>> {
+    pub fn weigh(&mut self, texts: &[&str], aborted: &dyn Fn() -> bool) -> Option<Vec<Weight>> {
         let mut begin = Vec::new();
         self.format.write(&[], true, false, &mut begin);
         let tokens = |text: &&str| [&begin[..], &self.format.encode(text)].concat();
@@ -496,7 +496,7 @@ impl Chat {
                         }
                     }
                 }
-                Some(sum - sums[texts[0].len() - 1])
+                Some(Weight { log: sum, tokens: text.len() - 1 })
             })
             .collect()
     }
@@ -531,6 +531,15 @@ impl Chat {
         self.fed.truncate(known.min(self.model.len()));
         out
     }
+}
+
+/// 글이 얼마나 그럴듯한지.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weight {
+    /// 글의 로그 확률.
+    pub log: f64,
+    /// 글의 토큰 수.
+    pub tokens: usize,
 }
 
 /// 점수 `logits`에서 `token`의 로그 확률.

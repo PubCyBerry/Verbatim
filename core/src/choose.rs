@@ -1,6 +1,6 @@
 //! 음성 모델이 헷갈린 낱말에서 어느 말이 맞는지 고른다.
 //!
-//! 음성 모델은 헷갈린 낱말마다 쓸 뻔한 다른 말과 그 점수를 알려 준다. 그 말을 넣은 글([`tries`])마다 언어 모델의 확률을 재고, 문맥에 훨씬 잘
+//! 음성 모델은 헷갈린 낱말마다 쓸 뻔한 다른 말과 그 점수를 알려 준다. 그 말([`tries`])을 넣은 글([`texts`])마다 언어 모델의 확률을 재고, 문맥에 훨씬 잘
 //! 맞으면서 소리의 점수가 크게 나쁘지 않은 것만 고른다([`pick`]). 언어 모델에 글을 쓰게 하지 않으므로 없던 말이 생기지 않는다.
 
 use std::ops::Range;
@@ -10,10 +10,12 @@ use crate::refine::words::is_hangul;
 /// 언어 모델이 매긴 차이에 곱하는 값. 소리의 점수와 견줄 수 있게 한다.
 const TRUST: f64 = 0.5;
 /// 둘을 합친 점수가 이만큼은 되어야 바꾼다.
-const LEAST: f64 = 3.0;
-/// 헷갈린 낱말이 [`MANY`]개부터면 이만큼 더 되어야 바꾼다. 앞뒤의 말도 틀렸을 수 있어 문맥을 믿기 어렵다.
-const CAREFUL: f64 = 2.0;
-const MANY: usize = 3;
+const LEAST: f64 = 4.0;
+/// 바꾼 글의 토큰마다의 로그 확률이 평균 이만큼은 되어야 바꾼다. 바꾸고도 말이 되지 않는 글이면 앞뒤의 낱말도 틀린 것이라, 다른 틀린 말로 바꾸기
+/// 쉽다.
+const SENSE: f64 = -6.5;
+/// 바꾼 낱말의 뒤에서 함께 보는 낱말의 수. 더 보아도 고르는 것이 달라지지 않고 시간만 는다.
+const AFTER: usize = 3;
 /// 소리가 이보다 다른 말은 후보로 보지 않는다. 0이면 같고 1이면 모두 다르다.
 const APART: f64 = 0.5;
 
@@ -26,18 +28,17 @@ pub struct Doubt {
 /// 낱말 하나를 바꿔 본 글.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Try {
-    pub text: String,
+    /// 바꾼 낱말의 뒤로 낱말 [`AFTER`]개까지의 글과, 바꾸지 않은 같은 자리까지의 글.
+    text: String,
+    same: String,
     range: Range<usize>,
     word: String,
     gap: f32,
-    /// 바꾸는 데 필요한 점수.
-    least: f64,
 }
 
-/// 언어 모델로 견줘 볼 글. 표기만 다른 것, 소리가 많이 다른 것, 글자 수가 둘 넘게 다른 것은 뺀다. `dictionary`에 있는 말은 사용자가 바르다고 한 것이므로
+/// 견줘 볼 말. 표기만 다른 것, 소리가 많이 다른 것, 글자가 줄거나 둘 넘게 느는 것은 뺀다. `dictionary`에 있는 말은 사용자가 바르다고 한 것이므로
 /// 바꾸지 않는다.
 pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
-    let least = if doubts.len() < MANY { LEAST } else { LEAST + CAREFUL };
     let mut found: Vec<Try> = Vec::new();
     for Doubt { range, others } in doubts {
         let Some(word) = said.get(range.clone()) else { continue };
@@ -48,32 +49,47 @@ pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
         }
         let start = range.start + (bare.as_ptr() as usize - word.as_ptr() as usize);
         let range = start..start + bare.len();
+        let rest = &said[range.end..];
+        let end = range.end + rest.match_indices(' ').nth(AFTER).map_or(rest.len(), |(at, _)| at);
         for (other, gap) in others {
             let other = other.trim_matches(|c: char| !c.is_alphanumeric());
             if !fits(bare, other) {
                 continue;
             }
-            let text = [&said[..range.start], other, &said[range.end..]].concat();
-            match found.iter_mut().find(|found| found.text == text) {
-                Some(same) => same.gap = same.gap.min(*gap),
-                None => found.push(Try { text, range: range.clone(), word: other.to_owned(), gap: *gap, least }),
+            match found.iter_mut().find(|found| found.range == range && found.word == other) {
+                Some(known) => known.gap = known.gap.min(*gap),
+                None => found.push(Try {
+                    text: [&said[..range.start], other, &said[range.end..end]].concat(),
+                    same: said[..end].to_owned(),
+                    range: range.clone(),
+                    word: other.to_owned(),
+                    gap: *gap,
+                }),
             }
         }
     }
     found
 }
 
+/// 언어 모델로 확률을 구할 글. 첫째는 `said`이고, 그 뒤로 후보마다 바꾸지 않은 글과 바꾼 글이 둘씩 있다. 바꾸지 않은 글은 `said`의 앞부분이라 더
+/// 계산할 것이 없다.
+pub fn texts<'a>(said: &'a str, tries: &'a [Try]) -> Vec<&'a str> {
+    std::iter::once(said).chain(tries.iter().flat_map(|tried| [tried.same.as_str(), &tried.text])).collect()
+}
+
 /// 바꿀 말을 골라 넣은 글. 바꿀 것이 없으면 `None`이다.
 ///
-/// `weights`는 `tries`의 글마다 언어 모델의 로그 확률에서 `said`의 것을 뺀 값이다.
-pub fn pick(said: &str, tries: &[Try], weights: &[f64]) -> Option<String> {
-    let score = |(tried, weight): (&Try, &f64)| TRUST * weight - f64::from(tried.gap);
-    let mut good: Vec<(f64, &Try)> = tries
-        .iter()
-        .zip(weights)
-        .map(|pair| (score(pair), pair.0))
-        .filter(|(score, tried)| *score >= tried.least)
-        .collect();
+/// `weights`는 [`texts`]의 글마다 언어 모델의 로그 확률과 토큰 수다.
+pub fn pick(said: &str, tries: &[Try], weights: &[(f64, usize)]) -> Option<String> {
+    let (&(whole, tokens), pairs) = weights.split_first()?;
+    let score = |(tried, pair): (&Try, &[(f64, usize)])| {
+        let better = pair[1].0 - pair[0].0;
+        let sense = (whole + better) / tokens.max(1) as f64;
+        let score = TRUST * better - f64::from(tried.gap);
+        (sense >= SENSE && score >= LEAST).then_some(score)
+    };
+    let pairs = tries.iter().zip(pairs.chunks_exact(2));
+    let mut good: Vec<(f64, &Try)> = pairs.filter_map(|pair| Some((score(pair)?, pair.0))).collect();
     good.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut chosen: Vec<&Try> = Vec::new();
     for (_, tried) in good {
@@ -97,7 +113,8 @@ fn fits(word: &str, other: &str) -> bool {
     let numbers = |letters: &[char]| letters.iter().filter(|c| c.is_ascii_digit()).copied().collect::<Vec<_>>();
     !new.is_empty()
         && old != new
-        && old.len().abs_diff(new.len()) <= 1
+        // 짧아진 후보는 소리의 일부를 빼고 들은 것일 때가 많다.
+        && (old.len()..=old.len() + 1).contains(&new.len())
         && same_script
         && numbers(&old) == numbers(&new)
         && apart(&old, &new) <= APART
@@ -147,23 +164,38 @@ mod tests {
         Doubt { range: start..start + word.len(), others }
     }
 
+    /// 후보마다 `better`만큼 나아졌다고 본 값. 글은 토큰 열 개이고 로그 확률은 `whole`이다.
+    fn weigh(tries: &[Try], whole: f64, better: &[f64]) -> Vec<(f64, usize)> {
+        assert_eq!(tries.len(), better.len());
+        std::iter::once((whole, 10)).chain(better.iter().flat_map(|better| [(-20.0, 5), (better - 20.0, 5)])).collect()
+    }
+
     #[test]
     fn only_words_that_sound_alike_are_tried() {
         let said = "나는 소티라서 3층에 갔어.";
+        #[rustfmt::skip]
         let doubts = [
-            doubt(
-                said,
-                "소티라서",
-                &[("소띠라서", 2.0), ("소띠라서", 1.0), ("\"소티라서", 0.5), ("냉장고라서", 1.0), ("sotira", 1.0)],
-            ),
+            doubt(said, "소티라서", &[("소띠라서", 2.0), ("소띠라서", 1.0), ("\"소티라서", 0.5), ("냉장고라서", 1.0), ("sotira", 1.0), ("티라서", 1.0)]),
             doubt(said, "3층에", &[("5층에", 0.5)]),
             doubt(said, "갔어.", &[("같어.", 1.0)]),
         ];
         let found = tries(said, &doubts, &[]);
-        let texts: Vec<(&str, f32)> = found.iter().map(|found| (found.text.as_str(), found.gap)).collect();
-        assert_eq!(texts, [("나는 소띠라서 3층에 갔어.", 1.0), ("나는 소티라서 3층에 같어.", 1.0)]);
+        let gaps: Vec<f32> = found.iter().map(|found| found.gap).collect();
+        assert_eq!(texts(said, &found), [said, said, "나는 소띠라서 3층에 갔어.", said, "나는 소티라서 3층에 같어."]);
+        assert_eq!(gaps, [1.0, 1.0]);
         // 사전에 있는 말은 바꾸지 않는다.
         assert_eq!(tries(said, &doubts, &["소티".to_owned()]).len(), 1);
+    }
+
+    #[test]
+    fn only_a_few_words_after_the_change_are_read() {
+        let said = "나는 소티라서 올해 운세가 아주 많이 궁금해.";
+        let found = tries(said, &[doubt(said, "소티라서", &[("소띠라서", 1.0)])], &[]);
+        assert_eq!(texts(said, &found), [said, "나는 소티라서 올해 운세가 아주", "나는 소띠라서 올해 운세가 아주"]);
+        assert_eq!(
+            pick(said, &found, &weigh(&found, -60.0, &[20.0])).as_deref(),
+            Some("나는 소띠라서 올해 운세가 아주 많이 궁금해.")
+        );
     }
 
     #[test]
@@ -174,24 +206,13 @@ mod tests {
             doubt(said, "궁굼해.", &[("궁금해.", 1.0)]),
         ];
         let found = tries(said, &doubts, &[]);
-        assert_eq!(found.len(), 3);
-        assert_eq!(pick(said, &found, &[20.0, 8.0, 15.0]).as_deref(), Some("나는 소띠라서 운세가 궁금해."));
-        assert_eq!(pick(said, &found, &[20.0, 8.0, 7.9]).as_deref(), Some("나는 소띠라서 운세가 궁굼해."));
-        assert_eq!(pick(said, &found, &[9.9, 6.9, 7.9]), None);
-        assert_eq!(pick(said, &[], &[]), None);
-    }
-
-    #[test]
-    fn a_text_with_many_doubts_is_changed_less() {
-        let said = "나는 소티라서 운세가 궁굼해.";
-        let change = |doubts: &[Doubt]| {
-            let found = tries(said, doubts, &[]);
-            pick(said, &found, &vec![9.0; found.len()])
-        };
-        let first = || doubt(said, "소티라서", &[("소띠라서", 1.0)]);
-        let others = || [doubt(said, "나는", &[]), doubt(said, "운세가", &[])];
-        assert_eq!(change(&[first()]).as_deref(), Some("나는 소띠라서 운세가 궁굼해."));
-        assert_eq!(change(&others().into_iter().chain([first()]).collect::<Vec<_>>()), None);
+        let picked = |whole, better: [f64; 3]| pick(said, &found, &weigh(&found, whole, &better));
+        assert_eq!(picked(-60.0, [20.0, 8.0, 15.0]).as_deref(), Some("나는 소띠라서 운세가 궁금해."));
+        assert_eq!(picked(-60.0, [20.0, 8.0, 9.9]).as_deref(), Some("나는 소띠라서 운세가 궁굼해."));
+        assert_eq!(picked(-60.0, [11.9, 8.9, 9.9]), None);
+        // 바꿔도 말이 되지 않는 글은 그대로 둔다.
+        assert_eq!(picked(-90.0, [20.0, 8.0, 15.0]), None);
+        assert_eq!(pick(said, &[], &[(-60.0, 10)]), None);
     }
 
     #[test]
