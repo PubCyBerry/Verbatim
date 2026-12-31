@@ -8,6 +8,7 @@ use verbatim_core::{
     lessons::Lesson,
     phrases::Phrase,
     record::{Keep, Record, Source, Summary, Usage},
+    say,
     settings::Settings,
     state::{Segment, State},
     trim::rest_ms,
@@ -137,12 +138,8 @@ impl Data {
     pub fn cut(&self, id: u64) -> Option<(String, String)> {
         const MINUTE: u64 = 60_000;
         let (at, ms) = self.cut_at(id)?;
-        let long = if ms < MINUTE {
-            format!("{}를", fmt::duration(ms.min(MINUTE - 1_000)))
-        } else {
-            format!("{}을", fmt::duration((ms + MINUTE / 2) / MINUTE * MINUTE))
-        };
-        Some((self.clock(at), long))
+        let long = if ms < MINUTE { ms.min(MINUTE - 1_000) } else { (ms + MINUTE / 2) / MINUTE * MINUTE };
+        Some((self.clock(at), fmt::duration(long)))
     }
 
     /// 녹음을 끝낼지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24에 멈춥니다"
@@ -172,7 +169,7 @@ impl Data {
         let Local { year, month, day, hour, minute, .. } = self.calendar.local(id);
         // 받는 앱에서 이름의 차례가 날짜의 차례가 되게 한다.
         let name = format!("{year}-{month:02}-{day:02} {hour:02}-{minute:02}");
-        (name, format!("{year}년 {month}월 {day}일 {hour}:{minute:02}, {length}"))
+        (name, say::records::heading(&say::records::date_of(year, month, day), &format!("{hour}:{minute:02}"), &length))
     }
 
     /// 예: "21:40"
@@ -183,22 +180,28 @@ impl Data {
 
     /// 예: "12월 28일 월요일". 올해가 아니면 연도도 적는다.
     pub fn whole_day(&self, epoch_ms: u64) -> String {
-        const DAYS: [&str; 7] = ["목", "금", "토", "일", "월", "화", "수"];
         let (date, today) = (self.calendar.local(epoch_ms), self.calendar.local(self.calendar.now()));
         // 1970년 1월 1일은 목요일이다.
-        let day = DAYS[date.days.rem_euclid(7) as usize];
-        let year = if date.year == today.year { String::new() } else { format!("{}년 ", date.year) };
-        format!("{year}{}월 {}일 {day}요일", date.month, date.day)
+        let weekday = (date.days + 4).rem_euclid(7) as usize;
+        say::records::on_weekday(&Self::date(&date, &today), weekday)
     }
 
     /// 예: "오늘", "어제", "12월 20일". 올해가 아니면 연도도 적는다.
     pub fn day_name(&self, epoch_ms: u64) -> String {
         let (date, today) = (self.calendar.local(epoch_ms), self.calendar.local(self.calendar.now()));
         match today.days - date.days {
-            0 => "오늘".to_owned(),
-            1 => "어제".to_owned(),
-            _ if date.year == today.year => format!("{}월 {}일", date.month, date.day),
-            _ => format!("{}년 {}월 {}일", date.year, date.month, date.day),
+            0 => say::records::today().to_owned(),
+            1 => say::records::yesterday().to_owned(),
+            _ => Self::date(&date, &today),
+        }
+    }
+
+    /// 올해가 아니면 연도도 적은 날짜.
+    fn date(date: &Local, today: &Local) -> String {
+        if date.year == today.year {
+            say::records::date(date.month, date.day)
+        } else {
+            say::records::date_of(date.year, date.month, date.day)
         }
     }
 

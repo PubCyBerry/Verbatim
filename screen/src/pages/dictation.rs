@@ -11,6 +11,7 @@ use verbatim_core::{
     ipc::Event,
     paint::{Color, Face, Icon, Painter, Pose, Rect, Style},
     record::Keep,
+    say::{self, terms},
     shown::{edit_count, totals},
     spring::MORPH,
     state::SegmentState,
@@ -98,7 +99,7 @@ impl Page for Dictation {
             self.paper.ear.sound(id, None, length, data, room.now)
         };
         let plan = self.paper.lay(Self::source(data), sound, foot, data, room);
-        Plan { name: "받아쓰기".to_owned(), ..plan }
+        Plan { name: terms::dictation().to_owned(), ..plan }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
@@ -140,7 +141,7 @@ impl Page for Dictation {
             // 간투어만 말해 다듬은 글이 비었을 때도 보여 줄 것이 없다.
             let failed = data.segments.iter().any(|segment| segment.state == SegmentState::Failed);
             // 받아쓰지 못한 까닭을 이미 알렸으면 덮지 않는다.
-            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: None };
+            let notice = Act::Notice { text: say::records::nothing_heard().to_owned(), undo: None };
             return (!failed && !self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
         }
         Vec::new()
@@ -198,7 +199,7 @@ impl Paper {
             "copy" => {
                 // 보이는 글을 복사한다.
                 let as_it_was = self.reading.as_it_was();
-                let done = if as_it_was { "말한 그대로 복사했습니다" } else { "모두 복사했습니다" };
+                let done = if as_it_was { say::records::copied_as_spoken() } else { say::records::copied_all() };
                 vec![
                     Act::Do(Order::Copy(source.whole_text(as_it_was))),
                     Act::Notice { text: done.to_owned(), undo: None },
@@ -247,7 +248,7 @@ impl Paper {
         let top = room.insets[0] + room.dp(ABOVE_BAR + (BAR - BUTTON) / 2.0);
         let (left, width) = room.column();
         let right = left + width;
-        let (angle, name) = if source.live { (DOWN, "접기") } else { (0.0, "뒤로") };
+        let (angle, name) = if source.live { (DOWN, say::records::minimize()) } else { (0.0, terms::back()) };
         let turn = self.turn.get_or_insert(Track::rest(angle));
         if room.reduced {
             *turn = Track::rest(angle);
@@ -266,7 +267,7 @@ impl Paper {
             end
         } else {
             let (at, act) = ((right - size, top), Act::Own("more", 0));
-            let mut more = icon_button(Id::one("more"), Icon::More, "더 보기", at, true, act, room).pinned();
+            let mut more = icon_button(Id::one("more"), Icon::More, say::records::more(), at, true, act, room).pinned();
             if !self.ready {
                 more.look = faded(more.look);
                 more.act = None;
@@ -275,8 +276,15 @@ impl Paper {
             items.push(more);
             let left = right - size * 2.0 - room.dp(S2);
             if self.ready && !source.segments.is_empty() {
-                let copy =
-                    icon_button(Id::one("copy"), Icon::Copy, "모두 복사", (left, top), true, Act::Own("copy", 0), room);
+                let copy = icon_button(
+                    Id::one("copy"),
+                    Icon::Copy,
+                    say::records::copy_all(),
+                    (left, top),
+                    true,
+                    Act::Own("copy", 0),
+                    room,
+                );
                 items.push(copy.pinned());
             }
             left
@@ -310,9 +318,10 @@ impl Paper {
 
         let (ink, link) = (room.colors.ink_2, room.colors.accent);
         let mut lines = vec![facts.into_iter().map(|fact| (fact, ink)).collect::<Vec<_>>()];
-        let switch = if self.reading.as_it_was() { "다듬은 글 보기" } else { "말한 그대로 보기" };
+        let switch =
+            if self.reading.as_it_was() { say::records::show_tidied() } else { say::records::show_as_spoken() };
         if edits > 0 {
-            lines.push(vec![(format!("다듬음 {edits}"), ink), (switch.to_owned(), link)]);
+            lines.push(vec![(say::records::tidied_places(edits), ink), (switch.to_owned(), link)]);
         }
         let name = lines.iter().flatten().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
         let gap = room.dp(S2);
@@ -430,7 +439,7 @@ fn chip(label: &str, right: f32, top: f32, room: &mut Room) -> Item {
         painter.icon(Icon::Down, (width - end - icon / 2.0, size / 2.0), icon, 0.0, colors.ink);
     });
     let item = Item::new(Id::one("language"), Rect::new(right - width, top, width, size), look).pinned();
-    let mut item = item.act(Act::Show(Window::Language), Press::Small).node(Role::Button, "언어");
+    let mut item = item.act(Act::Show(Window::Language), Press::Small).node(Role::Button, terms::language());
     item.glides = false;
     if let Some(node) = &mut item.node {
         node.value = Some(label.to_owned());

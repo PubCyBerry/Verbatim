@@ -3,6 +3,7 @@
 use verbatim_core::{
     import::Origin,
     ipc::{Command, Event},
+    say,
 };
 
 use crate::{
@@ -55,7 +56,7 @@ impl Page for Record {
         let sound = sound.or_else(|| record.map(sound::missing));
         self.working |= matches!(sound, Some(Sound::Importing { .. }));
         let plan = self.paper.lay(Self::source(self.id, data), sound, foot, data, room);
-        Plan { name: "기록".to_owned(), ..plan }
+        Plan { name: say::common::transcript().to_owned(), ..plan }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
@@ -100,7 +101,7 @@ impl Page for Record {
         });
         if was && !working && silent {
             // 글이 없으면 앱이 기록을 남기지 않는다.
-            let notice = Act::Notice { text: "들린 말이 없습니다".to_owned(), undo: None };
+            let notice = Act::Notice { text: say::records::nothing_heard().to_owned(), undo: None };
             return (!self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
         }
         Vec::new()

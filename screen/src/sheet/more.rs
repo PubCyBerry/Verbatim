@@ -9,6 +9,7 @@ use verbatim_core::{
     prose::{self, full_text},
     record::{Source, speaker_name},
     refine::Rules,
+    say::attach,
     send::Parcel,
     speaker::Cast,
     state::SegmentState,
@@ -93,7 +94,7 @@ impl Body for More {
         if data.state.trimmed == Some(self.record) {
             lines.push(("untrim", Icon::Undo, "지운 뒷부분 되돌리기", ""));
         }
-        let cut = data.cut(self.record).map(|(from, long)| format!("{from} 뒤의 {long} 지웁니다"));
+        let cut = data.cut(self.record).map(|(from, long)| format!("{from} 뒤의 {} 지웁니다", attach(&long, "을")));
         if let Some(note) = &cut {
             lines.push(("trim", Icon::Recent, "여기까지만 남기기", note));
         }

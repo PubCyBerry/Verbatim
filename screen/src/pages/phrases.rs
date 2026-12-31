@@ -5,6 +5,7 @@ use verbatim_core::{
     ipc::Command,
     paint::{Face, Icon, Style},
     phrases::{Phrase, Problem, check},
+    say::{self, terms},
 };
 
 use super::dictionary::{input, note, removed, row, saves};
@@ -17,19 +18,20 @@ use crate::{
 
 /// 묶음의 제목과 줄을 놓는다.
 pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
-    const TITLE: &str = "자주 쓰는 글";
     let (face, button) = (Face::new(Style::Head), room.dp(REACH));
     stack.space(32.0, room);
     let height = button.max(room.metrics(face).line);
     let at = (stack.left, stack.y + ((height - room.metrics(face).line) / 2.0).round());
     let color = room.colors.ink;
-    stack.items.push(text(Id::one("phrases"), TITLE, at, face, color, room).node(Role::Heading, TITLE));
+    stack
+        .items
+        .push(text(Id::one("phrases"), terms::phrases(), at, face, color, room).node(Role::Heading, terms::phrases()));
     let at = (stack.left + stack.width - button, stack.y + ((height - button) / 2.0).round());
     let add = Act::Show(Window::Phrase(None));
-    stack.items.push(icon_button(Id::one("add-phrase"), Icon::Plus, "자주 쓰는 글 넣기", at, true, add, room));
+    stack.items.push(icon_button(Id::one("add-phrase"), Icon::Plus, say::records::add_phrase(), at, true, add, room));
     stack.y += height;
     if data.phrases.is_empty() {
-        return note(Id::one("no-phrases"), "부르는 말만 말하면 글을 넣습니다", stack, room);
+        return note(Id::one("no-phrases"), say::records::no_phrases(), stack, room);
     }
     stack.space(8.0, room);
     let last = data.phrases.len() - 1;
@@ -67,7 +69,7 @@ impl PhraseForm {
     }
 
     pub fn title(&self) -> &'static str {
-        if self.original.is_some() { "자주 쓰는 글 고치기" } else { "자주 쓰는 글 넣기" }
+        if self.original.is_some() { say::records::edit_phrase() } else { say::records::add_phrase() }
     }
 
     /// 넣을 글은 적은 그대로 둔다.
@@ -80,13 +82,20 @@ impl PhraseForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
-        input(CALL, ("부르는 말", "예: 집 주소"), &self.call, (Keys::Next, new, true), &mut stack, room);
+        input(
+            CALL,
+            (terms::trigger(), say::records::trigger_example()),
+            &self.call,
+            (Keys::Next, new, true),
+            &mut stack,
+            room,
+        );
         if let Some(problem) = self.problem.filter(|problem| problem.shown(&self.text)) {
             stack.space(4.0, room);
             stack.words(Id::one("problem"), problem.note(), CAPTION, room.colors.danger, room);
         }
         stack.space(16.0, room);
-        input(TEXT, ("넣을 글", ""), &self.text, (Keys::Enter, false, true), &mut stack, room);
+        input(TEXT, (say::records::text_to_insert(), ""), &self.text, (Keys::Enter, false, true), &mut stack, room);
         stack.space(16.0, room);
         saves(!new, self.phrase().is_some(), &mut stack, room);
         (stack.items, stack.y)
@@ -110,7 +119,7 @@ impl PhraseForm {
             }
             ("delete", _, Some(phrase)) => {
                 let undo = Command::SavePhrase { call: None, phrase: phrase.clone() };
-                return removed(Command::DeletePhrase(phrase.call.clone()), "자주 쓰는 글을 뺐습니다", undo);
+                return removed(Command::DeletePhrase(phrase.call.clone()), say::records::phrase_removed(), undo);
             }
             _ => return Vec::new(),
         };

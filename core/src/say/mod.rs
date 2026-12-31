@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn every_value_is_written_in_every_language() {
         type Said = (&'static [&'static str], fn() -> String);
-        let all: [Said; 30] = [
+        let all: [Said; 40] = [
             (&["1.5"], || common::decimal_seconds(1.5)),
             (&["7"], || common::seconds(7)),
             (&["7"], || common::minutes(7)),
@@ -287,6 +287,16 @@ mod tests {
             (&["3/7"], || home::right(3, 7)),
             (&["0.15"], || settings::hold_time(150)),
             (&["7"], || settings::buzz_level(7)),
+            (&["7", "2027"], || records::date_of(2027, 1, 7)),
+            (&["7"], || records::date(1, 7)),
+            (&["X"], || records::on_weekday("X", 6)),
+            (&["X", "7:05", "38"], || records::heading("X", "7:05", "38")),
+            (&["1"], || records::speakers(1)),
+            (&["7"], || records::speakers(7)),
+            (&["7"], || records::tidied_places(7)),
+            (&["7:05"], || records::written_until("7:05")),
+            (&["X"], || records::play("X")),
+            (&["X"], || records::forget("X")),
         ];
         for (values, say) in all {
             for locale in Locale::ALL {

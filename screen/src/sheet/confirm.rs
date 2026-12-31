@@ -5,7 +5,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
-    say::common,
+    say::{attach, common},
     settings::Change,
 };
 
@@ -48,7 +48,8 @@ impl Confirm {
                 ("녹음을 끝낼까요?".to_owned(), data.stops_note().unwrap_or_default(), "끝내기", Command::Stop)
             }
             Window::Trim(record) => {
-                let (from, long) = data.cut(record).unwrap_or_else(|| (String::new(), "뒷부분을".to_owned()));
+                let cut = data.cut(record).map(|(from, long)| (from, attach(&long, "을")));
+                let (from, long) = cut.unwrap_or_else(|| (String::new(), "뒷부분을".to_owned()));
                 let text = if from.is_empty() { from } else { format!("{from} 뒤의 글과 녹음입니다") };
                 (format!("{long} 지울까요?"), text, "지우기", Command::TrimRecord(record))
             }

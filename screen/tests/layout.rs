@@ -37,8 +37,31 @@ const TOUCHABLE: f32 = 44.0;
 const OVERLAP: f32 = 2.0;
 /// 글을 옮겨 영어로도 보는 페이지와 창. 이름은 `sample.rs`의 것이다.
 const ENGLISH: &[&str] = &[
-    "home", "models", "compare", "model", "writer", "settings", "gestures", "typing", "tuning", "language", "second",
-    "keep", "ending", "hangul", "pace", "switch", "grip",
+    "history",
+    "dictionary",
+    "dictation",
+    "record",
+    "new-word",
+    "word",
+    "new-phrase",
+    "phrase",
+    "home",
+    "models",
+    "compare",
+    "model",
+    "writer",
+    "settings",
+    "gestures",
+    "typing",
+    "tuning",
+    "language",
+    "second",
+    "keep",
+    "ending",
+    "hangul",
+    "pace",
+    "switch",
+    "grip",
 ];
 const STEP: Time = Time::from_millis(50);
 

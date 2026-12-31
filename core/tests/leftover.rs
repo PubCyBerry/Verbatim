@@ -36,7 +36,18 @@ const SETTINGS: &[Done] = &[
 ];
 
 /// 기록, 사전, 창.
-const RECORDS: &[Done] = &[];
+const RECORDS: &[Done] = &[
+    ("screen/src/data.rs", &[]),
+    ("screen/src/pages/dictation.rs", &[]),
+    ("screen/src/pages/dictionary.rs", &[]),
+    ("screen/src/pages/history.rs", &[]),
+    ("screen/src/pages/lessons.rs", &[]),
+    ("screen/src/pages/phrases.rs", &[]),
+    ("screen/src/pages/record.rs", &[]),
+    ("screen/src/pages/sound.rs", &[]),
+    ("screen/src/reading.rs", &[]),
+    ("screen/src/widgets.rs", &[]),
+];
 
 /// 음성 키보드, 알림, 오류. 음성 키보드에 남긴 글은 자판의 글자와, 나타나고 사라지는 것을 가리는 이름이다.
 const KEYBOARD: &[Done] = &[
