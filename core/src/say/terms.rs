@@ -10,6 +10,10 @@ words! {
     records { ko: "기록", en: "Transcripts", ja: "記録", zh: "记录" }
     dictionary { ko: "사전", en: "Dictionary", ja: "辞書", zh: "词典" }
     settings { ko: "설정", en: "Settings", ja: "設定", zh: "设置" }
+    models { ko: "모델", en: "Models", ja: "モデル", zh: "模型" }
+    typing { ko: "자판 및 입력 옵션", en: "Layout and typing", ja: "キー配列と入力オプション", zh: "键盘布局和输入选项" }
+    gestures { ko: "제스처 및 피드백", en: "Gestures and feedback", ja: "ジェスチャーとフィードバック", zh: "手势和反馈" }
+    advanced { ko: "고급", en: "Advanced", ja: "詳細設定", zh: "高级" }
 
     // 받아쓰기. 영어의 Dictation처럼 직접 말하는 것만 뜻하는 언어에서는, 파일과 녹음을 받아쓸 때 "전사"의 낱말을 쓴다.
     dictation { ko: "받아쓰기", en: "Dictation", ja: "音声入力", zh: "听写" }
@@ -42,6 +46,7 @@ words! {
 
     // 화자
     speaker { ko: "화자", en: "Speaker", ja: "話者", zh: "说话人" }
+    new_speaker { ko: "새 화자", en: "New speaker", ja: "新しい話者", zh: "新说话人" }
     diarization { ko: "화자 구분", en: "Speaker labels", ja: "話者の区別", zh: "区分说话人" }
     divide_again { ko: "화자 다시 나누기", en: "Redo speaker labels", ja: "話者を分け直す", zh: "重新区分说话人" }
 
@@ -49,13 +54,19 @@ words! {
     play_recording { ko: "녹음 듣기", en: "Play recording", ja: "録音を再生", zh: "播放录音" }
     save_recording { ko: "녹음도 저장", en: "Save recordings too", ja: "録音も保存", zh: "同时保存录音" }
     auto_stop { ko: "녹음 자동 종료", en: "Stop recording automatically", ja: "録音の自動終了", zh: "自动结束录音" }
-    keep_for { ko: "이 기기에 두는 기간", en: "Keep on this device for", ja: "この端末に残す期間", zh: "在本机保留的时间" }
+    keep_for { ko: "이 기기에 두는 기간", en: "Keep on this device", ja: "この端末に残す期間", zh: "在本机保留的时间" }
 
     // 음성 키보드
     voice_keyboard { ko: "음성 키보드", en: "Voice keyboard", ja: "音声キーボード", zh: "语音键盘" }
     voice_panel { ko: "음성 판", en: "Voice panel", ja: "音声パネル", zh: "语音面板" }
     key_layout { ko: "자판", en: "Key layout", ja: "キー配列", zh: "键盘布局" }
     cheonjiin { ko: "천지인", en: "Cheonjiin", ja: "天地人", zh: "天地人" }
+    korean_layout { ko: "한글 자판", en: "Korean layout", ja: "ハングルのキー配列", zh: "韩文键盘布局" }
+    /// 받아쓰는 언어가 아니라 자판의 한글과 영문을 바꾸는 키.
+    language_key { ko: "한/영 키", en: "Language key", ja: "韓/英キー", zh: "韩/英键" }
+    space_bar { ko: "띄어쓰기 키", en: "Space bar", ja: "スペースキー", zh: "空格键" }
+    switch_languages { ko: "언어 변경 방법", en: "Switch languages with", ja: "言語の切り替え方法", zh: "切换语言的方式" }
+    erase_speed { ko: "지우기 속도", en: "Delete speed", ja: "削除の速さ", zh: "删除速度" }
     one_hand {
         ko: "한 손에 맞춰 버튼 옮기기",
         en: "Move buttons for one hand",
@@ -70,6 +81,9 @@ words! {
     lessons { ko: "배운 말", en: "Learned corrections", ja: "学習した修正", zh: "已学更正" }
 
     // 모델과 기기
+    speech_recognition { ko: "음성 인식", en: "Speech recognition", ja: "音声認識", zh: "语音识别" }
+    npu_encoder { ko: "NPU용 encoder", en: "NPU encoder", ja: "NPU用encoder", zh: "NPU 用 encoder" }
+    in_use { ko: "사용 중", en: "In use", ja: "使用中", zh: "使用中" }
     language_model { ko: "언어 모델", en: "Language model", ja: "言語モデル", zh: "语言模型" }
     compare_models { ko: "음성 모델 비교", en: "Compare speech models", ja: "音声モデルの比較", zh: "比较语音模型" }
     /// 모델을 CPU, GPU, NPU 가운데 어디에서 실행하는지.
@@ -79,6 +93,11 @@ words! {
 
     // 버튼
     download { ko: "받기", en: "Download", ja: "ダウンロード", zh: "下载" }
+    cancel { ko: "취소", en: "Cancel", ja: "キャンセル", zh: "取消" }
+    save { ko: "저장", en: "Save", ja: "保存", zh: "保存" }
+    back { ko: "뒤로", en: "Back", ja: "戻る", zh: "返回" }
+    /// 잘못 받아쓴 글을 바르게 고친다.
+    fix { ko: "고치기", en: "Fix", ja: "直す", zh: "修正" }
     done { ko: "완료", en: "Done", ja: "完了", zh: "完成" }
     stop { ko: "멈추기", en: "Stop", ja: "停止", zh: "停止" }
     pause { ko: "일시정지", en: "Pause", ja: "一時停止", zh: "暂停" }

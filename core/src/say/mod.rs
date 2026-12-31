@@ -147,11 +147,17 @@ pub fn many(count: usize, one: &str, more: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { more })
 }
 
-/// 한국어의 낱말에 조사를 붙인다. `josa`는 받침이 있을 때의 모양("을", "이", "은", "과", "으로")으로 적는다.
+/// 한국어의 낱말에 조사를 붙인다. `shape`는 [`josa`]와 같다.
+pub fn attach(word: &str, shape: &str) -> String {
+    format!("{word}{}", josa(word, shape))
+}
+
+/// `word`의 뒤에 붙는 조사. 따옴표로 감싼 낱말처럼 사이에 다른 글자가 있을 때 쓴다. `shape`는 받침이 있을 때의 모양("을", "이",
+/// "은", "과", "으로")이다.
 ///
-/// 읽는 소리를 알 수 없는 낱말에는 두 모양을 함께 적는다. 예: "Ångström을(를)"
-pub fn attach(word: &str, josa: &str) -> String {
-    let both = match josa {
+/// 읽는 소리를 알 수 없는 낱말에는 두 모양을 함께 적는다. 예: "Hexagon을(를)"
+pub fn josa(word: &str, shape: &str) -> String {
+    let both = match shape {
         "을" => "을(를)",
         "이" => "이(가)",
         "은" => "은(는)",
@@ -159,7 +165,7 @@ pub fn attach(word: &str, josa: &str) -> String {
         "으로" => "(으)로",
         other => other,
     };
-    format!("{word}{}", fit_josa(word, josa).as_deref().unwrap_or(both))
+    fit_josa(word, shape).unwrap_or_else(|| both.to_owned())
 }
 
 #[cfg(test)]
@@ -242,7 +248,8 @@ mod tests {
     fn particles_follow_the_sound_of_the_word() {
         assert_eq!([attach("기록", "을"), attach("사전", "이"), attach("화자", "을")], ["기록을", "사전이", "화자를"]);
         assert_eq!([attach("서울", "으로"), attach("부산", "으로")], ["서울로", "부산으로"]);
-        assert_eq!([attach("…", "을"), attach("…", "으로")], ["…을(를)", "…(으)로"]);
+        assert_eq!([attach("3초", "을"), attach("43분", "을"), attach("NPU", "을")], ["3초를", "43분을", "NPU를"]);
+        assert_eq!([josa("Hexagon", "을"), josa("Hexagon", "으로")], ["을(를)", "(으)로"]);
     }
 
     fn hangul(text: &str) -> bool {
