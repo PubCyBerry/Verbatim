@@ -38,7 +38,7 @@ use windows::{
                 FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
                 GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetForegroundWindow,
                 TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
-                WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -377,6 +377,9 @@ fn nothing_is_typed_into_a_password_box() {
     let step = Step::Write { over: String::new(), text: "말한 글".into() };
     let page = Page::open_with("EDIT", ES_PASSWORD);
     assert!(reader.is_password());
+    page.set("abc");
+    assert_eq!((reader.context(8), reader.before("abc"), reader.place("abc")), (None, None, None));
+    page.set("");
     assert_eq!(reader.apply(&step, Break::ShiftEnter, &here()), Err(Failed::Password));
     thread::sleep(Duration::from_millis(200));
     assert_eq!(page.text(), "");
@@ -400,23 +403,44 @@ fn the_place_of_the_caret_is_known() {
         let place = reader.place("내일 모임은").expect("the place is known");
         let caret = page.caret();
         println!("{class}: {place:?}, caret {caret:?}");
-        assert_eq!((place.sample.as_str(), place.last), ("모임은", true));
-        assert!(place.shown > 0.0 && place.end > place.left);
-        assert!((place.left - caret.0 as f32).abs() <= 3.0, "the word ends away from the caret");
+        assert_eq!((place.sample.as_str(), place.gap.as_str(), place.last), ("모임은", "", true));
+        assert!(place.right > place.left && place.end > place.right);
+        assert!((place.edge - caret.0 as f32).abs() <= 3.0, "the word ends away from the caret");
         assert!(place.top <= caret.1 as f32 + 3.0 && place.bottom + 3.0 >= caret.2 as f32);
+
+        // 빈칸으로 끝나면 낱말의 자리는 그대로이고 빈칸을 따로 안다.
+        input::write(" ", Break::ShiftEnter).unwrap();
+        reader.before("모임은 ").unwrap();
+        let spaced = reader.place("내일 모임은 ").expect("the place is known");
+        assert_eq!((spaced.edge, spaced.gap.as_str()), (place.edge, " "));
+        tap(VK_LEFT);
 
         // 커서를 한 글자 앞으로 옮기면 뒤에 글이 있다.
         tap(VK_LEFT);
         assert!(!reader.place("내일 모임").expect("the place is known").last);
+
+        // 한글과 문장 부호의 글꼴이 달라도 한글의 글꼴을 안다.
+        page.set("");
+        input::write("앞의 글.", Break::ShiftEnter).unwrap();
+        page.shows("앞의 글.");
+        reader.before("앞의 글.").unwrap();
+        let mixed = reader.place("앞의 글.").expect("the place is known");
+        assert_eq!((mixed.sample.as_str(), &mixed.font.name), ("글", &place.font.name));
+        assert!((mixed.edge - page.caret().0 as f32).abs() <= 3.0 && mixed.edge > mixed.right);
     }
 }
 
 /// 앱의 작은 창이 보이면 그 자리. 화면의 왼쪽, 위, 오른쪽, 아래다.
 fn pane() -> Option<RECT> {
+    float(w!("Verbatim"))
+}
+
+/// 앱이 띄운, 이름이 `title`인 창이 보이면 그 자리.
+fn float(title: PCWSTR) -> Option<RECT> {
     // SAFETY: 창을 찾고 그 자리를 묻기만 한다.
     unsafe {
         let window =
-            FindWindowW(w!("verbatim-float"), None).ok().filter(|window| IsWindowVisible(*window).as_bool())?;
+            FindWindowW(w!("verbatim-float"), title).ok().filter(|window| IsWindowVisible(*window).as_bool())?;
         let mut rect = RECT::default();
         GetWindowRect(window, &mut rect).ok()?;
         Some(rect)
@@ -497,7 +521,7 @@ fn spoken_text_is_written_by_the_app() {
         }
         thread::sleep(Duration::from_millis(60));
     }
-    let mut shots = 0;
+    let (mut shots, mut ghosts) = (0, 0);
     let (mut last, mut changed) = (page.text(), Instant::now());
     // 음성이 끝나면 스스로 멈춘다. 글이 있고 8초 동안 그대로면 다 적은 것이다.
     while started.elapsed() < Duration::from_secs(120)
@@ -515,10 +539,27 @@ fn spoken_text_is_written_by_the_app() {
             shoot(&format!("2-listens-{shots:02}"), rect);
             shots += 1;
         }
+        // 굳지 않은 글이 칸 위에 겹쳐 있어도, 누르면 뒤의 칸이 눌린다.
+        if let Some(rect) = float(w!("Verbatim ghost")) {
+            let caret = page.caret();
+            let middle = POINT { x: caret.0 + 12, y: (rect.top + rect.bottom) / 2 };
+            // SAFETY: 그 자리의 창을 묻기만 한다.
+            assert_eq!(unsafe { WindowFromPoint(middle) }, page.edit(), "the grey text is in the way");
+            if ghosts < 24 {
+                // SAFETY: 받을 자리를 넘긴다.
+                let mut around = RECT::default();
+                unsafe { GetWindowRect(page.edit(), &mut around).unwrap() };
+                shoot(&format!("3-box-{ghosts:02}"), RECT { bottom: around.top + 60, ..around });
+            }
+            ghosts += 1;
+            thread::sleep(Duration::from_millis(100));
+        }
         // SAFETY: 앞에 있는 창을 묻기만 한다.
         assert_eq!(unsafe { GetForegroundWindow().0 as isize }, page.top, "the small window took the input");
     }
     assert!(shots > 3, "the small window was not shown");
+    assert!(ghosts > 3, "the grey text was not shown");
+    assert!(float(w!("Verbatim ghost")).is_none(), "the grey text stays after everything is written");
     assert!(pane().is_none(), "the small window stays after everything is written");
     let bare: String = last.chars().filter(|c| !c.is_whitespace()).collect();
     // 끝의 마침표는 휴대폰의 음성 키보드처럼 처음 값으로는 빼고 적는다.
