@@ -322,7 +322,7 @@ impl Records {
                 let _ = self.remove_sound(&folder);
             } else if is_trash {
                 // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
-                let _ = report(&folder, fs::rename(&folder, self.sound(id)));
+                let _ = report(&folder, move_folder(&folder, &self.sound(id)));
             }
         }
     }
@@ -656,11 +656,11 @@ impl Records {
             let has_sound = sound.exists();
             if has_sound {
                 self.hand_over(&sound)?;
-                report(&sound, fs::rename(&sound, &trash))?;
+                report(&sound, move_folder(&sound, &trash))?;
             }
             if let Err(e) = report(&path, fs::rename(&path, self.trash(id))) {
                 if has_sound {
-                    let _ = report(&sound, fs::rename(&trash, &sound));
+                    let _ = report(&sound, move_folder(&trash, &sound));
                 }
                 return Err(e);
             }
@@ -690,7 +690,7 @@ impl Records {
         let (path, sound, trash) = (self.path(id), self.sound(id), self.sound_trash(id));
         report(&path, fs::rename(self.trash(id), &path))?;
         if trash.exists()
-            && let Err(e) = report(&sound, fs::rename(&trash, &sound))
+            && let Err(e) = report(&sound, move_folder(&trash, &sound))
         {
             let _ = report(&path, fs::rename(&path, self.trash(id)));
             return Err(e);
@@ -864,6 +864,44 @@ pub fn tape_ms(files: &Path, id: u64) -> u64 {
 /// 소리를 함께 쓰는 기록끼리 같은 번호. 함께 쓰지 않으면 `None`.
 fn group(folder: &Path) -> Option<u64> {
     fs::read_to_string(folder.join(SHARED)).ok()?.trim().parse().ok()
+}
+
+/// 소리의 폴더를 옮긴다.
+///
+/// Windows에서는 안의 파일을 하나라도 열어 두었으면 폴더의 이름을 바꿀 수 없다. 마이크를 끈 뒤 파일을 디스크에 내리는 동안이나 다시 받아쓰는 동안이
+/// 그렇다. 파일은 연 채로도 옮길 수 있으므로 하나씩 옮긴다. 도중에 앱이 끝나면 나뉜 채로 남고, 다음에 켤 때 다시 불러 한곳에 모은다.
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => move_files(from, to),
+        result => result,
+    }
+}
+
+/// 폴더 안의 파일을 `to`로 옮기고 빈 폴더를 지운다. 하나라도 옮기지 못하면 옮긴 것을 되돌린다. 있던 파일은 덮지 않는다.
+fn move_files(from: &Path, to: &Path) -> io::Result<()> {
+    let made = !to.is_dir();
+    fs::create_dir_all(to)?;
+    let mut moved = Vec::new();
+    let result = fs::read_dir(from)?.try_for_each(|file| {
+        let old = file?.path();
+        let new = to.join(old.file_name().unwrap_or_default());
+        if new.exists() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(&old, &new)?;
+        moved.push((old, new));
+        Ok(())
+    });
+    if result.is_err() {
+        for (old, new) in moved {
+            let _ = fs::rename(new, old);
+        }
+        if made {
+            let _ = fs::remove_dir(to);
+        }
+        return result;
+    }
+    fs::remove_dir(from)
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -1277,6 +1315,62 @@ mod tests {
         assert_eq!(records.tape_ms(4), 100);
     }
 
+    /// Windows에서는 안의 파일을 열어 둔 폴더의 이름을 바꿀 수 없다.
+    #[test]
+    fn a_sound_that_is_still_open_can_be_deleted_and_restored() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.save(&record(1, &["글"])).unwrap();
+        let open = fs::File::open(records.tape(1).unwrap()).unwrap();
+        assert!(records.delete(1).unwrap());
+        assert_eq!(names(dir.path()), [["1.trash"]; 2]);
+        assert!(records.restore().unwrap());
+        assert_eq!((names(dir.path()), records.tape_ms(1)), ([vec!["1".to_owned()], vec!["1".to_owned()]], 100));
+        records.delete(1).unwrap();
+        records.empty_trash();
+        assert_eq!(names(dir.path()), [[""; 0]; 2]);
+        drop(open);
+    }
+
+    #[test]
+    fn files_are_moved_together_or_not_at_all() {
+        let dir = tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        let files = |folder: &Path| {
+            let files = fs::read_dir(folder).into_iter().flatten();
+            let mut names: Vec<_> = files.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        fs::create_dir(&from).unwrap();
+        ["a", "b", "c"].iter().for_each(|name| fs::write(from.join(name), name).unwrap());
+        move_files(&from, &to).unwrap();
+        assert_eq!((from.exists(), files(&to)), (false, vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]));
+        // 같은 이름의 파일이 있으면 덮지 않고, 옮긴 것도 되돌린다.
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("b"), "있던 것").unwrap();
+        assert!(move_files(&to, &from).is_err());
+        assert_eq!((files(&from), files(&to).len()), (vec!["b".to_owned()], 3));
+        assert_eq!(fs::read_to_string(from.join("b")).unwrap(), "있던 것");
+    }
+
+    /// 파일을 하나씩 옮기다가 앱이 끝나면 두 폴더에 나뉘어 있다.
+    #[test]
+    fn a_sound_left_in_two_folders_is_put_together_at_the_start() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.save(&record(1, &["글"])).unwrap();
+        let (sound, trash) = (records.sound(1), records.sound_trash(1));
+        fs::write(sound.join("other"), "").unwrap();
+        fs::create_dir(&trash).unwrap();
+        fs::rename(sound.join(TAPE), trash.join(TAPE)).unwrap();
+        let records = Records::open(dir.path());
+        assert_eq!((records.tape_ms(1), trash.exists(), sound.join("other").exists()), (100, false, true));
+        assert!(records.summaries()[0].taped);
+    }
+
     #[test]
     fn a_sound_without_text_is_a_record_that_can_be_heard_and_deleted() {
         let dir = tempdir().unwrap();
@@ -1408,7 +1502,7 @@ mod tests {
         assert_eq!((ids(&records), records.tape_ms(1)), (vec![1], 100));
         fs::remove_dir_all(&blocked).unwrap();
         records.delete(1).unwrap();
-        fs::create_dir_all(sound.join("in the way")).unwrap();
+        fs::create_dir_all(sound.join(TAPE)).unwrap();
         assert!(records.restore().is_err());
         assert_eq!(names(dir.path())[0], ["1.trash"]);
         fs::remove_dir_all(&sound).unwrap();
