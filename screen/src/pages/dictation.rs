@@ -147,8 +147,10 @@ impl Page for Dictation {
     }
 }
 
-/// 대화의 맨 위에 적는 날짜. 줄의 높이와 아래의 빈 곳을 더한 것을 돌려준다.
+/// 대화의 맨 위에 적는 날짜. 줄의 높이와 위아래의 빈 곳을 더한 것을 돌려준다.
 fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
+    // 위의 버튼과 아래의 첫 말풍선에서 똑같이 떨어져 있게 한다.
+    let top = top + room.dp(S2);
     let (left, width) = room.column();
     let (words, color) = (Words::single(text, CAPTION, room), (room.colors.surface, room.colors.ink_2));
     let (wide, high) = (words.width() + room.dp(S4) * 2.0, words.height() + room.dp(S1) * 2.0);
@@ -159,7 +161,7 @@ fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     let rect = Rect::new(left + (width - wide) / 2.0, top, wide, high);
     items.push(Item::new(Id::one("day"), rect, look).node(Role::Text, text));
     // 첫 이름의 눌리는 곳이 날짜에 닿지 않게 한다.
-    high + room.dp(S2)
+    high + room.dp(S2) * 2.0
 }
 
 /// 머리와 글. 받아쓰는 화면과 기록이 함께 쓴다.
@@ -364,8 +366,9 @@ impl Paper {
         });
         let top = if below { bar + room.dp(BAR) } else { bar + room.dp((BAR - BUTTON) / 2.0) };
         let rect = Rect::new(((from + to - wide) / 2.0).max(from), top, wide, tall);
-        // 듣기가 끝나면 다른 항목이 되어 서로 겹치며 바뀐다.
-        let mut item = Item::new(Id("measured", u64::from(source.live)), rect, look).pinned();
+        // 듣기가 끝나거나, 듣는 동안 RTFx가 붙어 가운데에 맞춘 글이 옮겨지면 다른 항목이 되어 서로 겹치며 바뀐다.
+        let number = u64::from(source.live) + 2 * u64::from(source.live && audio_ms > 0);
+        let mut item = Item::new(Id("measured", number), rect, look).pinned();
         (item.glides, item.enter) = (false, Enter::Fade);
         let role = if edits > 0 { Role::Button } else { Role::Text };
         if edits > 0 {

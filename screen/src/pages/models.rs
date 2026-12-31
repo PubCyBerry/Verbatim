@@ -12,7 +12,7 @@ use crate::{
     page::{Page, PageName, Plan, Room, Window},
     pages::compare,
     sheet::model::{in_use, specs},
-    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, text},
+    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, text},
 };
 
 /// 줄의 위와 아래, 이름에서 값 칸과 진행 막대까지, 이름과 표지 사이의 폭(dp).
@@ -118,7 +118,7 @@ impl Models {
                 at.0 += width + between;
             }
             if let Some((icon, color)) = icon {
-                let center = (out + width - glyph / 2.0, pad + name.height().min(line) / 2.0);
+                let center = (ending(icon, glyph, out + width), pad + name.height().min(line) / 2.0);
                 painter.icon(icon, center, glyph, 0.0, color);
             }
             if file.transfer.is_none() {

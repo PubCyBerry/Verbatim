@@ -5,14 +5,14 @@ use verbatim_core::{
     lessons::Lesson,
     paint::{Face, Icon, Rect, Style},
     settings::Change,
-    tokens::{HAIR, REACH, S2, S3, S4, S8, TIGHT},
+    tokens::{HAIR, ICON_L, REACH, S2, S3, S4, S8},
 };
 
 use crate::{
     data::Data,
     item::{Act, Id, Item, Look, Order, Role},
     page::Room,
-    widgets::{LABEL, Living, OUT, Row, Side, Stack, Words, flip, icon_button, text},
+    widgets::{LABEL, Living, Row, Side, Stack, Words, ending, flip, icon_button, text},
 };
 
 const TITLE: &str = "배운 말";
@@ -65,8 +65,9 @@ fn row(number: usize, Lesson { wrong, right, .. }: &Lesson, lined: bool, stack: 
     item = item.node(Role::Text, right.as_str());
     item.node.iter_mut().for_each(|node| node.value = Some(wrong.clone()));
     stack.items.push(item);
-    // 아이콘이 줄의 오른쪽 끝에 맞게 버튼의 여백만큼 내보낸다.
-    let at = (stack.left + whole - button + room.dp(OUT - TIGHT), top + ((inner - button) / 2.0).round());
+    // 그림의 칠한 부분이 줄의 오른쪽 끝에 맞게 버튼의 여백만큼 내보낸다.
+    let middle = ending(Icon::Close, room.dp(ICON_L), stack.left + whole);
+    let at = ((middle - button / 2.0).round(), top + ((inner - button) / 2.0).round());
     let act = Act::Own("forget", number as u64);
     let name = format!("{right} 잊기");
     stack.items.push(icon_button(Id("forget-lesson", number as u64), Icon::Close, &name, at, false, act, room));

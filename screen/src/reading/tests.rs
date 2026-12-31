@@ -381,7 +381,7 @@ fn speakers_get_a_list_and_the_text_makes_room_for_it() {
     // 말풍선에 담기며 글이 작아지고, 날짜와 화자의 그림과 이름만큼 물러난다.
     let left = MARGIN - WIDER + S10 + BESIDE + PAD.0;
     let (x, y) = rig.find("1번 말이에요.").unwrap();
-    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 24.0 + 8.0 + inside)).abs() < 0.1, "{x} {y}");
+    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 24.0 + 16.0 + inside)).abs() < 0.1, "{x} {y}");
     assert!(rig.find("50%").is_some());
     let names = rig.names();
     assert_eq!(names.iter().filter(|name| *name == "화자 2").count(), 2, "{names:?}");
