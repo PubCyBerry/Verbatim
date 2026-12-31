@@ -119,8 +119,8 @@ impl Page {
                         self.typing.retell(&text, held);
                     }
                 }
-                // `Pen`이 직접 한다.
-                Step::Write { .. } => {}
+                // `Pen`이 직접 한다. 헷갈린 낱말이 있다고 알리지 않으므로 고르라는 일은 오지 않는다.
+                Step::Write { .. } | Step::Choose { .. } => {}
             }
         }
         asks

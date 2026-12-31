@@ -119,10 +119,13 @@ impl Controller {
         stop: &AtomicBool,
     ) -> Option<String> {
         let stopped = || stop.load(Ordering::Relaxed) || since.elapsed() >= WITHIN;
+        // 이것만 하려고 열면 여는 동안 기다릴 수 있는 시간이 지난다. 이번에 말한 것은 버린다.
+        let Some(open) = open else {
+            self.writer.doubted.take(&|| true);
+            return None;
+        };
         let heard = self.writer.doubted.take(&stopped);
         let found_ms = since.elapsed().as_millis();
-        // 이것만 하려고 열면 여는 동안 기다릴 수 있는 시간이 지난다.
-        let open = open?;
         let start = choose::tail(said);
         let (front, said) = said.split_at(start);
         let dictionary: Vec<String> =

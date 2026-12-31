@@ -7,7 +7,7 @@ use super::Typing;
 use crate::polish;
 
 /// 말이 끝난 때부터 답을 기다리는 가장 긴 시간(ms).
-const LIMIT: u64 = 8000;
+pub(super) const LIMIT: u64 = 8000;
 
 /// 한 번에 정리하는 가장 긴 글(글자, 낱말). 더 길면 [`LIMIT`] 안에 답이 오기 어렵다.
 const LONGEST: usize = 250;
