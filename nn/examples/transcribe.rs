@@ -126,15 +126,15 @@ fn gpu(model: &Path, which: &str, threads: usize) -> Result<External> {
     use verbatim_nn::{
         cohere::load_on_gpu,
         gguf::Gguf,
-        gpu::{D3d12, Gpu, adapters},
+        gpu::{D3d12, adapters},
         kernels::Pool,
     };
+    let started = Instant::now();
+    let found = if which == "software" { Vec::new() } else { adapters()? };
     let open = || match which {
         "software" => D3d12::software(),
-        number => D3d12::new(adapters()?.get(number.parse::<usize>()?).ok_or("no such GPU")?),
+        number => D3d12::new(found.get(number.parse::<usize>()?).ok_or("no such GPU")?),
     };
-    println!("{}: {} MiB are free", open()?.name(), open()?.room()? >> 20);
-    let started = Instant::now();
     let external = load_on_gpu(open, &Gguf::open(model)?, &mut Pool::new(threads))?;
     println!("loaded on the GPU in {:.0} ms", ms(started));
     Ok(external)

@@ -89,10 +89,10 @@ pub(crate) fn load(id: &str, model: &Path, threads: usize) -> verbatim_nn::Resul
     use verbatim_nn::{
         cohere::load_on_gpu,
         gguf::Gguf,
-        gpu::{D3d12, adapters},
+        gpu::{D3d12, find},
         kernels::Pool,
     };
-    let adapter = adapters()?.into_iter().find(|adapter| adapter.id == id).ok_or("the chosen GPU is not there")?;
+    let adapter = find(id)?.ok_or("the chosen GPU is not there")?;
     load_on_gpu(|| D3d12::new(&adapter), &Gguf::open(model)?, &mut Pool::new(threads))
 }
 
