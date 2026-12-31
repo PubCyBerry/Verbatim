@@ -17,7 +17,7 @@ use verbatim_core::{
     english::Swap,
     fix::{self, By, Fix, Listed},
     fmt,
-    ipc::Level,
+    ipc::{Event, Level, Notify},
     keyboard::Field,
     language,
     partial::LONG_MS,
@@ -27,6 +27,7 @@ use verbatim_core::{
     settings::Settings,
     speaker::Word,
     state::{Engine, Segment, SegmentState, State, Unheard},
+    work::Work,
 };
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
@@ -217,23 +218,18 @@ impl Controller {
 
     /// 마이크를 켜고 `asking`을 시작한다. 필요한 권한이 없으면 먼저 요청한다.
     pub(super) fn ask_to_listen(&'static self, asking: Asking) {
-        let mut missing = Vec::new();
-        if !platform::allowed(Permission::Microphone) {
-            missing.push(Permission::Microphone);
-        }
-        if self.wants_notifications() {
-            missing.push(Permission::Notifications);
-        }
-        if missing.is_empty() {
+        if platform::allowed(Permission::Microphone) {
             return self.listen(asking);
         }
         *self.asking.lock().unwrap() = Some(asking);
-        platform::ask_for(missing);
+        platform::ask_for(vec![Permission::Microphone]);
     }
 
-    /// 알림 권한을 요청해야 하는지 여부. 거부해도 앱이 가려진 동안 하던 일은 이어 가므로 몇 번만 묻는다.
-    pub(super) fn wants_notifications(&self) -> bool {
-        !platform::allowed(Permission::Notifications) && self.prefs.may_request_notifications()
+    /// 알림을 허용해 달라고 화면에서 까닭과 함께 묻는다. 거부해도 앱이 가려진 동안 하던 일은 이어 가므로 몇 번만 묻는다.
+    pub(super) fn ask_to_notify(&self, why: Notify) {
+        if !platform::allowed(Permission::Notifications) && self.prefs.may_request_notifications() {
+            self.view.answer(Event::AsksToNotify(why));
+        }
     }
 
     fn listen(&'static self, asking: Asking) {
@@ -276,11 +272,21 @@ impl Controller {
                 self.tell_denied(Permission::Images, text, text);
             }
         }
+        if self.owes_images.swap(false, Ordering::SeqCst) && !platform::allowed(Permission::Images) {
+            self.asking_for_images.store(true, Ordering::SeqCst);
+            return platform::ask_for(vec![Permission::Images]);
+        }
         if self.owes_asking.swap(false, Ordering::SeqCst) && !platform::allowed(Permission::Microphone) {
             *self.asking.lock().unwrap() = Some(Asking::Keyboard);
             return platform::ask_for(vec![Permission::Microphone]);
         }
-        let Some(asking) = self.asking.lock().unwrap().take() else { return };
+        let Some(asking) = self.asking.lock().unwrap().take() else {
+            // 처음 켰을 때가 아니라, 하던 일을 두고 다른 앱에 다녀와 알림의 쓸모가 생긴 뒤에 묻는다. 아직 하고 있으면 가로막지 않는다.
+            if self.view.read(|s| Work::of(s).idle()) && self.owes_notifications.swap(false, Ordering::SeqCst) {
+                self.ask_to_notify(Notify::Hidden);
+            }
+            return;
+        };
         if platform::allowed(Permission::Microphone) {
             self.listen(asking);
         } else {
@@ -299,9 +305,11 @@ impl Controller {
         );
     }
 
-    /// 음성 키보드에서 녹음 권한을 받으려고 앱을 연다. 권한은 activity만 물을 수 있으므로 앱이 앞으로 나온 뒤에 묻는다.
+    /// 음성 키보드에서 녹음이나 사진 권한을 받으려고 앱을 연다. 권한은 activity만 물을 수 있으므로 앱이 앞으로 나온 뒤에 묻는다.
     pub fn ask_when_opened(&self) {
-        self.owes_asking.store(!platform::allowed(Permission::Microphone), Ordering::SeqCst);
+        let hears = platform::allowed(Permission::Microphone);
+        self.owes_asking.store(!hears, Ordering::SeqCst);
+        self.owes_images.store(self.told_images.swap(false, Ordering::SeqCst) && hears, Ordering::SeqCst);
     }
 
     /// 마이크로 말한 것처럼 받아쓴다. 소리도 저장한다.

@@ -394,10 +394,9 @@ pub fn on_resume() {
     }
 }
 
-/// 시스템의 창에서 키보드를 켜거나 고르고 돌아왔을 수 있다.
 pub fn on_focus(focused: bool) {
     if let Some(controller) = CONTROLLER.get().filter(|_| focused) {
-        controller.refresh_keyboard();
+        controller.on_focused();
     }
 }
 

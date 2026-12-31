@@ -551,8 +551,6 @@ pub struct State {
     pub autofill: Option<String>,
     /// 찍은 화면을 알아차릴 수 있게 사진을 모두 볼 수 있는지 여부.
     pub sees_images: bool,
-    /// 사진을 볼 수 있게 허용해 달라고 처음으로 물어야 하는지 여부.
-    pub asks_for_images: bool,
     /// 녹음을 끝낼지 묻고 있는 것.
     pub asks_end: Option<Question>,
     /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록.
@@ -693,7 +691,6 @@ impl State {
             keyboard: Setup::default(),
             autofill: None,
             sees_images: false,
-            asks_for_images: false,
             asks_end: None,
             trimmed: None,
             learned: false,
@@ -765,6 +762,13 @@ impl State {
     pub fn suggests_diarizer(&self) -> bool {
         let file = self.model(catalog::DIARIZER).file;
         self.settings.diarize && !file.installed && !file.dropped
+    }
+
+    /// 받으라고 할 언어 모델. 받고 있는 것이 있으면 그것이고, 쓸 일이 없거나 직접 지웠으면 `None`이다.
+    pub fn suggests_writer(&self) -> Option<Model> {
+        self.tidy_need()?;
+        let moving = catalog::WRITERS.into_iter().find(|&model| self.model(model).file.transfer.is_some());
+        moving.or(Some(catalog::DEFAULT_WRITER).filter(|&model| !self.model(model).file.dropped))
     }
 
     /// 음성 키보드에서 말이 끝난 글을 언어 모델이 저절로 다듬는지 여부.

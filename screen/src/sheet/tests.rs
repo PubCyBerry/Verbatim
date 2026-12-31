@@ -5,7 +5,7 @@ use verbatim_core::{
     dictionary::Entry,
     ending::{Question, stops_note},
     import::{Importing, Origin},
-    ipc::{Command, Event, Fetch},
+    ipc::{Command, Event, Fetch, Notify},
     moves::Reach,
     paint::{Colors, Letters},
     play::{Play, Playing},
@@ -201,8 +201,8 @@ fn windows() -> Vec<Window> {
         Window::ClearRecords,
         Window::ForgetWords,
         Window::Shorten(Keep::Day),
-        Window::AllowImages,
         Window::CostsData(LARGE),
+        Window::AllowNotifications(Notify::Received),
         Window::DeleteModel(catalog::DEFAULT),
         Window::DeleteNpu(catalog::DEFAULT),
     ]
@@ -782,27 +782,6 @@ fn what_was_said_can_be_selected() {
     assert!(rig.is_open());
 }
 
-#[test]
-fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
-    let asks = State { asks_for_images: true, ..state() };
-    let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
-    rig.screen.apply(Event::State(Box::new(asks.clone())), rig.now);
-    rig.settle();
-    assert_eq!(rig.screen.take_orders(), []);
-    rig.screen.back(rig.now);
-    rig.settle();
-    rig.screen.apply(Event::State(Box::new(asks.clone())), rig.now);
-    // 까닭을 보여 준 것이 저장되기 전에 상태가 한 번 더 와도 창은 하나만 연다.
-    rig.screen.apply(Event::State(Box::new(asks)), rig.now);
-    rig.settle();
-    assert_eq!(rig.screen.title(), "스크린샷을 클립보드에 넣을까요?");
-    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::ExplainedImages)]);
-    rig.tap("허용하기");
-    rig.settle();
-    assert!(!rig.is_open());
-    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowImages)));
-}
-
 /// 모바일 데이터에서 받으려는 언어 모델.
 const LARGE: Fetch = Fetch { model: catalog::DEFAULT_WRITER, npu: false, bytes: 3_349_516_256 };
 
@@ -824,6 +803,23 @@ fn receiving_over_mobile_data_is_asked_about() {
         let expected = free_only.map(|free_only| Order::Ask(Command::DownloadOver { fetch: LARGE, free_only }));
         assert_eq!(rig.screen.take_orders(), Vec::from_iter(expected));
         assert_eq!(rig.screen.title(), LARGE.model.title(), "the panel is still open");
+    }
+}
+
+#[test]
+fn why_notifications_are_useful_is_shown_before_the_system_asks() {
+    for why in [Notify::Received, Notify::Hidden] {
+        let mut rig = Rig::new(Window::Keep, state(), SHAPE, 1.0);
+        rig.screen.back(rig.now);
+        rig.settle();
+        rig.screen.apply(Event::AsksToNotify(why), rig.now);
+        rig.settle();
+        assert!(rig.screen.nodes().iter().any(|placed| placed.node.name.contains(why.text())));
+        assert!(!rig.screen.take_orders().contains(&Order::Ask(Command::AllowNotifications)));
+        rig.tap("허용하기");
+        rig.settle();
+        assert!(!rig.is_open());
+        assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowNotifications)));
     }
 }
 

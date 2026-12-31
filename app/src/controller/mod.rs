@@ -45,6 +45,7 @@ use verbatim_core::{
     say,
     settings::{Change, Settings},
     state::{self, State, WordSource},
+    work::Work,
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
@@ -125,12 +126,20 @@ pub struct Controller {
     asking: Mutex<Option<Asking>>,
     /// 음성 키보드에서 녹음 권한이 없다는 것을 눌러 앱을 열었는지 여부. 앱이 앞으로 나오면 묻는다.
     owes_asking: AtomicBool,
+    /// 음성 키보드에서 방금 사진을 볼 수 없다고 알렸는지 여부.
+    told_images: AtomicBool,
+    /// 그 알림을 눌러 앱을 열었는지 여부. 앱이 앞으로 나오면 묻는다.
+    owes_images: AtomicBool,
     /// 받아쓰고 있는 회의.
     meeting: Mutex<Option<ending::Meeting>>,
     /// 녹음을 끝낼지 물었는데 답이 없어 스스로 멈췄는지 여부.
     lapsed: AtomicBool,
     /// 사진을 볼 수 있게 허용해 달라고 묻고 답을 기다리는지 여부.
     asking_for_images: AtomicBool,
+    /// 하던 일을 두고 앱을 가려, 다시 보일 때 알림 권한을 물어야 하는지 여부.
+    owes_notifications: AtomicBool,
+    /// 음성 키보드를 켜는 시스템의 설정을 열었는지 여부. 켜고 돌아오면 고르는 창을 이어서 연다.
+    turning_on_keyboard: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
     field: Mutex<Field>,
     /// 음성 키보드로 방금 한 말의 소리.
@@ -245,9 +254,13 @@ impl Controller {
             comparing: Mutex::default(),
             asking: Mutex::default(),
             owes_asking: AtomicBool::default(),
+            told_images: AtomicBool::default(),
+            owes_images: AtomicBool::default(),
             meeting: Mutex::default(),
             lapsed: AtomicBool::default(),
             asking_for_images: AtomicBool::default(),
+            owes_notifications: AtomicBool::default(),
+            turning_on_keyboard: AtomicBool::default(),
             field: Mutex::default(),
             echo: Mutex::default(),
             rehearing: Mutex::default(),
@@ -364,6 +377,9 @@ impl Controller {
             self.follow_locale();
             self.tidy_records();
         } else {
+            if !self.view.read(|s| Work::of(s).idle()) {
+                self.owes_notifications.store(true, Ordering::SeqCst);
+            }
             self.drop_trashed();
             self.hide_comparison();
             self.ask_player(playing::Ask::Hidden);
@@ -513,25 +529,30 @@ impl Controller {
         self.refresh_images();
     }
 
-    /// 찍은 화면을 알아차릴 수 있는지 다시 읽는다. 음성 키보드를 골랐는데 볼 수 없으면 한 번만 까닭을 보여 주고 묻는다.
-    pub(super) fn refresh_images(&self) {
-        let (sees, explained) = (platform::allowed(Permission::Images), self.prefs.explained_images());
-        self.view.update(|s| {
-            s.sees_images = sees;
-            s.asks_for_images = s.settings.screenshots && !sees && !explained && s.keyboard == Setup::Chosen;
-        });
+    /// 앱의 창이 다시 초점을 얻었다. 시스템의 창에서 키보드를 켜거나 고르고 돌아왔을 수 있다.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn on_focused(&self) {
+        self.refresh_keyboard();
+        // 켜기만 해서는 쓸 수 없으므로 고르는 창을 이어서 연다. 켜지 않고 돌아왔으면 그만둔 것이다.
+        let turned_on = self.turning_on_keyboard.swap(false, Ordering::SeqCst);
+        if turned_on && self.view.read(|s| s.keyboard) == Setup::On {
+            platform::set_up_keyboard();
+        }
     }
 
-    /// 사진을 볼 수 없어 찍은 화면을 붙여넣지 못한다고 음성 키보드에서 알려야 하는지 여부. 한 번만 참이다.
-    ///
-    /// 앱에서 묻는 창을 이미 닫은 사람에게도 알린다. 알린 것을 눌러 앱을 열면 그 창이 한 번 더 나온다.
+    /// 찍은 화면을 알아차릴 수 있는지 다시 읽는다.
+    pub(super) fn refresh_images(&self) {
+        let sees = platform::allowed(Permission::Images);
+        self.view.update(|s| s.sees_images = sees);
+    }
+
+    /// 사진을 볼 수 없어 찍은 화면을 붙여넣지 못한다고 음성 키보드에서 알려야 하는지 여부. 한 번만 참이다. 알린 것을 눌러 앱을 열면
+    /// 시스템의 창으로 묻는다.
     pub fn tells_of_images(&self) -> bool {
         self.refresh_keyboard();
         let blind = self.view.read(|s| s.settings.screenshots && !s.sees_images && s.keyboard == Setup::Chosen);
         let tells = blind && self.prefs.first_image_notice();
-        if tells {
-            self.refresh_images();
-        }
+        self.told_images.store(tells, Ordering::SeqCst);
         tells
     }
 
@@ -671,12 +692,12 @@ impl Controller {
             Command::DeleteNpu(model) => self.send(Job::DeleteNpu(model)),
             Command::RecheckNpu(model) => self.recheck_npu(model),
             Command::UnblockNpu => self.unblock_npu(),
-            Command::SetUpKeyboard => platform::set_up_keyboard(),
-            Command::OpenAutofill => platform::open_autofill(),
-            Command::ExplainedImages => {
-                self.prefs.explain_images();
-                self.refresh_images();
+            Command::SetUpKeyboard => {
+                self.turning_on_keyboard.store(platform::keyboard_setup() == Setup::Off, Ordering::SeqCst);
+                platform::set_up_keyboard();
             }
+            Command::OpenAutofill => platform::open_autofill(),
+            Command::AllowNotifications => platform::ask_for(vec![Permission::Notifications]),
             Command::AllowImages => {
                 self.change([Change::Screenshots(true)]);
                 self.asking_for_images.store(true, Ordering::SeqCst);
