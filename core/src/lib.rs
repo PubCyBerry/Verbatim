@@ -28,6 +28,7 @@ pub mod import;
 pub mod inflate;
 pub mod ipc;
 pub mod keyboard;
+pub mod keyed;
 pub mod keys;
 pub mod language;
 pub mod lessons;
