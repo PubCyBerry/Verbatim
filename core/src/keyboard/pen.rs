@@ -342,11 +342,17 @@ impl Pen {
     /// 읽지 못했을 때는 글을 버리지 않는다. 이미 적힌 글의 뒤에 더할 수 있으면 더하고, 아니면 두 번 적히더라도 넣는다.
     pub fn write<L: Line>(&mut self, line: &mut L, typing: &mut Typing, edits: Vec<Edit>) -> Result<Written, L::Error> {
         let written = self.write_all(line, typing, edits)?;
+        self.underline_hand(line, typing, written)?;
+        Ok(written)
+    }
+
+    /// 조합하던 글자의 밑줄이 쓰는 동안 없어졌으면 다시 친다.
+    fn underline_hand<L: Line>(&mut self, line: &mut L, typing: &Typing, written: Written) -> Result<(), L::Error> {
         if typing.is_restless() && typing.loose && typing.shows_only_hand() && written != Written::Lost {
             // 쓰는 동안 밑줄이 없어졌다. 자판이 다음 글자를 입력란에 바로 보내면 이 글자를 바꾸지 못하고 그 뒤에 붙인다.
             line.underline_behind(typing.composed())?;
         }
-        Ok(written)
+        Ok(())
     }
 
     fn write_all<L: Line>(&mut self, line: &mut L, typing: &mut Typing, edits: Vec<Edit>) -> Result<Written, L::Error> {
@@ -574,6 +580,16 @@ impl Pen {
             if before.as_deref().and_then(|before| ending(before, &shown)).is_none() {
                 // 밑줄을 남기면 다음에 친 글자가 모두 덮는다.
                 return self.leave(line, typing);
+            }
+            if typing.is_restless() {
+                // 확인한 뒤에 앱이 멈추면 한 번에 바꾸지 못한다. 하나씩 지우고 넣으면 지운 뒤에 넣는 친 글이 버려진다.
+                let whole = typing.clone();
+                let edits = typing.retract();
+                let Some(written) = self.write_at_once(line, typing, &edits)? else {
+                    *typing = whole;
+                    return self.leave(line, typing);
+                };
+                return self.underline_hand(line, typing, written);
             }
         }
         let edits = typing.retract();

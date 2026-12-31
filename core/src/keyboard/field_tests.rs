@@ -95,6 +95,8 @@ struct Input {
     silent: u64,
     /// 다음에 범위를 고르라는 말을 받은 직후부터 이만큼 읽기에 답하지 않는다.
     stalls: u64,
+    /// 앞으로 읽기를 이만큼 더 받으면 이 시간(ms) 동안 답하지 않는다.
+    hangs: Option<(u32, u64)>,
     /// 읽기에 답하는 데 걸리는 시간(ms). 키보드는 그동안 멈춘다.
     slow: u64,
     /// 앱이 입력란을 다시 여는 사이라 연결이 끊겼는지 여부. 읽기에 답하지 않고 쓰기를 버린다.
@@ -140,6 +142,7 @@ impl Input {
             now: 1000,
             silent: 0,
             stalls: 0,
+            hangs: None,
             slow: 0,
             cut: false,
             dropped: false,
@@ -159,6 +162,18 @@ impl Input {
 
     fn text(&self) -> String {
         self.text.iter().collect()
+    }
+
+    /// 읽기를 하나 받았다.
+    fn count(&mut self) {
+        match &mut self.hangs {
+            Some((0, time)) => {
+                self.silent = self.now + *time;
+                self.hangs = None;
+            }
+            Some((left, _)) => *left -= 1,
+            None => {}
+        }
     }
 
     fn near(&mut self) -> Option<String> {
@@ -333,6 +348,7 @@ impl Line for Input {
 
     fn before(&mut self, units: usize) -> Result<Option<String>, Infallible> {
         self.now += self.slow;
+        self.count();
         let mut left = units;
         let fits = |c: &&char| left.checked_sub(c.len_utf16()).map(|rest| left = rest).is_some();
         let gives = GIVES.get();
@@ -370,6 +386,7 @@ impl Paper for Input {
 
     fn seen(&mut self) -> Result<Option<Seen>, Infallible> {
         self.now += self.slow;
+        self.count();
         let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
         let Range { start, end } = self.chosen.clone().unwrap_or(self.cursor..self.cursor);
         let from = start.saturating_sub(self.window);
@@ -4388,4 +4405,39 @@ fn words_stay_when_the_app_is_stuck_while_they_are_replaced() {
             }
         }
     }
+}
+
+/// 글이 바뀔 때마다 입력란을 다시 여는 앱이 "지우기"를 누르는 순간 답을 멈춰도, 손으로 친 글자는 남는다. 말한 글은 남아도 된다.
+#[test]
+fn typed_letters_stay_when_the_app_is_stuck_while_speech_is_taken_back() {
+    let mut lost = Vec::new();
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        for stall in [50, 100, 1500] {
+            for reads in 0..6 {
+                for late in [false, true] {
+                    let mut keyboard = Keyboard::new(app, FIELD, false, ("메모 ", ""));
+                    keyboard.start();
+                    let hear = |keyboard: &mut Keyboard, id: i32, state, text: &str| {
+                        keyboard.next = id + 1;
+                        let language = Some("ko".to_owned());
+                        keyboard.hear(&Segment { id, state, text: text.to_owned(), language, ..Segment::default() });
+                        keyboard.wait(50);
+                    };
+                    hear(&mut keyboard, 0, SegmentState::Done, "가방 사기.");
+                    hear(&mut keyboard, 1, SegmentState::Listening, "나무 사");
+                    keyboard.hand("퓀", Hand::Commit);
+                    keyboard.hand("퓁", if late { Hand::Compose } else { Hand::Commit });
+                    keyboard.input.hangs = Some((reads, stall));
+                    take_back(&mut keyboard);
+                    keyboard.input.hangs = None;
+                    keyboard.wait(5000);
+                    let text = keyboard.input.text();
+                    if !text.contains("퓀퓁") || !text.starts_with("메모") {
+                        lost.push(format!("{app:?} {stall} {reads} {late}: {text:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} {lost:#?}", lost.len());
 }
